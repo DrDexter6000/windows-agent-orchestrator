@@ -172,8 +172,8 @@ export function worktreeReleaseVerdict({
  * @param {Function} [p.backendForFn]
  * @param {Function} [p.removeWorktreeFn] - 测试注入（默认 isolation.removeWorktree）
  * @param {Function} [p.gitRev] - 透传 worktreeReleaseVerdict
- * @param {object|null} [p.lanesMergeDoc] - b158a：生效车道表（null = 停用；
- *   会话释放的后端身份取生效条目——私有去四轴后 raw 无 backend）
+ * @param {object|null} [p.lanesMergeDoc] - 本次请求的车道表（会话释放的后端
+ *   身份取生效条目——覆盖里没有 backend）
  */
 export function makeAcceptedSessionRelease({
   registryPath, readRegistryFn, backendForFn, removeWorktreeFn = removeWorktree, gitRev,

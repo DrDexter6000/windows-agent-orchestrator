@@ -50,7 +50,7 @@ function clip(text, max) {
  * @param {string} laneId 车道键（explicit/alias 解析所得，或 agentId 直派的键）
  * @param {object} [opts]
  * @param {object} [opts.lanesDoc] 车道表（缺省 loadLanesConfig()；派发面传入
- *   本次调用实际使用的表——非默认 --registry 时表停用，回显随之缺省）
+ *   本次调用实际使用的表；表不可用时回显缺省）
  * @param {object} [opts.traitsResult] readLaneTraits 结果（缺省真实读取；测试缝）
  * @param {Function} [opts.nowMsFn] "此刻"的时钟缝（152 批；缺省 Date.now）
  * @returns {string|null} 一行文字；画像不可用、车道不在画像里、任何读取失败

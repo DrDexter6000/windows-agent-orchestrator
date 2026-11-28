@@ -876,13 +876,13 @@ export async function runConsult({
       const { dispatchAgentId, policy } = seatTargets.get(seat.agentId);
       if (policy) seatPolicies.set(seat.agentId, policy);
       // TD-283：席位目标（别名解析后的车道键，或裸键本身）带 Owner 暂停说明 →
-      // 一行 advisory。车道表不可用（ok:false、停用或读取失败）= null，静默。
+      // 一行 advisory。车道表不可用（ok:false 或读取失败）= null，静默。
       {
         const holdLine = dispatchHoldAdvisoryLine(dispatchAgentId, laneDispatchHold(consultLanesDoc, dispatchAgentId));
         if (holdLine) advisorySink(holdLine);
       }
-      // 第 156 批：每席一行所选车道事实（laneFactsLine 同一实现，fail-open——
-      // 返回 null 不打印；车道不在画像/表停用都静默）。
+      // 每席一行所选车道事实（laneFactsLine 同一实现，fail-open——返回 null
+      // 不打印；车道不在画像或表不可用都静默）。
       {
         const seatFacts = laneFactsLineFn(dispatchAgentId, {
           ...(consultLanesDoc ? { lanesDoc: consultLanesDoc } : {}),

@@ -254,8 +254,8 @@ function buildRunnerGoneOpenItemLine(runIds) {
 // and profile file (WAO install root, same discipline as the CLI) and projects
 // the compact shape. Read-only; never throws upward (the section catches).
 // Injected via laneProfilesFn for tests; the MCP handler replays its own.
-// b158a 修复二：本次请求已读到的车道表（lanesMergeDoc）优先——预检的车道画像
-// 与名册/认证/残留行用同一份表，不再另读一版；停用（null）时沿用既有读法。
+// 本次请求已读到的车道表（lanesMergeDoc）优先——预检的车道画像与名册、认证
+// 用同一份表；缺席（对象注入缝）时读本安装车道表。
 function defaultLaneProfiles(lanesDoc = null) {
   const doc = lanesDoc ?? loadLanesConfig();
   const traitsResult = readLaneTraits();

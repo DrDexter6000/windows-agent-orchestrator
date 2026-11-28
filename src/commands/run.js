@@ -568,13 +568,12 @@ export async function runCommand(args, config) {
     // 目标不是带说明的车道 → null（不打印）。仅提示，不改任何派发决策与退出码。
     const holdLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
     dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(lanesDoc, holdLaneId));
-    // 0097 §4：同一目标键取回显行（与 dispatchHold 同一 lanesDoc——非默认
-    // --registry 时表停用，回显随之缺省）。画像读失败返回 null，不打印。
+    // 0097 §4：同一目标键取回显行（与 dispatchHold 同一 lanesDoc）。画像读失败
+    // 返回 null，不打印。
     // laneFactsLineFn：测试缝（夹具注入；生产路径缺省真实实现）。
     laneFactsText = (config?.laneFactsLineFn ?? laneFactsLine)(holdLaneId, { lanesDoc });
-    // 第 156 批：规则块与车道事实行同源同表（非默认 --registry 时表停用，
-    // laneRules 随之降级为"不可用"行——与 laneFacts 缺席同一纪律）。修正一：
-    // 取规则那一跳抛错也用共享降级形（受理/派发照常）。
+    // 规则块与车道事实行同源同表；取规则那一跳抛错用共享降级形（"不可用"行，
+    // 与 laneFacts 缺席同一纪律；受理/派发照常）。
     try {
       laneRules = (config?.laneRulesFn ?? buildLaneRules)({ lanesDoc });
     } catch {

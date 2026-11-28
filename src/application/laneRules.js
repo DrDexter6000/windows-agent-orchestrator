@@ -86,7 +86,7 @@ export function receiptCapacityLaneRules() {
  * 值就是投影行同格的 peakNow），不造第二种格式。任何失败 → 降级形，不抛。
  * @param {object} [opts]
  * @param {object} [opts.lanesDoc] 车道表（缺省 loadLanesConfig()；派发面传入本次
- *   调用实际使用的表——非默认 --registry 时表停用，随之降级）
+ *   调用实际使用的表；表不可用时降级）
  * @param {object} [opts.traitsResult] readLaneTraits 结果（缺省真实读取；测试缝）
  * @param {Function} [opts.nowMsFn] "此刻"时钟缝（缺省 Date.now）
  * @returns {{rules:string[]|null, rulesReason?:string,

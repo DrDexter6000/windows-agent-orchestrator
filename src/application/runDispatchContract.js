@@ -412,7 +412,7 @@ export async function runDispatchContractCheck({
   executionProfileId,
   workspaceBinding,
   registryPath,
-  // b158a：生效车道表（null = 停用；presence 校验与派发同一份枚举）。
+  // 本次请求的车道表（presence 校验与派发同一份枚举）。
   lanesMergeDoc,
   resolveVerificationFn,
   prepareDeliveryRequestFn,

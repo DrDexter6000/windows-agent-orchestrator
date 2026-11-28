@@ -220,8 +220,8 @@ export async function getRegistryInventory({
   readFileFn,
   userEnvReader,
   lanesDocFn,
-  // b158a：生效车道表（null = 停用；调用面按配对规则显式传入）。启用时
-  // listAgents 走合并后的生效条目；表不可用即抛 lanes_merge_unavailable。
+  // 本次请求的车道表（null 仅对象注入缝的"无车道表"）。listAgents 走合并后的
+  // 生效条目；表不可用即抛 lanes_merge_unavailable。
   lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
@@ -1029,7 +1029,7 @@ export async function getCertificationEvidenceInventory({
   readFileFn,
   existsFn = existsSync,
   now = new Date().toISOString(),
-  // b158a：生效车道表（null = 停用；声明列与派发同源）。
+  // 本次请求的车道表（null 仅对象注入缝的"无车道表"；声明列与派发同源）。
   lanesMergeDoc,
 } = {}) {
   const _readRegistry = readRegistryFn ?? readRegistry;

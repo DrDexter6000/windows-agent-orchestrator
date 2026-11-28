@@ -255,8 +255,7 @@ export async function lanesCommand(args, config) {
   const options = parseOptions(args);
   const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
 
-  // 一次调用恰读一次车道表：同一份表既做渲染权威、又交给合成器（不再有"成对/
-  // 配对"规则，也没有停用分支）。
+  // 一次调用恰读一次车道表：同一份表既做渲染权威、又交给合成器。
   const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   // 注册表不可用（缺失/旧格式待迁移/格式错误）与车道表的问题是两件事：注册表失败
   // 只记具名原因、车道表照常渲染（表本身健康就不能显示成 lanes_invalid）。

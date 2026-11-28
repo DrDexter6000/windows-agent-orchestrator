@@ -366,7 +366,7 @@ export async function resumeCommand(args, config) {
   const run = await manager.resume(runId, {
     runDir: options.runDir,
     registry: options.registry,
-    // b158a：前台 resume 的生效车道表（配对规则同 run 命令）。
+    // 前台 resume 的车道表（与 run 命令一样，一次调用读一次）。
     lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
   });
   if (!run) {
