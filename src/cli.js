@@ -71,7 +71,6 @@ import { parseOptions, loadPrompt, displayModel, resolveTargetCwd } from "./comm
 // Re-export：保持外部 import 路径（test/cli.test.js）不变。
 export { parseOptions, loadPrompt, displayModel, resolveTargetCwd };
 // buildDashboard / runsDashboardCommand 从 runs.js re-export（test/cli.test.js 依赖）。
-// 145a：runDashboardWeb 不再 re-export——顶层 dashboard 启动器直接从 commands/runs.js 导入。
 export { buildDashboard, runsDashboardCommand };
 // resolveArtifactPath 从 wao.js re-export（原 cli.js export，保持符号可见）。
 export { resolveArtifactPath };

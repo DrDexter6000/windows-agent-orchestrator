@@ -3,8 +3,7 @@
 // M12-8F: the single named resolver/normalizer for WAO-owned shared-state paths.
 //
 // Problem this closes: the global `wao` bin (one-time `npm link`) opens the
-// dashboard from any directory, but src/cli.js loadConfig() + runDashboardWeb
-// resolved config/default.json, config.runDir and config.registry from
+// dashboard from any directory, but src/cli.js loadConfig() resolved config/default.json, config.runDir and config.registry from
 // process.cwd(). Launched from a non-repo Home, the dashboard silently backed
 // itself with <Home>/runs + <Home>/config — an empty, wrong dashboard — instead
 // of the linked WAO checkout's real shared run/registry state.
@@ -13,11 +12,9 @@
 // (import.meta.url) and passes it to the CLI child as a child-only env value
 // (WAO_INSTALL_ROOT) — never argv, never a shell string. Only that opt-in env
 // redirects resolution; the legacy `npm run cli -- ...` path (no env) keeps
-// process.cwd() resolution byte-for-byte. The caller cwd is STILL the default
-// target for `wao dashboard`'s strict Git check; --cwd only chooses the directory
-// that must be a Git worktree (the per-run-directory /v2 board takes no project
-// filter from it); explicit --run-dir is still an explicit override that is never
-// rebased.
+// process.cwd() resolution byte-for-byte. `wao dashboard` needs no Git worktree:
+// --cwd (default: the caller cwd) only picks the board's initial project filter;
+// explicit --run-dir is still an explicit override that is never rebased.
 //
 // This module is intentionally pure (no process.env / process.cwd reads except
 // the explicit `env` arg default) and adds NO dependency.

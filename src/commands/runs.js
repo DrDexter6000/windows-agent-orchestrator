@@ -164,10 +164,6 @@ import { validateBoundedWaitTimeout } from "../application/timeoutPolicy.js";
 import { deliveryContinuableHint } from "../application/runContinue.js";
 // 第 120 批：谱系派生"被取代"（与 lead_preflight / 交付读面 / 回收同一份实现）。
 import { createLineageSupersession, declaredLineageRoot, supersessionCandidateGate } from "../application/lineageSupersession.js";
-// M12-8D: `wao dashboard` reuses the ownerDashboardServer boundary.
-// 第 145a 批：`runs dashboard --web` 退役，runDashboardWeb 只剩 `wao dashboard`
-// 一个调用方——原来只为旧路径保留的"非 Git 目录也能启动"的 fail-soft 分支、
-// 工作区证明与注册表读取随旧界面一起删除。
 import { proveWorkspaceRoot } from "../application/workspaceBinding.js";
 import { KNOWN_BACKENDS } from "../registry.js";
 // 第 137a 批：三条 CLI 入口委托的服务与其边界常量——与 MCP run_continue /

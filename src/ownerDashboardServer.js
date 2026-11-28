@@ -11,8 +11,10 @@
 //   - Bind EXACTLY to 127.0.0.1 — any other host is rejected BEFORE listen.
 //   - Port 0 (ephemeral) or an integer in 1024..65535 — anything else rejected
 //     BEFORE listen.
-//   - A random per-process bearer token is required for EVERY /api/* request.
-//     Compared in constant time; never echoed in any body or header.
+//   - A bearer is required for EVERY /api/* request except /api/session, which
+//     exchanges the one-time start code for a session token (resident instance);
+//     a random per-process token is also issued at construction. Compared in
+//     constant time; never echoed in any body or header.
 //   - GET only — every other method → 405 (Allow: GET). No CORS opt-in: OPTIONS
 //     is NOT preflight-handled and never sets Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at

@@ -22,8 +22,8 @@
 //     落地。MCP SDK 自己产生的错误（未知工具名、入参或出参校验）不经这一层。
 //   - 有意分行的报错用 linesError 构造（CLI：src/commands/run.js 派发选择器拒绝、
 //     delivery-spec 内层提示与把顶层命令名当 agentId 的提示，runs.js 的 runs wait
-//     用法，consult.js 的用法，observe.js 的 collect 指路，dashboard.js 的非 Git
-//     目录拒绝），或像 server.js 的 dispatchSelectorErrorText 一样返回行数组——
+//     用法，consult.js 的用法，observe.js 的 collect 指路，dashboard.js 的 stop
+//     未按时退出提示），或像 server.js 的 dispatchSelectorErrorText 一样返回行数组——
 //     渲染时各行分别转义后再用 "\n" 连接；其余报错里的换行一律显示为转义写法。
 //
 // 消费方：解析——src/registry.js（readRegistry）、src/dispatchResolution.js
