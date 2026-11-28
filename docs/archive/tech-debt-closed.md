@@ -197,3 +197,4 @@
 | TD-204 | 认证 caseId 仍以 label 为合并键，改名即换键，仅 warn-only 护栏在线未解耦 | 决定 0137：caseId 恒为条目 id（车道 id 或自包含条目 id），与显示用 label 分开 |
 | TD-387 | 合并停用（外来 `--registry`）时选车道用的表不一致：CLI `run`/`consult` 用空表，只能按 agent id 派；MCP `run_dispatch`/`run_consult` 用真实车道表；CLI 外来 `runs continue` 的谱系重解析也读真实表。行为与第 158a 批之前相同 | 决定 0137：任何路径的注册表都与本安装车道表合成，CLI 与 MCP 选车道用同一份表，没有"合并停用" |
 | TD-356 | 选车道规则在派发时看不到（carloha_fde 11-19 反馈）：429 后 Lead 照 workers 表派错车道，诊断不说下一条车道 | 第 156 批（决定 0134）：派发与会审结果带 Owner 规则原文与此刻高峰（`laneRules`），CLI 另打到 stderr；限流已写进现行规则；诊断点名下一条车道不做，与决定 0097、0134 否决的推荐器冲突，换不换车道归 Lead |
+| TD-388 | `laneOverrides` 里拼错的键被静默忽略：没有各 backend 的条目键清单可对 | 第 161 批：`src/registry.js` 按后端列出生效条目会读的键（每键注明谁读），`registry validate` 与 `doctor` 对写了 WAO 不读的键给提示（`_` 开头的当注释），不拦派发 |

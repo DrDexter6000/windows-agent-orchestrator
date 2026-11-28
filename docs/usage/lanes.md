@@ -11,7 +11,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 - **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring`、认证档位 `certification.profile`。改型号、effort、默认参数只改这里。
 - **`config/agents.json`（gitignored）**：这台机器的差异，两块——
-  - `laneOverrides`：键=车道 id（`{}` 即启用）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位。
+  - `laneOverrides`：键=车道 id（`{}` 即启用）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
   - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
 
 任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
