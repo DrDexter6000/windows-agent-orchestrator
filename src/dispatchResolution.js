@@ -436,7 +436,7 @@ export function lanesDocFromRaw(raw, { path = null } = {}) {
 // （laneOverrides）与自包含条目，车道是否启用、条目是否合法由 registry validate
 // （validateRegistryBlocks / 逐条 normalizeAgent）负责，没有第二份跨文件绑定校验。
 /**
- * 启用一条车道的**唯一提示文案：不要让人手写
+ * 启用一条车道的**唯一提示文案**：不要让人手写
  * `laneOverrides: {} `——有必需本机键的车道（zcode 的 binary、kimi 的 serveUrl 等）
  * 照做会让合成后的条目过不了 normalizeAgent，所有派发都失败。统一走 onboarding：
  * 它按 probeMachineWiring 的 requiredKeys 先核实/点名缺失的本机键。

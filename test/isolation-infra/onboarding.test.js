@@ -753,6 +753,18 @@ test("160 fix3：拒写原因只给条目 id + registry validate 指引（不猜
     assert.match(result.reason, /registry validate/);
     assert.ok(!result.reason.includes("TIMEOUT_SENTINEL"));
     assert.ok(!/entry\b/.test(result.reason), "不再用 entry 猜测字段");
+
+    // 多于三个坏条目：只列前三个并给总数，指引仍在且只出现一次。
+    const bad = { backend: "codex", cwd: ".", waitTimeout: "TIMEOUT_SENTINEL" };
+    writeFileSync(target, JSON.stringify({ laneOverrides: { astra: {} }, agents: { m1: bad, m2: bad, m3: bad, m4: bad } }, null, 2) + "\n", "utf8");
+    const many = await runOnboarding({
+      lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: target,
+      reliabilitySummaryPath: join(dir, "summary.json"), apply: true, agentId: "sol",
+    });
+    assert.equal(many.outcome, "refused");
+    assert.match(many.reason, /等 4 项/);
+    assert.equal(many.reason.split("registry validate --registry").length - 1, 1, "指引只出现一次");
+    assert.ok(!many.reason.includes("TIMEOUT_SENTINEL"));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

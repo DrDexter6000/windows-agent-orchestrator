@@ -1110,14 +1110,17 @@ export async function runOnboarding({
     }
     if (plan.added) {
       // 改后校验与 registry validate 同一套（块级 + 逐条硬校验 + 角色合同文件）。
-      // S2：拒绝原因只给条目 id 与字段名（不接错误原文/值）。
-      const validationProblems = validatePlannedRegistry(plan.doc, lanesDoc, targetRegistryPath);
+      // 拒绝原因只给出问题的条目 id，具体原因指向 registry validate（不接错误原文/值）。
+      const validationProblems = validatePlannedRegistry(plan.doc, lanesDoc);
       if (validationProblems.length > 0) {
+        const shown = validationProblems.slice(0, 3).join("；")
+          + (validationProblems.length > 3 ? ` 等 ${validationProblems.length} 项` : "");
         return finalize({
           outcome: "refused", selected: true, needsSelection: false, candidates, registry: null,
           plan: planSummary,
           mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
-          writes, reason: "registry validate 同口径校验未过：" + validationProblems.slice(0, 3).join("；"),
+          writes,
+          reason: `registry validate 同口径校验未过：${shown}；详细原因用 npm run cli -- registry validate --registry "${escapeControlChars(targetRegistryPath)}" 查看`,
         });
       }
       const nextContent = JSON.stringify(plan.doc, null, 2) + "\n";
@@ -1219,22 +1222,18 @@ function buildPlanSummary(plan) {
 }
 
 /** 改后校验：registry validate 同一套（块级 + 逐条 + 角色合同文件）。
- * 失败只回**条目 id**（转义后）与固定指引；具体原因由用户跑 registry validate 查看
- *（诊断命令允许显示原因；这里不接错误原文/配置值）。 */
-function validatePlannedRegistry(doc, lanesDoc, registryPath) {
+ * 失败只回问题所在（块级、合成、或转义后的条目 id），不接错误原文/配置值；
+ * 具体原因由调用方指向 registry validate（诊断命令允许显示原因）。 */
+function validatePlannedRegistry(doc, lanesDoc) {
   const out = [];
-  const guidance = `详细原因用 npm run cli -- registry validate --registry "${escapeControlChars(registryPath)}" 查看`;
-  const block = validateRegistryBlocks(doc, lanesDoc);
-  if (block.issues.length > 0) out.push("注册表块级配置错误——" + guidance);
+  if (validateRegistryBlocks(doc, lanesDoc).issues.length > 0) out.push("注册表块级配置错误");
   let handle = null;
   try { handle = registryFromDoc(doc, lanesDoc); } catch {
-    return [...out, "注册表合成失败——" + guidance];
+    return [...out, "注册表合成失败"];
   }
   for (const [id, entry] of handle.effectiveEntries()) {
-    const role = validateEntryWithRole(id, entry);
-    if (role.issues.length > 0) out.push(escapeControlChars(id));
+    if (validateEntryWithRole(id, entry).issues.length > 0) out.push(escapeControlChars(id));
   }
-  if (out.length > 0) out.push(guidance);
   return out;
 }
 
