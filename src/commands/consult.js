@@ -528,6 +528,20 @@ function emitConsultWaitResult({ consultId, result, format, allTerminal, waitedM
   printConsultNextStep(nextStep);
 }
 
+/** consult wait 的位置参数：跳过旗标与带值旗标的值（--until-settled 不带值）。 */
+function consultWaitPositionals(args) {
+  const valueFlags = new Set(["--wait-ms", "--format", "--cwd", "--run-dir"]);
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith("--")) {
+      if (valueFlags.has(args[i])) i += 1;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return out;
+}
+
 async function consultWaitCommand(args, config, deps = {}) {
   const consultId = args.find((a) => !a.startsWith("--"));
   if (!consultId) {
@@ -546,6 +560,11 @@ async function consultWaitCommand(args, config, deps = {}) {
   }
   if (options.untilSettled !== undefined && options.waitMs !== undefined) {
     throw new Error("consult wait: --until-settled and --wait-ms are mutually exclusive");
+  }
+  // 一次只等一场：多出的位置参数明确拒绝（以前只取第一个、其余静默忽略）。
+  const extraIds = consultWaitPositionals(args).slice(1);
+  if (extraIds.length > 0) {
+    throw new Error(`consult wait takes exactly one <consultId>; extra argument(s): ${extraIds.join(" ")} (wait for each consult with its own command)`);
   }
   const consultsDir = resolveConsultsDir(options, config);
   const runDir = options.runDir ?? config?.runDir ?? "runs";

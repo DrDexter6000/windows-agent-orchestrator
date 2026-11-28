@@ -2476,6 +2476,22 @@ const SETTLED_OUTCOME = {
   settlement: { status: "settled", reason: "no_delivery_requested", facts: { state: "completed", terminal: true } },
 };
 
+test("consult wait 只收一个 consultId：多给的编号明确拒绝，不静默只等第一个", async () => {
+  const a = "consult_20261002120000000abc123";
+  const b = "consult_20261002120000000def456";
+  await withExitCode(async () => {
+    await assert.rejects(
+      () => consultCommand(["wait", a, b, "--until-settled"], {}, {}),
+      /consult wait takes exactly one <consultId>; extra argument\(s\): consult_20261002120000000def456/,
+    );
+    await assert.rejects(
+      () => consultCommand(["wait", a, "--wait-ms", "200000", b], {}, {}),
+      /extra argument\(s\): consult_20261002120000000def456/,
+      "带值旗标的值不算位置参数，其后的编号才算多出",
+    );
+  });
+});
+
 test("SETTLE-1: --until-settled 与 --wait-ms 同用被拒；布尔旗标带值也拒（含旗标写在 consultId 之前的吞词形状）", async () => {
   const consultId = "consult_20261002120000000abc123";
   await withExitCode(async () => {
