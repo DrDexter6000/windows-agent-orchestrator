@@ -10,7 +10,7 @@
 //       （父候选 undecided 被续接出子轮时树已切 wao/<childRunId> ⇒ not_tip 跳过，
 //       绝不删掉子轮正使用的树——opus/sol 同款反例）；
 //     ②路径证明——目标路径唯一来自本 run 绑定的 run.started.worktreePath，
-//       且 lstat 非符号链接/junction（rmSync 兜底会穿透 reparse 目标——sol），
+//       且 lstat 非符号链接/junction（根是链接时证明不了归属——sol），
 //       且父目录名 === .wao-worktrees（段级、大小写折叠）；
 //     ③独立释放——Part B 不被 Part A 的任何提前返回挡住（无会话/无能力/注册表
 //       故障都只影响 A；两段各自独立 try，一段失败不影响另一段——sol）；
@@ -135,7 +135,7 @@ export function worktreeReleaseVerdict({
   const parentName = pidx >= 0 ? parent.slice(pidx + 1) : parent;
   if (parentName.toLowerCase() !== ".wao-worktrees") return "unproven_path";
   // 路径证明②：非符号链接/junction（Node lstat 对 junction 报 isSymbolicLink——
-  // rmSync 兜底会穿透 reparse 目标，sol 反例）。
+  // 根是链接时证明不了归属，sol 反例）。
   let st;
   try {
     st = lstatFn(worktreePath);

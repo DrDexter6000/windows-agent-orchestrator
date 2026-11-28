@@ -29,16 +29,16 @@ Owner 当天提出，画像要有 Lead 参与、不断进化，并进入 Lead �
        - `official`：必须带 `evidence`（官方出处或链接），不带 `n`；
        - `owner`：不带 `n`，`evidence` 可选。
    - 刻度只写在文件顶层的 `scale`：5 是名册里最强、可独立承担；4 强，偶有遗漏；3 堪用，需常规会审；2 弱，需重点把关；1 不适合。打分对象是车道，即模型、harness 与档位的组合。
-   - `cost`：一段文字，写计费方式、额度、高峰。额度与高峰的事实只写在这里。不打性价比星。
+   - `cost`：一段文字，写计费方式与额度，额度的事实只写在这里（高峰改写 `peak`，0097 修订）。不打性价比星。
    - `caveats`：至多 4 条使用注意事项，包括性情一类的行为特点；Owner 的原话标"（Owner）"。
    - `ratedAgainst`：打分时的车道身份（backend、modelId、providerID、effort）。有已评格时必填，全部未评时为 null。
-   - `reviewPending`：可选的一句话，用于 Lead 得知 harness 升级或同 id 换模型的情况。
+   - `reviewPending`：已由 0135 退役。
    - 保留 `contextWindow`、`multimodal`、`effortNote`。`concurrencyNote` 只写并发实测。删去 `profile` 和 `suggestedUses`。
 2. **待复核。** 满足下面任一条件，该车道即为待复核：
    - `ratedAgainst` 与 `config/lanes.json` 的当前声明不一致（比对沿用 `laneAxes` 的空值归一）；
-   - 写了 `reviewPending`。
+   - （原第二条 `reviewPending` 已由 0135 退役。）
 
-   全部未评的车道不参与身份比对。删掉 `reviewPending` 并不能消除"身份不一致"。只有已评格都按新身份处理过（重测，或改回未评），才可以更新 `ratedAgainst`。
+   全部未评的车道不参与身份比对。只有已评格都按新身份处理过（重测，或改回未评），才可以更新 `ratedAgainst`。
 3. **迁移。** 总分不拆成分项分，也不取整。没有分项依据的格留空。旧 profile 不再单设一句定位：
    - 能力描述经 Owner 确认后，换成 `owner` 格；
    - 价格并入 `cost`；
@@ -64,10 +64,10 @@ Owner 当天提出，画像要有 Lead 参与、不断进化，并进入 Lead �
    - Lead 可以给未评格首次打 `measured`，也可以凭证据更新 `measured` 格。提交说明写明旧值、新值和依据，汇报时告诉 Owner，Owner 可以否决。
    - `owner` 格：实测覆盖到的维度以实测为准，Owner 特别标注的除外，见 0092。
    - Owner 可以改写任何一格。
-   - `official` 格、`cost`、`caveats`、`ratedAgainst`、`reviewPending` 以及其余事实字段，由 Lead 凭出处维护；Owner 原话与标注的处理见 0092。
+   - `official` 格、`cost`、`caveats`、`ratedAgainst` 以及其余事实字段，由 Lead 凭出处维护；Owner 原话与标注的处理见 0092。
    - 防偏：样本量随格记录；未评不扣分；长期未评的车道，由 Lead 安排小样本试用。
 7. **预算。** wire 冻结线在本批重冻，硬顶 94,532 B 不动。description 与 hostVisible 的冻结线不抬：description 里提到 lanes 的那几个字，要靠压缩原句等量腾出来。
-8. **版本巡检。** `docs/certification-runbook.md` 的巡检收尾加一项：升级或换代的车道写 `reviewPending`。
+8. **版本巡检。** `docs/certification-runbook.md` 的巡检收尾加一项：升级或换代的车道复核画像（0135 起不写标记，换型号或 effort 按 `ratedAgainst` 自动标待复核）。
 
 ## 否决的备选
 
@@ -83,7 +83,7 @@ Owner 当天提出，画像要有 Lead 参与、不断进化，并进入 Lead �
 ## 已知边界
 
 - 星级仍是判断，各车道接的任务难度不同。跨车道比较时看 `note`，完整依据看 `wao lanes`。
-- 同 id 换模型从配置上察觉不到，只能靠 `reviewPending`。
+- 同 id 换模型由 `ratedAgainst` 与车道表比对察觉（0135、0136）。
 - 长会话或上下文压缩之后，Lead 规划新批次前应重看 `lead_preflight` 或 `wao lanes`。
 - 宿主私有记忆里另存的车道事实，由宿主迁进 `config/lane-traits.json`，记忆里只留指针。
 

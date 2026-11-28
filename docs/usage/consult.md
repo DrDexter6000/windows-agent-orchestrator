@@ -55,7 +55,7 @@ malformed 不惩罚）。半结构化回复（某问藏在散文里）不做句�
 
 **审查口径与轮次**：每席固定会审合同带一句审查口径——以全局为重，边缘或概率极小的问题可以提，但要在条首标【边缘】并写明触发条件与可能性。会审轮数没有上限：再审与否由 Lead 独立思考、客观判断必要性和 ROI；第 3 轮起的提醒是请 Lead 掂量，不是上限。轮次由 WAO 算（算法只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计，被审转录读不出时记 `roundMayBeLow`；`--follows <consultId>`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 3 轮起，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，不改结论与退出码。`consult show --seat` / `--out-dir` 与按席分页是原文出口，不带提醒。
 
-**名字与车道规则（决定 0134）**：结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一次车道规则、每席一行车道事实，MCP 创建回执带 `laneRules`，放不下 8 KiB 时换成带原因的 `rules: null`。
+**名字与车道规则（决定 0134）**：结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一次车道规则、每席一行车道事实，MCP 创建回执带 `laneRules`（放不下 8 KiB 时换成带原因的 `rules: null`），CLI `--format json` 结果也带。
 
 **审查会审的结论字段（决定 0128"声明即合同"）**：要每席给出机械可读的结论，
 照抄这套写法——声明闭集字段 `fields: {"Q1": ["PASS","PASS_WITH_NOTES","FIX_FIRST"]}`

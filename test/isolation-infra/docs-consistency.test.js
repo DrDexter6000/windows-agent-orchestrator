@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { TOOLS } from "../../src/mcp/toolSurface.js";
 import { readUsageDocs, usagePageFiles } from "../_usageDocs.mjs";
 import { CONTINUE_REJECTION_REASONS } from "../../src/application/runContinue.js";
+import { CONTINUABLE_OFF_REASONS } from "../../src/application/runDispatch.js";
 import {
   extractManualPointers,
   fenceMarkerOf,
@@ -945,6 +946,18 @@ test("派发页列出的 run_continue 拒绝原因与代码闭集 CONTINUE_REJEC
   const snakeCodes = [...line.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((m) => m[1]);
   const unknown = snakeCodes.filter((code) => !CONTINUE_REJECTION_REASONS.includes(code));
   assert.deepEqual(unknown, [], "派发页列了代码闭集里没有的拒绝原因");
+});
+
+test("派发页列出的 continuableOff 原因与代码闭集 CONTINUABLE_OFF_REASONS 一致", () => {
+  const line = readFileSync(join(ROOT, "docs/usage/dispatch.md"), "utf8").split("\n")
+    .find((l) => l.startsWith("continuable 续谱根"));
+  assert.ok(line, "docs/usage/dispatch.md 缺 continuable 续谱根段");
+  const listed = line.match(/`continuableOff`（([^）]*)）/);
+  assert.ok(listed, "派发页缺 continuableOff 原因清单");
+  const codes = [...listed[1].matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1])
+    .filter((code) => code !== "foreground");
+  assert.deepEqual([...codes].sort(), [...CONTINUABLE_OFF_REASONS].sort(),
+    "派发页的 continuableOff 清单与 runDispatch.js 的 CONTINUABLE_OFF_REASONS 不一致（CLI 前台的 foreground 另记）");
 });
 
 test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {

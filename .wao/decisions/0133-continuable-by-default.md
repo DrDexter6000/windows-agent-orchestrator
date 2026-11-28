@@ -21,7 +21,7 @@
    - 有绑定工作区，且能证明它是 Git 顶层（与 `run_continue` 同一个证明函数；子目录、非 Git 目录都按 `no_workspace` 关闭）；
    - 没有按次的 `model`/`reasoning` 覆盖（它们与谱系互斥）；
    - 后端声明 `supportsSessionReuse`；
-   - 后端说当前环境能建立会话复用（`sessionReuseUnavailableReason()` 为 null；claude-code 没有长期令牌时为 `token_required`）；带上谱系参数后 runner 参数预算与后端的 worker 启动预算（含 `correctable` 参数）都不超限；谱系槽可用（不忙、存储可写）。预算先做预判，以真实检查为准：写槽之后真实检查超限、或 runId 仲裁拒绝时，自动模式按内容撤回自己的槽，改按不可续照常派发。
+   - 后端说当前环境能建立会话复用（`sessionReuseUnavailableReason()` 为 null；claude-code 没有长期令牌时为 `token_required`）；带上谱系参数后 runner 参数预算与后端的 worker 启动预算（含 `correctable` 参数）都不超限；谱系槽可用（不忙、存储可写）。预算先做预判，以真实检查为准：写槽之后真实检查超限时，自动模式按内容撤回自己的槽，改按不可续照常派发；runId 仲裁拒绝时同样撤槽，派发按普通派发的结局收口（报冲突或不受理）。
 
    任一不满足就静默关闭，派发照常，与非续修派发逐字节相同；所有判定都在写谱系槽之前。自动关闭不能把原本能派的任务变成派不出去或启动后才失败。能力判定用已构造的后端，不看调用方是否传了能力解析器。谱系身份用证明过的工作区根，首轮与 `run_continue` 同源（以前相对路径、目录名大小写、junction 时两边对不上，claude-code 会 `--resume` 到不存在的会话）；这同样适用于显式 `true`，它对非 Git 顶层的工作区改为派发时就拒绝。
 3. **回显。** 派发结果带 `continuable`（布尔）。缺省下带交付却没开成时，再带 `continuableOff`，取闭集 `no_workspace | override | backend_unsupported | session_reuse_unavailable | argv_budget | lineage_slot_unavailable`（顺序即判定先后）；CLI 前台另有 `foreground`。Lead 读结果就知道能不能续，不靠记参数。

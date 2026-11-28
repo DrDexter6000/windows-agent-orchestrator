@@ -9,7 +9,7 @@
 //     新到旧，不截断，**全部分支名**（`wao/run_…`，不管 runId 形状是否合法）。分支帽
 //     的计数口径与 dispatchResourceAdvisory 一致：违反形状的同前缀分支也占帽。
 //   listRunBranchRunIds(execGitFn, repoRoot) → Promise<runId[]>（async）：同一份枚举里
-//     只留合法 runId 的（待办归类用；读模型要全量）。不截断——查看/归类由调用方负责。
+//     只留合法 runId 的（Owner 读模型用；leadOpenItems 用全量枚举自己筛）。不截断——查看/归类由调用方负责。
 //     git 失败原样抛出（拒绝），怎么处置由调用方决定：leadOpenItems 给一行"分支账
 //     读不出"固定文案，读模型记 unknown。同步与异步执行器都能用（内部一律 await）。
 //   runCreatedAtMs(runId) → epoch ms|null：runId 内的创建时刻（第 147 批修正：从

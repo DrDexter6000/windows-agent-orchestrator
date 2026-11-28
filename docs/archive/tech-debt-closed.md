@@ -196,3 +196,4 @@
 | TD-386 | worker 看不到交付验证命令：交付合同只带 allowedPaths，worker 只能猜验证范围（第 154、155 批） | 第 157 批：开始、续修与 resume 时在任务正文末尾附 WAO 将跑的验证命令（单行 JSON，setup 在前，可选超时）；不进角色/交付合同与 `prompt.sent`，启动预算预判看同一正文 |
 | TD-204 | 认证 caseId 仍以 label 为合并键，改名即换键，仅 warn-only 护栏在线未解耦 | 决定 0137：caseId 恒为条目 id（车道 id 或自包含条目 id），与显示用 label 分开 |
 | TD-387 | 合并停用（外来 `--registry`）时选车道用的表不一致：CLI `run`/`consult` 用空表，只能按 agent id 派；MCP `run_dispatch`/`run_consult` 用真实车道表；CLI 外来 `runs continue` 的谱系重解析也读真实表。行为与第 158a 批之前相同 | 决定 0137：任何路径的注册表都与本安装车道表合成，CLI 与 MCP 选车道用同一份表，没有"合并停用" |
+| TD-356 | 选车道规则在派发时看不到（carloha_fde 11-19 反馈）：429 后 Lead 照 workers 表派错车道，诊断不说下一条车道 | 第 156 批（决定 0134）：派发与会审结果带 Owner 规则原文与此刻高峰（`laneRules`），CLI 另打到 stderr；限流已写进现行规则；诊断点名下一条车道不做，与决定 0097、0134 否决的推荐器冲突，换不换车道归 Lead |

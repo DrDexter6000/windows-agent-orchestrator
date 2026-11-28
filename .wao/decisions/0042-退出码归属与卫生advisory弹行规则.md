@@ -19,4 +19,5 @@ Lead 体验复盘批（TD-202/TD-203）暴露两个治理面问题，Owner 于 2
 
 - 状态文件（上次弹出的计数）落 `%LOCALAPPDATA%\wao\dispatch-advisory-<repoHash>.json`，只存两个整数；读失败 → 视为变化保守弹一次（状态损坏不吃掉信号），写失败 → 静默（下次重弹）。
 - advisory 行文案不变（两计数 + hygiene 指路）；fail-open 纪律不变。
+  - 修订（2026-11-24，第 147 批）：行尾指路改为 `wao worktree reclaim` 与手册的批量清退规程（经 MCP 到宿主项目时没有 `npm run hygiene`）；MCP 派发受理回执的 `nextStep` 也带这一行，放不下就不带。
 - 实施批：dispatchResourceAdvisory 三次子进程（+rev-parse 作状态键）；决定 0042 测试三钉（变化/超帽/只降）。
