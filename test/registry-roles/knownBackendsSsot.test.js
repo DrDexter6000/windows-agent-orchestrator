@@ -53,18 +53,14 @@ test("TD-161: unknown-backend 报错逐名列出闭集全部成员 + Owner decis
   assert.ok(err.message.includes("qwen-cli"), "坏值本身回显（既有行为）");
 });
 
-test("TD-161 SSOT 钉: commands/registry.js 无本地闭集字面量且 import 自 core", async () => {
+test("TD-161 SSOT 钉: commands/registry.js 无本地闭集字面量（backend 闭集只在 src/registry.js）", async () => {
   const src = await readFile(COMMANDS_REGISTRY_URL, "utf8");
   // 只钉"数组字面量形态"（闭集成员字面量相邻出现）——单独的成员名
-  // 字符串比较（check/validate 的分支判断）是合法存在的。
+  // 字符串比较（check/validate 的分支判断）是合法存在的。validate 的未知
+  // backend 判定走 normalizeAgent，commands 层不需要持有闭集。
   assert.doesNotMatch(
     src,
     /"claude-code"\s*,\s*"codex"\s*,\s*(?:"deepseek-acp"|"kimi-web"|"zcode")/,
     "commands 层不得再持有闭集数组字面量（SSOT 在 src/registry.js）",
-  );
-  assert.match(
-    src,
-    /import\s*\{[^}]*\bKNOWN_BACKENDS\b[^}]*\}\s*from\s*"\.\.\/registry\.js"/,
-    "KNOWN_BACKENDS 必须 import 自 ../registry.js（commands → core 下向边）",
   );
 });

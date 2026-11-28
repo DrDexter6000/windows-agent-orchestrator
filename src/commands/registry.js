@@ -3,7 +3,7 @@
 // TD-98 阶段 1：registry 命令族从 cli.js 拆出（行为不变，纯搬迁）。
 //
 // 依赖：
-//   - 外部模块：../registry.js（normalizeAgent/KNOWN_BACKENDS 等）
+//   - 外部模块：../registry.js（registryFromDoc/validateRegistryBlocks 等）
 //   - 共享工具：./shared.js（parseOptions，纯函数）
 //   - node built-in：fs/promises（readFile）、path（join/resolve）
 

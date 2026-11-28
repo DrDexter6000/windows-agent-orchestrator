@@ -217,7 +217,7 @@ test("TD-256 doctor：5b User 作用域臂修复——承重 env 经 userEnvRead
     const check = checks.find((c) => c.name === `env_lb_probe_${LB}`);
     assert.ok(check, `出现 env_lb_probe_${LB} 条目`);
     assert.ok(check.detail.includes("已解析"), `User 作用域命中已解析：${check.detail}`);
-    assert.ok(check.detail.includes("user-env"), `来源=user-env：${check.detail}`);
+    assert.equal(check.pass, true, `User 作用域命中即就绪：${check.detail}`);
     assert.ok(!check.detail.includes("三级解析均缺失"), "不得再误报三级缺失（死臂回归）");
   } finally {
     if (prevVar === undefined) delete process.env[LB];
