@@ -11,7 +11,9 @@
 //   - 车道表不可用（结构/缺失/四轴不合法）→ lanes_merge_unavailable，不回退；
 //   - 任意注册表路径都合成（没有"外来注册表停用"分支）；
 //   - 仍保留的纯函数面：mergeLaneAxes（迁移对拍基线）、validateLaneAxesIssues、
-//     pairedDefaultRegistryPath、modelPolicyEqual、车道指纹 / matchedCertRecord。
+//     pairedDefaultRegistryPath、modelPolicyEqual、车道指纹 / matchedCertRecord；
+//   - TD-388：写了该 backend 键清单之外的键 → validateRegistryBlocks 的 INFO
+//     （不进 issues；清单完整性、LANE_WIRING_KEYS 后端读者断言、控制字符转义）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -25,8 +27,11 @@ import {
   normalizeAgent,
   readRegistry,
   LANE_OVERRIDE_FORBIDDEN_KEYS,
+  KNOWN_BACKENDS,
+  entryKeysOfBackend,
+  BACKEND_EXTRA_ENTRY_KEYS,
 } from "../../src/registry.js";
-import { validateLanesStructure } from "../../src/dispatchResolution.js";
+import { validateLanesStructure, LANE_WIRING_KEYS } from "../../src/dispatchResolution.js";
 import { matchedCertRecord } from "../../src/runManager.js";
 import { laneFingerprint as laneFingerprintOf } from "../../src/application/identityProjection.js";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -233,6 +238,168 @@ test("160 退役覆盖：laneOverrides 键不在车道表 → 不生效（不产
   assert.match(check.infos[0], /retired/);
   assert.match(check.infos[0], /unknown_lane/);
 });
+
+// ── TD-388：写了 WAO 不读的键 → validate INFO（不进 issues） ────────────────
+
+const TD388_CLAUDE_LANE = {
+  id: "opus", backend: "claude-code", model: { id: "claude-opus-5-5" },
+  reasoning: { effort: "high" }, wiring: { args: ["--dangerously-skip-permissions"] },
+  certification: { profile: "delta" },
+};
+const TD388_CODEX_LANE = {
+  id: "astra", backend: "codex", model: { id: "gpt-astra" },
+  reasoning: { effort: "high" }, wiring: {},
+  certification: { profile: "delta" },
+};
+
+test("TD-388：claude-code 车道覆盖写 arg（拼错）→ 恰一条 INFO 点名 arg 并列出该车道读的键（含 args）", () => {
+  const lanes = lanesDocOf([TD388_CLAUDE_LANE]);
+  const check = validateRegistryBlocks({ laneOverrides: { opus: { arg: [] } }, agents: {} }, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.equal(check.infos.length, 1, `恰好一条 info，实际：${JSON.stringify(check.infos)}`);
+  assert.match(check.infos[0], /^laneOverrides\["opus"\] 里的键 "arg" WAO 不读，写了不生效/);
+  assert.match(check.infos[0], /claude-code 车道读的键：/);
+  const listed = check.infos[0].match(/读的键：([^；]+)；/)[1].split("、");
+  assert.ok(listed.includes("args"), `读键清单须含 args（关 --dangerously-skip-permissions 的正确拼法）：${check.infos[0]}`);
+  assert.match(check.infos[0], /以 _ 开头的键当注释/);
+});
+
+test("TD-388：claude-code 车道覆盖写 args/env/cwd 与 _comment_x → 没有不读键 INFO", () => {
+  const lanes = lanesDocOf([TD388_CLAUDE_LANE]);
+  const check = validateRegistryBlocks({
+    laneOverrides: { opus: { args: [], env: {}, cwd: "D:/w", _comment_x: "为什么清空" } },
+    agents: {},
+  }, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.deepEqual(check.infos, []);
+});
+
+test("TD-388：codex 车道覆盖写 args → 报（codex buildArgs 自拼命令行，不读条目 args）", () => {
+  const lanes = lanesDocOf([TD388_CODEX_LANE]);
+  const check = validateRegistryBlocks({ laneOverrides: { astra: { args: ["--x"] } }, agents: {} }, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.equal(check.infos.length, 1);
+  assert.match(check.infos[0], /laneOverrides\["astra"\] 里的键 "args" WAO 不读/);
+  assert.match(check.infos[0], /codex 车道读的键：/);
+  const listed = check.infos[0].match(/读的键：([^；]+)；/)[1].split("、");
+  assert.ok(listed.includes("prependArgs"), "codex 清单列 prependArgs");
+  assert.ok(!listed.includes("args"), "codex 不读 args——清单不得列 args");
+});
+
+test("TD-388：kimi 车道覆盖写 serveUrl/kimiHome/serveWorkspaceDir → 不报；写 serveURL（大小写拼错）→ 报", () => {
+  const lanes = lanesDocOf([KIMI_LANE]);
+  const good = validateRegistryBlocks({
+    laneOverrides: { kimi: { serveUrl: "http://127.0.0.1:1", kimiHome: "D:/k", serveWorkspaceDir: "D:/w" } },
+    agents: {},
+  }, lanes);
+  assert.deepEqual(good.issues, []);
+  assert.deepEqual(good.infos, []);
+  const bad = validateRegistryBlocks({ laneOverrides: { kimi: { serveURL: "http://127.0.0.1:1" } }, agents: {} }, lanes);
+  assert.equal(bad.infos.length, 1);
+  assert.match(bad.infos[0], /"serveURL"/);
+});
+
+test("TD-388：agents 自包含条目写错键 → 恰一条 INFO 列出全部不读键，开头 agents[\"<id>\"]；id/seatRole 各按去重规则", () => {
+  const lanes = lanesDocOf([TD388_CODEX_LANE]);
+  const check = validateRegistryBlocks({
+    laneOverrides: {},
+    agents: { experiment: { backend: "codex", cwd: "D:/e", model: { id: "g" }, args: ["--x"], credentialEnv: "X" } },
+  }, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.equal(check.infos.length, 1, `每条目恰一条 info 列全部不读键：${JSON.stringify(check.infos)}`);
+  assert.match(check.infos[0], /^agents\["experiment"\] 里的键 "args"、"credentialEnv" WAO 不读/);
+  assert.match(check.infos[0], /codex 条目读的键：/);
+  // 条目自带的 id 不生效：值=键名时没有别的提示 → 按未知键报
+  const withId = validateRegistryBlocks({
+    laneOverrides: {},
+    agents: { experiment: { backend: "codex", cwd: "D:/e", id: "experiment" } },
+  }, lanes);
+  assert.equal(withId.infos.length, 1);
+  assert.match(withId.infos[0], /"id"/);
+  // 值≠键名时 commands/registry.js 已有专门 warning（id 不一致）→ 不重复报
+  const mismatched = validateRegistryBlocks({
+    laneOverrides: {},
+    agents: { experiment: { backend: "codex", cwd: "D:/e", id: "someone_else" } },
+  }, lanes);
+  assert.deepEqual(mismatched.infos, []);
+  // seatRole 已有弃用 advisory（commands/registry.js）→ 不重复报
+  const withSeatRole = validateRegistryBlocks({
+    laneOverrides: {},
+    agents: { experiment: { backend: "codex", cwd: "D:/e", seatRole: "adversarial" } },
+  }, lanes);
+  assert.deepEqual(withSeatRole.infos, []);
+});
+
+test("TD-388：覆盖写 backend → 只有四轴 issue，没有不读键 INFO；条目级 certification（无处读）→ 报", () => {
+  const lanes = lanesDocOf([TD388_CLAUDE_LANE]);
+  const forbidden = validateRegistryBlocks({ laneOverrides: { opus: { backend: "codex" } }, agents: {} }, lanes);
+  assert.equal(forbidden.issues.length, 1);
+  assert.match(forbidden.issues[0], /四轴与认证档位只从车道表来/);
+  assert.deepEqual(forbidden.infos, [], "四轴键已有专门 issue，不出新 info");
+  const cert = validateRegistryBlocks({
+    laneOverrides: {},
+    agents: { experiment: { backend: "codex", cwd: "D:/e", certification: { profile: "delta" } } },
+  }, lanes);
+  assert.deepEqual(cert.issues, []);
+  assert.equal(cert.infos.length, 1);
+  assert.match(cert.infos[0], /"certification"/);
+});
+
+test("TD-388：键名带控制字符 → INFO 里是转义后的样子（不伪造一行）", () => {
+  const lanes = lanesDocOf([TD388_CLAUDE_LANE]);
+  const check = validateRegistryBlocks({ laneOverrides: { opus: { "arg\nx": [] } }, agents: {} }, lanes);
+  assert.equal(check.infos.length, 1);
+  assert.ok(check.infos[0].includes("arg\\nx"), `控制字符须转义为可见写法：${JSON.stringify(check.infos[0])}`);
+  assert.ok(!check.infos[0].includes("arg\nx"), "原样控制字符不得出现");
+});
+
+test("TD-388：键清单完整性——每个 KNOWN_BACKENDS 成员一项、无重复、含公共键", () => {
+  for (const backend of KNOWN_BACKENDS) {
+    const keys = entryKeysOfBackend(backend);
+    assert.ok(Array.isArray(keys) && keys.length > 0, `${backend} 在清单里必须有一项`);
+    assert.equal(new Set(keys).size, keys.length, `${backend} 清单无重复键`);
+    for (const common of [
+      "backend", "cwd", "model", "reasoning", "waitTimeout", "systemPrompt", "sessionReuse", "scorecard",
+      "provider", "isolation", "silentTimeout", "tokenBudget", "tokenBudgetMultiplier",
+    ]) {
+      assert.ok(keys.includes(common), `${backend} 清单含公共键 ${common}`);
+    }
+  }
+  assert.equal(entryKeysOfBackend("no-such-backend"), null);
+});
+
+test("TD-388：续修一——控制面键 isolation/silentTimeout/tokenBudget/tokenBudgetMultiplier 写在覆盖里不报", () => {
+  const lanes = lanesDocOf([TD388_CLAUDE_LANE]);
+  const check = validateRegistryBlocks({
+    laneOverrides: {
+      opus: {
+        isolation: "worktree",
+        silentTimeout: 60000,
+        tokenBudget: 200000,
+        tokenBudgetMultiplier: 150,
+      },
+    },
+    agents: {},
+  }, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.deepEqual(check.infos, [], `四个控制面键都是 WAO 读的键，不得报不读：${JSON.stringify(check.infos)}`);
+});
+
+test("TD-388：LANE_WIRING_KEYS 读者普查——五键有后端读者；sessionReuse 只有控制面读者（如实钉）", () => {
+  const extrasMembers = (key) => KNOWN_BACKENDS
+    .filter((backend) => Object.keys(BACKEND_EXTRA_ENTRY_KEYS[backend]).includes(key));
+  assert.deepEqual(extrasMembers("args"), ["claude-code", "deepseek-acp", "zcode"], "args 的后端读者");
+  assert.deepEqual(extrasMembers("env"), ["claude-code", "codex", "deepseek-acp", "zcode"], "env 的后端读者");
+  assert.deepEqual(extrasMembers("credentialEnv"), ["deepseek-acp"]);
+  assert.deepEqual(extrasMembers("tokenEnv"), ["kimi-web"]);
+  assert.equal(extrasMembers("cwd").length, 0, "cwd 在公共键段（进程式 spawn cwd / kimi 会话 cwd，全部后端消费）");
+  for (const backend of KNOWN_BACKENDS) assert.ok(entryKeysOfBackend(backend).includes("cwd"));
+  // 不成立（如实钉，不硬改清单凑通过）：sessionReuse 没有任何后端文件读者——
+  // 它由控制面读：registry.js normalizeAgent 闭集校验与
+  // dispatchResolution.effectiveSessionReuse 的续接路由（清单公共键段承载）。
+  assert.deepEqual(extrasMembers("sessionReuse"), []);
+});
+
 
 test("160 校验：矩阵行悬空 / 指向车道 / 一个自包含条目多行 都是配置错误", () => {
   const lanes = lanesDocOf([ZCODE_LANE]);

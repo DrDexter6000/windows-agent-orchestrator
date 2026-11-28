@@ -1300,3 +1300,53 @@ test("TD-319: worktree reclaim 自己打的拒绝明细里，计划带进来的�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ── TD-388：写了 WAO 不读的键 → registry validate 的 ℹ INFO（不进 issues） ─────
+
+test("TD-388: registry validate 对写了不读键的覆盖出 ℹ INFO——JSON infos 携带，退出码与 valid 不变", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-registry-unknown-key-"));
+  try {
+    const run = (doc) => {
+      const registryPath = join(dir, "agents.json");
+      writeFileSync(registryPath, JSON.stringify(doc), "utf8");
+      return spawnSync(process.execPath, [
+        "src/cli.js", "registry", "validate", "--run-dir", join(dir, "runs-none"),
+        "--registry", registryPath,
+      ], { cwd: process.cwd(), encoding: "utf8", timeout: 60000 });
+    };
+    const json = (doc) => {
+      const registryPath = join(dir, "agents.json");
+      writeFileSync(registryPath, JSON.stringify(doc), "utf8");
+      return spawnSync(process.execPath, [
+        "src/cli.js", "registry", "validate", "--run-dir", join(dir, "runs-none"),
+        "--registry", registryPath, "--format", "json",
+      ], { cwd: process.cwd(), encoding: "utf8", timeout: 60000 });
+    };
+    const badDoc = { laneOverrides: { opus: { arg: [] } }, agents: {} };
+    const goodDoc = { laneOverrides: { opus: {} }, agents: {} };
+
+    const bad = run(badDoc);
+    assert.equal(bad.status, 0, `INFO 不改退出码：${bad.stdout}`);
+    assert.match(bad.stdout, /ℹ laneOverrides\["opus"\] 里的键 "arg" WAO 不读，写了不生效/,
+      "文本输出带 ℹ 行，点名拼错的键");
+    assert.match(bad.stdout, /claude-code 车道读的键：.*args/, "读键清单点名正确拼法 args");
+    assert.ok(!bad.stdout.includes("✖"), "不产生 issue 行");
+    assert.match(bad.stdout, /1 agent\(s\) checked, all valid/);
+
+    const badJson = JSON.parse(json(badDoc).stdout);
+    assert.equal(badJson.valid, true, "INFO 不改 valid");
+    assert.equal(badJson.agents.length, 1);
+    assert.deepEqual(badJson.agents[0].issues, []);
+    assert.equal(badJson.infos.length, 1, `JSON infos 携带该条：${JSON.stringify(badJson.infos)}`);
+    assert.match(badJson.infos[0], /"arg" WAO 不读/);
+
+    // 对照组：同样的注册表、覆盖里没有这个键——退出码与 valid 一样
+    const good = run(goodDoc);
+    const goodJson = JSON.parse(json(goodDoc).stdout);
+    assert.equal(good.status, bad.status);
+    assert.equal(goodJson.valid, badJson.valid);
+    assert.deepEqual(goodJson.infos, [], "没有拼错键时没有这条 info");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

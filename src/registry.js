@@ -648,6 +648,113 @@ export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
   "backend", "model", "reasoning", "certification",
 ]);
 
+// ===== TD-388：生效条目键清单（写了 WAO 不读的键 → validate INFO） =====
+//
+// "读"的口径：派发、运行、续接、就绪探测、认证或 registry validate/
+// normalizeAgent 的校验会读它并据以行事（值被消费或据以拒绝）。只在展示、
+// 清单回显里出现的不算（如 `registry list` 回显的条目 certification）；通用
+// 形状守卫（validateEffectiveEntryIssues 对任意键的数组/对象形状检查）不算。
+// 注释 = 读者（文件即可）。改后端取字段的代码时同步改这里；validateRegistryBlocks
+// 对写了清单外键的条目给 INFO（不生效提示，与退役覆盖同类，不进 issues）。
+const COMMON_ENTRY_KEYS = Object.freeze({
+  backend: "registry.js normalizeAgent 闭集门 + backends/factory.js 构造分发",
+  cwd: "registry.js normalizeAgent + runManager 派发 cwd 门 + 各 backend 的 spawn/会话工作目录",
+  model: "registry.js normalizeModelPolicy + 各 backend validateAgentPolicy + runManager 覆盖",
+  reasoning: "registry.js normalizeModelPolicy + 各 backend validateAgentPolicy + runManager 覆盖",
+  provider: "registry.js normalizeModelPolicy（decision 0106：非 null 即拒）",
+  waitTimeout: "application/timeoutPolicy.js（runManager/runDispatch 派发时限）",
+  silentTimeout: "runManager.js spawn 等待策略（options > agent > config 链，静默早失败）",
+  tokenBudget: "runManager.js token 预算硬闸门 + commands/registry.js capabilityCrossCheckWarnings（TD-87 交叉提示）",
+  tokenBudgetMultiplier: "runManager.js token 预算硬闸门（百分比，缺省 100）",
+  isolation: "runManager.js dispatchRun resolveIsolation（isolate flag > agent.isolation > config default）",
+  systemPrompt: "runManager/runDispatch 角色合同源 + application/registryEntryValidate.js 校验加载",
+  sessionReuse: "registry.js normalizeAgent 闭集 + dispatchResolution.effectiveSessionReuse 续接路由（控制面键）",
+  scorecard: "runManager.resolveScorecardRules（registry.js validateEffectiveEntryIssues 校验形状）",
+});
+
+// 各后端在公共键之外多读的键（每个 KNOWN_BACKENDS 成员都必须有一项，哪怕为空）。
+// EXPORTED（与 KNOWN_BACKENDS 同一纪律：消费者对这一份清单做断言，零漂移）。
+export const BACKEND_EXTRA_ENTRY_KEYS = Object.freeze({
+  "claude-code": Object.freeze({
+    args: "claudeCode.js buildArgs（CLI flag 透传）",
+    prependArgs: "backends/processBackend.js resolveInvocationPrefix",
+    binary: "backends/processBackend.js resolveInvocationPrefix",
+    env: "claudeCode.js spawn 反设剥离 + backends/processBackend.js 子进程 env",
+  }),
+  // codex 不读 args：buildArgs 自拼 exec 命令行（codex.js）。
+  "codex": Object.freeze({
+    prependArgs: "backends/processBackend.js resolveInvocationPrefix",
+    binary: "backends/processBackend.js resolveInvocationPrefix",
+    env: "backends/processBackend.js 子进程 env",
+  }),
+  "deepseek-acp": Object.freeze({
+    args: "backends/deepSeekAcp.js _buildArgs",
+    binary: "backends/deepSeekAcp.js _compileInvocation（缺省 dsh）",
+    credentialEnv: "envPolicy.js requiredCredentialNames（registry.js normalizeAgent 必填）",
+    env: "backends/deepSeekAcp.js assertPermissionModeEnv + 子进程 env",
+  }),
+  // kimi-web 不读 env/args/prependArgs/binary：HTTP attach，无子进程、无命令行。
+  "kimi-web": Object.freeze({
+    serveUrl: "backends/kimiWeb.js 各 REST 端点基址（registry.js normalizeAgent 必填）",
+    tokenEnv: "backends/kimiWeb.js resolveBearerToken + envPolicy.js requiredCredentialNames（normalizeAgent 必填）",
+    kimiHome: "envPolicy.js kimiServerTokenFile + backends/kimiWeb.js ensureServe（normalizeAgent 校验形状）",
+    serveWorkspaceDir: "backends/kimiWeb.js ensureServe（normalizeAgent 校验形状）",
+  }),
+  // zcode 的 args/prependArgs 只在 validateAgentPolicy 里被读（非空即拒）。
+  "zcode": Object.freeze({
+    args: "backends/zcode.js validateAgentPolicy（非空即拒）",
+    prependArgs: "backends/zcode.js validateAgentPolicy（非空即拒）",
+    binary: "backends/zcode.js requireZcodeBinary（app-server 入口）",
+    env: "backends/zcode.js probeZcodeMachineWiring + 子进程 env",
+  }),
+});
+
+/**
+ * 一个后端的生效条目键清单（TD-388；公共键 + 该后端多读的键）。
+ * @param {string} backend KNOWN_BACKENDS 成员
+ * @returns {string[]|null} 键名数组；backend 不在清单（不在 KNOWN_BACKENDS）时 null
+ */
+export function entryKeysOfBackend(backend) {
+  const extras = BACKEND_EXTRA_ENTRY_KEYS[backend];
+  if (!extras) return null;
+  return Object.freeze([...Object.keys(COMMON_ENTRY_KEYS), ...Object.keys(extras)]);
+}
+
+/**
+ * TD-388：一个条目里 WAO 不读的键（纯函数）。跳过：`_` 开头的注释键、
+ * skipKeys（覆盖里的四轴/档位——LANE_OVERRIDE_FORBIDDEN_KEYS 已是 issue）、
+ * seatRole（弃用 advisory 在 commands/registry.js）、条目自带的 id——
+ * normalizeAgent 恒以键名为 id（registry.js 归一化 strip），但值与键名不一致时
+ * commands/registry.js 已有专门 warning（不重复报），一致时无任何提示、照常报。
+ * @param {object} value 条目原文
+ * @param {string[]} allowedKeys 该 backend 的键清单
+ * @param {string[]} skipKeys 已有专门报错、不在本检查重复的键
+ * @param {string} id 条目键名（id 字段去重比对用）
+ * @returns {string[]}
+ */
+function unreadEntryKeys(value, allowedKeys, skipKeys, id) {
+  return Object.keys(value).filter((key) => {
+    if (key.startsWith("_")) return false;
+    if (skipKeys.includes(key)) return false;
+    if (key === "seatRole") return false;
+    if (key === "id"
+      && Object.prototype.hasOwnProperty.call(value, "id")
+      && value.id !== id) return false;
+    return !allowedKeys.includes(key);
+  });
+}
+
+/**
+ * TD-388：一条条目的"写了不生效"INFO 文案（纯函数；无不读键时 null）。
+ * 键名与条目 id 过 escapeControlChars（控制字符换成可见转义，不能伪造一行）。
+ */
+function unreadEntryKeyInfo(prefix, backendLabel, value, allowedKeys, skipKeys, id) {
+  const unread = unreadEntryKeys(value, allowedKeys, skipKeys, id);
+  if (unread.length === 0) return null;
+  const shown = unread.map((key) => `"${escapeControlChars(key)}"`).join("、");
+  return `${prefix} 里的键 ${shown} WAO 不读，写了不生效（${backendLabel}读的键：${allowedKeys.join("、")}；以 _ 开头的键当注释）`;
+}
+
 function registryConfigShapeError(message) {
   return new Error(`registry_config_invalid: ${message}`);
 }
@@ -765,7 +872,9 @@ export function validateEffectiveEntryIssues(id, entry) {
  *     agents 键与车道 id 撞名（registry_migration_required）、认证矩阵行指向
  *     车道或不在 agents 里、一个自包含条目多行；
  *   - infos（不生效、可删）：laneOverrides 键不在车道表——今天它不生效，派发它
- *     得 unknown_lane。
+ *     得 unknown_lane；写了该条目 backend 键清单（TD-388，见
+ *     COMMON_ENTRY_KEYS/BACKEND_EXTRA_ENTRY_KEYS）之外的键（注释键、
+ *     已有专门提示的四轴/档位/seatRole 与 id 不一致除外）。
  * @param {object} doc 注册表文档
  * @param {object} [lanesDoc] 车道表（缺席 = 本安装 config/lanes.json）
  * @returns {{issues: string[], infos: string[]}}
@@ -811,6 +920,44 @@ export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
   const colliding = Object.keys(agents).filter((id) => laneIds.has(id));
   if (colliding.length > 0) {
     issues.push(registryMigrationRequiredError(colliding, !Object.prototype.hasOwnProperty.call(root, "laneOverrides"), options.registryPath).message);
+  }
+  // TD-388：写了 WAO 不读的键 → 每条目一条 INFO（不生效提示；不进 issues，
+  // 不改 valid/退出码）。跳过的形状见 unreadEntryKeys 注释；车道 id 不在车道表的
+  // 覆盖已有 unknown_lane INFO、backend 不在闭集的条目别处已报——都不重复。
+  const lanesById = new Map(
+    (Array.isArray(lanes.lanes) ? lanes.lanes : [])
+      .filter((lane) => lane && typeof lane === "object")
+      .map((lane) => [lane.id, lane]),
+  );
+  for (const [id, value] of Object.entries(overrides)) {
+    if (!isPlainObjectValue(value)) continue;
+    if (!laneIds.has(id)) continue;
+    const backend = lanesById.get(id)?.backend;
+    if (typeof backend !== "string" || !KNOWN_BACKENDS.includes(backend)) continue;
+    const info = unreadEntryKeyInfo(
+      `laneOverrides["${escapeControlChars(id)}"]`,
+      `${backend} 车道`,
+      value,
+      entryKeysOfBackend(backend),
+      LANE_OVERRIDE_FORBIDDEN_KEYS,
+      id,
+    );
+    if (info !== null) infos.push(info);
+  }
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!isPlainObjectValue(agent)) continue;
+    if (!isValidCanonicalAgentId(id)) continue; // 非法键名不回显（TD-317 纪律）
+    const backend = agent.backend;
+    if (typeof backend !== "string" || !KNOWN_BACKENDS.includes(backend)) continue;
+    const info = unreadEntryKeyInfo(
+      `agents["${escapeControlChars(id)}"]`,
+      `${backend} 条目`,
+      agent,
+      entryKeysOfBackend(backend),
+      [],
+      id,
+    );
+    if (info !== null) infos.push(info);
   }
   const matrix = Array.isArray(root.certification?.matrix) ? root.certification.matrix : [];
   const rowsPerAgent = new Map();
