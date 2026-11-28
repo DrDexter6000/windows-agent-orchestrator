@@ -60,7 +60,6 @@
 | TD-194 | 全量套件随机无关用例首轮红、单跑绿（isolation_pass）。已知机制：同机两套全量互踩（TD-130，已有验证闸）；回收测试的 fixedNow 重读真实时钟（11-07 修）；`src/cli.js` 被 import 也跑 main（11-10 修）；`cli-runs` P0-1 删临时目录时经 WMI 起的 runner 还在写（11-12 改为等它释放认领再带重试清理）；zcode ⑥b 在 1000ms 真实时限内要满 60 拍（11-12 放宽到 3000ms）。processBackend 一例未归因。波时长见 TD-138 | 开放 | 再遇首轮红按 troubleshooting §8.1 处置，先查用例有无真实时钟窗口 | docs/research/td130-root-cause.md src/verificationGate.js |
 | TD-195 | 计划内系统重启会打断交付验证并留下 artifact_mutated 形状；WAO 不改系统设置，错峰靠 Owner 配置 Active Hours | 设计性约束 | 不处理 |  |
 | TD-197 | zcode 后端：隐私尽调的观察期未结；隔离通道下评分走的是非隔离目录，待复验 | 开放 | 等样本：出现 ZCode 会话数据上传异常，或隔离评分演练显示实际执行目录与声明工作树不一致时 | 0067 0074 0075 |
-| TD-204 | 认证 caseId 仍以 label 为合并键，改名即换键，仅 warn-only 护栏在线未解耦 | 开放 | 择机：下次改认证台账 schema 时解耦 caseId 与 label |  |
 | TD-206 | kimiWeb 失败 run 的部分产出不落盘，中途失败后已产出文本不可恢复 | 开放 | 等样本：受督 kimiWeb 长 run 需要中途产出可恢复 |  |
 | TD-209 | runner 无声挂死根因与延迟收割者身份未明，复现时需带现场归因；心跳盲区已缓解 | 开放 | 等样本：现行启动路径（决定 0120 的 WMI 启动）下再遇 owner 心跳新鲜、请求或转录长时间无进展时，记下启动方式、计时器、父进程与退出时间 | test/isolation-infra/backgroundRunner.test.js src/backends/kimiWeb.js |
 | TD-212 | certification 视图答不到组合验到什么程度，矩阵投影未实现 | 开放 | 择机：下一轮生成器维护窗做矩阵投影 | scripts/gen-certification.mjs |
@@ -113,4 +112,5 @@
 | TD-381 | `run_diagnose` 的顶层 `state` 原样回显转录里的 `run.state_change.to`：畸形值（如带控制字符的 5,006 字符串）整段通过（第 141 批 sol 会审发现，与新字段无关的旧问题） | 开放 | 下次改诊断或 MCP 状态面时：`state` 只认 `RUN_STATES` 闭集，其余写 `unknown` | src/mcp/server.js src/transcript.js |
 | TD-382 | Owner 看板不显示"言行不符"（worker 自述与转录事实对不上）：正则识别自述误报不可控，Owner 定本期不做 | 开放 | 等 worker 回报有结构化自述字段时再做 | 0131 |
 | TD-383 | 可续谱系根在 `.lineage-reuse` 各留一条槽记录、从不清扫（决定 0133 后每次交付派发都留一条），close/reclaim 每次全量读；派发后 5 分钟内关闭该谱系判忙；另有第 154 批复核余下的槽存储边缘情形（同 runId 并发撤槽、撤槽失败留记录、首次建目录竞态，见决定 0133 已知边界） | 开放 | 槽记录量明显拖慢 close/reclaim，或忙判误挡时再加按终态清扫 | 0133 |
-| TD-387 | 合并停用（外来 `--registry`）时选车道用的表不一致：CLI `run`/`consult` 用空表，只能按 agent id 派；MCP `run_dispatch`/`run_consult` 用真实车道表；CLI 外来 `runs continue` 的谱系重解析也读真实表。行为与第 158a 批之前相同 | 开放 | 择机：定下外来注册表的车道语义时一起统一 | 0136 |
+| TD-388 | `laneOverrides` 里拼错的键被静默忽略：没有各 backend 的条目键清单可对，写错的本机值不报错也不生效 | 开放 | 择机：有了条目键清单时让 `registry validate` 报未知键 | 0137 |
+| TD-389 | `install.ps1` 认 WAO 进程只按绝对入口路径：相对路径启动的认不出，参数里顺带出现入口路径的别的进程会被误认，读不到命令行的进程只警告后继续 | 开放 | 择机：WAO 进程有可核对的身份标记（如 pid 文件）时改用它 | 0137 |

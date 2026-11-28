@@ -7,29 +7,27 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ## registry 配置详解
 
-车道配置分成两份文件，作用域不同：
+车道配置分两份文件：
 
-- **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的**全部仓库事实**——四轴、默认接线 `wiring` 与认证档位 `certification.profile`。升级型号、换 effort、改默认参数都只改这里。
-- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只有两块——
-  - `laneOverrides`：键=车道 id，值=**这台机器**的差异（`{}` 即启用该车道）。四轴与认证档位不允许出现在覆盖里（配置错误：那些只从车道表来）。
-  - `agents`：自包含试验条目，永不与车道表合并；**车道 id 不能出现在这里**（撞名=配置错误，旧格式文件用一次性迁移转成新格式）。
+- **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring`、认证档位 `certification.profile`。改型号、effort、默认参数只改这里。
+- **`config/agents.json`（gitignored）**：这台机器的差异，两块——
+  - `laneOverrides`：键=车道 id（`{}` 即启用）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位。
+  - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
 
-任何路径的 `--registry` 都与本安装 `config/lanes.json` 合成：生效条目 = 车道四轴 + `wiring`，再按覆盖的顶层键**整键替换**（`"args": []` 清空默认参数，`"env": {}` 同理）。
+任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
 
 ```jsonc
 {
   "laneOverrides": {
-    "sol": {},                                          // 启用车道：仓库默认接线原样
-    "opus": { "args": ["--dangerously-skip-permissions"] }, // 覆盖顶层键（整键替换）
+    "sol": {},
+    "opus": { "args": [] },
     "glm-flash": { "binary": "C:/Users/<you>/AppData/Local/Programs/ZCode/resources/glm/zcode.cjs" },
-    "kimi": { "serveUrl": "http://127.0.0.1:58628", "kimiHome": "C:/Users/<you>/.wao/kimi-home" },
-    "deepseek-pro": { "env": { "DSH_PERMISSION_MODE": "danger-full-access" } }
+    "kimi": { "serveUrl": "http://127.0.0.1:58628", "kimiHome": "C:/Users/<you>/.wao/kimi-home" }
   },
   "agents": {
-    // 自包含试验条目（可选）：自带四轴与接线，永不与车道表合并
-    // ── claude-code（官方 OAuth 原生通道；无 provider wrapper 块）──
+    // ── claude-code（官方 OAuth 原生通道，无 provider wrapper 块）──
     "my_claude_exp": { "backend": "claude-code", "model": { "id": "<modelId>" }, "reasoning": { "effort": "<effort>" }, "cwd": "." },
-    // ── zcode（自包含条目自己的 binary；车道覆盖里只写 binary）──
+    // ── zcode ──
     "my_zcode_exp": { "backend": "zcode", "binary": "C:/path/to/zcode.cjs", "model": { "id": "bigmodel-api/<modelId>" }, "cwd": "." }
   }
 }
@@ -37,13 +35,13 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ### 本机值（覆盖里写什么）
 
-只有**本机**才知道的值写进 `laneOverrides`；仓库默认值已在车道表里，不要重复抄。`wao onboarding --agent <车道> --apply` 只写它核实过的值，找不到就拒绝并点名缺的键（绝不写占位）：
+只写本机才知道的值，车道表里的默认值不要抄。`wao onboarding --agent <车道> --apply` 只写核实过的值，找不到就拒绝并点名缺的键，不写占位：
 
-- **zcode 车道**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径。标准安装位置是 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（装在别处就按实际目录手工写；桌面更新会漂移）。
-  - 承重环境桥：`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 与 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 必须能解析到真实文件。解析顺序与子进程一致：覆盖里的 `env` → 进程环境 → Windows User 作用域。**能解析到就不要在覆盖里写**（agent-env 先于 User 作用域，写错会盖掉有效配置）；解析不到就**不要写占位**——就绪面会如实显示未就绪并点名缺哪个变量。默认位置见 `%USERPROFILE%\.zcode\v2\`（个人配置 `provider_config.json`；内置配置在 `runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`）。
-- **kimi 车道**：`serveUrl` 必须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」）；`kimiHome` 与 `serveWorkspaceDir` 同属本机值。没有可信端点时该车道显示为未启用，onboarding 不会替你编端口。
-- **deepseek-acp 车道**：凭据名在车道表（`credentialEnv: DEEPSEEK_API_KEY`）；Windows User 环境变量由你在本机设置，不在覆盖里写密钥值。`env` 里可写承重的非密钥变量（如 `DSH_PERMISSION_MODE`）。
-- **`sessionReuse`**：车道表声明 `lead_workspace` 的车道由角色政策决定复用（见 `config/roles.json`）；本机覆盖 `"sessionReuse": null` 表示"每次开新会话"（旧行为的等价写法）。
+- **zcode**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径，标准位置 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（装在别处就手写；桌面更新会漂移）。
+  - 承重环境桥 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 须解析到真实文件，顺序与子进程一致：覆盖的 `env` → 进程环境 → Windows User 作用域。能解析到就别在覆盖里写（会盖掉有效值）；解析不到也别写占位，就绪面会点名缺哪个。文件在 `%USERPROFILE%\.zcode\v2\`（`provider_config.json`；`runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`）。
+- **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.kimi` 写 `serveUrl`，再跑 `npm run cli -- registry validate`。
+- **deepseek-acp**：凭据名 `DEEPSEEK_API_KEY` 在车道表，值设在 Windows User 环境变量，不写进覆盖。覆盖里写 `env` 会整键替换默认的 `DSH_PERMISSION_MODE`，要保留就一并写上。
+- **`sessionReuse`**：车道表写 `lead_workspace` 的车道按角色政策复用（`config/roles.json`）；覆盖写 `null` 即每次开新会话。
 
 遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
 
@@ -133,9 +131,9 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法（为什么见决定 0074）。
 
-车道条目写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
+车道覆盖（`laneOverrides.kimi`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
 
-- token 取自 `<kimiHome>/server.token`（不读环境变量）。
+- token 取自 `<kimiHome>/server.token`（不读环境变量）。文件缺失或为空时，`lead_preflight` 报 `missing`、`wao lanes` 报 `key_only_missing`、`wao doctor` 报 FAIL。
 - `serve status|sweep|recycle` 以它为缺省主目录。
 - 换主目录要换端口（清扫按 `serveUrl` 分家）；旧主目录的会话不会跟过来。
 

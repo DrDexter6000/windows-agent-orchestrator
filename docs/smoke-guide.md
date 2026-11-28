@@ -27,12 +27,12 @@ registry 自动加 `--dangerously-skip-permissions`，否则 claude 的 Write �
 
 ## 手动对一条车道做 smoke
 
-车道名和各自的 backend 见 `config/agents.example.json`（`npm run cli -- wao lanes` 一屏列出）。各车道的前提（kimi 的 worker serve、deepseek 的目录权限、zcode 的环境桥）见 `docs/usage/lanes.md`。
+车道名和各自的 backend 见 `npm run cli -- wao lanes`（一屏列出，来自 `config/lanes.json`）。各车道的前提（kimi 的 worker serve、deepseek 的目录权限、zcode 的环境桥）见 `docs/usage/lanes.md`。
 
-先复制本地 registry：
+车道还没在本机启用时，先启用它（写 `config/agents.json` 的 `laneOverrides`）：
 
 ```powershell
-Copy-Item config/agents.example.json config/agents.json
+npm run cli -- wao onboarding --agent glm-flash --apply
 ```
 
 命令一律 `npm run cli --`，显式带 `--cwd` 与 `--registry`：

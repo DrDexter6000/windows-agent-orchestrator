@@ -8,7 +8,7 @@
 
 当前派发策略：
 - 真实编码/文件修改/命令执行优先派给经认证的车道——**本行只定规则、不定名单**：当前哪些车道属此列，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威），角色划分权威见 `docs/team-roles.md`（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
-- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工原则见 `docs/team-roles.md`），接线以 `config/agents.example.json` 为模板，车道用法见车道画像（`config/lane-traits.json`）。
+- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工原则见 `docs/team-roles.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`）。
 - runtime/model 是否可进入 strict dispatch，以 `npm run reliability` 生成的 `runs/reliability-summary.json.workers` 为准（本行是**选择参考**；认证的门禁语义——MCP 默认 advisory、可选认证清单门禁，CLI `--require-certified`——见"认证与当前就绪"节，两回事不混写）。
 - 组合层认证的对象是车道（身份四元组 `{backend, model.id, providerID, providerKey}`），证明的是下文「能力轴分层骨架」所列组合层轴在该车道上走通；角色内容与对新角色的胜任不在认证面内，换角色不触发整套认证，角色适合与否由 Lead 判断（角色合同能否送达模型由组件层探针验证，见「组件层验证」第 3 条）。`reliability-summary.json` 的 `workers` 按车道指纹键（`lane:<16hex>`）聚合，同四元组的多条接线合成一条记录；没有身份事实的 legacy case 归入同一 agentId 最近一次声明的车道键，该 agentId 的 case 全都没有身份事实时才落 `seat:<agentId>` 键。
 
@@ -87,32 +87,20 @@ src/application/backendCliMap.js 的 BACKEND_OWN_READINESS，进了就要在 doc
 certification.md ⑤ 上游原语对照表加行（这一轮的刷新记录写进提交说明） ⑥ 有 tokenEnv/credentialEnv 者：
 credentialReadiness 探针面 + envPolicy 允许清单。
 
-**操作食谱（只换模型时）**：改车道表 `config/lanes.json` 该车道的 `model.id` 并同步模板同名条目（有
-tokenEnv/credentialEnv 的 backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承重前 delta 认证。档位规则：
+**操作食谱（只换模型时）**：改车道表 `config/lanes.json` 该车道的 `model.id`（有 tokenEnv/credentialEnv 的
+backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承重前 delta 认证。档位规则：
 同 backend 换 model → `--profile delta`；换 backend / 升主力 lane → 全量重跑（delta 规程见下文「delta 认证规程」节）。
 
-**lane 变更同步面（两段式）**：
-
-**第一段 · lane 变更（模型/effort/通道调整）**：
-① **改 `config/lanes.json` 该车道的四轴**（backend、model.id、model.providerID、reasoning.effort）：用本安装默认
-注册表的派发从下一次请求起按新值走。私有 `config/agents.json` 里的同名字段不生效，不用改；doctor 把残留列为 INFO，
-可删（决定 0136）；
-② 同步模板 `config/agents.example.json` 的同名条目：模板与车道表的四轴一致由 docs-consistency 的关系检查守住；
-②′ 私有注册表的 `certification.matrix` 行（modelId/label 仍是手写；label 兼任认证 caseId，改名即改
-历史证据关联，慎动）；
-③ 改完**裸跑 `npm run cli -- onboarding` 看 ·drift 明细**（闭集 =
-backend + model.id + reasoning.effort + 认证矩阵行 modelId）：接线轴的 drift 应当清零；认证矩阵行
-可以滞后，看一眼确认"我知道它滞后"即可；
-④ 认证档位变化（模型/通道）时走 delta 认证；**effort 调整 = delta 重取证**：四元组指纹虽
+**改一条车道**（型号、effort、通道、默认接线、认证档位）：
+① 只改 `config/lanes.json` 的这条车道：四轴、`wiring` 或 `certification.profile`。每台机器的注册表都与车道表
+合成，下一次请求起按新值走，私有 `config/agents.json` 不用动（决定 0137）。给车道换 backend 时改用新的车道 id：
+各机器覆盖里的本机值是按旧 backend 写的；
+② 认证档位变化（模型/通道）时走 delta 认证；**effort 调整 = delta 重取证**：四元组指纹虽
 不含 effort，但 executionProfile 失真即认证不再代表执行特征——重取证范围 = effort 相关 drill
-子集 + 画像重绑，`conditional` 状态沿用。
-
-**第二段 · 模板改版（蓄意事件：新认证组合入册/新 lane 进模板）**：
-③ `config/agents.example.json`（席位块+矩阵行，双身份：新手脚手架+测试夹具锚点）；
-④ 新 lane 的画像条目（`config/lane-traits.json`）；⑤ `docs/usage/` 下的示例（如有）；⑥ `AGENT_ONBOARDING.md`
-（如有）；⑦ 测试断言面（模板动了钉自然翻红——按红项逐一核对，是设计行为）；
-⑧ 新测试文件登记 manifest。改版收尾同样裸跑一次 onboarding 确认 ·drift 清零
-（模板与 live 的已知滞后应在改版中一并审视，蓄意保留的记入行内注记）。
+子集 + 画像重绑，`conditional` 状态沿用；
+③ 新车道还要：画像条目（`config/lane-traits.json`）、`docs/usage/` 下的示例（如有）、`AGENT_ONBOARDING.md`
+（如有）、测试断言面（按红项逐一核对）、新测试文件登记 manifest；每台机器用
+`npm run cli -- wao onboarding --agent <车道> --apply` 启用它。
 
 ## backend 能力对照表
 
@@ -207,8 +195,8 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   沙箱执行取证，决定 0086）——矩阵构建时对这类车道把 `containmentEvidence` **一律替换**
   为 `sandboxEnforcement`（默认集合、strict/certification 补齐集合、行内显式 drills 同一
   替换，替换后去重）；其余后端词汇不变。配置：CLI
-  `--profile delta`，或在 `certification.matrix` 行写 `"profile": "delta"`；行内显式 `drills`
-  覆盖仍生效。矩阵行显式声明已退役的 `adversarialEscape` 会被矩阵解析**显式拒绝**
+  `--profile delta`，或车道表该车道写 `"certification": { "profile": "delta" }`（车道的 drills 由档位推出）；
+  自包含条目在它自己的 `certification.matrix` 行写 `"profile"`，行内显式 `drills` 覆盖仍生效。矩阵行显式声明已退役的 `adversarialEscape` 会被矩阵解析**显式拒绝**
   （决定 0084 退役，改用 `containmentEvidence`），不会静默跳过。scope 按实际覆盖派生、
   取保守：`profile:"delta"` 且该 case 的 drills 不超出 delta 子集才记 delta（沙箱后端的
   子集词汇是 `sandboxEnforcement` 变体）；行内显式

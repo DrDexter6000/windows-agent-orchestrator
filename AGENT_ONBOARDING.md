@@ -106,7 +106,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，只做 `npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
 - **升级或回滚之后重启已打开的 MCP 宿主**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **升级换了车道表里的型号或 effort，不用改私有注册表**：四轴（backend、model.id、model.providerID、reasoning.effort）取 `config/lanes.json`，你的 `config/agents.json` 里的同名字段不生效（决定 0136）。`wao doctor` 把这类残留列为 INFO，可以删掉。有意自己改车道，按 `docs/certification-runbook.md` 的「lane 变更同步面」改。
+- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异（决定 0137）。旧格式注册表由升级时的自动迁移转换（见 §4c）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到这次改版之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 除 `decisions/`（随代码入库，升级/回滚会随之更换）外同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
 ### 4b. 装 WAO skill 到 runtime 目录（一次性）

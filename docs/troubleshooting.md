@@ -26,12 +26,12 @@
 | runs 状态池有大量 running 噪音 | [§4 运行数据运维](#4-运行数据运维) |
 | worker 完成判定不可靠（过早 completed 或该完成没完成） | [§6 完成判定](#6-完成判定) |
 | worker 在错误项目目录干活 | [§7.4](#74-worker-在错误目录干活) |
-| agents.json 配置过时/缺 tokenBudget | [§7.5](#75-agentsjson-配置漂移) |
+| 注册表要迁移、条目撞名或配置过时 | [§7.5](#75-agentsjson-配置漂移) |
 | claude-code worker 看不到用户级 skills | [§7.12](#712-claude-code-worker-看不到用户级-skills临时-claude_config_dir) |
 | 不确定环境是否就绪 | [§7.6 wao doctor](#76-wao-doctor-体检) |
 | run completed 但 messages 空 / 无 assistant text | [§7.7 证据链断链](#77-worker-输出证据为空但-run-completed证据链断链高危) |
 | 认证判 draft-only/rejected 但模型应该会 | [§7.8 认证误判](#78-认证判-draft-onlyrejected-但模型其实会认证误判) |
-| 改了 example 配置但 worker 行为没变 | [§7.9 agents.json 真相源](#79-agentsjson-vs-agentsexamplejson-混淆配置真相源) |
+| 改了车道配置但 worker 行为没变、`lane_not_enabled` | [§7.9 配置真相源](#79-改了配置但-worker-行为没变配置真相源) |
 | `run_delivery` 返回失败面 / 不知道下一步用哪个交付工具 | [§delivery 失败模式 → 正确工具（闭集查表）](#delivery-失败模式--正确工具闭集查表) |
 | `npm test` exit 1 但失败全为 isolation_pass（波内红、隔离绿 ⇒ 原因未明） | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
 | `npm test` stderr 打 another full suite WARNING / 同机另一全量在跑 | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
@@ -163,7 +163,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **提示**：`wao doctor` 对 cwd 为 `.` 的 worker 会出一条 INFO 落点提示（advisory，不计 DEGRADED）。
 - **修复**：
   - 派发时显式 `--cwd "D:/path/to/target-repo"`
-  - 或在 agents.json 里把每个 worker 的 cwd 改成目标仓（必须已存在，否则见 §3.2 的 typed 早拒绝）
+  - 或在 agents.json 里给车道写 `cwd` 指向目标仓（必须已存在，否则见 §3.2 的 typed 早拒绝）
   - worktree 隔离时（`--isolate`），cwd 是 worktree 路径，自动正确
 
 ### 3.2 run 终态 spawn_error，报错说 node.exe ENOENT 但 node.exe 明明存在
@@ -171,7 +171,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **症状**：派发/执行终态 `spawn_error`，`run.error` 写着 `spawn C:\...\node.exe ENOENT`，但该 node.exe 实际存在
 - **判读**：**报错归咎 node.exe 但 node.exe 存在时，真因几乎总是 cwd 目录不存在**——Node spawn 的经典陷阱：`cwd` 选项指向不存在的目录时，ENOENT 会归咎到可执行文件名上。工作目录来自显式 `--cwd`，否则来自 registry 条目的 `cwd`。
 - **现状**：本地进程式后端遇到不存在的 cwd，已在任何副作用之前双层早拒绝（typed error `DispatchCwdNotFoundError`，reasonCode `dispatch_cwd_not_found`，message 含解析后绝对路径与来源）；机制、两层通道与 HTTP serve 豁免见[派发](usage/dispatch.md)场景 2 的工作目录段。本判读保留给**旧 transcript** 与目录后被删的情形（§3.1）。
-- **修复**：`--cwd` 指向已存在的目标目录，或把 agents.json 里该 worker 的 `cwd` 改成真实项目路径。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。
+- **修复**：`--cwd` 指向已存在的目标目录，或在 agents.json 里给该车道写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。
 
 ---
 
@@ -307,15 +307,14 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 ### 7.4 worker 在错误目录干活
 
 - **症状**：worker 在 WAO 工具仓或错误项目干活，不在目标项目
-- **根因**：派发时没带 `--cwd <目标项目>`，worker 用了 agents.json 的默认 cwd `.`——`.` 的解析规则、各通道差别（含后台/前台 delivery 的 `--cwd` 门）见 §3.1
-- **修复**：显式 `--cwd <目标项目>`（快起路径的最佳实践）；或把 agents.json 里该 worker 的 `cwd` 固定为目标项目路径（必须已存在，见 §3.2）
+- **根因**：派发时没带 `--cwd <目标项目>`，worker 用了默认 cwd `.`——`.` 的解析规则、各通道差别（含后台/前台 delivery 的 `--cwd` 门）见 §3.1
+- **修复**：显式 `--cwd <目标项目>`（快起路径的最佳实践）；或在 agents.json 里给该车道把 `cwd` 固定为目标项目路径（必须已存在，见 §3.2）
 
 ### 7.5 agents.json 配置漂移
 
-- **症状**：worker 用了过时的配置（旧 worker 名、backend 不认、字段缺漏）
-- **根因**：agents.json 没跟上入库模板 `config/agents.example.json`，或沿用了旧版配置
-- **验证**：`npm run cli -- registry validate --registry config/agents.json` 检查所有 worker
-- **修复**：对照 `config/agents.example.json` 更新 agents.json，重跑 registry validate
+- **症状**：报 `registry_migration_required`，或配置过时（旧 worker 名、backend 不认、字段缺漏）
+- **根因**：注册表还是旧格式（车道键在 `agents` 里），或试验条目与新增车道撞名
+- **修复**：`npm run cli -- registry validate` 按文件形状提示迁移（`docs/usage/lanes.md`「旧格式迁移」）或改名
 
 ### 7.6 wao doctor 体检
 
@@ -345,10 +344,9 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 
 ### 7.9 改了配置但 worker 行为没变（配置真相源）
 
-- **症状**：改了 `config/agents.json` 里的 model 或 effort，或改了 `config/agents.example.json`，worker 行为没变；或认证报 worker 不存在
-- **根因**：四轴（backend、model.id、model.providerID、reasoning.effort）取车道表 `config/lanes.json`，私有 `config/agents.json` 里的同名字段不生效（决定 0136）；其余接线取 `config/agents.json`；`agents.example.json` 是入库模板，运行时不读
-- **验证**：`npm run cli -- wao lanes` 看每条车道的四轴；`wao doctor` 的 `lane_wiring` 列出私有文件里不生效的残留
-- **修复**：改四轴就改车道表并同步模板（runbook「lane 变更同步面」）；改本机接线就改 `config/agents.json`
+- **症状**：在 `config/agents.json` 改车道的 model 或 effort 报错或不生效；或 `--lane` 报 `lane_not_enabled`
+- **根因**：车道的四轴、默认接线与认证档位只取 `config/lanes.json`（决定 0137）；`laneOverrides` 只放本机差异，车道 id 不在里面就是本机没启用
+- **修复**：改车道表（runbook「改一条车道」）；`wao onboarding --agent <车道> --apply` 启用；`wao lanes` 看四轴与是否启用
 
 ### 7.10 backend 最后失败，但 retained worktree 里已有候选改动
 

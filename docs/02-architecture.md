@@ -285,14 +285,15 @@ interface AgentDef {
 backend 闭集成员与各 backend 必填字段；错误固定安全形状，不回显原始 id。
 `readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（严格路径：
 `listAgents()` 遇首条不可 normalize 的条目即抛错，`getAgent` 只 normalize 所取的那条）
-和 `rawEntries()`（未过滤、未 normalize 的 `[id, rawConfig]` 对）。走 `listAgents()` 读整表
+和 `effectiveEntries()`（合成后、未 normalize，给部分投影）。走 `listAgents()` 读整表
 的有 CLI `registry list`、`wao lanes`、`serve`、CLI `run` 与 MCP 按车道+角色的派发，所以
 一条坏条目会让它们整体失败；CLI `registry validate` 逐条 normalize、汇总每条的问题，有问题即
 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 
-**生效条目**：任何路径的注册表（默认、外来、副本）都与本安装 `config/lanes.json` 合成——车道四轴
+**生效条目**（决定 0137）：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，
-`laneOverrides[id]` 的顶层键整键替换；`agents` 里的自包含条目永不合并。表不可用即抛
+`laneOverrides[id]` 的顶层键整键替换；`agents` 里的自包含条目永不合并，
+撞车道 id 报 `registry_migration_required`。表不可用即抛
 `lanes_merge_unavailable`，不回退旧值。一次请求只读一次车道表；后台 runner 只认派发方传的
 `--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。
 
