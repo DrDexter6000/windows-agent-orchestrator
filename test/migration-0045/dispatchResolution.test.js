@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ID_RE, RESOLVED_FROM, DISPATCH_ERROR_CODES,
-  loadLanesConfig, validateLanesStructure, validateLanesAgainstRegistry, resolveDispatchTarget,
+  loadLanesConfig, validateLanesStructure, resolveDispatchTarget,
   laneDispatchHold, validDispatchHold, dispatchHoldAdvisoryLine, DISPATCH_HOLD_MAX_CHARS,
 } from "../../src/dispatchResolution.js";
+import { registryFromDoc, validateRegistryBlocks } from "../../src/registry.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const LIVE = loadLanesConfig();
@@ -29,13 +30,14 @@ const ROLES = readdirSync(join(REPO_ROOT, "config", "roles"))
 // 的一致性由 lanesTraits/独立守卫钉（tracked 对 tracked）。
 function readRegistryProjection() {
   const doc = JSON.parse(readFileSync(join(REPO_ROOT, "test", "fixtures", "lanes-agents.fixture.json"), "utf8"));
-  return { source: "fixture", agents: doc.agents };
+  return { source: "fixture", doc };
 }
 const REGISTRY_PROJECTION = readRegistryProjection();
-// W4d：键已车道化（laneId）；条目无 systemPrompt（角色来自解析/别名表）。
-const REG = Object.fromEntries(Object.entries(REGISTRY_PROJECTION.agents).map(([id, a]) => [id, {
-  backend: a.backend, model: a.model, reasoning: a.reasoning,
-}]));
+// 第 160 批：解析器的 registryAgents 输入 = 合成后的**生效条目**（生产形状：
+// laneOverrides 启用的车道 + 自包含条目）。
+const REG = Object.fromEntries(
+  registryFromDoc(REGISTRY_PROJECTION.doc, LIVE).effectiveEntries(),
+);
 
 // ── 活体基线钉（G7 冻结快照：改 lanes.json 必须同 diff 看到这里） ────────────
 
@@ -49,19 +51,22 @@ test("W1 活体：config/lanes.json 10 车道/0 别名/4 角色，结构零 issu
       + "LIVE.rolesHint 随别名表清空而为空——那是别名派生 hint，非角色库权威）");
 });
 
-test("W1 活体：与 tracked fixture 注册表跨文件校验零 issue（TD-214：fixture 权威化）", () => {
-  const { issues, warns } = validateLanesAgainstRegistry(LIVE, REG);
-  assert.deepEqual(issues, [], `硬 issue 必须为空：${JSON.stringify(issues)}`);
-  // fixture 与 lanes.json 同为 tracked 权威 → issues 与 warns 都应为空（H2 语义
-  // 收紧：双源已消灭，漂移由 fixture↔lanes 一致性守卫单独钉）
-  assert.deepEqual(warns, []);
+test("W1 活体：tracked fixture 两块的归属校验零 issue，合成出 10 条启用车道的生效条目", () => {
+  const { issues, infos } = validateRegistryBlocks(REGISTRY_PROJECTION.doc, LIVE);
+  assert.deepEqual(issues, [], `块级 issue 必须为空：${JSON.stringify(issues)}`);
+  assert.deepEqual(infos, [], "没有退役覆盖");
+  const entries = registryFromDoc(REGISTRY_PROJECTION.doc, LIVE).effectiveEntries();
+  assert.equal(entries.length, 10, "fixture 启用的 10 条车道都在生效条目里");
+  for (const [id, entry] of entries) {
+    assert.equal(entry.backend, LIVE.lanes.find((l) => l.id === id).backend, `${id} 的 backend 来自车道表`);
+  }
 });
 
 test("W1 闭集钉：RESOLVED_FROM / DISPATCH_ERROR_CODES / ID_RE", () => {
   assert.deepEqual([...RESOLVED_FROM], ["alias", "explicit", "legacy-agent"]);
   assert.deepEqual([...DISPATCH_ERROR_CODES], [
     "unknown_lane", "unknown_role", "dispatch_selector_invalid", "unknown_agent",
-    "lane_wiring_mismatch", "lanes_config_invalid",
+    "lane_not_enabled", "lanes_config_invalid",
   ]);
   assert.ok(ID_RE.test("glm-flash"));
   assert.ok(!ID_RE.test("GLM_Flash"), "大写/下划线不进字母表");
@@ -121,11 +126,7 @@ test("W4d wiringAgent 禁用（G8 结构化）：lanes.json 含过渡字段 → 
   assert.ok(v.some((issue) => issue.includes("wiringAgent") && issue.includes("禁用")), "过渡字段结构性拒绝");
 });
 
-test("W3a 跨文件活体校验（私有注册表在场时；干净检出显式 skip）", { skip: REGISTRY_PROJECTION.source !== "live" }, () => {
-  const { issues, warns } = validateLanesAgainstRegistry(LIVE, REG);
-  assert.deepEqual(issues, []);
-  assert.deepEqual(warns, []);
-});
+
 
 // ── 解析：二选一闭集（八种参数组合） ────────────────────────────────────────
 
@@ -195,7 +196,7 @@ test("W1 错误：unknown_lane/unknown_role/unknown_agent——码+received 回�
 test("W1 b158a：私有残留四轴与车道表不一致 → 照常解析（G4 注册表赢即拒已退役）", () => {
   // Owner 2026-11-27 决定：车道表是四轴唯一出处（registry.js effectiveRegistryView
   // 合并），私有残留不一致只给事实（doctor/lead_preflight/wao lanes 观察面），
-  // 不再拒绝派发。旧用例的 lane_wiring_mismatch 轴拒绝随 G4 退役（"接线缺席"
+  // 不再拒绝派发。旧用例的 lane_not_enabled 轴拒绝随 G4 退役（"接线缺席"
   // 的拒绝保留，见 W1 错误闭集用例）。
   const flash = LIVE.lanes.find((l) => l.id === "glm-flash");
   const doctored = JSON.parse(readFileSync(join(REPO_ROOT, "config", "lanes.json"), "utf8"));
@@ -218,7 +219,7 @@ test("W1 b158a：私有残留四轴与车道表不一致 → 照常解析（G4 �
 test("W1 守卫：未知键/重复 lane id/别名双挂/wiringAgent 双引用/同轴重复/非法别名值 → 整文件拒", () => {
   const v = (doc) => validateLanesStructure(doc);
   // W4d 终局形状：无 wiringAgent（含它=结构红）。
-  const base = { id: "t1", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, aliases: { coder_low: { role: "coder_low" } } };
+  const base = { id: "t1", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, certification: { profile: "delta" }, aliases: { coder_low: { role: "coder_low" } } };
   assert.ok(v({ schema: 2, lanes: [{ ...base, evilKey: 1 }] }).length > 0, "未知键拒（G1）");
   assert.ok(v({ schema: 2, lanes: [base, { ...base }] }).length > 0, "重复 lane id 拒");
   assert.ok(v({ schema: 2, lanes: [base, { ...base, id: "t2" }] }).length > 0, "别名跨车道双挂拒（G2 劫持面）");
@@ -233,7 +234,7 @@ test("W1 守卫：未知键/重复 lane id/别名双挂/wiringAgent 双引用/�
 
 test("TD-283 结构校验：dispatchHold 合法放行；空白/空串/超长/类型不对/控制字符 → 整文件拒", () => {
   const v = (doc) => validateLanesStructure(doc);
-  const base = { id: "t1", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, aliases: {} };
+  const base = { id: "t1", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, certification: { profile: "delta" }, aliases: {} };
   const base2 = { ...base, id: "t2", model: { id: "m2" } };
   assert.deepEqual(
     v({ schema: 2, lanes: [{ ...base, dispatchHold: "夹具：暂停说明" }, base2] }),
@@ -291,7 +292,6 @@ test("loadLanesConfig：顶层不是对象、lanes 不是数组或条目为 null
       const doc = loadLanesConfig(path);
       assert.equal(doc.ok, false, `${name}：结构红`);
       assert.equal(laneDispatchHold(doc, "x"), null, `${name}：读取面得 null`);
-      assert.doesNotThrow(() => validateLanesAgainstRegistry(doc, {}), `${name}：绑定校验不抛`);
       assert.doesNotThrow(
         () => resolveDispatchTarget({ agentId: "x", lanesDoc: doc, registryAgents: {}, roleLibrary: [] }),
         `${name}：派发解析不抛`,

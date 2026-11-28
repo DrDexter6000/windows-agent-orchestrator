@@ -90,16 +90,17 @@ test("决定 0090: 会审本可配（两名跨族系候选）时，doctor 仍打
   }
 });
 
-test("决定 0090: 非默认 --registry 时车道表停用，doctor 不带暂停说明", async () => {
+test("决定 0090（第 160 批）：任何 --registry 都按同一份车道表出暂停说明", async () => {
   const root = makeRoot();
   const other = mkdtempSync(join(tmpdir(), "wao-doctor-panel-hold-other-"));
   try {
     writeFileSync(join(other, "agents.json"), JSON.stringify({
-      agents: { la: { backend: "codex", cwd: other, model: { id: "gpt-x" } } },
+      laneOverrides: { la: { cwd: other } },
+      agents: { lb: { backend: "claude-code", cwd: other, model: { id: "claude-x" } } },
     }), "utf8");
     const panel = await doctorPanel(root, ["--registry", join(other, "agents.json")]);
     assert.ok(panel, "单 worker → panel_readiness 打印");
-    assert.ok(!panel.detail.includes("暂停派发"), "车道表停用时没有暂停说明");
+    assert.ok(panel.detail.includes("暂停派发"), "路径与合并无关：暂停说明照常出现");
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });

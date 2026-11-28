@@ -13,6 +13,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { summarizeCertification, matrixScopeFromRegistry } from "../../scripts/reliability/certification.mjs";
+import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 
 const src = readFileSync(resolve(import.meta.dirname, "../../scripts/run-reliability.mjs"), "utf8");
 
@@ -77,4 +80,47 @@ test("0046 ⑨ 行为：指纹 scope——旧 agentId+在册指纹=保住认证�
   assert.ok(!workerIds.has("ghost_probe"), "退役真身不得进 workers（只留 cases 审计）");
   assert.equal(summary.counts.rejected, 0);
   assert.equal(Object.keys(summary.workers).length, 2);
+});
+
+// ── 第 160 批：发布范围取**完整生效矩阵**（不受 --agent 缩表） ────────────────
+
+test("160 发布范围：新格式注册表（laneOverrides 启用 10 条车道）→ scope 覆盖 10 条，不受 --agent 过滤影响", () => {
+  const lanesDoc = loadLanesConfig();
+  const overrides = Object.fromEntries(lanesDoc.lanes.map((lane) => [lane.id, {}]));
+  const handle = registryFromDoc({ laneOverrides: overrides, agents: {} }, lanesDoc);
+  // --agent sol 只跑一条：MATRIX 缩到 1 行，但 scope 必须仍是完整生效矩阵（10 条）。
+  const matrix = buildCertificationMatrix({ registry: handle, onlyAgent: "sol" });
+  assert.equal(matrix.length, 1, "本轮矩阵只跑 sol");
+  const scope = matrixScopeFromRegistry(handle);
+  assert.equal(scope.matrixAgentIds.size, 10, "scope 覆盖 10 条启用车道的 agentId");
+  assert.equal(scope.matrixLaneKeys.size, 10, "scope 覆盖 10 条车道指纹");
+  assert.ok(scope.matrixAgentIds.has("sol") && scope.matrixAgentIds.has("opus"));
+  // 全量矩阵行：每条车道一个 case，drills 由车道表 certification.profile 推出，
+  // identity 取生效条目。
+  const full = buildCertificationMatrix({ registry: handle });
+  assert.equal(full.length, 10);
+  for (const row of full) {
+    const entry = Object.fromEntries(handle.effectiveEntries())[row.agentId];
+    assert.equal(row.backend, entry.backend, `${row.agentId} 的 backend 取生效条目`);
+    assert.equal(row.modelId, entry.model?.id ?? null);
+  }
+  // 旧实现（从原始注册表取 scope）在新格式下会发布出 0 条 worker——这里钉住不为 0
+  //（Set 的 size 才是成员数；Object.keys 对 Set 恒为空）。
+  assert.notEqual(scope.matrixLaneKeys.size, 0);
+});
+
+test("160 认证计划：--profile 覆盖时按该档位的默认演练集跑（车道行不再有显式 drills）", () => {
+  const lanesDoc = loadLanesConfig();
+  const overrides = Object.fromEntries(lanesDoc.lanes.map((lane) => [lane.id, {}]));
+  const handle = registryFromDoc({ laneOverrides: overrides, agents: {} }, lanesDoc);
+  const basic = buildCertificationMatrix({ registry: handle, onlyAgent: "sol", profileOverride: "basic" });
+  assert.deepEqual(basic[0].drills, ["sentinel"], "--profile basic → 默认集（sentinel）");
+  const delta = buildCertificationMatrix({ registry: handle, onlyAgent: "sol", profileOverride: "delta" });
+  assert.deepEqual(delta[0].drills, ["sentinel", "scorecard", "sandboxEnforcement"], "codex 的 delta 词汇（sandboxEnforcement 取代 containmentEvidence）");
+  const strict = buildCertificationMatrix({ registry: handle, onlyAgent: "sol", profileOverride: "strict" });
+  assert.deepEqual(strict[0].drills, ["sentinel", "scorecard", "sandboxEnforcement", "isolation"]);
+  // 车道表的档位（strict）推出的 drills 与模板矩阵行规范化后一致。
+  const fromLaneTable = buildCertificationMatrix({ registry: handle, onlyAgent: "sol" });
+  assert.equal(fromLaneTable[0].profile, lanesDoc.lanes.find((l) => l.id === "sol").certification.profile);
+  assert.deepEqual(fromLaneTable[0].drills, ["sentinel", "scorecard", "sandboxEnforcement", "isolation"]);
 });

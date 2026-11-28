@@ -1,4 +1,3 @@
-import { matrixCaseLabel } from "../../src/registry.js";
 // 决定 0086：OS 写沙箱能力声明（enforcesWriteSandbox）的读取 SSOT——矩阵构建
 // 按声明选 drill 词汇，共享代码不按运行时名分支。
 import { backendCapabilitySnapshot } from "../../src/backends/factory.js";
@@ -67,20 +66,56 @@ export function defaultDrillsForProfile(profile = "basic", backend = null) {
   return ["sentinel"];
 }
 
+/**
+ * 生效矩阵行的取数（单一实现）：readRegistry 句柄给 certificationMatrix() /
+ * effectiveEntries()（车道 case 由车道表推出、自包含条目的行原样），
+ * 普通文档给 {certification.matrix, agents}（纯函数测试与内存夹具继续可用）。
+ * certification.mjs 的发布范围派生（matrixScopeFromRegistry）也走这里——单一份
+ * 取数规则。
+ * @param {object} registry readRegistry 句柄或 {agents, certification} 文档
+ * @returns {{rows: object[], agents: Object<string, object>}}
+ */
+export function effectiveMatrixSource(registry) {
+  if (registry && typeof registry.certificationMatrix === "function") {
+    const agents = {};
+    for (const [id, agent] of typeof registry.effectiveEntries === "function" ? registry.effectiveEntries() : []) {
+      agents[id] = agent;
+    }
+    return { rows: registry.certificationMatrix(), agents };
+  }
+  const agents = registry?.agents ?? {};
+  const configured = registry?.certification?.matrix;
+  return { rows: Array.isArray(configured) ? configured : [], agents };
+}
+
+/**
+ * case 的显示文字：从四轴**现算**，不再存 label（车道表与注册表都
+ * 不再写 label；caseId 恒为 agent id）。只用于人读输出，绝不进台账/身份。
+ * @param {{modelId?:string|null, providerID?:string|null, backend?:string|null}} input
+ * @returns {string}
+ */
+export function caseDisplayText({ agentId = null, modelId = null, providerID = null, backend = null, effort = null } = {}) {
+  const model = typeof modelId === "string" && modelId.length > 0 ? modelId : "(default)";
+  const provider = typeof providerID === "string" && providerID.length > 0 ? ` (${providerID})` : "";
+  const id = typeof agentId === "string" && agentId.length > 0 ? `${agentId}: ` : "";
+  const effortText = typeof effort === "string" && effort.length > 0 ? ` · effort ${effort}` : "";
+  return `${id}${model}${provider} via ${backend ?? "?"}${effortText}`;
+}
+
 export function buildCertificationMatrix({
   registry,
   onlyAgent,
   profileOverride,
+  // 账实不一致告警出口（默认 console.warn）。迁移/对拍脚本传 no-op：它们的合同
+  // 是"只报车道 id、键名"，旧实现在这里会把两边的值打印出来。
+  warn = (message) => console.warn(message),
 } = {}) {
-  const agents = registry?.agents ?? {};
-  // registry 未声明 certification.matrix 时没有缺省 case（零 case、零派发）。
-  const configured = registry?.certification?.matrix;
-  const rawCases = Array.isArray(configured) ? configured : [];
+  const { rows: rawCases, agents } = effectiveMatrixSource(registry);
 
   return rawCases
     .filter((tc) => !onlyAgent || tc.agentId === onlyAgent)
     .filter((tc) => agents[tc.agentId])
-    .map((tc) => normalizeCase(tc, agents[tc.agentId], profileOverride));
+    .map((tc) => normalizeCase(tc, agents[tc.agentId], profileOverride, warn));
 }
 
 /**
@@ -89,11 +124,12 @@ export function buildCertificationMatrix({
  * @param {string} field
  * @param {string|null} agentValue
  * @param {unknown} rowValue
+ * @param {Function} warn
  * @returns {string|null}
  */
-function agentIdentity(field, agentValue, rowValue) {
+function agentIdentity(field, agentValue, rowValue, warn) {
   if (rowValue !== undefined && rowValue !== null && rowValue !== agentValue) {
-    console.warn(
+    warn(
       `[reliability] WARN: 矩阵行 ${field}=${JSON.stringify(rowValue)} 与 agent 实际配置 `
       + `${JSON.stringify(agentValue)} 不一致——以 agent 为准（台账不得记未派发的身份）。`,
     );
@@ -101,13 +137,19 @@ function agentIdentity(field, agentValue, rowValue) {
   return agentValue;
 }
 
-function normalizeCase(tc, agent = {}, profileOverride) {
+function normalizeCase(tc, agent = {}, profileOverride, warn = (m) => console.warn(m)) {
   const profile = profileOverride ?? tc.profile ?? "basic";
   const backend = agent.backend ?? tc.backend ?? null;
   const drills = normalizeDrills(tc.drills, profile, backend);
+  const providerID = agentIdentity("providerID", agent.model?.providerID ?? null, tc.providerID, warn);
+  const modelId = agentIdentity("modelId", agent.model?.id ?? null, tc.modelId, warn);
   return {
     agentId: tc.agentId,
-    label: matrixCaseLabel(tc.agentId, tc),
+    // caseId 与显示文字分开——caseId 恒为 agent id（车道与自包含条目
+    // 同一规则，跨 agent 撞名机构上不可能），显示文字从四轴现算、不落盘。
+    caseId: tc.agentId,
+    // 显示文字带上 agent id 与 effort：只差 effort 的两条车道能分清（caseId 仍是 agent id）。
+    display: caseDisplayText({ agentId: tc.agentId, modelId, providerID, backend, effort: agent.reasoning?.effort ?? null }),
     profile,
     drills,
     requiredCategories: mergeCategories(tc.requiredCategories, requiredCategoriesForDrills(drills)),
@@ -118,8 +160,8 @@ function normalizeCase(tc, agent = {}, profileOverride) {
     // 账实一致（ADR-0032 §6）：runner 按 agentId 用 **agent 配置** 派发，台账身份必须同源。
     // 旧行为允许矩阵行覆盖 providerID/modelId → 存在"账上身份 ≠ 实际派发配置"的路径，
     // 与 :providerKey 同族的教训（TD-133 / TD-169）。行值与 agent 不一致时以 agent 为准并告警。
-    providerID: agentIdentity("providerID", agent.model?.providerID ?? null, tc.providerID),
-    modelId: agentIdentity("modelId", agent.model?.id ?? null, tc.modelId),
+    providerID,
+    modelId,
     // R23-C → 决定 0106：providerKey 维恒为 null（provider 通道退役），不从
     // 行值/agent 派生——记录侧继续写显式 null（缺字段会触发 legacy 台账提示）。
     providerKey: null,

@@ -66,22 +66,29 @@ function makeRepo() {
 
 function makeLaneRegistry(dir, repo) {
   const registryPath = join(dir, "agents.json");
+  // 第 160 批：车道只在本机覆盖里启用（四轴来自车道表 config/lanes.json）。
   writeFileSync(registryPath, JSON.stringify({
-    agents: {
-      [LANE]: {
-        backend: "claude-code",
-        cwd: repo,
-        model: { id: "claude-opus-5-5" },
-        reasoning: { effort: "high" },
-      },
-    },
+    laneOverrides: { [LANE]: { cwd: repo } },
   }), "utf8");
   return registryPath;
 }
 
-function makeRegistry(dir, agents) {
+// 第 160 批：车道 id 的条目写进 laneOverrides（只保留本机键——四轴由车道表供给）；
+// 其余条目是自包含 agents。
+const LIVE_LANE_IDS = new Set(loadLanesConfig().lanes.map((l) => l.id));
+function makeRegistry(dir, entries) {
   const registryPath = join(dir, "agents.json");
-  writeFileSync(registryPath, JSON.stringify({ agents }), "utf8");
+  const laneOverrides = {};
+  const agents = {};
+  for (const [id, entry] of Object.entries(entries)) {
+    if (LIVE_LANE_IDS.has(id)) {
+      const { backend: _b, model: _m, reasoning: _r, ...machine } = entry;
+      laneOverrides[id] = machine;
+    } else {
+      agents[id] = entry;
+    }
+  }
+  writeFileSync(registryPath, JSON.stringify({ laneOverrides, agents }), "utf8");
   return registryPath;
 }
 
@@ -520,7 +527,7 @@ async function captureConsultAliasDispatch({ dir, repo, registryPath }) {
   const opusLane = loadLanesConfig().lanes.find((l) => l.id === LANE);
   const lanesDoc = {
     ok: true,
-    sha256: "consult-alias-fixture",
+    sha256: "c".repeat(64),
     issues: [],
     rolesHint: ["researcher"],
     lanes: [{
@@ -557,7 +564,7 @@ async function captureConsultAliasDispatch({ dir, repo, registryPath }) {
     dispatchFn,
   });
   assert.ok(runnerArgs, "consult alias seat dispatched through the real dispatch service");
-  return { runnerArgs, prompt };
+  return { runnerArgs, prompt, lanesDoc };
 }
 
 function makeRunnerBackend() {
@@ -694,15 +701,20 @@ test("0114-LI-8: explicit lane+role continuation ships the root material; lane w
     assert.deepEqual(JSON.parse(argVal(calls, "--reuse-material-json")), first.material,
       "explicit lane+role continuation ships the root's frozen lane fingerprint + role sha");
 
-    // 资格检查之后 registry 车道接线再变：runner 重算的车道指纹与冻结值不等。
-    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
-    registry.agents[LANE].model = { id: "claude-opus-5-5-drifted" };
-    writeFileSync(registryPath, JSON.stringify(registry), "utf8");
-
-    await runCapturedRunner(calls[0].args, PROMPT);
+    // 第 160 批：车道接线只能来自车道表（注册表只剩本机差异，没有第二份轴可漂移）
+    // ——派发后改车道表，runner 以 lanes_changed_since_dispatch 拒绝，不用新表起跑。
+    const baseLanes = loadLanesConfig();
+    const changedLanes = {
+      ...baseLanes,
+      // 真改表会连内容哈希一起变（runner 读到的 sha 与派发方传的不同）。
+      sha256: "e".repeat(64),
+      lanes: baseLanes.lanes.map((l) => (l.id === LANE ? { ...l, model: { id: "claude-opus-5-5-drifted" } } : l)),
+    };
+    await runCapturedRunner(calls[0].args, PROMPT, { loadLanesConfigFn: () => changedLanes });
     const outcome = await readChildOutcome(continued.transcriptPath);
     assert.equal(outcome.state, "failed");
-    assert.equal(outcome.error?.error, "reuse_material_mismatch");
+    assert.equal(outcome.error?.error, "lanes_changed_since_dispatch",
+      "车道表在派发后变了 → 具名拒绝（runner 不用新表起跑）");
     assert.equal(outcome.started, false, "no run.started / backend start");
     assert.equal(outcome.sessionCreated, false, "no backend spawn");
     assert.equal(existsSync(join(dir, `.owner-${continued.runId}`)), false,
@@ -722,13 +734,13 @@ test("0114-LI-8: explicit lane+role continuation ships the root material; lane w
 test("0114-LI-9: consult alias seat hands the SAME role to runner and frozen material (no false mismatch)", async () => {
   const { repo, dir, registryPath } = await makeConsultAliasFixture();
   try {
-    const { runnerArgs, prompt } = await captureConsultAliasDispatch({ dir, repo, registryPath });
+    const { runnerArgs, prompt, lanesDoc } = await captureConsultAliasDispatch({ dir, repo, registryPath });
     assert.equal(flagValue(runnerArgs, "--lane"), LANE, "alias executes on its lane");
     assert.equal(flagValue(runnerArgs, "--role"), "researcher", "alias role is handed to the runner");
     assert.equal(flagValue(runnerArgs, "--resolved-from"), "alias", "alias provenance is preserved");
     const childRunId = flagValue(runnerArgs, "--run-id");
     const { backend, state } = makeRunnerBackend();
-    await runCapturedRunner(runnerArgs, prompt, { backendFor: () => backend });
+    await runCapturedRunner(runnerArgs, prompt, { backendFor: () => backend, loadLanesConfigFn: () => lanesDoc });
 
     const events = await readTranscript(resolveTranscriptPath(dir, childRunId));
     const started = events.find((e) => e && e.type === "run.started");
@@ -831,12 +843,13 @@ test("0114-LI-11: lane-only dispatch (no role) has the same no-role material on 
 test("0114-LI-10: consult alias role body change after dispatch still fails reuse_material_mismatch (no backend start)", async () => {
   const { repo, dir, registryPath } = await makeConsultAliasFixture();
   try {
-    const { runnerArgs, prompt } = await captureConsultAliasDispatch({ dir, repo, registryPath });
+    const { runnerArgs, prompt, lanesDoc } = await captureConsultAliasDispatch({ dir, repo, registryPath });
     const childRunId = flagValue(runnerArgs, "--run-id");
     const { backend, state } = makeRunnerBackend();
     // 注入的角色正文读取缝模拟“派发后 researcher.md 被改”——不写共享角色库。
     await runCapturedRunner(runnerArgs, prompt, {
       backendFor: () => backend,
+      loadLanesConfigFn: () => lanesDoc,
       loadRoleContractFn: () => "# Role: Researcher\nTAMPERED_AFTER_DISPATCH\n",
     });
     const outcome = await readChildOutcome(resolveTranscriptPath(dir, childRunId));

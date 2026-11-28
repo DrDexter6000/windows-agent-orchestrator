@@ -28,6 +28,8 @@ const RESUME_FAILURE_CODES = Object.freeze([
 export function durableResumeFailureCode(message) {
   const text = typeof message === "string" ? message : "";
   if (text.includes("lanes_merge_unavailable")) return "lanes_merge_unavailable";
+  // 后台恢复遇到旧格式注册表——原因码用它本身（不是 resume_exception）。
+  if (text.includes("registry_migration_required")) return "registry_migration_required";
   if (text.includes("resume_refused (reasoning_not_recorded)")) return "reasoning_not_recorded";
   if (text.includes("resume_refused (worker_configuration_changed)")) return "worker_configuration_changed";
   if (text.includes("resume_refused")) return "resume_refused";

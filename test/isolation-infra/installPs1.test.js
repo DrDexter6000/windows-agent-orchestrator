@@ -141,3 +141,36 @@ test("F-5-13: Invoke-WaoExternal 捕获期间切 UTF-8 解码并在 finally 恢�
   assert.ok(fn.includes("$previousEncoding = [Console]::OutputEncoding"),
     "进入捕获前保存原编码");
 });
+
+test("160 会审：进程枚举失败不得跳过检测（不拉取、不迁移）", () => {
+  const src = readFileSync(join(import.meta.dirname, "..", "..", "install.ps1"), "utf8");
+  const catchBlock = src.slice(src.indexOf("function Get-WaoRunningProcesses"), src.indexOf("function Invoke-WaoRegistryMigration"));
+  assert.ok(/WaoFail\s+"无法枚举本机进程/.test(catchBlock), "枚举失败必须 WaoFail（停下）");
+  assert.ok(!/跳过进程检测/.test(catchBlock), "不得再写「跳过进程检测」");
+  assert.ok(/不能确认/.test(catchBlock), "说明无法确认没有旧 WAO 进程在跑");
+  assert.ok(/不拉取、不迁移|不会在无法确认的情况下继续/.test(catchBlock), "明确不继续拉取/迁移");
+});
+
+test("160 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、只认本安装入口脚本）", () => {
+  const cases = [
+    // [commandLine, installPath, expectedKind]
+    ["node D:/wao/src/mcp/stdio.js --registry x", "D:\\wao", "MCP 服务"],
+    ["node d:\\WAO\\src\\daemon.js", "D:/wao", "daemon"],
+    ["node D:/WaO/src/backgroundRunner.js --run-id r", "d:\\wao\\", "runner"],
+    ["node D:/wao/scripts/wao-node.cjs x", "D:/wao", "runner"],
+    // S5：绝对路径的等价写法（/./ 与 /<段>/../）也要认出同一安装。
+    ["node D:/wao/src/../src/mcp/stdio.js", "D:/wao", "MCP 服务"],
+    // 路径边界：-Dest D:/wa 不能认领 D:/wao 的进程。
+    ["node D:/wao/src/mcp/stdio.js", "D:/wa", "none"],
+    // 别的安装的 wao-node.cjs 不算。
+    ["node D:/other/scripts/wao-node.cjs x", "D:/wao", "none"],
+    // 非入口脚本不认。
+    ["node D:/wao/src/cli.js registry validate", "D:/wao", "none"],
+  ];
+  for (const [cmd, installPath, expected] of cases) {
+    const quotedCmd = psQuote(cmd);
+    const quotedPath = psQuote(installPath);
+    const r = runInstallPs1("-TestProcessCommandLine " + quotedCmd + " -TestProcessInstallPath " + quotedPath);
+    assert.equal((r.stdout ?? "").trim(), expected, cmd + " @ " + installPath + " stderr=" + r.stderr);
+  }
+});

@@ -30,7 +30,10 @@ param(
     # Ref 为空 = 自动取远端最新 stable tag（形如 vX.Y.Z）；无 stable tag 时回退 main 并明示。
     [string]$Ref = '',
     [switch]$Uninstall,
-    [switch]$Purge   # 要求 11：仅配合 -Uninstall 使用
+    [switch]$Purge,  # 要求 11：仅配合 -Uninstall 使用
+    # 匹配逻辑的测试缝（只跑匹配函数并打印入口类别，不做安装）。
+    [string]$TestProcessCommandLine = '',
+    [string]$TestProcessInstallPath = ''
 )
 
 # 要求 2：TLS12（PS 5.1 兜底）——本脚本第一条可执行语句（irm 已由调用方完成，
@@ -48,6 +51,51 @@ function WaoFail {
     throw "install.ps1: $Message"
 }
 
+# 本安装目录下的 WAO 入口脚本识别（路径边界 + 大小写/斜杠归一）。
+# 返回入口类别字符串（"MCP 服务" / "runner" / "daemon"）或 $null。
+# 只认"本安装路径下的入口脚本"作为命令行参数出现——别的安装的 wao-node.cjs 不算。
+function Normalize-WaoCommandLine {
+    param([string]$CommandLine)
+    $text = $CommandLine
+    # 反复剥离 /./ 与 /<段>/../（直到不再变化；只处理正斜杠规整后的形态）。
+    for ($i = 0; $i -lt 10; $i++) {
+        $next = $text -replace '/\./', '/'
+        $next = $next -replace '/[^/\s"\'']+/\.\./', '/'
+        if ($next -eq $text) { break }
+        $text = $next
+    }
+    return $text
+}
+
+function Get-WaoEntrypointKind {
+    param([string]$CommandLine, [string]$InstallPath)
+    if ([string]::IsNullOrWhiteSpace($CommandLine) -or [string]::IsNullOrWhiteSpace($InstallPath)) { return $null }
+    $root = ($InstallPath -replace '\\', '/').TrimEnd('/')
+    if ($root -eq '') { return $null }
+    $cmd = $CommandLine -replace '\\', '/'
+    # S5：先规整路径里的 /./ 与 /<段>/../（绝对路径的等价写法也要认出同一安装）。
+    $cmd = Normalize-WaoCommandLine -CommandLine $cmd
+    $entrypoints = @(
+        @{ Pattern = "$root/src/mcp/stdio.js"; Kind = 'MCP 服务' },
+        @{ Pattern = "$root/src/backgroundRunner.js"; Kind = 'runner' },
+        @{ Pattern = "$root/src/daemon.js"; Kind = 'daemon' },
+        @{ Pattern = "$root/scripts/wao-node.cjs"; Kind = 'runner' }
+    )
+    foreach ($entry in $entrypoints) {
+        $escaped = [regex]::Escape($entry.Pattern)
+        # 路径边界：入口脚本前后都不能紧贴路径字符（避免 D:/wao 认领 D:/wao2 或
+        # D:/wao2 里的同名路径）。
+        $pattern = '(?i)(?<![A-Za-z0-9._-])' + $escaped + '(?![A-Za-z0-9._-])'
+        if ([regex]::IsMatch($cmd, $pattern)) { return $entry.Kind }
+    }
+    return $null
+}
+
+if (-not [string]::IsNullOrWhiteSpace($TestProcessCommandLine) -or -not [string]::IsNullOrWhiteSpace($TestProcessInstallPath)) {
+    $kind = Get-WaoEntrypointKind -CommandLine $TestProcessCommandLine -InstallPath $TestProcessInstallPath
+    if ($null -eq $kind) { Write-Output 'none' } else { Write-Output $kind }
+    return
+}
 function Write-WaoStep { param([string]$Msg) Write-Host ''; Write-Host "==> $Msg" -ForegroundColor Cyan }
 function Write-WaoInfo { param([string]$Msg) Write-Host "    $Msg" }
 function Write-WaoWarn { param([string]$Msg) Write-Host "[warn] $Msg" -ForegroundColor Yellow }
@@ -265,6 +313,14 @@ function Invoke-WaoCloneOrUpdate {
         }
         'clean' {
             Write-WaoStep "$Path 已是本仓的干净 clone —— git pull --ff-only 后继续"
+            # 拉取新代码之前，先查本安装目录下仍在运行的 WAO 进程（MCP 服务、
+            # 后台 runner、daemon）。有就停下，不拉取、不迁移——新旧进程不能混用。
+            $running = @(Get-WaoRunningProcesses -Path $Path)
+            if ($running.Count -gt 0) {
+                Write-WaoWarn "本安装目录下仍有 $($running.Count) 个 WAO 进程在运行——不拉取、不迁移。"
+                foreach ($r in $running) { Write-WaoInfo "  pid $($r.Pid)（$($r.Kind)）" }
+                WaoFail "请先收尾这些进程（关闭宿主会话里的 MCP 服务、等运行结束或停掉 daemon），再重跑本脚本。文档：$WaoDocOnboarding §4。"
+            }
             # tag 检出是 detached HEAD，pull 会失败：机械跳过（处于 tag 快照，无 ff 可拉）。
             $branch = (& git -C $Path rev-parse --abbrev-ref HEAD 2>$null) | Select-Object -First 1
             if ("$branch" -eq 'HEAD') {
@@ -290,6 +346,95 @@ function Invoke-WaoCloneOrUpdate {
             WaoFail "Test-WaoExistingDest 返回未知状态：$state"
         }
     }
+}
+
+# ── 升级迁移（registry-lane-overrides）＋运行中进程检测 ─────────────
+
+# 本安装目录下仍在运行的 WAO 进程（MCP 服务 / 后台 runner / daemon）：按进程命令行里的
+# 安装路径 + 入口脚本判断；别的安装目录的进程不算。返回 @{ Pid; Line } 列表。
+function Get-WaoRunningProcesses {
+    param([string]$Path)
+    $result = @()
+    $normalized = $Path.TrimEnd('\')
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop
+    }
+    catch {
+        # 枚举失败不能当成「没有旧进程」——停下，不拉取、不迁移。
+        WaoFail "无法枚举本机进程（$($_.Exception.Message)），因此不能确认本安装目录下没有仍在运行的 WAO 进程（MCP 服务 / 后台 runner / daemon）。`n怎么做：手动确认这些进程已收尾（关闭宿主会话里的 WAO MCP 服务、等运行结束、停掉 daemon），或在可正常枚举进程的会话里重跑；本脚本不会在无法确认的情况下继续。`n文档：$WaoDocOnboarding §4。"
+        return $result
+    }
+    foreach ($p in $procs) {
+        $rawCmd = "$($p.CommandLine)"
+        if ([string]::IsNullOrWhiteSpace($rawCmd)) {
+            # S5：其它会话/提权进程的 CommandLine 对普通权限不可读——给出 pid 与
+            # "无法核对"警告，但不阻止安装（session 0 常驻 node 进程会让安装永远走不下去）。
+            Write-WaoWarn "无法读取进程 $($p.ProcessId) 的命令行——不能核对它是否属于本安装；继续安装（如需彻底确认请以管理员身份重跑）。"
+            continue
+        }
+        $kind = Get-WaoEntrypointKind -CommandLine $rawCmd -InstallPath $Path
+        if ($null -eq $kind) { continue }
+        # 只给 pid 与入口类别——绝不打印整条命令行（可能含 prompt/路径等私有内容）。
+        $result += [pscustomobject]@{ Pid = $p.ProcessId; Kind = $kind }
+    }
+    return $result
+}
+
+# 升级迁移：config/agents.json 存在且还没迁时，先预览；预览通过才 --apply。
+# 预览被拒 = 不改文件、打印拒绝的车道 id 与键名、给出手动重跑命令；安装本身不失败。
+function Invoke-WaoRegistryMigration {
+    param([string]$NodeExe, [string]$Path)
+    # 要不要迁移由迁移脚本自己判断（它按 config/default.json 解析
+    # 默认注册表路径）——安装器不再只看 config\agents.json 在不在。
+    $migrateScript = Join-Path $Path 'scripts\migration\registry-lane-overrides.mjs'
+    if (-not (Test-Path -LiteralPath $migrateScript -PathType Leaf)) {
+        Write-WaoInfo '本检出没有迁移脚本（旧版本）——跳过升级迁移。'
+        return
+    }
+    $waoNode = Join-Path $Path 'scripts\wao-node.cjs'
+    Write-WaoStep '升级迁移：config/agents.json 预览（零写入）'
+    Push-Location -LiteralPath $Path
+    try {
+        $preview = (& $NodeExe $waoNode $migrateScript 2>&1) | Out-String
+        $previewCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    Write-Host ($preview.TrimEnd())
+    if ($previewCode -ne 0) {
+        Write-WaoWarn '迁移预览被拒——config/agents.json 未改动。'
+        Write-WaoInfo "改好后手动重跑：cd \"$Path\"; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        return
+    }
+    if ($preview -match '"verdict"\s*:\s*"no-registry"') {
+        Write-WaoInfo '默认注册表不存在——无需迁移（新装）。'
+        return
+    }
+    if ($preview -match '"verdict"\s*:\s*"already-migrated"') {
+        Write-WaoInfo '已经是新格式（含两块）——无需迁移。'
+        return
+    }
+    if ($WhatIfPreference) {
+        Write-WaoInfo "[WhatIf] 跳过: node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        return
+    }
+    Write-WaoStep '升级迁移：--apply（锁 / 备份 / 复核 / 原子替换）'
+    Push-Location -LiteralPath $Path
+    try {
+        $apply = (& $NodeExe $waoNode $migrateScript --apply 2>&1) | Out-String
+        $applyCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    Write-Host ($apply.TrimEnd())
+    if ($applyCode -ne 0) {
+        Write-WaoWarn "迁移未完成（exit $applyCode）——原文件未动（已生成的备份路径见上方输出）。"
+        Write-WaoInfo "重试命令（可直接照抄）：cd \"$Path\"; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        return
+    }
+    Write-WaoInfo '迁移完成。'
 }
 
 # ── 要求 6：npm ci（用探测到的 v22 运行 npm）──────────────────────────────────
@@ -366,7 +511,7 @@ function Write-WaoNextSteps {
     Write-Host ''
     Write-Host '安装完成。下一步（命令逐字来自 AGENT_ONBOARDING.md §4c/§4d）：' -ForegroundColor Green
     Write-Host "  cd $Path"
-    Write-Host '  npm run cli -- wao onboarding --agent <你保留的 worker id> --apply    # §4c 自动生成 config/agents.json'
+    Write-Host '  npm run cli -- wao onboarding --agent <车道 id> --apply               # 生成/更新 config/agents.json（新格式）'
     Write-Host '  npm run cli -- registry list --registry config/agents.json           # §4d'
     Write-Host '  npm run cli -- registry validate --registry config/agents.json      # §4d'
     Write-Host '  npm run cli -- wao doctor --cwd <目标项目>                            # §4d'
@@ -388,6 +533,9 @@ function Invoke-WaoInstall {
 
     # 要求 8：此处【无任何 PATH 修改步骤】——不改 HKCU/系统 PATH，不写环境变量。
     # 要求 7：此处【不执行 npm link】——保持文档"可选、每机一次"定位（见结尾提示）。
+
+    # 升级时先迁移 config/agents.json（新格式两块）。预览被拒不阻塞安装。
+    Invoke-WaoRegistryMigration -NodeExe:$node.Exe -Path:$Dest
 
     $npm = Resolve-WaoNpm -Node:$node
     Write-WaoStep "npm ci（$npm）"

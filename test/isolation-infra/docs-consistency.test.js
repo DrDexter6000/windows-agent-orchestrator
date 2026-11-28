@@ -142,7 +142,6 @@ test("面向用户的文档 serveUrl 端口必须统一为 58628（kimi-web 场�
   // 模板指 58628 时误配=连接被拒大声失败，用户被引去看 4e 配方。本机真实端口
   // 仍属配置私事，不进文档。例外的 config/agents.json 是 gitignored 本地文件。
   const FILES = [
-    "config/agents.example.json",
     "SKILL.md",
     "docs/usage.md",
     "docs/smoke-guide.md",
@@ -645,54 +644,52 @@ test("历史 SSOT 审计和 M7 phase 文档必须归档，不得继续作为 doc
   assert.ok(/docs-ssot-audit\.md/.test(archiveReadme), "docs/archive/README.md 未列出 docs-ssot-audit.md");
 });
 
-test("agents.example.json 车道条目的 backend/model/effort 完整且落在 runtime 闭集（0046 车道键模板）", async () => {
-  // 0046 §5 步⑥ 模板改版（蓄意事件）：example=车道键形状（模型名席位），角色与
-  // 席位解绑（无 systemPrompt）；画像元数据另档 config/lane-traits.json（仅 Lead）。
-  const { KNOWN_BACKENDS, REASONING_EFFORTS, normalizeAgent } = await import("../../src/registry.js"), { backendFor } = await import("../../src/backends/factory.js");
-  const raw = read("config/agents.example.json");
-  const parsed = JSON.parse(raw);
-  const laneIds = Object.keys(parsed.agents ?? {});
-  assert.ok(laneIds.length >= 8, `0046 模板应含 ≥8 条车道（实际 ${laneIds.length}）`);
+
+
+test("config/lanes.json 车道的 backend/model/effort 完整且落在 runtime 闭集（四轴唯一出处）", async () => {
+  // 第 160 批：模板退役——四轴事实唯一出处是车道表。每条车道经合成器的
+  // composeLaneEntry（wiring + 空覆盖）得到生效条目形状，再过 backend policy 与
+  // normalizeAgent 的闭集校验（与派发/认证同一权威）。
+  const { KNOWN_BACKENDS, REASONING_EFFORTS, normalizeAgent, composeLaneEntry } = await import("../../src/registry.js");
+  const { backendFor } = await import("../../src/backends/factory.js");
+  const lanes = JSON.parse(read("config/lanes.json")).lanes ?? [];
+  assert.ok(lanes.length >= 8, `车道表应含 ≥8 条车道（实际 ${lanes.length}）`);
   const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({}) });
-  for (const id of laneIds) {
-    const w = parsed.agents[id];
-    assert.ok(w && KNOWN_BACKENDS.includes(w.backend), `${id}.backend 必须落在 KNOWN_BACKENDS 闭集`);
-    assert.ok(typeof w.model?.id === "string" && w.model.id.trim(), `${id}.model.id 必须非空`);
-    if (w.backend === "deepseek-acp") {
-      assert.ok(typeof w.model?.providerID === "string" && w.model.providerID.trim(),
-        `${id}.model.providerID 必须非空（ACP model 值=provider/model 二元组，0046 §3）`);
+  for (const lane of lanes) {
+    assert.ok(KNOWN_BACKENDS.includes(lane.backend), `${lane.id}.backend 必须落在 KNOWN_BACKENDS 闭集`);
+    assert.ok(typeof lane.model?.id === "string" && lane.model.id.trim(), `${lane.id}.model.id 必须非空`);
+    if (lane.backend === "deepseek-acp") {
+      assert.ok(typeof lane.model?.providerID === "string" && lane.model.providerID.trim(),
+        `${lane.id}.model.providerID 必须非空（ACP model 值=provider/model 二元组）`);
     }
-    // 2026-10-05 补账轮原样保留：effort 完整性按后端表达力分化（行为探针判定，
-    // 不点名后端名单）——不能表达的后端（如 kimi-web）缺席才是合法形状。
-    const backend = backendFor(w, { fetchImpl });
-    if (REASONING_EFFORTS.includes(w.reasoning?.effort)) {
-      assert.doesNotThrow(() => backend.validateAgentPolicy(w), `${id} model/effort 超出 backend policy`);
+    // 合成器补 cwd 缺省 "."——车道的生效形状必须能过 normalizeAgent。
+    // 车道表只写仓库事实；zcode 的 binary / kimi 的 serveUrl 是本机值（laneOverrides）。
+    // 本用例只验证四轴形状：合成时补上最小机器值，让生效条目能过 normalizeAgent。
+    const machine = lane.backend === "zcode"
+      ? { binary: "C:/zcode/zcode.cjs" }
+      : (lane.backend === "kimi-web" ? { serveUrl: "http://127.0.0.1:58628" } : {});
+    const entry = composeLaneEntry(lane, machine);
+    const backend = backendFor(entry, { fetchImpl });
+    if (REASONING_EFFORTS.includes(lane.reasoning?.effort)) {
+      assert.doesNotThrow(() => backend.validateAgentPolicy(entry), `${lane.id} model/effort 超出 backend policy`);
     } else {
       assert.throws(
-        () => backend.validateAgentPolicy({ ...w, reasoning: { effort: REASONING_EFFORTS[0] } }),
+        () => backend.validateAgentPolicy({ ...entry, reasoning: { effort: REASONING_EFFORTS[0] } }),
         /reasoning/i,
-        `${id}.reasoning.effort 必须落在闭集——除非后端不表达 reasoning（行为探针判负）`,
+        `${lane.id}.reasoning.effort 必须落在闭集——除非后端不表达 reasoning（行为探针判负）`,
       );
     }
-    assert.doesNotThrow(() => normalizeAgent(id, w), `${id} 必须通过 registry 规范化闭集`);
+    assert.doesNotThrow(() => normalizeAgent(lane.id, entry), `${lane.id} 必须通过 registry 规范化闭集`);
   }
-  assert.ok(!laneIds.includes("tester") && !laneIds.includes("coder_hq"),
-    "0046：模板不再携带旧席位名键（彻底抛弃旧命名）");
-  // R8-1 去占位化：shipped 模板全部 cwd 必须是 "."（历史占位路径曾是 2026-08-16
-  // 22 条 spawn_error 事故的批量来源）。占位回潮 = 模板不可开箱即跑，直接红。
-  for (const [id, w] of Object.entries(parsed.agents)) {
-    assert.equal(w?.cwd, ".",
-      `agents.example.json 的 ${id}.cwd 必须是 "."（R8-1 去占位化；不得回填文档占位路径）`);
-  }
+  assert.ok(!lanes.some((l) => l.id === "tester" || l.id === "coder_hq"),
+    "0046：车道表不再携带旧席位名键（彻底抛弃旧命名）");
 });
 
-test("0065：agents.example.json 零 seatRole 声明（0045 §1.2 终局——对抗性改派生；恢复声明即红）", () => {
-  const parsed = JSON.parse(read("config/agents.example.json"));
-  const declared = Object.entries(parsed.agents ?? {})
-    .filter(([, w]) => w && typeof w === "object" && "seatRole" in w)
-    .map(([id]) => id);
+test("0065：config/lanes.json 零 seatRole 声明（席位角色维退役——对抗性改派生）", () => {
+  const lanes = JSON.parse(read("config/lanes.json")).lanes ?? [];
+  const declared = lanes.filter((lane) => lane && typeof lane === "object" && "seatRole" in lane).map((l) => l.id);
   assert.deepEqual(declared, [],
-    "0065：模板零席位声明（席位角色维退役——对抗性从审者×作者车道派生，wao stage --reviewed-run）");
+    "0065：车道表零席位声明（对抗性从审者×作者车道派生，wao stage --reviewed-run）");
 });
 
 // docs/ssot.md §2 的四条原则与配套三条，按名字钉住：在 ssot 里，不在 AGENTS.md 里。
@@ -1336,19 +1333,17 @@ test("M12 role naming: stable auditor id represents one advisory/audit expert", 
   }
 });
 
-test("M12 canonical value pins: 0046 车道键模板（原厂通道形状）", () => {
-  const parsed = JSON.parse(read("config/agents.example.json"));
-  const flash = parsed.agents?.["glm-flash"];
-  // 各车道的接线轴（backend/model/effort）由 fixtureDriftGuard 的"模板轴 ≡ 车道表"
-  // 关系检查承担（决定 0090），这里不再钉字面值。
-  assert.equal(flash?.provider, undefined, "0046：原生通道无 provider wrapper 块");
-  assert.equal(flash?.sessionReuse, "lead_workspace", "researcher 复用政策的席位承载（0046 §4）");
-  const dsp = parsed.agents?.["deepseek-pro"];
-  assert.equal(dsp?.model?.providerID, "deepseek-official", "ACP 双字段 model 形状（0046 §3）");
-  // 各车道 model.id 的字面值断言已退役（车道升级型号即成漂移欠条）：模板与
-  // config/lanes.json 的一致由「车道当前型号只在配置里」关系检查承担。唯一例外：
-  assert.equal(parsed.agents?.["deepseek-flash"]?.model?.id, "deepseek-flash",
-    "0046 §1 策略钉：deepseek-flash 车道用视觉档 deepseek-flash（勿配默认档 deepseek-v4-flash）——这是 Owner 裁定的档位事实，不是会随升级漂移的当前值");
+test("M12 canonical value pins: 车道表的通道形状（原厂通道事实）", () => {
+  const lanes = JSON.parse(read("config/lanes.json")).lanes ?? [];
+  const byId = new Map(lanes.map((l) => [l.id, l]));
+  const flash = byId.get("glm-flash");
+  assert.ok(flash && typeof flash === "object", "车道表缺 glm-flash");
+  assert.equal(flash.provider, undefined, "车道条目不写 provider wrapper 块（通道由 backend 表达）");
+  assert.equal(flash.wiring?.sessionReuse, "lead_workspace", "researcher 复用政策的接线承载");
+  const dsp = byId.get("deepseek-pro");
+  assert.equal(dsp?.model?.providerID, "deepseek-official", "ACP 双字段 model 形状");
+  assert.equal(byId.get("deepseek-flash")?.model?.id, "deepseek-flash",
+    "策略钉：deepseek-flash 车道用视觉档 deepseek-flash（勿配默认档 deepseek-v4-flash）——这是 Owner 裁定的档位事实");
 });
 // ── 车道当前型号只在配置里（守卫 + 关系检查）──
 // 车道升级型号时，接手的 Lead 会改私有注册表与 config/lanes.json，但文档、模板
@@ -1457,7 +1452,6 @@ function jsonCommentStrings(jsonText) {
 /** 只写现状的注释扫描面：这五份配置的 `_comment*` 是读者面向的现状说明，
  * 不带决定号/TD 号/日期（为什么这样定写在决定记录里，注释不复述）。 */
 const PRESENT_ONLY_COMMENT_FILES = Object.freeze([
-  "config/agents.example.json",
   "config/lanes.json",
   "config/lane-exceptions.json",
   "config/lane-traits.json",
@@ -1537,10 +1531,6 @@ function collectModelScanTargets() {
     const text = read(rel);
     pushText(rel, rel, text, lineOfWholeText(text));
   }
-  const rel = "config/agents.example.json";
-  for (const { path, value } of jsonCommentStrings(read(rel))) {
-    pushText(rel, `${rel} 的 ${path}`, value, () => path);
-  }
   return targets;
 }
 
@@ -1591,7 +1581,7 @@ test("纯函数 historyWordingHits：决定号/TD 号/日期命中，普通数�
   }
 });
 
-test("注释只写现状：五份配置的 _comment* 字符串不得出现决定号、TD 号、日期", () => {
+test("注释只写现状：四份配置的 _comment* 字符串不得出现决定号、TD 号、日期", () => {
   const hits = [];
   for (const rel of PRESENT_ONLY_COMMENT_FILES) {
     const comments = jsonCommentStrings(read(rel));
@@ -1636,19 +1626,6 @@ test("车道当前型号只在配置里：现行文档与模板注释不得出�
     `车道当前型号只允许写在配置里（config/lanes.json 与 config/agents.example.json 的 model.id、认证矩阵的 modelId/label）。两种合法改法：写的是车道当前绑定 → 改成车道名或 <modelId> 占位；写的是某个具体型号的事实 → 放进 <!-- model-specific --> 就地标记。命中清单：\n${hits.join("\n")}`);
 });
 
-test("车道当前型号只在配置里：lanes.json 车道与 agents.example.json 同 id 条目接线一致（关系检查）", async () => {
-  const { laneAxes, agentAxes, axesEqual } = await import("../../src/dispatchResolution.js");
-  const lanes = JSON.parse(read("config/lanes.json")).lanes ?? [];
-  const parsed = JSON.parse(read("config/agents.example.json"));
-  for (const lane of lanes) {
-    const agent = parsed.agents?.[lane.id];
-    assert.ok(agent, `agents.example.json 缺与车道同 id 的条目：${lane.id}`);
-    // 关系检查：模板与车道表的四轴一致（b158a 起四轴以车道表为唯一出处；
-    // 模板只是 158b 前的存量副本，不一致不再拒绝派发，只作为清理前的守卫）。
-    assert.ok(axesEqual(laneAxes(lane), agentAxes(agent)),
-      `${lane.id}：agents.example.json 的接线轴 ${JSON.stringify(agentAxes(agent))} 必须等于 config/lanes.json 的 ${JSON.stringify(laneAxes(lane))}（升级型号或改 effort 时两处同改）`);
-  }
-});
 
 test("M12-8A/M12-9/M12-10/M12-16: SKILL/architecture 工具数与 toolSurface SSOT 一致（TD-120 关系型守卫）", () => {
   // TD-120 (2026-08-15): the count is DERIVED from the code SSOT (toolSurface.js
@@ -2613,9 +2590,10 @@ test("README 是新读者入口：当前工具计数 / 快速开始节地图指�
 
 test("onboarding closeout: AGENT_ONBOARDING.md 自包含单 worker 安装路径（复制模板/一个 runtime 就够/选择表/registry validate/list）", () => {
   const ob = read("AGENT_ONBOARDING.md");
-  // Explicit template copy: agents.example.json → agents.json.
-  assert.ok(/config\/agents\.example\.json config\/agents\.json/.test(ob),
-    "onboarding 必须显式给出 agents.example.json → agents.json 复制命令");
+  // 第 160 批：模板退役——onboarding 生成新格式（laneOverrides + agents），不再复制模板。
+  assert.ok(/wao onboarding --agent/.test(ob) && /laneOverrides/.test(ob),
+    "onboarding 必须给出 wao onboarding --agent 与 laneOverrides 的新格式说明");
+  assert.ok(!/agents\\.example\\.json/.test(ob), "onboarding 不得再指向已删除的模板文件");
   // One runtime/auth path is enough.
   assert.ok(/一个就够|一个.*(?:runtime|运行时).*就够|装一个就能用|one runtime/.test(ob),
     "onboarding 必须说明只配一个 runtime/认证路径就够");
@@ -2691,52 +2669,6 @@ test("使用手册车道页的 claude-code registry 示例为原生形状（无 
   assert.ok(!/seatRole/.test(ex), "示例不声明 seatRole（席位角色维已退役）");
 });
 
-test("onboarding closeout: agents.example.json 移除 managed-flag 向后兼容声明、coder_hq 标为 max、标注可裁剪示例", () => {
-  // No legacy managed-flag compatibility claim in any editable doc.
-  for (const [rel, text] of [
-    ["config/agents.example.json", read("config/agents.example.json")],
-    ["README.md", read("README.md")],
-    ["AGENT_ONBOARDING.md", read("AGENT_ONBOARDING.md")],
-    ["docs/usage.md", readManual()],
-  ]) {
-    assert.ok(!/prependArgs[^。\n]*向后兼容|手拼 prependArgs[^。\n]*兼容/.test(text),
-      `${rel} 不得再声称手拼 managed model/effort flags（args/prependArgs）向后兼容（provider 一等字段编译）`);
-  }
-  // 关系型守卫，agent-authoritative（决定 0081）：真相源=agent 条目的 model.id。
-  // 显式 modelId 必须等于 agent 的 model.id；label 必须包含 agent 的 model.id
-  // （大小写不敏感）。旧写法 `entry.modelId ?? agent.model.id` 的自洽检查会让
-  // 陈旧 modelId 与陈旧 label 互相证明而一直绿——关系以 agent 为准后，矩阵行
-  // 任何一侧落单即红。
-  const parsed = JSON.parse(read("config/agents.example.json"));
-  for (const entry of parsed.certification?.matrix ?? []) {
-    const agentModelId = parsed.agents?.[entry.agentId]?.model?.id;
-    if (entry.modelId !== undefined) {
-      assert.equal(entry.modelId, agentModelId,
-        `认证矩阵 ${entry.agentId} 的 modelId 必须等于 agents.${entry.agentId}.model.id（agent 条目是真相源）`);
-    }
-    if (!agentModelId) continue;
-    assert.ok(typeof entry.label === "string" && entry.label.toLowerCase().includes(agentModelId.toLowerCase()),
-      `认证矩阵 ${entry.agentId} 的 label 必须包含 agents.${entry.agentId}.model.id（${agentModelId}，大小写不敏感）— doc 内部自洽（TD-120）`);
-  }
-  // 0046：旧席位名钉退役——模板矩阵行键=车道键且不含旧席位名。
-  const matrixIds = (parsed.certification?.matrix ?? []).map((m) => m.agentId);
-  assert.ok(matrixIds.length >= 8, "0046 模板矩阵应含 ≥8 行");
-  assert.ok(!matrixIds.includes("coder_hq") && !matrixIds.includes("tester"),
-    "0046：模板矩阵不得再携带旧席位名 agentId");
-  // File labeled a complete example prunable to one worker.
-  const raw = read("config/agents.example.json");
-  assert.ok(/完整示例|complete example/.test(raw),
-    "agents.example.json 必须标注为完整示例/推荐配置");
-  assert.ok(/一个 worker|one worker|删到只剩/.test(raw),
-    "agents.example.json 必须说明可删减到只剩一个 worker");
-  // Pruning happens on the gitignored private copy (agents.json), never on the
-  // tracked template itself.
-  assert.ok(/入库/.test(raw), "agents.example.json 必须自述为入库模板");
-  assert.ok(/config\/agents\.json（gitignored|复制为 config\/agents\.json/.test(raw),
-    "裁剪作用域必须指向 gitignored 的私人 agents.json 副本，而非模板本身");
-  assert.ok(!/本文件[^。]{0,40}(?:按可用认证|删减|编辑|修改)/.test(raw),
-    "入库模板不得声称按认证删减/编辑它本身（删减只发生在私人副本）");
-});
 
 test("team-roles.md 的 worker 角色表与角色库一一对应，职责只指向合同文件（决定 0090）", () => {
   const roles = read("docs/team-roles.md");
@@ -2924,8 +2856,8 @@ test("onboarding docs: two readiness paths (strict reliability OR manual endorse
   assert.ok(/不捏造|never fabricat|does not fabricat|不产生就绪/i.test(ob),
     "AGENT_ONBOARDING.md must state the helper never fabricates readiness");
   // The safety boundary: the bounded write set is named.
-  assert.ok(/config\/agents\.example\.json/.test(ob) && /config\/agents\.json/.test(ob) && /reliability-summary\.json/.test(ob),
-    "AGENT_ONBOARDING.md must name the exact read/write surface (template, agents.json, reliability-summary.json)");
+  assert.ok(/config\/lanes\.json/.test(ob) && /config\/agents\.json/.test(ob) && /reliability-summary\.json/.test(ob),
+    "AGENT_ONBOARDING.md must name the exact read/write surface (lane table, agents.json, reliability-summary.json)");
 });
 
 test("使用手册安装页指向既有 onboarding 权威 AGENT_ONBOARDING.md", () => {
@@ -3293,14 +3225,7 @@ test("R11-2 0024: 矩阵帽与代码 SSOT 对账（TD-120 关系型，不硬编�
   }
 });
 
-test("R11-2 0024: AGENT_ONBOARDING.md 双源说明（--apply 适用句的家的锚）", () => {
-  const ob = read("AGENT_ONBOARDING.md");
-  assert.ok(ob.includes("矩阵双源"), "AGENT_ONBOARDING.md 必须含矩阵双源说明（决策 0024）");
-  assert.ok(ob.includes("`·模板候选`"), "AGENT_ONBOARDING.md 必须点名模板候选尾标");
-  assert.ok(ob.includes("`--apply` 仅适用模板候选行"), "AGENT_ONBOARDING.md 必须含 --apply 适用范围句");
-  // 65b 起 docs/usage/install.md 的双源/适用句投影退役（§2 原则 3：源在家的投影
-  // 随读者退场收回），安装页改指 §4c——家的锚即上方三条，不再双处钉。
-});
+
 
 // =====================================================================
 // R11-1（Owner 2026-08-17）：per-dispatch reasoning effort 覆盖（--reasoning /
@@ -3800,9 +3725,9 @@ test("派发策略指针钉: 认证结果用于派发选择的边界节不得写
   const rest = runbook.slice(start + heading.length);
   const next = rest.indexOf("\n## ");
   const section = next === -1 ? rest : rest.slice(0, next);
-  const example = JSON.parse(read("config/agents.example.json"));
-  const seatIds = Object.keys(example.agents ?? {});
-  assert.ok(seatIds.length > 0, "example registry 无席位（守卫空转）");
+  const laneIds = (JSON.parse(read("config/lanes.json")).lanes ?? []).map((lane) => lane.id);
+  const seatIds = laneIds.filter((id) => typeof id === "string");
+  assert.ok(seatIds.length > 0, "车道表无车道 id（守卫空转）");
   const hits = seatIds.filter((id) => new RegExp(`\\b${id}\\b`).test(section));
   assert.deepEqual(hits, [],
     `席位 id 不得写死在本节（名单解析走三指针）；命中：${hits.join(", ")}`);
@@ -3874,21 +3799,21 @@ test("TD-200③: usage.md MCP↔CLI 映射表精确配对钉（防错配/删行/
 // provider 声明此前无关系守卫（现有测试只做 onboarding 文内关键词在场检查，模板侧
 // env 名换掉不会红）。前向对账成本 ≤15 行：模板声明的每个凭据 env 名都必须在
 // AGENT_ONBOARDING.md 可发现——新人照模板配 worker 时能知道该设哪个变量。
-test("TD-162 顺带: onboarding 认证表覆盖 registry 模板声明的全部凭据 env 名（前向对账）", () => {
-  const parsed = JSON.parse(read("config/agents.example.json"));
+
+// ============================================================
+test("TD-162 顺带: onboarding 认证表覆盖车道表声明的全部凭据 env 名（前向对账）", () => {
+  const lanes = JSON.parse(read("config/lanes.json")).lanes ?? [];
   const declared = new Set();
-  for (const w of Object.values(parsed.agents ?? {})) {
-    if (typeof w?.credentialEnv === "string") declared.add(w.credentialEnv);
+  for (const lane of lanes) {
+    if (typeof lane?.wiring?.credentialEnv === "string") declared.add(lane.wiring.credentialEnv);
   }
-  assert.ok(declared.size > 0, "模板未声明任何凭据 env（解析异常？守卫空转）");
+  assert.ok(declared.size > 0, "车道表未声明任何凭据 env（解析异常？守卫空转）");
   const ob = read("AGENT_ONBOARDING.md");
   for (const envName of declared) {
     assert.ok(ob.includes(envName),
-      `AGENT_ONBOARDING.md 认证选择表缺模板声明的凭据 env 名 ${envName}（新人无从知道该设哪个变量）`);
+      `AGENT_ONBOARDING.md 认证选择表缺车道表声明的凭据 env 名 ${envName}（新人无从知道该设哪个变量）`);
   }
 });
-
-// ============================================================
 // seat-certify checks protect the CURRENT file-level entry and live links.
 // The retired reading-index implementation and its frozen-text tests remain in
 // Git history (8a652af); they are not part of current-product acceptance.
@@ -4250,3 +4175,4 @@ test("TD-191③/0043: 宿主闭集 = hostDescriptors 唯一权威，docs 条件�
     assert.ok(new RegExp(`snippet-only 宿主（[^）]*${id}`).test(host), `docs/usage/host.md 必须把 ${id} 列入 snippet-only 宿主当前集`);
   }
 });
+

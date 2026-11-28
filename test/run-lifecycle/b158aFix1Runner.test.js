@@ -18,7 +18,7 @@ import { runsCommand } from "../../src/commands/runs.js";
 import { stopRun } from "../../src/application/runStop.js";
 import { readTranscript, findState, extractCanonicalAgentId } from "../../src/transcript.js";
 import { RunManager } from "../../src/runManager.js";
-import { lanesMergeDocFor, normalizeAgent, mergeLaneAxes, readRegistry } from "../../src/registry.js";
+import { normalizeAgent, mergeLaneAxes, readRegistry } from "../../src/registry.js";
 import { laneFingerprint as laneFingerprintOf } from "../../src/application/identityProjection.js";
 
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
@@ -71,9 +71,7 @@ test("修复一 runner：字符串路径缺 --lanes-merge → lanes_merge_spec_m
   const runDir = join(dir, "runs");
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({
-      agents: { opus: { backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" } } },
-    }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     const result = await runBackground({
       agentId: "opus", prompt: "x", registry: registryPath, runDir,
       backendFor: () => fakeBackend(), waitTimeout: 3000, pollInterval: 10,
@@ -93,7 +91,7 @@ test("修复一 runner：sha 与读到的表不同（只改 effort 也算）→ 
   const runDir = join(dir, "runs");
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     // 派发侧冻结的表：effort=high（sha=aaa…）；runner 读到的现行表：只改 effort=low（sha=bbb…）
     const frozen = lanesDocOf([{ ...OPUS_LANE, reasoning: { effort: "high" } }], "a".repeat(64));
     const current = lanesDocOf([{ ...OPUS_LANE, reasoning: { effort: "low" } }], "b".repeat(64));
@@ -110,26 +108,24 @@ test("修复一 runner：sha 与读到的表不同（只改 effort 也算）→ 
   } finally { cleanupDir(dir); }
 });
 
-test("修复一 runner：--lanes-merge off → 停用合并，私有自包含条目照旧起跑；sha 一致 → 合并起跑", async () => {
+test("160 runner：路径注册表的 off 拒绝（off 只留对象注入缝）；sha 一致 → 合成起跑", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-f1-off-"));
   try {
     const runDir = join(dir, "runs");
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({
-      agents: { opus: { backend: "claude-code", cwd: dir, model: { id: "private-old" } } },
+      laneOverrides: { opus: { cwd: dir } },
     }), "utf8");
-    // off：外来注册表自包含——run.started 记私有自带四轴
+    // off：路径注册表不再有"停用合并"——按 lanes_merge_spec_missing 拒绝（旧父进程形状）。
     const r1 = await runBackground({
       agentId: "opus", prompt: "x", registry: registryPath, runDir,
       lanesMergeSpec: "off",
       backendFor: () => fakeBackend(), waitTimeout: 3000, pollInterval: 10,
     });
-    assert.equal(r1.completed, true, `off 起跑（error: ${r1.error}）`);
-    const s1 = (await readTranscript(join(runDir, `${r1.runId}.jsonl`))).find((e) => e.type === "run.started");
-    assert.equal(s1.model.id, "private-old", "off=私有自带四轴生效");
-    // sha 一致：合并起跑——私有去四轴条目按车道表四轴
+    assert.equal(r1.failed, true, "off 走路径注册表 → 拒绝");
+    assert.match(r1.error, /lanes_merge_spec_missing/);
+    // sha 一致：合成起跑——本轮请求的车道表四轴生效
     const runDir2 = join(dir, "runs2");
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
     const r2 = await runBackground({
       agentId: "opus", prompt: "x", registry: registryPath, runDir: runDir2,
       lanesMergeSpec: `sha256:${OPUS_DOC.sha256}`,
@@ -141,7 +137,6 @@ test("修复一 runner：--lanes-merge off → 停用合并，私有自包含条
     assert.equal(s2.model.id, "claude-opus-5-5", "sha 一致=车道表四轴生效");
   } finally { cleanupDir(dir); }
 });
-
 // ── 2b. 后台 resume：表坏 fork 前具名拒；四轴变化持久记录带原因码 ─────────────
 
 test("修复一 resume fork：车道表不可用 → 父进程 lanes_merge_unavailable 具名拒绝，零 fork", async () => {
@@ -200,7 +195,7 @@ test("修复二 runner：启用的表校验后复用（显式解析不再读第�
   try {
     const registryPath = join(dir, "agents.json");
     // 私有条目去掉四轴（只有 cwd）——启用合并时由车道表供给。
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     let lanesLoads = 0;
     let registryReads = 0;
     const result = await runBackground({
@@ -252,7 +247,7 @@ test("修复一 CLI run：私有条目去四轴 + 车道表在场 → --explain 
   const dir = mkdtempSync(join(tmpdir(), "wao-f1-explain-"));
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     const lines = [];
     let lanesLoads = 0;
     const origLog = console.log;
@@ -282,7 +277,7 @@ test("修复一 retry：私有条目去四轴 → 重派按车道表四轴（run
   const runDir = join(dir, "runs");
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     mkdirSync(runDir, { recursive: true });
     // 父转录：普通完成轮（无 override）。
     const runId = "run_f1_retry_src";
@@ -329,7 +324,7 @@ test("修复一 stop：kimi 私有条目去四轴 + 合并启用 → 停止目�
       mkdirSync(runDir, { recursive: true });
       const registryPath = join(dir, "agents.json");
       writeFileSync(registryPath, JSON.stringify({
-        agents: { coder_kw: { cwd: repo, serveUrl: "http://127.0.0.1:4310/", tokenEnv: "WAO_F1_KW_TOKEN" } },
+        laneOverrides: { coder_kw: { cwd: repo, serveUrl: "http://127.0.0.1:4310/", tokenEnv: "WAO_F1_KW_TOKEN" } },
       }), "utf8");
       const runId = "run_f1_stop";
       writeFileSync(join(runDir, `${runId}.jsonl`), [
@@ -374,7 +369,7 @@ test("修复一 CLI runs continue：私有条目去四轴 + 生效四轴与 run.
   const registryPath = join(dir, "agents.json");
   try {
     // 私有条目只有本机接线；生效四轴（车道表）与父 run.started 记录一致。
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: repo } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: repo } } }), "utf8");
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, `${runId}.jsonl`), [
       ev({ type: "run.background_submitted", runId, agentId: "opus", background: true, cwd: repo, deliveryRequested: true, ts: "2026-11-28T00:00:00.000Z", seq: 1 }),
@@ -432,7 +427,7 @@ test("修复一 e2e：派发判定后改车道表（只改 effort）→ runner l
   const runDir = join(dir, "runs");
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     const frozen = lanesDocOf([{ ...OPUS_LANE, reasoning: { effort: "high" } }], "d".repeat(64));
     const current = lanesDocOf([{ ...OPUS_LANE, reasoning: { effort: "low" } }], "e".repeat(64));
     const result = await runBackground({
@@ -450,14 +445,14 @@ test("修复一 e2e：派发判定后改车道表（只改 effort）→ runner l
 
 // ── 8. 并排兼容证明（第 7 条）：同一夹具，旧路径 vs 新路径 ────────────────────
 
-test("修复一并排：旧路径（停用+自带四轴）vs 新路径（启用+去四轴 / 启用+一致）——run.started 接线逐字节、指纹、台账身份、复用键全同", async () => {
+test("160 并排：车道合成与自包含条目（等价接线）→ run.started 接线逐字节、指纹、台账身份、复用键全同", async () => {
   const identity = (a) => ({
     backend: a.backend, modelId: a.model?.id ?? null,
     providerID: a.model?.providerID ?? null, providerKey: null,
   });
   const privFull = { backend: "claude-code", cwd: "D:/w", model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" } };
   const privStripped = { cwd: "D:/w" };
-    const merged = mergeLaneAxes(privStripped, OPUS_LANE);
+  const merged = mergeLaneAxes(privStripped, OPUS_LANE);
   const mergedConsistent = mergeLaneAxes(privFull, OPUS_LANE);
 
   // 台账身份 + matchedCertRecord
@@ -483,24 +478,21 @@ test("修复一并排：旧路径（停用+自带四轴）vs 新路径（启用+
   }
 
   // run.started 接线逐字节：真实跑两条 RunManager.start（假 backend），比较事件载荷。
-  // legacy=true 走**停用合并**（私有条目自带完整四轴）＝旧路径；legacy=false 走
-  // 启用合并（同一份车道表）＝新路径。
-  const startedOf = async (registryAgents, legacy) => {
+  // 第 160 批：两条都是"合成"——一条是车道 + 本机覆盖（去四轴），一条是**等价
+  // 自包含条目**（自定义 id、自带四轴；agents 永不与车道表合并）。
+  const startedOf = async ({ agentId, registryDoc, lanesMerge }) => {
     const dir = mkdtempSync(join(tmpdir(), "wao-f1-compat-"));
     try {
       const registryPath = join(dir, "agents.json");
-      writeFileSync(registryPath, JSON.stringify({ agents: registryAgents }), "utf8");
+      writeFileSync(registryPath, JSON.stringify(registryDoc), "utf8");
       const manager = new RunManager({
         config: { registry: registryPath, runDir: join(dir, "runs"), defaultIsolation: "none" },
-        readRegistry: async () => (await import("../../src/registry.js")).readRegistry(registryPath),
+        readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc),
         transcriptDir: join(dir, "runs"),
         backendFor: () => fakeBackend(),
         userEnvReader: async () => ({}),
       });
-      const lanesMerge = legacy
-        ? null
-        : lanesMergeDocFor(registryPath, registryPath, () => OPUS_DOC);
-      const run = await manager.start("opus", {
+      const run = await manager.start(agentId, {
         prompt: "x", runDir: join(dir, "runs"),
         lanesMerge,
       });
@@ -511,11 +503,15 @@ test("修复一并排：旧路径（停用+自带四轴）vs 新路径（启用+
       return JSON.stringify({ backend: started.backend, model: started.model, reasoning: started.reasoning, providerKey: started.providerKey ?? null });
     } finally { cleanupDir(dir); }
   };
-  const oldPath = await startedOf({ opus: privFull }, true);              // 旧：停用 + 自带四轴
-  const newPathStripped = await startedOf({ opus: privStripped }, false); // 新：启用 + 去四轴
-  const newPathConsistent = await startedOf({ opus: privFull }, false);   // 新：启用 + 私有轴与表一致
-  assert.equal(newPathStripped, oldPath, "去四轴新路径与旧路径接线逐字节相同");
-  assert.equal(newPathConsistent, oldPath, "一致私有新路径与旧路径接线逐字节相同");
-  // 唯一允许的差异（本用例不触发）：私有 providerID:null 占位被删——见
-  // laneAxesEffective.test.js 的占位 null 用例（值级等价，身份比较全 null 归一）。
+  const selfContained = await startedOf({
+    agentId: "opus_probe",
+    registryDoc: { agents: { opus_probe: privFull } },
+    lanesMerge: OPUS_DOC, // 文件入口不接受 null（空表只留给对象注入缝）；自包含条目照常生效
+  });
+  const laneStripped = await startedOf({
+    agentId: "opus",
+    registryDoc: { laneOverrides: { opus: { cwd: "D:/w" } } },
+    lanesMerge: OPUS_DOC,
+  });
+  assert.equal(laneStripped, selfContained, "车道合成（去四轴 + 本机覆盖）与等价自包含条目接线逐字节相同");
 });

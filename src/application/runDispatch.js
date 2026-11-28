@@ -21,7 +21,8 @@ import { fileURLToPath } from "node:url";
 import { JsonlTranscript, STATE_CHANGE_REASON, transcriptPathFor, isPersistableOwnerTaskType } from "../transcript.js";
 import { isValidRunId, prepareDeliveryRequest } from "../delivery.js";
 import { resolveWaitTimeout, validateBoundedWaitTimeout } from "./timeoutPolicy.js";
-import { readRegistry, effectiveRegistryView } from "../registry.js";
+import { readRegistry } from "../registry.js";
+import { loadLanesConfig } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, deriveLineageOpaqueUuid } from "./sessionReuse.js";
@@ -580,12 +581,12 @@ export async function dispatchRun({
   // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝（缺省 openRunnerStderrFd；
   // 测试注入"打开失败"形状）。返回值作为 spawn stdio[2] 的 fd。
   openRunnerStderrFn,
-  // b158a：车道四轴合并的启用车道表（null/undefined = 停用）。由调用方经
-  // registry.js 的单一判定（lanesMergeDocFor，CLI 侧 lanesMergeDocForCall）取得
-  // 后显式传入；启用时本函数解析的 agent（凭据预检/复用身份/谱系材料/runner
-  // argv 的来源）走 effectiveRegistryView 的生效条目，车道表不可用即以
-  // lanes_merge_unavailable 拒绝（不回退私有旧四轴）。
-  lanesMerge = null,
+  // 本次请求的车道表。缺席（undefined）= 本安装 config/lanes.json
+  // （任何路径的注册表都合成——没有"外来停用"）；显式 null = 对象注入测试缝的
+  // "无车道表"（等价旧 off）。本函数解析的 agent（凭据预检/复用身份/谱系材料/
+  // runner argv 的来源）都走合成后的生效条目；表不可用即以 lanes_merge_unavailable
+  // 拒绝（不回退私有旧值）。
+  lanesMerge,
 }) {
   if (!agentId || typeof agentId !== "string") {
     throw new Error("dispatchRun: agentId is required");
@@ -707,7 +708,9 @@ export async function dispatchRun({
   // preflight runs) so the sessionReuse policy can be read for reuse resolution
   // below. The credential check reuses the same agent instance.
   let finalCredentials = resolvedCredentials ?? {};
-  const registry = effectiveRegistryView(await readRegistry(resolvedRegistry), lanesMerge);
+  // 缺席 = 本安装车道表（任何路径都合成）；null 只留给对象注入测试缝。
+  const lanesDoc = lanesMerge === undefined ? loadLanesConfig() : lanesMerge;
+  const registry = await readRegistry(resolvedRegistry, lanesDoc);
   const agent = registry.getAgent(agentId);
   // TD-198 (2026-10-03): the ABSOLUTE ownership cwd for the background
   // ownership record + the detached runner argv, derived through the SAME
@@ -971,7 +974,7 @@ export async function dispatchRun({
       // 路径猜，缺省会拒绝）。启用 doc 恒有 sha——表读不出/不合法在上方注册表
       // 读取处已以 lanes_merge_unavailable 拒绝，走不到这里。
       "--lanes-merge",
-      lanesMerge === null || lanesMerge === undefined ? "off" : `sha256:${lanesMerge.sha256}`,
+      lanesDoc === null ? "off" : `sha256:${lanesDoc.sha256}`,
       "--poll-interval", String(effectivePollInterval),
     ];
     // M10-pre: only pass --wait-timeout when explicitly provided (CLI override).

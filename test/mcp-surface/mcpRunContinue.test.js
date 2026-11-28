@@ -131,8 +131,7 @@ test("b158a 修复二 run_continue 认证门：去四轴放行；保留旧 effor
       const server = createWaoMcpServer({
         registryPath, runDir, workspaceRoot: dir,
         certGateOverride: true,
-        // 让临时注册表成为本次安装的"默认注册表"→ 合并启用。
-        pairedDefaultRegistryPathFn: () => registryPath,
+        // 第 160 批：任何路径的注册表都与本次请求的车道表合成（配对注入缝已删除）。
         loadLanesConfigFn: () => { lanesLoads += 1; return lanesDoc; },
         getRunStatusFn: async () => ({ agentId: "coder_hq" }),
         continueRunFn: async (input) => { calls.push(input); return successResult(input); },
@@ -164,7 +163,6 @@ test("b158a 修复二 run_continue：车道表不可用 → 门前固定 lanes_m
     const server = createWaoMcpServer({
       registryPath, runDir, workspaceRoot: dir,
       certGateOverride: true,
-      pairedDefaultRegistryPathFn: () => registryPath,
       loadLanesConfigFn: () => ({ ok: false, path: "<fixture>", sha256: null, lanes: [], issues: ["fixture bad"] }),
       getRunStatusFn: async () => ({ agentId: "coder_hq" }),
       continueRunFn: async () => { serviceCalls += 1; throw new Error("must not be called"); },

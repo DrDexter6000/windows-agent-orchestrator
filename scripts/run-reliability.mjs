@@ -36,12 +36,12 @@ import { buildCertificationMatrix } from "./reliability/matrix.mjs";
 import { probeRuntimeIdentity } from "./reliability/runtimeIdentity.mjs";
 // TD-318（二）：registry 读取的解析失败只报固定文案 + 行列号（V8 报错自带
 // 源文本片段；顶层抛出走 Node 的未捕获输出也不带原文）——src/safeText.js。
-import { safeJsonParse } from "../src/safeText.js";
-// b158a：默认注册表（未显式 --registry，或给的正是车道表所配对的默认注册表）
-// 时，认证身份/执行画像消费**生效条目**（四轴来自 config/lanes.json，合并用
-// src/registry.js 的单一实现）；临时/非默认注册表照旧自包含。表不可用即抛
-// lanes_merge_unavailable（不回退私有旧四轴——认证身份不能建立在回退值上）。
-import { lanesMergeDocFor, pairedDefaultRegistryPath, mergeRawRegistryDoc } from "../src/registry.js";
+// 任何路径的注册表都与本安装 config/lanes.json 合成（不再按路径配对）。
+// 认证身份/执行画像消费**生效条目**（四轴来自车道表）；表不可用即抛
+// lanes_merge_unavailable / registry_migration_required（不回退私有旧四轴——
+// 认证身份不能建立在回退值上）。
+import { pairedDefaultRegistryPath, readRegistry } from "../src/registry.js";
+import { loadLanesConfig } from "../src/dispatchResolution.js";
 import { metricsNonZeroCheck } from "./reliability/metricsCheck.mjs";
 // reportsCommandExitCode 条件化的判定源（backendCapabilitySnapshot SSOT）。
 import { backendCapabilitySnapshot, backendFor } from "../src/backends/factory.js";
@@ -133,21 +133,25 @@ const SENTINEL_B = `OMEGA_${Date.now().toString(36).toUpperCase()}`;
 // --- 测试矩阵定义 ---
 // 每个 case：agent + 期望行为
 // 读 config/agents.json 确定哪些 agent 可用
-function loadRegistry() {
-  // TD-318（二）：解析失败固定文案 + 行列号，不带 registry 原文。
-  return safeJsonParse(readFileSync(REGISTRY, "utf8"), "registry 文件");
+// 读取走合成器（TD-318 的安全解析在 readRegistry 内部；任何路径都与
+// 本安装车道表合成）。
+const registry = await readRegistry(REGISTRY, loadLanesConfig());
+// 认证入口先拒绝非法矩阵（与 registry validate 同一判据）：指向车道/悬空/同一
+// 自包含条目多行都不再静默照收或丢弃——先修配置再跑认证。
+{
+  const matrixIssues = registry.certificationMatrixIssues();
+  if (matrixIssues.length > 0) {
+    console.error("[reliability] ERROR: registry 的 certification.matrix 有非法行——拒绝运行（与 registry validate 同一判据）：");
+    for (const issue of matrixIssues.slice(0, 5)) console.error(`  - ${issue}`);
+    if (matrixIssues.length > 5) console.error(`  （共 ${matrixIssues.length} 条）`);
+    console.error("[reliability] 先跑 npm run cli -- registry validate 定位并修复配置。");
+    process.exit(2);
+  }
 }
-
-const registry = loadRegistry();
-// b158a 修复一：默认注册表 → 生效条目（mergeRawRegistryDoc——lane 合并后的
-// agents + 原 certification 配置）；非默认 → 原样自包含。判定单一出处
-// lanesMergeDocFor。
-const effectiveRegistry = mergeRawRegistryDoc(
-  registry,
-  lanesMergeDocFor(REGISTRY, pairedDefaultRegistryPath()),
-);
+// 生效条目映射（认证身份/执行画像/调用 backend 的输入，与派发同源）。
+const EFFECTIVE_AGENTS = Object.fromEntries(registry.effectiveEntries());
 const MATRIX = buildCertificationMatrix({
-  registry: effectiveRegistry,
+  registry,
   onlyAgent: ONLY_AGENT,
   profileOverride: PROFILE_OVERRIDE,
 });
@@ -156,19 +160,6 @@ const MATRIX = buildCertificationMatrix({
 // 旧行为：目标 lane 无矩阵行 → buildCertificationMatrix 的 .filter 静默丢弃 → 空循环 →
 // "=== ALL PASS ===" + exit 0（实证：coder_low_dsh 无 case 却"认证通过"，且无任何台账记录）。
 {
-  const declared = Array.isArray(registry?.certification?.matrix)
-    && registry.certification.matrix.length > 0
-    ? registry.certification.matrix
-    : null;
-  const dropped = declared
-    ? [...new Set(declared
-      .filter((tc) => !registry.agents?.[tc.agentId])
-      .map((tc) => tc.agentId))]
-    : [];
-  if (dropped.length > 0) {
-    // 警告而非失败：裁剪私人 registry（agents.example.json 明文支持的用法）不得被误伤。
-    console.warn(`[reliability] WARN: 矩阵行指向不在册 lane，已跳过: ${dropped.join(", ")}`);
-  }
   if (MATRIX.length === 0) {
     console.error(
       `[reliability] ERROR: ${ONLY_AGENT ? `--agent ${ONLY_AGENT}` : "当前 registry"} 解析出 0 个认证 case——拒绝运行。`,
@@ -176,9 +167,9 @@ const MATRIX = buildCertificationMatrix({
     console.error(
       "[reliability] 空转后报 ALL PASS 是假绿（见 TD-169）；本入口不做无目标的\"全绿\"。",
     );
-    if (ONLY_AGENT && registry.agents?.[ONLY_AGENT]) {
+    if (ONLY_AGENT && Object.prototype.hasOwnProperty.call(EFFECTIVE_AGENTS, ONLY_AGENT)) {
       console.error(
-        `[reliability] lane ${ONLY_AGENT} 在册但无 certification.matrix 行；请补一行，或改用组件层 component-check（ADR-0032）。`,
+        `[reliability] lane ${ONLY_AGENT} 在册但无认证 case（车道 case 由车道表 certification.profile 推出；自包含条目需要在 certification.matrix 里有一行）；请检查配置，或改用组件层 component-check（ADR-0032）。`,
       );
     } else if (ONLY_AGENT) {
       console.error(`[reliability] registry 中不存在 lane ${ONLY_AGENT}。`);
@@ -201,7 +192,7 @@ function countAssistantText(result) {
 
 function agentInfo(agentId) {
   // b158a：生效条目（默认注册表时四轴来自车道表）。
-  const agent = effectiveRegistry.agents?.[agentId] ?? {};
+  const agent = EFFECTIVE_AGENTS[agentId] ?? {};
   return {
     backend: agent.backend ?? null,
     providerID: agent.model?.providerID ?? null,
@@ -370,10 +361,10 @@ if (ONLY_AGENT) {
   console.log(`=== target lane: ${ONLY_AGENT} ===`);
 }
 for (const tc of MATRIX) {
-  console.log(`[RUN] ${tc.label} (${tc.agentId})...`);
+  console.log(`[RUN] ${tc.display} (${tc.agentId})...`);
   const info = agentInfo(tc.agentId);
   const caseResult = {
-    caseId: tc.label,
+    caseId: tc.caseId,
     agentId: tc.agentId,
     ...info,
     backend: tc.backend ?? info.backend,
@@ -391,7 +382,7 @@ for (const tc of MATRIX) {
       providerID: tc.providerID ?? info.providerID,
       providerKey: tc.providerKey ?? info.providerKey,
       effort: info.effort,
-      runtime: await runtimeIdentityFor(effectiveRegistry.agents?.[tc.agentId]),
+      runtime: await runtimeIdentityFor(EFFECTIVE_AGENTS[tc.agentId]),
       codeRef: GIT_HEAD,
       capturedAt: new Date().toISOString(),
       drillRunIds: {},
@@ -468,7 +459,7 @@ for (const tc of MATRIX) {
     // backend 静态属性，不是组合质量；声明上报的 lane 断言不变（parser 回归
     // 金丝雀：流格式变化致 metrics 投影断裂时第一时间红）。
     checks.push(metricsNonZeroCheck({
-      agent: effectiveRegistry.agents?.[tc.agentId],
+      agent: EFFECTIVE_AGENTS[tc.agentId],
       metricsInput: caseResult.metricsInput,
     }));
   }
@@ -482,7 +473,7 @@ for (const tc of MATRIX) {
     caseResult.scorecardFile = drill.fileName;
     // reportsCommandExitCode 条件化（ADR-0032 §8 + 诚实声明）：声明 false 的
     // backend，commandsPassed 记 N/A——判定源是 backendCapabilitySnapshot SSOT。
-    const capabilitySnapshot = backendCapabilitySnapshot(effectiveRegistry.agents?.[tc.agentId]);
+    const capabilitySnapshot = backendCapabilitySnapshot(EFFECTIVE_AGENTS[tc.agentId]);
     checks.push(...scorecardChecksFromResult(drill.result, {
       reportsCommandExitCode: capabilitySnapshot?.reportsCommandExitCode ?? null,
     }));
@@ -528,7 +519,7 @@ for (const tc of MATRIX) {
     // 位置——矩阵构建对声明 enforcesWriteSandbox 的后端做了词汇替换）。
     // b158a 修复一：sandbox 探测用生效条目（私有去四轴后 backend/binary 仍可判，
     // 结果归到生效身份——不再用原始条目构造 backend/probe）。
-    const drill = await runSandboxEnforcementDrill(tc, effectiveRegistry.agents?.[tc.agentId]);
+    const drill = await runSandboxEnforcementDrill(tc, EFFECTIVE_AGENTS[tc.agentId]);
     caseResult.sandboxError = drill.error;
     // 派发/探测被外部因素阻塞（额度/鉴权/连接）：沿用 classifyExternalBlocker——
     // 整个取证面不可用，记一条 blocked 检查（映射 case 级 blocked，ADR-0032 §8）。
@@ -543,9 +534,9 @@ for (const tc of MATRIX) {
     // 服务商额度/限流：整案无法判定。不 push 进 results，也不跑 certifyCase
     // （否则含 429 的失败会被 classifyExternalBlocker 归成 blocked 写台账）。
     // 整轮只要有任一无法判定用例，发布阶段不写台账（见下）。
-    undeterminableCases.push({ caseId: tc.label, agentId: tc.agentId, ...providerCapacity });
+    undeterminableCases.push({ caseId: tc.caseId, agentId: tc.agentId, ...providerCapacity });
     console.log(`  ${providerCapacityUndeterminableLine({
-      caseId: tc.label,
+      caseId: tc.caseId,
       agentId: tc.agentId,
       code: providerCapacity.code,
       drill: providerCapacity.drill,
@@ -591,7 +582,7 @@ for (const tc of MATRIX) {
   results.push(caseResult);
 
   const status = caseFailed ? "FAIL" : (pass ? "PASS" : "NO-POSITIVE-EVIDENCE");
-  console.log(`  [${status}] ${tc.label} -> case: ${caseResult.certification.status} (${caseResult.certification.recommendedUse})`);
+  console.log(`  [${status}] ${tc.display} -> case: ${caseResult.certification.status} (${caseResult.certification.recommendedUse})`);
   for (const c of checks) {
     const icon = checkStateOf(c) === "pass" ? "✔" : checkStateOf(c) === "not-applicable" ? "○" : "✖";
     console.log(`    ${icon} ${c.name} [${c.category}]: ${c.detail}`);

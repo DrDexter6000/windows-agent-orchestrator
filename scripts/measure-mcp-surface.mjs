@@ -19,6 +19,7 @@
 // 用法：node scripts/wao-node.cjs scripts/measure-mcp-surface.mjs [--json]
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createTempLaneRegistry } from "./lib/laneTempRegistry.mjs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,10 +32,13 @@ function rpc(id, method, params) {
 }
 
 const runDir = mkdtempSync(join(tmpdir(), "wao-surface-measure-"));
+// 模板退役——测量用车道表现场生成的临时新格式注册表（全部车道 {}，
+// 系统临时目录），用完删掉。
+const tempRegistry = await createTempLaneRegistry({ prefix: "wao-surface-registry-" });
 const child = spawn(process.execPath, [
   join(REPO_ROOT, "scripts", "wao-node.cjs"),
   join(REPO_ROOT, "src", "mcp", "stdio.js"),
-  "--registry", join(REPO_ROOT, "config", "agents.example.json"),
+  "--registry", tempRegistry.path,
   "--run-dir", runDir,
 ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 
@@ -150,4 +154,5 @@ try {
   child.kill();
 } finally {
   rmSync(runDir, { recursive: true, force: true });
+  tempRegistry.cleanup();
 }

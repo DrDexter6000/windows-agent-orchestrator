@@ -60,8 +60,8 @@ test("R9: familyLabel 展示标签闭集；未知 token 一律未知族系", () 
   assert.equal(familyLabel(undefined), UNKNOWN_FAMILY);
 });
 
-test("R9: 真实入库模板九车道的族系事实（doc↔config 对账锚；0046 车道键，第 98 批 +fable）", () => {
-  const parsed = JSON.parse(readFileSync(join(ROOT, "config", "agents.example.json"), "utf8"));
+test("R9: 车道表九车道的族系事实（doc↔config 对账锚；模板退役后以 config/lanes.json 为准）", () => {
+  const parsed = JSON.parse(readFileSync(join(ROOT, "config", "lanes.json"), "utf8"));
   const expect = {
     // 0046 §5 步⑥：模板=车道键形状（模型名席位），族系事实按车道对账。
     "glm-pro": "glm",
@@ -75,8 +75,8 @@ test("R9: 真实入库模板九车道的族系事实（doc↔config 对账锚；
     "deepseek-flash": "deepseek",
   };
   for (const [id, family] of Object.entries(expect)) {
-    const agent = parsed.agents?.[id];
-    assert.ok(agent, `模板缺 worker ${id}`);
+    const agent = (parsed.lanes ?? []).find((lane) => lane.id === id);
+    assert.ok(agent, `车道表缺车道 ${id}`);
     assert.equal(modelFamilyOf({ modelId: agent.model?.id, backend: agent.backend }), family,
       `${id}（model=${agent.model?.id ?? "无"}, backend=${agent.backend}）应推断为 ${family}`);
   }

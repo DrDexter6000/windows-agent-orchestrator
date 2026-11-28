@@ -18,7 +18,7 @@ import { classifyDeliveryError } from "./deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "./deliveryVerification.js";
 import { loadRoleContract, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification, roleContractSha256, declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "./application/roleContract.js";
 import { assertNotNestedDispatchContext } from "./nestedDispatchGuard.js";
-import { ID_RE, agentAxes, axesEqual } from "./dispatchResolution.js";
+import { ID_RE, agentAxes } from "./dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver, readWindowsUserEnv } from "./application/credentialReadiness.js";
 import { inheritedEnvNames } from "./envPolicy.js";
 import { validateSessionReuseRouting, resolvePriorProviderSessionId, PROVIDER_SESSION_BOUND_EVENT } from "./application/sessionReuse.js";
@@ -33,7 +33,7 @@ export { ISOLATION_DISPLAY_PATH_MAX_CHARS };
 // Re-exported so the downward channel (runDispatch.js) hands the CLI/MCP
 // boundaries ONE import surface for the whole override SSOT — same hosting
 // discipline as MODEL_OVERRIDE_MAX/_WIRE_PATTERN below.
-import { REASONING_EFFORTS, effectiveRegistryView } from "./registry.js";
+import { REASONING_EFFORTS } from "./registry.js";
 export { REASONING_EFFORTS };
 import { holdAwake } from "./keepAwake.js";
 import { normalizeUsageScope, normalizeFirstRequest } from "./metrics.js";
@@ -91,7 +91,7 @@ const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
 // directory, the ENOENT is blamed on the EXECUTABLE ("spawn <node.exe>
 // ENOENT"). Dispatches without an explicit --cwd inherited the example
 // registry's placeholder cwd ("D:/projects/your-project",
-// config/agents.example.json — placeholder since removed upstream by R8-1,
+// config/agents.json — 本机注册表（模板已随退役）
 // which set every template cwd to ".") and failed only at spawn time, with a
 // misleading error, after the transcript was already written.
 //
@@ -1029,9 +1029,11 @@ export class RunManager {
    * 两个读取点上补一句可操作指引。fixed-safe：只回显 registry 路径，无敏感值；
    * 保留 err.code 供下游按 code 分类；非 ENOENT 错误原样透传。不做自动清槽。
    */
-  async _readRegistryWithGuidance(registryPath) {
+  async _readRegistryWithGuidance(registryPath, lanesDoc) {
     try {
-      return await this.readRegistry(registryPath);
+      // 合成器是唯一入口——车道表随请求传入（一次请求一份表；对象注入
+      // 缝的 readRegistry 忽略第二个参数，行为不变）。
+      return await this.readRegistry(registryPath, lanesDoc);
     } catch (err) {
       if (err && err.code === "ENOENT") {
         const guided = new Error(
@@ -1183,12 +1185,11 @@ export class RunManager {
     taskType = null,
     // CLI retry 的新运行记原 runId（run.started.retryOf）。只接受合法 runId。
     retryOf = null,
-    // b158a：车道四轴合并的启用车道表（null/undefined = 停用）。调用方经
-    // registry.js 的单一判定（lanesMergeDocFor，CLI 侧 lanesMergeDocForCall）取得
-    // 后显式传入；启用时本方法读取的注册表走 effectiveRegistryView 的生效条目
-    //（车道表不可用即以 lanes_merge_unavailable 具名拒绝），单次 --model/
-    // --reasoning 覆盖仍在合并之后生效。
-    lanesMerge = null,
+    // 本次请求的车道表（缺席=本安装 config/lanes.json；null 只留给
+    // 对象注入缝的自包含语义）。合成在 readRegistry 内部完成——车道表不可用即以
+    // lanes_merge_unavailable 具名拒绝；单次 --model/--reasoning 覆盖仍在合成
+    // 之后生效。
+    lanesMerge,
     } = options;
 
     // R10-A/R11-1 mutual exclusions (flag presence, value-insensitive — a
@@ -1259,7 +1260,7 @@ export class RunManager {
     }
 
     const registryPath = resolve(registry ?? this.config.registry);
-    const loaded = effectiveRegistryView(await this._readRegistryWithGuidance(registryPath), lanesMerge);
+    const loaded = await this._readRegistryWithGuidance(registryPath, lanesMerge);
     let agent = loaded.getAgent(agentId, { cwd });
     // TD-198 (2026-10-03): the merged agent cwd may be RELATIVE (registry
     // entries commonly declare "."; an explicit --cwd may also be relative).
@@ -2238,9 +2239,9 @@ export class RunManager {
 
   async resume(runId, options = {}) {
     const { runDir } = options;
-    // b158a：车道四轴合并的启用车道表（null/undefined = 停用；同 start 的
-    // lanesMerge 契约——调用方按配对规则显式传入）。
-    const lanesMerge = options.lanesMerge ?? null;
+    // 同 start 的 lanesMerge 契约（缺席=本安装车道表；null 只留给
+    // 对象注入缝的自包含语义）。
+    const lanesMerge = options.lanesMerge;
     const dir = resolve(runDir ?? this.config.runDir);
     // D2-②b：读侧解析链（桶/平铺/全桶扫描）；未命中回落平铺形状（readTranscript
     // 空 → 上方既有 null 语义）。
@@ -2292,7 +2293,7 @@ export class RunManager {
     const resumeReadOnlyDeclared = findFirstBound(events, "run.read_only_declared", runId) !== undefined;
 
     const registryPath = resolve(options.registry ?? this.config.registry);
-    const loaded = effectiveRegistryView(await this._readRegistryWithGuidance(registryPath), lanesMerge);
+    const loaded = await this._readRegistryWithGuidance(registryPath, lanesMerge);
 
     // TD-103 Phase 3A audit: reconstruct delivery context from run.started for resume.
     // Must validate BEFORE spawn/attach: use SSOT prepareDeliveryRequest + prove worktree state.

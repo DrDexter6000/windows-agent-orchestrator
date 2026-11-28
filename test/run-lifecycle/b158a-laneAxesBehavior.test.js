@@ -3,7 +3,7 @@
 // 第 158a 批行为级机器钉（全部经**既有 API**，不用新导出——保证对批次前实现
 // 先红：本文件曾在 git archive HEAD 的干净检出里逐条红过，见交付报告）：
 //   1. 显式车道派发：私有残留四轴与车道表不一致 → 解析照常（不再
-//      lane_wiring_mismatch 拒绝；接线缺席的拒绝保留）。
+//      lane_not_enabled 拒绝；接线缺席的拒绝保留）。
 //   2. 别名派发：私有残留不一致 → 别名解析不降级 legacy-agent。
 //   3. 后台启动端到端：私有条目去四轴 + lanesMergeDoc → run.started 记车道表
 //      四轴（合并后启动；私有缺 backend 也不再是死路）。
@@ -19,11 +19,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 
-import { resolveDispatchTarget } from "../../src/dispatchResolution.js";
+import { resolveDispatchTarget, loadLanesConfig } from "../../src/dispatchResolution.js";
+import { runCommand } from "../../src/commands/run.js";
+import { runConsult } from "../../src/application/consultService.js";
+import { dispatchRun } from "../../src/application/runDispatch.js";
+import { handleRequest } from "../../src/daemon.js";
+import { readRegistry } from "../../src/registry.js";
+import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
 import { runBackground } from "../../src/backgroundRunner.js";
 import { continueRun } from "../../src/application/runContinue.js";
 import { RunManager } from "../../src/runManager.js";
 import { readTranscript } from "../../src/transcript.js";
+import { runMain } from "../../src/backgroundRunner.js";
+import { Readable } from "node:stream";
 
 const ev = (obj) => JSON.stringify(obj) + "\n";
 const cleanupDir = (dir) => rmSync(dir, { recursive: true, force: true });
@@ -65,7 +73,7 @@ const LANES_SWITCHED = lanesDocOf([
 
 // ── 1/2：解析器只认接线在场，不再比轴 ────────────────────────────────────────
 
-test("b158a 解析：explicit 车道私有残留四轴不一致 → 照常解析（不再 lane_wiring_mismatch）", () => {
+test("b158a 解析：explicit 车道私有残留四轴不一致 → 照常解析（不再 lane_not_enabled）", () => {
   const registryAgents = {
     opus: { backend: "claude-code", cwd: "D:/w", model: { id: "claude-OLD" }, reasoning: { effort: "low" } },
   };
@@ -90,12 +98,12 @@ test("b158a 解析：别名席位私有残留四轴不一致 → 别名解析不
   assert.equal(r.roleId, "reviewer");
 });
 
-test("b158a 解析：注册表没有接线条目 → lane_wiring_mismatch 拒绝保留", () => {
+test("b158a 解析：注册表没有接线条目 → lane_not_enabled 拒绝保留", () => {
   const r = resolveDispatchTarget({
     lane: "opus", role: "coder", lanesDoc: LANES, registryAgents: {}, roleLibrary: ROLE_LIBRARY,
   });
   assert.equal(r.kind, "error");
-  assert.equal(r.code, "lane_wiring_mismatch");
+  assert.equal(r.code, "lane_not_enabled");
 });
 
 // ── 3：后台启动端到端（对象注册表 + lanesMergeDoc 注入缝） ──────────────────
@@ -120,7 +128,7 @@ test("b158a 后台 e2e：私有条目去四轴 + lanesMergeDoc → run.started �
     const result = await runBackground({
       agentId: "opus",
       prompt: "do it",
-      registry: { agents: { opus: { cwd: dir } } }, // 去四轴：只剩本机接线
+      registry: { laneOverrides: { opus: { cwd: dir } } }, // 只写本机差异：四轴来自车道表
       runDir,
       lanesMergeDoc: LANES,
       backendFor: () => fakeBackend,
@@ -156,11 +164,11 @@ test("b158a 续修 e2e：run.started.model 与当前 model 值同键序不同 �
   const dir = mkdtempSync(join(tmpdir(), "wao-b158a-rc-"));
   const registryPath = join(dir, "agents.json");
   try {
-    // 父转录：run.started.model = {contextWindow 先、id 后}；注册表条目
-    // {id 先、contextWindow 后}——值全同、键序不同。旧的整串 JSON.stringify
-    // 比较判漂移拒续；按字段比较（modelPolicyEqual）应当放行。
+    // 父转录：run.started.model = {id, providerID:null}；生效 model 来自车道表
+    // {id}——providerID null ≡ 缺键。旧的整串 JSON.stringify 比较判漂移拒续；
+    // 按字段比较（modelPolicyEqual）应当放行。
     writeFileSync(registryPath, JSON.stringify({
-      agents: { opus: { backend: "claude-code", cwd: repo, model: { id: "claude-opus-5-5", contextWindow: 200000 } } },
+      laneOverrides: { opus: { cwd: repo } },
     }), "utf8");
     mkdirSync(dir, { recursive: true });
     const lines = [
@@ -169,7 +177,7 @@ test("b158a 续修 e2e：run.started.model 与当前 model 值同键序不同 �
       ev({
         type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo,
         worktreePath: wt, worktreeBranch: `wao/${runId}`,
-        model: { contextWindow: 200000, id: "claude-opus-5-5" },
+        model: { id: "claude-opus-5-5", providerID: null },
         reasoning: { effort: "high" },
         delivery: { mode: "git_commit_v1", baseCommit: base, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
         providerKey: null,
@@ -243,7 +251,8 @@ function makeResumeManager(dir, registryPath) {
   };
   return new RunManager({
     config: { registry: registryPath, runDir: join(dir, "runs"), defaultIsolation: "none" },
-    readRegistry: async () => (await import("../../src/registry.js")).readRegistry(registryPath),
+    // 注入缝必须把本次请求的车道表继续传下去（否则读到的是本安装表）。
+    readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc),
     transcriptDir: join(dir, "runs"), backendFor: () => fakeBackend, userEnvReader: async () => ({}),
   });
 }
@@ -253,7 +262,7 @@ test("b158a resume：生效四轴与 run.started 不一致（backend 换了）�
   const registryPath = join(dir, "agents.json");
   try {
     // run.started 记 claude-code；车道表（生效）已换 codex。
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     writePlainTranscript(dir, "run_resume_drift", "opus", { id: "claude-opus-5-5" });
     const manager = makeResumeManager(dir, registryPath);
     await assert.rejects(
@@ -270,7 +279,7 @@ test("b158a resume：生效四轴与 run.started 一致（私有去四轴）→ 
   const registryPath = join(dir, "agents.json");
   try {
     // 私有条目只有本机接线；生效四轴来自车道表，与 run.started 记录一致。
-    writeFileSync(registryPath, JSON.stringify({ agents: { opus: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
     writePlainTranscript(dir, "run_resume_ok", "opus", { id: "claude-opus-5-5" });
     const manager = makeResumeManager(dir, registryPath);
     const resumed = await manager.resume("run_resume_ok", {
@@ -282,18 +291,267 @@ test("b158a resume：生效四轴与 run.started 一致（私有去四轴）→ 
   }
 });
 
-test("b158a resume：无 lanesMerge（停用）时保持既有行为——私有自包含条目照常恢复", async () => {
+test("160 resume：自包含条目（不在车道表的自定义 id）照常恢复（entries 自带四轴）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-b158a-rs3-"));
   const registryPath = join(dir, "agents.json");
   try {
+    // 第 160 批：冲突只在"agents 键与车道 id 撞名"。自定义 id 的条目自包含，
+    // 永不与车道表合并——它的四轴就是生效值。
     writeFileSync(registryPath, JSON.stringify({
-      agents: { opus: { backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" } } },
+      agents: { solo_probe: { backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" } } },
     }), "utf8");
-    writePlainTranscript(dir, "run_resume_plain", "opus", { id: "claude-opus-5-5" });
+    writePlainTranscript(dir, "run_resume_plain", "solo_probe", { id: "claude-opus-5-5" });
     const manager = makeResumeManager(dir, registryPath);
     const resumed = await manager.resume("run_resume_plain", { runDir: join(dir, "runs"), registry: registryPath });
-    assert.ok(resumed, "停用合并：私有自带四轴的旧语义不变");
+    assert.ok(resumed, "自包含条目的四轴照常生效");
   } finally {
     cleanupDir(dir);
+  }
+});
+
+// ── 第 160 批：spawn 层一致性（假 backend 截取最终 spawn 的 binary/args/env 键名） ──
+//
+// 证明 CLI 派发、MCP 派发、会审席位、续修、恢复、daemon、认证矩阵读到的是**同一份
+// 生效条目**：临时注册表只写本机差异（laneOverrides），四轴与默认接线来自注入的车道
+// 表。env 值在内存里比较（两个不同取值→逐值判等），断言失败只报键名与成败。
+
+const SPAWN_LANE = {
+  id: "opus",
+  backend: "claude-code",
+  model: { id: "claude-opus-5-5" },
+  reasoning: { effort: "high" },
+  wiring: { args: ["--dangerously-skip-permissions"], env: { WAO_LANE_ENV: "from-lane-table" } },
+  certification: { profile: "delta" },
+  aliases: {},
+};
+const SPAWN_LANES = lanesDocOf([SPAWN_LANE]);
+
+function makeSpawnProbe() {
+  const seen = [];
+  const backend = {
+    supportsRoleContract: true,
+    sessionOutlivesProcess: false,
+    replayByRespawn: true,
+    supportsSessionReuse: true,
+    validateAgentPolicy() {},
+    defaultBinary() { return "claude"; },
+    credentialEnvNames: () => [],
+    async spawn(agent) {
+      // 最终 spawn 的输入：binary/args/env 键名（值不打印）。
+      seen.push({
+        backend: agent.backend,
+        modelId: agent.model?.id ?? null,
+        effort: agent.reasoning?.effort ?? null,
+        binary: agent.binary ?? null,
+        args: [...(agent.args ?? [])],
+        envKeys: Object.keys(agent.env ?? {}).sort(),
+        envValuesEqual: {
+          WAO_LANE_ENV_from_lane_table: agent.env?.WAO_LANE_ENV === "from-lane-table",
+          WAO_LANE_ENV_from_override: agent.env?.WAO_LANE_ENV === "from-machine-override",
+        },
+      });
+      return {
+        backend: "claude-code", backendSessionId: "s1", messageId: "m1", admittedSeq: 1,
+        async *events() { yield { kind: "done", reason: "completed" }; },
+        abort: async () => {},
+        isAlive: () => false,
+      };
+    },
+  };
+  return { backend, seen };
+}
+
+function writeSpawnRegistry(dir, overrides) {
+  const registryPath = join(dir, "agents.json");
+  writeFileSync(registryPath, JSON.stringify({ laneOverrides: overrides, agents: {} }), "utf8");
+  return registryPath;
+}
+
+test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/args/env 键名一致）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-160-spawn-"));
+  try {
+    const runDir = join(dir, "runs");
+    const registryPath = writeSpawnRegistry(dir, { opus: { cwd: dir, binary: "C:/z/claude.js" } });
+    const fake = makeSpawnProbe();
+    const config = {
+      registry: registryPath, runDir,
+      loadLanesConfigFn: () => SPAWN_LANES,
+      backendFor: () => fake.backend,
+      resolveTargetCwd: () => dir,
+    };
+    // CLI 前台派发（RunManager.start 是 CLI/MCP/runner 的共享 spawn 权威）。
+    await runCommand(["opus", "--prompt", "t", "--cwd", dir], config);
+    assert.equal(fake.seen.length, 1, "CLI 派发进入 spawn 一次");
+    const first = fake.seen[0];
+    assert.equal(first.backend, "claude-code");
+    assert.equal(first.modelId, "claude-opus-5-5");
+    assert.equal(first.binary, "C:/z/claude.js", "binary 来自本机覆盖（机器相关）");
+    assert.deepEqual(first.args, ["--dangerously-skip-permissions"], "args 来自车道表默认接线");
+    assert.deepEqual(first.envKeys, ["WAO_LANE_ENV"], "env 键名=车道表默认接线");
+    assert.equal(first.envValuesEqual.WAO_LANE_ENV_from_lane_table, true, "env 值来自车道表（逐个值判等，不打印值）");
+
+    // RunManager.resume（恢复）走同一份合成条目。
+    const runId = "run_160_resume_spawn";
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, `${runId}.jsonl`), [
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
+      ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "s_old", ts: "2026-11-29T00:00:00.100Z", seq: 2 }),
+      ev({ type: "prompt.sent", runId, agentId: "opus", prompt: "t", ts: "2026-11-29T00:00:00.200Z", seq: 3 }),
+      ev({ type: "run.state_change", runId, agentId: "opus", from: null, to: "running", reason: "bg", ts: "2026-11-29T00:00:00.300Z", seq: 4 }),
+    ].join(""), "utf8");
+    const manager = new RunManager({
+      config: { registry: registryPath, runDir, defaultIsolation: "none" },
+      readRegistry: async (p, lanesDoc) => readRegistry(p, lanesDoc),
+      transcriptDir: runDir,
+      backendFor: () => fake.backend,
+      userEnvReader: async () => ({}),
+    });
+    const resumed = await manager.resume(runId, { runDir, registry: registryPath, lanesMerge: SPAWN_LANES });
+    await resumed.waitForCompletion({ waitTimeout: 3000 });
+    assert.equal(fake.seen.length, 2, "恢复也进入 spawn");
+    assert.deepEqual(
+      { backend: fake.seen[1].backend, modelId: fake.seen[1].modelId, args: fake.seen[1].args, envKeys: fake.seen[1].envKeys, binary: fake.seen[1].binary },
+      { backend: "claude-code", modelId: "claude-opus-5-5", args: ["--dangerously-skip-permissions"], envKeys: ["WAO_LANE_ENV"], binary: "C:/z/claude.js" },
+      "恢复读到同一份生效条目（binary/args/env 键名一致）",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("160 spawn 层：后台派发 / 续修 / daemon / 会审 / 认证矩阵 交出的都是同一张车道表（哈希一致）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-160-spawn2-"));
+  const expectedSha = `sha256:${SPAWN_LANES.sha256}`;
+  try {
+    const repo = makeRepo();
+    const runDir = join(dir, "runs");
+    const registryPath = writeSpawnRegistry(dir, { opus: { cwd: repo, binary: "C:/z/claude.js" } });
+    // 1) 后台派发：runner argv 里的 --lanes-merge 哈希 = 本安装车道表。
+    const calls = [];
+    const fakeSpawn = (cmd, args) => { calls.push({ cmd, args }); return { unref() {} }; };
+    const dispatched = await dispatchRun({
+      agentId: "opus", prompt: "t", registryPath, runDir, runId: "run_160_dispatch",
+      cwd: repo, lanesMerge: SPAWN_LANES, spawnFn: fakeSpawn, skipCredentialCheck: true,
+    });
+    assert.equal(dispatched.accepted, true);
+    const specIdx = calls[0].args.indexOf("--lanes-merge");
+    assert.ok(specIdx >= 0, "runner 收到 --lanes-merge");
+    assert.equal(calls[0].args[specIdx + 1], expectedSha, "后台派发与本次请求同一张表（哈希相同）");
+    // 2) daemon start：manager.start 收到同一张表对象（哈希相同）。
+    const daemonCalls = [];
+    const stubManager = {
+      activeRuns: new Map(),
+      async start(agentId, options) {
+        daemonCalls.push({ agentId, options });
+        return { runId: "run_stub", state: "completed", waitForCompletion: async () => ({ completed: true }) };
+      },
+    };
+    const res = await handleRequest({ cmd: "start", agentId: "opus", prompt: "t" }, stubManager, {
+      runDir, registryPath, runControllers: new Map(), lanesMergeDocFn: () => SPAWN_LANES,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(`sha256:${daemonCalls[0].options.lanesMerge.sha256}`, expectedSha, "daemon 按请求现读同一张表");
+    {
+      const handle = await readRegistry(registryPath, daemonCalls[0].options.lanesMerge);
+      const agent = handle.getAgent("opus");
+      assert.equal(agent.binary, "C:/z/claude.js", "daemon 最终条目收到本机 binary");
+      assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "daemon 最终条目收到车道表 args");
+      assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "daemon 最终条目收到车道表 env（内存判等）");
+    }
+    // 3) 会审席位：服务的注册表读取与入口共用同一张表。
+    let consultInput = null;
+    await runConsult({
+      briefText: "## Q1\n",
+      seats: [{ agentId: "opus" }],
+      registryPath, runDir, consultsDir: join(dir, "consults"), cwd: repo,
+      budgetMs: 0, budgetFloorMs: 0, pollIntervalMs: 1,
+      lanesMergeDoc: SPAWN_LANES,
+      dispatchFn: async (input) => {
+        consultInput = input;
+        return { accepted: true, runId: "run_consult_fake", agentId: input.agentId, state: "pending" };
+      },
+      readTranscriptFn: async () => [],
+      writeFileFn: async () => {},
+      mkdirFn: async () => {},
+      readdirFn: async () => [],
+      renameFn: async () => {},
+      rmFn: async () => {},
+      sleepFn: async () => {},
+      idFn: () => "consult_160",
+    });
+    assert.ok(consultInput, "会审席位扇出经共享服务");
+    assert.equal(`sha256:${consultInput.lanesMerge.sha256}`, expectedSha, "会审席位与入口同一张表");
+    {
+      const handle = await readRegistry(registryPath, consultInput.lanesMerge);
+      const agent = handle.getAgent("opus");
+      assert.equal(agent.binary, "C:/z/claude.js", "会审最终条目收到本机 binary");
+      assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "会审最终条目收到车道表 args");
+      assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "会审最终条目收到车道表 env（内存判等）");
+    }
+    // 4) 续修：子 runner argv 的 --lanes-merge 哈希相同。
+    const continueCalls = [];
+    const runId = "run_160_continue_parent";
+    mkdirSync(join(dir, "runs"), { recursive: true });
+    writeFileSync(join(dir, "runs", `${runId}.jsonl`), [
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo, worktreePath: join(repo, ".wao-worktrees", runId), worktreeBranch: `wao/${runId}`, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, delivery: { mode: "git_commit_v1", baseCommit: git("rev-parse HEAD", repo), allowedPaths: ["README.md"], verificationCommands: ["node --test"] }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
+      ev({ type: "run.session_reuse", runId, agentId: "opus", mode: "run_lineage", turn: "first", rootRunId: runId, ts: "2026-11-29T00:00:00.100Z", seq: 2 }),
+      ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "s1", serveUrl: null, ts: "2026-11-29T00:00:00.200Z", seq: 3 }),
+      ev({ type: "run.state_change", runId, agentId: "opus", from: null, to: "completed", reason: "done", ts: "2026-11-29T00:00:00.300Z", seq: 4 }),
+    ].join(""), "utf8");
+    // 建出真实工作树（续修要求工作树在场；不能靠拒绝原因蒙混过关）。
+    const worktreePath = join(repo, ".wao-worktrees", runId);
+    execSync(`git worktree add -b wao/${runId} "${worktreePath}" HEAD`, { cwd: repo, stdio: "ignore" });
+    const continued = await continueRun({
+      parentRunId: runId, prompt: "continue", delivery: { mode: "git_commit_v1", allowedPaths: ["README.md"], verificationCommands: ["node --test"] },
+      runDir: join(dir, "runs"), registryPath, authorizedWorkspaceRoot: repo,
+      lanesMergeDoc: SPAWN_LANES,
+      spawnFn: (cmd, args) => { continueCalls.push({ cmd, args }); return { unref() {}, stdin: { once() {}, end(t, cb) { cb?.(); } } }; },
+      backendFor: () => ({ supportsSessionReuse: true }),
+      skipCredentialCheck: true,
+    });
+    // 第 160 批会审项：续修必须真的受理（夹具建出真实工作树），并钉住"最终调用
+    // 后端"收到的接线值——不是只看传参。
+    assert.equal(continued.accepted, true, "真实工作树下续修必须受理（reason=" + String(continued.rejectionReason) + "）");
+    const spec = continueCalls[0].args.indexOf("--lanes-merge");
+    assert.equal(continueCalls[0].args[spec + 1], expectedSha, "续修子 runner 与同一张表（哈希相同）");
+    // 回放子 runner：fake backend 捕获最终 spawn 的 binary/args/env（值在内存比较）。
+    {
+      const probe = makeSpawnProbe();
+      const stdoutChunks = [];
+      const originalWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (chunk) => { stdoutChunks.push(String(chunk)); return true; };
+      try {
+        await runMain(continueCalls[0].args.slice(1), {
+          stdin: Readable.from(["continue"]),
+          stdout: { write: (chunk) => { stdoutChunks.push(String(chunk)); return true; } },
+          backendFor: () => probe.backend,
+          loadLanesConfigFn: () => SPAWN_LANES,
+        });
+      } finally {
+        process.stdout.write = originalWrite;
+      }
+      assert.equal(probe.seen.length, 1, "子 runner 启动且只启动一次后端");
+      assert.equal(probe.seen[0].backend, "claude-code");
+      assert.equal(probe.seen[0].binary, "C:/z/claude.js", "最终 backend 收到本机覆盖的 binary");
+      assert.deepEqual(probe.seen[0].args, [...SPAWN_LANE.wiring.args], "最终 backend 收到车道表 args");
+      assert.equal(probe.seen[0].envValuesEqual.WAO_LANE_ENV_from_lane_table, true,
+        "最终 backend 收到车道表 env（值在内存判等，不打印）");
+    }
+    // 5) 认证矩阵：行身份取生效条目（同一份合成结果）。
+    const handle = await readRegistry(registryPath, SPAWN_LANES);
+    const [row] = buildCertificationMatrix({ registry: handle, onlyAgent: "opus" });
+    assert.equal(row.backend, "claude-code");
+    assert.equal(row.modelId, "claude-opus-5-5");
+    assert.equal(row.profile, "delta", "档位来自车道表");
+    assert.deepEqual(row.drills, ["sentinel", "scorecard", "containmentEvidence"], "delta 默认集（claude-code 无写沙箱声明）");
+    {
+      const agent = handle.getAgent("opus");
+      assert.equal(agent.binary, "C:/z/claude.js", "认证矩阵同源的生效条目 binary");
+      assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "认证矩阵同源的生效条目 args");
+      assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "认证矩阵同源的生效条目 env（内存判等）");
+    }
+    rmSync(repo, { recursive: true, force: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

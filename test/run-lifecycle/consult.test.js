@@ -2086,7 +2086,7 @@ test("156: 取不到标题的会审 label 退回 consultId；laneRulesFn 抛错 
   assert.equal(result.seats.filter((s) => s.runState === "completed").length, 1, "席位照常收口");
 });
 
-test("TD-283 consult run：默认注册表 → 服务拿到车道表；非默认 --registry → 停用的空表", async () => {
+test("TD-283 consult run：任何 --registry 都拿到本次请求的车道表（第 160 批：配对判定已删除）", async () => {
   const { laneDispatchHold } = await import("../../src/dispatchResolution.js");
   const lanesDoc = {
     ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
@@ -2098,7 +2098,7 @@ test("TD-283 consult run：默认注册表 → 服务拿到车道表；非默认
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x"], config, deps);
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x", "--registry", "C:/elsewhere/agents.json"], config, deps);
   assert.equal(seen[0], lanesDoc, "默认注册表 → 车道表");
-  assert.equal(laneDispatchHold(seen[1], "held-lane"), null, "非默认注册表 → 停用的空表");
+  assert.equal(laneDispatchHold(seen[1], "held-lane"), "夹具：暂停说明", "外来路径 → 同一份车道表（不再停用）");
 });
 
 test("会审的身份事实与席位派发共用同一张车道表：别名两边一致解析；停用的空表下两边都不解析", async () => {

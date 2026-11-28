@@ -23,8 +23,8 @@
 import { resolve } from "node:path";
 import { parseOptions } from "./shared.js";
 import { readFileSync } from "node:fs";
-import { readRegistry, effectiveRegistryView } from "../registry.js";
-import { lanesMergeDocForCall } from "./shared.js";
+import { readRegistry } from "../registry.js";
+import { lanesDocForCall } from "./shared.js";
 import { kimiServerTokenFile } from "../envPolicy.js";
 import {
   serveStatusReport,
@@ -45,9 +45,9 @@ async function resolveServeTarget(config, urlOverride, kimiHomeOverride, registr
   // b158a 修复一/二：席位解析走生效视图——单一配对判定（没给 --registry 时
   // registryInUse=config.registry=默认 → 启用；外来 --registry → 停用自包含；
   // 表坏则 lanes_merge_unavailable）。
-  const registry = effectiveRegistryView(
-    await readRegistry(registryPath),
-    lanesMergeDocForCall(
+  const registry = await readRegistry(
+    registryPath,
+    lanesDocForCall(
       registryOverride !== undefined ? { registry: registryOverride } : {},
       config,
       config?.loadLanesConfigFn,

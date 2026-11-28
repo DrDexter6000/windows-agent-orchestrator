@@ -26,7 +26,8 @@ import { dirname } from "node:path";
 import { readTranscript, findState, TERMINAL_STATES, STATE_CHANGE_REASON } from "./transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "./projectBuckets.js";
 import { RunManager } from "./runManager.js";
-import { readRegistry, normalizeAgent, lanesMergeDocFor, pairedDefaultRegistryPath } from "./registry.js";
+import { readRegistry, registryFromDoc } from "./registry.js";
+import { loadLanesConfig } from "./dispatchResolution.js";
 // b158a 修复二：resume-on-start 失败写与 runner 同一份持久失败记录（闭集原因码 +
 // 原席位身份）；stderr 只留 runId 与原因码。
 import { appendDurableResumeFailure, durableResumeFailureCode } from "./resumeFailureFact.js";
@@ -298,23 +299,14 @@ export function connectDaemon(pipe, request, opts = {}) {
 // daemon 进程内部：backend / registry 构造（照 backgroundRunner.js，避免 import cli.js）
 // ============================================================
 
-// 测试用：registry 以对象注入时，构造内存 readRegistry。
-// b158a：补 rawEntries（effectiveRegistryView 的同形状要求）。
-function makeObjectRegistry(registryObj) {
-  const agents = registryObj.agents ?? {};
-  return async () => ({
-    listAgents() {
-      return Object.entries(agents).map(([id, agent]) => normalizeAgent(id, agent));
-    },
-    getAgent(id, overrides = {}) {
-      if (!agents[id]) throw new Error(`Unknown agent: ${id}`);
-      const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
-      return normalizeAgent(id, { ...agents[id], ...defined });
-    },
-    rawEntries() {
-      return Object.entries(agents);
-    },
-  });
+// 测试用：registry 以对象注入时，走同一合成器构造内存句柄（readRegistry 形状）。
+// 对象注入=测试缝：显式给 opts.lanesMergeDoc 时与那份表合成，缺省自包含
+// （EMPTY_LANES_DOC，"off"语义只留在这里）。
+function makeObjectRegistry(registryObj, lanesMergeDoc) {
+  return async (path, lanesDoc) => registryFromDoc(
+    registryObj,
+    lanesMergeDoc !== undefined ? lanesMergeDoc : lanesDoc,
+  );
 }
 
 // ============================================================
@@ -349,22 +341,19 @@ export async function startDaemon(opts = {}) {
   // TD-90: Windows 上指向 scripts/wao-cli.cmd（v22 shim），避免 worker shell 默认 v24 触发 guard
   const waoCliPath = getWaoCliPath();
 
-  // registry 解析：对象 → 内存 readRegistry；字符串 → readRegistry
+  // registry 解析：对象 → 内存合成句柄；字符串 → readRegistry（任何路径都与本安装
+  // 车道表合成）。
   const registryResolver = typeof opts.registry === "object" && opts.registry !== null
-    ? makeObjectRegistry(opts.registry)
+    ? makeObjectRegistry(opts.registry, opts.lanesMergeDoc)
     : readRegistry;
   const registryPath = typeof opts.registry === "string" ? opts.registry : undefined;
-  // b158a 修复一：daemon 的生效车道表（单一判定：对象注入缝停用；字符串/缺席
-  // 路径与 pairedDefaultRegistryPath()——代码根 config/default.json 的 registry
-  // 键——同一文件才启用）。IPC start/resume 按请求现读，不用这份启动快照。
-  // 修复二：允许测试注入整份判定函数（坏表 resume-on-start 用例），生产不用。
-  const daemonLanesMergeDoc = typeof opts.registry === "object" && opts.registry !== null
-    ? null
-    : () => lanesMergeDocFor(resolve(registryPath ?? "config/agents.json"), pairedDefaultRegistryPath());
-  // 对象注入缝（无路径）→ 无判定函数（resume/start 不带 lanesMerge，旧语义）。
+  // daemon 的车道表：IPC start/resume 按请求现读（不用启动快照），一次请求一份。
+  // 测试注入整份读取函数（坏表 resume-on-start 用例）；对象注入缝缺省自包含。
   const lanesMergeDocFn = typeof opts.lanesMergeDocFn === "function"
     ? opts.lanesMergeDocFn
-    : daemonLanesMergeDoc;
+    : (typeof opts.registry === "object" && opts.registry !== null
+      ? () => (opts.lanesMergeDoc !== undefined ? opts.lanesMergeDoc : null)
+      : () => loadLanesConfig());
   // M10-pre3C: the daemon must NOT inject an implicit 120000 execution deadline.
   // Omitted/null means disabled — RunManager.waitForCompletion resolves the
   // policy via the timeout-policy SSOT and creates no total-duration timer.
@@ -499,7 +488,7 @@ export async function startDaemon(opts = {}) {
         // 可见事实（含具名原因码），单个 run 失败仍不拖垮 daemon。
         const run = await manager.resume(runId, {
           runDir, registry: registryPath,
-          ...(lanesMergeDocFn ? { lanesMerge: lanesMergeDocFn() } : {}),
+          lanesMerge: lanesMergeDocFn(),
         });
         if (!run) continue;
         const controller = new AbortController();

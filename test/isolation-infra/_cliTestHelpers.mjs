@@ -47,12 +47,25 @@ export function doctorSpawnEnv() {
   };
 }
 
-export function makeDoctorPanelFixture(name, agents) {
+export function makeDoctorPanelFixture(name, agents, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), name));
   spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
     { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
   const registryPath = join(dir, "agents.json");
-  writeFileSync(registryPath, JSON.stringify({ agents }, null, 2), "utf8");
+  // 第 160 批：模板退役 + laneOverrides 两块。需要启用"车道 id"的 fixture 用新格式
+  // （车道四轴只从车道表来；这里只搬本机差异键，避免写出被拒的覆盖）。
+  if (options.format === "laneOverrides") {
+    const OVERRIDE_FORBIDDEN = new Set(["backend", "model", "reasoning", "certification"]);
+    const laneOverrides = {};
+    for (const [id, entry] of Object.entries(agents)) {
+      laneOverrides[id] = Object.fromEntries(
+        Object.entries(entry ?? {}).filter(([k]) => !OVERRIDE_FORBIDDEN.has(k)),
+      );
+    }
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides, agents: {} }, null, 2), "utf8");
+  } else {
+    writeFileSync(registryPath, JSON.stringify({ agents }, null, 2), "utf8");
+  }
   return { dir, registryPath };
 }
 

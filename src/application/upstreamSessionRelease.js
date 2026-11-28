@@ -34,7 +34,7 @@
 
 import { existsSync, lstatSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { readRegistry, effectiveRegistryView } from "../registry.js";
+import { readRegistry } from "../registry.js";
 import { backendFor } from "../backends/factory.js";
 import { gitChildEnv } from "../delivery.js";
 import { removeWorktree } from "../isolation.js";
@@ -177,7 +177,7 @@ export function worktreeReleaseVerdict({
  */
 export function makeAcceptedSessionRelease({
   registryPath, readRegistryFn, backendForFn, removeWorktreeFn = removeWorktree, gitRev,
-  lanesMergeDoc = null,
+  lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
   const _backendFor = backendForFn ?? backendFor;
@@ -192,7 +192,7 @@ export function makeAcceptedSessionRelease({
       if (sessionId && typeof agentId === "string" && agentId.length > 0 && agentId !== "unknown") {
         let registry = null;
         try {
-          registry = effectiveRegistryView(await _readRegistry(registryPath), lanesMergeDoc);
+          registry = await _readRegistry(registryPath, lanesMergeDoc);
         } catch {
           registry = null;
         }

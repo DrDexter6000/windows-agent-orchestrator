@@ -134,6 +134,10 @@
 // 零新增依赖（仅 node: 内置）。
 
 import { spawn } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { SAFE_INHERITED_ENV } from "./processBackend.js";
+import { inheritedEnvNames } from "../envPolicy.js";
 import readline from "node:readline";
 
 import {
@@ -148,7 +152,6 @@ import {
   writeIntentEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
-import { inheritedEnvNames } from "../envPolicy.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { performance } from "node:perf_hooks";
@@ -355,6 +358,100 @@ const DEFAULT_POLL_INTERVAL_MS = 1000;
  * registry.js 的 isZcodeModelRef 与本函数同形状（core 不上向 import backends，
  * 两处由 test/backends/zcode.test.js 的形状一致性用例互钉）。
  */
+/**
+ * 桌面捆绑 zcode.cjs 的**标准安装位置候选**（只认真实存在的文件；路径随桌面更新
+ * 漂移，因此是候选表而不是常量）。本机值探测只在这里找 binary，找不到就报缺键，
+ * 绝不写占位值。
+ */
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA;
+const HAS_ABS_LOCAL_APP_DATA = typeof LOCAL_APP_DATA === "string"
+  && LOCAL_APP_DATA.length > 0
+  && isAbsolute(LOCAL_APP_DATA);
+export const ZCODE_STANDARD_BINARY_PATHS = Object.freeze([
+  ...(HAS_ABS_LOCAL_APP_DATA
+    ? [
+      join(LOCAL_APP_DATA, "Programs", "ZCode", "resources", "glm", "zcode.cjs"),
+      join(LOCAL_APP_DATA, "ZCode", "resources", "glm", "zcode.cjs"),
+    ]
+    : []),
+  "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs",
+]);
+
+/**
+ * 本机值探测（会审项）：给出 zcode 车道在**这台机器**需要的键、能核实
+ * 到的值、以及还没就绪的承重环境变量名。共享层（onboarding / laneTempRegistry）
+ * 只经 factory 调用本能力，不出现后端身份串比较。
+ *
+ * - `binary`：条目已有就用它；否则在标准安装位置找真实文件，找到才写。
+ * - 承重环境桥（ZCODE_*_PROVIDER_CONFIG_FILE，声明表在 application/loadBearingEnv.js）：
+ *   解析顺序与 spawn 一致（条目 env → 进程环境 → User 作用域）；能解析到真实文件
+ *   就不写 env；解析不到也不写占位——只把变量名放进 unreadyNames（不打印值）。
+ *
+ * @param {object} input
+ * @param {object} input.agent 合成后的生效条目
+ * @param {(declared:object)=>{status:string}} [input.resolveCandidate] 承重变量解析（注入）
+ * @param {Function} [input.existsFn] 文件存在性探测（注入）
+ * @param {Array<{name:string,kind:string}>} [input.loadBearingEnvDecls] 承重变量声明
+ * @returns {{requiredKeys:string[], values:object, missingKeys:string[], invalidKeys:string[], unreadyNames:string[]}}
+ */
+export function probeZcodeMachineWiring({
+  agent,
+  resolveLoadBearingEnvFull,
+  userEnvValues = new Map(),
+  processEnv = process.env,
+  loadBearingEnvDecls = [],
+  isFileFn = (p) => { try { return statSync(p).isFile(); } catch { return false; } },
+} = {}) {
+  const values = {};
+  const missingKeys = [];
+  const unreadyNames = [];
+  const invalidKeys = [];
+  const binary = typeof agent?.binary === "string" && agent.binary.trim().length > 0 ? agent.binary.trim() : null;
+  if (!binary) {
+    const found = ZCODE_STANDARD_BINARY_PATHS.find((candidate) => {
+      try { return isFileFn(candidate); } catch { return false; }
+    });
+    if (found) values.binary = found;
+    else missingKeys.push("binary");
+  } else {
+    // 覆盖里写死的 binary 也要查真实文件（同名目录不算）；不存在按 invalidKeys 报。
+    let exists = false;
+    try { exists = isFileFn(binary); } catch { exists = false; }
+    if (!exists) invalidKeys.push("binary");
+  }
+  // 按子进程**实际会收到的环境**判断（buildChildEnv 的继承集合 =
+  // SAFE_INHERITED_ENV + inheritedEnvNames(agent)）。不在这个集合里的变量只能从
+  // 条目 env 解析——进程环境和 User 作用域都不算。
+  const inherited = new Set(
+    [...SAFE_INHERITED_ENV, ...inheritedEnvNames(agent)]
+      .filter((name) => typeof name === "string" && name.length > 0)
+      .map((name) => name.toUpperCase()),
+  );
+  const agentEnv = agent?.env && typeof agent.env === "object" ? agent.env : {};
+  const filteredProcessEnv = {};
+  for (const [name, value] of Object.entries(processEnv ?? {})) {
+    if (inherited.has(name.toUpperCase())) filteredProcessEnv[name] = value;
+  }
+  for (const declared of loadBearingEnvDecls) {
+    const fromAgentEnv = typeof agentEnv[declared.name] === "string" && agentEnv[declared.name].length > 0;
+    if (!fromAgentEnv && !inherited.has(declared.name.toUpperCase())) {
+      unreadyNames.push(declared.name);
+      continue;
+    }
+    const result = typeof resolveLoadBearingEnvFull === "function"
+      ? resolveLoadBearingEnvFull({
+        declared,
+        agentEnv,
+        processEnv: filteredProcessEnv,
+        userEnvReader: (name) => (inherited.has(name.toUpperCase()) ? userEnvValues.get(name) : undefined),
+        existsFn: (filePath) => { try { return typeof isFileFn === "function" ? isFileFn(filePath) : statSync(filePath).isFile(); } catch { return false; } },
+      })
+      : { status: "missing" };
+    if (result?.status !== "ok") unreadyNames.push(declared.name);
+  }
+  return { requiredKeys: ["binary"], values, missingKeys, invalidKeys, unreadyNames };
+}
+
 export function splitZcodeModelRef(id) {
   if (typeof id !== "string" || id.length === 0) return null;
   const slash = id.indexOf("/");
@@ -1020,6 +1117,11 @@ function defaultTreeKill(child) {
 }
 
 export class ZcodeBackend {
+  /** 本机值探测（shared 层经 factory 调用；不按后端名分支）。 */
+  probeMachineWiring(input = {}) {
+    return probeZcodeMachineWiring(input);
+  }
+
   // 角色合同：拼进 content 前缀恰好一次（role 在前、task 在后，分隔符
   // ZCODE_ROLE_TASK_SEPARATOR）——同 kimi-web 的 prompt 级先例。协议未
   // 证实系统级通道（session/create 未见证 system prompt 面）——prompt 级引导，

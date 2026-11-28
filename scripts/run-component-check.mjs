@@ -58,10 +58,10 @@ import { backendFor } from "../src/backends/factory.js";
 import { checkStateOf } from "./reliability/checkStates.mjs";
 // TD-318（二）：registry 读取的解析失败只报固定文案 + 行列号——V8 报错自带
 // 源文本片段，stderr 原样转出会把 registry 原文带进终端（src/safeText.js）。
-import { safeJsonParse } from "../src/safeText.js";
 // b158a：默认注册表时组件层消费生效条目（四轴来自 config/lanes.json）；临时/
 // 非默认注册表照旧自包含。表不可用即抛 lanes_merge_unavailable（不回退旧值）。
-import { lanesMergeDocFor, pairedDefaultRegistryPath, mergeRawRegistryDoc } from "../src/registry.js";
+import { pairedDefaultRegistryPath, readRegistry } from "../src/registry.js";
+import { loadLanesConfig } from "../src/dispatchResolution.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -114,26 +114,21 @@ function resolveCodeRef() {
 
 const codeRef = resolveCodeRef();
 
-// 1) 载入 registry（缺失/不可解析 = 显式失败，零临时文件零派发）。
+// 1) 载入 registry（缺失/不可解析/待迁移 = 显式失败，零临时文件零派发）。
+//    读取走合成器（任何路径都与本安装车道表合成），componentDrills 的
+//    registry.agents 消费面拿生效条目；certification.fixtures 仍来自原始文档块。
 if (!existsSync(REGISTRY_PATH)) {
   console.error(`[component-check] registry not found: ${REGISTRY_PATH}`);
   process.exit(2);
 }
 let registry;
 try {
-  // TD-318（二）：读 registry 的解析走安全实现；下面的 composition summary 是
-  // 运行产生的数据，仍走 JSON.parse（语义不同，不在此列）。
-  registry = safeJsonParse(readFileSync(REGISTRY_PATH, "utf8"), "registry 文件");
-} catch (error) {
-  console.error(`[component-check] registry unparseable (${REGISTRY_PATH}): ${error.message ?? error}`);
-  process.exit(2);
-}
-// b158a 修复一：默认注册表 → 生效条目（mergeRawRegistryDoc 收拢）。
-try {
-  registry = mergeRawRegistryDoc(
-    registry,
-    lanesMergeDocFor(REGISTRY_PATH, pairedDefaultRegistryPath()),
-  );
+  const handle = await readRegistry(REGISTRY_PATH, loadLanesConfig());
+  const blocks = handle.rawBlocks();
+  registry = {
+    ...(blocks.certification ? { certification: blocks.certification } : {}),
+    agents: Object.fromEntries(handle.effectiveEntries()),
+  };
 } catch (error) {
   console.error(`[component-check] ${error.message ?? error}`);
   process.exit(2);

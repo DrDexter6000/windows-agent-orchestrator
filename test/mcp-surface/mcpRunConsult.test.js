@@ -1655,7 +1655,7 @@ test("b158a 修复二 run_consult：外来注册表用车道别名——入口�
   try {
     makeGitRepo(dir);
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: { lane_x: { backend: "claude-code", cwd: dir, model: { id: "m" } } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { lane_x: { cwd: dir } } }), "utf8");
     const aliasDoc = {
       ok: true, path: "<fixture>", sha256: "c".repeat(64), issues: [], rolesHint: [],
       lanes: [{ id: "lane_x", backend: "claude-code", model: { id: "m" }, reasoning: { effort: "high" }, aliases: { "alias-seat": { role: "coder" } } }],
@@ -1673,8 +1673,8 @@ test("b158a 修复二 run_consult：外来注册表用车道别名——入口�
       const { res } = await callConsult(client, { brief: BRIEF, seats: ["alias-seat"], waitMs: 0, expectedWorkspaceRoot: dir });
       assert.ok(captured, `入口席位检查用同一份表（旧实现空表 → 别名席位被拒、服务不被调用；实际：${errText(res)}）`);
       assert.equal(loads, 1, "一次请求恰读一次车道表");
-      assert.equal(captured.lanesMergeDoc, null, "外来注册表：合并停用");
-      assert.equal(captured.lanesDocFn(), aliasDoc, "停用时也把本次请求的车道表交给服务");
+      assert.equal(captured.lanesMergeDoc, aliasDoc, "第 160 批：任何路径都与本次请求的车道表合成（不再停用）");
+      assert.equal(captured.lanesDocFn(), aliasDoc, "同一份车道表交给服务");
     } finally { await client.close(); await server.close(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1687,7 +1687,7 @@ test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一
     makeGitRepo(dir);
     const registryPath = join(dir, "agents.json");
     // 私有条目去四轴：合并后才可解析。
-    writeFileSync(registryPath, JSON.stringify({ agents: { lane_x: { cwd: dir } } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { lane_x: { cwd: dir } } }), "utf8");
     const aliasDoc = {
       ok: true, path: "<fixture>", sha256: "d".repeat(64), issues: [], rolesHint: [],
       lanes: [{ id: "lane_x", backend: "claude-code", model: { id: "m" }, reasoning: { effort: "high" }, aliases: { "alias-seat": { role: "coder" } } }],
@@ -1699,7 +1699,6 @@ test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一
     const { server, client } = await buildConsultClient({
       dir, registryPath, runDir, consultsDir,
       serverOptions: {
-        pairedDefaultRegistryPathFn: () => registryPath,
         loadLanesConfigFn: () => { loads += 1; return aliasDoc; },
       },
       runConsultFn: async (input) => { captured = input; throw new Error("stub after capture"); },

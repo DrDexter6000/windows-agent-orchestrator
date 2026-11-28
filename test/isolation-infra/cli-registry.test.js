@@ -865,18 +865,18 @@ test("R9-C C-13: --panel-seats 的 registry 存在性校验四路径 fail-fast�
     const readFail = run(join(dir, "nope", "agents.json"));
     assert.notEqual(readFail.status, 0, "registry 读失败必须 fail-fast");
     assert.match(readFail.stderr, /读取失败/, "读失败文案指明先跑 onboarding 或 --registry 指向有效 registry");
-    // 路径 2：文件在但 JSON 解析失败。
+    // 路径 2：文件在但 JSON 解析失败（TD-318 安全解析文案：不带源文本）。
     const badJson = join(dir, "bad.json");
     writeFileSync(badJson, "{ not json", "utf8");
     const parseFail = run(badJson);
     assert.notEqual(parseFail.status, 0, "解析失败必须 fail-fast");
-    assert.match(parseFail.stderr, /解析失败/, "解析失败文案指向 registry validate");
-    // 路径 3：JSON 合法但缺可用 agents 表。
+    assert.match(parseFail.stderr, /registry 文件不是合法的 JSON/, "解析失败文案来自共享安全解析");
+    // 路径 3：JSON 合法但没有生效条目（缺两块）——席位判定的生效条目里没有它。
     const noAgents = join(dir, "no-agents.json");
     writeFileSync(noAgents, JSON.stringify({ foo: 1 }), "utf8");
     const agentsFail = run(noAgents);
-    assert.notEqual(agentsFail.status, 0, "缺 agents 表必须 fail-fast");
-    assert.match(agentsFail.stderr, /缺少可用 agents 表/);
+    assert.notEqual(agentsFail.status, 0, "零生效条目必须 fail-fast");
+    assert.match(agentsFail.stderr, /不存在的 worker: coder_hq/);
     // 路径 4：agents 表在场但 seats 引用未知 id（此前唯一有覆盖的路径——回归钉）。
     const unknown = join(dir, "unknown.json");
     writeFileSync(unknown, JSON.stringify({
@@ -910,7 +910,7 @@ test("R9 回归: wao onboarding refused/error 分支 exitCode 行为不受分级
   // config/agents.json——fresh worktree/CI 无（模板面）、已配置机器有（已配置
   // 面）。本测试只断言跨机稳定事实（selected 分支打印分级块本身），不钉面
   // （R7-C C-6 的机器状态解耦纪律同款）。
-  assert.match(preview.stdout, /会审就绪（(模板面|已配置面)/, "selected/preview 分支打印分级块（R9 需求 1）");
+  assert.match(preview.stdout, /会审就绪（(本机注册表|车道表)/, "selected/preview 分支打印分级块（R9 需求 1）");
 });
 
 test("137d: spawn 与 wao ask 的退役报错给出固定替代写法", async () => {
@@ -1079,7 +1079,7 @@ test("0094: workflow、wao state 与裸 state 已退役，调用即报未知命�
 test("0065: doctor registry_loads 基线形态——seatRole 漂移指针行已删除", () => {
   const { dir, registryPath } = makeDoctorPanelFixture("wao-doctor-seatdrift-", {
     kimi: { backend: "kimi-web", serveUrl: "http://127.0.0.1:58628", model: { id: "kimi-code/k3-256k" }, cwd: "." },
-  });
+  }, { format: "laneOverrides" });
   try {
     const r = doctorPanelRun(dir, registryPath);
     const parsed = JSON.parse(r.stdout);
@@ -1205,14 +1205,14 @@ test("TD-319: 派发选择器拒绝仍是多行输出——行数与改前一致
     ], { cwd: process.cwd(), encoding: "utf8", env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1" } });
     assert.notEqual(result.status, 0, "未知 agentId 被拒");
     const lines = result.stderr.replace(/\r\n/g, "\n").trim().split("\n");
-    // 改前（join("\n") 时代）同一夹具的行数：报错 message + 合法 alias + 合法 role +
-    // 修正示例（非默认 --registry → 车道表停用：aliases 是空数组但仍真值，照推一行
-    // 空清单；无合法 lane 行；unknown_agent 无 forms 行）。
-    assert.equal(lines.length, 4, `行数与改前一致: ${JSON.stringify(lines)}`);
+    // 第 160 批：任何 --registry 都与车道表合成 —— 拒绝行 = 报错 message + 合法
+    // alias（空清单）+ 合法 lane（全集）+ 合法 role + 修正示例。
+    assert.equal(lines.length, 5, `行数: ${JSON.stringify(lines)}`);
     assert.match(lines[0], /unknown_agent/);
-    assert.match(lines[1], /^合法 alias: $/, "空 alias 清单行（改前同样在场）");
-    assert.match(lines[2], /^合法 role: /);
-    assert.match(lines[3], /^修正示例: /);
+    assert.match(lines[1], /^合法 alias: $/, "空 alias 清单行");
+    assert.match(lines[2], /^合法 lane: /, "合法 lane 全集行（不再因路径停用）");
+    assert.match(lines[3], /^合法 role: /);
+    assert.match(lines[4], /^修正示例: /);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

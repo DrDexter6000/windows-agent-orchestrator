@@ -2126,9 +2126,11 @@ test("runner：--tag type=image 与 --task-type 都固化成 run.started.taskTyp
   try {
     const registryPath = makeRegistryFile(dir, { bg_worker: { backend: "claude-code", cwd: dir } });
     // runner 入口自己就是 argv[0] 之后的那串参数：位置参数是 agentId，其余是旗标。
-    // b158a 修复一：runner 只认派发方显式给出的 --lanes-merge（off | sha256:<hex>）；
-    // 本用例的临时注册表是外来自包含表 → off。
-    const base = ["--run-dir", dir, "--registry", registryPath, "--lanes-merge", "off", "--poll-interval", "10"];
+    // 第 160 批：runner 只认派发方显式给出的 --lanes-merge sha256:<hex>（任何路径的
+    // 注册表都与本安装车道表合成；"off" 只留给对象注入缝）。本用例的临时注册表里
+    // 只有自包含条目 —— 传本安装车道表的哈希，合成结果就是它。
+    const { loadLanesConfig } = await import("../../src/dispatchResolution.js");
+    const base = ["--run-dir", dir, "--registry", registryPath, "--lanes-merge", `sha256:${loadLanesConfig().sha256}`, "--poll-interval", "10"];
     const run = async (runId, extra) => {
       await runCapturedRunner(
         ["bg_worker", "--prompt", "x", "--run-id", runId, ...base, ...extra],

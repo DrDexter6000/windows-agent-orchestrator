@@ -22,7 +22,7 @@ import { backendFor } from "../../src/backends/factory.js";
 // b158a：--registry 给的是车道表所配对的默认注册表时，anchor 取**生效条目**
 //（四轴来自 config/lanes.json——私有去四轴后按合并形状找该 backend 的席位）；
 // 别的显式注册表照旧自包含。
-import { readRegistry, effectiveRegistryView, effectiveEntriesOf, lanesMergeDocFor, pairedDefaultRegistryPath } from "../../src/registry.js";
+import { readRegistry } from "../../src/registry.js";
 
 function usage(stream) {
   stream.write(
@@ -66,14 +66,10 @@ export async function probeFor({ backend, registry }) {
   let agent = null;
   let resolvedInvocation = null;
   if (registry) {
-    // readRegistry 返回句柄（listAgents/getAgent/rawEntries）——rawEntries 容忍
-    // 单条坏配置（M12-25）：探别的 backend 不该被无关坏条目打死。b158a：默认
-    // 配对注册表用生效条目找 anchor。
-    const handle = effectiveRegistryView(
-      await readRegistry(registry),
-      lanesMergeDocFor(registry, pairedDefaultRegistryPath()),
-    );
-    const entry = effectiveEntriesOf(handle).find(([, config]) => config?.backend === backend);
+    // 合成句柄：未规范化的生效条目容忍单条坏配置（M12-25）——探别的 backend 不该
+    // 被无关坏条目打死。任何路径的注册表都与本安装车道表合成。
+    const handle = await readRegistry(registry);
+    const entry = handle.effectiveEntries().find(([, config]) => config?.backend === backend);
     agent = entry ? { id: entry[0], ...entry[1] } : null;
     if (agent) {
       try {

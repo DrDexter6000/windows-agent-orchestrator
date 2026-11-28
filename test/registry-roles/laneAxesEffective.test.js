@@ -1,35 +1,33 @@
 // test/registry-roles/laneAxesEffective.test.js
 //
-// 第 158a 批：车道四轴唯一出处（config/lanes.json）——合并机制的单元与兼容性
-// 机器钉。覆盖任务书第 1/2/6 条：
-//   - mergeLaneAxes 按轴覆盖：null/缺席轴不留键、兄弟字段（contextWindow）保留、
-//     键序稳定（同一输入逐字节相同）；
-//   - "旧实现生效条目 vs 新实现生效条目"的 JSON 兼容：私有四轴与车道表一致的
-//     前提下，合并结果与私有原文 JSON 相同（四轴仍在 / 已去四轴 / kimi effort
-//     null / contextWindow / deepseek 双字段各一例）；
-//   - effectiveRegistryView 的启用契约：null=停用原样返回；启用而表不可用
-//     （结构/不可读/四轴不合法）抛 lanes_merge_unavailable；rawEntries 恒原始；
-//   - 配对判定（b158a 修复一单一出处）：sameRegistryFile / lanesMergeDocFor /
-//     pairedDefaultRegistryPath（win32 大小写不敏感；代码根 config/default.json）；
-//   - modelPolicyEqual（键序无关、null≡缺席）——续修比较的 SSOT；
-//   - 身份面兼容：车道指纹 / matchedCertRecord 在新旧两侧同值（私有=车道表时）。
+// 第 160 批：车道表 × 注册表的合成器单元与文件面机器钉。覆盖：
+//   - composeLaneEntry：车道四轴 + 车道 wiring，再按 laneOverrides 顶层键整键替换
+//     （env/args 整键、`"args": []` 清空默认参数、effort/providerID 为 null 时不带
+//     对应键、cwd 两边都没写补 "."）；
+//   - registryFromDoc 的三种视图（规范化生效 / 未规范化生效 / 原始两块）与生效
+//     认证矩阵（车道 case 由档位推出 + 自包含条目行原样 + 悬空行丢弃）；
+//   - 两块分区的配置错误：形状、覆盖里的四轴/认证字段、agents 撞车道 id 的
+//     registry_migration_required（旧格式提示迁移、新格式提示改名）；
+//   - 车道表不可用（结构/缺失/四轴不合法）→ lanes_merge_unavailable，不回退；
+//   - 任意注册表路径都合成（没有"外来注册表停用"分支）；
+//   - 仍保留的纯函数面：mergeLaneAxes（迁移对拍基线）、validateLaneAxesIssues、
+//     pairedDefaultRegistryPath、modelPolicyEqual、车道指纹 / matchedCertRecord。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mergeLaneAxes,
-  effectiveRegistryView,
+  composeLaneEntry,
+  registryFromDoc,
   validateLaneAxesIssues,
-  sameRegistryFile,
-  lanesMergeDocFor,
+  validateRegistryBlocks,
   pairedDefaultRegistryPath,
-  mergeRawRegistryDoc,
-  effectiveEntriesOf,
   modelPolicyEqual,
   normalizeAgent,
   readRegistry,
+  LANE_OVERRIDE_FORBIDDEN_KEYS,
 } from "../../src/registry.js";
-import { matchedCertRecord } from "../../src/runManager.js";
 import { validateLanesStructure } from "../../src/dispatchResolution.js";
+import { matchedCertRecord } from "../../src/runManager.js";
 import { laneFingerprint as laneFingerprintOf } from "../../src/application/identityProjection.js";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,229 +45,297 @@ function lanesDocOf(lanes) {
   };
 }
 const ZCODE_LANE = {
-  id: "glm-pro", backend: "zcode",
+  id: "glm-pro",
+  backend: "zcode",
   model: { id: "bigmodel-api/GLM-5.3" },
   reasoning: { effort: "max" },
+  wiring: {},
+  certification: { profile: "delta" },
   aliases: {},
 };
 const KIMI_LANE = {
-  id: "kimi", backend: "kimi-web",
+  id: "kimi",
+  backend: "kimi-web",
   model: { id: "kimi-code/k3.1-pro" },
   reasoning: { effort: null },
+  wiring: { tokenEnv: "KIMI_WEB_TOKEN" },
+  certification: { profile: "delta" },
   aliases: {},
 };
 const DSH_LANE = {
-  id: "deepseek-pro", backend: "deepseek-acp",
+  id: "deepseek-pro",
+  backend: "deepseek-acp",
   model: { id: "deepseek-v4-pro", providerID: "deepseek-official" },
   reasoning: { effort: "max" },
+  wiring: { credentialEnv: "DEEPSEEK_API_KEY", env: { DSH_PERMISSION_MODE: "danger-full-access" } },
+  certification: { profile: "delta" },
   aliases: {},
 };
 
-// ── 兼容性：私有四轴与车道表一致 → 合并结果与私有原文 JSON 相同 ──────────────
+// ── composeLaneEntry：整键合成的语义 ────────────────────────────────────────
 
-test("b158a 兼容：私有条目自带四轴（与车道表一致）→ 合并结果 JSON 逐字节相同（含键序）", () => {
-  const priv = {
-    backend: "zcode", cwd: "D:/w",
+test("160 合成：车道四轴 + wiring 是默认值；laneOverrides 的顶层键整键替换", () => {
+  const merged = composeLaneEntry(DSH_LANE, { binary: "D:/dsh/dsh.js", args: ["--flag"] });
+  assert.deepEqual(merged, {
+    credentialEnv: "DEEPSEEK_API_KEY",
+    env: { DSH_PERMISSION_MODE: "danger-full-access" },
+    binary: "D:/dsh/dsh.js",
+    args: ["--flag"],
+    backend: "deepseek-acp",
+    model: { id: "deepseek-v4-pro", providerID: "deepseek-official" },
+    reasoning: { effort: "max" },
+    cwd: ".",
+  });
+  // 空对象覆盖 = 用仓库默认值（启用车道的形状）
+  assert.deepEqual(composeLaneEntry(ZCODE_LANE, {}), {
+    backend: "zcode",
     model: { id: "bigmodel-api/GLM-5.3" },
     reasoning: { effort: "max" },
-    binary: "D:/z/zcode.cjs",
-  };
-  const merged = mergeLaneAxes(priv, ZCODE_LANE);
-  assert.equal(JSON.stringify(merged), JSON.stringify(priv));
-  // 归一化产物（getAgent 的最终形状）也相同
-  assert.equal(JSON.stringify(normalizeAgent("glm-pro", merged)), JSON.stringify(normalizeAgent("glm-pro", priv)));
-  // 纯函数：不改输入
-  assert.equal(JSON.stringify(priv), JSON.stringify({
-    backend: "zcode", cwd: "D:/w", model: { id: "bigmodel-api/GLM-5.3" },
-    reasoning: { effort: "max" }, binary: "D:/z/zcode.cjs",
-  }));
-});
-
-test("b158a 兼容：私有条目已去四轴 → 合并结果等于带四轴的完整形状（值级一致）", () => {
-  const privStripped = { cwd: "D:/w", binary: "D:/z/zcode.cjs" };
-  const full = {
-    backend: "zcode", cwd: "D:/w",
-    model: { id: "bigmodel-api/GLM-5.3" },
-    reasoning: { effort: "max" },
-    binary: "D:/z/zcode.cjs",
-  };
-  const merged = mergeLaneAxes(privStripped, ZCODE_LANE);
-  assert.deepEqual(merged, full);
-  // "旧实现生效条目"（迁移前私有自带四轴）与"新实现生效条目"（去四轴私有 +
-  // 车道表合并）值级一致；下游比较面（谱系指纹/认证身份/续修 modelPolicyEqual）
-  // 全部按字段取值，不受轴键追加序影响。
-  assert.equal(modelPolicyEqual(merged.model, full.model), true);
-  assert.equal(merged.backend, full.backend);
-  assert.equal(merged.reasoning.effort, full.reasoning.effort);
-  assert.doesNotThrow(() => normalizeAgent("glm-pro", merged));
-});
-
-test("b158a 兼容：kimi 车道 effort=null → 合并结果不带 reasoning 键", () => {
-  // 旧实现里 kimi 私有条目不可能带 reasoning（effort:null 过不了旧校验），
-  // 去四轴后的合并结果同样不带——两侧生效条目值级相同。
-  const privOld = {
-    backend: "kimi-web", cwd: "D:/w", serveUrl: "http://127.0.0.1:58630",
-    tokenEnv: "KIMI_TOKEN", model: { id: "kimi-code/k3.1-pro" },
-  };
-  const privStripped = { cwd: "D:/w", serveUrl: "http://127.0.0.1:58630", tokenEnv: "KIMI_TOKEN" };
-  const merged = mergeLaneAxes(privStripped, KIMI_LANE);
-  assert.equal(!("reasoning" in merged), true, "effort=null 不留键");
-  assert.deepEqual(merged, privOld);
-  // 私有残留 effort 也会被车道表清掉（车道表赢）
-  const privStale = { ...privStripped, reasoning: { effort: "high" } };
-  const mergedStale = mergeLaneAxes(privStale, KIMI_LANE);
-  assert.equal(!("reasoning" in mergedStale), true);
-});
-
-test("b158a 兼容：model.contextWindow 等兄弟字段原样保留", () => {
-  const priv = {
-    backend: "zcode", cwd: "D:/w",
-    model: { contextWindow: 128000, id: "bigmodel-api/GLM-5.3" },
-    reasoning: { effort: "max" },
-  };
-  const merged = mergeLaneAxes(priv, ZCODE_LANE);
-  assert.equal(merged.model.contextWindow, 128000);
-  assert.equal(JSON.stringify(merged), JSON.stringify(priv), "兄弟字段在场时合并仍逐字节相同");
-  // 去四轴私有 + contextWindow 保留
-  const merged2 = mergeLaneAxes({ cwd: "D:/w", model: { contextWindow: 128000 } }, ZCODE_LANE);
-  assert.deepEqual(merged2, {
-    cwd: "D:/w", backend: "zcode",
-    model: { contextWindow: 128000, id: "bigmodel-api/GLM-5.3" },
-    reasoning: { effort: "max" },
+    cwd: ".",
   });
 });
 
-test("b158a 兼容：deepseek 双字段 model（id + providerID）逐字节相同；providerID 缺席侧补齐", () => {
-  const priv = {
-    backend: "deepseek-acp", cwd: "D:/w", credentialEnv: "DEEPSEEK_API_KEY",
-    model: { id: "deepseek-v4-pro", providerID: "deepseek-official" },
-    reasoning: { effort: "max" },
+test("160 合成：env 与 args 也整键替换——`\"args\": []` 清空默认参数、`env: {}` 清空默认注入", () => {
+  const cleared = composeLaneEntry(DSH_LANE, { env: {} });
+  assert.deepEqual(cleared.env, {}, "env 整键替换（不是逐变量合并）");
+  const claudeLane = {
+    id: "opus", backend: "claude-code", model: { id: "claude-opus-5-5" },
+    reasoning: { effort: "high" }, wiring: { args: ["--dangerously-skip-permissions"] },
+    certification: { profile: "delta" },
   };
-  assert.equal(JSON.stringify(mergeLaneAxes(priv, DSH_LANE)), JSON.stringify(priv));
-  const merged = mergeLaneAxes(
-    { cwd: "D:/w", credentialEnv: "DEEPSEEK_API_KEY" },
-    DSH_LANE,
+  assert.deepEqual(composeLaneEntry(claudeLane, { args: [] }).args, [], "空数组=明确清除");
+  assert.deepEqual(composeLaneEntry(claudeLane, {}).args, ["--dangerously-skip-permissions"]);
+});
+
+test("160 合成：effort=null 与 providerID 缺席 → 生效条目不带对应键；cwd 两边都没写补 \".\"", () => {
+  const kimi = composeLaneEntry(KIMI_LANE, { serveUrl: "http://127.0.0.1:1" });
+  assert.equal("reasoning" in kimi, false, "kimi 没有 reasoning 键");
+  assert.equal("providerID" in kimi.model, false);
+  assert.equal(kimi.cwd, ".");
+  assert.equal(kimi.serveUrl, "http://127.0.0.1:1");
+  // 本机覆盖给了 cwd 就用它
+  assert.equal(composeLaneEntry(KIMI_LANE, { cwd: "D:/elsewhere" }).cwd, "D:/elsewhere");
+});
+
+// ── registryFromDoc：三种视图 + 生效认证矩阵 ────────────────────────────────
+
+test("160 句柄：只有 laneOverrides 里出现的车道是启用的；自包含条目原样并存", () => {
+  const doc = {
+    laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+    agents: { experiment: { backend: "codex", cwd: "D:/e", model: { id: "gpt-experiment" } } },
+  };
+  const handle = registryFromDoc(doc, lanesDocOf([ZCODE_LANE, KIMI_LANE]));
+  assert.deepEqual(handle.listAgents().map((a) => a.id), ["glm-pro", "experiment"]);
+  // 未规范化视图：同一批条目原文（逐条容错投影面自己 normalize）
+  const raw = Object.fromEntries(handle.effectiveEntries());
+  assert.equal(raw["glm-pro"].backend, "zcode");
+  assert.equal(raw["glm-pro"].binary, "D:/z/zcode.cjs");
+  assert.equal(raw.experiment.model.id, "gpt-experiment");
+  // 原始两块：只有注册表里的东西，没有合成结果
+  const blocks = handle.rawBlocks();
+  assert.deepEqual(Object.keys(blocks.laneOverrides), ["glm-pro"]);
+  assert.deepEqual(Object.keys(blocks.agents), ["experiment"]);
+  // 本次合成用的车道表就在句柄上（一次请求只读一次）
+  assert.deepEqual(handle.lanesDoc.lanes.map((l) => l.id), ["glm-pro", "kimi"]);
+});
+
+test("160 句柄：生效认证矩阵 = 启用车道的档位 case（不存 drills）+ 自包含条目的行原样", () => {
+  const doc = {
+    laneOverrides: { "glm-pro": {}, kimi: {} },
+    agents: { experiment: { backend: "codex", cwd: "D:/e" } },
+    certification: {
+      matrix: [
+        { agentId: "experiment", profile: "strict", drills: ["sentinel", "scorecard"], expectText: false },
+        // 悬空行（指向不存在的条目）今天不生效 → 不进矩阵
+        { agentId: "gone", drills: ["sentinel"] },
+        // 指向车道 id 的行也不生效（车道 case 只从车道表来）
+        { agentId: "glm-pro", drills: ["sentinel"] },
+      ],
+    },
+  };
+  const handle = registryFromDoc(doc, lanesDocOf([ZCODE_LANE, KIMI_LANE, DSH_LANE]));
+  assert.deepEqual(handle.certificationMatrix(), [
+    { agentId: "glm-pro", profile: "delta" },
+    { agentId: "kimi", profile: "delta" },
+    { agentId: "experiment", profile: "strict", drills: ["sentinel", "scorecard"], expectText: false },
+  ]);
+});
+
+test("160 句柄：getAgent 的 Unknown agent 语义与单次覆盖（覆盖在合成之后生效）", () => {
+  const doc = {
+    laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+    agents: { custom: { backend: "codex", cwd: "D:/c", model: { id: "gpt" } } },
+  };
+  const handle = registryFromDoc(doc, lanesDocOf([ZCODE_LANE]));
+  assert.throws(() => handle.getAgent("nope"), /Unknown agent: nope/);
+  // 单次 --model / --cwd 覆盖在合成之后
+  assert.equal(handle.getAgent("glm-pro", { model: { id: "bigmodel-api/OTHER" } }).model.id, "bigmodel-api/OTHER");
+  assert.equal(handle.getAgent("glm-pro", { cwd: "D:/elsewhere" }).cwd, "D:/elsewhere");
+  // 自包含条目照旧
+  assert.equal(handle.getAgent("custom").model.id, "gpt");
+});
+
+// ── 两块分区的配置错误 ──────────────────────────────────────────────────────
+
+test("160 形状：laneOverrides/agents 必须是对象，每条覆盖的值也必须是对象（null/数组/字符串一律拒）", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  for (const bad of [null, [], "x", 4]) {
+    assert.throws(
+      () => registryFromDoc({ laneOverrides: bad, agents: {} }, lanes),
+      /registry_config_invalid/,
+      `laneOverrides=${JSON.stringify(bad)} 拒`,
+    );
+  }
+  assert.throws(() => registryFromDoc({ laneOverrides: { "glm-pro": null }, agents: {} }, lanes), /registry_config_invalid/);
+  assert.throws(() => registryFromDoc({ laneOverrides: { "glm-pro": [] }, agents: {} }, lanes), /registry_config_invalid/);
+  assert.throws(() => registryFromDoc({ laneOverrides: {}, agents: [] }, lanes), /registry_config_invalid/, "agents 数组拒");
+  // 坏值不能经展开变成合法的 {} 而启用车道
+  assert.throws(() => registryFromDoc({ laneOverrides: { "glm-pro": "" }, agents: {} }, lanes), /registry_config_invalid/);
+});
+
+test("160 归属：laneOverrides 值里出现 backend/model/reasoning/certification = 配置错误", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  for (const key of LANE_OVERRIDE_FORBIDDEN_KEYS) {
+    assert.throws(
+      () => registryFromDoc({ laneOverrides: { "glm-pro": { [key]: "x" } }, agents: {} }, lanes),
+      /registry_config_invalid/,
+      `${key} 拒`,
+    );
+  }
+});
+
+test("160 撞名：旧格式（没有 laneOverrides）里 agents 仍有车道键 → registry_migration_required 提示跑迁移", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  assert.throws(
+    () => registryFromDoc({ agents: { "glm-pro": { backend: "zcode", cwd: "D:/w" } } }, lanes),
+    (e) => String(e.message).startsWith("registry_migration_required") && String(e.message).includes("registry-lane-overrides.mjs"),
   );
-  assert.deepEqual(merged, priv);
 });
 
-test("b158a 键序稳定：同一输入合并两次逐字节相同；私有键序保留（轴赋值不移动既有键位）", () => {
-  const priv = { cwd: "D:/w", env: { A: "1" }, binary: "D:/z/zcode.cjs" };
-  const a = mergeLaneAxes(priv, ZCODE_LANE);
-  const b = mergeLaneAxes(priv, ZCODE_LANE);
-  assert.equal(JSON.stringify(a), JSON.stringify(b));
-  assert.deepEqual(Object.keys(a), ["cwd", "env", "binary", "backend", "model", "reasoning"],
-    "新键按固定序（backend → model → reasoning）追加在私有键之后");
+test("160 撞名：新格式里 agents 撞上车道 id → registry_migration_required 提示改名（不提迁移命令）", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  assert.throws(
+    () => registryFromDoc({ laneOverrides: {}, agents: { "glm-pro": { backend: "codex", cwd: "D:/w" } } }, lanes),
+    (e) => String(e.message).startsWith("registry_migration_required")
+      && String(e.message).includes("改名")
+      && !String(e.message).includes("--apply"),
+  );
 });
 
-test("b158a 占位 null：私有 providerID:null + 车道表缺席 → 键删除（与 align 写侧的无占位 null 纪律一致）", () => {
-  const merged = mergeLaneAxes({ backend: "zcode", cwd: "D:/w", model: { id: "bigmodel-api/GLM-5.3", providerID: null } }, ZCODE_LANE);
-  assert.equal(!("providerID" in merged.model), true);
-  // null≡缺席：续修比较不受这一差异影响（见 modelPolicyEqual 用例）
-  assert.equal(modelPolicyEqual({ id: "x", providerID: null }, { id: "x" }), true);
+test("160 退役覆盖：laneOverrides 键不在车道表 → 不生效（不产生条目），validate 给 INFO", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  const doc = { laneOverrides: { retired: { binary: "D:/x" } }, agents: {} };
+  const handle = registryFromDoc(doc, lanes);
+  assert.deepEqual(handle.listAgents(), []);
+  const check = validateRegistryBlocks(doc, lanes);
+  assert.deepEqual(check.issues, []);
+  assert.equal(check.infos.length, 1);
+  assert.match(check.infos[0], /retired/);
+  assert.match(check.infos[0], /unknown_lane/);
 });
 
-// ── effectiveRegistryView：启用契约与具名拒绝 ────────────────────────────────
-
-function objectRegistry(agents) {
-  return {
-    listAgents() {
-      return Object.entries(agents).map(([id, a]) => normalizeAgent(id, a));
-    },
-    getAgent(id, overrides = {}) {
-      if (!agents[id]) throw new Error(`Unknown agent: ${id}`);
-      const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
-      return normalizeAgent(id, { ...agents[id], ...defined });
-    },
-    rawEntries() {
-      return Object.entries(agents);
-    },
-  };
-}
-
-test("b158a 视图：lanesDoc=null 原样返回（停用）；rawEntries 恒原始视图", () => {
-  const priv = { backend: "zcode", cwd: "D:/w", binary: "D:/z/zcode.cjs", reasoning: { effort: "low" } };
-  const reg = objectRegistry({ "glm-pro": priv });
-  const view = effectiveRegistryView(reg, null);
-  assert.equal(view, reg, "停用时零包装");
-  const wrapped = effectiveRegistryView(reg, lanesDocOf([ZCODE_LANE]));
-  // 生效：车道表 effort=max 覆盖私有 low
-  assert.equal(wrapped.getAgent("glm-pro").reasoning.effort, "max");
-  // 原始：诊断面看到私有残留 low
-  assert.equal(wrapped.rawEntries()[0][1].reasoning.effort, "low");
-  // mergedRawEntries：自行逐条 normalize 的面用
-  assert.equal(wrapped.mergedRawEntries()[0][1].reasoning.effort, "max");
+test("160 校验：矩阵行悬空 / 指向车道 / 一个自包含条目多行 都是配置错误", () => {
+  const lanes = lanesDocOf([ZCODE_LANE]);
+  const agents = { experiment: { backend: "codex", cwd: "D:/e" } };
+  const dangling = validateRegistryBlocks(
+    { laneOverrides: {}, agents, certification: { matrix: [{ agentId: "gone" }] } }, lanes,
+  );
+  assert.equal(dangling.issues.length, 1);
+  assert.match(dangling.issues[0], /悬空/);
+  const laneRow = validateRegistryBlocks(
+    { laneOverrides: {}, agents, certification: { matrix: [{ agentId: "glm-pro" }] } }, lanes,
+  );
+  assert.match(laneRow.issues[0], /车道/);
+  const twice = validateRegistryBlocks(
+    { laneOverrides: {}, agents, certification: { matrix: [{ agentId: "experiment" }, { agentId: "experiment" }] } }, lanes,
+  );
+  assert.match(twice.issues[0], /至多一行/);
 });
 
-test("b158a 拒绝：表结构不合法（ok:false）→ lanes_merge_unavailable，指向 config/lanes.json", () => {
+// ── 车道表不可用：具名拒绝，不回退 ──────────────────────────────────────────
+
+test("160 拒绝：表结构不合法（ok:false）→ lanes_merge_unavailable，指向 config/lanes.json", () => {
   const bad = { ...lanesDocOf([]), ok: false, issues: ["schema 必须为 2"] };
   assert.throws(
-    () => effectiveRegistryView(objectRegistry({}), bad),
+    () => registryFromDoc({ agents: {} }, bad),
     (e) => String(e.message).startsWith("lanes_merge_unavailable") && String(e.message).includes("config/lanes.json"),
   );
 });
 
-test("b158a 拒绝：表文件缺失/不可读（sha256:null）→ lanes_merge_unavailable（不回退私有旧四轴）", () => {
+test("160 拒绝：表文件缺失/不可读（sha256:null）→ lanes_merge_unavailable（不回退私有旧值）", () => {
   const missing = { ...lanesDocOf([]), sha256: null };
   assert.throws(
-    () => effectiveRegistryView(objectRegistry({ "glm-pro": { backend: "zcode", cwd: "D:/w" } }), missing),
+    () => registryFromDoc({ laneOverrides: { "glm-pro": {} }, agents: {} }, missing),
     (e) => String(e.message).includes("不能回退私有注册表"),
   );
 });
 
-test("b158a 拒绝：四轴本身不合法（backend 闭集外 / model.id 空 / effort 闭集外）→ lanes_merge_unavailable", () => {
+test("160 拒绝：四轴本身不合法（backend 闭集外 / model.id 空 / effort 闭集外）→ lanes_merge_unavailable", () => {
   const badBackend = lanesDocOf([{ ...ZCODE_LANE, backend: "no-such-backend" }]);
-  assert.ok(validateLaneAxesIssues(badBackend).length === 1);
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), badBackend), /lanes_merge_unavailable/);
+  assert.equal(validateLaneAxesIssues(badBackend).length, 1);
+  assert.throws(() => registryFromDoc({ agents: {} }, badBackend), /lanes_merge_unavailable/);
 
   const badModelId = lanesDocOf([{ ...ZCODE_LANE, model: { id: "" } }]);
-  assert.ok(validateLaneAxesIssues(badModelId).length === 1);
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), badModelId), /lanes_merge_unavailable/);
+  assert.equal(validateLaneAxesIssues(badModelId).length, 1);
+  assert.throws(() => registryFromDoc({ agents: {} }, badModelId), /lanes_merge_unavailable/);
 
   const noModel = lanesDocOf([{ ...ZCODE_LANE, model: undefined }]);
-  assert.ok(validateLaneAxesIssues(noModel).length === 1, "model.id 必填");
+  assert.equal(validateLaneAxesIssues(noModel).length, 1, "model.id 必填");
 
   const badEffort = lanesDocOf([{ ...ZCODE_LANE, reasoning: { effort: "extreme" } }]);
-  assert.ok(validateLaneAxesIssues(badEffort).length === 1);
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), badEffort), /lanes_merge_unavailable/);
+  assert.equal(validateLaneAxesIssues(badEffort).length, 1);
+  assert.throws(() => registryFromDoc({ agents: {} }, badEffort), /lanes_merge_unavailable/);
+
+  const badProvider = lanesDocOf([{ ...ZCODE_LANE, model: { id: "bigmodel-api/GLM-5.3", providerID: 123 } }]);
+  assert.equal(validateLaneAxesIssues(badProvider).length, 1, "数字 providerID 拒");
+  const scalarReasoning = lanesDocOf([{ ...ZCODE_LANE, reasoning: "max" }]);
+  assert.equal(validateLaneAxesIssues(scalarReasoning).length, 1, "reasoning 标量拒");
+  const nullReasoning = lanesDocOf([{ ...ZCODE_LANE, reasoning: null }]);
+  assert.equal(validateLaneAxesIssues(nullReasoning).length, 1, "显式 null 与『对象或缺席』不符");
 
   assert.deepEqual(validateLaneAxesIssues(lanesDocOf([ZCODE_LANE, KIMI_LANE, DSH_LANE])), []);
 });
 
-test("b158a 视图：getAgent 的 Unknown agent 语义与覆盖序（overrides 在合并之后生效）", () => {
-  const priv = { cwd: "D:/w", binary: "D:/z/zcode.cjs" };
-  const reg = objectRegistry({ "glm-pro": priv, custom: { backend: "codex", cwd: "D:/c", model: { id: "gpt" } } });
-  const view = effectiveRegistryView(reg, lanesDocOf([ZCODE_LANE]));
-  assert.throws(() => view.getAgent("nope"), /Unknown agent: nope/);
-  // 单次 --model 覆盖在合并之后
-  assert.equal(view.getAgent("glm-pro", { model: { id: "bigmodel-api/OTHER" } }).model.id, "bigmodel-api/OTHER");
-  // 非车道键条目照旧自包含
-  assert.equal(view.getAgent("custom").model.id, "gpt");
-  // listAgents 走生效条目（去四轴私有可用）
-  const ids = view.listAgents().map((a) => a.id).sort();
-  assert.deepEqual(ids, ["custom", "glm-pro"]);
+test("160 结构：缺 lanes 数组（如只有 {\"schema\":2}）= 不合法；显式 lanes: [] 合法", () => {
+  assert.equal(validateLanesStructure({ schema: 2 }).length > 0, true, "缺 lanes 数组=结构 issue");
+  assert.deepEqual(validateLanesStructure({ schema: 2, lanes: [] }), [], "显式 lanes: [] 合法");
+  assert.throws(
+    () => registryFromDoc({ agents: {} }, { ok: false, sha256: "a".repeat(64), lanes: [], issues: validateLanesStructure({ schema: 2 }), rolesHint: [] }),
+    /lanes 数组缺席/,
+  );
 });
 
-test("b158a 修复一 配对：sameRegistryFile（同一文件=启用；外来=停用；win32 大小写不敏感）", () => {
-  assert.equal(sameRegistryFile("D:/w/config/agents.json", "D:/w/config/agents.json"), true);
-  assert.equal(sameRegistryFile("D:/w2/config/agents.json", "D:/w/config/agents.json"), false, "真正的外部文件停用");
-  // 同一文件只差大小写（Windows 文件系统大小写不敏感；resolve 保留原拼写，
-  // 字符串直比会判错）——两种拼写都判"同一文件"。
-  assert.equal(sameRegistryFile("d:/w/CONFIG/Agents.json", "D:/w/config/agents.json"), true,
-    process.platform === "win32" ? "win32 大小写异拼写=同一文件" : "非 win32 仍按字面（本仓在 win32 跑）");
-  assert.equal(sameRegistryFile("D:/w/config/../config/agents.json", "D:/w/config/agents.json"), true, "解析规范化后相等");
+// ── 车道表新键的结构校验（wiring 白名单 + certification 档位闭集） ──────────
+
+test("160 车道表：wiring 键白名单与 certification 档位闭集（拼错即整文件不合法）", () => {
+  const lane = (extra) => ({ schema: 2, lanes: [{ ...ZCODE_LANE, ...extra }] });
+  assert.deepEqual(validateLanesStructure(lane({})), []);
+  // 白名单外的键（本机接线归 laneOverrides）
+  for (const badKey of ["binary", "serveUrl", "kimiHome", "serveWorkspaceDir", "prependArgs", "backend"]) {
+    const issues = validateLanesStructure(lane({ wiring: { [badKey]: "x" } }));
+    assert.equal(issues.length, 1, `wiring.${badKey} 拒`);
+  }
+  // 值形状
+  assert.equal(validateLanesStructure(lane({ wiring: { args: "--x" } })).length, 1);
+  assert.equal(validateLanesStructure(lane({ wiring: { env: { A: 1 } } })).length, 1);
+  assert.equal(validateLanesStructure(lane({ wiring: { sessionReuse: "sometimes" } })).length, 1);
+  assert.deepEqual(
+    validateLanesStructure(lane({ wiring: { cwd: ".", args: [], env: {}, credentialEnv: "X", tokenEnv: "Y", sessionReuse: null } })),
+    [],
+    "六个白名单键都合法",
+  );
+  // 档位闭集 + 必填 + 只允许 profile
+  assert.deepEqual(validateLanesStructure(lane({ certification: { profile: "strict" } })), []);
+  assert.equal(validateLanesStructure(lane({ certification: { profile: "stric" } })).length, 1, "拼错档位拒");
+  assert.equal(validateLanesStructure(lane({ certification: {} })).length, 1, "profile 必填");
+  assert.equal(validateLanesStructure(lane({ certification: { profile: "delta", drills: [] } })).length, 1, "drills 不存");
+  const missing = validateLanesStructure({ schema: 2, lanes: [{ ...ZCODE_LANE, certification: undefined }] });
+  assert.equal(missing.length, 1, "每条车道都必须声明认证档位");
 });
 
-test("b158a 修复一 配对：lanesMergeDocFor（同一文件→读表；外来→null；不依赖 cwd）", () => {
-  const doc = { ok: true, sha256: "a".repeat(64), lanes: [], issues: [], rolesHint: [] };
-  const loadFn = () => doc;
-  assert.equal(lanesMergeDocFor("D:/w/config/agents.json", "D:/w/config/agents.json", loadFn), doc);
-  assert.equal(lanesMergeDocFor("D:/w2/agents.json", "D:/w/config/agents.json", loadFn), null);
-  // 大小写异拼写也启用
-  assert.equal(lanesMergeDocFor("d:/w/config/agents.json".toUpperCase() === "D:/W/CONFIG/AGENTS.JSON" ? "D:/W/CONFIG/AGENTS.JSON" : "D:/W/config/agents.json", "D:/w/config/agents.json", loadFn), doc);
-});
+// ── pairedDefaultRegistryPath：只回答"默认注册表在哪里" ──────────────────────
 
-test("b158a 修复一：pairedDefaultRegistryPath 读代码根 config/default.json 的 registry（相对按代码根），缺省回落", () => {
+test("160 pairedDefaultRegistryPath：读代码根 config/default.json 的 registry（相对按代码根），缺省回落", () => {
   const mk = (dir, files) => {
     mkdirSync(dir, { recursive: true });
     for (const [name, content] of Object.entries(files)) {
@@ -282,10 +348,8 @@ test("b158a 修复一：pairedDefaultRegistryPath 读代码根 config/default.js
   try {
     mk(join(rootA, "config"), { "default.json": JSON.stringify({ registry: "custom/agents.custom.json" }) });
     assert.equal(pairedDefaultRegistryPath(rootA), join(rootA, "custom/agents.custom.json"), "相对键按代码根解析");
-    // 绝对键原样
     mk(join(rootB, "config"), { "default.json": JSON.stringify({ registry: join(rootB, "abs/agents.json") }) });
     assert.equal(pairedDefaultRegistryPath(rootB), join(rootB, "abs/agents.json"));
-    // 无配置文件 → 回落 config/agents.json
     const rootC = mkdtempSync(join(tmpdir(), "wao-pd-c-"));
     try {
       assert.equal(pairedDefaultRegistryPath(rootC), join(rootC, "config", "agents.json"));
@@ -296,141 +360,82 @@ test("b158a 修复一：pairedDefaultRegistryPath 读代码根 config/default.js
   }
 });
 
-// ── 身份面兼容：谱系指纹 / 认证身份在合并前后同值（私有=车道表前提） ─────────
+// ── 迁移对拍基线：mergeLaneAxes 仍是第 158a 语义（旧默认注册表） ─────────────
 
-test("b158a 身份兼容：车道指纹与 matchedCertRecord 新旧两侧同值（run.started 接线/认证身份不变）", () => {
-  const privFull = {
+test("158a 基线：mergeLaneAxes 保留四轴覆盖、null 轴不留键、兄弟字段保留（迁移对拍用）", () => {
+  const priv = {
+    backend: "zcode", cwd: "D:/w",
+    model: { id: "bigmodel-api/GLM-5.3" },
+    reasoning: { effort: "max" },
+    binary: "D:/z/zcode.cjs",
+  };
+  assert.equal(JSON.stringify(mergeLaneAxes(priv, ZCODE_LANE)), JSON.stringify(priv));
+  const stripped = mergeLaneAxes({ cwd: "D:/w", binary: "D:/z/zcode.cjs" }, ZCODE_LANE);
+  assert.deepEqual(stripped, {
+    cwd: "D:/w", binary: "D:/z/zcode.cjs",
+    backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" },
+  });
+  // kimi：effort=null → 不带 reasoning 键
+  const kimi = mergeLaneAxes({ cwd: "D:/w", serveUrl: "http://127.0.0.1:1" }, KIMI_LANE);
+  assert.equal("reasoning" in kimi, false);
+  // 兄弟字段（contextWindow）保留
+  const withWindow = mergeLaneAxes({ cwd: "D:/w", model: { contextWindow: 128000 } }, ZCODE_LANE);
+  assert.equal(withWindow.model.contextWindow, 128000);
+  assert.equal(withWindow.model.id, "bigmodel-api/GLM-5.3");
+});
+
+// ── 身份面：车道指纹 / 认证身份在合成前后同值 ───────────────────────────────
+
+test("160 身份：车道指纹与 matchedCertRecord 在『仅本机差异』覆盖前后同值", () => {
+  const full = {
     backend: "deepseek-acp", cwd: "D:/w", credentialEnv: "DEEPSEEK_API_KEY",
     model: { id: "deepseek-v4-pro", providerID: "deepseek-official" },
     reasoning: { effort: "max" },
   };
-  const merged = mergeLaneAxes(
-    { cwd: "D:/w", credentialEnv: "DEEPSEEK_API_KEY" },
-    DSH_LANE,
-  );
+  const composed = composeLaneEntry(DSH_LANE, { cwd: "D:/w" });
   const identity = (a) => ({
     backend: a.backend, modelId: a.model?.id ?? null,
     providerID: a.model?.providerID ?? null, providerKey: null,
   });
-  assert.equal(laneFingerprintOf(identity(merged)), laneFingerprintOf(identity(privFull)));
+  assert.equal(laneFingerprintOf(identity(composed)), laneFingerprintOf(identity(full)));
   const record = {
     backend: "deepseek-acp", modelId: "deepseek-v4-pro",
     providerID: "deepseek-official", status: "certified",
   };
-  assert.equal(matchedCertRecord(normalizeAgent("deepseek-pro", merged), record), record);
-  assert.equal(matchedCertRecord(normalizeAgent("deepseek-pro", privFull), record), record);
+  assert.equal(matchedCertRecord(normalizeAgent("deepseek-pro", composed), record), record);
+  assert.equal(matchedCertRecord(normalizeAgent("deepseek-pro", full), record), record);
 });
 
 // ── modelPolicyEqual：续修的按字段比较 SSOT ────────────────────────────────
 
-test("b158a modelPolicyEqual：键序无关；缺键≡null；逐字段比值；null/非对象归一", () => {
-  assert.equal(modelPolicyEqual({ id: "m", contextWindow: 128000 }, { contextWindow: 128000, id: "m" }), true, "键序无关（旧 JSON.stringify 比较在此误判）");
+test("modelPolicyEqual：键序无关；缺键≡null；逐字段比值；null/非对象归一", () => {
+  assert.equal(modelPolicyEqual({ id: "m", contextWindow: 128000 }, { contextWindow: 128000, id: "m" }), true);
   assert.equal(modelPolicyEqual({ id: "m" }, { id: "m", providerID: null }), true, "null≡缺席");
   assert.equal(modelPolicyEqual({ id: "m" }, { id: "m", providerID: "p" }), false);
   assert.equal(modelPolicyEqual({ id: "m", contextWindow: 1 }, { id: "m", contextWindow: 2 }), false);
   assert.equal(modelPolicyEqual(undefined, null), true);
-  assert.equal(modelPolicyEqual(undefined, { id: "m" }), false);
-  assert.equal(modelPolicyEqual({ id: "m" }, null), false);
-});
-
-// ── b158a 修复一：validateLaneAxesIssues 补三项 + 缺 lanes + 句柄契约 ────────
-
-test("b158a 修复一：providerID 非法形状（数字/空串）与 reasoning 标量都算四轴不合法", () => {
-  const badProvider = lanesDocOf([{ ...ZCODE_LANE, model: { id: "bigmodel-api/GLM-5.3", providerID: 123 } }]);
-  assert.ok(validateLaneAxesIssues(badProvider).length === 1, "数字 providerID 拒");
-  const emptyProvider = lanesDocOf([{ ...ZCODE_LANE, model: { id: "bigmodel-api/GLM-5.3", providerID: "" } }]);
-  assert.ok(validateLaneAxesIssues(emptyProvider).length === 1, "空串 providerID 拒");
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), badProvider), /lanes_merge_unavailable/);
-  const scalarReasoning = lanesDocOf([{ ...ZCODE_LANE, reasoning: "max" }]);
-  assert.ok(validateLaneAxesIssues(scalarReasoning).length === 1, "reasoning 标量拒（不静默丢 effort）");
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), scalarReasoning), /lanes_merge_unavailable/);
-  // 合法形状：providerID 字符串/null、reasoning 对象/缺席
-  assert.deepEqual(validateLaneAxesIssues(lanesDocOf([
-    { ...ZCODE_LANE, model: { id: "x", providerID: "p" } },
-    { ...ZCODE_LANE, reasoning: undefined },
-  ])), []);
-});
-
-test("b158a 修复二：reasoning: null 判不合法（只允许对象或缺席）", () => {
-  const doc = lanesDocOf([{ ...ZCODE_LANE, reasoning: null }]);
-  assert.equal(validateLaneAxesIssues(doc).length, 1, "显式 null 与任务书『对象或缺席』不符");
-  assert.throws(() => effectiveRegistryView(objectRegistry({}), doc), /lanes_merge_unavailable/);
-  // 缺席仍合法。
-  assert.deepEqual(validateLaneAxesIssues(lanesDocOf([{ ...ZCODE_LANE, reasoning: undefined }])), []);
-});
-
-test("b158a 修复一：缺 lanes 数组（如只有 {\"schema\":2}）= 不合法；显式 lanes: [] 合法", () => {
-  assert.ok(validateLanesStructure({ schema: 2 }).length > 0, "缺 lanes 数组=结构 issue");
-  assert.deepEqual(validateLanesStructure({ schema: 2, lanes: [] }), [], "显式 lanes: [] 合法");
-  // 经 loadLanesConfig 形状走 effectiveRegistryView：缺 lanes 文档 → lanes_merge_unavailable
-  assert.throws(
-    () => effectiveRegistryView(objectRegistry({}), { ok: false, sha256: "a".repeat(64), lanes: [], issues: validateLanesStructure({ schema: 2 }), rolesHint: [] }),
-    /lanes 数组缺席/,
-  );
-});
-
-// ── b158a 修复一：句柄契约（先表后句柄） ────────────────────────────────────
-
-test("b158a 修复一：启用合并而句柄无 rawEntries() → 内部契约报错（不静默返回）", () => {
-  const noRaw = { listAgents: () => [], getAgent: () => { throw new Error("x"); } };
-  assert.throws(
-    () => effectiveRegistryView(noRaw, lanesDocOf([ZCODE_LANE])),
-    /lacks rawEntries/,
-  );
-  // 表本身不合法时，表错误优先于句柄错误（先表后句柄）
-  assert.throws(
-    () => effectiveRegistryView(noRaw, { ...lanesDocOf([]), ok: false, issues: ["schema 必须为 2"] }),
-    /lanes_merge_unavailable/,
-  );
-});
-
-// ── b158a 修复一：modelPolicyEqual 递归 ─────────────────────────────────────
-
-test("b158a 修复一：modelPolicyEqual 递归——嵌套键序无关、每层 null≡缺键、数组保序", () => {
-  assert.equal(modelPolicyEqual({ a: { x: 1, y: 2 } }, { a: { y: 2, x: 1 } }), true, "嵌套键序无关（旧实现 JSON.stringify 在此误判）");
+  assert.equal(modelPolicyEqual({ a: { x: 1, y: 2 } }, { a: { y: 2, x: 1 } }), true, "嵌套键序无关");
   assert.equal(modelPolicyEqual({ a: { x: null } }, { a: {} }), true, "每层 null≡缺键");
   assert.equal(modelPolicyEqual({ a: [1, 2] }, { a: [2, 1] }), false, "数组保持顺序");
-  assert.equal(modelPolicyEqual({ a: [1, { b: 1, c: 2 }] }, { a: [1, { c: 2, b: 1 }] }), true);
-  assert.equal(modelPolicyEqual({ a: 1 }, { a: "1" }), false, "标量类型敏感");
 });
 
-// ── b158a 修复一：收拢函数 mergeRawRegistryDoc / effectiveEntriesOf ──────────
+// ── 文件面：任意路径的注册表都与本安装车道表合成 ─────────────────────────────
 
-test("b158a 修复一：mergeRawRegistryDoc（agents 合并、其余键原样）+ effectiveEntriesOf", () => {
-  const rawDoc = {
-    agents: { "glm-pro": { cwd: "D:/w" }, custom: { backend: "codex", cwd: "D:/c" } },
-    certification: { matrix: [{ agentId: "glm-pro" }] },
-  };
-  const merged = mergeRawRegistryDoc(rawDoc, lanesDocOf([ZCODE_LANE]));
-  assert.equal(merged.agents["glm-pro"].backend, "zcode", "车道键合并");
-  assert.equal(merged.agents.custom.backend, "codex", "非车道键原样");
-  assert.deepEqual(merged.certification, rawDoc.certification, "其余键原样");
-  assert.equal(mergeRawRegistryDoc(rawDoc, null), rawDoc, "停用原样");
-  // effectiveEntriesOf：有 mergedRawEntries 用它，否则 rawEntries
-  const view = effectiveRegistryView(objectRegistry(rawDoc.agents), lanesDocOf([ZCODE_LANE]));
-  const entries = effectiveEntriesOf(view);
-  assert.equal(Object.fromEntries(entries)["glm-pro"].backend, "zcode");
-  assert.equal(effectiveEntriesOf(objectRegistry(rawDoc.agents))[0][0], "glm-pro", "未包装句柄回退 rawEntries");
-});
-
-// ── 真实文件面：readRegistry（未包装）与生效视图组合 ─────────────────────────
-
-test("b158a 文件面：临时注册表 + 生效视图（外部注册表遇同名车道 → 停用时不合并）", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-b158a-"));
+test("160 文件面：临时注册表（laneOverrides 启用车道 + 自包含条目）走同一合成器", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b160-"));
   try {
     const registryPath = join(dir, "agents.json");
-    // 同名车道 glm-pro，但这是外部注册表（调用方传 lanesDoc=null 停用合并）——
-    // 条目必须自带四轴，行为与旧实现一致。
     writeFileSync(registryPath, JSON.stringify({
-      agents: { "glm-pro": { backend: "zcode", cwd: dir, binary: "D:/z/zcode.cjs", model: { id: "bigmodel-api/GLM-5.3" } } },
+      laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+      agents: { experiment: { backend: "codex", cwd: dir, model: { id: "gpt-experiment" } } },
     }, null, 2));
-    const raw = await readRegistry(registryPath);
-    const disabled = effectiveRegistryView(raw, null);
-    assert.equal(disabled, raw);
-    assert.equal(disabled.getAgent("glm-pro").model.id, "bigmodel-api/GLM-5.3");
-    // 启用合并（同一注册表路径、同名车道）：车道表赢（换 effort）
-    const enabled = effectiveRegistryView(raw, lanesDocOf([{ ...ZCODE_LANE, reasoning: { effort: "low" } }]));
-    assert.equal(enabled.getAgent("glm-pro").reasoning.effort, "low");
+    const handle = await readRegistry(registryPath);
+    // 任何路径都合成：没有"外来注册表自包含/停用"分支
+    assert.equal(handle.getAgent("glm-pro").backend, "zcode");
+    assert.deepEqual(handle.getAgent("glm-pro").model, { id: "bigmodel-api/GLM-5.3" });
+    assert.equal(handle.getAgent("experiment").model.id, "gpt-experiment");
+    // 未启用的车道不在生效条目里（派发它得 unknown_agent / unknown_lane）
+    assert.equal(handle.effectiveEntries().some(([id]) => id === "kimi"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

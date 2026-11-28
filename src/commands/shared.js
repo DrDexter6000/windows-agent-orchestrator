@@ -12,7 +12,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 
-import { readRegistry, lanesMergeDocFor } from "../registry.js";
+import { readRegistry } from "../registry.js";
 import { RunManager } from "../runManager.js";
 import { backendFor as sharedBackendFor } from "../backends/factory.js";
 import { readTranscript, findLastEventSeq, JsonlTranscript } from "../transcript.js";
@@ -30,35 +30,19 @@ import { loadLanesConfig } from "../dispatchResolution.js";
 export { displayModel };
 
 /**
- * 本次 CLI 调用适用的车道表（防跨绑）：调用给了非默认 --registry 时，本仓库
- * 车道表不描述那份注册表——返回停用的空表，解析、暂停提示与 `registry list`
- * 的 dispatchHold 都不读它。run / spawn / consult run / registry list 共用。
- * @param {object} options 解析后的 CLI 选项（读 options.registry）
- * @param {object} config CLI 配置（config.registry 是默认注册表）
- * @param {Function} [loadFn] 车道表读取（测试缝；缺省 loadLanesConfig）
+ * 本次 CLI 调用的车道表（任何注册表都合并，没有"非默认 --registry
+ * 停用"的空表分支）。调用方按 `config.lanesDocFn ?? config.loadLanesConfigFn ??
+ * loadLanesConfig` 取一次，并把同一份对象传给 readRegistry（一次请求只读一次）。
+ * @param {object} _options 解析后的 CLI 选项（不再读 options.registry——路径与
+ *   合并语义无关）
+ * @param {object} config CLI 配置（测试缝：config.lanesDocFn / loadLanesConfigFn）
+ * @param {Function} [loadFn] 车道表读取（缺省 loadLanesConfig）
  */
-export function lanesDocForCall(options, config, loadFn = loadLanesConfig) {
-  return lanesMergeDocForCall(options, config, loadFn)
-    ?? { lanes: [], sha256: null, issues: [], rolesHint: [] };
-}
-
-/**
- * b158a 修复一：本次 CLI 调用的车道合并启用车道表——配对判定**单一出处**：
- * registry.js 的 lanesMergeDocFor（本次用到的注册表 = options.registry ??
- * config.registry，与默认注册表 config.registry 经 sameRegistryFile 比较——
- * win32 大小写不敏感）。没给 --registry 时两者恒为同一文件（启用）；显式给了
- * 且是同一文件（含大小写异拼写）也启用；其它显式路径停用（外来注册表自包含）。
- * 停用返回 null（effectiveRegistryView 把 null 读作停用）；启用而表读不出/
- * 不合法时原样传出——由 effectiveRegistryView 以 lanes_merge_unavailable
- * 具名拒绝，不回退私有旧值。
- * @param {object} options 解析后的 CLI 选项（读 options.registry）
- * @param {object} config CLI 配置（config.registry 是默认注册表）
- * @param {Function} [loadFn] 车道表读取（测试缝；缺省 loadLanesConfig）
- * @returns {object|null}
- */
-export function lanesMergeDocForCall(options, config, loadFn = loadLanesConfig) {
-  const inUse = options.registry ?? config?.registry ?? "config/agents.json";
-  return lanesMergeDocFor(resolve(inUse), resolve(config?.registry ?? "config/agents.json"), loadFn);
+export function lanesDocForCall(_options, config, loadFn = loadLanesConfig) {
+  const reader = typeof config?.lanesDocFn === "function"
+    ? config.lanesDocFn
+    : (typeof config?.loadLanesConfigFn === "function" ? config.loadLanesConfigFn : loadFn);
+  return reader();
 }
 
 export function parseOptions(args) {
@@ -71,6 +55,11 @@ export function parseOptions(args) {
     const key = arg.slice(2).replace(/-([a-z])/g, (_, char) => char.toUpperCase());
     const next = args[index + 1];
     if (!next || next.startsWith("--")) {
+      // --registry 是路径参数：后面缺值必须报错，绝不静默落回默认注册表
+      //（"validate --registry" 这种半截命令会去检查另一份文件）。
+      if (key === "registry") {
+        throw new Error("--registry 后面缺文件路径（不落到默认注册表）");
+      }
       options[key] = true;
       continue;
     }

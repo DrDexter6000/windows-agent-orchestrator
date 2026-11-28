@@ -119,7 +119,10 @@ test("硬层守卫：真实仓库里除约定文件外每个跟踪文件都从�
   }
   const files = execFileSync("git", ["-c", "core.quotepath=off", "ls-files"], {
     cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28,
-  }).split("\n").filter(Boolean);
+  }).split("\n").filter(Boolean)
+    // 工作树里已删、尚未提交的文件（本批删除了模板守卫测试）：可达性看**现存**文件，
+    // 否则"删除文件"这条交付会以孤儿身份误红。
+    .filter((f) => existsSync(join(ROOT, f)));
   assert.ok(files.length > 0, "git ls-files 没有列出任何文件");
   const { nodes } = buildWorkflowGraph({
     files,

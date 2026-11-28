@@ -33,12 +33,13 @@ async function withServer(fn, { lanesDoc } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-mcpw5-"));
   try {
     makeGitRepo(dir);
-    // 注册表与在库车道表 opus 轴一致（公开轴=backend/model/effort；0046 步②重键）
+    // 第 160 批：车道 opus 由 laneOverrides 启用（四轴来自车道表）；legacy_seat 是
+    // 自包含条目（永不与车道表合并）。
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: {
-      "opus": { backend: OPUS_LANE.backend, model: OPUS_LANE.model, reasoning: OPUS_LANE.reasoning, cwd: dir },
-      legacy_seat: { backend: "claude-code", cwd: dir },
-    } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({
+      laneOverrides: { opus: { cwd: dir } },
+      agents: { legacy_seat: { backend: "claude-code", cwd: dir } },
+    }), "utf8");
     const dispatches = [];
     const server = createWaoMcpServer({
       registryPath, runDir: dir, workspaceRoot: dir,

@@ -49,7 +49,9 @@ test("buildCertificationMatrix: reads top-level certification.matrix and enriche
   assert.equal(matrix.length, 2);
   assert.deepEqual(matrix[0], {
     agentId: "researcher",
-    label: "DeepSeek via dsh-acp",
+    // 第 160 批：caseId 恒为 agent id；显示文字从四轴现算（不再存 label）
+    caseId: "researcher",
+    display: "researcher: deepseek-v4-flash (deepseek) via deepseek-acp",
     profile: "strict",
     drills: ["sentinel", "scorecard", "isolation", "containmentEvidence"],
     requiredCategories: ["core", "strict", "observability", "operational"],

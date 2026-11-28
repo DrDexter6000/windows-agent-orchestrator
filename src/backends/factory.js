@@ -27,6 +27,9 @@ import { DeepSeekAcpBackend } from "./deepSeekAcp.js";
 import { KimiWebBackend } from "./kimiWeb.js";
 import { ZcodeBackend } from "./zcode.js";
 import { getWaoCliPath } from "../waoCliPath.js";
+// 承重运行时 env 的声明与解析（application 是 core 的下层：本工厂向下 import 合法）。
+// 工厂把“该后端需要的承重变量”注入后端模块，后端模块只实现自己的探测，
+// 共享层不出现后端身份串。
 
 /**
  * 按 agent.backend 选对应后端实例。
@@ -56,6 +59,39 @@ export function backendFor(agent, { fetchImpl, waoCliPath } = {}) {
   // 家族：与 claude-code/codex 同款注入 waoCliPath（构造零副作用）。
   if (agent.backend === "zcode") return new ZcodeBackend({ waoCliPath: cliPath });
   throw new Error(`Unsupported backend: ${agent.backend}`);
+}
+
+/**
+ * 通用“本机值探测”能力（会审）：按 agent.backend 构造后端，调用它的
+ * probeMachineWiring（缺省 = 该后端没有本机值面）。共享层（onboarding、
+ * laneTempRegistry 等）只调本函数——不出现后端身份串，也不自己按运行时名分支。
+ *
+ * 承重环境变量的声明与解析由**调用方**注入（application 层持有声明表，工厂不
+ * 上向 import 应用层）；这里只把声明、解析器与文件探测原样传给后端模块。
+ *
+ * 返回 `{requiredKeys, values, missingKeys, invalidKeys, unreadyNames}`：
+ *   - values：本机核实到、应当写进 laneOverrides 的值（只写核实过的）；
+ *   - missingKeys/invalidKeys：缺失/不可信的必需键（调用方据此拒绝写盘）；
+ *   - unreadyNames：承重环境变量名（只报名字，不打印值）。
+ *
+ * @param {object} agent 合成后的生效条目
+ * @param {object} [options]
+ * @param {Function} [options.existsFn] 文件存在性探测（注入）
+ * @param {Object<string,string>} [options.processEnv] 进程环境
+ * @param {Array<{name:string, kind:string}>} [options.loadBearingEnvDecls] 承重变量声明（调用方按后端查表注入）
+ * @param {(declared:object)=>{status:string}} [options.resolveCandidate] 承重变量解析（调用方注入）
+ * @returns {{requiredKeys:string[], values:object, missingKeys:string[], invalidKeys:string[], unreadyNames:string[]}}
+ */
+export function probeMachineWiring(agent, { isFileFn, processEnv = process.env, loadBearingEnvDecls = [], resolveLoadBearingEnvFull, userEnvValues } = {}) {
+  const empty = { requiredKeys: [], values: {}, missingKeys: [], invalidKeys: [], unreadyNames: [] };
+  let backend;
+  try {
+    backend = backendFor(agent);
+  } catch {
+    return empty;
+  }
+  if (typeof backend.probeMachineWiring !== "function") return empty;
+  return backend.probeMachineWiring({ agent, isFileFn, processEnv, loadBearingEnvDecls, resolveLoadBearingEnvFull, userEnvValues });
 }
 
 // ── 服务端中止实现的选择（wao stop / run_stop 的服务端路由，唯一选择处） ─────────

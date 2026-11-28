@@ -214,17 +214,19 @@ test("CLI-1: --explain 裸车道键解析打印 resolved JSON、零副作用（0
   const dir = mkdtempSync(join(tmpdir(), "wao-cli1-"));
   try {
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: {
-      "opus": { backend: "claude-code", model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, cwd: dir },
+    // 第 160 批：车道条目由 laneOverrides 启用（四轴来自车道表）。
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: {
+      "opus": { cwd: dir },
     } }), "utf8");
     const { threw, logs } = await runCli(["opus", "--explain"], registryPath);
     assert.equal(threw, null);
     const out = JSON.parse(logs.join("\n"));
     assert.equal(out.status, "resolved");
-    assert.equal(out.source, "legacy-agent", "0046：裸车道键=legacy 直查形（别名层已空，角色经 --role 显式选择）");
+    assert.equal(out.source, "legacy-agent", "裸车道键=legacy 直查形（别名层已空，角色经 --role 显式选择）");
     assert.equal(out.laneId, null);
     assert.equal(out.roleId, null);
     assert.equal(out.agentId, "opus");
+    assert.equal(out.lanesSha256, null, "legacy 直查不带车道表哈希（注记面不变）");
   } finally { cleanupDir(dir); }
 });
 
@@ -314,9 +316,7 @@ test("CLI-4（0114）：explicit 车道+角色带 continuable 的 CLI background
     mkdirSync(repo, { recursive: true });
     makeGitRepo(repo);
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: {
-      opus: { backend: opusLane.backend, model: opusLane.model, reasoning: opusLane.reasoning, cwd: repo },
-    } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: repo } } }), "utf8");
     const spec = writeContinuableSpec(dir);
     const { config, captured } = makeCliDispatchConfig({ dir, repo, registryPath });
     const { threw } = await runCliWithConfig([
@@ -346,9 +346,7 @@ test("CLI-5（0114）：别名派发带 continuable 的 CLI background 派发—
     mkdirSync(repo, { recursive: true });
     makeGitRepo(repo);
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: {
-      "alias-lane": { backend: opusLane.backend, model: opusLane.model, reasoning: opusLane.reasoning, cwd: repo },
-    } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { "alias-lane": { cwd: repo } } }), "utf8");
     const lanesDoc = {
       ok: true,
       sha256: "alias-fixture",
@@ -391,9 +389,7 @@ test("CLI-6（0114）：continuable 只能在 --background 建立谱系——前
     mkdirSync(repo, { recursive: true });
     makeGitRepo(repo);
     const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ agents: {
-      opus: { backend: opusLane.backend, model: opusLane.model, reasoning: opusLane.reasoning, cwd: repo },
-    } }), "utf8");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: repo } } }), "utf8");
     const spec = writeContinuableSpec(dir);
     const { config, captured } = makeCliDispatchConfig({ dir, repo, registryPath });
     const { threw } = await runCliWithConfig([

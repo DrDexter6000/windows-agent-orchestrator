@@ -5,8 +5,8 @@
 //     直投影；MCP registry_list 同源，wire 面另钉于 mcpRegistry.test.js）。
 //   - 人读表：任一车道带说明才追加 dispatchHold 列（无暂停时输出与旧表逐字节
 //     一致）；值缺席显示 "-"。
-// 车道表走夹具（经 config.lanesDocFn 测试缝注入 inventory 服务）——本文件不读
-// 真实 config/lanes.json（解除暂停改表后这里不红），Owner 原话不抄第二份。
+// 车道表走夹具（经 config.lanesDocFn 测试缝注入；第 160 批起同一份表既做合成又
+// 做 dispatchHold join）——本文件不读真实 config/lanes.json。
 // registry/runDir 全走临时目录，零真实派发。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,9 +35,15 @@ function makeEnv(agentIds) {
   const runDir = join(dir, "runs");
   mkdirSync(runDir, { recursive: true });
   const registryPath = join(dir, "agents.json");
+  // 第 160 批：车道 id 走 laneOverrides（启用=本机差异），其余是自包含条目。
+  const laneIds = new Set(LANES.lanes.map((l) => l.id));
+  const overrides = {};
   const agents = {};
-  for (const id of agentIds) agents[id] = { backend: "claude-code", cwd: dir };
-  writeFileSync(registryPath, JSON.stringify({ agents }), "utf8");
+  for (const id of agentIds) {
+    if (laneIds.has(id)) overrides[id] = { cwd: dir };
+    else agents[id] = { backend: "claude-code", cwd: dir };
+  }
+  writeFileSync(registryPath, JSON.stringify({ laneOverrides: overrides, agents }), "utf8");
   return { dir, runDir, registryPath };
 }
 
@@ -85,14 +91,16 @@ test("TD-283 registry list 人读表：有说明才加列；值缺席显示 '-'�
   } finally { cleanupDir(plain.dir); }
 });
 
-test("TD-283 registry list：非默认 --registry → 车道表停用，dispatchHold 为 null", async () => {
+test("TD-283 registry list：任何 --registry 都与本次请求的车道表合成（没有『非默认停用』规则）", async () => {
   const env = makeEnv([HELD.id]);
   try {
+    // 第 160 批：路径与合并语义无关——另一份注册表同样按车道表 join dispatchHold。
     const otherRegistry = join(env.dir, "other-agents.json");
-    writeFileSync(otherRegistry, JSON.stringify({ agents: { [HELD.id]: { backend: "claude-code", cwd: env.dir } } }), "utf8");
+    writeFileSync(otherRegistry, JSON.stringify({ laneOverrides: { [HELD.id]: { cwd: env.dir } } }), "utf8");
     const lines = await runList(["list", "--registry", otherRegistry, "--run-dir", env.runDir, "--format", "json"], env);
     const payload = JSON.parse(lines.join("\n"));
-    assert.equal(payload.find((a) => a.id === HELD.id).dispatchHold, null, "非默认注册表不按本仓库车道表 join");
+    assert.equal(payload.find((a) => a.id === HELD.id).dispatchHold, HELD.dispatchHold,
+      "任何路径的注册表都按本次请求的车道表 join（配对判定已删除）");
   } finally { cleanupDir(env.dir); }
 });
 

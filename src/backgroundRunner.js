@@ -29,7 +29,7 @@ import { normalizeAgent } from "./registry.js";
 // b158a：runner 的注册表读取接到生效视图——启用决定只认派发方显式传入的
 // --lanes-merge（off | sha256:<hex>；对象 registry 注入缝可用 opts.lanesMergeDoc
 // 显式给表）。
-import { effectiveRegistryView } from "./registry.js";
+import { registryFromDoc } from "./registry.js";
 import { appendDurableResumeFailure, durableResumeFailureCode } from "./resumeFailureFact.js";
 import { resolveTranscriptPath } from "./projectBuckets.js";
 import { JsonlTranscript, findLastEventSeq, findState, readTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, transcriptPathFor, parseTags, persistedOwnerTaskType } from "./transcript.js";
@@ -98,24 +98,14 @@ export function armRunnerStderrCleanup(targetProcess, runDir, runId) {
   targetProcess.on("exit", (code) => cleanupRunnerStderrOnExit(code, runDir, runId));
 }
 
-// 测试用：registry 以对象形式注入时，构造一个内存 readRegistry（与 registry.js 同结构）。
-// b158a：补 rawEntries（effectiveRegistryView 的生效视图包装要求同形状——对象
-// 注入缝经 opts.lanesMergeDoc 显式给表时同样可合并）。
-function makeObjectRegistry(registryObj) {
-  const agents = registryObj.agents ?? {};
-  return async () => ({
-    listAgents() {
-      return Object.entries(agents).map(([id, agent]) => normalizeAgent(id, agent));
-    },
-    getAgent(id, overrides = {}) {
-      if (!agents[id]) throw new Error(`Unknown agent: ${id}`);
-      const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
-      return normalizeAgent(id, { ...agents[id], ...defined });
-    },
-    rawEntries() {
-      return Object.entries(agents);
-    },
-  });
+// 测试用：registry 以对象形式注入时，走同一合成器构造内存句柄（readRegistry
+// 形状）。对象注入=测试缝：显式给 opts.lanesMergeDoc 时与那份表合成，缺省用
+// EMPTY_LANES_DOC（自包含，"off"语义只留在这里）。
+function makeObjectRegistry(registryObj, lanesMergeDoc) {
+  return async (path, lanesDoc) => registryFromDoc(
+    registryObj,
+    lanesMergeDoc !== undefined ? lanesMergeDoc : lanesDoc,
+  );
 }
 
 // backend 构造收敛于共享工厂 src/backends/factory.js（daemon / runner / shared 共用）。
@@ -138,12 +128,13 @@ export function parseLanesMergeSpec(raw) {
  * 猜测会在 config.registry 自定义/大小写异拼写时与派发侧判反，普通后台运行
  * 静默用私有旧四轴起跑）。返回 { doc, refusal }：
  *   - 对象 registry（测试/嵌入注入缝）：照旧——opts.lanesMergeDoc 显式给表，
- *     缺省停用，无 refusal。
- *   - 字符串/缺席路径：off → doc=null；sha256:<hex> → runner 自己读表，读到的
- *     哈希与传来的不同 → refusal="lanes_changed_since_dispatch"（认证门/解析/
- *     预检看过的是旧表，runner 不能用新表起跑——只改 effort 也算）；缺省/形状
- *     不合法 → refusal="lanes_merge_spec_missing"（旧父进程，拒绝而非当停用）。
- *   - 启用而表读不出/不合法：doc 原样传出，由 effectiveRegistryView 以
+ *     缺省自包含（EMPTY_LANES_DOC），无 refusal。"off"只留在这条缝。
+ *   - 字符串/缺席路径：只认 sha256:<hex>（任何路径都合并车道表，
+ *     "off"不再是路径注册表的选项）——runner 自己读表，读到的哈希与传来的不同
+ *     → refusal="lanes_changed_since_dispatch"（认证门/解析/预检看过的是旧表，
+ *     runner 不能用新表起跑——只改 effort 也算）；缺省/形状不合法（含 off）→
+ *     refusal="lanes_merge_spec_missing"（旧父进程，拒绝而非当停用）。
+ *   - 表读不出/不合法：doc 原样传出，由合成器（registryFromDoc）以
  *     lanes_merge_unavailable 具名拒绝（不回退私有旧四轴）。
  */
 export function runnerLanesMergeDecision(opts, loadLanesConfigFn = loadLanesConfig) {
@@ -152,8 +143,8 @@ export function runnerLanesMergeDecision(opts, loadLanesConfigFn = loadLanesConf
   }
   const raw = opts["lanes-merge"] ?? opts.lanesMergeSpec;
   const spec = parseLanesMergeSpec(raw);
-  if (spec === null) return { doc: null, refusal: "lanes_merge_spec_missing" };
-  if (spec.mode === "off") return { doc: null, refusal: null };
+  // "off" 只给对象注入缝（上方分支）；路径注册表缺这份表就无法合成车道条目。
+  if (spec === null || spec.mode !== "sha256") return { doc: null, refusal: "lanes_merge_spec_missing" };
   const doc = loadLanesConfigFn();
   if (doc?.sha256 !== spec.sha256) return { doc: null, refusal: "lanes_changed_since_dispatch" };
   return { doc, refusal: null };
@@ -257,14 +248,14 @@ export async function runBackground(opts = {}) {
   // registry 可是路径（生产）或对象（测试注入）。对象时构造一个内存 readRegistry。
   // b158a 修复二：readRegistryFn 是测试注入缝（计数读取次数用），缺省模块 readRegistry。
   const registryResolver = typeof opts.registry === "object" && opts.registry !== null
-    ? makeObjectRegistry(opts.registry)
+    ? makeObjectRegistry(opts.registry, opts.lanesMergeDoc)
     : (typeof opts.readRegistryFn === "function" ? opts.readRegistryFn : readRegistry);
   const registryPath = typeof opts.registry === "string" ? opts.registry : (opts.registry ? undefined : "config/agents.json");
   // b158a 修复二：一次起跑只读一次注册表——材料复核、显式解析与 RunManager.start
   // 共用同一个句柄（同一份快照；复核过的就是随后启动用的那份，中间不重读出另一版）。
   let cachedRegistryHandle = null;
   const readRegistryOnce = async (path) => {
-    if (cachedRegistryHandle === null) cachedRegistryHandle = await registryResolver(path);
+    if (cachedRegistryHandle === null) cachedRegistryHandle = await registryResolver(path, lanesMerge);
     return cachedRegistryHandle;
   };
   // b158a 修复一：本 runner 的车道合并决定——只认派发方显式传递的 --lanes-merge
@@ -319,7 +310,7 @@ export async function runBackground(opts = {}) {
     if (frozenMaterialRaw) {
       let frozenMaterial = null;
       try { frozenMaterial = JSON.parse(frozenMaterialRaw); } catch { frozenMaterial = null; }
-      const regM = effectiveRegistryView(await readRegistryOnce(registryPath ?? "config/agents.json"), lanesMerge);
+      const regM = await readRegistryOnce(registryPath ?? "config/agents.json");
       const agentEntry = typeof regM.getAgent === "function" && agentId ? regM.getAgent(agentId) : null;
       if (!frozenMaterial || !agentEntry) {
         return await failClosedBeforeStart(
@@ -371,7 +362,7 @@ export async function runBackground(opts = {}) {
       // 校验后到起跑之间表再变也不会用新版解析）；停用时沿用既有读法（本地
       // 显式车道解析仍需要真实表，这是本批不改的历史语义）。
       const lanesDoc = lanesMerge ?? loadLanesConfig();
-      const reg = effectiveRegistryView(await readRegistryOnce(registryPath ?? "config/agents.json"), lanesMerge);
+      const reg = await readRegistryOnce(registryPath ?? "config/agents.json");
       const registryAgents = Object.fromEntries(
         (typeof reg.listAgents === "function" ? reg.listAgents() : []).map((a) => [a.id, a]),
       );
@@ -547,7 +538,7 @@ export async function runResumeBackground(opts = {}) {
 
   const waoCliPath = getWaoCliPath();
   const registryResolver = typeof opts.registry === "object" && opts.registry !== null
-    ? makeObjectRegistry(opts.registry)
+    ? makeObjectRegistry(opts.registry, opts.lanesMergeDoc)
     : readRegistry;
   const registryPath = typeof opts.registry === "string" ? opts.registry : (opts.registry ? undefined : "config/agents.json");
   // b158a 修复一：与 runBackground 同一决定（--lanes-merge 显式；缺省拒绝并留
@@ -707,7 +698,7 @@ async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, e
  * stdin / stdout 是注入缝（与 backendFor 同款，测试用）：进程内调用时传假的，结果行
  * 不落到真标准输出。
  */
-export async function runMain(argv = process.argv.slice(2), { stdin = process.stdin, stdout = process.stdout, backendFor, loadRoleContractFn } = {}) {
+export async function runMain(argv = process.argv.slice(2), { stdin = process.stdin, stdout = process.stdout, backendFor, loadRoleContractFn, loadLanesConfigFn } = {}) {
   // TD-40：detached runner 是直接 spawn worker 子进程的点，必须在 v24（回归）上拒绝——
   // 否则子进程树可能被 OS Job Object bug 误杀，产生半完成的孤儿 transcript。
   // WAO_SKIP_VERSION_GUARD=1 绕过（仅测试用）。
@@ -787,6 +778,9 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
       waitTimeout: opts["wait-timeout"] !== undefined ? Number(opts["wait-timeout"]) : undefined,
       globalWaitTimeout: opts["global-wait-timeout"] !== undefined ? Number(opts["global-wait-timeout"]) : undefined,
       pollInterval: Number(opts["poll-interval"] ?? 1000),
+      // 测试缝：runner 的车道表读取注入（竞变用例以"读到不同版本"
+      // 驱动 lanes_changed_since_dispatch）。
+      ...(typeof loadLanesConfigFn === "function" ? { loadLanesConfigFn } : {}),
     });
     stdout.write(JSON.stringify(result) + "\n");
     return;
@@ -886,6 +880,7 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
     // runMain 之前没有把它们透传——材料复核/启动测试需要。
     ...(typeof backendFor === "function" ? { backendFor } : {}),
     ...(typeof loadRoleContractFn === "function" ? { loadRoleContractFn } : {}),
+    ...(typeof loadLanesConfigFn === "function" ? { loadLanesConfigFn } : {}),
     transcriptDir: opts["transcript-dir"],
     waitTimeout: opts["wait-timeout"] !== undefined ? Number(opts["wait-timeout"]) : undefined,
     // M10-pre closeout: server-owned global config.waitTimeout (from --global-wait-timeout).

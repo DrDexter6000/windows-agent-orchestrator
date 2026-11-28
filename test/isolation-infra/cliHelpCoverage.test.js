@@ -250,7 +250,7 @@ const FLAG_MODULE_COMMANDS = {
   "src/commands/observe.js": ["status", "tail", "collect"],
   "src/commands/onboarding.js": ["wao onboarding"],
   "src/commands/playbook.js": ["playbook list", "playbook show"],
-  "src/commands/registry.js": ["registry list", "registry validate", "registry align"],
+  "src/commands/registry.js": ["registry list", "registry validate"],
   "src/commands/run.js": ["run"],
   "src/commands/runs.js": [
     "runs list", "runs summary", "runs prune", "runs migrate-projects", "runs grep",

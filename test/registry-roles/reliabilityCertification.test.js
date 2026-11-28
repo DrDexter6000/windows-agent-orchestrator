@@ -633,7 +633,7 @@ test("mergeCaseResults: 空 fresh = 仅保留旧 case（幂等，不清空）", 
 //   （只按 labels）→ T2 红；M3 glue 不接 prune → T5 红。复原后全绿。
 
 test("pruneStaleCases T1: 矩阵内 agent 的旧 label case 被修剪，现行 label 保留", () => {
-  const rows = [{ agentId: "coder_mm", label: "kimi-code/k3 max（多模态）" }];
+  const rows = [{ agentId: "coder_mm", caseId: "kimi-code/k3 max（多模态）" }];
   const prior = [
     { caseId: "Kimi K3 via Kimi Code CLI（多模态）", agentId: "coder_mm", checks: [check("completed", true, "core"), check("metricsNonZero", false, "observability")] },
     { caseId: "kimi-code/k3 max（多模态）", agentId: "coder_mm", checks: [check("completed", true, "core"), check("metricsNonZero", true, "observability", { capability: "metrics" })] },
@@ -644,7 +644,7 @@ test("pruneStaleCases T1: 矩阵内 agent 的旧 label case 被修剪，现行 l
 });
 
 test("pruneStaleCases T2: 矩阵外 agent 的 prior 不动（scope 守卫）", () => {
-  const rows = [{ agentId: "coder_mm", label: "kimi-code/k3 max（多模态）" }];
+  const rows = [{ agentId: "coder_mm", caseId: "kimi-code/k3 max（多模态）" }];
   const prior = [
     { caseId: "某些旧 legacy label", agentId: "legacy_probe_worker" },
     { caseId: "auditor 旧标签", agentId: "auditor" },
@@ -654,7 +654,7 @@ test("pruneStaleCases T2: 矩阵外 agent 的 prior 不动（scope 守卫）", (
 });
 
 test("pruneStaleCases T3: 空矩阵 / 空 prior 恒等安全", () => {
-  assert.deepEqual(pruneStaleCases([], [{ agentId: "x", label: "l" }]), []);
+  assert.deepEqual(pruneStaleCases([], [{ agentId: "x", caseId: "l" }]), []);
   assert.deepEqual(pruneStaleCases([{ caseId: "a", agentId: "x" }], []), [{ caseId: "a", agentId: "x" }]);
 });
 
@@ -662,7 +662,7 @@ test("pruneStaleCases T4 认证级：清算后 worker 级聚合升 certified（�
   // 复刻 2026-08-20 实况：coder_mm 4 case——3 个旧 label 的 conditional 僵尸
   // （旧 metricsNonZero 失败形状）+ 1 个现行 label 的全绿 case。修复前
   // summarize 取最差 → conditional；prune 后 → certified。
-  const rows = [{ agentId: "coder_mm", label: "kimi-code/k3 max / 1M catalog via Kimi Code CLI（多模态）" }];
+  const rows = [{ agentId: "coder_mm", caseId: "kimi-code/k3 max / 1M catalog via Kimi Code CLI（多模态）" }];
   const greenChecks = [
     check("completed", true, "core"), check("hasAssistantText", true, "core"),
     check("sentinelA", true, "core"), check("sentinelB", true, "core"),
@@ -683,6 +683,79 @@ test("pruneStaleCases T4 认证级：清算后 worker 级聚合升 certified（�
   assert.equal(recordOf(withPrune, "coder_mm").status, "certified", "清算后现行 case 主导聚合");
 });
 
+// ── 第 160 批：台账的两处输入（本轮重跑行 vs 完整生效矩阵）与跨 agent 撞名 ────
+//
+// 语义：mergeCaseResults / pruneStaleCases 的键 = agentId + caseId。清理只吃**本轮
+// 重跑的行**；发布范围（summarizeCertification 的 scope）才用完整生效矩阵。历史
+// 记录里别的 agent 用过的同名 caseId（典型：试验条目的旧 label 恰好等于某车道
+// id）不被重跑的车道覆盖或清掉。
+
+/** 一条全绿 case（第 160 批的台账范围用例用：agentId+caseId 明确）。 */
+function ledgerGreenCase(agentId, caseId, extra = {}) {
+  return {
+    caseId, agentId,
+    backend: "claude-code", modelId: "claude-opus-5-5",
+    checks: [check("completed", true, "core"), check("hasAssistantText", true, "core"), check("sentinelA", true, "core"), check("sentinelB", true, "core"), check("metricsNonZero", true, "observability")],
+    requiredCategories: ["core", "observability"],
+    lastHealthyRunAt: "2026-11-28T00:00:00.000Z",
+    ...extra,
+  };
+}
+
+test("160 merge+prune：只重跑一条车道——其余车道的记录与状态不变；车道数不变", () => {
+  // 三条车道各有独立身份（modelId 不同 → 不同车道指纹 → 三条 worker）。
+  const lanes = ["opus", "sol", "astra"];
+  const laneCase = (id, extra = {}) => ledgerGreenCase(id, id, { modelId: `model-${id}`, ...extra });
+  const prior = lanes.map((id) => laneCase(id));
+  const fresh = [laneCase("sol", { lastHealthyRunAt: "2026-11-29T00:00:00.000Z" })];
+  // 清理只拿本轮重跑的行（单跑 sol 的 MATRIX 只有 sol）。
+  const merged = mergeCaseResults(pruneStaleCases(prior, fresh), fresh);
+  assert.equal(merged.length, lanes.length, "车道数不变");
+  for (const id of ["opus", "astra"]) {
+    const record = merged.find((c) => c.agentId === id);
+    assert.equal(record.caseId, id, `${id} 的旧记录保留`);
+    assert.equal(record.lastHealthyRunAt, "2026-11-28T00:00:00.000Z", `${id} 的记录未被本次重跑改动`);
+  }
+  assert.equal(merged.find((c) => c.agentId === "sol").lastHealthyRunAt, "2026-11-29T00:00:00.000Z");
+  const summary = summarizeCertification(merged);
+  assert.equal(Object.keys(summary.workers).length, 3, "worker 数=三条车道");
+  const opusWorker = Object.values(summary.workers).find((w) => w.agentId === "opus");
+  assert.equal(opusWorker.status, "certified", "未重跑车道的状态不变");
+});
+
+test("160 清理：被重跑车道**旧 label** 的历史记录被替换（现有行为，如实断言）", () => {
+  const prior = [
+    ledgerGreenCase("sol", "gpt-6.2-sol via codex（旧 label）", { lastHealthyRunAt: "2026-11-01T00:00:00.000Z" }),
+    ledgerGreenCase("opus", "opus"),
+  ];
+  const fresh = [ledgerGreenCase("sol", "sol", { lastHealthyRunAt: "2026-11-29T00:00:00.000Z" })];
+  const merged = mergeCaseResults(pruneStaleCases(prior, fresh), fresh);
+  assert.equal(merged.some((c) => c.caseId === "gpt-6.2-sol via codex（旧 label）"), false,
+    "目标车道的旧 label 记录被清理（不是永久保留——历史审计记录也随清理走）");
+  assert.deepEqual(merged.filter((c) => c.agentId === "sol").map((c) => c.caseId), ["sol"]);
+  assert.equal(merged.find((c) => c.agentId === "opus")?.caseId, "opus", "其他车道保留");
+});
+
+test("160 跨 agent 撞名：另一个 agent 历史上用过与车道 id 相同的 label ——不被覆盖、不被清理", () => {
+  // 试验条目旧 label = "sol"（与车道 id 相同）：键是 agentId+caseId，两者不同身份。
+  const experimentOld = ledgerGreenCase("my_experiment", "sol", { lastHealthyRunAt: "2026-10-01T00:00:00.000Z" });
+  const prior = [experimentOld, ledgerGreenCase("sol", "旧的车道 label", { lastHealthyRunAt: "2026-10-02T00:00:00.000Z" })];
+  const fresh = [ledgerGreenCase("sol", "sol", { lastHealthyRunAt: "2026-11-29T00:00:00.000Z" })];
+  const merged = mergeCaseResults(pruneStaleCases(prior, fresh), fresh);
+  const experimentRecord = merged.find((c) => c.agentId === "my_experiment" && c.caseId === "sol");
+  assert.ok(experimentRecord, "另一个 agent 的同名 caseId 记录仍在");
+  assert.equal(experimentRecord.lastHealthyRunAt, "2026-10-01T00:00:00.000Z", "未被车道重跑覆盖");
+  assert.equal(merged.filter((c) => c.agentId === "sol").length, 1, "车道记录 = 本轮 fresh 的那条");
+});
+
+test("160 额度不足整轮不写：planReliabilityPublish 保持（已有用例的台账面复核）", () => {
+  const plan = planReliabilityPublish({
+    results: [ledgerGreenCase("sol", "sol")],
+    undeterminableCases: [{ caseId: "astra", agentId: "astra", category: "provider_capacity" }],
+  });
+  assert.equal(plan.write, false, "任一用例无法判定 → 整轮不写");
+  assert.deepEqual(plan.unpublishedCaseIds, ["sol"]);
+});
 test("pruneStaleCases T5 结构钉：run-reliability merge 调用点接线", () => {
   const script = readFileSync(new URL("../../scripts/run-reliability.mjs", import.meta.url), "utf8");
   assert.match(script, /import\s*\{[^}]*\bpruneStaleCases\b[^}]*\}\s*from\s*"\.\/reliability\/certification\.mjs"/s,

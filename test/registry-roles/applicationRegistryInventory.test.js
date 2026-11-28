@@ -668,26 +668,27 @@ test("R23-C-F6: buildCertMap 透传 providerKey——记录侧非空旧指纹不
 test("TD-283-inventory: 条目按车道 id 带 dispatchHold；无说明/非车道 → null", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td283-inv-"));
   try {
+    // 第 160 批：车道条目的四轴来自车道表，注册表只写本机差异（laneOverrides）。
     const registryPath = makeRegistry(dir, {
-      "held-lane": { backend: "claude-code", cwd: dir, model: { id: "glm-5.2" } },
-      "plain-lane": { backend: "claude-code", cwd: dir, model: { id: "glm-5.2" } },
+      held: { cwd: dir },
     });
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { "held-lane": { cwd: dir }, "plain-lane": { cwd: dir } } }), "utf8");
     const runDir = join(dir, "runs");
     mkdirSync(runDir, { recursive: true });
-    const lanesDocFn = () => ({
+    const lanesDoc = {
       ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
       lanes: [
         { id: "held-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" },
         { id: "plain-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} },
       ],
-    });
-    const result = await getRegistryInventory({ registryPath, runDir, lanesDocFn });
+    };
+    const result = await getRegistryInventory({ registryPath, runDir, lanesMergeDoc: lanesDoc });
     const held = result.find((a) => a.id === "held-lane");
     const plain = result.find((a) => a.id === "plain-lane");
     assert.equal(held.dispatchHold, "夹具：暂停说明", "车道表有说明 → 原话透出");
     assert.equal(plain.dispatchHold, null, "无说明车道 → null");
 
-    const partial = await getRegistryInventoryWithIssues({ registryPath, runDir, lanesDocFn });
+    const partial = await getRegistryInventoryWithIssues({ registryPath, runDir, lanesMergeDoc: lanesDoc });
     assert.equal(partial.agents.find((a) => a.id === "held-lane").dispatchHold, "夹具：暂停说明", "partial 投影同一 join");
   } finally {
     cleanupDir(dir);
@@ -697,9 +698,8 @@ test("TD-283-inventory: 条目按车道 id 带 dispatchHold；无说明/非车�
 test("TD-283-inventory: 车道表不可用（结构红/缺失）→ 全部 null，不猜", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td283-inv2-"));
   try {
-    const registryPath = makeRegistry(dir, {
-      "held-lane": { backend: "claude-code", cwd: dir, model: { id: "glm-5.2" } },
-    });
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { "held-lane": { cwd: dir } } }), "utf8");
     const runDir = join(dir, "runs");
     mkdirSync(runDir, { recursive: true });
     const structurallyInvalid = {
@@ -707,11 +707,16 @@ test("TD-283-inventory: 车道表不可用（结构红/缺失）→ 全部 null�
       issues: ["lane \"x\" dispatchHold 形状不合法"],
       lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" }],
     };
-    const r1 = await getRegistryInventory({ registryPath, runDir, lanesDocFn: () => structurallyInvalid });
-    assert.equal(r1[0].dispatchHold, null, "结构红表（即使含该车道）→ null");
-    const missing = { ok: true, path: "fixture", sha256: null, issues: [], lanes: [] };
-    const r2 = await getRegistryInventory({ registryPath, runDir, lanesDocFn: () => missing });
-    assert.equal(r2[0].dispatchHold, null, "文件缺失形（空表）→ null");
+    // 第 160 批：车道表不可用 = 具名拒绝（不回退、不猜 hold），与派发/认证同一纪律。
+    await assert.rejects(
+      () => getRegistryInventory({ registryPath, runDir, lanesMergeDoc: structurallyInvalid }),
+      /lanes_merge_unavailable/,
+    );
+    // 可用但无说明的车道 → null（不猜）。
+    const noHold = { ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
+      lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} }] };
+    const r2 = await getRegistryInventory({ registryPath, runDir, lanesMergeDoc: noHold });
+    assert.equal(r2[0].dispatchHold, null, "无说明车道 → null");
   } finally {
     cleanupDir(dir);
   }

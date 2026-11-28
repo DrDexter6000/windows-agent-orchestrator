@@ -52,7 +52,7 @@ import { boundReportScope } from "../src/metrics.js";
 import { diagnoseFailure, DIAGNOSIS_CODES } from "../src/diagnosis.js";
 import { assessRunEvidence } from "../src/runEvidenceAssessment.js";
 import { summarizeLiveness } from "../src/application/runWait.js";
-import { readRegistry, effectiveRegistryView, lanesMergeDocFor, pairedDefaultRegistryPath } from "../src/registry.js";
+import { readRegistry } from "../src/registry.js";
 import { backendFor } from "../src/backends/factory.js";
 import { checkNodeVersion } from "../src/nodeVersionGuard.js";
 
@@ -515,13 +515,10 @@ function collectRunSummary(events, runId, backendNoSession, stopRereadOk = false
 }
 
 /** registry 读取失败/未知 agent → false（条件③ fail-closed：只剩证停一臂）。
- * b158a：默认配对注册表用生效条目（私有去四轴后 backend 仍可判）。 */
+ * 合成句子（任何路径的注册表都与本安装车道表合成）。 */
 async function resolveBackendNoSession(registryPath, agentId) {
   try {
-    const registry = effectiveRegistryView(
-      await readRegistry(registryPath),
-      lanesMergeDocFor(registryPath, pairedDefaultRegistryPath()),
-    );
+    const registry = await readRegistry(registryPath);
     return sessionEndsWithProcess(registry.getAgent(agentId));
   } catch {
     return false;

@@ -13,9 +13,9 @@
 //     （不复制第二套实现）；就绪口径=buildRecommendations 同引擎（onboarding 面同源）。
 //   - registry 单次读取：inventory（认证）/探测输入/接线轴全部同源
 //     （readRegistryFn 注入记忆化结果），防两次读取拼出前后不一致的状态。
-//   - --registry 防跨绑（同 run 命令规则）：单独非默认 --registry 拒绝（仓库
-//     车道表 × 外来 registry 的静默混拼是本规则要防的形状）；与 --lanes-file
-//     成对显式给出时放行 + 横幅注记（操作员显式声明两侧权威，测试/嵌入面同用）。
+//   - --registry 与车道表的"配对/成对"规则删除（同时删 --lanes-file）——
+//     任何 --registry 都与本安装 config/lanes.json 合成；drift 栏删除，接线三态
+//     wired/unwired/invalid 保留（它们决定认证与就绪是否探测）。
 //   - 车道表权威失败（结构非法/不可读）≠ 成功的空面：报告 issue、exitCode 1、
 //     不渲染正常车道面。
 //   - 本文件不出现画像文件名字面量（隔离守卫白名单只含
@@ -25,35 +25,31 @@
 
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-import { readRegistry, effectiveRegistryView, sameRegistryFile } from "../registry.js";
+import { readRegistry, normalizeAgent } from "../registry.js";
 
 import { getRegistryInventoryWithIssues } from "../application/registryInventory.js";
+import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
 import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE } from "../application/lanesView.js";
-// b158a 修复一：配对判定单一出处（CLI 规则；--registry+--lanes-file 成对面由
-// 上方 explicitLanesDoc 承担）。
-import { lanesMergeDocForCall } from "./shared.js";
+// 本次请求的车道表（一次调用读一次；不再有配对判定）。
+import { lanesDocForCall } from "./shared.js";
 import { probeCliOnPath, probeKeyEnvSource, probeKimiTokenFile } from "./onboarding.js";
 // TD-318（三）：车道表/画像/registry/台账值是磁盘上的不可信文本——join 前逐行
 // 转义，值里的换行不能再伪造一行（core 顶层叶子，commands 下向 import）。
 import { escapeControlChars } from "../safeText.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
 
 function parseOptions(args) {
-  const options = { json: false, evidence: false, registry: undefined, lanesFile: undefined, runDir: undefined };
+  const options = { json: false, evidence: false, registry: undefined, runDir: undefined };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--json") options.json = true;
     else if (a === "--evidence") options.evidence = true;
     else if (a === "--registry") options.registry = args[++i];
-    else if (a === "--lanes-file") options.lanesFile = args[++i];
     else if (a === "--run-dir") options.runDir = args[++i];
-    else throw new Error(`wao lanes: unknown option "${a}"（支持：--json / --evidence / --registry FILE / --lanes-file FILE / --run-dir DIR）`);
+    else throw new Error(`wao lanes: unknown option "${a}"（支持：--json / --evidence / --registry FILE / --run-dir DIR）`);
   }
   return options;
 }
-
-const axesLabel = (a) => `${a.backend ?? "?"}/${a.modelId ?? "?"}/${a.providerID ?? "-"}/${a.effort ?? "null"}`;
 
 // ── 0097 §5：开头对照表（声明序，不排序）────────────────────────────────────
 // 只列三个实测维度（research/code/review）；格写法：实测 `3★ n=8`（152 批起
@@ -177,15 +173,11 @@ function renderLane(row, width, dimensionLabels, evidence) {
   // TD-283：Owner 的暂停派发说明（车道表自带，与接线状态无关）——只写原话；
   // "只告知不拦截"这层意思由 sourceNotes.dispatchHold 说一次（153 批）。
   if (row.dispatchHold) emit("dispatchHold", row.dispatchHold);
-  // 153 批：接线一致是常态不占行；漂移、条目无效、未接线照旧写。
-  // b158a：drift 语义=私有残留四轴与车道表不同（已不生效，可删）——只给事实，
-  // 不再断言"派发将拒绝"。
-  if (row.wiring === "drift") {
-    // b158a 修复一：只列在场且不同的轴（differingAxes）；缺键不算残留。
-    const axes = (row.wiringDetail.differingAxes ?? []).join("/");
-    emit("接线", `漂移——私有残留四轴（已不生效，可删；实际生效值以车道表为准${axes ? `，差异轴：${axes}` : ""}）：车道表(${axesLabel(row.wiringDetail.declared)}) ≠ 私有残留(${axesLabel(row.wiringDetail.registry)})`);
-  } else if (row.wiring === "invalid") lines.push("  接线: 条目无效（registry 条目无法解析——认证/就绪跳过；见尾部 issues）");
-  else if (row.wiring === "unwired") lines.push(`  接线: 未接线（registry 无键 ${row.id}——认证/就绪跳过）`);
+  // 153 批：接线一致是常态不占行；条目无效、未启用照旧写。
+  // drift 栏删除——四轴与默认接线只从车道表来，注册表不再有"残留"
+  // 可漂移；三态 wired/unwired/invalid 仍是认证与就绪的门（未启用/无效不探测）。
+  if (row.wiring === "invalid") lines.push("  接线: 条目无效（registry 条目无法解析——认证/就绪跳过；见尾部 issues）");
+  else if (row.wiring === "unwired") lines.push(`  接线: 未启用——${laneEnableHint(row.id, row.requiredKeys ?? []).replace(/。$/, "")}；认证/就绪跳过`);
 
   if (row.traitsState === "present") {
     const t = row.traits;
@@ -245,7 +237,7 @@ function renderLane(row, width, dimensionLabels, evidence) {
   else if (row.traitsState === "invalid") lines.push("  画像: 形状错误（见尾部 issues）");
   else lines.push("  画像: 文件不可读");
 
-  if (row.wiring === "wired" || row.wiring === "drift") {
+  if (row.wiring === "wired") {
     // 153 批：认证与就绪合一行；null 的文案收成"无匹配记录"，原因未区分的
     // 解释只在表头 sourceNotes.certification 里说一次。
     const certValue = row.certification === null
@@ -262,78 +254,55 @@ function renderLane(row, width, dimensionLabels, evidence) {
 
 export async function lanesCommand(args, config) {
   const options = parseOptions(args);
+    // --lanes-file 已删除——parseOptions 把它当未知选项直接拒（帮助里也没有它）。
+  const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
 
-  // 防跨绑成对规则（0064 裁定，语义同 run 命令的 lanesEnabled——单独外来
-  // registry 拒绝；与显式车道表成对=操作员声明拼接，放行并注记）。b158a 修复二：
-  // 默认判定改用共享的 sameRegistryFile（win32 大小写不敏感）；--lanes-file 只是
-  // 本次展示的车道表输入，是否合并仍走共享判定（外来自包含，不强制合并）。
-  const defaultRegistryPath = resolve(config?.registry ?? "config/agents.json");
-  const registryPath = options.registry !== undefined ? resolve(options.registry) : defaultRegistryPath;
-  const registryIsDefault = sameRegistryFile(registryPath, defaultRegistryPath);
-  const explicitPairing = !registryIsDefault && options.lanesFile !== undefined;
-  if (!registryIsDefault && options.lanesFile === undefined) {
-    throw new Error(
-      "wao lanes: 非默认 --registry 需与 --lanes-file 成对显式给出（车道表与接线防跨绑，规则同 run 命令；路径只差大小写算同一个文件）。",
-    );
+  // 一次调用恰读一次车道表：同一份表既做渲染权威、又交给合成器（不再有"成对/
+  // 配对"规则，也没有停用分支）。
+  const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
+  // 注册表不可用（缺失/旧格式待迁移/格式错误）与车道表的问题是两件事：注册表失败
+  // 只记具名原因、车道表照常渲染（表本身健康就不能显示成 lanes_invalid）。
+  let registryError = null;
+  let registry = null;
+  try {
+    registry = await readRegistry(registryPath, lanesDoc);
+  } catch (e) {
+    registryError = String(e?.message ?? e);
   }
-
-  // registry 单次读取：inventory / 探测输入 / 接线轴同源。b158a 修复一/二：
-  // **一次调用恰读一次车道表、同一个启用判定**——是否覆盖注册表四轴的合并决定
-  // 只由 lanesMergeDocForCall 给出；`--lanes-file` 只换本次**展示**的车道表。
-  // 合并停用（外来注册表）时条目自带的四轴就是实际生效值——不传 rawRegistryAgents，
-  // 不标"已不生效"。raw 视图仅供启用时的 drift 观察。
-  const reg = await readRegistry(registryPath);
-  const explicitLanesDoc = options.lanesFile !== undefined
-    ? loadLanesConfig(resolve(options.lanesFile))
-    : null;
-  const lanesMergeDoc = lanesMergeDocForCall(options, config, config?.loadLanesConfigFn);
-  // 表不可用（结构/四轴坏，合并抛 lanes_merge_unavailable）→ 保留具名原因，
-  // 降级到"车道表不可用"渲染面（issues 带原因、exitCode 1、不渲染正常车道面），
-  // 认证/就绪按停用处理（不合并、无 drift 观察）——视图命令不走派发式硬拒。
-  let mergeFailureMessage = null;
-  let effectiveReg = reg;
-  if (lanesMergeDoc !== null) {
-    try {
-      effectiveReg = effectiveRegistryView(reg, lanesMergeDoc);
-    } catch (e) {
-      mergeFailureMessage = e.message;
-    }
-  }
-  // 展示用表：合并表不可用时报告它；否则显式 --lanes-file 优先（只作展示输入），
-  // 再否则用共享合并表，最后空表。
-  const lanesDoc = mergeFailureMessage !== null
-    ? { ok: false, path: "<lane table>", sha256: null, lanes: [], issues: [mergeFailureMessage], rolesHint: [] }
-    : (explicitLanesDoc ?? lanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] });
-  const usableMergeDoc = mergeFailureMessage === null ? lanesMergeDoc : null;
   const runDir = resolve(options.runDir ?? config?.runDir ?? "runs");
-  // b158a 修复二：车道表不可用时先报告表不可用——不能先对原始条目 listAgents()
-  // 抛"缺 backend"，把准备好的 bad-table 报告盖掉。此时认证/就绪/drift 全部省略。
   let registryAgents = {};
-  let rawAgents = {};
   let inventory = { agents: [], issues: [], issuesTruncated: false };
   let ready = { rows: [] };
-  if (mergeFailureMessage === null) {
-    registryAgents = Object.fromEntries(effectiveReg.listAgents().map((a) => [a.id, a]));
-    rawAgents = Object.fromEntries(reg.rawEntries());
+  if (registryError === null) {
+    // 清单是逐条容错的投影面：一条坏条目只产一条 issue（wiring=invalid），不拖垮
+    // 整屏；接线条目是否启用只看生效条目（车道默认值不再来自注册表）。
     inventory = await getRegistryInventoryWithIssues({
       registryPath,
       runDir,
-      readRegistryFn: async () => effectiveReg,
+      readRegistryFn: async () => registry,
       readFileFn: (p) => readFile(p, "utf8"),
-      lanesMergeDoc: usableMergeDoc,
     });
+    // 就绪探测的输入=逐条 normalize 的生效条目（kimiHome 等本机字段在投影白名单
+    // 之外）；单条坏条目不进探测面（其 wiring=invalid 由清单 issue 标记）。
+    const normalized = [];
+    for (const [id, raw] of registry.effectiveEntries()) {
+      try { normalized.push(normalizeAgent(id, raw)); } catch { /* invalid —— 无探测行 */ }
+    }
+    registryAgents = Object.fromEntries(normalized.map((a) => [a.id, a]));
   }
+  // 展示用表恒为本次请求那份车道表（注册表失败不影响车道表结构）。
+  const viewLanesDoc = lanesDoc;
   // readLaneTraitsFn：测试缝（夹具画像注入；生产路径缺省真实画像）。与
   // loadLanesConfigFn/readRegistry 同一注入纪律。nowMsFn（152 批）：对照表
   // "此刻"的时钟缝；生产缺省 Date.now()。
   const traitsResult = (config?.readLaneTraitsFn ?? readLaneTraits)();
   const nowMs = (config?.nowMsFn ?? Date.now)();
 
-  // 就绪轴：探测权威只吃 registry 有效条目 ∩ 车道键（wired+drift 均探测——
-  // drift 条目本身合法，就绪事实属于 registry 侧；未接线/无效无行）。
-  const laneIdSet = new Set((Array.isArray(lanesDoc.lanes) ? lanesDoc.lanes : [])
+  // 就绪轴：探测权威只吃 registry 有效条目 ∩ 车道键（wired 才探测——条目无效或
+  // 未启用=无行）。
+  const laneIdSet = new Set((Array.isArray(viewLanesDoc.lanes) ? viewLanesDoc.lanes : [])
     .map((l) => l?.id).filter((id) => typeof id === "string"));
-  if (mergeFailureMessage === null) {
+  if (registryError === null) {
     const candidates = (inventory.agents ?? [])
       .filter((a) => laneIdSet.has(a.id))
       .map((a) => ({ id: a.id, backend: a.backend, model: null }));
@@ -345,15 +314,12 @@ export async function lanesCommand(args, config) {
   }
 
   const view = buildLanesView({
-    lanesDoc, traitsResult, inventory, registryAgents,
-    // 停用合并（外来注册表）或表不可用时不传 raw 视图——自带四轴即生效值 /
-    // 无法判定残留，无"残留"观察。
-    ...(usableMergeDoc !== null ? { rawRegistryAgents: rawAgents } : {}),
-    readyRows: ready.rows,
+    lanesDoc: viewLanesDoc, traitsResult, inventory, registryAgents,
+    readyRows: ready.rows, registryError,
   });
 
   if (options.json) {
-    const payload = { ...view, registryPath, ...(explicitPairing ? { explicitPairing: true } : {}) };
+    const payload = { ...view, registryPath };
     console.log(JSON.stringify(payload, null, 2));
   } else {
     const width = 120;
@@ -361,7 +327,7 @@ export async function lanesCommand(args, config) {
     // 153 批：标题行说一次"只陈列、非推荐"与细节口径（细节只列例外、出处收进
     // --evidence）——表头各注记不再重复这层意思。
     out.push("wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）");
-    if (explicitPairing) out.push("  注记: 显式拼接面——非默认 registry 与显式车道表成对给出（防跨绑规则的放行形）");
+
     // 0097 §5：开头先打一屏对照表（声明序，不排序），表后列成本档说明、共用
     // 额度与 Owner 规则，再接原有细节。车道表不可用时不渲染（对照无从对照）。
     if (view.state === "ok") {
@@ -386,6 +352,11 @@ export async function lanesCommand(args, config) {
         }
       }
       out.push("");
+    }
+    // 注册表失败独立成行（不伪装成车道表的问题）：缺失/待迁移/格式错误各自如实。
+    if (view.registryError) {
+      for (const seg of wrapLines(`注册表: 不可用——${view.registryError}`, width - 2)) out.push(`  ${seg}`);
+      out.push("  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）");
     }
     for (const [k, v] of Object.entries(view.sourceNotes)) {
       for (const seg of wrapLines(`${k}: ${v}`, width - 2)) out.push(`  ${seg}`);
@@ -420,5 +391,5 @@ export async function lanesCommand(args, config) {
     // 内部（配置来源值）的控制字符一律可见化。--json 不经此路径。
     console.log(out.map(escapeControlChars).join("\n"));
   }
-  if (view.state !== "ok") process.exitCode = 1;
+  if (view.state !== "ok" || view.registryError) process.exitCode = 1;
 }

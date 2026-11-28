@@ -76,7 +76,7 @@ import { laneFactsLine } from "./laneFactsLine.js";
 function listRoleLibrarySync() { return listRoleLibrary(); }
 
 
-import { readRegistry, effectiveRegistryView } from "../registry.js";
+import { readRegistry } from "../registry.js";
 import { boundReportScope } from "../metrics.js";
 import { createSecretRedactor } from "../secretRedaction.js";
 import { dispatchRun } from "./runDispatch.js";
@@ -674,12 +674,12 @@ export async function runConsult({
   // 第 156 批：Owner 规则原文 + 此刻高峰（开始时一次）与每席一行所选车道事实
   // 也走同一通道——MCP 面不注入 sink，天然零输出（其回执带结构化字段）。
   advisorySink = () => {},
-  // 车道表读取面：席位别名解析与 TD-283 暂停提示共用。CLI 在非默认 --registry
-  // 时传入停用的空表（防跨绑，规则同 run 命令）；测试注入夹具；缺省真实表。
+  // 车道表读取面：席位别名解析、TD-283 暂停提示与注册表合成共用**同一份**表
+  //（一次请求一份；任何注册表都与它合成）。测试注入夹具；缺省真实表。
   lanesDocFn = loadLanesConfig,
-  // b158a：席位身份事实与派发读取的生效车道表（null = 停用；由调用面按
-  // lanesMergeDocForCall / server 配对规则显式传入，绝不用停用空表冒充）。
-  lanesMergeDoc = null,
+  // 调用面显式给出的车道表（优先于 lanesDocFn；null 只留给对象注入测试缝的
+  // "无车道表"语义）。
+  lanesMergeDoc,
   // 第 156 批：laneRules 构造与每席车道事实行的测试缝（缺省=单一构造/单一实现；
   // 注入夹具，测试不读真实画像）。
   laneRulesFn = buildLaneRules,
@@ -769,13 +769,19 @@ export async function runConsult({
 
   const startNow = nowFn();
 
+  // 一次会审读一次车道表：注册表合成、席位别名解析、暂停提示共用同一份。
+  // 调用面显式给出的那份优先（null = 对象注入测试缝的"无车道表"）。
+  const requestLanesDoc = lanesMergeDoc !== undefined
+    ? lanesMergeDoc
+    : (() => { try { return lanesDocFn(); } catch { return null; } })();
+
   // 三块砖①厂族：registry 原始字段直读（backend + provider，不做族系归类
   // 判断——R9：族系归类是展示闭集能力，控制面只报原始事实）。
-  // b158a：读取接生效视图（lanesMergeDoc 启用时按车道表合并四轴；合并失败
-  // （表不可用）同 registry 不可读处理——厂族砖降级 null，不阻断会审）。
+  // 注册表与本次请求的车道表合成；合成失败（表不可用）同 registry
+  // 不可读处理——厂族砖降级 null，不阻断会审。
   let registry = null;
   try {
-    registry = effectiveRegistryView(await registryReadFn(resolvedRegistry), lanesMergeDoc);
+    registry = await registryReadFn(resolvedRegistry, requestLanesDoc);
   } catch {
     registry = null; // registry 不可读不阻断会审——厂族砖如实降级为 null
   }
@@ -785,8 +791,7 @@ export async function runConsult({
   // 车道表与注册表映射本次会审各取一次：身份事实、席位别名解析与暂停提示共用，
   // 组记录写的车道与实际派发的目标同源。CLI 在非默认 --registry 时传入停用的
   // 空表（防跨绑，规则同 run 命令）；读不到 = null（解析透传、无提示）。
-  let consultLanesDoc = null;
-  try { consultLanesDoc = lanesDocFn(); } catch { consultLanesDoc = null; }
+  const consultLanesDoc = requestLanesDoc ?? (() => { try { return lanesDocFn(); } catch { return null; } })();
   // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）与
   // laneRules（Owner 规则原文 + 此刻高峰快照）。label 随组记录持久（读取模式经
   // 记录回放）；laneRules 是创建时点的快照，只在结果上携带、不持久。开始时经
@@ -897,8 +902,9 @@ export async function runConsult({
         ...(seatPolicy?.resolvedTarget?.source === "alias" ? { resolvedFrom: "alias" } : {}),
         prompt,
         registryPath: resolvedRegistry,
-        // b158a：席位派发读取的生效车道表（与本服务的身份事实同一份）。
-        lanesMerge: lanesMergeDoc,
+        // 席位派发用本服务本次读取的那份车道表（身份识别与扇出同一份，
+        // 不再透传调用方的可选参数去重读）。
+        lanesMerge: requestLanesDoc,
         runDir: resolvedRunDir,
         cwd,
         readOnly: true,

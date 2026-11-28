@@ -19,7 +19,7 @@
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { readRegistry, normalizeAgent, effectiveRegistryView, effectiveEntriesOf } from "../registry.js";
+import { readRegistry, normalizeAgent } from "../registry.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { assessWorkerReadiness, alignReadinessToKimiTokenFile, createEnvResolver } from "./credentialReadiness.js";
 // TD-111: certification advisory context 闭集 SSOT——投影层用它做 fail-closed 校验：
@@ -96,6 +96,26 @@ export function buildProviderReadiness(credentialAvailability) {
 }
 
 // ===== Private helpers (owned by this module) =====
+
+/**
+ * 注册表句柄的两种形状——readRegistry 合成句柄（effectiveEntries /
+ * lanesDoc）与测试注入的瘦对象（只有 listAgents/getAgent）。注入缝不合成，
+ * 逐条容错面退化成"整份 listAgents"（注入对象由测试自己保证形状）。
+ * @private
+ */
+function effectiveEntriesOf(registry) {
+  if (typeof registry?.effectiveEntries === "function") return registry.effectiveEntries();
+  if (typeof registry?.listAgents === "function") {
+    return registry.listAgents().map((agent) => [agent.id, agent]);
+  }
+  return [];
+}
+
+/** 本次请求的车道表（合成句柄自带；注入的瘦对象没有 → null，调用方按旧路径现读）。 */
+function registryLanesDoc(registry) {
+  return registry?.lanesDoc && typeof registry.lanesDoc === "object" ? registry.lanesDoc : null;
+}
+
 
 /**
  * Resolve the model display label for an agent.
@@ -202,12 +222,16 @@ export async function getRegistryInventory({
   lanesDocFn,
   // b158a：生效车道表（null = 停用；调用面按配对规则显式传入）。启用时
   // listAgents 走合并后的生效条目；表不可用即抛 lanes_merge_unavailable。
-  lanesMergeDoc = null,
+  lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
-  const registry = effectiveRegistryView(await _readRegistry(registryPath), lanesMergeDoc);
+  const registry = await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
-  const dispatchHoldByLane = laneDispatchHoldIndex((lanesDocFn ?? loadLanesConfig)());
+  // dispatchHold 用**本次请求那份**车道表（合成器句柄自带；注入的
+  // 对象句柄没有它时才按旧路径现读——不再为同一请求另读第二遍真实表）。
+  const dispatchHoldByLane = laneDispatchHoldIndex(
+    registryLanesDoc(registry) ?? (lanesDocFn ?? loadLanesConfig)(),
+  );
 
   // M11-7 (operation closeout): ONE operation-scoped resolver shared across all
   // workers, and resolve ONLY the required credential names (preflight workers show
@@ -357,20 +381,22 @@ export async function getRegistryInventoryWithIssues({
   lanesDocFn,
   // b158a：生效车道表（null = 停用）。启用时逐条校验走合并后条目（车道键条目
   // 缺私有四轴仍有效）；诊断私有残留四轴的观察面读 rawEntries 原始视图。
-  lanesMergeDoc = null,
+  lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
   // Read/parse the registry source ONCE. readRegistry throws on a missing file
   // or invalid JSON — that is a whole-source failure, NOT a per-entry issue, so
   // it propagates (the caller surfaces a hard error; never a faked partial list).
-  const registry = effectiveRegistryView(await _readRegistry(registryPath), lanesMergeDoc);
+  const registry = await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
   const resolver = createEnvResolver(userEnvReader);
-  const dispatchHoldByLane = laneDispatchHoldIndex((lanesDocFn ?? loadLanesConfig)());
+  const dispatchHoldByLane = laneDispatchHoldIndex(
+    registryLanesDoc(registry) ?? (lanesDocFn ?? loadLanesConfig)(),
+  );
 
   const agents = [];
   const rawIssues = [];
-  // b158a 修复一：生效条目枚举（effectiveEntriesOf 收拢）。
+  // 未规范化的生效条目（逐条容错——单条坏条目只产一条 issue）。
   for (const [id, raw] of effectiveEntriesOf(registry)) {
     try {
       const agent = normalizeAgent(id, raw);
@@ -1004,10 +1030,10 @@ export async function getCertificationEvidenceInventory({
   existsFn = existsSync,
   now = new Date().toISOString(),
   // b158a：生效车道表（null = 停用；声明列与派发同源）。
-  lanesMergeDoc = null,
+  lanesMergeDoc,
 } = {}) {
   const _readRegistry = readRegistryFn ?? readRegistry;
-  const registry = effectiveRegistryView(await _readRegistry(registryPath), lanesMergeDoc);
+  const registry = await _readRegistry(registryPath, lanesMergeDoc);
   const ledger = await readReliabilityLedgerDetail(runDir, readFileFn);
   const rows = [];
   for (const agent of registry.listAgents()) {

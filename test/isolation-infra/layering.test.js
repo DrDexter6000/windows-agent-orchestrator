@@ -159,6 +159,10 @@ const CORE_TOP = Object.freeze(new Set([
   "src/nestedDispatchGuard.js",
   "src/nodeVersionGuard.js",
   "src/registry.js",
+  // 第 160 批：私有注册表文件的无损整份重写零件（无损判定/独占备份/SHA-256）。
+  // 从 application/registryAlign.js 搬出，供一次性迁移脚本（scripts 下向 import）
+  // 与 align 共用；零相对出边（node:fs/path/crypto only）。
+  "src/registryFileWrite.js",
   // b158a 修复二登记：后台 resume 失败的持久事实（run.error phase=resume +
   // 原席位身份 + 闭集原因码）。零相对出边除两条 core 同层边
   // （./transcript.js、./projectBuckets.js）；消费方 src/backgroundRunner.js 与

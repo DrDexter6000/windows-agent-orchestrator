@@ -56,12 +56,12 @@ import { gitChildEnv } from "../delivery.js";
 
 import { validateWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
 import { mainWorktreeRoot } from "../projectIdentity.js";
-import { parseOptions, resolveTargetCwd, lanesMergeDocForCall } from "./shared.js";
+import { parseOptions, resolveTargetCwd, lanesDocForCall } from "./shared.js";
 import { dispatchHoldsByLane } from "../dispatchResolution.js";
 // 0065：panel 行归一化门（与 onboarding 已配置面同口径——sol P1）。
 // 会审修复批（2026-10-28）：registry 条目校验复用 KNOWN_BACKENDS + normalizeAgent
 //（与派发 readRegistry().getAgent 同一实现——doctor 不得把派发会拒的条目判 HEALTHY）。
-import { normalizeAgent, KNOWN_BACKENDS, mergeRawRegistryDoc } from "../registry.js";
+import { normalizeAgent, KNOWN_BACKENDS, registryFromDoc, validateRegistryBlocks } from "../registry.js";
 // 复核席第三轮（2026-10-28）：registry 键名合法性判定复用 canonicalAgentId SSOT
 //（与 normalizeAgent 的 id 校验同源——doctor 不写第二份字母表）。
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -95,6 +95,7 @@ import { assessPanelReadiness, deriveReadyState } from "../application/panelRead
 // R9：doctor INFO 文案与 waoStage 的 skip 码闭集对账（同一 SSOT import，禁值指纹）。
 import { PANEL_SKIP_REASONS } from "../waoStage.js";
 import { LOAD_BEARING_ENV_BY_BACKEND, resolveLoadBearingEnvFull } from "../application/loadBearingEnv.js";
+import { probeMachineWiring } from "../backends/factory.js";
 import { readWindowsUserEnv as readWindowsUserEnvValue } from "../application/credentialReadiness.js";
 // TD-223（2026-10-07）：OAuth 临时目录报数复用 sweep 模块 dry-run（判定规则单一
 // 实现；doctor 只报数，永不执行删除）。
@@ -104,7 +105,7 @@ import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
 import { skillSlotInventory } from "../application/skillLink.js";
 // 决定 0108：车道表 × 私有注册表接线一致性诊断（registry align 预览同源单一
 // 实现——本文件不写第二份轴比较规则）。
-import { diagnoseRegistryAlignment, axisJsonPath } from "../application/registryAlign.js";
+
 // 0065（0045 §1.2 终局）：0062 B9 乙′的 seatRole 漂移指针行整段删除（席位声明
 // 退役，无可比对对象——0065 决定档 supersession 记录）。
 
@@ -200,6 +201,8 @@ export async function waoDoctorCommand(args, config) {
   const registryPath = resolve(options.registry ?? config.registry);
   let registryOk = false;
   let registryAgents = {};
+  // 整份注册表文档（两块）——合成器与退役覆盖诊断都要它，不只 agents。
+  let registryDoc = null;
   if (existsSync(registryPath)) {
     try {
       const raw = await readFile(registryPath, "utf8");
@@ -207,6 +210,7 @@ export async function waoDoctorCommand(args, config) {
       // registry_loads detail。新错误只有固定文案 + 行列号（src/safeText.js，
       // readRegistry/registry validate 同一实现）。
       const reg = safeJsonParse(raw, "registry 文件");
+      registryDoc = reg;
       registryAgents = reg.agents ?? {};
       registryOk = true;
     } catch (error) {
@@ -260,30 +264,50 @@ export async function waoDoctorCommand(args, config) {
     });
   }
 
-  // 2a′. b158a 修复一：生效条目视图——车道键条目的四轴按车道表（config/lanes.json）
-  //      合并，下方的条目校验、CLI/key 探测、cwd/binary/env、panel 行全部消费它；
-  //      私有残留四轴不生效（drift 观察见 2c，读原始视图、只比在场轴）。配对判定
-  //      单一出处（lanesMergeDocForCall——与 CLI 派发同一规则，win32 大小写不敏感），
-  //      本命令恰读一次车道表。表读不出/不合法时按 WARN 如实报告并回退私有原文
-  //      做**体检**（doctor 是诊断面，不是派发面——派发路径的 lanes_merge_unavailable
-  //      拒绝不受影响）。
-  const lanesMergeDoc = lanesMergeDocForCall(options, config, config?.loadLanesConfigFn);
+  // 2a′. 生效条目视图——任何 --registry 都与本安装 config/lanes.json
+  //      合成（车道四轴 + 默认接线，再按 laneOverrides 的顶层键整键替换），下方
+  //      的条目校验、CLI/key 探测、cwd/binary/env、panel 行全部消费它。本命令恰读
+  //      一次车道表。车道表结构未过时合成器会拒——此时按私有原文做**体检**（doctor
+  //      是诊断面，不是派发面；派发路径的 lanes_merge_unavailable /
+  //      registry_migration_required 拒绝不受影响），并由 2c 报告原因。
+  const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   let effectiveRegistryEntries = validRegistryEntries;
-  if (registryOk && lanesMergeDoc !== null) {
+  // 2a′ 与 2c 可能报同一条块级配置错误——去重，只说一次。
+  const reportedBlockIssues = new Set();
+  if (registryOk) {
     try {
-      const mergedMap = mergeRawRegistryDoc({ agents: Object.fromEntries(registryEntries) }, lanesMergeDoc).agents;
-      effectiveRegistryEntries = validRegistryEntries.map(([id]) => [id, mergedMap[id]]);
+      const reg = registryFromDoc(registryDoc, lanesDoc);
+      const effectiveMap = new Map(reg.effectiveEntries());
+      // 生效条目 = 启用的车道 + 自包含条目（原始 agents 键只是后者；车道条目
+      // 来自 laneOverrides，不能只看 raw 键）。
+      effectiveRegistryEntries = [...effectiveMap.keys()]
+        .filter((id) => isValidCanonicalAgentId(id))
+        .map((id) => [id, effectiveMap.get(id)]);
     } catch (e) {
-      pushCheck(checks, {
-        name: "lane_wiring",
-        pass: true,
-        level: "warn",
-        detail: `${e.message}——本轮 doctor 按私有注册表原文体检（私有残留四轴不生效；派发/认证路径会以上述原因拒绝）`,
-        fix: "修复 config/lanes.json（结构、四轴形状）后重跑 doctor",
-      });
+      reportedBlockIssues.add(e.message);
+      const migrationRequired = String(e?.message ?? "").includes("registry_migration_required");
+      if (migrationRequired) {
+        // 迁移指引按文件形状给（与合成器同一错误构造）：旧格式=迁移命令（带实际
+        // 路径）；新格式撞名=改名。doctor 判 FAIL（派发/认证/续修都会被拒）。
+        const blockGuidance = validateRegistryBlocks(registryDoc, lanesDoc, { registryPath }).issues
+          .find((issue) => issue.includes("registry_migration_required")) ?? e.message;
+        pushCheck(checks, {
+          name: "lane_overrides",
+          pass: false,
+          detail: blockGuidance,
+          fix: "按上面的指引修复注册表（改名或迁移）后重跑 doctor",
+        });
+      } else {
+        pushCheck(checks, {
+          name: "lane_overrides",
+          pass: true,
+          level: "warn",
+          detail: `${e.message}——本轮 doctor 按私有注册表原文体检（派发/认证路径会以上述原因拒绝）`,
+          fix: "修复注册表两块（laneOverrides/agents）或 config/lanes.json 后重跑 doctor",
+        });
+      }
     }
   }
-
   // 2b. registry 条目校验（会审修复批 2026-10-28）：backend 属于 KNOWN_BACKENDS 的
   //     worker 用派发同一实现 normalizeAgent 校验——派发这个 worker 时
   //     readRegistry().getAgent(id) 在解析阶段就会抛错，doctor 不得把这种条目判
@@ -306,54 +330,34 @@ export async function waoDoctorCommand(args, config) {
     }
   }
 
-  // 2c. b158a（取代决定 0108 的 WARN 语义）：车道表 × 私有注册表——私有文件里
-  //     **残留**的四轴已不生效（实际生效值以车道表为准），不一致只给 INFO 事实
-  //     （逐轴明细见 registry align 预览，读取原始视图），不拦派发、不进
-  //     --warn-as-error 门。车道表本身不可用的 WARN 由 2a′ 承载（不在此重复）。
-  //     合法差异（表有私无 / 私有有表无 / 矩阵行 modelId 滞后）照旧 INFO。全部
-  //     一致时不产生条目（零 OK 噪音惯例）。非默认 --registry 时车道表停用
-  //    （防跨绑，规则同 run / registry list）——本检查随之跳过。
-  if (registryOk && lanesMergeDoc !== null) {
-    try {
-      const diag = diagnoseRegistryAlignment({ registryPath, lanesDoc: lanesMergeDoc });
-      if (diag.ok) {
-        const mismatches = diag.entries.filter((e) => e.state === "wiring-mismatch");
-        const legalOnly = diag.onlyInTable.length + diag.onlyInRegistry.length
-          + diag.entries.filter((e) => e.state === "aligned" && e.matrixMismatch).length;
-        if (mismatches.length > 0) {
-          // b158a 修复一/二：逐轴列出差值（只列在场且不同的轴——缺键不算残留）；
-          // 报告用 JSON 键路径（`model.id` / `reasoning.effort`，不是内部轴名）；
-          // fix 指路=删掉私有条目里这几项（align --apply 会把四轴写回，不再引导）。
-          const axisDetail = (e) => e.diffs
-            .map((d) => `${axisJsonPath(d.axis)}: 车道表 ${d.laneValue} / 私有残留 ${d.registryValue}`)
-            .join("；");
-          const idList = mismatches.map((e) => e.id).join("、");
-          const axesByLane = mismatches
-            .slice(0, 3)
-            .map((e) => `${e.id}——${axisDetail(e)}`)
-            .join("；");
-          const moreLanes = mismatches.length > 3 ? `（另 ${mismatches.length - 3} 条见 registry align 预览）` : "";
-          pushCheck(checks, {
-            name: "lane_wiring",
-            pass: true,
-            level: "info",
-            detail: `车道 ${idList} 的私有注册表残留四轴与车道表不同（已不生效，可删；实际生效值以车道表为准）：${axesByLane}${moreLanes}`,
-            fix: `删掉私有注册表里这些条目的残留轴（${[...new Set(mismatches.flatMap((e) => e.diffs.map((d) => axisJsonPath(d.axis))))].join("/")}）——已不生效，删除不改变实际运行配置`,
-          });
-        } else if (legalOnly > 0) {
-          pushCheck(checks, {
-            name: "lane_wiring",
-            pass: true,
-            level: "info",
-            detail: `接线轴全部一致，其余差异合法：车道表有私无 ${diag.onlyInTable.length} 条（这些车道用 --lane 派发会被拒；align 不自动添加，要用就照模板同名条目手工添加）、私有有表无 ${diag.onlyInRegistry.length} 条（车道表已不再提供，默认保留）、矩阵行 modelId 滞后 ${diag.entries.filter((e) => e.state === "aligned" && e.matrixMismatch).length} 条；明细: npm run cli -- registry align`,
-          });
-        }
-      }
-    } catch {
-      // 诊断读不了（ lanes 表/注册表竞变等）→ 省略整行（advisory 纪律，同 5c/5d）。
+  // 2c. 注册表两块的退役/非法项——laneOverrides 键不在车道表（这条
+  //     不生效、可删，派发它得到 unknown_lane）与块级配置错误（覆盖里的四轴/认证
+  //     字段、agents 撞车道 id 的 registry_migration_required、矩阵悬空行）。
+  //     INFO 不进 --warn-as-error 门；配置错误 → WARN。第二段删 lane_wiring 残留轴
+  //     诊断时本行保留（它是唯一说"退役覆盖"的地方）。
+  if (registryOk) {
+    const blockCheck = validateRegistryBlocks(registryDoc, lanesDoc, { registryPath });
+    if (blockCheck.infos.length > 0) {
+      pushCheck(checks, {
+        name: "lane_overrides",
+        pass: true,
+        level: "info",
+        detail: blockCheck.infos.slice(0, 3).map((s) => escapeControlChars(s)).join("；")
+          + (blockCheck.infos.length > 3 ? `（另 ${blockCheck.infos.length - 3} 条）` : ""),
+      });
+    }
+    const remainingIssues = blockCheck.issues.filter((issue) => !reportedBlockIssues.has(issue));
+    if (remainingIssues.length > 0) {
+      pushCheck(checks, {
+        name: "lane_overrides",
+        pass: true,
+        level: "warn",
+        detail: remainingIssues.slice(0, 3).map((s) => escapeControlChars(s)).join("；")
+          + (remainingIssues.length > 3 ? `（另 ${remainingIssues.length - 3} 条）` : ""),
+        fix: `npm run cli -- registry validate --registry ${registryPath} 查看全部；旧格式文件跑一次性迁移 scripts/migration/registry-lane-overrides.mjs`,
+      });
     }
   }
-
   // 3. scoped 计算：保留 worker 需要哪些 CLI、声明哪些 key env 名。
   const neededClis = new Set();
   const keyNames = new Set();
@@ -524,57 +528,42 @@ export async function waoDoctorCommand(args, config) {
     }
   }
 
-  // 5b. TD-218：承重运行时 env（独立 advisory——不进 requiredCredentialNames、
-  //     不改变派发阻断语义）。backend 声明表 + 注册表 env 块，按 spawn 解析序
-  //     （agent.env → 进程 env → User 作用域）检查存在性；file 类查路径存在。
-  //     名字在场、值不回显（envPolicy 纪律）。Carlola 案（zcode 双变量缺失=
-  //     spawn 期死）的配置期前移诊断面。
+  // 5b. 承重运行时 env（独立 advisory）——与 onboarding/派发共用 backend 的
+  // probeMachineWiring（过滤后的继承集合：SAFE_INHERITED_ENV + inheritedEnvNames，
+  // file 类只认真实文件）。名字在场、值不回显。
   if (registryOk) {
-    const existsSyncFn = (await import("node:fs")).existsSync;
-    // TD-256 修复（opus 会审必改 C）：readWindowsUserEnv 返回 Promise，而
-    // resolveLoadBearingEnv 是同步消费——旧代码把 Promise 喂给同步 reader，
-    // typeof !== "string" 恒不命中 → 5b 的 User 作用域臂从未生效（setx 过但
-    // shell 还旧时会误报"三级解析均缺失"）。修法：循环前把全部名字的 User
-    // 作用域值预解析进 Map（经 config.userEnvReader 注入缝——与 5d 同款，
-    // 测试不起 powershell），同步 reader 只查 Map。
+    const { statSync } = await import("node:fs");
+    const isFileFn = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
     const userEnvReaderAsync = config.userEnvReader ?? readWindowsUserEnvValue;
-    const userEnvValues = new Map();
-    for (const [, agent] of effectiveRegistryEntries) {
-      const declaredList = LOAD_BEARING_ENV_BY_BACKEND.get(agent?.backend) ?? [];
-      const envBlockNames = Object.keys(agent?.env ?? {});
-      for (const n of new Set([...declaredList.map((d) => d.name), ...envBlockNames])) {
-        if (userEnvValues.has(n)) continue;
-        try { userEnvValues.set(n, await userEnvReaderAsync(n)); } catch { userEnvValues.set(n, undefined); }
-      }
-    }
     for (const [id, agent] of effectiveRegistryEntries) {
-      const declaredList = LOAD_BEARING_ENV_BY_BACKEND.get(agent?.backend) ?? [];
-      // 注册表 env 块声明的变量同样承重（无论 backend 是否声明表在册）。
+      const backendDeclared = LOAD_BEARING_ENV_BY_BACKEND.get(agent?.backend) ?? [];
+      // 注册表 env 块里声明的变量同样承重（无论 backend 声明表在册）。
       const envBlockNames = Object.keys(agent?.env ?? {});
-      const all = [
-        ...declaredList.map((d) => ({ ...d, origin: "backend-declared" })),
-        ...envBlockNames.filter((n) => !declaredList.some((d) => d.name === n))
+      const declaredList = [
+        ...backendDeclared,
+        ...envBlockNames.filter((n) => !backendDeclared.some((d) => d.name === n))
           .map((n) => ({ name: n, kind: "plain", origin: "agent-env-block" })),
       ];
-      for (const declared of all) {
-        const r = resolveLoadBearingEnvFull({
-          declared,
-          agentEnv: agent?.env ?? {},
-          processEnv: process.env,
-          userEnvReader: (name) => userEnvValues.get(name) ?? null,
-          existsFn: existsSyncFn,
-        });
+      if (declaredList.length === 0) continue;
+      const userEnvValues = new Map();
+      for (const declared of declaredList) {
+        try { userEnvValues.set(declared.name, await userEnvReaderAsync(declared.name)); } catch { userEnvValues.set(declared.name, undefined); }
+      }
+      const probe = probeMachineWiring(agent, {
+        isFileFn,
+        loadBearingEnvDecls: declaredList,
+        resolveLoadBearingEnvFull,
+        userEnvValues,
+      });
+      const unready = new Set(probe?.unreadyNames ?? []);
+      for (const declared of declaredList) {
         const label = `env_${id}_${declared.name}`;
-        if (r.status === "ok") {
+        if (!unready.has(declared.name)) {
           pushCheck(checks, { name: label, pass: true, level: "info",
-            detail: `承重 env 已解析（来源 ${r.source}${declared.kind === "file" ? ", 文件在" : ""}；值不回显）` });
-        } else if (r.status === "file-missing") {
-          pushCheck(checks, { name: label, pass: false,
-            detail: `承重 env 已声明但目标文件不存在（${declared.kind}；spawn 将失败——检查路径或 ZCode 桌面升级后的配置迁移）`,
-            fix: "修正注册表 env 块中的路径，或重新定位该配置文件" });
+            detail: "承重 env 已解析（来源见 spawn 继承集合；值不回显）" });
         } else {
           pushCheck(checks, { name: label, pass: false, level: "warn",
-            detail: `承重 env 三级解析均缺失（agent.env → 进程 env → User 作用域；${declared.origin}——该 backend spawn 期可能即死，Carlola 同形）`,
+            detail: `承重 env 未就绪（${declared.name}；子进程继承集合/条目 env 里解析不到真实文件——spawn 期可能即死）`,
             fix: `在注册表 env 块声明它，或 setx ${declared.name} "<值>"` });
         }
       }
@@ -785,7 +774,7 @@ export async function waoDoctorCommand(args, config) {
     // 决定 0090：车道表里暂停派发的车道不算会审候选（非默认 --registry 时车道表停用）。
     const panel = assessPanelReadiness(panelRows, {
       // b158a 修复一：暂停说明与合并用同一份表（本命令恰读一次）。
-      dispatchHolds: dispatchHoldsByLane(lanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] }),
+      dispatchHolds: dispatchHoldsByLane(lanesDoc),
     });
     // 0065（opus P1-3）：静默条件=three_seat 且已知族系 ≥2——三席全同族仍打印
     // （假全清防线从"零对抗席"平移到"零跨族"；R9-C C-1.4 同病预防）。

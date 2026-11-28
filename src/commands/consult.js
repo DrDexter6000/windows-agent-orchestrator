@@ -21,7 +21,7 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { parseOptions, resolveTargetCwd, lanesMergeDocForCall } from "./shared.js";
+import { parseOptions, resolveTargetCwd, lanesDocForCall } from "./shared.js";
 import { getWaoStateDir } from "../waoDir.js";
 // 决定 0095：`consult wait --until-settled` 逐席调用与 `runs wait
 // --until-settled` 共用的收口等待器（轮询循环原样上移到家模块，不复制算法）；
@@ -327,7 +327,7 @@ async function consultRunCommand(args, config, deps = {}) {
   const run = deps.runConsult ?? runConsult;
   // b158a 修复一：一次调用恰读一次车道表——席位解析（lanesDocFn）、身份事实与
   // 每席派发（lanesMergeDoc）共用同一份；停用时统一用空表形（防跨绑，规则同 run）。
-  const consultLanesMergeDoc = lanesMergeDocForCall(options, config, config?.lanesDocFn);
+  const consultLanesMergeDoc = lanesDocForCall(options, config, config?.lanesDocFn);
   const consultLanesDoc = consultLanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] };
   const result = await run({
     briefPath: briefFile,

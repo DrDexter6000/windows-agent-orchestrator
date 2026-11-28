@@ -2232,15 +2232,11 @@ test("结构钉: 临时装配 registry 只含 _fixture_* 装配，不动主 regi
 // 组件检查）；composition summary 是运行产生的数据，仍走 JSON.parse。
 test("结构钉 TD-318（二）: registry 读取走 safeJsonParse；composition summary 保持 JSON.parse", () => {
   const entry = readFileSync(ENTRY, "utf8");
+  // 第 160 批：registry 读取走合成器（readRegistry 内部即 safeJsonParse + 形状合成）。
   assert.match(
     entry,
-    /import \{ safeJsonParse \} from "\.\.\/src\/safeText\.js"/,
-    "safeJsonParse import 自 src/safeText.js",
-  );
-  assert.match(
-    entry,
-    /safeJsonParse\(readFileSync\(REGISTRY_PATH, "utf8"\), "registry 文件"\)/,
-    "registry 读取调用安全解析",
+    /await readRegistry\(REGISTRY_PATH, loadLanesConfig\(\)\)/,
+    "registry 读取走合成器（安全解析在 readRegistry 内部）",
   );
   assert.match(
     entry,

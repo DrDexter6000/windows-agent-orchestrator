@@ -9,7 +9,7 @@ import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { NESTED_DISPATCH_BYPASS_ENV } from "../envPolicy.js";
 import { RESUMED_INSTRUCTIONS_HEADER } from "../application/roleContract.js";
 
-const SAFE_INHERITED_ENV = new Set([
+export const SAFE_INHERITED_ENV = new Set([
   "ALL_PROXY", "APPDATA", "COLORTERM", "COMSPEC", "HOMEDRIVE", "HOMEPATH",
   "HTTP_PROXY", "HTTPS_PROXY", "LANG", "LC_ALL", "LOCALAPPDATA", "NODE_EXTRA_CA_CERTS",
   "NO_PROXY", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE",

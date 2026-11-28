@@ -1,10 +1,8 @@
 // test/commands/lanesCommand.test.js
 //
 // 0064：`wao lanes` 命令适配层钉（夹具面——registry 与车道表）：
-//   - 防跨绑成对规则：单独 --registry 拒绝；--registry+--lanes-file 放行+注记；
-//   - b158a 修复二：--lanes-file 只作本次展示输入，是否合并仍走共享判定
-//     （外来注册表+--lanes-file 停用合并、条目不标"已不生效"）；
-//     默认判定用 sameRegistryFile（win32 大小写不敏感）；
+//   - 第 160 批：--lanes-file 删除（传它报未知选项）；任何 --registry 都与本次请求
+//     的车道表合成——没有配对/停用规则，也没有 drift 栏；
 //   - 车道表不可用：先报告表不可用（不对原始条目 listAgents() 抛缺 backend）；
 //   - --json 白名单投影：不泄漏 cwd/sessionReuse/missingCredentialEnvNames；
 //   - 车道表权威失败：exitCode 1 + 不渲染正常车道面；
@@ -17,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lanesCommand } from "../../src/commands/lanes.js";
 import { displayWidth } from "../../src/application/onboarding.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -39,10 +38,11 @@ function makeEnv() {
     ],
   }), "utf8");
   // 夹具 registry：l1 接线一致；l2 的 model 漂移（私有残留观察=drift）。
+  // 第 160 批：车道条目的四轴与默认接线来自车道表；注册表只写这台机器的差异。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    agents: {
-      l1: { backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir, seatRole: "adversarial" },
-      l2: { backend: "codex", model: { id: "gpt-6-astra" }, reasoning: { effort: "high" }, cwd: dir },
+    laneOverrides: {
+      l1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      l2: { cwd: dir },
     },
   }), "utf8");
   // 夹具台账：l1 匹配记录（certified）；l2 记录身份与 registry 不匹配（→null）。
@@ -84,10 +84,10 @@ test("wao lanes：合并启用渲染——drift 判定/cert null 语义/readySta
       );
     } finally { console.log = origLog; }
     const text = lines.join("\n");
-    assert.ok(text.includes("lane l1"), "l1 在场");
+    assert.ok(text.includes("lane l1") && text.includes("lane l2"), "启用车道的行都在场");
     assert.match(text, /^lane l1 — .+ · 推断族系 \S+$/m, "车道行带推断族系（决定 0090）");
-    assert.ok(/私有残留四轴（已不生效，可删/.test(text), "l2 drift 判定（b158a：残留观察，非拒绝语义；长行可折行）");
-    assert.ok(!text.includes("explicit 派发将拒绝"), "不再断言拒绝语义");
+    assert.ok(!text.includes("漂移"), "drift 栏已删除（四轴只从车道表来，注册表无第二份轴可漂移）");
+    assert.ok(!text.includes("私有残留四轴"), "不再有残留四轴观察");
     assert.ok(!text.includes("seatRole:"), "seatRole 列已退役（0065）");
     // 153 批：认证与就绪合一行；null 语义收成「无匹配记录」（原因未区分的解释
     // 移到表头 sourceNotes.certification）——原断言测旧的逐行英文标签与解释句。
@@ -98,108 +98,12 @@ test("wao lanes：合并启用渲染——drift 判定/cert null 语义/readySta
   } finally { cleanupDir(dir); }
 });
 
-test("wao lanes b158a 修复一：drift 只比在场轴——干净条目无残留、部分残留只列该轴、全残留列四轴", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-lanescmd-drift-"));
-  mkdirSync(join(dir, "runs"), { recursive: true });
-  try {
-    writeFileSync(join(dir, "lanes.json"), JSON.stringify({
-      schema: 2,
-      lanes: [
-        { id: "clean", backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, aliases: {} },
-        { id: "partial", backend: "codex", model: { id: "gpt-6.1-sol" }, reasoning: { effort: "high" }, aliases: {} },
-        { id: "full", backend: "claude-code", model: { id: "claude-opus-5", providerID: "anthropic" }, reasoning: { effort: "xhigh" }, aliases: {} },
-      ],
-    }), "utf8");
-    writeFileSync(join(dir, "agents.json"), JSON.stringify({
-      agents: {
-        // 干净：四轴全缺席（只剩本机接线）——合并后生效，不判残留。
-        clean: { cwd: dir, binary: "C:/wao-test-zcode/zcode.cjs" },
-        // 部分残留：backend 与车道表一致，只有 effort 不同（缺 model 不算残留）。
-        partial: { cwd: dir, backend: "codex", reasoning: { effort: "low" } },
-        // 全残留：四轴都在场且都与车道表不同。
-        full: { cwd: dir, backend: "codex", model: { id: "old-model", providerID: "old-provider" }, reasoning: { effort: "low" } },
-      },
-    }), "utf8");
-    const lanesDoc = lanesDocOf(dir);
-    const lines = [];
-    const origLog = console.log;
-    console.log = (...a) => { lines.push(a.join(" ")); };
-    try {
-      await lanesCommand(
-        ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
-        {
-          registry: join(dir, "agents.json"),
-          runDir: join(dir, "runs"),
-          loadLanesConfigFn: () => lanesDoc,
-        },
-      );
-    } finally { console.log = origLog; }
-    // 渲染可能折行：按车道块切段（"lane <id> — " 起行）。
-    const blocks = lines.join("\n").split(/\n(?=lane )/);
-    const blockOf = (id) => blocks.find((b) => b.startsWith(`lane ${id} — `)) ?? "";
-    const cleanBlock = blockOf("clean");
-    assert.ok(cleanBlock, "clean 车道行在场");
-    assert.ok(!cleanBlock.includes("私有残留四轴"), "四轴全缺席=干净：不报残留/不标已不生效");
-    const partialBlock = blockOf("partial");
-    assert.ok(partialBlock.includes("私有残留四轴（已不生效，可删"), "部分残留=有残留事实");
-    assert.ok(partialBlock.includes("差异轴：effort"), "只列在场且不同的轴（effort）");
-    assert.ok(!partialBlock.includes("差异轴：backend"), "缺键的 backend 不算残留");
-    const fullBlock = blockOf("full");
-    assert.ok(fullBlock.includes("差异轴：backend/modelId/providerID/effort"), "全残留=四轴逐一列出");
-  } finally { cleanupDir(dir); }
-});
-
-test("wao lanes b158a 修复二：外来 --registry + --lanes-file → 展示文件只作展示，合并停用（条目不标已不生效）", async () => {
-  const dir = makeEnv();
-  try {
-    // 默认注册表在 default-agents.json；本次实际用的是 agents.json（外来）。
-    writeFileSync(join(dir, "default-agents.json"), JSON.stringify({ agents: {} }), "utf8");
-    const lines = [];
-    const origLog = console.log;
-    console.log = (...a) => { lines.push(a.join(" ")); };
-    try {
-      await lanesCommand(
-        ["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: join(dir, "default-agents.json"), runDir: join(dir, "runs") },
-      );
-    } finally { console.log = origLog; }
-    const text = lines.join("\n");
-    assert.ok(text.includes("显式拼接面"), "外来+显式车道表仍是成对放行（横幅注记）");
-    assert.ok(text.includes("lane l1") && text.includes("lane l2"), "展示用表仍然渲染");
-    assert.ok(!text.includes("私有残留四轴"), "合并停用：条目自带四轴即生效值，不标已不生效");
-    assert.ok(!text.includes("差异轴："), "合并停用：不出残留轴差");
-  } finally { cleanupDir(dir); }
-});
-
-test("wao lanes b158a 修复二：默认注册表路径只差大小写 → sameRegistryFile 判默认（不再要求 --lanes-file）", { skip: process.platform !== "win32" }, async () => {
-  const dir = makeEnv();
-  try {
-    const lanesDoc = lanesDocOf(dir);
-    const upper = join(dir, "agents.json").toUpperCase();
-    const lines = [];
-    const origLog = console.log;
-    console.log = (...a) => { lines.push(a.join(" ")); };
-    try {
-      // 只给大小写不同的 --registry（不给 --lanes-file）：旧实现字符串直比 → 误拒。
-      await lanesCommand(
-        ["--registry", upper, "--run-dir", join(dir, "runs")],
-        {
-          registry: join(dir, "agents.json"),
-          runDir: join(dir, "runs"),
-          loadLanesConfigFn: () => lanesDoc,
-        },
-      );
-    } finally { console.log = origLog; }
-    assert.ok(lines.join("\n").includes("lane l1"), "路径大小写异拼写按同一文件处理（正常渲染）");
-  } finally { cleanupDir(dir); }
-});
-
 test("wao lanes b158a 修复二：车道表不可用 → 先报表不可用，不被原始条目缺 backend 盖住", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lanescmd-badtable-"));
   mkdirSync(join(dir, "runs"), { recursive: true });
   try {
     // 原始条目去掉四轴（只剩 cwd）；共享表非法（缺 lanes 数组）。
-    writeFileSync(join(dir, "agents.json"), JSON.stringify({ agents: { l1: { cwd: dir } } }), "utf8");
+    writeFileSync(join(dir, "agents.json"), JSON.stringify({ laneOverrides: { l1: { cwd: dir } } }), "utf8");
     const badDoc = {
       ok: false, path: "<fixture>", sha256: null, issues: ["lanes 数组缺席（空表须显式 lanes: []）"],
       lanes: [], rolesHint: [],
@@ -233,8 +137,8 @@ test("wao lanes --json：白名单投影——不泄漏 cwd/sessionReuse/missing
     console.log = (s) => { payload = JSON.parse(s); };
     try {
       await lanesCommand(
-        ["--json", "--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs") },
+        ["--json", "--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir) },
       );
     } finally { console.log = origLog; }
     const l1 = payload.lanes.find((r) => r.id === "l1");
@@ -250,13 +154,18 @@ test("wao lanes --json：白名单投影——不泄漏 cwd/sessionReuse/missing
   } finally { cleanupDir(dir); }
 });
 
-test("wao lanes：防跨绑——单独非默认 --registry 拒绝；未知选项 fail-fast", async () => {
+test("wao lanes：--lanes-file 已删除（报未知选项）；未知选项 fail-fast", async () => {
   const dir = makeEnv();
   try {
+    // 第 160 批：任何 --registry 都与本安装车道表合成——没有"另选展示表"的入口。
     await assert.rejects(
-      lanesCommand(["--registry", join(dir, "agents.json")], { registry: "config/agents.json", runDir: join(dir, "runs") }),
-      /防跨绑/,
-      "单独 --registry（无 --lanes-file）拒绝",
+      lanesCommand(["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json")], {
+        registry: "config/agents.json",
+        runDir: join(dir, "runs"),
+        loadLanesConfigFn: () => lanesDocOf(dir),
+      }),
+      /unknown option/,
+      "--lanes-file 报未知选项（不再有配对/停用规则）",
     );
     await assert.rejects(
       lanesCommand(["--bogus"], { registry: "config/agents.json", runDir: join(dir, "runs") }),
@@ -265,7 +174,6 @@ test("wao lanes：防跨绑——单独非默认 --registry 拒绝；未知选�
     );
   } finally { cleanupDir(dir); }
 });
-
 // ── 0097 §5：开头对照表 + 成本档/Owner 规则段（夹具画像经 config.readLaneTraitsFn
 //    注入——不读真实画像，改数据不红这里）──────────────────────────────────
 
@@ -305,12 +213,12 @@ function makeTableEnv(quotaPools = {}) {
     ],
   }), "utf8");
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    agents: {
-      t1: { backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-      t2: { backend: "zcode", model: { id: "p1/m2" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-      t3: { backend: "codex", model: { id: "m3" }, reasoning: { effort: "high" }, cwd: dir },
-      t4: { backend: "codex", model: { id: "m4" }, reasoning: { effort: "high" }, cwd: dir },
-      t5: { backend: "codex", model: { id: "m5" }, reasoning: { effort: "high" }, cwd: dir },
+    laneOverrides: {
+      t1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      t2: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      t3: { cwd: dir },
+      t4: { cwd: dir },
+      t5: { cwd: dir },
     },
   }), "utf8");
   const traitsResult = {
@@ -370,9 +278,11 @@ async function runLanesCapture(dir, traitsResult, args = [], over = {}) {
   console.log = (...a) => { chunks.push(a.join(" ")); };
   try {
     await lanesCommand(
-      ["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs"), ...args],
+      ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs"), ...args],
       {
         registry: "config/agents.json", runDir: join(dir, "runs"),
+        // 车道表经配置缝注入（--lanes-file 已删除；生产读 config/lanes.json）。
+        loadLanesConfigFn: () => lanesDocOf(dir),
         readLaneTraitsFn: () => traitsResult,
         nowMsFn: () => TBL_NOW,
         ...over,
@@ -480,8 +390,8 @@ test("0097 wao lanes --json：带 costTierScale/ownerRules/costTier/score，不�
     console.log = (s) => { payload = JSON.parse(s); };
     try {
       await lanesCommand(
-        ["--json", "--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs"), readLaneTraitsFn: () => traitsResult },
+        ["--json", "--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir), readLaneTraitsFn: () => traitsResult },
       );
     } finally { console.log = origLog; }
     assert.equal(payload.costTierScale, traitsResult.costTierScale);
@@ -509,8 +419,8 @@ test("wao lanes：车道表权威失败（结构非法）→ exitCode 1 + 不渲
     const prevExit = process.exitCode;
     try {
       await lanesCommand(
-        ["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs") },
+        ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => loadLanesConfig(join(dir, "lanes.json")) },
       );
     } finally { console.log = origLog; }
     const text = lines.join("\n");
@@ -538,10 +448,9 @@ test("TD-318（二）：wao lanes 遇坏 JSON 车道表——文本与 JSON 输�
           [
             ...(asJson ? ["--json"] : []),
             "--registry", join(dir, "agents.json"),
-            "--lanes-file", join(dir, "lanes.json"),
             "--run-dir", join(dir, "runs"),
           ],
-          { registry: "config/agents.json", runDir: join(dir, "runs") },
+          { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => loadLanesConfig(join(dir, "lanes.json")) },
         );
       } finally {
         console.log = origLog;
@@ -577,16 +486,8 @@ test("wao lanes：kimiHome 车道就绪按 token 文件推导（不探 tokenEnv�
       lanes: [{ id: "kimi_lane", backend: "kimi-web", model: { id: "kimi-code/k3-256k" }, reasoning: { effort: "high" }, aliases: {} }],
     }), "utf8");
     writeFileSync(join(dir, "agents.json"), JSON.stringify({
-      agents: {
-        kimi_lane: {
-          backend: "kimi-web",
-          serveUrl: "http://127.0.0.1:58628",
-          model: { id: "kimi-code/k3-256k" },
-          reasoning: { effort: "high" },
-          tokenEnv: "TEST_LANES_KIMI_TOKEN",
-          cwd: dir,
-          kimiHome: home,
-        },
+      laneOverrides: {
+        kimi_lane: { serveUrl: "http://127.0.0.1:58628", tokenEnv: "TEST_LANES_KIMI_TOKEN", cwd: dir, kimiHome: home },
       },
     }), "utf8");
     const runLanes = async (asJson) => {
@@ -598,10 +499,9 @@ test("wao lanes：kimiHome 车道就绪按 token 文件推导（不探 tokenEnv�
           [
             ...(asJson ? ["--json"] : []),
             "--registry", join(dir, "agents.json"),
-            "--lanes-file", join(dir, "lanes.json"),
             "--run-dir", join(dir, "runs"),
           ],
-          { registry: "config/agents.json", runDir: join(dir, "runs") },
+          { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir) },
         );
       } finally { console.log = origLog; }
       return asJson ? JSON.parse(lines.join("\n")) : lines.join("\n");
@@ -655,9 +555,9 @@ test("wao lanes：车道带 dispatchHold → 人读行与 --json 都显示；无
     ],
   }), "utf8");
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    agents: {
-      h1: { backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-      h2: { backend: "codex", model: { id: "gpt-6-astra" }, reasoning: { effort: "high" }, cwd: dir },
+    laneOverrides: {
+      h1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      h2: { cwd: dir },
     },
   }), "utf8");
   try {
@@ -666,12 +566,12 @@ test("wao lanes：车道带 dispatchHold → 人读行与 --json 都显示；无
     console.log = (...a) => { lines.push(a.join(" ")); };
     try {
       await lanesCommand(
-        ["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs") },
+        ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir) },
       );
       await lanesCommand(
-        ["--json", "--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs") },
+        ["--json", "--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir) },
       );
     } finally { console.log = origLog; }
     const text = lines.join("\n");
@@ -709,9 +609,7 @@ test("TD-318（三）：wao lanes 文本模式——modelId 含换行不伪造�
     ],
   }), "utf8");
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    agents: {
-      f1: { backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-    },
+    laneOverrides: { f1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir } },
   }), "utf8");
   try {
     const lines = [];
@@ -719,8 +617,8 @@ test("TD-318（三）：wao lanes 文本模式——modelId 含换行不伪造�
     console.log = (...a) => { lines.push(a.join(" ")); };
     try {
       await lanesCommand(
-        ["--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs") },
+        ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir) },
       );
     } finally { console.log = origLog; }
     const text = lines.join("\n");
@@ -828,8 +726,8 @@ test("153 wao lanes：共用额度一行——只列两条及以上的池（池�
     console.log = (s) => { payload = JSON.parse(s); };
     try {
       await lanesCommand(
-        ["--json", "--registry", join(dir, "agents.json"), "--lanes-file", join(dir, "lanes.json"), "--run-dir", join(dir, "runs")],
-        { registry: "config/agents.json", runDir: join(dir, "runs"), readLaneTraitsFn: () => traitsResult },
+        ["--json", "--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs")],
+        { registry: "config/agents.json", runDir: join(dir, "runs"), loadLanesConfigFn: () => lanesDocOf(dir), readLaneTraitsFn: () => traitsResult },
       );
     } finally { console.log = origLog; }
     assert.equal(payload.lanes.find((r) => r.id === "t1").traits.quotaPool, "池甲");
@@ -872,9 +770,9 @@ test("153 修正一 wao lanes：未接线车道与画像无效车道照常渲染
     ],
   }), "utf8");
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    agents: {
-      v1: { backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-      iv: { backend: "codex", model: { id: "m8" }, reasoning: { effort: "high" }, cwd: dir },
+    laneOverrides: {
+      v1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      iv: { cwd: dir },
     },
   }), "utf8");
   const traitsResult = {
@@ -891,11 +789,11 @@ test("153 修正一 wao lanes：未接线车道与画像无效车道照常渲染
     const u1Block = text.split("lane u1")[1].split("lane iv")[0];
     const ivBlock = text.split("lane iv")[1];
     assert.ok(
-      u1Block.includes("接线: 未接线（registry 无键 u1——认证/就绪跳过）"),
-      "未接线车道渲染例外行",
+      u1Block.includes("接线: 未启用"),
+      "未启用车道渲染例外行",
     );
-    assert.ok(!u1Block.includes("认证:"), "未接线车道无认证/就绪行（探测跳过）");
-    assert.ok(u1Block.includes("画像: 未提供（画像文件无该车道键）"), "未接线车道画像缺席照常报告");
+    assert.ok(!u1Block.includes("认证:"), "未启用车道无认证/就绪行（探测跳过）");
+    assert.ok(u1Block.includes("画像: 未提供（画像文件无该车道键）"), "未启用车道画像缺席照常报告");
     assert.ok(ivBlock.includes("画像: 形状错误（见尾部 issues）"), "画像无效车道渲染例外行");
     assert.ok(text.includes("车道 iv 画像形状错误（cost）"), "尾部 issues 点名字段");
     // 接线一致的 v1 仍不占接线行（只报例外口径不被这两条破坏）。

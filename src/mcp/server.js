@@ -233,7 +233,7 @@ import {
   // 第 155 批：follows 指向读不出的会审——识别后原样回具名拒绝文案（零派发）。
   ConsultFollowsRefusalError,
 } from "../application/consultService.js";
-import { readRegistry, effectiveRegistryView, lanesMergeDocFor, pairedDefaultRegistryPath, assertLanesMergeDocUsable } from "../registry.js";
+import { readRegistry, assertLanesMergeDocUsable } from "../registry.js";
 import { loadLanesConfig, resolveDispatchTarget, listRoleLibrary, DISPATCH_HOLD_MAX_CHARS } from "../dispatchResolution.js";
 import { readFile } from "node:fs/promises";
 import { getWaoStateDir } from "../waoDir.js";
@@ -715,10 +715,22 @@ const LANES_MERGE_UNAVAILABLE_TEXT =
   + "(backend / model.id / model.providerID / reasoning.effort) ONLY from the lane table — "
   + "WAO never falls back to stale private-registry values. Fix config/lanes.json and retry.";
 
-function lanesMergeUnavailableTextOf(error) {
-  return typeof error?.message === "string" && error.message.includes("lanes_merge_unavailable")
-    ? LANES_MERGE_UNAVAILABLE_TEXT
+// 旧格式注册表（车道键仍在 agents 里）在 MCP 派发/续修/会审/认证门上
+// 给具名拒绝——原因码 + 迁移命令（不折成通用失败、不显示"没有认证记录"），绝不
+// 回显注册表内容。迁移命令指向本安装默认文件；外来文件由 CLI/脚本的 `--registry`
+// 处理（MCP 只服务默认注册表）。
+function registryMigrationRequiredTextOf(error) {
+  // 文案按文件形状区分（旧格式→迁移命令；新格式撞名→改名），由
+  // 合成器的单一错误构造函数给出；这里不再写死默认文件路径/迁移指引。
+  return typeof error?.message === "string" && error.message.includes("registry_migration_required")
+    ? error.message
     : null;
+}
+
+function lanesMergeUnavailableTextOf(error) {
+  if (typeof error?.message !== "string") return null;
+  if (error.message.includes("lanes_merge_unavailable")) return LANES_MERGE_UNAVAILABLE_TEXT;
+  return registryMigrationRequiredTextOf(error);
 }
 
 // M11-7: fixed, actionable error when a worker lacks a required credential at
@@ -4069,9 +4081,8 @@ export function createWaoMcpServer({
   // 0045 §1.4：车道表读取缝（测试注入别名夹具；缺省 loadLanesConfig——生产恒读
   // 仓库 config/lanes.json）。派发目标解析与 consult 共用。
   loadLanesConfigFn,
-  // b158a 修复二：默认注册表路径测试缝——配对判定、run_dispatch 的 ──lanes-merge
-  // 哈希都从这一个出处取；缺省=registry.js 的 pairedDefaultRegistryPath()。
-  pairedDefaultRegistryPathFn,
+  // pairedDefaultRegistryPathFn 注入缝删除——"默认注册表在哪里"由
+  // registry.js 的 pairedDefaultRegistryPath() 单一回答；是否合并车道表不再看路径。
   // ADR-0032 修订（2026-09-22）：可注入的认证证据详情服务（默认真实
   // getCertificationEvidenceInventory；测试注伪用，同 getRegistryInventoryFn 模式）。
   getCertificationEvidenceFn,
@@ -4174,7 +4185,7 @@ export function createWaoMcpServer({
   // WAO_MCP_REQUIRE_CERTIFIED 在宿主进程 spawn 时定格，模型不可经 tool args 翻转。
   // CLI 保持 Owner/Lead 特权通道（认证 drill 经 CLI 自举——全局门=自举悖子）。
   // 返回 null=门关；[]=全过；非空=不在清单的 lane 名单（调用方零派发拒绝）。
-  const certGateFailingLanes = async (laneIds, lanesMergeDoc = null) => {
+  const certGateFailingLanes = async (laneIds, lanesMergeDoc) => {
     // 0064 注入缝补（并发测试雷）：测试经 certGateOverride 定门（进程级 env 会被
     // 并行测试文件互相踩——实测 model-override 用例被隔壁文件的门误伤）。部署面
     // 语义不变：env 宿主定格、tool args 不可达。
@@ -4193,8 +4204,10 @@ export function createWaoMcpServer({
     if (ledgerState !== "ok") return [...laneIds]; // fail-closed：全部按不在清单拒
     let registryForGate = null;
     try {
-      registryForGate = effectiveRegistryView(await readRegistry(registryPath), lanesMergeDoc);
-    } catch {
+      registryForGate = await readRegistry(registryPath, lanesMergeDoc);
+    } catch (error) {
+      // 旧格式注册表不是"没有认证记录"——交给调用方给具名拒绝 + 迁移命令。
+      if (String(error?.message ?? "").includes("registry_migration_required")) throw error;
       registryForGate = null;
     }
     const failing = [];
@@ -4249,15 +4262,10 @@ export function createWaoMcpServer({
     : randomUUID();
   const dispatcher = dispatchRunFn ?? dispatchRun;
   const readLanesDoc = typeof loadLanesConfigFn === "function" ? loadLanesConfigFn : loadLanesConfig;
-  // b158a 修复二：默认注册表路径的单一出处（生产=pairedDefaultRegistryPath；
-  // 测试可注入同一判定）。配对判定与派发哈希共用它。
-  const resolvePairedDefaultRegistryPath = typeof pairedDefaultRegistryPathFn === "function"
-    ? pairedDefaultRegistryPathFn
-    : pairedDefaultRegistryPath;
-  // b158a 修复一：本服务实例的配对判定——registryPath 与本安装默认注册表同一
-  // 文件才启用；外来 --registry 停用（注册表自包含）。各工具处理器**一次请求恰
-  // 读一次**车道表（requestLanesDoc），本函数仅供无请求上下文的零散读取面。
-  const serverLanesMergeDoc = () => lanesMergeDocFor(registryPath, resolvePairedDefaultRegistryPath(), readLanesDoc);
+  // 任何 --registry 都与本安装 config/lanes.json 合成（不再有默认/
+  // 外来配对判定）。各工具处理器**一次请求恰读一次**车道表（requestLanesDoc）；
+  // 本函数只服务无请求上下文的零散读取面（各读一次即止）。
+  const serverLanesDoc = () => readLanesDoc();
   const statusService = getRunStatusFn ?? getRunStatus;
   const collectService = collectRunMessagesFn ?? collectRunMessages;
   const diagnosisService = getRunDiagnosisFn ?? getRunDiagnosis;
@@ -4500,7 +4508,7 @@ export function createWaoMcpServer({
       // 文本：请求了详情却静默省略，会被读成"查过了、没有证据行"（伪事实）；
       // 即便聚合器随后也失败，这一失败也如实上抛，不吞）。默认调用零额外读。
       // b158a 修复一：一次 preflight 恰读一次车道表（名册/认证证据/残留事实行共用）。
-      const preflightLanesDoc = serverLanesMergeDoc();
+      const preflightLanesDoc = serverLanesDoc();
       let certEvidence = null;
       if (detail === "certificationEvidence") {
         try {
@@ -4671,15 +4679,11 @@ export function createWaoMcpServer({
       // 0097 §4：回显行用解析所得车道键（explicit/alias 都有 laneId；agentId 直派
       // 时席位键即车道键）。laneFactsLine 只陈列事实，fail-open。
       let factsLaneId = agentId;
-      // b158a 修复一：一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用
-      // 同一个对象（启用判定单一出处 lanesMergeDocFor）。这份表的哈希经
-      // --lanes-merge 交给 detached runner（runDispatch 内部）。
+      // 一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用同一
+      // 个对象（任何路径都合成）。这份表的哈希经 --lanes-merge 交给 detached
+      // runner（runDispatch 内部）。
       const requestLanesDoc = readLanesDoc();
-      const requestLanesMergeDoc = lanesMergeDocFor(
-        registryPath,
-        resolvePairedDefaultRegistryPath(),
-        () => requestLanesDoc,
-      );
+      const requestLanesMergeDoc = requestLanesDoc;
       {
         // 决定 0114 修订：仅 {agentId} 的旧形态也要过解析器——别名必须解析成
         // 车道+别名角色执行（否则 runner 拿不到 --role，材料两侧不同源）。
@@ -4689,7 +4693,7 @@ export function createWaoMcpServer({
         try {
           const lanesDoc = requestLanesDoc;
           // b158a：解析输入用生效条目（与随后 dispatchRun/runner 同一份配置）。
-          const registry = effectiveRegistryView(await readRegistry(registryPath), requestLanesMergeDoc);
+          const registry = await readRegistry(registryPath, requestLanesMergeDoc);
           const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
           resolution = resolveDispatchTarget({
             agentId, lane, role,
@@ -4752,7 +4756,16 @@ export function createWaoMcpServer({
         // model 覆盖——否则可借已认证车道跑未认证模型（P1-1 互斥先例的门禁继承）。
         // reasoning 覆盖是否同拒待 Owner 裁定（0046 把 effort 调整定为 delta 重取证，
         // 同族推理适用，但按纪律不擅自扩闭集）。failing !== null 即门开。
-        const failing = await certGateFailingLanes([agentIdInput], requestLanesMergeDoc);
+        let failing;
+        try {
+          failing = await certGateFailingLanes([agentIdInput], requestLanesMergeDoc);
+        } catch (error) {
+          const migrationText = registryMigrationRequiredTextOf(error);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+          throw error;
+        }
         if (failing !== null && failing.length > 0) {
           return {
             isError: true,
@@ -5194,6 +5207,13 @@ export function createWaoMcpServer({
             content: [{ type: "text", text: DISPATCH_CWD_NOT_FOUND_TEXT }],
           };
         }
+        // 旧格式注册表 → 具名拒绝 + 迁移命令（不折成通用失败）。
+        {
+          const migrationText = registryMigrationRequiredTextOf(e);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+        }
         return {
           isError: true,
           content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
@@ -5386,7 +5406,7 @@ export function createWaoMcpServer({
           workspaceBinding,
           registryPath,
           // b158a：与派发同一份生效注册表（presence 校验同源）。
-          lanesMergeDoc: serverLanesMergeDoc(),
+          lanesMergeDoc: serverLanesDoc(),
         });
         // Output boundary: project EXACTLY the published fields and parse them
         // through RUN_DISPATCH_CONTRACT_CHECK_OUTPUT, so the service's internal
@@ -5642,14 +5662,10 @@ export function createWaoMcpServer({
       // 席位检查、认证门与扇出服务的 lanesDocFn 共用同一份；合并停用时也把
       // 这份表交给服务（与 run_dispatch 的选择器用表一致，入口与服务不会各判一套）。
       const consultRequestLanesDoc = readLanesDoc();
-      const consultLanesMergeDoc = lanesMergeDocFor(
-        registryPath,
-        resolvePairedDefaultRegistryPath(),
-        () => consultRequestLanesDoc,
-      );
+      const consultLanesMergeDoc = consultRequestLanesDoc;
       let registry;
       try {
-        registry = effectiveRegistryView(await readRegistry(registryPath), consultLanesMergeDoc);
+        registry = await readRegistry(registryPath, consultLanesMergeDoc);
       } catch (e) {
         const lanesText = lanesMergeUnavailableTextOf(e);
         if (lanesText !== null) {
@@ -5691,7 +5707,16 @@ export function createWaoMcpServer({
       // 0046 收口补丁（三席会审双洞之二，opus+sol 双席独立复现）：consult 扇出不
       // 经 run_dispatch 处理器——门禁必须在此逐席生效，任一席位不在清单=整体拒绝
       // 零派发（点名缺席者）。
-      const gateFailingSeats = await certGateFailingLanes(seatIds, consultLanesMergeDoc);
+      let gateFailingSeats;
+      try {
+        gateFailingSeats = await certGateFailingLanes(seatIds, consultLanesMergeDoc);
+      } catch (error) {
+        const migrationText = registryMigrationRequiredTextOf(error);
+        if (migrationText !== null) {
+          return { isError: true, content: [{ type: "text", text: migrationText }] };
+        }
+        throw error;
+      }
       if (gateFailingSeats !== null && gateFailingSeats.length > 0) {
         return {
           isError: true,
@@ -5768,6 +5793,13 @@ export function createWaoMcpServer({
         if (error instanceof DeclaredFieldRefusalError || error instanceof ConsultFollowsRefusalError) {
           return { isError: true, content: [{ type: "text", text: error.message }] };
         }
+        // 旧格式注册表 → 具名拒绝 + 迁移命令（零派发，不折成通用失败）。
+        {
+          const migrationText = registryMigrationRequiredTextOf(error);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+        }
         // Any service/output failure (including an oversized or malformed
         // result object) collapses to one of two fixed safe texts — never an
         // unstructured error, never dynamic content. Which one says whether
@@ -5832,7 +5864,7 @@ export function createWaoMcpServer({
       // b158a 修复二：先读本次请求的车道表（恰一次）并校验可用性，再跑认证门——
       // 门按**生效条目**（车道表四轴）裁决，不再拿私有原文裁决；表不可用时在门前
       // 就返回固定 lanes_merge_unavailable 文案。同一对象随后传给 continueService。
-      const continueRequestLanesDoc = serverLanesMergeDoc();
+      const continueRequestLanesDoc = serverLanesDoc();
       if (continueRequestLanesDoc !== null) {
         try {
           assertLanesMergeDocUsable(continueRequestLanesDoc);
@@ -5859,7 +5891,16 @@ export function createWaoMcpServer({
           }
         })();
         if (parentAgentId) {
-          const failingParent = await certGateFailingLanes([parentAgentId], continueRequestLanesDoc);
+          let failingParent;
+          try {
+            failingParent = await certGateFailingLanes([parentAgentId], continueRequestLanesDoc);
+          } catch (error) {
+            const migrationText = registryMigrationRequiredTextOf(error);
+            if (migrationText !== null) {
+              return { isError: true, content: [{ type: "text", text: migrationText }] };
+            }
+            throw error;
+          }
           if (failingParent !== null && failingParent.length > 0) {
             return {
               isError: true,
@@ -6588,7 +6629,7 @@ export function createWaoMcpServer({
           decision,
           reason,
           authorizedWorkspaceRoot: target.proof.root,
-          sessionRelease: makeAcceptedSessionRelease({ registryPath, lanesMergeDoc: serverLanesMergeDoc() }),
+          sessionRelease: makeAcceptedSessionRelease({ registryPath, lanesMergeDoc: serverLanesDoc() }),
         });
         // Strict validation: every scalar must pass closed-set checks.
         // Malformed service result → throw → fixed safe error.
@@ -6715,7 +6756,7 @@ export function createWaoMcpServer({
           runDir,
           registryPath,
           // b158a：停止目标的后端身份取生效条目（私有去四轴后 raw 无 backend）。
-          lanesMergeDoc: serverLanesMergeDoc(),
+          lanesMergeDoc: serverLanesDoc(),
           authorizedWorkspaceRoot: target.proof.root,
           justification: { reason, observedSeq },
           // 停止目标的 token 与派发走同一个 user-env 读取器。

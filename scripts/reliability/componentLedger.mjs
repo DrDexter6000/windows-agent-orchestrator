@@ -497,6 +497,8 @@ export function mergeComponentRecords(priorRecords = [], freshRecords = []) {
 //   - 同 kind 且键不在清单（如 codeRef 滚动后的旧 backend 键）→ 修剪——
 //     这是键级僵尸清理；【内容级】陈旧（键仍现行但超期/codeRef 不匹配）不走
 //     修剪，走消费侧 stale advisory（ADR-0032 §5）。
+// pruneStaleCases 的键改成 agentId + caseId——组件适配器把组件键作为
+// caseId 传入（agentId=kind），按组件类型清理的既有行为不变。
 export function pruneComponentRecords(priorRecords = [], currentKeys = []) {
   for (const key of currentKeys) assertNamespacedKey(key, "pruneComponentRecords currentKeys entry");
   // 适配层：pruneStaleCases 按 case.agentId 做 scope 守卫——组件记录没有
@@ -510,7 +512,7 @@ export function pruneComponentRecords(priorRecords = [], currentKeys = []) {
   }));
   const kept = pruneStaleCases(
     wrapped,
-    currentKeys.map((key) => ({ agentId: componentKeyKind(key), label: key })),
+    currentKeys.map((key) => ({ agentId: componentKeyKind(key), caseId: key })),
   );
   return kept.map((entry) => entry.record);
 }

@@ -2,20 +2,20 @@
 //
 // Third-party onboarding helper — pure deterministic service logic.
 //
-// Goal: a fresh third-party clone can generate ONE minimal private worker
-// registry from the tracked config/agents.example.json template, without
-// hand-editing the seven-worker template. The Owner explicitly chooses either
-// the reliability-certification (strict) path or the existing manual-endorsement
-// path. The helper also emits a host-neutral MCP stdio snippet.
+// Goal: a fresh third-party clone can enable a lane from the lane table
+// (config/lanes.json) by writing the per-machine diff (laneOverrides) into
+// config/agents.json, and can write the manual-endorsement clearance. The
+// helper also emits a host-neutral MCP stdio snippet.
 //
 // Architectural contract (see task brief, items 5/8/9):
 //   - Pure deterministic logic only. No subprocess launching, no network,
 //     no env reads, no console, no process.exit. This module must not import
 //     from src/commands/*, src/mcp/*, or the MCP SDK.
 //   - Filesystem effects are INJECTABLE + ATOMIC. The only files this service
-//     ever reads/writes are: the tracked template (read), the gitignored
-//     config/agents.json (--apply write; R10-B 另有只读的已配置面加载), and
-//     runs/reliability-summary.json (--endorse-worker). It never touches .wao/,
+//     ever reads/writes are: config/lanes.json (via the caller's lane doc), the
+//     gitignored config/agents.json (--apply write), and
+//     runs/reliability-summary.json (--endorse-worker), plus the sidecar lock /
+//     backup / temp names owned by registryFileWrite. It never touches .wao/,
 //     global Host config, runs/*.jsonl transcripts, or any runtime.
 //   - It REUSES the existing registry normalization/validation authority
 //     (registry.js normalizeAgent) — there is no second validator. It reuses the
@@ -33,7 +33,25 @@
 
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeAgent, mergeRawRegistryDoc, pairedDefaultRegistryPath } from "../registry.js";
+import { existsSync as existsSyncReal, readFileSync, statSync } from "node:fs";
+import { readFile, writeFile, rename, unlink, mkdir } from "node:fs/promises";
+import { composeLaneEntry, normalizeAgent, pairedDefaultRegistryPath, registryFromDoc, registryMigrationRequiredError } from "../registry.js";
+import { probeMachineWiring } from "../backends/factory.js";
+import { LOAD_BEARING_ENV_BY_BACKEND, resolveLoadBearingEnvFull } from "./loadBearingEnv.js";
+import {
+  acquireRegistryWriteLock,
+  atomicReplaceRegistryFileSync,
+  releaseRegistryWriteLock,
+  sidecarIgnoreVerdicts,
+  rewritesLosslessly,
+  sha256OfRaw,
+  writeBackupExclusive,
+} from "../registryFileWrite.js";
+import { validateRegistryBlocks } from "../registry.js";
+import { validateEntryWithRole } from "./registryEntryValidate.js";
+import { migrationStatus } from "./laneOverridesStatus.js";
+import { laneEnableHint } from "../dispatchResolution.js";
+import { escapeControlChars } from "../safeText.js";
 // R6-C3（P2-4）：backend→CLI 探测映射收敛到 backendCliMap.js 单一来源——doctor
 // 的 scoped 检查与本模块的推荐矩阵共用同一份表（此前两处逐字重复且各自漂移）。
 import { BACKEND_CLI } from "./backendCliMap.js";
@@ -76,26 +94,7 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-/**
- * Recursively strip every key whose name starts with "_comment" (the template's
- * annotation convention) from an arbitrary JSON value, at every depth, inside
- * arrays and objects. Returns a NEW value (never mutates input). Non-_comment
- * keys — including other underscore-prefixed keys — are preserved.
- * @param {unknown} value
- * @returns {unknown}
- */
-export function stripComments(value) {
-  if (Array.isArray(value)) return value.map(stripComments);
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (typeof k === "string" && k.startsWith("_comment")) continue;
-      out[k] = stripComments(v);
-    }
-    return out;
-  }
-  return value;
-}
+
 
 /**
  * Build the bounded candidate list (identifying info only) from a template.
@@ -320,7 +319,7 @@ async function computeReadyState({ requiresCli, requiresKeyEnvNames, requiresTok
  * call (cost bound); probe failures degrade to "unknown" and never throw.
  *
  * @param {{id: string, backend: string|null, model: string|null}[]} candidates
- * @param {{agents?: Record<string, any>}} template — parsed config/agents.example.json
+ * @param {{agents?: Record<string, any>}} template — 已合成条目的 {agents} 映射
  * @param {{hasCli: (name: string) => Promise<true|false|"unknown">, hasKeyEnv: (name: string) => Promise<"process_env"|"user_env"|"missing"|"unknown">, hasKimiTokenFile?: (p: string) => Promise<"present"|"missing"|"unknown">}} [probeEnv]
  *   injected environment probe. Omitted ⇒ every probe reads as "unknown" (no
  *   probing of any kind — the module stays pure). 决定 0074：hasKimiTokenFile
@@ -421,45 +420,57 @@ export function emptyRecommendations() {
 }
 
 /**
- * Build ONE minimal worker registry for the selected agent id: exactly one entry
- * under `agents` (comments stripped), plus the matching `certification.matrix`
- * entry carried over verbatim (comments stripped) so the strict path
- * (`npm run reliability -- --agent <id>`) is functional. If the selected worker
- * has no matrix entry, the certification section is omitted entirely (never
- * fabricated).
+ * 选择一条车道时的写入计划（新格式）：laneOverrides 只加/保留这一条，agents 保留
+ * 已有自包含条目；不再从模板生成 registry 副本。
+ *
+ * 本函数**不按运行时名字分支**——本机值探测统一交给
+ * `src/backends/factory.js` 的 probeMachineWiring（各 backend 自带实现）。
+ * 只写核实过的值；缺键/不可信值拒绝写盘；承重环境变量只报名字，绝不写占位。
  *
  * @param {object} input
- * @param {object} input.template — parsed config/agents.example.json
- * @param {string} input.agentId — selected canonical id
- * @returns {{agents: Record<string, object>, certification?: {matrix: object[]}}}
- * @throws {OnboardingError} code "unknown_agent" if the id is not in the template
- *   (fixed safe message; never echoes the id).
+ * @param {object} input.lanesDoc 车道表（loadLanesConfig 产物）
+ * @param {string} input.agentId 车道 id
+ * @param {object|null} [input.existingDoc] 已有新格式注册表文档（保留原样）
+ * @param {{values?:object, missingKeys?:string[], invalidKeys?:string[], unreadyNames?:string[]}} [input.machineProbe]
+ *   factory.probeMachineWiring 的结果（调用方按合成后的生效条目探测）
+ * @returns {{ok:true, doc:object, override:object, added:boolean, machine:{values:object, unreadyNames:string[]}}
+ *          |{ok:false, reason:string, missingKeys:string[], invalidKeys:string[]}}
  */
-export function buildMinimalRegistry({ template, agentId }) {
-  const agents = isPlainObject(template?.agents) ? template.agents : {};
-  if (!Object.prototype.hasOwnProperty.call(agents, agentId)) {
-    // Fixed safe shape: do NOT echo the (possibly malicious) supplied id.
-    throw new OnboardingError(
-      "unknown_agent",
-      "selected agent id is not present in the tracked template (run with no --agent to list candidates)",
-    );
+export function planLaneOnboarding({ lanesDoc, agentId, existingDoc = null, machineProbe = null } = {}) {
+  const lanes = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
+  const lane = lanes.find((l) => isPlainObject(l) && l.id === agentId);
+  if (!lane) {
+    // 固定安全文案：不回显用户输入（非法 id 可能是注入载荷）。
+    return { ok: false, reason: "selected id is not a lane in config/lanes.json (run with no --agent to list lanes)", missingKeys: [], invalidKeys: [] };
   }
-  const clean = stripComments(agents[agentId]);
-  const registry = { agents: { [agentId]: clean } };
-
-  // Carry the matching certification matrix entry (verbatim, comments stripped)
-  // so `npm run reliability -- --agent <id>` certifies this worker. Omit the
-  // section entirely when there is no matching entry — never fabricate one.
-  const matrix = template?.certification?.matrix;
-  if (Array.isArray(matrix)) {
-    const matching = stripComments(matrix.filter((m) => m?.agentId === agentId));
-    if (matching.length > 0) {
-      registry.certification = { matrix: matching };
-    }
+  const base = isPlainObject(existingDoc) ? existingDoc : {};
+  const laneOverrides = { ...(isPlainObject(base.laneOverrides) ? base.laneOverrides : {}) };
+  const agents = { ...(isPlainObject(base.agents) ? base.agents : {}) };
+  const added = !Object.prototype.hasOwnProperty.call(laneOverrides, agentId);
+  const override = { ...(isPlainObject(laneOverrides[agentId]) ? laneOverrides[agentId] : {}) };
+  const probe = isPlainObject(machineProbe) ? machineProbe : { values: {}, missingKeys: [], invalidKeys: [], unreadyNames: [] };
+  const missingKeys = Array.isArray(probe.missingKeys) ? probe.missingKeys : [];
+  const invalidKeys = Array.isArray(probe.invalidKeys) ? probe.invalidKeys : [];
+  const unreadyNames = Array.isArray(probe.unreadyNames) ? probe.unreadyNames : [];
+  if (missingKeys.length > 0 || invalidKeys.length > 0) {
+    const parts = [];
+    if (missingKeys.length > 0) parts.push("missing: " + missingKeys.join(", "));
+    if (invalidKeys.length > 0) parts.push("invalid: " + invalidKeys.join(", "));
+    return {
+      ok: false,
+      reason: "lane " + agentId + " needs machine-specific value(s) that onboarding will not fabricate (" + parts.join("; ") + ") — set them under laneOverrides in config/agents.json (see docs/usage/lanes.md)",
+      missingKeys,
+      invalidKeys,
+    };
   }
-  return registry;
+  const values = isPlainObject(probe.values) ? probe.values : {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!Object.prototype.hasOwnProperty.call(override, key)) override[key] = value;
+  }
+  if (added) laneOverrides[agentId] = override;
+  const doc = { ...base, laneOverrides, agents };
+  return { ok: true, doc, override, added, laneId: agentId, machine: { values, unreadyNames } };
 }
-
 /**
  * Build a host-neutral MCP stdio JSON fragment. Generic `mcpServers.wao` shape
  * (no host-specific `type`/`enabled`) with the trusted Node-22 shim launcher and
@@ -645,249 +656,208 @@ async function atomicWriteJson(path, value, fs) {
 }
 
 // ── Endorsement write ────────────────────────────────────────────────────────
-// Amend runs/reliability-summary.json so workers[id].manualOverride === "cleared",
-// preserving every unrelated worker, the cases array, counts, generatedAt, and
-// allCertified exactly. Never sets/changes `status`, `recommendedUse`, or
-// `capabilities` (never fabricates certified/conditional/authenticated/entitled/
-// live-checked). Creates the summary if absent, carrying ONLY the clearance.
+// Amend runs/reliability-summary.json: manualOverride:"cleared" 记在
+// caseId = 车道 id 的 case 记录上（的新口径；不再按模板 worker 名），
+// 同时保留席位键 workers[laneId] 记录（认证门的 seat-key 通道）。
+// Preserve every prior fact; set only the clearance. Do not add a status.
 function applyEndorsement(existingSummary, agentId) {
   const base = existingSummary && typeof existingSummary === "object" ? existingSummary : {};
+  const cases = Array.isArray(base.cases)
+    ? base.cases.map((c) => (
+      isPlainObject(c) && c.agentId === agentId && (c.caseId === agentId || c.caseId === undefined)
+        ? { ...c, caseId: agentId, manualOverride: "cleared" }
+        : c
+    ))
+    : base.cases;
   const workers = { ...(base.workers ?? {}) };
-  const prior = workers[agentId] && typeof workers[agentId] === "object" ? workers[agentId] : {};
-  // Preserve every prior field; set only the clearance. Do not add a status.
+  const prior = isPlainObject(workers[agentId]) ? workers[agentId] : {};
   workers[agentId] = { ...prior, agentId, manualOverride: "cleared" };
-  return { ...base, workers };
+  return { ...base, ...(cases === undefined ? {} : { cases }), workers };
 }
-
-// ── Main service ─────────────────────────────────────────────────────────────
-
-/**
- * R10-B: load the private registry face (READ-ONLY, injected fs). Result is a
- * closed three-state: "absent" (no path given / file absent) | "readable"
- * (parsed plain object) | "unreadable" (present but parse failure / not an
- * object). NEVER throws — the onboarding main flow must not fail because the
- * private face cannot be read; the caller degrades to the template face and
- * annotates the source as unreadable.
- * @param {unknown} privateRegistryPath
- * @param {{existsSync: Function, readFile: Function}} fs
- * @returns {Promise<{status: "absent"|"readable"|"unreadable", registry?: object}>}
- */
-async function loadPrivateRegistry(privateRegistryPath, fs) {
-  if (typeof privateRegistryPath !== "string" || privateRegistryPath.length === 0) {
-    return { status: "absent" };
-  }
+/** 读私有注册表原文（只读；缺失/不可读各自如实返回，绝不 throw）。 */
+async function loadPrivateRegistryDoc(privateRegistryPath, fs) {
+  if (typeof privateRegistryPath !== "string" || privateRegistryPath.length === 0) return { status: "absent" };
   if (!fs.existsSync(privateRegistryPath)) return { status: "absent" };
   try {
-    const parsed = JSON.parse(await fs.readFile(privateRegistryPath, "utf8"));
+    const raw = await fs.readFile(privateRegistryPath, "utf8");
+    const parsed = JSON.parse(raw);
     if (!isPlainObject(parsed)) return { status: "unreadable" };
-    return { status: "readable", registry: parsed };
+    // raw 原文随行：写盘要逐字节备份 + 无损复核。
+    return { status: "readable", doc: parsed, raw };
   } catch {
     return { status: "unreadable" };
   }
 }
 
 /**
- * R10-B: build the configured-face panel rows from a parsed private registry —
- * the SAME pipeline as the template face (buildCandidateList + the existing
- * buildRecommendations probe implementation; no second probe code). Row key
- * probes come from each entry's credential env name, CLI probes from its
- * backend, exactly like the template face. `count` is the true number of worker
- * entries (unbounded by MAX_CANDIDATES — it is a count, not an enumeration).
- *
- * R10-C C-2: every entry must first pass the shared validation authority
- * (registry.normalizeAgent — the same validator `registry validate` and
- * getAgent apply) before it may become a row. An entry both strict faces
- * reject is never rendered as a seat candidate under the configured face's
- * "真实状态以它为准" claim. Dropped entries are counted in `invalidCount`;
- * the note derived from it names NO entry (a bad value could itself be an
- * injection payload) and points at `registry validate` — fail-safe. The
- * template face is unchanged: the tracked template is repo-owned, not a
- * private face claiming truth.
- * @param {object} registry — parsed private registry JSON
- * @param {{hasCli: Function, hasKeyEnv: Function}} [probeEnv]
- * @returns {Promise<{rows: object[], count: number, validCount: number, invalidCount: number}>}
- *   count = 私有 registry 的原始 worker 数（计数不枚举，不受帽）；validCount =
- *   过 normalizeAgent 的有效行总数（R11-2 矩阵头句的 N 口径，同样不受帽——
- *   rows 经 buildCandidateList 枚举有帽，二者可不同）。
+ * 已配置面（本机注册表 × 车道表合成后的生效条目）——候选行与探测输入与派发同源。
+ * 表不可用（旧格式待迁移/形状坏）时如实返回 uncomposable，不降级成另一套语义。
+ * @returns {Promise<{rows:object[], count:number, validCount:number, invalidCount:number,
+ *   effectiveAgents:object, composeError:string|null, legacyFormat:boolean}>}
  */
-async function buildConfiguredFace(registry, probeEnv, lanesMergeDoc = null) {
-  const agents = isPlainObject(registry?.agents) ? registry.agents : {};
-  // b158a 修复一：车道键条目按合并后的生效形状校验/生产（私有缺四轴合法；
-  // mergeRawRegistryDoc 收拢）。表不可用（合并抛错）按私有原文降级——onboarding
-  // 是诊断面。返回 effectiveAgents 供 drift 的 effort 兜底。
-  let mergedAgents = agents;
-  if (lanesMergeDoc !== null) {
-    try {
-      mergedAgents = mergeRawRegistryDoc({ agents }, lanesMergeDoc).agents;
-    } catch {
-      mergedAgents = agents;
-    }
+async function buildConfiguredFace(doc, probeEnv, lanesDoc) {
+  if (!isPlainObject(doc)) {
+    return { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: "registry not an object", legacyFormat: false };
   }
+  let handle;
+  try {
+    handle = registryFromDoc(doc, lanesDoc);
+  } catch (error) {
+    return {
+      rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {},
+      composeError: String(error?.message ?? error),
+      legacyFormat: String(error?.message ?? "").includes("registry_migration_required"),
+    };
+  }
+  const effectiveAgents = {};
   let invalidCount = 0;
-  const valid = {};
-  for (const [id, agent] of Object.entries(agents)) {
+  for (const [id, agent] of handle.effectiveEntries()) {
     try {
-      normalizeAgent(id, mergedAgents[id] ?? agent);
-      valid[id] = agent;
+      normalizeAgent(id, agent);
+      effectiveAgents[id] = agent;
     } catch {
       invalidCount += 1;
     }
   }
-  const validRegistry = { ...registry, agents: Object.fromEntries(Object.entries(valid).map(([id]) => [id, mergedAgents[id] ?? agents[id]])) };
-  // R11-2（决策 0024）：已配置面行按私有 registry 顺序稳定展示（矩阵"已配置行
-  // 在前、私有顺序稳定"契约）——不做 ready-first 重排；就绪块分级对行序不敏感。
   const { rows } = await buildRecommendations(
-    buildCandidateList(validRegistry), validRegistry, probeEnv,
+    buildCandidateList({ agents: effectiveAgents }), { agents: effectiveAgents }, probeEnv,
     { sortReadyFirst: false, source: "configured" },
   );
-  return { rows, count: Object.keys(agents).length, validCount: Object.keys(valid).length, invalidCount, effectiveAgents: mergedAgents };
+  return {
+    rows, count: handle.effectiveEntries().length, validCount: Object.keys(effectiveAgents).length,
+    invalidCount, effectiveAgents, composeError: null, legacyFormat: false,
+    effectiveOverrides: isPlainObject(doc?.laneOverrides) ? doc.laneOverrides : {},
+  };
+}
+/** 本机"真实文件"探测（同名目录不算；注入缝优先）。 */
+function isFileProbe(fsSeam) {
+  if (typeof fsSeam?.isFile === "function") {
+    return (p) => {
+      try { return fsSeam.isFile(p) === true; } catch { return false; }
+    };
+  }
+  const statFn = typeof fsSeam?.statSync === "function" ? fsSeam.statSync : statSync;
+  return (p) => {
+    try {
+      const value = statFn(p);
+      return typeof value?.isFile === "function" ? value.isFile() : false;
+    } catch {
+      return false;
+    }
+  };
 }
 
 /**
- * R11-2（决策 0024）：模板面 recommendations（私有 registry absent/unreadable
- * 时的既有形状 + 双源事实字段统一 null/0）——JSON 消费者两面对齐，展示层据
- * configuredCount 是否 number 判定混合矩阵（不按行内容推导：0 有效行的
- * registry 仍是已配置面）。
+ * 车道行探测（矩阵与选中后**同一套**）：合成生效条目（启用=已有覆盖；未启用=车道
+ * wiring）→ factory 通用本机值探测（binary/承重 env/回环端点）→ 原有 CLI/凭据探测。
+ * 共享层不按后端名分支。
  */
-async function buildTemplateFaceRecommendations(candidates, template, probeEnv) {
-  const rec = await buildRecommendations(candidates, template, probeEnv);
+async function probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFileFn, userEnvValues }) {
+  const composed = composeLaneEntry(lane, isPlainObject(existingOverride) ? existingOverride : {});
+  const decls = LOAD_BEARING_ENV_BY_BACKEND.get(lane.backend) ?? [];
+  const userEnvValuesLocal = userEnvValues instanceof Map ? userEnvValues : new Map();
+  const machineProbe = probeMachineWiring(composed, {
+    isFileFn,
+    processEnv: process.env,
+    loadBearingEnvDecls: decls,
+    resolveLoadBearingEnvFull,
+    userEnvValues: userEnvValuesLocal,
+  });
+  const { rows } = await buildRecommendations(
+    [{ id: lane.id, backend: lane.backend ?? null, model: lane.model?.id ?? null }],
+    { agents: { [lane.id]: composed } },
+    probeEnv,
+    { sortReadyFirst: false, source: "configured" },
+  );
+  const row = rows[0] ?? { id: lane.id, backend: lane.backend ?? null, model: lane.model?.id ?? null, readyState: "unknown" };
+  // 本机必需键缺失/不可信/承重 env 未就绪 = 未就绪（如实显示，不写占位）。
+  const machineUnready = (machineProbe?.missingKeys ?? []).length > 0
+    || (machineProbe?.invalidKeys ?? []).length > 0
+    || (machineProbe?.unreadyNames ?? []).length > 0;
   return {
-    ...rec,
-    configuredCount: null,
+    row: {
+      ...row,
+      readyState: machineUnready ? "missing_key" : row.readyState,
+      machineUnready,
+      requiredKeys: [...(machineProbe?.requiredKeys ?? [])],
+      missingKeys: [...(machineProbe?.missingKeys ?? [])],
+      invalidKeys: [...(machineProbe?.invalidKeys ?? [])],
+      unreadyNames: [...(machineProbe?.unreadyNames ?? [])],
+    },
+    machineProbe,
+    composed,
+  };
+}
+
+/**
+ * 单一矩阵：车道表每条车道一行（本机已启用的在前、车道表声明序稳定），就绪探测
+ * 用生效条目（启用=合成后的接线；未启用=车道 wiring）。没有第二个"模板候选"来源，
+ * 也没有 drift 比对——只有"车道表 × 本机注册表"一个面。
+ * @returns {Promise<{advisory:string, rows:object[], configuredCount:number,
+ *   templateCandidateCount:null, templateOmitted:0, privateOmitted:number}>}
+ */
+async function buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues }) {
+  const lanes = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
+  const enabledIds = new Set(
+    (cfg?.effectiveAgents ? Object.keys(cfg.effectiveAgents) : []).filter((id) => lanes.some((l) => l?.id === id)),
+  );
+  const ordered = [...lanes].sort((a, b) => {
+    const ae = enabledIds.has(a.id) ? 0 : 1;
+    const be = enabledIds.has(b.id) ? 0 : 1;
+    return ae - be;
+  });
+  const rows = [];
+  for (const lane of ordered) {
+    if (!isPlainObject(lane) || typeof lane.id !== "string") continue;
+    if (rows.length >= MAX_CANDIDATES) break;
+    const enabled = enabledIds.has(lane.id);
+    const existingOverride = enabled ? cfg.effectiveOverrides?.[lane.id] ?? {} : {};
+    const probed = await probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFileFn, userEnvValues });
+    rows.push({
+      ...probed.row,
+      // S2：认证说明只用车道表声明的凭据变量名（私有 _comment_auth 等文本不进输出）。
+      authNote: (() => {
+        const wiring = isPlainObject(lane.wiring) ? lane.wiring : {};
+        if (typeof wiring.credentialEnv === "string" && wiring.credentialEnv.length > 0) return wiring.credentialEnv;
+        if (typeof wiring.tokenEnv === "string" && wiring.tokenEnv.length > 0) return wiring.tokenEnv;
+        return null;
+      })(),
+      // S2：kimi token 文件只报在不在（不输出由私有 kimiHome 派生的路径）。
+      readyTokenFile: null,
+      // 已启用行必须标成已启用（渲染层据此不再一律标 ·未启用）。
+      enabled,
+      source: enabled ? "configured" : "lane",
+      enableHint: enabled ? null : laneEnableHint(lane.id, probed.row.requiredKeys),
+    });
+  }
+  return {
+    advisory: RECOMMENDATIONS_ADVISORY,
+    rows,
+    configuredCount: enabledIds.size,
     templateCandidateCount: null,
     templateOmitted: 0,
     privateOmitted: 0,
   };
 }
-
-/**
- * R11-2（决策 0024）：双源矩阵组装。私有 registry 在场且可读时，矩阵 =
- * 已配置有效行（私有 registry 顺序稳定、私有胜显示）在前 + 模板未配置候选
- * （id 不在私有 registry 的模板行；组内沿用 ready-first 既有排序）在后。
- * 行携带 source（"configured"|"template"）；与模板同 id 的已配置行做 drift
- * 比对（闭集 = backend + model.id + reasoning.effort（0044 d′）+ 认证矩阵行
- * modelId（0044 d′，双侧在场才比）——两侧一律 ?? null 读，形状差异 ≠ drift；
- * 0065：seatRole 轴随 0045 §1.2 终局退役——模板/私有声明均不再比对）。总行数 ≤
- * MAX_CANDIDATES（私有先占帽），溢出事实进有界字段（configuredCount/
- * templateCandidateCount/templateOmitted/privateOmitted），展示层只投影。
- *
- * 纯展示零行为：不改 --apply/--endorse-worker 的拒绝/写入语义，不动 registry
- * 校验权威（normalizeAgent），不新增门禁。
- *
- * @param {object} input
- * @param {object} input.template — parsed config/agents.example.json
- * @param {object} input.privateRegistry — parsed private registry JSON
- * @param {object} input.cfg — buildConfiguredFace 结果（复用，不重复探测）
- * @param {{hasCli: Function, hasKeyEnv: Function}} [input.probeEnv]
- * @returns {Promise<{advisory: string, rows: object[], configuredCount: number,
- *   templateCandidateCount: number, templateOmitted: number, privateOmitted: number}>}
- */
-// d′（决定 0044）：行 effort 的稳定读法——优先行字段（buildConfiguredFace 若
-// 投影），缺席时从私有 registry 席位块兜底（模板侧对称读 tpl.reasoning.effort）。
-function rowEffortOf(row, effectiveAgents) {
-  if (typeof row?.effort === "string" && row.effort.length > 0) return row.effort;
-  // b158a 修复一：兜底读**生效条目**（合并启用时四轴来自车道表，不回读私有
-  // 旧 effort——否则车道表改了 effort、私有残留旧值，drift 拿旧值比出假差）。
-  const seat = effectiveAgents?.[row?.id];
-  return isPlainObject(seat) ? seat.reasoning?.effort ?? null : null;
-}
-
-// 0065（0045 §1.2 终局执行）：0062 B9 乙′引入的 seatRoleDriftBetween/
-// seatRoleDriftRows 整轴删除（supersede——模板与私有副本的席位声明均已随
-// seatRole 机制退役，无可比对对象；0024 修订节同步）。
-async function buildDualSourceMatrix({ template, effectiveTemplate, privateRegistry, cfg, probeEnv }) {
-  // b158a 修复一：drift 的模板侧与已配置侧都比**生效形状**——模板候选按车道表
-  // 合并后的形状判定（写出的条目形状本批不变，仍按模板原文）。
-  const tplOf = effectiveTemplate ?? template;
-  const tplAgents = isPlainObject(tplOf?.agents) ? tplOf.agents : {};
-  const privAgents = isPlainObject(privateRegistry?.agents) ? privateRegistry.agents : {};
-  const effectivePrivAgents = isPlainObject(cfg?.effectiveAgents) ? cfg.effectiveAgents : privAgents;
-  // 模板未配置候选 = 模板行 − 私有同 id 行（同 id 含无效条目——已配置不重复列；
-  // 无效条目的修复出口是 C-2 提示行，模板行不顶替入场）。
-  const unconfiguredAgents = {};
-  for (const [id, agent] of Object.entries(tplAgents)) {
-    if (!Object.prototype.hasOwnProperty.call(privAgents, id)) unconfiguredAgents[id] = agent;
-  }
-  const templateCandidates = buildCandidateList({ ...template, agents: unconfiguredAgents });
-  // 模板候选组：ready-first 既有排序 + source "template"（buildRecommendations 默认）。
-  // b158a 修复二：就绪探测用**生效模板**——候选 backend/凭据/token 文件按车道表
-  // 合并后的形状推导（旧实现传原模板，backend 落后时按旧 backend 探测）；写出
-  // 条目形状本批不变，仍用原模板。
-  const tplRec = await buildRecommendations(templateCandidates, tplOf, probeEnv);
-  const configuredShown = cfg.rows.slice(0, MAX_CANDIDATES); // 行生产已 ≤ MAX，双保险
-  const slots = MAX_CANDIDATES - configuredShown.length;
-  const templateShown = tplRec.rows.slice(0, slots);
-  const rows = [];
-  for (const row of configuredShown) {
-    const out = { ...row }; // 已带 source "configured"（buildConfiguredFace 行生产）
-    const tpl = tplAgents[row.id];
-    if (tpl !== undefined) {
-      // 0024(4)：drift 闭集 backend + model.id（形状差异 ≠ drift）。d′（决定
-      // 0044，2026-10-05）扩两维：reasoning.effort（10-05 auditor effort 漏面
-      // 的结构性盲区——旧闭集对此不可见）+ 认证矩阵行 modelId（live①②↔模板③；
-      // 仅当两侧矩阵行都在场才比——缺行是另一事实不在此报）。drift 仍是纯展示
-      // 事实而非错误：模板重定性后 live↔模板滞后是合法状态，本比对把滞后从
-      // "巡检顺带才能发现"变为"改完跑一次 onboarding 立见"。
-      const templateBackend = isPlainObject(tpl) ? tpl.backend ?? null : null;
-      const templateModel = isPlainObject(tpl) ? tpl.model?.id ?? null : null;
-      const templateEffort = isPlainObject(tpl) ? tpl.reasoning?.effort ?? null : null;
-      const privMatrix = Array.isArray(privateRegistry?.certification?.matrix)
-        ? privateRegistry.certification.matrix : [];
-      const tplMatrix = Array.isArray(template?.certification?.matrix)
-        ? template.certification.matrix : [];
-      const privMatrixModel = privMatrix.find((m) => m && m.agentId === row.id)?.modelId ?? null;
-      const tplMatrixModel = tplMatrix.find((m) => m && m.agentId === row.id)?.modelId ?? null;
-      const effortDrift = rowEffortOf(out, effectivePrivAgents) !== templateEffort;
-      const matrixDrift = privMatrixModel !== null && tplMatrixModel !== null && privMatrixModel !== tplMatrixModel;
-      if ((out.backend ?? null) !== templateBackend || (out.model ?? null) !== templateModel || effortDrift || matrixDrift) {
-        out.drift = {
-          templateBackend,
-          templateModel,
-          ...(effortDrift ? { templateEffort } : {}),
-          ...(matrixDrift ? { matrix: { liveModelId: privMatrixModel, templateModelId: tplMatrixModel } } : {}),
-        };
-      }
-    }
-    rows.push(out);
-  }
-  for (const row of templateShown) rows.push(row);
-  return {
-    advisory: RECOMMENDATIONS_ADVISORY,
-    rows,
-    // 有界双源事实（表头句/尾注只是它们的投影）：
-    configuredCount: cfg.validCount,                       // 私有有效行总数（含超帽未显）
-    // M 有界于 MAX_CANDIDATES（buildCandidateList 枚举硬帽——模板入库行 >64 的
-    // 防御形状下尾注如实报"另有 K 名"而不虚构总数；仓内模板 ≤7 行不受影响）。
-    templateCandidateCount: tplRec.rows.length,            // 模板未配置候选总数（含超帽未显）
-    templateOmitted: tplRec.rows.length - templateShown.length,
-    privateOmitted: cfg.validCount - configuredShown.length,
-  };
-}
-
 /**
  * Run the onboarding action and return ONE bounded structured result (the single
  * source for both --json and human output).
  *
+ * 候选来自车道表；--apply 写新格式 laneOverrides（不写模板副本）。
+ *
  * @param {object} input
- * @param {string} [input.agentId] — selected canonical id (undefined ⇒ needs-selection)
- * @param {boolean} [input.apply] — write config/agents.json
- * @param {string} [input.endorseWorker] — write manualOverride:cleared for this id
+ * @param {string} [input.agentId] — 车道 id（undefined ⇒ needs-selection）
+ * @param {boolean} [input.apply] — 写 config/agents.json（新格式）
+ * @param {string} [input.endorseWorker] — 给该车道写 manualOverride:cleared
  * @param {string} [input.installRoot] — trusted WAO install root (snippet paths)
- * @param {string} input.exampleRegistryPath — tracked template path (read)
- * @param {string} input.targetRegistryPath — config/agents.json path (apply write)
- * @param {string} [input.privateRegistryPath] — R10-B：private registry path
- *   (READ-ONLY configured-face load, same shape as exampleRegistryPath; command
- *   layer wires it to targetRegistryPath). Absent/unreadable → readiness block
- *   stays on the template face (unreadable additionally annotates the source).
- * @param {string} input.reliabilitySummaryPath — runs/reliability-summary.json path
- * @param {{hasCli: Function, hasKeyEnv: Function}} [input.probeEnv] — injected
- *   environment probe for the advisory recommendations (see buildRecommendations);
- *   omitted ⇒ every probe reads as "unknown" (no probing of any kind).
- * @param {Object<string, string>} [input.dispatchHolds] — 决定 0090：车道表的暂停说明
- *   {laneId: 原话}（命令层从车道表读出后注入）；会审就绪块不把这些车道算作候选。
- * @param {{readFile: Function, writeFile: Function, rename: Function, existsSync: Function, unlink: Function, mkdir: Function}} input.fs
- *   injectable filesystem (default bindings are wired by the command layer).
- *   `mkdir` is recursive-parent creation used only by the atomic write.
+ * @param {object} input.lanesDoc — 车道表（loadLanesConfig 产物；一次请求一份）
+ * @param {string} input.targetRegistryPath — config/agents.json 路径
+ * @param {string} input.reliabilitySummaryPath — runs/reliability-summary.json
+ * @param {{hasCli: Function, hasKeyEnv: Function}} [input.probeEnv]
+ * @param {Object<string, string>} [input.dispatchHolds]
+ * @param {object} [input.fs] — 读面与文件探测注入（readFile/existsSync/isFile/statSync），写盘经 writer
+ * @param {object} [input.writer] — 写盘器注入（缺省 registryFileWrite 的同账号实现）
+ * @param {{nowFn?: Function, userEnvReader?: Function}} [input.writeOptions]
  * @returns {Promise<object>} bounded structured result
  */
 export async function runOnboarding({
@@ -895,44 +865,34 @@ export async function runOnboarding({
   apply = false,
   endorseWorker,
   installRoot,
-  exampleRegistryPath,
+  lanesDoc,
   targetRegistryPath,
   reliabilitySummaryPath,
-  privateRegistryPath,
   probeEnv,
   dispatchHolds = {},
-  // b158a：已配置面校验/候选的生效车道表（null = 停用；命令层按配对规则显式
-  // 传入）。启用时车道键条目按合并后的生效形状过 normalizeAgent——私有条目缺
-  // 四轴合法（轴来自 config/lanes.json）。表不可用（合并抛错）按私有原文降级
-  // （onboarding 是诊断面，不放大成崩溃）。
-  lanesMergeDoc = null,
-  fs,
+  fs: injectedFs,
+  writer: injectedWriter,
+  writeOptions = {},
 } = {}) {
-  const _fs = fs;
+  const _fs = injectedFs ?? { readFile, existsSync: existsSyncReal, writeFile, rename, unlink, mkdir };
+  // 本机值探测统一用「真实文件」语义（同名目录不算）。
+  const isFileFn = isFileProbe(_fs);
+  // 承重变量的 User 作用域预读（异步）：与矩阵、选中后的探测共用同一份。
+  const userEnvReader = writeOptions.userEnvReader ?? null;
+  const userEnvValues = new Map();
+  for (const declared of [...(LOAD_BEARING_ENV_BY_BACKEND.values())].flat()) {
+    if (!userEnvValues.has(declared.name)) {
+      try { userEnvValues.set(declared.name, typeof userEnvReader === "function" ? await userEnvReader(declared.name) : undefined); }
+      catch { userEnvValues.set(declared.name, undefined); }
+    }
+  }
   const snippet = buildMcpSnippet({ installRoot });
-
-  // R6-C: the recommendations matrix starts EMPTY (zero probes). It is filled
-  // once the template parses; every outcome from the first return on carries the
-  // same object through `finalize` — including refused/error — like acceptance.
   let recommendations = emptyRecommendations();
-  // R10-B: 面板状态（face/rows/configuredCount/sourceUnreadable）——readiness 块
-  // 与 --json 的 panelReadiness/panelFace 加性字段同源（finalize 单点投影）。
-  // 默认模板面 + 空行（模板不可读的早期返回也走它：整块不打印，行为不变）。
-  let panelState = {
-    face: "template",
-    rows: [],
-    configuredCount: null,
-    invalidCount: 0,
-    sourceUnreadable: false,
-  };
+  let panelState = { face: "lane", rows: [], configuredCount: null, invalidCount: 0, sourceUnreadable: false };
   const finalize = (partial) => baseResult({ ...partial, recommendations, panelState, dispatchHolds });
 
-  // Read + parse the tracked template first. The candidate list (shown even in a
-  // bare preview) is derived from it, and every selection is validated against it.
-  let template;
-  try {
-    template = JSON.parse(await _fs.readFile(exampleRegistryPath, "utf8"));
-  } catch {
+  const lanesUsable = lanesDoc?.ok === true && lanesDoc.sha256 !== null;
+  if (!lanesUsable) {
     return finalize({
       outcome: "error",
       selected: false,
@@ -942,47 +902,87 @@ export async function runOnboarding({
       mcpSnippet: snippet,
       certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
       writes: { registry: false, endorsement: false },
-      reason: "could not read or parse the tracked template",
+      reason: "config/lanes.json is missing or invalid — fix the lane table first",
     });
   }
-  // b158a 修复一：模板候选/探测/校验按车道表合并后的**生效形状**判定（模板原文
-  // 的四轴是残留——车道表才是唯一出处）；--apply 写出的条目形状本批不变，仍按
-  // 模板原文（去四轴留到 158b）。
-  const effectiveTemplate = mergeRawRegistryDoc(template, lanesMergeDoc);
-  const candidates = buildCandidateList(effectiveTemplate);
+  const laneEntries = (Array.isArray(lanesDoc.lanes) ? lanesDoc.lanes : [])
+    .filter((l) => isPlainObject(l) && typeof l.id === "string");
+  const candidates = buildCandidateList({ agents: Object.fromEntries(laneEntries.map((l) => [l.id, l])) });
 
-  // R10-B: 私有 registry 面加载（只读、注入 fs；永不 throw）。present+readable
-  // → readiness 块输入行切到已配置面（同一 engine、同一探测实现；R10-C C-2：
-  // 每条 entry 先过共享校验权威 normalizeAgent，无效条目剔除并计数，绝不以
-  // "真实状态以它为准"的口径渲染被拒条目）且矩阵切双源（R11-2 决策 0024）；
-  // absent → 模板面（既有行为不变）；unreadable → 模板面 + 标注来源不可读
-  // （不阻塞主流程）。加载在行生产之前：readable 时不再生产模板全量行（双源
-  // 矩阵自带模板候选组），总探测界不变（≤8 CLI + ≤2N key，仍是常数界）。
-  const privateLoad = await loadPrivateRegistry(privateRegistryPath, _fs);
+  // 写方串行化从**读之前**开始（锁内读）；旁路忽略检查也在建锁之前（与迁移一致）。
+  let lockPath = null;
+  try {
+    if (apply) {
+      const earlyStamp = (writeOptions.nowFn ?? (() => new Date()))().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+      const earlyIgnore = sidecarIgnoreVerdicts(targetRegistryPath, earlyStamp);
+      if (!earlyIgnore.ok) {
+        return finalize({
+          outcome: "error", selected: false, needsSelection: false, candidates: [], registry: null,
+          mcpSnippet: snippet,
+          certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
+          writes: { registry: false, endorsement: false },
+          reason: "旁路文件（锁/临时名/备份）在工作树内不被 .gitignore 覆盖——拒绝写盘",
+        });
+      }
+      try {
+        lockPath = acquireRegistryWriteLock(targetRegistryPath);
+      } catch (error) {
+        return finalize({
+          outcome: "refused", selected: false, needsSelection: false, candidates: [], registry: null,
+          mcpSnippet: snippet,
+          certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
+          writes: { registry: false, endorsement: false },
+          reason: String(error?.code === "ELOCKED"
+            ? "another onboarding/migration writer holds the registry lock — retry after it finishes"
+            : "could not acquire the registry write lock"),
+        });
+      }
+    }
+  const privateLoad = await loadPrivateRegistryDoc(targetRegistryPath, _fs);
+  // L4：本次请求实际用的车道表原文只读一次——解析与起点 SHA 用同一份字节。
+  const lanesRawStart = (() => {
+    try { return typeof lanesDoc?.path === "string" ? readFileSync(lanesDoc.path, "utf8") : null; } catch { return null; }
+  })();
+  const lanesShaStart = lanesRawStart === null ? null : sha256OfRaw(lanesRawStart);
+  const initiallyAbsent = privateLoad.status === "absent";
+  let cfg = { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: null, legacyFormat: false };
   if (privateLoad.status === "readable") {
-    const cfg = await buildConfiguredFace(privateLoad.registry, probeEnv, lanesMergeDoc);
-    panelState = { face: "configured", rows: cfg.rows, configuredCount: cfg.count, invalidCount: cfg.invalidCount, sourceUnreadable: false };
-    recommendations = await buildDualSourceMatrix({ template, effectiveTemplate, privateRegistry: privateLoad.registry, cfg, probeEnv });
-  } else {
-    // R6-C: advisory lane matrix + environment fit, derived from the template rows
-    // + the INJECTED probe. Bounded (≤4 CLI probes + ≤N key probes, memoized per
-    // unique name); probe failures degrade to "unknown" and never throw.
-    recommendations = await buildTemplateFaceRecommendations(candidates, effectiveTemplate, probeEnv);
-    panelState = { face: "template", rows: recommendations.rows, configuredCount: null, invalidCount: 0, sourceUnreadable: privateLoad.status === "unreadable" };
+    cfg = await buildConfiguredFace(privateLoad.doc, probeEnv, lanesDoc);
+    panelState = {
+      face: "configured", rows: cfg.rows, configuredCount: cfg.count,
+      invalidCount: cfg.invalidCount, sourceUnreadable: false,
+    };
+  }
+  recommendations = await buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues });
+  if (privateLoad.status !== "readable") {
+    // 车道表面：面板行=车道表全部车道（本机未启用也列出；就绪按车道 wiring 探测）。
+    panelState = {
+      face: "lane", rows: recommendations.rows, configuredCount: null,
+      invalidCount: 0, sourceUnreadable: privateLoad.status === "unreadable",
+    };
   }
 
-  // Endorsement contract: requires an EXPLICIT, MATCHING selection. Checked before
-  // the needs-selection branch so a bare --endorse-worker never reaches selection,
-  // and before any write so a mismatch never mutates the summary.
+  // 旧格式注册表：拒绝并给迁移命令（不猜测、不重建、不写入）。
+  if (privateLoad.status === "readable" && cfg.legacyFormat) {
+    const status = migrationStatus(privateLoad.doc, lanesDoc);
+    return finalize({
+      outcome: "refused",
+      selected: false,
+      needsSelection: true,
+      candidates,
+      registry: null,
+      mcpSnippet: snippet,
+      certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
+      writes: { registry: false, endorsement: false },
+      reason: migrationGuidance({ status, doc: privateLoad.doc, registryPath: targetRegistryPath }),
+    });
+  }
+
   const wantEndorse = endorseWorker !== undefined;
   if (wantEndorse) {
     if (!agentId) {
       return finalize({
-        outcome: "refused",
-        selected: false,
-        needsSelection: false,
-        candidates,
-        registry: null,
+        outcome: "refused", selected: false, needsSelection: false, candidates, registry: null,
         mcpSnippet: snippet,
         certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
         writes: { registry: false, endorsement: false },
@@ -991,161 +991,191 @@ export async function runOnboarding({
     }
     if (endorseWorker !== agentId) {
       return finalize({
-        outcome: "refused",
-        selected: false,
-        needsSelection: false,
-        candidates,
-        registry: null,
-        mcpSnippet: snippet,
-        certification: certificationGuidance(agentId, false),
+        outcome: "refused", selected: false, needsSelection: false, candidates, registry: null,
+        mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
         writes: { registry: false, endorsement: false },
         reason: "endorse worker id must exactly match the selected agent id",
       });
     }
   }
 
-  // No selection ⇒ bounded preview, needs-selection, zero writes (candidates shown).
   if (!agentId) {
     return finalize({
-      outcome: "needs-selection",
-      selected: false,
-      needsSelection: true,
-      candidates,
-      registry: null,
+      outcome: "needs-selection", selected: false, needsSelection: true, candidates, registry: null,
       mcpSnippet: snippet,
       certification: { strictCommand: null, endorseAvailable: false, endorsed: false },
       writes: { registry: false, endorsement: false },
-      reason: "no --agent <id> given: mutation requires an explicit selection (preview shows candidates)",
+      reason: "no --agent <lane> given: mutation requires an explicit selection (preview shows lane candidates)",
     });
   }
 
-  // Build + validate the one-worker registry through the EXISTING authority.
-  // An unknown id (or invalid template data) fails here, fixed safe, before writes.
-  let registry;
-  try {
-    registry = buildMinimalRegistry({ template, agentId });
-    // Re-validate the built entry through the shared normalizer (no second
-    // validator). b158a 修复一：按**车道表合并后的形状**判定——模板条目四轴已
-    // 是残留（车道表才是唯一出处）；写出的条目形状本批不变。
-    normalizeAgent(agentId, effectiveTemplate.agents?.[agentId] ?? registry.agents[agentId]);
-  } catch (err) {
-    // Fixed safe projection: OnboardingError carries a fixed safe message; any
-    // other (raw parser/normalizer) exception is projected to a fixed string.
-    // Never echo raw err.message — it may carry paths/internal detail.
-    const reason = err instanceof OnboardingError
-      ? err.message
-      : "registry normalization rejected the built entry";
+  // 选择校验 + 本机值核实（只写核实过的值；缺就拒绝并点名键）。
+  // 本机值探测统一走 factory 的通用能力：合成出生效条目（车道 wiring + 已有覆盖）
+  // 后交给它，共享层不按后端名字分支。
+  const laneEntry = (Array.isArray(lanesDoc.lanes) ? lanesDoc.lanes : []).find((l) => isPlainObject(l) && l.id === agentId) ?? null;
+  const existingOverride = isPlainObject(privateLoad.doc?.laneOverrides?.[agentId])
+    ? privateLoad.doc.laneOverrides[agentId]
+    : {};
+  const composedEntry = laneEntry ? composeLaneEntry(laneEntry, existingOverride) : {};
+  // 承重环境变量声明表在 application 层（工厂不向上 import 应用层）：这里按车道
+  // backend 取声明，预先异步读一次 User 作用域，再把同步解析器注入通用探测能力。
+  const loadBearingEnvDecls = LOAD_BEARING_ENV_BY_BACKEND.get(laneEntry?.backend) ?? [];
+
+  const machineProbe = laneEntry
+    ? probeMachineWiring(composedEntry, {
+      isFileFn,
+      processEnv: process.env,
+      loadBearingEnvDecls,
+      resolveLoadBearingEnvFull,
+      userEnvValues,
+    })
+    : null;
+  const plan = planLaneOnboarding({
+    lanesDoc,
+    agentId,
+    existingDoc: privateLoad.status === "readable" ? privateLoad.doc : null,
+    machineProbe,
+  });
+  const machineWiring = {
+    unreadyNames: Array.isArray(machineProbe?.unreadyNames) ? [...machineProbe.unreadyNames] : [],
+  };
+  if (!plan.ok) {
     return finalize({
-      outcome: "refused",
-      selected: false,
-      needsSelection: false,
-      candidates,
-      registry: null,
-      mcpSnippet: snippet,
-      certification: certificationGuidance(agentId, false),
+      outcome: "refused", selected: false, needsSelection: false, candidates, registry: null,
+      mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
       writes: { registry: false, endorsement: false },
-      reason,
+      reason: plan.reason,
     });
   }
+  // 结果对象只给车道 id / 写入键名 / 路径 / 计数——绝不带 plan.doc
+  // 或任何条目值（JSON 与人读同源）。
+  const planSummary = buildPlanSummary(plan);
 
-  // Preview (no apply, no endorse) ⇒ zero writes.
   if (!apply && !wantEndorse) {
     return finalize({
-      outcome: "previewed",
-      selected: true,
-      needsSelection: false,
-      candidates,
-      registry,
-      mcpSnippet: snippet,
-      certification: certificationGuidance(agentId, false),
-      writes: { registry: false, endorsement: false },
-      reason: null,
+      outcome: "previewed", selected: true, needsSelection: false, candidates, registry: null,
+      plan: planSummary,
+      mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+      writes: { registry: false, endorsement: false }, reason: null, machineWiring,
     });
   }
 
-  // From here on at least one mutation is requested.
   const writes = { registry: false, endorsement: false };
-
-  // --apply: refuse any existing final registry byte-for-byte (no overwrite).
   if (apply) {
-    if (_fs.existsSync(targetRegistryPath)) {
+    if (privateLoad.status === "unreadable") {
       return finalize({
-        outcome: "refused",
-        selected: true,
-        needsSelection: false,
-        candidates,
-        registry,
-        mcpSnippet: snippet,
-        certification: certificationGuidance(agentId, false),
-        writes: { registry: false, endorsement: false },
-        reason: "a private config/agents.json already exists — onboarding never overwrites an existing registry; delete the copy and re-run --apply to get the generated single-worker version",
+        outcome: "error", selected: true, needsSelection: false, candidates, registry: null,
+        plan: planSummary,
+        mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+        writes, reason: "existing config/agents.json is unreadable — left unchanged",
       });
     }
-    try {
-      await atomicWriteJson(targetRegistryPath, registry, _fs);
-      writes.registry = true;
-    } catch {
-      // Fixed safe projection: the raw write/rename error (paths, OS code,
-      // credential-bearing paths) never crosses the boundary. atomicWriteJson
-      // already removed the temp file; the final registry was never created.
-      return finalize({
-        outcome: "error",
-        selected: true,
-        needsSelection: false,
-        candidates,
-        registry,
-        mcpSnippet: snippet,
-        certification: certificationGuidance(agentId, false),
-        writes: { registry: false, endorsement: false },
-        reason: "could not write the private registry",
-      });
+    // 已启用：跳过注册表写入；若同时请求背书，背书照常进行（见下方 wantEndorse）。
+    // 写前判定（与一次性迁移同一个函数）：已迁完才允许 onboarding 追加。
+    if (plan.added && privateLoad.status === "readable") {
+      const status = migrationStatus(privateLoad.doc, lanesDoc);
+      if (!status.migrated) {
+        return finalize({
+          outcome: "refused", selected: true, needsSelection: false, candidates, registry: null,
+          plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes,
+          reason: migrationGuidance({
+            status,
+            doc: privateLoad.doc,
+            registryPath: targetRegistryPath,
+          }),
+        });
+      }
+      // 形状：agents / laneOverrides 不是对象就拒绝，绝不改写成对象。
+      for (const key of ["laneOverrides", "agents"]) {
+        if (Object.prototype.hasOwnProperty.call(privateLoad.doc, key) && !isPlainObject(privateLoad.doc[key])) {
+          return finalize({
+            outcome: "refused", selected: true, needsSelection: false, candidates, registry: null,
+            plan: planSummary,
+            mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+            writes, reason: `config/agents.json 的 ${key} 不是对象——拒绝改写（先修配置或跑 registry validate）`,
+          });
+        }
+      }
+      if (!rewritesLosslessly(privateLoad.raw, privateLoad.doc)) {
+        return finalize({
+          outcome: "refused", selected: true, needsSelection: false, candidates, registry: null,
+          plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes,
+          reason: "config/agents.json 里有整份重写会改变写法的值（重复键/数字写法/转义写法）——拒绝改写（先手工修）",
+        });
+      }
     }
-    // R10-B 谎言修复：写入成功后磁盘上的私有 registry 即本次生成的单 worker
-    // registry——后续任何结果（applied 或 endorse 阶段失败）的 readiness 块都以
-    // 它为已配置面（不再显示 7 人模板的"三席可用"）。用内存中的 registry 等价
-    // 于重读磁盘（内容逐字节一致），避免第二次读窗口。
-    const cfg = await buildConfiguredFace(registry, probeEnv);
-    // invalidCount is structurally 0 here: the built entry already passed
-    // normalizeAgent above (the shared authority), so the fresh configured
-    // face never carries a dropped-entry note.
-    panelState = { face: "configured", rows: cfg.rows, configuredCount: cfg.count, invalidCount: cfg.invalidCount, sourceUnreadable: false };
+    if (plan.added) {
+      // 改后校验与 registry validate 同一套（块级 + 逐条硬校验 + 角色合同文件）。
+      // S2：拒绝原因只给条目 id 与字段名（不接错误原文/值）。
+      const validationProblems = validatePlannedRegistry(plan.doc, lanesDoc, targetRegistryPath);
+      if (validationProblems.length > 0) {
+        return finalize({
+          outcome: "refused", selected: true, needsSelection: false, candidates, registry: null,
+          plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes, reason: "registry validate 同口径校验未过：" + validationProblems.slice(0, 3).join("；"),
+        });
+      }
+      const nextContent = JSON.stringify(plan.doc, null, 2) + "\n";
+      const stamp = (writeOptions.nowFn ?? (() => new Date()))().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+      // 所有写盘都经过注入的写方（缺省 = 与迁移同一套护栏的实现）。测试据此模拟
+      // 写失败；不再保留"接收但不用"的注入参数。
+      const writer = injectedWriter ?? defaultOnboardingWriter;
+      let backupPath = null;
+      try {
+        const outcome = writer({
+          registryPath: targetRegistryPath,
+          rawBefore: privateLoad.status === "readable" ? privateLoad.raw : null,
+          nextContent,
+          stamp,
+          lanesRawStart,
+          lanesPath: typeof lanesDoc?.path === "string" ? lanesDoc.path : null,
+          initiallyAbsent,
+        });
+        backupPath = outcome?.backupPath ?? null;
+        writes.registry = true;
+      } catch (error) {
+        return finalize({
+          outcome: "error", selected: true, needsSelection: false, candidates, registry: null,
+          plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes: { registry: false, endorsement: false },
+          backupPath: error?.backupPath ?? backupPath,
+          reason: backupPath
+            ? `could not write the private registry (previous file untouched; backup: ${backupPath}; retry: npm run cli -- wao onboarding --agent ${agentId} --apply)`
+            : "could not write the private registry (safe write refused or failed; the previous file is untouched)",
+        });
+      }
+    }
+    const cfg = await buildConfiguredFace(plan.doc, probeEnv, lanesDoc);
+    panelState = {
+      face: "configured", rows: cfg.rows, configuredCount: cfg.count,
+      invalidCount: cfg.invalidCount, sourceUnreadable: false,
+    };
+    recommendations = await buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues });
   }
 
-  // --endorse-worker: amend the reliability summary, preserving everything else.
   if (wantEndorse) {
     let existingSummary = null;
     if (_fs.existsSync(reliabilitySummaryPath)) {
-      // Fail closed: an EXISTING summary that cannot be read or parsed as the
-      // expected JSON object is left byte-for-byte intact with ZERO writes — we
-      // never overwrite or "repair" a file we cannot understand (no mkdir, no
-      // temp, no rename). Only a GENUINELY ABSENT path later proceeds to create
-      // a new minimal summary. Fixed safe reason; never echo read/parse detail.
       try {
         existingSummary = JSON.parse(await _fs.readFile(reliabilitySummaryPath, "utf8"));
       } catch {
         return finalize({
-          outcome: "error",
-          selected: true,
-          needsSelection: false,
-          candidates,
-          registry,
-          mcpSnippet: snippet,
-          certification: certificationGuidance(agentId, false),
-          writes, // registry may already be written; report truthfully; summary untouched
-          reason: "existing reliability summary is unreadable; left unchanged",
+          outcome: "error", selected: true, needsSelection: false, candidates, registry: null, plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes, reason: "existing reliability summary is unreadable; left unchanged",
         });
       }
       if (!isPlainObject(existingSummary)) {
         return finalize({
-          outcome: "error",
-          selected: true,
-          needsSelection: false,
-          candidates,
-          registry,
-          mcpSnippet: snippet,
-          certification: certificationGuidance(agentId, false),
-          writes,
-          reason: "existing reliability summary is not a valid summary object; left unchanged",
+          outcome: "error", selected: true, needsSelection: false, candidates, registry: null, plan: planSummary,
+          mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+          writes, reason: "existing reliability summary is not a valid summary object; left unchanged",
         });
       }
     }
@@ -1154,34 +1184,118 @@ export async function runOnboarding({
       await atomicWriteJson(reliabilitySummaryPath, amended, _fs);
       writes.endorsement = true;
     } catch {
-      // Fixed safe projection: the raw write/rename error never crosses the
-      // boundary. atomicWriteJson already removed the temp; an existing summary
-      // (if any) was never touched.
       return finalize({
-        outcome: "error",
-        selected: true,
-        needsSelection: false,
-        candidates,
-        registry,
-        mcpSnippet: snippet,
-        certification: certificationGuidance(agentId, false),
-        writes, // registry may already be written; report truthfully
-        reason: "could not write the reliability summary",
+        outcome: "error", selected: true, needsSelection: false, candidates, registry: null, plan: planSummary,
+        mcpSnippet: snippet, certification: certificationGuidance(agentId, false),
+        writes, reason: "could not write the reliability summary",
       });
     }
   }
 
   return finalize({
-    outcome: "applied",
-    selected: true,
-    needsSelection: false,
-    candidates,
-    registry,
-    mcpSnippet: snippet,
-    certification: certificationGuidance(agentId, wantEndorse),
-    writes,
-    reason: null,
+    outcome: writes.registry || writes.endorsement ? "applied" : "already-enabled",
+    selected: true, needsSelection: false, candidates, registry: null,
+    plan: planSummary,
+    mcpSnippet: snippet, certification: certificationGuidance(agentId, wantEndorse),
+    writes, reason: null, machineWiring,
   });
+  } finally {
+    releaseRegistryWriteLock(lockPath);
+  }
+}
+
+/** 结果里的写入计划摘要（只有 id/键名/路径/计数，不含任何配置值）。 */
+function buildPlanSummary(plan) {
+  if (!plan?.ok) return null;
+  const overrides = isPlainObject(plan.doc?.laneOverrides) ? plan.doc.laneOverrides : {};
+  return {
+    laneIds: [plan.laneId],
+    added: plan.added === true,
+    writtenKeys: isPlainObject(plan.override) ? Object.keys(plan.override).sort() : [],
+    laneOverrideKeys: isPlainObject(overrides[plan.laneId]) ? Object.keys(overrides[plan.laneId]).sort() : [],
+    laneOverrideCount: Object.keys(overrides).length,
+    agentsCount: isPlainObject(plan.doc?.agents) ? Object.keys(plan.doc.agents).length : 0,
+  };
+}
+
+/** 改后校验：registry validate 同一套（块级 + 逐条 + 角色合同文件）。
+ * 失败只回**条目 id**（转义后）与固定指引；具体原因由用户跑 registry validate 查看
+ *（诊断命令允许显示原因；这里不接错误原文/配置值）。 */
+function validatePlannedRegistry(doc, lanesDoc, registryPath) {
+  const out = [];
+  const guidance = `详细原因用 npm run cli -- registry validate --registry "${escapeControlChars(registryPath)}" 查看`;
+  const block = validateRegistryBlocks(doc, lanesDoc);
+  if (block.issues.length > 0) out.push("注册表块级配置错误——" + guidance);
+  let handle = null;
+  try { handle = registryFromDoc(doc, lanesDoc); } catch {
+    return [...out, "注册表合成失败——" + guidance];
+  }
+  for (const [id, entry] of handle.effectiveEntries()) {
+    const role = validateEntryWithRole(id, entry);
+    if (role.issues.length > 0) out.push(escapeControlChars(id));
+  }
+  if (out.length > 0) out.push(guidance);
+  return out;
+}
+
+/**
+ * 迁移指引：按 migrationStatus 的具体原因给对应文案——旧格式给带实际
+ * `--registry "<路径>"` 的迁移命令；新格式自包含条目撞名给改名；只剩残留矩阵行
+ * 给"跑迁移清理"（不出现改名 <agents> 这类提示）。
+ */
+function migrationGuidance({ status, doc, registryPath }) {
+  const hasOverrides = Object.prototype.hasOwnProperty.call(doc, "laneOverrides");
+  if (hasOverrides && status.laneKeysInAgents.length > 0) {
+    return registryMigrationRequiredError(status.laneKeysInAgents, false, registryPath).message;
+  }
+  if (!hasOverrides) {
+    return registryMigrationRequiredError(status.laneKeysInAgents, true, registryPath).message;
+  }
+  const script = `node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --registry "${escapeControlChars(registryPath)}" --apply`;
+  const reasons = [];
+  if (status.laneRows.length > 0) reasons.push("车道矩阵行");
+  if (status.danglingRows.length > 0) reasons.push("悬空矩阵行");
+  if (status.labeledRows.length > 0) reasons.push("带旧 label 的矩阵行");
+  if (status.multiRowAgents.length > 0) reasons.push("同一自包含条目的多行矩阵行");
+  return `registry_config_invalid: 认证矩阵里还有需要清理的行（${reasons.join("、") || "形状问题"}）——运行迁移清理：${script}`;
+}
+
+/** 默认写盘器：与一次性迁移共用同一套护栏（锁/备份/复核/原子替换）。 */
+export function defaultOnboardingWriter({ registryPath, rawBefore, nextContent, stamp, lanesRawStart, lanesPath, initiallyAbsent }) {
+  const backupPath = rawBefore === null || rawBefore === undefined
+    ? null
+    : writeBackupExclusive(registryPath, stamp, Buffer.from(rawBefore, "utf8"), {
+      onCandidate: (candidate, index) => {
+        const check = sidecarIgnoreVerdicts(registryPath, stamp, index);
+        const name = candidate.split(/[\\/]/).pop();
+        const verdict = check.verdicts.find((v) => v.name === name);
+        if (verdict && verdict.verdict !== "ignored") throw new Error("backup name not git-ignored");
+      },
+    });
+  try {
+    atomicReplaceRegistryFileSync(registryPath, nextContent, {
+      beforeRename: () => {
+        if (initiallyAbsent === true) {
+          // S1：读入时不存在、替换前已出现 → 放弃写入，新文件原样保留。
+          if (existsSyncReal(registryPath)) throw new Error("registry appeared during onboarding");
+        } else if (typeof rawBefore === "string") {
+          const nowRaw = readFileSync(registryPath, "utf8");
+          if (sha256OfRaw(nowRaw) !== sha256OfRaw(rawBefore)) throw new Error("registry changed during onboarding");
+        }
+        if (lanesRawStart !== null && typeof lanesPath === "string") {
+          let nowLanes = null;
+          try { nowLanes = readFileSync(lanesPath, "utf8"); } catch { nowLanes = null; }
+          if (nowLanes === null || sha256OfRaw(nowLanes) !== sha256OfRaw(lanesRawStart)) {
+            throw new Error("lane table changed during onboarding");
+          }
+        }
+      },
+    });
+  } catch (error) {
+    error.backupPath = backupPath;
+    throw error;
+  }
+  return { backupPath };
 }
 
 // Assemble the bounded result object (single source for --json + human output).
@@ -1220,7 +1334,10 @@ function baseResult(partial) {
     selected: partial.selected,
     needsSelection: partial.needsSelection,
     candidates: partial.candidates,
-    registry: partial.registry,
+    // JSON 只给安全摘要（没有 plan.doc、没有别的条目值）。
+    registry: null,
+    plan: partial.plan ?? null,
+    backupPath: partial.backupPath ?? null,
     mcpSnippet: partial.mcpSnippet,
     // R5-D: bounded per-host one-line registration EXAMPLES, derived purely
     // from mcpSnippet (single source). Examples, not authority — host flags
@@ -1251,6 +1368,8 @@ function baseResult(partial) {
     panelSourceUnreadable: partial.panelState?.sourceUnreadable ?? false,
     certification: partial.certification,
     writes: partial.writes,
+    // 本机值就绪事实（只报变量名，不打印值）。空表=无未就绪承重变量。
+    machineWiring: partial.machineWiring ?? { unreadyNames: [] },
     reason: partial.reason ?? null,
   };
 }

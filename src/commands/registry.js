@@ -10,11 +10,10 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { normalizeAgent, certMigrationAdvisories, matrixLabelRetirementAdvisories, KNOWN_BACKENDS, unknownBackendGuidance, mergeRawRegistryDoc } from "../registry.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
-// 决定 0108：registry align 的诊断与写侧单一实现在 application/registryAlign.js
+import { certMigrationAdvisories, registryFromDoc, validateRegistryBlocks } from "../registry.js";
+import { validateEntryWithRole } from "../application/registryEntryValidate.js";
+// registry align 的诊断与写侧单一实现在 application/registryAlign.js
 //（commands 只做 I/O：选项收集、路径解析、文本渲染）。
-import { diagnoseRegistryAlignment, applyRegistryAlignment, DEFAULT_TEMPLATE_PATH } from "../application/registryAlign.js";
 // TD-317: registry 键名是磁盘上的不可信数据——validate 输出绝不回显非法键名
 // （换行可在文本输出里伪造一行）。既定做法同 normalizeAgent 的固定文案 throw。
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -23,12 +22,10 @@ import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 // 值里的换行不能再伪造一行。--format json 不变（JSON.stringify 自带转义）。
 import { safeJsonParse, escapeControlChars } from "../safeText.js";
 import { backendCapabilitySnapshot } from "../backends/factory.js";
-import { isSecretEnvName } from "../secretRedaction.js";
 // TD-98 阶段 2a：parseOptions 从 cli.js 抽到 ./shared.js，消除 ESM 循环 import。
-import { parseOptions, lanesDocForCall, lanesMergeDocForCall } from "./shared.js";
+import { parseOptions, lanesDocForCall } from "./shared.js";
 // M9-0: registry list data logic delegated to shared application service.
 import { getRegistryInventory, getCertificationEvidenceInventory } from "../application/registryInventory.js";
-import { loadRoleContract } from "../application/roleContract.js";
 
 // TD-186（2026-09-22）：registry list --cert-evidence 的只读证据详情渲染。
 // 五列（声明 / 组件观测 / 组合结果 / 证据适用性 / 限制与来源）只陈述事实：
@@ -71,10 +68,7 @@ async function registryCommand(args, config) {
     await registryValidateCommand(tail, config);
     return;
   }
-  if (sub === "align") {
-    await registryAlignCommand(tail, config);
-    return;
-  }
+
   const options = parseOptions(args);
   // M9-0: data logic (registry read + summary join + model label) lives in
   // the shared application service. This command only handles I/O: option
@@ -84,18 +78,20 @@ async function registryCommand(args, config) {
   // 车道表：非默认 --registry 时停用（防跨绑，规则同 run 命令；dispatchHold 全为
   // null）。config.lanesDocFn 是测试缝（夹具车道表注入），生产缺省真实表。
   // b158a：lanesMergeDoc 同一配对——启用时清单走生效条目（四轴按车道表合并）。
+  // 一次调用读一次车道表，同一份交给合成器（任何 --registry 都合并；
+  // 不再有"非默认 --registry 停用"的分支）。
+  const lanesDoc = lanesDocForCall(options, config, config?.lanesDocFn);
   const agents = await getRegistryInventory({
     registryPath,
     runDir,
-    lanesDocFn: () => lanesDocForCall(options, config, config?.lanesDocFn),
-    lanesMergeDoc: lanesMergeDocForCall(options, config, config?.lanesDocFn),
+    lanesMergeDoc: lanesDoc,
   });
   // TD-186: opt-in 只读证据详情（默认路径零改动——简表/JSON 契约保持不变）。
   const certEvidence = options.certEvidence === true
     ? await getCertificationEvidenceInventory({
       registryPath,
       runDir,
-      lanesMergeDoc: lanesMergeDocForCall(options, config, config?.lanesDocFn),
+      lanesMergeDoc: lanesDoc,
     })
     : null;
   // F17: --format json 输出机器可读 JSON（dogfood round 4 实证：原接受参数但静默忽略）。
@@ -188,7 +184,7 @@ async function registryValidateCommand(args, config) {
     parsed = safeJsonParse(raw, "registry 文件");
   } catch (e) {
     if (asJson) {
-      console.log(JSON.stringify({ checked: 0, valid: false, agents: [], issues: [e.message] }, null, 2));
+      console.log(JSON.stringify({ checked: 0, valid: false, agents: [], issues: [e.message], infos: [] }, null, 2));
     } else {
       console.log(`✖ ${e.message}`);
     }
@@ -196,31 +192,43 @@ async function registryValidateCommand(args, config) {
     return;
   }
 
-  const agents = parsed.agents ?? {};
-  // b158a：生效车道表（配对规则同 registry list）。启用时车道键条目按合并后的
-  // 生效形状校验/展示（私有条目缺四轴合法——轴来自 config/lanes.json）；表不可
-  // 用即以 lanes_merge_unavailable 拒绝（不回退私有旧四轴——经
-  // effectiveRegistryView 的单一判定，不复制第二份）。非车道键条目与停用时的
-  // 全部条目照旧自包含校验。
-  const lanesMergeDoc = lanesMergeDocForCall(options, config, config?.lanesDocFn);
-  let effectiveAgents;
+  // 本次请求的车道表（一次读一次）+ 注册表两块的归属校验。
+  // 块级配置错误（形状、覆盖里的四轴/认证字段、agents 撞车道 id 的
+  // registry_migration_required、矩阵悬空/多行）与 JSON 解析失败同一早失败面。
+  const lanesDoc = lanesDocForCall(options, config, config?.lanesDocFn);
+  const blockCheck = validateRegistryBlocks(parsed, lanesDoc, { registryPath });
+  let handle = null;
+  let handleError = null;
   try {
-    // b158a 修复一：mergeRawRegistryDoc 收拢（停用=原样；启用=合并后 agents）。
-    effectiveAgents = new Map(Object.entries(mergeRawRegistryDoc({ agents }, lanesMergeDoc).agents));
+    handle = registryFromDoc(parsed, lanesDoc);
   } catch (e) {
-    // lanes_merge_unavailable：与 JSON 解析失败同一早失败面（文本/JSON 各自既有形状）。
+    handleError = e;
+  }
+  // 去重：合成器抛的 registry_migration_required 与块级校验是同一形状（同一文案）。
+  const blockIssues = [...new Set([...blockCheck.issues, ...(handleError ? [handleError.message] : [])])];
+  if (blockIssues.length > 0) {
     if (asJson) {
-      console.log(JSON.stringify({ checked: 0, valid: false, agents: [], issues: [e.message] }, null, 2));
+      console.log(JSON.stringify({ checked: 0, valid: false, agents: [], issues: blockIssues, infos: blockCheck.infos }, null, 2));
     } else {
-      console.log(`✖ ${e.message}`);
+      for (const i of blockIssues) console.log(`✖ ${escapeControlChars(i)}`);
+      for (const i of blockCheck.infos) console.log(`ℹ ${escapeControlChars(i)}`);
     }
     process.exitCode = 1;
     return;
   }
-  const ids = Object.keys(agents);
+  // 退役覆盖（laneOverrides 键不在车道表：这条不生效、可删）是 INFO——不进
+  // valid/退出码，但它必须被说出来（registry validate 与 doctor 都报）。
+  if (!asJson) {
+    for (const i of blockCheck.infos) console.log(`ℹ ${escapeControlChars(i)}`);
+  }
+  const agents = parsed.agents ?? {};
+  // 逐条校验的对象 = 生效条目（启用的车道 + 自包含条目）；车道条目的四轴与默认
+  // 接线来自车道表，注册表只给本机差异。
+  const effectiveAgents = new Map(handle.effectiveEntries());
+  const ids = [...effectiveAgents.keys()];
   if (ids.length === 0) {
     if (asJson) {
-      console.log(JSON.stringify({ checked: 0, valid: true, agents: [] }, null, 2));
+      console.log(JSON.stringify({ checked: 0, valid: true, agents: [], infos: blockCheck.infos }, null, 2));
     } else {
       console.log("⚠  No agents in registry.");
     }
@@ -248,92 +256,20 @@ async function registryValidateCommand(args, config) {
   const agentResults = [];
 
   for (const id of ids) {
-    const agent = agents[id];
-    // b158a：字段校验与展示用生效条目（车道键 + 合并启用时四轴来自车道表）。
+    // 自包含条目读原文（raw 的 _comment*/id/seatRole 等 advisory 只对它们有意义）；
+    // 车道条目没有 raw——生效条目就是它在这份文件里的全部事实。
+    const agent = agents[id] ?? effectiveAgents.get(id);
+    // 字段校验与展示用生效条目（车道条目的四轴与默认接线来自车道表）。
     const effective = agent !== null && typeof agent === "object" && !Array.isArray(agent)
       ? (effectiveAgents.get(id) ?? agent)
       : agent;
-    const issues = [];
-
-    // 0. 条目内容必须是普通对象（磁盘上的不可信数据）。null 会让下面的
-    // agent.backend 读取抛 TypeError、整个命令崩溃——JSON 契约和序号都拿不到；
-    // 数字/字符串/数组读不到字段，只会报出误导的缺字段问题。不是对象 → 记固定
-    // 文案 issue（不回显内容），跳过全部字段
-    // 检查，直接走既有的输出分支（合法键名照常显示 id；非法键名用 1 起序号、
-    // 不回显），命令照常输出并以 exit 1 结束。
-    if (agent === null || typeof agent !== "object" || Array.isArray(agent)) {
-      issues.push("条目内容不是对象");
-    } else {
-      // 1. backend 必填且合法
-      if (!effective.backend) {
-        issues.push("missing backend");
-      } else if (!KNOWN_BACKENDS.includes(effective.backend)) {
-        // TD-161（auditor F3 修复）：issue 携带完整指路（与 normalizeAgent 的
-        // throw 同源 unknownBackendGuidance）——组合错误路径（坏 backend +
-        // 缺 cwd 等）下 normalizeAgent 先抛别的错，issue 若只报坏值会让支持集
-        // 提示彻底消失。纯坏 backend 时第 6 步 catch 会去重，闭集仍只出现一次。
-        issues.push(unknownBackendGuidance(effective.backend));
-      }
-
-      // 2. cwd 必填
-      if (!effective.cwd) {
-        issues.push("missing cwd");
-      }
-
-      // 3. scorecard rules 形状（如有）
-      if (effective.scorecard) {
-        const rules = effective.scorecard.rules ?? {};
-        if (rules.requireCommands !== undefined && !Array.isArray(rules.requireCommands)) {
-          issues.push("scorecard.rules.requireCommands must be an array");
-        }
-        if (rules.requireFiles !== undefined && !Array.isArray(rules.requireFiles)) {
-          issues.push("scorecard.rules.requireFiles must be an array");
-        }
-        if (rules.requireEvidence !== undefined && typeof rules.requireEvidence !== "boolean") {
-          issues.push("scorecard.rules.requireEvidence must be boolean");
-        }
-      }
-
-      // 4. args 形状（如有）
-      if (effective.args !== undefined && !Array.isArray(effective.args)) {
-        issues.push("args must be an array");
-      }
-
-      if (effective.prependArgs !== undefined && !Array.isArray(effective.prependArgs)) {
-        issues.push("prependArgs must be an array");
-      }
-
-      // TD-79：env 字段形状校验（worker 声明的子进程 env 注入，如 PIP_REQUIRE_VIRTUALENV）。
-      // 必须是 {string:string} 对象——key/value 都得是 string（spawn env 契约）。
-      if (effective.env !== undefined) {
-        if (typeof effective.env !== "object" || effective.env === null || Array.isArray(effective.env)) {
-          issues.push("env must be an object");
-        } else {
-          for (const [k, v] of Object.entries(effective.env)) {
-            if (isSecretEnvName(k)) {
-              issues.push(`env.${k} is secret-like; configure an inherited provider credential channel instead`);
-            }
-            if (typeof v !== "string") {
-              issues.push(`env.${k} value must be a string`);
-            }
-          }
-        }
-      }
-
-      // 5. 跑一遍 normalizeAgent 做最终校验（它会 throw 如果有硬错误）
-      try {
-        normalizeAgent(id, effective);
-      } catch (e) {
-        // TD-161 双打印消解 + auditor N1 修复：精确等值比对（重建预期消息）
-        //——不用子串匹配：错误原文会回显用户值（如 waitTimeout 坏值恰含
-        // "has unknown backend" 时子串去重会吞掉真实错误，实测假通过
-        // valid:true）。其余硬错误照常透传。
-        if (e.message !== `Agent ${id} has ${unknownBackendGuidance(effective.backend)}`) {
-          issues.push(e.message);
-        }
-      }
-    }
-
+    // 硬校验与迁移/onboarding 共用同一实现（validateEntryWithRole）：条目形状、
+    // backend 闭集、cwd、scorecard、args/prependArgs/env、normalizeAgent + 角色合同
+    // 文件。validate 显示具体诊断原因；写盘方只显示固定文案。
+    const roleCheck = (agent === null || typeof agent !== "object" || Array.isArray(agent))
+      ? { issues: ["条目内容不是对象"], diagnostics: [], warnings: [] }
+      : validateEntryWithRole(id, effective);
+    const issues = roleCheck.issues;
     checked += 1;
     if (issues.length === 0) {
       const model = effective.model ? `${effective.model.id}` : (effective.backend === "claude-code" ? "claude" : "default");
@@ -362,36 +298,7 @@ async function registryValidateCommand(args, config) {
       // be tampered), and no record at all means no ledger → no advisory. This
       // does not change validate's pass/fail semantics.
       warnings.push(...certMigrationAdvisories(summaryWorkers?.[id]));
-      // 2026-10-02 Lead 体验批（双席会审）：matrix 手术护栏——label 是 caseId 键，
-      // 手改行会让台账旧记录退出矩阵（Lead 当日手改 researcher 行时无任何提示）。
-      // warn-only 不改 valid/退出码；矩阵缺失静默（同 certMigration 纪律）。
-      warnings.push(...matrixLabelRetirementAdvisories(
-        id,
-        parsed?.certification?.matrix,
-        summaryWorkers?.[id],
-      ));
-      // M11-5（TD-89 修复）：声明 supportsRoleContract 的 backend（claude-code/codex
-      // 等）消费 systemPrompt。registry validate 用共享加载器（roleContract.js）
-      // 验证角色文件——缺失/目录/空/超限/非法 UTF-8/NUL 都 fail closed（不再是
-      // warning，而是 ✖ 阻止派发）。
-      if (effective.systemPrompt) {
-        try {
-          // Package C1: loadRoleContract resolves the path relative to the WAO
-          // install root (not cwd), so `registry validate` works from any
-          // target-project directory. Pass the registry-declared path as-is.
-          loadRoleContract(effective.systemPrompt);
-        } catch (e) {
-          const issue = `角色合同无效: ${e.message}`;
-          if (asJson) {
-            agentResults.push({ id, ok: false, issues: [issue], warnings });
-          } else {
-            // TD-318: 报错原文可能携带配置来源值（systemPrompt 路径等）——转义后再进文本行。
-            console.log(`✖ ${id}\t${escapeControlChars(issue)}`);
-          }
-          allOk = false;
-          continue;
-        }
-      }
+
       if (asJson) {
         agentResults.push({ id, ok: true, issues: [], warnings });
       } else {
@@ -403,6 +310,9 @@ async function registryValidateCommand(args, config) {
         }
       }
     } else {
+      // 角色合同等硬错误：registry validate 作为诊断命令显示具体原因；写盘方
+      // （迁移/onboarding）只用固定文案。诊断文本进输出前同样过控制字符转义。
+      const shownIssues = roleCheck.diagnostics.length > 0 ? roleCheck.diagnostics : issues;
       // TD-317: 非法键名的条目绝不回显键名（敏感串进输出、换行在文本模式伪造
       // 一行），改用它在 agents 里的 1 起序号指代。normalizeAgent 的非法 id 检查
       // 在所有字段检查之前（固定文案 throw，src/registry.js），所以这类条目必然
@@ -410,18 +320,18 @@ async function registryValidateCommand(args, config) {
       // 固定文案（不会出现 `Agent <非法键名> ...` 消息）。
       if (isValidCanonicalAgentId(id)) {
         if (asJson) {
-          agentResults.push({ id, ok: false, issues, warnings: [] });
+          agentResults.push({ id, ok: false, issues: shownIssues, warnings: [] });
         } else {
           // TD-318: issues 携带配置来源值（unknown-backend 指路里的 backend、env 键名）——转义。
-          console.log(`✖ ${id}\t${escapeControlChars(issues.join("; "))}`);
+          console.log(`✖ ${id}\t${escapeControlChars(shownIssues.join("; "))}`);
         }
       } else {
         const position = ids.indexOf(id) + 1;
         if (asJson) {
-          agentResults.push({ id: null, position, ok: false, issues, warnings: [] });
+          agentResults.push({ id: null, position, ok: false, issues: shownIssues, warnings: [] });
         } else {
           // TD-318: 序号指代写法保持现状（TD-317）；issues 部分同样过转义。
-          console.log(`✖ #${position}\t键名不是合法 agent id，不回显（本条以 1 起序号指代）\t${escapeControlChars(issues.join("; "))}`);
+          console.log(`✖ #${position}\t键名不是合法 agent id，不回显（本条以 1 起序号指代）\t${escapeControlChars(shownIssues.join("; "))}`);
         }
       }
       allOk = false;
@@ -429,165 +339,12 @@ async function registryValidateCommand(args, config) {
   }
 
   if (asJson) {
-    console.log(JSON.stringify({ checked, valid: allOk, agents: agentResults }, null, 2));
+    // 退役覆盖 INFO 恒在 JSON 里（空数组也带）——自动化不必靠"零条目"分支才能读到。
+    console.log(JSON.stringify({ checked, valid: allOk, agents: agentResults, infos: blockCheck.infos }, null, 2));
   } else {
     console.log(`\n${checked} agent(s) checked, ${allOk ? "all valid" : "has errors"}`);
   }
   if (!allOk) process.exitCode = 1;
-}
-
-// ===== registry align（决定 0108：私有注册表跟随车道表） =====
-//
-// 预览（不带 --apply）：打印三类事实诊断 + 私有文件 SHA-256，零写入；带 --lane
-// 时显示这些车道会改成什么。--apply：必须带至少一个 --lane 与当前文件一致的
-// --expect-sha256——没有"一键全修"；只把所选车道的四轴改成车道表的值、同名
-// 矩阵行只改 modelId；写前逐字节备份（同名已存在就换名，不覆盖），再原子替换。
-// 输出不回显 env 的值（诊断事实只有 id 与轴值）。
-
-/** 轴值渲染（"-"=null，与 validateLanesAgainstRegistry 的展示约定一致）；值过控制字符转义。 */
-function alignAxesLine(axes) {
-  return `backend=${escapeControlChars(axes.backend ?? "-")} model.id=${escapeControlChars(axes.modelId ?? "-")} providerID=${escapeControlChars(axes.providerID ?? "-")} effort=${escapeControlChars(axes.effort ?? "-")}`;
-}
-
-// 非法键名不回显（TD-317 面）：1 起序号指代（registry validate 同款惯例）。
-function alignDisplayId(id, position) {
-  return isValidCanonicalAgentId(id) ? id : `#${position}（键名不是合法 agent id，不回显）`;
-}
-
-// --lane 可重复收集（align 专属：parseOptions 的 --lane 单值语义不动——run 命令仍单值）。
-function collectLaneIds(args) {
-  const ids = [];
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === "--lane") {
-      const next = args[i + 1];
-      if (next && !next.startsWith("--")) {
-        ids.push(next);
-        i += 1;
-      }
-    }
-  }
-  return ids;
-}
-
-const CERT_IMPACT_TEXT = {
-  identity: "换了身份（backend/model.id/providerID 有变，四元组指纹变）——旧认证不再适用；重取证档位按 docs/certification-runbook.md（同 backend 换 model 走 delta，换 backend 全量）",
-  "effort-only": "身份不变，只差 effort——按 docs/certification-runbook.md「lane 变更同步面」④ delta 重取证",
-};
-
-async function registryAlignCommand(args, config) {
-  const options = parseOptions(args);
-  const registryPath = resolve(options.registry ?? config.registry);
-  const laneIds = collectLaneIds(args);
-  const selected = [...new Set(laneIds)];
-  // 车道表：align 的目的就是以本仓库车道表为准修私有注册表，防跨绑停用规则
-  // 不适用；config.lanesDocFn 仍是测试缝（夹具车道表注入）。
-  const lanesDoc = config.lanesDocFn ? config.lanesDocFn() : loadLanesConfig();
-  const templatePath = config.alignTemplatePath ?? DEFAULT_TEMPLATE_PATH;
-  const diag = diagnoseRegistryAlignment({ registryPath, lanesDoc });
-  if (!diag.ok) {
-    if (diag.readError) console.log(`✖ ${diag.readError}: ${escapeControlChars(registryPath)}`);
-    if (diag.syntaxError) console.log(`✖ 私有注册表 JSON 解析失败——${diag.syntaxError}；如实报告，不往下做`);
-    if (diag.sha256) console.log(`SHA-256: ${diag.sha256}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  if (options.apply) {
-    const result = applyRegistryAlignment({
-      registryPath,
-      lanesDoc,
-      templatePath,
-      selectedLaneIds: selected,
-      expectSha256: typeof options.expectSha256 === "string" ? options.expectSha256 : undefined,
-      ...(config.alignNowFn ? { nowFn: config.alignNowFn } : {}),
-    });
-    if (!result.ok) {
-      console.log(`✖ ${escapeControlChars(result.refusal)}`);
-      process.exitCode = 1;
-      return;
-    }
-    for (const c of result.changes) {
-      const display = alignDisplayId(c.id, c.position);
-      const parts = [];
-      if (c.axisChanged) parts.push("四轴已采用车道表接线");
-      if (c.matrixChanged) parts.push("认证矩阵行 modelId 已同步");
-      console.log(`✔ ${display}: ${parts.length > 0 ? parts.join("；") : "已一致（无改动）"}`);
-    }
-    if (result.wrote) {
-      console.log(`备份: ${escapeControlChars(result.backupPath)}（原文件逐字节）`);
-      console.log(`新 SHA-256: ${result.newSha256}`);
-    } else {
-      console.log(`未写盘（${result.message}）`);
-    }
-    return;
-  }
-
-  // ---- 预览（零写入） ----
-  const mismatches = diag.entries.filter((e) => e.state === "wiring-mismatch");
-  const invalid = diag.entries.filter((e) => e.state === "invalid");
-  const matrixOnly = diag.entries.filter((e) => e.state === "aligned" && e.matrixMismatch);
-  console.log("registry align 预览（只读，零写入）");
-  console.log(`私有注册表: ${escapeControlChars(registryPath)}`);
-  console.log(`SHA-256: ${diag.sha256}`);
-  const laneCount = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes.length : 0;
-  console.log(`车道表: ${escapeControlChars(diag.lanesTablePath ?? "(未加载)")}（${laneCount} 条车道）`);
-  if (diag.lanesDocIssues.length > 0) {
-    console.log(`⚠ 车道表结构校验未过（${diag.lanesDocIssues.length} 项）——${escapeControlChars(diag.lanesDocIssues.slice(0, 3).join("；"))}`);
-  }
-  const nothing = diag.lanesTableOk && diag.lanesDocIssues.length === 0
-    && mismatches.length === 0 && invalid.length === 0 && matrixOnly.length === 0
-    && diag.onlyInTable.length === 0 && diag.onlyInRegistry.length === 0;
-  if (nothing) {
-    console.log("私有注册表与车道表一致（无接线不一致、无配置不合法、无新增/退役车道差异）");
-  }
-  if (mismatches.length > 0) {
-    console.log("[私有残留四轴与车道表不同 —— 已不生效，可删（实际生效值以车道表为准）]");
-    for (const e of mismatches) {
-      console.log(`  lane ${alignDisplayId(e.id, e.position)}:`);
-      console.log(`    车道表 ${alignAxesLine(e.laneAxes)}`);
-      console.log(`    注册表 ${alignAxesLine(e.registryAxes)}`);
-      for (const d of e.diffs) {
-        console.log(`    轴 "${d.axis}": 车道表=${escapeControlChars(d.laneValue ?? "-")} ← 注册表=${escapeControlChars(d.registryValue ?? "-")}`);
-      }
-      console.log(`    认证影响: ${CERT_IMPACT_TEXT[e.certImpact]}`);
-      if (e.matrixMismatch) {
-        console.log(`    矩阵行 modelId=${escapeControlChars(e.matrixMismatch.rowModelId ?? "-")} ≠ 车道表 model.id=${escapeControlChars(e.matrixMismatch.laneModelId)}（--apply 时只改矩阵行 modelId）`);
-      }
-      if (selected.includes(e.id)) {
-        console.log(`    将改为: ${alignAxesLine(e.laneAxes)}`);
-      }
-    }
-  }
-  if (diag.onlyInTable.length > 0 || diag.onlyInRegistry.length > 0) {
-    console.log("[与车道表不同但合法]");
-    for (const id of diag.onlyInTable) {
-      console.log(`  lane ${escapeControlChars(id)}: 车道表有、私有注册表没有——用 --lane 派它会被拒；align 不自动添加（照模板同名条目手工添加）`);
-    }
-    for (const id of diag.onlyInRegistry) {
-      console.log(`  lane ${escapeControlChars(id)}: 私有注册表有、车道表没有——车道表已不再提供该车道；默认保留`);
-    }
-  }
-  if (matrixOnly.length > 0) {
-    for (const e of matrixOnly) {
-      console.log(`[矩阵行滞后 —— 接线轴已一致]`);
-      console.log(`  lane ${alignDisplayId(e.id, e.position)}: 矩阵行 modelId=${escapeControlChars(e.matrixMismatch.rowModelId ?? "-")} ≠ 车道表 model.id=${escapeControlChars(e.matrixMismatch.laneModelId)}（--apply --lane ${alignDisplayId(e.id, e.position)} 时只改矩阵行 modelId）`);
-    }
-  }
-  if (invalid.length > 0) {
-    console.log("[配置不合法]");
-    for (const e of invalid) {
-      console.log(`  ${alignDisplayId(e.id, e.position)}: ${escapeControlChars(e.invalidReason)}`);
-    }
-  }
-  if (!diag.lanesTableOk) {
-    console.log("--apply 现在会被拒（车道表结构校验未过，什么都不写）——先修车道表");
-    return;
-  }
-  const hintLanes = selected.length > 0 && selected.every((id) => mismatches.some((e) => e.id === id) || matrixOnly.some((e) => e.id === id))
-    ? selected.map((id) => `--lane ${id}`).join(" ")
-    : "--lane <id>";
-  console.log(`--apply 用法: npm run cli -- registry align ${hintLanes} --apply --expect-sha256 <上面的 SHA-256>`);
-  console.log("（只改点名车道的四轴与同名矩阵行 modelId；本地字段与 _comment* 不动；写前备份到同目录 agents.json.bak-<UTC时间戳>，同名已存在就换名不覆盖）");
 }
 
 export { registryCommand, registryValidateCommand };

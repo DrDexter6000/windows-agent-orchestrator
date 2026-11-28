@@ -37,4 +37,7 @@ scripts/reliability-tmp/
 
 # 用户本地草图/笔记（不入库）
 演示文稿1.pptx
+# 第 160 批：注册表写盘的旁路文件（锁、写盘临时名、逐字节备份）——不得进 git
 config/agents.json.bak-*
+config/agents.json.wao-migrate.lock
+config/agents.json.wao-tmp-*

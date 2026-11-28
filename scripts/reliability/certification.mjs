@@ -12,6 +12,9 @@ import {
   DELTA_DRILLS_WRITE_SANDBOX,
   LEGACY_DELTA_DRILLS,
   declaresWriteSandbox,
+  // 生效矩阵取数单一实现（句柄或 {agents, certification} 文档）——
+  // 发布范围派生不再从原始注册表读车道行。
+  effectiveMatrixSource,
 } from "./matrix.mjs";
 // ADR-0032 §8：检查结果五态（checkStates 是两层共用的纯词汇模块，不是组件层
 // 专用——组合层消费的是"检查状态"这一中立概念，不 import 任何组件层代码）。
@@ -263,27 +266,38 @@ export function summarizeCertification(caseResults = [], options = {}) {
 // 解决"单跑 --agent X 覆盖掉其他 worker 认证结果"的数据完整性缺口：
 // summarizeCertification 只吃本次 case，不读磁盘；调用方需先用本函数把上次 summary 的 cases
 // 与本次合并，再 summarize。
-// 语义：以 caseId 为键，本次 fresh 覆盖同 caseId 的旧 case（重认证刷新），
-// 未重跑的旧 case 保留（不丢失）。全新 caseId 追加到末尾。
+// 语义（键 = agentId + caseId，方案会审第 2 轮）：同一 agent 的同一
+// case 由本次覆盖（重认证刷新），未重跑的旧 case 保留（不丢失）；全新键追加到
+// 末尾。历史记录里**别的 agent** 用过的同名 caseId（典型：试验条目的旧 label
+// 恰好等于某车道 id）不被覆盖——跨 agent 撞名不再互相踩。
 // 纯函数（不碰磁盘），便于测试。prior/fresh 任一为空均安全。
+function ledgerCaseKey(entry) {
+  const agentId = typeof entry?.agentId === "string" ? entry.agentId : "";
+  const caseId = typeof entry?.caseId === "string" ? entry.caseId : "";
+  return `${agentId}\u0000${caseId}`;
+}
+
 export function mergeCaseResults(priorCases = [], freshCases = []) {
-  const freshIds = new Set(freshCases.map((c) => c.caseId));
-  const retained = priorCases.filter((c) => !freshIds.has(c.caseId));
+  const freshKeys = new Set(freshCases.map((c) => ledgerCaseKey(c)));
+  const retained = priorCases.filter((c) => !freshKeys.has(ledgerCaseKey(c)));
   return [...retained, ...freshCases];
 }
 
 // TD-87 清算（2026-08-20，Owner 批准）：修剪已退出认证矩阵的僵尸 caseId。
-// 背景：mergeCaseResults 以 caseId 为键只覆盖不清理——matrix 行的 label 改名后，
-// 旧 label 的 case（典型：kimi 旧标签的历史 conditional）永远滞留，worker 级
-// 最差聚合被陈年记录拖累（coder_mm 曾因此 4 case 里 3 个僵尸 conditional）。
-// 规则：currentRows 为当前矩阵行（{agentId, label}）——prior case 满足以下任一
-// 即保留：(a) caseId 仍在矩阵 labels 里；(b) 其 agentId 不在矩阵 agentIds 里
-// （未被当前矩阵覆盖的 agent——如 legacy/孤儿记录——scope 之外不动）。
+// 背景：mergeCaseResults 只覆盖不清理——matrix 行的 caseId 改名后，旧 caseId 的
+// 历史 case（典型：kimi 旧标签的历史 conditional）永远滞留，worker 级最差聚合被
+// 陈年记录拖累（coder_mm 曾因此 4 case 里 3 个僵尸 conditional）。
+// 规则（按 agent 限定，键 = agentId + caseId）：currentRows 为**本轮
+// 重跑**的矩阵行（{agentId, caseId}）——prior case 满足以下任一即保留：
+// (a) (agentId, caseId) 仍在本轮行里；(b) 其 agentId 不在本轮行里（未被本轮覆盖
+// 的 agent——如 legacy/孤儿记录，或别的车道本轮没跑——scope 之外不动）。
+// 注意：清理只吃本轮重跑的行，发布范围才用完整生效矩阵——把全量矩阵交给清理会
+// 扫掉其他车道尚未重跑的旧记录。
 // 纯函数；与 mergeCaseResults 组合使用（调用方先 prune 再 merge）。
 export function pruneStaleCases(priorCases = [], currentRows = []) {
-  const labels = new Set(currentRows.map((r) => r?.label).filter(Boolean));
+  const keys = new Set(currentRows.map((r) => ledgerCaseKey(r)).filter((k) => !k.startsWith("\u0000")));
   const agentIds = new Set(currentRows.map((r) => r?.agentId).filter(Boolean));
-  return priorCases.filter((c) => labels.has(c.caseId) || !agentIds.has(c.agentId));
+  return priorCases.filter((c) => keys.has(ledgerCaseKey(c)) || !agentIds.has(c.agentId));
 }
 
 
@@ -375,10 +389,12 @@ function caseInMatrixScope(c, matrixAgentIds, matrixLaneKeys) {
  * 0046 ⑨：从注册表派生矩阵 scope（agentId 集 + 车道指纹集）。行指向不在册 lane
  * 时跳过（与 run-reliability 的 dropped 裁剪同语义）。runner/resummarize 共用，
  * 防 --agent 过滤缩表（必须取全量矩阵，不可用 onlyAgent 过滤后的行集）。
+ * 输入是 readRegistry 句柄时，行来自生效认证矩阵（车道 case 由车道表
+ * 推出 + 自包含条目的行），条目来自生效条目——新格式下车道没有原始矩阵行，旧
+ * 实现会发布出 0 条 worker。
  */
 export function matrixScopeFromRegistry(registry) {
-  const rows = Array.isArray(registry?.certification?.matrix) ? registry.certification.matrix : [];
-  const agents = registry?.agents ?? {};
+  const { rows, agents } = effectiveMatrixSource(registry);
   const matrixAgentIds = new Set();
   const matrixLaneKeys = new Set();
   for (const row of rows) {

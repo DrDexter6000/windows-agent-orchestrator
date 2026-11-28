@@ -21,7 +21,7 @@
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 
-import { parseOptions, lanesMergeDocForCall } from "./shared.js";
+import { parseOptions, lanesDocForCall } from "./shared.js";
 
 // ── Primitive helpers (re-exported from runStop.js for test compatibility) ──
 // The canonical implementations live in src/application/runStop.js.
@@ -54,7 +54,7 @@ export async function stopCommand(args, config, deps = {}) {
   const registry = options.registry ?? config?.registry;
   // b158a 修复一：服务端中止的后端身份取生效条目（一次恰一份表；表坏→
   // 具名 stop_route_unavailable(lanes_merge_unavailable)；本地 pid 停止不依赖当前四轴，照旧可用）。
-  const stopLanesMergeDoc = lanesMergeDocForCall(options, config, config?.loadLanesConfigFn);
+  const stopLanesMergeDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   const result = await stopRun({
     runId,
     runDir,

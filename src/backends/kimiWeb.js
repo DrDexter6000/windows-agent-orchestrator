@@ -196,6 +196,11 @@ const USAGE_FIELDS = Object.freeze([
 ]);
 
 export class KimiWebBackend {
+  /** 本机值探测（shared 层经 factory 调用；不按后端名分支）。 */
+  probeMachineWiring(input = {}) {
+    return probeKimiMachineWiring(input);
+  }
+
   // 会话活在 WAO 进程之外的 `kimi web` 服务器里（HTTP attach 型，TD-39 同款语义：
   // WAO 进程退出 ≠ session 死）。停止杠杆（诚实声明，见文件头）：abort 中止排队与
   // 活动的 prompt（不收这一轮已经启动的命令进程）；停止验证经 handle 探针观测会话
@@ -1409,6 +1414,44 @@ const NO_PROMPT_ID = Symbol("kimi-web dispatch without prompt_id");
  * 最近一次因"归属轮还在 running"被按住（之后它就是等待的计时原点，见 streamEvents）；
  * boundaryOrdinal = 提交前最大的轮 ordinal（没有轮为 -1），事件流往回翻页到它为止。
  */
+/**
+ * 可信的本地回环端点判定（会审项）：协议只能是 http/https，主机名必须
+ * 恰好是 127.0.0.1、localhost 或 [::1]。用 URL 解析而不是前缀正则——
+ * `http://localhost.attacker.example`、`http://127.0.0.1.nip.io` 这类伪装域名
+ * 必须判否。
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isTrustedLoopbackServeUrl(value) {
+  if (typeof value !== "string" || value.trim().length === 0) return false;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.username !== "" || url.password !== "") return false;
+  return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+}
+
+/**
+ * 本机值探测（kimi 车道）：`serveUrl` 必须已配置且是可信回环端点——
+ * 不替用户编端口；值只从已有条目读，不发明。
+ * @param {{agent?: object}} [input]
+ * @returns {{requiredKeys:string[], values:object, missingKeys:string[], invalidKeys:string[], unreadyNames:string[]}}
+ */
+export function probeKimiMachineWiring({ agent } = {}) {
+  const serveUrl = typeof agent?.serveUrl === "string" ? agent.serveUrl.trim() : "";
+  if (serveUrl.length === 0) {
+    return { requiredKeys: ["serveUrl"], values: {}, missingKeys: ["serveUrl"], invalidKeys: [], unreadyNames: [] };
+  }
+  if (!isTrustedLoopbackServeUrl(serveUrl)) {
+    return { requiredKeys: ["serveUrl"], values: {}, missingKeys: [], invalidKeys: ["serveUrl"], unreadyNames: [] };
+  }
+  return { requiredKeys: ["serveUrl"], values: {}, missingKeys: [], invalidKeys: [], unreadyNames: [] };
+}
+
 export function createRunPrompts({ promptId = null, status, boundaryOrdinal = -1, submittedAt = Date.now() } = {}) {
   return {
     boundaryOrdinal,

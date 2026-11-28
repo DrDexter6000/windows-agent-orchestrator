@@ -254,7 +254,7 @@ test("collectRows: npm backend 按 latest 判三档；behind 行结论正确且 
   const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
   try {
     const regPath = join(dir, "agents.json");
-    writeFileSync(regPath, JSON.stringify({ agents: { sol: { backend: "codex" } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { sol: {} } }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -281,7 +281,7 @@ test("collectRows: zcode 本地版本列显示产品版本（四段式对三段�
   try {
     const regPath = join(dir, "agents.json");
     const bundle = "C:/ZCode/resources/glm/zcode.cjs";
-    writeFileSync(regPath, JSON.stringify({ agents: { glm: { backend: "zcode", binary: bundle } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { "glm-pro": { binary: bundle } } }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -316,7 +316,7 @@ test("collectRows: zcode 前三段不同 → behind 且提示更新器自报与 
   try {
     const regPath = join(dir, "agents.json");
     const bundle = "C:/ZCode/resources/glm/zcode.cjs";
-    writeFileSync(regPath, JSON.stringify({ agents: { glm: { backend: "zcode", binary: bundle } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { "glm-pro": { binary: bundle } } }));
     const exeKey = resolve(dirname(bundle), "..", "..", "ZCode.exe");
     const behindRows = await collectRows({
       registryPath: regPath,
@@ -367,9 +367,9 @@ test("collectRows: zcode 行对指向旧版本文件夹的席位附漂移注记�
     const regPath = join(dir, "agents.json");
     const bundle = "C:/ZCode/resources/glm/zcode.cjs";
     const builtin = "C:/u/.zcode/v2/runtime/provider/windows-x86_64/3.15.1/endpoint-78d7/zcode-builtin.json";
-    writeFileSync(regPath, JSON.stringify({ agents: {
-      "glm-pro": { backend: "zcode", binary: bundle, env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin } },
-    } }));
+    writeFileSync(regPath, JSON.stringify({
+      laneOverrides: { "glm-pro": { binary: bundle, env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin } } },
+    }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -391,7 +391,7 @@ test("collectRows: kimi-web 行附服务身份未确认注记；npm 查询失败
   const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
   try {
     const regPath = join(dir, "agents.json");
-    writeFileSync(regPath, JSON.stringify({ agents: { kimi: { backend: "kimi-web", serveUrl: "http://127.0.0.1:1" } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { kimi: { serveUrl: "http://127.0.0.1:1" } } }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -418,7 +418,7 @@ test("collectRows: claude-code 参照渠道映射内 → 结论照常给、只�
   const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
   try {
     const regPath = join(dir, "agents.json");
-    writeFileSync(regPath, JSON.stringify({ agents: { opus: { backend: "claude-code" } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { opus: {} } }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -442,7 +442,7 @@ test("collectRows: 映射外的跨渠道组合 → 结论 unknown 并写'参照�
   const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
   try {
     const regPath = join(dir, "agents.json");
-    writeFileSync(regPath, JSON.stringify({ agents: { sol: { backend: "codex" } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { sol: {} } }));
     const rows = await collectRows({
       registryPath: regPath,
       readRegistryFn: readRegistry,
@@ -482,16 +482,20 @@ test("renderText/renderJson: 同样的事实两种形状（表含六列结论三
 
 // ---- CLI 接线 ----
 
-test("main: --help → stdout 用法 + exit 0；缺 registry 文件 → stderr 一行说明 + exit 1（零探测）", async () => {
+test("main: --help → stdout 用法 + exit 0；注册表不存在 → 车道表生成的临时注册表（只读、用完删除，零探测）", async () => {
   const out = [];
   const err = [];
   const streams = { stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) } };
   assert.equal(await main(["--help"], streams), 0);
   assert.match(out.join(""), /--registry/);
 
-  const missing = await main(["--registry", join(tmpdir(), "wao-hinv-missing-", "no-such-registry.json")], streams);
-  assert.equal(missing, 1);
-  assert.match(err.join(""), /registry 不可读/);
+  // 第 160 批：模板退役——缺省注册表不存在时用车道表现场生成的临时新格式注册表
+  // （全部车道 {}，系统临时目录），不再报"不可读"。
+  // 缺省路径（不带 --registry）才允许退回现场生成的临时注册表。
+  const missing = await main([], streams);
+  assert.equal(missing, 0);
+  assert.match(err.join(""), /临时注册表/);
+  assert.match(out.join(""), /harness 版本盘点/);
 });
 
 test("main: 未知 flag → 用法错误 exit 1；--format json 走 JSON 输出（deps 注入，零真实探测）", async () => {
@@ -504,7 +508,7 @@ test("main: 未知 flag → 用法错误 exit 1；--format json 走 JSON 输出�
   const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
   try {
     const regPath = join(dir, "agents.json");
-    writeFileSync(regPath, JSON.stringify({ agents: { sol: { backend: "codex" } } }));
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { sol: {} } }));
     const probeCalls = [];
     const code = await main(["--registry", regPath, "--format", "json"], {
       ...streams,
@@ -522,4 +526,15 @@ test("main: 未知 flag → 用法错误 exit 1；--format json 走 JSON 输出�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("160 终审 H：显式 --registry 指向不存在的文件 → 报错 exit 1（不悄悄换临时注册表）", async () => {
+  const out = [];
+  const err = [];
+  const streams = { stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) } };
+  const missing = join(tmpdir(), "wao-hinv-explicit-missing.json");
+  const code = await main(["--registry", missing], streams);
+  assert.equal(code, 1);
+  assert.match(err.join(""), /registry 不可读/);
+  assert.ok(!/临时注册表/.test(err.join("")), "显式路径失败不退回临时注册表");
 });

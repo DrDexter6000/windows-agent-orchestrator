@@ -28,8 +28,8 @@ import { openRunnerStderrFd, runnerStderrPath } from "../application/runnerStder
 // TD-347（第 93 批）：runner 的唯一启动口——Windows 缺省经 WMI 启动桥（adapters
 // → application 下向）。
 import { launchRunner, runnerLaunchFailureText } from "../application/runnerLaunch.js";
-import { parseOptions, loadRun, newRunManager, resolveIsolateFlag, cliWaitOptions, lanesMergeDocForCall } from "./shared.js";
-// b158a 修复一：fork 前校验车道表可用性（与 effectiveRegistryView 同一判据）——
+import { parseOptions, loadRun, newRunManager, resolveIsolateFlag, cliWaitOptions, lanesDocForCall } from "./shared.js";
+// fork 前校验车道表可用性（与合成器 readRegistry 同一判据）——
 // 表坏/缺失时在父进程即以 lanes_merge_unavailable 具名拒绝（零 fork），不再把
 // "sha256:null" 这种无效规格交给 runner 去报 lanes_merge_spec_missing。
 import { assertLanesMergeDocUsable } from "../registry.js";
@@ -171,7 +171,7 @@ export async function retryCommand(args, config) {
     registry: options.registry,
     // b158a 修复一：retry 是派发面——生效车道表与 run 同一配对判定（一次恰一份；
     // 表坏即 lanes_merge_unavailable，不回退私有旧四轴）。
-    lanesMerge: lanesMergeDocForCall(options, config, config?.loadLanesConfigFn),
+    lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
     runDir: options.runDir,
     tags: options.tag,
     cwd: options.cwd,
@@ -270,7 +270,7 @@ export async function forkResumeRunner(
   // b158a 修复一：resume runner 的配对判定显式传递（off | sha256:<hex>；缺省
   // 会被 runner 拒绝）。resume 命令现读一次车道表——哈希与 runner 读到的不同即
   // lanes_changed_since_dispatch（持久失败记录，可见拒因）。
-  const resumeLanesMergeDoc = lanesMergeDocForCall(options, config, config?.loadLanesConfigFn);
+  const resumeLanesMergeDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   // 表不可用 → 具名拒绝（读坏即拒，零 fork）；可用时哈希原样交给 runner。
   if (resumeLanesMergeDoc !== null) assertLanesMergeDocUsable(resumeLanesMergeDoc);
   const runnerArgs = [
@@ -367,7 +367,7 @@ export async function resumeCommand(args, config) {
     runDir: options.runDir,
     registry: options.registry,
     // b158a：前台 resume 的生效车道表（配对规则同 run 命令）。
-    lanesMerge: lanesMergeDocForCall(options, config, config?.loadLanesConfigFn),
+    lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
   });
   if (!run) {
     console.log(JSON.stringify({ runId, resumed: false, reason: "terminal or not found" }));

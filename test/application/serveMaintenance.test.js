@@ -602,46 +602,41 @@ test("TD-252③: listArchiveTranscriptFiles——月份目录形状校验、不�
 
 // ===== b158a 修复二：serve 的启用判定（默认注册表 vs 本次 --registry） =====
 
-test("serve b158a 修复二：外来 --registry 判停用（条目自包含，不被车道表覆盖）；指回默认文件判启用", async () => {
+test("serve 160：任何路径的注册表都与本次请求的车道表合成（laneOverrides 给本机接线；没有外来停用）", async () => {
   const { mkdtempSync, writeFileSync: writeFile, mkdirSync: mkdirSyncFn, rmSync: rm } = await import("node:fs");
   const { tmpdir: osTmp } = await import("node:os");
   const { join: joinPath } = await import("node:path");
   const { resolveServeTarget } = await import("../../src/commands/serve.js");
-  const dir = mkdtempSync(joinPath(osTmp(), "wao-serve-fix2-"));
+  const dir = mkdtempSync(joinPath(osTmp(), "wao-serve-160-"));
   try {
     const home = joinPath(dir, "kimi-home");
     mkdirSyncFn(home);
     writeFile(joinPath(home, "server.token"), "servetoken\n", "utf8");
     const defaultPath = joinPath(dir, "default-agents.json");
     const foreignPath = joinPath(dir, "foreign-agents.json");
-    // 车道表：同 id 车道是 claude-code（若外来表被强制合并，kimi-web 席位会消失）。
+    // 车道表：kimi 是 kimi-web 车道（四轴/绑定从这里来）。
     const lanesDoc = {
       ok: true, path: joinPath(dir, "lanes.json"), sha256: "a".repeat(64), issues: [], rolesHint: [],
-      lanes: [{ id: "kimi", backend: "claude-code", model: { id: "claude-opus-5" }, reasoning: { effort: "high" }, aliases: {} }],
+      lanes: [{ id: "kimi", backend: "kimi-web", model: { id: "kimi-code/k3" }, reasoning: { effort: null }, wiring: { tokenEnv: "WAO_TEST_SERVE_160_TOKEN" }, certification: { profile: "delta" }, aliases: {} }],
     };
     const config = { registry: defaultPath, loadLanesConfigFn: () => lanesDoc };
-    const lanesDocB = {
-      ...lanesDoc,
-      lanes: [{ id: "kimi", backend: "kimi-web", model: { id: "kimi-code/k3" }, reasoning: { effort: null }, aliases: {} }],
-    };
-    const configB = { registry: defaultPath, loadLanesConfigFn: () => lanesDocB };
-    // 外来注册表：自包含 kimi-web 条目（自带四轴）——停用合并时它就是生效值。
+    // 任意路径的注册表：只写本机差异（serveUrl 不同 → 覆盖引擎默认）。
     writeFile(foreignPath, JSON.stringify({
-      agents: { kimi: { backend: "kimi-web", cwd: ".", serveUrl: "http://127.0.0.1:58628", kimiHome: home, tokenEnv: "WAO_TEST_SERVE_FIX2_TOKEN", model: { id: "private-model" } } },
+      laneOverrides: { kimi: { cwd: ".", serveUrl: "http://127.0.0.1:58628", kimiHome: home } },
     }), "utf8");
     const foreign = await resolveServeTarget(config, undefined, undefined, foreignPath);
-    assert.equal(foreign.serveUrl, "http://127.0.0.1:58628", "外来表停用合并：自包含条目可解析（旧实现强制合并后没有 kimi-web 席位）");
-    // 默认文件（config.registry）：条目去四轴，由车道表合并供给 → 启用。
+    assert.equal(foreign.serveUrl, "http://127.0.0.1:58628", "外来路径同样合成：laneOverrides 的本机接线生效");
+    assert.equal(foreign.kimiHome, home, "kimiHome 来自本机覆盖（机器相关，不进车道表）");
+    // 默认文件路径的另一份覆盖：同样合成（没有配对/停用规则）。
     writeFile(defaultPath, JSON.stringify({
-      agents: { kimi: { cwd: ".", serveUrl: "http://127.0.0.1:58629", kimiHome: home, tokenEnv: "WAO_TEST_SERVE_FIX2_TOKEN" } },
+      laneOverrides: { kimi: { cwd: ".", serveUrl: "http://127.0.0.1:58629", kimiHome: home } },
     }), "utf8");
-    const paired = await resolveServeTarget(configB, undefined, undefined, defaultPath);
-    assert.equal(paired.serveUrl, "http://127.0.0.1:58629", "指回默认文件：合并启用，去四轴条目仍可解析");
+    const paired = await resolveServeTarget(config, undefined, undefined, defaultPath);
+    assert.equal(paired.serveUrl, "http://127.0.0.1:58629", "默认路径同样合成");
   } finally {
     rm(dir, { recursive: true, force: true });
   }
 });
-
 
 
 test("serve 0074: 车道声明 kimiHome → 维护命令用该主目录的 server.token 鉴权并把它当作缺省主目录；未声明照旧读环境变量", async () => {
@@ -657,11 +652,12 @@ test("serve 0074: 车道声明 kimiHome → 维护命令用该主目录的 serve
   try {
     const home = joinPath(dir, "kimi-home");
     (await import("node:fs")).mkdirSync(home);
-    const lane = { backend: "kimi-web", cwd: ".", serveUrl: "http://127.0.0.1:58628", tokenEnv: envName, model: { id: "kimi-code/k3-256k" } };
+    // 第 160 批：laneOverrides 只写本机差异（backend/model 从车道表来）。
+    const lane = { cwd: ".", serveUrl: "http://127.0.0.1:58628", tokenEnv: envName };
     const withHome = joinPath(dir, "with-home.json");
     const withoutHome = joinPath(dir, "without-home.json");
-    writeFile(withHome, JSON.stringify({ agents: { kimi: { ...lane, kimiHome: home } } }), "utf8");
-    writeFile(withoutHome, JSON.stringify({ agents: { kimi: lane } }), "utf8");
+    writeFile(withHome, JSON.stringify({ laneOverrides: { kimi: { ...lane, kimiHome: home } } }), "utf8");
+    writeFile(withoutHome, JSON.stringify({ laneOverrides: { kimi: lane } }), "utf8");
     process.env[envName] = envToken;
 
     // 声明了主目录、token 文件还不在：固定错误点名文件，不回落到环境变量。
@@ -790,11 +786,12 @@ test("serve recycle 缺省: resolveServeTarget 带出车道的 serveWorkspaceDir
   const saved = process.env[envName];
   try {
     const ws = process.platform === "win32" ? "D:/wao-serve-ws" : "/wao-serve-ws";
-    const lane = { backend: "kimi-web", cwd: ".", serveUrl: "http://127.0.0.1:58628", tokenEnv: envName, model: { id: "kimi-code/k3-256k" } };
+    // 第 160 批：laneOverrides 只写本机差异（backend/model 从车道表来）。
+    const lane = { cwd: ".", serveUrl: "http://127.0.0.1:58628", tokenEnv: envName };
     const withWs = join(dir, "with-ws.json");
     const withoutWs = join(dir, "without-ws.json");
-    writeFileSync(withWs, JSON.stringify({ agents: { kimi: { ...lane, serveWorkspaceDir: ws } } }), "utf8");
-    writeFileSync(withoutWs, JSON.stringify({ agents: { kimi: lane } }), "utf8");
+    writeFileSync(withWs, JSON.stringify({ laneOverrides: { kimi: { ...lane, serveWorkspaceDir: ws } } }), "utf8");
+    writeFileSync(withoutWs, JSON.stringify({ laneOverrides: { kimi: lane } }), "utf8");
     process.env[envName] = "wsdef-token";
 
     const t1 = await resolveServeTarget({ registry: withWs });

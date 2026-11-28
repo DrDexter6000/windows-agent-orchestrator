@@ -17,12 +17,12 @@
 // run path; the R6-C probe uses a lazy child-process import (the doctor whichCli
 // pattern plus a per-probe timeout) and the credentialReadiness SSOT.
 
-import { readFile, writeFile, rename, unlink, mkdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseOptions, lanesDocForCall, lanesMergeDocForCall } from "./shared.js";
+import { parseOptions, lanesDocForCall } from "./shared.js";
 import { dispatchHoldsByLane } from "../dispatchResolution.js";
 // R6-C3（P1-2）：displayWidth（东亚宽字符计 2）与引擎共用同一份实现——渲染层
 // 不再持第二份宽度表（分层方向 commands → application 合法）。
@@ -33,7 +33,7 @@ import * as hostDescriptors from "../hostAdapters/hostDescriptors.js";
 // User scope) — no second registry read or env-name policy here.
 // 决定 0074：kimiHome 车道的 token 文件探测同样复用 credentialReadiness 的单一
 // 判定（lead_preflight workers 取值 / doctor 体检 / 派发侧拒绝同源）。
-import { resolveCredentialEnv, kimiHomeTokenFileState } from "../application/credentialReadiness.js";
+import { resolveCredentialEnv, kimiHomeTokenFileState, readWindowsUserEnv } from "../application/credentialReadiness.js";
 // R9（决策 0023）：会审就绪分级块的族系展示标签（推断，非契约）。
 import { familyLabel } from "../application/modelFamily.js";
 // TD-318（三）：模板/私有 registry/车道表的自由文本值是磁盘上的不可信文本——
@@ -122,8 +122,6 @@ export async function onboardingCommand(args, config) {
   const endorseWorker = options.endorseWorker;
 
   const installRoot = options.installRoot ?? DEFAULT_INSTALL_ROOT;
-  const exampleRegistryPath = options.exampleRegistry
-    ?? join(installRoot, "config/agents.example.json");
   // The private registry path authority is config.registry (same path every wao
   // command uses); --registry is an explicit override.
   const targetRegistryPath = options.registry ?? config.registry;
@@ -132,26 +130,23 @@ export async function onboardingCommand(args, config) {
   const reliabilitySummaryPath = options.reliabilitySummary
     ?? join(resolve(config.runDir), "reliability-summary.json");
 
+  // 候选与本机值探测都从车道表来（不再读模板）；一次请求读一次表。
+  const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   const result = await runOnboarding({
     agentId,
     apply,
     endorseWorker,
     installRoot,
-    exampleRegistryPath,
+    lanesDoc,
     targetRegistryPath,
     reliabilitySummaryPath,
-    // R10-B：readiness 块的已配置面输入（只读）——与 --apply 的目标同一路径：
-    // 私有 registry 已存在且可读时，会审就绪块按它的真实行探测展示。
-    privateRegistryPath: targetRegistryPath,
-    fs: { readFile, writeFile, rename, existsSync, unlink, mkdir },
     // R6-C: production environment probe (injected; the service stays pure).
     // 决定 0074：kimiHome 车道就绪按 token 文件推导（同一探测实现）。
     probeEnv: { hasCli: probeCliOnPath, hasKeyEnv: probeKeyEnvSource, hasKimiTokenFile: probeKimiTokenFile },
-    // 决定 0090：会审就绪块不把车道表里暂停派发的车道算作候选。非默认 --registry
-    // 时车道表停用（防跨绑，lanesDocForCall），没有暂停说明。
-    dispatchHolds: dispatchHoldsByLane(lanesDocForCall(options, config, config?.loadLanesConfigFn)),
-    // b158a：已配置面校验/候选的生效车道表（同一配对判定；停用时 null）。
-    lanesMergeDoc: lanesMergeDocForCall(options, config, config?.loadLanesConfigFn),
+    // 决定 0090：会审就绪块不把车道表里暂停派发的车道算作候选。
+    dispatchHolds: dispatchHoldsByLane(lanesDoc),
+    // 承重环境变量按子进程实际会收到的环境判断（条目 env → 进程 → User）。
+    writeOptions: { userEnvReader: readWindowsUserEnv },
   });
 
   if (json) {
@@ -208,6 +203,8 @@ export function buildHostGuide(hostId, result) {
 
 /** 人读宿主指引块（决定 0066 起排在 renderHuman 之前——第一屏）。 */
 export function renderHostGuideBlock(hostId, result) {
+  // 宿主 id 是用户输入——进文本行前转义控制字符（换行不能伪造输出行）。
+  hostId = escapeControlChars(String(hostId ?? ""));
   const d = hostDescriptors.findHostDescriptor(hostId);
   if (!d) {
     // TD-318 复核：未知宿主分支与已知宿主分支同一纪律——join 前逐行转义
@@ -268,7 +265,7 @@ export function renderHuman(r) {
     // 0023 双出口设计），人读首行不得像报错；--json 的 outcome 枚举不动。
     lines.push("No --agent selected — this is a normal preview exit (no error, nothing written).");
     lines.push("Mutation requires an explicit selection.");
-    lines.push("Candidates from the tracked template:");
+    lines.push("Candidates from the lane table (config/lanes.json):");
     for (const c of r.candidates) {
       lines.push(`  - ${c.id}  (backend: ${c.backend ?? "?"}, model: ${c.model ?? "?"})`);
     }
@@ -295,50 +292,28 @@ export function renderHuman(r) {
     // 投影（渲染层不写第二事实源）。
     const rows = Array.isArray(r.recommendations?.rows) ? r.recommendations.rows : [];
     if (rows.length > 0) {
-      const mixed = typeof r.recommendations?.configuredCount === "number";
+      const laneTotal = rows.length;
+      const enabledCount = typeof r.recommendations?.configuredCount === "number"
+        ? r.recommendations.configuredCount
+        : null;
       lines.push("");
       lines.push(`车道矩阵与当前环境适配（${r.recommendations.advisory}）:`);
-      if (mixed) {
-        // 0024(1)：表头一句交代混合（N = 私有有效行总数，M = 模板未配置候选总数）。
-        lines.push(`  矩阵 = 你的 config/agents.json（${r.recommendations.configuredCount} 名）+ 模板未配置候选（${r.recommendations.templateCandidateCount} 名）`);
+      if (enabledCount !== null) {
+        lines.push(`  矩阵 = 车道表 ${laneTotal} 条（本机已启用 ${enabledCount} 条；未启用的按下方提示用 wao onboarding 启用——会先核实本机必需值）`);
       }
       lines.push(`  ${padEndDisplay("id", 24)} ${padEndDisplay("backend", 15)} ${padEndDisplay("model", 19)} 状态`);
       for (const row of rows) {
-        // 行 1 尾紧凑旗标（source 字段的投影）：模板候选 ·模板候选；drift 行 ·drift。
-        const mark = !mixed ? "" : row.source === "configured"
-          ? (row.drift ? " ·drift" : "")
-          : " ·模板候选";
+        // 单一矩阵（车道表 × 本机注册表）——未启用行尾标 ·未启用；
+        // 没有模板候选、没有 drift。
+        const mark = row.enabled ? " ·已启用" : " ·未启用";
         lines.push(`  ${padEndDisplay(row.id ?? "?", 24)} ${padEndDisplay(row.backend ?? "?", 15)} ${padEndDisplay(row.model ?? "?", 19)} [${recommendationReadyLabel(row)}]${mark}`);
         lines.push(`    ${truncateDisplay(recommendationAuthLabel(row), 56)}`);
       }
-      if (mixed) {
-        // 0024(4)：drift 有界明细（≤3 条 + "另有 K 条"尾注）——值全从行字段投影。
-        const drifts = rows.filter((row) => row.drift);
-        for (const row of drifts.slice(0, 3)) {
-          // d′（决定 0044）：effort 维（模板侧值展示，私有侧语义=不相等）与
-          // 认证矩阵行 modelId 维各占一段——10-05 两起漏面的对应可见面。
-          const eff = row.drift.templateEffort !== undefined ? `/effort=${row.drift.templateEffort}` : "";
-          lines.push(`  drift: ${row.id} 私有 model=${row.model ?? "?"}/backend=${row.backend ?? "?"} ≠ 模板 ${row.drift.templateModel ?? "?"}/${row.drift.templateBackend ?? "?"}${eff}`);
-          if (row.drift.matrix) {
-            lines.push(`  drift(矩阵): ${row.id} 认证矩阵 modelId=${row.drift.matrix.liveModelId} ≠ 模板矩阵 ${row.drift.matrix.templateModelId}`);
-          }
-        }
-        if (drifts.length > 3) {
-          lines.push(`  另有 ${drifts.length - 3} 条 drift 明细未显示`);
-        }
-        // 0024(6)：截断尾注——私有超帽 / 私有独占上限（模板显 0 + 指向模板文件）/
-        // 模板溢出。帽不可被"私有全显"架空。
-        if (r.recommendations.privateOmitted > 0) {
-          lines.push(`  私有 registry 另有 ${r.recommendations.privateOmitted} 名有效 worker 超出 ${MAX_CANDIDATES} 行显示上限`);
-        }
-        if (r.recommendations.templateOmitted > 0) {
-          const templateShownCount = rows.filter((row) => row.source === "template").length;
-          if (templateShownCount === 0) {
-            lines.push(`  模板候选未显示（私有行已占满 ${MAX_CANDIDATES} 行上限）——完整模板见 config/agents.example.json`);
-          } else {
-            lines.push(`  另有 ${r.recommendations.templateOmitted} 名模板候选未显示`);
-          }
-        }
+      for (const row of rows.filter((x) => !x.enabled && x.enableHint)) {
+        lines.push("  " + row.enableHint);
+      }
+      if (typeof r.recommendations?.privateOmitted === "number" && r.recommendations.privateOmitted > 0) {
+        lines.push(`  另有 ${r.recommendations.privateOmitted} 条车道超出 ${MAX_CANDIDATES} 行显示上限`);
       }
       // 决定 0090：车道用途与限制只写在车道画像；矩阵只管接线与认证就绪。
       lines.push("  各车道擅长什么、有什么限制：npm run cli -- wao lanes");
@@ -348,17 +323,27 @@ export function renderHuman(r) {
       lines.push(...panelReadinessLines(r));
       lines.push("");
       // 0024(2)：表尾句扩词——防误选语义全部由这一句承担（不做逐行双标，列宽纪律）。
-      lines.push(mixed
-        ? "按你有的认证选一行重跑 --agent <id> --apply（--apply 仅适用模板候选行）；没有的 key 对应行可忽略。"
-        : "按你有的认证选一行重跑 --agent <id> --apply；没有的 key 对应行可忽略。");
+      lines.push("按你有的认证选一条车道重跑 --agent <lane> --apply；没有的 key 对应行可忽略。");
     }
   } else if (r.selected) {
     const written = [];
     if (r.writes.registry) written.push("config/agents.json");
     if (r.writes.endorsement) written.push("runs/reliability-summary.json (manualOverride:cleared)");
-    lines.push(r.writes.registry || r.writes.endorsement
-      ? `Applied. Wrote: ${written.join(", ")}.`
-      : "Preview only — no files written. Add --apply to write config/agents.json.");
+    if (r.outcome === "already-enabled") {
+      lines.push("已启用，未改动（config/agents.json 与本机车道覆盖都没有变化）。");
+    } else {
+      lines.push(r.writes.registry || r.writes.endorsement
+        ? `Applied. Wrote: ${written.join(", ")}.`
+        : "Preview only — no files written. Add --apply to write config/agents.json.");
+    }
+    if (r.plan) {
+      lines.push("写入计划: lane=" + r.plan.laneIds.join(",")
+        + " keys=" + (r.plan.writtenKeys.length > 0 ? r.plan.writtenKeys.join(",") : "(无新增键)")
+        + " 覆盖率=" + r.plan.laneOverrideCount + "/" + (r.plan.laneOverrideCount + r.plan.agentsCount));
+    }
+    if (Array.isArray(r.machineWiring?.unreadyNames) && r.machineWiring.unreadyNames.length > 0) {
+      lines.push("本机值未就绪（承重环境变量解析不到真实文件）: " + r.machineWiring.unreadyNames.join(", ") + "——设好后再跑；onboarding 不写占位值。");
+    }
     if (r.certification?.strictCommand) {
       const endorseTxt = r.certification.endorsed
         ? " (endorsed: manualOverride:cleared written)"
@@ -435,7 +420,8 @@ function panelReadinessLines(r) {
   const droppedEntries = r.panelFace === "configured" && Number(r.panelInvalidEntryCount) > 0;
   if (!p || (!p.rowCount && !droppedEntries)) return [];
   // R10-B：面标签（已配置面/模板面）——两个面的引擎与探测实现同一份。
-  const faceLabel = r.panelFace === "configured" ? "已配置面" : "模板面";
+  // 面标签改成"本机注册表 / 车道表"（模板退役）。
+  const faceLabel = r.panelFace === "configured" ? "本机注册表" : "车道表";
   // C-9：族系标签带"推断"字样——推断族系非契约，用户面不把标签讲成事实。
   const seat = (e) => `${e.id}（推断族系：${familyLabel(e.family)}）`;
   const lines = [];
@@ -451,7 +437,7 @@ function panelReadinessLines(r) {
     if (p.singleWorkerVacuous) {
       // R10-B：单 worker 注脚面感知——已配置面讲"registry 仅一名 worker"，
       // 模板面维持既有措辞。
-      const subject = r.panelFace === "configured" ? "registry 仅一名 worker" : "模板仅一名 worker";
+      const subject = r.panelFace === "configured" ? "registry 仅一名 worker" : "车道表仅一条车道";
       lines.push(`  注：${subject}，它通常即被审产出的作者（0019 §3 作者回避）——两席建议事实空转`);
     }
   } else {
@@ -492,7 +478,7 @@ function panelReadinessLines(r) {
   }
   // R10-B：私有 registry 存在但不可读 → 降级模板面 + 来源标注（不阻塞主流程）。
   if (r.panelSourceUnreadable) {
-    lines.push("  注：私有 registry 读取失败——本块按模板面展示（已配置 worker 的真实状态请见 wao doctor）");
+    lines.push("  注：私有 registry 读取失败——本块按车道表展示（已配置 worker 的真实状态请见 wao doctor）");
   }
   // R10-B：已配置面指针行——"真实状态以它为准"，完整体检指向 wao doctor。
   if (r.panelFace === "configured" && r.panelConfiguredCount !== null) {
@@ -552,8 +538,18 @@ function recommendationAuthLabel(row) {
 
 /** readyState → human bracket label (ready / missing / login / probe-failed). */
 function recommendationReadyLabel(row) {
-  // TD-258（opus 显示修正）：zcode 无 CLI 探测面（binary 绝对路径直连）——
-  // "探测失败"对从未探测的车道是错标；kimi-web 探测异常时同理。
+  // S9：本机接线探测的结论优先（非回环 kimi 端点显示端点不可用，不是缺凭据；
+  // 承重变量未就绪只报变量名）。
+  if (Array.isArray(row.invalidKeys) && row.invalidKeys.includes("serveUrl")) return "端点不可用（serveUrl 不是可信回环地址）";
+  if (row.machineUnready === true) {
+    const invalid = (row.invalidKeys ?? []).filter((k) => k !== "serveUrl");
+    const missing = [...(row.missingKeys ?? []), ...(row.unreadyNames ?? [])];
+    const parts = [
+      ...invalid.map((k) => `${k} 不可用`),
+      ...(missing.length > 0 ? [`缺 ${missing.join(", ")}`] : []),
+    ];
+    return parts.length > 0 ? `机器值未就绪（${parts.join("；")}）` : "机器值未就绪";
+  }
   if (row.backend === "zcode") return "无 CLI 探测面（binary 直连）";
   if (row.backend === "kimi-web" && row.readyState === "unknown") return "serve 探测未覆盖";
   switch (row.readyState) {

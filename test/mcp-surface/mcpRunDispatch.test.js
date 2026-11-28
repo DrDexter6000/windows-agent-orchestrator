@@ -1482,16 +1482,16 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
   const dir = mkdtempSync(join(tmpdir(), "wao-fix2-facts-rules-"));
   try {
     makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { lane1: { cwd: dir } });
+    // 第 160 批：车道条目写进 laneOverrides（四轴来自车道表）。
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { lane1: { cwd: dir } }, agents: {} }), "utf8");
     const lanesDoc = {
       ok: true, path: "<fixture>", sha256: "b".repeat(64), issues: [], rolesHint: [],
-      lanes: [{ id: "lane1", backend: "claude-code", model: { id: "m1" }, reasoning: { effort: "high" }, aliases: {} }],
+      lanes: [{ id: "lane1", backend: "claude-code", model: { id: "m1" }, reasoning: { effort: "high" }, wiring: {}, certification: { profile: "delta" }, aliases: {} }],
     };
     const captured = { facts: null, rules: null, dispatch: null, lanesLoads: 0 };
     const server = createWaoMcpServer({
       registryPath, runDir: join(dir, "runs"), workspaceRoot: dir,
-      // 临时注册表当默认注册表 → 合并启用。
-      pairedDefaultRegistryPathFn: () => registryPath,
       loadLanesConfigFn: () => { captured.lanesLoads += 1; return lanesDoc; },
       dispatchRunFn: async (input) => {
         captured.dispatch = input;

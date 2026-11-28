@@ -35,10 +35,9 @@ const { dispatchRun } = await import(srcUrl("src/application/runDispatch.js"));
 const { readTranscript, findState, TERMINAL_STATES } = await import(srcUrl("src/transcript.js"));
 const { mainCheckoutRegistry, mainCheckoutRoot, transcriptPathOf, transcriptSnapshot, addedSince } = await import(srcUrl("scripts/reliability/drillRuns.mjs"));
 const { probeRuntimeIdentity } = await import(srcUrl("scripts/reliability/runtimeIdentity.mjs"));
-// b158a：源注册表是车道表所配对的默认注册表时，源车道取**生效条目**（四轴来自
-// config/lanes.json）——scratch 注册表是非默认路径（自包含），写进去的必须是
-// 合并后的完整条目，drill 派发才不依赖合并。
-const { lanesMergeDocFor, pairedDefaultRegistryPath, mergeRawRegistryDoc } = await import(srcUrl("src/registry.js"));
+// 源车道取**生效条目**（源注册表 × 它所属安装的车道表合成）——scratch
+// 注册表里写的试验条目照旧自包含，drill 派发不依赖合成。
+const { readRegistry } = await import(srcUrl("src/registry.js"));
 const { loadLanesConfig } = await import(srcUrl("src/dispatchResolution.js"));
 
 const AGENT_ID = "deepseek_acp_reuse_probe";
@@ -52,13 +51,12 @@ function argValue(flag) {
   const i = process.argv.indexOf(flag);
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
-// b158a 修复二：缺省来源 = 主检出的私有注册表；此时配对判定与车道表都绑定
-// **主检出**（pairedDefaultRegistryPath(<主检出根>) + <主检出根>/config/lanes.json）
-// ——开发工作树里跑不会把主检出的接线判成外来、拿工作树的车道表测旧配置。
-// 显式 --registry-source 照旧按外来处理（自包含，不合并）。
+// 源注册表缺省=主检出的私有注册表；**车道表永远是本安装（脚本所在
+// 检出）的 config/lanes.json**——不管源注册表在哪，drill 测的都是本检出定义的
+// 车道，不按来源切换语义（任何路径的注册表都只写本机差异）。
 const explicitRegistrySource = argValue("--registry-source");
-const mainRoot = explicitRegistrySource === undefined ? mainCheckoutRoot(ROOT) : undefined;
 const registrySource = explicitRegistrySource ?? mainCheckoutRegistry(ROOT);
+const installLanesDoc = loadLanesConfig();
 
 // 夹具：复制 registry 到 <repo>/.wao/runs/session-reuse-drill/（cwd 内；不改外层文件）——
 // 与 ../session-reuse-drill.mjs 同一落点，.wao/runs 根白名单只收这个子目录。
@@ -66,33 +64,23 @@ const scratchDir = join(ROOT, ".wao", "runs", "session-reuse-drill");
 const drillRegistry = join(scratchDir, "drill-agents-deepseek_acp.json");
 const runDir = join(scratchDir, "phase6-reuse-runs-deepseek_acp");
 mkdirSync(scratchDir, { recursive: true });
-const registryJson = JSON.parse(readFileSync(registrySource, "utf8"));
-// b158a：默认配对的源注册表 → 源车道先按车道表合并出生效条目（私有条目缺四轴
-// 也可用；scratch 注册表自包含所以必须写完整形状）。
-const sourceLane = (() => {
-  const raw = registryJson.agents?.[SOURCE_LANE];
-  if (!raw) return raw;
-  const lanesDoc = mainRoot === undefined
-    ? null // 显式来源=外来注册表，自包含、不合并
-    : lanesMergeDocFor(
-      registrySource,
-      pairedDefaultRegistryPath(mainRoot),
-      () => loadLanesConfig(join(mainRoot, "config", "lanes.json")),
-    );
-  const merged = mergeRawRegistryDoc(registryJson, lanesDoc);
-  return merged.agents?.[SOURCE_LANE] ?? raw;
-})();
+// 源车道取生效条目（源注册表 × 本安装车道表）。scratch 注册表里写的
+// 试验条目自包含，所以拿到的必须是完整形状；源文件仍是旧格式时 readRegistry 会以
+// registry_migration_required 拒绝（不悄悄换别的条目）。scratch 文件是新格式，
+// 只含这一条自包含条目（不再复制整份源文件——复制会把旧格式车道键带进来）。
+const sourceHandle = await readRegistry(registrySource, installLanesDoc);
+const sourceLane = Object.fromEntries(sourceHandle.effectiveEntries())[SOURCE_LANE];
 if (!sourceLane || sourceLane.backend !== "deepseek-acp") {
   console.error(`registry source has no ${SOURCE_LANE} deepseek-acp lane: ${JSON.stringify(sourceLane)}`);
   process.exit(2);
 }
-if (registryJson.agents[AGENT_ID]) {
-  console.error(`registry source already has a ${AGENT_ID} lane — refusing to shadow a non-drill lane`);
-  process.exit(2);
-}
 const lane = { ...sourceLane, sessionReuse: "lead_workspace" };
-registryJson.agents = { ...registryJson.agents, [AGENT_ID]: lane };
-writeFileSync(drillRegistry, JSON.stringify(registryJson, null, 2), "utf8");
+const drillDoc = {
+  laneOverrides: {},
+  agents: { [AGENT_ID]: lane },
+  certification: { matrix: [{ agentId: AGENT_ID, profile: "delta", drills: ["sentinel", "scorecard", "containmentEvidence"] }] },
+};
+writeFileSync(drillRegistry, JSON.stringify(drillDoc, null, 2), "utf8");
 rmSync(runDir, { recursive: true, force: true });
 mkdirSync(runDir, { recursive: true });
 const runtimeIdentity = probeRuntimeIdentity({ backendName: "deepseek-acp", agent: lane });

@@ -38,14 +38,18 @@ const { dispatchRun } = await import(srcUrl("src/application/runDispatch.js"));
 const { readTranscript, findState, TERMINAL_STATES } = await import(srcUrl("src/transcript.js"));
 const { mainCheckoutRegistry, transcriptPathOf, transcriptSnapshot, addedSince } = await import(srcUrl("scripts/reliability/drillRuns.mjs"));
 const { probeRuntimeIdentity } = await import(srcUrl("scripts/reliability/runtimeIdentity.mjs"));
+// 源车道取**生效条目**（源注册表 × 本安装车道表合成）——scratch 注册表
+// 里写的试验条目是自包含条目，不依赖外层文件的接线。
+const { readRegistry } = await import(srcUrl("src/registry.js"));
+const { loadLanesConfig } = await import(srcUrl("src/dispatchResolution.js"));
 
-// 每后端的 drill 配置：scratch 车道（注入复制件，不碰外层注册表）、证据路径、
-// 负对照 C 的伪造 id 与上游拒绝文本形状（09-21 直跑实测锚点）。
+// 每后端的 drill 配置：源车道（本安装车道表里的车道 id）、证据路径、负对照 C 的
+// 伪造 id 与上游拒绝文本形状（09-21 直跑实测锚点）。
 const DRILL_BACKENDS = Object.freeze({
   codex: Object.freeze({
     identityBackend: "codex",
     agentId: "codex_reuse_probe",
-    lane: Object.freeze({ backend: "codex", cwd: ".", model: { id: "gpt-6-astra" }, reasoning: { effort: "low" }, sessionReuse: "lead_workspace" }),
+    sourceLane: "astra",
     evidenceRel: join("scripts", "reliability", "codex", "evidence", "phase6-session-reuse.json"),
     negativeCFakeId: "11111111-2222-4333-8444-555555555555",
     negativeCError: /no rollout found/i,
@@ -81,18 +85,36 @@ const scratchDir = join(ROOT, ".wao", "runs", "session-reuse-drill");
 const drillRegistry = join(scratchDir, `drill-agents-${backendName.replace(/-/g, "_")}.json`);
 const runDir = join(scratchDir, `phase6-reuse-runs-${backendName.replace(/-/g, "_")}`);
 mkdirSync(scratchDir, { recursive: true });
-const registryRaw = readFileSync(registrySource, "utf8");
-const registryJson = JSON.parse(registryRaw);
-if (registryJson.agents?.[AGENT_ID]) {
-  console.error(`registry source already has a ${AGENT_ID} lane — refusing to shadow a non-drill lane`);
+// 源车道取生效条目：源注册表与本安装车道表合成。源文件仍是旧格式时 readRegistry
+// 以 registry_migration_required 拒绝——如实报错，不悄悄改用别的条目。
+const lanesDoc = loadLanesConfig();
+let sourceHandle;
+try {
+  sourceHandle = await readRegistry(registrySource, lanesDoc);
+} catch (error) {
+  console.error(`registry source cannot be composed: ${error.message}`);
   process.exit(2);
 }
-registryJson.agents = { ...(registryJson.agents ?? {}), [AGENT_ID]: cfg.lane };
-writeFileSync(drillRegistry, JSON.stringify(registryJson, null, 2), "utf8");
+const sourceLane = Object.fromEntries(sourceHandle.effectiveEntries())[cfg.sourceLane];
+if (!sourceLane || sourceLane.backend !== cfg.identityBackend) {
+  console.error(`registry source has no ${cfg.sourceLane} ${cfg.identityBackend} lane`);
+  process.exit(2);
+}
+const lane = { ...sourceLane, sessionReuse: "lead_workspace" };
+// scratch 注册表：新格式；试验条目是自包含条目（永不与车道表合并），矩阵行按新规则
+// ——每个自包含条目至多一行、显式 drills。
+const drillDoc = {
+  laneOverrides: {},
+  agents: { [AGENT_ID]: lane },
+  certification: {
+    matrix: [{ agentId: AGENT_ID, profile: "delta", drills: ["sentinel", "scorecard", "containmentEvidence"] }],
+  },
+};
+writeFileSync(drillRegistry, JSON.stringify(drillDoc, null, 2), "utf8");
 rmSync(runDir, { recursive: true, force: true });
 mkdirSync(runDir, { recursive: true });
 
-const runtimeIdentity = probeRuntimeIdentity({ backendName: cfg.identityBackend, agent: cfg.lane });
+const runtimeIdentity = probeRuntimeIdentity({ backendName: cfg.identityBackend, agent: lane });
 if (runtimeIdentity.verified !== true) {
   console.error(`${backendName} runtime identity could not be verified: ${runtimeIdentity.reason ?? "unknown reason"}`);
   process.exit(2);
@@ -112,7 +134,14 @@ const evidence = {
   marker: MARKER,
   entry: "dispatchRun (the shared background dispatch service used by CLI run --background and MCP run_dispatch); the detached runner / RunManager / backend / CLI / model chain is real",
   registrySource,
-  scratchLane: { agentId: AGENT_ID, ...cfg.lane },
+  scratchLane: {
+    agentId: AGENT_ID,
+    sourceLane: cfg.sourceLane,
+    backend: lane.backend,
+    model: lane.model,
+    reasoning: lane.reasoning ?? null,
+    sessionReuse: lane.sessionReuse,
+  },
   runDir,
   steps: {},
 };

@@ -125,44 +125,37 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 **不要把 WAO skill 装到被开发项目目录**（如 `<目标项目>`）——那是目标项目，不是 runtime 目录。装错位置会污染项目。
 
-### 4c. 配置 worker registry：一个 worker 就够
+### 4c. 配置 worker registry：一条车道就够
 
-先分清两个文件的作用域，不要混淆：
+先分清两份文件的作用域，不要混淆：
 
-- **`config/agents.example.json`（入库的模板）**：车道键=模型家族短名（`wao onboarding` 列出全部候选）；角色与车道解绑，派发时用 `--lane <车道> --role <角色>` 显式选择——它是上游样例，不需要编辑它本身。
-- **`config/agents.json`（你的私人副本，gitignored 不入库）**：复制后**可以删到只剩你实际能认证的 worker**。
+- **`config/lanes.json`（入库、git 跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring` 与认证档位 `certification.profile`。升级型号、换 effort、改默认参数只改这里，你不需要编辑它。
+- **`config/agents.json`（你的机器差异，gitignored 不入库）**：`laneOverrides`（键=车道 id，值=这台机器的差异，`{}` 即启用）与 `agents`（自包含试验条目，永不与车道表合并）。本机值只写在这份文件里，字段说明见 `docs/usage/lanes.md`「本机值（覆盖里写什么）」。
 
-> **自动化（可选）**：`npm run cli -- wao onboarding --agent <你保留的 worker id> --apply` 从入库模板自动生成只含一个 worker 的 `config/agents.json`（零手编、带该 worker 的认证矩阵、并打印 host-neutral MCP 片段）。不带 `--agent` 裸跑 `npm run cli -- wao onboarding` 会按你当前环境打印车道矩阵与适配推荐（探测 PATH 里的 CLI 与已设置的 key；advisory 输出，不会自动选择或写配置）——先看推荐，再决定 `--agent <id>`。下面的手动复制+裁剪是同一结果的等价做法。正式验收链见本文档 §9。
-> 注意次序：自动化路径要求 `config/agents.json` 尚不存在——若你已按下面手动 `Copy-Item` 过，`--apply` 会拒绝覆盖（安全设计），删掉该副本后重跑即可。
-> **矩阵双源展示**：已生成可读的 `config/agents.json` 后，裸跑 `npm run cli -- wao onboarding` 的车道矩阵自动变双源——已配置行（你的真实配置、私有 registry 顺序）在前，模板未配置候选（行尾 `·模板候选`）在后；已配置行与模板同 id 但 backend/model 漂移时行尾挂 `·drift` 并在表后列有界明细。`--apply` 仅适用模板候选行（为未配置 worker 生成单 worker registry；已配置行本身不受 `--apply` 改写）。还没生成 `config/agents.json`（或文件不可读）时矩阵是纯模板面，输出不变。
+**一个 runtime 就够用 WAO**（推荐保留两条不同族系的车道，会审才配得齐）。按你手上有的认证选一条：
 
-```powershell
-Copy-Item config/agents.example.json config/agents.json
-```
-
-**一个 runtime 就够用 WAO**——按你手上有的认证选一行，把其它 worker 条目从你的 agents.json 删掉：
-
-| 你有的 runtime/认证 | 保留的 worker | 认证方式 |
+| 你有的 runtime/认证 | 推荐车道 | 认证方式 |
 |---|---|---|
-| zcode 桌面版（已登录） | glm-pro / glm-flash | 无需 API key（登录态与桌面共享）；模板里的 `binary` 与 env 桥是占位，要改（见表后「zcode 车道的占位」） |
+| zcode 桌面版（已登录） | glm-pro / glm-flash | 无需 API key（登录态与桌面共享）；需在本机设好 `binary`（见 `docs/usage/lanes.md`） |
 | codex | sol / astra | `codex login` |
 | claude-code + 官方 Claude OAuth | opus / fable | `claude login`（原生 OAuth）；fable 需 CLI 2.1.321+ |
-| Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」的 KIMI_WEB_TOKEN 节） |
+| Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
 | DeepSeek key | deepseek-pro / deepseek-flash | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
 
-> **zcode 车道的占位**（`--apply` 生成的配置同样带着）：
-> - `binary`：改成桌面捆绑 `zcode.cjs` 的绝对路径，默认在 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`；装在别处就按实际目录。
-> - **承重 env 桥**：`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 与 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 两个变量须可解析。**若桌面安装已在 User 作用域写入且可解析，删掉整个 env 块**（agent-env 先于 User 作用域，占位值会盖掉有效配置=spawn 必死）；否则换成真实路径：个人配置是 `%USERPROFILE%\.zcode\v2\provider_config.json`，内置配置是 `%USERPROFILE%\.zcode\v2\runtime\provider\windows-x86_64\<桌面版本>\endpoint-<哈希>\zcode-builtin.json`——选与已装桌面版本同名的目录（旧版本目录不会自动删除，桌面升级后要跟着改）。
-> - `%USERPROFILE%`、`%LOCALAPPDATA%` 只是位置写法：写进 JSON 时换成展开后的绝对路径（如 `C:/Users/<你>/.zcode/v2/provider_config.json`），JSON 里不会展开环境变量。
-> - 改完跑 §4d 的 `wao doctor`：binary 与承重 env 检查（advisory）会如实报告。
+> **自动化（推荐）**：`npm run cli -- wao onboarding --agent <车道 id> --apply` 生成/更新 `config/agents.json`（新格式两块）并打印 host-neutral MCP 片段。它只写本机核实过的值：
+> - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
+> - kimi 车道：没有可信的本地回环端点（`serveUrl`）时显示为未启用；onboarding 不会替你编端口。
+> - 承重环境变量（zcode 的 `ZCODE_*_PROVIDER_CONFIG_FILE`）按子进程实际会收到的环境判断：能解析到真实文件就不写 `env`；解析不到也不写占位——`wao doctor` 会如实报缺哪个变量。
+>
+> 不带 `--agent` 裸跑 `npm run cli -- wao onboarding` 会按你当前环境打印车道矩阵与适配推荐（探测 PATH 里的 CLI 与已设置的 key；advisory 输出，不会自动选择或写配置）。已在 `laneOverrides` 里的车道不会重复写；旧格式注册表会被拒绝并给出迁移命令。探测结果只作建议——onboarding 不捏造就绪。
 
-> 探测面说明：`wao onboarding` 裸跑的凭据探测覆盖两类声明名（`tokenEnv`/`credentialEnv`，与 doctor 同一权威）。**无 CLI 探测面的车道（kimi-web、zcode）只探 key 名可解析性**——`key 名已解析` **不是就绪声称**（未验证令牌有效性/serve 可达性；zcode 无凭据声明恒为"探测未知"）。深度体检仍以 `wao doctor` 为准。
+> **矩阵只有一面**：已生成可读的 `config/agents.json` 后，裸跑 `npm run cli -- wao onboarding` 的矩阵按"车道表 × 本机注册表"显示——本机已启用的车道在前、未启用的行尾标 `·未启用`。没有"模板候选"和 drift 两套来源。
+
+> **本机接线**（车道表中的仓库默认值不必抄）：`cwd` 缺省 `"."`——CLI 通道解析为发起派发的进程的当前工作目录（`--cwd` 可显式覆盖），MCP 通道的派发目标与它无关（是本次调用必传的 `expectedWorkspaceRoot`）；改成本机路径后，进程式 backend 在 CLI 派发时 cwd 不存在会被 typed 早拒绝（`wao doctor` 预先 WARN）。`args` / `env` 覆盖是整键替换（`"args": []` 清空默认参数）。其余本机值（zcode `binary`/承重 env、kimi `serveUrl`/`kimiHome`/`serveWorkspaceDir`、deepseek 的 `env`）见 `docs/usage/lanes.md`。
 
 > 接入新模型 / 新运行时（改 model 字段 vs 换 backend 的分叉）见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 
-删到只剩一个 worker 也完全可用。每个保留的 worker 里的 `cwd` 可留模板值（模板统一为 `.`）：CLI 通道解析为发起派发的进程的当前工作目录（你敲命令时所在目录），`--cwd` 可显式覆盖；MCP 通道（`run_dispatch`）的派发目标与 `agent.cwd` 无关——是本次调用必传的 `expectedWorkspaceRoot`（须为 canonical Git 顶层，不传即拒绝）。若你把 `cwd` 改成了自己的路径，注意对本地进程式 backend，CLI 派发时 cwd 不存在会被 typed 早拒绝（`wao doctor` 也会预先 WARN；cwd 为 `.` 的 worker doctor 会出一条 INFO 落点提示，不计 DEGRADED）——见 `docs/troubleshooting.md §3.1/§3.2`。
-
-> **为会审留车道**：你有多种认证时，裁剪 registry 先保两条不同族系的车道，会审才配得齐（组席规则见 `SKILL.md`，操作见 `docs/usage/consult.md`）。`wao onboarding` 的会审就绪块与 `wao doctor` 的 `panel_readiness` INFO 会按当前环境提示：你已生成 `config/agents.json` 后按它的真实行显示（已配置面），还没生成时按模板显示（模板面）。只有一个 worker 时它就是被审产出的作者，会审无从谈起，如实跳过即可。
+> **升级已有安装**：拉取新代码后，`install.ps1` 会先查本安装目录下仍在运行的 WAO 进程（MCP 服务、后台 runner、daemon）——有就停下、不拉取；否则拉取后自动预览并迁移 `config/agents.json`（预览被拒只打印拒绝的车道 id 与键名，安装不失败）。手动重跑：`node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply`。
 
 ### 4d. 自检 registry 与环境（必做）
 

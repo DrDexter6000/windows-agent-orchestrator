@@ -124,39 +124,38 @@ test("TD-283 CLI run：目标车道带说明 → stderr 恰一行 advisory，派
   } finally { cleanupDir(dir); }
 });
 
-// ── 非默认 --registry：车道表停用（防跨绑，lanesDocForCall） ────────────────
+// ── 第 160 批：--registry 路径与车道表无关（没有"非默认停用"） ──────────────
 
-test("lanesDocForCall：默认注册表 → 读车道表；非默认 --registry → 停用的空表（不读）", () => {
+test("lanesDocForCall：任何 --registry 都读本次请求的车道表（配对判定已删除）", () => {
   let loads = 0;
   const loadFn = () => { loads += 1; return LANES; };
   const config = { registry: "C:/wao/config/agents.json" };
   assert.equal(lanesDocForCall({}, config, loadFn), LANES, "未给 --registry → 车道表");
-  assert.equal(lanesDocForCall({ registry: "C:/wao/config/agents.json" }, config, loadFn), LANES, "--registry 等于默认 → 车道表");
-  const off = lanesDocForCall({ registry: "C:/elsewhere/agents.json" }, config, loadFn);
-  assert.equal(loads, 2, "非默认 --registry 不读车道表");
-  assert.deepEqual(off.lanes, [], "停用的空表");
-  assert.equal(laneDispatchHold(off, HELD.id), null, "停用的空表 → 无暂停说明");
+  assert.equal(lanesDocForCall({ registry: "C:/wao/config/agents.json" }, config, loadFn), LANES, "--registry 等于默认 → 同一行为");
+  const other = lanesDocForCall({ registry: "C:/elsewhere/agents.json" }, config, loadFn);
+  assert.equal(loads, 3, "每次调用读一次表（不因路径停用）");
+  assert.equal(other, LANES, "外来路径同样用本次请求的车道表");
 });
 
-test("TD-283 CLI run：非默认 --registry → 零 advisory，派发照常", async () => {
+test("TD-283 CLI run：非默认 --registry 也按同一份车道表出 advisory，派发照常", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td283-otherreg-"));
   try {
     makeGitRepo(dir);
     const registryPath = writeRegistry(dir, [HELD.id]);
     const otherRegistry = join(dir, "other-agents.json");
-    writeFileSync(otherRegistry, JSON.stringify({ agents: { [HELD.id]: { backend: "claude-code", cwd: dir } } }), "utf8");
+    writeFileSync(otherRegistry, JSON.stringify({ laneOverrides: { [HELD.id]: { cwd: dir } } }), "utf8");
     const capture = { spawned: 0 };
     const cfg = {
       registry: registryPath,
       runDir: join(dir, "runs"),
-      readRegistry: async () => readRegistry(otherRegistry),
+      readRegistry: async (p, lanesDoc) => readRegistry(otherRegistry, lanesDoc),
       backendFor: () => fakeBackendFactory(capture),
       loadLanesConfigFn: () => LANES,
     };
     const { stderr } = await withCapturedConsole(async () => {
       await runCommand([HELD.id, "--prompt", "t", "--registry", otherRegistry], cfg);
     });
-    assert.equal(stderr.filter((l) => l.includes("dispatchHold=")).length, 0, "非默认注册表 → 零 advisory");
+    assert.equal(stderr.filter((l) => l.includes("dispatchHold=")).length, 1, "任何 --registry 都按本次请求的车道表出 advisory");
     assert.equal(capture.spawned, 1, "派发照常进行");
   } finally { cleanupDir(dir); }
 });

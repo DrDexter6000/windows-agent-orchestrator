@@ -5,14 +5,15 @@ import { fileURLToPath } from "node:url";
 import { isValidCanonicalAgentId } from "./canonicalAgentId.js";
 import { isValidSessionReuseMode } from "./application/sessionReuse.js";
 import { isValidKimiHome, isValidServeWorkspaceDir } from "./envPolicy.js";
-// b158a：按轴覆盖需要车道表四轴的 null 归一读法——复用 dispatchResolution 的
-// laneAxes（core 同层；不另写第二份轴读取规则）；修复一起引 loadLanesConfig
-// 作 lanesMergeDocFor 的缺省读取（dispatchResolution 不 import registry，无环）。
-import { laneAxes, loadLanesConfig } from "./dispatchResolution.js";
+// 车道表读取的单一实现在 dispatchResolution（core 同层；loadLanesConfig 作
+// registryFromDoc 的缺省读取——dispatchResolution 不 import registry，无环）。
+import { loadLanesConfig } from "./dispatchResolution.js";
 // TD-318: JSON.parse 的 V8 报错自带源文本片段——registry 原文会随报错进
 // CLI/MCP 输出。安全解析只抛固定文案 + 行列号（validate/doctor 同一实现）；
 // unknownBackendGuidance 回显的 backend 值过控制字符转义（换行不能伪造一行）。
 import { safeJsonParse, escapeControlChars } from "./safeText.js";
+// env 键名的 secret-like 判定与 registry validate 同一份（迁移写出前同口径复核）。
+import { isSecretEnvName } from "./secretRedaction.js";
 
 // M11-9: canonical model/reasoning policy.
 // Closed-set effort enum — the complete set of reasoning effort values WAO
@@ -162,36 +163,215 @@ function normalizeModelPolicy(id, agent) {
   }
 }
 
-export async function readRegistry(filePath) {
+/**
+ * 注册表读取入口（一个合成器，三种视图）。
+ *
+ * 终局语义（Owner 2026-11-28 决定）：两份文件、一条规则——
+ *   - config/lanes.json：一条车道的全部仓库事实（四轴 + wiring + certification.profile）；
+ *   - 注册表（任意路径，默认/外来/副本/开发工作树一视同仁）：
+ *       laneOverrides：键=车道 id，值是这台机器的差异；`{}` 表示启用该车道。
+ *       agents：自包含条目，永不与车道表合并。
+ *   生效条目 = 车道四轴 + 车道 wiring，再用 laneOverrides[id] 的顶层键整键替换。
+ *   **没有"按路径决定要不要合并"**：任何注册表都与本安装的 config/lanes.json 合成。
+ *
+ * 三种视图（同一个句柄）：
+ *   1. listAgents / getAgent      —— 规范化生效条目（派发等严格路径；单条坏即抛）。
+ *   2. effectiveEntries           —— 未规范化的生效条目（逐条容错的投影面：
+ *      getRegistryInventoryWithIssues / harness inventory / runtime identity）。
+ *   3. rawBlocks                  —— 原始两块（只有 registry validate、doctor 的退役
+ *      覆盖诊断与一次性迁移/对拍脚本可取；test/registry-roles/laneTraits.test.js 的
+ *      导入边钉守着白名单）。
+ * 另给 certificationMatrix：本机启用的每条车道一个 case（profile 取车道表，drills 由
+ * 档位推出）+ 自包含条目的矩阵行（原样）。
+ *
+ * 车道表不可用 → lanes_merge_unavailable（不回退私有旧值）。对象注入的测试缝保留：
+ * 下游函数仍接受任意 readRegistry 形状句柄（注入的对象不做合成，见 backgroundRunner
+ * / daemon 的 makeObjectRegistry）。
+ *
+ * @param {string} filePath 注册表文件路径（任意路径语义相同）
+ * @param {object} [lanesDoc] 本次请求的车道表（一次请求只读一次车道表的约定不变；
+ *   缺席时按本安装 config/lanes.json 现读一次）
+ * @returns {Promise<object>} 句柄
+ */
+export async function readRegistry(filePath, lanesDoc) {
+  // 空车道表只给对象注入缝（registryFromDoc(doc, null)）。文件入口传 null 是
+  // 编程错误：缺省一律读本安装 config/lanes.json——否则生产读路径会静默把每条
+  // 车道当成"未启用"。
+  if (lanesDoc === null) {
+    throw new Error(
+      "readRegistry: lanesDoc=null 只允许对象注入缝（registryFromDoc）；"
+      + "文件入口缺省读本安装 config/lanes.json（internal contract）",
+    );
+  }
   const raw = await readFile(filePath, "utf8");
   // TD-318: 安全解析——解析失败只抛"registry 文件不是合法的 JSON（第 X 行第
   // Y 列）"，不携带源文本（src/safeText.js）。
   const parsed = safeJsonParse(raw, "registry 文件");
-  const agents = parsed.agents ?? {};
+  return registryFromDoc(parsed, lanesDoc, { registryPath: filePath });
+}
+
+/**
+ * 对象注入测试缝的"无车道表"（等价旧实现的 `--lanes-merge off`）：自包含条目
+ * 语义，车道表空。**只给对象注入缝用**——生产与 --registry 路径恒传本次请求
+ * 的车道表（任何路径都合并，"off"不再是路径注册表的选项）。
+ */
+export const EMPTY_LANES_DOC = Object.freeze({
+  ok: true,
+  path: null,
+  sha256: "0".repeat(64),
+  lanes: Object.freeze([]),
+  issues: Object.freeze([]),
+  rolesHint: Object.freeze([]),
+});
+
+function resolveLanesDoc(lanesDoc) {
+  // undefined/缺席 → 本安装 config/lanes.json（一次请求只读一次由调用方保证）；
+  // null → 对象注入缝的"无车道表"；其余原样用（含坏表：由 assert 具名拒绝）。
+  if (lanesDoc === undefined) return loadLanesConfig();
+  return lanesDoc ?? EMPTY_LANES_DOC;
+}
+
+/**
+ * 内存文档 → 同一合成器句柄（readRegistry 的内核；对象注入的测试缝与脚本复用）。
+ * @param {object} doc 注册表文档（{laneOverrides, agents, certification, …}）
+ * @param {object} [lanesDoc] 车道表（缺席 = 本安装 config/lanes.json；null = 无表注入缝）
+ * @param {{registryPath?: string}} [options] 错误提示用：文件入口把实际路径传进来，
+ *   `registry_migration_required` 的迁移命令才能带 `--registry <该文件>`。
+ * @returns {object}
+ */
+export function registryFromDoc(doc, lanesDoc, options = {}) {
+  // 文件根必须是对象：[]、null、字符串都是配置错误（不是"空注册表"）。
+  if (!isPlainObjectValue(doc)) {
+    throw registryConfigShapeError(
+      "注册表顶层必须是对象（{laneOverrides: {...}, agents: {...}}）——空数组/null/字符串都不行",
+    );
+  }
+  const lanes = assertLanesMergeDocUsable(resolveLanesDoc(lanesDoc));
+  const root = doc;
+  const overridesRaw = root.laneOverrides;
+  const agentsRaw = root.agents;
+  // 形状（方案会审第 2 轮）：两块必须是对象，每条覆盖的值也必须是对象——
+  // null/数组/字符串一律配置错误，不能经展开变成合法的 {} 而启用车道。
+  if (overridesRaw !== undefined && !isPlainObjectValue(overridesRaw)) {
+    throw registryConfigShapeError("laneOverrides 必须是对象（键=车道 id，值=本机差异；`{}` 表示启用该车道）");
+  }
+  if (agentsRaw !== undefined && !isPlainObjectValue(agentsRaw)) {
+    throw registryConfigShapeError("agents 必须是对象（键=条目 id，值=自包含条目）");
+  }
+  const overrides = overridesRaw ?? {};
+  for (const [id, value] of Object.entries(overrides)) {
+    if (!isPlainObjectValue(value)) {
+      throw registryConfigShapeError(`laneOverrides["${escapeControlChars(id)}"] 必须是对象（null/数组/字符串都不是"这台机器的差异"）`);
+    }
+    for (const key of Object.keys(value)) {
+      if (LANE_OVERRIDE_FORBIDDEN_KEYS.includes(key)) {
+        throw registryConfigShapeError(
+          `laneOverrides["${escapeControlChars(id)}"] 含 "${key}"——四轴与认证档位只从车道表来，`
+          + `本机覆盖只写这台机器的差异（cwd/args/env/binary/serveUrl/…）；要换 backend/型号就换车道 id`,
+        );
+      }
+    }
+  }
+  const selfContained = agentsRaw ?? {};
+  const lanesById = new Map();
+  for (const lane of lanes.lanes) {
+    if (lane && typeof lane.id === "string") lanesById.set(lane.id, lane);
+  }
+  // agents 键与车道 id 撞名 = 配置错误 registry_migration_required（报错按文件形状给
+  // 处置）：旧格式（没有 laneOverrides）提示跑迁移命令；新格式撞上新增车道提示改名
+  // 并同步它的矩阵行。绝不静默把自包含条目当车道、也不静默丢弃它的四轴。
+  const colliding = Object.keys(selfContained).filter((id) => lanesById.has(id));
+  if (colliding.length > 0) {
+    throw registryMigrationRequiredError(
+      colliding,
+      !Object.prototype.hasOwnProperty.call(root, "laneOverrides"),
+      options.registryPath,
+    );
+  }
+
+  const entries = [];
+  for (const lane of lanes.lanes) {
+    if (!lane || typeof lane.id !== "string") continue;
+    if (!Object.prototype.hasOwnProperty.call(overrides, lane.id)) continue;
+    entries.push([lane.id, composeLaneEntry(lane, overrides[lane.id])]);
+  }
+  for (const [id, agent] of Object.entries(selfContained)) entries.push([id, agent]);
+
+  // 生效认证矩阵：启用的每条车道一个 case（drills 由档位推出，不存），加自包含
+  // 条目的矩阵行（显式 drills/断言原样生效）。指向不存在条目的悬空行今天不生效
+  // ——照旧丢弃（迁移脚本负责删除并按 agentId 报出）。
+  const matrix = [];
+  for (const lane of lanes.lanes) {
+    if (!lane || typeof lane.id !== "string") continue;
+    if (!Object.prototype.hasOwnProperty.call(overrides, lane.id)) continue;
+    matrix.push({
+      agentId: lane.id,
+      profile: typeof lane.certification?.profile === "string" ? lane.certification.profile : "basic",
+    });
+  }
+  const rawMatrix = Array.isArray(root.certification?.matrix) ? root.certification.matrix : [];
+  // 非法矩阵行（指向车道/悬空/同一自包含条目多行）不再静默丢弃：认证入口据此
+  // 先拒绝（与 registry validate 同一判据）。这里只收集问题，不改变只读视图。
+  const matrixIssues = [];
+  const rowsPerAgent = new Map();
+  for (const row of rawMatrix) {
+    if (!isPlainObjectValue(row) || typeof row.agentId !== "string") {
+      matrixIssues.push("certification.matrix 行必须是带 agentId 的对象");
+      continue;
+    }
+    if (lanesById.has(row.agentId)) {
+      matrixIssues.push(`certification.matrix 行指向车道 "${escapeControlChars(row.agentId)}"——车道 case 只从车道表来（drills 由 certification.profile 推出），删掉这行`);
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(selfContained, row.agentId)) {
+      matrixIssues.push(`certification.matrix 行指向不在 agents 里的条目 "${escapeControlChars(row.agentId)}"（悬空行，删掉它）`);
+      continue;
+    }
+    rowsPerAgent.set(row.agentId, (rowsPerAgent.get(row.agentId) ?? 0) + 1);
+    matrix.push({ ...row });
+  }
+  for (const [id, count] of rowsPerAgent) {
+    if (count > 1) {
+      matrixIssues.push(`自包含条目 "${escapeControlChars(id)}" 有 ${count} 行 certification.matrix（每个自包含条目至多一行）`);
+    }
+  }
 
   return {
+    // 本次合成用的车道表（调用方别再另读一遍——一次请求一份表）。
+    lanesDoc: lanes,
     listAgents() {
-      return Object.entries(agents).map(([id, agent]) => normalizeAgent(id, agent));
+      return entries.map(([id, agent]) => normalizeAgent(id, agent));
     },
-    getAgent(id, overrides = {}) {
-      if (!agents[id]) {
+    getAgent(id, overridesArg = {}) {
+      const found = entries.find(([entryId]) => entryId === id);
+      if (!found) {
         throw new Error(`Unknown agent: ${id}`);
       }
       const definedOverrides = Object.fromEntries(
-        Object.entries(overrides).filter(([, value]) => value !== undefined),
+        Object.entries(overridesArg).filter(([, value]) => value !== undefined),
       );
-      return normalizeAgent(id, { ...agents[id], ...definedOverrides });
+      return normalizeAgent(id, { ...found[1], ...definedOverrides });
     },
-    // M12-25: raw [id, agentConfig] pairs WITHOUT normalization. Used by the
-    // partial inventory projector (getRegistryInventoryWithIssues) so a single
-    // malformed/unsupported entry cannot abort the whole list, and as the raw
-    // input of `wao lanes`' wiring facts — the projector
-    // normalizes each entry individually and collects bounded safe issues. The
-    // strict paths (listAgents / getAgent) remain strict and are NOT weakened:
-    // listAgents still throws on the first bad entry (CLI `registry list`);
-    // CLI `registry validate` normalizes entry by entry and collects issues.
-    rawEntries() {
-      return Object.entries(agents);
+    // 未规范化的生效条目：调用方自行逐条 normalize（单条坏条目只产一条 issue，
+    // 不拖垮整份清单）。
+    effectiveEntries() {
+      return entries.map(([id, agent]) => [id, agent]);
+    },
+    // 原始两块（+ 原始 certification）：只给 schema 校验、退役覆盖诊断与迁移/对拍。
+    rawBlocks() {
+      return {
+        laneOverrides: overrides,
+        agents: selfContained,
+        certification: root.certification,
+      };
+    },
+    // 生效认证矩阵（未规范化；normalizeCase 在 scripts/reliability/matrix.mjs）。
+    certificationMatrix() {
+      return matrix.map((row) => ({ ...row }));
+    },
+    // 原始矩阵里的非法行（认证入口先拒绝；文案与 registry validate 同源）。
+    certificationMatrixIssues() {
+      return [...matrixIssues];
     },
   };
 }
@@ -333,24 +513,16 @@ export function normalizeAgent(id, agent) {
   };
 }
 
-// ===== b158a：车道四轴唯一出处（config/lanes.json）——生效视图与原始视图 =====
+// ===== 车道表 × 注册表：合成器的纯函数零件 =====
 //
-// 语义（Owner 2026-11-27 决定，取代决定 0045 G4 的"注册表赢"）：
-//   - 车道表里有的车道，四轴（backend / model.id / model.providerID /
-//     reasoning.effort）只从车道表取；私有注册表同名条目只承载本机接线
-//     （cwd/env/binary/args/serveUrl/tokenEnv/credentialEnv/kimiHome/
-//     serveWorkspaceDir/sessionReuse 等）。
-//   - 不在车道表里的自定义条目，以及车道表停用时的注册表（非默认配对），
-//     照旧必须自带四轴——合并只作用于"启用车道表 × 表内车道"。
-//   - 私有条目里残留的四轴不再生效：不一致只给事实（doctor / lead_preflight /
-//     wao lanes 的观察面读原始视图），不拒绝派发。
+// 语义（Owner 2026-11-28 决定，取代决定 0136 的"按路径决定要不要合并"）：
+//   - 一条车道的仓库事实只写在 config/lanes.json（四轴 + wiring + certification），
+//     注册表只写"这台机器的差异"（laneOverrides）与自包含条目（agents）。
+//   - 任何路径的注册表都与**本安装**的车道表合成；没有外来注册表自包含的例外。
+//   - laneOverrides 值里出现四轴/认证字段即配置错误；agents 键与车道 id 撞名即
+//     registry_migration_required。
 //
-// 本节全部是纯函数（除读路径常量外零 I/O）；启用条件由调用方显式传入
-// （effectiveRegistryView 的 lanesDoc 参数；缺席 = 停用），不按文件路径或
-// 参数是否出现去猜。默认配对判定（b158a 修复一）单一出处：sameRegistryFile +
-// pairedDefaultRegistryPath + lanesMergeDocFor——CLI/MCP 用它们已加载的
-// config.registry 作默认，无 config 的表面（daemon/serve/脚本）读代码根的
-// config/default.json。
+// 本节全部是纯函数（除默认路径常量与默认车道表读取外零 I/O）。
 
 /**
  * 车道表四轴本身的结构校验（纯函数）。启用合并的表必须能让四轴安全生效：
@@ -399,7 +571,10 @@ function isPlainObjectValue(v) {
 }
 
 /**
- * 按轴合并（纯函数，不改输入）：车道表四轴覆盖私有条目的对应键。
+ * 旧（第 158a 批）语义的按轴合并（纯函数，不改输入）：车道表四轴覆盖私有条目的
+ * 对应键。**生产合成不再走它**（合成走 composeLaneEntry：整键替换）。它留给
+ * 一次性迁移脚本与对拍脚本算"迁移前语义"——旧默认注册表的生效条目就是
+ * mergeLaneAxes(旧条目, 车道表条目)。
  *   - 车道侧某一轴为 null 或缺席 → 合并结果不带该键（kimi 的 effort 即此形）；
  * 仅为 null 占位的容器键（model/reasoning）删空后整键移除。
  *   - 其余字段原样保留——包括 model.contextWindow 这类与四轴同级的兄弟字段。
@@ -446,31 +621,14 @@ export function mergeLaneAxes(agent, lane) {
   return merged;
 }
 
-/**
- * b158a 修复一：注册表 × 车道表配对的**单一**路径判定。两个路径经 resolve
- * 规范化后比较；win32 上再忽略大小写（同一文件只差盘符/大小写拼写 = 同一
- * 文件；Windows 文件系统大小写不敏感，实测 resolve 保留原拼写，字符串直比
- * 会把 d:\ 与 D:\ 判成两个文件）。
- * @param {string} a 注册表路径（本次用到的）
- * @param {string} b 默认注册表路径
- * @returns {boolean}
- */
-export function sameRegistryFile(a, b) {
-  const ra = resolve(String(a ?? ""));
-  const rb = resolve(String(b ?? ""));
-  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
-}
-
 // 代码安装根（src/registry.js → 上一级）——车道表与 config/default.json 同根。
 const CODE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
- * 本安装的默认注册表路径（b158a 修复一单一出处；本函数不依赖 process.cwd()）。
- * 无 config 的调用方（daemon / serve 之外的脚本路径判定、MCP 缺省）读代码根
- * config/default.json 的 registry 键——相对路径按代码根解析；配置文件或键
- * 缺席时回落代码根 config/agents.json。带 CLI/MCP config 的调用方直接把已
- * 加载的 config.registry 传给 lanesMergeDocFor 的 pairedDefault 参数（那才
- * 是它们语义里的默认），不经本函数。
+ * 本安装的默认注册表路径（本函数不依赖 process.cwd()）——只回答"默认注册表在
+ * 哪里"，与"要不要合并车道表"无关（任何路径都合并）。无 config 的
+ * 调用方（脚本/MCP 缺省）读代码根 config/default.json 的 registry 键——相对路径
+ * 按代码根解析；配置文件或键缺席时回落代码根 config/agents.json。
  * @param {string} [codeRoot] 代码根（测试注入；缺省本安装根）
  * @returns {string} 绝对路径
  */
@@ -486,19 +644,228 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
   }
 }
 
+/** 本机覆盖里禁止出现的键：四轴与认证档位只从车道表来（配置错误）。 */
+export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
+  "backend", "model", "reasoning", "certification",
+]);
+
+function registryConfigShapeError(message) {
+  return new Error(`registry_config_invalid: ${message}`);
+}
+
 /**
- * b158a 修复一：一次配对判定 + 一次车道表读取的单一入口。registryInUse 与
- * pairedDefault 是同一个文件（sameRegistryFile）→ 读表返回 lanesDoc；否则
- * 返回 null（停用——外来注册表自包含）。所有表面（CLI/MCP/daemon/serve/
- * wao.js/doctor/认证脚本/runner 上游）都用它，不再各自按路径猜。
- * @param {string} registryInUse 本次用到的注册表路径（调用方按自己的语义解析）
- * @param {string} pairedDefault 默认注册表路径（CLI/MCP=已加载的 config.registry；
- *   无 config 表面=pairedDefaultRegistryPath()）
- * @param {Function} [loadFn] 车道表读取（测试缝；缺省 loadLanesConfig）
- * @returns {object|null}
+ * agents 键与车道 id 撞名：按文件形状给处置（旧格式提示迁移，新格式提示改名）。
+ * 错误码沿用 registry_migration_required（第二段不再改码名）。
+ * @param {string[]} ids
+ * @param {boolean} legacyFormat
+ * @param {string} [registryPath] 文件入口传入；不是本安装默认注册表时，迁移命令
+ *   带 `--registry <该文件>`（照抄才迁对文件）。
  */
-export function lanesMergeDocFor(registryInUse, pairedDefault, loadFn = loadLanesConfig) {
-  return sameRegistryFile(registryInUse, pairedDefault) ? loadFn() : null;
+export function registryMigrationRequiredError(ids, legacyFormat, registryPath) {
+  const shown = ids.slice(0, 5).map(escapeControlChars).join(", ");
+  const more = ids.length > 5 ? `（共 ${ids.length} 条）` : "";
+  const defaultPath = pairedDefaultRegistryPath();
+  const isDefault = typeof registryPath === "string"
+    && (process.platform === "win32"
+      ? resolve(registryPath).toLowerCase() === resolve(defaultPath).toLowerCase()
+      : resolve(registryPath) === resolve(defaultPath));
+  const registryArg = typeof registryPath === "string" && !isDefault
+    ? ` --registry "${escapeControlChars(registryPath)}"`
+    : "";
+  const guidance = legacyFormat
+    ? "这份注册表还是旧格式（没有 laneOverrides），车道键仍留在 agents 里——"
+      + `运行一次性迁移：node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs${registryArg} --apply`
+    : "这份注册表已是新格式，撞名的是后来新增的车道——把试验条目改名（连同它认证矩阵行的 agentId 一起改），"
+      + "自包含条目永远不与车道表合并";
+  return new Error(
+    `registry_migration_required: agents 里的键与车道表 config/lanes.json 的车道 id 撞名：${shown}${more}。${guidance}`,
+  );
+}
+
+/**
+ * 一条车道的仓库默认接线（wiring；缺省 {}）。白名单与形状由
+ * validateLanesStructure（dispatchResolution.js）校验——这里只读。
+ */
+function laneWiringOf(lane) {
+  return isPlainObjectValue(lane?.wiring) ? lane.wiring : {};
+}
+
+/**
+ * 单个生效条目的硬校验（`registry validate` 与一次性迁移共用同一套——迁移写出
+ * 的文件必须当场过正式校验，不能"迁完再被 validate 拒"）。
+ *
+ * 覆盖 registry validate 的硬检查：条目是对象、backend 闭集、cwd 必填、scorecard
+ * 规则形状、args/prependArgs 数组、env {string:string} 且不含 secret-like 键名，
+ * 最后跑一遍 normalizeAgent（其余 backend 专属校验在它内部）。不含 warning 面
+ * （seatRole/id/台账 advisory 只属 CLI 展示）。
+ *
+ * @param {string} id 条目键名
+ * @param {object} entry 生效条目（未规范化）
+ * @returns {string[]} issue 列表（空=通过）
+ */
+export function validateEffectiveEntryIssues(id, entry) {
+  const issues = [];
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+    return ["条目内容不是对象"];
+  }
+  if (!entry.backend) {
+    issues.push("missing backend");
+  } else if (!KNOWN_BACKENDS.includes(entry.backend)) {
+    issues.push(unknownBackendGuidance(entry.backend));
+  }
+  if (!entry.cwd) {
+    issues.push("missing cwd");
+  }
+  if (entry.scorecard) {
+    const rules = entry.scorecard.rules ?? {};
+    if (rules.requireCommands !== undefined && !Array.isArray(rules.requireCommands)) {
+      issues.push("scorecard.rules.requireCommands must be an array");
+    }
+    if (rules.requireFiles !== undefined && !Array.isArray(rules.requireFiles)) {
+      issues.push("scorecard.rules.requireFiles must be an array");
+    }
+    if (rules.requireEvidence !== undefined && typeof rules.requireEvidence !== "boolean") {
+      issues.push("scorecard.rules.requireEvidence must be boolean");
+    }
+  }
+  if (entry.args !== undefined && !Array.isArray(entry.args)) {
+    issues.push("args must be an array");
+  }
+  if (entry.prependArgs !== undefined && !Array.isArray(entry.prependArgs)) {
+    issues.push("prependArgs must be an array");
+  }
+  if (entry.env !== undefined) {
+    if (typeof entry.env !== "object" || entry.env === null || Array.isArray(entry.env)) {
+      issues.push("env must be an object");
+    } else {
+      for (const [k, v] of Object.entries(entry.env)) {
+        if (isSecretEnvName(k)) {
+          issues.push(`env.${escapeControlChars(k)} is secret-like; configure an inherited provider credential channel instead`);
+        }
+        if (typeof v !== "string") {
+          issues.push(`env.${escapeControlChars(k)} value must be a string`);
+        }
+      }
+    }
+  }
+  try {
+    normalizeAgent(id, entry);
+  } catch (e) {
+    // 坏 backend 已单独报过（同一指路文案），不重复。
+    if (e.message !== `Agent ${id} has ${unknownBackendGuidance(entry.backend)}`) {
+      issues.push(e.message);
+    }
+  }
+  return issues;
+}
+
+/**
+ * 注册表两块的形状/归属校验（纯函数；`registry validate` 与 doctor 的退役覆盖
+ * 诊断共用，不造第二套）。返回 {issues, infos}：
+ *   - issues（配置错误）：两块不是对象、覆盖值不是对象、覆盖里出现四轴/认证字段、
+ *     agents 键与车道 id 撞名（registry_migration_required）、认证矩阵行指向
+ *     车道或不在 agents 里、一个自包含条目多行；
+ *   - infos（不生效、可删）：laneOverrides 键不在车道表——今天它不生效，派发它
+ *     得 unknown_lane。
+ * @param {object} doc 注册表文档
+ * @param {object} [lanesDoc] 车道表（缺席 = 本安装 config/lanes.json）
+ * @returns {{issues: string[], infos: string[]}}
+ */
+export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
+  const lanes = resolveLanesDoc(lanesDoc);
+  const issues = [];
+  const infos = [];
+  if (!isPlainObjectValue(doc)) {
+    // 文件根必须是对象：[]、null、字符串是配置错误，不是"空注册表"。
+    return { issues: ["注册表顶层必须是对象（{laneOverrides: {...}, agents: {...}}）——空数组/null/字符串都不行"], infos };
+  }
+  const root = doc;
+  const laneIds = new Set(
+    (Array.isArray(lanes.lanes) ? lanes.lanes : [])
+      .map((lane) => (lane && typeof lane.id === "string" ? lane.id : null))
+      .filter((id) => id !== null),
+  );
+  const overridesRaw = root.laneOverrides;
+  const agentsRaw = root.agents;
+  if (overridesRaw !== undefined && !isPlainObjectValue(overridesRaw)) {
+    issues.push("laneOverrides 必须是对象（键=车道 id，值=本机差异）");
+  }
+  if (agentsRaw !== undefined && !isPlainObjectValue(agentsRaw)) {
+    issues.push("agents 必须是对象（键=条目 id，值=自包含条目）");
+  }
+  const overrides = isPlainObjectValue(overridesRaw) ? overridesRaw : {};
+  const agents = isPlainObjectValue(agentsRaw) ? agentsRaw : {};
+  for (const [id, value] of Object.entries(overrides)) {
+    if (!isPlainObjectValue(value)) {
+      issues.push(`laneOverrides["${escapeControlChars(id)}"] 必须是对象`);
+      continue;
+    }
+    for (const key of Object.keys(value)) {
+      if (LANE_OVERRIDE_FORBIDDEN_KEYS.includes(key)) {
+        issues.push(`laneOverrides["${escapeControlChars(id)}"] 含 "${key}"——四轴与认证档位只从车道表来`);
+      }
+    }
+    if (!laneIds.has(id)) {
+      infos.push(`laneOverrides["${escapeControlChars(id)}"] 不在车道表 config/lanes.json（车道表已不再提供，可删；这条不生效，派发它得到 unknown_lane）`);
+    }
+  }
+  const colliding = Object.keys(agents).filter((id) => laneIds.has(id));
+  if (colliding.length > 0) {
+    issues.push(registryMigrationRequiredError(colliding, !Object.prototype.hasOwnProperty.call(root, "laneOverrides"), options.registryPath).message);
+  }
+  const matrix = Array.isArray(root.certification?.matrix) ? root.certification.matrix : [];
+  const rowsPerAgent = new Map();
+  for (const row of matrix) {
+    if (!isPlainObjectValue(row) || typeof row.agentId !== "string") {
+      issues.push("certification.matrix 行必须是带 agentId 的对象");
+      continue;
+    }
+    if (laneIds.has(row.agentId)) {
+      issues.push(`certification.matrix 行指向车道 "${row.agentId}"——车道 case 只从车道表来（drills 由 certification.profile 推出），删掉这行`);
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(agents, row.agentId)) {
+      issues.push(`certification.matrix 行指向不在 agents 里的条目 "${escapeControlChars(row.agentId)}"（悬空行，删掉它）`);
+      continue;
+    }
+    rowsPerAgent.set(row.agentId, (rowsPerAgent.get(row.agentId) ?? 0) + 1);
+  }
+  for (const [id, count] of rowsPerAgent) {
+    if (count > 1) {
+      issues.push(`自包含条目 "${escapeControlChars(id)}" 有 ${count} 行 certification.matrix（每个自包含条目至多一行）`);
+    }
+  }
+  return { issues, infos };
+}
+
+/**
+ * 合成一条生效车道条目（纯函数）：
+ *   车道四轴（backend / model{id,providerID?} / reasoning{effort}?）+ 车道 wiring，
+ *   再用本机覆盖 laneOverrides[id] 的顶层键**整键替换**（env/args 也整键——`"args": []`
+ *   就是清空默认参数）。
+ *   - effort 为 null 或 model.providerID 为 null 时，生效条目里不出现对应键
+ *     （kimi 没有 reasoning，即此形）。
+ *   - cwd 两边都没写时补 "."。
+ * @param {object} lane 车道表条目
+ * @param {object} [override] laneOverrides[id]（已过形状校验）
+ * @returns {object} 生效条目原文（未过 normalizeAgent）
+ */
+export function composeLaneEntry(lane, override = {}) {
+  const merged = { ...laneWiringOf(lane), ...(isPlainObjectValue(override) ? override : {}) };
+  merged.backend = lane.backend;
+  const model = {};
+  if (typeof lane.model?.id === "string" && lane.model.id.length > 0) model.id = lane.model.id;
+  if (typeof lane.model?.providerID === "string" && lane.model.providerID.length > 0) {
+    model.providerID = lane.model.providerID;
+  }
+  merged.model = model;
+  const effort = lane.reasoning?.effort ?? null;
+  if (effort !== null) merged.reasoning = { effort };
+  else delete merged.reasoning;
+  // cwd 只在两边都没有这个键时补 "."。显式的 42/null/"" 原样交给 normalizeAgent，
+  // 照旧拒绝（补充规定：不静默改写错值）。
+  if (!Object.prototype.hasOwnProperty.call(merged, "cwd")) merged.cwd = ".";
+  return merged;
 }
 
 /**
@@ -533,93 +900,6 @@ export function assertLanesMergeDocUsable(lanesDoc) {
     );
   }
   return lanesDoc;
-}
-
-/**
- * 生效视图（b158a 单一合并点）：把一个 readRegistry 形状的注册表句柄包装成
- * "实际生效条目"视图——listAgents/getAgent 走合并后条目，rawEntries 保持原始
- * 诊断视图（找私有残留四轴），mergedRawEntries 给"自行逐条 normalize、单条坏
- * 不拖垮整表"的部分投影面（registryInventory / doctor / onboarding / 脚本）。
- *
- * 启用条件由调用方显式传入：lanesDoc 为 undefined/null = 停用（原样返回，零
- * 行为变化）。启用时车道表必须可用——结构校验未过（ok !== true）、文件缺失或
- * 不可读（sha256 为 null）、四轴本身不合法（validateLaneAxesIssues），都抛
- * 具名错误 lanes_merge_unavailable，指向 config/lanes.json；绝不悄悄回退到
- * 私有文件里的旧四轴。
- *
- * @param {object} registry readRegistry 形状句柄（或对象注入缝的同形状）
- * @param {object|null|undefined} lanesDoc 启用车道表时传入 loadLanesConfig 产物
- * @returns {object} 同形状句柄（listAgents/getAgent/rawEntries/mergedRawEntries）
- * @throws {Error} lanes_merge_unavailable（启用但表不可用时）
- */
-export function effectiveRegistryView(registry, lanesDoc) {
-  if (lanesDoc === undefined || lanesDoc === null) return registry;
-  // b158a 修复一：先校验车道表，再看句柄形状。启用合并却拿到没有 rawEntries()
-  // 的句柄 = 内部契约破坏（生产 readRegistry 恒有它）——直接报错，不做静默
-  // 旁路（"读坏即拒"）；需要合并的测试注入缝自己补 rawEntries。
-  assertLanesMergeDocUsable(lanesDoc);
-  if (typeof registry?.rawEntries !== "function") {
-    throw new Error(
-      "effectiveRegistryView: registry handle lacks rawEntries() — internal contract "
-      + "(production readRegistry always provides it; an injection seam that opts into "
-      + "lane merging must provide rawEntries)",
-    );
-  }
-  const lanesById = new Map();
-  for (const lane of lanesDoc.lanes) {
-    if (lane && typeof lane.id === "string") lanesById.set(lane.id, lane);
-  }
-  const mergedFor = (id, agent) => (lanesById.has(id) ? mergeLaneAxes(agent, lanesById.get(id)) : agent);
-  const rawMap = new Map(registry.rawEntries());
-  return {
-    listAgents() {
-      return [...rawMap.entries()].map(([id, agent]) => normalizeAgent(id, mergedFor(id, agent)));
-    },
-    getAgent(id, overrides = {}) {
-      const raw = rawMap.get(id);
-      if (!raw) {
-        throw new Error(`Unknown agent: ${id}`);
-      }
-      const definedOverrides = Object.fromEntries(
-        Object.entries(overrides).filter(([, value]) => value !== undefined),
-      );
-      return normalizeAgent(id, { ...mergedFor(id, raw), ...definedOverrides });
-    },
-    rawEntries() {
-      return registry.rawEntries();
-    },
-    mergedRawEntries() {
-      return [...rawMap.entries()].map(([id, agent]) => [id, mergedFor(id, agent)]);
-    },
-  };
-}
-
-/**
- * b158a 修复一（收拢）：JSON 文档投影——输入"裸读的注册表文档"（{agents,
- * certification, …}）与车道表，返回 agents 按表合并后的文档，其余键原样。
- * 替换各脚本/校验面手写的 effectiveRegistryView({rawEntries: …}).mergedRawEntries()
- * 拼装。停用（lanesDoc=null）原样返回；表不可用抛 lanes_merge_unavailable。
- * @param {object} rawDoc
- * @param {object|null} lanesDoc
- * @returns {object}
- */
-export function mergeRawRegistryDoc(rawDoc, lanesDoc) {
-  if (lanesDoc === undefined || lanesDoc === null) return rawDoc;
-  const agents = rawDoc?.agents && typeof rawDoc.agents === "object" ? rawDoc.agents : {};
-  const merged = effectiveRegistryView({ rawEntries: () => Object.entries(agents) }, lanesDoc)
-    .mergedRawEntries();
-  return { ...rawDoc, agents: Object.fromEntries(merged) };
-}
-
-/**
- * b158a 修复一（收拢）：生效条目枚举——有 mergedRawEntries 用它（生效视图），
- * 否则用 rawEntries（未包装句柄，停用时两者本就相同）。替换"有
- * mergedRawEntries 就用"的手写分支。
- * @param {object} view readRegistry / effectiveRegistryView 形状句柄
- * @returns {Array<[string, object]>}
- */
-export function effectiveEntriesOf(view) {
-  return typeof view?.mergedRawEntries === "function" ? view.mergedRawEntries() : view.rawEntries();
 }
 
 /**
@@ -691,58 +971,3 @@ export function certMigrationAdvisories(workerRecord) {
   return advisories;
 }
 
-/**
- * matrix 行的 caseId 派生 SSOT（label 缺省回落 agentId）。
- * scripts/reliability/matrix.mjs 的 normalizeCase 与 registry validate 的
- * 手术护栏 advisory 共用此函数——比较两侧不造第二份派生规则。
- * @param {string} agentId
- * @param {object} row - 原始 matrix 行
- * @returns {string}
- */
-export function matrixCaseLabel(agentId, row) {
-  return row?.label ?? agentId;
-}
-
-/**
- * registry 手术护栏（2026-10-02 Lead 体验批，双席会审裁定）：label 是 caseId
- * 键——手改 matrix 行（改名/删行）会让台账旧记录退出矩阵。纯函数、warn-only、
- * per-agent 形状（渲染同 certMigrationAdvisories 约定：不带 id 前缀）。
- * 仅**退出矩阵的旧 caseId** 报警（首次认证/台账为空/单纯新增不误报）；另查该
- * agent 的 label 被其他 agent 行撞名（caseId 合并键是全局的）。无台账/无矩阵 →
- * 静默（fail-silent 同族）。
- *
- * @param {string} agentId
- * @param {object[]|undefined} matrixRows - 原始 certification.matrix 全表
- * @param {object|undefined} workerRecord - 该 agent 的 summary.workers 条目
- * @returns {string[]}
- */
-export function matrixLabelRetirementAdvisories(agentId, matrixRows, workerRecord) {
-  const advisories = [];
-  if (!Array.isArray(matrixRows)) return advisories;
-  const ownLabels = new Set();
-  for (const row of matrixRows) {
-    if (row?.agentId === agentId) ownLabels.add(matrixCaseLabel(agentId, row));
-  }
-  // 注意：ownLabels 为空（该 agent 的 matrix 行被整删）**不**提前返回——
-  // 台账有历史 caseId 而矩阵无行 = 删行形状，历史记录全部退出矩阵，必须报警
-  // （验证会审探针实证：提前返回会让"删最后一行"绕过护栏）。
-  for (const row of matrixRows) {
-    if (!row || row.agentId === agentId || typeof row.agentId !== "string") continue;
-    if (ownLabels.size === 0) break;
-    const foreign = matrixCaseLabel(row.agentId, row);
-    if (ownLabels.has(foreign)) {
-      advisories.push(
-        `label "${foreign}" 与 ${row.agentId} 的 matrix 行撞名——caseId 合并键是全局的，跨 agent 撞名会让两条 lane 的认证记录互相覆盖，必须改名`,
-      );
-    }
-  }
-  const ledger = workerRecord?.cases;
-  if (!Array.isArray(ledger) || ledger.length === 0) return advisories;
-  const removed = ledger.filter((caseId) => typeof caseId === "string" && !ownLabels.has(caseId));
-  if (removed.length > 0) {
-    advisories.push(
-      `label 用作 caseId 键：历史 caseId [${removed.join(", ")}] 已不在当前矩阵——若为改名，新 label 不会按旧键更新记录（下次 reliability 按既有规则清理，pruneStaleCases）；请确认此变化有意`,
-    );
-  }
-  return advisories;
-}

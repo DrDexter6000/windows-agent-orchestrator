@@ -33,7 +33,7 @@ import { renderRunSummary } from "../cliRunSummary.js";
 // R18 (TD-128 W1)：scorecard 报表事实读取的绑定作用域——metrics.js 单一定义处
 // （boundReportScope；commands → core 下向边，与 runs.js 既有 metrics import 同款）。
 import { boundReportScope } from "../metrics.js";
-import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, lanesMergeDocForCall, cliWaitOptions } from "./shared.js";
+import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, lanesDocForCall, cliWaitOptions } from "./shared.js";
 import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
 // 0097 §4：派发时回显所选车道一行事实（只陈列非推荐；fail-open——null 不打印）。
 import { laneFactsLine } from "../application/laneFactsLine.js";
@@ -44,7 +44,7 @@ import { laneFactsLine } from "../application/laneFactsLine.js";
 import { buildLaneRules, degradedLaneRules, renderLaneRulesLines } from "../application/laneRules.js";
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
 import { createSecretRedactor } from "../secretRedaction.js";
-import { readRegistry, effectiveRegistryView } from "../registry.js";
+import { readRegistry } from "../registry.js";
 import { prepareDeliveryRequest } from "../delivery.js";
 import { COMMAND_NAMES, RUN_USAGE_TEXT } from "../cliHelp.js";
 // M9-2A: background dispatch delegated to shared application service.
@@ -501,20 +501,15 @@ export async function runCommand(args, config) {
   let lanesMergeDoc = null;
   if (true) {
     const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
-    // b158a 修复一：一次调用恰读一次车道表（单一判定 lanesMergeDocForCall）——
-    // 解析块、前台 start、后台 dispatchRun 共用同一份；表的哈希经 --lanes-merge
-    // 交给 detached runner（runDispatch 内部）。非默认 --registry 时停用（防跨绑；
-    // 外来注册表自包含）。loadLanesConfigFn 是测试缝（夹具车道表注入）。
-    lanesMergeDoc = lanesMergeDocForCall(options, config, config?.loadLanesConfigFn);
-    const lanesDoc = lanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] };
+    // 一次调用恰读一次车道表（不再有配对判定）——解析块、前台 start、
+    // 后台 dispatchRun 共用同一份；表的哈希经 --lanes-merge 交给 detached runner
+    //（runDispatch 内部）。loadLanesConfigFn/lanesDocFn 是测试缝（夹具表注入）。
+    lanesMergeDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
+    const lanesDoc = lanesMergeDoc;
     // readRegistry 返回方法对象（getAgent/listAgents）；解析器要纯映射
-    // {id: 条目}——listAgents 的 normalizeAgent 产物自带 id 字段。b158a：解析
-    // 输入用**生效视图**（私有条目去四轴后 listAgents 不再整表抛错）。
-    // 注入优先（测试/嵌入面）：config.readRegistry 存在则不经磁盘。
-    const reg = effectiveRegistryView(
-      await (config?.readRegistry ?? readRegistry)(registryPath),
-      lanesMergeDoc,
-    );
+    // {id: 条目}——listAgents 的 normalizeAgent 产物自带 id 字段。解析输入用
+    // **生效条目**（合成器内部完成）；注入优先（测试/嵌入面）。
+    const reg = await (config?.readRegistry ?? readRegistry)(registryPath, lanesMergeDoc);
     const registryAgents = Object.fromEntries(reg.listAgents().map((a) => [a.id, a]));
     const resolution = resolveDispatchTarget({
       agentId, lane: options.lane, role: options.role,

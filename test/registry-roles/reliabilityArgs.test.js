@@ -62,15 +62,11 @@ test("TD-318（二）结构钉: registry 读取走 safeJsonParse；运行数据 
     join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "run-reliability.mjs"),
     "utf8",
   );
+  // 第 160 批：读取收敛到 readRegistry（安全解析在它内部）。
   assert.match(
     entry,
-    /import \{ safeJsonParse \} from "\.\.\/src\/safeText\.js"/,
-    "safeJsonParse import 自 src/safeText.js",
-  );
-  assert.match(
-    entry,
-    /safeJsonParse\(readFileSync\(REGISTRY, "utf8"\), "registry 文件"\)/,
-    "registry 读取调用安全解析",
+    /await readRegistry\(REGISTRY, loadLanesConfig\(\)\)/,
+    "registry 读取走合成器（安全解析在 readRegistry 内部）",
   );
   assert.match(
     entry,

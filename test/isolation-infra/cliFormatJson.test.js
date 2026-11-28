@@ -591,31 +591,24 @@ test("TD-318: 合法条目 model.id 含换行——✔ 行不被伪造，值以�
   }
 });
 
-test("TD-318: warning 含换行（matrix label 撞名 advisory）——⚠ 行不被伪造", async () => {
+test("TD-318: INFO 行含换行（退役覆盖的键名）——ℹ 行不被伪造", async () => {
   const dir = makeTempDir("wao-fmt-validate-warnnl-");
   try {
     const registryPath = join(dir, "agents.json");
-    // matrix label 是 registry 顶层自由配置值——两条 lane 撞名产生 advisory，
-    // 文案嵌 label 原值（src/registry.js matrixLabelRetirementAdvisories）。
+    // 第 160 批：laneOverrides 的键不在车道表 = 退役覆盖（INFO，可删）。键是磁盘上
+    // 的自由配置值——文案嵌原值，文本行必须先过控制字符转义（不能伪造一行）。
     writeFileSync(registryPath, JSON.stringify({
-      agents: {
-        warn_worker: { backend: "claude-code", cwd: dir },
-      },
-      certification: {
-        matrix: [
-          { agentId: "warn_worker", label: "evil\n[FAIL] forged" },
-          { agentId: "other_lane", label: "evil\n[FAIL] forged" },
-        ],
-      },
+      laneOverrides: { "evil\n[FAIL] forged": {} },
+      agents: {},
     }), "utf8");
 
     const rt = await runCli(["registry", "validate", "--registry", registryPath, "--run-dir", join(dir, "runs-none")]);
-    assert.equal(rt.status, 0, "warning 不阻塞 → exit 0");
-    const warnLines = rt.stdout.split(/\r?\n/).filter((l) => l.includes("⚠"));
-    assert.ok(warnLines.length > 0, "撞名 advisory 在场");
+    assert.equal(rt.status, 0, "INFO 不阻塞 → exit 0");
+    const infoLines = rt.stdout.split(/\r?\n/).filter((l) => l.includes("ℹ"));
+    assert.ok(infoLines.length > 0, "退役覆盖 INFO 在场");
     const forgedLines = rt.stdout.split(/\r?\n/).filter((l) => l.startsWith("[FAIL] forged"));
     assert.equal(forgedLines.length, 0, `文本输出不得有伪造行，实际: ${JSON.stringify(forgedLines)}`);
-    assert.ok(rt.stdout.includes('label "evil\\n[FAIL] forged"'), "label 以可见转义（\\n 字面量）呈现");
+    assert.ok(rt.stdout.includes("evil\\n[FAIL] forged"), "键名以可见转义（\\n 字面量）呈现");
   } finally {
     cleanupDir(dir);
   }

@@ -39,7 +39,9 @@ import { homedir } from "node:os";
 import { probeRuntimeIdentity, HARNESS_VERSION_PROBES } from "./runtimeIdentity.mjs";
 import { backendFor } from "../../src/backends/factory.js";
 import { buildChildEnv } from "../../src/backends/processBackend.js";
-import { KNOWN_BACKENDS, readRegistry, effectiveRegistryView, effectiveEntriesOf, lanesMergeDocFor, pairedDefaultRegistryPath } from "../../src/registry.js";
+import { KNOWN_BACKENDS, readRegistry } from "../../src/registry.js";
+import { createTempLaneRegistry } from "../lib/laneTempRegistry.mjs";
+
 // b158a：默认注册表（车道表所配对）时盘点消费生效条目——私有去四轴后按合并
 // 形状找 backend 席位/锚点；外来 registry 照旧自包含。
 
@@ -102,7 +104,8 @@ function usage(stream) {
   stream.write(
     "Usage: npm run harness-inventory [-- --registry <agents.json>] [-- --format text|json]\n"
     + "  --registry  注册表路径；缺省读 live 注册表 config/agents.json（Lead 盘点命令）。\n"
-    + "              测试与模板试跑必须显式注入（如 config/agents.example.json）。\n"
+    + "              缺省文件不存在时用车道表现场生成的临时新格式注册表（全部车道 {}，\n"
+    + "              本机核实过的 binary 才写；系统临时目录，用完删除）。\n"
     + "  --format    text（缺省，人读表）或 json（同样的事实，机读）。\n"
     + "只读命令：本地按实际目标（backend × binary）去重探版本，官方最新查 npm\n"
     + "dist-tag latest（zcode 读本机更新器日志，不查网络）。结论三档 latest/behind/unknown。\n",
@@ -469,12 +472,10 @@ export async function collectRows({
   resolveInvocationFn,
   resolveBareFn,
 }) {
-  const handle = effectiveRegistryView(
-    await readRegistryFn(registryPath),
-    lanesMergeDocFor(registryPath, pairedDefaultRegistryPath()),
-  );
-  // b158a 修复一：生效条目枚举（effectiveEntriesOf 收拢）。
-  const entries = effectiveEntriesOf(handle);
+  // 合成器是唯一入口（任何路径的注册表都与本安装车道表合成）。
+  const handle = await readRegistryFn(registryPath);
+  // 未规范化的生效条目：单条坏配置只让本行缺失，不打死整份 inventory。
+  const entries = handle.effectiveEntries();
 
   const rows = [];
   const seenBackends = new Set();
@@ -704,21 +705,39 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
     usage(stdout);
     return 0;
   }
+  // 模板退役——缺省注册表不存在时，用车道表现场生成的临时新格式
+  // 注册表（全部车道 {} + 已核实的最少本机值），系统临时目录，用完删除。
+  let tempRegistry = null;
+  let registryPath = args.registry;
+  if (!existsSync(resolve(registryPath))) {
+    // 显式 --registry 指向的文件不存在 = 报错（不能悄悄换目标）；
+    // 只有走默认路径时才退回现场生成的临时注册表。
+    const explicitRegistry = argv.includes("--registry");
+    if (explicitRegistry) {
+      stderr.write("registry 不可读: " + registryPath + " — file not found\n");
+      return 1;
+    }
+    tempRegistry = await createTempLaneRegistry({ prefix: "wao-harness-inventory-" });
+    registryPath = tempRegistry.path;
+    stderr.write("[harness-inventory] 默认注册表不存在——改用车道表生成的临时注册表（只读、用完删除）\n");
+  }
   let handle;
   try {
-    handle = await readRegistry(args.registry);
+    handle = await readRegistry(registryPath);
   } catch (error) {
-    stderr.write(`registry 不可读: ${args.registry} — ${error?.message ?? error}\n`);
+    tempRegistry?.cleanup();
+    stderr.write(`registry 不可读: ${registryPath} — ${error?.message ?? error}\n`);
     return 1;
   }
   const rows = await collectRows({
-    registryPath: args.registry,
+    registryPath,
     // main 已读出句柄；collectRows 内部再读一次会翻倍 IO——把句柄包成一次性
     // readRegistryFn 复用（readRegistry 语义是"读文件返回句柄"，注入点只认它）。
     readRegistryFn: async () => handle,
     ...deps,
   });
-  stdout.write(args.format === "json" ? renderJson(rows, { registry: args.registry }) : renderText(rows, { registry: args.registry }));
+  stdout.write(args.format === "json" ? renderJson(rows, { registry: registryPath }) : renderText(rows, { registry: registryPath }));
+  tempRegistry?.cleanup();
   return 0;
 }
 

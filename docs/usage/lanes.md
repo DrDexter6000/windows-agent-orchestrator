@@ -7,77 +7,53 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ## registry 配置详解
 
-每种 backend 需要的字段不同。完整的车道接线模板是 `config/agents.example.json`，本页不复制维护。model、reasoning 写成结构化字段（各 backend 接受哪些子字段见生成层 `docs/surface/certification.md`），由 backend 编译成命令行参数，不要在 `args` 里手拼同义的 flag。下面只保留最小形状示例：
+车道配置分成两份文件，作用域不同：
+
+- **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的**全部仓库事实**——四轴、默认接线 `wiring` 与认证档位 `certification.profile`。升级型号、换 effort、改默认参数都只改这里。
+- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只有两块——
+  - `laneOverrides`：键=车道 id，值=**这台机器**的差异（`{}` 即启用该车道）。四轴与认证档位不允许出现在覆盖里（配置错误：那些只从车道表来）。
+  - `agents`：自包含试验条目，永不与车道表合并；**车道 id 不能出现在这里**（撞名=配置错误，旧格式文件用一次性迁移转成新格式）。
+
+任何路径的 `--registry` 都与本安装 `config/lanes.json` 合成：生效条目 = 车道四轴 + `wiring`，再按覆盖的顶层键**整键替换**（`"args": []` 清空默认参数，`"env": {}` 同理）。
 
 ```jsonc
 {
+  "laneOverrides": {
+    "sol": {},                                          // 启用车道：仓库默认接线原样
+    "opus": { "args": ["--dangerously-skip-permissions"] }, // 覆盖顶层键（整键替换）
+    "glm-flash": { "binary": "C:/Users/<you>/AppData/Local/Programs/ZCode/resources/glm/zcode.cjs" },
+    "kimi": { "serveUrl": "http://127.0.0.1:58628", "kimiHome": "C:/Users/<you>/.wao/kimi-home" },
+    "deepseek-pro": { "env": { "DSH_PERMISSION_MODE": "danger-full-access" } }
+  },
   "agents": {
-    // ── claude-code（官方 OAuth 订阅）──
-    "opus": {
-      "backend": "claude-code",
-      "model": { "id": "<modelId>" },
-      "reasoning": { "effort": "<effort>" },
-      "cwd": ".",
-      "args": ["--dangerously-skip-permissions"]
-    },
-
-    // ── zcode（原厂 harness 驱动原厂 LLM）──
-    "glm-flash": {
-      "backend": "zcode",
-      "binary": "C:/Users/<you>/AppData/Local/Programs/ZCode/resources/glm/zcode.cjs",
-      "model": { "id": "bigmodel-api/<modelId>" },
-      "reasoning": { "effort": "<effort>" },
-      "cwd": "."
-    },
-
-    // ── deepseek-acp（shipped ACP profile + 操作员安装的 containment）──
-    "coder_dsh_acp": {
-      "backend": "deepseek-acp",
-      "binary": "C:/path/to/dsh.cmd",        // 可选，缺省 PATH 上的 dsh
-      "credentialEnv": "DEEPSEEK_API_KEY",
-      "model": { "id": "<modelId>", "providerID": "deepseek-official" },  // 可选；配则 id 与 providerID 都必填
-      "reasoning": { "effort": "low" },      // 可选，仅 low/high/max（见生成层 docs/surface/certification.md 能力表；其余值被拒）
-      "cwd": "D:/projects/my-app"
-      // model 块只接受 { id, providerID }，其他子字段配了同样被拒；不配时取 profile 缺省。
-    },
-
-    // ── codex（进程式；用途与限制见 wao lanes）──
-    "sol": {
-      "backend": "codex",
-      "cwd": "D:/projects/my-app"
-    },
-
-    // ── 带 worktree 隔离的车道（isolation 对任何 backend 都可写）──
-    "glm-pro": {
-      "backend": "zcode",
-      "binary": "C:/Users/<you>/AppData/Local/Programs/ZCode/resources/glm/zcode.cjs",
-      "model": { "id": "bigmodel-api/<modelId>" },
-      "reasoning": { "effort": "<effort>" },
-      "cwd": "D:/projects/my-app",
-      "isolation": { "type": "worktree", "strategy": "persistent" }
-      // strategy: "persistent"（默认保留；符合条件的干净树终态自动释放、分支一律保留——docs/02-architecture.md §4.3 与决定 0085）| "ephemeral"（run 后清理）
-    }
+    // 自包含试验条目（可选）：自带四轴与接线，永不与车道表合并
+    // ── claude-code（官方 OAuth 原生通道；无 provider wrapper 块）──
+    "my_claude_exp": { "backend": "claude-code", "model": { "id": "<modelId>" }, "reasoning": { "effort": "<effort>" }, "cwd": "." },
+    // ── zcode（自包含条目自己的 binary；车道覆盖里只写 binary）──
+    "my_zcode_exp": { "backend": "zcode", "binary": "C:/path/to/zcode.cjs", "model": { "id": "bigmodel-api/<modelId>" }, "cwd": "." }
   }
 }
 ```
 
-示例里的 `<modelId>`、`<effort>` 是占位：各车道当前的型号与推理力度见 `config/lanes.json` 与 `npm run cli -- wao lanes`（车道当前值只写在配置里）；各 backend 接受哪些 effort 值见生成层 `docs/surface/certification.md`。
+### 本机值（覆盖里写什么）
 
-老 registry 里遗留的 `seatRole` 字段不会被拒载：归一化直接忽略，`registry validate` 对在场字段给弃用提示，可以删掉。会审席位的对抗性怎么判定见[会审](consult.md)。
+只有**本机**才知道的值写进 `laneOverrides`；仓库默认值已在车道表里，不要重复抄。`wao onboarding --agent <车道> --apply` 只写它核实过的值，找不到就拒绝并点名缺的键（绝不写占位）：
 
-车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`（只读参考面）；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`。用非默认 `--registry` 时必须与 `--lanes-file` 成对给出（防跨绑，规则同 run 命令）。
+- **zcode 车道**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径。标准安装位置是 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（装在别处就按实际目录手工写；桌面更新会漂移）。
+  - 承重环境桥：`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 与 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 必须能解析到真实文件。解析顺序与子进程一致：覆盖里的 `env` → 进程环境 → Windows User 作用域。**能解析到就不要在覆盖里写**（agent-env 先于 User 作用域，写错会盖掉有效配置）；解析不到就**不要写占位**——就绪面会如实显示未就绪并点名缺哪个变量。默认位置见 `%USERPROFILE%\.zcode\v2\`（个人配置 `provider_config.json`；内置配置在 `runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`）。
+- **kimi 车道**：`serveUrl` 必须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」）；`kimiHome` 与 `serveWorkspaceDir` 同属本机值。没有可信端点时该车道显示为未启用，onboarding 不会替你编端口。
+- **deepseek-acp 车道**：凭据名在车道表（`credentialEnv: DEEPSEEK_API_KEY`）；Windows User 环境变量由你在本机设置，不在覆盖里写密钥值。`env` 里可写承重的非密钥变量（如 `DSH_PERMISSION_MODE`）。
+- **`sessionReuse`**：车道表声明 `lead_workspace` 的车道由角色政策决定复用（见 `config/roles.json`）；本机覆盖 `"sessionReuse": null` 表示"每次开新会话"（旧行为的等价写法）。
 
-车道表（`config/lanes.json`）每条车道可选带 `dispatchHold`：Owner 的暂停派发原话（去首尾空白后非空、≤200 字符、不含控制字符或行分隔符；不合法整表拒载）。WAO 只告知、不拦截：读车道表的各个面和派发时的 stderr 提示都会带上它；派不派由 Lead 决定。CLI 调用给了非默认 `--registry` 时车道表停用（防跨绑，规则同 run 命令）：`registry list` 的 `dispatchHold` 为 null，派发与会审不提示。`registry align` 例外：它总按本仓库的车道表修所指的注册表。它不是接线轴，不参与派发解析的任何裁定。
+遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
 
-声明了 `kimiHome` 的 kimi-web 车道，凭据是 `<kimiHome>/server.token` 文件（serve 拉起时生成，见下文「kimi 车道的 worker serve」一节）；这个文件是否就绪在三处可见：
+车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`（只读参考面）；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`。
 
-- MCP `lead_preflight` workers 的 `credentialAvailability` 按它取值：在且非空 = `available`，缺失或为空 = `missing`（输出不携带文件路径；没有环境变量参与，`missingCredentialEnvNames` 恒为空表）。
-- `wao lanes` 的就绪轴按它推导（不再探 `tokenEnv`——那个变量不会被读到）：文件在且非空 = `key_only_present`，缺失或为空 = `key_only_missing`，行内点名文件路径。
-- `wao doctor` 对缺失或为空的文件报 FAIL（派发必失败），提示里写文件路径与生成方式。
+车道表（`config/lanes.json`）每条车道可选带 `dispatchHold`：Owner 的暂停派发原话（去首尾空白后非空、≤200 字符、不含控制字符或行分隔符；不合法整表拒载）。WAO 只告知、不拦截：读车道表的各个面和派发时的 stderr 提示都会带上它；派不派由 Lead 决定。它不是接线轴，不参与派发解析的任何裁定。
 
-没有声明 `kimiHome` 的 kimi-web 车道不受影响，仍按 `tokenEnv` 探测环境变量。
+### 旧格式迁移
 
-deepseek-acp 通道的适用限制、`registry validate` 能力交叉 `⚠` 警告与 metrics 判读见 `docs/certification-runbook.md` §DSH 通道适用限制与能力交叉警告（唯一权威）。
+车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。
 
 ## 认证正文总落点（certification runbook）
 

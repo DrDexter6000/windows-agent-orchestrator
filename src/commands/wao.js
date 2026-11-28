@@ -40,8 +40,8 @@ import { recordAcceptance, listAcceptance } from "../application/acceptanceRecor
 // 0065（0045 §1.2 终局）：--reviewed-run 的对抗性派生（application 层编排，
 // 复用 deriveIndependenceRelations 指纹比对——core 命令层只做装配）。
 import { derivePanelFacts, seatFactsFromRegistry } from "../application/panelDerivation.js";
-import { readRegistry, effectiveRegistryView } from "../registry.js";
-import { lanesMergeDocForCall } from "./shared.js";
+import { readRegistry } from "../registry.js";
+import { lanesDocForCall } from "./shared.js";
 import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 
@@ -53,11 +53,8 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
  */
 async function derivePanelFactsForStage({ seatIds, reviewedRunIds, options, config }) {
   const registryPath = resolve(options.registry ?? config.registry);
-  // b158a 修复一：席位事实走生效视图——单一配对判定（与 CLI 派发同一规则）。
-  const reg = effectiveRegistryView(
-    await readRegistry(registryPath),
-    lanesMergeDocForCall(options, config),
-  );
+  // 席位事实走合成后的生效条目（任何路径的注册表都与本安装车道表合成）。
+  const reg = await readRegistry(registryPath, lanesDocForCall(options, config));
   const agentsById = new Map(reg.listAgents().map((a) => [a.id, a]));
   return derivePanelFacts({
     seatFacts: seatFactsFromRegistry(seatIds, agentsById),
@@ -355,30 +352,22 @@ async function parsePanelOptions(stage, options, config) {
   return { seats };
 }
 
-/** seats 的 registry 存在性校验（读 --registry ?? config.registry；缺位/坏档/未知 id 都 fail-fast）。 */
+/** seats 的 registry 存在性校验（读 --registry ?? config.registry；缺位/坏档/未知 id 都 fail-fast）。
+ *  席位判断走合成后的**生效条目**（与 derivePanelFactsForStage / 派发同一来源；
+ *  车道的接线在 laneOverrides 里，原始 agents 表看不到它们）。 */
 async function assertSeatsInRegistry(seats, options, config) {
   const registryPath = resolve(options.registry ?? config.registry);
-  let raw;
+  let reg;
   try {
-    raw = await readFile(registryPath, "utf8");
-  } catch {
+    reg = await readRegistry(registryPath, lanesDocForCall(options, config));
+  } catch (error) {
     throw new Error(
-      `--panel-seats 需要 registry 存在性校验，但读取失败: ${registryPath}。` +
-      `先跑 npm run cli -- wao onboarding --agent <id> --apply 生成，或用 --registry 指向有效 registry。`
+      `--panel-seats 需要 registry 存在性校验，但读取失败（${registryPath}）：${error.message}。`
+      + `先跑 npm run cli -- wao onboarding --agent <id> --apply 生成，或用 --registry 指向有效 registry。`
     );
   }
-  let agents;
-  try {
-    agents = JSON.parse(raw)?.agents;
-  } catch {
-    throw new Error(
-      `--panel-seats 的 registry 解析失败（${registryPath}）——先用 registry validate 定位修复。`
-    );
-  }
-  if (!agents || typeof agents !== "object" || Array.isArray(agents)) {
-    throw new Error(`--panel-seats 的 registry 缺少可用 agents 表（${registryPath}）。`);
-  }
-  const unknown = seats.filter((s) => !Object.prototype.hasOwnProperty.call(agents, s));
+  const known = new Set(reg.effectiveEntries().map(([id]) => id));
+  const unknown = seats.filter((s) => !known.has(s));
   if (unknown.length > 0) {
     throw new Error(
       `--panel-seats 引用了 registry 里不存在的 worker: ${unknown.join(", ")}（registry: ${registryPath}）。` +

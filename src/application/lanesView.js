@@ -11,20 +11,18 @@
 //   - certification=null 不等于"无记录"——无记录/身份不匹配/台账缺失或不可读
 //     三种原因未区分，展示层如实标注（sol P1-3）；状态值原样透传（不止
 //     certified/conditional 两态）。
-//   - 接线轴复用 dispatchResolution 的轴读取与"在场轴"判定（b158a 修订：生效四轴
-//     来自车道表，wired/invalid 按合并后条目判定；drift=私有残留四轴与车道表
-//     不同——已不生效可删，只给事实，不再断言"派发将拒绝"）；"键不存在"（unwired）
-//     与"键存在但条目无效"（invalid）严格分开（sol P1-1）。
+//   - 接线三态：unwired（车道未在本机注册表启用）/ wired（生效条目
+//     过校验）/ invalid（启用但条目无法解析）——drift 栏随"私有残留四轴"删除。
 //   - 画像降级三态分开：absent（无该车道键）/ invalid（形状错误）/ unreadable
 //     （整文件不可读）——不用默认值冒充观察事实（sol P1-4）。
 //   - 本模块纯函数：所有 IO（读文件/探测/registry）由调用方注入；零 env 读取。
 //     画像加载器经 laneProfile.js 取得并 re-export（命令层单入口——laneProfile
 //     只准被本模块、leadPreflight 与 laneFactsLine 引用，隔离守卫钉住）。
 
-// laneAxes/agentAxes/presentAgentAxes（生效视图与 wao lanes 接线轴同一来源，
-// 0064 起导出；b158a 修复一起加 presentAgentAxes——只比在场轴）。
+// laneAxes/agentAxes（车道表轴读取，0064 起导出；起 wao lanes 不再做
+// 残留轴 drift 比对——四轴只从车道表来，注册表两块里没有第二份轴可漂移）。
 // validDispatchHold（TD-283）：dispatchHold 的形状校验与车道表同一纪律。
-import { laneAxes, agentAxes, presentAgentAxes, validDispatchHold } from "../dispatchResolution.js";
+import { laneAxes, validDispatchHold } from "../dispatchResolution.js";
 import {
   readLaneTraits,
   ratingsState,
@@ -54,16 +52,13 @@ const DERIVED_ISSUE_CAP = 16;
  * @param {object} input.lanesDoc       loadLanesConfig() 结果（车道声明序权威）
  * @param {object} input.traitsResult   readLaneTraits() 结果
  * @param {object} input.inventory      getRegistryInventoryWithIssues() 结果
- * @param {Object<string, object>} input.registryAgents 同一次 readRegistry 的
- *   listAgents() 归一映射（b158a 起为**生效条目**映射——接线有效性与认证/就绪
- *   门槛都以合并后的条目判定；0065 起归一化不含 seatRole）
- * @param {Object<string, object>} [input.rawRegistryAgents] 同一次读取的**原始**
- *   条目映射（b158a：诊断私有残留四轴用——读取原始视图，逐轴列差值）
+ * @param {Object<string, object>} input.registryAgents 同一次合成读取的**生效条目**
+ *   映射（接线有效性与认证/就绪门槛都以生效条目判定；0065 起归一化不含 seatRole）
  * @param {object[]} input.readyRows    buildRecommendations(...).rows（就绪轴；
- *   未接线/无效车道无行=readyState null）
+ *   未启用/无效车道无行=readyState null）
  * @returns {object} 视图对象（--json 白名单投影的同源单对象）
  */
-export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgents, rawRegistryAgents, readyRows }) {
+export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgents, readyRows, registryError = null }) {
   const issues = [];
   const pushIssue = (detail) => {
     if (issues.length < DERIVED_ISSUE_CAP) issues.push(detail);
@@ -100,26 +95,12 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     const declared = laneAxes(lane);
     const agent = registryAgents?.[id] ?? null;
 
-    // 接线轴（sol P1-1；b158a 修复一语义）：unwired（键不存在）/ invalid（键在、
-    // 生效条目无法解析）/ wired（生效条目过校验）/ drift（私有**残留**四轴与
-    // 车道表不同——已不生效、可删）。b158a 修复一：只比**在场**的轴（四轴全
-    // 缺席=干净，不误报）；停用合并时调用方不传 rawRegistryAgents——条目自带的
-    // 四轴就是实际生效值，不标"已不生效"。
+    // 接线三态（sol P1-1；语义）：unwired（车道未在本机注册表启用——
+    // laneOverrides 没有该键）/ invalid（启用但生效条目无法解析）/ wired（生效条目
+    // 过校验）。三态决定认证与就绪是否探测；drift 栏随"私有残留四轴"一起删除。
     let wiring = "unwired";
-    let wiringDetail = null;
     if (invalidIds.has(id)) wiring = "invalid";
-    else if (agent) {
-      wiring = "wired";
-      const raw = rawRegistryAgents?.[id];
-      if (raw !== undefined && raw !== null) {
-        const present = presentAgentAxes(raw);
-        const differing = Object.keys(present).filter((axis) => present[axis] !== declared[axis]);
-        if (differing.length > 0) {
-          wiring = "drift";
-          wiringDetail = { declared, registry: agentAxes(raw), differingAxes: differing };
-        }
-      }
-    }
+    else if (agent) wiring = "wired";
 
     // 画像轴三态（sol P1-4）：整文件 unreadable/invalid 传染所有车道；否则
     // absent（无键）/ invalid（该车道形状错误）/ present。present 时附评分
@@ -140,7 +121,7 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     }
 
     const inv = invAgents.get(id) ?? null;
-    const wiredForAxes = wiring === "wired" || wiring === "drift";
+    const wiredForAxes = wiring === "wired";
     rows.push({
       id,
       // lanes.json 声明轴（接线漂移时与 registry 轴并排可见）
@@ -151,7 +132,6 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
       // 0090：推断族系（会审选不同族系的副审时参考；展示专用非契约）。
       family: laneFamilyLabel(lane),
       wiring,
-      ...(wiringDetail ? { wiringDetail } : {}),
       traitsState,
       ...(traits ? {
         traits,
@@ -204,6 +184,9 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     lanes: rows,
     issues,
     lanesSha256: lanesDoc?.sha256 ?? null,
+    // 注册表失败是独立事实（缺失/待迁移/格式错误）：不混进车道表 state，也不把
+    // 健康的车道表报成 lanes_invalid。文案是本仓库发出的具名原因。
+    registryError: registryError === null ? null : String(registryError),
     traitsSha256: traitsResult?.sha256 ?? null,
     traitsPath: traitsResult?.path ?? null,
     // 0087：表头刻度行（一次）与七个维度的中文名（视图层从 laneProfile 取，

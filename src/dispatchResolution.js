@@ -14,10 +14,9 @@
 //     registry 原条目（行为零变化），解析器只返回身份注记 {laneId, roleId,
 //     resolvedFrom:"alias"}；b158a 起别名解析不再比对注册表轴（私有残留四轴
 //     不生效），降级条件只剩接线缺席/角色未声明。
-//   - explicit 路径：lane+role 均必须在册在库且注册表有接线条目。b158a 起
-//     四轴（backend/model.id/model.providerID/reasoning.effort）以车道表为
-//     唯一出处（registry.js 的 effectiveRegistryView 合并），注册表残留轴
-//     不再比对、不再拒绝（G4"注册表赢"退役；"接线缺席"的拒绝保留）。
+//   - explicit 路径：lane+role 均必须在册在库，且该车道在本机启用（注册表
+//     laneOverrides 有这条键——生效条目由 registry.js 的合成器产出）。四轴与默认
+//     接线只从车道表来，注册表两块里没有第二份可比对。
 //   - 错误形状三原则（auditor R3 文案基准）：闭集码 unknown_lane / unknown_role /
 //     dispatch_selector_invalid / unknown_agent；received 只回显过 canonical
 //     字母表的值；choices 给完整合法全集（不截断冒充全集）。
@@ -69,13 +68,100 @@ export const RESOLVED_FROM = Object.freeze(["alias", "explicit", "legacy-agent"]
 /** 错误码闭集（R3 两席词表收敛：auditor 词表为准；R4 增 lanes_config_invalid）。 */
 export const DISPATCH_ERROR_CODES = Object.freeze([
   "unknown_lane", "unknown_role", "dispatch_selector_invalid", "unknown_agent",
-  "lane_wiring_mismatch", "lanes_config_invalid",
+  "lane_not_enabled", "lanes_config_invalid",
 ]);
 
 /** lanes.json 键白名单（G1：未知键整文件拒——防 schema 蔓延与 smuggle）。 */
-const LANE_KEYS = new Set(["id", "backend", "model", "reasoning", "aliases", "dispatchHold"]);
+const LANE_KEYS = new Set(["id", "backend", "model", "reasoning", "aliases", "dispatchHold", "wiring", "certification"]);
 const ALIAS_KEYS = new Set(["role"]);
 const TOP_KEYS = new Set(["schema", "lanes", "_comment"]);
+
+/**
+ * 车道默认接线（wiring）允许的键——只收**与机器无关**的仓库默认值：
+ *   cwd / args / env / credentialEnv / tokenEnv / sessionReuse。
+ * 别的键出现即车道表不合法：binary / serveUrl / kimiHome / serveWorkspaceDir /
+ * prependArgs 都含本机路径或本机连接事实，四轴与 certification 更是别处归属。
+ */
+export const LANE_WIRING_KEYS = Object.freeze([
+  "cwd", "args", "env", "credentialEnv", "tokenEnv", "sessionReuse",
+]);
+
+/**
+ * 车道认证档位闭集（与 scripts/reliability/matrix.mjs 的
+ * defaultDrillsForProfile 分支一一对应：basic=缺省 sentinel、delta、strict、
+ * certification）。拼错档位今天会落到只跑 sentinel 的分支——静默少取证，
+ * 所以在车道表结构层就拒。
+ */
+export const LANE_CERTIFICATION_PROFILES = Object.freeze([
+  "basic", "delta", "strict", "certification",
+]);
+
+const CERTIFICATION_KEYS = new Set(["profile"]);
+
+/**
+ * 一条车道的 wiring 形状 issue（纯函数；空数组=合法）。keys 白名单 + 值的类型，
+ * 值与模板搬运面一一对应（不合法即整文件拒——写错一个键名不能被静默忽略）。
+ */
+export function validateLaneWiringIssues(lane) {
+  const issues = [];
+  const id = typeof lane?.id === "string" ? lane.id : "?";
+  if (lane?.wiring === undefined) return issues;
+  if (lane.wiring === null || typeof lane.wiring !== "object" || Array.isArray(lane.wiring)) {
+    return [`lane "${id}" 的 wiring 必须是对象`];
+  }
+  for (const [key, value] of Object.entries(lane.wiring)) {
+    if (!LANE_WIRING_KEYS.includes(key)) {
+      issues.push(`lane "${id}" 的 wiring 含不允许的键 "${key}"（白名单 ${LANE_WIRING_KEYS.join("/")}——本机接线写注册表的 laneOverrides）`);
+      continue;
+    }
+    if (key === "args") {
+      if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) {
+        issues.push(`lane "${id}" 的 wiring.args 必须是字符串数组`);
+      }
+    } else if (key === "env") {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        issues.push(`lane "${id}" 的 wiring.env 必须是对象`);
+      } else {
+        for (const [name, envValue] of Object.entries(value)) {
+          if (typeof envValue !== "string") issues.push(`lane "${id}" 的 wiring.env.${name} 值必须是字符串`);
+        }
+      }
+    } else if (key === "sessionReuse") {
+      if (value !== null && !SESSION_REUSE_POLICIES.includes(value)) {
+        issues.push(`lane "${id}" 的 wiring.sessionReuse 不在闭集 ${SESSION_REUSE_POLICIES.join("/")} 或 null`);
+      }
+    } else if (typeof value !== "string" || value.trim().length === 0) {
+      issues.push(`lane "${id}" 的 wiring.${key} 必须是非空字符串`);
+    }
+  }
+  return issues;
+}
+
+/**
+ * 一条车道的 certification 形状 issue（纯函数；空数组=合法）：必须是
+ * {profile: "<档位>"}，档位在 LANE_CERTIFICATION_PROFILES 闭集。drills 不存
+ * （由档位推出），出现即未知键。**每条车道都必须声明**——认证计划只来自车道表。
+ */
+export function validateLaneCertificationIssues(lane) {
+  const id = typeof lane?.id === "string" ? lane.id : "?";
+  const cert = lane?.certification;
+  if (cert === undefined) {
+    return [`lane "${id}" 缺 certification（每条车道都要声明认证档位：{"profile": "${LANE_CERTIFICATION_PROFILES[1]}"}）`];
+  }
+  if (cert === null || typeof cert !== "object" || Array.isArray(cert)) {
+    return [`lane "${id}" 的 certification 必须是对象（{"profile": "<档位>"}）`];
+  }
+  const issues = [];
+  for (const key of Object.keys(cert)) {
+    if (!CERTIFICATION_KEYS.has(key)) {
+      issues.push(`lane "${id}" 的 certification 含未知键 "${key}"（只允许 profile——drills 由档位推出）`);
+    }
+  }
+  if (typeof cert.profile !== "string" || !LANE_CERTIFICATION_PROFILES.includes(cert.profile)) {
+    issues.push(`lane "${id}" 的 certification.profile 必须是 ${LANE_CERTIFICATION_PROFILES.join("/")} 之一`);
+  }
+  return issues;
+}
 
 function isBlank(v) { return v === undefined || v === null || (typeof v === "string" && v.trim() === ""); }
 
@@ -109,8 +195,21 @@ export function laneDispatchHold(lanesDoc, laneId) {
 }
 
 /**
+ * TD-283：Owner 暂停说明的 advisory 行（"只告知不拦截"——派发照常进行）。
+ * 形制与资源计数 advisory 行同款；无说明/坏形状不出行。
+ * @param {string} laneId
+ * @param {string|null|null} hold 车道表 dispatchHold 原话（已过 validDispatchHold）
+ * @returns {string|null}
+ */
+export function dispatchHoldAdvisoryLine(laneId, hold) {
+  const text = validDispatchHold(hold);
+  if (text === null || typeof laneId !== "string") return null;
+  return `[wao] advisory: lane ${laneId} dispatchHold="${text}" — Owner 的暂停派发说明，仅提示不拦截；派发照常进行，决定权在 Lead`;
+}
+
+/**
  * 车道表里全部合法 dispatchHold 的映射 {laneId: 原话}（纯函数；表不可用时为空）。
- * 会审就绪提示（onboarding / doctor）据此不把暂停的车道算作候选（决定 0090）。
+ * onboarding 与 doctor 的会审就绪提示据此不把暂停派发的车道算作候选（决定 0090）。
  */
 export function dispatchHoldsByLane(lanesDoc) {
   if (!lanesDoc || lanesDoc.ok !== true || !Array.isArray(lanesDoc.lanes)) return {};
@@ -123,26 +222,20 @@ export function dispatchHoldsByLane(lanesDoc) {
 }
 
 /**
- * 派发面的 stderr advisory 行（run/consult 席位共用同一文案；形制同
- * dispatchResourceAdvisory 的 `[wao] advisory:` 行）。只提示，永不拦截。
+ * 公开四轴读取的单一出处（backend/modelId/providerID/effort，null 归一）：
+ * wao lanes、lead_preflight 与车道表重复轴校验共用，只从车道表读。
  */
-export function dispatchHoldAdvisoryLine(laneId, hold) {
-  const text = validDispatchHold(hold);
-  if (text === null || typeof laneId !== "string") return null;
-  return `[wao] advisory: lane ${laneId} dispatchHold="${text}" — Owner 的暂停派发说明，仅提示不拦截；派发照常进行，决定权在 Lead`;
-}
-
-// 0064：三函数自本批起导出——wao lanes 读取面 / 生效视图 / 残留诊断复用同一
-// 轴读取与在场判定（不造第二份比较规则）。逻辑零改动。
-function laneAxes(lane) {
+export function laneAxes(lane) {
   return {
-    backend: lane.backend ?? null,
-    modelId: lane.model?.id ?? null,
-    providerID: lane.model?.providerID ?? null,
-    effort: lane.reasoning?.effort ?? null,
+    backend: lane?.backend ?? null,
+    modelId: lane?.model?.id ?? null,
+    providerID: lane?.model?.providerID ?? null,
+    effort: lane?.reasoning?.effort ?? null,
   };
 }
-function agentAxes(agent) {
+
+/** 生效条目侧的四轴（与 laneAxes 同形；展示/身份比对共用）。 */
+export function agentAxes(agent) {
   return {
     backend: agent?.backend ?? null,
     modelId: agent?.model?.id ?? null,
@@ -150,26 +243,6 @@ function agentAxes(agent) {
     effort: agent?.reasoning?.effort ?? null,
   };
 }
-function axesEqual(a, b) {
-  return a.backend === b.backend && a.modelId === b.modelId
-    && a.providerID === b.providerID && a.effort === b.effort;
-}
-// b158a 修复一：只取**在场**的轴（键缺席不算 null 残留）——"私有残留四轴"
-// 诊断（registryAlign.diagnose / lanesView.drift）的判定输入。一条已清理干净、
-// 只剩本机接线的条目返回空对象（干净，不是"残留全 null"）。
-export function presentAgentAxes(agent) {
-  const out = {};
-  if (agent?.backend !== undefined && agent?.backend !== null) out.backend = agent.backend;
-  if (agent?.model?.id !== undefined && agent?.model?.id !== null) out.modelId = agent.model.id;
-  if (agent?.model?.providerID !== undefined && agent?.model?.providerID !== null) {
-    out.providerID = agent.model.providerID;
-  }
-  if (agent?.reasoning?.effort !== undefined && agent?.reasoning?.effort !== null) {
-    out.effort = agent.reasoning.effort;
-  }
-  return out;
-}
-export { laneAxes, agentAxes, axesEqual };
 
 /**
  * 0045 R4/W4b："终局复用策略归角色"落地——config/roles.json（git 跟踪、键白名单、
@@ -284,6 +357,10 @@ export function validateLanesStructure(doc) {
     if (lane.wiringAgent !== undefined) {
       issues.push(`lane "${lane.id}" 含 wiringAgent——W4d 终局本表禁用该过渡字段（接线=注册表车道键）`);
     }
+    // 车道表一条车道的全部仓库事实——wiring（默认接线，键白名单）与
+    // certification（认证档位，闭集）。拼错即整文件拒（不静默落到 sentinel 分支）。
+    issues.push(...validateLaneWiringIssues(lane));
+    issues.push(...validateLaneCertificationIssues(lane));
     const axesKey = JSON.stringify(laneAxes(lane));
     const prior = seenAxes.has(axesKey);
     if (prior) issues.push(`lane "${lane.id}" 公开轴与既有车道重复（G2）`);
@@ -320,6 +397,16 @@ export function loadLanesConfig(explicitPath) {
   } catch {
     return { ok: true, path, sha256: null, lanes: [], issues: [], rolesHint: [] };
   }
+  return lanesDocFromRaw(raw, { path });
+}
+
+/**
+ * 由**已有字节**构造车道表读取结果（与 loadLanesConfig 同一实现与同一哈希公式）：
+ * 一次性迁移要先算起始 SHA-256、随后用同一份字节解析——不再另读一遍文件。
+ * @param {string} raw 文件原文（utf8 字符串）
+ * @param {{path?: string|null}} [options]
+ */
+export function lanesDocFromRaw(raw, { path = null } = {}) {
   const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
   let doc;
   try {
@@ -344,35 +431,23 @@ export function loadLanesConfig(explicitPath) {
   return { ok: issues.length === 0, path, sha256, lanes, issues, rolesHint: [...new Set(rolesHint)].sort() };
 }
 
+// validateLanesAgainstRegistry 删除——它校验的"每车道有接线条目 +
+// 公开轴比对"属于"注册表承载接线"的旧模型。新模型下注册表只写本机差异
+// （laneOverrides）与自包含条目，车道是否启用、条目是否合法由 registry validate
+// （validateRegistryBlocks / 逐条 normalizeAgent）负责，没有第二份跨文件绑定校验。
 /**
- * 结构校验 + 跨文件绑定校验（测试与诊断面消费；alias 侧 WARN、结构错误硬
- * issue）。wiringAgent 必须在注册表；公开轴比对（null 归一）。
- * b158a：四轴不一致不再拒绝派发（车道表是唯一出处，私有残留四轴不生效）——
- * warn 文案改为事实观察"私有残留（已不生效，可删）"。
- * @returns {{issues:string[], warns:string[]}}
+ * 启用一条车道的**唯一提示文案：不要让人手写
+ * `laneOverrides: {} `——有必需本机键的车道（zcode 的 binary、kimi 的 serveUrl 等）
+ * 照做会让合成后的条目过不了 normalizeAgent，所有派发都失败。统一走 onboarding：
+ * 它按 probeMachineWiring 的 requiredKeys 先核实/点名缺失的本机键。
+ * @param {string} laneId
+ * @param {string[]} [requiredKeys] 该后端必需的本机键（可用时点名）
+ * @returns {string}
  */
-export function validateLanesAgainstRegistry(lanesDoc, registryAgents) {
-  const issues = [...(lanesDoc.issues ?? [])];
-  const warns = [];
-  const agents = registryAgents && typeof registryAgents === "object" ? registryAgents : {};
-  // W4d 终局：接线=注册表车道键条目。校验=每车道有接线条目；公开轴比对降为
-  // 事实观察（b158a：注册表赢→车道表赢）；别名不再对注册表（角色一致性由别名表
-  // 结构自证——role 键白名单）。
-  for (const lane of lanesDoc.lanes ?? []) {
-    const wiring = agents[lane.id];
-    if (!wiring) {
-      issues.push(`lane "${lane.id}" 的接线条目（注册表车道键）不在注册表`);
-      continue;
-    }
-    const la = laneAxes(lane);
-    const aa = agentAxes(wiring);
-    if (!axesEqual(la, aa)) {
-      warns.push(
-        `lane "${lane.id}" 公开轴(${la.backend}/${la.modelId}/${la.effort}) 与私有注册表残留(${aa.backend}/${aa.modelId}/${aa.effort}) 不一致——私有残留四轴已不生效（实际生效值以车道表为准），可删`,
-      );
-    }
-  }
-  return { issues, warns };
+export function laneEnableHint(laneId, requiredKeys = []) {
+  const keys = Array.isArray(requiredKeys) ? requiredKeys.filter((k) => typeof k === "string" && k.length > 0) : [];
+  const keyText = keys.length > 0 ? `该车道还需要本机值：${keys.join("、")}。` : "";
+  return `启用它请运行：npm run cli -- wao onboarding --agent ${laneId} --apply（会先核实本机必需值）。${keyText}`;
 }
 
 /**
@@ -484,16 +559,16 @@ export function resolveDispatchTarget({ agentId, lane, role, lanesDoc, registryA
     const wiring = registryAgents?.[targetLane.id];
     if (!wiring) {
       return {
-        kind: "error", code: "lane_wiring_mismatch",
+        kind: "error", code: "lane_not_enabled",
         received: { lane: safe(laneName), role: safe(roleName) },
         choices: { lanes: laneIds, roles },
-        message: `lane_wiring_mismatch: lane "${escapeControlChars(laneName)}" 的接线条目（注册表车道键 ${escapeControlChars(targetLane.id)}）不在注册表——要用这条车道，照 config/agents.example.json 的同名条目把它加进私有注册表（registry align 只对齐已有条目，不添加）。`,
+        message: `lane_not_enabled: lane "${escapeControlChars(laneName)}" 未在本机注册表启用（laneOverrides 没有键 ${escapeControlChars(targetLane.id)}）。${laneEnableHint(escapeControlChars(targetLane.id))}`,
       };
     }
     // b158a（Owner 2026-11-27 决定，退役决定 0045 G4 的"注册表赢"拒绝）：车道表
     // 是四轴唯一出处——接线条目在场即可解析，私有残留四轴与车道表不一致不再
     // 拒绝（doctor / lead_preflight / wao lanes 给事实观察，读取原始视图）。
-    // "注册表里没有这条车道的接线条目"的拒绝保留（下方 lane_wiring_mismatch）。
+    // "注册表里没有这条车道的接线条目"的拒绝保留（下方 lane_not_enabled）。
     return {
       kind: "resolved", source: "explicit", agentId: targetLane.id,
       laneId: targetLane.id, roleId: roleName,

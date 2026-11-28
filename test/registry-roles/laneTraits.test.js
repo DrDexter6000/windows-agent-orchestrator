@@ -234,6 +234,69 @@ export function importEdgeOffenders(files) {
   return offenders;
 }
 
+// ── 第 160 批：原始两块视图（rawBlocks）的导入边白名单 ───────────────────────────
+//
+// readRegistry 句柄给三种视图：规范化生效 / 未规范化生效 / 原始两块。原始视图只许
+// schema 校验（registry validate）、doctor 的退役覆盖诊断、一次性迁移与只读对拍脚本
+// 取——别的读取面拿原始两块就会重新长出"自己合并"的分支。
+const RAW_BLOCKS_WHITELIST = new Set([
+  "src/registry.js", // 定义处（合成器自己组装句柄）
+  "src/commands/registry.js", // registry validate：两块形状/归属校验
+  "src/commands/doctor.js", // 退役覆盖 INFO + 块级配置错误 WARN
+  "src/application/onboarding.js", // 原样保留两块写新格式（读原文 + 受护栏写盘）
+  "src/dispatchResolution.js", // 车道表读取（config/lanes.json，不是 agent 注册表）
+  "scripts/migration/registry-lane-overrides.mjs", // 一次性迁移（读原文 → 规划 → 受护栏写盘）
+  "scripts/registry-lane-overrides-compare.mjs", // 只读对拍（读原文）
+  "scripts/migration/rekey-agents-lane.mjs", // 旧批遗留的一次性重键脚本（只读旧台账）
+  "scripts/canonical-test.mjs", // 读的是测试干扰登记册（不是 agent 注册表）
+  "scripts/reliability/componentDrills.mjs", // 只读自己生成的临时夹具注册表（_fixture_* 自包含条目）
+  "scripts/run-component-check.mjs", // 取 certification.fixtures 块（自包含夹具声明）
+]);
+
+/**
+ * 原始读取越界扫描（纯函数）。第 160 批：守卫不只认 rawBlocks(——原始读取的常见
+ * 写法是"自己解析注册表文件再读 .agents/.certification"，那种读法会绕开合成器、
+ * 看不到 laneOverrides 里的启用车道。
+ *
+ * 覆盖到（静态、逐行）：
+ *   - rawBlocks( 调用；
+ *   - 同一行里 JSON.parse / safeJsonParse 与"注册表文件"同时出现（registry /
+ *     agents.json / REGISTRY_PATH 字样）；
+ *   - readFile(Sync)(...agents.json...) 或实参含 registryPath 的读取。
+ * 覆盖不到（如实声明）：跨行拼路径、先读文件再交给别的变量解析、第三方库读取。
+ * 这些只能靠代码评审——本批已把生产读取面收敛到 readRegistry/registryFromDoc
+ * （白名单见交付报告）。
+ */
+const RAW_READ_PATTERNS = [
+  /rawBlocks\s*\(/,
+  /(?:JSON\.parse|safeJsonParse)\s*\([^\n]*(?:registryPath|REGISTRY|agents\.json|lanes\.json)/i,
+  /readFile(?:Sync)?\s*\([^\n)]*(?:registryPath|REGISTRY_PATH|agents\.json)/i,
+];
+
+/** @returns {string[]} 违规文件路径 */
+export function rawBlocksOffenders(files) {
+  return files
+    .filter((f) => {
+      if (RAW_BLOCKS_WHITELIST.has(f.path)) return false;
+      return f.content.split(/\r?\n/).some((line) => RAW_READ_PATTERNS.some((re) => re.test(line)));
+    })
+    .map((f) => f.path);
+}
+
+test("160 原始视图白名单：rawBlocks 只在合成器/校验/诊断/迁移对拍出现（src + scripts）", () => {
+  const files = [
+    ...collectSourceFiles(join(ROOT, "src"), ROOT),
+    ...collectSourceFiles(join(ROOT, "scripts"), ROOT),
+  ];
+  assert.deepEqual(rawBlocksOffenders(files), [],
+    "原始两块视图只准白名单文件取——其余读取面必须走生效条目视图（test/registry-roles/laneTraits.test.js 的导入边钉）");
+  // 反例（夹具合成清单——不触 src/）：越界引用必红。
+  const offenders = rawBlocksOffenders([
+    { path: "src/runManager.js", content: "const blocks = handle.rawBlocks();" },
+    { path: "src/commands/registry.js", content: "handle.rawBlocks()" },
+  ]);
+  assert.deepEqual(offenders, ["src/runManager.js"]);
+});
 test("0087 隔离钉①：字面引用白名单外零命中（src/ 真实树）", () => {
   const offenders = literalOffenders(collectSourceFiles(join(ROOT, "src"), ROOT));
   assert.deepEqual(offenders, [],

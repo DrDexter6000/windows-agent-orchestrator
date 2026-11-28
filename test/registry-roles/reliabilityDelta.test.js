@@ -131,12 +131,13 @@ test("buildCertificationMatrix: requiredCategories 连续性——operational �
       ],
     },
   };
-  const byLabel = new Map(buildCertificationMatrix({ registry }).map((row) => [row.label, row]));
-  assert.deepEqual(byLabel.get("basic").requiredCategories, ["core", "observability"]);
-  assert.deepEqual(byLabel.get("strict-only").requiredCategories, ["core", "strict", "observability"]);
-  for (const label of ["ctn", "isolate", "sandbox"]) {
-    assert.deepEqual(byLabel.get(label).requiredCategories, ["core", "operational", "observability"],
-      `${label} 行的 operational 类目要求不因换血漂移`);
+  // 第 160 批：行不再有 label（caseId 恒为 agent id、显示文字现算）——按 drills 认行。
+  const byDrills = new Map(buildCertificationMatrix({ registry }).map((row) => [row.drills.join("+"), row]));
+  assert.deepEqual(byDrills.get("sentinel").requiredCategories, ["core", "observability"]);
+  assert.deepEqual(byDrills.get("sentinel+scorecard").requiredCategories, ["core", "strict", "observability"]);
+  for (const drills of ["sentinel+containmentEvidence", "sentinel+isolation", "sentinel+sandboxEnforcement"]) {
+    assert.deepEqual(byDrills.get(drills).requiredCategories, ["core", "operational", "observability"],
+      `${drills} 行的 operational 类目要求不因换血漂移`);
   }
 });
 
