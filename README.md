@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.11.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-24-v0.11.0.md)
+[![version](https://img.shields.io/badge/version-v0.12.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.12.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,26 +58,28 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.11.0 (2026-11-24)
+## What's new in v0.12.0 (2026-11-29)
 
-- **Upgrade action** — the MCP tool surface goes from 20 to 17 (decision 0129): `registry_list`,
-  `runs_list` and `run_delivery_review_bundle` are gone. `lead_preflight` returns the full worker
-  entries and, with `recentRuns`, recent runs; call `run_delivery` and `run_delivery_review` in place
-  of the bundle. The CLI `spawn` and `wao ask` are retired: use `run` in the foreground, or
-  `run --background` followed by `runs wait`. Restart the MCP host.
-- **Fewer rules to remember** — `run_dispatch` runs the contract check itself (decision 0129); a
-  continuation may omit `delivery` and inherits its parent's contract, `delivery.mode` defaults to
-  `git_commit_v1`, and write tools mark `expectedWorkspaceRoot` required (decision 0130).
-- **The CLI covers continuations** — `runs continue`, `runs correct` and `runs delivery repackage`;
-  repackage waits for verification in its own process, out of reach of the MCP host's call timeout.
-- **Results carry the next facts** — wait and dispatch results name the delivery commit, the changed
-  files and the review command; MCP replies give a ready CLI wait command.
-- **Review verdicts** — declared consult fields (`--fields Q1=...`) are the formal verdict channel
-  (decision 0128).
-- **Runtimes** — kimi 2.7, ZCode 4.0, codex 0.171, dsh 0.2.2-rc.5; the glm-pro lane changes model;
-  `npm run harness-inventory` compares local and latest versions.
+- **Upgrade action** — a lane's facts live only in `config/lanes.json` (decisions 0136, 0137). The
+  private `config/agents.json` holds this machine's differences in `laneOverrides` plus
+  self-contained `agents`. Stop WAO processes, then rerun `install.ps1`: it migrates the old
+  registry and keeps a byte-for-byte backup; a manual upgrade runs
+  `scripts/migration/registry-lane-overrides.mjs` (preview, then `--apply`). Restart MCP hosts.
+- **Permission defaults reach every machine** — claude-code lanes carry
+  `--dangerously-skip-permissions` and deepseek lanes `DSH_PERMISSION_MODE=danger-full-access`;
+  override with `"args": []` or `"env": {}` to keep prompts or the sandbox. `registry validate` and
+  `doctor` name keys WAO does not read.
+- **Owner dashboard v2** — `wao dashboard` reuses or starts one resident read-only board per run
+  directory (`status` / `stop` / `restart`) with Overview, Workers and Attention pages and live
+  worker activity (decisions 0131, 0132). The old interface and `runs dashboard --web` are retired.
+- **Dispatch** — delivery dispatches are continuable by default (decision 0133); dispatch and consult
+  results carry the Owner's lane rules and a `label` for naming background tasks (decision 0134);
+  workers see the delivery verification commands.
+- **Lanes and runs** — new `sonnet` lane on claude-code; lane profiles record peak hours and shared
+  quota pools; write intents are reported before a write completes; reclaim never follows directory
+  links and backs up a dirty tree's content.
 - Scope, review record and release-gate evidence:
-  [`docs/changelog-2026-11-24-v0.11.0.md`](docs/changelog-2026-11-24-v0.11.0.md).
+  [`docs/changelog-2026-11-29-v0.12.0.md`](docs/changelog-2026-11-29-v0.12.0.md).
 
 ## Current status
 

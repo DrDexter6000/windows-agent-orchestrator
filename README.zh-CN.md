@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.11.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-24-v0.11.0.md)
+[![version](https://img.shields.io/badge/version-v0.12.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.12.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 [English](README.md) · 简体中文
@@ -51,22 +51,22 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
   AlpacaEval 2.0 上超过 GPT-4 Omni。WAO 把同一原理做成审查纪律：意见留痕，裁定归
   Lead；效果因任务与配置而异。
 
-## v0.11.0 新增（2026-11-24）
+## v0.12.0 新增（2026-11-29）
 
-- **升级要动手**——MCP 工具面 20 → 17（决定 0129）：`registry_list`、`runs_list` 与
-  `run_delivery_review_bundle` 撤出。`lead_preflight` 给出完整的 worker 条目，带 `recentRuns` 时给出近期运行；
-  组合审查改为 `run_delivery` 加 `run_delivery_review` 两次调用。CLI `spawn` 与 `wao ask` 退役：前台改用 `run`，
-  后台用 `run --background` 再 `runs wait`。MCP 宿主要重启。
-- **少背几条规矩**——`run_dispatch` 派发时自己跑合同预检（决定 0129）；续修可省 `delivery`、继承父运行的合同，
-  `delivery.mode` 缺省 `git_commit_v1`，写类工具的 `expectedWorkspaceRoot` 标必填（决定 0130）。
-- **CLI 补齐续修**——`runs continue`、`runs correct`、`runs delivery repackage`；重新打包在自己的进程里等验证跑完，
-  不受 MCP 宿主单次调用超时影响。
-- **回执带下一步事实**——等待与派发回执直接给出交付提交、改动文件与审查命令；MCP 回执附可直接用的 CLI 等待命令。
-- **会审结论**——会审声明的字段（`--fields Q1=...`）是正式的结论通道（决定 0128）。
-- **运行时**——kimi 2.7、ZCode 4.0、codex 0.171、dsh 0.2.2-rc.5；glm-pro 车道换了型号；
-  `npm run harness-inventory` 对照本机与最新版本。
+- **升级要动手**——车道的仓库事实只写在 `config/lanes.json`（决定 0136、0137），私有 `config/agents.json`
+  只放这台机器的差异（`laneOverrides`）与自包含的 `agents`。先停掉 WAO 进程再重跑 `install.ps1`：它会迁移旧格式
+  注册表并逐字节备份；手工升级的先跑 `scripts/migration/registry-lane-overrides.mjs`（先预览，再 `--apply`）。MCP 宿主要重启。
+- **默认权限接线到每台机器**——claude-code 车道默认带 `--dangerously-skip-permissions`，deepseek 车道默认
+  `DSH_PERMISSION_MODE=danger-full-access`；要保留权限提示或沙箱，用 `"args": []` 或 `"env": {}` 覆盖。
+  `registry validate` 与 `doctor` 会指出 WAO 不读的键。
+- **Owner 看板 v2**——`wao dashboard` 复用或拉起每个运行目录一个的常驻只读看板（`status`/`stop`/`restart`），
+  Overview、Workers、Attention 三页，worker 活动实时显示（决定 0131、0132）；旧界面与 `runs dashboard --web` 退役。
+- **派发**——带交付的派发缺省可续（决定 0133）；派发与会审结果带 Owner 车道规则与给后台任务命名的 `label`
+  （决定 0134）；worker 能看到交付验证命令。
+- **车道与运行**——新增 claude-code 上的 `sonnet` 车道；画像记高峰时段与共用额度池；写入意图在写入完成前上报；
+  回收不跟进目录链接，删脏树前备份内容。
 - 范围、会审记录与发版门槛证据见
-  [`docs/changelog-2026-11-24-v0.11.0.md`](docs/changelog-2026-11-24-v0.11.0.md)。
+  [`docs/changelog-2026-11-29-v0.12.0.md`](docs/changelog-2026-11-29-v0.12.0.md)。
 
 ## 当前状态
 
