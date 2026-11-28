@@ -8,14 +8,13 @@
 // 审计出处（evidence/source/sha256）收进 --evidence；额度池结构化（quotaPool
 // ——共用额度一行、成本行带池名）；"只陈列、不推荐"只在标题行说一次。
 //
-// 会审裁定（consult_202610121021490657ur8lp 双席 P1 全采纳）：
+// 探测与读取的现行规则：
 //   - 探测复用 commands/onboarding.js 导出的同一份 probeCliOnPath/probeKeyEnvSource
 //     （不复制第二套实现）；就绪口径=buildRecommendations 同引擎（onboarding 面同源）。
 //   - registry 单次读取：inventory（认证）/探测输入/接线轴全部同源
 //     （readRegistryFn 注入记忆化结果），防两次读取拼出前后不一致的状态。
-//   - --registry 与车道表的"配对/成对"规则删除（同时删 --lanes-file）——
-//     任何 --registry 都与本安装 config/lanes.json 合成；drift 栏删除，接线三态
-//     wired/unwired/invalid 保留（它们决定认证与就绪是否探测）。
+//   - 任何 --registry 都与本安装 config/lanes.json 合成；接线三态
+//     wired/unwired/invalid 决定认证与就绪是否探测。
 //   - 车道表权威失败（结构非法/不可读）≠ 成功的空面：报告 issue、exitCode 1、
 //     不渲染正常车道面。
 //   - 本文件不出现画像文件名字面量（隔离守卫白名单只含
@@ -254,7 +253,6 @@ function renderLane(row, width, dimensionLabels, evidence) {
 
 export async function lanesCommand(args, config) {
   const options = parseOptions(args);
-    // --lanes-file 已删除——parseOptions 把它当未知选项直接拒（帮助里也没有它）。
   const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
 
   // 一次调用恰读一次车道表：同一份表既做渲染权威、又交给合成器（不再有"成对/

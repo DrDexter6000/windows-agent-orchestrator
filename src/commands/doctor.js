@@ -88,7 +88,7 @@ import { CLAUDE_OAUTH_TOKEN_ENV, kimiServerTokenFile } from "../envPolicy.js";
 // kimi-web）——不进"无法映射"的 backend_map WARN 面。
 import { BACKEND_CLI, BACKEND_OWN_READINESS } from "../application/backendCliMap.js";
 // R9（决策 0023）：三席会审就绪分级（已配置面）。分级推导与六态映射的单一实现
-// 在 application/panelReadiness.js（onboarding 的模板面共用同一份）——本文件只
+// 在 application/panelReadiness.js（onboarding 共用同一份）——本文件只
 // 包装输入行（registry agents + 本命令既有的 CLI/key 探测事实），禁止在此重算分级。
 // 0065：panelReadiness 多样性口径（席位角色维已退役——行不再带 seatRole）。
 import { assessPanelReadiness, deriveReadyState } from "../application/panelReadiness.js";
@@ -103,8 +103,6 @@ import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
 // 决定 0107：技能槽位盘点（按宿主表 skillSlot 逐槽位、按槽位路径去重；状态闭集
 // 与 link/unlink 共用 skillLink.js 同一份实现——本文件不写第三份状态判定）。
 import { skillSlotInventory } from "../application/skillLink.js";
-// 决定 0108：车道表 × 私有注册表接线一致性诊断（registry align 预览同源单一
-// 实现——本文件不写第二份轴比较规则）。
 
 // 0065（0045 §1.2 终局）：0062 B9 乙′的 seatRole 漂移指针行整段删除（席位声明
 // 退役，无可比对对象——0065 决定档 supersession 记录）。
@@ -736,7 +734,7 @@ export async function waoDoctorCommand(args, config) {
     }
     // R9（决策 0023，三席会审就绪·已配置面）：输入 = 本命令既有的 registry
     // 读取 + CLI/key 探测事实（不新增探测）；分级推导在 application/
-    // panelReadiness.js（单一实现，onboarding 模板面共用）。0065：多样性口径
+    // panelReadiness.js（单一实现，onboarding 共用）。0065：多样性口径
     // ——行=归一化有效条目（sol P1：与 onboarding 已配置面同口径，残缺条目不
     // 进计数）；仅当探测候选 ≤1 或已知族系不足两族时打印 INFO；INFO 不计
     // DEGRADED/退出码——advisory。
@@ -771,7 +769,7 @@ export async function waoDoctorCommand(args, config) {
         }),
       });
     }
-    // 决定 0090：车道表里暂停派发的车道不算会审候选（非默认 --registry 时车道表停用）。
+    // 决定 0090：车道表里暂停派发的车道不算会审候选。
     const panel = assessPanelReadiness(panelRows, {
       // b158a 修复一：暂停说明与合并用同一份表（本命令恰读一次）。
       dispatchHolds: dispatchHoldsByLane(lanesDoc),

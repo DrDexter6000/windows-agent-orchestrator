@@ -436,11 +436,11 @@ test("architecture §0 阅读索引：点名的节号、粗体小标题与路径
 
 test("AGENTS.md 不得用旧的 claude_worker/codex_worker 角色名（已角色化）", () => {
   const a = read("AGENTS.md");
-  // 入库模板的键是车道名，角色经 --role 选择。
+  // 车道名是配置键（见 config/lanes.json），角色经 --role 选择。
   // AGENTS.md 不得再引用旧命名作"角色示例"。
   assert.ok(
     !/claude_worker|codex_worker/.test(a),
-    "AGENTS.md 仍引用旧角色名 claude_worker/codex_worker（模板的键是车道名，见 config/agents.example.json）"
+    "AGENTS.md 仍引用旧角色名 claude_worker/codex_worker（车道名见 config/lanes.json，或 npm run cli -- wao lanes）"
   );
 });
 
@@ -462,7 +462,7 @@ test("面向 lead/user 的入口文档不得再使用旧 worker 示例名", () =
     const txt = file === "docs/usage.md" ? readManual() : read(file);
     assert.ok(
       !/claude_worker|codex_worker|glm_worker|coder_deepseek_claude|coder_strict|coder_glm_claude|coder_multimodal|\bcoder_(?:hq|low|mm)(?:_dsh)?\b/.test(txt),
-      `${file} 仍引用旧 worker 示例名；示例应使用 config/agents.example.json 的车道键，角色经 --role 选择`
+      `${file} 仍引用旧 worker 示例名；示例应使用车道名（见 config/lanes.json），角色经 --role 选择`
     );
   }
 });
@@ -1346,9 +1346,9 @@ test("M12 canonical value pins: 车道表的通道形状（原厂通道事实）
     "策略钉：deepseek-flash 车道用视觉档 deepseek-flash（勿配默认档 deepseek-v4-flash）——这是 Owner 裁定的档位事实");
 });
 // ── 车道当前型号只在配置里（守卫 + 关系检查）──
-// 车道升级型号时，接手的 Lead 会改私有注册表与 config/lanes.json，但文档、模板
-// 注释与测试字面值里写着的旧型号没有任何东西提醒，会悄悄过时。规则：车道当前
-// 型号只写在配置里（config/lanes.json 与 config/agents.example.json 的 model.id、
+// 车道升级型号时，接手的 Lead 会改私有注册表与 config/lanes.json，但文档、
+// 配置注释与测试字面值里写着的旧型号没有任何东西提醒，会悄悄过时。规则：车道
+// 当前型号只写在配置里（config/lanes.json 的 model.id、
 // 认证矩阵的 modelId/label）；别处写车道名或 <modelId> 占位；描述某个具体型号的
 // 事实（上游报错原文、某型号的行为）放进 <!-- model-specific --> 就地标记。
 
@@ -1449,7 +1449,7 @@ function jsonCommentStrings(jsonText) {
   return out;
 }
 
-/** 只写现状的注释扫描面：这五份配置的 `_comment*` 是读者面向的现状说明，
+/** 只写现状的注释扫描面：这四份配置的 `_comment*` 是读者面向的现状说明，
  * 不带决定号/TD 号/日期（为什么这样定写在决定记录里，注释不复述）。 */
 const PRESENT_ONLY_COMMENT_FILES = Object.freeze([
   "config/lanes.json",
@@ -1489,8 +1489,7 @@ function historyWordingHits(text) {
 
 /** 守卫扫描面：根目录六件；docs/ 的 .md（archive/research/incidents 与
  * changelog-* 冻结文档除外）；references/ 与 config/roles/ 的 .md；scripts/
- * 各处的 README.md；config/agents.example.json 里键名以 _comment 开头的字符串
- * 值（解析后递归取，位置报键路径，见 jsonCommentStrings）。 */
+ * 各处的 README.md。 */
 function collectModelScanTargets() {
   const targets = [];
   const lineOfWholeText = (text) => (pos) => text.slice(0, pos).split(/\r?\n/).length;
@@ -1623,7 +1622,7 @@ test("车道当前型号只在配置里：现行文档与模板注释不得出�
   assert.deepEqual(markerErrors, [],
     "model-specific 就地标记必须成对且不嵌套：<!-- model-specific --> 与 <!-- /model-specific --> 交替出现");
   assert.deepEqual(hits, [],
-    `车道当前型号只允许写在配置里（config/lanes.json 与 config/agents.example.json 的 model.id、认证矩阵的 modelId/label）。两种合法改法：写的是车道当前绑定 → 改成车道名或 <modelId> 占位；写的是某个具体型号的事实 → 放进 <!-- model-specific --> 就地标记。命中清单：\n${hits.join("\n")}`);
+    `车道当前型号只允许写在配置里（config/lanes.json 的 model.id、认证矩阵的 modelId/label）。两种合法改法：写的是车道当前绑定 → 改成车道名或 <modelId> 占位；写的是某个具体型号的事实 → 放进 <!-- model-specific --> 就地标记。命中清单：\n${hits.join("\n")}`);
 });
 
 
@@ -2662,7 +2661,7 @@ test("使用手册车道页的 claude-code registry 示例为原生形状（无 
   assert.ok(start !== -1 && end > start, "docs/usage/lanes.md 必须保留 claude-code 配置示例块");
   const ex = lanes.slice(start, end);
   assert.ok(/"backend": "claude-code"/.test(ex), "claude-code 示例=原生通道条目");
-  assert.ok(/"model"[\s\S]{0,200}"id": "/.test(ex), "sibling model {id}（示例型号是 <modelId> 占位，不钉值——各车道当前型号见 config/agents.example.json 与 wao lanes）");
+  assert.ok(/"model"[\s\S]{0,200}"id": "/.test(ex), "sibling model {id}（示例型号是 <modelId> 占位，不钉值——各车道当前型号见 config/lanes.json 与 npm run cli -- wao lanes）");
   assert.ok(/"reasoning"[\s\S]{0,200}"effort"/.test(ex), "sibling reasoning {effort}");
   assert.ok(!/"protocol": "anthropic-compatible"/.test(ex) && !/apiKeyEnv/.test(ex),
     "原生 claude-code 无 provider wrapper 块");
@@ -3714,8 +3713,8 @@ test("TD-184 守卫: 上游 harness 原语表覆盖闭集 + 基线日在刷新�
 // 2026-10-02 前置盘点双席会审（coder_mm 建议）：「认证结果用于派发选择的边界」
 // 节自 2026-10-02 起指针化——只定规则不定名单（席位名单写进 runbook 必随席位
 // 切换漂移，round 2 F8 实证：coder_hq/coder_low 已切 zcode 而正文仍写 Claude
-// Code worker）。负向钉：本节不得出现 example registry 的席位 id（词表派生自
-// config/agents.example.json，非手写清单）；名单解析走 registry list /
+// Code worker）。负向钉：本节不得出现车道表的席位 id（词表派生自
+// config/lanes.json，非手写清单）；名单解析走 registry list /
 // reliability-summary / team-roles 三指针。
 test("派发策略指针钉: 认证结果用于派发选择的边界节不得写死席位 id", () => {
   const runbook = read(CERT_RUNBOOK_DOC);

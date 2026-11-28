@@ -10,7 +10,7 @@
 // seatRole 退役废止，族系多样性（insufficientFamilyDiversity）升为主提示；
 // tier 语义收窄为**探测候选数量**（不声称已配齐可派发副审——sol P1）。
 //
-// onboarding（模板面：入库模板 + 环境探测）与 doctor（已配置面：私人
+// onboarding（车道表面：车道表 + 环境探测）与 doctor（已配置面：私人
 // config/agents.json + 环境探测）各自包装输入行调用本模块；两处禁止各算
 // 分级（测试钉住）。输出是纯展示建议（advisory）：不门禁任何派发/验收，
 // 不自动派发副审，选位权在 Lead（席位回避规则见 0019 §3，0023 保留）。

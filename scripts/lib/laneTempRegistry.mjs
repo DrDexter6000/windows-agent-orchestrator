@@ -1,7 +1,7 @@
 // scripts/lib/laneTempRegistry.mjs
 //
-// 模板退役后，"需要一个注册表来跑只读测量/盘点"的脚本不再借
-// config/agents.example.json——用车道表**现场生成**一份临时的新格式注册表：
+// "需要一个注册表来跑只读测量/盘点"的脚本用车道表**现场生成**一份临时的
+// 新格式注册表：
 //   { laneOverrides: { <每条车道>: <本机核实到的最少值> }, agents: {} }
 // 全部车道启用；本机值经 src/backends/factory.js 的通用 probeMachineWiring 探测
 // （各 backend 自带实现；共享层不按后端名字分支）。只写核实过的值——找不到的键

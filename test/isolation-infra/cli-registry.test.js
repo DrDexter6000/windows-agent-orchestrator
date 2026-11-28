@@ -932,9 +932,8 @@ test("137d: spawn 与 wao ask 的退役报错给出固定替代写法", async ()
 });
 
 test("R7-AB 层一：run --background 缺 cwd 拒绝（fixture 必缺 cwd，派发服务层 typed 拒绝）", () => {
-  // R7-C（C-6）与机器状态解耦：fixture registry——形状来源 config/agents.example.json
-  // 的 researcher 条目（claude-code 进程式 backend），cwd 指向本测试 tmpdir 下的
-  // 随机必缺路径，任何机器上确定性不存在。
+  // 与机器状态解耦：fixture registry——researcher 条目（claude-code 进程式
+  // backend），cwd 指向本测试 tmpdir 下的随机必缺路径，任何机器上确定性不存在。
   const dir = mkdtempSync(join(tmpdir(), "wao-td88-wf-"));
   try {
     const bgRunDir = join(dir, "bg-runs");

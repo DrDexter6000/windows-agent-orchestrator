@@ -2,12 +2,12 @@
 //
 // `wao onboarding` — third-party onboarding helper command (parsing/printing only).
 //
-// A fresh third-party clone generates ONE minimal private worker registry from the
-// tracked config/agents.example.json template, without hand-editing the seven-worker
-// template. Zero-write by default; --apply writes only the gitignored
-// config/agents.json; --endorse-worker writes only the manualOverride:"cleared"
-// Owner signal into runs/reliability-summary.json. The command also prints a
-// host-neutral MCP stdio snippet for wiring the worker into an MCP host.
+// Enables a lane from the tracked config/lanes.json on this machine: --apply
+// writes only the gitignored config/agents.json — a laneOverrides entry with the
+// machine values verified by probing, nothing else. Zero-write by default;
+// --endorse-worker writes only the manualOverride:"cleared" Owner signal into
+// runs/reliability-summary.json. The command also prints a host-neutral MCP
+// stdio snippet for wiring the worker into an MCP host.
 //
 // This module is THIN: it parses args, wires the real (injectable) filesystem,
 // wires the production environment probe (R6-C), calls the pure service
@@ -36,7 +36,7 @@ import * as hostDescriptors from "../hostAdapters/hostDescriptors.js";
 import { resolveCredentialEnv, kimiHomeTokenFileState, readWindowsUserEnv } from "../application/credentialReadiness.js";
 // R9（决策 0023）：会审就绪分级块的族系展示标签（推断，非契约）。
 import { familyLabel } from "../application/modelFamily.js";
-// TD-318（三）：模板/私有 registry/车道表的自由文本值是磁盘上的不可信文本——
+// TD-318（三）：私有 registry/车道表的自由文本值是磁盘上的不可信文本——
 // 人读面 join 前逐行转义，值里的换行不能再伪造一行（core 顶层叶子，下向 import）。
 import { escapeControlChars } from "../safeText.js";
 
@@ -284,12 +284,10 @@ export function renderHuman(r) {
     // 第一行 id/backend/model/状态 ≤ ~70 显示格；第二行认证标签整段截到 56 显示格，
     // 120 列终端不再折行错位。
     //
-    // R11-2（决策 0024）：双源矩阵——私有 registry 在场且可读时，矩阵 =
-    // 已配置行（真实状态，私有 registry 顺序稳定，不打来源标）+ 模板未配置候选
-    // （ready-first，行尾 ·模板候选）。混合判定来自 recommendations 携带的
-    // configuredCount 事实（不按行内容推导：0 有效行的 registry 仍是已配置面）。
-    // 表头混合句、行尾标、drift 明细与截断尾注全是同一 recommendations 对象的
-    // 投影（渲染层不写第二事实源）。
+    // 矩阵 = 车道表每条车道一行（本机已启用的在前，车道表声明序稳定），行尾标
+    // ·已启用/·未启用。本机已启用条数读 recommendations 携带的 configuredCount
+    // 事实（不按行内容推导）；表头句、行尾标与截断尾注全是同一 recommendations
+    // 对象的投影（渲染层不写第二事实源）。
     const rows = Array.isArray(r.recommendations?.rows) ? r.recommendations.rows : [];
     if (rows.length > 0) {
       const laneTotal = rows.length;
@@ -303,8 +301,7 @@ export function renderHuman(r) {
       }
       lines.push(`  ${padEndDisplay("id", 24)} ${padEndDisplay("backend", 15)} ${padEndDisplay("model", 19)} 状态`);
       for (const row of rows) {
-        // 单一矩阵（车道表 × 本机注册表）——未启用行尾标 ·未启用；
-        // 没有模板候选、没有 drift。
+        // 单一矩阵（车道表 × 本机注册表）——未启用行尾标 ·未启用。
         const mark = row.enabled ? " ·已启用" : " ·未启用";
         lines.push(`  ${padEndDisplay(row.id ?? "?", 24)} ${padEndDisplay(row.backend ?? "?", 15)} ${padEndDisplay(row.model ?? "?", 19)} [${recommendationReadyLabel(row)}]${mark}`);
         lines.push(`    ${truncateDisplay(recommendationAuthLabel(row), 56)}`);
@@ -317,8 +314,8 @@ export function renderHuman(r) {
       }
       // 决定 0090：车道用途与限制只写在车道画像；矩阵只管接线与认证就绪。
       lines.push("  各车道擅长什么、有什么限制：npm run cli -- wao lanes");
-      // R9（决策 0023）：既有"会审备选"句升级为分级块（三席/两席/无 + 同族 +
-      // 单 worker 注脚 + 登录态未验证），标签仍从模板行生、不动矩阵列宽。
+      // 决策 0023：会审就绪分级块（三席/两席/无 + 同族 + 单 worker 注脚 +
+      // 登录态未验证），标签从矩阵行生、不动矩阵列宽。
       lines.push("");
       lines.push(...panelReadinessLines(r));
       lines.push("");
@@ -406,21 +403,19 @@ export function renderHuman(r) {
   return `${lines.map(escapeControlChars).join("\n")}\n`;
 }
 
-// ── R9 三席会审就绪分级块（决策 0023）────────────────────────────────────────
+// ── 三席会审就绪分级块（决策 0023）──────────────────────────────────────────
 // 从 result.panelReadiness / panelFace（与 --json 同一对象派生，application 层
-// 单一推导）渲染。数据源按面（R10-B）：模板面 = 入库模板行 + 环境探测；已配置面
-// = 私有 config/agents.json 的行 + 同一探测实现（私有 registry 存在且可读 /
-// --apply 写入后）。advisory：只提示不替 Lead 选位；每行显示宽 ≤120
-// （displayWidth 纪律与矩阵块一致）。输入行空（rowCount 0）时整块不打印
-// （R10-C C-2 例外：已配置面存在被剔除的无效条目时仍打印，让提示行在场）。
+// 单一推导）渲染。数据源按面：车道表面 = 车道表行 + 环境探测；已配置面 = 私有
+// config/agents.json 的行 + 同一探测实现。advisory：只提示不替 Lead 选位；每行
+// 显示宽 ≤120（displayWidth 纪律与矩阵块一致）。输入行空（rowCount 0）时整块
+// 不打印（例外：已配置面存在被剔除的无效条目时仍打印，让提示行在场）。
 function panelReadinessLines(r) {
   const p = r.panelReadiness;
   // R10-C C-2：已配置面存在被剔除的无效条目时，即使有效行为 0 也渲染本块——
   // 否则"rows 空整块不打印"会把全无效 registry 静默成无信号（提示行必须在场）。
   const droppedEntries = r.panelFace === "configured" && Number(r.panelInvalidEntryCount) > 0;
   if (!p || (!p.rowCount && !droppedEntries)) return [];
-  // R10-B：面标签（已配置面/模板面）——两个面的引擎与探测实现同一份。
-  // 面标签改成"本机注册表 / 车道表"（模板退役）。
+  // 面标签（已配置面/车道表面）——两个面的引擎与探测实现同一份。
   const faceLabel = r.panelFace === "configured" ? "本机注册表" : "车道表";
   // C-9：族系标签带"推断"字样——推断族系非契约，用户面不把标签讲成事实。
   const seat = (e) => `${e.id}（推断族系：${familyLabel(e.family)}）`;
@@ -435,8 +430,8 @@ function panelReadinessLines(r) {
     lines.push(`会审就绪（${faceLabel}·按当前环境探测，决策 0023）: 两席可配——探测候选恰 1（次之推荐：Lead 主审 + 一名副审）`);
     lines.push(`  可用候选: ${p.available.map(seat).join("、")}——补齐第二个候选（建议不同族系）可升级三席`);
     if (p.singleWorkerVacuous) {
-      // R10-B：单 worker 注脚面感知——已配置面讲"registry 仅一名 worker"，
-      // 模板面维持既有措辞。
+      // 单 worker 注脚按面感知——已配置面讲"registry 仅一名 worker"，
+      // 车道表面讲"车道表仅一条车道"。
       const subject = r.panelFace === "configured" ? "registry 仅一名 worker" : "车道表仅一条车道";
       lines.push(`  注：${subject}，它通常即被审产出的作者（0019 §3 作者回避）——两席建议事实空转`);
     }
@@ -476,7 +471,7 @@ function panelReadinessLines(r) {
       .join("；");
     lines.push(`  注：同模型多键配置——${dup}——tier 按行计数时此类键会虚高候选数`);
   }
-  // R10-B：私有 registry 存在但不可读 → 降级模板面 + 来源标注（不阻塞主流程）。
+  // 私有 registry 存在但不可读 → 本块按车道表面展示 + 来源标注（不阻塞主流程）。
   if (r.panelSourceUnreadable) {
     lines.push("  注：私有 registry 读取失败——本块按车道表展示（已配置 worker 的真实状态请见 wao doctor）");
   }
@@ -492,11 +487,10 @@ function panelReadinessLines(r) {
   return lines;
 }
 
-// ── R6-C human rendering helpers ─────────────────────────────────────────────
+// ── human rendering helpers ──────────────────────────────────────────────────
 // Derived from the engine rows (single source). No second hand-written lane
-// table: labels are shape-derived (key env name / CLI login state) and the only
-// per-worker auth text comes from the template's _comment_auth (carried as
-// row.authNote).
+// table: labels are shape-derived (key env name / CLI login state) and the
+// per-worker auth text is row.authNote.
 
 /** 按显示宽右补空格到 width（超宽原样返回，不截断）。 */
 function padEndDisplay(str, width) {
@@ -521,10 +515,10 @@ function truncateDisplay(str, width, marker = "…") {
   return out + marker;
 }
 
-/** 认证方式 column: declared key env name, or CLI login state (+ template note). */
+/** 认证方式 column: declared key env name, or CLI login state (plus authNote). */
 function recommendationAuthLabel(row) {
-  // R6-C2: 结构化认证标签——登录态行必须写明"具体哪个 CLI"（Owner 反馈），
-  // authNote 只作补充（模板 _comment_auth），不再替代结构化基座。
+  // 结构化认证标签——登录态行必须写明"具体哪个 CLI"（Owner 反馈），
+  // authNote 只作补充，不替代结构化基座。
   if (row.requiresKeyEnv) return `认证: key ${row.requiresKeyEnv}`;
   let base;
   if (row.requiresCli) {

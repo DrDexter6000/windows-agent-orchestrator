@@ -441,10 +441,9 @@ export async function runCommand(args, config) {
       );
     }
   }
-  // 0045 §1.4 W2（R3 会审裁定）：lane/role 显式派发解析。--registry 非默认时
-  // 车道表停用（H2 防跨绑）；explicit × --background 本增量具名拒绝（后台穿线
-  // =W2b）；--explain 只打印解析结果零副作用；错误=闭集码+received+完整合法
-  // 全集+修正例（auditor R3 文案基准）。
+  // 0045 §1.4：lane/role 显式派发解析（任何 --registry 都与本安装车道表合成）。
+  // explicit × --background 具名拒绝（后台穿线）；--explain 只打印解析结果零
+  // 副作用；错误=闭集码+received+完整合法全集+修正例。
   let resolvedTarget = null;
   // TD-283：目标车道的 Owner 暂停派发说明——解析块内取（lanesDoc 已在作用域），
   // 块外打印。--explain 在块内早退，不受影响。
