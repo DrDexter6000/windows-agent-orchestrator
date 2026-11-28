@@ -58,7 +58,7 @@
 - 人工判断：按批次切四段，每段一份只读任务书、一场单席会审（deepseek-flash），四段都判 FIX_FIRST：
   - consult_202611282224577095sbyrs（第 140–145 批，看板）：必改 4 条——结果页与 `safeText.js` 拿已删的"非 Git 目录拒绝"当多行报错示例，排障页指向旧界面的 `envelope · error`，`installRoot.js` 注释仍写看板有 Git 检查。修复见 0d082266，另收维护页三处说明、看板服务文件头的令牌口径、两处指向已删 `runDashboardWeb` 的注释与决定 0132 的"32 条连接"。
   - consult_20261128222505689deciaz（第 147–151 批）：必改 5 条——决定 0124、0042、0113 没有记第 147–148 批的修订（门 5 重启放行、advisory 行尾指路、`expectedWorkspaceRoot` 与 50 条上限作废），README 参考车道仍写 9 条，架构 §4.6 的写入意图概括过宽。修复见 65dcbac0，另补决定 0085 的链接保留条件、维护页两处措辞、sonnet 在 onboarding 与排障页的名单、两处过时注释。
-  - consult_20261128222513010pfzdnf（第 152–159 批）：必改 3 条——决定 0087 仍把已退役的 `reviewPending` 写成可写字段（认证规程叫巡检照 0087 改画像），认证规程的"只升级 harness 后解除"已无对象，TD-356 主体已被 0134 修掉、余下部分与 0097/0134 冲突。修复见 65dcbac0（TD-356 关），另收派发页、会审页、交付页的五处说明，SKILL 收尾规则只留骨架加指针，auditor 角色合同的【边缘】规则与 researcher 同义，画像注释写明 Owner 规则的总预算，并给派发页手抄的 `continuableOff` 闭集加了从 `CONTINUABLE_OFF_REASONS` 派生的守卫。
+  - consult_20261128222513010pfzdnf（第 152–159 批）：必改 3 条——决定 0087 仍把已退役的 `reviewPending` 写成可写字段（认证规程叫巡检照 0087 改画像），认证规程的"只升级 harness 后解除"已无对象，TD-356 主体已被 0134 修掉、余下部分与 0097/0134 冲突。修复见 65dcbac0（TD-356 关），另收派发页、会审页、交付页的五处说明，SKILL 收尾规则只留骨架加指针，画像注释写明 Owner 规则的总预算，并给派发页手抄的 `continuableOff` 闭集加了从 `CONTINUABLE_OFF_REASONS` 派生的守卫。
   - consult_20261128230219815r7jasd（第 158a–161 批，车道表）：必改 5 条——结果页的 `registry validate` JSON 漏了 `infos`，车道页 deepseek 权限一节仍说"WAO 不替你选"（默认已放开），AGENT_ONBOARDING 的升级与回滚步骤没有注册表迁移，团队角色页与认证规程三处把注册表当车道事实的家，README 的 §4c 仍写"registry 模板"。修复见 9a907647，另收 `sessionReuse` 的生效条件、`{}` 启用的本机值提醒、模板残留措辞、`cwd` 写进 `laneOverrides.<车道>`、架构 §2.3 的读者清单、runner 拒绝文案只认 `sha256:<hex>`、`lanes.json` 注释改指针，以及 0108（由 0137 取代）、0136、0137、0044、0064、0081、0090 的状态或修订行。
 - 对账中顺带发现并修掉：`consult wait` 多给的编号被静默忽略（64c14b0b）；TD-388 第一轮交付漏了控制面读的 `isolation`、`silentTimeout`、`tokenBudget`、`tokenBudgetMultiplier`，续修补上（真实注册表冒烟只报 astra 覆盖里 codex 本就不读的 `args`）。
 - 新登记 TD-390（看板三处已知缺口：车道额度重置时间无数据、连续重试未合并、慢客户端背压只用假响应验证）。
@@ -68,3 +68,4 @@
   - 派发回显行"Owner 规则见 lead_preflight 的 lanes.ownerRules"：仍然成立，CLI 在它之前已打印规则全文，改输出文案不值得放进发版。
   - 决定 0113 的"最老在前"按 runId 创建时刻排：补记写明了口径，代码不改。
   - 对 zcode、kimi 手写 `{}` 后 onboarding 只报"已启用"、不补本机值：车道页已提醒，`wao lanes` 的启用提示也会警告。
+  - auditor 角色合同的【边缘】规则不补"写明触发条件与可能性"：第 155 批有意用压缩版（角色合同走命令行，`auditor.md` 有字节预算，测试钉住）；对账时一度补上，全量里 `consultRound.test.js` 红，已恢复原样。
