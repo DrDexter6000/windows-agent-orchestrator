@@ -99,7 +99,7 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 - §3 前置条件——环境检查，含受支持的 Node 版本
 - §4a 装 WAO 本体——一条命令安装器或手动步骤；升级与回滚
 - §4b 把 WAO skill 装进你的 agent runtime
-- §4c 配置一个 worker——registry 模板与各 runtime 认证选择表
+- §4c 配置一条车道——车道表、`laneOverrides` 与各 runtime 认证选择表
 - §4d 校验 registry 与环境自检
 - §4e 接入 MCP 宿主——`mcp bind` 与各宿主注册方式
 - §4f 首次只读 canary

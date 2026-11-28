@@ -1,7 +1,7 @@
 # 0108 私有注册表跟随车道表：registry align 逐车道显式采用
 
 - 日期：2026-11-02
-- 状态：accepted
+- 状态：superseded by 0137（`registry align` 与 `src/application/registryAlign.js` 已删）
 - 来源：Owner 2026-11-02 同意（sol、kimi 头脑风暴 consult_20261102065625413h7476g）。
 - 关系：承接 0045（G4 注册表赢、lane_wiring_mismatch 即拒）与 0044。0044 否决的是把"镜像义务"机械化——模板改了私有副本就得自动跟着改；本决定不碰那个边界：这里是用户主动修自己的副本，模板与私有副本长期滞后仍然合法（私有注册表本来就是按可用认证删减过的模板，不是镜像）。
 

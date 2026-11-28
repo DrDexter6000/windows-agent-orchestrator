@@ -69,8 +69,8 @@ reliability 认证的 `metricsNonZero` 检查按 backend 能力声明条件适�
 
 **第一分叉（先判断要的是哪一面）**：
 
-- **只换模型** = 改既有 backend 的 `model` 字段——lane 内操作（组合权在 Owner：
-  写 registry + 付认证费，见 docs/team-roles.md §Lane）。
+- **只换模型** = 改既有车道在 `config/lanes.json` 里的 `model` 字段——lane 内操作（组合权在 Owner：
+  改车道表 + 付认证费，见 docs/team-roles.md §Lane）。
 - **新 backend 的标准登记项——生命体征与收口**：口径只有一条，没有生命体征才由控制面收口，有生命体征去留归 Lead；适配层逐个落地。入册时写明并登记到 `src/backends/factory.js` 的 `CAPABILITY_NOTES.<backend>.vitalSigns`（缺项生成即红）：①控制面在这条后端上读得到哪些体征；②每道"等不到进展"的收口门到点时先看这些体征，全无才收口；③让收口门续命的体征落成 `runtime_activity` 事实（Lead 下钻时看得见）；④做不到的地方如实登记为例外。为什么见决定 0069。
 - **明确要求另一 CLI/runtime 驱动** = 新 backend = Owner 决策（backend 闭集成员增补属
   Owner 裁量）。
@@ -557,7 +557,7 @@ registry certification **默认是 advisory 证据，不是 permission gate**：
 **显式 CLI 认证门（`--require-certified`）的现行判定**（读 runDir 下 `reliability-summary.json`）：
 
 - **记录选择**：席位键精确命中优先（`manualOverride` 坐记录上）；未命中且台账为车道键空间（lane-v1）时按身份事实匹配扫描（同一 `matchedCertRecord` 判定）。
-- **身份比对（四元组）**：记录的 backend/modelId（`providerID` 在记录与 agent 双侧声明时同比对；`providerKey` 维当前侧恒为 `null`）必须与当前 registry 该 agent 的配置一致，不一致按未认证拒绝（固定文案，不回显配置值；判定与 `lead_preflight` workers 投影共用 `matchedCertRecord` SSOT）——改 `config/agents.json` 换 backend/model 后不重跑 reliability，旧组合的认证不放行。`providerKey` 记录侧缺字段（undefined）= legacy 跳过该维；显式 `null` = 现行恒值，与当前侧匹配；非空字符串不匹配任何车道（重认证是唯一路径）。
+- **身份比对（四元组）**：记录的 backend/modelId（`providerID` 在记录与 agent 双侧声明时同比对；`providerKey` 维当前侧恒为 `null`）必须与该 agent 当前生效条目的配置一致，不一致按未认证拒绝（固定文案，不回显配置值；判定与 `lead_preflight` workers 投影共用 `matchedCertRecord` SSOT）——改车道表换型号（或自包含条目换 backend/model）后不重跑 reliability，旧组合的认证不放行。`providerKey` 记录侧缺字段（undefined）= legacy 跳过该维；显式 `null` = 现行恒值，与当前侧匹配；非空字符串不匹配任何车道（重认证是唯一路径）。
 - **status 阈值**：`certified` / `conditional` 放行（core 全过即放行的阈值）；其余按未认证拒绝。
 - **新鲜度（全量口径）**：读该 worker 的 `lastFullHealthyRunAt`（仅 full-scope 且全绿的 case 刷新；delta 全绿是 conditional，不洗白全量口径的派发新鲜度；记录侧无条件写，`null` = 从未有全量绿）。仅 legacy 记录缺该字段（undefined）才回落旧判据 `lastHealthyRunAt`（文案如实标注实际读取的字段名）；显式 `null` 与坏时间不回落、直接 fail-closed 拒绝（固定文案锚点"无新鲜认证/认证已过期"；过期 reason 只展示天数，不回显磁盘时间戳原文）。超过新鲜窗口（默认 30 天）即拒。
 - **Owner 旁路**：`manualOverride:"cleared"` 在 summary 中**找到该 worker 记录后**才生效（无记录仍拒），并绕过身份、状态、新鲜度三项检查。

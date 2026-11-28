@@ -87,11 +87,13 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
 
 #### 升级与回滚
 
-升级与回滚没有专门命令，就是 git 检出 + `npm ci` + 自检（`install.ps1` 对已装检出的行为与此一致）：
+升级与回滚没有专门命令，就是 git 检出 + 注册表迁移 + `npm ci` + 自检。`install.ps1` 对已装检出先查本安装下还在跑的 WAO 进程（有就停下、不拉取），再按这个顺序做：
 
-- **升级（分支检出，如 `main`）**：重跑 `install.ps1`（对干净检出它做 `git pull --ff-only` → `npm ci` → advisory `wao doctor`），或手工等价：
+- **升级（分支检出，如 `main`）**：重跑 `install.ps1`（对干净检出它做 `git pull --ff-only` → 注册表迁移 → `npm ci` → advisory `wao doctor`），或先停掉 WAO 进程再手工等价：
   ```powershell
   git pull --ff-only
+  node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs           # 预览
+  node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply   # 已是新格式时什么都不做
   npm ci
   npm run cli -- wao doctor --cwd <目标项目>
   ```
@@ -100,13 +102,14 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   ```powershell
   git fetch --tags
   git checkout <新 tag>
+  node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply
   npm ci
   npm run cli -- wao doctor --cwd <目标项目>
   ```
-  （checkout 后重跑 `install.ps1` 也行：它跳过 pull，只做 `npm ci` + doctor。）
+  （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
 - **升级或回滚之后重启已打开的 MCP 宿主**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异（决定 0137）。旧格式注册表由升级时的自动迁移转换（见 §4c）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到这次改版之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
+- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异（决定 0137）。旧格式注册表由升级时的自动迁移转换（见 §4c）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到这次改版之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 除 `decisions/`（随代码入库，升级/回滚会随之更换）外同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
 ### 4b. 装 WAO skill 到 runtime 目录（一次性）
@@ -190,7 +193,7 @@ npm run cli -- mcp bind --host <host> --cwd <目标项目>
 
 ### 4f. 首次只读 canary
 
-用一个**进程式 worker**（模板车道里 zcode / codex / claude-code / deepseek-acp 都是进程式——deepseek 需 `dsh` 与 containment 资产，见 §4c；kimi-web 车道需先起 serve，见 §4c）跑一个最小只读任务，验证端到端。`<agentId>` 填你在 §4c 保留的那个 worker——从 `registry list` 的输出里挑它的 id 复制过来：
+用一个**进程式 worker**（车道表里 zcode / codex / claude-code / deepseek-acp 车道都是进程式——deepseek 需 `dsh` 与 containment 资产，见 §4c；kimi-web 车道需先起 serve，见 §4c）跑一个最小只读任务，验证端到端。`<agentId>` 填你在 §4c 保留的那个 worker——从 `registry list` 的输出里挑它的 id 复制过来：
 
 ```
 npm run cli -- run <agentId> --prompt "Read package.json and report the package name. One sentence." --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json --read-only
@@ -228,7 +231,7 @@ npm run cli -- wao handoff write --from lead --to coder --summary "任务描述"
 
 这些来自真实事故（烧掉上亿 token 的教训），详见 `references/safety-incidents.md`：
 
-1. **默认用进程式车道（模板 zcode / codex / claude-code / deepseek-acp）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
+1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
 2. **`stop` 之后看 `stop_verified`，不只看命令返回。** abort 请求成功 ≠ 后台停了。
 3. **任务结束后检查残余进程**（按所用 backend）：kimi-web 车道的会话进程群（kimi.exe 及子进程）用 `wao serve status` 检查、必要时按 `docs/usage/lanes.md` 的 serve 维护配方处置——进程名在场本身不等于泄漏。看不见的后台进程曾烧了一夜 token。
 4. **用 `.wao/` 记录，不新建文档，不把上下文塞 session。**

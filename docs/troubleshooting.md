@@ -154,7 +154,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 ### 3.1 worker 默认 cwd 落在派发进程所在目录，不是目标仓
 
 - **症状**：worker 在 `D:/projects/windows-agent-orchestrator`（或你敲命令时所在的任何目录）干活，而不是你要它改的目标仓库
-- **根因**：registry 模板把所有 worker 的 `cwd` 统一为 `.`（`cwd` 字段必填，缺失在 `registry validate` 即报错）。`.` 解析为**发起派发的进程的当前工作目录**——CLI 通道=你敲命令时所在目录（`--cwd` 可覆盖）；MCP `run_dispatch` 不用它，派发目标是本次调用必传的 `expectedWorkspaceRoot`。从 WAO 仓根跑 CLI，worker 就落在 WAO 仓。每个 worker 的 cwd 应指向它要操作的目标仓。
+- **根因**：车道条目的 `cwd` 缺省为 `.`（自包含条目必须自己写 `cwd`）。`.` 解析为**发起派发的进程的当前工作目录**——CLI 通道=你敲命令时所在目录（`--cwd` 可覆盖）；MCP `run_dispatch` 不用它，派发目标是本次调用必传的 `expectedWorkspaceRoot`。从 WAO 仓根跑 CLI，worker 就落在 WAO 仓。每个 worker 的 cwd 应指向它要操作的目标仓。
 - **边界（须知）**：不传 `--cwd` 时 worker **静默落在派发进程 cwd**——`.` 恒存在，不会早拒绝。各通道差别：
   - 后台 delivery 不受影响：CLI 边界对 `--background` + delivery 强制 `--cwd`，缺失直接抛 `DeliveryCwdRequiredError` 早拒绝。
   - 前台 delivery 不设此门：其 worktree 源仓来自 registry cwd，`.` 时会从操作者当前 shell 所在仓切 worktree——同样必须显式 `--cwd` 指向目标仓。
@@ -163,7 +163,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **提示**：`wao doctor` 对 cwd 为 `.` 的 worker 会出一条 INFO 落点提示（advisory，不计 DEGRADED）。
 - **修复**：
   - 派发时显式 `--cwd "D:/path/to/target-repo"`
-  - 或在 agents.json 里给车道写 `cwd` 指向目标仓（必须已存在，否则见 §3.2 的 typed 早拒绝）
+  - 或在 `laneOverrides.<车道>` 写 `cwd` 指向目标仓（必须已存在，否则见 §3.2 的 typed 早拒绝）
   - worktree 隔离时（`--isolate`），cwd 是 worktree 路径，自动正确
 
 ### 3.2 run 终态 spawn_error，报错说 node.exe ENOENT 但 node.exe 明明存在
@@ -171,7 +171,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **症状**：派发/执行终态 `spawn_error`，`run.error` 写着 `spawn C:\...\node.exe ENOENT`，但该 node.exe 实际存在
 - **判读**：**报错归咎 node.exe 但 node.exe 存在时，真因几乎总是 cwd 目录不存在**——Node spawn 的经典陷阱：`cwd` 选项指向不存在的目录时，ENOENT 会归咎到可执行文件名上。工作目录来自显式 `--cwd`，否则来自 registry 条目的 `cwd`。
 - **现状**：本地进程式后端遇到不存在的 cwd，已在任何副作用之前双层早拒绝（typed error `DispatchCwdNotFoundError`，reasonCode `dispatch_cwd_not_found`，message 含解析后绝对路径与来源）；机制、两层通道与 HTTP serve 豁免见[派发](usage/dispatch.md)场景 2 的工作目录段。本判读保留给**旧 transcript** 与目录后被删的情形（§3.1）。
-- **修复**：`--cwd` 指向已存在的目标目录，或在 agents.json 里给该车道写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。
+- **修复**：`--cwd` 指向已存在的目标目录，或在 `laneOverrides.<车道>` 写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。
 
 ---
 
@@ -308,7 +308,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 
 - **症状**：worker 在 WAO 工具仓或错误项目干活，不在目标项目
 - **根因**：派发时没带 `--cwd <目标项目>`，worker 用了默认 cwd `.`——`.` 的解析规则、各通道差别（含后台/前台 delivery 的 `--cwd` 门）见 §3.1
-- **修复**：显式 `--cwd <目标项目>`（快起路径的最佳实践）；或在 agents.json 里给该车道把 `cwd` 固定为目标项目路径（必须已存在，见 §3.2）
+- **修复**：显式 `--cwd <目标项目>`（快起路径的最佳实践）；或在 `laneOverrides.<车道>` 把 `cwd` 固定为目标项目路径（必须已存在，见 §3.2）
 
 ### 7.5 agents.json 配置漂移
 

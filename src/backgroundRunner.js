@@ -27,7 +27,7 @@ import { getWaoCliPath } from "./waoCliPath.js";
 import { readRegistry } from "./registry.js";
 import { normalizeAgent } from "./registry.js";
 // b158a：runner 的注册表读取接到生效视图——启用决定只认派发方显式传入的
-// --lanes-merge（off | sha256:<hex>；对象 registry 注入缝可用 opts.lanesMergeDoc
+// --lanes-merge（sha256:<hex>；对象 registry 注入缝可用 opts.lanesMergeDoc
 // 显式给表）。
 import { registryFromDoc } from "./registry.js";
 import { appendDurableResumeFailure, durableResumeFailureCode } from "./resumeFailureFact.js";
@@ -271,7 +271,7 @@ export async function runBackground(opts = {}) {
       lanesMergeDecision.refusal === "lanes_changed_since_dispatch"
         ? "config/lanes.json changed between dispatch and runner start (sha256 differs — effort-only changes count); "
           + "refusing to start the worker on a table the dispatch never saw; re-dispatch"
-        : "runner missing a valid --lanes-merge spec (off | sha256:<hex>) — this runner requires the dispatcher's "
+        : "runner missing a valid --lanes-merge spec (sha256:<hex>) — this runner requires the dispatcher's "
           + "explicit lane-merge verdict; refusing to guess (old-parent dispatch process)",
     );
   }

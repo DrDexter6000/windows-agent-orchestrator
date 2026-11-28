@@ -125,7 +125,7 @@ Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md):
 - §3 Prerequisites — environment checks, including the supported Node version
 - §4a Install WAO itself — one-command installer or manual steps; upgrade & rollback
 - §4b Install the WAO skill into your agent runtime
-- §4c Configure ONE worker — registry template and the per-runtime auth choice table
+- §4c Configure ONE lane — the lane table, `laneOverrides` and the per-runtime auth choice table
 - §4d Validate the registry and self-check the environment
 - §4e Connect an MCP host — `mcp bind` and per-host registration
 - §4f First read-only canary

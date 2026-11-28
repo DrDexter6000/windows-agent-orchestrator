@@ -286,7 +286,7 @@ backend 闭集成员与各 backend 必填字段；错误固定安全形状，不
 `readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（严格路径：
 `listAgents()` 遇首条不可 normalize 的条目即抛错，`getAgent` 只 normalize 所取的那条）
 和 `effectiveEntries()`（合成后、未 normalize，给部分投影）。走 `listAgents()` 读整表
-的有 CLI `registry list`、`wao lanes`、`serve`、CLI `run` 与 MCP 按车道+角色的派发，所以
+的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色的派发，所以
 一条坏条目会让它们整体失败；CLI `registry validate` 逐条 normalize、汇总每条的问题，有问题即
 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 

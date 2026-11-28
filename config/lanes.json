@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "_comment": "车道表（git 跟踪、无密钥）：一条车道的全部仓库事实。lane id=人读定位名（非身份；身份=四元组指纹，见 src/application/identityProjection.js）。四轴（backend/model.id/model.providerID/reasoning.effort）、仓库默认接线（wiring：cwd/args/env/credentialEnv/tokenEnv/sessionReuse）与认证档位（certification.profile）都只写在本表；注册表 config/agents.json 只写这台机器的差异（laneOverrides；键在=启用该车道）与自包含试验条目（agents，永不与本表合并）。任何路径的注册表都与本表合成——没有按路径决定要不要合并。aliases 与 dispatchHold 是读取字段（别名解析/暂停派发提示的输入），不在断言面。aliases=席位名别名注解机制（机制保留；空表合法；旧席位名只出现在 LEGACY_AGENT_NAMES 显示投影）。dispatchHold=可选的 Owner 暂停派发说明，只告知不拦截（字段说明见 docs/usage/lanes.md）。角色与席位解绑，角色按任务显式 --role 选择。",
+  "_comment": "车道表（git 跟踪、无密钥）：一条车道的全部仓库事实。lane id=人读定位名（非身份；身份=四元组指纹，见 src/application/identityProjection.js）。每条车道写四轴（backend/model.id/model.providerID/reasoning.effort）、仓库默认接线（wiring：cwd/args/env/credentialEnv/tokenEnv/sessionReuse）与认证档位（certification.profile）；它与私有注册表怎么合成、本机能覆盖什么见 docs/usage/lanes.md 与 docs/02-architecture.md §2.3。aliases 与 dispatchHold 是读取字段（别名解析/暂停派发提示的输入），不在断言面。aliases=席位名别名注解机制（机制保留；空表合法；旧席位名只出现在 LEGACY_AGENT_NAMES 显示投影）。dispatchHold=可选的 Owner 暂停派发说明，只告知不拦截（字段说明见 docs/usage/lanes.md）。角色与席位解绑，角色按任务显式 --role 选择。",
   "lanes": [
     {
       "id": "glm-flash",

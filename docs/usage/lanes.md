@@ -11,7 +11,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 - **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring`、认证档位 `certification.profile`。改型号、effort、默认参数只改这里。
 - **`config/agents.json`（gitignored）**：这台机器的差异，两块——
-  - `laneOverrides`：键=车道 id（`{}` 即启用）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
+  - `laneOverrides`：键=车道 id（`{}` 即启用；zcode、kimi 另需本机值）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
   - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
 
 任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
@@ -41,7 +41,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
   - 承重环境桥 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 须解析到真实文件，顺序与子进程一致：覆盖的 `env` → 进程环境 → Windows User 作用域。能解析到就别在覆盖里写（会盖掉有效值）；解析不到也别写占位，就绪面会点名缺哪个。文件在 `%USERPROFILE%\.zcode\v2\`（`provider_config.json`；`runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`）。
 - **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.kimi` 写 `serveUrl`，再跑 `npm run cli -- registry validate`。
 - **deepseek-acp**：凭据名 `DEEPSEEK_API_KEY` 在车道表，值设在 Windows User 环境变量，不写进覆盖。覆盖里写 `env` 会整键替换默认的 `DSH_PERMISSION_MODE`，要保留就一并写上。
-- **`sessionReuse`**：车道表写 `lead_workspace` 的车道按角色政策复用（`config/roles.json`）；覆盖写 `null` 即每次开新会话。
+- **`sessionReuse`**：按角色派发时以 `config/roles.json` 的角色政策为准；车道上的值（`null` 即每次开新会话）只管不按角色派发的情形。
 
 遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
 
@@ -75,10 +75,9 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ## deepseek 车道的目录权限前提
 
-> **deepseek 车道的目录权限前提（deepseek lane prerequisites）**：DeepSeek Harness 缺省给命令套一层 Windows 沙箱（`workspace-write`），它要求工作目录**由当前用户拥有并且有完全控制**。只有"修改"权限的目录上（非系统盘的项目目录常见），沙箱内的命令在执行之前就以 `SetNamedSecurityInfoW failed (Win32 5): grantWrite(...)` 失败。两种做法，WAO 都不替你选：
+> **deepseek 车道的目录权限前提（deepseek lane prerequisites）**：DeepSeek Harness 缺省给命令套一层 Windows 沙箱（`workspace-write`），它要求工作目录**由当前用户拥有并且有完全控制**。只有"修改"权限的目录上（非系统盘的项目目录常见），沙箱内的命令在执行之前就以 `SetNamedSecurityInfoW failed (Win32 5): grantWrite(...)` 失败。车道表的默认接线已绕开它：`env` 带 `DSH_PERMISSION_MODE=danger-full-access`（取值只能是 `read-only` / `workspace-write` / `danger-full-access`，拼错即拒）。代价是少了 harness 的写入沙箱（命令可以写到工作目录之外）和审批请求；WAO 的工作树隔离与交付范围审计还在，但它们是事后检测，拦不住 shell 的副作用。
 >
-> 1. **按车道声明权限模式（一次设好，所有项目通用）**：在 registry 的车道条目里写 `"env": { "DSH_PERMISSION_MODE": "danger-full-access" }`（取值只能是 `read-only` / `workspace-write` / `danger-full-access`，拼错即拒）。此后少了两样：harness 的写入沙箱（命令可以写到工作目录之外）和审批请求。WAO 的工作树隔离与交付范围审计还在，但它们是事后检测，拦不住 shell 的副作用。
-> 2. **保留沙箱、修目录权限**：由操作者对每个项目目录执行 harness 自带的修复脚本。它会改权限：给目录链上缺权限的目录补上当前用户的完全控制项，并扫描项目目录的子树、**移除其中应用包（AppContainer）的显式允许项**（那些应用会失去对这些对象的访问）；文件内容与所有者不变，每处改动先备份并打印恢复命令。`pwsh -NoProfile -File "<npm 全局目录>\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\assets\diagnose-windows-sandbox-acl\scripts\diagnose-windows-sandbox-acl.ps1" -Path "<项目目录>" -AllowRoot "<项目目录>" -Out "<存放恢复文件的目录>"`；不要用管理员身份运行。结果以末尾的 `nextAction` 为准：`verify_original_confined_operation` 才算修好，`stop` / `restore_pending_then_stop` 就停下按它打印的恢复命令处理。
+> 要保留沙箱，就在 `laneOverrides.<车道>` 写 `"env": {}`，再由操作者对每个项目目录执行 harness 自带的修复脚本。它会改权限：给目录链上缺权限的目录补上当前用户的完全控制项，并扫描项目目录的子树、**移除其中应用包（AppContainer）的显式允许项**（那些应用会失去对这些对象的访问）；文件内容与所有者不变，每处改动先备份并打印恢复命令。`pwsh -NoProfile -File "<npm 全局目录>\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\assets\diagnose-windows-sandbox-acl\scripts\diagnose-windows-sandbox-acl.ps1" -Path "<项目目录>" -AllowRoot "<项目目录>" -Out "<存放恢复文件的目录>"`；不要用管理员身份运行。结果以末尾的 `nextAction` 为准：`verify_original_confined_operation` 才算修好，`stop` / `restore_pending_then_stop` 就停下按它打印的恢复命令处理。
 
 ## kimi 车道的 worker serve
 
