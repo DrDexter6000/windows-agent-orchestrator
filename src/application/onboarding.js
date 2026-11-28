@@ -55,8 +55,8 @@ import { escapeControlChars } from "../safeText.js";
 // R6-C3（P2-4）：backend→CLI 探测映射收敛到 backendCliMap.js 单一来源——doctor
 // 的 scoped 检查与本模块的推荐矩阵共用同一份表（此前两处逐字重复且各自漂移）。
 import { BACKEND_CLI } from "./backendCliMap.js";
-// R9（决策 0023）：三席会审就绪分级（panelReadiness 单一实现）——本模块算
-// 模板面的 rows，分级推导与六态映射都在 panelReadiness（doctor 共用，禁止
+// 决策 0023：三席会审就绪分级（panelReadiness 单一实现）——本模块算车道矩阵
+// 与已配置面的 rows，分级推导与六态映射都在 panelReadiness（doctor 共用，禁止
 // 两处各算）。computeReadyState 探测归一后委托 deriveReadyState（单一实现）。
 import { assessPanelReadiness, deriveReadyState } from "./panelReadiness.js";
 // TD-258：凭据名权威=requiredCredentialNames（doctor 同源），多名聚合走共享函数。
@@ -230,10 +230,9 @@ const READY_RANK = {
 };
 
 /**
- * Truncate a template comment line so its TERMINAL DISPLAY width is ≤ max
- * (East Asian wide chars count 2 — R6-C3/P1-2；此前按码元数截断，中文注释 60
- * 码元 ≈ 120 显示格，是矩阵列错位的根因)。non-strings/empty → null。JSON 字段
- * 语义不变：仍是一条有界的模板注释字符串。
+ * Truncate a note line so its TERMINAL DISPLAY width is ≤ max (East Asian
+ * wide chars count 2)。non-strings/empty → null。JSON 字段语义不变：仍是
+ * 一条有界的注释字符串。
  */
 function truncateNote(value, max) {
   if (typeof value !== "string" || value.length === 0) return null;
@@ -325,17 +324,16 @@ async function computeReadyState({ requiresCli, requiresKeyEnvNames, requiresTok
  *   probing of any kind — the module stays pure). 决定 0074：hasKimiTokenFile
  *   可选——声明 kimiHome 的 kimi-web 车道就绪按 token 文件推导（tokenEnv 不探）；
  *   缺席或抛错按 unknown（探测未知），不猜。
- * @param {{sortReadyFirst?: boolean, source?: "template"|"configured"}} [opts]
- *   R11-2（决策 0024）：sortReadyFirst 默认 true（模板候选组/模板面的既有
- *   ready-first 排序）；已配置面行要求私有 registry 顺序稳定 → 传 false。
- *   source 默认 "template"——每行携带结构化来源字段（renderHuman 与 --json
- *   同源单对象，展示尾标只是它的投影）。
+ * @param {{sortReadyFirst?: boolean, source?: "lane"|"configured"}} [opts]
+ *   sortReadyFirst 默认 true（ready-first 排序）；要求输入顺序稳定的调用面
+ *   → 传 false。source 默认 "lane"——每行携带结构化来源字段（renderHuman 与
+ *   --json 同源单对象，展示尾标只是它的投影）。
  * @returns {Promise<{advisory: string, rows: {
  *   id: string, backend: string|null, model: string|null,
  *   requiresCli: string|null, requiresKeyEnv: string|null,
  *   authNote: string|null,
  *   readyState: "ready"|"missing_cli"|"missing_key"|"missing_both"|"login_based"|"unknown",
- *   source: "template"|"configured"
+ *   source: "lane"|"configured"
  * }[]>}>
  *   0065：行不再携带 seatRole（0045 §1.2 终局——席位角色退役，会审对抗性改
  *   派生事实，见 application/panelDerivation.js）。
@@ -345,7 +343,7 @@ export async function buildRecommendations(candidates, template, probeEnv, opts 
   const list = Array.isArray(candidates) ? candidates : [];
   // R11-2（决策 0024）：行级来源 + 排序开关（已配置面 = registry 顺序稳定）。
   const sortReadyFirst = opts.sortReadyFirst !== false;
-  const source = opts.source === "configured" ? "configured" : "template";
+  const source = opts.source === "configured" ? "configured" : "lane";
   // Per-call memo of probe results (one probe per unique name) — bounds the
   // onboarding invocation at ≤4 CLI probes + ≤N key probes by construction.
   const cliMemo = new Map();
@@ -397,17 +395,17 @@ export async function buildRecommendations(candidates, template, probeEnv, opts 
       source,
     });
   }
-  // ready 在前（login_based 次之）；稳定排序保持模板顺序。已配置面行（0024：
-  // 私有 registry 顺序稳定）由 sortReadyFirst: false 跳过重排。
+  // ready 在前（login_based 次之）；稳定排序保持候选输入顺序。要求顺序稳定的
+  // 调用面由 sortReadyFirst: false 跳过重排。
   if (sortReadyFirst) {
     rows.sort((a, b) => READY_RANK[a.readyState] - READY_RANK[b.readyState]);
   }
   return { advisory: RECOMMENDATIONS_ADVISORY, rows };
 }
 
-/** Empty recommendations (template unreadable / no candidates — zero probes).
- *  R11-2（决策 0024）：双源事实字段两面对齐（模板面/空面 null/0）——JSON 消费者
- *  拿到的形状恒定，展示层据 configuredCount 是否 number 判定混合矩阵。 */
+/** Empty recommendations (no candidates / unavailable input — zero probes).
+ *  事实字段形状恒定（计数字段 null/0）——JSON 消费者拿到的形状恒定，展示层
+ *  据 configuredCount 是否 number 判定是否渲染矩阵表头句。 */
 export function emptyRecommendations() {
   return {
     advisory: RECOMMENDATIONS_ADVISORY,
@@ -421,7 +419,7 @@ export function emptyRecommendations() {
 
 /**
  * 选择一条车道时的写入计划（新格式）：laneOverrides 只加/保留这一条，agents 保留
- * 已有自包含条目；不再从模板生成 registry 副本。
+ * 已有自包含条目。
  *
  * 本函数**不按运行时名字分支**——本机值探测统一交给
  * `src/backends/factory.js` 的 probeMachineWiring（各 backend 自带实现）。
@@ -657,8 +655,8 @@ async function atomicWriteJson(path, value, fs) {
 
 // ── Endorsement write ────────────────────────────────────────────────────────
 // Amend runs/reliability-summary.json: manualOverride:"cleared" 记在
-// caseId = 车道 id 的 case 记录上（的新口径；不再按模板 worker 名），
-// 同时保留席位键 workers[laneId] 记录（认证门的 seat-key 通道）。
+// caseId = 车道 id 的 case 记录上，同时保留席位键 workers[laneId] 记录
+//（认证门的 seat-key 通道）。
 // Preserve every prior fact; set only the clearance. Do not add a status.
 function applyEndorsement(existingSummary, agentId) {
   const base = existingSummary && typeof existingSummary === "object" ? existingSummary : {};
@@ -791,8 +789,8 @@ async function probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFile
 
 /**
  * 单一矩阵：车道表每条车道一行（本机已启用的在前、车道表声明序稳定），就绪探测
- * 用生效条目（启用=合成后的接线；未启用=车道 wiring）。没有第二个"模板候选"来源，
- * 也没有 drift 比对——只有"车道表 × 本机注册表"一个面。
+ * 用生效条目（启用=合成后的接线；未启用=车道 wiring）。只有"车道表 × 本机注册表"
+ * 一个面。
  * @returns {Promise<{advisory:string, rows:object[], configuredCount:number,
  *   templateCandidateCount:null, templateOmitted:0, privateOmitted:number}>}
  */
@@ -843,7 +841,7 @@ async function buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValue
  * Run the onboarding action and return ONE bounded structured result (the single
  * source for both --json and human output).
  *
- * 候选来自车道表；--apply 写新格式 laneOverrides（不写模板副本）。
+ * 候选来自车道表；--apply 写新格式 laneOverrides。
  *
  * @param {object} input
  * @param {string} [input.agentId] — 车道 id（undefined ⇒ needs-selection）
@@ -1302,8 +1300,8 @@ export function defaultOnboardingWriter({ registryPath, rawBefore, nextContent, 
  * R9（决策 0023；R9-C C-1/C-5/C-6）：把 panelReadiness 分级投影成有界的加性
  * 结果字段（与人类输出同源）。族系经 modelFamily 推断，是展示标签不是契约。
  *
- * R10-B：入参从 recommendations 改为 rows 数组（模板面/已配置面共用同一条
- * 投影——单一来源）。加性字段：rowCount（渲染层行数守卫）。
+ * 入参是 rows 数组（车道表面/已配置面共用同一条投影——单一来源）。加性字段：
+ * rowCount（渲染层行数守卫）。
  * 0065（0045 §1.2 终局）：adversarialIds/implementationIds/missingAdversarial
  * 随席位角色维退役删除；新增 keyOnly 透传与 duplicateModelKeys（同 backend+
  * modelId 多键点名——tier 按行计数时的虚高提示）。
@@ -1351,17 +1349,17 @@ function baseResult(partial) {
     // and human output, like acceptance). Defaults to the empty matrix so a call
     // site can never drop the field.
     recommendations: partial.recommendations ?? emptyRecommendations(),
-    // R9（决策 0023）：三席会审就绪分级（advisory 加性字段）。从 panelState.rows
-    // 单次推导（panelReadiness 单一实现）——模板面/已配置面（R10-B）共用同一条
+    // 决策 0023：三席会审就绪分级（advisory 加性字段）。从 panelState.rows
+    // 单次推导（panelReadiness 单一实现）——车道表面/已配置面共用同一条
     // 投影；rows 空时 tier 如实为 "none"，人类输出整块不打印。
     panelReadiness: projectPanelReadiness(partial.panelState?.rows ?? partial.recommendations?.rows ?? [], partial.dispatchHolds),
-    // R10-B：readiness 块的面元数据（与人类输出同源的加性字段，单点投影）——
-    // panelFace: 输入行来源（"template" 模板面 / "configured" 已配置面）；
-    // panelConfiguredCount: 已配置面时私有 registry 的 worker 数（模板面 null）；
-    // panelSourceUnreadable: 私有 registry 存在但不可读 → 降级模板面并标注。
-    // R10-C C-2：panelInvalidEntryCount = 已配置面被 normalizeAgent 剔除的条目数
-    // （模板面恒 0；行渲染只含通过共享校验权威的条目）。
-    panelFace: partial.panelState?.face ?? "template",
+    // readiness 块的面元数据（与人类输出同源的加性字段，单点投影）——
+    // panelFace: 输入行来源（"lane" 车道表面 / "configured" 已配置面）；
+    // panelConfiguredCount: 已配置面时私有 registry 的 worker 数（车道表面 null）；
+    // panelSourceUnreadable: 私有 registry 存在但不可读 → 按车道表面展示并标注。
+    // panelInvalidEntryCount = 已配置面被 normalizeAgent 剔除的条目数
+    // （车道表面恒 0；行渲染只含通过共享校验权威的条目）。
+    panelFace: partial.panelState?.face ?? "lane",
     panelConfiguredCount: partial.panelState?.configuredCount ?? null,
     panelInvalidEntryCount: partial.panelState?.invalidCount ?? 0,
     panelSourceUnreadable: partial.panelState?.sourceUnreadable ?? false,

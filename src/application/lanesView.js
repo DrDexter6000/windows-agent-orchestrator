@@ -75,7 +75,7 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     for (const i of (lanesDoc?.issues ?? []).slice(0, 3)) pushIssue(`lanes.json 结构非法：${i}`);
     if ((lanesDoc?.issues ?? []).length > 3) pushIssue(`lanes.json 另有 ${lanesDoc.issues.length - 3} 项结构 issue`);
   }
-  if (lanesUnreadable) pushIssue("lanes.json 不可读（车道表停用）");
+  if (lanesUnreadable) pushIssue("lanes.json 不可读");
 
   const laneIds = new Set(laneList.map((l) => l?.id).filter((id) => typeof id === "string"));
   // registry 侧无效条目（normalizeAgent 抛出 → inventory issue）≠ 未接线：

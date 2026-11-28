@@ -385,7 +385,7 @@ export function validateLanesStructure(doc) {
  * 加载并结构校验 config/lanes.json（G1/G2）。结构性错误整文件拒（返回 issues，
  * 调用方决定降级语义——alias 侧 WARN、explicit 侧拒）。文件缺失 = {lanes: []}
  * （未启用车道表，别名全走 legacy-agent——H2 换机零破坏路径）。
- * @param {string} [explicitPath] 显式路径（--registry 非默认时车道表停用，防跨绑）
+ * @param {string} [explicitPath] 显式车道表路径（缺省读本安装 config/lanes.json）
  */
 export function loadLanesConfig(explicitPath) {
   const path = typeof explicitPath === "string"

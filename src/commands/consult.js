@@ -325,8 +325,8 @@ async function consultRunCommand(args, config, deps = {}) {
     throw new Error("--follows expects <consultId> (the consult this one follows)");
   }
   const run = deps.runConsult ?? runConsult;
-  // b158a 修复一：一次调用恰读一次车道表——席位解析（lanesDocFn）、身份事实与
-  // 每席派发（lanesMergeDoc）共用同一份；停用时统一用空表形（防跨绑，规则同 run）。
+  // 一次调用恰读一次车道表——席位解析（lanesDocFn）、身份事实与每席派发
+  //（lanesMergeDoc）共用同一份；null（对象注入缝）统一落成空表形。
   const consultLanesMergeDoc = lanesDocForCall(options, config, config?.lanesDocFn);
   const consultLanesDoc = consultLanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] };
   const result = await run({
@@ -352,10 +352,9 @@ async function consultRunCommand(args, config, deps = {}) {
     // 缺省=服务内单一构造/单一实现——CLI 不拼装内容）。
     ...(config?.laneRulesFn ? { laneRulesFn: config.laneRulesFn } : {}),
     ...(config?.laneFactsLineFn ? { laneFactsLineFn: config.laneFactsLineFn } : {}),
-    // 车道表：非默认 --registry 时停用（防跨绑，规则同 run 命令），席位解析与
-    // 暂停提示都不读它；config.lanesDocFn 是测试缝。b158a 修复一：一次调用恰读
-    // 一次车道表——席位解析（lanesDocFn 记忆化到这份）、认证/身份事实与派发
-    //（lanesMergeDoc）共用同一个对象。
+    // 车道表：任何 --registry 都与本安装车道表合成，一次调用恰读一次——席位
+    // 解析（lanesDocFn 记忆化到这份）、认证/身份事实与派发（lanesMergeDoc）共用
+    // 同一个对象；config.lanesDocFn 是测试缝。
     lanesDocFn: () => consultLanesDoc,
     lanesMergeDoc: consultLanesMergeDoc,
     // 扇出一完成就在 stderr 报出 consultId（stdout 留给最终结果）：等待预算到期

@@ -379,8 +379,8 @@ export async function getRegistryInventoryWithIssues({
   readFileFn,
   userEnvReader,
   lanesDocFn,
-  // b158a：生效车道表（null = 停用）。启用时逐条校验走合并后条目（车道键条目
-  // 缺私有四轴仍有效）；诊断私有残留四轴的观察面读 rawEntries 原始视图。
+  // 生效车道表（null 仅对象注入缝的"无车道表"）。逐条校验走合并后条目
+  //（车道键条目缺私有四轴仍有效）。
   lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;

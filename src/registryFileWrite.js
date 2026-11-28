@@ -1,8 +1,7 @@
 // src/registryFileWrite.js
 //
-// 注册表私有文件的**安全写盘**零件（从 application/registryAlign.js 搬出，
-// 第二段补锁/备份/旁路守卫）：一次性迁移脚本、onboarding 与 align 共用同一实现——
-// 单一出处，不复制第二份。
+// 注册表私有文件的**安全写盘**零件（锁/备份/旁路守卫）：一次性迁移脚本与
+// onboarding 共用同一实现——单一出处，不复制第二份。
 //
 // 语义：
 //   - rewritesLosslessly：JSON.stringify 整份重写只允许改变空白（缩进/换行）；

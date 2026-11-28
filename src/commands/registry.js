@@ -12,8 +12,6 @@ import { join, resolve } from "node:path";
 
 import { certMigrationAdvisories, registryFromDoc, validateRegistryBlocks } from "../registry.js";
 import { validateEntryWithRole } from "../application/registryEntryValidate.js";
-// registry align 的诊断与写侧单一实现在 application/registryAlign.js
-//（commands 只做 I/O：选项收集、路径解析、文本渲染）。
 // TD-317: registry 键名是磁盘上的不可信数据——validate 输出绝不回显非法键名
 // （换行可在文本输出里伪造一行）。既定做法同 normalizeAgent 的固定文案 throw。
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -75,11 +73,9 @@ async function registryCommand(args, config) {
   // parsing, path resolution, and text/JSON output formatting.
   const registryPath = resolve(options.registry ?? config.registry);
   const runDir = resolve(options.runDir ?? config.runDir);
-  // 车道表：非默认 --registry 时停用（防跨绑，规则同 run 命令；dispatchHold 全为
-  // null）。config.lanesDocFn 是测试缝（夹具车道表注入），生产缺省真实表。
-  // b158a：lanesMergeDoc 同一配对——启用时清单走生效条目（四轴按车道表合并）。
-  // 一次调用读一次车道表，同一份交给合成器（任何 --registry 都合并；
-  // 不再有"非默认 --registry 停用"的分支）。
+  // 车道表：一次调用恰读一次（config.lanesDocFn 是测试缝——夹具车道表注入，
+  // 生产缺省真实表），同一份交给合成器——任何 --registry 都与本安装车道表合并，
+  // 清单走生效条目（四轴按车道表合并）。
   const lanesDoc = lanesDocForCall(options, config, config?.lanesDocFn);
   const agents = await getRegistryInventory({
     registryPath,

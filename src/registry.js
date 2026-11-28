@@ -211,9 +211,8 @@ export async function readRegistry(filePath, lanesDoc) {
 }
 
 /**
- * 对象注入测试缝的"无车道表"（等价旧实现的 `--lanes-merge off`）：自包含条目
- * 语义，车道表空。**只给对象注入缝用**——生产与 --registry 路径恒传本次请求
- * 的车道表（任何路径都合并，"off"不再是路径注册表的选项）。
+ * 对象注入测试缝的"无车道表"：自包含条目语义，车道表空。**只给对象注入缝用**
+ * ——生产与 --registry 路径恒传本次请求的车道表（任何路径都合并）。
  */
 export const EMPTY_LANES_DOC = Object.freeze({
   ok: true,

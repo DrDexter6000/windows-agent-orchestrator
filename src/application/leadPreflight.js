@@ -378,8 +378,7 @@ export async function aggregateLeadPreflight({
   userEnvReader,
   getRegistryInventoryFn,
   // 本次调用的车道表（调用方按请求读一次后传入；任何注册表都与它合成，
-  // 一次请求恰一份）。null = 停用（外来注册表自包含）→ 残留事实行不给出
-  //（自带四轴就是实际生效值，不能标"已不生效"）。
+  // 一次请求恰一份）。缺席/null 仅对象注入缝——车道画像回退读本安装表。
   lanesMergeDoc,
   listRunsFn,
   recentRuns,

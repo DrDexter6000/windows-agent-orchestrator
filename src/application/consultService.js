@@ -789,8 +789,7 @@ export async function runConsult({
   // registryResolution（"ok" | "failed" | "registry-unreadable"），渲染层区分
   // "席位已不在注册表"与"确无 provider 标识"，独立性判断不因此静默塌成 unknown。
   // 车道表与注册表映射本次会审各取一次：身份事实、席位别名解析与暂停提示共用，
-  // 组记录写的车道与实际派发的目标同源。CLI 在非默认 --registry 时传入停用的
-  // 空表（防跨绑，规则同 run 命令）；读不到 = null（解析透传、无提示）。
+  // 组记录写的车道与实际派发的目标同源。读不到 = null（解析透传、无提示）。
   const consultLanesDoc = requestLanesDoc ?? (() => { try { return lanesDocFn(); } catch { return null; } })();
   // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）与
   // laneRules（Owner 规则原文 + 此刻高峰快照）。label 随组记录持久（读取模式经
