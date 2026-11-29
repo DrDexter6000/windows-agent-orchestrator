@@ -28,8 +28,8 @@
    - 前台 `wao resume --wait` 与后台 runner 都回 `resume_claim_conflict`。
    - 后台非 `--wait` 的回包仍是"已委托"，不等于续跑成功；冲突以转录里的 `run.state_change_rejected`（`attemptedReason` 为 `resume_claimed`）为准。
 3. **`run.rerun` 未终态才写。** 用 `appendUnlessTerminal` 写入，终态判定与 `transitionState` 同源。
-   - 被拒（认领之后有人写了终态）时，清理新进程：先 abort，再用 `verifyProcessExit` 核验；核验通过写 `run.stop_verified`，否则写 `run.stop_unverified` 并告警。
-   - 取不到本机 pid（serve 会话）的，只发 abort，记 `stop_unverified{outcome:"no_local_pid"}`。
+   - 被拒（认领之后有人写了终态）时，清理新进程：先 abort，再用 `verifyProcessExit` 核验根进程；核验通过写 `run.stop_verified`，否则写 `run.stop_unverified` 并告警。核验只证明根进程退出，不证明整棵进程树，与 Run 清理同一口径。
+   - 取不到本机 pid 的 serve 会话，handle 带服务端静默探针时用它核验；没有探针时只发 abort，记 `stop_unverified{outcome:"no_local_pid"}`。
    - 起进程之后到 Run 建好之间的任何抛错，同样先清理再抛。
 4. **stop 锁内校验目标。** `transitionState` 新增 `targetSinceSeq`。stop 传入它选目标时那份快照的最大 seq。
    - 锁内若看到之后又出现了 `resume_claimed` 或 `run.rerun`，就拒绝（`target_changed`）。
@@ -41,7 +41,10 @@
 两方都在同一把追加锁里比对，谁先落盘谁赢：
 
 - **settle 对续跑**：认领在先，settle 因 seq 变了被拒；证明在认领之后才开始，则从认领起重新计静默窗。settle 在先，认领因已终态被拒。
-- **stop 对续跑**：stop 的快照早于认领或 rerun 时，锁内被拒。stop 的快照晚于认领、而它的认领落在 rerun 之前时，stop 按旧 pid 赢，续跑写 rerun 时被拒并清理新进程。stop 的快照晚于 rerun 时，照常停新进程。
+- **stop 对续跑**：
+  - stop 的快照早于认领或 rerun 时，锁内被拒。
+  - stop 的快照晚于认领、而它的认领落在 rerun 之前时，stop 按旧 pid 赢，回执里的核验只针对旧 pid；续跑写 rerun 时被拒，并清理、核验新进程，留下 `path=resume_claim_cleanup` 的停止事实。会审曾提议在这段时间里直接拒绝 stop。否决理由：续跑进程一旦中途崩溃，运行将既停不掉、也结算不了。
+  - stop 的快照晚于 rerun 时，照常停新进程。
 
 ## 威胁模型
 
@@ -49,7 +52,9 @@
 - **不防，列为已知局限**：
   - 两个续跑同一运行，且后到的那个在前一个认领之后才读转录。它读到的是新 seq，认领照样成功。
   - serve 形的停止只能发 abort，无法核验。
-  - 新进程起来之后、写 rerun 之前，resume 进程自己崩溃，新进程没人清理。
+  - 新进程起来之后、写 rerun 之前，resume 进程自己崩溃，新进程没人清理。这时认领之后迟迟没有 rerun，静默窗过后 settle 仍按旧会话判定，可能把运行判终态，而孤儿进程还在。
+  - 后端在子进程已起来之后才让 `spawn()` 抛错（例如首条输入写失败）：后端自己发出击杀，续跑层拿不到 handle，不核验。start 路径同样如此。
+  - 终态判定的作用域不一致：续跑只认本运行的终态，stop、settle、repackage 看整份转录。转录里混进别的运行伪造的终态行时，会有 WAO 停不掉的活 worker（批次前已如此，见台账 TD-392）。
   - 前台认领后起进程失败，运行停在 `submitted`，留待再次续跑或 settle；后台失败照旧写 `run.error`，读作 failed。
   - 清理不释放只读树或 ephemeral 树，留给 `wao worktree reclaim`。
 
