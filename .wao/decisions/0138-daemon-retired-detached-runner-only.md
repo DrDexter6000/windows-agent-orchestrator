@@ -24,7 +24,7 @@
 4. **证明开关**：`run_status` 与 `lead_preflight` 见到调用方传了非 null 的 `runnerGoneDeps` 对象就开启 runner 缺席证明分支（运行仍要先过静默与心跳等前置筛选，预检还要工作区已绑定且有候选），读器缺省用 settle 的实现。做状态与预检的生产接线（CLI `status`、MCP `run_status` 与 `lead_preflight`）缺省传空对象，测试钉住默认接线确实传了对象；只取 `agentId` 的读取（MCP `run_continue` 读父运行身份）照旧不传。
 5. **组件层停止演练**（`npm run component-check` 的 process-form 道）改走 Lead 实际用的路径：`run --background` → `status` → `wao stop --observed-seq`，与 serve 道同一序列。检查名不变：
    - `stopAcknowledged` 要 CLI 退出成功；回执 `stopped`、`verified` 为真，`processAliveBefore` 为真，`outcome` 是 `killed`，`processAliveAfter` 为假；有 `run.aborted` 无 `run.completed`。目标自己退出（`already_exited`）或 taskkill 出错（`taskkill_error`）都不算停住。
-   - 另要 runner 已退出：在总预算内等到 `.owner-<runId>` 删除，且 settle 门 3 的同一扫描判本机没有这条运行的 runner；派发之后创建、读不到命令行的 node 进程算扫描失败。这一条代替原来的"`daemon.json` 消失"。
+   - 另要 runner 已退出：在总预算内等到 `.owner-<runId>` 删除，且 settle 门 3 的同一扫描判本机没有这条运行的 runner；读不到命令行的 node 进程，只要创建于派发前 5 秒之后或创建时间读不出，就算扫描失败。这一条代替原来的"`daemon.json` 消失"。
    - `stopStateAborted` 另要终态恰一条、没有 `run.timed_out`。
    - 会话缺 `proc_`/`hostPid` 时判红，不设跳过通道。
    - stop 没验证或没等到终态时，演练重读这一个 runId 的状态：仍非终态就再停一次作收尾；已终态而停止未验证的，只在诊断里写明进程可能残留。判定都按第一次的事实。
