@@ -816,10 +816,11 @@ test("tier-1 四大文档保持在 byte cap 内（usage.md 帽盖整本手册）
   const caps = {
     // 帽 = 当前字节数 + 约 2%（抬帽归 Owner，ssot §4）：架构 130211 B
     // （≈130.2KB）→ 132700；整本手册 221788 B（≈221.8KB）→ 226200；
-    // 排障 55201 B（≈55.2KB）→ 56300。
-    "docs/02-architecture.md": 132700, // 现约 130.2KB，上限留约 2%
+    // 排障 55201 B（≈55.2KB）→ 56300。2026-11-29 Owner 定架构与整本手册各抬约 2.5%（"先把两个上限各抬约 2.5%，瘦身批照原排期做"）：
+    // 架构 132700 → 136000，整本手册 226200 → 231900。
+    "docs/02-architecture.md": 136000, // 2026-11-29 抬约 2.5%（当时 132641 B）
     "docs/roadmap.md": 3000,          // 精简为里程碑表后 1835；全文快照在 docs/archive/roadmap-2026-10-14.md
-    "docs/usage.md": 226200,          // 整本手册（地图加 docs/usage/ 全部页）的合计；上限留约 2%
+    "docs/usage.md": 231900,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-11-29 抬约 2.5%
     "docs/troubleshooting.md": 56300, // 125b 瘦身至 55201 B（删重复、契约段收指针），上限留约 2%
   };
   for (const [rel, cap] of Object.entries(caps)) {
