@@ -198,3 +198,7 @@
 | TD-387 | 合并停用（外来 `--registry`）时选车道用的表不一致：CLI `run`/`consult` 用空表，只能按 agent id 派；MCP `run_dispatch`/`run_consult` 用真实车道表；CLI 外来 `runs continue` 的谱系重解析也读真实表。行为与第 158a 批之前相同 | 决定 0137：任何路径的注册表都与本安装车道表合成，CLI 与 MCP 选车道用同一份表，没有"合并停用" |
 | TD-356 | 选车道规则在派发时看不到（carloha_fde 11-19 反馈）：429 后 Lead 照 workers 表派错车道，诊断不说下一条车道 | 第 156 批（决定 0134）：派发与会审结果带 Owner 规则原文与此刻高峰（`laneRules`），CLI 另打到 stderr；限流已写进现行规则；诊断点名下一条车道不做，与决定 0097、0134 否决的推荐器冲突，换不换车道归 Lead |
 | TD-388 | `laneOverrides` 里拼错的键被静默忽略：没有各 backend 的条目键清单可对 | 第 161 批：`src/registry.js` 按后端列出生效条目会读的键（每键注明谁读），`registry validate` 与 `doctor` 对写了 WAO 不读的键给提示（`_` 开头的当注释），不拦派发 |
+| TD-45 | daemon 自愈已落地，但 supervisor 自身被杀后无法自动重启 | 第 162a 批（决定 0138）：daemon 与 supervisor 退役，对象不在了 |
+| TD-46 | daemon 长跑累积子进程残留与句柄泄漏的根因未修，仅监控告警就位 | 第 162a 批（决定 0138）：daemon 退役，不再有长跑的 daemon 进程 |
+| TD-47 | daemon IPC 仅请求-响应，tail 依赖文件轮询，无流式推送：决定 0012 有意选的窄协议 | 第 162a 批（决定 0138）：daemon 与它的命名管道退役（取代 0012） |
+| TD-368 | daemon（`daemon start/run/supervise/ping/list/status`）去留未定：10 月以来本机 Lead 零调用，演练与 `runs settle` 的缺席证明依赖它的握手 | 第 162a 批（决定 0138）：退役，resume-on-start 不替代；settle 与验证者证明去掉 daemon 门；process-form 停止演练改走 `run --background` → `status` → `wao stop`，另钉回执验证与 runner 退出；`install.ps1` 补认 supervisor |

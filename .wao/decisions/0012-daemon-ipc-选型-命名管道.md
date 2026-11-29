@@ -3,6 +3,7 @@
 > 类别：**决策（Decision）**，ADR，只追加不改写。本 ADR 收敛 M7/P3 的 IPC 选型
 > open question（`docs/02-architecture.md:640`），是 T0b spike（`docs/research/13`）后的 owner 决策。
 > 2026-06-25 owner 拍板：选 **A 命名管道**。本文定格；若日后推翻，新建 00NN ADR 指向本文。
+> 2026-11-29：被决定 0138 取代——daemon 与这条命名管道一起退役。
 
 ## 背景
 
