@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.12.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.12.0.md)
+[![version](https://img.shields.io/badge/version-v0.13.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.13.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,28 +58,24 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.12.0 (2026-11-29)
+## What's new in v0.13.0 (2026-11-29)
 
-- **Upgrade action** — a lane's facts live only in `config/lanes.json` (decisions 0136, 0137). The
-  private `config/agents.json` holds this machine's differences in `laneOverrides` plus
-  self-contained `agents`. Stop WAO processes, then rerun `install.ps1`: it migrates the old
-  registry and keeps a byte-for-byte backup; a manual upgrade runs
-  `scripts/migration/registry-lane-overrides.mjs` (preview, then `--apply`). Restart MCP hosts.
-- **Permission defaults reach every machine** — claude-code lanes carry
-  `--dangerously-skip-permissions` and deepseek lanes `DSH_PERMISSION_MODE=danger-full-access`;
-  override with `"args": []` or `"env": {}` to keep prompts or the sandbox. `registry validate` and
-  `doctor` name keys WAO does not read.
-- **Owner dashboard v2** — `wao dashboard` reuses or starts one resident read-only board per run
-  directory (`status` / `stop` / `restart`) with Overview, Workers and Attention pages and live
-  worker activity (decisions 0131, 0132). The old interface and `runs dashboard --web` are retired.
-- **Dispatch** — delivery dispatches are continuable by default (decision 0133); dispatch and consult
-  results carry the Owner's lane rules and a `label` for naming background tasks (decision 0134);
-  workers see the delivery verification commands.
-- **Lanes and runs** — new `sonnet` lane on claude-code; lane profiles record peak hours and shared
-  quota pools; write intents are reported before a write completes; reclaim never follows directory
-  links and backs up a dirty tree's content.
+- **Upgrade action** — the daemon is retired (decision 0138); `wao daemon …` is now an unknown
+  command. Upgrading from v0.12.0 or earlier, first stop the old supervisor and daemon with the old
+  version (`wao daemon supervisor stop`, then `wao daemon stop`); `install.ps1` refuses while either
+  still runs. Leftover `daemon.json`, `daemon-health.json` and `daemon-supervisor.json` under
+  `runs/` can be deleted. Restart MCP hosts.
+- **Background runs** — detached runners alone drive them; `runs settle` has five gates (the daemon
+  gate is gone); the component-check stop drill now uses `run --background` → `status` → `wao stop`
+  and requires the target to be killed and the runner to exit.
+- **Resume arbitration** — `wao resume` claims the run before it starts a process (`resume_claimed`,
+  decision 0139), so a `runs settle`, stop or repackage of the same run either wins or is refused; a
+  lost claim answers `resume_claim_conflict` without marking the run failed. `wao stop` also refuses
+  when a resume claim or replay appears after what it looked at. Repackage no longer takes a resumed
+  run; settle it first.
+- **Lanes** — glm-pro changes model (see `config/lanes.json`) and moves to cost tier 1.5.
 - Scope, review record and release-gate evidence:
-  [`docs/changelog-2026-11-29-v0.12.0.md`](docs/changelog-2026-11-29-v0.12.0.md).
+  [`docs/changelog-2026-11-29-v0.13.0.md`](docs/changelog-2026-11-29-v0.13.0.md).
 
 ## Current status
 
