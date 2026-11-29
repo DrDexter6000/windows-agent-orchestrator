@@ -37,7 +37,7 @@
 | TD-156 | runs/无保留策略，全量扫描随文件数增长变慢，当前约2-4秒逼近阈值 | 开放 | 等样本：全量扫描耗时破 5s 阈值即转按年龄归档（不删除） | scripts/canonical-test.mjs |
 | TD-158 | 上游空窗期的派发重试脚本已收编，还没有在真实的空窗连败里用过 | 开放 | 等样本：下次上游空窗连败时启用并评估转正 | scripts/dispatch-with-liveness.mjs |
 | TD-160 | 任务书硬化规则部分落地，绑定断言未见记录，措辞过宽仍可触发workdir_escape | 开放 | 择机：触碰任务书模板时补绑定断言、收窄可触发 workdir_escape 的措辞 | SKILL.md docs/usage.md |
-| TD-163 | 自然清理时进程仍活或探测抛错的证停告警路径缺自然路径等价测试 | 开放 | 择机：下次触碰 processStopVerify/证停面时补自然路径等价测试 | 0030 |
+| TD-163 | 自然清理时进程仍活或探测抛错的证停告警路径缺自然路径等价测试 | 开放 | 择机：下次触碰 processStopVerify/证停面时补自然路径等价测试（第 162b 批只给续跑清理这条新路径补了测试） | 0030 |
 | TD-164 | 结构化信封试点获 Owner 批准后只跑了首臂，判死条件还没评估（跨模型 KV 直传已裁定不适用） | 开放 | 择机：试点随主线批次；三个重看条件任一满足即重评 |  |
 | TD-168 | 测试冗余清扫主体已落地，35 个删并候选仍待人工逐条定谳 | 开放 | 择机：候选逐条定谳；cli.test.js 下次大改时顺带整理 | test/fixtures/mcpWireKeySets.js test/isolation-infra/reporter.test.js |
 | TD-169 | 认证通道零 case 已改显式失败（拒跑 exit 2）；selected/executed 等执行计数与 strict drill 覆盖不足可归 full 两项未做 | 开放 | 择机：阶段 2 处理 | scripts/run-reliability.mjs |
@@ -101,12 +101,12 @@
 | TD-371 | 会审席位不能续接自己上一轮的会话：续接只认带交付的运行（父运行没有交付时拒为 `no_delivery`），多轮讨论只能重开一场，靠附上一轮答复接上下文（Owner 11-24：独立性有道理，灵活性不足）。独立性要的是席位之间互相看不到，一席续接自己的会话并不破坏它 | 开放 | 下一次改会审或续修时：允许只读运行续接自己的会话（同席、同车道），席位之间仍互不可见 | src/application/runContinue.js |
 | TD-376 | kimi 车道（2.7.2）一个会审席的最终回答在句中截断：consult_20261125065231263k9dx78 的 kimi 席最后一条消息 1,576 字符、停在第 3 条中途，运行照常 completed，转录没有停止原因；最后一条 `streaming` 活动距完成 5 秒，分不清是模型输出上限还是 WAO 在消息流完前就判了回合结束（同版本 11-24 一席答了 11KB，完整）。一例 | 开放 | 再遇到时先别删上游会话，用 `GET …/agents/main/turns` 对照全文再判 | src/backends/kimiWeb.js |
 | TD-378 | deepseek-acp 后端在入队前就把整条写事件脱敏，隔离判定拿到的路径与 toolCallId 可能已被改写（第 148 批 sol 会审）；第 148 批只让带脱敏标记的路径不享受 TD-372 的放宽 | 开放 | 再动 deepseek-acp 的事件边界时：隔离门用原文判定，落盘时再脱敏 | src/backends/deepSeekAcp.js |
-| TD-379 | runner 确已被杀时 `wao status` 的 runner 不在证明没成立：2026-11-25 sonnet 横评 C1（worker 按 runId 杀进程连带杀掉 runner），21:06 只给普通静默提示并建议 `wao stop`，21:07 `runs settle` 干跑六道门全过；原因未复现，可能是扫描把读不到命令行的 node 进程算成可能的 runner，或扫描超时。第 149 批起心跳已停即改指 settle 干跑兜底 | 开放 | 等样本：再遇到时立刻跑 `runs settle` 干跑，并留下扫描输出 | src/application/runnerGoneProof.js src/application/runSettle.js |
+| TD-379 | runner 确已被杀时 `wao status` 的 runner 不在证明没成立：2026-11-25 sonnet 横评 C1（worker 按 runId 杀进程连带杀掉 runner），21:06 只给普通静默提示并建议 `wao stop`，21:07 `runs settle` 干跑全过（当时六道门）；原因未复现，可能是扫描把读不到命令行的 node 进程算成可能的 runner，或扫描超时。第 149 批起心跳已停即改指 settle 干跑兜底 | 开放 | 等样本：再遇到时立刻跑 `runs settle` 干跑，并留下扫描输出 | src/application/runnerGoneProof.js src/application/runSettle.js |
 | TD-380 | 静默提示的旧回退模板按对象下标取运行时状态文案：转录里 `runtime_activity.status` 为 `constructor`、`__proto__` 这类原型键时，CLI 提示显示 JavaScript 内建值（第 149 批 sol 复核发现；新的心跳已停分支已改成严格闭集判断） | 开放 | 下次改 `describeActivity` 或静默提示时：旧模板也先做严格成员判断，命中才取文案 | src/application/runStatus.js |
 | TD-381 | `run_diagnose` 的顶层 `state` 原样回显转录里的 `run.state_change.to`：畸形值（如带控制字符的 5,006 字符串）整段通过（第 141 批 sol 会审发现，与新字段无关的旧问题） | 开放 | 下次改诊断或 MCP 状态面时：`state` 只认 `RUN_STATES` 闭集，其余写 `unknown` | src/mcp/server.js src/transcript.js |
 | TD-382 | Owner 看板不显示"言行不符"（worker 自述与转录事实对不上）：正则识别自述误报不可控，Owner 定本期不做 | 开放 | 等 worker 回报有结构化自述字段时再做 | 0131 |
 | TD-383 | 可续谱系根在 `.lineage-reuse` 各留一条槽记录、从不清扫（决定 0133 后每次交付派发都留一条），close/reclaim 每次全量读；派发后 5 分钟内关闭该谱系判忙；另有第 154 批复核余下的五条边缘情形，按决定不再修（见决定 0133 已知边界） | 开放 | 槽记录量明显拖慢 close/reclaim，或忙判误挡时再加按终态清扫 | 0133 |
 | TD-389 | `install.ps1` 认 WAO 进程只按绝对入口路径：相对路径启动的认不出，参数里顺带出现入口路径的别的进程会被误认，读不到命令行的进程只警告后继续（进程枚举本身失败时直接停下） | 开放 | 择机：WAO 进程有可核对的身份标记（如 pid 文件）时改用它 | 0137 |
 | TD-390 | Owner 看板的三处已知缺口（决定 0131、0132）：车道额度的重置时间没有数据，只显示最近观测；同一故障的连续重试没有合并成一行；慢客户端的背压只用假响应验证过 | 开放 | 等样本：Owner 用看板时嫌这几处碍事，或遇到真实的慢客户端 | 0131 0132 |
-| TD-391 | 组件层 `supportsSessionReuseConsistency` 对 claude-code 与 codex 判不了：claude-code 在 `SESSION_REUSE_EVIDENCE_SOURCES` 没有登记证据；codex 的证据绑定旧运行时指纹（0.171.0 下不认）。第 162a 批真实 component-check 中两者因此记 fail，停止演练三后端全过 | 开放 | 下次给这两个后端跑 component-check 前：codex 重跑复用演练刷新证据，claude-code 补一次真实复用演练并登记 | scripts/reliability/componentDrills.mjs |
-| TD-392 | 同一转录里的终态判定作用域不一致：续跑认领与 `appendUnlessTerminal` 只认本运行的终态，stop、settle、repackage 的终态认领看整份转录。转录里混进别的运行伪造的终态行时，续跑照常起进程，stop 却被拒（第 162b 批 sol、opus 会审，批次前已如此） | 开放 | 再动这几处终态认领时：统一按本 runId 绑定判定，seq 仍按全文件分配 | src/transcript.js src/application/runStop.js |
+| TD-391 | 组件层 `supportsSessionReuseConsistency` 对 claude-code 与 codex 判不了。claude-code 在 `SESSION_REUSE_EVIDENCE_SOURCES` 没有登记证据，`session-reuse-drill.mjs` 与 `PHASE6_BACKEND_SHAPES` 里也还没有它的形状；codex 的证据绑定指纹 v1-0b00af3d3105d66c，当前是 v1-f0c0f9e46145b134。第 162a 批真实 component-check 中两者因此记 fail，停止演练三后端全过 | 开放 | 下次给这两个后端跑 component-check 前：codex 重跑复用演练刷新证据；claude-code 先补演练形状，再跑一次并登记 | scripts/reliability/componentDrills.mjs scripts/reliability/session-reuse-drill.mjs |
+| TD-392 | 同一转录里的终态判定作用域不一致：续跑认领与 `appendUnlessTerminal` 只认本运行的终态，stop、settle、repackage 的终态认领看整份转录。转录里混进别的运行伪造的终态行时，续跑照常起进程，stop 却被拒（第 162b 批 sol、opus 会审，批次前已如此） | 开放 | 再动这几处终态认领时：统一按本 runId 绑定判定，seq 仍按全文件分配 | src/transcript.js src/application/runStop.js src/application/runSettle.js src/application/runDeliveryRepackage.js |

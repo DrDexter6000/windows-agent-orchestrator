@@ -28,7 +28,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 `run_status` 让 MCP host 查询一个 run 的当前状态，与 CLI `status` 复用同一 service（`getRunStatus()`），不 shell-out CLI；只读。输入接受 `runId`，可选 `expectedWorkspaceRoot`（absolute Git 顶层）：给了就证明并核验该运行的归属（不属于即归属拒绝，见下文）；不给时按 `runId` 直读，行为不变。`runDir` 等控制参数 server-owned。安全输出只返回机器标识 + 时间戳，不含内容；`lastEvent`/`lastActivity` 不存在时为 `null`。
 
-- `lastEvent.meaning` 只对停止验证事件给出闭集解释：`runtime_quiet_verified|runtime_quiet_unverified|null`。`run.stop_verified` 的稳定含义是"worker runtime 已静默"——可能来自普通终态清理或显式 `run_stop`，不得据此推断 Lead 调过 stop。
+- `lastEvent.meaning` 只对停止验证事件给出闭集解释：`runtime_quiet_verified|runtime_quiet_unverified|null`。`run.stop_verified` 的稳定含义是"worker runtime 已静默"——可能来自普通终态清理或显式 `run_stop`，不得据此推断 Lead 调过 stop。续跑清理有一条未核验通过（`path=resume_claim_cleanup` 的 `run.stop_unverified`）且没被同一会话的后续核验抵消时，最后一条即使是 `run.stop_verified` 也报 `runtime_quiet_unverified`。
 - `agentId` 是 transcript envelope 盖戳的 canonical worker 身份（闭集字符 `[A-Za-z0-9._-]`，长度 1..128，SSOT 在 `canonicalAgentId.js`）。只有每个事件都具备与请求 `runId` 一致的 `runId` 且同一个合法 canonical agentId 才返回该 id；缺失、冲突、非法或跨 run 一律降级为 `"unknown"`——不抛错、不伪造身份、不是自动停止门，不从 worker 自由文本推断。
 - 绝不返回原始 event payload、command/tool input/message/reason/error、绝对路径、PID、prompt、argv、环境变量或 `lastActivitySummary`。CLI `status` 含人类可读摘要，MCP 只暴露安全机器字段；`content` JSON 与 `structuredContent` 一致。失败返回固定文案 `run_status failed`，不拼接 message/stack/path。
 
@@ -55,13 +55,13 @@ read_when: run 在跑时：等待、看状态和活动、停止
 1. 先看它在做什么：MCP `run_activity`（缺省最新在前）；CLI `status <runId>`。
 2. 最近 10 分钟内有生命体征（任何 worker 事件，含 `runtime_activity`）就不要随意中止——建议，不拦你：长测试、长思考、等后台任务都是这副样子。
 3. 写明理由并带位置：MCP `run_stop({ runId, observedSeq, reason })`（`observedSeq` 取 `run_activity` 最新条目的 `seq`，没有填 0）；CLI `stop <runId> --observed-seq <n> --reason "<理由>"`（`n` 取 `status` 的 `observedSeq`，缺项即报错）。两项记进 `run.stop_requested`，连同体征距今多久。
-4. 你看的位置之后 worker 又有动作且已是 2 分钟前，或其后运行被重放过（目标换成新进程）——决定照着过时状态做的，stop 拒绝（零副作用）：重看再决定。刚落下的事件不算过时。
+4. 你看的位置之后 worker 又有动作且已是 2 分钟前，或其后运行有续跑认领或重放（目标可能换了）——决定照着过时状态做的，stop 拒绝（零副作用）：重看再决定。刚落下的事件不算过时。
 
-输入只接受 `expectedWorkspaceRoot`、`runId`、`observedSeq`、`reason`；观察过时、其后被重放、或 `observedSeq` 不是该转录位置时以固定文案拒绝（零副作用）；只带 `runId` 会被 schema 拒绝。其余控制参数 server-owned。安全输出只返回机器标识 + 终态事实，不含路径/PID/session：
+输入只接受 `expectedWorkspaceRoot`、`runId`、`observedSeq`、`reason`；观察过时、其后有续跑认领或重放、或 `observedSeq` 不是该转录位置时以固定文案拒绝（零副作用）；只带 `runId` 会被 schema 拒绝。其余控制参数 server-owned。安全输出只返回机器标识 + 终态事实，不含路径/PID/session：
 
 - `terminalAccepted`（first-terminal-wins 仲裁是否认领 `aborted`）、`terminalState`（终态）、`sideEffectAttempted`（是否执行了 taskkill/abort 等破坏性副作用——rejected loser 为 false）、`stopVerified`（进程式 worker 已退出，或服务端会话（kimi-web）已由会话状态与 token/message 稳定性确认静默）。服务端观察面不可读时返回 unverified，不能把网络/endpoint 失败当作已停止；观察到 session 仍 active 时也只报告并告警，WAO 不自动执行会波及其他会话的全局清理。stop verification 以后置 PID 存活检查为准，不假验证（ESRCH=已退出，EPERM/未知=保守 alive）。失败返回固定安全文案 `run_stop failed`。
 
-停止路由由会话记录的事实决定：`proc_<pid>` 占位 id 或带 `hostPid` 的会话（进程式后端，如 zcode）走进程树击杀并核验；带 `serveUrl` 的走服务端中止——kimi-web 中止会话正在跑和排队的 prompt，鉴权用 registry 里派发该运行的 agent（`run.started.agentId`）；会话记录没有 `backend` 字段时不发任何请求（停止路由无法解析，固定文案 `unresolved`）。该 agent 取不到（registry 不可读/不在册）、token 取不到（token 文件或环境变量：先进程环境、再 Windows 用户环境）、与会话记录对不上（backend/`serveUrl` 不同）、backend 无服务端中止，或会话既无 pid 也无 `serveUrl` 时：什么都不发、不认领终态，记 `run.stop_unverified`（`outcome:"stop_route_unavailable"`）并告警，返回 `terminalAccepted:false`、原状态、`sideEffectAttempted:false`——worker 还在跑，需修好 registry 再停或手动处理（CLI 另带该 outcome 与固定说明）。resume 重放过的运行目标取 `run.rerun` 的新会话/新进程，不取旧进程。快照读取之后、认领之前运行又出现续跑认领/重放时，锁内 `targetSinceSeq` 拒绝为 `target_changed`：已写拒绝审计，零终态、零击杀（服务结果 `targetChangedUnderLock`，与前置的零事件 `target_changed` 分开），重新看状态再决定。会话查找与 agentId 读取都是 runId 绑定读取（末条绑定），外 run 伪造 `session.created` 夺不走 kill 目标；信封前的 legacy transcript 落入 `no session metadata` 拒绝面。
+停止路由由会话记录的事实决定：`proc_<pid>` 占位 id 或带 `hostPid` 的会话（进程式后端，如 zcode）走进程树击杀并核验；带 `serveUrl` 的走服务端中止——kimi-web 中止会话正在跑和排队的 prompt，鉴权用 registry 里派发该运行的 agent（`run.started.agentId`）；会话记录没有 `backend` 字段时不发任何请求（停止路由无法解析，固定文案 `unresolved`）。该 agent 取不到（registry 不可读/不在册）、token 取不到（token 文件或环境变量：先进程环境、再 Windows 用户环境）、与会话记录对不上（backend/`serveUrl` 不同）、backend 无服务端中止，或会话既无 pid 也无 `serveUrl` 时：什么都不发、不认领终态，记 `run.stop_unverified`（`outcome:"stop_route_unavailable"`）并告警，返回 `terminalAccepted:false`、原状态、`sideEffectAttempted:false`——worker 还在跑，需修好 registry 再停或手动处理（CLI 另带该 outcome 与固定说明）。resume 重放过的运行目标取 `run.rerun` 的新会话/新进程，不取旧进程。stop 读完快照之后又出现续跑认领或重放时，也拒绝（固定文案说明已写拒绝审计、没有认领终态、没有击杀；机制见架构 §4.1），重新看状态再决定。会话查找与 agentId 读取都是 runId 绑定读取（末条绑定），外 run 伪造 `session.created` 夺不走 kill 目标；信封前的 legacy transcript 落入 `no session metadata` 拒绝面。
 
 ## MCP 等待（`run_await_result`）
 

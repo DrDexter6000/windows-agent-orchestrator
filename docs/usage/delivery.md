@@ -95,7 +95,7 @@ Lead 验收通过 transcript-backed 原子 first-decision-wins 写入 `run.deliv
 
 - `disallowed_scope` 来自绑定的 `disallowed_path` packaging failure。
 - `backend_failed` 只来自已请求 delivery、唯一终态 `failed` 原因为 `backend_error|backend_stream_ended`、存在绑定 `run.stop_verified` 且无 stop/isolation/budget/scorecard/既有 delivery chain 冲突的 retained worktree。
-- `process_missing` 覆盖两形。仍处 `pending|submitted|running` 时是非终态候选：owner lease 缺失可继续、陈旧有效须证死 owner、新鲜或损坏即返回 `null`；唯一绑定 `session.created`（`backendSessionId=proc_<正整数>`）的子进程 PID 仅在 ESRCH 时判死，EPERM/未知/探测错误一律判活、绝不误判死；恰好一个绑定 `run.started`（canonical base + 非空 allowedPaths + 持久 worktreePath + verification 声明），且无任何 delivery_created/outcome/decision/repackaged/delivery_failed/既有终态转移/`run.process_missing_confirmed`/冲突事实。带续跑历史（绑定 `run.rerun` 或理由 `resume_claimed` 的 `run.state_change`）的非终态运行不合格——先 `runs settle`（会话锚取 rerun 的新进程），settle 之后的 repackage 接受历史 rerun。被 `runs settle` 结算为终态 `failed`（闭集 reason `process_missing` + 恰好一条 `run.process_missing_confirmed`）后照样保留这个候选，Lead 仍可 `run_delivery_repackage`。
+- `process_missing` 覆盖两形。仍处 `pending|submitted|running` 时是非终态候选：owner lease 缺失可继续、陈旧有效须证死 owner、新鲜或损坏即返回 `null`；唯一绑定 `session.created`（`backendSessionId=proc_<正整数>`）的子进程 PID 仅在 ESRCH 时判死，EPERM/未知/探测错误一律判活、绝不误判死；恰好一个绑定 `run.started`（canonical base + 非空 allowedPaths + 持久 worktreePath + verification 声明），且无任何 delivery_created/outcome/decision/repackaged/delivery_failed/既有终态转移/`run.process_missing_confirmed`/冲突事实。带续跑历史（绑定 `run.rerun` 或理由 `resume_claimed` 的 `run.state_change`）的非终态运行不合格——先 `runs settle`（有 rerun 时会话锚取它的新进程，只有认领时取会话记录），settle 之后的 repackage 接受历史 rerun。被 `runs settle` 结算为终态 `failed`（闭集 reason `process_missing` + 恰好一条 `run.process_missing_confirmed`）后照样保留这个候选，Lead 仍可 `run_delivery_repackage`。
 
 形状：`{ originalAllowedPaths, originalAllowedCount, originalAllowedTruncated, actualChangedPaths, actualChangedCount, actualChangedTruncated, disallowedPaths, disallowedCount, disallowedTruncated }`；每条路径列表 cap 256（wire schema `maxItems:256` / `maxLength:512` 可见），count 永远是去重排序后的完整基数，truncated 精确反映截断。
 
@@ -234,7 +234,7 @@ expected policy rejection 是正常结构化结果，不是错误：资格/合�
 - `inventory_unavailable` / `inventory_incomplete` / `inventory_empty`：候选清单读取失败 / 截断 / 为空。
 - `scope_violation`：新 allowedPaths 收窄原合同，或未覆盖全部实际改动/既有 delivery。
 - `durable_chain_inconsistent`：既有 delivery 链孤儿/歧义/未绑定。
-- `concurrent_terminal_ineligible`：process_missing 结算输给不可恢复的并发终态。
+- `concurrent_terminal_ineligible`：process_missing 结算在锁内输给并发写入——不可恢复的并发终态，或证明开始后转录又落了事件（如续跑认领）；都不写终态、不动 Git。
 - `liveness_proof_failed`：进程仍在，禁止结算。
 
 每次被拒尝试追加至多一条有界审计事件 `run.delivery_repackage_rejected`（尽力写入——写失败只降级可观测性、绝不吞 typed 拒绝；payload 仅 `rejectionReason`；`malformed_input`/`run_not_found`/`workspace_not_authorized` 均不落——后者跨项目，不写他人转录）。拒绝不消费 Lead 决策，也不保证发生在所有状态变更之前：CAS 拒绝发生时 Git 分支可能已移动、`delivery_created` 可能已存在；此前成功的持久化事实不回滚，拒绝本身不改写终态（process_missing 的 failed 结算不因后续拒绝回滚）；重试仍须重新证明候选与交付链。防洗白守卫按实测 HEAD==base 判定：HEAD 仍在 base 时 resolve 阶段的 `artifact_mismatch` 只能是本方打包回退残留，保留为意外错误，不洗成政策拒绝。只有意外内部异常（未桥接的 Git 打包/回退故障、严格输入校验与不变量、验证器崩溃、append/锁基础设施、锁内读取错误等）保留固定 `run_delivery_repackage failed` 塌缩，无 partial structured output。`run_delivery`（结果查询）与 `run_delivery_review`（审查）仍是各自面的 SSOT。
