@@ -71,6 +71,11 @@
   - auditor 角色合同的【边缘】规则不补"写明触发条件与可能性"：第 155 批有意用压缩版（角色合同走命令行，`auditor.md` 有字节预算，测试钉住）；对账时一度补上，全量里 `consultRound.test.js` 红，已恢复原样。
   - 认证规程的 claude-code 行没记 sonnet：认证状态以认证台账为准，sonnet 本版发版门的 delta 认证已在台账（见下文证据）。
 
+## reliability 豁免（Owner 具名，只对 v0.12.0）
+
+- deepseek-pro：仍挂着 Owner 的暂停派发说明（“调试中，暂勿派发”），本版未派发、未探测。Lead 问本版是否豁免，Owner 原话（2026-11-29）：“v0.12.0 deepseek-pro 可豁免”。
+- 状态是“豁免”，不是“通过”；不常驻，不沿用到下一版。
+
 ## 发版门槛证据（2026-11-28/29，本地实跑）
 
 - 全量 `npm test`：
@@ -80,7 +85,7 @@
 - `npm run reliability`：main 快进到 ddd50d87 后，从主检出逐车道跑（`--agent <lane>`，2026-11-28 23:57Z – 11-29 00:09Z），不并发：
   - sol、astra：certified（full，含越界写被 OS 沙箱拒绝的检查）。
   - glm-flash、glm-pro、kimi、deepseek-flash、opus、fable、sonnet：全过，评 conditional（delta 子集全过不产生 certified）。sonnet 是第一次进发版门。
-  - deepseek-pro：挂着 Owner 的暂停派发说明，未跑（豁免见下节）。
+  - deepseek-pro：挂着 Owner 的暂停派发说明，未跑（豁免见上节）。
 - `npm run smoke`（主检出 ddd50d87，00:09Z）：claude-code PASS，codex PASS。smoke 不覆盖的后端，以上面各车道的 reliability 为真实运行时证据（`docs/milestone-discipline.md` §6.1）。
 - 运行时：claude-code CLI 2.1.330。
 - 1.0.0 额外门槛（§9 第 7 步）：不适用，本版仍是 0.x；TD-194 未关。
