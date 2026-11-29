@@ -599,7 +599,7 @@ test("160 文件面：临时注册表（laneOverrides 启用车道 + 自包含�
     const handle = await readRegistry(registryPath);
     // 任何路径都合成：没有"外来注册表自包含/停用"分支
     assert.equal(handle.getAgent("glm-pro").backend, "zcode");
-    assert.deepEqual(handle.getAgent("glm-pro").model, { id: "bigmodel-api/GLM-5.3" });
+    assert.deepEqual(handle.getAgent("glm-pro").model, { id: "bigmodel-api/GLM-5.4" });
     assert.equal(handle.getAgent("experiment").model.id, "gpt-experiment");
     // 未启用的车道不在生效条目里（派发它得 unknown_agent / unknown_lane）
     assert.equal(handle.effectiveEntries().some(([id]) => id === "kimi"), false);
