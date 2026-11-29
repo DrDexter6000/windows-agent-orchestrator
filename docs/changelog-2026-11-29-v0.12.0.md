@@ -69,3 +69,19 @@
   - 决定 0113 的"最老在前"按 runId 创建时刻排：补记写明了口径，代码不改。
   - 对 zcode、kimi 手写 `{}` 后 onboarding 只报"已启用"、不补本机值：车道页已提醒，`wao lanes` 的启用提示也会警告。
   - auditor 角色合同的【边缘】规则不补"写明触发条件与可能性"：第 155 批有意用压缩版（角色合同走命令行，`auditor.md` 有字节预算，测试钉住）；对账时一度补上，全量里 `consultRound.test.js` 红，已恢复原样。
+  - 认证规程的 claude-code 行没记 sonnet：认证状态以认证台账为准，sonnet 本版发版门的 delta 认证已在台账（见下文证据）。
+
+## 发版门槛证据（2026-11-28/29，本地实跑）
+
+- 全量 `npm test`：
+  - 第一次在 5270a7ee 上 406/407（920 秒）：`consultRound.test.js` 的 R155-A3 稳定失败（首轮与单跑都红）——对账时给 auditor 角色合同补的半句碰了第 155 批有意的压缩版，已恢复原样（ddd50d87）。
+  - 第二次在 ddd50d87 上 **407/407 通过**（6 波，966 秒，其中 filesystem 波 581 秒；无隔离重跑，runs 守卫干净），插电（79%）。tag 指向的提交在它之上只加本节与下文记录（只改文档），按 `docs/testing.md` 只改文档那一行跑横切守卫组。
+- surface 再生成（§9 第 3 步）：在 5270a7ee 上重跑 `npm run gen:surface` 与 `npm run gen:certification`，生成物与入库文件逐字节一致；其后的 ddd50d87 只恢复了 `config/roles/auditor.md`，不进生成层。
+- `npm run reliability`：main 快进到 ddd50d87 后，从主检出逐车道跑（`--agent <lane>`，2026-11-28 23:57Z – 11-29 00:09Z），不并发：
+  - sol、astra：certified（full，含越界写被 OS 沙箱拒绝的检查）。
+  - glm-flash、glm-pro、kimi、deepseek-flash、opus、fable、sonnet：全过，评 conditional（delta 子集全过不产生 certified）。sonnet 是第一次进发版门。
+  - deepseek-pro：挂着 Owner 的暂停派发说明，未跑（豁免见下节）。
+- `npm run smoke`（主检出 ddd50d87，00:09Z）：claude-code PASS，codex PASS。smoke 不覆盖的后端，以上面各车道的 reliability 为真实运行时证据（`docs/milestone-discipline.md` §6.1）。
+- 运行时：claude-code CLI 2.1.330。
+- 1.0.0 额外门槛（§9 第 7 步）：不适用，本版仍是 0.x；TD-194 未关。
+- 复现命令：`npm test`；`npm run reliability -- --agent <lane>`；`npm run smoke`；`npm run gen:surface`；`npm run gen:certification`；`git diff --shortstat v0.11.0 v0.12.0`；`git rev-list --count v0.11.0..v0.12.0`。
