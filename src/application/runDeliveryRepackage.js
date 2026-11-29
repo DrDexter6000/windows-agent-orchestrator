@@ -428,23 +428,34 @@ async function _settleProcessMissingOrphan({
   const transcript = transcriptFactory
     ? await transcriptFactory(filePath, context)
     : new JsonlTranscript(filePath, context);
+  // TD-377: the nonterminal settlement carries the expectedLastSeq recorded
+  // when this proof began — an event appended between proof and write (e.g. a
+  // resume claim) rejects the transition instead of settling over it.
   const termResult = await transcript.transitionState(
     boundState,
     "failed",
     PROCESS_MISSING_RECOVERY_REASON,
-    { factEvents: [{ type: PROCESS_MISSING_CONFIRMED_TYPE, payload: {} }] },
+    {
+      expectedLastSeq: context.initialSeq,
+      factEvents: [{ type: PROCESS_MISSING_CONFIRMED_TYPE, payload: {} }],
+    },
   );
 
   const authoritativeEvents = await readTranscriptFn(filePath);
   if (termResult.accepted) {
     return authoritativeEvents;
   }
-  // A concurrent terminal won. Admit ONLY an independently eligible recovery
-  // kind; anything else (completed/aborted/timed_out/unknown) rejects without
-  // touching Git.
+  // A concurrent writer won. Admit ONLY an independently eligible recovery kind;
+  // anything else (completed/aborted/timed_out/unknown) rejects without touching
+  // Git. TD-377 续修二：文案按**重读后的真实情况**区分——锁内先撞 expectedLastSeq
+  // 时，真实的并发终态也表现为 observed_seq_changed，不能据此说"没有终态"。
   const authoritativeKind = classifyRecoveryCandidate(authoritativeEvents, runId);
   if (!RECOVERY_CANDIDATE_KINDS.includes(authoritativeKind)) {
-    throw new RepackageRejectionError("concurrent_terminal_ineligible", "runDeliveryRepackage: a concurrent terminal state is not recovery-eligible");
+    const authoritativeState = findState(authoritativeEvents.filter((e) => e && e.runId === runId));
+    const detail = TERMINAL_STATES.includes(authoritativeState)
+      ? "a concurrent terminal state is not recovery-eligible"
+      : "the transcript changed after the proof began — re-read it and decide again";
+    throw new RepackageRejectionError("concurrent_terminal_ineligible", `runDeliveryRepackage: ${detail}`);
   }
   return authoritativeEvents;
 }

@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 
-import { readTranscript } from "../../src/transcript.js";
+import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
 import { checkOwnerLiveness, readOwnerLease } from "../../src/application/ownerLiveness.js";
 import {
   settleRun,
@@ -300,6 +300,29 @@ test("SET-11b (B92): 被拒的重打包审计不重置静默窗；闭集只含�
     ]);
     const r2 = await settleRun({ runId: runId2, runDir: dir, reasonText: REASON, deps: settleDeps() });
     assert.equal(r2.refused, "quiet_window", "别的绑定事件照旧计时");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SET-11c (TD-377): 认领之后再证明——静默窗从 resume_claimed 认领起算 → quiet_window", async () => {
+  const dir = tempDir("wao-set-11c-");
+  try {
+    const runId = "run_set11c";
+    const recent = new Date(NOW - 60_000).toISOString();
+    writeLines(join(dir, `${runId}.jsonl`), [
+      ev(runId, 1, "run.started", OLD, { backend: "claude-code" }),
+      ev(runId, 2, "run.background_submitted", OLD, { background: true }),
+      ev(runId, 3, "session.created", OLD, { backend: "process", backendSessionId: "proc_4321" }),
+      ev(runId, 4, "run.state_change", OLD, { from: null, to: "pending", reason: "background_spawned" }),
+      ev(runId, 5, "run.state_change", OLD, { from: "pending", to: "running", reason: "first_event" }),
+      // 续跑认领是最新一条绑定事件：静默窗必须从它起算（不是从更早的 worker 事件）。
+      ev(runId, 6, "run.state_change", recent, { from: "running", to: "submitted", reason: "resume_claimed" }),
+    ]);
+    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps() });
+    assert.equal(r.refused, "quiet_window", "认领之后还在静默窗内，不能结算");
+    const fact = r.gates.find((g) => g.gate === "quiet_window");
+    assert.ok(fact, "静默窗门已评估");
+    assert.equal(fact.ok, false);
+    assert.match(fact.detail, /距今 60s/, "窗口从认领时刻（60s 前）起算");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -631,6 +654,38 @@ test("SET-24: expectedLastSeq 不符 → observed_seq_changed、不写终态（�
     const after = await readTranscript(tp);
     assert.ok(!after.some((e) => e.type === "run.state_change" && e.to === "failed"), "不写终态");
     assert.ok(!after.some((e) => e.type === "run.process_missing_confirmed"), "不写确认事实");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SET-24b (TD-377): 证明之后出现续跑认领（resume_claimed）→ apply 被拒 observed_seq_changed、零终态", async () => {
+  const dir = tempDir("wao-set-24b-");
+  try {
+    const runId = "run_set24b";
+    const tp = join(dir, `${runId}.jsonl`);
+    seedNoSession(tp, runId);
+    let reads = 0;
+    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, apply: true, deps: settleDeps({
+      readTranscriptFn: async (p) => {
+        reads += 1;
+        const all = await readTranscript(p);
+        if (reads === 1) {
+          // 证明开始之后、写入之前：一次 resume 原子认领落盘。
+          const writer = new JsonlTranscript(tp, {
+            runId, agentId: "coder_x", initialSeq: all.at(-1).seq,
+          });
+          await writer.transitionState("pending", "submitted", "resume_claimed");
+        }
+        return all;
+      },
+    }) });
+    assert.equal(r.refused, "observed_seq_changed", "锁内多出认领事件 → 证明作废");
+    const after = await readTranscript(tp);
+    assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "failed"), false, "不写终态");
+    assert.equal(after.some((e) => e.type === "run.process_missing_confirmed"), false, "不写确认事实");
+    const rejected = after.find((e) => e.type === "run.state_change_rejected");
+    assert.ok(rejected, "拒绝审计落盘");
+    assert.equal(rejected.reason, "observed_seq_changed");
+    assert.equal(rejected.attemptedReason, "process_missing");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

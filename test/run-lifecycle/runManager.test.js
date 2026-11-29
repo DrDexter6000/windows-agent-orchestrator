@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { join, resolve, dirname, basename} from "node:path";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { Run, RunManager, gracefulShutdown } from "../../src/runManager.js";
+import { Run, RunManager, ResumeClaimConflictError, gracefulShutdown } from "../../src/runManager.js";
 import { KimiWebBackend } from "../../src/backends/kimiWeb.js";
 import { JsonlTranscript, findLastEventSeq, readTranscript, findState } from "../../src/transcript.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
@@ -784,6 +784,478 @@ test("M3-5: 进程式 resume 终态 run 返回 null（不重放已完成的）",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ===== TD-377：resume 的原子认领 / rerun CAS / 新进程清理 =====
+//
+// 病灶：旧 resume 顺序是 spawn → run.rerun → state(submitted)，转移结果不检查；
+// settle/stop/repackage 在 spawn 与 rerun 之间写终态 → "活着的新 worker + 已终态
+// 的运行"。本组钉住新顺序（认领 → spawn → rerun）、具名冲突、以及失败路径必须
+// 先清理新进程（abort + 核验 + dispose）再抛。
+
+function resumeTestManager(dir, backend, overrides = {}) {
+  const config = {
+    registry: "x", runDir: dir, pollInterval: 10, waitTimeout: 2000,
+    timeout: 5000, retries: 0, defaultIsolation: "none",
+  };
+  const readRegistry = async () => ({
+    getAgent(id, overrides2 = {}) {
+      const defined = Object.fromEntries(Object.entries(overrides2).filter(([, v]) => v !== undefined));
+      return { id, backend: "claude-code", cwd: dir, ...defined };
+    },
+    listAgents() { return []; },
+  });
+  return new RunManager({ config, readRegistry, transcriptDir: dir, backendFor: () => backend, ...overrides });
+}
+
+/**
+ * resume 竞态 backend：第 1 次 spawn（start）返回普通 handle；第 2 次（resume）
+ * 交给 onSpawn 定制。计数 abort/dispose 供清理断言。
+ */
+function resumeRaceBackend({ onSpawn, abortThrows = false, aliveAfterAbort = false } = {}) {
+  const calls = { spawn: 0, abort: 0, dispose: 0 };
+  const makeHandle = () => ({
+    backend: "process",
+    backendSessionId: "proc_60001",
+    events: async function* () {
+      yield { kind: "message", role: "assistant", parts: [{ type: "text", text: "replayed" }] };
+      yield { kind: "done", reason: "completed" };
+    },
+    abort: async () => {
+      calls.abort += 1;
+      if (abortThrows) throw new Error("abort boom");
+    },
+    isAlive: () => aliveAfterAbort,
+  });
+  const backend = {
+    replayByRespawn: true,
+    async spawn(agent, task) {
+      calls.spawn += 1;
+      if (calls.spawn === 1) return makeHandle();
+      if (typeof onSpawn === "function") return onSpawn({ agent, task, calls, makeHandle });
+      return makeHandle();
+    },
+    async dispose() { calls.dispose += 1; },
+  };
+  return { backend, calls };
+}
+
+async function seedResumable(manager, runId) {
+  const started = await manager.start("proc_agent", { prompt: "original prompt", runId });
+  assert.equal(started.state, "submitted", "start 后停在 submitted（未 wait）");
+  return started;
+}
+
+function writeTerminalIn(filePath, runId, agentId = "proc_agent") {
+  const t = new JsonlTranscript(filePath, { runId, agentId, initialSeq: 0 });
+  return t.transitionState("submitted", "aborted", "external_signal");
+}
+
+test("TD-377-R1: resume 顺序钉——认领（resume_claimed）先落盘，spawn 时已可见，run.rerun 在其后", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_order";
+    let claimAtSpawn = null;
+    const { backend } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const events = await readTranscript(resolveTranscriptPath(dir, runId));
+        claimAtSpawn = events.some((e) => e.type === "run.state_change" && e.reason === "resume_claimed");
+        return makeHandle();
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const resumed = await manager.resume(runId);
+    assert.ok(resumed, "resume 返回 Run");
+    assert.equal(claimAtSpawn, true, "spawn 之前认领已落盘（起进程之前认领）");
+    const events = await readTranscript(started.transcript.filePath);
+    const claimIndex = events.findIndex((e) => e.type === "run.state_change" && e.reason === "resume_claimed");
+    const rerunIndex = events.findIndex((e) => e.type === "run.rerun");
+    assert.ok(claimIndex >= 0, "认领事件在场");
+    assert.ok(rerunIndex > claimIndex, "run.rerun 在认领之后");
+    assert.equal(events.some((e) => e.type === "run.state_change" && e.reason === "replay_respawned"), false,
+      "旧的 replay_respawned 转移不再写入");
+    await resumed.waitForCompletion({});
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R2: 读与认领之间转录长过 → ResumeClaimConflictError(observed_seq_changed)、零 spawn、dispose", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_grow";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: () => { throw new Error("must not spawn after a rejected claim"); },
+    });
+    backend.preflightInvocation = async () => {
+      if (calls.spawn !== 1) return; // start 的预检不动
+      const writer = new JsonlTranscript(resolveTranscriptPath(dir, runId), { runId, agentId: "proc_agent" });
+      await writer.append("run.event", { kind: "command", command: "echo x" });
+    };
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "observed_seq_changed");
+    assert.equal(calls.spawn, 1, "零 resume spawn");
+    assert.equal(calls.abort, 0, "没起进程 → 不需要清理进程");
+    assert.equal(calls.dispose, 1, "认领被拒也 dispose backend 工件");
+    const events = await readTranscript(started.transcript.filePath);
+    const rejected = events.find((e) => e.type === "run.state_change_rejected");
+    assert.ok(rejected, "拒绝审计照常落盘");
+    assert.equal(rejected.reason, "observed_seq_changed");
+    assert.equal(rejected.attemptedReason, "resume_claimed");
+    assert.equal(findState(events), "submitted", "状态未被冲突改变");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R3: 认领时已终态 → ResumeClaimConflictError(terminal)、零 spawn、dispose", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_terminal";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: () => { throw new Error("must not spawn after a terminal claim conflict"); },
+    });
+    backend.preflightInvocation = async () => {
+      if (calls.spawn !== 1) return;
+      await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+    };
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "terminal");
+    assert.equal(calls.spawn, 1, "零 resume spawn");
+    assert.equal(calls.dispose, 1);
+    const events = await readTranscript(started.transcript.filePath);
+    assert.equal(findState(events), "aborted", "先到的终态未被覆盖");
+    const rejected = events.find((e) => e.type === "run.state_change_rejected");
+    // 终态是在证明之后落下的，所以锁内先撞 expectedLastSeq 守卫（审计 reason 是
+    // observed_seq_changed）；错误面的 reason 归并看锁内状态——已终态 → terminal。
+    assert.ok(rejected, "认领被拒有审计");
+    assert.equal(rejected.attemptedReason, "resume_claimed");
+    assert.equal(rejected.observedLastSeq > rejected.expectedLastSeq, true, "审计带期望/实读 seq");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R4: spawn 期间落下终态 → rerun 被拒（rerun_rejected）、新 handle 被停且核验、不再写 rerun", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_rerun_rejected";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const handle = makeHandle();
+        handle.hostPid = 60002; // 新进程的本机 pid：清理事实应带上它
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId); // 典型：stop 照旧 pid 认领 aborted
+        return handle;
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.spawn, 2, "新进程确实起过");
+    assert.equal(calls.abort, 1, "新 handle 被 abort");
+    assert.equal(calls.dispose, 1, "最后 dispose backend 工件");
+    const events = await readTranscript(started.transcript.filePath);
+    assert.equal(events.some((e) => e.type === "run.rerun"), false, "被拒的 rerun 不落盘");
+    const verified = events.find((e) => e.type === "run.stop_verified");
+    assert.ok(verified, "核验已退出 → stop_verified");
+    assert.equal(verified.outcome, "verified", "证停词表与 Run._runCleanup 对齐");
+    assert.equal(verified.detail, "rerun_rejected");
+    assert.equal(verified.hostPid, 60002, "清理事实带新进程 hostPid（有就带）");
+    assert.equal(findState(events), "aborted", "终态仍是先到的 aborted");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R4b: 真实 stopRun 在认领与 rerun 之间赢下终态——rerun 被拒、新进程被清理且清理事实在案", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_real_stop";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const handle = makeHandle();
+        // 用真实 stopRun（不是裸 transitionState）：resume 已认领 submitted，
+        // stop 按旧 session.created 的 proc pid 认领 aborted 并击杀。
+        const { stopRun } = await import("../../src/application/runStop.js");
+        const current = await readTranscript(started.transcript.filePath);
+        const stopResult = await stopRun({
+          runId,
+          runDir: dir,
+          justification: { reason: "worker loops on the same edit", observedSeq: current.at(-1).seq },
+          deps: {
+            kill: () => ({ called: true, exitCode: 0 }),
+            isAlive: () => false,
+            identify: async () => ({ verdict: "same", basis: "identity_confirmed" }),
+            alert: async () => {},
+          },
+        });
+        assert.equal(stopResult.terminalAccepted, true, `夹具：真实 stop 赢下终态 ${JSON.stringify(stopResult)}`);
+        return handle;
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.abort, 1, "新进程被清理（abort）");
+    assert.equal(calls.dispose, 1, "清理收尾 dispose");
+    const events = await readTranscript(started.transcript.filePath);
+    assert.equal(findState(events), "aborted", "真实 stop 的终态保留");
+    assert.equal(events.some((e) => e.type === "run.rerun"), false, "被拒的 rerun 不落盘");
+    const cleanup = events.find((e) => e.type === "run.stop_verified" && e.path === "resume_claim_cleanup");
+    assert.ok(cleanup, "清理有核验事实（与 stop 自己的 stop_verified 分开）");
+    assert.equal(cleanup.detail, "rerun_rejected");
+    assert.equal(cleanup.outcome, "verified");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R5: abort 抛错 + abort 后仍存活 → run.stop_unverified（detail 写明冲突），告警落盘", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_alive";
+    const { backend, calls } = resumeRaceBackend({
+      abortThrows: true,
+      aliveAfterAbort: true,
+      onSpawn: async ({ makeHandle }) => {
+        const handle = makeHandle();
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+        return handle;
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.abort, 1, "abort 抛错不影响继续核验");
+    assert.equal(calls.dispose, 1);
+    const events = await readTranscript(started.transcript.filePath);
+    const unverified = events.find((e) => e.type === "run.stop_unverified");
+    assert.ok(unverified, "仍存活 → stop_unverified");
+    assert.equal(unverified.outcome, "alive", "与 _runCleanup/registry 的 outcome 词表一致");
+    assert.equal(unverified.detail, "rerun_rejected", "冲突 detail 写明");
+    assert.equal(unverified.abortFailed, true, "abort 抛错如实入事实");
+    assert.equal(events.some((e) => e.type === "run.stop_verified"), false, "不声称已停");
+    const alertsPath = join(dirname(started.transcript.filePath), "ALERTS.log");
+    assert.ok(existsSync(alertsPath), "走既有告警通道（ALERTS.log）");
+    const alertText = readFileSync(alertsPath, "utf8");
+    assert.match(alertText, /stop_unverified/);
+    assert.match(alertText, /detail=rerun_rejected/);
+    assert.match(alertText, /abort attempted, failed/);
+    assert.equal(alertText.includes("abort sent"), false, "abort 抛错时不得写 abort sent");
+    assert.match(alertText, /outcome=alive/, "告警带上核验结论");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { timeout: 30_000 });
+
+test("TD-377-R6: rerun 追加失败 → 先清理新进程再抛原错误", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_append_fail";
+    const { backend, calls } = resumeRaceBackend();
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const realAppend = JsonlTranscript.prototype.appendUnlessTerminal;
+    JsonlTranscript.prototype.appendUnlessTerminal = async function patched() {
+      throw new Error("rerun append boom");
+    };
+    try {
+      await assert.rejects(manager.resume(runId), /rerun append boom/);
+    } finally {
+      JsonlTranscript.prototype.appendUnlessTerminal = realAppend;
+    }
+    assert.equal(calls.abort, 1, "清理新进程：abort 已调用");
+    assert.equal(calls.dispose, 1, "清理收尾：dispose 已调用");
+    const events = await readTranscript(started.transcript.filePath);
+    const verified = events.find((e) => e.type === "run.stop_verified");
+    assert.ok(verified, "已核验退出 → stop_verified");
+    assert.equal(verified.detail, "post_spawn_error", "非冲突错误也写明清理来源");
+    assert.equal(events.some((e) => e.type === "run.rerun"), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R7: serve 形 handle（无本机 pid）只能 abort，写 stop_unverified 并注明原因", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_serve";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const { isAlive, ...rest } = makeHandle();
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+        return { ...rest, backendSessionId: "sess_serve_1" };
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.abort, 1, "仍发 abort");
+    assert.equal(calls.dispose, 1);
+    const events = await readTranscript(started.transcript.filePath);
+    const unverified = events.find((e) => e.type === "run.stop_unverified");
+    assert.ok(unverified, "无 pid 无法核验 → stop_unverified");
+    assert.equal(unverified.outcome, "no_local_pid");
+    assert.equal(unverified.detail, "rerun_rejected");
+    assert.equal(events.some((e) => e.type === "run.stop_verified"), false, "不声称已停");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R8: 前台 resume spawn 失败——最后一条转移是 resume_claimed、findState=submitted、无 run.error", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_spawn_fail";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: () => { throw new Error("resume spawn boom"); },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    await assert.rejects(manager.resume(runId), /resume spawn boom/);
+    assert.equal(calls.spawn, 2);
+    assert.equal(calls.dispose, 1, "spawn 失败就地 dispose（既有契约）");
+    const events = await readTranscript(started.transcript.filePath);
+    const lastTransition = events.filter((e) => e.type === "run.state_change").at(-1);
+    assert.equal(lastTransition.reason, "resume_claimed", "认领已落盘（起进程之前）");
+    assert.equal(findState(events), "submitted");
+    assert.equal(events.some((e) => e.type === "run.error" && e.phase === "resume"), false,
+      "前台 resume 不写 run.error（原错误上抛）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R9: 外 run 伪造终态不得把 observed_seq_changed 错标成 terminal（冲突原因按本 runId 判定）", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_foreign_terminal";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: () => { throw new Error("must not spawn after a rejected claim"); },
+    });
+    // 读与认领之间：本 run 的普通事件让转录长过（真 seq 变化）。
+    backend.preflightInvocation = async () => {
+      if (calls.spawn !== 1) return;
+      const writer = new JsonlTranscript(resolveTranscriptPath(dir, runId), { runId, agentId: "proc_agent" });
+      await writer.append("run.event", { kind: "command", command: "echo x" });
+    };
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    // 本 run 读快照之前：外 run 伪造终态尾条（无 seq，不影响 expectedLastSeq）。
+    writeFileSync(started.transcript.filePath, `${JSON.stringify({
+      ts: new Date().toISOString(), type: "run.state_change",
+      runId: "run_evil", agentId: "proc_agent", from: "running", to: "completed", reason: "evil",
+    })}\n`, { encoding: "utf8", flag: "a" });
+
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "observed_seq_changed",
+      "外 run 终态不得把 seq 变化错标成 terminal（绑定判定）");
+    assert.equal(calls.spawn, 1, "零 resume spawn");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R10: 核验探针抛错不盖原错误——写 probe_error 清理事实，主错误仍是具名冲突", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_probe_error";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const handle = makeHandle();
+        handle.isAlive = () => { throw new Error("probe boom"); };
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+        return handle;
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `核验失败不得盖掉原错误，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.dispose, 1);
+    const events = await readTranscript(started.transcript.filePath);
+    const unverified = events.find((e) => e.type === "run.stop_unverified");
+    assert.ok(unverified, "核验出错 → stop_unverified");
+    assert.equal(unverified.outcome, "probe_error");
+    assert.equal(unverified.detail, "rerun_rejected");
+    assert.equal(events.some((e) => e.type === "run.stop_verified"), false, "不声称已停");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-R11: serve 形 handle 有会话静默探针 → 走 verifyStopQuiet 核验（不是直接记 no_local_pid）", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_serve_probe";
+    const probeCalls = { status: 0, session: 0, messages: 0 };
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const { isAlive, ...rest } = makeHandle();
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+        return {
+          ...rest,
+          backendSessionId: "session_resume_cleanup",
+          serveUrl: "http://127.0.0.1:4310",
+          // 基线即 busy → verifyStopQuiet 立即判未静默（不睡眠、不发真实请求）。
+          sessionStatus: async () => { probeCalls.status += 1; return "busy"; },
+          session: async () => {
+            probeCalls.session += 1;
+            return { tokens: { input: 1, output: 1 } };
+          },
+          messages: async () => { probeCalls.messages += 1; return { data: [] }; },
+        };
+      },
+    });
+    const manager = resumeTestManager(dir, backend);
+    const started = await seedResumable(manager, runId);
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    assert.ok(error instanceof ResumeClaimConflictError, `应抛具名冲突，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.equal(calls.abort, 1);
+    assert.ok(probeCalls.status >= 1, "会话静默探针确实被调用");
+    const events = await readTranscript(started.transcript.filePath);
+    const unverified = events.find((e) => e.type === "run.stop_unverified");
+    assert.ok(unverified, "探针判未静默 → stop_unverified");
+    assert.equal(unverified.outcome, "alive");
+    assert.equal(unverified.method, "abort+verify");
+    assert.equal(unverified.detail, "rerun_rejected");
+    assert.equal(events.some((e) => e.type === "run.stop_verified"), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377 续修二: serve 核验有总期限——探针永不返回时按期收口为 probe_error，原冲突照常抛", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_td377_probe_deadline";
+    const { backend, calls } = resumeRaceBackend({
+      onSpawn: async ({ makeHandle }) => {
+        const { isAlive, ...rest } = makeHandle();
+        await writeTerminalIn(resolveTranscriptPath(dir, runId), runId);
+        return {
+          ...rest,
+          backendSessionId: "session_never_quiet",
+          serveUrl: "http://127.0.0.1:4310",
+          // 永不完结的探针：不设总期限时清理会一直挂着。
+          sessionStatus: () => new Promise(() => {}),
+          session: () => new Promise(() => {}),
+          messages: () => new Promise(() => {}),
+        };
+      },
+    });
+    // 测试把生产 30s 期限缩短到 50ms（RunManager 注入缝）。
+    const manager = resumeTestManager(dir, backend, { resumeCleanupProbeDeadlineMs: 50 });
+    const started = await seedResumable(manager, runId);
+    const startedAt = Date.now();
+    const error = await manager.resume(runId).then(() => null, (e) => e);
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(error instanceof ResumeClaimConflictError, `原冲突必须是主错误，实际 ${error}`);
+    assert.equal(error.reason, "rerun_rejected");
+    assert.ok(elapsedMs < 5000, `清理必须在期限内收口（实际 ${elapsedMs}ms）`);
+    assert.equal(calls.dispose, 1, "到期不阻止 dispose");
+    const events = await readTranscript(started.transcript.filePath);
+    const unverified = events.find((e) => e.type === "run.stop_unverified");
+    assert.ok(unverified, "到期 → stop_unverified");
+    assert.equal(unverified.outcome, "probe_error");
+    assert.equal(unverified.detail, "rerun_rejected");
+    assert.equal(unverified.method, "abort+verify");
+    assert.ok(existsSync(join(dirname(started.transcript.filePath), "ALERTS.log")), "照常告警");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { timeout: 10_000 });
 
 // ===== M4-3: metrics 消费测试 =====
 

@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, projectCorrections, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
+import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, projectCorrections, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
 import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from "./projectIdentity.js";
 import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError, listTranscriptsDeep } from "./projectBuckets.js";
 import { createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone, recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths } from "./isolation.js";
@@ -18,6 +18,13 @@ import { classifyDeliveryError } from "./deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "./deliveryVerification.js";
 import { loadRoleContract, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification, roleContractSha256, declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "./application/roleContract.js";
 import { assertNotNestedDispatchContext } from "./nestedDispatchGuard.js";
+// TD-377：resume 清理新进程时的保守本机 pid 存活探测（与 stop/settle 同一个
+// liveness SSOT；shared 层，core 下向 import 合法）。
+import { isPidAlive } from "./application/ownerLiveness.js";
+// TD-377 续修：证停面静态接线——动态 import 失败会在核验前抛错、盖掉调用方的
+// 原错误；两处探针模块都是 shared/backends 下向依赖，静态 import 合法。
+import { verifyProcessExit } from "./application/processStopVerify.js";
+import { verifyStopQuiet } from "./backends/serveStopVerify.js";
 import { ID_RE, agentAxes } from "./dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver, readWindowsUserEnv } from "./application/credentialReadiness.js";
 import { inheritedEnvNames } from "./envPolicy.js";
@@ -993,8 +1000,234 @@ export function isTd372RelaxableConfirmation({
 }
 
 
+// TD-377：resume 的原子认领在被拒时的具名冲突错误。reason 是冻结闭集：
+//   - observed_seq_changed：读与认领之间转录长过（别的写入者先落事件）；
+//   - terminal：认领时发现已有终态（first_terminal_wins）；
+//   - rerun_rejected：spawn 成功、写 run.rerun 时发现终态已被别人认领
+//     （典型是 stop 照旧 pid 认领了 aborted）。
+// 三者都不是"resume 失败"：调用方据此区分"没起进程"与"起了又收掉"，且都不写
+// run.error（拒绝审计由 transitionState 照常落盘）。
+export const RESUME_CLAIM_CONFLICT_REASONS = Object.freeze([
+  "observed_seq_changed",
+  "terminal",
+  "rerun_rejected",
+]);
+
+export class ResumeClaimConflictError extends Error {
+  /**
+   * @param {"observed_seq_changed"|"terminal"|"rerun_rejected"} reason
+   * @param {{runId?: string}} [detail]
+   */
+  constructor(reason, detail = {}) {
+    if (!RESUME_CLAIM_CONFLICT_REASONS.includes(reason)) {
+      throw new Error(`ResumeClaimConflictError: unknown reason ${JSON.stringify(reason)}`);
+    }
+    super(`resume claim conflict (${reason})`);
+    this.name = "ResumeClaimConflictError";
+    this.reason = reason;
+    if (typeof detail.runId === "string" && detail.runId.length > 0) this.runId = detail.runId;
+  }
+}
+
+// TD-377: pid of a freshly spawned resume handle — proc_<pid> placeholder id
+// first (process backends), then hostPid (provider-native id + local process).
+// Anything else (serve session) has no local pid: abort can be sent but exit
+// cannot be verified.
+function _resumeSpawnPid(newResult) {
+  const sessionId = newResult?.backendSessionId;
+  if (typeof sessionId === "string") {
+    const match = /^proc_(\d+)$/.exec(sessionId);
+    if (match) {
+      const pid = Number(match[1]);
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    }
+  }
+  if (Number.isInteger(newResult?.hostPid) && newResult.hostPid > 0) return newResult.hostPid;
+  return null;
+}
+
+/**
+ * TD-377: abort + VERIFY a freshly spawned resume process that must not stay
+ * alive (rerun CAS lost, or any error between spawn and Run construction).
+ *
+ * The process backend's abort is fire-and-forget taskkill — it does not prove
+ * exit. This cleanup therefore reuses the existing bounded stop verification
+ * (`application/processStopVerify.verifyProcessExit`, the same path Run's
+ * `_runCleanup` uses; serve-shaped handles use that path's same
+ * `backends/serveStopVerify.verifyStopQuiet` session-silence probe) and records
+ * the durable outcome with the SAME vocabulary as `_runCleanup`:
+ *   - proven exited/quiet → `run.stop_verified{outcome:"verified"}`;
+ *   - alive / unobservable → `run.stop_unverified{outcome:"alive"|"probe_error"}`
+ *     + `raiseAlert("stop_unverified")`;
+ *   - no local pid AND no session-silence probe → abort only,
+ *     `run.stop_unverified{outcome:"no_local_pid"}`, never claims it is stopped.
+ * Both verification probes are statically imported and their failures are
+ * caught as `probe_error`, so the caller's original error is never masked.
+ * `detail` names why cleanup ran (the conflict reason, or post_spawn_error);
+ * `abortFailed` appears when abort itself threw (alert text then says
+ * "abort attempted, failed" and names what was/wasn't verified).
+ * backend.dispose() always runs last; transcript/alert failures never mask the
+ * caller's original error.
+ *
+ * Worktrees: the read-only/ephemeral tree is deliberately NOT released here —
+ * that is `wao worktree reclaim`'s job (a claim-conflict cleanup must not delete
+ * evidence or a tree another writer may still reference).
+ *
+ * @param {{transcript: JsonlTranscript, backend: object, newResult: object|null, detail: string}} input
+ */
+// TD-377 续修二：清理路径上 serve 核验的总期限。verifyStopQuiet 每轮串行发
+// status/session/messages 三个请求，各请求可重试且各有 30s 超时——不设总期限时
+// 清理事实/告警/dispose/原冲突最坏要等十几分钟。
+const RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS = 30000;
+const RESUME_CLEANUP_SERVE_PROBE_TIMED_OUT = Symbol("resume_cleanup_serve_probe_timed_out");
+
+/**
+ * Race a probe promise against a hard deadline. verifyStopQuiet 与 handle 的请求
+ * 不接受取消信号/超时参数（形参只有 cwd/rounds/intervalMs），所以只能竞速：
+ * 到期立即按"未核验"收口；悬空的请求会在各自的请求超时后自行结束，不再影响
+ * 调用方（其拒绝被这个 race 丢掉）。
+ */
+async function _raceWithDeadline(promise, timeoutMs) {
+  let timer = null;
+  const deadline = new Promise((resolve) => {
+    // 不 unref：这是清理路径自己的有界等待，必须活到竞速结束（resolved 时清掉）。
+    timer = setTimeout(() => resolve(RESUME_CLEANUP_SERVE_PROBE_TIMED_OUT), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+async function _abandonResumeSpawn({
+  transcript,
+  backend,
+  newResult,
+  detail,
+  serveProbeDeadlineMs = RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS,
+}) {
+  const runId = transcript?.context?.runId ?? "unknown";
+  const logPath = join(dirname(transcript.filePath), "ALERTS.log");
+  const backendName = typeof newResult?.backend === "string" && newResult.backend.length > 0
+    ? newResult.backend
+    : "process";
+  let abortFailed = false;
+  try {
+    if (typeof newResult?.abort === "function") await newResult.abort();
+    else if (typeof backend?.abort === "function") await backend.abort(undefined, newResult?.backendSessionId);
+  } catch {
+    abortFailed = true; // abort 失败不跳过核验；事实与告警如实写"尝试失败"
+  }
+  const abortNote = abortFailed ? "abort attempted, failed" : "abort sent";
+  const base = {
+    ...(typeof newResult?.backendSessionId === "string" && newResult.backendSessionId.length > 0
+      ? { backendSessionId: newResult.backendSessionId }
+      : {}),
+    // TD-377 续修二：新进程的本机 pid 有就带上（定位"还活着的是哪个进程"）。
+    ...(Number.isInteger(newResult?.hostPid) && newResult.hostPid > 0 ? { hostPid: newResult.hostPid } : {}),
+    backend: backendName,
+    path: "resume_claim_cleanup",
+    detail,
+    ...(abortFailed ? { abortFailed: true } : {}),
+  };
+  const appendFact = async (type, payload) => {
+    try {
+      await transcript.append(type, payload);
+    } catch {
+      await raiseAlert("stop_unverified",
+        `resume claim cleanup (run ${runId}): ${type} unrecordable`,
+        { runId, logPath }).catch(() => {});
+    }
+  };
+  try {
+    const pid = _resumeSpawnPid(newResult);
+    const serveProbe = pid === null && _hasServeSilenceProbe(newResult);
+
+    // outcome 词汇与 Run._runCleanup 的证停面共用（verified / alive / probe_error），
+    // 另加 no_local_pid（没有本机 pid、也没有会话静默探针）。见 transcriptEvents.js。
+    let outcome = null;
+    let meta = {};
+    if (pid !== null) {
+      let probe = null;
+      try {
+        probe = await verifyProcessExit({
+          isAlive: typeof newResult?.isAlive === "function"
+            ? () => newResult.isAlive()
+            : () => isPidAlive(pid),
+          rounds: 3,
+          intervalMs: 1000,
+        });
+      } catch {
+        probe = null; // 核验出错 = 未证明（绝不当作已停），且不掩盖调用方的原错误
+      }
+      if (probe?.quiet) outcome = "verified";
+      else if (probe) outcome = "alive";
+      else outcome = "probe_error";
+      if (probe) meta = { roundsUsed: probe.roundsUsed };
+    } else if (serveProbe) {
+      meta = { method: "abort+verify" };
+      let probe = null;
+      try {
+        // 总期限：到期按 probe_error 收口（清理事实/告警/dispose/原冲突不等满
+        // 各请求的重试与超时）。悬空请求在各自超时后自行结束。
+        probe = await _raceWithDeadline(
+          verifyStopQuiet(newResult, newResult.serveUrl, newResult.backendSessionId, {
+            cwd: newResult.cwd,
+            rounds: 3,
+            intervalMs: 2000,
+          }),
+          serveProbeDeadlineMs,
+        );
+        if (probe === RESUME_CLEANUP_SERVE_PROBE_TIMED_OUT) probe = null;
+      } catch {
+        probe = null;
+      }
+      if (probe?.quiet === true) outcome = "verified";
+      else if (probe?.quiet === false) {
+        outcome = "alive";
+        if (typeof probe.metric === "string" && probe.metric.length > 0) meta.metric = probe.metric;
+      } else outcome = "probe_error";
+    }
+
+    if (outcome === "verified") {
+      await appendFact("run.stop_verified", { ...base, ...meta, outcome });
+      return;
+    }
+    if (outcome === null) {
+      // 服务端会话但没有静默探针：只能发 abort，不声称已停。
+      await appendFact("run.stop_unverified", { ...base, outcome: "no_local_pid" });
+      await raiseAlert("stop_unverified",
+        `resume claim cleanup (run ${runId}): ${abortNote}; no local pid or session silence probe to verify (detail=${detail})`,
+        { runId, logPath }).catch(() => {});
+      return;
+    }
+    await appendFact("run.stop_unverified", { ...base, ...meta, outcome });
+    const why = outcome === "alive"
+      ? "process/session may still be running"
+      : "exit/silence could not be verified";
+    await raiseAlert("stop_unverified",
+      `resume claim cleanup (run ${runId}): ${abortNote}; ${why} (detail=${detail}, outcome=${outcome})`,
+      { runId, logPath }).catch(() => {});
+  } finally {
+    try { await backend?.dispose?.(); } catch { /* best-effort: never mask the cause */ }
+  }
+}
+
+/**
+ * TD-377 续修：serve 型 handle 的会话静默探针形状（与 Run._runCleanup 的 serve
+ * 分支同一判据：handle 自带 session/messages；verifyStopQuiet 另需 sessionStatus）。
+ */
+function _hasServeSilenceProbe(newResult) {
+  return typeof newResult?.serveUrl === "string" && newResult.serveUrl.length > 0
+    && typeof newResult?.backendSessionId === "string" && newResult.backendSessionId.length > 0
+    && typeof newResult?.sessionStatus === "function"
+    && typeof newResult?.session === "function"
+    && typeof newResult?.messages === "function";
+}
+
 export class RunManager {
-  constructor({ config, readRegistry, transcriptDir, backendFor, packageDeliveryFn = defaultPackageDelivery, verifyDeliveryFn = defaultVerifyDelivery, userEnvReader, createWorktreeFn = createWorktree, createReadOnlyCloneFn = createReadOnlyClone }) {
+  constructor({ config, readRegistry, transcriptDir, backendFor, packageDeliveryFn = defaultPackageDelivery, verifyDeliveryFn = defaultVerifyDelivery, userEnvReader, createWorktreeFn = createWorktree, createReadOnlyCloneFn = createReadOnlyClone, resumeCleanupProbeDeadlineMs = RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS }) {
     this.config = config;
     this.readRegistry = readRegistry;
     this.transcriptDir = transcriptDir;
@@ -1010,6 +1243,8 @@ export class RunManager {
     this.createWorktreeFn = createWorktreeFn;
     // 决定 0102：ephemeral 只读轮的私有克隆建树缝（同 createWorktreeFn 的写法）。
     this.createReadOnlyCloneFn = createReadOnlyCloneFn;
+    // TD-377 续修二：清理路径 serve 核验总期限（测试可缩短；生产默认 30s）。
+    this.resumeCleanupProbeDeadlineMs = resumeCleanupProbeDeadlineMs;
     this.activeRuns = new Map();
   }
 
@@ -2252,7 +2487,10 @@ export class RunManager {
       return null;
     }
     transcript.context.agentId = events[0]?.agentId ?? "unknown";
-    transcript.seq = events.at(-1)?.seq ?? 0;
+    // TD-377：续读点/认领守卫取整个快照的最大 seq（不取末条的 seq——转录允许
+    // 乱序追加；认领的 expectedLastSeq 必须与锁内实读同一取法）。
+    const seqAtRead = findLastEventSeq(events);
+    transcript.seq = seqAtRead;
 
     // R18 (TD-128 W3)：resume 的终态门改绑定过滤（R15 范式——
     // `findState(events.filter(bound))`，runDelivery.js:364 / sessionReuse.js
@@ -2687,6 +2925,28 @@ export class RunManager {
           ...(deliveryContext ? { deliveryMode: true } : {}),
         });
       }
+      // TD-377：起进程之前原子认领（expectedLastSeq = 读取快照的最后 seq）。
+      // 认领被拒 = 具名冲突：读与认领之间转录长过（observed_seq_changed），或
+      // 别人已认领终态（terminal）。两种都不起进程、只 dispose，抛
+      // ResumeClaimConflictError；拒绝审计由 transitionState 照常落盘。旧实现把
+      // 转移放在 spawn 之后且不检查结果——会出现"活着的新 worker + 已终态的运行"。
+      const claim = await transcript.transitionState(state, "submitted", STATE_CHANGE_REASON.resume_claimed, {
+        expectedLastSeq: seqAtRead,
+        // 只把本 run 自己绑定的既有终态算作"已终态"：外 run 伪造的终态尾条不得
+        // 把合法续接挡成冲突（TD-128 R18-RES-2 的绑定纪律；默认全局判定不变）。
+        terminalScopeRunId: runId,
+      });
+      if (!claim.accepted) {
+        try { await backend.dispose?.(); } catch { /* best-effort：不掩盖冲突 */ }
+        // 拒绝原因归并到本错误的闭集：锁内已是终态（不论 rejection 是
+        // first_terminal_wins，还是新落终态同时撞上 expectedLastSeq）→ terminal；
+        // 否则是转录在证明之后长过（普通事件）→ observed_seq_changed。
+        const conflictReason = claim.rejection?.reason === "observed_seq_changed"
+          && !TERMINAL_STATES.includes(claim.state)
+          ? "observed_seq_changed"
+          : "terminal";
+        throw new ResumeClaimConflictError(conflictReason, { runId });
+      }
       // 重新 spawn 新进程
       // TD-223：spawn 失败（ENOENT 等）时 backend 已创建的临时文件工件（native
       // OAuth 隔离目录在 super.spawn 之前落盘）就地 dispose——resume 路径此时还没
@@ -2708,53 +2968,73 @@ export class RunManager {
         try { await backend.dispose?.(); } catch { /* best-effort：不掩盖原错误 */ }
         throw error;
       }
-      await transcript.append("run.rerun", {
-        originalSessionId,
-        newSessionId: newResult.backendSessionId,
-        reason: "replay",
-        // 重放换了进程：stop 的击杀目标随之更新（TD-265；见 runStop 的目标解析）。
-        ...(Number.isInteger(newResult.hostPid) && newResult.hostPid > 0 ? { hostPid: newResult.hostPid } : {}),
-      });
-      await this._transition(transcript, state, "submitted", STATE_CHANGE_REASON.replay_respawned);
-      const run = new Run({
-        runId,
-        agentId: transcript.context.agentId,
-        agent,
-        backend,
-        handle: newResult,
-        transcript,
-        result: newResult,
-        config: this.config,
-        onRemove: () => this.activeRuns.delete(runId),
-        initialState: "submitted",
-        // TD-223：resume 重建的 Run 此前不带 cleanup（resume 不建 worktree）——
-        // 组合 dispose 包装，让重放 run 终态同样回收 backend 临时文件工件。
-        cleanup: composeBackendDispose(null, backend),
-        ...(deliveryContext ? { effectiveCwd: deliveryContext.worktreePath } : {}),
-        // TD-262（0063）：ephemeral 只读轮的延迟释放恢复（终态停止确认后放树+
-        // 零独有分支回收——与 start 路径同款语义）；决定 0102：私有克隆的形态
-        // 与基点一并恢复。
-        ...(ephemeralWorktree ? {
-          deferredWorktreeRelease: ephemeralWorktree,
-          effectiveCwd: ephemeralWorktree,
-          ...(ephemeralCloneForm
-            ? { deferredWorktreeForm: ephemeralCloneForm, deferredWorktreeBaseCommit: ephemeralCloneBaseCommit }
-            : {}),
-        } : {}),
-        // 只读 persistent 树（复用轮）的执行位置=那棵树（无 deferred 释放在场）。
-        ...(readOnlyWorktree && !ephemeralWorktree ? { effectiveCwd: readOnlyWorktree } : {}),
-        // 只读声明是本 run 自己的持久化事实——重建的 Run 照实透传（此前漏传，
-        // TD-150 豁免与合成事件序列在 resume 轮看不到声明）。
-        readOnlyDeclared: resumeReadOnlyDeclared,
-        scorecardRules: resumeScorecardRules,
-        deliveryContext,
-        packageDeliveryFn: this.packageDeliveryFn,
-        verifyDeliveryFn: this.verifyDeliveryFn,
-        runsRoot: dir,
-      });
-      this.activeRuns.set(runId, run);
-      this._ensureSigintHandler();
-      return run;
+      // TD-377：spawn 之后到 Run 建好之间没有可接受失败的分支。run.rerun 用
+      // "未终态才写"的原子追加：认领之后、rerun 之前有人写了终态（典型是 stop
+      // 照旧 pid 认领了 aborted）→ 被拒。被拒或任何后续抛错都先清理新进程
+      // （abort + 核验 + dispose，见 _abandonResumeSpawn）再抛。
+      // 只读树 / ephemeral 树不在这里释放——留给 `wao worktree reclaim`：清理
+      // 冲突不得删掉另一写入者可能仍引用的树（证据与所有权都在那边）。
+      try {
+        const rerunAppend = await transcript.appendUnlessTerminal("run.rerun", {
+          originalSessionId,
+          newSessionId: newResult.backendSessionId,
+          reason: "replay",
+          // 重放换了进程：stop 的击杀目标随之更新（TD-265；见 runStop 的目标解析）。
+          ...(Number.isInteger(newResult.hostPid) && newResult.hostPid > 0 ? { hostPid: newResult.hostPid } : {}),
+        });
+        if (!rerunAppend.accepted) {
+          throw new ResumeClaimConflictError("rerun_rejected", { runId });
+        }
+        const run = new Run({
+          runId,
+          agentId: transcript.context.agentId,
+          agent,
+          backend,
+          handle: newResult,
+          transcript,
+          result: newResult,
+          config: this.config,
+          onRemove: () => this.activeRuns.delete(runId),
+          initialState: "submitted",
+          // TD-223：resume 重建的 Run 此前不带 cleanup（resume 不建 worktree）——
+          // 组合 dispose 包装，让重放 run 终态同样回收 backend 临时文件工件。
+          cleanup: composeBackendDispose(null, backend),
+          ...(deliveryContext ? { effectiveCwd: deliveryContext.worktreePath } : {}),
+          // TD-262（0063）：ephemeral 只读轮的延迟释放恢复（终态停止确认后放树+
+          // 零独有分支回收——与 start 路径同款语义）；决定 0102：私有克隆的形态
+          // 与基点一并恢复。
+          ...(ephemeralWorktree ? {
+            deferredWorktreeRelease: ephemeralWorktree,
+            effectiveCwd: ephemeralWorktree,
+            ...(ephemeralCloneForm
+              ? { deferredWorktreeForm: ephemeralCloneForm, deferredWorktreeBaseCommit: ephemeralCloneBaseCommit }
+              : {}),
+          } : {}),
+          // 只读 persistent 树（复用轮）的执行位置=那棵树（无 deferred 释放在场）。
+          ...(readOnlyWorktree && !ephemeralWorktree ? { effectiveCwd: readOnlyWorktree } : {}),
+          // 只读声明是本 run 自己的持久化事实——重建的 Run 照实透传（此前漏传，
+          // TD-150 豁免与合成事件序列在 resume 轮看不到声明）。
+          readOnlyDeclared: resumeReadOnlyDeclared,
+          scorecardRules: resumeScorecardRules,
+          deliveryContext,
+          packageDeliveryFn: this.packageDeliveryFn,
+          verifyDeliveryFn: this.verifyDeliveryFn,
+          runsRoot: dir,
+        });
+        this.activeRuns.set(runId, run);
+        this._ensureSigintHandler();
+        return run;
+      } catch (error) {
+        const detail = error instanceof ResumeClaimConflictError ? error.reason : "post_spawn_error";
+        await _abandonResumeSpawn({
+          transcript,
+          backend,
+          newResult,
+          detail,
+          serveProbeDeadlineMs: this.resumeCleanupProbeDeadlineMs,
+        });
+        throw error;
+      }
     }
 
     // WAO resumes by replay only. Every production backend gets there (kimi-web,

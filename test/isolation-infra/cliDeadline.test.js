@@ -203,6 +203,52 @@ test("TD-151 resume 钉(c): 终态 run 不带 --wait → 本地拒绝形状，�
   }
 });
 
+test("TD-377 resume --wait 钉: 认领冲突 → 打印具名冲突 JSON（resumed:false + 闭集 detail），不抛错", async () => {
+  const dir = await mkdtemp(join(os.tmpdir(), "wao-td377-cli-"));
+  const originalLog = console.log;
+  const printed = [];
+  console.log = (s) => printed.push(String(s));
+  try {
+    const runId = "run_td377_cli_conflict";
+    const transcript = new JsonlTranscript(join(dir, `${runId}.jsonl`), {
+      runId, agentId: "w",
+    });
+    await transcript.append("run.started", { backend: "claude-code", cwd: dir });
+    await transcript.append("session.created", { backendSessionId: "proc_cli_old" });
+    await transcript.append("prompt.sent", { prompt: "resume me" });
+    await transcript.transitionState("pending", "submitted", STATE_CHANGE_REASON.spawned);
+    // 读与认领之间转录长过（普通事件）→ 认领被拒 = observed_seq_changed。
+    const backend = {
+      replayByRespawn: true,
+      async preflightInvocation() {
+        const writer = new JsonlTranscript(join(dir, `${runId}.jsonl`), { runId, agentId: "w" });
+        await writer.append("run.event", { kind: "command", command: "echo x" });
+      },
+      async spawn() { throw new Error("must not spawn after a rejected claim"); },
+    };
+    await resumeCommand([runId, "--wait", "--run-dir", dir], {
+      runDir: dir,
+      registry: "x",
+      lanesDocFn: () => ({ ok: true, path: "<fixture>", sha256: "a".repeat(64), lanes: [], issues: [], rolesHint: [] }),
+      readRegistry: async () => ({
+        getAgent(id) { return { id, backend: "claude-code", cwd: dir }; },
+        listAgents() { return []; },
+      }),
+      backendFor: () => backend,
+    });
+    const parsed = JSON.parse(printed.filter((line) => line.trimStart().startsWith("{")).at(-1));
+    assert.deepEqual(parsed, {
+      runId,
+      resumed: false,
+      reason: "resume_claim_conflict",
+      detail: "observed_seq_changed",
+    });
+  } finally {
+    console.log = originalLog;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("TD-151 resume 挂起脸钉(b): 真子进程——CLI 在 resume 委托后立即退出（不挂起）", async () => {
   const dir = await mkdtemp(join(os.tmpdir(), "wao-td151-clifork-"));
   try {

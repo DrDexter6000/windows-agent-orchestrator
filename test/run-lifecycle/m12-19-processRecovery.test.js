@@ -201,6 +201,20 @@ test("A2: terminal state → ineligible", () => {
   assert.equal(classifyProcessMissingCandidate(events, RUN_ID).eligible, false);
 });
 
+// TD-377：续跑过的运行不是新孤儿——session.created 的 proc_<pid> 已经不是承载
+// 运行的进程；旧判据会证明"错的进程"已死。必须先 runs settle（认 rerun 的新
+// 进程），settle 之后终态 failed 走 classifyRecoveryCandidate 的历史 rerun 路径。
+test("A2b (TD-377): 有 run.rerun 或 resume_claimed 认领 → 不合格", () => {
+  const rerun = [...baseOrphanFixture(), ev("run.rerun", {
+    originalSessionId: `proc_${CHILD_PID}`, newSessionId: "proc_71002", reason: "replay",
+  })];
+  assert.equal(classifyProcessMissingCandidate(rerun, RUN_ID).eligible, false, "run.rerun 在场");
+  const claimed = [...baseOrphanFixture(), ev("run.state_change", {
+    from: "running", to: "submitted", reason: "resume_claimed",
+  })];
+  assert.equal(classifyProcessMissingCandidate(claimed, RUN_ID).eligible, false, "resume_claimed 认领在场");
+});
+
 test("A3: delivery not requested → ineligible", () => {
   const events = baseOrphanFixtureNoRequest();
   assert.equal(classifyProcessMissingCandidate(events, RUN_ID).eligible, false);
@@ -855,7 +869,7 @@ test("G4: first-terminal-wins — a concurrent completed winner rejects packagin
         transcriptFactory: factoryRacingCompleted,
         nowFn: NOW, isAliveFn: deadProbe, ownerLeaseReader: missingLease,
       }),
-      /concurrent terminal state is not recovery-eligible|must be failed/i,
+      /the transcript changed after the proof began|concurrent terminal state is not recovery-eligible|must be failed/i,
     );
     // No delivery_created / no commit on the loser path.
     const events = await readTranscript(filePath);

@@ -777,6 +777,44 @@ test("0069-S5（会审 sol）: 位置在范围内但不是该运行的任何一�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("0069-TD377: 位置之后出现续跑认领（resume_claimed）→ 前置 target_changed 零击杀；认领在位置之前则放行", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-0069-td377-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_0069_td377";
+    const tp = join(dir, `${runId}.jsonl`);
+    const t = new JsonlTranscript(tp, { runId, agentId: "a" });
+    await t.append("run.started", { backend: "claude-code" });
+    await t.append("run.background_submitted", { background: true, cwd: dir });
+    await t.append("session.created", { backend: "process", backendSessionId: "proc_65432" });
+    await t.transitionState(null, "pending", "created");
+    await t.transitionState("pending", "submitted", "spawned");
+    await t.transitionState("submitted", "running", "first_event");
+    const seqBeforeClaim = (await readTranscript(tp)).at(-1).seq;
+    await t.transitionState("running", "submitted", "resume_claimed");
+    const claimSeq = (await readTranscript(tp)).at(-1).seq;
+    const { stopRun } = await import("../../src/application/runStop.js");
+    const spy = killSpy();
+    const attempt = (observedSeq) => stopRun({
+      runId, runDir: dir, authorizedWorkspaceRoot: dir,
+      justification: { reason: TEST_STOP_REASON, observedSeq }, deps: spy.deps(),
+    });
+
+    // 正面：Lead 看到的位置在认领之前 → 前置 target_changed（零事件、零击杀）。
+    const rejected = await attempt(seqBeforeClaim);
+    assert.equal(rejected.preconditionFailed, "target_changed", "续跑认领也算停止目标变化");
+    assert.equal(rejected.sideEffectAttempted, false);
+    assert.deepEqual(spy.killed, []);
+    assert.equal((await readTranscript(tp)).some((e) => e.type === "run.state_change_rejected"), false,
+      "前置拒绝零事件（连审计都不写）");
+
+    // 反面：Lead 看到的位置在认领之后（最新）→ 放行并击杀。
+    const ok = await attempt(claimSeq);
+    assert.equal(ok.terminalAccepted, true);
+    assert.deepEqual(spy.killed, [65432]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("0069-S6（会审 sol）: 看到的位置之后运行被重放过 → target_changed，不论过去多久；重新看过后通过并击杀新进程", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-0069-s6-"));
   try {

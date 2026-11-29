@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -131,5 +131,180 @@ test("SEQ-04: observed_seq_changed 拒绝也同批写 attemptEvents（无论成�
     const after = await readTranscript(tp);
     assert.ok(!after.some((e) => e.type === "run.state_change" && e.to === "failed"), "终态仍不写");
     assert.ok(after.some((e) => e.type === "run.stop_requested"), "attempt 事实落盘");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── TD-377：targetSinceSeq（stop 的锁内目标校验）与"未终态才写"原语 ──────────
+
+async function seedSubmitted(tp, runId) {
+  const t = await seedPending(tp, runId);
+  await t.transitionState("pending", "submitted", "spawned");
+  return readTranscript(tp);
+}
+
+// 两个独立用例（各自只注入一种事件）：任一判据半边被删，对应那条单独变红——
+// 一条用例同时注入认领 + rerun 会互相掩护。
+async function assertTargetChanged(tp, runId, snapshotSeq, mutate) {
+  await mutate(new JsonlTranscript(tp, { runId, agentId: "a", initialSeq: snapshotSeq }));
+  const t = new JsonlTranscript(tp, { runId, agentId: "a", initialSeq: snapshotSeq });
+  const rejected = await t.transitionState("submitted", "aborted", "stop_requested", {
+    targetSinceSeq: snapshotSeq,
+    attemptEvents: [{ type: "run.stop_requested", payload: { reason: "user" } }],
+  });
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.rejection.reason, "target_changed");
+  assert.equal(rejected.rejection.targetSinceSeq, snapshotSeq);
+  assert.ok(Number.isInteger(rejected.rejection.targetChangedSeq), "拒绝载荷指出换了目标的那个事件");
+  assert.deepEqual(rejected.attempts.map((a) => a.type), ["run.stop_requested"]);
+  const after = await readTranscript(tp);
+  assert.ok(!after.some((e) => e.type === "run.state_change" && e.to === "aborted"), "不写终态");
+  assert.ok(after.some((e) => e.type === "run.state_change_rejected"
+    && e.reason === "target_changed" && e.attemptedReason === "stop_requested"), "拒绝有审计事件");
+  assert.ok(after.some((e) => e.type === "run.stop_requested"), "attempt 事实同批落盘");
+}
+
+test("SEQ-05a (TD-377): targetSinceSeq——快照之后只有 resume_claimed 认领 → target_changed", async () => {
+  const dir = tempDir("wao-seq05a-");
+  try {
+    const tp = join(dir, "run_seq05a.jsonl");
+    const events = await seedSubmitted(tp, "run_seq05a");
+    await assertTargetChanged(tp, "run_seq05a", events.at(-1).seq, (writer) => (
+      writer.transitionState("submitted", "submitted", "resume_claimed")
+    ));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SEQ-05b (TD-377): targetSinceSeq——快照之后只有 run.rerun → target_changed", async () => {
+  const dir = tempDir("wao-seq05b-");
+  try {
+    const tp = join(dir, "run_seq05b.jsonl");
+    const events = await seedSubmitted(tp, "run_seq05b");
+    await assertTargetChanged(tp, "run_seq05b", events.at(-1).seq, (writer) => (
+      writer.append("run.rerun", { originalSessionId: "proc_1", newSessionId: "proc_2" })
+    ));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SEQ-06 (TD-377): targetSinceSeq 接受面——快照之后的普通事件不挡 claim；无续跑事件的快照照常认领", async () => {
+  const dir = tempDir("wao-seq06-");
+  try {
+    const tp = join(dir, "run_seq06.jsonl");
+    const events = await seedSubmitted(tp, "run_seq06");
+    const snapshotSeq = events.at(-1).seq;
+    // 快照之后只多了普通 worker 事件（不是 rerun / 认领）：停止目标没换。
+    const writer = new JsonlTranscript(tp, { runId: "run_seq06", agentId: "a", initialSeq: snapshotSeq });
+    await writer.append("run.event", { kind: "message", role: "assistant" });
+
+    const t = new JsonlTranscript(tp, { runId: "run_seq06", agentId: "a", initialSeq: snapshotSeq });
+    const accepted = await t.transitionState("submitted", "aborted", "stop_requested", {
+      targetSinceSeq: snapshotSeq,
+      factEvents: [{ type: "run.aborted", payload: { reason: "stop_requested" } }],
+    });
+    assert.equal(accepted.accepted, true);
+    assert.equal(accepted.state, "aborted");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SEQ-08 (TD-377): terminalScopeRunId/绑定作用域——外 run 伪造终态不挡认领，本 run 终态照挡", async () => {
+  const dir = tempDir("wao-seq08-");
+  try {
+    const tp = join(dir, "run_seq08.jsonl");
+    await seedSubmitted(tp, "run_seq08");
+    // 外 run 伪终态尾条（无 seq；TD-128 篡改探针形状）。
+    writeFileSync(tp, `${JSON.stringify({
+      ts: new Date().toISOString(), type: "run.state_change",
+      runId: "run_evil", agentId: "a", from: "running", to: "completed", reason: "evil",
+    })}\n`, { encoding: "utf8", flag: "a" });
+    const events = await readTranscript(tp);
+    const scoped = new JsonlTranscript(tp, { runId: "run_seq08", agentId: "a" });
+    const claim = await scoped.transitionState("submitted", "submitted", "resume_claimed", {
+      terminalScopeRunId: "run_seq08",
+    });
+    assert.equal(claim.accepted, true, "外 run 终态不挡本 run 认领（绑定作用域）");
+    const rerun = await scoped.appendUnlessTerminal("run.rerun", {
+      originalSessionId: "proc_1", newSessionId: "proc_2", reason: "replay",
+    });
+    assert.equal(rerun.accepted, true, "外 run 终态不挡本 run 的重放记录（同一绑定纪律）");
+
+    // 本 run 认领终态之后（干净文件，无外 run 行）：两条路都拒。
+    const tp2 = join(dir, "run_seq08b.jsonl");
+    await seedSubmitted(tp2, "run_seq08b");
+    const own = new JsonlTranscript(tp2, { runId: "run_seq08b", agentId: "a" });
+    await own.transitionState("submitted", "aborted", "external_signal");
+    const before = (await readTranscript(tp2)).length;
+    const ownScoped = new JsonlTranscript(tp2, { runId: "run_seq08b", agentId: "a" });
+    const refusedClaim = await ownScoped.transitionState("submitted", "submitted", "resume_claimed", {
+      terminalScopeRunId: "run_seq08b",
+    });
+    assert.equal(refusedClaim.accepted, false, "本 run 终态照样 first-terminal-wins");
+    assert.equal(refusedClaim.state, "aborted");
+    const refusedRerun = await ownScoped.appendUnlessTerminal("run.rerun", {
+      originalSessionId: "proc_1", newSessionId: "proc_3", reason: "replay",
+    });
+    assert.equal(refusedRerun.accepted, false);
+    assert.equal(refusedRerun.state, "aborted");
+    assert.equal((await readTranscript(tp2)).length, before + 1,
+      "认领被拒只落一条审计；未终态才写的原语零写入");
+    assert.equal(events.some((e) => e.type === "run.state_change" && e.to === "completed"), true,
+      "夹具：外 run 终态行确实在文件里");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SEQ-09 (TD-377 续修): 外 run 伪造的 resume_claimed / run.rerun 行不触发 target_changed（runId 过滤）", async () => {
+  const dir = tempDir("wao-seq09-");
+  try {
+    const tp = join(dir, "run_seq09.jsonl");
+    const events = await seedSubmitted(tp, "run_seq09");
+    const snapshotSeq = events.at(-1).seq;
+    // 快照之后：外 run 伪造的"续跑认领 + 重放"行（seq 比快照大——只有 runId
+    // 过滤能挡住它们）。
+    writeFileSync(tp, [
+      JSON.stringify({
+        ts: new Date().toISOString(), type: "run.state_change", seq: snapshotSeq + 1,
+        runId: "run_evil", agentId: "a", from: "submitted", to: "submitted", reason: "resume_claimed",
+      }),
+      JSON.stringify({
+        ts: new Date().toISOString(), type: "run.rerun", seq: snapshotSeq + 2,
+        runId: "run_evil", agentId: "a", originalSessionId: "proc_1", newSessionId: "proc_2", reason: "replay",
+      }),
+    ].join("\n") + "\n", { encoding: "utf8", flag: "a" });
+
+    const t = new JsonlTranscript(tp, { runId: "run_seq09", agentId: "a", initialSeq: snapshotSeq });
+    const accepted = await t.transitionState("submitted", "aborted", "stop_requested", {
+      targetSinceSeq: snapshotSeq,
+      factEvents: [{ type: "run.aborted", payload: { reason: "stop_requested" } }],
+    });
+    assert.equal(accepted.accepted, true, "外 run 的行不得把停止挡成 target_changed");
+    assert.equal(accepted.state, "aborted");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SEQ-07 (TD-377): appendUnlessTerminal——未终态才写；已认领终态 → 不写、返回现有状态", async () => {
+  const dir = tempDir("wao-seq07-");
+  try {
+    const tp = join(dir, "run_seq07.jsonl");
+    await seedSubmitted(tp, "run_seq07");
+
+    // 未终态：写入成功，事件带分配的 seq 与信封。
+    const t1 = new JsonlTranscript(tp, { runId: "run_seq07", agentId: "a" });
+    const written = await t1.appendUnlessTerminal("run.rerun", {
+      originalSessionId: "proc_1", newSessionId: "proc_2", reason: "replay",
+    });
+    assert.equal(written.accepted, true);
+    assert.equal(written.event.type, "run.rerun");
+    assert.ok(Number.isInteger(written.event.seq));
+    assert.equal(written.event.runId, "run_seq07");
+
+    // 别人先认领终态 → 原语不写，如实返回现有状态。
+    const terminalWriter = new JsonlTranscript(tp, { runId: "run_seq07", agentId: "a" });
+    await terminalWriter.transitionState("submitted", "aborted", "external_signal");
+    const before = (await readTranscript(tp)).length;
+    const t2 = new JsonlTranscript(tp, { runId: "run_seq07", agentId: "a" });
+    const refused = await t2.appendUnlessTerminal("run.rerun", { originalSessionId: "proc_1", newSessionId: "proc_3", reason: "replay" });
+    assert.equal(refused.accepted, false);
+    assert.equal(refused.state, "aborted");
+    const after = await readTranscript(tp);
+    assert.equal(after.length, before, "拒绝路径零写入");
+    assert.equal(after.filter((e) => e.type === "run.rerun").length, 1, "没有第二条 rerun");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

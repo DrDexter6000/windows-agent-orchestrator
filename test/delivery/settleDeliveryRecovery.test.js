@@ -137,6 +137,56 @@ test("RECOV-1: 带合同的运行先经 runs settle 结算、再显式 repackage
   } finally { await cleanupDir(repo); await cleanupDir(runDir); }
 });
 
+// TD-377：续跑过（认领 + run.rerun）的交付运行——settle 的会话锚认 rerun 的新
+// 进程，settle 之后的 repackage 路径接受历史 rerun（终态 failed/process_missing
+// 的恢复分类不看续跑历史）；全链仍可用。
+test("RECOV-4 (TD-377): 带 rerun/认领历史的运行——settle 认新进程，settle → repackage 全链可用", async () => {
+  const { repo, baseCommit } = await makeRepo("settle-recov4-");
+  const runDir = await mkdtemp(join(tmpdir(), "settle-recov4-runs-"));
+  try {
+    const worktreePath = makeLinkedWorktree(repo, RUN_ID);
+    await writeFile(join(worktreePath, "src", "a.js"), "const a = 2;\n");
+    const filePath = seedTranscript(runDir, RUN_ID, [
+      { type: "run.background_submitted", cwd: repo, deliveryRequested: true },
+      {
+        type: "run.started", backend: "claude-code", cwd: repo,
+        worktreePath, worktreeBranch: `wao/${RUN_ID}`,
+        delivery: { mode: "git_commit_v1", baseCommit, allowedPaths: ["src"], verificationCommands: ["npm test"] },
+      },
+      { type: "session.created", backend: "process", backendSessionId: "proc_999999" },
+      { type: "run.state_change", from: null, to: "pending", reason: "background_spawned" },
+      { type: "run.state_change", from: "pending", to: "running", reason: "first_event" },
+      // 续跑认领 + 重放记录（新进程；settle 的门 5 必须取它而不是旧 session.created）。
+      { type: "run.state_change", from: "running", to: "submitted", reason: "resume_claimed" },
+      { type: "run.rerun", originalSessionId: "proc_999999", newSessionId: "proc_999998", reason: "replay" },
+    ]);
+
+    const settled = await settleRun({
+      runId: RUN_ID, runDir,
+      reasonText: "续跑进程与 runner 都已不在，转录无终态记录。",
+      apply: true,
+      deps: settlePassDeps,
+    });
+    assert.equal(settled.settled, true, "续跑历史不影响 settle（会话锚取 rerun）");
+    assert.equal(settled.sessionShape, "process_session");
+
+    const events = await readTranscript(filePath);
+    assert.equal(classifyRecoveryCandidate(events, RUN_ID), "process_missing");
+
+    const result = await runDeliveryRepackage({
+      runId: RUN_ID, runDir, allowedPaths: ["src"],
+      authorizedWorkspaceRoot: repo,
+      resolveDeliveryCommitFn: resolveDeliveryCommit,
+      verifyDeliveryFn: passedVerifier,
+      computeInventoryFn: computeCandidateInventory,
+      nowFn: () => 100000, isAliveFn: deadProbe, ownerLeaseReader: missingLease,
+    });
+    assert.match(result.deliveryCommit, /^[0-9a-f]{40}$/);
+    assert.equal(result.recoveryKind, "process_missing", "settle 之后的 repackage 接受历史 rerun");
+    assert.equal(result.verificationStatus, "passed");
+  } finally { await cleanupDir(repo); await cleanupDir(runDir); }
+});
+
 test("RECOV-2: 无合同运行（runner 在 run.started 前死亡）结算后不是恢复候选", async () => {
   const { repo } = await makeRepo("settle-recov2-");
   const runDir = await mkdtemp(join(tmpdir(), "settle-recov2-runs-"));

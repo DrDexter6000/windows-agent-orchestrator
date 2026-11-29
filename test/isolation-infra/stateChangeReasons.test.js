@@ -32,6 +32,7 @@ import { dirname, join } from "node:path";
 import {
   STATE_CHANGE_REASONS,
   STATE_CHANGE_REASON,
+  LEGACY_STATE_CHANGE_REASONS,
   BACKEND_RECOVERY_REASONS,
   PROCESS_MISSING_RECOVERY_REASON,
 } from "../../src/transcript.js";
@@ -53,7 +54,8 @@ const FROZEN_MEMBERS = [
   "created",
   "background_spawned",
   "spawned",
-  "replay_respawned",
+  // TD-377：resume 起进程之前原子认领 → submitted（替代已退役的 replay_respawned）
+  "resume_claimed",
   "first_event",
   "first_message",
   // 终态 completed
@@ -217,4 +219,46 @@ test("stateChangeReasons: 生产者文件不得以裸字符串字面量作为转
       `${rel} 的 reason 默认参回退为字面量——默认值必须引用 STATE_CHANGE_REASON`,
     );
   }
+});
+
+// ── 守卫 9：TD-377 续修——读侧历史 reason 白名单 ────────────────────────────
+// 这三值是第 162a/162b 批移出写侧闭集的历史成员；旧转录照读（投影不得变 null），
+// 但生产写入不得引用它们。读侧白名单 = 写侧闭集 ∪ 本集合。
+test("stateChangeReasons: LEGACY_STATE_CHANGE_REASONS 只供读侧、与写侧闭集不相交", () => {
+  assert.ok(Object.isFrozen(LEGACY_STATE_CHANGE_REASONS), "旧值清单必须冻结");
+  assert.deepEqual([...LEGACY_STATE_CHANGE_REASONS].sort(), ["daemon_stop", "ipc_stop", "replay_respawned"]);
+  for (const legacy of LEGACY_STATE_CHANGE_REASONS) {
+    assert.equal(STATE_CHANGE_REASONS.includes(legacy), false, `${legacy} 不得回到写侧闭集`);
+  }
+  const ownerActivity = read("src/application/ownerWorkerActivity.js");
+  assert.ok(
+    ownerActivity.includes("LEGACY_STATE_CHANGE_REASONS"),
+    "ownerWorkerActivity 的 STATE 投影必须用 写侧闭集 ∪ 旧值 的白名单",
+  );
+});
+
+// resume_claimed 是唯一写入 resume 认领的生产者成员；旧成员 replay_respawned
+// 已退役（读侧不校验取值，旧转录照读）。生产写入点必须经引用视图，不得回潮为
+// 裸字符串；消费点（processRecovery 的资格判定）同样经引用视图比较。
+test("stateChangeReasons: TD-377 resume_claimed 只在 SSOT 里以字面量出现，生产读写都走引用视图", () => {
+  assert.ok(STATE_CHANGE_REASONS.includes("resume_claimed"));
+  assert.equal(STATE_CHANGE_REASONS.includes("replay_respawned"), false, "replay_respawned 已退出写侧闭集");
+  const writer = read("src/runManager.js");
+  assert.ok(
+    writer.includes("STATE_CHANGE_REASON.resume_claimed"),
+    "RunManager.resume 必须经 STATE_CHANGE_REASON.resume_claimed 认领（不写字面量）",
+  );
+  assert.ok(
+    !writer.includes('"resume_claimed"') && !writer.includes("'resume_claimed'"),
+    "runManager.js 不得出现裸字面量 resume_claimed",
+  );
+  const reader = read("src/application/processRecovery.js");
+  assert.ok(
+    reader.includes("STATE_CHANGE_REASON.resume_claimed"),
+    "processRecovery 的续跑资格判定必须经 STATE_CHANGE_REASON.resume_claimed 比较",
+  );
+  assert.ok(
+    !reader.includes('=== "resume_claimed"') && !reader.includes("=== 'resume_claimed'"),
+    "processRecovery 不得回退为裸字面量 === resume_claimed",
+  );
 });

@@ -298,6 +298,73 @@ test("MCP-08 (B92): deepseek-acp 无 hostPid 的非终态运行——结构化�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// TD-377：停止目标校验的两种拒绝面文案——前置（零事件）与锁内（有拒绝审计）
+// 必须分开写，语义如实。
+test("MCP-09 (TD-377): 前置 target_changed 文案——位置之后有续跑认领/重放，重看状态再决定", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mcp-09-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_mcp09";
+    await seedRun(dir, runId, dir);
+    const args = stopProof(dir, runId);
+    // 位置之后运行被重放：调用方快照过时 → 前置 target_changed（零事件、零副作用）。
+    const t = new JsonlTranscript(join(dir, `${runId}.jsonl`), { runId, agentId: "a" });
+    await t.append("run.rerun", { originalSessionId: "proc_99999", newSessionId: "proc_99998" });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir: dir, workspaceRoot: dir });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({
+        name: "run_stop",
+        arguments: { runId, expectedWorkspaceRoot: dir, ...args },
+      });
+      assert.equal(res.isError, true);
+      const text = res.content?.[0]?.text ?? "";
+      assert.match(text, /gained a resume claim or a replay/, "如实表述：认领或重放，而不是只说重放");
+      assert.match(text, /stop target may already be a process you have not looked at/);
+      assert.match(text, /Re-read run_activity/, "重看状态再决定");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("MCP-10 (TD-377): 锁内 targetChangedUnderLock → 固定文案说明已写拒绝审计、零终态、零击杀", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mcp-10-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_mcp10";
+    await seedRun(dir, runId, dir);
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      // 服务层锁内拒绝的返回形状（审计已由 transitionState 落盘）。
+      stopRunFn: async () => ({
+        runId,
+        targetChangedUnderLock: true,
+        terminalAccepted: false,
+        terminalState: "running",
+        sideEffectAttempted: false,
+        stopVerified: null,
+      }),
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({
+        name: "run_stop",
+        arguments: { runId, expectedWorkspaceRoot: dir, ...stopProof(dir, runId) },
+      });
+      assert.equal(res.isError, true);
+      const text = res.content?.[0]?.text ?? "";
+      assert.match(text, /run\.state_change_rejected/, "说明拒绝审计已写");
+      assert.match(text, /no terminal state was claimed and nothing was killed/, "零终态、零击杀");
+      assert.match(text, /stop target may have changed/);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("MCP-06: annotations — destructiveHint true, idempotentHint false", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mcp-06-"));
   try {

@@ -1181,6 +1181,118 @@ test("M12-1S2-CREATED-VERIFY-THROWS-ORPHAN: process_missing retry does NOT re-pa
   }
 });
 
+test("TD-377: 非终态 process_missing 结算写终态带 expectedLastSeq；证明后被续跑认领先行 → 拒绝且不写终态", async () => {
+  {
+    const { repo, runDir } = await setupOrphanScenario("td377-orphan-");
+    try {
+      const beforeSettle = await readEvents(runDir);
+      const expectedLastSeq = Math.max(...beforeSettle.map((e) => e.seq));
+      const seen = [];
+      const recordingFactory = async (filePath, context) => {
+        const t = new JsonlTranscript(filePath, context);
+        const real = t.transitionState.bind(t);
+        t.transitionState = async (from, to, reason, options) => {
+          seen.push({ from, to, reason, options: { ...options }, initialSeq: context.initialSeq });
+          return real(from, to, reason, options);
+        };
+        return t;
+      };
+      const result = await runDeliveryRepackage({
+        runId: RUN_ID, runDir, allowedPaths: ["src"], authorizedWorkspaceRoot: repo,
+        resolveDeliveryCommitFn: resolveDeliveryCommit, verifyDeliveryFn: passedVerifier,
+        computeInventoryFn: computeCandidateInventory,
+        nowFn: NOW, isAliveFn: deadProbe, ownerLeaseReader: missingLease,
+        transcriptFactory: recordingFactory,
+      });
+      assert.equal(result.recoveryKind, "process_missing");
+      const settlement = seen.find((s) => s.to === "failed");
+      assert.ok(settlement, "非终态路径确实写了终态");
+      assert.equal(settlement.reason, "process_missing");
+      assert.equal(settlement.options.expectedLastSeq, expectedLastSeq,
+        "写终态带证明开始时读到的最后 seq");
+      assert.equal(settlement.initialSeq, expectedLastSeq, "与 transcript 构造的 initialSeq 同值");
+    } finally { await cleanupDir(repo); await cleanupDir(runDir); }
+  }
+
+  // 证明开始之后、锁内写入之前，一次续跑认领落盘 → expectedLastSeq 不符 →
+  // 不写终态、不打包，按既有并发终态不可恢复拒绝。
+  {
+    const { repo, runDir } = await setupOrphanScenario("td377-orphan-race-");
+    try {
+      let injected = false;
+      const racingFactory = async (filePath, context) => {
+        const t = new JsonlTranscript(filePath, context);
+        const real = t.transitionState.bind(t);
+        t.transitionState = async (from, to, reason, options) => {
+          if (!injected && to === "failed") {
+            injected = true;
+            const writer = new JsonlTranscript(filePath, {
+              runId: RUN_ID, agentId: AGENT_ID, initialSeq: options?.expectedLastSeq ?? 0,
+            });
+            await writer.transitionState("running", "submitted", "resume_claimed");
+          }
+          return real(from, to, reason, options);
+        };
+        return t;
+      };
+      const codeAndMessage = (err) => err instanceof RepackageRejectionError
+        && err.code === "concurrent_terminal_ineligible"
+        && /the transcript changed after the proof began/.test(err.message);
+      await assert.rejects(() => runDeliveryRepackage({
+        runId: RUN_ID, runDir, allowedPaths: ["src"], authorizedWorkspaceRoot: repo,
+        resolveDeliveryCommitFn: resolveDeliveryCommit, verifyDeliveryFn: passedVerifier,
+        computeInventoryFn: computeCandidateInventory,
+        nowFn: NOW, isAliveFn: deadProbe, ownerLeaseReader: missingLease,
+        transcriptFactory: racingFactory,
+      }), codeAndMessage, "码不变；文字如实说转录变了（不是并发终态）");
+      assert.equal(injected, true, "夹具：认领在结算写入前落盘");
+      const after = await readEvents(runDir);
+      assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "failed"), false,
+        "证明作废 → 不写终态");
+      assert.ok(after.some((e) => e.type === "run.state_change_rejected"
+        && e.reason === "observed_seq_changed"), "拒绝审计落盘");
+    } finally { await cleanupDir(repo); await cleanupDir(runDir); }
+  }
+
+  // 对照：锁内确实已有不可恢复的终态——用**真实** transitionState 让并发完成赢下
+  // （不是桩），拒因文案必须说终态。
+  {
+    const { repo, runDir } = await setupOrphanScenario("td377-orphan-terminal-");
+    try {
+      const terminalFactory = async (filePath, context) => {
+        const t = new JsonlTranscript(filePath, context);
+        const real = t.transitionState.bind(t);
+        let raced = false;
+        t.transitionState = async (from, to, reason, options) => {
+          if (!raced) {
+            raced = true;
+            const winner = new JsonlTranscript(filePath, { runId: RUN_ID, agentId: AGENT_ID });
+            const won = await winner.transitionState("running", "completed", "concurrent_winner");
+            assert.equal(won.accepted, true, "夹具：真实并发终态赢下");
+          }
+          return real(from, to, reason, options);
+        };
+        return t;
+      };
+      await assert.rejects(() => runDeliveryRepackage({
+        runId: RUN_ID, runDir, allowedPaths: ["src"], authorizedWorkspaceRoot: repo,
+        resolveDeliveryCommitFn: resolveDeliveryCommit, verifyDeliveryFn: passedVerifier,
+        computeInventoryFn: computeCandidateInventory,
+        nowFn: NOW, isAliveFn: deadProbe, ownerLeaseReader: missingLease,
+        transcriptFactory: terminalFactory,
+      }), (err) => err instanceof RepackageRejectionError
+        && err.code === "concurrent_terminal_ineligible"
+        && /a concurrent terminal state is not recovery-eligible/.test(err.message),
+      "重读后已是终态 → 说终态（不是'转录变了'）");
+      const after = await readEvents(runDir);
+      assert.equal(after.filter((e) => e.type === "run.state_change" && e.to === "completed").length, 1,
+        "真实的并发终态在案");
+      assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "failed"), false,
+        "输家不写 failed 终态");
+    } finally { await cleanupDir(repo); await cleanupDir(runDir); }
+  }
+});
+
 test("M12-1S2-VERIFY-APPEND-FAIL: retry records outcome without re-packaging; exactly one outcome", async () => {
   const { repo, runDir, worktreePath } = await setupDisallowedScenario();
   try {

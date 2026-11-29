@@ -69,10 +69,18 @@ export async function stopCommand(args, config, deps = {}) {
     const why = {
       reason_required: `--reason 需要 ${STOP_REASON_MIN_LEN}–${STOP_REASON_MAX_LEN} 个字符`,
       observation_unknown: "--observed-seq 不是这个运行转录里的位置",
-      target_changed: "你看到的位置之后这个运行被重放过，停止目标已经换成新的进程",
+      target_changed: "你看到的位置之后这个运行有了续跑认领或重放，停止目标可能已经换了；重新看状态再决定",
       observation_stale: `worker 在你看到的位置之后又有了动作，且已过去超过 ${STOP_OBSERVATION_MAX_AGE_SECONDS / 60} 分钟（${result.newerEventCount} 条新事件）`,
     }[result.preconditionFailed] ?? result.preconditionFailed;
     throw new Error(`stop 未执行（零副作用）：${why}。${protocol}`);
+  }
+  // TD-377：锁内目标校验拒绝——快照读取时还新鲜，是认领前读到了并发写入。
+  // 与上面的前置拒绝分开：这里已经写了一条拒绝审计，但没有认领终态、没有击杀。
+  if (result.targetChangedUnderLock) {
+    throw new Error(
+      `stop 未执行（未认领终态、未击杀；转录已写 run.state_change_rejected 拒绝审计）：`
+      + `你看到的位置之后这个运行有了续跑认领或重放，停止目标可能已经换了；重新看状态再决定。${protocol}`,
+    );
   }
 
   // Convert structured result to backward-compatible CLI JSON

@@ -21,7 +21,7 @@
 // 以 detached 形状持有续跑 worker（修复 TD-148 姊妹脸 (a)：CLI 进程被 ref'd 子管道
 // 吊住静默挂起），runner 驱动续跑到自然终态。
 
-import { RunManager } from "./runManager.js";
+import { RunManager, ResumeClaimConflictError } from "./runManager.js";
 import { backendFor } from "./backends/factory.js";
 import { getWaoCliPath } from "./waoCliPath.js";
 import { readRegistry } from "./registry.js";
@@ -590,6 +590,17 @@ export async function runResumeBackground(opts = {}) {
   } catch (e) {
     clearInterval(heartbeatTimer);
     clearOwner(runDir, runId);
+    // TD-377：认领冲突是具名竞争结果，不是 resume 失败——不写 run.error（拒绝
+    // 审计已在转录里：run.state_change_rejected / attemptedReason=resume_claimed）。
+    // 调用方拿到 detail 的闭集 reason，活动状态不变。
+    if (e instanceof ResumeClaimConflictError) {
+      return {
+        runId,
+        resumed: false,
+        reason: "resume_claim_conflict",
+        detail: e.reason,
+      };
+    }
     // b158a 修复一/二：持久失败记录带具名原因码（不写异常原文/路径/配置值——
     // 只从固定形状的消息里取闭集代码，其余归 resume_exception）；追加用原运行的
     // 已绑定席位（appendDurableResumeFailure 内部取 canonical agentId）。

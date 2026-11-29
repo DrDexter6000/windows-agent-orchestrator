@@ -3412,11 +3412,21 @@ const RUN_STOP_PRECONDITION_TEXT = Object.freeze({
     "run_stop rejected, no side effect: the worker produced events after your observation more than "
     + `${STOP_OBSERVATION_MAX_AGE_SECONDS / 60} minutes ago. Re-read run_activity, decide again, and pass the seq of its newest entry.`,
   target_changed:
-    "run_stop rejected, no side effect: the run was re-spawned after your observation, so the stop target is a "
-    + "process you have not looked at. Re-read run_activity, decide again, and pass the seq of its newest entry.",
+    "run_stop rejected, no side effect: after the position you observed, this run gained a resume claim or a "
+    + "replay, so the stop target may already be a process you have not looked at. Re-read run_activity, "
+    + "decide again, and pass the seq of its newest entry.",
   reason_required: "run_stop rejected, no side effect: reason is required.",
   observation_required: "run_stop rejected, no side effect: observedSeq is required.",
 });
+
+// TD-377：锁内目标校验拒绝（服务层 targetChangedUnderLock）的固定文案。与上面的
+// 前置拒绝分开——快照读取时还新鲜，是认领前锁内读到了并发写入；拒绝审计已落盘，
+// 但仍没有认领终态、没有击杀。不回显 runId/路径/转录内容。
+const RUN_STOP_TARGET_CHANGED_UNDER_LOCK_TEXT =
+  "run_stop not executed: after the position you observed, this run gained a resume claim or a replay, so the "
+  + "stop target may have changed. A rejection audit (run.state_change_rejected) was appended to the run's "
+  + "transcript; no terminal state was claimed and nothing was killed. Re-read run_activity, decide again, and "
+  + "pass the seq of its newest entry.";
 
 const RUN_STOP_ANNOTATIONS = {
   readOnlyHint: false,
@@ -6776,6 +6786,14 @@ export function createWaoMcpServer({
               type: "text",
               text: RUN_STOP_PRECONDITION_TEXT[result.preconditionFailed] ?? RUN_STOP_PRECONDITION_TEXT.observation_unknown,
             }],
+          };
+        }
+        // TD-377：锁内目标校验拒绝——零终态认领、零击杀，但拒绝审计已落盘；
+        // 与上面的前置拒绝分开给固定文案。
+        if (result.targetChangedUnderLock) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_STOP_TARGET_CHANGED_UNDER_LOCK_TEXT }],
           };
         }
         // b158a 修复一：车道表不可用导致停止目标解析不出——固定文案写原因码并

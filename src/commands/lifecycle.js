@@ -38,7 +38,7 @@ import { printObservationDeadlineNotice } from "./run.js";
 // R12: the per-dispatch override shape SSOT (hosted in runManager.js with the
 // synthesis site). Same import discipline as run.js's validators — one source
 // for the CLI/MCP/start faces, zero drift. Adapters(0)→core(2) is downward.
-import { assertValidModelOverride, assertValidReasoningOverride, isValidModelOverride, isValidReasoningOverride } from "../runManager.js";
+import { assertValidModelOverride, assertValidReasoningOverride, isValidModelOverride, isValidReasoningOverride, ResumeClaimConflictError } from "../runManager.js";
 
 /**
  * R13-C (TD-127 rework): retry's task-text read — the LAST prompt.sent BOUND
@@ -363,12 +363,28 @@ export async function resumeCommand(args, config) {
   }
 
   const manager = newRunManager(config);
-  const run = await manager.resume(runId, {
-    runDir: options.runDir,
-    registry: options.registry,
-    // 前台 resume 的车道表（与 run 命令一样，一次调用读一次）。
-    lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
-  });
+  let run;
+  try {
+    run = await manager.resume(runId, {
+      runDir: options.runDir,
+      registry: options.registry,
+      // 前台 resume 的车道表（与 run 命令一样，一次调用读一次）。
+      lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    });
+  } catch (error) {
+    // TD-377：认领冲突是具名竞争结果，不是失败——原样打印闭集 detail，不写
+    // run.error（拒绝审计已在转录里）。其余抛错保持原样上抛。
+    if (error instanceof ResumeClaimConflictError) {
+      console.log(JSON.stringify({
+        runId,
+        resumed: false,
+        reason: "resume_claim_conflict",
+        detail: error.reason,
+      }));
+      return;
+    }
+    throw error;
+  }
   if (!run) {
     console.log(JSON.stringify({ runId, resumed: false, reason: "terminal or not found" }));
     return;

@@ -184,10 +184,40 @@ function basenameSafe(p) {
   return parts[parts.length - 1] || "";
 }
 
-function describeLastEventMeaning(type) {
-  if (type === "run.stop_verified") return "runtime_quiet_verified";
+function describeLastEventMeaning(type, scope) {
+  if (type === "run.stop_verified") {
+    // TD-377 续修二：续跑清理的新进程可能证明不了已停，而旧目标的核验可能最后
+    // 才落盘。只要绑定作用域里有一条"清理未证明"（path=resume_claim_cleanup 的
+    // run.stop_unverified），且之后没有同一 backendSessionId 的清理
+    // run.stop_verified 抵消它，状态面就取保守值——不把还活着的新进程报成已静默。
+    if (Array.isArray(scope) && hasUnresolvedCleanupUnverified(scope)) {
+      return "runtime_quiet_unverified";
+    }
+    return "runtime_quiet_verified";
+  }
   if (type === "run.stop_unverified") return "runtime_quiet_unverified";
   return null;
+}
+
+/** 清理未证明且未被同一会话的后续清理核验抵消（TD-377 续修二，纯读）。 */
+function hasUnresolvedCleanupUnverified(scope) {
+  for (let i = 0; i < scope.length; i += 1) {
+    const facts = scope[i];
+    if (facts?.type !== "run.stop_unverified" || facts.path !== "resume_claim_cleanup") continue;
+    const sessionId = facts.backendSessionId;
+    let resolved = false;
+    for (let j = i + 1; j < scope.length; j += 1) {
+      const later = scope[j];
+      if (later?.type === "run.stop_verified"
+        && later.path === "resume_claim_cleanup"
+        && later.backendSessionId === sessionId) {
+        resolved = true;
+        break;
+      }
+    }
+    if (!resolved) return true;
+  }
+  return false;
 }
 
 /**
@@ -537,7 +567,8 @@ export async function getRunStatus({
     lastEventTs: last?.ts ?? null,
     // `run.stop_verified` may come from routine terminal cleanup or an explicit
     // Lead stop. The stable meaning is only that the worker runtime is quiet.
-    lastEventMeaning: describeLastEventMeaning(last?.type),
+    // TD-377 续修二：绑定作用域一起传——续跑清理未证明时保守报 unverified。
+    lastEventMeaning: describeLastEventMeaning(last?.type, scope),
     lastActivityEventKind: lastActivity?.kind ?? null,
     observedSeq,
     ...(scorecardSummary ? { scorecardSummary } : {}),

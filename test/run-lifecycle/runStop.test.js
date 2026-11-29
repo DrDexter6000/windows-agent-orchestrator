@@ -103,6 +103,106 @@ test("SVC-01: process winner — one kill, terminal aborted, verified fact", asy
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("TD-377: 旧快照 stop 在认领前被续跑抢先 → 锁内 target_changed、零击杀、有拒绝审计（快照已含 rerun 的回归见 0069-S6）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td377-stop-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_td377_stop_lock";
+    const tp = await seedRunningProcessRun(dir, runId, 71001, dir);
+    const before = await readTranscript(tp);
+    const observedSeq = before.at(-1).seq;
+    const { stopRun } = await import("../../src/application/runStop.js");
+    let killCalls = 0;
+    // 确定性构造并发：stop 选完目标后、认领之前，另一个写入者完成一次续跑
+    // （认领 + run.rerun）。旧实现认领只看调用方快照，会照旧 pid 认领 aborted。
+    const realTransition = JsonlTranscript.prototype.transitionState;
+    let injected = false;
+    JsonlTranscript.prototype.transitionState = async function patched(...args) {
+      if (!injected && this.context?.runId === runId) {
+        injected = true;
+        const writer = new JsonlTranscript(tp, { runId, agentId: "test-agent", initialSeq: observedSeq });
+        await writer.transitionState("running", "submitted", "resume_claimed");
+        await writer.append("run.rerun", { originalSessionId: "proc_71001", newSessionId: "proc_71002" });
+      }
+      return realTransition.apply(this, args);
+    };
+    let result;
+    try {
+      result = await stopRun({
+        runId, runDir: dir, authorizedWorkspaceRoot: dir,
+        justification: { reason: "a real reason for stopping", observedSeq },
+        deps: defaultDeps({ kill: () => { killCalls++; return { called: true, exitCode: 0 }; } }),
+      });
+    } finally {
+      JsonlTranscript.prototype.transitionState = realTransition;
+    }
+    assert.equal(injected, true, "夹具：并发续跑发生在认领之前");
+    assert.equal(result.targetChangedUnderLock, true, "锁内目标校验拒绝（独立结果字段）");
+    assert.equal(result.preconditionFailed, undefined, "不是前置 target_changed（那是零事件的另一形状）");
+    assert.equal(result.terminalAccepted, false);
+    assert.equal(result.sideEffectAttempted, false);
+    assert.equal(result.stopVerified, null);
+    assert.equal(killCalls, 0, "零击杀");
+    const after = await readTranscript(tp);
+    const rejected = after.find((e) => e.type === "run.state_change_rejected");
+    assert.ok(rejected, "拒绝审计已落盘");
+    assert.equal(rejected.reason, "target_changed");
+    assert.equal(rejected.attemptedReason, "stop_requested");
+    assert.ok(after.some((e) => e.type === "run.stop_requested"), "attempt 事实与审计同批落盘");
+    assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "aborted"), false, "没有认领终态");
+    assert.equal(after.some((e) => e.type === "run.stop_verified" || e.type === "run.stop_unverified"), false,
+      "没有停止核验事实（零击杀）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("TD-377-续修: 快照只含认领（resume_claimed）、rerun 在快照之后才落 → 锁内 target_changed、零击杀、无 aborted", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td377-stop-rerun-half-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_td377_stop_rerun_half";
+    const tp = await seedRunningProcessRun(dir, runId, 71011, dir);
+    // 种子里先放续跑认领（仍非终态）——它在 stop 读到的快照里。
+    const seedWriter = new JsonlTranscript(tp, { runId, agentId: "test-agent" });
+    await seedWriter.transitionState("running", "submitted", "resume_claimed");
+    const snapshot = await readTranscript(tp);
+    const observedSeq = snapshot.at(-1).seq;
+    const { stopRun } = await import("../../src/application/runStop.js");
+    let killCalls = 0;
+    // 钩子只追加 run.rerun：认领已在快照里，只有 rerun 这一半能触发锁内校验。
+    const realTransition = JsonlTranscript.prototype.transitionState;
+    let injected = false;
+    JsonlTranscript.prototype.transitionState = async function patched(...args) {
+      if (!injected && this.context?.runId === runId) {
+        injected = true;
+        const writer = new JsonlTranscript(tp, { runId, agentId: "test-agent", initialSeq: observedSeq });
+        await writer.append("run.rerun", { originalSessionId: "proc_71011", newSessionId: "proc_71012" });
+      }
+      return realTransition.apply(this, args);
+    };
+    let result;
+    try {
+      result = await stopRun({
+        runId, runDir: dir, authorizedWorkspaceRoot: dir,
+        justification: { reason: "a real reason for stopping", observedSeq },
+        deps: defaultDeps({ kill: () => { killCalls++; return { called: true, exitCode: 0 }; } }),
+      });
+    } finally {
+      JsonlTranscript.prototype.transitionState = realTransition;
+    }
+    assert.equal(injected, true, "夹具：rerun 在认领之前落下");
+    assert.equal(result.targetChangedUnderLock, true, "只有 rerun 也必须触发锁内目标校验");
+    assert.equal(result.terminalAccepted, false);
+    assert.equal(result.sideEffectAttempted, false);
+    assert.equal(killCalls, 0, "零击杀");
+    const after = await readTranscript(tp);
+    assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "aborted"), false, "没有 aborted");
+    assert.equal(after.filter((e) => e.type === "run.rerun").length, 1, "rerun 记录在案（由并发写入者落盘）");
+    const rejected = after.find((e) => e.type === "run.state_change_rejected");
+    assert.equal(rejected.reason, "target_changed");
+    assert.equal(rejected.attemptedReason, "stop_requested");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("SVC-02: concurrent two callers — one winner, one loser, sideEffect=1", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-svc-02-"));
   try {
@@ -488,6 +588,54 @@ async function withKwToken(fn) {
   process.env[KW_TOKEN_ENV] = KW_TOKEN;
   try { return await fn(); } finally { delete process.env[KW_TOKEN_ENV]; }
 }
+
+test("TD-377-续修: serve 形 stop 的锁内目标校验——快照只含认领、rerun 在认领前落下 → targetChangedUnderLock、executeStop 零调用", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td377-kw-lock-"));
+  try {
+    const runId = "run_td377_kw_lock";
+    const tp = await seedKimiWebRun(dir, runId);
+    // 种子里先放续跑认领（仍非终态）——它在 stop 读到的快照里。
+    const seedWriter = new JsonlTranscript(tp, { runId, agentId: "coder_kw" });
+    await seedWriter.transitionState("running", "submitted", "resume_claimed");
+    const snapshot = await readTranscript(tp);
+    const observedSeq = snapshot.at(-1).seq;
+    const registryPath = writeKwRegistry(dir, { coder_kw: kwAgent(dir) });
+    const { stopRun } = await import("../../src/application/runStop.js");
+    let executeStopCalls = 0;
+    const realTransition = JsonlTranscript.prototype.transitionState;
+    let injected = false;
+    JsonlTranscript.prototype.transitionState = async function patched(...args) {
+      if (!injected && this.context?.runId === runId) {
+        injected = true;
+        const writer = new JsonlTranscript(tp, { runId, agentId: "coder_kw", initialSeq: observedSeq });
+        await writer.append("run.rerun", { originalSessionId: "session_kw", newSessionId: "session_kw2", reason: "replay" });
+      }
+      return realTransition.apply(this, args);
+    };
+    let result;
+    try {
+      result = await withKwToken(() => stopRun({
+        runId, runDir: dir, registryPath,
+        justification: { reason: "worker loops on the same edit", observedSeq },
+        deps: {
+          alert: async () => {},
+          executeStop: async () => { executeStopCalls += 1; return { verified: true }; },
+        },
+      }));
+    } finally {
+      JsonlTranscript.prototype.transitionState = realTransition;
+    }
+    assert.equal(injected, true, "夹具：rerun 在服务端认领之前落下");
+    assert.equal(result.targetChangedUnderLock, true, "服务端路径同样必须传 targetSinceSeq");
+    assert.equal(result.terminalAccepted, false);
+    assert.equal(result.sideEffectAttempted, false);
+    assert.equal(executeStopCalls, 0, "零服务端中止调用");
+    const after = await readTranscript(tp);
+    assert.equal(after.some((e) => e.type === "run.state_change" && e.to === "aborted"), false, "没有 aborted");
+    const rejected = after.find((e) => e.type === "run.state_change_rejected");
+    assert.equal(rejected.reason, "target_changed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("KW-01: kimi-web 会话的 stop——GET prompts → POST :abort 带 agent 的 Bearer；中止后不忙 → stop_verified{backend:kimi-web}，终态 aborted", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-kw-01-"));

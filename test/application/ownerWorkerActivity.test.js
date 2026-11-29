@@ -242,6 +242,17 @@ async function buildWorld() {
     s.write(runId, b.events);
   }
 
+  // —— run_legacy_reason：旧档的 state_change reason（写侧闭集之外）仍要投影出值 ——
+  {
+    const b = builder("run_legacy_reason");
+    head(b, ctx);
+    working(b);
+    b.add("run.state_change", { from: "running", to: "submitted", reason: "replay_respawned" });
+    b.add("run.state_change", { from: "submitted", to: "aborted", reason: "daemon_stop" });
+    b.add("run.state_change", { from: "aborted", to: "aborted", reason: "ipc_stop" });
+    s.write("run_legacy_reason", b.events);
+  }
+
   // —— run_gap：真缺口、折叠被缺口打断、筛选 ——
   {
     const b = builder("run_gap");
@@ -896,6 +907,15 @@ test("状态变化与错误：状态变化单独一条（from / to / reason 取�
   assert.equal(long.totalChars, 10_000);
   assert.equal(long.truncated, true);
   assert.equal(long.part, "error");
+});
+
+test("TD-377 续修: 旧档 state_change reason（replay_respawned/daemon_stop/ipc_stop）仍投影出值，不是 null", async () => {
+  const page = await W.activity("run_legacy_reason");
+  const reasons = eventRows(page).filter((r) => r.code === "STATE").map((r) => r.reason);
+  assert.deepEqual(reasons, [
+    "background_spawned", "spawned", "first_event",
+    "replay_respawned", "daemon_stop", "ipc_stop",
+  ], "读侧白名单 = 写侧闭集 ∪ LEGACY_STATE_CHANGE_REASONS");
 });
 
 test("隔离违规：照共用投影显示（与 isolationViolationDetail 同一份），闭集外与别的安全码不回显", async () => {

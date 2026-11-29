@@ -1635,6 +1635,55 @@ test("第 149 批: runner 已被证明不在 → 仍走 runnerGone 模板（心�
   } finally { cleanupDir(dir); }
 });
 
+test("TD-377 续修二: 续跑清理未证明时，旧目标后落的 stop_verified 不得报 runtime_quiet_verified", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td377-cleanup-meaning-"));
+  try {
+    const makeStatus = async (runId, tail) => {
+      const head = [
+        { type: "run.state_change", to: "pending", reason: "background_spawned", seq: 1 },
+        { type: "run.state_change", to: "aborted", reason: "stop_requested", seq: 2 },
+      ];
+      const events = [...head, ...tail].map((e) => ev({
+        ts: "2026-11-29T00:00:00.000Z", runId, agentId: "w", ...e,
+      })).join("");
+      writeTranscript(dir, runId, events);
+      return getRunStatus({ runId, runDir: dir });
+    };
+
+    // 不同新旧目标：新进程清理未证明（alive），旧目标的核验最后落盘。
+    const unresolved = await makeStatus("run_cleanup_unresolved", [
+      { type: "run.stop_unverified", path: "resume_claim_cleanup", backendSessionId: "proc_new", outcome: "alive", detail: "rerun_rejected", hostPid: 60001, seq: 3 },
+      { type: "run.stop_verified", backendSessionId: "proc_old", outcome: "already_exited", seq: 4 },
+    ]);
+    assert.equal(unresolved.lastEventType, "run.stop_verified", "夹具：最后一条是旧目标的核验");
+    assert.equal(unresolved.lastEventMeaning, "runtime_quiet_unverified",
+      "新进程仍可能活着，不得报已静默（不出现新闭集值）");
+
+    // 清理成功（同一 backendSessionId 的后续清理核验抵消）→ 仍是 verified。
+    const resolved = await makeStatus("run_cleanup_resolved", [
+      { type: "run.stop_unverified", path: "resume_claim_cleanup", backendSessionId: "proc_new", outcome: "alive", detail: "rerun_rejected", seq: 3 },
+      { type: "run.stop_verified", path: "resume_claim_cleanup", backendSessionId: "proc_new", outcome: "verified", seq: 4 },
+      { type: "run.stop_verified", backendSessionId: "proc_old", outcome: "already_exited", seq: 5 },
+    ]);
+    assert.equal(resolved.lastEventMeaning, "runtime_quiet_verified");
+
+    // 抵消必须同一 backendSessionId：另一会话的清理核验不算。
+    const otherSession = await makeStatus("run_cleanup_other_session", [
+      { type: "run.stop_unverified", path: "resume_claim_cleanup", backendSessionId: "proc_new", outcome: "alive", detail: "rerun_rejected", seq: 3 },
+      { type: "run.stop_verified", path: "resume_claim_cleanup", backendSessionId: "proc_other", outcome: "verified", seq: 4 },
+      { type: "run.stop_verified", backendSessionId: "proc_old", outcome: "already_exited", seq: 5 },
+    ]);
+    assert.equal(otherSession.lastEventMeaning, "runtime_quiet_unverified", "别的会话证明不了新进程已停");
+
+    // 最后一次落盘的本来就是清理未证明（最后一条 unverified）→ 仍是 unverified。
+    const lastUnverified = await makeStatus("run_cleanup_last_unverified", [
+      { type: "run.stop_verified", backendSessionId: "proc_old", outcome: "already_exited", seq: 3 },
+      { type: "run.stop_unverified", path: "resume_claim_cleanup", backendSessionId: "proc_new", outcome: "alive", detail: "rerun_rejected", seq: 4 },
+    ]);
+    assert.equal(lastUnverified.lastEventMeaning, "runtime_quiet_unverified");
+  } finally { cleanupDir(dir); }
+});
+
 test("第 149 批: 真读 owner 租约文件——过期 → 新模板；新鲜 / 损坏 → 旧模板；无 deps 同样生效", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-b149-file-"));
   try {

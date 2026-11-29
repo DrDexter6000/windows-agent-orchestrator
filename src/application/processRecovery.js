@@ -23,6 +23,7 @@
 import {
   findState,
   RUN_STATES,
+  STATE_CHANGE_REASON,
   TERMINAL_STATES,
 } from "../transcript.js";
 import {
@@ -86,7 +87,9 @@ export function parseProcPid(backendSessionId) {
  *     declaration (commands or unavailableReason);
  *   - NO delivery_created / verification outcome / decision / repackaged /
  *     delivery_failed / process_missing_confirmed facts, NO conflicting recovery
- *     facts, and NO existing terminal transition;
+ *     facts, NO existing terminal transition, and NO resume claim / replay
+ *     (a resumed run's live process is not the one session.created identifies —
+ *     settle it first; TD-377);
  *   - exactly one bound session.created with backendSessionId exactly
  *     "proc_<positive integer>".
  *
@@ -118,6 +121,17 @@ export function classifyProcessMissingCandidate(events, runId) {
   if (bound.some((e) => e.type === "run.delivery_failed")) return { eligible: false };
   if (bound.some((e) => CONFLICT_TYPES.has(e.type))) return { eligible: false };
   if (bound.some((e) => e.type === "run.state_change" && TERMINAL_STATES.includes(e.to))) {
+    return { eligible: false };
+  }
+  // TD-377: a run that already went through a resume claim / replay has a NEW
+  // worker process that the original session.created does not identify — the
+  // old `proc_<pid>` liveness proof would prove the wrong process dead. Such
+  // runs must be settled first (`runs settle` resolves the replay record via
+  // _resolveSessionPidAndAnchor); after that, the repackage path accepts the
+  // historical run.rerun (classifyRecoveryCandidate). Never classify a
+  // resumed run as a fresh process_missing orphan.
+  if (bound.some((e) => e.type === "run.rerun")) return { eligible: false };
+  if (bound.some((e) => e.type === "run.state_change" && e.reason === STATE_CHANGE_REASON.resume_claimed)) {
     return { eligible: false };
   }
 

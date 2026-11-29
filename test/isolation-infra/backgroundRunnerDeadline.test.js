@@ -187,7 +187,87 @@ test("TD-151 resume 托管钉: 终态 run → resumed:false（拒绝形状，零
   }
 });
 
-// 终审回归钉：resume 失败事实必须落"本 run 转录"（绑定字段在场），不写工作目录裸文件
+// ── TD-377：后台 resume 的认领冲突与 spawn 失败 ──────────────────────────────
+
+async function seedResumableBackgroundRun(dir, runId) {
+  const transcript = new JsonlTranscript(path.join(dir, `${runId}.jsonl`), { runId, agentId: "res_worker" });
+  await transcript.append("run.started", { backend: "claude-code", cwd: dir });
+  await transcript.append("session.created", { backendSessionId: "proc_td377_old" });
+  await transcript.append("prompt.sent", { prompt: "resume me" });
+  await transcript.append("run.submitted", {});
+  await transcript.append("run.state_change", { from: "pending", to: "submitted", reason: "spawned" });
+  return transcript;
+}
+
+test("TD-377 后台: 认领冲突 → 返回 resume_claim_conflict（detail 闭集），不写 run.error，状态不变", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wao-td377-bg-conflict-"));
+  try {
+    const runId = "run_td377_bg_conflict";
+    await seedResumableBackgroundRun(dir, runId);
+    // 读与认领之间：别的写入者追加一条普通事件（seq 变了、终态没变）。
+    const backend = {
+      replayByRespawn: true,
+      async preflightInvocation() {
+        const writer = new JsonlTranscript(path.join(dir, `${runId}.jsonl`), { runId, agentId: "res_worker" });
+        await writer.append("run.event", { kind: "command", command: "echo x" });
+      },
+      async spawn() { throw new Error("must not spawn after a claim conflict"); },
+    };
+    const result = await runResumeBackground({
+      runId,
+      registry: { agents: { res_worker: { backend: "claude-code", cwd: dir } } },
+      runDir: dir,
+      backendFor: () => backend,
+    });
+    assert.deepEqual(result, {
+      runId,
+      resumed: false,
+      reason: "resume_claim_conflict",
+      detail: "observed_seq_changed",
+    }, "冲突回包是具名结果（不是抛错、不是 run.error）");
+    const events = await readTranscript(path.join(dir, `${runId}.jsonl`));
+    assert.equal(events.some((e) => e.type === "run.error" && e.phase === "resume"), false,
+      "冲突不写 run.error");
+    assert.equal(findState(events), "submitted", "运行状态不变");
+    const rejected = events.find((e) => e.type === "run.state_change_rejected");
+    assert.ok(rejected, "拒绝审计就是可查询面（run.state_change_rejected）");
+    assert.equal(rejected.attemptedReason, "resume_claimed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("TD-377 后台: resume spawn 失败——最后一条转移 resume_claimed、findState=submitted、run.error 带理由码", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wao-td377-bg-spawnfail-"));
+  try {
+    const runId = "run_td377_bg_spawnfail";
+    await seedResumableBackgroundRun(dir, runId);
+    const backend = {
+      replayByRespawn: true,
+      async spawn() { throw new Error("background resume spawn boom"); },
+    };
+    await assert.rejects(
+      () => runResumeBackground({
+        runId,
+        registry: { agents: { res_worker: { backend: "claude-code", cwd: dir } } },
+        runDir: dir,
+        backendFor: () => backend,
+      }),
+      /background resume spawn boom/,
+    );
+    const events = await readTranscript(path.join(dir, `${runId}.jsonl`));
+    const lastTransition = events.filter((e) => e.type === "run.state_change").at(-1);
+    assert.equal(lastTransition.reason, "resume_claimed", "认领先于 spawn");
+    // 既有读法：非终态 state_change 之后落 run.error，findState 读成 failed（本批
+    // 不改变这条普通失败路径；只有认领冲突改走具名结果、不写 run.error）。
+    assert.equal(findState(events), "failed");
+    const err = events.find((e) => e.type === "run.error" && e.phase === "resume");
+    assert.ok(err, "后台失败照旧落持久 run.error");
+    assert.match(String(err.error), /\(resume_exception\)/, "闭集理由码");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 test("终审钉: resume 拒绝的持久失败事实落本 run 转录且带绑定上下文（不写裸文件）", async () => {
   const { runResumeBackground } = await import("../../src/backgroundRunner.js");
   const { readTranscript } = await import("../../src/transcript.js");

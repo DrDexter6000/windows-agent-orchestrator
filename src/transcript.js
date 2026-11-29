@@ -151,7 +151,7 @@ export const STATE_CHANGE_REASONS = Object.freeze([
   "created", // RunManager.start / backgroundRunner 启动兜底：初始 pending
   "background_spawned", // runDispatch / runContinue：后台派发初始 pending
   "spawned", // RunManager.start：backend spawn 成功 → submitted
-  "replay_respawned", // RunManager.resume：进程类 backend 重放 respawn → submitted
+  "resume_claimed", // RunManager.resume：起进程之前原子认领 → submitted（TD-377）
   "first_event", // Run.waitForCompletion markRunningOnce：首个非 message 事件 → running
   "first_message", // Run.waitForCompletion markRunningOnce：首个 message → running
   // ── 终态 completed ──
@@ -188,6 +188,17 @@ export const STATE_CHANGE_REASONS = Object.freeze([
 export const STATE_CHANGE_REASON = Object.freeze(
   Object.fromEntries(STATE_CHANGE_REASONS.map((reason) => [reason, reason])),
 );
+
+// TD-377 续修（读侧兼容）：曾进入写侧闭集、现已移出的历史 reason——**永不写入**。
+// 读侧白名单 = STATE_CHANGE_REASONS ∪ 本集合（旧转录照读、不投影成 null）：
+//   - replay_respawned：第 162b 批由 resume_claimed 取代；
+//   - daemon_stop / ipc_stop：第 162a 批移出（停止词表收口）。
+// 本集合只供投影/诊断等读侧消费；任何生产写入点引用它都是契约违规。
+export const LEGACY_STATE_CHANGE_REASONS = Object.freeze([
+  "replay_respawned",
+  "daemon_stop",
+  "ipc_stop",
+]);
 
 // M12-1S2: the closed set of final delivery verification outcome event types.
 // Shared by validateDeliveryFacts, tryAppendRepackageVerification, and the
@@ -1244,6 +1255,69 @@ export class JsonlTranscript {
   }
 
   /**
+   * TD-377: append a NON-TERMINAL fact only while the run has no claimed
+   * terminal state — one cross-process CAS step (read → judge → append) under
+   * the same append lock as transitionState.
+   *
+   * Used by RunManager.resume for `run.rerun`: the claim above it may already
+   * have lost to a stop/settle that landed a terminal while the new process
+   * was spawning. The judge is `_detectExistingTerminal` (→
+   * `claimedTerminalState`) — the SAME terminal claim rule transitionState
+   * uses, never a second copy.
+   *
+   * Terminal already claimed → nothing is written and `{accepted:false, state}`
+   * is returned (caller cleans up its own side effects). Otherwise the event
+   * is appended in-lock (same direct-write discipline as
+   * appendReadOnlyDeclared — public append() would re-acquire the lock) and
+   * `{accepted:true, event}` is returned.
+   *
+   * @param {string} type
+   * @param {object} [payload]
+   * @returns {Promise<{accepted:true, event:object}|{accepted:false, state:string}>}
+   */
+  async appendUnlessTerminal(type, payload = {}) {
+    await mkdir(dirname(this.filePath), { recursive: true });
+    const releaseLock = await acquireAppendLock(this.filePath);
+    try {
+      // Same lock-read discipline as every other CAS primitive: ENOENT is a
+      // legal empty ledger only when this instance proves it is the first
+      // writer; every other read failure propagates.
+      let events;
+      try {
+        events = await readTranscript(this.filePath);
+      } catch (err) {
+        if (err && err.code === "ENOENT" && this.seq === 0) events = [];
+        else throw err;
+      }
+      if (events.length > 0) this.seq = Math.max(this.seq, findLastEventSeq(events));
+      // Bound scope: only THIS run's claimed terminal blocks the fact (a foreign
+      // forged terminal tail must not suppress the legitimate replay record —
+      // same binding discipline as resume's terminal gate, R18-RES-2).
+      const boundTerminal = _detectExistingTerminal(
+        events.filter((event) => event && event.runId === this.context.runId),
+      );
+      if (boundTerminal) {
+        this.seq = Math.max(this.seq, findLastEventSeq(events));
+        return { accepted: false, state: boundTerminal };
+      }
+      const seq = Math.max(this.seq, findLastEventSeq(events)) + 1;
+      const event = {
+        ...this.redact(payload),
+        ts: new Date().toISOString(),
+        seq,
+        runId: this.context.runId,
+        agentId: this.context.agentId,
+        type,
+      };
+      await appendFile(this.filePath, `${this._serializeEvent(event)}\n`, "utf8");
+      this.seq = seq;
+      return { accepted: true, event };
+    } finally {
+      await releaseLock();
+    }
+  }
+
+  /**
    * TD-99：跨进程原子终态仲裁。
    *
    * 在已有 append lock 内一次完成：读事件 → 检查既有终态 → 分配 seq → 批量 append。
@@ -1269,9 +1343,19 @@ export class JsonlTranscript {
    * @param {string} to - 目标状态
    * @param {string} reason
    * @param {{ factEvents?: Array<{type: string, payload?: object}>,
-   *           attemptEvents?: Array<{type: string, payload?: object}> }} [options]
+   *           attemptEvents?: Array<{type: string, payload?: object}>,
+   *           expectedLastSeq?: number,
+   *           targetSinceSeq?: number }} [options]
    *   factEvents: terminal 成功时同批写入（如 [{type:"run.aborted", payload:{...}}]）。
    *   attemptEvents: 无论 accepted/rejected 都同批写入（如 stop_requested）。
+   *   expectedLastSeq: 证明时记下的最后 seq；锁内实读不一致即拒（observed_seq_changed）。
+   *   targetSinceSeq: 调用方选停止目标时那份快照的最后 seq（TD-377）。锁内若出现
+   *     绑定本 runId、seq 大于它、且是 run.rerun 或 reason=resume_claimed 的
+   *     run.state_change，说明停止目标可能已被续跑换掉 → 拒绝（target_changed），
+   *     不写终态。
+   *   terminalScopeRunId: 只把绑定该 runId 的既有终态算作已认领终态（TD-377 的
+   *     resume 认领用：外 run 伪造的终态尾条不得把合法续接挡成冲突——R18-RES-2
+   *     的绑定纪律）。缺省不传 = 既有全局 first-terminal-wins，行为逐字节不变。
    * @returns {Promise<{accepted:true, state, transition, facts, attempts}|{accepted:false, state, rejection, attempts}>}
    */
   async transitionState(from, to, reason, options = {}) {
@@ -1292,7 +1376,13 @@ export class JsonlTranscript {
         else throw err;
       }
       if (events.length > 0) this.seq = Math.max(this.seq, findLastEventSeq(events));
-      const existing = _detectExistingTerminal(events);
+      // TD-377：可选的绑定作用域——只认本 run 自己的既有终态（resume 认领用；
+      // 外 run 伪造的终态行不挡合法续接）。缺省仍是既有全局判定。
+      const terminalScope = typeof options.terminalScopeRunId === "string"
+        && options.terminalScopeRunId.length > 0
+        ? events.filter((event) => event && event.runId === options.terminalScopeRunId)
+        : events;
+      const existing = _detectExistingTerminal(terminalScope);
       const baseSeq = Math.max(this.seq, findLastEventSeq(events));
       const attemptEvents = Array.isArray(options.attemptEvents) ? options.attemptEvents : [];
       const ts = new Date().toISOString();
@@ -1324,6 +1414,40 @@ export class JsonlTranscript {
             expectedLastSeq: options.expectedLastSeq,
             observedLastSeq,
             reason: "observed_seq_changed",
+          };
+          seq += 1;
+          const rejectionEvent = { ts, seq, ...ctx, type: "run.state_change_rejected", ...rejectionPayload };
+          lines.push(this._serializeEvent(rejectionEvent));
+          await appendFile(this.filePath, `${lines.join("\n")}\n`, "utf8");
+          this.seq = seq;
+          return {
+            accepted: false,
+            // TD-377 续修：带绑定作用域时返回状态也按作用域算——未过滤的
+            // findState 会让外 run 的伪造终态把"seq 变了"错标成"已终态"。
+            state: existing ?? findState(terminalScope),
+            rejection: rejectionPayload,
+            attempts: writtenAttempts,
+          };
+        }
+      }
+
+      // TD-377：停止目标校验。调用方的停止目标来自它选目标时那份快照（第
+      // targetSinceSeq 个 seq）；锁内看到快照之后又落了续跑认领或重放，目标进程
+      // 可能已经换了。与 observed_seq_changed 同一写法：attemptEvents 与拒绝审计
+      // 同批落盘，不写终态。只认绑定本 runId 的事件。
+      if (Number.isInteger(options.targetSinceSeq)) {
+        const movedTarget = events.find((event) => event && event.runId === this.context.runId
+          && Number.isInteger(event.seq) && event.seq > options.targetSinceSeq
+          && (event.type === "run.rerun"
+            || (event.type === "run.state_change" && event.reason === STATE_CHANGE_REASON.resume_claimed)));
+        if (movedTarget) {
+          const rejectionPayload = {
+            attemptedTo: to,
+            attemptedReason: safeReason,
+            targetSinceSeq: options.targetSinceSeq,
+            observedLastSeq: findLastEventSeq(events),
+            targetChangedSeq: movedTarget.seq,
+            reason: "target_changed",
           };
           seq += 1;
           const rejectionEvent = { ts, seq, ...ctx, type: "run.state_change_rejected", ...rejectionPayload };

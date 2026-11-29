@@ -79,7 +79,7 @@
 
 import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js";
 import { boundReportScope } from "../metrics.js";
-import { RUN_STATES, STATE_CHANGE_REASONS, TERMINAL_STATES, findLatestBound, findState } from "../transcript.js";
+import { LEGACY_STATE_CHANGE_REASONS, RUN_STATES, STATE_CHANGE_REASONS, TERMINAL_STATES, findLatestBound, findState } from "../transcript.js";
 import { EXIT_CODE_INFERENCE_PROVEN_BACKENDS, withInferredCommandExitCode } from "../scorecard.js";
 import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
 import { isolationViolationDetail } from "../diagnosis.js";
@@ -87,6 +87,12 @@ import { foldAbsolutePaths } from "./ownerReadModel.js";
 import { OWNER_PATH_MAX_CHARS, OWNER_PATH_WITHHELD, displayPath, isolationBlock, safeBody } from "./ownerWorkerDetail.js";
 import { TOOL_DETAIL_KEYS, outputText, safeSliceUtf16 } from "./runActivityProjection.js";
 import { boundWorktreePath, deriveRelativePath } from "./runScopeObservation.js";
+
+/** 旧档 state_change reason 的读侧白名单（写侧闭集 ∪ 历史值；旧值永不写入）。 */
+const READABLE_STATE_CHANGE_REASONS = Object.freeze([
+  ...STATE_CHANGE_REASONS,
+  ...LEGACY_STATE_CHANGE_REASONS,
+]);
 
 /** 类型码（闭集）。 */
 export const OWNER_ACTIVITY_CODES = Object.freeze(["MSG", "CMD", "OUT", "TOOL", "WRITE", "STATE", "RT", "ERR"]);
@@ -633,7 +639,7 @@ function eventRow(item, view) {
     case "STATE":
       return {
         ...base, summary: event.to, truncated: false, part,
-        from: memberOf(RUN_STATES, event.from), to: event.to, reason: memberOf(STATE_CHANGE_REASONS, event.reason),
+        from: memberOf(RUN_STATES, event.from), to: event.to, reason: memberOf(READABLE_STATE_CHANGE_REASONS, event.reason),
       };
     default: { // ERR
       const { raw, isolation, detailTruncated } = errorParts(event, view);

@@ -124,9 +124,12 @@ function checkStopJustification(justification, scope, nowMs) {
   if (observedSeq !== 0 && !scope.some((e) => e.seq === observedSeq)) {
     return { ok: false, code: "observation_unknown" };
   }
-  // 看到的位置之后运行被重放过（run.rerun）——停止目标已经换成 Lead 没看过的
-  // 进程，不论过去多久都得重新看。
-  if (scope.some((e) => e.type === "run.rerun" && Number.isInteger(e.seq) && e.seq > observedSeq)) {
+  // 看到的位置之后运行被重放过（run.rerun）或被一次续跑认领（理由
+  // resume_claimed 的 run.state_change）——停止目标已经换成 Lead 没看过的进程，
+  // 不论过去多久都得重新看。scope 已绑定到本 runId。
+  if (scope.some((e) => Number.isInteger(e.seq) && e.seq > observedSeq
+    && (e.type === "run.rerun"
+      || (e.type === "run.state_change" && e.reason === STATE_CHANGE_REASON.resume_claimed)))) {
     return { ok: false, code: "target_changed" };
   }
   const workerEvents = scope.filter((e) => e.type === "run.event");
@@ -219,6 +222,10 @@ export async function stopRun(input) {
   } catch (err) {
     throw new Error(`cannot read transcript for run ${runId}: ${err.message}`);
   }
+  // TD-377：这份快照既用来选停止目标，也是所有终态认领的锁内目标校验基线——
+  // 目标快照的最后 seq。不能用 justification.observedSeq（那是 Lead 的观察位置，
+  // 可能更旧），也不能用锁内重读的 seq（那样永远校验不出并发变化）。
+  const targetSinceSeq = findLastEventSeq(events);
 
   // ── Workspace authorization (MCP path only) ───────────────────────────────
   // This is the FIRST check — before any terminal claim, attempt event, kill,
@@ -339,8 +346,8 @@ export async function stopRun(input) {
     // TD-234 验收修（opus C3，2026-10-08）：既有账本的 last seq 必须随构造传入
     // ——否则本实例 seq=0，若账本在预读与加锁之间被删，transitionState 的
     // ENOENT 豁免会把既有账本误判成空账本（孤儿 stop 事实）。与
-    // commands/shared.js:161 同款。
-    initialSeq: findLastEventSeq(events),
+    // commands/shared.js:161 同款。TD-377：与所有停止认领的 targetSinceSeq 同一值。
+    initialSeq: targetSinceSeq,
     agentId: startedAgentId ?? "unknown",
   });
 
@@ -353,7 +360,10 @@ export async function stopRun(input) {
       // 判据 claimedTerminalState）：已终态走认领被拒（rejectedStop：审计对、
       // 不告警、不写 stop_unverified）；非终态才记 invalid_pid。
       if (claimedTerminalState(events) !== null) {
-        return await rejectedStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, backend: "process" });
+        return await rejectedStop({
+          transcript, session, fromState, runId, deps, stopRequestedAttempt,
+          backend: "process", targetSinceSeq,
+        });
       }
       return await invalidPidStop({
         transcript, session, fromState, runId, deps, stopRequestedAttempt, rawPid,
@@ -362,7 +372,7 @@ export async function stopRun(input) {
     }
     return await processStop({
       transcript, session, fromState, runId, pid, deps, stopRequestedAttempt,
-      runDir: resolvedRunDir, anchorAt: identityAnchorAt,
+      runDir: resolvedRunDir, anchorAt: identityAnchorAt, targetSinceSeq,
     });
   }
 
@@ -370,7 +380,7 @@ export async function stopRun(input) {
   if (hostPid !== null) {
     return await processStop({
       transcript, session, fromState, runId, pid: hostPid, deps, stopRequestedAttempt,
-      runDir: resolvedRunDir, backend: hostBackend, anchorAt: identityAnchorAt,
+      runDir: resolvedRunDir, backend: hostBackend, anchorAt: identityAnchorAt, targetSinceSeq,
     });
   }
 
@@ -385,7 +395,7 @@ export async function stopRun(input) {
     if (claimedTerminalState(events) !== null) {
       return await rejectedStop({
         transcript, session, fromState, runId, deps, stopRequestedAttempt,
-        backend: serverStopBackendOf(session),
+        backend: serverStopBackendOf(session), targetSinceSeq,
       });
     }
     return await stopRouteUnavailable({
@@ -424,7 +434,7 @@ export async function stopRun(input) {
   }
   return await serverStop({
     transcript, session, fromState, runId, deps, stopRequestedAttempt, target,
-    runDir: resolvedRunDir,
+    runDir: resolvedRunDir, targetSinceSeq,
   });
 }
 
@@ -438,10 +448,14 @@ export async function stopRun(input) {
  * 支的目标解析门同一个（claimedTerminalState——它准确预言认领会不会被拒；legacy
  * 旧式终态事实不挡认领，那条形状照旧走非终态的如实返回路）。
  */
-async function rejectedStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, backend }) {
+async function rejectedStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, backend, targetSinceSeq }) {
   const termResult = await transcript.transitionState(fromState, "aborted", STATE_CHANGE_REASON.stop_requested, {
     attemptEvents: stopRequestedAttempt ? [stopRequestedAttempt] : [],
+    targetSinceSeq,
   });
+  if (!termResult.accepted && termResult.rejection?.reason === "target_changed") {
+    return targetChangedUnderLockResult(runId, termResult);
+  }
   return {
     runId,
     rejected: true,
@@ -453,16 +467,42 @@ async function rejectedStop({ transcript, session, fromState, runId, deps, stopR
   };
 }
 
+// ── targetChangedUnderLockResult (TD-377) ────────────────────────────────────
+
+/**
+ * 锁内目标校验拒绝（transitionState 的 targetSinceSeq，TD-377）：调用方选停止
+ * 目标的那份快照之后，这个运行又落了续跑认领（resume_claimed）或重放
+ * （run.rerun）——停止目标可能已经换成一个调用方没看过的进程。拒绝与本服务
+ * 决定 0069 的前置 target_changed（`preconditionFailed`）是两回事：
+ *   - 前置 target_changed：调用方快照自己就过时了，**零事件、零副作用**；
+ *   - 这里：快照在读取时还新鲜，是锁内读到了并发写入。attemptEvents 与
+ *     `run.state_change_rejected{reason:"target_changed"}` 审计已经同批落盘，
+ *     仍**没有认领终态、没有击杀**。返回形状因此独立，不折成 rejected/
+ *     preconditionFailed，让 CLI/MCP 如实说"有拒绝审计"。
+ */
+function targetChangedUnderLockResult(runId, termResult) {
+  return {
+    runId,
+    targetChangedUnderLock: true,
+    terminalAccepted: false,
+    terminalState: termResult.state,
+    sideEffectAttempted: false,
+    stopVerified: null,
+  };
+}
+
 // ── processStop (extracted from stop.js) ─────────────────────────────────────
 
-async function processStop({ transcript, session, fromState, runId, pid, deps, stopRequestedAttempt, runDir, backend = "process", anchorAt }) {
+async function processStop({ transcript, session, fromState, runId, pid, deps, stopRequestedAttempt, runDir, backend = "process", anchorAt, targetSinceSeq }) {
   const kill = deps.kill ?? ((p) => killProcessTree(p));
   const isAlive = deps.isAlive ?? ((p) => isPidAlive(p));
   const alert = deps.alert ?? (async (level, msg, opts) => raiseAlert(level, msg, opts));
 
-  // Claim terminal state (first-terminal-wins)
+  // Claim terminal state (first-terminal-wins). TD-377: the claim also refuses
+  // when the target snapshot's seq was overtaken by a resume claim / rerun.
   const termResult = await transcript.transitionState(fromState, "aborted", STATE_CHANGE_REASON.stop_requested, {
     attemptEvents: stopRequestedAttempt ? [stopRequestedAttempt] : [],
+    targetSinceSeq,
     factEvents: [{
       type: "run.aborted",
       payload: {
@@ -475,6 +515,9 @@ async function processStop({ transcript, session, fromState, runId, pid, deps, s
   });
 
   if (!termResult.accepted) {
+    if (termResult.rejection?.reason === "target_changed") {
+      return targetChangedUnderLockResult(runId, termResult);
+    }
     return {
       runId, rejected: true,
       terminalAccepted: false,
@@ -591,7 +634,7 @@ async function processStop({ transcript, session, fromState, runId, pid, deps, s
 
 // ── serverStop (server-side abort; target chosen by backends/factory.js) ─────
 
-async function serverStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, target, runDir }) {
+async function serverStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, target, runDir, targetSinceSeq }) {
   const executeStop = deps.executeStop ?? ((b, url, sid, opts) => executeStopWithVerification(b, url, sid, opts));
   const alert = deps.alert ?? (async (level, msg, opts) => raiseAlert(level, msg, opts));
   // 停止事实的 backend 取会话记录（缺省值由 factory 给出）。
@@ -599,6 +642,7 @@ async function serverStop({ transcript, session, fromState, runId, deps, stopReq
 
   const termResult = await transcript.transitionState(fromState, "aborted", STATE_CHANGE_REASON.stop_requested, {
     attemptEvents: stopRequestedAttempt ? [stopRequestedAttempt] : [],
+    targetSinceSeq,
     factEvents: [{
       type: "run.aborted",
       payload: {
@@ -611,6 +655,9 @@ async function serverStop({ transcript, session, fromState, runId, deps, stopReq
   });
 
   if (!termResult.accepted) {
+    if (termResult.rejection?.reason === "target_changed") {
+      return targetChangedUnderLockResult(runId, termResult);
+    }
     return {
       runId, rejected: true,
       terminalAccepted: false,

@@ -39,11 +39,11 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.state_change",
-    description: "状态机转移（from/to/reason）；`reason` ∈ `STATE_CHANGE_REASONS`（闭集 SSOT = `src/transcript.js`）。",
+    description: "状态机转移（from/to/reason）；`reason` ∈ `STATE_CHANGE_REASONS`（写侧闭集 SSOT = `src/transcript.js`）。读侧另认 `LEGACY_STATE_CHANGE_REASONS` 里的历史值（replay_respawned / daemon_stop / ipc_stop，永不写入）。",
   },
   {
     type: "run.state_change_rejected",
-    description: "first-terminal-wins 拒绝迟到的状态转移，记录 attemptedTo/attemptedReason/existingTerminal；证明后新事件守卫拒绝时 reason 为 `observed_seq_changed`（附期望/实读 last seq）。",
+    description: "first-terminal-wins 拒绝迟到的状态转移，记录 attemptedTo/attemptedReason/existingTerminal；证明后新事件守卫拒绝时 reason 为 `observed_seq_changed`（附期望/实读 last seq）；停止目标在快照之后被续跑认领/重放换掉时 reason 为 `target_changed`（附 targetSinceSeq/targetChangedSeq，不写终态）。",
   },
   {
     type: "run.background_submitted",
@@ -91,11 +91,11 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.stop_verified",
-    description: "worker runtime 已确认静默；可能来自普通终态清理或显式 `run_stop`，不表示 Lead 一定调用过 stop。载荷含 outcome/taskkillCalled/taskkillExitCode/processAliveBefore/processAliveAfter（进程路径）或 backend/method/taskkillCalled（服务端路径：kimi-web），可重建\"为何 verified\"——以后置 PID 存活检查为准，taskkill exitCode=0 单独不构成 verified。",
+    description: "worker runtime 已确认静默；可能来自普通终态清理或显式 `run_stop`，不表示 Lead 一定调用过 stop。载荷含 outcome/taskkillCalled/taskkillExitCode/processAliveBefore/processAliveAfter（进程路径）或 backend/method/taskkillCalled（服务端路径：kimi-web），可重建\"为何 verified\"——以后置 PID 存活检查为准，taskkill exitCode=0 单独不构成 verified。resume 认领失败的清理事实同型：path:\"resume_claim_cleanup\"、detail（rerun_rejected / post_spawn_error）、outcome:\"verified\"（服务端探针另带 method:\"abort+verify\"）。",
   },
   {
     type: "run.stop_unverified",
-    description: "worker runtime 未能确认静默；可能来自终态清理（outcome: alive/probe_error）或显式 stop（进程路径的 outcome 同 run.stop_verified；服务端路径带 backend/method；没认领终态的停止为 invalid_pid / stop_route_unavailable）；附 raiseAlert。",
+    description: "worker runtime 未能确认静默；可能来自终态清理（outcome: alive/probe_error）或显式 stop（进程路径的 outcome 同 run.stop_verified；服务端路径带 backend/method；没认领终态的停止为 invalid_pid / stop_route_unavailable）；附 raiseAlert。resume 认领失败的清理同型：path:\"resume_claim_cleanup\"、detail、outcome ∈ alive/probe_error/no_local_pid（没有本机 pid 也没有会话静默探针时只发 abort、不声称已停），abort 抛错时另带 abortFailed:true。",
   },
   {
     type: "run.completed",
