@@ -202,3 +202,4 @@
 | TD-46 | daemon 长跑累积子进程残留与句柄泄漏的根因未修，仅监控告警就位 | 第 162a 批（决定 0138）：daemon 退役，不再有长跑的 daemon 进程 |
 | TD-47 | daemon IPC 仅请求-响应，tail 依赖文件轮询，无流式推送：决定 0012 有意选的窄协议 | 第 162a 批（决定 0138）：daemon 与它的命名管道退役（取代 0012） |
 | TD-368 | daemon（`daemon start/run/supervise/ping/list/status`）去留未定：10 月以来本机 Lead 零调用，演练与 `runs settle` 的缺席证明依赖它的握手 | 第 162a 批（决定 0138）：退役，resume-on-start 不替代；settle 与验证者证明去掉 daemon 门；process-form 停止演练改走 `run --background` → `status` → `wao stop`，另钉回执验证与 runner 退出；`install.ps1` 补认 supervisor |
+| TD-377 | settle 与续跑之间有并发窗口：续跑先起进程后追加 `run.rerun`，`--apply` 只核对 `expectedLastSeq`，落在两步之间的结算会把已活的 runner 判终态 | 第 162b 批（决定 0139）：续跑起进程前以 `resume_claimed` 带 `expectedLastSeq` 认领，冲突不写 `run.error`；`run.rerun` 未终态才写、被拒则停新进程并核验；stop 锁内 `targetSinceSeq`；repackage 遇续跑过的运行判不合格 |
