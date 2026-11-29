@@ -74,20 +74,22 @@
 //          c3047e2: transcripts live at projects/<slug>/<runId>.jsonl = depth 2).
 //          A new file at depth ≥3 under a pre-existing bucket, or ≥2 under any
 //          other pre-existing subdirectory, still escapes; every known writer
-//          (transcripts, .owner-*, daemon*.json, .session-reuse/*,
+//          (transcripts, .owner-*, daemon*.json (pre-retirement leftovers),
+//          .session-reuse/*,
 //          .lineage-reuse/*, legacy workflow subdirectories — retired by
 //          decision 0094, only archived dirs remain) is flat at depth 0/1/2
 //          (transcripts only), and a NEW subdirectory at any observed level is
 //          itself an entry.
 //       3. Concurrent NON-suite writers: while `npm test` runs in the MAIN
-//          repo, any non-suite writer (an active daemon appending
-//          daemon-health.json, an MCP dispatch, a manual `wao run`) adds a
+//          repo, any non-suite writer (an MCP dispatch, a manual `wao run`, or
+//          a leftover daemon process from a pre-daemon-retirement install
+//          appending daemon-health.json) adds a
 //          top-level entry that trips the SAME red light with text that
 //          wrongly blames "tests". The delivery worktree pipeline is immune
 //          (a worktree has no runs/ ⇒ empty baseline). Heartbeat-gating the
 //          red light (fresh `.owner-*` ⇒ external writer) was evaluated and
-//          REJECTED: it covers only background-runner transcripts — daemon/
-//          handshake/health files and foreground dispatches carry no owner
+//          REJECTED: it covers only background-runner transcripts — daemon
+//          leftover files and foreground dispatches carry no owner
 //          heartbeat, and a test writing both a transcript and a fixture
 //          `.owner-*` would be misclassified as external, breaching exactly
 //          the invariant the guard exists to enforce. A visible red that
@@ -645,7 +647,8 @@ export function mapReportToFiles(report, expectedRels) {
 // every suffix, subdirectory names, plus ONE level of subdirectory contents —
 // projects/ bucket root goes one deeper (TD-249, depth 2 for transcripts) —
 // R8-C C-1: the old *.jsonl-top-level-only set let real writer shapes escape:
-// `.owner-*` heartbeats, daemon.json/daemon-health.json/daemon-supervisor.json,
+// `.owner-*` heartbeats, daemon.json/daemon-health.json/daemon-supervisor.json
+// (leftover files from pre-daemon-retirement installs),
 // `.session-reuse/`+`.lineage-reuse/` slots, legacy workflow transcript
 // subdirectories (decision 0094; archived dirs only))
 // and diffs after each wave; additions are attributed to the wave (or the
@@ -2455,8 +2458,9 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
   // that must not survive a green test verdict (non-zero exit even when every
   // test passed), and a guard READ error fails closed (observable, never
   // silently under-reported). Boundary note (header 3): while the suite runs
-  // in the MAIN repo, a NON-suite writer (daemon/MCP dispatch/manual wao run)
-  // trips this same light with text that blames "tests" — the delivery
+  // in the MAIN repo, a NON-suite writer (MCP dispatch, manual wao run, or a
+  // leftover daemon process from an old install) trips this same light with
+  // text that blames "tests" — the delivery
   // worktree pipeline (no runs/ ⇒ empty baseline) is immune.
   if (final.kind === "guard_error") {
     console.error(`[canonical] RED runs-guard: cannot list runs/ (${runsGuardError}) — failing closed rather than under-reporting`);

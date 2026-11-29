@@ -239,7 +239,7 @@ export async function retryCommand(args, config) {
  * 新行为：不带 --wait 时 fork 一个 detached background runner（--resume-run-id），
  * 对齐 dispatchRun 的 spawn 形状（detached + stdio ignore + unref）。CLI 立即返回，
  * 不持有任何 worker 管道；runner 拥有续跑 handle，驱动 waitForCompletion（token
- * 闸门 / ADR-0030 到期通知 / 自然终态）并写 ownership 心跳（daemon 判活不劫持）。
+ * 闸门 / ADR-0030 到期通知 / 自然终态）并写 ownership 心跳（settle/巡检判归属用）。
  *
  * 先做廉价的终态预检（bound findState 读 transcript）：已终态的 run 直接本地打印
  * 既有拒绝形状，不 fork。预检与 runner 内 resume 之间的竞态由 runner 兜底

@@ -153,7 +153,7 @@ test("TD-151 resume 托管钉: runResumeBackground 驱动续跑到自然终态 +
     assert.ok(events.some((e) => e.type === "run.observation_deadline_reached"),
       "续跑中的等待窗到期事实应落盘");
     assert.equal(events.some((e) => e.type === "run.timed_out"), false);
-    // 心跳清理：runner 退出后 .owner-<runId> 必须已删（daemon 判活不劫持死 runner）。
+    // 心跳清理：runner 退出后 .owner-<runId> 必须已删（判活读法不误当活 owner）。
     assert.equal(existsSync(path.join(dir, `.owner-${runId}`)), false,
       "runner 退出后 ownership 心跳文件必须清理");
   } finally {

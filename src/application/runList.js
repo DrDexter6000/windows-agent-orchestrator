@@ -11,7 +11,6 @@
 //
 // Architectural contract:
 //   - Does NOT import src/commands/*, src/mcp/*, MCP SDK, or zod.
-//   - Does NOT import daemon (no reverse dependency).
 //   - Reuses transcript readTranscript/findState, isValidRunId, and the
 //     query-scoped workspace verifier SSOT.
 

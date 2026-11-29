@@ -158,7 +158,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 > 接入新模型 / 新运行时（改 model 字段 vs 换 backend 的分叉）见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 
-> **升级已有安装**：拉取新代码后，`install.ps1` 会先查本安装目录下仍在运行的 WAO 进程（MCP 服务、后台 runner、daemon）——有就停下、不拉取；否则拉取后自动预览并迁移 `config/agents.json`（预览被拒只打印拒绝的车道 id 与键名，安装不失败）。手动重跑：`node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply`。
+> **升级已有安装**：拉取新代码**之前**，`install.ps1` 会先查本安装目录下仍在运行的 WAO 进程（MCP 服务、后台 runner，以及旧安装里仍在跑的 daemon/supervisor）——有就停下、不拉取；查完才 `git pull --ff-only`，拉取后自动预览并迁移 `config/agents.json`（预览被拒只打印拒绝的车道 id 与键名，安装不失败）。手动重跑：`node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply`。从仍带 `daemon` 的版本（v0.12.0 及以前）升级时，先用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`（停 daemon 本体）——新版本里 `wao daemon` 已按未知命令报错。
 
 ### 4d. 自检 registry 与环境（必做）
 
@@ -301,7 +301,7 @@ src/ 按 `docs/02-architecture.md` §1 的分层组织：L3 编排层已由决�
 | 层 | 位置 | 一句话 |
 |---|---|---|
 | L4 接口层 | `src/mcp/`、`src/commands/`、`src/application/`、`src/hostAdapters/` | MCP（主入口）与 CLI（fallback）委托**同一批** application services——业务规则只写一次 |
-| L2 控制平面 | src 根（`runManager.js`、`isolation.js`、`registry.js`、daemon 系列） | 状态机、调度、worktree 隔离、恢复 |
+| L2 控制平面 | src 根（`runManager.js`、`isolation.js`、`registry.js`） | 状态机、调度、worktree 隔离、恢复 |
 | L1 运行时抽象 | `src/backends/`、`transcript.js` | Backend 接口的各 runtime 实现 + transcript 读写 |
 
 test/ 按领域分目录——这是新贡献者最大的导航入口，改哪块就先看对应目录的既有测试：

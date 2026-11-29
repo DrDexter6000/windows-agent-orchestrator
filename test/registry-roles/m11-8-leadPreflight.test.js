@@ -957,6 +957,17 @@ const RG_WS = { bound: true, source: "call_target", root: "/repo", gitHead: "d".
 // rgPreflightInput 的 listRunsFn 收到的调用参数（续修 7：断言候选上限用）。
 const seenListRunsArgs = [];
 
+/** 全过的证明 deps（settle 读器全桩；心跳读器桩不新鲜）。 */
+function rgProofDeps({ eligible = true, refusal = "owner_fresh" } = {}) {
+  return {
+    heartbeatReader: () => ({ fresh: false }),
+    ownerLeaseReader: () => ({ present: false }),
+    identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
+    runnerScanFn: async () => (eligible ? { alive: false } : { alive: true }),
+    _refusalForTest: refusal,
+  };
+}
+
 function rgPreflightInput({ candidates, probeFn, listResult } = {}) {
   return {
     workspaceBinding: RG_WS,
@@ -975,7 +986,8 @@ function rgPreflightInput({ candidates, probeFn, listResult } = {}) {
       };
     },
     ...(probeFn !== undefined ? { runnerGoneProbeFn: probeFn } : {}),
-    runnerGoneDeps: { handshakeReader: () => ({ present: false }), daemonAliveFn: () => false },
+    // 非 null 对象即开证明段；读器全桩（缺省探针也不会起真实进程扫描）。
+    runnerGoneDeps: rgProofDeps(),
     // 确定性：本节与 0113 open items 同判法，worker 上下文抑制——显式注入非 worker。
     workerContextFn: () => null,
     // 第 147 批：候选探针的夹具根 "/repo" 不是真仓库；0113 的待收口收集器现在会把
@@ -1022,7 +1034,7 @@ test("TD-341-C2: 证明都不成立 / 无候选 / 缺注入 → 无 open item �
   // 无候选（注入的 listRunsFn 不返回该字段——旧形状）。
   const noCandidates = await aggregateLeadPreflight(rgPreflightInput({ candidates: null }));
   assert.equal(noCandidates.observations.filter((o) => o.startsWith("open item: ")).length, 0);
-  // 缺 daemon 读器注入 → 整段省略（advisory）。
+  // 缺 runnerGoneDeps 注入（undefined）→ 整段省略（advisory）；传了对象就进证明段。
   const noDeps = await aggregateLeadPreflight({
     ...rgPreflightInput({ candidates: [{ runId: "run_gone_y", updatedAt: null }] }),
     runnerGoneDeps: undefined,

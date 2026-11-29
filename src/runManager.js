@@ -71,7 +71,7 @@ const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
 
 // R7-AB: SSOT for the working-directory existence early-refusal shared by the
 // two dispatch/execution authorities — RunManager.start (foreground family:
-// `run` without --background, daemon `start`, `retry`)
+// `run` without --background, `retry`)
 // plus RunManager.resume's replay re-spawn branch (R7-C C-5), and dispatchRun
 // (background family: `run --background` / MCP run_dispatch). One
 // class definition; runDispatch.js imports it DOWNWARD (application→core,
@@ -83,8 +83,7 @@ const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
 // a sibling src/application/ module is not importable from core, but a NEW
 // CORE_TOP module would be legal; this file follows the existing typed-error
 // precedent (ReadOnlyWorktreeRequiredError below) rather than widening the
-// top-level registry. (daemon `start` goes through manager.start — daemon.js
-// has no dispatchRun import — so daemon belongs to the start family above.)
+// top-level registry.
 //
 // Defect this closes (2026-08-16, 22 researcher spawn_error runs in runs/):
 // Node spawn's classic trap — when the cwd option points at a missing
@@ -1156,8 +1155,8 @@ export class RunManager {
     // run at the very top of start, before the registry read, with zero side
     // effects. resume() never accepts a CALLER-SUPPLIED override (the model
     // choice was made once, at dispatch); instead it REBUILDS this run's own
-    // persisted run.started.modelOverride fact (R10-C C-1) so a daemon-resumed
-    // or hand-resumed run keeps the model it was dispatched with — see the
+    // persisted run.started.modelOverride fact (R10-C C-1) so a resumed run
+    // keeps the model it was dispatched with — see the
     // synthesis in resume().
     modelOverride = null,
     // R11-1: per-dispatch reasoning effort override (--reasoning <effort> /
@@ -1200,7 +1199,7 @@ export class RunManager {
     // override (the message names the flag(s) actually in play). Both checks
     // sit BEFORE the registry read: zero transcript, zero worktree, zero
     // spawn. start is the authoritative single point — it covers the
-    // foreground family (run / daemon start) AND the
+    // foreground family (run / retry) AND the
     // background family (the detached runner's --model/--reasoning/
     // --require-certified all land here); the CLI re-refuses earlier for the
     // operator's face, and dispatchRun re-refuses the reuse shape before the
@@ -1568,8 +1567,7 @@ export class RunManager {
     // with dispatchRun (defined in THIS module — DispatchCwdNotFoundError +
     // assertExistingDispatchCwd above; runDispatch imports them downward).
     // Covers the FOREGROUND family that never goes through dispatchRun: `run`
-    // without --background (commands/run.js → start) and daemon `start`
-    // (daemon.js → start).
+    // without --background (commands/run.js → start) and `retry`.
     //
     // Mechanism note: the runner's --cwd reaches start as the cwd option;
     // getAgent(agentId, { cwd }) above merges it over the registry entry, so
@@ -1665,7 +1663,7 @@ export class RunManager {
 
     // TD-190 D2-②b 桶目录 decide-once（写侧四点之二）：①显式 transcriptDir
     // （父进程已定）→ 用；②旧父进程标记（transcriptLegacyFlat）→ 旧平铺形状；
-    // ③前台 CLI / daemon IPC（无提示）→ 此处决定一次（identity 源=agent.cwd
+    // ③前台 CLI（无提示）→ 此处决定一次（identity 源=agent.cwd
     // 缺席时按空串=unattributed——桶与下方 run.started 事实**同一 identity**
     // 派生，永不分叉；验收批 M1）。
     // runId 跨层唯一性（与 runDispatch 同款合同）：已有转录（旧平铺/既有桶）
@@ -1971,7 +1969,7 @@ export class RunManager {
       // 同款；worktree 派发的 cwd 经 R4 回溯到所属仓根）。
       // D2-②b：后台 run 首事件（background_submitted）已带权威归属事实且与
       // 桶位置一致——沿用同一事实（不二次推导造成同转录两份事实分叉）；
-      // 前台/daemon 新建转录无首事件事实 → 按本进程视角推导（与上方桶决定同源）。
+      // 前台新建转录无首事件事实 → 按本进程视角推导（与上方桶决定同源）。
       // 验收批 M1：自决新桶时事实=同一 identity+最终写位（与桶永不分叉）；
       // 非自决（父进程已定/既有档）沿用首事件事实，缺档才按本进程视角推导。
       project: selfWrite
@@ -2413,8 +2411,7 @@ export class RunManager {
     // run.started.modelOverride is the durable fact that THIS dispatch carried
     // --model; resume re-reading the registry alone would run the back half of
     // the run on the registry model with no model-switch fact anywhere in the
-    // transcript (the daemon --resume-on-start takeover path: dispatch with
-    // --model → runner dies → daemon resumes → silent model switch). Same
+    // transcript. Same
     // synthesis and shape gate as start: present-and-valid → only .id is
     // replaced (every sibling field survives); present-but-INVALID (a corrupt
     // or tampered persisted fact) → fail closed: return null exactly like a
@@ -2427,7 +2424,7 @@ export class RunManager {
     }
     // R11-1: rebuild the per-dispatch reasoning effort override from the SAME
     // run.started authority (the R10-C C-1 precedent, one fact later). Without
-    // this, a daemon-resumed run dispatched with --reasoning would silently
+    // this, a resumed run dispatched with --reasoning would silently
     // run the back half on the registry effort with no override fact anywhere
     // in the transcript — the exact R10-C C-1 accident class. Same synthesis
     // and shape gate as start: present-and-in-the-closed-set → only `.effort`
@@ -2442,7 +2439,7 @@ export class RunManager {
 
     // b158a（续修与恢复条款；修复一文案收口）：恢复时当前**生效配置**的四轴
     // 必须与该运行 run.started 记下的一致——不一致按具名原因拒绝恢复，不用新
-    // 配置跑后半程（daemon 接管换模型/换 backend 的静默漂移面）。检查无条件
+    // 配置跑后半程（恢复轮换模型/换 backend 的静默漂移面）。检查无条件
     // 执行：停用合并时比的是条目自带的四轴（自包含注册表同样不许漂移）；带
     // override 的运行，override 重建已把记录的轴盖回当前 agent，其余轴仍比对。
     // 两种拒因分开：①run.started 没有记录 reasoning（老转录无证据——缺证据
@@ -2484,7 +2481,7 @@ export class RunManager {
     // M11-9 CTO closeout: validate backend policy BEFORE any transcript append
     // or spawn on the resume path (same as start). FAIL-CLOSED only when a
     // structured policy is present. R10-C: the rebuilt override (C-1) rides the
-    // same hint-appending wrapper as start, so a daemon-resumed run whose
+    // same hint-appending wrapper as start, so a resumed run whose
     // inherited model cannot be expressed gets the --model-naming sentence too.
     // R11-1: the rebuilt reasoning override rides the same wrapper with its own
     // shape (a resumed --reasoning dispatch gets the --reasoning-naming one).
@@ -2775,10 +2772,6 @@ export class RunManager {
     this.activeRuns.delete(runId);
     await run._abortInternal(reason);
     return true;
-  }
-
-  list() {
-    return [...this.activeRuns.values()];
   }
 
   async _transition(transcript, from, to, reason) {
@@ -3263,7 +3256,7 @@ export class Run {
     // TD-150 批A（T3）：no_effect 告警每 run 至多一次的防重标志（双失败出口共用）。
     this._noEffectAlertRaised = false;
     // TD-163（ADR-0030 收口）：本 Run 所有在飞 waitForCompletion 的 wait 控制器。
-    // 定时器降级为纯通知器后，外部 abort（Run.abort / daemon stop / RunManager.abort）
+    // 定时器降级为纯通知器后，外部 abort（Run.abort / RunManager.abort）
     // 成为唯一能打断"消费循环 parked 在永不 yield 的静默事件流上"的臂——M10-pre3C
     // 只接了调用方 AbortSignal 这一臂（旧定时器 abort 兜着其余臂，从未暴露缺口）。
     // _abortInternal 现在 abort 这些控制器，使 Lead 的终止决定即时作用到等待循环。
@@ -3298,7 +3291,7 @@ export class Run {
    *     事件流、不产生 timed_out，监督继续到自然终态。终止只剩 Lead 显式 stop
    *     （外部 abort）与既有硬安全线（tokenBudget / workdir_escape）。
    *
-   * 决定 0093：驱动期间保持唤醒——前台运行、后台 runner 与 daemon 都经这里驱动。
+   * 决定 0093：驱动期间保持唤醒——前台运行与后台 runner 都经这里驱动。
    */
   async waitForCompletion(options = {}) {
     const awake = holdAwake();
@@ -3395,11 +3388,11 @@ export class Run {
     // M10-pre3C: track an EXTERNAL abort separately from the deadline timer.
     // Both abort the same controller (to unblock the events stream), but only
     // the deadline timer may produce timed_out. An external signal (Run.abort,
-    // daemon IPC stop, daemon shutdown, caller-supplied AbortSignal) is abort
+    // RunManager.abort, caller-supplied AbortSignal) is abort
     // semantics and must terminal as aborted — never timed_out. Previously the
     // external signal also set controller.signal.aborted, and the downstream
     // `(doneReason === null && controller.signal.aborted)` test conflated the
-    // two, so a daemon stop could race into a false timed_out.
+    // two, so an external stop could race into a false timed_out.
     let externalAborted = false;
     if (options.signal) {
       if (options.signal.aborted) {

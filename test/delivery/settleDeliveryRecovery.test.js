@@ -71,13 +71,11 @@ function seedTranscript(runDir, runId, events) {
   return filePath;
 }
 
-/** 结算通道的全注入 deps（六门全过）。handshakeReader 是三态读器契约。 */
+/** 结算通道的全注入 deps（五门全过）。 */
 const settlePassDeps = {
   ownerLeaseReader: () => ({ present: false }),
   identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
   runnerScanFn: async () => ({ alive: false }),
-  handshakeReader: () => ({ present: false }),
-  daemonAliveFn: () => false,
 };
 
 const deadProbe = () => false;

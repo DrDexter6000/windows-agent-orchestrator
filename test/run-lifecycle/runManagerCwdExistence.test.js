@@ -4,8 +4,7 @@
 // EXISTING directory, refused in the preflight chain BEFORE any side effect
 // (runDir creation, transcript write, worktree creation, spawn). This is the
 // FOREGROUND family that never goes through dispatchRun: `run` without
-// --background (commands/run.js) and daemon `start`
-// (src/daemon.js → manager.start).
+// --background (commands/run.js → start) and `retry`.
 //
 // Same typed error as layer 1 — single SSOT class defined in
 // src/runManager.js (re-exported by runDispatch.js); the prediction semantics
@@ -27,9 +26,9 @@
 //      ZERO spawn (RCE-1..RCE-3, RCE-5).
 //   2. Acceptance      — existing absolute cwd runs as before (run.started.cwd
 //      still recorded); relative "." threads verbatim (RCE-4, RCE-12).
-//   3. Channel e2e     — foreground CLI exit non-zero + typed stderr (RCE-7);
-//      daemon handleRequest rejects typed (RCE-9).（RCE-8 的 workflow agent
-//      节点通道已随决定 0094 退役删除。）
+//   3. Channel e2e     — foreground CLI exit non-zero + typed stderr (RCE-7)。
+//      （RCE-8 的 workflow agent 节点通道与 RCE-9 的 daemon 通道已随各自
+//      子系统退役删除。）
 //   4. Ordering        — the cwd refusal precedes the credential check,
 //      mirroring layer 1's determinism argument (RCE-10).
 //   5. SSOT identity   — start throws the SAME class layer 1 throws (RCE-11).
@@ -56,7 +55,6 @@ import { fileURLToPath } from "node:url";
 import { RunManager, DispatchCwdNotFoundError } from "../../src/runManager.js";
 import { readRegistry } from "../../src/registry.js";
 import { readTranscript } from "../../src/transcript.js";
-import { handleRequest } from "../../src/daemon.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -340,7 +338,7 @@ test("RCE-6: HTTP-shape backend (no preflightInvocation) + nonexistent cwd → g
 });
 
 // =====================================================================
-// 4. Channel end-to-end — foreground CLI / daemon
+// 4. Channel end-to-end — foreground CLI
 // =====================================================================
 
 test("RCE-7: CLI e2e — foreground run + bad-cwd registry fixture → exit non-zero, stderr typed + path, run-dir zero .jsonl", () => {
@@ -363,36 +361,6 @@ test("RCE-7: CLI e2e — foreground run + bad-cwd registry fixture → exit non-
     assert.ok(r.stderr.includes(resolve(PLACEHOLDER_CWD)), `stderr names the resolved path, got: ${r.stderr}`);
     assert.doesNotMatch(r.stderr, /node\.exe ENOENT/, "no misleading executable-ENOENT face");
     assert.deepEqual(listTranscripts(runDir), [], "run-dir has zero .jsonl — runDir never created");
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-test("RCE-9: daemon channel — handleRequest start + bad-cwd registry → typed rejection, zero transcripts", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-rce9-"));
-  const { backend, spawns } = makeProcessBackend();
-  try {
-    // daemon `start` (daemon.js) calls manager.start directly (no cwd option —
-    // the registry entry's cwd is the prediction). handleRequest is the pure
-    // IPC logic unit, so the pin is cheap and socket-free; the daemon server
-    // wrapper folds a rejected handleRequest into { ok:false, error: message }
-    // for the IPC client (same message surface).
-    const registryPath = makeRegistry(dir, {
-      researcher: { backend: "claude-code", cwd: PLACEHOLDER_CWD },
-    });
-    const runDir = join(dir, "runs");
-    const manager = makeManager({ registryPath, runDir, backend });
-    await assert.rejects(
-      () => handleRequest({ cmd: "start", agentId: "researcher", prompt: "x" }, manager, { registryPath, runDir }),
-      (e) => {
-        assert.equal(e.name, "DispatchCwdNotFoundError");
-        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
-        assert.ok(e.message.includes(resolve(PLACEHOLDER_CWD)));
-        return true;
-      },
-    );
-    assert.equal(spawns.length, 0, "zero spawns");
-    assert.deepEqual(listTranscripts(runDir), [], "zero transcripts");
   } finally {
     cleanupDir(dir);
   }

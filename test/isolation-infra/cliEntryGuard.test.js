@@ -37,12 +37,10 @@ test("isEntryModule: 本文件为真（Windows 上大小写不同也认），别
 const BACKGROUND_MODULES = [
   join(ROOT, "src", "mcp", "stdio.js"),
   join(ROOT, "src", "backgroundRunner.js"),
-  join(ROOT, "src", "daemon.js"),
-  join(ROOT, "src", "daemonSupervisor.js"),
   join(ROOT, "src", "backends", "kimiServeIdleWatch.js"),
 ];
 
-test("MCP stdio 服务与四个后台子进程模块在没有入口脚本时（node --eval）可以被 import，不跑 main、不抛错", () => {
+test("MCP stdio 服务与后台子进程模块在没有入口脚本时（node --eval）可以被 import，不跑 main、不抛错", () => {
   for (const file of BACKGROUND_MODULES) {
     const code = `await import(${JSON.stringify(pathToFileURL(file).href)}); console.log("IMPORTED");`;
     const r = spawnSync(process.execPath, ["--input-type=module", "--eval", code], { cwd: ROOT, encoding: "utf8", timeout: 60000 });
@@ -65,8 +63,8 @@ test("src 里读 process.argv[1] 的只有 entryPoint.js；各入口模块的 if
 
 test("后台模块与 MCP stdio 服务作为入口时确实进入 main：直接路径与经 junction 的路径都一样", () => {
   const cases = [
-    ["daemon.js", /daemon error: daemonMain: --run-dir required/],
-    ["daemonSupervisor.js", /supervisor error: runSupervisor: runDir required/],
+    // detached runner：空 argv 走到 runBackground 的入参校验（agentId required）。
+    ["backgroundRunner.js", /backgroundRunner error: runBackground: agentId required/],
     // MCP stdio 服务：相对路径的 --workspace-root 在参数解析就失败（不读配置），走启动失败的固定文案。
     ["mcp/stdio.js", /\[wao-mcp\] fatal: startup failed/, ["--workspace-root", "relative"]],
   ];

@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 import { runBackground, runResumeBackground } from "../../src/backgroundRunner.js";
-import { handleRequest } from "../../src/daemon.js";
 import { runCommand, } from "../../src/commands/run.js";
 import { retryCommand, forkResumeRunner } from "../../src/commands/lifecycle.js";
 import { runsCommand } from "../../src/commands/runs.js";
@@ -213,31 +212,6 @@ test("修复二 runner：启用的表校验后复用（显式解析不再读第�
     assert.equal(registryReads, 1, "注册表恰读一次（显式解析与 RunManager.start 共用句柄）");
     const started = (await readTranscript(join(runDir, `${result.runId}.jsonl`))).find((e) => e.type === "run.started");
     assert.equal(started.model.id, "claude-opus-5-5", "复用的表仍是生效四轴");
-  } finally { cleanupDir(dir); }
-});
-
-// ── 2. daemon IPC start：按请求现读车道表 ────────────────────────────────────
-
-test("修复一 daemon：IPC start 按请求现读车道表（lanesMergeDocFn），无判定函数时不带 lanesMerge", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-f1-daemon-"));
-  try {
-    const calls = [];
-    const stubManager = {
-      activeRuns: new Map(),
-      async start(agentId, options) { calls.push({ agentId, options }); return { runId: "run_stub", state: "completed", waitForCompletion: async () => ({ completed: true }) }; },
-    };
-    const ctx = { runDir: join(dir, "runs"), registryPath: join(dir, "agents.json"), runControllers: new Map() };
-    // 有判定函数：manager.start 收到本次请求的 doc
-    const res1 = await handleRequest({ cmd: "start", agentId: "opus", prompt: "x" }, stubManager, { ...ctx, lanesMergeDocFn: () => OPUS_DOC });
-    assert.equal(res1.ok, true);
-    assert.equal(calls[0].options.lanesMerge, OPUS_DOC, "start 收到请求现读的 doc");
-    // 无判定函数（对象注入缝）：不带 lanesMerge（旧语义）
-    await handleRequest({ cmd: "start", agentId: "opus", prompt: "x" }, stubManager, ctx);
-    assert.equal(calls[1].options.lanesMerge, undefined, "无判定函数=不带 lanesMerge");
-    // 两次请求之间表变了：第二次拿到的是新 doc（不用启动快照）
-    const changed = lanesDocOf([{ ...OPUS_LANE, reasoning: { effort: "low" } }], "c".repeat(64));
-    await handleRequest({ cmd: "start", agentId: "opus", prompt: "x" }, stubManager, { ...ctx, lanesMergeDocFn: () => changed });
-    assert.equal(calls[2].options.lanesMerge.sha256, changed.sha256, "每请求现读");
   } finally { cleanupDir(dir); }
 });
 

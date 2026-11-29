@@ -2,13 +2,12 @@
 //
 // M10-pre3: Owner heartbeat liveness SSOT.
 //
-// Extracted from daemon.js to share between daemon, runWait, and future
-// supervision code. The owner file (.owner-<runId>) is written by
+// The owner file (.owner-<runId>) is written by
 // backgroundRunner every 2 seconds while the runner process is alive,
 // and deleted on exit.
 //
 // This module owns the ONLY freshness algorithm — isFreshHeartbeat (TD-316),
-// shared by checkOwnerLiveness, readOwnerLease, and daemon.js isDaemonAlive —
+// shared by checkOwnerLiveness and readOwnerLease —
 // no second copy.
 //
 // Architectural contract:
@@ -173,7 +172,7 @@ export function isPidAlive(pid, probe = process.kill) {
  * M12-19: the ONE owner-lease freshness/lease SSOT for process_missing recovery.
  *
  * Unlike checkOwnerLiveness (which conflates missing + corrupt into fresh:false
- * for the daemon/dashboard consumer), this distinguishes the three durable
+ * for the dashboard consumer), this distinguishes the three durable
  * states a recovery proof must reason about, because they have different
  * eligibility semantics:
  *   - missing  → { present: false }              — allowed (the runner may have

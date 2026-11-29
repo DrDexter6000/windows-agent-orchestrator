@@ -301,8 +301,8 @@ const NON_GIT_STATUS_ARRAYS = Object.freeze([
   },
   {
     file: "scripts/reliability/componentDrills.mjs",
-    anchor: /\bstatusOut\s*=\s*runCli\(\s*$/,
-    why: "serve 停止演练发停前先跑 wao status 取 observedSeq：runCli 调的是 WAO 自己的 CLI（node src/cli.js），\"status\" 是 wao 子命令名，不是 git 参数",
+    anchor: /\b(?:statusOut|cleanupStatus)\s*=\s*runCli\(\s*$/,
+    why: "停止演练发停前先跑 wao status 取 observedSeq（statusOut），失败路径的有界收尾再跑一次（cleanupStatus）：runCli 调的是 WAO 自己的 CLI（node src/cli.js），\"status\" 是 wao 子命令名，不是 git 参数",
   },
 ]);
 

@@ -9,7 +9,7 @@
 // 钩子同步删除；非空（之前的崩溃证据、本进程的报错、Node 警告）、非 0 退出、
 // 被强杀、V8 abort（不走退出钩子），文件都留下。
 //
-// 这个文件只作诊断证据，不参与任何状态判定（settle 六道门、收口判定、liveness
+// 这个文件只作诊断证据，不参与任何状态判定（settle 五道门、收口判定、liveness
 // 投影都不读它）。原始 stderr 落盘不截断、不脱敏（捕获 V8 abort 只能这样）；
 // 展示时才处理：exact-secret 脱敏 + 形状脱敏 + 控制字符清洗，再限长——顺序复用
 // runActivityProjection.js 的同一条管道（tailOfRedactedText），不另写一份。

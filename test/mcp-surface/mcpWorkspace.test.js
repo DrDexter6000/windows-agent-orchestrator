@@ -112,6 +112,46 @@ test("WSB-04: lead_preflight.workspace returns bound=true, source, gitHead, dirt
   }
 });
 
+// TD-341（第 162a 批续修）：MCP lead_preflight 的默认接线——不注入 runnerGoneDeps
+// 时证明段照跑。可观察量 = 注入的 runnerGoneProbeFn 桩被调用（缺省 runnerGoneDeps
+// 是非 null 对象才可能走到这里）+ gone 候选汇成 open item 行。
+test("TD-341: lead_preflight 默认接线——runnerGoneDeps 缺省（非 null 对象）时 runner 缺席证明段照跑", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-wsb-preflight-default-"));
+  try {
+    makeGitRepo(dir);
+    let probeCalls = 0;
+    const server = createWaoMcpServer({
+      registryPath: "/r.json",
+      runDir: "/runs",
+      workspaceRoot: dir,
+      // 注入缝：候选清单（含一个 unresolved 候选）与证明探针桩；runnerGoneDeps
+      // 有意缺席——观察缺省接线。workerContextFn 显式置非 worker（本测试进程
+      // 的 cwd 在 worktree 里，会触发 worker 上下文抑制——那是另一条纪律）。
+      listRunsFn: async () => ({
+        runs: [], matchedCount: 0, unresolvedCount: 1,
+        unresolvedCandidates: [{ runId: "run_probe_witness", updatedAt: "2026-11-28T00:00:00.000Z" }],
+      }),
+      leadPreflightRunnerGoneProbe: async () => { probeCalls += 1; return { gone: true }; },
+      workerContextFn: () => null,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.ok(probeCalls >= 1, "缺省 runnerGoneDeps（非 null 对象）下证明段的探针被调用——证明段没有静默关掉");
+      assert.ok(
+        (parsed.observations ?? []).some((o) => String(o).startsWith("open item: ") && String(o).includes("run_probe_witness")),
+        "探针判 gone 的候选汇成 open item 行",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 // ===== 5. unbound contract (no workspace → bound=false) =====
 
 test("WSB-05: lead_preflight with no workspace bound → workspace.bound=false, fields null", async () => {

@@ -155,7 +155,10 @@ test("160 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、�
   const cases = [
     // [commandLine, installPath, expectedKind]
     ["node D:/wao/src/mcp/stdio.js --registry x", "D:\\wao", "MCP 服务"],
+    // daemon 类保留：升级排干要认出旧安装仍在跑的 daemon 进程（含 supervisor
+    // 命令行模式——它自己 spawn daemon，不排掉会复活）。
     ["node d:\\WAO\\src\\daemon.js", "D:/wao", "daemon"],
+    ["node D:/wao/src/daemonSupervisor.js --run-dir D:/wao/runs", "D:\\wao", "daemon"],
     ["node D:/WaO/src/backgroundRunner.js --run-id r", "d:\\wao\\", "runner"],
     ["node D:/wao/scripts/wao-node.cjs x", "D:/wao", "runner"],
     // S5：绝对路径的等价写法（/./ 与 /<段>/../）也要认出同一安装。

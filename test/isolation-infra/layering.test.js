@@ -80,9 +80,8 @@ const SHARED_MEMBERS = Object.freeze(new Set([
   "src/keepAwake.js",
   "src/runnerPrompt.js",
   // 入口判断（是不是 `node <文件>` 启动的那个模块）。零相对出边（node:fs/path/url
-  // only）；消费方 cli.js、mcp/stdio.js、backgroundRunner.js、daemon.js、
-  // daemonSupervisor.js（adapters）与 backends/kimiServeIdleWatch.js（backends），
-  // 故归最底层 shared。
+  // only）；消费方 cli.js、mcp/stdio.js、backgroundRunner.js（adapters）与
+  // backends/kimiServeIdleWatch.js（backends），故归最底层 shared。
   "src/entryPoint.js",
 ]));
 
@@ -98,8 +97,6 @@ const CORE_MEMBERS = Object.freeze(new Set([
 const ADAPTER_TOP = Object.freeze(new Set([
   "src/cli.js",
   "src/ownerDashboardServer.js",
-  "src/daemon.js",
-  "src/daemonSupervisor.js",
   "src/backgroundRunner.js",
   // TD-347（第 93 批）：WMI 启动桥入口（与 backgroundRunner 同层的短命入口脚本）。
   // 只 import 叶子：node 内置 + src/runnerPrompt.js（shared）+
@@ -116,7 +113,6 @@ const CORE_TOP = Object.freeze(new Set([
   // src/application/mcpWorkspaceActivation.js（下向）。
   "src/atomicWriteSync.js",
   "src/cliRunSummary.js",
-  "src/daemonHealth.js",
   "src/delivery.js",
   "src/deliveryErrorClass.js",
   "src/deliveryFailureCodes.js",
@@ -165,8 +161,8 @@ const CORE_TOP = Object.freeze(new Set([
   "src/registryFileWrite.js",
   // b158a 修复二登记：后台 resume 失败的持久事实（run.error phase=resume +
   // 原席位身份 + 闭集原因码）。零相对出边除两条 core 同层边
-  // （./transcript.js、./projectBuckets.js）；消费方 src/backgroundRunner.js 与
-  // src/daemon.js（core 同层）。放 core 的理由：runner/daemon 都是 core 入口，
+  // （./transcript.js、./projectBuckets.js）；消费方 src/backgroundRunner.js
+  //（core 同层）。放 core 的理由：runner 是 core 入口，
   // 不能反向 import application。
   "src/resumeFailureFact.js",
   "src/runEvidenceAssessment.js",

@@ -181,7 +181,7 @@ test("测试入口给测试子进程关掉保持唤醒", async () => {
 });
 
 test("接线：驱动运行到终态、验证命令与全量入口都保持唤醒", () => {
-  // 前台运行、后台 runner 与 daemon 都经 waitForCompletion 驱动。
+  // 前台运行与后台 runner 都经 waitForCompletion 驱动。
   const manager = readFileSync(join(repoRoot, "src", "runManager.js"), "utf8");
   assert.match(manager, /async waitForCompletion\(options = \{\}\) \{\n\s*const awake = holdAwake\(\);\n\s*try \{\n\s*return await this\._waitForCompletion\(options\);\n\s*\} finally \{\n\s*awake\.release\(\);/);
   const verification = readFileSync(join(repoRoot, "src", "deliveryVerification.js"), "utf8");

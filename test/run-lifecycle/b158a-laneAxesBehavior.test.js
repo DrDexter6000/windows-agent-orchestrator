@@ -23,7 +23,6 @@ import { resolveDispatchTarget, loadLanesConfig } from "../../src/dispatchResolu
 import { runCommand } from "../../src/commands/run.js";
 import { runConsult } from "../../src/application/consultService.js";
 import { dispatchRun } from "../../src/application/runDispatch.js";
-import { handleRequest } from "../../src/daemon.js";
 import { readRegistry } from "../../src/registry.js";
 import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
 import { runBackground } from "../../src/backgroundRunner.js";
@@ -311,7 +310,7 @@ test("160 resume：自包含条目（不在车道表的自定义 id）照常恢�
 
 // ── 第 160 批：spawn 层一致性（假 backend 截取最终 spawn 的 binary/args/env 键名） ──
 //
-// 证明 CLI 派发、MCP 派发、会审席位、续修、恢复、daemon、认证矩阵读到的是**同一份
+// 证明 CLI 派发、MCP 派发、会审席位、续修、恢复、认证矩阵读到的是**同一份
 // 生效条目**：临时注册表只写本机差异（laneOverrides），四轴与默认接线来自注入的车道
 // 表。env 值在内存里比较（两个不同取值→逐值判等），断言失败只报键名与成败。
 
@@ -419,7 +418,7 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
   }
 });
 
-test("160 spawn 层：后台派发 / 续修 / daemon / 会审 / 认证矩阵 交出的都是同一张车道表（哈希一致）", async () => {
+test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都是同一张车道表（哈希一致）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-160-spawn2-"));
   const expectedSha = `sha256:${SPAWN_LANES.sha256}`;
   try {
@@ -437,28 +436,7 @@ test("160 spawn 层：后台派发 / 续修 / daemon / 会审 / 认证矩阵 交
     const specIdx = calls[0].args.indexOf("--lanes-merge");
     assert.ok(specIdx >= 0, "runner 收到 --lanes-merge");
     assert.equal(calls[0].args[specIdx + 1], expectedSha, "后台派发与本次请求同一张表（哈希相同）");
-    // 2) daemon start：manager.start 收到同一张表对象（哈希相同）。
-    const daemonCalls = [];
-    const stubManager = {
-      activeRuns: new Map(),
-      async start(agentId, options) {
-        daemonCalls.push({ agentId, options });
-        return { runId: "run_stub", state: "completed", waitForCompletion: async () => ({ completed: true }) };
-      },
-    };
-    const res = await handleRequest({ cmd: "start", agentId: "opus", prompt: "t" }, stubManager, {
-      runDir, registryPath, runControllers: new Map(), lanesMergeDocFn: () => SPAWN_LANES,
-    });
-    assert.equal(res.ok, true);
-    assert.equal(`sha256:${daemonCalls[0].options.lanesMerge.sha256}`, expectedSha, "daemon 按请求现读同一张表");
-    {
-      const handle = await readRegistry(registryPath, daemonCalls[0].options.lanesMerge);
-      const agent = handle.getAgent("opus");
-      assert.equal(agent.binary, "C:/z/claude.js", "daemon 最终条目收到本机 binary");
-      assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "daemon 最终条目收到车道表 args");
-      assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "daemon 最终条目收到车道表 env（内存判等）");
-    }
-    // 3) 会审席位：服务的注册表读取与入口共用同一张表。
+    // 2) 会审席位：服务的注册表读取与入口共用同一张表。
     let consultInput = null;
     await runConsult({
       briefText: "## Q1\n",
@@ -488,7 +466,7 @@ test("160 spawn 层：后台派发 / 续修 / daemon / 会审 / 认证矩阵 交
       assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "会审最终条目收到车道表 args");
       assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "会审最终条目收到车道表 env（内存判等）");
     }
-    // 4) 续修：子 runner argv 的 --lanes-merge 哈希相同。
+    // 3) 续修：子 runner argv 的 --lanes-merge 哈希相同。
     const continueCalls = [];
     const runId = "run_160_continue_parent";
     mkdirSync(join(dir, "runs"), { recursive: true });
@@ -537,7 +515,7 @@ test("160 spawn 层：后台派发 / 续修 / daemon / 会审 / 认证矩阵 交
       assert.equal(probe.seen[0].envValuesEqual.WAO_LANE_ENV_from_lane_table, true,
         "最终 backend 收到车道表 env（值在内存判等，不打印）");
     }
-    // 5) 认证矩阵：行身份取生效条目（同一份合成结果）。
+    // 4) 认证矩阵：行身份取生效条目（同一份合成结果）。
     const handle = await readRegistry(registryPath, SPAWN_LANES);
     const [row] = buildCertificationMatrix({ registry: handle, onlyAgent: "opus" });
     assert.equal(row.backend, "claude-code");

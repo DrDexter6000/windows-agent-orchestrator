@@ -31,7 +31,7 @@ test("SEQ-01: expectedLastSeq 不符 → accepted:false、rejection.reason=obser
     await seedPending(tp, "run_seq01");
     const events = await readTranscript(tp);
     const staleSeq = events.at(-1).seq; // 证明时刻
-    // 证明之后、写入之前：转录长过（daemon 重放追加了一条）。
+    // 证明之后、写入之前：转录长过（别的写入者追加了一条）。
     const grow = new JsonlTranscript(tp, { runId: "run_seq01", agentId: "a", initialSeq: staleSeq });
     await grow.append("session.created", { backend: "process", backendSessionId: "proc_123" });
 

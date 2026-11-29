@@ -5,18 +5,8 @@ import { isEntryModule } from "./entryPoint.js";
 // M12-8F: trusted installation-root resolver. Only the global `wao` bin opts in
 // (via WAO_INSTALL_ROOT); the legacy `npm run cli` path keeps cwd resolution.
 import { readInstallRoot, resolveConfigPath, rebaseConfigPaths } from "./installRoot.js";
-import {
-  connectDaemon,
-  readHandshake as readDaemonHandshake,
-  isDaemonAlive,
-  HANDSHAKE_FILE as DAEMON_HANDSHAKE_FILE,
-  DEFAULT_PIPE,
-  DEFAULT_LIVENESS_THRESHOLD_MS,
-} from "./daemon.js";
 import { checkNodeVersion } from "./nodeVersionGuard.js";
-import { readSupervisorState } from "./daemonSupervisor.js";
-// TD-98 阶段 1：daemon/registry 命令族拆到 src/commands/（行为不变，纯搬迁）。
-import { daemonCommand } from "./commands/daemon.js";
+// TD-98 阶段 1：registry 命令族拆到 src/commands/（行为不变，纯搬迁）。
 import { registryCommand } from "./commands/registry.js";
 // TD-98 阶段 2b：runs 命令族拆到 src/commands/runs.js（行为不变，纯搬迁）。
 import { runsCommand, buildDashboard, runsDashboardCommand } from "./commands/runs.js";
@@ -86,7 +76,6 @@ const hardcodedDefaults = {
   waitTimeout: null,
   timeout: 30000,
   defaultIsolation: "none",
-  worktreeDir: null,
   stateDir: ".wao",
 };
 
@@ -118,8 +107,6 @@ async function getConfig() {
 // TD-98 阶段 2c：newRunManager / resolveIsolateFlag / backendFor 已移至 commands/shared.js。
 // cli.js 不再直接用 newRunManager/resolveIsolateFlag（run 已迁出）；
 // commands/run.js 等从 shared.js import 使用。
-
-// TD-98 阶段 1：daemon 命令族已拆到 src/commands/daemon.js（行为不变）。
 
 async function main(argv) {
   // TD-40：启动校验 Node 版本——守住 v22 的内置 Windows Job Object 进程隔离。
@@ -203,10 +190,6 @@ async function main(argv) {
   }
   if (command === "wao") {
     await waoCommand(rest, config);
-    return;
-  }
-  if (command === "daemon") {
-    await daemonCommand(rest, config);
     return;
   }
   if (command === "mcp") {

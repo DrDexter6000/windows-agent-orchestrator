@@ -37,7 +37,7 @@
 | `npm test` stderr 打 another full suite WARNING / 同机另一全量在跑 | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
 | 交付验证报 `command_timeout` 但单独复跑很快（原因未明，处置见 §8.1） | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
 | 验证在排队等待 / 想查同机验证闸持有者或残留租约 | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明)（`runs gate` 只读查询） |
-| 主仓根全量尾部 runs-guard RED（套件期间出现新 runs/ 条目） | [§8.2](#82-主仓根跑全量前确认无活跃-workerdaemonruns-guard-红灯td-134) |
+| 主仓根全量尾部 runs-guard RED（套件期间出现新 runs/ 条目） | [§8.2](#82-主仓根跑全量前确认无活跃-workerruns-guard-红灯td-134) |
 | `npm test` 某波长时间不动 / 尾部 `watchdog backstop fired` 或 crashReason=watchdog_timeout | [§8.3](#83-npm-test-波次挂死或长滞看门狗分诊) |
 
 ## delivery 失败模式 → 正确工具（闭集查表）
@@ -390,7 +390,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 
 ## 8. 测试套件与验证环境（canonical runner）
 
-`npm test` 由 `scripts/canonical-test.mjs`（canonical runner）分波执行全量。本章按**失败形态与复验处置**组织（形态先行，不做环境归因）——特别是波内红、隔离绿的未归因形态（见 §8.1；处置 = 安静窗口单发复验通过后走 reverify）与主仓根 runs-guard 红灯（见 §8.2；处置 = 跑全量前确认无活跃 worker/daemon）。两者都表现为 "exit 1 + 顺序复跑绿"，但失败形态与复验处置不同：判定一律以**实际失败形态**（`isolation_pass` / `stable_fail` / `environment_invalid` / runs-guard 新增条目 / 波级 groupError / watchdog 中止）为准，顺序复跑变绿只是复验条件，不构成任何根因结论。何时跑全量、何时跑定向测试：见 `docs/testing.md`。
+`npm test` 由 `scripts/canonical-test.mjs`（canonical runner）分波执行全量。本章按**失败形态与复验处置**组织（形态先行，不做环境归因）——特别是波内红、隔离绿的未归因形态（见 §8.1；处置 = 安静窗口单发复验通过后走 reverify）与主仓根 runs-guard 红灯（见 §8.2；处置 = 跑全量前确认无活跃 worker）。两者都表现为 "exit 1 + 顺序复跑绿"，但失败形态与复验处置不同：判定一律以**实际失败形态**（`isolation_pass` / `stable_fail` / `environment_invalid` / runs-guard 新增条目 / 波级 groupError / watchdog 中止）为准，顺序复跑变绿只是复验条件，不构成任何根因结论。何时跑全量、何时跑定向测试：见 `docs/testing.md`。
 
 ### 8.1 npm test exit 1 但失败全为 isolation_pass（波内红、隔离绿 ⇒ 原因未明）
 
@@ -406,11 +406,11 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **预防（机器级 advisory inflight 标记）**：runner 开跑前（runs-guard 基线快照之前）在**机器级状态目录**（win32 `%LOCALAPPDATA%\wao`，回退 `~/.wao-machine`；经 `src/machineGatePaths.js`，对 harness per-attempt TEMP 注入免疫）放 `wao-canonical-test.inflight` **机器全局 advisory 标记（非锁）**。同机另一全量在跑时，本套件 stderr 打一行 `[canonical] WARNING: another full suite started at <ts> (pid <n>) — results may be affected by resource contention`；**WARNING = 结果可能受资源争用污染，顺序复跑即可**——永不阻塞、永不等待、不吃任何预算。崩溃残留的孤儿标记：pid 探活证死则打 `[canonical] NOTICE: stale inflight marker`；自己持有同机验证租约的全量随即接管（删前复读，内容没变才删，再建本次的标记），不持租约的全量（含交付验证里的）只打这一行；pid 活/不可判仍打 WARNING，不产生新失败面；标记只在自持的退出路径删除（强杀不删，孤儿由下一次持租约的全量接管）。
 - **根治层（同机验证串行化闸）**：`verification.lease` 租约闸把交付验证与直连的 canonical 全量串行化；租约参数、fail-open、kill switch 与 `runs gate` / `--release`（破锁失败 fail-closed 非零退出）的合同见架构 §4.8，运维语义见[交付与验收](usage/delivery.md)场景 4b。不经闸的跑法（fail-open、kill switch、单文件跑）仍由上面的 inflight 标记兜底告警。
 
-### 8.2 主仓根跑全量前确认无活跃 worker/daemon（runs-guard 红灯，TD-134）
+### 8.2 主仓根跑全量前确认无活跃 worker（runs-guard 红灯，TD-134）
 
 - **症状**：主仓根 `npm test` 尾部 `[canonical] RED runs-guard: N new entries in the REAL runs/ ...`，exit 1——**即使全部测试通过**。
-- **根因**：runs-guard 对 `runs/` 做基线-现状差分但**不做进程归属**——套件运行期间任何非套件写入者（活跃 daemon 追加 daemon-health、另一会话的 MCP dispatch、手动 `wao run`）落地的新条目都触发同一红灯。真实归因是"另一会话的 dispatch"，不是"测试写入"，但红灯文案无法区分。
-- **前置确认（运维规程）**：**主仓根跑全量前确认无活跃 worker/daemon**（`runs dashboard` / 活跃 run 检查）。交付 worktree 管道天然免疫（worktree 无 `runs/` ⇒ 空基线）。
+- **根因**：runs-guard 对 `runs/` 做基线-现状差分但**不做进程归属**——套件运行期间任何非套件写入者（另一会话的 MCP dispatch、手动 `wao run`）落地的新条目都触发同一红灯。真实归因是"另一会话的 dispatch"，不是"测试写入"，但红灯文案无法区分。
+- **前置确认（运维规程）**：**主仓根跑全量前确认无活跃 worker**（`runs dashboard` / 活跃 run 检查）。交付 worktree 管道天然免疫（worktree 无 `runs/` ⇒ 空基线）。
 - **状态**：根修（进程归属或隔离 run-dir）待真实痛点再立项。
 
 ### 8.3 `npm test` 波次挂死或长滞（看门狗分诊）

@@ -42,7 +42,7 @@
 - 失败文件**全部**被运行器判为单跑通过（`isolation_pass`），且这些文件与本次改动无关：在提交说明里记下文件名，放行，不整轮重跑。
 - 单跑通过的文件里有与本次改动相关的，或者出现任何 `stable_fail`、`environment_invalid` 或别的失败形态：按真红处理，修好后重跑。判读见 `docs/troubleshooting.md` §8.1。
 - 出现 `watchdog_timeout` 后，重跑前先按 `docs/troubleshooting.md` §8.3 清掉遗留的子进程。
-- 在主检出根目录跑全量前，确认没有活跃的 worker 或 daemon（`docs/troubleshooting.md` §8.2）。
+- 在主检出根目录跑全量前，确认没有活跃的 worker（`docs/troubleshooting.md` §8.2）。
 
 ## worker 交付的验证命令
 

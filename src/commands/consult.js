@@ -30,9 +30,6 @@ import {
   waitRunSettlement,
   SETTLEMENT_MAX_UNTRUSTED_ROUNDS,
 } from "../application/runSettlementWait.js";
-// 决定 0096：验证者缺席证明的 daemon 握手 SSOT 在 adapters 层（daemon.js），
-// 命令层注入给等待器（application 层不得上向导入）——与 runs wait 同款接线。
-import { readHandshakeDetailed, isDaemonAlive } from "../daemon.js";
 import {
   runConsult,
   loadConsultRecordWithFallback,
@@ -644,7 +641,7 @@ async function consultWaitUntilSettledCommand({ consultId, asJson, consultsDir, 
   let interrupted = false;
   const onSigint = () => { interrupted = true; };
   process.on("SIGINT", onSigint);
-  // 等待器的读器缝：daemon 握手 SSOT 在 adapters 层，与 runs wait 同款注入。
+  // 等待器的读器缝：与 runs wait 同款注入（读器默认实现，测试可覆写）。
   // TD-340 前半：runner 缺席证明同款接线（runnerGoneFn 有注入才带）。
   const seatDeps = {
     ...(deps.pollIntervalMs !== undefined ? { pollIntervalMs: deps.pollIntervalMs } : {}),
@@ -657,14 +654,10 @@ async function consultWaitUntilSettledCommand({ consultId, asJson, consultsDir, 
     ...(deps.bootTimeFn ? { bootTimeFn: deps.bootTimeFn } : {}),
     verifierProofDeps: {
       nowFn: deps.nowFn ?? Date.now,
-      handshakeReader: readHandshakeDetailed,
-      daemonAliveFn: isDaemonAlive,
       ...(deps.verifierProofDeps ?? {}),
     },
     runnerProofDeps: {
       nowFn: deps.nowFn ?? Date.now,
-      handshakeReader: readHandshakeDetailed,
-      daemonAliveFn: isDaemonAlive,
       ...(deps.runnerProofDeps ?? {}),
     },
   };

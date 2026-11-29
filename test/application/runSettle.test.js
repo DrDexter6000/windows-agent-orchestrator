@@ -1,7 +1,7 @@
 // test/application/runSettle.test.js
 //
 // `wao runs settle` 的数据逻辑（任务第 3 步）：
-//   - 六道门的通过与拒绝各一条（闭集理由）；
+//   - 五道门的通过与拒绝各一条（闭集理由）；
 //   - owner 租约心跳走真实 readOwnerLease 读文件（TD-316）：有限远未来
 //     heartbeatAt 不算新鲜、租约门照走；1e400（解析成 Infinity）判畸形 →
 //     owner_lease_corrupt；
@@ -12,7 +12,7 @@
 //   - 非终态运行带确认事实（腐蚀）→ 抛错不写；
 //   - 理由空 → 抛错。
 //
-// 进程探测/时钟/daemon/扫描全部注入；零真实进程、零真实 PowerShell。
+// 进程探测/时钟/扫描全部注入；零真实进程、零真实 PowerShell。
 // expectedLastSeq"不传选项行为不变"由 test/transcript/transitionExpectedLastSeq.test.js
 // 在 transcript 层钉住。
 
@@ -24,7 +24,6 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 
 import { readTranscript } from "../../src/transcript.js";
-import { readHandshakeDetailed } from "../../src/daemon.js";
 import { checkOwnerLiveness, readOwnerLease } from "../../src/application/ownerLiveness.js";
 import {
   settleRun,
@@ -73,7 +72,7 @@ function seedProcSession(tp, runId, pid = 4321) {
   ]);
 }
 
-/** 全部通过的注入集；各测试按需覆写单门。handshakeReader 是三态读器契约。
+/** 全部通过的注入集；各测试按需覆写单门。
  * bootTimeFn 缺省取 OLD 之前（现有无 pid 用例的机器"开机早于最后活动"），
  * TD-348 的放行用例显式覆写成更晚的开机时刻。 */
 function settleDeps(overrides = {}) {
@@ -82,8 +81,6 @@ function settleDeps(overrides = {}) {
     ownerLeaseReader: () => ({ present: false }),
     identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
     runnerScanFn: async () => ({ alive: false }),
-    handshakeReader: () => ({ present: false }),
-    daemonAliveFn: () => false,
     bootTimeFn: () => Date.parse(OLD) - 86_400_000,
     ...overrides,
   };
@@ -98,7 +95,7 @@ test("SET-00: 拒绝理由闭集与静默窗常量", () => {
     "terminal", "unknown_state", "owner_fresh", "owner_lease_corrupt", "owner_alive",
     "runner_alive", "runner_scan_failed", "quiet_window", "foreground_no_session",
     "session_ambiguous", "session_has_stop_route", "process_alive", "process_identity_unknown",
-    "daemon_owned", "observed_seq_changed",
+    "observed_seq_changed",
   ]);
   assert.equal(SETTLE_QUIET_WINDOW_MS, 15 * 60 * 1000, "静默窗 15 分钟具名常量");
 });
@@ -557,34 +554,6 @@ test("SET-18: 门 5——重放过：锚取 run.rerun 的 ts、pid 取重放记�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ── 门 6：daemon ──────────────────────────────────────────────────────────────
-
-test("SET-19: 门 6 拒绝——活 daemon → daemon_owned", async () => {
-  const dir = tempDir("wao-set-19-");
-  try {
-    const runId = "run_set19";
-    seedNoSession(join(dir, `${runId}.jsonl`), runId);
-    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps({
-      handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 1, pipe: "p", startedAt: NOW, heartbeatAt: NOW - 1000 } }),
-      daemonAliveFn: () => true,
-    }) });
-    assert.equal(r.refused, "daemon_owned");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SET-20: 门 6 通过——daemon 握手不在/不新鲜 → 算满足", async () => {
-  const dir = tempDir("wao-set-20-");
-  try {
-    const runId = "run_set20";
-    seedNoSession(join(dir, `${runId}.jsonl`), runId);
-    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps({
-      handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 1, heartbeatAt: NOW - 3600_000 } }),
-      daemonAliveFn: (h, now) => now - h.heartbeatAt <= 10_000, // 真实判法：过期 = 死
-    }) });
-    assert.equal(r.eligible, true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 // ── dry-run 与 apply ──────────────────────────────────────────────────────────
 
 test("SET-21: dry-run 零写入（转录字节不变）", async () => {
@@ -649,7 +618,7 @@ test("SET-24: expectedLastSeq 不符 → observed_seq_changed、不写终态（�
     const tp = join(dir, `${runId}.jsonl`);
     seedNoSession(tp, runId);
     // 门评估读到的是"少了最后一条"的快照（证明时刻的视图），锁内实读多一条
-    // ——等价于证明之后他方（例如 daemon 重放）追加了事件。
+    // ——等价于证明之后别的写入者追加了事件。
     let reads = 0;
     const r = await settleRun({ runId, runDir: dir, reasonText: REASON, apply: true, deps: settleDeps({
       readTranscriptFn: async (p) => {
@@ -760,7 +729,7 @@ test("SET-28: 列候选——非终态且无新鲜心跳逐条给结论；终态
     const a = result.candidates.find((c) => c.runId === "run_cand_a");
     assert.equal(a.eligible, true);
     assert.equal(a.sessionShape, "no_session");
-    assert.ok(Array.isArray(a.gates) && a.gates.length === 6, "通过运行给全部六道门的事实");
+    assert.ok(Array.isArray(a.gates) && a.gates.length === 5, "通过运行给全部五道门的事实");
     const b = result.candidates.find((c) => c.runId === "run_cand_b");
     assert.equal(b.eligible, true);
     assert.equal(b.state, "running");
@@ -935,7 +904,7 @@ test("SET-34: VERIFIER_GONE_REFUSALS 闭集", () => {
   assert.deepEqual(VERIFIER_GONE_REFUSALS, [
     "not_pending", "foreground_verifier", "resumed",
     "owner_lease_corrupt", "owner_fresh", "owner_alive",
-    "process_identity_unknown", "quiet_window", "daemon_owned",
+    "process_identity_unknown", "quiet_window",
     "runner_scan_failed", "runner_alive",
   ]);
 });
@@ -1089,44 +1058,6 @@ test("SET-41: quiet_window——最后一条绑定事件太新", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("SET-42: daemon 可能在驱动 → daemon_owned（completed 前启动的新鲜握手；之前启动、过期、pid 判 same）", async () => {
-  const beforeCompleted = Date.parse(OLD) - 3600_000;
-  // 新鲜握手，completed 之前启动。
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 900, startedAt: beforeCompleted, heartbeatAt: NOW - 1000 } }),
-    daemonAliveFn: (h, now) => now - h.heartbeatAt <= 10_000,
-  }), { gone: false, refusal: "daemon_owned" });
-  // 过期握手，completed 之前启动，pid 判 same。
-  let seenPid = null;
-  let seenAnchor = null;
-  const r = await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 901, startedAt: beforeCompleted, heartbeatAt: NOW - 3600_000 } }),
-    daemonAliveFn: () => false,
-    identifyFn: async (pid, anchorAt) => {
-      seenPid = pid; seenAnchor = anchorAt;
-      return { verdict: "same", basis: "identity_confirmed" };
-    },
-  });
-  assert.deepEqual(r, { gone: false, refusal: "daemon_owned" });
-  assert.equal(seenPid, 901, "探的是握手 pid");
-  assert.equal(seenAnchor, beforeCompleted, "锚取握手 startedAt");
-});
-
-test("SET-43: daemon 不拒——completed 之后才启动的新鲜握手；过期且 pid 判 gone", async () => {
-  const beforeCompleted = Date.parse(OLD) - 3600_000;
-  // 晚于 completed 启动：daemon 跳过终态运行，不可能是验证者。
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 902, startedAt: NOW - 1000, heartbeatAt: NOW - 500 } }),
-    daemonAliveFn: () => true,
-  }), { gone: true, basis: "lease_missing" });
-  // 早于 completed 启动但已过期且 pid 判 gone。
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 903, startedAt: beforeCompleted, heartbeatAt: NOW - 3600_000 } }),
-    daemonAliveFn: () => false,
-    identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
-  }), { gone: true, basis: "lease_missing" });
-});
-
 test("SET-44: 进程扫描门——扫描失败 / 命中", async () => {
   assert.deepEqual(await proveWith({}, {
     runnerScanFn: async () => ({ failed: true }),
@@ -1197,77 +1128,6 @@ test("SET-47: settle 门 3——前台 resume 续跑中的非终态运行被扫�
 // ═══════════════════════════════════════════════════════════════════════════
 // 第 51 批修正轮（会审必改 1/2/3 + 建议 7 + 会审缺口）。
 // ═══════════════════════════════════════════════════════════════════════════
-
-test("SET-48: 门 6（真实 readHandshakeDetailed）——文件不在放行；在但空/半截/null/数组 → daemon_owned；读出但不新鲜放行", async () => {
-  const dir = tempDir("wao-set-48-");
-  try {
-    const runId = "run_set48";
-    const tp = join(dir, `${runId}.jsonl`);
-    seedNoSession(tp, runId);
-    // 文件不在：放行。
-    const r0 = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps({
-      handshakeReader: readHandshakeDetailed,
-    }) });
-    assert.equal(r0.eligible, true, "无握手文件照旧视为没有 daemon");
-    // 文件在但读不出：四种形状都拒 daemon_owned（空串、半截 JSON、JSON null、数组）。
-    for (const [name, content] of [
-      ["空串", ""],
-      ["半截", '{"pid":12'],
-      ["null", "null"],
-      ["数组", "[1,2]"],
-    ]) {
-      writeFileSync(join(dir, "daemon.json"), content, "utf8");
-      const r = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps({
-        handshakeReader: readHandshakeDetailed,
-      }) });
-      assert.equal(r.refused, "daemon_owned", `握手文件在但读不出（${name}）不能当成没有 daemon`);
-      const daemonFact = r.gates.find((g) => g.gate === "daemon");
-      assert.match(daemonFact.detail, /握手文件在但读不出/, `${name}: 拒绝事实写明读不出`);
-    }
-    // 读出了但不新鲜（过期握手 = 死 daemon）：放行。
-    writeFileSync(join(dir, "daemon.json"), JSON.stringify({ pid: 1, heartbeatAt: NOW - 3600_000 }), "utf8");
-    const r1 = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps({
-      handshakeReader: readHandshakeDetailed,
-      daemonAliveFn: (h, now) => now - h.heartbeatAt <= 10_000,
-    }) });
-    assert.equal(r1.eligible, true, "读出的过期握手照旧放行");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SET-49: proveVerifierGone——握手文件在但读不出（真实 readHandshakeDetailed）→ daemon_owned", async () => {
-  const dir = tempDir("wao-vg-49-");
-  try {
-    const runId = "run_vg49";
-    const tp = join(dir, `${runId}.jsonl`);
-    seedVerifierGoneRun(tp, runId);
-    const events = await readSeed(tp);
-    for (const content of ["", '{"pid":12', "null", "[1,2]"]) {
-      writeFileSync(join(dir, "daemon.json"), content, "utf8");
-      const r = await proveVerifierGone({ events, runId, runDir: dir, deps: proofDeps({
-        handshakeReader: readHandshakeDetailed,
-      }) });
-      assert.deepEqual(r, { gone: false, refusal: "daemon_owned" }, `内容 ${JSON.stringify(content)} 不能当成无 daemon`);
-    }
-    // 文件不在：照旧放行。
-    rmSync(join(dir, "daemon.json"), { force: true });
-    const r = await proveVerifierGone({ events, runId, runDir: dir, deps: proofDeps({
-      handshakeReader: readHandshakeDetailed,
-    }) });
-    assert.deepEqual(r, { gone: true, basis: "lease_missing" });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SET-50: 同一时刻不算\"之后\"——startedAt === completedAt 且握手新鲜 → daemon_owned；completedAt+1 → 放行", async () => {
-  const completedAt = Date.parse(OLD);
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 910, startedAt: completedAt, heartbeatAt: NOW - 1000 } }),
-    daemonAliveFn: (h, now) => now - h.heartbeatAt <= 10_000,
-  }), { gone: false, refusal: "daemon_owned" }, "startedAt === completedAt 按\"之前启动\"继续判：新鲜即拒");
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 911, startedAt: completedAt + 1, heartbeatAt: NOW - 1000 } }),
-    daemonAliveFn: () => true,
-  }), { gone: true, basis: "lease_missing" }, "completedAt+1 才算晚于 completed 启动");
-});
 
 test("SET-51: legacy completed（只有 run.completed、没有绑定 state_change→completed）→ not_pending", async () => {
   const dir = tempDir("wao-vg-51-");
@@ -1394,7 +1254,7 @@ test("SET-53: 扫描的收窄锚只取那条 run.background_submitted 的时刻�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("SET-54: 前面的门拒绝后不再起扫描（证明顺序：租约→静默→daemon→扫描）", async () => {
+test("SET-54: 前面的门拒绝后不再起扫描（证明顺序：租约→静默→扫描）", async () => {
   const scanThrows = async () => { throw new Error("scan must not run after an earlier gate refused"); };
   // 前提拒绝（两条 background_submitted）也不进探测。
   assert.deepEqual(await proveWith({ doubleBackground: true }, {
@@ -1405,22 +1265,12 @@ test("SET-54: 前面的门拒绝后不再起扫描（证明顺序：租约→静
     ownerLeaseReader: () => ({ present: true, wellFormed: false }),
     runnerScanFn: scanThrows,
   }), { gone: false, refusal: "owner_lease_corrupt" });
-  // daemon 门拒绝：扫描不起。
-  const beforeCompleted = Date.parse(OLD) - 3600_000;
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 920, startedAt: beforeCompleted, heartbeatAt: NOW - 1000 } }),
-    daemonAliveFn: () => true,
+  // 静默窗拒绝：扫描不起（尾追一条近时的绑定事件把窗压满）。
+  assert.deepEqual(await proveWith({
+    extra: [{ type: "run.event", ts: new Date(NOW - 60_000).toISOString() }],
+  }, {
     runnerScanFn: scanThrows,
-  }), { gone: false, refusal: "daemon_owned" });
-});
-
-test("SET-55: daemon 握手 pid 判 unknown → daemon_owned", async () => {
-  const beforeCompleted = Date.parse(OLD) - 3600_000;
-  assert.deepEqual(await proveWith({}, {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 921, startedAt: beforeCompleted, heartbeatAt: NOW - 3600_000 } }),
-    daemonAliveFn: () => false,
-    identifyFn: async () => ({ verdict: "unknown", basis: "identity_unknown" }),
-  }), { gone: false, refusal: "daemon_owned" });
+  }), { gone: false, refusal: "quiet_window" });
 });
 
 test("SET-56: 两条 background_submitted → foreground_verifier（恰好一条的前提）", async () => {
@@ -1546,7 +1396,7 @@ test("TD-341-B: 前台运行（有 session.created、无 background_submitted）
     let proofCalls = 0;
     const result = await probeRunnerGoneCached({
       runId, runDir: dir, events,
-      deps: { heartbeatReader: () => ({ fresh: false }), handshakeReader: () => ({ present: false }), daemonAliveFn: () => false },
+      deps: { heartbeatReader: () => ({ fresh: false }) },
       proveFn: async () => { proofCalls += 1; return { gone: true }; },
       nowFn: () => NOW,
     });
@@ -1565,7 +1415,7 @@ test("TD-341-B: 前置筛选不通过就不调证明（注入证明桩零调用�
     let proofCalls = 0;
     const result = await probeRunnerGoneCached({
       runId, runDir: dir, events,
-      deps: { heartbeatReader: () => ({ fresh: false }), handshakeReader: () => ({ present: false }), daemonAliveFn: () => false },
+      deps: { heartbeatReader: () => ({ fresh: false }) },
       proveFn: async () => { proofCalls += 1; return { gone: true }; },
       nowFn: () => NOW,
     });
@@ -1587,8 +1437,6 @@ test("TD-341-B: proveRunnerGone 搬家透传——干跑 eligible → gone；拒
       ownerLeaseReader: () => ({ present: false }),
       identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
       runnerScanFn: async () => ({ alive: false }),
-      handshakeReader: () => ({ present: false }),
-      daemonAliveFn: () => false,
     };
     assert.deepEqual(await proveRunnerGone({ runId, runDir: dir, deps: goneDeps }), { gone: true });
     const refusedDeps = { ...goneDeps, ownerLeaseReader: () => ({ present: true, wellFormed: true, fresh: true, heartbeatAt: NOW, pid: 1 }) };
@@ -1602,7 +1450,7 @@ test("TD-341-B: 节流缓存——命中不重复证明；seq 变化或 TTL 过�
   const dir = tempDir("wao-td341b-cache-");
   try {
     const runId = "run_td341_cache";
-    const deps = { heartbeatReader: () => ({ fresh: false }), handshakeReader: () => ({ present: false }), daemonAliveFn: () => false };
+    const deps = { heartbeatReader: () => ({ fresh: false }) };
     let proofCalls = 0;
     const proveFn = async () => { proofCalls += 1; return { gone: true }; };
     let clock = NOW;
@@ -1648,7 +1496,7 @@ test("TD-341-续修5: 并发调用、不同 seq → 各发各的证明（在飞�
   const dir = tempDir("wao-td341r2-seq-");
   try {
     const runId = "run_td341_seq";
-    const deps = { heartbeatReader: () => ({ fresh: false }), handshakeReader: () => ({ present: false }), daemonAliveFn: () => false };
+    const deps = { heartbeatReader: () => ({ fresh: false }) };
     const events = prefilterEvents(runId);
     const grown = [...events, ev(runId, 9, "run.event", new Date(Date.parse(OLD)).toISOString(), { kind: "command", command: "x" })];
     const cache = createRunnerGoneProofCache();
@@ -1683,7 +1531,7 @@ test("TD-341-续修5: 并发调用、不同 seq → 各发各的证明（在飞�
 // B91（TD-345）：proveVerifierGone 覆盖重新打包的形状——绑定状态 failed、最后
 // 一条绑定的 state_change 是到 failed、created 带有效的重新打包来源、created
 // 显式 pending、无结果、无 reverify。验证者是调用 run_delivery_repackage 的
-// 进程：不要求 background_submitted、不拒绝 rerun、不过 daemon 门；扫描锚是
+// 进程：不要求 background_submitted、不拒绝 rerun；扫描锚是
 // created 的 ts。completed 形状的既有用例全绿（上方 SET-34…SET-56）。
 // 证明在测试里一律注入桩，不跑真实进程扫描。
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1761,21 +1609,6 @@ test("SET-58 (B91): 扫描收到的时间锚 = created 的 ts（不是 backgroun
     assert.deepEqual(r, { gone: true, basis: "lease_missing" });
     assert.equal(seen[0], Date.parse(CREATED_TS), "收窄锚是绑定的 run.delivery_created 的 ts");
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SET-59 (B91): daemon 门不参与重新打包形状——活 daemon 也不挡；读器根本不被调", async () => {
-  // 活 daemon（新鲜握手、判活）照旧 gone：该形状不过 verifier 的 daemon 门。
-  const freshHandshake = {
-    handshakeReader: () => ({ present: true, unreadable: false, handshake: { pid: 930, startedAt: NOW - 1000, heartbeatAt: NOW - 500 } }),
-    daemonAliveFn: () => true,
-  };
-  assert.deepEqual(await proveRepackageWith({}, freshHandshake), { gone: true, basis: "lease_missing" });
-  // 更强的钉：该形状下握手读器一次都不该被调。
-  const probeThrows = {
-    handshakeReader: () => { throw new Error("daemon gate must not run for the repackage shape"); },
-    daemonAliveFn: () => { throw new Error("daemon gate must not run for the repackage shape"); },
-  };
-  assert.deepEqual(await proveRepackageWith({}, probeThrows), { gone: true, basis: "lease_missing" });
 });
 
 test("SET-60 (B91): run.rerun 不挡重新打包形状（前提 3 豁免——验证者是 repackage 调用方）", async () => {

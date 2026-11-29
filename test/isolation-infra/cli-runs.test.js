@@ -1648,8 +1648,8 @@ test("R11-1-CLI-7: run --help 用法页含 --reasoning（闭集 + 互斥 + 仅 r
   assert.match(out, /minimal\/low\/medium\/high\/xhigh\/max/, "闭集说明");
   assert.match(out, /mutually exclusive with\s+--require-certified/, "认证互斥说明");
   assert.match(out, /provider-session reuse agents/, "复用互斥说明");
-  assert.match(out, /only on run and retry \(not\s+daemon\)/, "仅 run 与 retry 面（retry 自 R12 起接受两 flag）");
-  assert.doesNotMatch(out, /spawn\/daemon/, "退役入口不得留在旗标边界说明");
+  assert.match(out, /only on run and retry;/, "仅 run 与 retry 面（retry 自 R12 起接受两 flag）");
+  assert.doesNotMatch(out, /daemon/, "退役入口不得留在旗标边界说明");
   assert.match(out, /effective reasoning/, "回显说明（advisory）");
 });
 
@@ -3186,8 +3186,6 @@ test("TD-341-C3: 未证明 runnerGone 的普通 run → 输出形状逐字节不
 // runner 被证明不在 → 仍是 runnerGone 模板。
 
 const B149_REFUSING_DEPS = {
-  handshakeReader: () => ({ present: false }),
-  daemonAliveFn: () => false,
   identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
   runnerScanFn: async () => ({ alive: true }),
   bootTimeFn: () => 0,
@@ -3212,6 +3210,37 @@ async function b149CliAdvisory(runId, runnerGoneDeps) {
     rmrfRetry(dir);
   }
 }
+
+test("TD-341（第 162a 批续修）: CLI status 默认接线——deps 不注入 runnerGoneDeps 时传给服务的仍是非 null 对象（证明段不静默关掉）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b149-default-deps-"));
+  try {
+    const runId = "run_b149_default_deps";
+    writeFileSync(join(dir, `${runId}.jsonl`), [
+      { type: "run.state_change", to: "completed", reason: "done", ts: new Date().toISOString(), seq: 1, runId, agentId: "coder_low" },
+    ].map((e) => JSON.stringify(e) + "\n").join(""), "utf8");
+    let captured = null;
+    const elements = await captureElements(async () => {
+      await statusCommand([runId, "--run-dir", dir], { runDir: dir }, {
+        // 只注入服务缝捕获入参；runnerGoneDeps 有意缺席——观察 CLI 的缺省接线。
+        getRunStatusFn: async (input) => {
+          captured = input;
+          return {
+            runId: input.runId, state: "completed", terminal: true,
+            last: null, lastActivityTs: null, secondsSinceActivity: null,
+            lastActivityKind: null, lastActivitySummary: null,
+            lastEventType: null, lastEventTs: null, lastActivityEventKind: null,
+          };
+        },
+      });
+    });
+    assert.ok(elements.length >= 1, "statusCommand 输出了结果");
+    assert.ok(captured, "服务被调用");
+    assert.ok(captured.runnerGoneDeps && typeof captured.runnerGoneDeps === "object",
+      "默认接线的 runnerGoneDeps 是非 null 对象（getRunStatus 见到对象即进证明段）");
+  } finally {
+    rmrfRetry(dir);
+  }
+});
 
 test("第 149 批 CLI: 心跳过期 + 静默 → advisory 是心跳已停模板（带实际 runId，无 wao stop）", async () => {
   const runId = "run_b149_cli_stale";
@@ -3240,8 +3269,6 @@ test("第 149 批 CLI: 心跳新鲜 / 租约缺失 → advisory 与旧模板逐�
   assert.match(missing, oldTemplate, "租约缺失 → 旧模板");
   // 证明成立：心跳再过期也只走 runnerGone 模板。
   const gone = await b149CliAdvisory(runId, {
-    handshakeReader: () => ({ present: false }),
-    daemonAliveFn: () => false,
     heartbeatReader: () => ({ fresh: false }),
     ownerLeaseReader: () => ({ present: true, wellFormed: true, fresh: false, heartbeatAt: Date.now() - 12 * 60_000 - 5_000, pid: 4242 }),
     identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),

@@ -646,8 +646,6 @@ const verifierProofDeps = {
     ownerLeaseReader: () => ({ present: false }),
     identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
     runnerScanFn: async () => ({ alive: false }),
-    handshakeReader: () => ({ present: false }),
-    daemonAliveFn: () => false,
   },
 };
 
@@ -833,8 +831,6 @@ test("W-04: 证明不成立（租约新鲜）→ 照常等待，不输出新内�
           ownerLeaseReader: () => ({ present: true, wellFormed: true, fresh: true, heartbeatAt: Date.now(), pid: 100 }),
           identifyFn: async () => ({ verdict: "same", basis: "identity_confirmed" }),
           runnerScanFn: async () => ({ alive: false }),
-          handshakeReader: () => ({ present: false }),
-          daemonAliveFn: () => false,
         },
         sleepFn: async () => {
           if (!appended) {
@@ -1197,7 +1193,7 @@ test("W-14: 证明被拒理由参与节流键——理由变了打印一行，�
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 第 83 批 B：等待器证明 runner 已不在（非终态轮；前置筛 = 最后一条绑定事件早于
-// 15 分钟静默窗；节流 5 分钟；证明 = settleRun 只读干跑，六道门不复制）。
+// 15 分钟静默窗；节流 5 分钟；证明 = settleRun 只读干跑，五道门不复制）。
 // ═══════════════════════════════════════════════════════════════════════════
 
 // 非终态安静运行：pending + background_submitted（runner 在建会话前死亡的 settle
@@ -1216,8 +1212,6 @@ const runnerProofDeps = {
     ownerLeaseReader: () => ({ present: false }),
     identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
     runnerScanFn: async () => ({ alive: false }),
-    handshakeReader: () => ({ present: false }),
-    daemonAliveFn: () => false,
   },
 };
 
@@ -2505,7 +2499,7 @@ test("UP-03: 闭集每个理由各一例（含抛错 → probe_failed）→ 退�
   }
 });
 
-test("UP-04: 不在闭集的拒绝满 30 分钟也不退出——owner_fresh（前置筛）/runner_alive/process_alive/daemon_owned", async () => {
+test("UP-04: 不在闭集的拒绝满 30 分钟也不退出——owner_fresh（前置筛）/runner_alive/process_alive", async () => {
   // owner_fresh：真实 .owner 文件的心跳写在注入钟上 → 前置筛挡下，证明零调用。
   const freshDir = makeRunDir();
   try {
@@ -2532,8 +2526,8 @@ test("UP-04: 不在闭集的拒绝满 30 分钟也不退出——owner_fresh（�
   } finally {
     cleanupDir(freshDir);
   }
-  // runner_alive / process_alive / daemon_owned：本轮证明被拒但非闭集 → 不退出 5。
-  for (const refusal of ["runner_alive", "process_alive", "daemon_owned"]) {
+  // runner_alive / process_alive：本轮证明被拒但非闭集 → 不退出 5。
+  for (const refusal of ["runner_alive", "process_alive"]) {
     const dir = makeRunDir();
     try {
       const runId = `run_up04_${refusal}`;

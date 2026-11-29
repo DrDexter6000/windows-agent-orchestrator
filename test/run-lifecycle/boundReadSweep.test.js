@@ -69,7 +69,6 @@ import { createRunSummaryCache } from "../../src/application/runSummaryCache.js"
 import { buildDashboard, runsCommand, runsDashboardCommand } from "../../src/commands/runs.js";
 import { getRunDiagnosis } from "../../src/application/runDiagnosis.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
-import { scanResumableRuns, scanAllRuns, handleRequest } from "../../src/daemon.js";
 import { runBackground, runMain } from "../../src/backgroundRunner.js";
 // R18（TD-128 W1/W2/W3 观测面卫生包）：被测面 + CLI 探针用的 runCommand 导出。
 import { loadScorecardFromTranscript } from "../../src/commands/run.js";
@@ -1507,9 +1506,7 @@ test("R19-SM-2: 源级纪律钉 — smoke 场景 2 PASS/FAIL 判定的末条 sta
 //       state "pending"，不 throw。
 //   M6 :2080 —— waitForCompletion 流后外部终态采纳绑定（交付侧 :2192 的
 //       交付丢失向量探针在 test/delivery/runDeliveryReadBinding.test.js）。
-//   M7 daemon.js:104/:147/:149/:506 —— scanResumableRuns/scanAllRuns/
-//       IPC status 兜底绑定到 stem/请求 runId（关卡序 ①findState ②owner
-//       心跳不变；孤儿恢复效应）。
+//   （M7 daemon 扫描节已随 daemon 退役删除。）
 //   L3 backgroundRunner.js:250/:297/:338 —— 启动/解析失败落盘前的终态检查
 //       绑定（伪终态尾条不再压制 run.error/failed 落盘）。
 //   L4 混合信封语义钉 —— 部分行带信封 + 部分裸行 → 只从绑定子集投影
@@ -1917,82 +1914,6 @@ test("R20-EXT-1: 篡改探针 — 流后外部终态采纳绑定本 run：外 ru
     assert.equal(result.completed, true, "本 run 自身完成路径照常（修复前采纳外 run aborted → completed:false/aborted:true）");
     const events = await readTranscript(resolveTranscriptPath(dir, runId));
     assert.equal(findState(events), "completed", "落盘终态 = 本 run 自身 completed");
-  } finally { cleanupDir(dir); }
-});
-
-// ----- M7：daemon 扫描与 IPC status 兜底 -----
-
-test("R20-DM-1: 篡改探针 + 合法回归 — scanResumableRuns 终态判定绑定 stem（孤儿恢复：伪终态尾条不再永久压制 resume 候选）", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-r20-dm1-"));
-  try {
-    // 篡改：在飞 run（绑定 running）+ 外 run completed 尾条。修复前 findState
-    // 读成 completed → 永久跳过（孤儿被伪终态压制，daemon 重启永不接管）；
-    // 绑定后按本 run 自身非终态放行给 owner 心跳关。
-    const runId = "run_r20_dm1";
-    const lines = [
-      { type: "run.created", runId, agentId: "test_agent", ts: "2026-08-19T00:00:00.000Z", seq: 1 },
-      { type: "run.state_change", runId, agentId: "test_agent", from: "submitted", to: "running", reason: "first_event", ts: "2026-08-19T00:00:01.000Z", seq: 2 },
-    ];
-    writeFileSync(join(dir, `${runId}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
-    appendForeignLine(resolveTranscriptPath(dir, runId), {
-      type: "run.completed", runId: "run_evil", agentId: "test_agent",
-    });
-    const resumable = scanResumableRuns(dir, 10_000, 60_000);
-    assert.ok(resumable.includes(runId), "绑定后本 run 自身非终态 → resume 候选照常放行（修复前外 run completed 尾条 → 永久压制）");
-
-    // 合法回归：本 run 自身终态 → 照常跳过（关卡序 ①不变）。
-    const doneId = "run_r20_dm1_done";
-    const doneLines = [
-      { type: "run.created", runId: doneId, agentId: "test_agent", ts: "2026-08-19T00:00:00.000Z", seq: 1 },
-      { type: "run.state_change", runId: doneId, agentId: "test_agent", from: "running", to: "completed", reason: "done", ts: "2026-08-19T00:00:02.000Z", seq: 2 },
-    ];
-    writeFileSync(join(dir, `${doneId}.jsonl`), `${doneLines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
-    const resumable2 = scanResumableRuns(dir, 10_000, 60_000);
-    assert.ok(!resumable2.includes(doneId), "本 run 自身终态 → 照常跳过（不复活已完成的 run）");
-    assert.ok(resumable2.includes(runId));
-  } finally { cleanupDir(dir); }
-});
-
-test("R20-DM-2: 篡改探针 + 合法回归 — scanAllRuns 行 state/agentId 与 IPC status 兜底绑定（统一视图/请求 runId）", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-r20-dm2-"));
-  try {
-    // 篡改：本 run 在飞（绑定行不带 agentId——JsonlTranscript 会带，此处钉
-    // 绑定读取器不采信外 run 行的 agentId）+ 外 run completed 尾条 + 外 run
-    // agentId 行。修复前 state 读成 completed → 行从统一视图消失；agentId 取
-    // 全量首中（外 run 行可供给）。
-    const runId = "run_r20_dm2";
-    const lines = [
-      { type: "run.created", runId, ts: "2026-08-19T00:00:00.000Z", seq: 1 },
-      { type: "run.state_change", runId, from: "submitted", to: "running", reason: "first_event", ts: "2026-08-19T00:00:01.000Z", seq: 2 },
-    ];
-    writeFileSync(join(dir, `${runId}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
-    appendForeignLine(resolveTranscriptPath(dir, runId), {
-      type: "run.completed", runId: "run_evil", agentId: "evil_agent",
-    });
-
-    const runs = scanAllRuns(dir, 10_000, 60_000, new Set());
-    assert.equal(runs.length, 1, "在飞 run 不被外 run 伪终态尾条从统一视图抹掉");
-    assert.equal(runs[0].state, "running", "行 state 只由本 run 绑定事件计算");
-    assert.equal(runs[0].agentId, "unknown", "外 run 行不供给 agentId（本 run 绑定行无 agentId → 既有 unknown 降级）");
-    assert.equal(runs[0].owner, "orphan", "owner 分类照常（关卡序 ②不变——无 owner 文件 → orphan）");
-
-    // IPC status 兜底（run 不在 daemon 内存）：state 绑定请求 runId。
-    const fakeManager = { activeRuns: new Map(), list: () => [] };
-    const res = await handleRequest({ cmd: "status", runId }, fakeManager, { runDir: dir });
-    assert.equal(res.ok, true);
-    assert.equal(res.state, "running", "IPC status 兜底读绑定请求 runId（修复前外 run completed 尾条 → completed）");
-    assert.equal(res.live, false);
-
-    // 合法回归：本 run 自身终态 → 统一视图照常跳过。
-    const doneId = "run_r20_dm2_done";
-    const doneLines = [
-      { type: "run.created", runId: doneId, agentId: "test_agent", ts: "2026-08-19T00:00:00.000Z", seq: 1 },
-      { type: "run.state_change", runId: doneId, agentId: "test_agent", from: "running", to: "aborted", reason: "user", ts: "2026-08-19T00:00:02.000Z", seq: 2 },
-    ];
-    writeFileSync(join(dir, `${doneId}.jsonl`), `${doneLines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
-    const runs2 = scanAllRuns(dir, 10_000, 60_000, new Set());
-    assert.equal(runs2.length, 1, "本 run 自身终态照常跳过");
-    assert.equal(runs2[0].runId, runId);
   } finally { cleanupDir(dir); }
 });
 

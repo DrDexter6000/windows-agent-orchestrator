@@ -492,10 +492,10 @@ test("TD-90: getWaoCliPath 在 win32 返回 .cmd shim（worker 不踩 v24 guard�
 // TD-52 守卫：help 必须列出 main() 真实路由的全部命令族。
 // canonical runner（scripts/canonical-test.mjs）在子进程 env 注入 WAO_SKIP_VERSION_GUARD=1；
 // 且 help 本身豁免 version guard——故 help 在测试里可跑。
-// 防止 printHelp 与代码漂移（首装 e2e 摩擦日志 F1：曾漏列 dashboard/diagnose/wao 族/daemon supervise）。
+// 防止 printHelp 与代码漂移（首装 e2e 摩擦日志 F1：曾漏列 dashboard/diagnose/wao 族）。
 test("help: 列出所有 main() 真实路由的命令族（防 help 与代码漂移，TD-52）", () => {
   const out = execSync("node src/cli.js help", { cwd: process.cwd(), encoding: "utf8" });
-  assert.match(out, /run <agentId> .*--prompt-file FILE/, "help 必须列出 run --prompt-file FILE");
+  assert.match(out, /run <agentId>\|--lane <lane> --role <role> --prompt "\.\.\." \[--prompt-file FILE\]/, "help 必须列出 run --prompt-file FILE");
   assert.match(out, /--scorecard-rules-file FILE/, "help 必须列出 --scorecard-rules-file FILE");
   // 第 67a 批：TD-65 的 status --format json 幻影曾整批删除；第 78 批 --format
   // 成为真实实现（line 单行出口；json 依 results.md 契约与缺省逐字节相同），
@@ -515,10 +515,8 @@ test("help: 列出所有 main() 真实路由的命令族（防 help 与代码漂
   assert.doesNotMatch(out, /^  wao ask /m, "已退役的 wao ask 不得继续出现在 help");
   assert.match(out, /wao handoff/, "help 必须列出 wao handoff");
   assert.match(out, /wao doctor/, "help 必须列出 wao doctor");
-  // daemon 补充族（P5/TD-45/46，曾漏）
-  assert.match(out, /daemon supervise/, "help 必须列出 daemon supervise");
-  assert.match(out, /daemon supervisor/, "help 必须列出 daemon supervisor");
-  assert.match(out, /daemon health/, "help 必须列出 daemon health");
+  // daemon 命令族已退役：help 不得再列 daemon 行。
+  assert.doesNotMatch(out, /^  daemon /m, "已退役的 daemon 不得继续出现在 help");
   // mcp 族（M10 P0-1 workspace activation）
   assert.match(out, /mcp bind/, "help 必须列出 mcp bind（M10 P0-1 workspace activation）");
   assert.match(out, /mcp status/, "help 必须列出 mcp status");
@@ -1115,8 +1113,7 @@ test("TD-191④: WAO_SUBCOMMANDS 与 waoCommand dispatch 保持同步", async ()
 });
 
 // F-④（2026-10-10 摩擦处置批）：CLI 报错附正确用法行——`runs wait --run-id X`
-// 连续两报错且都不含用法（runId 是位置参数、无 --run-id 旗标）；`daemon status`
-// 是按 runId 查单个 run，与"守护进程自身状态"直觉相反（那是 ping/list）。
+// 连续两报错且都不含用法（runId 是位置参数、无 --run-id 旗标）。
 test("F-④: runs wait 参数错误附正确用法行（报错即教学）", async () => {
   const { runsCommand } = await import("../../src/commands/runs.js");
   await assert.rejects(
@@ -1136,20 +1133,6 @@ test("F-④: runs wait 参数错误附正确用法行（报错即教学）", asy
       return true;
     },
   );
-});
-
-test("F-④: daemon status 缺 runId 时讲清与 ping/list 的分工", async () => {
-  const { daemonCommand } = await import("../../src/commands/daemon.js");
-  // daemonStatusCommand 失败路径设 process.exitCode=1——这是 CLI 契约，但会渗进
-  // 本测试进程造成文件级假红（子测全绿仍 exit 1）。保存/恢复隔离之。
-  const prevExitCode = process.exitCode;
-  const out = await captureLog(() => daemonCommand(["status"], { runDir: "runs-none" }));
-  process.exitCode = prevExitCode;
-  const parsed = JSON.parse(out);
-  assert.equal(parsed.ok, false);
-  assert.equal(parsed.error, "status requires --run-id <id>");
-  assert.match(parsed.hint, /daemon ping/, "指路守护进程自身健康检查");
-  assert.match(parsed.hint, /daemon list/, "指路守护进程清单");
 });
 
 // ── TD-319：CLI 报错输出口统一转义（配置值带控制字符不能在报错里伪造一行）──────

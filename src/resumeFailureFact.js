@@ -1,6 +1,6 @@
 // src/resumeFailureFact.js
 //
-// b158a 修复二：后台 resume 失败的持久事实（runner 与 daemon 共用同一实现）。
+// b158a 修复二：后台 resume 失败的持久事实（runner 的后台与续跑通道共用同一实现）。
 //
 // 两个约束：
 //   1. 追加到**原运行**转录的 run.error 必须沿用该运行已绑定的席位 identity——

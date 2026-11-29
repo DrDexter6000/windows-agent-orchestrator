@@ -183,7 +183,7 @@ test("面向 agent 的文档命令调用形式必须统一为 `npm run cli --`�
     CERT_RUNBOOK_DOC,
   ];
   // 真命令 token（任何能真触发 version guard 的子命令）。
-  const REAL_CMD = "run|spawn|retry|resume|status|tail|collect|stop|runs|worktree|wao|daemon|registry";
+  const REAL_CMD = "run|spawn|retry|resume|status|tail|collect|stop|runs|worktree|wao|registry";
   // 命中：node [可选路径/]src/cli.js 后紧跟一个真命令（中间允许空格）。
   // 不命中：help/--help（豁免）、以及 `do not call`/`不要直接` 等否定语境。
   const VIOLATION = new RegExp(`node\\b[^\\n]*?src/cli\\.js\\s+(${REAL_CMD})\\b`, "i");
@@ -577,10 +577,6 @@ test("使用手册 transcript 页：交付终态闭集词汇绑定到 runtime SS
     `docs/usage/transcript.md 必须按 runtime 默认值记录告警日志路径 \`${alertLog}\``);
 });
 
-test("使用手册不把 daemon 写成 M5（daemon 属 M7）", () => {
-  assert.ok(!/M5 daemon/.test(readManual()), "使用手册仍把 daemon 误写成 M5，roadmap 中 daemon 属 M7");
-});
-
 test("PRD 顶部不得再自称第一稿；状态权威必须指向 roadmap", () => {
   const prd = read("docs/01-prd.md");
   const head = prd.slice(0, 1000);
@@ -758,17 +754,6 @@ test("状态机完整状态列表只在 02-architecture.md 权威定义，不外
   const arch = read("docs/02-architecture.md");
   assert.ok(FULL_STATE_CHAIN.test(arch),
     "docs/02-architecture.md 缺少完整状态机状态链定义（应是唯一权威源）");
-});
-
-test("daemon 运行时状态查 CLI（daemon ping/list），不查 .wao/（D-F4 决策固化）", () => {
-  // D-F4（research/14）：agent 直觉去 .wao/ 找 daemon 状态会扑空——.wao/ 5 槽位锁死、
-  // 不存运行时状态。决策：daemon.json + .owner-<runId> 都在 runDir，agent 经 CLI 查
-  // （daemon ping/list/status），不翻 .wao/。SKILL 必须显式固化这个约定，防回归。
-  const skill = read("SKILL.md");
-  assert.ok(
-    /not `\.wao\/`/i.test(skill) || /不查\s*`?\.wao\/?`?/i.test(skill),
-    "SKILL.md daemon 段必须显式说明：daemon 状态查 CLI（daemon ping/list），不查 .wao/（D-F4 决策）"
-  );
 });
 
 test("M8 scorecard 默认 warn 语义固化（SKILL+architecture 不得回退为 opt-in）", () => {
@@ -3160,9 +3145,6 @@ test("R10-A: 认证 runbook（原 usage 场景 1b）记录 --model 用法、合�
     "必须记录 × provider-session 复用互斥（闭集码）");
   // 失败模式：打错模型名在 provider 期才报错 → 回显 effective model。
   assert.match(runbook, /effective model/, "必须记录 effective model 回显");
-  // 排除边界。
-  assert.match(runbook, /daemon 派发不解析该 flag/,
-    "必须记录 daemon 排除边界");
 });
 
 test("R10-A: 生成层事件清单的 run.started 行携带 modelOverride 字段", () => {
@@ -3292,8 +3274,8 @@ test("R11-1: RUN_USAGE_TEXT 用法页携带 --reasoning（CLI 面；生成层字
   assert.match(RUN_USAGE_TEXT, /minimal\/low\/medium\/high\/xhigh\/max/, "闭集值域说明");
   assert.match(RUN_USAGE_TEXT, /mutually exclusive with\s+--require-certified/, "认证互斥");
   assert.match(RUN_USAGE_TEXT, /provider-session reuse agents/, "复用互斥");
-  assert.match(RUN_USAGE_TEXT, /only on run and retry \(not\s+daemon\)/, "仅 run 与 retry 面（retry 自 R12 起接受两 flag；daemon 不支持）");
-  assert.doesNotMatch(RUN_USAGE_TEXT, /spawn\/daemon/, "退役入口不得留在旗标边界说明");
+  assert.match(RUN_USAGE_TEXT, /only on run and retry;/, "仅 run 与 retry 面（retry 自 R12 起接受两 flag）");
+  assert.doesNotMatch(RUN_USAGE_TEXT, /daemon/, "退役入口不得留在旗标边界说明");
   assert.match(RUN_USAGE_TEXT, /effective reasoning/, "回显失败模式说明（advisory）");
   // 生成层 run_dispatch input 表的 "| reasoning | string | no | enum: minimal"
   // 行内容钉与 docsSurface-1 字节钉重复，已删（TD-168 清扫）。

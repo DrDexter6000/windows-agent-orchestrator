@@ -275,7 +275,7 @@ function loadPriorManifests(readdirSync, readFileSync, manifestDir) {
 /**
  * TD-190 D3 实迁（TD-256 批）。对 runDir 根层全部可迁转录执行 link→sha 核对→
  * unlink 移动；manifest 台账 intent/result 双行；幂等可续跑。环境门（active run、
- * daemon、路径合法性）由 CLI 层持有，本函数只做文件系统事实。
+ * 路径合法性）由 CLI 层持有，本函数只做文件系统事实。
  * 验收补强（sol#2）：根层扫描后对"既往台账里已无源文件在场"的项逐一补判
  * （仅 dst=already_migrated/anomaly、双缺=anomaly）——四态续跑合同在 apply 自身
  * 成立，不依赖 --verify 补位。

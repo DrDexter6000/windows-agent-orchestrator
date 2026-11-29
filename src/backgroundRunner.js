@@ -48,8 +48,8 @@ import { runnerStderrPath } from "./application/runnerStderr.js";
 // B91（TD-337/TD-345）：owner 心跳租约的写/释放收进 application 层（原子替换写，
 // 读法 SSOT 仍在 ownerLiveness.js）。runner 与 run_delivery_repackage 的验证
 // 期间共用同一套；本文件是 adapters，下向 import 合法（runnerStderr.js 同款）。
-// D-F3 修复：daemon --resume-on-start 用 .owner-<runId> {pid, heartbeatAt} 判活，
-// 避免劫持 P2 runner 还在驱动的 run（双所有者 = 06-18 孤儿变体）。
+// 租约（.owner-<runId> {pid, heartbeatAt}）供 settle、运行清单与看板判运行归属：
+// 心跳新鲜 = 有监督进程还在驱动，缺席证明因此拒绝（双所有者 = 06-18 孤儿变体）。
 import {
   clearOwner,
   writeOwnerHeartbeat,
@@ -108,7 +108,7 @@ function makeObjectRegistry(registryObj, lanesMergeDoc) {
   );
 }
 
-// backend 构造收敛于共享工厂 src/backends/factory.js（daemon / runner / shared 共用）。
+// backend 构造收敛于共享工厂 src/backends/factory.js（runner / shared 共用）。
 // 不复用 cli.js：它拉入整棵命令树；本模块是被 CLI 按路径 fork 的 detached 独立进程
 // 入口，从工厂 import 构造器。
 
@@ -225,13 +225,13 @@ export async function runBackground(opts = {}) {
   // 前置到进程入口。旧实现等 manager.start() 返回才起拍——spawn 前阶段（registry
   // 读取 / 凭据桥 / worktree / backend 首个请求）挂死时零观察面：llqx3k 实证转录
   // 止于 6 事件、无 .owner 文件、run.error 缺席，一小时后被外部 +3600s 收尸。
-  // 前置后"活进程 + 零转录进展"成为可观察形态（daemon 判活/runs 巡检可见），
+  // 前置后"活进程 + 零转录进展"成为可观察形态（runs 巡检可见），
   // 而不是无痕消失。start() 返回后的既有起拍位保留一次即时刷新（幂等写）。
   writeOwnerHeartbeat(runDir, runId);
   const heartbeatTimer = setInterval(() => writeOwnerHeartbeat(runDir, runId), OWNER_HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
   // 入口已起拍 ownership 心跳；spawn 前的 fail-closed 收口也必须撤拍并删
-  // `.owner-<runId>`（否则死进程的心跳文件会被 daemon 误当活 owner）。
+  // `.owner-<runId>`（否则死进程的心跳文件会被判活读法误当活 owner）。
   const failClosedBeforeStart = async (code, message) => {
     clearInterval(heartbeatTimer);
     clearOwner(runDir, runId);
@@ -484,7 +484,7 @@ export async function runBackground(opts = {}) {
     };
   }
 
-  // D-F3：写 ownership 心跳（daemon resume 判活用），存活期间更新，finally 删。
+  // D-F3：写 ownership 心跳（settle/运行清单/看板判归属用），存活期间更新，finally 删。
   // P2′：起拍已前置到函数入口（spawn 前阶段可观察）；此处保留一次即时刷新。
   writeOwnerHeartbeat(runDir, run.runId);
 
@@ -611,7 +611,7 @@ export async function runResumeBackground(opts = {}) {
     };
   }
 
-  // D-F3：与 runBackground 同款 ownership 心跳（daemon resume 判活用）。
+  // D-F3：与 runBackground 同款 ownership 心跳（settle/运行清单/看板判归属用）。
   // P2′：起拍已前置到函数入口；此处保留一次即时刷新。
   writeOwnerHeartbeat(runDir, run.runId);
 

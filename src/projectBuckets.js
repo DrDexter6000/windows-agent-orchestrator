@@ -8,7 +8,7 @@
 //
 // 布局：新 run 转录写 `runs/projects/<slug>/<runId>.jsonl`；保留桶
 // `_sandbox|_scratch|_unattributed`；旧平铺 `runs/<runId>.jsonl` 只读兼容
-//（D3 实迁另窗）。`.owner-<runId>`、daemon/复用状态等跨项目资产常驻中心根；
+//（D3 实迁另窗）。`.owner-<runId>`、复用状态等跨项目资产常驻中心根；
 // `.claims/<runId>.g<N>` 是新 runId 的中心原子仲裁代际文件（并发首建竞态修复，六轮终法）。
 //
 // 桶名权威链（§6.1/§6.11-5）：key→slug 由**中心索引**（runs/projects/
@@ -283,7 +283,7 @@ function confirmedBucketFor(runDir, key, slug, i, { onUnreadable = "null" } = {}
 /**
  * 为一次新写入决定转录目录（写侧唯一入口）。
  *
- * @param {string} runDir 中心状态根（runs/）——.owner 心跳文件/daemon/索引所在。
+ * @param {string} runDir 中心状态根（runs/）——.owner 心跳文件/索引所在。
  * @param {object} identity identifyProjectFromCwd 输出（kind=project 需 key+displayName）。
  * @returns {{transcriptDir: string, bucket: string, kind: string}}
  *   bucket=最终写入位置（碰撞加长哈希后的最终 slug；事实里的 bucket 必须记这个值——
@@ -740,7 +740,7 @@ function scanBucketHits(runDir, runId, io) {
   return hits;
 }
 
-/** 孪生观测（诊断/测试/daemon 恢复告警用；解析链自身已内建同规则）。 */
+/** 孪生观测（诊断/测试用；解析链自身已内建同规则）。 */
 export function findTranscriptTwin(runDir, runId, { io } = {}) {
   const i = defaultIo(io);
   const flat = transcriptPathFor(runDir, runId);

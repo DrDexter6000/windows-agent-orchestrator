@@ -26,10 +26,8 @@ import { readTranscript } from "../transcript.js";
 import { parseOptions, loadRun } from "./shared.js";
 // M9-3A: status aggregation delegated to shared application service.
 import { getRunStatus } from "../application/runStatus.js";
-// TD-341（第 89 批 C3）：status 的 runner 缺席证明读器（daemon SSOT 在 adapters
-// 层，CLI 命令层注入——与 runs settle / runs wait 同款接线）与 stderr 尾部展示
+// TD-341（第 89 批 C3）：status 的 runner 缺席证明接线与 stderr 尾部展示
 //（格式化收拢在 runnerStderrTailText 单一出口）。
-import { readHandshakeDetailed, isDaemonAlive } from "../daemon.js";
 import { runnerStderrTailText, NO_RUNNER_STDERR_RECORD_TEXT } from "../application/runnerStderr.js";
 // M9-4A: collection delegated to shared application service.
 import { collectRunMessages } from "../application/runCollect.js";
@@ -116,14 +114,14 @@ export async function statusCommand(args, config, deps = {}) {
   // M9-3A: aggregation delegated to shared application service. The CLI prints
   // the existing TD-75 field subset (byte-compatible output); the service also
   // returns machine fields for MCP that the CLI does not print.
-  // TD-341（第 89 批 C3）：注入 runner 缺席证明读器（daemon SSOT 在 adapters 层，
-  // CLI 命令层接线——与 runs settle / runs wait 同款）。CLI 单次调用不持节流缓存。
-  // deps.getRunStatusFn / deps.runnerGoneDeps 为测试注入缝（生产缺省真实接线）。
+  // TD-341（第 89 批 C3）：注入 runner 缺席证明 deps——生产缺省给空对象（getRunStatus
+  // 见到非 null 对象即进证明段，读器用 settle 的默认实现）；CLI 单次调用不持节流
+  // 缓存。deps.getRunStatusFn / deps.runnerGoneDeps 为测试注入缝。
   const statusService = deps.getRunStatusFn ?? getRunStatus;
   const status = await statusService({
     runId,
     runDir,
-    runnerGoneDeps: deps.runnerGoneDeps ?? { handshakeReader: readHandshakeDetailed, daemonAliveFn: isDaemonAlive },
+    runnerGoneDeps: deps.runnerGoneDeps ?? {},
   });
   // TD-341：runner 被证明不在时附 stderr 尾部（展示处理后的文本，限长）；无文件/
   // 空文件分固定文案。absent（未证明）时输出形状逐字节不变。

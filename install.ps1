@@ -79,6 +79,7 @@ function Get-WaoEntrypointKind {
         @{ Pattern = "$root/src/mcp/stdio.js"; Kind = 'MCP 服务' },
         @{ Pattern = "$root/src/backgroundRunner.js"; Kind = 'runner' },
         @{ Pattern = "$root/src/daemon.js"; Kind = 'daemon' },
+        @{ Pattern = "$root/src/daemonSupervisor.js"; Kind = 'daemon' },
         @{ Pattern = "$root/scripts/wao-node.cjs"; Kind = 'runner' }
     )
     foreach ($entry in $entrypoints) {

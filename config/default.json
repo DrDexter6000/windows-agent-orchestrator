@@ -5,7 +5,6 @@
   "waitTimeout": null,
   "timeout": 30000,
   "defaultIsolation": "none",
-  "worktreeDir": null,
   "silentTimeout": null,
   "debugMode": false
 }

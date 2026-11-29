@@ -64,14 +64,13 @@ function makeGitRepo(dir) {
 }
 
 // TD-341（续修 5）：runner 缺席证明的拒绝桩——经 createWaoMcpServer 的
-// runnerGoneDeps 注入缝传入（缺省是真实 daemon 读器 + 真实进程扫描）。非终态、
+// runnerGoneDeps 注入缝传入（缺省是空对象=生产接线，读器用 settle 默认实现）。
+// 非终态、
 // 静默已满的夹具经它一律"证明不成立"，测试不起任何进程、advisory 走旧安静模板。
 // 第 107 批：另注入 bootTimeFn（epoch 0 开机）——夹具 ts 久远而本测试不注入时钟，
 // 不钉住的话真机"晚于夹具活动重启过"会把 leadAdvisory 换成重启关系变体模板，
 // 下方锚定的模板断言随机翻红。钉 0 = 重启关系永不成立，wire 文本字节稳定。
 const REFUSING_RUNNER_GONE_DEPS = {
-  handshakeReader: () => ({ present: false }),
-  daemonAliveFn: () => false,
   identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
   runnerScanFn: async () => ({ alive: true }),
   bootTimeFn: () => 0,
@@ -162,6 +161,11 @@ test("M9-3B-02: run_status calls service once with server-owned runDir", async (
     assert.equal(callCount, 1, "service called exactly once");
     assert.equal(captured.runDir, "/server/runs", "server-owned runDir");
     assert.equal(captured.runId, "run_abc");
+    // TD-341（第 162a 批）：runnerGoneDeps 的开关改为"传了非 null 对象就进证明段"。
+    // 默认接线（不注入 runnerGoneDeps）必须仍传对象——传了 undefined 证明会静默
+    // 关掉。这里钉住默认对象确实抵达 status service。
+    assert.ok(captured.runnerGoneDeps && typeof captured.runnerGoneDeps === "object",
+      "默认接线的 runnerGoneDeps 是非 null 对象（证明段不会静默关掉）");
   } finally {
     await client.close();
     await server.close();
@@ -1142,8 +1146,6 @@ test("第 149 批 M3: runner 已被证明不在 → 仍是 runnerGone 模板（�
   const parsed = await b149RunStatus({
     runId: "run_b149_gone",
     runnerGoneDeps: {
-      handshakeReader: () => ({ present: false }),
-      daemonAliveFn: () => false,
       heartbeatReader: () => ({ fresh: false }),
       ownerLeaseReader: () => ({ present: true, wellFormed: true, fresh: false, heartbeatAt, pid: 4242 }),
       identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),

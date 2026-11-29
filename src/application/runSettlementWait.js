@@ -7,20 +7,18 @@
 //
 // 本模块只负责"等到收口/判死/冲突/中断"这件事：轮询、不可信轮计数、收口后再
 // 解析确认、终态等验证的验证者缺席证明（0096 节流）、非终态轮的 runner 缺席
-// 证明（第 83 批 B，节流；只读干跑 settleRun，不复制六道门；第 107 批：证明被
+// 证明（第 83 批 B，节流；只读干跑 settleRun，不复制五道门；第 107 批：证明被
 // 未知类闭集理由拒绝且静默满 30 分钟时以 runner_unproven 报警退出）、进度行
 // 节流。它不
 // 做任何渲染决策、不设 process.exitCode、不碰 process 信号——输出与中断归调用
-// 面（progress / isInterrupted 注入；SIGINT 注册留在 commands 层，daemon 握手
-// 读器同样由 commands 层注入——application 层不得 import daemon.js）。
+// 面（progress / isInterrupted 注入；SIGINT 注册留在 commands 层）。
 //
 // Architectural contract:
 //   - No argv parsing, no console.log/error（进度经注入的 progress 输出）,
 //     no process.exit / process.exitCode / process.on.
 //   - 收口判定复用 determineRunSettlement（runSettlement.js）——不复制判定。
-//   - daemon 握手读器不在本层：verifierProofDeps / runnerProofDeps 原样透传给
-//     verifierGoneFn / runnerGoneFn，缺注入 = 接线错误，由 proveVerifierGone /
-//     settleRun 响亮失败（循环照旧当探测失败，不构成死亡证明）。
+//   - verifierProofDeps / runnerProofDeps 原样透传给 verifierGoneFn /
+//     runnerGoneFn（测试注入缝；证明抛错按探测失败处理，不构成死亡证明）。
 
 import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPathDetailed } from "../projectBuckets.js";
@@ -53,11 +51,11 @@ export const SETTLEMENT_RUNNER_PROOF_EVERY_MS = SETTLEMENT_VERIFIER_PROOF_EVERY_
  * 第 107 批：触发 runner_unproven（CLI 退出码 5）的"未知类"拒绝理由闭集。
  * owner 心跳不新鲜、运行已静默满 30 分钟、**本轮**确实发了 runner 缺席证明、
  * 却被下列理由之一拒绝时，等待器退出并交回 Lead 决定——挂着的后台等待既不
- * 退出也不告警，正是这组理由造成的。成员是 settle 六道门里"证明不了"（而非
+ * 退出也不告警，正是这组理由造成的。成员是 settle 五道门里"证明不了"（而非
  * "正面证据说还在"）的拒绝：扫描失败（本机有排除不掉、命令行读不到的 node）、
  * pid 身份判不了、租约损坏、会话锚取不出、证明自身抛错（probe_failed——
  * 本等待器把抛错折成的固定理由，仍不构成死亡证明）。owner_fresh / owner_alive /
- * runner_alive / process_alive / daemon_owned / foreground_no_session /
+ * runner_alive / process_alive / foreground_no_session /
  * session_has_stop_route 等"正面存活/归属证据"或前置筛选拒绝都不在内：那些
  * 形状照旧一直等（见 docs/usage/supervise.md 的诚实边界）。
  */
@@ -152,16 +150,16 @@ export async function waitRunSettlement({
   const readTranscriptFn = deps.readTranscriptFn ?? readTranscript;
   const nowFn = deps.nowFn ?? Date.now;
   const sleepFn = deps.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  // 决定 0096：验证者已不在的证明。daemon 握手 SSOT 在 adapters 层（daemon.js），
-  // 由调用面注入；其余读器与 settle 同一套，测试可经 verifierProofDeps 覆写。
+  // 决定 0096：验证者已不在的证明。读器与 settle 同一套，测试可经
+  // verifierProofDeps 覆写。
   const verifierGoneFn = deps.verifierGoneFn ?? proveVerifierGone;
   const verifierProofDeps = {
     nowFn,
     ...(deps.verifierProofDeps ?? {}),
   };
   let lastVerifierProofAt = null;
-  // 第 83 批 B：runner 已不在的证明（settleRun 只读干跑）。注入纪律同上：daemon
-  // 读器由调用面经 runnerProofDeps 注入，缺注入 = settleRun 响亮失败 → 探测失败。
+  // 第 83 批 B：runner 已不在的证明（settleRun 只读干跑）。测试可经
+  // runnerProofDeps 覆写读器；证明抛错按探测失败处理。
   const runnerGoneFn = deps.runnerGoneFn ?? proveRunnerGone;
   const runnerProofDeps = {
     nowFn,

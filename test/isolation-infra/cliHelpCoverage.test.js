@@ -129,8 +129,6 @@ const SUBCOMMAND_SPECS = [
   { command: "playbook", module: "src/commands/playbook.js", dispatcher: "playbookCommand" },
   { command: "feedback", module: "src/commands/feedback.js", dispatcher: "feedbackCommand" },
   { command: "worktree", module: "src/commands/worktree.js", dispatcher: "worktreeCommand" },
-  { command: "daemon", module: "src/commands/daemon.js", dispatcher: "daemonCommand" },
-  { command: "daemon supervisor", module: "src/commands/daemon.js", dispatcher: "daemonSupervisorCommand" },
   { command: "mcp", module: "src/commands/mcp.js", dispatcher: "mcpCommand" },
   { command: "skill", module: "src/commands/skill.js", dispatcher: "skillCommand" },
   {
@@ -235,10 +233,6 @@ function internalFlagsLine() {
 // 内部旗标行）即算覆盖。新命令族拆进 src/commands/ 时在此登记。
 const FLAG_MODULE_COMMANDS = {
   "src/commands/consult.js": ["consult run", "consult show", "consult wait"],
-  "src/commands/daemon.js": [
-    "daemon start", "daemon run", "daemon stop", "daemon status",
-    "daemon list", "daemon ping", "daemon supervise", "daemon supervisor", "daemon health",
-  ],
   "src/commands/dashboard.js": ["dashboard", "dashboard status", "dashboard stop", "dashboard restart"],
   "src/commands/dashboardServe.js": ["dashboard"], // 内部入口（serve）；旗标经内部旗标行
   "src/commands/doctor.js": ["wao doctor"],

@@ -163,8 +163,6 @@ export const STATE_CHANGE_REASONS = Object.freeze([
   "external_signal", // Run.waitForCompletion：外部 AbortSignal 打断等待
   "user", // RunManager.abort / Run.abort 的默认 reason
   "SIGINT", // gracefulShutdown 默认 reason（进程级 SIGINT handler）
-  "daemon_stop", // daemon stop()：daemon 关闭时 abortAll
-  "ipc_stop", // daemon handleRequest(stop)：IPC stop 命令 abort
   // ── 终态 failed ──
   "spawn_error", // RunManager.start：backend.spawn 抛错
   "startup_error", // backgroundRunner 启动兜底：runner 启动失败
@@ -1313,7 +1311,7 @@ export class JsonlTranscript {
       }
 
       // 证明之后的新事件守卫：调用方在开始证明前记下的最后 seq 与锁内实读不一致
-      // ——证明与写入之间转录长过（例如 daemon 在此期间重放了运行）。拒绝且不写
+      // ——证明与写入之间转录长过（例如别的写入者在此期间追加了事件）。拒绝且不写
       // 终态（attemptEvents 与审计事件照 first_terminal_wins 拒绝路径同批落盘），
       // 调用方重新读、重新证明。先于既有终态检查：终态若也是新落的，陈旧的是
       // 调用方的证明本身。不传该选项时本分支不可达——行为逐字节不变。

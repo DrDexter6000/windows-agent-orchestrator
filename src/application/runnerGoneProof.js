@@ -5,15 +5,14 @@
 //
 // 三个成员：
 //   1. proveRunnerGone —— 第 83 批 B 从 runSettlementWait.js 原样上移：以只读
-//      干跑调 settleRun（apply:false），六道门全在 settleRun 里；eligible:true
-//      即"非终态、owner 心跳不在、本机无 runner 进程、静默窗、会话形状、无活
-//      daemon"全部成立。settleRun 自己重新解析并读取转录。daemon 握手读器由
-//      调用面经 deps 注入（application 不 import daemon.js）——缺注入时
-//      settleRun 响亮失败，调用方按探测失败处理：不构成死亡证明。
+//      干跑调 settleRun（apply:false），五道门全在 settleRun 里；eligible:true
+//      即"非终态、owner 心跳不在、本机无 runner 进程、静默窗、会话形状"全部
+//      成立。settleRun 自己重新解析并读取转录。deps 是测试注入缝（读器覆写）；
+//      证明抛错由调用方按探测失败处理：不构成死亡证明。
 //   2. runnerGonePrefilter —— 证明之前的便宜前置筛选（非终态、owner 心跳不
 //      新鲜、最后一条绑定事件已满结算静默窗）。任一不满足就不调证明——省掉注定
 //      拒绝的干跑（进程扫描是最贵的一步）。口径与 runSettle 的门 1/门 2 心跳面/
-//      门 4 同源；settleRun 的完整六道门仍是唯一权威，这里只做"值得探测吗"。
+//      门 4 同源；settleRun 的完整五道门仍是唯一权威，这里只做"值得探测吗"。
 //      续修（Lead 审后）：不筛"有无后台派发"——settle 门 5 本就允许"有会话、
 //      会话进程判 gone"的前台运行结算（只拒无会话且无 background_submitted 的
 //      foreground_no_session），筛掉它会让等待器证明不了前台运行的 runner 已
@@ -26,7 +25,7 @@
 //
 // Architectural contract:
 //   - No argv parsing, no console.log, no process.exit, no process.on.
-//   - Does not import src/commands/*, src/mcp/*, MCP SDK, zod, or daemon.js.
+//   - Does not import src/commands/*, src/mcp/*, MCP SDK, or zod.
 //   - Depends on runSettle.js (settleRun + SETTLE_QUIET_WINDOW_MS)、
 //     ownerLiveness.js（checkOwnerLiveness 现有读法）、transcript.js
 //     （findState/TERMINAL_STATES/findLastEventSeq）。
@@ -51,7 +50,7 @@ export const RUNNER_GONE_PREFILTER_REASONS = Object.freeze([
  * @param {object} input
  * @param {string} input.runId
  * @param {string} input.runDir
- * @param {object} input.deps — 与 settleRun 相同（daemon 读器必注入）
+ * @param {object} input.deps — 与 settleRun 相同（读器注入缝）
  * @returns {Promise<{gone:true}|{gone:false,refusal:string}>}
  */
 export async function proveRunnerGone({ runId, runDir, deps }) {
@@ -164,7 +163,7 @@ export function createRunnerGoneProofCache() {
  * @param {string} input.runDir
  * @param {object[]} input.events — 转录快照（前置筛选用）
  * @param {object} [input.cache] — createRunnerGoneProofCache() 实例（缺省不缓存）
- * @param {object} input.deps — 证明 deps（daemon 读器必注入）+ 可选 heartbeatReader
+ * @param {object} input.deps — 证明 deps（读器注入缝）+ 可选 heartbeatReader
  * @param {Function} [input.proveFn] — 证明注入缝（缺省 proveRunnerGone）
  * @param {Function} [input.nowFn] — 缺省 Date.now
  * @returns {Promise<{gone:boolean, prefilter?:string, quietMs?:number}>}

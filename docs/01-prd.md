@@ -148,7 +148,6 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 | 优雅关闭（Ctrl+C abort 活跃会话） | [S] |
 | 多 run 并行 + 限并发 | [S] |
 | worktree 隔离 + 进程组 + 端口表 | [S] |
-| 持久 daemon + IPC | [M] |
 
 ### L3 编排层
 

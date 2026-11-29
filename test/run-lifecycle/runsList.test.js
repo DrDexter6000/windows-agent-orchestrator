@@ -453,14 +453,13 @@ test("ARCH-01: runWorkspaceOwnership does not import commands/mcp/SDK/zod", asyn
   assert.ok(!src.includes('from "zod"'), "no zod");
 });
 
-test("ARCH-02: runList does not import commands/mcp/SDK/zod/daemon", async () => {
+test("ARCH-02: runList does not import commands/mcp/SDK/zod", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(join(join(fileURLToPath(new URL(".", import.meta.url))), "../..", "src", "application", "runList.js"), "utf8");
   assert.ok(!src.includes('from "../commands/'), "no commands/");
   assert.ok(!src.includes('from "../mcp/'), "no mcp/");
   assert.ok(!src.includes("@modelcontextprotocol/sdk"), "no SDK");
   assert.ok(!src.includes('from "zod"'), "no zod");
-  assert.ok(!src.includes('from "../daemon'), "no daemon import");
 });
 
 // ── M12-15: stale active-run truth (one shared activity projection) ──────────

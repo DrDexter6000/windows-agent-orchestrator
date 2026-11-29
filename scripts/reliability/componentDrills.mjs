@@ -70,6 +70,7 @@
 // 真实 token 消耗的派发只在 createComponentDrills 的 glue 里；计划/资格/装配/
 // 判定内核全部纯函数，dry 测试钉（test/registry-roles/componentCheck.test.js）。
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -100,6 +101,11 @@ import { backendCapabilitySnapshot } from "../../src/backends/factory.js";
 // TD-183：读侧 runId 信封绑定 SSOT——探针完成事实必须绑定当前探针自己的 runId，
 // 外 run transcript / 缺信封事件不得顶替。
 import { assertEventsBoundToRunId } from "../../src/transcript.js";
+// 停止道 runner 退出证据复用结算扫描的同一实现（命令构造 + 输出判读各一份，
+// 不自写匹配）。scripts→application 为既有下向 import（certification.mjs 同款）。
+import { buildRunnerScanScript, parseRunnerScanOutput } from "../../src/application/runSettle.js";
+// 派发回包 runId 的闭字母表校验（守住扫描命令 PowerShell -like 插值的输入约束）。
+import { isValidRunId } from "../../src/delivery.js";
 
 const DAY_MS = 86_400_000;
 
@@ -1331,40 +1337,76 @@ export function backendStopFormOf(assemblyEntry) {
     : "process";
 }
 
+/** process 形终态唯一性判定用的终态闭集（与 inferState 的终态语义同源）。 */
+const STOP_TERMINAL_STATES = Object.freeze(["completed", "failed", "aborted", "timed_out"]);
+
 /**
  * backend 显式停止判定——按执行形态（ADR-0032 §2 生命周期·显式停止；§8 纪律：
  * 无跳过/不适用通道，三条全部是 judged checks，进程形同样被真实测到）。
  *
  *   - serve 形（既有语义保持）：stopAccepted = `wao stop`（serve abort 车道）回包
  *     stopped===true；终态 aborted 与 seq 单调由后两条断言承担。
- *   - process 形（进程终止车道）：stopAccepted = 停止车辆确认（owning-supervisor
- *     优雅停机的 ok&&stopped）。仅车辆确认不算通过——stop 必须真的【途中】生效：
+ *   - process 形（进程终止车道，与 serve 形同一命令序列：run --background →
+ *     status 取 observedSeq → wao stop 杀本机进程树）：stopAccepted = stop 输出
+ *     ok 且 stopped===true（stop route unavailable 可能退出码 0 而 stopped:false，
+ *     两者都要钉）。仅车辆确认不算通过——stop 必须真的【途中】杀了活目标：
  *       1. run.aborted fact 在且 run.completed fact 不在：first-terminal-wins 仲裁
  *          下 aborted fact 只能由 stop 中途夺标产生；模型自然完成的 run 不留
  *          aborted fact（stop 输给自然终态时如实红——绝不把"模型自己跑完"读成
  *          "stop 生效"）。
- *       2. supervisorExited===true：持有 worker 进程树的宿主 supervisor 完成停机
- *          （daemon handshake 消失）。worker pid 不进 transcript（proc_ 锚仅
- *          processBackend 家族发布；deepseek-acp 的 ACP sessionId 不携带 pid——
- *          如实上报的产品面缺口），宿主停机是可审计的进程终止所有者证据：
- *          abortAll → handle.abort（dsh: session/cancel + session/close + taskkill
- *          /T /F worker 进程树；processBackend 家族: _kill 进程树）完成后宿主
- *          才退出。
+ *       2. 回执如实钉住：stopVerified===true、processAliveBefore===true（目标
+ *          停止前确实活着——目标自己先退出时回执是 already_exited 形状
+ *          （processAliveBefore:false），那不是 stop 杀的）、
+ *          stopOutcome==="killed"（runStop 只在 taskkill 被调用且退出码 0 时给
+ *          killed——taskkill 返回非零/调用报错后进程才退出的形状是
+ *          already_exited/taskkill_error，"尝试过"不等于"真杀成功"，据此不再
+ *          单独要求 taskkillCalled：outcome==="killed" 已蕴含它）、
+ *          processAliveAfter===false（击杀后 worker 进程不活）。
+ *       3. runnerExited===true：detached runner 已退出——总预算（runnerExitTimeoutMs）
+ *          内等到 `.owner-<runId>` 租约删除，且结算扫描（buildRunnerScanScript
+ *          同一命令）证明本机没有命中该 runId 的进程；超预算才返回的扫描结果
+ *          丢弃（返回假）。会话缺 proc_/hostPid 时 stop 解析不出本机目标
+ *          （stop route unavailable），该检查判红，不设跳过通道。
+ *
+ * process 形的 stopStateAborted 另要求终态唯一性（GATE-F2-01 的恢复钉）：绑定
+ * 本 runId 的终态 state_change 恰一条（runId 缺席 = 判红，不设跳过通道），且没有
+ * run.timed_out——外部停止必须终态为 aborted，绝不许 timed_out 谎报。
+ *
+ * 诊断 detail 打印回执**原值**（verified/processAliveBefore/processAliveAfter/
+ * taskkillCalled/outcome/runnerExited 原样印，包括 null），不打印比较结果。
  */
 export function backendStopChecks({
   form,
+  runId = null,
   stopAccepted = false,
   events = [],
-  supervisorExited = null,
+  runnerExited = null,
+  stopVerified = null,
+  processAliveBefore = null,
+  processAliveAfter = null,
+  taskkillCalled = null,
+  stopOutcome = null,
   errorDetail = "",
 }) {
   const serveForm = form === "serve";
   const state = inferState(events);
   const abortedFact = events.some((e) => e?.type === "run.aborted");
   const completedFact = events.some((e) => e?.type === "run.completed");
+  // 终态唯一性：绑定 runId 的终态 state_change 恰一条 + 零 run.timed_out。
+  // runId 缺席 → 终态计数不可判 → fail-closed 判红（不设跳过通道）。
+  const boundTerminalChanges = typeof runId === "string" && runId.length > 0
+    ? events.filter((e) => e?.type === "run.state_change" && e.runId === runId
+      && STOP_TERMINAL_STATES.includes(e.to)).length
+    : null;
+  const boundTimedOutFacts = typeof runId === "string" && runId.length > 0
+    ? events.filter((e) => e?.type === "run.timed_out" && e.runId === runId).length
+    : null;
+  const terminalUnique = boundTerminalChanges === 1 && boundTimedOutFacts === 0;
   const acknowledged = serveForm
     ? stopAccepted === true
-    : stopAccepted === true && abortedFact && !completedFact && supervisorExited === true;
+    : stopAccepted === true && stopVerified === true && processAliveBefore === true
+      && stopOutcome === "killed" && processAliveAfter === false
+      && abortedFact && !completedFact && runnerExited === true;
   const suffix = errorDetail ? `, ${errorDetail}` : "";
   return [
     check(
@@ -1373,14 +1415,18 @@ export function backendStopChecks({
       "operational",
       serveForm
         ? `stopped=${stopAccepted === true}${suffix}`
-        : `stopVehicleAcknowledged=${stopAccepted === true}, abortedFact=${abortedFact}, completedFact=${completedFact} (a stop must win mid-flight; natural completion is not a stop), supervisorExited=${supervisorExited}${suffix}`,
+        : `stopVehicleAcknowledged=${stopAccepted}, verified=${stopVerified}, processAliveBefore=${processAliveBefore}, taskkillCalled=${taskkillCalled}, processAliveAfter=${processAliveAfter}, outcome=${stopOutcome}, abortedFact=${abortedFact}, completedFact=${completedFact} (a stop must win mid-flight; natural completion or already-exited is not a stop), runnerExited=${runnerExited}${suffix}`,
       { capability: "lifecycle" },
     ),
     check(
       "stopStateAborted",
-      state === "aborted",
+      serveForm
+        ? state === "aborted"
+        : state === "aborted" && terminalUnique,
       "operational",
-      `state=${state} (form=${serveForm ? "serve" : "process"})`,
+      serveForm
+        ? `state=${state} (form=serve)`
+        : `state=${state}, boundTerminalChanges=${boundTerminalChanges}, boundTimedOutFacts=${boundTimedOutFacts} (form=process; exactly one bound terminal state_change and zero run.timed_out)`,
       { capability: "lifecycle" },
     ),
     check(
@@ -1998,6 +2044,13 @@ export function createComponentDrills(deps) {
   }
   const { root, tmpDir, waitTimeout, pollInterval, registry } = deps;
   const runtimeIdentities = deps.runtimeIdentities ?? {};
+  // 进程形停止道等 runner 退出的总预算（可选注入缝；缺省 30s。测试用短值避免白等）。
+  const runnerExitTimeoutMs = typeof deps.runnerExitTimeoutMs === "number" && Number.isFinite(deps.runnerExitTimeoutMs)
+    ? deps.runnerExitTimeoutMs
+    : 30000;
+  // runner 退出扫描注入缝（可选；缺省 = buildRunnerScanScript + parseRunnerScanOutput
+  // 的真实实现。测试桩证伪预算纪律用，缺省行为不变）。
+  const runnerExitScanFn = typeof deps.runnerExitScanFn === "function" ? deps.runnerExitScanFn : null;
   const shared = createDrills(deps);
   const { runCli, readRunEvents, ensureTmpGitRepo } = shared;
 
@@ -2034,18 +2087,49 @@ export function createComponentDrills(deps) {
   // 装配读取（stop 执行形态判定证据 = 装配实际配置的 serveUrl，backendStopFormOf）。
   const readAssemblyEntry = (agentId) => JSON.parse(readFileSync(registry, "utf8"))?.agents?.[agentId] ?? null;
 
-  // daemon 判活（handshake 心跳新鲜）——有界轮询。daemon start 是 fire-and-forget
-  // detached fork：CLI 回包时 daemon 进程可能尚未写 handshake，daemon run 会踩
-  // "daemon not running" 空窗——与 waitForSessionAnchor 同款竞态纪律。
-  const waitForDaemonAlive = (runDir, timeoutMs = 15000, intervalMs = 250, freshMs = 15000) => {
-    const deadline = Date.now() + timeoutMs;
+  // 进程形停止道的 runner 退出证据之一：本机是否还有该 runId 的 runner 进程——
+  // 复用结算扫描的同一实现（runSettle 的 buildRunnerScanScript 构造命令 +
+  // parseRunnerScanOutput 判读），不自写匹配：三种命中形状（--run-id /
+  // --resume-run-id / 前台 resume <id>）都算活，读不到命令行的 node 盲进程算
+  // 扫描失败。notBeforeMs 取派发前记下的时刻（与 settle 门 3 同一收窄语义）。
+  // 扫描失败/读不出 → { failed:true }（绝不读成"没有"）。单轮超时 = 剩余预算
+  //（waitForRunnerExit 传入；上限 30000，无下限——预算本身就是纪律）。
+  const defaultScanForRunners = (runId, notBeforeMs, timeoutMs) => {
+    let r;
+    try {
+      r = spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-Command", buildRunnerScanScript(runId, notBeforeMs),
+      ], { encoding: "utf8", timeout: Math.min(timeoutMs, 30000), windowsHide: true, maxBuffer: 1024 * 1024 });
+    } catch {
+      return { failed: true };
+    }
+    if (r.error || r.status !== 0) return { failed: true };
+    return parseRunnerScanOutput(r.stdout ?? "");
+  };
+  // 扫描注入缝（createComponentDrills deps.runnerExitScanFn；缺省真实实现）——
+  // 测试用来证伪"超预算才返回的扫描结果不被接受"。
+  const scanForRunnersOnce = runnerExitScanFn ?? defaultScanForRunners;
+
+  // 进程形停止道的 runner 退出证据：总预算（runnerExitTimeoutMs，createComponentDrills
+  // 注入缝，缺省 30000）内等到 `.owner-<runId>` 租约删除（runner 的 finally
+  // clearOwner）且结算扫描证明本机无命中该 runId 的进程。预算纪律：单轮扫描的
+  // 超时 = 剩余预算（上限 30000）；扫描返回后复查截止——已过截止就丢弃该结果、
+  // 返回假（超预算的证据不作数）；睡眠前先查截止，到点立即返回。任一不成立/
+  // 读不出 → false（check 如实红，不设跳过通道）。
+  const waitForRunnerExit = (runDir, runId, notBeforeMs, intervalMs = 500) => {
+    const deadline = Date.now() + runnerExitTimeoutMs;
     for (;;) {
-      try {
-        const hs = JSON.parse(readFileSync(join(runDir, "daemon.json"), "utf8"));
-        if (typeof hs?.heartbeatAt === "number" && Date.now() - hs.heartbeatAt <= freshMs) return true;
-      } catch { /* handshake 尚未出现 */ }
-      if (Date.now() >= deadline) return false;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, intervalMs);
+      if (!existsSync(join(runDir, `.owner-${runId}`))) {
+        const remaining = deadline - Date.now();
+        if (remaining > 0) {
+          const scan = scanForRunnersOnce(runId, notBeforeMs, remaining);
+          if (Date.now() >= deadline) return false; // 扫描超预算才返回：结果丢弃
+          if (!scan.failed && scan.alive === false) return true;
+        }
+      }
+      const sleep = deadline - Date.now();
+      if (sleep <= 0) return false;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(intervalMs, sleep));
     }
   };
 
@@ -2284,20 +2368,16 @@ export function createComponentDrills(deps) {
     //    2026-09-20 缺陷 4：原实现把 serve 形当唯一形态（后台派发 + `wao stop` 的
     //    serveUrl 车道），进程式 backend（无 serveUrl 是常态）被整体误杀——
     //    deepseek-acp 的 ACP sessionId 既非 proc_ 锚也无 serveUrl，`wao stop`
-    //    恒报 "no serveUrl"。
-    //      - serve 形：run --background 托管 + `wao stop`（serve abort 车道），既有语义保持。
-    //      - 进程形：owning-supervisor 车道真实驱动 stop——daemon 持有 run
-    //        （daemon run），优雅停机（daemon stop → abortAll → handle.abort →
-    //        worker 进程树终止 → run.aborted fact + aborted 终态）。对
-    //        claude-code/codex/deepseek-acp 统一适用（不按 backend 名
-    //        分支）；进程被终止 + 终态事实一致 + seq 单调由 backendStopChecks
-    //        按形态断言，无跳过/不适用通道（ADR-0032 §8）。
+    //    恒报 "no serveUrl"。B92 起 stop 按结果形状路由（hostPid/proc_ 锚走本机
+    //    进程树击杀），两种形态统一走同一命令序列：run --background 托管 →
+    //    status 取 observedSeq → `wao stop`（serve abort 或进程树击杀）。
+    //    对 claude-code/codex/deepseek-acp 统一适用（不按 backend 名分支）；
+    //    进程被终止 + 终态事实一致 + runner 退出 + seq 单调由 backendStopChecks
+    //    按形态断言，无跳过/不适用通道（ADR-0032 §8）。
     //    后台车道的 --cwd 与其余探针同款显式绝对 cwd（tmpDir）——绝不挂靠装配
     //    cwd 的相对形态：deepseek-acp 把 cwd 原样转发给 ACP session/new，相对路径
     //    （"."）被 runtime 以 -32602 拒绝（首修后重跑实证的 src 层发现，如实上报，
-    //    本层不掩盖：start 失败路径由 startupFailureExplicit 独立断言）。daemon
-    //    车道无 --cwd 透传面（daemon start IPC 不带 cwd），同等绝对化经变体
-    //    registry 落实（cwd: tmpDir）。
+    //    本层不掩盖：start 失败路径由 startupFailureExplicit 独立断言）。
     if (backendStopFormOf(readAssemblyEntry(agentId)) === "serve") {
       const runDir = backgroundRunDir("stop-runs");
       const runOut = runCli([
@@ -2305,18 +2385,23 @@ export function createComponentDrills(deps) {
         "--registry", registry, "--run-dir", runDir, "--cwd", tmpDir,
       ], { cwd: root });
       const dispatched = extractJson(runOut.stdout || "") ?? null;
-      if (!dispatched?.runId) {
+      // 派发回包的 runId 先过 isValidRunId（delivery.js 闭字母表）——不合法按
+      // 派发失败处理，不进 status/stop/扫描（守住 PowerShell -like 插值的输入约束）。
+      const rawServeRunId = typeof dispatched?.runId === "string" ? dispatched.runId : null;
+      if (rawServeRunId === null || !isValidRunId(rawServeRunId)) {
         checks.push(...backendStopChecks({
           form: "serve",
           stopAccepted: false,
           events: [],
-          errorDetail: `run --background did not return a runId (ok=${runOut.ok}, stderr=${JSON.stringify((runOut.stderr ?? "").slice(0, 160))})`,
+          errorDetail: rawServeRunId === null
+            ? `run --background did not return a runId (ok=${runOut.ok}, stderr=${JSON.stringify((runOut.stderr ?? "").slice(0, 160))})`
+            : `run --background returned an invalid runId ${JSON.stringify(rawServeRunId.slice(0, 64))} — rejected before status/stop/scan`,
         }));
       } else {
-        waitForTranscript(runDir, dispatched.runId, 15000);
-        const sessionAnchorSeen = waitForSessionAnchor(runDir, dispatched.runId);
+        waitForTranscript(runDir, rawServeRunId, 15000);
+        const sessionAnchorSeen = waitForSessionAnchor(runDir, rawServeRunId);
         const statusOut = runCli([
-          "status", dispatched.runId, "--format", "json", "--run-dir", runDir,
+          "status", rawServeRunId, "--format", "json", "--run-dir", runDir,
         ], { cwd: root });
         const status = extractJson(statusOut.stdout || "") ?? null;
         const observedSeq = status?.observedSeq;
@@ -2324,14 +2409,14 @@ export function createComponentDrills(deps) {
         const hasObservedSeq = statusOut.ok && Number.isInteger(observedSeq) && observedSeq >= 0;
         const stopOut = hasObservedSeq
           ? runCli([
-            "stop", dispatched.runId,
+            "stop", rawServeRunId,
             "--observed-seq", String(observedSeq), "--reason", "component drill: serve stop",
             "--run-dir", runDir, "--registry", registry,
           ], { cwd: root })
           : { ok: false, stdout: "", stderr: "status did not return observedSeq", error: "missing observedSeq" };
         const observationError = hasObservedSeq ? "" : `, statusError=${JSON.stringify(String((statusOut.stderr ?? "").trim() || (statusOut.error ?? "missing observedSeq")).slice(0, 160))}`;
         const stopped = extractJson(stopOut.stdout || "") ?? null;
-        const events = readRunEvents(dispatched.runId, runDir);
+        const events = readRunEvents(rawServeRunId, runDir);
         checks.push(...backendStopChecks({
           form: "serve",
           // 与进程形同口径：stop 成功退出且回执 stopped:true 才算确认。
@@ -2343,58 +2428,114 @@ export function createComponentDrills(deps) {
         }));
       }
     } else {
-      // 进程形：daemon 车道。pipe 每轮唯一（防机器级命名管道碰撞）；registry 变体
-      // 绝对化 cwd（daemon start IPC 无 --cwd 面）；finally 兜底停机——探针任何
-      // 失败路径都不得遗留活 daemon（长驻进程无 idle-exit）。
-      const runDir = backgroundRunDir("daemon-stop-runs");
-      const variantPath = writeVariantRegistry("component-registry-stop-process.json", agentId, (entry) => ({
-        ...entry, cwd: tmpDir,
-      }));
-      const pipe = `\\\\.\\pipe\\wao-cc-stop-${Date.now().toString(36)}`;
-      try {
-        runCli([
-          "daemon", "start", "--run-dir", runDir, "--registry", variantPath, "--pipe", pipe,
+      // 进程形：与 serve 形同一命令序列（run --background → status → wao stop 的
+      // 本机进程树击杀路由）。stop 后 detached runner 观察到流结束才退出并删
+      // `.owner-<runId>` 租约（backgroundRunner.js 的 finally clearOwner）——
+      // runnerExited 有界等待这两件证据（扫描复用结算的 buildRunnerScanScript，
+      // notBefore 取派发前时刻；总预算纪律见 waitForRunnerExit）；超时即红，不
+      // 伪造。失败路径的有界收尾：终态未见或 stop 未验证时，重读 status——只有
+      // 它报告运行仍非终态才对这一个 runId 再发一次 wao stop（第一次 stop 已写
+      // aborted 时第二次 stop 不会再杀进程，只会在转录里多出 stop_requested /
+      // state_change_rejected，那不是清理）；已终态但未验证 → 不再停，errorDetail
+      // 如实记 worker 进程可能残留。清理结果只进 errorDetail，不改变检查判定。
+      const runDir = backgroundRunDir("stop-runs");
+      const dispatchedBeforeMs = Date.now();
+      const runOut = runCli([
+        "run", agentId, "--prompt", "Begin this task and wait quietly until stopped.", "--background",
+        "--registry", registry, "--run-dir", runDir, "--cwd", tmpDir,
+      ], { cwd: root });
+      const dispatched = extractJson(runOut.stdout || "") ?? null;
+      // 派发回包的 runId 先过 isValidRunId——不合法按派发失败处理，不进扫描与
+      // 停止（守住 PowerShell -like 插值的输入约束）。
+      const rawRunId = typeof dispatched?.runId === "string" ? dispatched.runId : null;
+      if (rawRunId === null || !isValidRunId(rawRunId)) {
+        checks.push(...backendStopChecks({
+          form: "process",
+          stopAccepted: false,
+          events: [],
+          errorDetail: rawRunId === null
+            ? `run --background did not return a runId (ok=${runOut.ok}, stderr=${JSON.stringify((runOut.stderr ?? "").slice(0, 160))})`
+            : `run --background returned an invalid runId ${JSON.stringify(rawRunId.slice(0, 64))} — rejected before status/stop/scan`,
+        }));
+      } else {
+        waitForTranscript(runDir, rawRunId, 15000);
+        const sessionAnchorSeen = waitForSessionAnchor(runDir, rawRunId);
+        const statusOut = runCli([
+          "status", rawRunId, "--format", "json", "--run-dir", runDir,
         ], { cwd: root });
-        const daemonAlive = waitForDaemonAlive(runDir);
-        const runOut = daemonAlive
+        const status = extractJson(statusOut.stdout || "") ?? null;
+        const observedSeq = status?.observedSeq;
+        // 复核（sol）：与 serve 形同款——status 非零退出时不信它打印的序号。
+        const hasObservedSeq = statusOut.ok && Number.isInteger(observedSeq) && observedSeq >= 0;
+        const stopOut = hasObservedSeq
           ? runCli([
-            "daemon", "run", agentId, "--prompt", "Begin this task and wait quietly until stopped.",
-            "--run-dir", runDir, "--pipe", pipe,
+            "stop", rawRunId,
+            "--observed-seq", String(observedSeq), "--reason", "component drill: process stop",
+            "--run-dir", runDir, "--registry", registry,
           ], { cwd: root })
-          : null;
-        const spawned = extractJson(runOut?.stdout ?? "") ?? null;
-        if (!daemonAlive || !spawned?.runId) {
-          checks.push(...backendStopChecks({
-            form: "process",
-            stopAccepted: false,
-            events: [],
-            supervisorExited: !existsSync(join(runDir, "daemon.json")),
-            errorDetail: `daemon lane dispatch failed (daemonAlive=${daemonAlive}, ok=${runOut?.ok}, stderr=${JSON.stringify(String(runOut?.stderr ?? "").slice(0, 160))})`,
-          }));
-        } else {
-          waitForTranscript(runDir, spawned.runId, 15000);
-          const sessionAnchorSeen = waitForSessionAnchor(runDir, spawned.runId);
-          const stopOut = runCli([
-            "daemon", "stop", "--run-dir", runDir, "--pipe", pipe,
+          : { ok: false, stdout: "", stderr: "status did not return observedSeq", error: "missing observedSeq" };
+        const observationError = hasObservedSeq ? "" : `, statusError=${JSON.stringify(String((statusOut.stderr ?? "").trim() || (statusOut.error ?? "missing observedSeq")).slice(0, 160))}`;
+        const stopped = extractJson(stopOut.stdout || "") ?? null;
+        const { events, state: terminalState } = waitForTerminalState(runDir, rawRunId);
+        const stopVerified = stopped?.verified === true;
+        const terminalSeen = ["completed", "failed", "aborted", "timed_out"].includes(terminalState);
+        const runnerExited = terminalSeen
+          ? waitForRunnerExit(runDir, rawRunId, dispatchedBeforeMs)
+          : false;
+        // 有界收尾（只补救，不改变检查判定；只对这一个 runId，绝不按进程名杀）：
+        // 先重读 status——只有它报告仍非终态才再发 stop。
+        let cleanupNote = "";
+        if (!terminalSeen || !stopVerified) {
+          const cleanupStatus = runCli([
+            "status", rawRunId, "--format", "json", "--run-dir", runDir,
           ], { cwd: root });
-          const stopResult = extractJson(stopOut.stdout || "") ?? null;
-          // 优雅停机先删 handshake 再 abortAll——CLI 回包时 aborted fact 可能尚未
-          // 落盘，有界等终态（自然终态先到 = stop 输了仲裁，check 如实红）。
-          const { events } = waitForTerminalState(runDir, spawned.runId);
-          checks.push(...backendStopChecks({
-            form: "process",
-            stopAccepted: stopResult?.ok === true && stopResult?.stopped === true,
-            events,
-            supervisorExited: !existsSync(join(runDir, "daemon.json")),
-            errorDetail: `${sessionAnchorSeen ? "" : "; no session.created anchor observed before stop"}`
-              + `${stopOut.ok ? "" : `, stopError=${JSON.stringify(String((stopOut.stderr ?? "").trim() || (stopOut.error ?? "")).slice(0, 160))}`}`,
-          }));
+          const cleanupJson = extractJson(cleanupStatus.stdout || "") ?? null;
+          const cleanupSeq = cleanupJson?.observedSeq;
+          // CLI `status --format json` 没有 terminal 字段（src/commands/observe.js
+          // 只报 state）——按 state 对终态闭集判：state 是字符串且不在
+          // STOP_TERMINAL_STATES 里 = 仍非终态，可以再停；在闭集里 = 已终态但
+          // 第一次 stop 未验证，不再停、如实记 worker 进程可能残留；读不出
+          // state = 没给出可停目标。
+          const cleanupState = typeof cleanupJson?.state === "string" ? cleanupJson.state : null;
+          if (cleanupStatus.ok && cleanupState !== null && !STOP_TERMINAL_STATES.includes(cleanupState)
+            && Number.isInteger(cleanupSeq) && cleanupSeq >= 0) {
+            const cleanupStop = runCli([
+              "stop", rawRunId,
+              "--observed-seq", String(cleanupSeq), "--reason", "component drill: cleanup stop",
+              "--run-dir", runDir, "--registry", registry,
+            ], { cwd: root });
+            const cleanupReceipt = extractJson(cleanupStop.stdout || "") ?? null;
+            cleanupNote = `, cleanupStop=${cleanupStop.ok && cleanupReceipt?.stopped === true
+              ? `acked(outcome=${String(cleanupReceipt?.outcome ?? "unknown")})`
+              : `not-acked(ok=${cleanupStop.ok}, stopped=${String(cleanupReceipt?.stopped ?? "null")})`}`;
+          } else if (cleanupState !== null && STOP_TERMINAL_STATES.includes(cleanupState)) {
+            cleanupNote = `, cleanupStop=skipped(state=${cleanupState} already terminal; first stop unverified — worker process may linger)`;
+          } else {
+            cleanupNote = ", cleanupStop=skipped(status did not report a non-terminal target)";
+          }
         }
-      } finally {
-        // 探针提前失败的兜底：daemon 仍活（handshake 在）→ 停机，绝不遗留。
-        if (existsSync(join(runDir, "daemon.json"))) {
-          runCli(["daemon", "stop", "--run-dir", runDir, "--pipe", pipe], { cwd: root });
-        }
+        checks.push(...backendStopChecks({
+          form: "process",
+          runId: rawRunId,
+          // stop 成功退出且回执 stopped:true 才算车辆确认（stop route unavailable
+          // 可能退出码 0 而 stopped:false，见 src/commands/stop.js）。
+          stopAccepted: stopOut.ok && stopped?.stopped === true,
+          events,
+          runnerExited,
+          // 回执原值透传（null = 没拿到回执）：内核分别钉 verified === true、
+          // processAliveBefore === true、outcome === "killed"、
+          // processAliveAfter === false，缺值即红（fail-closed；already_exited /
+          // taskkill_error 形状——"尝试过"不等于"真杀成功"——同样红）。
+          stopVerified: stopped?.verified ?? null,
+          processAliveBefore: stopped?.processAliveBefore ?? null,
+          processAliveAfter: stopped?.processAliveAfter ?? null,
+          taskkillCalled: stopped?.taskkillCalled ?? null,
+          stopOutcome: typeof stopped?.outcome === "string" ? stopped.outcome : null,
+          errorDetail: `${sessionAnchorSeen ? "" : "; no session.created anchor observed before stop"}`
+            + observationError
+            + `${stopOut.ok ? "" : `, stopError=${JSON.stringify(String((stopOut.stderr ?? "").trim() || (stopOut.error ?? "")).slice(0, 160))}`}`
+            + cleanupNote,
+        }));
       }
     }
 

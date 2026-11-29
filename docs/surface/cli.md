@@ -62,15 +62,6 @@ Commands:
   worktree remove <path>   # 只删 git 登记在册、没上锁的链接工作树；删后目录仍在就报错退出
   worktree reclaim [--cwd DIR] [--include <runId>]... --out <plan.json> [--run-dir DIR]   # 只读普查分类写清退计划，打印计划 sha256（--apply 须带同一值）
   worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]   # 执行已批准计划：分支先全量进 bundle，复核后摘树删分支，记录落 runs-archive/
-  daemon start [--run-dir DIR] [--registry FILE] [--pipe PIPE] [--wait-timeout MS] [--poll-interval MS] [--resume-on-start]
-  daemon run <agentId> --prompt "..." [--run-dir DIR] [--pipe PIPE] [--prompt-file FILE] [--timeout MS]
-  daemon stop [--run-dir DIR] [--pipe PIPE] [--timeout MS]
-  daemon ping [--run-dir DIR] [--pipe PIPE] [--timeout MS]
-  daemon status <runId>|--run-id <runId> [--run-dir DIR] [--pipe PIPE] [--timeout MS]   # 按 runId 查单个 run（位置参数或 --run-id）；守护进程自身健康用 ping/list
-  daemon list [--run-dir DIR] [--pipe PIPE] [--timeout MS]
-  daemon supervise [--run-dir DIR] [--registry FILE] [--pipe PIPE] [--idle-exit-ms MS]
-  daemon supervisor status|stop [--run-dir DIR]
-  daemon health [--run-dir DIR]
 
 MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code, codex, zcode, kimi-code, opencode, claude-desktop, dsh):
   mcp status [--host <host>] [--cwd <git-root>]   # read-only: is WAO's MCP registered on this harness? no --host = every known host

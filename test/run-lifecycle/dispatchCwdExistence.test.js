@@ -54,8 +54,8 @@
 //      side effects (MO-4/MO-5), the runner→start synthesis chain (MO-6),
 //      start-level authoritative refusals (MO-7), sibling-field preservation
 //      incl. the no-model shape (MO-8). R10-C C-1: resume
-//      rebuilds the persisted run.started.modelOverride fact — daemon
-//      takeover keeps the dispatched model across run.rerun (MO-9),
+//      rebuilds the persisted run.started.modelOverride fact — the resume
+//      replay keeps the dispatched model across run.rerun (MO-9),
 //      byte-compatible without the fact (MO-9b), corrupt persisted value
 //      refuses resume fail-closed (MO-9c). R10-C C-3: a policy refusal under
 //      an active override names --model on both the start and resume faces
@@ -395,8 +395,8 @@ test("CE-9: the run usage page documents the --cwd existence requirement", async
     "--cwd line carries the existence requirement",
   );
   // R7-C (C-9): "refused at dispatch" alone misdescribes the foreground family
-  // (run/daemon start never go through the dispatch service — they
-  // are refused at START). The precise shared phrasing is dispatch/start.
+  // (run start never goes through the dispatch service — it
+  // is refused at START). The precise shared phrasing is dispatch/start.
   assert.match(
     RUN_USAGE_TEXT,
     /a missing or non-directory path is refused at dispatch\/start before any side effect/,
@@ -994,8 +994,8 @@ test("MO-8: sibling preservation — deepseek-acp {providerID,id} and the no-mod
 
 // R10-C C-1: resume() rebuilds the per-dispatch override from the SAME
 // authoritative source it rebuilds the delivery context from — run.started.
-// Defect this closes: `--model X` background dispatch → runner dies → daemon
-// --resume-on-start takeover → the back half silently ran the REGISTRY model
+// Defect this closes: `--model X` background dispatch → runner dies →
+// resume replay → the back half silently ran the REGISTRY model
 // with no model-switch fact anywhere in the transcript (runManager.js resume
 // rebuilt the agent from the registry only), defeating modelOverride's audit
 // purpose (telling "the registry was changed" apart from "one dispatch
@@ -1015,7 +1015,7 @@ function seedResumableTranscript(runDir, runId, startedExtra) {
   return lines;
 }
 
-test("MO-9: resume rebuilds run.started.modelOverride — daemon takeover keeps the dispatched model across run.rerun", async () => {
+test("MO-9: resume rebuilds run.started.modelOverride — the resume replay keeps the dispatched model across run.rerun", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mo9-"));
   const runDir = join(dir, "runs");
   try {
@@ -1193,8 +1193,8 @@ test("MO-10: a policy refusal under an active override names --model (start + re
         return true;
       },
     );
-    // (3) resume face: the REBUILT override rides the same hint (daemon
-    // takeover of a --model dispatch must not regress to the bare message).
+    // (3) resume face: the REBUILT override rides the same hint (the resume
+    // replay of a --model dispatch must not regress to the bare message).
     mkdirSync(runDir, { recursive: true });
     const runId = "run_mo10_resume";
     seedResumableTranscript(runDir, runId, {
@@ -1664,7 +1664,7 @@ test("RO-8: natural per-backend policy refusal — deepseek-acp minimal (hint na
   }
 });
 
-test("RO-9: resume rebuilds run.started.reasoningOverride — daemon takeover keeps the dispatched effort across run.rerun", async () => {
+test("RO-9: resume rebuilds run.started.reasoningOverride — the resume replay keeps the dispatched effort across run.rerun", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro9-"));
   const runDir = join(dir, "runs");
   try {

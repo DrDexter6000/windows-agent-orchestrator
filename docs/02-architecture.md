@@ -28,7 +28,7 @@
 | 状态机与 stop | `src/application/runStop.js`、`src/application/runSettle.js` | §4.1、§1「retained-candidate recovery」 |
 | RunManager 与派发 | `src/runManager.js`、`src/application/runDispatch.js` | §4.2 |
 | 隔离与清退 | `src/isolation.js`、`src/application/worktreeReclaim.js` | §4.3 |
-| daemon 与后台 runner | `src/daemon.js`、`src/daemonSupervisor.js`、`src/backgroundRunner.js` | §4.5 |
+| 后台 runner | `src/backgroundRunner.js` | §4.5 |
 | 交付打包与重封装 | `src/delivery.js`、`src/application/runDeliveryRepackage.js` | §4.6、§4.7、§1「retained-candidate recovery」 |
 | 交付验证与重验 | `src/deliveryVerification.js`、`src/verificationGate.js`、`src/application/runDeliveryReverify.js` | §4.8、§4.9 |
 | 验收记录 | `src/application/runDelivery.js`、`src/application/lineageSupersession.js`、`run_delivery_decide` | §4.9 |
@@ -68,7 +68,7 @@
 adapters ──→ application ──→ core ──→ backends ──→ shared（最底层）
 ```
 
-- **adapters**（所有外部面/入口）：`src/mcp/**`、`src/commands/**`、`src/cli.js`、`src/ownerDashboardServer.js`（第三个网络面：loopback HTTP 观察边界）、`src/daemon.js`、`src/daemonSupervisor.js`、`src/backgroundRunner.js`、`src/runnerBroker.js`。
+- **adapters**（所有外部面/入口）：`src/mcp/**`、`src/commands/**`、`src/cli.js`、`src/ownerDashboardServer.js`（第三个网络面：loopback HTTP 观察边界）、`src/backgroundRunner.js`、`src/runnerBroker.js`。
 - **application**（Lead use-case 服务层）：`src/application/**` 中不在 shared/core 成员例外清单内者。
 - **core**（生命周期与真值）：`src/transcript.js`、`src/runManager.js`、`src/delivery.js`、`src/registry.js` 及 `src/` 顶层其余非 adapter 非 shared 文件（含转录分桶路径权威 `src/projectBuckets.js`——新 run 写 `runs/projects/<slug>/<runId>.jsonl`，旧平铺只读兼容，定位一律经其三级解析链；与 transcript.js 同层=路径权威对）（diagnosis/isolation/scorecard/alerts/metrics/frictionLog 等）。
 - **backends**：`src/backends/**`（runtime 适配与 parsers）。
@@ -313,7 +313,7 @@ JSON 仍由 `readRegistry` 抛错——另一类失败，绝不伪造成部分�
 `src/backends/factory.js` 的 `backendFor(agent)` 是唯一构造工厂：闭集每个成员返回
 对应 backend 类（kimi-web 构造可注入 fetch；claude-code / codex /
 zcode 注入 waoCliPath；deepseek-acp 零参构造），未知 backend 抛错。
-所有构造点（daemon / backgroundRunner / commands 层）共用它；构造零副作用。
+所有构造点（backgroundRunner / commands 层）共用它；构造零副作用。
 `backendCapabilitySnapshot(agent)` 静态构造并读取闭集能力声明（未知 backend →
 null，能力面不猜）。
 
@@ -591,13 +591,11 @@ for await (const ev of handle.events):
 
 没有调度器、信号量与优先级队列：并行度由调用方决定。
 
-### 4.5 daemon 与可重入单进程
+### 4.5 可重入单进程与后台 runner
 
-WAO 提供两种进程形态，共用同一套 RunManager/transcript 生命周期：
+WAO 的两种进程形态（前台 CLI 与 detached runner）共用同一套 RunManager/transcript 生命周期：
 
 **可重入单进程（CLI）**：每次 CLI 调用读 transcript 恢复状态；前台 `run` 进程存活期间持有活跃 run，Ctrl+C（SIGINT）abort。后台 run（CLI `run --background`、MCP `run_dispatch`）由 detached runner（`src/backgroundRunner.js`）承载：分离子进程（经 WMI 启动桥脱离宿主作业，决定 0120；提示词经 stdin 交接）驱动 `waitForCompletion` 并写转录，派发进程退出不影响它。runner stderr 落 runDir 的 `.runner-<runId>.stderr`（退出码 0 且为空时删除）：只作诊断证据、不参与状态判定，原样落盘，展示时脱敏、限长。运行、交付验证与全量期间保持唤醒，持有期间按用户的屏保设置代启屏保（`src/keepAwake.js`，决定 0093、0122；`WAO_KEEP_AWAKE=0` 关闭）。
-
-**持久 daemon**：`src/daemon.js` 是长期存活的 detached 进程，持有多个 in-flight run（复用 runBackground 核心驱动），经命名管道暴露窄协议 IPC（默认 `\\.\pipe\wao-daemon`，JSON-line over `node:net`：一行请求、一行响应；只在本机，不可远程触达；选型见决定 0012）。心跳写 runDir 的 handshake（`daemon.json`），CLI 重连判活；优雅退出清 handshake + 关 pipe。daemon start 内部走 `RunManager.start`，不按 backend 名分支。
 
 ### 4.6 Coder Delivery Contract v1
 
@@ -734,7 +732,7 @@ backend done:completed
 - 成功：`scorecard.checked`（如有）→ `run.delivery_created` → `run.completed` → `run.state_change completed`（seq 连续）。
 - 打包失败：`run.delivery_failed` → `run.error phase=delivery` → `run.state_change failed`（seq 连续）。
 
-**终态与候选投影只认本 run 的信封**：`run_delivery`（point-in-time 与 `--wait-ms` 两条路径）投影的 `terminalState` 只由本 run 自身信封事件计算：尾部追加的外 run / 伪造终态行不可见，不可归属时按 `pending` 非终态路径处理，绝不凭不可归属事件投影终态。同一绑定保护四个面：候选投影（`backend_failed` / `process_missing` / isolation 结算门）只由本 run 自身事件门控，外 run 的 `completed`/`failed` 尾条既不能把真实 failed run 读成 completed，也不能为非 failed run 武装候选门；daemon 的孤儿恢复（`daemon start --resume-on-start` / `daemon list` 统一视图）按本 run 自身非终态诚实放行给 owner 心跳关；runManager 采纳外部终态（stop/abort 等并发写入）与后台 runner 启动失败/解析失败的 `run.error`+`failed` 落盘都只认带 runId 信封的写入，外 run 伪终态行不压制失败事实、不跳过打包。合法全绑定 transcript 上过滤器恒等。诚实边界：绑定只杀跨 run 注入与错读；同 runId 伪造追加 = `runs/` 写权限攻击面，读侧无解。
+**终态与候选投影只认本 run 的信封**：`run_delivery`（point-in-time 与 `--wait-ms` 两条路径）投影的 `terminalState` 只由本 run 自身信封事件计算：尾部追加的外 run / 伪造终态行不可见，不可归属时按 `pending` 非终态路径处理，绝不凭不可归属事件投影终态。同一绑定保护四个面：候选投影（`backend_failed` / `process_missing` / isolation 结算门）只由本 run 自身事件门控，外 run 的 `completed`/`failed` 尾条既不能把真实 failed run 读成 completed，也不能为非 failed run 武装候选门；runManager 采纳外部终态（stop/abort 等并发写入）与后台 runner 启动失败/解析失败的 `run.error`+`failed` 落盘都只认带 runId 信封的写入，外 run 伪终态行不压制失败事实、不跳过打包。合法全绑定 transcript 上过滤器恒等。诚实边界：绑定只杀跨 run 注入与错读；同 runId 伪造追加 = `runs/` 写权限攻击面，读侧无解。
 
 `packageDeliveryFn` 构造函数参数（默认 `packageDelivery`）仅供测试/组合注入，非通用 service container。
 
@@ -928,7 +926,6 @@ aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, 
   "waitTimeout": null,            // 派发侧等待窗：null=禁用；到期只通知不终止（观察预算，非执行死线），为什么见决定 0030
   "timeout": 30000,               // 单次后端请求超时（ms）
   "defaultIsolation": "none",     // "none" | "worktree"
-  "worktreeDir": null,            // daemon 统计 worktree 残留的目录；null = ".wao-worktrees"（worktree 固定建在 <repo>/.wao-worktrees/）
   "silentTimeout": null,          // 静默无响应早失败：null=不启用，数值=ms
   "debugMode": false              // friction log 调试开关：config 显式值优先于 WAO_DEBUG=1 env
 }

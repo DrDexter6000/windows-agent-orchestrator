@@ -84,8 +84,6 @@ function ev(obj) {
 // createWaoMcpServer 的 runnerGoneDeps 注入缝传入。非终态、静默已满的夹具
 // 经它一律"证明不成立"，测试不起任何真实进程扫描。
 const REFUSING_RUNNER_GONE_DEPS = {
-  handshakeReader: () => ({ present: false }),
-  daemonAliveFn: () => false,
   identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),
   runnerScanFn: async () => ({ alive: true }),
 };

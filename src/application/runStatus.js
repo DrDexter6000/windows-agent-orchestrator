@@ -43,7 +43,7 @@ import {
   vitalSignAgeMs,
 } from "./runQuietAdvisory.js";
 // TD-341（第 89 批 C）：runner 已不在的证明入口 + 读面节流（前置筛选 + 缓存 +
-// 在飞共用）。daemon 读器由调用面（MCP/CLI 适配层）注入——本模块不上向导入。
+// 在飞共用）。证明 deps 由调用面（MCP/CLI 适配层）注入——传非 null 对象即开证明。
 import { probeRunnerGoneCached } from "./runnerGoneProof.js";
 // B92 续修 1：静默分钟数与证明门 4 同一取法（被拒的重打包审计不算活动）。
 import { lastQuietWindowBoundMs } from "./runSettle.js";
@@ -249,9 +249,10 @@ function projectScorecardSummary(scopeEvents) {
  * @param {Function} [input.readTranscriptFn] — injectable for testing
  * @param {Function} [input.nowFn] — injectable clock for deterministic age
  * @param {object} [input.runnerGoneDeps] — TD-341: runner-absence proof deps
- *   ({ handshakeReader, daemonAliveFn, … }; daemon SSOT lives in the adapters
- *   layer — the MCP/CLI adapter injects the real readers, tests inject stubs).
- *   Absent → the proof never runs; the reboot sentence still reads the real boot time and lease.
+ *   (a non-null object opts the proof IN — readers default to the settle
+ *   implementations; the MCP/CLI adapters pass an object, tests inject stub
+ *   readers through the same shape). Absent → the proof never runs; the
+ *   reboot sentence still reads the real boot time and lease.
  *   第 107 批追加两个可选读器（供重启关系陈述，测试确定性）：bootTimeFn（缺省
  *   machineBootTimeMs）与 ownerLeaseReader（缺省 readOwnerLease）——不注入时真读。
  * @param {object} [input.runnerGoneCache] — TD-341: optional per-process proof
@@ -307,8 +308,7 @@ export async function getRunStatus({
   // events 保持首读快照）。
   let runnerGone = false;
   let runnerGoneQuietMinutes = null;
-  if (runnerGoneDeps && typeof runnerGoneDeps.handshakeReader === "function"
-    && typeof runnerGoneDeps.daemonAliveFn === "function") {
+  if (runnerGoneDeps && typeof runnerGoneDeps === "object") {
     const probeDeps = { nowFn: _now, ...runnerGoneDeps };
     const probe = await probeRunnerGoneCached({
       runId,

@@ -125,11 +125,6 @@ import { loadDeliverySpec } from "./run.js";
 // 第 137a 批：`runs continue` 会起 worker——与 CLI run 入口、MCP run_continue
 // 处理器头同一道 0047 L1 门，先于一切副作用。
 import { assertNotNestedDispatchContext } from "../nestedDispatchGuard.js";
-// runs settle 门 6 与 verifier 证明的 daemon 握手 SSOT：daemon.js 与本模块同属
-// adapters 层，静态导入合法；application 层的 runSettle.js 不得上向导入，由这
-// 里注入三态读器 readHandshakeDetailed（分清文件不在/读不出/读出——readHandshake
-// 把读不出也归为无 daemon，对证明不够）。
-import { readHandshakeDetailed, isDaemonAlive } from "../daemon.js";
 // TD-109: `runs wait` delegates to the liveness-aware wait service and
 // attaches notes via the shared semanticNotes selector (source key run_wait,
 // kept for the CLI) — no copied algorithm, no copied catalog.
@@ -339,7 +334,7 @@ async function runsCommand(args, config, deps) {
       return;
     }
     console.log(`[migrate-projects --apply] runDir=${runDir}`);
-    console.log("  操作员前置条件：无并发 WAO 写操作（decide/reverify/lineage-close/daemon 追加）进行中——追加者持旧路径会在迁移后复活平铺文件（响亮失败，可由 --verify 点名）。");
+    console.log("  操作员前置条件：无并发 WAO 写操作（decide/reverify/lineage-close 追加）进行中——追加者持旧路径会在迁移后复活平铺文件（响亮失败，可由 --verify 点名）。");
     const manifestDir = join(dirname(runDir), ".wao", "migration", "td190-d3");
     const result = applyProjectsMigration({ runDir, manifestDir, io: productionProjectIo() });
     const t = result.totals;
@@ -602,19 +597,14 @@ async function runsWaitCommand(args, config, deps = {}) {
  * 份）；本命令的输出字节与抽提前逐字节一致（现有单目标用例守着）。
  */
 async function runsWaitUntilSettledCommand({ runId, asJson, runDir }, deps = {}) {
-  // 决定 0096：验证者已不在的证明。daemon 握手 SSOT 在 adapters 层（daemon.js），
-  // 由本命令注入（application 层不得上向导入）；其余读器与 settle 同一套，测试
+  // 决定 0096：验证者已不在的证明。读器与 settle 同一套（默认实现），测试
   // 可经 verifierProofDeps 覆写。第 83 批 B：runner 缺席证明同款注入。
   const verifierProofDeps = {
     nowFn: deps.nowFn ?? Date.now,
-    handshakeReader: readHandshakeDetailed,
-    daemonAliveFn: isDaemonAlive,
     ...(deps.verifierProofDeps ?? {}),
   };
   const runnerProofDeps = {
     nowFn: deps.nowFn ?? Date.now,
-    handshakeReader: readHandshakeDetailed,
-    daemonAliveFn: isDaemonAlive,
     ...(deps.runnerProofDeps ?? {}),
   };
   // SIGINT 单一出口：只置位；等待器循环顶部感知后经统一的最终输出点退出（130）。
@@ -948,7 +938,7 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
   }
   if (outcome.kind === "runner_gone") {
     // 第 83 批 B：runner 缺席证明成立且重读仍非终态。退出码 3（不可重试）；
-    // 证据是 settle 六道门的只读干跑，无单一 basis 可回显——事实句说清"无活
+    // 证据是 settle 五道门的只读干跑，无单一 basis 可回显——事实句说清"无活
     // owner 心跳、无可能仍在驱动它的进程"，不回显 pid/路径/命令行。
     // TD-341（第 89 批 C3）：附 runner stderr 尾部（展示处理后的文本，限长）；
     // 无文件/空文件分固定文案（第 89 批之前派发、未经 resume 接管的运行没有文件）。
@@ -1071,20 +1061,15 @@ const MULTI_WAIT_EXIT_RANK = { 0: 0, 3: 1, 5: 2, 4: 3 };
  * 终 JSON。
  */
 async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDirFlag }, deps = {}) {
-  // 决定 0096 / 第 83 批 B 同款注入：daemon 握手读器在 adapters 层，由本命令
-  // 注入（application 层不得上向导入）；其余读器与 settle 同一套，测试可经
+  // 决定 0096 / 第 83 批 B 同款注入：读器与 settle 同一套（默认实现），测试可经
   // proof deps 覆写。多目标共用同一份注入；各等待器与即时判定各自独立记账
   //（节流与不可信计数互不串）。
   const verifierProofDeps = {
     nowFn: deps.nowFn ?? Date.now,
-    handshakeReader: readHandshakeDetailed,
-    daemonAliveFn: isDaemonAlive,
     ...(deps.verifierProofDeps ?? {}),
   };
   const runnerProofDeps = {
     nowFn: deps.nowFn ?? Date.now,
-    handshakeReader: readHandshakeDetailed,
-    daemonAliveFn: isDaemonAlive,
     ...(deps.runnerProofDeps ?? {}),
   };
   // 停表双源，都只置位：SIGINT（真中断，压过一切）与"已有目标出真实结局"。
@@ -3934,9 +3919,8 @@ async function runsSettleCommand(args, config, deps = {}) {
   const options = parseOptions(args);
   const { settleRun, listSettleCandidates } = await import("../application/runSettle.js");
   const runDir = resolve(options.runDir ?? config.runDir ?? "runs");
-  // daemon 门读器默认给真实实现（三态读器：文件在但读不出不算"没有 daemon"）；
-  // 调用方（测试）经 deps 覆写。
-  const settleDeps = { handshakeReader: readHandshakeDetailed, daemonAliveFn: isDaemonAlive, ...deps };
+  // 读器默认给真实实现（settle 的 _defaultDeps）；调用方（测试）经 deps 覆写。
+  const settleDeps = { ...deps };
   if (!options.runId) {
     const result = await listSettleCandidates({ runDir, deps: settleDeps });
     console.log(JSON.stringify(result, null, 2));

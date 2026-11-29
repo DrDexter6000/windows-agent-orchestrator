@@ -920,7 +920,7 @@ test("0069-A1: 最近一次生命体征已过 10 分钟 → advisory 不带\"建
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TD-341（第 89 批 C1）：runner 已不在 → run_status 说出它。证明一律注入桩
-//（daemon 读器 + 全套 settle 读器），不跑真实进程扫描。
+//（全套 settle 读器桩），不跑真实进程扫描。
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { createRunnerGoneProofCache } from "../../src/application/runnerGoneProof.js";
@@ -939,11 +939,9 @@ function rgEvents({ lastTs = "2026-10-12T10:00:00.000Z", quietTs = null } = {}) 
   ].join("");
 }
 
-/** 全过的证明 deps（daemon 读器 + settle 读器全桩；心跳读器桩不新鲜）。 */
+/** 全过的证明 deps（settle 读器全桩；心跳读器桩不新鲜）。 */
 function rgProofDeps({ eligible = true, refusal = "owner_fresh" } = {}) {
   return {
-    handshakeReader: () => ({ present: false }),
-    daemonAliveFn: () => false,
     heartbeatReader: () => ({ fresh: false }),
     ownerLeaseReader: () => ({ present: false }),
     identifyFn: async () => ({ verdict: "gone", basis: "pid_exited" }),

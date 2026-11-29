@@ -12,8 +12,8 @@
 //（损坏的租约会让缺席证明永远拒绝）。ownerLiveness.js 在 shared 层，shared
 // 不得上向 import core 的 atomicWriteSync.js（分层矩阵，上向白名单为空）；
 // 写侧因此落在上一层的 application（下向 import 合法，runnerStderr.js 同款，
-// TD-341）。租约文件（.owner-<runId>）是短命进程注册表（同 daemon.json 性质），
-// 不存 run 状态——transcript 是真相源。
+// TD-341）。租约文件（.owner-<runId>）是短命进程注册表（settle/运行清单/看板
+// 判运行归属用），不存 run 状态——transcript 是真相源。
 //
 // Architectural contract:
 //   - 依赖：node:fs、../atomicWriteSync.js（core 下向）、./ownerLiveness.js

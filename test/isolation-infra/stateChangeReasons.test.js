@@ -65,8 +65,6 @@ const FROZEN_MEMBERS = [
   "external_signal",
   "user",
   "SIGINT",
-  "daemon_stop",
-  "ipc_stop",
   // 终态 failed
   "spawn_error",
   "startup_error",
@@ -180,7 +178,6 @@ const PRODUCER_FILES = [
   "src/application/runContinue.js",
   "src/application/runStop.js",
   "src/application/runDeliveryRepackage.js",
-  "src/daemon.js",
 ];
 
 // 形态 A：`<state>", "<非 state 小写下划线串>"` —— reason 位于 to 状态字面量之后

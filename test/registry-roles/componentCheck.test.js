@@ -1634,65 +1634,154 @@ test("kernel: stop serve 形——既有语义保持（`wao stop` serve abort �
   assert.match(red.get("stopAcknowledged").detail, /stopped=false, stopError/);
 });
 
-test("kernel: stop process 形——owning-supervisor 车道全绿路径（车辆确认 + 途中 aborted fact + 宿主退出 + seq 单调）", () => {
+test("kernel: stop process 形——`wao stop` 进程树击杀车道全绿路径（车辆确认 + 活目标被杀 + 途中 aborted fact + 终态唯一 + runner 退出 + seq 单调）", () => {
+  const runId = "run_kernel_green";
+  const ev = (e) => ({ runId, ...e });
   const events = [
-    { type: "run.started", agentId: "a", cwd: "c", seq: 1 },
-    { type: "session.created", backend: "deepseek-acp", backendSessionId: "75c13e12-ce24-4409-b88e-59669cc70712", seq: 2 },
-    { type: "run.state_change", to: "running", seq: 3 },
-    { type: "run.aborted", seq: 4 },
-    { type: "run.state_change", to: "aborted", seq: 5 },
+    ev({ type: "run.started", agentId: "a", cwd: "c", seq: 1 }),
+    ev({ type: "session.created", backend: "deepseek-acp", backendSessionId: "75c13e12-ce24-4409-b88e-59669cc70712", hostPid: 4242, seq: 2 }),
+    ev({ type: "run.state_change", to: "running", seq: 3 }),
+    ev({ type: "run.aborted", seq: 4 }),
+    ev({ type: "run.state_change", to: "aborted", seq: 5 }),
   ];
-  const checks = backendStopChecks({ form: "process", stopAccepted: true, events, supervisorExited: true });
+  const checks = backendStopChecks({
+    form: "process", runId, stopAccepted: true, events,
+    runnerExited: true, stopVerified: true, processAliveBefore: true, taskkillCalled: true, processAliveAfter: false,
+    stopOutcome: "killed",
+  });
   const byName = new Map(checks.map((c) => [c.name, c]));
   assert.equal(byName.get("stopAcknowledged").pass, true);
   assert.equal(byName.get("stopStateAborted").pass, true);
   assert.equal(byName.get("stopSeqMonotonic").pass, true);
+  // detail 打回执原值（不做比较结果投影）。
+  assert.match(byName.get("stopAcknowledged").detail,
+    /stopVehicleAcknowledged=true, verified=true, processAliveBefore=true, taskkillCalled=true, processAliveAfter=false, outcome=killed/);
   // 无跳过/不适用通道：三条全是 judged checks，全过即构成组件判定的绿。
   for (const c of checks) assert.notEqual(c.informational, true, "stop 断言不得 informational 化（ADR-0032 §8）");
   assert.equal(componentResultFromChecks(checks), "pass");
 });
 
-test("kernel【证伪】: stop process 形——自然完成/车辆未确认/宿主残留/seq 回退各自红（模型自己跑完 ≠ stop 生效）", () => {
+test("kernel【证伪】: stop process 形——自然完成/车辆未确认/验证未过/already_exited/runner 残留/缺值/终态不唯一/seq 回退各自红（模型自己跑完 ≠ stop 生效）", () => {
   const byName = (checks) => new Map(checks.map((c) => [c.name, c]));
+  const runId = "run_kernel_red";
+  const ev = (e) => ({ runId, ...e });
   const base = [
-    { type: "session.created", backend: "deepseek-acp", backendSessionId: "acp-sess", seq: 1 },
-    { type: "run.state_change", to: "running", seq: 2 },
+    ev({ type: "session.created", backend: "deepseek-acp", backendSessionId: "acp-sess", hostPid: 4242, seq: 1 }),
+    ev({ type: "run.state_change", to: "running", seq: 2 }),
   ];
+  const abortedTail = [
+    ev({ type: "run.aborted", seq: 3 }),
+    ev({ type: "run.state_change", to: "aborted", seq: 4 }),
+  ];
+  // 全绿回执（各反例只改一项）。
+  const greenReceipt = { stopAccepted: true, runnerExited: true, stopVerified: true, processAliveBefore: true, taskkillCalled: true, processAliveAfter: false, stopOutcome: "killed" };
   // (a) run 自然完成先到（run.completed 在、无 run.aborted）：first-terminal-wins 下
   //     stop 输给自然终态不留 aborted fact——把 completed 读成 stop 生效是假绿。
   const natural = byName(backendStopChecks({
-    form: "process",
-    stopAccepted: true,
-    events: [...base, { type: "run.completed", seq: 3 }, { type: "run.state_change", to: "completed", seq: 4 }],
-    supervisorExited: true,
+    form: "process", runId, ...greenReceipt,
+    events: [...base, ev({ type: "run.completed", seq: 3 }), ev({ type: "run.state_change", to: "completed", seq: 4 })],
   }));
   assert.equal(natural.get("stopAcknowledged").pass, false, "自然完成不得读成 stop 生效");
-  assert.match(natural.get("stopAcknowledged").detail, /natural completion is not a stop/);
+  assert.match(natural.get("stopAcknowledged").detail, /natural completion or already-exited is not a stop/);
   assert.equal(natural.get("stopStateAborted").pass, false, "终态 completed ≠ aborted");
-  // (b) 停止车辆未确认（daemon 停机失败）→ 红，detail 带事实。
+  // (b) 停止车辆未确认（stop 回包 stopped:false——含 stop route unavailable 的
+  //     退出码 0 形态）→ 红，detail 带事实（原值 false）。
   const vehicle = byName(backendStopChecks({
-    form: "process", stopAccepted: false, events: [...base, { type: "run.aborted", seq: 3 }, { type: "run.state_change", to: "aborted", seq: 4 }], supervisorExited: true,
+    form: "process", runId, ...greenReceipt, stopAccepted: false,
+    events: [...base, ...abortedTail],
   }));
   assert.equal(vehicle.get("stopAcknowledged").pass, false);
   assert.match(vehicle.get("stopAcknowledged").detail, /stopVehicleAcknowledged=false/);
-  // (c) 宿主 supervisor 未退出（handshake 残留 = 进程终止所有者证据缺失）→ 红。
+  // (c) 车辆确认但验证未过（verified:false / 击杀后进程仍活）→ 红。
+  const unverified = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt, stopVerified: false,
+    events: [...base, ...abortedTail],
+  }));
+  assert.equal(unverified.get("stopAcknowledged").pass, false);
+  assert.match(unverified.get("stopAcknowledged").detail, /verified=false/);
+  const stillAlive = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt, processAliveAfter: true,
+    events: [...base, ...abortedTail],
+  }));
+  assert.equal(stillAlive.get("stopAcknowledged").pass, false);
+  assert.match(stillAlive.get("stopAcknowledged").detail, /processAliveAfter=true/);
+  // (c2) already_exited 形状：目标停止前已自己退出（processAliveBefore:false、
+  //      taskkillCalled:false，verified 仍 true）——stop 没杀任何东西 → 红。
+  const alreadyExited = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt, processAliveBefore: false, taskkillCalled: false, stopOutcome: "already_exited",
+    events: [...base, ...abortedTail],
+  }));
+  assert.equal(alreadyExited.get("stopAcknowledged").pass, false, "already_exited 不是 stop 杀的");
+  assert.match(alreadyExited.get("stopAcknowledged").detail, /processAliveBefore=false, taskkillCalled=false/);
+  // (c3) outcome 独立反例：taskkillCalled 只说明尝试过——taskkill 返回非零/调用
+  //      报错后进程才退出，回执 outcome 是 already_exited 或 taskkill_error，
+  //      不是 killed，"尝试过"不等于"真杀成功" → 各自红（detail 印原值）。
+  const killFailedThenExited = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt, stopOutcome: "already_exited",
+    events: [...base, ...abortedTail],
+  }));
+  assert.equal(killFailedThenExited.get("stopAcknowledged").pass, false,
+    "taskkill 返回非零后进程退出（already_exited）不是真杀成功");
+  assert.match(killFailedThenExited.get("stopAcknowledged").detail, /outcome=already_exited/);
+  const taskkillError = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt, stopOutcome: "taskkill_error",
+    events: [...base, ...abortedTail],
+  }));
+  assert.equal(taskkillError.get("stopAcknowledged").pass, false, "taskkill_error 不得绿");
+  assert.match(taskkillError.get("stopAcknowledged").detail, /outcome=taskkill_error/);
+  // (d) runner 未退出（`.owner-<runId>` 租约残留 / 结算扫描仍命中该 runId =
+  //     进程终止所有者证据缺失）→ 红。会话缺 proc_/hostPid 时 stop 解析不出
+  //     本机目标、runner 也不会退——同一红，无跳过通道。
   const linger = byName(backendStopChecks({
-    form: "process", stopAccepted: true, events: [...base, { type: "run.aborted", seq: 3 }, { type: "run.state_change", to: "aborted", seq: 4 }], supervisorExited: false,
+    form: "process", runId, ...greenReceipt, runnerExited: false,
+    events: [...base, ...abortedTail],
   }));
   assert.equal(linger.get("stopAcknowledged").pass, false);
-  assert.match(linger.get("stopAcknowledged").detail, /supervisorExited=false/);
-  // (d) seq 回退 → stopSeqMonotonic 红（其余绿不掩盖）。
+  assert.match(linger.get("stopAcknowledged").detail, /runnerExited=false/);
+  // (d2) 独立缺值反例（其余全真，仅一项为 null）：runnerExited / stopVerified /
+  //      processAliveAfter —— 回执没拿到就不许绿（fail-closed），detail 印原值 null。
+  for (const [key, detailPattern] of [
+    ["runnerExited", /runnerExited=null/],
+    ["stopVerified", /verified=null/],
+    ["processAliveAfter", /processAliveAfter=null/],
+    ["stopOutcome", /outcome=null/],
+  ]) {
+    const nullified = byName(backendStopChecks({
+      form: "process", runId, ...greenReceipt, [key]: null,
+      events: [...base, ...abortedTail],
+    }));
+    assert.equal(nullified.get("stopAcknowledged").pass, false, `${key}=null 不得绿`);
+    assert.match(nullified.get("stopAcknowledged").detail, detailPattern, `${key} 的 null 原样入 detail`);
+  }
+  // (e) seq 回退 → stopSeqMonotonic 红（其余绿不掩盖）。
   const regressed = byName(backendStopChecks({
-    form: "process",
-    stopAccepted: true,
-    events: [...base, { type: "run.aborted", seq: 5 }, { type: "run.state_change", to: "aborted", seq: 4 }],
-    supervisorExited: true,
+    form: "process", runId, ...greenReceipt,
+    events: [...base, ev({ type: "run.aborted", seq: 5 }), ev({ type: "run.state_change", to: "aborted", seq: 4 })],
   }));
   assert.equal(regressed.get("stopSeqMonotonic").pass, false);
   assert.equal(regressed.get("stopAcknowledged").pass, true);
-  // (e) 派发即失败（零事件）：三条全红，detail 指明车道失败事实。
+  // (e2) 终态唯一性（GATE-F2-01 恢复钉）：绑定 runId 的终态 state_change 两条 →
+  //      stopStateAborted 红；run.timed_out 在 → 红；runId 缺席 → 判红不跳过。
+  const doubleTerminal = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt,
+    events: [...base, ...abortedTail, ev({ type: "run.state_change", to: "failed", seq: 5 })],
+  }));
+  assert.equal(doubleTerminal.get("stopStateAborted").pass, false, "两条绑定终态不得绿");
+  assert.match(doubleTerminal.get("stopStateAborted").detail, /boundTerminalChanges=2/);
+  const timedOutLie = byName(backendStopChecks({
+    form: "process", runId, ...greenReceipt,
+    events: [...base, ev({ type: "run.aborted", seq: 3 }), ev({ type: "run.timed_out", seq: 4 }), ev({ type: "run.state_change", to: "aborted", seq: 5 })],
+  }));
+  assert.equal(timedOutLie.get("stopStateAborted").pass, false, "run.timed_out 谎报不得绿");
+  assert.match(timedOutLie.get("stopStateAborted").detail, /boundTimedOutFacts=1/);
+  const noRunId = byName(backendStopChecks({
+    form: "process", ...greenReceipt, events: [...base, ...abortedTail],
+  }));
+  assert.equal(noRunId.get("stopStateAborted").pass, false, "runId 缺席 = 终态计数不可判，判红（无跳过通道）");
+  assert.match(noRunId.get("stopStateAborted").detail, /boundTerminalChanges=null/);
+  // (f) 派发即失败（零事件）：三条全红，detail 指明车道失败事实。
   const dispatchFail = byName(backendStopChecks({
-    form: "process", stopAccepted: false, events: [], supervisorExited: null, errorDetail: "daemon lane dispatch failed (daemonAlive=false)",
+    form: "process", stopAccepted: false, events: [], runnerExited: null, errorDetail: "run --background did not return a runId",
   }));
   for (const name of ["stopAcknowledged", "stopStateAborted", "stopSeqMonotonic"]) {
     assert.equal(dispatchFail.get(name).pass, false, `${name} 零事实不得绿`);
@@ -1702,7 +1791,9 @@ test("kernel【证伪】: stop process 形——自然完成/车辆未确认/宿
 test("kernel【证伪】: stop 判定不受缺 serveUrl 干扰——进程形断言集不含任何 serveUrl 依赖（缺陷 4 钉）", () => {
   // 2026-09-20 缺陷 4 实证形态：`wao stop` 对 ACP sessionId 曾报
   // "session has no serveUrl"。进程形判定内核的
-  // 输入面（form/stopAccepted/events/supervisorExited）不消费 serveUrl，
+  // 输入面（form/runId/stopAccepted/events/runnerExited/stopVerified/
+  // processAliveBefore/taskkillCalled/processAliveAfter）
+  // 不消费 serveUrl，
   // 判定不得因缺 serveUrl 翻红——红的唯一来源是真实停止事实缺失。
   const src = readFileSync(join(REPO_ROOT, "scripts", "reliability", "componentDrills.mjs"), "utf8");
   const kernelSrc = src.slice(src.indexOf("export function backendStopChecks"), src.indexOf("export function explicitFailureCheck"));
@@ -1848,55 +1939,71 @@ const STUB_CLI_SOURCE = [
   "  try { for (const l of readFileSync(file, \"utf8\").trim().split(/\\r?\\n/).filter(Boolean)) { const e = JSON.parse(l); if (typeof e.seq === \"number\") seq = Math.max(seq, e.seq); } } catch {}",
   "  appendFileSync(file, events.map((e) => JSON.stringify({ ...e, seq: (seq += 1), runId, ts: new Date().toISOString() })).join(\"\\n\") + \"\\n\", \"utf8\");",
   "};",
+  "// 停止道的执行形态由装配携带的 serveUrl 决定（与 drills 的 backendStopFormOf 同源）：",
+  "// serve 形记 serveUrl 会话；进程形记 hostPid 会话并模拟 detached runner 的",
+  "// `.owner-<runId>` 租约（stop 时删除——STUB_LINGER 时保留以证伪 runner 残留）。",
+  "const assemblyServeUrl = (() => {",
+  "  try { return JSON.parse(readFileSync(opts.registry, \"utf8\"))?.agents?.a1?.serveUrl ?? null; } catch { return null; }",
+  "})();",
   "const cmd = args[0];",
   "if (cmd === \"run\" && args.includes(\"--background\")) {",
-  "  const runId = \"run_stub_serve\";",
+  "  const runId = assemblyServeUrl ? \"run_stub_serve\" : \"run_stub_proc\";",
   "  writeFileSync(join(runDir, runId + \".jsonl\"), \"\", \"utf8\");",
   "  appendEvents(runId, [",
   "    { type: \"run.started\", agentId: \"a1\", cwd: runDir },",
-  "    { type: \"session.created\", backend: \"kimi-web\", backendSessionId: \"ses_1\", serveUrl: \"http://127.0.0.1:4297\" },",
+  "    assemblyServeUrl",
+  "      ? { type: \"session.created\", backend: \"kimi-web\", backendSessionId: \"ses_1\", serveUrl: \"http://127.0.0.1:4297\" }",
+  "      : { type: \"session.created\", backend: \"deepseek-acp\", backendSessionId: \"acp-sess-1\", hostPid: 4242 },",
   "    { type: \"run.state_change\", from: \"pending\", to: \"running\" },",
   "  ]);",
+  "  if (!assemblyServeUrl) writeFileSync(join(runDir, \".owner-\" + runId), JSON.stringify({ pid: 1, heartbeatAt: Date.now() }), \"utf8\");",
   "  say({ runId, background: true });",
   "} else if (cmd === \"status\") {",
-  "  say({ observedSeq: 3 });",
+  "  // 只输出真实 CLI status --format json 有的字段（observe.js：runId/state/",
+  "  // observedSeq 等，无 terminal）——state 从转录末条终态推导，收尾清理据此",
+  "  // 决定是否再发 stop。",
+  "  const id = args[1];",
+  "  let state = \"running\";",
+  "  try {",
+  "    for (const l of readFileSync(join(runDir, id + \".jsonl\"), \"utf8\").trim().split(/\\r?\\n/).filter(Boolean)) {",
+  "      const e = JSON.parse(l);",
+  "      if (e.type === \"run.state_change\" && [\"completed\", \"failed\", \"aborted\", \"timed_out\"].includes(e.to)) { state = e.to; }",
+  "    }",
+  "  } catch {}",
+  "  say({ runId: id, state, observedSeq: 3 });",
   "  if (process.env.STUB_STATUS_FAIL) process.exitCode = 1;",
   "} else if (cmd === \"stop\") {",
   "  if (!args.includes(\"--observed-seq\") || !args.includes(\"--reason\")) {",
   "    process.stderr.write(\"stop 需要 --observed-seq 与 --reason。\\n\");",
   "    process.exitCode = 1;",
+  "  } else if (process.env.STUB_STOP_REFUSE) {",
+  "    // stop_route_unavailable 形状：退出码 0 而 stopped:false、零副作用",
+  "    //（不追加事件、不删租约——worker 仍在跑）。",
+  "    say({ stopped: false, verified: false, processAliveBefore: true, taskkillCalled: false, processAliveAfter: true, outcome: \"stop_route_unavailable\" });",
+  "  } else if (process.env.STUB_STOP_UNVERIFIED) {",
+  "    // 终态已写、验证未过：追加 aborted 事实 + 删租约（转录面真终态），回执",
+  "    // verified:false / outcome:still_running（击杀后进程仍活的形状）。",
+  "    appendEvents(args[1], [",
+  "      { type: \"run.aborted\" },",
+  "      { type: \"run.state_change\", from: \"running\", to: \"aborted\" },",
+  "    ]);",
+  "    if (!process.env.STUB_LINGER) rmSync(join(runDir, \".owner-\" + args[1]), { force: true });",
+  "    say({ stopped: false, verified: false, processAliveBefore: true, taskkillCalled: true, processAliveAfter: true, outcome: \"still_running\" });",
   "  } else {",
   "    appendEvents(args[1], [",
   "      { type: \"run.aborted\" },",
   "      { type: \"run.state_change\", from: \"running\", to: \"aborted\" },",
   "    ]);",
-  "    say({ stopped: true });",
+  "    if (!process.env.STUB_LINGER) rmSync(join(runDir, \".owner-\" + args[1]), { force: true });",
+  "    say({ stopped: true, verified: true, processAliveBefore: true, taskkillCalled: true, processAliveAfter: false, outcome: \"killed\" });",
   "    if (process.env.STUB_STOP_FAIL) process.exitCode = 1;",
   "  }",
-  "} else if (cmd === \"daemon\" && args[1] === \"start\") {",
-  "  writeFileSync(join(runDir, \"daemon.json\"), JSON.stringify({ pid: 1, pipe: opts.pipe, heartbeatAt: Date.now() }), \"utf8\");",
-  "  say({ ok: true, started: true });",
-  "} else if (cmd === \"daemon\" && args[1] === \"run\") {",
-  "  const runId = \"run_stub_proc\";",
-  "  appendEvents(runId, [",
-  "    { type: \"run.started\", agentId: \"a1\", cwd: runDir },",
-  "    { type: \"session.created\", backend: \"deepseek-acp\", backendSessionId: \"acp-sess-1\" },",
-  "    { type: \"run.state_change\", from: \"pending\", to: \"running\" },",
-  "  ]);",
-  "  say({ ok: true, runId });",
-  "} else if (cmd === \"daemon\" && args[1] === \"stop\") {",
-  "  appendEvents(\"run_stub_proc\", [",
-  "    { type: \"run.aborted\" },",
-  "    { type: \"run.state_change\", from: \"running\", to: \"aborted\" },",
-  "  ]);",
-  "  if (!process.env.STUB_LINGER) rmSync(join(runDir, \"daemon.json\"), { force: true });",
-  "  say({ ok: true, stopped: true, pid: 1 });",
   "} else {",
   "  say({});",
   "}",
 ].join("\n");
 
-test("glue【集成 dry】: stop 按执行形态分车道——serve 走 run --background+`wao stop`，进程式走 daemon 车道（stub CLI，零 token）", () => {
+test("glue【集成 dry】: stop 按执行形态分车道——serve 与进程式同走 run --background+status+`wao stop`（stub CLI，零 token）", () => {
   const tmp = mkdtempSync(join(tmpdir(), "wao-cc-stoplane-"));
   const fakeRoot = join(tmp, "root");
   mkdirSync(join(fakeRoot, "src"), { recursive: true });
@@ -1904,15 +2011,24 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 走 run --b
   const argvLog = join(tmp, "argv.log");
   const prevLog = process.env.STUB_LOG;
   const prevLinger = process.env.STUB_LINGER;
+  const prevRefuse = process.env.STUB_STOP_REFUSE;
+  const prevUnverified = process.env.STUB_STOP_UNVERIFIED;
   process.env.STUB_LOG = argvLog;
   delete process.env.STUB_LINGER;
+  delete process.env.STUB_STOP_REFUSE;
+  delete process.env.STUB_STOP_UNVERIFIED;
   try {
-    const runLane = (assembly) => {
+    const runLane = (assembly, { runnerExitTimeoutMs: exitBudget = 15000, runnerExitScanFn } = {}) => {
       rmSync(argvLog, { force: true });
       const registryPath = join(tmp, `registry-${Math.random().toString(36).slice(2)}.json`);
       writeFileSync(registryPath, JSON.stringify({ agents: { a1: assembly } }));
       const drills = createComponentDrills({
         nodeBin: "node", root: fakeRoot, tmpDir: tmp, waitTimeout: "1000", pollInterval: "50", registry: registryPath,
+        // runner 退出等待总预算注入缝（缺省 30000）：绿路径给 15s（够一次真实
+        // PowerShell 扫描），残留证伪用例传 2s——租约在就只睡眠到截止，不白等。
+        // runnerExitScanFn 为扫描注入缝（证伪预算纪律用；缺省真实实现）。
+        runnerExitTimeoutMs: exitBudget,
+        ...(runnerExitScanFn ? { runnerExitScanFn } : {}),
       });
       const out = drills.runBackendComponentDrills({
         agentId: "a1",
@@ -1960,34 +2076,94 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 走 run --b
     assert.match(refused.stderr, /--observed-seq/);
     assert.match(refused.stderr, /--reason/);
 
-    // 进程形（deepseek-acp 装配形态，无 serveUrl）：daemon 车道（start/run/stop，
-    // --pipe 每轮唯一），不再进 `wao stop` 的 "no serveUrl" 车道；三断言全绿。
+    // 进程形（deepseek-acp 装配形态，无 serveUrl）：与 serve 形同一命令序列
+    // （run --background → status 取 observedSeq → `wao stop` 进程树击杀路由），
+    // 三断言全绿；绝不进 daemon 车道。
     const proc = runLane({ backend: "deepseek-acp", cwd: "." });
     const procBy = new Map(proc.checks.map((c) => [c.name, c]));
-    assert.match(proc.argv, /daemon start /, "进程形起 owning-supervisor daemon");
-    assert.match(proc.argv, /--pipe \\\\\.\\pipe\\wao-cc-stop-/, "daemon 管道每轮唯一命名");
-    assert.match(proc.argv, /daemon run a1 /, "进程形 run 由 daemon 持有");
-    assert.match(proc.argv, /daemon stop /, "进程形经 daemon 优雅停机驱动 stop");
-    assert.doesNotMatch(proc.argv, / stop run_/, "进程形不再走 `wao stop`（缺 serveUrl 非判负理由）");
+    assert.match(proc.argv, /run a1 .*--background/, "进程形经 run --background 托管派发");
+    assert.match(proc.argv, /status run_stub_proc --format json --run-dir /, "stop 前先读 status 取 observedSeq");
+    assert.match(proc.argv, /stop run_stub_proc --observed-seq 3 --reason component drill: process stop --run-dir /,
+      "进程形经 `wao stop` 进程树击杀路由（携带 status 给出的 observedSeq 与固定 reason）");
+    assert.doesNotMatch(proc.argv, /daemon/, "进程形不进 daemon 车道（daemon 已退役）");
     assert.equal(procBy.get("stopAcknowledged").pass, true);
     assert.equal(procBy.get("stopStateAborted").pass, true);
     assert.equal(procBy.get("stopSeqMonotonic").pass, true);
     assert.match(procBy.get("stopAcknowledged").detail, /abortedFact=true/, "判定消费进程形事实（途中 aborted fact）");
-    // daemon 车道 registry 变体绝对化 cwd（daemon start IPC 无 --cwd 透传面）。
-    const variant = JSON.parse(readFileSync(join(tmp, "component-registry-stop-process.json"), "utf8"));
-    assert.equal(variant.agents.a1.cwd, tmp, "进程形 daemon 派发的 cwd 必须绝对化到探针 tmpDir");
+    assert.match(procBy.get("stopAcknowledged").detail, /verified=true/, "判定钉住停止回执的验证");
+    assert.match(procBy.get("stopAcknowledged").detail, /runnerExited=true/, "判定钉住 runner 退出证据");
+    assert.equal(existsSync(join(tmp, "component-registry-stop-process.json")), false,
+      "进程形不再写 daemon 车道的变体 registry（run --cwd 直接透传）");
 
-    // 宿主残留证伪：daemon 停机后 handshake 仍在（supervisor 未退出 = 进程终止
-    // 所有者证据缺失）→ stopAcknowledged 红，红点明确指向 supervisorExited。
+    // runner 残留证伪：stop 后 `.owner-<runId>` 租约仍在（runner 未退出 = 进程
+    // 终止所有者证据缺失）→ stopAcknowledged 红，红点明确指向 runnerExited
+    //（runnerExitTimeoutMs=2000 的短预算内有界返回，不白等）。
     process.env.STUB_LINGER = "1";
-    const linger = runLane({ backend: "deepseek-acp", cwd: "." });
+    const linger = runLane({ backend: "deepseek-acp", cwd: "." }, { runnerExitTimeoutMs: 2000 });
     const lingerBy = new Map(linger.checks.map((c) => [c.name, c]));
-    assert.equal(lingerBy.get("stopAcknowledged").pass, false, "宿主 supervisor 残留 → 红");
-    assert.match(lingerBy.get("stopAcknowledged").detail, /supervisorExited=false/);
-    assert.equal(lingerBy.get("stopStateAborted").pass, true, "aborted 事实本身在——红点只在宿主证据");
+    assert.equal(lingerBy.get("stopAcknowledged").pass, false, "runner 残留 → 红");
+    assert.match(lingerBy.get("stopAcknowledged").detail, /runnerExited=false/);
+    assert.equal(lingerBy.get("stopStateAborted").pass, true, "aborted 事实本身在——红点只在 runner 证据");
+    // 终态已见且 stop 已验证 → 不做清理 stop（argv 里只有第一次 stop）。
+    assert.equal((linger.argv.match(/^stop run_stub_proc /gm) ?? []).length, 1, "成功路径不发清理 stop");
+    delete process.env.STUB_LINGER;
+
+    // stopped=false 经 CLI 桩路径（stop_route_unavailable 形状：退出码 0、零副作用）
+    // → stopAcknowledged 红；有界收尾对同一个 runId 重新 status 后再发一次
+    // cleanup stop，清理结果进 errorDetail、不改变检查判定。
+    process.env.STUB_STOP_REFUSE = "1";
+    const refusedProc = runLane({ backend: "deepseek-acp", cwd: "." });
+    const refusedBy = new Map(refusedProc.checks.map((c) => [c.name, c]));
+    assert.equal(refusedBy.get("stopAcknowledged").pass, false, "stopped:false（退出码 0）不算确认");
+    assert.match(refusedBy.get("stopAcknowledged").detail, /stopVehicleAcknowledged=false/);
+    assert.match(refusedBy.get("stopStateAborted").detail, /state=running/, "零副作用下运行仍非终态，如实红");
+    assert.match(refusedProc.argv, /stop run_stub_proc --observed-seq 3 --reason component drill: cleanup stop --run-dir /,
+      "失败路径的有界收尾：重新 status 取 observedSeq 后对同一 runId 再发一次 stop");
+    assert.equal((refusedProc.argv.match(/^status run_stub_proc /gm) ?? []).length, 2, "cleanup 前重读了一次 status");
+    assert.match(refusedBy.get("stopAcknowledged").detail, /cleanupStop=not-acked\(ok=true, stopped=false\)/,
+      "清理结果如实进 errorDetail（桩同样拒绝）");
+    assert.equal((refusedProc.argv.match(/^stop run_stub_proc /gm) ?? []).length, 2, "只对这一个 runId 停，恰两次 stop（第一次 + 清理）");
+    delete process.env.STUB_STOP_REFUSE;
+
+    // 已终态但停止未验证：第一次 stop 写入了 aborted、verified:false——第二次
+    // stop 不会再杀进程（只会在转录里多出 stop_requested/state_change_rejected），
+    // 所以收尾重读 status 后不再发 stop，errorDetail 如实记 worker 进程可能残留。
+    process.env.STUB_STOP_UNVERIFIED = "1";
+    const unverified = runLane({ backend: "deepseek-acp", cwd: "." });
+    const unverifiedBy = new Map(unverified.checks.map((c) => [c.name, c]));
+    assert.equal(unverifiedBy.get("stopAcknowledged").pass, false, "verified:false 不算确认");
+    assert.match(unverifiedBy.get("stopAcknowledged").detail, /verified=false/);
+    assert.equal(unverifiedBy.get("stopStateAborted").pass, true, "终态本身在（aborted）");
+    assert.equal((unverified.argv.match(/^stop run_stub_proc /gm) ?? []).length, 1,
+      "已终态但未验证 → 零次再停（第二次 stop 不会杀进程，不是清理）");
+    assert.equal((unverified.argv.match(/^status run_stub_proc /gm) ?? []).length, 2,
+      "收尾仍重读了一次 status（据此判定不再停）");
+    assert.match(unverifiedBy.get("stopAcknowledged").detail,
+      /cleanupStop=skipped\(state=aborted already terminal; first stop unverified — worker process may linger\)/,
+      "残留风险如实进 errorDetail");
+    delete process.env.STUB_STOP_UNVERIFIED;
+
+    // 预算纪律：总预算 300ms，扫描桩 400ms 后才返回 alive:false——超过截止才返回
+    // 的扫描结果被丢弃（runnerExited=false），且单轮扫描超时=剩余预算（无 1s 下限）。
+    const scanTimeouts = [];
+    const overrun = runLane({ backend: "deepseek-acp", cwd: "." }, {
+      runnerExitTimeoutMs: 300,
+      runnerExitScanFn: (runId, notBeforeMs, timeoutMs) => {
+        scanTimeouts.push(timeoutMs);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400); // 超预算才返回
+        return { alive: false };
+      },
+    });
+    const overrunBy = new Map(overrun.checks.map((c) => [c.name, c]));
+    assert.ok(scanTimeouts.length >= 1, "扫描桩被调用");
+    assert.ok(scanTimeouts.every((t) => t <= 300), "单轮扫描超时=剩余预算（上限 30000，无下限）");
+    assert.equal(overrunBy.get("stopAcknowledged").pass, false, "过截止才返回的扫描结果被丢弃 → runnerExited=false");
+    assert.match(overrunBy.get("stopAcknowledged").detail, /runnerExited=false/);
   } finally {
     if (prevLog === undefined) delete process.env.STUB_LOG; else process.env.STUB_LOG = prevLog;
     if (prevLinger === undefined) delete process.env.STUB_LINGER; else process.env.STUB_LINGER = prevLinger;
+    if (prevRefuse === undefined) delete process.env.STUB_STOP_REFUSE; else process.env.STUB_STOP_REFUSE = prevRefuse;
+    if (prevUnverified === undefined) delete process.env.STUB_STOP_UNVERIFIED; else process.env.STUB_STOP_UNVERIFIED = prevUnverified;
     rmSync(tmp, { recursive: true, force: true });
   }
 });

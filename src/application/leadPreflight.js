@@ -83,7 +83,7 @@ import { loadLanesConfig } from "../dispatchResolution.js";
 import { collectLeadOpenItems } from "./leadOpenItems.js";
 // TD-341（第 89 批 C2）：疑似死掉的运行的 runner 缺席证明——候选来自 listRuns
 // 的同一次扫描（unresolved 候选），逐个串行做前置筛选 + 证明；成立的汇成一条
-// `open item: ` 观察行（与决定 0113 同口径）。daemon 读器由调用面注入。
+// `open item: ` 观察行（与决定 0113 同口径）。证明 deps 由调用面注入（非 null 即开）。
 import { probeRunnerGoneCached, createRunnerGoneProofCache } from "./runnerGoneProof.js";
 import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
@@ -357,8 +357,9 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   lines are pushed into observations under the 64-line cap. Facts only —
  *   never checkStatus/warnings/complete; a throw omits the whole section.
  * @param {object} [input.runnerGoneDeps] — TD-341: runner-absence proof deps
- *   ({ handshakeReader, daemonAliveFn } — daemon SSOT lives in the adapters
- *   layer; the MCP adapter injects the real readers, tests inject stubs).
+ *   (a non-null object opts the section IN — readers default to the settle
+ *   implementations; the MCP adapter passes an object, tests inject stub
+ *   readers through the same shape).
  *   Absent → the runner-gone open-item section is skipped entirely (advisory).
  * @param {object} [input.runnerGoneCache] — TD-341: optional proof cache
  *   instance shared with run_status (adapter-held; absent → a per-call instance
@@ -746,8 +747,7 @@ export async function aggregateLeadPreflight({
     const runnerGoneContextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
     if (workspace && workspace.bound && unresolvedCandidates !== null && unresolvedCandidates.length > 0
       && runnerGoneContextFn() == null
-      && runnerGoneDeps && typeof runnerGoneDeps.handshakeReader === "function"
-      && typeof runnerGoneDeps.daemonAliveFn === "function") {
+      && runnerGoneDeps && typeof runnerGoneDeps === "object") {
       const proofCache = runnerGoneCache ?? createRunnerGoneProofCache();
       // 二轮续修 6：本段的总时间预算——每个候选开始前检查，已用满就不再发起新的
       // 证明（未证明的候选不列入 open item 行，也不另加任何行或字段）。时钟可注入。

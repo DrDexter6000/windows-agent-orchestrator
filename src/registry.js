@@ -186,7 +186,7 @@ function normalizeModelPolicy(id, agent) {
  *
  * 车道表不可用 → lanes_merge_unavailable（不回退私有旧值）。对象注入的测试缝保留：
  * 下游函数仍接受任意 readRegistry 形状句柄（注入的对象不做合成，见 backgroundRunner
- * / daemon 的 makeObjectRegistry）。
+ * 的 makeObjectRegistry）。
  *
  * @param {string} filePath 注册表文件路径（任意路径语义相同）
  * @param {object} [lanesDoc] 本次请求的车道表（一次请求只读一次车道表的约定不变；

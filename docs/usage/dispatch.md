@@ -134,7 +134,7 @@ npm run cli -- resume <runId> --wait
 
 resume 的两种姿态：
 
-- 不带 `--wait`（detached runner 托管）：CLI fork 一个 detached 的 resume runner 后立即返回。runner 拥有续跑 handle，驱动 waitForCompletion（token 闸门 / 等待窗到期通知 / 自然终态）并写 ownership 心跳（daemon `--resume-on-start` 判活不劫持）。监督走 `runs status` / `runs wait`。CLI 侧先做廉价的终态与权威事实预检（bound findState + 首条绑定 `session.created` / `run.started` / `prompt.sent`——最后一项是进程重放所必需，缺失会在 fork 后被 runner 静默拒绝），已终态或不可续接的 run 直接打印既有拒绝形状（`resumed:false`），零 fork；预检与 runner 内权威 resume 之间的竞态由 runner 兜底。fork 后的失败不回传父进程（detached 语义）：runner 会向本 run 转录追加持久失败事实（`run.error`，phase=resume——恢复抛错或被拒两路都落盘，固定安全文案），监督侧用 `runs status` / `runs tail` 复核，不要只信 `resumed:true`。
+- 不带 `--wait`（detached runner 托管）：CLI fork 一个 detached 的 resume runner 后立即返回。runner 拥有续跑 handle，驱动 waitForCompletion（token 闸门 / 等待窗到期通知 / 自然终态）并写 ownership 心跳（settle 与运行清单判运行归属用）。监督走 `runs status` / `runs wait`。CLI 侧先做廉价的终态与权威事实预检（bound findState + 首条绑定 `session.created` / `run.started` / `prompt.sent`——最后一项是进程重放所必需，缺失会在 fork 后被 runner 静默拒绝），已终态或不可续接的 run 直接打印既有拒绝形状（`resumed:false`），零 fork；预检与 runner 内权威 resume 之间的竞态由 runner 兜底。fork 后的失败不回传父进程（detached 语义）：runner 会向本 run 转录追加持久失败事实（`run.error`，phase=resume——恢复抛错或被拒两路都落盘，固定安全文案），监督侧用 `runs status` / `runs tail` 复核，不要只信 `resumed:true`。
 - 带 `--wait`（前台等待）：CLI 进程持有续跑 worker，等到自然终态；等待窗到期同 `run` 前台（通知不杀）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止——这是进程隔离机制的设计行为（见[安装与配置](install.md)的 Node v22 一节），不是缺陷；要存活就不要用前台姿态挂着不管，用托管续跑或 `--background` 派发。
 
 retry 的 per-dispatch 覆盖继承（任务文本 runId 绑定取法、继承范围、坏持久化值 fail-closed、`--model` / `--reasoning` 替换 flag、reuse 形状与全新 provider session 边界）见 `docs/certification-runbook.md` §retry 的 per-dispatch 覆盖继承（单向链接；唯一权威）。

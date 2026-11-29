@@ -2,15 +2,15 @@
 //
 // SSOT：按 agent.backend 构造 backend 实例的唯一共享工厂。
 //
-// 历史：同款构造曾散在 cli.js / shared.js / backgroundRunner.js / daemon.js 多处，
-// 分支语义一致但各自漂移风险高。收敛后全部构造点（daemon.js、backgroundRunner.js、
+// 历史：同款构造曾散在 cli.js / shared.js / backgroundRunner.js 多处，
+// 分支语义一致但各自漂移风险高。收敛后全部构造点（backgroundRunner.js、
 // commands/shared.js）共用本模块。
 //
 // 注入点：
 //   - fetchImpl：HTTP 家族（kimi-web）使用（测试注入；不注入走默认 fetch）。
 //   - waoCliPath：进程式 backend（claude-code / codex / zcode）使用。
 //     显式注入优先；未注入时内部调 getWaoCliPath() 解析。
-//     daemon.js / backgroundRunner.js 在启动时算好传入（每次进程一次）；
+//     backgroundRunner.js 在启动时算好传入（每次进程一次）；
 //     commands/shared.js 走薄委托不传参，每次调用由工厂内部解析——两种现状行为均不变。
 //
 // 刻意不在本工厂的构造点（禁止并入）：

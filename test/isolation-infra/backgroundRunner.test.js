@@ -162,7 +162,7 @@ test("P2 CLI --background: 立即返回 + detached runner 推进状态机到终�
 });
 
 // --- D-F3 修复：P2 runner 写 ownership 心跳文件 ---
-// daemon --resume-on-start 用 owner 心跳判活，避免劫持 P2 runner 还在驱动的 run。
+// 租约供 settle、运行清单与看板判运行归属：心跳新鲜 = 监督进程还在驱动。
 // runner 启动写 .owner-<runId>，存活期间更新心跳，退出删。本测试验证写（运行中）+ 删（完成后）。
 
 test("D-F3: runBackground 运行中写 ownership 文件，完成后删", async () => {

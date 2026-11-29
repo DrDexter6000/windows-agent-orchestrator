@@ -1,5 +1,5 @@
 ---
-read_when: 清理历史 run 与工作树、daemon、Owner 看板
+read_when: 清理历史 run 与工作树、后台运行收口、Owner 看板
 ---
 # 维护
 
@@ -30,7 +30,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 清扫 runbook（首次与例行）：
 
-1. 跑之前停 daemon，并确认无活跃 run（`runs list` 无非终态）。被归档 run 若仍有进程在写，`appendFile` 会在 runs/ 原地重建单事件 stub，法医链断裂且下轮清扫抓不到。
+1. 跑之前确认无活跃 run（`runs list` 无非终态、后台 runner 已收尾）。被归档 run 若仍有进程在写，`appendFile` 会在 runs/ 原地重建单事件 stub，法医链断裂且下轮清扫抓不到。
 2. 清扫前后各数一次 `ls runs/*.jsonl runs/projects/*/*.jsonl | wc -l`，差值应与汇总行 `Archived` 数一致。库里没有超龄文件时 `Archived 0` 是正常结果，不是故障。
 3. 关闭所有占用 runs/ 文件的编辑器和 tail——归档循环无逐文件容错，Windows 上文件被占用会让 rename EPERM 中断整批。已输出的 `Archived` 行即恢复痕迹，续跑即可。
 4. 逐条保留输出的 `Archived ... -> ...` 行，这是唯一的迁移审计轨迹。
@@ -54,41 +54,9 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 一律保留的形态（闭集，见计划与命令输出）：事实读不出或身份无法唯一判定；范围外路径（源工作树、关联工作树本身、符号链接/junction、外仓 worktree）；运行中（非终态/近期 worker 或 WAO 事件/新鲜心跳；Lead 的裁决、谱系关闭与收集不算）；交付未收口；复用线系未闭合；未裁决（已打包未决——已被取代的祖先除外——或树脏）；头指针漂移；嵌套保留；只读 run 留下的私有克隆（`private_clone`）。已并入 main 的分支不做引用检查（提交仍从 main 可达）。已裁决或线系已关的脏树删前存补丁与未忽略新文件的副本（记录的 `dirty/`），被忽略的文件不存，计划仍标"删除即丢弃未提交内容"；备份失败、超 256 MiB、树里有目录链接时保留。runs/ 转录不动——清扫走上方 prune --archive 通道，两套清退互不越界。
 
-## daemon 与自愈（无人值守长跑）
+## 后台运行的托管
 
-daemon 是常驻派发点（detached，CLI 退出不杀它），让 worker run 脱离单次 CLI 调用存活。supervisor 给它装自愈（崩了自动重启），health 给它装可观测（长跑泄漏告警）。
-
-```powershell
-# 起 daemon（detached，幂等）。--resume-on-start：重启时接管未完成 run。
-npm run cli -- daemon start --resume-on-start
-
-# 经 daemon 派发 worker（run 归 daemon 持有 → 出现在 daemon list，可被自愈保护）。
-# 优先用这个而非 `run --background`（那个不经 daemon，daemon list 看不到）。
-npm run cli -- daemon run glm-flash --prompt "..."
-
-# 查活 / 统一视图（含 external/orphan run）/ 单 run 状态
-npm run cli -- daemon ping
-npm run cli -- daemon list                 # 标 owner: daemon/external/orphan
-npm run cli -- daemon status <runId>
-
-# 自愈：spawn detached supervisor，daemon 崩/挂 → 自动重启（带退避防风暴）。
-# 新 daemon 的 resume-on-start 接管未完成 run = 自愈闭环。
-npm run cli -- daemon supervise
-npm run cli -- daemon supervisor status    # 读 daemon-supervisor.json
-npm run cli -- daemon supervisor stop      # SIGTERM supervisor（daemon 独立存活）
-
-# 可观测：daemon 每 30s 采样（rss/heap/在飞 run/worktree 残留），超阈→warn（长跑泄漏信号）。
-npm run cli -- daemon health               # 最新采样；daemon 未运行、采样过旧或时间戳异常时 level=stale（原因见 staleReason），原结论在 lastSample
-
-# 停 daemon（IPC shutdown）
-npm run cli -- daemon stop
-```
-
-自愈边界：supervisor 自身被杀（如机器重启）无法自拉——那种"重生引导"需要 Windows 服务或计划任务承载，不在当前能力内。
-
-可观测定位：health 是眼睛（告警），不自动修泄漏根因；根因靠长跑 dogfood 暴露后针对性修。
-
-无人值守长跑姿势：`daemon start --resume-on-start` → `daemon supervise` → 派发任务 → `daemon health` 巡检。长跑 dogfood 需要真实 token 预算，并有人盯着暴露的 bug。
+后台运行用 `run --background`（派发后 CLI 立即返回，detached runner 托管）；停止一个运行用 `wao stop`（先读 `status` 拿 `observedSeq`）；runner 不在了的非终态运行用 `runs settle` 证明后由 Lead 决定续修（`resume`）还是重派。监督见[监督](supervise.md)。
 
 ## Owner 本地只读看板
 

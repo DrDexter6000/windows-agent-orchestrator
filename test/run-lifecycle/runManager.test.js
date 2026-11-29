@@ -348,21 +348,6 @@ test("resume rebuilds Run handle for non-terminal run", async () => {
   }
 });
 
-test("RunManager.list() returns active runs", async () => {
-  const dir = await makeTempDir();
-  try {
-    const fetchImpl = createMockFetch({ assistantDelay: 1000 });
-    const manager = createManager(dir, fetchImpl);
-    const run = await manager.start("test_agent", { prompt: "hello" });
-
-    const list = manager.list();
-    assert.equal(list.length, 1);
-    assert.equal(list[0].runId, run.runId);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("transcript state_change events have from/to/reason fields", async () => {
   const dir = await makeTempDir();
   try {
@@ -387,7 +372,9 @@ test("transcript state_change events have from/to/reason fields", async () => {
 
 test("onRemove is idempotent: abort + waitForCompletion error don't double-remove", async () => {
     // 覆盖审计发现的技术债：waitForCompletion 错误路径与 abort 同时触发时
-    // _removeFromManager 只执行一次，不产生重复 activeRuns 操作
+    // _removeFromManager 只执行一次，不产生重复 activeRuns 操作。
+    // 可观察量：start 后在册（阳性前提）→ 错误路径后不在册；对 activeRuns.delete
+    // 的计数证明这个 runId 只被摘除一次。
     const dir = await makeTempDir();
     try {
       // 提交后的 transcript 轮询抛错 → 触发 waitForCompletion 错误路径
@@ -395,14 +382,22 @@ test("onRemove is idempotent: abort + waitForCompletion error don't double-remov
       const manager = createManager(dir, fetchImpl);
     const run = await manager.start("test_agent", { prompt: "hello" });
 
-    // manager.list() 应该含此 run
-    assert.equal(manager.list().length, 1);
+    // 阳性前提：start 之后该 run 确实在册（后续"被摘除"的断言才有意义）。
+    assert.equal(manager.activeRuns.has(run.runId), true, "start 后 run 在 activeRuns 里");
+    // 计数这个 runId 被 delete 的次数（只许一次）。
+    let removals = 0;
+    const realDelete = manager.activeRuns.delete.bind(manager.activeRuns);
+    manager.activeRuns.delete = (key) => {
+      if (key === run.runId) removals += 1;
+      return realDelete(key);
+    };
     // 触发错误路径 → _removeFromManager 执行
     await assert.rejects(() => run.waitForCompletion({ waitTimeout: 100, pollInterval: 10 }));
-    // 再调 abort → _removeFromManager 幂等，不应抛错
+    assert.equal(manager.activeRuns.has(run.runId), false, "错误路径已把 run 从 activeRuns 摘除");
+    // 再直接调 run.abort → _removeFromManager 幂等，不应抛错、不重复摘除
     await run.abort("user");
-    // activeRuns 应已清空
-    assert.equal(manager.list().length, 0);
+    assert.equal(removals, 1, "该 runId 只被 activeRuns.delete 摘除一次（无重复移除/复活）");
+    assert.equal(manager.activeRuns.has(run.runId), false, "终态仍在册外");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
