@@ -109,3 +109,4 @@
 | TD-383 | 可续谱系根在 `.lineage-reuse` 各留一条槽记录、从不清扫（决定 0133 后每次交付派发都留一条），close/reclaim 每次全量读；派发后 5 分钟内关闭该谱系判忙；另有第 154 批复核余下的五条边缘情形，按决定不再修（见决定 0133 已知边界） | 开放 | 槽记录量明显拖慢 close/reclaim，或忙判误挡时再加按终态清扫 | 0133 |
 | TD-389 | `install.ps1` 认 WAO 进程只按绝对入口路径：相对路径启动的认不出，参数里顺带出现入口路径的别的进程会被误认，读不到命令行的进程只警告后继续（进程枚举本身失败时直接停下） | 开放 | 择机：WAO 进程有可核对的身份标记（如 pid 文件）时改用它 | 0137 |
 | TD-390 | Owner 看板的三处已知缺口（决定 0131、0132）：车道额度的重置时间没有数据，只显示最近观测；同一故障的连续重试没有合并成一行；慢客户端的背压只用假响应验证过 | 开放 | 等样本：Owner 用看板时嫌这几处碍事，或遇到真实的慢客户端 | 0131 0132 |
+| TD-391 | 组件层 `supportsSessionReuseConsistency` 对 claude-code 与 codex 判不了：claude-code 在 `SESSION_REUSE_EVIDENCE_SOURCES` 没有登记证据；codex 的证据绑定旧运行时指纹（0.171.0 下不认）。第 162a 批真实 component-check 中两者因此记 fail，停止演练三后端全过 | 开放 | 下次给这两个后端跑 component-check 前：codex 重跑复用演练刷新证据，claude-code 补一次真实复用演练并登记 | scripts/reliability/componentDrills.mjs |
