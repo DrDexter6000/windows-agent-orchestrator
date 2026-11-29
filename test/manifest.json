@@ -157,6 +157,7 @@
       "run-lifecycle/boundReadSweep.test.js",
       "run-lifecycle/certGateIdentityFreshness.test.js",
       "run-lifecycle/consult.test.js",
+      "run-lifecycle/consultLineage.test.js",
       "run-lifecycle/consultRound.test.js",
       "run-lifecycle/consultRerenderProperty.test.js",
       "run-lifecycle/deliveryCwdRequirement.test.js",

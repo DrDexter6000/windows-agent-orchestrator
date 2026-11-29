@@ -90,6 +90,12 @@ import {
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { gitChildEnv, isValidRunId } from "../delivery.js";
+import {
+  isConsultLineageCloneName,
+  isValidConsultClonePath,
+  planConsultLineageReclaim,
+  applyConsultLineageReclaim,
+} from "./consultLineage.js";
 import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
 import { readTranscript, TERMINAL_STATES } from "../transcript.js";
 import { checkOwnerLiveness } from "./ownerLiveness.js";
@@ -988,9 +994,21 @@ export async function planWorktreeReclaim({
   const branches = [];
   for (const line of gitReadOnly(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/wao/"], repo.mainWorktreePath).split(/\r?\n/)) {
     const m = line.match(/^(\S+)\s+([0-9a-f]{40})$/);
-    if (m) branches.push({ branch: m[1], tip: m[2] });
+    // 第 163 批：会审谱系克隆的分支（wao/consult-<hex>-bN）不按 runId 面参与通用
+    // 分类——它由 lineageClones 面单独处置（24h 门槛 + 无在跑席位）。
+    if (m && !isConsultLineageCloneName(m[1].replace(/^wao\//, ""))) branches.push({ branch: m[1], tip: m[2] });
   }
   const branchByRunId = new Map(branches.map((b) => [b.branch.replace(/^wao\//, ""), b]));
+
+  // 第 163 批（TD-371）：会审谱系克隆的回收计划（独立判定：最后使用 > 24h 且
+  // 没有在跑的席位；apply 时在同一把槽锁下重新核对）。它的目录被从下面的通用
+  // 空壳面里摘出来——通用分类不认识这种保留工作树，绝不能按"无转录空壳"处置。
+  const lineagePlan = await planConsultLineageReclaim({
+    runDir: runDirAbs,
+    workspace: repo.mainWorktreePath,
+    now,
+  });
+  const lineageCloneNames = new Set(lineagePlan.items.map((i) => i.cloneName));
 
   // 普查：登记 worktree（登记路径的目录名即 runId 面）∪ 每个允许根下的空壳
   // 目录与未登记链接 ∪ wao/* 分支。raw 路径经 resolve 归一为原生分隔符——git
@@ -1020,6 +1038,8 @@ export async function planWorktreeReclaim({
   for (const e of worktreeEntries) addTreeCandidate(basename(e.raw), { kind: "registered", entry: e });
   const husks = [];
   const looseSymlinks = [];
+  // 名字像谱系克隆但槽里没有记录（或槽在别的运行目录）的目录：保留，不按空壳删。
+  const orphanLineageClones = [];
   for (const root of allowedRoots) {
     let names;
     try {
@@ -1055,6 +1075,12 @@ export async function planWorktreeReclaim({
         continue;
       }
       if (registeredReals.some((r) => samePath(r, real))) continue;
+      if (isConsultLineageCloneName(ent.name)) {
+        if (!lineageCloneNames.has(ent.name)) {
+          orphanLineageClones.push({ name: ent.name, path: p, real });
+        }
+        continue; // 谱系克隆（有槽/无槽）都不进通用空壳分类
+      }
       husks.push({ name: ent.name, path: p, real });
     }
   }
@@ -1656,6 +1682,28 @@ export async function planWorktreeReclaim({
     byCategory[cat] = (byCategory[cat] ?? 0) + 1;
   }
 
+  // 第 163 批：谱系克隆面（与 items 并列，互不混放）。孤儿目录（名字像谱系克隆
+  // 但本运行目录没有对应槽）一律保留——不认识的东西不删。
+  const lineageClones = [
+    ...lineagePlan.items,
+    ...orphanLineageClones.map((h) => ({
+      action: "keep",
+      keyHash: null,
+      clonePath: h.path,
+      cloneName: h.name,
+      cloneBranch: null,
+      cloneRunId: null,
+      rootConsultId: null,
+      runId: null,
+      lastUsedAt: null,
+      reason: "slot_missing",
+    })),
+  ];
+  const lineageCounts = {
+    keep: lineageClones.filter((i) => i.action === "keep").length,
+    reclaim: lineageClones.filter((i) => i.action === "reclaim").length,
+  };
+
   const plan = {
     version: 1,
     generatedAt: new Date(now()).toISOString(),
@@ -1671,8 +1719,10 @@ export async function planWorktreeReclaim({
       worktrees: repo.worktrees.length,
       waoBranches: branches.length,
       byCategory,
+      lineageClones: lineageCounts,
     },
     items,
+    lineageClones,
   };
   const bytes = Buffer.from(JSON.stringify(plan, null, 2) + "\n", "utf8");
   if (outPath) writeFileSync(outPath, bytes);
@@ -2390,7 +2440,17 @@ export async function applyWorktreeReclaim({
   const treeItems = plan.items.filter((i) => i.action === "remove_tree");
   const branchItems = plan.items.filter((i) => i.action === "delete_branch");
   const huskItems = plan.items.filter((i) => i.action === "rmdir_husk");
-  const targets = [...treeItems.map((i) => i.treePath), ...huskItems.map((i) => i.treePath)];
+  // 第 163 批：谱系克隆面（旧计划没有这个键 = 不处置；形状不合的计划项逐条跳过）。
+  const lineageItems = Array.isArray(plan.lineageClones)
+    ? plan.lineageClones.filter((i) => i && typeof i === "object")
+    : [];
+  const lineageReclaimItems = lineageItems.filter((i) => i.action === "reclaim");
+  const lineageKeepItems = lineageItems.filter((i) => i.action !== "reclaim");
+  const targets = [
+    ...treeItems.map((i) => i.treePath),
+    ...huskItems.map((i) => i.treePath),
+    ...lineageReclaimItems.map((i) => i.clonePath),
+  ];
 
   const stamp = new Date(now());
   const pad = (n) => String(n).padStart(2, "0");
@@ -2833,6 +2893,37 @@ export async function applyWorktreeReclaim({
       } catch (error) {
         results.push({ runId: item.runId, action: "rmdir_husk", outcome: "skipped", reason: "husk_not_empty_now", detail: error?.code ?? null });
       }
+    }
+
+    // ── 第 163 批：会审谱系克隆（先在同一把槽锁下重新核对最后使用时间/认领
+    // 状态/归属，把槽标为退役，再删目录；删除失败保持 retired，下次计划重试）。──
+    for (const item of lineageReclaimItems) {
+      if (!/^[0-9a-f]{64}$/.test(String(item.keyHash ?? ""))
+        || !isValidConsultClonePath(item.clonePath, plan.repo.mainWorktreePath)) {
+        results.push({
+          runId: item.runId ?? null, action: "remove_lineage_clone", outcome: "skipped",
+          reason: "bad_item", clonePath: item.clonePath ?? null,
+        });
+        continue;
+      }
+      const r = await applyConsultLineageReclaim({
+        runDir: planRunDir,
+        item,
+        now,
+      });
+      results.push({
+        runId: item.runId ?? null,
+        action: "remove_lineage_clone",
+        outcome: r.outcome === "deleted" ? "removed" : r.outcome,
+        ...(r.reason ? { reason: r.reason } : {}),
+        clonePath: item.clonePath,
+      });
+    }
+    for (const item of lineageKeepItems) {
+      results.push({
+        runId: item.runId ?? null, action: "keep_lineage_clone", outcome: "kept",
+        reason: item.reason ?? "kept", ...(item.clonePath ? { clonePath: item.clonePath } : {}),
+      });
     }
 
     for (const item of plan.items) {

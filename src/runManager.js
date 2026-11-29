@@ -1950,11 +1950,16 @@ export class RunManager {
     // A continuation always delivers, and the transition already pinned the base,
     // so reuseWorktree is mutually exclusive with frozenGitHead (which re-pins a
     // freshly-created worktree against the live source HEAD).
+    // 第 163 批（TD-371）：会审席谱系克隆是**非交付**的保留工作树——它由会审
+    // 服务在派发前建好并 pin 到本轮冻结 SHA，run 直接采用、跑完不删（终态释放臂
+    // 在 sessionReuse 路由下本就不碰树）。两条既有门（delivery-only /
+    // frozenGitHead 互斥）只对交付续修成立；会审谱系仍在同一位置复核实际 HEAD。
+    const consultLineageWorktree = sessionReuse?.mode === "consult_lineage";
     if (reuseWorktree) {
-      if (!delivery) {
+      if (!delivery && !consultLineageWorktree) {
         throw new Error("reuseWorktree requires delivery mode (continuation runs deliver a git_commit_v1)");
       }
-      if (frozenGitHead) {
+      if (frozenGitHead && !consultLineageWorktree) {
         throw new Error("reuseWorktree and frozenGitHead are mutually exclusive (the continuation transition already pinned the base)");
       }
       if (typeof reuseWorktree.path !== "string" || reuseWorktree.path.length === 0) {
@@ -1962,6 +1967,30 @@ export class RunManager {
       }
       if (typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
         throw new Error("reuseWorktree.branch must be a non-empty string");
+      }
+      if (consultLineageWorktree && frozenGitHead) {
+        // 第 163 批：采用克隆前复核它的实际 HEAD 就是本轮冻结提交（克隆更新步已
+        // 核过一次；这里是 spawn 权威的第二道门——不把错的树交给 worker）。
+        let adoptedHead = null;
+        try {
+          adoptedHead = String(
+            execFileSync("git", ["rev-parse", "HEAD"], {
+              cwd: reuseWorktree.path,
+              encoding: "utf8",
+              env: gitChildEnv(),
+              stdio: ["pipe", "pipe", "ignore"],
+              windowsHide: true,
+            }),
+          ).trim();
+        } catch {
+          adoptedHead = null;
+        }
+        if (adoptedHead !== frozenGitHead) {
+          throw new Error(
+            "consult_lineage_clone_head_mismatch: the adopted lineage clone is not at the frozen target commit; "
+            + "refusing to spawn from a wrong base. Re-issue the consult round.",
+          );
+        }
       }
     }
 

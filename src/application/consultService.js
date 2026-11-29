@@ -49,6 +49,26 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 
 import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId, transcriptPathFor } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
+// 第 163 批（TD-371）：会审席默认续接自己上一轮的 provider 会话。路由/认领/克隆
+// 的唯一定义处是 consultLineage.js；本模块只做每席接线与回执事实。
+import {
+  CONSULT_LINEAGE_MODE,
+  CONSULT_RESUME_OFF_REASONS,
+  buildConsultResumePrompt,
+  consultLineageClonePath,
+  createConsultLineageStore,
+  ensureConsultLineageClone,
+  generateConsultSeatRunId,
+  isConsultTargetSha,
+  readWorkspaceHeadSha,
+  releaseConsultSeatClaim,
+  attachConsultSeatClone,
+  resolveConsultSeatTurn,
+  switchConsultSeatToFresh,
+  updateConsultLineageClone,
+} from "./consultLineage.js";
+import { loadRoleContract, roleContractSha256 } from "./roleContract.js";
+import { backendFor as defaultBackendFor } from "../backends/factory.js";
 // 第 155 批（TD-385）：会审轮次与第 3 轮起的提醒（只提醒，不阻止）；算法的唯一定义处。
 import {
   CONSULT_ROUND_ADVISORY,
@@ -485,6 +505,84 @@ export function extractFinalAssistantText(events, { runId, env } = {}) {
   return sanitizeControls(createSecretRedactor(env ?? process.env).redactString(last));
 }
 
+// ===== 第 163 批（TD-371）：会审席 provider 会话谱系 =====
+//
+// 每席默认走 consult_lineage 路由：首轮建谱系私有克隆 + 新会话，续接轮（follows
+// 记录里同名席位已完成且仍是槽的最后一轮）以同一 provider 会话续接，用上 KV cache。
+// 键/槽/锁/克隆的合同都在 consultLineage.js；这里只做三件事：
+//   ① 冻结本轮目标 SHA（会审开始时的源工作区 HEAD，整场会审所有席位共用）；
+//   ② 从注册表事实算每席的键材料（车道指纹 + 角色正文 sha）并调用路由；
+//   ③ 把路由结果如实写进结果/组记录（resumedFrom / resumeOff / route）。
+
+/** 席位之间互相看不到 + 复用历史的两件事（sessionIndependence 的固定措辞）。 */
+const SESSION_INDEPENDENCE_LINEAGE_TEXT =
+  "各席互相看不到（每席独立 WAO run）；providerSessionRelation=resumed_own 的席位复用了自己上一轮的 provider 会话，可能受上一轮结论影响";
+const SESSION_INDEPENDENCE_FRESH_TEXT =
+  "各席互相看不到（每席独立 WAO run）；本场没有席位复用历史（全部新会话）";
+
+/** 未派发席位的固定原因文案（不含 runId/session id/路径；写入侧与回执共用）。 */
+const CONSULT_ROUTE_NOT_DISPATCHED_TEXT = Object.freeze({
+  busy: "consult seat not dispatched: the parent round is still running (provider session busy)",
+  parent_superseded: "consult seat not dispatched: the parent round was already continued by a later round",
+  resume_uncertain: "consult seat not dispatched: resume ownership is uncertain (not re-sent automatically; Lead decides)",
+});
+
+/**
+ * 冻结本轮目标提交：`expectedWorkspaceRoot` 当前的 HEAD（完整 canonical SHA）。
+ * 读不出/非 Git 工作区 → null（调用方按 workspace/frozen 原因降级，不猜）。
+ */
+function defaultFrozenHeadFn(workspaceRoot) {
+  return readWorkspaceHeadSha(workspaceRoot);
+}
+
+/**
+ * 席位键材料（车道内容指纹 + 角色正文 sha256）。无角色="none"；角色文件/注册表
+ * 读不出 → null（该席按 identity_unresolved 降级，不建键、不续接）。
+ */
+function seatLineageKeyMaterial({ agent, roleId }) {
+  if (!agent) return null;
+  const fp = laneFingerprint({
+    backend: agent.backend,
+    modelId: agent.model?.id ?? null,
+    providerID: agent.model?.providerID ?? null,
+    // 决定 0106：providerKey 维恒为 null（provider 通道退役）。
+    providerKey: null,
+  });
+  const roleSource = roleId
+    ? `config/roles/${roleId}.md`
+    : (agent.systemPrompt || null);
+  let roleSha256 = "none";
+  if (roleSource) {
+    try {
+      roleSha256 = roleContractSha256(loadRoleContract(roleSource));
+    } catch {
+      return null;
+    }
+  }
+  return { laneFingerprint: fp, roleSha256 };
+}
+
+/** 后端续接能力事实（只读能力声明，不按运行时名分支）。 */
+function consultBackendFacts(backend) {
+  if (!backend) return null;
+  let unavailableReason = null;
+  try {
+    const r = typeof backend.sessionReuseUnavailableReason === "function"
+      ? backend.sessionReuseUnavailableReason({ resolvedCredentials: {} })
+      : null;
+    if (typeof r === "string" && r.length > 0) unavailableReason = r;
+  } catch {
+    unavailableReason = "capability_probe_failed";
+  }
+  return {
+    supportsSessionReuse: backend.supportsSessionReuse === true,
+    unavailableReason,
+    canResume: typeof backend.canResumeWithRecoveredSessionId === "function"
+      ? (sessionId) => backend.canResumeWithRecoveredSessionId(sessionId)
+      : null,
+  };
+}
+
 // ===== 编排 =====
 
 // 决定 0095：consult 的 CLI 等待域显式写死，不再引用 RUN_WAIT_*——run_wait 的
@@ -684,6 +782,22 @@ export async function runConsult({
   // 注入夹具，测试不读真实画像）。
   laneRulesFn = buildLaneRules,
   laneFactsLineFn = laneFactsLine,
+  // 第 163 批（TD-371）：会审席 provider 会话谱系（consult_lineage）的接线面。
+  // `workspaceRoot` = 已证明的会审目标根（MCP 用 expectedWorkspaceRoot；CLI 用
+  // 解析后的目标 cwd）。缺席 = 无法建键/建克隆：每席按具名原因降级为旧行为。
+  workspaceRoot,
+  // 显式 fresh：开新支（新 provider 会话），之后 follows 这场会审接这条支。
+  fresh = false,
+  // 本轮目标 SHA 的读取缝（缺省 git rev-parse HEAD；测试注入）。
+  frozenHeadFn = defaultFrozenHeadFn,
+  // 与会审席 runId 生成/后端能力探测的注入缝（测试用；缺省生产实现）。
+  runIdFn = () => generateConsultSeatRunId(nowFn()),
+  backendForFn = defaultBackendFor,
+  // 谱系槽存储注入缝（缺省真实 .consult-lineage；测试注入）。
+  lineageStore,
+  // 谱系克隆的建立/更新注入缝（缺省真实 git 原语；测试注入，夹具不需要真仓）。
+  ensureCloneFn = ensureConsultLineageClone,
+  updateCloneFn = updateConsultLineageClone,
 }) {
   if (!Array.isArray(seats) || seats.length === 0) {
     throw new Error("runConsult: seats is required (at least one seat)");
@@ -766,6 +880,49 @@ export async function runConsult({
   );
   const roundFacts = consultRoundFacts(round);
   if (roundFacts.roundAdvisory) advisorySink(roundFacts.roundAdvisory);
+
+  // 第 163 批：被跟那场的组记录（父轮 = 记录里同名席位的 runId；谱系根也取它）。
+  // resolveNewConsultRound 已保证 follows 可读；这里读第二遍只为取席位映射与
+  // 冻结 SHA 事实（记录很小；读不出按无父轮处理，不阻断会审）。
+  let followedRecord = null;
+  if (followsId) {
+    try {
+      followedRecord = (await loadConsultRecordWithFallback({
+        consultId: followsId, consultsDir: resolvedConsultsDir, fallbackConsultsDir, readFileFn, sleepFn,
+      })).record;
+    } catch { followedRecord = null; }
+  }
+
+  // 第 163 批：会审开始时冻结本轮目标 SHA（源工作区 HEAD），整场会审所有席位共用；
+  // 退回新会话的席位也一样。冻结失败/没有工作区 → 每席按具名原因降级为旧行为。
+  let targetSha = null;
+  let lineageOffReason = null;
+  if (typeof workspaceRoot === "string" && workspaceRoot.length > 0) {
+    try {
+      const head = frozenHeadFn(workspaceRoot);
+      if (isConsultTargetSha(head)) targetSha = head;
+      else lineageOffReason = "frozen_head_unavailable";
+    } catch {
+      lineageOffReason = "frozen_head_unavailable";
+    }
+  } else {
+    lineageOffReason = "workspace_unresolved";
+  }
+  const lineageRequested = typeof workspaceRoot === "string" && workspaceRoot.length > 0;
+  const lineageActive = targetSha !== null;
+  const rootConsultId = isValidConsultId(followedRecord?.rootConsultId)
+    ? followedRecord.rootConsultId
+    : (followsId ?? consultId);
+  const lineageStoreForSeats = lineageStore ?? createConsultLineageStore(resolvedRunDir);
+  const parentSeatRunIdOf = (agentId) => {
+    const seatsDoc = Array.isArray(followedRecord?.seats) ? followedRecord.seats : [];
+    const parentSeat = seatsDoc.find((s) => s && s.agentId === agentId);
+    return typeof parentSeat?.runId === "string" && parentSeat.runId.length > 0 ? parentSeat.runId : null;
+  };
+  const parentRoundOfLineage = Number.isInteger(followedRecord?.round) && followedRecord.round >= 1
+    ? followedRecord.round
+    : Math.max(1, round - 1);
+  const parentTargetShaOf = isConsultTargetSha(followedRecord?.targetSha) ? followedRecord.targetSha : null;
 
   const startNow = nowFn();
 
@@ -871,6 +1028,8 @@ export async function runConsult({
     // 固定会审合同后缀（含决定 0128 第 2 条"声明即合同"的结论字段格式段）见
     // buildConsultSeatPrompt——读侧（Owner 看板任务书）按同一个构造剥离。
     const prompt = buildConsultSeatPrompt(seatBody, declaredFields);
+    // 第 163 批：本席的 provider 会话谱系路由状态（catch 里也要能撤回认领）。
+    let seatLineage = null;
     try {
       // 派发目标取扇出前的那次解析（seatTargets），与身份事实同源。
       const { dispatchAgentId, policy } = seatTargets.get(seat.agentId);
@@ -890,6 +1049,172 @@ export async function runConsult({
         if (seatFacts) advisorySink(seatFacts);
       }
       const seatPolicy = seatPolicies.get(seat.agentId);
+
+      // 第 163 批：本席的 provider 会话谱系路由（键材料 → 认领 → 克隆核验）。
+      // lineageActive=false 时完全走改前路径（dispatch 入参不多一个键）。
+      if (lineageActive) {
+        let agent = null;
+        try { agent = registry ? registry.getAgent(dispatchAgentId) : null; } catch { agent = null; }
+        const material = seatLineageKeyMaterial({ agent, roleId: seatPolicy?.roleId ?? null });
+        let backendFacts = null;
+        try { backendFacts = agent ? consultBackendFacts(backendForFn(agent)) : null; } catch { backendFacts = null; }
+        if (!agent || !material || !backendFacts) {
+          seatLineage = { disabled: true, reason: "identity_unresolved" };
+        } else {
+          const base = {
+            rootConsultId, workspace: workspaceRoot, agentId: seat.agentId, seatAgentId: seat.agentId, ...material,
+          };
+          const seatRunId = runIdFn();
+          const parentRunId = parentSeatRunIdOf(seat.agentId);
+          let route;
+          try {
+            route = await resolveConsultSeatTurn({
+              runDir: resolvedRunDir,
+              ...base,
+              consultId,
+              round,
+              runId: seatRunId,
+              parentRunId,
+              parentConsultId: followsId ?? null,
+              parentRound: parentRoundOfLineage,
+              parentTargetSha: parentTargetShaOf,
+              fresh,
+              backend: backendFacts,
+              store: lineageStoreForSeats,
+              now: nowFn(),
+              readTranscriptFn,
+            });
+          } catch {
+            // 槽存储/锁失败：不当成会审失败——本席降级为旧行为，原因如实。
+            route = null;
+          }
+          seatLineage = route
+            ? { base, seatRunId, route }
+            : { disabled: true, reason: "slot_unusable" };
+        }
+      }
+
+      // 认领/路由确定但不起进程的三种（busy / parent_superseded / resume_uncertain）：
+      // 不自动重发，记事实交 Lead 决定。
+      if (seatLineage && !seatLineage.disabled
+        && (seatLineage.route.kind === "busy"
+          || seatLineage.route.kind === "parent_superseded"
+          || seatLineage.route.kind === "resume_uncertain")) {
+        const kind = seatLineage.route.kind;
+        dispatchStates.push({
+          agentId: seat.agentId,
+          runId: null,
+          accepted: false,
+          runState: "not_dispatched",
+          route: kind,
+          routeReason: seatLineage.route.reason ?? null,
+          providerSessionRelation: null,
+          dispatchError: CONSULT_ROUTE_NOT_DISPATCHED_TEXT[kind],
+        });
+        continue;
+      }
+
+      // 起进程的三种（resumed / first / fresh）：先备克隆，再按路由派发。
+      let routing = seatLineage && !seatLineage.disabled ? seatLineage.route.routing : null;
+      let routeKind = seatLineage && !seatLineage.disabled ? seatLineage.route.kind : null;
+      let resumeOff = seatLineage && !seatLineage.disabled
+        ? (seatLineage.route.resumeOff ?? null)
+        : { reason: seatLineage?.reason ?? lineageOffReason ?? "slot_unusable" };
+      let clone = null;
+      let cloneUpdateReason = null;
+      if (seatLineage && !seatLineage.disabled) {
+        if (routeKind === "resumed") {
+          let updated;
+          try {
+            updated = await updateCloneFn({
+              workspace: workspaceRoot,
+              clonePath: seatLineage.route.clone?.path,
+              cloneBranch: seatLineage.route.clone?.branch,
+              targetSha,
+              slotClone: seatLineage.route.clone,
+              parent: seatLineage.route.parentFacts,
+            });
+          } catch {
+            updated = { ok: false, reason: "missing_clone" };
+          }
+          if (updated.ok) clone = updated; else cloneUpdateReason = updated.reason;
+        } else {
+          let created;
+          try {
+            created = await ensureCloneFn({
+              workspace: workspaceRoot,
+              keyHash: seatLineage.route.keyHash,
+              branch: seatLineage.route.branch,
+              targetSha,
+            });
+          } catch {
+            created = { ok: false, reason: "missing_clone" };
+          }
+          if (created.ok) clone = created; else cloneUpdateReason = created.reason;
+        }
+        // 续接前核验失败：保留原目录，在新路径按首轮派发（新支），回执写原因。
+        if (!clone && routeKind === "resumed") {
+          cloneUpdateReason = cloneUpdateReason ?? "missing_clone";
+          let switched = null;
+          try {
+            switched = await switchConsultSeatToFresh({
+              runDir: resolvedRunDir,
+              claim: seatLineage.route.claim,
+              base: seatLineage.base,
+              reason: "clone_unusable",
+              store: lineageStoreForSeats,
+              now: nowFn(),
+            });
+          } catch { switched = null; }
+          if (switched) {
+            routing = switched.routing;
+            routeKind = "fresh";
+            resumeOff = { reason: "clone_unusable" };
+            try {
+              const createdFresh = await ensureCloneFn({
+                workspace: workspaceRoot,
+                keyHash: seatLineage.route.keyHash,
+                branch: switched.branch,
+                targetSha,
+              });
+              if (createdFresh.ok) clone = createdFresh;
+            } catch { /* 新支也建不出：下一段按无克隆降级 */ }
+          } else {
+            // 槽已不属本轮（别的认领先到）：不覆盖，降级为无路由的只读派发。
+            routing = null;
+            routeKind = "first";
+            resumeOff = { reason: "clone_unusable" };
+          }
+        }
+        // 首轮/新支也建不出克隆：不续接、不冒充克隆——退回普通只读派发（运行期
+        // 的既有 ephemeral 私有克隆照旧），回执写明原因。
+        if (!clone && routeKind !== "resumed" && routing) {
+          routing = null;
+          resumeOff = { reason: "clone_unusable" };
+          cloneUpdateReason = cloneUpdateReason ?? "missing_clone";
+        }
+        if (clone && routing) {
+          try {
+            await attachConsultSeatClone({
+              runDir: resolvedRunDir,
+              claim: seatLineage.route.claim,
+              clone: { path: clone.path, branch: clone.branch, runId: seatLineage.seatRunId },
+              store: lineageStoreForSeats,
+            });
+          } catch { /* 槽写不进：路由本身仍可用（下一轮会按无克隆/新支处理） */ }
+        }
+      }
+
+      // 续接轮的提示结构（单一新消息）：只读合同重述 + 两版 SHA + 本轮简报/视角。
+      // 不重发旧简报与旧答复；模型/推理档位/工具配置由派发面保持与首轮一致。
+      const seatPrompt = routing?.turn === "resume"
+        ? buildConsultResumePrompt({
+          previousSha: parentTargetShaOf,
+          currentSha: targetSha,
+          body: prompt,
+        })
+        : prompt;
+
       const result = await dispatchFn({
         agentId: dispatchAgentId,
         // 决定 0114 修订：会审别名席位按“车道 + 别名角色”执行——`--lane/--role`
@@ -899,7 +1224,7 @@ export async function runConsult({
           ? { resolvedRole: seatPolicy.roleId, resolvedRoleId: seatPolicy.roleId }
           : {}),
         ...(seatPolicy?.resolvedTarget?.source === "alias" ? { resolvedFrom: "alias" } : {}),
-        prompt,
+        prompt: seatPrompt,
         registryPath: resolvedRegistry,
         // 席位派发用本服务本次读取的那份车道表（身份识别与扇出同一份，
         // 不再透传调用方的可选参数去重读）。
@@ -907,6 +1232,12 @@ export async function runConsult({
         runDir: resolvedRunDir,
         cwd,
         readOnly: true,
+        // 第 163 批：谱系路由（server-owned 内部信封；provider-neutral）+ 谱系
+        // 克隆的复用工作树 + 本轮冻结 SHA（既有 frozenGitHead 通道）。
+        ...(seatLineage && !seatLineage.disabled ? { runId: seatLineage.seatRunId } : {}),
+        ...(routing ? { consultLineageRouting: routing } : {}),
+        ...(clone ? { reuseWorktree: { path: clone.path, branch: clone.branch } } : {}),
+        ...(targetSha ? { frozenGitHead: targetSha } : {}),
         // 决定 0131 §5：会审席的任务类型在派发时固化进 run.started.taskType——有被审
         // run 是交付会审，否则是方案会审。条件与组记录写 reviewedRunId 的那一条同一。
         taskType: typeof reviewedRunId === "string" && reviewedRunId.length > 0
@@ -916,10 +1247,58 @@ export async function runConsult({
         // 与 commands/run.js 后台派发同款语义）。
         leadSession: randomUUID(),
       });
-      dispatchStates.push({ agentId: seat.agentId, runId: result?.runId ?? null, accepted: result?.accepted === true });
+      const accepted = result?.accepted === true;
+      const dispatchedRunId = result?.runId ?? null;
+      if (!accepted || dispatchedRunId === null) {
+        // 派发未成立：撤回本轮认领（恢复父轮的槽事实，不吞掉别人更新的认领）。
+        if (seatLineage && !seatLineage.disabled) {
+          try {
+            await releaseConsultSeatClaim({
+              runDir: resolvedRunDir, claim: seatLineage.route.claim, store: lineageStoreForSeats,
+            });
+          } catch { /* 撤回尽力而为 */ }
+        }
+      }
+      // resumedFrom 只在后端确实接回同一个 provider 会话后写：路由是 turn:resume
+      // （claude-code 编译同一固定 opaque UUID；转录绑定后端由 spawn 权威按
+      // priorRunId 取回并校验），且派发被受理、克隆已核验。绝不拿进程号比较。
+      const resumed = routeKind === "resumed" && routing?.turn === "resume" && accepted && clone !== null;
+      dispatchStates.push({
+        agentId: seat.agentId,
+        runId: dispatchedRunId,
+        accepted,
+        route: routeKind,
+        ...(resumed && seatLineage?.route?.parent
+          ? {
+            resumedFrom: {
+              runId: seatLineage.route.parent.runId,
+              consultId: seatLineage.route.parent.consultId,
+              round: seatLineage.route.parent.round,
+            },
+          }
+          : {}),
+        ...(resumeOff && !resumed && (lineageActive || lineageRequested) ? { resumeOff } : {}),
+        ...(cloneUpdateReason ? { cloneUpdateReason } : {}),
+        // 席位之间仍互相看不到；本席可能复用了自己的历史。
+        providerSessionRelation: resumed ? "resumed_own" : (lineageActive ? "fresh" : null),
+      });
     } catch (error) {
+      // 派发抛错：撤回本轮认领（若认领已成立），槽恢复成父轮的条目。
+      if (seatLineage && !seatLineage.disabled) {
+        try {
+          await releaseConsultSeatClaim({
+            runDir: resolvedRunDir, claim: seatLineage.route.claim, store: lineageStoreForSeats,
+          });
+        } catch { /* 撤回尽力而为 */ }
+      }
       // 取原因时就按脱敏→控制字符→限长加工（第 96 批）——后面所有面只用这个值。
-      dispatchStates.push({ agentId: seat.agentId, runId: null, accepted: false, dispatchError: prepareDispatchError(error, env) });
+      dispatchStates.push({
+        agentId: seat.agentId,
+        runId: null,
+        accepted: false,
+        providerSessionRelation: lineageActive || lineageRequested ? "fresh" : null,
+        dispatchError: prepareDispatchError(error, env),
+      });
     }
   }
 
@@ -935,6 +1314,8 @@ export async function runConsult({
     ...(label != null ? { label } : {}),
     round,
     ...(followsId ? { follows: followsId } : {}),
+    ...(rootConsultId !== consultId ? { rootConsultId } : {}),
+    ...(targetSha ? { targetSha } : {}),
     ...(lineageRoot !== undefined ? { lineageRoot } : {}),
     ...(roundMayBeLow ? { roundMayBeLow: true } : {}),
     brief: { path: briefPath ? resolve(briefPath) : null, sha256: briefSha256 },
@@ -945,12 +1326,24 @@ export async function runConsult({
     seats: seats.map((seat, i) => ({
       agentId: seat.agentId,
       runId: dispatchStates[i].runId,
-      runState: dispatchStates[i].runId === null ? "dispatch_failed" : "pending",
+      runState: dispatchStates[i].runState
+        ?? (dispatchStates[i].runId === null ? "dispatch_failed" : "pending"),
       formatState: "empty",
       backend: runtimeFacts[i].backend,
       provider: runtimeFacts[i].provider,
       ...(typeof seat.perspectiveText === "string" && seat.perspectiveText.length > 0
         ? { perspectiveSnippet: seat.perspectiveText }
+        : {}),
+      // 第 163 批：路由事实（resumedFrom 只在受理的续接后写；resumeOff 只在新开会话时写）。
+      ...(dispatchStates[i].route ? { route: dispatchStates[i].route } : {}),
+      ...(dispatchStates[i].routeReason ? { routeReason: dispatchStates[i].routeReason } : {}),
+      ...(dispatchStates[i].resumedFrom ? { resumedFrom: dispatchStates[i].resumedFrom } : {}),
+      ...(dispatchStates[i].resumeOff ? { resumeOff: dispatchStates[i].resumeOff } : {}),
+      ...(dispatchStates[i].cloneUpdateReason
+        ? { cloneUpdateReason: dispatchStates[i].cloneUpdateReason }
+        : {}),
+      ...(typeof dispatchStates[i].providerSessionRelation === "string"
+        ? { providerSessionRelation: dispatchStates[i].providerSessionRelation }
         : {}),
       // 派发未成立（runId:null）的席位存加工后的原因；有 runId 的席位不带。
       ...(dispatchStates[i].runId === null && dispatchStates[i].dispatchError
@@ -1008,7 +1401,9 @@ export async function runConsult({
     let budgetExpired = false;
     let observation = null;
     if (dispatchState.runId === null) {
-      runState = "dispatch_failed"; // 派发即拒（零 transcript）——观察事实
+      // 派发即拒（零 transcript）——观察事实。第 163 批：路由决定不派发的三种
+      // （busy / parent_superseded / resume_uncertain）如实标 not_dispatched。
+      runState = dispatchState.runState ?? "dispatch_failed";
     } else {
       try {
         observation = await observeSeatRun({ runId: dispatchState.runId, runDir: resolvedRunDir, readTranscriptFn, env });
@@ -1044,6 +1439,16 @@ export async function runConsult({
         : {}),
       budgetExpired,
       ...(fileWrittenCount !== null ? { readOnlyViolation: { verdict: "FAIL", fileWrittenCount } } : {}),
+      // 第 163 批：路由事实随席位结果携带（回执与记录同源；resumedFrom 只在
+      // 后端确实接回同一 provider 会话后写）。
+      ...(dispatchState.route ? { route: dispatchState.route } : {}),
+      ...(dispatchState.routeReason ? { routeReason: dispatchState.routeReason } : {}),
+      ...(dispatchState.resumedFrom ? { resumedFrom: dispatchState.resumedFrom } : {}),
+      ...(dispatchState.resumeOff ? { resumeOff: dispatchState.resumeOff } : {}),
+      ...(dispatchState.cloneUpdateReason ? { cloneUpdateReason: dispatchState.cloneUpdateReason } : {}),
+      ...(typeof dispatchState.providerSessionRelation === "string"
+        ? { providerSessionRelation: dispatchState.providerSessionRelation }
+        : {}),
       // result 层字段（不进组记录；dispatchError 例外——派发未成立席位的
       // 原因也进组记录，见下方 record.seats 的同名展开）：
       attribution,
@@ -1078,6 +1483,8 @@ export async function runConsult({
     ...(label != null ? { label } : {}),
     round,
     ...(followsId ? { follows: followsId } : {}),
+    ...(rootConsultId !== consultId ? { rootConsultId } : {}),
+    ...(targetSha ? { targetSha } : {}),
     ...(lineageRoot !== undefined ? { lineageRoot } : {}),
     ...(roundMayBeLow ? { roundMayBeLow: true } : {}),
     brief: { path: briefPath ? resolve(briefPath) : null, sha256: briefSha256 },
@@ -1094,6 +1501,13 @@ export async function runConsult({
       provider: s.provider,
       ...(s.perspectiveSnippet ? { perspectiveSnippet: s.perspectiveSnippet } : {}),
       ...(s.budgetExpired ? { budgetExpired: true } : {}),
+      // 第 163 批：路由事实随记录持久（读取模式经记录回放同一份）。
+      ...(s.route ? { route: s.route } : {}),
+      ...(s.routeReason ? { routeReason: s.routeReason } : {}),
+      ...(s.resumedFrom ? { resumedFrom: s.resumedFrom } : {}),
+      ...(s.resumeOff ? { resumeOff: s.resumeOff } : {}),
+      ...(s.cloneUpdateReason ? { cloneUpdateReason: s.cloneUpdateReason } : {}),
+      ...(s.providerSessionRelation ? { providerSessionRelation: s.providerSessionRelation } : {}),
       // 派发未成立（runId:null）的席位存加工后的原因；有 runId 的席位不带。
       ...(s.runId === null && s.dispatchError ? { dispatchError: s.dispatchError } : {}),
     })),
@@ -1115,6 +1529,7 @@ export async function runConsult({
     await rmFn(tempPath, { force: true }).catch(() => {});
   }
 
+  const anyResumed = seatResults.some((s) => s.providerSessionRelation === "resumed_own");
   return {
     consultId,
     recordPath,
@@ -1122,6 +1537,8 @@ export async function runConsult({
     ...roundFacts,
     // 第 156 批：label（与记录同一份）与 laneRules（创建时点快照，不持久）。
     ...(label != null ? { label } : {}),
+    ...(rootConsultId !== consultId ? { rootConsultId } : {}),
+    ...(targetSha ? { targetSha } : {}),
     laneRules,
     questions,
     brief: record.brief,
@@ -1135,8 +1552,11 @@ export async function runConsult({
       authorInSeats,
       reviewedAgentId,
       ...(typeof reviewedRunId === "string" && reviewedRunId.length > 0 ? { reviewedRunId } : {}),
-      // 三块砖③会话独立性：provider 会话号不在现有投影面——如实"未提供"，不伪造。
-      sessionIndependence: "未提供",
+      // 三块砖③会话独立性：第 163 批起按席位如实——席位之间仍互相看不到；复用
+      // 自己历史的席位见 providerSessionRelation=resumed_own（可能受上轮结论影响）。
+      sessionIndependence: lineageActive
+        ? (anyResumed ? SESSION_INDEPENDENCE_LINEAGE_TEXT : SESSION_INDEPENDENCE_FRESH_TEXT)
+        : "未提供",
     },
   };
 }
@@ -1395,6 +1815,13 @@ export async function rerenderConsultFromRecord({
       // 组记录里派发未成立席位的原因（写入侧已按脱敏→控制字符→限长加工，
       // 读取只做类型检查——字符串才带，不再二次加工；旧记录按缺席）。
       ...(typeof seat.dispatchError === "string" ? { dispatchError: seat.dispatchError } : {}),
+      // 第 163 批：路由事实经记录回放（旧记录没有这些字段 → 键缺省，不重算）。
+      ...(typeof seat.route === "string" ? { route: seat.route } : {}),
+      ...(typeof seat.routeReason === "string" ? { routeReason: seat.routeReason } : {}),
+      ...(seat.resumedFrom && typeof seat.resumedFrom === "object"
+        ? { resumedFrom: seat.resumedFrom } : {}),
+      ...(seat.resumeOff && typeof seat.resumeOff === "object" ? { resumeOff: seat.resumeOff } : {}),
+      ...(typeof seat.cloneUpdateReason === "string" ? { cloneUpdateReason: seat.cloneUpdateReason } : {}),
       ...(fileWrittenCount !== null ? { readOnlyViolation: { verdict: "FAIL", fileWrittenCount } } : {}),
       attribution,
       ...(observation ? { finalText: observation.finalText } : {}),
@@ -1451,6 +1878,13 @@ export async function rerenderConsultFromRecord({
       seat.modelRelation = r.modelRelation;
       seat.providerSessionRelation = r.providerSessionRelation;
     }
+    // 第 163 批：记录里写了的会话关联是当时如实写下的路由事实——读取不重算
+    // （runId 为 null 的席位没有转录可供重算，也不能把 resumed_own 抹成 unknown）。
+    const recorded = (record.seats ?? []).find((s) => s && s.agentId === seat.agentId);
+    if (typeof recorded?.providerSessionRelation === "string"
+      && ["resumed_own", "fresh", "unknown"].includes(recorded.providerSessionRelation)) {
+      seat.providerSessionRelation = recorded.providerSessionRelation;
+    }
   }
 
   // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。第 3 轮起
@@ -1464,6 +1898,9 @@ export async function rerenderConsultFromRecord({
     recordPath: join(consultsDir, `${record.consultId}.json`),
     record,
     ...roundFacts,
+    ...(isValidConsultId(record.rootConsultId) && record.rootConsultId !== record.consultId
+      ? { rootConsultId: record.rootConsultId } : {}),
+    ...(isConsultTargetSha(record.targetSha) ? { targetSha: record.targetSha } : {}),
     // 第 156 批：读取模式经记录回放 label（旧记录没有该字段 → 键缺省，不重算——
     // 任务书原文不在记录里，重算只会得到 consultId 回退形，不如如实缺省）。
     // 修正一：记录可能被外部改坏/跨版本——只有 ≤上限 的非空字符串才回放。
@@ -1485,7 +1922,12 @@ export async function rerenderConsultFromRecord({
       authorLaneInSeats: relations.authorLaneInSeats,
       reviewedAgentId,
       ...(record.reviewedRunId ? { reviewedRunId: record.reviewedRunId } : {}),
-      sessionIndependence: "未提供",
+      // 第 163 批：记录里写下的路由事实决定这句话（旧记录仍是"未提供"）。
+      sessionIndependence: (record.seats ?? []).some((s) => typeof s?.route === "string")
+        ? ((record.seats ?? []).some((s) => s?.providerSessionRelation === "resumed_own")
+          ? SESSION_INDEPENDENCE_LINEAGE_TEXT
+          : SESSION_INDEPENDENCE_FRESH_TEXT)
+        : "未提供",
     },
   };
 }
@@ -1645,7 +2087,15 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
   if (!result || typeof result !== "object") throw new Error("projectConsultReceipt: result object required");
   if (typeof pageMeasure !== "function") throw new Error("projectConsultReceipt: pageMeasure(seat, repr) is required");
   const seats = (result.seats ?? []).map((seat) => {
-    const { finalText, attribution, backend, provider, perspectiveSnippet, ...rest } = seat;
+    // 第 163 批：route/routeReason/cloneUpdateReason 是记录/CLI 面的路由事实（回执
+    // schema 只带 resumedFrom/resumeOff/providerSessionRelation——工具面字节帽冻结，
+    // 不新增无合同字段）；未派发席位的固定 dispatchError 文案已标明 busy/superseded/
+    // uncertain 哪一种。
+    const {
+      finalText, attribution, backend, provider, perspectiveSnippet,
+      route, routeReason, cloneUpdateReason, ...rest
+    } = seat;
+    void route; void routeReason; void cloneUpdateReason;
     const text = typeof finalText === "string" ? finalText : "";
     let pages = 0;
     if (text.length > 0) {
@@ -1678,6 +2128,8 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     recordPath: result.recordPath,
     // 第 155 批：第 3 轮起（result 带了才有）回执携带 round 与提醒原文；第 1、2 轮不带。
     ...(typeof result.roundAdvisory === "string" ? { round: result.round, roundAdvisory: result.roundAdvisory } : {}),
+    // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；记录/读取同源）。
+    ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),
     ...(isUsableLabel(result.label) ? { label: result.label } : {}),
     ...(laneRulesValue != null ? { laneRules: laneRulesValue } : {}),
     questions: result.questions,

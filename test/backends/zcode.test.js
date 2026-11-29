@@ -4076,6 +4076,32 @@ test("zcode ⑨: resume 轮不 create，先 session/resume 装载 → setModel �
   child.kill();
 });
 
+test("第 163 批：consult_lineage 续接走同一条 session/resume 通道（次序与参数不变）", async () => {
+  const prior = "sess_prior_consult_1";
+  const { peer, handle, child } = await runScenario({
+    task: {
+      prompt: "continue",
+      sessionReuse: {
+        mode: "consult_lineage",
+        turn: "resume",
+        opaqueUuid: "11111111-1111-4111-8111-111111111111",
+        priorRunId: "run_20261129160000000abcde",
+      },
+      priorProviderSessionId: prior,
+    },
+    peerOptions: {
+      messages: (n) => (n <= 1
+        ? RESUME_HISTORY
+        : [...RESUME_HISTORY, userMsg("continue"), assistantMsg("answer")]),
+    },
+  });
+  assert.equal(peer.framesOf("session/create").length, 0, "resume 轮绝不 create");
+  assert.deepEqual(peer.framesOf("session/resume")[0].params, { sessionId: prior },
+    "consult_lineage 同样以 session/resume {sessionId} 装载前任会话");
+  assert.ok(peer.framesOf("session/send")[0].params.sessionId === prior, "send 作用于前任会话");
+  assert.equal(handle.backendSessionId, prior);
+  child.kill();
+});
 test("zcode ⑨b: resume 轮 prior id 缺失/占位 → 派发前拒绝（spawn + preflight 双拒绝点）", async () => {
   const child = makeFakeChild();
   const spawnCalls = [];

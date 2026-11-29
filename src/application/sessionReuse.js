@@ -75,7 +75,7 @@ export const SESSION_REUSE_TURNS = Object.freeze(["first", "resume"]);
  * flags (--session-id / --resume) via the capability gate; the mode only
  * selects the opaque-uuid keyspace.
  */
-export const SESSION_ROUTING_MODES = Object.freeze(["lead_workspace", "run_lineage"]);
+export const SESSION_ROUTING_MODES = Object.freeze(["lead_workspace", "run_lineage", "consult_lineage"]);
 
 // Conservative runId component validator (mirrors delivery.isValidRunId without
 // importing delivery.js — keeps this module's dependency contract intact).
@@ -106,7 +106,8 @@ export function isValidSessionReuseMode(value) {
  *     session id itself NEVER travels in the envelope/argv; it is recovered at
  *     runner time from the transcript SSOT via resolvePriorProviderSessionId.
  * mode must be a member of SESSION_ROUTING_MODES (lead_workspace policy OR
- * run_lineage continuation routing). Any extra/missing key, unknown mode, bad
+ * run_lineage continuation routing OR consult_lineage council-seat routing,
+ * whose key derivation lives in consultLineage.js). Any extra/missing key, unknown mode, bad
  * turn, non-uuid, or a resume without a valid priorRunId throws the fixed-shape
  * error.
  *
@@ -166,7 +167,7 @@ const LOCK_POLL_MS = 5;
  * @param {string} p
  * @returns {string}
  */
-function canonicalizeWorkspacePath(p) {
+export function canonicalizeWorkspacePath(p) {
   if (typeof p !== "string" || p.length === 0) return p;
   let n = p.replace(/\\/g, "/").replace(/\/+/g, "/");
   if (n.length > 1 && n.endsWith("/")) n = n.slice(0, -1);

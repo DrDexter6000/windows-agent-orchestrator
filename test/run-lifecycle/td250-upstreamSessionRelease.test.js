@@ -135,6 +135,24 @@ test("TD-250 A1 门1: sessionReuse routing 在场 → skipped{reason:routing}，
   cleanupDir(dir);
 });
 
+test("第 163 批：consult_lineage 路由的会审席 run 收尾不删上游会话（kimi-web 续接轮 cwd/会话都还活着）", async () => {
+  const backend = makeFakeBackend();
+  const { run, dir } = makeRun({
+    backend,
+    initialState: "completed",
+    sessionReuse: {
+      mode: "consult_lineage",
+      opaqueUuid: "11111111-1111-4111-8111-111111111111",
+      turn: "resume",
+      priorRunId: "run_prior_round",
+    },
+  });
+  await run._runCleanup();
+  assert.equal(backend.calls.length, 0, "会审谱系路由在场 → 不比普通 completed 路径删上游会话");
+  const events = readEvents(dir).filter((e) => RELEASE_EVENT_TYPES.includes(e.type));
+  assert.deepEqual(events.map((e) => [e.type, e.reason]), [["run.upstream_session_delete_skipped", "routing"]]);
+  cleanupDir(dir);
+});
 test("TD-250 A1 门2: state=failed → skipped{reason:not_completed}（failed 会话保留给迟到收取）", async () => {
   const backend = makeFakeBackend();
   const { run, dir } = makeRun({ backend, initialState: "failed" });

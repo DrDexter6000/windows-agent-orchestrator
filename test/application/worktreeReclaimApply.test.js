@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -2318,4 +2318,70 @@ test("apply：批准后树目录被外部删除（登记残留）→ 那棵树�
   assert.equal(exitCodeSeen, 1, "发现 stale 登记必须以非零退出码结束");
   assert.ok(errors.some((l) => l.includes("目录缺失的在册登记")), "stderr 应说明 stale 登记");
   assert.ok(!logs.some((l) => l.trim().startsWith("[worktree reclaim] 完成")), "有异常面时不得打印完成");
+});
+
+// ============================================================================
+// 第 163 批（TD-371）：会审谱系克隆的 apply 面
+//   - 计划里的 reclaim 项在 apply 时：同一把槽锁下重核 → 槽标 retired → 删目录；
+//   - 24h 内的 keep 项原样保留（零删除）。
+// ============================================================================
+
+import { CONSULT_LINEAGE_REUSE_MAX_AGE_MS } from "../../src/application/consultLineage.js";
+
+function seedConsultSlot(runDir, { keyHash, clonePath, runId, updatedAt }) {
+  const dir = join(runDir, ".consult-lineage");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${keyHash}.json`), JSON.stringify({
+    rootConsultId: "consult_root_lineage",
+    branch: 1,
+    runId,
+    consultId: "consult_round_1",
+    round: 1,
+    updatedAt,
+    state: "active",
+    clone: { path: clonePath, branch: `wao/${basename(clonePath)}`, runId },
+  }, null, 2), "utf8");
+}
+
+test("第 163 批：apply 先退役槽再删谱系克隆目录；24h 内的克隆保持原样", async () => {
+  const s = await scenario();
+  const realRepo = realpathSync(s.repo);
+  const name = `consult-${"b".repeat(16)}-b1`;
+  const clonePath = join(realRepo, ".wao-worktrees", name);
+  mkdirSync(join(clonePath, ".git"), { recursive: true });
+  const keyHash = "b".repeat(64);
+  s.seed("run_lineage_owner", [{ type: "run.state_change", to: "completed", reason: "done" }]);
+  seedConsultSlot(s.runDir, {
+    keyHash, clonePath, runId: "run_lineage_owner",
+    updatedAt: fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1,
+  });
+  const { result, outPath } = await s.planAndApply();
+  const plan1 = JSON.parse(readFileSync(outPath, "utf8"));
+  assert.equal(plan1.lineageClones.length, 1, "谱系面恰列这一条克隆");
+  assert.equal(plan1.lineageClones[0].action, "reclaim", "超过 24h 且席位终态 → 回收项");
+  assert.equal(plan1.lineageClones[0].reason, "idle");
+  const item = result.results.find((r) => r.action === "remove_lineage_clone");
+  assert.ok(item, `apply 结果应含谱系克隆项：${JSON.stringify(result.results)}`);
+  assert.equal(item.outcome, "removed");
+  assert.equal(existsSync(clonePath), false, "目录被删");
+  const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${keyHash}.json`), "utf8"));
+  assert.equal(slot.state, "retired", "先标退役再删目录（可重试）");
+
+  // 24h 内用过：计划 keep，apply 保留目录。
+  const recentName = `consult-${"c".repeat(16)}-b1`;
+  const recentPath = join(realRepo, ".wao-worktrees", recentName);
+  mkdirSync(join(recentPath, ".git"), { recursive: true });
+  seedConsultSlot(s.runDir, {
+    keyHash: "c".repeat(64), clonePath: recentPath, runId: "run_lineage_owner",
+    updatedAt: fixedNow() - 1000,
+  });
+  const second = await s.planAndApply();
+  const secondPlan = JSON.parse(readFileSync(second.outPath, "utf8"));
+  const recentItem = secondPlan.lineageClones.find((i) => i.cloneName === recentName);
+  assert.ok(recentItem, `第二次计划应含 24h 内的谱系克隆：${JSON.stringify(secondPlan.lineageClones)}`);
+  assert.equal(recentItem.action, "keep");
+  assert.equal(recentItem.reason, "recently_used");
+  assert.ok(second.result.results.some((r) => r.action === "keep_lineage_clone"),
+    `24h 内进 keep 项：${JSON.stringify(second.result.results)}`);
+  assert.equal(existsSync(recentPath), true, "24h 内的谱系克隆不删");
 });

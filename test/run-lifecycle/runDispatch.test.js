@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execSync } from "node:child_process";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
-import { dispatchRun, PROVIDER_SESSION_ROUTING } from "../../src/application/runDispatch.js";
+import { dispatchRun, PROVIDER_SESSION_ROUTING, ModelOverrideConflictError } from "../../src/application/runDispatch.js";
 import { getRunDelivery } from "../../src/application/runDelivery.js";
 
 // ===== Helpers =====
@@ -1101,4 +1101,51 @@ test("prompt handoff 超时：结束 runner，转录落 run.error(prompt_handoff
     assert.equal(events.find((e) => e.type === "run.error")?.phase, "prompt_handoff");
     assert.equal(findState(events), "failed");
   } finally { cleanupDir(dir); }
+});
+
+// ============================================================================
+// 第 163 批（TD-371）：会审席不接受 --model / --reasoning 覆盖续接
+//   —— 覆盖参数与 consult_lineage 路由互斥；具名错误在任何副作用之前。
+// ============================================================================
+
+test("第 163 批：consult_lineage 路由拒绝 modelOverride / reasoningOverride（零转录、零 spawn）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dispatch-cl163-"));
+  try {
+    initGitRepo(dir);
+    const registryPath = makeRegistry(dir, {
+      seat_a: { id: "seat_a", backend: "codex", cwd: dir, model: { id: "m" } },
+    });
+    const runDir = join(dir, "runs");
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const routing = {
+      mode: "consult_lineage",
+      opaqueUuid: "11111111-1111-4111-8111-111111111111",
+      turn: "first",
+    };
+    await assert.rejects(
+      () => dispatchRun({
+        agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir,
+        readOnly: true, consultLineageRouting: routing, modelOverride: "other-model",
+        skipCredentialCheck: true, spawnFn: fakeSpawn,
+      }),
+      (error) => error instanceof ModelOverrideConflictError
+        && error.reasonCode === "model_override_reuse_conflict"
+        && error.reuseShape === "consult_lineage"
+        && /consult_lineage/.test(error.message),
+      "模型覆盖与会审谱系续接互斥（具名错误）",
+    );
+    await assert.rejects(
+      () => dispatchRun({
+        agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir,
+        readOnly: true, consultLineageRouting: routing, reasoningOverride: "high",
+        skipCredentialCheck: true, spawnFn: fakeSpawn,
+      }),
+      /reasoningOverride is mutually exclusive with provider-session reuse \(consult_lineage\)/,
+      "推理档位覆盖同样拒绝",
+    );
+    assert.equal(calls.length, 0, "零 spawn");
+    assert.equal(existsSync(runDir) && existsSync(join(runDir, "seat_a.jsonl")), false, "零转录");
+  } finally {
+    cleanupDir(dir);
+  }
 });

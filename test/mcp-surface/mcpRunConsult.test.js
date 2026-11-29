@@ -1714,3 +1714,124 @@ test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 第 163 批（TD-371）：MCP 面的 fresh 参数与谱系回执字段
+//   - 创建模式把 fresh 与 expectedWorkspaceRoot（会审目标根）原样交给 service；
+//   - 创建回执带本轮冻结的 targetSha，每席带 resumeOff（首轮原因闭集成员）与
+//     providerSessionRelation=fresh（没有续接）；
+//   - 读取模式经记录回放 resumedFrom / providerSessionRelation（续接事实）；
+//   - 省略 fresh 时入参不多一个键（旧调用字节兼容）。
+// ============================================================================
+
+test("第 163 批 MRC-L1: create 模式透传 fresh（省略时不多键）与 expectedWorkspaceRoot 目标根", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-l1-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, ".wao", "runs", "consults");
+    // 省略 fresh：service 收到的输入没有 fresh 键（旧调用不变）。
+    let captured = null;
+    const base = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async (input) => { captured = input; throw new Error("stub after capture"); },
+    });
+    try {
+      await callConsult(base.client, { brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir });
+      assert.ok(captured, "service 被调用");
+      assert.equal(Object.hasOwn(captured, "fresh"), false, "省略 fresh = 入参不多键");
+      assert.equal(String(captured.workspaceRoot).replace(/\\/g, "/"), String(dir).replace(/\\/g, "/"),
+        "expectedWorkspaceRoot 作为会审目标根交给 service");
+    } finally {
+      await base.client.close();
+      await base.server.close();
+    }
+    // 显式 fresh:true：原样透传。
+    const fresh = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async (input) => { captured = input; throw new Error("stub after capture"); },
+    });
+    try {
+      await callConsult(fresh.client, {
+        brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir, fresh: true,
+      });
+      assert.equal(captured.fresh, true, "fresh:true → service.fresh");
+    } finally {
+      await fresh.client.close();
+      await fresh.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff/providerSessionRelation；读取模式回放 resumedFrom", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-l2-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, ".wao", "runs", "consults");
+    const { server, client } = await buildConsultClient({ dir, registryPath, runDir, consultsDir });
+    try {
+      const created = await callConsult(client, {
+        brief: BRIEF, seats: ["seat_a", "seat_b"], waitMs: 0, expectedWorkspaceRoot: dir,
+      });
+      assert.equal(created.res.isError, undefined, `create 受理失败：${errText(created.res)}`);
+      const receipt = created.res.structuredContent;
+      assert.match(receipt.targetSha, /^[0-9a-f]{40}([0-9a-f]{24})?$/, "回执写本轮冻结的目标 SHA");
+      for (const seat of receipt.seats) {
+        assert.equal(seat.providerSessionRelation, "fresh", "首轮：没有续接");
+        assert.equal(seat.providerSessionRelation, "fresh");
+        assert.ok(seat.resumeOff && typeof seat.resumeOff.reason === "string", "新开会话带 resumeOff.reason");
+        assert.equal(Object.hasOwn(seat, "resumedFrom"), false, "没续接就不写 resumedFrom");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    // 读取模式：组记录里写下的续接事实经回执回放（不重算、不抹成 unknown）。
+    const consultId = "consult_20261129170000000lineage";
+    mkdirSync(consultsDir, { recursive: true });
+    writeFileSync(join(consultsDir, `${consultId}.json`), JSON.stringify({
+      consultId,
+      createdAt: "2026-11-29T17:00:00.000Z",
+      round: 2,
+      follows: "consult_20261129160000000parent",
+      targetSha: "a".repeat(40),
+      brief: { path: null, sha256: "b".repeat(64) },
+      budgetMs: 0,
+      elapsedMs: 1,
+      questions: [{ q: 1, heading: "Q1 可行吗" }],
+      seats: [{
+        agentId: "seat_a",
+        runId: "run_recorded_resume",
+        runState: "completed",
+        formatState: "structured",
+        route: "resumed",
+        resumedFrom: { runId: "run_parent_round", consultId: "consult_20261129160000000parent", round: 1 },
+        providerSessionRelation: "resumed_own",
+      }],
+      fieldDiff: [],
+    }, null, 2), "utf8");
+    const read = await buildConsultClient({ dir, registryPath, runDir, consultsDir });
+    try {
+      const res = await callConsult(read.client, { consultId, expectedWorkspaceRoot: dir });
+      assert.equal(res.res.isError, undefined, `读取失败：${errText(res.res)}`);
+      const view = res.res.structuredContent;
+      assert.equal(view.view, "receipt");
+      assert.equal(view.targetSha, "a".repeat(40), "记录里的 targetSha 回放");
+      const seat = view.seats.find((s) => s.agentId === "seat_a");
+      assert.deepEqual(seat.resumedFrom, {
+        runId: "run_parent_round", consultId: "consult_20261129160000000parent", round: 1,
+      }, "resumedFrom 只在记录写了才有（回放同一份事实）");
+      assert.equal(seat.providerSessionRelation, "resumed_own", "providerSessionRelation 按记录回放");
+    } finally {
+      await read.client.close();
+      await read.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -2931,3 +2931,284 @@ test("SETTLE-7: --out-dir 为每个席位写完整终稿（目录不存在就建
     cleanupDir(dir);
   }
 });
+
+// ============================================================================
+// 第 163 批（TD-371）：会审席默认续接自己上一轮的 provider 会话
+// （consult_lineage 路由：键/槽/克隆/回执的事实见 consultLineage.js；本段钉
+// service 层接线——每席带路由与冻结 SHA 派发、续接轮提示结构、回执字段、
+// 接不上时的三种零派发结果、fresh 新支，以及"不带工作区时完全走旧路径"。）
+// ============================================================================
+
+import { laneFingerprint } from "../../src/application/identityProjection.js";
+import { deriveConsultLineageKeyHash } from "../../src/application/consultLineage.js";
+
+const LIN_SHA1 = "1".repeat(40);
+const LIN_SHA2 = "2".repeat(40);
+const LIN_WORKSPACE = join(tmpdir(), "wao-consult-lineage-ws");
+
+function lineageReadTranscriptFn(stateOf = () => "completed") {
+  return async (path) => {
+    const runId = basename(path, ".jsonl");
+    const state = stateOf(runId);
+    if (state === "missing") throw new Error(`ENOENT stub: ${runId}`);
+    return [
+      { type: "session.created", runId, backend: "codex", backendSessionId: `native-${runId}` },
+      { type: "run.state_change", to: state, runId, seq: 1 },
+      ...(state === "running" ? [] : [{ type: "run.stop_verified", outcome: "verified", runId, seq: 2 }]),
+      { type: "run.event", kind: "message", role: "assistant", runId, parts: [{ type: "text", text: "Q1: PASS\nQ2: A\n" }], seq: 3 },
+    ];
+  };
+}
+
+/** 谱系接线夹具：假时钟 + runId 序号 + 可选克隆桩（缺省都成功）。 */
+function lineageHarness({
+  modelId = () => "model-seat", stateOf, updateCloneFn, ensureCloneFn,
+} = {}) {
+  const calls = [];
+  const clock = makeFakeClock();
+  let seq = 0;
+  const dispatchFn = async (input) => {
+    calls.push(input);
+    return { accepted: true, runId: input.runId ?? `run_lineage_${++seq}` };
+  };
+  const input = (extra = {}) => baseInput({
+    dispatchFn,
+    nowFn: clock.nowFn,
+    sleepFn: clock.sleepFn,
+    runIdFn: () => `run_lineage_${++seq}`,
+    workspaceRoot: LIN_WORKSPACE,
+    frozenHeadFn: () => LIN_SHA1,
+    backendForFn: () => ({
+      supportsSessionReuse: true,
+      sessionReuseUnavailableReason: () => null,
+      canResumeWithRecoveredSessionId: () => true,
+    }),
+    registryReadFn: async () => ({
+      getAgent: (id) => ({ backend: "codex", cwd: ".", model: { id: modelId(id) } }),
+    }),
+    readTranscriptFn: lineageReadTranscriptFn(stateOf),
+    ensureCloneFn: ensureCloneFn ?? (async ({ keyHash, branch }) => ({
+      ok: true,
+      path: join(LIN_WORKSPACE, ".wao-worktrees", `consult-${keyHash.slice(0, 16)}-b${branch}`),
+      branch: `wao/consult-${keyHash.slice(0, 16)}-b${branch}`,
+      baseCommit: LIN_SHA1,
+    })),
+    updateCloneFn: updateCloneFn ?? (async () => ({
+      ok: true, path: join(LIN_WORKSPACE, ".wao-worktrees", "x"), branch: "wao/x", baseCommit: LIN_SHA1,
+    })),
+    ...extra,
+  });
+  return { calls, input, clock };
+}
+
+test("LIN-1: 每席默认走 consult_lineage 首轮：冻结 SHA + 谱系克隆 + runId + 回执/记录字段", async () => {
+  const h = lineageHarness();
+  const result = await runConsult(h.input());
+  assert.equal(result.targetSha, LIN_SHA1, "会审开始冻结目标 SHA，整场共用");
+  assert.equal(h.calls.length, 2, "两席各派发一次");
+  for (const call of h.calls) {
+    assert.equal(typeof call.runId, "string", "先认领槽，runId 由会审服务生成");
+    assert.deepEqual(Object.keys(call.consultLineageRouting).sort(), ["mode", "opaqueUuid", "turn"]);
+    assert.equal(call.consultLineageRouting.mode, "consult_lineage");
+    assert.equal(call.consultLineageRouting.turn, "first");
+    assert.equal(call.frozenGitHead, LIN_SHA1, "既有 frozenGitHead 通道");
+    assert.equal(call.reuseWorktree.path, join(LIN_WORKSPACE, ".wao-worktrees",
+      `consult-${deriveConsultLineageKeyHash({
+        rootConsultId: result.consultId, workspace: LIN_WORKSPACE, agentId: call.agentId,
+        laneFingerprint: laneFingerprint({ backend: "codex", modelId: "model-seat", providerID: null, providerKey: null }), roleSha256: "none",
+      }).slice(0, 16)}-b1`), "谱系稳定的私有克隆路径（consult-<key16>-b1）");
+  }
+  for (const seat of result.seats) {
+    assert.equal(seat.route, "first");
+    assert.deepEqual(seat.resumeOff, { reason: "no_parent_round" });
+    assert.equal(seat.providerSessionRelation, "fresh");
+    assert.equal(seat.resumedFrom, undefined, "没有续接就不写 resumedFrom");
+  }
+  assert.equal(result.record.targetSha, LIN_SHA1, "组记录写 targetSha");
+  assert.equal(result.record.seats[0].route, "first");
+  assert.equal(result.record.seats[0].resumeOff.reason, "no_parent_round");
+  assert.match(result.bricks.sessionIndependence, /各席互相看不到/);
+  assert.match(result.bricks.sessionIndependence, /没有席位复用历史/);
+});
+
+test("LIN-2: follows 续接父轮：turn:resume + priorRunId；提示只含只读合同重述/两版 SHA/本轮简报；resumedFrom", async () => {
+  const h = lineageHarness();
+  const briefOne = "第一轮任务书\n\n## Q1 旧问题唯一标记 OLD-BRIEF\n";
+  const r1 = await runConsult(h.input({ briefText: briefOne }));
+  assert.equal(h.calls.length, 2);
+  const parentRunIds = r1.seats.map((s) => s.runId);
+
+  const briefTwo = "第二轮任务书\n\n## Q1 新问题唯一标记 NEW-BRIEF\n\nQ2: 继续\n";
+  h.calls.length = 0;
+  const r2 = await runConsult(h.input({
+    briefText: briefTwo,
+    follows: r1.consultId,
+    frozenHeadFn: () => LIN_SHA2,
+  }));
+  assert.equal(h.calls.length, 2, "两席都派发");
+  for (let i = 0; i < h.calls.length; i += 1) {
+    const call = h.calls[i];
+    assert.equal(call.consultLineageRouting.turn, "resume");
+    assert.equal(call.consultLineageRouting.priorRunId, parentRunIds[i], "续接点名父轮 runId");
+    assert.equal(call.frozenGitHead, LIN_SHA2);
+    const prompt = call.prompt;
+    assert.match(prompt, /^READ-ONLY EXECUTION CONTRACT/, "第一条 = 控制面生成的只读合同重述");
+    assert.ok(prompt.includes(LIN_SHA1), "上一轮 SHA 在提示里");
+    assert.ok(prompt.includes(LIN_SHA2), "本轮 SHA 在提示里");
+    assert.match(prompt, /重新读取这两个提交之间改过、删过或支撑你上一轮结论的文件/);
+    assert.ok(prompt.includes("NEW-BRIEF"), "本轮简报在提示里");
+    assert.ok(!prompt.includes("OLD-BRIEF"), "不重发旧简报");
+    assert.equal(prompt.split("NEW-BRIEF").length, 2, "本轮简报只出现一次（单一新消息）");
+    assert.match(call.consultLineageRouting.opaqueUuid, /^[0-9a-f-]{36}$/, "续接信封带不透明 uuid");
+  }
+  for (let i = 0; i < r2.seats.length; i += 1) {
+    assert.deepEqual(r2.seats[i].resumedFrom, {
+      runId: parentRunIds[i], consultId: r1.consultId, round: 1,
+    });
+    assert.equal(r2.seats[i].route, "resumed");
+    assert.equal(r2.seats[i].resumeOff, undefined, "续接成功就不写 resumeOff");
+    assert.equal(r2.seats[i].providerSessionRelation, "resumed_own");
+    assert.equal(r2.record.seats[i].resumedFrom.runId, parentRunIds[i], "记录同样写 resumedFrom");
+  }
+  assert.equal(h.calls[0].consultLineageRouting.opaqueUuid === h.calls[1].consultLineageRouting.opaqueUuid,
+    false, "不同席位的会话互相隔离");
+});
+
+test("LIN-3: 父轮在跑 → busy、父轮已被续过 → parent_superseded：都不起进程", async () => {
+  const h = lineageHarness();
+  const r1 = await runConsult(h.input());
+  const parentRunIds = r1.seats.map((s) => s.runId);
+  // 第二轮把父轮伪装成仍在跑 → 两个席位 busy，零派发。
+  h.calls.length = 0;
+  const hBusy = lineageHarness({ stateOf: (id) => parentRunIds.includes(id) ? "running" : "completed" });
+  const r2 = await runConsult(hBusy.input({ follows: r1.consultId }));
+  assert.equal(hBusy.calls.length, 0, "父轮在跑：不并发驱动同一会话（零进程）");
+  assert.equal(r2.seats.every((s) => s.route === "busy" && s.runState === "not_dispatched"), true);
+  assert.match(r2.seats[0].dispatchError, /parent round is still running/);
+
+  // 先正常续一轮，让槽的最后一轮变成第二轮；第三轮再引用第一轮的父轮 → superseded。
+  h.calls.length = 0;
+  const r3 = await runConsult(h.input({ follows: r1.consultId }));
+  assert.equal(h.calls.length, 2, "第二轮正常续接");
+  h.calls.length = 0;
+  const r4 = await runConsult(h.input({ follows: r1.consultId, briefText: "第三轮\n\n## Q1 追问\n" }));
+  assert.equal(h.calls.length, 0, "父轮已被续过：具名 parent_superseded，零进程");
+  assert.equal(r4.seats.every((s) => s.route === "parent_superseded"), true);
+  assert.match(r4.seats[0].dispatchError, /already continued/);
+});
+
+test("LIN-4: fresh 开新支；之后 follows 这场 fresh 会审接这条支（uuid 换新后跨轮稳定）", async () => {
+  const h = lineageHarness();
+  const r1 = await runConsult(h.input());
+  const uuidBranch1 = h.calls[0].consultLineageRouting.opaqueUuid;
+  h.calls.length = 0;
+  const rFresh = await runConsult(h.input({ briefText: "fresh 轮\n\n## Q1 新支\n", fresh: true }));
+  assert.equal(rFresh.seats.every((s) => s.route === "first"), true, "首场 fresh 仍是首轮（没有可续的槽）");
+  assert.equal(rFresh.seats.every((s) => s.resumeOff.reason === "fresh_requested"), true, "显式 fresh 的具名原因");
+  assert.equal(rFresh.seats.every((s) => s.providerSessionRelation === "fresh"), true);
+  assert.notEqual(h.calls[0].consultLineageRouting.opaqueUuid, uuidBranch1, "fresh = 全新 provider 会话");
+  const uuidBranch2 = h.calls[0].consultLineageRouting.opaqueUuid;
+  h.calls.length = 0;
+  const rNext = await runConsult(h.input({ follows: rFresh.consultId }));
+  assert.equal(rNext.seats.every((s) => s.route === "resumed"), true, "follows 这场 fresh 会审 → 接新支");
+  assert.equal(h.calls[0].consultLineageRouting.opaqueUuid, uuidBranch2, "新支跨轮稳定");
+  assert.equal(rNext.seats[0].resumedFrom.round, rFresh.record.round, "resumedFrom.round 写被跟那场的轮次");
+});
+
+test("LIN-5: 续接前克隆核验失败 → 保留原目录、新路径首轮、回执写原因", async () => {
+  const h = lineageHarness({
+    updateCloneFn: async () => ({ ok: false, reason: "dirty" }),
+  });
+  const r1 = await runConsult(h.input());
+  h.calls.length = 0;
+  const r2 = await runConsult(h.input({ follows: r1.consultId }));
+  assert.equal(h.calls.length, 2, "退回新支照常派发");
+  for (const call of h.calls) {
+    assert.equal(call.consultLineageRouting.turn, "first", "失败后按首轮派发（不冒充续接）");
+    assert.match(call.reuseWorktree.path, /-b2$/, "新路径（新支）");
+  }
+  for (const seat of r2.seats) {
+    assert.equal(seat.route, "fresh");
+    assert.deepEqual(seat.resumeOff, { reason: "clone_unusable" });
+    assert.equal(seat.cloneUpdateReason, "dirty", "精确原因（记录/CLI 面）");
+    assert.equal(seat.resumedFrom, undefined);
+  }
+});
+
+test("LIN-6: 外 run / 别的工作区 / 别的车道不会被接上", async () => {
+  const h = lineageHarness();
+  const r1 = await runConsult(h.input());
+  // 别的工作区：键变，父轮点名也接不上（槽里没有这条父轮的最后一轮证据）→ 首轮。
+  h.calls.length = 0;
+  const otherWs = await runConsult(h.input({ follows: r1.consultId, workspaceRoot: join(tmpdir(), "wao-consult-lineage-other") }));
+  assert.equal(otherWs.seats.every((s) => s.route === "first"), true, "别的工作区不接");
+  assert.equal(otherWs.seats.every((s) => s.resumeOff.reason === "parent_not_last_round"), true);
+  assert.equal(h.calls.every((c) => c.consultLineageRouting.turn === "first"), true);
+  // 别的车道（换 model → 车道指纹变）：同样不接。
+  const hLane = lineageHarness({ modelId: () => "model-changed" });
+  hLane.calls.length = 0;
+  const laneChanged = await runConsult(hLane.input({ follows: r1.consultId }));
+  assert.equal(laneChanged.seats.every((s) => s.route === "first"), true, "别的车道不接");
+  assert.equal(hLane.calls.every((c) => c.consultLineageRouting.turn === "first"), true);
+  // 别的席位名（新加入）：没有父轮可点 → 首轮。
+  h.calls.length = 0;
+  const newSeat = await runConsult(h.input({
+    follows: r1.consultId,
+    seats: [{ agentId: "seat_new" }],
+  }));
+  assert.equal(newSeat.seats[0].route, "first");
+  assert.deepEqual(newSeat.seats[0].resumeOff, { reason: "no_parent_round" });
+});
+
+test("LIN-7: 不带工作区 = 旧行为逐字节回归（dispatch 入参不多一个键）", async () => {
+  const { dispatchFn, calls } = makeDispatchStub();
+  const { readTranscriptFn } = makeTranscriptStub(new Map([
+    ["run_stub_seat_a", makeTranscript("run_stub_seat_a", { state: "completed", finalText: "Q1: A\n" })],
+    ["run_stub_seat_b", makeTranscript("run_stub_seat_b", { state: "completed", finalText: "Q1: B\n" })],
+  ]));
+  const result = await runConsult(baseInput({ dispatchFn, readTranscriptFn }));
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    for (const forbidden of ["consultLineageRouting", "reuseWorktree", "frozenGitHead", "runId"]) {
+      assert.equal(Object.hasOwn(call, forbidden), false, `无工作区时不出现 ${forbidden}（旧路径不变）`);
+    }
+    assert.equal(call.readOnly, true);
+  }
+  assert.equal(result.targetSha, undefined, "没有冻结 SHA（无工作区）");
+  assert.equal(result.bricks.sessionIndependence, "未提供", "旧行为：会话独立性如实未提供");
+  assert.equal(result.seats[0].providerSessionRelation, undefined);
+  assert.equal(result.seats[0].resumeOff, undefined, "完全没请求谱系路由时不写 resumeOff");
+});
+
+test("LIN-8: CLI consult run --fresh 与 MCP 同义（透传 fresh + workspaceRoot）", async () => {
+  const captured = [];
+  const result = craftedResult();
+  const lines = [];
+  const origLog = console.log;
+  console.log = (...a) => lines.push(a.join(" "));
+  try {
+    await consultCommand(
+      ["run", "brief.md", "--seats", "a", "--fresh", "--cwd", join(tmpdir(), "wao-consult-fresh")],
+      { registry: join(tmpdir(), "wao-consult-fresh", "agents.json"), runDir: join(tmpdir(), "wao-consult-fresh", "runs") },
+      {
+        runConsult: async (input) => {
+          captured.push({ fresh: input.fresh, workspaceRoot: input.workspaceRoot });
+          return result;
+        },
+      },
+    );
+  } finally {
+    console.log = origLog;
+  }
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].fresh, true, "--fresh → fresh:true");
+  assert.equal(captured[0].workspaceRoot, join(tmpdir(), "wao-consult-fresh"), "--fresh 调用仍带工作区（冻结 HEAD/建克隆）");
+  await assert.rejects(
+    () => consultCommand(
+      ["run", "brief.md", "--seats", "a", "--fresh", "yes"],
+      {},
+      { runConsult: async () => result },
+    ),
+    /--fresh takes no value/,
+  );
+});

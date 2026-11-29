@@ -4,7 +4,8 @@
 //
 // 命令形状：
 //   consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]...
-//            [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--wait-timeout MS]
+//            [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>]
+//            [--fresh] [--wait-timeout MS]
 //            [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]
 //   consult show <consultId> [--seat <agentId> [--out FILE] | --out-dir DIR] [--format json|text] [--cwd DIR] [--run-dir DIR]
 //   consult wait <consultId> [--wait-ms MS | --until-settled] [--format json|text] [--cwd DIR] [--run-dir DIR]
@@ -292,7 +293,11 @@ export function renderCouncilDiffText(result) {
   } else {
     lines.push("被审作者：未提供 --reviewed-run（跳过非作者核查）");
   }
-  lines.push(`会话独立性：${result.bricks?.sessionIndependence ?? "未提供"}（provider 会话号不在现有投影面）`);
+  // 第 163 批：有谱系路由时 sessionIndependence 已按席位写明（含 providerSessionRelation
+  // 的事实），不再追加"会话号不在投影面"的旧注记。
+  lines.push(result.bricks?.sessionIndependence && result.bricks.sessionIndependence !== "未提供"
+    ? `会话独立性：${result.bricks.sessionIndependence}`
+    : `会话独立性：${result.bricks?.sessionIndependence ?? "未提供"}（provider 会话号不在现有投影面）`);
   lines.push("");
   lines.push("—— runId 回链（意见-决策回链锚点，供 decisions/declare 引用）——");
   for (const seat of result.seats) {
@@ -321,6 +326,11 @@ async function consultRunCommand(args, config, deps = {}) {
   if (options.follows !== undefined && (typeof options.follows !== "string" || options.follows.length === 0)) {
     throw new Error("--follows expects <consultId> (the consult this one follows)");
   }
+  // 第 163 批（TD-371）：会审默认续接自己上一轮的 provider 会话；--fresh 显式开
+  // 新支（与 run --fresh 同名同义），之后 follows 这场会审的下一轮接这条新支。
+  if (options.fresh !== undefined && options.fresh !== true) {
+    throw new Error("--fresh takes no value");
+  }
   const run = deps.runConsult ?? runConsult;
   // 一次调用恰读一次车道表——席位解析（lanesDocFn）、身份事实与每席派发
   //（lanesMergeDoc）共用同一份；null（对象注入缝）统一落成空表形。
@@ -336,6 +346,10 @@ async function consultRunCommand(args, config, deps = {}) {
     ...(options.reviewedRun ? { reviewedRunId: options.reviewedRun } : {}),
     ...(options.follows !== undefined ? { follows: options.follows } : {}),
     ...(options.waitTimeout !== undefined ? { budgetMs: Number(options.waitTimeout) } : {}),
+    // 第 163 批：显式 fresh 开新支；workspaceRoot = 本命令的目标 cwd（会审开始时
+    // 冻结它的 HEAD 作本轮目标提交，整场会审所有席位共用）。
+    ...(options.fresh === true ? { fresh: true } : {}),
+    workspaceRoot: resolveTargetCwd(options),
     registryPath: options.registry ?? config?.registry ?? "config/agents.json",
     runDir: options.runDir ?? config?.runDir ?? "runs",
     consultsDir: resolveConsultsDir(options, config),
@@ -808,7 +822,7 @@ async function consultWaitUntilSettledCommand({ consultId, asJson, consultsDir, 
 // TD-319：用法页的行数组是单一事实源——CONSULT_USAGE（join 形，help 打印用）
 // 与未知子命令报错（linesError 显式带出各行，用法页的多行不被当一行转义）同源。
 export const CONSULT_USAGE_LINES = [
-  "consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]",
+  "consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]",
   "consult show <consultId> [--seat <agentId> [--out FILE] | --out-dir DIR] [--format json|text] [--cwd DIR] [--run-dir DIR]",
   "consult wait <consultId> [--wait-ms MS | --until-settled] [--format json|text] [--cwd DIR] [--run-dir DIR]",
   "",
@@ -821,7 +835,10 @@ export const CONSULT_USAGE_LINES = [
   "                  value wins). Repeatable flag, but each Q<n> may be declared only once.",
   "  --follows       this consult is the next round of <consultId> (round = that one + 1); refused if that consult cannot be",
   "                  read. A delivery review (--reviewed-run) counts rounds on its own lineage automatically; the larger of",
-  "                  the two counts wins. From round 3 on, WAO prints a reminder line (it never blocks).",
+  "                  the two counts wins. From round 3 on, WAO prints a reminder line (it never blocks). Seats resume their",
+  "                  own previous provider session when that round is still continuable.",
+  "  --fresh         open a new provider-session branch for every seat instead of resuming; later consults that follow this",
+  "                  one resume the new branch. Same name and meaning as run --fresh.",
   "  --wait-timeout  how long `run` waits for the seats, 180000-600000 ms (default 600000). When it expires the seats",
   "                  keep running. The consult id is printed on stderr as soon as the seats are dispatched:",
   "                  `consult wait <id>` waits again (--wait-ms 180000-600000, default 270000, repeatable),",

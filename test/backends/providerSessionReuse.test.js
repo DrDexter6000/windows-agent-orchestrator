@@ -76,3 +76,70 @@ test("TD188: canResumeWithRecoveredSessionId —— codex 拒占位、放 native
     "claude：续接编译 routing.opaqueUuid（--resume <uuid>），从不消费取回 id——proc 身份不是阻断（合法 opaque 路径保留）");
   assert.equal(claude.canResumeWithRecoveredSessionId(CODEX_THREAD), true, "claude：任何取回值都不阻断（该 lane 不消费它）");
 });
+
+// ===== 第 163 批（TD-371）：会审席谱系路由骑同一条续接通道 =====
+//
+// 路由信封的 mode 只选 uuid 键空间（lead_workspace / run_lineage / consult_lineage），
+// backend 编译参数的面不变：claude-code 首轮 --session-id、续轮 --resume（同一
+// opaque uuid）；codex 续轮 exec resume <native thread id>。本节用 consult_lineage
+// 信封逐项钉住这些参数（会审续接不另开一条后端通道）。
+
+const CONSULT_FIRST = {
+  mode: "consult_lineage",
+  opaqueUuid: "11111111-1111-4111-8111-111111111111",
+  turn: "first",
+};
+const CONSULT_RESUME = {
+  mode: "consult_lineage",
+  opaqueUuid: "11111111-1111-4111-8111-111111111111",
+  turn: "resume",
+  priorRunId: "run_20261129160000000abcde",
+};
+
+test("第 163 批：claude-code consult_lineage 首轮 --session-id / 续轮 --resume（同一固定 uuid）", async () => {
+  const { ClaudeCodeBackend } = await import("../../src/backends/claudeCode.js");
+  const backend = new ClaudeCodeBackend();
+  const first = backend.buildArgs({}, { prompt: "ping", sessionReuse: CONSULT_FIRST });
+  const sessionIdAt = first.indexOf("--session-id");
+  assert.ok(sessionIdAt >= 0, "首轮必须带 --session-id");
+  assert.equal(first[sessionIdAt + 1], CONSULT_FIRST.opaqueUuid, "首轮会话 id = 控制面派生的 opaque uuid");
+  assert.ok(!first.includes("--resume"), "首轮不带 --resume");
+  assert.ok(!first.includes("--no-session-persistence"), "首轮不能关会话持久化（否则续接无会话可续）");
+
+  const resumed = backend.buildArgs({}, { prompt: "ping", sessionReuse: CONSULT_RESUME });
+  const resumeAt = resumed.indexOf("--resume");
+  assert.ok(resumeAt >= 0, "续轮必须带 --resume");
+  assert.equal(resumed[resumeAt + 1], CONSULT_RESUME.opaqueUuid, "续轮续接同一固定 uuid（与进程号无关）");
+  assert.ok(!resumed.includes("--session-id"), "续轮不带 --session-id");
+});
+
+test("第 163 批：codex consult_lineage 续轮编译 exec resume <native id>（会话 id 由转录取回、不进信封）", () => {
+  const codex = backendFor({ backend: "codex" });
+  const resumed = codex.buildArgs({}, {
+    prompt: "ping", sessionReuse: CONSULT_RESUME, priorProviderSessionId: CODEX_THREAD,
+  });
+  assert.deepEqual(resumed.slice(0, 3), ["exec", "resume", CODEX_THREAD],
+    "consult_lineage 续轮与既有会话复用同一条 exec resume 通道");
+  assert.throws(
+    () => codex.buildArgs({}, { prompt: "ping", sessionReuse: CONSULT_RESUME }),
+    /prior provider thread id/,
+    "缺 native id 仍在派发前 fail-closed（绝不静默新会话）",
+  );
+  const first = codex.buildArgs({}, { prompt: "ping", sessionReuse: CONSULT_FIRST });
+  assert.deepEqual(first.slice(0, 3), ["exec", "--json", "--skip-git-repo-check"],
+    "首轮照常新会话（codex 的 native id 由运行时自产）");
+});
+
+test("第 163 批：deepseek-acp / zcode 声明 supportsSessionReuse 且拒占位取回 id（session/resume 通道见各自套件）", async () => {
+  const { DeepSeekAcpBackend } = await import("../../src/backends/deepSeekAcp.js");
+  const { ZcodeBackend } = await import("../../src/backends/zcode.js");
+  const acp = new DeepSeekAcpBackend();
+  const zcode = new ZcodeBackend();
+  assert.equal(acp.supportsSessionReuse, true);
+  assert.equal(zcode.supportsSessionReuse, true);
+  assert.equal(zcode.canResumeWithRecoveredSessionId("proc_123"), false, "zcode 拒占位进程号");
+  assert.equal(zcode.canResumeWithRecoveredSessionId("sess_native_1"), true, "zcode 接受上游自产 sess_ id");
+  // ACP 的 resume 通道是 session/resume {sessionId, cwd}；wire 面由
+  // test/backends/deepSeekAcp.test.js「§3.6 resume」与第 163 批用例逐字钉住，
+  // 本文件只钉共享路由面（mode 不选后端通道）。
+});

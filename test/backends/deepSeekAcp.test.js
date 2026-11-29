@@ -1214,6 +1214,26 @@ async function runResumeScenario({ drive, agentOverrides = {}, peerOptions = {},
   return { events, peer, child, handle, spawnCalls };
 }
 
+test("第 163 批：consult_lineage 续接走同一条 session/resume 通道（会审席复用同一 backend 原语）", async () => {
+  const { peer, handle } = await runResumeScenario({
+    taskOverrides: {
+      sessionReuse: {
+        mode: "consult_lineage",
+        turn: "resume",
+        opaqueUuid: "0f1e2d3c-4b5a-4978-8976-a5b4c3d2e1f0",
+        priorRunId: "run_prior_20260921",
+      },
+    },
+    drive: ({ peer: p, promptRequest }) => {
+      p.respond(promptRequest().id, { stopReason: "end_turn" });
+    },
+  });
+  const resumeRequest = peer.clientRequests.find((m) => m.method === "session/resume");
+  assert.ok(resumeRequest, "consult_lineage resume 同样发 session/resume（路由 mode 只选 uuid 键空间，不换通道）");
+  assert.equal(resumeRequest.params.sessionId, "75c13e12-ce24-4409-b88e-59669cc70712", "session/resume 携带前任 provider session id");
+  assert.ok(!peer.clientRequests.some((m) => m.method === "session/new"), "绝不开新会话");
+  assert.equal(handle.backendSessionId, "75c13e12-ce24-4409-b88e-59669cc70712");
+});
 test("ACP §3.6 resume：session/resume 携带前任 provider session id + cwd；绝不 session/new；转录留 resume 事实；backendSessionId 即恢复的会话", async () => {
   const { events, peer, handle } = await runResumeScenario({
     drive: ({ peer: p, promptRequest }) => {

@@ -2275,3 +2275,76 @@ test("夹具：fixedNow 在一个测试进程内不前进（每次重读真实�
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(fixedNow(), t0);
 });
+
+// ============================================================================
+// 第 163 批（TD-371）：会审谱系克隆进入回收计划的条件
+//   - 名字形状 consult-<key16>-bN 的目录不进通用空壳/分支分类（通用分类不认识
+//     这种保留工作树）；
+//   - 有槽的：最后使用 > 24h 且没有在跑席位才进 reclaim 项；否则 keep；
+//   - 无槽的孤儿目录：keep（slot_missing），不认识的东西不删。
+// ============================================================================
+
+import { CONSULT_LINEAGE_REUSE_MAX_AGE_MS } from "../../src/application/consultLineage.js";
+
+const CLONE_NAME = `consult-${"a".repeat(16)}-b1`;
+
+function seedLineageSlot(runDir, entry) {
+  const dir = join(runDir, ".consult-lineage");
+  mkdirSync(dir, { recursive: true });
+  const keyHash = "a".repeat(64);
+  writeFileSync(join(dir, `${keyHash}.json`), JSON.stringify(entry), "utf8");
+  return keyHash;
+}
+
+test("第 163 批：谱系克隆目录不进通用空壳/分支分类；孤儿目录 keep（slot_missing）", async () => {
+  const s = await scenario();
+  const clonePath = join(s.repo, ".wao-worktrees", CLONE_NAME);
+  mkdirSync(join(clonePath, ".git"), { recursive: true });
+  git(["branch", `wao/${CLONE_NAME}`], s.repo);
+  seedLibraryDummy(s);
+  const { plan } = await s.plan();
+  assert.equal(plan.items.some((i) => i.runId === CLONE_NAME), false, "谱系克隆不进通用 items");
+  assert.equal(plan.items.some((i) => i.branch === `wao/${CLONE_NAME}`), false, "谱系分支不进 delete_branch");
+  const lineage = plan.lineageClones.find((i) => i.cloneName === CLONE_NAME);
+  assert.ok(lineage, "谱系面单列该克隆");
+  assert.equal(lineage.action, "keep");
+  assert.equal(lineage.reason, "slot_missing", "没有槽的孤儿目录保留，不删");
+  assert.deepEqual(plan.counts.lineageClones, { keep: 1, reclaim: 0 });
+});
+
+test("第 163 批：谱系克隆回收只在最后使用 > 24h 且没有在跑席位时进计划", async () => {
+  const s = await scenario();
+  const realRepo = realpathSync(s.repo);
+  const clonePath = join(realRepo, ".wao-worktrees", CLONE_NAME);
+  mkdirSync(join(clonePath, ".git"), { recursive: true });
+  const nowMs = fixedNow();
+  const baseEntry = {
+    rootConsultId: "consult_root_lineage",
+    branch: 1,
+    consultId: "consult_round_1",
+    round: 1,
+    state: "active",
+    clone: { path: clonePath, branch: `wao/${CLONE_NAME}`, runId: "run_lineage_owner" },
+  };
+  // 席位已终态、但 24h 内用过 → keep。
+  s.seed("run_lineage_owner", [{ type: "run.state_change", to: "completed", reason: "done" }]);
+  seedLineageSlot(s.runDir, { ...baseEntry, runId: "run_lineage_owner", updatedAt: nowMs - 1000 });
+  let plan = (await s.plan()).plan;
+  assert.equal(plan.lineageClones[0].action, "keep");
+  assert.equal(plan.lineageClones[0].reason, "recently_used");
+
+  // 超过 24h 且席位终态 → reclaim 项。
+  seedLineageSlot(s.runDir, {
+    ...baseEntry, runId: "run_lineage_owner", updatedAt: nowMs - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1,
+  });
+  plan = (await s.plan()).plan;
+  assert.equal(plan.lineageClones[0].action, "reclaim");
+  assert.equal(plan.lineageClones[0].reason, "idle");
+  assert.deepEqual(plan.counts.lineageClones, { keep: 0, reclaim: 1 });
+
+  // 席位仍在跑（转录非终态）→ keep，哪怕超过 24h。
+  s.seed("run_lineage_owner", [{ type: "run.state_change", to: "running", reason: "spawned" }]);
+  plan = (await s.plan()).plan;
+  assert.equal(plan.lineageClones[0].action, "keep");
+  assert.equal(plan.lineageClones[0].reason, "seat_running");
+});

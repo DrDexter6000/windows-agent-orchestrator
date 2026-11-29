@@ -51,7 +51,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.session_reuse",
-    description: "会话复用 run 的有界路由审计事实：载荷恰 {mode, turn}（run_lineage 模式另携 rootRunId——仅 WAO runId，供后续 run_continue 从任意父转录解析线系键）；绝不携带 opaque uuid、Lead id、workspace、prompt、argv 或 provider payload；非复用 run 零写出（零漂移）。",
+    description: "会话复用 run 的有界路由审计事实：载荷恰 {mode, turn}（run_lineage 模式另携 rootRunId——仅 WAO runId，供后续 run_continue 从任意父转录解析线系键；consult_lineage 模式为会审席续接路由，无需 rootRunId）；绝不携带 opaque uuid、Lead id、workspace、prompt、argv 或 provider payload；非复用 run 零写出（零漂移）。",
   },
   {
     type: "session.created",

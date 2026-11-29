@@ -25,7 +25,7 @@ import { readRegistry } from "../registry.js";
 import { loadLanesConfig } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
-import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, deriveLineageOpaqueUuid } from "./sessionReuse.js";
+import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, deriveLineageOpaqueUuid, validateSessionReuseRouting } from "./sessionReuse.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { identifyProjectFromCwd, productionProjectIo, projectFactFromCwd } from "../projectIdentity.js";
 import { resolveRunDirForWrite, projectFactForWrite, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, maxNewTranscriptDirLength, TranscriptResolutionError } from "../projectBuckets.js";
@@ -124,7 +124,7 @@ export class ReadOnlyDeliveryConflictError extends Error {
 // routing-slot claim, or fork.
 export class ModelOverrideConflictError extends Error {
   constructor(reuseShape) {
-    const shape = reuseShape === "run_lineage" ? "run_lineage" : "lead_workspace";
+    const shape = reuseShape === "run_lineage" || reuseShape === "consult_lineage" ? reuseShape : "lead_workspace";
     super(
       "dispatchRun: modelOverride is mutually exclusive with provider-session reuse "
       + `(${shape}) — a provider conversation resumed across turns must run one model. `
@@ -148,7 +148,7 @@ export class ModelOverrideConflictError extends Error {
 // transcript write, routing-slot claim, or fork.
 export class ReasoningOverrideConflictError extends Error {
   constructor(reuseShape) {
-    const shape = reuseShape === "run_lineage" ? "run_lineage" : "lead_workspace";
+    const shape = reuseShape === "run_lineage" || reuseShape === "consult_lineage" ? reuseShape : "lead_workspace";
     super(
       "dispatchRun: reasoningOverride is mutually exclusive with provider-session reuse "
       + `(${shape}) — a provider conversation resumed across turns must run one `
@@ -515,6 +515,15 @@ export async function dispatchRun({
   // 决定 0133 测试缝：谱系槽存储（缺省真实 .lineage-reuse；测试注入失败形状的
   // createLineageStore(runDir, io)）。写槽与撤槽都走它。
   lineageStore,
+  // 第 163 批（TD-371）：会审席谱系路由信封（server-owned、内部参数，只由
+  // consultService 生成）。与 lead_workspace/run_lineage 走同一条 backend 续接
+  // 通道（--session-id/--resume、exec resume、session/resume），但键空间、槽与锁
+  // 都在 consultLineage.js：本函数只校验信封形状并把它线程给 runner，不在这里
+  // 决定轮次（认领已由会审服务在派发前完成）。
+  consultLineageRouting,
+  // 第 163 批：谱系私有克隆（已核验并 pin 到本轮 SHA 的保留工作树）。只与会审
+  // 谱系路由同用——RunManager.start 直接采用它（不建新树、不删树）。
+  reuseWorktree,
   // M11-7: skip the credential preflight (e.g. when the caller already did it
   // and is passing resolvedCredentials). Default false = always check.
   skipCredentialCheck = false,
@@ -773,7 +782,8 @@ export async function dispatchRun({
   // 决定 0133：显式 true 与复用专家在此照旧冻结；缺省（自动）续修要等凭据预检、
   // correctable 资格检查之后才知道开不开，开了再冻结（见下方谱系块；角色合同
   // 加载出错不盖掉前面的拒绝码）。
-  let reuseIdentityMaterial = (reuseEligible || continuable === true)
+  let reuseIdentityMaterial = (reuseEligible || continuable === true
+    || (consultLineageRouting !== null && consultLineageRouting !== undefined))
     ? buildReuseIdentityMaterial()
     : {};
   // R10-A: a per-dispatch model override can never ride a provider-session
@@ -790,11 +800,13 @@ export async function dispatchRun({
   // supplied the model conflict fires first (deterministic; both are refused).
   const hasOverride = (modelOverride !== null && modelOverride !== undefined)
     || (reasoningOverride !== null && reasoningOverride !== undefined);
-  if (hasOverride && (reuseEligible || continuable === true)) {
+  const hasConsultLineage = consultLineageRouting !== null && consultLineageRouting !== undefined;
+  if (hasOverride && (reuseEligible || continuable === true || hasConsultLineage)) {
+    const modeLabel = hasConsultLineage ? "consult_lineage" : (reuseEligible ? "lead_workspace" : "run_lineage");
     if (modelOverride !== null && modelOverride !== undefined) {
-      throw new ModelOverrideConflictError(reuseEligible ? "lead_workspace" : "run_lineage");
+      throw new ModelOverrideConflictError(modeLabel);
     }
-    throw new ReasoningOverrideConflictError(reuseEligible ? "lead_workspace" : "run_lineage");
+    throw new ReasoningOverrideConflictError(modeLabel);
   }
   if (reuseEligible) {
     if (typeof leadSession !== "string" || leadSession.length === 0) {
@@ -927,6 +939,27 @@ export async function dispatchRun({
       throw new ReuseBusyError(reuseDecision.activeRunId);
     }
     sessionReuseRouting = reuseDecision.routing;
+  }
+  // 第 163 批：会审席谱系路由（内部信封，已由 consultLineage 在服务层认领）。
+  // 只校验形状与模式——请求的复用绝不静默降级成新会话（ADR-0031 §3.6 同纪律）。
+  if (hasConsultLineage) {
+    const validated = validateSessionReuseRouting(consultLineageRouting);
+    if (validated.mode !== "consult_lineage") {
+      throw new Error("dispatchRun: consultLineageRouting must carry mode \"consult_lineage\"");
+    }
+    if (sessionReuseRouting !== null) {
+      throw new Error("dispatchRun: consultLineageRouting cannot be combined with an agent sessionReuse policy");
+    }
+    sessionReuseRouting = validated;
+  }
+  // 第 163 批：谱系克隆描述符（path/branch）只在会审谱系路由下有意义；形状在
+  // 这里校验一次（runner 侧同款 fail-closed），避免半截描述符进 argv。
+  if (reuseWorktree !== null && reuseWorktree !== undefined) {
+    if (!hasConsultLineage
+      || typeof reuseWorktree.path !== "string" || reuseWorktree.path.length === 0
+      || typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
+      throw new Error("dispatchRun: reuseWorktree requires a consult_lineage routing and {path, branch}");
+    }
   }
 
   // M12-16: correctable opt-in gate. Only a backend that declares
@@ -1077,6 +1110,13 @@ export async function dispatchRun({
       // 0045 W3c（R4"runner 钉前比对"）：键材料冻结值随路由穿给 runner——runner
       // 从注册表重算并比对，不等=注册表在派发与起动间被改，具名 fail-closed。
       runnerArgs.push("--reuse-material-json", JSON.stringify(material));
+    }
+    // 第 163 批：会审谱系克隆（保留工作树）——runner 直接采用，不建新树。只在
+    // consult_lineage 路由下出现（上方形状门已保证）。
+    if (reuseWorktree) {
+      runnerArgs.push("--reuse-worktree-json", JSON.stringify({
+        path: reuseWorktree.path, branch: reuseWorktree.branch,
+      }));
     }
     // M12-16: thread correctable to the detached runner so RunManager.start spawns
     // the child with a piped stdin + the stream-json input format and drains the

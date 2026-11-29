@@ -856,8 +856,15 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // inputSchema 零改动（desc/hostVisible 冻结线未动）。
 // （历史值：16fa6a07789a4bf53f4f5ae993c7b9a00c1e7081bac4b66cbd707e560c7c9325
 // 为第 159 批后的冻结值。）
+// 第 163 批（TD-371，additive，无字节帽调整）：run_consult 入参增可选 fresh（boolean）；
+// 出参增可选 targetSha、每席可选 resumedFrom {runId,consultId,round}、
+// resumeOff {reason}，providerSessionRelation 由字面量 "unknown" 扩为闭集
+// resumed_own|fresh|unknown。schema 在 stripped 载荷内，SHA 如实翻新；描述句仅压缩
+// 措辞腾字节（不进 stripped 载荷）；wire / hostVisible / desc 三条冻结帽值一个未抬。
+// （历史值：6a736709425c12296b6c9a624af8b99d5eec746a8cb8aeb55010190a14a6d90e
+// 为第 159 批后的冻结值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "6a736709425c12296b6c9a624af8b99d5eec746a8cb8aeb55010190a14a6d90e";
+  "c03b83382adf35a4000b786ce5cca4aa55a95a04387e19e2319f62e08864c3c5";
 // 第 119 批（v0.10.0 真删除式减面，Owner 批准）：三个工具整面移出（schemas 随之
 // 离开 stripped 载荷）、lead_preflight 输入改名 expectedWorkspaceRoot 并增
 // workspaceRoot/call_target、run_status/run_diagnose 输入增可选目标——SHA 如实翻新。

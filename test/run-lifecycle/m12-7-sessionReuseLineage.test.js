@@ -508,3 +508,32 @@ async function seedNonTerminalTranscript(runDir, runId, agentId) {
   await t.append("session.created", { backend: "claude-code", backendSessionId: "abc", serveUrl: null });
   await t.transitionState("pending", "submitted", "spawned");
 }
+
+// ===== 第 163 批（TD-371）：consult_lineage 路由信封 =====
+//
+// 会审席续接复用同一形状的内部信封（{mode, opaqueUuid, turn[, priorRunId]}），
+// 只是 mode 走自己的键空间与槽存储（consultLineage.js）。本节钉信封校验面对第三个
+// mode 的接受与拒绝边界——请求的复用绝不静默降级成新会话（ADR-0031 §3.6 纪律）。
+
+const CONSULT_UUID = "11111111-1111-4111-8111-111111111111";
+const CONSULT_PRIOR = "run_20261129160000000abcde";
+
+test("第 163 批：consult_lineage 信封通过同一形状校验（首轮与续接）", () => {
+  assert.deepEqual(
+    validateSessionReuseRouting({ mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "first" }),
+    { mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "first" },
+  );
+  assert.deepEqual(
+    validateSessionReuseRouting({
+      mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "resume", priorRunId: CONSULT_PRIOR,
+    }),
+    { mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "resume", priorRunId: CONSULT_PRIOR },
+  );
+  // 未知 mode / 续接缺 priorRunId / 首轮多带 priorRunId / 坏 uuid 仍一律拒绝。
+  assert.throws(() => validateSessionReuseRouting({ mode: "consult_lineage_v2", opaqueUuid: CONSULT_UUID, turn: "first" }));
+  assert.throws(() => validateSessionReuseRouting({ mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "resume" }));
+  assert.throws(() => validateSessionReuseRouting({
+    mode: "consult_lineage", opaqueUuid: CONSULT_UUID, turn: "first", priorRunId: CONSULT_PRIOR,
+  }));
+  assert.throws(() => validateSessionReuseRouting({ mode: "consult_lineage", opaqueUuid: "not-a-uuid", turn: "first" }));
+});

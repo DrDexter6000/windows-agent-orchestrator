@@ -1252,14 +1252,14 @@ const RUN_DISPATCH_DESCRIPTION =
   // 必须保留：agentId（M12-10-G 钉）；continuable/correctable 语义与
   // never-infers 边界。参数表由 strict inputSchema 表达。
   "Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns " +
-  "runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git " +
-  "worktree top-level) is this call's target — the default binding is " +
+  "runner/transcript, returns a runId. expectedWorkspaceRoot (absolute Git " +
+  "top) is this call's target — the default binding is " +
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
   "delivery is continuable by default (backend permitting); continuable:false disables; " +
   "correctable (correction-capable backends only) " +
   "keeps one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
-  "marks an image-generation task for the Owner dashboard's grouping; it does not affect " +
-  "dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
+  "marks an image-generation task for Owner dashboard grouping; dispatch is unaffected. " +
+  "WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
 
 // ===== run_dispatch_contract_check (M12-9 advisory precheck) constants =====
 //
@@ -1344,10 +1344,10 @@ const RUN_DISPATCH_CONTRACT_CHECK_DESCRIPTION =
   // 必须保留：ADVISORY、NOT a gate、check-only（决定 0129 保留理由）——
   // contractValid 从不自动拦截；省略 executionProfileId 时列出可选画像。
   "Optional read-only ADVISORY precheck of a run_dispatch — check-only, it never " +
-  "dispatches: resolves the delivery contract (inline verification or a frozen execution " +
-  "profile) and observes the workspace scope + worker presence into one bounded closed-set " +
+  "dispatches: resolves the delivery contract (inline verification or frozen profile) " +
+  "and observes workspace scope + worker presence into one bounded closed-set " +
   "result; omitting executionProfileId also lists the available profiles (id + command " +
-  "counts). The optional expectedWorkspaceRoot (absolute Git worktree top-level) checks " +
+  "counts). expectedWorkspaceRoot (absolute Git top) checks " +
   "against that proved project instead of the default binding; workspaceScope in the result " +
   "names the scope actually used. NOT a gate — contractValid never auto-blocks; run_dispatch " +
   "stays authoritative.";
@@ -1417,6 +1417,9 @@ const RUN_CONSULT_INPUT = z.object({
   reviewedRunId: z.string().min(1).optional(),
   // 第 155 批：这是哪一场会审的下一轮（轮次 = 那一场 + 1，第 3 轮起结果带提醒；不阻止）。
   follows: z.string().min(1).max(128).regex(/^consult_[A-Za-z0-9_-]+$/).optional(),
+  // 第 163 批（TD-371）：默认续接各席自己上一轮的 provider 会话；fresh:true 显式
+  // 开新支（与 run_dispatch 的 fresh 同名同义），之后 follows 这场会审接这条支。
+  fresh: z.boolean().optional(),
   // 0051 读模式分页参数：seat 选席（省略=回执重渲染）、page 选页（默认 1）。
   // 仅 read 模式合法——create 模式携带任一 → 固定文案拒绝（派发计数为 0）。
   seat: z.string().min(1).max(128).optional(),
@@ -1471,7 +1474,19 @@ const RUN_CONSULT_RECEIPT_SEAT = z.object({
   laneGroup: z.number().int().nullable().optional(),
   authorRelation: z.enum(["same_lane", "different_lane", "unknown"]).optional(),
   modelRelation: z.enum(["same_model", "different_model", "unknown"]).optional(),
-  providerSessionRelation: z.literal("unknown").optional(),
+  // 第 163 批：会审席默认续接自己上一轮的 provider 会话——按席位如实写
+  // resumed_own / fresh（旧记录/无谱系 = unknown）。
+  providerSessionRelation: z.enum(["resumed_own", "fresh", "unknown"]).optional(),
+  // 第 163 批：每席二选一——resumedFrom 只在后端确实接回同一 provider 会话后写；
+  // 新开会话的席位写 resumeOff.reason（闭集）。busy / parent_superseded /
+  // resume_uncertain 三种不起进程：runState=not_dispatched + dispatchError 固定文案
+  // （路由事实随组记录持久，见 recordPath）。
+  resumedFrom: z.object({
+    runId: z.string().min(1),
+    consultId: z.string().min(1).max(128).nullable(),
+    round: z.number().int().positive().nullable(),
+  }).strict().optional(),
+  resumeOff: z.object({ reason: z.string().min(1).max(40) }).strict().optional(),
   // 0051 回执分页元数据：chars=正文 UTF-16 长度；pages=当前分页总页数（0=无
   // 正文：缺席/派发失败/空文本）；textFinal=runState 已终态（false=正文仍可能
   // 增长，分页边界会漂移——跨页必须比对每页 textSha256）。
@@ -1487,6 +1502,8 @@ const RUN_CONSULT_OUTPUT = z.object({
   // 第 155 批：第 3 轮起才带（round + 提醒原文）；第 1、2 轮回执与改前逐字节相同。
   round: z.number().int().positive().optional(),
   roundAdvisory: z.string().optional(),
+  // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；读取模式经记录回放）。
+  targetSha: z.string().max(64).optional(),
   // 第 156 批：会审 label `[席位A+席位B] <任务书标题>`（服务在扇出时算好、随组
   // 记录持久；读取模式经记录回放）与 laneRules（创建路径快照；读取模式不带）。
   label: z.string().min(1).max(DISPATCH_LABEL_MAX_CHARS).optional(),
@@ -1553,22 +1570,21 @@ const RUN_CONSULT_DESCRIPTION =
   // 决定 0128 续修（第 131 批）：压缩既有措辞腾字节，加进 fields 审查结论一句；
   // 三条字节帽（desc/hostVisible/wire）一个未抬——本工具描述实测 1152→1139。
   "Convene a multi-seat read-only consult. Create {brief, seats}: brief is INLINE text, " +
-  "never a file path, one sub-run per seat; follows: prior consultId (next round); expectedWorkspaceRoot (absolute Git worktree " +
-  "top) is required — seats run in it, records in its main worktree; " +
+  "never a file path, one sub-run per seat; follows: prior consultId (next round); expectedWorkspaceRoot (absolute Git " +
+  "top) required: seats run there, records in its main worktree; " +
   "waitMs 0..600000 (default " +
-  `${RUN_CONSULT_WAIT_DEFAULT_MS}; expiry = observation cutoff only — seats are never killed or ` +
-  "re-dispatched); returns a MECHANICAL RECEIPT (no per-seat body text, no excerpts — " +
-  "per-seat runId/state/pages, fieldDiff, independence facts, nextStep when a dispatched " +
-  "seat is not terminal). Review verdicts: declare fields (Q1: " +
+  `${RUN_CONSULT_WAIT_DEFAULT_MS}; expiry = observation cutoff only — never killed or ` +
+  "re-dispatched); returns a MECHANICAL RECEIPT (no per-seat body text, no excerpts: " +
+  "runId/state/pages, fieldDiff, independence, nextStep when a seat is not terminal). " +
+  "Verdicts: declare fields (Q1: " +
   "PASS/PASS_WITH_NOTES/FIX_FIRST); WAO appends the format line; see fieldValues. " +
   "Facts only — never synthesizes, merges, ranks or concludes. Read {consultId}: same " +
-  "receipt, ZERO dispatch; {consultId, seat, page?}: ONE page of its " +
-  "final text (page default 1; each page ≤12KiB serialized; pages reassemble " +
-  "byte-exact; every page carries the full-text textSha256 — a mismatch " +
+  "receipt, ZERO dispatch; {consultId, seat, page?}: ONE page of final text " +
+  "(default 1; ≤12KiB serialized; pages reassemble " +
+  "byte-exact; textSha256 on every page — mismatch " +
   "means a mid-read change: restart from page 1). expectedWorkspaceRoot also locates " +
-  "the record (default binding). " +
-  "seat/page in create, page without " +
-  "seat, unknown/out-of-range → fixed refusal text.";
+  "the record. seat/page in create, page without " +
+  "seat, unknown page → fixed refusal.";
 
 // 0051：seatPage 视图的唯一信封构造器——真实页与 measure 试算共用同一形状，
 // 防两处漂移。measure 试算用 page/totalPages=text.length 作占位：每页至少一个
@@ -1746,7 +1762,7 @@ const RUN_CONTINUE_DESCRIPTION =
   "Continue a terminal continuable delivery with ONE Lead-authorized correction turn: a " +
   "new run resumes the parent's provider conversation in the retained worktree (no fresh " +
   "worktree/session), shipping a child delivery. expectedWorkspaceRoot (absolute Git " +
-  "worktree top-level); the parent must belong to it. Omit delivery to inherit the " +
+  "top); the parent must belong to it. Omit delivery to inherit the " +
   "parent's effective contract. Eligibility: read-only, " +
   "closed-set, before any mutation. WAO never infers correction, scope, " +
   "verification, retry, or acceptance — the Lead reviews and decides.";
@@ -1953,9 +1969,8 @@ const RUN_STATUS_ANNOTATIONS = {
 
 const RUN_STATUS_DESCRIPTION =
   "Point-in-time status of a run: state, terminal flag, last event / last worker activity " +
-  "timestamp and age. Read-only; safe machine fields only. Optional expectedWorkspaceRoot " +
-  "(absolute Git worktree top-level): when given, the run must belong to it or the call is " +
-  "refused; when omitted the read is direct by runId.";
+  "timestamp and age. Read-only; safe machine fields only. expectedWorkspaceRoot " +
+  "(absolute Git top): given → the run must belong to it; omitted → direct read by runId.";
 
 // ===== run_collect bounded projection constants =====
 //
@@ -2107,7 +2122,7 @@ const RUN_COLLECT_ANNOTATIONS = {
 const RUN_COLLECT_DESCRIPTION =
   // 必须保留：not idempotent（M12-10-G 钉，审计追加副作用）；compact 语义。
   "Collect a run's worker output: bounded, redacted assistant text + evidence counts. " +
-  "expectedWorkspaceRoot (absolute Git worktree top-level); the run must " +
+  "expectedWorkspaceRoot (absolute Git top); the run must " +
   "belong to it. Each call appends one messages.collected audit event (not idempotent); " +
   "cursor = prior nextCursor. mode=compact returns the last assistant text verbatim " +
   "(<=4000 chars) + full evidence counts; no cursor, no semantic summary.";
@@ -2216,9 +2231,9 @@ const RUN_DIAGNOSE_DESCRIPTION =
   // 必须保留：Lead decides（M12-10-G/X-02 钉）；semanticNotes + 详情 URI；
   // 禁用词见 M9-5B-08（recommendation/advice/suggest/retry 等）。
   "Diagnose a run's failure category and signal event types. Read-only, idempotent; safe " +
-  "machine fields only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): " +
-  "when given, the run must belong to it or the call is refused; when omitted the read is " +
-  "direct by runId. The Lead decides; facts only. Self-explaining semanticNotes; " +
+  "machine fields only. expectedWorkspaceRoot (absolute Git top): " +
+  "given → the run must belong to it; omitted → direct read by runId. " +
+  "The Lead decides; facts only. Self-explaining semanticNotes; " +
   "wao://semantics/{id}.";
 
 // ===== run_delivery (read-only query) constants =====
@@ -2566,8 +2581,8 @@ const RUN_DELIVERY_ANNOTATIONS = {
 const RUN_DELIVERY_DESCRIPTION =
   // 必须保留：waitMs 合同 / verification≠acceptance / advisory 边界 / 恢复入口
   // （M9-6B-16、M12-10-G、X-02 钉；M9-6B-11 禁用词）。
-  "Read-only delivery query: terminal state, commits, bounded repo-relative changed paths " +
-  "(truncation flag), verification/acceptance status. waitMs " +
+  "Read-only delivery query: terminal state, commits, bounded changed paths " +
+  "with truncation flag, verification/acceptance status. waitMs " +
   `${DELIVERY_WAIT_MS_MIN}..${DELIVERY_WAIT_MS_MAX} ms (waitMs=0 is invalid; omit = ` +
   "point-in-time) — one bounded readiness wait, pending-at-deadline truthful, never an " +
   "error. Host transport loss/cancellation does not stop the detached run — re-read " +
@@ -2934,7 +2949,7 @@ const RUN_DELIVERY_DECIDE_DESCRIPTION =
   // 必须保留：first decision wins（M12-10-G 钉 /first/）；expected-policy 拒绝
   // 走正常回执 + 闭集 rejectionReason；never decides（M9-6B-11 禁用词）。
   "Record a Lead decision on a delivery. " +
-  "expectedWorkspaceRoot (absolute Git worktree top-level); the run must " +
+  "expectedWorkspaceRoot (absolute Git top); the run must " +
   "belong to it. First durable decision wins. Expected-policy rejections return a " +
   "normal outcome with a closed-set rejectionReason; another project's run and " +
   "unexpected internal failures are errors. Never decides correctness automatically; " +
@@ -3030,10 +3045,10 @@ const RUN_DELIVERY_REVERIFY_DESCRIPTION =
   // decision 归 run_delivery_decide（3B2a-RV-09 禁用词：auto-accept/merge/
   // push/worktree path/stderr）。
   "Re-verify the committed delivery artifact after the original verification outcome was " +
-  "invalidated: re-runs the persisted verification commands against " +
+  "invalidated: re-runs the persisted commands against " +
   "the SAME committed artifact, records one audited reverify chain, returns the closed-set " +
   "outcome. attempt:2 is the final re-verification after an eligible failed first chain. " +
-  "expectedWorkspaceRoot (absolute Git worktree top-level); the " +
+  "expectedWorkspaceRoot (absolute Git top); the " +
   "run must belong to it. Reentrant — retries converge on the same commit. " +
   "The decision stays the Lead's (run_delivery_decide).";
 
@@ -3089,9 +3104,9 @@ const RUN_DELIVERY_REPACKAGE_DESCRIPTION =
   // recovery≠acceptance / decide 归属。
   "Re-package a retained delivery candidate after disallowed_path, verified-quiet backend " +
   "failure, or process_missing (runner provably gone; settles the run failed, " +
-  "first-terminal-wins), reusing the original worktree/base/verification " +
+  "first-terminal-wins), reusing original worktree/base/verification " +
   "config — no model, no resume, no path inference, no verification override. " +
-  "expectedWorkspaceRoot (absolute Git worktree top-level); the run must " +
+  "expectedWorkspaceRoot (absolute Git top); the run must " +
   "belong to it. allowedPaths " +
   "must cover the original scope and every actual changed path (sole scope authority); " +
   "recovery provenance is recorded, never semantic acceptance — run_delivery_decide owns " +
@@ -3356,17 +3371,17 @@ const LEAD_PREFLIGHT_DESCRIPTION =
   // 决定 0129：workers 全量条目 + detail/recentRuns 两个可选输入各一句。
   "Advisory single-call preflight: workspace binding, full worker entries (backend, " +
   "model, certification, credentials, dispatchHold), active runs, lane profiles " +
-  "(per-dimension star ratings, not routing rules; wao lanes has full profiles). " +
+  "(star ratings, not routing rules; wao lanes has full profiles). " +
   "Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never " +
   "a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active " +
   "runs, filter first then truncate) lists runs — activityStatus " +
   "unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +
-  "Optional expectedWorkspaceRoot proves that project on the spot and " +
-  "scopes ONLY this call (source call_target; no shared session state); when omitted " +
-  "the default binding falls back to MCP roots / server config. A failed proof " +
+  "expectedWorkspaceRoot proves that project on the spot and " +
+  "scopes ONLY this call (call_target; no shared state); omitted " +
+  "→ default binding (MCP roots / server config). A failed proof " +
   "returns its fixed refusal text with NO project content. ADVISORY ONLY — not a " +
   "gate: warnings are facts, never an auto-stop; sections settle independently, " +
-  "re-verify via manualChecks. `open item:` observation lines list what awaits " +
+  "re-verify via manualChecks. `open item:` lines list what awaits " +
   "Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback " +
   "inbox) with the next command.";
 
@@ -3440,7 +3455,7 @@ const RUN_STOP_DESCRIPTION =
   // 协议、观察过时即拒、"10 分钟内有生命体征不建议中止"、destructive、
   // first-terminal-wins。
   "Stop a run owned by this call's project (Lead-triggered). expectedWorkspaceRoot " +
-  "(absolute Git worktree top-level); the run must belong to it, not to the " +
+  "(absolute Git top); the run must belong to it, not to the " +
   "default binding. " +
   "Read run_activity first; pass observedSeq (its newest entry's seq; 0 if none) and " +
   "reason (why stop) — both " +
@@ -3631,11 +3646,11 @@ const RUN_AWAIT_RESULT_ANNOTATIONS = {
 const RUN_AWAIT_RESULT_DESCRIPTION =
   // 必须保留（M7、X-02 钉）：advisory 边界 / 读失败闭集 / 传输不杀 run 的
   // 恢复指引 / semanticNotes + 详情 URI。
-  "One read-only call: bounded waitMs wait for terminal (early on terminal), then the safe " +
-  "compact final assistant result + truthful liveness observation. Advisory — never " +
+  "One read-only call: bounded waitMs wait for terminal (early on terminal), then safe " +
+  "compact final assistant result + truthful liveness. Advisory — never " +
   "stop/retry/decide/accept/reject/repackage or append events; read failures yield a " +
   "closed-set readFailureReason. Host transport loss/cancellation does not stop the detached " +
-  "run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / " +
+  "run: observation unknown; no mutation — re-read point-in-time (waitMs:0 / " +
   "run_status); never infer a stop. Idempotent, snapshot-only. Self-explaining " +
   "semanticNotes; wao://semantics/{id}.";
 // ===== run_activity (M12-8 read-only activity timeline) constants =====
@@ -3894,14 +3909,14 @@ const RUN_ACTIVITY_ANNOTATIONS = {
 const RUN_ACTIVITY_DESCRIPTION =
   // 必须保留（MAA-22、M12-10-G 钉 + 决定 0069/0070）：闭集安全事实、facts-only
   // 边界、cursor_rejected 恢复路径、pageSize 默认、"Read before any stop decision"。
-  "Read-only run activity timeline from one transcript snapshot (zero append), newest first " +
-  "(order asc = chronological): redacted, bounded message excerpts, command text, tool input " +
+  "Read-only run activity timeline from one transcript snapshot (zero append), newest first: " +
+  "redacted, bounded message excerpts, command text, tool input " +
   "summaries and output tails, non-absolute file_written paths, runtime vital signs. No " +
   "semantic summary or progress estimate; scopeObservation is facts only (file_written " +
   "within delivery.allowedPaths?), never a stop/retry/repackage decision. Read before any " +
-  "stop decision. cursor_rejected (stale, cross-run, cross-view, or out-of-range) → " +
-  "re-request page 1 without a cursor or use afterSeq — no auto-retry; other failures stay " +
-  `the fixed generic error. pageSize default ${LEAD_PAGE_DEFAULT}. Idempotent; workspace-bound.`;
+  "stop decision. cursor_rejected (stale, cross-run, cross-view, out-of-range) → " +
+  "page 1 without cursor or afterSeq — no auto-retry; other failures stay the fixed generic error. " +
+  `pageSize default ${LEAD_PAGE_DEFAULT}. Idempotent; workspace-bound.`;
 
 // ===== Lead Playbook Catalog (M11-2B) constants =====
 //
@@ -5759,6 +5774,10 @@ export function createWaoMcpServer({
           ...(input.fields !== undefined ? { declaredFields: input.fields } : {}),
           ...(input.reviewedRunId !== undefined ? { reviewedRunId: input.reviewedRunId } : {}),
           ...(input.follows !== undefined ? { follows: input.follows } : {}),
+          // 第 163 批：显式 fresh（开新支）与会审目标根（冻结本轮目标 SHA + 谱系
+          // 私有克隆的源仓）；两者都只在本调用内生效。
+          ...(input.fresh === true ? { fresh: true } : {}),
+          workspaceRoot: consultTarget.root,
           // 决定 0111 的旧落点：读 follows 记录、数同谱系会审记录都与状态目录合并。
           ...(legacyRecordsDir !== undefined ? { fallbackConsultsDir: legacyRecordsDir } : {}),
           budgetMs: input.waitMs,
