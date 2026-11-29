@@ -90,3 +90,12 @@
 - 运行时：claude-code CLI 2.1.330。
 - 1.0.0 额外门槛（§9 第 7 步）：不适用，本版仍是 0.x；TD-194 未关。
 - 复现命令：`npm test`；`npm run reliability -- --agent <lane>`；`npm run smoke`；`npm run gen:surface`；`npm run gen:certification`；`git diff --shortstat v0.11.0 v0.12.0`；`git rev-list --count v0.11.0..v0.12.0`。
+
+## 总量
+
+119 个提交（含 v0.11.0 打标后的总量补记、发版提交、证据提交与豁免提交），329 个文件，+73,398 / −16,299 行（`git diff --shortstat v0.11.0 v0.12.0`）。
+
+## 发版记录
+
+- tag：`v0.12.0`（annotated，tag 对象 d6df2b0b → 提交 8fbb8db9，正文载门槛证据与 Owner 的豁免原话）；推送顺序：先 main，后 tag（2026-11-29 约 04:27Z）。
+- main 以快进合入候选，没有压缩。
