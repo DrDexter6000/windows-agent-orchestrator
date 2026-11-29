@@ -54,6 +54,12 @@
 
 - deepseek-pro：常驻豁免，记在决定 0038 修订条。Owner 原话（2026-11-29，本版发版开始时）："deepseek-pro永远豁免 —— 直到那一天我提醒你这个模型真的更新上线了"。本版未派发、未探测。状态是"豁免"，不是"通过"。
 
-## 发版门槛证据
+## 发版门槛证据（2026-11-29，本地实跑）
 
-（全量、逐车道 reliability 与 smoke 跑完后追加。）
+- 全量 `npm test`（dev/rel-0.13.0 的 c67175d5，经 `suite-health/telemetry/suite-run.ps1` 同步记录机器状态）：verdict=pass，404/404，isolation 0，runsGuard clean，1193 s（14:47–15:07Z）。
+- reliability 逐车道（主检出 c67175d5，串行，15:07–15:20Z）：
+  - certified（strict-dispatch）：astra、sol。
+  - conditional（supervised-dispatch）：glm-flash、glm-pro（本版在 GLM-5.4 上重认证）、kimi、deepseek-flash、opus、fable、sonnet。
+  - kimi 首跑红：scorecard 那一轮 `provider.connection_error: fetch failed`（连 kimi 服务端失败），判 draft-only；单独重跑一次通过（conditional）。首红日志保留在 Lead 本地。
+  - deepseek-pro：常驻豁免，未跑（见上节）。
+- `npm run smoke`：通过（15:18Z，回复 "smoke ok"）。
