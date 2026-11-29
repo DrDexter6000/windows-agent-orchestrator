@@ -21,13 +21,13 @@
 1. **退役 daemon**：删 `src/daemon.js`、`src/daemonSupervisor.js`、`src/daemonHealth.js`、`src/commands/daemon.js` 与 CLI `daemon` 子命令；`wao daemon …` 按未知命令报错。只被 daemon 读的 `worktreeDir` 默认值与 `RunManager.list()` 一并删。
 2. **resume-on-start 不替代。** runner 不在的运行由 `runs settle` 证明，之后续修还是重派由 Lead 决定（ADR 0018：WAO 只呈现，不替 Lead 决定）；每运行停止用 `wao stop` / MCP `run_stop`。
 3. **`runs settle` 去掉门 6 与验证者的 daemon 门**：`daemon_owned` 退出 `SETTLE_REJECTION_REASONS` 与 `VERIFIER_GONE_REFUSALS`，`gates[]` 不再有 `daemon` 一项。门 1–5 与 `--apply` 时的 `expectedLastSeq` 复核不变。
-4. **证明开关**：`run_status` 与 `lead_preflight` 见到调用方传了非 null 的 `runnerGoneDeps` 对象就做 runner 缺席证明，读器缺省用 settle 的实现。做状态与预检的生产接线（CLI `status`、MCP `run_status` 与 `lead_preflight`）缺省传空对象，测试钉住默认接线确实传了对象；只取 `agentId` 的读取（MCP `run_continue` 读父运行身份）照旧不传。
+4. **证明开关**：`run_status` 与 `lead_preflight` 见到调用方传了非 null 的 `runnerGoneDeps` 对象就开启 runner 缺席证明分支（运行仍要先过静默与心跳等前置筛选，预检还要工作区已绑定且有候选），读器缺省用 settle 的实现。做状态与预检的生产接线（CLI `status`、MCP `run_status` 与 `lead_preflight`）缺省传空对象，测试钉住默认接线确实传了对象；只取 `agentId` 的读取（MCP `run_continue` 读父运行身份）照旧不传。
 5. **组件层停止演练**（`npm run component-check` 的 process-form 道）改走 Lead 实际用的路径：`run --background` → `status` → `wao stop --observed-seq`，与 serve 道同一序列。检查名不变：
-   - `stopAcknowledged` 要 CLI 退出成功；回执 `stopped`、`verified` 为真，`processAliveBefore` 为真，调过 taskkill，`processAliveAfter` 为假；有 `run.aborted` 无 `run.completed`。目标自己先退出（`already_exited`）不算停住。
-   - 另要 runner 已退出：限时等到 `.owner-<runId>` 删除，且 settle 门 3 的同一扫描判本机没有这条运行的 runner（读不到命令行的 node 进程算扫描失败）。这一条代替原来的"`daemon.json` 消失"。
+   - `stopAcknowledged` 要 CLI 退出成功；回执 `stopped`、`verified` 为真，`processAliveBefore` 为真，`outcome` 是 `killed`，`processAliveAfter` 为假；有 `run.aborted` 无 `run.completed`。目标自己退出（`already_exited`）或 taskkill 出错（`taskkill_error`）都不算停住。
+   - 另要 runner 已退出：在总预算内等到 `.owner-<runId>` 删除，且 settle 门 3 的同一扫描判本机没有这条运行的 runner；派发之后创建、读不到命令行的 node 进程算扫描失败。这一条代替原来的"`daemon.json` 消失"。
    - `stopStateAborted` 另要终态恰一条、没有 `run.timed_out`。
    - 会话缺 `proc_`/`hostPid` 时判红，不设跳过通道。
-   - stop 没验证或没等到终态时，演练对这一个 runId 再停一次作收尾，判定仍按第一次的事实。
+   - stop 没验证或没等到终态时，演练重读这一个 runId 的状态：仍非终态就再停一次作收尾；已终态而停止未验证的，只在诊断里写明进程可能残留。判定都按第一次的事实。
 6. **升级排干**：`install.ps1` 仍拦在跑的旧 daemon，并补认 `src/daemonSupervisor.js`。runs 根下残留的 `daemon.json`、`daemon-health.json`、`daemon-supervisor.json` 不再有 WAO 代码当 daemon 状态读，可以删；canonical runner 的 runs 目录卫生守卫照旧把它们当非套件写入。
 7. **转录**：写侧理由码 `daemon_stop`、`ipc_stop` 退出闭集；读侧本就不校验取值，旧转录照读。
 
