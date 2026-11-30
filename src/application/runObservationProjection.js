@@ -50,15 +50,19 @@ import { diagnoseFailure } from "../diagnosis.js";
  *   - window_expired: a positive wait elapsed without observing a terminal
  *   - terminal      : a terminal state was observed within the window
  *   - read_failure  : the snapshot could not be read/trusted (fail-closed)
+ *   - attention     : a countable early-warning fact was observed on a trusted,
+ *                     non-terminal snapshot (第 164 批 / TD-395). It is NOT a
+ *                     failure or a terminal claim; the Lead decides what to do.
  * An expired observation window is read-only — it NEVER implies the worker
  * stopped (termination stays null on window_expired / point_in_time /
- * read_failure).
+ * read_failure / attention).
  */
 export const OBSERVATION_OUTCOMES = Object.freeze([
   "point_in_time",
   "window_expired",
   "terminal",
   "read_failure",
+  "attention",
 ]);
 
 /**
@@ -282,9 +286,10 @@ function deriveTermination(events, runId, currentState, diagnose) {
   };
 }
 
-function deriveOutcome(readFailure, terminal, windowMs) {
+function deriveOutcome(readFailure, terminal, attention, windowMs) {
   if (readFailure) return "read_failure";
   if (terminal) return "terminal";
+  if (attention) return "attention";
   // Non-terminal, clean read: a zero-width window is a point-in-time snapshot;
   // a positive window that elapsed without terminal is a window expiry.
   if (windowMs === 0) return "point_in_time";
@@ -304,6 +309,8 @@ function safeNonNegativeInt(v) {
  * @param {string}  [input.currentState] — observed state (terminal derivation only)
  * @param {boolean} [input.terminal]   — whether a terminal state was observed
  * @param {boolean} [input.readFailure] — whether the snapshot could not be read/trusted
+ * @param {boolean} [input.attention]  — whether a trusted, non-terminal snapshot
+ *   carried a first unacknowledged attention signal (第 164 批 / TD-395)
  * @param {number}  [input.waitedMs]   — ms actually spent waiting (>= 0)
  * @param {number}  [input.windowMs]   — the requested observation window (>= 0)
  * @param {Function}[input.diagnose]   — optional test seam overriding
@@ -318,10 +325,10 @@ function safeNonNegativeInt(v) {
 export function projectObservation(input = {}) {
   const {
     events, runId, currentState, terminal = false, readFailure = false,
-    waitedMs, windowMs, diagnose,
+    attention = false, waitedMs, windowMs, diagnose,
   } = input;
 
-  const outcome = deriveOutcome(readFailure, terminal, windowMs);
+  const outcome = deriveOutcome(readFailure, terminal, attention === true, windowMs);
   const observation = {
     outcome,
     waitedMs: safeNonNegativeInt(waitedMs),

@@ -58,7 +58,7 @@ Commands:
   runs continue <parentRunId> --prompt-file FILE [--delivery-spec-file FILE] [--cwd DIR] [--format json] [--run-dir DIR] [--registry FILE]   # 对终态的可续交付续一个修正回合（同 MCP run_continue）：回到同一 worker 会话与原工作树；省略 --delivery-spec-file 即继承父运行合同；拒绝给闭集原因、退出码 1
   runs correct <runId> --correction-id ID --prompt-file FILE [--cwd DIR] [--format json] [--run-dir DIR]   # 给在跑且可纠正的运行排一条纠正（同 MCP run_correct）；queued 只证明已落盘，不证明已执行
   runs delivery repackage <runId> --allowed-path P [--allowed-path P]... [--cwd DIR] [--format json] [--run-dir DIR]   # 重打包保留的交付候选，在本进程等到验证结束（同 MCP run_delivery_repackage）；验证可能很久，宿主有后台命令行时放后台跑；--allowed-path 须含原范围并覆盖全部实际改动
-  runs wait <runId> [<runId>...] [--wait-ms N | --until-settled] [--format json|text] [--run-dir DIR]   # 阻塞等待终态或观察窗口到期（到期 exit 0）；--until-settled 轮询到收口才退出（互斥旗标）；多个 runId 去重后 2–16 个只与 --until-settled 同用、先到先返回并给重挂行（见 wao manual supervise "等待到收口"）
+  runs wait <runId> [<runId>...] [--wait-ms N | --until-settled] [--format json|text] [--run-dir DIR] [--ack ID[,ID...]] [--check-in-minutes N]   # 阻塞等待终态或观察窗口到期（到期 exit 0）；--until-settled 轮询到收口才退出（互斥旗标；看到可数苗头或定时叫醒 exit 6，照输出的重挂命令继续等）；--ack 已确认的 attentionId、--check-in-minutes 10–240 改定时叫醒（缺省 30 分钟；都只配 --until-settled）；多个 runId 去重后 2–16 个、先到先返回并给重挂行（见 wao manual supervise "等待到收口"）
   runs gate [--format json|text] [--release]   # 同机验证串行化闸：查 free/held/corrupt；--release 人工破锁（破除失败 fail-closed）
   runs verify-commit <runId> --commit <sha> --commands-file FILE [--timeout-ms N] [--run-dir DIR] [--cwd DIR] [--format json]   # 临时 worktree 检出该提交→执行命令→落证→清理（Lead 侧自检）
   playbook list [--format json]   # 列出内置 Lead playbook 摘要（只读）

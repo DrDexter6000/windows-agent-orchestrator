@@ -30,6 +30,10 @@ import { proveVerifierGone, SETTLE_QUIET_WINDOW_MS, lastQuietWindowBoundMs } fro
 import { proveRunnerGone, runnerGonePrefilter } from "./runnerGoneProof.js";
 import { runWaitNextStep } from "./runNextStep.js";
 import { vitalSignAgeMs, LEAD_ADVISORY_QUIET_SECONDS } from "./runQuietAdvisory.js";
+// 第 164 批（TD-395）：可信、非终态轮上的可数苗头——与 run_status / MCP 等待
+// 共用同一份投影；看到未确认信号就提前返回，WAO 不做任何处置。
+import { projectRunAttention } from "./runAttention.js";
+import { readRunIgnoredPaths } from "./runIgnoredPaths.js";
 // 第 107 批：runner_unproven 出口的重启关系陈述（开机时刻 + 纯函数判定 + 租约
 // 心跳读法；读失败按 null，见下方 computeRebooted）。
 import { machineBootTimeMs, rebootedSinceLastActivity, readOwnerLease } from "./ownerLiveness.js";
@@ -110,6 +114,7 @@ export const RUNNER_UNPROVEN_REFUSALS = Object.freeze([
  *   { kind: "verifier_gone", settlement, basis, snapshotReadAt, events }
  *   { kind: "runner_gone", settlement, snapshotReadAt, events }
  *   { kind: "runner_unproven", settlement, refusal, quietMs, rebooted, snapshotReadAt, events }
+ *   { kind: "attention", attention, summary, settlement, snapshotReadAt, events }
  *   { kind: "conflict", settlement, snapshotReadAt, events }
  *   { kind: "untrusted", reason, rounds, settlement, snapshotReadAt, events }
  *   { kind: "interrupted", settlement, snapshotReadAt, events }
@@ -126,6 +131,14 @@ export const RUNNER_UNPROVEN_REFUSALS = Object.freeze([
  * @param {boolean} [input.runnerGoneProof=false] — 开启非终态轮的 runner 缺席
  *   证明（第 83 批 B）。runs wait 与 consult wait（TD-340 前半起）都开启；
  *   缺省仍关闭——共用本循环的新调用面接 runner_gone 渲染面时才打开。
+ * @param {boolean} [input.attention=false] — 第 164 批：可信、非终态的轮上判
+ *   attention（`runs wait` 开启；`consult wait` 不开启）。任何已走
+ *   settled / verifier_gone / runner_gone / runner_unproven / conflict /
+ *   untrusted 的轮都不再判。
+ * @param {string[]} [input.acknowledgedAttentionIds=[]] — 已确认的 attentionId；
+ *   对应段不再提前叫醒。
+ * @param {Function} [input.onAttentionSummary] — 每次算完 attention 摘要时回传
+ *   同一份 summary（含没有未确认信号时）；调用面用它给重挂命令收集 ack 取值。
  * @param {Function} [input.progress] — 进度行出口（文本面通常 stdout，JSON 面
  *   通常 stderr；由调用面决定）
  * @param {Function} [input.isInterrupted] — 每轮顶部与打印前询问；返回 true 即
@@ -141,6 +154,9 @@ export async function waitRunSettlement({
   runDir,
   label = "runs wait",
   runnerGoneProof = false,
+  attention = false,
+  acknowledgedAttentionIds = [],
+  onAttentionSummary = null,
   progress = () => {},
   isInterrupted = () => false,
   deps = {},
@@ -283,6 +299,9 @@ export async function waitRunSettlement({
           // 之后仍等验证才退出 3（见下）。
           untrustedRounds = 0;
           let progressAllowed = true;
+          // 第 164 批复核：本轮只要发起过任何缺席证明（无论结果），就不用证明前
+          // 的旧快照判 attention；等下一轮的新快照。
+          let proofAttemptedThisRound = false;
           // 进度行的体征取自本轮判定所用的快照——证明后的重读改判时用新快照，
           // 不用首次的 events。
           let progressEvents = events;
@@ -298,6 +317,7 @@ export async function waitRunSettlement({
               || proofNow - lastVerifierProofAt >= SETTLEMENT_VERIFIER_PROOF_EVERY_MS;
             if (proofDue && !isInterrupted()) {
               lastVerifierProofAt = proofNow;
+              proofAttemptedThisRound = true;
               let proof;
               try {
                 proof = await verifierGoneFn({ events, runId, runDir, deps: verifierProofDeps });
@@ -402,6 +422,7 @@ export async function waitRunSettlement({
               });
               if (pre.pass) {
                 lastRunnerProofAt = proofNow;
+                proofAttemptedThisRound = true;
                 let proof;
                 try {
                   proof = await runnerGoneFn({ runId, runDir, deps: runnerProofDeps });
@@ -532,6 +553,34 @@ export async function waitRunSettlement({
               // 记录的理由。
             }
           }
+          // 第 164 批（TD-395）：两道缺席证明都跑完、本轮没有走任何终态出口，才在
+          // **证明后重读得到的最新快照**（progressEvents）上判 attention。若上一步
+          // 已置 outcome 并 break，本行不可达。
+          if (attention && progressAllowed && !proofAttemptedThisRound
+            && !settlement.facts.terminal) {
+            try {
+              const ignoredPaths = await readRunIgnoredPaths({ events: progressEvents, runId });
+              const projected = projectRunAttention(progressEvents, {
+                runId,
+                nowMs: nowFn(),
+                acknowledgedAttentionIds,
+                ignoredPaths,
+              });
+              if (projected.summary !== null && typeof onAttentionSummary === "function") {
+                try { onAttentionSummary(projected.summary); } catch { /* reporting only */ }
+              }
+              if (projected.attention !== null && projected.summary !== null) {
+                outcome = {
+                  kind: "attention",
+                  attention: projected.attention,
+                  summary: projected.summary,
+                };
+                break;
+              }
+            } catch {
+              // Advisory projection failure = no attention this round.
+            }
+          }
           const now = nowFn();
           // 拒收理由注脚只在"终态等验证"的形态上挂着（sticky：直到下一次证明
           // 给出新理由或形态离开）；形态离开即清，复活等别的形态不带旧注脚。
@@ -589,6 +638,9 @@ export async function waitRunSettlement({
     ...(outcome.kind === "runner_unproven"
       ? { refusal: outcome.refusal, quietMs: outcome.quietMs, rebooted: outcome.rebooted }
       : {}),
+    ...(outcome.kind === "attention"
+      ? { attention: outcome.attention, summary: outcome.summary }
+      : {}),
   };
 }
 
@@ -596,12 +648,14 @@ export async function waitRunSettlement({
  * 第 118 批 B：多目标等待（CLI `runs wait <runId> [<runId>...] --until-settled`）
  * 的"只判一次"入口——第一个目标出结局、其余等待器被停掉后，对其余每个目标做
  * 一次即时判定（不额外等待、不发证明、不轮询）：解析 → 读一份新快照 → 同一
- * determineRunSettlement 判一次。能就地成立的结局只有两种：冲突（**首次解析
- * 即见**——与循环首轮同款立即成立）与收口（照循环同一纪律"收口后再解析一次"
- * 确认路径与冲突状态未变；**确认阶段的冲突不算结局**——等待器把它记成不可信
- * 轮继续等、不是立即 conflict 出口，即时判定同折法返回 null）。未收口、无法
- * 判定、读取失败、未找到都不算结局——等待器被停时来不及做的轮询与证明（不可
- * 信计数、验证者/runner 缺席证明）不属于即时判定，该目标按"仍在等"交回调用
+ * determineRunSettlement 判一次。能就地成立的结局：冲突（**首次解析即见**——
+ * 与循环首轮同款立即成立）、收口（照循环同一纪律"收口后再解析一次"确认路径与
+ * 冲突状态未变；**确认阶段的冲突不算结局**——等待器把它记成不可信轮继续等、
+ * 不是立即 conflict 出口，即时判定同折法返回 null），以及第 164 批的 attention
+ * （`deps.attention:true` 时，排在 settled 与 conflict 之后；可信、非终态快照
+ * 上看到未确认苗头才返回）。未收口、无法判定、读取失败、未找到都不算结局——
+ * 等待器被停时来不及做的轮询与证明（不可信计数、验证者/runner 缺席证明）不属
+ * 于即时判定，该目标按"仍在等"交回调用
  * 面（重挂行归调用面渲染）。不复制判定：与 waitRunSettlement 同一依赖入口
  *（determineRunSettlement / 解析 / 读器），不改既有函数行为。
  *
@@ -610,14 +664,24 @@ export async function waitRunSettlement({
  * @param {string} input.runDir
  * @param {object} [input.deps] — { resolveDetailedFn, readTranscriptFn, nowFn }
  *   测试确定性注入缝
- * @returns {Promise<object|null>} null（本轮无结局）或与 waitRunSettlement 同形
- *   的 outcome 子集：{ kind: "conflict", settlement: null, snapshotReadAt: null,
- *   events: null } / { kind: "settled", settlement, snapshotReadAt, events }
+ * @returns {Promise<object|null>} null（本轮无结局）或与等待器同形的 outcome
+ *   子集：{ kind: "conflict", settlement: null, snapshotReadAt: null, events: null } /
+ *   { kind: "settled", settlement, snapshotReadAt, events } /
+ *   { kind: "attention", attention, summary, settlement, snapshotReadAt, events }。
+ *   deps.returnSnapshot=true 时，无结局但读到了快照会返回
+ *   { kind: "waiting", events, settlement, snapshotReadAt }，供到点摘要复用同一份
+ *   events（不再二次读取）。
  */
 export async function judgeRunSettlementOnce({ runId, runDir, deps = {} }) {
   const resolveDetailedFn = deps.resolveDetailedFn ?? resolveTranscriptPathDetailed;
   const readTranscriptFn = deps.readTranscriptFn ?? readTranscript;
   const nowFn = deps.nowFn ?? Date.now;
+  // 第 164 批复核：到点摘要必须复用判定读到的**同一份**快照。开启后，
+  // 没有真实结局时返回 {kind:"waiting", events, settlement} 而不是 null。
+  const returnSnapshot = deps.returnSnapshot === true;
+  const waiting = (events, settlement, snapshotReadAt = nowFn()) => (
+    returnSnapshot ? { kind: "waiting", events, settlement, snapshotReadAt } : null
+  );
   // 解析链自身的意外 I/O 错误照等待器同款折法：不算冲突、不算结局。
   const safeResolve = () => {
     try {
@@ -630,18 +694,48 @@ export async function judgeRunSettlementOnce({ runId, runDir, deps = {} }) {
   if (resolution.conflict) {
     return { kind: "conflict", settlement: null, snapshotReadAt: null, events: null };
   }
-  if (!resolution.found) return null;
+  if (!resolution.found) return waiting(null, null, null);
   let events;
   try {
     events = await readTranscriptFn(resolution.path);
   } catch {
-    return null;
+    return waiting(null, null, null);
   }
   const settlement = determineRunSettlement(events, runId);
-  if (settlement.status !== "settled") return null;
-  // 收口后再解析一次（与等待器同一确认纪律）：路径变了、未找到、或这一步才见
-  // 冲突——都不算结局（确认阶段的冲突按等待器纪律当仍在等，不报 4）。
-  const confirm = safeResolve();
-  if (confirm.conflict || !confirm.found || confirm.path !== resolution.path) return null;
-  return { kind: "settled", settlement, snapshotReadAt: nowFn(), events };
+  if (settlement.status === "settled") {
+    // 收口后再解析一次（与等待器同一确认纪律）：路径变了、未找到、或这一步才见
+    // 冲突——都不算结局（确认阶段的冲突按等待器纪律当仍在等，不报 4）。
+    const confirm = safeResolve();
+    if (confirm.conflict || !confirm.found || confirm.path !== resolution.path) {
+      return waiting(null, null);
+    }
+    return { kind: "settled", settlement, snapshotReadAt: nowFn(), events };
+  }
+  // 第 164 批（TD-395）：attention 排在 settled 与 conflict 之后；只看可信、
+  // 非终态、可判定的快照。判不出苗头仍按"仍在等"返回 null。
+  if (deps.attention === true && settlement.status !== "undeterminable"
+    && !settlement.facts.terminal) {
+    try {
+      const ignoredPaths = await readRunIgnoredPaths({ events, runId });
+      const projected = projectRunAttention(events, {
+        runId,
+        nowMs: nowFn(),
+        acknowledgedAttentionIds: deps.acknowledgedAttentionIds ?? [],
+        ignoredPaths,
+      });
+      if (projected.attention !== null && projected.summary !== null) {
+        return {
+          kind: "attention",
+          attention: projected.attention,
+          summary: projected.summary,
+          settlement,
+          snapshotReadAt: nowFn(),
+          events,
+        };
+      }
+    } catch {
+      // Advisory projection failure = no attention; the target stays waiting.
+    }
+  }
+  return waiting(events, settlement);
 }

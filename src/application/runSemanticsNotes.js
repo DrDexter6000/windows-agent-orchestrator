@@ -110,6 +110,16 @@ const CATALOG = Object.freeze({
       "No termination note is emitted on a read failure.",
     ],
   }),
+  // 第 164 批（TD-395）：只在返回 outcome=attention 时选择；苗头是事实，不是
+  // 失败或终态声明。
+  "observation.attention": Object.freeze({
+    id: "observation.attention",
+    meaning: "A counted early-warning fact was observed on a trusted, non-terminal snapshot; the wait returned early with the facts.",
+    doesNotMean: [
+      "It does not mean the worker failed, stopped, or is certain to fail.",
+      "It does not decide whether to correct course; that remains the Lead's decision.",
+    ],
+  }),
   // 决定 0068：非终态观察的附加事实——门限与 runQuietAdvisory.js 的
   // LEAD_ADVISORY_QUIET_SECONDS 一致（本模块不 import，由测试钉住两处同值）。
   "observation.transcript_quiet": Object.freeze({
@@ -422,6 +432,7 @@ function selectForRunWait(f) {
   }
   if (o === "window_expired") return withTranscriptQuiet(["observation.window_expired"], f);
   if (o === "point_in_time") return withTranscriptQuiet(["observation.point_in_time"], f);
+  if (o === "attention") return ["observation.attention"];
   // Unknown/future/missing outcome: fail closed to the safe observation.unknown note.
   // NEVER observation.point_in_time (which would falsely claim no window elapsed),
   // and never echo the unknown value.
@@ -431,6 +442,7 @@ function selectForRunWait(f) {
 function selectForRunAwaitResult(f) {
   const o = f.outcome;
   if (o === "read_failure") return ["observation.read_failure"];
+  if (o === "attention") return ["observation.attention"];
   const out = [];
   const isTerminal = o === "terminal" || f.terminal === true;
   if (isTerminal) {

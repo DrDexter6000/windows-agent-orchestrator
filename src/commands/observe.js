@@ -170,6 +170,8 @@ export async function statusCommand(args, config, deps = {}) {
     ...(scorecard ? { scorecard } : {}),
     // 决定 0067：很久没有新动作/正文的未终态 run 附一句 advisory（去留由 Lead 定）。
     ...(status.leadAdvisory ? { advisory: status.leadAdvisory } : {}),
+    // 第 164 批（TD-139）：非终态、快照可信时的活动摘要；与 MCP run_status 同一份投影。
+    ...(status.activitySummary ? { activitySummary: status.activitySummary } : {}),
     // TD-341：runner 被证明不在的事实 + stderr 尾部（条件展开；未证明的 run 输出
     // 逐字节不变）。
     ...(status.runnerGone === true

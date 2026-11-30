@@ -21,6 +21,13 @@ export const RUN_STATUS_OUTPUT_KEYS = Object.freeze([
   "runId", "state", "terminal",
 ]);
 
+// 第 164 批（TD-139）：非终态且快照可信时 run_status 多一个 activitySummary；
+// 终态/旧快照仍用上面的基础键集。测试按目标形态选对应集合，不把可选键强行
+// 塞进所有形态。
+export const RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY = Object.freeze([
+  ...RUN_STATUS_OUTPUT_KEYS, "activitySummary",
+]);
+
 // run_dispatch_contract_check input schema properties: 15 keys (M9-2B-01 /
 // R10-A-MCP-1 / R11-1-MCP-1 / B1). agentId + prompt required; the rest optional
 // additive members (delivery, M12-6 expectations, M12-9 executionProfileId,

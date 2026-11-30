@@ -484,6 +484,62 @@ test("M12-17-S5: executionStage is additive and leak-free (shape + no payload ec
 // M9-3A-06: malicious/path-traversal/blank runId rejected before readTranscript.
 // ---------------------------------------------------------------------
 
+// ---------------------------------------------------------------------
+// 第 164 批（TD-139）：非终态、快照可信时的 activitySummary；终态/旧快照缺席。
+// ---------------------------------------------------------------------
+
+test("B164-STATUS-1: non-terminal trusted run carries activitySummary (commands/files/counts)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b164-status-"));
+  try {
+    const runDir = join(dir, "runs");
+    const runId = "run_b164_status";
+    const base = Date.parse("2026-08-03T00:00:00.000Z");
+    const ts = (m) => new Date(base + m * 60_000).toISOString();
+    writeTranscript(runDir, runId, [
+      ev({ type: "run.started", runId, agentId: "w", worktreePath: "D:/fake/wt", seq: 1, ts: ts(-1) }),
+      ev({ type: "session.created", runId, agentId: "w", backend: "claude-code", seq: 2, ts: ts(-1) }),
+      ev({ type: "run.event", kind: "command", command: "npm test", exitCode: 1, runId, agentId: "w", seq: 3, ts: ts(0) }),
+      ev({ type: "run.event", kind: "file_written", path: "D:/fake/wt/src/a.js", runId, agentId: "w", seq: 4, ts: ts(1) }),
+      ev({ type: "run.state_change", to: "running", reason: "started", runId, agentId: "w", seq: 5, ts: ts(2) }),
+    ].join(""));
+    const result = await getRunStatus({ runId, runDir, nowFn: () => base + 3 * 60_000 });
+    assert.ok(result.activitySummary, "activitySummary present");
+    assert.equal(result.activitySummary.counts.commands, 1);
+    assert.equal(result.activitySummary.counts.filesWritten, 1);
+    assert.deepEqual(result.activitySummary.filesWrittenPaths, ["src/a.js"]);
+    assert.equal(result.activitySummary.recent.find((r) => r.kind === "command").exit, "failed");
+    assert.ok(Buffer.byteLength(JSON.stringify(result.activitySummary), "utf8") <= 2048);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("B164-STATUS-2: terminal runs and pre-envelope legacy snapshots omit activitySummary", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b164-status2-"));
+  try {
+    const runDir = join(dir, "runs");
+    const done = "run_b164_done";
+    writeTranscript(runDir, done, [
+      ev({ type: "run.started", runId: done, agentId: "w", seq: 1, ts: "2026-08-03T00:00:00.000Z" }),
+      ev({ type: "run.event", kind: "command", command: "npm test", exitCode: 0, runId: done, agentId: "w", seq: 2, ts: "2026-08-03T00:00:01.000Z" }),
+      ev({ type: "run.state_change", to: "completed", reason: "done", runId: done, agentId: "w", seq: 3, ts: "2026-08-03T00:00:02.000Z" }),
+    ].join(""));
+    const terminalResult = await getRunStatus({ runId: done, runDir });
+    assert.equal(terminalResult.terminal, true);
+    assert.equal("activitySummary" in terminalResult, false);
+
+    const legacy = "run_b164_legacy";
+    writeTranscript(runDir, legacy, [
+      ev({ type: "run.event", kind: "command", command: "npm test", seq: 1, ts: "2026-08-03T00:00:00.000Z" }),
+      ev({ type: "run.state_change", to: "running", reason: "started", seq: 2, ts: "2026-08-03T00:00:01.000Z" }),
+    ].join(""));
+    const legacyResult = await getRunStatus({ runId: legacy, runDir });
+    assert.equal("activitySummary" in legacyResult, false, "pre-envelope snapshot stays silent");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("M9-3A-06: malicious runId rejected before any file read", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m93a-06-"));
   let readCalls = 0;

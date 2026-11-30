@@ -186,6 +186,7 @@
       "run-lifecycle/runManagerAlertLanding.test.js",
       "run-lifecycle/runManagerCwdExistence.test.js",
       "run-lifecycle/runManagerDeadline.test.js",
+      "run-lifecycle/runAttention.test.js",
       "run-lifecycle/runReadOnlyObservation.test.js",
       "run-lifecycle/runSessionReuseCwdGuidance.test.js",
       "run-lifecycle/runStageProjection.test.js",

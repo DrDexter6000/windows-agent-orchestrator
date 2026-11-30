@@ -9,7 +9,7 @@
 //   - 与 --wait-ms 互斥；JSON 模式进度在 stderr、stdout 只留最终 JSON；
 //   - SIGINT：置位后单一出口，只输出一份最终结果（标注快照读取时间），130。
 // 第 118 批 B 加多目标（M-*）：先到先返回、停表后即时判定、Still waiting/
-// Re-arm 两行、{multi,results,remaining,rearmCommand}、退出码聚合 4>5>3>0、
+// Re-arm 两行、{multi,results,remaining,rearmCommand}、退出码聚合 4>5>3>6>0、
 // 去重（含 a a 仍走单目标面）、17 个拒绝、与 --wait-ms/无旗标拒绝、SIGINT 130。
 // 续修（会审 consult_20261119105652657wri9nw）：停表唤醒睡眠、停表后不再开始
 // 新证明、证明串行错峰、收尾期 SIGINT（只列未出结局目标）、重挂照抄 --run-dir/
@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { runsCommand } from "../../src/commands/runs.js";
 import { judgeRunSettlementOnce } from "../../src/application/runSettlementWait.js";
 import { readTranscript } from "../../src/transcript.js";
+import { projectRunAttention } from "../../src/application/runAttention.js";
 
 const BASE = "b".repeat(40);
 const DELIVERED = "d".repeat(40);
@@ -130,13 +131,13 @@ async function captureBoth(fn) {
   return { out: out.join("\n"), err: err.join("\n"), outLines: out, errLines: err };
 }
 
-async function runWaitSettled({ dir, runId, asJson = false, deps = {} }) {
+async function runWaitSettled({ dir, runId, asJson = false, deps = {}, extraArgs = [] }) {
   const prev = process.exitCode;
   let result;
   try {
     process.exitCode = undefined;
     result = await captureBoth(() => runsCommand(
-      ["wait", runId, "--until-settled", ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
+      ["wait", runId, "--until-settled", ...extraArgs, ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
       { runDir: dir },
       { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...deps },
     ));
@@ -144,6 +145,46 @@ async function runWaitSettled({ dir, runId, asJson = false, deps = {} }) {
   } finally {
     process.exitCode = prev;
   }
+}
+
+// 第 164 批测试夹具：用固定基准时间构造命令事件（分段只看事件间隔）。
+const ATT_BASE = Date.parse("2026-01-01T00:00:00.000Z");
+function attTs(minutes) {
+  return new Date(ATT_BASE + minutes * 60_000).toISOString();
+}
+
+// 固定时钟：距最后一条事件 1 分钟——runner 缺席证明的前置静默窗（15 分钟）不
+// 成立，测试不会被本机进程扫描/租约状态干扰。
+const attNow = () => ATT_BASE + 10 * 60_000;
+
+function attStarted(runId, { backend = "claude-code", worktreePath, delivery } = {}) {
+  return {
+    type: "run.started", runId, agentId: "coder_low", backend, cwd: "D:/fake/ws",
+    seq: 1, ts: attTs(-1),
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(delivery ? { delivery } : {}),
+  };
+}
+
+function attSession(runId, backend = "claude-code") {
+  return { type: "session.created", runId, backend, backendSessionId: "s1", seq: 2, ts: attTs(-1) };
+}
+
+function attRunning(runId, seq = 99, minutes = 60) {
+  return { type: "run.state_change", runId, agentId: "coder_low", from: "pending", to: "running", reason: "started", seq, ts: attTs(minutes) };
+}
+
+// 续修后的唯一 snapshot 信号夹具：只读 run 写了一个工作树内文件。
+// 命令重复不再叫醒；summary.recent 仍保留 command/exit（另有用例覆盖）。
+function attentionFixture(runId, { backend = "claude-code" } = {}) {
+  const worktreePath = `D:/fake/att-${runId}`;
+  return [
+    attStarted(runId, { backend, worktreePath }),
+    attSession(runId, backend),
+    { type: "run.read_only_declared", runId, agentId: "coder_low", readOnly: true, seq: 3, ts: attTs(0) },
+    { type: "run.event", kind: "file_written", path: `${worktreePath}/src/a.js`, runId, agentId: "coder_low", seq: 4, ts: attTs(1) },
+    attRunning(runId, 50, 9),
+  ];
 }
 
 // =====================================================================
@@ -2687,13 +2728,13 @@ test("UP-08: 证明期间 SIGINT → 单一出口 130，只输出一份中断结
 // 聚合 4 > 5 > 3 > 0；SIGINT 130 全量中断快照。去重后 1 个目标仍走单目标面。
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function runWaitSettledMulti({ dir, runIds, asJson = false, deps = {} }) {
+async function runWaitSettledMulti({ dir, runIds, asJson = false, deps = {}, extraArgs = [] }) {
   const prev = process.exitCode;
   let result;
   try {
     process.exitCode = undefined;
     result = await captureBoth(() => runsCommand(
-      ["wait", ...runIds, "--until-settled", ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
+      ["wait", ...runIds, "--until-settled", ...extraArgs, ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
       { runDir: dir },
       { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...deps },
     ));
@@ -2716,10 +2757,10 @@ test("M-01: 两个目标、一个先收口 → 终行 + Still waiting + Re-arm�
     assert.ok(r.outLines.some((l) => /^Settlement: settled \(no_delivery_requested\)$/.test(l)));
     assert.ok(r.outLines.some((l) => l.startsWith("Next step: ")));
     assert.ok(r.outLines.includes(`Still waiting: ${pending}`), JSON.stringify(r.outLines));
-    assert.ok(r.outLines.includes(`Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir}`), JSON.stringify(r.outLines));
+    assert.ok(r.outLines.includes(`Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir} --check-in-minutes 30`), JSON.stringify(r.outLines));
     // 仍在等的目标不出终行；重挂行收尾。
     assert.ok(!r.outLines.some((l) => l.startsWith(`Run: ${pending}`)), "未收口目标无终行");
-    assert.equal(r.outLines.at(-1), `Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir}`);
+    assert.equal(r.outLines.at(-1), `Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir} --check-in-minutes 30`);
   } finally {
     cleanupDir(dir);
   }
@@ -2856,7 +2897,7 @@ test("M-05: JSON 形状 {multi,results,remaining,rearmCommand}；进度带 runId
     assert.deepEqual(Object.keys(parsed.results[0]).sort(), ["nextStep", "runId", "settled", "settlement", "state"], "results 每项与单目标 JSON 同形");
     assert.equal(parsed.results[0].runId, settled);
     assert.deepEqual(parsed.remaining, [pending]);
-    assert.equal(parsed.rearmCommand, `wao runs wait ${pending} --until-settled --run-dir ${dir} --format json`);
+    assert.equal(parsed.rearmCommand, `wao runs wait ${pending} --until-settled --run-dir ${dir} --check-in-minutes 30 --format json`);
     assert.ok(r.errLines.some((l) => l.startsWith("[runs wait]") && l.includes(pending)), "进度行带 runId 在 stderr");
     assert.ok(r.errLines.some((l) => l.startsWith("[runs wait]") && l.includes(settled)), "先收口目标的进度同样在 stderr");
   } finally {
@@ -2954,7 +2995,7 @@ test("M-09: SIGINT → 每目标中断快照 + 全量重挂行，退出码 130�
       assert.equal(typeof res.snapshotReadAt, "string", "标注快照读取时间");
     }
     assert.deepEqual(parsed.remaining, [a, b], "中断轮没有目标得到结局：全部仍在等");
-    assert.equal(parsed.rearmCommand, `wao runs wait ${a} ${b} --until-settled --run-dir ${dir} --format json`);
+    assert.equal(parsed.rearmCommand, `wao runs wait ${a} ${b} --until-settled --run-dir ${dir} --check-in-minutes 30 --format json`);
     assert.equal(process.listenerCount("SIGINT"), base, "SIGINT handler 注销（无泄漏）");
   } finally {
     cleanupDir(dir);
@@ -3140,7 +3181,7 @@ test("M-14: SIGINT 发生在即时判定期间 → 仍一份输出、130；有�
     assert.equal(aRes.settled, true, "A 照常打印收口结局");
     assert.equal(bRes.interrupted, true, "B 打印单目标同款中断快照");
     assert.deepEqual(parsed.remaining, [b], "remaining 只列没出结局的目标");
-    assert.equal(parsed.rearmCommand, `wao runs wait ${b} --until-settled --run-dir ${dir} --format json`);
+    assert.equal(parsed.rearmCommand, `wao runs wait ${b} --until-settled --run-dir ${dir} --check-in-minutes 30 --format json`);
     assert.equal(process.listenerCount("SIGINT"), base, "SIGINT handler 注销（无泄漏）");
   } finally {
     cleanupDir(dir);
@@ -3158,11 +3199,11 @@ test("M-15: 重挂行照抄 --run-dir（含空格加引号）；JSON 再带 --fo
     writeLines(dir, b, [started(b, { delivery: false })]);
     const r = await runWaitSettledMulti({ dir, runIds: [a, b] });
     assert.ok(
-      r.outLines.includes(`Re-arm: wao runs wait ${b} --until-settled --run-dir "${dir}"`),
+      r.outLines.includes(`Re-arm: wao runs wait ${b} --until-settled --run-dir "${dir}" --check-in-minutes 30`),
       `含空格路径加双引号，实际: ${JSON.stringify(r.outLines)}`,
     );
     const j = await runWaitSettledMulti({ dir, runIds: [a, b], asJson: true });
-    assert.equal(JSON.parse(j.out).rearmCommand, `wao runs wait ${b} --until-settled --run-dir "${dir}" --format json`);
+    assert.equal(JSON.parse(j.out).rearmCommand, `wao runs wait ${b} --until-settled --run-dir "${dir}" --check-in-minutes 30 --format json`);
   } finally {
     cleanupDir(outer);
   }
@@ -3310,6 +3351,620 @@ test("M-18: 去重后 16 个目标被接受（17 个 argv、1 个重复）", asy
 
 // 第 136 批：多目标等待与单目标共用同一个终行渲染器——有交付的收口目标同样带
 // 交付要点（文本 Delivery 行 / JSON delivery 对象）。
+// ═══════════════════════════════════════════════════════════════════════════
+// 第 164 批（TD-395）：attention 提前返回、退出码 6、--ack、--check-in-minutes、
+// 优先级与多目标聚合。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("ATT-01: single target sees a read-only write → attention, exit 6, summary + copyable re-arm", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att01";
+    writeLines(dir, runId, attentionFixture(runId));
+    const r = await runWaitSettled({ dir, runId, asJson: true, deps: { nowFn: attNow } });
+    assert.equal(r.exitCode, 6);
+    assert.equal(r.outLines.length, 1, "JSON stdout only the final object");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.settled, false);
+    assert.equal(parsed.runId, runId);
+    assert.equal(parsed.attention.reason, "read_only_write_observed");
+    assert.match(parsed.attention.attentionId, /^att_[0-9a-f]{16}$/);
+    assert.equal(parsed.summary.counts.filesWritten, 1);
+    assert.match(parsed.rearmCommand, /^wao runs wait run_att01 --until-settled --run-dir /);
+    assert.ok(parsed.rearmCommand.includes(`--ack ${parsed.attention.attentionId}`),
+      "the new attentionId is in the re-arm --ack list");
+
+    const t = await runWaitSettled({ dir, runId, deps: { nowFn: attNow } });
+    assert.equal(t.exitCode, 6);
+    assert.equal(t.outLines[0], `Run: ${runId} (running)`);
+    assert.match(t.outLines[1], /^Attention: read-only run wrote 1 file\(s\).*WAO only reports facts/);
+    assert.match(t.outLines[2], /^Elapsed: \d+ min, quiet: \d+ min; Counts: commands=0 .*filesWritten=1$/);
+    const recentLines = t.outLines.slice(3, -1);
+    assert.ok(recentLines.length >= 1 && recentLines.length <= 3
+      && recentLines.every((l) => l.startsWith("Recent: ")), "recent lines");
+    assert.deepEqual(recentLines, ["Recent: file_written src/a.js"], "contentful recent line");
+    assert.ok(t.outLines.at(-1).includes("--check-in-minutes 30"), "default 30-minute re-arm");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-02: --ack makes the acknowledged segment quiet; the wait continues to settlement", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att02";
+    writeLines(dir, runId, attentionFixture(runId));
+    const first = JSON.parse((await runWaitSettled({ dir, runId, asJson: true, deps: { nowFn: attNow } })).out);
+    let appended = false;
+    const r = await runWaitSettled({
+      dir, runId,
+      extraArgs: ["--ack", first.attention.attentionId],
+      deps: {
+        nowFn: attNow,
+        sleepFn: async () => {
+          if (!appended) {
+            appended = true;
+            appendLines(dir, runId, [stateChange(runId, "completed")]);
+          }
+        },
+      },
+    });
+    assert.equal(r.exitCode, undefined, "acknowledged signal no longer returns 6");
+    assert.ok(!r.outLines.some((l) => l.startsWith("Attention:")), JSON.stringify(r.outLines));
+    assert.equal(r.outLines.at(-1).startsWith("Next step: "), true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-03: --ack format/count and --check-in-minutes range are rejected with usage", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att03";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    await assert.rejects(
+      () => runsCommand(["wait", runId, "--until-settled", "--ack", "att_short"], { runDir: dir }, { pollIntervalMs: 0 }),
+      /invalid attentionId/,
+    );
+    await assert.rejects(
+      () => runsCommand(["wait", runId, "--until-settled", "--ack", "att_0000000000000000,"], { runDir: dir }, { pollIntervalMs: 0 }),
+      /comma-separated/,
+    );
+    const tooMany = Array.from({ length: 33 }, (_, i) => `att_${String(i).padStart(16, "0")}`);
+    await assert.rejects(
+      () => runsCommand(["wait", runId, "--until-settled", "--ack", tooMany.join(",")], { runDir: dir }, { pollIntervalMs: 0 }),
+      /at most 32/,
+    );
+    for (const v of ["9", "241", "10.5", "abc"]) {
+      await assert.rejects(
+        () => runsCommand(["wait", runId, "--until-settled", "--check-in-minutes", v], { runDir: dir }, { pollIntervalMs: 0 }),
+        /integer in 10-240/,
+      );
+    }
+    await assert.rejects(
+      () => runsCommand(["wait", runId, "--check-in-minutes", "10"], { runDir: dir }, { pollIntervalMs: 0 }),
+      /requires --until-settled/,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-04: attention never overrides settled / conflict / runner_gone", async () => {
+  const dir = makeRunDir();
+  try {
+    const settledId = "run_att04s";
+    writeLines(dir, settledId, [
+      ...attentionFixture(settledId),
+      stateChange(settledId, "completed"),
+    ]);
+    const settled = await runWaitSettled({ dir, runId: settledId, asJson: true });
+    assert.equal(settled.exitCode, undefined, "settled first");
+    assert.equal(JSON.parse(settled.out).settled, true);
+    assert.equal("attention" in JSON.parse(settled.out), false);
+
+    const conflictId = "run_att04c";
+    writeLines(dir, conflictId, attentionFixture(conflictId));
+    const conflict = await runWaitSettled({
+      dir, runId: conflictId, asJson: true,
+      deps: {
+        resolveDetailedFn: () => ({ path: null, found: false, conflict: true }),
+      },
+    });
+    assert.equal(conflict.exitCode, 4, "conflict before attention");
+    assert.equal(JSON.parse(conflict.out).conflict, true);
+    assert.equal("attention" in JSON.parse(conflict.out), false);
+
+    const goneId = "run_att04g";
+    writeLines(dir, goneId, [
+      ...attentionFixture(goneId),
+      { type: "run.background_submitted", runId: goneId, agentId: "coder_low", background: true, ts: attTs(9) },
+    ]);
+    const gone = await runWaitSettled({ dir, runId: goneId, asJson: true, deps: runnerProofDeps });
+    assert.equal(gone.exitCode, 3, "runner_gone before attention");
+    assert.equal(JSON.parse(gone.out).reason, "runner_gone");
+    assert.equal("attention" in JSON.parse(gone.out), false);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-05: multi-target attention stops the table, stays in remaining, and re-arms with --ack", async () => {
+  const dir = makeRunDir();
+  try {
+    const att = "run_att05a";
+    const done = "run_att05b";
+    writeLines(dir, att, attentionFixture(att));
+    writeLines(dir, done, [started(done, { delivery: false }), stateChange(done, "completed")]);
+    const r = await runWaitSettledMulti({
+      dir, runIds: [att, done], asJson: true, deps: { nowFn: attNow },
+    });
+    assert.equal(r.exitCode, 6, "6 beats 0");
+    const parsed = JSON.parse(r.out);
+    assert.deepEqual(parsed.remaining, [att], "attention target remains re-armable");
+    assert.equal(parsed.results.length, 2);
+    const attentionResult = parsed.results.find((x) => x.runId === att);
+    assert.equal(attentionResult.attention.reason, "read_only_write_observed");
+    assert.ok(parsed.rearmCommand.includes("--ack "));
+    assert.match(parsed.rearmCommand, new RegExp(attentionResult.attention.attentionId));
+
+    const text = await runWaitSettledMulti({ dir, runIds: [att, done], deps: { nowFn: attNow } });
+    assert.equal(text.exitCode, 6);
+    assert.ok(text.outLines.some((l) => l.startsWith("Attention: ")));
+    assert.ok(text.outLines.includes(`Still waiting: ${att}`));
+    assert.ok(text.outLines.some((l) => l.startsWith(`Re-arm: wao runs wait ${att} --until-settled`)));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-06: multi-target exit rank — 4 > 5 > 3 > 6 > 0", async () => {
+  const dir = makeRunDir();
+  try {
+    const att = "run_att06a";
+    const conflict = "run_att06c";
+    writeLines(dir, att, attentionFixture(att));
+    writeLines(dir, conflict, [started(conflict, { delivery: false })]);
+    const r = await runWaitSettledMulti({
+      dir, runIds: [att, conflict], asJson: true,
+      deps: {
+        nowFn: attNow,
+        resolveDetailedFn: (rd, rid) => (rid === conflict
+          ? { path: null, found: false, conflict: true }
+          : realResolver(dir)(rd, rid)),
+      },
+    });
+    assert.equal(r.exitCode, 4, "4 beats 6");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-07: --check-in-minutes returns ONE check_in_due for the whole multi-target wait, exit 6", async () => {
+  const dir = makeRunDir();
+  try {
+    const a = "run_att07a";
+    const b = "run_att07b";
+    writeLines(dir, a, [started(a, { delivery: false })]);
+    writeLines(dir, b, [started(b, { delivery: false })]);
+    let clock = 1_000_000;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [a, b], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    assert.equal(r.outLines.length, 1, "stdout has exactly one final JSON object");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.equal(parsed.multi, true);
+    assert.match(parsed.attentionId, /^att_[0-9a-f]{16}$/);
+    assert.equal(typeof parsed.dueAt, "string");
+    assert.deepEqual(parsed.remaining.sort(), [a, b].sort());
+    assert.deepEqual(parsed.results.map((x) => x.runId).sort(), [a, b].sort());
+    for (const row of parsed.results) assert.ok(row.summary, `${row.runId} has a summary`);
+    assert.ok(!("checkInDue" in parsed), "no second timer result object");
+    assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"), "copies the original minutes, not the old deadline");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-08b: single-target check-in returns one check_in_due with summary and a re-armed deadline", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att08b";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let clock = 2_000_000;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    assert.equal(r.outLines.length, 1);
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.match(parsed.attentionId, /^att_[0-9a-f]{16}$/);
+    assert.ok(parsed.summary);
+    assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"));
+    assert.ok(!parsed.rearmCommand.includes(parsed.dueAt), "the old deadline ISO is not copied");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-08a: judgeRunSettlementOnce judges attention after settled/conflict (deps.attention)", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att08a";
+    writeLines(dir, runId, attentionFixture(runId));
+    const events = await readTranscript(join(dir, `${runId}.jsonl`));
+    const out = await judgeRunSettlementOnce({
+      runId,
+      runDir: dir,
+      deps: {
+        resolveDetailedFn: realResolver(dir),
+        readTranscriptFn: async () => events,
+        nowFn: attNow,
+        attention: true,
+        acknowledgedAttentionIds: [],
+      },
+    });
+    assert.equal(out.kind, "attention");
+    assert.equal(out.attention.reason, "read_only_write_observed");
+    assert.ok(out.summary);
+    assert.equal(out.settlement.status, "unsettled");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-09: a real outcome before the check-in deadline wins over check_in_due", async () => {
+  const dir = makeRunDir();
+  try {
+    const settled = "run_att09a";
+    const pending = "run_att09b";
+    writeLines(dir, settled, [started(settled, { delivery: false }), stateChange(settled, "completed")]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    const r = await runWaitSettledMulti({
+      dir, runIds: [settled, pending], asJson: true, deps: { sleepFn: () => new Promise(() => {}) },
+    });
+    assert.equal(r.exitCode, undefined, "settled wins; no exit 6 timer");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.results.find((x) => x.runId === settled).settled, true, "settled line present");
+    assert.deepEqual(parsed.remaining, [pending]);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-10: a conflict before the check-in deadline wins over check_in_due", async () => {
+  const dir = makeRunDir();
+  try {
+    const conflict = "run_att10a";
+    const pending = "run_att10b";
+    writeLines(dir, conflict, [started(conflict, { delivery: false })]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    const r = await runWaitSettledMulti({
+      dir, runIds: [conflict, pending], asJson: true,
+      deps: {
+        resolveDetailedFn: (rd, rid) => (rid === conflict
+          ? { path: null, found: false, conflict: true }
+          : realResolver(dir)(rd, rid)),
+        sleepFn: () => new Promise(() => {}),
+      },
+    });
+    assert.equal(r.exitCode, 4, "conflict wins; no exit 6 timer");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.results.find((x) => x.runId === conflict).conflict, true);
+    assert.deepEqual(parsed.remaining, [pending]);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-11: re-arm --ack drops ids from targets no longer in remaining", async () => {
+  const dir = makeRunDir();
+  try {
+    const a = "run_att11a";
+    const b = "run_att11b";
+    writeLines(dir, a, attentionFixture(a));
+    writeLines(dir, b, [started(b, { delivery: false })]);
+    const aId = projectRunAttention(await readTranscript(join(dir, `${a}.jsonl`)), {
+      runId: a, nowMs: attNow(), acknowledgedAttentionIds: [], ignoredPaths: new Set(), env: {},
+    }).attention.attentionId;
+    let appended = false;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [a, b], asJson: true,
+      extraArgs: ["--ack", aId],
+      deps: {
+        nowFn: attNow,
+        sleepFn: async () => {
+          if (!appended) {
+            appended = true;
+            appendLines(dir, a, [stateChange(a, "completed")]);
+          }
+        },
+      },
+    });
+    assert.equal(r.exitCode, undefined, "A settles, B remains waiting");
+    const parsed = JSON.parse(r.out);
+    assert.deepEqual(parsed.remaining, [b]);
+    assert.ok(!parsed.rearmCommand.includes(aId), "settled A's ack id is not carried");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-12: a proof reread failure makes the round untrusted — no attention from the old snapshot", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att12";
+    const events = [
+      ...attentionFixture(runId),
+      { type: "run.background_submitted", runId, agentId: "coder_low", background: true, ts: attTs(9) },
+    ];
+    writeLines(dir, runId, events);
+    let reads = 0;
+    const r = await runWaitSettled({
+      dir, runId, deps: {
+        pollIntervalMs: 0,
+        nowFn: () => Date.now(),
+        sleepFn: async () => {},
+        runnerGoneFn: async () => ({ gone: true, basis: "pid_exited" }),
+        ...runnerProofDeps,
+        readTranscriptFn: async () => {
+          reads += 1;
+          if (reads === 1) return events;
+          throw new Error("reread failed");
+        },
+      },
+    });
+    assert.equal(r.exitCode, 3, "untrusted, not attention");
+    assert.ok(!r.outLines.some((l) => l.startsWith("Attention:")));
+    assert.ok(r.outLines.some((l) => l.includes("Untrusted") || l.includes("untrusted")));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-12b: a proof that does not reread never lets the old snapshot panic-attention", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att12b";
+    const initial = [
+      ...attentionFixture(runId),
+      { type: "run.background_submitted", runId, agentId: "coder_low", background: true, ts: attTs(9) },
+    ];
+    const terminal = [...initial, stateChange(runId, "completed")];
+    writeLines(dir, runId, initial);
+    let reads = 0;
+    let proofCalls = 0;
+    const r = await runWaitSettled({
+      dir, runId, deps: {
+        pollIntervalMs: 0,
+        nowFn: () => Date.now(),
+        sleepFn: async () => {},
+        runnerGoneFn: async () => { proofCalls += 1; return { gone: false, refusal: "process_alive" }; },
+        runnerProofDeps: { ...runnerProofDeps.runnerProofDeps, heartbeatReader: () => ({ fresh: false }) },
+        readTranscriptFn: async () => {
+          reads += 1;
+          return reads === 1 ? initial : terminal;
+        },
+      },
+    });
+    assert.ok(proofCalls >= 1, "runner proof actually ran");
+    assert.equal(r.exitCode, undefined, "next-round terminal snapshot settles");
+    assert.ok(!r.outLines.some((l) => l.startsWith("Attention:")), "no attention from pre-proof snapshot");
+    assert.ok(r.outLines.some((l) => l.startsWith(`Run: ${runId} (completed)`)));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-13: at check-in, single target already completed → settle exit 0, not state=completed + settled:false", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att13";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let clock = 4_000_000;
+    const due = clock + 10 * 60_000;
+    let appended = false;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => {
+          clock += ms;
+          if (clock >= due && !appended) {
+            appended = true;
+            appendLines(dir, runId, [stateChange(runId, "completed")]);
+          }
+        },
+      },
+    });
+    assert.equal(r.exitCode, undefined, "settled at the deadline → exit 0");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.settled, true);
+    assert.equal(parsed.settlement.reason, "no_delivery_requested");
+    assert.equal("attentionId" in parsed, false, "not a check_in_due object");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-13b: at check-in, one completed + one waiting → exit 6 with check_in_due summaries", async () => {
+  const dir = makeRunDir();
+  try {
+    const done = "run_att13b_done";
+    const pending = "run_att13b_pending";
+    writeLines(dir, done, [started(done, { delivery: false })]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    let clock = 4_500_000;
+    let appended = false;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [done, pending], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        judgeOnceFn: async (input) => {
+          if (!appended) {
+            appended = true;
+            appendLines(dir, done, [stateChange(done, "completed")]);
+          }
+          return judgeRunSettlementOnce(input);
+        },
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    const parsed = JSON.parse(r.out);
+    assert.deepEqual(parsed.remaining, [pending]);
+    assert.equal(parsed.results.find((x) => x.runId === done).settled, true);
+    assert.equal(parsed.checkInDue.attention.reason, "check_in_due");
+    assert.match(parsed.checkInDue.attention.attentionId, /^att_[0-9a-f]{16}$/);
+    assert.equal(parsed.checkInDue.summaries.length, 1);
+    assert.equal(parsed.checkInDue.summaries[0].runId, pending);
+    assert.ok(parsed.checkInDue.summaries[0].summary);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-13c: judgment and check-in summary share one snapshot; a later terminal write cannot leak into it", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att13c";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let clock = 4_700_000;
+    let mutated = false;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        judgeOnceFn: async (input) => {
+          const judged = await judgeRunSettlementOnce(input);
+          if (!mutated) {
+            mutated = true;
+            appendLines(dir, runId, [stateChange(runId, "completed")]);
+          }
+          return judged;
+        },
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.equal(parsed.state, "running", "summary comes from the judged snapshot, not a later read");
+    assert.equal(parsed.summary.counts.commands, 0);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-14: at check-in, both targets completed → exit 0 and no check_in_due", async () => {
+  const dir = makeRunDir();
+  try {
+    const a = "run_att14a";
+    const b = "run_att14b";
+    writeLines(dir, a, [started(a, { delivery: false })]);
+    writeLines(dir, b, [started(b, { delivery: false })]);
+    let clock = 5_000_000;
+    const due = clock + 10 * 60_000;
+    let appended = false;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [a, b], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => {
+          clock += ms;
+          if (clock >= due && !appended) {
+            appended = true;
+            appendLines(dir, a, [stateChange(a, "completed")]);
+            appendLines(dir, b, [stateChange(b, "completed")]);
+          }
+        },
+      },
+    });
+    assert.equal(r.exitCode, undefined, "both settled at the deadline → exit 0");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.remaining.length, 0);
+    assert.equal(parsed.results.every((x) => x.settled === true), true);
+    assert.equal(parsed.results.some((x) => x.reason === "check_in_due"), false);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-15: at check-in, a conflict target wins with exit 4", async () => {
+  const dir = makeRunDir();
+  try {
+    const conflict = "run_att15a";
+    const pending = "run_att15b";
+    writeLines(dir, conflict, [started(conflict, { delivery: false })]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    let clock = 6_000_000;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [conflict, pending], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        resolveDetailedFn: (rd, rid) => (rid === conflict
+          ? { path: null, found: false, conflict: true }
+          : realResolver(dir)(rd, rid)),
+      },
+    });
+    assert.equal(r.exitCode, 4, "conflict wins over check_in_due");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.results.find((x) => x.runId === conflict).conflict, true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-08: omitted --check-in-minutes uses the 30-minute default; re-arm copies it", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att08";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let clock = 3_000_000;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.ok(parsed.rearmCommand.includes("--check-in-minutes 30"));
+    assert.ok(parsed.rearmCommand.includes(`--run-dir ${dir}`));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("M-19: 多目标里有交付的收口目标 → 终行带 Delivery、results 项带 delivery（同一渲染器）", async () => {
   const dir = makeRunDir();
   try {
@@ -3328,7 +3983,7 @@ test("M-19: 多目标里有交付的收口目标 → 终行带 Delivery、result
       `Delivery: ${U16_COMMIT.slice(0, 12)} on ${U16_BASE.slice(0, 12)}, 5 file(s): ${U16_FILES.slice(0, 3).join(", ")}…`,
       `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${delivered} --all. Verification passed is not acceptance.`,
       `Still waiting: ${pending}`,
-      `Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir}`,
+      `Re-arm: wao runs wait ${pending} --until-settled --run-dir ${dir} --check-in-minutes 30`,
     ]);
     const j = await runWaitSettledMulti({ dir, runIds: [delivered, pending], asJson: true });
     const parsed = JSON.parse(j.out);

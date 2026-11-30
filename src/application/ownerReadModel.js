@@ -267,6 +267,11 @@ const POSIX_PATH_RE = new RegExp(`(${POSIX_PREFIX})(\\/{1,}${PATH_TAIL})`, "g");
 // 的旧规则（上面）不变。裸的 `:/x`、`,/x` 不算前导（`https://x/y` 的 `:` 后面是斜杠，不是引号）。
 const FS_ROOT = "(?:[A-Za-z]|Users|home|tmp|mnt|var|opt|root|etc|usr|private)";
 const POSIX_JSON_ROOTED_RE = new RegExp(`([:,=\\[]["'])(\\/{1,}${FS_ROOT}[\\\\/]+${PATH_TAIL})`, "g");
+// 第 164 批复核：`--input=/home/x/private/file.txt` 这类 `=` 后、没有引号的 POSIX 绝对路径；
+// 第一段至少两个字符，避免把 `?next=/d/x` 的 MSYS 盘符形状当成普通 POSIX 路径。
+const POSIX_EQ_PATH_RE = new RegExp(`(=)(\\/{1,}[A-Za-z][A-Za-z0-9._-]+[\\\\/]+${PATH_TAIL})`, "g");
+// `file://` 是本地路径，不属于要保护的 URL；保留 scheme 前缀，只折后面的路径。
+const FILE_URL_PATH_RE = new RegExp(`(\\bfile:\\/\\/{1,})(\\/{0,}${PATH_TAIL})`, "gi");
 // 完整 URL（`scheme://` 起，到空白或引号为止）里的任何部分都不折：`?next=/d/x`、`;next=/d/x` 是查询串，不是
 // 路径。`file://` 不在此列（它带的就是本地路径，盘符路径照旧折）；scheme 至少两个字符（`C://x` 是盘符路径）。
 const URL_SPAN_RE = /(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"']*/gi;
@@ -290,10 +295,12 @@ function lastPathSegment(path) {
 
 function foldPlainText(text) {
   return text
+    .replace(FILE_URL_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
     .replace(QUOTED_PATH_RE, (match, lead, quote, path) => `${lead}${quote}…/${lastPathSegment(path)}${quote}`)
     .replace(MSYS_PARAM_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
     .replace(DRIVE_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
     .replace(UNC_PATH_RE, (match, path) => `…/${lastPathSegment(path)}`)
+    .replace(POSIX_EQ_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
     .replace(POSIX_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
     .replace(POSIX_JSON_ROOTED_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`);
 }

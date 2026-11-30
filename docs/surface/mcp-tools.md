@@ -244,7 +244,7 @@ Output:
 
 ## run_status
 
-Point-in-time status of a run: state, terminal flag, last event / last worker activity timestamp and age. Read-only; safe machine fields only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): when given, the run must belong to it or the call is refused; when omitted the read is direct by runId.
+Point-in-time status of a run: state, terminal flag, last event / last worker activity timestamp and age; non-terminal runs also carry a bounded activitySummary (redacted, truncated commands and relative paths; signals cover read-only writes and non-git-ignored outside paths; never raw transcript, tool input/output, absolute paths or credentials). Read-only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): when given, the run must belong to it or the call is refused; when omitted the read is direct by runId.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -268,6 +268,7 @@ Output:
 | lastActivity | object\|null | yes |  |
 | scorecardSummary | object | no |  |
 | leadAdvisory | string | no |  |
+| activitySummary | object | no |  |
 | availableDrilldowns | array<object> | yes |  |
 
 ## run_collect
@@ -433,7 +434,7 @@ Output:
 
 ## run_await_result
 
-One read-only call: bounded waitMs wait for terminal (early on terminal), then the safe compact final assistant result + truthful liveness observation. Advisory — never stop/retry/decide/accept/reject/repackage or append events; read failures yield a closed-set readFailureReason. Host transport loss/cancellation does not stop the detached run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / run_status); never infer a stop. Idempotent, snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.
+One read-only call: bounded waitMs wait for terminal (early on terminal), then the safe compact final assistant result + truthful liveness observation. Advisory — never stop/retry/decide/accept/reject/repackage or append events; read failures yield a closed-set readFailureReason. Host transport loss/cancellation does not stop the detached run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / run_status); never infer a stop. On a trusted non-terminal snapshot, counted attention facts (read-only writes, non-git-ignored outside paths) can return early as observation.outcome=attention with summary and an attention-only nextStep. Idempotent, snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -445,6 +446,7 @@ Input:
 | afterSeq | integer | no |  |
 | waitMs | integer | no |  |
 | expectedWorkspaceRoot | string | no |  |
+| acknowledgedAttentionIds | array<string> | no |  |
 
 Output:
 
@@ -468,6 +470,9 @@ Output:
 | isolationFailureReason | string\|null | yes |  |
 | observation | object | yes |  |
 | termination | object\|null | yes |  |
+| attention | object | no |  |
+| summary | object | no |  |
+| nextStep | string | no |  |
 | availableDrilldowns | array<object> | yes |  |
 | semanticNotes | array<object> | yes |  |
 

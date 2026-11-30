@@ -91,6 +91,14 @@ import { diagnoseFailure, DIAGNOSIS_CATEGORIES, isValidDiagnosisCode, ISOLATION_
 import { projectObservation } from "./runObservationProjection.js";
 import { determineRunSettlement } from "./runSettlement.js";
 import { isTranscriptQuiet } from "./runQuietAdvisory.js";
+// 第 164 批（TD-395）：可信、非终态快照上的可数苗头——与 CLI 等待器、run_status
+// 共用同一份投影；这里只决定"是否提前返回"，不做任何处置。
+import {
+  projectRunAttention,
+  ATTENTION_ID_PATTERN,
+  MAX_ACKNOWLEDGED_ATTENTION_IDS,
+} from "./runAttention.js";
+import { readRunIgnoredPaths } from "./runIgnoredPaths.js";
 import {
   gatherDeliveryView,
   projectDeliveryReadiness,
@@ -450,6 +458,40 @@ export function projectTerminalOutcome(events, runId, terminalState, injectables
   }
 }
 
+// 第 164 批（TD-395）：输入中的已确认 attentionId 集合。服务是共享业务边界：
+// MCP zod 之外直接调用时同样 fail closed（格式/上限/去重）。
+function normalizeAcknowledgedAttentionIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("acknowledgedAttentionIds must be an array");
+  if (value.length > MAX_ACKNOWLEDGED_ATTENTION_IDS) {
+    throw new Error(`acknowledgedAttentionIds accepts at most ${MAX_ACKNOWLEDGED_ATTENTION_IDS} ids`);
+  }
+  for (const id of value) {
+    if (typeof id !== "string" || !ATTENTION_ID_PATTERN.test(id)) {
+      throw new Error(`invalid attentionId: ${JSON.stringify(id)}`);
+    }
+  }
+  return [...new Set(value)];
+}
+
+// 同一份快照上的 attention 投影。任何意外都折叠为 null——它是 advisory，
+// 不能把一次干净的等待变成 read_failure 或异常。
+async function attentionForSnapshot(events, { runId, nowMs, acknowledgedAttentionIds }) {
+  try {
+    const ignoredPaths = await readRunIgnoredPaths({ events, runId });
+    const projected = projectRunAttention(events, {
+      runId,
+      nowMs,
+      acknowledgedAttentionIds,
+      ignoredPaths,
+    });
+    if (!projected.attention || !projected.summary) return null;
+    return { attention: projected.attention, summary: projected.summary };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Read-only composite: bounded wait + truthful observation + terminal compact.
  *
@@ -492,6 +534,7 @@ export async function runAwaitResult(input) {
   if (!Number.isInteger(waitMs) || waitMs < RUN_AWAIT_RESULT_MIN_MS || waitMs > RUN_AWAIT_RESULT_MAX_MS) {
     throw new Error(`waitMs must be an integer in [${RUN_AWAIT_RESULT_MIN_MS}, ${RUN_AWAIT_RESULT_MAX_MS}], got: ${JSON.stringify(waitMs)}`);
   }
+  const acknowledgedAttentionIds = normalizeAcknowledgedAttentionIds(input.acknowledgedAttentionIds);
 
   const _now = input.nowFn ?? (() => Date.now());
   const _sleep = input.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -625,6 +668,47 @@ export async function runAwaitResult(input) {
       observation,
       termination,
     };
+  }
+
+  // ===== ATTENTION ON THE INITIAL SNAPSHOT =====
+  // 第 164 批（TD-395）：终态先判；可信、非终态的首个快照也判 attention（含
+  // waitMs:0）。看到未确认的苗头就立即返回，不等窗口。
+  {
+    const found = await attentionForSnapshot(events, {
+      runId,
+      nowMs: _now(),
+      acknowledgedAttentionIds,
+    });
+    if (found !== null) {
+      const liv = summarizeLiveness({ events, runDir: resolvedRunDir, runId, activityBaseline, now: _now() });
+      const { observation, termination } = projectObservation({
+        events, runId, currentState: state, terminal: false, readFailure: false,
+        attention: true, waitedMs: 0, windowMs: waitMs,
+      });
+      return {
+        runId,
+        agentId,
+        state,
+        terminal: false,
+        cursor,
+        returnedEarly: true,
+        waitedMs: 0,
+        observationOutcome: "observed",
+        readFailureReason: null,
+        liveness: liv.liveness,
+        activityEventCount: liv.activityEventCount,
+        lastActivityKind: liv.lastActivityKind,
+        ownerHeartbeat: liv.ownerHeartbeat,
+        result: unobservedResult("not_terminal"),
+        outcome: null,
+        isolationFailureReason: null,
+        attention: found.attention,
+        summary: found.summary,
+        transcriptQuiet: isTranscriptQuiet(events, runId, _now()),
+        observation,
+        termination,
+      };
+    }
   }
 
   // ===== POINT-IN-TIME (waitMs === 0) =====
@@ -765,6 +849,49 @@ export async function runAwaitResult(input) {
         observation,
         termination,
       };
+    }
+
+    // 第 164 批（TD-395）：每次可信、非终态的 poll 快照也判 attention；终态已
+    // 在上面优先返回。归属核验在本轮读后、这里之前完成。
+    {
+      const found = await attentionForSnapshot(currentEvents, {
+        runId,
+        nowMs: _now(),
+        acknowledgedAttentionIds,
+      });
+      if (found !== null) {
+        const waitedNow = _now() - begin;
+        const liv = summarizeLiveness({
+          events: currentEvents, runDir: resolvedRunDir, runId, activityBaseline, now: _now(),
+        });
+        const { observation, termination } = projectObservation({
+          events: currentEvents, runId, currentState, terminal: false, readFailure: false,
+          attention: true, waitedMs: waitedNow, windowMs: waitMs,
+        });
+        return {
+          runId,
+          agentId,
+          state: currentState,
+          terminal: false,
+          cursor: currentCursor,
+          returnedEarly: true,
+          waitedMs: waitedNow,
+          observationOutcome: "observed",
+          readFailureReason: null,
+          liveness: liv.liveness,
+          activityEventCount: liv.activityEventCount,
+          lastActivityKind: liv.lastActivityKind,
+          ownerHeartbeat: liv.ownerHeartbeat,
+          result: unobservedResult("not_terminal"),
+          outcome: null,
+          isolationFailureReason: null,
+          attention: found.attention,
+          summary: found.summary,
+          transcriptQuiet: isTranscriptQuiet(currentEvents, runId, _now()),
+          observation,
+          termination,
+        };
+      }
     }
 
     // Progress keepalive (throttled, opt-in). A thrown hook must not break the

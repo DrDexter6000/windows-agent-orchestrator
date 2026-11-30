@@ -21,7 +21,10 @@ import { createWaoMcpServer } from "../../src/mcp/server.js";
 // TD-153: 检查名闭集 SSOT —— wire fail-closed 兄弟用例的成员逐一透传数据源。
 import { SCORECARD_CHECK_NAMES } from "../../src/scorecard.js";
 // TD-168: run_status 输出键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
-import { RUN_STATUS_OUTPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
+import {
+  RUN_STATUS_OUTPUT_KEYS,
+  RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY,
+} from "../fixtures/mcpWireKeySets.js";
 
 // ===== Helpers =====
 
@@ -90,8 +93,8 @@ function sensitiveFixture(runId) {
   return [
     ev({ type: "run.state_change", to: "pending", reason: "background_spawned", ts: "2026-07-14T00:00:00.000Z", runId, agentId: "w", seq: 1 }),
     ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z", runId, agentId: "w", seq: 2 }),
-    ev({ type: "run.event", kind: "command", command: "rm -rf /secret/path", ts: "2026-07-14T00:00:02.000Z", runId, agentId: "w", seq: 3 }),
-    ev({ type: "run.event", kind: "tool_use", tool: "Bash", input: { command: "AKIA-SECRET-TOKEN-m93b" }, ts: "2026-07-14T00:00:03.000Z", runId, agentId: "w", seq: 4 }),
+    ev({ type: "run.event", kind: "command", command: `npm test --token sk-live-${"A".repeat(24)}`, ts: "2026-07-14T00:00:02.000Z", runId, agentId: "w", seq: 3 }),
+    ev({ type: "run.event", kind: "tool_use", tool: "Bash", input: { command: "TOOL-INPUT-BODY-MUST-NOT-LEAK" }, ts: "2026-07-14T00:00:03.000Z", runId, agentId: "w", seq: 4 }),
     ev({ type: "run.event", kind: "file_written", path: "C:\\Users\\leak\\secret.txt", ts: "2026-07-14T00:00:04.000Z", runId, agentId: "w", seq: 5 }),
   ].join("");
 }
@@ -195,9 +198,11 @@ test("M9-3B-03: run_status output is safe subset, no raw payload leak", async ()
       // M12-17 added executionStage — submitted-stage closed-set projection).
       // TD-168: 键集合改读共享 SSOT（原手抄数组逐键相同，断言语义不变）。
       // 决定 0068：夹具是一个未终态、时间戳久远的 run——转录静默事实成立，多一个
-      // 可选键 leadAdvisory（固定模板，下方的泄漏扫描同样覆盖它）。
-      assert.deepEqual(Object.keys(parsed).sort(), [...RUN_STATUS_OUTPUT_KEYS, "leadAdvisory"].sort(),
-        "only runId/agentId/state/terminal/executionStage/lastEvent/lastActivity/availableDrilldowns (+ leadAdvisory on a quiet non-terminal run)");
+      // 可选键 leadAdvisory（固定模板，下方的泄漏扫描同样覆盖它）。第 164 批：
+      // 非终态且快照可信时另有 activitySummary。
+      assert.deepEqual(Object.keys(parsed).sort(),
+        [...RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY, "leadAdvisory"].sort(),
+        "base keys + activitySummary + leadAdvisory on this non-terminal quiet run");
       assert.match(parsed.leadAdvisory,
         /^No new worker action or text in the transcript for \d+ min \(last activity: file_written, \d+s ago\)\. Whether to keep waiting is the Lead's decision\. Before stopping: read run_activity, then run_stop with observedSeq and a reason\.$/);
       // M11-8B: the durable agentId from the envelope, not worker text.
@@ -214,14 +219,21 @@ test("M9-3B-03: run_status output is safe subset, no raw payload leak", async ()
       // lastActivity has only kind + ts + secondsSince.
       assert.deepEqual(Object.keys(parsed.lastActivity).sort(), ["kind", "secondsSince", "ts"], "lastActivity has only kind/ts/secondsSince");
 
-      // No leaks of sensitive content.
+      // 第 164 批的新口径：activitySummary 允许脱敏后截短的命令与相对路径；
+      // 仍禁止原始转录、工具输入/输出正文、绝对文件路径与凭据。
+      const summary = parsed.activitySummary;
+      assert.ok(summary, "activitySummary present on a trusted non-terminal snapshot");
+      assert.equal(summary.recent.find((r) => r.kind === "command").text,
+        "npm test --token [REDACTED]",
+        "command text is allowed ONLY after shape redaction");
+      assert.equal(Object.hasOwn(parsed, "lastActivitySummary"), false, "no legacy free-text summary");
       const dumped = JSON.stringify(res);
-      assert.ok(!dumped.includes("rm -rf"), "no command leak");
-      assert.ok(!dumped.includes("AKIA-SECRET"), "no token leak");
-      assert.ok(!dumped.includes("C:\\\\Users"), "no absolute path leak");
-      assert.ok(!dumped.includes("/secret/path"), "no path leak");
+      assert.ok(!dumped.includes(`sk-live-${"A".repeat(24)}`), "credential-shaped token never crosses raw");
+      assert.ok(dumped.includes("[REDACTED]"), "the credential was redacted, not merely dropped");
+      assert.ok(!dumped.includes("TOOL-INPUT-BODY-MUST-NOT-LEAK"), "tool input body never crosses");
+      assert.ok(!dumped.includes("C:\\\\Users"), "absolute tool/file path never crosses");
+      assert.ok(!dumped.includes("leak\\\\secret.txt"), "absolute tool/file path leaf never crosses");
       assert.ok(!dumped.includes("lastActivitySummary"), "no lastActivitySummary field");
-      assert.ok(!dumped.includes("input"), "no tool input leak");
 
       // structuredContent mirrors content.
       if (res.structuredContent) {
@@ -237,6 +249,50 @@ test("M9-3B-03: run_status output is safe subset, no raw payload leak", async ()
 });
 
 // ---------------------------------------------------------------------
+// 第 164 批复核：tool_use 文字先脱敏/折绝对路径，再截短；不得把原始
+// https://user:token@… 或 /home/x/… 带进 activitySummary。
+test("B164-SUMMARY-LEAK: run_status tool_use text redacts URL credentials and folds POSIX paths", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b164-status-leak-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-b164-status-leak-rd-"));
+  try {
+    const runId = "run_b164_status_leak";
+    writeTranscript(runDir, runId, [
+      ev({ type: "run.submitted", runId, agentId: "w", ts: "2026-08-03T00:00:00.000Z", seq: 1 }),
+      ev({ type: "run.state_change", to: "running", reason: "started", runId, agentId: "w", ts: "2026-08-03T00:00:01.000Z", seq: 2 }),
+      ev({
+        type: "run.event", kind: "tool_use", tool: "Read",
+        input: { file_path: "https://user:token@host/private/file.txt" },
+        runId, agentId: "w", seq: 3, ts: "2026-08-03T00:00:02.000Z",
+      }),
+      ev({
+        type: "run.event", kind: "tool_use", tool: "Read",
+        input: { file_path: "/home/x/private/file.txt" },
+        runId, agentId: "w", seq: 4, ts: "2026-08-03T00:00:03.000Z",
+      }),
+    ].join(""));
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_status", arguments: { runId } });
+      assert.equal(res.isError, undefined);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      const recent = parsed.activitySummary.recent;
+      assert.equal(recent.length, 2);
+      const dumped = JSON.stringify(recent);
+      assert.ok(!dumped.includes("token"), "URL password never crosses");
+      assert.ok(!dumped.includes("/home/x/private"), "POSIX absolute path never crosses");
+      assert.ok(dumped.includes("[REDACTED]"), "URL credential was redacted");
+      assert.ok(dumped.includes("…/file.txt"), "POSIX path was folded");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(runDir);
+    cleanupDir(dir);
+  }
+});
+
 // M9-3B-04: extra/control-plane args rejected, service count 0.
 // ---------------------------------------------------------------------
 
@@ -470,10 +526,16 @@ test("M12-17-M1: run_status exposes executionStage (active / terminal) via struc
       const doneParsed = JSON.parse(done.content.find((b) => b.type === "text").text);
       assert.equal(doneParsed.executionStage.phase, "terminal", "completed transition → terminal");
       assert.equal(doneParsed.executionStage.sinceTs, "2026-07-14T00:00:05.000Z");
+      assert.equal(Object.hasOwn(doneParsed, "activitySummary"), false,
+        "terminal runs carry no activitySummary (the field is non-terminal only)");
 
-      // No worker payload (command text) ever reaches the wire.
-      const dumped = JSON.stringify([active, done]);
-      assert.ok(!dumped.includes("npm test"), "no run.event payload leak in executionStage path");
+      // 第 164 批：非终态活动摘要允许脱敏后的命令原文；终态仍不带摘要。
+      assert.equal(activeParsed.activitySummary.recent[0].text, "npm test",
+        "command text is allowed in the bounded non-terminal summary");
+      assert.equal(Object.hasOwn(activeParsed.activitySummary, "input"), false,
+        "no tool input body in the summary");
+      assert.equal(JSON.stringify(activeParsed.activitySummary).includes("exitCode"), false,
+        "raw exit code never crosses; only ok/failed/unknown");
     } finally {
       await client.close();
       await server.close();
@@ -657,9 +719,11 @@ test("TD150B-M3: 无 scorecard 事件的 run —— scorecardSummary 字段 abse
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal("scorecardSummary" in parsed, false, "absent，不是 null 占位");
       // TD-168: 键集合改读共享 SSOT（原手抄数组逐键相同，断言语义不变）。
-      // 夹具未终态且时间戳久远 → 0068 的可选 leadAdvisory 在场；其余键集合不变。
-      assert.deepEqual(Object.keys(parsed).sort(), [...RUN_STATUS_OUTPUT_KEYS, "leadAdvisory"].sort(),
-        "既有输出键集合不变（纯 additive）");
+      // 夹具未终态且时间戳久远 → 0068 的可选 leadAdvisory 与第 164 批的
+      // activitySummary 在场；基础键集合不变。
+      assert.deepEqual(Object.keys(parsed).sort(),
+        [...RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY, "leadAdvisory"].sort(),
+        "既有输出键集合 + 可选 activitySummary / leadAdvisory（纯 additive）");
     } finally {
       await client.close();
       await server.close();
@@ -959,7 +1023,10 @@ test("0068-M1: 刚有动作的 run / 已终态的 run —— leadAdvisory 缺席
       for (const runId of [fresh, ended]) {
         const res = await client.callTool({ name: "run_status", arguments: { runId } });
         const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
-        assert.deepEqual(Object.keys(parsed).sort(), RUN_STATUS_OUTPUT_KEYS, runId);
+        // 第 164 批：只给非终态加可选 activitySummary；终态键集不变。
+        assert.deepEqual(Object.keys(parsed).sort(),
+          [...(runId === fresh ? RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY : RUN_STATUS_OUTPUT_KEYS)].sort(),
+          runId);
       }
     } finally {
       await client.close();
@@ -996,8 +1063,9 @@ test("第 107 批 M1b: 静默 + 开机晚于最后活动 → leadAdvisory 是重
     try {
       const res = await client.callTool({ name: "run_status", arguments: { runId } });
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
-      assert.deepEqual(Object.keys(parsed).sort(), [...RUN_STATUS_OUTPUT_KEYS, "leadAdvisory"].sort(),
-        "键集合与 0068 完全一致——重启关系不新增 MCP 输出字段");
+      assert.deepEqual(Object.keys(parsed).sort(),
+        [...RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY, "leadAdvisory"].sort(),
+        "基础键 + 第 164 批 activitySummary + 0068 leadAdvisory；重启关系不新增输出字段");
       assert.match(parsed.leadAdvisory,
         /^No new worker action or text in the transcript for \d+ min \(last activity: command, \d+s ago\)\. This machine booted \d+ min ago, after the run's last activity \d+ min ago; a pre-reboot runner cannot have survived it, but a runner started after the boot is not ruled out\. Whether to keep waiting is the Lead's decision\. Before stopping: read run_activity, then run_stop with observedSeq and a reason\.$/);
       assert.ok(parsed.leadAdvisory.length <= 480, `${parsed.leadAdvisory.length}`);
@@ -1118,8 +1186,9 @@ test("第 149 批 M1: 心跳过期 + 静默 → leadAdvisory 是心跳已停模�
       ownerLeaseReader: () => ({ present: true, wellFormed: true, fresh: false, heartbeatAt, pid: 4242 }),
     },
   });
-  assert.deepEqual(Object.keys(parsed).sort(), [...RUN_STATUS_OUTPUT_KEYS, "leadAdvisory"].sort(),
-    "键集合与 0068 完全一致——不新增 MCP 输出字段");
+  assert.deepEqual(Object.keys(parsed).sort(),
+    [...RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY, "leadAdvisory"].sort(),
+    "基础键 + activitySummary + leadAdvisory；心跳模板不新增输出字段");
   assert.match(parsed.leadAdvisory, B149_STALE_WIRE);
   assert.ok(!parsed.leadAdvisory.includes("run_stop") && !parsed.leadAdvisory.includes("wao stop"), "不再建议 stop");
   assert.ok(parsed.leadAdvisory.length <= 480, `${parsed.leadAdvisory.length}`);

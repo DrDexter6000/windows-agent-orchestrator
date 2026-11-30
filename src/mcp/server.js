@@ -165,8 +165,10 @@ import { createRunSummaryCache } from "../application/runSummaryCache.js";
 // CLI 面在用，server.js 不再 import。长等待指引改为重复 run_await_result。
 // 决定 0095：nextStep——等待族工具没等到收口时的一句固定英文模板（MCP 面只写
 // 工具名；第 136 批起派发/续修与会审回执末尾的 CLI 半句带受理的 runId /
-// consultId）。run_await_result 有意不加（它是取结果形态）。
-import { buildNextStep, buildInterruptedRerunNextStep } from "../application/runNextStep.js";
+// consultId）。第 164 批：run_await_result 只在 attention 返回时带 nextStep
+//（看摘要 / 读 run_activity / 继续等时把 attentionId 加进
+// acknowledgedAttentionIds）；其余结果仍不带。
+import { buildNextStep, buildInterruptedRerunNextStep, NEXT_STEP_MAX_LEN } from "../application/runNextStep.js";
 // 第 147 批：分支帽提示——与 CLI 派发同一个 dispatchResourceAdvisory 判定。
 // 修正一：采样（只读）与记账（commit）拆开——派发被拒/提示没带出时不得把计数
 // 记成"已展示"，否则下一次相同计数被静默吞掉。只挂在受理回执既有的 nextStep
@@ -255,6 +257,16 @@ import { REVIEW_UNAVAILABLE_REASONS, REVIEW_PENDING_REASON } from "../applicatio
 import { projectCollectResult } from "../application/runCollectProjection.js";
 import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../application/runQuietAdvisory.js";
+// 第 164 批（TD-139 / TD-395）：运行中事实摘要与 attention 闭集——schema 的
+// enum/格式/上限全部从应用投影导出，不抄第二份。
+import {
+  RUN_ATTENTION_SIGNAL_REASONS,
+  RUN_ATTENTION_TEXT_CAP,
+  RUN_ATTENTION_PATH_CAP,
+  RUN_ATTENTION_SIGNAL_PATHS_CAP,
+  ATTENTION_ID_PATTERN,
+  MAX_ACKNOWLEDGED_ATTENTION_IDS,
+} from "../application/runAttention.js";
 // TD-341（第 89 批 B/C）：run_status / lead_preflight 的 runner 缺席证明与
 // 进程内节流缓存。缓存每 server 实例一份（闭包持有，跨工具共享）。
 import { createRunnerGoneProofCache } from "../application/runnerGoneProof.js";
@@ -1908,9 +1920,50 @@ const RUN_STATUS_INPUT = z.object({
   expectedWorkspaceRoot: z.string().min(1).max(1024).optional(),
 }).strict();
 
-// run_status output: ONLY safe machine fields. No raw event payloads, commands,
-// paths, messages, tool input, or error content. lastEvent/lastActivity are null
-// when absent.
+// ===== 第 164 批（TD-139）：活动摘要与 attention =====
+//
+// `activitySummary` 是同一份可信快照上的少量事实：允许脱敏并截短的命令、相对
+// 路径与 assistant 文本；仍禁止原始转录、工具输入/输出正文、绝对路径与凭据。
+// 所有上限/闭集来自 src/application/runAttention.js —— schema 与投影不漂移。
+const RUN_ATTENTION_RECENT_ENTRY = z.object({
+  kind: z.string().min(1).max(64),
+  text: z.string().max(RUN_ATTENTION_TEXT_CAP),
+  exit: z.enum(["ok", "failed", "unknown"]).optional(),
+}).strict();
+
+const RUN_ATTENTION_COUNTS = z.object({
+  commands: z.number().int().nonnegative(),
+  toolErrorResults: z.number().int().nonnegative(),
+  providerRetries: z.number().int().nonnegative(),
+  filesWritten: z.number().int().nonnegative(),
+}).strict();
+
+const RUN_ATTENTION_SIGNAL = z.object({
+  reason: z.enum([...RUN_ATTENTION_SIGNAL_REASONS]),
+  attentionId: z.string().regex(ATTENTION_ID_PATTERN),
+  anchorSeq: z.number().int().nonnegative(),
+  lastSeq: z.number().int().nonnegative(),
+  count: z.number().int().nonnegative(),
+  // Write-class-only facts: count is the full path total; paths is the bounded
+  // display list (relative + redacted).
+  paths: z.array(z.string().max(RUN_ATTENTION_PATH_CAP)).max(RUN_ATTENTION_SIGNAL_PATHS_CAP).optional(),
+}).strict();
+
+const RUN_ATTENTION_SUMMARY = z.object({
+  observedSeq: z.number().int().nonnegative(),
+  elapsedSeconds: z.number().int().nonnegative(),
+  quietSeconds: z.number().int().nonnegative().nullable(),
+  counts: RUN_ATTENTION_COUNTS,
+  filesWrittenPaths: z.array(z.string().max(RUN_ATTENTION_PATH_CAP)).max(RUN_ATTENTION_SIGNAL_PATHS_CAP).optional(),
+  recent: z.array(RUN_ATTENTION_RECENT_ENTRY).max(3),
+  signals: z.array(RUN_ATTENTION_SIGNAL),
+  truncated: z.boolean(),
+}).strict();
+
+// run_status output: safe machine fields, plus the optional activitySummary.
+// Allowed in summary text: redacted/truncated commands, relative paths and
+// assistant message text (same redaction path as run_activity). Still forbidden:
+// raw transcript, tool input/output bodies, absolute paths, credentials.
 const RUN_STATUS_OUTPUT = z.object({
   runId: z.string(),
   agentId: READ_AGENT_ID_SCHEMA,
@@ -1960,6 +2013,8 @@ const RUN_STATUS_OUTPUT = z.object({
   // 整数 + 闭集标签（runQuietAdvisory.js），不含转录文本。只陈述事实与出口：
   // 去留由 Lead 决定，WAO 不据此做任何动作。
   leadAdvisory: z.string().max(LEAD_ADVISORY_WIRE_MAX_LEN).optional(),
+  // 第 164 批：非终态且快照可信时的活动摘要；其余缺席（既有键集合不变）。
+  activitySummary: RUN_ATTENTION_SUMMARY.optional(),
   // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
   // AVAILABLE_DRILLDOWNS). Only the standalone observation outputs expose it;
   // the delivery BASE shape deliberately does not carry the field.
@@ -1975,7 +2030,10 @@ const RUN_STATUS_ANNOTATIONS = {
 
 const RUN_STATUS_DESCRIPTION =
   "Point-in-time status of a run: state, terminal flag, last event / last worker activity " +
-  "timestamp and age. Read-only; safe machine fields only. Optional expectedWorkspaceRoot " +
+  "timestamp and age; non-terminal runs also carry a bounded activitySummary (redacted, " +
+  "truncated commands and relative paths; signals cover read-only writes and non-git-ignored " +
+  "outside paths; never raw transcript, tool input/output, absolute paths or credentials). " +
+  "Read-only. Optional expectedWorkspaceRoot " +
   "(absolute Git worktree top-level): when given, the run must belong to it or the call is " +
   "refused; when omitted the read is direct by runId.";
 
@@ -3522,6 +3580,9 @@ const RUN_AWAIT_RESULT_INPUT = z.object({
   waitMs: z.number().int().min(RUN_AWAIT_RESULT_MIN_MS).max(RUN_AWAIT_RESULT_MAX_MS)
     .default(RUN_AWAIT_RESULT_DEFAULT_MS),
   expectedWorkspaceRoot: z.string().min(1).max(1024).optional(),
+  // 第 164 批（TD-395）：已看过的 attentionId；对应段的后续轮次不再提前返回。
+  acknowledgedAttentionIds: z.array(z.string().regex(ATTENTION_ID_PATTERN))
+    .max(MAX_ACKNOWLEDGED_ATTENTION_IDS).optional(),
 }).strict();
 
 // Numeric fields are int/nonnegative everywhere they are observed; unobserved
@@ -3634,6 +3695,13 @@ const RUN_AWAIT_RESULT_OUTPUT = z.object({
   // observation/termination schema).
   observation: OBSERVATION_FACT,
   termination: TERMINATION_FACT.nullable(),
+  // 第 164 批（TD-395）：observation.outcome=attention 时带第一条未确认信号与
+  // 同一份活动摘要；其余返回缺席（不是 null 占位）。
+  attention: RUN_ATTENTION_SIGNAL.optional(),
+  summary: RUN_ATTENTION_SUMMARY.optional(),
+  // 只在 attention 返回时在场：看摘要 / 读 run_activity / 继续等时把 attentionId
+  // 加进 acknowledgedAttentionIds（其余情况仍无 nextStep）。
+  nextStep: z.string().min(1).max(NEXT_STEP_MAX_LEN).optional(),
   // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
   // AVAILABLE_DRILLDOWNS). Only the standalone observation outputs expose it;
   // the delivery BASE shape deliberately does not carry the field.
@@ -3658,8 +3726,10 @@ const RUN_AWAIT_RESULT_DESCRIPTION =
   "stop/retry/decide/accept/reject/repackage or append events; read failures yield a " +
   "closed-set readFailureReason. Host transport loss/cancellation does not stop the detached " +
   "run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / " +
-  "run_status); never infer a stop. Idempotent, snapshot-only. Self-explaining " +
-  "semanticNotes; wao://semantics/{id}.";
+  "run_status); never infer a stop. On a trusted non-terminal snapshot, counted attention " +
+  "facts (read-only writes, non-git-ignored outside paths) can return early as " +
+  "observation.outcome=attention with summary and an attention-only nextStep. Idempotent, " +
+  "snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.";
 // ===== run_activity (M12-8 read-only activity timeline) constants =====
 //
 // The bounded Lead-view MCP tool over the shared read-only activity projector.
@@ -6215,6 +6285,7 @@ export function createWaoMcpServer({
           lastActivity,
           ...(scorecardSummary ? { scorecardSummary } : {}),
           ...(isStringField(status.leadAdvisoryWire) ? { leadAdvisory: status.leadAdvisoryWire } : {}),
+          ...(status.activitySummary ? { activitySummary: status.activitySummary } : {}),
         };
         // M12-8B: bounded progressive-disclosure metadata — a pure function of
         // the already-projected machine facts (no extra reads, no semantics).
@@ -6915,6 +6986,9 @@ export function createWaoMcpServer({
           ...(input?.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
           waitMs: input?.waitMs ?? RUN_AWAIT_RESULT_DEFAULT_MS,
           authorizedWorkspaceRoot: binding.root,
+          ...(input?.acknowledgedAttentionIds !== undefined
+            ? { acknowledgedAttentionIds: input.acknowledgedAttentionIds }
+            : {}),
           ...(onProgress ? { onProgress } : {}),
         });
 
@@ -6968,6 +7042,9 @@ export function createWaoMcpServer({
           // is null unless a terminal state was cleanly observed.
           observation: result.observation,
           termination: result.termination ?? null,
+          ...(result.attention && result.summary
+            ? { attention: result.attention, summary: result.summary }
+            : {}),
         };
 
         // M12-8B: bounded progressive-disclosure metadata — a pure function of
@@ -6995,6 +7072,11 @@ export function createWaoMcpServer({
         // 由 server.js 单一常量承载——两工具零漂移）。
         if (payload.result && payload.result.status === "too_large") {
           payload.result.compactFallback = COLLECT_COMPACT_TOO_LARGE_GUIDANCE;
+        }
+        // 第 164 批：只有 attention 返回带 nextStep（看摘要 / 读 run_activity /
+        // 继续等时把 attentionId 加进下一轮的 acknowledgedAttentionIds）。
+        if (payload.attention) {
+          payload.nextStep = buildNextStep({ surface: "mcp", situation: "attention" });
         }
         payload.semanticNotes = selectSemanticNotes("run_await_result", {
           observationOutcome: payload.observationOutcome,

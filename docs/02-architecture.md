@@ -90,7 +90,7 @@ adapters ──→ application ──→ core ──→ backends ──→ share
   - `runList.js` — workspace-bound run 列表，CLI `runs list` 与 MCP 共用。
   - `runWorkspaceOwnership.js` — run 是否属于当前 workspace 的判定 SSOT。
   - `runWait.js` — long-poll 终态/活性等待，只读，CLI `runs wait` 使用；`summarizeLiveness` 是四值活性投影（terminal/progress/process_only/silent）的 SSOT，`runAwaitResult.js` 组合复用。
-  - `runAwaitResult.js` — 只读 advisory composite：bounded wait + truthful observation + terminal compact，snapshot-only 无 serve fetch，复用 `runWait` 的 `summarizeLiveness` + `runCollect` 的 `reconstructItemsFromEvents` + `runCollectProjection` 的 compact SSOT，零 audit append；必填可空闭集 `readFailureReason`——`READ_FAILURE_REASONS` 单一 SSOT，MCP schema enum 由它构建，read_failure 时给出 transcript_parse_failed/legacy_event_shape/snapshot_unavailable 机器码，observed 为 null，绝不泄漏错误原文。
+  - `runAwaitResult.js` — 只读 advisory composite：bounded wait + truthful observation + terminal compact，snapshot-only 无 serve fetch，复用 `runWait` 的 `summarizeLiveness` + `runCollect` 的 `reconstructItemsFromEvents` + `runCollectProjection` 的 compact SSOT，零 audit append；必填可空闭集 `readFailureReason`——`READ_FAILURE_REASONS` 单一 SSOT，MCP schema enum 由它构建，read_failure 时给出 transcript_parse_failed/legacy_event_shape/snapshot_unavailable 机器码，observed=null。`outcome` 闭集含 `attention`。
   - `ownerLiveness.js` — owner 心跳新鲜度 SSOT（`isFreshHeartbeat`/`checkOwnerLiveness`），`runWait`/`runAwaitResult` 共用。
   - `runDeliveryReview.js` — exact delivery commit proof + bounded/redacted diff projection，CLI/MCP 共用。
   - `runCollectProjection.js` — run_collect 的共享安全投影 + cursor codec + 分页，CLI 续读与 MCP 委托同一投影，无第二算法。

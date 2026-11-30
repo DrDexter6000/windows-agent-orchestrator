@@ -1731,6 +1731,12 @@ test("路径折叠（第 141c 批修正二）：完整 URL 里的任何部分、
   assert.equal(fold("run /api/worker now"), "run …/worker now");
   assert.equal(fold("(/home/u/a.txt)"), "(…/a.txt)");
   assert.equal(fold("file:///C:/Users/x/a.txt"), "file:///…/a.txt");
+  // 第 164 批复核：无引号的 `=` 后 POSIX 绝对路径、file:// POSIX 路径都要折；URL 仍不动。
+  assert.equal(fold("scanner --input=/home/x/private/file.txt"), "scanner --input=…/file.txt");
+  assert.equal(fold("read file:///home/x/private/file.txt"), "read file:///…/file.txt");
+  assert.equal(fold("echo /home/x/private/file.txt"), "echo …/file.txt");
+  assert.equal(fold("https://example.com/home/x/private/file.txt"),
+    "https://example.com/home/x/private/file.txt");
 });
 
 test("路径折叠（第 141c 批修正一）：十二条普通文字（URL、A/B、1/2、and/or、src/a.js、?next=/d/x、普通 JSON……）原样不动，标题也不误折", () => {

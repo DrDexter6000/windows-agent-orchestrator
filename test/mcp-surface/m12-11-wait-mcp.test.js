@@ -116,7 +116,7 @@ test("M4: run_await_result output schema strict + observation/termination closed
       assert.equal(t.outputSchema.additionalProperties, false, "strict output");
       assert.ok(props.observation && props.termination, "run_await_result exposes observation + termination");
       assert.deepEqual([...(props.observation.properties.outcome.enum ?? [])].sort(),
-        ["point_in_time", "read_failure", "terminal", "window_expired"]);
+        ["attention", "point_in_time", "read_failure", "terminal", "window_expired"]);
     } finally { await client.close(); await server.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

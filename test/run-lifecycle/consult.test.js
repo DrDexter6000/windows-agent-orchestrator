@@ -2578,6 +2578,42 @@ test("SETTLE-3: 注入假收口判定——两席按组记录顺序逐席等，�
   });
 });
 
+test("SETTLE-3b: consult wait 不启用 attention——快照已有苗头也照常等到收口，退出码不变", async () => {
+  const consultId = "consult_20261002120000000abc123";
+  const record = settledRecord(consultId, [
+    { agentId: "seat_a", runId: "run_settle_att", runState: "running", formatState: "empty" },
+  ]);
+  const base = Date.parse("2026-08-03T00:00:00.000Z");
+  const running = makeTranscript("run_settle_att", { state: "running", finalText: "Q1: 意见。\n" });
+  running.push({
+    type: "run.event", kind: "file_written", path: "C:\\fake\\wt\\f.txt",
+    runId: "run_settle_att", seq: running.length + 1, ts: new Date(base).toISOString(),
+  });
+  const terminal = makeTranscript("run_settle_att", { state: "completed", finalText: "Q1: 最终意见。\n" });
+  let reads = 0;
+  await withExitCode(async () => {
+    const captured = await captureConsult(() => consultCommand(
+      ["wait", consultId, "--until-settled", "--cwd", "C:/tmp/x"], {}, {
+        loadConsultRecord: async () => record,
+        pollIntervalMs: 0,
+        nowFn: () => base + 10 * 60_000,
+        sleepFn: async () => {},
+        resolveDetailedFn: () => ({ path: "C:/fake/run_settle_att.jsonl", found: true, conflict: false }),
+        readTranscript: async () => {
+          reads += 1;
+          return reads === 1 ? running : terminal;
+        },
+      },
+    ));
+    assert.ok(reads >= 2, "第一轮看到苗头后仍继续等第二轮");
+    assert.ok(process.exitCode === undefined || process.exitCode === 0,
+      `consult wait 不以 attention 提前返回，实际 ${process.exitCode}`);
+    assert.ok(captured.err.includes("every dispatched seat reached a terminal state"));
+    assert.ok(captured.out.includes("Q1: 最终意见。"));
+    assert.ok(!captured.err.includes("Attention:"), "consult 面无 attention 出口");
+  });
+});
+
 test("SETTLE-4: 一席无法收口（undeterminable）→ 退出 3 并在 stderr 点名席位；JSON 输出 settled:false + seat", async () => {
   const consultId = "consult_20261002120000000abc123";
   const record = settledRecord(consultId, [

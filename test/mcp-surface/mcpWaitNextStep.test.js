@@ -117,7 +117,7 @@ test("NS-M1: run_await_result input bounds/default from constants (0..270000, de
 // run_await_result / run_consult / run_delivery_review_bundle — defaults
 // =====================================================================
 
-test("NS-M3: run_await_result default 45000 from constants; NO nextStep on the wire schema", async () => {
+test("NS-M3: run_await_result default 45000 from constants; nextStep is optional and attention-only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ns-m3-"));
   try {
     makeGitRepo(dir);
@@ -126,7 +126,9 @@ test("NS-M3: run_await_result default 45000 from constants; NO nextStep on the w
       const tools = await client.listTools();
       const t = tools.tools.find((x) => x.name === "run_await_result");
       assert.equal(t.inputSchema.properties.waitMs.default, RUN_AWAIT_RESULT_DEFAULT_MS, "缺省 45000（常量）");
-      assert.equal("nextStep" in (t.outputSchema.properties ?? {}), false, "run_await_result 不加 nextStep");
+      // 第 164 批：nextStep 只在 attention 返回时在场；schema 是可选项。
+      assert.ok("nextStep" in (t.outputSchema.properties ?? {}), "nextStep is an optional wire field");
+      assert.ok(!(t.outputSchema.required ?? []).includes("nextStep"), "nextStep is not required");
     } finally {
       await client.close(); await server.close();
     }

@@ -35,6 +35,10 @@ import { projectExecutionStage } from "./runStageProjection.js";
 // 不变式、MCP wire enum 同源，三层不可能漂移）。scorecard.js 是横切层叶模块，
 // 无反向依赖，不破坏本模块的 application 分层契约。
 import { SCORECARD_CHECK_NAMES } from "../scorecard.js";
+// 第 164 批（TD-139）：同一份可信快照上的少量事实摘要——run_status（MCP 与
+// CLI status）与等待器提前返回共用这一个投影。
+import { projectRunAttention } from "./runAttention.js";
+import { readRunIgnoredPaths } from "./runIgnoredPaths.js";
 import {
   LEAD_ADVISORY_QUIET_SECONDS, VITAL_SIGN_RECENT_SECONDS, secondsSinceLastEffect, leadAdvisoryWireText,
   runnerGoneAdvisoryText, runnerGoneAdvisoryWireText,
@@ -430,6 +434,19 @@ export async function getRunStatus({
   // conditional spread keeps every existing consumer's shape byte-identical.
   const scorecardSummary = projectScorecardSummary(scope);
 
+  // 第 164 批（TD-139）：非终态且快照可读时才投影活动摘要。没有信封的旧快照由
+  // 投影器返回 null（字段缺席，既有形状不变）。这是 advisory 事实，任何投影意
+  // 外都折叠为缺席，绝不让 status 因此失败。
+  let activitySummary = null;
+  if (!terminal) {
+    try {
+      const ignoredPaths = await readRunIgnoredPaths({ events, runId });
+      activitySummary = projectRunAttention(events, { runId, nowMs: _now(), ignoredPaths }).summary;
+    } catch {
+      activitySummary = null;
+    }
+  }
+
   // 决定 0067：控制面不替 Lead 放弃一个还在跑的运行，只把事实摆出来——未到终态
   // 且转录里已很久没有新的动作或正文时附一句 advisory（闭集模板 + 数值；纯读时
   // 推导，转录零写入；口径与边界见 runQuietAdvisory.js）。最近活动是运行时状态
@@ -574,6 +591,8 @@ export async function getRunStatus({
     ...(scorecardSummary ? { scorecardSummary } : {}),
     // 条件展开：没有 advisory 的 run 字段 absent，既有消费者的形状逐字节不变。
     ...(leadAdvisory ? { secondsSinceEffect, leadAdvisory, leadAdvisoryWire } : {}),
+    // 第 164 批（TD-139）：非终态且快照可信时的可选活动摘要；其余缺席。
+    ...(activitySummary ? { activitySummary } : {}),
     // TD-341：runner 已被证明不在的机器事实（CLI 面据此附 stderr 尾部；MCP 面
     // 不新增输出字段——工具面字节冻结，适配层只消费不透传）。absent = 未证明。
     ...(runnerGone ? { runnerGone: true } : {}),

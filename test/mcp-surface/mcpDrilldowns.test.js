@@ -27,7 +27,7 @@ import { createWaoMcpServer } from "../../src/mcp/server.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 // TD-168: run_status 输出键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
-import { RUN_STATUS_OUTPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
+import { RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY } from "../fixtures/mcpWireKeySets.js";
 
 // ===== Helpers =====
 
@@ -172,7 +172,8 @@ test("MD-02: run_status returns availableDrilldowns; legacy fields unchanged", a
       // closed-set submitted-stage projection, additive).
       // TD-168: 键集合改读共享 SSOT（原手抄数组逐键相同，断言语义不变）。
       // 决定 0068：夹具未终态且时间戳久远 → 可选的 leadAdvisory 在场，其余键不变。
-      assert.deepEqual(Object.keys(parsed).sort(), [...RUN_STATUS_OUTPUT_KEYS, "leadAdvisory"].sort());
+      assert.deepEqual(Object.keys(parsed).sort(),
+        [...RUN_STATUS_OUTPUT_KEYS_WITH_ACTIVITY_SUMMARY, "leadAdvisory"].sort());
       assert.equal(parsed.runId, "run_s");
       assert.equal(parsed.state, "running");
       assert.equal(parsed.terminal, false);

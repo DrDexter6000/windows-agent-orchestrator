@@ -57,6 +57,16 @@ test("NEXT-01: 等待类五支——只有 CLI 渲染（MCP 面已无调用方�
   }
 });
 
+test("NEXT-01b: attention——MCP 面只说事实、读摘要/活动/ack 三个出口", () => {
+  const mcp = buildNextStep({ surface: "mcp", situation: "attention" });
+  assert.match(mcp, /Read summary first/);
+  assert.match(mcp, /run_activity/);
+  assert.match(mcp, /acknowledgedAttentionIds/);
+  assert.match(mcp, /WAO only reports facts/);
+  assert.ok(!mcp.includes(RUN_ID), "MCP attention nextStep does not echo runId");
+  assert.ok(mcp.length <= NEXT_STEP_MAX_LEN);
+});
+
 test("NEXT-02: delivery_unsettled / dispatch_accepted 两类固定模板", () => {
   const delivery = buildNextStep({ surface: "mcp", situation: "delivery_unsettled" });
   assert.match(delivery, /not settled yet/);
@@ -160,6 +170,8 @@ test("NEXT-06: 措辞纪律——无宿主名、不建议 accept/reject、不把
     runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: null, runId: RUN_ID }),
     runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: RUN_ID }),
     buildNextStep({ surface: "mcp", situation: "delivery_unsettled" }),
+    buildNextStep({ surface: "mcp", situation: "attention" }),
+    buildNextStep({ surface: "cli", situation: "attention", runId: RUN_ID }),
     buildNextStep({ surface: "mcp", situation: "dispatch_accepted", runId: RUN_ID }),
     buildNextStep({
       surface: "mcp", situation: "consult_seats_running",

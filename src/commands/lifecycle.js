@@ -357,7 +357,7 @@ export async function resumeCommand(args, config) {
       runId,
       resumed: true,
       delegated: "background-runner",
-      note: "detached runner owns the resumed lifecycle (token gate / observation-deadline notice / natural terminal); wait to settlement: `wao runs wait <runId> --until-settled`",
+      note: "detached runner owns the resumed lifecycle (token gate / observation-deadline notice / natural terminal); wait to settlement: `wao runs wait <runId> --until-settled` (exit 6 is a reminder — continue with its re-arm command)",
     }));
     return;
   }

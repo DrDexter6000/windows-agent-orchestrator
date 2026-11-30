@@ -284,7 +284,7 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       terminalState: result.terminalState,
       // 决定 0133：续修回显（所有派发都带；被拒的派发没建成谱系根）。
       continuable: result.continuable === true,
-      note: `not forked: transcript already terminal (${result.terminalState}); wait to settlement: \`wao runs wait ${result.runId} --until-settled\``,
+      note: `not forked: transcript already terminal (${result.terminalState}); wait to settlement: \`wao runs wait ${result.runId} --until-settled\`; exit 6 is a reminder — continue with its re-arm command`,
     }, null, 2));
     return;
   }
@@ -327,7 +327,7 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
     // when --reasoning was given (ordinary dispatches stay byte-identical).
     ...(result.effectiveReasoning ? { reasoning: result.effectiveReasoning } : {}),
     note: appendLabelHint(
-      "detached runner owns lifecycle (token gate / observation-deadline notice / natural terminal — expiry never stops the worker, ADR-0030). Wait to settlement: `wao runs wait <runId> --until-settled`.",
+      "detached runner owns lifecycle (token gate / observation-deadline notice / natural terminal — expiry never stops the worker, ADR-0030). Wait to settlement: `wao runs wait <runId> --until-settled`; exit 6 is a reminder — continue with its re-arm command.",
       label,
     ),
   }, null, 2));
@@ -774,7 +774,7 @@ export function printObservationDeadlineNotice(runId, { waitTimeoutMs, source } 
   console.error(
     `[${runId}] observation deadline reached (waitTimeout ${waitTimeoutMs}ms, source ${source})`
     + " — worker NOT stopped, still waiting for natural terminal;"
-    + " wait to settlement: `runs wait <runId> --until-settled`; dispatcher-independent survival: --background",
+    + " wait to settlement: `runs wait <runId> --until-settled` (exit 6 is a reminder — continue with its re-arm command); dispatcher-independent survival: --background",
   );
 }
 

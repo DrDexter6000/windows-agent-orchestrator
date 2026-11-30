@@ -558,6 +558,52 @@ function commandExitStatus(event) {
   return "unknown";
 }
 
+/**
+ * Build the command→tool_result association index for ONE snapshot. Inference is
+ * gated to the backends whose exit-code channel is proven (EXIT_CODE_INFERENCE_
+ * PROVEN_BACKENDS); an unproven backend gets an empty index, so its tool results
+ * can never fabricate an exit code. Shared by the activity projector and the
+ * run-attention summary — one gate, no second inference rule.
+ *
+ * @param {object[]} events
+ * @param {string|null|undefined} backend
+ * @returns {Map<string, object>}
+ */
+export function buildCommandToolResultIndex(events, backend) {
+  const inferenceTrusted = EXIT_CODE_INFERENCE_PROVEN_BACKENDS.has(String(backend ?? ""));
+  const index = new Map();
+  if (!inferenceTrusted) return index;
+  for (const event of events) {
+    if (event?.type === "run.event" && event.kind === "tool_result"
+      && typeof event.tool === "string" && !index.has(event.tool)) {
+      index.set(event.tool, event);
+    }
+  }
+  return index;
+}
+
+/**
+ * The single command exit fact: wire exitCode wins; otherwise the tool-result
+ * association may infer ok/failed; no evidence stays unknown. `source` is
+ * "wire"/"inferred"/null — the activity entry and the attention summary read the
+ * same fact.
+ *
+ * @param {object} event — run.event kind=command
+ * @param {Map<string, object>} toolResultsById
+ * @returns {{status: "ok"|"failed"|"unknown", source: "wire"|"inferred"|null}}
+ */
+export function commandExitFact(event, toolResultsById) {
+  if (event.exitCode !== undefined) {
+    return { status: commandExitStatus(event), source: "wire" };
+  }
+  const result = toolResultsById.get(event.toolCallId);
+  const command = withInferredCommandExitCode(event, result ? [result] : []);
+  return {
+    status: commandExitStatus(command),
+    source: command.exitCode !== undefined ? "inferred" : null,
+  };
+}
+
 function safeFilePath(raw, redactor) {
   if (typeof raw !== "string" || raw.length === 0) return "[path_withheld]";
   // Redact FIRST (same order as safeDynamicText — a secret is replaced before
@@ -652,14 +698,10 @@ function buildEntry(event, category, redactor, textCap, toolResultsById, pending
         typeof event.command === "string" ? redactSecretShapes(redactor.redactString(event.command)) : "",
         redactor, ACTIVITY_COMMAND_CAP,
       );
-      if (event.exitCode !== undefined) {
-        return { category, ts, seq, text, truncated, exitStatus: commandExitStatus(event), exitStatusSource: "wire" };
-      }
-      const result = toolResultsById.get(event.toolCallId);
-      const command = withInferredCommandExitCode(event, result ? [result] : []);
+      const fact = commandExitFact(event, toolResultsById);
       return {
-        category, ts, seq, text, truncated, exitStatus: commandExitStatus(command),
-        ...(command.exitCode !== undefined ? { exitStatusSource: "inferred" } : {}),
+        category, ts, seq, text, truncated, exitStatus: fact.status,
+        ...(fact.source !== null ? { exitStatusSource: fact.source } : {}),
       };
     }
     case "thinking":
@@ -845,19 +887,8 @@ export function projectRunActivity(rawSnapshot, {
   // 的 tool done ≠ exit 0，推断会把「工具完成」伪造成 exit 0——实测 itm1mx 三条
   // 命令曾被全数 inferred）。闭集外 backend 的 tool_result 不建映射 → 推断静默关闭，
   // exitStatus 如实保持 unknown（wire 退出码仍直读，不受影响）。
-  const inferenceTrusted = EXIT_CODE_INFERENCE_PROVEN_BACKENDS.has(
-    String(rawSnapshot.backend ?? ""),
-  );
-  const toolResultsById = new Map();
+  const toolResultsById = buildCommandToolResultIndex(frozenEvents, rawSnapshot.backend);
   const pendingTails = new Map();
-  if (inferenceTrusted) {
-    for (const event of frozenEvents) {
-      if (event?.type === "run.event" && event.kind === "tool_result"
-        && typeof event.tool === "string" && !toolResultsById.has(event.tool)) {
-        toolResultsById.set(event.tool, event);
-      }
-    }
-  }
   const allEntries = [];
   const counts = emptyCounts();
   for (const event of frozenEvents) {

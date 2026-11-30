@@ -67,6 +67,35 @@ function seedTranscript(runDir, runId, { agentId = "coder_low", messages = [], t
   writeFileSync(join(runDir, `${runId}.jsonl`), lines.join(""), "utf8");
 }
 
+// 第 164 批续修：唯一 snapshot 信号夹具——只读 run 写了一个工作树内文件。
+// 终态版本用于"终态优先"。
+function seedAttentionTranscript(runDir, runId, { workspaceCwd, terminal = false, extraToolPaths = [] } = {}) {
+  mkdirSync(runDir, { recursive: true });
+  const a = "coder_low";
+  const base = Date.parse("2026-08-03T00:00:00.000Z");
+  const ts = (m) => new Date(base + m * 60_000).toISOString();
+  const lines = [
+    jl({ type: "run.submitted", agentId: a, ts: ts(-1), runId }),
+    jl({ type: "session.created", backend: "claude-code", backendSessionId: "proc_att164", runId, agentId: a }),
+    jl({ type: "run.started", backend: "claude-code", cwd: workspaceCwd, worktreePath: workspaceCwd, ts: ts(-1), runId, agentId: a }),
+    jl({ type: "run.background_submitted", background: true, cwd: workspaceCwd, runId, agentId: a }),
+    jl({ type: "run.read_only_declared", readOnly: true, seq: 3, ts: ts(0), runId, agentId: a }),
+    jl({ type: "run.state_change", to: "running", reason: "started", ts: ts(0), runId, agentId: a }),
+    jl({ type: "run.event", kind: "file_written", path: join(workspaceCwd, "src", "a.js"), seq: 4, ts: ts(1), runId, agentId: a }),
+  ];
+  for (const [i, path] of extraToolPaths.entries()) {
+    lines.push(jl({
+      type: "run.event", kind: "tool_use", tool: "Read", input: { file_path: path },
+      seq: 5 + i, ts: ts(2 + i), runId, agentId: a,
+    }));
+  }
+  if (terminal) {
+    lines.push(jl({ type: "run.completed", ts: ts(9), runId, agentId: a }));
+    lines.push(jl({ type: "run.state_change", to: "completed", reason: "done", ts: ts(9), runId, agentId: a }));
+  }
+  writeFileSync(join(runDir, `${runId}.jsonl`), lines.join(""), "utf8");
+}
+
 function countAudits(transcriptPath) {
   try {
     return readFileSync(transcriptPath, "utf8").trim().split("\n")
@@ -127,7 +156,7 @@ test("MAR-01: tool discoverable; read-only/idempotent/openWorldHint:false annota
   } finally { rmrfRetry(dir); }
 });
 
-test("MAR-02: input schema — runId required, waitMs default 45000 max 270000 min 0, afterSeq optional, strict", async () => {
+test("MAR-02: input schema — runId required, waitMs default 45000 max 270000 min 0, afterSeq/acknowledgedAttentionIds optional, strict", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mar02-"));
   try {
     makeGitRepo(dir);
@@ -137,8 +166,12 @@ test("MAR-02: input schema — runId required, waitMs default 45000 max 270000 m
       const tools = await client.listTools();
       const t = tools.tools.find((x) => x.name === "run_await_result");
       const props = t.inputSchema.properties ?? {};
-      assert.deepEqual(Object.keys(props).sort(), ["afterSeq", "expectedWorkspaceRoot", "runId", "waitMs"].sort());
+      assert.deepEqual(Object.keys(props).sort(),
+        ["acknowledgedAttentionIds", "afterSeq", "expectedWorkspaceRoot", "runId", "waitMs"].sort());
       assert.equal(t.inputSchema.additionalProperties, false, "strict input");
+      // 第 164 批（TD-395）：≤32 个、格式 att_ + 16 位十六进制。
+      assert.equal(props.acknowledgedAttentionIds.maxItems, 32);
+      assert.equal(props.acknowledgedAttentionIds.items.pattern, "^att_[0-9a-f]{16}$");
       // 决定 0095：MCP 缺省 45000（上限 270000 不变），数值取自常量。
       const { RUN_AWAIT_RESULT_DEFAULT_MS, RUN_AWAIT_RESULT_MAX_MS } = await import("../../src/application/runAwaitResult.js");
       assert.equal(props.waitMs.default, RUN_AWAIT_RESULT_DEFAULT_MS, "default 45000 (decision 0095)");
@@ -297,6 +330,137 @@ test("MAR-08: non-terminal → not_terminal with NULL unobserved result fields (
       assert.equal(parsed.result.backend, null);
     } finally { await client.close(); await server.close(); }
   } finally { rmrfRetry(dir); rmrfRetry(runDir); }
+});
+
+// =====================================================================
+// 第 164 批（TD-395）：attention 提前返回、ack 后安静、waitMs:0、终态优先。
+// =====================================================================
+
+test("MAR-ATT-1: waitMs:0 sees an unacknowledged signal → observation.outcome=attention + attention/summary/nextStep", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mar-att1-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-mar-att1-rd-"));
+  try {
+    makeGitRepo(dir);
+    seedAttentionTranscript(runDir, "run_att_mcp", { workspaceCwd: dir });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "run_await_result", arguments: { runId: "run_att_mcp", waitMs: 0 } });
+      assert.equal(res.isError, undefined, JSON.stringify(res.content?.[0]?.text ?? ""));
+      const p = res.structuredContent;
+      assert.equal(p.terminal, false);
+      assert.equal(p.returnedEarly, true);
+      assert.equal(p.observation.outcome, "attention");
+      assert.equal(p.termination, null, "attention is not a termination claim");
+      assert.equal(p.attention.reason, "read_only_write_observed");
+      assert.match(p.attention.attentionId, /^att_[0-9a-f]{16}$/);
+      assert.equal(p.summary.counts.filesWritten, 1);
+      assert.deepEqual(p.semanticNotes.map((n) => n.id), ["observation.attention"]);
+      assert.ok(p.nextStep && p.nextStep.includes("acknowledgedAttentionIds"));
+      assert.ok(p.nextStep.includes("run_activity"));
+      assert.ok(!p.nextStep.includes("run_att_mcp"), "MCP nextStep never echoes runId");
+    } finally { await client.close(); await server.close(); }
+  } finally { rmrfRetry(dir); rmrfRetry(runDir); }
+});
+
+test("MAR-ATT-1b: attention summary redacts URL credentials and folds POSIX paths in tool_use text", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mar-att1b-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-mar-att1b-rd-"));
+  try {
+    makeGitRepo(dir);
+    seedAttentionTranscript(runDir, "run_att_mcp_leak", {
+      workspaceCwd: dir,
+      extraToolPaths: ["https://user:token@host/private/file.txt", "/home/x/private/file.txt"],
+    });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "run_await_result", arguments: { runId: "run_att_mcp_leak", waitMs: 0 } });
+      assert.equal(res.isError, undefined, JSON.stringify(res.content?.[0]?.text ?? ""));
+      const recent = res.structuredContent.summary.recent;
+      const dumped = JSON.stringify(recent);
+      assert.ok(!dumped.includes("token"), "URL password never crosses");
+      assert.ok(!dumped.includes("/home/x/private"), "POSIX absolute path never crosses");
+      assert.ok(dumped.includes("[REDACTED]"), "URL credential was redacted");
+      assert.ok(dumped.includes("…/file.txt"), "POSIX path was folded");
+    } finally { await client.close(); await server.close(); }
+  } finally { rmrfRetry(dir); rmrfRetry(runDir); }
+});
+
+test("MAR-ATT-2: acknowledgedAttentionIds makes the same segment quiet (point-in-time, no nextStep)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mar-att2-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-mar-att2-rd-"));
+  try {
+    makeGitRepo(dir);
+    seedAttentionTranscript(runDir, "run_att_mcp_ack", { workspaceCwd: dir });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir });
+    const client = await buildClient(server);
+    try {
+      const first = await client.callTool({ name: "run_await_result", arguments: { runId: "run_att_mcp_ack", waitMs: 0 } });
+      const id = first.structuredContent.attention.attentionId;
+      const res = await client.callTool({
+        name: "run_await_result",
+        arguments: { runId: "run_att_mcp_ack", waitMs: 0, acknowledgedAttentionIds: [id] },
+      });
+      assert.equal(res.isError, undefined);
+      const p = res.structuredContent;
+      assert.equal(p.observation.outcome, "point_in_time");
+      assert.equal("attention" in p, false);
+      assert.equal("summary" in p, false);
+      assert.equal("nextStep" in p, false);
+    } finally { await client.close(); await server.close(); }
+  } finally { rmrfRetry(dir); rmrfRetry(runDir); }
+});
+
+test("MAR-ATT-3: terminal is judged before attention", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mar-att3-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-mar-att3-rd-"));
+  try {
+    makeGitRepo(dir);
+    seedAttentionTranscript(runDir, "run_att_mcp_done", { workspaceCwd: dir, terminal: true });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "run_await_result", arguments: { runId: "run_att_mcp_done", waitMs: 0 } });
+      assert.equal(res.isError, undefined);
+      const p = res.structuredContent;
+      assert.equal(p.terminal, true);
+      assert.equal(p.observation.outcome, "terminal");
+      assert.equal("attention" in p, false);
+      assert.equal("nextStep" in p, false);
+    } finally { await client.close(); await server.close(); }
+  } finally { rmrfRetry(dir); rmrfRetry(runDir); }
+});
+
+test("MAR-ATT-4: malformed / oversized acknowledgedAttentionIds are rejected before the service", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mar-att4-"));
+  try {
+    makeGitRepo(dir);
+    let calls = 0;
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      runAwaitResultFn: async () => { calls += 1; return {}; },
+    });
+    const client = await buildClient(server);
+    try {
+      for (const bad of [
+        ["att_short"],
+        ["att_0000000000000000", "nope"],
+        Array.from({ length: 33 }, (_, i) => `att_${String(i).padStart(16, "0")}`),
+      ]) {
+        let rejected = false;
+        try {
+          const res = await client.callTool({
+            name: "run_await_result",
+            arguments: { runId: "run_x", waitMs: 0, acknowledgedAttentionIds: bad },
+          });
+          if (res.isError) rejected = true;
+        } catch { rejected = true; }
+        assert.ok(rejected, `bad ack list rejected: ${JSON.stringify(bad)}`);
+      }
+    } finally { await client.close(); await server.close(); }
+    assert.equal(calls, 0, "service not called on schema rejection");
+  } finally { rmrfRetry(dir); }
 });
 
 // =====================================================================

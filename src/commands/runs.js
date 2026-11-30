@@ -150,6 +150,15 @@ import {
   SETTLEMENT_MAX_UNTRUSTED_ROUNDS as RUNS_WAIT_SETTLED_MAX_UNTRUSTED_ROUNDS,
 } from "../application/runSettlementWait.js";
 import { runWaitNextStep, buildNextStep, runnerUnprovenReport, quoteRunDirFlag, NEXT_STEP_MAX_LEN } from "../application/runNextStep.js";
+// 第 164 批（TD-395）：等待器的可数苗头与摘要；CLI 只负责提前返回后的渲染、
+// --ack 校验与重挂命令拼装。
+import {
+  projectRunAttention,
+  makeCheckInAttentionId,
+  ATTENTION_ID_PATTERN,
+  MAX_ACKNOWLEDGED_ATTENTION_IDS,
+} from "../application/runAttention.js";
+import { readRunIgnoredPaths } from "../application/runIgnoredPaths.js";
 // 第 156 批修正一：CLI `runs continue` 与 MCP run_continue 同一个 label 构造函数
 // 与同一条脱敏链（Owner 看板同源的 createSecretRedactor）。
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
@@ -373,7 +382,13 @@ async function runsCommand(args, config, deps) {
 // typo'd flag cannot silently produce wrong output (same discipline as
 // runs delivery review / reverify). 决定 0095：`--until-settled` 是布尔旗标
 //（不带值），与 `--wait-ms` 互斥。
-const RUNS_WAIT_KNOWN_FLAGS = new Set(["--wait-ms", "--format", "--run-dir", "--until-settled"]);
+const RUNS_WAIT_KNOWN_FLAGS = new Set([
+  "--wait-ms", "--format", "--run-dir", "--until-settled", "--ack", "--check-in-minutes",
+]);
+// 第 164 批续修：--until-settled 的定时叫醒默认 30 分钟；--check-in-minutes 改间隔。
+const RUNS_WAIT_DEFAULT_CHECK_IN_MINUTES = 30;
+const RUNS_WAIT_CHECK_IN_MIN_MINUTES = 10;
+const RUNS_WAIT_CHECK_IN_MAX_MINUTES = 240;
 // 第 118 批 B：多目标收口等待的目标数上限（去重后 2–16 个；16 个 = 一个 worker
 // 加最多 15 个会审席位的常见并发规模，再多的清单只会让先到先返回的输出失控）。
 const RUNS_WAIT_MAX_TARGETS = 16;
@@ -381,7 +396,36 @@ const RUNS_WAIT_MAX_TARGETS = 16;
 // 用法（runId 是位置参数、没有 --run-id 旗标）。所有 argv 解析错误附本行——
 // 报错即教学，用户不需要去翻 help。第 118 批 B：用法行改多目标形式（多个
 // runId 去重后 2–16 个、只能与 --until-settled 同用、先到先返回）。
-const RUNS_WAIT_USAGE = "用法：wao runs wait <runId> [<runId>...] [--wait-ms <ms> | --until-settled] [--format json|text] [--run-dir <dir>]（runId 为位置参数，无 --run-id 旗标；--until-settled 不带值，不能与 --wait-ms 同用；多个 runId 去重后 2–16 个，只能与 --until-settled 同用，先到先返回）";
+const RUNS_WAIT_USAGE = "用法：wao runs wait <runId> [<runId>...] [--wait-ms <ms> | --until-settled] [--format json|text] [--run-dir <dir>] [--ack <att_id>[,<att_id>...]] [--check-in-minutes <10-240>]（runId 为位置参数，无 --run-id 旗标；--until-settled 不带值，不能与 --wait-ms 同用；多个 runId 去重后 2–16 个，只能与 --until-settled 同用，先到先返回；--ack/--check-in-minutes 只与 --until-settled 同用；--check-in-minutes 省略时默认 30 分钟；看到可数苗头或 check-in 到点 exit 6）";
+
+// 第 164 批：--ack 的格式/上限是 CLI 边界；接受逗号分隔，去重保序。格式与上限
+// 来自应用投影的同一份闭集，不另抄正则。
+function parseRunsWaitAck(raw) {
+  const ids = raw.split(",").map((id) => id.trim());
+  if (ids.some((id) => id.length === 0)) {
+    throw linesError([`--ack must be a comma-separated list of attentionIds`, RUNS_WAIT_USAGE]);
+  }
+  if (ids.length > MAX_ACKNOWLEDGED_ATTENTION_IDS) {
+    throw linesError([`--ack accepts at most ${MAX_ACKNOWLEDGED_ATTENTION_IDS} attentionIds`, RUNS_WAIT_USAGE]);
+  }
+  for (const id of ids) {
+    if (!ATTENTION_ID_PATTERN.test(id)) {
+      throw linesError([`--ack has an invalid attentionId: ${id}`, RUNS_WAIT_USAGE]);
+    }
+  }
+  return [...new Set(ids)];
+}
+
+function parseRunsWaitCheckInMinutes(raw) {
+  if (!/^\d+$/.test(raw)) {
+    throw linesError([`--check-in-minutes must be an integer in ${RUNS_WAIT_CHECK_IN_MIN_MINUTES}-${RUNS_WAIT_CHECK_IN_MAX_MINUTES}`, RUNS_WAIT_USAGE]);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < RUNS_WAIT_CHECK_IN_MIN_MINUTES || n > RUNS_WAIT_CHECK_IN_MAX_MINUTES) {
+    throw linesError([`--check-in-minutes must be an integer in ${RUNS_WAIT_CHECK_IN_MIN_MINUTES}-${RUNS_WAIT_CHECK_IN_MAX_MINUTES}`, RUNS_WAIT_USAGE]);
+  }
+  return n;
+}
 
 /**
  * TD-109: `runs wait <runId> [<runId>...] [--wait-ms N] [--format json|text] [--run-dir DIR]`
@@ -453,6 +497,19 @@ async function runsWaitCommand(args, config, deps = {}) {
   if (untilSettled && flags.waitMs !== undefined) {
     throw linesError([`--until-settled and --wait-ms are mutually exclusive`, RUNS_WAIT_USAGE]);
   }
+  // 第 164 批：--ack / --check-in-minutes 只与 --until-settled 同用。
+  if (flags.ack !== undefined && !untilSettled) {
+    throw linesError([`--ack requires --until-settled`, RUNS_WAIT_USAGE]);
+  }
+  if (flags.checkInMinutes !== undefined && !untilSettled) {
+    throw linesError([`--check-in-minutes requires --until-settled`, RUNS_WAIT_USAGE]);
+  }
+  const acknowledgedAttentionIds = flags.ack !== undefined ? parseRunsWaitAck(flags.ack) : [];
+  const checkInMinutes = !untilSettled
+    ? undefined
+    : (flags.checkInMinutes !== undefined
+      ? parseRunsWaitCheckInMinutes(flags.checkInMinutes)
+      : RUNS_WAIT_DEFAULT_CHECK_IN_MINUTES);
   // 多目标只能与 --until-settled 同用：与 --wait-ms 同用、或两个旗标都不给，
   // 都在这里报错（上面先拒掉 --until-settled + --wait-ms 的任意组合）。
   if (runIds.length > 1 && !untilSettled) {
@@ -465,10 +522,24 @@ async function runsWaitCommand(args, config, deps = {}) {
   //（行为逐字节不变）；多个目标走多目标收口等待（先到先返回）。
   if (untilSettled) {
     if (runIds.length === 1) {
-      await runsWaitUntilSettledCommand({ runId: runIds[0], asJson, runDir, config }, deps);
+      await runsWaitUntilSettledCommand({
+        runId: runIds[0],
+        asJson,
+        runDir,
+        runDirFlag: flags.runDir,
+        acknowledgedAttentionIds,
+        checkInMinutes,
+      }, deps);
     } else {
       // 续修 4：重挂行照抄原命令的 --run-dir（用户输入的旗标值原样回显）。
-      await runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDirFlag: flags.runDir }, deps);
+      await runsWaitMultiUntilSettledCommand({
+        runIds,
+        asJson,
+        runDir,
+        runDirFlag: flags.runDir,
+        acknowledgedAttentionIds,
+        checkInMinutes,
+      }, deps);
     }
     return;
   }
@@ -596,20 +667,54 @@ async function runsWaitCommand(args, config, deps = {}) {
  * renderSettledOutcome（与多目标命令 runsWaitMultiUntilSettledCommand 共用同一
  * 份）；本命令的输出字节与抽提前逐字节一致（现有单目标用例守着）。
  */
-async function runsWaitUntilSettledCommand({ runId, asJson, runDir }, deps = {}) {
+async function runsWaitUntilSettledCommand({
+  runId, asJson, runDir, runDirFlag, acknowledgedAttentionIds = [], checkInMinutes,
+}, deps = {}) {
   // 决定 0096：验证者已不在的证明。读器与 settle 同一套（默认实现），测试
   // 可经 verifierProofDeps 覆写。第 83 批 B：runner 缺席证明同款注入。
+  const nowFn = deps.nowFn ?? Date.now;
   const verifierProofDeps = {
-    nowFn: deps.nowFn ?? Date.now,
+    nowFn,
     ...(deps.verifierProofDeps ?? {}),
   };
   const runnerProofDeps = {
-    nowFn: deps.nowFn ?? Date.now,
+    nowFn,
     ...(deps.runnerProofDeps ?? {}),
   };
   // SIGINT 单一出口：只置位；等待器循环顶部感知后经统一的最终输出点退出（130）。
   let interrupted = false;
-  const onSigint = () => { interrupted = true; };
+  const judgeOnceFn = deps.judgeOnceFn ?? judgeRunSettlementOnce;
+  // 第 164 批：命令层 check-in 计时。截止前让等待器照常轮询；截止时只置停表位，
+  // 等待器在下一轮顶部以 interrupted 收口，命令再统一输出一次 check_in_due。
+  const waitStartedAt = nowFn();
+  const dueAtMs = checkInMinutes === undefined
+    ? null
+    : waitStartedAt + checkInMinutes * 60_000;
+  const dueAtIso = dueAtMs === null ? null : new Date(dueAtMs).toISOString();
+  let checkInDue = false;
+  let stopped = false;
+  const baseSleep = deps.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const sleepFn = async (ms) => {
+    if (dueAtMs === null) {
+      await baseSleep(ms);
+      return;
+    }
+    const at = nowFn();
+    if (at >= dueAtMs) {
+      checkInDue = true;
+      stopped = true;
+      return;
+    }
+    const untilDue = dueAtMs - at;
+    if (untilDue <= ms) {
+      await baseSleep(untilDue);
+      checkInDue = true;
+      stopped = true;
+      return;
+    }
+    await baseSleep(ms);
+  };
+  const onSigint = () => { interrupted = true; stopped = true; };
   process.on("SIGINT", onSigint);
 
   let outcome;
@@ -618,18 +723,20 @@ async function runsWaitUntilSettledCommand({ runId, asJson, runDir }, deps = {})
       runId,
       runDir,
       runnerGoneProof: true,
+      attention: true,
+      acknowledgedAttentionIds,
       progress: (line) => {
         // 文本模式进度写 stdout；JSON 模式进度写 stderr，stdout 只留最终 JSON。
         if (asJson) console.error(line);
         else console.log(line);
       },
-      isInterrupted: () => interrupted,
+      isInterrupted: () => interrupted || stopped,
       deps: {
         pollIntervalMs: deps.pollIntervalMs,
         resolveDetailedFn: deps.resolveDetailedFn,
         readTranscriptFn: deps.readTranscriptFn,
-        nowFn: deps.nowFn,
-        sleepFn: deps.sleepFn,
+        nowFn,
+        sleepFn,
         verifierGoneFn: deps.verifierGoneFn,
         verifierProofDeps,
         runnerGoneFn: deps.runnerGoneFn,
@@ -654,6 +761,65 @@ async function runsWaitUntilSettledCommand({ runId, asJson, runDir }, deps = {})
     else for (const line of rendered.lines) console.log(line);
     return;
   }
+  if (checkInDue && outcome.kind !== "settled") {
+    // 到点先按最新快照判一次：已收口/冲突/attention 都按真实结局渲染；只有
+    // 仍判不出结局的才返回 check_in_due。
+    const judged = await judgeOnceFn({
+      runId,
+      runDir,
+      deps: {
+        resolveDetailedFn: deps.resolveDetailedFn,
+        readTranscriptFn: deps.readTranscriptFn,
+        nowFn,
+        attention: true,
+        acknowledgedAttentionIds,
+        returnSnapshot: true,
+      },
+    });
+    if (judged === null || judged.kind === "waiting") {
+    // 第 164 批：到点只返回一次 check_in_due；退出码 6；给未收口目标的 summary
+    // 与重挂命令（照抄原来的分钟数，计时重新开始）。摘要只取这次判定读到的
+    // 同一份 events，不再读第二次。
+    const snapshot = await checkInSnapshotFromEvents({
+      events: judged?.kind === "waiting" ? judged.events : null,
+      runId,
+      nowMs: nowFn(),
+    });
+    const summary = snapshot.summary;
+    const ackIds = summary !== null
+      ? collectAttentionAckIds([summary])
+      : acknowledgedAttentionIds;
+    const rearmCommand = renderRearmCommand([runId], {
+      runDirFlag, asJson, acknowledgedAttentionIds: ackIds, checkInMinutes,
+    });
+    const attentionId = makeCheckInAttentionId(dueAtIso);
+    process.exitCode = 6;
+    if (asJson) {
+      console.log(JSON.stringify({
+        settled: false,
+        runId,
+        state: snapshot.state,
+        reason: "check_in_due",
+        attentionId,
+        dueAt: dueAtIso,
+        summary,
+        rearmCommand,
+      }, null, 2));
+      return;
+    }
+    console.log(`Run: ${runId} (${snapshot.state})`);
+    console.log(`Check-in due: ${dueAtIso} (attentionId ${attentionId}); this target has not settled; WAO only reports facts, whether to correct course is the Lead's decision.`);
+    if (summary === null) {
+      console.log("Summary: unavailable");
+    } else {
+      console.log(attentionCountsLine(summary));
+      for (const line of attentionRecentLines(summary)) console.log(line);
+    }
+    console.log(`Re-arm: ${rearmCommand}`);
+    return;
+    }
+    outcome = judged;
+  }
   // 第 120 批续修（审查 B3）：本命令共享一个派生读器（单目标与多目标各一次
   // 预筛）；按根缓存由服务侧负责。
   const supersessionReader = createLineageSupersession({
@@ -663,6 +829,14 @@ async function runsWaitUntilSettledCommand({ runId, asJson, runDir }, deps = {})
   const rendered = await renderSettledOutcome({
     outcome, runId, runDir, deps: { ...deps, supersessionReader },
   });
+  if (outcome.kind === "attention") {
+    const ackIds = collectAttentionAckIds([outcome.summary]);
+    const rearmCommand = renderRearmCommand([runId], {
+      runDirFlag, asJson, acknowledgedAttentionIds: ackIds, checkInMinutes,
+    });
+    rendered.lines.push(`Re-arm: ${rearmCommand}`);
+    rendered.json.rearmCommand = rearmCommand;
+  }
   if (asJson) console.log(JSON.stringify(rendered.json, null, 2));
   else for (const line of rendered.lines) console.log(line);
   if (rendered.exitCode !== 0) process.exitCode = rendered.exitCode;
@@ -992,6 +1166,11 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
       },
     };
   }
+  if (outcome.kind === "attention") {
+    // 第 164 批（TD-395）：看到可数苗头就提前返回。退出码 6；目标非终态，
+    // 多目标命令会把它留在重挂目标里。
+    return renderAttentionOutcome({ outcome, runId });
+  }
   if (outcome.kind === "conflict") {
     return {
       exitCode: 4,
@@ -1033,8 +1212,9 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
 
 // 第 118 批 B：多目标收口等待的退出码聚合——本轮各结局按单目标规则各得一个
 // 码，进程退出码取最需要处置的那个（4 持久冲突 > 5 runner_unproven > 3 卡死/
-// 不可信 > 0 收口）；SIGINT 是独立出口（130），不进该聚合。
-const MULTI_WAIT_EXIT_RANK = { 0: 0, 3: 1, 5: 2, 4: 3 };
+// 不可信 > 6 看到苗头/check-in 到期 > 0 收口）；SIGINT 是独立出口（130），
+// 不进该聚合。
+const MULTI_WAIT_EXIT_RANK = { 0: 0, 6: 1, 3: 2, 5: 3, 4: 4 };
 
 /**
  * 第 118 批 B：`wao runs wait <runId> [<runId>...] --until-settled`——一条
@@ -1060,18 +1240,31 @@ const MULTI_WAIT_EXIT_RANK = { 0: 0, 3: 1, 5: 2, 4: 3 };
  * 进度行由各等待器自带 runId（不改）；JSON 模式照旧走 stderr、stdout 只留最
  * 终 JSON。
  */
-async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDirFlag }, deps = {}) {
+async function runsWaitMultiUntilSettledCommand({
+  runIds, asJson, runDir, runDirFlag, acknowledgedAttentionIds = [], checkInMinutes,
+}, deps = {}) {
   // 决定 0096 / 第 83 批 B 同款注入：读器与 settle 同一套（默认实现），测试可经
   // proof deps 覆写。多目标共用同一份注入；各等待器与即时判定各自独立记账
   //（节流与不可信计数互不串）。
+  const nowFn = deps.nowFn ?? Date.now;
   const verifierProofDeps = {
-    nowFn: deps.nowFn ?? Date.now,
+    nowFn,
     ...(deps.verifierProofDeps ?? {}),
   };
   const runnerProofDeps = {
-    nowFn: deps.nowFn ?? Date.now,
+    nowFn,
     ...(deps.runnerProofDeps ?? {}),
   };
+  // 第 164 批：命令层 check-in 计时（多目标也只有一个截止时刻/一次输出）。
+  const waitStartedAt = nowFn();
+  const dueAtMs = checkInMinutes === undefined
+    ? null
+    : waitStartedAt + checkInMinutes * 60_000;
+  const dueAtIso = dueAtMs === null ? null : new Date(dueAtMs).toISOString();
+  let checkInDue = false;
+  // 第 164 批：重挂命令需要的"本次所有目标最新摘要"——等待器每轮回传同一份
+  // 投影（含没有未确认信号时），这样 --ack 能带上已确认但仍在 signals 里的 id。
+  const latestSummaries = new Map();
   // 停表双源，都只置位：SIGINT（真中断，压过一切）与"已有目标出真实结局"。
   // 续修 1：置位的同时唤醒所有在睡的等待器（停表是"立即停"，不是"睡满这一轮
   // 再说"）；停表后才开始的睡眠直接返回（电平触发，不靠唤醒竞速）。
@@ -1090,7 +1283,7 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
   // 续修 1：各等待器的睡眠可被停表唤醒。注入缝（deps.sleepFn）包一层竞速；
   // 缺省分支自己起定时器并在唤醒时 clearTimeout——被放弃的睡眠不留悬挂定时
   // 器，命令输出后进程立即退出（不拖一个 15 秒的尾巴）。
-  const sleepFn = deps.sleepFn !== undefined
+  const baseSleepFn = deps.sleepFn !== undefined
     ? async (ms) => {
       if (stopWaiters) return;
       let wake;
@@ -1116,6 +1309,31 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
       sleepWakeups.add(finish);
       timer = setTimeout(finish, ms);
     });
+  const sleepFn = async (ms) => {
+    if (stopWaiters) return;
+    if (dueAtMs === null) {
+      await baseSleepFn(ms);
+      return;
+    }
+    const at = nowFn();
+    if (at >= dueAtMs) {
+      checkInDue = true;
+      stopNow();
+      return;
+    }
+    const untilDue = dueAtMs - at;
+    if (untilDue <= ms) {
+      await baseSleepFn(untilDue);
+      // Another target's real outcome may have stopped the table while we slept.
+      if (stopWaiters) return;
+      if (nowFn() >= dueAtMs) {
+        checkInDue = true;
+        stopNow();
+      }
+      return;
+    }
+    await baseSleepFn(ms);
+  };
   // 续修 2：缺席证明共享串行队列——同一时刻至多一个证明在跑（等待器的注入缝
   // 之外再包一层；缺省函数与等待器同一份本体）。队列只延迟开始时机：证明算
   // 法、结果语义与各等待器自己的节流记账都不动。停表后才轮到的排队证明不再
@@ -1132,8 +1350,10 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
     pollIntervalMs: deps.pollIntervalMs,
     resolveDetailedFn: deps.resolveDetailedFn,
     readTranscriptFn: deps.readTranscriptFn,
-    nowFn: deps.nowFn,
+    nowFn,
     sleepFn,
+    attention: true,
+    acknowledgedAttentionIds,
     verifierGoneFn: serializeProofFn(deps.verifierGoneFn ?? proveVerifierGone),
     verifierProofDeps,
     runnerGoneFn: serializeProofFn(deps.runnerGoneFn ?? proveRunnerGone),
@@ -1152,6 +1372,9 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
     runId,
     runDir,
     runnerGoneProof: true,
+    attention: true,
+    acknowledgedAttentionIds,
+    onAttentionSummary: (summary) => { latestSummaries.set(runId, summary); },
     progress,
     isInterrupted: () => stopWaiters,
     deps: waiterDeps,
@@ -1173,8 +1396,100 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
   // 续修 3：SIGINT 处理器保持到最终输出完成——即时判定与渲染期间按 Ctrl+C 仍
   // 有中断输出（try/finally 全程罩住，输出完才注销）。
   let waited;
+  let deadlineCheckIn = null;
+  let deadlineOutcomes = null;
   try {
     waited = await Promise.all(waiters);
+    if (checkInDue && !sigint
+      && waited.every(({ outcome }) => outcome.kind === "interrupted")) {
+      // 到点后每个目标只读一次快照：judge 返回真实结局或 waiting+events；摘要只用
+      // 这份 events，不再二次读取。
+      let anyReal = false;
+      const waitingByRun = new Map();
+      deadlineOutcomes = new Map();
+      for (const runId of runIds) {
+        const judged = await judgeOnceFn({
+          runId, runDir, deps: { ...waiterDeps, returnSnapshot: true },
+        });
+        if (judged !== null && judged.kind !== "waiting") {
+          anyReal = true;
+          deadlineOutcomes.set(runId, judged);
+        } else {
+          deadlineOutcomes.set(runId, null);
+          waitingByRun.set(runId, judged);
+        }
+      }
+      if (anyReal) {
+        const checkInSummaries = [];
+        for (const [runId, judged] of waitingByRun) {
+          const snapshot = await checkInSnapshotFromEvents({
+            events: judged?.events ?? null,
+            runId,
+            nowMs: nowFn(),
+          });
+          checkInSummaries.push({ runId, state: snapshot.state, summary: snapshot.summary });
+        }
+        if (checkInSummaries.length > 0) {
+          deadlineCheckIn = {
+            attentionId: makeCheckInAttentionId(dueAtIso),
+            dueAt: dueAtIso,
+            summaries: checkInSummaries,
+          };
+        }
+        waited = runIds.map((runId) => ({
+          runId,
+          outcome: deadlineOutcomes.get(runId) ?? { kind: "interrupted" },
+        }));
+      } else {
+      // 第 164 批：到点整条命令只返回一次 check_in_due；每个未收口目标各给一份
+      // 同一份快照算出的 summary。attentionId 由本次截止时刻派生，不带证据 seq。
+      const unclosed = runIds;
+      const results = [];
+      for (const runId of unclosed) {
+        const judged = waitingByRun.get(runId);
+        const snapshot = await checkInSnapshotFromEvents({
+          events: judged?.events ?? null,
+          runId,
+          nowMs: nowFn(),
+        });
+        results.push({ runId, state: snapshot.state, summary: snapshot.summary });
+      }
+      const ackIds = collectAttentionAckIds(results.map((row) => row.summary));
+      const rearmCommand = renderRearmCommand(unclosed, {
+        runDirFlag, asJson, acknowledgedAttentionIds: ackIds, checkInMinutes,
+      });
+      const attentionId = makeCheckInAttentionId(dueAtIso);
+      process.exitCode = 6;
+      if (asJson) {
+        console.log(JSON.stringify({
+          multi: true,
+          settled: false,
+          reason: "check_in_due",
+          attentionId,
+          dueAt: dueAtIso,
+          results,
+          remaining: unclosed,
+          rearmCommand,
+        }, null, 2));
+        return;
+      }
+      console.log(`Check-in due: ${dueAtIso} (attentionId ${attentionId}); ${unclosed.length} target(s) not settled; WAO only reports facts, whether to correct course is the Lead's decision.`);
+      for (const row of results) {
+        console.log(`Run: ${row.runId} (${row.state})`);
+        if (row.summary === null) {
+          console.log("Summary: unavailable");
+        } else {
+          console.log(attentionCountsLine(row.summary));
+          for (const line of attentionRecentLines(row.summary)) console.log(line);
+        }
+      }
+      if (unclosed.length > 0) {
+        console.log(`Still waiting: ${unclosed.join(" ")}`);
+        console.log(`Re-arm: ${rearmCommand}`);
+      }
+      return;
+      }
+    }
     // 每目标定结局：等待器的真实结局照用；被停掉的做一次即时判定（不额外等待），
     // 判不出结局（未收口/无法判定/读不到/确认解析变化——含确认阶段冲突）的按
     // "仍在等"交回。
@@ -1182,9 +1497,11 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
     for (const { runId, outcome } of waited) {
       outcomeByRun.set(
         runId,
-        outcome.kind === "interrupted"
-          ? await judgeOnceFn({ runId, runDir, deps: waiterDeps })
-          : outcome,
+        deadlineOutcomes?.has(runId)
+          ? deadlineOutcomes.get(runId)
+          : (outcome.kind === "interrupted"
+            ? await judgeOnceFn({ runId, runDir, deps: waiterDeps })
+            : outcome),
       );
     }
     // —— 单一最终输出点（每条路径恰好一份；SIGINT 与正常完成的竞争只有一个
@@ -1214,8 +1531,15 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
     const remaining = [];
     for (const runId of runIds) {
       const outcome = outcomeByRun.get(runId) ?? null;
-      if (outcome !== null) {
+      if (outcome !== null && outcome.kind !== "attention") {
         rendered.push(await renderSettledOutcome({ outcome, runId, runDir, deps: renderDeps }));
+        continue;
+      }
+      if (outcome?.kind === "attention") {
+        // 第 164 批：attention 是提前返回的结局，但不是终态——目标仍留在重挂
+        // 目标里（不像 settled 那样移除）。
+        rendered.push(await renderSettledOutcome({ outcome, runId, runDir, deps: renderDeps }));
+        remaining.push(runId);
         continue;
       }
       remaining.push(runId);
@@ -1229,47 +1553,184 @@ async function runsWaitMultiUntilSettledCommand({ runIds, asJson, runDir, runDir
     if (sigint) {
       process.exitCode = 130;
     } else {
-      // 退出码：本轮各结局里最需要处置的那个（4 > 5 > 3 > 0；全收口 = 不设
+      // 退出码：本轮各结局里最需要处置的那个（4 > 5 > 3 > 6 > 0；全收口 = 不设
       // 退出码。本分支的 rendered 只含结局渲染，不含中断快照）。
-      const exitCode = rendered.reduce(
+      let exitCode = rendered.reduce(
         (worst, r) => (MULTI_WAIT_EXIT_RANK[r.exitCode] > MULTI_WAIT_EXIT_RANK[worst] ? r.exitCode : worst),
         0,
       );
+      if (deadlineCheckIn && remaining.length > 0
+        && MULTI_WAIT_EXIT_RANK[6] > MULTI_WAIT_EXIT_RANK[exitCode]) {
+        exitCode = 6;
+      }
       if (exitCode !== 0) process.exitCode = exitCode;
     }
-    emitMultiWaitFinal({ asJson, rendered, remaining, runDirFlag });
+    const ackIds = collectAttentionAckIds([
+      ...remaining.map((runId) => latestSummaries.get(runId)),
+      ...remaining.map((runId) => outcomeByRun.get(runId)?.summary),
+      ...(deadlineCheckIn?.summaries ?? []).map((row) => row.summary),
+    ]);
+    emitMultiWaitFinal({
+      asJson,
+      rendered,
+      remaining,
+      runDirFlag,
+      acknowledgedAttentionIds: ackIds,
+      checkInMinutes,
+      checkInDue: deadlineCheckIn,
+    });
   } finally {
     process.off("SIGINT", onSigint);
   }
 }
 
+// 第 164 批：重挂命令的 --ack 取值——本次所有目标快照里仍在 signals 中的
+// attentionId（已确认的和这次新叫醒的都带），超过 32 个只留锚点最新的 32 个。
+function collectAttentionAckIds(summaries) {
+  const byId = new Map();
+  for (const summary of summaries) {
+    if (!summary || !Array.isArray(summary.signals)) continue;
+    for (const signal of summary.signals) {
+      if (typeof signal?.attentionId !== "string") continue;
+      byId.set(signal.attentionId, signal);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => (b.anchorSeq - a.anchorSeq) || a.attentionId.localeCompare(b.attentionId))
+    .slice(0, MAX_ACKNOWLEDGED_ATTENTION_IDS)
+    .map((s) => s.attentionId);
+}
+
 // 续修 4：重挂命令要能照抄执行——原命令带了 --run-dir 就带上同一个（含空格
-// 的路径加双引号）；JSON 模式再带 --format json。没有剩余目标时为 null。
-function renderRearmCommand(remaining, { runDirFlag, asJson }) {
+// 的路径加双引号）；第 164 批另照抄本次仍有效的 --ack 与原来的
+// --check-in-minutes（旧截止时刻不抄，计时重新开始）；JSON 模式再带
+// --format json。没有剩余目标时为 null。
+function renderRearmCommand(remaining, {
+  runDirFlag, asJson, acknowledgedAttentionIds = [], checkInMinutes,
+}) {
   if (remaining.length === 0) return null;
   const parts = ["wao", "runs", "wait", ...remaining, "--until-settled"];
   if (runDirFlag !== undefined) {
     // 引号规则与续修受理回执的等待命令同一份（quoteRunDirFlag）。
     parts.push("--run-dir", quoteRunDirFlag(runDirFlag));
   }
+  if (acknowledgedAttentionIds.length > 0) {
+    parts.push("--ack", acknowledgedAttentionIds.join(","));
+  }
+  if (checkInMinutes !== undefined) {
+    parts.push("--check-in-minutes", String(checkInMinutes));
+  }
   if (asJson) parts.push("--format", "json");
   return parts.join(" ");
 }
 
+function attentionReasonLine(signal) {
+  switch (signal.reason) {
+    case "read_only_write_observed":
+      return `read-only run wrote ${signal.count} file(s)`;
+    case "outside_declared_paths":
+      return `${signal.count} file(s) outside the declared paths`;
+    default:
+      return "an early-warning fact was observed";
+  }
+}
+
+function attentionCountsLine(summary) {
+  const minutes = (seconds) => (seconds === null || seconds === undefined
+    ? "unknown"
+    : String(Math.floor(seconds / 60)));
+  return `Elapsed: ${minutes(summary.elapsedSeconds)} min, quiet: ${minutes(summary.quietSeconds)} min;`
+    + ` Counts: commands=${summary.counts.commands} toolErrors=${summary.counts.toolErrorResults}`
+    + ` providerRetries=${summary.counts.providerRetries} filesWritten=${summary.counts.filesWritten}`;
+}
+
+function attentionRecentLines(summary) {
+  return summary.recent.map((row) => `Recent: ${row.kind}${row.exit ? ` [${row.exit}]` : ""} ${row.text}`);
+}
+
+function renderAttentionOutcome({ outcome, runId }) {
+  const s = outcome.settlement;
+  const signal = outcome.attention;
+  const summary = outcome.summary;
+  return {
+    exitCode: 6,
+    lines: [
+      `Run: ${runId} (${s.facts.state})`,
+      `Attention: ${attentionReasonLine(signal)} (attentionId ${signal.attentionId}, anchor seq ${signal.anchorSeq}, last seq ${signal.lastSeq}); WAO only reports facts, whether to correct course is the Lead's decision.`,
+      attentionCountsLine(summary),
+      ...attentionRecentLines(summary),
+    ],
+    json: {
+      settled: false,
+      runId,
+      state: s.facts.state,
+      settlement: { status: s.status, reason: s.reason, facts: s.facts },
+      attention: signal,
+      summary,
+    },
+  };
+}
+
+// 第 164 批复核：到点判定与摘要必须来自同一份快照。judgeRunSettlementOnce 在
+// deps.returnSnapshot 时把读到的 events 交回；这里只做纯投影，不再读第二次。
+async function checkInSnapshotFromEvents({ events, runId, nowMs }) {
+  try {
+    if (!Array.isArray(events)) return { state: "unknown", summary: null };
+    const bound = events.filter((e) => e && e.runId === runId);
+    const state = findState(bound);
+    const ignoredPaths = await readRunIgnoredPaths({ events, runId });
+    const projected = projectRunAttention(events, { runId, nowMs, ignoredPaths });
+    return { state, summary: projected.summary };
+  } catch {
+    return { state: "unknown", summary: null };
+  }
+}
+
 /** 多目标的唯一最终输出口：逐目标终行（单目标同款）+ 仍在等两行 / 多目标 JSON。 */
-function emitMultiWaitFinal({ asJson, rendered, remaining, runDirFlag }) {
-  const rearmCommand = renderRearmCommand(remaining, { runDirFlag, asJson });
+function emitMultiWaitFinal({
+  asJson, rendered, remaining, runDirFlag, acknowledgedAttentionIds = [], checkInMinutes,
+  checkInDue = null,
+}) {
+  const rearmCommand = renderRearmCommand(remaining, {
+    runDirFlag, asJson, acknowledgedAttentionIds, checkInMinutes,
+  });
   if (asJson) {
-    console.log(JSON.stringify({
+    const payload = {
       multi: true,
       results: rendered.map((r) => r.json),
       remaining,
       rearmCommand,
-    }, null, 2));
+    };
+    if (checkInDue !== null) {
+      payload.reason = "check_in_due";
+      payload.attentionId = checkInDue.attentionId;
+      payload.dueAt = checkInDue.dueAt;
+      payload.checkInDue = {
+        attention: {
+          reason: "check_in_due",
+          attentionId: checkInDue.attentionId,
+          dueAt: checkInDue.dueAt,
+        },
+        summaries: checkInDue.summaries,
+      };
+    }
+    console.log(JSON.stringify(payload, null, 2));
     return;
   }
   for (const r of rendered) {
     for (const line of r.lines) console.log(line);
+  }
+  if (checkInDue !== null) {
+    console.log(`Check-in due: ${checkInDue.dueAt} (attentionId ${checkInDue.attentionId}); ${checkInDue.summaries.length} target(s) not settled; WAO only reports facts, whether to correct course is the Lead's decision.`);
+    for (const row of checkInDue.summaries) {
+      console.log(`Run: ${row.runId} (${row.state})`);
+      if (row.summary === null) {
+        console.log("Summary: unavailable");
+      } else {
+        console.log(attentionCountsLine(row.summary));
+        for (const line of attentionRecentLines(row.summary)) console.log(line);
+      }
+    }
   }
   if (remaining.length > 0) {
     console.log(`Still waiting: ${remaining.join(" ")}`);

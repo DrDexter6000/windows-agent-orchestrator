@@ -540,7 +540,10 @@ const RED_23_WIRE = 75492;
 // 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 的 fresh 入参、
 // targetSha 与每席 resumedFrom / resumeOff 出参（reason 为 consultLineage 闭集 enum）和
 // 描述里续接那一句：81853→83108（实测；Owner 硬顶 94532 内）。
-const FROZEN_17_WIRE_CEILING = 83108;
+// 第 164 批（本批任务书授权按实测重冻）：run_status 出参加可选 activitySummary、
+// run_await_result 出参加可选 attention/summary/nextStep 与入参 acknowledgedAttentionIds：
+// 83108→87223（实测；Owner 硬顶 94532 内）。
+const FROZEN_17_WIRE_CEILING = 87223;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -867,8 +870,15 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // （历史值：6a736709425c12296b6c9a624af8b99d5eec746a8cb8aeb55010190a14a6d90e
 // 为第 159 批后的冻结值；c03b83382adf35a4000b786ce5cca4aa55a95a04387e19e2319f62e08864c3c5
 // 为 resumeOff.reason 仍是自由字符串时的第 163 批中间值。）
+// 第 164 批续修（Owner 回放校准）：attention signal 原因闭集删掉两条命令重复原因，
+// 只留 read_only_write_observed / outside_declared_paths；stripped 契约 SHA 如实翻新。
+// （历史值：06a0702a0f8ce0d4107bab3511ccdc892d61645106d9b78a36e4675af1b7280a
+// 为删命令原因但保留 command/failed/unknown 可选字段时的中间值；
+// 606bd24814a4c7a49abb0ab3be935a5fd732a960a1d491653150a2c519af4b6c
+// 为第 164 批首版的冻结值；f0cbfc7e9cb7ddc5e79ca1eccd71457d1cf64e4557bbf4e488e803525280cfa7
+// 为第 163 批后的冻结值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "f0cbfc7e9cb7ddc5e79ca1eccd71457d1cf64e4557bbf4e488e803525280cfa7";
+  "8493164b574f8e37755272329f7730be21593d620be1e3d65d62ff8f1435f5a0";
 // 第 119 批（v0.10.0 真删除式减面，Owner 批准）：三个工具整面移出（schemas 随之
 // 离开 stripped 载荷）、lead_preflight 输入改名 expectedWorkspaceRoot 并增
 // workspaceRoot/call_target、run_status/run_diagnose 输入增可选目标——SHA 如实翻新。
@@ -1004,7 +1014,10 @@ const M12_16_DESC_REDUCTION_MIN = 500;
 // round); "：10296→10334（实测；Owner 硬顶 12347 内）。
 // 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 描述里续接/fresh
 // 那一句：10334→10543（实测；Owner 硬顶 12347 内）。
-const FROZEN_17_DESC_CEILING = 10543;
+// 第 164 批（本批任务书授权按实测重冻）：run_status 描述补 activitySummary 口径、
+// run_await_result 描述补 attention 提前返回一句：10543→10850（实测；Owner 硬顶 12347 内）。
+// 第 164 批续修：描述补"只读写 / 非 git 忽略范围外路径"：10850→10966（实测；硬顶内）。
+const FROZEN_17_DESC_CEILING = 10966;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：12063→12219（实测；Owner 硬顶 12347 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 描述加一句"回执在有未终态
@@ -1041,7 +1054,10 @@ const FROZEN_17_DESC_CEILING = 10543;
 // 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 的 fresh 入参字段和
 // 描述里续接那一句进 hostVisible：21103→21339（实测；hostVisible 无独立硬顶，在 wire
 // 硬顶 94532 内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 21339;
+// 第 164 批（本批任务书授权按实测重冻）：activitySummary / attention / nextStep 与
+// acknowledgedAttentionIds 进 hostVisible：21339→21761（实测；无独立硬顶，在 wire 硬顶内）。
+// 第 164 批续修：两段描述补 git 忽略/信号口径：21761→21877（实测；wire 硬顶内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 21877;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

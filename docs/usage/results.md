@@ -184,7 +184,7 @@ compact 输出在 full 全部安全 base 字段之外，仅 compact 额外返回
 
 披露由已返回的机器事实机械选择：不推断、不给处方、不选文件、不遍历 cursor；内容全是静态字符串，不含 transcript/provider/仓库文本。上限（≤4 条、序列化 ≤2048 字节、字段 ≤160 字符）由共享模块硬性强制；≤4 条同时反映到 schema `maxItems`，2048 B 与单字段长度是各自的限制。代表性披露：
 
-- `run_await_result` 终态 compact 可用 → `run_activity`（timeline，medium）+ `run_collect`（evidence，medium）；`too_large` → `run_collect` 优先；非终态 / 静默 / read_failure → `run_status`（timeline，low）+ `run_activity`。
+- `run_await_result` 终态 compact 可用 → `run_activity`（timeline，medium）+ `run_collect`（evidence，medium）；`too_large` → `run_collect` 优先；非终态 / 静默 / read_failure / attention → `run_status`（timeline，low）+ `run_activity`。`observation.outcome` 闭集含 `attention`：可信、非终态快照上看到可数苗头时提前返回，只有这次返回带 `nextStep`；三条原因、默认每 30 分钟定时叫醒、`acknowledgedAttentionIds` 与跨进程去重边界见[监督](supervise.md)的 attention 节。
 - `run_status` 失败终态 → `run_diagnose`（diagnosis，low）+ `run_activity`；completed → `run_activity` + `run_collect` compact（low）。
 - `run_diagnose` 类别 `delivery_packaging_failed` → `run_delivery`（delivery，low）+ `run_activity`；其它失败类别 → `run_activity` + `run_collect` compact。
 - `run_collect` compact 可用 → `run_collect` full（evidence，medium）+ `run_activity`；full 带 `nextCursor` → 续页 + `run_activity`；单页读完 → `run_activity`。
@@ -249,7 +249,7 @@ CLI 只做 argv/format/console，数据逻辑与 MCP resource 委托同一 servi
 
 ## `semanticNotes` 与 resources `wao://semantics`
 
-恰好三个 standalone 只读成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 同一目录与 selector）——携带 REQUIRED `semanticNotes`（1..4 条；每条三键 `{ id, meaning, doesNotMean }`；`id` 是冻结的 namespaced 闭集值：`observation.*`/`termination.*`/`delivery.*`/`diagnosis.*`）。每条已自解释，不必重推导；选择器不变量与闭集目录（read_failure 不产终止 note、passed 不是 acceptance 等）见[架构](../02-architecture.md)的 Self-Describing Results 条。
+恰好三个 standalone 只读成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 同一目录与 selector）——携带 REQUIRED `semanticNotes`（1..4 条；每条三键 `{ id, meaning, doesNotMean }`；`id` 是冻结的 namespaced 闭集值：`observation.*`/`termination.*`/`delivery.*`/`diagnosis.*`）。每条已自解释，不必重推导；选择器不变量与闭集目录（read_failure 不产终止 note、attention 不落 observation.unknown、passed 不是 acceptance 等）见[架构](../02-architecture.md)的 Self-Describing Results 条。
 
 两个只读 resources（`resources/read`，mimeType `application/json`）：
 

@@ -73,6 +73,7 @@ test("S-03: selectSemanticNotes always returns validated 1..4 entries with uniqu
     ["run_await_result", { outcome: "terminal", terminationSource: "backend", diagnosisCategory: "crash", deliveryRequested: false }],
     ["run_await_result", { outcome: "terminal", terminationSource: "completion", deliveryRequested: true, deliveryReadiness: "reviewable" }],
     ["run_await_result", { outcome: "read_failure" }],
+    ["run_await_result", { outcome: "attention" }],
     ["run_delivery", { deliveryAvailable: true, deliveryRequested: true, verificationStatus: "passed" }],
     ["run_delivery", { deliveryAvailable: false, deliveryRequested: true, deliveryFailureCode: "commit_failed" }],
     ["run_delivery", { deliveryAvailable: false, deliveryRequested: false }],
@@ -203,6 +204,9 @@ test("S-09: selector matrix — representative facts map to the expected ids", a
   assert.deepEqual(ids("run_wait", { outcome: "read_failure" }), ["observation.read_failure"]);
   assert.deepEqual(ids("run_wait", { outcome: "window_expired" }), ["observation.window_expired"]);
   assert.deepEqual(ids("run_wait", { outcome: "point_in_time" }), ["observation.point_in_time"]);
+  // 第 164 批：attention 是独立闭集结果，不落 observation.unknown。
+  assert.deepEqual(ids("run_wait", { outcome: "attention" }), ["observation.attention"]);
+  assert.deepEqual(ids("run_await_result", { outcome: "attention" }), ["observation.attention"]);
   // Finding 3: an unknown/future observation outcome → observation.unknown (never point_in_time).
   assert.deepEqual(ids("run_wait", { outcome: "future_outcome_xyz" }), ["observation.unknown"]);
   assert.deepEqual(ids("run_wait", { outcome: "terminal", terminationSource: "completion" }),

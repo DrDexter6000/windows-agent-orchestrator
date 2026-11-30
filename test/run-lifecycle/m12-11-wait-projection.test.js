@@ -29,7 +29,7 @@ import { join } from "node:path";
 test("P0: projector exports frozen closed-set constants", async () => {
   const m = await import("../../src/application/runObservationProjection.js");
   assert.deepEqual([...m.OBSERVATION_OUTCOMES].sort(),
-    ["point_in_time", "read_failure", "terminal", "window_expired"]);
+    ["attention", "point_in_time", "read_failure", "terminal", "window_expired"]);
   assert.deepEqual([...m.TERMINATION_STATES].sort(),
     ["aborted", "completed", "failed", "timed_out"]);
   assert.deepEqual([...m.TERMINATION_SOURCES].sort(),

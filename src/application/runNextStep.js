@@ -53,15 +53,16 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "verifier_gone",
   "runner_gone",
   "runner_unproven",
+  "attention",
   "consult_seats_running",
   "delivery_continuable",
   "delivery_superseded",
 ]);
 
 // 119 续修 3：等待族五支（wait_*）只有 CLI 面渲染——原 MCP run_wait 工具删除后，
-// 生产代码没有任何 MCP 调用方（run_await_result 有意不带 nextStep；MCP 面从
-// 终态到交付收口的一跳由 run_await_result 的 availableDrilldowns 承载，
-// 见 runDrilldowns.js 的 deliveryWait 条目）。等待器证明三支照旧只有 CLI 面。
+// 生产代码没有任何 MCP 调用方（第 164 批起 run_await_result 只在 attention
+// 返回时带一条 nextStep；MCP 面从终态到交付收口的一跳仍由 availableDrilldowns
+// 承载，见 runDrilldowns.js 的 deliveryWait 条目）。等待器证明三支照旧只有 CLI 面。
 const CLI_ONLY_SITUATIONS = Object.freeze([
   "wait_vital_recent",
   "wait_vital_ageing",
@@ -262,6 +263,12 @@ function render(surface, situation, runId, extras) {
       // --apply 才写）。交付请求过的运行，工作树里未提交的改动仍在，先看再定。
       // 只陈述事实与出口，不断言内容好坏、不建议验收。
       text = `Nothing on this machine can still drive this run. The exits are wao runs settle --run-id ${runId} --reason-file <FILE> (the dry run lists the gate facts first; --apply writes them, recording failed / process_missing) or wao stop — only on an explicit Lead decision. If a delivery was requested, uncommitted changes may still be in the worktree: inspect them before deciding.`;
+      break;
+    case "attention":
+      // 第 164 批（TD-395）：可信、非终态快照上看到可数苗头。只报事实与两个
+      // 出口（读更多 / 确认后继续等），不做纠偏建议。只有 MCP run_await_result
+      // 调用这一支；CLI 由 runs wait 自己渲染，没有第二个调用方。
+      text = "WAO observed an early-warning fact in this run and returned early. Read summary first; call run_activity if you need the recent commands or paths. If you keep waiting, add this attentionId to acknowledgedAttentionIds so the same segment does not wake you again. WAO only reports facts; whether to correct course is the Lead's decision.";
       break;
     case "runner_unproven":
       // 第 107 批：证明不了 runner 已不在（静默满 30 分钟 + 未知类拒绝，退出码
