@@ -204,3 +204,4 @@
 | TD-368 | daemon（`daemon start/run/supervise/ping/list/status`）去留未定：10 月以来本机 Lead 零调用，演练与 `runs settle` 的缺席证明依赖它的握手 | 第 162a 批（决定 0138）：退役，resume-on-start 不替代；settle 与验证者证明去掉 daemon 门；process-form 停止演练改走 `run --background` → `status` → `wao stop`，另钉回执验证与 runner 退出；`install.ps1` 补认 supervisor |
 | TD-377 | settle 与续跑之间有并发窗口：续跑先起进程后追加 `run.rerun`，`--apply` 只核对 `expectedLastSeq`，落在两步之间的结算会把已活的 runner 判终态 | 第 162b 批（决定 0139）：续跑起进程前以 `resume_claimed` 带 `expectedLastSeq` 认领，冲突不写 `run.error`；`run.rerun` 未终态才写、被拒则停新进程并核验；stop 锁内 `targetSinceSeq`；repackage 遇续跑过的运行判不合格 |
 | TD-393 | 11-29 巡检三项升级建议等 Owner 定：claude-code 2.1.330→2.1.332、codex 0.171.0→0.172.0、kimi 2.7.2→2.8.1，Lead 均建议暂缓 | Owner 2026-11-29 原话"允许暂缓"：三项都维持现版本，下次巡检再看 |
+| TD-371 | 会审席位不能续接自己上一轮的会话：续接只认带交付的运行，多轮讨论只能重开一场、附上一轮答复 | 第 163 批（决定 0140）：带 `--follows` 的会审每席默认续接同名席位的 provider 会话；谱系槽 + WAO 目录里的私有克隆 + 命名管道槽锁；四车道真实两轮冒烟通过 |
