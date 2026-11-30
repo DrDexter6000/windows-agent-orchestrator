@@ -437,6 +437,8 @@ export async function runBackground(opts = {}) {
       // M12-6 (P1-A): thread the server-proven frozen HEAD so RunManager.start
       // revalidates the source HEAD and pins the worktree base. Absent for CLI.
       ...(opts.frozenGitHead ? { frozenGitHead: opts.frozenGitHead } : {}),
+      // 第 163 批：会审快照提交（执行树口径；与 frozenGitHead 互斥，RunManager.start 复核）。
+      ...(opts.snapshotGitHead ? { snapshotGitHead: opts.snapshotGitHead } : {}),
       // M12-7: thread the retained parent worktree {path, branch} for a
       // Lead-authorized continuation. RunManager.start adopts it as effectiveCwd
       // (no fresh worktree). Absent for ordinary dispatch.
@@ -930,6 +932,7 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
     // for CLI runs; present for MCP dispatch so RunManager.start can revalidate/
     // pin the base against a frozen-base TOCTOU.
     frozenGitHead: opts["frozen-git-head"],
+    snapshotGitHead: opts["snapshot-git-head"],
     // M12-7: retained parent worktree descriptor {path, branch} for a
     // Lead-authorized continuation. Absent for ordinary dispatch.
     reuseWorktree: parsedReuseWorktree,

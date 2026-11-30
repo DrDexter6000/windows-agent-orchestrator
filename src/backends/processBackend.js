@@ -396,7 +396,11 @@ export class ProcessBackend {
       child.once("spawn", resolve);
     });
 
-    const parser = new this.parserClass();
+    // 会审谱系续接（consult_lineage）把派发给 CLI 的 UUID 交给解析器核对后端确认；
+    // 其余路由与非复用 run 不传（解析器行为逐字节不变）。
+    const parser = new this.parserClass(task.sessionReuse?.mode === "consult_lineage"
+      ? { expectedSessionId: task.sessionReuse.opaqueUuid }
+      : undefined);
     const pid = child.pid;
     const sessionId = `proc_${pid}`;
     const queue = new EventQueue();

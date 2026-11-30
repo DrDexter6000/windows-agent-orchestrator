@@ -2322,66 +2322,110 @@ test("apply：批准后树目录被外部删除（登记残留）→ 那棵树�
 
 // ============================================================================
 // 第 163 批（TD-371）：会审谱系克隆的 apply 面
-//   - 计划里的 reclaim 项在 apply 时：同一把槽锁下重核 → 槽标 retired → 删目录；
+//   - 计划里的 reclaim 项在 apply 时：同一把槽锁下重核 → 核对克隆身份 → 脏则先备份 → 槽标
+//     retired → 删目录；身份不符（被切到别的分支）保留；
 //   - 24h 内的 keep 项原样保留（零删除）。
 // ============================================================================
 
 import { CONSULT_LINEAGE_REUSE_MAX_AGE_MS } from "../../src/application/consultLineage.js";
+import { lineageSeatEvents, seedLineageClone } from "../_worktreeReclaimHarness.mjs";
 
-function seedConsultSlot(runDir, { keyHash, clonePath, runId, updatedAt }) {
-  const dir = join(runDir, ".consult-lineage");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${keyHash}.json`), JSON.stringify({
-    rootConsultId: "consult_root_lineage",
-    branch: 1,
-    runId,
-    consultId: "consult_round_1",
-    round: 1,
-    updatedAt,
-    state: "active",
-    clone: { path: clonePath, branch: `wao/${basename(clonePath)}`, runId },
-  }, null, 2), "utf8");
-}
-
-test("第 163 批：apply 先退役槽再删谱系克隆目录；24h 内的克隆保持原样", async () => {
+test("第 163 批：apply 在槽锁内先退役再删谱系克隆目录（以整个目标是否还在判定）；24h 内的克隆保持原样", async () => {
   const s = await scenario();
-  const realRepo = realpathSync(s.repo);
-  const name = `consult-${"b".repeat(16)}-b1`;
-  const clonePath = join(realRepo, ".wao-worktrees", name);
-  mkdirSync(join(clonePath, ".git"), { recursive: true });
-  const keyHash = "b".repeat(64);
-  s.seed("run_lineage_owner", [{ type: "run.state_change", to: "completed", reason: "done" }]);
-  seedConsultSlot(s.runDir, {
-    keyHash, clonePath, runId: "run_lineage_owner",
-    updatedAt: fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1,
-  });
+  const old = await seedLineageClone(s, { agentId: "seat_a", runId: "run_lineage_old" });
+  const recent = await seedLineageClone(s, { agentId: "seat_b", runId: "run_lineage_recent" });
+  s.seed("run_lineage_old", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  s.seed("run_lineage_recent", lineageSeatEvents(fixedNow() - 1000));
   const { result, outPath } = await s.planAndApply();
-  const plan1 = JSON.parse(readFileSync(outPath, "utf8"));
-  assert.equal(plan1.lineageClones.length, 1, "谱系面恰列这一条克隆");
-  assert.equal(plan1.lineageClones[0].action, "reclaim", "超过 24h 且席位终态 → 回收项");
-  assert.equal(plan1.lineageClones[0].reason, "idle");
-  const item = result.results.find((r) => r.action === "remove_lineage_clone");
-  assert.ok(item, `apply 结果应含谱系克隆项：${JSON.stringify(result.results)}`);
-  assert.equal(item.outcome, "removed");
-  assert.equal(existsSync(clonePath), false, "目录被删");
-  const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${keyHash}.json`), "utf8"));
-  assert.equal(slot.state, "retired", "先标退役再删目录（可重试）");
-
-  // 24h 内用过：计划 keep，apply 保留目录。
-  const recentName = `consult-${"c".repeat(16)}-b1`;
-  const recentPath = join(realRepo, ".wao-worktrees", recentName);
-  mkdirSync(join(recentPath, ".git"), { recursive: true });
-  seedConsultSlot(s.runDir, {
-    keyHash: "c".repeat(64), clonePath: recentPath, runId: "run_lineage_owner",
-    updatedAt: fixedNow() - 1000,
-  });
-  const second = await s.planAndApply();
-  const secondPlan = JSON.parse(readFileSync(second.outPath, "utf8"));
-  const recentItem = secondPlan.lineageClones.find((i) => i.cloneName === recentName);
-  assert.ok(recentItem, `第二次计划应含 24h 内的谱系克隆：${JSON.stringify(secondPlan.lineageClones)}`);
-  assert.equal(recentItem.action, "keep");
-  assert.equal(recentItem.reason, "recently_used");
-  assert.ok(second.result.results.some((r) => r.action === "keep_lineage_clone"),
-    `24h 内进 keep 项：${JSON.stringify(second.result.results)}`);
-  assert.equal(existsSync(recentPath), true, "24h 内的谱系克隆不删");
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const planOf = (name) => plan.lineageClones.find((i) => i.cloneName === name);
+  assert.equal(planOf(old.name).action, "reclaim", "用完超过 24h 且停止已核验 → 回收项");
+  assert.equal(planOf(old.name).reason, "idle");
+  assert.equal(planOf(recent.name).action, "keep");
+  assert.equal(planOf(recent.name).reason, "recently_used");
+  const removed = result.results.find((r) => r.action === "remove_lineage_clone");
+  assert.ok(removed, `apply 结果应含谱系克隆项：${JSON.stringify(result.results)}`);
+  assert.equal(removed.outcome, "removed");
+  assert.equal(existsSync(old.clonePath), false, "目录整个被删");
+  const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${old.keyHash}.json`), "utf8"));
+  assert.equal(slot.state, "retired", "先标退役再删目录；退役代不可再被认领");
+  assert.equal(slot.clone, null, "删净后清掉克隆记录");
+  assert.ok(result.results.some((r) => r.action === "keep_lineage_clone"), "24h 内的进 keep 项");
+  assert.equal(existsSync(recent.clonePath), true, "24h 内的谱系克隆不删");
 });
+
+test("第 163 批：脏谱系克隆先按 TD-374 的做法备份进记录的 dirty/ 再删；身份不符（被切到别的分支）的整棵保留", async () => {
+  const s = await scenario();
+  const dirty = await seedLineageClone(s, { agentId: "seat_a", runId: "run_lineage_dirty" });
+  const moved = await seedLineageClone(s, { agentId: "seat_b", runId: "run_lineage_moved" });
+  const idle = lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000);
+  s.seed("run_lineage_dirty", idle);
+  s.seed("run_lineage_moved", idle);
+  writeFileSync(join(dirty.clonePath, "scratch-note.txt"), "untracked work\n");
+  writeFileSync(join(dirty.clonePath, "a.txt"), "tracked change\n");
+  // sol 的实测形态：克隆被切到 personal 分支、留下未跟踪文件——不是本谱系的 WAO 分支，不能删。
+  git(["checkout", "-q", "-b", "personal"], moved.clonePath);
+  writeFileSync(join(moved.clonePath, "mine.txt"), "mine\n");
+
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const dirtyPlan = plan.lineageClones.find((i) => i.cloneName === dirty.name);
+  assert.deepEqual([dirtyPlan.action, dirtyPlan.dirty], ["reclaim", true], "计划里就标出脏克隆");
+  const movedPlan = plan.lineageClones.find((i) => i.cloneName === moved.name);
+  assert.deepEqual([movedPlan.action, movedPlan.reason], ["keep", "clone_not_owned"], "身份不符：计划就保留");
+
+  const dirtyResult = result.results.find((r) => r.action === "remove_lineage_clone");
+  assert.equal(dirtyResult.outcome, "removed", JSON.stringify(result.results));
+  assert.equal(existsSync(dirty.clonePath), false);
+  assert.ok(result.dirtyBackups.length >= 1, "脏克隆的内容备份进了记录");
+  const backup = result.dirtyBackups.find((b) => b.untrackedDir);
+  assert.ok(backup && existsSync(join(backup.untrackedDir, "scratch-note.txt")), "未跟踪文件的副本在 dirty/ 里");
+  assert.match(readFileSync(backup.unstagedPath, "utf8"), /tracked change/, "已跟踪改动的补丁在 dirty/ 里");
+  assert.equal(existsSync(moved.clonePath), true, "身份不符的克隆整棵保留");
+  assert.equal(existsSync(join(moved.clonePath, "mine.txt")), true);
+});
+
+const SEAT_IDENT = ["-c", "user.email=t@t.t", "-c", "user.name=T"];
+
+test("第 163 批：克隆里提交后又 revert（工作区与记录一致、判脏备份是空的，但 HEAD 不是槽里记的 SHA）：计划标脏，apply 先把记录 SHA 之后的提交存成 bundle（verify 通过）再删", async () => {
+  const s = await scenario();
+  const drifted = await seedLineageClone(s, { agentId: "seat_a", runId: "run_lineage_drift" });
+  s.seed("run_lineage_drift", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  writeFileSync(join(drifted.clonePath, "seat-commit.txt"), "committed by a seat\n");
+  git(["add", "seat-commit.txt"], drifted.clonePath);
+  git([...SEAT_IDENT, "commit", "-q", "-m", "seat commit"], drifted.clonePath);
+  git([...SEAT_IDENT, "revert", "--no-edit", "HEAD"], drifted.clonePath);
+  assert.equal(git(["status", "--porcelain"], drifted.clonePath), "", "工作区干净");
+  assert.equal(git(["rev-list", "--count", `${git(["rev-parse", "HEAD~2"], drifted.clonePath)}..HEAD`], drifted.clonePath), "2");
+
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const item = plan.lineageClones.find((i) => i.cloneName === drifted.name);
+  assert.deepEqual([item.action, item.dirty], ["reclaim", true], "HEAD 被动过 = 计划标脏");
+  const removed = result.results.find((r) => r.action === "remove_lineage_clone");
+  assert.equal(removed.outcome, "removed", JSON.stringify(result.results));
+  assert.equal(existsSync(drifted.clonePath), false);
+  const bundle = join(result.preserveDir, "dirty", `${drifted.name}.bundle`);
+  assert.ok(existsSync(bundle), "两个提交存进了 dirty/ 下的 bundle");
+  git(["bundle", "verify", bundle], s.repo); // 失败会抛
+});
+
+test("第 163 批：存提交的 bundle 做不成（槽里记的 SHA 在克隆里不存在）→ 克隆保留、槽不标退役", async () => {
+  const s = await seedLineageScenarioWithBadHead();
+  const { result } = await s.run();
+  const removed = result.results.find((r) => r.action === "remove_lineage_clone");
+  assert.deepEqual([removed.outcome, removed.reason], ["skipped", "dirty_backup_failed"], JSON.stringify(result.results));
+  assert.equal(existsSync(s.clonePath), true, "bundle 不成就不删");
+  assert.equal(JSON.parse(readFileSync(s.slotPath, "utf8")).state, "active");
+});
+
+async function seedLineageScenarioWithBadHead() {
+  const s = await scenario();
+  const seeded = await seedLineageClone(s, { agentId: "seat_a", runId: "run_lineage_badhead" });
+  s.seed("run_lineage_badhead", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  const slotPath = join(s.runDir, ".consult-lineage", `${seeded.keyHash}.json`);
+  const slot = JSON.parse(readFileSync(slotPath, "utf8"));
+  slot.clone.head = "1".repeat(40); // 克隆 HEAD != 记录：drift，且记录 SHA 在克隆里没有
+  writeFileSync(slotPath, JSON.stringify(slot));
+  return { clonePath: seeded.clonePath, slotPath, run: () => s.planAndApply() };
+}

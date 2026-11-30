@@ -175,13 +175,14 @@ function isLinkAt(p) {
 /**
  * 路径本身（不跟进链接）是否在盘上。悬空的链接也算在——existsSync 会跟进链接、把悬空链接
  * 看成"不存在"，拿它判"树已经不在了"会把一个还留在盘上的链接报成已删（第 150 批修正二）。
+ * 只有 ENOENT 才算"不在了"；EACCES/EBUSY 等其他 lstat 错误是"不确定"，按在盘上算（宁可多留）。
  */
 export function pathPresent(p) {
   try {
     lstatSync(p);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error?.code !== "ENOENT";
   }
 }
 
@@ -805,11 +806,14 @@ export const READ_ONLY_CLONE_PUSHURL = "https://wao.invalid/push-forbidden";
  *
  * @param {string} sourceCwd 源仓库（主工作树或链接工作树）路径
  * @param {string} runId 运行 id（目录名 + 分支名，校验同 createWorktree）
- * @param {{commitish?: string}} [opts] 冻结基点（调用方负责传 canonical hex）；
- *   缺省取源仓 HEAD 的提交。解析成完整 SHA 后才建克隆——解析不了即拒绝。
+ * @param {{commitish?: string, destPath?: string, branchName?: string}} [opts] 冻结基点
+ *   （调用方负责传 canonical hex）；缺省取源仓 HEAD 的提交。解析成完整 SHA 后才建克隆——
+ *   解析不了即拒绝。destPath/branchName：会审谱系克隆放在 WAO 自己的目录里（不在源仓
+ *   `.wao-worktrees` 下，也就不碰源仓的 `.git/info/exclude`），路径与分支由调用方推导；
+ *   不给 = 原行为（`<源仓>/.wao-worktrees/<runId>` + `wao/<runId>` + 写 exclude 规则）。
  * @returns {Promise<{path: string, branch: string, baseCommit: string, form: "private_clone"}>}
  */
-export async function createReadOnlyClone(sourceCwd, runId, { commitish } = {}) {
+export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPath, branchName } = {}) {
   if (!isValidRunId(runId)) {
     throw new Error(`Invalid worktree name (contains path separators, shell metacharacters, or traversal): ${JSON.stringify(runId)}`);
   }
@@ -817,9 +821,9 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish } = {}) 
   if (!isGitRepo(cwd)) {
     throw new Error(`${cwd} is not a git repository (worktree requires git)`);
   }
-  await ensureWaoWorktreeExclude(cwd);
-  const clonePath = join(cwd, ".wao-worktrees", runId);
-  const branch = `wao/${runId}`;
+  if (destPath === undefined) await ensureWaoWorktreeExclude(cwd);
+  const clonePath = destPath === undefined ? join(cwd, ".wao-worktrees", runId) : resolve(destPath);
+  const branch = branchName ?? `wao/${runId}`;
   // 失败清理只删本次 clone 成功建出的目录：目标已存在且非空时 git clone 自己
   // 拒绝，这里不删别人的东西。
   let cloned = false;

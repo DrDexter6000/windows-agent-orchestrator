@@ -76,8 +76,15 @@ function resultReportsMissingProviderSession(obj) {
  * 因为 text 是产出，tool_use 是动作，text 在前更符合"先说再做"的阅读直觉。
  */
 export class ClaudeStreamParser extends LineStreamParser {
-  constructor() {
+  /**
+   * @param {{expectedSessionId?: string}} [opts] 会审谱系续接：派发给 CLI 的那个 UUID。
+   *   init 帧报的 session_id **等于它**时才记为 provider 会话 id（核对 UUID，让转录里有
+   *   "后端确认接回同一会话"的事实）；不等或没给 = 不捕获，原始 session_id 绝不落盘。
+   */
+  constructor({ expectedSessionId } = {}) {
     super();
+    this._expectedSessionId = typeof expectedSessionId === "string" && expectedSessionId.length > 0
+      ? expectedSessionId : null;
     // TD-12：claude-code stream-json 偶发重发同一 message.id 的 assistant 行。
     // 按 id 去重，避免 transcript 重复 message + scorecard 计数偏高。
     // 每个 run 独立 parser 实例（见 ProcessBackend），故 Set 生命周期 = 单 run。
@@ -117,7 +124,12 @@ export class ClaudeStreamParser extends LineStreamParser {
 
   handleLine(obj) {
     if (obj.type === "system") {
-      if (obj.subtype === "init") return [runtimeActivityEvent("initialized")];
+      if (obj.subtype === "init") {
+        if (this._expectedSessionId !== null && obj.session_id === this._expectedSessionId) {
+          this.providerSessionId = this._expectedSessionId;
+        }
+        return [runtimeActivityEvent("initialized")];
+      }
       if (obj.subtype === "api_retry") return [runtimeActivityEvent("provider_retry")];
       return [];
     }

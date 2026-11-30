@@ -13,7 +13,7 @@ import { raiseAlert } from "./alerts.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "./frictionLog.js";
 import { assessRunEvidence } from "./runEvidenceAssessment.js";
 import { createSecretRedactor, redactSecretShapes } from "./secretRedaction.js";
-import { prepareDeliveryRequest, packageDelivery as defaultPackageDelivery, proveLinkedWorktree, isValidRunId, DeliveryError, gitChildEnv } from "./delivery.js";
+import { prepareDeliveryRequest, packageDelivery as defaultPackageDelivery, proveLinkedWorktree, isValidRunId, DeliveryError, gitChildEnv, isCanonicalCommitId } from "./delivery.js";
 import { classifyDeliveryError } from "./deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "./deliveryVerification.js";
 import { loadRoleContract, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification, roleContractSha256, declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "./application/roleContract.js";
@@ -1348,6 +1348,10 @@ export class RunManager {
       // Absent for CLI callers (behavior unchanged). Never model-supplied: the
       // model-owned counterpart is expectedGitHead, consumed at the MCP boundary.
       frozenGitHead = null,
+      // 第 163 批：会审快照提交（只读非交付）。与 frozenGitHead 不同：执行树（新建的
+      // 私有克隆或采用的谱系克隆）必须就在这个提交上，以实际树 HEAD 为准；不要求源仓
+      // 此刻 HEAD 仍是它（会审期间源仓可以前进）。互斥于 frozenGitHead。
+      snapshotGitHead = null,
       // M12-7: reuse a retained parent worktree for a Lead-authorized continuation.
       // {path, branch} of an already-transitioned linked worktree
       // (prepareContinuationWorktree re-pinned it to the persisted base on
@@ -1950,16 +1954,22 @@ export class RunManager {
     // A continuation always delivers, and the transition already pinned the base,
     // so reuseWorktree is mutually exclusive with frozenGitHead (which re-pins a
     // freshly-created worktree against the live source HEAD).
-    // 第 163 批（TD-371）：会审席谱系克隆是**非交付**的保留工作树——它由会审
-    // 服务在派发前建好并 pin 到本轮冻结 SHA，run 直接采用、跑完不删（终态释放臂
-    // 在 sessionReuse 路由下本就不碰树）。两条既有门（delivery-only /
-    // frozenGitHead 互斥）只对交付续修成立；会审谱系仍在同一位置复核实际 HEAD。
+    // 第 163 批（TD-371）：会审席谱系克隆是**非交付**的保留工作树——它由会审服务在派发前
+    // 建好并钉到本轮快照提交，run 直接采用、跑完不删（终态释放臂在 sessionReuse 路由下本就
+    // 不碰树）。会审快照（snapshotGitHead）以**实际执行树**为准：采用的克隆在这里复核实际
+    // HEAD，新建的私有克隆由 createReadOnlyClone 钉在它上面；都不要求源仓此刻 HEAD 还是它。
     const consultLineageWorktree = sessionReuse?.mode === "consult_lineage";
+    if (snapshotGitHead && (!isCanonicalCommitId(snapshotGitHead) || !readOnly || delivery || frozenGitHead)) {
+      throw new Error("snapshotGitHead requires a canonical commit id on a read-only non-delivery run without frozenGitHead");
+    }
+    if (consultLineageWorktree && (!reuseWorktree || !snapshotGitHead)) {
+      throw new Error("consult_lineage routing requires reuseWorktree and snapshotGitHead (the lineage clone is the execution tree)");
+    }
     if (reuseWorktree) {
       if (!delivery && !consultLineageWorktree) {
         throw new Error("reuseWorktree requires delivery mode (continuation runs deliver a git_commit_v1)");
       }
-      if (frozenGitHead && !consultLineageWorktree) {
+      if (frozenGitHead) {
         throw new Error("reuseWorktree and frozenGitHead are mutually exclusive (the continuation transition already pinned the base)");
       }
       if (typeof reuseWorktree.path !== "string" || reuseWorktree.path.length === 0) {
@@ -1968,9 +1978,7 @@ export class RunManager {
       if (typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
         throw new Error("reuseWorktree.branch must be a non-empty string");
       }
-      if (consultLineageWorktree && frozenGitHead) {
-        // 第 163 批：采用克隆前复核它的实际 HEAD 就是本轮冻结提交（克隆更新步已
-        // 核过一次；这里是 spawn 权威的第二道门——不把错的树交给 worker）。
+      if (consultLineageWorktree) {
         let adoptedHead = null;
         try {
           adoptedHead = String(
@@ -1985,9 +1993,9 @@ export class RunManager {
         } catch {
           adoptedHead = null;
         }
-        if (adoptedHead !== frozenGitHead) {
+        if (adoptedHead !== snapshotGitHead) {
           throw new Error(
-            "consult_lineage_clone_head_mismatch: the adopted lineage clone is not at the frozen target commit; "
+            "consult_lineage_clone_head_mismatch: the adopted lineage clone is not at the consult snapshot commit; "
             + "refusing to spawn from a wrong base. Re-issue the consult round.",
           );
         }
@@ -2044,7 +2052,9 @@ export class RunManager {
           ? await this.createReadOnlyCloneFn(
             agent.cwd,
             finalRunId,
-            frozenGitHead ? { commitish: frozenGitHead } : {},
+            snapshotGitHead
+              ? { commitish: snapshotGitHead }
+              : (frozenGitHead ? { commitish: frozenGitHead } : {}),
           )
           : await this.createWorktreeFn(
             agent.cwd,
@@ -2550,6 +2560,18 @@ export class RunManager {
     const runStarted = findFirstBound(events, "run.started", runId);
     if (!session?.backendSessionId || !runStarted) {
       return null;
+    }
+
+    // 第 163 批（TD-371）：会审谱系席（绑定的 run.session_reuse 记着 consult_lineage）的
+    // 恢复身份无法从转录证明——不透明 UUID、谱系根与代数都不在转录里，重放只会把本席简报
+    // 送进一个新的 provider 会话，kimi 的会话完成后也会落进普通删除分支。拒绝重放（零
+    // respawn、转录字节不变）；Lead 用 fresh 重开这一席。
+    if (events.some((e) => e && e.type === "run.session_reuse" && e.runId === runId && e.mode === "consult_lineage")) {
+      throw new Error(
+        "resume_refused (consult_lineage_not_replayable): this consult seat belongs to a provider-session lineage whose "
+        + "identity cannot be proven from the transcript; replaying it would start a different session. "
+        + "Re-run the consult round (fresh:true opens a new branch).",
+      );
     }
 
     // 只读 resume 的唯一事实源：本 run 绑定的 run.read_only_declared（start 恰

@@ -537,7 +537,10 @@ const RED_23_WIRE = 75492;
 // 的 code enum 增三个 dispatch-resolution 拒绝码（unknown 类别，Lead 在诊断面
 // 直接看到原因码与固定出路）：81685→81853（实测；Owner 硬顶 94532 内）。描述与
 // inputSchema 零改动（desc/hostVisible 冻结线未动）。
-const FROZEN_17_WIRE_CEILING = 81853;
+// 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 的 fresh 入参、
+// targetSha 与每席 resumedFrom / resumeOff 出参（reason 为 consultLineage 闭集 enum）和
+// 描述里续接那一句：81853→83108（实测；Owner 硬顶 94532 内）。
+const FROZEN_17_WIRE_CEILING = 83108;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -858,13 +861,14 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 为第 159 批后的冻结值。）
 // 第 163 批（TD-371，additive，无字节帽调整）：run_consult 入参增可选 fresh（boolean）；
 // 出参增可选 targetSha、每席可选 resumedFrom {runId,consultId,round}、
-// resumeOff {reason}，providerSessionRelation 由字面量 "unknown" 扩为闭集
-// resumed_own|fresh|unknown。schema 在 stripped 载荷内，SHA 如实翻新；描述句仅压缩
-// 措辞腾字节（不进 stripped 载荷）；wire / hostVisible / desc 三条冻结帽值一个未抬。
+// resumeOff {reason}（reason 为 consultLineage 闭集 CONSULT_RESUME_OFF_REASONS 的 enum），
+// providerSessionRelation 由字面量 "unknown" 扩为闭集 resumed_own|fresh|unknown。
+// schema 在 stripped 载荷内，SHA 如实翻新；wire / hostVisible / desc 三条冻结帽值一个未抬。
 // （历史值：6a736709425c12296b6c9a624af8b99d5eec746a8cb8aeb55010190a14a6d90e
-// 为第 159 批后的冻结值。）
+// 为第 159 批后的冻结值；c03b83382adf35a4000b786ce5cca4aa55a95a04387e19e2319f62e08864c3c5
+// 为 resumeOff.reason 仍是自由字符串时的第 163 批中间值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "c03b83382adf35a4000b786ce5cca4aa55a95a04387e19e2319f62e08864c3c5";
+  "f0cbfc7e9cb7ddc5e79ca1eccd71457d1cf64e4557bbf4e488e803525280cfa7";
 // 第 119 批（v0.10.0 真删除式减面，Owner 批准）：三个工具整面移出（schemas 随之
 // 离开 stripped 载荷）、lead_preflight 输入改名 expectedWorkspaceRoot 并增
 // workspaceRoot/call_target、run_status/run_diagnose 输入增可选目标——SHA 如实翻新。
@@ -998,7 +1002,9 @@ const M12_16_DESC_REDUCTION_MIN = 500;
 // 10189→10296（实测；改动前同口径实测 10183；Owner 硬顶 12347 内）。
 // 第 155 批（本批任务书授权重冻）：run_consult 描述加半句 "follows: prior consultId (next
 // round); "：10296→10334（实测；Owner 硬顶 12347 内）。
-const FROZEN_17_DESC_CEILING = 10334;
+// 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 描述里续接/fresh
+// 那一句：10334→10543（实测；Owner 硬顶 12347 内）。
+const FROZEN_17_DESC_CEILING = 10543;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：12063→12219（实测；Owner 硬顶 12347 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 描述加一句"回执在有未终态
@@ -1032,7 +1038,10 @@ const FROZEN_17_DESC_CEILING = 10334;
 // 20811；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 第 155 批（本批任务书授权重冻）：run_consult 入参 follows 字段 + 描述半句进 hostVisible：
 // 20970→21103（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 21103;
+// 第 163 批（本批任务书授权按实测重冻）：相对 main，增长来自 run_consult 的 fresh 入参字段和
+// 描述里续接那一句进 hostVisible：21103→21339（实测；hostVisible 无独立硬顶，在 wire
+// 硬顶 94532 内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 21339;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

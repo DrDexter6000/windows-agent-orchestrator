@@ -1149,3 +1149,76 @@ test("第 163 批：consult_lineage 路由拒绝 modelOverride / reasoningOverri
     cleanupDir(dir);
   }
 });
+
+test("第 163 批：会审席已有 lead_workspace 策略时只走谱系这一条路（不因双路由冲突被拒、不写专家槽）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dispatch-cl163b-"));
+  try {
+    initGitRepo(dir);
+    const registryPath = makeRegistry(dir, {
+      seat_a: { id: "seat_a", backend: "claude-code", binary: "fake-claude", cwd: dir, model: { id: "m" }, sessionReuse: "lead_workspace" },
+    });
+    const runDir = join(dir, "runs");
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const routing = { mode: "consult_lineage", opaqueUuid: "11111111-1111-4111-8111-111111111111", turn: "first" };
+    const cloneDir = join(dir, ".wao-worktrees", "consult-aaaaaaaaaaaaaaaa-b1");
+    const head = execSync("git rev-parse HEAD", { cwd: dir, encoding: "utf8" }).trim();
+    const result = await dispatchRun({
+      agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir, readOnly: true,
+      consultLineageRouting: routing, reuseWorktree: { path: cloneDir, branch: "wao/consult-aaaaaaaaaaaaaaaa-b1" },
+      snapshotGitHead: head, skipCredentialCheck: true, spawnFn: fakeSpawn,
+      // 席位自己的 lead_workspace 策略要求 leadSession；谱系路由下不该再用到它。
+    });
+    assert.equal(result.accepted, true);
+    assert.equal(result.providerSessionRouting, "first_turn_requested");
+    const argv = calls[0].args;
+    assert.deepEqual(JSON.parse(argv[argv.indexOf("--session-reuse-json") + 1]), routing, "runner 收到的是谱系信封，不是 lead_workspace 信封");
+    assert.equal(argv[argv.indexOf("--snapshot-git-head") + 1], head);
+    assert.equal(argv.includes("--frozen-git-head"), false, "快照与源仓 HEAD 门是两种口径，不同时带");
+    assert.equal(existsSync(join(runDir, ".session-reuse")), false, "没有认领 lead_workspace 专家槽");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 163 批：snapshotGitHead 只给只读非交付派发，且与 frozenGitHead 互斥；形状非法零副作用拒绝", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dispatch-cl163c-"));
+  try {
+    initGitRepo(dir);
+    const registryPath = makeRegistry(dir, { seat_a: { id: "seat_a", backend: "codex", cwd: dir, model: { id: "m" } } });
+    const runDir = join(dir, "runs");
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const head = execSync("git rev-parse HEAD", { cwd: dir, encoding: "utf8" }).trim();
+    const base = { agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir, skipCredentialCheck: true, spawnFn: fakeSpawn };
+    for (const [label, extra] of [
+      ["非只读", { snapshotGitHead: head }],
+      ["非法 SHA", { readOnly: true, snapshotGitHead: "HEAD" }],
+      ["与 frozenGitHead 互斥", { readOnly: true, snapshotGitHead: head, frozenGitHead: head }],
+    ]) {
+      await assert.rejects(() => dispatchRun({ ...base, ...extra }), /snapshotGitHead requires/, label);
+    }
+    assert.equal(calls.length, 0, "零 spawn");
+    const ok = await dispatchRun({ ...base, readOnly: true, snapshotGitHead: head });
+    assert.equal(ok.accepted, true);
+    assert.equal(calls[0].args[calls[0].args.indexOf("--snapshot-git-head") + 1], head);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 163 批：sessionReuseDisabled 显式关掉席位自己的 lead_workspace 策略（会审降级席位）；不给 = 原策略不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dispatch-cl163d-"));
+  try {
+    initGitRepo(dir);
+    const registryPath = makeRegistry(dir, {
+      seat_a: { id: "seat_a", backend: "claude-code", binary: "fake-claude", cwd: dir, model: { id: "m" }, sessionReuse: "lead_workspace" },
+    });
+    const runDir = join(dir, "runs");
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const base = { agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir, readOnly: true, skipCredentialCheck: true, spawnFn: fakeSpawn };
+    // 原策略：lead_workspace 席位没有 leadSession 就拒（普通 run_dispatch 的既有行为，不变）。
+    await assert.rejects(() => dispatchRun(base), /leadSession is required/);
+    assert.equal(calls.length, 0);
+    // 会审降级席位显式关掉复用：照常派发，runner 拿不到任何复用信封，也不认领专家槽。
+    const result = await dispatchRun({ ...base, sessionReuseDisabled: true });
+    assert.equal(result.accepted, true);
+    assert.equal(result.providerSessionRouting, "not_used");
+    assert.equal(calls[0].args.includes("--session-reuse-json"), false);
+    assert.equal(existsSync(join(runDir, ".session-reuse")), false);
+  } finally { cleanupDir(dir); }
+});

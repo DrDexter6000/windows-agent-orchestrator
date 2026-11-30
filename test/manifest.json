@@ -156,8 +156,6 @@
       "run-lifecycle/agentArgsFingerprint.test.js",
       "run-lifecycle/boundReadSweep.test.js",
       "run-lifecycle/certGateIdentityFreshness.test.js",
-      "run-lifecycle/consult.test.js",
-      "run-lifecycle/consultLineage.test.js",
       "run-lifecycle/consultRound.test.js",
       "run-lifecycle/consultRerenderProperty.test.js",
       "run-lifecycle/deliveryCwdRequirement.test.js",
@@ -305,6 +303,9 @@
     ],
     "worktree": [
       "application/worktreeReclaim.test.js",
+      "run-lifecycle/consult.test.js",
+      "run-lifecycle/consultLineage.test.js",
+      "run-lifecycle/consultLineageE2e.test.js",
       "application/worktreeReclaimApply.test.js",
       "application/ownerReadModel.test.js",
       "delivery/td146ReclaimedRunEntryPoints.test.js",

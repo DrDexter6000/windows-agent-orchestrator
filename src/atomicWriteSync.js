@@ -10,6 +10,7 @@
 // append lock (TD-71); every other code throws at once. When the budget runs out
 // the last error is thrown unchanged, so a real permission problem still
 // surfaces with its own code. A failed replace removes its temp file.
+// withTransientRetryAsync is the same rule for stores whose IO is async/injectable.
 
 import { randomBytes } from "node:crypto";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -34,6 +35,28 @@ function withTransientRetry(op, deps) {
     } catch (err) {
       if (!TRANSIENT_CODES.has(err?.code) || nowFn() >= deadline) throw err;
       sleepFn(ATOMIC_WRITE_RETRY_POLL_MS);
+    }
+  }
+}
+
+/**
+ * The same rule for an async op (stores whose IO is injectable and async, e.g. the
+ * consult-lineage slot store): only EPERM/EBUSY are retried, within the same budget;
+ * every other code, and the last error once the budget is spent, throws unchanged.
+ *
+ * @param {() => Promise<any>} op
+ * @param {{sleepFn?: (ms:number)=>Promise<void>, nowFn?: Function, budgetMs?: number}} [deps] — test seams
+ */
+export async function withTransientRetryAsync(op, deps = {}) {
+  const sleepFn = deps.sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const nowFn = deps.nowFn ?? Date.now;
+  const deadline = nowFn() + (deps.budgetMs ?? ATOMIC_WRITE_RETRY_BUDGET_MS);
+  for (;;) {
+    try {
+      return await op();
+    } catch (err) {
+      if (!TRANSIENT_CODES.has(err?.code) || nowFn() >= deadline) throw err;
+      await sleepFn(ATOMIC_WRITE_RETRY_POLL_MS);
     }
   }
 }

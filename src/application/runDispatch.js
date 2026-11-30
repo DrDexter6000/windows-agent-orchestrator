@@ -19,7 +19,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { JsonlTranscript, STATE_CHANGE_REASON, transcriptPathFor, isPersistableOwnerTaskType } from "../transcript.js";
-import { isValidRunId, prepareDeliveryRequest } from "../delivery.js";
+import { isValidRunId, prepareDeliveryRequest, isCanonicalCommitId } from "../delivery.js";
 import { resolveWaitTimeout, validateBoundedWaitTimeout } from "./timeoutPolicy.js";
 import { readRegistry } from "../registry.js";
 import { loadLanesConfig } from "../dispatchResolution.js";
@@ -524,6 +524,13 @@ export async function dispatchRun({
   // 第 163 批：谱系私有克隆（已核验并 pin 到本轮 SHA 的保留工作树）。只与会审
   // 谱系路由同用——RunManager.start 直接采用它（不建新树、不删树）。
   reuseWorktree,
+  // 第 163 批：会审快照提交（会审开始时冻结、整场共用）。只读非交付派发专用：执行树
+  // （谱系克隆或新建的私有克隆）钉在它上面并以实际树 HEAD 为准校验，**不**要求源仓
+  // HEAD 仍是它（与 frozenGitHead 的源仓 HEAD 门不同；交付派发保留原有的源 HEAD 门）。
+  snapshotGitHead,
+  // 第 163 批：会审席显式关掉会话复用（降级/不支持谱系路由的席位）——不让它捡回席位自己的
+  // lead_workspace 策略（会审只走一条路）。内部参数，只由会审服务给；普通派发不传 = 原策略。
+  sessionReuseDisabled = false,
   // M11-7: skip the credential preflight (e.g. when the caller already did it
   // and is passing resolvedCredentials). Default false = always check.
   skipCredentialCheck = false,
@@ -758,7 +765,11 @@ export async function dispatchRun({
     roleId: resolvedRoleId,
     agent,
   });
-  const reuseEligible = effectiveReuse === "lead_workspace" && !publicDelivery;
+  // 第 163 批：会审席带谱系路由时只走这一条路——席位自己的 lead_workspace 策略让位
+  // （两条路由不叠加，也就不会因双路由冲突把已认领的席位拒掉）。
+  const hasConsultLineage = consultLineageRouting !== null && consultLineageRouting !== undefined;
+  const reuseEligible = effectiveReuse === "lead_workspace" && !publicDelivery && !hasConsultLineage
+    && sessionReuseDisabled !== true;
   // 0045 §1.6/R4 键材料升维（只增不减）：可复用/可续接的新 run，键材料追加
   // 车道内容指纹 + 角色正文指纹（无角色="none" 显式标记）。派发时刻从注册表
   // 冻结（run.started 尚未写）——角色文件不可载在此具名失败（零转录零 fork）。
@@ -800,7 +811,6 @@ export async function dispatchRun({
   // supplied the model conflict fires first (deterministic; both are refused).
   const hasOverride = (modelOverride !== null && modelOverride !== undefined)
     || (reasoningOverride !== null && reasoningOverride !== undefined);
-  const hasConsultLineage = consultLineageRouting !== null && consultLineageRouting !== undefined;
   if (hasOverride && (reuseEligible || continuable === true || hasConsultLineage)) {
     const modeLabel = hasConsultLineage ? "consult_lineage" : (reuseEligible ? "lead_workspace" : "run_lineage");
     if (modelOverride !== null && modelOverride !== undefined) {
@@ -947,8 +957,8 @@ export async function dispatchRun({
     if (validated.mode !== "consult_lineage") {
       throw new Error("dispatchRun: consultLineageRouting must carry mode \"consult_lineage\"");
     }
-    if (sessionReuseRouting !== null) {
-      throw new Error("dispatchRun: consultLineageRouting cannot be combined with an agent sessionReuse policy");
+    if (publicDelivery || !readOnly) {
+      throw new Error("dispatchRun: consultLineageRouting is read-only, non-delivery only");
     }
     sessionReuseRouting = validated;
   }
@@ -959,6 +969,13 @@ export async function dispatchRun({
       || typeof reuseWorktree.path !== "string" || reuseWorktree.path.length === 0
       || typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
       throw new Error("dispatchRun: reuseWorktree requires a consult_lineage routing and {path, branch}");
+    }
+  }
+  // 第 163 批：快照提交只给只读非交付派发，且与 frozenGitHead 互斥（两种校验口径）。
+  if (snapshotGitHead !== null && snapshotGitHead !== undefined) {
+    if (!isCanonicalCommitId(snapshotGitHead) || !readOnly || publicDelivery
+      || (frozenGitHead !== null && frozenGitHead !== undefined)) {
+      throw new Error("dispatchRun: snapshotGitHead requires a canonical commit id on a read-only non-delivery dispatch without frozenGitHead");
     }
   }
 
@@ -1098,6 +1115,10 @@ export async function dispatchRun({
     // returned via MCP); absent for CLI callers.
     if (frozenGitHead) {
       runnerArgs.push("--frozen-git-head", frozenGitHead);
+    }
+    // 第 163 批：会审快照提交（执行树口径的校验；与 --frozen-git-head 互斥）。
+    if (snapshotGitHead) {
+      runnerArgs.push("--snapshot-git-head", snapshotGitHead);
     }
     // M11-11C: thread the resolved reuse routing to the detached runner. The
     // payload is opaque ({mode, opaqueUuid, turn[, priorRunId]}) — it carries no

@@ -7,7 +7,7 @@ Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK I
 
 ## lead_preflight
 
-Advisory single-call preflight: workspace binding, full worker entries (backend, model, certification, credentials, dispatchHold), active runs, lane profiles (star ratings, not routing rules; wao lanes has full profiles). Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active runs, filter first then truncate) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot and scopes ONLY this call (call_target; no shared state); omitted → default binding (MCP roots / server config). A failed proof returns its fixed refusal text with NO project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` lines list what awaits Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback inbox) with the next command.
+Advisory single-call preflight: workspace binding, full worker entries (backend, model, certification, credentials, dispatchHold), active runs, lane profiles (per-dimension star ratings, not routing rules; wao lanes has full profiles). Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active runs, filter first then truncate) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. Optional expectedWorkspaceRoot proves that project on the spot and scopes ONLY this call (source call_target; no shared session state); when omitted the default binding falls back to MCP roots / server config. A failed proof returns its fixed refusal text with NO project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback inbox) with the next command.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript, returns a runId. expectedWorkspaceRoot (absolute Git top) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. delivery is continuable by default (backend permitting); continuable:false disables; correctable (correction-capable backends only) keeps one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for Owner dashboard grouping; dispatch is unaffected. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. delivery is continuable by default (backend permitting); continuable:false disables; correctable (correction-capable backends only) keeps one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -88,7 +88,7 @@ Output:
 
 ## run_dispatch_contract_check
 
-Optional read-only ADVISORY precheck of a run_dispatch — check-only, it never dispatches: resolves the delivery contract (inline verification or frozen profile) and observes workspace scope + worker presence into one bounded closed-set result; omitting executionProfileId also lists the available profiles (id + command counts). expectedWorkspaceRoot (absolute Git top) checks against that proved project instead of the default binding; workspaceScope in the result names the scope actually used. NOT a gate — contractValid never auto-blocks; run_dispatch stays authoritative.
+Optional read-only ADVISORY precheck of a run_dispatch — check-only, it never dispatches: resolves the delivery contract (inline verification or a frozen execution profile) and observes the workspace scope + worker presence into one bounded closed-set result; omitting executionProfileId also lists the available profiles (id + command counts). The optional expectedWorkspaceRoot (absolute Git worktree top-level) checks against that proved project instead of the default binding; workspaceScope in the result names the scope actually used. NOT a gate — contractValid never auto-blocks; run_dispatch stays authoritative.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -127,7 +127,7 @@ Output:
 
 ## run_consult
 
-Convene a multi-seat read-only consult. Create {brief, seats}: brief is INLINE text, never a file path, one sub-run per seat; follows: prior consultId (next round); expectedWorkspaceRoot (absolute Git top) required: seats run there, records in its main worktree; waitMs 0..600000 (default 45000; expiry = observation cutoff only — never killed or re-dispatched); returns a MECHANICAL RECEIPT (no per-seat body text, no excerpts: runId/state/pages, fieldDiff, independence, nextStep when a seat is not terminal). Verdicts: declare fields (Q1: PASS/PASS_WITH_NOTES/FIX_FIRST); WAO appends the format line; see fieldValues. Facts only — never synthesizes, merges, ranks or concludes. Read {consultId}: same receipt, ZERO dispatch; {consultId, seat, page?}: ONE page of final text (default 1; ≤12KiB serialized; pages reassemble byte-exact; textSha256 on every page — mismatch means a mid-read change: restart from page 1). expectedWorkspaceRoot also locates the record. seat/page in create, page without seat, unknown page → fixed refusal.
+Convene a multi-seat read-only consult. Create {brief, seats}: brief is INLINE text, never a file path, one sub-run per seat; follows: prior consultId (next round); expectedWorkspaceRoot (absolute Git worktree top) is required — seats run in it, records in its main worktree; waitMs 0..600000 (default 45000; expiry = observation cutoff only — seats are never killed or re-dispatched); returns a MECHANICAL RECEIPT (no per-seat body text, no excerpts — per-seat runId/state/pages, fieldDiff, independence facts, nextStep when a dispatched seat is not terminal). Review verdicts: declare fields (Q1: PASS/PASS_WITH_NOTES/FIX_FIRST); WAO appends the format line; see fieldValues. Facts only — never synthesizes, merges, ranks or concludes. Read {consultId}: same receipt, ZERO dispatch; {consultId, seat, page?}: ONE page of its final text (page default 1; each page ≤12KiB serialized; pages reassemble byte-exact; every page carries the full-text textSha256 — a mismatch means a mid-read change: restart from page 1). expectedWorkspaceRoot also locates the record (default binding). seat/page in create, page without seat, unknown/out-of-range → fixed refusal text. follows resumes each seat's own provider session; fresh:true opens a new branch. Per seat resumedFrom (backend-confirmed) or resumeOff.reason; busy/parent_superseded/resume_uncertain seats are not dispatched.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -183,7 +183,7 @@ Output:
 
 ## run_continue
 
-Continue a terminal continuable delivery with ONE Lead-authorized correction turn: a new run resumes the parent's provider conversation in the retained worktree (no fresh worktree/session), shipping a child delivery. expectedWorkspaceRoot (absolute Git top); the parent must belong to it. Omit delivery to inherit the parent's effective contract. Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
+Continue a terminal continuable delivery with ONE Lead-authorized correction turn: a new run resumes the parent's provider conversation in the retained worktree (no fresh worktree/session), shipping a child delivery. expectedWorkspaceRoot (absolute Git worktree top-level); the parent must belong to it. Omit delivery to inherit the parent's effective contract. Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -244,7 +244,7 @@ Output:
 
 ## run_status
 
-Point-in-time status of a run: state, terminal flag, last event / last worker activity timestamp and age. Read-only; safe machine fields only. expectedWorkspaceRoot (absolute Git top): given → the run must belong to it; omitted → direct read by runId.
+Point-in-time status of a run: state, terminal flag, last event / last worker activity timestamp and age. Read-only; safe machine fields only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): when given, the run must belong to it or the call is refused; when omitted the read is direct by runId.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -272,7 +272,7 @@ Output:
 
 ## run_collect
 
-Collect a run's worker output: bounded, redacted assistant text + evidence counts. expectedWorkspaceRoot (absolute Git top); the run must belong to it. Each call appends one messages.collected audit event (not idempotent); cursor = prior nextCursor. mode=compact returns the last assistant text verbatim (<=4000 chars) + full evidence counts; no cursor, no semantic summary.
+Collect a run's worker output: bounded, redacted assistant text + evidence counts. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. Each call appends one messages.collected audit event (not idempotent); cursor = prior nextCursor. mode=compact returns the last assistant text verbatim (<=4000 chars) + full evidence counts; no cursor, no semantic summary.
 
 Annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
 
@@ -306,7 +306,7 @@ Output:
 
 ## run_diagnose
 
-Diagnose a run's failure category and signal event types. Read-only, idempotent; safe machine fields only. expectedWorkspaceRoot (absolute Git top): given → the run must belong to it; omitted → direct read by runId. The Lead decides; facts only. Self-explaining semanticNotes; wao://semantics/{id}.
+Diagnose a run's failure category and signal event types. Read-only, idempotent; safe machine fields only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): when given, the run must belong to it or the call is refused; when omitted the read is direct by runId. The Lead decides; facts only. Self-explaining semanticNotes; wao://semantics/{id}.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -335,7 +335,7 @@ Output:
 
 ## run_delivery
 
-Read-only delivery query: terminal state, commits, bounded changed paths with truncation flag, verification/acceptance status. waitMs 1000..300000 ms (waitMs=0 is invalid; omit = point-in-time) — one bounded readiness wait, pending-at-deadline truthful, never an error. Host transport loss/cancellation does not stop the detached run — re-read point-in-time to observe. verificationStatus=passed is NOT acceptance — never stop/retry/accept/reject. candidateKind is advisory: process_missing = runner provably gone and recoverable — only an explicit run_delivery_repackage settles it. Self-explaining semanticNotes; wao://semantics/{id}.
+Read-only delivery query: terminal state, commits, bounded repo-relative changed paths (truncation flag), verification/acceptance status. waitMs 1000..300000 ms (waitMs=0 is invalid; omit = point-in-time) — one bounded readiness wait, pending-at-deadline truthful, never an error. Host transport loss/cancellation does not stop the detached run — re-read point-in-time to observe. verificationStatus=passed is NOT acceptance — never stop/retry/accept/reject. candidateKind is advisory: process_missing = runner provably gone and recoverable — only an explicit run_delivery_repackage settles it. Self-explaining semanticNotes; wao://semantics/{id}.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -382,7 +382,7 @@ Output:
 
 ## run_delivery_decide
 
-Record a Lead decision on a delivery. expectedWorkspaceRoot (absolute Git top); the run must belong to it. First durable decision wins. Expected-policy rejections return a normal outcome with a closed-set rejectionReason; another project's run and unexpected internal failures are errors. Never decides correctness automatically; returns no decision reason or delivery details.
+Record a Lead decision on a delivery. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. First durable decision wins. Expected-policy rejections return a normal outcome with a closed-set rejectionReason; another project's run and unexpected internal failures are errors. Never decides correctness automatically; returns no decision reason or delivery details.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=true, openWorldHint=false
 
@@ -408,7 +408,7 @@ Output:
 
 ## run_stop
 
-Stop a run owned by this call's project (Lead-triggered). expectedWorkspaceRoot (absolute Git top); the run must belong to it, not to the default binding. Read run_activity first; pass observedSeq (its newest entry's seq; 0 if none) and reason (why stop) — both recorded; worker events after observedSeq older than 2 min reject the call, no side effect. Advice: do not stop within 10 min of a vital sign (any worker event) without a specific reason. first-terminal-wins: the first caller claims terminal 'aborted' and runs the destructive side effect (kill/abort); concurrent/late callers rejected, zero side effects. Not idempotent; after terminal a passing call writes only a rejection audit fact.
+Stop a run owned by this call's project (Lead-triggered). expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it, not to the default binding. Read run_activity first; pass observedSeq (its newest entry's seq; 0 if none) and reason (why stop) — both recorded; worker events after observedSeq older than 2 min reject the call, no side effect. Advice: do not stop within 10 min of a vital sign (any worker event) without a specific reason. first-terminal-wins: the first caller claims terminal 'aborted' and runs the destructive side effect (kill/abort); concurrent/late callers rejected, zero side effects. Not idempotent; after terminal a passing call writes only a rejection audit fact.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=false
 
@@ -433,7 +433,7 @@ Output:
 
 ## run_await_result
 
-One read-only call: bounded waitMs wait for terminal (early on terminal), then safe compact final assistant result + truthful liveness. Advisory — never stop/retry/decide/accept/reject/repackage or append events; read failures yield a closed-set readFailureReason. Host transport loss/cancellation does not stop the detached run: observation unknown; no mutation — re-read point-in-time (waitMs:0 / run_status); never infer a stop. Idempotent, snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.
+One read-only call: bounded waitMs wait for terminal (early on terminal), then the safe compact final assistant result + truthful liveness observation. Advisory — never stop/retry/decide/accept/reject/repackage or append events; read failures yield a closed-set readFailureReason. Host transport loss/cancellation does not stop the detached run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / run_status); never infer a stop. Idempotent, snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -473,7 +473,7 @@ Output:
 
 ## run_activity
 
-Read-only run activity timeline from one transcript snapshot (zero append), newest first: redacted, bounded message excerpts, command text, tool input summaries and output tails, non-absolute file_written paths, runtime vital signs. No semantic summary or progress estimate; scopeObservation is facts only (file_written within delivery.allowedPaths?), never a stop/retry/repackage decision. Read before any stop decision. cursor_rejected (stale, cross-run, cross-view, out-of-range) → page 1 without cursor or afterSeq — no auto-retry; other failures stay the fixed generic error. pageSize default 8. Idempotent; workspace-bound.
+Read-only run activity timeline from one transcript snapshot (zero append), newest first (order asc = chronological): redacted, bounded message excerpts, command text, tool input summaries and output tails, non-absolute file_written paths, runtime vital signs. No semantic summary or progress estimate; scopeObservation is facts only (file_written within delivery.allowedPaths?), never a stop/retry/repackage decision. Read before any stop decision. cursor_rejected (stale, cross-run, cross-view, or out-of-range) → re-request page 1 without a cursor or use afterSeq — no auto-retry; other failures stay the fixed generic error. pageSize default 8. Idempotent; workspace-bound.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -543,7 +543,7 @@ Output:
 
 ## run_delivery_repackage
 
-Re-package a retained delivery candidate after disallowed_path, verified-quiet backend failure, or process_missing (runner provably gone; settles the run failed, first-terminal-wins), reusing original worktree/base/verification config — no model, no resume, no path inference, no verification override. expectedWorkspaceRoot (absolute Git top); the run must belong to it. allowedPaths must cover the original scope and every actual changed path (sole scope authority); recovery provenance is recorded, never semantic acceptance — run_delivery_decide owns accept/reject. Reentrant and crash-safe: one terminal fact, one commit, one outcome.
+Re-package a retained delivery candidate after disallowed_path, verified-quiet backend failure, or process_missing (runner provably gone; settles the run failed, first-terminal-wins), reusing the original worktree/base/verification config — no model, no resume, no path inference, no verification override. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. allowedPaths must cover the original scope and every actual changed path (sole scope authority); recovery provenance is recorded, never semantic acceptance — run_delivery_decide owns accept/reject. Reentrant and crash-safe: one terminal fact, one commit, one outcome.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=true, openWorldHint=false
 
@@ -571,7 +571,7 @@ Output:
 
 ## run_delivery_reverify
 
-Re-verify the committed delivery artifact after the original verification outcome was invalidated: re-runs the persisted commands against the SAME committed artifact, records one audited reverify chain, returns the closed-set outcome. attempt:2 is the final re-verification after an eligible failed first chain. expectedWorkspaceRoot (absolute Git top); the run must belong to it. Reentrant — retries converge on the same commit. The decision stays the Lead's (run_delivery_decide).
+Re-verify the committed delivery artifact after the original verification outcome was invalidated: re-runs the persisted verification commands against the SAME committed artifact, records one audited reverify chain, returns the closed-set outcome. attempt:2 is the final re-verification after an eligible failed first chain. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. Reentrant — retries converge on the same commit. The decision stays the Lead's (run_delivery_decide).
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=true, openWorldHint=false
 

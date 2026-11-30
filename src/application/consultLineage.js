@@ -1,179 +1,174 @@
 // src/application/consultLineage.js
 //
-// 第 163 批（TD-371）：会审席位默认续接自己上一轮的 provider 会话。
+// 第 163 批（TD-371）：会审席位默认续接自己上一轮的 provider 会话（路由 consult_lineage）。
 //
-// 背景：会审此前每席用一次性 leadSession 派发，`follows` 只沿用轮次号，provider
-// 会话每轮全新——KV cache 全部落空。本模块给会审席位一条**独立的**谱系复用路由
-// (`consult_lineage`)：每席按自己的谱系身份认领一个槽，续接轮以同一 provider 会话
-// 派发（走各 backend 既有的续接通道），首轮则在谱系稳定的私有克隆里建立会话。
+// 本模块是这条路由的唯一定义处：键派生、独立的槽存储与锁、认领矩阵、谱系克隆的
+// 归属证明/更新、回收计划与执行、续接轮提示。每席怎么接线（能力判定 → 认领 →
+// 克隆 → 派发）见 consultSeatRoute.js；会审服务只调它。
 //
-// 与既有两条复用通道的关系：
-//   - `lead_workspace`（sessionReuse.js）：键含 Lead 会话、槽位与普通派发共用，只对
-//     声明了该策略的角色生效。会审**不用它**——键空间、槽存储、锁都独立。
-//   - `run_lineage`（run_continue）：交付续修专用，只读父运行在 not_continuable 就被
-//     拒。会审席不是 delivery，**不用它**。
+// 谱系键 = 谱系首轮 consultId + 规范化源工作区 + 席位 agentId + 车道内容指纹 + 角色
+// 正文 sha。键经 sha256 派生不透明 UUID v4（唯一交给 provider 的标识）；槽文件名是
+// UUID 的 sha256。槽里**不存**克隆的路径与分支：它们一律由 runDir + 槽键 + 代数推导
+// （consultLineageClonePath），槽只记"这一代建过克隆"和这条谱系的源工作区（回收时核对
+// 克隆的 origin 用）。
 //
-// 谱系键（本文件是唯一定义处）= 谱系首轮 consultId + 规范化源工作区 + 席位 agentId
-// + 实际车道内容指纹 + 角色正文 sha。键经 sha256 派生不透明 UUID v4（唯一交给
-// provider 的标识）；槽位文件名是 UUID 的 sha256，原始路径/agentId 不落盘。
+// 认领矩阵（续接必须点名父轮 = follows 那场会审里同名席位的 runId；全部在槽锁内判定）：
+//   槽读不出（除不存在/损坏外的 I/O 错）  → resume_uncertain（零进程，不动槽）
+//   无 follows / 席位不在被跟记录里        → 首轮（新槽或新一代）
+//   fresh:true                             → 新一代（全新 provider 会话）
+//   槽的最后一轮不是父轮                   → 槽主在跑/未启动 → busy；槽主已终态 → parent_superseded
+//                                            （先于"退役"判定：跟随已被消费的父轮，哪怕那一代已退役）
+//   槽归属冲突 / 绑定证据损坏 / 转录读不出 → resume_uncertain（不自动重发）
+//   退役代 / 父轮失败/停止未核验/无绑定/缺 SHA 等 → 新一代 + 具名 resumeOff 原因
+//   其余                                   → resumed（同代同 uuid，槽改记本轮）
+//   busy / parent_superseded / resume_uncertain 零进程、不改槽。
 //
-// 认领规则（续接必须点名父轮；父轮 = follows 那场会审记录里同名席位的 runId）：
-//   - 父轮非终态（还在跑）                       → busy，零进程
-//   - 父轮已终态但槽的最后一轮已不是它（续过）   → parent_superseded，零进程
-//   - 归属证据冲突 / 父转录此刻读不出             → resume_uncertain，零进程
-//   - 父轮 failed/aborted/timed_out、无 provider 绑定、后端不支持/令牌模式不满足
-//     → 新开会话（首轮派发），具名 resumeOff 原因
-//   - 显式 fresh:true                            → 新支（branch+1，全新 provider 会话）
-//   - 没有 follows / 该席不在被跟记录里           → 首轮（新槽 / 新支）
+// 克隆：放在 WAO 自己的目录 `<runDir>/.consult-lineage/clones/consult-<key16>-b<代数>`
+// （与槽记录同处，不在被审仓里：不依赖源仓的 `.wao-worktrees`、不让源仓多出未跟踪目录、
+// 回收不受源根形态——主检出还是链接工作树——影响），跑完不删。续接前、在槽锁内逐步：
+// 证明归属（runDir 下各段是真目录且无链接、git 顶层就是推导路径、当前分支就是推导出的
+// WAO 分支、origin 恰一条且是源仓、HEAD 等于槽里记的上次检出 SHA）→ 干净 → 按 SHA 精确
+// fetch → checkout -B WAO 分支 → 复核 HEAD。任一步失败：保留原目录，调用方换新代（新路径）
+// 按首轮派发，回执写原因。
 //
-// 克隆：首轮在 `<源仓>/.wao-worktrees/consult-<key16>-b<branch>` 建
-// `git clone --shared --no-checkout` 私有克隆（沿用 isolation.createReadOnlyClone），
-// 跑完不删；续接轮开工前核验归属、干净、按 SHA 精确 fetch、切到 WAO 管理分支并对准
-// SHA、复核实际 HEAD。任一步失败：保留原目录，换新支（新路径）按首轮派发，回执写原因。
+// 槽锁 = 按键命名的 Windows 命名管道独占锁（exclusiveLock.js）：进程退出即释放，没有锁文件。
+// 锁名只取槽键前 16 位——克隆名里就有这 16 位，孤儿克隆（没有槽）与认领用的是同一把锁。
 //
-// 回收：`wao worktree reclaim` 计划把谱系克隆单列（`lineageClones`）：最后使用超过
-// 24 小时且没有在跑的席位才进回收项；apply 在同一把槽锁下重新核对最后使用时间、
-// 认领状态与归属，先把槽标为退役再删目录（失败可重试）。
+// 回收：直接扫上面那个目录（覆盖所有源根）。席位终态、停止已核验、最后一次使用**结束**
+// 超过 24 小时的槽内克隆，以及"槽不再引用、且没有活着的运行"的孤儿克隆才进回收项；apply 在
+// 同一把槽锁内重新核对、核对克隆身份、脏（或 HEAD 被动过）则先备份、标退役、删目录（成败按
+// 整个目标还在不在判定）。判脏用通用回收的那个函数（computeTreeFingerprint + 索引清点），
+// 由 worktreeReclaim 经 inspectCloneFn 注入——这里不另写一套。
+//
+// 威胁模型：要防的是意外、进程崩溃或被杀、并发竞争、席位在只读克隆里的误操作；不防有人故意
+// 改造 WAO 状态目录里的对象（那样的人也能直接改转录），不加专门的守卫。
 //
 // Architectural contract:
 //   - 不 import src/commands/*、src/mcp/*、MCP SDK、zod。
-//   - provider-neutral：不按 backend 名分支，只读能力声明（supportsSessionReuse /
-//     sessionReuseUnavailableReason / canResumeWithRecoveredSessionId）。
-//   - 键材料/路由信封绝不带原始工作区路径、agentId 或 provider session id；会话 id
-//     到 runner 时刻由既有 resolvePriorProviderSessionId 从转录 SSOT 取回。
+//   - provider-neutral：不按 backend 名分支。
+//   - 键材料/路由信封绝不带原始工作区路径、agentId 或 provider session id。
 
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
-import { mkdir, readFile, rename, open, unlink, rmdir, stat, readdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
-import { resolveTranscriptPath } from "../projectBuckets.js";
+import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { gitChildEnv } from "../delivery.js";
-import { createReadOnlyClone, removeReadOnlyClone } from "../isolation.js";
-import { composeReadOnlyExecutionContract } from "./roleContract.js";
+import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
+import { withTransientRetryAsync } from "../atomicWriteSync.js";
+import { ExclusiveLockTimeoutError, exclusiveLockName, withExclusiveLock } from "./exclusiveLock.js";
 import {
   canonicalizeWorkspacePath,
-  resolvePriorProviderSessionIdFromEvents,
+  classifyProviderSessionBinding,
 } from "./sessionReuse.js";
 
 /** 路由模式：会审席谱系续接（SESSION_ROUTING_MODES 成员）。 */
 export const CONSULT_LINEAGE_MODE = "consult_lineage";
 
 /**
- * 每席本次路由结果（闭集，回执/记录/测试共用）。`first` 与 `fresh` 都新开会话，
- * 区别只在语义：first = 没有可续接的上一轮（首轮/新席位/父轮不可用），fresh =
- * 显式 fresh 或克隆不可用后主动开新支。后三者**不起进程**。
+ * 每席本次路由结果（闭集）。first 与 fresh 都新开会话（first = 没有可续接的上一轮，
+ * fresh = 显式 fresh 或上一代不可续）；后三者不起进程。
  */
 export const CONSULT_LINEAGE_ROUTE_KINDS = Object.freeze([
   "resumed", "first", "fresh", "busy", "parent_superseded", "resume_uncertain",
 ]);
 
-/**
- * 新开会话的具名原因（闭集）。每个原因都只说明"为什么没续接"，不表达"续接失败"：
- * 后端明确不支持、会话明确不存在、令牌模式不满足 → 开新会话；busy / superseded /
- * uncertain 由路由结果表达，不在本集合。
- */
-export const CONSULT_RESUME_OFF_REASONS = Object.freeze([
+/** 按新会话模式启动的具名原因（闭集）——"没续接"，不是"续接失败"。 */
+export const CONSULT_NEW_SESSION_REASONS = Object.freeze([
   "fresh_requested",            // 显式 fresh:true
   "no_parent_round",            // 没有 follows，或该席不在上一场记录里
-  "parent_not_completed",       // 父轮终态不是 completed（失败/中止/超时）
-  "parent_stop_unverified",     // 父轮终态已到，但停止未核验（不接一个可能还在跑的会话）
+  "parent_not_completed",       // 父轮终态不是 completed
+  "parent_stop_unverified",     // 父轮终态已到，但停止未核验
   "parent_not_last_round",      // 槽里没有这个父轮的认领证据
-  "parent_missing_target_sha",  // 父记录没有冻结 SHA（无法给出两版对照）
-  "parent_has_no_provider_session", // 父轮 completed 但没有 provider 会话绑定
+  "parent_missing_target_sha",  // 父记录没有冻结 SHA（给不出两版对照）
+  "parent_has_no_provider_session", // 父轮 completed 但明确没有 provider 会话绑定
   "backend_unsupported",        // 后端不声明 supportsSessionReuse / 环境条件不满足
-  "claude_token_mode_off",      // claude-code 长期令牌模式缺席（续接目录无法跨轮稳定）
+  "claude_token_mode_off",      // 令牌模式缺席（续接目录无法跨轮稳定）
   "session_unaddressable",      // 后端判定取回的会话 id 不可用于续接
-  "slot_unusable",              // 槽记录损坏（不静默续接，按新支）
-  "identity_unresolved",        // 车道指纹/角色正文解不出（无法建立稳定键）
-  "workspace_unresolved",       // 没有可用的源工作区（不建克隆、不续接）
-  "frozen_head_unavailable",    // 源工作区 HEAD 冻结失败（没有本轮目标提交）
-  "clone_unusable",             // 谱系克隆核验/更新失败（保留原目录，新路径首轮）
+  "slot_unusable",              // 槽记录损坏，或克隆 HEAD 已不是槽里记的 SHA（被动过）：弃档换代
+  "generation_retired",         // 这一代已被回收退役
+  "identity_unresolved",        // 车道指纹/角色正文解不出
+  "workspace_unresolved",       // 没有可证明的源工作区
+  "frozen_head_unavailable",    // 源工作区 HEAD 冻结失败
+  "clone_unusable",             // 谱系克隆证明/更新/建立失败（保留原目录，新路径首轮）
 ]);
 
-/** 克隆更新失败原因（闭集；保留原目录，换新支）。 */
+/**
+ * 没有可报告的 provider 会话关系的原因（闭集）：零派发（busy / parent_superseded /
+ * resume_uncertain）、派发没成（dispatch_failed）、续接已请求但后端还没/没能确认。
+ */
+export const CONSULT_NO_SESSION_REASONS = Object.freeze([
+  "busy", "parent_superseded", "resume_uncertain", "dispatch_failed",
+  "resume_awaiting_confirmation", // 已派发续接，后端尚未确认接回同一会话
+  "resume_rejected",              // 后端拒绝/失败，没有确认
+  "resume_unconfirmed",           // 结束了但证明不了接回（无绑定/绑定损坏/会话不一致）
+]);
+
+/** 回执 resumeOff.reason 的完整闭集（MCP schema 直接引用）。 */
+export const CONSULT_RESUME_OFF_REASONS = Object.freeze([
+  ...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS,
+]);
+
+/** 克隆更新失败原因（闭集；保留原目录，换新代）。 */
 export const CONSULT_CLONE_UPDATE_REASONS = Object.freeze([
   "not_owned", "missing_clone", "dirty", "fetch_failed", "object_missing",
   "checkout_failed", "head_mismatch",
 ]);
 
-/** 回收门槛：最后一次使用超过 24 小时且没有在跑的席位。 */
+/** 回收门槛：最后一次使用结束超过 24 小时且没有在跑的席位。 */
 export const CONSULT_LINEAGE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export const CONSULT_LINEAGE_STORE_DIR = ".consult-lineage";
+const CLONES_SUBDIR = "clones";
 
-/** 谱系克隆目录名/分支名形状（回收计划只认这个形状，别的一律不碰）。 */
-const CONSULT_CLONE_NAME_RE = /^consult-[0-9a-f]{16}-b\d+$/;
-const CLONE_NAME_FOR_BRANCH = (keyHash, branch) => `consult-${keyHash.slice(0, 16)}-b${branch}`;
-const BRANCH_OF_CLONE = (cloneName) => `wao/${cloneName}`;
+const CLONE_NAME_RE = /^consult-([0-9a-f]{16})-b(\d+)$/;
 const RUN_ID_RE = /^[A-Za-z0-9_-]+$/;
 const CONSULT_ID_RE = /^consult_[A-Za-z0-9_-]+$/;
 const LANE_FP_RE = /^lane:[0-9a-f]{16}$/;
 const ROLE_SHA_RE = /^(?:[0-9a-f]{64}|none)$/;
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const OPAQUE_SESSION_UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const STALE_MS = 5 * 60 * 1000; // 与 sessionReuse 相同的"崩溃自愈"窗口
-const LOCK_TIMEOUT_MS = 5000;
-const LOCK_STALE_MS = 30000;
-const LOCK_POLL_MS = 5;
+const STALE_CLAIM_MS = 5 * 60 * 1000; // 已认领但转录迟迟不出现：超过它按"不确定"处理
 
 const NODE_IO = Object.freeze({
-  readFile, writeFile, mkdir, rename, open, unlink, rmdir, stat, readdir,
+  readFile, writeFile, mkdir, rename, unlink, readdir,
 });
+
+const foldPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
 
 // ===== 键派生（纯函数） =====
 
-function canonicalConsultLineageInput({ rootConsultId, workspace, agentId, laneFingerprint, roleSha256 }) {
+function canonicalInput({ rootConsultId, workspace, agentId, laneFingerprint, roleSha256 }) {
   if (typeof rootConsultId !== "string" || !CONSULT_ID_RE.test(rootConsultId)) {
     throw new Error("consultLineage: rootConsultId must be a consult_* id");
   }
   if (typeof workspace !== "string" || workspace.length === 0) {
     throw new Error("consultLineage: workspace (canonical source workspace) is required");
   }
-  if (!isValidCanonicalAgentId(agentId)) {
-    throw new Error("consultLineage: agentId must be a valid canonical id");
-  }
+  if (!isValidCanonicalAgentId(agentId)) throw new Error("consultLineage: agentId must be a valid canonical id");
   if (typeof laneFingerprint !== "string" || !LANE_FP_RE.test(laneFingerprint)) {
     throw new Error("consultLineage: laneFingerprint must be a lane:<16-hex> content fingerprint");
   }
   if (typeof roleSha256 !== "string" || !ROLE_SHA_RE.test(roleSha256)) {
     throw new Error("consultLineage: roleSha256 must be 64-hex or the explicit \"none\" marker");
   }
-  return {
-    rootConsultId,
-    workspace: canonicalizeWorkspacePath(workspace),
-    agentId,
-    laneFingerprint,
-    roleSha256,
-  };
+  return { rootConsultId, workspace: canonicalizeWorkspacePath(workspace), agentId, laneFingerprint, roleSha256 };
 }
 
 /**
- * 谱系会话代数（branch）入派生材料：显式 fresh / 克隆不可用换支时 +1，得到全新的
- * provider 会话（对 `--session-id` 即新的 uuid，旧会话结构性不可达）。
- */
-function branchMaterial(branch) {
-  if (!Number.isInteger(branch) || branch < 1) {
-    throw new Error("consultLineage: branch must be a positive integer (session generation)");
-  }
-  return `branch=${branch}`;
-}
-
-/**
- * 派生不透明 UUID v4（唯一交给 provider 的标识）。同一谱系席位同一代数跨轮稳定，
- * 不同席位/车道/角色/代数互相隔离；材料不含原始路径、agentId 明文或 provider id。
- * @returns {string}
+ * 派生不透明 UUID v4。同一谱系席位同一代数跨轮稳定；不同席位/车道/角色/代数互相
+ * 隔离。材料不含 provider id。
  */
 export function deriveConsultLineageOpaqueUuid(input) {
-  const c = canonicalConsultLineageInput(input);
+  const c = canonicalInput(input);
   const branch = input?.branch ?? 1;
+  if (!Number.isInteger(branch) || branch < 1) throw new Error("consultLineage: branch must be a positive integer");
   const material = `mode=${CONSULT_LINEAGE_MODE}\nroot=${c.rootConsultId}\nworkspace=${c.workspace}\nagent=${c.agentId}\n`
-    + `laneFp=${c.laneFingerprint}\nroleSha=${c.roleSha256}\n` + branchMaterial(branch);
+    + `laneFp=${c.laneFingerprint}\nroleSha=${c.roleSha256}\nbranch=${branch}`;
   const digest = createHash("sha256").update(material, "utf8").digest();
   digest[6] = (digest[6] & 0x0f) | 0x40;
   digest[8] = (digest[8] & 0x3f) | 0x80;
@@ -181,573 +176,369 @@ export function deriveConsultLineageOpaqueUuid(input) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-/** 槽位文件名：不透明 uuid 的 sha256（原始键材料不落盘）。 */
+/** 槽位文件名：第 1 代 uuid 的 sha256（跨代数稳定）。 */
 export function deriveConsultLineageKeyHash(input) {
-  const opaque = deriveConsultLineageOpaqueUuid({ ...input, branch: 1 });
-  return createHash("sha256").update(opaque, "utf8").digest("hex");
+  return createHash("sha256").update(deriveConsultLineageOpaqueUuid({ ...input, branch: 1 }), "utf8").digest("hex");
 }
 
-/** 谱系克隆的稳定路径（按槽键 + 代数）；`git clone --shared --no-checkout` 的目标。 */
-export function consultLineageClonePath({ workspace, keyHash, branch }) {
-  const name = CLONE_NAME_FOR_BRANCH(keyHash, branch);
-  return { name, branch: BRANCH_OF_CLONE(name), path: join(resolve(workspace), ".wao-worktrees", name) };
+/** 谱系克隆的稳定路径与分支：只由 runDir + 槽键 + 代数推导。 */
+export function consultLineageClonePath({ runDir, keyHash, branch }) {
+  const name = `consult-${keyHash.slice(0, 16)}-b${branch}`;
+  return {
+    name,
+    branch: `wao/${name}`,
+    path: join(resolve(runDir), CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR, name),
+  };
 }
 
-/** 目录名是否谱系克隆形状（回收计划用它把谱系克隆从通用空壳面里摘出来）。 */
+/** 目录名是否谱系克隆形状。 */
 export function isConsultLineageCloneName(name) {
-  return typeof name === "string" && CONSULT_CLONE_NAME_RE.test(name);
+  return typeof name === "string" && CLONE_NAME_RE.test(name);
 }
 
-/** 当前轮冻结的提交 SHA（40/64 位小写十六进制；不含其它形状）。 */
+/** 当前轮冻结的提交 SHA（40/64 位小写十六进制）。 */
 export function isConsultTargetSha(value) {
   return typeof value === "string" && SHA_RE.test(value);
 }
 
-/**
- * 读源工作区当前的 HEAD 作本轮目标提交（会审开始时冻结一次，整场会审共用）。
- * 非 Git 工作区/读不出 → null（调用方按 frozen_head_unavailable 降级，不猜）。
- * @param {string} workspaceRoot
- * @param {Function} [execFn] 测试缝
- */
-export function readWorkspaceHeadSha(workspaceRoot, execFn = execFileSync) {
-  try {
-    const sha = String(execFn("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
-      cwd: resolve(workspaceRoot),
-      env: gitChildEnv(),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    })).trim();
-    return isConsultTargetSha(sha) ? sha : null;
-  } catch {
-    return null;
-  }
-}
-
 // ===== 槽存储（独立目录/锁；不碰 lead_workspace 与 run_lineage） =====
+//
+// 槽条目：{rootConsultId, workspace, branch, runId, consultId, round, updatedAt, state, clone, prior}
+//   runId/updatedAt = 最后一次**认领**（陈旧认领判定用）；clone = {runId, head}|null（这一代
+//   建过克隆；路径由推导得出；head = 最近一次检出的目标 SHA，续接更新前与回收删除前克隆的
+//   HEAD 必须等于它，不等就是克隆被动过）；prior = 更早各代 [{branch, runId, state, clone}]，
+//   保留它们是为了回收——换代后旧代的克隆仍要能被回收计划找到。
 
-function consultStoreDir(runDir) {
-  return join(runDir, CONSULT_LINEAGE_STORE_DIR);
+const validClone = (c) => c === null
+  || (c && typeof c === "object" && typeof c.runId === "string" && isConsultTargetSha(c.head));
+
+function validGen(g) {
+  return g && typeof g === "object" && Number.isInteger(g.branch) && g.branch >= 1
+    && typeof g.runId === "string" && RUN_ID_RE.test(g.runId)
+    && (g.state === "active" || g.state === "retired")
+    && validClone(g.clone);
 }
 
-function validateEntry(entry) {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
-  if (typeof entry.rootConsultId !== "string" || !CONSULT_ID_RE.test(entry.rootConsultId)) return null;
-  if (!Number.isInteger(entry.branch) || entry.branch < 1) return null;
-  if (typeof entry.runId !== "string" || entry.runId.length === 0
-    || !RUN_ID_RE.test(entry.runId) || /^[.-]/.test(entry.runId)) return null;
-  if (!Number.isFinite(entry.updatedAt) || entry.updatedAt < 0) return null;
-  if (typeof entry.consultId !== "string" || !CONSULT_ID_RE.test(entry.consultId)) return null;
-  if (!Number.isInteger(entry.round) || entry.round < 1) return null;
-  if (entry.state !== undefined && entry.state !== "active" && entry.state !== "retired") return null;
-  if (entry.clone != null) {
-    const c = entry.clone;
-    if (typeof c !== "object" || typeof c.path !== "string" || c.path.length === 0
-      || typeof c.branch !== "string" || c.branch.length === 0
-      || typeof c.runId !== "string" || c.runId.length === 0) return null;
-  }
-  return entry;
+function validateEntry(e) {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return null;
+  if (typeof e.rootConsultId !== "string" || !CONSULT_ID_RE.test(e.rootConsultId)) return null;
+  if (typeof e.workspace !== "string" || e.workspace.length === 0) return null;
+  if (!Number.isInteger(e.branch) || e.branch < 1) return null;
+  if (typeof e.runId !== "string" || !RUN_ID_RE.test(e.runId) || /^[.-]/.test(e.runId)) return null;
+  if (!Number.isFinite(e.updatedAt) || e.updatedAt < 0) return null;
+  if (typeof e.consultId !== "string" || !CONSULT_ID_RE.test(e.consultId)) return null;
+  if (!Number.isInteger(e.round) || e.round < 1) return null;
+  if (e.state !== "active" && e.state !== "retired") return null;
+  if (!validClone(e.clone)) return null;
+  if (!Array.isArray(e.prior) || !e.prior.every(validGen)) return null;
+  return e;
 }
 
-/** 读一个槽：ENOENT = 没有；其余读/解析/形状错误 = 损坏（返回 {damaged:true}）。 */
+/** 读一个槽：ENOENT = null；JSON/结构坏 = {damaged}；其他 I/O 错（EACCES/EBUSY…）= {ioError}。 */
 async function readSlotFile(filePath, io) {
   let raw;
   try {
     raw = await io.readFile(filePath, "utf8");
   } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    return { damaged: true };
+    return error?.code === "ENOENT" ? null : { ioError: true };
   }
-  let parsed;
   try {
-    parsed = JSON.parse(raw);
+    return validateEntry(JSON.parse(raw)) ?? { damaged: true };
   } catch {
     return { damaged: true };
-  }
-  const entry = validateEntry(parsed);
-  return entry ?? { damaged: true };
-}
-
-async function writeSlot(store, keyHash, entry) {
-  await store.io.mkdir(store.dir, { recursive: true });
-  const target = join(store.dir, `${keyHash}.json`);
-  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
-  try {
-    await store.io.writeFile(tmp, JSON.stringify(entry), "utf8");
-    await store.io.rename(tmp, target);
-  } catch (error) {
-    await store.io.unlink(tmp).catch(() => {});
-    throw error;
   }
 }
 
 /**
- * 谱系槽存储（可注入 io 供测试；运行时缺省真实文件系统）。
- * 槽目录 `<runDir>/.consult-lineage/`，锁目录其下 `.locks/`。
+ * 谱系槽存储（可注入 io 与重试参数供测试）。槽目录 `<runDir>/.consult-lineage/`（锁不在这里：见
+ * exclusiveLock.js）。写（临时文件改名）与删（unlink）只对 EPERM/EBUSY 在限定预算内重试——杀毒/
+ * 索引服务短暂占住文件时 Windows 会这样失败；规则与 atomicWriteSync.js 同一份（withTransientRetryAsync），
+ * 其他错误码立即抛出，失败时删掉临时文件。
  */
-export function createConsultLineageStore(runDir, ioOverrides) {
+export function createConsultLineageStore(runDir, ioOverrides, retryDeps) {
   const io = { ...NODE_IO, ...(ioOverrides ?? {}) };
-  const dir = consultStoreDir(runDir);
+  const dir = join(runDir, CONSULT_LINEAGE_STORE_DIR);
   return {
     dir,
-    lockDir: join(dir, ".locks"),
     io,
-    async readEntry(keyHash) {
-      return readSlotFile(join(dir, `${keyHash}.json`), io);
-    },
+    readEntry: (keyHash) => readSlotFile(join(dir, `${keyHash}.json`), io),
     async writeEntry(keyHash, entry) {
-      await writeSlot(this, keyHash, entry);
+      await io.mkdir(dir, { recursive: true });
+      const target = join(dir, `${keyHash}.json`);
+      const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        await io.writeFile(tmp, JSON.stringify(entry), "utf8");
+        await withTransientRetryAsync(() => io.rename(tmp, target), retryDeps);
+      } catch (error) {
+        await io.unlink(tmp).catch(() => {});
+        throw error;
+      }
     },
     async deleteEntry(keyHash) {
-      await io.unlink(join(dir, `${keyHash}.json`)).catch((error) => {
+      try {
+        await withTransientRetryAsync(() => io.unlink(join(dir, `${keyHash}.json`)), retryDeps);
+      } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-      });
+      }
     },
-    /** 读出全部槽（回收计划用；读不出的文件按损坏跳过，不猜）。 */
+    /**
+     * 全部槽。complete=false = 目录读不出（非"不存在"），或有槽读不出/损坏——此时不能据此断言
+     * "没有任何槽引用某个克隆"（孤儿判定要看这个）。
+     */
     async listEntries() {
       let names;
       try {
         names = await io.readdir(dir);
-      } catch {
-        return [];
+      } catch (error) {
+        return { entries: [], complete: error?.code === "ENOENT" };
       }
-      const out = [];
+      const entries = [];
+      let complete = true;
       for (const name of names) {
         const m = /^([0-9a-f]{64})\.json$/.exec(name);
         if (!m) continue;
         const entry = await readSlotFile(join(dir, name), io);
-        if (entry && entry.damaged !== true) out.push({ keyHash: m[1], entry });
+        if (entry === null) continue; // 读的瞬间已被删掉：等于没有
+        if (entry.damaged === true || entry.ioError === true) complete = false;
+        else entries.push({ keyHash: m[1], entry });
       }
-      return out;
+      return { entries, complete };
     },
   };
 }
 
-/** 与 sessionReuse 同形状的 per-key 跨进程锁（open wx + 陈旧锁清理 + 超时）。 */
-async function withSlotLock(store, keyHash, fn, { noWrite } = {}) {
-  const io = store.io ?? NODE_IO;
-  const existedBefore = async (p) => {
-    try { await io.stat(p); return true; } catch { return false; }
-  };
-  const slotDirExisted = await existedBefore(store.dir);
-  const lockDirExisted = await existedBefore(store.lockDir);
-  await io.mkdir(store.lockDir, { recursive: true });
-  const cleanupCreatedDirs = async () => {
-    if (!lockDirExisted) await io.rmdir(store.lockDir).catch(() => {});
-    if (!slotDirExisted) await io.rmdir(store.dir).catch(() => {});
-  };
-  const lockPath = join(store.lockDir, `${keyHash}.lock`);
-  const start = Date.now();
-  let handle;
-  try {
-    for (;;) {
-      try {
-        handle = await io.open(lockPath, "wx");
-      } catch (error) {
-        if (error?.code === "ENOENT") {
-          if (Date.now() - start > LOCK_TIMEOUT_MS) {
-            throw new Error(`consultLineage: timed out waiting for lineage lock (key ${keyHash.slice(0, 8)})`);
-          }
-          await io.mkdir(store.lockDir, { recursive: true });
-          continue;
-        }
-        if (error?.code !== "EEXIST") throw error;
-        try {
-          const raw = await io.readFile(lockPath, "utf8");
-          const data = JSON.parse(raw);
-          if (Date.now() - Number(data.ts) > LOCK_STALE_MS) {
-            await io.unlink(lockPath).catch(() => {});
-          }
-        } catch { /* 读不出就交给超时 */ }
-        if (Date.now() - start > LOCK_TIMEOUT_MS) {
-          throw new Error(`consultLineage: timed out waiting for lineage lock (key ${keyHash.slice(0, 8)})`);
-        }
-        await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
-        continue;
-      }
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
-      } catch (error) {
-        await handle.close().catch(() => {});
-        await io.unlink(lockPath).catch(() => {});
-        handle = undefined;
-        throw error;
-      }
-      break;
-    }
-  } catch (error) {
-    await cleanupCreatedDirs();
-    throw error;
-  }
-  let result;
-  let failed = true;
-  try {
-    result = await fn();
-    failed = false;
-    return result;
-  } finally {
-    await handle.close().catch(() => {});
-    await io.unlink(lockPath).catch(() => {});
-    if (failed || (typeof noWrite === "function" && noWrite(result))) await cleanupCreatedDirs();
-  }
+/**
+ * 槽锁的锁名：运行目录（槽目录的上一级；槽目录第一次认领时才建，所以不用它）的真实路径 + 槽键前 16
+ * 位（克隆名里就有这 16 位——孤儿克隆与认领是同一把锁）。运行目录的不同写法（联接点别名、盘符大小写、
+ * 斜杠方向）得到同一把锁；运行目录读不出真实路径就抛错（见 exclusiveLockName）。
+ */
+export function consultSlotLockName(store, lockKey) {
+  return exclusiveLockName("consult-lineage-slot", dirname(store.dir), String(lockKey).slice(0, 16));
 }
 
-// ===== 父轮事实（转录 SSOT） =====
-
 /**
- * 读父轮转录事实。转录缺失/不可读 → {present:false, reason:"transcript_unreadable"}；
- * 否则投影终态、是否 fulfilled 终态、停止是否已核验、provider 会话是否可寻址。
+ * 槽锁：按键命名的 Windows 命名管道独占锁（见 exclusiveLock.js）；认领、撤回、克隆建立/更新/
+ * 登记、回收都经它。进程退出即释放；拿不到（超时）或锁名算不出来都 reject，调用方零派发。
  */
-async function readParentFacts(runDir, parentRunId, readTranscriptFn) {
-  let events;
-  try {
-    events = await readTranscriptFn(resolveTranscriptPath(resolve(runDir), parentRunId));
-  } catch {
-    return { present: false, reason: "transcript_unreadable" };
-  }
-  if (!Array.isArray(events) || events.length === 0) {
-    return { present: false, reason: "transcript_empty" };
-  }
-  const bound = events.filter((e) => e && e.runId === parentRunId);
-  // findState 是 last-wins；与 sessionReuse 相同的绑定过滤纪律。
+export async function withConsultSlotLock(store, lockKey, fn, opts) {
+  return withExclusiveLock(consultSlotLockName(store, lockKey), fn, opts);
+}
+
+// ===== 转录事实 =====
+
+/** 一条转录里本 run 的事实（纯函数，供读取与占用扫描共用）。 */
+export function consultRunFactsFromEvents(events, runId) {
+  const bound = events.filter((e) => e && e.runId === runId);
+  if (bound.length === 0) return { status: "absent" };
   const state = findState(bound);
-  const stopVerified = bound.some((e) => e.type === "run.stop_verified");
-  let providerSessionId = null;
-  try {
-    providerSessionId = resolvePriorProviderSessionIdFromEvents(events, parentRunId);
-  } catch {
-    providerSessionId = null; // 缺失/损坏 = 明确不可续接（开新会话），不是"不确定"
+  let stopVerified = false;
+  for (const e of bound) {
+    if (e.type === "run.stop_verified") stopVerified = true;
+    else if (e.type === "run.stop_unverified") stopVerified = false;
+  }
+  let lastTs = null;
+  for (const e of bound) {
+    const t = Date.parse(e.ts ?? "");
+    if (Number.isFinite(t) && (lastTs === null || t > lastTs)) lastTs = t;
   }
   return {
-    present: true,
+    status: "ok",
+    events,
     state: typeof state === "string" ? state : null,
     terminal: TERMINAL_STATES.includes(state),
     completed: state === "completed",
     stopVerified,
-    providerSessionId,
+    started: bound.some((e) => e.type === "session.created"),
+    lastTs,
+    binding: classifyProviderSessionBinding(events, runId),
   };
+}
+
+/**
+ * 读一个 run 的转录事实。读失败（非不存在）= unreadable；不存在/空 = absent；否则见
+ * consultRunFactsFromEvents（终态、停止是否已核验——绑定的 stop_verified 之后没有更晚的
+ * stop_unverified、最后一条事件时间、是否已建 provider 会话、会话绑定分类）。
+ */
+export async function readConsultRunFacts(runDir, runId, readTranscriptFn = readTranscript) {
+  let events;
+  try {
+    events = await readTranscriptFn(resolveTranscriptPath(resolve(runDir), runId));
+  } catch (error) {
+    return error?.code === "ENOENT" ? { status: "absent" } : { status: "unreadable" };
+  }
+  if (!Array.isArray(events) || events.length === 0) return { status: "absent" };
+  return consultRunFactsFromEvents(events, runId);
 }
 
 // ===== 认领（核心决策矩阵） =====
 
-function firstTurnRouting(input, branch) {
-  return {
-    mode: CONSULT_LINEAGE_MODE,
-    opaqueUuid: deriveConsultLineageOpaqueUuid({ ...input, branch }),
-    turn: "first",
-  };
-}
+const routing = (input, branch, turn, priorRunId) => ({
+  mode: CONSULT_LINEAGE_MODE,
+  opaqueUuid: deriveConsultLineageOpaqueUuid({ ...input, branch }),
+  turn,
+  ...(turn === "resume" ? { priorRunId } : {}),
+});
 
-function resumeRouting(input, branch, priorRunId) {
-  return {
-    mode: CONSULT_LINEAGE_MODE,
-    opaqueUuid: deriveConsultLineageOpaqueUuid({ ...input, branch }),
-    turn: "resume",
-    priorRunId,
-  };
-}
+const genOf = (e) => ({ branch: e.branch, runId: e.runId, state: e.state, clone: e.clone });
 
 /**
- * 决定一个会审席位本轮的 provider 会话路由，并在锁内认领槽位。
+ * 决定一个会审席位本轮的 provider 会话路由，并在槽锁内认领。
  *
  * @param {object} input
  * @param {string} input.runDir
- * @param {string} input.workspace 已证明的源工作区根（会审目标）
+ * @param {string} input.workspace 已证明的源工作区根
  * @param {string} input.rootConsultId 谱系首轮 consultId
- * @param {string} input.seatAgentId 席位 agentId
- * @param {string} input.laneFingerprint 实际车道内容指纹
- * @param {string} input.roleSha256 角色正文 sha256（无角色="none"）
+ * @param {string} input.seatAgentId
+ * @param {string} input.laneFingerprint
+ * @param {string} input.roleSha256 角色正文 sha256（无角色 "none"）
  * @param {string} input.consultId 本场 consultId
- * @param {number} input.round 本场轮次
- * @param {string} input.runId 本席即将派发的 runId（调用方生成）
- * @param {string} [input.parentRunId] follows 记录里同名席位的 runId
- * @param {string} [input.parentConsultId] 被跟那场的 consultId
- * @param {number} [input.parentRound] 被跟那场的轮次
- * @param {string} [input.parentTargetSha] 被跟那场冻结的 SHA
- * @param {boolean} [input.fresh=false]
- * @param {{supportsSessionReuse:boolean, unavailableReason:string|null, canResume:Function|null}} input.backend
- * @param {object} [input.store]
- * @param {number} [input.now]
- * @param {Function} [input.readTranscriptFn]
- * @returns {Promise<object>} 路由结果（见 CONSULT_LINEAGE_ROUTE_KINDS）
+ * @param {number} input.round
+ * @param {string} input.runId 本席即将派发的 runId（先认领后派发）
+ * @param {{runId:string, consultId:string|null, round:number|null}|null} [input.parent] follows 记录里同名席位
+ * @param {string|null} [input.parentTargetSha] 被跟那场冻结的 SHA
+ * @param {boolean} [input.fresh]
+ * @param {{canResume?:Function|null}} [input.backend]
+ * @returns {Promise<object>} 见 CONSULT_LINEAGE_ROUTE_KINDS；起进程的三种带 routing 与 claim
  */
 export async function resolveConsultSeatTurn({
   runDir, workspace, rootConsultId, seatAgentId, laneFingerprint, roleSha256,
-  consultId, round, runId, parentRunId = null, parentConsultId = null, parentRound = null,
-  parentTargetSha = null, fresh = false, backend = {}, store, now, readTranscriptFn = readTranscript,
+  consultId, round, runId, parent = null, parentTargetSha = null, fresh = false,
+  backend = {}, store, now, readTranscriptFn = readTranscript,
 }) {
-  const base = canonicalConsultLineageInput({
-    rootConsultId, workspace, agentId: seatAgentId, laneFingerprint, roleSha256,
-  });
+  const base = canonicalInput({ rootConsultId, workspace, agentId: seatAgentId, laneFingerprint, roleSha256 });
   const slot = store ?? createConsultLineageStore(runDir);
   const clock = typeof now === "number" ? now : Date.now();
   const keyHash = deriveConsultLineageKeyHash(base);
-  const parent = parentRunId
-    ? { runId: parentRunId, consultId: parentConsultId ?? null, round: parentRound ?? null }
-    : null;
 
-  const claimSlot = async (entry, branch) => {
-    const nextEntry = {
-      rootConsultId,
-      branch,
-      runId,
-      consultId,
-      round,
-      updatedAt: clock,
-      state: "active",
-      clone: entry && entry.branch === branch && entry.clone ? entry.clone : null,
-    };
-    await slot.writeEntry(keyHash, nextEntry);
-    return nextEntry;
-  };
-
-  return withSlotLock(slot, keyHash, async () => {
+  return withConsultSlotLock(slot, keyHash, async () => {
     const read = await slot.readEntry(keyHash);
-    const damaged = read != null && read.damaged === true;
+    const stub = (kind, reason) => ({ kind, reason, parent });
+    // 其他 I/O 错：槽里到底有什么不知道，不能当"没有"处理——零派发。
+    if (read?.ioError === true) return stub("resume_uncertain", "slot_io_error");
+    const damaged = read?.damaged === true;
     const entry = damaged ? null : read;
-    const claimToken = (branch) => ({ keyHash, runId, branch, previousEntry: entry });
+    const record = (next) => slot.writeEntry(keyHash, next);
+    const claim = (previous, nextEntry) => ({ keyHash, runId, previousEntry: previous, nextEntry });
 
-    // 1. 显式 fresh：无视父轮开新支（全新 provider 会话）。
-    if (fresh) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "fresh_requested");
-      return {
-        kind: entry ? "fresh" : "first",
-        route: entry ? "fresh" : "first",
-        branch,
-        keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "fresh_requested" },
-        claim: { ...claimToken(branch), nextEntry: next },
+    // 新一代：全新 provider 会话。旧代进 prior（回收仍找得到它的克隆）。
+    // 槽损坏时旧代数不可知：代数取当前时间秒，保证与任何旧代的 uuid 不撞。
+    const newGeneration = async (reason) => {
+      const branch = damaged ? Math.max(2, Math.floor(clock / 1000)) : (entry?.branch ?? 0) + 1;
+      const next = {
+        rootConsultId, workspace: base.workspace, branch, runId, consultId, round, updatedAt: clock,
+        state: "active", clone: null, prior: entry ? [...entry.prior, genOf(entry)] : [],
       };
-    }
+      await record(next);
+      return {
+        kind: entry || damaged ? "fresh" : "first", branch, keyHash,
+        routing: routing(base, branch, "first"),
+        resumeOff: { reason },
+        claim: claim(entry, next),
+      };
+    };
 
-    // 2. 没有点名父轮：首轮 / 新席位 / follows 里没有同名席位。
-    if (parentRunId === null) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const reason = damaged || (entry && entry.runId !== runId) ? "slot_unusable" : "no_parent_round";
-      const next = await claimSlot(entry, branch, reason);
-      return {
-        kind: entry ? "fresh" : "first",
-        route: entry ? "fresh" : "first",
-        branch,
-        keyHash,
-        routing: firstTurnRouting(base, branch),
-        // 槽损坏时如实说槽不可用；否则这就是正常的首轮（无父轮可点）。
-        resumeOff: { reason: damaged ? "slot_unusable" : "no_parent_round" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
+    if (fresh) return newGeneration("fresh_requested");
+    if (parent === null) return newGeneration(damaged ? "slot_unusable" : "no_parent_round");
+    if (damaged) return newGeneration("slot_unusable");
+    if (entry === null) return newGeneration("parent_not_last_round");
+    if (entry.rootConsultId !== rootConsultId) return stub("resume_uncertain", "slot_ownership_conflict");
 
-    // 3. 点名了父轮：先核父轮事实。
-    if (damaged) {
-      // 槽记录损坏：不静默续接（归属证据不可信），新开一支并如实记原因。
-      const branch = 1;
-      const next = await claimSlot(null, branch);
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "slot_unusable" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    const parentFacts = await readParentFacts(runDir, parentRunId, readTranscriptFn);
-    if (!parentFacts.present) {
-      return { kind: "resume_uncertain", reason: "parent_transcript_unreadable", parent };
-    }
-    if (!parentFacts.terminal) {
-      // 父轮还在跑：不并发驱动同一会话，零进程。
-      return { kind: "busy", activeRunId: parentRunId, parent };
-    }
-    if (parentFacts.state !== "completed") {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "parent_not_completed");
-      return {
-        kind: entry ? "fresh" : "first",
-        route: entry ? "fresh" : "first",
-        branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "parent_not_completed" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    if (!parentFacts.stopVerified) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "parent_stop_unverified");
-      return {
-        kind: entry ? "fresh" : "first",
-        route: entry ? "fresh" : "first",
-        branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "parent_stop_unverified" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    // 槽归属：父轮必须是该槽的最后一轮。
-    if (entry === null) {
-      const branch = 1;
-      const next = await claimSlot(null, branch, "parent_not_last_round");
-      return {
-        kind: "first", route: "first", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "parent_not_last_round" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    if (entry.rootConsultId !== rootConsultId) {
-      // 同一键指向另一个谱系的槽：归属证据冲突，不自动重发。
-      return { kind: "resume_uncertain", reason: "slot_ownership_conflict", parent };
-    }
-    if (entry.runId !== parentRunId) {
-      // 槽的最后一轮已经是别的轮次：父轮已被续过 / 或另一场并发认领。
-      const ownerFacts = await readParentFacts(runDir, entry.runId, readTranscriptFn);
-      if (!ownerFacts.present) {
-        return { kind: "resume_uncertain", reason: "slot_owner_transcript_unreadable", parent };
-      }
-      if (!ownerFacts.terminal) {
-        return { kind: "busy", activeRunId: entry.runId, parent };
-      }
-      if (entry.consultId === parentConsultId) {
-        // 同一场会审里另一个席位重复引用同一父轮（或重放）：归属证据冲突。
-        return { kind: "resume_uncertain", reason: "parent_referenced_twice", parent };
-      }
+    // 先判当前认领与父轮的关系（再看退役、再看父轮自己的状态）：父轮已被别人消费时，不论
+    // 那一代是否已退役、父轮是否失败，都不能绕过"别人已认领"。
+    const claimAge = clock - entry.updatedAt;
+    const unstarted = (facts) => (facts.status === "absent"
+      ? (claimAge < STALE_CLAIM_MS ? { kind: "busy", activeRunId: entry.runId, parent }
+        : stub("resume_uncertain", "claim_unstarted_stale"))
+      : null);
+    if (entry.runId !== parent.runId) {
+      const owner = await readConsultRunFacts(runDir, entry.runId, readTranscriptFn);
+      if (owner.status === "unreadable") return stub("resume_uncertain", "slot_owner_transcript_unreadable");
+      const wait = unstarted(owner);
+      if (wait) return wait;
+      if (!owner.terminal) return { kind: "busy", activeRunId: entry.runId, parent };
       return { kind: "parent_superseded", activeRunId: entry.runId, parent };
     }
-    if (!parentFacts.providerSessionId) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "parent_has_no_provider_session");
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "parent_has_no_provider_session" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    // 父轮缺冻结 SHA：给不出两版对照，开新会话（不冒充续接）。
-    if (!isConsultTargetSha(parentTargetSha)) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "parent_missing_target_sha");
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "parent_missing_target_sha" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    // 后端能力/环境条件。
-    if (backend?.supportsSessionReuse !== true) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "backend_unsupported");
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "backend_unsupported" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    if (typeof backend?.unavailableReason === "string" && backend.unavailableReason.length > 0) {
-      const reason = backend.unavailableReason === "token_required"
-        ? "claude_token_mode_off"
-        : "backend_unsupported";
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, reason);
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
-    }
-    if (typeof backend?.canResume === "function" && backend.canResume(parentFacts.providerSessionId) !== true) {
-      const branch = (entry?.branch ?? 0) + 1;
-      const next = await claimSlot(entry, branch, "session_unaddressable");
-      return {
-        kind: "fresh", route: "fresh", branch, keyHash,
-        routing: firstTurnRouting(base, branch),
-        resumeOff: { reason: "session_unaddressable" },
-        claim: { ...claimToken(branch), nextEntry: next },
-      };
+    if (entry.state === "retired") return newGeneration("generation_retired");
+    const pf = await readConsultRunFacts(runDir, parent.runId, readTranscriptFn);
+    if (pf.status === "unreadable") return stub("resume_uncertain", "parent_transcript_unreadable");
+    const wait = unstarted(pf);
+    if (wait) return wait;
+    if (!pf.terminal) return { kind: "busy", activeRunId: parent.runId, parent };
+    if (!pf.completed) return newGeneration("parent_not_completed");
+    if (!pf.stopVerified) return newGeneration("parent_stop_unverified");
+    if (pf.binding.kind === "damaged") return stub("resume_uncertain", "binding_damaged");
+    if (pf.binding.kind === "absent") return newGeneration("parent_has_no_provider_session");
+    if (!isConsultTargetSha(parentTargetSha)) return newGeneration("parent_missing_target_sha");
+    if (typeof backend?.canResume === "function" && backend.canResume(pf.binding.id) !== true) {
+      return newGeneration("session_unaddressable");
     }
 
-    // 4. 续接：同一代数、同一 uuid，槽位改记本轮 runId。
-    const branch = Math.max(1, Number.isInteger(entry.branch) ? entry.branch : 1);
-    const next = {
-      rootConsultId, branch, runId, consultId, round, updatedAt: clock,
-      state: "active",
-      clone: entry.clone ?? null,
-    };
-    await slot.writeEntry(keyHash, next);
+    const next = { ...entry, runId, consultId, round, updatedAt: clock, state: "active" };
+    await record(next);
     return {
       kind: "resumed",
-      route: "resumed",
-      branch,
+      branch: entry.branch,
       keyHash,
-      routing: resumeRouting(base, branch, parentRunId),
+      routing: routing(base, entry.branch, "resume", parent.runId),
       parent,
-      // 续接轮的克隆必须已被上一轮记录（核验归属用）。
-      clone: entry.clone ?? null,
-      claim: { ...claimToken(branch), nextEntry: next },
+      parentFacts: {
+        present: true, terminal: pf.terminal, completed: pf.completed, stopVerified: pf.stopVerified,
+        providerSessionId: pf.binding.id,
+      },
+      slotHasClone: entry.clone !== null,
+      slotCloneHead: entry.clone?.head ?? null,
+      claim: claim(entry, next),
     };
-  }, { noWrite: (r) => r.kind === "busy" || r.kind === "parent_superseded" || r.kind === "resume_uncertain" });
+  });
+}
+
+/** 认领 token 校验（跨模块调用时的固定错误）。 */
+export function assertConsultSeatClaim(claim) {
+  if (!claim || typeof claim !== "object"
+    || typeof claim.keyHash !== "string" || claim.keyHash.length !== 64
+    || typeof claim.runId !== "string" || claim.runId.length === 0) {
+    throw new Error("consultLineage: invalid seat claim token");
+  }
+  return claim;
 }
 
 /**
- * 续接前克隆不可用时换新支：锁内核对槽仍是本轮的认领，代数 +1，槽改记新支
- * （克隆记录清空，等 attach 新克隆）。返回新的 first 路由。
- *
- * @param {object} input
- * @param {string} input.runDir
- * @param {{keyHash:string, runId:string}} input.claim
- * @param {{rootConsultId:string, workspace:string, seatAgentId:string,
- *          laneFingerprint:string, roleSha256:string}} input.base 与认领同一个键材料
- * @param {string} [input.reason]
- * @param {object} [input.store]
- * @param {number} [input.now]
- * @returns {Promise<{branch:number, routing:object} | null>} null = 槽已不属本轮（不覆盖别人）
+ * 续接前克隆不可用时换新代：锁内核对槽仍是本轮的认领，代数 +1；认领前的那一代连同
+ * 它的克隆进 prior（保留回收记录）。返回 null = 槽已不属本轮（不覆盖别人）。
  */
-export async function switchConsultSeatToFresh({
-  runDir, claim, base, reason = "clone_unusable", store, now,
-}) {
+export async function switchConsultSeatToFresh({ runDir, claim, base, store, now }) {
   assertConsultSeatClaim(claim);
-  const keyInput = canonicalConsultLineageInput(base);
-  if (!CONSULT_RESUME_OFF_REASONS.includes(reason)) {
-    throw new Error(`consultLineage: resumeOff reason outside the closed set: ${JSON.stringify(reason)}`);
-  }
-  const keyHash = deriveConsultLineageKeyHash(keyInput);
-  if (keyHash !== claim.keyHash) {
+  const keyInput = canonicalInput(base);
+  if (deriveConsultLineageKeyHash(keyInput) !== claim.keyHash) {
     throw new Error("consultLineage: claim key does not match the supplied key material");
   }
   const slot = store ?? createConsultLineageStore(runDir);
-  const clock = typeof now === "number" ? now : Date.now();
-  return withSlotLock(slot, claim.keyHash, async () => {
+  return withConsultSlotLock(slot, claim.keyHash, async () => {
     const current = await slot.readEntry(claim.keyHash);
-    if (!current || current.damaged === true || current.runId !== claim.runId) return null;
+    if (!current || current.damaged === true || current.ioError === true || current.runId !== claim.runId) return null;
+    const previous = claim.previousEntry && !claim.previousEntry.damaged ? claim.previousEntry : current;
     const branch = current.branch + 1;
-    await slot.writeEntry(claim.keyHash, {
-      ...current, branch, updatedAt: clock, state: "active", clone: null,
-    });
-    return { branch, routing: firstTurnRouting(keyInput, branch) };
+    const next = {
+      ...current, branch, updatedAt: typeof now === "number" ? now : Date.now(), state: "active",
+      clone: null, prior: [...current.prior, genOf(previous)],
+    };
+    await slot.writeEntry(claim.keyHash, next);
+    return { branch, routing: routing(keyInput, branch, "first"), claim: { ...claim, nextEntry: next } };
   });
 }
 
 /**
- * 把已核验/已建好的克隆记进槽（锁内核对槽仍属本轮 runId；别人的认领不碰）。
- * @returns {Promise<boolean>}
+ * 把"这一代建过克隆、检出在 head"记进槽（锁内核对槽仍属本轮 runId）。false = 槽已不属本轮。
+ * head = 本轮目标 SHA：下次续接更新前、回收删除前，克隆的 HEAD 必须还是它。
  */
-export async function attachConsultSeatClone({ runDir, claim, clone, store }) {
+export async function attachConsultSeatClone({ runDir, claim, store, head }) {
   assertConsultSeatClaim(claim);
-  if (!clone || typeof clone.path !== "string" || typeof clone.branch !== "string"
-    || typeof clone.runId !== "string") {
-    throw new Error("consultLineage: clone descriptor requires {path, branch, runId}");
-  }
+  if (!isConsultTargetSha(head)) throw new Error("consultLineage: attachConsultSeatClone requires the checked-out target SHA");
   const slot = store ?? createConsultLineageStore(runDir);
-  return withSlotLock(slot, claim.keyHash, async () => {
+  return withConsultSlotLock(slot, claim.keyHash, async () => {
     const current = await slot.readEntry(claim.keyHash);
-    if (!current || current.damaged === true || current.runId !== claim.runId) return false;
-    await slot.writeEntry(claim.keyHash, {
-      ...current,
-      clone: { path: clone.path, branch: clone.branch, runId: clone.runId },
-    });
+    if (!current || current.damaged === true || current.ioError === true || current.runId !== claim.runId) return false;
+    await slot.writeEntry(claim.keyHash, { ...current, clone: { runId: claim.runId, head } });
     return true;
   });
 }
@@ -756,182 +547,207 @@ export async function attachConsultSeatClone({ runDir, claim, clone, store }) {
 export async function releaseConsultSeatClaim({ runDir, claim, store }) {
   assertConsultSeatClaim(claim);
   const slot = store ?? createConsultLineageStore(runDir);
-  return withSlotLock(slot, claim.keyHash, async () => {
+  return withConsultSlotLock(slot, claim.keyHash, async () => {
     const current = await slot.readEntry(claim.keyHash);
-    if (!current || current.damaged === true || current.runId !== claim.runId) return false;
-    if (claim.previousEntry && typeof claim.previousEntry.runId === "string") {
-      await slot.writeEntry(claim.keyHash, claim.previousEntry);
-    } else {
-      await slot.deleteEntry(claim.keyHash);
-    }
+    if (!current || current.damaged === true || current.ioError === true || current.runId !== claim.runId) return false;
+    if (claim.previousEntry && !claim.previousEntry.damaged) await slot.writeEntry(claim.keyHash, claim.previousEntry);
+    else await slot.deleteEntry(claim.keyHash);
     return true;
   });
 }
 
-// ===== 克隆的建立与更新 =====
+// ===== 克隆：根目录校验、归属证明、建立、更新 =====
 
-function runGit(args, cwd, execFn) {
-  return String(execFn("git", args, {
-    cwd,
-    env: gitChildEnv(),
-    encoding: "utf8",
-    stdio: "pipe",
-    windowsHide: true,
-  }));
+const git = (args, cwd, execFn) => String(execFn("git", args, {
+  cwd, env: gitChildEnv(), encoding: "utf8", stdio: "pipe", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+}));
+
+const isRealDir = (p) => {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+const isLink = (p) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 建克隆前：逐段 lstat 校验 `<runDir>/.consult-lineage` 与其下 `clones`——不在就逐级建（先
+ * lstat 再 mkdir，绝不顺着链接建到别处），在就必须是真目录（不是符号链接/联接点）。
+ * @returns {{ok:true, root:string}|{ok:false, reason:"clone_root_link"|"clone_root_unusable"}}
+ */
+export function ensureConsultCloneRoot(runDir) {
+  let dir = resolve(runDir);
+  try { mkdirSync(dir, { recursive: true }); } catch { return { ok: false, reason: "clone_root_unusable" }; }
+  for (const seg of [CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR]) {
+    dir = join(dir, seg);
+    if (pathPresent(dir)) {
+      if (!isRealDir(dir)) return { ok: false, reason: "clone_root_link" };
+      continue;
+    }
+    try { mkdirSync(dir); } catch { return { ok: false, reason: "clone_root_unusable" }; }
+    if (!isRealDir(dir)) return { ok: false, reason: "clone_root_link" };
+  }
+  return { ok: true, root: dir };
 }
 
-function cloneGitDirPresent(clonePath) {
+function originMatches(origin, expectedSource) {
+  if (typeof expectedSource !== "string" || expectedSource.length === 0) return origin.length > 0;
+  if (canonicalizeWorkspacePath(origin) === canonicalizeWorkspacePath(expectedSource)) return true;
   try {
-    return lstatSync(join(clonePath, ".git")).isDirectory();
+    return foldPath(realpathSync(origin)) === foldPath(realpathSync(expectedSource));
   } catch {
     return false;
   }
 }
 
 /**
- * 首轮：在谱系稳定路径建私有克隆并检出目标 SHA。已存在且是本谱系分支的克隆
- * 直接复用（幂等重试）；不同形状的残留目录不删，换新支由调用方决定。
+ * 证明这个目录就是谱系克隆 `cloneName`：路径由 runDir + 名字推导；`.consult-lineage`、
+ * `clones`、克隆目录、其 `.git` 都是真目录（不是符号链接/联接点）；realpath 与推导路径一
+ * 致；git 顶层就是它自己；当前分支就是推导出的 WAO 分支；origin 恰一条且是源仓
+ * （expectedSource 缺省 = 只要求恰一条，孤儿克隆在不知道源仓时用）；给了 expectedHead 时 HEAD
+ * 必须等于它（槽里记的上次检出 SHA；不等 = 克隆被动过）。通过才允许更新或删除。
  *
- * @returns {Promise<{ok:true, path:string, branch:string, baseCommit:string} | {ok:false, reason:string}>}
+ * @returns {{ok:true, path:string, branch:string, name:string}|{ok:false, reason:"missing_clone"|"not_owned",
+ *   why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"|"name"}}
  */
-export async function ensureConsultLineageClone({
-  workspace, keyHash, branch, targetSha, createFn = createReadOnlyClone, execFn = execFileSync,
-}) {
-  if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
-  const clone = consultLineageClonePath({ workspace, keyHash, branch });
-  if (cloneGitDirPresent(clone.path)) {
-    // 幂等重试：残留克隆必须是本谱系分支且已对准目标 SHA；否则就地切一次，
-    // 切不成就换新支（调用方决定，目录保留）。
-    try {
-      const head = runGit(["rev-parse", "HEAD"], clone.path, execFn).trim();
-      if (head !== targetSha) {
-        runGit(["checkout", "-q", "-B", clone.branch, targetSha], clone.path, execFn);
-      }
-      const after = runGit(["rev-parse", "HEAD"], clone.path, execFn).trim();
-      if (after !== targetSha) return { ok: false, reason: "head_mismatch" };
-      return { ok: true, path: clone.path, branch: clone.branch, baseCommit: targetSha, reused: true };
-    } catch {
-      return { ok: false, reason: "missing_clone" };
-    }
-  }
+export function proveConsultClone({ runDir, cloneName, expectedSource = null, expectedHead = null, execFn = execFileSync }) {
+  if (!isConsultLineageCloneName(cloneName)) return { ok: false, reason: "not_owned", why: "name" };
+  let realRunDir;
   try {
-    const created = await createFn(workspace, clone.name, { commitish: targetSha });
-    return { ok: true, path: created.path, branch: created.branch, baseCommit: created.baseCommit };
+    realRunDir = realpathSync(resolve(runDir));
   } catch {
     return { ok: false, reason: "missing_clone" };
+  }
+  const storeDir = join(realRunDir, CONSULT_LINEAGE_STORE_DIR);
+  const cloneRoot = join(storeDir, CLONES_SUBDIR);
+  const path = join(cloneRoot, cloneName);
+  const branch = `wao/${cloneName}`;
+  if (!pathPresent(path)) return { ok: false, reason: "missing_clone" };
+  const segments = [storeDir, cloneRoot, path, join(path, ".git")];
+  if (segments.some(isLink)) return { ok: false, reason: "not_owned", why: "link" };
+  if (!segments.every(isRealDir)) return { ok: false, reason: "not_owned", why: "not_dir" };
+  try {
+    if (foldPath(realpathSync(path)) !== foldPath(path)) return { ok: false, reason: "not_owned", why: "realpath" };
+    const top = git(["rev-parse", "--show-toplevel"], path, execFn).trim();
+    if (foldPath(realpathSync(top)) !== foldPath(path)) return { ok: false, reason: "not_owned", why: "toplevel" };
+    if (git(["symbolic-ref", "-q", "HEAD"], path, execFn).trim() !== `refs/heads/${branch}`) {
+      return { ok: false, reason: "not_owned", why: "branch" };
+    }
+    const origins = git(["config", "--get-all", "remote.origin.url"], path, execFn)
+      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+    if (origins.length !== 1 || !originMatches(origins[0], expectedSource)) {
+      return { ok: false, reason: "not_owned", why: "origin" };
+    }
+    if (expectedHead !== null && git(["rev-parse", "HEAD"], path, execFn).trim() !== expectedHead) {
+      return { ok: false, reason: "not_owned", why: "head_drift" };
+    }
+  } catch {
+    return { ok: false, reason: "not_owned", why: "git" };
+  }
+  return { ok: true, path, branch, name: cloneName };
+}
+
+/** HEAD 对准 targetSha 且在 WAO 分支上（读失败 = false）。 */
+function cloneAtTarget(path, branch, targetSha, execFn) {
+  try {
+    return git(["rev-parse", "HEAD"], path, execFn).trim() === targetSha
+      && git(["symbolic-ref", "-q", "HEAD"], path, execFn).trim() === `refs/heads/${branch}`;
+  } catch {
+    return false;
   }
 }
 
 /**
- * 续接轮：核验克隆归属并把它更新到本轮目标 SHA。
+ * 首轮/新代：在推导路径建私有克隆并检出目标 SHA（克隆在 WAO 自己的目录里，不碰源仓的
+ * 任何 Git 元数据）。目录已在（重试）：走下面的更新步骤对准。调用方在槽锁内调用。
  *
- * 顺序（任何一步失败即返回具名原因，克隆目录原样保留）：
- *   1. 槽里记录的路径/runId/分支必须是这个克隆（not_owned）
- *   2. 克隆目录仍在且是真克隆（missing_clone）
- *   3. `git status --porcelain` 为空（dirty）
- *   4. 从**已核验的源路径**按 SHA 精确 fetch（不用 origin/main：源仓 detached 时
- *      取不到新提交）；源仓对象缺失 → object_missing
- *   5. 切到 WAO 管理分支并对准 SHA（不留在 detached HEAD 上）
- *   6. 复核实际 HEAD === 目标 SHA（head_mismatch）
- *
- * @param {object} input
- * @param {string} input.workspace 源工作区（已证明）
- * @param {string} input.clonePath
- * @param {string} input.cloneBranch
- * @param {string} input.targetSha
- * @param {{path:string, branch:string, runId:string}|null} input.slotClone 槽里记的克隆
- * @param {{present:boolean, terminal:boolean, completed:boolean, stopVerified:boolean}} input.parent
- * @param {Function} [input.execFn] 测试缝（缺省 execFileSync）
- * @returns {Promise<{ok:true, path:string, branch:string, baseCommit:string} | {ok:false, reason:string}>}
+ * @returns {Promise<{ok:true, path:string, branch:string}|{ok:false, reason:string}>}
  */
-export async function updateConsultLineageClone({
-  workspace, clonePath, cloneBranch, targetSha, slotClone, parent, execFn = execFileSync,
+export async function ensureConsultLineageClone({
+  runDir, sourceRoot, keyHash, branch, targetSha, createFn = createReadOnlyClone, execFn = execFileSync,
 }) {
-  if (!slotClone || typeof slotClone !== "object"
-    || slotClone.path !== clonePath
-    || typeof slotClone.runId !== "string" || slotClone.runId.length === 0
-    || slotClone.branch !== cloneBranch) {
-    return { ok: false, reason: "not_owned" };
-  }
   if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
-  if (!parent || parent.present !== true || parent.terminal !== true
-    || parent.completed !== true || parent.stopVerified !== true) {
-    return { ok: false, reason: "not_owned" };
-  }
-  if (!cloneGitDirPresent(clonePath)) return { ok: false, reason: "missing_clone" };
-  let status;
+  const derived = consultLineageClonePath({ runDir, keyHash, branch });
+  if (pathPresent(derived.path)) return alignConsultClone({ runDir, sourceRoot, cloneName: derived.name, targetSha, execFn });
   try {
-    status = runGit(["--no-optional-locks", "status", "--porcelain"], clonePath, execFn);
+    await createFn(sourceRoot, derived.name, { commitish: targetSha, destPath: derived.path, branchName: derived.branch });
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
-  if (status.trim().length > 0) return { ok: false, reason: "dirty" };
-  // 按 SHA 精确 fetch：`git fetch <source> <sha>` 的第一请求就是目标提交本身。
+  const proven = proveConsultClone({ runDir, cloneName: derived.name, expectedSource: sourceRoot, execFn });
+  if (!proven.ok) return proven;
+  return cloneAtTarget(proven.path, proven.branch, targetSha, execFn)
+    ? { ok: true, path: proven.path, branch: proven.branch }
+    : { ok: false, reason: "head_mismatch" };
+}
+
+/**
+ * 续接轮的克隆更新（调用方在槽锁内调用）。顺序，任何一步失败即返回具名原因，克隆目录原样
+ * 保留：
+ *   1. 证明归属（runDir 下各段无链接、git 顶层是它、分支是 WAO 分支、origin 恰一条且是源仓、
+ *      HEAD 等于槽里记的上次检出 SHA——不等 = 克隆被动过，不 reset，由调用方换代）
+ *                                                         not_owned / missing_clone
+ *   2. 工作区干净（含未跟踪）                               dirty
+ *   3. 按 SHA 精确 fetch（失败不再拉 HEAD）                 object_missing / fetch_failed
+ *   4. checkout -B WAO 分支到 SHA（不留 detached HEAD）     checkout_failed
+ *   5. 复核实际 HEAD 与分支                                 head_mismatch
+ */
+export async function alignConsultClone({ runDir, sourceRoot, cloneName, targetSha, expectedHead = null, execFn = execFileSync }) {
+  if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
+  const proven = proveConsultClone({ runDir, cloneName, expectedSource: sourceRoot, expectedHead, execFn });
+  if (!proven.ok) return proven;
+  const { path } = proven;
   try {
-    runGit(["fetch", "--no-tags", "--quiet", "--", workspace, targetSha], clonePath, execFn);
+    if (git(["--no-optional-locks", "status", "--porcelain"], path, execFn).trim().length > 0) {
+      return { ok: false, reason: "dirty" };
+    }
   } catch {
-    // fetch 失败分两种：源仓已经没有这个对象（源仓清过对象）→ object_missing；
-    // 否则（协议不允许按 SHA want 等）→ 试一次源仓 HEAD 的可达拉取，再核对象。
-    let sourceHasObject = true;
-    try {
-      runGit(["cat-file", "-e", `${targetSha}^{commit}`], workspace, execFn);
-    } catch {
-      sourceHasObject = false;
-    }
-    if (!sourceHasObject) return { ok: false, reason: "object_missing" };
-    try {
-      runGit(["fetch", "--no-tags", "--quiet", "--", workspace, "HEAD"], clonePath, execFn);
-      runGit(["cat-file", "-e", `${targetSha}^{commit}`], clonePath, execFn);
-    } catch {
-      return { ok: false, reason: "fetch_failed" };
-    }
+    return { ok: false, reason: "missing_clone" };
   }
   try {
-    runGit(["checkout", "-q", "-B", cloneBranch, targetSha], clonePath, execFn);
+    git(["fetch", "--no-tags", "--quiet", "--", realpathSync(sourceRoot), targetSha], path, execFn);
+  } catch {
+    try {
+      git(["cat-file", "-e", `${targetSha}^{commit}`], realpathSync(sourceRoot), execFn);
+    } catch {
+      return { ok: false, reason: "object_missing" };
+    }
+    return { ok: false, reason: "fetch_failed" };
+  }
+  try {
+    git(["checkout", "-q", "-B", proven.branch, targetSha], path, execFn);
   } catch {
     return { ok: false, reason: "checkout_failed" };
   }
-  let head;
-  try {
-    head = runGit(["rev-parse", "HEAD"], clonePath, execFn).trim();
-  } catch {
-    return { ok: false, reason: "head_mismatch" };
-  }
-  if (head !== targetSha) return { ok: false, reason: "head_mismatch" };
-  return { ok: true, path: clonePath, branch: cloneBranch, baseCommit: targetSha };
+  return cloneAtTarget(path, proven.branch, targetSha, execFn)
+    ? { ok: true, path, branch: proven.branch }
+    : { ok: false, reason: "head_mismatch" };
 }
 
-// ===== 续接轮提示结构（为了缓存只追加一条新消息） =====
+// ===== 续接轮提示 =====
 
 /**
- * 续接轮提示（单一消息）。按顺序恰好三块：
- *   1. 控制面生成的只读合同重述（**必须**带——现行条款允许不带只读合同的重述结束
- *      只读模式，会审续接轮不能出现这种情况）；
- *   2. 上一轮 SHA 与本轮 SHA + 重新读取两版之间改过/删过/支撑上轮结论的文件，
- *      引用以本轮 SHA 为准；
- *   3. 本轮简报与视角（body 由调用方按同一构造给出）。
- * 不重发旧简报与旧答复；模型/推理档位/工具配置由派发面保持与首轮一致。
- *
- * @param {object} input
- * @param {string} input.previousSha
- * @param {string} input.currentSha
- * @param {string} input.body 本轮简报（含视角与固定会审合同后缀）
- * @param {Function} [input.readOnlyContractFn] 测试缝
- * @returns {string}
+ * 续接轮的本轮提示（只追加这一条新消息的任务部分）：两版 SHA + 重读要求 + 本轮简报。
+ * 控制面只读合同随角色合同通道在每个后端的每一轮重述（claude-code/codex 在
+ * ProcessBackend.turnPrompt 的 [WAO control plane] 头后，其余后端各自的角色合同
+ * 通道）——这里不再前置第二份，最终消息里只读正文恰好一次。不重发旧简报与旧答复。
  */
-export function buildConsultResumePrompt({
-  previousSha, currentSha, body, readOnlyContractFn = composeReadOnlyExecutionContract,
-}) {
+export function buildConsultResumePrompt({ previousSha, currentSha, body }) {
   if (!isConsultTargetSha(previousSha) || !isConsultTargetSha(currentSha)) {
     throw new Error("consultLineage: resume prompt requires two canonical commit SHAs");
   }
   if (typeof body !== "string" || body.length === 0) {
     throw new Error("consultLineage: resume prompt body is required");
   }
-  const contract = readOnlyContractFn();
   return [
-    contract,
-    "---",
     "【续接轮】",
     `上一轮审查的提交：${previousSha}`,
     `本轮审查的提交：${currentSha}`,
@@ -942,169 +758,260 @@ export function buildConsultResumePrompt({
   ].join("\n");
 }
 
-// ===== 回收计划/执行（`wao worktree reclaim` 的 lineageClones 面） =====
+// ===== 回收（`wao worktree reclaim` 的 lineageClones 面） =====
 
-/** 一个席位转录是否仍非终态（在跑）。读不出 = 不确定 → 视为在跑（保守）。 */
-async function seatStillRunning(runId, runDir, readTranscriptFn) {
-  if (typeof runId !== "string" || runId.length === 0) return true;
-  let events;
-  try {
-    events = await readTranscriptFn(resolveTranscriptPath(resolve(runDir), runId));
-  } catch {
-    return true;
-  }
-  const state = findState(events.filter((e) => e && e.runId === runId));
-  return !TERMINAL_STATES.includes(state);
+/** 一代的"最后一次使用结束"事实：终态 + 停止已核验才算结束；时间取最后一条事件。 */
+async function generationIdle(runDir, runId, clock, readTranscriptFn) {
+  const f = await readConsultRunFacts(runDir, runId, readTranscriptFn);
+  if (f.status !== "ok") return { idle: false, reason: "seat_unknown" };
+  if (!f.terminal || !f.stopVerified) return { idle: false, reason: "seat_running", lastTs: f.lastTs };
+  if (f.lastTs === null) return { idle: false, reason: "seat_unknown" };
+  if (clock - f.lastTs < CONSULT_LINEAGE_REUSE_MAX_AGE_MS) return { idle: false, reason: "recently_used", lastTs: f.lastTs };
+  return { idle: true, lastTs: f.lastTs };
 }
 
 /**
- * 谱系克隆的回收计划（独立于通用树分类；计划与执行共用同一判定）。
+ * 克隆检视：判脏与索引清点由调用方注入（worktreeReclaim 的 computeTreeFingerprint +
+ * indexInventoryUnreliable，也就是通用回收判脏用的那一套——这里不另写）。
+ * inspectCloneFn(clonePath) → {ok:true, head, dirty:{staged, unstaged, untracked, ignored}} | {ok:false, reason}。
+ * 需要先备份内容 = 有已跟踪改动/未跟踪文件，或克隆 HEAD 不等于槽里记的上次检出 SHA（克隆被动过）。
+ */
+async function inspectClone(inspectCloneFn, clonePath, recordedHead) {
+  if (typeof inspectCloneFn !== "function") return { ok: false, reason: "dirty_unreadable" };
+  let r;
+  try { r = await inspectCloneFn(clonePath); } catch { r = null; }
+  if (!r || r.ok !== true) return { ok: false, reason: r?.reason ?? "dirty_unreadable" };
+  const dirty = r.dirty ?? {};
+  const headDrift = typeof recordedHead === "string" && r.head !== recordedHead;
+  return { ok: true, dirty, headDrift, needsBackup: Boolean(dirty.staged || dirty.unstaged || dirty.untracked) || headDrift };
+}
+
+/**
+ * 孤儿克隆（槽不再引用）有没有活着的运行在用：扫运行存储里全部转录，任何
+ * `run.started.worktreePath` 指向它、且没终态或没证明停止的运行 = 占用；读不出 = 按占用。
+ * @returns {Promise<{occupied:boolean, why?:string}>}
+ */
+export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn = readTranscript) {
+  let listed;
+  try {
+    listed = listTranscriptsDeep(resolve(runDir));
+  } catch {
+    return { occupied: true, why: "transcripts_unlistable" };
+  }
+  const target = canonicalizeWorkspacePath(clonePath);
+  for (const t of listed) {
+    let events;
+    try {
+      events = await readTranscriptFn(t.path);
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      return { occupied: true, why: "transcript_unreadable" };
+    }
+    const started = Array.isArray(events)
+      ? events.find((e) => e && e.type === "run.started" && typeof e.worktreePath === "string") : null;
+    if (!started || canonicalizeWorkspacePath(started.worktreePath) !== target) continue;
+    const facts = consultRunFactsFromEvents(events, started.runId);
+    if (facts.status !== "ok" || !facts.terminal || !facts.stopVerified) return { occupied: true, why: "run_alive" };
+  }
+  return { occupied: false };
+}
+
+/**
+ * 谱系克隆的回收计划：直接扫 `<runDir>/.consult-lineage/clones/`（覆盖所有源根，不依赖
+ * 任何源仓）。槽里引用的克隆：逐个对上槽里对应的一代，身份证明不过或不在回收条件内的保留；
+ * 槽不再引用的孤儿：没有活着的运行才进回收项；**槽没列全**（目录读不出、有槽读不出/损坏）
+ * 时不能据此判定孤儿，该克隆保留。`.consult-lineage` 或 `clones` 本身是链接 → 整面保留。
  *
- * @param {object} input
- * @param {string} input.runDir
- * @param {string} input.workspace 源工作区（克隆所在仓）
- * @param {number} [input.now]
- * @param {Function} [input.readTranscriptFn]
- * @returns {Promise<{items: Array<object>, keep: number, reclaim: number}>}
+ * @returns {Promise<{items:object[], keep:number, reclaim:number}>}
  */
 export async function planConsultLineageReclaim({
-  runDir, workspace, now = Date.now, readTranscriptFn = readTranscript,
+  runDir, now = Date.now, readTranscriptFn = readTranscript, execFn = execFileSync,
+  occupancyFn = consultCloneOccupancy, inspectCloneFn = null, store,
 }) {
-  const slot = createConsultLineageStore(runDir);
-  const entries = await slot.listEntries();
   const items = [];
-  let keep = 0;
-  let reclaim = 0;
   const clock = now();
-  for (const { keyHash, entry } of entries.sort((a, b) => a.keyHash.localeCompare(b.keyHash))) {
-    const clonePath = entry.clone?.path ?? null;
-    // 只处置落在本仓 .wao-worktrees 下、名字确为谱系克隆形状的目录。
-    if (typeof clonePath !== "string" || !isValidConsultClonePath(clonePath, workspace)) {
-      continue;
-    }
-    const cloneName = clonePath.slice(join(resolve(workspace), ".wao-worktrees").length + 1);
-    const age = clock - entry.updatedAt;
-    const running = await seatStillRunning(entry.runId, runDir, readTranscriptFn);
-    const retired = entry.state === "retired";
-    if (!retired && (running || !Number.isFinite(age) || age < CONSULT_LINEAGE_REUSE_MAX_AGE_MS)) {
-      keep += 1;
-      items.push({
-        action: "keep",
-        keyHash,
-        clonePath,
-        cloneName,
-        cloneBranch: entry.clone?.branch ?? null,
-        cloneRunId: entry.clone?.runId ?? null,
-        rootConsultId: entry.rootConsultId,
-        runId: entry.runId,
-        lastUsedAt: entry.updatedAt,
-        reason: running ? "seat_running" : "recently_used",
-      });
-      continue;
-    }
-    reclaim += 1;
-    items.push({
-      action: "reclaim",
-      keyHash,
-      clonePath,
-      cloneName,
-      cloneBranch: entry.clone?.branch ?? null,
-      cloneRunId: entry.clone?.runId ?? null,
-      rootConsultId: entry.rootConsultId,
-      runId: entry.runId,
-      lastUsedAt: entry.updatedAt,
-      reason: retired ? "retired" : "idle",
-    });
+  const base = (extra) => ({
+    action: "keep", keyHash: null, branch: null, cloneName: null, clonePath: null, runId: null,
+    rootConsultId: null, workspace: null, lastUsedAt: null, orphan: false, dirty: false, ...extra,
+  });
+  const storeDir = join(resolve(runDir), CONSULT_LINEAGE_STORE_DIR);
+  const cloneRoot = join(storeDir, CLONES_SUBDIR);
+  if (!pathPresent(cloneRoot)) return { items, keep: 0, reclaim: 0 };
+  if (!isRealDir(storeDir) || !isRealDir(cloneRoot)) {
+    items.push(base({ clonePath: cloneRoot, reason: "clones_root_link" }));
+    return { items, keep: 1, reclaim: 0 };
   }
-  return { items, keep, reclaim };
+  let names = [];
+  try { names = readdirSync(cloneRoot).filter(isConsultLineageCloneName).sort(); } catch { names = []; }
+  const { entries: slots, complete } = await (store ?? createConsultLineageStore(runDir)).listEntries();
+  for (const name of names) {
+    const [, key16, branchText] = CLONE_NAME_RE.exec(name);
+    const branch = Number(branchText);
+    const clonePath = join(cloneRoot, name);
+    let hit = null;
+    for (const { keyHash, entry } of slots) {
+      if (!keyHash.startsWith(key16)) continue;
+      const gen = entry.branch === branch ? genOf(entry) : entry.prior.find((g) => g.branch === branch);
+      if (gen) { hit = { keyHash, entry, gen }; break; }
+    }
+    const keepItem = (reason, extra = {}) => items.push(base({ cloneName: name, clonePath, branch, reason, ...extra }));
+    if (!hit) {
+      if (!complete) { keepItem("slot_listing_incomplete", { orphan: true }); continue; }
+      const hint = slots.find((s) => s.keyHash.startsWith(key16))?.entry.workspace ?? null;
+      if (!proveConsultClone({ runDir, cloneName: name, expectedSource: hint, execFn }).ok) {
+        keepItem("clone_not_owned", { orphan: true });
+        continue;
+      }
+      if ((await occupancyFn(runDir, clonePath, readTranscriptFn)).occupied) { keepItem("orphan_in_use", { orphan: true }); continue; }
+      const insp = await inspectClone(inspectCloneFn, clonePath, null);
+      if (!insp.ok) { keepItem(insp.reason, { orphan: true }); continue; }
+      items.push(base({ action: "reclaim", cloneName: name, clonePath, branch, orphan: true, dirty: insp.needsBackup, reason: "unreferenced" }));
+      continue;
+    }
+    const { keyHash, entry, gen } = hit;
+    const common = {
+      keyHash, branch, cloneName: name, clonePath, rootConsultId: entry.rootConsultId, workspace: entry.workspace, runId: gen.runId,
+    };
+    if (!proveConsultClone({ runDir, cloneName: name, expectedSource: entry.workspace, execFn }).ok) {
+      items.push(base({ ...common, reason: "clone_not_owned" }));
+      continue;
+    }
+    let lastUsedAt = null;
+    if (gen.state !== "retired") {
+      const idle = await generationIdle(runDir, gen.runId, clock, readTranscriptFn);
+      lastUsedAt = idle.lastTs ?? null;
+      if (!idle.idle) { items.push(base({ ...common, lastUsedAt, reason: idle.reason })); continue; }
+    }
+    const insp = await inspectClone(inspectCloneFn, clonePath, gen.clone?.head ?? null);
+    if (!insp.ok) { items.push(base({ ...common, lastUsedAt, reason: insp.reason })); continue; }
+    items.push(base({
+      ...common, action: "reclaim", lastUsedAt, dirty: insp.needsBackup, reason: gen.state === "retired" ? "retired" : "idle",
+    }));
+  }
+  return {
+    items,
+    keep: items.filter((i) => i.action === "keep").length,
+    reclaim: items.filter((i) => i.action === "reclaim").length,
+  };
 }
 
 /**
- * apply 一条谱系克隆回收项：先在同一把槽锁下重新核对最后使用时间、认领状态与
- * 归属，把槽标为 retired 落盘，再删目录。删除失败保持 retired（下次计划重试）。
+ * apply 一条谱系克隆回收项。按克隆所属槽的锁（锁名只取槽键前 16 位，克隆名里就有——孤儿
+ * 克隆与认领是同一把锁）加锁，锁内：重新核对（这一代仍在槽里；孤儿则槽仍没列全或仍无人引用
+ * 且无人占用；24 小时与停止核验仍成立）→ 证明克隆身份（路径无链接、git 顶层/分支/origin 恰
+ * 一条）→ 树里有目录链接则拒删 → 克隆脏（含未跟踪），或 HEAD 不等于槽里记的上次检出 SHA，则先
+ * 经 beforeDelete 备份内容，备份不成就保留 → 槽标退役 → 删目录 → 以整个目标是否还在判定成败
+ * （只有 ENOENT 才算消失）。删除失败保持 retired（认领拒绝退役代；下次计划重试，无需再等
+ * 24 小时）。路径与分支只由 runDir + 名字推导，不信计划里的路径字段。
  *
  * @param {object} input
- * @param {string} input.runDir
- * @param {object} input.item planConsultLineageReclaim 的 reclaim 项
- * @param {number} [input.now]
- * @param {Function} [input.readTranscriptFn]
- * @param {Function} [input.removeFn] 测试缝（缺省 removeReadOnlyClone）
- * @returns {Promise<{outcome:"deleted"|"skipped"|"delete_failed", reason?:string}>}
+ * @param {{keyHash:string|null, cloneName:string, branch?:number, orphan?:boolean}} input.item
+ * @param {Function} input.inspectCloneFn 判脏/索引清点（见 inspectClone）；没给 = 判不了，保留
+ * @param {Function} [input.beforeDelete] ({clonePath, dirty:{staged,unstaged,untracked,ignored,headDrift}, recordedHead})
+ *   => Promise<{ok:true}|{skip:string, detail?:string}>
+ * @returns {Promise<{outcome:"deleted"|"skipped"|"delete_failed", reason?:string, detail?:string}>}
  */
 export async function applyConsultLineageReclaim({
   runDir, item, now = Date.now, readTranscriptFn = readTranscript,
-  removeFn = removeReadOnlyClone,
+  removeFn = removeReadOnlyClone, execFn = execFileSync, beforeDelete = null,
+  occupancyFn = consultCloneOccupancy, inspectCloneFn = null, store,
 }) {
-  if (!item || typeof item.keyHash !== "string" || typeof item.clonePath !== "string") {
-    return { outcome: "skipped", reason: "bad_item" };
-  }
-  const slot = createConsultLineageStore(runDir);
+  const m = typeof item?.cloneName === "string" ? CLONE_NAME_RE.exec(item.cloneName) : null;
+  const orphan = item?.orphan === true;
+  const keyOk = orphan
+    ? item.keyHash === null || item.keyHash === undefined
+    : /^[0-9a-f]{64}$/.test(String(item?.keyHash ?? "")) && item.keyHash.startsWith(m?.[1] ?? "-");
+  if (!m || !keyOk || (!orphan && item.branch !== Number(m[2]))) return { outcome: "skipped", reason: "bad_item" };
+  const name = item.cloneName;
+  const branch = Number(m[2]);
+  const slot = store ?? createConsultLineageStore(runDir);
   const clock = now();
-  let retired = null;
+  const patchGen = (entry, patch) => (entry.branch === branch
+    ? { ...entry, ...patch }
+    : { ...entry, prior: entry.prior.map((g) => (g.branch === branch ? { ...g, ...patch } : g)) });
+  const skip = (reason, detail) => ({ outcome: "skipped", reason, ...(detail ? { detail } : {}) });
   try {
-    retired = await withSlotLock(slot, item.keyHash, async () => {
-      const entry = await slot.readEntry(item.keyHash);
-      if (!entry || entry.damaged === true) return { skip: "slot_gone" };
-      if (entry.clone?.path !== item.clonePath) return { skip: "ownership_changed" };
-      const age = clock - entry.updatedAt;
-      if (entry.state !== "retired"
-        && (!Number.isFinite(age) || age < CONSULT_LINEAGE_REUSE_MAX_AGE_MS)) {
-        return { skip: "recently_used" };
+    return await withConsultSlotLock(slot, orphan ? m[1] : item.keyHash, async () => {
+      let entry = null;
+      let gen = null;
+      let hint = null;
+      if (orphan) {
+        // 孤儿：锁内重新读槽。没列全（目录读不出/有槽读不出）就不能说"没人引用"；列全了也不能有
+        // 槽引用它，并且没有活着的运行在用。
+        const listed = await slot.listEntries();
+        if (!listed.complete) return skip("slot_listing_incomplete");
+        for (const s of listed.entries) {
+          if (!s.keyHash.startsWith(m[1])) continue;
+          hint ??= s.entry.workspace;
+          if (s.entry.branch === branch || s.entry.prior.some((g) => g.branch === branch)) return skip("now_referenced");
+        }
+        const occ = await occupancyFn(runDir, join(resolve(runDir), CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR, name), readTranscriptFn);
+        if (occ.occupied) return skip("orphan_in_use", occ.why);
+      } else {
+        entry = await slot.readEntry(item.keyHash);
+        if (entry?.ioError) return skip("slot_io_error");
+        if (!entry || entry.damaged === true) return skip("slot_gone");
+        gen = entry.branch === branch ? genOf(entry) : entry.prior.find((g) => g.branch === branch);
+        if (!gen) return skip("ownership_changed");
+        hint = entry.workspace;
       }
-      if (await seatStillRunning(entry.runId, runDir, readTranscriptFn)) {
-        return { skip: "seat_running" };
+      const proven = proveConsultClone({ runDir, cloneName: name, expectedSource: hint, execFn });
+      if (!proven.ok) {
+        if (proven.reason !== "missing_clone") return skip("clone_not_owned", proven.why);
+        // 目录已经没了：没有要删的东西，只把槽里的记录收掉（不依赖源仓是否还在）。
+        if (!orphan) {
+          try {
+            await slot.writeEntry(item.keyHash, patchGen(entry, { state: "retired", clone: null }));
+          } catch {
+            return skip("slot_write_failed");
+          }
+        }
+        return skip("already_gone");
       }
-      await slot.writeEntry(item.keyHash, {
-        ...entry, state: "retired", updatedAt: clock, clone: entry.clone ?? null,
-      });
-      return { retiredEntry: { ...entry, state: "retired", updatedAt: clock } };
+      if (!orphan && gen.state !== "retired") {
+        const idle = await generationIdle(runDir, gen.runId, clock, readTranscriptFn);
+        if (!idle.idle) return skip(idle.reason);
+      }
+      if (findTreeLinkHazard(proven.path)) return skip("tree_contains_link");
+      const insp = await inspectClone(inspectCloneFn, proven.path, gen?.clone?.head ?? null);
+      if (!insp.ok) return skip(insp.reason);
+      if (insp.needsBackup) {
+        if (typeof beforeDelete !== "function") return skip("dirty_not_backed_up");
+        const saved = await beforeDelete({
+          clonePath: proven.path, dirty: { ...insp.dirty, headDrift: insp.headDrift }, recordedHead: gen?.clone?.head ?? null,
+        });
+        if (!saved || saved.ok !== true) return skip(saved?.skip ?? "dirty_backup_failed", saved?.detail);
+      }
+      if (!orphan) {
+        try {
+          await slot.writeEntry(item.keyHash, patchGen(entry, { state: "retired" }));
+        } catch {
+          return skip("slot_write_failed");
+        }
+      }
+      try { removeFn(proven.path); } catch { /* 以目标是否还在为准 */ }
+      if (pathPresent(proven.path)) return { outcome: "delete_failed" }; // 只有 ENOENT 才算消失
+      if (orphan) return { outcome: "deleted" };
+      try {
+        const after = await slot.readEntry(item.keyHash);
+        if (after?.damaged === true || after?.ioError === true) throw new Error("slot unreadable");
+        if (after) await slot.writeEntry(item.keyHash, patchGen(after, { state: "retired", clone: null }));
+      } catch {
+        // 目录已删净，只是槽里的记录没清掉：如实报告，不当成加锁失败。
+        return { outcome: "deleted", reason: "slot_clear_failed" };
+      }
+      return { outcome: "deleted" };
     });
-  } catch {
-    return { outcome: "skipped", reason: "slot_lock_failed" };
+  } catch (error) {
+    return skip(error instanceof ExclusiveLockTimeoutError ? "slot_lock_failed" : "apply_failed");
   }
-  if (retired?.skip) return { outcome: "skipped", reason: retired.skip };
-  try {
-    removeFn(item.clonePath);
-  } catch {
-    return { outcome: "delete_failed" };
-  }
-  // removeReadOnlyClone 不抛错也不返回结果：以目录是否仍在为准（同 removeWorktree
-  // 的"不抛错≠已删除"纪律），仍在 → delete_failed（槽保持 retired，可重试）。
-  if (cloneGitDirPresent(item.clonePath)) return { outcome: "delete_failed" };
-  return { outcome: "deleted" };
 }
 
-// ===== 会审席 runId（与 RunManager 同形；槽必须先知道本轮 runId） =====
+// ===== 会审席 runId（槽必须先知道本轮 runId） =====
 
-/**
- * 生成会审席 runId（形状与 RunManager/runDispatch 相同）。调用方把它交给
- * dispatchRun 的 runId 参数，先认领槽再派发。
- * @param {number} [now]
- * @param {Function} [suffixFn] 测试缝
- */
-export function generateConsultSeatRunId(now = Date.now, suffixFn) {
+/** 生成会审席 runId（形状与 RunManager/runDispatch 相同）。now = 毫秒时间戳，缺省取当前时间。 */
+export function generateConsultSeatRunId(now = Date.now(), suffixFn) {
   const stamp = new Date(now).toISOString().replace(/[-:.TZ]/g, "");
   const suffix = typeof suffixFn === "function" ? suffixFn() : randomBytes(4).toString("hex").slice(0, 6);
   return `run_${stamp}${suffix}`;
-}
-
-/** 槽位 token 校验（跨模块调用时的固定错误）。 */
-export function assertConsultSeatClaim(claim) {
-  if (!claim || typeof claim !== "object"
-    || typeof claim.keyHash !== "string" || claim.keyHash.length !== 64
-    || typeof claim.runId !== "string" || claim.runId.length === 0) {
-    throw new Error("consultLineage: invalid seat claim token");
-  }
-  return claim;
-}
-
-/** 目录/分支形状校验（回收项；损坏的计划项拒绝执行）。 */
-export function isValidConsultClonePath(clonePath, workspace) {
-  if (typeof clonePath !== "string" || typeof workspace !== "string") return false;
-  if (!isConsultLineageCloneName(basename(clonePath))) return false;
-  const root = join(resolve(workspace), ".wao-worktrees");
-  // Windows 盘符/大小写与分隔符写法不同仍是同一目录（与 proveWorkspace 相同的
-  // 平台大小写折叠纪律）；克隆必须是 .wao-worktrees 的直接子目录。
-  const fold = (x) => (process.platform === "win32" ? x.toLowerCase() : x);
-  return fold(dirname(clonePath)) === fold(root);
 }

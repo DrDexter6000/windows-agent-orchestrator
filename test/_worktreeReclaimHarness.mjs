@@ -5,11 +5,19 @@
 // runs/。
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { baseRepoFixture, copyGitRepo } from "./_gitRepoFixture.mjs";
+import {
+  attachConsultSeatClone,
+  consultLineageClonePath,
+  deriveConsultLineageKeyHash,
+  ensureConsultCloneRoot,
+  ensureConsultLineageClone,
+  resolveConsultSeatTurn,
+} from "../src/application/consultLineage.js";
 
 /** 远旧于任何新鲜阈的事件时间戳。 */
 export const OLD_TS = "2026-01-01T00:00:00.000Z";
@@ -303,4 +311,42 @@ export async function cleanupDir(dir) {
       await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
     }
   }
+}
+
+// ---------- 会审谱系克隆夹具（第 163 批 TD-371） ----------
+
+/**
+ * 真实谱系克隆 + 槽（认领 → 建克隆 → 登记）。克隆在 <runDir>/.consult-lineage/clones/ 下
+ * （WAO 自己的目录，不在任何源仓里）；计划/回收面要求克隆身份可证明（origin 是源仓、分支是
+ * 推导出的 WAO 分支）。sourceRoot 缺省 = 场景仓；可给链接工作树。
+ * 返回 {keyHash, clonePath, name, sourceRoot}。
+ */
+export async function seedLineageClone(s, { agentId = "seat_a", runId, sourceRoot } = {}) {
+  const source = sourceRoot ?? realpathSync(s.repo);
+  const material = {
+    rootConsultId: "consult_root_lineage", agentId, workspace: source,
+    laneFingerprint: "lane:0123456789abcdef", roleSha256: "none",
+  };
+  const keyHash = deriveConsultLineageKeyHash(material);
+  if (!ensureConsultCloneRoot(s.runDir).ok) throw new Error("clone root unusable");
+  const route = await resolveConsultSeatTurn({
+    runDir: s.runDir, ...material, seatAgentId: agentId, consultId: "consult_round_1", round: 1, runId, now: FIXED_NOW,
+  });
+  const targetSha = git(["rev-parse", "HEAD"], source);
+  const created = await ensureConsultLineageClone({
+    runDir: s.runDir, sourceRoot: source, keyHash, branch: 1, targetSha,
+  });
+  if (!created.ok) throw new Error(`lineage clone not created: ${JSON.stringify(created)}`);
+  await attachConsultSeatClone({ runDir: s.runDir, claim: route.claim, head: targetSha });
+  return { keyHash, clonePath: created.path, name: consultLineageClonePath({ runDir: s.runDir, keyHash, branch: 1 }).name, sourceRoot: source };
+}
+
+/** 谱系席位的转录：终态 + 停止核验都落在 endedAt（毫秒）；stopVerified:false / state:"running" 变体。 */
+export function lineageSeatEvents(endedAt, { state = "completed", stopVerified = true } = {}) {
+  const ts = new Date(endedAt).toISOString();
+  return [
+    { type: "session.created", backend: "codex", backendSessionId: "native-lineage", ts },
+    { type: "run.state_change", to: state, reason: "step", ts },
+    ...(stopVerified ? [{ type: "run.stop_verified", outcome: "verified", ts }] : []),
+  ];
 }

@@ -85,14 +85,13 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
-  realpathSync, rmdirSync, statSync, writeFileSync,
+  realpathSync, rmSync, rmdirSync, statSync, writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { gitChildEnv, isValidRunId } from "../delivery.js";
 import {
   isConsultLineageCloneName,
-  isValidConsultClonePath,
   planConsultLineageReclaim,
   applyConsultLineageReclaim,
 } from "./consultLineage.js";
@@ -423,6 +422,29 @@ export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } =
     untrackedIgnoredManifestSha256: sha256Hex(untrackedIgnoredManifest(treePath, records, nestedExcluded)),
     dirty: dirtyFlagsFromStatus(records),
   };
+}
+
+/**
+ * 会审谱系克隆的判脏：与通用回收同一套 TD-374 判据——索引标志清点（skip-worktree、
+ * assume-unchanged 等会把改动藏起来，清点不了就不判）+ computeTreeFingerprint 的 HEAD 与脏位。
+ * 注入给 consultLineage 的回收计划/apply（那边不另写判脏）。
+ * @param {string} clonePath
+ * @returns {Promise<{ok:true, head:string, dirty:object}|{ok:false, reason:"inventory_unreadable"|"dirty_unreadable"}>}
+ */
+export async function inspectLineageClone(clonePath) {
+  try {
+    if (indexInventoryUnreliable(gitReadOnly(["ls-files", "-v"], clonePath), gitReadOnly(["ls-files", "-s"], clonePath))) {
+      return { ok: false, reason: "inventory_unreadable" };
+    }
+  } catch {
+    return { ok: false, reason: "inventory_unreadable" };
+  }
+  try {
+    const fp = await computeTreeFingerprint(clonePath);
+    return { ok: true, head: fp.head, dirty: fp.dirty };
+  } catch {
+    return { ok: false, reason: "dirty_unreadable" };
+  }
 }
 
 /**
@@ -994,21 +1016,15 @@ export async function planWorktreeReclaim({
   const branches = [];
   for (const line of gitReadOnly(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/wao/"], repo.mainWorktreePath).split(/\r?\n/)) {
     const m = line.match(/^(\S+)\s+([0-9a-f]{40})$/);
-    // 第 163 批：会审谱系克隆的分支（wao/consult-<hex>-bN）不按 runId 面参与通用
-    // 分类——它由 lineageClones 面单独处置（24h 门槛 + 无在跑席位）。
-    if (m && !isConsultLineageCloneName(m[1].replace(/^wao\//, ""))) branches.push({ branch: m[1], tip: m[2] });
+    if (m) branches.push({ branch: m[1], tip: m[2] });
   }
   const branchByRunId = new Map(branches.map((b) => [b.branch.replace(/^wao\//, ""), b]));
 
-  // 第 163 批（TD-371）：会审谱系克隆的回收计划（独立判定：最后使用 > 24h 且
-  // 没有在跑的席位；apply 时在同一把槽锁下重新核对）。它的目录被从下面的通用
-  // 空壳面里摘出来——通用分类不认识这种保留工作树，绝不能按"无转录空壳"处置。
-  const lineagePlan = await planConsultLineageReclaim({
-    runDir: runDirAbs,
-    workspace: repo.mainWorktreePath,
-    now,
-  });
-  const lineageCloneNames = new Set(lineagePlan.items.map((i) => i.cloneName));
+  // 第 163 批（TD-371）：会审谱系克隆的回收计划。克隆放在 WAO 自己的目录
+  // （<runDir>/.consult-lineage/clones/），不在任何源仓的 .wao-worktrees 下，所以这里直接扫
+  // 那个目录——覆盖所有源根（主检出还是链接工作树都一样），与本次计划的源仓无关；最后使用
+  // 结束 > 24h 且席位终态、停止已核验才进回收项，apply 在同一把槽锁内重核并删除。
+  const lineagePlan = await planConsultLineageReclaim({ runDir: runDirAbs, now, inspectCloneFn: inspectLineageClone });
 
   // 普查：登记 worktree（登记路径的目录名即 runId 面）∪ 每个允许根下的空壳
   // 目录与未登记链接 ∪ wao/* 分支。raw 路径经 resolve 归一为原生分隔符——git
@@ -1038,8 +1054,6 @@ export async function planWorktreeReclaim({
   for (const e of worktreeEntries) addTreeCandidate(basename(e.raw), { kind: "registered", entry: e });
   const husks = [];
   const looseSymlinks = [];
-  // 名字像谱系克隆但槽里没有记录（或槽在别的运行目录）的目录：保留，不按空壳删。
-  const orphanLineageClones = [];
   for (const root of allowedRoots) {
     let names;
     try {
@@ -1075,12 +1089,6 @@ export async function planWorktreeReclaim({
         continue;
       }
       if (registeredReals.some((r) => samePath(r, real))) continue;
-      if (isConsultLineageCloneName(ent.name)) {
-        if (!lineageCloneNames.has(ent.name)) {
-          orphanLineageClones.push({ name: ent.name, path: p, real });
-        }
-        continue; // 谱系克隆（有槽/无槽）都不进通用空壳分类
-      }
       husks.push({ name: ent.name, path: p, real });
     }
   }
@@ -1682,23 +1690,9 @@ export async function planWorktreeReclaim({
     byCategory[cat] = (byCategory[cat] ?? 0) + 1;
   }
 
-  // 第 163 批：谱系克隆面（与 items 并列，互不混放）。孤儿目录（名字像谱系克隆
-  // 但本运行目录没有对应槽）一律保留——不认识的东西不删。
-  const lineageClones = [
-    ...lineagePlan.items,
-    ...orphanLineageClones.map((h) => ({
-      action: "keep",
-      keyHash: null,
-      clonePath: h.path,
-      cloneName: h.name,
-      cloneBranch: null,
-      cloneRunId: null,
-      rootConsultId: null,
-      runId: null,
-      lastUsedAt: null,
-      reason: "slot_missing",
-    })),
-  ];
+  // 第 163 批：谱系克隆面（与 items 并列，互不混放）。身份证明不过、联接点根一律保留——
+  // 不认识的东西不删；槽不再引用且没有活着运行的孤儿克隆进回收项。
+  const lineageClones = lineagePlan.items;
   const lineageCounts = {
     keep: lineageClones.filter((i) => i.action === "keep").length,
     reclaim: lineageClones.filter((i) => i.action === "reclaim").length,
@@ -2446,10 +2440,14 @@ export async function applyWorktreeReclaim({
     : [];
   const lineageReclaimItems = lineageItems.filter((i) => i.action === "reclaim");
   const lineageKeepItems = lineageItems.filter((i) => i.action !== "reclaim");
+  // 谱系克隆的目标路径只由计划里的 runDir + 克隆名推导（名字过形状门），不取计划里的路径字段。
+  const lineageTargetOf = (i) => (isConsultLineageCloneName(i.cloneName)
+    ? join(planRunDir, ".consult-lineage", "clones", i.cloneName)
+    : null);
   const targets = [
     ...treeItems.map((i) => i.treePath),
     ...huskItems.map((i) => i.treePath),
-    ...lineageReclaimItems.map((i) => i.clonePath),
+    ...lineageReclaimItems.map(lineageTargetOf).filter((p) => p !== null),
   ];
 
   const stamp = new Date(now());
@@ -2897,26 +2895,76 @@ export async function applyWorktreeReclaim({
 
     // ── 第 163 批：会审谱系克隆（先在同一把槽锁下重新核对最后使用时间/认领
     // 状态/归属，把槽标为退役，再删目录；删除失败保持 retired，下次计划重试）。──
-    for (const item of lineageReclaimItems) {
-      if (!/^[0-9a-f]{64}$/.test(String(item.keyHash ?? ""))
-        || !isValidConsultClonePath(item.clonePath, plan.repo.mainWorktreePath)) {
-        results.push({
-          runId: item.runId ?? null, action: "remove_lineage_clone", outcome: "skipped",
-          reason: "bad_item", clonePath: item.clonePath ?? null,
+    // 克隆里有未保存内容（已跟踪改动 / 未跟踪文件）时，删之前先按 TD-374 的做法备份进本次
+    // 记录的 dirty/（同一个 backupDirtyTree、同一个保全目录）；备份不成这棵克隆就不删。
+    // 克隆 HEAD 已不是槽里记的上次检出 SHA（有人在克隆里提交过）：工作区干净也算"被动过"，
+    // 先把"记录 SHA 之后的提交"存成 <key>.bundle（同一个 dirty/ 目录），再走同一条备份。
+    const lineageBackup = async ({ clonePath, dirty, recordedHead = null }) => {
+      const key = basename(clonePath).replace(/[^A-Za-z0-9._-]/g, "_");
+      let dirtyDir;
+      try {
+        dirtyDir = join(claimPreserveDir(), "dirty");
+        mkdirSync(dirtyDir, { recursive: true });
+        const dirtySt = lstatSync(dirtyDir);
+        if (dirtySt.isSymbolicLink() || !dirtySt.isDirectory()) throw new Error("dirty/ 不是真目录");
+        if (isAbnormalBackupSegment(key)) throw new Error("克隆名清洗后是异常路径段");
+        const raw = execFileSync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"], {
+          cwd: clonePath, env: gitChildEnv(), windowsHide: true, maxBuffer: 64 * 1024 * 1024,
         });
-        continue;
+        const snapPath = join(dirtyDir, `${key}.status.txt`);
+        writeFileSync(snapPath, raw, { flag: "wx" });
+        dirtySnapshots.push(snapPath);
+      } catch {
+        return { skip: "dirty_snapshot_failed" };
       }
-      const r = await applyConsultLineageReclaim({
-        runDir: planRunDir,
-        item,
-        now,
-      });
+      if (dirty?.headDrift === true && typeof recordedHead === "string") {
+        // 记录 SHA 之后新增的提交（提交后又 revert 的也算：内容与记录一致，判脏备份是空的，提交会随
+        // 目录一起丢）整个存成 bundle，并立刻 verify；任何一步失败就保留克隆。HEAD 落在记录 SHA
+        // 之前或相同（没有新增提交）就没有东西要存。
+        const gitIn = (args) => execFileSync("git", args, {
+          cwd: clonePath, env: gitChildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+        });
+        try {
+          if (Number(gitIn(["rev-list", "--count", `${recordedHead}..HEAD`]).toString().trim()) > 0) {
+            const bundlePath = join(dirtyDir, `${key}.bundle`);
+            if (existsSync(bundlePath)) return { skip: "dirty_backup_failed", detail: "bundle_exists" };
+            gitIn(["bundle", "create", bundlePath, `${recordedHead}..HEAD`]);
+            dirtySnapshots.push(bundlePath);
+            gitIn(["bundle", "verify", bundlePath]);
+            if (statSync(bundlePath).size > dirtyBackupMaxBytes) {
+              rmSync(bundlePath, { force: true });
+              return { skip: "dirty_backup_too_large", detail: `limit ${dirtyBackupMaxBytes} bytes` };
+            }
+          }
+        } catch {
+          return { skip: "dirty_backup_failed", detail: "head_bundle" };
+        }
+      }
+      let backup;
+      try {
+        backup = backupDirtyTree(clonePath, dirtyDir, key, dirtyBackupMaxBytes, dirty, backupGitExec);
+      } catch (error) {
+        return { skip: "dirty_backup_failed", ...(error?.code ? { detail: String(error.code) } : {}) };
+      }
+      if (backup.tooLarge) return { skip: "dirty_backup_too_large", detail: `limit ${dirtyBackupMaxBytes} bytes` };
+      const { tooLarge, ...saved } = backup;
+      dirtyBackups.push({ runId: key, ...saved });
+      return { ok: true };
+    };
+    for (const item of lineageReclaimItems) {
+      const target = lineageTargetOf(item);
+      const r = target === null
+        ? { outcome: "skipped", reason: "bad_item" }
+        : await applyConsultLineageReclaim({
+          runDir: planRunDir, item, now, beforeDelete: lineageBackup, inspectCloneFn: inspectLineageClone,
+        });
       results.push({
         runId: item.runId ?? null,
         action: "remove_lineage_clone",
         outcome: r.outcome === "deleted" ? "removed" : r.outcome,
         ...(r.reason ? { reason: r.reason } : {}),
-        clonePath: item.clonePath,
+        ...(r.detail ? { detail: r.detail } : {}),
+        clonePath: target,
       });
     }
     for (const item of lineageKeepItems) {

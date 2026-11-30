@@ -52,6 +52,8 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 清退范围：主检出与每个经核验的关联工作树（在册、同 common git dir、目录在、路径无链接/junction）下各自的 `.wao-worktrees/` 一级 `<runId>` 子目录；嵌套项在计划里记范围证明（父树、common git dir、目标真实路径）。
 
+会审谱系克隆（`<run-dir>/.consult-lineage/clones/consult-<key16>-b<代数>`）不在任何源仓里，计划直接扫这个目录，单列 `lineageClones`；计划文本在 apply 之前就列出回收项（名字、原因、最后使用、源仓、脏克隆提示）与计数。回收项：席位终态、停止已核验、最后一次使用结束超过 24 小时的克隆（原因 `idle`），已退役的代（`retired`），槽不再引用且没有活着运行在用的孤儿克隆（`unreferenced`）。保留：`seat_running`（含终态已落盘但停止未核验）、`recently_used`、`seat_unknown`、`clone_not_owned`（路径有链接，或顶层/分支/`origin` 对不上）、`orphan_in_use`、`slot_listing_incomplete`（槽没读全，不判孤儿）、`inventory_unreadable` / `dirty_unreadable`（判不了脏）、`clones_root_link`。apply 在与认领同一把槽锁内（孤儿按克隆名里的 key16 取同一把，锁内重读槽）重核、再证明克隆身份；树里有目录链接拒删（`tree_contains_link`）；克隆脏（已跟踪改动或未跟踪文件），或 HEAD 不等于槽里记的 SHA（被动过，其后的提交另存 `.bundle`），先按通用回收同一套判脏与备份（TD-374）存进记录的 `dirty/`，备份不成就保留（`dirty_backup_failed` / `dirty_backup_too_large` / `dirty_snapshot_failed`）；然后标退役再删，以整个目录是否还在判成败。结果：`removed`（目录已删而槽记录没清掉时带 `slot_clear_failed`，如实报告）、`delete_failed`、`skipped`（`slot_gone`、`ownership_changed`、`already_gone`、`slot_write_failed`、`slot_io_error`、`slot_lock_failed`、`bad_item`、`dirty_not_backed_up` 等）。契约见 `docs/02-architecture.md` §4.10，用法见 `docs/usage/consult.md`。
+
 一律保留的形态（闭集，见计划与命令输出）：事实读不出或身份无法唯一判定；范围外路径（源工作树、关联工作树本身、符号链接/junction、外仓 worktree）；运行中（非终态/近期 worker 或 WAO 事件/新鲜心跳；Lead 的裁决、谱系关闭与收集不算）；交付未收口；复用线系未闭合；未裁决（已打包未决——已被取代的祖先除外——或树脏）；头指针漂移；嵌套保留；只读 run 留下的私有克隆（`private_clone`）。已并入 main 的分支不做引用检查（提交仍从 main 可达）。已裁决或线系已关的脏树删前存补丁与未忽略新文件的副本（记录的 `dirty/`），被忽略的文件不存，计划仍标"删除即丢弃未提交内容"；备份失败、超 256 MiB、树里有目录链接时保留。runs/ 转录不动——清扫走上方 prune --archive 通道，两套清退互不越界。
 
 ## 后台运行的托管

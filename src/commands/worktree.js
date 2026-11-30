@@ -149,6 +149,20 @@ async function worktreeReclaimCommand(rest, config) {
   console.log(`  普查：worktrees ${plan.counts.worktrees}，wao/* 分支 ${plan.counts.waoBranches}；保留 ${kept}，回收 ${byCategory.reclaim ?? 0}`);
   const summary = Object.entries(byCategory).filter(([, v]) => v > 0).map(([c, v]) => `${c}=${v}`).join(" ");
   console.log(`  分类计数（按 runId，含无独立条目的共享成员）：${summary}`);
+  // 会审谱系克隆（TD-371）在 run-dir 自己的 .consult-lineage/clones/ 下、不在任何源仓里，计划
+  // 单列一面；apply 照这里的清单处置——所以回收项和计数要在 apply 之前就列出来。
+  const lineage = plan.lineageClones ?? [];
+  if (lineage.length > 0) {
+    const counts = plan.counts.lineageClones ?? { keep: 0, reclaim: 0 };
+    console.log(`  会审谱系克隆（run-dir 下 .consult-lineage/clones，覆盖所有源仓）：回收 ${counts.reclaim}，保留 ${counts.keep}`);
+    for (const c of lineage.filter((i) => i.action === "reclaim")) {
+      const last = Number.isFinite(c.lastUsedAt) ? new Date(c.lastUsedAt).toISOString() : "无";
+      console.log(
+        `  回收谱系克隆 ${c.cloneName}  原因=${c.reason}  最后使用=${last}  源仓=${c.workspace ?? "无"}`
+        + (c.dirty ? "  脏克隆：删除前先把未保存内容备份进记录的 dirty/" : ""),
+      );
+    }
+  }
   // B92（第 133 批修订）：分类计数只显示 running=N，看不出里面有多少是"近期有
   // 计入活动"的保留项——它们不是回收不了，只是要等静默窗过去。近期活动不含
   // Lead 的记账事件（裁决、谱系关闭、收集等，见 worktreeReclaim 的

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { backendFor } from "../../src/backends/factory.js";
 import { CodexStreamParser } from "../../src/backends/parsers/codex.js";
+import { ClaudeStreamParser } from "../../src/backends/parsers/claudeCode.js";
 
 // provider 会话复用接线（2026-09-21，ADR-0031 §3.6 形状的运行期自产 id 变体）。
 // 上游事实（直跑实测）：`codex exec resume <thread_id>` 能跨 run 携带上下文，
@@ -142,4 +143,56 @@ test("第 163 批：deepseek-acp / zcode 声明 supportsSessionReuse 且拒占�
   // ACP 的 resume 通道是 session/resume {sessionId, cwd}；wire 面由
   // test/backends/deepSeekAcp.test.js「§3.6 resume」与第 163 批用例逐字钉住，
   // 本文件只钉共享路由面（mode 不选后端通道）。
+});
+
+// ===== 第 163 批（TD-371）：会审谱系续接的"后端确认" =====
+//
+// claude-code 的 provider 会话 id 平时不进转录（原始 session_id 不落盘）。会审谱系续接
+// 要证明"后端接回了同一会话"：解析器拿到派发给 CLI 的那个 UUID，只在 init 帧的
+// session_id **恰好等于它**时才记为会话 id（核对 UUID，而不是只看启动参数）。
+
+test("会审谱系 claude 解析器核对 UUID：init 的 session_id 等于派发 UUID 才捕获；不等/没给期望值都不捕获", () => {
+  const uuid = "123e4567-e89b-42d3-a456-426614174000";
+  const init = (sessionId) => `${JSON.stringify({ type: "system", subtype: "init", session_id: sessionId })}\n`;
+  const capture = (opts, sessionId) => {
+    const parser = new ClaudeStreamParser(opts);
+    const events = parser.feed(init(sessionId));
+    assert.equal(events.length, 1, "init 仍只产生一条运行时活动事件（事件流不变）");
+    return parser.sessionId();
+  };
+  assert.equal(capture({ expectedSessionId: uuid }, uuid), uuid, "后端报的就是派发的 UUID → 确认");
+  assert.equal(capture({ expectedSessionId: uuid }, "someone-else"), null, "另一个会话 id → 不捕获（原始 id 不落盘）");
+  assert.equal(capture({ expectedSessionId: uuid }, undefined), null, "没报 → 不捕获");
+  assert.equal(capture(undefined, uuid), null, "没有期望值（非会审路由）→ 与改前逐字节相同，不捕获");
+});
+
+test("会审谱系 ProcessBackend：只有 consult_lineage 路由才把 opaqueUuid 交给解析器；claude spawn 句柄据此暴露 providerSessionId", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { ClaudeCodeBackend } = await import("../../src/backends/claudeCode.js");
+  const uuid = "123e4567-e89b-42d3-a456-426614174001";
+  const run = async (sessionReuse) => {
+    const spawnFn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = { on() {}, end() {} };
+      child.pid = 4321;
+      setImmediate(() => {
+        child.emit("spawn");
+        child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "system", subtype: "init", session_id: uuid })}\n`, "utf8"));
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const backend = new ClaudeCodeBackend({ spawnFn });
+    const handle = await backend.spawn(
+      { backend: "claude-code", binary: "fake-claude", cwd: process.cwd(), model: { id: "m" } },
+      { prompt: "p", resolvedCredentials: { CLAUDE_CODE_OAUTH_TOKEN: "tok" }, ...(sessionReuse ? { sessionReuse } : {}) },
+    );
+    for await (const _event of handle.events()) { /* 把流读完 */ }
+    return typeof handle.providerSessionId === "function" ? handle.providerSessionId() : undefined;
+  };
+  assert.equal(await run({ mode: "consult_lineage", opaqueUuid: uuid, turn: "first" }), uuid);
+  assert.equal(await run({ mode: "lead_workspace", opaqueUuid: uuid, turn: "first" }), null, "别的路由不核对、不捕获");
+  assert.equal(await run(null), undefined, "非复用 run 不暴露读取器");
 });

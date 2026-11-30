@@ -601,6 +601,10 @@ test("MRC-D1: mode mutual exclusion + seat refusals + 0051 paging refusals name 
       const both = await callConsult(client, { consultId: "consult_20260101000000000aaaaaa", brief: "x", seats: ["seat_a"] });
       assert.equal(both.res.isError, true);
       assert.match(errText(both.res), /exactly one mode/);
+      // 第 163 批：fresh 也是创建字段——读取请求带它要被拒绝，不是被接受后忽略。
+      const readWithFresh = await callConsult(client, { consultId: "consult_20260101000000000aaaaaa", fresh: true });
+      assert.equal(readWithFresh.res.isError, true);
+      assert.match(errText(readWithFresh.res), /exactly one mode/);
       // brief 缺 seats / seats 缺 brief。
       const noSeats = await callConsult(client, { brief: "x" });
       assert.equal(noSeats.res.isError, true);
@@ -1743,6 +1747,9 @@ test("第 163 批 MRC-L1: create 模式透传 fresh（省略时不多键）与 e
       assert.equal(Object.hasOwn(captured, "fresh"), false, "省略 fresh = 入参不多键");
       assert.equal(String(captured.workspaceRoot).replace(/\\/g, "/"), String(dir).replace(/\\/g, "/"),
         "expectedWorkspaceRoot 作为会审目标根交给 service");
+      // 入口证明一次：根与此刻 HEAD 原样交给 service（service 不再证明第二遍）。
+      assert.equal(String(captured.provenWorkspace.root).replace(/\\/g, "/"), String(dir).replace(/\\/g, "/"));
+      assert.match(captured.provenWorkspace.gitHead, /^[0-9a-f]{40}([0-9a-f]{24})?$/);
     } finally {
       await base.client.close();
       await base.server.close();
@@ -1766,7 +1773,7 @@ test("第 163 批 MRC-L1: create 模式透传 fresh（省略时不多键）与 e
   }
 });
 
-test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff/providerSessionRelation；读取模式回放 resumedFrom", async () => {
+test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff；读取模式用同一个投影从转录重算 resumedFrom（后端确认才有），不回放手写事实", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-l2-"));
   try {
     makeGitRepo(dir);
@@ -1782,37 +1789,44 @@ test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff/providerS
       const receipt = created.res.structuredContent;
       assert.match(receipt.targetSha, /^[0-9a-f]{40}([0-9a-f]{24})?$/, "回执写本轮冻结的目标 SHA");
       for (const seat of receipt.seats) {
-        assert.equal(seat.providerSessionRelation, "fresh", "首轮：没有续接");
-        assert.equal(seat.providerSessionRelation, "fresh");
-        assert.ok(seat.resumeOff && typeof seat.resumeOff.reason === "string", "新开会话带 resumeOff.reason");
+        // 以启动事实为准：waitMs:0 的创建回执里席位刚派发，转录里还没有 provider 会话 → unknown
+        // （意图是新开，事实还没落盘；落盘后重读才是 fresh）。
+        assert.equal(seat.providerSessionRelation, "unknown", "首轮刚派发：启动事实还没落盘");
+        assert.deepEqual(seat.resumeOff, { reason: "no_parent_round" }, "新开会话带 resumeOff.reason");
         assert.equal(Object.hasOwn(seat, "resumedFrom"), false, "没续接就不写 resumedFrom");
       }
     } finally {
       await client.close();
       await server.close();
     }
-    // 读取模式：组记录里写下的续接事实经回执回放（不重算、不抹成 unknown）。
+
+    // 读取模式：记录只写"请求过续接（resumeParent）"，确认与否由转录决定——
+    // 同一个 provider 会话 → resumedFrom；换了别的会话 → resumeOff（闭集原因）。
+    const parent = { runId: "run_parent_round", consultId: "consult_20261129160000000parent", round: 1 };
+    const sessionEvents = (runId, sessionId) => [
+      { type: "session.created", runId, backend: "codex", backendSessionId: sessionId, seq: 1 },
+      { type: "run.state_change", to: "completed", runId, seq: 2 },
+      { type: "run.stop_verified", runId, outcome: "verified", seq: 3 },
+    ];
+    writeTranscript(runDir, parent.runId, sessionEvents(parent.runId, "native-shared"));
+    writeTranscript(runDir, "run_resume_confirmed", sessionEvents("run_resume_confirmed", "native-shared"));
+    writeTranscript(runDir, "run_resume_switched", sessionEvents("run_resume_switched", "native-other"));
     const consultId = "consult_20261129170000000lineage";
     mkdirSync(consultsDir, { recursive: true });
+    const recordSeat = (agentId, runId) => ({
+      agentId, runId, runState: "completed", formatState: "structured", route: "resumed", resumeParent: parent,
+    });
     writeFileSync(join(consultsDir, `${consultId}.json`), JSON.stringify({
       consultId,
       createdAt: "2026-11-29T17:00:00.000Z",
       round: 2,
-      follows: "consult_20261129160000000parent",
+      follows: parent.consultId,
       targetSha: "a".repeat(40),
       brief: { path: null, sha256: "b".repeat(64) },
       budgetMs: 0,
       elapsedMs: 1,
       questions: [{ q: 1, heading: "Q1 可行吗" }],
-      seats: [{
-        agentId: "seat_a",
-        runId: "run_recorded_resume",
-        runState: "completed",
-        formatState: "structured",
-        route: "resumed",
-        resumedFrom: { runId: "run_parent_round", consultId: "consult_20261129160000000parent", round: 1 },
-        providerSessionRelation: "resumed_own",
-      }],
+      seats: [recordSeat("seat_a", "run_resume_confirmed"), recordSeat("seat_b", "run_resume_switched")],
       fieldDiff: [],
     }, null, 2), "utf8");
     const read = await buildConsultClient({ dir, registryPath, runDir, consultsDir });
@@ -1822,11 +1836,14 @@ test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff/providerS
       const view = res.res.structuredContent;
       assert.equal(view.view, "receipt");
       assert.equal(view.targetSha, "a".repeat(40), "记录里的 targetSha 回放");
-      const seat = view.seats.find((s) => s.agentId === "seat_a");
-      assert.deepEqual(seat.resumedFrom, {
-        runId: "run_parent_round", consultId: "consult_20261129160000000parent", round: 1,
-      }, "resumedFrom 只在记录写了才有（回放同一份事实）");
-      assert.equal(seat.providerSessionRelation, "resumed_own", "providerSessionRelation 按记录回放");
+      const confirmed = view.seats.find((x) => x.agentId === "seat_a");
+      assert.deepEqual(confirmed.resumedFrom, parent, "后端确认接回同一会话 → resumedFrom");
+      assert.equal(Object.hasOwn(confirmed, "resumeOff"), false, "二选一");
+      assert.equal(confirmed.providerSessionRelation, "resumed_own");
+      const switched = view.seats.find((x) => x.agentId === "seat_b");
+      assert.equal(Object.hasOwn(switched, "resumedFrom"), false, "会话换了 → 不写 resumedFrom");
+      assert.deepEqual(switched.resumeOff, { reason: "resume_unconfirmed" }, "原因取闭集（schema 直接复用同一闭集）");
+      assert.equal(switched.providerSessionRelation, "unknown");
     } finally {
       await read.client.close();
       await read.server.close();

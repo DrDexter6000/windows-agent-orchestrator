@@ -855,6 +855,34 @@ export function resolvePriorProviderSessionIdFromEvents(events, priorRunId) {
 }
 
 /**
+ * 第 163 批：把 resolvePriorProviderSessionIdFromEvents 的三种结局分开报，供会审谱系
+ * 区分"明确没有绑定"（开新会话）与"绑定损坏/冲突"（不确定，不自动重发）：
+ *   {kind:"bound", id, placeholder} —— 读到会话 id；placeholder=true 表示它只是进程
+ *                          占位（proc_<pid>），能否拿它续接由 backend 钩子判定
+ *   {kind:"absent"}      —— 明确缺失（无绑定 session.created / id 空 / 非字符串）
+ *   {kind:"damaged"}     —— 绑定事实损坏、重复、与原 spawn 身份冲突；只有旧式
+ *                          session.created 时，两个以上互不相同的非占位 id 也算冲突
+ *                          （不按"最后一条"取值）
+ * 只读，不抛错。
+ */
+export function classifyProviderSessionBinding(events, runId) {
+  try {
+    if (Array.isArray(events) && !events.some((e) => e && e.type === PROVIDER_SESSION_BOUND_EVENT)) {
+      const ids = new Set(events
+        .filter((e) => e && e.type === "session.created" && e.runId === runId
+          && typeof e.backendSessionId === "string" && e.backendSessionId.length > 0
+          && !PROCESS_PLACEHOLDER_SESSION_ID_RE.test(e.backendSessionId))
+        .map((e) => e.backendSessionId));
+      if (ids.size > 1) return { kind: "damaged" };
+    }
+    const id = resolvePriorProviderSessionIdFromEvents(events, runId);
+    return { kind: "bound", id, placeholder: PROCESS_PLACEHOLDER_SESSION_ID_RE.test(id) };
+  } catch (error) {
+    return { kind: error?.message === PROVIDER_SESSION_BOUND_DAMAGED_TEXT ? "damaged" : "absent" };
+  }
+}
+
+/**
  * Recover the PRIOR run's provider session id from the transcript SSOT at
  * runner time (ADR-0031 §3.6 association, R2). The resume envelope carries only
  * the prior WAO runId; this bound reader turns that handle back into the
