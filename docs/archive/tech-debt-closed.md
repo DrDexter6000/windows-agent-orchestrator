@@ -205,3 +205,5 @@
 | TD-377 | settle 与续跑之间有并发窗口：续跑先起进程后追加 `run.rerun`，`--apply` 只核对 `expectedLastSeq`，落在两步之间的结算会把已活的 runner 判终态 | 第 162b 批（决定 0139）：续跑起进程前以 `resume_claimed` 带 `expectedLastSeq` 认领，冲突不写 `run.error`；`run.rerun` 未终态才写、被拒则停新进程并核验；stop 锁内 `targetSinceSeq`；repackage 遇续跑过的运行判不合格 |
 | TD-393 | 11-29 巡检三项升级建议等 Owner 定：claude-code 2.1.330→2.1.332、codex 0.171.0→0.172.0、kimi 2.7.2→2.8.1，Lead 均建议暂缓 | Owner 2026-11-29 原话"允许暂缓"：三项都维持现版本，下次巡检再看 |
 | TD-371 | 会审席位不能续接自己上一轮的会话：续接只认带交付的运行，多轮讨论只能重开一场、附上一轮答复 | 第 163 批（决定 0140）：带 `--follows` 的会审每席默认续接同名席位的 provider 会话；谱系槽 + WAO 目录里的私有克隆 + 命名管道槽锁；四车道真实两轮冒烟通过 |
+| TD-139 | MCP 的 run_status 只返回 lastActivity.kind，不含活动摘要文本 | 第 164 批（决定 0141）：`run_status` 与 `wao status` 带 `activitySummary`，按 run_activity 同一脱敏口径放开命令片段与相对路径，绝对路径折叠 |
+| TD-395 | 运行中 Lead 看不到苗头：后台等待只在收口时退出 | 第 164 批（决定 0141）：等待默认每 30 分钟叫醒 Lead 并带摘要，只读写入与范围外写入（git 忽略不算）也提前叫醒，退出码 6；"命令重复"计数经 916 次真实运行回放证明分不出打转，未采用 |
