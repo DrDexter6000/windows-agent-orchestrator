@@ -820,7 +820,7 @@ test("tier-1 四大文档保持在 byte cap 内（usage.md 帽盖整本手册）
     // 架构 132700 → 136000，整本手册 226200 → 231900。
     "docs/02-architecture.md": 128000, // 2026-12-01 第 166 批瘦身后调低（原 136000，当时约 124.7 KB；留约 2.6% 余量）
     "docs/roadmap.md": 3000,          // 精简为里程碑表后 1835；全文快照在 docs/archive/roadmap-2026-10-14.md
-    "docs/usage.md": 231900,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-11-29 抬约 2.5%
+    "docs/usage.md": 235500,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-12-01 Owner 批准临时抬到 235500（第 169 批把认证 runbook 的派发规则搬回派发页，runbook 减 14.7 KB），文档重审 D3 落地时降回 231900 以下
     "docs/troubleshooting.md": 56300, // 125b 瘦身至 55201 B（删重复、契约段收指针），上限留约 2%
   };
   for (const [rel, cap] of Object.entries(caps)) {
@@ -925,23 +925,23 @@ test("src/、scripts/、docs/usage/ 与 SKILL.md 的每处 wao manual 指针都�
 });
 
 test("run_continue 拒绝原因全集只在生成层：派发页不复抄，只解释个别码", () => {
+  // 全集由生成层承载（docs/surface/mcp-tools.md 从代码生成，新鲜度由 docsSurface 守卫）。
+  // 派发页可以解释若干个码；提到闭集过半就算复抄全集。
   const section = dispatchSection("MCP `run_continue`");
-  const listed = CONTINUE_REJECTION_REASONS.filter((code) => section.includes(`\`${code}\``));
-  assert.ok(listed.length <= 6, `派发页 run_continue 节复抄了 ${listed.length} 个拒绝原因；全集见生成层，页内只解释易误读的码`);
-  const surface = read("docs/surface/mcp-tools.md");
-  for (const code of CONTINUE_REJECTION_REASONS) assert.ok(surface.includes(code), `生成层缺拒绝原因 ${code}`);
+  const listed = CONTINUE_REJECTION_REASONS.filter((code) => mentionsCode(section, code));
+  assert.ok(listed.length * 2 <= CONTINUE_REJECTION_REASONS.length,
+    `派发页 run_continue 节提到 ${listed.length}/${CONTINUE_REJECTION_REASONS.length} 个拒绝原因，像是复抄全集；全集见生成层`);
   assert.ok(section.includes("全集见生成层"), "派发页须指向生成层的全集");
-});
-test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
-  const line = read("docs/usage/dispatch.md").split("\n").find((l) => l.startsWith("续谱根（delivery-only"));
+});test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
+  const page = read("docs/usage/dispatch.md");
+  const listed = CONTINUABLE_OFF_REASONS.filter((code) => mentionsCode(page, code));
+  assert.ok(listed.length * 2 < CONTINUABLE_OFF_REASONS.length,
+    `派发页提到 ${listed.length}/${CONTINUABLE_OFF_REASONS.length} 个 continuableOff 原因，像是复抄全集；全集见生成层`);
+  const line = page.split("\n").find((l) => l.startsWith("续谱根（delivery-only"));
   assert.ok(line, "docs/usage/dispatch.md 缺续谱根段");
-  const listed = CONTINUABLE_OFF_REASONS.filter((code) => code !== "override" && line.includes(`\`${code}\``));
-  assert.deepEqual(listed, [], "续谱根段不得复抄 continuableOff 闭集（全集见生成层）");
-  assert.ok(line.includes("`foreground`"), "CLI 前台独有的 foreground 不在 MCP 生成层，须留在派发页");
-  const surface = read("docs/surface/mcp-tools.md");
-  for (const code of CONTINUABLE_OFF_REASONS) assert.ok(surface.includes(code), `生成层缺 continuableOff 原因 ${code}`);
-});
-test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {
+  assert.ok(line.includes("闭集见生成层") && line.includes("`foreground`"),
+    "续谱根段须指向生成层的全集，并记下 MCP 生成层没有的 CLI 前台 foreground");
+});test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {
   const host = read("docs/usage/host.md");
   // 批 119：绑定状态/会话选择工具已真删除——绑定事实由 lead_preflight.workspace
   // 承载（workspaceRoot/source/unboundReason），host 页必须写清。
@@ -3160,23 +3160,43 @@ test("ADR 0023: team-roles.md 与 onboarding 的会审旧姿态句不复现", ()
 // （缺一处即"代码有、文档漂"，正是本文件存在的意义）。
 // ---------------------------------------------------------------------------
 
-/** 派发页某个 `## ` 节（按标题前缀，唯一）到下一个 `## ` 之前的正文。 */
-function dispatchSection(headingPrefix) {
-  const page = read("docs/usage/dispatch.md");
-  const start = page.indexOf(`\n## ${headingPrefix}`);
-  assert.ok(start !== -1 && page.indexOf(`\n## ${headingPrefix}`, start + 1) === -1,
-    `docs/usage/dispatch.md 须有唯一的「${headingPrefix}」节`);
-  const end = page.indexOf("\n## ", start + 1);
-  return page.slice(start, end === -1 ? page.length : end);
+/** 派发页按行切节：只认围栏外、行首的 `## ` 标题（围栏判定同手册解析器）。 */
+function dispatchLines() {
+  const lines = read("docs/usage/dispatch.md").split("\n");
+  let fence = null;
+  return lines.map((line) => {
+    const marker = line.match(/^(`{3,}|~{3,})/);
+    const inFence = fence !== null;
+    if (marker) {
+      if (fence === null) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && line.trim() === marker[1]) fence = null;
+    }
+    return { line, heading: !inFence && !marker && line.startsWith("## ") };
+  });
 }
 
-/** 场景 5 里的 retry 继承段（"retry 继承什么" 到 "resume 的两种姿态" 之前）。 */
+/** 派发页某个 `## ` 节（按标题前缀，唯一）到下一个围栏外 `## ` 之前的正文。 */
+function dispatchSection(headingPrefix) {
+  const rows = dispatchLines();
+  const starts = rows.map((r, i) => (r.heading && r.line.startsWith(`## ${headingPrefix}`) ? i : -1)).filter((i) => i !== -1);
+  assert.equal(starts.length, 1, `docs/usage/dispatch.md 须有唯一的「${headingPrefix}」节`);
+  let end = starts[0] + 1;
+  while (end < rows.length && !rows[end].heading) end++;
+  return rows.slice(starts[0], end).map((r) => r.line).join("\n");
+}
+
+/** 场景 5 里的 retry 继承段：从行首 "**retry 继承什么**" 到行首 "resume 的两种姿态"。 */
 function retryInheritBlock() {
-  const s5 = dispatchSection("场景 5：重试 / 恢复");
-  const a = s5.indexOf("**retry 继承什么**");
-  const b = s5.indexOf("resume 的两种姿态");
+  const lines = dispatchSection("场景 5：重试 / 恢复").split("\n");
+  const a = lines.findIndex((l) => l.startsWith("**retry 继承什么**"));
+  const b = lines.findIndex((l) => l.startsWith("resume 的两种姿态"));
   assert.ok(a !== -1 && b > a, "派发页场景 5 须有「retry 继承什么」段，且在 resume 姿态之前");
-  return s5.slice(a, b);
+  return lines.slice(a, b).join("\n");
+}
+
+/** 闭集码在文本里按整词出现（不要求反引号）。 */
+function mentionsCode(text, code) {
+  return new RegExp(`(?<![A-Za-z0-9_])${code}(?![A-Za-z0-9_])`).test(text);
 }
 
 test("R10-A: 派发页场景 1b 记录 --model 用法、合成语义、两道硬互斥与 MCP 面", async () => {
@@ -3270,15 +3290,16 @@ test("R11-2 0024: 矩阵帽与代码 SSOT 对账（TD-120 关系型，不硬编�
 test("R11-1: 派发页场景 1c 记录 --reasoning 闭集值域，与 runtime SSOT 同源（零漂移）", async () => {
   const s = dispatchSection("场景 1c：单次派发换推理力度");
   const { REASONING_EFFORTS } = await import("../../src/registry.js");
-  const setLine = s.match(/minimal\s*\/\s*low\s*\/\s*medium\s*\/\s*high\s*\/\s*xhigh\s*\/\s*max/);
+  const setLine = s.match(/`(minimal(?:\s*\/\s*[a-z]+)+)`/);
   assert.ok(setLine, "场景 1c 须以斜杠分隔形式记录六值闭集");
-  for (const member of REASONING_EFFORTS) assert.ok(setLine[0].includes(member), `闭集表述缺成员 ${member}`);
+  assert.deepEqual(setLine[1].split("/").map((v) => v.trim()), [...REASONING_EFFORTS],
+    "场景 1c 的力度闭集须与 registry.js 的 REASONING_EFFORTS 逐项一致（多列、漏列都红）");
   assert.match(s, /只替换 `\.effort`/, "须说明只替换 reasoning.effort");
   assert.match(s, /REASONING_EFFORTS/, "须指出闭集 SSOT 的家（registry.js）");
 });
 test("R11-1: 派发页记录覆盖的确定性拒绝顺序与 resume 重建", () => {
   const s = dispatchSection("场景 1b：单次派发换模型");
-  assert.match(s, /model 冲突先报/, "须说明两个覆盖同在时 model 冲突先报（确定性顺序）");
+  assert.match(s, /先报 model/, "须说明两个覆盖同在时先报 model 冲突（确定性顺序）");
   assert.match(s, /reasoningOverride/, "须记录 run.started.reasoningOverride 与 resume 重建");
   assert.match(dispatchSection("场景 1c：单次派发换推理力度"), /指对旗标/,
     "场景 1c 须说明 policy 门拒绝的提示句按在场覆盖指对旗标");
@@ -3286,7 +3307,7 @@ test("R11-1: 派发页记录覆盖的确定性拒绝顺序与 resume 重建", ()
 test("R11-1: 派发页场景 1c 记录 MCP reasoning 参数、闭集枚举 wire 化与合同预检忽略注记", () => {
   const s = dispatchSection("场景 1c：单次派发换推理力度");
   assert.ok(s.includes('"reasoning"'), "场景 1c 须记录 MCP 可选 reasoning 参数");
-  assert.match(s, /忽略 `reasoning`/, "须记录合同预检忽略 reasoning 的注记");
+  assert.match(s, /合同预检不消费 `reasoning`/, "须记录合同预检不消费 reasoning 值的注记");
   assert.match(s, /zod enum/, "须说明 wire 侧直接序列化闭集枚举（比正则更严）");
 });
 test("R11-1: RUN_USAGE_TEXT 用法页携带 --reasoning（CLI 面；生成层字节由 docsSurface-1 守卫）", async () => {
@@ -3391,7 +3412,12 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
   const homeText = read(home);
   for (const code of codes) {
     assert.ok(homeText.includes(code), `${home} 须携带 ${code}`);
-    for (const rel of live) assert.ok(!read(rel).includes(code), `${rel} 复抄了 ${code}；单次覆盖与 retry 继承只写在 ${home}`);
+    for (const rel of live) {
+      // 别处可以为诊断提到某个码，但那一行须指回家（派发页路径或 `wao manual dispatch`）。
+      const copied = read(rel).split("\n").filter((l) => mentionsCode(l, code)
+        && !l.includes("usage/dispatch.md") && !l.includes("manual dispatch"));
+      assert.deepEqual(copied, [], `${rel} 提到 ${code} 却没指回 ${home}；单次覆盖与 retry 继承只写在 ${home}`);
+    }
   }
 });
 // ---------------------------------------------------------------------------
