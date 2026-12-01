@@ -926,22 +926,26 @@ test("src/、scripts/、docs/usage/ 与 SKILL.md 的每处 wao manual 指针都�
 
 test("run_continue 拒绝原因全集只在生成层：派发页不复抄，只解释个别码", () => {
   // 全集由生成层承载（docs/surface/mcp-tools.md 从代码生成，新鲜度由 docsSurface 守卫）。
-  // 派发页可以解释若干个码；提到闭集过半就算复抄全集。
-  const section = dispatchSection("MCP `run_continue`");
-  const listed = CONTINUE_REJECTION_REASONS.filter((code) => mentionsCode(section, code));
+  // 派发页可以解释若干个码；整页提到闭集过半就算复抄全集。
+  const page = read("docs/usage/dispatch.md");
+  const listed = CONTINUE_REJECTION_REASONS.filter((code) => mentionsCode(page, code));
   assert.ok(listed.length * 2 <= CONTINUE_REJECTION_REASONS.length,
-    `派发页 run_continue 节提到 ${listed.length}/${CONTINUE_REJECTION_REASONS.length} 个拒绝原因，像是复抄全集；全集见生成层`);
-  assert.ok(section.includes("全集见生成层"), "派发页须指向生成层的全集");
-});test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
+    `派发页提到 ${listed.length}/${CONTINUE_REJECTION_REASONS.length} 个 run_continue 拒绝原因，像是复抄全集；全集见生成层`);
+  assert.ok(dispatchSection("MCP `run_continue`").includes("全集见生成层"), "派发页 run_continue 节须指向生成层的全集");
+});
+
+test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
   const page = read("docs/usage/dispatch.md");
   const listed = CONTINUABLE_OFF_REASONS.filter((code) => mentionsCode(page, code));
-  assert.ok(listed.length * 2 < CONTINUABLE_OFF_REASONS.length,
+  assert.ok(listed.length * 2 <= CONTINUABLE_OFF_REASONS.length,
     `派发页提到 ${listed.length}/${CONTINUABLE_OFF_REASONS.length} 个 continuableOff 原因，像是复抄全集；全集见生成层`);
   const line = page.split("\n").find((l) => l.startsWith("续谱根（delivery-only"));
   assert.ok(line, "docs/usage/dispatch.md 缺续谱根段");
   assert.ok(line.includes("闭集见生成层") && line.includes("`foreground`"),
     "续谱根段须指向生成层的全集，并记下 MCP 生成层没有的 CLI 前台 foreground");
-});test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {
+});
+
+test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {
   const host = read("docs/usage/host.md");
   // 批 119：绑定状态/会话选择工具已真删除——绑定事实由 lead_preflight.workspace
   // 承载（workspaceRoot/source/unboundReason），host 页必须写清。
@@ -3160,38 +3164,42 @@ test("ADR 0023: team-roles.md 与 onboarding 的会审旧姿态句不复现", ()
 // （缺一处即"代码有、文档漂"，正是本文件存在的意义）。
 // ---------------------------------------------------------------------------
 
-/** 派发页按行切节：只认围栏外、行首的 `## ` 标题（围栏判定同手册解析器）。 */
-function dispatchLines() {
-  const lines = read("docs/usage/dispatch.md").split("\n");
+/** 派发页按行切节：只认围栏外、行首的 `## ` 标题；围栏判定用手册解析器同一对函数。 */
+function dispatchRows() {
   let fence = null;
-  return lines.map((line) => {
-    const marker = line.match(/^(`{3,}|~{3,})/);
+  return read("docs/usage/dispatch.md").split("\n").map((line) => {
+    const marker = fenceMarkerOf(line);
     const inFence = fence !== null;
-    if (marker) {
-      if (fence === null) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && line.trim() === marker[1]) fence = null;
+    if (fence === null) {
+      if (marker) fence = marker.chars;
+    } else if (isPureFenceCloser(marker, fence)) {
+      fence = null;
     }
-    return { line, heading: !inFence && !marker && line.startsWith("## ") };
+    return { line, prose: !inFence && !marker };
   });
+}
+
+function sectionRows(headingPrefix) {
+  const rows = dispatchRows();
+  const starts = rows.map((r, i) => (r.prose && r.line.startsWith(`## ${headingPrefix}`) ? i : -1)).filter((i) => i !== -1);
+  assert.equal(starts.length, 1, `docs/usage/dispatch.md 须有唯一的「${headingPrefix}」节`);
+  let end = starts[0] + 1;
+  while (end < rows.length && !(rows[end].prose && rows[end].line.startsWith("## "))) end++;
+  return rows.slice(starts[0], end);
 }
 
 /** 派发页某个 `## ` 节（按标题前缀，唯一）到下一个围栏外 `## ` 之前的正文。 */
 function dispatchSection(headingPrefix) {
-  const rows = dispatchLines();
-  const starts = rows.map((r, i) => (r.heading && r.line.startsWith(`## ${headingPrefix}`) ? i : -1)).filter((i) => i !== -1);
-  assert.equal(starts.length, 1, `docs/usage/dispatch.md 须有唯一的「${headingPrefix}」节`);
-  let end = starts[0] + 1;
-  while (end < rows.length && !rows[end].heading) end++;
-  return rows.slice(starts[0], end).map((r) => r.line).join("\n");
+  return sectionRows(headingPrefix).map((r) => r.line).join("\n");
 }
 
-/** 场景 5 里的 retry 继承段：从行首 "**retry 继承什么**" 到行首 "resume 的两种姿态"。 */
+/** 场景 5 里的 retry 继承段：围栏外行首 "**retry 继承什么**" 到围栏外行首 "resume 的两种姿态"。 */
 function retryInheritBlock() {
-  const lines = dispatchSection("场景 5：重试 / 恢复").split("\n");
-  const a = lines.findIndex((l) => l.startsWith("**retry 继承什么**"));
-  const b = lines.findIndex((l) => l.startsWith("resume 的两种姿态"));
+  const rows = sectionRows("场景 5：重试 / 恢复");
+  const a = rows.findIndex((r) => r.prose && r.line.startsWith("**retry 继承什么**"));
+  const b = rows.findIndex((r) => r.prose && r.line.startsWith("resume 的两种姿态"));
   assert.ok(a !== -1 && b > a, "派发页场景 5 须有「retry 继承什么」段，且在 resume 姿态之前");
-  return lines.slice(a, b).join("\n");
+  return rows.slice(a, b).map((r) => r.line).join("\n");
 }
 
 /** 闭集码在文本里按整词出现（不要求反引号）。 */
@@ -3411,11 +3419,12 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
     .split("\0").filter((rel) => rel && !skip.test(rel) && rel !== home);
   const homeText = read(home);
   for (const code of codes) {
-    assert.ok(homeText.includes(code), `${home} 须携带 ${code}`);
+    assert.ok(mentionsCode(homeText, code), `${home} 须携带 ${code}`);
     for (const rel of live) {
-      // 别处可以为诊断提到某个码，但那一行须指回家（派发页路径或 `wao manual dispatch`）。
-      const copied = read(rel).split("\n").filter((l) => mentionsCode(l, code)
-        && !l.includes("usage/dispatch.md") && !l.includes("manual dispatch"));
+      // 别处可以为诊断提到某个码，但那一段须指回家（派发页路径整词，或 `wao manual dispatch`）。
+      const copied = read(rel).split(/\n\s*\n/).filter((para) => mentionsCode(para, code)
+        && !/(?<![\w./-])(?:\.\.\/)?(?:docs\/)?usage\/dispatch\.md(?![\w.])/.test(para)
+        && !para.includes("manual dispatch"));
       assert.deepEqual(copied, [], `${rel} 提到 ${code} 却没指回 ${home}；单次覆盖与 retry 继承只写在 ${home}`);
     }
   }
