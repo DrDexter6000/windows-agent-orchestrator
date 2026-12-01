@@ -17,8 +17,8 @@ you.
 > external provider quota — it lets a Lead dispatch real work to external worker runtimes
 > so the token bill lands on the worker's provider, instead of pulling the work back into
 > the Lead's own context. WAO is an assisted execution control plane, not a gate and not a
-> second semantic supervisor. WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。
-> (English: WAO monitors, never supervises; packages, never accepts; presents, never decides.)
+> second semantic supervisor. The authority boundary is stated once, in
+> [`docs/01-prd.md`](docs/01-prd.md) §0.
 
 > **New to WAO?** Start with [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) — the one
 > authoritative path from zero to a working setup: install WAO, configure **ONE** worker,
@@ -102,7 +102,7 @@ the Lead reads the divergence and
 decides. The playbook catalog is read on demand via MCP resources
 (`wao://playbooks`), not tools. Every state-changing operation calls the same shared
 application service as the CLI fallback, producing identical transcript durable facts.
-See [`SKILL.md`](SKILL.md) for the tool table and routing contract.
+The tool table is generated in [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md); the Lead's routing contract is in [`SKILL.md`](SKILL.md).
 
 **Milestones:** progress and per-milestone scope live in
 [`docs/roadmap.md`](docs/roadmap.md) — the single authority for milestone
@@ -133,7 +133,7 @@ Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md):
 | You want to… | Read this |
 |---|---|
 | **Start from zero — install, one worker, validate, MCP host, first canary** | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) — the single new-user setup path |
-| **Use the orchestrator as an agent / from a script** (17 MCP tools, commands, config) | [`SKILL.md`](SKILL.md) — the agent-facing usage manual + tool table |
+| **Use the orchestrator as an agent / from a script** (17 MCP tools, commands, config) | [`SKILL.md`](SKILL.md) (Lead operating rules) · [`docs/usage.md`](docs/usage.md) (manual by task) · [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) (generated tool table) |
 | **Deploy / configure / operate it as a human** | [`docs/usage.md`](docs/usage.md) — map of the deployment and usage pages |
 | **Look up a tool parameter or CLI flag** | [`docs/surface/`](docs/surface/) — generated reference (regen: `npm run gen:surface`); repo index: [`llms.txt`](llms.txt) |
 | **Compare backend capabilities / understand certification** | [`docs/surface/certification.md`](docs/surface/certification.md) (generated) + [`docs/certification-runbook.md`](docs/certification-runbook.md) |

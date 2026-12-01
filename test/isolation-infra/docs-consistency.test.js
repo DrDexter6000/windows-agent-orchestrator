@@ -2020,15 +2020,22 @@ const M12_ADR = M12_AUTHORITY_PATHS.find((rel) => rel.startsWith(".wao/decisions
 const M12_CN = "WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。";
 const M12_EN = "WAO monitors, never supervises; packages, never accepts; presents, never decides.";
 
-// M12-0-01: every authority doc + ADR-0018 carries the exact mechanical-containment
-// sentence in both Chinese and English. This is the single canonical statement of
-// the reset; paraphrases drift, so the exact strings are pinned.
-test("M12-0-01: tier-1 表声明的 authority paths 携带精确机械 containment 句（中+英逐字）", () => {
+// M12-0-01（Owner 2026-12-01，TD-344）：权威边界句只有一个家 docs/01-prd.md §0；
+// SKILL.md 整份装进宿主 Lead 上下文、读者看不到链接，按 ssot §2 第 3 条保留整句投影；
+// ADR-0018 是冻结决定，原样保留。其余活文档只写指针，不得再抄整句（防重复回潮）。
+const M12_HOME = "docs/01-prd.md";
+const M12_PROJECTIONS = Object.freeze(["SKILL.md"]);
+test("M12-0-01: 权威边界句只在家（PRD）与 SKILL 投影里逐字出现，其余活文档指向家", () => {
   assert.equal(M12_AUTHORITY_PATHS.length, 5, "m12-containment 行应含四份 live authority docs + ADR-0018");
-  for (const rel of M12_AUTHORITY_PATHS) {
+  for (const rel of [M12_HOME, ...M12_PROJECTIONS, M12_ADR]) {
     const text = read(rel);
     assert.ok(text.includes(M12_CN), `${rel} 缺精确中文 containment 句`);
     assert.ok(text.includes(M12_EN), `${rel} 缺精确英文 containment 句`);
+  }
+  for (const rel of [...M12_AUTHORITY_PATHS.filter((r) => r !== M12_HOME && r !== M12_ADR && !M12_PROJECTIONS.includes(r)), "README.zh-CN.md"]) {
+    const text = read(rel);
+    assert.ok(!text.includes(M12_CN) && !text.includes(M12_EN), `${rel} 不得再抄权威边界整句，只写指向 ${M12_HOME} §0 的指针`);
+    assert.ok(text.includes(M12_HOME), `${rel} 须指向权威边界的家 ${M12_HOME}`);
   }
 });
 

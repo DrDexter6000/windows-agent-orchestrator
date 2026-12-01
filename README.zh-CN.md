@@ -17,8 +17,7 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
 > **价值与边界（ADR 0018）：** WAO 的价值是把 worker token 消耗路由到外部 provider
 > 配额——让 Lead 把真实工作派给外部 worker runtime，账单记在 worker 的 provider 上，
 > 而不是把工作拉回 Lead 自己的上下文里烧钱。WAO 是辅助执行控制面，不是门禁，也不是
-> 第二个语义总管。WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。
-> (English: WAO monitors, never supervises; packages, never accepts; presents, never decides.)
+> 第二个语义总管。权威边界只在 [`docs/01-prd.md`](docs/01-prd.md) §0 写一处。
 
 > **初次接触 WAO？** 从 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 开始——它是从零到
 > 可用环境的唯一权威路径：安装 WAO、只配置**一个** worker、校验、接入 MCP Host、跑第一次
@@ -80,7 +79,7 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 有界多席跨族系咨询：机械扇出、原文收集、council-diff 把每席完整原话并列呈现——
 意见留痕、绝不自动合成，分歧由 Lead 读取裁定。Playbook 目录按需经 MCP resources（`wao://playbooks`）读取，
 不占工具面。每个改状态的操作都与 CLI fallback 调用同一共享 application service，产生
-相同的 transcript 持久事实。工具表与路由契约见 [`SKILL.md`](SKILL.md)。
+相同的 transcript 持久事实。工具表由代码生成在 [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md)；Lead 的路由契约见 [`SKILL.md`](SKILL.md)。
 
 **里程碑进度**：以 [`docs/roadmap.md`](docs/roadmap.md) 为唯一权威（每期范围与完成状态都在那里）——README 刻意不复述已完成范围。
 
@@ -106,7 +105,7 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 | 你想…… | 读这个 |
 |---|---|
 | **从零开始——安装、单 worker、校验、MCP host、首个 canary** | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)——唯一的新用户上手路径 |
-| **作为 agent / 脚本使用编排器**（17 个 MCP 工具、命令、配置） | [`SKILL.md`](SKILL.md)——面向 agent 的使用手册 + 工具表 |
+| **作为 agent / 脚本使用编排器**（17 个 MCP 工具、命令、配置） | [`SKILL.md`](SKILL.md)（Lead 操作纪律）· [`docs/usage.md`](docs/usage.md)（按事分页的手册）· [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md)（生成的工具表） |
 | **作为人类部署 / 配置 / 运维** | [`docs/usage.md`](docs/usage.md)——部署与使用各页的地图 |
 | **查工具参数或 CLI 旗标** | [`docs/surface/`](docs/surface/)——生成参考（再生成：`npm run gen:surface`）；仓库索引：[`llms.txt`](llms.txt) |
 | **对比 backend 能力 / 理解认证** | [`docs/surface/certification.md`](docs/surface/certification.md)（生成）+ [`docs/certification-runbook.md`](docs/certification-runbook.md) |
