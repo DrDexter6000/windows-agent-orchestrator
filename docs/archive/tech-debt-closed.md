@@ -209,3 +209,5 @@
 | TD-395 | 运行中 Lead 看不到苗头：后台等待只在收口时退出 | 第 164 批（决定 0141）：等待默认每 30 分钟叫醒 Lead 并带摘要，只读写入与范围外写入（git 忽略不算）也提前叫醒，退出码 6；"命令重复"计数经 916 次真实运行回放证明分不出打转，未采用 |
 | TD-394 | 纠偏与续派要 Lead 先开开关，不能插话的车道只能手工先停再续 | 第 165 批（决定 0142）：去掉 correctable / continuable 外部开关，能插话就插、能续就续；`run_correct` 为唯一纠偏入口，不能插话的车道加 stopThenContinue 一次做完预检、停止、续派；续派首轮由控制面交代上一轮结局；claude 按 uuid 回显对账收口；codex、zcode、claude、kimi 真实冒烟通过 |
 | TD-399 | 工作树内的路径被误判 write_intent_physical_outside（第 164 批首轮），事后 realpath 正常，事实没记物理落点 | 第 167 批：physical_outside 同样按 25/100/250 ms 复核，改判树内即放行并写 isolation_recheck_passed；确认越界记脱敏 physicalLanding（最后一次 realpath），诊断与看板并列显示；真越界复核后仍拦截 |
+| TD-174 | worker 易把写路径指向主仓根，越界即终态 failed 无挽救；分类提示与诊断标注未落地 | 第 117 批（TD-373）越界事件带闭集落点类别（main_checkout/other_worktree/temp/home/other），第 167 批（TD-399）再带实际解析落点，诊断与看板都显示；越界不挽救是 isolation_failed 的既定设计（决定 0062 记录的口径），不另做 |
+| TD-160 | 任务书硬化规则部分落地，绑定断言未见记录，措辞过宽仍可触发 workdir_escape | 控制面注入每个交付运行的执行合同已写明写入只在工作树内（eaed753 起），不再依赖 Lead 任务书措辞；越界由隔离门判定并带落点（TD-373、TD-399） |

@@ -35,13 +35,11 @@
 | TD-153 | `runs list --since` 不走历史扫描通道；unknown 展示态不能作为过滤条件 | 开放 | 择机：下次改 CLI 查询面时让 --since 走历史扫描通道、放开 unknown 过滤 | src/scorecard.js src/transcript.js docs/usage.md |
 | TD-156 | runs/无保留策略，全量扫描随文件数增长变慢，当前约2-4秒逼近阈值 | 开放 | 等样本：全量扫描耗时破 5s 阈值即转按年龄归档（不删除） | scripts/canonical-test.mjs |
 | TD-158 | 上游空窗期的派发重试脚本已收编，还没有在真实的空窗连败里用过 | 开放 | 等样本：下次上游空窗连败时启用并评估转正 | scripts/dispatch-with-liveness.mjs |
-| TD-160 | 任务书硬化规则部分落地，绑定断言未见记录，措辞过宽仍可触发workdir_escape | 开放 | 择机：触碰任务书模板时补绑定断言、收窄可触发 workdir_escape 的措辞 | SKILL.md docs/usage.md |
 | TD-163 | 自然清理时进程仍活或探测抛错的证停告警路径缺自然路径等价测试 | 开放 | 择机：下次触碰 processStopVerify/证停面时补自然路径等价测试（第 162b 批只给续跑清理这条新路径补了测试） | 0030 |
 | TD-164 | 结构化信封试点获 Owner 批准后只跑了首臂，判死条件还没评估（跨模型 KV 直传已裁定不适用） | 开放 | 择机：试点随主线批次；三个重看条件任一满足即重评 |  |
 | TD-168 | 测试冗余清扫主体已落地，35 个删并候选仍待人工逐条定谳 | 开放 | 择机：候选逐条定谳；cli.test.js 下次大改时顺带整理 | test/fixtures/mcpWireKeySets.js test/isolation-infra/reporter.test.js |
 | TD-169 | 认证通道零 case 已改显式失败（拒跑 exit 2）；selected/executed 等执行计数与 strict drill 覆盖不足可归 full 两项未做 | 开放 | 择机：阶段 2 处理 | scripts/run-reliability.mjs |
 | TD-171 | deliveryVerification.test.js 曾在并发下从约 246 秒涨到约 600 秒，原因没查清；2026-10-16/17 的全量里是 207–215 秒，没有复现 | 开放 | 等样本：再复现时查 | test/delivery/deliveryVerification.test.js |
-| TD-174 | worker 易把写路径指向主仓根，越界即终态 failed 无挽救；分类提示与诊断标注未落地 | 开放 | 择机：触碰派发任务书或 workdir_escape 提示面时做分类提示与诊断标注 | 0062 |
 | TD-176 | 复用断链缺可观测信号：resume 失败后关联链静默回到首轮，排查时看不出（model 接线、中立收紧的文档已了：决定 0046、troubleshooting；auditor 无 verdict 拆到 TD-180，仍开放） | 开放 | 等样本：下一次排查 resume 断链时补可观测信号 | docs/troubleshooting.md |
 | TD-178 | live 文档经文档批次改写为现状后，指向运行时状态与 gitignored 路径的 fresh clone 必断指针尚未复扫清点 | 开放 | 择机：下次文档卫生包复扫全部 live 文档的运行时路径引用，无实例即了结 | AGENT_ONBOARDING.md |
 | TD-179 | 验证进程未落结果即死的交付没有正式验收出口：等待器在后台形态可证明时已退出（决定 0096），但只能有界拒收后手工采纳；记中断事实、reverify 重跑 pending 形态未做。09-01 至 10-30 共 1 例，为前台 | 开放 | 等样本：后台形态出现，或 Lead 需要正式验收这种交付时 | .wao/decisions/0096-waiter-exits-when-the-verifier-is-gone.md |
@@ -113,3 +111,4 @@
 | TD-398 | WAO 的文件锁只凭时间戳判过期：线系根锁（600 s）、转录追加锁（30 s）等，持有者超时仍在锁内时第二个进程即可接管，释放时也不核对持有者；第 163 批会审槽锁已改为凭 pid 存活与令牌判定 | 开放 | 抽出一个凭 pid 存活加令牌的锁供各处共用，其余锁逐个迁过去；先盘点所有 `wx` 锁 | src/application/lineageClose.js src/transcript.js |
 | TD-400 | `runs wait` 定时叫醒的两处边缘：到点判出副本冲突时退出码正确（4）但顶层 `reason` 仍写 `check_in_due`；重挂命令照抄的 `--run-dir` 含 `$` 时被 PowerShell 展开 | 开放 | 择机：冲突时顶层 reason 跟着聚合结局走；重挂命令对 PowerShell 特殊字符改用单引号 | 0141 src/commands/runs.js src/application/runNextStep.js |
 | TD-401 | 第 165 批纠偏入口的边缘：先停再续成功后 `run.correction_continued` 恰好写入失败，同 id 重试拿不回子运行；回看被重放后继取代的旧交付仍提示可续派；CLI 等待交付 JSON 多出内部字段 `resumedHint`；前台 CLI 运行不在纠偏机制内 | 开放 | 择机：遇到实例再修，前台运行按需另立设计 | 0142 src/application/runCorrection.js src/application/runContinue.js |
+| TD-402 | 越界事件里"先越界、后被删"的混合序列：`resolvedPath` 只能退回工作树内原路径，旁边写着 `physical_outside`，乍看矛盾；真实越界位置在 `physicalLanding` | 开放 | 择机：诊断与看板在这种情形优先显示 `physicalLanding` | src/diagnosis.js src/application/ownerWorkerDetail.js |
