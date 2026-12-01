@@ -7,18 +7,18 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 
 ## 先看这里
 
-下表写的是开发机上的全局 `wao`；第三方安装默认没有它，把 `wao` 换成 `& "<WAO 安装根>\scripts\wao-cli.cmd"`（由 PowerShell 或 cmd 调用）。
+下表写的是开发机上的全局 `wao`（`npm link` 后才有）。第三方安装默认没有它：在 WAO 安装根下改用 `npm run cli -- <同样的参数>`（自动选 Node 22）；或用安装根下的 `scripts\wao-cli.cmd`，它只认 `WAO_NODE` 或 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe` 里的 Node 22，PowerShell 里写 `& "<路径>\wao-cli.cmd" …`，cmd.exe 里直接写 `"<路径>\wao-cli.cmd" …`。
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
 | 把 WAO 注册进一个宿主 | `wao onboarding --host <id>` 给出该宿主的一站式步骤；表内非 codex 宿主用 `wao mcp bind --host <host>` 打印精确的注册命令或片段（WAO 不写它们的配置），表外宿主只得到未经验证的通用 stdio 片段；片段里 WAO 的文件与目录参数是绝对路径 | 「各宿主怎么注册」 |
 | 给 codex 做用户级注册 | `codex mcp add wao -- <argv>`（带本机绝对路径的完整命令见 `wao onboarding --host codex` 的输出） | 「各宿主怎么注册」 |
-| 让 codex 在某个项目里默认绑定 | `wao mcp bind --host codex --cwd <项目 Git 根>`（写该项目的 `.codex/config.toml`；省略 `--cwd` 会按当前目录取，可能绑到 WAO 安装仓本身）。项目要被 Codex 信任，Codex 才会加载这份配置；撤销用 `wao mcp unbind --host codex --cwd <项目 Git 根>` | 「Codex 项目级 bind（autoBind）」 |
+| 让 codex 在某个项目里默认绑定 | `wao mcp bind --host codex --cwd <项目 Git 根>`（写该项目的 `.codex/config.toml`；省略 `--cwd` 会先取环境变量 `WAO_TARGET_CWD`、再取当前目录，可能绑错项目，比如 WAO 安装仓本身）。项目要被 Codex 信任，Codex 才会加载这份配置；撤销用 `wao mcp unbind --host codex --cwd <项目 Git 根>` | 「Codex 项目级 bind（autoBind）」 |
 | 查 WAO 在宿主里注册上了没有 | `wao mcp status`（不带 `--host` 看全部表内宿主；查单个加 `--host`，查 codex 项目配置加 `--cwd <项目 Git 根>`）。`configured` 只对应 codex 项目级绑定，其他宿主还有 `registered_other_target`、`unknown` 等状态；`registered: true` 也可能指向另一份 WAO 检出 | 「三类宿主与 `mcp status`」「`configured` 不等于 `active`」 |
 | 注册了但会话里看不到 wao 工具 | 重启或重载宿主，在新会话里确认能看到并调用 `lead_preflight`；`wao mcp status --host <host>` 只能复核注册，不证明会话已加载 | 「MCP stdio 接口」 |
 | 不绑定，直接用 | 每次调用带 `expectedWorkspaceRoot`（项目 Git 顶层的绝对路径；带了只认它）。哪些工具必传以生成层 `docs/surface/mcp-tools.md` 各工具 input 表的 required 列为准（派发、续修、纠偏、停止、取回答、交付决定与重打包、重验证都必传；`run_consult` 创建模式也必传）；可省略的一般走 MCP roots，再到启动配置，但 `run_status` / `run_diagnose` 省略时按 runId 直读 | 「项目级 Workspace Activation（`mcp bind`，可选）」 |
 | 会话开头看一眼环境与 worker | MCP `lead_preflight`（带 `expectedWorkspaceRoot` 看该项目） | 「MCP `lead_preflight`（advisory 启动检查）」 |
-| 报 WAO 的缺陷或别扭之处 | `wao feedback submit --file <md>`（第三方安装用安装根下的 `scripts\wao-cli.cmd`） | 「反馈收件箱（宿主 Lead → WAO 开发 Lead）」 |
+| 报 WAO 的缺陷或别扭之处 | `wao feedback submit --file <md>`（第三方安装按表前说明替换入口） | 「反馈收件箱（宿主 Lead → WAO 开发 Lead）」 |
 
 ## MCP stdio 接口
 
