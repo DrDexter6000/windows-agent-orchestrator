@@ -9,18 +9,20 @@ read_when: 派出一个 worker：前台或后台、并行、工作树隔离、�
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 派一个任务并等结果 | `wao run <agentId> --prompt-file F` | 场景 1 |
-| 按车道 + 角色派 | `wao run --lane <车道> --role <角色> --prompt-file F`（MCP 给 `lane` + `role`） | 「选 worker 与角色注入」 |
-| 后台跑、之后再取 | `wao run <agentId> --prompt-file F --background`，再 `wao runs wait <runId> --until-settled` | 场景 2 |
-| 这一次换模型或推理力度 | `--model <id>` / `--reasoning <effort>` | 场景 1b、1c |
-| 并行派多个 | 每个 `--background`，再一起 `runs wait` | 场景 3 |
-| 在独立工作树里跑 | `--isolate` | 场景 4 |
-| 重跑一次或接着崩掉的跑 | `wao retry <runId>` / `wao resume <runId>` | 场景 5 |
-| 从 MCP 派 | `run_dispatch`，必传 `expectedWorkspaceRoot` | 「MCP `run_dispatch`（受监督的后台派发）」 |
-| 派带交付的 | 加 `delivery` 规格 | 「交付（`delivery`）」，交付全流程见 `wao manual delivery` |
-| 交付后让 worker 再修一轮 | `wao runs continue <runId> --prompt-file F` | 「MCP `run_continue`（Lead 授权修正续跑）」 |
-| 给在跑的运行插一句纠正 | `wao runs correct <runId> --correction-id ID --prompt-file F` | 「MCP `run_correct`（唯一的运行中纠偏入口）」 |
-| 上游空窗期一派就秒败 | `scripts/dispatch-with-liveness.mjs` | 场景 2b |
+| 派一个任务并等结果 | `wao run <agentId> --prompt-file F` | 「场景 1：让 agent 做一件事并等结果」 |
+| 按车道 + 角色派 | `wao run --lane <车道> --role <角色> --prompt-file F`（MCP 给 `lane` + `role`，与 `agentId` 二选一） | 「选 worker 与角色注入」 |
+| 后台跑、之后再取 | `wao run <agentId> --prompt-file F --background`，再 `wao runs wait <runId> --until-settled`，收口后 `wao collect <runId>` 取回答 | 「场景 2：后台跑（fire-and-forget）」 |
+| 这一次换模型或推理力度 | `--model <id>` / `--reasoning <effort>` | 「场景 1b：单次派发换模型」「场景 1c：单次派发换推理力度」 |
+| 并行派多个 | 每个都 `--background`，再 `wao runs wait <id1> <id2> --until-settled`（多个 id 必须带 `--until-settled`，先收口的先返回） | 场景 3 |
+| 在独立工作树里跑 | CLI `--isolate`（MCP 不收 `isolate`） | 场景 4 |
+| 派只读审查 | CLI `--read-only`，MCP `readOnly: true` | 「只读声明（`readOnly`）」 |
+| 重跑一次 | `wao retry <runId>`：新开一轮，只继承任务文本与单次覆盖；交付、只读声明、隔离方式都不继承，要完整形状就用 `run` 重发 | 场景 5 |
+| 接着跑崩掉的运行 | `wao resume <runId>`：只接还没记为终态、有恢复依据的运行 | 场景 5 |
+| 从 MCP 派 | `run_dispatch`，必传 `expectedWorkspaceRoot`（项目 Git 顶层的绝对路径） | 「MCP `run_dispatch`（受监督的后台派发）」 |
+| 派带交付的 | CLI `--isolate --delivery-spec-file F`（后台再加 `--cwd <项目根>`）；MCP 带 `delivery` | `wao manual delivery` 场景 4b；MCP 见「交付（`delivery`）」 |
+| 交付后让 worker 再修一轮 | `wao runs continue <runId> --prompt-file F`：父运行须已终态、可续（后台带交付派发的结果 `continuable: true`）、交付还没被接受 | 「MCP `run_continue`（Lead 授权修正续跑）」 |
+| 给在跑的运行插一句纠正 | 有在途纠偏通道：`wao runs correct <runId> --correction-id ID --prompt-file F`；没有通道：再加 `--stop-then-continue --observed-seq N`（先停再续，续修预检须通过） | 「MCP `run_correct`（唯一的运行中纠偏入口）」 |
+| 上游空窗期一派就秒败、空跑 | `node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs --agent <id> --prompt-file F --cwd <目录>` | 场景 2b |
 
 ## 所有命令都用 `npm run cli --` 前缀
 
@@ -197,11 +199,11 @@ resume 的两种姿态：
 
 单次覆盖 `model` / `reasoning` 见场景 1b、1c。
 
+Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort` 表达车道策略。kimi-web 车道的 `reasoning.effort`（车道声明或单次 `--reasoning` 覆盖）原样作为每次提交（含 resume 轮）的 `thinking` 字段发给 serve，不配则不发；档位与搭配校验见场景 1c，serve 不支持的组合派发失败。
+
 ### 选 worker 与角色注入
 
 角色合同自动注入：Lead 只写具体任务 prompt，无需复制角色说明。角色在派发时选择：CLI `run --lane <车道> --role <角色>`，MCP 给 `lane` + `role`；与 `agentId` 二选一，混用以 `dispatch_selector_invalid` 拒绝。合同取自 `config/roles/<角色>.md`；只给 `agentId` 时按车道别名角色取，否则沿用该 registry 条目的 `systemPrompt`（入库别名表为空、车道表不带 `systemPrompt`，故按车道名派发不注入）。`systemPrompt` 相对路径按 WAO 安装根解析、不依赖调用者 cwd。后端不支持注入（`supportsRoleContract` 非严格 true）时，请求了角色或配了 `systemPrompt` 的派发在 spawn 前 fail-closed；注入通道与加载时序见[架构](../02-architecture.md) §1「角色合同注入」。WAO 不把角色合同保存为 `prompt.sent`，Lead/model 不能经 `run_dispatch` 覆盖角色（strict schema）。
-
-Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort` 表达车道策略。kimi-web 车道的 `reasoning.effort`（车道声明或单次 `--reasoning` 覆盖）原样作为每次提交（含 resume 轮）的 `thinking` 字段发给 serve，不配则不发；档位与搭配校验见场景 1c，serve 不支持的组合派发失败。
 
 ### 交付（`delivery`）
 
@@ -227,9 +229,9 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
 
 verification 环境合同：可选 `verificationSetupCommands: string[]` 在 assertion 命令（`verificationCommands`）之前顺序执行（如 `npm ci`、生成构建产物）。exact verifier 在独立的 per-attempt 临时环境里跑，worker 工作树里的 `node_modules` 等 ignored/untracked 依赖不会带过去，要 Lead 用 setup 命令准备。分开验证与投影、逐命令复证、漂移即 `artifact_mutated` 等合同见[架构](../02-architecture.md) §4.8 第 5 条。
 
-### 续谱根（自动）
+### 续谱根（带交付的后台派发自动建立）
 
-续谱根（delivery-only，自动）：带交付的后台派发按决定 0133 自动建立 provider-native 会话（`run_lineage` / `turn:first`；身份推导见[架构](../02-architecture.md) §4.10），保留 retained worktree；explicit 车道+角色派发同样可作续谱根，续修子运行按根钉住的车道/角色重建。开成的条件：有绑定且证明为 Git 顶层的工作区、没有按次的 `model` / `reasoning` 覆盖、后端声明 `supportsSessionReuse` 且当前环境能建立会话复用（claude-code 要长期令牌）、带上谱系参数后不超命令行预算、谱系槽可用；任一不满足就静默不建，派发照常。日后 Lead 审阅该终态 delivery、发现窄缺陷，可用 `run_continue` 续一个修正回合（见下节）。wire 广告 native id（codex `thread.started`）时，终态前记 `run.provider_session_bound`，供续修取回真实会话。没有 `continuable` 开关：派发规格（MCP 输入与 `--delivery-spec-file`）带这个旧字段会**明确拒绝**并给一句迁移提示，不静默忽略。结果始终带 `continuable`；带交付的后台派发没开成时另带 `continuableOff`（闭集见生成层，CLI 前台另有 `foreground`）。后端资格以类声明 `supportsSessionReuse` 为准（registry 的 `sessionReuse` 是路由配置，不是能力证明）。
+续谱根（delivery-only，自动）：带交付的后台派发按决定 0133 自动建立 provider-native 会话（`run_lineage` / `turn:first`；身份推导见[架构](../02-architecture.md) §4.10），保留 retained worktree；explicit 车道+角色派发同样可作续谱根，续修子运行按根钉住的车道/角色重建。开成的条件：有绑定且证明为 Git 顶层的工作区、没有按次的 `model` / `reasoning` 覆盖、后端声明 `supportsSessionReuse` 且当前环境能建立会话复用（claude-code 要长期令牌）、带上谱系参数后不超命令行预算、谱系槽可用；任一不满足就静默不建，派发照常。日后 Lead 审阅该终态 delivery、发现窄缺陷，可用 `run_continue` 续一个修正回合（见「MCP `run_continue`（Lead 授权修正续跑）」）。wire 广告 native id（codex `thread.started`）时，终态前记 `run.provider_session_bound`，供续修取回真实会话。没有 `continuable` 开关：派发规格（MCP 输入与 `--delivery-spec-file`）带这个旧字段会**明确拒绝**并给一句迁移提示，不静默忽略。结果始终带 `continuable`；带交付的后台派发没开成时另带 `continuableOff`（闭集见生成层，CLI 前台另有 `foreground`）。后端资格以类声明 `supportsSessionReuse` 为准（registry 的 `sessionReuse` 是路由配置，不是能力证明）。
 
 ### 只读声明（`readOnly`）
 
