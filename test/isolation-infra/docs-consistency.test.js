@@ -831,7 +831,6 @@ test("tier-1 大文档保持在 byte cap 内（使用手册改按每节预算，
 // 或已经回到预算内，都会红（后者提醒把它从表里删掉）。
 const MANUAL_SECTION_BUDGET = 6144;
 const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze({
-  "delivery | MCP `run_delivery_repackage`（model-free 重打包）": 6231,
   "dispatch | MCP `run_dispatch`（受监督的后台派发）": 10614,
   "host | 项目级 Workspace Activation（`mcp bind`，可选）": 10677,
   "supervise | MCP 等待（`run_await_result`）": 8206,

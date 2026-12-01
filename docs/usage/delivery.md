@@ -5,6 +5,19 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 
 > [使用手册](../usage.md)
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 派一个带交付的 worker | `wao run <车道> --prompt-file F --isolate --delivery-spec-file spec.json`（后台再加 `--background --cwd <项目根>`；MCP `run_dispatch` 带 `delivery`） | 场景 4b |
+| 看交付到哪一步、验证过没过 | `wao runs delivery <runId>`；要等就加 `--wait-ms N`（MCP `run_delivery`） | 「MCP `run_delivery`」 |
+| 审改动 | `wao runs delivery review <runId> --all`（续修只看增量加 `--since-parent`；MCP `run_delivery_review`） | 「MCP `run_delivery_review`」 |
+| 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`」 |
+| 验证因环境或工具失败 | `wao runs delivery reverify <runId> --reason <闭集原因>` | 「MCP `run_delivery_reverify`」 |
+| 验证真失败、但想自己修好再采纳 | 归因、Lead 修、集成后终验 | 「验证失败采纳协议」 |
+| 交付失败、越界或进程没了 | `wao runs delivery repackage <runId> --allowed-path P …` | 「MCP `run_delivery_repackage`」 |
+| 不知道该用哪个工具 | 按失败形状查表 | `docs/troubleshooting.md`「delivery 失败模式 → 正确工具」 |
+
 ## 场景 4b：delivery 模式（foreground run + 原子交付 commit）
 
 ```powershell
@@ -212,16 +225,26 @@ expected policy rejection 是正常结构化结果，不是错误：已存在决
 
 ## MCP `run_delivery_repackage`（model-free 重打包）
 
+### 什么时候用、传什么
+
 `run_delivery_repackage` 由 Lead 对 `run_delivery` 已投影的 `candidateKind` 候选传入 `{ runId, allowedPaths }` 重打包。它复用该 run 原始持久化的 worktree / base / verification 配置：不调用 model、不 resume worker、不推断 path、不修改 verification 命令、不自动 accept/reject。`candidateInventory.originalAllowedPaths` 给出新合同必须保留的旧批准范围；Lead 审查实际与越界路径后独立提交最终 `allowedPaths`——唯一新 scope 权威，须包含全部原始路径并覆盖所有实际变更路径。重打包重算完整候选清单。WAO 不合并清单、不判断修改是否合理。原始 `verificationCommands`/`unavailableReason` 按 `run.started` 原值复用，不接受 caller 覆盖。
 
-process_missing 结算：两形候选（非终态 orphan 与被 `runs settle` 结算成终态 `failed` 的候选，资格见上文）都可经 repackage 收口。非终态 orphan 在持久化变更前先证明全部前置条件（workspace ownership、运行时 liveness、原始合同、完整非空未截断 inventory、Lead scope 覆盖），再以 first-terminal-wins 原子写入 `run.process_missing_confirmed`（无 PID/path 载荷）与到 `failed` 的转移（reason `process_missing`），并重读权威事实；并发终态已先到且独立符合既有恢复 kind 才继续，否则拒绝且不动 Git。非终态 run 上已存在的不完整/损坏确认事实使候选失效。已结算候选不再复跑 liveness——durable 记录即权威，直接走相同的打包/精确验证/provenance/幂等语义。
+### process_missing 结算
+
+两形候选（非终态 orphan 与被 `runs settle` 结算成终态 `failed` 的候选，资格见上文）都可经 repackage 收口。非终态 orphan 在持久化变更前先证明全部前置条件（workspace ownership、运行时 liveness、原始合同、完整非空未截断 inventory、Lead scope 覆盖），再以 first-terminal-wins 原子写入 `run.process_missing_confirmed`（无 PID/path 载荷）与到 `failed` 的转移（reason `process_missing`），并重读权威事实；并发终态已先到且独立符合既有恢复 kind 才继续，否则拒绝且不动 Git。非终态 run 上已存在的不完整/损坏确认事实使候选失效。已结算候选不再复跑 liveness——durable 记录即权威，直接走相同的打包/精确验证/provenance/幂等语义。
+
+### 输入、幂等与输出
 
 - 输入（strict）：形状见生成层。
 - 可重入/崩溃恢复/并发安全：相同输入的并发或重试 → 恰好一条终态事实、一条 `run.delivery_created` 与一个最终 verification 结果；不同 allowedPaths 的竞争请求互不覆盖。重入会重跑验证（含副作用），上次调用未结束时勿重试。打包在 transcript append 锁外进行（长操作不持锁），只有短读/校验/CAS-append 在锁内。包装移动了分支但 transcript append 失败/崩溃时，下次同名调用从 Git 精确对象恢复同一个 commit（严格证明 parent/count/files/message/identity/branch/clean 后才落盘，不丢结果、不重调 model）。
 - 安全输出：不返回 worktreePath/commands/stderr/reason/PID/path（字段形状与闭集见生成层）。
 - CLI 等价：`wao runs delivery repackage <runId> --allowed-path P [--allowed-path P]...`——同一服务与同一份闭集字段；在本进程等到验证结束（可能很久，宿主有后台命令行时放后台跑），不返回 `pending`。
 
+### 重打包之后能否采纳
+
 追加一条 recovery provenance（`run.delivery_repackaged`），绑定 DeliveryRef / 请求 runId / 已批准 scope / `recoveryKind`。原始终态 failed 不被改写为 completed；但当且仅当 durable recovery facts、provenance、唯一 DeliveryRef 与 verification chain 一致且原始 verification=passed 或原合同声明无可跑验证时，`run_delivery_decide(accepted)` 可被 Lead 显式接受。verification failed 仍可供 Lead review/reject，绝不自动 reject。
+
+### 被拒时（`rejectionReason`）
 
 expected policy rejection 是正常结构化结果，不是错误：资格/合同/worktree/清单/范围/并发等前置门未过时返回 `status:"ok"` + 闭集 `rejectionReason`（成功与 pending 恒为 `null`；此时交付字段缺席）。闭集（服务层 `REPACKAGE_REJECTION_CODES` SSOT）：
 
