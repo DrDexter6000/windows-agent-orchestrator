@@ -9,13 +9,14 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 派一个带交付的 worker | `wao run <车道> --prompt-file F --isolate --delivery-spec-file spec.json`（后台再加 `--background --cwd <项目根>`；MCP `run_dispatch` 带 `delivery`） | 场景 4b |
-| 看交付到哪一步、验证过没过 | `wao runs delivery <runId>`；要等就加 `--wait-ms N`（MCP `run_delivery`） | 「MCP `run_delivery`」 |
-| 审改动 | `wao runs delivery review <runId> --all`（续修只看增量加 `--since-parent`；MCP `run_delivery_review`） | 「MCP `run_delivery_review`」 |
-| 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`」 |
-| 验证因环境或工具失败 | `wao runs delivery reverify <runId> --reason <闭集原因>` | 「MCP `run_delivery_reverify`」 |
-| 验证真失败、但想自己修好再采纳 | 归因、Lead 修、集成后终验 | 「验证失败采纳协议」 |
-| 交付失败、越界或进程没了 | `wao runs delivery repackage <runId> --allowed-path P …` | 「MCP `run_delivery_repackage`」 |
+| 派一个带交付的 worker | CLI：`wao run <agentId> --prompt-file F --isolate --delivery-spec-file spec.json`（后台再加 `--background --cwd <项目根>`）；MCP：`run_dispatch` 带 `delivery` 与 `expectedWorkspaceRoot` | 场景 4b；MCP 见 `wao manual dispatch "MCP run_dispatch（受监督的后台派发）"` |
+| 看交付到哪一步、验证结果 | `wao runs delivery <runId> --format json`，以 `effectiveVerification.status` 为准（重验证之后默认文本仍显示原始结果；MCP 看 `effectiveVerificationStatus`）；要等加 `--wait-ms N` | 「MCP `run_delivery`（只读 delivery 查询）」 |
+| 审改动 | MCP `run_delivery_review` 逐文件、逐页读；CLI `wao runs delivery review <runId> --all` 一次读完（同一服务与安全投影；续修子运行加 `--since-parent` 只看增量）。binary 或超限才走只读 Git 备用 | 「MCP `run_delivery_review`（安全 delivery diff 审查）」 |
+| 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`，同样要非空的 `--reason-file`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`（持久 Lead 决策）」 |
+| 工件真有缺陷，让 worker 修 | `wao runs continue <runId> --prompt-file F`（MCP `run_continue`） | `wao manual dispatch "MCP run_continue（Lead 授权修正续跑）"` |
+| 验证因环境或工具失败、工件没变 | `wao runs delivery reverify <runId> --reason <tooling_invalid / environment_contaminated / dependency_setup_missing>` | 「MCP `run_delivery_reverify`（未变工件重验证）」 |
+| 验证失败是 Lead 侧规格或环境错、工件不用改，想采纳 | 归因 → Lead 修规格或环境 → 集成后用 `wao runs verify-commit` 终验，并经独立审计 | 「验证失败采纳协议」 |
+| 运行失败但留下可恢复的候选（`run_delivery` 报 `candidateKind`，如打包时越界 `disallowed_path`、进程没了） | `wao runs delivery repackage <runId> --allowed-path P …`；写到隔离工作区外（`workdir_escape`）要重新派发，其他打包失败先诊断 | 「MCP `run_delivery_repackage`（model-free 重打包）」 |
 | 不知道该用哪个工具 | 按失败形状查表 | `docs/troubleshooting.md`「delivery 失败模式 → 正确工具」 |
 
 ## 场景 4b：delivery 模式（foreground run + 原子交付 commit）
@@ -227,7 +228,7 @@ expected policy rejection 是正常结构化结果，不是错误：已存在决
 
 ### 什么时候用、传什么
 
-`run_delivery_repackage` 由 Lead 对 `run_delivery` 已投影的 `candidateKind` 候选传入 `{ runId, allowedPaths }` 重打包。它复用该 run 原始持久化的 worktree / base / verification 配置：不调用 model、不 resume worker、不推断 path、不修改 verification 命令、不自动 accept/reject。`candidateInventory.originalAllowedPaths` 给出新合同必须保留的旧批准范围；Lead 审查实际与越界路径后独立提交最终 `allowedPaths`——唯一新 scope 权威，须包含全部原始路径并覆盖所有实际变更路径。重打包重算完整候选清单。WAO 不合并清单、不判断修改是否合理。原始 `verificationCommands`/`unavailableReason` 按 `run.started` 原值复用，不接受 caller 覆盖。
+`run_delivery_repackage` 由 Lead 对 `run_delivery` 已投影的 `candidateKind` 候选传入 `{ runId, allowedPaths }`（MCP 另需 `expectedWorkspaceRoot`）重打包。它复用该 run 原始持久化的 worktree / base / verification 配置：不调用 model、不 resume worker、不推断 path、不修改 verification 命令、不自动 accept/reject。`candidateInventory.originalAllowedPaths` 给出新合同必须保留的旧批准范围；Lead 审查实际与越界路径后独立提交最终 `allowedPaths`——唯一新 scope 权威，须包含全部原始路径并覆盖所有实际变更路径。重打包重算完整候选清单。WAO 不合并清单、不判断修改是否合理。原始 `verificationCommands`/`unavailableReason` 按 `run.started` 原值复用，不接受 caller 覆盖。
 
 ### process_missing 结算
 
@@ -240,7 +241,7 @@ expected policy rejection 是正常结构化结果，不是错误：已存在决
 - 安全输出：不返回 worktreePath/commands/stderr/reason/PID/path（字段形状与闭集见生成层）。
 - CLI 等价：`wao runs delivery repackage <runId> --allowed-path P [--allowed-path P]...`——同一服务与同一份闭集字段；在本进程等到验证结束（可能很久，宿主有后台命令行时放后台跑），不返回 `pending`。
 
-### 重打包之后能否采纳
+### 重打包后何时可以接受
 
 追加一条 recovery provenance（`run.delivery_repackaged`），绑定 DeliveryRef / 请求 runId / 已批准 scope / `recoveryKind`。原始终态 failed 不被改写为 completed；但当且仅当 durable recovery facts、provenance、唯一 DeliveryRef 与 verification chain 一致且原始 verification=passed 或原合同声明无可跑验证时，`run_delivery_decide(accepted)` 可被 Lead 显式接受。verification failed 仍可供 Lead review/reject，绝不自动 reject。
 
