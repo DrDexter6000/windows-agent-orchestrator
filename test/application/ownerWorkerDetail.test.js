@@ -25,7 +25,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -58,7 +58,7 @@ import {
   runGitReadOnly,
   sniffImageContentType,
 } from "../../src/application/ownerArtifact.js";
-import { projectIsolationViolation, isolationViolationDetail } from "../../src/diagnosis.js";
+import { projectIsolationViolation, isolationViolationDetail, isolationDisplayPath } from "../../src/diagnosis.js";
 import { headOfRedactedText } from "../../src/application/runActivityProjection.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 import { DELIVERY_IDENTITY, deliveryCommitMessage } from "../../src/delivery.js";
@@ -561,6 +561,19 @@ async function buildWorld() {
     reason: "file_written_lexical_outside", destination: "other",
     reportedPath: `D:\\outside\\${"p".repeat(ISOLATION_PAD)} ${EXACT_SECRET}`,
     resolvedPath: `D:\\outside\\${"q".repeat(ISOLATION_PAD)} ${SHAPE_SECRET}`,
+  });
+  // TD-402：混合序列（先越界、后被删）——越界复核结束后链接已删，写入侧补算的
+  // resolvedPath 只能退回工作树内的原路径；physicalLanding 才是真实越界落点。
+  // 事件里的路径按写入侧同一个 isolationDisplayPath 落盘（工作树在用户目录下时是
+  // `~\...` 显示形式），不手写绝对路径。
+  const isoHome = homedir();
+  const isoWritten = (raw) => isolationDisplayPath(raw, (value) => value, isoHome);
+  isolation("run_iso_mixed", {
+    reason: "file_written_physical_outside", destination: "temp",
+    reportedPath: "..\\escape\\mixed.js",
+    resolvedPath: isoWritten(`${ctx.alpha.key}\\.wao-worktrees\\run_iso_mixed\\src\\mixed.js`),
+    physicalLanding: isoWritten("D:\\outside\\linked\\mixed.js"),
+    escapedAt: "linked",
   });
 
   // —— 没有交付物 / 任务书缺失 / 活性与阶段 ——
@@ -1213,6 +1226,27 @@ test("隔离违规·物理越界：失败诊断带 reason、destination、report
   });
   assert.ok(d.health.failure.evidence.length >= 1 && d.health.failure.evidence.every((e) => typeof e.fact === "string"));
   assert.deepEqual(d.delivery.isolationFailure, { code: "workdir_escape", reason: "file_written_physical_outside" });
+});
+
+test("隔离违规·混合序列（先越界、后被删，TD-402）：physicalLanding 是主显示的落点，树内回退的 resolvedPath 不出接口", async () => {
+  const response = await W.get("/api/worker?runId=run_iso_mixed");
+  assertSafeBody(response);
+  const { isolation, evidence, category } = jsonOf(response).health.failure;
+  assert.equal(category, "workdir_escape");
+  assert.deepEqual(isolation, {
+    reason: "file_written_physical_outside", destination: "temp",
+    reportedPath: "..\\escape\\mixed.js",
+    // TD-402：这个"先越界、后被删"的回退路径（工作树内）不再单独出现在
+    // physical_outside 旁边——真实越界位置是 physicalLanding。
+    resolvedPath: null,
+    physicalLanding: "D:\\outside\\linked\\mixed.js",
+    escapedAt: "linked",
+  });
+  assert.ok(!response.body.includes(".wao-worktrees"), "树内回退路径不出接口");
+  const fact = evidence.map((e) => e.fact).join("\n");
+  assert.ok(!fact.includes("resolved path:"), "证据文字同样不显示回退值");
+  // 诊断证据出口链把绝对路径折成 `…/末段`（安全出口的既有规则）——落点仍在。
+  assert.ok(fact.includes("physical landing: …/mixed.js"), fact);
 });
 
 test("隔离违规·词法越界：没有 physicalLanding / escapedAt（事件里就算有也不给）", async () => {

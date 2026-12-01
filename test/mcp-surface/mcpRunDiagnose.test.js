@@ -491,12 +491,16 @@ test("M12-21: run_diagnose exposes no_effect category AND completed_empty code o
 function jl(obj) { return JSON.stringify(obj) + "\n"; }
 
 /** 写一份带一条 run.isolation_violation 的失败转录（flat 布局，服务经 resolveTranscriptPath 读）。 */
-function seedIsolationTranscript(runDir, runId, violation, { code = "workdir_escape", violationRunId = runId } = {}) {
+function seedIsolationTranscript(runDir, runId, violation, {
+  code = "workdir_escape",
+  violationRunId = runId,
+  started = {},
+} = {}) {
   mkdirSync(runDir, { recursive: true });
   const base = { agentId: "coder_low", runId };
   writeFileSync(join(runDir, `${runId}.jsonl`), [
     jl({ type: "run.submitted", ts: "2026-11-26T09:00:00.000Z", seq: 1, ...base }),
-    jl({ type: "run.started", backend: "claude-code", ts: "2026-11-26T09:00:01.000Z", seq: 2, ...base }),
+    jl({ type: "run.started", backend: "claude-code", ts: "2026-11-26T09:00:01.000Z", seq: 2, ...base, ...started }),
     jl({ type: "run.state_change", to: "running", reason: "first_event", ts: "2026-11-26T09:00:02.000Z", seq: 3, ...base }),
     jl({
       type: "run.isolation_violation", code, eventKind: "file_written",
@@ -545,6 +549,28 @@ test("141b-ISO-1: 物理越界（file_written_physical_outside）→ isolationVi
     escapedAt: "linked",
   });
   assert.deepEqual(res.structuredContent.isolationViolation, parsed.isolationViolation, "文本块与 structuredContent 一致");
+});
+
+test("141b-ISO-1b (TD-402): 混合序列（先越界、后被删）——physicalLanding 是主显示的落点，树内回退的 resolvedPath 不上线", async () => {
+  const worktree = "C:\\wao\\worktrees\\run_141b_mixed";
+  const { parsed } = await diagnoseSeeded({
+    reason: "file_written_physical_outside",
+    destination: "temp",
+    reportedPath: "..\\escape\\mixed.js",
+    // 越界复核结束后链接/文件已删：写入侧补算只能退回工作树内的原路径。
+    resolvedPath: `${worktree}\\src\\mixed.js`,
+    physicalLanding: "C:\\outside\\linked\\mixed.js",
+    escapedAt: "linked",
+  }, { started: { worktreePath: worktree } });
+  assert.equal(parsed.category, "workdir_escape");
+  assert.deepEqual(parsed.isolationViolation, {
+    reason: "file_written_physical_outside",
+    destination: "temp",
+    reportedPath: "..\\escape\\mixed.js",
+    physicalLanding: "C:\\outside\\linked\\mixed.js",
+    escapedAt: "linked",
+  }, "physicalLanding 在场；树内回退的 resolvedPath 不出现");
+  assert.ok(!JSON.stringify(parsed).includes(worktree), "工作树内回退路径不出接口（含证据文字）");
 });
 
 test("141b-ISO-2: write_intent_physical_outside 同样带 escapedAt", async () => {

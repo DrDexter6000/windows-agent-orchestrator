@@ -101,14 +101,25 @@ function withCliClauseIfFits(base, clause, suffix) {
   return withClause.length <= NEXT_STEP_MAX_LEN ? withClause : base + suffix;
 }
 
+// PowerShell 会解释的字符：空白与 $、反引号、引号（含被 PowerShell 认作引号的弯引号）、
+// ; & | ( ) { } @ # , < > 等。值里出现任何一个都不能裸写进可照抄的命令行。
+const RUN_DIR_POWERSHELL_SPECIAL_RE =
+  /[\s$`'"();&|{}@#,<>\u2018\u2019\u201a\u201b\u201c\u201d\u201e]/;
+// PowerShell 单引号串里，ASCII ' 与弯单引号 ‘ ’ ‚ ‛ 都会被当成单引号——每个都写成两个。
+const POWERSHELL_SINGLE_QUOTE_RE = /['\u2018\u2019\u201a\u201b]/g;
+
 /**
- * 重挂/等待命令里回显调用方给的 --run-dir 值：含空白的路径加双引号（runs wait
- * 多目标的重挂行与续修受理回执的等待命令共用这一条规则）。
+ * 重挂/等待命令里回显调用方给的 --run-dir 值：值里含空白或任何 PowerShell 特殊
+ * 字符（至少 $、反引号、'、"、;、&、|、(、)、{、}、@、#、,、<、> 与弯引号
+ * ‘ ’ ‚ ‛ “ ” „）时用单引号括起来——单引号串在 PowerShell 里不展开 $ 与反引号；
+ * 字符串里的 ' 与弯单引号各自写成两个。不含这些字符的值保持原样，不加引号（runs
+ * wait 多目标的重挂行与续修受理回执的等待命令共用这一条规则）。
  * @param {string} value
  * @returns {string}
  */
 export function quoteRunDirFlag(value) {
-  return /\s/.test(value) ? `"${value}"` : value;
+  if (!RUN_DIR_POWERSHELL_SPECIAL_RE.test(value)) return value;
+  return `'${value.replace(POWERSHELL_SINGLE_QUOTE_RE, (ch) => `${ch}${ch}`)}'`;
 }
 
 // 回显 --run-dir 时不接受控制字符（C0、DEL、C1）——带进回执会破坏行结构。
@@ -369,9 +380,10 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  *   合同那半句）。MCP 面它和 CLI 半句一起算长度，由这里拼好返回——调用方不要
  *   再自行追加。其余情形不用。
  * @param {string|null} [input.runDirFlag] — 只有 CLI 面 dispatch_accepted 用（第
- *   137a 批续修 1）：调用方显式给的 --run-dir 值，等待命令原样带上（含空白的
- *   加双引号）；放不下实际值或含控制字符时写占位 `--run-dir <DIR>`，不抛错。
- *   没给（null）时等待命令不带 --run-dir。别的面/情形传了即抛错（输入合同）。
+ *   137a 批续修 1）：调用方显式给的 --run-dir 值，等待命令原样带上（含空白或
+ *   PowerShell 特殊字符时加单引号，见 quoteRunDirFlag）；放不下实际值或含控制
+ *   字符时写占位 `--run-dir <DIR>`，不抛错。没给（null）时等待命令不带 --run-dir。
+ *   别的面/情形传了即抛错（输入合同）。
  * @param {number|null} [input.vitalSignAgeMs] — 毫秒（vitalSignAgeMs 共享函数的输出）
  * @param {string|null} [input.settlementReason]
  * @param {string|null} [input.acceptanceStatus]

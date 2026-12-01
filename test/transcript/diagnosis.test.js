@@ -35,7 +35,7 @@ import {
   isolationViolationDetail,
   projectIsolationViolation,
 } from "../../src/diagnosis.js";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 
@@ -2576,6 +2576,172 @@ test("DX-ISO-7: escapedAt is displayed only for a physical-outside reason", () =
   });
   assert.ok(!lexical.evidence[0].fact.includes("escaped at:"), "lexical reasons never display escapedAt");
   assert.ok(!lexical.evidence[0].fact.includes("forged-level"), "the field is not echoed either");
+});
+
+// TD-402：混合序列（先越界、后被删）——越界复核结束时链接/文件已经没了，写入侧
+// 补算的 resolvedPath 只能退回工作树内的原路径，而 reason 仍是 *_physical_outside，
+// 两者并排读起来互相矛盾。读侧（诊断文字证据与看板/MCP 共用的机读投影）在事件带
+// physicalLanding 时以它为越界落点：能证明 resolvedPath 在树内（绑定本 runId 的
+// run.started.worktreePath）而 physicalLanding 在树外时，resolvedPath 不出现；
+// 其余情形照旧（词法越界、两者都在树外、树根不可知）。
+test("TD-402: 带 physicalLanding 的混合序列以物理落点为主显示，树内回退的 resolvedPath 不单独出现", () => {
+  const runId = "run_td402_mixed";
+  const root = "C:\\wao\\worktrees\\run_td402_mixed";
+  const event = {
+    type: "run.isolation_violation", runId, agentId: "coder_low",
+    code: "workdir_escape", eventKind: "file_written",
+    reason: "file_written_physical_outside", destination: "temp",
+    reportedPath: "..\\escape\\mixed.js",
+    resolvedPath: `${root}\\src\\mixed.js`, // 先越界、后被删：只能退回树内原路径
+    physicalLanding: "C:\\outside\\linked\\mixed.js",
+    escapedAt: "linked",
+  };
+  const events = [
+    { type: "run.started", runId, agentId: "coder_low", backend: "claude-code", cwd: root, worktreePath: root },
+    event,
+    { type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "workdir_escape" },
+  ];
+  const projected = projectIsolationViolation(event, { worktreeRoot: root });
+  assert.equal(projected.physicalLanding, "C:\\outside\\linked\\mixed.js", "physicalLanding 仍是主显示的落点");
+  assert.equal(Object.hasOwn(projected, "resolvedPath"), false, "树内回退值不当作越界落点");
+  assert.deepEqual(isolationViolationDetail(events, runId), projected,
+    "看板与 MCP 读同一个 isolationViolationDetail 投影（工作树根由事件里的 run.started 提供）");
+  const fact = diagnoseFailure(events, runId).evidence[0].fact;
+  assert.match(fact, /physical landing: C:\\outside\\linked\\mixed\.js/);
+  assert.ok(!fact.includes("resolved path:"), "回退值不会单独出现在 physical_outside 旁边");
+  assert.ok(!fact.includes(root), "树内回退路径整个不出现");
+
+  // 其余情形输出不变：
+  // (a) 词法越界没有 physicalLanding——resolvedPath 照旧显示（没有"物理落点"可优先）。
+  const lexicalFact = diagnoseFailure([
+    events[0],
+    { ...event, reason: "file_written_lexical_outside", physicalLanding: undefined, escapedAt: undefined },
+  ], runId).evidence[0].fact;
+  assert.match(lexicalFact, /resolved path: C:\\wao\\worktrees\\run_td402_mixed\\src\\mixed\.js/);
+  assert.ok(!lexicalFact.includes("physical landing:"));
+  // (b) 物理越界但 resolvedPath 也在树外（正常形状）：两个都保留，物理落点排在前面。
+  const bothOutside = {
+    ...event,
+    resolvedPath: "C:\\outside\\linked\\mixed.js",
+  };
+  assert.equal(projectIsolationViolation(bothOutside, { worktreeRoot: root }).resolvedPath, "C:\\outside\\linked\\mixed.js");
+  const bothFact = diagnoseFailure([events[0], bothOutside], runId).evidence[0].fact;
+  assert.match(bothFact, /resolved path: C:\\outside\\linked\\mixed\.js/);
+  assert.ok(bothFact.indexOf("physical landing:") !== -1
+    && bothFact.indexOf("physical landing:") < bothFact.indexOf("resolved path:"), "物理落点是主显示（排在 resolved path 之前）");
+  // (c) 不知道工作树根（历史转录没有 run.started.worktreePath）：不推导，两个都保留。
+  assert.equal(projectIsolationViolation(event).resolvedPath, `${root}\\src\\mixed.js`);
+  // 投影幂等：服务层过一遍、MCP 边界再过一遍不改变结果。
+  assert.deepEqual(projectIsolationViolation(projected), projected);
+});
+
+// TD-402 续修：真实转录里的路径不是裸绝对路径——写入侧用 isolationDisplayPath 落盘，
+// 主目录下的路径会写成 `~\...`（落点或工作树在 %TEMP%/用户目录下时很常见）。读侧做
+// 树内/树外比较前必须把它们还原成可比较的绝对路径：同一个 homeDir 展开 `~`、去掉
+// `\\?\` 前缀，只认带盘符的 `X:\`/`X:/` 或 UNC `\\server\share`；`\foo`（只有根没有
+// 盘符）与其他相对路径证明不了，照旧输出 resolvedPath。夹具路径一律用写入侧同一个
+// isolationDisplayPath 生成，不手写绝对路径。
+test("TD-402c: 显示形式路径（~\\...、\\\\?\\ 前缀）也能识别树内回退；\\foo 等证明不了就照旧输出", () => {
+  const runId = "run_td402_display";
+  const home = homedir();
+  // 写入侧的显示形式（同一函数、同一 homeDir）。
+  const written = (raw) => isolationDisplayPath(raw, (value) => value, home);
+  const eventsFor = (worktree, violation) => [
+    { type: "run.started", runId, agentId: "coder_low", backend: "claude-code", cwd: worktree, worktreePath: worktree },
+    {
+      type: "run.isolation_violation", runId, agentId: "coder_low",
+      code: "workdir_escape", eventKind: "file_written",
+      reason: "file_written_physical_outside", destination: "temp",
+      reportedPath: "..\\escape\\mixed.js",
+      ...violation,
+    },
+  ];
+
+  // (a) 落点在主目录下：physicalLanding 写成 ~\...；展开后仍在树外，树内回退的
+  //     resolvedPath 不输出。
+  {
+    const worktree = "D:\\dev\\run_td402a";
+    const landingRaw = join(home, "outside", "landed.js");
+    const events = eventsFor(worktree, {
+      resolvedPath: written(`${worktree}\\src\\mixed.js`),
+      physicalLanding: written(landingRaw),
+      escapedAt: "linked",
+    });
+    assert.ok(events[1].physicalLanding.startsWith("~"), `夹具前提：落点写成 ~ 形式（实际 ${events[1].physicalLanding}）`);
+    assert.equal(events[1].resolvedPath, `${worktree}\\src\\mixed.js`, "不在主目录下的路径照原样落盘");
+    const projected = isolationViolationDetail(events, runId);
+    assert.equal(Object.hasOwn(projected, "resolvedPath"), false, "~\\... 落点展开后仍能识别树内回退");
+    assert.equal(projected.physicalLanding, written(landingRaw));
+    assert.ok(!diagnoseFailure(events, runId).evidence[0].fact.includes("resolved path:"),
+      "文字证据同样不显示回退值");
+  }
+
+  // (b) 工作树在主目录下：resolvedPath 写成 ~\...；展开后等于树内路径 → 不输出。
+  {
+    const worktreeRaw = join(home, "wao-worktrees", "run_td402b");
+    const events = eventsFor(worktreeRaw, {
+      resolvedPath: written(`${worktreeRaw}\\src\\mixed.js`),
+      physicalLanding: written("D:\\outside\\mixed.js"),
+      escapedAt: "linked",
+    });
+    assert.ok(events[1].resolvedPath.startsWith("~"), `夹具前提：树内回退写成 ~ 形式（实际 ${events[1].resolvedPath}）`);
+    assert.equal(events[1].physicalLanding, "D:\\outside\\mixed.js");
+    assert.equal(Object.hasOwn(isolationViolationDetail(events, runId), "resolvedPath"), false,
+      "~\\... 的树内回退也要展开后再比较");
+  }
+
+  // (c) 只有根没有盘符的 \foo：证明不了 → 照旧输出（fail-open）。
+  {
+    const events = eventsFor("D:\\dev\\run_td402c", {
+      resolvedPath: written("\\foo\\mixed.js"),
+      physicalLanding: written(join(home, "outside", "x.js")),
+    });
+    const projected = isolationViolationDetail(events, runId);
+    assert.equal(projected.resolvedPath, "\\foo\\mixed.js", "无盘符的根路径证明不了，照旧输出");
+    assert.equal(projected.physicalLanding, written(join(home, "outside", "x.js")));
+  }
+
+  // (d) `\\?\` 前缀：选择"能正确识别为同一位置"这一支——去掉前缀后与工作树根比较。
+  {
+    const worktree = "C:\\dev\\run_td402d";
+    const events = eventsFor(worktree, {
+      resolvedPath: written(`\\\\?\\${`${worktree}\\src\\mixed.js`}`),
+      physicalLanding: "D:\\outside\\mixed.js",
+      escapedAt: "linked",
+    });
+    assert.ok(events[1].resolvedPath.startsWith("\\\\?\\"), "夹具前提：事件保留 \\\\?\\ 前缀");
+    assert.equal(Object.hasOwn(isolationViolationDetail(events, runId), "resolvedPath"), false,
+      "\\\\?\\ 前缀去掉后是同一位置（选「正确识别」这一支）");
+  }
+
+  // (e) 盘符相对路径 D:foo：证明不了 → 照旧输出。
+  {
+    const events = eventsFor("D:\\dev\\run_td402e", {
+      resolvedPath: "D:foo\\mixed.js",
+      physicalLanding: "D:\\outside\\mixed.js",
+    });
+    assert.equal(isolationViolationDetail(events, runId).resolvedPath, "D:foo\\mixed.js");
+  }
+
+  // (f) 其余被接受的绝对路径形状：X:/ 正斜杠盘符路径与 UNC。
+  {
+    const worktree = "C:/dev/run_td402f";
+    const events = eventsFor(worktree, {
+      resolvedPath: "C:/dev/run_td402f/src/mixed.js",
+      physicalLanding: "D:/outside/mixed.js",
+    });
+    assert.equal(Object.hasOwn(isolationViolationDetail(events, runId), "resolvedPath"), false,
+      "X:/ 正斜杠盘符路径也认");
+  }
+  {
+    const worktree = "\\\\server\\share\\wt";
+    const events = eventsFor(worktree, {
+      resolvedPath: "\\\\server\\share\\wt\\src\\mixed.js",
+      physicalLanding: "D:\\outside\\mixed.js",
+    });
+    assert.equal(Object.hasOwn(isolationViolationDetail(events, runId), "resolvedPath"), false,
+      "UNC \\\\server\\share 也认");
+  }
 });
 
 // 第 141b 批：机读面。文字证据（上面 DX-ISO-4..7）与 isolationViolation 读同一份清理，

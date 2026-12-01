@@ -29,7 +29,10 @@
 //     路径，其余给 [path_withheld]。唯一的例外是隔离违规事件自己的路径（reportedPath、
 //     resolvedPath、escapedAt）：它们本来就是"越界去了哪里"，只放行 diagnosis.js 共用投影
 //     处理过的字段（只有越界类原因才有；先脱敏、主目录换成 ~、用户名段守卫、清控制字符与
-//     双向格式控制符、最后才限长），这里不再二次加工。
+//     双向格式控制符、最后才限长），这里不再二次加工。TD-402：物理越界带 physicalLanding
+//     时它是主显示的越界落点；混合序列里退回工作树内的 resolvedPath 由同一投影按绑定
+//     run.started.worktreePath 去掉（`~\...`/`\\?\` 等显示形式先还原成绝对路径），
+//     不会和 physical_outside 并排出现。
 //   - 每项事实标明出处：source = system_observed（控制面自己观测到的：交付提交、文件清单、
 //     增删行、验证命令与结果）或 worker_reported（worker 自己写的：调研答复、会审席的
 //     结论）。没有交付物就如实写 none，不按助手的自述补。

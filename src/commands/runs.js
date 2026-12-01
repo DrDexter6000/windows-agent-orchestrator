@@ -848,16 +848,19 @@ async function runsWaitUntilSettledCommand({
 // 打印与 process.exitCode）；各分支字符串与键序原样保留（单目标现有用例守着
 // 逐字节一致）。
 
-/** 中断快照（SIGINT）：单目标与多目标（逐目标）同一份三行文本 / JSON。 */
+/** 中断快照（SIGINT）：单目标与多目标（逐目标）同一份三行文本 / JSON。
+ * TD-400 续修：多目标的停表路径可能给出没有 snapshotReadAt 的合成 interrupted
+ * outcome（到点判定后仍无结局的目标），或 outcome 整项缺失——快照时间不是有限
+ * 数字就按 null（"never"）处理，outcome 缺失按"未判定"出行，绝不抛 RangeError。 */
 function renderInterruptedSettlementOutcome({ outcome, runId }) {
-  const snapshotReadIso = outcome.snapshotReadAt === null
-    ? null
-    : new Date(outcome.snapshotReadAt).toISOString();
-  const state = outcome.settlement?.facts?.state ?? "unknown";
+  const snapshotReadMs = Number.isFinite(outcome?.snapshotReadAt) ? outcome.snapshotReadAt : null;
+  const snapshotReadIso = snapshotReadMs === null ? null : new Date(snapshotReadMs).toISOString();
+  const settlement = outcome?.settlement ?? null;
+  const state = settlement?.facts?.state ?? "unknown";
   return {
     lines: [
       `Run: ${runId} (${state})`,
-      `Settlement: ${outcome.settlement ? `${outcome.settlement.status} (${outcome.settlement.reason})` : "not yet judged"}`,
+      `Settlement: ${settlement ? `${settlement.status} (${settlement.reason})` : "not yet judged"}`,
       `(interrupted; snapshot read at ${snapshotReadIso ?? "never"})`,
     ],
     json: {
@@ -865,8 +868,8 @@ function renderInterruptedSettlementOutcome({ outcome, runId }) {
       runId,
       interrupted: true,
       state,
-      settlement: outcome.settlement
-        ? { status: outcome.settlement.status, reason: outcome.settlement.reason, facts: outcome.settlement.facts }
+      settlement: settlement
+        ? { status: settlement.status, reason: settlement.reason, facts: settlement.facts }
         : null,
       snapshotReadAt: snapshotReadIso,
     },
@@ -1184,7 +1187,8 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
         `Conflict: ${runId} has multiple distinct transcript copies — refusing to pick one.`,
         `Diagnostics: wao runs diagnose ${runId}`,
       ],
-      json: { settled: false, runId, conflict: true, diagnostics: `wao runs diagnose ${runId}` },
+      // TD-400：顶层 reason 跟着结局走——冲突写冲突，不能写成 check_in_due。
+      json: { settled: false, runId, conflict: true, reason: "conflict", diagnostics: `wao runs diagnose ${runId}` },
     };
   }
   if (outcome.kind === "untrusted") {
@@ -1233,9 +1237,10 @@ const MULTI_WAIT_EXIT_RANK = { 0: 0, 6: 1, 3: 2, 5: 3, 4: 4 };
  * 只做一次最终输出：
  *   - 本轮每个有结局的目标各打印与单目标完全同款的终行（同一 renderSettledOutcome）；
  *   - 仍有目标在等时补 `Still waiting: …` 与重挂行（续修 4：照抄原命令的
- *     --run-dir〔含空格加引号〕与 JSON 模式的 --format json，可直接照抄执行；
- *     全部有结局则两行都不出现）；JSON 是 { multi, results, remaining,
- *     rearmCommand }（results 每项与单目标 JSON 同形）。
+ *     --run-dir〔含空白或 PowerShell 特殊字符时加单引号，见 quoteRunDirFlag〕与
+ *     JSON 模式的 --format json，可直接照抄执行；全部有结局则两行都不出现）；
+ *     JSON 是 { multi, results, remaining, rearmCommand }（results 每项与单目标
+ *     JSON 同形）。
  * 退出码聚合见 MULTI_WAIT_EXIT_RANK；SIGINT（130，续修 3：处理器保持到最终
  * 输出完成，即时判定期间按 Ctrl+C 也走同一出口）压过聚合：已有结局的目标照
  * 常打印结局行，其余目标打印单目标同款的中断快照行，remaining 与重挂行只列
@@ -1607,8 +1612,8 @@ function collectAttentionAckIds(summaries) {
     .map((s) => s.attentionId);
 }
 
-// 续修 4：重挂命令要能照抄执行——原命令带了 --run-dir 就带上同一个（含空格
-// 的路径加双引号）；第 164 批另照抄本次仍有效的 --ack 与原来的
+// 续修 4：重挂命令要能照抄执行——原命令带了 --run-dir 就带上同一个（含空白或
+// PowerShell 特殊字符时加单引号）；第 164 批另照抄本次仍有效的 --ack 与原来的
 // --check-in-minutes（旧截止时刻不抄，计时重新开始）；JSON 模式再带
 // --format json。没有剩余目标时为 null。
 function renderRearmCommand(remaining, {
@@ -1692,6 +1697,22 @@ async function checkInSnapshotFromEvents({ events, runId, nowMs }) {
   }
 }
 
+/**
+ * TD-400：多目标定时叫醒的 JSON 顶层 `reason` 跟着本轮聚合结局走。有真实结局
+ *（冲突 4 / runner_unproven 5 / 卡死或不可信 3）时写那个最需要处置的结局自己的
+ * reason；只有聚合结局仍是"到点还在等"（退出码 6）时才写 check_in_due。定时叫醒
+ * 事实本身仍完整地留在 checkInDue 对象里（带自己的 reason/attentionId/dueAt）。
+ */
+function aggregateWaitReason(rendered) {
+  const worst = rendered.reduce(
+    (acc, entry) => (MULTI_WAIT_EXIT_RANK[entry.exitCode] > MULTI_WAIT_EXIT_RANK[acc.exitCode] ? entry : acc),
+    { exitCode: 0, json: null },
+  );
+  if (MULTI_WAIT_EXIT_RANK[worst.exitCode] <= MULTI_WAIT_EXIT_RANK[6]) return "check_in_due";
+  const reason = worst.json?.reason;
+  return typeof reason === "string" && reason.length > 0 ? reason : "conflict";
+}
+
 /** 多目标的唯一最终输出口：逐目标终行（单目标同款）+ 仍在等两行 / 多目标 JSON。 */
 function emitMultiWaitFinal({
   asJson, rendered, remaining, runDirFlag, acknowledgedAttentionIds = [], checkInMinutes,
@@ -1708,7 +1729,7 @@ function emitMultiWaitFinal({
       rearmCommand,
     };
     if (checkInDue !== null) {
-      payload.reason = "check_in_due";
+      payload.reason = aggregateWaitReason(rendered);
       payload.attentionId = checkInDue.attentionId;
       payload.dueAt = checkInDue.dueAt;
       payload.checkInDue = {
@@ -4290,9 +4311,12 @@ async function runsDeliveryCommand(args, config, hostDeps) {
       const waitGate = await describePendingVerificationGate(result, runId, { createGate: hostDeps?.createGate });
       if (options.format === "json") {
         // 决定 0112：continuableHint 是服务内部布尔（只给 MCP 适配层选 nextStep
-        // 用），不进 CLI 输出；文本面本就不显示。
+        // 用），不进 CLI 输出；文本面本就不显示。第 165 批（final）起同一份结果
+        // 还带 resumedHint（parent_resumed 的判定输入），同属内部布尔——两个都
+        // 剔除，其余字段原样输出。
         const wireResult = { ...result };
         delete wireResult.continuableHint;
+        delete wireResult.resumedHint;
         console.log(JSON.stringify(waitGate ? { ...wireResult, verificationGate: waitGate } : wireResult, null, 2));
       } else {
         _printReadinessText(result);

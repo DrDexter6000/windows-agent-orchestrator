@@ -1833,9 +1833,10 @@ const RUN_CORRECT_OUTPUT = z.object({
 
 // run_correct is NOT read-only: the in-flight path appends one bounded request;
 // the explicit stopThenContinue path STOPS the run and starts a continuation
-// child, so it is destructive and NOT idempotent (a retry with the same
-// correctionId after a successful stop-then-continue sees a terminal parent and
-// gets terminal_run — use run_continue instead). Workspace-bound, open world.
+// child, so it is destructive and NOT idempotent. That path is not replayed from
+// scratch on a retry: while run.correction_continued is durable, a same-id retry
+// replays the same `continued` receipt (same childRunId); a terminal parent
+// without that record gets terminal_run. Workspace-bound, open world.
 const RUN_CORRECT_ANNOTATIONS = {
   readOnlyHint: false,
   destructiveHint: true,
@@ -1844,19 +1845,24 @@ const RUN_CORRECT_ANNOTATIONS = {
 };
 
 const RUN_CORRECT_DESCRIPTION =
-  // 必须保留：queued ≠ model-executed（run_activity 后见 delivered/
-  // delivery_failed）、never auto-* 边界、prompt 永不回显；第 165 批的
-  // stopThenContinue 语义与非幂等性。
+  // 必须保留：queued 只证明请求已持久写入（queued ≠ delivered ≠ executed；
+  // 投递在之后、可能失败，看 run_activity 的 delivered/delivery_failed）、
+  // never auto-* 边界、prompt 永不回显；第 165 批的 stopThenContinue 语义与非
+  // 幂等性。TD-401：措辞必须说代码实际做的——先停再续成功且
+  // run.correction_continued 已落盘时，同 id 重试原样回报 continued 与同一个
+  // childRunId；没有这条记录、父已终态时才是 terminal_run（见
+  // src/application/runCorrection.js）。expectedWorkspaceRoot 的 Git 校验只能在
+  // 说明里声明（schema 只声明字符串）。
   "Send ONE Lead-authorized correction turn to a run. With a live in-flight channel " +
-  "(backend permitting) it queues one follow-up user turn: durable append, delivered to " +
-  "the live provider stdin; queued = durably appended, NOT model-executed — run_activity " +
-  "later shows delivered/delivery_failed. Without that channel, pass stopThenContinue:true " +
-  "together with observedSeq to stop the run (only after a read-only continuation " +
-  "eligibility preflight) and continue it in the SAME call; that path is NOT idempotent — " +
-  "a same-id retry sees a terminal parent (terminal_run), use run_continue. A terminal run " +
-  "is refused with terminal_run. expectedWorkspaceRoot (absolute Git worktree top-level); " +
-  "the run must belong to it. WAO never auto-stops/retries/re-scopes/accepts; the prompt " +
-  "is never returned.";
+  "(backend permitting) it appends one follow-up turn durably; queued means only the " +
+  "request is durably written — not delivered, NOT model-executed; provider delivery " +
+  "happens later and may fail; run_activity shows delivered/delivery_failed. Without " +
+  "that channel, pass stopThenContinue:true with observedSeq to stop and continue the " +
+  "run in the SAME call (after a read-only continuation preflight); that path is NOT " +
+  "idempotent — a same-id retry replays the durable receipt (same childRunId), while a " +
+  "terminal run without one gets terminal_run. expectedWorkspaceRoot (absolute Git " +
+  "worktree top-level; the run must belong to it). WAO never " +
+  "auto-stops/retries/re-scopes/accepts; the prompt is never returned.";
 
 // Fixed safe text for run_status failure. Never concatenates dynamic content.
 const STATUS_ERROR_TEXT = "run_status failed";

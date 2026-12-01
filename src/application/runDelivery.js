@@ -1029,7 +1029,10 @@ function _buildReadinessResult(runId, events, terminalState, readiness, waitRetu
  *   supersededByRunId（第 120 批派生事实：仅被取代时在场，收口且未被自己裁定时才可能非空）,
  *   adoption, [waitWindowHint]（仅到期）, [continuableHint]（决定 0112：仅
  *   settled/delivery_settled 提前返回——收口且未采纳时可续谱系成员的内部布尔，
- *   MCP 适配层据此给 delivery_continuable 的 nextStep） }
+ *   MCP 适配层据此给 delivery_continuable 的 nextStep）,
+ *   [resumedHint]（第 165 批 final：同一路径附带的内部布尔——该运行被崩溃重放
+ *   过，MCP 适配层据此给 parent_resumed 的 nextStep）；两个内部布尔都不进 CLI
+ *   输出 }
  */
 export async function getRunDeliveryReadiness({
   runId,
@@ -1126,9 +1129,10 @@ export async function getRunDeliveryReadiness({
     return result;
   };
   // 决定 0112：settled 且 reason=delivery_settled 的提前返回附带内部布尔
-  // continuableHint（与收口判定同一份快照；不进 buildRunDeliveryPayload 的
-  // BASE 出参，也不进到期/读失败路径——到期未收口照旧只有 waitWindowHint）。
-  // 调用方按 === true 消费；读失败一律 fail-closed 为 false。
+  // continuableHint 与 resumedHint（与收口判定同一份快照；不进
+  // buildRunDeliveryPayload 的 BASE 出参，也不进到期/读失败路径——到期未收口照旧
+  // 只有 waitWindowHint）。调用方按 === true 消费；读失败一律 fail-closed 为
+  // false；两个都只给适配层（MCP 选 nextStep）用，CLI 输出面自己剔除。
   const finishSettledWithAdoption = async (result) => {
     if (settlement?.status === "settled" && settlement.reason === "delivery_settled") {
       // 第 165 批（final）：重放过的运行不能续派——适配层的交付 nextStep 改说

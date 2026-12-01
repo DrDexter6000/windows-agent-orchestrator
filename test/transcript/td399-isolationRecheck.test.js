@@ -387,6 +387,12 @@ test("TD-399-R5: an outside observation is never laundered by later ENOENT redos
     assert.equal(violation.reason, "file_written_physical_outside");
     assert.equal(violation.physicalLanding, isolationDisplayPath(outside, (value) => value, homedir()),
       "the landing comes from the last OUTSIDE observation, not from the later ENOENT");
+    // TD-402 的输入形状：越界复核结束后目标已删，写入侧补算的 resolvedPath 只能退回
+    // 工作树内（真实越界位置只留在 physicalLanding）——读侧因此要以 physicalLanding
+    // 为主显示（diagnosis.test.js 的 TD-402 用例钉住读侧）。
+    assert.equal(typeof violation.resolvedPath, "string");
+    assert.ok(!violation.resolvedPath.includes("outside-r5"),
+      "the later resolvedPath fell back inside the worktree, not to the escape location");
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }

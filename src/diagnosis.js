@@ -69,7 +69,7 @@
 // 只读：本函数不接收也不返回可变状态，不改 transcript。
 
 import { homedir } from "node:os";
-import { resolve, sep } from "node:path";
+import { resolve, sep, win32 } from "node:path";
 
 import { findState, TERMINAL_STATES, STATE_CHANGE_REASON, PROCESS_MISSING_CONFIRMED_TYPE } from "./transcript.js";
 import { boundReportScope } from "./metrics.js";
@@ -333,9 +333,12 @@ const ISOLATION_VIOLATION_FACT_UNKNOWN =
  * @param {unknown} reason
  * @param {unknown} errorCode
  * @param {object} [event] — the durable run.isolation_violation event
+ * @param {{worktreeRoot?: string|null}} [options] — TD-402：本 run 的工作树根
+ *   （绑定 run.started.worktreePath），用来识别"先越界、后被删"回退到树内的
+ *   resolvedPath；见 projectIsolationViolation。
  * @returns {string}
  */
-function factForIsolationViolation(reason, errorCode, event = {}) {
+function factForIsolationViolation(reason, errorCode, event = {}, options = {}) {
   const knownReason = typeof reason === "string" && Object.hasOwn(ISOLATION_VIOLATION_FACTS, reason);
   let fact = knownReason ? ISOLATION_VIOLATION_FACTS[reason] : ISOLATION_VIOLATION_FACT_UNKNOWN;
   if (knownReason
@@ -345,7 +348,7 @@ function factForIsolationViolation(reason, errorCode, event = {}) {
     fact = `${fact} (filesystem error code: ${errorCode})`;
   }
   if (knownReason && (reason.endsWith("_lexical_outside") || reason.endsWith("_physical_outside"))) {
-    const detail = isolationOutsideDetail(event);
+    const detail = isolationOutsideDetail(event, options);
     if (detail.length > 0) fact = `${fact} (${detail.join("; ")})`;
   }
   return fact;
@@ -493,6 +496,61 @@ function _safeHomedir() {
 }
 
 /**
+ * TD-402：本 run 的工作树根。绑定本 runId 的 run.started.worktreePath 是写入边界
+ * 的权威（架构 §4.6）；没有/不是字符串 → null（不推导，其余输出照旧）。
+ */
+function findBoundWorktreeRoot(evs, expectedRunId) {
+  if (!Array.isArray(evs) || typeof expectedRunId !== "string" || expectedRunId.length === 0) return null;
+  const started = evs.find((e) => e
+    && e.type === "run.started"
+    && e.runId === expectedRunId
+    && typeof e.worktreePath === "string"
+    && e.worktreePath.length > 0);
+  return started?.worktreePath ?? null;
+}
+
+// TD-402 续修：写入侧用 isolationDisplayPath 落盘的路径可能是"显示形式"——主目录下的
+// 路径写成 `~\...`，`\\?\` 前缀也可能留在非主目录路径上。读侧做树内/树外比较前先把
+// 它们还原成可比较的绝对路径。只认带盘符的 `X:\`/`X:/` 与 UNC `\\server\share`；
+// 只有根没有盘符的 `\foo`、盘符相对的 `D:foo`、其他相对路径都证明不了（返回 null，
+// 调用方照旧输出 resolvedPath）。
+const HOME_DISPLAY_PATH_RE = /^~([\\/]|$)/;
+const DRIVE_ABSOLUTE_PATH_RE = /^[A-Za-z]:[\\/]/;
+const UNC_PATH_RE = /^\\\\[^\\/]/;
+const UNC_DEVICE_PREFIX_RE = /^\\\\\?\\UNC\\/i;
+
+function _comparisonAbsolutePath(value, homeDir) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  let text = value;
+  if (HOME_DISPLAY_PATH_RE.test(text)) {
+    if (typeof homeDir !== "string" || homeDir.length === 0) return null;
+    text = `${homeDir}${text.slice(1)}`;
+  }
+  // `\\?\UNC\server\share\...` → `\\server\share\...`；`\\?\X:\...` → `X:\...`。
+  if (UNC_DEVICE_PREFIX_RE.test(text)) text = `\\\\${text.slice(8)}`;
+  else if (text.startsWith("\\\\?\\")) text = text.slice(4);
+  if (DRIVE_ABSOLUTE_PATH_RE.test(text)) return text;
+  if (UNC_PATH_RE.test(text)) {
+    // UNC 至少要 server + share 两段。
+    const parts = text.slice(2).split(/[\\/]+/).filter((part) => part.length > 0);
+    if (parts.length >= 2) return text;
+  }
+  return null;
+}
+
+/** 两条已还原的 Windows 绝对路径：target 是否等于 base 或落在 base 之下。 */
+function _isPathAtOrUnder(base, target) {
+  if (typeof base !== "string" || typeof target !== "string") return false;
+  if (base.length === 0 || target.length === 0) return false;
+  try {
+    const rel = win32.relative(win32.resolve(base), win32.resolve(target));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${win32.sep}`) && !win32.isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 第 141b 批：隔离违规的机读面（MCP run_diagnose 的 `isolationViolation`）。
  * 输入是一条 run.isolation_violation 事件，或服务层给出的同名对象——读侧
  * 一律当不可信文本，逐字段过同一道清理：
@@ -504,6 +562,15 @@ function _safeHomedir() {
  *     带着路径出去会被读成已确认越界；
  *   - escapedAt 与 physicalLanding 再收窄一级：只在 reason 以 `_physical_outside`
  *     结尾时给——词法越界没有"逃出的那一级"，也没有 realpath 落点；
+ *   - TD-402：physical_outside 且带 physicalLanding 时，physicalLanding 是真实越界
+ *     落点。混合序列（先越界、后被删）里 resolvedPath 只能退回工作树内的原路径
+ *     （写入侧在越界复核结束后才补算，链接/文件已经没了），和 reason 并排读起来
+ *     互相矛盾。给了 worktreeRoot（绑定本 runId 的 run.started.worktreePath）且能
+ *     证明 resolvedPath 在树内、physicalLanding 在树外时，不输出 resolvedPath；
+ *     比较前三个路径都还原成可比较的绝对路径（`~\...` 按同一个 homeDir 展开、
+ *     `\\?\` 去前缀；只认带盘符或 UNC 的绝对路径，`\foo` 等证明不了）。其余情形
+ *     （词法越界、两者都在树外、树根或路径无法还原）照旧输出。physicalLanding
+ *     永远照常输出——被去掉的只是误导性的回退值；
  *   - reportedPath、resolvedPath、physicalLanding、escapedAt 读侧一律当不可信文本，过写入侧同一条显示
  *     脱敏（isolationDisplayPath）：精确值与形状脱敏、主目录换成 ~、用户名段守卫
  *     （证明不了就整字段不给）、控制字符与 Unicode 双向格式控制符转义、末次限长；
@@ -513,11 +580,15 @@ function _safeHomedir() {
  * （factForIsolationViolation）读同一份结果，两个面不会各清各的。
  *
  * @param {unknown} raw
- * @param {{env?: object, homeDir?: string|null}} [options]
+ * @param {{env?: object, homeDir?: string|null, worktreeRoot?: string|null}} [options]
  * @returns {{reason?: string, destination?: string, reportedPath?: string,
  *   resolvedPath?: string, physicalLanding?: string, escapedAt?: string}|null}
  */
-export function projectIsolationViolation(raw, { env = process.env, homeDir = _safeHomedir() } = {}) {
+export function projectIsolationViolation(raw, {
+  env = process.env,
+  homeDir = _safeHomedir(),
+  worktreeRoot = null,
+} = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out = {};
   const reason = typeof raw.reason === "string" && ISOLATION_VIOLATION_REASONS.includes(raw.reason)
@@ -533,24 +604,38 @@ export function projectIsolationViolation(raw, { env = process.env, homeDir = _s
   const display = (value) => isolationDisplayPath(value, redactString, homeDir);
   const reportedPath = display(raw.reportedPath);
   if (reportedPath !== null) out.reportedPath = reportedPath;
-  const resolvedPath = display(raw.resolvedPath);
-  if (resolvedPath !== null) out.resolvedPath = resolvedPath;
   const physicalReasons = reason.endsWith("_physical_outside");
   const physicalLanding = physicalReasons ? display(raw.physicalLanding) : null;
+  const resolvedPath = display(raw.resolvedPath);
+  // TD-402：见上方注释——树内回退值不当作越界落点输出（只在能证明时）。三个路径
+  // 都先还原成可比较的绝对路径（`~\...` 按同一个 homeDir 展开、`\\?\` 去前缀）。
+  const rootComparison = _comparisonAbsolutePath(worktreeRoot, homeDir);
+  const resolvedComparison = _comparisonAbsolutePath(raw.resolvedPath, homeDir);
+  const landingComparison = _comparisonAbsolutePath(raw.physicalLanding, homeDir);
+  const resolvedIsInsideWorktree = physicalLanding !== null
+    && resolvedPath !== null
+    && rootComparison !== null
+    && resolvedComparison !== null
+    && landingComparison !== null
+    && _isPathAtOrUnder(rootComparison, resolvedComparison)
+    && !_isPathAtOrUnder(rootComparison, landingComparison);
+  if (resolvedPath !== null && !resolvedIsInsideWorktree) out.resolvedPath = resolvedPath;
   if (physicalLanding !== null) out.physicalLanding = physicalLanding;
   const escapedAt = physicalReasons ? display(raw.escapedAt) : null;
   if (escapedAt !== null) out.escapedAt = escapedAt;
   return out;
 }
 
-// 文字证据：同一份清理结果按固定顺序拼成 "key: value" 片段。
-function isolationOutsideDetail(event) {
-  const p = projectIsolationViolation(event) ?? {};
+// 文字证据：同一份清理结果按固定顺序拼成 "key: value" 片段。TD-402：physical_outside
+// 记了 physicalLanding 时它是主显示的越界位置，排在 resolved path 之前（混合序列里
+// resolvedPath 已被 projectIsolationViolation 去掉，不会单独出现）。
+function isolationOutsideDetail(event, options = {}) {
+  const p = projectIsolationViolation(event, options) ?? {};
   const out = [];
   if (p.destination !== undefined) out.push(`destination: ${p.destination}`);
   if (p.reportedPath !== undefined) out.push(`worker-reported path: ${p.reportedPath}`);
-  if (p.resolvedPath !== undefined) out.push(`resolved path: ${p.resolvedPath}`);
   if (p.physicalLanding !== undefined) out.push(`physical landing: ${p.physicalLanding}`);
+  if (p.resolvedPath !== undefined) out.push(`resolved path: ${p.resolvedPath}`);
   if (p.escapedAt !== undefined) out.push(`escaped at: ${p.escapedAt}`);
   return out;
 }
@@ -574,7 +659,8 @@ function findBoundIsolationViolation(evs, expectedRunId) {
  *
  * @param {Array} events
  * @param {string} [expectedRunId]
- * @param {{env?: object, homeDir?: string|null}} [options] — 同 projectIsolationViolation
+ * @param {{env?: object, homeDir?: string|null}} [options] — 同 projectIsolationViolation；
+ *   工作树根由本函数从事件里取（绑定 run.started.worktreePath），调用方不用给。
  * @returns {ReturnType<typeof projectIsolationViolation>}
  */
 export function isolationViolationDetail(events, expectedRunId, options) {
@@ -582,7 +668,12 @@ export function isolationViolationDetail(events, expectedRunId, options) {
   const raw = Array.isArray(events) ? events : [];
   const evs = boundReportScope(raw, expectedRunId) ?? raw;
   const event = findBoundIsolationViolation(evs, expectedRunId);
-  return event ? projectIsolationViolation(event, options) : null;
+  return event
+    ? projectIsolationViolation(event, {
+      ...(options ?? {}),
+      worktreeRoot: findBoundWorktreeRoot(evs, expectedRunId),
+    })
+    : null;
 }
 
 // Provider access denial facts that classify as provider_auth even when they
@@ -1031,6 +1122,7 @@ function diagnoseFailureInner(events, expectedRunId) {
           isolationViolation.reason,
           isolationViolation.errorCode,
           isolationViolation,
+          { worktreeRoot: findBoundWorktreeRoot(evs, expectedRunId) },
         ),
       }],
     };

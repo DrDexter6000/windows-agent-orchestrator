@@ -45,7 +45,7 @@ function makeRegistry(dir) {
 }
 
 // Seed a correctable, running run transcript into runDir so correctRun finds it.
-function seedCorrectableRun(dir, { runId = RUN_ID, terminal = false, correctable = true } = {}) {
+function seedCorrectableRun(dir, { runId = RUN_ID, terminal = false, correctable = true, continuedChildRunId = null } = {}) {
   const runsDir = join(dir, "runs");
   mkdirSync(runsDir, { recursive: true });
   const filePath = join(runsDir, `${runId}.jsonl`);
@@ -70,6 +70,10 @@ function seedCorrectableRun(dir, { runId = RUN_ID, terminal = false, correctable
       await t.transitionState("submitted", "completed", "done", {
         factEvents: [{ type: "run.completed", payload: {} }],
       });
+    }
+    // TD-401：先停再续成功之后落盘的幂等键（同 id 重试原样回报同一个子运行）。
+    if (continuedChildRunId !== null) {
+      await t.append("run.correction_continued", { correctionId: "fix-1", childRunId: continuedChildRunId });
     }
     return filePath;
   })();
@@ -207,6 +211,56 @@ test("M12-16-MCP-4: terminal run → outcome rejected/terminal_run (closed-set, 
       const sc = res.structuredContent;
       assert.equal(sc.outcome, "rejected");
       assert.equal(sc.reason, "terminal_run");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("M12-16-MCP-4b (TD-401): the stop-then-continue retry description matches the code (durable continued replays the same child)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mcp-corr-4b-"));
+  try {
+    makeGitRepo(dir);
+    const CHILD = "run_20260810120000000bbbb";
+    await seedCorrectableRun(dir, { terminal: true, continuedChildRunId: CHILD });
+    const { server, client } = await buildServerClient({ dir, registryPath: makeRegistry(dir) });
+    try {
+      // The run.correction_continued record is durable: retrying the SAME
+      // correctionId on the now-terminal parent re-reports `continued` and the
+      // same childRunId — it must NOT fall into the terminal_run gate.
+      const { threw, res } = await safeCall(client, {
+        name: "run_correct",
+        arguments: { runId: RUN_ID, correctionId: "fix-1", prompt: "x", expectedWorkspaceRoot: dir },
+      });
+      assert.equal(threw, false);
+      const sc = res.structuredContent;
+      assert.equal(sc.outcome, "continued");
+      assert.equal(sc.reason, null);
+      assert.equal(sc.childRunId, CHILD, "the same childRunId is replayed");
+      assert.equal(sc.stopThenContinue, "performed");
+      assert.deepEqual(sc.stop, { requested: true, verified: true, refusal: null });
+
+      // The tool description must describe exactly that: NOT idempotent stays,
+      // the old false "a same-id retry sees a terminal parent (terminal_run)"
+      // claim is gone, and the durable-replay rule is stated.
+      const tool = (await client.listTools()).tools.find((t) => t.name === "run_correct");
+      assert.match(tool.description, /NOT idempotent/, "先停再续不是幂等的意思仍在");
+      assert.match(tool.description, /a same-id retry replays the durable receipt/);
+      assert.match(tool.description, /same childRunId/);
+      assert.doesNotMatch(tool.description, /a same-id retry sees a terminal parent/,
+        "the old terminal_run-always claim must not come back");
+      // TD-401 续修：queued 只证明请求已持久写入——投递在之后，也可能失败；不能
+      // 让说明读成"已经送达 provider"。Git 校验只在说明里能说，必须写明。
+      assert.match(tool.description, /queued means only the request is durably written/);
+      assert.match(tool.description, /not delivered, NOT model-executed/);
+      assert.match(tool.description, /provider delivery happens later and may fail/);
+      assert.match(tool.description, /run_activity shows delivered\/delivery_failed/);
+      assert.match(tool.description, /absolute Git worktree top-level/);
+      assert.doesNotMatch(tool.description, /queued = appended/, "旧措辞会让人以为 queued 已投递");
+      assert.doesNotMatch(tool.description, /sent to the live provider stdin/, "投递不在 queued 之前");
     } finally {
       await client.close();
       await server.close();

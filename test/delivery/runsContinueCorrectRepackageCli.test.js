@@ -1170,7 +1170,7 @@ test("续修1-C1: 全局等待预算——config.waitTimeout 给了就按 wao ru
   }
 });
 
-test("续修1-C2: 受理回执的等待命令带上调用方给的 --run-dir（含空格加引号）；放不下实际值写占位 <DIR>，任何长度都不抛错", async () => {
+test("续修1-C2: 受理回执的等待命令带上调用方给的 --run-dir（含空白或 PowerShell 特殊字符加单引号）；放不下实际值写占位 <DIR>，任何长度都不抛错", async () => {
   const repo = makeRepo();
   const promptFile = writePromptFile(repo);
   // 第 156 批修正一：nextStep 末尾同一份命名提示（放不下只丢提示）。
@@ -1193,8 +1193,15 @@ test("续修1-C2: 受理回执的等待命令带上调用方给的 --run-dir（�
   assert.equal(await nextStepOf(null), step(`${wait}.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
   // 给了：等待命令带同一个值（照抄才找得到子运行）。
   assert.equal(await nextStepOf("runs2"), step(`${waitPre} --run-dir runs2 --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
-  // 含空白的路径加双引号（与 runs wait 多目标重挂行同一规则）。
-  assert.equal(await nextStepOf("C:/my runs"), step(`${waitPre} --run-dir "C:/my runs" --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
+  // 含空白的路径加单引号（TD-400：与 runs wait 多目标重挂行同一规则；双引号里
+  // PowerShell 仍会展开 $ 与反引号）。
+  assert.equal(await nextStepOf("C:/my runs"), step(`${waitPre} --run-dir 'C:/my runs' --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
+  // 含 $：单引号内不展开。
+  assert.equal(await nextStepOf("C:/runs/$dollar"), step(`${waitPre} --run-dir 'C:/runs/$dollar' --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
+  // 含单引号：写成两个单引号。
+  assert.equal(await nextStepOf("C:/it's here"), step(`${waitPre} --run-dir 'C:/it''s here' --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
+  // 普通路径照旧不加引号。
+  assert.equal(await nextStepOf("C:/plain/runs"), step(`${waitPre} --run-dir C:/plain/runs --until-settled.${CONTINUE_INHERITED_DELIVERY_NOTE}`));
   // 边界：恰好放得下的最长值用实际值，再长一个字符换占位。
   const room = 480 - `${wait} --run-dir .${CONTINUE_INHERITED_DELIVERY_NOTE}`.length;
   const fits = "r".repeat(room);

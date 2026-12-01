@@ -10,10 +10,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 import {
   buildNextStep,
   buildInterruptedRerunNextStep,
+  quoteRunDirFlag,
   runWaitNextStep,
   NEXT_STEP_MAX_LEN,
   NEXT_STEP_SITUATIONS,
@@ -673,7 +676,7 @@ test("NEXT-20: verifier_gone 的 failed 支——带 --cwd 占位；runId 触顶
   assert.match(text, /Call wao runs delivery repackage <runId> --allowed-path <path>\.\.\. --cwd <workspace root> \(the same allowed paths\) to re-run the verification without creating a second commit\./);
 });
 
-test("NEXT-21: CLI 面 dispatch_accepted 回显 --run-dir——实际值放得下就用实际值（含空格加引号），放不下或含控制字符写占位 <DIR>，不抛错", () => {
+test("NEXT-21: CLI 面 dispatch_accepted 回显 --run-dir——实际值放得下就用实际值（含空白或 PowerShell 特殊字符加单引号），放不下或含控制字符写占位 <DIR>，不抛错", () => {
   const pre = (id) => `Background run accepted. Before ending the turn, keep a wait attached: wao runs wait ${id}`;
   const base = (id) => `${pre(id)} --until-settled`;
   const dispatch = (extras) => buildNextStep({ surface: "cli", situation: "dispatch_accepted", runId: RUN_ID, ...extras });
@@ -681,8 +684,20 @@ test("NEXT-21: CLI 面 dispatch_accepted 回显 --run-dir——实际值放得�
   assert.equal(dispatch({}), `${base(RUN_ID)}.`);
   // 给了：等待命令带上调用方给的同一个值（照抄才找得到子运行）。
   assert.equal(dispatch({ runDirFlag: "runs2" }), `${pre(RUN_ID)} --run-dir runs2 --until-settled.`);
-  // 含空白的路径加双引号——与 runs wait 多目标重挂行同一条规则。
-  assert.equal(dispatch({ runDirFlag: "C:/my runs" }), `${pre(RUN_ID)} --run-dir "C:/my runs" --until-settled.`);
+  // TD-400：PowerShell 会解释的值改用单引号——含空白的路径不再用双引号。
+  assert.equal(dispatch({ runDirFlag: "C:/my runs" }), `${pre(RUN_ID)} --run-dir 'C:/my runs' --until-settled.`);
+  // 含 $：单引号内不展开（双引号里 PowerShell 会展开）。
+  assert.equal(dispatch({ runDirFlag: "C:/runs/$dollar" }), `${pre(RUN_ID)} --run-dir 'C:/runs/$dollar' --until-settled.`);
+  // 含单引号：写成两个单引号。
+  assert.equal(dispatch({ runDirFlag: "C:/it's here" }), `${pre(RUN_ID)} --run-dir 'C:/it''s here' --until-settled.`);
+  // TD-400 续修：`#` 在 PowerShell 里是注释起始，弯单引号被当作单引号——都要处理。
+  assert.equal(dispatch({ runDirFlag: "C:/a#b" }), `${pre(RUN_ID)} --run-dir 'C:/a#b' --until-settled.`);
+  assert.equal(
+    dispatch({ runDirFlag: "C:/runs/\u2018name\u2019" }),
+    `${pre(RUN_ID)} --run-dir 'C:/runs/\u2018\u2018name\u2019\u2019' --until-settled.`,
+  );
+  // 普通路径：不加引号（现有输出不变）。
+  assert.equal(dispatch({ runDirFlag: "C:/plain/runs" }), `${pre(RUN_ID)} --run-dir C:/plain/runs --until-settled.`);
   // 与后缀一起算长度、一起渲染：继承合同那半句仍在末尾。
   assert.equal(
     dispatch({ runDirFlag: "runs2", suffix: CONTINUE_INHERITED_DELIVERY_NOTE }),
@@ -715,4 +730,74 @@ test("NEXT-21: CLI 面 dispatch_accepted 回显 --run-dir——实际值放得�
   assert.throws(() => buildNextStep({ surface: "cli", situation: "wait_terminal", runId: RUN_ID, runDirFlag: "runs2" }), /runDirFlag/);
   assert.throws(() => dispatch({ runDirFlag: "" }), /runDirFlag/);
   assert.throws(() => dispatch({ runDirFlag: 42 }), /runDirFlag/);
+});
+
+// TD-400 续修：PowerShell 认作特殊字符的集合比空白 + $ 更宽；单引号串里 ' 家族
+// （ASCII ' 与 \u2018 \u2019 \u201a \u201b 四个弯单引号）都要双写，弯双引号只要求
+// 包起来、不双写。弯引号一律用 \u 转义写（不直接贴字符，避免源文件编码争议）。
+test("NEXT-22: quoteRunDirFlag——扩大的 PowerShell 特殊字符集与单引号双写", () => {
+  const LSQ = "\u2018"; // 左单弯引号
+  const RSQ = "\u2019"; // 右单弯引号
+  const BSQ = "\u201a"; // 低单弯引号
+  const S9Q = "\u201b"; // 高反向单弯引号
+  const LDQ = "\u201c"; // 左双弯引号
+  const RDQ = "\u201d"; // 右双弯引号
+  const DDQ = "\u201e"; // 低双弯引号
+  // 不含特殊字符：原样（现有输出不变）。
+  assert.equal(quoteRunDirFlag("runs2"), "runs2");
+  assert.equal(quoteRunDirFlag("C:/plain/runs"), "C:/plain/runs");
+  // 空白与原有特殊字符：单引号包起来。
+  for (const value of [
+    "C:/my runs",
+    "C:/runs/$dollar",
+    "C:/back" + "`" + "tick",
+    'C:/d"quote',
+    "C:/semi;colon",
+    "C:/amp&pipe|here",
+    "C:/paren(1){2}@3",
+    "#local",
+    "C:/a,b",
+    "C:/a<b>c",
+  ]) {
+    assert.equal(quoteRunDirFlag(value), `'${value}'`, `包成单引号：${JSON.stringify(value)}`);
+  }
+  // 单引号家族：每个都双写（ASCII ' 与四个弯单引号）。
+  assert.equal(quoteRunDirFlag("C:/it's here"), "'C:/it''s here'");
+  for (const q of [LSQ, RSQ, BSQ, S9Q]) {
+    assert.equal(quoteRunDirFlag(`C:/a${q}b`), `'C:/a${q}${q}b'`, `弯单引号 U+${q.codePointAt(0).toString(16)} 双写`);
+    assert.equal(quoteRunDirFlag(`C:/a${q}${q}b`), `'C:/a${q}${q}${q}${q}b'`, `连续两个各自双写`);
+  }
+  // 弯双引号：只需包起来，不双写。
+  for (const q of [LDQ, RDQ, DDQ]) {
+    assert.equal(quoteRunDirFlag(`C:/a${q}b`), `'C:/a${q}b'`, `弯双引号 U+${q.codePointAt(0).toString(16)} 不双写`);
+  }
+});
+
+// 本机有 PowerShell 7 时才验证真实解析（CI/其它机器跳过）；用 base64 回显，
+// 避免管道输出的控制台代码页把弯引号变成不可比字符。
+const PWSH7 = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+
+test("NEXT-23: quoteRunDirFlag 生成的值交给真实 pwsh 解析后回显等于原值", {
+  skip: existsSync(PWSH7) ? false : "pwsh 7 未安装（只在本机存在时跑真实解析）",
+}, () => {
+  const values = [
+    "#local",
+    "C:/runs/\u2018name\u2019",
+    "C:/my runs/it\u2019s",
+    "C:/runs/$dollar",
+    "C:/it's here",
+  ];
+  const parseWithPwsh = (value) => {
+    const flag = quoteRunDirFlag(value);
+    assert.equal(typeof flag, "string");
+    const command = `$v = ${flag}; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))`;
+    const encoded = execFileSync(PWSH7, ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+    return Buffer.from(encoded, "base64").toString("utf8");
+  };
+  for (const value of values) {
+    assert.equal(parseWithPwsh(value), value, `pwsh 回显 ${JSON.stringify(value)} 后等于原值`);
+  }
 });

@@ -39,7 +39,11 @@ import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from 
  *   isolationViolation — 第 141b 批：只在 category === "workdir_escape" 且绑定本
  *   runId 的事件上有可信字段时带（闭集 reason/destination、清理并限长后的
  *   reportedPath/resolvedPath、物理越界时的 physicalLanding/escapedAt；见
- *   diagnosis.js 的 projectIsolationViolation）。
+ *   diagnosis.js 的 projectIsolationViolation）。TD-402：物理越界带 physicalLanding
+ *   时它是主显示的越界落点；能证明 resolvedPath 落在工作树内（绑定本 runId 的
+ *   run.started.worktreePath）而物理落点在树外时，这个"先越界、后被删"的树内回退值
+ *   不带出去——比较前先把显示形式路径（`~\...`、`\\?\` 前缀）还原成绝对路径。文字
+ *   证据与 ownerWorkerDetail 的看板读的是同一份清理结果。
  *   code — nullable closed-set diagnosis code, a member of the single general
  *   DIAGNOSIS_CODES SSOT (provider-auth ∪ provider-capacity ∪ no-effect).
  *   provider_auth/provider_capacity carry their category code; no_effect carries

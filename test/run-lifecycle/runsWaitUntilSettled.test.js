@@ -3188,7 +3188,51 @@ test("M-14: SIGINT 发生在即时判定期间 → 仍一份输出、130；有�
   }
 });
 
-test("M-15: 重挂行照抄 --run-dir（含空格加引号）；JSON 再带 --format json", async () => {
+test("INT-RANGE (TD-400 续修): 到点判出冲突、另一目标仍在等时按 Ctrl+C，不因缺 snapshotReadAt 抛 RangeError", async () => {
+  const dir = makeRunDir();
+  try {
+    const conflict = "run_intrng_a";
+    const pending = "run_intrng_b";
+    writeLines(dir, conflict, [started(conflict, { delivery: false })]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    let clock = 9_000_000;
+    const base = process.listenerCount("SIGINT");
+    const r = await runWaitSettledMulti({
+      dir, runIds: [conflict, pending], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        // 到点判定（deadlineOutcomes）里冲突目标判出副本冲突并在这期间按 Ctrl+C；
+        // 另一目标判不出结局。此后 waited 里它只剩合成的 {kind:"interrupted"}
+        //（没有 snapshotReadAt）——中断快照渲染不能因此抛 RangeError。
+        judgeOnceFn: async ({ runId }) => {
+          if (runId === conflict) {
+            process.emit("SIGINT");
+            return { kind: "conflict", settlement: null, snapshotReadAt: null, events: null };
+          }
+          return { kind: "waiting", settlement: null, events: [] };
+        },
+      },
+    });
+    assert.equal(r.exitCode, 130, "Ctrl+C 仍是中断出口");
+    assert.equal(process.listenerCount("SIGINT"), base, "SIGINT handler 注销（无泄漏）");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.multi, true);
+    const conflictRes = parsed.results.find((x) => x.runId === conflict);
+    assert.equal(conflictRes.conflict, true, "冲突目标照常给结局");
+    const pendingRes = parsed.results.find((x) => x.runId === pending);
+    assert.equal(pendingRes.interrupted, true, "未判定目标给中断快照");
+    assert.equal(pendingRes.snapshotReadAt, null, "缺失的 snapshotReadAt 按 null 处理");
+    assert.equal(pendingRes.settlement, null, "outcome 缺失按未判定出行");
+    assert.deepEqual(parsed.remaining, [pending]);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("M-15: 重挂行照抄 --run-dir（含空格改用单引号）；JSON 再带 --format json", async () => {
   const outer = makeRunDir();
   try {
     const dir = join(outer, "runs with space");
@@ -3199,11 +3243,48 @@ test("M-15: 重挂行照抄 --run-dir（含空格加引号）；JSON 再带 --fo
     writeLines(dir, b, [started(b, { delivery: false })]);
     const r = await runWaitSettledMulti({ dir, runIds: [a, b] });
     assert.ok(
-      r.outLines.includes(`Re-arm: wao runs wait ${b} --until-settled --run-dir "${dir}" --check-in-minutes 30`),
-      `含空格路径加双引号，实际: ${JSON.stringify(r.outLines)}`,
+      r.outLines.includes(`Re-arm: wao runs wait ${b} --until-settled --run-dir '${dir}' --check-in-minutes 30`),
+      `含空格路径加单引号，实际: ${JSON.stringify(r.outLines)}`,
     );
     const j = await runWaitSettledMulti({ dir, runIds: [a, b], asJson: true });
-    assert.equal(JSON.parse(j.out).rearmCommand, `wao runs wait ${b} --until-settled --run-dir "${dir}" --check-in-minutes 30 --format json`);
+    assert.equal(JSON.parse(j.out).rearmCommand, `wao runs wait ${b} --until-settled --run-dir '${dir}' --check-in-minutes 30 --format json`);
+  } finally {
+    cleanupDir(outer);
+  }
+});
+
+test("M-15b (TD-400): 重挂命令对含 $ 的 --run-dir 用单引号（PowerShell 不展开）", async () => {
+  const outer = makeRunDir();
+  try {
+    const dir = join(outer, "runs $dollar");
+    mkdirSync(dir);
+    const a = "run_m15b_a";
+    const b = "run_m15b_b";
+    writeLines(dir, a, [started(a, { delivery: false }), stateChange(a, "completed")]);
+    writeLines(dir, b, [started(b, { delivery: false })]);
+    const j = await runWaitSettledMulti({ dir, runIds: [a, b], asJson: true });
+    const rearm = JSON.parse(j.out).rearmCommand;
+    assert.equal(rearm, `wao runs wait ${b} --until-settled --run-dir '${dir}' --check-in-minutes 30 --format json`);
+    assert.ok(rearm.includes("$dollar"), "值原样照抄（单引号内不展开）");
+    assert.ok(!rearm.includes(`"${dir}"`), "不再用双引号包 $ 值");
+  } finally {
+    cleanupDir(outer);
+  }
+});
+
+test("M-15c (TD-400): 重挂命令对含单引号的 --run-dir 用单引号并把内嵌单引号写成两个", async () => {
+  const outer = makeRunDir();
+  try {
+    const dir = join(outer, "runs 'quoted'");
+    mkdirSync(dir);
+    const a = "run_m15c_a";
+    const b = "run_m15c_b";
+    writeLines(dir, a, [started(a, { delivery: false }), stateChange(a, "completed")]);
+    writeLines(dir, b, [started(b, { delivery: false })]);
+    const j = await runWaitSettledMulti({ dir, runIds: [a, b], asJson: true });
+    const quoted = `'${dir.replaceAll("'", "''")}'`;
+    assert.equal(JSON.parse(j.out).rearmCommand, `wao runs wait ${b} --until-settled --run-dir ${quoted} --check-in-minutes 30 --format json`);
+    assert.ok(quoted.includes("''quoted''"), "内嵌单引号成对");
   } finally {
     cleanupDir(outer);
   }
@@ -3936,6 +4017,72 @@ test("ATT-15: at check-in, a conflict target wins with exit 4", async () => {
     assert.equal(r.exitCode, 4, "conflict wins over check_in_due");
     const parsed = JSON.parse(r.out);
     assert.equal(parsed.results.find((x) => x.runId === conflict).conflict, true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// 第 164 批（TD-400）：定时叫醒的顶层 reason 必须跟着聚合结局走——到点判出副本
+// 冲突时退出码 4，JSON 顶层 reason 写 conflict；只有确实还在等的目标才让顶层写
+// check_in_due。冲突目标用 judgeOnceFn 在到点那一刻判出（此前的 ATT-15 是冲突在
+// 截止前先到，走的是"先到先返回"的路径）。
+test("ATT-15a (TD-400): 单目标到点判出副本冲突 → 退出码 4，顶层 reason 是 conflict 不是 check_in_due", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att15c";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let clock = 6_500_000;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        judgeOnceFn: async () => ({ kind: "conflict", settlement: null, snapshotReadAt: null, events: null }),
+      },
+    });
+    assert.equal(r.exitCode, 4);
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.conflict, true);
+    assert.equal(parsed.reason, "conflict", "顶层 reason 跟着聚合结局走");
+    assert.ok(!("attentionId" in parsed), "不是 check_in_due 的形状");
+    assert.ok(!("checkInDue" in parsed), "不是 check_in_due 的形状");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-15b (TD-400): 多目标到点判出副本冲突 → 退出码 4，顶层 reason 是 conflict；叫醒事实留在 checkInDue", async () => {
+  const dir = makeRunDir();
+  try {
+    const conflict = "run_att15d";
+    const pending = "run_att15e";
+    writeLines(dir, conflict, [started(conflict, { delivery: false })]);
+    writeLines(dir, pending, [started(pending, { delivery: false })]);
+    let clock = 6_700_000;
+    const r = await runWaitSettledMulti({
+      dir, runIds: [conflict, pending], asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        judgeOnceFn: async ({ runId }) => (runId === conflict
+          ? { kind: "conflict", settlement: null, snapshotReadAt: null, events: null }
+          : { kind: "waiting", settlement: null, events: [] }),
+      },
+    });
+    assert.equal(r.exitCode, 4, "conflict 仍是聚合退出码");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.multi, true);
+    assert.equal(parsed.reason, "conflict", "顶层 reason 跟着聚合结局走");
+    assert.notEqual(parsed.reason, "check_in_due");
+    assert.equal(parsed.results.find((x) => x.runId === conflict).conflict, true);
+    assert.equal(parsed.results.find((x) => x.runId === conflict).reason, "conflict");
+    assert.deepEqual(parsed.remaining, [pending]);
+    assert.equal(parsed.checkInDue.attention.reason, "check_in_due", "定时叫醒事实本身仍如实保留");
+    assert.equal(parsed.checkInDue.summaries[0].runId, pending);
   } finally {
     cleanupDir(dir);
   }
