@@ -212,3 +212,5 @@
 | TD-174 | worker 易把写路径指向主仓根，越界即终态 failed 无挽救；分类提示与诊断标注未落地 | 第 117 批（TD-373）越界事件带闭集落点类别（main_checkout/other_worktree/temp/home/other），第 167 批（TD-399）再带实际解析落点，诊断与看板都显示；越界不挽救是 isolation_failed 的既定设计（决定 0062 记录的口径），不另做 |
 | TD-160 | 任务书硬化规则部分落地，绑定断言未见记录，措辞过宽仍可触发 workdir_escape | 控制面注入每个交付运行的执行合同已写明写入只在工作树内（eaed753 起），不再依赖 Lead 任务书措辞；越界由隔离门判定并带落点（TD-373、TD-399） |
 | TD-344 | 权威边界句五处逐字等重复与缺口（2026-11-08 地图第二轮） | 第 166 批收掉其余重复；第 168 批按 Owner 12-01 决定：权威边界句只在 `docs/01-prd.md` §0，SKILL.md 保留整句投影，README、architecture 改指针，ADR-0018 冻结；守卫 M12-0-01 改为只认家与投影、其余活文档不得再抄 |
+| TD-400 | `runs wait` 定时叫醒的两处边缘：到点判出冲突时顶层 `reason` 仍写 `check_in_due`；重挂命令照抄的 `--run-dir` 含 `$` 时被 PowerShell 展开 | 第 179 批：单、多目标的顶层 `reason` 跟着聚合结局走（冲突写 conflict）；`--run-dir` 含空白或 PowerShell 特殊字符（含 `#` 与弯引号）时用单引号、单引号类字符双写，真实 pwsh 解析回原值；顺带修了中断快照的 RangeError |
+| TD-402 | 越界事件"先越界、后被删"时，树内回退的 `resolvedPath` 和 `physical_outside` 并排显示 | 第 179 批：能证明 `resolvedPath` 在本 run 工作树内、`physicalLanding` 在树外时，诊断与看板不输出回退值，以 `physicalLanding` 为主；`~\...`、`\\?\` 显示形式先还原再比较，证明不了照旧输出 |
