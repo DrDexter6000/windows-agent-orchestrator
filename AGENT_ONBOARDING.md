@@ -292,64 +292,28 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 
 ## 10. 贡献者路径（给 WAO 本身写代码）
 
-> §1–§9 服务的是**用 WAO 干活的 agent/用户**；本节服务另一个读者：**想给 WAO 仓库本身贡献代码的第二开发者**。只是使用 WAO 不需要读本节；要改 WAO，请先读完本节。
+> 本节给想改 WAO 仓库本身的开发者；只是用 WAO 不需要读。
 
-### 10.1 仓库地图
-
-src/ 按 `docs/02-architecture.md` §1 的分层组织：L3 编排层已由决定 0094 退役，现存 L4、L2、L1 三层（层边界与依赖方向的唯一权威在那里，这里只做导航）：
-
-| 层 | 位置 | 一句话 |
-|---|---|---|
-| L4 接口层 | `src/mcp/`、`src/commands/`、`src/application/`、`src/hostAdapters/` | MCP（主入口）与 CLI（fallback）委托**同一批** application services——业务规则只写一次 |
-| L2 控制平面 | src 根（`runManager.js`、`isolation.js`、`registry.js`） | 状态机、调度、worktree 隔离、恢复 |
-| L1 运行时抽象 | `src/backends/`、`transcript.js` | Backend 接口的各 runtime 实现 + transcript 读写 |
-
-test/ 按领域分目录——这是新贡献者最大的导航入口，改哪块就先看对应目录的既有测试：
+- **从哪读起**：先读 `AGENTS.md`，再按 `docs/ssot.md` §0.1 行动面阅读表里 `repo-change` 那一行读——那张表是唯一的阅读清单。
+- **src 分层与依赖方向**：见 `docs/02-architecture.md` §1.1（由 `test/isolation-infra/layering.test.js` 机器强制）；目录与模块边界见同文 §7。
+- **测试按领域分目录**，改哪块就先看对应目录的既有测试：
 
 | 目录 | 覆盖 |
 |---|---|
 | `delivery/` | 交付投影、验证、审查 |
 | `run-lifecycle/` | run 生命周期、续谱、sessionReuse |
-| `mcp-surface/` | 17-tool 冻结工具面与 MCP wire 契约（0129 会审修正：contract_check 保留） |
+| `mcp-surface/` | 17-tool 冻结工具面与 MCP wire 契约 |
 | `transcript/` | 事件解析、summary、collect 投影 |
 | `registry-roles/` | registry schema、角色与车道 |
 | `backends/` | 各 backend 适配 |
 | `isolation-infra/` | worktree 隔离、canonical runner、**docs-consistency 文档漂移守卫** |
 | `parsers/` | backend 输出解析 |
 
-此外还有 `application/`、`commands/`、`process/` 等域目录，同样按领域归位。
-
-**`test/manifest.json` 是测试登记处**：canonical runner 按 manifest 把全部测试分波执行（pure/git/worktree/process/lock/timeout/mcp），新测试文件必须**同批**登记进对应组——missing/unknown/stale 条目会在执行前被 validate 直接拒绝。`fixtures/` 放共享测试夹具。
-
-### 10.2 本地验证闭环
-
-- `npm test`：canonical 分波全量跑、mock 子进程、零外部依赖、不消耗 token。合入 main 前在最终候选上跑一次；何时跑全量、何时跑定向测试、失败怎么判读，见 `docs/testing.md`。
-- 改 **delivery / 解析 / 分类**逻辑时，绿测试**不够**：必须对照真实 transcript 冒烟后再宣告完成（`AGENTS.md` 的铁律）。
-
-### 10.3 读文档的顺序
-
-1. `AGENTS.md` —— 仓库工作纪律入口（不变量、命令、代码约定、边界）
-2. `docs/ssot.md` —— 文档五分类：每类信息的唯一权威源在哪、写新文档前的强制检查
-3. `docs/02-architecture.md` —— 接口契约、状态机、事件 schema
-4. `docs/tech-debt.md` —— 技术债台账（还没了结的事项，一条一行）
-5. `docs/milestone-discipline.md` —— 发版与真实 runtime 验收门槛
-
-### 10.4 开发工作方式
-
-- **TD 登记**：发现债不顺手修——先在 `docs/tech-debt.md` 登记一行（格式见该表表头），触发条件到了再偿还。新债不登记，比旧债不偿还更伤仓库。
-- **文档漂移守卫**：`test/isolation-infra/docs-consistency.test.js` 把文档一致性钉成机器断言。改任何文档前先跑它，改完再跑一遍。
+  此外还有 `application/`、`commands/`、`process/` 等域目录。新测试文件必须同批登记进 `test/manifest.json`；怎么跑、何时跑全量、失败怎么判读见 `docs/testing.md`。改 delivery、解析或分类逻辑时绿测试不够，要对照真实转录冒烟（`AGENTS.md`）。
 - **测试必要性四问**：触碰某测试文件时顺带过一遍——可证伪吗（哪种错误实现会红）/ 独有覆盖吗（是否已被更强断言覆盖）/ 是值指纹吗（硬编码计数/ID/文案——优先改为从权威源派生）/ 测的是行为还是自家夹具。删测试走三级规程：Owner 冻结契约须 Owner 明示；值指纹退役留记录；事故 provenance 钉同族留一。
-- **双面纪律**：同一状态变更操作，MCP 工具与 CLI 命令必须委托**同一 application service**、产生相同的 transcript 事实；禁止 MCP 通过 shell 调 CLI 解析文本。
+- **技术债**：发现债不顺手修，先在 `docs/tech-debt.md` 登记一行（格式见表头），触发条件到了再偿还。
 
-### 10.5 首次贡献建议路径
-
-从修一个 open TD 的小尾巴起步（open 清单见 `docs/tech-debt.md`——从状态为「开放」的行里挑与你要动的面相邻的条目）：
-
-1. 读 TD 条目，按 §10.1 找到对应测试目录与源码
-2. 按 `docs/testing.md` 定向跑要动的面的测试文件（目标测试文件 + 直接消费者），确认起点全绿——不必先跑全量
-3. 写测试 + 改实现（新测试文件记得登记进 `test/manifest.json` 对应组）
-4. 在最终候选上跑一次 `npm test` 全量，全绿
-5. 提 PR，正文写清 TD 编号与验证证据
+**首次贡献**可以从一个状态为「开放」的技术债小尾巴起步：读条目，找到对应源码与测试目录；按 `docs/testing.md` 定向跑相关测试确认起点全绿；写测试、改实现（新测试文件登记 manifest）；在最终候选上跑一次 `npm test`；提 PR，正文写清技术债编号与验证证据。
 
 ---
 
