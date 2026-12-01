@@ -5,6 +5,18 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 
 > [使用手册](../usage.md)
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 把 WAO 注册进一个宿主 | `wao onboarding --host <id>` 给出该宿主的一站式步骤；精确的注册命令或片段由 `wao mcp bind --host <host>` 生成（codex 之外只打印，不写宿主配置），注册命令与片段里的路径都是绝对路径 | 「各宿主怎么注册」 |
+| 查 WAO 在宿主里注册上了没有 | `wao mcp status`（不带 `--host` 看全部表内宿主）。它只说配置写对了（`configured`），不证明当前会话已加载 | 「三类宿主与 `mcp status`」「`configured` 不等于 `active`」 |
+| 注册了但会话里看不到 wao 工具 | 重启或重载宿主；再用 `wao mcp status --host <host>` 核对 | 「MCP stdio 接口」 |
+| 让 codex 在某个项目里默认绑定 | `wao mcp bind --host codex --cwd <项目 Git 根>`（写项目的 `.codex/config.toml`；项目须是 Codex trusted project）；撤销用 `mcp unbind` | 「Codex 项目级 bind（autoBind）」 |
+| 不绑定，直接用 | 每次调用带 `expectedWorkspaceRoot`（项目 Git 顶层的绝对路径；带了只认它）。哪些工具必传以生成层 `docs/surface/mcp-tools.md` 各工具 input 表的 required 列为准（派发、续修、纠偏、停止、取回答、交付决定与重打包、重验证都必传；`run_consult` 创建模式也必传）；可省略的省略时走 MCP roots，再到启动配置 | 「项目级 Workspace Activation（`mcp bind`，可选）」 |
+| 会话开头看一眼环境与 worker | MCP `lead_preflight`（带 `expectedWorkspaceRoot` 看该项目） | 「MCP `lead_preflight`（advisory 启动检查）」 |
+| 报 WAO 的缺陷或别扭之处 | `wao feedback submit --file <md>`（第三方安装用安装根下的 `scripts\wao-cli.cmd`） | 「反馈收件箱（宿主 Lead → WAO 开发 Lead）」 |
+
 ## MCP stdio 接口
 
 WAO 是 MCP-first 控制面（为什么见决定 0017）：一个 MCP host（如 Claude Desktop、Codex、OpenCode、其它 agent runtime）可通过 stdio 把 WAO 当作 MCP server 调用，CLI 是 fallback。每个工具直接调用共享 application service，不 shell-out CLI。工具计数、参数与形状不在本页维护，见生成层 docs/surface/mcp-tools.md。
@@ -108,6 +120,8 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 正常使用不要求先 bind：读类工具按调用带 `expectedWorkspaceRoot`（带了只认它），省略时走 MCP roots，再到启动配置（`run_status`/`run_diagnose` 省略则按 runId 直读）。`mcp bind` 只是**可选的持久项目级默认**（冷启动即绑定），写入的 `--workspace-root` 属 `server_config` 来源（优先级最低）。
 
+### 三类宿主与 `mcp status`
+
 `mcp bind/status/unbind` 命令是各 agent harness 接入 WAO MCP 的操作面（Human Owner 面，不是 MCP 工具）：`bind` 给出或写入注册，`status` 回答"这个 harness 上 WAO 的 MCP 注册了没有"。宿主闭集与能力由 `src/hostAdapters/hostDescriptors.js` 冻结描述符表派生，三能力轴：snippet（能产出该宿主形态的注册片段）/ autoBind（`bind` 能真写该宿主配置）/ hostVerified（已在真实宿主上验证加载）。三种能力为何分开算，见决定 0043。
 
 - **autoBind 宿主（当前 = codex）**：`bind` 真写目标项目 `.codex/config.toml` 中的 WAO managed block（含 `--workspace-root` 绑定到项目 canonical Git root），提供持久项目级默认——但不是正常使用的前置条件。
@@ -115,6 +129,8 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 - **表外宿主**：`bind --host <任意名>` emit 通用 stdio 片段并明说 `GENERIC SNIPPET — NOT BOUND, FORMAT NOT VERIFIED`（command/args 是宿主中立事实，该宿主的配置语法自理）；`status` 返回 `unsupported_host` 并说明 WAO 对它没有探测；`unbind` 报错给出 known hosts 闭集。
 - **`mcp status` 不带 `--host`** = 全宿主一览：逐个表内宿主给出 `registered`（true / false / null=查不了）与状态；codex 行把项目级绑定与用户级注册（`userRegistration`）合并判定。`detectedHost` 报出本次命令是否运行在某个可识别的宿主会话里。
 - **派发 advisory**：`run` 派发发生在可识别的宿主会话里（按描述符表里核实过的环境标记识别），而该宿主上 WAO 的 MCP 未注册时，stderr 输出一行 `[wao] advisory: this is a <host> session and WAO's MCP is not registered there — you are on the CLI channel…`。命令行是合法通道，这一行只是告知 MCP 工具在该宿主上不可用：每个宿主会话、每个项目目录只判一次（会话键取宿主的会话变量，没有则按日；并发派发里只有一个进程出行）；已注册、识别不出宿主、配置读不了时都不出行；不阻塞派发。
+
+### 各宿主怎么注册
 
 各宿主的注册方式（`<argv>` 与片段以 `mcp bind --host <host>` 的输出为准；注册后用 `mcp status --host <host>` 核对）：
 
@@ -135,6 +151,8 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 **未验证宿主的入表清单**（Owner 在场执行，可逆步骤）：宿主表只收真机验证过加载的宿主（fail-closed，不猜格式）。给新宿主入表：① 记录宿主名与版本；② 备份该宿主 MCP 配置文件；③ 把 host-neutral 片段（`wao onboarding` 输出的 mcpServers JSON）按该宿主语法追加为单键 `wao` 条目（不改动既有键）；④ 重启宿主，观察 wao server 出现并能调用只读工具（`lead_preflight`）；⑤ 无论成败还原备份，把"格式与加载结果"记录进 hostDescriptors 的证据锚点，`hostVerified` 按结果如实置位。⑤ 之前，host-neutral 片段对任何 MCP 宿主仍可直接手接。
 
 **zcode 接入（hostVerified=true）**：ZCode 的 MCP 唯一实证通路是**插件系统**（`mcp.servers` 直配与手写注册表均无效——会话工具面只从在册插件装配）。官方接入两步：`zcode plugins marketplace add <本地名录目录>`（名录 `source` 的 kind 用 `directory`、路径写**绝对路径**）→ `zcode plugins install wao@wao-local`。名录与插件包源在 `~/.zcode/wao-local-marketplace/`（机器级资产；内容 = `.claude-plugin/plugin.json` + 根级 `.mcp.json` 扁平 server 映射，`mcp bind --host zcode` emit 同款）。新会话加载全部 WAO MCP 工具（前缀 `mcp__plugin_wao_wao__`）。排坑要点：插件注册是四件套（缺 marketplace 名录被静默跳过）、`.mcp.json` 路径须实测 spawn、查询会话工具注意插件命名空间前缀、`.dev` 不可当唯一备份位。
+
+### Codex 项目级 bind（autoBind）
 
 **前置条件**（仅 autoBind/codex 路径）：项目必须是 Codex trusted project（在 Codex Desktop 打开一次即建立 trust）。详见 Codex 官方文档 `.codex/config.toml (trusted projects only)`。
 
@@ -162,6 +180,8 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 - 同名 `[mcp_servers.wao]` 整表替换全局的 command/args；env 从全局继承。
 - tracked `.codex/config.toml` → fail-closed；既有非 WAO `[mcp_servers.wao]` → fail-closed。
 - managed block 含 SHA-256 checksum，外部修改后 unbind fail-closed。
+
+### `configured` 不等于 `active`
 
 **`configured` vs `active`**：`mcp status` 返回 `configured`（配置已正确写入），不返回 `active`。真实 Codex host 加载需要 trust + 重启/新任务——只有人在独立的 Codex Desktop 会话中才能验证 `active`。
 
