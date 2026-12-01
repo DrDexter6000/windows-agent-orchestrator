@@ -13,10 +13,10 @@ read_when: run 在跑时：等待、看状态和活动、停止
 |---|---|---|
 | 等一个运行到终态 | MCP `run_await_result`（单次 `waitMs` 0..270000，缺省 45000）。窗口正常到期（`observation.outcome` 为 `window_expired`）只回活性摘要、不停 worker，再调一次即可；因可数苗头提前返回时看下一行。CLI `wao runs wait <runId>`（`--wait-ms` 30000..600000，缺省 270000），窗口到期也退出 0，是否终态看输出 | 「MCP 等待（`run_await_result`）」 |
 | 等待因可数苗头提前返回 | 看摘要，需要时读 `run_activity`；继续等就把 `attentionId` 加进 MCP 的 `acknowledgedAttentionIds`。CLI 照退出码 6 输出里的重挂命令继续（`--ack` 只能配 `--until-settled`） | 「可数苗头（`attention`）」 |
-| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`（宿主要能在后台命令退出时叫醒 Lead）：默认每 30 分钟叫醒一次（退出 6），照输出的重挂命令继续；多个运行一起等就列 2–16 个 runId，先有结果的先返回。交付运行终态后，MCP 用 `run_delivery` 带 `waitMs`（1000..300000）等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
+| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`（宿主要能在后台命令退出时叫醒 Lead）：默认每 30 分钟叫醒一次（退出 6），照输出的重挂命令继续；多个运行一起等就列 runId（去重后 2–16 个），先有结果的先返回。交付运行终态后，MCP 用 `run_delivery` 带 `waitMs`（单次窗口 1000..300000，到期时验证可能还在跑）等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
 | 看一眼现在怎样 | MCP `run_status`（可带 `expectedWorkspaceRoot` 核验归属）；CLI `wao status <runId>` | 「MCP `run_status`（即时状态查询）」 |
 | 看它最近在干什么 | MCP `run_activity`（绑定工作区、脱敏、分页）；CLI `wao tail <runId>` 是运维用的原始事件输出（默认最后 20 条），转给别人前留意 | 「MCP `run_activity`（活动时间线下钻）」 |
-| 停掉它 | CLI：`wao status <runId>` 读 `observedSeq`，再 `wao stop <runId> --observed-seq N --reason TEXT`。MCP：读 `run_activity` 最新条目的 `seq`（没有条目传 0），再 `run_stop`，带 `observedSeq`、`reason` 与项目 Git 顶层的 `expectedWorkspaceRoot` | 「MCP `run_stop`（停止运行）」 |
+| 停掉它 | CLI：`wao status <runId>` 读 `observedSeq`，再 `wao stop <runId> --observed-seq N --reason TEXT`。MCP：两步都对同一个 `runId`、同一个项目根——先读 `run_activity` 最新条目的 `seq`（没有条目传 0；目标项目不是宿主缺省绑定时也要传 `expectedWorkspaceRoot`），再 `run_stop`，带 `observedSeq`、`reason` 与项目 Git 顶层的 `expectedWorkspaceRoot` | 「MCP `run_stop`（停止运行）」 |
 | 很久没动静，要不要停 | 看提示：最近 10 分钟见过生命体征、又没有具体理由时，建议先别停；有具体理由（如持续越界写入）照样可以停。去留由 Lead 决定 | 「Lead 安静监督与续接」 |
 | 提示说 runner 不在或心跳停了 | 先干跑 `wao runs settle --run-id <runId> --reason-file F`，看结果再决定是否结算 | 「Lead 安静监督与续接」 |
 | 等待调用超时或连接断了 | 只读的观察调用（`run_await_result` 等）中断不会停 worker，但运行此刻的状态未知：用 `run_await_result(waitMs:0)` 或 `run_status` 重读；交付等待断了就省略 `waitMs` 重查 `run_delivery`。`run_stop` 回包前断开时，停止可能已经发生，先重读状态 | 「被拒与传输中断」 |
