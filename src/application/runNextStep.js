@@ -57,6 +57,7 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "consult_seats_running",
   "delivery_continuable",
   "delivery_superseded",
+  "parent_resumed",
 ]);
 
 // 119 续修 3：等待族五支（wait_*）只有 CLI 面渲染——原 MCP run_wait 工具删除后，
@@ -157,6 +158,11 @@ function render(surface, situation, runId, extras) {
   const m = minutesFromMs(extras.vitalSignAgeMs ?? 0);
   let text;
   switch (situation) {
+    case "parent_resumed":
+      text = surface === "cli"
+        ? "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run with wao run instead."
+        : "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run instead.";
+      break;
     case "wait_vital_recent":
       text = `Signs of life were last observed ${m} min ago. Before ending the turn, attach: wao runs wait ${runId} --until-settled (in the background if your host notifies you when background commands finish, otherwise in the foreground).`;
       break;

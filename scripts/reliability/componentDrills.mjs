@@ -1155,9 +1155,9 @@ export function roleProbeRunCompletion({ runId = null, events = [], readError = 
  *     false ⇒ N/A + 原因（WAO 今天无法产出该证据——按声明条件化，不置绿不算
  *     失败，ADR-0032 §8；只声明不放行）。
  *   - supportsInFlightCorrection：N/A + 原因——该能力的执行面是 MCP
- *     run_dispatch/run_correct（correctable 派发），组件层只驱动 CLI 单发通道，
- *     无机械探针面（correctable×未声明的 spawn 前拒绝由组合层 run_correct
- *     路径承担）。
+ *     run_dispatch/run_correct（第 165 批起由后端能力推导，不再有派发开关），
+ *     组件层只驱动 CLI 单发通道，无机械探针面（通道事实与恢复由组合层
+ *     run_correct / resume 路径承担）。
  *   - replayByRespawn：N/A + 原因——内部 resume 策略路由声明，无 registry/
  *     dispatch 配置面（"配了该能力"不存在）；resume 机械面由 supportsSessionReuse
  *     轴承担。
@@ -1265,7 +1265,7 @@ export function backendCapabilityConsistencyChecks({
     ),
     naCheck(
       "supportsInFlightCorrectionConsistency",
-      "in-flight correction is exercised only through the MCP run_dispatch/run_correct surface (correctable dispatch); the component layer drives the one-shot CLI channel and has no mechanical probe for this axis — the spawn-pre rejection for correctable on an undeclared backend lives on the composition-layer run_correct path",
+      "in-flight correction is exercised only through the MCP run_dispatch/run_correct surface (the channel is derived from backend capability since the 165th batch); the component layer drives the one-shot CLI channel and has no mechanical probe for this axis — the channel fact and its resume recovery live on the composition-layer run_correct / resume path",
       "operational",
       { capability: "supportsInFlightCorrection" },
     ),

@@ -87,7 +87,7 @@ test("runtimeActivityEvent emits only a closed payload-free status", () => {
   assert.throws(() => runtimeActivityEvent("raw-provider-payload"), /runtime activity status/i);
 });
 
-test("RUN_EVENT_KINDS contains all 10 kinds", () => {
+test("RUN_EVENT_KINDS contains all 11 kinds", () => {
   assert.ok(RUN_EVENT_KINDS.includes("message"));
   assert.ok(RUN_EVENT_KINDS.includes("done"));
   assert.ok(RUN_EVENT_KINDS.includes("metrics"));
@@ -98,7 +98,8 @@ test("RUN_EVENT_KINDS contains all 10 kinds", () => {
   assert.ok(RUN_EVENT_KINDS.includes("tool_result"));
   assert.ok(RUN_EVENT_KINDS.includes("thinking"));
   assert.ok(RUN_EVENT_KINDS.includes("runtime_activity"));
-  assert.equal(RUN_EVENT_KINDS.length, 10);
+  assert.ok(RUN_EVENT_KINDS.includes("correction_acknowledged"));
+  assert.equal(RUN_EVENT_KINDS.length, 11);
 });
 
 // ===== M6-1: 证据链事件 =====

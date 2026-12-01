@@ -1131,6 +1131,9 @@ export async function getRunDeliveryReadiness({
   // 调用方按 === true 消费；读失败一律 fail-closed 为 false。
   const finishSettledWithAdoption = async (result) => {
     if (settlement?.status === "settled" && settlement.reason === "delivery_settled") {
+      // 第 165 批（final）：重放过的运行不能续派——适配层的交付 nextStep 改说
+      // 这一句，不再建议 run_continue 接回会话。
+      result.resumedHint = events.some((e) => e && e.type === "run.rerun" && e.runId === runId);
       result.continuableHint = await deliveryContinuableHint({
         events,
         runId,

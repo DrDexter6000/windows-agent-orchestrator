@@ -115,6 +115,15 @@ function makeFakeSpawn() {
   return { fakeSpawn, calls };
 }
 
+/** A real Git top-level (needed only by the auto-lineage override cases). */
+function makeGitRepo(dir) {
+  writeFileSync(join(dir, "README.md"), "# base\n", "utf8");
+  for (const args of [["init", "-b", "main"], ["config", "user.email", "t@t.com"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-m", "base"]]) {
+    const r = spawnSync("git", args, { cwd: dir, stdio: "pipe" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${String(r.stderr)}`);
+  }
+}
+
 /** List the .jsonl transcripts in a runs dir (empty list if the dir is absent). */
 function listTranscripts(runDir) {
   // D2-②b：深层枚举（分桶转录在 projects/<slug>/ 内）。
@@ -769,38 +778,36 @@ test("MO-4: lead_workspace reuse agent × modelOverride → typed ModelOverrideC
   }
 });
 
-test("MO-5: continuable delivery root × modelOverride → typed conflict (run_lineage), zero transcript, zero fork", async () => {
+test("MO-5 (第 165 批): modelOverride on a delivery dispatch turns the auto lineage off (override), dispatch succeeds", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mo5-"));
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  makeGitRepo(repo);
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
-    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
     const runDir = join(dir, "runs");
-    await assert.rejects(
-      () => dispatchRun({
-        agentId: "coder_low",
-        prompt: "q",
-        registryPath,
-        runDir,
-        cwd: dir,
-        leadSession: "lead-MO5",
-        continuable: true,
-        delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
-        modelOverride: "glm-5.3",
-        spawnFn: fakeSpawn,
-        userEnvReader: NO_ENV_READER,
-        // capability seam: only the supportsSessionReuse boolean is read
-        // before the refusal fires
-        backendFor: () => ({ supportsSessionReuse: true }),
-      }),
-      (e) => {
-        assert.equal(e.name, "ModelOverrideConflictError");
-        assert.equal(e.reuseShape, "run_lineage", "the lineage shape is named");
-        return true;
-      },
-    );
-    assert.equal(existsSync(join(runDir, ".session-reuse")), false, "no lineage slot claimed");
-    assert.deepEqual(listTranscripts(runDir), [], "zero transcripts");
-    assert.equal(calls.length, 0, "zero forks");
+    const r = await dispatchRun({
+      agentId: "coder_low",
+      prompt: "q",
+      registryPath,
+      runDir,
+      cwd: repo,
+      leadSession: "lead-MO5",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+      modelOverride: "glm-5.3",
+      spawnFn: fakeSpawn,
+      userEnvReader: NO_ENV_READER,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    // 第 165 批：run_lineage 不再是显式选项，覆盖只让自动谱系静默关闭。
+    assert.equal(r.accepted, true);
+    assert.equal(r.continuable, false);
+    assert.equal(r.continuableOff, "override");
+    assert.equal(existsSync(join(runDir, ".lineage-reuse")), false, "no lineage slot claimed");
+    assert.equal(listTranscripts(runDir).length, 1, "ordinary delivery dispatch");
+    assert.equal(calls.length, 1, "runner forked");
+    assert.equal(calls[0].args.includes("--session-reuse-json"), false);
   } finally {
     cleanupDir(dir);
   }
@@ -1371,39 +1378,34 @@ test("RO-4: lead_workspace reuse agent × reasoningOverride → typed ReasoningO
   }
 });
 
-test("RO-5: continuable delivery root × reasoningOverride → typed conflict (run_lineage), zero transcript, zero fork", async () => {
+test("RO-5 (第 165 批): reasoningOverride on a delivery dispatch turns the auto lineage off (override), dispatch succeeds", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro5-"));
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  makeGitRepo(repo);
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
-    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
     const runDir = join(dir, "runs");
-    await assert.rejects(
-      () => dispatchRun({
-        agentId: "coder_low",
-        prompt: "q",
-        registryPath,
-        runDir,
-        cwd: dir,
-        leadSession: "lead-RO5",
-        continuable: true,
-        delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
-        reasoningOverride: "high",
-        spawnFn: fakeSpawn,
-        userEnvReader: NO_ENV_READER,
-        // capability seam: only the supportsSessionReuse boolean is read
-        // before the refusal fires
-        backendFor: () => ({ supportsSessionReuse: true }),
-      }),
-      (e) => {
-        assert.equal(e.name, "ReasoningOverrideConflictError");
-        assert.equal(e.reasonCode, "reasoning_override_reuse_conflict");
-        assert.equal(e.reuseShape, "run_lineage", "the lineage shape is named");
-        return true;
-      },
-    );
-    assert.equal(existsSync(join(runDir, ".session-reuse")), false, "no lineage slot claimed");
-    assert.deepEqual(listTranscripts(runDir), [], "zero transcripts");
-    assert.equal(calls.length, 0, "zero forks");
+    const r = await dispatchRun({
+      agentId: "coder_low",
+      prompt: "q",
+      registryPath,
+      runDir,
+      cwd: repo,
+      leadSession: "lead-RO5",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+      reasoningOverride: "high",
+      spawnFn: fakeSpawn,
+      userEnvReader: NO_ENV_READER,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(r.accepted, true);
+    assert.equal(r.continuable, false);
+    assert.equal(r.continuableOff, "override");
+    assert.equal(existsSync(join(runDir, ".lineage-reuse")), false, "no lineage slot claimed");
+    assert.equal(listTranscripts(runDir).length, 1, "ordinary delivery dispatch");
+    assert.equal(calls.length, 1, "runner forked");
   } finally {
     cleanupDir(dir);
   }

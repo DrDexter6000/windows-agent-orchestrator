@@ -443,9 +443,9 @@ export async function runBackground(opts = {}) {
       // Lead-authorized continuation. RunManager.start adopts it as effectiveCwd
       // (no fresh worktree). Absent for ordinary dispatch.
       ...(opts.reuseWorktree ? { reuseWorktree: opts.reuseWorktree } : {}),
-      // M12-16: thread the correctable opt-in so RunManager.start spawns the
-      // child with a piped stdin + stream-json input and drains the correction
-      // queue in waitForCompletion. Absent for ordinary dispatch.
+      // 第 165 批（TD-394）：correctable 是派发服务按后端能力推导的内部事实；
+      // RunManager.start 据此起带管道 stdin 的子进程并在 waitForCompletion 里消费
+      // 纠偏队列。缺席=没有通道。
       ...(opts.correctable ? { correctable: true } : {}),
       // Round 4 Bundle B: thread the read-only declaration so RunManager.start
       // forces isolation, fails closed when the worktree cannot be created, and
@@ -936,9 +936,9 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
     // M12-7: retained parent worktree descriptor {path, branch} for a
     // Lead-authorized continuation. Absent for ordinary dispatch.
     reuseWorktree: parsedReuseWorktree,
-    // M12-16: correctable opt-in (boolean flag threaded from dispatchRun). The
-    // runner tells RunManager.start to spawn a correctable child + drain the
-    // correction queue. Absent for ordinary dispatch (byte-compatible).
+    // 第 165 批（TD-394）：correctable 是由派发服务按后端能力推导的内部事实
+    //（不再是 Lead 开关）。runner 收到 --correctable 就让 RunManager.start 起
+    // 带管道 stdin 的子进程并消费纠偏队列；缺席=没有通道（旧派发/前台）。
     correctable: argv.includes("--correctable"),
     // Round 4 Bundle B: read-only declaration (boolean flag threaded from
     // dispatchRun --isolate --read-only). The runner tells RunManager.start to

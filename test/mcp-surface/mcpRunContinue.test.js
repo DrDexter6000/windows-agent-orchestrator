@@ -825,7 +825,9 @@ test("137a-MRC: MCP 回执 = 应用层 projectContinueOutcome + 按面的 nextSt
                 }), label, NEXT_STEP_MAX_LEN),
               };
             })()
-            : {}),
+            : rawValue.rejectionReason === "parent_resumed"
+              ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
+              : {}),
         };
         assert.deepEqual(r.structuredContent, expected, `${c.label}: structuredContent 就是共享投影 + nextStep`);
         assert.deepEqual(JSON.parse(r.content[0].text), expected, `${c.label}: text 与 structuredContent 同一份`);

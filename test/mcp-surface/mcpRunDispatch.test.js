@@ -979,11 +979,10 @@ test("resolver parity: server-threaded backendFor covers every KNOWN_BACKENDS; u
         arguments: {
           agentId: "mm", prompt: "pin", expectedWorkspaceRoot: dir,
           delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
-          continuable: true,
         },
       });
       assert.equal(typeof captured.backendFor, "function",
-        "continuable threads the capability resolver to the dispatcher");
+        "the capability resolver is always threaded (auto lineage decision needs it)");
       const resolver = captured.backendFor;
       for (const id of KNOWN_BACKENDS) {
         const b = resolver({ backend: id });
@@ -1011,98 +1010,33 @@ test("resolver parity: server-threaded backendFor covers every KNOWN_BACKENDS; u
 });
 
 // ---------------------------------------------------------------------
-// 2026-10-04: fixed reason-code texts for the continuable/correctable
-// eligibility refusals (family discipline of R10-A-MCP-4 above — typed error
-// from the service collapses to a fixed text with a literal reason code,
-// semantic why, actionable guidance, and NO collapse to the opaque generic).
+// 第 165 批（TD-394）：continuable / correctable 从派发输入删除；旧的显式三态
+// typed 拒绝（continuable_delivery_only / continuable_backend_unsupported /
+// correctable_backend_unsupported）随开关一起退役。MCP 输入面对旧字段 fail-closed
+// （不静默忽略）；CLI 规格文件的迁移拒绝见 continuableAuto.test.js。
 // ---------------------------------------------------------------------
 
-test("2026-10-04: ContinuableDeliveryOnlyError collapses to the fixed continuable_delivery_only text", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-cont-delonly-"));
+test("第 165 批：run_dispatch 的旧 correctable / continuable 入参被明确拒绝，服务零调用", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b165-old-input-"));
   try {
     makeGitRepo(dir);
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
-    const fakeDispatcher = async () => {
-      const err = new Error("dispatchRun: continuable is delivery-only (a continuation lineage is rooted in a delivery run)");
-      err.name = "ContinuableDeliveryOnlyError";
-      err.reasonCode = "continuable_delivery_only";
-      throw err;
-    };
+    let called = 0;
+    const fakeDispatcher = async () => { called += 1; return { accepted: true, runId: "run_b165_should_not", agentId: "coder_low", state: "pending", providerSessionRouting: "not_used", transcriptPath: "/x.jsonl" }; };
     const server = createWaoMcpServer({ registryPath, runDir: "/server/runs", workspaceRoot: dir, dispatchRunFn: fakeDispatcher });
     const client = await buildInMemoryClient(server);
     try {
-      const res = await client.callTool({
-        name: "run_dispatch",
-        arguments: { agentId: "coder_low", prompt: "y", continuable: true, expectedWorkspaceRoot: dir },
-      });
-      assert.equal(res.isError, true);
-      const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
-      assert.match(text, /continuable_delivery_only/, "closed-set reason code surfaced");
-      assert.match(text, /anchored in a delivery run/, "states the semantic why");
-      assert.match(text, /add a delivery block or drop continuable/, "fixed actionable guidance");
-      assert.doesNotMatch(text, /run_dispatch failed/, "NOT the opaque generic dispatch text");
-    } finally { await client.close(); await server.close(); }
-  } finally { cleanupDir(dir); }
-});
-
-test("2026-10-04: ContinuableBackendUnsupportedError collapses to the fixed continuable_backend_unsupported text", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-cont-unsup-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
-    const fakeDispatcher = async () => {
-      const err = new Error("dispatchRun: continuable delivery requires a backend that supports provider session reuse");
-      err.name = "ContinuableBackendUnsupportedError";
-      err.reasonCode = "continuable_backend_unsupported";
-      throw err;
-    };
-    const server = createWaoMcpServer({ registryPath, runDir: "/server/runs", workspaceRoot: dir, dispatchRunFn: fakeDispatcher });
-    const client = await buildInMemoryClient(server);
-    try {
-      const res = await client.callTool({
-        name: "run_dispatch",
-        arguments: {
-          agentId: "coder_low", prompt: "y", continuable: true, expectedWorkspaceRoot: dir,
-          delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
-        },
-      });
-      assert.equal(res.isError, true);
-      const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
-      assert.match(text, /continuable_backend_unsupported/, "closed-set reason code surfaced");
-      assert.match(text, /does not declare provider session reuse/, "states the semantic why");
-      assert.match(text, /docs\/surface\/certification\.md/, "points at the generated capability projection");
-      assert.match(text, /registry sessionReuse is configuration, not capability/, "prevents the config-as-capability misread");
-      assert.match(text, /drop continuable/, "fixed actionable guidance");
-      assert.doesNotMatch(text, /run_dispatch failed/, "NOT the opaque generic dispatch text");
-      assert.doesNotMatch(text, /kimi-web|zcode|deepseek/, "no backend enumeration in the fixed text (lists drift)");
-    } finally { await client.close(); await server.close(); }
-  } finally { cleanupDir(dir); }
-});
-
-test("2026-10-04: CorrectableBackendUnsupportedError collapses to the fixed correctable_backend_unsupported text", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-corr-unsup-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
-    const fakeDispatcher = async () => {
-      const err = new Error("dispatchRun: correctable requires a backend that declares supportsInFlightCorrection");
-      err.name = "CorrectableBackendUnsupportedError";
-      err.reasonCode = "correctable_backend_unsupported";
-      throw err;
-    };
-    const server = createWaoMcpServer({ registryPath, runDir: "/server/runs", workspaceRoot: dir, dispatchRunFn: fakeDispatcher });
-    const client = await buildInMemoryClient(server);
-    try {
-      const res = await client.callTool({
-        name: "run_dispatch",
-        arguments: { agentId: "coder_low", prompt: "y", correctable: true, expectedWorkspaceRoot: dir },
-      });
-      assert.equal(res.isError, true);
-      const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
-      assert.match(text, /correctable_backend_unsupported/, "closed-set reason code surfaced");
-      assert.match(text, /does not declare in-flight correction/, "states the semantic why");
-      assert.match(text, /drop correctable/, "fixed actionable guidance");
-      assert.doesNotMatch(text, /run_dispatch failed/, "NOT the opaque generic dispatch text");
+      for (const [field, value] of [["continuable", true], ["continuable", false], ["correctable", true]]) {
+        const res = await client.callTool({
+          name: "run_dispatch",
+          arguments: { agentId: "coder_low", prompt: "y", [field]: value, expectedWorkspaceRoot: dir },
+        });
+        assert.equal(res.isError, true, `旧字段 ${field}=${value} 被明确拒绝`);
+        const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
+        assert.doesNotMatch(text, new RegExp(`continuable_delivery_only|continuable_backend_unsupported|correctable_backend_unsupported`),
+          "已退役的 reason code 不再出现在面上");
+      }
+      assert.equal(called, 0, "输入门在服务调用之前");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });

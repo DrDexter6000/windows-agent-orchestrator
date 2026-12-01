@@ -787,19 +787,22 @@ test("M12-25-ROUT-1: ordinary no-reuse dispatch → providerSessionRouting not_u
   } finally { cleanupDir(dir); }
 });
 
-test("M12-25-ROUT-2 显式: continuable:false delivery (non-reusable agent) → providerSessionRouting not_used", async () => {
+test("M12-25-ROUT-2 自动关闭: delivery on an incapable backend (bound cwd) → providerSessionRouting not_used", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m1225-rout2-"));
   const { fakeSpawn } = makeFakeSpawn();
   try {
+    initGitRepo(dir);
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
     const result = await dispatchRun({
       agentId: "coder_low", prompt: "x", registryPath, runDir: join(dir, "runs"), spawnFn: fakeSpawn,
+      cwd: dir,
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
-      continuable: false,
-      backendFor: () => ({ supportsSessionReuse: true }),
+      backendFor: () => ({ supportsSessionReuse: false }),
     });
     assert.equal(result.accepted, true);
-    assert.equal(result.providerSessionRouting, "not_used", "explicit-off delivery starts a fresh backend conversation");
+    assert.equal(result.continuable, false);
+    assert.equal(result.continuableOff, "backend_unsupported");
+    assert.equal(result.providerSessionRouting, "not_used", "an ordinary delivery dispatch starts a fresh backend conversation");
   } finally { cleanupDir(dir); }
 });
 
@@ -863,7 +866,7 @@ test("M12-25-ROUT-4: reusable expert resume turn → providerSessionRouting resu
   } finally { cleanupDir(dir); }
 });
 
-test("M12-25-ROUT-5: continuable delivery root → providerSessionRouting first_turn_requested", async () => {
+test("M12-25-ROUT-5: an auto lineage delivery root → providerSessionRouting first_turn_requested", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m1225-rout5-"));
   const { fakeSpawn } = makeFakeSpawn();
   try {
@@ -872,11 +875,12 @@ test("M12-25-ROUT-5: continuable delivery root → providerSessionRouting first_
     const result = await dispatchRun({
       agentId: "coder_low", prompt: "deliver", registryPath, runDir: join(dir, "runs"), spawnFn: fakeSpawn,
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
-      continuable: true, cwd: dir, leadSession: "lead-A",
+      cwd: dir, leadSession: "lead-A",
       backendFor: () => ({ supportsSessionReuse: true }),
     });
     assert.equal(result.accepted, true);
-    assert.equal(result.providerSessionRouting, "first_turn_requested", "continuable root REQUESTS the lineage provider session (turn:first)");
+    assert.equal(result.continuable, true);
+    assert.equal(result.providerSessionRouting, "first_turn_requested", "the auto lineage root REQUESTS the lineage provider session (turn:first)");
   } finally { cleanupDir(dir); }
 });
 

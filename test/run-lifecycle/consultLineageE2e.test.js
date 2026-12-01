@@ -85,6 +85,8 @@ function hashGitDir(root) {
 class FakeLineageBackend {
   supportsRoleContract = true;
   supportsSessionReuse = true;
+  // 第 165 批：派发按真实后端能力推导 correctable，runner 重放时同一能力须在场。
+  supportsInFlightCorrection = true;
   resumeKeepsSessionInstructions = true;
   replayByRespawn = true;
   constructor(state) { this.state = state; }

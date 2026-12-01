@@ -72,17 +72,24 @@ function fakeDispatcher(extra = {}) {
   return { fn, inputs };
 }
 
-test("MCP 穿线：自动 = 不传 continuable 键；显式 false / true 原样穿；能力解析器恒透传（自动判定靠它）", async () => {
+// 第 165 批（TD-394）：continuable / correctable 已从 MCP 派发输入删除。MCP SDK
+// 对未声明的入参 fail-closed——旧调用带它们会得到输入错误，不会被静默忽略。
+
+test("MCP 穿线：派发输入不再有 continuable / correctable；能力解析器恒透传（自动判定靠它）", async () => {
   const { fn, inputs } = fakeDispatcher();
   await withServer({ seat: { backend: "claude-code", cwd: tmpdir() } }, fn, async ({ call }) => {
-    await call({ delivery: DELIVERY });
-    await call({ delivery: DELIVERY, continuable: false });
-    await call({ delivery: DELIVERY, continuable: true });
+    const a = await call({ delivery: DELIVERY });
+    assert.equal(a.isError, undefined);
+    const b = await call({ delivery: DELIVERY });
+    assert.equal(b.isError, undefined);
+    const oldOn = await call({ delivery: DELIVERY, continuable: true });
+    assert.equal(oldOn.isError, true, "旧 continuable 入参被明确拒绝");
+    const oldOff = await call({ delivery: DELIVERY, correctable: false });
+    assert.equal(oldOff.isError, true, "旧 correctable 入参被明确拒绝");
   });
-  assert.equal(inputs.length, 3);
+  assert.equal(inputs.length, 2);
   assert.equal("continuable" in inputs[0], false, "自动：键不传");
-  assert.equal(inputs[1].continuable, false, "显式 false 不会被当成缺省");
-  assert.equal(inputs[2].continuable, true);
+  assert.equal("correctable" in inputs[0], false, "correctable 不再透传");
   for (const input of inputs) assert.equal(typeof input.backendFor, "function");
 });
 
@@ -125,8 +132,9 @@ test("MCP outputSchema：continuable 必填布尔；continuableOff 可选，枚�
     assert.ok(tool.outputSchema.required.includes("continuable"));
     assert.deepEqual(props.continuableOff.enum, [...CONTINUABLE_OFF_REASONS]);
     assert.equal(tool.outputSchema.required.includes("continuableOff"), false);
-    // 输入面不变：continuable 仍是可选布尔。
-    assert.equal(tool.inputSchema.properties.continuable.type, "boolean");
+    // 第 165 批：输入面删除两个外部开关。
+    assert.equal("continuable" in tool.inputSchema.properties, false);
+    assert.equal("correctable" in tool.inputSchema.properties, false);
     assert.equal((tool.inputSchema.required ?? []).includes("continuable"), false);
   });
 });
@@ -161,21 +169,18 @@ test("MCP 自动（真实服务 + 真实解析器）：交付 + codex 席位 →
   assert.equal(spawned.length, 3, "三次派发都 fork 了 runner");
 });
 
-test("MCP 自动（真实服务 + 真实解析器）：claude-code 无令牌 → 静默关闭、派发成功、session_reuse_unavailable；显式 true 照旧受理建谱系；显式 false 不带原因", async () => {
+test("MCP 自动（真实服务 + 真实解析器）：claude-code 无令牌 → 静默关闭、派发成功、session_reuse_unavailable；旧开关入参不再受理", async () => {
   const { fn } = realService({ resolvedCredentials: { [TOKEN_ENV]: "" } });
   await withServer(CLAUDE_SEAT(tmpdir()), fn, async ({ call }) => {
     const auto = await call({ delivery: DELIVERY });
+    assert.equal(auto.isError, undefined);
     assert.equal(auto.accepted, true);
     assert.equal(auto.continuable, false);
     assert.equal(auto.continuableOff, "session_reuse_unavailable");
     assert.equal(auto.providerSessionRouting, "not_used");
 
-    const explicitOn = await call({ delivery: DELIVERY, continuable: true });
-    assert.equal(explicitOn.continuable, true, "显式 true 行为不变（令牌条件只在 spawn 时失败）");
-
-    const explicitOff = await call({ delivery: DELIVERY, continuable: false });
-    assert.equal(explicitOff.continuable, false);
-    assert.equal("continuableOff" in explicitOff, false);
+    const oldOn = await call({ delivery: DELIVERY, continuable: true });
+    assert.equal(oldOn.isError, true, "旧 continuable 入参被明确拒绝（不再有显式三态）");
   });
 });
 
@@ -188,11 +193,13 @@ test("MCP 自动（真实服务）：有令牌的 claude-code → 开", async ()
   });
 });
 
-test("MCP 显式 true（真实服务）：model 覆盖仍按固定文案拒绝", async () => {
+test("MCP 自动（真实服务）：model 覆盖不报冲突，只静默关闭 override", async () => {
   const { fn } = realService({ resolvedCredentials: { [TOKEN_ENV]: "fixture-oauth-value" } });
   await withServer(CLAUDE_SEAT(tmpdir()), fn, async ({ call }) => {
-    const res = await call({ delivery: DELIVERY, continuable: true, model: "fixture-model-2" });
-    assert.equal(res.isError, true);
-    assert.match(res.text, /model_override_reuse_conflict/);
+    const r = await call({ delivery: DELIVERY, model: "fixture-model-2" });
+    assert.equal(r.isError, undefined);
+    assert.equal(r.accepted, true);
+    assert.equal(r.continuable, false);
+    assert.equal(r.continuableOff, "override");
   });
 });

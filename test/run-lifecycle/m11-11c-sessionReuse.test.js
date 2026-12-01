@@ -739,23 +739,24 @@ test("M11-11C DISP-4: reusable agent without leadSession ⇒ rejected before tra
   } finally { cleanupDir(dir); }
 });
 
-test("M11-11C DISP-5 显式: continuable:false delivery dispatch is fresh — no --session-reuse-json even for a reusable agent", async () => {
+test("M11-11C DISP-5 自动关闭: a delivery dispatch without a provable Git top-level workspace is fresh — no --session-reuse-json", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m11c-disp5-"));
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
     const registryPath = makeRegistry(dir, { researcher: reusableClaudeAgent(dir) });
+    // dir is NOT a Git top-level → the auto lineage turns off (no_workspace).
     const result = await dispatchRun({
       agentId: "researcher", prompt: "deliver it",
       registryPath, runDir: join(dir, "runs"), cwd: dir, leadSession: "lead-A",
       spawnFn: fakeSpawn,
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
-      continuable: false,
       backendFor: () => ({ supportsSessionReuse: true }),
     });
     assert.equal(result.accepted, true);
     assert.equal(result.continuable, false);
+    assert.equal(result.continuableOff, "no_workspace");
     const argv = calls[0].args;
-    assert.ok(!argv.includes("--session-reuse-json"), "explicit-off delivery dispatch never reuses a session");
+    assert.ok(!argv.includes("--session-reuse-json"), "an auto-off delivery dispatch never reuses a session");
     assert.ok(argv.includes("--isolate"), "delivery still forces isolate");
   } finally { cleanupDir(dir); }
 });

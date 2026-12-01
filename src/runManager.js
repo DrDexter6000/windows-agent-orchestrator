@@ -2490,6 +2490,7 @@ export class RunManager {
       packageDeliveryFn: this.packageDeliveryFn,
       verifyDeliveryFn: this.verifyDeliveryFn,
       correctable,
+      acknowledgesCorrections: backend.acknowledgesCorrections === true,
       readOnlyDeclared: readOnly,
       // TD-251 W1a：readOnly ephemeral 树延迟释放（_runCleanup 停止验证之后）。
       deferredWorktreeRelease,
@@ -2499,7 +2500,8 @@ export class RunManager {
         ? { deferredWorktreeForm: "private_clone", deferredWorktreeBaseCommit: worktreeInfo.baseCommit }
         : {}),
       // provider 会话复用（2026-09-21）：复用 run 需要把 wire 上观察到的运行时
-      // 会话 id 在终态前补记成绑定的 session.created（见 Run 内 late-bind 段）。
+      // 第 165 批：运行中尽早绑定 provider 会话（run.provider_session_bound），
+      // 流结束仍有兜底补记（见 Run 的 early/late-bind 段）。
       sessionReuse,
       // 终态自动回收"不在使用中"门的运行存储根（resume 与 start 同一解析）。
       runsRoot: dir,
@@ -2561,6 +2563,10 @@ export class RunManager {
     if (!session?.backendSessionId || !runStarted) {
       return null;
     }
+    // 第 165 批（TD-394）：correctable 是派发首事件里的稳定事实。resume 起新进程
+    // 时必须把它恢复出来——否则 run_correct 会受理一个没人消费的请求。能力仍以
+    // 当前已构造的后端声明为准（下方 backend 解析之后合并）。
+    const submittedCorrectable = findFirstBound(events, "run.background_submitted", runId)?.correctable === true;
 
     // 第 163 批（TD-371）：会审谱系席（绑定的 run.session_reuse 记着 consult_lineage）的
     // 恢复身份无法从转录证明——不透明 UUID、谱系根与代数都不在转录里，重放只会把本席简报
@@ -2766,6 +2772,17 @@ export class RunManager {
     // backend 能力（supportsRoleContract）驱动，不认识 runtime 名称。该 backend
     // 实例在下方 spawn/attach 复用。
     const backend = this.backendFor(agent);
+    // 第 165 批（TD-394）：resume 恢复在途纠偏通道。首事件说这条运行有通道、
+    // 当前后端却不再声明能力时 fail-closed——不起进程、不改转录，绝不让
+    // run_correct 受理没人消费的请求。
+    const resumeCorrectable = submittedCorrectable && backend.supportsInFlightCorrection === true;
+    if (submittedCorrectable && !resumeCorrectable) {
+      throw new Error(
+        "resume_refused (correctable_channel_unavailable): this run was dispatched with an in-flight "
+        + "correction channel, but the selected backend no longer declares supportsInFlightCorrection — "
+        + "a resumed run could not consume run_correct requests. Start a new run.",
+      );
+    }
 
     // M11-9 CTO closeout: validate backend policy BEFORE any transcript append
     // or spawn on the resume path (same as start). FAIL-CLOSED only when a
@@ -2974,6 +2991,9 @@ export class RunManager {
           prompt: resumeTaskPrompt,
           roleContract: resumeRoleContract,
           ...(deliveryContext ? { deliveryMode: true } : {}),
+          // 第 165 批（TD-394）：与真实 spawn 同一形状（claude-code 因此多出
+          // --input-format stream-json），预算预检才看到真实的命令行。
+          ...(resumeCorrectable ? { correctable: true } : {}),
         });
       }
       // TD-377：起进程之前原子认领（expectedLastSeq = 读取快照的最后 seq）。
@@ -3014,6 +3034,9 @@ export class RunManager {
           roleContract: resumeRoleContract,
           resolvedCredentials: resumeResolvedCredentials,
           ...(deliveryContext ? { deliveryMode: true } : {}),
+          // 第 165 批（TD-394）：从首事件恢复的在途纠偏通道——spawn 带同一事实，
+          // 重建的 Run 继续消费纠偏队列。
+          ...(resumeCorrectable ? { correctable: true } : {}),
         });
       } catch (error) {
         try { await backend.dispose?.(); } catch { /* best-effort：不掩盖原错误 */ }
@@ -3026,6 +3049,15 @@ export class RunManager {
       // 只读树 / ephemeral 树不在这里释放——留给 `wao worktree reclaim`：清理
       // 冲突不得删掉另一写入者可能仍引用的树（证据与所有权都在那边）。
       try {
+        // 第 165 批（TD-394）：重放拿到的 handle 必须真的有在途纠偏通道——首事件
+        // 与能力声明都在，但 handle 没实现 sendCorrection 时不能在"没人消费"的
+        // 状态下把这次 resume 当成功：抛错走 _abandonResumeSpawn 清理新进程。
+        if (resumeCorrectable && typeof newResult?.sendCorrection !== "function") {
+          throw new Error(
+            "resume_refused (correctable_channel_unavailable): the resumed backend handle exposes no "
+            + "in-flight correction channel; run_correct requests would have no consumer. Start a new run.",
+          );
+        }
         const rerunAppend = await transcript.appendUnlessTerminal("run.rerun", {
           originalSessionId,
           newSessionId: newResult.backendSessionId,
@@ -3066,6 +3098,10 @@ export class RunManager {
           // 只读声明是本 run 自己的持久化事实——重建的 Run 照实透传（此前漏传，
           // TD-150 豁免与合成事件序列在 resume 轮看不到声明）。
           readOnlyDeclared: resumeReadOnlyDeclared,
+          // 第 165 批（TD-394）：首事件恢复的在途纠偏通道，重建的 Run 继续
+          // drain 纠偏队列；没有它 run_correct 的请求会搁浅。
+          correctable: resumeCorrectable,
+          acknowledgesCorrections: backend.acknowledgesCorrections === true,
           scorecardRules: resumeScorecardRules,
           deliveryContext,
           packageDeliveryFn: this.packageDeliveryFn,
@@ -3474,6 +3510,10 @@ export class Run {
     packageDeliveryFn = defaultPackageDelivery,
     verifyDeliveryFn = defaultVerifyDelivery,
     correctable = false,
+    // 第 165 批（TD-394）：后端会用回显确认每条 stdin user 消息（claude-code 的
+    // --replay-user-messages）。只有它才改变 done 的收口判定；kimi-web 等后端在
+    // 后端内部结算完才给 done，保持第一个 done 收口。
+    acknowledgesCorrections = false,
     readOnlyDeclared = false,
     deferredWorktreeRelease = null,
     deferredWorktreeForm = null,
@@ -3502,9 +3542,10 @@ export class Run {
     this.result = result;
     // provider 会话复用路由（null = 非复用 run，字节兼容）。
     this.sessionReuse = sessionReuse;
-    // TD188（2026-09-27）：运行期 native id 绑定事实（delivery：run.provider_
-    // session_bound / 非 delivery：晚补 session.created）本 Run 至多写一次的
-    // 防重标志（同 Run 的并发 waitForCompletion 等待者不会重复落盘）。
+    // TD188（2026-09-27）：运行期 native id 绑定事实（第 165 批起运行中先写
+    // run.provider_session_bound；流结束兜底沿用旧形状：delivery 写 bound，非
+    // delivery 写 session.created）本 Run 至多写一次的防重标志（同 Run 的并发
+    // waitForCompletion 等待者不会重复落盘）。
     this._providerSessionFactWritten = false;
     this.config = config;
     this.onRemove = onRemove;
@@ -3582,7 +3623,27 @@ export class Run {
     // M12-16: correctable runs drain the transcript-backed correction queue in
     // waitForCompletion (onPollTick) and reject outstanding requests at cleanup.
     this.correctable = correctable === true;
+    // 第 165 批（TD-394）：确认型后端才按"已送达但未确认的 uuid 集合"收口（见
+    // done 分支）。非确认型后端在第一个 done 收口，不依赖它。
+    this.acknowledgesCorrections = acknowledgesCorrections === true;
     this._correctionsClosed = false;
+    // 第 165 批（TD-394）：本进程已送达、还没等到 provider 回显确认的纠偏。
+    // Map<wao uuid, correctionId>——送达时加入，见到同 uuid 的 isReplay 回显时移除；
+    // 不认识的回显（首条提示、运行时自己的后台通知）直接忽略。只算本次进程的
+    // 送达：resume 之前送达的纠偏不会被新进程再执行，也不该拖住新进程的收口。
+    this._pendingCorrectionAcks = new Map();
+    // 第 165 批（review recheck）：因待确认纠偏越过某个 done 之后，只有再出现的
+    // done 能收口。`_awaitingPostAckDone` 记录这个状态；`_crossedDoneCorrections`
+    // 保存被越过那一轮的纠偏（即使后来收到回显，没等到下一 result 仍按未执行结算）。
+    this._awaitingPostAckDone = false;
+    this._crossedDoneCorrections = new Map();
+    // 第 165 批（TD-394）：整读转录的限频时间戳——每个 pollInterval 最多一次
+    // （done 分支的补送用 force 绕过）。
+    this._lastCorrectionPollAt = 0;
+    this._correctionPollInterval = null;
+    // TD188（2026-09-27）：运行期 native id 绑定事实的早绑值（见 _bindProviderSession）。
+    this._boundProviderSessionId = null;
+    this._providerSessionBindPromise = null;
     this._deliveryPackaged = false; // guard: package at most once
     // TD-150 批A（T3）：no_effect 告警每 run 至多一次的防重标志（双失败出口共用）。
     this._noEffectAlertRaised = false;
@@ -3642,6 +3703,8 @@ export class Run {
       globalWaitTimeout: this.config.waitTimeout,
     });
     const pollInterval = Number(options.pollInterval ?? this.config.pollInterval);
+    // 第 165 批：纠偏整读限频与实际等待拍一致（不是只读 config 缺省）。
+    this._correctionPollInterval = Number.isFinite(pollInterval) && pollInterval > 0 ? pollInterval : null;
     // silentTimeout：静默无响应早失败（Kimi 白名单 / 不存在的 model）。
     const silentTimeout = options.silentTimeout ?? this.agent?.silentTimeout ?? this.config.silentTimeout;
 
@@ -3915,10 +3978,14 @@ export class Run {
         silentTimeout,
         // M12-16: for a correctable run, drain the transcript-backed correction
         // queue on each wake of THIS control loop (the same loop that consumes
-        // backend events — no second semantic owner). The bounded pollInterval
-        // wait in _streamEvents guarantees the tick fires periodically even while
-        // the provider is silent. Absent for non-correctable runs (byte-compatible).
-        ...(this.correctable ? { onPollTick: () => this._pollCorrections() } : {}),
+        // backend events — no second semantic owner). 第 165 批（TD-394）：复用
+        // run（含不可插话的车道）也需要轮询拍来尽早绑定 provider 会话 id。
+        ...(this.correctable || this.sessionReuse ? {
+          onPollTick: async () => {
+            if (this.correctable) await this._pollCorrections();
+            await this._bindProviderSession();
+          },
+        } : {}),
       })) {
         const ev = this._redact(rawEvent);
         // 若已被 abort，停止处理后续事件（避免覆盖 aborted 状态）
@@ -3929,6 +3996,9 @@ export class Run {
           doneReason = null;
           break;
         }
+        // 第 165 批（TD-394）：每收到一个事件就读一次 provider 会话 id；第一次拿到
+        // 可寻址的 native id 就落绑定事实（先停再续的预检不必等流结束）。
+        await this._bindProviderSession();
         if (ev.kind === "message") {
           // 首个 message → 转 running
           await markRunningOnce(STATE_CHANGE_REASON.first_message);
@@ -3979,12 +4049,38 @@ export class Run {
           // M12-21B gap #1: capture only the closed-set valid marker. The
           // DONE_MARKERS membership check is the gate that guarantees we never
           // persist an unknown/raw value onto the run.completed fact.
-          if (ev.reason === "completed"
-            && typeof ev.marker === "string"
-            && DONE_MARKERS.includes(ev.marker)) {
-            doneMarker = ev.marker;
+          // 第 165 批（TD-394）：确认型后端可能消费多个 result；后到的 completed
+          // done 覆盖先前的 marker（没有 marker 就是 null，不让旧标记冒充本轮）。
+          if (ev.reason === "completed") {
+            doneMarker = typeof ev.marker === "string" && DONE_MARKERS.includes(ev.marker)
+              ? ev.marker : null;
+          }
+          // 第 165 批（TD-394）：确认型后端在 done 时先补送待送纠偏；只要还有
+          // "已送达但未确认"的 uuid 就继续等。claude 可能把纠偏并进当前轮（一个
+          // result 覆盖原轮+纠偏），因此不能按"每条纠偏多一个 result"计数。
+          // 非确认型后端（kimi-web 等在后端内部结算完才给 done）保持改动前的语义：
+          // 第一个 done 立即收口，不在 done 里补送。
+          if (this.acknowledgesCorrections) {
+            await this._pollCorrections({ force: true });
+            // 正在处理的这个 done 就是此前被越过纠偏的"下一个 result"——它们已执行。
+            this._crossedDoneCorrections.clear();
+            if (this._pendingCorrectionAcks.size > 0) {
+              // 越过这个 done：只有之后再出现的 done 才能收口。记下这一轮新送达
+              // 的纠偏；即使稍后收到回显，只要没等到下一个 result，仍按未执行结算。
+              this._awaitingPostAckDone = true;
+              for (const [uuid, correctionId] of this._pendingCorrectionAcks) {
+                this._crossedDoneCorrections.set(uuid, correctionId);
+              }
+              continue;
+            }
+            // 越过之后（或从未越过）都已结算完，可以收口。
+            this._awaitingPostAckDone = false;
           }
           break;
+        } else if (ev.kind === "correction_acknowledged") {
+          // 第 165 批（TD-394）：按 uuid 对账。认得的才移除；首条提示的回显、
+          // 运行时自己的后台通知等 uuid 不认识的回显直接忽略，不参与计数。
+          if (typeof ev.uuid === "string") this._pendingCorrectionAcks.delete(ev.uuid);
         } else if (ev.kind === "thinking" || ev.kind === "runtime_activity") {
           await markRunningOnce(STATE_CHANGE_REASON.first_event);
           // Provider activity is a payload-free supervision fact. Persist it
@@ -4060,6 +4156,8 @@ export class Run {
     // ③未观察到 id 或已终态则不记——静默不写胜过写一个不可归因的 id：下次
     // resume 会 fail-closed 拒绝（Codex 的 proc-only 缺证据由 backend 钩子/
     // continueRun 预检拒成 no_provider_session 或 start 侧固定拒绝）。
+    // 第 165 批（TD-394）：流结束处的补记保留原样，作为运行期没能早绑时的兜底。
+    // 早绑成功后 _providerSessionFactWritten 已置位，这里不会重复落事实。
     if (this.sessionReuse && !TERMINAL_STATES.includes(this.state)
       && !this._providerSessionFactWritten
       && typeof this.handle?.providerSessionId === "function") {
@@ -4236,6 +4334,38 @@ export class Run {
     // 是终止语义。timed_out 仍保留在 TERMINAL_STATES / findState / diagnosis 的
     // 读取面（legacy 转录兼容）；STATE_CHANGE_REASON.timeout 保留在冻结闭集
     // （读侧容忍历史值），生产者不再使用。
+
+    // 第 165 批（TD-394）：确认型后端还有"已送达未确认"的纠偏、或已经因为待确认
+    // 纠偏越过了一个 done，而下一个 done 始终没来时流就结束了——不能把早先的成功
+    // 结果当完成，也不能当作普通失败后把 delivered 留在账上。按失败收口，带退出码；
+    // 未确认/未等到新 done 的纠偏都结算为未执行。
+    if (this.acknowledgesCorrections
+      && (this._pendingCorrectionAcks.size > 0 || this._awaitingPostAckDone)) {
+      const exitCode = typeof this.handle?.exitCode === "function" ? this.handle.exitCode() : null;
+      const exitText = Number.isInteger(exitCode) ? `exit code ${exitCode}` : "exit code unknown";
+      const unconfirmed = new Set([
+        ...this._pendingCorrectionAcks.values(),
+        ...this._crossedDoneCorrections.values(),
+      ]);
+      this._pendingCorrectionAcks.clear();
+      this._crossedDoneCorrections.clear();
+      this._awaitingPostAckDone = false;
+      for (const correctionId of unconfirmed) {
+        try {
+          await this.transcript.appendCorrectionRejected({ correctionId, reason: "terminal_race" });
+        } catch { /* best-effort: cleanup still settles the request */ }
+      }
+      await this.transcript.append("run.error", {
+        phase: "wait",
+        error: `backend stream ended with unconfirmed corrections (${exitText})`,
+      });
+      const unconfirmedResult = await this._transition(this.state, "failed", STATE_CHANGE_REASON.backend_stream_ended);
+      await this._runCleanup();
+      if (!unconfirmedResult.accepted) {
+        return _loserResult(unconfirmedResult.state, { messages, evidence, metrics });
+      }
+      throw new Error("backend stream ended with unconfirmed corrections");
+    }
 
     if (doneReason === "completed") {
       // scorecard 门控（M6-6，opt-in）：有 rules 才检查。
@@ -5090,26 +5220,86 @@ export class Run {
   }
 
   /**
+   * 第 165 批（TD-394）：尽早绑定 provider 原生会话 id。
+   *
+   * 运行中每次收到事件或轮询拍都读一次 handle.providerSessionId()；第一次拿到
+   * 非空、且与 spawn 身份不同的 id 就立刻落一条 `run.provider_session_bound`
+   * （delivery 与非 delivery 同一形状——续派/预检的共享读器只认这条），不用等流
+   * 结束。这样未被重放的运行在"先停再续"预检里能证明当前会话可续（codex 在
+   * thread.started 就拿到 id）。被崩溃重放（run.rerun）的运行不续派。
+   *
+   * 边界：只对复用 run（sessionReuse）生效；非复用 run 保持恰一条 session.created；
+   * 早绑不再写第二条 session.created（旧做法会盖掉带 hostPid 的停止目标）；
+   * 每个 Run 至多一条早绑事实；并发调用共用同一个在途 promise，避免落两条。
+   * 流结束处的补记仍走原逻辑（见 waitForCompletion 尾部）。
+   */
+  _bindProviderSession() {
+    if (this._providerSessionBindPromise) return this._providerSessionBindPromise;
+    const inFlight = this._bindProviderSessionOnce().finally(() => {
+      this._providerSessionBindPromise = null;
+    });
+    this._providerSessionBindPromise = inFlight;
+    return inFlight;
+  }
+
+  async _bindProviderSessionOnce() {
+    if (!this.sessionReuse || TERMINAL_STATES.includes(this.state)) return;
+    if (this._providerSessionFactWritten) return;
+    if (typeof this.handle?.providerSessionId !== "function") return;
+    let providerSessionId;
+    try {
+      providerSessionId = this.handle.providerSessionId();
+    } catch {
+      return;
+    }
+    if (typeof providerSessionId !== "string" || providerSessionId.length === 0) return;
+    if (providerSessionId === this.result?.backendSessionId) return;
+    if (providerSessionId === this._boundProviderSessionId) return;
+    try {
+      await this.transcript.append(PROVIDER_SESSION_BOUND_EVENT, {
+        backend: this.result?.backend,
+        backendSessionId: this.result?.backendSessionId,
+        providerSessionId,
+      });
+    } catch {
+      return; // 下个事件/轮询拍重试
+    }
+    this._providerSessionFactWritten = true;
+    this._boundProviderSessionId = providerSessionId;
+  }
+
+  /**
    * M12-16: drain the transcript-backed correction queue. Invoked as the
    * onPollTick of the waitForCompletion event loop (the single control loop that
-   * also consumes backend events — no second semantic owner). For each
-   * OUTSTANDING correction (requested, never claimed), atomically claim it IN
-   * LOCK, deliver it to the live provider stdin via handle.sendCorrection, then
-   * record delivered / delivery_failed. A claimed-but-undelivered correction
-   * (crash window) is never re-claimed — no double turn; it is rejected at the
-   * terminal cleanup. "delivered" proves byte delivery, NOT model execution.
+   * also consumes backend events — no second semantic owner) and again when a
+   * `done` frame arrives. For each OUTSTANDING correction (requested, never
+   * claimed), atomically claim it IN LOCK, deliver it to the live provider stdin
+   * via handle.sendCorrection, then record delivered / delivery_failed. A
+   * claimed-but-undelivered correction (crash window) is never re-claimed — no
+   * double turn; it is rejected at the terminal cleanup. "delivered" proves byte
+   * delivery, NOT model execution.
+   *
+   * 第 165 批（TD-394）：返回本次真正送达的条数，并把本进程的累计送达数记在
+   * _correctionsDeliveredCount——waitForCompletion 用它做确定性收口计数
+   *（已送达纠偏数 + 1 = 应等到的 result 帧数）。
    *
    * Never changes run state, never stops/retries/re-scopes the run (purely
    * additive transport). Best-effort: any error is swallowed so it can never
    * kill the event stream.
    */
-  async _pollCorrections() {
-    if (!this.correctable || this._correctionsClosed) return;
+  async _pollCorrections({ force = false } = {}) {
+    if (!this.correctable || this._correctionsClosed) return 0;
+    // 第 165 批（TD-394）：限频——每个 pollInterval 最多整读一次转录。轮询拍
+    // 本来就按这个节奏来；done 分支的补送 force 一次，避免漏掉刚入队的纠偏。
+    const interval = Number(this._correctionPollInterval ?? this.config?.pollInterval ?? 0);
+    if (!force && interval > 0 && Date.now() - this._lastCorrectionPollAt < interval) return 0;
+    this._lastCorrectionPollAt = Date.now();
+    let deliveredNow = 0;
     let events;
     try {
       events = await readTranscript(this.transcript.filePath);
     } catch {
-      return;
+      return 0;
     }
     const proj = projectCorrections(events, this.runId);
     for (const [correctionId, info] of proj) {
@@ -5137,6 +5327,12 @@ export class Run {
       try {
         if (res && res.ok) {
           await this.transcript.appendCorrectionDelivered({ correctionId });
+          // 第 165 批（TD-394）：确认型后端的编码器会交回 WAO uuid——记入
+          // "已送达但未确认"集合，等 provider 的 isReplay 回显按同 uuid 移除。
+          if (typeof res.uuid === "string" && res.uuid.length > 0) {
+            this._pendingCorrectionAcks.set(res.uuid, correctionId);
+          }
+          deliveredNow += 1;
         } else {
           const reason = res && (res.reason === "stdin_closed" || res.reason === "send_failed")
             ? res.reason : "send_failed";
@@ -5144,6 +5340,7 @@ export class Run {
         }
       } catch { /* best-effort: the claim is durable, cleanup will reject if needed */ }
     }
+    return deliveredNow;
   }
 
   /**

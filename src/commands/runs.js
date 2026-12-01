@@ -179,6 +179,7 @@ import {
 } from "../application/runContinue.js";
 import {
   correctRun,
+  correctNextStep,
   CORRECTION_OUTCOMES,
   CORRECTION_REJECTION_REASONS,
   CORRECTION_ID_PATTERN,
@@ -1029,6 +1030,11 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
     }
     if (supersededByRunId) {
       situation = "delivery_superseded";
+    } else if (s.reason === "delivery_settled"
+      && Array.isArray(outcome.events)
+      && outcome.events.some((e) => e && e.type === "run.rerun" && e.runId === runId)) {
+      // 第 165 批（final）：重放过的运行不能续派——终行不再建议 runs continue。
+      situation = "parent_resumed";
     } else if (s.reason === "delivery_settled" && s.facts.acceptanceStatus !== "accepted"
       && await deliveryContinuableHint({
         events: outcome.events, runId, runDir,
@@ -3498,8 +3504,10 @@ export const RUNS_CONTINUE_FLAGS = Object.freeze([
   "--prompt-file", "--delivery-spec-file", "--cwd", "--format", "--run-dir", "--registry",
 ]);
 export const RUNS_CORRECT_FLAGS = Object.freeze([
-  "--correction-id", "--prompt-file", "--cwd", "--format", "--run-dir",
+  "--correction-id", "--prompt-file", "--cwd", "--format", "--run-dir", "--observed-seq", "--registry",
 ]);
+// 第 165 批（TD-394）：无值布尔旗标（出现即 true）。
+export const RUNS_CORRECT_BOOLEAN_FLAGS = Object.freeze(["--stop-then-continue"]);
 export const RUNS_DELIVERY_REPACKAGE_FLAGS = Object.freeze([
   "--allowed-path", "--cwd", "--format", "--run-dir",
 ]);
@@ -3516,17 +3524,26 @@ function flagKey(flag) {
 /**
  * 三条命令共用的严格解析（runs delivery reverify 同纪律）：取值旗标各取下一个
  * 词作值（非空、不以 -- 开头），单值旗标重复即拒，可重复旗标收成数组，未知
- * 旗标拒绝，其余光词是位置参数。报错只点名旗标名，不回显旗标值。
+ * 旗标拒绝，其余光词是位置参数。第 165 批：`booleanFlags` 声明的旗标**不带值**
+ * （出现即 true，重复即拒）——`--stop-then-continue` 用它。报错只点名旗标名，
+ * 不回显旗标值。
  */
-function parseStrictRunArgs(args, { command, flags, repeatFlags = [] }) {
+function parseStrictRunArgs(args, { command, flags, repeatFlags = [], booleanFlags = [] }) {
   const singles = new Set(flags);
   const repeats = new Set(repeatFlags);
+  const booleans = new Set(booleanFlags);
   const seen = new Set();
   const values = {};
   const lists = {};
   const positionals = [];
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
+    if (booleans.has(a)) {
+      if (seen.has(a)) throw new Error(`${a} specified multiple times`);
+      seen.add(a);
+      values[flagKey(a)] = true;
+      continue;
+    }
     if (!singles.has(a)) {
       if (a.startsWith("--")) {
         // 认不出的旗标形状（带 = 或控制字符等）连名字也不回显。
@@ -3669,7 +3686,9 @@ async function runsContinueCommand(args, config, hostDeps = {}) {
             runDirFlag: values.runDir ?? null,
           }), label, NEXT_STEP_MAX_LEN),
         }
-      : {}),
+      : wire.rejectionReason === "parent_resumed"
+        ? { nextStep: buildNextStep({ surface: "cli", situation: "parent_resumed", runId: wire.parentRunId }) }
+        : {}),
   };
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));
@@ -3694,6 +3713,9 @@ function printContinueText(result) {
   }
   console.log(`Run: ${result.parentRunId}`);
   console.log(`Continuation refused: ${result.rejectionReason}`);
+  if (typeof result.nextStep === "string" && result.nextStep.length > 0) {
+    console.log(`Next step: ${result.nextStep}`);
+  }
   if (result.guidance !== undefined) console.log(`Note: ${result.guidance}`);
   // 累计范围事实（仅 continuation_scope_incomplete）：计数 + 截断标记 + 前几条；
   // 完整有界清单用 --format json。
@@ -3711,20 +3733,29 @@ function printContinueText(result) {
 }
 
 /**
- * 第 137a 批：`wao runs correct <runId> --correction-id ID --prompt-file FILE
- * [--cwd DIR] [--format json] [--run-dir DIR]`
+ * 第 137a 批 / 第 165 批（TD-394）：`wao runs correct <runId> --correction-id ID
+ * --prompt-file FILE [--stop-then-continue --observed-seq N] [--cwd DIR]
+ * [--format json] [--run-dir DIR] [--registry FILE]`
  *
  * MCP run_correct 的 CLI 入口：委托同一个 correctRun，输出与 MCP 同一份
- * { runId, correctionId, outcome, reason }（闭集）。correctionId 的形状与
- * prompt 的长度按 MCP schema 的同一组常量在调用服务前校验。
- * 退出码：queued / pending / delivered 为 0；rejected 为 1。不回显 prompt。
+ * { runId, correctionId, outcome, reason, stop, childRunId, continueRejectionReason,
+ * stopThenContinue }（闭集）。correctionId 的形状与 prompt 的长度按 MCP schema 的
+ * 同一组常量在调用服务前校验。`--stop-then-continue` 是无值布尔旗标，必须配
+ * `--observed-seq`；它会先停再续，因此与 `runs continue` 一样过防向下派发门、
+ * 用同一组后端/registry/车道表接线（认证清单门是 MCP 边界开关，CLI 不设）。
+ * 退出码：queued / pending / delivered / continued 为 0；rejected /
+ * stopped_not_continued 为 1。不回显 prompt。
  *
  * @param {string[]} args — everything after `runs correct`
  * @param {object} config
  * @param {object} [hostDeps] — { correctRunFn } for testing
  */
 async function runsCorrectCommand(args, config, hostDeps = {}) {
-  const { values, positionals } = parseStrictRunArgs(args, { command: "runs correct", flags: RUNS_CORRECT_FLAGS });
+  const { values, positionals } = parseStrictRunArgs(args, {
+    command: "runs correct",
+    flags: RUNS_CORRECT_FLAGS,
+    booleanFlags: RUNS_CORRECT_BOOLEAN_FLAGS,
+  });
   const runId = requireSingleRunId(positionals, { command: "runs correct", placeholder: "runId" });
   const asJson = requireTextOrJson(values);
   if (values.correctionId === undefined) throw new Error("runs correct requires --correction-id ID");
@@ -3732,6 +3763,20 @@ async function runsCorrectCommand(args, config, hostDeps = {}) {
     throw new Error(`--correction-id must be 1..${CORRECTION_ID_MAX_LEN} characters of [A-Za-z0-9_-]`);
   }
   const correctionId = values.correctionId;
+  // 第 165 批：跨字段校验（--stop-then-continue 时 --observed-seq 必填）与位置
+  // 形状都在任何副作用之前。
+  const stopThenContinue = values.stopThenContinue === true;
+  let observedSeq;
+  if (values.observedSeq !== undefined) {
+    if (!/^\d+$/.test(values.observedSeq)) throw new Error("--observed-seq must be a non-negative integer");
+    observedSeq = Number(values.observedSeq);
+    if (!Number.isSafeInteger(observedSeq)) throw new Error("--observed-seq must be a non-negative integer");
+  }
+  if (stopThenContinue && observedSeq === undefined) {
+    throw new Error("--stop-then-continue requires --observed-seq N");
+  }
+  // 先停再续会起 worker：与 `runs continue` / `wao run` 同一道防向下派发门。
+  if (stopThenContinue) assertNotNestedDispatchContext();
   if (values.promptFile === undefined) throw new Error("runs correct requires --prompt-file FILE");
   const prompt = await loadPrompt({ promptFile: values.promptFile });
   if (prompt.length === 0 || prompt.length > CORRECTION_PROMPT_MAX_LEN) {
@@ -3744,22 +3789,77 @@ async function runsCorrectCommand(args, config, hostDeps = {}) {
     prompt,
     runDir: resolve(values.runDir ?? config.runDir),
     authorizedWorkspaceRoot,
+    stopThenContinue,
+    ...(observedSeq !== undefined ? { observedSeq } : {}),
+    // 先停再续的续派走与 `runs continue` 同一组接线（后端/registry/车道表/全局
+    // 等待预算；认证清单门是 MCP 边界开关，CLI 不设）。有在途通道时不用这份接线。
+    ...(stopThenContinue ? {
+      registryPath: resolve(values.registry ?? config.registry),
+      lanesMergeDoc: lanesDocForCall({ registry: values.registry }, config, config?.loadLanesConfigFn),
+      globalWaitTimeout: config.waitTimeout,
+      requireCertified: false,
+      backendFor: (agent) => (KNOWN_BACKENDS.includes(agent?.backend) ? factoryBackendFor(agent) : null),
+      continueOptions: {
+        // 只在真正走先停再续时调用：worker 上下文在起 worker 前再拒一次。
+        prepareCall: async () => {
+          assertNotNestedDispatchContext();
+          return { ok: true };
+        },
+      },
+    } : {}),
   });
+  // 边界门拒绝带固定文案原样上抛（没有停止、没有续派）。
+  if (typeof raw?.boundaryText === "string" && raw.boundaryText.length > 0) {
+    throw new Error(raw.boundaryText);
+  }
   // 闭集校验：任何不符都 fail closed（抛错、零输出）。
   if (raw.runId !== runId || raw.correctionId !== correctionId) throw new Error("runs correct identity mismatch");
   if (!CORRECTION_OUTCOMES.includes(raw.outcome)) throw new Error("runs correct bad outcome");
   if (raw.outcome === "rejected" ? !CORRECTION_REJECTION_REASONS.includes(raw.reason) : raw.reason != null) {
     throw new Error("runs correct bad reason");
   }
-  const result = { runId, correctionId, outcome: raw.outcome, reason: raw.outcome === "rejected" ? raw.reason : null };
+  let nextStepSituation = null;
+  let nextStepDetail = null;
+  if (raw.outcome === "rejected") {
+    if (raw.reason === "terminal_run") {
+      nextStepSituation = "terminal_run";
+    } else if (raw.stopThenContinue === "refused_before_stop") {
+      nextStepSituation = "refused_before_stop";
+      nextStepDetail = raw.continueRejectionReason ?? null;
+    } else if (raw.reason === "not_correctable" && raw.stop?.refusal) {
+      nextStepSituation = "stop_refused";
+      nextStepDetail = raw.stop.refusal;
+    } else if (raw.reason === "not_correctable") {
+      nextStepSituation = "not_correctable";
+    }
+  }
+  const result = {
+    runId,
+    correctionId,
+    outcome: raw.outcome,
+    reason: raw.outcome === "rejected" ? raw.reason : null,
+    stop: raw.stop ?? null,
+    childRunId: raw.childRunId ?? null,
+    continueRejectionReason: raw.continueRejectionReason ?? null,
+    stopThenContinue: raw.stopThenContinue ?? null,
+    ...(nextStepSituation !== null
+      ? { nextStep: correctNextStep("cli", nextStepSituation, nextStepDetail) }
+      : {}),
+  };
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));
   } else {
     console.log(`Run: ${result.runId}`);
     console.log(`Correction: ${result.correctionId}`);
     console.log(`Outcome: ${result.outcome}${result.reason === null ? "" : ` (${result.reason})`}`);
+    if (result.stop !== null) {
+      console.log(`Stop: requested, ${result.stop.verified ? "verified" : "not verified"}${result.stop.refusal === null ? "" : ` (${result.stop.refusal})`}`);
+    }
+    if (result.childRunId !== null) console.log(`Child run: ${result.childRunId}`);
+    if (result.continueRejectionReason !== null) console.log(`Continuation refused: ${result.continueRejectionReason}`);
+    if (typeof result.nextStep === "string") console.log(`Next step: ${result.nextStep}`);
   }
-  if (result.outcome === "rejected") process.exitCode = 1;
+  if (result.outcome === "rejected" || result.outcome === "stopped_not_continued") process.exitCode = 1;
 }
 
 /**

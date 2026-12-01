@@ -113,15 +113,12 @@ export class ReadOnlyDeliveryConflictError extends Error {
 }
 
 // R10-A: thrown when a per-dispatch model override is combined with a
-// provider-session reuse dispatch — EITHER shape: a reusable expert
-// (sessionReuse:"lead_workspace") or a continuable delivery lineage root.
-// Two turns of one provider-native conversation must run one model; a
-// turn-scoped override would silently split the conversation across models
-// and break the provider session contract. Mirrors the typed-error form of
-// this module (stable error.name + closed-set reasonCode + fixed actionable
-// text, no dynamic payload); the MCP adapter recognizes it by error.name and
-// collapses it to its own fixed text. Thrown BEFORE any transcript write,
-// routing-slot claim, or fork.
+// provider-session reuse dispatch — a reusable expert (sessionReuse:
+// "lead_workspace") or a consult lineage envelope. Two turns of one
+// provider-native conversation must run one model; a turn-scoped override would
+// silently split the conversation across models and break the provider session
+// contract. (A delivery lineage root is no longer an external opt-in: an
+// override simply turns the auto lineage off with `continuableOff: "override"`.)
 export class ModelOverrideConflictError extends Error {
   constructor(reuseShape) {
     const shape = reuseShape === "run_lineage" || reuseShape === "consult_lineage" ? reuseShape : "lead_workspace";
@@ -137,15 +134,15 @@ export class ModelOverrideConflictError extends Error {
 }
 
 // R11-1: thrown when a per-dispatch reasoning effort override is combined with
-// a provider-session reuse dispatch — EITHER shape (a reusable expert or a
-// continuable delivery lineage root). Same contract as the model override
-// above: two turns of one provider-native conversation must run one reasoning
-// effort; a turn-scoped override would silently split the conversation across
-// effort levels. Mirrors the ModelOverrideConflictError form (stable
-// error.name + closed-set reasonCode `reasoning_override_reuse_conflict` +
-// fixed actionable text, no dynamic payload); the MCP adapter recognizes it by
-// error.name and collapses it to its own fixed text. Thrown BEFORE any
-// transcript write, routing-slot claim, or fork.
+// a provider-session reuse dispatch (a reusable expert or a consult lineage
+// envelope). Same contract as the model override above: two turns of one
+// provider-native conversation must run one reasoning effort; a turn-scoped
+// override would silently split the conversation across effort levels. Mirrors
+// the ModelOverrideConflictError form (stable error.name + closed-set
+// reasonCode `reasoning_override_reuse_conflict` + fixed actionable text, no
+// dynamic payload); the MCP adapter recognizes it by error.name and collapses
+// it to its own fixed text. Thrown BEFORE any transcript write, routing-slot
+// claim, or fork.
 export class ReasoningOverrideConflictError extends Error {
   constructor(reuseShape) {
     const shape = reuseShape === "run_lineage" || reuseShape === "consult_lineage" ? reuseShape : "lead_workspace";
@@ -157,40 +154,6 @@ export class ReasoningOverrideConflictError extends Error {
     this.name = "ReasoningOverrideConflictError";
     this.reasonCode = "reasoning_override_reuse_conflict";
     this.reuseShape = shape;
-  }
-}
-
-// 2026-10-04: continuable/correctable eligibility refusals — typed so the MCP
-// boundary can surface fixed reason-code texts instead of the opaque generic
-// "run_dispatch failed" (a cross-project session lost two dispatches to that
-// opacity and concluded — wrongly — that kimi-web cannot root a continuable
-// lineage; the real cause was a stale hand-mirrored backend list in the MCP
-// resolver, consult_20261004192559512mefa3k). Family contract as above: stable
-// error.name + closed-set reasonCode, thrown BEFORE any transcript write,
-// lineage-slot claim, or fork (the capability gates precede the lineage claim
-// by construction). Messages are internal (CLI/local stderr); the MCP adapter
-// collapses to its own fixed texts — never echoed dynamic payload.
-export class ContinuableDeliveryOnlyError extends Error {
-  constructor() {
-    super("dispatchRun: continuable is delivery-only (a continuation lineage is rooted in a delivery run)");
-    this.name = "ContinuableDeliveryOnlyError";
-    this.reasonCode = "continuable_delivery_only";
-  }
-}
-
-export class ContinuableBackendUnsupportedError extends Error {
-  constructor() {
-    super("dispatchRun: continuable delivery requires a backend that supports provider session reuse");
-    this.name = "ContinuableBackendUnsupportedError";
-    this.reasonCode = "continuable_backend_unsupported";
-  }
-}
-
-export class CorrectableBackendUnsupportedError extends Error {
-  constructor() {
-    super("dispatchRun: correctable requires a backend that declares supportsInFlightCorrection");
-    this.name = "CorrectableBackendUnsupportedError";
-    this.reasonCode = "correctable_backend_unsupported";
   }
 }
 
@@ -305,8 +268,7 @@ const argvLength = (args) => args.reduce((sum, a) => sum + String(a).length + 1,
  * 否则返回 CONTINUABLE_OFF_REASONS 的成员（任一条件不满足即静默关闭，不报错）。
  * 后端能力只读声明（supportsSessionReuse + 环境条件 sessionReuseUnavailableReason），
  * 不认运行时名。backend 缺省已由调用方回落共享工厂（cwdGateBackend）；只有注入的
- * 解析器对该后端返回 null、或工厂构造不出时才是 null，按不支持处理（fail-closed，
- * 与显式 continuable 的 ContinuableBackendUnsupportedError 同口径）。
+ * 解析器对该后端返回 null、或工厂构造不出时才是 null，按不支持处理（fail-closed）。
  * workspaceRoot：谱系 workspace 的证明结果（与 run_continue 同一个 proveWorkspaceRoot）；
  * 没有绑定工作区、或证明不过（null）都算 no_workspace。
  * @returns {string|null}
@@ -492,26 +454,10 @@ export async function dispatchRun({
   frozenGitHead,
   // Optional backend resolver (MCP / CLI inject the shared factory wrapper;
   // absent → the shared factory default). The ONE constructed instance
-  // (cwdGateBackend) serves the cwd gate and the continuable capability checks
-  // — explicit and auto alike — so unsupported runtimes fail (explicit) or turn
-  // auto off (默认) before the lineage slot/transcript/fork. 决定 0133.
+  // (cwdGateBackend) serves the cwd gate and the capability derivations below
+  // — so an unsupported runtime turns the lineage off before the lineage
+  // slot/transcript/fork (决定 0133).
   backendFor,
-  // M12-7: marks this delivery as the root of a continuable lineage: dispatch
-  // establishes the lineage provider session with turn:first so a future
-  // Lead-authorized run_continue can resume the SAME provider-native
-  // conversation in the retained worktree.
-  // 决定 0133 三态：true = 显式开（delivery-only；做不到按具名错误拒绝）；
-  // false = 显式关（不建谱系）；缺省 = 自动——带交付的派发在 autoContinuableOffReason
-  // 全部满足时才开，任一不满足就静默关闭、派发照常（与非续修派发逐字节相同）。
-  // 非布尔值一律按缺省（自动）处理。
-  continuable,
-  // M12-16: Lead opt-in marking this run as correctable — a follow-up user turn
-  // may be queued to the RUNNING provider process via run_correct (the
-  // transcript-backed durable queue the detached runner drains over stdin).
-  // Requires the selected backend to declare supportsInFlightCorrection (gated
-  // below, before any transcript write/fork). Default false = byte-compatible
-  // ordinary dispatch (argv/stdin/events unchanged).
-  correctable = false,
   // 决定 0133 测试缝：谱系槽存储（缺省真实 .lineage-reuse；测试注入失败形状的
   // createLineageStore(runDir, io)）。写槽与撤槽都走它。
   lineageStore,
@@ -537,10 +483,12 @@ export async function dispatchRun({
   // Round 4 Bundle B: Lead read-only DECLARATION (advisory observation, never
   // a gate). readOnly is mutually exclusive with a delivery block (typed
   // ReadOnlyDeliveryConflictError before any side effect) and compatible with
-  // correctable / sessionReuse (a correction is a Lead-ordered instruction —
-  // declaration and observation coexist). Threaded to the detached runner as
-  // --isolate --read-only so RunManager.start forces isolation and writes the
-  // exactly-once run.read_only_declared fact. Default false = byte-compatible.
+  // sessionReuse (declaration and observation coexist). A read-only run whose
+  // backend declares in-flight correction still gets its derived correction
+  // channel — declaration and observation do not remove it. Threaded to the
+  // detached runner as --isolate --read-only so RunManager.start forces
+  // isolation and writes the exactly-once run.read_only_declared fact. Default
+  // false = byte-compatible.
   readOnly = false,
   // 隔离三态（前台 --isolate/--no-isolate 的原样穿线）：true → runner argv 得
   // --isolate；false → --no-isolate；undefined（都不给）→ 不传，runner 沿用
@@ -619,9 +567,9 @@ export async function dispatchRun({
 
   // Round 4 Bundle B: readOnly × delivery is a contradictory declaration —
   // refuse it FIRST, before any validation side effect, transcript write, or
-  // fork (zero orphaned pending transcript). readOnly × continuable needs no
-  // new code: continuable is delivery-only, so the existing gate below
-  // ("continuable is delivery-only") naturally refuses that combination.
+  // fork (zero orphaned pending transcript). readOnly × lineage needs no new
+  // code: a lineage is delivery-only, so a read-only run never builds one
+  // (publicDelivery is false → no lineage decision).
   if (readOnly && delivery) {
     throw new ReadOnlyDeliveryConflictError();
   }
@@ -790,29 +738,26 @@ export async function dispatchRun({
       ? roleContractSha256(loadRoleContract(roleShaSource))
       : "none",
   });
-  // 决定 0133：显式 true 与复用专家在此照旧冻结；缺省（自动）续修要等凭据预检、
-  // correctable 资格检查之后才知道开不开，开了再冻结（见下方谱系块；角色合同
-  // 加载出错不盖掉前面的拒绝码）。
-  let reuseIdentityMaterial = (reuseEligible || continuable === true
+  // 决定 0133：复用专家与显式谱系路由在此照旧冻结；带交付的自动续修要等凭据
+  // 预检、能力判定之后才知道开不开，开了再冻结（见下方谱系块；角色合同加载
+  // 出错不盖掉前面的拒绝码）。
+  let reuseIdentityMaterial = (reuseEligible
     || (consultLineageRouting !== null && consultLineageRouting !== undefined))
     ? buildReuseIdentityMaterial()
     : {};
   // R10-A: a per-dispatch model override can never ride a provider-session
   // reuse dispatch — EITHER shape. lead_workspace: a resumed expert
-  // conversation spans turns that must run one model. run_lineage (continuable
-  // delivery root): the same contract for the lineage conversation (and
-  // run_continue later re-reads the registry without any override —
-  // runManager.js resume — so turn N+1 could not even honor the override).
-  // Refused HERE — before the routing-slot claims, transcript writes, and the
-  // fork — with the typed ModelOverrideConflictError (zero side effects).
-  // R11-1: the SAME refusal now fires for ANY override in play — a reasoning
-  // effort override must not split a resumed conversation across effort levels
-  // either (typed ReasoningOverrideConflictError). When BOTH overrides are
-  // supplied the model conflict fires first (deterministic; both are refused).
+  // conversation spans turns that must run one model. A run_lineage delivery
+  // root does not conflict: an override simply turns the auto lineage off
+  // (`continuableOff: "override"`, 决定 0133), so no resumed conversation is
+  // created. Refused HERE — before the routing-slot claims, transcript writes,
+  // and the fork — with the typed ModelOverrideConflictError (zero side
+  // effects). R11-1: the SAME refusal fires for a reasoning effort override.
+  // When BOTH overrides are supplied the model conflict fires first.
   const hasOverride = (modelOverride !== null && modelOverride !== undefined)
     || (reasoningOverride !== null && reasoningOverride !== undefined);
-  if (hasOverride && (reuseEligible || continuable === true || hasConsultLineage)) {
-    const modeLabel = hasConsultLineage ? "consult_lineage" : (reuseEligible ? "lead_workspace" : "run_lineage");
+  if (hasOverride && (reuseEligible || hasConsultLineage)) {
+    const modeLabel = hasConsultLineage ? "consult_lineage" : "lead_workspace";
     if (modelOverride !== null && modelOverride !== undefined) {
       throw new ModelOverrideConflictError(modeLabel);
     }
@@ -851,16 +796,22 @@ export async function dispatchRun({
   // ENOENT trap — and is exempt, exactly as docs/usage.md promises and as
   // layer 2 already exempts it (symmetric semantics: local-spawn backends are
   // checked at BOTH layers, HTTP backends at NEITHER). The backend instance is
-  // resolved through the caller-injected backendFor when present (the
-  // continuable/correctable precedent) and the shared factory otherwise —
-  // construction is side-effect-free, and agent.backend has already passed
-  // registry normalization, so the factory cannot throw here.
+  // resolved through the caller-injected backendFor when present and the
+  // shared factory otherwise — construction is side-effect-free, and
+  // agent.backend has already passed registry normalization, so the factory
+  // cannot throw here.
   const cwdGateBackend = typeof backendFor === "function"
     ? backendFor(agent)
     : defaultBackendFor(agent);
   if (typeof cwdGateBackend?.preflightInvocation === "function") {
     assertExistingDispatchCwd({ explicitCwd: cwd, agentCwd: agent.cwd });
   }
+
+  // 第 165 批（TD-394）：correctable 不再是外部开关——内部事实由后端能力推导：
+  // 凡后端声明 supportsInFlightCorrection 的后台运行都建立了在途纠偏通道。后台
+  // 派发只经本服务，前台 CLI 不经（没有同一套纠偏队列）。推导只写这一处，读的
+  // 是已构造好的后端（与 cwd 门、谱系能力同一个实例）。
+  const correctable = cwdGateBackend?.supportsInFlightCorrection === true;
 
   if (!skipCredentialCheck) {
     const resolver = createEnvResolver(userEnvReader);
@@ -876,31 +827,28 @@ export async function dispatchRun({
     );
   }
 
-  // 决定 0133：续修谱系根的最终判定。显式 true 照旧（下方 continuable 块里按
-  // 具名错误拒绝）；显式 false 不建；缺省（自动）只对带交付的派发判定——凭据预检
-  // 已完成，令牌类环境条件（backend.sessionReuseUnavailableReason）用的就是预检解析
-  // 出的 finalCredentials。能力解析器只读已构造的后端（构造零副作用，不按名分支）。
-  // 自动关闭时 continuableOff 带回闭集原因（回显给调用方）；非交付派发不带。
-  // 能力判定（自动与显式一样）用已构造好的 cwdGateBackend——注入的解析器优先，
-  // 缺省回落共享工厂，不再取决于调用方传没传解析器。
+  // 决定 0133（第 165 批修订）：续修谱系根不再有外部开关——带交付的后台派发按
+  // autoContinuableOffReason 自动判定：凭据预检已完成，令牌类环境条件
+  // （backend.sessionReuseUnavailableReason）用的就是预检解析出的 finalCredentials。
+  // 能力判定只读已构造的后端（构造零副作用，不按名分支）。任一条件不满足就静默
+  // 关闭、派发照常，continuableOff 带回闭集原因；非交付派发不建谱系、不带该键。
   const lineageBackend = cwdGateBackend;
   // 谱系 workspace = 与 run_continue 同一个证明函数（proveWorkspaceRoot：realpath +
   // git 给出的盘上大小写的 Git 顶层）得出的根——不是 path.resolve 的结果，否则大小写
   // 不同的写法、junction 路径会让首轮与续修算出不同的 opaque uuid（claude-code 的
   // --resume 指向一个从未建立的会话）。MCP 传进来的本来就是证明过的根，结果不变。
-  // 证明不过（非 Git 顶层、不存在……）= null：自动按 no_workspace 关闭，显式 true
-  // 用现有的"需要工作区"错误拒绝（见谱系块）。只对可能建谱系的交付派发证明。
+  // 证明不过（非 Git 顶层、不存在……）= null，按 no_workspace 关闭。
   let lineageWorkspace = null;
-  if (publicDelivery && continuable !== false && typeof cwd === "string" && cwd.length > 0) {
+  if (publicDelivery && typeof cwd === "string" && cwd.length > 0) {
     try {
       lineageWorkspace = proveWorkspaceRoot(ownershipCwd ?? cwd).root;
     } catch {
       lineageWorkspace = null;
     }
   }
-  let lineageRoot = continuable === true;
+  let lineageRoot = false;
   let continuableOff = null;
-  if (typeof continuable !== "boolean" && publicDelivery) {
+  if (publicDelivery) {
     continuableOff = autoContinuableOffReason({
       cwd, workspaceRoot: lineageWorkspace, hasOverride, backend: lineageBackend, resolvedCredentials: finalCredentials,
     });
@@ -976,21 +924,6 @@ export async function dispatchRun({
     if (!isCanonicalCommitId(snapshotGitHead) || !readOnly || publicDelivery
       || (frozenGitHead !== null && frozenGitHead !== undefined)) {
       throw new Error("dispatchRun: snapshotGitHead requires a canonical commit id on a read-only non-delivery dispatch without frozenGitHead");
-    }
-  }
-
-  // M12-16: correctable opt-in gate. Only a backend that declares
-  // supportsInFlightCorrection (a provider-neutral capability boolean) may
-  // accept a correctable run — read the declared capability, never branch on
-  // the runtime name. This runs BEFORE the continuable lineage-slot claim (and
-  // before any transcript write / fork) so a dispatch opting into BOTH
-  // continuable + correctable on a backend that supports session reuse but NOT
-  // in-flight correction fails closed WITHOUT first claiming — and so leaking —
-  // a busy lineage slot. Non-opt-in dispatch skips this entirely (byte-compatible).
-  if (correctable) {
-    const correctionBackend = typeof backendFor === "function" ? backendFor(agent) : null;
-    if (!correctionBackend || correctionBackend.supportsInFlightCorrection !== true) {
-      throw new CorrectableBackendUnsupportedError();
     }
   }
 
@@ -1139,9 +1072,9 @@ export async function dispatchRun({
         path: reuseWorktree.path, branch: reuseWorktree.branch,
       }));
     }
-    // M12-16: thread correctable to the detached runner so RunManager.start spawns
-    // the child with a piped stdin + the stream-json input format and drains the
-    // correction queue. Server-side argv only (never returned via MCP).
+    // 第 165 批（TD-394）：correctable 由后端能力推导（上方）——所有建立了在途
+    // 通道的后台运行都把事实交给 runner，RunManager.start 据此起带管道 stdin 的
+    // 子进程并消费纠偏队列。Server-side argv only (never returned via MCP).
     if (correctable) {
       runnerArgs.push("--correctable");
     }
@@ -1155,31 +1088,21 @@ export async function dispatchRun({
   // (turn:resume) against this rootRunId, reusing the retained worktree. The
   // key carries no Lead session, so a restarted host still resumes it.
   // Mutually exclusive with lead_workspace above (that gate is
-  // non-delivery-only). 显式 true：delivery-only，忙碌的谱系槽在任何转录写入或
-  // fork 之前拒绝。
+  // non-delivery-only).
   //
   // 决定 0133：谱系 workspace 取 lineageWorkspace（上方 proveWorkspaceRoot 证明的根，
   // 与 run_continue 重算 uuid 的那一份同源），不再用 CLI 传入的原样相对路径或
   // path.resolve 的结果——两边 opaque uuid 才对得上。
   //
-  // 缺省（自动）：能力条件已在上方判完；这里先预判命令行预算（lineageLaunchOverBudget，
+  // 能力条件已在上方判完（自动判定）；这里先预判命令行预算（lineageLaunchOverBudget，
   // 快速路径、在写槽之前）再写槽。槽忙或槽存储故障（LineageSlotStorageError——只接这
   // 一类，编程错误照常抛）静默关闭（lineage_slot_unavailable）。写槽之后若真实的
   // 参数检查放不下、或同 runId 的转录仲裁被拒，撤回自己的槽（releaseAutoSlot，按内容
-  // 核对只动自己那条）——自动模式绝不能把原本能派的任务变成派不出去，也不留槽记录。
-  // 角色合同冻结放在 correctable 资格检查之后（上方），出错不盖掉原有拒绝码。
+  // 核对只动自己那条）——自动谱系绝不能把原本能派的任务变成派不出去，也不留槽记录。
+  // 角色合同冻结放在能力判定之后，出错不盖掉拒绝码。
   let lineageRootRunId = null;
-  let slotClaim = null; // 自动模式写下的谱系槽的撤回凭据（显式 true 不撤回，照旧）
+  let slotClaim = null; // 自动模式写下的谱系槽的撤回凭据
   if (lineageRoot) {
-    if (!publicDelivery) {
-      throw new ContinuableDeliveryOnlyError();
-    }
-    if (typeof cwd !== "string" || cwd.length === 0 || lineageWorkspace === null) {
-      throw new Error("dispatchRun: bound workspace (cwd) is required for a continuable delivery");
-    }
-    if (!lineageBackend || lineageBackend.supportsSessionReuse !== true) {
-      throw new ContinuableBackendUnsupportedError();
-    }
     const claimLineageSlot = () => resolveLineageFirstTurn({
       runDir: resolvedRunDir,
       runId: finalRunId,
@@ -1189,63 +1112,60 @@ export async function dispatchRun({
       rootRunId: finalRunId,
       reuseStore: lineageStore,
     });
+    // 决定 0133：先预判命令行预算（快速路径、在写槽之前）再写槽。槽忙或槽存储
+    // 故障（LineageSlotStorageError——只接这一类，编程错误照常抛）静默关闭
+    // （lineage_slot_unavailable）。写槽之后若真实的参数检查放不下、或同 runId
+    // 的转录仲裁被拒，撤回自己的槽——自动模式绝不能把原本能派的任务变成派不
+    // 出去，也不留槽记录。
     let firstTurn = null;
-    if (continuable === true) {
-      firstTurn = await claimLineageSlot();
-      if (firstTurn.kind === "busy") {
-        throw new ReuseBusyError(firstTurn.activeRunId);
-      }
+    reuseIdentityMaterial = buildReuseIdentityMaterial();
+    const probeRouting = {
+      mode: "run_lineage",
+      opaqueUuid: deriveLineageOpaqueUuid({
+        workspace: lineageWorkspace, agentId, rootRunId: finalRunId, ...reuseIdentityMaterial,
+      }),
+      turn: "first",
+    };
+    if (await lineageLaunchOverBudget({
+      buildRunnerArgs,
+      routing: probeRouting,
+      material: reuseIdentityMaterial,
+      transcriptDirBound: transcriptDirLengthBound(resolvedRunDir, finalRunId, ownershipCwd ?? cwd),
+      backend: lineageBackend,
+      agent,
+      // 第 157 批：预判看到 runner 交给后端的最终正文（含验证清单块）。
+      prompt: taskPrompt,
+      roleContract: composeLaunchRoleContract({
+        agentId, backend: lineageBackend, roleShaSource, executedRoleId, resolvedLane, publicDelivery,
+      }),
+      correctable,
+    })) {
+      continuableOff = "argv_budget";
     } else {
-      reuseIdentityMaterial = buildReuseIdentityMaterial();
-      const probeRouting = {
-        mode: "run_lineage",
-        opaqueUuid: deriveLineageOpaqueUuid({
-          workspace: lineageWorkspace, agentId, rootRunId: finalRunId, ...reuseIdentityMaterial,
-        }),
-        turn: "first",
-      };
-      if (await lineageLaunchOverBudget({
-        buildRunnerArgs,
-        routing: probeRouting,
-        material: reuseIdentityMaterial,
-        transcriptDirBound: transcriptDirLengthBound(resolvedRunDir, finalRunId, ownershipCwd ?? cwd),
-        backend: lineageBackend,
-        agent,
-        // 第 157 批：预判看到 runner 交给后端的最终正文（含验证清单块）。
-        prompt: taskPrompt,
-        roleContract: composeLaunchRoleContract({
-          agentId, backend: lineageBackend, roleShaSource, executedRoleId, resolvedLane, publicDelivery,
-        }),
-        correctable,
-      })) {
-        continuableOff = "argv_budget";
-      } else {
-        try {
-          firstTurn = await claimLineageSlot();
-        } catch (error) {
-          if (error?.name !== "LineageSlotStorageError") throw error;
-          firstTurn = null;
-        }
-        if (firstTurn === null || firstTurn.kind === "busy") {
-          firstTurn = null;
-          continuableOff = "lineage_slot_unavailable";
-        } else {
-          slotClaim = firstTurn.claim;
-        }
+      try {
+        firstTurn = await claimLineageSlot();
+      } catch (error) {
+        if (error?.name !== "LineageSlotStorageError") throw error;
+        firstTurn = null;
       }
-      if (firstTurn === null) {
-        lineageRoot = false;
-        reuseIdentityMaterial = {};
+      if (firstTurn === null || firstTurn.kind === "busy") {
+        firstTurn = null;
+        continuableOff = "lineage_slot_unavailable";
+      } else {
+        slotClaim = firstTurn.claim;
       }
     }
-    if (firstTurn !== null) {
+    if (firstTurn === null) {
+      lineageRoot = false;
+      reuseIdentityMaterial = {};
+    } else {
       sessionReuseRouting = firstTurn.routing;
       lineageRootRunId = finalRunId;
     }
   }
 
   // 自动模式写下的槽：撤回（compare-and-restore，只动 runId 是自己的那一条；
-  // 撤回本身出错也不掩盖原路径的结果）。显式 true / 没写槽 = 无操作。
+  // 撤回本身出错也不掩盖原路径的结果）。没写槽 = 无操作。
   const releaseAutoSlot = async () => {
     if (slotClaim === null) return;
     const claim = slotClaim;
@@ -1257,7 +1177,7 @@ export async function dispatchRun({
     }
   };
   // 自动模式槽已写、但真实检查发现开不成：撤槽，路由与材料清空，回显关闭原因，
-  // 调用方用不带谱系的参数重建。返回是否发生了回退（显式 true / 没谱系 = false）。
+  // 调用方用不带谱系的参数重建。返回是否发生了回退（没谱系 = false）。
   const fallBackToOrdinary = async (reason) => {
     if (slotClaim === null) return false;
     await releaseAutoSlot();
@@ -1389,9 +1309,9 @@ export async function dispatchRun({
     // Durable before the detached runner starts so startup failures still
     // preserve whether the Lead requested a delivery.
     deliveryRequested: Boolean(publicDelivery),
-    // M12-16: durable correctable marker. The MCP correction service reads this
-    // stable fact to gate run_correct (a correction may only queue against a
-    // run dispatched correctable). Written before the runner forks.
+    // 第 165 批（TD-394）：durable correctable marker —— 由后端能力推导的内部
+    // 事实。run_correct 读这条稳定事实判断有没有在途纠偏通道；resume 也从它
+    // 恢复。Written before the runner forks.
     ...(correctable ? { correctable: true } : {}),
     // TD-190 D2-②a/②b：首事件落档有界桶归属事实——读侧以记录事实为准不再重
     // 推导，规则演进不拆旧桶；bucket 记**最终写入位置**（resolveRunDirForWrite
@@ -1535,8 +1455,8 @@ export async function dispatchRun({
     // above. Describes what dispatch requested, never provider success. Exposes
     // only the closed-set value — never the mode, opaque uuid, Lead id, or workspace.
     providerSessionRouting: deriveProviderSessionRouting(sessionReuseRouting),
-    // 决定 0133：这次派发是不是续修谱系根（所有派发都带）；缺省（自动）下带交付的
-    // 派发没开成时再带闭集原因 continuableOff（非交付派发、显式关闭都不带）。
+    // 决定 0133：这次派发是不是续修谱系根（所有派发都带）；带交付的自动判定
+    // 没开成时再带闭集原因 continuableOff（非交付派发不带）。
     continuable: lineageRoot,
     ...(continuableOff !== null ? { continuableOff } : {}),
   };

@@ -281,6 +281,18 @@ function writeContinuableSpec(dir) {
     mode: "git_commit_v1",
     allowedPaths: ["src"],
     verificationCommands: ["node --test"],
+    // 第 165 批：continuable / correctable 已从派发规格删除；旧字段由
+    // loadDeliverySpec 明确拒绝（CLI-6）。
+  }), "utf8");
+  return specPath;
+}
+
+function writeLegacyContinuableSpec(dir) {
+  const specPath = join(dir, "delivery-legacy.json");
+  writeFileSync(specPath, JSON.stringify({
+    mode: "git_commit_v1",
+    allowedPaths: ["src"],
+    verificationCommands: ["node --test"],
     continuable: true,
   }), "utf8");
   return specPath;
@@ -326,12 +338,12 @@ test("CLI-4（0114）：explicit 车道+角色带 continuable 的 CLI background
     assert.equal(threw, null, "old H3 refusal is gone");
     assert.equal(captured.length, 1, "shared dispatch service called once");
     const call = captured[0];
-    assert.equal(call.continuable, true, "delivery-spec continuable threaded to the service");
+    assert.equal("continuable" in call, false, "第 165 批：开关不再穿线（自动判定）");
     assert.equal(call.resolvedLane, "opus");
     assert.equal(call.resolvedRole, "researcher");
     assert.equal(call.resolvedRoleId, "researcher", "root material role sha uses the dispatched role file (not seat default)");
-    assert.equal(typeof call.backendFor, "function", "capability resolver threaded (supportsSessionReuse gate)");
-    assert.equal(call.delivery?.continuable, true, "validated delivery keeps the continuable marker");
+    assert.equal(typeof call.backendFor, "function", "capability resolver threaded (auto lineage + in-flight capability)");
+    assert.equal(call.delivery?.continuable, undefined, "delivery request no longer carries the switch");
   } finally {
     cleanupDir(dir);
   }
@@ -374,13 +386,13 @@ test("CLI-5（0114）：别名派发带 continuable 的 CLI background 派发—
     assert.equal(call.resolvedRole, "researcher", "runner gets --role (no reuse_material_mismatch)");
     assert.equal(call.resolvedRoleId, "researcher");
     assert.equal(call.resolvedFrom, "alias", "identity source stays alias in run.started, not explicit");
-    assert.equal(call.continuable, true);
+    assert.equal("continuable" in call, false, "第 165 批：开关不再穿线");
   } finally {
     cleanupDir(dir);
   }
 });
 
-test("CLI-6（0114）：continuable 只能在 --background 建立谱系——前台具名拒绝且零派发", async () => {
+test("CLI-6（第 165 批）：旧规格里的 continuable 字段明确拒绝（迁移提示），前台/后台都零派发", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-cli6-"));
   const repo = join(dir, "repo");
   const lanes = loadLanesConfig();
@@ -390,14 +402,15 @@ test("CLI-6（0114）：continuable 只能在 --background 建立谱系——前
     makeGitRepo(repo);
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: repo } } }), "utf8");
-    const spec = writeContinuableSpec(dir);
+    const spec = writeLegacyContinuableSpec(dir);
     const { config, captured } = makeCliDispatchConfig({ dir, repo, registryPath });
     const { threw } = await runCliWithConfig([
       "--lane", "opus", "--role", "researcher", "--isolate",
       "--cwd", repo, "--delivery-spec-file", spec, "--prompt", "do it",
     ], config);
-    assert.match(threw, /continuable requires --background/);
-    assert.equal(captured.length, 0, "no dispatch service call for a foreground continuable");
+    assert.match(threw ?? "", /removed/);
+    assert.match(threw ?? "", /Remove the field/);
+    assert.equal(captured.length, 0, "no dispatch service call for a legacy spec");
   } finally {
     cleanupDir(dir);
   }

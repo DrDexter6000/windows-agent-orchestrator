@@ -205,7 +205,7 @@ test("RO-D3: readOnly × delivery → typed ReadOnlyDeliveryConflictError, zero 
   }
 });
 
-test("RO-D4: readOnly × correctable coexists (a correction is a Lead instruction, not a delivery)", async () => {
+test("RO-D4 (第 165 批): readOnly × in-flight correction channel coexists (derived from backend capability)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro-d4-"));
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
@@ -216,8 +216,7 @@ test("RO-D4: readOnly × correctable coexists (a correction is a Lead instructio
       registryPath,
       runDir: join(dir, "runs"),
       readOnly: true,
-      correctable: true,
-      // correctable requires a backend declaring the capability
+      // 第 165 批：通道由后端能力推导，不再是派发开关。
       backendFor: () => ({ supportsInFlightCorrection: true }),
       spawnFn: fakeSpawn,
     });
@@ -230,11 +229,15 @@ test("RO-D4: readOnly × correctable coexists (a correction is a Lead instructio
   }
 });
 
-test("RO-D5: readOnly × continuable is naturally refused by the existing delivery-only gate (no new code)", async () => {
+test("RO-D5 (第 165 批): read-only dispatch never roots a lineage; readOnly × delivery is refused by the existing gate", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro-d5-"));
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  makeGitRepo(repo);
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
-    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
+    // 1) 只读 + 交付：既有 readOnly × delivery 硬拒（谱系是 delivery-only，走不到自动判定）。
     await assert.rejects(
       () => dispatchRun({
         agentId: "coder_low",
@@ -242,16 +245,32 @@ test("RO-D5: readOnly × continuable is naturally refused by the existing delive
         registryPath,
         runDir: join(dir, "runs"),
         readOnly: true,
-        continuable: true,
+        delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
         leadSession: "lead-session-1",
-        cwd: dir,
+        cwd: repo,
         backendFor: () => ({ supportsSessionReuse: true }),
         spawnFn: fakeSpawn,
       }),
-      /continuable is delivery-only/,
-      "the pre-existing delivery-only gate refuses the combination",
+      (e) => e.name === "ReadOnlyDeliveryConflictError",
+      "the pre-existing readOnly×delivery gate refuses the combination",
     );
     assert.equal(calls.length, 0, "no fork");
+    // 2) 只读非交付：能续的后端也不建谱系（自动判定只作用于带交付的后台派发）。
+    const r = await dispatchRun({
+      agentId: "coder_low",
+      prompt: "x",
+      registryPath,
+      runDir: join(dir, "runs2"),
+      readOnly: true,
+      leadSession: "lead-session-1",
+      cwd: repo,
+      backendFor: () => ({ supportsSessionReuse: true }),
+      spawnFn: fakeSpawn,
+    });
+    assert.equal(r.accepted, true);
+    assert.equal(r.continuable, false);
+    assert.equal("continuableOff" in r, false, "非交付派发不带 continuableOff");
+    assert.equal(calls[0].args.includes("--session-reuse-json"), false);
   } finally {
     cleanupDir(dir);
   }

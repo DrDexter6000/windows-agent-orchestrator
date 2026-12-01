@@ -14,7 +14,7 @@
 //   - src/backgroundRunner.js（启动时算好，显式注入工厂）
 //   （2026-10-04：src/mcp/server.js 的 resolveBackendFor 已改走工厂薄包装，不再是
 //    独立构造点——其五后端手抄名单漂移曾误拒 kimi-web/zcode/deepseek-acp 的
-//    continuable/correctable 派发。）
+//    session-reuse / in-flight-correction 派发。）
 
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";

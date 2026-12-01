@@ -151,7 +151,6 @@ async function dispatchExplicitRoot({ dir, repo, registryPath, runId }) {
     runId,
     cwd: repo,
     delivery: DELIVERY,
-    continuable: true,
     resolvedLane: LANE,
     resolvedRole: ROLE,
     resolvedRoleId: ROLE,
@@ -395,7 +394,6 @@ test("0114-LI-4: native-id lane recovers the parent transcript's native id after
       runId: RUN,
       cwd: repo,
       delivery: DELIVERY,
-      continuable: true,
       backendFor: () => ({ supportsSessionReuse: true }),
       spawnFn: dispatchSpawn,
       skipCredentialCheck: true,
@@ -572,6 +570,9 @@ function makeRunnerBackend() {
   const backend = {
     supportsSessionReuse: true,
     supportsRoleContract: true,
+    // 第 165 批：派发按真实后端能力推导 correctable，runner 重放时同一能力
+    // 必须在场（fake 与真实 claude-code 同声明）。
+    supportsInFlightCorrection: true,
     sessionOutlivesProcess: false,
     defaultBinary() { return "node"; },
     credentialEnvNames: () => [],
@@ -635,7 +636,6 @@ test("0114-LI-7: agentId continuation ships the root material; role body drift a
       runId: RUN,
       cwd: repo,
       delivery: DELIVERY,
-      continuable: true,
       backendFor: () => ({ supportsSessionReuse: true }),
       spawnFn: dispatchSpawn,
       skipCredentialCheck: true,

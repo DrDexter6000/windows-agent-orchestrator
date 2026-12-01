@@ -47,7 +47,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.background_submitted",
-    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（run_correct 的稳定门事实）、可选 mcpParentImage（MCP 父进程镜像名溯源）、D2-②b 首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
+    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（第 165 批起由后端能力推导的在途纠偏通道事实——run_correct 的稳定门事实，resume 也从它恢复；旧运行缺席=当时没有通道）、可选 mcpParentImage（MCP 父进程镜像名溯源）、D2-②b 首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
   },
   {
     type: "run.session_reuse",
@@ -59,7 +59,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.provider_session_bound",
-    description: "delivery+sessionReuse run 在终态分派前，把 wire 上观察到的 runtime native provider id（codex `thread.started`）与原 spawn 身份（`backend`+`backendSessionId`，进程式为 `proc_<pid>`）关联记录的独立有界绑定事实——不补第二条 `session.created`（process_missing 恢复依赖唯一 `proc_<pid>` 身份）；共享续接读取器（`resolvePriorProviderSessionId`/`resolvePriorProviderSessionIdFromEvents`）优先采信并严格校验（runId 信封、唯一性、native 非空且非 `proc_` 占位、与原 spawn 身份一致），坏/重复/冲突事实 fail-closed 拒绝、绝不回落旧 `session.created` 值遮蔽。",
+    description: "复用运行（delivery 与非 delivery 都算）在运行中把 wire 上观察到的 runtime native provider id 与原 spawn 身份（`backend`+`backendSessionId`，进程式为 `proc_<pid>`）关联记录的有界绑定事实；运行中途不补第二条 `session.created`（停止目标依赖唯一带 hostPid 的 `session.created`）。同一运行通常一条；共享续接读取器（`resolvePriorProviderSessionId`/`resolvePriorProviderSessionIdFromEvents`）要求信封严格绑定本 run、绑定不重复、native 非空且非占位、与原 spawn 身份一致，坏/重复/冲突事实 fail-closed 拒绝。被崩溃重放过（转录有 `run.rerun`）的运行不能续派，续接预检直接拒绝。",
   },
   {
     type: "prompt.sent",
@@ -240,7 +240,11 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.correction_rejected",
-    description: "终态清扫时仍未交出的追加轮被拒（{correctionId, reason}，闭集 CORRECTION_REJECTION_REASONS）：只由 rejectOutstandingCorrections 写，对已入队的 pending/claimed 项默认 terminal_race，按 correctionId 排序批量原子落盘——每个 outstanding correction 恰一条。入队时的校验拒绝只返回给调用方（{outcome: \"rejected\", reason}），不写这条事件。WAO 从不中断/抢占/自动重试，拒绝是正常闭集出口而非错误。",
+    description: "终态清扫或确认超时时仍未交出的追加轮被拒（{correctionId, reason}，闭集 CORRECTION_REJECTION_REASONS）：rejectOutstandingCorrections 对已入队的 pending/claimed 项默认 terminal_race，按 correctionId 排序批量原子落盘；appendCorrectionRejected 对已送达但等不到 provider 确认的项补一条 terminal_race。每个 outstanding correction 恰一条。入队时的校验拒绝只返回给调用方（{outcome: \"rejected\", reason}），不写这条事件。WAO 从不中断/抢占/自动重试，拒绝是正常闭集出口而非错误。",
+  },
+  {
+    type: "run.correction_continued",
+    description: "先停再续成功的幂等键（{correctionId, childRunId}）：父转录落一条，同 correctionId 重试原样回报 continued 与同一个 childRunId，不再落到 terminal_run；不含纠正正文/provider 数据。",
   },
   {
     type: "run.upstream_session_deleted",

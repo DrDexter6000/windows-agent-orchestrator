@@ -941,21 +941,26 @@ test("M12-16: correctable ClaudeCode argv = -p --input-format stream-json（无 
   assert.equal(envelope.type, "user");
   assert.equal(envelope.message.role, "user");
   assert.equal(envelope.message.content[0].text, "do the thing");
+  // 第 165 批：每条 stdin user 帧都带 WAO 生成的 uuid（回显对账键）。
+  assert.equal(typeof envelope.uuid, "string");
+  assert.ok(envelope.uuid.length > 0);
   // correctable handle 必须挂 sendCorrection
   assert.equal(typeof handle.sendCorrection, "function");
   assert.equal(handle.supportsSendCorrection, true);
 });
 
-test("M12-16: sendCorrection 投递一条整 stream-json user-message 行；返回 {ok:true}", async () => {
+test("M12-16: sendCorrection 投递一条整 stream-json user-message 行；交回 {ok:true, uuid}", async () => {
   const cap = makeCapturingChild();
   const backend = new ClaudeCodeBackend({ spawnFn: () => cap.child });
   const handle = await backend.spawn(makeAgent(), { prompt: "initial", correctable: true });
   const before = cap.stdinText();
   const res = await handle.sendCorrection("fix the off-by-one");
-  assert.deepEqual(res, { ok: true });
+  assert.equal(res.ok, true);
+  assert.equal(typeof res.uuid, "string");
   const added = cap.stdinText().slice(before.length);
   const envelope = JSON.parse(added.trim());
   assert.equal(envelope.type, "user");
+  assert.equal(envelope.uuid, res.uuid, "写入帧上的 uuid 与回执一致");
   assert.equal(envelope.message.content[0].text, "fix the off-by-one");
   // 一条整行（以换行结尾）
   assert.ok(added.endsWith("\n"), "sendCorrection 写一条以换行结尾的整行");

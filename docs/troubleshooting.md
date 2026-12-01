@@ -11,7 +11,7 @@
 | 症状 | 去哪看 |
 |------|--------|
 | worker 卡 `submitted` 直到超时 | [§1 provider 故障](#1-provider-故障) |
-| `run_continue` 拒 `no_provider_session`（Codex continuable 父 run） | [§1.6](#16-run_continue-返回-no_provider_sessioncodex-continuable-父-run) |
+| `run_continue` 拒 `no_provider_session`（Codex 可续父 run） | [§1.6](#16-run_continue-返回-no_provider_sessioncodex-可续父-run) |
 | claude-code 续修轮启动即失败，报 provider 会话不存在 | [§1.7](#17-claude-code-续修报-provider-会话不存在) |
 | `runs wait` / `consult wait --until-settled` 以 5 退出（`runner_unproven`） | `wao manual supervise "等待到收口"` |
 | run 无声悬置、转录停在派发+1h（短命宿主派发形态） | [§4.5](#45-run-无声悬置后被宿主-3600s-收尸短命宿主派发形态) |
@@ -111,21 +111,21 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
   ```
 - **修复**：把值写进 User 作用域（或当前进程 env）并核对名字与 registry 声明一致，然后直接重派。只有宿主进程自身直接消费该 env 的场景（不经控制面桥接拉起的进程）才需要重启宿主或写进 shell profile。
 
-### 1.6 `run_continue` 返回 `no_provider_session`（Codex continuable 父 run）
+### 1.6 `run_continue` 返回 `no_provider_session`（Codex 可续父 run）
 
-- **症状**：对一个 codex 后端的终态 continuable delivery 调 `run_continue`，被 `no_provider_session` 拒绝；或复用 resume 派发在 runner 侧以固定文案拒绝（"recorded only the process placeholder identity (proc_<pid>)"）。
+- **症状**：对一个 codex 后端的终态可续交付调 `run_continue`，被 `no_provider_session` 拒绝；或复用 resume 派发在 runner 侧以固定文案拒绝（"recorded only the process placeholder identity (proc_<pid>)"）。
 - **根因（按形状分）**：
   - 父 run 转录只有 `proc_<pid>` 占位 `session.created`，没有 `run.provider_session_bound` 绑定事实（早期 Codex 父 run）——明确不可续接，不迁移旧数据；
-  - 父 run 是新的 Codex run，但 wire 上没有广告 native id（无绑定事实）——同上不可续接，重新派发新 continuable run；
+  - 父 run 是新的 Codex run，但 wire 上没有广告 native id（无绑定事实）——同上不可续接，重新派发一个新的可续交付；
   - 绑定事实损坏（重复/空/占位值/与原 spawn 身份不一致）——fail-closed 拒绝，绝不回落占位值。
 - **验证**：查父转录（经解析链定位）：应恰有一条 `session.created`（`backendSessionId` 形如 `proc_<pid>`）且恰有一条 `run.provider_session_bound`（`providerSessionId` 为 codex `thread.started` 广告的 native id）。
-- **修复/规避**：对旧父 run，让 Lead 以新的 `run_dispatch`（`continuable:true`）重新交付并接手冻结候选；新 run 会记录绑定事实，之后 `run_continue` 即用真实 native id 续接。claude-code 父 run 不受影响（resume 编译 opaque uuid，proc 身份不是阻断）；ACP 的 native `session.created` 照常可续接。
+- **修复/规避**：对旧父 run，让 Lead 重新派发一个带交付的后台运行并接手冻结候选——按决定 0133 的自动规则，环境允许时会建立续谱根（结果 `continuable:true`）；新 run 会记录绑定事实，之后 `run_continue` 即用真实 native id 续接。claude-code 父 run 不受影响（resume 编译 opaque uuid，proc 身份不是阻断）；ACP 的 native `session.created` 照常可续接。
 
 ### 1.7 claude-code 续修报 provider 会话不存在
 
 - **症状**：续修轮（`turn:resume`）启动即失败（约 2 秒、0 token）；`run.error` 固定句 `provider session not found`，`runs diagnose` 给同名事实（category `crash`），不回显 opaque uuid。
 - **根因**：每轮必须共用同一个 `CLAUDE_CONFIG_DIR`（CLI 的会话记录在里面）。本版按 opaque uuid 的 sha256 在 `os.tmpdir()` 建稳定目录（`wao-claude-session-*`），`dispose()` 不删，14 天无使用才清扫；目录被手工删、换机器或升级前旧谱系都会接不回。
-- **处置**：确认 `CLAUDE_CODE_OAUTH_TOKEN` 可解析（会话目录只在长期令牌模式建；拷贝模式带 `sessionReuse` 的 spawn 启动前固定失败，TD-229）。旧谱系重新派发 `continuable` 根；先 `wao sweep-claude-config` dry-run 看清单。
+- **处置**：确认 `CLAUDE_CODE_OAUTH_TOKEN` 可解析（会话目录只在长期令牌模式建；拷贝模式带 `sessionReuse` 的 spawn 启动前固定失败，TD-229）。旧谱系重新派发一个带交付的后台运行（决定 0133 自动建续谱根）；先 `wao sweep-claude-config` dry-run 看清单。
 
 ---
 

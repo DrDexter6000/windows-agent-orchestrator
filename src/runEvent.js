@@ -22,6 +22,9 @@ export const RUN_EVENT_KINDS = [
   "tool_result",
   "thinking",
   "runtime_activity",
+  // 第 165 批（TD-394）：后端确认收到一条在途纠偏（provider-neutral；由
+  // claude-code 的 --replay-user-messages 回显映射而来，payload-free）。
+  "correction_acknowledged",
 ];
 
 export const RUNTIME_ACTIVITY_STATUSES = Object.freeze([
@@ -185,6 +188,19 @@ export function writeIntentEvent(path, toolCallId, correlationStatus) {
  */
 export function thinkingEvent() {
   return { kind: "thinking" };
+}
+
+/**
+ * 第 165 批（TD-394）：后端确认收到一条在途纠偏。provider-neutral；只带 WAO 生成的
+ * uuid（stdin 帧上的对账键），不回显纠偏正文。只有声明 `acknowledgesCorrections`
+ * 的后端会产出它；RunManager 用它与"已送达未确认"集合对账。首条任务提示的回显也
+ * 带 uuid，但集合里没有它，直接忽略。
+ */
+export function correctionAcknowledgedEvent(uuid) {
+  if (typeof uuid !== "string" || uuid.length === 0) {
+    throw new Error("correctionAcknowledgedEvent requires a non-empty uuid");
+  }
+  return { kind: "correction_acknowledged", uuid };
 }
 
 /**

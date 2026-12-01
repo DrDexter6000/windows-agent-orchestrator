@@ -33,6 +33,7 @@ import {
   RUNS_SUBCOMMANDS,
   RUNS_CONTINUE_FLAGS,
   RUNS_CORRECT_FLAGS,
+  RUNS_CORRECT_BOOLEAN_FLAGS,
   RUNS_DELIVERY_REPACKAGE_FLAGS,
 } from "../../src/commands/runs.js";
 import {
@@ -381,7 +382,7 @@ test("137a-C06: 显式合同没写验证 → 由两面共用的校验（prepareD
 // runs continue——拒绝
 // =====================================================================
 
-test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、不带 nextStep；退出码 1", async () => {
+test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、仅 parent_resumed 带 nextStep；退出码 1", async () => {
   const repo = makeRepo();
   const promptFile = writePromptFile(repo);
   const svc = stub(refused("parent_not_terminal", { parentState: "running" }));
@@ -403,7 +404,14 @@ test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、不�
     const one = await runCli(() => runsCommand(
       ["continue", ...continueArgs(promptFile, repo, ["--format", "json"])], makeConfig(repo), { continueRunFn: stub(refused(reason)) },
     ));
-    assert.equal(JSON.parse(one.out).rejectionReason, reason, `闭集成员 ${reason} 原样透出`);
+    const parsed = JSON.parse(one.out);
+    assert.equal(parsed.rejectionReason, reason, `闭集成员 ${reason} 原样透出`);
+    if (reason === "parent_resumed") {
+      assert.match(parsed.nextStep, /replayed after a crash.*Dispatch a new run/,
+        "被崩溃重放过的运行：nextStep 说明会话归属无法确定、需要新派");
+    } else {
+      assert.equal("nextStep" in parsed, false, `拒绝不给 nextStep: ${reason}`);
+    }
     assert.equal(one.exitCode, 1);
   }
   // 文本面。
@@ -662,9 +670,14 @@ test("137a-K01: runs correct queued → exit 0；JSON 恰为 MCP 的四个字段
   ));
   assert.equal(r.error, null);
   assert.equal(r.exitCode, 0);
-  assert.deepEqual(JSON.parse(r.out), { runId: RUN, correctionId: "fix-1", outcome: "queued", reason: null });
+  assert.deepEqual(JSON.parse(r.out), {
+    runId: RUN, correctionId: "fix-1", outcome: "queued", reason: null,
+    stop: null, childRunId: null, continueRejectionReason: null, stopThenContinue: null,
+  });
   assert.equal(svc.calls.length, 1);
-  assert.deepEqual(Object.keys(svc.calls[0]).sort(), ["authorizedWorkspaceRoot", "correctionId", "prompt", "runDir", "runId"]);
+  assert.deepEqual(Object.keys(svc.calls[0]).sort(), [
+    "authorizedWorkspaceRoot", "correctionId", "prompt", "runDir", "runId", "stopThenContinue",
+  ]);
   assert.equal(svc.calls[0].runId, RUN);
   assert.equal(svc.calls[0].correctionId, "fix-1");
   assert.equal(svc.calls[0].prompt, "stop and re-read the contract");
@@ -682,21 +695,29 @@ test("137a-K02: runs correct 拒绝 → outcome rejected + 闭集 reason；退�
   ));
   assert.equal(rejected.error, null);
   assert.equal(rejected.exitCode, 1);
-  assert.deepEqual(JSON.parse(rejected.out), { runId: RUN, correctionId: "fix-1", outcome: "rejected", reason: "terminal_run" });
+  assert.deepEqual(JSON.parse(rejected.out), {
+    runId: RUN, correctionId: "fix-1", outcome: "rejected", reason: "terminal_run",
+    stop: null, childRunId: null, continueRejectionReason: null, stopThenContinue: null,
+    nextStep: "The run is already terminal. Use wao runs continue to continue it with a correction turn.",
+  });
   for (const outcome of ["pending", "delivered"]) {
     const one = await runCli(() => runsCommand(
       ["correct", ...CORRECTION_ARGS(promptFile, repo, ["--format", "json"])],
       makeConfig(repo), { correctRunFn: stub({ runId: RUN, correctionId: "fix-1", outcome, reason: null }) },
     ));
     assert.equal(one.exitCode, 0);
-    assert.deepEqual(JSON.parse(one.out), { runId: RUN, correctionId: "fix-1", outcome, reason: null });
+    assert.deepEqual(JSON.parse(one.out), {
+      runId: RUN, correctionId: "fix-1", outcome, reason: null,
+      stop: null, childRunId: null, continueRejectionReason: null, stopThenContinue: null,
+    });
   }
   const text = await runCli(() => runsCommand(
     ["correct", ...CORRECTION_ARGS(promptFile, repo)],
     makeConfig(repo), { correctRunFn: stub({ runId: RUN, correctionId: "fix-1", outcome: "rejected", reason: "not_correctable" }) },
   ));
   assert.equal(text.exitCode, 1);
-  assert.deepEqual(text.out.split("\n"), [`Run: ${RUN}`, "Correction: fix-1", "Outcome: rejected (not_correctable)"]);
+  assert.deepEqual(text.out.split("\n").slice(0, 3), [`Run: ${RUN}`, "Correction: fix-1", "Outcome: rejected (not_correctable)"]);
+  assert.match(text.out.split("\n")[3], /^Next step: .*stopThenContinue: true.*observedSeq/);
 });
 
 test("137a-K03: 纠正 id 与提示词长度按 MCP schema 的同一组常量在服务调用前校验", async () => {
@@ -765,7 +786,10 @@ test("137a-K04: 畸形服务结果 fail closed（闭集外 outcome / reason；�
     },
   ));
   assert.equal(junk.error, null);
-  assert.deepEqual(JSON.parse(junk.out), { runId: RUN, correctionId: "fix-1", outcome: "queued", reason: null });
+  assert.deepEqual(JSON.parse(junk.out), {
+    runId: RUN, correctionId: "fix-1", outcome: "queued", reason: null,
+    stop: null, childRunId: null, continueRejectionReason: null, stopThenContinue: null,
+  });
   assert.ok(!junk.out.includes("SECRET-PROMPT-MARKER") && !junk.out.includes("sess-xyz") && !junk.out.includes("D:/abs"));
 });
 
@@ -1069,7 +1093,7 @@ test("137a-D02: 帮助行的旗标集 = 各命令严格解析器认的旗标集�
     return found[0];
   };
   assert.deepEqual([...syntaxFlags(line("runs continue"))].sort(), [...RUNS_CONTINUE_FLAGS].sort());
-  assert.deepEqual([...syntaxFlags(line("runs correct"))].sort(), [...RUNS_CORRECT_FLAGS].sort());
+  assert.deepEqual([...syntaxFlags(line("runs correct"))].sort(), [...RUNS_CORRECT_FLAGS, ...RUNS_CORRECT_BOOLEAN_FLAGS].sort());
   assert.deepEqual([...syntaxFlags(line("runs delivery repackage"))].sort(), [...RUNS_DELIVERY_REPACKAGE_FLAGS].sort());
   const repackageLine = line("runs delivery repackage");
   assert.match(repackageLine, /后台/, "帮助写明：验证可能很久，宿主有后台命令行时放后台跑");

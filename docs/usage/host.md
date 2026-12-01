@@ -66,7 +66,7 @@ WAO 的 MCP 工具全部始终注册，不按宿主名分支、也不是权限�
 
 渐进式披露（观察类工具的输出统一携带 `availableDrilldowns`）详见[取结果与查历史](results.md)。
 
-`run_dispatch` 在派发前**就地**跑同一份合同预检（决定 0129 的"规矩下沉"；与保留的 `run_dispatch_contract_check` 工具是同一函数）：会让派发被拒的合同问题照旧在任何副作用之前按既有固定文案拒绝（权威仍是 `run_dispatch`）；只是提醒、不拦截的 advisory 码随受理回执的 `contractAdvisories` 给出（闭集码 + 固定说明，零提醒不带该键；`nextStep` 届时提醒先看它）。预检只看 delivery/profile 的机械合同，不预评 `expectedGitHead`/`expectedDirty`、continuable/backend/session 资格或 worker 凭据；预检自身意外失败按 advisory 缺席处理，绝不把可派发的调用折成失败。
+`run_dispatch` 在派发前**就地**跑同一份合同预检（决定 0129 的"规矩下沉"；与保留的 `run_dispatch_contract_check` 工具是同一函数）：会让派发被拒的合同问题照旧在任何副作用之前按既有固定文案拒绝（权威仍是 `run_dispatch`）；只是提醒、不拦截的 advisory 码随受理回执的 `contractAdvisories` 给出（闭集码 + 固定说明，零提醒不带该键；`nextStep` 届时提醒先看它）。预检只看 delivery/profile 的机械合同，不预评 `expectedGitHead`/`expectedDirty`、续谱/后端会话资格或 worker 凭据；预检自身意外失败按 advisory 缺席处理，绝不把可派发的调用折成失败。
 
 `run_dispatch_contract_check` 是保留的 advisory 只读预检（决定 0129 会审修正：它独有的"只预检不派发"在 MCP 面没有等价物——worker 启动前看合同是否有效、按需改请求；省略 `executionProfileId` 时列出 `availableProfiles`（只有 id 与命令计数））。它与 `run_dispatch` 同源输入（这里 `expectedWorkspaceRoot` 可选）、同一 application 校验，返回闭集 workspace/registry/contract 视图与有界 issue 码；`contractValid` 只反映 delivery/profile 机械合同；`sections.contract:"unknown"` 表示预检本身没完成（不是合同错），派发仍由 `run_dispatch` 权威校验；可选 `expectedWorkspaceRoot` 只选本次检查的项目（`workspaceScope` 如实标注）。sections 独立 settle 为 `observed`/`unknown`，零副作用——不是门禁，`run_dispatch` 不依赖它；它**接受**顶层 `readOnly` 但**不评估**。
 

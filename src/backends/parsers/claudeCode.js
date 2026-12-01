@@ -10,6 +10,7 @@ import {
   toolResultEvent,
   thinkingEvent,
   runtimeActivityEvent,
+  correctionAcknowledgedEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../../runEvent.js";
 
@@ -56,6 +57,9 @@ function resultReportsMissingProviderSession(obj) {
  *   type:"assistant" + content 含 text 块     → messageEvent("assistant", text块们)
  *   type:"assistant" + content 含 tool_use 块 → 证据事件（见 extractToolUse）
  *   type:"user" + content 含 tool_result 块   → toolResultEvent（证据链用）
+ *   type:"user" + isReplay:true + uuid      → correctionAcknowledgedEvent(uuid)（第 165 批：
+ *                                              --replay-user-messages 的接收回显；只认带
+ *                                              WAO uuid 的回显，无关回显丢弃）
  *   type:"result" + success                   → metricsEvent(usage) + doneEvent("completed");
  *                                              if non-blank result.result carries the final
  *                                              answer and no identical assistant text was
@@ -199,6 +203,15 @@ export class ClaudeStreamParser extends LineStreamParser {
     }
     if (obj.type === "user") {
       const content = obj.message?.content;
+      // 第 165 批（TD-394）：`--replay-user-messages` 把每条从 stdin 收下的 user
+      // 消息回显一次（isReplay:true，内容是原文），并原样带回 stdin 帧上的 uuid。
+      // 只交带 uuid 的回显——后台任务完成通知等无关回显没有 WAO uuid，直接忽略，
+      // 不参与纠偏确认计数。首条任务提示的回显也带 uuid，但 Run 只按"已送达未确认"
+      // 集合对账，不认识就忽略。
+      if (obj.isReplay === true && typeof obj.uuid === "string" && obj.uuid.length > 0) {
+        return [correctionAcknowledgedEvent(obj.uuid)];
+      }
+      if (obj.isReplay === true) return [];
       if (!Array.isArray(content)) return [];
       const events = [];
       for (const block of content) {

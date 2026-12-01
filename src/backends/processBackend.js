@@ -27,6 +27,20 @@ export function isProcessPlaceholderSessionId(value) {
   return typeof value === "string" && /^proc_\d+$/.test(value);
 }
 
+// 第 165 批（TD-394）：encodeUserMessage 的两种返回形状归一。字符串 = 无 uuid 的
+// 旧编码器；{line, uuid} = 确认型编码器（claude-code），uuid 随帧写给 provider，
+// 供 --replay-user-messages 回显对账。非法形状按编码失败处理（调用方回 send_failed）。
+function normalizeUserMessage(encoded) {
+  if (typeof encoded === "string") return { line: encoded, uuid: null };
+  if (encoded && typeof encoded.line === "string") {
+    return {
+      line: encoded.line,
+      uuid: typeof encoded.uuid === "string" && encoded.uuid.length > 0 ? encoded.uuid : null,
+    };
+  }
+  throw new Error("encodeUserMessage must return a string or {line, uuid}");
+}
+
 /**
  * 事件队列：把 parser 产出的事件和进程 close 信号汇成一条流。
  * 每个 handle 独立一个实例（不跨 run 共享）。
@@ -75,7 +89,9 @@ class EventQueue {
  *   - events(signal): AsyncGenerator，从 parser 拿事件 yield；进程退出 + flush 后若无 done 则按 exit code 兜底
  *   - abort: 杀进程树（Windows: taskkill /pid /T /F）—— 主动 abort 路径
  *
- * 进程式 session = 子进程；进程死了 session 就没了（resume 不可能，见 TD-10）。
+ * 进程式 session = 子进程；进程死了 provider session 也随之结束——WAO 的 resume
+ * 不是接回这条 session，而是按 replayByRespawn 把持久化的提示词重放进一个新进程
+ *（见下方 replayByRespawn 与 RunManager.resume）。
  *
  * TD-40 进程隔离（"进程死即会话死"）的双重保证，互补非二选一：
  *   (a) Node 内置 Job Object（被动，OS 级）：自 v18+ libuv 把 spawn 子进程绑进 Job Object
@@ -458,9 +474,9 @@ export class ProcessBackend {
       // zcode/deepSeek 两线同款）。
       stdin?.on("error", () => {});
       try {
-        const line = `${this.encodeUserMessage(prompt)}\n`;
+        const { line } = normalizeUserMessage(this.encodeUserMessage(prompt));
         await new Promise((resolve, reject) => {
-          const ok = stdin.write(line, (err) => (err ? reject(err) : resolve()));
+          const ok = stdin.write(`${line}\n`, (err) => (err ? reject(err) : resolve()));
           // backpressure: drain before resolving so the full line is queued
           if (!ok) stdin.once("drain", resolve);
         });
@@ -504,8 +520,15 @@ export class ProcessBackend {
         // result 帧、只在 stderr/stdout 留原文时由解析器给固定句，共享层不搬运原文。
         getExitFailureText: (tails) => readExitFailureText(parser, tails),
       }),
+      // 第 165 批（TD-394）注释更正：abort 发出一次进程树击杀（Windows
+      // taskkill /T /F，fire-and-forget）——它**不等待**进程退出，也不自己结束
+      // 事件流；流在子进程 close 时由 _streamEvents 的退出码分支收口。只有子进程
+      // 已经退出（exitCode/signalCode 已置）时它才是 no-op。
       abort: async () => this._kill(child),
       isAlive: () => child.exitCode === null && child.signalCode === null,
+      // 第 165 批（TD-394）：子进程退出码读取器。Run 在"等纠偏确认期间流结束"时
+      // 用它把退出信息写进失败事实，不靠猜。
+      exitCode: () => exitCode,
       // M12-16: in-flight correction delivery. Present ONLY on correctable runs
       // (capability-declaring backend + piped stdin). Returns {ok:true} when the
       // whole stream-json line was accepted by the runtime stdin (queued for the
@@ -525,7 +548,9 @@ export class ProcessBackend {
    * stream-json user-message line. Bounded, whole-line, backpressure- and
    * closed-stdin-aware. "ok" proves the bytes were accepted by the runtime stdin
    * — NOT that the model executed the turn (queued ≠ delivered ≠ executed).
-   * @returns {Promise<{ok:true}|{ok:false, reason:"stdin_closed"|"send_failed"}>}
+   * 第 165 批（TD-394）：确认型编码器还会返回 WAO uuid；成功送达时一并交回，
+   * Run 用它与 --replay-user-messages 的回显对账。
+   * @returns {Promise<{ok:true, uuid?:string}|{ok:false, reason:"stdin_closed"|"send_failed"}>}
    */
   async _sendCorrection(stdin, encodeUserMessage, text) {
     if (typeof text !== "string" || text.length === 0) return { ok: false, reason: "send_failed" };
@@ -536,7 +561,7 @@ export class ProcessBackend {
       return { ok: false, reason: "stdin_closed" };
     }
     try {
-      const line = `${encodeUserMessage(text)}\n`;
+      const { line, uuid } = normalizeUserMessage(encodeUserMessage(text));
       await new Promise((resolve, reject) => {
         let settled = false;
         // Single settle point: detach BOTH per-correction listeners (error +
@@ -555,13 +580,13 @@ export class ProcessBackend {
         const onDrain = () => settle(null);
         stdin.once("error", onErr);
         try {
-          const ok = stdin.write(line, (err) => settle(err));
+          const ok = stdin.write(`${line}\n`, (err) => settle(err));
           if (!ok) stdin.once("drain", onDrain);
         } catch (syncErr) {
           settle(syncErr);
         }
       });
-      return { ok: true };
+      return { ok: true, ...(uuid ? { uuid } : {}) };
     } catch {
       // Closed stdin was ruled out by the pre-check; anything else (encode
       // failure, write error, a stream error mid-write) is a bounded send_failed.

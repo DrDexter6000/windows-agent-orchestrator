@@ -1259,6 +1259,56 @@ export async function resolveLineageContinuationTurn({ runDir, runId, parentRunI
 }
 
 /**
+ * 第 165 批（TD-394）：只读预检版本——与 resolveLineageContinuationTurn 同一套
+ * busy / 前任判定，但**不写槽、不加锁**。给 run_correct 的"先停再续"用：停下
+ * 之前先证明续得成；预检与真实认领之间的竞争由真实认领按既有 busy 语义拒绝。
+ *
+ * `terminalTransitionRunId`：本次预检里视为"马上到终态"的 runId（要停的父运行）。
+ * 槽的现任 owner 恰是它时，即使转录还是非终态也按可让位处理；最终前任照常做
+ * 与真实续跑相同的可续性校验（只读）。
+ *
+ * @returns {Promise<{kind:"resume", routing:{mode:"run_lineage", opaqueUuid:string, turn:"resume", priorRunId:string}}
+ *   | {kind:"busy", activeRunId:string}>}
+ */
+export async function inspectLineageContinuationTurn({
+  runDir, parentRunId, rootRunId, workspace, agentId, laneFingerprint, roleSha256,
+  reuseStore, now, validatePriorRunId = null, terminalTransitionRunId = null,
+}) {
+  const store = reuseStore ?? defaultLineageStore(runDir);
+  const clock = typeof now === "number" ? now : Date.now();
+  const keyHash = deriveLineageReuseKeyHash({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
+  const opaqueUuid = deriveLineageOpaqueUuid({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
+  const entry = await store.readEntry(keyHash);
+  if (entry) assertRoutingEntryUsable(entry, clock);
+  if (entry && entry.runId && entry.runId !== parentRunId
+    && entry.runId !== terminalTransitionRunId) {
+    const priorPath = resolveTranscriptPath(runDir, entry.runId);
+    let events = [];
+    let exists = true;
+    try { events = await readTranscript(priorPath); } catch { exists = false; events = []; }
+    if (exists && events.length > 0) {
+      const state = findState(events.filter((e) => e && e.runId === entry.runId));
+      if (state && !TERMINAL_STATES.includes(state)) {
+        return { kind: "busy", activeRunId: entry.runId };
+      }
+    } else {
+      const age = clock - entry.updatedAt;
+      if (age < STALE_MS) return { kind: "busy", activeRunId: entry.runId };
+    }
+  }
+  const finalPriorRunId = (entry && typeof entry.runId === "string" && entry.runId.length > 0)
+    ? entry.runId
+    : parentRunId;
+  if (typeof validatePriorRunId === "function") {
+    await validatePriorRunId(finalPriorRunId);
+  }
+  return {
+    kind: "resume",
+    routing: { mode: "run_lineage", opaqueUuid, turn: "resume", priorRunId: finalPriorRunId },
+  };
+}
+
+/**
  * Release a continuation claim after a pre-spawn failure. The compare-and-
  * restore happens under the same per-lineage lock, so this cleanup can never
  * overwrite a newer continuation owner. When no prior entry existed, restore a

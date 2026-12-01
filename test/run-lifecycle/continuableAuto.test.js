@@ -240,16 +240,47 @@ test("自动：lead_workspace 席位 × 交付 → 仍是谱系根（交付恒�
   });
 });
 
-test("自动：关闭时的 runner 参数与显式 false 逐字节相同（只差目录名）", async () => {
-  async function argvFor(extra) {
-    return scenario({}, async ({ dispatch, calls, dir }) => {
-      await dispatch({ delivery: DELIVERY, runId: "run_b154_bytes", backendFor: INCAPABLE, ...extra });
-      return calls[0].args.map((a) => String(a).split(dir).join("<DIR>").split(basename(dir)).join("<BASE>"));
+test("第 165 批：服务调用里多传 continuable 不再改变行为（外部开关已删除，自动判定照旧）", async () => {
+  await scenario({}, async ({ dispatch, calls, dir }) => {
+    const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, continuable: false });
+    // 旧调用方多传的键被忽略：能力满足时仍按自动规则建谱系。
+    assertRooted(r, calls, await eventsOf(dir, r));
+  });
+});
+
+test("第 165 批：correctable 入参不再决定通道——通道由后端能力推导", async () => {
+  await scenario({}, async ({ dispatch, calls, dir }) => {
+    // 后端不声明 supportsInFlightCorrection：即使旧调用方传 correctable:true，
+    // 也不建立通道（argv 无 --correctable、首事件无 correctable 事实）。
+    const r = await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, correctable: true });
+    assert.equal(r.accepted, true);
+    assert.equal(argVal(calls, "--correctable"), undefined);
+    const events = await eventsOf(dir, r);
+    assert.equal(findLatest(events, "run.background_submitted")?.correctable, undefined);
+  });
+});
+
+test("自动：model / reasoning 覆盖不报冲突，只静默关闭 override（不再有显式 true 的 typed 冲突）", async () => {
+  for (const override of [{ modelOverride: "fixture-model" }, { reasoningOverride: "high" }]) {
+    await scenario({}, async ({ dispatch, calls, dir }) => {
+      const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, ...override });
+      assertOrdinary(r, calls, await eventsOf(dir, r));
+      assert.equal(r.continuableOff, "override");
     });
   }
-  const autoOff = await argvFor({});
-  const explicitOff = await argvFor({ continuable: false });
-  assert.deepEqual(autoOff, explicitOff);
+});
+
+test("自动：非交付派发不建谱系；只读派发不建谱系（谱系是 delivery-only）", async () => {
+  await scenario({}, async ({ dispatch, calls, dir }) => {
+    const r = await dispatch({ backendFor: CAPABLE });
+    assertOrdinary(r, calls, await eventsOf(dir, r));
+    assert.equal("continuableOff" in r, false, "非交付派发不带 continuableOff");
+  });
+  await scenario({}, async ({ dispatch, calls, dir }) => {
+    const r = await dispatch({ readOnly: true, backendFor: CAPABLE });
+    assertOrdinary(r, calls, await eventsOf(dir, r));
+    assert.equal("continuableOff" in r, false, "只读非交付派发不带 continuableOff");
+  });
 });
 
 test("自动：被拒的派发（终态转录，没 fork）→ continuable:false", async () => {
@@ -267,65 +298,28 @@ test("自动：被拒的派发（终态转录，没 fork）→ continuable:false
   });
 });
 
-// ── 显式 false ────────────────────────────────────────────────────────────
+// ── 旧开关删除后的迁移边界 ────────────────────────────────────────────────
+//
+// 第 165 批（TD-394）：`continuable` / `correctable` 不再是派发规格字段。旧规格
+// 文件里的取值（包括非布尔值）由 CLI 规格解析明确拒绝并给迁移提示；服务层不再
+// 有显式三态分支与对应 typed 错误。
 
-test("显式 false：能续的后端也不建谱系，continuable:false 且不带 continuableOff", async () => {
-  await scenario({}, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, continuable: false });
-    assertOrdinary(r, calls, await eventsOf(dir, r));
-    assert.equal("continuableOff" in r, false, "只有自动模式没开成才带原因");
-  });
-});
-
-// ── 显式 true：同样的情形仍按现有错误拒绝 ──────────────────────────────────
-
-test("显式 true：model / reasoning 覆盖仍按 typed 冲突错误拒绝（零转录零 fork）", async () => {
-  for (const [override, name] of [
-    [{ modelOverride: "fixture-model" }, "ModelOverrideConflictError"],
-    [{ reasoningOverride: "high" }, "ReasoningOverrideConflictError"],
-  ]) {
-    await scenario({}, async ({ dispatch, calls, dir }) => {
+test("第 165 批：--delivery-spec-file 里的 continuable / correctable 明确拒绝并带迁移提示", async () => {
+  const { loadDeliverySpec } = await import("../../src/commands/run.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-b165-spec-"));
+  try {
+    for (const field of ["continuable", "correctable"]) {
+      const specPath = join(dir, `${field}.json`);
+      writeFileSync(specPath, JSON.stringify({ ...DELIVERY, [field]: false }), "utf8");
       await assert.rejects(
-        () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, continuable: true, ...override }),
-        (e) => e.name === name,
+        () => loadDeliverySpec({ deliverySpecFile: specPath }),
+        (e) => /removed/.test(e.message) && /Remove the field/.test(e.message),
+        `${field}（旧值 false）不能被静默忽略`,
       );
-      assert.equal(calls.length, 0);
-      assert.deepEqual(jsonlFiles(dir), []);
-    });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("显式 true：未注入解析器 → 回落共享工厂，能续的后端照常建谱系（不再是 Unsupported）", async () => {
-  await scenario({ backend: "codex", model: { id: "fixture-model" } }, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({ delivery: DELIVERY, continuable: true });
-    assertRooted(r, calls, await eventsOf(dir, r));
-  });
-});
-
-test("显式 true：后端不支持 → ContinuableBackendUnsupportedError；非交付与只读 → ContinuableDeliveryOnlyError；无 cwd → 具名错误", async () => {
-  const cases = [
-    [{ delivery: DELIVERY, backendFor: INCAPABLE }, (e) => e.name === "ContinuableBackendUnsupportedError"],
-    [{ delivery: DELIVERY, backendFor: () => null }, (e) => e.name === "ContinuableBackendUnsupportedError"],
-    [{ backendFor: CAPABLE }, (e) => e.name === "ContinuableDeliveryOnlyError"],
-    [{ readOnly: true, backendFor: CAPABLE }, (e) => e.name === "ContinuableDeliveryOnlyError"],
-    [{ delivery: DELIVERY, backendFor: CAPABLE, cwd: undefined }, (e) => /bound workspace \(cwd\) is required/.test(e.message)],
-  ];
-  for (const [extra, check] of cases) {
-    await scenario({}, async ({ dispatch, calls, dir }) => {
-      await assert.rejects(() => dispatch({ continuable: true, ...extra }), check);
-      assert.equal(calls.length, 0, "零 fork");
-      assert.deepEqual(jsonlFiles(dir), [], "零转录");
-    });
-  }
-});
-
-test("显式 true：无令牌的 claude-code 仍受理并建谱系（令牌条件只在 spawn 时失败，与改前一致——只有自动模式预判）", async () => {
-  await scenario({}, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({
-      delivery: DELIVERY, backendFor: factoryBackendFor, continuable: true, resolvedCredentials: { [TOKEN_ENV]: "" },
-    });
-    assertRooted(r, calls, await eventsOf(dir, r));
-  });
 });
 
 // ── 判定矩阵（独立 oracle，与实现各算各的）────────────────────────────────
@@ -419,57 +413,51 @@ const normArgs = (args, dir, runId) => args.map((a) => String(a)
 const PAD_RUN_A = "run_b154_pad_aaaa"; // 同长 runId：参数总长可比
 const PAD_RUN_B = "run_b154_pad_bbbb";
 
-// 用 --tag 填充把"显式 false 的 runner 参数总长"标定到 target（目录名长度恒定，可跨场景复用）。
+// 用 --tag 填充把"自动关闭（backend_unsupported，参数与普通派发相同）的 runner
+// 参数总长"标定到 target（目录名长度恒定，可跨场景复用）。
 async function padTagsFor(target) {
   return scenario({}, async ({ dispatch, calls }) => {
-    await dispatch({ delivery: DELIVERY, continuable: false, backendFor: CAPABLE, runId: PAD_RUN_A, tags: ["pad=x"] });
+    await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, runId: PAD_RUN_A, tags: ["pad=x"] });
     const base = argvLen(calls[0].args);
     return [`pad=${"x".repeat(1 + (target - base))}`];
   });
 }
 // 谱系参数（--session-reuse-json + --reuse-material-json）给 runner 参数多加的字符数：
-// 同样的请求，显式 true 的总长减显式 false 的总长。
+// 同样的请求，自动开谱系的总长减自动关闭（backend_unsupported）的总长。
 async function lineageExtrasLength() {
   const tags = ["pad=x"];
   const off = await scenario({}, async ({ dispatch, calls }) => {
-    await dispatch({ delivery: DELIVERY, continuable: false, backendFor: CAPABLE, runId: PAD_RUN_A, tags });
+    await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, runId: PAD_RUN_A, tags });
     return argvLen(calls[0].args);
   });
   const on = await scenario({}, async ({ dispatch, calls }) => {
-    await dispatch({ delivery: DELIVERY, continuable: true, backendFor: CAPABLE, runId: PAD_RUN_A, tags });
+    await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, runId: PAD_RUN_A, tags });
     return argvLen(calls[0].args);
   });
   return on - off;
 }
 
-test("自动·命令行预算 1（runner 参数）：显式 false 放得下、加上谱系参数放不下 → 静默关闭 argv_budget，参数与显式 false 逐字节相同，且没留谱系槽", async () => {
+test("自动·命令行预算 1（runner 参数）：自动关闭放得下、加上谱系参数放不下 → 静默关闭 argv_budget，参数与自动关闭逐字节相同，且没留谱系槽", async () => {
   // 余量 30 个字符小于谱系参数的长度：真实总长超限；但不算转录目录参数的话预估会偏小
   // 而放行——所以这条同时钉"预判必须把转录目录参数算进去"（算漏了就会先建槽，下面的
   // "没有槽目录"断言变红）。
   const extras = await lineageExtrasLength();
   assert.ok(extras > 30, `夹具：谱系参数长度 ${extras}`);
   const tags = await padTagsFor(ARGV_MAX - extras + 30);
-  let explicitOffArgs;
+  let autoOffArgs;
   await scenario({}, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({ delivery: DELIVERY, continuable: false, backendFor: CAPABLE, runId: PAD_RUN_B, tags });
-    assert.equal(r.accepted, true, "显式关闭放得下（原本能受理的派发）");
-    assert.ok(argvLen(calls[0].args) <= ARGV_MAX, "显式关放得下");
+    const r = await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, runId: PAD_RUN_B, tags });
+    assert.equal(r.accepted, true, "自动关闭放得下（原本能受理的派发）");
+    assert.ok(argvLen(calls[0].args) <= ARGV_MAX, "自动关闭放得下");
     assert.ok(argvLen(calls[0].args) + extras > ARGV_MAX, "加上谱系参数就放不下（夹具成立）");
-    explicitOffArgs = normArgs(calls[0].args, dir, PAD_RUN_B);
+    autoOffArgs = normArgs(calls[0].args, dir, PAD_RUN_B);
   });
   await scenario({}, async ({ dispatch, calls, dir }) => {
     const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, runId: PAD_RUN_B, tags });
     assertOrdinary(r, calls, await eventsOf(dir, r));
     assert.equal(r.continuableOff, "argv_budget");
     assert.equal(existsSync(join(dir, ".lineage-reuse")), false, "预算预判在任何谱系槽写入之前：没有槽目录、没有槽记录");
-    assert.deepEqual(normArgs(calls[0].args, dir, PAD_RUN_B), explicitOffArgs, "关闭后的参数与显式 false 逐字节相同");
-  });
-  await scenario({}, async ({ dispatch, calls }) => {
-    await assert.rejects(
-      () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, runId: PAD_RUN_B, tags, continuable: true }),
-      /runner argv too long/,
-    );
-    assert.equal(calls.length, 0, "显式 true 超限照旧按现有错误拒绝");
+    assert.deepEqual(normArgs(calls[0].args, dir, PAD_RUN_B), autoOffArgs, "关闭后的参数与自动关闭逐字节相同");
   });
 });
 
@@ -568,6 +556,8 @@ test("自动·命令行预算 2（真实 claude-code 后端，Windows .cmd 预�
       await backend.preflightInvocation(agent, {
         prompt: "do the work",
         roleContract: composeDeliveryExecutionContract({ allowedPaths: pathsOf(k) }),
+        // 第 165 批：correctable 由能力推导——真实派发的预检形状恒带它。
+        correctable: true,
         ...(withRouting ? { sessionReuse: routing } : {}),
       });
       return true;
@@ -664,21 +654,21 @@ test("自动·真实检查为准：同一项目已有的长桶让预估偏小—
     return identity;
   }
   await asProjectBucketHost(async () => {
-    // 先在同样的长桶里量显式 false 的总长，再标定余量：真实总长刚好超限 1 个字符，
-    // 而预估（按新桶最长形状）比真实短，预判放行。
+    // 先在同样的长桶里量自动关闭（backend_unsupported）的总长，再标定余量：真实
+    // 总长刚好超限 1 个字符，而预估（按新桶最长形状）比真实短，预判放行。
     const baseline = await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       prepareLongBucket(dir, repo);
-      await dispatch({ delivery: DELIVERY, continuable: false, backendFor: CAPABLE, runId: PAD_RUN_A, tags: ["pad=x"] });
+      await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, runId: PAD_RUN_A, tags: ["pad=x"] });
       return argvLen(calls[0].args);
     });
     const tags = [`pad=${"x".repeat(1 + (ARGV_MAX + 1 - extras - baseline))}`];
-    let explicitOffArgs;
+    let autoOffArgs;
     await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       prepareLongBucket(dir, repo);
-      const r = await dispatch({ delivery: DELIVERY, continuable: false, backendFor: CAPABLE, runId: PAD_RUN_B, tags });
-      assert.equal(r.accepted, true, "同一请求显式关能受理");
+      const r = await dispatch({ delivery: DELIVERY, backendFor: INCAPABLE, runId: PAD_RUN_B, tags });
+      assert.equal(r.accepted, true, "同一请求自动关闭能受理");
       assert.ok(argvLen(calls[0].args) + extras > ARGV_MAX, "夹具：加上谱系参数后真实总长超限");
-      explicitOffArgs = normArgs(calls[0].args, dir, PAD_RUN_B);
+      autoOffArgs = normArgs(calls[0].args, dir, PAD_RUN_B);
     });
     await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       prepareLongBucket(dir, repo);
@@ -686,16 +676,8 @@ test("自动·真实检查为准：同一项目已有的长桶让预估偏小—
       assertOrdinary(r, calls, await eventsOf(dir, r));
       assert.equal(r.continuableOff, "argv_budget");
       assert.deepEqual(slotEntries(dir), [], "写过又撤回：没有槽残留");
-      assert.deepEqual(normArgs(calls[0].args, dir, PAD_RUN_B), explicitOffArgs, "回退后的参数与显式 false 逐字节相同");
+      assert.deepEqual(normArgs(calls[0].args, dir, PAD_RUN_B), autoOffArgs, "回退后的参数与自动关闭逐字节相同");
       assert.ok(argvLen(calls[0].args) <= ARGV_MAX);
-    });
-    await scenario({}, async ({ dispatch, calls, dir, repo }) => {
-      prepareLongBucket(dir, repo);
-      await assert.rejects(
-        () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, runId: PAD_RUN_B, tags, continuable: true }),
-        /runner argv too long after transcript-dir/,
-      );
-      assert.equal(calls.length, 0, "显式 true 超限照旧按现有错误拒绝");
     });
   });
 });
@@ -725,7 +707,7 @@ test("自动·撤槽只动自己的那一条：撤回前槽已被别人接手（
   });
 });
 
-// ── worker 启动预检带上 correctable（决定 0133 修正三·2）────────────────────────
+// ── worker 启动预检带上推导出的 correctable（决定 0133 修正三·2 / 第 165 批）──────
 
 test("自动 + correctable：后端预检在带 correctable + 会话复用参数时超限、只带 correctable 能过 → 静默关闭 argv_budget；预检入参都带 correctable", async () => {
   const seen = [];
@@ -739,16 +721,24 @@ test("自动 + correctable：后端预检在带 correctable + 会话复用参数
     },
   });
   await scenario({}, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({ delivery: DELIVERY, backendFor: CORRECTABLE_BACKEND, correctable: true });
+    // 第 165 批：correctable 由后端能力推导——不再传派发开关。
+    const r = await dispatch({ delivery: DELIVERY, backendFor: CORRECTABLE_BACKEND });
     assertOrdinary(r, calls, await eventsOf(dir, r));
     assert.equal(r.continuableOff, "argv_budget");
     assert.equal(existsSync(join(dir, ".lineage-reuse")), false, "没留谱系槽");
   });
   assert.deepEqual(seen, [{ correctable: true, reuse: true }, { correctable: true, reuse: false }]);
-  // 不可纠偏的派发：预检入参不带 correctable（与真实 spawn 一致）。
+  // 后端不声明在途纠偏：预检入参不带 correctable（与真实 spawn 一致）。
   seen.length = 0;
+  const INCORRECTABLE_BACKEND = () => ({
+    supportsSessionReuse: true,
+    supportsRoleContract: true,
+    async preflightInvocation(_agent, task) {
+      seen.push({ correctable: task.correctable === true, reuse: Boolean(task.sessionReuse) });
+    },
+  });
   await scenario({}, async ({ dispatch, calls, dir }) => {
-    const r = await dispatch({ delivery: DELIVERY, backendFor: CORRECTABLE_BACKEND });
+    const r = await dispatch({ delivery: DELIVERY, backendFor: INCORRECTABLE_BACKEND });
     assertRooted(r, calls, await eventsOf(dir, r));
   });
   assert.deepEqual(seen, [{ correctable: false, reuse: true }]);
@@ -788,7 +778,7 @@ test("自动 + correctable（真实 claude-code 后端，Windows .cmd 预算）�
   await scenario({ binary: "fixture-claude.cmd" }, async ({ dispatch, calls, dir }) => {
     const r = await dispatch({
       delivery: { ...DELIVERY, allowedPaths: pathsOf(boundary) }, backendFor: factoryBackendFor,
-      resolvedCredentials: { [TOKEN_ENV]: "fixture-oauth-value" }, correctable: true,
+      resolvedCredentials: { [TOKEN_ENV]: "fixture-oauth-value" },
     });
     assertOrdinary(r, calls, await eventsOf(dir, r));
     assert.equal(r.continuableOff, "argv_budget");
@@ -923,7 +913,7 @@ function seedActiveChildSlot(dir, repo, rootRunId) {
   return file;
 }
 
-test("自动：谱系槽忙（同一根 runId、同一谱系键已有活跃子运行）→ 静默关闭 lineage_slot_unavailable、派发成功、不动别人的槽；显式 true 照旧 ReuseBusyError", async () => {
+test("自动：谱系槽忙（同一根 runId、同一谱系键已有活跃子运行）→ 静默关闭 lineage_slot_unavailable、派发成功、不动别人的槽", async () => {
   const RUN = "run_b154_slot_busy_a";
   await scenario({}, async ({ dispatch, calls, dir, repo }) => {
     const file = seedActiveChildSlot(dir, repo, RUN);
@@ -934,33 +924,18 @@ test("自动：谱系槽忙（同一根 runId、同一谱系键已有活跃子�
     assert.equal(readFileSync(file, "utf8"), before, "别人的槽记录原样保留");
     assert.equal(existsSync(join(dir, ".lineage-reuse", ".locks")), false, "槽忙时不留空的 .locks 目录");
   });
-  await scenario({}, async ({ dispatch, calls, dir, repo }) => {
-    seedActiveChildSlot(dir, repo, RUN);
-    await assert.rejects(
-      () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, runId: RUN, continuable: true }),
-      (e) => e.name === "ReuseBusyError",
-    );
-    assert.equal(calls.length, 0);
-    assert.deepEqual(jsonlFiles(dir), []);
-  });
 });
 
-test("自动：谱系槽存储故障（.lineage-reuse 路径被文件占住，ENOTDIR）→ 静默关闭 lineage_slot_unavailable、派发成功；显式 true 照旧拒绝", async () => {
+test("自动：谱系槽存储故障（.lineage-reuse 路径被文件占住，ENOTDIR）→ 静默关闭 lineage_slot_unavailable、派发成功", async () => {
   await scenario({}, async ({ dispatch, calls, dir }) => {
     writeFileSync(join(dir, ".lineage-reuse"), "not a directory", "utf8");
     const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE });
     assertOrdinary(r, calls, await eventsOf(dir, r));
     assert.equal(r.continuableOff, "lineage_slot_unavailable");
   });
-  await scenario({}, async ({ dispatch, calls, dir }) => {
-    writeFileSync(join(dir, ".lineage-reuse"), "not a directory", "utf8");
-    await assert.rejects(() => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, continuable: true }));
-    assert.equal(calls.length, 0);
-    assert.deepEqual(jsonlFiles(dir), []);
-  });
 });
 
-test("自动：槽写入的最后一步 rename 出 EACCES / 写锁内容失败 → 静默关闭 lineage_slot_unavailable、派发成功、槽目录下没有任何残留（.tmp-*、锁文件、.locks）；显式 true 照旧拒绝", async () => {
+test("自动：槽写入的最后一步 rename 出 EACCES / 写锁内容失败 → 静默关闭 lineage_slot_unavailable、派发成功、槽目录下没有任何残留（.tmp-*、锁文件、.locks）", async () => {
   const eacces = () => Object.assign(new Error("EACCES: fixture rename failure"), { code: "EACCES", syscall: "rename" });
   const noSpace = () => Object.assign(new Error("ENOSPC: fixture lock write failure"), { code: "ENOSPC", syscall: "write" });
   const injections = [
@@ -978,15 +953,6 @@ test("自动：槽写入的最后一步 rename 出 EACCES / 写锁内容失败 �
       assertOrdinary(r, calls, await eventsOf(dir, r));
       assert.equal(r.continuableOff, "lineage_slot_unavailable", label);
       assert.equal(existsSync(join(dir, ".lineage-reuse")), false, `${label}：槽目录是这次建的，失败后整条链回收`);
-    });
-    await scenario({}, async ({ dispatch, calls, dir }) => {
-      await assert.rejects(
-        () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, continuable: true, lineageStore: createLineageStore(dir, io) }),
-        (e) => e.name === "LineageSlotStorageError",
-      );
-      assert.equal(calls.length, 0);
-      assert.deepEqual(jsonlFiles(dir), []);
-      assert.equal(existsSync(join(dir, ".lineage-reuse")), false, `${label}：显式 true 拒绝也不留残留`);
     });
   }
 });
@@ -1050,7 +1016,7 @@ async function dispatchAndReadLineage(dispatch, calls, dir, extra) {
 }
 
 test("自动 + 显式：相对 --cwd 派发，谱系 opaque uuid 与续修侧（proveWorkspaceRoot 的根）重算的一致", async () => {
-  for (const mode of [{}, { continuable: true }]) {
+  for (const mode of [{}]) {
     await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       const prev = process.cwd();
       process.chdir(repo);
@@ -1071,7 +1037,7 @@ test("自动 + 显式：相对 --cwd 派发，谱系 opaque uuid 与续修侧（
 });
 
 test("自动 + 显式：经 junction 路径派发，谱系 opaque uuid 与续修侧（proveWorkspaceRoot 解析 junction 后的根）重算的一致", async () => {
-  for (const mode of [{}, { continuable: true }]) {
+  for (const mode of [{}]) {
     await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       const link = join(dir, "repo-link");
       symlinkSync(repo, link, "junction");
@@ -1088,7 +1054,7 @@ test("自动 + 显式：经 junction 路径派发，谱系 opaque uuid 与续修
 });
 
 test("自动 + 显式：目录名大小写与盘上不同的路径派发（Windows），谱系 opaque uuid 与续修侧重算的一致", { skip: process.platform !== "win32" }, async () => {
-  for (const mode of [{}, { continuable: true }]) {
+  for (const mode of [{}]) {
     await scenario({}, async ({ dispatch, calls, dir, repo }) => {
       const variant = join(dirname(repo), basename(repo).toUpperCase());
       assert.notEqual(variant, repo, "夹具：变体拼写确实与盘上不同");
@@ -1099,7 +1065,7 @@ test("自动 + 显式：目录名大小写与盘上不同的路径派发（Windo
   }
 });
 
-test("自动：绑定的 cwd 过不了 Git 顶层证明（非 Git 目录、Git 仓的子目录）→ 静默关闭、派发成功，continuableOff=no_workspace；显式 true 用现有的需要工作区错误拒绝", async () => {
+test("自动：绑定的 cwd 过不了 Git 顶层证明（非 Git 目录、Git 仓的子目录）→ 静默关闭、派发成功，continuableOff=no_workspace", async () => {
   await scenario({}, async ({ dispatch, calls, dir, repo }) => {
     const plain = join(dir, "plain");
     mkdirSync(plain);
@@ -1112,14 +1078,6 @@ test("自动：绑定的 cwd 过不了 Git 顶层证明（非 Git 目录、Git �
       assert.equal(r.continuableOff, "no_workspace", cwd);
     }
     assert.equal(existsSync(join(dir, ".lineage-reuse")), false);
-    for (const cwd of [plain, sub]) {
-      const before = calls.length;
-      await assert.rejects(
-        () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, cwd, continuable: true, runId: `run_b154_nows2_${basename(cwd)}` }),
-        /bound workspace \(cwd\) is required for a continuable delivery/,
-      );
-      assert.equal(calls.length, before, "显式 true 拒绝：零 fork");
-    }
   });
 });
 
@@ -1149,26 +1107,17 @@ test("自动：令牌只在用户环境（resolvedCredentials 为空）→ 经�
   }
 });
 
-// ── 角色合同冻结的位置（决定 0133 修正二·6）────────────────────────────────
+// ── 角色合同加载错误不被吞掉（第 165 批：correctable 已无资格拒绝码）────────────
 
-test("自动 + correctable：角色合同加载出错不盖掉 correctable 资格拒绝码（冻结放在 correctable 检查之后）", async () => {
+test("角色合同加载出错是硬失败：有在途通道的后端也一样（零转录零 fork）", async () => {
   await scenario({ systemPrompt: "config/roles/b154-does-not-exist.md" }, async ({ dispatch, calls, dir }) => {
     await assert.rejects(
-      () => dispatch({ delivery: DELIVERY, backendFor: CAPABLE, correctable: true }),
-      (e) => e.name === "CorrectableBackendUnsupportedError",
-    );
-    assert.equal(calls.length, 0);
-    assert.deepEqual(jsonlFiles(dir), []);
-    assert.equal(existsSync(join(dir, ".lineage-reuse")), false);
-  });
-  // correctable 资格满足时，坏角色文件仍是硬失败（runner 同路径也会失败），零转录零 fork。
-  await scenario({ systemPrompt: "config/roles/b154-does-not-exist.md" }, async ({ dispatch, calls, dir }) => {
-    await assert.rejects(
-      () => dispatch({ delivery: DELIVERY, backendFor: () => ({ supportsSessionReuse: true, supportsInFlightCorrection: true }), correctable: true }),
+      () => dispatch({ delivery: DELIVERY, backendFor: () => ({ supportsSessionReuse: true, supportsInFlightCorrection: true }) }),
       /role contract file is missing or unreadable/,
     );
     assert.equal(calls.length, 0);
     assert.deepEqual(jsonlFiles(dir), []);
+    assert.equal(existsSync(join(dir, ".lineage-reuse")), false);
   });
 });
 
@@ -1248,70 +1197,50 @@ test("CLI 后台·自动：规格缺省 continuable → 不给服务传 continua
   });
 });
 
-test("CLI 后台·显式：规格 true / false 原样穿给服务", async () => {
-  await cliScenario({ continuable: true }, {}, async ({ config, captured, bg }) => {
-    await runCli(bg, config);
-    assert.equal(captured[0].continuable, true);
-  });
-  await cliScenario({ continuable: false }, { continuable: false }, async ({ config, captured, bg }) => {
-    const { threw, logs } = await runCli(bg, config);
-    assert.equal(threw, null);
-    assert.equal(captured[0].continuable, false, "显式关闭穿给服务，不会被当成缺省");
-    assert.equal(JSON.parse(logs.join("\n")).continuable, false);
-  });
-});
-
-test("CLI 后台·显式关闭：规格里 continuable 出现但不是布尔值（\"false\"、null、0、\"true\"……）→ 按显式关闭，派发成功，不整份被拒、也不变成自动开", async () => {
-  for (const bad of ["false", "true", 0, 1, null, [], {}]) {
-    await cliScenario({ continuable: bad }, { continuable: false }, async ({ config, captured, bg }) => {
-      const { threw, logs } = await runCli(bg, config);
-      assert.equal(threw, null, `非布尔值 ${JSON.stringify(bad)} 不能让整份规格被拒`);
-      assert.equal(captured.length, 1, "派发成功");
-      assert.equal(captured[0].continuable, false, `非布尔值 ${JSON.stringify(bad)} 按显式关闭穿给服务`);
-      const out = JSON.parse(logs.join("\n"));
-      assert.equal(out.continuable, false);
-      assert.equal("continuableOff" in out, false, "显式关闭不带原因");
-    });
+test("CLI 后台·旧开关：规格里的 continuable / correctable（任意值）明确拒绝并给迁移提示，零派发", async () => {
+  for (const field of ["continuable", "correctable"]) {
+    for (const bad of [true, false, "false", null, 0]) {
+      await cliScenario({ [field]: bad }, {}, async ({ config, captured, bg }) => {
+        const { threw } = await runCli(bg, config);
+        assert.match(threw ?? "", /removed/, `${field}=${JSON.stringify(bad)} 不能让整份规格被静默接受`);
+        assert.match(threw ?? "", /Remove the field/);
+        assert.equal(captured.length, 0, "零派发");
+      });
+    }
   }
 });
 
-test("CLI 前台·显式关闭：规格里 continuable 是非布尔值 → 同样按显式关闭（前台只回显 continuable:false，不带 continuableOff）", async () => {
-  const r = await foregroundJson({ continuable: "false" });
-  assert.equal(r.threw, null);
-  assert.equal(r.out.continuable, false);
-  assert.equal("continuableOff" in r.out, false);
+test("CLI 前台·旧开关：规格里的 continuable 明确拒绝（迁移提示），不是具名的 --background 拒绝", async () => {
+  await cliScenario({ continuable: true }, {}, async ({ config, repo, specPath }) => {
+    const { threw } = await runCli(["seat", "--isolate", "--cwd", repo, "--delivery-spec-file", specPath, "--prompt", "do it"], config);
+    assert.match(threw ?? "", /removed/);
+    assert.doesNotMatch(threw ?? "", /requires --background/);
+  });
 });
 
-test("`runs continue --delivery-spec-file` 共用的解析器：非布尔 continuable 不让规格被拒（该字段对续修入口无意义，被忽略）", async () => {
+test("`runs continue --delivery-spec-file` 共用的解析器：旧 continuable 字段同样明确拒绝", async () => {
   const { loadDeliverySpec } = await import("../../src/commands/run.js");
-  const dir = mkdtempSync(join(tmpdir(), "wao-b154-spec-"));
+  const dir = mkdtempSync(join(tmpdir(), "wao-b165-spec-"));
   try {
     for (const bad of ["false", null, 0, "true"]) {
       const specPath = join(dir, "spec.json");
       writeFileSync(specPath, JSON.stringify({ allowedPaths: ["src"], verificationCommands: ["node --test"], continuable: bad }), "utf8");
-      const spec = await loadDeliverySpec({ deliverySpecFile: specPath });
-      assert.deepEqual(spec.allowedPaths, ["src"], `非布尔值 ${JSON.stringify(bad)} 照常解析`);
-      assert.equal(spec.continuable, false);
+      await assert.rejects(
+        () => loadDeliverySpec({ deliverySpecFile: specPath }),
+        /Remove the field/,
+        `非布尔值 ${JSON.stringify(bad)} 不被静默忽略`,
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test("CLI 后台：服务回显缺失（旧形状）→ continuable 读成 false，不虚报谱系", async () => {
   await cliScenario({}, {}, async ({ config, bg }) => {
     const { logs } = await runCli(bg, config);
     const out = JSON.parse(logs.join("\n"));
     assert.equal(out.continuable, false);
     assert.equal("continuableOff" in out, false);
-  });
-});
-
-test("CLI 前台·显式 true 仍具名拒绝（不带 --background）", async () => {
-  await cliScenario({ continuable: true }, {}, async ({ config, captured, repo, specPath }) => {
-    const { threw } = await runCli(["seat", "--isolate", "--cwd", repo, "--delivery-spec-file", specPath, "--prompt", "do it"], config);
-    assert.match(threw, /continuable requires --background/);
-    assert.equal(captured.length, 0);
   });
 });
 
@@ -1353,13 +1282,9 @@ async function foregroundJson(spec) {
   }
 }
 
-test("CLI 前台·自动：规格缺省 → JSON 回显 continuable:false + continuableOff:foreground；显式 false → 只回显 continuable:false", async () => {
+test("CLI 前台：带交付 → JSON 回显 continuable:false + continuableOff:foreground（前台不能建谱系）", async () => {
   const auto = await foregroundJson({});
   assert.equal(auto.threw, null);
   assert.equal(auto.out.continuable, false);
   assert.equal(auto.out.continuableOff, "foreground");
-  const explicitOff = await foregroundJson({ continuable: false });
-  assert.equal(explicitOff.threw, null);
-  assert.equal(explicitOff.out.continuable, false);
-  assert.equal("continuableOff" in explicitOff.out, false);
 });

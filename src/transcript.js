@@ -287,11 +287,14 @@ export const REVERIFY_REASONS = Object.freeze([
 ]);
 
 // M12-16: the in-flight correction queue. A Lead may queue a bounded follow-up
-// user turn to a RUNNING correctable run (opt-in at dispatch) through the
-// transcript, which a detached runner reads + claims + delivers over the live
-// provider stdin. WAO never interrupts/preempts, never auto-stops/retries, and
-// never judges semantics — "delivered" proves only that the bytes were accepted
-// by the runtime stdin, NOT that the model executed the turn.
+// user turn to a RUNNING run whose backend declared in-flight correction — the
+// channel fact is derived from the backend capability at dispatch and persisted
+// on the first run.background_submitted event (第 165 批 TD-394; old runs without
+// that fact have no channel). The detached runner reads + claims + delivers the
+// queue over the live provider stdin. WAO never interrupts/preempts, never
+// auto-stops/retries, and never judges semantics — "delivered" proves only that
+// the bytes were accepted by the runtime stdin, NOT that the model executed the
+// turn.
 //
 // The durable correction lifecycle is a chain of events on the SAME run
 // transcript, bound to the runId envelope like every other fact:
@@ -300,6 +303,7 @@ export const REVERIFY_REASONS = Object.freeze([
 //   run.correction_delivered { correctionId }            — runner wrote to provider stdin
 //   run.correction_delivery_failed { correctionId, reason } — stdin write refused
 //   run.correction_rejected  { correctionId, reason }    — terminal race / no delivery
+//   run.correction_continued { correctionId, childRunId } — stop-then-continue success key
 //
 // correctionId is a Lead-supplied stable id (closed alphabet, ≤64 chars): the
 // exactly-once key. prompt is bounded (≤15000 chars) and redacted on store like
@@ -315,8 +319,13 @@ const CORRECTION_PROMPT_MAX_LEN = 15000;
 // M12-16: the closed set of Lead-facing correction OUTCOMES returned by
 // run_correct (queued = just appended this call; pending = already queued, not
 // yet delivered; delivered = the runner wrote it to provider stdin; rejected =
-// refused or never deliverable). queued≠delivered≠executed.
-export const CORRECTION_OUTCOMES = Object.freeze(["queued", "pending", "delivered", "rejected"]);
+// refused or never deliverable). 第 165 批（TD-394）adds the stop-then-continue
+// outcomes: continued = the Lead's stop was executed AND the continuation child
+// started; stopped_not_continued = the stop was executed but the continuation
+// was refused afterwards. queued≠delivered≠executed.
+export const CORRECTION_OUTCOMES = Object.freeze([
+  "queued", "pending", "delivered", "rejected", "continued", "stopped_not_continued",
+]);
 
 // M12-16: the closed set of correction rejection / non-delivery reasons. Every
 // refusal (at queue time or at delivery time) records one of these — it is a
@@ -328,8 +337,8 @@ export const CORRECTION_REJECTION_REASONS = Object.freeze([
   "malformed_input", // correctionId / prompt shape failed validation
   "unknown_run", // no transcript / no envelope for the runId
   "workspace_mismatch", // run ownership != authorized workspace
-  "not_correctable", // run was not dispatched with correctable:true
-  "not_ready", // run not yet at a correctable-eligible state
+  "not_correctable", // this lane or this run has no in-flight correction channel
+  "not_ready", // run not yet at a correction-eligible state
   "terminal_run", // run already terminal at queue time (queue-time race)
   "duplicate", // correctionId already queued with a DIFFERENT prompt body
   "already_delivered", // correctionId already delivered; re-queue refused
@@ -2185,10 +2194,11 @@ export class JsonlTranscript {
    * gets exactly one run.correction_requested appended. The prompt is redacted
    * on store (consistent with prompt.sent).
    *
-   * The broader eligibility checks (workspace ownership, correctable flag) are
-   * STABLE facts that do not change after dispatch, so the application service
-   * performs them on its own read and calls this primitive for the atomic
-   * no-duplicate / non-terminal append that closes the terminal TOCTOU window.
+   * The broader eligibility checks (workspace ownership, the derived correction
+   * channel fact) are STABLE facts that do not change after dispatch, so the
+   * application service performs them on its own read and calls this primitive
+   * for the atomic no-duplicate / non-terminal append that closes the terminal
+   * TOCTOU window.
    *
    * @returns {Promise<{queued:true, correctionId}|{queued:false, reason:"duplicate"|"terminal_run", existing?:object}>}
    * @throws {Error} on invalid correctionId/prompt shape (the service validates
@@ -2349,6 +2359,39 @@ export class JsonlTranscript {
   }
 
   /**
+   * 第 165 批（TD-394）：把一条已送达、但等不到 provider 确认的纠偏结算成
+   * "未执行"（terminal_race）。只在当前状态仍未终态时追加；已终态幂等 no-op。
+   * 原因走 run.correction_rejected 的既有闭集，不额外造词。
+   * @param {{correctionId:string, reason?:string}} opts
+   * @returns {Promise<{recorded:boolean, correctionId:string, reason:string}>}
+   */
+  async appendCorrectionRejected({ correctionId, reason = "terminal_race" } = {}) {
+    if (typeof correctionId !== "string" || !correctionId || !CORRECTION_ID_RE.test(correctionId)) {
+      throw new Error("appendCorrectionRejected: invalid correctionId");
+    }
+    const safeReason = reason === "stdin_closed" ? "stdin_closed" : "terminal_race";
+    const releaseLock = await acquireAppendLock(this.filePath);
+    try {
+      const events = await readTranscript(this.filePath);
+      const proj = projectCorrections(events, this.context.runId);
+      const info = proj.get(correctionId);
+      if (!info || info.status === "rejected" || info.status === "delivery_failed") {
+        return { recorded: false, correctionId, reason: safeReason };
+      }
+      const baseSeq = Math.max(this.seq, findLastEventSeq(events));
+      const ts = new Date().toISOString();
+      const ctx = { runId: this.context.runId, agentId: this.context.agentId };
+      await appendFile(this.filePath, `${this._serializeEvent({
+        ts, seq: baseSeq + 1, ...ctx, correctionId, reason: safeReason, type: "run.correction_rejected",
+      })}\n`, "utf8");
+      this.seq = baseSeq + 1;
+      return { recorded: true, correctionId, reason: safeReason };
+    } finally {
+      await releaseLock();
+    }
+  }
+
+  /**
    * Atomically reject EVERY outstanding (pending/claimed, not yet terminal)
    * correction as terminal_race. Called from Run._runCleanup on every terminal
    * branch so no correction request is ever stranded after the provider done.
@@ -2431,10 +2474,11 @@ export function projectCorrections(events, runId) {
         entry.reason = CORRECTION_DELIVERY_FAIL_REASONS.includes(ev.reason) ? ev.reason : "send_failed";
       }
     } else if (ev.type === "run.correction_rejected") {
-      if (entry.status !== "delivered") {
-        entry.status = "rejected";
-        entry.reason = CORRECTION_REJECTION_REASONS.includes(ev.reason) ? ev.reason : "terminal_race";
-      }
+      // 第 165 批（TD-394）：last terminal event wins——"已送达但等不到 provider
+      // 确认"的纠偏由 appendCorrectionRejected 补一条 rejected，投影必须如实
+      // 显示"未执行"，不能停留在 delivered。
+      entry.status = "rejected";
+      entry.reason = CORRECTION_REJECTION_REASONS.includes(ev.reason) ? ev.reason : "terminal_race";
     }
   }
   // Any correctionId that appeared only via a non-request event (orphan) with no

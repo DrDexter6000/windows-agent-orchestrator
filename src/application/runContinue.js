@@ -56,6 +56,7 @@ import {
   isPathAllowed,
 } from "../delivery.js";
 import {
+  inspectLineageContinuationTurn,
   releaseLineageContinuationTurn,
   resolveLineageContinuationTurn,
   resolvePriorProviderSessionId,
@@ -80,6 +81,10 @@ import { PROMPT_HANDOFF_TIMEOUT_MS, PROMPT_HANDOFF_TIMEOUT_TEXT, promptStdinArgs
 import { openRunnerStderrFd, runnerStderrPath } from "./runnerStderr.js";
 // 第 137a 批：续修回执投影（MCP 与 CLI 共用）里对累计范围路径做 exact-secret 脱敏。
 import { createSecretRedactor } from "../secretRedaction.js";
+// 第 165 批（TD-394）：先停再续的提示词前缀只写父转录里查实的事实——失败类别
+// 取与 run_diagnose 同一个判定（闭集 category），不另造分类。
+import { diagnoseFailure } from "../diagnosis.js";
+
 // TD-347（第 93 批）：runner 的唯一启动口（WMI 启动桥 / 本进程 spawn，见
 // runnerLaunch.js 头注）。同层 application import。
 import { launchRunner, runnerLaunchFailureText } from "./runnerLaunch.js";
@@ -107,6 +112,54 @@ class PriorProviderSessionUnresumableError extends Error {
   }
 }
 
+// 第 165 批（final）：谱系槽解析出的实际前任被崩溃重放过。请求里的父运行可能
+// 不是实际前任（例如 A 续派出 B 后，又指定从 A 续；槽里的 finally prior 是 B）。
+// 预检与真实续派共用这个哨兵，调用方映射成 parent_resumed。
+class PriorResumedError extends Error {
+  constructor() {
+    super("sessionReuse: the lineage's actual prior was replayed after a crash");
+    this.name = "PriorResumedError";
+  }
+}
+
+/**
+ * 第 165 批（TD-394）：续跑最终前任的可续性判定（共享读器 + backend 自己的钩子）。
+ * 预检与真实认领都用这同一个闭包——两处对"最终前任能不能续"始终同判。任何拒绝
+ * 都收敛成内部哨兵，由调用方映射成既有的 no_provider_session。
+ */
+function makeValidatePriorRunId({ runDir, backend }) {
+  return async (finalPriorRunId) => {
+    // 第 165 批（final）：实际前任（会话将从它恢复）只要被崩溃重放过，就不能
+    // 续派——即使请求里的父运行不是它（例如从 A 续、槽里的最终前任是 B）。
+    let priorEvents;
+    try {
+      priorEvents = await readTranscript(resolveTranscriptPath(resolve(runDir), finalPriorRunId));
+    } catch {
+      throw new PriorProviderSessionUnresumableError();
+    }
+    if (Array.isArray(priorEvents)
+      && priorEvents.some((e) => e && e.type === "run.rerun" && e.runId === finalPriorRunId)) {
+      throw new PriorResumedError();
+    }
+    try {
+      const recovered = await resolvePriorProviderSessionId({
+        runDir,
+        priorRunId: finalPriorRunId,
+      });
+      if (typeof backend.canResumeWithRecoveredSessionId === "function"
+        && backend.canResumeWithRecoveredSessionId(recovered) !== true) {
+        throw new Error("recovered provider session id is not resumable by this backend");
+      }
+    } catch (error) {
+      // Collapse EVERY validation failure mode (reader refusal, hook refusal,
+      // throwing hook) to the sentinel — the closed-set refusal reason carries
+      // the semantics; the fixed-text details stay in the reader's own messages
+      // for the lanes that surface them.
+      throw new PriorProviderSessionUnresumableError();
+    }
+  };
+}
+
 // M12-7: the closed set of Lead-facing continuation rejection reasons. Every
 // read-only eligibility refusal returns one of these — WAO never infers a
 // continuation, scope, retry, or acceptance. The MCP schema enum derives from
@@ -117,6 +170,8 @@ export const CONTINUE_REJECTION_REASONS = Object.freeze([
   "invalid_delivery", // child delivery contract failed prepareDeliveryRequest
   "parent_not_found", // no parent transcript / no agentId envelope
   "parent_not_terminal", // parent is not in a terminal state
+  "parent_resumed", // 第 165 批：父运行被崩溃重放过（run.rerun），会话归属无法确定
+  "parent_stop_unverified", // 第 165 批：aborted 父没有停止核实为 true 的事实
   "parent_accepted", // accepted delivery is immutable; Lead starts a new run instead
   "lineage_closed", // TD-254（决定 0058）：根转录 run.lineage_closed 在场——Lead 已显式放弃该线系
   "not_continuable", // parent has no run_lineage session_reuse root (legacy)
@@ -395,6 +450,8 @@ export function continuableLineageFact(events, runId) {
  */
 export async function deliveryContinuableHint({ events, runId, runDir, readTranscriptFn }) {
   if (!Array.isArray(events)) return false;
+  // 第 165 批（final）：被崩溃重放过的运行不提示可续派——实际会话归属无法确定。
+  if (events.some((e) => e && e.type === "run.rerun" && e.runId === runId)) return false;
   const fact = continuableLineageFact(events, runId);
   if (!fact) return false;
   if (events.some((e) => e && e.type === "run.delivery_accepted" && e.runId === runId)) {
@@ -444,6 +501,133 @@ function generateRunId() {
   return `run_${new Date().toISOString().replace(/[-:.TZ]/g, "")}${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// ===== 第 165 批（TD-394）：续跑第一轮交代上一轮结局的事实前缀 =====
+//
+// 子运行的 provider 会话接的是上一轮的上下文；上一轮是 Lead 停的、失败还是超时，
+// 只有父转录知道。runContinue 起子运行前按父运行的终态在 Lead 的提示词前面加一行
+// 事实——同一个事实只从父转录取，工作树那句的判据就是 child 参数里现有的
+// --reuse-worktree-json（不另写"复用了没有"的算法）。
+export const CONTINUATION_FACT_MAX_LEN = 300;
+const CONTINUATION_STOP_REASON_MAX_LEN = 200;
+
+/** 停止理由：精确密钥与形状脱敏 → 去控制字符 → 压成一行 → 截到 200 字。 */
+function sanitizeContinuationStopReason(raw) {
+  const text = typeof raw === "string" ? raw : "";
+  let redacted = text;
+  try {
+    redacted = createSecretRedactor().redactString(text);
+  } catch {
+    // 脱敏器构造失败（环境异常）：退回原文本，仍受控制字符/长度约束。
+  }
+  const oneLine = redacted
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (oneLine.length > 0 ? oneLine : "未记录").slice(0, CONTINUATION_STOP_REASON_MAX_LEN);
+}
+
+/**
+ * 生成续跑提示词前面那行事实。只认父转录里查得到的终态与停止事实：
+ *   - aborted：`run.stop_requested.statedReason` + 是否有 `run.stop_verified`；
+ *   - failed：`diagnoseFailure` 的闭集 category；
+ *   - timed_out（legacy）：同一句式；
+ *   - completed / 其它：不加。
+ * `reuseWorktree` 为 true 时补"本轮沿用上一轮保留的工作树"；判据在调用方用
+ * runner 参数里现有的 `--reuse-worktree-json` 决定。
+ *
+ * @returns {string|null} 单行事实（≤300 字），不适用时 null
+ */
+/**
+ * 第 165 批（TD-394）：aborted 父里"赢得终态的 Lead 停止"。
+ * 终止 state_change.reason === stop_requested，且它之前落了一条本 run 的
+ * run.stop_requested（seq 最近的那条；被拒的停止请求不参与）。
+ * 返回 {terminalAbort, stopRequested} 或 null。
+ */
+function winningLeadStop(events, parentRunId) {
+  let terminalAbort = null;
+  for (const e of events) {
+    if (!e || e.runId !== parentRunId || e.type !== "run.state_change" || e.to !== "aborted") continue;
+    if (terminalAbort === null || (Number.isInteger(e.seq) ? e.seq : -Infinity)
+      >= (Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity)) {
+      terminalAbort = e;
+    }
+  }
+  if (!terminalAbort || terminalAbort.reason !== "stop_requested") return null;
+  const terminalSeq = Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : Infinity;
+  let stopRequested = null;
+  for (const e of events) {
+    if (!e || e.runId !== parentRunId || e.type !== "run.stop_requested") continue;
+    const seq = Number.isInteger(e.seq) ? e.seq : -Infinity;
+    if (seq >= terminalSeq) continue; // rejected after the winning terminal
+    if (stopRequested === null || seq >= (Number.isInteger(stopRequested.seq) ? stopRequested.seq : -Infinity)) {
+      stopRequested = e;
+    }
+  }
+  return { terminalAbort, stopRequested };
+}
+
+/**
+ * 第 165 批（recheck）：aborted 的"来源"。
+ *   Lead 发起并赢得终态的停止：见 winningLeadStop。
+ *   其他来源（external_signal / user / SIGINT 等）：terminal state_change.reason。
+ */
+function abortedSource(events, parentRunId) {
+  const leadStop = winningLeadStop(events, parentRunId);
+  if (leadStop) {
+    return { kind: "lead_stop", source: "stop_requested", stopRequested: leadStop.stopRequested };
+  }
+  // 找最新一条 to=aborted 的 state_change（seq 最大者）拿来源。
+  let terminalAbort = null;
+  for (const e of events) {
+    if (!e || e.runId !== parentRunId || e.type !== "run.state_change" || e.to !== "aborted") continue;
+    if (terminalAbort === null || (Number.isInteger(e.seq) ? e.seq : -Infinity)
+      >= (Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity)) {
+      terminalAbort = e;
+    }
+  }
+  if (!terminalAbort) return { kind: "other", source: "unknown", stopRequested: null };
+  const raw = terminalAbort.reason;
+  return {
+    kind: "other",
+    source: typeof raw === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(raw) ? raw : "unknown",
+    stopRequested: null,
+  };
+}
+
+export function continuationOutcomeFactLine({ parentEvents, parentRunId, parentState, reuseWorktree }) {
+  if (!Array.isArray(parentEvents)) return null;
+  const reuseClause = reuseWorktree === true ? "本轮沿用上一轮保留的工作树。" : "";
+  let line = null;
+  if (parentState === "timed_out") {
+    line = `上一轮以超时结束；${reuseClause}`;
+  } else if (parentState === "failed") {
+    let category = "unknown";
+    try {
+      category = diagnoseFailure(parentEvents, parentRunId)?.category ?? "unknown";
+    } catch {
+      // 诊断失败只影响这一句的类别——用闭集里的 unknown，不让续跑因此失败。
+    }
+    line = `上一轮以失败结束（${category}）；${reuseClause}`;
+  } else if (parentState === "aborted") {
+    const source = abortedSource(parentEvents, parentRunId);
+    if (source.kind === "lead_stop") {
+      // 只写赢得终态的那次 Lead 停止的理由；被拒的停止请求不参与。
+      const reason = sanitizeContinuationStopReason(source.stopRequested?.statedReason);
+      const verified = parentStopVerified(parentEvents, parentRunId) === true;
+      line = `上一轮被 Lead 停止（理由：${reason}）；停止${verified ? "已核实" : "未核实"}；${reuseClause}`;
+    } else {
+      line = `上一轮被中止（${source.source}）；${reuseClause}`;
+    }
+  }
+  if (line === null) return null;
+  return line.length > CONTINUATION_FACT_MAX_LEN ? line.slice(0, CONTINUATION_FACT_MAX_LEN) : line;
+}
+
+/** 把事实行放在 Lead 提示词前面（一行事实 + 空行 + 原文）；没有事实行时原样返回。 */
+export function composeContinuationPrompt(prompt, factLine) {
+  return typeof factLine === "string" && factLine.length > 0 ? `${factLine}\n\n${prompt}` : prompt;
+}
+
 /**
  * Convert a validated (internal-shape) delivery request to the public shape the
  * detached runner + RunManager.start consume. Same conversion SSOT as runDispatch
@@ -490,6 +674,52 @@ function lineageIdentityFromStarted(started) {
 }
 
 /**
+ * 第 165 批（TD-394/recheck）：aborted 父的停止核实状态。只认"赢得终态的那次
+ * Lead 停止请求"之后落的 run.stop_verified / run.stop_unverified（能对上
+ * backendSessionId 就用它关联，缺失时按顺序），按 seq 取最新一条：
+ *   true  = 最新事实是 run.stop_verified（本次停止已核实）
+ *   false = 最新事实是 run.stop_unverified（核实为未停/无法核实）
+ *   null  = 本次停止没有核实事实（含只有另一个进程留下的旧事实）
+ * 被拒的停止请求不会写这两类事实；更早的停止/重放清理事实不参与本次判定。
+ */
+function parentStopVerified(events, parentRunId) {
+  const leadStop = winningLeadStop(events, parentRunId);
+  // 任何来源的 aborted 都要看核实；Lead stop 还要把核实关联到赢得终态的那次请求。
+  let terminalAbort = null;
+  for (const e of events) {
+    if (!e || e.runId !== parentRunId || e.type !== "run.state_change" || e.to !== "aborted") continue;
+    if (terminalAbort === null || (Number.isInteger(e.seq) ? e.seq : -Infinity)
+      >= (Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity)) {
+      terminalAbort = e;
+    }
+  }
+  if (!terminalAbort) return null;
+  const terminalSeq = Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity;
+  // 只认赢得终态的那次停止请求之后落的核实事实。更早的 run.stop_verified 可能
+  // 是另一个进程留下的（如 resume_claim_cleanup），不算本次停止已核实。
+  const requestSessionId = typeof leadStop?.stopRequested?.backendSessionId === "string"
+    && leadStop.stopRequested.backendSessionId.length > 0
+    ? leadStop.stopRequested.backendSessionId : null;
+  let latest = null;
+  for (const e of events) {
+    if (!e || e.runId !== parentRunId) continue;
+    if (e.type !== "run.stop_verified" && e.type !== "run.stop_unverified") continue;
+    const seq = Number.isInteger(e.seq) ? e.seq : -Infinity;
+    if (seq <= terminalSeq) continue;
+    // 关联字段能对上就用它；缺失时退回顺序判（停止服务写的核实事实紧随终态）。
+    if (requestSessionId !== null && typeof e.backendSessionId === "string"
+      && e.backendSessionId.length > 0 && e.backendSessionId !== requestSessionId) {
+      continue;
+    }
+    if (latest === null || seq >= (Number.isInteger(latest.seq) ? latest.seq : -Infinity)) {
+      latest = e;
+    }
+  }
+  if (latest === null) return null;
+  return latest.type === "run.stop_verified";
+}
+
+/**
  * Resolve a Lead-authorized correction continuation of a terminal parent run.
  *
  * @param {object} input
@@ -520,12 +750,15 @@ function lineageIdentityFromStarted(started) {
  * @param {number} [input.globalWaitTimeout]
  * @param {number} [input.pollInterval]
  * @param {boolean} [input.skipCredentialCheck=false]
+ * @param {boolean} [input.treatParentTerminal=false] — 第 165 批：只读预检专用。
+ *   为 true 时把父运行视为马上到终态（run_correct 的"先停再续"在停之前预检）；
+ *   只放宽终态这一条，其余资格照旧。正常 resume/continue 不传。
  * @returns {Promise<object>} dispatch identity + {parentRunId, continuation:true,
  *   rootRunId} on success; or {accepted:false, rejectionReason, ...} on a
  *   closed-set eligibility refusal. Throws CredentialMissingError on a missing
  *   required credential (environmental, not an eligibility refusal).
  */
-export async function continueRun({
+export async function preflightContinue({
   parentRunId,
   prompt,
   delivery,
@@ -553,13 +786,20 @@ export async function continueRun({
   // 注入测试缝的"无车道表"）。drift 比对用的 agent 是合成后的生效条目；表不可用
   // 即抛 lanes_merge_unavailable（不回退私有旧值）。
   lanesMergeDoc,
+  // 第 165 批：run_correct 的只读预检——父运行还没停，视为马上到终态。
+  treatParentTerminal = false,
 }) {
+  // 第 165 批：预检的拒绝也用既有回执形状——外面包一层 {ok:false}，让
+  // continueRun 能区分"预检通过的计划"与"闭集拒绝"。
   const refuse = (rejectionReason, extra = {}) => ({
-    accepted: false,
-    parentRunId,
-    continuation: true,
-    rejectionReason,
-    ...extra,
+    ok: false,
+    refusal: {
+      accepted: false,
+      parentRunId,
+      continuation: true,
+      rejectionReason,
+      ...extra,
+    },
   });
 
   // ---- Eligibility: read-only, closed-set refusals BEFORE any mutation ----
@@ -604,10 +844,27 @@ export async function continueRun({
   const agentId = extractCanonicalAgentId(parentEvents, parentRunId);
   if (agentId === "unknown") return refuse("parent_not_found");
 
+  // 第 165 批（结构收口）：被崩溃重放过的运行（转录里有 run.rerun）一律拒绝续派。
+  // resume 起了新进程，旧线程/新线程的归属无法从现有事实唯一确定；需要就新派运行。
+  // 放在终态门之前：不管父运行现在是什么状态，重放过就不能续。
+  if (parentEvents.some((e) => e && e.type === "run.rerun" && e.runId === parentRunId)) {
+    return refuse("parent_resumed");
+  }
+
   // 4. Parent must be terminal (a correction continues a FINISHED delivery).
+  //    第 165 批：只读预检（treatParentTerminal）把父运行视为马上到终态——停之前
+  //    先证明续得成；真正续跑（stop 之后）仍按终态复验这一条。
   const parentState = findState(parentEvents);
-  if (!parentState || !TERMINAL_STATES.includes(parentState)) {
+  if (!parentState || (!TERMINAL_STATES.includes(parentState) && treatParentTerminal !== true)) {
     return refuse("parent_not_terminal", { parentState: parentState ?? null });
+  }
+
+  // 第 165 批（TD-394）：aborted 父必须已经有"停止核实为 true"的事实。停止服务
+  // 先写 aborted、再做核实；在核实落盘之前续派会让新旧两个进程同时占同一棵
+  // worktree。没有核实事实、或最新核实为 false，一律拒绝（stop-then-continue
+  // 路径也一样：停止返回 verified 后才会走到续派复验）。
+  if (parentState === "aborted" && parentStopVerified(parentEvents, parentRunId) !== true) {
+    return refuse("parent_stop_unverified", { parentState });
   }
 
   // An accepted delivery is immutable. Correction continues a rejected or
@@ -890,6 +1147,10 @@ export async function continueRun({
   if (!backend || backend.supportsSessionReuse !== true) {
     return refuse("unsupported_backend");
   }
+  // 第 165 批（TD-394）：续派子运行同样按已构造后端的能力推导 correctable——
+  // 凡声明 supportsInFlightCorrection 的续派子运行都建立自己的在途纠偏通道
+  // （runner 参数 --correctable + 子运行首事件事实，见下方 mutation 段）。
+  const correctable = backend.supportsInFlightCorrection === true;
 
   // 9b. TD188 (2026-09-27): COMPLETE resumability preflight — the SAME shared
   //     reader + backend-owned availability judgment the spawn authority
@@ -993,14 +1254,18 @@ export async function continueRun({
 
   // 12. Construct every static spawn input BEFORE lineage/worktree/transcript
   //     mutation. A bad argv is a request failure, not a half-created child run.
-  const _execPath = execPath ?? process.execPath;
-  // 第 93 批续修 1：启动模块注入缝（缺省真实 launchRunner；测试注入失败形状）。
-  const _launchRunner = launchRunnerFn ?? launchRunner;
   const _runnerPath = runnerPath ?? DEFAULT_RUNNER_PATH;
-  // TD-341：runner stderr 打开器注入缝（缺省真实打开；测试注入失败形状）。
-  const _openRunnerStderrFd = openRunnerStderrFn ?? openRunnerStderrFd;
   const effectivePollInterval = pollInterval ?? DEFAULT_POLL_INTERVAL;
   const childBranch = `wao/${childRunId}`;
+
+  // 第 165 批（TD-394）：续派子运行第一轮交代上一轮的结局——只从父转录取事实。
+  // "本轮沿用上一轮保留的工作树"的判据就是下面参数里现有的 --reuse-worktree-json
+  // （本函数恒带它），不另写工作树复用判定。
+  const reusesParentWorktree = true;
+  const continuationFact = continuationOutcomeFactLine({
+    parentEvents, parentRunId, parentState, reuseWorktree: reusesParentWorktree,
+  });
+  const continuationPrompt = composeContinuationPrompt(prompt, continuationFact);
 
   const sessionReuseRouting = {
     mode: "run_lineage",
@@ -1017,7 +1282,7 @@ export async function continueRun({
     _runnerPath,
     agentId,
     // 提示词经标准输入交给 runner（见下方 spawn），不进命令行；argv 只带它的摘要。
-    ...promptStdinArgs(prompt),
+    ...promptStdinArgs(continuationPrompt),
     "--run-dir", resolvedRunDir,
     "--run-id", childRunId,
     "--registry", resolve(registryPath),
@@ -1055,11 +1320,126 @@ export async function continueRun({
     runnerArgs.push("--global-wait-timeout", String(globalWaitTimeout));
   }
   if (requireCertified) runnerArgs.push("--require-certified");
+  // 第 165 批（TD-394）：续派子运行同样按能力推导 correctable（见上）。
+  if (correctable) runnerArgs.push("--correctable");
+
+  // 第 165 批：谱系槽与最终前任的只读预检——不写槽、不加锁；treatParentTerminal
+  // 时把要停的父运行视为马上可让位。预检之后的竞争由下面真实认领按 busy 拒绝。
+  let inspectedTurn;
+  try {
+    inspectedTurn = await inspectLineageContinuationTurn({
+      runDir: resolvedRunDir,
+      parentRunId,
+      rootRunId,
+      workspace: authorizedWorkspaceRoot,
+      agentId,
+      ...lineageIdentity,
+      validatePriorRunId: makeValidatePriorRunId({ runDir: resolvedRunDir, backend }),
+      terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
+    });
+  } catch (error) {
+    if (error instanceof PriorResumedError) {
+      return refuse("parent_resumed");
+    }
+    if (error instanceof PriorProviderSessionUnresumableError) {
+      return refuse("no_provider_session");
+    }
+    throw error;
+  }
+  if (inspectedTurn.kind === "busy") {
+    return refuse("busy", { activeRunId: inspectedTurn.activeRunId });
+  }
 
   const totalArgvLen = runnerArgs.reduce((sum, arg) => sum + String(arg).length + 1, 0);
   if (totalArgvLen > ARGV_MAX_TOTAL) {
     throw new Error(`runner argv too long (${totalArgvLen} > ${ARGV_MAX_TOTAL}); reduce delivery size`);
   }
+
+  return {
+    ok: true,
+    plan: {
+      parentEvents,
+      agentId,
+      parentState,
+      rootRunId,
+      started,
+      workspaceRoot: authorizedWorkspaceRoot,
+      worktreePath,
+      baseCommit,
+      deliveryCommit,
+      publicDelivery,
+      requestLanesDoc,
+      lineageLaneRole,
+      lineageIdentity,
+      backend,
+      finalCredentials,
+      worktreeProof,
+      childRunId,
+      correctable,
+      continuationPrompt,
+      reusesParentWorktree,
+      runnerArgs,
+      resolvedRunDir,
+    },
+  };
+}
+
+/**
+ * 第 165 批（TD-394）：continueRun 的完整入口 = 共享只读预检 + 变更段。预检
+ * 覆盖全部变更前检查；"先停再续"在停之前调 preflightContinue，停完再调这里
+ * （预检复验 + 认领 + 转工作树 + 写子转录 + fork）。
+ */
+export async function continueRun(input) {
+  const preflight = await preflightContinue(input);
+  if (preflight.ok !== true) return preflight.refusal;
+  return performContinue({ ...input, plan: preflight.plan });
+}
+
+async function performContinue({
+  parentRunId,
+  spawnFn,
+  // 第 93 批续修 1：启动模块注入缝（测试用；缺省 launchRunner）。
+  launchRunnerFn,
+  promptHandoffTimeoutMs,
+  execPath,
+  // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝。
+  openRunnerStderrFn,
+  prepareContinuationWorktreeFn = prepareContinuationWorktree,
+  plan,
+}) {
+  const {
+    agentId,
+    rootRunId,
+    started,
+    workspaceRoot,
+    worktreePath,
+    baseCommit,
+    deliveryCommit,
+    publicDelivery,
+    requestLanesDoc,
+    lineageLaneRole,
+    lineageIdentity,
+    backend,
+    finalCredentials,
+    worktreeProof,
+    childRunId,
+    correctable,
+    continuationPrompt,
+    runnerArgs: plannedArgs,
+    resolvedRunDir,
+  } = plan;
+  const refuse = (rejectionReason, extra = {}) => ({
+    accepted: false,
+    parentRunId,
+    continuation: true,
+    rejectionReason,
+    ...extra,
+  });
+  const _execPath = execPath ?? process.execPath;
+  const _launchRunner = launchRunnerFn ?? launchRunner;
+  const _openRunnerStderrFd = openRunnerStderrFn ?? openRunnerStderrFd;
+  const childBranch = `wao/${childRunId}`;
+  const runnerArgs = [...plannedArgs];
 
   // ---- Mutation phase: lineage claim → worktree transition → transcript → fork ----
 
@@ -1085,29 +1465,15 @@ export async function continueRun({
       runId: childRunId,
       parentRunId,
       rootRunId,
-      workspace: authorizedWorkspaceRoot,
+      workspace: workspaceRoot,
       agentId,
       ...lineageIdentity,
-      validatePriorRunId: async (finalPriorRunId) => {
-        try {
-          const recovered = await resolvePriorProviderSessionId({
-            runDir: resolvedRunDir,
-            priorRunId: finalPriorRunId,
-          });
-          if (typeof backend.canResumeWithRecoveredSessionId === "function"
-            && backend.canResumeWithRecoveredSessionId(recovered) !== true) {
-            throw new Error("recovered provider session id is not resumable by this backend");
-          }
-        } catch (error) {
-          // Collapse EVERY validation failure mode (reader refusal, hook
-          // refusal, throwing hook) to the sentinel — the closed-set refusal
-          // reason carries the semantics; the fixed-text details stay in the
-          // reader's own messages for the lanes that surface them.
-          throw new PriorProviderSessionUnresumableError();
-        }
-      },
+      validatePriorRunId: makeValidatePriorRunId({ runDir: resolvedRunDir, backend }),
     });
   } catch (error) {
+    if (error instanceof PriorResumedError) {
+      return refuse("parent_resumed");
+    }
     if (error instanceof PriorProviderSessionUnresumableError) {
       return refuse("no_provider_session");
     }
@@ -1120,9 +1486,18 @@ export async function continueRun({
   const claim = contTurn.claim;
   // D2-②b decide-once：continuation 子转录桶在此决定一次（identity 源=授权
   // 工作区根，与下方首事件事实同源），经 --transcript-dir 显式传 runner。
-  const continueIdentity = identifyProjectFromCwd(authorizedWorkspaceRoot, productionProjectIo());
+  const continueIdentity = identifyProjectFromCwd(plan.workspaceRoot, productionProjectIo());
   const continueWrite = resolveRunDirForWrite(resolvedRunDir, continueIdentity);
   runnerArgs.push("--transcript-dir", continueWrite.transcriptDir);
+  // 第 165 批：转录目录参数落定后的终检——预检用的是目录长度上界，真实值仍要
+  // 复核（超限时释放刚认领的槽，不留下"有槽、没子运行"）。
+  {
+    const finalArgvLen = runnerArgs.reduce((sum, arg) => sum + String(arg).length + 1, 0);
+    if (finalArgvLen > ARGV_MAX_TOTAL) {
+      await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
+      throw new Error(`runner argv too long after transcript-dir (${finalArgvLen} > ${ARGV_MAX_TOTAL}); reduce delivery size`);
+    }
+  }
   const transcriptPath = transcriptPathFor(continueWrite.transcriptDir, childRunId);
 
   // 14. Worktree transition: re-pin the retained worktree to base on the CHILD
@@ -1147,12 +1522,15 @@ export async function continueRun({
   try {
     await transcript.append("run.background_submitted", {
       background: true,
-      cwd: authorizedWorkspaceRoot,
+      cwd: workspaceRoot,
       scorecardConfigured: false,
       deliveryRequested: true,
       continuation: true,
       parentRunId,
       rootRunId,
+      // 第 165 批（TD-394）：子运行自己的在途纠偏通道事实（按后端能力推导）——
+      // run_correct 与本运行 resume 都从首事件读它。
+      ...(correctable ? { correctable: true } : {}),
       // 终审 F1（sol）：续接子 run 的首事件同款落档桶归属事实——与
       // dispatch/runManager 同一构造器（口径不分叉）。
       project: projectFactForWrite(continueIdentity, continueWrite),
@@ -1178,7 +1556,7 @@ export async function continueRun({
       args: runnerArgs,
       env: runnerEnv,
       cwd: process.cwd(),
-      prompt,
+      prompt: continuationPrompt,
       stderrPath: runnerStderrPath(resolvedRunDir, childRunId),
       runId: childRunId,
       timeoutMs: promptHandoffTimeoutMs ?? PROMPT_HANDOFF_TIMEOUT_MS,

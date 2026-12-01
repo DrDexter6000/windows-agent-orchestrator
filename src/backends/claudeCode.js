@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -204,6 +204,11 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // executed the turn.
   supportsInFlightCorrection = true;
 
+  // 第 165 批（TD-394）：`--replay-user-messages` 会让 CLI 对每条从 stdin 收下的
+  // user 消息回显一次（isReplay:true）。控制面据此确认纠偏已被吸收，而不是按
+  // "每条纠偏多一个 result" 猜收口（claude 会把纠偏并进当前轮，只出一个 result）。
+  acknowledgesCorrections = true;
+
   // 用量计量范围（TD-333，决定 0114 §3）：stream-json 的 result 帧 usage 是
   // 本次 CLI 调用自己的合计（每次 run 一个进程，resume 也另起进程），不含
   // 更早的 WAO run——本运行范围。input_tokens 与 cache_read_input_tokens /
@@ -263,10 +268,20 @@ export class ClaudeCodeBackend extends ProcessBackend {
       // M12-16: claude stream-json user-message wire format. ONE whole line per
       // turn, fed to the child stdin. Used for BOTH the initial prompt and
       // every queued correction on a correctable run (the SAME live process).
-      encodeUserMessage: (text) => JSON.stringify({
-        type: "user",
-        message: { role: "user", content: [{ type: "text", text: text }] },
-      }),
+      // 第 165 批（TD-394）：每条帧带 WAO 生成的 uuid；claude 在
+      // --replay-user-messages 回显里原样带回它，控制面按 uuid 对账纠偏确认。
+      // 返回 {line, uuid}，由 ProcessBackend 统一拆装（初始提示与纠偏同一条编码器）。
+      encodeUserMessage: (text) => {
+        const uuid = randomUUID();
+        return {
+          uuid,
+          line: JSON.stringify({
+            type: "user",
+            uuid,
+            message: { role: "user", content: [{ type: "text", text: text }] },
+          }),
+        };
+      },
       buildArgs: (agent, task) => {
         const args = [];
         // M12-16: a correctable run feeds its prompt (and later corrections) to
@@ -276,6 +291,9 @@ export class ClaudeCodeBackend extends ProcessBackend {
         // the prompt on the command line.
         if (task.correctable) {
           args.push("-p", "--input-format", "stream-json");
+          // 第 165 批（TD-394）：让 CLI 回显每条 stdin user 消息（isReplay:true），
+          // 控制面用回显确认纠偏被吸收后再收口。
+          args.push("--replay-user-messages");
         } else {
           args.push("-p");
         }

@@ -471,6 +471,70 @@ test("M12-16-S9: correctRun is purely additive — run state is unchanged (no au
 // done-vs-correction race). deliver=false models a closed stdin (sendCorrection
 // refuses stdin_closed). No isAlive/session/messages → _verifyStopQuietIfCapable
 // returns early (no stop probe), keeping the fake minimal.
+// 第 165 批（TD-394）的假 provider：done 之后不关 stdin、不自己退出。确认型后端
+// （claude-code --replay-user-messages）对每条 stdin user 消息回显一次，并原样带回
+// stdin 帧上的 WAO uuid；这里按真实观察到的几种时序产出回显与 result：
+//   merged    —— 纠偏并进当前轮：回显在唯一 result 之前，只有一个 done；
+//   separated —— 另起一轮：回显在第一个 result 之后，后面再跟一个 result；
+//   可注入的噪声回显 / 首条回显缺失 / 重复回显 / 不回显直接退出。
+function makeAckHandle({
+  separated = false, ticks = 1, promptAck = true, extraReplay = false,
+  duplicateAck = false, omitCorrectionAck = false, omitDone = false, ackThenExit = false, exitCode = null,
+} = {}) {
+  const sent = [];
+  let secondResultSeen = false;
+  const handle = {
+    backend: "process",
+    backendSessionId: "proc_fake",
+    redact: (value) => value,
+    abort: async () => {},
+    exitCode: () => exitCode,
+    sendCorrection: async (text) => {
+      const uuid = `wao-corr-${sent.length + 1}`;
+      sent.push({ text, uuid });
+      return { ok: true, uuid };
+    },
+    events: async function* (_signal, opts = {}) {
+      const tick = opts.onPollTick;
+      // 首条任务提示的回显（uuid 不认识，Run 按集合对账时直接忽略）。
+      if (promptAck) yield { kind: "correction_acknowledged", uuid: "prompt-uuid" };
+      // 运行时自己的无关回显（后台任务完成通知等）：uuid 不认识，不得推进收口。
+      if (extraReplay) yield { kind: "correction_acknowledged", uuid: "unrelated-noise-uuid" };
+      yield { kind: "message", role: "assistant", parts: [{ type: "text", text: "working" }] };
+      for (let i = 0; i < ticks; i += 1) {
+        if (typeof tick === "function") { try { await tick(); } catch { /* best-effort */ } }
+        await new Promise((r) => setTimeout(r, opts.pollInterval ?? 10));
+      }
+      if (ackThenExit) {
+        // 首轮 result 已出，纠偏回显也到了；进程退出，但没有第二个 result。
+        yield { kind: "done", reason: "completed" };
+        yield { kind: "correction_acknowledged", uuid: sent.at(-1)?.uuid ?? "missing-correction-uuid" };
+        return;
+      }
+      if (omitCorrectionAck) {
+        // 已写出纠偏，但进程直接退出、没有回显：运行必须按失败收口。
+        // omitDone=true 模拟还没等到任何 result 就退出。
+        if (!omitDone) yield { kind: "done", reason: "completed" };
+        return;
+      }
+      if (!separated) {
+        // 并进当前轮：先回显（可重复），再唯一一个 result。
+        const uuid = sent.at(-1)?.uuid ?? "missing-correction-uuid";
+        yield { kind: "correction_acknowledged", uuid };
+        if (duplicateAck) yield { kind: "correction_acknowledged", uuid };
+        yield { kind: "done", reason: "completed" };
+        return;
+      }
+      // 另起一轮：第一个 result 之后回显，再等第二个 result。
+      yield { kind: "done", reason: "completed" };
+      yield { kind: "correction_acknowledged", uuid: sent.at(-1)?.uuid ?? "missing-correction-uuid" };
+      secondResultSeen = true;
+      yield { kind: "done", reason: "completed" };
+    },
+  };
+  return { handle, sent, secondResultSeen: () => secondResultSeen };
+}
+
 function makeFakeHandle({ ticks = 5, deliver = true, pollBeforeDone = true, betweenTicks = null } = {}) {
   const sent = [];
   const handle = {
@@ -499,7 +563,7 @@ function makeFakeHandle({ ticks = 5, deliver = true, pollBeforeDone = true, betw
   return { handle, sent };
 }
 
-function makeRun({ dir, transcript, handle, correctable = true }) {
+function makeRun({ dir, transcript, handle, correctable = true, acknowledgesCorrections = false }) {
   return new Run({
     runId: RUN_ID,
     agentId: AGENT_ID,
@@ -514,6 +578,7 @@ function makeRun({ dir, transcript, handle, correctable = true }) {
     onRemove: () => {},
     effectiveCwd: dir,
     correctable,
+    acknowledgesCorrections,
   });
 }
 
@@ -543,23 +608,21 @@ test("M12-16-R1: externally-queued corrections are delivered exactly once, in or
   }
 });
 
-test("M12-16-R2: provider-done beats the correction → NOT delivered (queued≠delivered), then rejected terminal_race (no stranded request)", async () => {
+test("M12-16-R2 (第 165 批): a correction absorbed into the CURRENT turn (ack before the single result) closes at that done", async () => {
   const dir = await makeDir();
   try {
     const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
     await correctRun({ runId: RUN_ID, correctionId: "c1", prompt: "secret-body", runDir: dir, authorizedWorkspaceRoot: dir });
 
-    // pollBeforeDone=false: the provider emits done with NO poll tick in between,
-    // so the queued correction is never claimed during the run.
-    const { handle, sent } = makeFakeHandle({ pollBeforeDone: false });
-    const run = makeRun({ dir, transcript: t, handle });
+    // claude 把纠偏并进当前轮：回显在唯一一个 result 之前，只有一个 done。
+    const { handle, sent } = makeAckHandle({ separated: false });
+    const run = makeRun({ dir, transcript: t, handle, acknowledgesCorrections: true });
     const result = await run.waitForCompletion({ pollInterval: 10 });
 
-    assert.equal(result.completed, true, "run still completes normally — correction is purely additive");
-    assert.equal(sent.length, 0, "queued correction must NOT be delivered when done wins the race");
+    assert.equal(result.completed, true, "run completes normally — correction is additive");
+    assert.deepEqual(sent.map((s) => s.text), ["secret-body"], "queued correction is delivered during the turn");
     const proj = projectCorrections(await readTranscript(filePath), RUN_ID);
-    assert.equal(proj.get("c1").status, "rejected");
-    assert.equal(proj.get("c1").reason, "terminal_race");
+    assert.equal(proj.get("c1").status, "delivered", "delivered, not terminal_race");
     // The no-leak guarantee is about SAFE QUERY SURFACES, not the transcript file
     // (the transcript is the durable queue and carries the bounded prompt, same
     // trust level as prompt.sent). projectCorrectionStatus is a safe surface: it
@@ -572,29 +635,145 @@ test("M12-16-R2: provider-done beats the correction → NOT delivered (queued≠
   }
 });
 
-test("M12-16-R3: a correction appended mid-run (cross-process) is delivered; one stranded when done fires is rejected, delivered left alone", async () => {
+test("M12-16-R3 (第 165 批): a correction that starts its OWN turn (ack after the first result) waits for the second result", async () => {
   const dir = await makeDir();
   try {
     const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
     // c1 is queued BEFORE the run starts — it gets drained on the first tick.
     await correctRun({ runId: RUN_ID, correctionId: "c1", prompt: "pa", runDir: dir, authorizedWorkspaceRoot: dir });
 
-    // ticks=1: exactly one poll cycle. betweenTicks appends c2 AFTER c1 was
-    // claimed+delivered but BEFORE the next tick — then done fires, so c2 is
-    // never claimed during the run. This models a real cross-process append.
-    const { handle, sent } = makeFakeHandle({
-      ticks: 1,
-      betweenTicks: () => correctRun({ runId: RUN_ID, correctionId: "c2", prompt: "pb", runDir: dir, authorizedWorkspaceRoot: dir }),
-    });
-    const run = makeRun({ dir, transcript: t, handle });
+    // 另起一轮：第一个 result 之后回显，再跟一个 result。收口必须等到第二个。
+    const { handle, sent, secondResultSeen } = makeAckHandle({ separated: true });
+    const run = makeRun({ dir, transcript: t, handle, acknowledgesCorrections: true });
     const result = await run.waitForCompletion({ pollInterval: 10 });
 
     assert.equal(result.completed, true);
-    assert.deepEqual(sent, ["pa"], "only the pre-queued correction was delivered this run");
+    assert.equal(secondResultSeen(), true, "确认回显在第一个 result 之后，等到了第二个 result");
+    assert.deepEqual(sent.map((s) => s.text), ["pa"], "the correction is delivered exactly once");
     const proj = projectCorrections(await readTranscript(filePath), RUN_ID);
-    assert.equal(proj.get("c1").status, "delivered", "delivered correction is never re-rejected");
-    assert.equal(proj.get("c2").status, "rejected", "stranded request is rejected at terminal cleanup");
-    assert.equal(proj.get("c2").reason, "terminal_race");
+    assert.equal(proj.get("c1").status, "delivered");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M12-16-R3c (第 165 批): a backend that does NOT acknowledge corrections (kimi-web style) closes at the first done", async () => {
+  const dir = await makeDir();
+  try {
+    const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
+    await correctRun({ runId: RUN_ID, correctionId: "c1", prompt: "pa", runDir: dir, authorizedWorkspaceRoot: dir });
+    let secondResultRequested = false;
+    const handle = {
+      backend: "process", backendSessionId: "proc_fake", redact: (v) => v,
+      abort: async () => {},
+      sendCorrection: async () => ({ ok: true }),
+      events: async function* (_signal, opts = {}) {
+        const tick = opts.onPollTick;
+        yield { kind: "message", role: "assistant", parts: [{ type: "text", text: "working" }] };
+        if (typeof tick === "function") await tick(); // delivers the queued correction
+        yield { kind: "done", reason: "completed" };
+        // 若控制面在第一个 done 后还继续消费，这里会被请求；不声明确认能力的
+        // 后端（kimi 在内部结算完才给 done）必须已经收口。
+        secondResultRequested = true;
+        yield { kind: "done", reason: "completed" };
+      },
+    };
+    const run = makeRun({ dir, transcript: t, handle, acknowledgesCorrections: false });
+    const result = await run.waitForCompletion({ pollInterval: 10 });
+    assert.equal(result.completed, true);
+    assert.equal(secondResultRequested, false, "closed at the first done — no ack capability means no waiting");
+    const proj = projectCorrections(await readTranscript(filePath), RUN_ID);
+    assert.equal(proj.get("c1").status, "delivered");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M12-16-R3d (第 165 批): unrelated replays, a missing prompt echo, and duplicate echoes never mis-close or hang the run", async () => {
+  for (const variant of [
+    // 无关回显若被当成确认，会在第一个 result 就收口（漏掉第二轮）——必须等第二个。
+    { name: "unrelated isReplay noise", opts: { separated: true, extraReplay: true }, second: true },
+    { name: "missing initial prompt echo", opts: { promptAck: false }, second: false },
+    { name: "duplicate correction echo", opts: { duplicateAck: true }, second: false },
+  ]) {
+    const dir = await makeDir();
+    try {
+      const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
+      await correctRun({ runId: RUN_ID, correctionId: "c1", prompt: "pa", runDir: dir, authorizedWorkspaceRoot: dir });
+      const { handle, sent, secondResultSeen } = makeAckHandle({ separated: false, ...variant.opts });
+      const run = makeRun({ dir, transcript: t, handle, acknowledgesCorrections: true });
+      const result = await run.waitForCompletion({ pollInterval: 10 });
+      assert.equal(result.completed, true, variant.name);
+      assert.equal(secondResultSeen(), variant.second, `${variant.name}: 收口时点`);
+      assert.deepEqual(sent.map((s) => s.text), ["pa"], variant.name);
+      assert.equal(projectCorrections(await readTranscript(filePath), RUN_ID).get("c1").status, "delivered", variant.name);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("M12-16-R3e (第 165 批): process exits while a correction is still unconfirmed → failed with exit info, correction settled as not executed", async () => {
+  for (const variant of [
+    { name: "result then exit", omitDone: false },
+    { name: "exit before any result", omitDone: true },
+    // 回显已到但第二个 result 没来：仍然 failed，纠偏按未执行结算。
+    { name: "ack arrives, no second result", ackThenExit: true },
+  ]) {
+    const dir = await makeDir();
+    try {
+      const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
+      await correctRun({ runId: RUN_ID, correctionId: "c1", prompt: "pa", runDir: dir, authorizedWorkspaceRoot: dir });
+      const { handle } = makeAckHandle({
+        omitCorrectionAck: !variant.ackThenExit,
+        omitDone: variant.omitDone,
+        ackThenExit: variant.ackThenExit === true,
+        exitCode: 7,
+      });
+      const run = makeRun({ dir, transcript: t, handle, acknowledgesCorrections: true });
+      await assert.rejects(
+        () => run.waitForCompletion({ pollInterval: 10 }),
+        /unconfirmed corrections/,
+        variant.name,
+      );
+      const events = await readTranscript(filePath);
+      assert.equal(findState(events), "failed", variant.name);
+      assert.match(events.find((e) => e.type === "run.error" && String(e.error).includes("unconfirmed"))?.error ?? "",
+        /exit code 7/);
+      assert.equal(projectCorrections(events, RUN_ID).get("c1").status, "rejected", variant.name);
+      assert.equal(projectCorrections(events, RUN_ID).get("c1").reason, "terminal_race", variant.name);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("M12-16-R3b (第 165 批): no correction → done still abort-kills the process exactly as before", async () => {
+  const dir = await makeDir();
+  try {
+    const { filePath, t } = await seedCorrectableRun(dir, { workspaceRoot: dir });
+    let aborts = 0;
+    let alive = true;
+    const handle = {
+      backend: "process",
+      backendSessionId: "proc_fake",
+      redact: (value) => value,
+      isAlive: () => alive,
+      abort: async () => { aborts += 1; alive = false; },
+      sendCorrection: async () => { throw new Error("must not be called when nothing is queued"); },
+      events: async function* () {
+        yield { kind: "message", role: "assistant", parts: [{ type: "text", text: "ok" }] };
+        yield { kind: "done", reason: "completed" };
+        // 没有纠偏：runner 应立即 break；这个挂起点若被消费说明收口被拖住了。
+        await new Promise((r) => setTimeout(r, 50));
+      },
+    };
+    const run = makeRun({ dir, transcript: t, handle });
+    const result = await run.waitForCompletion({ pollInterval: 10 });
+    assert.equal(result.completed, true);
+    assert.equal(aborts, 1, "done 后 cleanup 调了一次 abort 结束进程");
+    const events = await readTranscript(filePath);
+    assert.equal(events.some((e) => e.type.startsWith("run.correction_")), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -651,6 +830,63 @@ test("M12-16-R5: a non-correctable run never polls corrections (byte-compatible)
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("M12-16-R6 (第 165 批): claude-code correctable runs keep --session-id / --resume and the stream-json stdin wire exactly once", async () => {
+  const { ClaudeCodeBackend } = await import("../../src/backends/claudeCode.js");
+  const backend = new ClaudeCodeBackend();
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const agent = { id: "coder_hq", backend: "claude-code", cwd: process.cwd() };
+  const first = backend.buildArgs(agent, {
+    prompt: "task",
+    correctable: true,
+    sessionReuse: { mode: "run_lineage", opaqueUuid: uuid, turn: "first" },
+  });
+  assert.ok(first.includes("-p"));
+  assert.deepEqual(first.slice(first.indexOf("--input-format"), first.indexOf("--input-format") + 2), ["--input-format", "stream-json"]);
+  assert.ok(first.includes("--replay-user-messages"), "确认型后端要求 CLI 回显每条 stdin user 消息");
+  assert.deepEqual(first.slice(first.indexOf("--session-id"), first.indexOf("--session-id") + 2), ["--session-id", uuid]);
+  assert.equal(first.includes("--resume"), false);
+  const resumed = backend.buildArgs(agent, {
+    prompt: "task",
+    correctable: true,
+    sessionReuse: { mode: "run_lineage", opaqueUuid: uuid, turn: "resume" },
+  });
+  assert.deepEqual(resumed.slice(resumed.indexOf("--resume"), resumed.indexOf("--resume") + 2), ["--resume", uuid]);
+  assert.ok(resumed.includes("--replay-user-messages"));
+  assert.equal(resumed.includes("--session-id"), false);
+  // 非纠偏派发：提示词走普通 stdin，不上 stream-json 输入格式/回显开关。
+  const plain = backend.buildArgs(agent, { prompt: "task" });
+  assert.ok(plain.includes("-p"));
+  assert.equal(plain.includes("--input-format"), false);
+  assert.equal(plain.includes("--replay-user-messages"), false);
+  assert.ok(plain.includes("--no-session-persistence"));
+});
+
+test("M12-16-R7 (第 165 批): the claude parser maps uuid-bearing isReplay user echoes to correction_acknowledged", async () => {
+  const { ClaudeStreamParser } = await import("../../src/backends/parsers/claudeCode.js");
+  const parser = new ClaudeStreamParser();
+  const replay = parser.handleLine({
+    type: "user",
+    uuid: "wao-frame-uuid",
+    isReplay: true,
+    message: { role: "user", content: [{ type: "text", text: "original bytes" }] },
+  });
+  assert.deepEqual(replay, [{ kind: "correction_acknowledged", uuid: "wao-frame-uuid" }]);
+  // 无关回显（运行时自己的后台通知等）没有 WAO uuid：不产出确认事件。
+  const noise = parser.handleLine({
+    type: "user",
+    isReplay: true,
+    message: { role: "user", content: [{ type: "text", text: "task finished" }] },
+  });
+  assert.deepEqual(noise, []);
+  // tool_result 的 user 帧不是回显，照旧走证据事件。
+  const toolResult = parser.handleLine({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+  });
+  assert.equal(toolResult[0].kind, "tool_result");
+  assert.equal(toolResult.some((e) => e.kind === "correction_acknowledged"), false);
 });
 
 // =====================================================================

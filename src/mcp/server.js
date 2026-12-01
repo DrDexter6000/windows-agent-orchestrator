@@ -71,19 +71,22 @@ import {
   projectContinueOutcome,
   CONTINUE_INHERITED_DELIVERY_NOTE,
 } from "../application/runContinue.js";
-// M12-16: queued in-flight correction application service. Atomically appends a
-// run.correction_requested durable fact under workspace ownership + runId +
-// non-terminal + persisted correctable=true, with a closed-set outcome
-// (queued/pending/delivered/rejected) that NEVER echoes the prompt. Purely
-// additive transport: the detached runner drains the queue and delivers to the
-// live provider stdin; WAO never auto-stops/retries/re-scopes/accepts.
+// M12-16 / 第 165 批（TD-394）: the ONE correction entry. With an in-flight
+// channel (derived from the backend capability at dispatch and persisted on the
+// run's first event) it atomically appends a run.correction_requested durable
+// fact under workspace ownership + runId + non-terminal; without one the Lead
+// may explicitly stop-then-continue (read-only preflight before the stop). The
+// closed-set outcome NEVER echoes the prompt; WAO never auto-stops/retries/
+// re-scopes/accepts.
 import {
   correctRun,
+  correctNextStep,
   CORRECTION_OUTCOMES,
   CORRECTION_REJECTION_REASONS,
   CORRECTION_ID_PATTERN,
   CORRECTION_ID_MAX_LEN,
   CORRECTION_PROMPT_MAX_LEN,
+  STOP_REFUSAL_CODES,
 } from "../application/runCorrection.js";
 // M12-7: the continuation service gates on backend.supportsSessionReuse (a
 // capability boolean) before any mutation. The backend objects are constructed
@@ -787,27 +790,28 @@ const DISPATCH_READ_ONLY_DELIVERY_CONFLICT_TEXT =
 
 // R10-A: fixed, actionable error when a per-dispatch model override is
 // combined with a provider-session reuse dispatch (typed
-// ModelOverrideConflictError from the shared service — either shape: a
-// reusable expert or a continuable lineage root). Two turns of one
-// provider-native conversation must run one model; a turn-scoped override
-// would break the provider session contract. Closed-set reason code + fixed
-// guidance; never echoes the model id, agent id, or workspace.
+// ModelOverrideConflictError from the shared service — a reusable expert or a
+// consult lineage envelope; a delivery lineage root is no longer an opt-in, an
+// override simply turns the auto lineage off). Two turns of one provider-native
+// conversation must run one model; a turn-scoped override would break the
+// provider session contract. Closed-set reason code + fixed guidance; never
+// echoes the model id, agent id, or workspace.
 const DISPATCH_MODEL_OVERRIDE_CONFLICT_TEXT =
   "run_dispatch refused: model_override_reuse_conflict. A per-dispatch model override " +
-  "cannot be combined with provider-session reuse (a reusable expert or a continuable " +
+  "cannot be combined with provider-session reuse (a reusable expert or a consult " +
   "lineage) — a conversation resumed across turns must run one model. Drop model, or " +
   "dispatch a non-reusable agent.";
 
 // R11-1: fixed, actionable error when a per-dispatch reasoning effort
 // override is combined with a provider-session reuse dispatch (typed
-// ReasoningOverrideConflictError from the shared service — either shape).
+// ReasoningOverrideConflictError from the shared service — same shapes).
 // Same closed-set discipline as the model conflict text above: literal
 // reason code reasoning_override_reuse_conflict + fixed guidance; never
 // echoes the effort value, agent id, or workspace.
 const DISPATCH_REASONING_OVERRIDE_CONFLICT_TEXT =
   "run_dispatch refused: reasoning_override_reuse_conflict. A per-dispatch reasoning " +
   "effort override cannot be combined with provider-session reuse (a reusable expert " +
-  "or a continuable lineage) — a conversation resumed across turns must run one " +
+  "or a consult lineage) — a conversation resumed across turns must run one " +
   "reasoning effort. Drop reasoning, or dispatch a non-reusable agent.";
 
 // R7-C (C-4): fixed, actionable error when the dispatch's predicted working
@@ -822,30 +826,6 @@ const DISPATCH_REASONING_OVERRIDE_CONFLICT_TEXT =
 const DISPATCH_CWD_NOT_FOUND_TEXT =
   "run_dispatch refused: dispatch_cwd_not_found. The dispatch working directory does not " +
   "exist; pass an existing --cwd or fix the registry entry cwd (dispatch_cwd_not_found).";
-
-// 2026-10-04: continuable/correctable eligibility refusals — typed errors from
-// the shared service (ContinuableDeliveryOnlyError / ContinuableBackendUnsupported
-// Error / CorrectableBackendUnsupportedError) collapse to these fixed texts.
-// Family discipline as the precedents above: literal reason code + fixed
-// guidance; never echoes agent id, workspace, or backend name — capability
-// truth lives in backend class declarations (human-readable projection:
-// docs/surface/certification.md; a registry sessionReuse entry is a routing
-// configuration, NOT a capability proof). Context: these gates used to throw
-// untyped errors that collapsed to the opaque generic text, so a cross-project
-// session burned two dispatches discovering the cause by trial.
-const DISPATCH_CONTINUABLE_DELIVERY_ONLY_TEXT =
-  "run_dispatch refused: continuable_delivery_only. continuable roots a continuation " +
-  "lineage, which is anchored in a delivery run — add a delivery block or drop " +
-  "continuable.";
-const DISPATCH_CONTINUABLE_BACKEND_UNSUPPORTED_TEXT =
-  "run_dispatch refused: continuable_backend_unsupported. The selected seat's backend " +
-  "does not declare provider session reuse (capability columns: docs/surface/" +
-  "certification.md; registry sessionReuse is configuration, not capability). " +
-  "Dispatch a session-reuse-capable seat or drop continuable.";
-const DISPATCH_CORRECTABLE_BACKEND_UNSUPPORTED_TEXT =
-  "run_dispatch refused: correctable_backend_unsupported. The selected seat's backend " +
-  "does not declare in-flight correction (capability columns: docs/surface/" +
-  "certification.md). Dispatch a correction-capable seat or drop correctable.";
 
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
 // expectation mismatches the freshly-proven call target at dispatch time. The ONLY
@@ -1005,21 +985,10 @@ const RUN_DISPATCH_INPUT = z.object({
   expectedGitHead: z.string().regex(EXPECTED_GIT_HEAD_RE).optional(),
   expectedDirty: z.boolean().optional(),
   expectedWorkspaceRoot: z.string().min(1).max(1024).optional(),
-  // M12-7: marks this delivery as the ROOT of a continuable lineage: dispatch
-  // establishes the lineage provider session (turn:first) so a future Lead-
-  // authorized run_continue can resume the SAME provider conversation in the
-  // retained worktree. 决定 0133 三态：true = 显式开（delivery-only——服务强制，
-  // 非交付的 continuable 折成固定派发错误；做不到按具名固定文案拒绝）；false =
-  // 显式关；缺省 = 自动（带交付且条件满足才开，不满足静默关闭、派发照常，回执的
-  // continuable / continuableOff 如实回显）。
-  continuable: z.boolean().optional(),
-  // M12-16: Lead opt-in marking this run correctable — the detached runner
-  // spawns the worker with a piped stdin + stream-json input (one live process)
-  // so a future run_correct can queue a follow-up user turn to the SAME process
-  // without waiting for terminal state. Requires a backend that declares
-  // supportsInFlightCorrection; the dispatcher refuses before any side effect if
-  // the selected backend cannot. Default false = byte-compatible ordinary run.
-  correctable: z.boolean().optional(),
+  // 第 165 批（TD-394）：correctable / continuable 不再是派发输入——所有后台运行
+  // 的在途纠偏通道由后端能力推导；带交付的后台派发按决定 0133 的自动规则决定
+  // 谱系根，回执的 continuable / continuableOff 如实回显。旧调用带这两个字段时
+  // 由派发服务外的输入层（CLI 规格文件）明确拒绝；wire 不再声明它们。
   // Round 4 Bundle B: optional Lead read-only DECLARATION (advisory
   // observation, never a gate). true forces worktree isolation (TD-251 W1a:
   // non-reuse=ephemeral deferred release, reuse=persistent — decision 0057)
@@ -1262,15 +1231,15 @@ const RUN_DISPATCH_ANNOTATIONS = {
 };
 
 const RUN_DISPATCH_DESCRIPTION =
-  // 必须保留：agentId（M12-10-G 钉）；continuable/correctable 语义与
-  // never-infers 边界。参数表由 strict inputSchema 表达。
+  // 必须保留：agentId（M12-10-G 钉）；自动续修/在途纠偏语义与 never-infers
+  // 边界。参数表由 strict inputSchema 表达。
   "Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns " +
   "runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level) is this call's target — the default binding is " +
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
-  "delivery is continuable by default (backend permitting); continuable:false disables; " +
-  "correctable (correction-capable backends only) " +
-  "keeps one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
+  "A delivery run is continuable by default (backend and environment permitting; the " +
+  "receipt reports continuable / continuableOff). Runs whose backend declares in-flight " +
+  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
   "marks an image-generation task for the Owner dashboard's grouping; it does not affect " +
   "dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
 
@@ -1697,7 +1666,12 @@ const CONTINUE_CREDENTIAL_MISSING_TEXT =
 // count stays 0.
 const RUN_CONTINUE_INPUT = z.object({
   parentRunId: z.string().min(1),
-  prompt: z.string().min(1),
+  // 第 165 批（TD-394）：prompt 只写这一轮要纠正或补充的内容——会话保留原任务
+  // 与上下文，交付省略即沿用上一轮。
+  prompt: z.string().min(1).describe(
+    "Only write what this turn should correct or add; the session keeps the original task "
+    + "and context; omit delivery to inherit the previous turn's contract.",
+  ),
   // 第 135 批（决定 0130）：可省——省略时子运行继承父运行已生效的交付合同
   // （父转录 run.started 已落盘的合同事实，不从别处推断；继承的是 Lead 先前
   // 已批准的范围，不扩大 scope）。显式给出时行为完全不变。
@@ -1785,68 +1759,104 @@ const RUN_CONTINUE_DESCRIPTION =
   "closed-set, before any mutation. WAO never infers correction, scope, " +
   "verification, retry, or acceptance — the Lead reviews and decides.";
 
-// ===== run_correct (M12-16 queued in-flight correction) constants =====
+// ===== run_correct (M12-16 / 第 165 批 TD-394: the ONE correction entry) =====
 //
-// DISTINCT from run_continue (M12-7): run_continue spawns a NEW child run against
-// a TERMINAL parent; run_correct queues a follow-up user turn to a RUNNING worker
-// via stdin (one live stream-json process). WAO is a deterministic transport:
-// "queued" proves a durable append, "delivered" (visible later via run_activity)
-// proves bytes reached the provider stdin — NEITHER proves the model executed the
-// turn (queued ≠ delivered ≠ executed). WAO never auto-stops/retries/re-scopes/
-// accepts/rejects. The prompt is accepted here, persisted as the bounded queue
+// One tool, three paths:
+//   - a run with a live in-flight correction channel (derived from the backend
+//     capability at dispatch): queue a follow-up user turn to the RUNNING worker
+//     via stdin (one live stream-json process);
+//   - a run without that channel: refuse `not_correctable` and point at the one
+//     exit — stopThenContinue:true + observedSeq stops the run and continues it
+//     in ONE call (stop first only after a read-only eligibility preflight);
+//   - a terminal run: refuse `terminal_run` and point at run_continue.
+// WAO is a deterministic transport: "queued" proves a durable append,
+// "delivered" (visible later via run_activity) proves bytes reached the provider
+// stdin — NEITHER proves the model executed the turn (queued ≠ delivered ≠
+// executed). The prompt is accepted here, persisted as the bounded queue
 // payload, and NEVER returned through this safe query surface.
 
 const CORRECT_ERROR_TEXT = "run_correct failed";
 
-// run_correct input: the RUNNING correctable run to correct + a stable id + the
-// correction prompt. correctionId is 1..64 chars over the safe closed alphabet
+// run_correct input: the running run to correct + a stable id + the correction
+// prompt. correctionId is 1..64 chars over the safe closed alphabet
 // [A-Za-z0-9_-] (regex serializes to JSON Schema); prompt is 1..15000 chars
-// (bounded). runDir/registry/workspace are server-owned (never model-supplied).
+// (bounded queue payload). stopThenContinue/observedSeq are the explicit
+// stop-then-continue request (same observedSeq semantics as run_stop;
+// cross-field rule enforced in the HANDLER, not as a top-level .refine()).
+// runDir/registry/workspace are server-owned (never model-supplied).
 const RUN_CORRECT_INPUT = z.object({
   runId: z.string().min(1),
   correctionId: z.string().min(1).max(CORRECTION_ID_MAX_LEN).regex(CORRECTION_ID_PATTERN),
-  prompt: z.string().min(1).max(CORRECTION_PROMPT_MAX_LEN),
+  // 第 165 批（TD-394）：prompt 只写这一轮要纠正或补充的内容——会话保留原任务
+  // 与上下文；先停再续的续派沿用上一轮的交付合同。
+  prompt: z.string().min(1).max(CORRECTION_PROMPT_MAX_LEN).describe(
+    "Only write what this turn should correct or add; the session keeps the original task "
+    + "and context; the stop-then-continue turn inherits the previous turn's delivery contract.",
+  ),
+  stopThenContinue: z.boolean().optional(),
+  observedSeq: z.number().int().nonnegative().optional(),
   // per-call target (proved; the run must belong to it — the default binding
   // is not consulted). 第 135 批：wire 必填（schema 标 required）。
   expectedWorkspaceRoot: z.string().min(1).max(1024),
 }).strict();
 
+// The stop receipt the stop-then-continue path adds (null when it was not
+// attempted). `refusal` is a bounded closed-set code from the stop service.
+const RUN_CORRECT_STOP = z.object({
+  requested: z.literal(true),
+  verified: z.boolean(),
+  refusal: z.enum(STOP_REFUSAL_CODES).nullable(),
+}).strict();
+
 // run_correct output: one strict object with a closed-set outcome that spans the
 // queued (just-appended), pending (idempotent re-queue of an existing request),
-// delivered, and rejected variants. Rejection carries a closed-set reason. The
-// prompt, session id, workspace path, PID, provider name, and argv are NEVER
+// delivered, rejected variants, and the stop-then-continue outcomes
+// (continued = stopped AND continued; stopped_not_continued = stopped but the
+// continuation was refused afterwards). Rejection carries a closed-set reason.
+// The prompt, session id, workspace path, PID, provider name, and argv are NEVER
 // surfaced — only the safe status. `delivered` is reported when a prior call was
 // already delivered (or transitively reached delivery); the runner, not this tool,
-// performs delivery.
+// performs delivery. The 第 165 批 fields are null when not applicable.
 const RUN_CORRECT_OUTPUT = z.object({
   runId: z.string(),
   correctionId: z.string(),
   outcome: z.enum(CORRECTION_OUTCOMES),
   // null iff outcome !== "rejected".
   reason: z.enum(CORRECTION_REJECTION_REASONS).nullable(),
+  stop: RUN_CORRECT_STOP.nullable(),
+  childRunId: z.string().nullable(),
+  continueRejectionReason: z.enum(CONTINUE_REJECTION_REASONS).nullable(),
+  stopThenContinue: z.enum(["not_needed", "performed", "refused_before_stop"]).nullable(),
+  // 第 165 批：两个拒绝出口的固定下一步（not_correctable / terminal_run）。
+  nextStep: z.string().max(LEAD_ADVISORY_WIRE_MAX_LEN).optional(),
 }).strict();
 
-// run_correct appends a durable correction request to a running run's transcript
-// (the cross-process queue the detached runner drains). It is NOT read-only
-// (one bounded append), but it does NOT spawn/stop/retry the worker or change run
-// state — the run keeps running. Workspace-bound (the run must belong to the bound
-// workspace), idempotent (same correctionId is no-op), open world.
+// run_correct is NOT read-only: the in-flight path appends one bounded request;
+// the explicit stopThenContinue path STOPS the run and starts a continuation
+// child, so it is destructive and NOT idempotent (a retry with the same
+// correctionId after a successful stop-then-continue sees a terminal parent and
+// gets terminal_run — use run_continue instead). Workspace-bound, open world.
 const RUN_CORRECT_ANNOTATIONS = {
   readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
+  destructiveHint: true,
+  idempotentHint: false,
   openWorldHint: true,
 };
 
 const RUN_CORRECT_DESCRIPTION =
   // 必须保留：queued ≠ model-executed（run_activity 后见 delivered/
-  // delivery_failed）、never auto-* 边界、prompt 永不回显。
-  "Queue ONE follow-up correction turn to a RUNNING correctable worker: durable append, " +
-  "delivered to the live provider stdin. expectedWorkspaceRoot (absolute Git worktree " +
-  "top-level); the run must belong to it. Outcome " +
-  "queued/pending/delivered/rejected; queued = durably appended, NOT model-executed — " +
-  "run_activity later shows delivered/delivery_failed. WAO never auto-stops/retries/" +
-  "re-scopes/accepts; the prompt is never returned.";
+  // delivery_failed）、never auto-* 边界、prompt 永不回显；第 165 批的
+  // stopThenContinue 语义与非幂等性。
+  "Send ONE Lead-authorized correction turn to a run. With a live in-flight channel " +
+  "(backend permitting) it queues one follow-up user turn: durable append, delivered to " +
+  "the live provider stdin; queued = durably appended, NOT model-executed — run_activity " +
+  "later shows delivered/delivery_failed. Without that channel, pass stopThenContinue:true " +
+  "together with observedSeq to stop the run (only after a read-only continuation " +
+  "eligibility preflight) and continue it in the SAME call; that path is NOT idempotent — " +
+  "a same-id retry sees a terminal parent (terminal_run), use run_continue. A terminal run " +
+  "is refused with terminal_run. expectedWorkspaceRoot (absolute Git worktree top-level); " +
+  "the run must belong to it. WAO never auto-stops/retries/re-scopes/accepts; the prompt " +
+  "is never returned.";
 
 // Fixed safe text for run_status failure. Never concatenates dynamic content.
 const STATUS_ERROR_TEXT = "run_status failed";
@@ -3467,7 +3477,10 @@ const RUN_STOP_WORKSPACE_MISMATCH_TEXT =
 // reason = 为什么要停；observedSeq = run_activity 最新一条的 seq（没有条目填 0）。
 const RUN_STOP_INPUT = z.object({
   runId: z.string().min(1),
-  reason: z.string().min(STOP_REASON_MIN_LEN).max(STOP_REASON_MAX_LEN),
+  // 第 165 批：续派时这句理由会进入 worker 的提示（事实前缀）。
+  reason: z.string().min(STOP_REASON_MIN_LEN).max(STOP_REASON_MAX_LEN).describe(
+    "Why to stop (recorded in run.stop_requested). When this stop is followed by a continuation, this sentence appears in the worker's prompt.",
+  ),
   observedSeq: z.number().int().nonnegative(),
   // per-call target (proved; the run must belong to it; the default binding
   // is not consulted). 第 135 批：wire 必填。
@@ -4232,8 +4245,9 @@ export function createWaoMcpServer({
   // to the real service; workspace-bound + backend-capability-gated. Threaded
   // for transport tests.
   continueRunFn,
-  // M12-16: injectable queued in-flight correction service. Defaults to the real
-  // service; workspace-bound + correctable-gated. Threaded for transport tests.
+  // M12-16 / 第 165 批: injectable correction service. Defaults to the real
+  // service; workspace-bound, channel fact from the run's first event. The
+  // stop-then-continue path reuses the run_continue gates. Threaded for tests.
   correctRunFn,
   // M12-9: injectable advisory dispatch-contract precheck service. Defaults to
   // the real read-only service; threaded for transport tests.
@@ -4758,7 +4772,7 @@ export function createWaoMcpServer({
       outputSchema: RUN_DISPATCH_OUTPUT,
       annotations: RUN_DISPATCH_ANNOTATIONS,
     },
-    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, continuable, correctable, executionProfileId, readOnly, fresh, model, reasoning, taskType }) => {
+    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType }) => {
       // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
       // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
       try {
@@ -5154,15 +5168,9 @@ export function createWaoMcpServer({
           // profile supplies ONLY verification commands; mode/allowedPaths are the
           // Lead's inline delivery.
           ...(effectiveDelivery ? { delivery: effectiveDelivery } : {}),
-          // M12-7 / 决定 0133：continuable 三态原样透传（true 显式开 / false 显式关 /
-          // 缺省 = 服务层自动判定）。服务强制 delivery-only，忙碌的谱系槽位在
-          // 任何转录/fork 之前拒绝；这些环境性抛错折成下方固定派发错误文案。
-          ...(continuable !== undefined ? { continuable } : {}),
-          // M12-16: Lead opt-in. correctable is threaded verbatim (default false
-          // = ordinary run). The service gates on backend.supportsInFlightCorrection
-          // before any side effect; a non-capable backend refuses (zero transcript,
-          // zero fork) and collapses to the fixed dispatch error below.
-          ...(correctable ? { correctable: true } : {}),
+          // 第 165 批（TD-394）：continuable / correctable 不再是派发入参——
+          // 在途纠偏能力由服务从已构造后端的能力推导；带交付的后台派发按决定
+          // 0133 的自动规则建立谱系根（回执 continuable / continuableOff）。
           // Round 4 Bundle B: Lead read-only declaration, threaded verbatim
           // (default absent/false = ordinary dispatch, byte-compatible). The
           // service pushes --isolate --read-only to the runner so
@@ -5195,11 +5203,10 @@ export function createWaoMcpServer({
           // dispatchRun uses it ONLY to resolve reuse routing for agents that
           // declare sessionReuse; it is never echoed in the result.
           leadSession: resolveLeadSession,
-          // M12-7: a continuable root must prove the selected backend can resume
-          // provider sessions before it claims the lineage slot or forks.
-          // M12-16: a correctable run must prove the selected backend can queue an
-          // in-flight correction before it forks. Both read the declared capability.
-          // 决定 0133：缺省（自动）续修同样靠它判能力，故恒透传。
+          // M12-7: the auto lineage decision needs the selected backend's
+          // declared session-reuse capability; M12-16 / 第 165 批: the in-flight
+          // correction channel is derived from the same constructed backend.
+          // 决定 0133：带交付的后台派发回归自动判定，故恒透传。
           backendFor: resolveBackendFor,
         });
       } catch (e) {
@@ -5247,29 +5254,9 @@ export function createWaoMcpServer({
             content: [{ type: "text", text: DISPATCH_REASONING_OVERRIDE_CONFLICT_TEXT }],
           };
         }
-        // 2026-10-04: continuable/correctable eligibility — typed refusals from
-        // the shared service (capability gates throw BEFORE any transcript
-        // write / lineage claim / fork). Collapse to fixed reason-code texts;
-        // without these branches every eligibility refusal died as the opaque
-        // generic text (see the three constants above for the incident record).
-        if (e && e.name === "ContinuableDeliveryOnlyError") {
-          return {
-            isError: true,
-            content: [{ type: "text", text: DISPATCH_CONTINUABLE_DELIVERY_ONLY_TEXT }],
-          };
-        }
-        if (e && e.name === "ContinuableBackendUnsupportedError") {
-          return {
-            isError: true,
-            content: [{ type: "text", text: DISPATCH_CONTINUABLE_BACKEND_UNSUPPORTED_TEXT }],
-          };
-        }
-        if (e && e.name === "CorrectableBackendUnsupportedError") {
-          return {
-            isError: true,
-            content: [{ type: "text", text: DISPATCH_CORRECTABLE_BACKEND_UNSUPPORTED_TEXT }],
-          };
-        }
+        // 2026-10-04: continuable/correctable eligibility — 第 165 批（TD-394）
+        // 外部开关删除后这些具名拒绝不再存在（谱系做不到就静默关闭，在途纠偏
+        // 按能力推导）；旧类型只可能来自过期的注入调用方，折成通用固定文案。
         // M11-11C: reusable-expert busy — fixed actionable text. The active
         // runId / opaque session id are NEVER surfaced (contract 8).
         if (e && e.name === "ReuseBusyError") {
@@ -5917,6 +5904,86 @@ export function createWaoMcpServer({
     },
   );
 
+  /**
+   * 第 165 批（TD-394）：run_continue 的边界门——防向下派发门、本次调用的目标
+   * 证明、显式交付的 inline verification 门、车道表可用性、认证清单门。run_continue
+   * 与本工具的"先停再续"共用这一份（不复制第二套接线）；返回规范工作区根与本次
+   * 请求的车道表，拒绝一律是固定安全文案。
+   */
+  async function prepareContinueCall({ parentRunId, delivery, expectedWorkspaceRoot }) {
+    // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
+    // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
+    try {
+      assertNotNestedDispatchContext();
+    } catch (e) {
+      return { ok: false, text: String(e.message) };
+    }
+    // the continuation target comes ONLY from this call's expectedWorkspaceRoot
+    // (proved canonical Git top-level). The shared service verifies the parent
+    // run belongs to this target via verifyRunWorkspaceOwnership — the default
+    // binding is not consulted. A missing or unprovable target refuses before
+    // any mutation/fork.
+    const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+    if (target.error) return { ok: false, text: target.error };
+    const workspaceCwd = target.proof.root;
+    // M12-9 Package B: run_continue does NOT support execution profiles, so an
+    // EXPLICIT delivery must declare inline verification. 第 135 批：delivery
+    // 可省——省略时子运行继承父运行已生效的合同（其 inline verification 随
+    // 合同继承），所以这条门只对显式 delivery 生效。
+    if (delivery !== undefined
+      && !delivery?.verificationCommands
+      && !delivery?.verificationUnavailableReason) {
+      return { ok: false, text: CONTINUE_VERIFICATION_REQUIRED_TEXT };
+    }
+    // b158a 修复二：先读本次请求的车道表（恰一次）并校验可用性，再跑认证门——
+    // 门按**生效条目**（车道表四轴）裁决；表不可用时在门前就返回固定文案。同一
+    // 对象随后交给 continueService / run_correct 的续派。
+    const lanesDoc = serverLanesDoc();
+    if (lanesDoc !== null) {
+      try {
+        assertLanesMergeDocUsable(lanesDoc);
+      } catch (e) {
+        const lanesText = lanesMergeUnavailableTextOf(e);
+        if (lanesText !== null) return { ok: false, text: lanesText };
+        throw e;
+      }
+    }
+    // B4（Owner 2026-10-06 批）：认证门禁覆盖续接——"父 run 创建时已过门"只在门
+    // 恒开时成立，台账可能在中间把车道刷掉；继续启动的是新执行，按父 run 的装配
+    // （其 agentId）过同一个共享判定，不在清单即拒（零派发零 fork）。判定用本次
+    // 请求的车道表（生效条目），与 continueService / 续派同一份。
+    const parentAgentId = await (async () => {
+      try {
+        const status = await getRunStatus({ runId: parentRunId, runDir });
+        return status?.agentId ?? null;
+      } catch {
+        return null;
+      }
+    })();
+    if (parentAgentId) {
+      let failingParent;
+      try {
+        failingParent = await certGateFailingLanes([parentAgentId], lanesDoc);
+      } catch (error) {
+        const migrationText = registryMigrationRequiredTextOf(error);
+        if (migrationText !== null) return { ok: false, text: migrationText };
+        throw error;
+      }
+      if (failingParent !== null && failingParent.length > 0) {
+        return {
+          ok: false,
+          text: `run_continue refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
+            + `parent lane ${failingParent.join(", ")} has no certified/conditional record in the certification `
+            + "ledger. Continuation launches new execution and re-checks the parent assembly (decision 0046, "
+            + "Owner ruling 2026-10-06). Certify via the CLI privileged channel, then retry.",
+        };
+      }
+    }
+    // parentAgentId 解析失败（如转录不可读）：不在门上猜——continueService 自己
+    // 的父校验会处理无效父，这里不重复 fail（门只对可证明的缺席拒）。
+    return { ok: true, workspaceCwd, lanesDoc };
+  }
+
   register(
     "run_continue",
     {
@@ -5926,101 +5993,9 @@ export function createWaoMcpServer({
       annotations: RUN_CONTINUE_ANNOTATIONS,
     },
     async ({ parentRunId, prompt, delivery, expectedWorkspaceRoot }) => {
-      // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
-      // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
-      try {
-        assertNotNestedDispatchContext();
-      } catch (e) {
-        return { isError: true, content: [{ type: "text", text: String(e.message) }] };
-      }
-      // the continuation target comes ONLY from this call's
-      // expectedWorkspaceRoot (proved canonical Git top-level). The shared
-      // service verifies the parent run belongs to this target via
-      // verifyRunWorkspaceOwnership — the default binding is not consulted.
-      // A missing or unprovable target refuses before any mutation/fork.
-      let workspaceCwd;
-      {
-        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
-        if (target.error) {
-          return {
-            isError: true,
-            content: [{ type: "text", text: target.error }],
-          };
-        }
-        workspaceCwd = target.proof.root;
-      }
-
-      // M12-9 Package B: run_continue does NOT support execution profiles, so
-      // an EXPLICIT delivery must declare inline verification (commands OR
-      // unavailable reason). Enforced HERE — before the service is called —
-      // and NOT as a top-level schema .refine() (which would break this tool's
-      // inputSchema property serialization in tools/list). 第 135 批：delivery
-      // 可省——省略时子运行继承父运行已生效的合同（其 inline verification 随
-      // 合同继承），所以这条 inline-verification 门只对显式 delivery 生效。
-      // Rejecting here keeps the service call count at 0 for malformed input.
-      if (delivery !== undefined
-        && !delivery?.verificationCommands
-        && !delivery?.verificationUnavailableReason) {
-        return {
-          isError: true,
-          content: [{ type: "text", text: CONTINUE_VERIFICATION_REQUIRED_TEXT }],
-        };
-      }
-      // b158a 修复二：先读本次请求的车道表（恰一次）并校验可用性，再跑认证门——
-      // 门按**生效条目**（车道表四轴）裁决，不再拿私有原文裁决；表不可用时在门前
-      // 就返回固定 lanes_merge_unavailable 文案。同一对象随后传给 continueService。
-      const continueRequestLanesDoc = serverLanesDoc();
-      if (continueRequestLanesDoc !== null) {
-        try {
-          assertLanesMergeDocUsable(continueRequestLanesDoc);
-        } catch (e) {
-          const lanesText = lanesMergeUnavailableTextOf(e);
-          if (lanesText !== null) {
-            return { isError: true, content: [{ type: "text", text: lanesText }] };
-          }
-          throw e;
-        }
-      }
-      // B4（Owner 2026-10-06 批）：认证门禁覆盖续接——"父 run 创建时已过门"只在门
-      // 恒开时成立，台账可能在中间把车道刷掉；continue 启动的是新执行，按父 run
-      // 的装配（其 agentId）过同一个共享判定，不在清单即拒（零派发零 fork）。
-      // b158a 修复二：判定用本次请求的车道表（生效条目），与下面的 continueService
-      // 同一份——不再按私有原文四轴裁决。
-      {
-        const parentAgentId = await (async () => {
-          try {
-            const status = await getRunStatus({ runId: parentRunId, runDir });
-            return status?.agentId ?? null;
-          } catch {
-            return null;
-          }
-        })();
-        if (parentAgentId) {
-          let failingParent;
-          try {
-            failingParent = await certGateFailingLanes([parentAgentId], continueRequestLanesDoc);
-          } catch (error) {
-            const migrationText = registryMigrationRequiredTextOf(error);
-            if (migrationText !== null) {
-              return { isError: true, content: [{ type: "text", text: migrationText }] };
-            }
-            throw error;
-          }
-          if (failingParent !== null && failingParent.length > 0) {
-            return {
-              isError: true,
-              content: [{
-                type: "text",
-                text: `run_continue refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
-                  + `parent lane ${failingParent.join(", ")} has no certified/conditional record in the certification `
-                  + "ledger. Continuation launches new execution and re-checks the parent assembly (decision 0046, "
-                  + "Owner ruling 2026-10-06). Certify via the CLI privileged channel, then retry.",
-              }],
-            };
-          }
-        }
-        // parentAgentId 解析失败（如转录不可读）：不在门上猜——continueService 自己
-        // 的父校验会处理无效父，这里不重复 fail（门只对可证明的缺席拒）。
+      const prepared = await prepareContinueCall({ parentRunId, delivery, expectedWorkspaceRoot });
+      if (!prepared.ok) {
+        return { isError: true, content: [{ type: "text", text: prepared.text }] };
       }
 
       let result;
@@ -6031,8 +6006,8 @@ export function createWaoMcpServer({
           delivery,
           runDir,
           registryPath,
-          lanesMergeDoc: continueRequestLanesDoc,
-          authorizedWorkspaceRoot: workspaceCwd,
+          lanesMergeDoc: prepared.lanesDoc,
+          authorizedWorkspaceRoot: prepared.workspaceCwd,
           userEnvReader: resolveUserEnv,
           // Certification advisory (same contract as run_dispatch): registry
           // certification is evidence, never a permission gate. Server-owned —
@@ -6100,7 +6075,9 @@ export function createWaoMcpServer({
                   suffix: delivery === undefined ? CONTINUE_INHERITED_DELIVERY_NOTE : "",
                 }), continueLabel, LEAD_ADVISORY_WIRE_MAX_LEN),
               }
-            : {}),
+            : result.rejectionReason === "parent_resumed"
+              ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
+              : {}),
         });
         return {
           content: [{ type: "text", text: JSON.stringify(parsed) }],
@@ -6123,7 +6100,19 @@ export function createWaoMcpServer({
       outputSchema: RUN_CORRECT_OUTPUT,
       annotations: RUN_CORRECT_ANNOTATIONS,
     },
-    async ({ runId, correctionId, prompt, expectedWorkspaceRoot }) => {
+    async ({ runId, correctionId, prompt, expectedWorkspaceRoot, stopThenContinue, observedSeq }) => {
+      // 第 165 批（TD-394）：跨字段校验写在处理器里（不给顶层 Zod 对象加
+      // .refine()——那会破坏 tools/list 的 JSON Schema）。stopThenContinue:true
+      // 时 observedSeq 必填；单独的 observedSeq 必须是合法位置形状。
+      if (stopThenContinue !== undefined && typeof stopThenContinue !== "boolean") {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
+      if (observedSeq !== undefined && (!Number.isInteger(observedSeq) || observedSeq < 0)) {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
+      if (stopThenContinue === true && !Number.isInteger(observedSeq)) {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
       // the correction target comes ONLY from this call's
       // expectedWorkspaceRoot (proved canonical Git top-level). The shared
       // service verifies the run belongs to this target via
@@ -6143,32 +6132,81 @@ export function createWaoMcpServer({
 
       let result;
       try {
+        // 第 165 批：只有明确请求先停再续时才接上续派侧的车道表/后端/凭据接线
+        //（有在途通道时这份接线不被使用，也不该改变排队语义）。
+        const stopPath = stopThenContinue === true;
         result = await correctService({
           runId,
           correctionId,
           prompt,
           runDir,
           authorizedWorkspaceRoot: workspaceCwd,
+          stopThenContinue: stopPath,
+          observedSeq,
+          ...(stopPath ? {
+            registryPath,
+            lanesMergeDoc: serverLanesDoc(),
+            userEnvReader: resolveUserEnv,
+            globalWaitTimeout,
+            requireCertified: false,
+            backendFor: resolveBackendFor,
+            // 与 run_continue 同一份防向下派发/目标证明/车道表/认证清单接线。
+            continueOptions: {
+              prepareCall: () => prepareContinueCall({
+                parentRunId: runId,
+                delivery: undefined,
+                expectedWorkspaceRoot,
+              }),
+            },
+          } : {}),
         });
       } catch {
-        // Any environmental failure (transcript I/O, lock contention): fixed
-        // safe text. Never concatenate dynamic content; the prompt is never echoed.
+        // Any environmental failure (transcript I/O, lock contention, spawn):
+        // fixed safe text. Never concatenate dynamic content; the prompt is
+        // never echoed.
         return {
           isError: true,
           content: [{ type: "text", text: CORRECT_ERROR_TEXT }],
         };
       }
+      // 边界门拒绝带固定文案原样返回（先于输出 schema，按 isError 面呈现）。
+      if (typeof result?.boundaryText === "string" && result.boundaryText.length > 0) {
+        return { isError: true, content: [{ type: "text", text: result.boundaryText }] };
+      }
 
       // Project the closed-set outcome through the output schema in ONE try/catch.
       // Success spans queued (just appended), pending (idempotent re-queue),
-      // delivered, and rejected (closed-set reason). The prompt, session id,
+      // delivered, rejected (closed-set reason), and the 第 165 批
+      // continued / stopped_not_continued variants. The prompt, session id,
       // workspace path, PID, provider name, and argv NEVER appear in the result.
       try {
+        let nextStepSituation = null;
+        let nextStepDetail = null;
+        if (result.outcome === "rejected") {
+          if (result.reason === "terminal_run") {
+            nextStepSituation = "terminal_run";
+          } else if (result.stopThenContinue === "refused_before_stop") {
+            nextStepSituation = "refused_before_stop";
+            nextStepDetail = result.continueRejectionReason ?? null;
+          } else if (result.reason === "not_correctable" && result.stop?.refusal) {
+            nextStepSituation = "stop_refused";
+            nextStepDetail = result.stop.refusal;
+          } else if (result.reason === "not_correctable") {
+            nextStepSituation = "not_correctable";
+          }
+        }
         const parsed = RUN_CORRECT_OUTPUT.parse({
           runId: result.runId,
           correctionId: result.correctionId,
           outcome: result.outcome,
           reason: result.outcome === "rejected" ? result.reason : null,
+          stop: result.stop ?? null,
+          childRunId: result.childRunId ?? null,
+          continueRejectionReason: result.continueRejectionReason ?? null,
+          stopThenContinue: result.stopThenContinue ?? null,
+          ...(nextStepSituation !== null
+            ? { nextStep: correctNextStep("mcp", nextStepSituation, nextStepDetail) }
+            : {}),
         });
         return {
           content: [{ type: "text", text: JSON.stringify(parsed) }],
@@ -6622,6 +6660,13 @@ export function createWaoMcpServer({
               surface: "mcp",
               situation: "delivery_superseded",
               supersededByRunId: result.supersededByRunId,
+            });
+          } else if (result.resumedHint === true) {
+            // 第 165 批（final）：被崩溃重放过的运行不能续派——不给
+            // delivery_continuable（那会建议 run_continue），改说重放事实。
+            payload.nextStep = buildNextStep({
+              surface: "mcp",
+              situation: "parent_resumed",
             });
           } else if (result.continuableHint === true) {
             // 决定 0112：因收口提前返回、且服务在同一份快照上判定了"带

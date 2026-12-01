@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. delivery is continuable by default (backend permitting); continuable:false disables; correctable (correction-capable backends only) keeps one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. A delivery run is continuable by default (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -59,8 +59,6 @@ Input:
 | expectedGitHead | string | no |  |
 | expectedDirty | boolean | no |  |
 | expectedWorkspaceRoot | string | yes |  |
-| continuable | boolean | no |  |
-| correctable | boolean | no |  |
 | readOnly | boolean | no |  |
 | fresh | boolean | no |  |
 | executionProfileId | string | no |  |
@@ -104,8 +102,6 @@ Input:
 | expectedGitHead | string | no |  |
 | expectedDirty | boolean | no |  |
 | expectedWorkspaceRoot | string | no |  |
-| continuable | boolean | no |  |
-| correctable | boolean | no |  |
 | readOnly | boolean | no |  |
 | fresh | boolean | no |  |
 | executionProfileId | string | no |  |
@@ -192,7 +188,7 @@ Input:
 | name | type | required | notes |
 | --- | --- | --- | --- |
 | parentRunId | string | yes |  |
-| prompt | string | yes |  |
+| prompt | string | yes | Only write what this turn should correct or add; the session keeps the original task and context; omit delivery to inherit the previous turn's contract. |
 | delivery | object | no |  |
 | expectedWorkspaceRoot | string | yes |  |
 
@@ -207,7 +203,7 @@ Output:
 | agentId | string\|null | yes |  |
 | rootRunId | string\|null | yes |  |
 | state | string\|null | yes |  |
-| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_accepted \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
 | label | string | no |  |
 | nextStep | string | no |  |
 | inheritedChangedPaths | array<string>\|null | no |  |
@@ -220,9 +216,9 @@ Output:
 
 ## run_correct
 
-Queue ONE follow-up correction turn to a RUNNING correctable worker: durable append, delivered to the live provider stdin. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. Outcome queued/pending/delivered/rejected; queued = durably appended, NOT model-executed — run_activity later shows delivered/delivery_failed. WAO never auto-stops/retries/re-scopes/accepts; the prompt is never returned.
+Send ONE Lead-authorized correction turn to a run. With a live in-flight channel (backend permitting) it queues one follow-up user turn: durable append, delivered to the live provider stdin; queued = durably appended, NOT model-executed — run_activity later shows delivered/delivery_failed. Without that channel, pass stopThenContinue:true together with observedSeq to stop the run (only after a read-only continuation eligibility preflight) and continue it in the SAME call; that path is NOT idempotent — a same-id retry sees a terminal parent (terminal_run), use run_continue. A terminal run is refused with terminal_run. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. WAO never auto-stops/retries/re-scopes/accepts; the prompt is never returned.
 
-Annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=true, openWorldHint=true
+Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
 Input:
 
@@ -230,7 +226,9 @@ Input:
 | --- | --- | --- | --- |
 | runId | string | yes |  |
 | correctionId | string | yes |  |
-| prompt | string | yes |  |
+| prompt | string | yes | Only write what this turn should correct or add; the session keeps the original task and context; the stop-then-continue turn inherits the previous turn's delivery contract. |
+| stopThenContinue | boolean | no |  |
+| observedSeq | integer | no |  |
 | expectedWorkspaceRoot | string | yes |  |
 
 Output:
@@ -239,8 +237,13 @@ Output:
 | --- | --- | --- | --- |
 | runId | string | yes |  |
 | correctionId | string | yes |  |
-| outcome | string | yes | enum: queued \| pending \| delivered \| rejected |
+| outcome | string | yes | enum: queued \| pending \| delivered \| rejected \| continued \| stopped_not_continued |
 | reason | string\|null | yes | enum: malformed_input \| unknown_run \| workspace_mismatch \| not_correctable \| not_ready \| terminal_run \| duplicate \| already_delivered \| terminal_race \| stdin_closed \| send_failed |
+| stop | object\|null | yes |  |
+| childRunId | string\|null | yes |  |
+| continueRejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| stopThenContinue | string\|null | yes | enum: not_needed \| performed \| refused_before_stop |
+| nextStep | string | no |  |
 
 ## run_status
 
@@ -418,7 +421,7 @@ Input:
 | name | type | required | notes |
 | --- | --- | --- | --- |
 | runId | string | yes |  |
-| reason | string | yes |  |
+| reason | string | yes | Why to stop (recorded in run.stop_requested). When this stop is followed by a continuation, this sentence appears in the worker's prompt. |
 | observedSeq | integer | yes |  |
 | expectedWorkspaceRoot | string | yes |  |
 

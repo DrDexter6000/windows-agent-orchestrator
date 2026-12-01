@@ -112,6 +112,19 @@ export async function loadDeliverySpec(options) {
   // 处被拒（第 135 批起 mode 可省，包装形状通常先在 allowedPaths 上拒绝）——
   // catch-and-annotate：只在既有拒绝上追加 INNER 提示，不接受任何新输入，
   // SSOT 仍是拒绝权威。
+  //
+  // 第 165 批（TD-394）：correctable / continuable 已从派发规格删除。旧规格文件
+  // 里出现这两个字段时**明确拒绝**并给一句迁移提示——不能静默忽略：旧的
+  // continuable:false 原本是显式关闭，静默忽略会把它变成自动开启。
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    && (parsed.correctable !== undefined || parsed.continuable !== undefined)) {
+    throw new Error(
+      "--delivery-spec-file: the correctable and continuable fields were removed "
+      + "(the switch no longer exists). Every background run whose backend supports in-flight "
+      + "correction can be corrected in flight; a delivery run is continuable automatically when "
+      + "the environment permits. Remove the field and retry.",
+    );
+  }
   let validated;
   try {
     validated = prepareDeliveryRequest(parsed);
@@ -130,15 +143,6 @@ export async function loadDeliverySpec(options) {
   return {
     mode: validated.mode,
     allowedPaths: validated.allowedPaths,
-    // 决定 0114：CLI 的 `--background` + delivery spec 顶层 `continuable`
-    // 与 MCP `run_dispatch` 的顶层 continuable 同义（delivery-only 谱系根）。
-    // 决定 0133 三态：true 显式开 / 缺省交给派发服务自动判定 / 其余一律显式关——
-    // 字段只要出现、又不是布尔 true（false、"false"、null、0、"true"……），都按
-    // 关闭处理：以前这些值都等于"不建谱系"，缺省变成"自动"后不能把它们反转成开，
-    // 也不能让现有文件整份被拒。`runs continue` 共用本解析器，下游忽略该字段。
-    ...(parsed.continuable === true
-      ? { continuable: true }
-      : parsed.continuable !== undefined ? { continuable: false } : {}),
     ...(validated.verification.commands.length > 0
       ? { verificationCommands: validated.verification.commands }
       : { verificationUnavailableReason: validated.verification.unavailableReason }),
@@ -225,13 +229,11 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       readOnly: resolveReadOnlyFlag(options),
       // M9-7A: forward validated delivery request for background delivery runs.
       delivery,
-      // 决定 0114/0133：CLI 的 delivery spec 顶层 continuable 与 MCP 顶层 continuable
-      // 同义（三态：true / false / 缺省=自动）——由共享 service 建立 run_lineage 根
-      // （delivery-only 由 service 强制）。
-      ...(typeof delivery?.continuable === "boolean" ? { continuable: delivery.continuable } : {}),
+      // 第 165 批（TD-394）：continuable / correctable 不再是派发入参——在途纠偏
+      // 按后端能力推导，交付谱系根按决定 0133 的自动规则建立。
       // M12-7/0114/0133：能力门与 MCP 同源——由共享工厂构造的 backend 声明判定
-      // supportsSessionReuse 与环境条件（构造零副作用，不按名分支）；缺省（自动）
-      // 续修同样靠它，故恒透传。
+      // supportsSessionReuse 与环境条件（构造零副作用，不按名分支）；自动续修
+      // 同样靠它，故恒透传。
       backendFor: (agent) => factoryBackendFor(agent),
       // 0045 W4d：别名派发同样走 lane/role 执行，但身份注记仍是 alias。
       ...(resolvedFrom === "alias" ? { resolvedFrom: "alias" } : {}),
@@ -583,15 +585,6 @@ export async function runCommand(args, config) {
   // TD-103 Phase 3C-1: load and validate delivery spec before any side effects.
   // （已在解析块前提前加载 earlyDelivery——此处复用同一结果，不二次读盘。）
   const delivery = earlyDeliveryRef.value;
-  // 决定 0114：explicit/别名派发也可作续谱根（子运行按根钉住的车道+角色重建）。
-  // continuable 需要 background runner 建立 run_lineage 首轮；前台 CLI 走
-  // RunManager.start，没有谱系路由——具名拒绝而不是静默忽略 spec 字段。
-  if (delivery?.continuable === true && !options.background) {
-    throw new Error(
-      "continuable requires --background: a provider-session lineage root is established "
-      + "by the background dispatch service; the foreground CLI run does not create one",
-    );
-  }
   // Delivery requires --isolate; reject before spawn.
   if (delivery && !resolveIsolateFlag(options)) {
     throw new Error("delivery mode requires --isolate (persistent worktree isolation)");
@@ -732,11 +725,11 @@ export async function runCommand(args, config) {
     waitResult.reasoning = run.agent.reasoning;
   }
   // 决定 0133：前台 CLI 不能建谱系——带交付的前台派发在 JSON 里如实回显
-  // continuable:false；规格缺省（自动）时再带 continuableOff:"foreground"
-  // （显式 false 不带；显式 true 已在上方拒绝）。非交付前台派发输出不变。
+  // continuable:false 与 continuableOff:"foreground"（前台没有同一套自动判定）。
+  // 非交付前台派发输出不变。
   if (delivery && format === "json") {
     waitResult.continuable = false;
-    if (delivery.continuable === undefined) waitResult.continuableOff = CONTINUABLE_OFF_FOREGROUND;
+    waitResult.continuableOff = CONTINUABLE_OFF_FOREGROUND;
   }
   // 第 156 批：前台 JSON 同样带 laneRules（任务书的"--format json 的结果里也带"；
   // 派发时点已打到 stderr，这里是结果侧的同一份）。

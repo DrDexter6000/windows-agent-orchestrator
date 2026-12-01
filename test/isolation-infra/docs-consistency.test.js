@@ -936,8 +936,8 @@ test("派发页列出的 run_continue 拒绝原因与代码闭集 CONTINUE_REJEC
 
 test("派发页列出的 continuableOff 原因与代码闭集 CONTINUABLE_OFF_REASONS 一致", () => {
   const line = readFileSync(join(ROOT, "docs/usage/dispatch.md"), "utf8").split("\n")
-    .find((l) => l.startsWith("continuable 续谱根"));
-  assert.ok(line, "docs/usage/dispatch.md 缺 continuable 续谱根段");
+    .find((l) => l.startsWith("续谱根（delivery-only"));
+  assert.ok(line, "docs/usage/dispatch.md 缺续谱根段");
   const listed = line.match(/`continuableOff`（([^）]*)）/);
   assert.ok(listed, "派发页缺 continuableOff 原因清单");
   const codes = [...listed[1].matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1])
