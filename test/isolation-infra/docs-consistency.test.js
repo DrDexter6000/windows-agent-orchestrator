@@ -690,7 +690,7 @@ test("0065：config/lanes.json 零 seatRole 声明（席位角色维退役——
 });
 
 // docs/ssot.md §2 的四条原则与配套三条，按名字钉住：在 ssot 里，不在 AGENTS.md 里。
-const SSOT_RULE_NAMES = ["一处申明", "不重复", "一处定义，处处指针", "不留孤儿", "类别不可混放", "过程文档只追加", "活文档只写现状"];
+const SSOT_RULE_NAMES = ["一处申明", "不重复", "一处定义，处处指针", "不留孤儿", "按读法设计结构，不靠压字", "类别不可混放", "过程文档只追加", "活文档只写现状"];
 
 test("SSOT 分类标准存在：docs/ssot.md 是文档体系的权威类别定义", () => {
   // 五大类别（契约/决策/运维/过程/调研）也在这里；缺失等于文档体系无分类约束。
@@ -812,22 +812,45 @@ test("Prompt surfaces 保持薄入口与 Lead/worker 边界", () => {
   }
 });
 
-test("tier-1 四大文档保持在 byte cap 内（usage.md 帽盖整本手册）", () => {
+test("tier-1 大文档保持在 byte cap 内（使用手册改按每节预算，见下一条）", () => {
   const caps = {
-    // 帽 = 当前字节数 + 约 2%（抬帽归 Owner，ssot §4）：架构 130211 B
-    // （≈130.2KB）→ 132700；整本手册 221788 B（≈221.8KB）→ 226200；
-    // 排障 55201 B（≈55.2KB）→ 56300。2026-11-29 Owner 定架构与整本手册各抬约 2.5%（"先把两个上限各抬约 2.5%，瘦身批照原排期做"）：
-    // 架构 132700 → 136000，整本手册 226200 → 231900。
+    // 帽 = 当前字节数 + 约 2%；抬帽归 Owner（ssot §4）。
     "docs/02-architecture.md": 128000, // 2026-12-01 第 166 批瘦身后调低（原 136000，当时约 124.7 KB；留约 2.6% 余量）
     "docs/roadmap.md": 3000,          // 精简为里程碑表后 1835；全文快照在 docs/archive/roadmap-2026-10-14.md
-    "docs/usage.md": 231900,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-12-01 第 169 批临时抬到 235500，第 170 批（会审页重写）降回
     "docs/troubleshooting.md": 56300, // 125b 瘦身至 55201 B（删重复、契约段收指针），上限留约 2%
   };
   for (const [rel, cap] of Object.entries(caps)) {
-    // usage.md 的帽盖整本手册，按 readManual() 读；其余按单文件读。
-    const bytes = Buffer.byteLength(rel === "docs/usage.md" ? readManual() : read(rel), "utf8");
-    assert.ok(bytes <= cap, `${rel} 超过冻结 byte cap ${cap}（实际 ${bytes}）；先指针化/删重复，不得续堆正文`);
+    const bytes = Buffer.byteLength(read(rel), "utf8");
+    assert.ok(bytes <= cap, `${rel} 超过冻结 byte cap ${cap}（实际 ${bytes}）；先改结构（搬走、拆节、删去不再需要的），抬帽归 Owner`);
   }
+});
+
+// docs/ssot.md §2 第 5 条：使用手册按"查一次读多少"控制——每节自身正文（到它第一个
+// 子节为止）不超过预算，超了拆子节。下面具名列出的是还没拆的旧节，各页批次拆完就删
+// 掉那一行；列表只减不增：列着的节已在预算内也会红，提醒把它从列表里删掉。
+const MANUAL_SECTION_BUDGET = 6144;
+const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze([
+  "delivery | MCP `run_delivery_repackage`（model-free 重打包）",
+  "dispatch | MCP `run_dispatch`（受监督的后台派发）",
+  "host | 项目级 Workspace Activation（`mcp bind`，可选）",
+  "supervise | MCP 等待（`run_await_result`）",
+]);
+
+test("使用手册每节自身正文在预算内（ssot §2 第 5 条；超了拆子节，不压措辞）", () => {
+  const index = readManualIndex({ packageRoot: ROOT });
+  const over = [];
+  for (const page of index.pages) {
+    page.sections.forEach((s, i) => {
+      const next = page.sections[i + 1];
+      const ownEnd = next && next.level > s.level ? next.startOffset : s.endOffset;
+      const bytes = Buffer.byteLength(page.text.slice(s.startOffset, ownEnd), "utf8");
+      if (bytes > MANUAL_SECTION_BUDGET) over.push(`${page.name} | ${s.heading}`);
+    });
+  }
+  const unlisted = over.filter((name) => !MANUAL_SECTIONS_OVER_BUDGET.includes(name));
+  assert.deepEqual(unlisted, [], `这些节自身正文超过 ${MANUAL_SECTION_BUDGET} B：拆成子节（###），别压措辞`);
+  const stale = MANUAL_SECTIONS_OVER_BUDGET.filter((name) => !over.includes(name));
+  assert.deepEqual(stale, [], "这些节已在预算内（或改了名），从 MANUAL_SECTIONS_OVER_BUDGET 里删掉");
 });
 
 test("使用手册地图列出 docs/usage/ 下的每一页，列出的页都存在，每页结构合格并指回地图", () => {
@@ -1294,12 +1317,14 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
   const codesOf = (prefix) => {
     const matches = lines.filter((l) => l.startsWith(prefix));
     assert.equal(matches.length, 1, `会审页须有唯一一行以「${prefix}」开头的原因清单`);
-    // 清单项是行内出现的反引号整码（去掉括注里的 CLI/MCP 写法与字段名）。
-    return [...matches[0].matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1])
-      .filter((code) => code !== "follows");
+    // 清单行只放原因码（反引号整码，顿号分隔），释义写在清单下面——先校验整行形状，再比数组。
+    const body = matches[0].slice(prefix.length).trim();
+    assert.match(body, /^`[a-z]+(?:_[a-z]+)*`(?:、`[a-z]+(?:_[a-z]+)*`)*$/,
+      `「${prefix}」一行只能是顿号分隔的反引号原因码，释义放到清单下面`);
+    return [...body.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
   };
-  assert.deepEqual(codesOf("- 已按新会话模式启动："), [...CONSULT_NEW_SESSION_REASONS],
-    "「已按新会话模式启动」一行须与 CONSULT_NEW_SESSION_REASONS 逐项一致（多列、漏列、顺序都算）");
+  assert.deepEqual(codesOf("- 走新会话路径的原因："), [...CONSULT_NEW_SESSION_REASONS],
+    "「走新会话路径的原因」一行须与 CONSULT_NEW_SESSION_REASONS 逐项一致（多列、漏列、顺序都算）");
   assert.deepEqual(codesOf("- 没有可报告的会话关系："), [...CONSULT_NO_SESSION_REASONS],
     "「没有可报告的会话关系」一行须与 CONSULT_NO_SESSION_REASONS 逐项一致");
 });
