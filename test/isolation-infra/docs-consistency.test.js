@@ -1353,8 +1353,9 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
     if (marker) { fence = marker.chars; continue; }
     visibleLines.push(line);
   }
-  const headAt = visibleLines.findIndex((l) => /^###\s+续接上一轮的会话\s*$/.test(l));
-  assert.ok(headAt !== -1, "会审页须有可见的「### 续接上一轮的会话」节");
+  const heads = visibleLines.map((l, i) => (/^###\s+续接上一轮的会话\s*$/.test(l) ? i : -1)).filter((i) => i !== -1);
+  assert.equal(heads.length, 1, `会审页须恰好一个可见的「### 续接上一轮的会话」节（实际 ${heads.length} 个）`);
+  const headAt = heads[0];
   let endAt = headAt + 1;
   while (endAt < visibleLines.length && !/^#{1,3}\s/.test(visibleLines[endAt])) endAt++;
   const lines = visibleLines.slice(headAt + 1, endAt);
@@ -1371,6 +1372,17 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
     "「走新会话路径的原因」一行须与 CONSULT_NEW_SESSION_REASONS 逐项一致（多列、漏列、顺序都算）");
   assert.deepEqual(codesOf("- 没有可报告的会话关系："), [...CONSULT_NO_SESSION_REASONS],
     "「没有可报告的会话关系」一行须与 CONSULT_NO_SESSION_REASONS 逐项一致");
+  // 读者经 `wao manual consult "续接上一轮的会话"` 拿到的是解析器在原页上切出的节：它必须唯一
+  // 命中，且切片里含这两行可见清单（注释掉的标题会让解析器提前断节，这里一并抓住）。
+  const page = findManualPage(readManualIndex({ packageRoot: ROOT }), "consult");
+  const returned = (() => {
+    const s = resolveManualSection(page, "续接上一轮的会话");
+    return page.text.slice(s.startOffset, s.endOffset);
+  })();
+  for (const prefix of ["- 走新会话路径的原因：", "- 没有可报告的会话关系："]) {
+    const line = lines.find((l) => l.startsWith(prefix));
+    assert.ok(returned.split("\n").includes(line), `wao manual 查「续接上一轮的会话」返回的节里缺「${prefix}」那一行`);
+  }
 });
 
 test("Advisor/Auditor failure remains Lead-governed and may fall back to another lane", () => {

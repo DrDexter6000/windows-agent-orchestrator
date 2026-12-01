@@ -92,9 +92,9 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 各原因怎么处理（`resume_uncertain` 的细因看 CLI `consult show <consultId> --format json` 的 `seats[].routeReason`，组记录里也有，MCP 回执不带；`busy` 与 `parent_superseded` 没有细因）：
 
-- `busy`（**不派发**）：父轮或它的另一个跟随者已认领该席、还没收口（含已认领但转录还没出现）；回执不说占着的是谁。等一会儿照原 `follows` 重发：占位的一方收口后，父轮仍可续就续上（另一方启动失败时认领会撤回）；若得到 `parent_superseded`，再按下一条改跟。
-- `parent_superseded`（**不派发**）：父轮已被后一轮认领且那一轮已终态（即使那一代已回收退役），改 follows 那一轮——从你知道的会审记录里找认领了该席的那一场。
-- `resume_uncertain`（**不派发**）：归属或写入拿不准。存储、锁、写入与路径类细因（如槽读不出的 `slot_io_error`、`slot_store_unavailable`、`slot_lock_failed`、`slot_write_uncertain`，以及 run-dir 下共享的 `.consult-lineage` 或 `clones` 根目录是链接的 `clone_root_link`；单代克隆目录是链接只弃用那一代，新代换路径）`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
+- `busy`（**不派发**）：父轮或它的另一个跟随者已认领该席、还没收口（含已认领但转录还没出现）；回执不说占着的是谁。等一会儿保留原 `follows` 重发，`--seats` 只列返回 `busy` 的席位：占位的一方收口后，父轮仍可续就续上（另一方确认没启动时认领会撤回；转录读不出或已有启动证据时认领保留）；若得到 `parent_superseded`，再按下一条改跟。
+- `parent_superseded`（**不派发**）：父轮已被后一轮认领且那一轮已终态（即使那一代已回收退役），改 follows 那一轮——从你知道的会审记录里找认领了该席的那一场，`--seats` 同样只列受影响的席位。
+- `resume_uncertain`（**不派发**）：归属或写入拿不准。存储、锁、写入与路径类细因（如槽读不出的 `slot_io_error`、`slot_store_unavailable`、`slot_lock_failed`、`slot_write_uncertain`，以及 run-dir 下 `.consult-lineage`、`clones` 或某一代克隆目录（或其 `.git`）是链接的 `clone_root_link`，查清并移除链接后再重发）`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
 - 不派发三种的 `runState` 是 `not_dispatched`，WAO 不自动重发。
 - `dispatch_failed`：派发没成，重读也保留。
 - `resume_awaiting_confirmation`：已派发续接，后端还没确认；`consult show` 再读会更新。
