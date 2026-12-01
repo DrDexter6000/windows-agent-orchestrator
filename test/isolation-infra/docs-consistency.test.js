@@ -832,7 +832,6 @@ test("tier-1 大文档保持在 byte cap 内（使用手册改按每节预算，
 const MANUAL_SECTION_BUDGET = 6144;
 const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze({
   "host | 项目级 Workspace Activation（`mcp bind`，可选）": 10677,
-  "supervise | MCP 等待（`run_await_result`）": 8206,
 });
 
 /** 手册每个可计量单元（页首 + 每节自身正文）的名字与 LF 字节数。 */

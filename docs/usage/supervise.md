@@ -7,6 +7,19 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 本页的 MCP 工具（`run_status`、`run_activity`、`run_stop`、`run_await_result`）的参数与形状以生成层 `docs/surface/mcp-tools.md` 为准（权威源是代码，随代码再生成）；本页写完成监督需要的用法、默认值、闭集取值和边界。状态机与事件定义见 `docs/02-architecture.md`，事件表见 [transcript 格式](transcript.md)。
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 等一个运行到终态 | MCP `run_await_result`（单次 `waitMs` 0..270000，缺省 45000）；到期只回活性摘要、不停 worker，没到终态就再调一次。CLI `wao runs wait <runId>`（`--wait-ms` 30000..600000，缺省 270000） | 「MCP 等待（`run_await_result`）」 |
+| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`：默认每 30 分钟叫醒一次（退出 6，照输出的重挂命令继续等）；交付运行终态后，MCP 用 `run_delivery` 带 `waitMs` 等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
+| 等待因可数苗头提前返回 | 看摘要，需要时读 `run_activity`；继续等就把 `attentionId` 加进 `acknowledgedAttentionIds`（CLI `--ack`） | 「可数苗头（`attention`）」 |
+| 看一眼现在怎样 | MCP `run_status`；CLI `wao status <runId>` | 「MCP `run_status`（即时状态查询）」 |
+| 看它最近在干什么 | MCP `run_activity`；CLI 看最近事件用 `wao tail <runId>` | 「MCP `run_activity`（活动时间线下钻）」 |
+| 停掉它 | 先读最新状态拿 `observedSeq`，再 MCP `run_stop` 或 CLI `wao stop <runId> --observed-seq N --reason TEXT`（写明理由） | 「MCP `run_stop`（停止运行）」 |
+| 很久没动静，要不要停 | 先看提示里的生命体征与静默时长；有生命体征就别停，去留由 Lead 决定 | 「Lead 安静监督与续接」 |
+| 工具调用超时或连接断了 | 运行不受影响；用 `run_await_result(waitMs:0)` 或 `run_status` 重读一次 | 「被拒与传输中断」 |
+
 <a id="lead-quiet-supervision"></a>
 ## Lead 安静监督与续接
 
@@ -67,6 +80,8 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 MCP 面用 `run_await_result` 等待终态或 liveness 摘要，避免 busy `run_status` 轮询；`runAwaitResult.js` 自带有界等待循环（复用 `runWait.js` 的活性投影），不 shell-out CLI；只读——不追加 transcript、不改 terminal state。**长等待 = 重复调用 `run_await_result` 直到终态；交付 run 终态后用 `run_delivery` 带 `waitMs` 等收口；挂到收口用 CLI `runs wait --until-settled`（见下节）。单次窗口：MCP `waitMs` 0..270000、缺省 45000；CLI `--wait-ms` 30000..600000、缺省 270000。**
 
+### 参数与返回时机
+
 CLI `runs wait --wait-ms` 非法时退出 1：非数字（如 `abc`）在 CLI 层以固定文案 `--wait-ms must be a number` 拒绝，不回显原值、不调用服务；越界或非整数（如 `1000`、`30000.5`）由服务边界报错。不带 `--until-settled` 时按 Ctrl-C 会打印中断快照后退出 1；`--until-settled` 的 SIGINT 退出码 130 见下节。
 
 `runId` 必填；`runDir`、registry、`force`、timeout 等控制面参数是 server-owned。`afterSeq`（整数 ≥0，可选）：
@@ -76,7 +91,11 @@ CLI `runs wait --wait-ms` 非法时退出 1：非数字（如 `abc`）在 CLI �
 
 `waitMs` 是 Lead 的单次观察窗口（区间与缺省见本节开头；`waitMs:0` 是 point-in-time 读取）。窗口到期只返回 liveness（此时 `terminal:false`），不表示 worker 失败，也不会中止 worker。返回时机：run 到达终态（completed/failed/aborted/timed_out，`returnedEarly:true`）；可信、非终态快照上看到未确认的可数苗头（`observation.outcome:"attention"`、`returnedEarly:true`，见下节 attention）；或 `waitMs` 到期仍未终态（`returnedEarly:false`，附带 liveness 摘要让 Lead 决定下一步）。窗口内的新进展通过到期的 liveness=`progress` 体现。若返回 `terminal:true`，该终态事实已足够，Lead 直接进入 `run_collect`（无交付的 run 不需要再调用一次 `run_status`）。
 
+### 只认本 run 的事件
+
 状态投影与 liveness 计数都按 runId 绑定（全无信封的 legacy 快照除外，其活动计数仍按全部事件统计）：`run_await_result` 只看本 run 信封事件（初始读与每次 poll 同一过滤）——外 run 高 seq 活动行不伪造 `progress`，尾部伪造 `run.state_change` 不把等待翻成终态、也不阻断终态观察。全无信封的 legacy transcript 状态投影降级 `pending`，不可归属永不投影为终态——不 throw、不转 read_failure，窗口如实耗尽后返回非终态。CLI `runs wait` 的 Ctrl-C 中断快照同款绑定。
+
+### 返回字段
 
 安全有界输出只返回机器字段 + liveness 摘要；attention 返回另带同一份 `attention`/`summary`（摘要口径同 `run_status`，命令、assistant 文本、相对路径都脱敏截短；完整 tool input/output、绝对路径、凭据仍不出现）。字段语义：
 
@@ -88,6 +107,8 @@ CLI `runs wait --wait-ms` 非法时退出 1：非数字（如 `abc`）在 CLI �
 - `termination`：仅干净观测到终态时非空（`{ state, source, configuredMs, policySource }`），否则 `null`。`source ∈ { completion, execution_deadline, manual, provider, backend, control_plane, unknown }`：`execution_deadline` 仅当 wall-clock 截止定时器真的触发（有 bound `run.timed_out` 事实），否则 `timed_out` 态降级 `unknown`——Lead 不会误判 WAO 停了 worker；`configuredMs`/`policySource` 来自绑定的 `run.wait_policy`（缺失/冲突/畸形 → `null`/`unknown`，缺失不等于 disabled）。
 - `agentId`：envelope 盖戳的 canonical worker 身份（同 `run_status`，缺失/冲突降级 `"unknown"`）；`availableDrilldowns`：静态有界披露（`run_activity`/`run_diagnose`/`run_collect`；终态未收口时另给指向 `run_delivery` 的等待条目），不自动调用、不停止 run。
 
+### `liveness` 怎么读
+
 `liveness` 取值（从 transcript 事件流 + owner 心跳投影，不引 isAlive）：
 
 - `terminal` —— run 已到终态（completed/failed/aborted/timed_out）。
@@ -98,6 +119,8 @@ CLI `runs wait --wait-ms` 非法时退出 1：非数字（如 `abc`）在 CLI �
 `run.metrics`（token/cost tick）算作进展，但其原始 token/cost 数值绝不返回——只暴露 `lastActivityKind:"metrics"`。证据事件的闭集由 `runWait.js` 所有；`ownerLiveness.js` 只负责心跳新鲜度 SSOT，不是完整 liveness 投影 SSOT。
 
 脱敏口径同 `run_status`；`content` 的 JSON 与 `structuredContent` 语义一致。
+
+### 被拒与传输中断
 
 **归属拒绝**：`run_activity`、`run_await_result`、`run_delivery`、`run_delivery_review`（以及带 `expectedWorkspaceRoot` 的 `run_status` / `run_diagnose`）读到不能证明属于本次调用工作区（`expectedWorkspaceRoot`，省略时为缺省绑定）的运行时，返回 `<工具> refused: this run cannot be shown to belong to this call's workspace …` 固定文案：归属事实指向另一项目、子目录、非 Git、相对或已消失的路径，或缺失、重复、缺 cwd、互相冲突；只读、零写入；运行属于另一项目时，把那个项目的根作为 `expectedWorkspaceRoot` 传入再重试。不回显路径或 runId。其余 service 失败返回固定安全文案（如 `run_await_result failed`），不泄漏 zod 校验信息。
 
