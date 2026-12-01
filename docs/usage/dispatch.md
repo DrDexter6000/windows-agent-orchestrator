@@ -17,7 +17,7 @@ npm run cli -- <command> [options]
 
 脚本化消费：`npm run cli --` 的 stdout 带 npm 横幅，用 `npm run cli -s -- <command> --format json | jq`。诊断 JSON 带 `state` 与 `terminal`。读结果优先用路径无关的 projection JSON（`collect --format json`），直读转录或 raw collect 才按 kind 解析。转录事件是平铺形状：载荷字段合并进信封顶层，没有嵌套 `payload`，`run.error` 的 `error`/`phase` 也在顶层（信封与优先级见[架构](../02-architecture.md) §3.1）。
 
-kimi-web run 的 collect 同样从转录事件重建、不访问活服务（raw 条目带 `reconstructed:true, backend:"kimi-web"`，`evidenceCounts` 是真实计数）；活 run 得到截至当前已落盘的快照（cursor 失效怎么办见[结果](results.md)「续读」）。
+kimi-web run 的 collect 同样从转录事件重建、不访问活服务（raw 条目带 `reconstructed:true, backend:"kimi-web"`，backend 取自 session.created，`evidenceCounts` 是真实计数）；活 run 得到截至当前已落盘的快照（cursor 失效怎么办见[结果](results.md)「续读」）。
 
 ## 场景 1：让 agent 做一件事并等结果
 
@@ -60,7 +60,7 @@ MCP 等价：`run_dispatch` 顶层给 `"model": "<modelId>"`。除形状门外�
 - **resume 沿用**：runner 崩溃后 resume 从首条绑定的 `run.started` 的 `modelOverride` / `reasoningOverride` 同源重建，后半程仍跑派发时的值；合成与校验同 start，持久值非法就不重启 worker（fail-closed；托管 resume 此时仍可能先回 `resumed:true`，见场景 5）。resume 不接受调用方新传的覆盖。
 - **两道硬互斥**（fail-fast，零副作用）：
   1. × `--require-certified`，无条件（值与注册表相同也拒）：`model_override_certified_conflict` / `reasoning_override_certified_conflict`。认证按 provider+model 组合记录，覆盖改变了被测的执行包络。CLI 在 argv 边界早拒，`RunManager.start` 顶部作权威拒绝（前台、后台同一语义）。MCP 侧不出这两个码：传给核心的 `requireCertified` 恒为 server-owned `false`；但部署开启认证清单门禁（默认关）时，MCP 在调用 dispatcher 前先查车道资格，并拒绝任何 `model` / `reasoning` 覆盖（见 `docs/certification-runbook.md` §认证清单门禁）。
-  2. × provider-session 复用：后台派发**本次生效**的复用型专家路由（`sessionReuse: "lead_workspace"`）或会审席谱系路由，都拒，`model_override_reuse_conflict`（typed `ModelOverrideConflictError`）/ `reasoning_override_reuse_conflict`（`ReasoningOverrideConflictError`）——跨回合续用的会话必须跑同一个模型和力度。`dispatchRun` 在路由槽、转录、fork 之前拒绝；两个覆盖都合法且同时在场时先报 model（确定性顺序，`runDispatch.js` 注明）。MCP 侧给带闭集码的固定文案：去掉该覆盖，或改派不走复用的 worker。前台 `run` 与 `retry` 不走复用路由，不撞这道门。带交付的派发也不撞：覆盖只让自动续谱根不开（后台回执可为 `continuableOff: "override"`，前台恒为 `foreground`），派发照常。
+  2. × provider-session 复用：后台派发**本次生效**的复用型专家路由（`sessionReuse: "lead_workspace"`）或会审席谱系路由，都拒，`model_override_reuse_conflict`（typed `ModelOverrideConflictError`）/ `reasoning_override_reuse_conflict`（`ReasoningOverrideConflictError`）——跨回合续用的会话必须跑同一个模型和力度。`dispatchRun` 在路由槽、转录、fork 之前拒绝；两个覆盖都合法且同时在场时先报 model（确定性顺序）。MCP 侧给带码的固定文案（去掉覆盖，或改派不走复用的 worker）。前台 `run` 与 `retry` 不走复用路由，不撞这道门。带交付的派发也不撞：覆盖只让自动续谱根不开（后台回执可为 `continuableOff: "override"`，前台恒为 `foreground`），派发照常。
 - **放行**：× `--read-only` 可同用（本次没撞复用门时）；× `--delivery-spec-file`（及 MCP `delivery` 块）放行，但该 run 的认证组合声明失效。
 - **只在 `run` 与 `retry` 上**：`--model` / `--reasoning` 只存在于 `run`（含 `--background`）与 `retry`（retry 上为替换继承值，见场景 5）。
 
@@ -72,11 +72,11 @@ npm run cli -- run sol --prompt "..." --model <modelId> --reasoning xhigh
 npm run cli -- run sol --prompt "..." --background --reasoning xhigh
 ```
 
-MCP 等价：`run_dispatch` 顶层给 `"reasoning": "<effort>"`，可与 `model` 同用。其余规则同场景 1b，本节只记差别。
+MCP 等价：`run_dispatch` 顶层给 `"reasoning": "<effort>"`。其余规则同场景 1b，本节只记差别。
 
 - **只改一个字段**：注册表 reasoning 是 `{effort}`，覆盖只替换 `.effort`；与 `--model` 各改各的字段、互不干扰。有生效的力度策略时 `run.started.reasoning` 就落盘，有覆盖时另记 `reasoningOverride`。
 - **闭集值域**：`minimal / low / medium / high / xhigh / max`（`registry.js` 的 `REASONING_EFFORTS`，六值）。CLI 与核心校验对集外值（含大小写变体 `HIGH`）以固定文案拒绝、不回显；MCP `reasoning` 的 wire schema 直接序列化这个闭集（zod enum，经 `runDispatch.js` 转出，比正则更严，与核心校验器零漂移），集外值在 wire 就被挡。
-- **不设能力布尔**（设计决策）：后端只支持部分档位时，合成后的对象照常过各后端的 `validateAgentPolicy` 门被拒，拒绝时追加一句指向 `--reasoning` 的固定提示（不回显值）；提示句按在场覆盖（仅 model / 仅 reasoning / 两者）指对旗标。例：deepseek-acp 只接受 ACP 广告档位与六值的交集 low/high/max；kimi-web 本地只放行 low/high/max，型号与力度的搭配由 serve 校验（档位见生成层 `docs/surface/certification.md`）。
+- **不设能力布尔**（设计决策）：后端只支持部分档位时，合成后的对象照常过各后端的 `validateAgentPolicy` 门被拒，拒绝时追加一句指向 `--reasoning` 的固定提示（不回显值）；提示句按在场覆盖（仅 model / 仅 reasoning / 两者）指对旗标。例：deepseek-acp 只接受 ACP 广告档位与六值的交集 low/high/max；kimi-web 本地只放行 low/high/max，型号与力度的搭配由 serve 校验。
 - **合同预检不消费 `reasoning` 与 `model` 的值**：`run_dispatch` 派发前就地预检与独立的 `run_dispatch_contract_check` 是同一服务（0129），共用的输入 schema 照样校验这两个参数，但预检只看 delivery 合同、workspace 与 registry（就地预检可在调用 dispatcher 前拒绝合同级缺陷）。
 
 ## 只派已认证的车道（--require-certified）
@@ -95,10 +95,8 @@ npm run cli -- tail <runId>          # 看最后几个事件
 npm run cli -- tail <runId> --follow # 实时跟踪
 
 # 阻塞等待 run 到终态（或观察窗口到期）
-npm run cli -- runs wait <runId>                     # text 摘要；窗口区间与缺省见监督页
-npm run cli -- runs wait <runId> --wait-ms 600000
-npm run cli -- runs wait <runId> --format json       # 完整服务结果 + semanticNotes + nextStep
-npm run cli -- runs wait <runId> --until-settled     # 轮询到收口才退出（与 --wait-ms 互斥）
+npm run cli -- runs wait <runId>                 # 有界观察窗；--format json 带 semanticNotes + nextStep
+npm run cli -- runs wait <runId> --until-settled # 轮询到收口才退出（与 --wait-ms 互斥）
 ```
 
 runId 内嵌的时间戳是 UTC。
@@ -115,9 +113,9 @@ runId 内嵌的时间戳是 UTC。
 node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs --agent glm-pro --prompt-file task.md --cwd D:\proj\x -- --isolate
 ```
 
-只在三条件同时满足时重派：前一轮已终态；带零证据 marker（`completed_empty`，与 `runs diagnose` 同一投影）；worker 已证停（默认只认绑定本 run 的 `run.stop_verified`，`--allow-process-death-inference` 是显式 opt-in 的启发式，后端类别不是本 run 已退出的证据）。判定细节与选项见 `--help` 与脚本头注释。退出码：真完成（completed 且非空跑）=0，其余=1。
+只在三条件同时满足时重派：① 前一轮已终态；② 空跑——带 `completed_empty` marker，或可计数活动为 0（`activityEventCount === 0`，失败轮也算）；③ worker 已证停——终态后重读成功（`stopRereadOk`），且严格臂有绑定本 run、未被 `run.stop_unverified` 压掉的 `run.stop_verified`；或显式 opt-in 的启发式臂（`--allow-process-death-inference`）：后端属 `sessionEndsWithProcess` 类别且没有绑定的 `run.stop_unverified`。退出码：真完成（completed 且非空跑）=0，参数错误或 prompt 文件不存在=2，其余=1。
 
-脚本绝不中止或重试在飞的 run（后台分离派发 + 独立观察窗，不挂 `--wait-timeout`）；零产出不等于没在工作，观察窗内活跃就继续等。纯函数面见 `test/registry-roles/dispatchLiveness.test.js`。
+脚本绝不中止或重试在飞的 run（后台分离派发 + 独立观察窗，不挂 `--wait-timeout`）；零产出不等于没在工作，观察窗内活跃就继续等。
 
 ## 场景 3：并行跑多个 agent
 
@@ -173,8 +171,8 @@ npm run cli -- resume <runId> --wait
 
 resume 的两种姿态：
 
-- 不带 `--wait`（托管）：CLI fork 一个 detached resume runner 后立即返回；runner 持有 handle、等到终态并写 ownership 心跳，监督走 `runs status` / `runs wait`。CLI 先做廉价预检（绑定的终态判定 + 首条绑定的 `session.created` / `run.started` / `prompt.sent`，最后一项是进程重放必需），已终态或不可续接就直接打印拒绝形状（`resumed:false`）、零 fork，竞态由 runner 兜底。fork 后的失败不回传：runner 向本 run 转录追加 `run.error`（phase=resume），以转录为准，别只信 `resumed:true`。认领被拒写 `run.state_change_rejected`（`attemptedReason=resume_claimed`）；起进程后 rerun 被拒写清理事实（`run.stop_verified` / `run.stop_unverified`，`path=resume_claim_cleanup`、`detail=rerun_rejected`）。
-- 带 `--wait`（前台等待）：CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的 Node v22 一节）；要存活就用托管续跑或 `--background`。
+- 不带 `--wait`（托管）：CLI fork 一个 detached resume runner 后立即返回；runner 持有 handle、等到终态并写 ownership 心跳，监督走 `runs status` / `runs wait`。CLI 先做廉价预检（绑定的终态判定 + 首条绑定的 `session.created` / `run.started` / `prompt.sent`，最后一项是进程重放必需），已终态或不可续接就直接打印拒绝形状（`resumed:false`）、零 fork，竞态由 runner 兜底。fork 后的失败不回传：runner 向本 run 转录追加 `run.error`（phase=resume；认领冲突走下面各自的审计或清理事实），以转录为准，别只信 `resumed:true`。认领被拒写 `run.state_change_rejected`（`attemptedReason=resume_claimed`）；起进程后 rerun 被拒写清理事实（`run.stop_verified` / `run.stop_unverified`，`path=resume_claim_cleanup`、`detail=rerun_rejected`）。
+- 带 `--wait`（前台等待）：核心拒绝续跑时打印 `resumed:false`；否则 CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的 Node v22 一节）；要存活就用托管续跑或 `--background`。
 
 ## MCP `run_dispatch`（受监督的后台派发）
 
@@ -217,11 +215,11 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 派发目标只来自本次调用的 `expectedWorkspaceRoot`（本项目 Git 顶层的绝对路径，schema 必填），经 `proveWorkspace` 证明，证明不过就在副作用前拒绝。证明后的 canonical Git root 用作派发目标、后台 runner `--cwd` 与转录归属（隔离启动时 worker 的实际 cwd 是隔离树）；`expectedGitHead`/`expectedDirty` 是可选断言。MCP roots、`--workspace-root` 不参与派发目标（只作只读缺省范围）。归属核验比 cwd 规范路径、不看桶名：另一项目、子目录或非 Git cwd 派出的 run，`_unattributed`（cwd 缺失/相对/无法解析）与无归属事实的旧转录一律被拒；`_sandbox`/`_scratch` 里的有效 Git 顶层给出同一路径即可过。读面工具（collect / delivery / decide 等）用同一核验。
 
-输出（成功/拒绝同形，MCP `content` + `structuredContent`，字段见生成层）：返回的 `agentId`（转录信封盖戳的 canonical worker 身份）必须精确等于本次请求解析出的 canonical `agentId`（直接给的，或由 `lane` + `role` 解析），这是控制面对派发的身份绑定；不符（含合法但属于另一个 worker、缺失、unknown、非法值）一律折叠为固定 `run_dispatch failed`（`isError:true`、无 `structuredContent`、不泄漏返回值）。`run_dispatch` 永不返回 `"unknown"` 哨兵。不返回绝对路径、PID、prompt（`label` 里脱敏的任务标题除外）、argv 或内部错误。缺凭据、覆盖与复用冲突、复用忙、非法验证路径、cwd 不存在各有固定安全文案，其余服务失败兜底为 `run_dispatch failed`；都不拼接原始异常、stderr、路径或凭据。
+输出（成功/拒绝同形，MCP `content` + `structuredContent`，字段见生成层）：返回的 `agentId`（转录信封盖戳的 canonical worker 身份）必须精确等于本次请求解析出的 canonical `agentId`（直接给的 `agentId` 含车道别名，或由 `lane` + `role` 解析），这是控制面对派发的身份绑定；不符（含合法但属于另一个 worker、缺失、unknown、非法值）一律折叠为固定 `run_dispatch failed`（`isError:true`、无 `structuredContent`、不泄漏返回值）。`run_dispatch` 永不返回 `"unknown"` 哨兵。不返回绝对路径、PID、prompt（`label` 里脱敏的任务标题除外）、argv 或内部错误。已知失败各有固定安全文案（如缺凭据、覆盖与复用冲突、复用忙、cwd 不存在、只读与交付冲突、旧注册表待迁移），未归类的服务失败兜底为 `run_dispatch failed`；都不拼接原始异常、stderr、路径或凭据。
 
 `providerSessionRouting`（`not_used` / `first_turn_requested` / `resume_requested`）只说本次请求了什么路由，不证明 provider 会话建成或续上；是否真续上看后续 `run_status` / `run_await_result` 的传输与终态证据，WAO 也不据此自动路由、重试或停止（派生与脱敏边界见[架构](../02-architecture.md) §4.10「routing-request truth」）。
 
-CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，后台用一次性 Lead 身份，总是 `first`（CLI 没有稳定的 Lead 会话，见[架构](../02-architecture.md) §4.10「CLI 行为」）；要接上一轮请用 MCP。
+CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，后台用一次性 Lead 身份，总是 `first`（见[架构](../02-architecture.md) §4.10「CLI 行为」）；要接上一轮请用 MCP。
 
 reuse 路由对前任 run 只做 runId 绑定读取：状态与 `session.created` 都只按前任自身事件计算，尾部追加的外 run 伪造行翻不动结果（crashed 不变 resumable、在飞不变 resume、终态不被伪装成在飞而阻断派发）。前任全无信封（零绑定事件）时状态不可归属，按 busy 处理（永不并发驱动同一会话）；能从绑定事件证明 completed、却找不到绑定的 `session.created` 时走 first（认领槽位开新回合，不接无法归属的会话）。
 
@@ -239,7 +237,7 @@ WAO 不推断语义：要不要修、修多大、怎么验、重试与接受都�
 
 续派第一轮由控制面交代上一轮结局：`run_continue` 起子运行前，按父终态在 Lead 提示词前加一行事实（≤300 字）。只有赢得终态、且由 Lead 发起的那次停止写 `上一轮被 Lead 停止（理由：…）；停止已核实/未核实；`（理由取那次 `run.stop_requested.statedReason`；被拒的停止请求不参与）；其他中止来源写 `上一轮被中止（<来源闭集值>）；`；失败的写 `上一轮以失败结束（<diagnoseFailure 的 category>）；`，legacy `timed_out` 写 `上一轮以超时结束；`；正常完成不加。子运行复用父保留工作树时（判据即 `--reuse-worktree-json`）补 `本轮沿用上一轮保留的工作树。` 理由脱敏、去控制字符、压成一行、截到 200 字；只从父转录取事实。
 
-续谱作用域：复用的是这一条谱系的 provider 会话（身份推导与显式/alias 子运行重建见[架构](../02-architecture.md) §4.10；不含 Lead 会话，宿主重启仍接回原会话）。它与 `lead_workspace` expert 复用是不同 routing 模式，互斥：谱系根是 delivery-only，`lead_workspace` 是非 delivery。
+续谱作用域：复用的是这一条谱系的 provider 会话（身份推导与显式/alias 子运行重建见[架构](../02-architecture.md) §4.10；不含 Lead 会话，宿主重启仍接回原会话）。它与 `lead_workspace` 专家复用互斥：谱系只用于交付，专家复用只用于非交付。
 
 输入（strict，形状见生成层 `docs/surface/mcp-tools.md`）：`parentRunId` + `prompt` + 可选子 `delivery` + 必传 `expectedWorkspaceRoot`。父 run 不属于它即 `workspace_mismatch`（归属核验同 `run_dispatch`，`run_collect`/`decide` 也用这一份）。
 
@@ -261,7 +259,7 @@ retained-worktree 转换（幂等、崩溃安全）：worktree 重新钉到 base
 - **无通道、没给 `stopThenContinue`**：拒绝 `not_correctable`（=没有在途纠偏通道），`nextStep` 只指出 `stopThenContinue: true` + `observedSeq` 这条出口。
 - **无通道、给了 `stopThenContinue`**：一次调用按序完成，不可交换：① 只读续派预检（同 `run_continue`，父视为马上终态），不写槽、不转树、不写子转录、不起 runner，不过就拒绝且**不停**运行，回执带续派自己的拒绝理由；② 过了才 `run_stop`（`observedSeq` 照传，理由固定为"Lead 选择先停再续纠偏（correctionId <id>）"），停止被拒或未核实就到此为止——已终态被拒映射成 `terminal_run`（`nextStep` 指向 `run_continue`，不写 `performed`），其他拒绝的 `nextStep` 写"停止被拒，见 `stop.refusal`"；③ 最后走原 `run_continue` 完整复验并起子运行（`prompt` 即本次 prompt，交付省略即继承上一轮；预检后的竞争使续派被拒就如实回报"已停、未续"）。
 - **终态运行**：拒绝 `terminal_run`，`nextStep` 指向 `run_continue`。
-- **崩溃重放过的运行**：转录里有 `run.rerun` 就拒绝 `parent_resumed`；先停再续在预检阶段就拒绝、不停运行。会话归属无法确定，需要就新派一个运行。
+- **崩溃重放过的运行**：转录里有 `run.rerun` 就拒绝 `parent_resumed`；先停再续在预检阶段就拒绝、不停运行（会话归属无法确定，需要就新派）。
 
 输入：`correctionId`（1..64 `[A-Za-z0-9_-]` 幂等键）、`prompt`（1..15000 字；只写这一轮要纠正或补充的内容——会话保留原任务和上下文，先停再续的续派沿用上一轮交付合同）、`expectedWorkspaceRoot`；`stopThenContinue: true` 时 `observedSeq` 必填。CLI 等价：`wao runs correct <runId> --correction-id ID --prompt-file FILE [--stop-then-continue --observed-seq N] [--registry FILE]`，输出同一组闭集字段，`rejected`/`stopped_not_continued` 退出码 1。
 

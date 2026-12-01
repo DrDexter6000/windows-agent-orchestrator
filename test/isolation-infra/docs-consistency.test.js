@@ -3202,6 +3202,13 @@ function retryInheritBlock() {
   return rows.slice(a, b).map((r) => r.line).join("\n");
 }
 
+/** 一段文字是否指回派发页：路径整词、同目录相对链接（手册页内），或 `wao manual dispatch`。 */
+function pointsToDispatchPage(rel, para) {
+  return /(?<![\w./-])(?:\.\.\/)?(?:docs\/)?usage\/dispatch\.md(?![\w.])/.test(para)
+    || (rel.startsWith("docs/usage/") && /\]\(dispatch\.md(?:#[^)]*)?\)/.test(para))
+    || /wao manual dispatch(?![\w-])/.test(para);
+}
+
 /** 闭集码在文本里按整词出现（不要求反引号）。 */
 function mentionsCode(text, code) {
   return new RegExp(`(?<![A-Za-z0-9_])${code}(?![A-Za-z0-9_])`).test(text);
@@ -3423,8 +3430,7 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
     for (const rel of live) {
       // 别处可以为诊断提到某个码，但那一段须指回家（派发页路径整词，或 `wao manual dispatch`）。
       const copied = read(rel).split(/\n\s*\n/).filter((para) => mentionsCode(para, code)
-        && !/(?<![\w./-])(?:\.\.\/)?(?:docs\/)?usage\/dispatch\.md(?![\w.])/.test(para)
-        && !para.includes("manual dispatch"));
+        && !pointsToDispatchPage(rel, para));
       assert.deepEqual(copied, [], `${rel} 提到 ${code} 却没指回 ${home}；单次覆盖与 retry 继承只写在 ${home}`);
     }
   }
