@@ -843,11 +843,11 @@ function manualBudgetUnits() {
   const units = [];
   for (const page of readManualIndex({ packageRoot: ROOT }).pages) {
     const first = page.sections[0];
-    units.push({ name: `${page.name} | (页首)`, bytes: lfBytes(page.text.slice(page.titleStart, first ? first.startOffset : page.text.length)) });
+    units.push({ page: page.name, key: null, name: `${page.name} | (页首)`, bytes: lfBytes(page.text.slice(page.titleStart, first ? first.startOffset : page.text.length)) });
     page.sections.forEach((s, i) => {
       const next = page.sections[i + 1];
       const ownEnd = next && next.level > s.level ? next.startOffset : s.endOffset;
-      units.push({ name: `${page.name} | ${s.heading}`, bytes: lfBytes(page.text.slice(s.startOffset, ownEnd)) });
+      units.push({ page: page.name, key: s.key, name: `${page.name} | ${s.heading}`, bytes: lfBytes(page.text.slice(s.startOffset, ownEnd)) });
     });
   }
   return units;
@@ -858,6 +858,9 @@ test("使用手册每节自身正文与页首在预算内（ssot §2 第 5 条�
   for (const [name, cap] of Object.entries(MANUAL_SECTIONS_OVER_BUDGET)) {
     const hits = units.filter((u) => u.name === name);
     assert.equal(hits.length, 1, `过渡例外「${name}」须恰好对上一节（实际 ${hits.length} 节）`);
+    // 唯一性按手册查节用的 key 判（去掉标记后的节名）：同页另有同 key 的节，按节名查会歧义。
+    const sameKey = units.filter((u) => u.page === hits[0].page && u.key === hits[0].key);
+    assert.equal(sameKey.length, 1, `过渡例外「${name}」所在页有 ${sameKey.length} 节同名（按 wao manual 的节名比），查节会歧义`);
     assert.ok(hits[0].bytes > MANUAL_SECTION_BUDGET, `「${name}」已在预算内，从 MANUAL_SECTIONS_OVER_BUDGET 里删掉`);
     assert.ok(hits[0].bytes <= cap, `「${name}」${hits[0].bytes} B，超过纳入时的 ${cap} B：过渡例外只减不增，拆子节`);
   }
@@ -1326,13 +1329,35 @@ test("M11-2C-09: SKILL/PRD 保持 Advisor/Auditor conditional（非默认流水�
 test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会审页是原因与处置的家）", async () => {
   const { CONSULT_NEW_SESSION_REASONS, CONSULT_NO_SESSION_REASONS } =
     await import("../../src/application/consultLineage.js");
-  const page = findManualPage(readManualIndex({ packageRoot: ROOT }), "consult");
-  const section = resolveManualSection(page, "续接上一轮的会话");
-  // 只认读者看得见的正文：去掉围栏代码块与 HTML 注释后再找清单行。
-  const visible = page.text.slice(section.startOffset, section.endOffset)
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
-  const lines = visible.split("\n");
+  // 只认读者看得见的正文：先在整页去掉 HTML 注释与围栏（围栏判定用手册解析器同一对
+  // 函数），再在可见行里找「续接上一轮的会话」标题，取到下一个可见的同级或更高标题为止。
+  const visibleLines = [];
+  let fence = null;
+  let inComment = false;
+  for (const raw of read("docs/usage/consult.md").split("\n")) {
+    if (fence !== null) {
+      if (isPureFenceCloser(fenceMarkerOf(raw), fence)) fence = null;
+      continue;
+    }
+    let line = raw;
+    if (inComment) {
+      const close = line.indexOf("-->");
+      if (close === -1) continue;
+      line = line.slice(close + 3);
+      inComment = false;
+    }
+    line = line.replace(/<!--[\s\S]*?-->/g, "");
+    const open = line.indexOf("<!--");
+    if (open !== -1) { line = line.slice(0, open); inComment = true; }
+    const marker = fenceMarkerOf(line);
+    if (marker) { fence = marker.chars; continue; }
+    visibleLines.push(line);
+  }
+  const headAt = visibleLines.findIndex((l) => /^###\s+续接上一轮的会话\s*$/.test(l));
+  assert.ok(headAt !== -1, "会审页须有可见的「### 续接上一轮的会话」节");
+  let endAt = headAt + 1;
+  while (endAt < visibleLines.length && !/^#{1,3}\s/.test(visibleLines[endAt])) endAt++;
+  const lines = visibleLines.slice(headAt + 1, endAt);
   const codesOf = (prefix) => {
     const matches = lines.filter((l) => l.startsWith(prefix));
     assert.equal(matches.length, 1, `会审页「续接上一轮的会话」节须有唯一一行以「${prefix}」开头的原因清单（不在围栏或注释里）`);

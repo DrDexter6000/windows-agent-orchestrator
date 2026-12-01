@@ -67,7 +67,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 等待
 
-等待预算 `--wait-timeout` 默认 600000ms（范围 180000..600000，consult 自己的等待域）。预算到期只是不再等，席位照跑——`budgetExpired` 或空回执**不等于零输出**。扇出一完成，`consult run` 就在 stderr 报出 `consultId` 与各席 runId，以及可照抄的查询命令（调用时显式给过的 `--cwd` / `--run-dir` 会带进去）。
+等待预算 `--wait-timeout` 默认 600000ms（范围 180000..600000，consult 自己的等待域）。预算到期只是不再等，席位照跑——`budgetExpired` 或空回执**不等于零输出**。扇出一完成，`consult run` 就在 stderr 报出 `consultId` 与各席 runId，以及 `consult show` / `consult wait` 的参数片段（调用时显式给过的 `--cwd` / `--run-dir` 会带进去），前面加 `wao` 照抄即可。
 
 - `consult wait <consultId>`：接着等，各席到终态或窗口到期即返回（缺省 270000ms），可反复调用。
 - `consult wait <consultId> --until-settled`：等到每个已派发席位的 run 收口，收口判定同 `runs wait --until-settled`（见 `wao manual supervise "等待到收口"`）。按组记录顺序**逐席串行**：前一席收口才查下一席，任一席未收口（证明成立、报警、冲突、不可信或中断）就点名该席与 runId 并退出，后面的不再查。退出码：0 全部收口、3 事实无法收口、4 副本冲突、5 `runner_unproven`、130 中断；会审等待没有定时叫醒与 attention，没有退出 6。没有 runId 的席位（派发未成立）不等，所以全组都没派发也可能返回 0——仍要看席位结果。
@@ -90,11 +90,11 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 走新会话路径时，该席是否真的启动了，看转录里有没有它绑定的 `session.created`。几个需要说明的：`fresh_requested` 来自 `--fresh` / `fresh:true`；`no_parent_round` 是没给 follows，或该席不在那场记录里；`parent_not_last_round` 是槽里没有这个父轮的认领证据；`claude_token_mode_off` 是 claude-code 没有长期令牌；`slot_unusable` 是槽记录损坏或克隆被动过，弃档换代；`generation_retired` 是这一代已回收；`clone_unusable` 是谱系克隆证明、更新或首次建立失败：原目录保留，换代成功就在新路径新开（组记录另写 `cloneUpdateReason`），首次建不出则退回普通只读派发。
 
-各原因怎么处理（不派发三种的细因看 CLI `consult show <consultId> --format json` 的 `seats[].routeReason`，组记录里也有，MCP 回执不带）：
+各原因怎么处理（`resume_uncertain` 的细因看 CLI `consult show <consultId> --format json` 的 `seats[].routeReason`，组记录里也有，MCP 回执不带；`busy` 与 `parent_superseded` 没有细因）：
 
-- `busy`（**不派发**）：父轮或它的另一个跟随者已认领、还没收口（含已认领但转录还没出现）。忙的是父轮就等它收口再照原 `follows` 重发；忙的是另一个跟随者，等它结束后改 follows 那一场（照原 `follows` 重发会得到 `parent_superseded`）。
-- `parent_superseded`（**不派发**）：父轮已被后一轮认领（即使那一代已回收退役），改 follows 那一轮。
-- `resume_uncertain`（**不派发**）：归属或写入拿不准。存储、锁、写入与路径类细因（如槽读不出的 `slot_io_error`、`slot_store_unavailable`、`slot_lock_failed`、`slot_write_uncertain`，以及 run-dir 下 `.consult-lineage`、`clones` 或克隆目录是链接的 `clone_root_link`）`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
+- `busy`（**不派发**）：父轮或它的另一个跟随者已认领该席、还没收口（含已认领但转录还没出现）；回执不说占着的是谁。等一会儿照原 `follows` 重发：占位的一方收口后，父轮仍可续就续上（另一方启动失败时认领会撤回）；若得到 `parent_superseded`，再按下一条改跟。
+- `parent_superseded`（**不派发**）：父轮已被后一轮认领且那一轮已终态（即使那一代已回收退役），改 follows 那一轮——从你知道的会审记录里找认领了该席的那一场。
+- `resume_uncertain`（**不派发**）：归属或写入拿不准。存储、锁、写入与路径类细因（如槽读不出的 `slot_io_error`、`slot_store_unavailable`、`slot_lock_failed`、`slot_write_uncertain`，以及 run-dir 下共享的 `.consult-lineage` 或 `clones` 根目录是链接的 `clone_root_link`；单代克隆目录是链接只弃用那一代，新代换路径）`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
 - 不派发三种的 `runState` 是 `not_dispatched`，WAO 不自动重发。
 - `dispatch_failed`：派发没成，重读也保留。
 - `resume_awaiting_confirmation`：已派发续接，后端还没确认；`consult show` 再读会更新。
@@ -110,7 +110,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 名字与车道规则（决定 0134）
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一次车道规则、每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时把它换成带原因的 `rules: null`；这是 8 KiB 回执帽唯一的降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一次车道规则、每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时把它换成带原因的 `rules: null`；这是让回执贴近 8 KiB 目标的唯一降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 

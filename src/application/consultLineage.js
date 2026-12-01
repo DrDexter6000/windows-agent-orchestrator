@@ -105,7 +105,7 @@ export const CONSULT_NO_SESSION_REASONS = Object.freeze([
   "busy", "parent_superseded", "resume_uncertain", "dispatch_failed",
   "resume_awaiting_confirmation", // 已派发续接，后端尚未确认接回同一会话
   "resume_rejected",              // 后端拒绝/失败，没有确认
-  "resume_unconfirmed",           // 结束了但证明不了接回（无绑定/绑定损坏/会话不一致）
+  "resume_unconfirmed",           // 续接未获证明（可能仍在跑；无绑定/绑定损坏/会话不一致/转录读不出）
 ]);
 
 /** 回执 resumeOff.reason 的完整闭集（MCP schema 直接引用）。 */
