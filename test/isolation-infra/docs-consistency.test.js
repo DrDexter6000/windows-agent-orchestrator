@@ -2043,7 +2043,8 @@ test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字�
   for (const [rel, label] of Object.entries(M12_PROJECTIONS)) {
     const line = read(rel).split("\n").find((l) => l.includes(M12_CN));
     assert.ok(line && line.includes(M12_EN), `${rel} 投影须在同一行逐字携带中英整句`);
-    assert.ok(line.includes(label), `${rel} 投影须在整句同一行注明出处 ${label}`);
+    const at = line.indexOf(label);
+    assert.ok(at !== -1 && !/^(\.\d|\d)/.test(line.slice(at + label.length)), `${rel} 投影须在整句同一行注明出处 ${label}（节号精确为 §0）`);
   }
   const ADR = read(M12_ADR);
   assert.ok(ADR.includes(M12_CN) && ADR.includes(M12_EN), `${M12_ADR}（冻结）缺整句`);
