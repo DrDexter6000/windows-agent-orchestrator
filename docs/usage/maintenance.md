@@ -5,6 +5,17 @@ read_when: 清理历史 run 与工作树、后台运行收口、Owner 看板
 
 > [使用手册](../usage.md)
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 列出、搜索、统计历史运行 | `wao runs list`（`--project` 过滤）、`wao runs grep "<词>"`、`wao runs summary` | 「管理历史 run」 |
+| 清掉或归档旧运行 | `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 才是删除 | 「管理历史 run」 |
+| runner 死了、运行卡在非终态 | 先 `wao runs settle` 列出可结算的；再 `wao runs settle --run-id <id> --reason-file F` 干跑，确认后加 `--apply` 结算成 failed | 「管理历史 run」 |
+| 批量清掉工作树与分支 | `wao worktree reclaim --out plan.json` 出计划（只读，打印 sha256），审过后 `wao worktree reclaim --apply plan.json --expect-sha256 <hex>`（分支先进 bundle） | 「批量清退 worktree 与分支（`wao worktree reclaim`）」 |
+| 删工作树报 Permission denied | 上了锁的树 WAO 不删（确要删先 `git worktree unlock`）；Windows 文件锁留下残留时，先确认没有派发在进行、`runs list` 也没有非终态，再 `git worktree prune --expire 10.minutes` 与 `wao worktree remove .wao-worktrees/<runId>`（别用 git 的 `--force`） | 「worktree 清理失败（Permission denied）」 |
+| 打开 Owner 看板 | `wao dashboard`（复用本运行目录的常驻实例；`status` / `stop` / `restart`） | 「Owner 本地只读看板」 |
+
 ## 管理历史 run
 
 ```powershell

@@ -5,6 +5,17 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 > [使用手册](../usage.md)
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 看有哪些车道、能不能用 | `wao lanes`（一屏参考；出处加 `--evidence`）；`wao doctor` 做环境体检 | 「registry 配置详解」 |
+| 在本机启用一条车道 | `wao onboarding --agent <车道>` 预览，加 `--apply` 写进 `config/agents.json` 的 `laneOverrides`（zcode、kimi 还要本机值） | 「registry 配置详解」「本机值（覆盖里写什么）」 |
+| 旧注册表报 `registry_migration_required` | 先预览、再加 `--apply` 跑 `scripts/migration/registry-lane-overrides.mjs` | 「旧格式迁移」 |
+| deepseek 车道报目录权限错（`SetNamedSecurityInfoW failed`） | 车道默认接线已关掉 harness 的写入沙箱（`DSH_PERMISSION_MODE=danger-full-access`），通常碰不到；想保留沙箱就在 `laneOverrides.<车道>` 写 `"env": {}`，并对每个项目目录跑 harness 自带的修复脚本（它会改目录权限） | 「deepseek 车道的目录权限前提」 |
+| kimi 车道要的 serve 没在跑 | 车道写了 `serveWorkspaceDir` 时派发会自动拉起；没写就 `pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDir <工作区>` | 「拉起 worker serve」 |
+| 认证一条车道、接入新模型 | 认证操作都在认证 runbook | 「认证正文总落点（certification runbook）」 |
+
 ## registry 配置详解
 
 车道配置分两份文件：
