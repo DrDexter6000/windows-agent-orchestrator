@@ -50,7 +50,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 
 ## 只派已认证的车道（--require-certified）
 
-只派已认证车道（`--require-certified`）的完整门合同——身份四元组比对、`lastFullHealthyRunAt` 新鲜度与旧记录回落、`manualOverride:"cleared"` 的 Owner 旁路、MCP `requireCertified:false` 的差异——见 `docs/certification-runbook.md` §认证与当前就绪（单向链接；唯一权威）。
+只派已认证车道（`--require-certified`）的完整门合同见 `docs/certification-runbook.md` §认证与当前就绪（单向链接；唯一权威）。
 
 ## 场景 2：后台跑（fire-and-forget）
 

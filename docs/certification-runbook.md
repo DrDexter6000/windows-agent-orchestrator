@@ -102,6 +102,20 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 （如有）、测试断言面（按红项逐一核对）、新测试文件登记 manifest；每台机器用
 `npm run cli -- wao onboarding --agent <车道> --apply` 启用它。
 
+## DSH ACP 后端接入合同（DeepSeekAcpBackend）
+
+以下合同是 deepseek-acp backend 的接入、事件与终态事实（架构 §2.5a 只留摘要与指针）；车道组合与认证见本页「DSH 通道适用限制与能力交叉警告」与「接入新模型 / 新运行时」。
+
+`DeepSeekAcpBackend`（`src/backends/deepSeekAcp.js`）驱动上游 shipped 的 `dsh --profile acp --patch <containment> --patch <role-contract>`，经 stdio 讲 ACP（JSON-RPC 2.0、换行分隔）。
+
+- **协议面**：`initialize`/`session/new`/`session/prompt`/`session/close`（abort 加 `session/cancel`）。`session/prompt` 响应只在整轮结束到达，spawn 在握手后返回 handle；过程事实经 `session/update` 通知投影。`session/request_permission` 必须应答且受会话与终态约束：非本次绑定 sessionId 或终态已排队 → cancelled（绝不 allow）并留痕；含 `allow_once`/`allow_always` → 选中；仅 reject 类或未知 kind → 选中 reject（无 reject 可选 → cancelled）；无可选项 → cancelled。每次应答以 system message 进 transcript（system 消息不是 usable effect）。
+- **containment**：操作员安装的 `~/.wao/runtimes/dsh-acp/wao-contain.patch.yml`（依据 = `scripts/reliability/dsh-acp/wao-contain-safe.patch.yml`）在 preflight 与 spawn 双重校验；缺失或不匹配 → 拒绝派发（fail-closed）。WAO 只 detect/invoke/report；compose 层 `disabled` 是唯一真 containment，不是 OS 级沙箱。
+- **角色合同**：per-dispatch OS temp 独占目录（`wao-dsh-acp-*`）里的 `--patch` 覆盖 `system-prompt.personaPrefix`，结构化序列化（标量经 JSON 转义），无凭据、不进 transcript；backend finally/stop 清理，启动时 best-effort 清扫孤儿目录（只删本前缀，不碰 runtimes/ 与会话存储）。
+- **事件投影**：`agent_message_chunk` → assistant message；`agent_thought_chunk` → thinking；`tool_call`（`title` 即工具真名）→ tool_use，文件写类另发 write_intent，shell 类在终态发 command（退出码能提取才带）；`tool_call_update` 终态 → tool_result，write 类**关联成功**才发 file_written，`pending`/`in_progress` 不当成功；`toolCallId` 缺失/空 → 关联不可靠（架构 §2.2）：不发 write_intent/file_written，降级 tool_use 并留痕；重复 `toolCallId` 的 tool_call 拒绝覆盖待确认路径（首个关联保持）并留痕；同一 id 重复/乱序终态取首个、后续忽略并留痕（handle.anomalies）；`usage_update` 是上下文占用观察，不计入 metrics input——终局用量唯一来源是 `session/prompt` 响应 usage。未绑定 sessionId 的 update 丢弃；未知 sessionUpdate/status → fail-closed failed。
+- **终态映射**：`end_turn` → completed（无可用效应补 `completed_empty`）；`cancelled`/`refusal`/`max_tokens`/`max_turn_requests` → failed（闭集码）；未知 stopReason 与断链 → failed。
+- **tripwire（检测非阻止）**：wire 上出现 `subagent`/`subagent_fork`/`spawn_teammate` 工具调用即终态 failed——副作用可能已发生。
+- **能力与 policy**：七轴逐值见 `docs/surface/certification.md`（含 `supportsSessionReuse=true` 的 lane/delivery 范围、`supportsInFlightCorrection` 决定在途纠偏通道）。关联面事实：会话复用挂 transcript SSOT（opaqueUuid→routing 条目 runId→前任何 `session.created.backendSessionId`），resume 信封只带前任 WAO runId，ACP sessionId 由 spawn 按 runId 绑定读取器取回、in-process 送达（绝不进 argv）；关联缺失/损坏/上游拒绝一律 fail-closed，不静默新会话。`validateAgentPolicy`：model 只收 `{id, providerID}`，其余子字段拒绝；不配取 profile 缺省。model 与 reasoning effort 只在配置时于 session/new 后、prompt 前经 `session/set_config_option` 下发并核对回显（未配置项跳过），响应未确认即 fail-closed；resume 用 session/resume 的 configOptions 只读核对，不符即拒；下发与应答以 system message 转录。reasoning effort 只放行六值闭集 ∩ ACP 四档（off/low/high/max）= low/high/max，其余固定文案拒绝。
+
 ## backend 能力对照表
 
 权威投影是生成层 **`docs/surface/certification.md`**——七轴能力闭集声明、配置表达力三轴判定（`validateAgentPolicy` 行为探针派生）与每 backend 条件说明、认证台账指针都在该文件，由 `npm run gen:certification` 从 `src/registry.js` / `src/backends/factory.js` 现成 SSOT 派生，字节钉由 `test/isolation-infra/docsSurface.test.js` 与 `test/isolation-infra/docs-consistency.test.js` 守卫。此处不维护手写当前值副本；配了代码不能表达的值仍由各 backend `validateAgentPolicy` 在派发前 fail-closed 硬拒（语义见生成文件判定词）。

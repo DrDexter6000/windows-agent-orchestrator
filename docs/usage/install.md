@@ -37,7 +37,7 @@ WAO 进程式 backend（claude-code / codex / zcode / deepseek-acp）的"进程�
 
 你不需要全装，装一个就能用。不同 agent 可以用不同 backend。
 
-claude-code 车道（native OAuth 通道）的 worker 会话运行于临时隔离配置目录：用户日常 `~/.claude` 的技能/插件/设置对 WAO 派发的会话不可见（设计行为，含 `--add-dir` 逃生门）。见 `docs/troubleshooting.md` §7.12。
+claude-code 车道（native OAuth）的 worker 用临时隔离配置目录：用户 `~/.claude` 的技能/插件/设置不可见（设计行为，含 `--add-dir` 逃生门）。见 `docs/troubleshooting.md` §7.12。
 
 ### 凭据 env（credentialEnv / tokenEnv 车道需要）
 

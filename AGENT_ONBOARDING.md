@@ -45,7 +45,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 - **worker 可执行面**：**一条你能认证的车道就够**，不需要装齐。按车道形态分三类：进程 CLI 需在 PATH（claude-code 车道要 `claude`、codex 车道要 `codex`、deepseek-acp 车道要 `dsh`）；zcode 车道用桌面捆绑的 `zcode.cjs` **绝对路径**（registry `binary` 字段，不依赖 PATH）；kimi-web 车道要 kimi 2.6 或更新、本地 serve 已启动（启动/端口见 `docs/usage/lanes.md`「kimi 车道的 worker serve」）；各 runtime 怎么装见 `docs/usage/install.md`「可选的 agent runtime」
 - **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、或 DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）
 - **WAO 项目目录**：owner 会告诉你 WAO 装在哪（通常是 `D:/projects/windows-agent-orchestrator`）。**这个目录是 WAO 的源码 + 配置所在，不是被开发项目。**
-- **Claude OAuth 隔离**：claude-code worker 会话运行于 WAO 预备的独立 `CLAUDE_CONFIG_DIR` 隔离目录（承载纯净模式），用户 `~/.claude` 里的全局配置不进 worker 上下文。
+- **Claude OAuth 隔离**：claude-code worker 用独立 `CLAUDE_CONFIG_DIR`，用户 `~/.claude` 不进 worker；机制见 `docs/certification-runbook.md`，现象与处置见 `docs/troubleshooting.md` §7.12。
 
 ---
 
@@ -148,7 +148,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 > **自动化（推荐）**：`npm run cli -- wao onboarding --agent <车道 id> --apply` 生成/更新 `config/agents.json`（新格式两块）并打印 host-neutral MCP 片段。它只写本机核实过的值：
 > - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
 > - kimi 车道：没有可信的本地回环端点（`serveUrl`）时显示为未启用；onboarding 不会替你编端口。
-> - 承重环境变量（zcode 的 `ZCODE_*_PROVIDER_CONFIG_FILE`）按子进程实际会收到的环境判断：能解析到真实文件就不写 `env`；解析不到也不写占位——`wao doctor` 会如实报缺哪个变量。
+> - 承重环境变量（zcode 的 `ZCODE_*_PROVIDER_CONFIG_FILE`）：能解析到真实文件就不写 `env`，解析不到也不写占位；`wao doctor` 如实报缺哪个。配置与解析顺序见 `docs/usage/lanes.md`。
 >
 > 不带 `--agent` 裸跑 `npm run cli -- wao onboarding` 会按你当前环境打印车道矩阵与适配推荐（探测 PATH 里的 CLI 与已设置的 key；advisory 输出，不会自动选择或写配置）。已在 `laneOverrides` 里的车道不会重复写；旧格式注册表会被拒绝并给出迁移命令。探测结果只作建议——onboarding 不捏造就绪。
 

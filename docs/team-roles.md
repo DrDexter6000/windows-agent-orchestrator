@@ -86,6 +86,7 @@ Tester 的轮询反馈给 Lead，异常时 Lead 介入。同一 auditor 会话�
 - 角色合同：`config/roles/*.md`；会话复用政策：`config/roles.json`
 - 车道表：`config/lanes.json`（四轴、默认接线、认证档位）；本机差异：`config/agents.json`（gitignored，见 `docs/usage/lanes.md`）
 - 车道画像（擅长什么、成本档与成本、Owner 规则、实测分数、上下文、能否看图与视频、并发取样）：`config/lane-traits.json`；开工时 `lead_preflight` 带紧凑表，全量看 `npm run cli -- wao lanes`，证据与出处加 `--evidence`
+- 画像维护：能由画像推出的结论不另写成 Owner 规则；Owner 口头给的选车道规矩当场写进 `ownerRules`，不只留在会话记忆；Owner 原话被事实推翻时可改写或删除，动手前向 Owner 确认
 - backend 字段形状与 effort 值域：生成层 `docs/surface/certification.md`（由代码生成，禁止手改）
 - registry 最小配置示例与 kimi-web、deepseek-acp 车道的前提：`docs/usage/lanes.md`
 - 接入新模型 / 新运行时食谱：`docs/certification-runbook.md`「接入新模型 / 新运行时」

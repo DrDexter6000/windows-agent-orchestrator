@@ -5,10 +5,7 @@
 > 上游：`docs/01-prd.md`（需求）；决策记录见 `.wao/decisions/`。
 >
 > **权威边界**：WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。（English: WAO monitors, never supervises; packages, never accepts; presents, never decides.）为什么见决定 0018。
-> Lead 独占需求/目标/拆解/并行串行/worker 与 context 与 allowed paths/verification/acceptance criteria/
-> correction prompt/retry/switch/scope/fallback/语义审查/accept-reject/集成/报告。
-> WAO 只机械执行 validate/resolve/inject/execute/observe/preserve/redact/project/collect exact evidence/
-> run Lead-specified checks/package bounded artifact/record Lead decision。等待类调用（MCP `run_await_result` / CLI `runs wait`）是 liveness observation，supervision 属于 Lead。certification/readiness 默认是 advisory evidence（MCP 边界可选打开认证清单门禁，见 `docs/certification-runbook.md`）。
+> Lead 独占需求/目标/拆解/并行、worker/context/allowed paths/verification/acceptance、纠偏/重试/换道/范围/回退、语义审查/accept-reject/集成/报告；WAO 只机械执行 validate/resolve/inject/execute/observe/preserve/redact/project/collect evidence/Lead checks/package/record decision（完整分工见 `docs/01-prd.md`）。等待类调用（MCP `run_await_result` / CLI `runs wait`）是 liveness observation，supervision 属于 Lead。certification/readiness 默认是 advisory evidence（MCP 边界可选打开认证清单门禁，见 `docs/certification-runbook.md`）。
 
 ---
 
@@ -16,7 +13,7 @@
 
 - TypeScript 风格的伪类型用于描述接口，但实现语言是 **JavaScript ESM**（无 TS）。
 
-**按改动读**：前言（权威边界）与本节每次都读；其余按命中行读（§1 这类大节只读点名的粗体小标题）。行里列的是起点，不是全集：再用 `git grep -n` 在本文件里搜改动的文件名，以及它实现的命令或 MCP 工具名，写到的地方一并读。其余文档何时读见 `docs/ssot.md` §0.1：带任务书的 worker 看 `worker-repo-change` 行，其余看 `repo-change` 行。
+**按改动读**：前言（权威边界）与本节每次都读；其余按命中行读（§1 这类大节只读点名的粗体小标题）。行里列的是起点，不是全集：再用 `git grep -n` 在本文件搜改动的文件名与它实现的命令/MCP 工具名。其余文档何时读见 `docs/ssot.md` §0.1（带任务书 worker 看 `worker-repo-change` 行，其余看 `repo-change` 行）。
 
 | 改动区域 | 触发 | 读 |
 |---|---|---|
@@ -84,45 +81,45 @@ adapters ──→ application ──→ core ──→ backends ──→ share
   - `runStatus.js` — 只读 run status service。
   - `runCollect.js` — run collection service（非只读）。
   - `runDiagnosis.js` — 只读 run 诊断 service。
-  - `runDelivery.js` — 只读 delivery 查询 + 持久决策：委托 `tryAppendDecision` 原子 first-decision-wins；`getRunDeliveryReadiness` 提供可选 bounded 只读 readiness wait + `projectDeliveryReadiness` 闭集投影，复用 `validateDeliveryFacts` SSOT（runId 绑定共享事实权威——见 §4.9），CLI/MCP 共用同一 service；`isolation_failed` 闭集状态 + `isolationFailure:{code}` 安全投影 + `projectIsolationViolationCode`——终端 delivery-requested run 的唯一较高优先级 delivery 事实为恰好一条 run-bound `run.isolation_violation(code=workdir_escape)` 时 settle 为 `isolation_failed`，与 packaging failure（`deliveryFailure`）严格分离，无 candidateInventory/repackage/salvage/retry/stop/decision 面；facts 优先，缺失/多条/跨 run/malformed code fail-closed `ambiguous`。
+  - `runDelivery.js` — 只读 delivery 查询 + 持久决策：委托 `tryAppendDecision` 原子 first-decision-wins；`getRunDeliveryReadiness` 提供 bounded 只读 readiness wait + `projectDeliveryReadiness` 闭集投影，复用 `validateDeliveryFacts`（见 §4.9），CLI/MCP 共用；`isolation_failed` 闭集状态 + `isolationFailure:{code}` 安全投影 + `projectIsolationViolationCode`——终端 delivery-requested run 的唯一较高优先级 delivery 事实为恰好一条 run-bound `run.isolation_violation(code=workdir_escape)` 时 settle 为 `isolation_failed`，与 `deliveryFailure` 严格分离，无 candidateInventory/repackage/salvage/retry/stop/decision 面；缺失/多条/跨 run/malformed code fail-closed `ambiguous`。
   - `workspaceBinding.js` — host-authorized workspace proof SSOT。
   - `runStop.js` — workspace-bound 失控 worker 停止，CLI `stop` 与 MCP 共用。
   - `runList.js` — workspace-bound run 列表，CLI `runs list` 与 MCP 共用。
   - `runWorkspaceOwnership.js` — run 是否属于当前 workspace 的判定 SSOT。
   - `runWait.js` — long-poll 终态/活性等待，只读，CLI `runs wait` 使用；`summarizeLiveness` 是四值活性投影（terminal/progress/process_only/silent）的 SSOT，`runAwaitResult.js` 组合复用。
-  - `runAwaitResult.js` — 只读 advisory composite：bounded wait + truthful observation + terminal compact，snapshot-only 无 serve fetch，复用 `runWait` 的 `summarizeLiveness` + `runCollect` 的 `reconstructItemsFromEvents` + `runCollectProjection` 的 compact SSOT，零 audit append；必填可空闭集 `readFailureReason`——`READ_FAILURE_REASONS` 单一 SSOT，MCP schema enum 由它构建，read_failure 时给出 transcript_parse_failed/legacy_event_shape/snapshot_unavailable 机器码，observed=null。`outcome` 闭集含 `attention`。
+  - `runAwaitResult.js` — 只读 advisory composite：bounded wait + truthful observation + terminal compact，snapshot-only 无 serve fetch，复用 `runWait` 的 `summarizeLiveness`、`runCollect` 的 `reconstructItemsFromEvents` 与 `runCollectProjection` 的 compact，零 audit append；必填可空闭集 `readFailureReason`（`READ_FAILURE_REASONS` 单一 SSOT，MCP schema enum 由它构建；read_failure 给 transcript_parse_failed/legacy_event_shape/snapshot_unavailable 机器码，observed=null）。`outcome` 闭集含 `attention`。
   - `ownerLiveness.js` — owner 心跳新鲜度 SSOT（`isFreshHeartbeat`/`checkOwnerLiveness`），`runWait`/`runAwaitResult` 共用。
   - `runDeliveryReview.js` — exact delivery commit proof + bounded/redacted diff projection，CLI/MCP 共用。
   - `runCollectProjection.js` — run_collect 的共享安全投影 + cursor codec + 分页，CLI 续读与 MCP 委托同一投影，无第二算法。
-  - `runDrilldowns.js` — 有界 Lead 渐进式披露元数据 SSOT：静态闭集 catalog（七键）+ 纯事实选择规则 + 硬上限；六个观察工具的输出携带（schema REQUIRED）`availableDrilldowns`，MCP schema 枚举与上限由同一模块导出派生，无第二份列表；只披露、不调用、不决策、不广告 mutation/control 工具，字段永不含 transcript/provider/仓库文本。每条 entry 怎么读、`readOnly` 标注与代表性披露见 `docs/usage/results.md`。
+  - `runDrilldowns.js` — 有界 Lead 渐进式披露元数据 SSOT：静态闭集 catalog（七键）+ 纯事实选择 + 硬上限；六个观察工具的输出携带（schema REQUIRED）`availableDrilldowns`，MCP schema 枚举与上限由同一模块派生；只披露、不调用、不决策、不广告 mutation/control 工具，字段永不含 transcript/provider/仓库文本。entry 读法、`readOnly` 标注与代表性披露见 `docs/usage/results.md`。
 
   CLI `runs delivery` / `runs diagnose` / `collect` / `status` 均委托共享 service。非 use-case orchestration 仍在 `src/commands/*.js` 中。
 - 业务规则只写一次，在 application services 层。**禁止 MCP Server 通过 shell 调 CLI 并解析文本输出。** MCP adapter 直接 import 并调用 application service。
 - RunManager / transcript / delivery / Backend 不依赖 MCP——MCP 是 L4 adapter，不是 L1-L2 dependency。`src/mcp/**` 是唯一允许 import `@modelcontextprotocol/sdk` 与 `zod` 的位置（由边界测试守卫）。`src/application/**` 不得 import `src/commands/*`、`src/mcp/*`、MCP SDK 或 zod。分层方向矩阵（禁上向，上向例外白名单为空）由 `test/isolation-infra/layering.test.js` 机器强制。
 - **MCP 工具面**（当前 inventory，一行可列多个工具；17 个工具的完整清单见 `docs/surface/mcp-tools.md`）：
 
-  | 工具 | 性质 | 委托与契约要点 |
+  | 工具 | 性质 | 契约要点 |
   | --- | --- | --- |
-  | `run_dispatch` | destructive，delivery-capable，就地合同预检 | 调用目标只能来自本次调用必传的 `expectedWorkspaceRoot`（证明为 canonical Git root 后作 server-owned `cwd`，缺参或证明不过即拒）。派发前就地运行同一份合同预检服务（决定 0129 的"规矩下沉"；`run_dispatch_contract_check` 工具仍保留，两者并存）：合同级问题在任何副作用之前按既有固定文案拒绝；advisory 码随受理回执的 `contractAdvisories` 给出（闭集码 + 固定说明，零提醒不带该键；提醒预先严格校验，畸形整组丢弃）。带交付的后台派发按决定 0133 自动建谱系根；在途纠偏按能力推导（见下）。 |
-  | `run_dispatch_contract_check` | 只读，advisory 预检（check-only） | 与 `run_dispatch` 同源输入（这里 `expectedWorkspaceRoot` 可选）、同一 application 校验；只预检不派发（在 worker 启动前看 contractValid/issueCodes/节状态/路径提醒并据此改请求），省略 `executionProfileId` 时列出 `availableProfiles`（id + 命令计数，无命令文本）。可选 `expectedWorkspaceRoot` 只选本次检查的项目（`workspaceScope` 如实标注）。`contractValid` 只反映 delivery/profile 机械合同，不预评 expectations/资格/凭据；不是门禁。 |
-  | `run_status` / `run_collect` / `run_diagnose` | 只读 / 非只读非幂等 / 只读安全诊断（依次对应左侧三工具） | 均委托共享 application service（见上方 services 目录）。 |
-  | `run_delivery` | 只读 delivery 查询 | 支持可选 `waitMs`（共享常量锁定 `[1000,300000]` ms），触发 bounded 只读 readiness wait 并返回严格闭集 `readiness`（`waiting_for_packaging\|waiting_for_verification\|reviewable\|packaging_failed\|isolation_failed\|not_requested\|ambiguous`；规范见 §4.9）；CLI `runs delivery --wait-ms N` 与 MCP 委托同一份 `getRunDeliveryReadiness` service，`run_delivery_review` 的 exact-proof/安全投影/错误边界不因等待放松，省略 `waitMs` 时 point-in-time 输出向后兼容。 |
+  | `run_dispatch` | destructive / delivery-capable / 就地预检 | 目标只能来自必传 `expectedWorkspaceRoot`（canonical Git root 证明后作 server-owned `cwd`；缺参或不过即拒）。派发前就地跑同一合同预检（0129；`run_dispatch_contract_check` 并存）：合同级问题在副作用前按固定文案拒绝；advisory 码随 `contractAdvisories`（闭集码 + 固定说明，零提醒不带键，畸形整组丢弃）。带交付后台派发按 0133 自动建谱系根；在途纠偏按能力推导。 |
+  | `run_dispatch_contract_check` | 只读 advisory | 同源输入（`expectedWorkspaceRoot` 可选）、同一 application 校验；只预检不派发，省略 `executionProfileId` 时列 `availableProfiles`（id + 命令计数）。`contractValid` 只反映 delivery/profile 机械合同，不预评 expectations/资格/凭据，不是门禁；`workspaceScope` 如实标注本次检查的项目。 |
+  | `run_status` / `run_collect` / `run_diagnose` | 只读 / 非只读非幂等 / 只读安全诊断 | 均委托共享 application service。 |
+  | `run_delivery` | 只读查询 | 可选 `waitMs`（`[1000,300000]` ms）触发 bounded readiness wait，返回闭集 `readiness`（`waiting_for_packaging\|waiting_for_verification\|reviewable\|packaging_failed\|isolation_failed\|not_requested\|ambiguous`，规范 §4.9）；CLI 与 MCP 共用 `getRunDeliveryReadiness`，review 的 exact-proof 不因等待放松；省略时 point-in-time 兼容。 |
   | `run_delivery_decide` | destructive | 持久 Lead 决策，first-decision-wins。 |
-  | `lead_preflight` | 只读聚合 | advisory 单调用预检（工作区绑定事实含规范化绝对根、worker 清单、active runs、车道画像）；workers[] 是完整的 worker 条目（`AGENT_ENTRY`，含 `cwd`/`sessionReuse`/`missingCredentialEnvNames`/`dispatchHold`，决定 0129），返回全部有效席位、**不设上限**，可选 `detail:"certificationEvidence"` 返回按席位证据行（证据服务失败整次 fail-closed），可选 `recentRuns`（`{limit 1..100, activeOnly}`；`runList.js` 服务，先筛活动再截断，含 `unresolvedCount`，不请求零扫描）；可选 `expectedWorkspaceRoot` 当场证明、只作用于本次调用（`call_target`），不写任何共享状态。 |
-  | `run_stop` | destructive，workspace-bound | 停止失控 worker，委托共享 application service `runStop.js`（CLI `stop` 与 MCP 共用同一 service）。 |
-  | `run_await_result` | 只读 composite | 终态/活性等待 + 终态 compact 结果（MCP 面的 run 终态等待工具，窗口区间见 `docs/usage/supervise.md`；CLI 长等待 `runs wait` 走共享 `runWait.js` 服务）。 |
-  | `run_delivery_reverify` | 审计式重验证 | 委托共享 application service `runDeliveryReverify.js`（CLI `runs delivery reverify` 与 MCP 共用）：对同一未变 delivery commit 重跑原始 assertion 命令（逐字节不可改），Lead 只能追加 setup 命令；可重入/崩溃安全，每条链至多一条 outcome，一个交付至多两条链（第二条须 Lead 显式 `attempt: 2` 且第一条以可重验码失败）；永不自动 accept/reject；原始 verification 与 `run_delivery` 投影的 `originalVerificationStatus`/`effectiveVerificationStatus`/`reverify` 链事实一并保留。 |
-  | `run_continue` | delivery-only，Lead 显式授权 | Lead 对终态可续交付授权 ONE 修正回合：新 run/transcript 复用父的 retained worktree，以 `turn:resume` 续同一 provider-native 会话（谱系身份见 §4.10），打包新 child delivery。`continuable` 开关已删除：首轮由带交付的后台派发按决定 0133 自动建立（Git 顶层工作区、无覆盖、后端能建会话复用、预算与槽可用）；旧规格字段拒绝。子 `delivery` 可省（决定 0130）：省略即继承父运行已生效的合同（只取父 `run.started` 落盘的合同事实；父若续修取它自己那份）——不扩大 scope；显式给出行为不变。explicit 车道+角色父档同样可续。只读资格检查（闭集）覆盖输入/delivery、父身份/终态/acceptance、谱系与 provider session、workspace/delivery、backend+model、角色、backend 能力、retained worktree 与并发占用，先于 mutation。转换幂等且事务化；spawn 前失败恢复父 worktree、清理 child transcript、释放 claim；外部漂移不覆盖。WAO 不推断 correction/scope/verification/retry/acceptance——child delivery 的 review/decide 仍归 Lead。 |
+  | `lead_preflight` | 只读聚合 | advisory 预检（工作区绑定事实、worker 清单、active runs、车道画像）；workers[] 为完整 `AGENT_ENTRY`（`cwd`/`sessionReuse`/`missingCredentialEnvNames`/`dispatchHold`，0129），全部有效席位、不设上限；可选 `detail:"certificationEvidence"`（证据服务失败整次 fail-closed）、`recentRuns`（`{limit 1..100,activeOnly}`，`runList.js`，含 `unresolvedCount`）、`expectedWorkspaceRoot` 仅本次调用（`call_target`），不写共享状态。 |
+  | `run_stop` | destructive / workspace-bound | 停止失控 worker，委托 `runStop.js`（CLI/MCP 共用）。 |
+  | `run_await_result` | 只读 composite | 终态/活性等待 + compact（窗口见 `supervise.md`；CLI `runs wait` 走 `runWait.js`）。 |
+  | `run_delivery_reverify` | 审计式重验证 | 委托 `runDeliveryReverify.js`（CLI `runs delivery reverify` 与 MCP 共用）：同一未变 commit 重跑原始 assertion（逐字节不可改），Lead 只能追加 setup；可重入/崩溃安全，每链至多一条 outcome，每交付至多两条链（第二条须 `attempt: 2` 且第一条以可重验码失败）；永不自动 accept/reject；原始/effective verification 与 reverify 链事实保留。 |
+  | `run_continue` | delivery-only / Lead 授权 | 对终态可续交付授权 ONE 修正回合：新 run 复用父 retained worktree，`turn:resume` 续同一 provider-native 会话（§4.10），打包新 child delivery。`continuable` 已删除：首轮由带交付后台派发按决定 0133 自动建立（Git 顶层、无覆盖、后端可复用会话、预算与槽可用）；旧字段拒绝。子 `delivery` 可省（0130）：继承父 `run.started` 合同事实，不扩大 scope；显式不变。explicit 车道+角色父档可续。资格检查（闭集）覆盖输入/delivery、父身份/终态/acceptance、谱系与 provider session、workspace/delivery、backend+model、角色、能力、retained worktree、并发占用，先于 mutation。转换幂等事务化；spawn 前失败恢复父 worktree、清 child transcript、释放 claim；外部漂移不覆盖。WAO 不推断 correction/scope/verification/retry/acceptance；child delivery 的 review/decide 仍归 Lead。 |
 
   opaque uuid、Lead id、workspace 路径、active lineage runId 永不出现在 MCP 输出。
-- **只读 run 声明（advisory + 运行中告警，无硬门）**：`run_dispatch` 顶层 `readOnly:true` / CLI `run --read-only` 是 Lead 的**声明**而非门——链路为"声明 → 强制隔离 → 观察"。`runDispatch.js` 与 `RunManager.start` 双层拒绝 `readOnly × delivery`（闭集理由码 `read_only_delivery_conflict`；只读运行不建续谱根，能力声明照旧给在途纠偏通道）；声明强制 ephemeral 隔离（覆盖 isolate flag；非复用轮是源仓的私有克隆，显式写源仓路径挡不住；§4.3①，决定 0102）；readOnly×复用轮仍是 persistent 链接工作树（见 usage.md；会审私有克隆及其回收见 §4.3）；建树失败 fail-closed（typed `read_only_worktree_required`，**堵住**降级原 cwd 路径），并在 start 恰一次写 `run.read_only_declared` durable 事实（空 payload；`transcript.js` 幂等 append API 是唯一写入点，前台与 runner 汇聚于 `RunManager.start`）。控制面还给只读运行注入**只读执行合同**（`composeReadOnlyExecutionContract`，`src/application/roleContract.js`）：start 与 resume 都在角色合同组装之后把它前置进 `task.roleContract`（与交付合同同一拼法；resume 只认本 run 绑定的声明事件，后端不声明 `supportsRoleContract` 时同样 fail closed），只读 resume 在 `run.started` 记下的隔离树里执行；合同不进 `rolePin.sha256` 或会话复用的角色哈希。`runReadOnlyObservation.js` 在同一冻结快照上投影 advisory `readOnlyObservation`（闭集 `no_writes_observed | writes_observed | unknown`，`source:"transcript_file_events"`，`observedFileCount`、`writtenPaths`（脱敏后的安全 repo-relative 路径，上限 25 条）、`writtenPathCount`、`writtenPathsTruncated`）——权威 = 恰一条绑定 `run.started`（绝对 worktreePath）+ 恰一条绑定声明事件；任一 `file_written` 路径不可求值、权威缺失或歧义、声明缺失/重复/跨 run → 整体 `unknown`（fail-closed）。**诚实口径**：status 报当前快照观察（非终态也可 `writes_observed`——运行中告警，呈现≠动作）；`no_writes_observed` 是"未观察到写"（工具上报证据），非"没写"；`complete:true` 仅当快照终态且全部可求值。**Owner 约束**：越界写不停止、不失败、不改写自然终态——纯 advisory，终审归 Lead。观察只在快照含绑定声明事件时挂载（未声明 run 的 `run_activity` 输出字节不变）。
-- **可观测性**分成两个消费者面，共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 使用紧凑的 Lead 页面。`ownerDashboardServer.js` 是独立的人类观察边界：只绑定 `127.0.0.1`、bearer 为一次性启动码经 `/api/session` 换来的内存会话令牌、严格 GET/query/CSP/no-store，且只复用上述 application services；`wao dashboard` 找或拉起本运行目录的常驻实例（`status`/`stop`/`restart`，决定 0131 第 2 条），实例服务 `/v2` 静态 UI（`/` 302 到 `/v2/`，旧界面与 `runs dashboard --web` 第 145a 批退役）。服务进程内常驻内存读模型（`ownerReadModel.js`，监听后每 5 秒刷新），`ownerAttention.js` 从同一快照推导事项，供 `/api/session|overview|workers|attention|worker*|artifact`（决定 0131；`worker/stream` 实时流见 0132）。Owner 页面只读，不改变 Lead 的语义裁决权。两种消费者都不直接解析 JSONL，详细合同与命令见 `docs/usage.md`。`runScopeObservation.js` 在同一快照上投影 advisory `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`、`outsidePaths`（脱敏后的安全 repo-relative 路径，上限 25 条）、`outsidePathCount`、`outsidePathsTruncated`）——`complete:true` 的准确语义：快照已**终态**，且其中每条确认的 `file_written` 都能在**恰好一个有效合同权威**（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下求值；它**不**证明文件系统完整性、语义正确性、交付验证或 Lead 验收，也**不**表示 worker 仍在运行。运行中按当前快照报 `within_declared_paths` / `outside_declared_paths`（`complete:false`）；合同权威缺失、歧义或畸形，或任一确认路径不可求值 → `unknown`。Windows 上绝对路径 containment 证明按平台大小写折叠；输出路径先 exact-secret 脱敏再 bound。
-- **运行中显式纠正**：`runCorrection.js` 是 workspace-bound application service，也是唯一的纠偏入口。在途纠偏通道是内部事实：派发服务按后端声明 `supportsInFlightCorrection` 推导 `correctable`，写进首事件 `run.background_submitted.correctable`（旧运行无此事实=没有通道；resume 从它恢复，恢复不了就拒绝续跑）。有通道时 `run_correct` 以 bounded `correctionId` + prompt 把 Lead 明确指令追加到原 run，由 runner 串行 claim 送入同一 provider 进程；没有通道时 Lead 可显式 `stopThenContinue:true` + `observedSeq`，控制面先做与 `run_continue` 同一份只读预检（不停），再 `run_stop`，最后走原 `run_continue` 完整复验（已停未续如实回报）。requested/claimed/delivered/delivery_failed/rejected 是转录事实；queued≠delivered≠executed。不换 worktree、不扩大 delivery contract、不自动 stop/retry/accept；语义归 Lead。
-- **submitted-stage 与 Owner 详情**：`runStageProjection.js` 从单 run transcript 快照投影 `accepted | spawned | active | terminal | unknown` 的事实阶段，只由 durable submitted/started/activity/terminal facts 建立，不预测进度、不判断产品语义。Owner 看板（`/v2`）用读模型的阶段投影把未进入 active 的运行显示为 Starting（决定 0131 第 6 条）；侧栏的异步响应按选择代次丢弃迟到的答案，旧选择不得污染当前视图。
-- **冻结工具面**：WAO 暴露**恰好 17 个 always-registered MCP 工具**（决定 0129）——"always-registered"指**任何完成 MCP 接入的宿主**连接后全部工具可独立调用；接入通路闭集与各宿主能力由 `src/hostAdapters/hostDescriptors.js` 冻结描述符表唯一承载（决定 0043）；host-neutral stdio 片段（`wao onboarding`）是任何 MCP 宿主的兜底接入路径。这是**呈现层**——它**不是**权限层、路由层或 Host/runtime-name 适配器：代码里**没有任何**按 Claude/Codex/Kimi/OpenCode 的分支，也不依赖 `tools/list_changed` 或运行期动态注册。工具面的字节稳定性**分层**（ADR 0021）：`name` 与注册顺序逐字节冻结；`inputSchema`/`outputSchema`/`annotations` 由 description 剥离 SHA-256 冻结契约哈希锁定（仅限 additive 变更 + 显式重冻结记录）；`description` 可修订——受冻结字节天花板约束、每次修订附 Lead 复核记录。演进 additive-first，减面两级程序见决定 0021。单一冻结来源在 `src/mcp/toolSurface.js`（17 个名字的 frozen 数组 + 唯一性/计数/被删工具不回面的模块加载不变量；server.js 在构造期对实际注册序列做 deepEqual 自检，绑定 production 到该 SSOT）。built-in playbook catalog **整体不在工具面内**，由 MCP resources（`wao://playbooks` summary + `wao://playbooks/{id}` 详情，委托同一 `application/playbookCatalog.js` SSOT）承载。stdio argv parser 把残留的旧 profile 参数当普通未知 flag 忽略（不解析、不出现在输出、不失败启动）；`--registry`/`--run-dir`/`--workspace-root` 解析逐字节不变。所有 `DRILLDOWN_TOOLS` 闭集成员均在 17 集合内，故 `availableDrilldowns` 提示永不广告一个不可调用的工具。没有跨调用共享的项目选择：调用目标由每次调用的 `expectedWorkspaceRoot` 给出，绑定事实由 `lead_preflight.workspace` 给出；等待由重复 `run_await_result`（到终态）、`run_delivery` 带 `waitMs`（到交付收口）与 CLI `runs wait --until-settled` 承担（撤面依据见决定 0125）。
-- **Self-Describing Results**：恰好三个 standalone MCP 成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 走同一目录，source 键 `run_wait` 为 CLI 面保留）——携带 REQUIRED `semanticNotes`（1..4 条），每条恰好三键 `{id, meaning, doesNotMean}`：`id` 是冻结的 namespaced 闭集值，`meaning` 是一句确定性事实，`doesNotMean` 是 0..2 条确定性非含义。无 `scope` 字段、无 per-entry `semanticsRef`，详情 URI 机械派生 `wao://semantics/{id}`。单一纯、provider-neutral 的 SSOT 在 `src/application/runSemanticsNotes.js`（冻结静态目录 + 纯 selector，无 runtime/backend 名分支、无动态模型文本、永不回显 transcript/provider/path/prompt/command/session）。目录与 selector 的事实输入来自既有闭集（`OBSERVATION_OUTCOMES`/`TERMINATION_SOURCES`/`DIAGNOSIS_CATEGORIES`/delivery readiness·verification），不新增事实闭集。强制点在 application 层：1..4 条、每串有界、id 唯一、精确三键、目录成员、≤2048 字节 UTF-8 序列化上限（空数组 fail closed）；未知 source tool fail closed，未知/future/缺失事实值退化到显式安全闭集 fallback note（`observation.unknown`/`termination.unknown`/`diagnosis.unknown`），永不动态回显（未知/缺失 observation outcome 不再误归 `observation.point_in_time`）。selector 优先级确定：`observation.read_failure` 排除任何终止 note；终止 note 区分 completion/execution_deadline/manual/provider/backend/control_plane/unknown；delivery note 明确 verification passed **不是** Lead acceptance 且**永不建议** accept/reject/repackage，已请求但未 settle（`deliveryRequested:true`/`deliveryAvailable:false`/无 verification·failure）投影为 `delivery.waiting` 而非 `not_requested`；diagnosis note 只陈述事实、不给处方。只读 MCP resources：`wao://semantics`（summary：每个 id + meaning）与 `wao://playbooks` 同等；`wao://semantics/{id}` 为 ResourceTemplate 详情（**不**把每个 detail id 注册为独立静态 resource）。未知/畸形 id 返回固定安全文本且**不回显请求 id**。MCP adapter 在严格 output parse 前立即 attach notes；output schema 的 `id` 用**有界 shape**（冻结 namespace pattern + 长度，派生自同一 SSOT）而非完整 catalog enum；application validator（`ID_SET`）仍是 catalog 成员的唯一权威（每个 selector 只发 catalog id）。错误响应保持固定且无 structuredContent（0129 起 review bundle 已删，BASE 拆分仍在 server.js 供 standalone 派生）。工具描述只说 semanticNotes 自解释当前事实、详情在 `wao://semantics/{id}`，不复制目录措辞。
-- **三钟分离**：WAO 有三个互相独立的时钟，职责不重叠、互不覆盖：(1) **派发侧等待窗（waitTimeout，默认禁用；是观察预算而非执行死线）**——Lead 一次调用愿意花多少注意力等待的上限；到期只写 `run.observation_deadline_reached` 观察事实并通知（前台 CLI 打印一行指引；CLI `runs wait` 窗口到期 exit 0 即此形），**绝不终止 worker**——终止只剩 Lead 显式 stop 与既有硬安全线（tokenBudget/workdir_escape）。(2) **后端请求超时（backend request timeout，独立）**——单次后端调用（HTTP/进程 spawn/collect 拉取）的网络/IO 超时，与 run 生命周期正交，按 `config.timeout` 链生效。(3) **Lead 观察等待（`run_await_result` / CLI `runs wait` 的 `waitMs`）**——Lead 侧 long-poll 阻塞上限（区间与缺省、`runs wait --until-settled` 的收口判定与 `nextStep`，家都在 `docs/usage/supervise.md`，决定 0095），只决定 Lead 一次调用等多久，**不影响 worker 生命周期**。三者解耦：到时只返回当前 liveness/通知让 Lead 决策，不杀 worker。
-- **retained-candidate recovery**：`run_delivery_repackage` 内核支持 `disallowed_scope`、`backend_failed`、`process_missing` 三类闭集 provenance。`backend_failed` 只在绑定 delivery run 以 `backend_error|backend_stream_ended` 唯一失败、runtime 已 `run.stop_verified`、无冲突事实、worktree 仍在 exact base 且完整非空 inventory 可证明时投影；`process_missing` 候选覆盖两形：已请求 delivery、detached runner/provider 进程被保守证明已消失的 run，仍处 `pending|submitted|running` 时是非终态候选（存活判据见 `docs/usage/delivery.md` 的候选清单），由显式 `run_delivery_repackage` 先原子结算（`run.process_missing_confirmed` 确认事实与到 `failed` 的转移）再打包收口；被 `runs settle` 结算成终态 failed 后照样保留这个候选，Lead 仍可显式 repackage 恢复。带续跑历史（`run.rerun`/`resume_claimed`）的非终态运行不是候选——先 `runs settle`，其后 repackage 接受历史 rerun。WAO 只机械保全并重封装候选；`allowedPaths` 和语义接受仍完全由 Lead 提供，系统不自动扩域、重试 worker、恢复 provider session 或作 decision。
+- **只读 run 声明（advisory，无硬门）**：`run_dispatch` 顶层 `readOnly:true` / CLI `run --read-only` 是 Lead 的**声明**而非门——链路"声明 → 强制隔离 → 观察"。`runDispatch.js` 与 `RunManager.start` 双层拒绝 `readOnly × delivery`（`read_only_delivery_conflict`；不建续谱根）；强制 ephemeral 私有克隆（覆盖 isolate flag、显式源仓路径无效；§4.3①，决定 0102），复用轮仍是 persistent 链接树；建树失败 fail-closed（typed `read_only_worktree_required`，不降级原 cwd），start 恰一次写 `run.read_only_declared`（空 payload，幂等 append 唯一写入点）。`composeReadOnlyExecutionContract` 前置进 `task.roleContract`：start/resume 同拼法；resume 只认本 run 绑定声明事件，不支持 `supportsRoleContract` 的 backend fail closed；合同不进 `rolePin.sha256` 或复用角色哈希。`runReadOnlyObservation.js` 在同一快照投影 `readOnlyObservation`（闭集 `no_writes_observed | writes_observed | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`writtenPaths`（脱敏 repo-relative，≤25）/`writtenPathCount`/`writtenPathsTruncated`）；权威 = 各恰一条绑定 `run.started` 与声明事件；不可求值/缺失/歧义 → `unknown`（fail-closed）。**诚实口径与 Owner 约束**：报当前快照；`no_writes_observed` 是"未观察到写"；`complete:true` 仅终态且全部可求值；越界写不停止、不失败、不改写自然终态——纯 advisory，终审归 Lead。未声明 run 输出字节不变；细节见 `docs/usage/supervise.md`。
+- **可观测性**两个消费者面共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 用紧凑 Lead 页面。`ownerDashboardServer.js` 是独立人类观察边界：只绑 `127.0.0.1`，一次性启动码经 `/api/session` 换内存会话令牌，严格 GET/query/CSP/no-store，只复用上述 services；`wao dashboard` 找或拉起本运行目录常驻实例（`status`/`stop`/`restart`，决定 0131 第 2 条），服务 `/v2` 静态 UI（`/` 302 到 `/v2/`；旧界面与 `runs dashboard --web` 已退役）。`ownerReadModel.js` 每 5 秒刷新，`ownerAttention.js` 从同一快照推导事项，供 `/api/session|overview|workers|attention|worker*|artifact`（0131；`worker/stream` 见 0132）。Owner 页面只读；两种消费者都不直接解析 JSONL，详细合同见 `docs/usage.md`。`runScopeObservation.js` 投影 `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`outsidePaths`（脱敏 repo-relative，≤25）/`outsidePathCount`/`outsidePathsTruncated`）：`complete:true` = 快照终态且每条确认 `file_written` 在恰好一个有效合同权威（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下可求值；不证明文件系统完整性、语义正确性、交付验证或 Lead 验收，也**不**表示 worker 仍在运行。运行中按当前快照报 `within_declared_paths` / `outside_declared_paths`（`complete:false`）；权威缺失、歧义、畸形或路径不可求值 → `unknown`。Windows containment 按平台大小写折叠，输出先 exact-secret 脱敏再 bound。
+- **运行中显式纠正**：`runCorrection.js` 是 workspace-bound application service，也是唯一纠偏入口。在途通道是内部事实：派发服务按后端 `supportsInFlightCorrection` 推导 `correctable`，写进 `run.background_submitted.correctable`（旧运行无此事实=无通道；resume 从它恢复，恢复不了就拒绝续跑）。有通道时 `run_correct` 以 bounded `correctionId` + prompt 把 Lead 明确指令追加到原 run，由 runner 串行 claim 送入同一 provider 进程；无通道时 Lead 可显式 `stopThenContinue:true` + `observedSeq`：先做与 `run_continue` 同一份只读预检（不停），再 `run_stop`，最后走原 `run_continue` 完整复验（已停未续如实回报）。requested/claimed/delivered/delivery_failed/rejected 是转录事实；queued≠delivered≠executed。不换 worktree、不扩大 delivery contract、不自动 stop/retry/accept；语义归 Lead。
+- **submitted-stage 与 Owner 详情**：`runStageProjection.js` 从单 run 快照投影 `accepted | spawned | active | terminal | unknown` 事实阶段，只由 durable submitted/started/activity/terminal facts 建立，不预测进度、不判断产品语义。Owner 看板（`/v2`）用读模型阶段投影把未进入 active 的运行显示为 Starting（决定 0131 第 6 条）；侧栏异步响应按选择代次丢弃迟到答案。
+- **冻结工具面**：WAO 暴露**恰好 17 个 always-registered MCP 工具**（决定 0129）；"always-registered" = 任何完成 MCP 接入的宿主连接后全部工具可独立调用。接入通路闭集与宿主能力由 `src/hostAdapters/hostDescriptors.js` 冻结描述符表唯一承载（决定 0043）；host-neutral stdio 片段（`wao onboarding`）是兜底接入。这是**呈现层**，不是权限/路由/runtime-name 适配器：代码里没有按 Claude/Codex/Kimi/OpenCode 的分支，也不依赖 `tools/list_changed` 或运行期动态注册。字节稳定性**分层**（ADR 0021）：`name` 与注册顺序逐字节冻结；`inputSchema`/`outputSchema`/`annotations` 由 description 剥离 SHA-256 契约哈希锁定（仅 additive + 显式重冻结记录）；`description` 可修订，受字节天花板约束、每次修订附 Lead 复核记录；演进 additive-first，减面两级程序见决定 0021。单一冻结来源 `src/mcp/toolSurface.js`（frozen 17 + 唯一性/计数/被删工具不回面；server.js 构造期 deepEqual 自检）；playbook catalog 不在工具面内，由 MCP resources（`wao://playbooks` summary + `{id}`）承载。stdio argv parser 把残留旧 profile 参数当未知 flag 忽略；`--registry`/`--run-dir`/`--workspace-root` 解析逐字节不变；`DRILLDOWN_TOOLS` 均在 17 内。没有跨调用共享项目选择：目标由每次 `expectedWorkspaceRoot` 给出，绑定事实由 `lead_preflight.workspace` 给出；等待由 `run_await_result`、`run_delivery` 带 `waitMs` 与 CLI `runs wait --until-settled` 承担（撤面依据见决定 0125）。
+- **Self-Describing Results**：恰好三个 standalone MCP 成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 同一目录，source 键 `run_wait`）——携 REQUIRED `semanticNotes`（1..4 条），每条恰三键 `{id, meaning, doesNotMean}`（id 冻结 namespaced 闭集值；meaning 一句确定性事实；doesNotMean 0..2 条确定性非含义）。无 `scope`/`semanticsRef`，详情 URI `wao://semantics/{id}`。SSOT `src/application/runSemanticsNotes.js`（冻结目录 + 纯 selector，无 runtime/backend 分支、无动态模型文本、不回显 transcript/provider/path/prompt/command/session）；事实输入取自 `OBSERVATION_OUTCOMES`/`TERMINATION_SOURCES`/`DIAGNOSIS_CATEGORIES`/delivery readiness·verification。application 层强制 1..4 条、每串有界、id 唯一、精确三键、目录成员、≤2048 字节 UTF-8（空数组 fail closed）；未知 source tool fail closed；未知/缺失值退化到 `observation.unknown`/`termination.unknown`/`diagnosis.unknown`，永不动态回显（未知/缺失 observation outcome 不误归 `observation.point_in_time`）。selector：`observation.read_failure` 排除终止 note；终止来源闭集 completion/execution_deadline/manual/provider/backend/control_plane/unknown；delivery note 明确 passed **不是** acceptance、**永不建议** accept/reject/repackage，已请求未 settle（`deliveryRequested:true`/`deliveryAvailable:false`/无 verification·failure）投影 `delivery.waiting` 而非 `not_requested`；diagnosis 只述事实、不给处方。只读 resources：`wao://semantics`（summary；与 `wao://playbooks` 同等）与 `wao://semantics/{id}`（ResourceTemplate；未知/畸形 id 返回固定安全文本且不回显请求 id）。MCP adapter 在严格 output parse 前 attach notes；output schema 的 `id` 用有界 shape（namespace pattern + 长度，派生自 SSOT），`ID_SET` 仍是 catalog 唯一权威、每个 selector 只发 catalog id。错误响应固定且无 structuredContent（BASE 拆分仍在 server.js 供 standalone 派生）；工具描述只说 semanticNotes 自解释、详情在资源。
+- **三钟分离**：(1) **派发侧等待窗（waitTimeout，默认禁用；观察预算而非执行死线）**——Lead 一次调用愿等多久；到期只写 `run.observation_deadline_reached` 并通知（前台 CLI 打印指引；CLI `runs wait` 窗口到期 exit 0 即此形），**绝不终止 worker**——终止只剩 Lead 显式 stop 与硬安全线（tokenBudget/workdir_escape）。(2) **后端请求超时**——单次后端调用（HTTP/进程 spawn/collect 拉取）的网络/IO 超时，与 run 生命周期正交，按 `config.timeout` 链生效。(3) **Lead 观察等待（`run_await_result` / CLI `runs wait` 的 `waitMs`）**——long-poll 阻塞上限（区间、缺省、`--until-settled` 收口与 `nextStep` 见 `docs/usage/supervise.md`，决定 0095），只决定一次调用等多久。三者解耦：到时只返回 liveness/通知让 Lead 决策，不杀 worker。
+- **retained-candidate recovery**：`run_delivery_repackage` 支持 `disallowed_scope`、`backend_failed`、`process_missing` 三类闭集 provenance。`backend_failed` 仅在绑定 delivery run 以 `backend_error|backend_stream_ended` 唯一失败、runtime 已 `run.stop_verified`、无冲突事实、worktree 仍在 exact base 且完整非空 inventory 可证明时投影；`process_missing` 覆盖两形：已请求 delivery 且 detached runner/provider 进程被保守证明消失的 run，仍处 `pending|submitted|running` 时为非终态候选（存活判据见 `docs/usage/delivery.md` 候选清单），由 `run_delivery_repackage` 先原子结算（`run.process_missing_confirmed` + 到 `failed`）再打包；被 `runs settle` 结算成 failed 后仍保留候选。带续跑历史（`run.rerun`/`resume_claimed`）的非终态 run 不是候选——先 `runs settle`，其后 repackage 接受历史 rerun。WAO 只机械保全并重封装；`allowedPaths` 与语义接受仍由 Lead 提供，系统不自动扩域、重试、恢复 provider session 或作 decision。
 - **repackage CAS 政策错误**：`transcript.js` 的 `RepackageCasPolicyError` + 冻结 `REPACKAGE_CAS_POLICY_CODES` 是 application `REPACKAGE_REJECTION_CODES` 的子集；application 在审计边界内按类型和码双判转换。CAS 锁内读失败直接重抛；未知码/普通错误不转换，事件集不变。
 - Backend 只负责 worker runtime。
 - Skill 是 Lead 指导层（`SKILL.md`），不在运行时依赖图中保存状态。
@@ -134,9 +131,9 @@ adapters ──→ application ──→ core ──→ backends ──→ share
 - Lead 的 `SKILL.md`、roadmap、跨 worker 上下文和编排职责**不得注入 worker**。
 - Worker 接收 bounded task prompt。
 - Worker 可以接收稳定 role contract 和必要安全/运行时约束。
-  - **角色合同注入**：由 **backend 能力声明** 驱动——RunManager 仅当 `backend.supportsRoleContract === true` 才允许带角色（严格相等，字符串/数字/对象/null/undefined 一律 fail closed），**不按 runtime 名称分支**。`systemPrompt` 路径由共享 `roleContract.js` 的 `resolveRoleContractPath` **相对 WAO 安装根**（从模块 URL 推导，非 `process.cwd()`）解析，所以同一份全局 registry + 角色文件可从任意目标项目目录使用。**加载时序**：start 在创建 transcript 和 spawn 前加载验证角色；resume 在读取既有 transcript 后、任何 append/spawn 前加载（失败时 transcript 字节不变）。不支持注入的 backend 配了 `systemPrompt` 在这两个时点 fail-closed（start 抛错、resume 显式抛错而非静默 return null）。各 backend 注入：claude-code `--append-system-prompt <内容>`（恰好一次，用内容不用路径以消除 TOCTOU）；codex `-c developer_instructions=<安全 TOML 字符串>`（append 到 developer message，不替换 base instructions）；kimi-web 用固定分隔组合 role+task（role 在前 task 在后各恰好一次——**不是系统级权限隔离**，是 prompt 级引导）；deepseek-acp 用 per-dispatch `--patch` personaPrefix；zcode 拼进 `session/send` content 前缀。逐 backend 条件见 `src/backends/factory.js`（生成面 `docs/surface/`）；runtime 差异只存在于 backend 内，共享 orchestration 不按 runtime 分支。Lead/model 不能通过 MCP/CLI 覆盖角色（run_dispatch strict schema 不接受 `systemPrompt`/`roleContract`/`rolePath`）。**WAO 不把角色合同保存为 `prompt.sent`/控制面输入**——transcript 只持久化原始 task prompt。（注意：worker 输出可能在回答中引用或复述角色内容，这由模型决定，因此不能宣称 transcript 永远不含角色正文。）
-  - **canonical worker identity**：身份闭集 SSOT 是 `src/canonicalAgentId.js`（`isValidCanonicalAgentId` + `safeProjectAgentId`：合法字符仅 `[A-Za-z0-9._-]`、长度 1..128；dependency-free、root-level）。`roleContract.js` 的 `composeRoleContractWithIdentity` 是唯一组合函数，**只接受已验证的 canonical id**——非法 id（含 newline/whitespace/injection）不得以任何形式进入模型提示词（不"压成同一行"，而是直接拒绝加身份头，只返回角色正文）。start 和 resume 都走它，结果一致、角色合同恰好注入一次。只有本就配了角色合同的 agent 加身份头；未配 systemPrompt 的行为不变。身份头不伪装成 Lead task prompt（`prompt.sent` 仍只存原始 task prompt）。registry normalization（`registry.js`）用同一 SSOT：非法 registry id 在 transcript/spawn 前以**固定安全错误**拒绝（不回显恶意 id；是配置合法性校验，不是语义门禁）。结构化身份提取是 `transcript.js` 的 `extractCanonicalAgentId(events, expectedRunId)`：**只有每个事件都具备与 `expectedRunId` 一致的 `runId` 且同一个合法 canonical agentId** 才返回该 id；缺失、冲突、非法或跨 run 一律返回 `"unknown"`（不抛错、不伪造身份、不是自动停止门）。status/wait/collect 传入其请求 runId，并复用各自已读的同一份 transcript 快照（身份不额外读 transcript/registry/文件系统）。`run_dispatch`/`run_status`/`run_await_result`/`run_collect` 的 MCP output schema 都用共享长度/字符合同声明 `agentId`、根对象 strict，并返回 `OUTPUT.parse(payload)` 的结果；malformed/extra/超长/injection service output 折叠为既有固定安全错误。显式 lane+role 与别名派发的身份头由解析出的 lane 与 role 生成（结构化 `lane=<laneId> role=<roleId>` 头，接线席位名不入头），`run.started` 同步记 `laneId`/`roleId`/`resolvedFrom` 注记；resume 对 explicit 与别名 run 都从这组钉住事实重建该头（缺失或不合字母表即 `identity_pin_invalid`）；legacy 派发保持 agentId 头。
-  - **worker evidence discipline**：同一 SSOT 组合函数 `composeRoleContractWithIdentity` 在身份头与角色正文之间恰好一次地注入一个固定的控制面所有证据纪律块（导出常量 `WORKER_EVIDENCE_DISCIPLINE`；唯一正文权威在 `src/application/roleContract.js`，本段只述语义不复制正文）。(1) **WQ-01 grounding**：对仓库路径/端点/符号/模块/API 形状/测试行为做具体断言前先检查仓库证据，并在最终报告中给出支撑的 repo-relative 路径/符号/测试；未验证的断言必须标为 unverified/uncertain。(2) **WQ-02 async/state**：改动 async/有状态 UI 或 query-gating 行为时，枚举适用状态（normal、loading、error、missing、unparseable、stale-data-plus-error），测试每个适用状态及高风险组合；省略某状态须说明为何不适用。该块是 **worker 执行/汇报纪律，不是语义验收规则**：不引入 parser、scorecard、自动重试/自动打回、自动门或接受决策，**Lead 仍是唯一语义裁判**。只对已有非空 role contract 且 agentId 合法的 worker 生效（start/resume 同一 SSOT，恰好一次）；无 role contract 或非法 agentId 行为不变；块随既有 roleContract transport 注入，不新增能力门，也不强制不支持 role 注入的 backend 承载它；六种正式 canonical 身份的组成串除 agentId 令牌外逐字节一致（无 runtime 名称/worker 席位分支）。
+  - **角色合同注入**：由 backend 能力声明驱动——RunManager 仅当 `backend.supportsRoleContract === true` 才允许带角色（严格相等，其余类型 fail closed），**不按 runtime 名称分支**。`systemPrompt` 经 `resolveRoleContractPath` **相对 WAO 安装根**解析（从模块 URL 推导，非 `process.cwd()`），故同一 registry + 角色文件可用于任意目标项目。**加载时序**：start 在创建 transcript 和 spawn 前；resume 在读取既有 transcript 后、任何 append/spawn 前（失败时 transcript 字节不变）。不支持注入的 backend 配 `systemPrompt` 在这两个时点 fail-closed。注入方式：claude-code `--append-system-prompt <内容>`（恰一次，用内容不用路径消除 TOCTOU）；codex `-c developer_instructions=<安全 TOML>`（append 到 developer message，不替换 base）；kimi-web 固定分隔组合 role+task（各恰一次，prompt 级引导，非系统级权限隔离）；deepseek-acp per-dispatch `--patch` personaPrefix；zcode 拼进 `session/send` content 前缀。逐 backend 条件见 `src/backends/factory.js`（生成面 `docs/surface/`）；差异只在 backend 内。Lead/model 不能经 MCP/CLI 覆盖角色（strict schema 不收 `systemPrompt`/`roleContract`/`rolePath`）。**WAO 不把角色合同保存为 `prompt.sent`/控制面输入**——transcript 只持久化原始 task prompt（worker 输出可能引用或复述角色内容，故不宣称 transcript 永远不含角色正文）。
+  - **canonical worker identity**：身份闭集 SSOT 是 `src/canonicalAgentId.js`（`isValidCanonicalAgentId` + `safeProjectAgentId`：`[A-Za-z0-9._-]`、1..128；dependency-free、root-level）。`composeRoleContractWithIdentity` 是唯一组合函数，**只接受已验证 canonical id**——非法 id（含 newline/whitespace/injection）不得以任何形式进入提示词（直接拒绝加身份头，只返回角色正文）。start/resume 同走它，结果一致、角色合同恰注入一次；只有配了角色合同的 agent 加身份头，未配 systemPrompt 行为不变。身份头不伪装成 Lead task prompt（`prompt.sent` 仍只存原始 task prompt）。registry normalization 用同一 SSOT：非法 registry id 在 transcript/spawn 前以**固定安全错误**拒绝（不回显恶意 id；是配置合法性校验，非语义门禁）。`extractCanonicalAgentId(events, expectedRunId)`：**只有每个事件都有与 `expectedRunId` 一致的 `runId` 且同一个合法 canonical agentId** 才返回该 id；缺失、冲突、非法或跨 run 一律 `"unknown"`（不抛错、不伪造、不是自动停止门）。status/wait/collect 传入请求 runId，复用各自已读的同一快照（不额外读 transcript/registry/文件系统）。`run_dispatch`/`run_status`/`run_await_result`/`run_collect` 的 output schema 用共享长度/字符合同声明 `agentId`、根对象 strict，返回 `OUTPUT.parse(payload)`；malformed/extra/超长/injection 折叠为既有固定安全错误。显式 lane+role 与别名派发的身份头由解析出的 lane/role 生成（`lane=<laneId> role=<roleId>`，接线席位名不入头），`run.started` 同步记 `laneId`/`roleId`/`resolvedFrom`；resume 对 explicit 与别名 run 从这组钉住事实重建（缺失或不合字母表即 `identity_pin_invalid`）；legacy 派发保持 agentId 头。
+  - **worker evidence discipline**：`composeRoleContractWithIdentity` 在身份头与角色正文之间恰一次注入固定的控制面证据纪律块（`WORKER_EVIDENCE_DISCIPLINE`；唯一正文在 `src/application/roleContract.js`，本段只述语义）。(1) **WQ-01 grounding**：对仓库路径/端点/符号/模块/API 形状/测试行为做具体断言前先查仓库证据，最终报告给出支撑的 repo-relative 路径/符号/测试；未验证断言标 unverified/uncertain。(2) **WQ-02 async/state**：改动 async/有状态 UI 或 query-gating 行为时，枚举适用状态（normal、loading、error、missing、unparseable、stale-data-plus-error）并测每个适用状态及高风险组合；省略须说明不适用。该块是 **worker 执行/汇报纪律，不是语义验收规则**：不引入 parser、scorecard、自动重试/打回、自动门或接受决策，**Lead 仍是唯一语义裁判**。只对已有非空 role contract 且 agentId 合法的 worker 生效（start/resume 同一 SSOT，恰一次）；无 role contract 或非法 agentId 行为不变；随既有 roleContract transport 注入，不新增能力门，也不强制不支持角色注入的 backend；六种正式 canonical 身份的组成串除 agentId 外逐字节一致（无 runtime/席位分支）。
 - Transcript 与控制面仍由 WAO/Lead 所有。
 
 ---
@@ -150,39 +147,26 @@ adapters ──→ application ──→ core ──→ backends ──→ share
 
 ### 2.1 Backend 接口（核心）
 
-五个 runtime（claude-code / codex / deepseek-acp / kimi-web / zcode）实现同一接口。
-上层只面对这个接口，永远不碰传输细节（HTTP / stdio）。
+五个 runtime（claude-code / codex / deepseek-acp / kimi-web / zcode）实现同一接口；上层只面对接口，不碰传输细节（HTTP/stdio）。
 
 ```js
 interface Backend {
-  // 建会话 + 投递任务，返回 RunHandle
   spawn(agent: AgentDef, task: TaskInput): Promise<RunHandle>;
-
-  // 拉取历史消息（用于恢复 / collect）——HTTP serve 型 backend 提供
-  messages?(...): Promise<MessagePage>;
-
-  // 健康检查——HTTP serve 型 backend 提供
-  healthCheck?(serveUrl: string): Promise<HealthResult>;
+  messages?(...): Promise<MessagePage>;          // HTTP serve 型
+  healthCheck?(serveUrl: string): Promise<HealthResult>; // HTTP serve 型
 }
 ```
 
 ```js
 interface RunHandle {
   backendSessionId: string;              // backend 侧会话标识
-  messageId?: string;                    // 投递的消息 id（若 backend 支持）
-  // 统一消息流：屏蔽 HTTP 轮询 / stdio 流式差异
-  events(signal?, opts?): AsyncIterable<RunEvent>;
-  abort(): Promise<void>;                // 停止此会话
+  messageId?: string;                    // 投递消息 id（若支持）
+  events(signal?, opts?): AsyncIterable<RunEvent>; // 屏蔽 HTTP 轮询 / stdio 流式
+  abort(): Promise<void>;
 }
 ```
 
-> **能力标志（provider 中立契约）**：Backend 声明静态布尔能力，闭集七轴：
-> `supportsRoleContract`（角色合同 argv 注入）、`supportsSessionReuse`（provider
-> 原生会话复用）、`supportsInFlightCorrection`、`replayByRespawn`、
-> `reportsTokenUsage`、`reportsCommandExitCode`、`enforcesWriteSandbox`。RunManager 在 spawn 前做能力驱动
-> 校验（fail-closed，不静默降级），读取严格 `=== true`——未声明一律读 false。
-> 共享编排代码只读这些布尔值，**不**按 runtime 名/agentId 分支。逐 backend 的
-> 七轴值与条件说明见生成层 `docs/surface/certification.md`。
+> **能力标志（provider 中立契约）**：Backend 声明静态布尔能力，闭集七轴：`supportsRoleContract`（角色合同 argv 注入）、`supportsSessionReuse`（provider 原生会话复用）、`supportsInFlightCorrection`、`replayByRespawn`、`reportsTokenUsage`、`reportsCommandExitCode`、`enforcesWriteSandbox`。RunManager 在 spawn 前 fail-closed 校验（严格 `=== true`，未声明读 false）；共享编排只读布尔值，不按 runtime 名/agentId 分支；逐 backend 值见 `docs/surface/certification.md`。
 
 ### 2.2 RunEvent（统一事件流）
 
@@ -223,72 +207,32 @@ interface MessagePage { data: Message[]; cursor: { previous: string|null; next: 
 interface HealthResult { ok: boolean; status?: number; error?: string; }
 ```
 
-**关键**：`command` / `file_written` / `tool_use` / `tool_result` 这几个事件是
-scorecard 证据链的来源。`write_intent` 只表示 runtime 请求写入某路径，不能当作写入
-成功证据；只有与同一 `toolCallId` 关联的成功结果才能确认 `file_written`。无法关联、
-重复或超过 pending 上限的意图在 delivery 模式下 fail closed，不把不确定性投影成
-成功。Backend 实现有责任从 runtime 的原始输出里**提取**这些结构化证据（而非原样
-透传文本）。`runtime_activity` 是严格闭集、零 payload 的活性投影：provider 原始
-stream delta、retry error、session/model id 和延迟数据不得进入 RunEvent。
-`done.marker` 闭集 `{completed_empty}`，只挂在 completed 上：传输成功但没有可用效应
-（非空白 assistant 文本 / command / file_written / tool_use / tool_result）绝不读作
-普通成功——thinking / runtime_activity / metrics 是传输活性，不是可用效应。abort
-的终态 aborted 属 RunManager 状态机（§4），不是 done 事件的 reason。
-`cacheRead`/`cacheWrite` 与 `reasoning` 是不同计量维度；Claude 的 cache creation
-token 不得伪装成 reasoning token。`tokens.input` 保留上游原值；后端类声明
-`inputIncludesCacheRead`（input 是否已含缓存读取），缓存占比按声明算——含：
-`cacheRead ÷ input`，不含：`cacheRead ÷ (input + cacheRead)`；声明未知 → 未知。
-`usageScope` 标明该 `run.metrics` 是本运行（`run`）还是会话累计（`session`）——旧转录
-没有该字段时按所用 backend 类的 `usageScope` 声明解释；该类也解析不出时按记下的数
-（历史读法）。`firstRequest` 只在后端看得到逐请求用量时出现，记第一个请求的
-input/cacheRead（决定 0114）。
+**关键**：`command` / `file_written` / `tool_use` / `tool_result` 是 scorecard 证据链来源。`write_intent` 只表示 runtime 请求写入，不能当作写入成功证据；只有与同一 `toolCallId` 关联的成功结果才确认 `file_written`。无法关联、重复或超过 pending 上限的意图在 delivery 模式下 fail closed。Backend 实现负责从原始输出**提取**这些证据（而非透传文本）。`runtime_activity` 是严格闭集、零 payload 的活性投影：provider 原始 stream delta、retry error、session/model id 和延迟数据不得进入 RunEvent。`done.marker` 闭集 `{completed_empty}`，只挂 completed：传输成功但无可用效应（非空白 assistant 文本 / command / file_written / tool_use / tool_result）绝不读作普通成功——thinking / runtime_activity / metrics 是传输活性，不是可用效应。abort 的终态 aborted 属 RunManager 状态机（§4），不是 done 的 reason。`cacheRead`/`cacheWrite` 与 `reasoning` 是不同计量维度；Claude 的 cache creation token 不得伪装成 reasoning token。`tokens.input` 保留上游原值；后端类声明 `inputIncludesCacheRead`，缓存占比按声明算——含：`cacheRead ÷ input`，不含：`cacheRead ÷ (input + cacheRead)`；声明未知 → 未知。`usageScope` 标明 `run.metrics` 是本运行（`run`）还是会话累计（`session`）——旧转录缺该字段时按所用 backend 类的 `usageScope` 声明解释；解析不出时按记下的数（历史读法）。`firstRequest` 只在后端看得到逐请求用量时出现，记第一个请求的 input/cacheRead（决定 0114）。
 
-**assistant message 分段**：一条 assistant message 事件对应上游的一**段逻辑发言**，
-按发生先后发出——工具调用之间的叙述与最终回答分开发；传输层的流式分片（如 ACP 的
-多个 `agent_message_chunk`）先在适配器里合并成整段再发。**最后一条非空** assistant
-message 就是运行的回答，读取端（会审席位最终文本、compact 视图、`collect --final`）
-都只取它。不承诺 message 事件与工具事件在转录里的穿插顺序；"completed 却没有回答"
-按整轮判——整轮没有一段非空发言才算，各 backend 按此收口，绝不伪造完成。运行被停止时，还没
-落进转录的那段发言不保证记录：可能丢失，也可能落在终态之后，各后端一致。
+**assistant message 分段**：一条 assistant message 事件对应上游一**段逻辑发言**，按发生先后发出——工具调用之间的叙述与最终回答分开；传输层流式分片（如 ACP 的多个 `agent_message_chunk`）先在适配器合并成整段。**最后一条非空** assistant message 就是运行回答，读取端（会审最终文本、compact 视图、`collect --final`）只取它。不承诺 message 与工具事件在转录里的穿插顺序；"completed 却没有回答"按整轮判——整轮没有一段非空发言才算，各 backend 按此收口，绝不伪造完成。运行被停止时，未落进转录的发言不保证记录：可能丢失，也可能落在终态之后，各后端一致。
 
 ### 2.3 AgentDef（registry 条目规范化后）
 
 ```js
 interface AgentDef {
   id: string;                    // canonical：[A-Za-z0-9._-]，1..128
-  backend: "claude-code" | "codex" | "deepseek-acp" | "kimi-web"
-         | "zcode"; // 闭集：成员增减属 Owner 决策，评估过的候选与裁定见 ADR-0028
-  cwd: string;                   // 必须是非空字符串
-  // kimi-web：serveUrl、model.id、tokenEnv（bearer token 的 env 名）必填；
-  // kimiHome、serveWorkspaceDir 可选（绝对路径）
-  serveUrl?: string;
-  tokenEnv?: string;
-  // 进程式 backend（claude-code / codex）：binary、args 可选
-  // （缺省走 PATH）；serveUrl/model 非必填
-  binary?: string;               // zcode 必填：zcode.cjs 绝对路径（桌面更新会改安装路径）
-  args?: string[];               // 额外启动参数；zcode 的 model.id 必填且为
-                                 // <providerId>/<modelId> ref 形状（恰好一个 "/"，两段非空）
+  backend: "claude-code" | "codex" | "deepseek-acp" | "kimi-web" | "zcode";
+                                 // 闭集：成员增减属 Owner 决策；候选与裁定见 ADR-0028
+  cwd: string;                   // 非空字符串
+  serveUrl?: string;             // kimi-web 必填（连同 model.id、tokenEnv）；kimiHome/serveWorkspaceDir 可选（绝对路径）
+  tokenEnv?: string;             // kimi-web 必填：bearer token 的 env 名
+  binary?: string;               // 进程式可省（走 PATH）；zcode 必填：zcode.cjs 绝对路径（桌面更新会改安装路径）
+  args?: string[];               // 额外启动参数；zcode 的 model.id 必填，<providerId>/<modelId>（恰好一个 "/"，两段非空）
   credentialEnv?: string;        // deepseek-acp 必填：只声明 env 名，值不进 registry
-  // deepseek-acp：组合面固定为 dsh --profile acp
-  // --patch <containment> --patch <role-contract>；
-  // binary 可选（缺省 dsh）；model 块只收 { id, providerID }，
-  // reasoning.effort 只收 low / high / max，其余由 validateAgentPolicy 拒绝
-  // sessionReuse：闭集。当前唯一成员 "lead_workspace"——同一 MCP Lead 会话在同一
-  // 同一 Git workspace（按调用目标）内再次询问同一配置的专家时，复用 provider 会话
-  // 上下文/cache，但每次仍开一个全新 WAO run/transcript 做独立监督。
-  // null/缺省 = 每次开全新 provider 会话。
+  // deepseek-acp：固定 dsh --profile acp --patch <containment> --patch <role-contract>；model 块只收 {id, providerID}；
+  // reasoning.effort 只收 low/high/max（其余 validateAgentPolicy 拒绝）
   sessionReuse?: "lead_workspace" | null;
+  // 闭集；null/缺省=每次新 provider 会话。同一 MCP Lead 会话在同一 Git workspace 再问同一专家时复用
+  // provider 会话/cache，但每次仍开新 WAO run/transcript 独立监督。
 }
 ```
 
-`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化的单一真相：校验 id 形状、
-backend 闭集成员与各 backend 必填字段；错误固定安全形状，不回显原始 id。
-`readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（严格路径：
-`listAgents()` 遇首条不可 normalize 的条目即抛错，`getAgent` 只 normalize 所取的那条）
-和 `effectiveEntries()`（合成后、未 normalize，给部分投影）。走 `listAgents()` 读整表
-的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色的派发，所以
-一条坏条目会让它们整体失败；CLI `registry validate` 逐条 normalize、汇总每条的问题，有问题即
-exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
+`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段；错误固定安全形状，不回显原始 id。`readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（严格路径：`listAgents()` 遇首条不可 normalize 即抛错，`getAgent` 只 normalize 所取条目）和 `effectiveEntries()`（合成后、未 normalize，给部分投影）。走 `listAgents()` 读整表的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色派发，一条坏条目会让它们整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题即 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 
 **生效条目**（决定 0137）：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，
@@ -297,16 +241,7 @@ exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）�
 `lanes_merge_unavailable`，不回退旧值。一次请求只读一次车道表；后台 runner 只认派发方传的
 `--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。
 
-部分投影：`getRegistryInventoryWithIssues({registryPath, runDir, ...})` 逐条
-normalize——有效条目经共享 `projectInventoryEntry` 与严格路径**逐字同形**投影
-（CLI/MCP parity）；失败条目投影为一条有界安全 issue（闭集
-`code ∈ {invalid_id, invalid_configuration}`；`agentId` 仅 canonical 时投影否则
-`null`；绝不回显原始 id/error 文本/配置/路径/凭据；上限 `REGISTRY_ISSUES_CAP=32` +
-`issuesTruncated`）。返回 `{agents, issues, issuesTruncated}`。整表源不可读或非法
-JSON 仍由 `readRegistry` 抛错——另一类失败，绝不伪造成部分结果。MCP
-`lead_preflight` workers 走此部分路径；registry 源每次操作只读/解析一次，
-聚合器复用同一快照、绝不二次读取。WAO 始终 advisory：
-部分结果从不 auto-stop 派发、从不换 worker、从不把坏条目标记 healthy。
+部分投影：`getRegistryInventoryWithIssues({registryPath, runDir, ...})` 逐条 normalize——有效条目经共享 `projectInventoryEntry` 与严格路径**逐字同形**投影（CLI/MCP parity）；失败条目投影为一条有界安全 issue（闭集 `code ∈ {invalid_id, invalid_configuration}`；`agentId` 仅 canonical 时投影否则 `null`；绝不回显原始 id/error/配置/路径/凭据；上限 `REGISTRY_ISSUES_CAP=32` + `issuesTruncated`）。返回 `{agents, issues, issuesTruncated}`。整表源不可读或非法 JSON 仍由 `readRegistry` 抛错——另一类失败，绝不伪造成部分结果。MCP `lead_preflight` workers 走此路径；registry 源每次操作只读/解析一次，聚合器复用同一快照。WAO 始终 advisory：部分结果从不 auto-stop 派发、不换 worker、不把坏条目标记 healthy。
 
 ### 2.4 Backend 工厂
 
@@ -322,7 +257,7 @@ null，能力面不猜）。
 驱动"一个进程 = 一次会话、stdout 流式产出"的 runtime（claude-code / codex）。
 zcode 是独立的 `ZcodeBackend`（`src/backends/zcode.js`），不继承本类。
 
-**zcode 自动收口口径（决定 0067、0069、0117）**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就没有自动上限。另有一条快速出口（第 122 批）：本轮主轮请求 `failed` 且 `retryable:false` 或已到 maxAttempts，5 秒宽限内链尾没被新请求换掉，失败之后发出的快照上完成判据也没过 → 直接 `done(failed)`，文案 `upstream main-turn request failed and will not be retried` 加上游摘要；`turn.terminal` 不加速。三道收口门：零 part 阶段的 silentTimeout 与 120 拍思考预算（未配置前者时）；已有产出后的停滞预算（`min(600s, max(300s, 3×本轮已恢复的最大静默间隙))`）。生命体征（任一成立即不收口）：快照里落了新 part 或既有工具调用落了新证据；最近 60s 收到过模型流分片；工具子进程（含作业，决定 0121）30s 观察窗内 CPU ≥20 ms/s、I/O ≥64 KB/s 或有进程新生/退出；同一观察窗内工作目录的改动/未跟踪清单、mtime 或大小变化；本轮主轮请求的上游重试已安排（`model_retry_scheduled`），在它的退避窗内（到达时刻 + delayMs + 余量）三道门都不收口。凭子进程、文件或重试退避续命时转录各落一条 `runtime_activity`（`process_active`/`files_changed`/`provider_retry`，每种至多每分钟一条；模型流在收时每分钟一条 `streaming`）；重试安排的作废与去重见 `src/backends/factory.js` 的 vitalSigns。观察得出"没有活动"后再看一拍仍无进展才收口；错误文案写明取到的读数（模型流/子进程/文件变化三面），停滞门文案含 `no vital signs, bounded exit`，本轮主轮请求的上游状态已知时末尾再附有界上游摘要；进程快照瞬时失败下一拍重取、连续三次失败按取不到处理；非 Windows 且非 git 目录时子进程与工作目录两项不适用、立即收口。协议错误、传输关闭等"证据不可信"的失败照旧立即收口；轮询只留一个 `session/messages` 在途、不设超时，一拍没应答按无进展计，收口时仍未应答则文案写明已等秒数。判读与运维见 `docs/troubleshooting.md` §6.9。
+**zcode 自动收口口径（决定 0067、0069、0117）**：只在运行**完全没有生命体征**时自动收口；有生命体征就没有自动上限。快速出口（第 122 批）：本轮主轮请求 `failed` 且 `retryable:false` 或已到 maxAttempts，5 秒宽限内链尾没被新请求换掉，失败后的快照完成判据也没过 → 直接 `done(failed)`，文案 `upstream main-turn request failed and will not be retried` 加上游摘要；`turn.terminal` 不加速。三道收口门：零 part 阶段的 silentTimeout 与 120 拍思考预算（未配置前者时）；已有产出后的停滞预算 `min(600s, max(300s, 3×本轮已恢复的最大静默间隙))`。生命体征（任一成立即不收口）：快照落了新 part 或既有工具调用落了新证据；最近 60s 收到模型流分片；工具子进程（含作业，决定 0121）30s 观察窗内 CPU ≥20 ms/s、I/O ≥64 KB/s 或有进程新生/退出；同一观察窗内工作目录改动/未跟踪清单、mtime 或大小变化；本轮主轮请求的上游重试已安排（`model_retry_scheduled`）且在其退避窗内（到达时刻 + delayMs + 余量）。凭子进程、文件或重试退避续命时各落一条 `runtime_activity`（`process_active`/`files_changed`/`provider_retry`，每种至多每分钟一条；模型流每分钟一条 `streaming`）；重试安排的作废与去重见 `src/backends/factory.js` 的 vitalSigns。观察得出"没有活动"后再看一拍仍无进展才收口；错误文案写明读数（模型流/子进程/文件变化），停滞门文案含 `no vital signs, bounded exit`，上游状态已知时附有界摘要；进程快照瞬时失败下一拍重取、连续三次按取不到处理；非 Windows 且非 git 目录时子进程与工作目录两项不适用、立即收口。协议错误、传输关闭等"证据不可信"失败立即收口；轮询只留一个 `session/messages` 在途、不设超时，一拍没应答按无进展计，收口时仍未应答则文案写明已等秒数。判读见 `docs/troubleshooting.md` §6.9。
 
 ```js
 class ProcessBackend implements Backend {
@@ -355,79 +290,20 @@ interface StreamParser {
 RunManager 等待 transcript I/O 时就产出 `message` + `done` 并退出；队列已 closed
 不构成跳过 `done` 的理由。
 
-**完成收口兜底**：进程式 backend 流结束时若无显式 done 事件，按进程 exit code 收口：0 → `done(completed)`，非 0 → `done(failed)`（`run.error` 如 `process exited with code 1`）。exit 0 仅证明传输完成，不是可用产出的证据：什么算可用效应、`completed_empty` 标在哪见 §2.2；这样的 completed 由诊断归类 `no_effect` + `completed_empty`（code 闭集为 `src/diagnosis.js` 的 `DIAGNOSIS_CODES` SSOT，经 `isValidDiagnosisCode` 配对校验；**failed** 的 no_effect run 仍 `code=null`，正常 completed 仍 `none/null`，有效的 tool-only/command-only/file-written 完成仍判 `none`）。ProcessBackend 在流边界对"成功但无可用产出"的完成直接打 `completed_empty` 机器事实（parser `done(completed)` 与 exit-0 兜底两条路径同时生效）。排障判读见 `docs/troubleshooting.md` §6.3。
+**完成收口兜底**：进程式 backend 流结束无显式 done 时按 exit code 收口：0 → `done(completed)`，非 0 → `done(failed)`（`run.error` 如 `process exited with code 1`）。exit 0 只证明传输完成，不是可用产出证据：可用效应与 `completed_empty` 标法见 §2.2；此类 completed 由诊断归类 `no_effect` + `completed_empty`（`DIAGNOSIS_CODES` SSOT 在 `src/diagnosis.js`，经 `isValidDiagnosisCode` 配对；**failed** 的 no_effect run 仍 `code=null`，正常 completed 仍 `none/null`，有效的 tool-only/command-only/file-written 完成仍判 `none`）。ProcessBackend 在流边界对"成功但无可用产出"直接打 `completed_empty`（parser `done(completed)` 与 exit-0 兜底两条路径都生效）。判读见 `docs/troubleshooting.md` §6.3。
 
-**静默门（silentTimeout）**：解析顺序为调用参数 → registry 条目 → 全局配置（§8）。进程式 backend 开始读流后超过该时长仍没有任何 parser 事件 → `done(failed)`（"silent timeout"）；kimi-web 提交后超过该时长本轮 turn 仍没出现在 transcript 里 → silent fail，未配置 silentTimeout 时连续 8 拍不见本轮 turn 同样失败收口（turn 出现后由无进展出口接管，见 `src/backends/factory.js` 能力说明的 vitalSigns）。排障判读见 `docs/troubleshooting.md` §6.6。
+**静默门（silentTimeout）**：解析顺序为调用参数 → registry 条目 → 全局配置（§8）。进程式 backend 读流超过该时长仍无 parser 事件 → `done(failed)`（"silent timeout"）；kimi-web 提交后超过该时长本轮 turn 仍未出现 → silent fail，未配置时连续 8 拍不见本轮 turn 同样失败收口（turn 出现后由无进展出口接管，见 `src/backends/factory.js` 的 vitalSigns）。判读见 `docs/troubleshooting.md` §6.6。
 
 **worker 环境与输出边界**：
-- 进程式 worker 不整体继承 `process.env`。backend 只拷贝固定的 OS/runtime 允许
-  名单、分配给该 backend 的凭据通道、非密钥名的 `agent.env` 和 WAO 控制变量。
-- `agent.env` 禁止密钥形状的名字；registry 只声明继承的凭据通道名，不存凭据值。
-- 显式分配的凭据通道的值一律脱敏（不管通道名）；密钥形状环境名（含代理 URL）下
-  不短于 8 字符的值，在事件进入 RunManager 内存前、JSONL 落盘前、以及
-  raw-capture/stdout/stderr 诊断汇里做精确匹配脱敏。raw capture 用 UTF-8 流式
-  脱敏器：跨 chunk 或码点字节拆开的值也能移除。
-- backend 可声明纯字符串 `runtimeEnv(agent, task)` 控制变量；该钩子不承载凭据。
-  Claude Code 用它对所有 WAO worker 禁用 runtime 内建 subagent 与 auto-memory
-  （`CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`），并仅在 delivery mode 禁用
-  runtime 自带 Git instructions（`CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`），避免
-  绕过 WAO 的派发与 commit 所有权。claude-code backend 启用
-  `--include-partial-messages`；init/streaming/provider retry 投影为 `runtime_activity`
-  （stream delta 按固定间隔采样；投影规则与 cache 指标口径见 §2.2）；普通一次性
-  run 使用 `--no-session-persistence`（显式 session reuse 不使用该 flag）。
-- 这是暴露面收敛，不是强隔离边界：同一 OS 身份下的 worker 仍能查看自己的运行时
-  凭据或凭据文件。强隔离需要 broker/身份边界（决定 0015）。
+- 进程式 worker 不整体继承 `process.env`：backend 只拷贝固定 OS/runtime 允许名单、分配给该 backend 的凭据通道、非密钥名 `agent.env` 与 WAO 控制变量。
+- `agent.env` 禁止密钥形状名字；registry 只声明继承的凭据通道名，不存凭据值。
+- 显式分配的凭据通道值一律脱敏（不管通道名）；密钥形状环境名（含代理 URL）下不短于 8 字符的值，在事件进 RunManager 内存前、JSONL 落盘前、raw-capture/stdout/stderr 诊断汇里精确匹配脱敏。raw capture 用 UTF-8 流式脱敏器：跨 chunk 或码点字节拆开的值也能移除。
+- backend 可声明纯字符串 `runtimeEnv(agent, task)` 控制变量，不承载凭据。Claude Code 用它禁用 runtime 内建 subagent 与 auto-memory（`CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`），并仅在 delivery mode 禁用 runtime 自带 Git instructions（`CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`），避免绕过 WAO 的派发与 commit 所有权；claude-code backend 启用 `--include-partial-messages`，init/streaming/provider retry 投影为 `runtime_activity`（stream delta 固定间隔采样；规则与 cache 口径见 §2.2）；普通一次性 run 用 `--no-session-persistence`（显式 session reuse 不用）。
+- 这是暴露面收敛，不是强隔离边界：同一 OS 身份下 worker 仍能查看自己的运行时凭据或凭据文件。强隔离需要 broker/身份边界（决定 0015）。
 
 #### 2.5a DeepSeekAcpBackend（DSH ACP 集成面）
 
-`DeepSeekAcpBackend`（`src/backends/deepSeekAcp.js`）驱动上游 shipped 的
-`dsh --profile acp --patch <containment> --patch <role-contract>`，经 stdio 讲 ACP
-（JSON-RPC 2.0、换行分隔）。
-
-- **协议面**：`initialize` / `session/new` / `session/prompt` / `session/close`
-  （abort 路径加 `session/cancel`，真取消）。`session/prompt` 的响应只在整轮结束
-  时到达，spawn 在握手后即返回 handle；过程中事实经 `session/update` **通知**投影。
-  服务端→客户端请求 `session/request_permission` 必须应答，且受**会话与终态**约束：
-  非本次绑定 sessionId、或终态已排队 → cancelled（绝不 allow）并留痕；其余按——
-  选项含 `allow_once`/`allow_always` → 选中；仅 reject 类或未知 kind → 选中 reject
-  （无 reject 可选 → cancelled，绝不授予）；无可选项 → cancelled。每次应答以
-  system message 事件进 transcript 供审计（system 消息不是 usable effect）。
-- **containment**：操作员安装的 `~/.wao/runtimes/dsh-acp/wao-contain.patch.yml`
-  （内容依据 = 仓库内 `scripts/reliability/dsh-acp/wao-contain-safe.patch.yml`）在
-  preflight 与 spawn 双重校验；缺失或与声明不匹配 → 拒绝派发（fail-closed）。
-  WAO 只 detect / invoke / report，不生成、不升级、不持久修复。compose 层
-  `disabled` 是唯一真 containment；这不是 OS 级沙箱隔离。
-- **角色合同**：per-dispatch OS temp 独占目录（`wao-dsh-acp-*` 前缀）里的
-  `--patch` 覆盖 `system-prompt.personaPrefix`，结构化序列化（标量经 JSON 转义），
-  无凭据、不进 transcript；backend 实例 finally/stop 路径清理，启动时 best-effort
-  清扫陈旧孤儿目录（只删本前缀目录，绝不触碰 runtimes/ 与会话存储）。
-- **事件投影**：`agent_message_chunk` → assistant message；`agent_thought_chunk`
-  → thinking；`tool_call`（`title` 即工具真名）→ tool_use，文件写类另发
-  write_intent，shell 类在终态发 command（退出码能提取才带，不伪造）；
-  `tool_call_update` 终态 → tool_result，write 类**关联成功**才发 file_written，
-  `pending`/`in_progress` 绝不当作成功；`toolCallId` 缺失/空 → 关联不可靠
-  （§2.2 不可靠关联态）：不发 write_intent、不发 file_written，证据降级为
-  tool_use 并留痕；重复 `toolCallId` 的 tool_call → 拒绝覆盖待确认路径（首个关联
-  保持），留痕；同一 `toolCallId` 重复/乱序终态取首个、后续忽略并留痕
-  （handle.anomalies）；`usage_update` 是上下文占用观察，绝不计入 metrics 的
-  input——终局用量唯一来源是 `session/prompt` 响应的 usage。未绑定 sessionId 的
-  update 丢弃；未知 sessionUpdate 类型 / 未知 status → fail-closed 终态 failed。
-- **终态映射**：`end_turn` → completed（无可用效应补 `completed_empty` 标记）；
-  `cancelled` / `refusal` / `max_tokens` / `max_turn_requests` → failed（闭集码）；
-  未知 stopReason 与断链（transport close 先于终态）→ failed，不投影为 completed。
-- **二次校验 = tripwire（检测非阻止）**：wire 上出现 `subagent` / `subagent_fork` /
-  `spawn_teammate` 工具调用即终态 failed——副作用可能已发生，这是检测不是阻止。
-- **能力与 policy**：七轴逐值声明与条件见生成层 `docs/surface/certification.md`
-  （含 `supportsSessionReuse=true` 的 lane/delivery 范围、`supportsInFlightCorrection`
-  声明决定在途纠偏通道（非派发开关））。这里钉派生
-  不出的关联面事实：会话复用关联挂 transcript SSOT（opaqueUuid→routing 条目
-  runId→前任何 `session.created.backendSessionId`），resume 信封只携带前任 WAO
-  runId，ACP sessionId 由 spawn 权威按 runId 绑定读取器取回、in-process 送达
-  （绝不进 argv）；关联缺失/损坏/上游拒绝一律 fail-closed 拒绝恢复，绝不静默
-  新会话。`validateAgentPolicy`：model 块只收 `{ id, providerID }`（ACP 的 model 值是 provider/model 二元组），contextWindow 等其它子字段拒绝；不配时取 profile 缺省。model 与 reasoning effort 各自只在配置了时才在 session/new 后、prompt 前经 `session/set_config_option` 下发并核对回显（未配置的那项跳过），响应未确认请求值即 fail-closed 拒绝（不静默回退、不静默继续）；resume 轮改用 session/resume 响应的 configOptions 只读核对，不符即拒；下发与应答事实均以 system message 转录进 transcript。reasoning effort 只放行 WAO 六值闭集 ∩ ACP 广告四档（off/low/high/max）的交集 = low/high/max（无证据支持映射，不发明），其余档位固定文案拒绝。
-
-containment 安装见 `docs/certification-runbook.md`「DSH 通道适用限制与能力交叉警告」，车道配置见 `docs/usage/lanes.md`；
-wire 证据与复现资产见 `scripts/reliability/dsh-acp/`（evidence/*.json）。
+`DeepSeekAcpBackend`（`src/backends/deepSeekAcp.js`）驱动上游 shipped 的 `dsh --profile acp --patch <containment> --patch <role-contract>`，经 stdio 讲 ACP（JSON-RPC 2.0、换行分隔）。协议面、containment、角色合同、事件投影、终态映射、tripwire 与 policy 合同见 `docs/certification-runbook.md`「DSH ACP 后端接入合同」；车道配置见 `docs/usage/lanes.md`，wire 证据与复现资产见 `scripts/reliability/dsh-acp/`（evidence/*.json）。
 
 ### 2.6 KimiWebBackend 的 worker serve
 
@@ -464,9 +340,9 @@ interface TranscriptEvent {
 
 ### 3.2 事件类型清单
 
-事件名与说明的唯一可编辑真值源是代码里的登记表 `TRANSCRIPT_EVENT_REGISTRY`（`src/transcriptEvents.js`，冻结闭集）：每个事件一行——何时写、载荷约束、闭集指针、兼容说明，必要时带 legacy 标记。人读清单由生成层产出：`docs/surface/transcript-events.md`（`npm run gen:surface` 再生成，字节新鲜度由 `docsSurface.test.js` 守卫）。`docs/usage/transcript.md` 指向同一生成清单，不维护第二份表格。
+事件名与说明的唯一可编辑真值源是代码登记表 `TRANSCRIPT_EVENT_REGISTRY`（`src/transcriptEvents.js`，冻结闭集）：每个事件一行——何时写、载荷约束、闭集指针、兼容说明，必要时带 legacy 标记。人读清单由生成层 `docs/surface/transcript-events.md` 承载（`npm run gen:surface` 再生成，字节新鲜度由 `docsSurface.test.js` 守卫）；`docs/usage/transcript.md` 指向同一清单，不维护第二份表格。
 
-写入侧守卫保证"代码写出的每种事件都已登记"：`src/transcript.js` 的所有写出口（公开 `append`、`transitionState` 的接受/拒绝两套批量、决定/repackage/verification/reverify/correction 的各 CAS 方法）共用一个事件序列化入口，序列化前查登记表。测试基建显式开严格模式（`WAO_TRANSCRIPT_EVENT_STRICT=1`，经 `buildCanonicalChildEnv` 对两个测试入口统一设置）：写出未登记类型立即抛错；被吞掉的异常写出由进程退出钩子置非零退出码。生产默认关闭：绝不丢弃事件，至多对每种类型警告一次。
+写入侧守卫保证"代码写出的每种事件都已登记"：`src/transcript.js` 的所有写出口（公开 `append`、`transitionState` 接受/拒绝两套批量、决定/repackage/verification/reverify/correction 的各 CAS 方法）共用一个事件序列化入口，序列化前查登记表。测试基建显式开严格模式（`WAO_TRANSCRIPT_EVENT_STRICT=1`，经 `buildCanonicalChildEnv` 对两个测试入口统一设置）：写出未登记类型立即抛错；被吞掉的异常写出由进程退出钩子置非零退出码。生产默认关闭：绝不丢弃事件，至多对每种类型警告一次。
 
 `run.message` 不是落盘事件类型；它只是传给 scorecard 的 message 快照，因此不进登记表。
 
@@ -526,13 +402,13 @@ reason 写入侧闭集 SSOT：`STATE_CHANGE_REASONS`（`src/transcript.js`）。
 
 **每次转移写 `run.state_change` 事件**，含 `{ from, to, reason }`。
 
-**跨进程终态仲裁**：状态转移经 `JsonlTranscript.transitionState` 在 append lock 内原子完成（读事件 → 检查既有终态 → 分配 seq → 批量 append）。规则 = **first terminal wins**：transcript 已有终态（terminal `run.state_change`，或 legacy terminal fact）时，任何后续转移（含 `running`/`submitted` 复活）被拒，写 `run.state_change_rejected` 审计事件（不静默消失）。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 两种锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计、不写终态。RunManager 决定合法转移（状态机策略）；Transcript 只负责跨进程原子提交与终态不可逆，不把状态机策略下沉到 L1。
+**跨进程终态仲裁**：`JsonlTranscript.transitionState` 在 append lock 内原子完成（读事件 → 检查既有终态 → 分配 seq → 批量 append）。**first terminal wins**：已有终态（terminal `run.state_change` 或 legacy terminal fact）时，任何后续转移（含 `running`/`submitted` 复活）被拒并写 `run.state_change_rejected`。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计、不写终态。RunManager 决定合法转移；Transcript 只负责跨进程原子提交与终态不可逆，不把状态机策略下沉到 L1。
 
-**stop 副作用所有权**：`stop` 先 `transitionState` claim `aborted`，只有 accepted winner 执行破坏性副作用（taskkill / backend.abort）；rejected loser 零副作用。`run.stop_requested` 不在 claim 前单独 append，而是经 `transitionState` 的 `attemptEvents` 同批提交（accepted: stop_requested → run.aborted{verification:"pending"} → state_change；rejected: stop_requested → state_change_rejected；持锁旧 events 不含本批 attemptEvents，不自拒绝）。winner 执行 kill/abort 后追加 `run.stop_verified`（进程已死，或服务端会话已确认静默）或 `run.stop_unverified`（进程可能仍活 + raiseAlert）。`verified` 以后置 PID 存活检查为准（taskkill exitCode=0 不单独产生 verified=true——PID 可能复用/僵尸）：`isPidAlive` 仅在 `ESRCH` 时返回 false，`EPERM`/未知保守返回 true；taskkill 后经 `waitForPidExit`（默认 5 轮 × 200ms，可注入）补偿 Windows PID 回收延迟，耗尽仍 alive → unverified + raiseAlert。`run.stop_verified`/`run.stop_unverified` 写 `outcome`/`taskkillCalled`/`taskkillExitCode`/`processAliveBefore`/`processAliveAfter`（进程路径）或 `backend`/`method`/`taskkillCalled`（服务端路径），可重建"为何 verified"。
+**stop 副作用所有权**：`stop` 先 `transitionState` claim `aborted`，只有 accepted winner 执行破坏性副作用（taskkill / backend.abort）；loser 零副作用。`run.stop_requested` 不在 claim 前单独 append，而经 `attemptEvents` 同批提交（accepted: stop_requested → run.aborted{verification:"pending"} → state_change；rejected: stop_requested → state_change_rejected）。winner 执行后追加 `run.stop_verified`（进程已死或服务端会话确认静默）或 `run.stop_unverified`（可能仍活 + raiseAlert）。`verified` 以后置 PID 存活检查为准（taskkill exitCode=0 不单独产生 verified=true——PID 可能复用/僵尸）：`isPidAlive` 仅 `ESRCH` 返回 false，`EPERM`/未知保守 true；taskkill 后 `waitForPidExit`（默认 5 轮 × 200ms，可注入）补偿 Windows PID 回收延迟，耗尽仍 alive → unverified + raiseAlert。两类事件写 `outcome`/`taskkillCalled`/`taskkillExitCode`/`processAliveBefore`/`processAliveAfter`（进程路径）或 `backend`/`method`/`taskkillCalled`（服务端路径），可重建"为何 verified"。
 
-**停止路由按会话事实决定**，不按 backend 名分支：`proc_<pid>` 占位 id 与"provider 原生会话 id + `session.created.hostPid`"走进程树击杀；有 `serveUrl` 的走服务端中止（按会话的 backend 选实现，目标解析不出不 claim）；resume 重放（`run.rerun` 晚于 `session.created`）后停止目标取新进程；三者皆无 → 拒绝并提示手动结束 worker。Lead 面的 stop（MCP/CLI 共用同一 service）必须带 justification：`reason`（6–400 字符）是停止理由，`observedSeq` 是决定时看到的转录位置；位置之后落下的 worker 事件已超 2 分钟，或位置之后运行有续跑认领或重放（停止目标可能已换）→ 拒绝，零事件、零副作用；快照后、认领前出现的由锁内 `targetSinceSeq` 再挡（`target_changed`：有拒绝审计、零终态、零击杀）。不带 justification 的调用是内部/机制测试路径，不做这项检查。
+**停止路由按会话事实决定**，不按 backend 名分支：`proc_<pid>` 占位 id 与"provider 原生会话 id + `session.created.hostPid`"走进程树击杀；有 `serveUrl` 的走服务端中止（目标解析不出不 claim）；resume 重放（`run.rerun` 晚于 `session.created`）后取新进程；三者皆无 → 拒绝并提示手动结束 worker。Lead 面 stop（MCP/CLI 共用）必须带 justification：`reason`（6–400 字符）与 `observedSeq`（决定时看到的转录位置）；位置之后落下的 worker 事件已超 2 分钟，或位置之后有续跑认领/重放 → 拒绝，零事件、零副作用；快照后、认领前的由锁内 `targetSinceSeq` 再挡（`target_changed`：有拒绝审计、零终态、零击杀）。不带 justification 的调用是内部/机制测试路径，不做这项检查。
 
-**无效 PID 边界**：`stop` 在 claim 前验证 process session PID（`Number.isInteger(pid) && pid > 0`）。无效 PID（`proc_not-a-number` / `proc_0` / `proc_-1`）不进入 `processStop`、不 claim 终态、不 taskkill，保持 run 原状态；记录 `stop_requested` + `stop_unverified{outcome:"invalid_pid"}` + raiseAlert。CLI 输出 `stopped:false / outcome:"invalid_pid" / terminalAccepted:false / terminalState:<原状态>`，据此区分 metadata 损坏（backendSessionId 异常）与进程已退出（already_exited/verified）。`isPidAlive` 探测函数可注入（`probe=process.kill`），测试不依赖真实 PID 环境。
+**无效 PID 边界**：`stop` 在 claim 前验证 process session PID（`Number.isInteger(pid) && pid > 0`）。无效 PID（`proc_not-a-number` / `proc_0` / `proc_-1`）不进入 `processStop`、不 claim 终态、不 taskkill，保持原状态；记录 `stop_requested` + `stop_unverified{outcome:"invalid_pid"}` + raiseAlert。CLI 输出 `stopped:false / outcome:"invalid_pid" / terminalAccepted:false / terminalState:<原状态>`，据此区分 metadata 损坏与进程已退出（`already_exited`/verified）。`isPidAlive` 可注入（`probe=process.kill`），测试不依赖真实 PID。
 ### 4.2 RunManager
 
 ```js
@@ -560,9 +436,9 @@ interface Run {
 
 `packageDeliveryFn`/`verifyDeliveryFn`/`userEnvReader`/`createWorktreeFn` 等为可注入测试缝。
 
-**start**：一切可判定的拒绝都在任何转录写入、worktree、spawn 之前（fail-closed、零副作用）——嵌套派发门、registry 读取与 `validateAgentPolicy`、角色合同能力门（`supportsRoleContract === true` 严格）、delivery 校验（须 persistent worktree 隔离）、sessionReuse/correctable 能力门、readOnly×delivery 互斥、派发 cwd 存在性、凭据可用性、调用预算 preflight（`preflightInvocation`）。通过后：建 transcript 对象（runId 校验 + 分桶 decide-once）→（如隔离）建 worktree（不复用会话的只读 run 是私有克隆）→ append `run.started` + `state_change(pending)` → `backend.spawn` → append `session.created` + `state_change(submitted)` → 注册 activeRuns → 返回 Run。options 家族：`prompt`/`cwd`/`tags`、`isolate`、`scorecard`/`scorecardMode`、`fireAndForget`、`requireCertified`/`certFreshnessDays`、delivery（见 §4.7）、`sessionReuse`（见 §4.10）、`correctable`、`readOnly`、`modelOverride`/`reasoningOverride`（与 requireCertified、sessionReuse 互斥）、`taskType`/`retryOf`。
+**start**：一切可判定的拒绝都在任何转录写入、worktree、spawn 之前（fail-closed、零副作用）——嵌套派发门、registry 读取与 `validateAgentPolicy`、角色合同能力门（`supportsRoleContract === true`）、delivery 校验（须 persistent worktree）、sessionReuse/correctable 能力门、readOnly×delivery 互斥、派发 cwd 存在性、凭据可用性、调用预算 preflight（`preflightInvocation`）。通过后：建 transcript（runId 校验 + 分桶 decide-once）→（如隔离）建 worktree（不复用会话的只读 run 是私有克隆）→ append `run.started` + `state_change(pending)` → `backend.spawn` → append `session.created` + `state_change(submitted)` → 注册 activeRuns → 返回 Run。options：`prompt`/`cwd`/`tags`、`isolate`、`scorecard`/`scorecardMode`、`fireAndForget`、`requireCertified`/`certFreshnessDays`、delivery（§4.7）、`sessionReuse`（§4.10）、`correctable`、`readOnly`、`modelOverride`/`reasoningOverride`（与 requireCertified、sessionReuse 互斥）、`taskType`/`retryOf`。
 
-**resume**：读 transcript（分桶解析链）；已终态 → 返回 null。读取按 runId 绑定（`session.created`/`run.started`/`prompt.sent` 取绑定首条；无信封 legacy 转录拒绝）。delivery run 从 `run.started` 重建 delivery 上下文并经 `prepareDeliveryRequest` + `proveLinkedWorktree` 复验，失败 → null。resume 一律重放，顺序：读快照记最后 seq → 预检 → `resume_claimed`+`expectedLastSeq` 原子认领（→ submitted）→ spawn → `run.rerun` 未终态才写。认领被拒是 `ResumeClaimConflictError`（observed_seq_changed/terminal/rerun_rejected）：不起进程或清理新进程（abort+核验+dispose）再抛；spawn 后任何抛错同款清理。scorecard rules、model/reasoning 覆盖、角色（`run.started.rolePin` 钉住路径 + 正文 sha256，正文不符即 `role_contract_drift` 具名拒绝——零 respawn、转录字节不变）从该 run 自己的持久化事实重建。`run_continue` 以谱系根 `run.started` 钉住的事实重建子 run（身份材料见 §4.10），角色正文变了或不可加载即 `role_contract_drift`；explicit/alias 父档同样可续，子运行按根钉住的车道+角色经与显式派发同一解析重建（runner `--lane`/`--role`），不回退席位默认帽。
+**resume**：读 transcript（分桶解析链）；已终态 → null。读取按 runId 绑定（`session.created`/`run.started`/`prompt.sent` 取绑定首条；无信封 legacy 拒绝）。delivery run 从 `run.started` 重建上下文并经 `prepareDeliveryRequest` + `proveLinkedWorktree` 复验，失败 → null。顺序：读快照记最后 seq → 预检 → `resume_claimed`+`expectedLastSeq` 原子认领（→ submitted）→ spawn → `run.rerun` 未终态才写。认领被拒为 `ResumeClaimConflictError`（observed_seq_changed/terminal/rerun_rejected）：不起进程或清理新进程（abort+核验+dispose）再抛；spawn 后抛错同款清理。scorecard rules、model/reasoning 覆盖、角色（`run.started.rolePin` 路径 + 正文 sha256，不符即 `role_contract_drift`——零 respawn、转录字节不变）从该 run 持久化事实重建。`run_continue` 以谱系根 `run.started` 事实重建子 run（身份材料见 §4.10），角色正文变了或不可加载即 `role_contract_drift`；explicit/alias 父档同样可续，子运行按根钉住的车道+角色经与显式派发同一解析重建（runner `--lane`/`--role`），不回退席位默认帽。
 
 **事件消费循环**（`start`/`resume` 内部启动，不阻塞调用方）：
 ```
@@ -582,7 +458,7 @@ for await (const ev of handle.events):
 | 进程 | Node 内置 Job Object（被动 OS 级：父进程终止→子进程全杀）+ `taskkill /T /F` 主动 abort；隔离与击杀不实现自定义 Job Object（决定 0013）；zcode 停滞门另挂一个只观测的作业，仅 Windows（决定 0121） |
 | 网络 | 没有按 run 分配端口的机制 |
 
-**Worktree 策略与回收路径**（config 可选；解析优先级见 §8）：树的自动回收有四条路径。① `ephemeral`（readOnly 非复用强制隔离用）——树是源仓的私有克隆（`git clone --shared`，借源仓对象，自有 config、refs 与工作树登记；`run.started` 记 `worktreeForm: "private_clone"` 与完整基点 `worktreeBaseCommit`；决定 0102）。终态且停止确认后（未确认记 `run.worktree_release_skipped`）先查证据再删：克隆里除 `refs/stash` 外全部引用与 HEAD 可达、基点不可达的提交在源仓对象库里都找得到（只认对象在哪，不认克隆里引用的值）、HEAD 附着在 `wao/<runId>`、克隆里没有别的工作树登记，才删整个目录（不查脏，删不掉记 `still_present`）；否则保留并记 `run.worktree_branch_kept`（`uniqueCommits` 或闭集 `reason`）。Run 构造之前退出的路径（pending 被拒、认证门、fire-and-forget 护栏、spawn 失败）没有可核验的句柄，直接走同一处置；spawn 后才被拒的不删。没有 `worktreeForm` 的旧转录是链接树：释放树并回收零独有提交的 `wao/<runId>`（`git branch -d`，best-effort）。没删掉的克隆在回收计划里归 `tree_protection`/`private_clone` 保留，不自动删。② 交付验收——`run.delivery_accepted` 后释放线系树（tip/路径证明门控，分支保留）。③ `runs lineage-close`——线系关闭时释放成员树（分支保留）。④ 终态自动回收（只删树，分支一律保留）——普通 `persistent` 隔离树在 run 终态收尾（停止验证之后、`run.cleanup_done` 之前）自动释放；适用对象：派发时无 sessionReuse 路由、不是任何 run_lineage 线系成员、无绑定 `run.delivery_created`（打包成功的交付——undecided/rejected/accepted——一律不碰；打包失败而树全净的在适用对象内）。删除条件全部成立才删：树路径取自本 run 绑定的 `run.started.worktreePath` 且身份可证（父段名 `.wao-worktrees`、目录名即 runId、路径链无 symlink/junction、在 git worktree 登记、非源工作树、真实路径等于本 run 绑定 `run.started.cwd`（派发目录）真实路径下的 `.wao-worktrees/<runId>`、与绑定源仓库同 common git dir）；本 run 绑定终态已落盘且停止已确认；内容全净——`git status --porcelain=v1 -z --untracked-files=all --ignored=matching` 为空，被 ignore 的产物也算内容，skip-worktree/assume-unchanged/子模块等清点不了的形态一律保留；HEAD 附着在 `wao/<runId>` 且等于分支 tip（detached/漂移保留）；树下无嵌套运行树（在册或未登记但有内容）；不在使用中——删除前扫运行存储的全部转录：别的未终态 run 的 `run.started.cwd` 或 `worktreePath` 在本树内（真实路径比较）→ 保留（`tree_in_use`，带占用者 runId）；没有可用 `run.started` 的未终态 run，提交时的 cwd 在本树内也算占用；位置证不了、存储读不出或路径解析出错也保留，记 `occupancy_unprovable`（细节见决定 0085）。任一条读不出或不成立就保留并记闭集原因（`run.worktree_release_skipped{reason}`）。删前不跟进链接地遍历整棵树，有目录链接（git 删树会跟进去）、悬空链接或读不出的目录就不删，否则用 `git worktree remove` 不加 force；没删、失败或删后目录仍在都记 `still_present` 保留；要强删的路径用不跟进链接的 `rmSync` 加定向清本树登记，树根本身是链接时不动；`persistent` 树不满足条件时保留，便于检查产出。
+**Worktree 策略与回收路径**（config 可选；解析优先级见 §8）：自动回收四条路径。① `ephemeral`（readOnly 非复用强制隔离）——源仓私有克隆（`git clone --shared`，自有 config/refs/工作树登记；`run.started` 记 `worktreeForm: "private_clone"` 与完整 `worktreeBaseCommit`；决定 0102）。终态且停止确认后（未确认记 `run.worktree_release_skipped`）先查证据再删：除 `refs/stash` 外全部引用与 HEAD 可达、基点不可达的提交在源仓对象库都找得到（只认对象在哪）、HEAD 附着 `wao/<runId>`、克隆里无别的工作树登记，才删整个目录（不查脏，删不掉记 `still_present`）；否则保留并记 `run.worktree_branch_kept`（`uniqueCommits` 或闭集 `reason`）。Run 构造前退出（pending 被拒、认证门、fire-and-forget 护栏、spawn 失败）没有可核验句柄，走同一处置；spawn 后才被拒的不删。无 `worktreeForm` 的旧转录按链接树处理：释放树并回收零独有提交的 `wao/<runId>`（`git branch -d`，best-effort）。未删克隆在回收计划归 `tree_protection`/`private_clone` 保留。② 交付验收——`run.delivery_accepted` 后释放线系树（tip/路径证明门控，分支保留）。③ `runs lineage-close`——释放成员树（分支保留）。④ 终态自动回收（只删树，分支一律保留）——普通 `persistent` 树在终态收尾（停止验证后、`run.cleanup_done` 前）释放；适用对象：派发时无 sessionReuse 路由、不是 run_lineage 成员、无绑定 `run.delivery_created`（打包成功的交付——undecided/rejected/accepted——一律不碰；打包失败且树全净的在适用对象内）。删除条件全部成立才删：路径取自本 run 绑定的 `run.started.worktreePath` 且身份可证（父段 `.wao-worktrees`、目录名即 runId、路径链无 symlink/junction、在 git worktree 登记、非源工作树、真实路径等于绑定 `run.started.cwd` 下 `.wao-worktrees/<runId>`、与绑定源仓库同 common git dir）；绑定终态已落盘且停止已确认；内容全净——`git status --porcelain=v1 -z --untracked-files=all --ignored=matching` 为空（ignored 产物也算内容；skip-worktree/assume-unchanged/子模块等清点不了的形态保留）；HEAD 附着 `wao/<runId>` 且等于分支 tip（detached/漂移保留）；树下无嵌套运行树（在册或未登记但有内容）；不在使用中——删前扫全部转录：别的未终态 run 的 `run.started.cwd` 或 `worktreePath` 在本树内（真实路径比较）→ 保留（`tree_in_use`，带占用者 runId）；无可用 `run.started` 的未终态 run，提交时 cwd 在本树内也算占用；位置证不了、存储读不出或解析出错也保留，记 `occupancy_unprovable`（细节见决定 0085）。任一条读不出或不成立就保留并记闭集原因（`run.worktree_release_skipped{reason}`）。删前不跟进链接遍历整棵树，有目录链接（git 删树会跟进去）、悬空链接或读不出的目录就不删，否则 `git worktree remove` 不加 force；没删、失败或删后仍在都记 `still_present`；强删用不跟进链接的 `rmSync` 加定向清本树登记，树根本身是链接时不动；`persistent` 不满足条件时保留便于检查产出。
 
 **人工清退**（`wao worktree reclaim`，决定 0082、0103）：自动路径之外残留的树与 `wao/*` 分支，批量清退走计划。计划只读生成并打印 sha256，`--apply` 须带同一 sha256；分支先全量进 bundle，删前逐项复核（步骤与保留闭集见 `docs/usage/maintenance.md`）。由 Lead 逐条审阅计划并判定是否 apply，宿主仓由该仓的 Lead 判定；用户只对两件事点头：标"删除即丢弃未提交内容"的项须逐项事先同意（有不同意就不 apply、调整后重新生成计划；bundle 只保全分支历史；树里的受控改动与未忽略新文件删前另存进记录的 `dirty/`，被忽略的文件不存），以及删除 bundle。Lead 只执行计划里的回收项与生成时 `--include` 点名的 `include_required` 项，其余保留类不动，拿不准的列给用户；事后汇报回收了什么、bundle 与记录在哪、哪些保留、跳过或失败。
 
@@ -596,64 +472,27 @@ for await (const ev of handle.events):
 
 ### 4.5 可重入单进程与后台 runner
 
-WAO 的两种进程形态（前台 CLI 与 detached runner）共用同一套 RunManager/transcript 生命周期：
+WAO 的两种进程形态（前台 CLI 与 detached runner）共用同一 RunManager/transcript 生命周期：
 
-**可重入单进程（CLI）**：每次 CLI 调用读 transcript 恢复状态；前台 `run` 进程存活期间持有活跃 run，Ctrl+C（SIGINT）abort。后台 run（CLI `run --background`、MCP `run_dispatch`）由 detached runner（`src/backgroundRunner.js`）承载：分离子进程（经 WMI 启动桥脱离宿主作业，决定 0120；提示词经 stdin 交接）驱动 `waitForCompletion` 并写转录，派发进程退出不影响它。runner stderr 落 runDir 的 `.runner-<runId>.stderr`（退出码 0 且为空时删除）：只作诊断证据、不参与状态判定，原样落盘，展示时脱敏、限长。运行、交付验证与全量期间保持唤醒，持有期间按用户的屏保设置代启屏保（`src/keepAwake.js`，决定 0093、0122；`WAO_KEEP_AWAKE=0` 关闭）。
+**可重入单进程（CLI）**：每次 CLI 调用读 transcript 恢复状态；前台 `run` 存活期间持有活跃 run，Ctrl+C abort。后台 run（CLI `run --background`、MCP `run_dispatch`）由 detached runner（`src/backgroundRunner.js`）承载：分离子进程（经 WMI 启动桥脱离宿主作业，决定 0120；提示词经 stdin 交接）驱动 `waitForCompletion` 并写转录，派发进程退出不影响它。runner stderr 落 runDir 的 `.runner-<runId>.stderr`（退出码 0 且为空时删除）：只作诊断证据、不参与状态判定，原样落盘，展示时脱敏、限长。运行、交付验证与全量期间保持唤醒，持有期间按用户屏保设置代启屏保（`keepAwake.js`，决定 0093、0122；`WAO_KEEP_AWAKE=0` 关闭）。
 
 ### 4.6 Coder Delivery Contract v1
 
-控制平面（而非 worker）负责把 isolated worktree 里的 worker 产出打包成 atomic delivery commit。worker 只准备变更，不创建 commit。
+控制平面（而非 worker）把 isolated worktree 的产出打包成 atomic delivery commit；worker 只准备变更，不创建 commit。
 
 **模块边界**：`src/delivery.js` 是 deep module，只依赖 Node built-ins，不 import CLI / RunManager / transcript / backend / role 模块。Git 通过 `execFileSync("git", args)` 结构化参数调用，**禁止 shell-built command string**。
 
-**API（v1）**：
+**API（v1）**：`inspectDelivery(input) -> proposed DeliveryRef`（只读、fail-closed）；`packageDelivery(input) -> committed DeliveryRef`（re-inspect + stage + one commit）。
 
-```js
-inspectDelivery(input) -> proposed DeliveryRef   // read-only, fail-closed
-packageDelivery(input) -> committed DeliveryRef  // re-inspect + stage + one commit
-```
+**DeliveryRef v1**：`{ schemaVersion:1, kind:"git_commit", runId, baseCommit（full hash）, deliveryCommit（null = proposed，打包后 full hash）, branch:"wao/run_...", worktreePath, changedFiles[]（unique、字典序）, verification:{ status:"pending"|"passed"|"failed"|"unavailable", commands[] | unavailableReason（二选一）, 可选 append-only：setupCommands[]（Lead 环境准备，先于 commands）、setupResults[]（每条 setup 的安全事实）、environment:{tempPerAttempt:true}（无路径）、failedPhase?:"setup"|"assertion"（failed 时）、verificationTimeoutMs?（每命令预算） }, acceptance:{ status:"pending"|"accepted"|"rejected", reviewerType:"lead_agent" }, integration:{ status:"pending"|"integrated", targetCommit } }`。
 
-**DeliveryRef v1**：
-
-```jsonc
-{
-  "schemaVersion": 1,
-  "kind": "git_commit",
-  "runId": "run_...",
-  "baseCommit": "<full hash>",
-  "deliveryCommit": null,          // null = proposed; full hash after packaging
-  "branch": "wao/run_...",
-  "worktreePath": "<resolved path>",
-  "changedFiles": ["repo/relative/path"],  // unique, lexically sorted
-  "verification": {
-    "status": "pending",           // pending | passed | failed | unavailable
-    "commands": [],                // or "unavailableReason" when no verification
-    "unavailableReason": "..."     // 与 commands 二选一
-    // optional, append-only — present only when declared:
-    //   "setupCommands": [...]     Lead-authored env prep, runs before commands
-    //   "setupResults": [...]      per-setup-command safe facts (failed/passed paths)
-    //   "environment": {"tempPerAttempt":true}   safe per-attempt temp-isolation facts (no paths)
-    //   "failedPhase": "setup" | "assertion"   present on failed
-    //   "verificationTimeoutMs": <ms>          per-command execution budget
-  },
-  "acceptance": {
-    "status": "pending",           // pending | accepted | rejected
-    "reviewerType": "lead_agent"
-  },
-  "integration": {
-    "status": "pending",           // pending | integrated
-    "targetCommit": null
-  }
-}
-```
-
-**写入边界**：delivery execution contract 将 process cwd / `WAO_TARGET_CWD` 声明为唯一授权 workspace。RunManager 对 backend 报告的 `write_intent` 与已确认 `file_written` 原始路径做词法 + realpath 边界判断（解析 junction/symlink；win32 先归一 MSYS 盘符路径）。Write/Edit/MultiEdit 类工具先产生带 opaque `toolCallId` 的 `write_intent`（都在写入完成前发；kimi 只从在途帧发；claude-code 缺 id、重复或超帽时照发、不记 `tracked`，按无法关联处理），匹配的成功结果才确认 `file_written`（路径：kimi/zcode/codex 取完成帧，claude-code/deepseek 取意图）；run 完成时仍有未确认写入意图也 fail closed。越界、无法关联或无法证明目标在 worktree 内时，写入 `run.isolation_violation(code=workdir_escape)` 并在 packaging 前转 failed。物理位置无法证明时不论错误码短暂重试（最多 3 次），仍不能证明则事件附闭集 `errorCode`、闭集外原码与相对路径；写后 ENOENT 只在同一调用、同一原文路径的意图已判树内、无 `..` 段且每段是规范 Win32 段时放行一次（写了又删，TD-372）。越界原因另附闭集 `destination` 与脱敏的上报路径、落点、物理越界层级，诊断与看板详情显示。该机制不解析命令文本，也不等同于 OS filesystem sandbox；backend 未报告的写入只能靠后续 artifact proof 发现。`enforcesWriteSandbox` 车道（codex）每次调用显式 workspace-write：可写面 = 工作目录 + 系统临时目录，活体证据 `sandboxEnforcement`。后端可声明 `deliveryContractSupplement` 追加交付合同条款（codex：worker 可读取本轮生图缓存并拷进授权路径），start 与 resume 同样附上。
+**写入边界**：delivery execution contract 把 process cwd / `WAO_TARGET_CWD` 声明为唯一授权 workspace。RunManager 对 `write_intent` 与已确认 `file_written` 原始路径做词法 + realpath 边界判断（解析 junction/symlink；win32 先归一 MSYS 盘符路径）。Write/Edit/MultiEdit 先产生带 opaque `toolCallId` 的 `write_intent`（写入完成前发；kimi 只从在途帧发；claude-code 缺 id、重复或超帽时照发但不记 `tracked`，按无法关联处理），匹配的成功结果才确认 `file_written`（路径：kimi/zcode/codex 取完成帧，claude-code/deepseek 取意图）；run 完成时仍有未确认意图也 fail closed。越界、无法关联或无法证明在 worktree 内 → `run.isolation_violation(code=workdir_escape)`，packaging 前转 failed。物理位置无法证明时短暂重试（最多 3 次），仍不能证明则附闭集 `errorCode`、闭集外原码与相对路径；写后 ENOENT 只在同一调用、同一原文路径已判树内、无 `..` 段且每段是规范 Win32 段时放行一次（TD-372）。越界原因另附闭集 `destination` 与脱敏上报路径、落点、物理越界层级；诊断与看板显示。该机制不解析命令文本，也不等同于 OS filesystem sandbox；backend 未报告的写入只能靠后续 artifact proof 发现。`enforcesWriteSandbox` 车道（codex）每次调用显式 workspace-write：可写面 = 工作目录 + 系统临时目录，活体证据 `sandboxEnforcement`。后端可声明 `deliveryContractSupplement` 追加合同条款（codex：可读取本轮生图缓存并拷进授权路径），start/resume 同样附上。
 
 **readiness 投影联动**：`isolation_failed` 与 `isolationFailure:{code:"workdir_escape"}` 的投影与判定见 §1 `runDelivery.js` 条目。
 
-**worker 可见的授权清单**：`composeDeliveryExecutionContract({allowedPaths})`（`src/application/roleContract.js`）把 AUTHORIZED WORK SCOPE 块附加到 delivery execution contract——单行 `AUTHORIZED_PATHS_JSON`（`encodeAuthorizedPathsJson` 转义行分隔符与 DEL/C1，恒为一行，路径伪造不了合同字段）逐字节声明 worker 开工前必须看到的精确写路径契约（segment-boundary 大小写敏感匹配 + 越界时 `SCOPE_EXPANSION_REQUIRED` 上报而非编辑）。块只声明 scope，不替换或放松 packaging containment。合同还固定声明：工具写入（含临时文件、探针、scratch，scratch 放 `.wao/runs/`）只落在授权 workspace 内、其余写手段不豁免（测试命令在系统临时目录下建的仓库与文件除外）；不读凭据与密钥库、不枚举环境变量（可用变量并报告是否设置）；已启动的命令收齐输出与退出状态、停掉自起的进程后再作答，停进程只经启动它的工具或按确切 pid，不按模式匹配（runner 命令行带 run id）。续修（resume）轮：claude-code 与 codex 的会话级通道续接时不采用新值，这两个后端声明 `resumeKeepsSessionInstructions`，由 `ProcessBackend` 把本轮的 roleContract 重述在提示词前面（以 `[WAO control plane]` 开头），放宽的 allowedPaths 才到得了 worker；首轮交付合同（带授权清单时）与只读合同的末行预先写明以此开头的重述来自同一控制面、替换此前各份（codex 不让用户消息改写 developer 级指令，没有这句会拒收），只读合同那句还写明不带只读合同的重述当轮不再只读（同一角色先只读、后普通派发会复用原会话）；转录的 `prompt.sent` 仍只记 Lead 的提示词。
+**worker 可见的授权清单**：`composeDeliveryExecutionContract({allowedPaths})`（`src/application/roleContract.js`）把 AUTHORIZED WORK SCOPE 块附加到 delivery execution contract——单行 `AUTHORIZED_PATHS_JSON`（`encodeAuthorizedPathsJson` 转义行分隔符与 DEL/C1，恒为一行，路径伪造不了合同字段）逐字节声明精确写路径契约（segment-boundary 大小写敏感匹配 + 越界时 `SCOPE_EXPANSION_REQUIRED` 上报而非编辑）。块只声明 scope，不替换或放松 packaging containment。合同还固定声明：工具写入（含临时文件、探针、scratch，scratch 放 `.wao/runs/`）只落在授权 workspace 内、其余写手段不豁免（测试命令在系统临时目录下建的仓库与文件除外）；不读凭据与密钥库、不枚举环境变量（可用变量并报告是否设置）；已启动命令收齐输出与退出状态、停掉自起进程后再作答，停进程只经启动它的工具或确切 pid，不按模式匹配（runner 命令行带 run id）。续修轮：claude-code 与 codex 的会话级通道续接时不采用新值，二者声明 `resumeKeepsSessionInstructions`，由 `ProcessBackend` 把本轮 roleContract 以 `[WAO control plane]` 开头重述在提示词前，放宽的 allowedPaths 才到得了 worker；首轮交付合同（带授权清单时）与只读合同末行预先写明该重述来自同一控制面、替换此前各份（codex 不让用户消息改写 developer 级指令，没有这句会拒收），只读合同那句还写明不带只读合同的重述当轮不再只读（同一角色先只读、后普通派发会复用原会话）；`prompt.sent` 仍只记 Lead 的提示词。
 
-**worker 可见的验证清单**：交付运行开始、每轮续修与 resume 重放时，`composeTaskPromptWithDeliveryVerification`（`src/application/roleContract.js`）把本轮生效、WAO 之后要跑的验证命令（`prepareDeliveryRequest` 规范化后，含 profile 展开，setup 在前）以单行 `VERIFICATION_SETUP_COMMANDS_JSON` / `VERIFICATION_COMMANDS_JSON`（与 `AUTHORIZED_PATHS_JSON` 同一编码器）和可选的 `VERIFICATION_TIMEOUT_MS` 接在任务正文末尾。它不进角色合同与交付合同（那两份走命令行、预算紧，且合同哈希钉住续修），不进 `prompt.sent`；派发服务的启动预算预判看加块后的同一正文。命令原文会随正文送到 worker 的模型方：凭据只经环境变量引用，不写进命令。
+**worker 可见的验证清单**：交付开始、每轮续修与 resume 重放时，`composeTaskPromptWithDeliveryVerification`（`src/application/roleContract.js`）把本轮生效、WAO 之后要跑的验证命令（`prepareDeliveryRequest` 规范化后，含 profile 展开，setup 在前）以单行 `VERIFICATION_SETUP_COMMANDS_JSON` / `VERIFICATION_COMMANDS_JSON`（与 `AUTHORIZED_PATHS_JSON` 同一编码器）和可选 `VERIFICATION_TIMEOUT_MS` 接在任务正文末尾。它不进角色合同与交付合同（那两份走命令行、预算紧，合同哈希钉住续修），不进 `prompt.sent`；启动预算预判看加块后的同一正文。命令原文随正文到模型方：凭据只经环境变量引用，不写进命令。
 
 **两道 containment 门**（时序分明，机械判定，不裁决语义、不自动 stop）：
 
@@ -697,12 +536,7 @@ delivery: {
 }
 ```
 
-`delivery` 缺席：不产生任何 delivery Git 调用或事件，行为与普通 run 一致。
-`delivery` present：`mode` 缺省 `git_commit_v1`，并要求 `{type:"worktree", strategy:"persistent"}` 隔离。
-worktree 创建前先经 `prepareDeliveryRequest()` 验证（SSOT 在 `src/delivery.js`，上块字段与闭界、MCP zod 同源）。非法值在任何副作用前拒绝：`allowedPaths` 为 `invalid_allowed_paths`，其余为 `invalid_verification`。CLI `run --delivery-spec-file` 的文件内容是**内层 delivery 对象本身**，不带 `{"delivery": ...}` 外层包装（那是 MCP `run_dispatch` 工具参数的形状）；同一 SSOT 解析，带外层包装被拒并附 INNER 提示。
-worktree 创建后、backend spawn 前捕获 base commit（full hash）。
-`run.started` 扩展 `delivery: {mode, baseCommit, allowedPaths, verificationCommands|verificationUnavailableReason, verificationSetupCommands?, verificationTimeoutMs?}`（后两项仅当 Lead 声明时出现）。
-`resume()` 从 `run.started.delivery` 重建 deliveryContext，并重新经同一 SSOT 校验。
+`delivery` 缺席：不产生任何 delivery Git 调用或事件，行为同普通 run。`delivery` present：`mode` 缺省 `git_commit_v1`，并要求 `{type:"worktree", strategy:"persistent"}` 隔离。worktree 创建前经 `prepareDeliveryRequest()` 验证（SSOT 在 `src/delivery.js`，字段/闭界/MCP zod 同源）；非法值在副作用前拒绝：`allowedPaths` 为 `invalid_allowed_paths`，其余 `invalid_verification`。CLI `run --delivery-spec-file` 内容是**内层 delivery 对象**，不带 `{"delivery":...}` 外层包装（那是 MCP `run_dispatch` 参数形状）；同一 SSOT 解析，带外层包装被拒并附 INNER 提示。worktree 创建后、spawn 前捕获 base commit。`run.started` 扩展 `delivery:{mode, baseCommit, allowedPaths, verificationCommands|verificationUnavailableReason, verificationSetupCommands?, verificationTimeoutMs?}`（后两项仅声明时出现）。`resume()` 从 `run.started.delivery` 重建 context 并重新经同一 SSOT 校验。
 
 **Packaging 时序**（`waitForCompletion` completed 路径内）：
 
@@ -720,28 +554,28 @@ backend done:completed
 ```
 
 **Terminal arbitration**（`transitionState`，first-terminal-wins）：
-- `run.delivery_created` / `run.delivery_failed` 作为 `attemptEvents` 写入：无论 transition 被接受还是输给先到的外部终态，delivery 事实都落在同一原子批次里——不存在"delivery commit 已创建但转录无事实"的窗口。
+- `run.delivery_created` / `run.delivery_failed` 作为 `attemptEvents` 写入：无论 transition 被接受还是输给先到的外部终态，delivery 事实都落在同一原子批次——不存在"delivery commit 已创建但转录无事实"的窗口。
 - `run.completed` / `run.error{phase:"delivery"}` 是 `factEvents`：只在 accepted transition 中写入。
-- Race（外部终态在 packaging 期间先赢）：返回 loser result，携带 `delivery`/`deliveryError`。不回滚已创建的 DeliveryRef（它是 isolated recoverable artifact）。
+- Race（外部终态在 packaging 期间先赢）：返回 loser result，携带 `delivery`/`deliveryError`；不回滚已创建的 DeliveryRef（isolated recoverable artifact）。
 
 **`waitForCompletion` result contract**：
 - 每个非抛出的 terminal result 都带一致布尔：`completed`、`failed`、`aborted`、`timedOut`——恰好一个为 true 且与终态一致。
 - 成功：`{completed:true, failed:false, aborted:false, timedOut:false, messages, evidence, metrics, delivery}`——`delivery` 是完整 DeliveryRef。
 - 打包失败：`{completed:false, failed:true, aborted:false, timedOut:false, messages, evidence, metrics, deliveryError:{code, message, errorClass?}}`——结构化非抛出；`errorClass` 为可选键，取值闭集的单一权威在 `src/deliveryErrorClass.js`。
 - budget 超限、abort、hard scorecard fail 返回同一结构化 terminal 形状，且不调用 packager。accepted 的 backend failure 是例外路径：持久化 `run.error` + terminal `failed` 后抛出。
-- 等待窗到期不是终态（见 §4.1）：定时器只写 `run.observation_deadline_reached` + 回调 `onObservationDeadline`，不 abort、不产生 `timed_out`；到期后终态仍是自然的 completed/failed（或外部 stop 的 aborted）。`timedOut:true` 只对 legacy timed_out 终态转录出现（loser 结果沿用既有终态，读取兼容）。到期事实在 CLI/runner 结果上以 `observationDeadlineReached:true` 呈现（additive）。
+- 等待窗到期不是终态（见 §4.1）：定时器只写 `run.observation_deadline_reached` + 回调 `onObservationDeadline`，不 abort、不产生 `timed_out`；到期后终态仍是自然的 completed/failed（或外部 stop 的 aborted）。`timedOut:true` 只对 legacy timed_out 转录出现（loser 沿用既有终态）。到期事实在 CLI/runner 结果上以 `observationDeadlineReached:true` 呈现（additive）。
 
 **事件排序**：
 - 成功：`scorecard.checked`（如有）→ `run.delivery_created` → `run.completed` → `run.state_change completed`（seq 连续）。
 - 打包失败：`run.delivery_failed` → `run.error phase=delivery` → `run.state_change failed`（seq 连续）。
 
-**终态与候选投影只认本 run 的信封**：`run_delivery`（point-in-time 与 `--wait-ms` 两条路径）投影的 `terminalState` 只由本 run 自身信封事件计算：尾部追加的外 run / 伪造终态行不可见，不可归属时按 `pending` 非终态路径处理，绝不凭不可归属事件投影终态。同一绑定保护四个面：候选投影（`backend_failed` / `process_missing` / isolation 结算门）只由本 run 自身事件门控，外 run 的 `completed`/`failed` 尾条既不能把真实 failed run 读成 completed，也不能为非 failed run 武装候选门；runManager 采纳外部终态（stop/abort 等并发写入）与后台 runner 启动失败/解析失败的 `run.error`+`failed` 落盘都只认带 runId 信封的写入，外 run 伪终态行不压制失败事实、不跳过打包。合法全绑定 transcript 上过滤器恒等。诚实边界：绑定只杀跨 run 注入与错读；同 runId 伪造追加 = `runs/` 写权限攻击面，读侧无解。
+**终态与候选投影只认本 run 的信封**：`run_delivery`（point-in-time 与 `--wait-ms`）的 `terminalState` 只由本 run 自身信封事件计算：外 run/伪造终态行不可见，不可归属按 `pending` 非终态处理。同一绑定保护四个面：候选投影（`backend_failed` / `process_missing` / isolation 结算门）只由本 run 事件门控，外 run 的 `completed`/`failed` 尾条既不能把真实 failed 读成 completed，也不能为非 failed run 武装候选门；runManager 采纳外部终态与后台 runner 启动/解析失败的 `run.error`+`failed` 落盘都只认带 runId 信封的写入，外 run 伪终态不压制失败事实、不跳过打包。合法全绑定 transcript 上过滤器恒等。诚实边界：绑定只杀跨 run 注入与错读；同 runId 伪造追加 = `runs/` 写权限攻击面，读侧无解。
 
 `packageDeliveryFn` 构造函数参数（默认 `packageDelivery`）仅供测试/组合注入，非通用 service container。
 
 ### 4.8 Delivery Verification 集成
 
-**两个正交维度**：Run terminal state（`completed`/`failed`/`timed_out`/`aborted`）与 delivery verification status（`passed`/`failed`/`unavailable`）正交、互不覆盖：`run.completed` = worker lifecycle done（backend 干净退出）；verification `failed` = verification commands 失败或 artifact 被改动，可在 `run.completed` 之后 fail 而不改变 run terminal state。
+**两个正交维度**：Run terminal state（`completed`/`failed`/`timed_out`/`aborted`）与 delivery verification status（`passed`/`failed`/`unavailable`）互不覆盖：`run.completed` = worker lifecycle done（backend 干净退出）；verification `failed` 可在 `run.completed` 之后 fail 而不改变 terminal state。
 
 **生命周期时序**（`waitForCompletion` 成功路径内，packaging 之后；打包与终态的写入次序见 §4.7）：
 
@@ -756,7 +590,7 @@ _runCleanup() (session abort; persistent worktree 不删)
   → return {completed:true, delivery:verifiedRef, verificationFailed?, verificationUnavailable?}
 ```
 
-**同机验证串行化闸**（`src/verificationGate.js`）：机器级租约（`%LOCALAPPDATA%\wao\verification.lease`，经 `machineGatePaths.js` SSOT）把生产路径发起的交付验证与直连 canonical 全量串行化——粒度 = 整个 verifyDelivery 命令序列 / 一次 canonical main()。租约参数：持有方每约 30 秒心跳续期；心跳陈旧约 90 秒、或单次持锁超过 130 分钟，即允许接管。入闸的生产路径：run 内验证（`waitForCompletion`）、`runs delivery reverify`、`run_delivery_repackage`、`runs verify-commit`，经 `createCallerGate` 显式开启；canonical 全量（`scripts/canonical-test.mjs`）直接经 `createVerificationGate` 认领。只有依赖默认验证器的调用方入闸（注入 `verifyDeliveryFn` 的测试/内部复用零牵连），`gateEngaged()` 收口 kill switch（`WAO_VERIFICATION_GATE=off`）与防自锁（HELD 继承环境不认领）。基础设施故障一律 fail-open；排队/等待/降级永不改变验证结果语义、永不计入任何执行预算、不新增失败码；`runs gate` 是只读查询 + 文档在案的人工破锁出口（`--release`）。运维语义见 `docs/usage/delivery.md` 场景 4b；症状路由见 `docs/troubleshooting.md` §8.1。
+**同机验证串行化闸**（`src/verificationGate.js`）：机器级租约（`%LOCALAPPDATA%\wao\verification.lease`，经 `machineGatePaths.js` SSOT）把生产路径的交付验证与直连 canonical 全量串行化——粒度 = 整个 verifyDelivery 命令序列 / 一次 canonical main()。持有方每约 30 秒心跳续期；心跳陈旧约 90 秒、或单次持锁超过 130 分钟即允许接管。入闸：run 内验证（`waitForCompletion`）、`runs delivery reverify`、`run_delivery_repackage`、`runs verify-commit`（经 `createCallerGate`）与 canonical 全量（`scripts/canonical-test.mjs`，经 `createVerificationGate`）。只有依赖默认验证器的调用方入闸（注入 `verifyDeliveryFn` 的测试/内部复用零牵连）；`gateEngaged()` 收口 kill switch（`WAO_VERIFICATION_GATE=off`）与防自锁（HELD 继承不认领）。基础设施故障一律 fail-open；排队/等待/降级不改变验证语义、不计入执行预算、不新增失败码；`runs gate` 只读查询 + 人工破锁出口（`--release`）。运维见 `docs/usage/delivery.md` 场景 4b；症状见 `docs/troubleshooting.md` §8.1。
 
 **Verification 的 proof 纪律**（`src/deliveryVerification.js`）：
 
@@ -764,26 +598,22 @@ _runCleanup() (session abort; persistent worktree 不删)
 2. **每命令后 re-proof**：每个 attempted command 结束后（exit 0、非零、timeout、launch error），都先重新执行完整 proof，再分类命令结果。
 3. **artifact_mutated 优先**：若命令同时失败并造成 artifact mutation，`artifact_mutated` 优先于 `command_failed`/`command_timeout`/`execution_error`。
 4. **不 reset/clean**：verification 不修改被命令改动的 worktree 状态（proof 是只读的）。
-5. **setup 阶段与环境合同**：Lead 可选声明 `verificationSetupCommands`，在 assertion 命令（`verificationCommands`）之前**顺序**执行；setup 与 assertion 分开验证、持久化与投影，setup 失败投影为闭集 `setup_failed` / `setup_timeout` / `setup_environment_error`（**不**伪装成 assertion `command_failed`），不泄漏命令体/路径/stderr。每条 setup 与每条 assertion 之后都 re-proof，tracked artifact 或 lockfile 漂移 = `artifact_mutated`（setup 漂移时 assertion 不执行；`failedPhase` 标记 setup/assertion）。每次 attempt（setup 或 assertion 命令）创建唯一 temp 目录并注入 `TMP`/`TEMP`/`TMPDIR`，两个 attempt 不复用、不复用 worker temp，仅持久化安全布尔事实（`environment.tempPerAttempt`，不含绝对路径）。**依赖不继承**：worker / selected worktree 的 `node_modules` 等 ignored/untracked 依赖不会自动进入 exact verifier 环境——需要 Lead 声明 `verificationSetupCommands` 来准备。命令只来自 Lead 输入，不从 worker 输出推断。
-6. **per-command 执行预算**（`verificationTimeoutMs`，Lead 可选）：`prepareDeliveryRequest`（SSOT）校验为闭界 `[1000, 7200000]` ms、缺省 `300000` **仅字段缺失时**应用（缺失时持久化零漂移——`run.started.delivery`、`delivery_created` ref、verification outcome ref 都不出现该键）。它是 exact verifier 的**逐条** setup/assertion 命令执行预算（与 `runs wait`/`run_await_result` 的 Lead 观察窗口正交，语义上**不是** observation budget）。持久值在所有转发面保留同一字段：start/resume（resume 重新经 SSOT 校验，持久值损坏 → resume 拒绝 null，零副作用）、profile 折叠（profile 只供命令，Lead 声明的预算保留）、MCP dispatch/continue/CLI 转发、dispatch 就地合同预检（复用同一校验，决定 0129）、`run_delivery_repackage` 原值重建与 verifier 调用（字段缺失交给 verifier 默认值；存在但损坏在 inventory/Git/transcript/verify 前拒绝）、reverify 继承（省略 `timeoutMs` 继承 ref 持久预算，持久值损坏 fail-closed；显式值同样过共享闭界）。执行超时结果投影为闭集 `command_timeout`/`setup_timeout`；**无自动加宽、无自动重试、无自动 stop/decision**。
+5. **setup 阶段与环境合同**：Lead 可选声明 `verificationSetupCommands`，在 assertion 命令前**顺序**执行；setup 与 assertion 分开验证、持久化与投影，setup 失败投影为闭集 `setup_failed` / `setup_timeout` / `setup_environment_error`（**不**伪装成 assertion `command_failed`），不泄漏命令体/路径/stderr。每条 setup 与 assertion 后都 re-proof，tracked artifact 或 lockfile 漂移 = `artifact_mutated`（setup 漂移时 assertion 不执行；`failedPhase` 标记阶段）。每次 attempt 创建唯一 temp 目录并注入 `TMP`/`TEMP`/`TMPDIR`，不复用、不用 worker temp，只持久化安全布尔事实（`environment.tempPerAttempt`）。**依赖不继承**：worker/worktree 的 `node_modules` 等 ignored/untracked 依赖不会自动进入 exact verifier——需 Lead 声明 `verificationSetupCommands` 准备。命令只来自 Lead。
+6. **per-command 执行预算**（`verificationTimeoutMs`，可选）：`prepareDeliveryRequest`（SSOT）校验闭界 `[1000, 7200000]` ms、缺省 `300000` **仅字段缺失时**应用（缺失时 `run.started.delivery`/`delivery_created` ref/outcome ref 都不出现该键）。它是 exact verifier **逐条** setup/assertion 命令预算（与 `runs wait`/`run_await_result` 观察窗口正交，**不是** observation budget）。持久值在所有转发面保留同一字段：start/resume（resume 重新经 SSOT 校验，持久值损坏 → 拒绝 null，零副作用）、profile 折叠、MCP dispatch/continue/CLI 转发、dispatch 就地预检（0129）、`run_delivery_repackage` 原值重建与 verifier 调用（缺失交默认值；存在但损坏在 inventory/Git/transcript/verify 前拒绝）、reverify 继承（省略 `timeoutMs` 继承 ref 预算，持久值损坏 fail-closed；显式值过共享闭界）。超时投影为闭集 `command_timeout`/`setup_timeout`；**无自动加宽、无自动重试、无自动 stop/decision**。
 
 **Transcript 原子可信语义**（`Run._verifyDeliveryResult`）：
 
 并发控制（`_verificationComputePromise` / `_verificationAppendPromise` 合并 in-flight Promise）：
 
-- verifier 计算经共享 `_verificationComputePromise` 合并：任意数量并发调用只执行一次，所有 caller await 同一实例。
-- outcome append 经共享 `_verificationAppendPromise` 合并：任意数量并发调用最多成功 append 一个 outcome event。
-- append 失败时，所有等待者收到同一个错误；`_verificationAppendPromise` 清空以允许显式重试。
-- 重试 append 不得重跑 verifier（使用已缓存的 `_pendingVerificationResult`）。
-- append 成功后 `_verificationRecorded=true`，后续调用幂等返回 `_recordedVerificationResult`。
-- 不重新引入"未落盘却返回 pass"的 fallback。
+- verifier 计算经 `_verificationComputePromise` 合并：任意并发只执行一次，所有 caller await 同一实例。
+- outcome append 经 `_verificationAppendPromise` 合并：任意并发最多成功 append 一个 outcome event。
+- append 失败时所有等待者收到同一错误，promise 清空以允许显式重试；重试不重跑 verifier（用 `_pendingVerificationResult`）。
+- append 成功后 `_verificationRecorded=true`，后续调用幂等返回 `_recordedVerificationResult`；不引入"未落盘却返回 pass"的 fallback。
 
-错误分类（`_computeVerification`，strict `instanceof DeliveryError` 识别，不接受伪造的 `{name:"DeliveryError"}` 对象）：
+错误分类（`_computeVerification`，strict `instanceof DeliveryError` 识别，不接受伪造的 `{name:"DeliveryError"}`）：
 
-- `DeliveryError`（artifact_mismatch 等已知 proof 失败）→ 转换为 verification failed result，**保留原 failureCode**（不降级为 execution_error，不原样抛给 waitForCompletion）。生成 `{delivery: {...ref, verification:{status:"failed", failureCode, verifiedCommit, results:[]}}, outcome:"failed", failureCode}`，由 `_verificationAppendPromise` 写入唯一 `run.delivery_verification_failed` event。waitForCompletion 返回 `completed:true + verificationFailed:true`，run terminal 保持 completed。
-- 只有未知 verifier 内部异常映射为 `execution_error` result（不 re-throw）。
-- **只有 transcript outcome append 失败才向调用者传播异常**——这是唯一的异常传播路径。
-- 不泄露原始 error.message/stack/stderr/secret。
+- `DeliveryError`（artifact_mismatch 等已知 proof 失败）→ verification failed result，**保留原 failureCode**（不降级为 execution_error，不原样抛出）。生成 `{delivery: {...ref, verification:{status:"failed", failureCode, verifiedCommit, results:[]}}, outcome:"failed", failureCode}`，由 `_verificationAppendPromise` 写入唯一 `run.delivery_verification_failed`；waitForCompletion 返回 `completed:true + verificationFailed:true`，run terminal 保持 completed。
+- 未知 verifier 内部异常映射为 `execution_error`（不 re-throw）；**只有 transcript outcome append 失败向调用者传播异常**。不泄露原始 message/stack/stderr/secret。
 
 **身份 SSOT**（`src/delivery.js`）：
 
@@ -793,75 +623,72 @@ author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：
 
 ### 4.9 Lead Acceptance Record
 
-**公开 CLI**：`runs delivery` 只读查询 / `--accept | --reject` / bounded wait / `review` / `reverify` 子命令，参数与输出形状见 `docs/usage/delivery.md` 和生成层 `docs/surface/`；本节只定义验收决策合同。
+**公开 CLI**：`runs delivery` 只读查询 / `--accept | --reject` / bounded wait / `review` / `reverify` 子命令；参数与输出形状见 `docs/usage/delivery.md` 与生成层 `docs/surface/`，本节只定义验收决策合同。
 
-**只读查询**返回从 transcript 事件重建的结构化视图：runId、终态、最新 DeliveryRef、verification 状态/failureCode、acceptance 状态及已有决策事件（如有）。Transcript 是 SSOT，不创建额外 current-state 文件。
+**只读查询**返回从 transcript 重建的结构化视图：runId、终态、最新 DeliveryRef、verification 状态/failureCode、acceptance 状态与已有决策事件。Transcript 是 SSOT，不建额外 current-state 文件。
 
-**派生被取代**（决定 0126）：运行已打包、未裁决、已收口、谱系未关闭，且沿已证明的续修父边有后代带合法采纳时，只读查询给出 `supersededByRunId`；不写事件，`acceptance` 仍为 `pending`。父边证明与不推导的情形以 `lineageSupersession.js` 为准。
+**派生被取代**（决定 0126）：运行已打包、未裁决、已收口、谱系未关闭，且沿已证明的续修父边有后代带合法采纳时，只读查询给出 `supersededByRunId`；不写事件，`acceptance` 仍 `pending`。父边证明与不推导情形以 `lineageSupersession.js` 为准。
 
 **决策前置条件**：
 - 必须存在 exactly one committed delivery（有 `run.delivery_created`；有 verification event，或符合下述有界 pending 拒绝形态）。
 - `--accept` 和 `--reject` 互斥。
 - `--reason-file` 必须是非空 UTF-8 文件（不支持 inline reason，避免 PowerShell quoting drift）。
-- `--accept` 要求 run terminal `completed`，且 effective verification `passed` 或交付**声明无可跑验证**（决定 0101：created ref 的 `verification.commands` 是空数组、`unavailableReason` 去空白后非空，恰一条绑定的原始 `run.delivery_verification_unavailable`，转录里没有任何 `run.delivery_reverification_*` 事件；三处判定共用 `src/transcript.js` 的同一谓词）。唯一例外是 **recovery accept**：终态 `failed` 的 run，若其持久失败恰好是 exactly one 绑定的 `run.delivery_failed`（code `disallowed_path`）、已被绑定到 created commit 的 model-free repackage 取代、且原始 verification `passed` 或声明无可跑验证，可以接受。recovery accept 不把终态 failed 改写成 completed。
+- `--accept` 要求 run terminal `completed`，且 effective verification `passed` 或交付**声明无可跑验证**（决定 0101：created ref 的 `verification.commands` 为空数组、`unavailableReason` 去空白后非空，恰一条绑定原始 `run.delivery_verification_unavailable`，转录无任何 `run.delivery_reverification_*`；三处判定共用 `src/transcript.js` 同一谓词）。唯一例外 **recovery accept**：终态 `failed` 的 run，若其持久失败恰为一条绑定的 `run.delivery_failed`（code `disallowed_path`）、已被绑定到 created commit 的 model-free repackage 取代、且原始 verification `passed` 或声明无可跑验证，可以接受；不把终态 failed 改写成 completed。
 - `--reject` 允许 passed/failed/unavailable verification，但仍要求 committed delivery。
-- **有界 pending 拒绝**：`--reject` 额外允许「verification 仍 pending 且无任何 `run.delivery_verification_*` outcome」的形态，但仅当最后一条**绑定的** `run.state_change` 是 → completed，或是 → failed 且有效的重新打包来源在（legacy 末事件推断不算：追加的决策事件会把推断状态打回 running），且 `run.delivery_created` 的 DeliveryRef **显式**声明 `verification.status:"pending"`（缺失/未知/谎称终态的 legacy ref 不获得该资格）。该出口不推断验证进程生死、不中断验证、不伪造结果（迟到 outcome 的读法见下文）；`--accept` 对 pending 报 `verification_failed`；`run_delivery_reverify` 资格不变（仍要求原始 verification failed）；repackage 资格不变。验证进程在 pending 期间死掉时，CLI 等待器 `runs wait --until-settled` 的出口见 `docs/usage/supervise.md` 的等待器一节。
+- **有界 pending 拒绝**：`--reject` 额外允许「verification 仍 pending 且无任何 `run.delivery_verification_*` outcome」，但仅当最后一条**绑定**的 `run.state_change` 是 → completed，或 → failed 且有效的重新打包来源在（legacy 末事件推断不算：追加的决策事件会把推断状态打回 running），且 `run.delivery_created` 的 DeliveryRef **显式**声明 `verification.status:"pending"`（缺失/未知/谎称终态的 legacy ref 无资格）。该出口不推断验证进程生死、不中断验证、不伪造结果（迟到 outcome 的读法见下文）；`--accept` 对 pending 报 `verification_failed`；`run_delivery_reverify` 与 repackage 资格不变。验证进程在 pending 期间死掉时，`runs wait --until-settled` 的出口见 `docs/usage/supervise.md` 等待器一节。
 - 决策本身不执行 merge/reset/checkout/cherry-pick/push/branch deletion。accepted 落盘后另行 best-effort 释放线系资源：上游 provider 会话（能力位门控）与线系 worktree（tip/路径证明门控，分支保留，delivery commit 可达性不丢）；释放失败只记事件，绝不逆转 accepted。
 
 **事件**：append exactly one of `run.delivery_accepted` / `run.delivery_rejected`。
 事件含新 DeliveryRef（acceptance.status 变为 accepted/rejected，其余字段不变）+ `deliveryCommit` + `reviewerType:"lead_agent"` + trimmed reason。
 不重写已有 `run.delivery_created` 或 verification 事件。pending 拒绝的决策 ref 显式保留 `verification:"pending"` + `acceptance:"rejected"`——这正是读面校验的唯一合法 pending 决策形态。
 
-**原子 first-decision-wins**（`JsonlTranscript.tryAppendDecision`）：
-在已有 cross-process append lock 内完成：读事件 → **先经共享事实权威校验** → 返回已校验的已有 decision（`{accepted:false,existing}` loser，先于任何新动作 gate）→ append at most one decision event → 返回 `{accepted:true,event}` 给 winner。此原语窄，不泛化为编排引擎。
-append 失败原样传播；不在 durable transcript write 前 report acceptance。
-CLI JSON 区分 `decisionAccepted:true`（winner）vs `decisionAccepted:false` + existing（loser）。
+**原子 first-decision-wins**（`JsonlTranscript.tryAppendDecision`）：在已有 cross-process append lock 内：读事件 → **先经共享事实权威校验** → 返回已校验的已有 decision（`{accepted:false,existing}` loser，先于任何新动作）→ append at most one decision event → 返回 `{accepted:true,event}`。此原语窄，不泛化为编排引擎。append 失败原样传播；不在 durable write 前 report acceptance。CLI JSON 区分 `decisionAccepted:true`（winner）与 `decisionAccepted:false` + existing（loser）。
 
 **共享纯事实权威**（`src/transcript.js::validateDeliveryFacts(events, options)`）：
-读面（`gatherDeliveryView` / `projectDeliveryReadiness` / `run_await_result` 终态 outcome）与锁内写面（`tryAppendDecision`）复用**同一**校验器，不存在第二套决策/重建算法。窄模式经显式 options 进入，默认单参调用行为字节不变（reverify/repackage 等默认单参消费者不受影响；direct review 解析器 `resolveRunDeliveryReviewTarget` 以 `{expectedRunId}` 进入绑定模式）：
+读面（`gatherDeliveryView` / `projectDeliveryReadiness` / `run_await_result` 终态 outcome）与锁内写面（`tryAppendDecision`）复用**同一**校验器，无第二套决策/重建算法。窄模式经显式 options 进入，默认单参调用行为字节不变（reverify/repackage 等单参消费者不受影响；`resolveRunDeliveryReviewTarget` 以 `{expectedRunId}` 进入绑定模式）：
 
 - `{expectedRunId}`（runId 绑定模式）：核心类别（`run.delivery_created` / 原始 outcome / `run.delivery_accepted|rejected`）绑定到请求 runId——**外信封事件被忽略**（属别的 run，不是冲突），但**先计数全部绑定事件再做 payload 检查**：重复、孤儿（有 outcome/decision 无 created）、或畸形的绑定事实一律 `delivery_malformed`。每个被消费的 ref 必须携带**canonical 且一致**的 `(runId, baseCommit, deliveryCommit)`；在场的顶层 `deliveryCommit` 与 `verifiedCommit` 必须一致（缺失的历史可选值不发明、不视为冲突）。原始 outcome 事件以 **closed-set 事件类型为状态权威**：内嵌状态缺失或仍为 `"pending"`（快照滞后）时以类型为准；内嵌状态声称**另一个终态或未知值**则是冲突。新写入的 decision 快照使用已经校验的 effective verification 状态，不照抄旧 outcome 的缺失/pending 状态；历史事件不改写。写入器在同一锁内用本校验器检查拟追加结果，只有追加后仍合法才写入。
 - `{allowVerificationPending:true}`（pending 感知模式）：额外接纳「恰一条绑定可用 created + 零 outcome」为 valid-with-pending——但**仅当** created ref 显式声明 `verification.status:"pending"`。legacy 缺失状态（或无 outcome 却谎称终态）保持旧 `delivery_unavailable` 拒绝，不获得 pending 拒绝资格；读面仍照旧读作 pending（零漂移）。
 
 **已有 decision 的校验**（绑定模式下唯一一条时）：
-- 身份匹配（与 created 同一 canonical `(runId, base, deliveryCommit)`）；在场顶层 `deliveryCommit`/`verifiedCommit` 一致；内嵌 verification 状态必须**在场且已知**（缺失/未知恒为冲突）；acceptance 印记与事件类型一致——**窄 legacy 例外**：缺失或 `"pending"` 的印记仅在「非 pending 快照且有更早的匹配原始 outcome 或合法 reverify 背书」时允许（legacy C2 形态）。
+- 身份匹配（与 created 同一 canonical `(runId, base, deliveryCommit)`）；顶层 `deliveryCommit`/`verifiedCommit` 一致；内嵌 verification 状态必须**在场且已知**（缺失/未知恒冲突）；acceptance 印记与事件类型一致——**窄 legacy 例外**：缺失或 `"pending"` 印记仅在「非 pending 快照且有更早匹配原始 outcome 或合法 reverify 背书」时允许（legacy C2）。
 - 每个 decision 都须在其前缀中已有同一 created；未来追加的 created 或 reverify 请求不得反过来证明过去的决定。新动作的终态权限只从当前 run 的绑定事件中读取。
-- **非 pending decision** 必须在其 transcript 前缀（append 序，seq 缺失允许）中有更早的匹配原始 outcome 或完整合法 reverify 链背书；accepted 必须背书为 passed，或快照为 unavailable、由更早的原始 unavailable 背书且交付声明无可跑验证。
-- **pending decision** 只能是 reject：显式印 `rejected`、created 显式声明 pending、决策前的前缀满足有界 pending 拒绝的终态资格（写面与读面同一判据）、且无原始 outcome（**之后的迟到 outcome 合法**）。pending 的 accepted 永不合法——迟到的 pass 也不能将其洗白（读面 fail-closed `ambiguous`，写面拒绝其充当已有决策）。合法 pending 拒绝之后的迟到 passed/failed/unavailable 在读面**如实显示该原始 outcome**，acceptance 恒为 rejected；reverify 链（projectReverifyChain 特殊合同：外信封 reverify 事件恒 malformed、绝不预过滤、资格不变）与 pending decision 互斥。
+- **非 pending decision** 必须在其 transcript 前缀（append 序，seq 缺失允许）有更早的匹配原始 outcome 或完整合法 reverify 链背书；accepted 必须背书为 passed，或快照 unavailable 且更早原始 unavailable 背书、交付声明无可跑验证。
+- **pending decision** 只能是 reject：显式印 `rejected`、created 显式声明 pending、决策前的前缀满足有界 pending 拒绝的终态资格（写面与读面同一判据）、且无原始 outcome（**之后的迟到 outcome 合法**）。pending accepted 永不合法——迟到的 pass 也不能洗白（读面 fail-closed `ambiguous`，写面拒绝其充当已有决策）。合法 pending 拒绝后的迟到 passed/failed/unavailable 在读面**如实显示原始 outcome**，acceptance 恒 rejected；reverify 链（projectReverifyChain：外信封 reverify 事件恒 malformed、绝不预过滤、资格不变）与 pending decision 互斥。
 
 **读面语义**（point / readiness / await 三面一致）：
-- malformed ⇒ `ambiguous`（或查询 throw），无任何 success 字段——await 的终态 outcome 以共享视图的 ambiguous 判定为准，不建第二状态机。
-- **迟到 outcome 作为 verification 事实，已校验 decision 作为 acceptance 事实**；原始 verification 与 effective verification（reverify）保持区分。
-- **pending 拒绝把 readiness 落为 `reviewable`**（存在持久决策）而 verification 仍显示 `pending`——不新增枚举/字段；legacy 缺失状态仍读 `waiting_for_verification`。
+- malformed ⇒ `ambiguous`（或查询 throw），无 success 字段——await 的终态 outcome 以共享视图判定为准，不建第二状态机。
+- **迟到 outcome 作为 verification 事实，已校验 decision 作为 acceptance 事实**；原始与 effective verification（reverify）保持区分。
+- **pending 拒绝把 readiness 落为 `reviewable`**（存在持久决策）而 verification 仍 `pending`——不新增枚举/字段；legacy 缺失状态仍读 `waiting_for_verification`。
 - `run_delivery_review` 的 exact-proof 资格不变（仍要求 verification outcome；pending 拒绝形态对 review fail-closed）。
 
 ---
 
 ### 4.10 Expert Session Reuse
 
-同一 MCP Lead server 实例在同一目标项目内再次询问同一**配置了 `sessionReuse: "lead_workspace"`** 的专家（非 delivery）时，WAO 复用 provider 原生会话（如 Claude Code 会话）保留上下文/cache，同时**每次仍开全新 WAO run/transcript** 做独立监督。未配置该策略的 agent 保持现状行为。`deepseek-acp` 同样声明 `supportsSessionReuse=true`（关联事实与 fail-closed 读取合同见下文及 §2.5a）。
+同一 MCP Lead server 实例在同一目标项目再次询问同一**配置了 `sessionReuse: "lead_workspace"`** 的专家（非 delivery）时，WAO 复用 provider 原生会话保留上下文/cache，同时**每次仍开全新 WAO run/transcript** 独立监督。未配置的 agent 行为不变。`deepseek-acp` 同样 `supportsSessionReuse=true`（关联事实与 fail-closed 读取见 §2.5a）。
 
-**复用身份（provider 中立）**：`MCP server instance identity + 本次调用的目标 cwd + canonical agentId + 车道指纹 + 本次派发角色正文 sha` 五者经 sha256 派生为一个**不透明的 UUID v4**（设 version/variant 位）。该 uuid 是唯一进入 provider 的标识：Claude Code 首轮 `--session-id <uuid>`，续轮 `--resume <同一 uuid>`（原语见 `docs/certification-runbook.md`「上游 harness 原语对照（实测）」）。**绝不**把原始 Lead id / workspace 路径 / session id / agentId 经 MCP 返回或写入 provider payload——它们只停留在 dispatch 进程内。Host/MCP 重启产生新 identity，即新 provider 会话；本合同不宣称跨 Host 重启永久续用。
+**复用身份（provider 中立）**：`MCP server instance identity + 目标 cwd + canonical agentId + 车道指纹 + 本次派发角色正文 sha` 经 sha256 派生**不透明 UUID v4**（设 version/variant 位）。该 uuid 是唯一进入 provider 的标识：Claude Code 首轮 `--session-id <uuid>`、续轮 `--resume <同一 uuid>`（原语见 `docs/certification-runbook.md`「上游 harness 原语对照（实测）」）。**绝不**把原始 Lead id / workspace 路径 / session id / agentId 经 MCP 返回或写入 provider payload——只留在 dispatch 进程。Host/MCP 重启产生新 identity，即新 provider 会话；不宣称跨 Host 重启永久续用。
 
 **每请求仍是新 run**：被复用的对象只有 backend 原生会话本身。
 
 **严格非 delivery**：delivery 派发**总是**开全新 provider 会话，不复用 delivery worktree/session。`reuseEligible = effectiveReuse === "lead_workspace" && !publicDelivery`。生效政策经 `effectiveSessionReuse` 分级（显式 role 读 `config/roles.json[role]`；lane-only/裸派读席位兼容来源）；未登记角色不复用。
 
-**SSOT**：`src/application/sessionReuse.js`（纯计算 + 有限路由事实落盘）。决策矩阵（`resolveReuseTurn`）：无历史→`first`；路由条目**损坏**（不可解析/形状坏，含 epoch 非非负整数）→**拒绝**（绝不静默 first，为什么见决定 0031）；prior run 非 terminal→`busy`（`fresh` 不旁路 busy——Contract 6 无例外）；prior terminal **严格 === completed** 且绑定 `session.created`（backendSessionId 非空字符串）→`resume`（信封携带前任 runId）；prior terminal 为 failed/aborted/timed_out（或不可投影）→**弃档**：槽位覆写 `first` 且 epoch+1（换代数 uuid——中毒会话绝不接着用）；绑定 `session.created` 但 backendSessionId 缺失/空/非字符串→**拒绝**；terminal（completed）无 `session.created`（崩溃）→`first`（epoch 保持）；prior transcript 缺失且新鲜（<5min）→`busy`；缺失且陈旧→`first`+epoch+1（不可知=可能已中毒）。**fresh 逃生口**：per-dispatch `fresh:true`（MCP 参数；CLI 一次性会话本就永远 fresh）强制 `first`+epoch+1。`first`/`resume` 在 per-key 文件锁内 claim slot（条目 `{runId, updatedAt[, epoch]}`，epoch 缺席=0）；resume 信封 `{mode, opaqueUuid, turn, priorRunId}` 只携带前任 **WAO runId**；provider session id 由 spawn 权威经 `resolvePriorProviderSessionId` 从前任何转录取回、in-process 送达——**绝不进 argv**。
+**SSOT**：`src/application/sessionReuse.js`（纯计算 + 有限路由事实）。决策矩阵 `resolveReuseTurn`：无历史→`first`；路由条目损坏（不可解析/形状坏，含 epoch 非非负整数）→**拒绝**（绝不静默 first，见决定 0031）；prior 非 terminal→`busy`（`fresh` 不旁路 busy）；prior 严格 === completed 且绑定 `session.created`（backendSessionId 非空字符串）→`resume`（信封带前任 runId）；prior failed/aborted/timed_out（或不可投影）→弃档：覆写 `first` 且 epoch+1（中毒会话不接着用）；绑定 `session.created` 但 backendSessionId 缺失/空/非字符串→拒绝；completed 无 `session.created`（崩溃）→`first`（epoch 保持）；prior transcript 缺失且新鲜（<5min）→`busy`；缺失且陈旧→`first`+epoch+1。**fresh 逃生口**：per-dispatch `fresh:true`（CLI 一次性会话本就永远 fresh）强制 `first`+epoch+1。`first`/`resume` 在 per-key 文件锁内 claim slot（`{runId, updatedAt[, epoch]}`，epoch 缺席=0）；resume 信封 `{mode, opaqueUuid, turn, priorRunId}` 只带前任 WAO runId；provider session id 由 spawn 权威经 `resolvePriorProviderSessionId` 从前任何转录取回、in-process 送达——**绝不进 argv**。
 
-**epoch（会话代数）**：派生材料在 epoch ≥ 1 时追加代数行（epoch 0/缺席与旧 uuid 逐字节相同——存量会话零迁移）；keyHash **绝不**携带 epoch（槽位=身份锚点，跨代数稳定）。换代数=换 provider 会话；epoch 只活在路由条目与派生材料，不进转录审计事件。材料中的 roleSha 取**本次派发角色**正文 sha（roleId→`config/roles/<roleId>.md`，无角色=`"none"`；席位 `systemPrompt` 仅 legacy 兜底）——同车道换帽必换键、必 first。
+**epoch（会话代数）**：派生材料在 epoch ≥ 1 时追加代数行（epoch 0/缺席与旧 uuid 逐字节相同——存量零迁移）；keyHash **绝不**携带 epoch（槽位跨代数稳定）。换代数=换 provider 会话；epoch 只活在路由条目与派生材料，不进转录审计事件。roleSha 取**本次派发角色**正文 sha（roleId→`config/roles/<roleId>.md`，无角色=`"none"`；席位 `systemPrompt` 仅 legacy 兜底）——同车道换帽必换键、必 first。
 
-**delivery 续接的 native id 绑定与缺证据 fail-closed**：delivery+sessionReuse run 的 spawn 时刻 `session.created` 保持唯一进程身份（`proc_<pid>`——process_missing 恢复按唯一 `proc_<pid>` 解析子进程 PID，不变量不动）；运行期 wire 广告的 native provider id（codex `thread.started`）由 runner 在终态分派前追加**独立**绑定事实 `run.provider_session_bound`（见 §3.2 登记表；不猜 id、不把 opaque UUID 当 native id、不写凭据）。共享读取器（`resolvePriorProviderSessionId` / `resolvePriorProviderSessionIdFromEvents`——spawn 权威与 `run_continue` 预检同一判定 SSOT）优先采信绑定事实并严格校验：runId 信封、唯一性、native 非空且非 `proc_` 占位、与原 spawn 身份（backend/backendSessionId）一致；坏/重复/冲突事实拒绝，绝不回落旧值遮蔽。无绑定事实时保持既有 native `session.created` 兼容读取；该值的**可用性**由 backend-owned 纯验证钩子（`backend.canResumeWithRecoveredSessionId`，经现有 backend 实例调用——无 factory 分发表、共享层不按 backend 名分支、非认证能力轴）判定：codex（运行时自产 id）对 `proc_<pid>` 占位 fail-closed（`RunManager.start` 固定拒绝、`run_continue` 返回既有 `no_provider_session`，均在 lineage claim/worktree/child transcript/spawn 之前）；claude-code 覆写恒 true（resume 编译 routing.opaqueUuid，从不消费取回 id——合法 opaque 路径不被全局 proc 前缀规则误伤）；非进程式 backend（ACP）无该钩子、原 native `session.created` 语义不退化。非 delivery 复用 run 的晚补 `session.created` 写侧保持兼容（读取侧 LAST-bound）。历史 Kimi/Codex proc-only 父 run 不可续接（不迁移旧数据）。
+**delivery 续接的 native id 绑定与缺证据 fail-closed**：delivery+sessionReuse run 的 `session.created` 保持唯一进程身份（`proc_<pid>`，process_missing 恢复按它解析 PID）；运行期 wire 广告的 native provider id（codex `thread.started`）由 runner 在终态分派前追加独立绑定事实 `run.provider_session_bound`（见 §3.2；不猜 id、不把 opaque UUID 当 native id、不写凭据）。共享读取器 `resolvePriorProviderSessionId` / `resolvePriorProviderSessionIdFromEvents`（spawn 权威与 `run_continue` 预检同一 SSOT）优先采信绑定事实并校验 runId 信封、唯一性、native 非空且非 `proc_` 占位、与原 spawn 身份一致；坏/重复/冲突拒绝，绝不回落旧值。无绑定事实时保持既有 native `session.created` 兼容读取；值可用性由 backend-owned 纯钩子 `backend.canResumeWithRecoveredSessionId` 判定（无 factory 分发表、共享层不按 backend 名分支、非认证能力轴）：codex 对 `proc_<pid>` 占位 fail-closed（`RunManager.start` 固定拒绝、`run_continue` 返回 `no_provider_session`，均在 claim/worktree/child transcript/spawn 之前）；claude-code 恒 true（resume 编译 routing.opaqueUuid，不消费取回 id）；非进程式 backend（ACP）无该钩子、原语义不退化。非 delivery 复用 run 的晚补 `session.created` 写侧兼容（读取侧 LAST-bound）。历史 Kimi/Codex proc-only 父 run 不可续接（不迁移旧数据）。
 
-**谱系续接身份（run_lineage，决定 0114）**：交付续修（`run_continue`）与首轮 `continuable` 根共用同一推导——`canonical workspace + canonical agentId + ROOT runId + 根运行派发时定下的车道内容指纹 + 根运行角色钉住正文 sha256`（无角色=`"none"`）经 sha256 派生 opaque uuid v4 与路由键，**不含 Lead 会话**。材料取自根运行 `run.started` 的车道轴与 `rolePin`，不按当前 registry/角色库重算；配置不同由既有 `worker_configuration_changed` / `role_contract_drift` 拒绝。派发与续修用同一个执行角色（`resolvedRole` 优先，否则 `resolvedRoleId`）同时生成 `--role` 与冻结材料；runner 起动前用当前 registry/角色库重算复核，不等即以 `reuse_material_mismatch` 在 backend spawn 前失败收口（按 agentId 与按车道+角色两种续修同款）。宿主重启仍推导出同一 provider 会话，忙碌门按谱系（非 Lead 会话）判定。专家复用（`lead_workspace`）仍按上面的 Lead 会话身份，不受此条影响。
+**谱系续接身份（run_lineage，决定 0114）**：`run_continue` 与首轮 `continuable` 根共用推导——`canonical workspace + canonical agentId + ROOT runId + 根运行车道内容指纹 + 根运行角色正文 sha256`（无角色=`"none"`）经 sha256 派生 opaque uuid v4 与路由键，**不含 Lead 会话**。材料取自根 `run.started` 的车道轴与 `rolePin`，不按当前 registry/角色库重算；配置不同由 `worker_configuration_changed` / `role_contract_drift` 拒绝。派发与续修用同一执行角色（`resolvedRole` 优先，否则 `resolvedRoleId`）生成 `--role` 与冻结材料；runner 起动前用当前 registry/角色库重算复核，不等即 `reuse_material_mismatch` 在 spawn 前收口（按 agentId 与按车道+角色同款）。宿主重启仍推导同一 provider 会话，忙碌门按谱系判定。专家复用（`lead_workspace`）不受此条影响。
 
-**会审席谱系续接（consult_lineage，TD-371）**：会审每席默认续接自己上一轮的 provider 会话——独立于 `lead_workspace` 与 `run_lineage` 的第三条路由，实现在 `consultLineage.js` 与 `consultSeatRoute.js`。键 = `谱系首轮 consultId + 已证明的源工作区 + 席位 + 车道指纹 + 角色 sha`，槽与锁独立（`<runDir>/.consult-lineage/`）；槽记代数、最后一次认领、`active|retired`、是否建过克隆、更早各代与源工作区。槽读取：不存在 = 无槽；损坏 = `slot_unusable`，弃档换代；其他 I/O 错 = 零派发 `resume_uncertain`。克隆在 WAO 自己的目录 `<runDir>/.consult-lineage/clones/consult-<key16>-b<代数>`（分支 `wao/<同名>`），路径只由 runDir + 槽键 + 代数推导、从不读槽；不在被审仓里（被审仓不多出任何东西）；建克隆前逐段 lstat runDir 下各段，遇链接（含克隆目录自身）零派发（`clone_root_link`）。会审开始把目标根证明为 Git 顶层并冻结其 HEAD 为 `targetSha`；席位以 `snapshotGitHead` 派发，校验以实际执行树 HEAD 为准，源仓之后前进不拒席位（交付派发保留源 HEAD 门）。能力在生效凭据预检之后判定；不支持的降级席位走普通只读派发（既有隔离，显式关闭会话复用 `sessionReuseDisabled`）并记 `resumeOff`。认领在槽锁内先判父轮关系（父轮 = `follows` 记录里同名席位的 runId）：槽主在跑或刚认领未启动 `busy`、已终态 `parent_superseded`（先于"退役"判定）、归属/转录/绑定证据不确定 `resume_uncertain`——三者零进程、不改槽、不自动重发；其后退役代、父轮不可续、`fresh`、槽损坏 → 新一代 + 具名 `resumeOff`；锁、存储或克隆登记出错一律零派发。槽锁为按键命名的 Windows 命名管道独占锁，进程退出即释放；克隆建立、更新与回收都在锁内做。更新或删除前先证明身份（各段真目录非链接、git 顶层是推导路径、当前分支是推导出的分支、`origin` 恰一条且是源仓、HEAD 等于槽里记的 SHA），任一不符保留（HEAD 不符：更新换代，回收先备份）；更新：干净 → 精确 fetch SHA（不拉 HEAD）→ `checkout -B` → 复核 HEAD，失败保留原目录、换新一代新路径。回执每席二选一：`resumedFrom {runId, consultId, round}`（后端确认接回同一会话才有；创建与重读同一投影）或 `resumeOff {reason}`（闭集 `CONSULT_RESUME_OFF_REASONS`，见 `docs/usage/consult.md`）；`providerSessionRelation` 以启动事实为准（转录里有该席绑定的 `session.created`、即已按新会话模式启动才是 `fresh`，否则 `unknown`）。续接轮只追加一条消息（两版 SHA + 本轮简报），只读合同由角色合同通道每轮重述一次；`RunManager.resume` 拒绝重放此类席位。回收见 §4.3。
+**会审席谱系续接（consult_lineage，TD-371）**：会审每席默认续接自己上一轮的 provider 会话——独立于 `lead_workspace` 与 `run_lineage` 的第三条路由（`consultLineage.js` / `consultSeatRoute.js`）。键 = `谱系首轮 consultId + 已证明源工作区 + 席位 + 车道指纹 + 角色 sha`，槽与锁独立（`<runDir>/.consult-lineage/`）；槽记代数、最后认领、`active|retired`、是否建过克隆、更早各代与源工作区。槽不存在=无槽；损坏=`slot_unusable` 弃档换代；其他 I/O 错=零派发 `resume_uncertain`。克隆在 `<runDir>/.consult-lineage/clones/consult-<key16>-b<代数>`（分支 `wao/<同名>`），路径只由 runDir+槽键+代数推导、从不读槽，不在被审仓里；建克隆前逐段 lstat，遇链接（含克隆目录自身）零派发（`clone_root_link`）。会审开始把目标根证明为 Git 顶层并冻结 HEAD 为 `targetSha`；席位以 `snapshotGitHead` 派发，校验以实际执行树 HEAD 为准（源仓之后前进不拒席位；交付派发保留源 HEAD 门）。能力在生效凭据预检后判定；不支持的降级席位走普通只读派发（显式 `sessionReuseDisabled`）并记 `resumeOff`。认领在槽锁内先判父轮关系（父轮 = `follows` 同名席位 runId）：`busy` / `parent_superseded`（先于退役判定）/ `resume_uncertain` 三者零进程、不改槽、不自动重发；其后退役代、父轮不可续、`fresh`、槽损坏 → 新一代 + 具名 `resumeOff`；锁/存储/克隆登记出错一律零派发。槽锁为按键命名的 Windows 命名管道独占锁，进程退出即释放；克隆建立、更新与回收都在锁内。更新或删除前证明身份（各段真目录非链接、git 顶层是推导路径、当前分支是推导分支、`origin` 恰一条且是源仓、HEAD 等于槽记 SHA），任一不符保留（HEAD 不符：更新换代，回收先备份）；更新：干净 → 精确 fetch SHA → `checkout -B` → 复核 HEAD，失败保留原目录并换代。回执每席二选一：`resumedFrom {runId, consultId, round}`（后端确认接回同一会话才有；创建与重读同一投影）或 `resumeOff {reason}`（闭集 `CONSULT_RESUME_OFF_REASONS`，原因与处置见 `docs/usage/consult.md`）；`providerSessionRelation` 以启动事实为准（有该席绑定 `session.created` 才是 `fresh`，否则 `unknown`）。续接轮只追加一条消息（两版 SHA + 本轮简报），只读合同每轮重述一次；`RunManager.resume` 拒绝重放此类席位。回收见 §4.3。
 
 **能力驱动 fail-closed**：backend 若无法表达所配置的复用策略，detached runner 在 provider spawn 前失败（`backend.supportsSessionReuse !== true` 即抛错），绝不静默开新 provider 会话。初始 background transcript 可记录这次 startup failure；不得把它误报成已复用成功。
 
 **有界审计**：仅落盘 `run.session_reuse {mode, turn}` 这一条路由事实。MCP 输出不返回 backendSessionId / Lead id / workspace path / prompt / argv / PID / provider payload；`lead_preflight` workers 如实投影配置的复用模式（nullable）；busy 时返回固定可执行文案（指向 active run / 等待 terminal / `run_status`/`run_await_result`），不回显 runId 或 opaque uuid。
 
-**routing-request truth**：`run_dispatch` 输出**额外**投影闭集 `providerSessionRouting: "not_used" | "first_turn_requested" | "resume_requested"`——这是**路由请求**真相（由 `dispatchRun` 内部已选定的 `routing.turn` 派生：普通派发/普通 delivery 的 `lead_workspace` 有意不复用→`not_used`；first→`first_turn_requested`；resume→`resume_requested`；`accepted:false` 恒 `not_used`），**不是** provider 会话成功/建立的证明。该字段只说"请求了什么路由"，**绝不**暴露 routing mode、opaque uuid、Lead id、workspace path、argv 或 provider payload；provider 是否真正 resume 成功仍由后续传输/终态证据决定。闭集由 `runDispatch.js` 的冻结 `PROVIDER_SESSION_ROUTING` SSOT 派生，MCP `z.enum` 直接引用，注入的越界值被拒绝并折叠为固定 dispatch error。`run_continue` 的 resume 路由语义不变。
+**routing-request truth**：`run_dispatch` 输出额外投影闭集 `providerSessionRouting: "not_used" | "first_turn_requested" | "resume_requested"`——这是**路由请求**真相（由 `dispatchRun` 已选定的 `routing.turn` 派生：普通派发/普通 delivery 的 `lead_workspace` 不复用→`not_used`；first→`first_turn_requested`；resume→`resume_requested`；`accepted:false` 恒 `not_used`），**不是** provider 会话成功证明。该字段只说请求了什么路由，绝不暴露 routing mode、opaque uuid、Lead id、workspace path、argv 或 provider payload；是否真正 resume 由后续传输/终态证据决定。闭集由 `runDispatch.js` 的 `PROVIDER_SESSION_ROUTING` SSOT 派生，MCP `z.enum` 直接引用，越界值被拒并折叠为固定 dispatch error。`run_continue` 的 resume 路由语义不变。
 
 **CLI 行为**：CLI 是一次性进程，无稳定 Lead 会话，因此 CLI 派发可复用专家时一律走 `first`（注入一次性 leadSession → 唯一复用 key、无历史 → 首轮）。MCP server 是唯一提供稳定 Lead 会话的调用方。
 
@@ -869,9 +696,9 @@ CLI JSON 区分 `decisionAccepted:true`（winner）vs `decisionAccepted:false` +
 
 ## 5. 多步编排
 
-WAO 不提供 DAG 执行或"预先声明、由控制面推进"的多步计划（决定 0094 退役了原 workflow/DAG 层；读侧仍识别旧 `wf_*` 归档转录）。多步编排由 Lead 用现有原语组合完成：并行研究与核验用 consult（`run_consult`）；实现加验证用带交付规格的派发（`run_dispatch` + 交付验证、会审包、裁定）；续接与纠偏用 `run_continue` / `run_correct`。验收与语义决策始终归 Lead。量大且重复的流水线在宿主侧写脚本调用 WAO 的派发、等待与交付原语实现，不在控制面里再建第二套状态机；"A 跑完自动接 B"的无人值守串联由宿主定时唤醒 Lead 决定（不变量 4）。
+WAO 不提供 DAG 执行或"预先声明、由控制面推进"的多步计划（决定 0094 退役原 workflow/DAG 层；读侧仍识别旧 `wf_*` 转录）。多步编排由 Lead 组合原语：consult 做并行研究与核验（`run_consult`）；带交付规格的派发做实现加验证（`run_dispatch` + 验证、会审、裁定）；`run_continue` / `run_correct` 做续接与纠偏。验收与语义决策始终归 Lead。重复流水线在宿主侧写脚本，不在控制面再建状态机；"A 跑完自动接 B"由宿主定时唤醒 Lead 决定（不变量 4）。
 
-**Lead Playbook Catalog（只读、不执行）**：`playbooks/lead/*.json` 是可选的 Lead 决策脚手架（evidence gate、adaptation point，由 Lead 保留/跳过/修改），经 MCP resources `wao://playbooks`/`wao://playbooks/{id}` 与 CLI 只读消费，加载与校验的 SSOT 在 `src/application/playbookCatalog.js`。Catalog 不派发、不执行、不推进 phase、不验收。
+**Lead Playbook Catalog（只读、不执行）**：`playbooks/lead/*.json` 是可选 Lead 决策脚手架（evidence gate、adaptation point，由 Lead 保留/跳过/修改），经 MCP resources `wao://playbooks`/`wao://playbooks/{id}` 与 CLI 只读消费，SSOT 在 `src/application/playbookCatalog.js`。Catalog 不派发、不执行、不推进 phase、不验收。
 
 ---
 
@@ -886,9 +713,9 @@ export async function checkScorecard({ events, cwd, rules, inferCommandExitCode 
 
 scorecard 不碰 backend，`requireFiles` 会查磁盘；**判定来自程序检查，不来自 LLM**。
 
-- 检查项（检查名闭集 = `CHECK_NAME` 冻结、全仓唯一登记处：`hasDoneEvent`/`hasEvidence`/`hasAssistantText`/`acceptance`/`commandsPassed`/`filesExist`；未登记/重复名字在构造端抛错，run_status 与 MCP wire enum 同源派生）：`hasDoneEvent` 恒发（`run.completed` 在场）；`requireCommands`（命令出现且 exitCode=0，包含匹配；退出码缺失时是否从 tool_result 推断由 backend 的 `reportsCommandExitCode` 声明门控，默认不推断）；`requireFiles`（file_written 证据或磁盘存在，尾部路径匹配）；`requireEvidence`（至少一条证据事件；`--read-only` 零证据 run 豁免；`completed_empty` marker 只解释不翻案）；`requireAssistantText`（非空 assistant 文本）；`requireAcceptance`（Lead 提供的独立验收脚本，exit 0 = 通过，stderr 透传 detail）。
-- **与状态机**：不通过且 `mode:"hard"` → 记 `run.error` 并 `running→failed`；`mode:"warn"` → 只记 `scorecard.warn` 留痕，不阻塞完成。每次检查落 `scorecard.checked`。
-- **默认**：无显式 rules 时按 `scorecardMode`（默认 warn）——`warn`/`hard` → `{ requireEvidence:true, mode }`；`off` → null 不门控。优先级：显式 `options.scorecard` > `agent.scorecard` > 模式默认。CLI 开关 `--scorecard-mode hard|warn|off`，用法见 SKILL.md。
+- 检查项（`CHECK_NAME` 冻结、全仓唯一登记处：`hasDoneEvent`/`hasEvidence`/`hasAssistantText`/`acceptance`/`commandsPassed`/`filesExist`；未登记/重名在构造端抛错，run_status 与 MCP wire enum 同源派生）：`hasDoneEvent` 恒发（`run.completed` 在场）；`requireCommands`（命令存在且 exitCode=0，包含匹配；退出码缺失时是否从 tool_result 推断由 backend `reportsCommandExitCode` 门控，默认不推断）；`requireFiles`（file_written 证据或磁盘存在，尾部路径匹配）；`requireEvidence`（至少一条证据；`--read-only` 零证据 run 豁免；`completed_empty` marker 只解释不翻案）；`requireAssistantText`（非空 assistant 文本）；`requireAcceptance`（Lead 独立验收脚本，exit 0 = 通过，stderr 透传 detail）。
+- **与状态机**：不通过且 `mode:"hard"` → `run.error` 并 `running→failed`；`mode:"warn"` → 只记 `scorecard.warn`，不阻塞完成。每次检查落 `scorecard.checked`。
+- **默认**：无显式 rules 时按 `scorecardMode`（默认 warn）——`warn`/`hard` → `{ requireEvidence:true, mode }`；`off` → null。优先级：`options.scorecard` > `agent.scorecard` > 模式默认。CLI `--scorecard-mode hard|warn|off`，用法见 SKILL.md。
 
 ### 6.2 metrics
 
@@ -901,20 +728,19 @@ aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, 
 
 ### 6.3 diagnosis（只给证据）
 
-`src/diagnosis.js` 的 `diagnoseFailure` 只输出事实证据（`{ category, code, evidence }`），不给处方：retry、换 worker、接管或放弃都由 Lead 定。类别闭集 `DIAGNOSIS_CATEGORIES` 与码闭集 `DIAGNOSIS_CODES` 的权威在该文件（MCP schema 从中派生）；`provider_capacity`（终态的限流、配额耗尽与上游满载）与 `no_effect`（有活动无产出）是不同类别。Lead 面的码表与读法见 `docs/usage/results.md`「MCP `run_diagnose`：诊断失败原因」。
+`src/diagnosis.js` 的 `diagnoseFailure` 只输出事实证据（`{ category, code, evidence }`），不给处方：retry、换 worker、接管或放弃都由 Lead 定。类别闭集 `DIAGNOSIS_CATEGORIES` 与码闭集 `DIAGNOSIS_CODES` 的权威在该文件（MCP schema 从中派生）；`provider_capacity`（终态的限流、配额耗尽与上游满载）与 `no_effect`（有活动无产出）是不同类别。码表与读法见 `docs/usage/results.md`「MCP `run_diagnose`」。
 
 ---
 
 ## 7. 目录结构与模块边界
 
-模块清单以代码为准（`git ls-files src`）；每个文件的职责写在它的文件头注释、JSDoc 与导出常量里，层级与依赖方向见 §1「L4 依赖方向」。`config/` 见 §8，测试组织见 `docs/testing.md`。
+模块清单以代码为准（`git ls-files src`）；文件职责写在文件头注释、JSDoc 与导出常量里，层级与依赖方向见 §1「L4 依赖方向」。`config/` 见 §8，测试组织见 `docs/testing.md`。
 
 边界规则（现状）：
-
-- 运行时行为差异留在 backend 与 parser 后面（不变量 3），共享编排代码不按 runtime 分支。backend 名以带引号字面量出现在 `src/` 的每个消费点，由 `test/isolation-infra/backendSwitchCensus.test.js` 逐文件逐次数普查（`backends/factory.js` 与 `registry.js` 另走全集检查），新消费点要么登记轴向意图，要么改走 SSOT；`src/diagnosis.js` 按各 runtime 的报错文案分类，不在普查范围内。
-- 状态定义与终态仲裁（`transitionState`，first-terminal-wins）在 `src/transcript.js`；`runManager` 与 `runStop`/`runSettle`/`runDispatch`/`backgroundRunner` 等都经它转状态（§4.1）。
-- 隔离按维度分处（§4.3 的隔离表）：文件维（worktree 与私有克隆）在 `src/isolation.js`；进程维靠 Node 内置 Job Object 加 stop 时的 `taskkill /T /F`（`src/application/runStop.js`），不在 `isolation.js` 里。
-- CLI/MCP adapter 委托共享 application service，业务规则只写一次；非 use-case 的编排仍在 `src/commands/*.js`（§1）。
+- 运行时差异留在 backend/parser 后（不变量 3），共享编排不按 runtime 分支。backend 名以带引号字面量出现在 `src/` 的每个消费点，由 `test/isolation-infra/backendSwitchCensus.test.js` 逐文件普查（`factory.js`/`registry.js` 另走全集检查）；新消费点要么登记轴向意图，要么改走 SSOT；`diagnosis.js` 按各 runtime 报错文案分类，不在普查范围。
+- 状态定义与终态仲裁（`transitionState`，first-terminal-wins）在 `src/transcript.js`；`runManager` 与 `runStop`/`runSettle`/`runDispatch`/`backgroundRunner` 都经它转状态（§4.1）。
+- 隔离按维度分处（§4.3）：文件维（worktree/私有克隆）在 `src/isolation.js`；进程维靠 Node Job Object + stop 时 `taskkill /T /F`（`runStop.js`），不在 `isolation.js`。
+- CLI/MCP adapter 委托共享 application service，业务规则只写一次；非 use-case 编排在 `src/commands/*.js`（§1）。
 
 ---
 

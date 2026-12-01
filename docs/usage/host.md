@@ -17,7 +17,7 @@ built-in playbook catalog 不在工具面：它是按需读取的 MCP resources�
 
 **Host 注册说明**：
 
-- `npm run mcp` 仅用于在 WAO repo 内手工 smoke。正式 host 注册必须用**绝对路径**指向 Node shim 与 stdio entrypoint，并为 registry 和 runDir 指定绝对路径——MCP host 的启动 cwd 不保证是 WAO repo。精确片段由 `mcp bind --host <host>` 生成（见下文），本页不再手抄第二份 stdio JSON：片段即权威，宿主配置语法由 host 自己负责。
+- `npm run mcp` 只用于安装根目录手工 smoke（见 `AGENT_ONBOARDING.md` §4e）。正式 host 注册必须用**绝对路径**指向 Node shim 与 stdio entrypoint，并为 registry 和 runDir 指定绝对路径——MCP host 的启动 cwd 不保证是 WAO repo。精确片段由 `mcp bind --host <host>` 生成（见下文），本页不再手抄第二份 stdio JSON：片段即权威，宿主配置语法由 host 自己负责。
 - 注册后若当前会话未发现工具，重启或重载 host。
 - Provider credential 必须由 host 通过其安全 env inheritance/allowlist 提供。不把 credential value 写入 repo、worker prompt 或 MCP args。WAO 不接管 host-global auth。
 

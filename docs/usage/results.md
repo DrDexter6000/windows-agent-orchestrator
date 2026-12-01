@@ -225,7 +225,7 @@ wao://playbooks              → { playbooks: [{ id, version, title, summary, la
 wao://playbooks/{id}         → { playbook: <完整 PlaybookV1> }   // 详情：roles/phases/completionEvidence/escalation
 ```
 
-`resources/list` 返回 summary resource + 四个已知 id 的 detail resource（`wao://playbooks/<id>`）；`resources/templates/list` 返回 `wao://playbooks/{id}` 模板。读取委托同一 catalog service。不要求 workspace binding，不读 transcript/registry/runDir，不产生任何 transcript 或文件副作用。未知 id 与 service 失败折叠为固定安全错误——`playbook summary failed`（summary resource）/ `playbook detail failed`（detail resource，含未知 id）——不回显 id、路径或 catalog 原始内容；唯一例外是协议要求回显 caller 提供的 `uri`。
+`resources/list` 返回 summary resource + 四个已知 id 的 detail resource（`wao://playbooks/<id>`）；`resources/templates/list` 返回 `wao://playbooks/{id}` 模板。读取委托同一 catalog service；不要求 workspace binding，不读 transcript/registry/runDir，不产生副作用。未知 id 与 service 失败折叠为固定安全错误——`playbook summary failed`（summary resource）/ `playbook detail failed`（detail resource，含未知 id）——不回显 id、路径或 catalog 原始内容（协议要求回显的 `uri` 除外）。
 
 四个内置 playbook：
 
@@ -240,16 +240,20 @@ CLI fallback（`npm run cli --`）：
 
 ```
 npm run cli -- playbook list                    # id<TAB>lanePattern<TAB>title<TAB>summary
-npm run cli -- playbook list --format json      # { playbooks: [ {id,version,title,summary,lanePattern} ] }
+npm run cli -- playbook list --format json      # { playbooks: [...] }
 npm run cli -- playbook show <id>               # 完整 PlaybookV1 pretty JSON
-npm run cli -- playbook show <id> --format json # { playbook: { ...完整 PlaybookV1... } }
+npm run cli -- playbook show <id> --format json # { playbook: {...} }
 ```
 
-CLI 只做 argv/format/console，数据逻辑与 MCP resource 委托同一 service，因此 CLI `--format json` 与 MCP resource content 语义精确一致。unknown/malformed id 透传固定 typed error（`PlaybookNotFoundError`/`PlaybookValidationError`），不输出 raw catalog/path。
+CLI 只做 argv/format/console，数据逻辑与 MCP resource 同一 service；`--format json` 与 resource content 语义一致。unknown/malformed id 透传固定 typed error（`PlaybookNotFoundError`/`PlaybookValidationError`），不输出 raw catalog/path。
+
+## `wao accept`：非交付 run 的验收落盘
+
+只对终态 run；`--show` 只读列出 `acceptance.recorded`，`wao accept --run <runId> --decision accepted|rejected --reason <text>` 落盘。多笔合法（最新为当前结论），不影响 delivery 的 `run_delivery_decide`。参数见 `docs/surface/cli.md`。
 
 ## `semanticNotes` 与 resources `wao://semantics`
 
-恰好三个 standalone 只读成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 同一目录与 selector）——携带 REQUIRED `semanticNotes`（1..4 条；每条三键 `{ id, meaning, doesNotMean }`；`id` 是冻结的 namespaced 闭集值：`observation.*`/`termination.*`/`delivery.*`/`diagnosis.*`）。每条已自解释，不必重推导；选择器不变量与闭集目录（read_failure 不产终止 note、attention 不落 observation.unknown、passed 不是 acceptance 等）见[架构](../02-architecture.md)的 Self-Describing Results 条。
+恰好三个 standalone 只读成功结果——`run_await_result`/`run_delivery`/`run_diagnose`（CLI `runs wait` 同目录）——携带 REQUIRED `semanticNotes`（1..4 条；每条三键 `{ id, meaning, doesNotMean }`；`id` 是冻结的 namespaced 闭集值：`observation.*`/`termination.*`/`delivery.*`/`diagnosis.*`）。选择器不变量与闭集目录（read_failure 不产终止 note、attention 不落 observation.unknown、passed 不是 acceptance 等）见[架构](../02-architecture.md)的 Self-Describing Results 条。
 
 两个只读 resources（`resources/read`，mimeType `application/json`）：
 
