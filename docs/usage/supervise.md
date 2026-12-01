@@ -11,14 +11,15 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 等一个运行到终态 | MCP `run_await_result`（单次 `waitMs` 0..270000，缺省 45000）；到期只回活性摘要、不停 worker，没到终态就再调一次。CLI `wao runs wait <runId>`（`--wait-ms` 30000..600000，缺省 270000） | 「MCP 等待（`run_await_result`）」 |
-| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`：默认每 30 分钟叫醒一次（退出 6，照输出的重挂命令继续等）；交付运行终态后，MCP 用 `run_delivery` 带 `waitMs` 等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
-| 等待因可数苗头提前返回 | 看摘要，需要时读 `run_activity`；继续等就把 `attentionId` 加进 `acknowledgedAttentionIds`（CLI `--ack`） | 「可数苗头（`attention`）」 |
-| 看一眼现在怎样 | MCP `run_status`；CLI `wao status <runId>` | 「MCP `run_status`（即时状态查询）」 |
-| 看它最近在干什么 | MCP `run_activity`；CLI 看最近事件用 `wao tail <runId>` | 「MCP `run_activity`（活动时间线下钻）」 |
-| 停掉它 | 先读最新状态拿 `observedSeq`，再 MCP `run_stop` 或 CLI `wao stop <runId> --observed-seq N --reason TEXT`（写明理由） | 「MCP `run_stop`（停止运行）」 |
-| 很久没动静，要不要停 | 先看提示里的生命体征与静默时长；有生命体征就别停，去留由 Lead 决定 | 「Lead 安静监督与续接」 |
-| 工具调用超时或连接断了 | 运行不受影响；用 `run_await_result(waitMs:0)` 或 `run_status` 重读一次 | 「被拒与传输中断」 |
+| 等一个运行到终态 | MCP `run_await_result`（单次 `waitMs` 0..270000，缺省 45000）。窗口正常到期（`observation.outcome` 为 `window_expired`）只回活性摘要、不停 worker，再调一次即可；因可数苗头提前返回时看下一行。CLI `wao runs wait <runId>`（`--wait-ms` 30000..600000，缺省 270000），窗口到期也退出 0，是否终态看输出 | 「MCP 等待（`run_await_result`）」 |
+| 等待因可数苗头提前返回 | 看摘要，需要时读 `run_activity`；继续等就把 `attentionId` 加进 MCP 的 `acknowledgedAttentionIds`。CLI 照退出码 6 输出里的重挂命令继续（`--ack` 只能配 `--until-settled`） | 「可数苗头（`attention`）」 |
+| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`（宿主要能在后台命令退出时叫醒 Lead）：默认每 30 分钟叫醒一次（退出 6），照输出的重挂命令继续；多个运行一起等就列 2–16 个 runId，先有结果的先返回。交付运行终态后，MCP 用 `run_delivery` 带 `waitMs`（1000..300000）等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
+| 看一眼现在怎样 | MCP `run_status`（可带 `expectedWorkspaceRoot` 核验归属）；CLI `wao status <runId>` | 「MCP `run_status`（即时状态查询）」 |
+| 看它最近在干什么 | MCP `run_activity`（绑定工作区、脱敏、分页）；CLI `wao tail <runId>` 是运维用的原始事件输出（默认最后 20 条），转给别人前留意 | 「MCP `run_activity`（活动时间线下钻）」 |
+| 停掉它 | CLI：`wao status <runId>` 读 `observedSeq`，再 `wao stop <runId> --observed-seq N --reason TEXT`。MCP：读 `run_activity` 最新条目的 `seq`（没有条目传 0），再 `run_stop`，带 `observedSeq`、`reason` 与项目 Git 顶层的 `expectedWorkspaceRoot` | 「MCP `run_stop`（停止运行）」 |
+| 很久没动静，要不要停 | 看提示：最近 10 分钟见过生命体征、又没有具体理由时，建议先别停；有具体理由（如持续越界写入）照样可以停。去留由 Lead 决定 | 「Lead 安静监督与续接」 |
+| 提示说 runner 不在或心跳停了 | 先干跑 `wao runs settle --run-id <runId> --reason-file F`，看结果再决定是否结算 | 「Lead 安静监督与续接」 |
+| 等待调用超时或连接断了 | 只读的观察调用（`run_await_result` 等）中断不会停 worker，但运行此刻的状态未知：用 `run_await_result(waitMs:0)` 或 `run_status` 重读；交付等待断了就省略 `waitMs` 重查 `run_delivery`。`run_stop` 回包前断开时，停止可能已经发生，先重读状态 | 「被拒与传输中断」 |
 
 <a id="lead-quiet-supervision"></a>
 ## Lead 安静监督与续接
@@ -91,7 +92,7 @@ CLI `runs wait --wait-ms` 非法时退出 1：非数字（如 `abc`）在 CLI �
 
 `waitMs` 是 Lead 的单次观察窗口（区间与缺省见本节开头；`waitMs:0` 是 point-in-time 读取）。窗口到期只返回 liveness（此时 `terminal:false`），不表示 worker 失败，也不会中止 worker。返回时机：run 到达终态（completed/failed/aborted/timed_out，`returnedEarly:true`）；可信、非终态快照上看到未确认的可数苗头（`observation.outcome:"attention"`、`returnedEarly:true`，见下节 attention）；或 `waitMs` 到期仍未终态（`returnedEarly:false`，附带 liveness 摘要让 Lead 决定下一步）。窗口内的新进展通过到期的 liveness=`progress` 体现。若返回 `terminal:true`，该终态事实已足够，Lead 直接进入 `run_collect`（无交付的 run 不需要再调用一次 `run_status`）。
 
-### 只认本 run 的事件
+### 只认本 run 的事件（旧格式转录例外）
 
 状态投影与 liveness 计数都按 runId 绑定（全无信封的 legacy 快照除外，其活动计数仍按全部事件统计）：`run_await_result` 只看本 run 信封事件（初始读与每次 poll 同一过滤）——外 run 高 seq 活动行不伪造 `progress`，尾部伪造 `run.state_change` 不把等待翻成终态、也不阻断终态观察。全无信封的 legacy transcript 状态投影降级 `pending`，不可归属永不投影为终态——不 throw、不转 read_failure，窗口如实耗尽后返回非终态。CLI `runs wait` 的 Ctrl-C 中断快照同款绑定。
 
