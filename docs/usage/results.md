@@ -247,9 +247,9 @@ npm run cli -- playbook show <id> --format json # { playbook: {...} }
 
 CLI 只做 argv/format/console，数据逻辑与 MCP resource 同一 service；`--format json` 与 resource content 语义一致。unknown/malformed id 透传固定 typed error（`PlaybookNotFoundError`/`PlaybookValidationError`），不输出 raw catalog/path。
 
-## `wao accept`：非交付 run 的验收落盘
+## `wao accept`：run 的验收落盘
 
-只对终态 run；`--show` 只读列出 `acceptance.recorded`，`wao accept --run <runId> --decision accepted|rejected --reason <text>` 落盘。多笔合法（最新为当前结论），不影响 delivery 的 `run_delivery_decide`。参数见 `docs/surface/cli.md`。
+记非交付 run 的验收结论：`wao accept --run <runId> --decision accepted|rejected --reason <text>` 只对终态 run 追加 `acceptance.recorded`，多笔时最新为准；`--show` 只读，非终态也能查。交付的正式裁决仍走 `run_delivery_decide`，两者互不覆盖。参数见 `docs/surface/cli.md`。
 
 ## `semanticNotes` 与 resources `wao://semantics`
 
