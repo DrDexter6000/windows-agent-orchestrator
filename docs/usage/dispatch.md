@@ -11,13 +11,13 @@ read_when: 派出一个 worker：前台或后台、并行、工作树隔离、�
 npm run cli -- <command> [options]
 ```
 
-不要直接 `node src/cli.js <command>`：系统默认 `node` 常是 v24，会被 WAO 硬拒；`npm run cli` 走 v22 shim，是可靠入口。下面为简洁省略前缀。
+不要直接 `node src/cli.js <command>`：系统默认 `node` 常是 v24，会被 WAO 硬拒；`npm run cli` 走 v22 shim，是可靠入口。
 
 执行过一次性 `npm link` 后优先用全局 `wao`：`wao <command>` 与 `npm run cli -- <command>` 等价（同一 CLI 与 v22 shim，配置与 `runs/` 从安装根解析，见[安装](install.md)），可在任意目录调用。wao 命名空间子命令（doctor/onboarding/…）可直接裸写（`wao doctor`），两段式 `wao wao doctor` 也照旧可用；把顶层命令写进命名空间（如 `wao wao serve`）会收到 Unknown 指路。
 
 脚本化消费：`npm run cli --` 的 stdout 带 npm 横幅，用 `npm run cli -s -- <command> --format json | jq`。诊断 JSON 带 `state` 与 `terminal`。读结果优先用路径无关的 projection JSON（`collect --format json`），直读转录或 raw collect 才按 kind 解析。转录事件是平铺形状：载荷字段合并进信封顶层，没有嵌套 `payload`，`run.error` 的 `error`/`phase` 也在顶层（信封与优先级见[架构](../02-architecture.md) §3.1）。
 
-kimi-web run 的 collect 同样从转录事件重建、不访问活服务（raw 条目带 `reconstructed:true, backend:"kimi-web"`，backend 取自 session.created，`evidenceCounts` 是真实计数）；活 run 得到截至当前已落盘的快照（cursor 失效怎么办见[结果](results.md)「续读」）。
+kimi-web run 的 collect 同样从转录事件重建、不访问活服务（raw 条目带 `reconstructed:true, backend:"kimi-web"`，backend 取自 session.created，`evidenceCounts` 是真实计数）；活 run 得到截至当前已落盘的快照。
 
 ## 场景 1：让 agent 做一件事并等结果
 
@@ -113,7 +113,7 @@ runId 内嵌的时间戳是 UTC。
 node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs --agent glm-pro --prompt-file task.md --cwd D:\proj\x -- --isolate
 ```
 
-只在三条件同时满足时重派：① 前一轮已终态；② 空跑——带 `completed_empty` marker，或可计数活动为 0（`activityEventCount === 0`，失败轮也算）；③ worker 已证停——终态后重读成功（`stopRereadOk`），且严格臂有绑定本 run、未被 `run.stop_unverified` 压掉的 `run.stop_verified`；或显式 opt-in 的启发式臂（`--allow-process-death-inference`）：后端属 `sessionEndsWithProcess` 类别且没有绑定的 `run.stop_unverified`。退出码：真完成（completed 且非空跑）=0，参数错误或 prompt 文件不存在=2，其余=1。
+只在三条件同时满足时重派：① 前一轮已终态；② 空跑——带 `completed_empty` marker，或可计数活动为 0（`activityEventCount === 0`，失败轮也算）；③ worker 停了的依据——终态后重读成功（`stopRereadOk`），且严格臂有绑定本 run、未被 `run.stop_unverified` 压掉的 `run.stop_verified`；或显式 opt-in 的启发式臂（`--allow-process-death-inference`）：后端属 `sessionEndsWithProcess` 类别且没有绑定的 `run.stop_unverified`（只放行重派，不证明本 run 已退出）。退出码：真完成（completed 且非空跑）=0，参数错误或 prompt 文件不存在=2，Ctrl-C=130，其余=1。
 
 脚本绝不中止或重试在飞的 run（后台分离派发 + 独立观察窗，不挂 `--wait-timeout`）；零产出不等于没在工作，观察窗内活跃就继续等。
 
@@ -172,7 +172,7 @@ npm run cli -- resume <runId> --wait
 resume 的两种姿态：
 
 - 不带 `--wait`（托管）：CLI fork 一个 detached resume runner 后立即返回；runner 持有 handle、等到终态并写 ownership 心跳，监督走 `runs status` / `runs wait`。CLI 先做廉价预检（绑定的终态判定 + 首条绑定的 `session.created` / `run.started` / `prompt.sent`，最后一项是进程重放必需），已终态或不可续接就直接打印拒绝形状（`resumed:false`）、零 fork，竞态由 runner 兜底。fork 后的失败不回传：runner 向本 run 转录追加 `run.error`（phase=resume；认领冲突走下面各自的审计或清理事实），以转录为准，别只信 `resumed:true`。认领被拒写 `run.state_change_rejected`（`attemptedReason=resume_claimed`）；起进程后 rerun 被拒写清理事实（`run.stop_verified` / `run.stop_unverified`，`path=resume_claim_cleanup`、`detail=rerun_rejected`）。
-- 带 `--wait`（前台等待）：核心拒绝续跑时打印 `resumed:false`；否则 CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的 Node v22 一节）；要存活就用托管续跑或 `--background`。
+- 带 `--wait`（前台等待）：核心返回 null 或认领冲突时打印 `resumed:false`（其他拒绝照常抛错）；否则 CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的 Node v22 一节）；要存活就用托管续跑或 `--background`。
 
 ## MCP `run_dispatch`（受监督的后台派发）
 

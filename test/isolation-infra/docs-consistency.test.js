@@ -3205,8 +3205,8 @@ function retryInheritBlock() {
 /** 一段文字是否指回派发页：路径整词、同目录相对链接（手册页内），或 `wao manual dispatch`。 */
 function pointsToDispatchPage(rel, para) {
   return /(?<![\w./-])(?:\.\.\/)?(?:docs\/)?usage\/dispatch\.md(?![\w.])/.test(para)
-    || (rel.startsWith("docs/usage/") && /\]\(dispatch\.md(?:#[^)]*)?\)/.test(para))
-    || /wao manual dispatch(?![\w-])/.test(para);
+    || (rel.startsWith("docs/usage/") && /\]\((?:\.\/)?dispatch\.md(?:#[^)]*)?\)/.test(para))
+    || /wao manual dispatch(?![\w.-])/.test(para);
 }
 
 /** 闭集码在文本里按整词出现（不要求反引号）。 */
