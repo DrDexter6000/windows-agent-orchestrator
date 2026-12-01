@@ -2021,22 +2021,41 @@ const M12_CN = "WAO 自动监测，不自动监督；自动封装，不自动验
 const M12_EN = "WAO monitors, never supervises; packages, never accepts; presents, never decides.";
 
 // M12-0-01（Owner 2026-12-01，TD-344）：权威边界句只有一个家 docs/01-prd.md §0；
-// SKILL.md 整份装进宿主 Lead 上下文、读者看不到链接，按 ssot §2 第 3 条保留整句投影；
-// ADR-0018 是冻结决定，原样保留。其余活文档只写指针，不得再抄整句（防重复回潮）。
+// SKILL.md 整份装进宿主 Lead 上下文、读者看不到链接，按 ssot §2 第 3 条保留整句投影并就地注明出处；
+// ADR-0018 与其余过程文档（决定、档案、调研、事故、changelog）冻结不查。其余活文档不得复抄
+// （含只改标点、换行的复抄），且点名的几处必须写指向家的指针。
 const M12_HOME = "docs/01-prd.md";
-const M12_PROJECTIONS = Object.freeze(["SKILL.md"]);
-test("M12-0-01: 权威边界句只在家（PRD）与 SKILL 投影里逐字出现，其余活文档指向家", () => {
+const M12_PROJECTIONS = Object.freeze({ "SKILL.md": "projection of `docs/01-prd.md` §0" });
+const M12_POINTERS = Object.freeze({
+  "docs/02-architecture.md": "`docs/01-prd.md` §0",
+  "README.md": "(docs/01-prd.md) §0",
+  "README.zh-CN.md": "(docs/01-prd.md) §0",
+  "docs/roadmap.md": "`docs/01-prd.md` §0",
+});
+const m12Core = (t) => t.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+const M12_CORE_CN = m12Core(M12_CN);
+const M12_CORE_EN = m12Core(M12_EN);
+test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字出现，其余活文档只写指针", () => {
   assert.equal(M12_AUTHORITY_PATHS.length, 5, "m12-containment 行应含四份 live authority docs + ADR-0018");
-  for (const rel of [M12_HOME, ...M12_PROJECTIONS, M12_ADR]) {
+  const prd = read(M12_HOME);
+  const sec0 = prd.slice(prd.indexOf("\n## 0. "), prd.indexOf("\n## 1. "));
+  assert.ok(sec0.includes(M12_CN) && sec0.includes(M12_EN), `${M12_HOME} §0 须逐字携带中英权威边界句`);
+  for (const [rel, label] of Object.entries(M12_PROJECTIONS)) {
     const text = read(rel);
-    assert.ok(text.includes(M12_CN), `${rel} 缺精确中文 containment 句`);
-    assert.ok(text.includes(M12_EN), `${rel} 缺精确英文 containment 句`);
+    assert.ok(text.includes(M12_CN) && text.includes(M12_EN), `${rel} 投影须逐字携带中英整句`);
+    assert.ok(text.includes(label), `${rel} 投影须就地注明出处 ${label}`);
   }
-  for (const rel of [...M12_AUTHORITY_PATHS.filter((r) => r !== M12_HOME && r !== M12_ADR && !M12_PROJECTIONS.includes(r)), "README.zh-CN.md"]) {
-    const text = read(rel);
-    assert.ok(!text.includes(M12_CN) && !text.includes(M12_EN), `${rel} 不得再抄权威边界整句，只写指向 ${M12_HOME} §0 的指针`);
-    assert.ok(text.includes(M12_HOME), `${rel} 须指向权威边界的家 ${M12_HOME}`);
+  const ADR = read(M12_ADR);
+  assert.ok(ADR.includes(M12_CN) && ADR.includes(M12_EN), `${M12_ADR}（冻结）缺整句`);
+  const frozen = /^(\.wao\/decisions|docs\/archive|docs\/research|docs\/incidents)\/|^docs\/changelog-/;
+  const live = execFileSync("git", ["ls-files", "*.md"], { cwd: ROOT, encoding: "utf8" })
+    .split(/\r?\n/).filter((rel) => rel && !frozen.test(rel) && rel !== M12_HOME && !(rel in M12_PROJECTIONS));
+  for (const rel of live) {
+    const core = m12Core(read(rel));
+    assert.ok(!core.includes(M12_CORE_CN) && !core.includes(M12_CORE_EN), `${rel} 不得复抄权威边界句（含改标点、换行），只写指向 ${M12_HOME} §0 的指针`);
   }
+  for (const [rel, pointer] of Object.entries(M12_POINTERS))
+    assert.ok(read(rel).includes(pointer), `${rel} 须写指向权威边界家的指针 ${pointer}`);
 });
 
 // M12-0-02: forbid the old supervision alternative phrasings that blur the line

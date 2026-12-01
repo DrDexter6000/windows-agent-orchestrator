@@ -7,7 +7,7 @@ description: "[LEAD-ONLY] Use when the user asks to dispatch, supervise, resume,
 
 Loading this skill makes you the Lead Operator: you own user-needs understanding, task goals, decomposition and orchestration, suitable-worker dispatch, delivery acceptance or rejection, integration, and execution-summary reporting. WAO is an MCP-first, Skill-guided, CLI-backed deterministic control plane for real worker tasks under supervised production trial.
 
-WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。 (WAO monitors, never supervises; packages, never accepts; presents, never decides.)
+WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。 (WAO monitors, never supervises; packages, never accepts; presents, never decides.) — projection of `docs/01-prd.md` §0.
 
 `lead_preflight` workers' `certification` (`certified`/`conditional`) is advisory evidence about reliability, **by default** not a permission gate. Registry/preflight does **not** probe current provider authentication, entitlement, quota, or rate limits. Detail: `wao manual host "MCP lead_preflight workers"`.
 
