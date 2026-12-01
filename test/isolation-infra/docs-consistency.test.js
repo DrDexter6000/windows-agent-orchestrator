@@ -2041,21 +2041,29 @@ test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字�
   const sec0 = prd.slice(prd.indexOf("\n## 0. "), prd.indexOf("\n## 1. "));
   assert.ok(sec0.includes(M12_CN) && sec0.includes(M12_EN), `${M12_HOME} §0 须逐字携带中英权威边界句`);
   for (const [rel, label] of Object.entries(M12_PROJECTIONS)) {
-    const text = read(rel);
-    assert.ok(text.includes(M12_CN) && text.includes(M12_EN), `${rel} 投影须逐字携带中英整句`);
-    assert.ok(text.includes(label), `${rel} 投影须就地注明出处 ${label}`);
+    const line = read(rel).split("\n").find((l) => l.includes(M12_CN));
+    assert.ok(line && line.includes(M12_EN), `${rel} 投影须在同一行逐字携带中英整句`);
+    assert.ok(line.includes(label), `${rel} 投影须在整句同一行注明出处 ${label}`);
   }
   const ADR = read(M12_ADR);
   assert.ok(ADR.includes(M12_CN) && ADR.includes(M12_EN), `${M12_ADR}（冻结）缺整句`);
   const frozen = /^(\.wao\/decisions|docs\/archive|docs\/research|docs\/incidents)\/|^docs\/changelog-/;
-  const live = execFileSync("git", ["ls-files", "*.md"], { cwd: ROOT, encoding: "utf8" })
-    .split(/\r?\n/).filter((rel) => rel && !frozen.test(rel) && rel !== M12_HOME && !(rel in M12_PROJECTIONS));
+  // -z：中文路径不被 core.quotePath 加引号转义（默认 Git 设置下照样能读）。
+  const live = execFileSync("git", ["ls-files", "-z", "*.md"], { cwd: ROOT, encoding: "utf8" })
+    .split("\0").filter((rel) => rel && !frozen.test(rel) && rel !== M12_HOME && !(rel in M12_PROJECTIONS));
   for (const rel of live) {
     const core = m12Core(read(rel));
     assert.ok(!core.includes(M12_CORE_CN) && !core.includes(M12_CORE_EN), `${rel} 不得复抄权威边界句（含改标点、换行），只写指向 ${M12_HOME} §0 的指针`);
   }
-  for (const [rel, pointer] of Object.entries(M12_POINTERS))
-    assert.ok(read(rel).includes(pointer), `${rel} 须写指向权威边界家的指针 ${pointer}`);
+  // 节号精确：指针后不得紧跟 "." 或数字（§0.2 之类算指错节）。
+  for (const [rel, pointer] of Object.entries(M12_POINTERS)) {
+    const text = read(rel);
+    let ok = false;
+    for (let i = text.indexOf(pointer); i !== -1; i = text.indexOf(pointer, i + 1)) {
+      if (!/^(\.\d|\d)/.test(text.slice(i + pointer.length))) ok = true;
+    }
+    assert.ok(ok, `${rel} 须写指向权威边界家的指针 ${pointer}（节号精确为 §0）`);
+  }
 });
 
 // M12-0-02: forbid the old supervision alternative phrasings that blur the line
