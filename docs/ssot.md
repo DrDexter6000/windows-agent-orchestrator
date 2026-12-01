@@ -165,7 +165,7 @@ SSOT 规则用 `test/isolation-infra/docs-consistency.test.js` 固化。文档�
 - 历史审计和 phase plan 必须在 `docs/archive/`，不能回到 docs 根目录充当活文档。
 - seat-certify 入口：§0.1 的行无条件全文必读恰三个文件；多行动面取并集、正文显式依赖跟进、截断补读三项义务在场；containmentEvidence 或 sandboxEnforcement 连读 architecture §4.6/§4.1 是追加依赖指针，不是独立入口；改成索引、节选替代全文或按裁量收窄都会红。
 - 认证正文迁出处：使用手册保留具名标题与指向 `docs/certification-runbook.md` 的单向链接，目标节必须真实存在；摘链接、改目标节名、删标题都会红。
-- 使用手册：`docs/usage.md` 的页表与 `docs/usage/` 下的文件一一对应，每页开头指回地图，页内相对链接都能解析到文件；每节自身正文在 §2 第 5 条的预算内（尚未拆分的旧节具名列为过渡例外：只减不增，各自不得超过纳入时的字节数）；续跑拒绝原因与 `continuableOff` 的全集只在生成层，派发页不复抄；会审页的 resumeOff 原因清单与代码闭集逐项一致。
+- 使用手册：`docs/usage.md` 的页表与 `docs/usage/` 下的文件一一对应，每页开头指回地图，页内相对链接都能解析到文件；每节自身正文与页首都在 §2 第 5 条的预算内；续跑拒绝原因与 `continuableOff` 的全集只在生成层，派发页不复抄；会审页的 resumeOff 原因清单与代码闭集逐项一致。
 - roadmap：里程碑表里已完成的里程碑不回退；字节上限把它限在一张表的体量。
 - 车道当前型号只写在车道表（`config/lanes.json` 的 `model.id`）：现行文档写车道绑定用车道名或 `<modelId>` 占位；描述具体型号的事实放进成对的 `<!-- model-specific -->` … `<!-- /model-specific -->` 就地标记（文档里提及标记语法须成对写出）。
 - 字节上限：架构、排障、roadmap 等几份大的活文档各有字节上限（使用手册不设总量上限，按每节预算管）；上限红了先改结构（搬走、拆节、删去不再需要的内容），抬高上限由 Owner 决定。

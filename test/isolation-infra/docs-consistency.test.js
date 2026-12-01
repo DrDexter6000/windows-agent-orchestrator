@@ -826,12 +826,8 @@ test("tier-1 大文档保持在 byte cap 内（使用手册改按每节预算，
 });
 
 // docs/ssot.md §2 第 5 条：使用手册每节自身正文（从标题到它第一个可定位子节，按 LF
-// 计 UTF-8 字节）与页首（页标题到第一个 ##）都在预算内，超了拆子节。还没拆的旧节
-// 具名列为过渡例外，值是纳入时的字节数：只减不增——超过这个数、名字对不上唯一一节、
-// 或已经回到预算内，都会红（后者提醒把它从表里删掉）。
+// 计 UTF-8 字节）与页首（页标题到第一个可定位节）都在预算内，超了拆子节。
 const MANUAL_SECTION_BUDGET = 6144;
-const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze({
-});
 
 /** 手册每个可计量单元（页首 + 每节自身正文）的名字与 LF 字节数。 */
 function manualBudgetUnits() {
@@ -839,28 +835,18 @@ function manualBudgetUnits() {
   const units = [];
   for (const page of readManualIndex({ packageRoot: ROOT }).pages) {
     const first = page.sections[0];
-    units.push({ page: page.name, key: null, name: `${page.name} | (页首)`, bytes: lfBytes(page.text.slice(page.titleStart, first ? first.startOffset : page.text.length)) });
+    units.push({ name: `${page.name} | (页首)`, bytes: lfBytes(page.text.slice(page.titleStart, first ? first.startOffset : page.text.length)) });
     page.sections.forEach((s, i) => {
       const next = page.sections[i + 1];
       const ownEnd = next && next.level > s.level ? next.startOffset : s.endOffset;
-      units.push({ page: page.name, key: s.key, name: `${page.name} | ${s.heading}`, bytes: lfBytes(page.text.slice(s.startOffset, ownEnd)) });
+      units.push({ name: `${page.name} | ${s.heading}`, bytes: lfBytes(page.text.slice(s.startOffset, ownEnd)) });
     });
   }
   return units;
 }
 
 test("使用手册每节自身正文与页首在预算内（ssot §2 第 5 条；超了拆子节，不压措辞）", () => {
-  const units = manualBudgetUnits();
-  for (const [name, cap] of Object.entries(MANUAL_SECTIONS_OVER_BUDGET)) {
-    const hits = units.filter((u) => u.name === name);
-    assert.equal(hits.length, 1, `过渡例外「${name}」须恰好对上一节（实际 ${hits.length} 节）`);
-    // 唯一性按手册查节用的 key 判（去掉标记后的节名）：同页另有同 key 的节，按节名查会歧义。
-    const sameKey = units.filter((u) => u.page === hits[0].page && u.key === hits[0].key);
-    assert.equal(sameKey.length, 1, `过渡例外「${name}」所在页有 ${sameKey.length} 节同名（按 wao manual 的节名比），查节会歧义`);
-    assert.ok(hits[0].bytes > MANUAL_SECTION_BUDGET, `「${name}」已在预算内，从 MANUAL_SECTIONS_OVER_BUDGET 里删掉`);
-    assert.ok(hits[0].bytes <= cap, `「${name}」${hits[0].bytes} B，超过纳入时的 ${cap} B：过渡例外只减不增，拆子节`);
-  }
-  const over = units.filter((u) => u.bytes > MANUAL_SECTION_BUDGET && !(u.name in MANUAL_SECTIONS_OVER_BUDGET))
+  const over = manualBudgetUnits().filter((u) => u.bytes > MANUAL_SECTION_BUDGET)
     .map((u) => `${u.name}（${u.bytes} B）`);
   assert.deepEqual(over, [], `这些单元超过 ${MANUAL_SECTION_BUDGET} B：拆成子节（###）或同级节，别压措辞`);
 });
