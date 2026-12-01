@@ -1378,15 +1378,15 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
   // 读者经 `wao manual consult "续接上一轮的会话"` 拿到的是解析器在原页上切出的节：它必须唯一
   // 命中，且切片里含这两行可见清单（注释掉的标题会让解析器提前断节，这里一并抓住）。
   const page = findManualPage(readManualIndex({ packageRoot: ROOT }), "consult");
-  // 按位置对账：可见清单行在原文里的行号必须落在解析器返回节的行范围内（同文本副本不算）。
+  // 按位置对账：可见清单行在原文里的起始字符偏移必须落在解析器返回节的 [startOffset,
+  // endOffset) 内（同文本副本不算；文件末行没有换行也照样算对）。page.text 即整份文件。
   const sec = resolveManualSection(page, "续接上一轮的会话");
-  const lineOf = (offset) => page.text.slice(0, offset).split("\n").length - 1;
-  const [fromLine, toLine] = [lineOf(sec.startOffset), lineOf(sec.endOffset)]; // page.text 即整份文件
+  const startOfLine = (lineNo) => rawLines.slice(0, lineNo).reduce((n, l) => n + l.length + 1, 0);
   for (const prefix of ["- 走新会话路径的原因：", "- 没有可报告的会话关系："]) {
     const at = lines.findIndex((l) => l.startsWith(prefix));
-    const rawNo = visibleLineNos[headAt + 1 + at];
-    assert.ok(rawNo >= fromLine && rawNo < toLine,
-      `wao manual 查「续接上一轮的会话」返回的节（第 ${fromLine + 1}–${toLine} 行）不含可见的「${prefix}」那一行（在第 ${rawNo + 1} 行）`);
+    const offset = startOfLine(visibleLineNos[headAt + 1 + at]);
+    assert.ok(offset >= sec.startOffset && offset < sec.endOffset,
+      `wao manual 查「续接上一轮的会话」返回的节不含可见的「${prefix}」那一行`);
   }
 });
 
