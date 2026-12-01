@@ -7,13 +7,15 @@ read_when: 部署参考：Node v22 约束与切换、可选 runtime 安装、凭
 
 ## 先看这里
 
+下表的 `wao` 指 `npm link` 之后的全局命令；没 link 就在安装根下改用 `npm run cli -- <同样的参数>`。
+
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
 | 第一次装 WAO | 按 `AGENT_ONBOARDING.md` §4a：clone、`npm ci`、可选 `npm link`（或 `install.ps1` 一条命令）；本页只讲装好之后的约束 | 「安装本工具」 |
 | 报 Node 版本不对 | WAO 只跑 Node 22；npm 脚本经启动器自动选 v22（先看 `WAO_NODE`，再找共享安装，最后才看 PATH） | 「Node 为什么必须 v22」「如何装 / 切到 v22」 |
 | 某条车道缺运行时 | 只装你要用的车道对应的运行时，不装也能用其它车道 | 「可选的 agent runtime（按需装，不装也能用其它 backend）」 |
-| 车道报缺凭据 | 声明 `credentialEnv`（deepseek-acp）或 `tokenEnv`（kimi-web）的车道从环境变量读 key | 「凭据 env（credentialEnv / tokenEnv 车道需要）」 |
-| 启用车道、改全局默认 | `wao onboarding --agent <车道> --apply` 启用车道（步骤见 `AGENT_ONBOARDING.md` §4c）；全局默认在 `config/default.json` | 「配置」 |
+| 车道报缺凭据 | deepseek-acp 车道从 `credentialEnv` 声明的环境变量读 key；kimi-web 车道配了 `kimiHome` 时只读该主目录下的 `server.token`，不回退到环境变量，而且启用前要先拉起 serve（见 `wao manual lanes`） | 「凭据 env（credentialEnv / tokenEnv 车道需要）」 |
+| 启用车道、改全局默认 | `wao onboarding --agent <车道> --apply` 启用车道（步骤见 `AGENT_ONBOARDING.md` §4c；kimi 不能只靠它）；全局默认在 `config/default.json` | 「配置」 |
 | 装完自检 | `wao doctor`（自检步骤见 `AGENT_ONBOARDING.md` §4d） | 「验证安装」 |
 
 ## 前置要求

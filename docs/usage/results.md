@@ -9,11 +9,11 @@ read_when: 取回答、诊断、脚本消费 JSON、列出与统计 run
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 运行还没结束，等它出结果 | 见监督页：MCP `run_await_result`，CLI `wao runs wait` | `wao manual supervise "MCP 等待"` |
+| 运行还没结束，等它出结果 | 见监督页：MCP `run_await_result`，CLI `wao runs wait <runId>` | `wao manual supervise "MCP 等待"` |
 | 取回 worker 的最终回答 | MCP `run_collect`（必传 `expectedWorkspaceRoot`）：先 compact 看最后答复；要全文用 `mode: "full"` 从首页沿 `nextCursor` 读到 `null`（compact 的 `nextCursor` 恒为 `null`，最后一条超过 4000 字符时返回 `too_large`）。CLI 一屏看最后答复用 `wao collect <runId> --final`，全文写文件加 `--out FILE` | 「MCP `run_collect`：取回 worker 的回答」「CLI `--final`：最终答复一屏出口」 |
 | 运行失败了，看为什么 | MCP `run_diagnose`；CLI `wao runs diagnose <runId>`。诊断只给事实类别，重试、换车道还是放弃由 Lead 定 | 「MCP `run_diagnose`：诊断失败原因」 |
 | 看用量与缓存命中 | `wao runs metrics <runId>`（续修谱系加 `--lineage`）；跨运行合计 `wao runs metrics --summary` | 「查看指标」 |
-| 在脚本或另一个模型里消费结果 | 各命令加 `--format json`，用投影形状，不直读转录文件；`collect` 要机读分页就去掉 `--final`（`--final` 恒为文本） | 「被脚本或 LLM 驱动」 |
+| 在脚本或另一个模型里消费结果 | 支持的命令加 `--format json`（`wao lanes` 用 `--json`，以各命令 `--help` 为准），用投影形状，不直读转录文件；`collect` 要机读分页就去掉 `--final`（`--final` 恒为文本） | 「被脚本或 LLM 驱动」 |
 | 找最近有哪些运行 | MCP `lead_preflight` 显式传 `recentRuns: {}`（并带 `expectedWorkspaceRoot` 或已有缺省绑定，否则没有该字段或为 `null`）；CLI `wao runs list --project <项目>` | 「MCP 运行清单：`lead_preflight` 的 `recentRuns`」 |
 | 记下非交付运行的验收结论 | `wao accept --run <runId> --decision accepted --reason <text>`（或 `rejected`；写入只对终态运行，`--show` 任何时候都能查）；交付的裁决走 `run_delivery_decide` | 「`wao accept`：run 的验收落盘」 |
 | 结果里的下钻提示和语义注释怎么读 | `availableDrilldowns` 只是提示，不会自动调用；`semanticNotes` 说明一个字段不代表什么 | 「`availableDrilldowns`：结果自带的下钻提示」「`semanticNotes` 与 resources `wao://semantics`」 |
