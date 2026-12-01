@@ -127,7 +127,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ## 三席会审记录：`wao stage` panel 字段（决策 0023，advisory 非门禁）
 
-方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。组席规则见 `SKILL.md`；强烈推荐但非强制，跳过需登记显式理由：
+方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。要不要审、几席几轮由 Lead 判断（规则见 `SKILL.md`，决定 0143）；不审时登记理由：
 
 ```powershell
 # 登记自报副审席位（registry 存在性校验；自报、未验证——评审旁证走 --artifacts 的转录文件）
@@ -148,7 +148,7 @@ npm run cli -- wao stage --cwd <目标项目>
 - 会审就绪提示有两张面，数据源不同：
   - `wao onboarding` 的分级块：没有私有 `config/agents.json` 时按车道表（默认接线 + 当前环境探测，标题标"车道表"）；有且可读（或刚被 `--apply` 写入）时按本机注册表（生效条目 + 同一探测，标题标"本机注册表"，附指向 `wao doctor` 的一行）；读不出就退回车道表并注明，不阻塞主流程。
   - `wao doctor` 的 `panel_readiness` 检查恒为已配置面（你的 `config/agents.json` + doctor 既有探测，无效条目不计）：探测候选 ≤1 或已知族系不足两族时打印 INFO，三席且跨族才静默；registry 缺位按"未配置（跳过）"INFO；不计 DEGRADED、不改退出码。
-- 分级：候选 = 全部有效行（任何车道都可任副审）；tier 按 ready 候选计数（探测口径，不声称已配齐）：三席（≥2，推荐标准）/ 两席（恰 1，次之推荐）/ 零候选（跳过提示）。已知族系不足两族时仍判三席，但必附跨族系提示（doctor 不静默）。车道表里带 `dispatchHold` 的车道不算候选，连同暂停说明单列一行。`login_based` / `unknown` / `key_only_*` 不计入可用但如实展示（如"登录态未验证"）；族系是推断标签，展示专用、非契约。
+- 分级：候选 = 全部有效行（任何车道都可任副审）；tier 按 ready 候选计数（探测口径，不声称已配齐）：三席（≥2）/ 两席（恰 1）/ 零候选；它只陈述能组几席，不是建议席数。已知族系不足两族时仍判三席，但附跨族系提示（doctor 不静默）。车道表里带 `dispatchHold` 的车道不算候选，连同暂停说明单列一行。`login_based` / `unknown` / `key_only_*` 不计入可用但如实展示（如"登录态未验证"）；族系是推断标签，展示专用、非契约。
 
 ## MCP `run_consult`（多席只读会审）
 

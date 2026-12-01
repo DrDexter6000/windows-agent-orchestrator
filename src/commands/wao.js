@@ -293,7 +293,7 @@ async function waoStageCommand(args, config) {
         : { skipReason: panel.skipReason };
     } else if (PANEL_STAGES.includes(stage)) {
       out.panelAdvisory =
-        "未记录会审——三席会审是推荐标准（决策 0023）；有意跳过请用 --panel-skip-reason 登记理由";
+        "未记录会审——要不要审、几席几轮由 Lead 判断（决策 0143）；不审请用 --panel-skip-reason 登记理由";
     }
     if (stage === 4) {
       out.acceptanceRedLine = "评审意见是证据不是验收；run_delivery_decide 只由 Lead 调用";

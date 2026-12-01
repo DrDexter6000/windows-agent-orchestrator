@@ -786,25 +786,25 @@ export async function waoDoctorCommand(args, config) {
         detail = `已配置面：会审探测候选 ≥2 且来自不同族系（${seatList}）`;
         fix = "暂停说明只告知不拦截，派不派由 Lead 决定；解除暂停只改 config/lanes.json 的 dispatchHold";
       } else if (panel.tier === "three_seat" && panel.insufficientFamilyDiversity) {
-        detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（副审建议来自不同族系，0023/0090；`
+        detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（多席时副审宜来自不同族系，0143；`
           + `对抗性按车道派生，0045 §1.2/wao stage --reviewed-run），建议补配跨族系车道；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
         fix = "增配跨族系可用车道（npm run cli -- wao onboarding --agent <id> --apply）；或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       } else if (panel.tier === "two_seat" && panel.singleWorkerVacuous) {
         // C-16：单 worker 场景以空转事实为主句直给（先建议后撤回的话术废除）。
         detail = `已配置面：registry 仅一名 worker（${seatList}），它通常即被审产出作者（0019 §3 作者回避）`
-          + `——两席/三席建议事实空转，要会审先增配第二名 worker；`
+          + `——组不成避开作者的会审，要会审先增配第二名 worker；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
-        fix = "增配第二名不同族系 worker（npm run cli -- wao onboarding --agent <id> --apply）后两席/三席建议才不空转；或用 --panel-skip-reason 登记（advisory，非门禁）";
+        fix = "增配第二名不同族系 worker（npm run cli -- wao onboarding --agent <id> --apply）后才能组成会审；或用 --panel-skip-reason 登记（advisory，非门禁）";
       } else if (panel.tier === "two_seat") {
-        detail = `已配置面：会审探测候选仅 1 名可用（${seatList}）——三席会审（决策 0023）为推荐标准，`
-          + `可先两席（Lead 主审 + 一副审，次之推荐），补齐第二副审（建议不同族系）可升级三席；`
+        detail = `已配置面：会审探测候选仅 1 名可用（${seatList}）——几席会审由 Lead 按风险判断（决策 0143），`
+          + `现在最多 Lead 主审 + 一名副审；要多席就补配第二名（宜不同族系）；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
-        fix = "按认证增配另一族系的可用 worker（npm run cli -- wao onboarding --agent <id> --apply）可补齐三席"
-          + "——补配不同族系的第二副审可同时升级跨族系多样性；"
+        fix = "按认证增配另一族系的可用 worker（npm run cli -- wao onboarding --agent <id> --apply）可组多席、跨族系"
+          + "；"
           + "或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       } else {
-        detail = "已配置面：会审探测候选 0 名可用——三席/两席会审暂不可配（决策 0023：强烈推荐但非强制）；"
+        detail = "已配置面：会审探测候选 0 名可用——暂时组不成会审（要不要审由 Lead 判断，决策 0143）；"
           + `有意跳过在 wao stage 2/4 用 --panel-skip-reason 登记（闭集码：${PANEL_SKIP_REASONS.join(" | ")}）`;
         fix = "按认证增配可用 worker（npm run cli -- wao onboarding --agent <id> --apply）可补齐会审席位；或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       }

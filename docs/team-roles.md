@@ -70,10 +70,10 @@ WAO 是"装一次，开发多个项目"的工具：
 Lead 收到需求
   → 必要时派 Researcher 调研（输出 brief + affectedFiles）
   → Lead 出执行方案
-  → 方案定稿后默认推荐召集副审会审（advisory 模式；组席与跳过登记见 SKILL.md；wao stage 2 留痕）
+  → 方案定稿后，Lead 按风险决定是否会审、几席几轮（advisory 模式；见 SKILL.md 与决定 0143；wao stage 2 留痕）
   → Lead 独立裁定方案，选实现车道，以 --lane <车道> --role coder 派发
   → 必要时派 Tester 提供独立执行证据
-  → 交付物验收前默认推荐召集副审会审（audit 模式；组合同上；wao stage 4 留痕）
+  → 交付物验收前同上，按风险决定是否会审（audit 模式；wao stage 4 留痕）
   → Lead 整合，汇报 owner
 ```
 

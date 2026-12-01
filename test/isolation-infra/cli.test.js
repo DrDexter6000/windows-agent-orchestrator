@@ -940,7 +940,7 @@ test("R9-C C-3: doctor 两席 → panel_readiness INFO 打印、不计 DEGRADED�
     assert.equal(panel.pass, true, "advisory 不产生 FAIL");
     assert.match(panel.detail, /仅 1 名可用（coder_hq）/, "可用副审只点名席位候选");
     assert.match(panel.detail, /登录态未验证（不计入可用）：auditor/, "login_based 席位如实展示");
-    assert.match(panel.fix, /补配不同族系的第二副审可同时升级跨族系多样性/, "C-16：fix 提示含多样性升级");
+    assert.match(panel.fix, /可组多席、跨族系/, "C-16：fix 提示含多样性升级");
     assert.equal(parsed.verdict, "HEALTHY（advisory，非门禁）",
       "panel_readiness INFO 不计 DEGRADED（0023 advisory 红线）");
     assert.equal(r.status, 0, "INFO 不改退出码");
@@ -1025,7 +1025,7 @@ test("R9-C C-16: 单 worker registry → 空转事实为主句直给（先建议
     const panel = parsed.checks.find((c) => c.name === "panel_readiness");
     assert.ok(panel);
     assert.match(panel.detail, /registry 仅一名 worker（coder_hq）/, "空转事实为主句");
-    assert.match(panel.detail, /两席\/三席建议事实空转/, "空转明说");
+    assert.match(panel.detail, /组不成避开作者的会审/, "空转明说");
     assert.ok(!panel.detail.includes("可先两席"), "不再先给两席建议再撤回");
     assert.equal(r.status, 0);
   } finally {

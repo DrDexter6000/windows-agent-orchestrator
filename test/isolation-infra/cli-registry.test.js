@@ -741,7 +741,7 @@ test("R9 需求 4: 无 panel 的 stage 2/4 → panelAdvisory + stdout 仍可 JSO
       ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
       assert.equal(r.status, 0, `stage ${n} 无 panel 必须照常成功（advisory 非门禁），stderr=${r.stderr}`);
       const out = JSON.parse(r.stdout); // stdout 是纯 JSON——任何提示只能走加性字段
-      assert.match(out.panelAdvisory, /未记录会审——三席会审是推荐标准（决策 0023）/);
+      assert.match(out.panelAdvisory, /未记录会审——要不要审、几席几轮由 Lead 判断（决策 0143）/);
       assert.match(out.panelAdvisory, /--panel-skip-reason/);
       assert.ok(!("panel" in out), "无 panel 字段时输出 panel 对象不在场");
     }

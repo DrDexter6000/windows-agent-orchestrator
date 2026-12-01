@@ -3223,15 +3223,17 @@ test("ADR 0023: 决策 0023 在场 + 四码/两阶段/supersedes 与代码 SSOT 
     "0019 的 status: accepted 保留（supersede 指针不改写历史决策状态）");
 });
 
-test("ADR 0023/0090: SKILL.md 会审表述锚（推荐标准/两节点/skip 登记/不同族系/红线）", () => {
+test("ADR 0143: SKILL.md 会审表述锚（按事配审/两节点/skip 登记/不同族系/红线）", () => {
   const skill = read("SKILL.md");
-  assert.ok(skill.includes("三席会审是推荐标准（决策 0023"),
-    "SKILL.md 必须把三席会审表述为推荐标准并指向 0023");
+  assert.ok(skill.includes("由 Lead 按出错代价与能否挽回判断（决策 0143"),
+    "SKILL.md 必须写明会审要不要、几席几轮由 Lead 判断并指向 0143");
+  assert.ok(!/三席会审是推荐标准|至少两名副审/.test(skill),
+    "0143 已取消三席推荐标准与至少两名副审，SKILL.md 不得复现");
   assert.ok(skill.includes("`wao stage 2`") && skill.includes("`wao stage 4`"),
     "SKILL.md 必须点名方案（stage 2）与验收（stage 4）两节点");
   assert.ok(skill.includes("--panel-skip-reason"), "SKILL.md 必须指向 skip 登记 flag");
-  assert.ok(skill.includes("至少两名副审") && skill.includes("副审来自不同族系"),
-    "SKILL.md 必须写明至少两名副审、来自不同族系（Owner 2026-10-18，决定 0090）");
+  assert.ok(skill.includes("副审宜来自不同族系"),
+    "SKILL.md 必须写明多席时副审宜来自不同族系（0090 族系原则，0143 保留）");
   assert.ok(skill.includes("0019 §3"), "SKILL.md 必须引用保留的 0019 §3 席位回避");
   assert.ok(skill.includes("panel 记录是证据不是验收，`run_delivery_decide` 只由 Lead 调用"),
     "SKILL.md panel 记录必须复述证据不是验收红线");
