@@ -53,7 +53,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 派发 advisory 弹行，或 `npm run hygiene` 的 W4/W5 变红时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3，决定 0085），本节清退的是残留树与分支。
 
-每批收尾三步：合入 → 有交付的每一轮都记裁决（另派新运行修正时，被取代的前几轮也要记；续修谱系只裁决最终候选，祖先自动算被取代，见 delivery 页「验证失败采纳协议」节；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
+每批收尾三步：合入 → 有交付的每一轮都记裁决（另派新运行修正时，被取代的前几轮也要记；续修谱系只裁决最终候选：采纳后代后，符合条件的祖先自动算被取代（条件见 delivery 页「验证失败采纳协议」节；拒收末代时不推导，祖先仍待裁决）；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
 
 四步：
 

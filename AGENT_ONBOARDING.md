@@ -87,7 +87,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
 
 #### 升级与回滚
 
-升级与回滚没有专门命令，就是 git 检出 + 注册表迁移 + `npm ci` + 自检。`install.ps1` 对已装检出先查本安装下还在跑的 WAO 进程（有就停下、不拉取），再按这个顺序做：
+升级与回滚没有专门命令，就是 git 检出 + 注册表迁移 + `npm ci` + 自检。从仍带 `daemon` 的版本（v0.12.0 及以前）升级，不论下面走哪条路，都先在换代码之前用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`——新版本里 `wao daemon` 已按未知命令报错。`install.ps1` 对已装检出先查本安装下还在跑的 WAO 进程（有就停下、不拉取），再按这个顺序做：
 
 - **升级（分支检出，如 `main`）**：重跑 `install.ps1`（对干净检出它做 `git pull --ff-only` → 注册表迁移 → `npm ci` → advisory `wao doctor`），或先停掉 WAO 进程再手工等价：
   ```powershell
@@ -97,7 +97,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   npm ci
   npm run cli -- wao doctor --cwd <目标项目>
   ```
-  检出有未提交改动时 `install.ps1` 直接拒绝——先自行 commit / stash / discard 再跑。从仍带 `daemon` 的版本（v0.12.0 及以前）升级时，先用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`——新版本里 `wao daemon` 已按未知命令报错。
+  检出有未提交改动时 `install.ps1` 直接拒绝——先自行 commit / stash / discard 再跑。
 - **升级（tag 检出，detached HEAD）**：`install.ps1` 对 tag 快照跳过 pull（无 ff 可拉），换 ref 要手工 checkout：
   ```powershell
   git fetch --tags
@@ -133,7 +133,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 先分清两份文件的作用域，不要混淆：
 
 - **`config/lanes.json`（入库、git 跟踪、无密钥）**：每条车道的仓库事实，你不需要编辑它。
-- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只放这台机器的差异，`laneOverrides` 里写 `{}` 即启用一条车道。
+- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只放这台机器的差异（`laneOverrides`，写 `{}` 即启用一条车道）与自包含试验条目（`agents`）。
 
 两份文件各写什么、覆盖怎么合并，见 `docs/usage/lanes.md`「registry 配置详解」。
 
