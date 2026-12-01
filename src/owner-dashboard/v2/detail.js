@@ -246,6 +246,7 @@ function healthOf(body, refMs) {
             destination: text(failure.isolation.destination),
             reportedPath: text(failure.isolation.reportedPath),
             resolvedPath: text(failure.isolation.resolvedPath),
+            physicalLanding: text(failure.isolation.physicalLanding),
             escapedAt: text(failure.isolation.escapedAt),
           }
           : null,

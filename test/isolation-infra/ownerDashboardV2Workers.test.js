@@ -789,14 +789,15 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
   terminal(failB, T0 + 5000, "failed");
   failB.clock(T0 + 6000).add("run.isolation_violation", {
     code: "workdir_escape", reason: "file_written_physical_outside", destination: "main_checkout",
-    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt",
+    physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   const failed = panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events }));
   assert.equal(failed.health.word, "failed");
   assert.equal(failed.health.tone, "amber");
   assert.equal(failed.health.failure.category, "workdir_escape");
   assert.deepEqual(failed.health.failure.isolation, {
-    reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+    reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   assert.ok(failed.health.failure.evidence.length >= 1);
   assert.equal(done.health.failure, null, "no diagnosis for a run that did not fail");
@@ -1727,10 +1728,10 @@ test("V11 messages and notes: loading / not found / rejected token as text with 
   head(failB, { deliveryRequested: true });
   working(failB, T0 + 3000);
   terminal(failB, T0 + 5000, "failed");
-  failB.clock(T0 + 6000).add("run.isolation_violation", { code: "workdir_escape", reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link" });
+  failB.clock(T0 + 6000).add("run.isolation_violation", { code: "workdir_escape", reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link" });
   const failed = panelRoot(panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events })));
   const rows = byClass(failed.root, "detail-row").map((n) => n.textContent);
-  for (const expected of ["Diagnosisworkdir_escape", "Violationfile_written_physical_outside", "Went tomain_checkout", "Reported path..\\escape\\a.txt", "Resolved pathD:\\outside\\main\\a.txt", "Escaped atD:\\outside\\link"]) {
+  for (const expected of ["Diagnosisworkdir_escape", "Violationfile_written_physical_outside", "Went tomain_checkout", "Reported path..\\escape\\a.txt", "Resolved pathD:\\outside\\main\\a.txt", "Physical landingD:\\outside\\landing.txt", "Escaped atD:\\outside\\link"]) {
     assert.ok(rows.includes(expected), `${expected} in ${JSON.stringify(rows)}`);
   }
   assert.equal(byClass(failed.root, "sb-health")[0].textContent.startsWith("▲Failed"), true);

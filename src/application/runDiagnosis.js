@@ -38,8 +38,8 @@ import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from 
  * @returns {Promise<{runId, state, terminal, category, code, evidence, isolationViolation?}>}
  *   isolationViolation — 第 141b 批：只在 category === "workdir_escape" 且绑定本
  *   runId 的事件上有可信字段时带（闭集 reason/destination、清理并限长后的
- *   reportedPath/resolvedPath、物理越界时的 escapedAt；见 diagnosis.js 的
- *   projectIsolationViolation）。
+ *   reportedPath/resolvedPath、物理越界时的 physicalLanding/escapedAt；见
+ *   diagnosis.js 的 projectIsolationViolation）。
  *   code — nullable closed-set diagnosis code, a member of the single general
  *   DIAGNOSIS_CODES SSOT (provider-auth ∪ provider-capacity ∪ no-effect).
  *   provider_auth/provider_capacity carry their category code; no_effect carries

@@ -480,11 +480,12 @@ test("M12-21: run_diagnose exposes no_effect category AND completed_empty code o
 // 第 141b 批（TD-373 的 MCP 面）：隔离违规的结构化事实进 run_diagnose。
 //
 // run.isolation_violation 事件对越界原因多记了闭集 destination、脱敏后的
-// reportedPath / resolvedPath，以及物理越界时的 escapedAt——此前只有 CLI
-// `runs diagnose` 的文字证据能看到。这里是机读面：可选对象 isolationViolation，
-// 只在类别是 workdir_escape、且事件绑定本 runId 时出现；这些字段在读侧一律当
-// 不可信文本：闭集外不回显、控制字符再转义一次、再限长一次（共用
-// ISOLATION_DISPLAY_PATH_MAX_CHARS）、escapedAt 只给 *_physical_outside。
+// reportedPath / resolvedPath，以及物理越界时的 physicalLanding 与 escapedAt——
+// 此前只有 CLI `runs diagnose` 的文字证据能看到。这里是机读面：可选对象
+// isolationViolation，只在类别是 workdir_escape、且事件绑定本 runId 时出现；这些
+// 字段在读侧一律当不可信文本：闭集外不回显、控制字符再转义一次、再限长一次（共用
+// ISOLATION_DISPLAY_PATH_MAX_CHARS）、physicalLanding / escapedAt 只给
+// *_physical_outside。
 // =====================================================================
 
 function jl(obj) { return JSON.stringify(obj) + "\n"; }
@@ -525,12 +526,13 @@ async function diagnoseSeeded(violation, opts = {}) {
   }
 }
 
-test("141b-ISO-1: 物理越界（file_written_physical_outside）→ isolationViolation 带 reason / destination / reportedPath / resolvedPath / escapedAt", async () => {
+test("141b-ISO-1: 物理越界（file_written_physical_outside）→ isolationViolation 带 reason / destination / reportedPath / resolvedPath / physicalLanding / escapedAt", async () => {
   const { res, parsed } = await diagnoseSeeded({
     reason: "file_written_physical_outside",
     destination: "temp",
     reportedPath: "linked/evil.js",
     resolvedPath: "C:\\outside\\evil.js",
+    physicalLanding: "C:\\outside\\linked-dir",
     escapedAt: "linked",
   });
   assert.equal(parsed.category, "workdir_escape");
@@ -539,6 +541,7 @@ test("141b-ISO-1: 物理越界（file_written_physical_outside）→ isolationVi
     destination: "temp",
     reportedPath: "linked/evil.js",
     resolvedPath: "C:\\outside\\evil.js",
+    physicalLanding: "C:\\outside\\linked-dir",
     escapedAt: "linked",
   });
   assert.deepEqual(res.structuredContent.isolationViolation, parsed.isolationViolation, "文本块与 structuredContent 一致");
@@ -552,16 +555,18 @@ test("141b-ISO-2: write_intent_physical_outside 同样带 escapedAt", async () =
   assert.equal(parsed.isolationViolation.escapedAt, "junction");
 });
 
-test("141b-ISO-3: 词法越界（*_lexical_outside）→ 没有 escapedAt，即使转录事件里带了这个字段", async () => {
+test("141b-ISO-3: 词法越界（*_lexical_outside）→ 没有 physicalLanding / escapedAt，即使转录事件里带了这两个字段", async () => {
   for (const reason of ["file_written_lexical_outside", "write_intent_lexical_outside"]) {
     const { parsed } = await diagnoseSeeded({
       reason, destination: "home",
       reportedPath: "~/notes.txt", resolvedPath: "C:\\Users\\x\\notes.txt",
-      escapedAt: "SHOULD_NOT_APPEAR", // 写入侧不会给词法越界记这个；读侧也绝不能给
+      physicalLanding: "SHOULD_NOT_APPEAR", // 写入侧不会给词法越界记这个；读侧也绝不能给
+      escapedAt: "SHOULD_NOT_APPEAR",
     });
     assert.deepEqual(parsed.isolationViolation, {
       reason, destination: "home", reportedPath: "~/notes.txt", resolvedPath: "C:\\Users\\x\\notes.txt",
-    }, `${reason}：恰这四项，没有 escapedAt`);
+    }, `${reason}：恰这四项，没有 physicalLanding / escapedAt`);
+    assert.equal(Object.hasOwn(parsed.isolationViolation, "physicalLanding"), false);
     assert.equal(Object.hasOwn(parsed.isolationViolation, "escapedAt"), false);
   }
 });
@@ -575,8 +580,8 @@ test("141b-ISO-4: 非越界类 reason（物理无法确认等）+ 带 escapedAt 
     "只带 reason；errorCode 等其余键不进这个对象");
 });
 
-test("141b-ISO-4b: 按原因放行——只有闭集内 *_lexical_outside / *_physical_outside 才给 destination 与两个路径；缺失、未知、unresolved、相关性失败的原因带路径也不给", async () => {
-  const paths = { destination: "temp", reportedPath: "linked/evil.js", resolvedPath: "C:\\outside\\evil.js", escapedAt: "linked" };
+test("141b-ISO-4b: 按原因放行——只有闭集内 *_lexical_outside / *_physical_outside 才给 destination 与路径；缺失、未知、unresolved、相关性失败的原因带路径也不给", async () => {
+  const paths = { destination: "temp", reportedPath: "linked/evil.js", resolvedPath: "C:\\outside\\evil.js", physicalLanding: "C:\\outside\\linked-dir", escapedAt: "linked" };
   // 缺失原因：没有任何可放行的字段 → 不带对象。
   const missing = (await diagnoseSeeded({ ...paths })).parsed;
   assert.equal(missing.category, "workdir_escape");
@@ -596,6 +601,7 @@ test("141b-ISO-4b: 按原因放行——只有闭集内 *_lexical_outside / *_ph
   assert.deepEqual(physical.isolationViolation, { reason: "write_intent_physical_outside", ...paths });
   const lexical = (await diagnoseSeeded({ reason: "write_intent_lexical_outside", ...paths })).parsed;
   assert.equal(lexical.isolationViolation.reportedPath, "linked/evil.js");
+  assert.equal(Object.hasOwn(lexical.isolationViolation, "physicalLanding"), false);
   assert.equal(Object.hasOwn(lexical.isolationViolation, "escapedAt"), false);
 });
 
@@ -603,7 +609,7 @@ test("141b-ISO-5: 畸形字段——非字符串、闭集外、带控制字符�
   // 非字符串：整项不出现。
   const nonString = (await diagnoseSeeded({
     reason: "file_written_physical_outside", destination: 5,
-    reportedPath: 42, resolvedPath: { path: "C:\\leak" }, escapedAt: ["linked"],
+    reportedPath: 42, resolvedPath: { path: "C:\\leak" }, physicalLanding: 42, escapedAt: ["linked"],
   })).parsed;
   assert.deepEqual(nonString.isolationViolation, { reason: "file_written_physical_outside" }, "非字符串一律不回显");
 
@@ -715,6 +721,7 @@ test("141b-ISO-8: 读侧不信任服务：注入的脏 isolationViolation 在 MC
     destination: "temp",
     reportedPath: `p\u0007${"z".repeat(1000)}`,
     resolvedPath: "ok",
+    physicalLanding: "must-not-pass-either", // 词法 → 物理落点也不给
     escapedAt: "must-not-pass",
     unrelatedField: "EXTRA_FIELD_SHOULD_NOT_CROSS", // 多余键
   });
@@ -722,6 +729,7 @@ test("141b-ISO-8: 读侧不信任服务：注入的脏 isolationViolation 在 MC
   assert.equal(dirty.parsed.isolationViolation.reportedPath.length, ISOLATION_DISPLAY_PATH_MAX_CHARS);
   assert.ok(dirty.parsed.isolationViolation.reportedPath.startsWith("p\\u0007z"), "控制字符转义在先、限长在后");
   assert.ok(!JSON.stringify(dirty.res).includes("EXTRA_FIELD_SHOULD_NOT_CROSS"));
+  assert.ok(!JSON.stringify(dirty.res).includes("must-not-pass-either"), "词法越界的 physicalLanding 不跨边界");
   assert.ok(!JSON.stringify(dirty.res).includes("RAW_FACT_SHOULD_NOT_CROSS"), "evidence 的 fact 原文仍不跨边界");
 
   for (const bad of [null, undefined, "string", 42, ["file_written_physical_outside"], { reason: "nope", destination: "nope" }, {}]) {
@@ -749,10 +757,10 @@ test("141b-ISO-9: tools/list——isolationViolation 是出参里的可选严格
       const iv = out.properties.isolationViolation;
       assert.equal(iv.type, "object");
       assert.equal(iv.additionalProperties, false, "严格对象");
-      assert.deepEqual(Object.keys(iv.properties).sort(), ["destination", "escapedAt", "reason", "reportedPath", "resolvedPath"]);
+      assert.deepEqual(Object.keys(iv.properties).sort(), ["destination", "escapedAt", "physicalLanding", "reason", "reportedPath", "resolvedPath"]);
       assert.deepEqual(iv.properties.destination.enum, [...ISOLATION_DESTINATIONS], "destination 是闭集，与 SSOT 同源");
       assert.deepEqual(iv.properties.reason.enum, [...ISOLATION_VIOLATION_REASONS], "reason 是闭集，与 SSOT 同源");
-      for (const key of ["reportedPath", "resolvedPath", "escapedAt"]) {
+      for (const key of ["reportedPath", "resolvedPath", "physicalLanding", "escapedAt"]) {
         assert.equal(iv.properties[key].maxLength, ISOLATION_DISPLAY_PATH_MAX_CHARS, `${key} 的上界就是共用常量`);
       }
       assert.deepEqual(Object.keys(rd.inputSchema.properties), ["runId", "expectedWorkspaceRoot"], "入参不变");

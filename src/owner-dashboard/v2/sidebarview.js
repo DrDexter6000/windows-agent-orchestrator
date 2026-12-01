@@ -157,7 +157,7 @@ function failureNode(failure, lang) {
   if (reason !== "") rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, "sb.diag") }), h("dd", { class: "mono", text: reason })));
   const iso = failure.isolation;
   if (iso !== null) {
-    for (const [key, value] of [["reason", iso.reason], ["destination", iso.destination], ["reported", iso.reportedPath], ["resolved", iso.resolvedPath], ["escapedAt", iso.escapedAt]]) {
+    for (const [key, value] of [["reason", iso.reason], ["destination", iso.destination], ["reported", iso.reportedPath], ["resolved", iso.resolvedPath], ["physicalLanding", iso.physicalLanding], ["escapedAt", iso.escapedAt]]) {
       if (value !== null) rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, `sb.iso.${key}`) }), h("dd", { class: "mono", text: value })));
     }
   }

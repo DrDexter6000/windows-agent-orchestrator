@@ -2503,12 +2503,13 @@ test("DX-ISO-3: a reason that is not physical_unresolved never grows the suffix"
 // the value is bounded again. 第 141b 批：MCP run_diagnose 另带同一份清理结果的
 // 机读对象 isolationViolation（见 DX-ISO-8..12 与 mcpRunDiagnose.test.js 的
 // 141b-ISO-*）；diagnoseFailure 本身的返回形状不变。
-test("DX-ISO-4: outside reasons append destination + worker-reported path + resolved path + escapedAt", () => {
+test("DX-ISO-4: outside reasons append destination + worker-reported path + resolved path + physical landing + escapedAt", () => {
   const d = diagnoseIsolationViolation({
     reason: "file_written_physical_outside",
     destination: "temp",
     reportedPath: "linked/evil\u0007name.js",
     resolvedPath: "C:\\outside\\evil.js",
+    physicalLanding: "C:\\outside\\linked-dir",
     escapedAt: "linked",
   });
   assert.equal(d.category, "workdir_escape");
@@ -2516,6 +2517,7 @@ test("DX-ISO-4: outside reasons append destination + worker-reported path + reso
   assert.match(fact, /destination: temp/);
   assert.match(fact, /worker-reported path: linked\/evil\\u0007name\.js/);
   assert.match(fact, /resolved path: C:\\outside\\evil\.js/);
+  assert.match(fact, /physical landing: C:\\outside\\linked-dir/);
   assert.match(fact, /escaped at: linked/);
   assert.ok(!fact.includes("\u0007"), "raw control character is not echoed");
 });
@@ -2579,15 +2581,15 @@ test("DX-ISO-7: escapedAt is displayed only for a physical-outside reason", () =
 // 第 141b 批：机读面。文字证据（上面 DX-ISO-4..7）与 isolationViolation 读同一份清理，
 // 下面逐条钉住清理本身与绑定规则。
 
-test("DX-ISO-8: projectIsolationViolation admits closed-set reason/destination only, sanitizes paths, gates escapedAt", () => {
+test("DX-ISO-8: projectIsolationViolation admits closed-set reason/destination only, sanitizes paths, gates physicalLanding/escapedAt", () => {
   const full = {
     reason: "file_written_physical_outside", destination: "other_worktree",
-    reportedPath: "a/b.js", resolvedPath: "C:\\o\\b.js", escapedAt: "a",
-    errorCode: "EBUSY", eventKind: "file_written", unrelatedField: "x", // 不是五个字段之一 → 丢弃
+    reportedPath: "a/b.js", resolvedPath: "C:\\o\\b.js", physicalLanding: "C:\\o", escapedAt: "a",
+    errorCode: "EBUSY", eventKind: "file_written", unrelatedField: "x", // 不是可放行字段 → 丢弃
   };
   assert.deepEqual(projectIsolationViolation(full), {
     reason: "file_written_physical_outside", destination: "other_worktree",
-    reportedPath: "a/b.js", resolvedPath: "C:\\o\\b.js", escapedAt: "a",
+    reportedPath: "a/b.js", resolvedPath: "C:\\o\\b.js", physicalLanding: "C:\\o", escapedAt: "a",
   });
   // 每个闭集成员原样放行；闭集外（含大小写、空白、原型键）一律不回显。
   for (const reason of ISOLATION_VIOLATION_REASONS) {
@@ -2627,13 +2629,19 @@ test("DX-ISO-8: projectIsolationViolation admits closed-set reason/destination o
   }
 });
 
-test("DX-ISO-9: escapedAt needs a CLOSED-SET reason ending _physical_outside (a lookalike or absent reason never unlocks it)", () => {
+test("DX-ISO-9: physicalLanding / escapedAt need a CLOSED-SET reason ending _physical_outside (a lookalike or absent reason never unlocks them)", () => {
   for (const reason of ISOLATION_VIOLATION_REASONS) {
-    const p = projectIsolationViolation({ reason, escapedAt: "lvl" });
-    assert.equal(Object.hasOwn(p, "escapedAt"), reason.endsWith("_physical_outside"), reason);
+    const p = projectIsolationViolation({ reason, physicalLanding: "C:\\x\\landing", escapedAt: "lvl" });
+    const physical = reason.endsWith("_physical_outside");
+    assert.equal(Object.hasOwn(p, "physicalLanding"), physical, reason);
+    assert.equal(Object.hasOwn(p, "escapedAt"), physical, reason);
   }
   for (const reason of ["future_physical_outside", "_physical_outside", "x_physical_outside ", undefined, null, 3]) {
-    assert.equal(projectIsolationViolation({ reason, escapedAt: "lvl" }), null, `reason ${JSON.stringify(reason)}`);
+    assert.equal(
+      projectIsolationViolation({ reason, physicalLanding: "C:\\x\\landing", escapedAt: "lvl" }),
+      null,
+      `reason ${JSON.stringify(reason)}`,
+    );
   }
 });
 

@@ -162,7 +162,7 @@ function errorBody(row, isolation, lang, actions) {
 function isolationNode(fields, lang) {
   if (fields === null || typeof fields !== "object") return null;
   const rows = [];
-  for (const [key, label] of [["reason", "sb.iso.reason"], ["destination", "sb.iso.destination"], ["reportedPath", "sb.iso.reported"], ["resolvedPath", "sb.iso.resolved"], ["escapedAt", "sb.iso.escapedAt"]]) {
+  for (const [key, label] of [["reason", "sb.iso.reason"], ["destination", "sb.iso.destination"], ["reportedPath", "sb.iso.reported"], ["resolvedPath", "sb.iso.resolved"], ["physicalLanding", "sb.iso.physicalLanding"], ["escapedAt", "sb.iso.escapedAt"]]) {
     if (typeof fields[key] === "string" && fields[key] !== "") {
       rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, label) }), h("dd", { class: "mono", text: fields[key] })));
     }

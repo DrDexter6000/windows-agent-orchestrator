@@ -508,6 +508,7 @@ export function isolationBlock(fields) {
     destination: fields.destination ?? null,
     reportedPath: fields.reportedPath ?? null,
     resolvedPath: fields.resolvedPath ?? null,
+    physicalLanding: fields.physicalLanding ?? null,
     escapedAt: fields.escapedAt ?? null,
   };
 }

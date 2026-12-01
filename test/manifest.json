@@ -225,6 +225,7 @@
       "transcript/runDrilldowns.test.js",
       "transcript/runEvent.test.js",
       "transcript/td220-runActivityProjection.test.js",
+      "transcript/td399-isolationRecheck.test.js",
       "transcript/transcript.test.js",
       "transcript/transitionExpectedLastSeq.test.js",
       "transcript/reverifyMultiChain.test.js",

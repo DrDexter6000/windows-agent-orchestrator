@@ -539,11 +539,13 @@ async function buildWorld() {
   };
   isolation("run_iso_physical", {
     reason: "file_written_physical_outside", destination: "main_checkout",
-    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt",
+    physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   isolation("run_iso_lexical", {
     reason: "file_written_lexical_outside", destination: "temp",
-    reportedPath: "..\\escape\\b.txt", resolvedPath: "D:\\outside\\b.txt", escapedAt: "D:\\must\\not\\show",
+    reportedPath: "..\\escape\\b.txt", resolvedPath: "D:\\outside\\b.txt",
+    physicalLanding: "D:\\must\\not\\show-physical", escapedAt: "D:\\must\\not\\show",
   });
   // 畸形值：原因合法（越界类）才有字段可放行；其余字段非字符串、闭集外、控制字符、秘密、超长。
   isolation("run_iso_malformed", {
@@ -1200,24 +1202,26 @@ test("任务书：取最后一条绑定的 prompt.sent（TD-54 写两条时取�
 
 // ===== 8. 隔离违规的新字段 =====
 
-test("隔离违规·物理越界：失败诊断带 reason、destination、reportedPath、resolvedPath、escapedAt", async () => {
+test("隔离违规·物理越界：失败诊断带 reason、destination、reportedPath、resolvedPath、physicalLanding、escapedAt", async () => {
   const d = await W.worker("run_iso_physical");
   assert.equal(d.run.state, "failed");
   assert.equal(d.health.failure.category, "workdir_escape");
   assert.deepEqual(d.health.failure.isolation, {
     reason: "file_written_physical_outside", destination: "main_checkout",
-    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt",
+    physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   assert.ok(d.health.failure.evidence.length >= 1 && d.health.failure.evidence.every((e) => typeof e.fact === "string"));
   assert.deepEqual(d.delivery.isolationFailure, { code: "workdir_escape", reason: "file_written_physical_outside" });
 });
 
-test("隔离违规·词法越界：没有 escapedAt（事件里就算有也不给）", async () => {
+test("隔离违规·词法越界：没有 physicalLanding / escapedAt（事件里就算有也不给）", async () => {
   const d = await W.worker("run_iso_lexical");
   assert.equal(d.health.failure.isolation.reason, "file_written_lexical_outside");
   assert.equal(d.health.failure.isolation.destination, "temp");
+  assert.equal(d.health.failure.isolation.physicalLanding, null);
   assert.equal(d.health.failure.isolation.escapedAt, null);
-  assert.ok(!JSON.stringify(d).includes("must\\\\not\\\\show"), "词法越界的 escapedAt 不出接口");
+  assert.ok(!JSON.stringify(d).includes("must\\\\not\\\\show"), "词法越界的 physicalLanding / escapedAt 不出接口");
 });
 
 test("隔离违规·畸形值不回显：非闭集 destination → null；非字符串 → null；控制字符再清、超长再限、秘密脱敏", async () => {

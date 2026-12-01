@@ -85,7 +85,8 @@ const OUTSIDE_POSIX = "/opt/outside/tools/run.sh";
 /** 物理越界的隔离违规字段（形状取自 ownerWorkerDetail.test.js 的 run_iso_physical）。 */
 const ISO_GOOD = {
   reason: "file_written_physical_outside", destination: "main_checkout",
-  reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+  reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt",
+  physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
 };
 
 const ALPHA = (key) => ({ slug: "alpha-11111111", name: "alpha 项目", key });
@@ -924,11 +925,12 @@ test("隔离违规：照共用投影显示（与 isolationViolationDetail 同一
   assert.equal(good.code, "ERR");
   assert.deepEqual(good.isolation, {
     reason: "file_written_physical_outside", destination: "main_checkout",
-    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", escapedAt: "D:\\outside\\link",
+    reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt",
+    physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   // 与共用投影逐字段一致：行里的 isolation 就是 isolationViolationDetail 对同一条事件的结果。
   const shared = isolationViolationDetail([{ type: "run.isolation_violation", runId: "run_iso", code: "workdir_escape", ...ISO_GOOD }], "run_iso", { env: SERVER_ENV });
-  assert.deepEqual(good.isolation, { reason: shared.reason, destination: shared.destination, reportedPath: shared.reportedPath, resolvedPath: shared.resolvedPath, escapedAt: shared.escapedAt });
+  assert.deepEqual(good.isolation, { reason: shared.reason, destination: shared.destination, reportedPath: shared.reportedPath, resolvedPath: shared.resolvedPath, physicalLanding: shared.physicalLanding, escapedAt: shared.escapedAt });
   assert.equal(good.summary, "isolation violation: file_written_physical_outside");
   assert.equal(rowAt(page, S.isoJunk).isolation, null, "没有一个可信字段 → null");
   assert.equal(rowAt(page, S.isoJunk).summary, "isolation violation");

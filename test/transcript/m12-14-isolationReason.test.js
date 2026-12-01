@@ -27,6 +27,9 @@
 //   - TD-336: every physical_unresolved verdict — any error code or none — is
 //     retried with the whole classification re-run (25/100/250 ms) before it
 //     goes final; no code whitelist decides finality from one observation.
+//   - TD-399: physical_outside is rechecked on the same schedule; any redo that
+//     lands inside passes, a persistent outside is confirmed with its last
+//     realpath landing (physicalLanding). lexical_outside is never retried.
 //   - A historical (reason-absent) or malformed-reason event projects safely as
 //     reason:null (unknown) — it is NEVER upgraded to a closed-set reason and
 //     never invents "outside".
@@ -222,9 +225,10 @@ function assertViolationFact(events, {
       `destination is a closed-set member: ${violation.destination}`);
     if (Object.hasOwn(violation, "reportedPath")) assert.equal(typeof violation.reportedPath, "string");
     if (Object.hasOwn(violation, "resolvedPath")) assert.equal(typeof violation.resolvedPath, "string");
+    if (Object.hasOwn(violation, "physicalLanding")) assert.equal(typeof violation.physicalLanding, "string");
     if (Object.hasOwn(violation, "escapedAt")) assert.equal(typeof violation.escapedAt, "string");
   } else {
-    for (const key of ["destination", "reportedPath", "resolvedPath", "escapedAt"]) {
+    for (const key of ["destination", "reportedPath", "resolvedPath", "physicalLanding", "escapedAt"]) {
       assert.ok(!Object.hasOwn(violation, key), `${reason} never carries TD-373 field ${key}`);
     }
   }
@@ -239,6 +243,11 @@ function assertViolationFact(events, {
       assert.ok(violation.resolvedPath.includes(outside.resolvedPathContains));
     }
     if (outside.resolvedPathAbsent === true) assert.ok(!Object.hasOwn(violation, "resolvedPath"));
+    if (outside.physicalLanding !== undefined) assert.equal(violation.physicalLanding, outside.physicalLanding);
+    if (outside.physicalLandingContains !== undefined) {
+      assert.ok(violation.physicalLanding.includes(outside.physicalLandingContains));
+    }
+    if (outside.physicalLandingAbsent === true) assert.ok(!Object.hasOwn(violation, "physicalLanding"));
     if (outside.escapedAt !== undefined) assert.equal(violation.escapedAt, outside.escapedAt);
     if (outside.escapedAtAbsent === true) assert.ok(!Object.hasOwn(violation, "escapedAt"));
   }
@@ -248,7 +257,7 @@ function assertViolationFact(events, {
   if (observedErrorCode !== undefined) expectedKeys.push("observedErrorCode");
   if (outsideReason) {
     expectedKeys.push("destination");
-    for (const key of ["reportedPath", "resolvedPath", "escapedAt"]) {
+    for (const key of ["reportedPath", "resolvedPath", "physicalLanding", "escapedAt"]) {
       if (Object.hasOwn(violation, key)) expectedKeys.push(key);
     }
   }
@@ -409,6 +418,7 @@ test("M12-14-W2: write_intent through an outside junction ancestor persists writ
         destination: "temp",
         reportedPath: join("linked-w2", "new.js"),
         resolvedPath: tildeNative(join(resolve(outside), "new.js")),
+        physicalLanding: tildeNative(resolve(outside)),
         escapedAt: "linked-w2",
       },
     });
@@ -592,6 +602,7 @@ test("M12-14-W10: file_written through an outside junction persists file_written
         destination: "temp",
         reportedPath: join("linked-w10", "escaped.js"),
         resolvedPath: tildeNative(join(resolve(outside), "escaped.js")),
+        physicalLanding: tildeNative(join(resolve(outside), "escaped.js")),
         escapedAt: "linked-w10",
       },
     });
@@ -1752,11 +1763,13 @@ test("TD-373-F: win32 destination matching is case-insensitive", (t) => {
 // code, or none at all) re-runs the WHOLE classification after 25, 100 and
 // 250 ms; a redo then uses the existing nearest-existing-ancestor branch when
 // the target is gone. Only the confirmed inside/lexical_outside/
-// physical_outside verdicts are final immediately. When the retries run out
-// the verdict stays physical_unresolved (fail closed) and the result records
-// the closed-set errorCode, the workspace-relative path of the reported
-// target, and — only when the closed set reduced the code to "other" — the
-// well-formed raw code as observedErrorCode. Filesystem calls and the wait
+// TD-399: physical_outside is rechecked on the same schedule (any redo that
+// lands inside passes; a persistent outside is confirmed and carries the last
+// realpath landing); lexical_outside stays final immediately. When the retries
+// run out an unresolved verdict stays physical_unresolved (fail closed) and the
+// result records the closed-set errorCode, the workspace-relative path of the
+// reported target, and — only when the closed set reduced the code to "other" —
+// the well-formed raw code as observedErrorCode. Filesystem calls and the wait
 // are injectable seams.
 
 function fsError(code) {
@@ -1896,7 +1909,7 @@ test("M12-14-T5: an error without a code is retried, recorded as other, and carr
   assert.deepEqual(sleeps, RETRY_WAITS, "a codeless failure is retried like any unresolved one");
 });
 
-test("M12-14-T6: confirmed inside/outside verdicts are never retried", async () => {
+test("M12-14-T6: lexical_outside and a first-try inside are never retried; physical_outside is (TD-399)", async () => {
   const root = resolve(join(tmpdir(), "wao-m1214-t6"));
   const base = resolve(join(root, "worktree"));
   const outsideTarget = resolve(join(root, "outside", "escaped.js"));
@@ -1909,19 +1922,28 @@ test("M12-14-T6: confirmed inside/outside verdicts are never retried", async () 
     realpath: () => { throw new Error("realpath must not run for a lexical verdict"); },
   });
   assert.deepEqual(lexical, { verdict: "lexical_outside" });
+  assert.deepEqual(sleeps, [], "a lexical escape is not transient");
 
-  // physical_outside: resolved, but outside the worktree.
+  // physical_outside: resolved outside the worktree; TD-399 rechecks it on the
+  // same schedule, so a persistent escape is confirmed only after the redos and
+  // carries the landing its last realpath call observed.
   const target = resolve(join(base, "src", "linked.js"));
   const physical = await classifyReportedWriteIntentContainment(target, base, {
     ...deps,
     realpath: (p) => (p === target ? outsideTarget : p),
   });
-  assert.deepEqual(physical, { verdict: "physical_outside" });
+  assert.deepEqual(physical, { verdict: "physical_outside", physicalLanding: outsideTarget });
+  assert.deepEqual(sleeps, RETRY_WAITS, "three redos before the outside verdict is confirmed");
 
-  // inside: resolved inside the worktree.
-  const inside = await classifyReportedWriteIntentContainment(target, base, { ...deps, realpath: (p) => p });
+  // inside: resolved inside the worktree on the first look.
+  const insideSleeps = [];
+  const inside = await classifyReportedWriteIntentContainment(target, base, {
+    lstat: () => {},
+    sleep: recordingSleep(insideSleeps),
+    realpath: (p) => p,
+  });
   assert.deepEqual(inside, { verdict: "inside" });
-  assert.deepEqual(sleeps, [], "no sleep for any confirmed verdict");
+  assert.deepEqual(insideSleeps, [], "no sleep for a first-try inside");
 });
 
 test("M12-14-T7: a file_written verdict retries a transient EACCES, then passes", async () => {
@@ -1986,8 +2008,34 @@ test("M12-14-T9: a redo re-checks the boundary — a target swapped to an outsid
       lstat: () => {},
       sleep: recordingSleep(sleeps),
     });
-    assert.deepEqual(result, { verdict: "physical_outside" }, classify.name);
-    assert.deepEqual(sleeps, [25], `${classify.name}: one wait, then the redo resolves outside`);
+    assert.deepEqual(result, { verdict: "physical_outside", physicalLanding: outside }, classify.name);
+    assert.deepEqual(sleeps, RETRY_WAITS, `${classify.name}: the redo resolves outside, then the outside verdict is rechecked to confirmation`);
+  }
+});
+
+test("M12-14-T9b: an observed physical_outside is never downgraded by a later ENOENT redo (TD-399 review fix)", async () => {
+  const base = resolve(join(tmpdir(), "wao-m1214-t9b-worktree"));
+  const outside = resolve(join(tmpdir(), "wao-m1214-t9b-outside", "x.js"));
+  const target = resolve(join(base, "src", "vanishing.js"));
+  for (const classify of [classifyReportedWriteIntentContainment, classifyReportedWriteContainment]) {
+    const sleeps = [];
+    let targetCalls = 0;
+    const result = await classify(target, base, {
+      realpath: (p) => {
+        if (p !== target) return p;
+        targetCalls += 1;
+        if (targetCalls === 1) return outside; // the escape was actually observed
+        throw fsError("ENOENT"); // later redos land in the "written then deleted" window
+      },
+      lstat: () => {},
+      sleep: recordingSleep(sleeps),
+    });
+    // The earlier outside proof must win: returning physical_unresolved here
+    // would let the TD-372 relaxation accept a write that was observed outside.
+    assert.deepEqual(result, { verdict: "physical_outside", physicalLanding: outside }, classify.name);
+    assert.deepEqual(sleeps, RETRY_WAITS, `${classify.name}: still uses the full recheck schedule`);
+    assert.equal(Object.hasOwn(result, "errorCode"), false, classify.name);
+    assert.equal(Object.hasOwn(result, "unresolvedAt"), false, classify.name);
   }
 });
 

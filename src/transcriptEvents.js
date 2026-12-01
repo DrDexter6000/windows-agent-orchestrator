@@ -75,7 +75,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.event",
-    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry）。",
+    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
   },
   {
     type: "run.wait_policy",
@@ -124,7 +124,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.isolation_violation",
-    description: "写越界硬安全线（workdir escape）事实：安全 run-bound 载荷（如 code:\"workdir_escape\"），触发转 failed（reason=workdir_escape）；同时是恢复分类的冲突事实（存在即不可按 backend_failed/process_missing 恢复）。",
+    description: "写越界硬安全线（workdir escape）事实：安全 run-bound 载荷（如 code:\"workdir_escape\"），触发转 failed（reason=workdir_escape）；同时是恢复分类的冲突事实（存在即不可按 backend_failed/process_missing 恢复）。越界原因附闭集 `destination` 与脱敏的 `reportedPath`、`resolvedPath`、`physicalLanding`（物理越界最后一次 realpath 落点）与 `escapedAt`（物理越界层级）；`physical_outside` 与 `physical_unresolved` 一样按 25/100/250 ms 复核，复核改判树内时只写 `run.event kind:\"isolation_recheck_passed\"`，不改状态。",
   },
   {
     type: "run.evidence_audit",

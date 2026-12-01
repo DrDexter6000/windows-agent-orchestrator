@@ -556,7 +556,11 @@ const RED_23_WIRE = 75492;
 // 描述合计仍 11371；Owner 硬顶 94532/12347 内）。
 // 第 165 批 final：崩溃重放过的父运行拒绝续派，CONTINUE_REJECTION_REASONS
 // 输出 enum 新增 parent_resumed：89145→89179（实测；描述与 inputSchema 未动）。
-const FROZEN_17_WIRE_CEILING = 89179;
+// 第 167 批（TD-399，本批任务书授权按实测重冻；additive）：run_diagnose 的
+// isolationViolation 出参新增可选 physicalLanding（与 resolvedPath 并列的物理落点，
+// 上限同为 ISOLATION_DISPLAY_PATH_MAX_CHARS）：89179→89231（实测；描述与
+// inputSchema 零改动，desc/hostVisible 冻结线未动；Owner 硬顶 94532 内）。
+const FROZEN_17_WIRE_CEILING = 89231;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -902,8 +906,13 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 为第 165 批首版的冻结值；e42bc3bb6c45c13d3e3c4e2437644ccd727805e23133c879308cb79dadffe539
 // 为第 165 批续修的冻结值；23d1f032e409fe18ee3c92da3823871c1a544086a6d26800839ec2da0d5d3656
 // 为第 165 批 recheck 的冻结值。）
+// 第 167 批（TD-399，本批任务书授权重冻；additive）：run_diagnose 的
+// isolationViolation 出参新增可选 physicalLanding——outputSchema 在 stripped
+// 载荷内，SHA 如实翻新；描述与 inputSchema 零改动（desc/hostVisible 冻结线未动）。
+// （历史值：e54d3663d07002b6ad417cc8966dc80285bf2bb68dee76a5aa8b419855fccbf0
+// 为第 165 批 final 后的冻结值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "e54d3663d07002b6ad417cc8966dc80285bf2bb68dee76a5aa8b419855fccbf0";
+  "83636b4ae071688848fceca6145ff7d9b523ea930a3ab9105b1dceac8dd5356d";
 // 第 119 批（v0.10.0 真删除式减面，Owner 批准）：三个工具整面移出（schemas 随之
 // 离开 stripped 载荷）、lead_preflight 输入改名 expectedWorkspaceRoot 并增
 // workspaceRoot/call_target、run_status/run_diagnose 输入增可选目标——SHA 如实翻新。

@@ -480,6 +480,22 @@ function physicalUnresolved({ base, target }, errorCode, unresolvedAt) {
   };
 }
 
+// TD-399: a physical_outside observation carries the raw path its LAST realpath
+// call actually resolved — the target itself, or (for a not-yet-created intent
+// target) the nearest existing ancestor — plus the workspace-relative reported
+// target. The landing is persisted on a confirmed violation so the next
+// misjudgment is diagnosable; the relative path feeds the state-free recheck
+// fact when a redo later lands inside.
+function physicalContainmentOutcome(lexical, physicalBase, physicalTarget) {
+  if (isPathInside(physicalBase, physicalTarget)) return { verdict: "inside" };
+  const rel = relative(lexical.base, lexical.target);
+  return {
+    verdict: "physical_outside",
+    physicalLanding: physicalTarget,
+    ...(rel !== "" ? { path: rel.split(sep).join("/") } : {}),
+  };
+}
+
 // file_written is post-write evidence, so inability to prove the target's
 // physical location fails closed for delivery runs (physical_unresolved).
 function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath }) {
@@ -496,7 +512,7 @@ function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath 
   }
   try {
     const physicalTarget = realpath(lexical.target);
-    return { verdict: isPathInside(physicalBase, physicalTarget) ? "inside" : "physical_outside" };
+    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
   } catch (error) {
     return physicalUnresolved(lexical, error?.code, "target");
   }
@@ -523,7 +539,7 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
     while (true) {
       try {
         const physicalAncestor = realpath(ancestor);
-        return { verdict: isPathInside(physicalBase, physicalAncestor) ? "inside" : "physical_outside" };
+        return physicalContainmentOutcome(lexical, physicalBase, physicalAncestor);
       } catch (ancestorError) {
         // An ENOENT while climbing is the normal "not created yet" shape, not
         // a failed call: keep climbing. Any other code fails closed.
@@ -540,7 +556,7 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
   }
   try {
     const physicalTarget = realpath(lexical.target);
-    return { verdict: isPathInside(physicalBase, physicalTarget) ? "inside" : "physical_outside" };
+    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
   } catch (error) {
     // Existing but unresolvable targets (for example dangling links) fail
     // closed; ancestor walking is reserved for lstat ENOENT above.
@@ -555,11 +571,19 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
 // run died on it). So no code is classified as final from a single observation:
 // every physical_unresolved — any code, or none at all — re-runs the WHOLE
 // classification after the waits below (a redo sees the replacement window
-// closed and uses the existing nearest-existing-ancestor branch). Only the
-// confirmed inside/lexical_outside/physical_outside verdicts are final
-// immediately. The retry costs at most ~375 ms and only on the failing path; a
-// code that persists past it still fails closed, with the raw code recorded.
+// closed and uses the existing nearest-existing-ancestor branch).
+//
+// TD-399: a physical_outside verdict is rechecked the same way. In
+// run_20261130132539999906dvi an in-worktree target was observed outside once
+// while a later realpath resolved it normally; a genuine junction/symlink escape
+// persists through every redo (at most ~0.4 s), so waiting does not weaken the
+// gate. Any redo that lands inside passes; a persistent outside is confirmed
+// with the landing its LAST outside observation resolved. Once any observation
+// proved outside, a later ENOENT/unresolved redo never downgrades it (that
+// shape would qualify for the TD-372 relaxation). lexical_outside is never
+// retried: a lexical escape is not transient.
 const PHYSICAL_RETRY_DELAYS_MS = Object.freeze([25, 100, 250]);
+const RETRYABLE_PHYSICAL_VERDICTS = Object.freeze(["physical_unresolved", "physical_outside"]);
 
 // The errorCode FIELD only ever carries a closed-set member; a missing or
 // unexpected code is "other". The raw code itself can still surface on the
@@ -579,16 +603,53 @@ function sleepMs(ms) {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
-async function classifyWithPhysicalRetry(classifyOnce, sleep) {
+function physicalOutsideResult(outcome) {
+  return {
+    verdict: "physical_outside",
+    ...(typeof outcome.physicalLanding === "string"
+      ? { physicalLanding: outcome.physicalLanding }
+      : {}),
+  };
+}
+
+async function classifyWithPhysicalRetry(classifyOnce, sleep, onRecheckPassed) {
   let outcome = classifyOnce();
   let retries = 0;
-  while (outcome.verdict === "physical_unresolved"
+  const first = RETRYABLE_PHYSICAL_VERDICTS.includes(outcome.verdict) ? outcome : null;
+  // TD-399 review fix: once ANY observation proved the target physically outside,
+  // a later ENOENT/physical_unresolved redo must never erase that proof — the
+  // unresolved shape would qualify for the TD-372 "written then deleted"
+  // relaxation and let a write that was observed outside through. Keep the LAST
+  // outside observation so the confirmed verdict still names its landing.
+  let lastOutside = outcome.verdict === "physical_outside" ? outcome : null;
+  while (RETRYABLE_PHYSICAL_VERDICTS.includes(outcome.verdict)
     && retries < PHYSICAL_RETRY_DELAYS_MS.length) {
     await sleep(PHYSICAL_RETRY_DELAYS_MS[retries]);
     retries += 1;
     outcome = classifyOnce();
+    if (outcome.verdict === "physical_outside") lastOutside = outcome;
   }
+  if (outcome.verdict === "inside") {
+    // TD-399: a redo that turned a transient outside/unresolved observation
+    // into "inside" leaves a state-free fact (first verdict, reported relative
+    // path, redo count). Advisory only: a failing observer never changes the
+    // containment verdict.
+    if (retries > 0 && first !== null && typeof onRecheckPassed === "function") {
+      try {
+        await onRecheckPassed({
+          firstVerdict: first.verdict,
+          retries,
+          ...(typeof first.path === "string" ? { path: first.path } : {}),
+        });
+      } catch { /* advisory fact — never fail the containment decision */ }
+    }
+    return { verdict: "inside" };
+  }
+  if (outcome.verdict === "physical_outside") return physicalOutsideResult(outcome);
   if (outcome.verdict !== "physical_unresolved") return { verdict: outcome.verdict };
+  // A redo may fail after an outside observation (target removed, transient
+  // ENOENT); that failure cannot downgrade the observed escape.
+  if (lastOutside !== null) return physicalOutsideResult(lastOutside);
   // Retries only bought time: once they are exhausted the verdict is unchanged
   // (fail closed) and the last observed failure is recorded — the closed-set
   // code, the workspace-relative path of the reported target (absent when the
@@ -614,26 +675,38 @@ async function classifyWithPhysicalRetry(classifyOnce, sleep) {
  * Containment verdict for post-write evidence.
  * @param {string} rawPath reported write path
  * @param {string} effectiveCwd authorized workspace
- * @param {{realpath?: Function, lstat?: Function, sleep?: Function}} [deps]
+ * @param {{realpath?: Function, lstat?: Function, sleep?: Function,
+ *   onRecheckPassed?: Function}} [deps]
  *   lstat is accepted for signature parity with the intent classifier below;
- *   a post-write verdict resolves the reported target only.
+ *   a post-write verdict resolves the reported target only. `onRecheckPassed`
+ *   is the advisory observer for a redo-assisted inside verdict (TD-399).
  * @returns {Promise<{verdict: string, errorCode?: string, path?: string,
- *   observedErrorCode?: string, unresolvedAt?: string}>} verdict ∈ inside |
- *   lexical_outside | physical_outside | physical_unresolved. On
- *   physical_unresolved: errorCode (a closed-set ISOLATION_PHYSICAL_ERROR_CODES
- *   member), path (the workspace-relative "/"-separated target; absent when the
- *   target IS the worktree root), — only when errorCode reduced to "other" — the
- *   well-formed raw last-failure code as observedErrorCode, and the INTERNAL
- *   unresolvedAt stage (base | target | ancestor; never persisted).
+ *   observedErrorCode?: string, unresolvedAt?: string, physicalLanding?: string}>}
+ *   verdict ∈ inside | lexical_outside | physical_outside | physical_unresolved.
+ *   On physical_outside: physicalLanding — the raw path its LAST OUTSIDE
+ *   observation resolved (the target, or the nearest existing ancestor for an
+ *   intent target that does not exist yet); a later ENOENT redo cannot downgrade
+ *   that verdict. On physical_unresolved: errorCode (a
+ *   closed-set ISOLATION_PHYSICAL_ERROR_CODES member), path (the
+ *   workspace-relative "/"-separated target; absent when the target IS the
+ *   worktree root), — only when errorCode reduced to "other" — the well-formed
+ *   raw last-failure code as observedErrorCode, and the INTERNAL unresolvedAt
+ *   stage (base | target | ancestor; never persisted).
  */
 export async function classifyReportedWriteContainment(
   rawPath,
   effectiveCwd,
-  { realpath = realpathSync.native, lstat = lstatSync, sleep = sleepMs } = {},
+  {
+    realpath = realpathSync.native,
+    lstat = lstatSync,
+    sleep = sleepMs,
+    onRecheckPassed = null,
+  } = {},
 ) {
   return classifyWithPhysicalRetry(
     () => classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
     sleep,
+    onRecheckPassed,
   );
 }
 
@@ -642,18 +715,25 @@ export async function classifyReportedWriteContainment(
  * and physical_unresolved result shape as classifyReportedWriteContainment above.
  * @param {string} rawPath reported intent path
  * @param {string} effectiveCwd authorized workspace
- * @param {{realpath?: Function, lstat?: Function, sleep?: Function}} [deps]
+ * @param {{realpath?: Function, lstat?: Function, sleep?: Function,
+ *   onRecheckPassed?: Function}} [deps]
  * @returns {Promise<{verdict: string, errorCode?: string, path?: string,
- *   observedErrorCode?: string}>}
+ *   observedErrorCode?: string, physicalLanding?: string}>}
  */
 export async function classifyReportedWriteIntentContainment(
   rawPath,
   effectiveCwd,
-  { realpath = realpathSync.native, lstat = lstatSync, sleep = sleepMs } = {},
+  {
+    realpath = realpathSync.native,
+    lstat = lstatSync,
+    sleep = sleepMs,
+    onRecheckPassed = null,
+  } = {},
 ) {
   return classifyWithPhysicalRetry(
     () => classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
     sleep,
+    onRecheckPassed,
   );
 }
 
@@ -871,14 +951,18 @@ function _physicalIsolationEscapedAt(target, effectiveCwd, {
  * @param {string} input.verdict — lexical_outside | physical_outside
  * @param {string} input.effectiveCwd
  * @param {Function} input.redact — this._redact
+ * @param {string} [input.physicalLanding] — TD-399: the raw path the classifier's
+ *   LAST realpath call resolved (physical_outside only)
  * @param {Function} input.rootsFn — destination roots reader (Run seam)
- * @returns {{destination:string, reportedPath?:string, resolvedPath?:string, escapedAt?:string}}
+ * @returns {{destination:string, reportedPath?:string, resolvedPath?:string,
+ *   physicalLanding?:string, escapedAt?:string}}
  */
 export function describeIsolationOutsideWrite({
   rawPath,
   verdict,
   effectiveCwd,
   redact,
+  physicalLanding,
   rootsFn = readIsolationDestinationRoots,
 } = {}) {
   try {
@@ -909,10 +993,22 @@ export function describeIsolationOutsideWrite({
     const escapedAt = physical && !resolvedWithheld && typeof lexicalLanding === "string"
       ? _physicalIsolationEscapedAt(lexicalLanding, effectiveCwd)
       : null;
+    // TD-399: the classifier's final physical landing — never a fresh realpath
+    // here, or a transient window that closed after the verdict would erase the
+    // evidence. Same display/redaction pipeline as resolvedPath, same TD-336
+    // layer-1 withholding rule.
+    const physicalLandingDisplay = physical
+      && !resolvedWithheld
+      && typeof physicalLanding === "string"
+      ? isolationDisplayPath(physicalLanding, redact, homeDir)
+      : null;
     return {
       destination,
       ...(typeof reportedPath === "string" && reportedPath.length > 0 ? { reportedPath } : {}),
       ...(typeof resolvedPath === "string" && resolvedPath.length > 0 ? { resolvedPath } : {}),
+      ...(typeof physicalLandingDisplay === "string" && physicalLandingDisplay.length > 0
+        ? { physicalLanding: physicalLandingDisplay }
+        : {}),
       ...(physical
         && typeof escapedAt === "string"
         && escapedAt.length > 0
@@ -3826,6 +3922,9 @@ export class Run {
     let isolationViolationDestination = null;
     let isolationViolationReportedPath = null;
     let isolationViolationResolvedPath = null;
+    // TD-399: the classifier's last physical landing for a confirmed
+    // physical_outside reason.
+    let isolationViolationPhysicalLanding = null;
     let isolationViolationEscapedAt = null;
     const pendingDeliveryWriteToolCallIds = new Set();
     // TD-372: tool call ids whose write_intent was classified INSIDE at intent
@@ -3847,11 +3946,12 @@ export class Run {
       // Re-inserting moves the id to the newest position (Map preserves order).
       insideDeliveryWriteIntentPathByToolCallId.set(toolCallId, intentPath);
     };
-    const describeOutsideViolation = (rawPath, verdict) => describeIsolationOutsideWrite({
+    const describeOutsideViolation = (rawPath, verdict, physicalLanding) => describeIsolationOutsideWrite({
       rawPath,
       verdict,
       effectiveCwd: this.effectiveCwd,
       redact: this._redact,
+      physicalLanding,
       rootsFn: this.isolationRootsFn,
     });
     // M12-14: classify WHY a reported write fails the delivery containment
@@ -3874,6 +3974,36 @@ export class Run {
       const gatePersistedPath = (rawPath, path) => (
         path !== undefined && this._redact(rawPath) === rawPath ? { path } : {}
       );
+      // TD-399: a redo-assisted inside verdict leaves a state-free run.event
+      // fact (first verdict, redo count, reported relative path). It is
+      // advisory: a failed append is swallowed and never changes the gate.
+      // The relative path follows the same TD-336 layer-1 withholding as the
+      // unresolved `path` field.
+      const containmentDepsFor = (eventKind, rawPath) => ({
+        ...(this.containmentDeps ?? {}),
+        onRecheckPassed: async ({ firstVerdict, retries, path }) => {
+          try {
+            // The reported relative path is untrusted text like every other
+            // isolation path: exact + credential-shape redaction, home folding,
+            // control/bidi escaping and the shared 300-char bound, through the
+            // SAME isolationDisplayPath used by resolvedPath. TD-336 layer 1
+            // still withholds it when the raw report itself was redactable.
+            const withheld = gatePersistedPath(rawPath, path).path;
+            const displayPath = typeof withheld === "string"
+              ? isolationDisplayPath(withheld, this._redact, homedir())
+              : null;
+            await this.transcript.append("run.event", {
+              kind: "isolation_recheck_passed",
+              eventKind,
+              firstVerdict,
+              retries,
+              ...(typeof displayPath === "string" && displayPath.length > 0
+                ? { path: displayPath }
+                : {}),
+            });
+          } catch { /* advisory fact — never fail the containment decision */ }
+        },
+      });
       if (rawEvent?.kind === "write_intent") {
         if (rawEvent.correlationStatus !== WRITE_INTENT_CORRELATION_STATUS.TRACKED) {
           switch (rawEvent.correlationStatus) {
@@ -3896,10 +4026,10 @@ export class Run {
         if (pendingDeliveryWriteToolCallIds.size >= MAX_PENDING_DELIVERY_WRITE_INTENTS) {
           return { reason: "write_intent_pending_limit" };
         }
-        const { verdict, errorCode, path, observedErrorCode } = await classifyReportedWriteIntentContainment(
+        const { verdict, errorCode, path, observedErrorCode, physicalLanding } = await classifyReportedWriteIntentContainment(
           rawEvent.path,
           this.effectiveCwd,
-          this.containmentDeps ?? undefined,
+          containmentDepsFor("write_intent", rawEvent.path),
         );
         if (verdict === "inside") {
           rememberInsideDeliveryWriteIntent(rawEvent.toolCallId, rawEvent.path);
@@ -3911,15 +4041,15 @@ export class Run {
           observedErrorCode,
           ...gatePersistedPath(rawEvent.path, path),
           ...((verdict === "lexical_outside" || verdict === "physical_outside")
-            ? describeOutsideViolation(rawEvent.path, verdict)
+            ? describeOutsideViolation(rawEvent.path, verdict, physicalLanding)
             : {}),
         };
       }
       if (rawEvent?.kind === "file_written") {
-        const { verdict, errorCode, path, observedErrorCode, unresolvedAt } = await classifyReportedWriteContainment(
+        const { verdict, errorCode, path, observedErrorCode, unresolvedAt, physicalLanding } = await classifyReportedWriteContainment(
           rawEvent.path,
           this.effectiveCwd,
-          this.containmentDeps ?? undefined,
+          containmentDepsFor("file_written", rawEvent.path),
         );
         // The qualification is consumed by the FIRST confirmation for this
         // tool call, even when that confirmation is not itself relaxed: a
@@ -3960,7 +4090,7 @@ export class Run {
           observedErrorCode,
           ...gatePersistedPath(rawEvent.path, path),
           ...((verdict === "lexical_outside" || verdict === "physical_outside")
-            ? describeOutsideViolation(rawEvent.path, verdict)
+            ? describeOutsideViolation(rawEvent.path, verdict, physicalLanding)
             : {}),
         };
       }
@@ -4106,6 +4236,7 @@ export class Run {
             isolationViolationDestination = writeViolation.destination ?? null;
             isolationViolationReportedPath = writeViolation.reportedPath ?? null;
             isolationViolationResolvedPath = writeViolation.resolvedPath ?? null;
+            isolationViolationPhysicalLanding = writeViolation.physicalLanding ?? null;
             isolationViolationEscapedAt = writeViolation.escapedAt ?? null;
             break;
           }
@@ -4225,7 +4356,10 @@ export class Run {
       // (lexical_outside / physical_outside) now also records where the worker
       // tried to write — a closed-set `destination`, the redacted
       // `reportedPath`, the redacted `resolvedPath`, and (physical only, best
-      // effort) the `escapedAt` level. Both path fields went through the one
+      // effort) the `escapedAt` level. TD-399 adds `physicalLanding` — the raw
+      // path the classifier's LAST realpath call resolved (physical only), same
+      // display/redaction pipeline — so a future misjudgment names the landing
+      // it actually observed. Both path fields went through the one
       // redaction pipeline (exact + shape redaction, home → "~", control
       // escaping, 300-char bound, final redaction pass); they are still
       // UNTRUSTED worker text (JSON-escaped when written) and every display
@@ -4271,6 +4405,11 @@ export class Run {
           ...(typeof isolationViolationResolvedPath === "string"
             && isolationViolationResolvedPath.length > 0
             ? { resolvedPath: this._redact(isolationViolationResolvedPath) }
+            : {}),
+          ...(isolationViolationReason.endsWith("_physical_outside")
+            && typeof isolationViolationPhysicalLanding === "string"
+            && isolationViolationPhysicalLanding.length > 0
+            ? { physicalLanding: this._redact(isolationViolationPhysicalLanding) }
             : {}),
           ...(isolationViolationReason.endsWith("_physical_outside")
             && typeof isolationViolationEscapedAt === "string"

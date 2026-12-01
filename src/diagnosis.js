@@ -494,17 +494,17 @@ function _safeHomedir() {
 
 /**
  * 第 141b 批：隔离违规的机读面（MCP run_diagnose 的 `isolationViolation`）。
- * 输入是一条 run.isolation_violation 事件，或服务层给出的同名五字段对象——读侧
+ * 输入是一条 run.isolation_violation 事件，或服务层给出的同名对象——读侧
  * 一律当不可信文本，逐字段过同一道清理：
  *   - reason、destination 只认闭集成员（ISOLATION_VIOLATION_REASONS /
  *     ISOLATION_DESTINATIONS），闭集外与非字符串不回显；
- *   - destination 与两个路径字段只在（闭集内的）reason 以 `_lexical_outside` 或
+ *   - destination 与路径字段只在（闭集内的）reason 以 `_lexical_outside` 或
  *     `_physical_outside` 结尾时给——写入侧也只在这两类原因下记录它们；缺失、未知、
  *     相关性失败、物理位置无法确认（`*_physical_unresolved`）的原因说不清"是否越界"，
  *     带着路径出去会被读成已确认越界；
- *   - escapedAt 再收窄一级：只在 reason 以 `_physical_outside` 结尾时给——词法越界
- *     没有"逃出的那一级"；
- *   - reportedPath、resolvedPath、escapedAt 读侧一律当不可信文本，过写入侧同一条显示
+ *   - escapedAt 与 physicalLanding 再收窄一级：只在 reason 以 `_physical_outside`
+ *     结尾时给——词法越界没有"逃出的那一级"，也没有 realpath 落点；
+ *   - reportedPath、resolvedPath、physicalLanding、escapedAt 读侧一律当不可信文本，过写入侧同一条显示
  *     脱敏（isolationDisplayPath）：精确值与形状脱敏、主目录换成 ~、用户名段守卫
  *     （证明不了就整字段不给）、控制字符与 Unicode 双向格式控制符转义、末次限长；
  *     非字符串与空串不回显。精确值取 options.env（缺省 process.env）。
@@ -514,7 +514,8 @@ function _safeHomedir() {
  *
  * @param {unknown} raw
  * @param {{env?: object, homeDir?: string|null}} [options]
- * @returns {{reason?: string, destination?: string, reportedPath?: string, resolvedPath?: string, escapedAt?: string}|null}
+ * @returns {{reason?: string, destination?: string, reportedPath?: string,
+ *   resolvedPath?: string, physicalLanding?: string, escapedAt?: string}|null}
  */
 export function projectIsolationViolation(raw, { env = process.env, homeDir = _safeHomedir() } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -534,7 +535,10 @@ export function projectIsolationViolation(raw, { env = process.env, homeDir = _s
   if (reportedPath !== null) out.reportedPath = reportedPath;
   const resolvedPath = display(raw.resolvedPath);
   if (resolvedPath !== null) out.resolvedPath = resolvedPath;
-  const escapedAt = reason.endsWith("_physical_outside") ? display(raw.escapedAt) : null;
+  const physicalReasons = reason.endsWith("_physical_outside");
+  const physicalLanding = physicalReasons ? display(raw.physicalLanding) : null;
+  if (physicalLanding !== null) out.physicalLanding = physicalLanding;
+  const escapedAt = physicalReasons ? display(raw.escapedAt) : null;
   if (escapedAt !== null) out.escapedAt = escapedAt;
   return out;
 }
@@ -546,6 +550,7 @@ function isolationOutsideDetail(event) {
   if (p.destination !== undefined) out.push(`destination: ${p.destination}`);
   if (p.reportedPath !== undefined) out.push(`worker-reported path: ${p.reportedPath}`);
   if (p.resolvedPath !== undefined) out.push(`resolved path: ${p.resolvedPath}`);
+  if (p.physicalLanding !== undefined) out.push(`physical landing: ${p.physicalLanding}`);
   if (p.escapedAt !== undefined) out.push(`escaped at: ${p.escapedAt}`);
   return out;
 }

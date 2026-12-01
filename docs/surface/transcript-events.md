@@ -17,7 +17,7 @@ Every event type any production write outlet may write, one row each. The single
 | `prompt.sent` | prompt 投递（含完整 prompt 文本，append 前脱敏）。 |
 | `run.submitted` | 投递完成，进入等待。 |
 | `run.metrics` | token 用量、成本与耗时事实；含 `usageScope`（`run` 本运行 / `session` 会话累计 / `unknown`，决定 0114）与可选 `firstRequest`（后端看得到逐请求用量时的首个请求 input/cacheRead）；旁路，不触发状态转移。 |
-| `run.event` | RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry）。 |
+| `run.event` | RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；另有 `kind:"isolation_recheck_passed"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。 |
 | `run.wait_policy` | 实际生效的等待超时策略（waitTimeoutMs + source: explicit/agent/global/disabled）。默认 disabled（waitTimeoutMs 为 null）。 |
 | `run.observation_deadline_reached` | 等待窗到期的观察事实，载荷恰为 {waitTimeoutMs, source}（有界，不回显路径/环境）。到期不终止 worker（通知不杀）：前台 CLI 打印一行指引后继续等，后台 runner 继续监督到自然终态。每 run 至多一条（多等待者按 run 级标志幂等去重）。advisory 事实：落盘失败被吞，不改变监督语义。 |
 | `run.stop_requested` | 用户请求停止；含 reason:"user" 与 Lead 的理由、观察位置事实。认领终态的停止不在 claim 前单独 append，经 transitionState 的 attemptEvents 同批提交；没认领的停止（invalid_pid、停止路由不可用）单独追加——它只是意图，不改变运行状态。 |
@@ -29,7 +29,7 @@ Every event type any production write outlet may write, one row each. The single
 | `run.timed_out` *(legacy)* | legacy：只出现在旧转录。现在等待窗到期不写此事件，改写 `run.observation_deadline_reached`（通知不杀）；状态值保留在类型与 TERMINAL_STATES 中仅为读取 legacy 转录（findState/诊断/投影不得回归）。为什么见决定 0030。 |
 | `run.budget_exceeded` | token 预算硬闸触发事实（budget/used/multiplier/backendSessionId）：超限即转 failed（reason=budget_exceeded）并兜底 abort；同时 raiseAlert（告警失败不阻塞终态）。 |
 | `run.isolation_failed` | 非交付、非只读 run 的 worktree 隔离创建失败事实（{error} 有界摘要）：写后降级用原 cwd 继续（交付与只读形态 fail-closed 拒绝派发，不写本事件）。 |
-| `run.isolation_violation` | 写越界硬安全线（workdir escape）事实：安全 run-bound 载荷（如 code:"workdir_escape"），触发转 failed（reason=workdir_escape）；同时是恢复分类的冲突事实（存在即不可按 backend_failed/process_missing 恢复）。 |
+| `run.isolation_violation` | 写越界硬安全线（workdir escape）事实：安全 run-bound 载荷（如 code:"workdir_escape"），触发转 failed（reason=workdir_escape）；同时是恢复分类的冲突事实（存在即不可按 backend_failed/process_missing 恢复）。越界原因附闭集 `destination` 与脱敏的 `reportedPath`、`resolvedPath`、`physicalLanding`（物理越界最后一次 realpath 落点）与 `escapedAt`（物理越界层级）；`physical_outside` 与 `physical_unresolved` 一样按 25/100/250 ms 复核，复核改判树内时只写 `run.event kind:"isolation_recheck_passed"`，不改状态。 |
 | `run.evidence_audit` | backend 失败但证据审计通过（passed:true + note + checks，检查名闭集见 runManager 构造端 SSOT）："证据其实通过了，任务可能做对了，需人工确认"——终态仍 failed（不撒谎），诊断归 Lead，不自动改终态。 |
 | `scorecard.checked` | scorecard 门控结果（passed + checks），仅配了 rules 时写。 |
 | `scorecard.warn` | scorecard 默认 warn 模式不通过（{detail, checks}）：只记 warn 不转 failed，仍走 completed；`--scorecard-mode hard` 升级硬闸（改写 run.error + 转 failed），off 关闭。 |

@@ -2256,15 +2256,16 @@ const DIAGNOSIS_CATEGORY_ENUM = z.enum(DIAGNOSIS_CATEGORIES);
 
 // 第 141b 批：隔离违规的机读事实（TD-373 的 MCP 面）。每个字段都是读侧不可信文本
 // 的清理结果（projectIsolationViolation 是唯一的清理处，边界与服务各过一次）：
-// reason / destination 是 diagnosis.js 闭集的 enum，三个路径字段以共用的
+// reason / destination 是 diagnosis.js 闭集的 enum，四个路径字段以共用的
 // ISOLATION_DISPLAY_PATH_MAX_CHARS 为上界。对象与每个字段都可选——历史转录没有这些
-// 字段，写入侧也只在对应原因下记录。三个路径字段各自内联：复用同一个 zod 实例会让
-// SDK 把后两个写成 $ref，既更长、也不是每个宿主都解析。
+// 字段，写入侧也只在对应原因下记录。四个路径字段各自内联：复用同一个 zod 实例会让
+// SDK 把后三个写成 $ref，既更长、也不是每个宿主都解析。
 const RUN_DIAGNOSE_ISOLATION_VIOLATION = z.object({
   reason: z.enum([...ISOLATION_VIOLATION_REASONS]).optional(),
   destination: z.enum([...ISOLATION_DESTINATIONS]).optional(),
   reportedPath: z.string().max(ISOLATION_DISPLAY_PATH_MAX_CHARS).optional(),
   resolvedPath: z.string().max(ISOLATION_DISPLAY_PATH_MAX_CHARS).optional(),
+  physicalLanding: z.string().max(ISOLATION_DISPLAY_PATH_MAX_CHARS).optional(),
   escapedAt: z.string().max(ISOLATION_DISPLAY_PATH_MAX_CHARS).optional(),
 }).strict();
 
@@ -6533,8 +6534,9 @@ export function createWaoMcpServer({
           signalsTruncated: allTypes.length > DIAGNOSE_MAX_SIGNALS,
         };
         // 第 141b 批：越界类别的机读事实。服务给出的 isolationViolation 在这里当
-        // 不可信输入再过一遍同一个清理（闭集成员、控制字符转义、统一限长、escapedAt
-        // 只给 *_physical_outside、多余键丢弃）；不是 workdir_escape 一律不带。
+        // 不可信输入再过一遍同一个清理（闭集成员、控制字符转义、统一限长、
+        // physicalLanding/escapedAt 只给 *_physical_outside、多余键丢弃）；不是
+        // workdir_escape 一律不带。
         if (payload.category === "workdir_escape") {
           const isolationViolation = projectIsolationViolation(diag.isolationViolation);
           if (isolationViolation !== null) payload.isolationViolation = isolationViolation;
