@@ -1332,9 +1332,11 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
   // 只认读者看得见的正文：先在整页去掉 HTML 注释与围栏（围栏判定用手册解析器同一对
   // 函数），再在可见行里找「续接上一轮的会话」标题，取到下一个可见的同级或更高标题为止。
   const visibleLines = [];
+  const visibleLineNos = [];
   let fence = null;
   let inComment = false;
-  for (const raw of read("docs/usage/consult.md").split("\n")) {
+  const rawLines = read("docs/usage/consult.md").split("\n");
+  for (const [lineNo, raw] of rawLines.entries()) {
     if (fence !== null) {
       if (isPureFenceCloser(fenceMarkerOf(raw), fence)) fence = null;
       continue;
@@ -1352,6 +1354,7 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
     const marker = fenceMarkerOf(line);
     if (marker) { fence = marker.chars; continue; }
     visibleLines.push(line);
+    visibleLineNos.push(lineNo);
   }
   const heads = visibleLines.map((l, i) => (/^###\s+续接上一轮的会话\s*$/.test(l) ? i : -1)).filter((i) => i !== -1);
   assert.equal(heads.length, 1, `会审页须恰好一个可见的「### 续接上一轮的会话」节（实际 ${heads.length} 个）`);
@@ -1375,13 +1378,15 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
   // 读者经 `wao manual consult "续接上一轮的会话"` 拿到的是解析器在原页上切出的节：它必须唯一
   // 命中，且切片里含这两行可见清单（注释掉的标题会让解析器提前断节，这里一并抓住）。
   const page = findManualPage(readManualIndex({ packageRoot: ROOT }), "consult");
-  const returned = (() => {
-    const s = resolveManualSection(page, "续接上一轮的会话");
-    return page.text.slice(s.startOffset, s.endOffset);
-  })();
+  // 按位置对账：可见清单行在原文里的行号必须落在解析器返回节的行范围内（同文本副本不算）。
+  const sec = resolveManualSection(page, "续接上一轮的会话");
+  const lineOf = (offset) => page.text.slice(0, offset).split("\n").length - 1;
+  const [fromLine, toLine] = [lineOf(sec.startOffset), lineOf(sec.endOffset)]; // page.text 即整份文件
   for (const prefix of ["- 走新会话路径的原因：", "- 没有可报告的会话关系："]) {
-    const line = lines.find((l) => l.startsWith(prefix));
-    assert.ok(returned.split("\n").includes(line), `wao manual 查「续接上一轮的会话」返回的节里缺「${prefix}」那一行`);
+    const at = lines.findIndex((l) => l.startsWith(prefix));
+    const rawNo = visibleLineNos[headAt + 1 + at];
+    assert.ok(rawNo >= fromLine && rawNo < toLine,
+      `wao manual 查「续接上一轮的会话」返回的节（第 ${fromLine + 1}–${toLine} 行）不含可见的「${prefix}」那一行（在第 ${rawNo + 1} 行）`);
   }
 });
 
