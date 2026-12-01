@@ -12,10 +12,10 @@ read_when: 多席只读会审、会审席位记录、审计席测试协议
 | 召集一场只读会审 | `wao consult run brief.md --seats a,b`（MCP `run_consult` 创建） | 场景 4d「怎么发起」 |
 | 审查要机读结论 | `--fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`，任务书第一题写 `Q1:` | 「结论字段」 |
 | 预算到期，席位还在跑 | `wao consult wait <consultId> --until-settled` | 「等待」 |
-| 读某席原文 | `wao consult show <consultId> --out-dir DIR`（MCP 按席分页） | 「怎么发起」「MCP `run_consult`」 |
+| 读某席原文 | `wao consult show <consultId> --seat <agentId>`（MCP 按席分页） | 「怎么发起」「MCP `run_consult`」 |
 | 下一轮接着审 | `--follows <consultId>`；回执里的 `resumeOff` 怎么处理 | 「续接上一轮的会话」 |
 | 席位要跑派发族测试 | 任务书写明 `WAO_ALLOW_NESTED_DISPATCH=1` 的具体命令 | 场景 4e |
-| 登记会审记录 | `wao stage 2`（或 `4`）加 `--panel-seats …` 或 `--panel-skip-reason …` | 「三席会审记录」 |
+| 登记会审记录 | `wao stage 2 --task "<任务>" --panel-seats a,b`（交付验收用 `4`；不组席用 `--panel-skip-reason`） | 「三席会审记录」 |
 
 ## 场景 4d：多席只读会审（wao consult，决定 0039）
 
@@ -67,7 +67,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 等待
 
-等待预算 `--wait-timeout` 默认 600000ms（范围 180000..600000，consult 自己的等待域）。预算到期只是不再等，席位照跑——`budgetExpired` 或空回执**不等于零输出**。扇出一完成，`consult run` 就在 stderr 报出 `consultId` 与各席 runId，以及带本次 `--cwd` / `--run-dir` 的查询命令，照抄即可。
+等待预算 `--wait-timeout` 默认 600000ms（范围 180000..600000，consult 自己的等待域）。预算到期只是不再等，席位照跑——`budgetExpired` 或空回执**不等于零输出**。扇出一完成，`consult run` 就在 stderr 报出 `consultId` 与各席 runId，以及可照抄的查询命令（调用时显式给过的 `--cwd` / `--run-dir` 会带进去）。
 
 - `consult wait <consultId>`：接着等，各席到终态或窗口到期即返回（缺省 270000ms），可反复调用。
 - `consult wait <consultId> --until-settled`：等到每个已派发席位的 run 收口，收口判定同 `runs wait --until-settled`（见 `wao manual supervise "等待到收口"`）。按组记录顺序**逐席串行**：前一席收口才查下一席，任一席未收口（证明成立、报警、冲突、不可信或中断）就点名该席与 runId 并退出，后面的不再查。退出码：0 全部收口、3 事实无法收口、4 副本冲突、5 `runner_unproven`、130 中断；会审等待没有定时叫醒与 attention，没有退出 6。没有 runId 的席位（派发未成立）不等，所以全组都没派发也可能返回 0——仍要看席位结果。
@@ -77,7 +77,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 席位合同与只读
 
-每席 prompt 尾部始终带**席位级固定会审合同**（禁实现、禁派发）；控制面另注入只读执行合同（文件边界由它管）。**只读违规自动判 FAIL**：只读观察在席位隔离树内看到写入，该席意见即判 FAIL，不改写 run 的自然终态。看它要用 `consult show --format json` 的 `seats[].readOnlyViolation`（由转录重算）或 MCP 回执；组记录文件与默认文本输出都不显示。系统临时目录里的实验文件不算；未上报的写入（如 shell 重定向）不计数。隔离兜住的是默认工作目录，显式写源仓路径挡不挡得住取决于车道的写入限制。
+每席 prompt 尾部始终带**席位级固定会审合同**（禁实现、禁派发）；控制面另注入只读执行合同（文件边界由它管）。**只读违规自动判 FAIL**：只读观察在席位隔离树内看到写入，该席意见即判 FAIL，不改写 run 的自然终态。看它要用 `consult show <consultId> --format json` 的 `seats[].readOnlyViolation`（由转录重算）或 MCP 回执；组记录文件与默认文本输出都不显示。系统临时目录里的实验文件不算；未上报的写入（如 shell 重定向）不计数。隔离兜住的是默认工作目录，显式写源仓路径挡不挡得住取决于车道的写入限制。
 
 ### 续接上一轮的会话
 
@@ -88,17 +88,19 @@ npm run cli -- consult show <consultId> --out-dir final/
 - 走新会话路径的原因：`fresh_requested`、`no_parent_round`、`parent_not_completed`、`parent_stop_unverified`、`parent_not_last_round`、`parent_missing_target_sha`、`parent_has_no_provider_session`、`backend_unsupported`、`claude_token_mode_off`、`session_unaddressable`、`slot_unusable`、`generation_retired`、`identity_unresolved`、`workspace_unresolved`、`frozen_head_unavailable`、`clone_unusable`
 - 没有可报告的会话关系：`busy`、`parent_superseded`、`resume_uncertain`、`dispatch_failed`、`resume_awaiting_confirmation`、`resume_rejected`、`resume_unconfirmed`
 
-走新会话路径时，该席是否真的启动了，看转录里有没有它绑定的 `session.created`。几个需要说明的：`fresh_requested` 来自 `--fresh` / `fresh:true`；`no_parent_round` 是没给 follows，或该席不在那场记录里；`parent_not_last_round` 是槽里没有这个父轮的认领证据；`claude_token_mode_off` 是 claude-code 没有长期令牌；`slot_unusable` 是槽记录损坏或克隆被动过，弃档换代；`generation_retired` 是这一代已回收；`clone_unusable` 是克隆证明或更新失败，原目录保留、新路径新开，组记录另写 `cloneUpdateReason`。
+走新会话路径时，该席是否真的启动了，看转录里有没有它绑定的 `session.created`。几个需要说明的：`fresh_requested` 来自 `--fresh` / `fresh:true`；`no_parent_round` 是没给 follows，或该席不在那场记录里；`parent_not_last_round` 是槽里没有这个父轮的认领证据；`claude_token_mode_off` 是 claude-code 没有长期令牌；`slot_unusable` 是槽记录损坏或克隆被动过，弃档换代；`generation_retired` 是这一代已回收；`clone_unusable` 是谱系克隆证明、更新或首次建立失败：原目录保留，换代成功就在新路径新开（组记录另写 `cloneUpdateReason`），首次建不出则退回普通只读派发。
 
-各原因怎么处理（具体原因看 CLI `consult show --format json` 的 `seats[].routeReason`，组记录里也有，MCP 回执不带）：
+各原因怎么处理（不派发三种的细因看 CLI `consult show <consultId> --format json` 的 `seats[].routeReason`，组记录里也有，MCP 回执不带）：
 
-- `busy`（**不派发**）：父轮或它的另一个跟随者已认领、还没收口（含已认领但转录还没出现），等它收口再发。
+- `busy`（**不派发**）：父轮或它的另一个跟随者已认领、还没收口（含已认领但转录还没出现）。忙的是父轮就等它收口再照原 `follows` 重发；忙的是另一个跟随者，等它结束后改 follows 那一场（照原 `follows` 重发会得到 `parent_superseded`）。
 - `parent_superseded`（**不派发**）：父轮已被后一轮认领（即使那一代已回收退役），改 follows 那一轮。
-- `resume_uncertain`（**不派发**）：归属或写入拿不准。槽读不出（权限等 I/O 错，`slot_io_error`）、run-dir 下 `.consult-lineage`、`clones` 或克隆目录是链接（`clone_root_link`）这两种，`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
+- `resume_uncertain`（**不派发**）：归属或写入拿不准。存储、锁、写入与路径类细因（如槽读不出的 `slot_io_error`、`slot_store_unavailable`、`slot_lock_failed`、`slot_write_uncertain`，以及 run-dir 下 `.consult-lineage`、`clones` 或克隆目录是链接的 `clone_root_link`）`--fresh` 也绕不过，先修存储或路径；旧式 `session.created` 有两个以上不同会话 id（视为绑定损坏）时，Lead 确认可弃用原谱系，再用 `--fresh` 重发。只重发受影响的席位，别整组重发。
 - 不派发三种的 `runState` 是 `not_dispatched`，WAO 不自动重发。
 - `dispatch_failed`：派发没成，重读也保留。
 - `resume_awaiting_confirmation`：已派发续接，后端还没确认；`consult show` 再读会更新。
-- `resume_rejected`（后端拒绝或失败、没有确认）/ `resume_unconfirmed`（结束了但证明不了接回，含绑定损坏、会话 id 不一致）：本轮结果照样可读，只是不能算续接成功；要重开就用 `--fresh` 重发本轮。
+- `resume_rejected`：后端拒绝或失败、没有确认续接；本轮结果可读，但不算续接成功。
+- `resume_unconfirmed`：续接是否成功未获证明（含绑定损坏、会话 id 不一致、转录读不出），该席可能还在跑。先看它的 `runState`：仍在跑就继续观察；`missing`（转录读不到）先排查转录；转录可读就照常用本轮结果。
+- 这两种要重开，只对受影响的席位加 `--fresh` 重发。
 
 `--fresh` / `fresh:true` 对每席开新支，之后 follows 这场的下一轮接这条新支。`providerSessionRelation` 取 `resumed_own` / `fresh` / `unknown`（判定见架构 §4.10）；`sessionIndependence` 只在每席都按新会话模式启动时写"全部已按新会话模式启动"，否则如实说明。降级席位（后端不支持、令牌缺失等）走普通只读派发，不带复用信封，也不捡回席位自己的 `lead_workspace` 策略。转录绑定了会审谱系的席位，`runs resume` 不重放（恢复身份证明不了），要重开就重发这一轮。
 
@@ -152,7 +154,7 @@ npm run cli -- wao stage --cwd <目标项目>
 
 `run_consult` 与 CLI consult 同一 service（语义见场景 4d），三种用法：
 
-- **创建** `{expectedWorkspaceRoot, brief, seats, perspectives?, fields?, reviewedRunId?, follows?, fresh?, waitMs?}`：`expectedWorkspaceRoot` 必填，是目标项目的 Git 工作树顶层（席位在各自的隔离树里执行）；`brief` 是内联文本（编号问题 Q1..Qn + 输出格式契约），MCP 面不接受文件路径；`perspectives` 同理内联（每席 `{agentId, text}`，只写"答题姿势"，不列期望结论）。服务端有界等待 `waitMs`（区间与缺省见生成层；`0` 合法 = 扇出后立即取观察快照）；到期是观察截止（席位照跑、状态如实 running、`budgetExpired:true`），永不杀进程、永不重发。返回机械回执 `view:"receipt"`：每席 `{runId, runState, formatState, chars, pages, textFinal, dispatchError?}`，零正文、零摘要、零预览（视角全文与组记录在 `recordPath`）；回执帽 8KiB。任一席 malformed（纯散文即 `formatState:unstructured`）、缺席、派发失败或到期，都组装降级视图（部分成功），不中断其余席位。按席嵌套字段与三块砖（如 `bricks.runtimeFacts`）的完整形状，生成层只展开到类型，以 `src/mcp/server.js` 的 run_consult 输出 schema 为准。
+- **创建** `{expectedWorkspaceRoot, brief, seats, perspectives?, fields?, reviewedRunId?, follows?, fresh?, waitMs?}`：`expectedWorkspaceRoot` 必填，是目标项目的 Git 工作树顶层（席位在各自的隔离树里执行）；`brief` 是内联文本（编号问题 Q1..Qn + 输出格式契约），MCP 面不接受文件路径；`perspectives` 同理内联（每席 `{agentId, text}`，只写"答题姿势"，不列期望结论）。服务端有界等待 `waitMs`（区间与缺省见生成层；`0` 合法 = 扇出后立即取观察快照）；到期是观察截止（席位照跑、状态如实 running、`budgetExpired:true`），永不杀进程、永不重发。返回机械回执 `view:"receipt"`：每席 `{runId, runState, formatState, chars, pages, textFinal, dispatchError?}`，零正文、零摘要、零预览（视角全文与组记录在 `recordPath`）；回执以 8 KiB 为目标（降级与例外见「名字与车道规则」）。任一席 malformed（纯散文即 `formatState:unstructured`）、缺席、派发失败或到期，都组装降级视图（部分成功），不中断其余席位。按席嵌套字段与三块砖（如 `bricks.runtimeFacts`）的完整形状，生成层只展开到类型，以 `src/mcp/server.js` 的 run_consult 输出 schema 为准。
 - **读取** `{consultId}`：从该项目的组记录（与 CLI `--cwd <工作区>` 同一落点；扇出后即可读）重渲染同一回执形状，零派发、不碰派发通道；runState / formatState 按当前转录重导出。
 - **按席分页** `{consultId, seat, page?}`：返回该席最终正文的一页（`view:"seatPage"`，`page` 默认 1）。每页整个响应 ≤12KiB（序列化 UTF-8 字节，含外壳与转义）；优先在行边界切页，单行超帽按码点硬切（不拆代理对）；各页按序拼接逐字节等于该席最终正文；每页带全文 `textSha256` 版本锚——跨页不一致说明正文在读取间隙变了，从第 1 页重读，不跨版本拼接；`textFinal:false`（非终态席）时分页边界会漂移。
 

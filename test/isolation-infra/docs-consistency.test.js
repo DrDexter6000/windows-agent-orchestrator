@@ -825,32 +825,45 @@ test("tier-1 大文档保持在 byte cap 内（使用手册改按每节预算，
   }
 });
 
-// docs/ssot.md §2 第 5 条：使用手册按"查一次读多少"控制——每节自身正文（到它第一个
-// 子节为止）不超过预算，超了拆子节。下面具名列出的是还没拆的旧节，各页批次拆完就删
-// 掉那一行；列表只减不增：列着的节已在预算内也会红，提醒把它从列表里删掉。
+// docs/ssot.md §2 第 5 条：使用手册每节自身正文（从标题到它第一个可定位子节，按 LF
+// 计 UTF-8 字节）与页首（页标题到第一个 ##）都在预算内，超了拆子节。还没拆的旧节
+// 具名列为过渡例外，值是纳入时的字节数：只减不增——超过这个数、名字对不上唯一一节、
+// 或已经回到预算内，都会红（后者提醒把它从表里删掉）。
 const MANUAL_SECTION_BUDGET = 6144;
-const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze([
-  "delivery | MCP `run_delivery_repackage`（model-free 重打包）",
-  "dispatch | MCP `run_dispatch`（受监督的后台派发）",
-  "host | 项目级 Workspace Activation（`mcp bind`，可选）",
-  "supervise | MCP 等待（`run_await_result`）",
-]);
+const MANUAL_SECTIONS_OVER_BUDGET = Object.freeze({
+  "delivery | MCP `run_delivery_repackage`（model-free 重打包）": 6231,
+  "dispatch | MCP `run_dispatch`（受监督的后台派发）": 10614,
+  "host | 项目级 Workspace Activation（`mcp bind`，可选）": 10677,
+  "supervise | MCP 等待（`run_await_result`）": 8206,
+});
 
-test("使用手册每节自身正文在预算内（ssot §2 第 5 条；超了拆子节，不压措辞）", () => {
-  const index = readManualIndex({ packageRoot: ROOT });
-  const over = [];
-  for (const page of index.pages) {
+/** 手册每个可计量单元（页首 + 每节自身正文）的名字与 LF 字节数。 */
+function manualBudgetUnits() {
+  const lfBytes = (s) => Buffer.byteLength(s.replace(/\r\n/g, "\n"), "utf8");
+  const units = [];
+  for (const page of readManualIndex({ packageRoot: ROOT }).pages) {
+    const first = page.sections[0];
+    units.push({ name: `${page.name} | (页首)`, bytes: lfBytes(page.text.slice(page.titleStart, first ? first.startOffset : page.text.length)) });
     page.sections.forEach((s, i) => {
       const next = page.sections[i + 1];
       const ownEnd = next && next.level > s.level ? next.startOffset : s.endOffset;
-      const bytes = Buffer.byteLength(page.text.slice(s.startOffset, ownEnd), "utf8");
-      if (bytes > MANUAL_SECTION_BUDGET) over.push(`${page.name} | ${s.heading}`);
+      units.push({ name: `${page.name} | ${s.heading}`, bytes: lfBytes(page.text.slice(s.startOffset, ownEnd)) });
     });
   }
-  const unlisted = over.filter((name) => !MANUAL_SECTIONS_OVER_BUDGET.includes(name));
-  assert.deepEqual(unlisted, [], `这些节自身正文超过 ${MANUAL_SECTION_BUDGET} B：拆成子节（###），别压措辞`);
-  const stale = MANUAL_SECTIONS_OVER_BUDGET.filter((name) => !over.includes(name));
-  assert.deepEqual(stale, [], "这些节已在预算内（或改了名），从 MANUAL_SECTIONS_OVER_BUDGET 里删掉");
+  return units;
+}
+
+test("使用手册每节自身正文与页首在预算内（ssot §2 第 5 条；超了拆子节，不压措辞）", () => {
+  const units = manualBudgetUnits();
+  for (const [name, cap] of Object.entries(MANUAL_SECTIONS_OVER_BUDGET)) {
+    const hits = units.filter((u) => u.name === name);
+    assert.equal(hits.length, 1, `过渡例外「${name}」须恰好对上一节（实际 ${hits.length} 节）`);
+    assert.ok(hits[0].bytes > MANUAL_SECTION_BUDGET, `「${name}」已在预算内，从 MANUAL_SECTIONS_OVER_BUDGET 里删掉`);
+    assert.ok(hits[0].bytes <= cap, `「${name}」${hits[0].bytes} B，超过纳入时的 ${cap} B：过渡例外只减不增，拆子节`);
+  }
+  const over = units.filter((u) => u.bytes > MANUAL_SECTION_BUDGET && !(u.name in MANUAL_SECTIONS_OVER_BUDGET))
+    .map((u) => `${u.name}（${u.bytes} B）`);
+  assert.deepEqual(over, [], `这些单元超过 ${MANUAL_SECTION_BUDGET} B：拆成子节（###）或同级节，别压措辞`);
 });
 
 test("使用手册地图列出 docs/usage/ 下的每一页，列出的页都存在，每页结构合格并指回地图", () => {
@@ -1313,10 +1326,16 @@ test("M11-2C-09: SKILL/PRD 保持 Advisor/Auditor conditional（非默认流水�
 test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会审页是原因与处置的家）", async () => {
   const { CONSULT_NEW_SESSION_REASONS, CONSULT_NO_SESSION_REASONS } =
     await import("../../src/application/consultLineage.js");
-  const lines = read("docs/usage/consult.md").split("\n");
+  const page = findManualPage(readManualIndex({ packageRoot: ROOT }), "consult");
+  const section = resolveManualSection(page, "续接上一轮的会话");
+  // 只认读者看得见的正文：去掉围栏代码块与 HTML 注释后再找清单行。
+  const visible = page.text.slice(section.startOffset, section.endOffset)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+  const lines = visible.split("\n");
   const codesOf = (prefix) => {
     const matches = lines.filter((l) => l.startsWith(prefix));
-    assert.equal(matches.length, 1, `会审页须有唯一一行以「${prefix}」开头的原因清单`);
+    assert.equal(matches.length, 1, `会审页「续接上一轮的会话」节须有唯一一行以「${prefix}」开头的原因清单（不在围栏或注释里）`);
     // 清单行只放原因码（反引号整码，顿号分隔），释义写在清单下面——先校验整行形状，再比数组。
     const body = matches[0].slice(prefix.length).trim();
     assert.match(body, /^`[a-z]+(?:_[a-z]+)*`(?:、`[a-z]+(?:_[a-z]+)*`)*$/,
