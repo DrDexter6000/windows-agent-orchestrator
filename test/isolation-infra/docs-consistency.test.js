@@ -820,7 +820,7 @@ test("tier-1 四大文档保持在 byte cap 内（usage.md 帽盖整本手册）
     // 架构 132700 → 136000，整本手册 226200 → 231900。
     "docs/02-architecture.md": 128000, // 2026-12-01 第 166 批瘦身后调低（原 136000，当时约 124.7 KB；留约 2.6% 余量）
     "docs/roadmap.md": 3000,          // 精简为里程碑表后 1835；全文快照在 docs/archive/roadmap-2026-10-14.md
-    "docs/usage.md": 235500,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-12-01 Owner 批准临时抬到 235500（第 169 批把认证 runbook 的派发规则搬回派发页，runbook 减 14.7 KB），文档重审 D3 落地时降回 231900 以下
+    "docs/usage.md": 231900,          // 整本手册（地图加 docs/usage/ 全部页）的合计；2026-12-01 第 169 批临时抬到 235500，第 170 批（会审页重写）降回
     "docs/troubleshooting.md": 56300, // 125b 瘦身至 55201 B（删重复、契约段收指针），上限留约 2%
   };
   for (const [rel, cap] of Object.entries(caps)) {
@@ -1285,6 +1285,23 @@ test("M11-2C-09: SKILL/PRD 保持 Advisor/Auditor conditional（非默认流水�
     assert.ok(/Advisor.*Auditor.*conditional|Advisor.*conditional|Auditor.*conditional|Advisor\/Auditor.*按需|Advisor\/Auditor.*低信心|conditional.*Advisor|可选.*Advisor/i.test(text),
       `${name} 保持 Advisor/Auditor 为 conditional/按需，非默认流水线`);
   }
+});
+
+test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会审页是原因与处置的家）", async () => {
+  const { CONSULT_NEW_SESSION_REASONS, CONSULT_NO_SESSION_REASONS } =
+    await import("../../src/application/consultLineage.js");
+  const lines = read("docs/usage/consult.md").split("\n");
+  const codesOf = (prefix) => {
+    const matches = lines.filter((l) => l.startsWith(prefix));
+    assert.equal(matches.length, 1, `会审页须有唯一一行以「${prefix}」开头的原因清单`);
+    // 清单项是行内出现的反引号整码（去掉括注里的 CLI/MCP 写法与字段名）。
+    return [...matches[0].matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1])
+      .filter((code) => code !== "follows");
+  };
+  assert.deepEqual(codesOf("- 已按新会话模式启动："), [...CONSULT_NEW_SESSION_REASONS],
+    "「已按新会话模式启动」一行须与 CONSULT_NEW_SESSION_REASONS 逐项一致（多列、漏列、顺序都算）");
+  assert.deepEqual(codesOf("- 没有可报告的会话关系："), [...CONSULT_NO_SESSION_REASONS],
+    "「没有可报告的会话关系」一行须与 CONSULT_NO_SESSION_REASONS 逐项一致");
 });
 
 test("Advisor/Auditor failure remains Lead-governed and may fall back to another lane", () => {
