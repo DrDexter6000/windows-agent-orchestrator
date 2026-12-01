@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-09-21
+superseded-by: 0034（部分：治理面授权边界）
 author: Lead（终裁；依 SKILL「意见不替代 Lead 裁定」与 `config/roles/auditor.md`:18/25）
 review: stage-4 会审 auditor `run_20260921011432958odljza` **FAIL**（2 高 / 4 中 / 1 低）、
         窄复核 `run_202609210137593766im0ix` / `run_202609210153018342jphsp` /

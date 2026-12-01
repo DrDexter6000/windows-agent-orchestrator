@@ -15,8 +15,8 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 | 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`，同样要非空的 `--reason-file`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`（持久 Lead 决策）」 |
 | 工件真有缺陷、交付还没接受，让 worker 修 | `wao runs continue <runId> --prompt-file F`（MCP `run_continue`；只对终态、可续、未接受的交付；已接受的另开运行） | `wao manual dispatch "MCP run_continue（Lead 授权修正续跑）"` |
 | 验证因环境或工具失败、工件没变 | `wao runs delivery reverify <runId> --reason <tooling_invalid / environment_contaminated / dependency_setup_missing>` | 「MCP `run_delivery_reverify`（未变工件重验证）」 |
-| 验证失败是 Lead 侧规格或环境错、工件不用改，想采纳 | 归因 → Lead 修规格或环境 → 集成后对**集成出的最终提交**跑 `wao runs verify-commit --commit <该提交>` 终验，并经独立审计 | 「验证失败采纳协议」 |
-| `run_delivery` 报出可恢复的候选（`candidateKind`，如打包时越界 `disallowed_path`；runner 崩溃后运行可能仍显示 running、候选是 `process_missing`，重打包会先把它结算为 failed，不必先等终态或跑 `runs settle`） | `wao runs delivery repackage <runId> --allowed-path P …`；写到隔离工作区外（`workdir_escape`）要重新派发，其他打包失败先诊断 | 「MCP `run_delivery_repackage`（model-free 重打包）」 |
+| 验证失败是 Lead 侧规格或环境错、工件不用改，想采纳 | 归因 → Lead 修规格或环境 → 集成后对**集成出的最终提交**跑 `wao runs verify-commit <runId> --commit <该提交> --commands-file F` 终验，并经独立审计 | 「验证失败采纳协议」 |
+| `run_delivery` 报出可恢复的候选（`candidateKind`，如打包越界 `disallowed_path` 投影出的 `disallowed_scope`；runner 崩溃后运行可能仍显示 running、候选是 `process_missing`，重打包会先把它结算为 failed，不必先等终态或跑 `runs settle`） | `wao runs delivery repackage <runId> --allowed-path P …`；写到隔离工作区外（`workdir_escape`）要重新派发，其他打包失败先诊断 | 「MCP `run_delivery_repackage`（model-free 重打包）」 |
 | 不知道该用哪个工具 | 按失败形状查表 | `docs/troubleshooting.md`「delivery 失败模式 → 正确工具」 |
 
 ## 场景 4b：delivery 模式（foreground run + 原子交付 commit）
@@ -43,7 +43,7 @@ Spec 文件是内层 delivery 对象，不是 MCP `run_dispatch` 参数那一层
 
 交付规格凡允许 worker 新增、移动或删除 `*.test.js` 文件，必须同时把 `test/manifest.json` 纳入 `allowedPaths`，并在任务书要求同步登记。否则交付提交独立过 canonical 验证必失败（manifest 漂移 = INVALID ENVIRONMENT），只能 Lead 事后补登记。
 
-**任务书纪律**（Lead 写交付任务书时）：prompt 只含 bounded 任务与许可路径、读写/环境约束、必须的验收命令或可观察结果、期望的最终回复形状；不给 roadmap 或其他 worker 的上下文；授权确切路径并要求一条独立验证命令；不要求 worker commit 或产出提交哈希（WAO 拥有交付提交），改要 changed paths/tests/risks。验证命令不必重抄：WAO 会附在任务正文末尾（[架构](../02-architecture.md) §4.6）。
+**任务书纪律**（Lead 写交付任务书时）：prompt 只含 bounded 任务与许可路径、读写/环境约束、必须的验收命令或可观察结果、期望的最终回复形状；不给 roadmap 或其他 worker 的上下文；授权确切路径并要求至少一条独立验证命令（WAO 仓自己的交付怎么列见 `docs/testing.md`）；不要求 worker commit 或产出提交哈希（WAO 拥有交付提交），改要 changed paths/tests/risks。验证命令不必重抄：WAO 会附在任务正文末尾（[架构](../02-architecture.md) §4.6）。
 
 CLI 的 run 用法可用 `npm run cli -- run --help` 查看。
 
@@ -173,7 +173,7 @@ npm run cli -- runs delivery review <runId> --all --since-parent   # 续修子�
 - 原 vs effective verification：原始终态 verification 保留不改写，第二条链也不改写第一条链的事实；`run_delivery` 投影同时给出 `originalVerificationStatus`（durable 原始 outcome）与 `effectiveVerificationStatus`（最新一条 reverify 链的结果，含 `reverify: {status, reason}` 链事实）。消费方一律以最新一条链为准：只有最新链完整（requested + outcome）时 effective 才取其结果，非完整链（none/pending/malformed）不改变 effective 状态（fail-closed）。有 reverify 链时，决定门禁取"决定之前最近一条完整链"的结果作支撑，accept 须 passed；决定之后追加的请求不能事后给决定撑腰。
 - 安全输出：不返回 commands/worktree 路径/stderr/reason/env/raw events（字段形状与闭集见生成层；settled 输出含本次收敛的 `attempt`）。
 
-Lead 仍须在 decision 前完整 review（`run_delivery_review`）并独立决定；reverify passed 不构成 acceptance，reverify failed 也不自动 reject。失败返回固定 `run_delivery_reverify failed`，无 partial structured output、路径或 secret 泄漏。
+Lead 仍须在 decision 前完整 review（`run_delivery_review`）。失败返回固定 `run_delivery_reverify failed`，无 partial structured output、路径或 secret 泄漏。
 
 规格错误不适用 reverify：`command_failed` 虽在 eligible 闭集内，但 reverify 会逐字节重跑原始断言——若失败成因是任务书/规格本身写错（如引用了不存在的测试路径），重跑只会原样再红一次；重验机会至多两次（每条链一条 durable outcome），错走这一步会烧掉机器杠杆。派发受理后立即看 `run_dispatch`/`run_continue` 回执里的 `contractAdvisories`（引用路径等提醒当场给出），需要就停掉重派；要**派发前**预检，用 `run_dispatch_contract_check`（只预检不派发）。验证失败时先归因——规格错误走"验证失败采纳协议"（见下），不要碰 reverify。
 

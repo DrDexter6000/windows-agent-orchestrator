@@ -7,7 +7,7 @@
 |---|---|
 | [安装与配置](usage/install.md) | 部署参考：Node v22 约束与切换、可选 runtime 安装、凭据 env 判读、全局 `wao` 安装根、`config/default.json`；从零到可用的步骤在 AGENT_ONBOARDING.md |
 | [车道配置与维护](usage/lanes.md) | 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 车道的 serve、认证入口 |
-| [接入宿主与绑定项目](usage/host.md) | 把 MCP 服务注册进表内七类宿主（宿主表见该页），绑定项目 |
+| [接入宿主与绑定项目](usage/host.md) | 把 MCP 服务注册进表内七类宿主（宿主表见该页），绑定项目；向 WAO 报缺陷（反馈收件箱） |
 | [派发](usage/dispatch.md) | 派出一个 worker：前台或后台、并行、工作树隔离、重试与恢复、续跑、纠正 |
 | [监督](usage/supervise.md) | run 在跑时：等待、看状态和活动、停止 |
 | [取结果与查历史](usage/results.md) | 取回答、诊断、脚本消费 JSON、列出与统计 run |
@@ -21,7 +21,7 @@
 
 ## MCP 工具名 ↔ CLI 命令速查
 
-MCP 工具面（ADR-0021 冻结）与 CLI 子命令名**不一一对应**——本表按用途映射，非改名（名字两侧均不动）；本表由 docs-consistency 守卫绑定断言（表内名字漂移即红）。
+MCP 工具面（ADR-0021 冻结）与 CLI 子命令名**不一一对应**——本表按用途映射常用的工具，非改名（名字两侧均不动），全集见 `docs/surface/mcp-tools.md`；本表由 docs-consistency 守卫绑定断言（表内名字漂移即红）。
 
 | 用途 | MCP 工具 | CLI 等价 | 差异注 |
 |---|---|---|---|

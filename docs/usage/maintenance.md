@@ -53,7 +53,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 派发 advisory 弹行，或 `npm run hygiene` 的 W4/W5 变红时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3，决定 0085），本节清退的是残留树与分支。
 
-每批收尾三步：合入 → 有交付的每一轮都记裁决（被新派修正轮取代的前几轮也要；续修谱系只裁决最终候选；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
+每批收尾三步：合入 → 有交付的每一轮都记裁决（另派新运行修正时，被取代的前几轮也要记；续修谱系只裁决最终候选，祖先自动算被取代，见 delivery 页「验证失败采纳协议」节；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
 
 四步：
 
@@ -92,8 +92,8 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 - `status` 打印 pid、端口、启动时间、协议、build 与健康，不打印码与令牌。`stop` 请实例自己退出，10 秒没退出就如实报错，不强杀、不删记录。`restart` 确认旧实例退出后才拉起。实例运行的代码与当前不同时，`wao dashboard` 提示 restart。
 - 状态放在 `%LOCALAPPDATA%\wao\dashboard\` 下每个运行目录一个子目录，目录只许当前用户访问，核对不过就拒绝使用。
 - 已接受的瞬时本机暴露：一次性码会出现在 `rundll32` 打开器的命令行和浏览器的这一条历史里。同一 Windows 账户下的程序不防。
-- 145b 之前用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
-- `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役（第 145a 批）：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
+- 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
+- `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
 看板三页：Overview、Workers、Attention，中英文。Workers 的侧栏有 Activity、Deliverable、Brief 三个页签，Activity 经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询（决定 0132）。页面经 `/api/session` 兑换启动码，此外只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
 

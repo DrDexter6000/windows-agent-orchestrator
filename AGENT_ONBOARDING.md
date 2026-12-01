@@ -97,7 +97,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   npm ci
   npm run cli -- wao doctor --cwd <目标项目>
   ```
-  检出有未提交改动时 `install.ps1` 直接拒绝——先自行 commit / stash / discard 再跑。
+  检出有未提交改动时 `install.ps1` 直接拒绝——先自行 commit / stash / discard 再跑。从仍带 `daemon` 的版本（v0.12.0 及以前）升级时，先用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`——新版本里 `wao daemon` 已按未知命令报错。
 - **升级（tag 检出，detached HEAD）**：`install.ps1` 对 tag 快照跳过 pull（无 ff 可拉），换 ref 要手工 checkout：
   ```powershell
   git fetch --tags
@@ -132,8 +132,10 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 先分清两份文件的作用域，不要混淆：
 
-- **`config/lanes.json`（入库、git 跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring` 与认证档位 `certification.profile`。升级型号、换 effort、改默认参数只改这里，你不需要编辑它。
-- **`config/agents.json`（你的机器差异，gitignored 不入库）**：`laneOverrides`（键=车道 id，值=这台机器的差异，`{}` 即启用）与 `agents`（自包含试验条目，永不与车道表合并）。本机值只写在这份文件里，字段说明见 `docs/usage/lanes.md`「本机值（覆盖里写什么）」。
+- **`config/lanes.json`（入库、git 跟踪、无密钥）**：每条车道的仓库事实，你不需要编辑它。
+- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只放这台机器的差异，`laneOverrides` 里写 `{}` 即启用一条车道。
+
+两份文件各写什么、覆盖怎么合并，见 `docs/usage/lanes.md`「registry 配置详解」。
 
 **一个 runtime 就够用 WAO**（推荐保留两条不同族系的车道，会审才配得齐）。按你手上有的认证选一条：
 
@@ -143,7 +145,9 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | codex | sol / astra | `codex login` |
 | claude-code + 官方 Claude OAuth | opus / fable / sonnet | `claude login`（原生 OAuth）；fable 需 CLI 2.1.321+ |
 | Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
-| DeepSeek key | deepseek-pro / deepseek-flash | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
+| DeepSeek key | deepseek-flash / deepseek-pro | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
+
+选之前看一眼 `wao lanes`：挂着暂停说明（`dispatchHold`）的车道是 Owner 暂停派发的，先别选。
 
 > **自动化（推荐）**：`npm run cli -- wao onboarding --agent <车道 id> --apply` 生成/更新 `config/agents.json`（新格式两块）并打印 host-neutral MCP 片段。它只写本机核实过的值：
 > - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
@@ -158,7 +162,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 > 接入新模型 / 新运行时（改 model 字段 vs 换 backend 的分叉）见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 
-> **升级已有安装**：拉取新代码**之前**，`install.ps1` 会先查本安装目录下仍在运行的 WAO 进程（MCP 服务、后台 runner，以及旧安装里仍在跑的 daemon/supervisor）——有就停下、不拉取；查完才 `git pull --ff-only`，拉取后自动预览并迁移 `config/agents.json`（预览被拒只打印拒绝的车道 id 与键名，安装不失败）。手动重跑：`node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply`。从仍带 `daemon` 的版本（v0.12.0 及以前）升级时，先用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`（停 daemon 本体）——新版本里 `wao daemon` 已按未知命令报错。
+> **升级已有安装**：步骤见 §4a「升级与回滚」。`install.ps1` 拉取后自动预览并迁移 `config/agents.json`；预览被拒只打印拒绝的车道 id 与键名，安装不失败。
 
 ### 4d. 自检 registry 与环境（必做）
 

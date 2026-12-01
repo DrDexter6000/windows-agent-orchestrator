@@ -130,7 +130,7 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 
 > **触发词**：`harness 版本巡检` / `backend 对账`（=`backend 版本对账`）——任一说法均指本节流程；旧名「上游原语复核循环」是历史别名（冻结事故档等旧引用可溯）。本节是原语表守卫失败文案承诺的"节内规程"：守卫只证表行/锚点/日期的机械一致，**不证调研或实测发生过**；守卫绿 ≠ 规程不过时，脱节即改本节。全流程叙事与证据见 `docs/incidents/2026-09-30-kimi-web-wiring.md`。
 
-**流程（六步，一屏）**：① **触发**（任一即起：期限守卫红（30 天）；事件触发——harness 升级 / WAO 适配层改动 / 新 harness 入册，角色分工见「认证更新的触发器与执行人」节；Owner 指令。事件触发的当场刷新顺带重置期限钟，基线日=最近复核日）。守卫红后先读本表表头的基线日与期限，**先别急着升级**。→ ② **盘点**：`npm run harness-inventory`（读 live 注册表，按实际目标去重出"本地 × 官方最新"对照表；单目标补探 `node scripts/wao-node.cjs scripts/reliability/runtime-identity-cli.mjs --backend <name> --registry <file>`，探配置目标必带 `--registry`，多部署逐目标各调一次，勿以单次调用代表全部目标）。→ ③ **差异与建议（用到才升）**：对 behind 行读官方更新说明按影响面归类（原语面 / 行为 / 安全 / 与 WAO 无关），**带着缺项清单读**——最新版补上本表"未测"格或"上游无原语"结论是升级的正面论据。**追最新版是自选的成本——锁版本、用到才升、升了才认证**：升级建议默认**暂缓**，仅当 ①安全修复、②修复 WAO 正受影响的问题或提供台账里等着的能力、③本地版本已不能用或即将失效（上游下线、认证接口变更）才建议升级，其余记"可升、暂缓"+ 理由。建议连同理由报 Owner——是否升级由 Owner 决定（盘点与建议是 Lead 的职责，可委派研究员代跑盘点命令，核验与建议责任仍在 Lead），执行是操作员。**检出非最新 ≠ 必须升级**；在册的 Owner 暂停投入类裁定在 Owner 明示改变前继续有效，盘点只记版本差、不更新未做的实测结论，暂缓与维持现状同样是合法结论。→ ④ **Owner 决定**。→ ⑤ **升级则实测补证**：直跑探针验证上游原语填"未测"格（结论只有实测可进本表），并对照缺项清单逐项重查（本表"未测"格 + 生成层 `docs/surface/certification.md` 的 false/条件能力轴 + 本表"上游无原语"结论）；原语面变化优先复核对应行；上游出现值得接线的新原语走"接线"出口；ZCode 先装前测试再装（装前解包比对 + 解包件上认证）。→ ⑥ **收口**（见下）。
+**流程（六步，一屏）**：① **触发**（任一即起：期限守卫红（30 天）；事件触发——harness 升级 / WAO 适配层改动 / 新 harness 入册，角色分工见「认证更新的触发器与执行人」节；Owner 指令。事件触发的当场刷新顺带重置期限钟，基线日=最近复核日）。守卫红后先读本表表头的基线日与期限，**先别急着升级**。→ ② **盘点**：`npm run harness-inventory`（读 live 注册表；没有时改用车道表生成的临时注册表并在 stderr 提示，这时的结果证明不了本机实际配置；按实际目标去重出"本地 × 官方最新"对照表；单目标补探 `node scripts/wao-node.cjs scripts/reliability/runtime-identity-cli.mjs --backend <name> --registry <file>`，探配置目标必带 `--registry`，多部署逐目标各调一次，勿以单次调用代表全部目标）。→ ③ **差异与建议（用到才升）**：对 behind 行读官方更新说明按影响面归类（原语面 / 行为 / 安全 / 与 WAO 无关），**带着缺项清单读**——最新版补上本表"未测"格或"上游无原语"结论是升级的正面论据。**追最新版是自选的成本——锁版本、用到才升、升了才认证**：升级建议默认**暂缓**，仅当 ①安全修复、②修复 WAO 正受影响的问题或提供台账里等着的能力、③本地版本已不能用或即将失效（上游下线、认证接口变更）才建议升级，其余记"可升、暂缓"+ 理由。建议连同理由报 Owner——是否升级由 Owner 决定（盘点与建议是 Lead 的职责，可委派研究员代跑盘点命令，核验与建议责任仍在 Lead），执行是操作员。**检出非最新 ≠ 必须升级**；在册的 Owner 暂停投入类裁定在 Owner 明示改变前继续有效，盘点只记版本差、不更新未做的实测结论，暂缓与维持现状同样是合法结论。→ ④ **Owner 决定**。→ ⑤ **升级则实测补证**：直跑探针验证上游原语填"未测"格（结论只有实测可进本表），并对照缺项清单逐项重查（本表"未测"格 + 生成层 `docs/surface/certification.md` 的 false/条件能力轴 + 本表"上游无原语"结论）；原语面变化优先复核对应行；上游出现值得接线的新原语走"接线"出口；ZCode 先装前测试再装（装前解包比对 + 解包件上认证）。→ ⑥ **收口**（见下）。
 
 **证据纪律**（【硬】= 违反它会无声产生错误结果）：
 - 【硬】证据单位是实际安装/部署，不是席位：同一 harness 多目标（不同 binary/serveUrl）在该行列子项，不得挑一个席位代表全部；PATH 探测只代表当前执行环境，不得拿 PATH 同名程序替代配置对象；无席位 backend 的 PATH 级探针返回 `anchorAgentId:null` 是正常形态，非故障。
@@ -187,7 +187,7 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --dry-
 node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-age-days 7
 ```
 
-`npm run reliability` 解析出 0 个认证 case 时 exit 2，不报 ALL PASS；矩阵行指向不在册的车道只警告并跳过（`npm run component-check` 的零目标规则见「组件层验证」第 13 条）。
+`npm run reliability` 解析出 0 个认证 case 时 exit 2，不报 ALL PASS；注册表的认证矩阵有非法行（手写行指向车道、悬空、同一自包含条目多行）时，跑任何 case 之前就拒绝、exit 2，与 `registry validate` 同一判据（`npm run component-check` 的零目标规则见「组件层验证」第 13 条）。
 
 ## delta 认证规程
 
@@ -452,7 +452,7 @@ advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 
 ### 组件层验证（单独验证 backend / llm）
 
-入口 `npm run component-check`（`scripts/run-component-check.mjs`；消耗真实 token）。现行规则：
+入口 `npm run component-check -- --subject <对象>`（`--subject` 必填；`scripts/run-component-check.mjs`；消耗真实 token）。现行规则：
 
 1. 组件层结果闭集只有 `pass / fail / blocked`，不复用组合层的 `certified / conditional`，也不引用组合层状态闭集（`scripts/reliability/componentLedger.mjs` 的 `COMPONENT_RESULTS`；组件代码不 import `certification.mjs` 的状态词）。
 2. 夹具 anchor 配了 `systemPrompt` 时，夹具账记 `contract:{name,version}`（name = 该 `systemPrompt` 路径，version = 验证时 WAO repo 的 codeRef），没配则为 `null`（`componentDrills.mjs` 装配计划写入、`componentLedger.mjs` 归一校验）。

@@ -28,7 +28,7 @@ WAO 是面向 Lead Agent 的多 runtime 协作工具。它通过 MCP/CLI 提供�
 
 ### 0.2 非目标 / 责任边界
 
-- **多租户、企业级权限系统和强身份隔离不是 WAO roadmap**；本地单用户下仍必须做好凭据最小暴露与输出脱敏（见 `docs/02-architecture.md` §2.5 TD-104）。
+- **多租户、企业级权限系统和强身份隔离不是 WAO roadmap**；本地单用户下仍必须做好凭据最小暴露与输出脱敏（见 `docs/02-architecture.md` §2.5「worker 环境与输出边界」与台账 TD-104）。
 - **WAO 不为缺少 goal/autonomy 的 Lead runtime 实现 goal loop**，不替 Lead 做持续语义推理；WAO 提供 durable execution、liveness observation、recovery 和 evidence（监督由 Lead 负责）。
 - **WAO 不自动做语义任务分解**，不强制固定 workflow，不强制调用 Advisor/Auditor。
 - **Advisor/Auditor 是 Lead 低信心或高风险时的可选质量杠杆**，不是默认流水线节点。
@@ -143,7 +143,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 | 能力 | 阶段 |
 |------|------|
-| 显式状态机（见 `02-architecture.md §状态机`） | [S] |
+| 显式状态机（见 `02-architecture.md` §4.1） | [S] |
 | run 恢复（runs resume，基于 transcript 重接） | [S] |
 | 优雅关闭（Ctrl+C abort 活跃会话） | [S] |
 | 多 run 并行 + 限并发 | [S] |

@@ -63,7 +63,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ### 旧格式迁移
 
-车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。
+车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。已有 `laneOverrides` 的新格式注册表报同一个码，是 `agents` 里的试验条目与某条车道同名（多半是后来新增的车道）：给试验条目和认证矩阵里对应的 `agentId` 改名。
 
 ## 认证正文总落点（certification runbook）
 
@@ -105,7 +105,7 @@ pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDi
 - 工作区 = 稳定目录 `D:\projects\.kimi-serve-worker-ws`。不要用可删的临时目录。
 - serve 的环境剔除与注入（密钥类、`WAO_*`、Lead 宿主的 `CLAUDE*`/`ANTHROPIC*`——一律不分大小写，且 WAO 拉起与手动脚本同一套规则——不进 serve 环境；`KIMI_CODE_HOME` 与 `WAO_IN_WORKER=1` 注入；机制见[架构](../02-architecture.md) §2.6）把 env 传给它的 MCP 子进程与工具 shell，因此 worker 自助派发被拒：席位内 run_dispatch 被拒且报 `Detected worker context: env-marker`；工具 shell 里 `WAO_IN_WORKER` 非空。
 - Owner 人类用主 serve（默认端口 58627，不带 `WAO_IN_WORKER` 标记）。
-- 车道写了 `serveWorkspaceDir` 时，派发发现 serve 没在跑会自动拉起；没写就手动拉起。
+- 车道写了 `serveWorkspaceDir` 时，派发在本机端点明确拒绝连接时会自动拉起（超时或端口上已有别的 HTTP 应答都不会）；没写就手动拉起。
 - WAO 拉起的 serve（按需拉起与 `serve recycle` 重启）空闲一段时间后由看护进程优雅关停，下一次派发会重新拉起；派发的第一条 system 说明写着看护的 pid，`serve recycle` 的结果带 `idleWatch`。判定与边界见 `docs/02-architecture.md` §2.6。手动脚本拉起的 serve 没有看护，一直运行到有人关掉；要让 serve 常驻就用脚本拉起。
 
 ### KIMI_WEB_TOKEN
@@ -148,7 +148,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 - `serve status|sweep|recycle` 以它为缺省主目录。
 - 换主目录要换端口（清扫按 `serveUrl` 分家）；旧主目录的会话不会跟过来。
 
-私有主目录要先单独登录一次（`kimi login`，勿复制 credentials），并用上面的脚本拉起一次（生成 `server.token`）。此后 serve 没在跑时由派发自动拉起（车道写了 `serveWorkspaceDir` 的话），否则手动拉起。
+私有主目录要先单独登录一次（`kimi login`，勿复制 credentials），并用上面的脚本拉起一次（生成 `server.token`）。此后按上文「拉起 worker serve」的条件由派发自动拉起，或手动拉起。
 
 ## 认证清单门禁（MCP 边界，默认关）
 

@@ -1,5 +1,7 @@
 # opencode-serve Pitfalls（可选 lane，按需读）
 
+> ⏳ **非现行**：opencode worker 后端已退役（决定 0105），本文只作历史参考；opencode 作为 MCP 宿主仍受支持。
+
 > opencode 是可选 lane，入库模板里没有 opencode 车道。
 > 本文件只在你要用 opencode worker 时读；进程式车道不涉及这些坑。
 

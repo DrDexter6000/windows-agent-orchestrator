@@ -89,8 +89,8 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
 ### 6.7 reliability 套件：完成判定/provider 路径修改的硬门槛
 
 - `npm test`（mock）只验证逻辑对；`npm run reliability`（真实 provider）验证"系统能跑 + 输出对 + 真完成"，并输出 runtime+model certification。
-- reliability 读取 registry 的 `certification.matrix`（缺省回退 legacy 矩阵），用 sentinel 方法（读文件再答，防背诵/防伪完成）+ 可配置 drills 认证 runtime/model。各画像（`--profile strict` / `--profile delta`）跑哪些检查、矩阵行能声明哪些 drill，见 `docs/certification-runbook.md`「delta 认证规程」；strict 画像不会只凭 sentinel 把 worker 标为 strict-dispatch capable。解析出 0 个认证 case 时显式失败退出，不空转报全绿。
-- 规则：任何修改 completion 判定 / metrics 提取 / provider 错误处理 / silentTimeout 的交付，收尾必须跑 `npm run reliability` 全绿（矩阵构成以 registry `certification.matrix` 当前装配为权威、缺省回退 legacy 矩阵——本文件不复制构成清单，防第二份陈述漂移；单席增量重认证的保留语义见下），不能只靠 npm test 报绿就声称完成。
+- reliability 从生效注册表构建认证矩阵（车道 case 由车道表推得，自包含条目才用手写行；见 `docs/certification-runbook.md`），用 sentinel 方法（读文件再答，防背诵/防伪完成）+ 可配置 drills 认证 runtime/model。各画像（`--profile strict` / `--profile delta`）跑哪些检查、矩阵行能声明哪些 drill，见 `docs/certification-runbook.md`「delta 认证规程」；strict 画像不会只凭 sentinel 把 worker 标为 strict-dispatch capable。解析出 0 个认证 case 时显式失败退出，不空转报全绿。
+- 规则：任何修改 completion 判定 / metrics 提取 / provider 错误处理 / silentTimeout 的交付，收尾必须跑 `npm run reliability` 全绿（矩阵构成以 `docs/certification-runbook.md` 为准——本文件不复制构成清单，防第二份陈述漂移；单席增量重认证的保留语义见下），不能只靠 npm test 报绿就声称完成。
 - reliability 消耗真实 token，不进 CI；定位是"大改后/发布前必跑"，和 smoke 同级但更深。
 - 单 worker 重认证不覆盖全量：`npm run reliability -- --agent X` 跑完增量合并——读磁盘旧 summary 的 cases，本次结果覆盖同 caseId（重认证刷新），未重跑的 worker 保留。可安全单跑修复一个 worker 而不丢失其他 worker 的认证结果。
 - 单 worker 默认超时 300000ms（`--wait-timeout` 可覆盖）；strict profile 的 case 含 scorecard/isolation 等多个 drill，120s 在重 worker 上易卡边界。全量批跑时每个 worker 独立计超时（非全量总时长）。
@@ -166,6 +166,7 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
    - 现状一致：契约与运维类文档、README、onboarding、SKILL、配置里的说明都反映本版的事实，彼此之间、与代码之间没有矛盾。已退役的能力不写成现状；示例里的命令、agent id 与路径真实存在。
    - 体系完整：每项事实一个出处，没有非必要的重复；跨类别只用指针，该互相指向的责任与义务有指针锁定（`docs/ssot.md` §2）。
    - 人工判断按批次把本周期切成段，每段一份只读任务书、一场单席会审（`wao consult run <brief> --seats <lane> --fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`）。不要在一份任务书里按席位分工：席位不知道自己是哪一席，v0.10.0、v0.11.0 都因此漏核过一段。任务书四问：Q1 结论、现状一致、体系完整、台账与决定；席位只读，不跑测试，不调付费运行时。
+   - 升 MINOR 时另做一轮使用走查（Owner 2026-12-01）：站在宿主 Lead 的视角沿主要场景线（接入、派发与验收、出错排障、开发与发版、认证、Owner 决定点）走一遍，每步核对读哪份文件、跑哪条命令、照抄能不能成、出错有没有出口；分线派只读 worker 走查，结论交会审复核。
    - 发现的问题在第 1 步之前修完；查了什么、查到什么、怎么修的，写进当次 changelog 的证据节。`docs-consistency` 守卫只防已知漂移（`docs/ssot.md` §4），不能代替本步。
 1. 改版本号：仓库根 `package.json` 的 `version`（唯一的版本源——CLI 与 MCP 从它派生；README 的版本面是第 2 步的手改字段）；升哪一位按决定 0109。先改号、后跑全量、最后打 tag：版本前缀类测试在改号后才会翻红。
 2. 版本面手改同步（全量之前）：README 双语徽章/What's new 标题/快照链接是手写字段被守卫钉到 package.json，不是生成物——升号后必须先手改同步，否则下一步全量必红；同时建立本版的 changelog 快照文件（第 6 步只做追加定稿），并在 `docs/archive/README.md` 的快照表加一行（没有守卫钉住它）。

@@ -45,7 +45,7 @@
 | TD-179 | 验证进程未落结果即死的交付没有正式验收出口：等待器在后台形态可证明时已退出（决定 0096），但只能有界拒收后手工采纳；记中断事实、reverify 重跑 pending 形态未做。09-01 至 10-30 共 1 例，为前台 | 开放 | 等样本：后台形态出现，或 Lead 需要正式验收这种交付时 | .wao/decisions/0096-waiter-exits-when-the-verifier-is-gone.md |
 | TD-180 | codex 后端启动期退出、零写入零 verdict：用量到顶已能识别（codex 自报的原话进终局 run.error，诊断归 provider_capacity），其余案例原因未明。Owner 已裁定不做自动重试 | 开放 | 等样本：再遇启动期退出样本，先查 codex JSON 输出有无原话 | 0067 docs/troubleshooting.md |
 | TD-183 | 完成门只在角色合同探针上（roleProbeRunCompletion）；等待到期与 llm 侧各检查不校验探针 run 是否完成即判定，传输层失败仍可能记成假红 | 开放 | 等样本：provider 抖动打到未覆盖探针时补完成门，或 Owner 裁定推广 | scripts/reliability/componentDrills.mjs src/transcript.js |
-| TD-184 | 复用证据已还清；遗留 dsh drill 路由键重算失效待修、codex 转录照不到部分工具调用等小项 | 开放 | 择机：dsh drill 路由键修复待排期；原语表 30 天期限钟持续刷新 | 0045 scripts/reliability/session-reuse-drill.mjs |
+| TD-184 | 复用证据已还清，dsh drill 路由键已在 fa09792f 修好并真实重跑通过；遗留 codex 转录照不到部分工具调用等小项 | 开放 | 择机：原语表 30 天期限钟持续刷新 | 0045 scripts/reliability/session-reuse-drill.mjs |
 | TD-185 | 入口判定修复已落地；测试夹具清理仍留空外层目录、构造失败可能残留 staging，早期 22.x 未实测 | 开放 | 择机：下次修改该夹具时收回清理所有权并覆盖构造失败清理 | test/process/genSurfaceEntry.test.js scripts/gen-surface.mjs |
 | TD-186 | 认证证据适用性与取证闭环已修多轮；组件层台账历史死指针、过时注释等残留仍未处理 | 开放 | 择机：触碰组件层台账时清死指针与过时注释；旧画像不明时不得宣称当前已验证 | src/application/registryInventory.js scripts/reliability/prune-drill-transcripts.mjs |
 | TD-190 | 各项目的运行记录已按项目分桶，但都放在 WAO 安装根下，能读该根的本机会话仍可跨项目读到任务书与产出；`agent?.cwd` 归属疑点未复核 | 开放 | 等样本：出现需要按项目隔离读取的宿主 | 0060 |
@@ -109,3 +109,4 @@
 | TD-397 | 普通隔离沿联接点建树：源仓的 `.wao-worktrees` 若是指向仓外的联接点或符号链接，`RunManager` 照样在其下建工作树或私有克隆，树实际落在仓外（第 163 批复审 sol 实测，会审降级席位走的就是这条路） | 开放 | 建树前逐段 `lstat` 校验 `.wao-worktrees` 及其父路径，遇链接拒绝并给出原因；与第 163 批谱系克隆的校验共用一个函数 | src/isolation.js src/runManager.js |
 | TD-398 | WAO 的文件锁只凭时间戳判过期：线系根锁（600 s）、转录追加锁（30 s）等，持有者超时仍在锁内时第二个进程即可接管，释放时也不核对持有者；第 163 批会审槽锁已改为凭 pid 存活与令牌判定 | 开放 | 抽出一个凭 pid 存活加令牌的锁供各处共用，其余锁逐个迁过去；先盘点所有 `wx` 锁 | src/application/lineageClose.js src/transcript.js |
 | TD-401 | 第 165 批纠偏入口的边缘：先停再续成功后 `run.correction_continued` 恰好写入失败，同 id 重试拿不回子运行；回看被重放后继取代的旧交付仍提示可续派；前台 CLI 运行不在纠偏机制内 | 开放 | 择机：遇到实例再修，前台运行按需另立设计 | 0142 src/application/runCorrection.js src/application/runContinue.js |
+| TD-403 | 第三轮 workflow 地图梳理（2026-12-01）延后的小项：`references/` 在 ssot 类别表无登记、宿主项目里打不开事故页；决定档模板两说（ssot §1.2 表与 `wao decision add` 写三段英文骨架，正文与新决定写背景/决定/被否方案/已知局限）；团队页缺 0135 规则的指针；对拍脚本 `registry-lane-overrides-compare.mjs` 无读者入口；普通批次的分支工作树放哪没写；代启屏保没有面向使用者的一句；consult:144 与团队页 auditor 的复述 | 开放 | 择机：改到相关页时顺手做；`references/` 入口与模板统一先定方案 | docs/ssot.md src/waoDecisions.js |

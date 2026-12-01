@@ -33,7 +33,7 @@ export const USAGE = `WAO Reliability Suite（真实 runtime 认证；消耗 tok
 
   --agent <id>        只认证该 agent（增量刷新常用形态）
   --profile <name>    覆盖矩阵 profile（如 delta；各 profile 的子集见 docs/certification-runbook.md）
-  --registry <file>   注册表路径（默认 config/agents.json）
+  --registry <file>   注册表路径（默认取 config/default.json 的 registry 键，未设则 config/agents.json）
   其余参数见 docs/certification-runbook.md。
 
 不传 --agent/--profile 时按矩阵全量跑（贵）。未知参数一律拒绝（exit 2）。`;

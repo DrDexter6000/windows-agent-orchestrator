@@ -1,5 +1,7 @@
 # WAO Changelog — post-M6 修复轮（2026-06-16 ~ 2026-06-17）
 
+> ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）下文「当前版本快照」是 2026-06-17 当时的状态。
+
 ## 当前版本快照
 
 **项目**：Windows Agent Orchestrator (WAO) — Windows 原生、headless、runtime-agnostic 的本地 agent runtime 编排器

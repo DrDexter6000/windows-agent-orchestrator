@@ -65,7 +65,7 @@ Commands:
 
 MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code, codex, zcode, kimi-code, opencode, claude-desktop, dsh):
   mcp status [--host <host>] [--cwd <git-root>]   # read-only: is WAO's MCP registered on this harness? no --host = every known host
-  mcp bind --host <host> [--cwd <git-root>]   # codex: writes the project's .codex/config.toml (needs --cwd); every other host: prints the exact registration command/snippet (WAO never writes their config)
+  mcp bind --host <host> [--cwd <git-root>]   # codex: writes the project's .codex/config.toml (target: --cwd, else WAO_TARGET_CWD, else the current directory; pass --cwd); every other host: prints the exact registration command/snippet (WAO never writes their config)
   mcp unbind --host codex --cwd <git-root>
 
 Skill slot (hosts: claude-code, codex, kimi-code; hosts without a verified slot print manual guidance; host config files are never written):

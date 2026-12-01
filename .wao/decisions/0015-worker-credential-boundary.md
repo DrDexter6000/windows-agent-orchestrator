@@ -1,6 +1,7 @@
 # 0015: Worker credential boundary
 status: accepted
 date: 2026-07-12
+superseded-by: 0016 (Phase 3C blocking clause only)
 
 ## Context
 

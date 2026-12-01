@@ -34,7 +34,7 @@ npm run cli -- <command> [options]
 
 执行过一次性 `npm link` 后优先用全局 `wao`：`wao <command>` 与 `npm run cli -- <command>` 等价（同一 CLI 与 v22 shim，配置与 `runs/` 从安装根解析，见[安装](install.md)），可在任意目录调用。wao 命名空间子命令（doctor/onboarding/…）可直接裸写（`wao doctor`），两段式 `wao wao doctor` 也照旧可用；把顶层命令写进命名空间（如 `wao wao serve`）会收到 Unknown 指路。
 
-脚本化消费：`npm run cli --` 的 stdout 带 npm 横幅，用 `npm run cli -s -- <command> --format json | jq`。诊断 JSON 带 `state` 与 `terminal`。读结果优先用路径无关的 projection JSON（`collect --format json`），直读转录或 raw collect 才按 kind 解析。转录事件是平铺形状：载荷字段合并进信封顶层，没有嵌套 `payload`，`run.error` 的 `error`/`phase` 也在顶层（信封与优先级见[架构](../02-architecture.md) §3.1）。
+脚本化消费（npm 横幅、全局 `wao`）见 `wao manual results "被脚本或 LLM 驱动"`。MCP `run_diagnose` 带 `state` 与 `terminal`，CLI 的诊断 JSON 刻意不带。读结果优先用路径无关的 projection JSON（`collect --format json`），直读转录或 raw collect 才按 kind 解析。转录事件是平铺形状：载荷字段合并进信封顶层，没有嵌套 `payload`，`run.error` 的 `error`/`phase` 也在顶层（信封与优先级见[架构](../02-architecture.md) §3.1）。
 
 kimi-web run 的 collect 同样从转录事件重建、不访问活服务（raw 条目带 `reconstructed:true, backend:"kimi-web"`，backend 取自 session.created，`evidenceCounts` 是真实计数）；活 run 得到截至当前已落盘的快照。
 
@@ -223,7 +223,7 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
 }
 ```
 
-`delivery` 可选；`mode` 可省（决定 0130：缺省 `git_commit_v1`，显式别的值拒绝）；`verificationCommands` 与 `verificationUnavailableReason` 二选一。WAO 强制 persistent worktree 隔离，模型不能传 `isolate`。未声明 OS 写沙箱的车道，包容是写后侦测、不是写前阻止（codex 例外，见[架构](../02-architecture.md) §4.6）。registry certification 是 advisory 证据、不是派发门（显式门见「只派已认证的车道」与认证清单门禁）。
+`delivery` 可选（规格各字段见 `wao manual delivery "场景 4b"`）；`verificationCommands` 与 `verificationUnavailableReason` 二选一。WAO 强制 persistent worktree 隔离，模型不能传 `isolate`。未声明 OS 写沙箱的车道，包容是写后侦测、不是写前阻止（codex 例外，见[架构](../02-architecture.md) §4.6）。registry certification 是 advisory 证据、不是派发门（显式门见「只派已认证的车道」与认证清单门禁）。
 
 单条 verification 命令的执行预算（可选 `verificationTimeoutMs`）：整数 ms，闭界 `[1000, 7200000]`，缺省 300000（仅字段缺失时）。它只约束 exact verifier 的逐条 setup/assertion 命令，不是 `runs wait` / `run_await_result` 的观察窗口。非法值在任何副作用之前被拒：MCP 在 wire 就挡掉，CLI 与核心由 `prepareDeliveryRequest` 报 `invalid_verification`；resume 遇到损坏的持久预算拒绝续跑（`RunManager.resume` 返回 null，两种 resume 姿态的表现见场景 5）。超时如实投影为闭集 `command_timeout` / `setup_timeout`，不自动加宽、重试、停止或判定。初次派发的校验时点见[架构](../02-architecture.md) §4.7，持久化与继承见 §4.8 第 6 条。
 
@@ -235,7 +235,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 ### 只读声明（`readOnly`）
 
-只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮仍是 persistent 链接工作树（kimi 只在建会话时提交 cwd，后续轮钉在首轮树）；建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。诚实上限：观察只基于上报的 `file_written`，`no_writes_observed` 是"未观察到写"、不是"没写"；越界写不自动停止、不改写自然终态，终审归 Lead；未声明 OS 写沙箱的车道是侦测不是沙箱（codex 例外）。机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
+只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮仍是 persistent 链接工作树（kimi 只在建会话时提交 cwd，后续轮钉在首轮树）；建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。观察的诚实上限（`no_writes_observed` 不等于没写、越界写不自动停止、终审归 Lead）、机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
 
 ### 派发目标、回执与之后
 

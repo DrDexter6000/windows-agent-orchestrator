@@ -5,7 +5,7 @@
 > 上游：`docs/01-prd.md`（需求）；决策记录见 `.wao/decisions/`。
 >
 > **权威边界**：见 `docs/01-prd.md` §0（为什么见决定 0018）。
-> Lead 独占需求/目标/拆解/并行、worker/context/allowed paths/verification/acceptance、纠偏/重试/换道/范围/回退、语义审查/accept-reject/集成/报告；WAO 只机械执行 validate/resolve/inject/execute/observe/preserve/redact/project/collect evidence/Lead checks/package/record decision（完整分工见 `docs/01-prd.md`）。等待类调用（MCP `run_await_result` / CLI `runs wait`）是 liveness observation，supervision 属于 Lead。certification/readiness 默认是 advisory evidence（MCP 边界可选打开认证清单门禁，见 `docs/certification-runbook.md`）。
+> 等待类调用（MCP `run_await_result` / CLI `runs wait`）是 liveness observation，supervision 属于 Lead。certification/readiness 默认是 advisory evidence（MCP 边界可选打开认证清单门禁，见 `docs/certification-runbook.md`）。
 
 ---
 

@@ -1,7 +1,7 @@
 # Research Notes（草稿 / WIP）
 
 本目录记录项目早期的**外部调研**与**架构推演讨论**，用于支撑后续正式的 PRD / spec。
-不是定稿规范，是**可迭代的讨论记录**。任何文件都可能被推翻、修正、合并。
+现已冻结：不再维护事实，只追加"已被 X 取代"的标注（`docs/ssot.md` §1.5）；结论以现行契约为准。
 
 ## 状态标注体系
 
@@ -57,7 +57,7 @@
 - ✅ runtime driver 对照与 Claude Code Node wrapper 认证（10）
 - ✅ Lead-agent 视角 e2e dogfood 审计（11，M7/P0 输入）
 - ✅ M7/P0 真任务 dogfood friction（12）
-- 🟡 M7/P3 daemon 存活 + IPC spike（13）：存活机制 + IPC 选型均已收敛 ✅（IPC 选命名管道，决策 0012）
+- 🟡 M7/P3 daemon 存活 + IPC spike（13）：存活机制 + IPC 选型均已收敛 ✅（IPC 选命名管道，决策 0012；daemon 已退役，0012 被 0138 取代）
 - 🟡 M7/P3 daemon dogfood（14）：D-F1 ✅（daemon run）/D-F2 ✅（list 统一视图 owner 分类；彻底统一两套所有者留 P4）/D-F3 ✅（ownership 心跳防劫持）/D-F4 ⬜（handshake 位置待定）
 
 ## 最后更新

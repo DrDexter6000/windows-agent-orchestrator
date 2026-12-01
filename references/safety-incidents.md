@@ -41,6 +41,8 @@
 
 ## 为什么 opencode 比 claude-code/kimi-code 危险
 
+> 下表是 06-18 当时的对比：opencode 与 kimi-code 两个 worker 后端此后已退役（决定 0105、0123）。现行仍成立的是结论——默认走进程式，serve 型车道（kimi-web）停止后要核对 `stop_verified`（`wao manual supervise "MCP run_stop（停止运行）"`）。
+
 | 维度 | opencode（HTTP） | claude-code / kimi-code（进程式） |
 |---|---|---|
 | 会话生命周期 | HTTP session，stop 可能虚假成功 | 进程死即会话死（OS 保证） |

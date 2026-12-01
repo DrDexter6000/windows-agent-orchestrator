@@ -127,7 +127,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ## 三席会审记录：`wao stage` panel 字段（决策 0023，advisory 非门禁）
 
-方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。要不要审、几席几轮由 Lead 判断（规则见 `SKILL.md`，决定 0143）；不审时登记理由：
+发起会审的命令见上文「怎么发起」。方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。要不要审、几席几轮由 Lead 判断（规则见 `SKILL.md`，决定 0143）；不审时登记理由：
 
 ```powershell
 # 登记自报副审席位（registry 存在性校验；自报、未验证——评审旁证走 --artifacts 的转录文件）

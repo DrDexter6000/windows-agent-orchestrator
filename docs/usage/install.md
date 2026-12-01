@@ -54,7 +54,7 @@ claude-code 车道（native OAuth）的 worker 用临时隔离配置目录：用
 
 ### 凭据 env（credentialEnv / tokenEnv 车道需要）
 
-声明 `credentialEnv`（deepseek-acp）或 `tokenEnv`（kimi-web）的车道从 env 读 key。按你用的车道配：`DEEPSEEK_API_KEY` / `KIMI_WEB_TOKEN`。key 的验证与排错见 `docs/troubleshooting.md` §1.1/§1.5。`npm run cli -- wao doctor` 按 registry 里 worker 声明的 env 名查 key：进程 env 命中为 OK；仅在 Windows User 作用域命中为 INFO（派发时由凭据桥从 User 作用域注入，不必为 WAO 重启终端）；都没有为 FAIL（附 setx 修复提示）。各车道该设哪个 env 名见 `AGENT_ONBOARDING.md` §4c 的认证选择表。
+deepseek-acp 车道从 `credentialEnv` 声明的 env 读 key（`DEEPSEEK_API_KEY`）。kimi-web 车道配了 `kimiHome` 时只读该主目录的 `server.token`、不回退 env；没配才按 `tokenEnv` 读 env（`KIMI_WEB_TOKEN`；见 `wao manual lanes "KIMI_WEB_TOKEN"`）。key 的验证与排错见 `docs/troubleshooting.md` §1.1/§1.5。`npm run cli -- wao doctor` 按 registry 里 worker 声明的 env 名查 key：进程 env 命中为 OK；仅在 Windows User 作用域命中为 INFO（派发时由凭据桥从 User 作用域注入，不必为 WAO 重启终端）；都没有为 FAIL（附 setx 修复提示）。各车道该设哪个 env 名见 `AGENT_ONBOARDING.md` §4c 的认证选择表。
 
 ## 安装本工具
 
