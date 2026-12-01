@@ -5,6 +5,23 @@ read_when: 派出一个 worker：前台或后台、并行、工作树隔离、�
 
 > [使用手册](../usage.md)
 
+## 先看这里
+
+| 要做的事 | 最常用的写法 | 细节在 |
+|---|---|---|
+| 派一个任务并等结果 | `wao run <agentId> --prompt-file F` | 场景 1 |
+| 按车道 + 角色派 | `wao run --lane <车道> --role <角色> --prompt-file F`（MCP 给 `lane` + `role`） | 「选 worker 与角色注入」 |
+| 后台跑、之后再取 | `wao run <agentId> --prompt-file F --background`，再 `wao runs wait <runId> --until-settled` | 场景 2 |
+| 这一次换模型或推理力度 | `--model <id>` / `--reasoning <effort>` | 场景 1b、1c |
+| 并行派多个 | 每个 `--background`，再一起 `runs wait` | 场景 3 |
+| 在独立工作树里跑 | `--isolate` | 场景 4 |
+| 重跑一次或接着崩掉的跑 | `wao retry <runId>` / `wao resume <runId>` | 场景 5 |
+| 从 MCP 派 | `run_dispatch`，必传 `expectedWorkspaceRoot` | 「MCP `run_dispatch`（受监督的后台派发）」 |
+| 派带交付的 | 加 `delivery` 规格 | 「交付（`delivery`）」，交付全流程见 `wao manual delivery` |
+| 交付后让 worker 再修一轮 | `wao runs continue <runId> --prompt-file F` | 「MCP `run_continue`（Lead 授权修正续跑）」 |
+| 给在跑的运行插一句纠正 | `wao runs correct <runId> --correction-id ID --prompt-file F` | 「MCP `run_correct`（唯一的运行中纠偏入口）」 |
+| 上游空窗期一派就秒败 | `scripts/dispatch-with-liveness.mjs` | 场景 2b |
+
 ## 所有命令都用 `npm run cli --` 前缀
 
 ```powershell
@@ -178,10 +195,15 @@ resume 的两种姿态：
 
 参数与形状见 `docs/surface/mcp-tools.md`（生成层，随代码再生成）。输入是 strict schema（拒绝额外字段）；schema 未列的一切（`registryPath`、`runDir`、`runId`、`cwd`、`workspaceRoot`、`requireCertified`、timeout、`isolate` 等）都是 server-owned 配置，模型不能传。
 
+单次覆盖 `model` / `reasoning` 见场景 1b、1c。
+
+### 选 worker 与角色注入
+
 角色合同自动注入：Lead 只写具体任务 prompt，无需复制角色说明。角色在派发时选择：CLI `run --lane <车道> --role <角色>`，MCP 给 `lane` + `role`；与 `agentId` 二选一，混用以 `dispatch_selector_invalid` 拒绝。合同取自 `config/roles/<角色>.md`；只给 `agentId` 时按车道别名角色取，否则沿用该 registry 条目的 `systemPrompt`（入库别名表为空、车道表不带 `systemPrompt`，故按车道名派发不注入）。`systemPrompt` 相对路径按 WAO 安装根解析、不依赖调用者 cwd。后端不支持注入（`supportsRoleContract` 非严格 true）时，请求了角色或配了 `systemPrompt` 的派发在 spawn 前 fail-closed；注入通道与加载时序见[架构](../02-architecture.md) §1「角色合同注入」。WAO 不把角色合同保存为 `prompt.sent`，Lead/model 不能经 `run_dispatch` 覆盖角色（strict schema）。
 
 Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort` 表达车道策略。kimi-web 车道的 `reasoning.effort`（车道声明或单次 `--reasoning` 覆盖）原样作为每次提交（含 resume 轮）的 `thinking` 字段发给 serve，不配则不发；档位与搭配校验见场景 1c，serve 不支持的组合派发失败。
 
+### 交付（`delivery`）
 
 可选 `delivery` 块（嵌套形状以 wire 为权威）用于派发后续可由 `run_delivery` / `run_delivery_decide` 操作的 delivery run：
 
@@ -203,13 +225,17 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
 
 单条 verification 命令的执行预算（可选 `verificationTimeoutMs`）：整数 ms，闭界 `[1000, 7200000]`，缺省 300000（仅字段缺失时）。它只约束 exact verifier 的逐条 setup/assertion 命令，不是 `runs wait` / `run_await_result` 的观察窗口。非法值在任何副作用之前被拒：MCP 在 wire 就挡掉，CLI 与核心由 `prepareDeliveryRequest` 报 `invalid_verification`；resume 遇到损坏的持久预算拒绝续跑（`RunManager.resume` 返回 null，两种 resume 姿态的表现见场景 5）。超时如实投影为闭集 `command_timeout` / `setup_timeout`，不自动加宽、重试、停止或判定。初次派发的校验时点见[架构](../02-architecture.md) §4.7，持久化与继承见 §4.8 第 6 条。
 
+verification 环境合同：可选 `verificationSetupCommands: string[]` 在 assertion 命令（`verificationCommands`）之前顺序执行（如 `npm ci`、生成构建产物）。exact verifier 在独立的 per-attempt 临时环境里跑，worker 工作树里的 `node_modules` 等 ignored/untracked 依赖不会带过去，要 Lead 用 setup 命令准备。分开验证与投影、逐命令复证、漂移即 `artifact_mutated` 等合同见[架构](../02-architecture.md) §4.8 第 5 条。
+
+### 续谱根（自动）
+
 续谱根（delivery-only，自动）：带交付的后台派发按决定 0133 自动建立 provider-native 会话（`run_lineage` / `turn:first`；身份推导见[架构](../02-architecture.md) §4.10），保留 retained worktree；explicit 车道+角色派发同样可作续谱根，续修子运行按根钉住的车道/角色重建。开成的条件：有绑定且证明为 Git 顶层的工作区、没有按次的 `model` / `reasoning` 覆盖、后端声明 `supportsSessionReuse` 且当前环境能建立会话复用（claude-code 要长期令牌）、带上谱系参数后不超命令行预算、谱系槽可用；任一不满足就静默不建，派发照常。日后 Lead 审阅该终态 delivery、发现窄缺陷，可用 `run_continue` 续一个修正回合（见下节）。wire 广告 native id（codex `thread.started`）时，终态前记 `run.provider_session_bound`，供续修取回真实会话。没有 `continuable` 开关：派发规格（MCP 输入与 `--delivery-spec-file`）带这个旧字段会**明确拒绝**并给一句迁移提示，不静默忽略。结果始终带 `continuable`；带交付的后台派发没开成时另带 `continuableOff`（闭集见生成层，CLI 前台另有 `foreground`）。后端资格以类声明 `supportsSessionReuse` 为准（registry 的 `sessionReuse` 是路由配置，不是能力证明）。
+
+### 只读声明（`readOnly`）
 
 只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮仍是 persistent 链接工作树（kimi 只在建会话时提交 cwd，后续轮钉在首轮树）；建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。诚实上限：观察只基于上报的 `file_written`，`no_writes_observed` 是"未观察到写"、不是"没写"；越界写不自动停止、不改写自然终态，终审归 Lead；未声明 OS 写沙箱的车道是侦测不是沙箱（codex 例外）。机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
 
-单次覆盖 `model` / `reasoning` 见场景 1b、1c。
-
-verification 环境合同：可选 `verificationSetupCommands: string[]` 在 assertion 命令（`verificationCommands`）之前顺序执行（如 `npm ci`、生成构建产物）。exact verifier 在独立的 per-attempt 临时环境里跑，worker 工作树里的 `node_modules` 等 ignored/untracked 依赖不会带过去，要 Lead 用 setup 命令准备。分开验证与投影、逐命令复证、漂移即 `artifact_mutated` 等合同见[架构](../02-architecture.md) §4.8 第 5 条。
+### 派发目标、回执与之后
 
 派发目标只来自本次调用的 `expectedWorkspaceRoot`（本项目 Git 顶层的绝对路径，schema 必填），经 `proveWorkspace` 证明，证明不过就在副作用前拒绝。证明后的 canonical Git root 用作派发目标、后台 runner `--cwd` 与转录归属（隔离启动时 worker 的实际 cwd 是隔离树）；`expectedGitHead`/`expectedDirty` 是可选断言。MCP roots、`--workspace-root` 不参与派发目标（只作只读缺省范围）。归属核验比 cwd 规范路径、不看桶名：另一项目、子目录或非 Git cwd 派出的 run，`_unattributed`（cwd 缺失/相对/无法解析）与无归属事实的旧转录一律被拒；`_sandbox`/`_scratch` 里的有效 Git 顶层给出同一路径即可过。读面工具（collect / delivery / decide 等）用同一核验。
 
@@ -217,13 +243,15 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 `providerSessionRouting`（`not_used` / `first_turn_requested` / `resume_requested`）只说本次请求了什么路由，不证明 provider 会话建成或续上；是否真续上看后续 `run_status` / `run_await_result` 的传输与终态证据，WAO 也不据此自动路由、重试或停止（派生与脱敏边界见[架构](../02-architecture.md) §4.10「routing-request truth」）。
 
-CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，后台用一次性 Lead 身份，总是 `first`（见[架构](../02-architecture.md) §4.10「CLI 行为」）；要接上一轮请用 MCP。
-
-reuse 路由对前任 run 只做 runId 绑定读取：状态与 `session.created` 都只按前任自身事件计算，尾部追加的外 run 伪造行翻不动结果（crashed 不变 resumable、在飞不变 resume、终态不被伪装成在飞而阻断派发）。前任全无信封（零绑定事件）时状态不可归属，按 busy 处理（永不并发驱动同一会话）；能从绑定事件证明 completed、却找不到绑定的 `session.created` 时走 first（认领槽位开新回合，不接无法归属的会话）。
-
 返回时 transcript 已可读且为 `pending`；关闭 MCP host 后，detached runner 独立驱动 worker 到自然终态（token 闸门、等待窗到期通知、兜底 abort 都生效，到期不杀），写入共享 transcript。Lead 结束回合前按返回的 `nextStep` 挂好等待，`run_status` 只做即时查询。
 
 **派发结果带 `label` 与 `laneRules`（决定 0134）**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是派发那一刻的 Owner 车道规则原文与各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `rules: null` 加原因。
+
+### 复用型专家的路由
+
+CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，后台用一次性 Lead 身份，总是 `first`（见[架构](../02-architecture.md) §4.10「CLI 行为」）；要接上一轮请用 MCP。
+
+reuse 路由对前任 run 只做 runId 绑定读取：状态与 `session.created` 都只按前任自身事件计算，尾部追加的外 run 伪造行翻不动结果（crashed 不变 resumable、在飞不变 resume、终态不被伪装成在飞而阻断派发）。前任全无信封（零绑定事件）时状态不可归属，按 busy 处理（永不并发驱动同一会话）；能从绑定事件证明 completed、却找不到绑定的 `session.created` 时走 first（认领槽位开新回合，不接无法归属的会话）。
 
 ## MCP `run_continue`（Lead 授权修正续跑）
 
