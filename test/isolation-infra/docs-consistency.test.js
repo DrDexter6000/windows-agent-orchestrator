@@ -924,28 +924,23 @@ test("src/、scripts/、docs/usage/ 与 SKILL.md 的每处 wao manual 指针都�
     `指针守卫失明：应至少有 8 处带节名的指针被核到节（实核 ${withSection} 处）`);
 });
 
-test("派发页列出的 run_continue 拒绝原因与代码闭集 CONTINUE_REJECTION_REASONS 一致", () => {
-  const line = readFileSync(join(ROOT, "docs/usage/dispatch.md"), "utf8").split("\n")
-    .find((l) => l.startsWith("资格检查（read-only"));
-  assert.ok(line, "docs/usage/dispatch.md 缺 run_continue 资格检查段");
-  for (const code of CONTINUE_REJECTION_REASONS) assert.ok(line.includes(`\`${code}\``), `派发页缺拒绝原因 ${code}`);
-  const snakeCodes = [...line.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((m) => m[1]);
-  const unknown = snakeCodes.filter((code) => !CONTINUE_REJECTION_REASONS.includes(code));
-  assert.deepEqual(unknown, [], "派发页列了代码闭集里没有的拒绝原因");
+test("run_continue 拒绝原因全集只在生成层：派发页不复抄，只解释个别码", () => {
+  const section = dispatchSection("MCP `run_continue`");
+  const listed = CONTINUE_REJECTION_REASONS.filter((code) => section.includes(`\`${code}\``));
+  assert.ok(listed.length <= 6, `派发页 run_continue 节复抄了 ${listed.length} 个拒绝原因；全集见生成层，页内只解释易误读的码`);
+  const surface = read("docs/surface/mcp-tools.md");
+  for (const code of CONTINUE_REJECTION_REASONS) assert.ok(surface.includes(code), `生成层缺拒绝原因 ${code}`);
+  assert.ok(section.includes("全集见生成层"), "派发页须指向生成层的全集");
 });
-
-test("派发页列出的 continuableOff 原因与代码闭集 CONTINUABLE_OFF_REASONS 一致", () => {
-  const line = readFileSync(join(ROOT, "docs/usage/dispatch.md"), "utf8").split("\n")
-    .find((l) => l.startsWith("续谱根（delivery-only"));
+test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
+  const line = read("docs/usage/dispatch.md").split("\n").find((l) => l.startsWith("续谱根（delivery-only"));
   assert.ok(line, "docs/usage/dispatch.md 缺续谱根段");
-  const listed = line.match(/`continuableOff`（([^）]*)）/);
-  assert.ok(listed, "派发页缺 continuableOff 原因清单");
-  const codes = [...listed[1].matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1])
-    .filter((code) => code !== "foreground");
-  assert.deepEqual([...codes].sort(), [...CONTINUABLE_OFF_REASONS].sort(),
-    "派发页的 continuableOff 清单与 runDispatch.js 的 CONTINUABLE_OFF_REASONS 不一致（CLI 前台的 foreground 另记）");
+  const listed = CONTINUABLE_OFF_REASONS.filter((code) => code !== "override" && line.includes(`\`${code}\``));
+  assert.deepEqual(listed, [], "续谱根段不得复抄 continuableOff 闭集（全集见生成层）");
+  assert.ok(line.includes("`foreground`"), "CLI 前台独有的 foreground 不在 MCP 生成层，须留在派发页");
+  const surface = read("docs/surface/mcp-tools.md");
+  for (const code of CONTINUABLE_OFF_REASONS) assert.ok(surface.includes(code), `生成层缺 continuableOff 原因 ${code}`);
 });
-
 test("使用手册 host 页与 team-roles 记录 workspace 绑定事实（SKILL 不再维护工具名单）", () => {
   const host = read("docs/usage/host.md");
   // 批 119：绑定状态/会话选择工具已真删除——绑定事实由 lead_preflight.workspace
@@ -3165,24 +3160,44 @@ test("ADR 0023: team-roles.md 与 onboarding 的会审旧姿态句不复现", ()
 // （缺一处即"代码有、文档漂"，正是本文件存在的意义）。
 // ---------------------------------------------------------------------------
 
-test("R10-A: 认证 runbook（原 usage 场景 1b）记录 --model 用法、合成语义与两道硬互斥（人读权威）", () => {
-  // 2026-09-26 认证正文迁移：场景 1b 正文（含 MCP model 覆盖特有规则）随迁移
-  // 落在 docs/certification-runbook.md；usage 原位置只留标题 + 单向链接。
-  const runbook = read(CERT_RUNBOOK_DOC);
-  // 用法与合成语义：单次生效、不落注册表、只替换 .id、兄弟字段保留。
-  assert.ok(runbook.includes("--model"), "认证 runbook 必须记录 --model");
-  assert.match(runbook, /只替换.*\.id|replaces? only.*\.id|仅替换.*id/i,
-    "必须说明只替换 model.id（contextWindow/providerID/variant 保留）");
-  assert.match(runbook, /单次生效|一次性|单次派发|one dispatch/i, "必须说明单次生效不落配置");
-  // 两道硬互斥。
-  assert.match(runbook, /--model[\s\S]{0,200}--require-certified|model_override_certified_conflict/,
-    "必须记录 × --require-certified 互斥（认证矩阵按 provider+model 记）");
-  assert.match(runbook, /model_override_reuse_conflict/,
-    "必须记录 × provider-session 复用互斥（闭集码）");
-  // 失败模式：打错模型名在 provider 期才报错 → 回显 effective model。
-  assert.match(runbook, /effective model/, "必须记录 effective model 回显");
-});
+/** 派发页某个 `## ` 节（按标题前缀，唯一）到下一个 `## ` 之前的正文。 */
+function dispatchSection(headingPrefix) {
+  const page = read("docs/usage/dispatch.md");
+  const start = page.indexOf(`\n## ${headingPrefix}`);
+  assert.ok(start !== -1 && page.indexOf(`\n## ${headingPrefix}`, start + 1) === -1,
+    `docs/usage/dispatch.md 须有唯一的「${headingPrefix}」节`);
+  const end = page.indexOf("\n## ", start + 1);
+  return page.slice(start, end === -1 ? page.length : end);
+}
 
+/** 场景 5 里的 retry 继承段（"retry 继承什么" 到 "resume 的两种姿态" 之前）。 */
+function retryInheritBlock() {
+  const s5 = dispatchSection("场景 5：重试 / 恢复");
+  const a = s5.indexOf("**retry 继承什么**");
+  const b = s5.indexOf("resume 的两种姿态");
+  assert.ok(a !== -1 && b > a, "派发页场景 5 须有「retry 继承什么」段，且在 resume 姿态之前");
+  return s5.slice(a, b);
+}
+
+test("R10-A: 派发页场景 1b 记录 --model 用法、合成语义、两道硬互斥与 MCP 面", async () => {
+  const s = dispatchSection("场景 1b：单次派发换模型");
+  assert.ok(s.includes("--model"), "场景 1b 须记录 --model");
+  assert.match(s, /只替换 `\.id`/, "须说明只替换 model.id（兄弟字段保留）");
+  assert.match(s, /不落配置/, "须说明单次生效、不落配置");
+  for (const code of ["model_override_certified_conflict", "model_override_reuse_conflict",
+    "reasoning_override_certified_conflict", "reasoning_override_reuse_conflict"]) {
+    assert.ok(s.includes(code), `场景 1b 须记录互斥闭集码 ${code}`);
+  }
+  assert.match(s, /effective model/, "须记录 effective model 回显");
+  assert.ok(s.includes('"model"'), "须记录 MCP run_dispatch 的 model 参数");
+  assert.match(s, /server-owned `false`/, "须说明 MCP 侧 requireCertified 恒为 server-owned false");
+  // 决定 0133：带交付的派发不撞复用互斥，覆盖只让自动续谱根不开。原因码取代码闭集。
+  const { CONTINUABLE_OFF_REASONS: off } = await import("../../src/application/runDispatch.js");
+  assert.ok(off.includes("override") && s.includes('`continuableOff: "override"`'),
+    "场景 1b 须说明带交付时覆盖只让续谱根不开（continuableOff: override，代码闭集成员）");
+  assert.ok(!/可续谱系根两种形状都拒|continuable delivery 谱系根两形状都拒/.test(s),
+    "0133 后谱系根不再撞覆盖复用互斥，旧说法不得复现");
+});
 test("R10-A: 生成层事件清单的 run.started 行携带 modelOverride 字段", () => {
   // 事件说明的真值源是 src/transcriptEvents.js 登记表；生成层清单
   // docs/surface/transcript-events.md 是它的人读投影（字节新鲜度由
@@ -3192,18 +3207,6 @@ test("R10-A: 生成层事件清单的 run.started 行携带 modelOverride 字段
   assert.ok(row, "transcript-events.md 的 run.started 行存在");
   assert.ok(row.includes("modelOverride"),
     "run.started 行必须提到 modelOverride 字段（一次性覆盖 vs 改注册表可审计区分）");
-});
-
-test("R10-A: 认证 runbook 场景 1b 节记录 MCP 可选 model 参数与 reuse 互斥的固定文案", () => {
-  // 2026-09-26 认证正文迁移：MCP `model` 覆盖特有规则并入认证 runbook 场景 1b
-  // （usage §MCP run_dispatch 原位置留单向链接）。
-  const runbook = read(CERT_RUNBOOK_DOC);
-  const start = runbook.indexOf("## 场景 1b：单次派发换模型");
-  assert.ok(start !== -1, `${CERT_RUNBOOK_DOC} 缺「场景 1b」节（MCP model 规则合并落点）`);
-  const section = runbook.slice(start, runbook.indexOf("\n## ", start) === -1 ? runbook.length : runbook.indexOf("\n## ", start));
-  assert.ok(section.includes("`model`"), "场景 1b 节必须记录 MCP 可选 model 参数");
-  assert.match(section, /model_override_reuse_conflict/, "必须记录 MCP 侧 reuse 冲突固定文案");
-  assert.match(section, /certif/, "必须说明与认证组合声明的关系（requireCertified 是 server-owned false）");
 });
 
 test("R10-A: RUN_USAGE_TEXT 用法页携带 --model（CLI 面；生成层字节由 docsSurface-1 守卫）", async () => {
@@ -3264,46 +3267,28 @@ test("R11-2 0024: 矩阵帽与代码 SSOT 对账（TD-120 关系型，不硬编�
 // 生成层表面。
 // =====================================================================
 
-test("R11-1: 认证 runbook（原 usage 场景 1c）记录 --reasoning 用法——闭集值域与 runtime SSOT 同源（零漂移）", async () => {
-  // 2026-09-26 认证正文迁移：场景 1c 正文（含 MCP reasoning 覆盖特有规则）
-  // 随迁移落在 docs/certification-runbook.md。
-  const runbook = read(CERT_RUNBOOK_DOC);
+test("R11-1: 派发页场景 1c 记录 --reasoning 闭集值域，与 runtime SSOT 同源（零漂移）", async () => {
+  const s = dispatchSection("场景 1c：单次派发换推理力度");
   const { REASONING_EFFORTS } = await import("../../src/registry.js");
-  // 每一个 SSOT 成员都必须出现在闭集文档表述里（成员级绑定，而非一次
-  // 性字符串快照——集合扩展时本测试红，提示补文档）。
-  const setLine = runbook.match(/minimal\s*\/\s*low\s*\/\s*medium\s*\/\s*high\s*\/\s*xhigh\s*\/\s*max/);
-  assert.ok(setLine, "认证 runbook 必须以斜杠分隔形式记录六值闭集");
-  for (const member of REASONING_EFFORTS) {
-    assert.ok(runbook.includes(member), `认证 runbook 闭集表述缺成员 ${member}`);
-  }
-  assert.match(runbook, /只替换.*\.effort|replaces? only.*\.effort/i,
-    "必须说明只替换 reasoning.effort");
-  assert.match(runbook, /REASONING_EFFORTS/, "必须指出闭集 SSOT 的家（registry.js）");
+  const setLine = s.match(/minimal\s*\/\s*low\s*\/\s*medium\s*\/\s*high\s*\/\s*xhigh\s*\/\s*max/);
+  assert.ok(setLine, "场景 1c 须以斜杠分隔形式记录六值闭集");
+  for (const member of REASONING_EFFORTS) assert.ok(setLine[0].includes(member), `闭集表述缺成员 ${member}`);
+  assert.match(s, /只替换 `\.effort`/, "须说明只替换 reasoning.effort");
+  assert.match(s, /REASONING_EFFORTS/, "须指出闭集 SSOT 的家（registry.js）");
 });
-
-test("R11-1: 认证 runbook 记录 --reasoning 两道硬互斥与组合策略拒绝指对旗标", () => {
-  const runbook = read(CERT_RUNBOOK_DOC);
-  assert.match(runbook, /reasoning_override_certified_conflict/,
-    "必须记录 × --require-certified 互斥（闭集码）");
-  assert.match(runbook, /reasoning_override_reuse_conflict/,
-    "必须记录 × provider-session 复用互斥（闭集码，typed ReasoningOverrideConflictError）");
-  // 组合策略（--model + --reasoning）拒绝指对旗标：model 冲突确定性先拒。
-  assert.match(runbook, /组合策略拒绝指对旗标/, "必须说明组合覆盖拒绝时指对旗标的确定性顺序");
-  // resume 重建链。
-  assert.match(runbook, /reasoningOverride/, "必须记录 run.started.reasoningOverride 事实与 resume 重建");
+test("R11-1: 派发页记录覆盖的确定性拒绝顺序与 resume 重建", () => {
+  const s = dispatchSection("场景 1b：单次派发换模型");
+  assert.match(s, /model 冲突先报/, "须说明两个覆盖同在时 model 冲突先报（确定性顺序）");
+  assert.match(s, /reasoningOverride/, "须记录 run.started.reasoningOverride 与 resume 重建");
+  assert.match(dispatchSection("场景 1c：单次派发换推理力度"), /指对旗标/,
+    "场景 1c 须说明 policy 门拒绝的提示句按在场覆盖指对旗标");
 });
-
-test("R11-1: 认证 runbook 场景 1c 节记录 MCP 可选 reasoning 参数、闭集枚举 wire 化与 contract_check 忽略注记", () => {
-  const runbook = read(CERT_RUNBOOK_DOC);
-  const start = runbook.indexOf("## 场景 1c：单次派发换推理力度");
-  assert.ok(start !== -1, `${CERT_RUNBOOK_DOC} 缺「场景 1c」节（MCP reasoning 规则合并落点）`);
-  const section = runbook.slice(start, runbook.indexOf("\n## ", start) === -1 ? runbook.length : runbook.indexOf("\n## ", start));
-  assert.ok(section.includes("`reasoning`"), "场景 1c 节必须记录 MCP 可选 reasoning 参数");
-  assert.match(section, /reasoning_override_reuse_conflict/, "必须记录 MCP 侧 reuse 冲突固定文案");
-  assert.match(section, /忽略 `reasoning`/, "必须记录 contract_check 共享 schema 但忽略 reasoning 的注记");
-  assert.match(section, /zod enum|闭集枚举/, "必须说明 wire 侧直接序列化闭集枚举（比正则更严）");
+test("R11-1: 派发页场景 1c 记录 MCP reasoning 参数、闭集枚举 wire 化与合同预检忽略注记", () => {
+  const s = dispatchSection("场景 1c：单次派发换推理力度");
+  assert.ok(s.includes('"reasoning"'), "场景 1c 须记录 MCP 可选 reasoning 参数");
+  assert.match(s, /忽略 `reasoning`/, "须记录合同预检忽略 reasoning 的注记");
+  assert.match(s, /zod enum/, "须说明 wire 侧直接序列化闭集枚举（比正则更严）");
 });
-
 test("R11-1: RUN_USAGE_TEXT 用法页携带 --reasoning（CLI 面；生成层字节由 docsSurface-1 守卫）", async () => {
   const { RUN_USAGE_TEXT } = await import("../../src/cliHelp.js");
   assert.match(RUN_USAGE_TEXT, /--reasoning EFFORT/, "用法页 flag 行");
@@ -3322,18 +3307,10 @@ test("R11-1: RUN_USAGE_TEXT 用法页携带 --reasoning（CLI 面；生成层字
 // 场景 5 retry 节补记"任务文本按 runId 绑定取本 run 最后一条 prompt 记录"。
 // ---------------------------------------------------------------------------
 
-test("R13: 认证 runbook retry 继承节记录任务文本的 runId 绑定取法（TD-127 修复的人读锚）", () => {
-  // 2026-09-26 认证正文迁移：retry per-dispatch 覆盖继承正文（含 R13 任务文本
-  // 取法）随迁移落在 docs/certification-runbook.md；usage 场景 5 留单向链接。
-  const runbook = read(CERT_RUNBOOK_DOC);
-  const start = runbook.indexOf("## retry 的 per-dispatch 覆盖继承");
-  assert.ok(start !== -1, `${CERT_RUNBOOK_DOC} 缺「retry 的 per-dispatch 覆盖继承」节`);
-  const end = runbook.indexOf("\n## ", start);
-  const section = runbook.slice(start, end === -1 ? runbook.length : end);
-  assert.match(section, /prompt\.sent[\s\S]{0,160}runId 绑定|runId 绑定[\s\S]{0,160}prompt\.sent/,
-    "retry 继承节必须记录任务文本按 runId 绑定取本 run 最后一条 prompt 记录");
+test("R13: 派发页 retry 继承段记录任务文本的 runId 绑定取法（TD-127 修复的人读锚）", () => {
+  assert.match(retryInheritBlock(), /runId 绑定的 `prompt\.sent`/,
+    "retry 继承段须记录任务文本按 runId 绑定取本 run 最后一条 prompt 记录");
 });
-
 // ---------------------------------------------------------------------------
 // R12（Owner 2026-08-18）：retry 继承 per-dispatch 覆盖。文档锚：usage.md 场景 5
 // retry 节（继承语义 + 替换 flag + 坏值拒绝 + 无覆盖重试指 run）与 HELP_TEXT
@@ -3341,38 +3318,25 @@ test("R13: 认证 runbook retry 继承节记录任务文本的 runId 绑定取�
 // 同步）——代码有、文档漂正是本文件存在的意义。
 // ---------------------------------------------------------------------------
 
-test("R12: 认证 runbook retry 继承节记录覆盖继承语义 + 替换 flag + 坏值 fail-closed + 无覆盖重试指 run（人读权威）", () => {
-  // 2026-09-26 认证正文迁移：R12 继承正文随迁移落在 docs/certification-runbook.md。
-  const runbook = read(CERT_RUNBOOK_DOC);
-  const start = runbook.indexOf("## retry 的 per-dispatch 覆盖继承");
-  const end = runbook.indexOf("\n## ", start);
-  assert.ok(start !== -1 && (end === -1 || end > start), `${CERT_RUNBOOK_DOC} 必须有「retry 的 per-dispatch 覆盖继承」节`);
-  const section = runbook.slice(start, end === -1 ? runbook.length : end);
-  // 继承语义：源 run.started 覆盖事实原样继承（与 resume 重建链对称）。
-  assert.ok(/run\.started\.modelOverride/.test(section) && /run\.started\.reasoningOverride/.test(section),
-    "retry 节必须点名继承来源（run.started 双覆盖事实）");
-  assert.match(section, /同形重试|原样继承/, "必须表述继承语义");
-  assert.match(section, /与 resume|resume 重建链/, "必须锚与 resume 的对称性");
-  // 替换 flag：显式给出替换继承值；校验与 run 同源（闭集）。
-  assert.match(section, /--model <id>/, "必须记录 --model 替换 flag");
-  assert.match(section, /--reasoning <effort>/, "必须记录 --reasoning 替换 flag");
-  assert.match(section, /显式替换/, "必须表述替换语义（flag 优先于继承值）");
-  assert.match(section, /minimal\/low\/medium\/high\/xhigh\/max/, "必须记录 effort 闭集（与 run 同源）");
-  // 坏持久化值：fail-closed 拒绝，固定文案 + 闭集码，不静默忽略/降级。
-  assert.match(section, /fail-closed|fail closed/, "必须记录坏值 fail-closed");
-  assert.match(section, /retry_inherit_model_invalid/, "必须记录 model 坏值闭集码");
-  assert.match(section, /retry_inherit_reasoning_invalid/, "必须记录 reasoning 坏值闭集码");
-  assert.match(section, /绝不静默|never silently/i, "必须声明不静默忽略/降级");
-  // 可见性回显：inheritedOverrides（advisory 措辞纪律）。
-  assert.match(section, /inheritedOverrides/, "必须记录 inheritedOverrides 回显字段");
-  assert.match(section, /不证明 provider 接受/, "回显必须保持 advisory 措辞（对齐 effective model 纪律）");
-  // 无覆盖重试的出口：直接 run 重发。
-  assert.match(section, /无覆盖.*重试[\s\S]{0,80}直接\s*`?run`?|直接\s*`?run`?[\s\S]{0,80}重发/,
-    "必须给出'想无覆盖重试请直接 run 重发'指引");
-  // 字节回归承诺：无覆盖时字段缺席。
-  assert.match(section, /字段缺席|逐字节一致/, "必须记录无覆盖时的字节回归承诺");
+test("R12: 派发页 retry 继承段记录覆盖继承语义 + 替换 flag + 坏值 fail-closed + 无覆盖重试指 run", () => {
+  const section = retryInheritBlock();
+  assert.ok(/`modelOverride`/.test(section) && /`reasoningOverride`/.test(section),
+    "须点名继承来源（run.started 双覆盖事实）");
+  assert.match(section, /原样继承/, "须表述继承语义");
+  assert.match(section, /与 resume/, "须锚与 resume 的对称性");
+  assert.match(section, /--model <id>/, "须记录 --model 替换 flag");
+  assert.match(section, /--reasoning <effort>/, "须记录 --reasoning 替换 flag");
+  assert.match(section, /显式替换/, "须表述替换语义（flag 优先于继承值）");
+  assert.match(section, /minimal\/low\/medium\/high\/xhigh\/max/, "须记录 effort 闭集（与 run 同源）");
+  assert.match(section, /fail-closed/, "须记录坏值 fail-closed");
+  assert.match(section, /retry_inherit_model_invalid/, "须记录 model 坏值闭集码");
+  assert.match(section, /retry_inherit_reasoning_invalid/, "须记录 reasoning 坏值闭集码");
+  assert.match(section, /绝不静默/, "须声明不静默忽略/降级");
+  assert.match(section, /inheritedOverrides/, "须记录 inheritedOverrides 回显字段");
+  assert.match(section, /不证明 provider 接受/, "回显须保持 advisory 措辞");
+  assert.match(section, /直接\s*`run`[\s\S]{0,80}重发/, "须给出'想无覆盖重试请直接 run 重发'指引");
+  assert.match(section, /字段缺席|逐字节一致/, "须记录无覆盖时的字节回归承诺");
 });
-
 test("R12: HELP_TEXT retry 命令行携带替换 flag（CLI 面；cli.md 字节由 docsSurface-1 守卫）", async () => {
   const { HELP_TEXT } = await import("../../src/cliHelp.js");
   // 只钉意图：替换 flag [--model ID] [--reasoning EFFORT] 在 retry 行内、顺序如旧
@@ -3396,49 +3360,40 @@ test("R12: HELP_TEXT retry 命令行携带替换 flag（CLI 面；cli.md 字节�
 //   拒绝语义不同但各自正确）。
 // ---------------------------------------------------------------------------
 
-test("R12-C C-4: 认证 runbook 排除边界句如实含 retry（--model/--reasoning 于 retry 为替换继承值）", () => {
-  // 2026-09-26 认证正文迁移：排除边界句随场景 1b/1c 正文迁至 docs/certification-runbook.md。
-  const runbook = read(CERT_RUNBOOK_DOC);
-  for (const flag of ["--model", "--reasoning"]) {
-    const sentence = `\`${flag}\` 只存在于 \`run\`（含 \`--background\`）与 \`retry\`（retry 上为替换继承值`;
-    assert.ok(runbook.includes(sentence),
-      `${CERT_RUNBOOK_DOC} 的 ${flag} 排除边界句必须如实含 retry："${sentence}…"`);
+test("R12-C C-4: 派发页排除边界句如实含 retry（--model/--reasoning 于 retry 为替换继承值）", () => {
+  const s = dispatchSection("场景 1b：单次派发换模型");
+  assert.ok(s.includes("`--model` / `--reasoning` 只存在于 `run`（含 `--background`）与 `retry`（retry 上为替换继承值"),
+    "场景 1b 的排除边界句须同时点名两个旗标并如实含 retry");
+  assert.ok(!read("docs/usage/dispatch.md").includes("只存在于 `run`（含 `--background`）。"),
+    "不得回退为'只存在于 run'的旧独占边界句（R12 起 retry 面也接受）");
+});
+test("R12-C C-1/C-2/C-3/C-5: 派发页 retry 继承段诚实化锚（继承权威 + 范围收窄 + reuse 真话 + 旧格式宽容）", () => {
+  const section = retryInheritBlock();
+  assert.ok(section.includes("首条绑定该 runId 的 `run.started`"), "C-1：继承权威为首条 runId 绑定的 run.started");
+  assert.ok(section.includes("任务文本与 per-dispatch 覆盖"), "C-3：只重新派发任务文本与 per-dispatch 覆盖");
+  assert.ok(section.includes("需要完整形状时用 `run` 显式重发"), "C-3：完整形状的 run 显式重发出口");
+  assert.ok(!section.includes("同形重试"), "C-3：'同形重试'措辞不得复现");
+  assert.ok(section.includes("不解析 sessionReuse 路由"), "C-2：retry 走前台入口、不解析 sessionReuse 路由");
+  assert.ok(section.includes("全新 provider session"), "C-2：reuse 形状 agent 的 retry 以全新 provider session 派发");
+  assert.ok(!/互斥自然继承|互斥门会拒绝该 retry/.test(section), "C-2：被证伪的拒绝声称不得复现");
+  assert.ok(section.includes("旧格式宽容"), "C-5：须文档化缺 run.started 的旧格式宽容路径");
+  assert.ok(/按\*\*零覆盖\*\*放行/.test(section), "C-5：旧格式按零覆盖放行");
+});
+
+test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生成层与冻结历史除外）", () => {
+  const codes = ["model_override_certified_conflict", "model_override_reuse_conflict",
+    "reasoning_override_certified_conflict", "reasoning_override_reuse_conflict",
+    "retry_inherit_model_invalid", "retry_inherit_reasoning_invalid", "inheritedOverrides"];
+  const home = "docs/usage/dispatch.md";
+  const skip = /^(\.wao\/decisions|docs\/archive|docs\/research|docs\/incidents|docs\/surface)\/|^docs\/changelog-/;
+  const live = execFileSync("git", ["ls-files", "-z", "*.md"], { cwd: ROOT, encoding: "utf8" })
+    .split("\0").filter((rel) => rel && !skip.test(rel) && rel !== home);
+  const homeText = read(home);
+  for (const code of codes) {
+    assert.ok(homeText.includes(code), `${home} 须携带 ${code}`);
+    for (const rel of live) assert.ok(!read(rel).includes(code), `${rel} 复抄了 ${code}；单次覆盖与 retry 继承只写在 ${home}`);
   }
-  // 反回归：R12 前的独占句式不得复现。
-  assert.ok(!runbook.includes("只存在于 `run`（含 `--background`）。"),
-    `${CERT_RUNBOOK_DOC} 不得回退为'--model/--reasoning 只存在于 run'的旧独占边界句（R12 起 retry 面也接受）`);
 });
-
-test("R12-C C-1/C-2/C-3/C-5: 认证 runbook retry 继承节诚实化锚（继承权威 + 范围收窄 + reuse 真话 + 旧格式宽容）", () => {
-  const runbook = read(CERT_RUNBOOK_DOC);
-  const start = runbook.indexOf("## retry 的 per-dispatch 覆盖继承");
-  const end = runbook.indexOf("\n## ", start);
-  assert.ok(start !== -1 && (end === -1 || end > start), `${CERT_RUNBOOK_DOC} 必须有「retry 的 per-dispatch 覆盖继承」节`);
-  const section = runbook.slice(start, end === -1 ? runbook.length : end);
-  // C-1：继承权威 = 首条绑定该 runId 的 run.started（尾部伪造不采信）。
-  assert.ok(section.includes("首条绑定该 runId 的 `run.started`"),
-    "C-1：必须声明继承权威为首条 runId 绑定的 run.started（篡改探针的文档面）");
-  // C-3：继承范围收窄 + 完整形状的 run 重发出口；"同形重试"措辞不得复现。
-  assert.ok(section.includes("任务文本与 per-dispatch 覆盖"),
-    "C-3：必须声明 retry 只重新派发任务文本与 per-dispatch 覆盖");
-  assert.ok(section.includes("需要完整形状时用 `run` 显式重发"),
-    "C-3：必须给出完整形状的 run 显式重发出口");
-  assert.ok(!section.includes("同形重试"),
-    "C-3：'同形重试'措辞不得复现（误导：delivery/只读/隔离形状并不继承）");
-  // C-2：reuse 真话；被证伪的拒绝声称不得复现。
-  assert.ok(section.includes("不解析 sessionReuse 路由"),
-    "C-2：必须声明 retry 走前台入口、不解析 sessionReuse 路由");
-  assert.ok(section.includes("全新 provider session"),
-    "C-2：必须声明 reuse 形状 agent 的 retry 以全新 provider session 派发");
-  assert.ok(!/互斥自然继承|互斥门会拒绝该 retry/.test(section),
-    "C-2：被证伪的'start 会拒绝 reuse 形状 retry'声称不得复现（start 的 reuse 互斥只在调用方传入 sessionReuse 时触发）");
-  // C-5：旧格式宽容路径。
-  assert.ok(section.includes("旧格式宽容"),
-    "C-5：必须文档化缺 run.started（R10 前）的旧格式宽容路径");
-  assert.ok(/按\*\*零覆盖\*\*放行/.test(section),
-    "C-5：必须声明旧格式按零覆盖放行（与 resume 的拒绝语义不同但各自正确）");
-});
-
 // ---------------------------------------------------------------------------
 // 技术债台账与决定索引的形状。这两张表历史上都被写成流水（文字规范无人守），
 // 所以守形状：一条一行、列数固定、行长有上限。内容不在这里钉。
@@ -4081,15 +4036,12 @@ const CERT_MIGRATION_IN_PLACE_HEADINGS = Object.freeze([
   { page: "docs/usage/lanes.md", anchor: "delta 认证规程" },
   { page: "docs/usage/lanes.md", anchor: "认证检查结果五态与能力轴分层" },
   { page: "docs/usage/lanes.md", anchor: "认证清单门禁" },
-  { page: "docs/usage/dispatch.md", anchor: "场景 1b：单次派发换模型" },
-  { page: "docs/usage/dispatch.md", anchor: "场景 1c：单次派发换推理力度" },
 ]);
 
 /** 手册各页迁出段的具名导语（历史引用落点）——所在行必须同行携带单向链接。 */
 const CERT_MIGRATION_IN_PLACE_LEADS = Object.freeze([
   { page: "docs/usage/host.md", lead: "认证与就绪字段的语义（`certificationReasonCode`" },
   { page: "docs/usage/dispatch.md", lead: "只派已认证车道（`--require-certified`）的完整门合同" },
-  { page: "docs/usage/dispatch.md", lead: "单次模型覆盖（`model`）与单次推理力度覆盖（`reasoning`）的 MCP 特有规则" },
 ]);
 
 /** 纯函数：手册某页原位标题段的链接可达性（0 命中/歧义/缺链接/目标节缺失必红）。 */
@@ -4118,15 +4070,6 @@ test("认证迁移: 手册原位具名标题携带单向链接且目标节在 ru
   for (const { page, anchor } of CERT_MIGRATION_IN_PLACE_HEADINGS) {
     assertInPlaceCertPointer(pages.get(page), runbook, anchor, page);
   }
-  // 场景 5 内的 retry 覆盖继承迁出段（非独立标题）：原位置必须以指针可达。
-  const dispatch = pages.get("docs/usage/dispatch.md");
-  const s5Start = dispatch.indexOf("## 场景 5：重试 / 恢复");
-  const s5End = dispatch.indexOf("\n## ", s5Start + 1);
-  assert.ok(s5Start !== -1 && s5End > s5Start, "docs/usage/dispatch.md 必须有场景 5（重试/恢复）节");
-  const s5 = dispatch.slice(s5Start, s5End);
-  assert.ok(s5.includes(CERT_RUNBOOK_DOC),
-    `docs/usage/dispatch.md 场景 5 的 retry 覆盖继承迁出后缺指向 ${CERT_RUNBOOK_DOC} 的单向链接`);
-  resolveHeadingIn(runbook, CERT_RUNBOOK_DOC, "retry 的 per-dispatch 覆盖继承");
   // 各页迁出段的具名导语（历史引用落点）同行携带链接。
   for (const { page, lead } of CERT_MIGRATION_IN_PLACE_LEADS) {
     const line = pages.get(page).split(/\r?\n/).find((l) => l.includes(lead));
