@@ -247,6 +247,40 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/runManager.js -> src/backends/serveStopVerify.js",
 ]);
 
+// ===== 第三方依赖收口（AGENTS.md 不变量 5）=====
+//
+// 不变量：生产运行时恰好两个 Owner 批准的第三方依赖——@modelcontextprotocol/sdk
+// 与 zod，二者都只许在 src/mcp/** 使用；devDependencies 保持空。本守卫把它拆成
+// 两道机器检查（真实树断言见文件末尾）：
+//   1) package.json 的 dependencies 键集合恰为这两个名字；devDependencies 空/缺省。
+//   2) src/ 下 src/mcp/ 以外的 .js 与 scripts/ 下的 .js/.mjs/.cjs 不得以三种写法
+//      引用这两个包（含子路径）：静态 from、字面量动态 import()、require()。
+//      注释里的提及不算（复用 stripComments）。模板字面量形式 import(`zod`) 与
+//      变量驱动的 require(x) 静态不可见——与既有"变量驱动动态 import"盲区同族。
+const APPROVED_RUNTIME_DEPENDENCIES = Object.freeze(["@modelcontextprotocol/sdk", "zod"]);
+
+// 真实树现存命中的窄豁免（机制同 staticRunsGuard：文件 + trim 后整行文本相等；
+// 条目失效即删——条目不再匹配任何行时守卫红）。当前唯一命中是 scripts/
+// gen-surface.mjs —— 只读的开发期文档生成器（`npm run gen:surface`）：在
+// os.tmpdir() 里起 in-memory MCP client 调 tools/list 渲染 docs/surface/*，
+// 不派发、不写仓库、不在生产运行时。严格清零需要改造该脚本（删掉 SDK client
+// 导入），超出本守卫的机械范围——新增/变更条目必须显式评审。
+const THIRD_PARTY_IMPORT_WHITELIST = Object.freeze([
+  {
+    file: "scripts/gen-surface.mjs",
+    line: 'const { Client } = await import("@modelcontextprotocol/sdk/client");',
+    reason: "dev-only doc generator: in-memory MCP SDK client used read-only to call the live server's tools/list for docs/surface rendering; no dispatch, no persistent writes, not in the production runtime",
+  },
+  {
+    file: "scripts/gen-surface.mjs",
+    line: 'const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");',
+    reason: "same dev-only doc generator: in-memory transport pair for the read-only tools/list dump; no dispatch, no persistent writes, not in the production runtime",
+  },
+]);
+
+// require() 字面量（CJS 写法；动态 import 与静态 from 复用既有 STATIC_RE/DYNAMIC_RE）。
+const REQUIRE_RE = /\brequire\(\s*['"]([^'"]+)['"]\s*\)/g;
+
 // ===== 纯函数扫描器 =====
 
 /**
@@ -391,6 +425,58 @@ function diffKeySets(actual, frozen) {
   };
 }
 
+/** 包名精确匹配或子路径：`@modelcontextprotocol/sdk/client`、`zod/v4` 都算。 */
+function isForbiddenThirdPartySpecifier(spec) {
+  return APPROVED_RUNTIME_DEPENDENCIES.some((pkg) => spec === pkg || spec.startsWith(`${pkg}/`));
+}
+
+/** 扫描面：src/ 下除 src/mcp/ 的 .js；scripts/ 下的 .js/.mjs/.cjs。 */
+function isThirdPartyImportScanScope(rel) {
+  if (rel.startsWith("src/")) return rel.endsWith(".js") && !rel.startsWith("src/mcp/");
+  if (rel.startsWith("scripts/")) return /\.(?:js|mjs|cjs)$/.test(rel);
+  return false;
+}
+
+/**
+ * 纯函数：sources = [{ file: 仓库相对 posix 路径, text }]。
+ * 返回 findings = [{ file, line, spec, form, whitelisted, reason? }]，按文件/行排序。
+ * 三种写法：静态 from（含 export-from）、字面量动态 import()、require()；
+ * 包名子路径同样命中；注释里的提及已被 stripComments 剥离（行号逐字节对齐）。
+ */
+function scanForbiddenThirdPartyImports(sources) {
+  const findings = [];
+  for (const { file, text } of sources) {
+    if (!isThirdPartyImportScanScope(file)) continue;
+    const code = stripComments(text);
+    const lines = text.split(/\r?\n/);
+    const push = (spec, index, form) => {
+      if (!isForbiddenThirdPartySpecifier(spec)) return;
+      const line = lineOf(code, index);
+      const lineText = (lines[line - 1] ?? "").trim();
+      const hit = THIRD_PARTY_IMPORT_WHITELIST.find((w) => w.file === file && w.line === lineText);
+      findings.push({
+        file, line, spec, form,
+        whitelisted: Boolean(hit),
+        reason: hit ? hit.reason : undefined,
+      });
+    };
+    // STATIC_RE 的前缀组 `(^|[;{}\n])` 会吞掉语句前的换行/分号——行号要跳过
+    // 前缀组，否则失败信息会指到上一行（本测试的"行号指向 import 语句本身"钉）。
+    for (const m of code.matchAll(STATIC_RE)) push(m[2], m.index + m[1].length, "static-from");
+    for (const m of code.matchAll(DYNAMIC_RE)) push(m[1], m.index, "dynamic-import");
+    for (const m of code.matchAll(REQUIRE_RE)) push(m[1], m.index, "require");
+  }
+  return findings.sort((a, b) => {
+    if (a.file !== b.file) return a.file < b.file ? -1 : 1;
+    return a.line - b.line;
+  });
+}
+
+/** 失败信息：文件:行 + 写法 + 违规包名（定位到可修的那一行）。 */
+function formatThirdPartyFinding(f) {
+  return `${f.file}:${f.line} [${f.form}] ${f.spec}`;
+}
+
 // ===== 真实树 / 合成树扫描（同一扫描管线）=====
 
 // M9-1-10 walkJs 范式扩展：剪枝 asset 桶目录；rel 反斜杠一律归一为 /。
@@ -466,6 +552,33 @@ function cleanupTree(root) {
 
 // 真实树只扫一次，全部真实树断言共用同一快照。
 const REAL = await scanTree(REPO_ROOT);
+
+/**
+ * 第三方依赖扫描面的一次性读取：src/**（含 owner-dashboard 静态资产——任务是
+ * "src/ 下 src/mcp/ 以外的 .js"）+ scripts/**（递归；.js/.mjs/.cjs）。
+ * 返回纯函数要求的 [{ file, text }]（按文件排序）。
+ */
+async function collectThirdPartyScanSources(root) {
+  const out = [];
+  async function walk(absDir) {
+    const entries = await readdir(absDir, { withFileTypes: true });
+    for (const e of entries) {
+      const abs = join(absDir, e.name);
+      if (e.isDirectory()) { await walk(abs); continue; }
+      const rel = relative(root, abs).replace(/\\/g, "/");
+      if (!isThirdPartyImportScanScope(rel)) continue;
+      out.push({ file: rel, text: await readFile(abs, "utf8") });
+    }
+  }
+  await walk(join(root, "src"));
+  await walk(join(root, "scripts"));
+  return out.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+}
+
+const REAL_THIRD_PARTY = Object.freeze({
+  pkg: JSON.parse(await readFile(join(REPO_ROOT, "package.json"), "utf8")),
+  sources: await collectThirdPartyScanSources(REPO_ROOT),
+});
 
 // ===== 冻结清单自检 =====
 
@@ -676,6 +789,53 @@ test("突变 i（纯函数）：注释内的 from 伪装边不进入列表", () 
   assert.equal(staticEdges[0].relative, false, "node: 前缀不入相对边集");
 });
 
+// ===== AGENTS.md 不变量 5：第三方依赖收口（纯函数档）=====
+
+test("有牙（纯函数）：src/ 别处 import zod 的样例红——失败信息带文件与行号", () => {
+  const findings = scanForbiddenThirdPartyImports([
+    {
+      file: "src/application/service.js",
+      text: [
+        "// zod is confined to the MCP layer (comment mention does not count)",
+        'import { z } from "zod";',
+        "export { z };",
+        "",
+      ].join("\n"),
+    },
+  ]);
+  assert.equal(findings.length, 1, "src/ 非 mcp 文件 import zod 必须命中");
+  assert.deepEqual(findings[0], {
+    file: "src/application/service.js",
+    line: 2,
+    spec: "zod",
+    form: "static-from",
+    whitelisted: false,
+    reason: undefined,
+  }, "行号指向 import 语句本身（注释行不算）");
+  assert.equal(
+    formatThirdPartyFinding(findings[0]),
+    "src/application/service.js:2 [static-from] zod",
+    "失败信息必须写清哪个文件哪一行",
+  );
+});
+
+test("有牙（纯函数）：动态 import()/require()/子路径都命中；注释提及、src/mcp 内与扫描面外不命中", () => {
+  const findings = scanForbiddenThirdPartyImports([
+    { file: "src/registry.js", text: 'const sdk = await import("@modelcontextprotocol/sdk/client");\n' },
+    { file: "scripts/tool.cjs", text: 'const z = require("zod");\n' },
+    { file: "scripts/helper.mjs", text: 'export { z } from "zod/v4";\n' },
+    { file: "src/mcp/server.js", text: 'import { z } from "zod";\nimport { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";\n' },
+    { file: "src/application/notes.js", text: '// import { z } from "zod";\n/* require("@modelcontextprotocol/sdk/client") */\nconst x = 1;\n' },
+    { file: "test/fixtures/sample.js", text: 'import { z } from "zod";\n' },
+    { file: "src/mcp/notes.txt", text: 'from "zod"\n' },
+  ]);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.form, f.spec, f.whitelisted]), [
+    ["scripts/helper.mjs", 1, "static-from", "zod/v4", false],
+    ["scripts/tool.cjs", 1, "require", "zod", false],
+    ["src/registry.js", 1, "dynamic-import", "@modelcontextprotocol/sdk/client", false],
+  ], "三种写法 + 子路径命中；src/mcp/**、注释提及、test/ 与非常规扩展名不在扫描面");
+});
+
 // ===== 真实树守卫 =====
 
 test("真实树：上向边集为空（TD-122 归零，与空白名单排序后 deepEqual 全等）", () => {
@@ -733,4 +893,49 @@ test("真实树：asset 排除生效——owner-dashboard 磁盘存在但不入�
   assert.ok(existsSync(join(REPO_ROOT, "src", "owner-dashboard", "v2", "app.js")), "asset 文件真实存在");
   assert.ok(!REAL.files.includes("src/owner-dashboard/v2/app.js"), "asset 桶不进扫描集");
   assert.ok(REAL.files.every((rel) => !rel.startsWith(ASSET_PREFIX)), "扫描集无任何 owner-dashboard 路径");
+});
+
+// ===== AGENTS.md 不变量 5：第三方依赖收口（真实树档）=====
+
+test("AGENTS.md 不变量 5：package.json dependencies 恰为批准的两个包，devDependencies 为空", () => {
+  assert.deepEqual(
+    Object.keys(REAL_THIRD_PARTY.pkg.dependencies ?? {}).sort(),
+    [...APPROVED_RUNTIME_DEPENDENCIES].sort(),
+    "生产依赖必须恰为 @modelcontextprotocol/sdk + zod（新增第三方依赖须 Owner 批准）",
+  );
+  assert.deepEqual(
+    Object.keys(REAL_THIRD_PARTY.pkg.devDependencies ?? {}),
+    [],
+    "devDependencies 必须为空或缺省（引入开发工具链须 Owner 批准）",
+  );
+});
+
+test("AGENTS.md 不变量 5：src/ 非 mcp 与 scripts/ 零未豁免的 SDK/zod 引用（失败带文件:行；豁免条目新鲜）", () => {
+  assert.ok(
+    REAL_THIRD_PARTY.sources.length > 100,
+    `第三方依赖扫描面异常（${REAL_THIRD_PARTY.sources.length} 个文件）`,
+  );
+  const findings = scanForbiddenThirdPartyImports(REAL_THIRD_PARTY.sources);
+  assert.deepEqual(
+    findings.filter((f) => !f.whitelisted).map(formatThirdPartyFinding),
+    [],
+    "第三方包只许出现在 src/mcp/**：src/ 其余 .js 与 scripts/ 的 .js/.mjs/.cjs 不得以静态 from / 动态 import() / require() 引用这两个包（含子路径）",
+  );
+  // 豁免必须真的在用：条目不再匹配任何行 → 红（引用已移除/重构时删掉条目，
+  // 让"0 豁免"语义恢复）。
+  for (const w of THIRD_PARTY_IMPORT_WHITELIST) {
+    const src = REAL_THIRD_PARTY.sources.find((s) => s.file === w.file);
+    assert.ok(src, `豁免条目文件不存在：${w.file}`);
+    assert.ok(
+      src.text.split(/\r?\n/).some((l) => l.trim() === w.line),
+      `豁免条目不再匹配任何行：${w.file} —— 引用已移除/重构，删掉条目让 0 豁免语义恢复`,
+    );
+  }
+  // 真实树命中集恰为豁免条目本身：新增命中会先撞上面的空数组断言；这条同时
+  // 防止"豁免条目多于真实引用"被静默累积（新鲜度已逐条覆盖，此处收紧总数）。
+  assert.equal(
+    findings.length,
+    THIRD_PARTY_IMPORT_WHITELIST.length,
+    "真实树命中数应恰为豁免条目数；任何新命中必须显式评审而非默认豁免",
+  );
 });

@@ -26,10 +26,11 @@
 //   - Every rule fires on a SINGLE LINE with a "runs" string literal in
 //     double quotes (repo style). Multi-line indirection is layer-2 territory.
 //   - The whitelist below is EXPLICIT and NARROW: a finding is suppressed only
-//     when BOTH the file and the line pattern match, each entry carries a
-//     reason, and a freshness test fails when an entry's file no longer
-//     contains a matching line (dead whitelist entries must be pruned, not
-//     accumulated).
+//     when BOTH the file and the exact trimmed line TEXT match (string
+//     equality — a line PATTERN would also suppress a different, later line
+//     of the same shape in the same file), each entry carries a reason, and a
+//     freshness test fails when an entry's file no longer contains a matching
+//     line (dead whitelist entries must be pruned, not accumulated).
 //
 // R23-D (2026-08-21) — environment-blind-spot family. The guard additionally
 // pins: a "registry"/"validate" argv pair on a single line WITHOUT --run-dir on
@@ -64,7 +65,11 @@ const VALIDATE_ARGV = q("registry") + ",\\s*" + q("validate");
 const RULES = [
   {
     id: "repo-root-join",
-    regex: /(?:join|resolve)\(\s*(?:REPO_ROOT|repoRoot|repo_root|WAO_ROOT|process\.cwd\(\))\s*,\s*"runs(?:\/[^"]*)?"\s*\)/,
+    // TD-124(a)：`"runs"` 后跟 `,` 或 `)` 都算命中——单行多段写法（第一段
+    // repo 根、第二段 "runs"、第三段任意文件）不能因为"字面量后面不是右括号"
+    // 而逃过；`"runs/..."` 形状同理。只认逗号/右括号，避免把 "runs-…" 这类
+    // 不同名的目录名误报。
+    regex: /(?:join|resolve)\(\s*(?:REPO_ROOT|repoRoot|repo_root|WAO_ROOT|process\.cwd\(\))\s*,\s*"runs(?:\/[^"]*)?"\s*[,)]/,
     why: "run-dir/cwd built from a REPO-ROOT-DERIVED base + runs ⇒ resolves into the repo's real runs/",
   },
   {
@@ -110,28 +115,49 @@ const RULES = [
 ];
 
 // ── Explicit narrow whitelist ────────────────────────────────────────────────
-// A finding is suppressed ONLY when both file and line match. Every entry
-// carries the reason the reference is legitimate. The freshness test below
-// fails when an entry stops matching anything (stale entry ⇒ prune it).
+// A finding is suppressed ONLY when BOTH the file and the exact trimmed line
+// TEXT match (string equality — TD-124(b): a line PATTERN also suppresses any
+// later same-shape line in the same file). Every entry carries the reason the
+// reference is legitimate. The freshness test below fails when an entry stops
+// matching anything (stale entry ⇒ prune it).
+//
+// Entries are built with q() for the same self-clean reason as the fixtures:
+// this file is inside the scan surface, so its own source must not contain a
+// raw matched shape.
 const WHITELIST = [
   {
     file: "isolation-infra/ownerDashboardInstallRoot.test.js",
-    line: /\brunDir\s*[:=]\s*"runs"/,
+    line: `runDir: ${q("runs")},`,
     reason: "pure resolveConfigPath/rebaseConfigPaths INPUT — the value only flows through path-rebase pure functions to assert rebasing math; it is never dispatched to or written through",
   },
   {
+    file: "isolation-infra/ownerDashboardInstallRoot.test.js",
+    line: `const config = rebaseConfigPaths({ runDir: ${q("runs")}, registry: "config/agents.json" }, install);`,
+    reason: "same pure resolveConfigPath/rebaseConfigPaths INPUT (dashboard install-root tests) — rebased in memory only; never dispatched to or written through",
+  },
+  {
+    file: "isolation-infra/ownerDashboardInstallRoot.test.js",
+    line: `const cfg = { runDir: ${q("runs")}, registry: "config/agents.json" };`,
+    reason: "same pure resolveConfigPath/rebaseConfigPaths INPUT (purity guard: the input object is not mutated) — never dispatched to or written through",
+  },
+  {
+    file: "isolation-infra/ownerDashboardInstallRoot.test.js",
+    line: `const out = rebaseConfigPaths({ runDir: ${q("runs")}, registry: "config/agents.json" }, root);`,
+    reason: "same pure resolveConfigPath/rebaseConfigPaths INPUT (non-no-op guard) — rebased in memory only; never dispatched to or written through",
+  },
+  {
     file: "mcp-surface/mcpBind.test.js",
-    line: /(?:join|resolve)\(\s*REPO_ROOT\s*,\s*"runs"\s*\)/,
+    line: `${q("--run-dir")}, join(REPO_ROOT, ${q("runs")}),`,
     reason: "expected-args fixture for the MCP registration argv COMPARISON (makeExpectedServer) — asserts what bind registers; no dispatch, no write",
   },
   {
     file: "mcp-surface/m12-12-semantics-mcp.test.js",
-    line: /(?:join|resolve)\(\s*repoRoot\s*,\s*"runs"\s*\)/,
+    line: `const runsDir = join(repoRoot, ${q("runs")});`,
     reason: "read-only best-effort smoke over REAL transcripts (existsSync-guarded skip, bounded sample, never writes) — reading the real runs/ to smoke-test a pure selector is legitimate",
   },
   {
     file: "run-lifecycle/m12-9-smoke.test.js",
-    line: /(?:join|resolve)\(\s*process\.cwd\(\)\s*,\s*"runs"\s*\)/,
+    line: `const runsDir = join(process.cwd(), ${q("runs")});`,
     reason: "read-only robustness smoke over REAL transcripts (existsSync-guarded skip, per-file size + count caps, sha byte-identical assertion — provably never writes; found by this scanner's first real-tree run and judged legitimate 2026-08-17)",
   },
 ];
@@ -150,11 +176,13 @@ export function scanTestSourcesForRepoRunsDir(sources) {
     for (let i = 0; i < lines.length; i++) {
       for (const rule of RULES) {
         if (!rule.regex.test(lines[i])) continue;
-        const hit = wl.find((w) => w.line.test(lines[i]));
+        // TD-124(b): anchor the whitelist to the exact trimmed line text.
+        const text = lines[i].trim();
+        const hit = wl.find((w) => w.line === text);
         findings.push({
           file: src.file,
           line: i + 1,
-          text: lines[i].trim(),
+          text,
           rule: rule.id,
           whitelisted: Boolean(hit),
           reason: hit ? hit.reason : undefined,
@@ -231,17 +259,48 @@ test("scan: the dominant LEGITIMATE shape join(dir, \"runs\") does NOT fire (tmp
     "dir/repo/root (temp-fixture names) + runs 是 tmpdir run-dir 惯例——不触发（低误报契约）");
 });
 
-test("scan: whitelist suppresses ONLY the exact file+line combo", () => {
+test("scan: whitelist suppresses ONLY the exact file + trimmed line text", () => {
   const wlEntry = WHITELIST[0];
-  const sameTextElsewhere = `const cfg = { runDir: ${q("runs")} };`;
+  const sameTextElsewhere = wlEntry.line;
   const findings = scanTestSourcesForRepoRunsDir([
-    { file: wlEntry.file, text: sameTextElsewhere }, // suppressed: whitelisted file + line
+    { file: wlEntry.file, text: `  ${wlEntry.line}  ` }, // suppressed: leading/trailing whitespace is trimmed
     { file: "synthetic/other.test.js", text: sameTextElsewhere }, // NOT suppressed: different file
   ]);
   assert.equal(findings.length, 2, "both produce findings; suppression is per-finding");
-  assert.equal(findings[0].whitelisted, true, "whitelisted file+line combo is marked suppressed");
+  assert.equal(findings[0].whitelisted, true, "whitelisted file + exact line text is marked suppressed");
   assert.equal(findings[0].reason, wlEntry.reason, "suppressed finding carries the whitelist reason");
-  assert.equal(findings[1].whitelisted, false, "the SAME line in a different file still flags — the whitelist is file-scoped, not text-scoped");
+  assert.equal(findings[1].whitelisted, false, "the SAME text in a different file still flags — the whitelist is file-scoped, not text-scoped");
+});
+
+// TD-124(a)：旧规则要求 "runs" 后紧跟 `)`，于是单行多段 join（第一段 repo 根、
+// 第二段 "runs"、第三段任意文件）逃过扫描。现在后跟 `,` 或 `)` 都算命中。
+test("scan TD-124(a): 单行多段 repo-root join 命中（\"runs\" 后跟逗号或右括号）", () => {
+  const findings = scanTestSourcesForRepoRunsDir([
+    { file: "synthetic/multiseg.test.js", text: `const p = join(REPO_ROOT, ${q("runs")}, ${q("x.jsonl")});` },
+    { file: "synthetic/multiseg-sub.test.js", text: `const p = resolve(repoRoot, ${q("runs/sub")}, ${q("x.jsonl")});` },
+    { file: "synthetic/legacy-tail.test.js", text: `const p = join(process.cwd(), ${q("runs")});` },
+  ]);
+  assert.deepEqual(findings.map((f) => [f.file, f.rule]), [
+    ["synthetic/multiseg.test.js", "repo-root-join"],
+    ["synthetic/multiseg-sub.test.js", "repo-root-join"],
+    ["synthetic/legacy-tail.test.js", "repo-root-join"],
+  ], "runs 后跟逗号的多段 join 与后跟右括号的旧形状都命中（runs/... 形状同理）");
+});
+
+// TD-124(b)：白名单条目锚定 trim 后的整行文本（字符串相等）——同一文件里再出现
+// 一行同形状、但不合理的引用不会被"文件 + 行正则"整片放过。
+test("scan TD-124(b): 白名单只认那一行的完整文本——同文件另一行同形状仍命中", () => {
+  const wlEntry = WHITELIST[0];
+  const findings = scanTestSourcesForRepoRunsDir([
+    {
+      file: wlEntry.file,
+      text: `${wlEntry.line}\nconst cfg2 = { runDir: ${q("runs")}, other: 1 };`,
+    },
+  ]);
+  assert.equal(findings.length, 2, "白名单文件里的两行都产生 finding");
+  assert.equal(findings[0].whitelisted, true, "整行文本与白名单条目相等 → suppressed");
+  assert.equal(findings[0].reason, wlEntry.reason, "suppressed finding 带白名单理由");
+  assert.equal(findings[1].whitelisted, false, "另一行同形状引用不被放过（条目只锚定一行文本）");
 });
 
 // ── R23-D: validate-no-run-dir 规则（环境盲区族，本轮唯一新钉）──────────────
@@ -305,7 +364,7 @@ test("REAL TREE: zero unwhitelisted repo-relative runs/ run-dir/cwd construction
   for (const w of WHITELIST) {
     const src = sources.find((s) => s.file === w.file);
     assert.ok(src, `whitelist entry file missing on disk: ${w.file}`);
-    assert.ok(src.text.split(/\r?\n/).some((l) => w.line.test(l)),
+    assert.ok(src.text.split(/\r?\n/).some((l) => l.trim() === w.line),
       `whitelist entry no longer matches any line in ${w.file} — the reference was removed/refactored; prune the entry`);
   }
 });

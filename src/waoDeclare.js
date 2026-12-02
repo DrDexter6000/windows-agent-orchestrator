@@ -12,7 +12,7 @@
  * REASON_CODES 是理由码的权威枚举（SSOT），SKILL.md 和 docs-consistency 守卫指向它。
  * 改这个数组 = 同步改 SKILL 文档 + 守卫测试。
  */
-import { readFile, writeFile, readdir } from "node:fs/promises";
+import { readFile, writeFile, readdir, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -54,6 +54,9 @@ export async function addDeclare(waoDir, { task, reason, note }) {
   }
 
   const pipelineDir = join(waoDir, "pipeline");
+  // TD-84：目标项目未 init 时 .wao/pipeline/ 不存在——写入前自建（recursive 幂等），
+  // 不再以 ENOENT 崩溃。只读列表路径仍按缺目录返回空列表（见 listDeclares）。
+  await mkdir(pipelineDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15); // YYYYMMDDTHHMM
   const slug = slugify(task);
   const fileName = `${DECL_PREFIX}${ts}-${slug}.md`;

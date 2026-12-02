@@ -6531,7 +6531,10 @@ export function createWaoMcpServer({
           : null;
         const payload = {
           runId: diag.runId,
-          state: diag.state,
+          // TD-381：state 来自转录里不可信的 run.state_change.to，绝不原样回显。
+          // 只认 RUN_STATES 闭集，其余（畸形字符串/对象/控制字符长串）一律
+          // "unknown"；其余字段的投影语义不变。
+          state: RUN_STATES.includes(diag.state) ? diag.state : "unknown",
           terminal: diag.terminal,
           category: diag.category,
           code,

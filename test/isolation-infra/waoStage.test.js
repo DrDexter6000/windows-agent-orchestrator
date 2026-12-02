@@ -124,6 +124,31 @@ test("TD-83: summarizeStages 聚合 declared 集合（供 dashboard 渲染阶段
   }
 });
 
+// TD-84：目标项目未 init（没有 .wao/）时，写入路径先自建 pipeline/，不再 ENOENT
+// 崩溃；只读列表路径在目录缺失时返回空列表（不崩、不建文件）。
+test("TD-84: 未 init 的空目录上 addStage 自建 pipeline/ 落盘；listStages 返回空", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wao-stage-uninit-"));
+  try {
+    const waoDir = join(dir, ".wao");
+    assert.ok(!existsSync(waoDir), "夹具：目录里没有 .wao/");
+    // 只读列表路径：缺失的 .wao/pipeline/ 不是错误，返回空列表。
+    assert.deepEqual(await listStages(waoDir), [], "未 init 时 listStages 返回空列表");
+    assert.equal((await summarizeStages(waoDir)).count, 0, "聚合同样返回空");
+    assert.ok(!existsSync(waoDir), "只读路径不创建 .wao/");
+    // 写入路径：自己建 .wao/pipeline/，正文与 map 索引都落盘。
+    const path = await addStage(waoDir, { stage: 1, task: "未 init 项目上的阶段声明" });
+    assert.ok(existsSync(path), "正文文件应被创建");
+    assert.ok(path.startsWith(join(waoDir, "pipeline")), "正文落在 .wao/pipeline/ 下");
+    const map = await readFile(join(waoDir, "pipeline", "map.md"), "utf8");
+    assert.match(map, /^STAGE \| 1 \|/m, "map 索引同样落盘");
+    const stages = await listStages(waoDir);
+    assert.equal(stages.length, 1, "读回 1 条阶段声明");
+    assert.equal(stages[0].stage, 1, "阶段号读回正确");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("TD-83/TD-91: STAGE-/DECL- 在 pipeline/，ADR 在 decisions/，三者独立不混", async () => {
   const dir = await makeInitWao();
   try {

@@ -69,6 +69,26 @@ test("M12-Claude STATUS-1: runtime activity is rendered from a closed status onl
   );
 });
 
+// TD-380：旧回退模板（心跳新鲜时的 CLI 提示）按对象下标取运行时状态文案——
+// 原型链键会取到 JavaScript 内建值（constructor → 函数源码文本、__proto__ →
+// "[object Object]"、"toString" → 函数）。现在先做严格成员判断，命中闭集才取文案。
+test("TD-380: 旧回退模板对原型链键走严格成员判断——不显示内建值", () => {
+  for (const status of ["constructor", "__proto__", "toString"]) {
+    const out = describeActivity({ kind: "runtime_activity", status });
+    assert.deepEqual(out, {
+      lastActivityKind: "运行时状态",
+      lastActivitySummary: "provider 状态未知",
+    }, `status=${status}: 原型链键必须落固定文案`);
+    assert.ok(!/function|native code|\[object/.test(String(out.lastActivitySummary)),
+      `status=${status}: 不得回显 JavaScript 内建值`);
+  }
+  // 闭集成员照旧取固定文案（不误伤）。
+  assert.equal(
+    describeActivity({ kind: "runtime_activity", status: "streaming" }).lastActivitySummary,
+    "provider 正在输出",
+  );
+});
+
 // ---------------------------------------------------------------------
 // M9-3A-01: states map correctly to state + terminal flag.
 // ---------------------------------------------------------------------

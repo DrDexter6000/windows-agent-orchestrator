@@ -187,6 +187,54 @@ test("M9-5B-04: all diagnosis categories pass output schema", async () => {
   }
 });
 
+// ---------------------------------------------------------------------
+// TD-381: top-level state is a closed-set projection, never a raw echo of
+// the transcript's run.state_change.to.
+// ---------------------------------------------------------------------
+
+test("TD-381: 顶层 state 只认 RUN_STATES 闭集——控制字符长串/对象/闭集外字符串一律 unknown，合法值原样", async () => {
+  // The service passes through run.state_change.to verbatim, so the hostile
+  // values reach the server through this seam (same stand-in as M12-6-FR02-D5).
+  const hostileLong = "failed\u0007\u0000" + "A".repeat(5006);
+  const cases = [
+    { label: "带控制字符的长字符串", state: hostileLong, echoMarker: "AAAA" },
+    { label: "对象", state: { to: "completed" }, echoMarker: "completed" },
+    { label: "闭集外的普通字符串", state: "stopped", echoMarker: "stopped" },
+  ];
+  for (const { label, state, echoMarker } of cases) {
+    const server = createWaoMcpServer({
+      registryPath: "/server/r.json", runDir: "/server/runs",
+      getRunDiagnosisFn: async () => ({ runId: "r", state, terminal: false, category: "unknown", evidence: [] }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_diagnose", arguments: { runId: "r" } });
+      assert.equal(res.isError, undefined, `${label}: 畸形 state 不得整次失败`);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.equal(parsed.state, "unknown", `${label}: 闭集外的 state 一律投影成 unknown`);
+      assert.ok(!JSON.stringify(res).includes(echoMarker), `${label}: 畸形值不原样回显`);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+  // 闭集成员原样往返（不误伤）。
+  const server = createWaoMcpServer({
+    registryPath: "/server/r.json", runDir: "/server/runs",
+    getRunDiagnosisFn: async () => ({ runId: "r", state: "failed", terminal: true, category: "unknown", evidence: [] }),
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    const res = await client.callTool({ name: "run_diagnose", arguments: { runId: "r" } });
+    const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+    assert.equal(parsed.state, "failed", "合法 state 原样返回");
+    assert.equal(parsed.terminal, true, "terminal 字段不动");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("M12-3-ISO-MCP: workdir_escape projects as one safe signal without path leakage", async () => {
   const leakedPath = "C:\\Users\\owner\\source-checkout\\escaped.js";
   const server = createWaoMcpServer({

@@ -113,6 +113,29 @@ test("TD-82: summarizeDeclares 聚合 count + byReason（供 dashboard）", asyn
   }
 });
 
+// TD-84：目标项目未 init（没有 .wao/）时，写入路径先自建 pipeline/，不再 ENOENT
+// 崩溃；只读列表路径在目录缺失时返回空列表（不崩、不建文件）。
+test("TD-84: 未 init 的空目录上 addDeclare 自建 pipeline/ 落盘；listDeclares 返回空", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wao-decl-uninit-"));
+  try {
+    const waoDir = join(dir, ".wao");
+    assert.ok(!existsSync(waoDir), "夹具：目录里没有 .wao/");
+    // 只读列表路径：缺失的 .wao/pipeline/ 不是错误，返回空列表。
+    assert.deepEqual(await listDeclares(waoDir), [], "未 init 时 listDeclares 返回空列表");
+    assert.deepEqual(await summarizeDeclares(waoDir), { count: 0, byReason: {} }, "聚合同样返回空");
+    assert.ok(!existsSync(waoDir), "只读路径不创建 .wao/");
+    // 写入路径：自己建 .wao/pipeline/，正文与 map 索引都落盘。
+    const path = await addDeclare(waoDir, { task: "未 init 项目上的自做声明", reason: "too-small" });
+    assert.ok(existsSync(path), "正文文件应被创建");
+    assert.ok(path.startsWith(join(waoDir, "pipeline")), "正文落在 .wao/pipeline/ 下");
+    const map = await readFile(join(waoDir, "pipeline", "map.md"), "utf8");
+    assert.match(map, /^DECL \|.*too-small/m, "map 索引同样落盘");
+    assert.equal((await listDeclares(waoDir)).length, 1, "读回 1 条声明");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("TD-82/TD-91: DECL- 在 pipeline/，ADR 在 decisions/，编号独立不混", async () => {
   const dir = await makeInitWao();
   try {

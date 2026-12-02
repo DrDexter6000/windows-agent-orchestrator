@@ -173,9 +173,15 @@ function describeActivity(ev, { priorEvents } = {}) {
         files_changed: "工作目录有文件变化",
         serve_active: "serve 报告本轮仍在跑",
       };
+      // TD-380：transcript 里的 status 是不可信值，先做严格成员判断再取文案。
+      // 直接下标会读到原型链上的 constructor / __proto__ / toString（JavaScript
+      // 内建值）；这里用闭集 includes + Object.hasOwn 双重判断（比较值、只认自有
+      // 键），与心跳已停分支同一纪律，未命中一律固定文案。
+      const hasSummary = RUNTIME_ACTIVITY_STATUSES.includes(ev.status)
+        && Object.hasOwn(summaries, ev.status);
       return {
         lastActivityKind: "运行时状态",
-        lastActivitySummary: summaries[ev.status] ?? "provider 状态未知",
+        lastActivitySummary: hasSummary ? summaries[ev.status] : "provider 状态未知",
       };
     }
     default:

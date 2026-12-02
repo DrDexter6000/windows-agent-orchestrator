@@ -25,7 +25,7 @@
  * 自报副审 / --panel-skip-reason 跳过理由闭集码）。Advisory 非门禁：无 panel
  * 照常落盘，命令层输出 panelAdvisory 提示；PANEL_SKIP_REASONS 是理由码 SSOT。
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -99,6 +99,9 @@ export async function addStage(waoDir, { stage, task, artifacts, note, panel }) 
   assertPanelShape(stage, panel);
 
   const pipelineDir = join(waoDir, "pipeline");
+  // TD-84：目标项目未 init 时 .wao/pipeline/ 不存在——写入前自建（recursive 幂等），
+  // 不再以 ENOENT 崩溃。只读列表路径仍按缺目录返回空列表（见 listStages）。
+  await mkdir(pipelineDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15); // YYYYMMDDTHHMM
   const slug = slugify(task);
   const fileName = `${STAGE_PREFIX}${stage}-${ts}-${slug}.md`;
