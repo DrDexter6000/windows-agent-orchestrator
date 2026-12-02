@@ -15,8 +15,9 @@ const require = createRequire(import.meta.url);
 import { execFileSync, spawn } from "node:child_process";
 
 import {
-  planWorktreeReclaim, computeTreeFingerprint, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
+  planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
 } from "../../src/application/worktreeReclaim.js";
+import { indexInventoryUnreliable } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
 
@@ -2191,6 +2192,90 @@ test("指纹私有索引：工作树 diff 不写真实索引；mtime-only 不报
   assert.deepEqual(readFileSync(indexAbs), indexBefore, "真实 .git/index 字节仍必须原样");
   assert.ok(!existsSync(`${indexAbs}.lock`), "仍不得留下 index.lock 残锁");
 });
+
+// ===== TD-404：谱系克隆判脏的索引清点合并成一次 git ls-files -v -s =====
+//
+// 改前 inspectLineageClone 跑两次（ls-files -v、ls-files -s）。合并前先在真 git 仓上证明
+// `-v -s` 每行 = `<tag> <mode> <sha> <stage>\t<path>`，能逐行还原两份单跑输出，于是判定仍
+// 交给同一个 indexInventoryUnreliable（不是第二套规则）。下面五例各造真仓：断言改后判定与
+// 改前（两次单跑喂同一谓词）逐例一致，并钉住谓词的活性方向（不是永远 false/true）。
+
+/** 真 git 仓（一个提交、一个受控文件）。 */
+async function inventoryRepo(prefix = "wao-inventory-") {
+  const dir = await mkdtemp(prefix);
+  bases.push(dir);
+  git(["init", "-q", "-b", "main"], dir);
+  git(["config", "user.email", "t@t.t"], dir);
+  git(["config", "user.name", "T"], dir);
+  writeFileSync(join(dir, "a.txt"), "a\n", "utf8");
+  git(["add", "."], dir);
+  git(["commit", "-q", "-m", "init"], dir);
+  return dir;
+}
+
+/** 改前判定：两次单跑的输出喂同一个谓词。 */
+function preChangeInventoryVerdict(dir) {
+  return indexInventoryUnreliable(
+    execFileSync("git", ["ls-files", "-v"], { cwd: dir, encoding: "utf8" }),
+    execFileSync("git", ["ls-files", "-s"], { cwd: dir, encoding: "utf8" }),
+  );
+}
+
+const INDEX_INVENTORY_SHAPES = [
+  { label: "普通条目（对照）", expected: false, setup: () => {} },
+  {
+    label: "skip-worktree（S 标记）",
+    expected: true,
+    setup: (dir) => { git(["update-index", "--skip-worktree", "a.txt"], dir); },
+  },
+  {
+    label: "assume-unchanged（小写标记）",
+    expected: true,
+    setup: (dir) => { git(["update-index", "--assume-unchanged", "a.txt"], dir); },
+  },
+  {
+    label: "冲突条目（stage 1/2/3，M 标记）",
+    expected: true,
+    setup: (dir) => {
+      writeFileSync(join(dir, "conflict.txt"), "base\n", "utf8");
+      git(["add", "."], dir);
+      git(["commit", "-q", "-m", "base"], dir);
+      git(["checkout", "-q", "-b", "side"], dir);
+      writeFileSync(join(dir, "conflict.txt"), "side\n", "utf8");
+      git(["commit", "-q", "-am", "side"], dir);
+      git(["checkout", "-q", "main"], dir);
+      writeFileSync(join(dir, "conflict.txt"), "main\n", "utf8");
+      git(["commit", "-q", "-am", "main"], dir);
+      try { git(["merge", "side"], dir); } catch { /* 冲突：索引留 stage 1/2/3 */ }
+    },
+  },
+  {
+    label: "gitlink（mode 160000，子模块）",
+    expected: true,
+    setup: (dir) => {
+      const head = git(["rev-parse", "HEAD"], dir);
+      git(["update-index", "--add", "--cacheinfo", `160000,${head},sub`], dir);
+    },
+  },
+];
+
+for (const shape of INDEX_INVENTORY_SHAPES) {
+  test(`TD-404 索引清点：${shape.label} → 一次 ls-files -v -s 的判定与改前逐例一致`, async () => {
+    const dir = await inventoryRepo();
+    shape.setup(dir);
+    assert.equal(preChangeInventoryVerdict(dir), shape.expected, "夹具前提：改前谓词给出的方向");
+    const after = await inspectLineageClone(dir);
+    if (shape.expected) {
+      assert.deepEqual(after, { ok: false, reason: "inventory_unreadable" }, "改前判不可信 → 改后同一结论");
+    } else {
+      assert.equal(after.ok, true, JSON.stringify(after));
+      assert.equal(after.head, git(["rev-parse", "HEAD"], dir), "HEAD 仍来自同一次 rev-parse");
+      assert.deepEqual(after.dirty, {
+        staged: false, unstaged: false, untracked: false, ignored: false,
+      });
+    }
+  });
+}
 
 // 兜底：未用到的导入保持显式（OLD_TS 供手工调试种子扩展）。
 void OLD_TS; void rmSync;

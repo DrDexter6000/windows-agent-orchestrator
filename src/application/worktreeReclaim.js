@@ -395,11 +395,20 @@ export function untrackedIgnoredManifest(treePath, records, nestedExcluded = [],
  * @param {{nestedExcluded?: string[]}} [opts] 在册嵌套 worktree 的相对路径集
  */
 export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } = {}) {
-  const head = gitReadOnly(["rev-parse", "HEAD"], treePath).trim();
+  // TD-404：HEAD 与索引路径来自同一目录的同一次 rev-parse（原为两次调用；输出按参数顺序
+  // 逐行打印：提交、索引路径）。形状不是两行就抛错——与原来任一次读失败同样归"读不出"，
+  // 绝不猜着解析。
+  const revParse = gitReadOnly(["rev-parse", "HEAD", "--git-path", "index"], treePath)
+    .split(/\r?\n/).map((l) => l.trim());
+  while (revParse.length > 0 && revParse[revParse.length - 1] === "") revParse.pop();
+  if (revParse.length !== 2 || revParse.some((l) => l.length === 0)) {
+    throw new Error("computeTreeFingerprint: unexpected rev-parse output");
+  }
+  const [head, indexPath] = revParse;
   // 工作树 diff（diff ... HEAD）会经 diff.autoRefreshIndex 刷新并写回索引
   //（--no-optional-locks 也拦不住）：改在私有索引副本上跑，真实索引字节不动。
   // --cached 的 diff 不看工作树、不刷新，照旧直跑。
-  const indexAbs = resolve(treePath, gitReadOnly(["rev-parse", "--git-path", "index"], treePath).trim());
+  const indexAbs = resolve(treePath, indexPath);
   const priv = createPrivateIndexCopy(indexAbs);
   let worktreeDiffSha256;
   try {
@@ -425,6 +434,34 @@ export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } =
 }
 
 /**
+ * `git ls-files -v -s` 的合并输出（TD-404）拆回 `ls-files -v` 与 `ls-files -s` 两份文本：
+ * 合并行 = `<tag> <mode> <sha> <stage>\t<path>`，所以 -v 行是 `<tag> <path>`、-s 行是
+ * `<mode> <sha> <stage>\t<path>`——与两次单跑逐行相同（路径的引号转义由 git 按同一规则
+ * 生成；Windows 文件名不允许控制字符，首个 TAB 恒为字段分隔）。没有 TAB 的行不是这两条
+ * 命令的形状：原样计入 -v 交同一个谓词判（有则判不可信，保守）。判定仍只有
+ * indexInventoryUnreliable 一份，本函数只做格式还原。逐例等价见 TD-404 批次证据：
+ * 普通条目 / skip-worktree / assume-unchanged / 冲突 stage 1/2/3 / gitlink 160000 /
+ * 空索引 / 特殊文件名 / 损坏索引 / 非仓库。
+ */
+function splitIndexInventory(lsFilesVerboseStage) {
+  const verbose = [];
+  const stage = [];
+  for (const line of lsFilesVerboseStage.split(/\r?\n/)) {
+    if (line.length === 0) continue;
+    const tab = line.indexOf("\t");
+    if (tab < 0) {
+      verbose.push(line);
+      continue;
+    }
+    const fields = line.slice(0, tab);
+    const path = line.slice(tab + 1);
+    verbose.push(`${fields.slice(0, 1)} ${path}`);
+    stage.push(`${fields.slice(2)}\t${path}`);
+  }
+  return { verbose: verbose.join("\n"), stage: stage.join("\n") };
+}
+
+/**
  * 会审谱系克隆的判脏：与通用回收同一套 TD-374 判据——索引标志清点（skip-worktree、
  * assume-unchanged 等会把改动藏起来，清点不了就不判）+ computeTreeFingerprint 的 HEAD 与脏位。
  * 注入给 consultLineage 的回收计划/apply（那边不另写判脏）。
@@ -433,7 +470,10 @@ export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } =
  */
 export async function inspectLineageClone(clonePath) {
   try {
-    if (indexInventoryUnreliable(gitReadOnly(["ls-files", "-v"], clonePath), gitReadOnly(["ls-files", "-s"], clonePath))) {
+    // TD-404：-v 与 -s 合并成一次 `ls-files -v -s`（同一份输出拆回原两项输入），
+    // 判定仍走 indexInventoryUnreliable——不是第二套规则。
+    const inventory = splitIndexInventory(gitReadOnly(["ls-files", "-v", "-s"], clonePath));
+    if (indexInventoryUnreliable(inventory.verbose, inventory.stage)) {
       return { ok: false, reason: "inventory_unreadable" };
     }
   } catch {

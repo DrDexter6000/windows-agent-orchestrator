@@ -583,6 +583,113 @@ test("CL-13: 续接前更新：干净 → 精确 fetch（目标就是目标 SHA�
   } finally { e.cleanup(); }
 });
 
+// ===== TD-404：归属证明的 git 进程合并（同样的判定、更少的进程） =====
+//
+// 改前每次证明跑 3 个 git 进程（rev-parse --show-toplevel / symbolic-ref -q HEAD /
+// config --get-all remote.origin.url），给 expectedHead 时再加 rev-parse HEAD。合并后
+// 顶层路径与当前分支（以及 expectedHead 时的提交）来自同一次 rev-parse，origin 保持
+// 独立（--get-all 在没有 origin 时退出码非零，现行为就是判 git）。
+
+/** 建好的真谱系克隆；execFn 注入可数每次 git 调用。 */
+async function existingClone() {
+  const e = cloneEnv();
+  const created = await ensureConsultLineageClone({
+    runDir: e.runDir, sourceRoot: e.root, keyHash: e.keyHash, branch: 1, targetSha: e.sha,
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  return { ...e, clonePath: created.path };
+}
+
+const proveOf = (e, extra = {}) => proveConsultClone({
+  runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root, ...extra,
+});
+
+test("TD-404: 正常路径 proveConsultClone 从 3 次 git 调用降到 2 次（顶层+分支合成一次；origin 仍独立）；给 expectedHead 也是 2 次（原 4 次）", async () => {
+  const e = await existingClone();
+  try {
+    const calls = [];
+    const spy = (cmd, args, opts) => {
+      calls.push(args.filter((a) => a !== "--no-optional-locks"));
+      return execFileSync(cmd, args, opts);
+    };
+    const proven = proveOf(e, { execFn: spy });
+    assert.equal(proven.ok, true, JSON.stringify(proven));
+    assert.equal(proven.name, e.derived.name);
+    assert.equal(calls.length, 2, `原 3 次 → 2 次，实测 ${JSON.stringify(calls)}`);
+    assert.deepEqual(calls.map((c) => c[0]), ["rev-parse", "config"], "顶层+分支一次 rev-parse，origin 保持独立");
+
+    const withHead = [];
+    const spy2 = (cmd, args, opts) => {
+      withHead.push(args.filter((a) => a !== "--no-optional-locks"));
+      return execFileSync(cmd, args, opts);
+    };
+    assert.equal(proveOf(e, { expectedHead: e.sha, execFn: spy2 }).ok, true, "HEAD 等于槽里记的 SHA → 通过");
+    assert.equal(withHead.length, 2, `原 4 次 → 2 次，实测 ${JSON.stringify(withHead)}`);
+  } finally { e.cleanup(); }
+});
+
+test("TD-404: 分离 HEAD → 不属于本谱系（why: branch，不是 git 失败）", async () => {
+  const e = await existingClone();
+  try {
+    // 改前 `git symbolic-ref -q HEAD` 在分离 HEAD 时退出码 1，证明整条落进 catch 报 why:"git"；
+    // 合并调用拿到的是引用名那一行 "HEAD"（不是 refs/heads/*），按分支不符判 branch。两种都
+    // 保留克隆（拒绝方向相同），这里钉任务书要求的更精确原因。
+    git(e.clonePath, "checkout", "-q", "--detach", "HEAD");
+    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "branch" });
+    assert.equal(existsSync(join(e.clonePath, "a.txt")), true, "只判定，不动克隆");
+  } finally { e.cleanup(); }
+});
+
+test("TD-404: HEAD 漂移 → head_drift；一致 → 通过（提交与分支来自同一次 rev-parse）", async () => {
+  const e = await existingClone();
+  try {
+    assert.equal(proveOf(e, { expectedHead: e.sha }).ok, true);
+    const moved = commitAnother(e.root, "drift\n"); // 源仓前进；克隆仍停在槽里记的旧 SHA
+    assert.notEqual(moved, e.sha);
+    assert.deepEqual(proveOf(e, { expectedHead: moved }), { ok: false, reason: "not_owned", why: "head_drift" });
+    assert.equal(git(e.clonePath, "rev-parse", "HEAD"), e.sha, "没有 reset");
+    assert.equal(proveOf(e, { expectedHead: e.sha }).ok, true, "对照：仍等于槽里记的 SHA 时通过");
+  } finally { e.cleanup(); }
+});
+
+test("TD-404: origin 多条 → origin；缺失 → git（config --get-all 退出码非零，原行为不变）", async () => {
+  const e = await existingClone();
+  try {
+    git(e.clonePath, "config", "--add", "remote.origin.url", e.root);
+    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "origin" });
+    git(e.clonePath, "config", "--unset-all", "remote.origin.url");
+    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "git" }, "没有 origin 时 git 失败，照旧判 git");
+  } finally { e.cleanup(); }
+});
+
+test("TD-404: 顶层不是克隆自己 → toplevel；`.git` 在但不是仓 → git；输出行数不对 → git（保守）", async () => {
+  const e = await existingClone();
+  try {
+    const other = join(e.runDir, "other-worktree");
+    mkdirSync(other, { recursive: true });
+    git(e.clonePath, "config", "core.worktree", other);
+    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "toplevel" });
+    git(e.clonePath, "config", "--unset", "core.worktree");
+    assert.equal(proveOf(e).ok, true, "对照：撤销 core.worktree 后证明通过");
+  } finally { e.cleanup(); }
+
+  const noRepo = await existingClone();
+  try {
+    rmSync(join(noRepo.clonePath, ".git"), { recursive: true, force: true });
+    mkdirSync(join(noRepo.clonePath, ".git")); // 在盘但不是仓库：git 失败
+    assert.deepEqual(proveOf(noRepo), { ok: false, reason: "not_owned", why: "git" });
+  } finally { noRepo.cleanup(); }
+
+  const malformed = await existingClone();
+  try {
+    const oneLine = (cmd, args, opts) => (args.includes("rev-parse")
+      ? "only-one-line\n"
+      : execFileSync(cmd, args, opts));
+    assert.deepEqual(proveOf(malformed, { execFn: oneLine }), { ok: false, reason: "not_owned", why: "git" },
+      "输出行数不是 2（或带 expectedHead 的 3）→ 保守判 git 失败");
+  } finally { malformed.cleanup(); }
+});
+
 // ===== 续接提示 =====
 
 test("CL-14: 续接轮提示 = 两版 SHA + 重读要求 + 本轮简报；不重发旧简报/答复；不再自带第二份只读合同", () => {

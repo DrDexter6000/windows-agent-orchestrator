@@ -632,9 +632,25 @@ export function proveConsultClone({ runDir, cloneName, expectedSource = null, ex
   if (!segments.every(isRealDir)) return { ok: false, reason: "not_owned", why: "not_dir" };
   try {
     if (foldPath(realpathSync(path)) !== foldPath(path)) return { ok: false, reason: "not_owned", why: "realpath" };
-    const top = git(["rev-parse", "--show-toplevel"], path, execFn).trim();
-    if (foldPath(realpathSync(top)) !== foldPath(path)) return { ok: false, reason: "not_owned", why: "toplevel" };
-    if (git(["symbolic-ref", "-q", "HEAD"], path, execFn).trim() !== `refs/heads/${branch}`) {
+    // TD-404：顶层路径与当前分支合并成一次 rev-parse（原为 rev-parse --show-toplevel +
+    // symbolic-ref -q HEAD 两个进程；有 expectedHead 时原来还要再跑一次 rev-parse HEAD）。
+    // --symbolic-full-name 只改变它**之后**的 rev 参数输出形态（粘连），所以取提交的 HEAD
+    // 必须排在它前面；输出按参数顺序逐行打印，行序恒为：顶层路径、（有 expectedHead 时）
+    // 提交、引用名。顶层层级/分支/HEAD 三个复核仍然是同一次调用读到的同一棵仓。
+    // 分离 HEAD 时引用名输出 "HEAD"（不是 refs/heads/*）→ 下面照旧判 branch；git 失败
+    // （非仓库、损坏）或行数不是这个形状都按 git 失败处理（保守）。
+    const revArgs = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
+    if (expectedHead !== null) revArgs.push("HEAD");
+    revArgs.push("--symbolic-full-name", "HEAD");
+    const lines = git(revArgs, path, execFn).split(/\r?\n/).map((l) => l.trim());
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length !== (expectedHead === null ? 2 : 3)) {
+      return { ok: false, reason: "not_owned", why: "git" };
+    }
+    if (foldPath(realpathSync(lines[0])) !== foldPath(path)) {
+      return { ok: false, reason: "not_owned", why: "toplevel" };
+    }
+    if (lines[expectedHead === null ? 1 : 2] !== `refs/heads/${branch}`) {
       return { ok: false, reason: "not_owned", why: "branch" };
     }
     const origins = git(["config", "--get-all", "remote.origin.url"], path, execFn)
@@ -642,7 +658,7 @@ export function proveConsultClone({ runDir, cloneName, expectedSource = null, ex
     if (origins.length !== 1 || !originMatches(origins[0], expectedSource)) {
       return { ok: false, reason: "not_owned", why: "origin" };
     }
-    if (expectedHead !== null && git(["rev-parse", "HEAD"], path, execFn).trim() !== expectedHead) {
+    if (expectedHead !== null && lines[1] !== expectedHead) {
       return { ok: false, reason: "not_owned", why: "head_drift" };
     }
   } catch {
