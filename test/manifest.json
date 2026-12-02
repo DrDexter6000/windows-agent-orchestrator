@@ -408,7 +408,8 @@
       "migration-0045/backgroundExplicit.test.js",
       "migration-0045/rolePinning.test.js",
       "migration-0045/sessionKeyUpgrade.test.js",
-      "run-lifecycle/terminalArbitration.test.js"
+      "run-lifecycle/terminalArbitration.test.js",
+      "application/exclusiveLock.test.js"
     ],
     "timeout": [
       "registry-roles/metricsNonZeroCapability.test.js",

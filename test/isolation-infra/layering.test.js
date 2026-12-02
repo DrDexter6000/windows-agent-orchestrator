@@ -131,6 +131,15 @@ const CORE_TOP = Object.freeze(new Set([
   // machineGatePaths 同型）；唯一消费方 src/commands/run.js（adapters 下向
   // import）。
   "src/dispatchResourceAdvisory.js",
+  // 第 186 批（TD-398 第一步）登记：按名字命名的 Windows 命名管道独占锁（第 163 批
+  // TD-371 的决定 0140 实现）从 src/application/ 下沉到这里——转录追加锁在 core
+  // （src/transcript.js），application 是更上层，留在原处会让 core 上向 import。
+  // 归 core 的依据是 docs/02-architecture.md §1.1 的 core 定义（「src/ 顶层其余非
+  // adapter 非 shared 文件」）；shared 成员是 docs L4 节锚定的精确集合（docs-consistency
+  // 的 TD-120 关系型守卫要求每个 shared 成员逐个出现在该节），本批不动文档。
+  // 零相对出边（node:net/crypto/async_hooks/fs/path only）；消费方 src/transcript.js
+  // 与 src/application/exclusiveLock.js（兼容再导出，下向）与其现有调用方。
+  "src/exclusiveLock.js",
   "src/frictionLog.js",
   "src/gitLocalExclude.js",
   // 工作树只读 git diff 的私有索引副本（GIT_INDEX_FILE 指向 os.tmpdir() 下的

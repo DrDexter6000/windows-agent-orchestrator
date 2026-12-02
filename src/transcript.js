@@ -1,8 +1,11 @@
-import { appendFile, mkdir, open, readFile, unlink } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import { createSecretRedactor } from "./secretRedaction.js";
 import { isValidCanonicalAgentId } from "./canonicalAgentId.js";
+import { isPidAlive } from "./application/ownerLiveness.js";
+import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "./exclusiveLock.js";
 import {
   isRegisteredTranscriptEventType,
   reportUnregisteredTranscriptEventType,
@@ -17,11 +20,19 @@ import {
 } from "./delivery.js";
 
 const APPEND_LOCK_TIMEOUT_MS = 5000;
+// TD-398（第 186 批）：这个年龄规则现在只用于【没有 pid 可判】的锁文件——持有者在
+// `open(wx)` 建出文件后、写完元数据前被杀，留下一个空文件/读不出 JSON 的锁文件。有 pid
+// 的锁文件一律不按年龄接管（只看 pid 是否被 ESRCH 确证不存在），否则持有者只是慢一点
+// （机器休眠、进程暂停、慢 I/O）时第二个进程就会删掉它的锁并接管。
 const APPEND_LOCK_STALE_MS = 30000;
 // TD-71: the append-lock poll interval. Reused by BOTH the EEXIST wait path and
 // the transient EPERM/EBUSY retry path so there is one timeout/poll policy — no
 // second timeout source is introduced by the Windows retry fix.
 const APPEND_LOCK_POLL_MS = 5;
+// TD-398（第 186 批）：命名管道独占锁的用途前缀（锁名 = 用途 + 转录目录真实路径 +
+// 转录文件名 的摘要，见 exclusiveLockName）。改这个字符串等于换一把锁——同一份转录
+// 的跨进程互斥会失效，不要改。
+const APPEND_LOCK_PURPOSE = "transcript-append";
 
 export const RUN_STATES = [
   "pending",
@@ -2928,10 +2939,14 @@ export function claimedTerminalState(events) {
 // OS to reproduce a lock race. The rest of this module's I/O (appendFile, mkdir,
 // readTranscript, readMaxSeq, ...) is untouched and always uses the real
 // primitives — the seam never widens past the lock subsystem.
+// TD-398: `isAlive`（pid 判活）与 `stat`（无 pid 的空锁文件按 mtime 判陈旧）随过渡锁
+// 文件加入 seam——陈旧判定要用它们，测试也可以钉住。
 const _realAppendLockFs = {
   open,
   readFile,
   unlink,
+  stat,
+  isAlive: (pid) => isPidAlive(pid),
   now: () => Date.now(),
   sleep,
 };
@@ -2952,9 +2967,122 @@ export function __resetAppendLockFsForTest() {
   _appendLockFs = _realAppendLockFs;
 }
 
+/**
+ * TD-398（第 186 批）：追加锁的管道锁名——按（用途, 转录所在目录真实路径, 转录文件名）
+ * 派生，同一份转录在任何进程里都算同一把锁。调用前目录必须已存在（exclusiveLockName
+ * 要对基目录做 realpath）；acquireAppendLock 在目录缺失时补一次 mkdir。测试与诊断也走
+ * 它，不另抄公式。
+ *
+ * Windows 文件名大小写不敏感：`run.jsonl` 与 `RUN.JSONL` 是同一份转录，所以文件名也要
+ * 和基目录一样折叠成小写后再参与哈希——否则同一份文件会算出两把管道锁，两个新进程各自
+ * 进临界区（都分配 seq=1）。其它平台文件名大小写敏感，原样参与。只影响追加锁的锁名，
+ * 不改 exclusiveLockName 对其它用途的行为。
+ *
+ * @param {string} filePath 转录文件路径
+ * @returns {string} 命名管道锁名
+ */
+export function appendLockName(filePath) {
+  const name = basename(filePath);
+  return exclusiveLockName(
+    APPEND_LOCK_PURPOSE,
+    dirname(filePath),
+    process.platform === "win32" ? name.toLowerCase() : name,
+  );
+}
+
+/**
+ * TD-398（第 186 批，台账 TD-398 第一步 / 决定 0140）：追加锁 = 命名管道独占锁 +
+ * 过渡锁文件，按这个顺序取，释放顺序相反。
+ *
+ * 为什么多一把锁：旧实现只拿 `<转录>.seq.lock`，过期判定只看 ts（30 秒）——持有者
+ * 活着但只是慢，第二个进程到点就会删掉它的锁并接管，两边同时在临界区里分配 seq /
+ * 认领终态 / 写交付。命名管道锁没有这个问题：同一管道名只有一个监听者能成功，持有
+ * 进程退出或被系统杀掉时由系统自动释放，也没有"按年龄接管"。
+ *
+ * 为什么还留锁文件：【过渡兼容，后续版本可删】升级窗口里还有跑旧代码的进程（例如
+ * 没重启的 MCP 服务）——它们只认锁文件。新代码同时持有锁文件，旧进程就会照旧等待；
+ * 等所有进程都换到本版之后，可以删掉这一段（连带 removeStaleLock /
+ * APPEND_LOCK_STALE_MS 与对应测试）。锁文件部分保留 TD-71 的重试语义：EEXIST 才进陈旧
+ * 处理，EPERM/EBUSY 在同一预算内重试、不删别人的锁，测试接缝不变；但陈旧判定本身已经
+ * 改过（见 removeStaleLock）：
+ *   - 带 nonce 的新格式锁文件只会在持有管道锁时写出，所以已经持有管道锁的进程看到的新格式
+ *     锁文件必然是残锁（释放时读错/删失败留下的）→ 直接清，不看 pid、不看年龄；
+ *   - 旧格式（没有 nonce）有 pid 的锁文件**不按年龄接管**，只有 pid 被 ESRCH 确证不存在才清；
+ *   - 读到空文件/读不出 JSON（持有者建完文件、写元数据前被杀）才按 mtime 超 30 秒清；
+ *   - 读本身失败时这一次不判断，交给预算内的重试（不能把"读不到"当成没有 pid 的空文件）。
+ * 释放时只删自己写下的锁文件（pid + ts + nonce 三项都对上），读回核对与 unlink 撞上瞬态
+ * EPERM/EBUSY 时有很短的有界重试；仍失败就放弃，残锁由下一个新版持有者按上面的规则清。
+ *
+ * 【过渡期已知局限】下面两条只在"旧版进程与新版进程同时写同一份转录"时出现，都是旧代码
+ * 本身的行为（旧代码之间原本就会按年龄互相接管，正是 TD-398 要修的问题），新版不比原来差；
+ * 新版进程之间由管道锁互斥，不受影响；所有进程升级、旧进程消失后两条都消失：
+ *   - 旧进程仍可能按年龄（ts 超过 30 秒）删掉活着的新版持有者的锁文件并进入；
+ *   - 释放的"核对锁文件 → unlink"之间有个窗口，旧进程可能在这个窗口换上自己的锁文件，
+ *     随后被我们删掉（旧进程的互斥本来就不成立：它只看锁文件在不在，不看内容）。
+ *
+ * 预算：两段共用同一个 APPEND_LOCK_TIMEOUT_MS——管道那段花掉多少，锁文件那段只剩剩余
+ * 时间（连续两段争用不会等成约两倍预算）。超时文案两段一致。
+ *
+ * 顺序：先管道锁（跨进程互斥的权威），再锁文件。失败回滚：管道锁拿到后任何一步抛错，
+ * 必须先放开管道锁再抛。
+ *
+ * @param {string} filePath 转录文件路径
+ * @returns {Promise<() => Promise<void>>} 释放函数（先删锁文件、再关管道）
+ */
 export async function acquireAppendLock(filePath) {
   const lockPath = `${filePath}.seq.lock`;
-  const fs = _appendLockFs;
+  const startedAt = Date.now();
+  // 管道锁名要对基目录做 realpath；少数调用点（correction 队列原语）不自建目录，
+  // 只有目录真的不在时才补一次 mkdir——追加是热路径，别为已存在的目录再付一次
+  // syscall（写出口自己已经 mkdir 过）。
+  let pipeName;
+  try {
+    pipeName = appendLockName(filePath);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    await mkdir(dirname(filePath), { recursive: true });
+    pipeName = appendLockName(filePath);
+  }
+  let releasePipeLock;
+  try {
+    releasePipeLock = await acquireExclusiveLock(pipeName, {
+      timeoutMs: APPEND_LOCK_TIMEOUT_MS,
+    });
+  } catch (error) {
+    // 等待预算与报错文案保持不变（调用方与测试按 "Timed out waiting for transcript
+    // append lock: " 判断）；管道超时的原始错误作为 .cause 保留。
+    if (error instanceof ExclusiveLockTimeoutError) {
+      throw new Error(
+        `Timed out waiting for transcript append lock: ${lockPath}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    // 共用预算：管道那段已经花掉的时间从锁文件这段扣掉。
+    const remainingMs = APPEND_LOCK_TIMEOUT_MS - (Date.now() - startedAt);
+    const releaseLockFile = await acquireTransitionalLockFile(lockPath, _appendLockFs, remainingMs);
+    return async () => {
+      // 释放顺序与取得相反：先删锁文件（旧进程据此等待），再关管道。
+      await releaseLockFile();
+      await releasePipeLock();
+    };
+  } catch (error) {
+    await releasePipeLock().catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * 过渡锁文件（TD-398）：既有 acquireAppendLock 的锁文件部分。TD-71 的 EPERM/EBUSY 有界
+ * 重试、EEXIST 才进陈旧处理、非瞬态错误立即上抛并保留 cause，都逐条不变；两处新增：
+ *   - `remainingMs` 与管道锁共用总预算（剩余时间 ≤ 0 时第一次可重试失败就报超时）；
+ *   - 释放只删自己写下的锁文件：读回内容，pid/ts/nonce 三项都对上才 unlink。
+ * 返回只释放【这把锁文件】的函数；管道锁由 acquireAppendLock 在外层最后关。
+ * 过渡兼容期结束后连同 removeStaleLock 一起删。
+ */
+async function acquireTransitionalLockFile(lockPath, fs, remainingMs) {
   const start = fs.now();
   // TD-71: the most recent RETRIABLE error, preserved as the timeout's `.cause`
   // so a bound-exhaustion failure stays truthful about WHY (e.g. repeated Windows
@@ -2986,8 +3114,8 @@ export async function acquireAppendLock(filePath) {
         throw error;
       }
       lastRetriedError = error;
-      // Single bound for EEXIST, EPERM, and EBUSY — no second timeout source.
-      if (fs.now() - start > APPEND_LOCK_TIMEOUT_MS) {
+      // Single bound shared with the pipe phase: no second timeout source.
+      if (remainingMs <= 0 || fs.now() - start > remainingMs) {
         throw new Error(
           `Timed out waiting for transcript append lock: ${lockPath}`,
           { cause: lastRetriedError },
@@ -3002,8 +3130,11 @@ export async function acquireAppendLock(filePath) {
     // the original causal error unchanged — no second open, no retry, no stale
     // logic. (Otherwise the owned handle + lock leak, and the next open EEXISTs
     // on our own just-created lock.)
+    const ts = fs.now();
+    const nonce = randomUUID();
+    const written = { pid: process.pid, ts, nonce };
     try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, ts: fs.now() }), "utf8");
+      await handle.writeFile(JSON.stringify(written), "utf8");
     } catch (error) {
       await handle.close().catch(() => {});
       await fs.unlink(lockPath).catch(() => {});
@@ -3011,20 +3142,91 @@ export async function acquireAppendLock(filePath) {
     }
     return async () => {
       await handle.close().catch(() => {});
-      await fs.unlink(lockPath).catch(() => {});
+      await releaseOwnLockFile(lockPath, fs, written);
     };
   }
 }
 
+// TD-398（第 186 批，续修三）：释放时的读回核对/删除可能撞上 Windows 瞬态 EPERM/EBUSY
+// （与 TD-71 同一类）。在很短的有界次数内重试（3 次、间隔同 poll 间隔）；仍失败就放弃——
+// 留在地上的新格式锁文件会被下一个拿到管道锁的新版进程按"新格式即残锁"直接清掉
+// （见 removeStaleLock），不会一直挡住新版。
+const RELEASE_IO_RETRIES = 3;
+
+const isTransientFsError = (error) => error?.code === "EPERM" || error?.code === "EBUSY";
+
+/**
+ * 只删自己写下的锁文件：读回内容，pid/ts/nonce 三项都对得上才 unlink。瞬态 EPERM/EBUSY
+ * 有界重试；读不出（ENOENT/坏内容）或对不上就退出，不猜也不删别人的锁。
+ */
+async function releaseOwnLockFile(lockPath, fs, written) {
+  for (let attempt = 0; attempt < RELEASE_IO_RETRIES; attempt += 1) {
+    let data;
+    try {
+      data = JSON.parse(await fs.readFile(lockPath, "utf8"));
+    } catch (error) {
+      if (!isTransientFsError(error)) return; // 已经不在/读不出有效内容：没有可删的
+      await fs.sleep(APPEND_LOCK_POLL_MS);
+      continue;
+    }
+    if (data?.pid !== written.pid || data?.ts !== written.ts || data?.nonce !== written.nonce) {
+      return; // 路径上已经不是本次写下的锁文件（后继者的锁）：不删
+    }
+    try {
+      await fs.unlink(lockPath);
+      return;
+    } catch (error) {
+      if (!isTransientFsError(error)) return;
+      await fs.sleep(APPEND_LOCK_POLL_MS);
+    }
+  }
+}
+
+/**
+ * 过渡锁文件的陈旧判定（TD-398，第 186 批）——只在已经持有管道锁之后调用，所以盘上的
+ * 新格式锁文件不可能是活着的持有者写的（新格式只在持有管道锁时写出）。四种形状：
+ *   1. 读成功、内容带 nonce（新格式）：必然是之前持有者没删掉的残锁（释放时读错/删失败），
+ *      直接清——不看 pid、不看年龄。不这样处理的话，一次瞬态读错留下的残锁会让所有新版
+ *      进程在 5 秒预算上空转。
+ *   2. 读成功、没有 nonce 但有合法 pid（旧格式）：只在 ESRCH 确证 pid 不存在时清。
+ *      **绝不按年龄接管**——持有者可能只是慢（机器休眠、进程暂停、慢 I/O），按 ts 年龄删
+ *      锁会让两边同时进临界区，正是旧实现的问题。
+ *   3. 读成功但内容为空/不是 JSON（没有 pid 可判：持有者在 `open(wx)` 建出文件后、写完
+ *      元数据前被杀的形状）：唯一的年龄规则——文件 mtime 超过 APPEND_LOCK_STALE_MS 才清。
+ *   4. **读本身失败**（EPERM/EBUSY 等，不是"读到了但解析不了"）：这一次不做任何判断、
+ *      不清，交给预算内的重试。把"读不到"当成没有 pid 会误删过龄但有效的旧格式锁文件。
+ */
 async function removeStaleLock(lockPath) {
+  let raw;
   try {
-    const raw = await _appendLockFs.readFile(lockPath, "utf8");
-    const data = JSON.parse(raw);
-    if (_appendLockFs.now() - Number(data.ts) > APPEND_LOCK_STALE_MS) {
-      await _appendLockFs.unlink(lockPath).catch(() => {});
+    raw = await _appendLockFs.readFile(lockPath, "utf8");
+  } catch {
+    return; // 读本身失败：这一次不清（见规则 4）
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = undefined; // 读到了但不是 JSON：空文件/半截文件（规则 3）
+  }
+  if (parsed && typeof parsed === "object" && typeof parsed.nonce === "string" && parsed.nonce.length > 0) {
+    await _appendLockFs.unlink(lockPath).catch(() => {}); // 规则 1：新格式残锁
+    return;
+  }
+  const pid = parsed && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+  if (pid !== null) {
+    if (!_appendLockFs.isAlive(pid)) {
+      await _appendLockFs.unlink(lockPath).catch(() => {}); // 规则 2：旧格式 + pid 已死
+    }
+    return;
+  }
+  try {
+    const info = await _appendLockFs.stat(lockPath);
+    if (_appendLockFs.now() - Number(info.mtimeMs) > APPEND_LOCK_STALE_MS) {
+      await _appendLockFs.unlink(lockPath).catch(() => {}); // 规则 3：没有 pid 的年龄规则
     }
   } catch {
-    // If the lock is unreadable, let the normal timeout path decide.
+    // 文件已经不在/读不出 stat：交给正常超时路径。
   }
 }
 
