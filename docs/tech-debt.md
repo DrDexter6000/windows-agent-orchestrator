@@ -51,7 +51,7 @@
 | TD-190 | 各项目的运行记录已按项目分桶，但都放在 WAO 安装根下，能读该根的本机会话仍可跨项目读到任务书与产出；`agent?.cwd` 归属疑点未复核 | 开放 | 等样本：出现需要按项目隔离读取的宿主 | 0060 |
 | TD-191 | 宿主接入面仍未全通：三宿主无一条命令注册、派发 advisory 对若干宿主不生效、codex 偶发工具缺失未查 | 开放 | 等样本：各残余自带触发（宿主命令注册、advisory 失效宿主、codex 工具缺失再现） | 0066 0043 |
 | TD-193 | kimi-web 后端的 WS 事件流与 seq 游标重放已静态确认但未接线；中止已改走 REST 的 `prompts/{id}:abort` | 开放 | 等样本：REST 轮询的延迟或断线后补读成为实际问题 | docs/incidents/2026-09-30-kimi-web-wiring.md src/backends/kimiWeb.js |
-| TD-194 | 全量套件随机无关用例首轮红、单跑绿（isolation_pass）。已知机制：同机两套全量互踩（TD-130，已有验证闸）；回收测试的 fixedNow 重读真实时钟（11-07 修）；`src/cli.js` 被 import 也跑 main（11-10 修）；`cli-runs` P0-1 删临时目录时经 WMI 起的 runner 还在写（11-12 改为等它释放认领再带重试清理）；zcode ⑥b 在 1000ms 真实时限内要满 60 拍（11-12 放宽到 3000ms）。processBackend 一例未归因。波时长见 TD-138 | 开放 | 再遇首轮红按 troubleshooting §8.1 处置，先查用例有无真实时钟窗口 | docs/research/td130-root-cause.md src/verificationGate.js |
+| TD-194 | 全量套件随机无关用例首轮红、单跑绿（isolation_pass）。已修的机制：同机两套全量互踩（TD-130，验证闸）；回收测试 fixedNow 重读真实时钟（11-07）；`src/cli.js` 被 import 也跑 main（11-10）；`cli-runs` P0-1 清临时目录时 WMI runner 还在写（11-12）；zcode ⑥b 真实时限放宽到 3000ms（11-12）；看板 E2E 收尾在 stop 后立刻判活（11-29、12-01，第 181 批改为限时等自行退出）。processBackend 一例未归因。波时长见 TD-138 | 开放 | 再遇首轮红按 troubleshooting §8.1 处置，先查用例有无真实时钟窗口 | docs/research/td130-root-cause.md src/verificationGate.js |
 | TD-195 | 计划内系统重启会打断交付验证并留下 artifact_mutated 形状；WAO 不改系统设置，错峰靠 Owner 配置 Active Hours | 设计性约束 | 不处理 |  |
 | TD-197 | zcode 后端：隐私尽调的观察期未结；隔离通道下评分走的是非隔离目录，待复验 | 开放 | 等样本：出现 ZCode 会话数据上传异常，或隔离评分演练显示实际执行目录与声明工作树不一致时 | 0067 0074 0075 |
 | TD-206 | kimiWeb 失败 run 的部分产出不落盘，中途失败后已产出文本不可恢复 | 开放 | 等样本：受督 kimiWeb 长 run 需要中途产出可恢复 |  |
