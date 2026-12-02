@@ -65,6 +65,9 @@ function resultReportsMissingProviderSession(obj) {
  *                                              answer and no identical assistant text was
  *                                              streamed, emit one assistant message first
  *                                              (M12-21 completed-empty recovery)
+ *   type:"result" + success + 后台任务未做完    → metricsEvent(usage)（+ 同上补发规则），
+ *                                              但不发 doneEvent("completed")——见下方
+ *                                              `system/background_tasks_changed`
  *   type:"result" + 出错帧（is_error 或 subtype 以 error 开头）的 errors/result
  *                                              含 No conversation found with session ID
  *                                             → metricsEvent(usage) + doneEvent("failed",
@@ -72,6 +75,8 @@ function resultReportsMissingProviderSession(obj) {
  *                                              不回显 provider 原文里的 opaque uuid（0114）
  *   type:"result" + error                     → metricsEvent(usage) + doneEvent("failed")
  *   system init/api_retry                     → payload-free runtime activity
+ *   system/background_tasks_changed            → 记住"还有没有后台任务"（零载荷，只留布尔）；
+ *                                              不发事件
  *   stream_event                              → sampled payload-free activity
  *   其它 system/rate_limit                    → 忽略
  *
@@ -97,6 +102,18 @@ export class ClaudeStreamParser extends LineStreamParser {
     // order plus a fixed cap makes memory use bounded and deterministic.
     this._pendingWrites = new Map();
     this._streamActivityCount = 0;
+    // b194（后台任务未做完时不得判完成）：claude-code 的 `-p --input-format
+    // stream-json --replay-user-messages`（WAO 的每个 claude-code 运行都这样起，
+    // stdin 一直开着好在途纠偏）在**每一轮**结束时都发一个 result 帧，哪怕它自己
+    // 的后台子代理/后台任务还在跑；后台任务做完后 CLI 自己开新一轮、再发新的
+    // result。因此"第一个 success 的 result = 运行完成"是错的：worker 只说了句
+    // "已启动"，交付就被打包，子代理的改动没进去（b194 实测：65 个测试红）。
+    // CLI 在 `system/background_tasks_changed` 里报**当前**仍在跑的后台任务全集
+    // （前台子代理与前台 Bash 不出现），`tasks: []` = 全做完了。
+    // 只记这个布尔：task_id/描述是 worker 文本，不进解析器边界，也不落转录。
+    // 从未收到这种帧的运行（stdin 关闭的普通 -p 模式 CLI 自己会等后台任务）保持
+    // 原样：pending 恒 false，第一个 success result 照旧收口。
+    this._backgroundTasksPending = false;
     // M12-21: completed-empty truth — result.result fallback dedupe. A provider
     // runtime may deliver the worker's final answer ONLY in the terminal
     // `result.result` field (no streamed assistant text). To recover it without
@@ -135,6 +152,13 @@ export class ClaudeStreamParser extends LineStreamParser {
         return [runtimeActivityEvent("initialized")];
       }
       if (obj.subtype === "api_retry") return [runtimeActivityEvent("provider_retry")];
+      // b194：记住最近一次后台任务全集是不是空的（见构造函数注释）。只认数组 →
+      // 畸形帧不改变已知状态：扣住完成是可恢复的（进程退出兜底会收口），把真实的
+      // pending 集合当空放过去则会重演 b194 的提前打包。
+      if (obj.subtype === "background_tasks_changed") {
+        if (Array.isArray(obj.tasks)) this._backgroundTasksPending = obj.tasks.length > 0;
+        return [];
+      }
       return [];
     }
     if (obj.type === "stream_event") {
@@ -270,7 +294,11 @@ export class ClaudeStreamParser extends LineStreamParser {
           events.push(messageEvent("assistant", [{ type: "text", text: resultText }]));
           this._emittedAssistantTexts.add(resultText);
         }
-        events.push(doneEvent("completed"));
+        // b194：这个 success 只证明"这一轮结束"，不证明运行结束。CLI 仍报着后台
+        // 任务时扣住完成——它做完后台工作会自己开新一轮、再发 result，那次的
+        // tasks 已空（或进程退出由共享退出兜底收口）。metrics 与上面的 M12-21
+        // 补发规则照旧。
+        if (!this._backgroundTasksPending) events.push(doneEvent("completed"));
       }
       return events;
     }

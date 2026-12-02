@@ -389,7 +389,7 @@ test("declaredScopeExpansion: 合同指令携带同一标记；只认最终 assi
 // 条款文字不得改写（改动须走会审定稿）。
 
 const SHARED_CLAUSE_SECRETS_PREFIX = "- Do not read credential or secret stores";
-const SHARED_CLAUSE_FINISH_PREFIX = "- Do not end your turn while a command you started is still running";
+const SHARED_CLAUSE_FINISH_PREFIX = "- Do not end your turn while a command, subagent or background task you started is still running";
 
 test("只读执行合同：三条只读条款 + 两条共用条款在场，交付合同不带只读头", async () => {
   const { composeReadOnlyExecutionContract, composeDeliveryExecutionContract } =
@@ -443,6 +443,9 @@ test("第 149 批: 命令收尾条款禁止按名称/命令行/路径匹配停�
   // 命令行预算：句子（含前导空格）≤280 字符。修正一的 323 字符句让 codex .cmd 带 15 条
   // 授权路径的样本被预检拒绝（首轮 312 字符时还剩余量）——长度上限钉在这里。
   assert.ok(stopRule.length + 1 <= 280, `停进程句 ${stopRule.length + 1} 字符 ≤ 280`);
+  // b194：首句从"命令"扩到命令、子代理与任何后台任务——自己启动的后台工作做完、
+  // 收齐结果之后才结束这一轮；措辞与运行时无关，不点名任何具体运行时或工具。
+  const finishFirstSentence = "- Do not end your turn while a command, subagent or background task you started is still running: wait for it to finish and collect its results.";
   for (const [label, contract] of [
     ["只读合同", composeReadOnlyExecutionContract()],
     ["交付合同", composeDeliveryExecutionContract()],
@@ -450,8 +453,10 @@ test("第 149 批: 命令收尾条款禁止按名称/命令行/路径匹配停�
   ]) {
     const clause = contract.split("\n").find((l) => l.startsWith(SHARED_CLAUSE_FINISH_PREFIX));
     assert.ok(clause, `${label}携带命令收尾条款`);
+    assert.ok(clause.startsWith(finishFirstSentence), `${label}：首句覆盖命令、子代理与后台任务且逐字在场`);
     assert.ok(clause.endsWith(`${previousSentence} ${stopRule}`), `${label}：原句保留，停进程边界句紧随其后`);
     assert.equal(contract.split(stopRule).length - 1, 1, `${label}：边界句恰一次`);
+    assert.ok(!/claude|codex|Agent tool|subagent_type/i.test(clause), `${label}：条款与运行时无关，不点名具体运行时或工具`);
     // 事实核对：runner 命令行只带 run id / run dir / registry / 可选 cwd，没有工作树路径；
     // 也不留"先扫描、记下 pid、再按 pid 停"的读法。
     assert.ok(!clause.includes("worktree path"), `${label}：不再声称命令行带工作树路径`);
@@ -541,7 +546,10 @@ test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", a
 // 且余量不比基线少。基线余量是改动前用同一个 compileInvocation 实测的——在这个样本（15 条 ~80 字符授权路径、
 // ComSpec 钉死、codex 补充条款）上，最长角色正文后面还能再追加多少汉字不超预算：agentId 身份头 55、
 // lane/role 身份头 28。auditor.md 以后再加字，先看这里。
-test("第 155 批: auditor.md 以改动前为基线，在更接近真实安装路径的 codex .cmd 下仍能启动且余量不减", async () => {
+// b194：命令收尾条款从"命令"扩到"命令、子代理或后台任务"（+14 字符），同一样本实测余量
+// 55 → 50、28 → 23，基线按实测重钉为 45 / 20（留 5 / 3 字符余量）。条款再要加长，先看这里：
+// 这条紧样本离 .cmd 预算只剩几十字符。
+test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
   const { compileInvocation } = await import("../../src/backends/processBackend.js");
@@ -559,8 +567,8 @@ test("第 155 批: auditor.md 以改动前为基线，在更接近真实安装�
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 55],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 28],
+      ["agentId", undefined, 45],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 20],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({

@@ -406,8 +406,12 @@ const SHARED_CLAUSE_SECRETS_AND_ENV =
 // registry、可选 cwd，没有工作树路径），按命令行匹配会把它一起停掉。这句经命令行传给
 // claude-code / codex，Windows .cmd 预算已很紧（codex 带 15 条授权路径的样本只剩几十字符），
 // 句子（含前导空格）守 ≤280 字符，测试钉住。
+// b194：首句原先只说"命令"。worker 用后台子代理改完测试就结束了这一轮，控制面把只说了
+// "已启动"的运行判成完成、打包交付，子代理的改动没进交付（65 个测试红）。条款扩到命令、
+// 子代理与任何后台任务：自己启动的后台工作做完、收齐结果之后才结束这一轮。措辞保持运行时
+// 无关（不点名具体运行时或工具），并尽量短以守住命令行预算。
 const SHARED_CLAUSE_FINISH_COMMANDS =
-  "- Do not end your turn while a command you started is still running: wait for it to finish and collect its output and exit status. Stop any server or process you started before you answer; leave nothing running. Stop only processes your own commands started, by the exact process id you got when starting them or via the tool that started them; never match by name, command line or path: this run's WAO supervisor carries the run id on its command line, and stopping it ends your run.";
+  "- Do not end your turn while a command, subagent or background task you started is still running: wait for it to finish and collect its results. Stop any server or process you started before you answer; leave nothing running. Stop only processes your own commands started, by the exact process id you got when starting them or via the tool that started them; never match by name, command line or path: this run's WAO supervisor carries the run id on its command line, and stopping it ends your run.";
 
 // 第 157 批（TD-386）：交付验证命令清单——worker 在自己的任务正文末尾看到 WAO 之后要跑的
 // 命令。只陈述事实，不下指令；固定措辞只在这里定义一次，与交付合同同一族。

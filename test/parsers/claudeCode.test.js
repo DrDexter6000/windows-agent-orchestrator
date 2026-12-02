@@ -598,3 +598,156 @@ test("0114: is_error:false 但 subtype 以 error 开头的 errors 原文 → 仍
   assert.equal(events.at(-1).error, PROVIDER_SESSION_NOT_FOUND_ERROR);
   assert.ok(!JSON.stringify(events).includes(uuid));
 });
+
+// ---------------------------------------------------------------------------
+// b194: 后台子代理/后台任务没做完时，不得把这一轮判成运行完成。
+//
+// 生产实测（claude-code 2.1.330，WAO 的 `-p --input-format stream-json
+// --replay-user-messages`，stdin 一直开着以支持在途纠偏）：CLI 在**每一轮**结束都发
+// 一个 result 帧，哪怕它自己的后台子代理还在跑；后台任务做完后 CLI 自己开新一轮、
+// 再发新的 result。旧解析器见第一个 success result 就发 done(completed)——worker 只
+// 说了句"已启动"，交付就被打包，三个子代理的改动没进去（65 个测试红）。
+// `system/background_tasks_changed.tasks` 是**当前**仍在跑的后台任务全集（前台子代理
+// 与前台 Bash 不出现），`[]` = 全做完。从未收到这种帧的运行（stdin 关闭的普通 -p 模式
+// CLI 自己会等后台任务）行为完全不变。
+// ---------------------------------------------------------------------------
+
+const bgTasksFrame = (tasks) => JSON.stringify({
+  type: "system",
+  subtype: "background_tasks_changed",
+  tasks,
+}) + "\n";
+const bgTask = (id) => ({
+  task_id: id,
+  run_id: `r_${id}`,
+  task_type: "local_agent",
+  subagent_type: "general-purpose",
+  description: "edit the failing tests",
+});
+
+test("b194: 后台任务未做完时的 success result 不发 done；列表清空后的 result 才收口", () => {
+  const p = new ClaudeStreamParser();
+  const pending = p.feed(
+    '{"type":"system","subtype":"init"}\n'
+    + bgTasksFrame([bgTask("a1")])
+    + '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"LAUNCHED"}]}}\n'
+    + '{"type":"result","subtype":"success","is_error":false,"result":"LAUNCHED",'
+    + '"usage":{"input_tokens":10,"output_tokens":5}}\n'
+    + bgTasksFrame([bgTask("a1"), bgTask("a2")])
+    + '{"type":"result","subtype":"success","is_error":false,"result":"two subagents still working",'
+    + '"usage":{"input_tokens":20,"output_tokens":7}}\n',
+  );
+  // init + 已流式发出的 "LAUNCHED" + 两个 result 各自的 metrics（第二个 result 的正文
+  // 没流式发过，M12-21 补发规则照旧在 metrics 之后补一条 assistant message）。
+  assert.deepEqual(pending.map((e) => e.kind), [
+    "runtime_activity",
+    "message",
+    "metrics",
+    "metrics",
+    "message",
+  ]);
+  assert.equal(pending.filter((e) => e.kind === "done").length, 0, "还有后台任务时绝不发 done");
+  assert.ok(!JSON.stringify(pending).includes("task_id"), "后台任务帧零载荷：task id 不进事件流");
+  assert.ok(!JSON.stringify(pending).includes("edit the failing tests"), "后台任务描述是 worker 文本，不进事件流");
+
+  const drained = p.feed(
+    bgTasksFrame([])
+    + '{"type":"result","subtype":"success","is_error":false,"result":"All three subagents have finished",'
+    + '"usage":{"input_tokens":30,"output_tokens":9}}\n',
+  );
+  assert.deepEqual(drained.map((e) => e.kind), ["metrics", "message", "done"]);
+  assert.equal(drained.at(-1).reason, "completed");
+  assert.equal(pending.concat(drained).filter((e) => e.kind === "done").length, 1,
+    "整个运行只在最后收口一次");
+});
+
+test("b194: 从未收到 background_tasks_changed 的运行行为完全不变", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(
+    '{"type":"system","subtype":"init"}\n'
+    + '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello!"}]}}\n'
+    + '{"type":"result","subtype":"success","is_error":false,"result":"Hello!",'
+    + '"usage":{"input_tokens":100,"output_tokens":50}}\n',
+  );
+  assert.deepEqual(events.map((e) => e.kind), ["runtime_activity", "message", "metrics", "done"]);
+  assert.equal(events.at(-1).reason, "completed");
+});
+
+test("b194: 只见过空列表（tasks: []）的运行照旧在第一个 success result 收口", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(
+    bgTasksFrame([])
+    + '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n',
+  );
+  assert.deepEqual(events.map((e) => e.kind), ["message", "done"]);
+  assert.equal(events.at(-1).reason, "completed");
+});
+
+test("b194: 后台任务未做完时的出错 result 仍立即收口为 failed", () => {
+  const p = new ClaudeStreamParser();
+  const generic = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + '{"type":"result","subtype":"error","is_error":true,"result":"boom",'
+    + '"usage":{"input_tokens":10,"output_tokens":1}}\n',
+  );
+  assert.deepEqual(generic.map((e) => e.kind), ["metrics", "done"]);
+  assert.equal(generic.at(-1).reason, "failed");
+
+  // 0114：会话不存在仍走固定句，UUID 不进事件流。
+  const uuid = "7f3c2b1a-9d8e-4f6a-8b5c-1d2e3f4a5b6c";
+  const sessionGone = p.feed(
+    bgTasksFrame([bgTask("a2")])
+    + JSON.stringify({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [`No conversation found with session ID: ${uuid}`],
+    }) + "\n",
+  );
+  assert.equal(sessionGone.at(-1).kind, "done");
+  assert.equal(sessionGone.at(-1).reason, "failed");
+  assert.equal(sessionGone.at(-1).error, PROVIDER_SESSION_NOT_FOUND_ERROR);
+  assert.ok(!JSON.stringify(sessionGone).includes(uuid));
+});
+
+test("b194: 被扣住的每个 result 的 metrics 都照发，done 只出现在最后一个 result", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + '{"type":"result","subtype":"success","is_error":false,'
+    + '"usage":{"input_tokens":10,"output_tokens":1},"total_cost_usd":0.01}\n'
+    + bgTasksFrame([bgTask("a1")])
+    + '{"type":"result","subtype":"success","is_error":false,'
+    + '"usage":{"input_tokens":20,"output_tokens":2}}\n'
+    + bgTasksFrame([])
+    + '{"type":"result","subtype":"success","is_error":false,'
+    + '"usage":{"input_tokens":30,"output_tokens":3}}\n',
+  );
+  const metrics = events.filter((e) => e.kind === "metrics");
+  assert.deepEqual(metrics.map((m) => m.tokens.input), [10, 20, 30]);
+  assert.equal(metrics[0].costUsd, 0.01);
+  assert.deepEqual(events.filter((e) => e.kind === "done").map((e) => e.reason), ["completed"]);
+  assert.equal(events.at(-1).kind, "done");
+});
+
+test("b194: 畸形的 background_tasks_changed 帧不放掉已记录的 pending 集合", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + '{"type":"system","subtype":"background_tasks_changed"}\n'
+    + '{"type":"system","subtype":"background_tasks_changed","tasks":"not-an-array"}\n'
+    + '{"type":"result","subtype":"success","is_error":false,"result":"still waiting"}\n',
+  );
+  assert.equal(events.filter((e) => e.kind === "done").length, 0,
+    "缺 tasks / tasks 非数组的帧不改变已知状态（扣住完成可恢复，放过去会重演 b194）");
+});
+
+test("b194: 扣住的完成不在流结束处伪造——解析器 flush 不补 done", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + '{"type":"result","subtype":"success","is_error":false,"result":"working"}\n',
+  );
+  assert.equal(events.filter((e) => e.kind === "done").length, 0);
+  assert.deepEqual(p.flush(), [], "解析器不伪造完成；进程退出后由共享退出码兜底收口");
+});
