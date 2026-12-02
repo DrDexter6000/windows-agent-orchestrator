@@ -61,6 +61,8 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 要机械可读的结论，就声明闭集字段 `--fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`（MCP `fields: {"Q1": ["PASS","PASS_WITH_NOTES","FIX_FIRST"]}`），并把任务书第一题写成 `Q1:` 结论题。WAO 在每席提示词末尾（固定会审合同之后）追加格式行：每个 `Qn` 单独一行写 `Qn: <值>`，值取自闭集。键写 `Q1`、`Q2`（不带前导零），每键至少一个候选值，候选值只由文字（含中文）、数字、`_` 与 `-` 组成——一项不合格整次拒绝、零派发。取值只认紧跟：值紧跟该块 `Qn` 锚点（中间只允许空白含换行、`*` / `**` 与反引号；标题形 `## Q1` 可带分隔符、允许换行），且单独成词（前后不紧跟文字、数字、`_` 或 `-`）；值大小写敏感；"Q1: 不是 PASS"这类记未填，同一 `Qn` 多块的有效值不同也记未填。结论并列在回执 `fieldValues`，不出结论词。
 
+候选值的含义由任务书定，WAO 不解释。用上面这组时，任务书写明口径：`FIX_FIRST` 只给不修就不能合入的问题（正确性、安全、数据），外观、措辞、单处排版这类写 `PASS_WITH_NOTES`。一席给 `FIX_FIRST` 不自动等于拦下，修不修由 Lead 判断。
+
 ### 审查口径与轮次
 
 固定会审合同带一句口径——以全局为重，边缘或概率极小的问题可以提，但条首标【边缘】并写明触发条件与可能性。轮数没有上限，再审与否由 Lead 判断必要性和 ROI。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
