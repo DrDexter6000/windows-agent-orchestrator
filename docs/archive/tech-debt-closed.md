@@ -218,3 +218,4 @@
 | TD-133 | delta 认证的空转形状、演练卫生面、存量 worker 重跑三项没处理 | 第 184 批核对：零 case 已拒跑 exit 2；演练 cwd 在临时目录、转录发布前核对在场；越界写取证由 0084 的 containmentEvidence 承担；12-02 v0.14.0 逐车道重跑全过 |
 | TD-280 | zcode / kimi-web 的严格评分演练以 failed 收尾，认证演练没有重跑 | 第 184 批核对：报不出退出码的后端把 commandsPassed 记不适用、只降 conditional（run-reliability.mjs:264-281）；12-02 v0.14.0 逐车道重跑，zcode、kimi 记 conditional |
 | TD-334 | 复用运行的 native 会话 id 只在正常收口时写下，停止的 codex 子运行续不了（no_provider_session） | 第 165 批（决定 0142 §5）运行中途拿到 native id 即写 run.provider_session_bound，停止路径随之覆盖；B165-BIND-1 钉住续派预检从 no_provider_session 变 ok（第 184 批核对） |
+| TD-397 | 普通隔离沿联接点建树：源仓 `.wao-worktrees` 是指向仓外的联接点或符号链接时，工作树或私有克隆照样建到仓外 | 第 185 批：建树与私有克隆前逐段 lstat 校验隔离根，链接或非目录即具名拒绝（git 与 exclude 都还没动），所有隔离模式都不再退回源仓；普通建目录失败保留原降级；拒绝时释放 runId 占用 |
