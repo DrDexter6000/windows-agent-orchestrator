@@ -1,4 +1,4 @@
-// test/migration-0045/longTailConsumers.test.js
+// test/run-lifecycle/longTailConsumers.test.js
 //
 // 0045 W4c（R5 点名三处旁路）：
 //   WF-1 workflow agentHandler 经解析层——已随决定 0094（workflow 层退役）删除。

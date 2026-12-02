@@ -1,4 +1,4 @@
-// test/migration-0045/consultIndependence.test.js
+// test/run-lifecycle/consultIndependence.test.js
 //
 // 0045 W3d（R4 裁定）：会审独立性三枚举纯函数 + 渲染不对称措辞。
 import { test } from "node:test";

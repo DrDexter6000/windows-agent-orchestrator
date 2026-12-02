@@ -1,4 +1,4 @@
-// test/migration-0045/explicitDispatch.test.js
+// test/run-lifecycle/explicitDispatch.test.js
 //
 // 0045 §1.4 W2a 集成测试：explicit 车道+角色派发在 RunManager.start 生效
 // （角色经 P1 钉住机制、身份注记落 run.started）、alias 注解不执行、
@@ -282,18 +282,8 @@ function writeContinuableSpec(dir) {
     allowedPaths: ["src"],
     verificationCommands: ["node --test"],
     // 第 165 批：continuable / correctable 已从派发规格删除；旧字段由
-    // loadDeliverySpec 明确拒绝（CLI-6）。
-  }), "utf8");
-  return specPath;
-}
-
-function writeLegacyContinuableSpec(dir) {
-  const specPath = join(dir, "delivery-legacy.json");
-  writeFileSync(specPath, JSON.stringify({
-    mode: "git_commit_v1",
-    allowedPaths: ["src"],
-    verificationCommands: ["node --test"],
-    continuable: true,
+    // loadDeliverySpec 明确拒绝（拒绝路径由 test/run-lifecycle/continuableAuto.test.js
+    // 的「CLI 后台·旧开关 / CLI 前台·旧开关」用例钉，前台/后台零派发）。
   }), "utf8");
   return specPath;
 }
@@ -387,30 +377,6 @@ test("CLI-5（0114）：别名派发带 continuable 的 CLI background 派发—
     assert.equal(call.resolvedRoleId, "researcher");
     assert.equal(call.resolvedFrom, "alias", "identity source stays alias in run.started, not explicit");
     assert.equal("continuable" in call, false, "第 165 批：开关不再穿线");
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-test("CLI-6（第 165 批）：旧规格里的 continuable 字段明确拒绝（迁移提示），前台/后台都零派发", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-cli6-"));
-  const repo = join(dir, "repo");
-  const lanes = loadLanesConfig();
-  const opusLane = lanes.lanes.find((l) => l.id === "opus");
-  try {
-    mkdirSync(repo, { recursive: true });
-    makeGitRepo(repo);
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: repo } } }), "utf8");
-    const spec = writeLegacyContinuableSpec(dir);
-    const { config, captured } = makeCliDispatchConfig({ dir, repo, registryPath });
-    const { threw } = await runCliWithConfig([
-      "--lane", "opus", "--role", "researcher", "--isolate",
-      "--cwd", repo, "--delivery-spec-file", spec, "--prompt", "do it",
-    ], config);
-    assert.match(threw ?? "", /removed/);
-    assert.match(threw ?? "", /Remove the field/);
-    assert.equal(captured.length, 0, "no dispatch service call for a legacy spec");
   } finally {
     cleanupDir(dir);
   }

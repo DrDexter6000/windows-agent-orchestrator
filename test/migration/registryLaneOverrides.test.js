@@ -1,7 +1,7 @@
-// test/migration-0045/registryLaneOverrides.test.js
+// test/migration/registryLaneOverrides.test.js
 //
-// 第 160 批：一次性迁移脚本与只读对拍脚本的行为钉（scripts/migration/
-// registry-lane-overrides.mjs、scripts/registry-lane-overrides-compare.mjs）。
+// 第 160 批：一次性迁移脚本的行为钉（scripts/migration/registry-lane-overrides.mjs，
+// 以及 scripts/migration/lib/laneOverridesMigration.mjs 的纯规划器/比较器）。
 //   - 纯规划器：默认/外来旧语义区分、表达不了的整份拒写（model/reasoning 附加键、
 //     标量"没有"）、args:[]/env:{} 的显式保持、sessionReuse: null、矩阵车道行与
 //     悬空行删除、自包含条目与它的矩阵行保留、一个自包含条目多行整份拒写。
@@ -10,11 +10,13 @@
 //   - CLI 端到端（临时目录，系统临时目录内自建，零仓库写入）：dry-run 零写入、
 //     --apply 写盘 + 备份 + 幂等、坏 JSON 拒、锁已存在拒、备份名不被 .gitignore
 //     覆盖时拒（工作树内）。
-//   - 对拍脚本：迁移前后逐车道"相同"；被扰动后"不同"；输出不漏值（合成哨兵）。
+//
+// 生产写盘零件 src/registryFileWrite.js 的单元测试已拆到
+// test/isolation-infra/registryFileWrite.test.js。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,17 +25,6 @@ import { loadLanesConfig, listRoleLibrary } from "../../src/dispatchResolution.j
 import { composeLaneEntry, registryFromDoc } from "../../src/registry.js";
 import { effectiveSessionReuse } from "../../src/dispatchResolution.js";
 import { resolveDispatchTarget } from "../../src/dispatchResolution.js";
-import {
-  registryBackupTempPath,
-  rewritesLosslessly,
-  sha256OfRaw,
-  writeBackupExclusive,
-  acquireRegistryWriteLock,
-  releaseRegistryWriteLock,
-  atomicReplaceRegistryFileSync,
-  registryTempPath,
-} from "../../src/registryFileWrite.js";
-import { execFileSync as runGit } from "node:child_process";
 import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
 import { composeLaneEntry as composeLane, registryFromDoc as registryDoc } from "../../src/registry.js";
 import {
@@ -50,10 +41,9 @@ const LIVE = loadLanesConfig();
 const OPUS = LIVE.lanes.find((l) => l.id === "opus");
 const SOL = LIVE.lanes.find((l) => l.id === "sol");
 
-// 合成哨兵：迁移/对拍的输出绝不能带出这些值。
+// 合成哨兵：迁移的输出绝不能带出这些值。
 const SENTINEL_BINARY = "C:/SENTINEL_BINARY_PATH/zcode.cjs";
 const SENTINEL_ENV_VALUE = "SENTINEL_ENV_VALUE";
-const SENTINEL_MODEL = "SENTINEL_MODEL_SIBLING";
 
 function lanesDocOf(lanes) {
   return { ok: true, path: "<fixture>", sha256: "f".repeat(64), lanes, issues: [], rolesHint: [] };
@@ -276,7 +266,6 @@ function runScript(script, args) {
 }
 
 const MIGRATION = join(ROOT, "scripts", "migration", "registry-lane-overrides.mjs");
-const COMPARE = join(ROOT, "scripts", "registry-lane-overrides-compare.mjs");
 
 function foreignLegacyDoc() {
   return {
@@ -377,61 +366,7 @@ test("160 CLI：注册表在 git 工作树内且备份名不被 .gitignore 覆�
     rmSync(dir, { recursive: true, force: true });
   }
 });
-// ── 对拍脚本：逐车道"相同/不同"，不打印值 ─────────────────────────────────
-
-test("160 对拍：迁移前后逐车道相同（exit 0）；被扰动后不同（exit 1）；输出不漏值", () => {
-  const dir = tempDir("wao-mig-compare-");
-  try {
-    const beforePath = join(dir, "before.json");
-    writeFileSync(beforePath, `${JSON.stringify(foreignLegacyDoc(), null, 2)}\n`, "utf8");
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, readFileSync(beforePath));
-    const applied = runScript(MIGRATION, ["--registry", registryPath, "--apply"]);
-    assert.equal(applied.status, 0, applied.stderr);
-
-    const same = runScript(COMPARE, ["--legacy", beforePath, "--migrated", registryPath]);
-    assert.equal(same.status, 0, same.stdout + same.stderr);
-    assert.match(same.stdout, /lane opus: 相同/);
-    assert.match(same.stdout, /lane sol: 相同/);
-    assert.match(same.stdout, /结论：全部相同/);
-
-    // 扰动：迁移后的覆盖把默认参数改回来 → 对拍必须报"不同"（只列字段名）。
-    const perturbedPath = join(dir, "perturbed.json");
-    const perturbed = JSON.parse(readFileSync(registryPath, "utf8"));
-    perturbed.laneOverrides.opus = {}; // 丢掉 args: [] → 合成后带上车道默认参数
-    writeFileSync(perturbedPath, `${JSON.stringify(perturbed, null, 2)}\n`, "utf8");
-    const different = runScript(COMPARE, ["--legacy", beforePath, "--migrated", perturbedPath]);
-    assert.equal(different.status, 1, different.stdout + different.stderr);
-    assert.match(different.stdout, /lane opus: 不同 生效接线不同：args/);
-    assert.match(different.stdout, /结论：存在不同/);
-
-    // 输出不漏值（含 model id / label 哨兵）。
-    const combined = same.stdout + same.stderr + different.stdout + different.stderr;
-    for (const sentinel of ["SENTINEL_LABEL", SENTINEL_BINARY, SENTINEL_ENV_VALUE, "SENTINEL_MODEL_SIBLING", "gpt-exp"]) {
-      assert.ok(!combined.includes(sentinel), `对拍输出不含配置值（${sentinel}）`);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("160 对拍：推演被拒（外来四轴不同）→ exit 1 并只点名 lane/字段", () => {
-  const dir = tempDir("wao-mig-compare-refuse-");
-  try {
-    const legacyPath = join(dir, "legacy.json");
-    writeFileSync(legacyPath, `${JSON.stringify({
-      agents: { opus: opusEntry({ model: { id: SENTINEL_MODEL } }) },
-    }, null, 2)}\n`, "utf8");
-    const result = runScript(COMPARE, ["--legacy", legacyPath]);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /lane=opus field=modelId/);
-    assert.ok(!`${result.stdout}${result.stderr}`.includes(SENTINEL_MODEL), "不打印两边的值");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ── 对拍内核：认证计划一并比较 ──────────────────────────────────────────────
+// ── 比较器内核（迁移自检用）：认证计划一并比较 ────────────────────────────
 
 test("160 对拍内核：认证计划同口径（lane case 由档位推出的 drills 与旧显式行权重相同）", () => {
   const legacyDoc = {
@@ -487,7 +422,7 @@ test("160 迁移：写盘后 registry validate 口径零 issue（合成句柄块
   assert.equal(plan.doc.laneOverrides !== undefined, true, "迁移产物有 laneOverrides 两块分区");
 });
 
-// ── 第二段补充：混合格式拒写 / 备份不覆盖 / 对拍并集 ───────────────────────
+// ── 第二段补充：混合格式拒写 / 比较器并集 ──────────────────────────────────
 
 test("160 混合格式：已有 laneOverrides + agents 车道 id → 整份拒写（原文件不动，点名车道）", () => {
   const dir = tempDir("wao-mig-mixed-");
@@ -505,24 +440,6 @@ test("160 混合格式：已有 laneOverrides + agents 车道 id → 整份拒�
     assert.match(result.stderr, /opus/);
     assert.match(result.stderr, /改名/);
     assert.equal(readFileSync(registryPath, "utf8"), before, "混合格式一个字都没写");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("160 备份不覆盖：同名备份已存在 → 换号；每次备份逐字节等于原文件", () => {
-  const dir = tempDir("wao-mig-backup-");
-  try {
-    const registryPath = join(dir, "agents.json");
-    const raw = "{\"agents\":{}}\n";
-    writeFileSync(registryPath, raw, "utf8");
-    const first = writeBackupExclusive(registryPath, "20260101T000000Z", Buffer.from(raw));
-    const second = writeBackupExclusive(registryPath, "20260101T000000Z", Buffer.from(raw));
-    assert.notEqual(first, second, "同名已存在时换号");
-    assert.ok(first.endsWith("agents.json.bak-20260101T000000Z"));
-    assert.ok(second.endsWith("agents.json.bak-20260101T000000Z-1"));
-    assert.equal(readFileSync(first, "utf8"), raw, "第一份备份逐字节");
-    assert.equal(readFileSync(second, "utf8"), raw, "第二份备份逐字节");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -646,71 +563,7 @@ test("160 迁移失败/拒写路径：stdout、stderr 不含配置值（合成�
   }
 });
 
-// ── 第二段补完：替换前复核窗口（并发编辑不丢）───────────────────────────────
-
-test("160 替换前复核：临时文件写好之后、改名之前注册表被改 → 放弃，原文件与那次编辑都还在", () => {
-  const dir = tempDir("wao-mig-window-");
-  try {
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, "ORIGINAL\n", "utf8");
-    let guardRan = false;
-    assert.throws(
-      () => atomicReplaceRegistryFileSync(registryPath, "MIGRATED\n", {
-        beforeRename: () => {
-          guardRan = true;
-          // 模拟并发编辑：读取侧看到的哈希变了 → 调用方（迁移脚本）放弃替换。
-          const now = sha256OfRaw(readFileSync(registryPath, "utf8"));
-          if (now !== sha256OfRaw("ORIGINAL\n")) throw new Error("registry changed during run");
-          writeFileSync(registryPath, "EXTERNAL_EDIT\n", "utf8");
-          throw new Error("registry changed during run");
-        },
-      }),
-      /registry changed during run/,
-    );
-    assert.equal(guardRan, true, "复核真的跑了（不是跳过）");
-    assert.equal(readFileSync(registryPath, "utf8"), "EXTERNAL_EDIT\n", "那次编辑还在（替换未发生）");
-    assert.equal(existsSync(registryTempPath(registryPath)), false, "写盘临时文件已清理");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("160 迁移锁：锁在场时第二个写方拿不到锁（写方串行化），释放后可再拿", () => {
-  const dir = tempDir("wao-mig-lock-");
-  try {
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, "{}\n", "utf8");
-    const lockPath = acquireRegistryWriteLock(registryPath);
-    let blocked = null;
-    try {
-      acquireRegistryWriteLock(registryPath);
-    } catch (error) {
-      blocked = error;
-    }
-    assert.equal(blocked?.code, "ELOCKED", "第二个写方被锁拒绝（不等待、不抢占）");
-    releaseRegistryWriteLock(lockPath);
-    const again = acquireRegistryWriteLock(registryPath);
-    releaseRegistryWriteLock(again);
-    assert.equal(existsSync(lockPath), false, "释放后锁文件不在");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ── 终审补测：无损重写 / 残留行清理 / 档位说明 / __proto__ / systemPrompt / 会话复用 ──
-
-test("160 rewritesLosslessly 单元：1e400/1.0/重复键拒绝；制表符/CRLF 空白放行", () => {
-  const cases = [
-    ['{"a":1,"a":2}', { a: 2 }, false, "重复键"],
-    ['{"a":1.0}', JSON.parse('{"a":1.0}'), false, "1.0 改写会变 1"],
-    ['{"a":1e400}', JSON.parse('{"a":1e400}'), false, "1e400 溢出"],
-    ['{\n\t"a": 1\r\n}', { a: 1 }, true, "制表符/CRLF 只是空白"],
-    ['{"a":"\\u0041"}', JSON.parse('{"a":"\\u0041"}'), false, "转义写法不同"],
-  ];
-  for (const [raw, doc, expected, label] of cases) {
-    assert.equal(rewritesLosslessly(raw, doc), expected, label);
-  }
-});
+// ── 终审补测：残留行清理 / 档位说明 / __proto__ / systemPrompt / 会话复用 ──
 
 test("160 新格式 + 残留车道行/悬空行：迁移成功，行被删，laneOverrides 原样保留", () => {
   const dir = tempDir("wao-mig-residual-");
@@ -909,16 +762,5 @@ test("160 S4：默认/显式注册表是目录（非 ENOENT）→ 报错退出�
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(!/no-registry/.test(r.stdout + r.stderr), "不是新装");
     assert.match(r.stderr, /注册表读不到/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("160 fix4：writeBackupExclusive 遇 EEXIST 不删别人的临时文件", () => {
-  const dir = tempDir("wao-backup-exist-");
-  try {
-    const registryPath = join(dir, "agents.json");
-    const tmpPath = registryBackupTempPath(registryPath);
-    writeFileSync(tmpPath, "FOREIGN", "utf8");
-    assert.throws(() => writeBackupExclusive(registryPath, "T1", Buffer.from("x"), {}), (e) => e.code === "EEXIST");
-    assert.equal(readFileSync(tmpPath, "utf8"), "FOREIGN", "不是本次调用建的，不能删");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,4 +1,4 @@
-// test/migration-0045/backgroundExplicit.test.js
+// test/run-lifecycle/backgroundExplicit.test.js
 //
 // 0045 W2b：显式车道+角色派发的后台穿线。
 //   BG-1 dispatchRun 把 --lane/--role 放进 runner argv（spawnFn 注入捕获）。

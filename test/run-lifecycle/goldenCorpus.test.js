@@ -1,4 +1,4 @@
-// test/migration-0045/goldenCorpus.test.js
+// test/run-lifecycle/goldenCorpus.test.js
 //
 // 0045 清账批 CB-4：现行为黄金对照（golden contrast）——身份相邻投影的冻结快照。
 //

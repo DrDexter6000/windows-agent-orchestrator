@@ -1,4 +1,4 @@
-// test/migration-0045/reliabilityScopePin.test.js
+// test/registry-roles/reliabilityScopePin.test.js
 //
 // 0046 步⑨ 幽灵行+重键沉底修复的防再生钉。
 // 缺口形态一（幽灵行）：runner 的 summarizeCertification 不传 scope → 退役审计

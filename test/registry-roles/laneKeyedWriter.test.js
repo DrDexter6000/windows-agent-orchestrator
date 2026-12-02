@@ -1,4 +1,4 @@
-// test/migration-0045/laneKeyedWriter.test.js
+// test/registry-roles/laneKeyedWriter.test.js
 //
 // 0045 R5/W4a：认证写入器车道键化 + 门/详情双空间读取。
 //   KEYW-1 同车道两席位→单条车道记录（agentIds provenance）+counts 不重复计。

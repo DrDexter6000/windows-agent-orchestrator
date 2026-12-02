@@ -1,4 +1,4 @@
-// test/migration-0045/sessionKeyUpgrade.test.js
+// test/run-lifecycle/sessionKeyUpgrade.test.js
 //
 // 0045 W3c：双会话键材料升维（R4 只增不减）+ 两洞关门。
 //   KEY-* 键材料：新组件改变键、缺席=旧材料连续性（钉冻结 uuid）、形状校验闭。

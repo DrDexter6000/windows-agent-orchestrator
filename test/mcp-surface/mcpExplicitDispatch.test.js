@@ -1,4 +1,4 @@
-// test/migration-0045/mcpExplicitDispatch.test.js
+// test/mcp-surface/mcpExplicitDispatch.test.js
 //
 // 0045 §6 第 5 步：run_dispatch 的 lane/role 显式派发（MCP 面）。
 //   W5-1 explicit：{lane, role} → 解析（接线席位）→ dispatcher 收 resolvedLane/Role。

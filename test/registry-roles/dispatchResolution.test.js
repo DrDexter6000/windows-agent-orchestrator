@@ -1,4 +1,4 @@
-// test/migration-0045/dispatchResolution.test.js
+// test/registry-roles/dispatchResolution.test.js
 //
 // 0045 写侧第一增量 W1 单元测试：lanes.json 结构守卫（G1/G2）+ 跨文件绑定校验 +
 // 派发目标解析（二选一闭集/别名注解/严格轴比对/错误形状三原则）+ wiringAgent
@@ -97,7 +97,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
   ]);
   // 0046 §5 步②（2026-10-06）：车道键模型名化重键（kimi-k3→kimi/gpt-astra→astra/
   // gpt-sol-61→sol/claude-opus→opus/ds-acp→deepseek-pro；glm 系与 gpt-sol-56 不变，
-  // 后者待⑧步删除）。旧键已入 LEGACY_AGENT_NAMES。
+  // 后者待⑧步删除）。旧键只留在历史转录里，不作为显示或派发的输入。
   // 0046 §5 步③④b：effort 原子批（sol/astra/opus→high、glm 双道→max；kimi 通道
   // 不表达保持 null）+deepseek 双车道（pro=deepseek-v4-pro/flash=deepseek-flash，
   // 双字段 model 形状，flash 无历史别名=空表）。
@@ -352,8 +352,7 @@ test("W1 绊线（W4d 结构化版）：lanes.json 永不含 wiringAgent（含�
 test("W1 census：wiringAgent 字面量只许出现在解析器/配置/测试（防扩散钉）", () => {
   const allowed = new Set([
     "src/dispatchResolution.js", "config/lanes.json",
-    "test/migration-0045/dispatchResolution.test.js",
-    "scripts/migration/rekey-agents-lane.mjs", // W4d 一次性重键工具（映射表内含席位名）
+    "test/registry-roles/dispatchResolution.test.js",
   ]);
   const hits = [];
   for (const dir of ["src", "scripts"]) {

@@ -357,7 +357,7 @@ test("67a-旗标：模块读取的 options.<key> ⊆ 帮助行 ∨ 补充面 ∨
 });
 
 // consult 的用法页数组（CONSULT_USAGE_LINES，SSOT 在 consult.js）也是旗标合法面：
-// migration-0045/explicitDispatch.test.js 钉 CONSULT_USAGE = join；这里只提取数组
+// run-lifecycle/explicitDispatch.test.js 钉 CONSULT_USAGE = join；这里只提取数组
 // 文本进上面的允许集——旗标层不依赖 import 副作用。
 test("67a-旗标：consult 用法页数组文本进允许集", async () => {
   const src = await readSource("src/commands/consult.js");

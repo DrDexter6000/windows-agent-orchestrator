@@ -237,7 +237,7 @@ export function importEdgeOffenders(files) {
 // ── 第 160 批：原始两块视图（rawBlocks）的导入边白名单 ───────────────────────────
 //
 // readRegistry 句柄给三种视图：规范化生效 / 未规范化生效 / 原始两块。原始视图只许
-// schema 校验（registry validate）、doctor 的退役覆盖诊断、一次性迁移与只读对拍脚本
+// schema 校验（registry validate）、doctor 的退役覆盖诊断、一次性迁移脚本
 // 取——别的读取面拿原始两块就会重新长出"自己合并"的分支。
 const RAW_BLOCKS_WHITELIST = new Set([
   "src/registry.js", // 定义处（合成器自己组装句柄）
@@ -246,8 +246,6 @@ const RAW_BLOCKS_WHITELIST = new Set([
   "src/application/onboarding.js", // 原样保留两块写新格式（读原文 + 受护栏写盘）
   "src/dispatchResolution.js", // 车道表读取（config/lanes.json，不是 agent 注册表）
   "scripts/migration/registry-lane-overrides.mjs", // 一次性迁移（读原文 → 规划 → 受护栏写盘）
-  "scripts/registry-lane-overrides-compare.mjs", // 只读对拍（读原文）
-  "scripts/migration/rekey-agents-lane.mjs", // 旧批遗留的一次性重键脚本（只读旧台账）
   "scripts/canonical-test.mjs", // 读的是测试干扰登记册（不是 agent 注册表）
   "scripts/reliability/componentDrills.mjs", // 只读自己生成的临时夹具注册表（_fixture_* 自包含条目）
   "scripts/run-component-check.mjs", // 取 certification.fixtures 块（自包含夹具声明）

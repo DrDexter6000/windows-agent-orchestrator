@@ -1,4 +1,4 @@
-// test/migration-0045/rolePinning.test.js
+// test/run-lifecycle/rolePinning.test.js
 //
 // 0045 §1.3 角色钉住（P1 增量，修 R1 会审 coder_mm 抓的洞）：
 //   派发时把 {systemPrompt, 正文 sha256} 钉进 run.started；resume 钉优先——

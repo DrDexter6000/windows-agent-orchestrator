@@ -1,4 +1,4 @@
-// test/migration-0045/rolePolicy.test.js
+// test/run-lifecycle/rolePolicy.test.js
 //
 // 0045 R4/W4b："终局复用策略归角色"落地——角色政策登记（config/roles.json）+
 // 生效规则（角色政策优先；席位字段仅限原生角色兼容；跨帽/显式绝不继承）。
