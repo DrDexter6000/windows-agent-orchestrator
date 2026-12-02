@@ -12,8 +12,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync, execSync } from "node:child_process";
-import { closeRunLineage, isTreeHeadDrifted } from "../../src/application/lineageClose.js";
+import { pathToFileURL } from "node:url";
+import { execFileSync, execSync, spawn } from "node:child_process";
+import { closeRunLineage, isTreeHeadDrifted, withLineageRootLock } from "../../src/application/lineageClose.js";
 
 test("TD-254 冒烟：合成线系 dry-run→apply→补偿重试全链（真 git 树）", async () => {
   const repo = mkdtempSync(join(tmpdir(), "lc-smoke-"));
@@ -388,6 +389,77 @@ test("TD-338: 子运行 id close——根转录缺失 → root_missing 拒绝（
     ].map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
     const r = await closeRunLineage({ runId: "run_orphan3", runDir, reasonText: "根缺失钉", apply: false });
     assert.equal(r.refuse, "root_missing");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== TD-398: 线系根锁 = 命名管道独占锁（进程一死由系统放锁）=====
+
+const lockSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+async function waitForChildOutput(handle, tag, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!handle.output().includes(tag)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for child output ${tag}`);
+    await lockSleep(25);
+  }
+}
+
+async function killLockChild(handle) {
+  if (handle.child.exitCode === null && handle.child.signalCode === null) handle.child.kill();
+  await handle.done;
+}
+
+/** 子进程：持有这个线系根锁，打印 "in" 后一直持有到被杀。 */
+function startLineageLockHolder(runDir, rootRunId, holdMs) {
+  const moduleUrl = pathToFileURL(join(process.cwd(), "src", "application", "lineageClose.js")).href;
+  const script = `
+    const { withLineageRootLock } = await import(${JSON.stringify(moduleUrl)});
+    await withLineageRootLock(process.argv[1], process.argv[2], async () => {
+      console.log("in");
+      await new Promise((r) => setTimeout(r, Number(process.argv[3])));
+    });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, runDir, rootRunId, String(holdMs)], {
+    stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const done = new Promise((resolve) => child.on("close", () => resolve(out)));
+  return { child, done, output: () => out };
+}
+
+test("TD-398: 线系根锁跨进程——持有者活着时按 30 秒预算超时（旧实现 600 秒后按年龄接管）；被杀后立刻放行", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "lc-lock-"));
+  const runDir = join(repo, "runs");
+  mkdirSync(runDir, { recursive: true });
+  const holder = startLineageLockHolder(runDir, "run_lock_root", 120_000);
+  try {
+    await waitForChildOutput(holder, "in");
+    const started = Date.now();
+    await assert.rejects(
+      () => withLineageRootLock(runDir, "run_lock_root", async () => {}),
+      (error) => {
+        assert.equal(error.message, "lineageClose: root lock timeout (run_lock_root)",
+          "等待超时文案保持不变");
+        assert.equal(error.cause?.code, "EXCLUSIVE_LOCK_TIMEOUT", "超时来自管道锁");
+        return true;
+      },
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 29_000, `等满 30 秒预算才报错（实际 ${elapsed}ms）`);
+    assert.ok(elapsed < 40_000, `超时有上界（实际 ${elapsed}ms）`);
+  } finally {
+    await killLockChild(holder);
+  }
+  try {
+    const started = Date.now();
+    let ran = false;
+    await withLineageRootLock(runDir, "run_lock_root", async () => { ran = true; });
+    const elapsed = Date.now() - started;
+    assert.equal(ran, true, "持有者一死：立即进入临界区");
+    assert.ok(elapsed < 2_000, `不必等任何陈旧界（实际 ${elapsed}ms，远小于 600 秒）`);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

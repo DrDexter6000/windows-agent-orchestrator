@@ -2,12 +2,12 @@
 //
 // 决定 0079：WAO 拉起的 kimi worker serve 空闲时自己退出——跟着 serve 走的
 // 看护进程。零真进程：pid 存活、token 读取、会话列表、关停、时钟、锁全部注入（锁用
-// 临时目录里的真实文件——与 kimiServeStart.test.js 同款）。
+// 临时目录里的真实命名管道锁——与 kimiServeStart.test.js 同一实现，TD-398）。
 //
 // 契约（退出原因闭集 IDLE_WATCH_EXIT_REASONS）：
 //   - 空闲满阈值 → 抢启动锁 → 复核两面仍空闲 → 优雅关停恰一次 → 放锁 → idle_shutdown；
 //   - 活动 = 任一会话 busy / mainTurnActive，或会话 id 集合与上一拍不同 → 重置计时；
-//   - 别人持锁 → 这一拍跳过（不覆盖别人的锁）；
+//   - 别人持锁（管道锁随持有进程释放，没有陈旧接管）→ 这一拍跳过；
 //   - 复核发现有活动 → 不关停，记为有活动继续；
 //   - serve 的 pid 不在 → serve_gone；token 连续 3 拍读不到 → token_unreadable；
 //     会话列表连续 5 拍读不到 → unobservable（都什么也不做）；
@@ -15,7 +15,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,8 @@ import {
   startServeIdleWatch,
   watchServeIdle,
 } from "../../src/backends/kimiServeIdleWatch.js";
-import { acquireServeStartLock, releaseServeStartLock, serveStartLockPath } from "../../src/backends/kimiServeStart.js";
+import { acquireServeStartLock, releaseServeStartLock, serveStartLockName } from "../../src/backends/kimiServeStart.js";
+import { acquireExclusiveLock, probeExclusiveLock } from "../../src/exclusiveLock.js";
 
 const PORT = 58998;
 const PID = 4242;
@@ -52,7 +53,7 @@ function harness({ idleThresholdMs = 100, pollStepMs = 60 } = {}) {
   };
   const h = {
     home, lockDir, state, calls,
-    lockPath: serveStartLockPath(PORT, lockDir),
+    lockName: serveStartLockName(PORT, lockDir),
     nowMs: () => clock,
     advance: (ms) => { clock += ms; },
     sleepFn: async () => { clock += pollStepMs; },
@@ -80,7 +81,7 @@ function harness({ idleThresholdMs = 100, pollStepMs = 60 } = {}) {
       lockDir,
       childAliveFn: () => true,
       readInstancesFn: () => [{ pid: PID, port: PORT }],
-      acquireLockFn: acquireServeStartLock, // 真锁（临时目录），放锁走真 release
+      acquireLockFn: acquireServeStartLock, // 真锁（临时目录里的真实管道锁），放锁走真 release
       releaseLockFn: (lock) => { calls.releases += 1; return releaseServeStartLock(lock); },
       ...overrides,
     }),
@@ -113,7 +114,7 @@ test("idle watch: 空闲满阈值 → 抢锁复核仍空闲 → 优雅关停恰�
     assert.equal(h.calls.shutdowns[0].token, TOKEN);
     // 计时模型锚点：阈值 100、每睡 +60 → 第 3 拍（clock=+120）才够阈值。后续"重置"用例以此为对照。
     assert.equal(h.calls.shutdowns[0].atClock, BASE_CLOCK + 120);
-    assert.equal(existsSync(h.lockPath), false, "关停路径放锁");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "关停路径放锁");
     assert.ok(h.calls.releases >= 1);
     // token 每拍从主目录文件读（不走环境）——所有请求带的都是文件里的那个值。
     assert.ok(h.calls.lists.length > 0 && h.calls.lists.every((c) => c.token === TOKEN));
@@ -158,30 +159,30 @@ test("idle watch: busy / mainTurnActive / 会话 id 集合变化都算活动，�
   }
 });
 
-test("idle watch: 别人持有启动锁 → 这一拍跳过（不覆盖别人的锁），锁空出来才复核关停", async () => {
+test("idle watch: 别人持有启动锁 → 这一拍跳过（不抢走别人的锁），锁空出来才复核关停", async () => {
   const h = harness();
   try {
-    // 别人的新鲜锁（另一条派发 / recycle 正在动这个端口）。
-    writeFileSync(h.lockPath, JSON.stringify({ pid: 1, nonce: "other", ts: BASE_CLOCK + 3_600_000 }));
+    // 另一条派发 / recycle 正在动这个端口：真实占住同一把管道锁。
+    const other = await acquireExclusiveLock(h.lockName);
     let sleeps = 0;
-    let lockOwnerAtSkip = null;
+    let heldAtSkip = null;
     const r = await watchServeIdle(h.args({
       sleepFn: async () => {
         sleeps += 1;
         h.advance(60);
         if (sleeps === 3) {
-          // 第 3 次睡 = 第 3 拍（阈值已满）抢锁失败后的跳过：此刻锁仍是别人的（没被覆盖）。
-          if (existsSync(h.lockPath)) lockOwnerAtSkip = JSON.parse(readFileSync(h.lockPath, "utf8")).nonce;
-          rmSync(h.lockPath, { force: true }); // 模拟别的进程放锁
+          // 第 3 次睡 = 第 3 拍（阈值已满）抢锁失败后的跳过：此刻锁仍是别人的。
+          heldAtSkip = await probeExclusiveLock(h.lockName);
+          await other(); // 模拟别的进程放锁
         }
       },
     }));
     assert.equal(r, "idle_shutdown");
-    assert.equal(lockOwnerAtSkip, "other", "跳过的那一拍没有覆盖别人的锁");
+    assert.equal(heldAtSkip, true, "跳过的那一拍别人的锁还在（没被抢走）");
     // t3（+120，阈值满）抢锁失败跳过；t4（+180）才抢到 → 关停发生在 +180 而非 +120。
     assert.equal(h.calls.shutdowns.length, 1);
     assert.equal(h.calls.shutdowns[0].atClock, BASE_CLOCK + 180, "抢不到锁的那一拍跳过了");
-    assert.equal(existsSync(h.lockPath), false, "自己的锁用完即放");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "自己的锁用完即放");
   } finally { h.cleanup(); }
 });
 
@@ -211,7 +212,7 @@ test("idle watch: serve 的 pid 不在（不是同一个 kimi 进程）→ serve
     assert.equal(r, "serve_gone");
     assert.equal(h.calls.lists.length, 0);
     assert.equal(h.calls.shutdowns.length, 0);
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
   } finally { h.cleanup(); }
 });
 
@@ -223,7 +224,7 @@ test("idle watch: 会话列表连续 5 拍读不到 → unobservable，什么也
     assert.equal(r, "unobservable");
     assert.equal(h.calls.lists.length, 5, "第 5 拍退出（主面失败即短路，归档面不再读）");
     assert.equal(h.calls.shutdowns.length, 0);
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
   } finally { h.cleanup(); }
 });
 
@@ -245,7 +246,7 @@ test("idle watch: 关停请求失败 → shutdown_failed，放锁退出，不强
     assert.equal(r, "shutdown_failed");
     assert.equal(h.calls.shutdowns.length, 1, "只试一次，不重试");
     assert.equal(h.calls.lists.filter((c) => c.pageSize === 1).length, 0, "失败后连端口确认探活都不做（直接退出）");
-    assert.equal(existsSync(h.lockPath), false, "失败路径也放锁");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "失败路径也放锁");
   } finally { h.cleanup(); }
 });
 
@@ -382,59 +383,29 @@ test("idle watch: 端口上的实例已不是被看护的 pid → serve_replaced
     assert.equal(r, "serve_replaced");
     assert.ok(IDLE_WATCH_EXIT_REASONS.includes("serve_replaced"));
     assert.equal(h.calls.shutdowns.length, 0);
-    assert.equal(existsSync(h.lockPath), false, "退出时放锁");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "退出时放锁");
   } finally { h.cleanup(); }
 });
 
-test("idle watch: 陈旧锁的持锁进程还活着 → 不接管、不关停；持锁进程已不在 → 接管后关停（会审 sol Q2）", async () => {
+test("idle watch: 别人持锁（不论持多久）→ 不接管、不关停；锁放开后才抢到并关停（TD-398）", async () => {
   const live = harness();
+  const other = await acquireExclusiveLock(live.lockName);
   try {
-    // 一份超过 120 秒的陈旧锁，持锁者是本测试进程（活着）。
-    writeFileSync(live.lockPath, JSON.stringify({ pid: process.pid, nonce: "other", ts: BASE_CLOCK - 10 * 60_000 }), "utf8");
+    // 管道锁没有"年龄"：别人一直持着，看护就一直抢不到，绝不关停。
     let ticks = 0;
     const r = await watchServeIdle(live.args({ childAliveFn: () => { ticks += 1; return ticks < 8; } }));
     assert.equal(r, "serve_gone", "一直抢不到锁，直到 serve 自己没了");
-    assert.equal(live.calls.shutdowns.length, 0, "持锁者活着就绝不关停");
-    assert.equal(JSON.parse(readFileSync(live.lockPath, "utf8")).nonce, "other", "别人的锁原样留着");
-  } finally { live.cleanup(); }
-  const dead = harness();
-  try {
-    dead.state.portDown = true;
-    writeFileSync(dead.lockPath, JSON.stringify({ pid: 2147483646, nonce: "gone", ts: BASE_CLOCK - 10 * 60_000 }), "utf8");
-    const r = await watchServeIdle(dead.args());
-    assert.equal(r, "idle_shutdown", "持锁进程不在：陈旧锁可以接管");
-    assert.equal(dead.calls.shutdowns.length, 1);
-  } finally { dead.cleanup(); }
-});
-
-test("idle watch: 陈旧锁认不出持锁者（缺 pid / 内容损坏）→ 不接管、不关停（会审 sol 复核）", async () => {
-  const { utimesSync } = await import("node:fs");
-  for (const [label, body] of [["缺 pid", JSON.stringify({ nonce: "x", ts: BASE_CLOCK - 10 * 60_000 })], ["内容损坏", "{not json"]]) {
-    const h = harness();
-    try {
-      writeFileSync(h.lockPath, body, "utf8");
-      // 损坏正文按修改时间算陈旧：把修改时间放到受控时钟的十分钟之前。
-      utimesSync(h.lockPath, (BASE_CLOCK - 10 * 60_000) / 1000, (BASE_CLOCK - 10 * 60_000) / 1000);
-      let ticks = 0;
-      const r = await watchServeIdle(h.args({ childAliveFn: () => { ticks += 1; return ticks < 8; } }));
-      assert.equal(r, "serve_gone", `${label}：一直不接管，直到 serve 自己没了`);
-      assert.equal(h.calls.shutdowns.length, 0, `${label}：没有证据证明持锁者已死就不关停`);
-      assert.equal(readFileSync(h.lockPath, "utf8"), body, `${label}：别人的锁原样留着`);
-    } finally { h.cleanup(); }
+    assert.equal(live.calls.shutdowns.length, 0, "别人持锁就绝不关停");
+    assert.equal(await probeExclusiveLock(live.lockName), true, "别人的锁原样在（没被抢走）");
+  } finally {
+    await other();
+    live.cleanup();
   }
-});
-
-test("acquireServeStartLock: 不传 holderAliveFn 时仍是陈旧即接管（按需拉起的行为不变）；传了且持锁者认不出来则不接管", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-lock-holder-"));
+  const free = harness();
   try {
-    const lockPath = join(dir, "lock");
-    const stale = JSON.stringify({ nonce: "old", ts: BASE_CLOCK - 10 * 60_000 });
-    writeFileSync(lockPath, stale, "utf8");
-    const strict = acquireServeStartLock({ lockPath, now: BASE_CLOCK, childAliveFn: () => false, holderAliveFn: () => false });
-    assert.equal(strict.held, false, "持锁者认不出来：不接管");
-    assert.equal(readFileSync(lockPath, "utf8"), stale);
-    const loose = acquireServeStartLock({ lockPath, now: BASE_CLOCK, childAliveFn: () => false });
-    assert.equal(loose.held, true, "不传 holderAliveFn：陈旧即接管");
-    releaseServeStartLock(loose);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    free.state.portDown = true;
+    const r = await watchServeIdle(free.args());
+    assert.equal(r, "idle_shutdown", "锁空着：直接抢到并关停");
+    assert.equal(free.calls.shutdowns.length, 1);
+  } finally { free.cleanup(); }
 });

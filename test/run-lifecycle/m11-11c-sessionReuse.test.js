@@ -37,11 +37,12 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync, appendFileSync } from "node:fs";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../../src/projectBuckets.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { normalizeAgent } from "../../src/registry.js";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
@@ -52,6 +53,7 @@ import {
   deriveOpaqueUuid,
   deriveReuseKeyHash,
   resolveReuseTurn,
+  reuseSlotLockName,
   validateSessionReuseRouting,
 } from "../../src/application/sessionReuse.js";
 import { ClaudeCodeBackend } from "../../src/backends/claudeCode.js";
@@ -1811,5 +1813,95 @@ test("0052 STALE-1: 转录缺失且条目过期 ⇒ first + epoch+1（不可知=
     assert.notEqual(d.routing.opaqueUuid, uuid0, "stale 崩溃换代（状态不可知按可能已中毒处理）");
     const entry = JSON.parse(readFileSync(join(dir, ".session-reuse", `${key}.json`), "utf8"));
     assert.equal(entry.epoch, 1);
+  } finally { cleanupDir(dir); }
+});
+
+// ===== TD-398: 复用路由锁 = 命名管道独占锁（进程一死由系统放锁）=====
+
+const lockSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+function flipCasePath(p) {
+  return p.split("").map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+}
+
+async function waitForChildOutput(handle, tag, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!handle.output().includes(tag)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for child output ${tag}`);
+    await lockSleep(25);
+  }
+}
+
+async function killLockChild(handle) {
+  if (handle.child.exitCode === null && handle.child.signalCode === null) handle.child.kill();
+  await handle.done;
+}
+
+/** 子进程：在锁内阻塞在 readEntry 上（打印 "in" 表示已持锁），一直持有到被杀。 */
+function startReuseLockHolder(runDir, identity, holdMs) {
+  const moduleUrl = pathToFileURL(join(process.cwd(), "src", "application", "sessionReuse.js")).href;
+  const script = `
+    const { resolveReuseTurn } = await import(${JSON.stringify(moduleUrl)});
+    const blockingStore = {
+      dir: process.argv[1] + "/.session-reuse",
+      readEntry: async () => {
+        console.log("in");
+        await new Promise((r) => setTimeout(r, Number(process.argv[2])));
+        return null;
+      },
+      writeEntry: async () => {},
+    };
+    await resolveReuseTurn({
+      runDir: process.argv[1], runId: "run_lock_holder",
+      leadSession: process.argv[3], workspace: process.argv[4], agentId: process.argv[5],
+      reuseStore: blockingStore,
+    });
+  `;
+  const args = [runDir, String(holdMs), identity.leadSession, identity.workspace, identity.agentId];
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, ...args], {
+    stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const done = new Promise((resolve) => child.on("close", () => resolve(out)));
+  return { child, done, output: () => out };
+}
+
+test("TD-398: 复用路由锁跨进程——持有者活着时等待者 5 秒超时（旧实现 30 秒后按年龄接管）；被杀即放行；路径大小写折叠成同一把锁", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m11c-lock-"));
+  const identity = { leadSession: "lead-lock", workspace: "D:/proj", agentId: "researcher" };
+  const keyHash = deriveReuseKeyHash(identity);
+  const flipped = process.platform === "win32" ? flipCasePath(dir) : dir;
+  const holder = startReuseLockHolder(dir, identity, 60_000);
+  try {
+    await waitForChildOutput(holder, "in");
+    if (process.platform === "win32") {
+      assert.equal(reuseSlotLockName("session-reuse-slot", flipped, keyHash),
+        reuseSlotLockName("session-reuse-slot", dir, keyHash),
+        "Windows 不区分路径大小写：同一运行目录的不同写法必须派生同一把锁");
+    }
+    const started = Date.now();
+    await assert.rejects(
+      () => resolveReuseTurn({ runDir: flipped, runId: "run_lock_waiter", ...identity }),
+      (error) => {
+        assert.match(error.message, /^sessionReuse: timed out waiting for routing lock \(key [0-9a-f]{8}\)$/,
+          "等待超时文案保持不变");
+        assert.equal(error.cause?.code, "EXCLUSIVE_LOCK_TIMEOUT", "超时来自管道锁");
+        return true;
+      },
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 4_900, `等满 5 秒预算才报错（实际 ${elapsed}ms）`);
+    assert.ok(elapsed < 20_000, `超时有上界（实际 ${elapsed}ms）`);
+  } finally {
+    await killLockChild(holder);
+  }
+  try {
+    // 持有者已死：系统自动放锁，不必等任何陈旧界（旧实现是 30 秒）。
+    const started = Date.now();
+    const d = await resolveReuseTurn({ runDir: flipped, runId: "run_lock_waiter", ...identity });
+    const elapsed = Date.now() - started;
+    assert.equal(d.kind, "first", "锁一放开就正常判 first 并认领槽位");
+    assert.ok(elapsed < 2_000, `持有者一死立刻放行（实际 ${elapsed}ms，远小于 30 秒陈旧界）`);
   } finally { cleanupDir(dir); }
 });

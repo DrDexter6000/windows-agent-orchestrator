@@ -1,12 +1,12 @@
 // src/exclusiveLock.js
 //
 // 第 163 批（TD-371）：按名字命名的 Windows 命名管道独占锁。
-// 第 186 批（TD-398 第一步）：从 src/application/ 下沉到 src/ 顶层——转录追加锁在
-// core 层（src/transcript.js），application 是更上层，core 不能反向上向 import
-// （test/isolation-infra/layering.test.js 的 CORE_TOP 方向矩阵）。本文件只依赖 node
-// 内建模块、零相对出边，归 core 桶（docs/02-architecture.md §1.1：「core = src/ 顶层
-// 其余非 adapter 非 shared 文件」）。src/application/exclusiveLock.js 保留为兼容
-// 再导出，既有调用方不用改。
+// 归属 **shared**（第 187 批，TD-398 第二步）：只依赖 node 内建模块、零相对出边，被
+// adapters/application/core/backends 各层消费——最底层的叶子工具。上一批（第 186 批）
+// 它放在 core（当时消费方是 core 的 transcript.js）；本批迁 kimi 启动锁需要 backends
+// 直接消费它（backends 在 core 之下，core 不能上向 import），故归 shared：
+// docs/02-architecture.md §1.1 的 shared 清单与 test/isolation-infra/layering.test.js 的
+// SHARED_MEMBERS 同步登记。src/application/exclusiveLock.js 保留为兼容再导出（下向，合法）。
 //
 // 为什么不用锁文件：靠"删路径来接管"的锁修不干净——两个进程同时接管同一把死锁时，后到的会
 // 删掉先到者刚建的新锁，两边都进了临界区。命名管道没有这个问题：同一个管道名上只有一个监

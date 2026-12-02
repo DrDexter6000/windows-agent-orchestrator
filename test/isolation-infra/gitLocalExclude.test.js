@@ -20,11 +20,53 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { execSync, spawn } from "node:child_process";
 
-import { ensureWaoWorktreeExclude } from "../../src/gitLocalExclude.js";
+import { ensureWaoWorktreeExclude, excludeLockName, resolveCommonGitDir } from "../../src/gitLocalExclude.js";
+import { acquireExclusiveLock, probeExclusiveLock } from "../../src/exclusiveLock.js";
 
 const WAO_RULE = "/.wao-worktrees/";
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Windows 上把路径整体翻转大小写（大小写不敏感 ⇒ 同一份路径）；其它平台原样。 */
+function flipCase(p) {
+  return p.split("").map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+}
+
+async function waitForOutput(handle, tag, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!handle.output().includes(tag)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for child output ${tag}`);
+    await sleep(25);
+  }
+}
+
+async function killChildAndWait(handle) {
+  if (handle.child.exitCode === null && handle.child.signalCode === null) handle.child.kill();
+  await handle.done;
+}
+
+/** 子进程：按住真实的排除锁（同一把管道锁），打印 "in" 后活到被杀。 */
+function startExcludeLockHolder(repo, holdMs) {
+  const excludeUrl = pathToFileURL(join(process.cwd(), "src", "gitLocalExclude.js")).href;
+  const lockUrl = pathToFileURL(join(process.cwd(), "src", "exclusiveLock.js")).href;
+  const script = `
+    const g = await import(${JSON.stringify(excludeUrl)});
+    const { acquireExclusiveLock } = await import(${JSON.stringify(lockUrl)});
+    const release = await acquireExclusiveLock(g.excludeLockName(g.resolveCommonGitDir(process.argv[1])));
+    console.log("in");
+    await new Promise((r) => setTimeout(r, Number(process.argv[2])));
+    await release();
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, repo, String(holdMs)], {
+    stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const done = new Promise((resolve) => child.on("close", () => resolve(out)));
+  return { child, done, output: () => out };
+}
 
 /** Build a real temp git repo with one commit; return its root path. */
 function makeTempRepo() {
@@ -136,6 +178,42 @@ test("HYGIENE-06: repeated invocation is idempotent; exact rule count stays one"
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
+// ===== HYGIENE-06b: TD-398 cross-process pipe lock =====
+
+test("TD-398: 排除锁跨进程——持有者活着时按 10 秒预算超时（不按年龄接管）；被杀后立刻放行；同一仓库路径的不同大小写写法是同一把锁", async () => {
+  const repo = makeTempRepo();
+  const commonDir = resolveCommonGitDir(repo);
+  const holder = startExcludeLockHolder(repo, 60_000);
+  try {
+    await waitForOutput(holder, "in");
+    assert.equal(await probeExclusiveLock(excludeLockName(commonDir)), true, "持有者的管道锁在盘上可见");
+    if (process.platform === "win32") {
+      assert.equal(excludeLockName(commonDir), excludeLockName(flipCase(commonDir)),
+        "Windows 不区分路径大小写：同一仓库的不同写法必须派生同一把锁");
+    }
+    const started = Date.now();
+    await assert.rejects(
+      () => ensureWaoWorktreeExclude(repo),
+      /Timed out waiting for WAO exclude lock/i,
+      "持有者活着：等待者按既有文案超时（旧实现 60 秒后就会按年龄接管）",
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 9_000, `等满 10 秒预算才报错（实际 ${elapsed}ms）`);
+    assert.ok(elapsed < 20_000, `超时有上界（实际 ${elapsed}ms）`);
+  } finally {
+    await killChildAndWait(holder);
+  }
+  try {
+    // 持有者已死：系统自动放锁，不必等任何陈旧界（旧实现是 60 秒）。
+    const started = Date.now();
+    const r = await ensureWaoWorktreeExclude(repo);
+    const elapsed = Date.now() - started;
+    assert.equal(r.added, true, "锁一放开就完成排除事务");
+    assert.ok(elapsed < 2_000, `持有者一死立刻放行（实际 ${elapsed}ms，远小于 60 秒陈旧界）`);
+    assert.equal(countExactRules(readExclude(repo)), 1, "规则仍然恰一条");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 // ===== HYGIENE-07: similar patterns/comments don't count as the exact rule =====
 
 test("HYGIENE-07: similar patterns/comments/substrings do not count as the exact owned rule", async () => {
@@ -178,7 +256,7 @@ test("HYGIENE-08b: exclude write failure (injected) → no rule added, pre bytes
   try {
     const pre = "user-rule\n";
     writeExclude(repo, pre);
-    const beforeEntries = readdirSync(join(repo, ".git", "info")).filter((e) => e !== "exclude.wao-lock");
+    const beforeEntries = readdirSync(join(repo, ".git", "info"));
     await assert.rejects(
       () => ensureWaoWorktreeExclude(repo, {
         writeExclude: () => { throw new Error("injected write failure"); },
@@ -186,7 +264,7 @@ test("HYGIENE-08b: exclude write failure (injected) → no rule added, pre bytes
       /write failure|exclude/i,
     );
     assert.equal(readExclude(repo), pre, "pre-existing bytes restored/unchanged after write failure");
-    const afterEntries = readdirSync(join(repo, ".git", "info")).filter((e) => e !== "exclude.wao-lock");
+    const afterEntries = readdirSync(join(repo, ".git", "info"));
     assert.deepEqual(afterEntries, beforeEntries, "no temp file left in info dir");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
@@ -205,7 +283,7 @@ test("HYGIENE-09: createWorktree with a failed git worktree add keeps the stable
     const pre = "user-pre-rule\n";
     writeExclude(repo, pre);
     const infoDir = join(repo, ".git", "info");
-    const beforeEntries = readdirSync(infoDir).filter((e) => e !== "exclude.wao-lock");
+    const beforeEntries = readdirSync(infoDir);
     // Force `git worktree add` to fail by pre-creating the worktree path with a blocker.
     const { mkdirSync } = await import("node:fs");
     const wtDir = join(repo, ".wao-worktrees", "run_h9_fail");
@@ -220,9 +298,9 @@ test("HYGIENE-09: createWorktree with a failed git worktree add keeps the stable
     const after = readExclude(repo);
     assert.equal(countExactRules(after), 1, "stable rule stays exactly one after worktree add failure");
     assert.ok(after.startsWith(pre), "pre-existing user bytes preserved");
-    // No lock residue.
+    // No lock residue: the pipe lock has no file, and no temp file may remain either.
     assert.deepEqual(
-      readdirSync(infoDir).filter((e) => e !== "exclude.wao-lock"),
+      readdirSync(infoDir),
       beforeEntries,
       "no temp/lock file left after worktree add failure",
     );

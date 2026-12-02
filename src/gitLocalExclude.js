@@ -23,35 +23,50 @@
 //   - Never edits the tracked `.gitignore`. Only the repository-local
 //     `.git/info/exclude` (which is not tracked by Git).
 //
-// Lock contract (owner-token age-based lease; no PID/liveness detection):
-//   - Each acquirer writes a random owner token. The token proves OWNERSHIP
-//     IDENTITY for safe release — it does NOT prove the owner process is still
-//     alive. This is an age-based lease, not a liveness probe.
-//   - Release only deletes the lock if the on-disk token still matches — never
-//     unlinks a lock a new owner already acquired.
-//   - A valid token younger than LOCK_STALE_MS is retained (fresh lease).
-//   - A valid token older than LOCK_STALE_MS is treated as a stale lease and
-//     may be recovered (the owner is assumed to have crashed or hung). There is
-//     no PID probe — age alone governs stale recovery.
-//   - Empty/corrupt locks (no parseable token) are recovered only after an mtime
-//     grace window, to avoid racing a writer between file creation and token
-//     write.
+// Lock contract (TD-398: named-pipe exclusive lock; no lock files, no age lease):
+//   - Mutual exclusion is a Windows named-pipe exclusive lock derived from the
+//     repository's common git dir + the exclude file's own relative path
+//     (src/exclusiveLock.js). While the holder is alive nobody else can listen
+//     on the same pipe name; the OS releases it when the holder exits or is
+//     killed — there is no "stale after N ms" takeover and no lock file to
+//     recover.
+//   - Different spellings of the same repository path (drive-letter case,
+//     separators, junction aliases) resolve to one lock: exclusiveLockName
+//     realpaths + case-folds the base dir on Windows.
+//   - Waiting is bounded by LOCK_TIMEOUT_MS; exhausting it throws the fixed
+//     "Timed out waiting for WAO exclude lock" error (the exclude file path is
+//     named, no transient state is written by the waiter).
+//   - Old on-disk `exclude.wao-lock` files are not read and not cleaned up.
 
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import {
   existsSync, readFileSync, mkdirSync, statSync,
 } from "node:fs";
-import { open, unlink, readFile, stat } from "node:fs/promises";
 import { join, resolve, isAbsolute, dirname } from "node:path";
 import { atomicWriteFileSync, removeFileSync } from "./atomicWriteSync.js";
+import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "./exclusiveLock.js";
 
 /** The single exact root rule WAO owns in .git/info/exclude. */
 export const WAO_WORKTREE_EXCLUDE_RULE = "/.wao-worktrees/";
 
 const LOCK_TIMEOUT_MS = 10000;   // how long to wait to acquire the lock
-const LOCK_STALE_MS = 60000;     // a token older than this is considered stale
-const LOCK_CORRUPT_GRACE_MS = 5000; // empty/corrupt lock must sit this long before recovery
+// 命名管道独占锁的用途前缀 + 锁键（排除文件的仓库内相对路径；Windows 按文件名
+// 大小写不敏感折叠，与 transcript.js 的 appendLockName 同一口径）。
+const EXCLUDE_LOCK_PURPOSE = "wao-worktree-exclude";
+const EXCLUDE_LOCK_KEY = "info/exclude";
+
+/**
+ * 排除锁的锁名：仓库公共 git 目录的真实路径（不同写法折叠成一把）+ 排除文件的相对
+ * 路径。基目录必须存在（exclusiveLockName 要对它做 realpath）——调用方刚用
+ * `rev-parse --git-common-dir` 拿到它。
+ *
+ * @param {string} commonGitDir
+ * @returns {string} 命名管道锁名
+ */
+export function excludeLockName(commonGitDir) {
+  const key = process.platform === "win32" ? EXCLUDE_LOCK_KEY.toLowerCase() : EXCLUDE_LOCK_KEY;
+  return exclusiveLockName(EXCLUDE_LOCK_PURPOSE, commonGitDir, key);
+}
 
 // ── Git dir resolution ───────────────────────────────────────────────────────
 
@@ -170,109 +185,30 @@ function tryRestore(excludeFile, snapExists, snapBytes, writeExclude) {
   }
 }
 
-// ── Owner-token cross-process lock ───────────────────────────────────────────
+// ── Cross-process lock (named-pipe exclusive) ────────────────────────────────
 
 /**
- * Parse a lock file body. Returns { token, ts } or null if not a valid
- * owner-token record (empty/corrupt). The token is an ownership identity
- * marker for safe release — it does NOT prove the owner process is alive.
- * Absence of a parseable record means the lock is recoverable.
- */
-function parseLock(raw) {
-  if (!raw || raw.length === 0) return null;
-  try {
-    const data = JSON.parse(raw);
-    if (typeof data.token === "string" && data.token.length > 0 && typeof data.ts === "number") {
-      return { token: data.token, ts: data.ts };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Acquire the cross-process lock. Returns { release } where release only
- * deletes the lock if THIS owner still owns it (token match). Never unlinks a
- * lock that a new owner has acquired.
+ * Acquire the cross-process lock for one repository's exclude transaction.
+ * Returns the release function of the named-pipe lock (see src/exclusiveLock.js);
+ * the OS frees the pipe when the holder exits or is killed, so there is nothing
+ * to recover and no lock file to leave behind.
  *
- * Stale recovery rules (age-based lease; no PID/liveness probe):
- *   - A lock with a valid token younger than LOCK_STALE_MS is a fresh lease:
- *     retained (not removed). The token identifies ownership for safe release;
- *     it does NOT prove the owner process is alive.
- *   - A lock with a valid token older than LOCK_STALE_MS is a stale lease:
- *     recovered (removed), assuming the owner crashed or hung. Age alone
- *     governs; there is no PID probe.
- *   - An empty/corrupt lock (no parseable token) is removed only if its mtime
- *     is older than LOCK_CORRUPT_GRACE_MS, to avoid racing a writer between
- *     file creation and token write.
+ * Waiting is bounded by LOCK_TIMEOUT_MS; exhaustion throws the fixed timeout
+ * error naming the exclude file (the historical lock path is gone).
+ *
+ * @param {{commonGitDir:string, excludeFile:string}} target
+ * @returns {Promise<() => Promise<void>>}
  */
-async function acquireExcludeLock(lockPath) {
-  const start = Date.now();
-  const myToken = randomBytes(16).toString("hex");
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    try {
-      const handle = await open(lockPath, "wx");
-      await handle.writeFile(JSON.stringify({ token: myToken, ts: Date.now() }), "utf8");
-      await handle.close().catch(() => {});
-      const release = async () => {
-        // Only delete the lock if WE still own it (token match). A new owner
-        // that acquired after we released/crashed must not be deleted.
-        try {
-          const cur = await readFile(lockPath, "utf8");
-          const parsed = parseLock(cur);
-          if (parsed && parsed.token === myToken) {
-            await unlink(lockPath).catch(() => {});
-          }
-          // If the token differs or the lock is gone, another owner has it — leave it.
-        } catch {
-          // Lock already gone — nothing to release.
-        }
-      };
-      return release;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      await maybeRecoverStaleLock(lockPath);
-      if (Date.now() - start > LOCK_TIMEOUT_MS) {
-        throw new Error(`Timed out waiting for WAO exclude lock: ${lockPath}`);
-      }
-      await sleep(5);
+async function acquireExcludeLock({ commonGitDir, excludeFile }) {
+  try {
+    return await acquireExclusiveLock(excludeLockName(commonGitDir), { timeoutMs: LOCK_TIMEOUT_MS });
+  } catch (error) {
+    if (error instanceof ExclusiveLockTimeoutError) {
+      throw new Error(`Timed out waiting for WAO exclude lock: ${excludeFile}`, { cause: error });
     }
+    throw error;
   }
 }
-
-async function maybeRecoverStaleLock(lockPath) {
-  let raw;
-  try {
-    raw = await readFile(lockPath, "utf8");
-  } catch {
-    return; // unreadable / gone — let the normal acquire path retry
-  }
-  const parsed = parseLock(raw);
-  if (parsed) {
-    // Valid token. A fresh lease (younger than LOCK_STALE_MS) is retained — we
-    // do not remove it. A stale lease (older than LOCK_STALE_MS) is recovered.
-    // The token identifies ownership for safe release; it does NOT prove the
-    // owner is alive. Age alone governs stale recovery (no PID probe).
-    if (Date.now() - parsed.ts > LOCK_STALE_MS) {
-      await unlink(lockPath).catch(() => {});
-    }
-    return;
-  }
-  // Empty or corrupt lock. Require an mtime grace window to avoid racing a
-  // writer between file creation and token write.
-  try {
-    const st = await stat(lockPath);
-    if (Date.now() - st.mtimeMs > LOCK_CORRUPT_GRACE_MS) {
-      await unlink(lockPath).catch(() => {});
-    }
-  } catch {
-    // stat failed — let acquire retry
-  }
-}
-
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
@@ -304,9 +240,8 @@ export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
   const git = gitExec ?? defaultGitExec;
   const commonDir = resolveCommonGitDir(sourceCwd, git);
   const excludeFile = join(commonDir, "info", "exclude");
-  const lockPath = `${excludeFile}.wao-lock`;
 
-  const release = await acquireExcludeLock(lockPath);
+  const release = await acquireExcludeLock({ commonGitDir: commonDir, excludeFile });
   try {
     // Snapshot the LOCKED-TIME state (rollback target for exclude-internal failures).
     const snapExists = existsSync(excludeFile);

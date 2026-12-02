@@ -8,8 +8,8 @@
 //   - **只优雅关停，绝不杀进程**：关停走 POST /api/v1/shutdown；请求失败就放锁退出，
 //     不重试、不强杀。
 //   - 空闲必须是连续观察到的：token 或会话列表读不到的那一拍不算空闲（计时重新开始）。
-//   - 关停前必须抢到同一把启动锁：抢不到 = 别的派发或 recycle 正在动这个端口，这一拍跳过；
-//     陈旧的锁只在确认持锁进程已不在时才接管，持锁者活着或认不出来都不碰。
+//   - 关停前必须抢到同一把启动锁（按端口的命名管道独占锁，TD-398）：抢不到 = 别的派发或
+//     recycle 正在动这个端口，这一拍跳过；没有"陈旧接管"——持锁进程退出/被杀时系统自动放锁。
 //   - 关停前再核对目标：被看护的 pid 还是活着的 kimi 进程，且这个端口的实例记录属于它；
 //     不是就退出（serve_gone / serve_replaced），不关端口上别的 serve。
 //   - 抢到锁后复核两面会话列表（默认 + 归档，与 recycle 的 soak 相同）；仍然空闲、集合
@@ -29,9 +29,7 @@ import { listServeSessions, readServeInstances, shutdownServe } from "./kimiServ
 import {
   acquireServeStartLock,
   isKimiProcessAlive,
-  isProcessAlive,
   releaseServeStartLock,
-  serveStartLockPath,
   stripServeEnvVars,
 } from "./kimiServeStart.js";
 
@@ -83,14 +81,12 @@ export async function watchServeIdle({
   releaseLockFn = releaseServeStartLock,
   lockDir = tmpdir(),
   childAliveFn = isKimiProcessAlive,
-  holderAliveFn = isProcessAlive,
   readInstancesFn = readServeInstances,
   requestTimeoutMs = 8000,
 }) {
   // 主目录缺省 = 默认主目录 ~/.kimi-code（与 readServeInstances 的规则相同）。
   const home = typeof kimiHome === "string" && kimiHome.length > 0 ? kimiHome : join(homedirFn(), ".kimi-code");
   const baseUrl = `http://127.0.0.1:${port}`;
-  const lockPath = serveStartLockPath(port, lockDir);
   const readToken = () => {
     try {
       const value = String(readFileFn(join(home, "server.token"), "utf8")).trim();
@@ -146,9 +142,9 @@ export async function watchServeIdle({
       await sleepFn(pollMs);
       continue;
     }
-    // 空闲满阈值：抢启动锁复核。抢不到 = 别的派发或 recycle 正在动这个端口——这一拍跳过；
-    // 陈旧锁只在持锁进程已不在时接管（holderAliveFn）。
-    const lock = acquireLockFn({ lockPath, now, childAliveFn, holderAliveFn });
+    // 空闲满阈值：抢启动锁复核。抢不到 = 别的派发或 recycle 正在动这个端口——这一拍跳过
+    //（管道锁随持有进程释放，没有"陈旧接管"）。
+    const lock = await acquireLockFn({ port, lockDir });
     if (!lock.held) {
       await sleepFn(pollMs);
       continue;
@@ -186,7 +182,7 @@ export async function watchServeIdle({
       }
       return "idle_shutdown";
     } finally {
-      releaseLockFn(lock);
+      await releaseLockFn(lock);
     }
   }
 }

@@ -9,10 +9,10 @@
 // A. worktree add failure: rule stays exactly one, error propagates, no
 //    rollback claimed, source status not polluted by a missing rule.
 // B. real two-child-process concurrent createWorktree: both succeed, rule
-//    exactly one, source git status clean.
-// C. lock ownership: release never deletes a lock a new owner acquired; active
-//    owner not deleted merely for exceeding stale time; corrupt/empty lock
-//    recoverable after grace; no lock/temp residue on any path.
+//    exactly one, source git status clean, no lock/temp residue.
+// C. (removed by TD-398) the old owner-token/age-lease lock file no longer
+//    exists: mutual exclusion is the named-pipe lock in src/exclusiveLock.js.
+//    Its cross-process behaviour is pinned in test/isolation-infra/gitLocalExclude.test.js.
 // D. exclude ensure failure (write/read-back/verify): no git worktree add,
 //    bytes/absence restored, original + cleanup both surfaced on double failure.
 // P2-A. duplicate exact rules converge to exactly one (byte-preserved).
@@ -121,102 +121,12 @@ test("B: two real child processes calling createWorktree concurrently both succe
     const status = execSync("git status --porcelain", { cwd: repo, encoding: "utf8" });
     assert.ok(!status.includes(".wao-worktrees"), "source git status clean after concurrent createWorktree");
     const lockPath = excludePath(repo) + ".wao-lock";
-    assert.ok(!existsSync(lockPath), "no exclude lock residue after both calls done");
+    assert.ok(!existsSync(lockPath), "the new pipe lock never writes a lock file");
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(scriptDir, { recursive: true, force: true });
   }
 });
-
-// ===== C. lock ownership (age-based lease; no PID/liveness) =====
-
-test("C-1: production release does not delete a lock a new owner acquired (via injected writeExclude)", async () => {
-  // Exercise the REAL production release path (not a hand-written token check).
-  // Inject writeExclude so that, while the production ensureWaoWorktreeExclude
-  // holds the lock (owner1 token), we overwrite the lock body with owner2's
-  // token. When production's finally/release runs, it must see the mismatched
-  // token and NOT delete the lock.
-  const repo = makeTempRepo();
-  try {
-    const lockPath = excludePath(repo) + ".wao-lock";
-    let hijacked = false;
-    await ensureWaoWorktreeExclude(repo, {
-      writeExclude: (filePath, content) => {
-        // Real write of the exclude file.
-        writeFileSync(filePath, content, "utf8");
-        // While we hold the lock, overwrite the lock body with owner2 token
-        // (simulate a new owner acquiring after a crash). Do this only once.
-        if (!hijacked) {
-          hijacked = true;
-          writeFileSync(lockPath, JSON.stringify({ token: "owner2-hijack", ts: Date.now() }), "utf8");
-        }
-      },
-    });
-    // The lock must STILL exist after production release — owner2 owns it now.
-    assert.ok(existsSync(lockPath), "production release did not delete owner2's lock (token mismatch)");
-    await unlinkSafe(lockPath);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-});
-
-test("C-2: fresh valid lease is retained (not removed) within the acquisition timeout", async () => {
-  // A lock with a fresh valid token (ts within stale threshold) is a fresh
-  // lease: retained. ensureWaoWorktreeExclude must time out because the fresh
-  // lease is not removable, and the lock must survive.
-  const repo = makeTempRepo();
-  try {
-    const lockPath = excludePath(repo) + ".wao-lock";
-    const { open } = await import("node:fs/promises");
-    // Plant a FRESH valid-token lock owned by someone else.
-    const h = await open(lockPath, "wx");
-    await h.writeFile(JSON.stringify({ token: "other-fresh", ts: Date.now() }), "utf8");
-    await h.close();
-    const start = Date.now();
-    await assert.rejects(
-      () => ensureWaoWorktreeExclude(repo),
-      /Timed out waiting for WAO exclude lock/i,
-    );
-    const elapsed = Date.now() - start;
-    assert.ok(elapsed >= 9000, `should wait ~lock timeout (10s); elapsed ${elapsed}ms`);
-    // The fresh lease must still exist (retained, not removed by stale recovery).
-    assert.ok(existsSync(lockPath), "fresh valid lease retained (not removed)");
-    await unlinkSafe(lockPath);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-});
-
-test("C-2b: valid stale lease (token older than LOCK_STALE_MS) is recovered; rule ensured; no lock residue", async () => {
-  // A lock with a valid token but ts older than 60s is a stale lease: recovered.
-  const repo = makeTempRepo();
-  try {
-    const lockPath = excludePath(repo) + ".wao-lock";
-    // Plant a valid-token lock with an OLD timestamp (stale lease).
-    const staleTs = Date.now() - 120000; // 120s ago, > LOCK_STALE_MS (60s)
-    writeFileSync(lockPath, JSON.stringify({ token: "stale-owner", ts: staleTs }), "utf8");
-    // ensureWaoWorktreeExclude should recover the stale lease and succeed.
-    const r = await ensureWaoWorktreeExclude(repo);
-    assert.ok(r.added || r.alreadyPresent, "recovered from stale lease and ensured rule");
-    assert.equal(countExact(readExclude(repo)), 1, "rule ensured after stale-lease recovery");
-    // No lock residue (the stale lock was removed; the new owner's release cleaned up).
-    assert.ok(!existsSync(lockPath), "no lock residue after stale-lease recovery");
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-});
-
-test("C-3: empty/corrupt lock recoverable after grace window; no permanent stuck", async () => {
-  const repo = makeTempRepo();
-  try {
-    const lockPath = excludePath(repo) + ".wao-lock";
-    // Plant a corrupt (non-JSON) lock with an OLD mtime (beyond grace).
-    writeFileSync(lockPath, "not-json-garbage");
-    const oldTime = (Date.now() - 10000) / 1000; // 10s ago, > grace (5s)
-    const { utimes } = await import("node:fs/promises");
-    await utimes(lockPath, oldTime, oldTime);
-    const r = await ensureWaoWorktreeExclude(repo);
-    assert.ok(r.added || r.alreadyPresent, "recovered from corrupt stale lock and ensured rule");
-    assert.equal(countExact(readExclude(repo)), 1, "rule ensured after corrupt-lock recovery");
-    assert.ok(!existsSync(lockPath), "no lock residue after recovery");
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-});
-
-async function unlinkSafe(p) { try { const { unlink } = await import("node:fs/promises"); await unlink(p); } catch {} }
 
 // ===== D. exclude ensure failure: no worktree add, bytes restored, double-fail surfaced =====
 
@@ -226,7 +136,7 @@ test("D-1: injected readExclude throw → no rule residue, no worktree add, no t
     const pre = "user-rule\n";
     writeExclude(repo, pre);
     const infoDir = join(repo, ".git", "info");
-    const beforeEntries = readdirSync(infoDir).filter((e) => e !== "exclude.wao-lock");
+    const beforeEntries = readdirSync(infoDir);
     await assert.rejects(
       () => ensureWaoWorktreeExclude(repo, {
         readExclude: () => { throw new Error("injected read-back failure"); },
@@ -235,7 +145,7 @@ test("D-1: injected readExclude throw → no rule residue, no worktree add, no t
     );
     assert.equal(readExclude(repo), pre, "pre-call bytes restored (no rule residue)");
     assert.deepEqual(
-      readdirSync(infoDir).filter((e) => e !== "exclude.wao-lock"),
+      readdirSync(infoDir),
       beforeEntries,
       "no temp file left",
     );

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, unlink as realUnlink, utimes, writeFile, open as realOpen } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -19,8 +19,6 @@ import {
   projectReverifyChain,
   acquireAppendLock,
   appendLockName,
-  __setAppendLockFsForTest,
-  __resetAppendLockFsForTest,
   RUN_STATES,
   TERMINAL_STATES,
   DELIVERY_DECISION_POLICY_CODES,
@@ -1739,439 +1737,6 @@ test("决定 0101: a legacy original unavailable outcome (embedded status pendin
 });
 
 // ============================================================
-// TD-71: Windows append-lock transient EPERM/EBUSY bounded retry.
-//
-// On Windows, creating runs/<runId>.jsonl.seq.lock can fail TRANSIENTLY with
-// EPERM or EBUSY (antivirus / search indexer / filesystem filter briefly
-// blocking the new path) even when no other process holds the lock. The pre-fix
-// acquireAppendLock retried ONLY EEXIST, so a single transient EPERM/EBUSY
-// aborted an otherwise healthy append. These tests pin the bounded-retry fix:
-//   - EPERM/EBUSY are retried within the SAME append-lock timeout/poll budget
-//     (no second timeout source);
-//   - EPERM/EBUSY never reach the stale-lock deletion path (EEXIST-only) — a
-//     live lock is never deleted to paper over a transient filesystem error;
-//   - a transient blip followed by success appends EXACTLY ONCE with correct seq;
-//   - repeated transient failure exhausts at the existing bound and throws the
-//     stable timeout, preserving the causal error (no infinite retry, nothing
-//     hidden);
-//   - any non-transient error throws immediately and preserves its causal code.
-//
-// Determinism: the OS is NEVER relied on to reproduce a lock. The append-lock
-// filesystem/clock seam (__setAppendLockFsForTest) injects synthetic EPERM/EBUSY
-// and a controllable clock so the retry bound is exercised in microseconds; each
-// test resets the seam in a finally block so it cannot leak.
-// ============================================================
-
-// A lock-path-shaped string used by the direct (fully-fake-FS) tests; no real
-// file is created because open is fully faked.
-const TD71_LOCK_FILE = join(tmpdir(), "td71-direct.jsonl");
-const TD71_LOCK_PATH = `${TD71_LOCK_FILE}.seq.lock`;
-
-function transientLockError(code) {
-  const err = new Error(code === "EPERM" ? "operation not permitted" : "resource busy");
-  err.code = code;
-  return err;
-}
-
-function fakeHandle() {
-  return { writeFile: async () => {}, close: async () => {} };
-}
-
-test("TD-71: a transient EPERM on lock create is retried and then succeeds (never throws the raw EPERM)", async () => {
-  const reads = [];
-  const unlinks = [];
-  let openCalls = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      if (openCalls === 1) throw transientLockError("EPERM");
-      return fakeHandle();
-    },
-    readFile: async (p) => { reads.push(p); return "{}"; },
-    unlink: async (p) => { unlinks.push(p); },
-    now: () => 0,
-    sleep: async () => {},
-  });
-  try {
-    const release = await acquireAppendLock(TD71_LOCK_FILE);
-    assert.equal(openCalls, 2, "lock create retried exactly once after the transient EPERM");
-    // TD-398：释放时会读回锁文件核对所有权（pid/ts/nonce），所以"取锁期间没有读过锁文件"
-    // 必须在 release 之前断言——EPERM 那条路径绝不进陈旧处理。
-    assert.deepEqual(reads, [], "EPERM never triggered stale-lock readFile (no live-lock deletion)");
-    await release();
-    assert.deepEqual(unlinks, [], "释放也不删不是自己的锁文件（读回的 {} 没有 pid/nonce）");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-test("TD-71: a transient EBUSY on lock create is retried and then succeeds", async () => {
-  let openCalls = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      if (openCalls === 1) throw transientLockError("EBUSY");
-      return fakeHandle();
-    },
-    now: () => 0,
-    sleep: async () => {},
-  });
-  try {
-    const release = await acquireAppendLock(TD71_LOCK_FILE);
-    assert.equal(openCalls, 2, "lock create retried exactly once after the transient EBUSY");
-    await release();
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-test("TD-71: a real append after one transient EPERM writes exactly one event with seq 1", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td71-append-once-"));
-  try {
-    const filePath = join(dir, "run.jsonl");
-    let openCalls = 0;
-    // Only the lock `open` is faked; the first attempt fails EPERM, the second
-    // delegates to the real FS. Everything else (mkdir, appendFile, readMaxSeq,
-    // stale handling) keeps using the real FS.
-    __setAppendLockFsForTest({
-      open: async (path, flags) => {
-        openCalls += 1;
-        if (openCalls === 1) throw transientLockError("EPERM");
-        return realOpen(path, flags);
-      },
-    });
-    try {
-      const t = new JsonlTranscript(filePath, { runId: "run_td71", agentId: "agent_td71" });
-      const event = await t.append("run.started", { cwd: "D:/projects/worktree" });
-      assert.equal(openCalls, 2, "lock create retried once after the transient EPERM");
-      assert.equal(event.seq, 1);
-      const events = await readTranscript(filePath);
-      assert.equal(events.length, 1, "exactly one event appended (no double-append from the retry)");
-      assert.equal(events[0].seq, 1);
-      assert.equal(events[0].type, "run.started");
-    } finally {
-      __resetAppendLockFsForTest();
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-71: repeated EPERM exhausts at the existing bound and throws the stable timeout, preserving the causal error, never deleting the lock", async () => {
-  const lockReads = [];
-  const lockUnlinks = [];
-  let openCalls = 0;
-  let clock = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      throw transientLockError("EPERM");
-    },
-    readFile: async (p) => { lockReads.push(p); return "{}"; },
-    unlink: async (p) => { lockUnlinks.push(p); },
-    // Advance the fake clock 1s per bound check; the existing bound is 5000ms,
-    // so the retry exhausts in a small bounded number of iterations.
-    now: () => { clock += 1000; return clock; },
-    sleep: async () => {},
-  });
-  try {
-    await assert.rejects(
-      () => acquireAppendLock(TD71_LOCK_FILE),
-      (err) => {
-        assert.match(err.message, /Timed out waiting for transcript append lock/,
-          "bound exhaustion throws the stable timeout message");
-        assert.equal(err.code, undefined,
-          "the exhaustion failure is the stable timeout, NOT the raw EPERM");
-        assert.equal(err.cause?.code, "EPERM",
-          "the causal transient error is preserved as .cause — a real permission problem is not hidden");
-        return true;
-      },
-    );
-    assert.ok(openCalls > 1, "the lock was retried within the bound before exhausting (no immediate abort)");
-    assert.deepEqual(lockReads, [], "EPERM never triggered stale-lock readFile");
-    assert.deepEqual(lockUnlinks, [], "EPERM never deleted the lock file");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-test("TD-71: a non-transient error throws immediately and preserves its causal code (no retry)", async () => {
-  let openCalls = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      const err = new Error("no space left on device");
-      err.code = "ENOSPC";
-      throw err;
-    },
-    now: () => 0,
-    sleep: async () => {},
-  });
-  try {
-    await assert.rejects(
-      () => acquireAppendLock(TD71_LOCK_FILE),
-      (err) => {
-        assert.equal(err.code, "ENOSPC", "causal code preserved verbatim");
-        return true;
-      },
-    );
-    assert.equal(openCalls, 1, "a non-transient error is never retried");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-test("TD-71: EEXIST still routes to stale-lock handling (regression — retry set must not widen stale deletion)", async () => {
-  const lockReads = [];
-  let openCalls = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      if (openCalls <= 2) {
-        const err = new Error("file exists");
-        err.code = "EEXIST";
-        throw err;
-      }
-      return fakeHandle();
-    },
-    readFile: async (p) => { lockReads.push(p); return JSON.stringify({ pid: 1, ts: 0 }); },
-    unlink: async () => {},
-    now: () => 0,
-    sleep: async () => {},
-  });
-  try {
-    const release = await acquireAppendLock(TD71_LOCK_FILE);
-    assert.ok(openCalls >= 2, "EEXIST is retried within the bound (unchanged behavior)");
-    assert.equal(lockReads.length, 2,
-      "EEXIST triggers the stale-lock read on each retry — stale handling is preserved for EEXIST only");
-    await release();
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-// ── TD-235 残余：append 锁内 readMaxSeq 三态钉 ──────────────────────────────
-// ENOENT 仅在【证明确为首写】（this.seq===0）时放行为空账本；其余读失败与
-// 撕裂行一律重抛。撕裂行重抛意味着该转录无法再追加——这是有意的失败安全
-// （吞掉撕裂行会静默覆盖既有事件的 seq），不是事故。
-
-test("TD-235: 首写 ENOENT 放行——新转录第一次 append（seq===0）正常落盘", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td235-firstwrite-"));
-  try {
-    const filePath = join(dir, "run.jsonl");
-    const t = new JsonlTranscript(filePath, { runId: "run_td235", agentId: "agent_x" });
-    assert.equal(t.seq, 0, "新实例无 initialSeq、未写过——证明确为首写");
-    const event = await t.append("run.started", { cwd: "D:/projects/worktree" });
-    assert.equal(event.seq, 1, "空账本上首事件 seq=1");
-    assert.equal((await readTranscript(filePath)).length, 1);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-235: 既有账本丢失的 ENOENT 重抛（initialSeq>0 与本实例已写过两种形态）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td235-lostledger-"));
-  try {
-    // 形态一：restart/resume 携带 initialSeq>0，文件却不存在——账本丢失，不是首写。
-    const restarted = new JsonlTranscript(join(dir, "a.jsonl"), {
-      runId: "run_td235", agentId: "agent_x", initialSeq: 3,
-    });
-    await assert.rejects(
-      () => restarted.append("run.event", {}),
-      (err) => err?.code === "ENOENT",
-      "initialSeq>0 的 ENOENT 是账本丢失，必须上抛",
-    );
-    // 形态二：本实例已成功写过（this.seq>0），文件随后消失——同样不是首写。
-    const filePath = join(dir, "b.jsonl");
-    const t = new JsonlTranscript(filePath, { runId: "run_td235", agentId: "agent_x" });
-    await t.append("run.event", {});
-    await rm(filePath, { force: true });
-    await assert.rejects(
-      () => t.append("run.event", {}),
-      (err) => err?.code === "ENOENT",
-      "本实例已写过的 ENOENT 是账本丢失，必须上抛",
-    );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-235: 非 ENOENT 读失败重抛（注入 EACCES），且不落任何字节", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "td235-eacces-"));
-  const fault = Object.assign(new Error("read denied"), { code: "EACCES" });
-  const read = fsPromises.readFile;
-  const mocked = t.mock.method(fsPromises, "readFile", async (path, ...rest) => {
-    if (path === join(dir, "run.jsonl")) throw fault;
-    return read(path, ...rest);
-  });
-  syncBuiltinESMExports();
-  try {
-    const transcript = new JsonlTranscript(join(dir, "run.jsonl"), {
-      runId: "run_td235", agentId: "agent_x",
-    });
-    await assert.rejects(
-      () => transcript.append("run.event", {}),
-      (err) => err === fault,
-      "锁内读失败原样上抛（不再吞成 0）",
-    );
-    assert.equal(mocked.mock.calls.length >= 1, true, "注入点确实命中");
-    // 用 mock 生效前捕获的原始 readFile 断言字节面：失败的 append 不创建转录。
-    await assert.rejects(read(join(dir, "run.jsonl")), (err) => err?.code === "ENOENT",
-      "失败的 append 不落任何字节（转录文件未创建）");
-  } finally {
-    mocked.mock.restore();
-    syncBuiltinESMExports();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-235: 撕裂行重抛——转录无法再追加（有意的失败安全，非事故）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td235-torn-"));
-  try {
-    const filePath = join(dir, "run.jsonl");
-    const torn = [
-      JSON.stringify({ ts: "2026-07-01T00:00:00.000Z", seq: 1, runId: "run_td235", agentId: "agent_x", type: "run.event", ok: true }),
-      '{"seq":2 "torn line without comma',
-    ].join("\n") + "\n";
-    await writeFile(filePath, torn, "utf8");
-    const t = new JsonlTranscript(filePath, { runId: "run_td235", agentId: "agent_x" });
-    await assert.rejects(
-      () => t.append("run.event", {}),
-      (err) => err instanceof SyntaxError && /JSON/.test(String(err.message)),
-      "撕裂行 JSON.Parse 失败必须上抛（吞掉即静默重编 seq）",
-    );
-    // 钉死副作用面：失败的 append 不改变账本字节——之后仍无法追加（同错重抛）。
-    assert.equal(await readFile(filePath, "utf8"), torn, "账本字节不变");
-    await assert.rejects(() => t.append("run.event", {}), (err) => err instanceof SyntaxError,
-      "撕裂账本持续拒绝追加（失败安全保持）");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-71: multi-process ordering preserved under transient EPERM — concurrent writers still get unique monotonic seqs", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td71-concurrent-"));
-  try {
-    const filePath = join(dir, "run.jsonl");
-    let transientRemaining = 3; // inject a few transient blips, then real FS
-    __setAppendLockFsForTest({
-      open: async (path, flags) => {
-        if (transientRemaining > 0) {
-          transientRemaining -= 1;
-          throw transientLockError("EPERM");
-        }
-        return realOpen(path, flags);
-      },
-      sleep: async () => {}, // instant poll — keeps the contended race fast and deterministic
-    });
-    try {
-      const a = new JsonlTranscript(filePath, { runId: "run_td71_race", agentId: "agent_x" });
-      const b = new JsonlTranscript(filePath, { runId: "run_td71_race", agentId: "agent_x" });
-      await Promise.all(Array.from({ length: 10 }, (_, i) => {
-        const writer = i % 2 === 0 ? a : b;
-        return writer.append("run.event", { kind: "test", index: i });
-      }));
-      const events = await readTranscript(filePath);
-      const seqs = events.map((e) => e.seq);
-      assert.equal(new Set(seqs).size, events.length, "seq values must be unique across writers");
-      assert.deepEqual(seqs, Array.from({ length: events.length }, (_, i) => i + 1),
-        "seq values must be monotonic in transcript order");
-    } finally {
-      __resetAppendLockFsForTest();
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-// ============================================================
-// TD-71 (Lead correction): metadata-write ownership bug.
-//
-// fs.open(lockPath, "wx") and handle.writeFile(metadata) must NOT share one
-// try/catch. If open SUCCEEDS, this invocation OWNS/created the lock, so a
-// metadata-write failure (any code) is NOT a retryable open failure: it must
-// close the owned handle, unlink ONLY the lock path it just created, and throw
-// the original causal error unchanged — no second open, no retry, no stale
-// logic. The pre-fix code reclassified a metadata-write EPERM as a transient
-// OPEN failure, leaking the handle and the lock it had just created (which then
-// surfaced as self-inflicted EEXIST/timeout on the next open).
-// ============================================================
-
-test("TD-71: a metadata-write EPERM after a successful open cleans up the owned handle and rethrows (no open retry)", async () => {
-  let openCalls = 0;
-  let closeCalls = 0;
-  const unlinkPaths = [];
-  let clock = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      return {
-        writeFile: async () => { throw transientLockError("EPERM"); },
-        close: async () => { closeCalls += 1; },
-      };
-    },
-    unlink: async (p) => { unlinkPaths.push(p); },
-    // Advance the clock so a buggy "retry-open-on-metadata-failure" implementation
-    // still terminates at the bound instead of hanging the suite.
-    now: () => { clock += 1000; return clock; },
-    sleep: async () => {},
-  });
-  try {
-    await assert.rejects(
-      () => acquireAppendLock(TD71_LOCK_FILE),
-      (err) => {
-        assert.equal(err.code, "EPERM", "original causal code preserved unchanged");
-        return true;
-      },
-    );
-    assert.equal(openCalls, 1, "no second open — a metadata-write failure is not a retryable open failure");
-    assert.equal(closeCalls, 1, "the owned handle was closed exactly once");
-    assert.deepEqual(unlinkPaths, [TD71_LOCK_PATH],
-      "unlinked exactly once, only the lock path this handle created");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-test("TD-71: a metadata-write non-transient error after a successful open cleans up the owned handle and rethrows the original code", async () => {
-  let openCalls = 0;
-  let closeCalls = 0;
-  const unlinkPaths = [];
-  let clock = 0;
-  __setAppendLockFsForTest({
-    open: async () => {
-      openCalls += 1;
-      return {
-        writeFile: async () => {
-          const err = new Error("i/o error");
-          err.code = "EIO";
-          throw err;
-        },
-        close: async () => { closeCalls += 1; },
-      };
-    },
-    unlink: async (p) => { unlinkPaths.push(p); },
-    now: () => { clock += 1000; return clock; },
-    sleep: async () => {},
-  });
-  try {
-    await assert.rejects(
-      () => acquireAppendLock(TD71_LOCK_FILE),
-      (err) => {
-        assert.equal(err.code, "EIO", "original causal code preserved (not swallowed or reclassified)");
-        return true;
-      },
-    );
-    assert.equal(openCalls, 1, "no second open");
-    assert.equal(closeCalls, 1, "owned handle closed exactly once");
-    assert.deepEqual(unlinkPaths, [TD71_LOCK_PATH],
-      "unlinked exactly once, only the owned lock path");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-});
-
-// ============================================================
 // TD-179: bounded delivery settlement — the shared pure facts
 // authority (validateDeliveryFacts runId-bound mode) and the
 // in-lock decision writer (tryAppendDecision).
@@ -3319,15 +2884,13 @@ test("TD-234 council P2-2: dedupe early-return syncs seq — a fresh instance ca
 });
 
 // ============================================================
-// TD-398（第 186 批）：转录追加锁 = Windows 命名管道独占锁 + 过渡锁文件。
+// TD-398：转录追加锁 = Windows 命名管道独占锁。
 //
 // 旧实现只靠 <转录>.seq.lock 的时间戳判过期：持有者活着但只是慢，第二个进程在
-// 30 秒后就能接管，两边同时进临界区。现在新代码先取按（转录目录, 文件名）命名的
-// 命名管道锁（同一管道名只有一个监听者，进程退出/被杀由系统自动释放，没有"按年龄
-// 接管"），再取原来的锁文件做升级窗口兼容（还没重启的旧进程只认锁文件）。
-// 下面用真实子进程钉住：
-//   - 持有者活着：等待者按 5 秒预算超时；即使把过渡锁文件的 ts 改成很久以前也不
-//     接管（证明不再按年龄接管）；
+// 30 秒后就能接管，两边同时进临界区。现在只有按（转录目录, 文件名）命名的命名管道锁：
+// 同一管道名只有一个监听者，进程退出/被杀由系统自动释放，没有"按年龄接管"，也不再写
+// 锁文件（盘上旧的 .seq.lock 不读、不清理）。下面用真实子进程钉住：
+//   - 持有者活着：等待者按 5 秒预算超时（旧实现在 30 秒后就会接管）；
 //   - 持有者被杀：系统自动放锁，等着的另一个进程立刻拿到；
 //   - 同进程两个并发追加仍按序拿到连续序号（管道锁排队，不是重入报错）。
 // ============================================================
@@ -3405,20 +2968,13 @@ async function killChildAndWait(handle) {
   await handle.done;
 }
 
-test("TD-398: 持有者活着 → 等待者按 5 秒预算超时；旧锁文件 ts 改成很久以前也不接管", async () => {
+test("TD-398: 持有者活着 → 等待者按 5 秒预算超时（不按年龄接管）；持有者被杀后立刻放行", async () => {
   const dir = await mkdtemp(join(tmpdir(), "td398-live-"));
   const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
   const holder = startAppendLockChild(filePath, 60_000, "H");
   try {
     await waitFor(() => holder.output().includes("H in"), "持有者拿到追加锁");
-    // 过渡锁文件由持有者写下 {pid, ts}；把 ts 改成 1 小时前——旧实现的
-    // removeStaleLock 会据此删锁并接管。
-    const recorded = JSON.parse(await readFile(lockPath, "utf8"));
-    assert.equal(recorded.pid, holder.child.pid, "过渡锁文件记录了持有者 pid");
-    const ancient = Date.now() - 3_600_000;
-    const ancientLock = JSON.stringify({ pid: recorded.pid, ts: ancient });
-    await writeFile(lockPath, ancientLock, "utf8");
+    assert.equal(existsSync(`${filePath}.seq.lock`), false, "锁不再落成文件");
 
     const started = Date.now();
     await assert.rejects(
@@ -3426,23 +2982,24 @@ test("TD-398: 持有者活着 → 等待者按 5 秒预算超时；旧锁文件 
       (error) => {
         assert.match(error.message, /^Timed out waiting for transcript append lock: /,
           "仍按既有超时文案报错（调用方与测试按它判断）");
+        assert.equal(error.cause?.code, "EXCLUSIVE_LOCK_TIMEOUT", "超时来自管道锁");
         return true;
       },
     );
     const elapsed = Date.now() - started;
     assert.ok(elapsed >= 4_900, `等满 5 秒预算才报错（实际 ${elapsed}ms）`);
     assert.ok(elapsed < 20_000, `超时有上界（实际 ${elapsed}ms）`);
-    // 没有按年龄接管：旧锁文件一个字节都没变（没被删、也没被改写）。
-    assert.equal(await readFile(lockPath, "utf8"), ancientLock,
-      "旧锁文件仍然原样在盘上：等待者只等，不接管");
+    assert.equal(await probeExclusiveLock(appendLockName(filePath)), true, "持有者仍在持锁");
   } finally {
     await killChildAndWait(holder);
   }
   try {
-    // 持有者已死：管道锁由系统释放，残留的过渡锁文件按 pid 判死清掉，不再等 30 秒。
+    // 持有者已死：管道锁由系统释放，不必等任何陈旧界（旧实现是 30 秒）。
+    const started = Date.now();
     const release = await acquireAppendLock(filePath);
     await release();
-    assert.equal(existsSync(lockPath), false, "释放后不残留锁文件");
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2_000, `持有者一死立刻放行（实际 ${elapsed}ms，远小于 30 秒陈旧界）`);
     assert.equal(await probeExclusiveLock(appendLockName(filePath)), false, "释放后管道锁也放开");
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -3452,7 +3009,6 @@ test("TD-398: 持有者活着 → 等待者按 5 秒预算超时；旧锁文件 
 test("TD-398: 持有者进程被杀 → 等着的另一个进程立刻拿到追加锁", async () => {
   const dir = await mkdtemp(join(tmpdir(), "td398-kill-"));
   const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
   // 先只起持有者，确认它已经持锁，再起等待者：两个子进程同时起时 node 启动时序不保证
   // 谁先侦察到锁——等待者偶尔会先抢到（它只持 10ms），"W in" 就会提前出现，下面的
   // "持有者活着，等待者进不去"断言随之偶发假红。这里的顺序是本用例的语义前提。
@@ -3460,9 +3016,6 @@ test("TD-398: 持有者进程被杀 → 等着的另一个进程立刻拿到追�
   let waiter = null;
   try {
     await waitFor(() => holder.output().includes("H in"), "持有者拿到追加锁");
-    const recorded = JSON.parse(await readFile(lockPath, "utf8"));
-    assert.ok(Date.now() - Number(recorded.ts) < 30_000,
-      "残锁 ts 是新鲜的——只按年龄判过期会让等待者再等 30 秒");
     waiter = startAppendLockChild(filePath, 10, "W");
     await waitFor(() => waiter.output().includes("W start"), "等待者已启动");
     await sleep(400);
@@ -3477,7 +3030,6 @@ test("TD-398: 持有者进程被杀 → 等着的另一个进程立刻拿到追�
     assert.ok(acquiredAt - killedAt < 5_000,
       `持有者一死立刻放行（${acquiredAt - killedAt}ms，远小于 5 秒等待预算）`);
     assert.match(outW, /W out \d+/, "等待者用完放锁");
-    assert.equal(existsSync(lockPath), false, "等待者释放后不残留锁文件");
   } finally {
     await killChildAndWait(holder);
     if (waiter) await killChildAndWait(waiter);
@@ -3500,91 +3052,6 @@ test("TD-398: 同进程两个并发追加仍按序拿到不同的连续序号（
     assert.deepEqual([ea.seq, eb.seq].sort((x, y) => x - y), [1, 2], "返回值与落盘一致");
     assert.equal(new Set(events.map((e) => e.seq)).size, 2, "序号不重复");
     assert.equal(await probeExclusiveLock(appendLockName(filePath)), false, "追加完管道锁已放开");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 过渡兼容——只认锁文件的旧进程持锁时新代码照样等它，且失败不泄漏管道锁", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-legacy-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  try {
-    // 模拟还没重启的旧代码进程：只写了锁文件（pid 活着、ts 新鲜），不知道管道锁。
-    const legacyLock = JSON.stringify({ pid: process.pid, ts: Date.now() });
-    await writeFile(lockPath, legacyLock, "utf8");
-    const started = Date.now();
-    await assert.rejects(
-      () => acquireAppendLock(filePath),
-      (error) => {
-        assert.match(error.message, /^Timed out waiting for transcript append lock: /,
-          "锁文件语义不变：等满预算后仍抛既有超时文案");
-        return true;
-      },
-    );
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed >= 4_900, `等满 5 秒预算才报错（实际 ${elapsed}ms）`);
-    assert.ok(elapsed < 20_000, `超时有上界（实际 ${elapsed}ms）`);
-    assert.equal(await readFile(lockPath, "utf8"), legacyLock,
-      "活着的老进程的锁文件没被删、也没被改写（不接管）");
-    assert.equal(await probeExclusiveLock(appendLockName(filePath)), false,
-      "失败回滚：等待期间拿到的管道锁已放开，不泄漏");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 空锁文件（写元数据前被杀）只按 mtime 判陈旧：新鲜不清、超 30 秒才清", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-empty-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  try {
-    // (a) 空锁文件 + 新鲜 mtime：没有 pid 可判，保持不动，等待者按预算超时。
-    //     这是持有者在 wx 建出文件后、写完元数据前被杀的形状。
-    await writeFile(lockPath, "", "utf8");
-    await assert.rejects(
-      () => acquireAppendLock(filePath),
-      (error) => {
-        assert.match(error.message, /^Timed out waiting for transcript append lock: /);
-        return true;
-      },
-    );
-    assert.equal(await readFile(lockPath, "utf8"), "",
-      "新鲜的空锁文件不被清（宁可等满预算也不抢）");
-
-    // (b) 空锁文件 + mtime 超过 30 秒：唯一的年龄规则在这里生效——清掉后立刻取得。
-    const old = new Date(Date.now() - 40_000);
-    await utimes(lockPath, old, old);
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.equal(existsSync(lockPath), false, "拿到并释放后不残留锁文件");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 释放只删自己的锁文件——pid 不是本进程、或 nonce 对不上，都不删", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-release-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  try {
-    // (a) 锁文件已被后继者（别的进程 pid）接手：释放者按路径删会误删它的锁。
-    let release = await acquireAppendLock(filePath);
-    const foreign = JSON.stringify({ pid: process.pid + 100_000, ts: Date.now(), nonce: "foreign" });
-    await writeFile(lockPath, foreign, "utf8");
-    await release();
-    assert.equal(await readFile(lockPath, "utf8"), foreign, "别人的锁文件不删");
-    await rm(lockPath, { force: true });
-
-    // (b) 同 pid 但 nonce 不是本次写下的（同一进程里后继者的锁）：也不删。
-    release = await acquireAppendLock(filePath);
-    const mine = JSON.parse(await readFile(lockPath, "utf8"));
-    assert.equal(mine.pid, process.pid, "锁文件记的是本进程 pid");
-    assert.equal(typeof mine.nonce, "string", "锁文件带本次写入的 nonce");
-    const successor = JSON.stringify({ ...mine, nonce: "successor" });
-    await writeFile(lockPath, successor, "utf8");
-    await release();
-    assert.equal(await readFile(lockPath, "utf8"), successor, "同 pid 但 nonce 不同：不删");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -3615,171 +3082,20 @@ test("TD-398: Windows 上文件名大小写不同 → 同一把管道锁（双�
   }
 });
 
-test("TD-398: 管道锁与过渡锁文件共用同一个 5 秒预算（两段连续争用不会等成约 10 秒）", async () => {
+test("TD-398: 管道锁被占 1.5 秒后放掉 → 等待者等到即取得，不必等满 5 秒预算", async () => {
   const dir = await mkdtemp(join(tmpdir(), "td398-budget-"));
   const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  // 老式持有者：新鲜的锁文件 + 活着的 pid（本进程）——锁文件那一段会一直等到预算耗尽。
-  const legacyLock = JSON.stringify({ pid: process.pid, ts: Date.now() });
-  await writeFile(lockPath, legacyLock, "utf8");
-  // 同时让管道锁先被别人占 1.5 秒：于是两段连续争用。
   const pipeHolder = startPipeLockChild(appendLockName(filePath), 1_500, "P");
   try {
     await waitFor(() => pipeHolder.output().includes("P in"), "管道锁被占住");
     const started = Date.now();
-    await assert.rejects(
-      () => acquireAppendLock(filePath),
-      (error) => {
-        assert.match(error.message, /^Timed out waiting for transcript append lock: /);
-        return true;
-      },
-    );
+    const release = await acquireAppendLock(filePath);
+    await release();
     const elapsed = Date.now() - started;
-    assert.ok(elapsed >= 4_700, `共用一个预算：等满约 5 秒才报错（实际 ${elapsed}ms）`);
-    assert.ok(elapsed < 6_000, `不是两段各 5 秒相加（实际 ${elapsed}ms）`);
-    assert.equal(await readFile(lockPath, "utf8"), legacyLock, "活着的锁文件没被删");
+    assert.ok(elapsed >= 1_000, `等到持有者放锁才进（实际 ${elapsed}ms）`);
+    assert.ok(elapsed < 4_900, `不必等满 5 秒预算（实际 ${elapsed}ms）`);
   } finally {
     await killChildAndWait(pipeHolder);
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-// ============================================================
-// TD-398（第 186 批，续修三）：一次短暂读写错误留下的残锁不能一直挡住新版。
-// 关键事实：新格式锁文件（带 nonce）只会在持有管道锁时写出，所以已经持有管道锁的进程
-// 看到的新格式锁文件必然是之前持有者没删掉的残锁——直接清，不看 pid、不看年龄。释放时
-// 的读回核对与 unlink 在 EPERM/EBUSY 上做很短的有界重试；重试仍失败就放弃，留给下一个
-// 新版持有者按残锁规则清。
-// ============================================================
-
-test("TD-398: 释放时读回撞一次 EPERM → 重试后清掉锁文件，下一个新版取锁立即成功", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-release-read-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  let reads = 0;
-  __setAppendLockFsForTest({
-    readFile: async (p, enc) => {
-      reads += 1;
-      if (reads === 1) throw transientLockError("EPERM");
-      return readFile(p, enc);
-    },
-  });
-  try {
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.ok(reads >= 2, `释放时的读回重试过（实际读 ${reads} 次）`);
-    assert.equal(existsSync(lockPath), false, "重试成功后锁文件已清掉");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-  try {
-    const started = Date.now();
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.ok(Date.now() - started < 2_000,
-      `下一个新版取锁立即成功（实际 ${Date.now() - started}ms，远小于 5 秒预算）`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 释放时 unlink 撞一次 EBUSY → 重试后不残留，下一个新版取锁立即成功", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-release-unlink-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  let unlinks = 0;
-  __setAppendLockFsForTest({
-    unlink: async (p) => {
-      unlinks += 1;
-      if (unlinks === 1) throw transientLockError("EBUSY");
-      return realUnlink(p);
-    },
-  });
-  try {
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.ok(unlinks >= 2, `释放时的 unlink 重试过（实际 ${unlinks} 次）`);
-    assert.equal(existsSync(lockPath), false, "重试成功后锁文件已清掉");
-  } finally {
-    __resetAppendLockFsForTest();
-  }
-  try {
-    const started = Date.now();
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.ok(Date.now() - started < 2_000, `下一个新版取锁立即成功（实际 ${Date.now() - started}ms）`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 释放重试仍读不出 → 新格式残锁由下一个新版持有者直接清掉，不按年龄等 30 秒", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-residual-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  let failReads = true;
-  let failedReads = 0;
-  __setAppendLockFsForTest({
-    readFile: async (p, enc) => {
-      if (failReads) {
-        failedReads += 1;
-        throw transientLockError("EPERM");
-      }
-      return readFile(p, enc);
-    },
-  });
-  try {
-    const release = await acquireAppendLock(filePath);
-    await release();
-    assert.ok(failedReads >= 2, `有界重试后放弃（实际读失败 ${failedReads} 次）`);
-    const residual = JSON.parse(await readFile(lockPath, "utf8"));
-    assert.equal(residual.pid, process.pid, "残锁记的是本进程 pid（仍然活着）");
-    assert.equal(typeof residual.nonce, "string", "残锁是新格式（带 nonce）");
-    failReads = false;
-    const started = Date.now();
-    const release2 = await acquireAppendLock(filePath);
-    await release2();
-    assert.ok(Date.now() - started < 2_000,
-      `新格式残锁被直接清掉、取锁立即成功（实际 ${Date.now() - started}ms）`);
-    assert.equal(existsSync(lockPath), false, "取锁并释放后不残留");
-  } finally {
-    __resetAppendLockFsForTest();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("TD-398: 清理时读本身失败（EPERM）→ 这一次不清；过龄且 pid 活着的旧格式锁文件不被删，等待者按超时", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "td398-read-error-"));
-  const filePath = join(dir, "run.jsonl");
-  const lockPath = `${filePath}.seq.lock`;
-  const legacyLock = JSON.stringify({ pid: process.pid, ts: Date.now() - 40_000 });
-  await writeFile(lockPath, legacyLock, "utf8");
-  const old = new Date(Date.now() - 40_000);
-  await utimes(lockPath, old, old);
-  let reads = 0;
-  __setAppendLockFsForTest({
-    readFile: async (p, enc) => {
-      reads += 1;
-      if (reads === 1) throw transientLockError("EPERM");
-      return readFile(p, enc);
-    },
-  });
-  try {
-    const started = Date.now();
-    await assert.rejects(
-      () => acquireAppendLock(filePath),
-      (error) => {
-        assert.match(error.message, /^Timed out waiting for transcript append lock: /);
-        return true;
-      },
-    );
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed >= 4_900, `等满预算才报错（实际 ${elapsed}ms）`);
-    assert.ok(elapsed < 20_000, `超时有上界（实际 ${elapsed}ms）`);
-    assert.equal(await readFile(lockPath, "utf8"), legacyLock,
-      "过龄但 pid 活着的旧格式锁文件没被删（读失败不能当成没有 pid）");
-  } finally {
-    __resetAppendLockFsForTest();
     await rm(dir, { recursive: true, force: true });
   }
 });

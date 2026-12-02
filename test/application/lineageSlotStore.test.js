@@ -1,17 +1,17 @@
 // test/application/lineageSlotStore.test.js
 //
 // 第 154 批（决定 0133 修正三·3）：谱系槽写入失败不留残留，且只清自己建的东西。
-//   - 写临时文件 / rename 失败（EACCES）→ 删自己的 .tmp-*，锁目录与自己建的父目录回收；
-//   - 写锁内容失败 → 关句柄、删自己的锁文件，目录回收；
-//   - 槽忙（没写任何条目）→ 回收自己建的空 .locks 目录，别人的条目与目录不动；
-//   - 成功路径照旧（锁目录保留）；
+//   - 写临时文件 / rename 失败（EACCES）→ 删自己的 .tmp-*，自己建的槽目录回收；
+//   - 槽忙（没写任何条目）→ 回收自己建的空槽目录，别人的条目与目录不动；
+//   - 成功路径照旧（槽目录保留）；
+//   - 槽锁 = 命名管道独占锁（TD-398）：不建锁文件、也不建 .locks 锁目录；
 //   - 槽存储失败包成 LineageSlotStorageError（message 不变），编程/校验错误原样上抛。
 // 失败用 createLineageStore 的 io 注入缝确定性触发；不依赖机器的文件权限。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { mkdir as fsMkdir, rmdir as fsRmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,28 +84,7 @@ test("写临时文件失败（ENOSPC）：同样不留 .tmp-*", async () => {
   });
 });
 
-test("写锁内容失败：关句柄、删自己刚建的锁文件，回收自己建的目录；错误按槽存储失败上抛", async () => {
-  await withRunDir(async (runDir) => {
-    let closed = 0;
-    const store = createLineageStore(runDir, {
-      open: async (path, flags) => {
-        const handle = await open(path, flags);
-        return {
-          writeFile: async () => { throw fsError("ENOSPC", "write"); },
-          close: async () => { closed += 1; return handle.close(); },
-        };
-      },
-    });
-    await assert.rejects(
-      () => resolveLineageFirstTurn({ runDir, runId: "run_b154_store_root", ...BASE, reuseStore: store }),
-      (error) => error instanceof LineageSlotStorageError && error.code === "ENOSPC",
-    );
-    assert.equal(closed, 1, "句柄已关");
-    assert.equal(leftovers(runDir), null, "没有遗留的锁文件，也没有遗留目录");
-  });
-});
-
-test("槽忙（没写任何条目）：回收自己建的空 .locks，别人的条目原样不动；槽目录是别人先建的就保留", async () => {
+test("槽忙（没写任何条目）：回收自己建的空槽目录，别人的条目原样不动；槽目录是别人先建的就保留", async () => {
   await withRunDir(async (runDir) => {
     const slotDir = join(runDir, ".lineage-reuse");
     mkdirSync(slotDir, { recursive: true });
@@ -117,11 +96,11 @@ test("槽忙（没写任何条目）：回收自己建的空 .locks，别人的�
     assert.equal(result.kind, "busy");
     assert.equal(result.activeRunId, "run_b154_store_child");
     assert.equal(readFileSync(file, "utf8"), before);
-    assert.deepEqual(readdirSync(slotDir), [`${keyHash}.json`], "没有空的 .locks 目录");
+    assert.deepEqual(readdirSync(slotDir), [`${keyHash}.json`], "没有空的 .locks 目录（管道锁不建目录）");
   });
 });
 
-test("成功路径照旧：条目写入、claim 凭据带回、锁目录保留（失败清理不影响成功）", async () => {
+test("成功路径照旧：条目写入、claim 凭据带回；管道锁不建锁目录（TD-398）", async () => {
   await withRunDir(async (runDir) => {
     const result = await resolveLineageFirstTurn({ runDir, runId: "run_b154_store_root", ...BASE });
     assert.equal(result.kind, "first");
@@ -130,7 +109,7 @@ test("成功路径照旧：条目写入、claim 凭据带回、锁目录保留�
       keyHash: deriveLineageReuseKeyHash(BASE), runId: "run_b154_store_root", previousEntry: null,
     });
     assert.ok(existsSync(join(runDir, ".lineage-reuse", `${result.claim.keyHash}.json`)));
-    assert.ok(existsSync(join(runDir, ".lineage-reuse", ".locks")), "成功路径保持原样");
+    assert.equal(existsSync(join(runDir, ".lineage-reuse", ".locks")), false, "不再建锁目录/锁文件");
   });
 });
 
@@ -169,5 +148,55 @@ test("只把槽存储失败包成 LineageSlotStorageError：条目损坏算；�
       () => resolveLineageFirstTurn({ runDir, runId: "run_b154_store_root", ...BASE, agentId: "Not A Valid Id!" }),
       (error) => !(error instanceof LineageSlotStorageError) && /agentId must be a valid canonical id/.test(error.message),
     );
+  });
+});
+
+// 复核（第 188 批）：失败清理必须在放锁之前完成。旧顺序（先放锁、再删自己建的空槽目录）
+// 有个窗口：同键的下一个持有者 B 在两步之间取到锁并 mkdir，A 随后把目录删掉，B 写临时文件
+// 得 ENOENT。下面用屏障把时序钉死：A 的清理会等 B 建目录（旧实现：B 已能取锁 ⇒ 等到；
+// 新实现：锁还在 A 手上 ⇒ 等不到），B 的写临时文件在 A 的清理之后才继续。
+const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+test("TD-398 复核: 失败清理在放锁之前——同键的下一个持有者不会在清理窗口里被删掉槽目录（ENOENT）", async () => {
+  await withRunDir(async (runDir) => {
+    const keyHash = deriveLineageReuseKeyHash(BASE);
+    let signalCleanupStarted;
+    const cleanupStarted = new Promise((resolve) => { signalCleanupStarted = resolve; });
+    let signalBDir;
+    const bDirCreated = new Promise((resolve) => { signalBDir = resolve; });
+    let signalRmdirDone;
+    const rmdirDone = new Promise((resolve) => { signalRmdirDone = resolve; });
+
+    const storeA = createLineageStore(runDir, {
+      rename: async () => { throw fsError("EACCES", "rename"); },
+      rmdir: async (p) => {
+        signalCleanupStarted();
+        // 旧实现：锁已放，B 会在这 400ms 内建出目录；新实现：锁还在 A 手上，等不到。
+        await Promise.race([bDirCreated, sleepMs(400)]);
+        await fsRmdir(p).catch(() => {});
+        signalRmdirDone();
+      },
+    });
+    const storeB = createLineageStore(runDir, {
+      mkdir: async (p, opts) => {
+        await fsMkdir(p, opts);
+        signalBDir();
+        await rmdirDone; // 把 B 写临时文件的时刻推到 A 的清理之后
+      },
+    });
+
+    const aRejected = assert.rejects(
+      () => resolveLineageFirstTurn({ runDir, runId: "run_b154_store_root", ...BASE, reuseStore: storeA }),
+      (error) => error instanceof LineageSlotStorageError && error.code === "EACCES",
+      "A 按 EACCES 失败",
+    );
+    const bResult = (async () => {
+      await cleanupStarted; // B 只在 A 进入清理后才试着取锁
+      return resolveLineageFirstTurn({ runDir, runId: "run_b154_store_childB", ...BASE, reuseStore: storeB });
+    })();
+    await aRejected;
+    const b = await bResult;
+    assert.equal(b.kind, "first", "B 拿到 first（没有拿到 ENOENT）");
+    assert.ok(existsSync(join(runDir, ".lineage-reuse", `${keyHash}.json`)), "B 的条目落盘");
   });
 });

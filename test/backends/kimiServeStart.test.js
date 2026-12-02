@@ -2,35 +2,79 @@
 //
 // 决定 0075：kimi worker serve 的按需拉起（ensureServeRunning）与启动锁。零真进程——fetch、
 // spawn、睡眠、时钟、实例表、进程存活判定全部注入；锁目录与 serve 工作目录用系统临时目录
-// 下的真实目录。
+// 下的真实目录。启动锁是命名管道独占锁（TD-398）：跨进程互斥/被杀即放由本文件的子进程用例钉。
 //
 // 契约：
 //   - 首探不是"连接被拒"/ 车道没声明工作目录 / 非回环地址 → 什么都不做（null）；
 //   - 连接被拒 → 持锁者拉起一次（args / cwd / env / detached），等到应答后返回并放锁；
-//   - 不拉的三种情形：别人持有未陈旧的锁、serve 进程活着但没在监听、上一次拉起的进程
-//     还活着却没应答——只等，等不到报错并点名；
-//   - 锁：只删自己的；陈旧可接手；坏锁按修改时间算陈旧；写不了不挡路；
-//   - 起了进程却等不到应答 → 锁留下并记着那个进程；
+//   - 不拉的两种情形：别的进程持有启动锁、serve 进程活着但没在监听——只等，等不到报错并点名；
+//   - 锁：管道锁不写文件、不按时间/pid 接管；拿不到锁不会硬拉；锁位置不可用（锁目录不在）
+//     不拉并点名；
+//   - 起了进程却等不到应答 → 报错并留下进程；按端口的"待就绪子进程"记录（普通文件，非锁）
+//     挡住后面的派发重复拉起，子进程应答/退出或记录损坏时清掉；
 //   - 错误文案取自闭集，不含 token 与 serveUrl。
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   acquireServeStartLock,
   ensureServeRunning,
   holdServeStartLock,
   kimiServeChildEnv,
   releaseServeStartLock,
-  serveStartLockPath,
+  serveStartLockName,
+  serveStartPendingPath,
   settleOwnServeChild,
 } from "../../src/backends/kimiServeStart.js";
+import { acquireExclusiveLock, probeExclusiveLock } from "../../src/exclusiveLock.js";
 
 const PORT = 58999;
 const SERVE_URL = `http://127.0.0.1:${PORT}`;
 const TOKEN = ["serve", "start", "tok", "0075"].join("-");
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Windows 上把路径整体翻转大小写（大小写不敏感 ⇒ 同一份路径）；其它平台原样。 */
+function flipCase(p) {
+  return p.split("").map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+}
+
+async function waitForOutput(handle, tag, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!handle.output().includes(tag)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for child output ${tag}`);
+    await sleep(25);
+  }
+}
+
+async function killChildAndWait(handle) {
+  if (handle.child.exitCode === null && handle.child.signalCode === null) handle.child.kill();
+  await handle.done;
+}
+
+/** 子进程：真实占住按端口的启动锁，打印 "in" 后活到被杀。 */
+function startServeStartLockHolder(port, lockDir, holdMs) {
+  const moduleUrl = pathToFileURL(join(process.cwd(), "src", "backends", "kimiServeStart.js")).href;
+  const script = `
+    const { acquireServeStartLock } = await import(${JSON.stringify(moduleUrl)});
+    const lock = await acquireServeStartLock({ port: Number(process.argv[1]), lockDir: process.argv[2] });
+    if (!lock.held) { console.log("refused"); process.exit(0); }
+    console.log("in");
+    await new Promise((r) => setTimeout(r, Number(process.argv[3])));
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, String(port), lockDir, String(holdMs)], {
+    stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const done = new Promise((resolve) => child.on("close", () => resolve(out)));
+  return { child, done, output: () => out };
+}
 
 function refusedError() {
   const error = new TypeError("fetch failed");
@@ -67,8 +111,7 @@ function harness({ clockStepMs = 500 } = {}) {
     spawns: [],
     nowMs: () => { clock += clockStepMs; return clock; },
     sleepFn: async () => {},
-    lockPath: serveStartLockPath(PORT, lockDir),
-    readLock: () => JSON.parse(readFileSync(serveStartLockPath(PORT, lockDir), "utf8")),
+    lockName: serveStartLockName(PORT, lockDir),
     cleanup: () => {
       for (const dir of [lockDir, workspaceDir, kimiHome]) rmSync(dir, { recursive: true, force: true });
     },
@@ -120,7 +163,7 @@ test("0075: 首探不是连接被拒 → null，不拉起、不留锁；没声�
       assert.equal(await ensureServeRunning(h.args(serve, { spawnFn: NO_SPAWN })), null, mode);
       assert.equal(serve.state.calls.length, 1, `${mode}: 只探一次`);
       assert.equal(serve.state.calls[0].authorization, `Bearer ${TOKEN}`);
-      assert.equal(existsSync(h.lockPath), false, mode);
+      assert.equal(await probeExclusiveLock(h.lockName), false, mode);
     }
     const down = fakeServe("refused");
     for (const overrides of [
@@ -167,7 +210,7 @@ test("0075: 连接被拒 → 拉起一次（args / cwd / env / detached），等
     }
     assert.equal(s.opts.env.CLARENCE, "keep-a");
     assert.equal(s.opts.env.ANTHOLOGY, "keep-b");
-    assert.equal(existsSync(h.lockPath), false, "锁已释放");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "锁已释放");
 
     // 没声明 kimiHome 的车道：继承来的 KIMI_CODE_HOME 被删（不把默认家的 serve 起到别处）。
     const env = kimiServeChildEnv(BASE_ENV, null);
@@ -176,10 +219,12 @@ test("0075: 连接被拒 → 拉起一次（args / cwd / env / detached），等
   } finally { h.cleanup(); }
 });
 
-test("0075: 别的进程持有未陈旧的锁 → 不拉起，只等到应答（started:false），不动别人的锁；陈旧锁 → 接手并拉起", async () => {
+test("0075: 别的进程持有启动锁 → 不拉起，只等到应答（started:false），不动别人的锁；锁放开后 → 接手并拉起", async () => {
   const h = harness();
   try {
-    writeFileSync(h.lockPath, JSON.stringify({ pid: 1, nonce: "other", ts: h.nowMs() }));
+    // 另一条派发 / recycle 占着同一把管道锁（测试进程自己当"别的进程"——同进程第二个
+    // 监听者同样拿不到，跨进程由下面的 TD-398 用例钉）。
+    const other = await acquireExclusiveLock(h.lockName);
     const serve = fakeServe("refused");
     let sleeps = 0;
     const r = await ensureServeRunning(h.args(serve, {
@@ -187,62 +232,38 @@ test("0075: 别的进程持有未陈旧的锁 → 不拉起，只等到应答（
       sleepFn: async () => { sleeps += 1; if (sleeps >= 2) serve.state.mode = "ok"; },
     }));
     assert.deepEqual({ started: r.started, pid: r.pid, answer: r.answer }, { started: false, pid: null, answer: "ok" });
-    assert.equal(h.readLock().nonce, "other", "别人的锁留在原处");
+    assert.equal(await probeExclusiveLock(h.lockName), true, "别人的锁没被抢走、也没被删");
+    await other();
 
-    // 陈旧锁（持锁进程早就没了，也没有记着活着的子进程）。
-    writeFileSync(h.lockPath, JSON.stringify({ pid: 1, nonce: "old", ts: 0 }));
+    // 锁放开：下一次拉起路径照常（管道锁随持有进程退出/释放，天然"接手"）。
     const serve2 = fakeServe("refused");
     const r2 = await ensureServeRunning(h.args(serve2));
     assert.equal(r2.started, true);
     assert.equal(h.spawns.length, 1);
-    assert.equal(existsSync(h.lockPath), false, "接手的锁用完即放");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "用完即放");
   } finally { h.cleanup(); }
 });
 
-test("0075 会审: 坏锁（空文件）按修改时间算陈旧——新鲜的照等，过期的可接手，不会永久挡路；锁文件写不了不挡路", async () => {
+test("0075 会审: 启动锁位置不可用（锁目录不在）→ 不拉，报错点名目录", async () => {
   const h = harness();
   try {
-    // 新鲜的空锁：别人可能正在写——按别人持有处理。
-    writeFileSync(h.lockPath, "");
-    assert.deepEqual(acquireServeStartLock({ lockPath: h.lockPath, now: Date.now(), childAliveFn: () => false }), { held: false });
-    // 修改时间在陈旧界之外的空锁：接手。
-    const tenMinutesAgo = (Date.now() - 600_000) / 1000;
-    utimesSync(h.lockPath, tenMinutesAgo, tenMinutesAgo);
-    const taken = acquireServeStartLock({ lockPath: h.lockPath, now: Date.now(), childAliveFn: () => false });
-    assert.equal(taken.held, true);
-    assert.equal(h.readLock().nonce, taken.nonce);
-    releaseServeStartLock(taken);
-    assert.equal(existsSync(h.lockPath), false);
-
-    // 端到端：过期的坏锁不挡拉起。
-    writeFileSync(h.lockPath, "{ truncated");
-    utimesSync(h.lockPath, tenMinutesAgo, tenMinutesAgo);
+    // 锁目录不存在（临时目录异常）：没有去重就不拉——重复拉起的 serve 不会自己消失（它会
+    // 改绑下一个端口继续运行）。报错点名锁位置（目录）。
     const serve = fakeServe("refused");
-    assert.equal((await ensureServeRunning(h.args(serve))).started, true);
-
-    // 锁目录不存在（写不了）：没有去重就不拉——重复拉起的 serve 不会自己消失（它会改绑下一个
-    // 端口继续运行）。报错点名锁文件位置。
-    const serve2 = fakeServe("refused");
     const spawnsBefore = h.spawns.length;
     await assert.rejects(
-      () => ensureServeRunning(h.args(serve2, { lockDir: join(h.lockDir, "missing-dir") })),
+      () => ensureServeRunning(h.args(serve, { lockDir: join(h.lockDir, "missing-dir") })),
       (err) => err.message.includes("(start_lock_unavailable ") && err.message.includes("missing-dir") && !err.message.includes(TOKEN),
     );
     assert.equal(h.spawns.length, spawnsBefore, "零 spawn");
   } finally { h.cleanup(); }
 });
 
-test("0075 会审: 放锁只删自己的；recycle 占锁期间到来的派发只等", async () => {
+test("0075 会审: recycle 占锁期间到来的派发只等；recycle 放锁后派发照常", async () => {
   const h = harness();
   try {
-    const mine = acquireServeStartLock({ lockPath: h.lockPath, now: Date.now(), childAliveFn: () => false });
-    assert.equal(mine.held, true);
-    // 别人（例如 recycle）覆盖了这把锁：我放锁时不能把它删掉。
-    const theirs = holdServeStartLock({ port: PORT, lockDir: h.lockDir, now: Date.now() });
-    releaseServeStartLock(mine);
-    assert.equal(h.readLock().nonce, theirs.nonce, "不是自己的锁不删");
-
-    // recycle 占着锁、serve 正在重启：派发不拉，等它应答。
+    const theirs = await holdServeStartLock({ port: PORT, lockDir: h.lockDir });
+    assert.equal(theirs.held, true);
     const serve = fakeServe("refused");
     let sleeps = 0;
     const r = await ensureServeRunning(h.args(serve, {
@@ -250,40 +271,73 @@ test("0075 会审: 放锁只删自己的；recycle 占锁期间到来的派发�
       sleepFn: async () => { sleeps += 1; if (sleeps >= 3) serve.state.mode = "ok"; },
     }));
     assert.equal(r.started, false);
-    releaseServeStartLock(theirs);
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), true, "recycle 的锁没有被派发抢走");
+    await releaseServeStartLock(theirs);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
   } finally { h.cleanup(); }
 });
 
-test("0075 会审: 起了进程却等不到应答 → 报错并留下记着子进程的锁；那个进程还活着时后来的派发不再拉，死了且锁过期才接手", async () => {
+test("TD-398 复核: 起了进程却等不到应答 → 待就绪记录挡住重复拉起；子进程死后记录清掉、下次照常拉", async () => {
   const h = harness({ clockStepMs: 10_000 });
   try {
     const serve = fakeServe("refused");
     const spawned = [];
+    const alive = (pid) => pid === 555; // 替身：拉起的就是这个"活着的 kimi 进程"
     await assert.rejects(
-      () => ensureServeRunning(h.args(serve, { spawnFn: (exe) => { spawned.push(exe); return { pid: 555, unref() {} }; } })),
+      () => ensureServeRunning(h.args(serve, { spawnFn: (exe) => { spawned.push(exe); return { pid: 555, unref() {} }; }, childAliveFn: alive })),
       (err) => err.message.includes("could not be started (not_ready_in_time started pid 555, left running)")
         && !err.message.includes(TOKEN) && !err.message.includes(SERVE_URL),
     );
     assert.equal(spawned.length, 1);
-    assert.equal(h.readLock().childPid, 555, "锁留下，里面记着那个进程");
+    assert.equal(await probeExclusiveLock(h.lockName), false, "启动锁已放（管道锁随持有进程）");
+    const pendingPath = serveStartPendingPath(PORT, h.lockDir);
+    assert.equal(existsSync(pendingPath), true, "留下的是普通的待就绪记录，不是锁");
+    assert.equal(JSON.parse(readFileSync(pendingPath, "utf8")).childPid, 555);
 
-    // 那个 kimi 进程还活着：不再拉，等不到就点名它——即使锁已经过了陈旧界。
-    const stale = { ...h.readLock(), ts: 0 };
-    writeFileSync(h.lockPath, JSON.stringify(stale));
-    const serve2 = fakeServe("refused");
+    // 那个子进程仍活着：后来的派发不重复拉起（kimi 在端口被占时会改绑下一个端口并一直运行）。
+    const serveB = fakeServe("refused");
+    const spawnsBefore = h.spawns.length;
     await assert.rejects(
-      () => ensureServeRunning(h.args(serve2, { spawnFn: NO_SPAWN, childAliveFn: (pid) => pid === 555 })),
+      () => ensureServeRunning(h.args(serveB, { spawnFn: NO_SPAWN, childAliveFn: alive })),
       /not_ready_in_time waiting on earlier_start_still_running_without_answering pid 555/,
+      "活着的待就绪子进程按旧语义等待并点名",
     );
-    assert.equal(h.readLock().childPid, 555, "别人的锁不动");
+    assert.equal(h.spawns.length, spawnsBefore, "B 没有拉起第二个 serve");
 
-    // 进程没了、锁也过期：接手并拉起。
-    const serve3 = fakeServe("refused");
-    const r = await ensureServeRunning(h.args(serve3, { childAliveFn: () => false }));
-    assert.equal(r.started, true);
-    assert.equal(existsSync(h.lockPath), false);
+    // 子进程死掉：记录清掉，下一次派发照常拉起。
+    const serveC = fakeServe("refused");
+    const r = await ensureServeRunning(h.args(serveC, { childAliveFn: () => false }));
+    assert.equal(r.started, true, "pending pid 已死 → 照常拉起");
+    assert.equal(existsSync(pendingPath), false, "子进程不在（这里注入为死）→ 记录不留");
   } finally { h.cleanup(); }
+});
+
+test("TD-398 复核: 子进程应答且实例记录出现 → 待就绪记录删除", async () => {
+  const h = harness();
+  try {
+    const serve = fakeServe("refused");
+    const r = await ensureServeRunning(h.args(serve, {
+      readInstancesFn: () => (h.spawns.length > 0 ? [{ pid: 4242, port: PORT, startedAt: 1, heartbeatAt: Date.now() + 3_600_000 }] : []),
+    }));
+    assert.equal(r.started, true);
+    assert.equal(r.answer, "ok");
+    assert.equal(existsSync(serveStartPendingPath(PORT, h.lockDir)), false, "应答 + 实例记录 → 记录删除");
+  } finally { h.cleanup(); }
+});
+
+test("TD-398 复核: 待就绪记录损坏（空 / 半截 / 非对象）→ 按不在处理并清掉，照常拉起", async () => {
+  for (const body of ["", "{ truncated", "{}", JSON.stringify({ childPid: "not-a-pid" })]) {
+    const h = harness();
+    try {
+      const pendingPath = serveStartPendingPath(PORT, h.lockDir);
+      writeFileSync(pendingPath, body, "utf8");
+      const serve = fakeServe("refused");
+      const r = await ensureServeRunning(h.args(serve, { childAliveFn: () => false }));
+      assert.equal(r.started, true, `坏记录 ${JSON.stringify(body)} 不挡拉起`);
+      assert.equal(h.spawns.length, 1);
+      assert.equal(existsSync(pendingPath), false, `坏记录 ${JSON.stringify(body)} 被清掉`);
+    } finally { h.cleanup(); }
+  }
 });
 
 test("0075 会审: serve 进程活着但没在监听（实例心跳新鲜且 pid 是活着的 kimi）→ 不拉、不建锁，等不到点名；记录是崩溃留下的 → 照常拉起", async () => {
@@ -295,7 +349,7 @@ test("0075 会审: serve 进程活着但没在监听（实例心跳新鲜且 pid
       () => ensureServeRunning(h.args(serve, { spawnFn: NO_SPAWN, readInstancesFn: instances, childAliveFn: (pid) => pid === 4321 })),
       /not_ready_in_time waiting on serve_alive_not_listening pid 4321/,
     );
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
 
     // 同一条记录，但那个 pid 已经不是活着的 kimi 进程（崩溃 / 断电留下的记录）。
     const serve2 = fakeServe("refused");
@@ -321,7 +375,7 @@ test("0075: 拉不起来 → 固定文案的错误（原因取自闭集，不含
         reason,
       );
       assert.equal(spawns.length, 0, `${reason}: 零 spawn`);
-      assert.equal(existsSync(h.lockPath), false, `${reason}: 锁不残留`);
+      assert.equal(await probeExclusiveLock(h.lockName), false, `${reason}: 锁不残留`);
     };
     await expectStartError({ workspaceDir: join(h.workspaceDir, "missing") }, "workspace_dir_invalid");
     await expectStartError({ workspaceDir: h.kimiHome }, "workspace_dir_inside_kimi_home");
@@ -332,20 +386,22 @@ test("0075: 拉不起来 → 固定文案的错误（原因取自闭集，不含
       () => ensureServeRunning(h.args(serve, { spawnFn: () => { const e = new Error("spawn ENOENT secret-path"); e.code = "ENOENT"; throw e; } })),
       (err) => err.message.includes("(kimi_spawn_failed ENOENT)") && !err.message.includes("secret-path"),
     );
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
     const serve2 = fakeServe("refused");
     await assert.rejects(
       () => ensureServeRunning(h.args(serve2, { spawnFn: () => { const e = new Error("x"); e.code = "weird code with spaces"; throw e; } })),
       (err) => err.message.includes("(kimi_spawn_failed)"),
     );
     // 别的进程在拉、但一直没起来：等到上界后报错，别人的锁不动。
-    writeFileSync(h.lockPath, JSON.stringify({ pid: 1, nonce: "other", ts: h.nowMs() + 3_600_000 }));
+    const other = await acquireExclusiveLock(h.lockName);
     const serve3 = fakeServe("refused");
     await assert.rejects(
       () => ensureServeRunning(h.args(serve3, { spawnFn: NO_SPAWN })),
-      (err) => err.message.includes("not_ready_in_time waiting on another_starter, lock file ") && err.message.includes(h.lockPath),
+      (err) => err.message.includes("not_ready_in_time waiting on another_starter")
+        && !err.message.includes(SERVE_URL) && !err.message.includes(TOKEN),
     );
-    assert.equal(h.readLock().nonce, "other");
+    assert.equal(await probeExclusiveLock(h.lockName), true, "别人的锁原样留着");
+    await other();
   } finally { h.cleanup(); }
 });
 
@@ -358,7 +414,7 @@ test("0075 会审: 等待中的探测结果——HTTP 应答但不是 code 0 连
     assert.deepEqual({ started: r.started, answer: r.answer }, { started: true, answer: "rejected" });
     // 首探 1 + 循环首拍 1 + 持锁复探 1 + 连续 5 拍"有应答但不是 code 0"。
     assert.equal(serve.state.calls.length, 8);
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
 
     // 拉起后先是超时、再是传输错误（各若干拍），最后才 code 0：不提前交回。
     for (const flaky of ["hang", "transport"]) {
@@ -392,7 +448,7 @@ test("0075 会审: 自己拉起的 serve 落在了别的端口（目标端口期
     assert.equal(shutdowns.length, 1);
     assert.equal(shutdowns[0].baseUrl, `http://127.0.0.1:${PORT + 1}`, "只关自己拉起的那个（它所在的端口）");
     assert.equal(shutdowns[0].token, TOKEN, "同一主目录的 token");
-    assert.equal(existsSync(h.lockPath), false);
+    assert.equal(await probeExclusiveLock(h.lockName), false);
 
     // 请不动：如实带回 failed。
     const serve2 = fakeServe("refused");
@@ -443,7 +499,7 @@ test("idle watch: ensureServeRunning 只在自己拉起、应答 ok、未被挤�
     assert.equal("idleWatch" in r3, false);
 
     // 别的进程拉的（本次只等）→ 不配看护。
-    writeFileSync(h.lockPath, JSON.stringify({ pid: 1, nonce: "other", ts: h.nowMs() }));
+    const otherHolder = await acquireExclusiveLock(h.lockName);
     const serve4 = fakeServe("refused");
     let sleeps = 0;
     const r4 = await ensureServeRunning(h.args(serve4, {
@@ -454,7 +510,7 @@ test("idle watch: ensureServeRunning 只在自己拉起、应答 ok、未被挤�
     assert.equal(r4.started, false);
     assert.equal(r4.answer, "ok");
     assert.equal("idleWatch" in r4, false);
-    rmSync(h.lockPath, { force: true }); // 模拟持锁的另一方放锁（等待者不动别人的锁）
+    await otherHolder(); // 模拟持锁的另一方放锁
 
     // 被挤走的（自己拉的那个落在了别的端口）→ 不配看护。
     const serve5 = fakeServe("refused");
@@ -507,4 +563,37 @@ test("端口核对 settleOwnServeChild（按需拉起与 recycle 共用）：在
   reads = 0;
   assert.equal(await settleOwnServeChild({ ...base, pid: null, readInstancesFn }), null);
   assert.equal(reads, 0);
+});
+
+// ===== TD-398：启动锁 = 命名管道独占锁（进程一死由系统放锁）=====
+
+test("TD-398: 启动锁跨进程——持有者活着时拿不到（不等待）、被杀后立刻拿到；同一锁目录的不同写法是同一把锁", async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), "wao-td398-serve-lock-"));
+  const holder = startServeStartLockHolder(PORT, lockDir, 60_000);
+  try {
+    await waitForOutput(holder, "in");
+    const started = Date.now();
+    const blocked = await acquireServeStartLock({ port: PORT, lockDir });
+    assert.equal(blocked.held, false, "持有者活着：拿不到");
+    assert.equal(blocked.unavailable, undefined, "不是锁位置不可用，只是被占用");
+    assert.ok(Date.now() - started < 1000, `取锁不等待（实际 ${Date.now() - started}ms；旧实现会读到未到龄的锁文件）`);
+    if (process.platform === "win32") {
+      assert.equal(serveStartLockName(PORT, flipCase(lockDir)), serveStartLockName(PORT, lockDir),
+        "Windows 不区分路径大小写：同一锁目录的不同写法必须派生同一把锁");
+    }
+    assert.equal(await probeExclusiveLock(serveStartLockName(PORT, lockDir)), true);
+  } finally {
+    await killChildAndWait(holder);
+  }
+  try {
+    const started = Date.now();
+    const taken = await acquireServeStartLock({ port: PORT, lockDir });
+    assert.equal(taken.held, true, "持有者一死由系统放锁：立刻拿到");
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2_000, `远小于旧的 120 秒陈旧界（实际 ${elapsed}ms）`);
+    await releaseServeStartLock(taken);
+    assert.equal(await probeExclusiveLock(serveStartLockName(PORT, lockDir)), false, "放锁后立刻可再取");
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
 });

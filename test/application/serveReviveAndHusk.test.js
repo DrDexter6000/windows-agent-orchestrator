@@ -121,8 +121,8 @@ test("TD-261a: 死实例复活——双面 connection_refused×两探 + pid 死 
         readServeInstances: () => [{ serverId: "stale", pid: 990001, port: 58628, startedAt: 1, heartbeatAt: 2 }],
         async listServeSessions() {
           listCalls += 1;
-          // 4 次拒绝（两探×双面），之后（就绪轮询）转 ok
-          return listCalls <= 4 ? { ok: false, reason: "connection_refused" } : { ok: true, items: [] };
+          // 6 次拒绝：两探×双面（4）+ 拿到启动锁后复查×双面（2）；之后（就绪轮询）转 ok
+          return listCalls <= 6 ? { ok: false, reason: "connection_refused" } : { ok: true, items: [] };
         },
         async shutdownServe(...a) { shutdowns.push(a); return { outcome: "requested" }; },
         async countServeChildren() { return 0; },

@@ -53,11 +53,12 @@ function tmpRunDir() {
 }
 
 // An in-memory, injectable lineage store for deterministic concurrency tests.
+// TD-398: the slot lock is a named-pipe lock derived from runDir + key (not from
+// the store), so the double no longer carries a lockDir field.
 function memStore() {
   const entries = new Map();
   let lockedBy = null;
   return {
-    lockDir: "/dev/null/mem-lock",
     async readEntry(key) { return entries.get(key) ?? null; },
     async writeEntry(key, entry) { entries.set(key, entry); },
     _entries: entries,

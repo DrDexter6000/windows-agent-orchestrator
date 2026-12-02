@@ -62,7 +62,7 @@ const DEPTH = Object.freeze({ adapters: 0, application: 1, core: 2, backends: 3,
 // asset 桶：整体排除扫描（walkJs 剪枝），src Node 代码 import 它也 fail-closed。
 const ASSET_PREFIX = "src/owner-dashboard/";
 
-// shared(4)：共享内核成员精确集合（application 内 5 个 + src 顶层 5 个）。
+// shared(4)：共享内核成员精确集合（application 内 5 个 + src 顶层若干）。
 const SHARED_MEMBERS = Object.freeze(new Set([
   "src/application/roleContract.js",
   "src/application/credentialReadiness.js",
@@ -83,6 +83,15 @@ const SHARED_MEMBERS = Object.freeze(new Set([
   // only）；消费方 cli.js、mcp/stdio.js、backgroundRunner.js（adapters）与
   // backends/kimiServeIdleWatch.js（backends），故归最底层 shared。
   "src/entryPoint.js",
+  // 第 187 批（TD-398 第二步）登记：按名字命名的 Windows 命名管道独占锁（第 163 批
+  // TD-371 / 决定 0140 的实现）。零相对出边（node:net/crypto/async_hooks/fs/path only），
+  // 被 adapters/application/core/backends 各层消费（transcript.js、lineageClose.js、
+  // sessionReuse.js、gitLocalExclude.js、serveMaintenance.js、backends/kimiServeStart.js），
+  // 是标准的最底层叶子工具。上一批（第 186 批）暂登记在 CORE_TOP（唯一消费方是 core 的
+  // transcript.js）；本批 backends 也要直接消费它，而 backends 在 core 之下、不能上向
+  // import，故归 shared。src/application/exclusiveLock.js 是兼容再导出（application→shared
+  // 下向，合法）。
+  "src/exclusiveLock.js",
 ]));
 
 // core(2) 的 application 内精确成员例外（TD-122 归零裁定）：sessionReuse 消费
@@ -131,15 +140,6 @@ const CORE_TOP = Object.freeze(new Set([
   // machineGatePaths 同型）；唯一消费方 src/commands/run.js（adapters 下向
   // import）。
   "src/dispatchResourceAdvisory.js",
-  // 第 186 批（TD-398 第一步）登记：按名字命名的 Windows 命名管道独占锁（第 163 批
-  // TD-371 的决定 0140 实现）从 src/application/ 下沉到这里——转录追加锁在 core
-  // （src/transcript.js），application 是更上层，留在原处会让 core 上向 import。
-  // 归 core 的依据是 docs/02-architecture.md §1.1 的 core 定义（「src/ 顶层其余非
-  // adapter 非 shared 文件」）；shared 成员是 docs L4 节锚定的精确集合（docs-consistency
-  // 的 TD-120 关系型守卫要求每个 shared 成员逐个出现在该节），本批不动文档。
-  // 零相对出边（node:net/crypto/async_hooks/fs/path only）；消费方 src/transcript.js
-  // 与 src/application/exclusiveLock.js（兼容再导出，下向）与其现有调用方。
-  "src/exclusiveLock.js",
   "src/frictionLog.js",
   "src/gitLocalExclude.js",
   // 工作树只读 git diff 的私有索引副本（GIT_INDEX_FILE 指向 os.tmpdir() 下的

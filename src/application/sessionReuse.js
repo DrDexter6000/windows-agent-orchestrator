@@ -47,11 +47,12 @@
 //     never enters argv.
 
 import { createHash } from "node:crypto";
-import { readFile, mkdir, writeFile, rename, open, unlink, rmdir, stat } from "node:fs/promises";
+import { readFile, mkdir, writeFile, rename, unlink, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { TERMINAL_STATES, readTranscript, findState, findLatestBound } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
+import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
 
 /**
  * Closed set of AGENT-DECLARED reuse policies. Today: a single policy that
@@ -150,8 +151,21 @@ const STALE_MS = 5 * 60 * 1000;
 
 // Cross-process mutual-exclusion timeout for the per-key routing lock.
 const LOCK_TIMEOUT_MS = 5000;
-const LOCK_STALE_MS = 30000;
-const LOCK_POLL_MS = 5;
+// 命名管道独占锁的用途前缀（TD-398）。两种槽各一把：复用路由与谱系路由。
+// 改这些字符串等于换一把锁——同一槽位的跨进程互斥会失效，不要改。
+const SESSION_REUSE_SLOT_LOCK_PURPOSE = "session-reuse-slot";
+const LINEAGE_REUSE_SLOT_LOCK_PURPOSE = "lineage-reuse-slot";
+
+/**
+ * 槽锁名（TD-398）：运行目录真实路径 + 槽键；用途区分复用路由与谱系路由。
+ * @param {"session-reuse-slot"|"lineage-reuse-slot"} purpose
+ * @param {string} runDir
+ * @param {string} keyHash
+ * @returns {string} 命名管道锁名
+ */
+export function reuseSlotLockName(purpose, runDir, keyHash) {
+  return exclusiveLockName(purpose, runDir, keyHash);
+}
 
 /**
  * Canonicalize a workspace path to a stable string for reuse-identity hashing.
@@ -333,8 +347,9 @@ const PROVIDER_SESSION_BOUND_DAMAGED_TEXT =
   + "— refusing resume instead of silently starting a fresh provider conversation";
 
 // 决定 0133：槽存储用到的文件系统操作收成一个可注入的 io（缺省 node:fs/promises）——
-// 让"写临时文件 / rename / 写锁内容"失败的清理路径可以在测试里确定性地触发。
-const NODE_IO = Object.freeze({ readFile, mkdir, writeFile, rename, open, unlink, rmdir, stat });
+// 让"写临时文件 / rename"失败的清理路径可以在测试里确定性地触发。槽锁不走 io：
+// 它是命名管道独占锁（TD-398），没有锁文件可注入。
+const NODE_IO = Object.freeze({ readFile, mkdir, writeFile, rename, unlink, rmdir, stat });
 
 async function readRoutingEntryFile(filePath, io = NODE_IO) {
   let raw;
@@ -383,16 +398,15 @@ async function readRoutingEntryFile(filePath, io = NODE_IO) {
  * `<runDir>/.session-reuse/`. Each entry is a bounded routing fact:
  * `{ runId, updatedAt }`. The opaque uuid / Lead id / workspace are never
  * persisted here — they are recomputed deterministically each turn.
+ * 槽锁不在本目录（TD-398：按键命名的命名管道独占锁，见 withKeyLock）。
  *
  * @param {string} runDir
- * @returns {{dir:string, lockDir:string, readEntry:Function, writeEntry:Function}}
+ * @returns {{dir:string, readEntry:Function, writeEntry:Function}}
  */
 function defaultReuseStore(runDir) {
   const dir = join(runDir, ".session-reuse");
-  const lockDir = join(dir, ".locks");
   return {
     dir,
-    lockDir,
     async readEntry(keyHash) {
       return readRoutingEntryFile(join(dir, `${keyHash}.json`));
     },
@@ -449,80 +463,38 @@ async function writeAtomicEntry(target, entry, io = NODE_IO) {
 const LOCK_TIMEOUT_TEXT = "sessionReuse: timed out waiting for routing lock";
 
 /**
- * Acquire a cross-process, per-key file lock. Mirrors the transcript append
- * lock pattern (open wx, retry on EEXIST, stale removal). The lock spans the
- * read-decide-write of resolveReuseTurn so two concurrent dispatches for the
- * same reuse identity cannot both decide "first" and fork concurrently.
+ * 按槽键取跨进程独占锁（TD-398：命名管道，见 src/exclusiveLock.js），锁内跑 fn。
+ * 锁覆盖 resolveReuseTurn 的 read-decide-write，所以同一个复用身份的两个并发派发不可能都
+ * 判成 "first" 再各自 fork。持有进程活着别人进不来（等满 LOCK_TIMEOUT_MS 按既有文案报错），
+ * 进程退出/被杀由系统自动释放——不再有"按 ts 年龄接管锁文件"。
  *
- * 决定 0133：失败路径不留残留——只清理【自己】建的东西：
- *   - 自己建的锁文件（写锁内容失败时关句柄并删除）；
- *   - 自己建的锁目录链（mkdir recursive 返回"第一个新建的目录"，别人先建的不动；
- *     rmdir 非空即失败、保持原样）。成功路径保持原样（锁目录不删）；失败、或调用方
- *     用 noWrite(result) 声明"没写任何条目"（如槽忙）时才回收自己建的目录。
- *   锁目录被别人回收的竞争窗口：open 遇 ENOENT 就重建目录再试。
+ * 决定 0133：失败路径不留残留——只清理【自己】建的东西。管道锁不建锁文件、也不建锁目录
+ * （TD-398），所以这里只剩槽目录：进来时不存在、这次由 store.writeEntry 建出来的空槽目录，
+ * 在失败、或调用方用 noWrite(result) 声明"没写任何条目"（如槽忙）时回收；rmdir 非空即失败，
+ * 绝不往更上层走。
  */
-async function withKeyLock(store, keyHash, fn, { noWrite } = {}) {
+async function withKeyLock(store, keyHash, fn, { runDir, purpose, noWrite } = {}) {
   const io = store.io ?? NODE_IO;
-  // 只可能由本次调用新建的目录就两个：锁目录和它的上一层（槽目录 store.dir）。先记下
-  // 进来时各自是否已存在；失败时只回收"进来时不存在"的那几个，且 rmdir 非空即失败、
-  // 绝不往更上层走。
   const existedBefore = async (p) => {
     try { await io.stat(p); return true; } catch { return false; }
   };
   const slotDirExisted = typeof store.dir === "string" ? await existedBefore(store.dir) : true;
-  const lockDirExisted = await existedBefore(store.lockDir);
-  await io.mkdir(store.lockDir, { recursive: true });
   const cleanupCreatedDirs = async () => {
-    if (!lockDirExisted) await io.rmdir(store.lockDir).catch(() => {});
-    if (!slotDirExisted) await io.rmdir(store.dir).catch(() => {});
+    if (typeof store.dir === "string" && !slotDirExisted) await io.rmdir(store.dir).catch(() => {});
   };
-  const lockPath = join(store.lockDir, `${keyHash}.lock`);
-  const start = Date.now();
-  let handle;
+  // 锁名要对运行目录做 realpath：全新的运行目录先建出来（旧实现也是取锁时把槽目录链
+  // mkdir 出来的）。建不出来按基础设施失败上抛（调用方零派发）。
+  await mkdir(runDir, { recursive: true });
+  let release;
   try {
-    while (true) {
-      try {
-        handle = await io.open(lockPath, "wx");
-      } catch (error) {
-        // ENOENT = 锁目录刚被别的持有者回收：重建后重试。EEXIST = 锁被占：等。
-        // 其余是真失败（权限、磁盘……）。
-        if (error?.code === "ENOENT") {
-          if (Date.now() - start > LOCK_TIMEOUT_MS) {
-            throw new Error(`${LOCK_TIMEOUT_TEXT} (key ${keyHash.slice(0, 8)})`);
-          }
-          await io.mkdir(store.lockDir, { recursive: true });
-          continue;
-        }
-        if (error?.code !== "EEXIST") throw error;
-        // Best-effort stale removal.
-        try {
-          const raw = await io.readFile(lockPath, "utf8");
-          const data = JSON.parse(raw);
-          if (Date.now() - Number(data.ts) > LOCK_STALE_MS) {
-            await io.unlink(lockPath).catch(() => {});
-          }
-        } catch {
-          // If unreadable, let the timeout path decide.
-        }
-        if (Date.now() - start > LOCK_TIMEOUT_MS) {
-          throw new Error(`${LOCK_TIMEOUT_TEXT} (key ${keyHash.slice(0, 8)})`);
-        }
-        await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
-        continue;
-      }
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
-      } catch (error) {
-        // 锁文件是我们刚建的：写内容失败就关句柄、删文件，不留一把没人持有的锁。
-        await handle.close().catch(() => {});
-        await io.unlink(lockPath).catch(() => {});
-        handle = undefined;
-        throw error;
-      }
-      break;
-    }
+    release = await acquireExclusiveLock(reuseSlotLockName(purpose, runDir, keyHash), {
+      timeoutMs: LOCK_TIMEOUT_MS,
+    });
   } catch (error) {
-    await cleanupCreatedDirs();
+    if (error instanceof ExclusiveLockTimeoutError) {
+      // 等待预算与报错文案保持不变（isRoutingStorageFailure 按这个前缀判断）。
+      throw new Error(`${LOCK_TIMEOUT_TEXT} (key ${keyHash.slice(0, 8)})`, { cause: error });
+    }
     throw error;
   }
   let result;
@@ -532,9 +504,11 @@ async function withKeyLock(store, keyHash, fn, { noWrite } = {}) {
     failed = false;
     return result;
   } finally {
-    await handle.close().catch(() => {});
-    await io.unlink(lockPath).catch(() => {});
+    // 顺序（复核修正）：先做失败清理、再放锁。反过来的话，同键的下一个持有者可能在
+    // "已放锁、还没删目录"的窗口里 mkdir 槽目录，我们随后把它删掉，对方写临时文件得
+    // ENOENT。清理在锁内完成，别的持有者拿不到这把锁，也就不会撞上被删的目录。
     if (failed || (typeof noWrite === "function" && noWrite(result))) await cleanupCreatedDirs();
+    await release().catch(() => {});
   }
 }
 
@@ -759,7 +733,7 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
     // Claim the slot for this new first turn.
     await store.writeEntry(keyHash, entryFor(epoch));
     return { kind: "first", routing: { mode: "lead_workspace", opaqueUuid: uuidFor(epoch), turn: "first" } };
-  });
+  }, { runDir, purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE });
 }
 
 /**
@@ -1004,10 +978,8 @@ export function deriveLineageReuseKeyHash(input) {
 export function createLineageStore(runDir, ioOverrides) {
   const io = { ...NODE_IO, ...(ioOverrides ?? {}) };
   const dir = join(runDir, ".lineage-reuse");
-  const lockDir = join(dir, ".locks");
   return {
     dir,
-    lockDir,
     io,
     async readEntry(keyHash) {
       return readRoutingEntryFile(join(dir, `${keyHash}.json`), io);
@@ -1102,7 +1074,7 @@ export async function resolveLineageFirstTurn({ runDir, runId, workspace, agentI
         // releaseLineageFirstTurn restores the slot only while it is still ours.
         claim: { keyHash, runId, previousEntry: entry ?? null },
       };
-    }, { noWrite: (result) => result.kind === "busy" });
+    }, { runDir, purpose: LINEAGE_REUSE_SLOT_LOCK_PURPOSE, noWrite: (result) => result.kind === "busy" });
   } catch (error) {
     if (isRoutingStorageFailure(error)) throw new LineageSlotStorageError(error);
     throw error;
@@ -1139,7 +1111,7 @@ export async function releaseLineageFirstTurn({ runDir, claim, reuseStore }) {
       return false;
     }
     return true;
-  }, { noWrite: (released) => released === false });
+  }, { runDir, purpose: LINEAGE_REUSE_SLOT_LOCK_PURPOSE, noWrite: (released) => released === false });
 }
 
 /**
@@ -1255,7 +1227,7 @@ export async function resolveLineageContinuationTurn({ runDir, runId, parentRunI
       // Internal rollback token. It never crosses the application/MCP boundary.
       claim: { keyHash, runId, parentRunId, previousEntry: entry ?? null },
     };
-  });
+  }, { runDir, purpose: LINEAGE_REUSE_SLOT_LOCK_PURPOSE });
 }
 
 /**
@@ -1339,5 +1311,5 @@ export async function releaseLineageContinuationTurn({ runDir, claim, reuseStore
       await store.writeEntry(claim.keyHash, { runId: claim.parentRunId, updatedAt: 0 });
     }
     return true;
-  });
+  }, { runDir, purpose: LINEAGE_REUSE_SLOT_LOCK_PURPOSE });
 }

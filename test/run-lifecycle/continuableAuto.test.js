@@ -12,7 +12,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { open } from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -935,26 +934,16 @@ test("自动：谱系槽存储故障（.lineage-reuse 路径被文件占住，EN
   });
 });
 
-test("自动：槽写入的最后一步 rename 出 EACCES / 写锁内容失败 → 静默关闭 lineage_slot_unavailable、派发成功、槽目录下没有任何残留（.tmp-*、锁文件、.locks）", async () => {
+test("自动：槽写入的最后一步 rename 出 EACCES → 静默关闭 lineage_slot_unavailable、派发成功、槽目录下没有任何残留（.tmp-*、锁文件、.locks）", async () => {
   const eacces = () => Object.assign(new Error("EACCES: fixture rename failure"), { code: "EACCES", syscall: "rename" });
-  const noSpace = () => Object.assign(new Error("ENOSPC: fixture lock write failure"), { code: "ENOSPC", syscall: "write" });
-  const injections = [
-    ["rename EACCES", { rename: async () => { throw eacces(); } }],
-    ["写锁内容失败", {
-      open: async (path, flags) => {
-        const handle = await open(path, flags);
-        return { writeFile: async () => { throw noSpace(); }, close: () => handle.close() };
-      },
-    }],
-  ];
-  for (const [label, io] of injections) {
-    await scenario({}, async ({ dispatch, calls, dir }) => {
-      const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, lineageStore: createLineageStore(dir, io) });
-      assertOrdinary(r, calls, await eventsOf(dir, r));
-      assert.equal(r.continuableOff, "lineage_slot_unavailable", label);
-      assert.equal(existsSync(join(dir, ".lineage-reuse")), false, `${label}：槽目录是这次建的，失败后整条链回收`);
-    });
-  }
+  // TD-398：槽锁是命名管道独占锁，没有"写锁内容失败"这一形态了（旧实现的锁文件
+  // 写入注入随之删除）；只剩槽条目自己的写入失败。
+  await scenario({}, async ({ dispatch, calls, dir }) => {
+    const r = await dispatch({ delivery: DELIVERY, backendFor: CAPABLE, lineageStore: createLineageStore(dir, { rename: async () => { throw eacces(); } }) });
+    assertOrdinary(r, calls, await eventsOf(dir, r));
+    assert.equal(r.continuableOff, "lineage_slot_unavailable", "rename EACCES");
+    assert.equal(existsSync(join(dir, ".lineage-reuse")), false, "rename EACCES：槽目录是这次建的，失败后整条链回收");
+  });
 });
 
 test("自动：只接住槽忙与槽存储错误——槽实现里的编程错误（TypeError）照常抛出，零转录零 fork", async () => {

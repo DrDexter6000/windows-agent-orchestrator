@@ -26,22 +26,23 @@
 //   - 分支保留（与 0035 S5 原案"删树删分支"的偏离显式记录于 0058：缩小爆炸
 //     半径；S5 由本出口的线系形态落地）。dry-run 默认，--apply 才动（opus）。
 
-import { existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
-import { open, readFile, unlink } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { listTranscriptsDeep } from "../projectBuckets.js";
 import { readTranscript, TERMINAL_STATES } from "../transcript.js";
 import { gitChildEnv } from "../delivery.js";
 import { removeWorktree } from "../isolation.js";
+import { acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
 import { listArchiveTranscriptFiles } from "./serveMaintenance.js";
 
-const LOCK_STALE_MS = 600_000;
 const LOCK_TIMEOUT_MS = 30_000;
-const LOCK_POLL_MS = 100;
 const SLOT_RECENT_MS = 300_000; // claim→转录窗口的占用门新鲜阈
 const REASON_BOUND = 500;
+// 命名管道独占锁的用途前缀（锁名 = 用途 + 运行目录真实路径 + 线系根 runId）。
+const LINEAGE_ROOT_LOCK_PURPOSE = "lineage-close-root";
 
 async function readEventsSafe(path) {
   try { return { ok: true, events: await readTranscript(path) }; } catch (error) { return { ok: false, error }; }
@@ -120,30 +121,34 @@ export async function enumerateLineageMembers(rootRunId, files, readEventsFn = r
   return { members: [...byRun.values()] };
 }
 
-/** 按根 wx 文件锁（与 close 侧同一 key；stale 600s 回收）。 */
+/**
+ * 线系根锁的锁名：运行目录真实路径 + 线系根 runId（close 侧同一把）。
+ * @param {string} runDir
+ * @param {string} rootRunId
+ * @returns {string} 命名管道锁名
+ */
+export function lineageRootLockName(runDir, rootRunId) {
+  return exclusiveLockName(LINEAGE_ROOT_LOCK_PURPOSE, runDir, `root=${rootRunId}`);
+}
+
+/**
+ * 线系封口全程持按根的跨进程独占锁（命名管道，TD-398；进程退出即释放，不按时间接管）。
+ * 等不到锁按既有文案报错（调用方照旧零事实写入）；锁名算不出来（运行目录读不出真实路径）
+ * 同样直接抛错。
+ */
 export async function withLineageRootLock(runDir, rootRunId, fn) {
-  const lockDir = join(runDir, "..", ".wao", "runs", "serve-maintenance", "lineage-locks");
-  await mkdirSync(lockDir, { recursive: true });
-  const key = createHash("sha256").update(`root=${rootRunId}`).digest("hex");
-  const lockPath = join(lockDir, `${key}.lock`);
-  const start = Date.now();
-  let handle;
-  for (;;) {
-    try {
-      handle = await open(lockPath, "wx");
-      await handle.writeFile(JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
-      break;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      try {
-        const data = JSON.parse(await readFile(lockPath, "utf8"));
-        if (Date.now() - Number(data.ts) > LOCK_STALE_MS) await unlink(lockPath).catch(() => {});
-      } catch { /* 不可读让超时路径裁决 */ }
-      if (Date.now() - start > LOCK_TIMEOUT_MS) throw new Error(`lineageClose: root lock timeout (${rootRunId})`);
-      await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
+  let release;
+  try {
+    release = await acquireExclusiveLock(lineageRootLockName(runDir, rootRunId), {
+      timeoutMs: LOCK_TIMEOUT_MS,
+    });
+  } catch (error) {
+    if (error?.code === "EXCLUSIVE_LOCK_TIMEOUT") {
+      throw new Error(`lineageClose: root lock timeout (${rootRunId})`, { cause: error });
     }
+    throw error;
   }
-  try { return await fn(); } finally { await handle.close().catch(() => {}); await unlink(lockPath).catch(() => {}); }
+  try { return await fn(); } finally { await release(); }
 }
 
 /** 线系闭态检查（continueRun 复用）：根转录 bound run.lineage_closed 在场即 true。 */

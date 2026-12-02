@@ -13,9 +13,10 @@
 //   - 只在回环地址上、且探测结果是"连接被拒"时发生（主动拒绝是唯一可证"此端点无监听"
 //     的信号）。首探是别的任何结果（HTTP 应答、超时、其它传输错误）一律不动，照常由请求
 //     路径报错；
-//   - 启动锁（系统临时目录下按端口的文件）让同时到来的派发只有一个去拉、其余等待；它是
-//     去重，不是严格互斥——严格互斥是端口绑定。recycle 在关旧起新的窗口里占同一把锁；
-//   - 有活着的 serve 进程（心跳新鲜的实例记录，或上一次拉起后一直没应答的那个）就不再拉，
+//   - 启动锁（系统临时目录下按端口的命名管道独占锁，TD-398）让同时到来的派发只有一个
+//     去拉、其余等待；它是去重，不是严格互斥——严格互斥是端口绑定。recycle 在关旧起新的
+//     窗口里占同一把锁；
+//   - 有活着的 serve 进程（心跳新鲜的实例记录，且那个 pid 还是活着的 kimi）就不再拉，
 //     只等，等不到就报错并点名 pid；绝不杀进程；
 //   - 只拉起，不关、不重启、不清扫——那些仍是 `wao serve` 的手动命令（决定 0056）。唯一的
 //     例外是空闲看护：本进程拉起的 serve 会带一个看护进程，空闲满阈值时抢锁复核后**优雅**
@@ -26,10 +27,10 @@
 // `windowsHide: true`、不给 detached 的 serve 随父进程退出而消失——不可用。
 
 import { execFileSync, spawn as nodeSpawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
 import { NESTED_DISPATCH_BYPASS_ENV } from "../envPolicy.js";
 import { isSecretEnvName } from "../secretRedaction.js";
 import { readServeInstances, serveRequest, shutdownServe } from "./kimiServeOps.js";
@@ -181,51 +182,22 @@ export async function spawnServeDetached({ candidates, port, workspaceDir, env, 
 
 // ── 启动锁 ───────────────────────────────────────────────────────────────
 //
-// 系统临时目录下按端口的一个文件：{ pid, nonce, ts, childPid? }。
+// 系统临时目录下按端口的一把 Windows 命名管道独占锁（TD-398；实现见 src/exclusiveLock.js）。
 // 为什么要它（2026-10-13 实测，kimi 2.1.1）：端口被占时第二个 `kimi web --port N` **不退出**，
 // 而是改绑 N+1 并照常登记实例、一直运行。重复拉起不会自己消失，会留下没人管的 serve——
 // 所以拉起必须去重，拉起者事后还要核对自己的子进程落在了哪个端口（见 ensureServeRunning）。
-//   - wx 独占创建；放锁时核对 nonce，只删自己的；
-//   - 陈旧（120 秒）接手：先删再 wx 重建，同时接手的几个进程里只有一个建得成。"读到陈旧"
-//     与"删"之间别人恰好建了新锁的窗口仍在（文件系统给不了原子的"比较后删除"），那时会
-//     多拉一个——由拉起者的事后核对收拾；
-//   - 内容读不出来（空文件、写到一半）按文件修改时间算陈旧，不会永久挡路；
-//   - 拉起过子进程就把它的 pid 记进锁；等不到应答时锁**留下**，后来的派发看到那个 kimi
-//     进程还活着就不再拉（见 ensureServeRunning）；
-//   - 锁文件写不了（临时目录异常）= 不拉，报错点名：没有去重就不冒留下多余 serve 的险。
+//   - 持锁进程活着别人拿不到；进程退出/被杀由系统自动释放——没有按时间（旧 120 秒）或按
+//     pid 的陈旧接管，也不再写锁文件；
+//   - 拉起的 serve 是否还活着由实例心跳 + kimi 进程核验判定（ensureServeRunning 的
+//     liveInstancePid），锁本身只表达"此刻有人在拉"；"拉起后还没就绪"这一跨进程事实由
+//     下面按端口的待就绪子进程记录（普通文件）承载；
+//   - 锁名算不出来（锁目录不在/读不出真实路径）= 不拉，报错点名目录：没有去重就不冒留下
+//     多余 serve 的险。
+const START_LOCK_PURPOSE = "kimi-serve-start";
 
-// 陈旧界：拉起 + 等待应答的上界之外再留余量。
-const START_LOCK_STALE_MS = 120_000;
-
-/** 按端口的启动锁位置（锁属于这台机器上的这个端口，不属于某个项目）。 */
-export function serveStartLockPath(port, lockDir = tmpdir()) {
-  return join(lockDir, `wao-kimi-serve-start-${port}.lock`);
-}
-
-function lockBody(nonce, now, childPid) {
-  return JSON.stringify({ pid: process.pid, nonce, ts: now, ...(Number.isInteger(childPid) ? { childPid } : {}) });
-}
-
-// 返回 null = 文件不在；否则 { raw, ts, pid, nonce, childPid }（内容读不出来时 ts 取修改时间）。
-function readStartLock(lockPath) {
-  let raw;
-  try { raw = readFileSync(lockPath, "utf8"); } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    raw = "";
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (Number.isFinite(parsed?.ts)) {
-      return { raw, ts: parsed.ts, pid: Number.isInteger(parsed.pid) ? parsed.pid : null, nonce: typeof parsed.nonce === "string" ? parsed.nonce : null, childPid: Number.isInteger(parsed.childPid) ? parsed.childPid : null };
-    }
-  } catch { /* 走修改时间 */ }
-  try { return { raw, ts: statSync(lockPath).mtimeMs, pid: null, nonce: null, childPid: null }; } catch { return null; }
-}
-
-/** 某个 pid 是否还是一个活着的进程（不核镜像名；拿不到权限也算活着）。 */
-export function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; }
+/** 按端口的启动锁名（锁属于这台机器上的这个端口，不属于某个项目）。 */
+export function serveStartLockName(port, lockDir = tmpdir()) {
+  return exclusiveLockName(START_LOCK_PURPOSE, lockDir, `port=${port}`);
 }
 
 /**
@@ -242,51 +214,90 @@ export function isKimiProcessAlive(pid, { execFileSyncFn = execFileSync } = {}) 
 }
 
 /**
- * 试着成为拉起者。返回：
- *   { held: true, nonce, lockPath }            —— 拿到了
- *   { held: false }                            —— 别人持有且未陈旧
- *   { held: false, unavailable: true }         —— 锁文件写不了
- *   { held: false, blockedByChildPid }         —— 上一次拉起的 kimi 进程还活着
- * holderAliveFn（可选）：给了就只在确认持锁进程已不在时接管陈旧锁——空闲看护用它。持锁者
- * 活着、或认不出来（锁里没有 pid、内容读不出来）都不删别人的锁；按需拉起不传，沿用「陈旧即
- * 接管」（决定 0075）。
+ * 试着成为拉起者（不等待）。返回：
+ *   { held: true, release }            —— 拿到了；放锁走 releaseServeStartLock
+ *   { held: false }                    —— 别人持有
+ *   { held: false, unavailable: true } —— 锁位置不可用（锁目录不在、管道建不起来）
+ *
+ * 没有"陈旧接管"：持有进程退出或被系统杀掉时管道由 OS 释放，下一个取锁的人自然拿到。
+ * "上一次拉起、还没就绪的子进程"这一跨进程事实不在锁里（管道锁表达不了），由
+ * ensureServeRunning 在持锁时读的按端口待就绪记录（serveStartPendingPath）承载。
  */
-export function acquireServeStartLock({ lockPath, now, childAliveFn = isKimiProcessAlive, holderAliveFn = null, nonce = randomUUID() }) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(lockPath, lockBody(nonce, now), { flag: "wx" });
-      return { held: true, nonce, lockPath };
-    } catch (error) {
-      if (error?.code !== "EEXIST") return { held: false, unavailable: true };
-    }
-    const prev = readStartLock(lockPath);
-    if (prev === null) continue; // 刚被放掉：再抢一次
-    if (prev.childPid !== null && childAliveFn(prev.childPid)) return { held: false, blockedByChildPid: prev.childPid };
-    if (now - prev.ts <= START_LOCK_STALE_MS) return { held: false };
-    if (typeof holderAliveFn === "function" && (prev.pid === null || holderAliveFn(prev.pid))) return { held: false };
-    // 陈旧：确认还是刚才读到的那一份再删，然后回到 wx 去抢。
-    const again = readStartLock(lockPath);
-    if (again !== null && again.raw === prev.raw) { try { unlinkSync(lockPath); } catch { /* 别人先删了 */ } }
+export async function acquireServeStartLock({ port, lockDir = tmpdir() }) {
+  try {
+    const release = await acquireExclusiveLock(serveStartLockName(port, lockDir), { timeoutMs: 0 });
+    return { held: true, release };
+  } catch (error) {
+    if (error instanceof ExclusiveLockTimeoutError) return { held: false };
+    return { held: false, unavailable: true };
   }
-  return { held: false };
 }
 
-/** 放锁：只删自己的（nonce 对得上）。 */
-export function releaseServeStartLock(lock) {
-  if (!lock?.held || typeof lock.nonce !== "string") return;
-  const current = readStartLock(lock.lockPath);
-  if (current !== null && current.nonce === lock.nonce) { try { unlinkSync(lock.lockPath); } catch { /* 已不在场 */ } }
+/** 放锁：关掉本进程的管道监听，系统随之放锁（幂等：重复调用不会二次 close 报错）。 */
+export async function releaseServeStartLock(lock) {
+  if (lock?.held && typeof lock.release === "function") await lock.release();
 }
 
 /**
  * recycle 用：在"关旧的、起新的"这段窗口里占住启动锁，让同时到来的派发只等、不抢着拉。
- * 无条件写入（recycle 是执行重启的一方），返回的句柄交给 releaseServeStartLock。
+ * 管道锁不能像旧锁文件那样"无条件覆盖"别人：最多等 waitMs 让正在拉起的派发落定；等不到
+ * 就结构化拒绝（{held:false, reason}）——由调用方决定拒绝而不是"等不到也继续"：
+ *   - "start_lock_held"：别人正持有（另一条派发 / recycle 在动这个端口）；
+ *   - "start_lock_unavailable"：锁位置不可用（锁目录不在、管道建不起来）。
  */
-export function holdServeStartLock({ port, lockDir = tmpdir(), now = Date.now() }) {
-  const lockPath = serveStartLockPath(port, lockDir);
-  const nonce = randomUUID();
-  try { writeFileSync(lockPath, lockBody(nonce, now)); } catch { return { held: false, nonce: null, lockPath }; }
-  return { held: true, nonce, lockPath };
+export async function holdServeStartLock({ port, lockDir = tmpdir(), waitMs = 10_000 }) {
+  try {
+    const release = await acquireExclusiveLock(serveStartLockName(port, lockDir), { timeoutMs: waitMs });
+    return { held: true, release };
+  } catch (error) {
+    if (error instanceof ExclusiveLockTimeoutError) return { held: false, reason: "start_lock_held" };
+    return { held: false, reason: "start_lock_unavailable" };
+  }
+}
+
+// ── 待就绪子进程记录（普通文件，不是锁）────────────────────────────────────
+//
+// 复核发现的缺口：派发 A 拉起子进程后超时放锁，子进程活着但还没监听/也没登记实例；没有
+// 记录时派发 B 会再拉一个，而 kimi 端口被占时会改绑下一个端口并一直运行，留下孤儿 serve。
+// 旧锁文件里的 childPid 承担的正是这件事。现在按端口留一条普通记录：
+//   - 拉起子进程后立刻写 { childPid, startedAt }；
+//   - 拉起前（持有启动锁时）读：pid 仍是活着的 kimi 进程 → 不拉，按旧语义等待/点名；
+//     pid 不在/不是 kimi → 删掉记录照常拉；
+//   - 读到空、半截、坏 JSON：按"不在"处理并删掉——它只在持启动锁时才写，坏的只可能是
+//     写到一半崩了；
+//   - 子进程应答且实例记录出现、子进程已退出、或被挤到别的端口（已请它退出）时删。
+export function serveStartPendingPath(port, lockDir = tmpdir()) {
+  return join(lockDir, `wao-kimi-serve-start-${port}.pending`);
+}
+
+function readPendingServeChild({ port, lockDir }) {
+  let raw;
+  try {
+    raw = readFileSync(serveStartPendingPath(port, lockDir), "utf8");
+  } catch (error) {
+    return error?.code === "ENOENT" ? null : { damaged: true };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { damaged: true };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+    || !Number.isInteger(parsed.childPid) || parsed.childPid <= 0) {
+    return { damaged: true };
+  }
+  return { childPid: parsed.childPid, startedAt: Number.isFinite(parsed.startedAt) ? parsed.startedAt : null };
+}
+
+function writePendingServeChild({ port, lockDir, childPid, startedAt }) {
+  try {
+    writeFileSync(serveStartPendingPath(port, lockDir), JSON.stringify({ childPid, startedAt }), "utf8");
+  } catch { /* 记不上不影响本次：下一次核验不到照常拉 */ }
+}
+
+function clearPendingServeChild({ port, lockDir }) {
+  try { unlinkSync(serveStartPendingPath(port, lockDir)); } catch { /* 已不在 */ }
 }
 
 // ── 按需拉起 ─────────────────────────────────────────────────────────────
@@ -357,10 +368,9 @@ export async function settleOwnServeChild({
  * 已请它优雅退出（shutdown: requested | failed）——此时 started 为 false。
  * 拉不起来或等不到应答 → 抛固定文案的错误：原因取自闭集，不含 token、serveUrl 与上游正文。
  *
- * 不拉的三种情形（都只等，等不到就报错，绝不杀任何进程）：
- *   - 别的进程持有未陈旧的启动锁（另一条派发或 recycle 正在拉）；
- *   - 这个端口的实例记录心跳新鲜——serve 进程活着但没在监听（正在退出，或挂住了）；
- *   - 上一次拉起的 kimi 进程还活着却一直没应答（pid 记在留下的锁里）。
+ * 不拉的两种情形（都只等，等不到就报错，绝不杀任何进程）：
+ *   - 别的进程持有启动锁（另一条派发或 recycle 正在拉）；
+ *   - 这个端口的实例记录心跳新鲜——serve 进程活着但没在监听（正在退出，或挂住了）。
  */
 export async function ensureServeRunning({
   serveUrl,
@@ -396,7 +406,6 @@ export async function ensureServeRunning({
   if ((await probe()) !== "refused") return null;
 
   const startedAt = nowMs();
-  const lockPath = serveStartLockPath(port, lockDir);
   let lock = null;
   let started = false;
   let pid = null;
@@ -409,6 +418,18 @@ export async function ensureServeRunning({
     const live = readInstancesFn({ kimiHome })
       .find((i) => i.port === port && Number.isFinite(i.heartbeatAt) && now - i.heartbeatAt <= INSTANCE_HEARTBEAT_FRESH_MS && childAliveFn(i.pid));
     return live ? live.pid : null;
+  };
+  // 待就绪记录的收尾：本次拉起的孩子已经登记在目标端口（应答正常）、被挤到别的端口
+  // （已请它退出）、或已经退出——都不该再挡住后来的派发；还活着但没就绪则保留记录。
+  // 目标端口已经有 serve 在应答时，别人的待就绪记录也不再有意义（它不可能再绑这个端口）。
+  const clearPendingIfSettled = (displacedNow) => {
+    if (answer === "ok") { clearPendingServeChild({ port, lockDir }); return; }
+    if (!started) return;
+    const own = Number.isInteger(pid) ? readInstancesFn({ kimiHome }).find((i) => i.pid === pid) : null;
+    const childGone = !Number.isInteger(pid) || !childAliveFn(pid);
+    if (displacedNow || childGone || (own && own.port === port)) {
+      clearPendingServeChild({ port, lockDir });
+    }
   };
   try {
     for (;;) {
@@ -427,37 +448,50 @@ export async function ensureServeRunning({
         if (instancePid !== null) {
           waitingOn = `serve_alive_not_listening pid ${instancePid}`;
         } else {
-          if (lock === null || !lock.held) lock = acquireServeStartLock({ lockPath, now: nowMs(), childAliveFn });
-          if (lock.unavailable) throw startError(`start_lock_unavailable ${lockPath}`);
+          if (lock === null || !lock.held) lock = await acquireServeStartLock({ port, lockDir });
+          // 锁位置不可用（锁目录不在/管道建不起来）= 不拉：没有去重就不冒留下多余 serve 的险。
+          if (lock.unavailable) throw startError(`start_lock_unavailable ${lockDir}`);
           if (!lock.held) {
-            waitingOn = Number.isInteger(lock.blockedByChildPid)
-              ? `earlier_start_still_running_without_answering pid ${lock.blockedByChildPid}`
-              : `another_starter, lock file ${lockPath}`;
+            waitingOn = "another_starter";
           } else if ((await probe()) === "refused") { // 拿到锁之后复探：上一个持锁者可能刚拉完
-            const shapeRefusal = serveWorkspaceShapeRefusal(workspaceDir);
-            if (shapeRefusal) throw startError(shapeRefusal);
-            const exeResolution = resolveKimiExe({ kimiExe, kimiHome, env });
-            if (exeResolution.refused) throw startError(exeResolution.refused);
-            const placementRefusal = serveWorkspacePlacementRefusal(workspaceDir, kimiHome);
-            if (placementRefusal) throw startError(placementRefusal);
-            const spawned = await spawnServeDetached({
-              candidates: exeResolution.candidates, port, workspaceDir, env: kimiServeChildEnv(env, kimiHome), spawnFn, sleepFn,
-            });
-            if (!spawned.child) {
-              const code = typeof spawned.error?.code === "string" && /^[A-Z0-9_]{1,24}$/.test(spawned.error.code) ? ` ${spawned.error.code}` : "";
-              throw startError(`kimi_spawn_failed${code}`);
+            // 待就绪子进程记录：上一次拉起后子进程活着却还没监听/没登记实例——不能重复拉起
+            //（kimi 在端口被占时会改绑下一个端口并一直运行）。等待期间不占锁：放掉，下一拍
+            // 重新取锁再判（子进程退出后自然继续）。
+            const pending = readPendingServeChild({ port, lockDir });
+            if (pending && !pending.damaged && childAliveFn(pending.childPid)) {
+              await releaseServeStartLock(lock);
+              lock = { held: false };
+              waitingOn = `earlier_start_still_running_without_answering pid ${pending.childPid}`;
+            } else {
+              if (pending) clearPendingServeChild({ port, lockDir }); // 坏记录 / pid 已不在
+              const shapeRefusal = serveWorkspaceShapeRefusal(workspaceDir);
+              if (shapeRefusal) throw startError(shapeRefusal);
+              const exeResolution = resolveKimiExe({ kimiExe, kimiHome, env });
+              if (exeResolution.refused) throw startError(exeResolution.refused);
+              const placementRefusal = serveWorkspacePlacementRefusal(workspaceDir, kimiHome);
+              if (placementRefusal) throw startError(placementRefusal);
+              const spawned = await spawnServeDetached({
+                candidates: exeResolution.candidates, port, workspaceDir, env: kimiServeChildEnv(env, kimiHome), spawnFn, sleepFn,
+              });
+              if (!spawned.child) {
+                const code = typeof spawned.error?.code === "string" && /^[A-Z0-9_]{1,24}$/.test(spawned.error.code) ? ` ${spawned.error.code}` : "";
+                throw startError(`kimi_spawn_failed${code}`);
+              }
+              spawned.child.unref?.();
+              started = true;
+              pid = Number.isInteger(spawned.child.pid) ? spawned.child.pid : null;
+              // 拉起后立刻写待就绪记录：超时放锁后，后来的派发据此不重复拉起。
+              if (Number.isInteger(pid) && pid > 0) {
+                writePendingServeChild({ port, lockDir, childPid: pid, startedAt: nowMs() });
+              }
             }
-            spawned.child.unref?.();
-            started = true;
-            pid = Number.isInteger(spawned.child.pid) ? spawned.child.pid : null;
-            // 把子进程 pid 记进自己的锁：等不到应答时锁会留下，后来的派发据此不再重复拉。
-            try { writeFileSync(lockPath, lockBody(lock.nonce, nowMs(), pid)); } catch { /* 记不上不影响本次 */ }
           }
         }
       }
       if (nowMs() - startedAt > readyTimeoutMs) {
         if (!started) throw startError(`not_ready_in_time waiting on ${waitingOn}`);
         displaced = await settleOwnServeChild({ pid, port, token, kimiHome, readInstancesFn, shutdownFn, fetchImpl, sleepFn });
+        clearPendingIfSettled(displaced);
         throw startError(displaced
           ? `not_ready_in_time started pid ${displaced.pid} landed on port ${displaced.port}, exit ${displaced.shutdown}`
           : `not_ready_in_time started pid ${pid ?? "unknown"}, left running`);
@@ -465,9 +499,10 @@ export async function ensureServeRunning({
       await sleepFn(READY_POLL_MS);
     }
     displaced = await settleOwnServeChild({ pid, port, token, kimiHome, readInstancesFn, shutdownFn, fetchImpl, sleepFn });
+    clearPendingIfSettled(displaced);
   } finally {
-    // 起了进程、没等到应答、它也没落到别处：锁留下（里面记着那个进程）。其余情形放掉自己的锁。
-    if (!(started && answer === null && displaced === null)) releaseServeStartLock(lock);
+    // 管道锁随持有进程走：任何出口都放掉自己的锁，不留下跨进程的锁记录。
+    await releaseServeStartLock(lock);
   }
   if (displaced) return { started: false, pid: null, waitedMs: nowMs() - startedAt, answer, displaced };
   // 自己拉起、应答 ok、没被挤走：给它配一个空闲看护（决定 0079——WAO 拉起的

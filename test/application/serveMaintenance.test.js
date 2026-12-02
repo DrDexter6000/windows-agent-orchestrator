@@ -6,9 +6,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serveStartLockPath } from "../../src/backends/kimiServeStart.js";
+import { pathToFileURL } from "node:url";
+import { serveStartLockName, acquireServeStartLock, holdServeStartLock, releaseServeStartLock } from "../../src/backends/kimiServeStart.js";
+import { probeExclusiveLock } from "../../src/exclusiveLock.js";
 import {
   isWorktreeShapedRoot,
   worktreeRootVerdict,
@@ -21,6 +24,45 @@ import {
 } from "../../src/application/serveMaintenance.js";
 
 function cleanupDir(dir) { rmSync(dir, { recursive: true, force: true }); }
+
+/** Windows 上把路径整体翻转大小写（大小写不敏感 ⇒ 同一份路径）；其它平台原样。 */
+function flipCase(p) {
+  return p.split("").map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+}
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+async function waitForOutput(handle, tag, ms = 20_000) {
+  const end = Date.now() + ms;
+  while (!handle.output().includes(tag)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for child output ${tag}`);
+    await sleep(25);
+  }
+}
+
+async function killChildAndWait(handle) {
+  if (handle.child.exitCode === null && handle.child.signalCode === null) handle.child.kill();
+  await handle.done;
+}
+
+/** 子进程：用真实的 acquireMaintenanceLock 占住回收锁，打印 "in" 后活到被杀。 */
+function startMaintenanceLockChild(lockPath, holdMs) {
+  const moduleUrl = pathToFileURL(join(process.cwd(), "src", "application", "serveMaintenance.js")).href;
+  const script = `
+    const { acquireMaintenanceLock } = await import(${JSON.stringify(moduleUrl)});
+    const lock = await acquireMaintenanceLock({ lockPath: process.argv[1] });
+    if (!lock.held) { console.log("refused"); process.exit(0); }
+    console.log("in");
+    await new Promise((r) => setTimeout(r, Number(process.argv[2])));
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, lockPath, String(holdMs)], {
+    stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+  });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  const done = new Promise((resolve) => child.on("close", () => resolve(out)));
+  return { child, done, output: () => out };
+}
 
 // TD-261b（0063）：recycle 的前置校验升级后，夹具需要真实 workspaceDir（目录
 // 存在且不在 git 工作树内）与可解析的 kimiExe（真实文件——spawnFn 注入不真跑）。
@@ -76,20 +118,49 @@ test("TD-250 A2 门: soakVerdict——集合逐 id 相同 + 全 !busy 才 clear"
 
 // ===== 锁 =====
 
-test("TD-250 A2 锁: wx 互斥 + 600s 陈旧回收；只防回收互撞（合同明示不防派发）", () => {
+test("TD-250 A2 锁（TD-398）: 命名管道互斥——被占立即拒绝、不等；释放后立刻可再取；路径大小写折叠成同一把锁", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td250-lock-"));
   try {
     const lockPath = join(dir, "recycle.lock");
-    const first = acquireMaintenanceLock({ lockPath, pid: 111, nowMs: 1000 });
+    const first = await acquireMaintenanceLock({ lockPath });
     assert.equal(first.held, true);
-    const second = acquireMaintenanceLock({ lockPath, pid: 222, nowMs: 2000 });
-    assert.equal(second.refused, true);
-    assert.equal(second.pid, 111);
-    assert.equal(second.ageMs, 1000);
-    const stale = acquireMaintenanceLock({ lockPath, pid: 333, nowMs: 1000 + 601_000 });
-    assert.equal(stale.held, true);
-    assert.equal(stale.staleTaken, true);
-    assert.equal(stale.previousPid, 111);
+    const started = Date.now();
+    const second = await acquireMaintenanceLock({ lockPath });
+    assert.equal(second.refused, true, "被占即拒绝");
+    assert.equal(second.reason, "lock_held", "拒绝原因保持可读（不再有 pid/ageMs：管道锁没有锁文件）");
+    assert.ok(Date.now() - started < 1000, "立即返回，不等待（旧实现会轮询到 600 秒陈旧界）");
+    // Windows 路径大小写不敏感：换一种写法还是同一把锁。
+    const flipped = process.platform === "win32" ? flipCase(lockPath) : lockPath;
+    assert.equal((await acquireMaintenanceLock({ lockPath: flipped })).refused, true,
+      "同一路径的不同大小写写法得到同一把锁");
+    await first.release();
+    const third = await acquireMaintenanceLock({ lockPath });
+    assert.equal(third.held, true, "释放后立刻可再取（没有陈旧界要等）");
+    await third.release();
+  } finally { cleanupDir(dir); }
+});
+
+test("TD-398: 回收锁跨进程——持有者活着时立即拒绝，持有者被杀后立刻取得（不靠 600 秒陈旧）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td398-rec-lock-"));
+  const lockPath = join(dir, "serve-maintenance", "recycle.lock");
+  const holder = startMaintenanceLockChild(lockPath, 60_000);
+  try {
+    await waitForOutput(holder, "in");
+    const started = Date.now();
+    const refused = await acquireMaintenanceLock({ lockPath });
+    assert.equal(refused.refused, true, "持有者活着：拒绝");
+    assert.equal(refused.reason, "lock_held");
+    assert.ok(Date.now() - started < 1000, `立即拒绝（实际 ${Date.now() - started}ms）`);
+  } finally {
+    await killChildAndWait(holder);
+  }
+  try {
+    const started = Date.now();
+    const got = await acquireMaintenanceLock({ lockPath });
+    assert.equal(got.held, true, "持有者一死由系统放锁：立刻取得");
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2_000, `远小于 600 秒陈旧界（实际 ${elapsed}ms）`);
+    await got.release();
   } finally { cleanupDir(dir); }
 });
 
@@ -309,17 +380,23 @@ test("TD-250 A2: recycle 拒绝闭集——无实例/active run/busy/集合变�
       listRunsFn: async () => ({ runs: [] }),
     });
     assert.equal(r.refused, "sessions_changed");
-    // 锁互斥（持锁方 pid 如实上报）
+    // 锁互斥：另一个 recycle 持有回收锁（管道锁）→ 立即 lock_held，零副作用。
     const locked = base();
-    mkdirSync(join(locked.lockRootDir, ".wao", "runs", "serve-maintenance"), { recursive: true });
-    writeFileSync(join(locked.lockRootDir, ".wao", "runs", "serve-maintenance", "recycle.lock"), JSON.stringify({ pid: 999, ts: Date.now() }), "utf8");
-    r = await recycleServe({
-      ...locked,
-      ops: recycleOps({ sessionsScript: [{ ok: true, items: [] }] }),
-      listRunsFn: async () => ({ runs: [] }),
+    const heldByOther = await acquireMaintenanceLock({
+      lockPath: join(serveMaintenanceDir(locked.lockRootDir), "recycle.lock"),
     });
+    assert.equal(heldByOther.held, true, "夹具：先占住回收锁");
+    try {
+      r = await recycleServe({
+        ...locked,
+        ops: recycleOps({ sessionsScript: [{ ok: true, items: [] }] }),
+        listRunsFn: async () => ({ runs: [] }),
+      });
+    } finally {
+      await heldByOther.release();
+    }
     assert.equal(r.refused, "lock_held");
-    assert.equal(r.lock.pid, 999);
+    assert.equal(r.lock.reason, "lock_held", "拒绝原因保持可读");
   } finally { for (const d of roots) cleanupDir(d); }
 });
 
@@ -352,7 +429,14 @@ test("TD-250 A2: recycle 成功路径——优雅 shutdown + 端口死证实 + �
     let phase = 0;
     ops.readServeInstances = () => (phase === 0 ? [{ serverId: "old", pid: 111, port: 58628 }] : (phase = 2, [{ serverId: "new", pid: 222, port: 58628 }]));
     const origShutdown = ops.shutdownServe;
-    ops.shutdownServe = async (...a) => { phase = 1; return origShutdown(...a); };
+    // 决定 0075 会审：关旧起新的窗口里占着按需拉起的启动锁（同时到来的派发只等）。
+    // TD-398：启动锁是管道锁，没有文件可看——在 shutdown（占锁之后的异步注入点）探一次。
+    let startLockHeldDuringRestart = null;
+    ops.shutdownServe = async (...a) => {
+      phase = 1;
+      startLockHeldDuringRestart = await probeExclusiveLock(serveStartLockName(58628, lockRoot));
+      return origShutdown(...a);
+    };
     const result = await recycleServe({
       port: 58628,
       serveUrl: "http://127.0.0.1:58628",
@@ -366,13 +450,12 @@ test("TD-250 A2: recycle 成功路径——优雅 shutdown + 端口死证实 + �
       listRunsFn: async () => ({ runs: [] }),
       sleepFn: async () => {},
       fetchImpl: async () => { throw new Error("connection refused = port down"); },
-      spawnFn: (exe, args, opts) => { spawns.push({ exe, args, opts, startLockHeld: existsSync(serveStartLockPath(58628, lockRoot)) }); return { unref() {} }; },
+      spawnFn: (exe, args, opts) => { spawns.push({ exe, args, opts }); return { unref() {} }; },
       execFileFn: () => { throw new Error("graceful path must not taskkill"); },
     });
     assert.equal(result.recycled, true);
-    // 决定 0075 会审：关旧起新的窗口里占着按需拉起的启动锁（同时到来的派发只等），完事放掉。
-    assert.equal(spawns[0].startLockHeld, true);
-    assert.equal(existsSync(serveStartLockPath(58628, lockRoot)), false);
+    assert.equal(startLockHeldDuringRestart, true, "关旧起新的窗口里占着启动锁");
+    assert.equal(await probeExclusiveLock(serveStartLockName(58628, lockRoot)), false, "完事放掉");
     assert.equal(result.oldPid, 111);
     assert.equal(result.newPid, 222);
     assert.equal(result.portDownVerified, true);
@@ -699,9 +782,11 @@ test("recycle 端口核对: 重启的子进程被挤到别的端口 → 请它�
   const roots = [lockRootDir];
   try {
     const env = makeRecycleEnv(roots);
-    // 会话面脚本：soak 前后两帧 ok；就绪轮询期间目标端口无人监听（连不上）。
+    // 会话面脚本：取锁前两帧 idle（首探 + soak 复探）；拿启动锁后的复查帧仍是 idle；
+    // 之后就绪轮询期间目标端口无人监听（连不上）。
     const ops = recycleOps({
       sessionsScript: [
+        { ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] },
         { ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] },
         { ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] },
         { ok: false, reason: "connection_refused" },
@@ -841,5 +926,169 @@ test("recycle 空闲看护: 端口上的实例不是本次重启的子进程 →
     });
     assert.equal(watchCalls.length, 0, "看护只给本次拉起的子进程");
     assert.deepEqual(r.idleWatch, { started: false, reason: "not_own_child" });
+  } finally { cleanupDir(lockRootDir); }
+});
+
+// ===== 第 188 批复核：启动锁拒绝、拿锁后复查、异常也不漏放两把锁 =====
+
+/** 一套"能走到取启动锁"的 recycle 夹具：soak 过、无活跃 run、实例稳定在 pid 111。 */
+function startLockGateFixture({ lockRootDir, ops } = {}) {
+  const env = makeRecycleEnv([lockRootDir]);
+  const shutdowns = [];
+  const baseOps = ops ?? recycleOps({ sessionsScript: [{ ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] }] });
+  const origShutdown = baseOps.shutdownServe;
+  baseOps.shutdownServe = async (a) => { shutdowns.push(a); return origShutdown(a); };
+  return {
+    shutdowns,
+    args: (overrides = {}) => ({
+      port: 58628, serveUrl: "http://127.0.0.1:58628", token: "t", ...env,
+      runDir: join(tmpdir(), "wao-rec-recheck-rundir"), kimiAgentIds: ["kimi"], lockRootDir, soakMs: 1,
+      ops: baseOps, listRunsFn: async () => ({ runs: [] }),
+      sleepFn: async () => {}, fetchImpl: async () => { throw new Error("down"); },
+      spawnFn: () => { throw new Error("must not spawn"); },
+      execFileFn: () => { throw new Error("must not kill"); },
+      ...overrides,
+    }),
+  };
+}
+
+test("TD-398 复核: recycle 等不到启动锁 → 结构化拒绝 start_lock_held（不 shutdown、两把锁都放掉）；锁位置不可用 → start_lock_unavailable", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-startlock-"));
+  try {
+    const f = startLockGateFixture({ lockRootDir });
+    const held = await holdServeStartLock({ port: 58628, lockDir: lockRootDir });
+    assert.equal(held.held, true, "夹具：另一个 recycle/派发占着启动锁");
+    try {
+      const r = await recycleServe(f.args({ startLockWaitMs: 50 }));
+      assert.deepEqual(r, { refused: "start_lock_held" }, "等不到锁 = 拒绝，不是 proceeding");
+    } finally {
+      await releaseServeStartLock(held);
+    }
+    assert.equal(f.shutdowns.length, 0, "等不到锁就不许动 serve");
+    // recycle 锁已按纪律释放：同一进程立即可再取。
+    const again = await acquireMaintenanceLock({ lockPath: join(serveMaintenanceDir(lockRootDir), "recycle.lock") });
+    assert.equal(again.held, true, "拒绝路径也释放了 recycle 锁");
+    await again.release();
+    // 启动锁位置不可用（锁目录不在）→ 具名拒绝。
+    const f2 = startLockGateFixture({ lockRootDir });
+    const r2 = await recycleServe(f2.args({ startLockDir: join(lockRootDir, "missing-start-lock-dir") }));
+    assert.deepEqual(r2, { refused: "start_lock_unavailable" });
+    assert.equal(f2.shutdowns.length, 0);
+  } finally { cleanupDir(lockRootDir); }
+});
+
+test("TD-398 复核: 拿到启动锁后复查——期间出现活跃 kimi run → 拒绝 active_runs，不 shutdown", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-recheck-runs-"));
+  try {
+    const f = startLockGateFixture({ lockRootDir });
+    let runCalls = 0;
+    const r = await recycleServe(f.args({
+      listRunsFn: async () => {
+        runCalls += 1;
+        return runCalls === 1 ? { runs: [] } : { runs: [{ runId: "run_late", agentId: "kimi" }] };
+      },
+    }));
+    assert.equal(r.refused, "active_runs", `拿到锁后复查必须拒绝（got ${JSON.stringify(r)}）`);
+    assert.deepEqual(r.runs, [{ runId: "run_late", agentId: "kimi" }]);
+    assert.equal(f.shutdowns.length, 0, "复查拒绝不动 serve");
+  } finally { cleanupDir(lockRootDir); }
+});
+
+test("TD-398 复核: 拿到启动锁后复查——期间出现忙会话 → 拒绝 busy_sessions，不 shutdown", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-recheck-busy-"));
+  try {
+    const ops = recycleOps({
+      sessionsScript: [
+        { ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] }, // 取锁前首探
+        { ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] }, // soak 后复探
+        { ok: true, items: [{ id: "s1", busy: true, mainTurnActive: false }] },  // 拿锁后复查
+      ],
+    });
+    const f = startLockGateFixture({ lockRootDir, ops });
+    const r = await recycleServe(f.args());
+    assert.equal(r.refused, "busy_sessions", `拿到锁后复查必须拒绝（got ${JSON.stringify(r)}）`);
+    assert.equal(f.shutdowns.length, 0);
+  } finally { cleanupDir(lockRootDir); }
+});
+
+test("TD-398 复核: 拿到启动锁后复查——期间实例 pid 变了 → 拒绝 instance_changed，不 shutdown", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-recheck-inst-"));
+  try {
+    const ops = recycleOps({
+      sessionsScript: [{ ok: true, items: [{ id: "s1", busy: false, mainTurnActive: false }] }],
+      instances: [{ serverId: "old", pid: 111, port: 58628 }],
+    });
+    let reads = 0;
+    ops.readServeInstances = () => {
+      reads += 1;
+      return reads === 1
+        ? [{ serverId: "old", pid: 111, port: 58628 }]
+        : [{ serverId: "newcomer", pid: 222, port: 58628 }];
+    };
+    const f = startLockGateFixture({ lockRootDir, ops });
+    const r = await recycleServe(f.args());
+    assert.equal(r.refused, "instance_changed", `实例变了必须拒绝（got ${JSON.stringify(r)}）`);
+    assert.equal(f.shutdowns.length, 0);
+  } finally { cleanupDir(lockRootDir); }
+});
+
+test("TD-398 复核: 复活分支同样复查——拿锁后出现活跃 kimi run → 拒绝，不重启", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-recheck-revive-"));
+  try {
+    const spawns = [];
+    let listCalls = 0;
+    let runCalls = 0;
+    const ops = {
+      readServeInstances: () => [{ serverId: "stale", pid: 990001, port: 58628, startedAt: 1, heartbeatAt: 2 }],
+      async listServeSessions() {
+        listCalls += 1;
+        // 4 次拒绝（两探×双面）走复活路；之后视脚本给"复活瞬间又活了"的应答面。
+        return listCalls <= 4 ? { ok: false, reason: "connection_refused" } : { ok: true, items: [] };
+      },
+      async shutdownServe() { throw new Error("revive recheck refusal must not shutdown"); },
+      async countServeChildren() { return 0; },
+    };
+    const r = await recycleServe({
+      port: 58628, serveUrl: "http://127.0.0.1:58628", token: "t", ...makeRecycleEnv([lockRootDir]),
+      runDir: join(tmpdir(), "wao-rec-recheck-revive-rundir"), kimiAgentIds: ["kimi"], lockRootDir, soakMs: 1,
+      ops,
+      listRunsFn: async () => {
+        runCalls += 1;
+        return runCalls === 1 ? { runs: [] } : { runs: [{ runId: "run_revived", agentId: "kimi" }] };
+      },
+      sleepFn: async () => {}, fetchImpl: async () => { throw new Error("down"); },
+      spawnFn: (exe) => { spawns.push(exe); return { once() {}, unref() {} }; },
+      execFileFn: () => { throw new Error("must not kill"); },
+    });
+    assert.equal(r.refused, "active_runs", `复活分支拿锁后也要复查（got ${JSON.stringify(r)}）`);
+    assert.deepEqual(r.runs, [{ runId: "run_revived", agentId: "kimi" }]);
+    assert.equal(spawns.length, 0, "复查拒绝不重启");
+  } finally { cleanupDir(lockRootDir); }
+});
+
+test("TD-398 复核: recycle 中途抛错也不漏放管道锁——listRunsFn / shutdownServe 抛错后同进程立即可再取两把锁", async () => {
+  const lockRootDir = mkdtempSync(join(tmpdir(), "wao-rec-lockleak-"));
+  try {
+    const f = startLockGateFixture({ lockRootDir });
+    // (a) 取到 recycle 锁之后 listRunsFn 抛错。
+    await assert.rejects(
+      () => recycleServe(f.args({ listRunsFn: async () => { throw new Error("runs boom"); } })),
+      /runs boom/,
+    );
+    let got = await acquireMaintenanceLock({ lockPath: join(serveMaintenanceDir(lockRootDir), "recycle.lock") });
+    assert.equal(got.held, true, "listRunsFn 抛错后 recycle 锁已释放");
+    await got.release();
+
+    // (b) 取到启动锁之后 shutdown 抛错。
+    const ops = recycleOps({ sessionsScript: [{ ok: true, items: [] }] });
+    ops.shutdownServe = async () => { throw new Error("shutdown boom"); };
+    const f2 = startLockGateFixture({ lockRootDir, ops });
+    await assert.rejects(() => recycleServe(f2.args()), /shutdown boom/);
+    const startGot = await acquireServeStartLock({ port: 58628, lockDir: lockRootDir });
+    assert.equal(startGot.held, true, "shutdown 抛错后启动锁已释放");
+    await releaseServeStartLock(startGot);
+    got = await acquireMaintenanceLock({ lockPath: join(serveMaintenanceDir(lockRootDir), "recycle.lock") });
+    assert.equal(got.held, true, "shutdown 抛错后 recycle 锁已释放");
+    await got.release();
   } finally { cleanupDir(lockRootDir); }
 });
