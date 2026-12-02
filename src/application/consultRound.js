@@ -32,7 +32,7 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
 import { declaredLineageRoot } from "./lineageSupersession.js";
 
 /** Owner 给定的提醒原文（一字不改）。 */
-export const CONSULT_ROUND_ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
+export const CONSULT_ROUND_ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性、经济性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
 
 const ADVISORY_FROM_ROUND = 2;
 const CONSULT_RECORD_FILE_RE = /^consult_[A-Za-z0-9_-]+\.json$/;

@@ -15,8 +15,8 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 // Owner 给定的提醒原文（一字不改）。
-const ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
-const MARK = "继续会审的必要性和ROI";
+const ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性、经济性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
+const MARK = "继续会审的必要性、经济性和ROI";
 const BRIEF = "会审任务书\n\n## Q1 方案可行吗\n";
 
 function makeGitRepo(dir) {
