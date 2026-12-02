@@ -26,7 +26,12 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 
-import { normalizeRunDir, stateDirFor } from "../../src/application/dashboardPaths.js";
+import {
+  normalizeRunDir,
+  stateDirFor,
+  DASHBOARD_LAUNCH_DEADLINE_MS,
+  DASHBOARD_STOP_BUDGET_MS,
+} from "../../src/application/dashboardPaths.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -95,12 +100,27 @@ function pidAlive(pid) {
 /** 这个测试文件自己起过的实例 pid（收尾兜底用）。 */
 const startedPids = new Set();
 
+// 收尾判"自己退出"的有界等待：没发布的候选进程最迟在启动期限加停机预算之后自行退出，
+// 再留 5 秒给高负载下的进程退出（TD-194：两次全量里 stop 后立刻判活，被判成要强杀）。
+const SELF_EXIT_GRACE_MS = DASHBOARD_LAUNCH_DEADLINE_MS + DASHBOARD_STOP_BUDGET_MS + 5_000;
+
+/** 在有界时间内等这些 pid 自己退出；返回到时仍活着的。 */
+async function stillAliveAfterGrace(pids) {
+  const deadline = Date.now() + SELF_EXIT_GRACE_MS;
+  let alive = pids.filter((pid) => pidAlive(pid));
+  while (alive.length > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 250));
+    alive = alive.filter((pid) => pidAlive(pid));
+  }
+  return alive;
+}
+
 /** 收尾：先试真正的 stop；还有活着的（含未发布的候选进程）就按 pid 结束并让测试失败。
  *  修正一 #16：兜底强杀只用来防止泄漏，用到它本身就是红——不能“杀掉了所以绿”。 */
 async function stopEverything(stateDir, stateRootLabel) {
   for (const pid of collectCandidatePids(stateDir)) startedPids.add(pid);
   const stopped = await runDashboard(["stop", "--state-root", stateRootLabel, "--run-dir", RUN_DIR]);
-  const stubborn = [...startedPids].filter((pid) => pidAlive(pid));
+  const stubborn = await stillAliveAfterGrace([...startedPids]);
   for (const pid of stubborn) {
     // 只按记录里取得的具体 pid 结束（本测试自己经命令链起起来的进程）。
     spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 15_000 });
