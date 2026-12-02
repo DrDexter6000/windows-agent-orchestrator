@@ -84,3 +84,12 @@
   - conditional（supervised-dispatch）：glm-flash、glm-pro、kimi、deepseek-flash、opus、fable、sonnet。
   - deepseek-pro：常驻豁免，未跑（见上节）。
 - `npm run smoke`：claude-code、codex 两路通过（02:26Z，回复 "smoke ok"）。
+
+## 总量
+
+65 个提交（含 v0.13.0 打标后的总量补记、发版提交、证据提交），161 个文件，+15,296 / −2,484 行（`git diff --shortstat v0.13.0 v0.14.0`）。
+
+## 发版记录
+
+- tag：`v0.14.0`（annotated，tag 对象 6b7310e2 → 提交 f19c0341，正文载门槛证据与 deepseek-pro 豁免原话）；推送顺序：先 main，后 tag（2026-12-02 约 02:27Z）。
+- main 以快进合入候选，没有压缩。
