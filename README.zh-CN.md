@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.13.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.13.0.md)
+[![version](https://img.shields.io/badge/version-v0.14.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-02-v0.14.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 [English](README.md) · 简体中文
@@ -50,19 +50,21 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
   AlpacaEval 2.0 上超过 GPT-4 Omni。WAO 把同一原理做成审查纪律：意见留痕，裁定归
   Lead；效果因任务与配置而异。
 
-## v0.13.0 新增（2026-11-29）
+## v0.14.0 新增（2026-12-02）
 
-- **升级要动手**——daemon 退役（决定 0138），`wao daemon …` 现在按未知命令报错。从 v0.12.0 及以前升级的，先用
-  **旧版**命令停掉 supervisor 和 daemon（先 `wao daemon supervisor stop`，再 `wao daemon stop`）；二者还在跑时
-  `install.ps1` 拒绝升级。`runs/` 下残留的 `daemon.json`、`daemon-health.json`、`daemon-supervisor.json` 可以删。MCP 宿主要重启。
-- **后台运行**——只由脱离 runner 驱动；`runs settle` 是五道门（去掉了 daemon 门）；组件层停止演练改走
-  `run --background` → `status` → `wao stop`，要求目标进程确实被杀、runner 确实退出。
-- **续跑仲裁**——`wao resume` 起进程之前先认领运行（`resume_claimed`，决定 0139），同一运行上的 `runs settle`、
-  stop、repackage 要么先赢、要么被拒；认领输了回 `resume_claim_conflict`，不把运行判失败。stop 看过之后又出现续跑
-  认领或重放时也会拒绝。repackage 不再接续跑过的运行，先 settle。
-- **车道**——glm-pro 换了模型（见 `config/lanes.json`），成本档改为 1.5。
+- **升级要动手**——派发不再接受 `correctable`、`continuable`（旧规格带了会被拒绝并给迁移提示）。后端支持时，
+  后台运行自动有在途纠偏通道，带交付的运行自动成为续谱根。`run_correct`（CLI `wao runs correct`）是唯一纠偏入口；
+  没有通道时加 `stopThenContinue: true` 与 `observedSeq`，一次调用先停再续（决定 0142）。
+- **升级要动手**——`wao runs wait --until-settled` 现在可能在收口前以退出码 6 返回：定时（默认每 30 分钟，
+  `--check-in-minutes 10–240`），以及只读运行写了文件、或写到 `allowedPaths` 之外时提前叫醒。照回执打印的命令带
+  `--ack` 重挂（决定 0141）。把任何非零退出都当失败的后台等待要改。MCP 宿主要重启。
+- **会审**——`consult run --follows` 默认让每席续接自己上一轮的会话（`--fresh` 关掉）；席位克隆放在 WAO 的运行目录下
+  （决定 0140）。要不要审、用哪档车道、几席几轮由 Lead 判断（决定 0143）。
+- **使用手册**——每页开头一张导航表（`wao manual <页> "先看这里"`）；改为每节预算，不再设整本总量上限。
+- **修复**——隔离诊断在树内回退路径会误导时以物理落点为主；`runs wait` 冲突时顶层 `reason` 写 `conflict`；回显的
+  `--run-dir` 对 PowerShell 用单引号；`wao mcp bind` 的帮助写明 codex 省略 `--cwd` 时的回退。
 - 范围、会审记录与发版门槛证据见
-  [`docs/changelog-2026-11-29-v0.13.0.md`](docs/changelog-2026-11-29-v0.13.0.md)。
+  [`docs/changelog-2026-12-02-v0.14.0.md`](docs/changelog-2026-12-02-v0.14.0.md)。
 
 ## 当前状态
 

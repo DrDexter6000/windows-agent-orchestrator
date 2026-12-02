@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.13.0-2f2f2f?style=flat-square)](docs/changelog-2026-11-29-v0.13.0.md)
+[![version](https://img.shields.io/badge/version-v0.14.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-02-v0.14.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,24 +58,27 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.13.0 (2026-11-29)
+## What's new in v0.14.0 (2026-12-02)
 
-- **Upgrade action** — the daemon is retired (decision 0138); `wao daemon …` is now an unknown
-  command. Upgrading from v0.12.0 or earlier, first stop the old supervisor and daemon with the old
-  version (`wao daemon supervisor stop`, then `wao daemon stop`); `install.ps1` refuses while either
-  still runs. Leftover `daemon.json`, `daemon-health.json` and `daemon-supervisor.json` under
-  `runs/` can be deleted. Restart MCP hosts.
-- **Background runs** — detached runners alone drive them; `runs settle` has five gates (the daemon
-  gate is gone); the component-check stop drill now uses `run --background` → `status` → `wao stop`
-  and requires the target to be killed and the runner to exit.
-- **Resume arbitration** — `wao resume` claims the run before it starts a process (`resume_claimed`,
-  decision 0139), so a `runs settle`, stop or repackage of the same run either wins or is refused; a
-  lost claim answers `resume_claim_conflict` without marking the run failed. `wao stop` also refuses
-  when a resume claim or replay appears after what it looked at. Repackage no longer takes a resumed
-  run; settle it first.
-- **Lanes** — glm-pro changes model (see `config/lanes.json`) and moves to cost tier 1.5.
+- **Upgrade action** — dispatch no longer accepts `correctable` or `continuable` (an old spec carrying
+  either is refused with a migration hint). Background runs get an in-flight correction channel
+  whenever the backend supports it, and delivery runs become continuation roots automatically.
+  `run_correct` (CLI `wao runs correct`) is the single correction entry; without a channel, add
+  `stopThenContinue: true` with `observedSeq` to stop and continue in one call (decision 0142).
+- **Upgrade action** — `wao runs wait --until-settled` can now exit 6 before settlement: on a timer
+  (every 30 minutes by default, `--check-in-minutes 10–240`), and early when a read-only run writes
+  or a run writes outside `allowedPaths`. Re-arm with the printed command and `--ack` (decision 0141).
+  Background waiters that treat any non-zero exit as failure need updating. Restart MCP hosts.
+- **Reviews** — `consult run --follows` resumes each seat's own previous session by default
+  (`--fresh` opts out); seat clones live under WAO's run directory (decision 0140). Whether to
+  review, which lane tier, how many seats and rounds is the Lead's call (decision 0143).
+- **Manual** — every page opens with a quick-look table (`wao manual <page> "先看这里"`); sections
+  have a per-lookup byte budget instead of a whole-manual cap.
+- **Fixes** — isolation diagnosis leads with the physical landing when the in-tree fallback path is
+  misleading; `runs wait` reports `conflict` as the top-level reason; echoed `--run-dir` values are
+  single-quoted for PowerShell; `wao mcp bind` help states the codex `--cwd` fallback.
 - Scope, review record and release-gate evidence:
-  [`docs/changelog-2026-11-29-v0.13.0.md`](docs/changelog-2026-11-29-v0.13.0.md).
+  [`docs/changelog-2026-12-02-v0.14.0.md`](docs/changelog-2026-12-02-v0.14.0.md).
 
 ## Current status
 
