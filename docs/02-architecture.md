@@ -385,7 +385,7 @@ function findLastEventSeq(events): number   // 续读点；legacy 无 seq 返回
 
 终态仲裁与 stop 副作用所有权见 §4.1；delivery 决定面见 §4.9。
 
-**历史身份投影**（读取侧消费 `run.started` 自带事实，`src/application/identityProjection.js` 纯函数）：历史 run 的车道身份从 `run.started` 的 backend/model/providerID/providerKey 派生，不从当前注册表回填；转录没记角色的 roleId 为空（如实未记录）。名字三态闭集 `normal / legacy / unknown`：在册 = normal，离册但在冻结 legacy 席位名闭集 = legacy（仅显示用），其余 = unknown；名单损坏回退 unknown，扩集要同步测试冻结钉。
+**历史身份投影**（读取侧消费 `run.started` 自带事实，`src/application/identityProjection.js` 纯函数）：历史 run 的车道身份从 `run.started` 的 backend/model/providerID/providerKey 派生，不从当前注册表回填；转录没记角色的 roleId 为空（如实未记录）。名字不在当前车道表里的（含 0045 之前的旧席位名）显示为 unknown。
 
 ---
 
