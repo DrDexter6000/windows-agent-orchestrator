@@ -132,6 +132,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
    - `sweep` 按 WAO 转录的 `session.created` 认领（扫全部项目桶），只删"worktree 已亡"（形状 + 干净 ENOENT + 父目录在场三条件）的会话；台账在 `.wao/runs/serve-maintenance/sweep-ledger.jsonl`。跨 serve 生效（kimi 会话仓实例间共享）：58627 上由 WAO 历史派发产生的会话同样会被认领。
    - `recycle` 双门（WAO 全项目桶无 active run + serve 会话集合 soak 比对全 idle）→ 优雅 shutdown 全量拆荚 → 按上面的配方重启（env 由命令组装，`WAO_IN_WORKER=1` 恒注入）→ 就绪验证 → 端口核对。`--workspace-dir` 缺省取目标车道声明的 `serveWorkspaceDir`，车道没声明才要求显式给出。重启的子进程被挤到别的端口（目标端口被占、kimi 改绑下一个端口）时会被请优雅退出，结果带 `displaced` 指明去向、`ready: false`、退出码非零。就绪后的新 serve 由上面的空闲看护接管。只动 kimi 车道 serveUrl 指向的 worker 实例；Owner 主 serve（58627）名下的存量荚由 Owner 自行重启解决。
+   - recycle 关停或重启前要拿到这个端口的启动锁，拿到后复查实例 pid、活跃 run 与会话：锁被另一次拉起占着（`start_lock_held`）、锁不可用（`start_lock_unavailable`），或复查发现变了（`instance_changed`、`active_runs`、`busy_sessions` 等），都拒绝执行。
    - serve 已死（双面连接拒绝 × 两探 + 实例 pid 已死）时，recycle 跳过杀步直接重启（`revived: true`）；pid 活着但端口拒绝 = 可能正在启动，拒绝执行（`serve_not_listening_pid_alive`）。
    - exe 在一切副作用之前解析：显式 `--kimi-exe` 缺席即拒，缺省链 kimiHome/bin → PATH → `%USERPROFILE%\.kimi-code\bin`。重启失败或未就绪时退出码非零并附手动配方指路；shutdown 后 kimi 自清实例文件，重跑 recycle 会 `no_instance` 拒绝，须按配方手动拉起。
    - 时机：跑批间隙手动调用即可。忘了的后果是荚多攒几天（有界烦恼）；上游提供 idle 荚 GC 或 :delete 连带拆荚后，recycle 退役。

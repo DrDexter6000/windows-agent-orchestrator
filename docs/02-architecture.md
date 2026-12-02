@@ -330,7 +330,7 @@ kimi-web 车道指向一个本机 `kimi web` serve（`serveUrl`）。WAO 对这�
 - **按需拉起**（`src/backends/kimiServeStart.js` 的 `ensureServeRunning`）：车道声明了 `serveWorkspaceDir` 时，每次派发在建会话之前探一次回环端口；只有"连接被拒"才拉起。按端口的启动锁去重，有活着的 serve 进程就只等不拉，拉起后核对子进程落在哪个端口，落错就请它优雅退出。为什么见决定 0075。
 - **空闲退出**（`src/backends/kimiServeIdleWatch.js`）：WAO 自己拉起的 serve（按需拉起、`serve recycle` 重启）带一个看护进程。启动看护的函数由调用方注入：kimi-web backend 交给按需拉起，serve 命令交给 recycle；只给本次拉起、应答正常、落在目标端口上的那个子进程配。
   - **判定：** 默认与归档两面会话列表都没有 busy / main_turn_active，且会话 id 集合不变，算空闲；读不到的拍不算空闲。
-  - **关停：** 连续空闲满 30 分钟，抢同一把启动锁并复核仍空闲；关停前再核对端口上的实例仍是被看护的 pid，才请 serve 优雅关停。陈旧的锁只在确认持锁进程已不在时接管，认不出持锁者也不接管。
+  - **关停：** 连续空闲满 30 分钟，抢同一把启动锁并复核仍空闲；关停前再核对端口上的实例仍是被看护的 pid，才请 serve 优雅关停。启动锁是命名管道独占锁，持锁进程退出即释放，不按时间接管；拉起后还没就绪的子进程另记一条按端口的待就绪记录，它还活着时后来的派发只等不拉。
   - **退出：** 看护的退出原因是闭集 `IDLE_WATCH_EXIT_REASONS`。为什么见决定 0079。
 
 两者都不杀进程。serve 的子进程环境剔除密钥类变量、`WAO_*`、`CLAUDE*` / `ANTHROPIC*`，并注入 `WAO_IN_WORKER=1` 与有效主目录（`stripServeEnvVars` / `kimiServeChildEnv`）。
