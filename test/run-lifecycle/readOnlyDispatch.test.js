@@ -33,13 +33,14 @@
 import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 import { dispatchRun, ReadOnlyDeliveryConflictError } from "../../src/application/runDispatch.js";
 import { RunManager, ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
+import { IsolationRootLinkError, createWorktree } from "../../src/isolation.js";
 import { readTranscript, findState } from "../../src/transcript.js";
 import { readRunActivity } from "../../src/application/runActivity.js";
 import { projectRunActivity } from "../../src/application/runActivityProjection.js";
@@ -101,7 +102,7 @@ function recordingBackend(events = []) {
 }
 
 /** RunManager with an injectable createWorktreeFn/createReadOnlyCloneFn + fake backend. */
-function makeManager({ dir, backend, createWorktreeFn, createReadOnlyCloneFn }) {
+function makeManager({ dir, backend, createWorktreeFn, createReadOnlyCloneFn, agentCwd = dir }) {
   return new RunManager({
     config: {
       registry: join(dir, "agents.json"),
@@ -115,7 +116,7 @@ function makeManager({ dir, backend, createWorktreeFn, createReadOnlyCloneFn }) 
     readRegistry: async () => ({
       getAgent(id, overrides = {}) {
         const defined = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
-        return { id, backend: "claude-code", cwd: dir, ...defined };
+        return { id, backend: "claude-code", cwd: agentCwd, ...defined };
       },
       listAgents() { return []; },
     }),
@@ -124,6 +125,21 @@ function makeManager({ dir, backend, createWorktreeFn, createReadOnlyCloneFn }) 
     ...(createWorktreeFn ? { createWorktreeFn } : {}),
     ...(createReadOnlyCloneFn ? { createReadOnlyCloneFn } : {}),
   });
+}
+
+/** TD-397 复核：runId 占用的释放标记在 <runDir>/.claims/<runId>.g0.released。 */
+function claimReleased(dir, runId) {
+  return existsSync(join(dir, "runs", ".claims", `${runId}.g0.released`));
+}
+
+/** 真 git 仓 + 临时 junction 目标，供"先拒绝、移除联接点后同 runId 重试"用例。 */
+function makeLinkedRepo(dir) {
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  makeGitRepo(repo);
+  const outside = mkdtempSync(join(tmpdir(), "wao-td397-outside-"));
+  symlinkSync(outside, join(repo, ".wao-worktrees"), "junction");
+  return { repo, outside };
 }
 
 // =====================================================================
@@ -377,6 +393,180 @@ test("RO-R3: worktree creation failure WITHOUT readOnly keeps the legacy degrade
     assert.ok(events.some((e) => e.type === "run.isolation_failed"), "legacy degrade fact persisted");
     assert.ok(!events.some((e) => e.type === "run.read_only_declared"), "no declaration on an ordinary run");
     assert.equal(spawns.length, 1, "ordinary degraded run still spawns");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("TD-397: worktree creation through a link root × ordinary isolation → refuse, NO source-cwd degrade", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td397-rm-"));
+  try {
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const { backend, spawns } = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const manager = makeManager({
+      dir,
+      backend,
+      createWorktreeFn: async () => {
+        throw new IsolationRootLinkError(join(dir, ".wao-worktrees"), "link");
+      },
+    });
+    // Isolation requested, but NEITHER delivery NOR read-only: exactly the
+    // branch whose legacy behavior appended run.isolation_failed and fell back
+    // to the source checkout. A link-root refusal must NOT take that branch.
+    await assert.rejects(
+      () => manager.start("coder_low", {
+        prompt: "x", isolate: true, runId: "run_td397_link_refusal",
+      }),
+      (e) => {
+        assert.equal(e.name, "IsolationRootLinkError", "the named refusal propagates");
+        assert.equal(e.code, "isolation_root_link");
+        return true;
+      },
+    );
+    assert.equal(spawns.length, 0, "no backend spawn — in particular none in the source cwd");
+    const runDir = join(dir, "runs");
+    const jsonl = existsSync(runDir)
+      ? readdirSync(runDir, { recursive: true }).map(String).filter((p) => p.endsWith(".jsonl"))
+      : [];
+    assert.deepEqual(jsonl, [],
+      "zero transcript: no run.started and no run.isolation_failed degrade fact");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ===== TD-397 复核：派发前拒绝必须释放 runId 占用（否则同 runId 重试撞 .g0）=====
+
+test("TD-397 复核: 普通隔离被链接根拒绝 → 占用已释放，移除联接点后同 runId 立即重试成功", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td397-claim-ordinary-"));
+  let outside = null;
+  try {
+    const linked = makeLinkedRepo(dir);
+    outside = linked.outside;
+    const repo = linked.repo;
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
+    const { backend } = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const manager = makeManager({ dir, backend, agentCwd: repo });
+    const runId = "run_td397_claim_ordinary";
+
+    await assert.rejects(
+      () => manager.start("coder_low", { prompt: "x", isolate: true, runId }),
+      (e) => {
+        assert.equal(e.name, "IsolationRootLinkError");
+        return true;
+      },
+    );
+    assert.ok(claimReleased(dir, runId), "拒绝后占用已释放（.g0.released 在场）");
+
+    // 移除联接点后同一 runId 立即重试：占用未释放会在这里撞 transcript-resolution-conflict。
+    rmSync(join(repo, ".wao-worktrees"), { force: true });
+    const run = await manager.start("coder_low", { prompt: "x", isolate: true, runId });
+    const events = await readTranscript(run.transcript.filePath);
+    assert.ok(events.some((e) => e.type === "run.started"), "同一 runId 重试派发成立");
+    await run.waitForCompletion({ pollInterval: 5 }).catch(() => {});
+  } finally {
+    cleanupDir(dir);
+    if (outside) cleanupDir(outside);
+  }
+});
+
+test("TD-397 复核: delivery 建树失败 → 占用已释放，移除联接点后同 runId 立即重试成功", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td397-claim-delivery-"));
+  let outside = null;
+  try {
+    const linked = makeLinkedRepo(dir);
+    outside = linked.outside;
+    const repo = linked.repo;
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
+    const { backend } = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const manager = makeManager({ dir, backend, agentCwd: repo });
+    const runId = "run_td397_claim_delivery";
+    const delivery = {
+      mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --version"],
+    };
+
+    await assert.rejects(
+      () => manager.start("coder_low", { prompt: "x", isolate: true, runId, delivery }),
+      /Refusing to create the isolation root/,
+    );
+    assert.ok(claimReleased(dir, runId), "delivery 拒绝后占用已释放");
+
+    rmSync(join(repo, ".wao-worktrees"), { force: true });
+    const run = await manager.start("coder_low", { prompt: "x", isolate: true, runId, delivery });
+    const events = await readTranscript(run.transcript.filePath);
+    assert.ok(events.some((e) => e.type === "run.started" && e.delivery), "同一 runId 重试派发成立");
+    await run.waitForCompletion({ pollInterval: 5 }).catch(() => {});
+  } finally {
+    cleanupDir(dir);
+    if (outside) cleanupDir(outside);
+  }
+});
+
+test("TD-397 复核: readOnly 建树失败 → 占用已释放，移除联接点后同 runId 立即重试成功", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td397-claim-readonly-"));
+  let outside = null;
+  try {
+    const linked = makeLinkedRepo(dir);
+    outside = linked.outside;
+    const repo = linked.repo;
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
+    const { backend } = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const manager = makeManager({ dir, backend, agentCwd: repo });
+    const runId = "run_td397_claim_readonly";
+
+    await assert.rejects(
+      () => manager.start("coder_low", { prompt: "x", readOnly: true, runId }),
+      (e) => {
+        assert.equal(e.name, "ReadOnlyWorktreeRequiredError");
+        return true;
+      },
+    );
+    assert.ok(claimReleased(dir, runId), "readOnly 拒绝后占用已释放");
+
+    rmSync(join(repo, ".wao-worktrees"), { force: true });
+    const run = await manager.start("coder_low", { prompt: "x", readOnly: true, runId });
+    const events = await readTranscript(run.transcript.filePath);
+    const started = events.find((e) => e.type === "run.started");
+    assert.ok(started, "同一 runId 重试派发成立");
+    assert.equal(started.worktreeForm, "private_clone", "重试走只读私有克隆");
+    await run.waitForCompletion({ pollInterval: 5 }).catch(() => {});
+  } finally {
+    cleanupDir(dir);
+    if (outside) cleanupDir(outside);
+  }
+});
+
+test("TD-397 复核: mkdir 失败（EACCES）→ 普通隔离走降级，不中止派发", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td397-eacces-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    makeGitRepo(repo);
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
+    const { backend, spawns } = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const deniedMkdir = () => {
+      const error = new Error("EACCES: permission denied, mkdir");
+      error.code = "EACCES";
+      throw error;
+    };
+    const manager = makeManager({
+      dir,
+      backend,
+      agentCwd: repo,
+      createWorktreeFn: (cwd, name) => createWorktree(cwd, name, { mkdirFn: deniedMkdir }),
+    });
+
+    // 建目录失败不是链接拒绝：普通隔离按既有降级继续（run.isolation_failed + 源 cwd）。
+    const run = await manager.start("coder_low", {
+      prompt: "x", isolate: true, runId: "run_td397_eacces_degrade",
+    });
+    const events = await readTranscript(run.transcript.filePath);
+    const isolationFailed = events.find((e) => e.type === "run.isolation_failed");
+    assert.ok(isolationFailed, "legacy degrade fact persisted");
+    assert.match(isolationFailed.error, /could not create/i, "降级事实带 mkdir 失败原因");
+    assert.equal(spawns.length, 1, "degraded run still spawns");
+    assert.equal(spawns[0].agent.cwd, repo, "worker runs in the source checkout (legacy degrade)");
+    await run.waitForCompletion({ pollInterval: 5 }).catch(() => {});
   } finally {
     cleanupDir(dir);
   }

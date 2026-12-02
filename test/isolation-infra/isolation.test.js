@@ -1,5 +1,5 @@
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdtemp, rm, mkdir, writeFile, readdir } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
@@ -459,6 +459,216 @@ test("0102: 目标目录已存在且非空 → clone 被拒、失败清理不删
     await writeFile(join(target, "keep.txt"), "not ours\n", "utf8");
     await assert.rejects(() => createReadOnlyClone(repo, "run_iso_exists"), /already exists/);
     assert.ok(existsSync(join(target, "keep.txt")), "已有目录原样保留");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== TD-397：隔离根不得顺着联接点/符号链接建到仓外 =============================
+//
+// `.wao-worktrees`（或它下面的目标叶子）指到仓外时，普通建树/git clone 会顺着
+// 链接把树建在仓外。两个入口都必须在 ensureWaoWorktreeExclude、建分支、git
+// worktree add / git clone 之前抛具名错误，且不留下任何新目录、分支或登记。
+
+/** 建树/建分支会改变的全部仓库事实（分支引用 + worktree 登记）。 */
+function repoState(repo) {
+  return {
+    refs: execFileSync("git", ["for-each-ref", "--format=%(refname)"], { cwd: repo, encoding: "utf8" }).trim(),
+    worktrees: execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, encoding: "utf8" }).trim(),
+  };
+}
+
+/** TD-397 具名拒绝：名字 + 固定 code + 消息点名被拒的段。 */
+const isIsolationRootLinkError = (error) => {
+  assert.equal(error.name, "IsolationRootLinkError", "具名错误（RunManager 据此拒绝降级）");
+  assert.equal(error.code, "isolation_root_link", "固定错误码");
+  assert.match(error.message, /\.wao-worktrees/, "消息点名被拒的段");
+  return true;
+};
+
+/** 源仓本地 exclude 的当前字节（不存在=null）。 */
+const readExcludeBytes = (repo) => {
+  const p = join(repo, ".git", "info", "exclude");
+  return existsSync(p) ? readFileSync(p, "utf8") : null;
+};
+
+test("TD-397: .wao-worktrees 是指向仓外的 junction → 两个入口都拒绝，仓外/仓内零新增", async () => {
+  const repo = await makeTempRepo();
+  const outside = await mkdtemp(join(tmpdir(), "wao-iso-td397-target-"));
+  try {
+    symlinkSync(outside, join(repo, ".wao-worktrees"), "junction");
+    const before = repoState(repo);
+    const excludeBefore = readExcludeBytes(repo);
+    await assert.rejects(() => createWorktree(repo, "run_td397_link"), isIsolationRootLinkError);
+    await assert.rejects(() => createReadOnlyClone(repo, "run_td397_link"), isIsolationRootLinkError);
+    assert.deepEqual(await readdir(outside), [], "仓外目标目录里没有新东西");
+    assert.deepEqual(repoState(repo), before, "没有新分支、没有新 worktree 登记");
+    assert.equal(readExcludeBytes(repo), excludeBefore, "拒绝先于 exclude 写入（逐字节不变）");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("TD-397: .wao-worktrees 是悬空链接 → 两个入口都拒绝", async () => {
+  const repo = await makeTempRepo();
+  const gone = await mkdtemp(join(tmpdir(), "wao-iso-td397-gone-"));
+  try {
+    symlinkSync(gone, join(repo, ".wao-worktrees"), "junction");
+    await rm(gone, { recursive: true, force: true }); // 目标消失：链接悬空
+    const before = repoState(repo);
+    const excludeBefore = readExcludeBytes(repo);
+    await assert.rejects(() => createWorktree(repo, "run_td397_dangling"), isIsolationRootLinkError);
+    await assert.rejects(() => createReadOnlyClone(repo, "run_td397_dangling"), isIsolationRootLinkError);
+    assert.ok(lstatSync(join(repo, ".wao-worktrees")).isSymbolicLink(), "悬空链接原样保留");
+    assert.deepEqual(repoState(repo), before);
+    assert.equal(readExcludeBytes(repo), excludeBefore, "拒绝先于 exclude 写入（逐字节不变）");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397: .wao-worktrees 是普通文件 → 两个入口都拒绝", async () => {
+  const repo = await makeTempRepo();
+  try {
+    await writeFile(join(repo, ".wao-worktrees"), "not a directory\n", "utf8");
+    const before = repoState(repo);
+    const excludeBefore = readExcludeBytes(repo);
+    await assert.rejects(() => createWorktree(repo, "run_td397_file"), (error) => {
+      assert.equal(error.name, "IsolationRootLinkError");
+      assert.equal(error.code, "isolation_root_link");
+      assert.match(error.message, /not a directory/, "消息说明拒绝原因");
+      return true;
+    });
+    await assert.rejects(() => createReadOnlyClone(repo, "run_td397_file"), isIsolationRootLinkError);
+    assert.deepEqual(repoState(repo), before);
+    assert.equal(readExcludeBytes(repo), excludeBefore, "拒绝先于 exclude 写入（逐字节不变）");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397: 目标叶子目录是指向仓外的 junction → 两个入口都拒绝，仓外零新增", async () => {
+  const repo = await makeTempRepo();
+  const outside = await mkdtemp(join(tmpdir(), "wao-iso-td397-leaf-"));
+  try {
+    await mkdir(join(repo, ".wao-worktrees"));
+    symlinkSync(outside, join(repo, ".wao-worktrees", "run_td397_leaf"), "junction");
+    const before = repoState(repo);
+    const excludeBefore = readExcludeBytes(repo);
+    await assert.rejects(() => createWorktree(repo, "run_td397_leaf"), isIsolationRootLinkError);
+    await assert.rejects(() => createReadOnlyClone(repo, "run_td397_leaf"), isIsolationRootLinkError);
+    assert.deepEqual(await readdir(outside), [], "仓外目标目录里没有新东西");
+    assert.deepEqual(repoState(repo), before);
+    assert.equal(readExcludeBytes(repo), excludeBefore, "拒绝先于 exclude 写入（逐字节不变）");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("TD-397: .wao-worktrees 不存在（首建）→ 建出真目录，两个入口照常成功", async () => {
+  const repo = await makeTempRepo();
+  try {
+    const wt = await createWorktree(repo, "run_td397_first_wt");
+    const root = lstatSync(join(repo, ".wao-worktrees"));
+    assert.ok(root.isDirectory() && !root.isSymbolicLink(), "首建出的 .wao-worktrees 是真目录");
+    assert.ok(existsSync(wt.path));
+    const clone = await createReadOnlyClone(repo, "run_td397_first_clone");
+    assert.ok(existsSync(clone.path));
+    assert.equal(clone.form, "private_clone");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397: .wao-worktrees 已是真目录 → 两个入口照常成功", async () => {
+  const repo = await makeTempRepo();
+  try {
+    await mkdir(join(repo, ".wao-worktrees"));
+    const wt = await createWorktree(repo, "run_td397_ready_wt");
+    assert.ok(existsSync(wt.path));
+    const clone = await createReadOnlyClone(repo, "run_td397_ready_clone");
+    assert.ok(existsSync(clone.path));
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== TD-397 复核：失败分类与失败清理 ======================================
+
+test("TD-397 复核: 只建私有克隆（不先建 worktree）→ 隔离根正常首建", async () => {
+  const repo = await makeTempRepo();
+  try {
+    const clone = await createReadOnlyClone(repo, "run_td397_first_clone_only");
+    const root = lstatSync(join(repo, ".wao-worktrees"));
+    assert.ok(root.isDirectory() && !root.isSymbolicLink(), "首建出的 .wao-worktrees 是真目录");
+    assert.ok(existsSync(clone.path));
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397 复核: 建目录失败（EACCES）→ 普通错误，不带 isolation_root_link 码", async () => {
+  const repo = await makeTempRepo();
+  try {
+    // 依赖注入选法：不起真实 ACL（icacls 在 CI/不同卷上不稳），用 mkdirFn 测试缝
+    // 让 createWorktree 内部的 mkdir 抛 EACCES——与 ACL 禁止创建同一条代码路径。
+    const denied = () => {
+      const error = new Error("EACCES: permission denied, mkdir");
+      error.code = "EACCES";
+      throw error;
+    };
+    await assert.rejects(
+      () => createWorktree(repo, "run_td397_mkdir_eacces", { mkdirFn: denied }),
+      (error) => {
+        assert.notEqual(error.name, "IsolationRootLinkError", "建目录失败不是链接拒绝");
+        assert.notEqual(error.code, "isolation_root_link", "不带链接拒绝的固定码");
+        assert.match(error.message, /could not create/i, "消息说明建不出");
+        return true;
+      },
+    );
+    assert.ok(!existsSync(join(repo, ".wao-worktrees")), "mkdir 失败不留隔离根");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397 复核: git worktree add 失败（基点无效）→ 本次建的叶子目录被删", async () => {
+  const repo = await makeTempRepo();
+  const leaf = join(repo, ".wao-worktrees", "run_td397_wt_git_fail");
+  try {
+    await assert.rejects(
+      () => createWorktree(repo, "run_td397_wt_git_fail", { commitish: "1".repeat(40) }),
+      /invalid reference|not a valid|fatal|unknown revision/i,
+    );
+    assert.ok(!existsSync(leaf), "git 失败后不留本次建的空叶子目录");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("TD-397 复核: git clone 失败 → 本次建的叶子目录被删", async () => {
+  const repo = await makeTempRepo();
+  const leaf = join(repo, ".wao-worktrees", "run_td397_clone_git_fail");
+  try {
+    // 依赖注入选法：只替换起 git 的 execFn（rev-parse 返回合法 SHA，clone 抛错），
+    // 复演"源路径不可用/克隆失败"的失败点，不依赖真实权限或网络。
+    const execFn = (cmd, args) => {
+      assert.equal(cmd, "git");
+      if (args[0] === "rev-parse") return Buffer.from(`${"a".repeat(40)}\n`);
+      if (args[0] === "clone") {
+        const error = new Error("fatal: unable to access the source repository");
+        error.status = 128;
+        throw error;
+      }
+      throw new Error(`unexpected git invocation: ${args.join(" ")}`);
+    };
+    await assert.rejects(
+      () => createReadOnlyClone(repo, "run_td397_clone_git_fail", { execFn }),
+      /unable to access the source repository/,
+    );
+    assert.ok(!existsSync(leaf), "git 失败后不留本次建的空叶子目录");
   } finally {
     await rm(repo, { recursive: true, force: true });
   }

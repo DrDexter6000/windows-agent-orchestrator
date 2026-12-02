@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { isValidRunId, gitChildEnv, gitProbeEnv, isCanonicalCommitId } from "./delivery.js";
 import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
 
@@ -24,14 +24,150 @@ import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
  */
 
 /**
+ * TD-397：隔离树/克隆根拒绝的错误码（固定字符串）。RunManager 按它拒绝降级
+ * 到源仓——链接根不是普通建树失败，不允许把本应隔离的运行放回源检出里跑。
+ */
+export const ISOLATION_ROOT_LINK_CODE = "isolation_root_link";
+
+/** 源仓内的隔离根目录名（链接 worktree 与私有克隆共用）。 */
+const WORKTREES_DIR = ".wao-worktrees";
+
+const ISOLATION_ROOT_LINK_REASONS = Object.freeze({
+  link: "is a symbolic link or junction",
+  not_dir: "exists but is not a directory",
+  mkdir_failed: "could not be created as a directory",
+});
+
+/**
+ * 隔离根不合格（链接 / 非目录 / 建不出）时抛出的具名错误。
+ *
+ * @param {string} segmentPath 被拒绝的那一段（绝对路径）
+ * @param {"link"|"not_dir"|"mkdir_failed"} reason 闭集原因
+ */
+export class IsolationRootLinkError extends Error {
+  constructor(segmentPath, reason) {
+    const why = ISOLATION_ROOT_LINK_REASONS[reason] ?? ISOLATION_ROOT_LINK_REASONS.not_dir;
+    super(
+      `Refusing to create the isolation root: ${segmentPath} ${why}; `
+      + `the worktree/clone root must be a real directory inside the source checkout (TD-397)`,
+    );
+    this.name = "IsolationRootLinkError";
+    this.code = ISOLATION_ROOT_LINK_CODE;
+    this.reason = reason;
+  }
+}
+
+/** 路径本身是真目录（lstat：不是符号链接 / 联接点，且是目录）。 */
+function isRealDirectory(p) {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 逐段保证 base 下的目录都是真目录（TD-397；与会审谱系克隆根共用）：
+ *   - 在盘上（含悬空链接——pathPresent 不跟进链接）就必须是真目录：不是符号
+ *     链接 / 联接点、是目录；否则拒绝；
+ *   - 不在就用非递归 mkdir 只建这一级（父段已由上一轮保证），建完再查
+ *     一次——绝不顺着链接建到别处。
+ * 不做 realpath 比对：调用方的根可能本身就是经链接打开的合法路径。
+ *
+ * 复核修订：建目录失败（如 ACL 禁止创建）与"是链接"是两类失败，调用方要分别
+ * 处置——这里只如实返回 reason，不决定抛哪种错误。
+ *
+ * @param {string} base 已存在的起点目录
+ * @param {string[]} segments 单段目录名（不含路径分隔符；调用方校验）
+ * @param {{mkdir?: Function}} [opts] mkdir 测试缝（缺省 mkdirSync）
+ * @returns {{ok: true, path: string, created: string[]} |
+ *   {ok: false, path: string, reason: "link"|"not_dir"|"mkdir_failed"}}
+ */
+export function ensureRealDirectorySegments(base, segments, { mkdir = mkdirSync } = {}) {
+  let dir = resolve(base);
+  const created = [];
+  for (const segment of segments) {
+    dir = join(dir, segment);
+    if (isRealDirectory(dir)) continue;
+    if (pathPresent(dir)) {
+      return { ok: false, path: dir, reason: isLinkAt(dir) ? "link" : "not_dir" };
+    }
+    try {
+      mkdir(dir);
+    } catch {
+      // mkdir 失败也可能只是别人刚好建出了同名真目录：复核一次再判。
+      if (!isRealDirectory(dir)) {
+        return { ok: false, path: dir, reason: isLinkAt(dir) ? "link" : "mkdir_failed" };
+      }
+    }
+    if (!isRealDirectory(dir)) {
+      return { ok: false, path: dir, reason: isLinkAt(dir) ? "link" : "not_dir" };
+    }
+    created.push(dir);
+  }
+  return { ok: true, path: dir, created };
+}
+
+/**
+ * 把逐段检查的失败翻成调用方能区分的东西（复核修订）：
+ *   - 链接 / 存在但不是目录 → 具名 IsolationRootLinkError（RunManager 拒绝派发）；
+ *   - 建目录失败（EACCES 等）→ 普通错误（不带隔离根链接码，普通隔离按原降级走）。
+ */
+function throwIsolationRootFailure(ensured) {
+  if (ensured.reason === "mkdir_failed") {
+    throw new Error(`Could not create the isolation root directory: ${ensured.path}`);
+  }
+  throw new IsolationRootLinkError(ensured.path, ensured.reason);
+}
+
+/**
+ * TD-397：建树 / 建克隆前逐段校验并建立 `<cwd>/.wao-worktrees`。只建 root 这一级，
+ * 叶子目录由调用方在真正动手前再建（保证失败时不留下空的叶子目录）。
+ *
+ * @returns {{path: string}}
+ */
+function ensureIsolationWorktreesRoot(cwd, { mkdir } = {}) {
+  const root = ensureRealDirectorySegments(cwd, [WORKTREES_DIR], { mkdir });
+  if (!root.ok) throwIsolationRootFailure(root);
+  return { path: root.path };
+}
+
+/**
+ * TD-397：建树 / 建克隆前逐段校验并建立 `<cwd>/.wao-worktrees/<leaf>`。
+ * 不合格时按失败分类抛出（链接→具名错误；mkdir 失败→普通错误）——调用方必须
+ * 在 ensureWaoWorktreeExclude、建分支、`git worktree add` / `git clone` 之前调用它。
+ *
+ * @returns {{path: string, created: boolean}} created = 叶子目录是本次调用建出来的
+ *   （git 失败时只删这种空叶子，不碰已有目录）。
+ */
+function ensureIsolationRoot(cwd, leaf, { mkdir } = {}) {
+  const root = ensureIsolationWorktreesRoot(cwd, { mkdir });
+  const ensured = ensureRealDirectorySegments(root.path, [leaf], { mkdir });
+  if (!ensured.ok) throwIsolationRootFailure(ensured);
+  return { path: ensured.path, created: ensured.created.length > 0 };
+}
+
+/**
+ * 只删本次调用建出、且仍为空的叶子目录（TD-397 复核：git 失败不留空壳给回收侧）。
+ * 非空 / 已不在 / 读不出一律不碰。
+ */
+function removeEmptyLeafDir(leafPath) {
+  try {
+    if (readdirSync(leafPath).length === 0) rmdirSync(leafPath);
+  } catch { /* 尽力：非空、已被别人动过、读不出都不删 */ }
+}
+
+/**
  * 创建一个独立 worktree。
  * @param {string} sourceCwd 源仓库（主工作树）路径
  * @param {string} name worktree 名称（用作目录名 + 分支名）
- * @param {{commitish?: string}} [opts] optional exact commit/ref to pin the
- *   worktree base to. When supplied, `git worktree add` receives the commitish
- *   so a micro-race on the source HEAD cannot silently change the base (frozen-
- *   base TOCTOU defense). The caller is responsible for validating the value
- *   (RunManager passes a canonical-hex frozen head).
+ * @param {{commitish?: string, mkdirFn?: Function}} [opts] optional exact commit/ref
+ *   to pin the worktree base to. When supplied, `git worktree add` receives the
+ *   commitish so a micro-race on the source HEAD cannot silently change the
+ *   base (frozen-base TOCTOU defense). The caller is responsible for validating
+ *   the value (RunManager passes a canonical-hex frozen head). mkdirFn is a test
+ *   seam for simulating isolation-root mkdir failures (defaults to mkdirSync).
  * @returns {Promise<{path: string, branch: string}>}
  */
 export async function createWorktree(sourceCwd, name, opts = {}) {
@@ -42,27 +178,38 @@ export async function createWorktree(sourceCwd, name, opts = {}) {
   if (!isGitRepo(cwd)) {
     throw new Error(`${cwd} is not a git repository (worktree requires git)`);
   }
-  // 1. Ensure the stable exclude rule under the short exclude lock, then
-  //    release the lock. The rule is NOT rolled back if step 2 fails.
-  await ensureWaoWorktreeExclude(cwd);
-  // 2. git worktree add WITHOUT holding the exclude lock. structured args —
-  //    no shell-built command string.
-  const wtPath = join(cwd, ".wao-worktrees", name);
+  // TD-397：先逐段校验/建立隔离根（.wao-worktrees + 叶子）。拒绝发生在
+  // ensureWaoWorktreeExclude、建分支与 `git worktree add` 之前——不留新分支、
+  // 新登记，也不在仓外留新目录。
+  const leaf = ensureIsolationRoot(cwd, name, { mkdir: opts.mkdirFn });
+  const wtPath = leaf.path;
   const branch = `wao/${name}`;
   const args = ["worktree", "add", wtPath, "-b", branch];
-  if (opts && opts.commitish) {
+  if (opts.commitish) {
     // Pin the worktree to an exact commit/ref. --end-of-options is defense-in-
     // depth against an option-like commit-ish (the threaded frozen head is
     // already validated as canonical hex elsewhere).
     args.push("--end-of-options", opts.commitish);
   }
-  execFileSync("git", args, {
-    cwd,
-    // TD-236：交付 worktree 创建/检出禁用 replace objects（gitChildEnv SSOT）。
-    env: gitChildEnv(),
-    stdio: "pipe",
-    windowsHide: true,
-  });
+  try {
+    // 1. Ensure the stable exclude rule under the short exclude lock, then
+    //    release the lock. The rule is NOT rolled back if step 2 fails.
+    await ensureWaoWorktreeExclude(cwd);
+    // 2. git worktree add WITHOUT holding the exclude lock. structured args —
+    //    no shell-built command string.
+    execFileSync("git", args, {
+      cwd,
+      // TD-236：交付 worktree 创建/检出禁用 replace objects（gitChildEnv SSOT）。
+      env: gitChildEnv(),
+      stdio: "pipe",
+      windowsHide: true,
+    });
+  } catch (error) {
+    // TD-397 复核：git 失败不留本次建的空叶子目录（回收侧会把空壳当待处理目标）。
+    // 只删本次建出的、且仍为空的目录；已有目录/非空目录不碰。
+    if (leaf.created) removeEmptyLeafDir(wtPath);
+    throw error;
+  }
   return { path: wtPath, branch };
 }
 
@@ -806,14 +953,15 @@ export const READ_ONLY_CLONE_PUSHURL = "https://wao.invalid/push-forbidden";
  *
  * @param {string} sourceCwd 源仓库（主工作树或链接工作树）路径
  * @param {string} runId 运行 id（目录名 + 分支名，校验同 createWorktree）
- * @param {{commitish?: string, destPath?: string, branchName?: string}} [opts] 冻结基点
+ * @param {{commitish?: string, destPath?: string, branchName?: string, execFn?: Function}} [opts] 冻结基点
  *   （调用方负责传 canonical hex）；缺省取源仓 HEAD 的提交。解析成完整 SHA 后才建克隆——
  *   解析不了即拒绝。destPath/branchName：会审谱系克隆放在 WAO 自己的目录里（不在源仓
  *   `.wao-worktrees` 下，也就不碰源仓的 `.git/info/exclude`），路径与分支由调用方推导；
  *   不给 = 原行为（`<源仓>/.wao-worktrees/<runId>` + `wao/<runId>` + 写 exclude 规则）。
+ *   execFn 是起 git 的测试缝（缺省 execFileSync）。
  * @returns {Promise<{path: string, branch: string, baseCommit: string, form: "private_clone"}>}
  */
-export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPath, branchName } = {}) {
+export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPath, branchName, execFn = execFileSync } = {}) {
   if (!isValidRunId(runId)) {
     throw new Error(`Invalid worktree name (contains path separators, shell metacharacters, or traversal): ${JSON.stringify(runId)}`);
   }
@@ -821,16 +969,22 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
   if (!isGitRepo(cwd)) {
     throw new Error(`${cwd} is not a git repository (worktree requires git)`);
   }
-  if (destPath === undefined) await ensureWaoWorktreeExclude(cwd);
-  const clonePath = destPath === undefined ? join(cwd, ".wao-worktrees", runId) : resolve(destPath);
+  // TD-397：无 destPath 的原行为落在源仓 `.wao-worktrees` 下——先校验/建立隔离根
+  //（拒绝发生在 exclude 写入与 git clone 之前）。叶子目录等基点解析成功后再建，
+  // 免得基点非法时留下一个空目录。有 destPath 的会审谱系克隆由
+  // ensureConsultCloneRoot 校验，不在本入口重复。
+  const ordinaryPath = destPath === undefined;
+  if (ordinaryPath) ensureIsolationWorktreesRoot(cwd);
+  let clonePath = ordinaryPath ? join(cwd, WORKTREES_DIR, runId) : resolve(destPath);
   const branch = branchName ?? `wao/${runId}`;
   // 失败清理只删本次 clone 成功建出的目录：目标已存在且非空时 git clone 自己
   // 拒绝，这里不删别人的东西。
   let cloned = false;
+  let leafCreated = false;
   try {
     // 1. 基点先解析成完整 SHA（--end-of-options 防选项形 commitish，同
     //    createWorktree 的纵深防御）。
-    const baseCommit = execFileSync("git", [
+    const baseCommit = execFn("git", [
       "rev-parse", "--verify", "--end-of-options", `${commitish || "HEAD"}^{commit}`,
     ], {
       cwd,
@@ -842,9 +996,16 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
     if (!isCanonicalCommitId(baseCommit)) {
       throw new Error(`base commit resolution returned a non-SHA: ${JSON.stringify(baseCommit)}`);
     }
+    if (ordinaryPath) {
+      // TD-397：叶子目录逐段校验/建立，然后才写 exclude、起 git clone。
+      const leaf = ensureIsolationRoot(cwd, runId);
+      clonePath = leaf.path;
+      leafCreated = leaf.created;
+      await ensureWaoWorktreeExclude(cwd);
+    }
     // 2. 共享克隆（不检出；-- 结束选项区，防源/目标路径以 - 开头）。clone 自己
     //    失败时会删掉它建出的目录。
-    execFileSync("git", ["clone", "--shared", "--no-checkout", "--quiet", "--", cwd, clonePath], {
+    execFn("git", ["clone", "--shared", "--no-checkout", "--quiet", "--", cwd, clonePath], {
       cwd,
       env: gitChildEnv(),
       stdio: "pipe",
@@ -853,7 +1014,7 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
     cloned = true;
     // 3. 克隆里建 wao/<runId> 并检出冻结基点（--no-checkout 的克隆此刻没有
     //    工作区文件，本步把基点内容落到盘上）。
-    execFileSync("git", ["checkout", "-q", "-b", branch, baseCommit], {
+    execFn("git", ["checkout", "-q", "-b", branch, baseCommit], {
       cwd: clonePath,
       env: gitChildEnv(),
       stdio: "pipe",
@@ -861,7 +1022,7 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
     });
     // 4. 挡误用 origin 的推送：pushurl 覆盖 push 方向的 url。只挡克隆→源仓
     //    的误用；席位显式写源仓路径挡不住（决定 0102 已知边界）。
-    execFileSync("git", ["config", "remote.origin.pushurl", READ_ONLY_CLONE_PUSHURL], {
+    execFn("git", ["config", "remote.origin.pushurl", READ_ONLY_CLONE_PUSHURL], {
       cwd: clonePath,
       env: gitChildEnv(),
       stdio: "pipe",
@@ -873,6 +1034,10 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
     // 失败（含目标已被别人占用）不删——那不是本次建的。
     if (cloned) {
       try { rmSync(clonePath, { recursive: true, force: true }); } catch { /* 尽力 */ }
+    } else if (leafCreated) {
+      // TD-397 复核：本次建出的空叶子在 git clone 失败后删掉（回收侧不把空壳
+      // 当待处理目标）；已有目录/非空目录不碰。
+      removeEmptyLeafDir(clonePath);
     }
     throw error;
   }

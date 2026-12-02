@@ -58,7 +58,7 @@ import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { gitChildEnv } from "../delivery.js";
-import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
+import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent, ensureRealDirectorySegments } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import { ExclusiveLockTimeoutError, exclusiveLockName, withExclusiveLock } from "./exclusiveLock.js";
 import {
@@ -581,21 +581,17 @@ const isLink = (p) => {
 /**
  * 建克隆前：逐段 lstat 校验 `<runDir>/.consult-lineage` 与其下 `clones`——不在就逐级建（先
  * lstat 再 mkdir，绝不顺着链接建到别处），在就必须是真目录（不是符号链接/联接点）。
+ * 逐段检查与建目录共用 isolation.js 的 ensureRealDirectorySegments（TD-397 同一规则）。
  * @returns {{ok:true, root:string}|{ok:false, reason:"clone_root_link"|"clone_root_unusable"}}
  */
 export function ensureConsultCloneRoot(runDir) {
-  let dir = resolve(runDir);
-  try { mkdirSync(dir, { recursive: true }); } catch { return { ok: false, reason: "clone_root_unusable" }; }
-  for (const seg of [CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR]) {
-    dir = join(dir, seg);
-    if (pathPresent(dir)) {
-      if (!isRealDir(dir)) return { ok: false, reason: "clone_root_link" };
-      continue;
-    }
-    try { mkdirSync(dir); } catch { return { ok: false, reason: "clone_root_unusable" }; }
-    if (!isRealDir(dir)) return { ok: false, reason: "clone_root_link" };
+  const root = resolve(runDir);
+  try { mkdirSync(root, { recursive: true }); } catch { return { ok: false, reason: "clone_root_unusable" }; }
+  const ensured = ensureRealDirectorySegments(root, [CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR]);
+  if (!ensured.ok) {
+    return { ok: false, reason: ensured.reason === "mkdir_failed" ? "clone_root_unusable" : "clone_root_link" };
   }
-  return { ok: true, root: dir };
+  return { ok: true, root: ensured.path };
 }
 
 function originMatches(origin, expectedSource) {

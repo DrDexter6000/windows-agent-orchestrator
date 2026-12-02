@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, projectCorrections, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
 import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from "./projectIdentity.js";
 import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError, listTranscriptsDeep } from "./projectBuckets.js";
-import { createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone, recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths } from "./isolation.js";
+import { createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone, recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths, ISOLATION_ROOT_LINK_CODE } from "./isolation.js";
 import { checkScorecard } from "./scorecard.js";
 import { raiseAlert } from "./alerts.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "./frictionLog.js";
@@ -2173,9 +2173,18 @@ export class RunManager {
           }
         }
       } catch (error) {
+        // TD-397 复核：下面三条拒绝都发生在中心 runId 占用（claimedSelfRun）之后、
+        // 首条持久事实之前。按正常 run.started 路径的同一方式释放占用，否则同一
+        // runId 立即重试会撞上未释放的 .g0（要等 600s 过期才自愈）。
+        const releaseClaimOnRefusal = () => {
+          if (!claimedSelfRun) return;
+          releaseRunIdClaim(dir, finalRunId, { nonce: claimNonceSelf });
+          claimedSelfRun = false; // 已释放：后续不再重复标记
+        };
         if (delivery) {
           // TD-103: delivery mode is fail-closed on worktree creation failure.
           // Do NOT fall back to source checkout — delivery requires an isolated worktree.
+          releaseClaimOnRefusal();
           throw new Error(
             `Delivery mode requires an isolated worktree, but worktree creation failed: ${error.message}`,
           );
@@ -2188,7 +2197,17 @@ export class RunManager {
           // error at the dispatch preflight — run.started / the declaration /
           // the pending transition have NOT been written yet, so this is a
           // zero-side-effect refusal.
+          releaseClaimOnRefusal();
           throw new ReadOnlyWorktreeRequiredError();
+        }
+        if (error?.code === ISOLATION_ROOT_LINK_CODE) {
+          // TD-397: a link/junction at the isolation root is a REFUSAL, not a
+          // worktree failure to degrade from. Falling through would spawn the
+          // worker in the source checkout — the exact thing isolation exists
+          // to prevent. Zero side effects: no run.isolation_failed, no
+          // run.started, no spawn (nothing durable has been written yet).
+          releaseClaimOnRefusal();
+          throw error;
         }
         await transcript.append("run.isolation_failed", { error: error.message });
         // 降级：用原 cwd 继续
