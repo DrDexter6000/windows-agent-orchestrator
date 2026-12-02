@@ -3,11 +3,11 @@
 // TD-83：Lead 阶段声明（stage）读写测试。声明让 Lead 走 pipeline 的进度
 // 对用户/dashboard 可见——强制力是曝光不是拦截。
 //
-// 镜像 waoDeclare.test.js 的 idiom：临时 .wao/ + initWaoDir + addStage + 读回验证。
+// idiom：临时 .wao/ + initWaoDir + addStage + 读回验证。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ test("TD-83: addStage 建正文(STAGE- 前缀 + 结构化 frontmatter) + 更新 
       artifacts: ["docs/01-prd.md"],
       note: "验收标准: 401/403 区分",
     });
-    // 正文存在且用 STAGE- 前缀（与 ADR 的 NNNN- 和 DECL- 区分）
+    // 正文存在且用 STAGE- 前缀（与 ADR 的 NNNN- 区分）
     assert.ok(existsSync(path), "正文文件应被创建");
     const fileName = path.split(/[\\/]/).pop();
     assert.match(fileName, /^STAGE-1-/, "阶段声明文件名用 STAGE-<n>- 前缀");
@@ -45,8 +45,8 @@ test("TD-83: addStage 建正文(STAGE- 前缀 + 结构化 frontmatter) + 更新 
     assert.match(body, /type: stage/, "正文含 type: stage frontmatter");
     assert.match(body, /stage: 1/, "正文含 stage frontmatter");
     assert.match(body, /task: /, "正文含 task frontmatter");
-    // map 索引行用 STAGE 前缀标记（与 ADR/DECL 行视觉区分）
-    // TD-91：STAGE/DECL 索引在 pipeline/map.md（不在 decisions/map.md）
+    // map 索引行用 STAGE 前缀标记（与 ADR 行视觉区分）
+    // TD-91：STAGE 索引在 pipeline/map.md（不在 decisions/map.md）
     const map = await readFile(join(waoDir, "pipeline", "map.md"), "utf8");
     assert.match(map, /^STAGE \| 1 \|/m, "map 含 STAGE 索引行（含阶段号）");
   } finally {
@@ -149,30 +149,52 @@ test("TD-84: 未 init 的空目录上 addStage 自建 pipeline/ 落盘；listSta
   }
 });
 
-test("TD-83/TD-91: STAGE-/DECL- 在 pipeline/，ADR 在 decisions/，三者独立不混", async () => {
+test("TD-83/TD-91: STAGE- 在 pipeline/，ADR 在 decisions/，两者独立不混", async () => {
   const dir = await makeInitWao();
   try {
     const waoDir = getWaoDir(dir);
-    // TD-91：ADR 进 decisions/，STAGE/DECL 进 pipeline/——不再混在一个目录
+    // TD-91：ADR 进 decisions/，STAGE 进 pipeline/——不再混在一个目录
     const { addDecision } = await import("../../src/waoDecisions.js");
-    const { addDeclare } = await import("../../src/waoDeclare.js");
     await addDecision(waoDir, { title: "架构决策", body: "b" });
-    await addDeclare(waoDir, { task: "自做声明", reason: "too-small" });
     await addStage(waoDir, { stage: 1, task: "阶段声明" });
     await addDecision(waoDir, { title: "第二条决策", body: "b2" });
-    // decisions/ 只应有 ADR（NNNN-），不应有 STAGE-/DECL-
+    // decisions/ 只应有 ADR（NNNN-），不应有 STAGE-
     const decisionsFiles = readdirSync(join(waoDir, "decisions")).filter((f) => f.endsWith(".md") && f !== "map.md");
     const adrFiles = decisionsFiles.filter((f) => /^\d{4}-/.test(f));
     assert.equal(adrFiles.length, 2, "decisions/ 有 2 个 ADR");
-    assert.equal(decisionsFiles.filter((f) => /^STAGE-|^DECL-/.test(f)).length, 0,
-      "decisions/ 不应有 STAGE-/DECL-（TD-91 已挪到 pipeline/）");
-    // pipeline/ 应有 STAGE- + DECL-
+    assert.equal(decisionsFiles.filter((f) => /^STAGE-/.test(f)).length, 0,
+      "decisions/ 不应有 STAGE-（TD-91 已挪到 pipeline/）");
+    // pipeline/ 应有 STAGE-
     const pipelineFiles = readdirSync(join(waoDir, "pipeline")).filter((f) => f.endsWith(".md") && f !== "map.md");
-    assert.equal(pipelineFiles.filter((f) => f.startsWith("DECL-")).length, 1, "pipeline/ 有 1 个 DECL");
     assert.equal(pipelineFiles.filter((f) => f.startsWith("STAGE-")).length, 1, "pipeline/ 有 1 个 STAGE");
-    // ADR 编号连续不受 STAGE/DECL 干扰
+    // ADR 编号连续不受 STAGE 干扰
     assert.ok(adrFiles.some((f) => f.startsWith("0001-")), "ADR 0001 存在");
     assert.ok(adrFiles.some((f) => f.startsWith("0002-")), "ADR 0002 存在（编号未被打断）");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// 旧数据仍可存在：已退役的 DECL 正文与索引行可能还留在旧 .wao/pipeline/ 里。
+// 读侧只按 STAGE 前缀取行——旧文件/旧行不影响 stage 列表、汇总与 dashboard 进度。
+test("旧数据兼容: pipeline/ 里的历史 DECL 正文与 DECL 索引行不干扰 STAGE 读面", async () => {
+  const dir = await makeInitWao();
+  try {
+    const waoDir = getWaoDir(dir);
+    await addStage(waoDir, { stage: 2, task: "方案声明" });
+    // 模拟旧资产：历史正文 + 往 map.md 追加旧索引行。
+    const pipelineDir = join(waoDir, "pipeline");
+    await writeFile(join(pipelineDir, "DECL-20260921T004247-旧声明.md"), "legacy", "utf8");
+    const mapPath = join(pipelineDir, "map.md");
+    const map = await readFile(mapPath, "utf8");
+    await writeFile(mapPath, `${map}DECL | 旧声明 | high-constitutional-risk\n`, "utf8");
+
+    const stages = await listStages(waoDir);
+    assert.equal(stages.length, 1, "旧 DECL 索引行不计入 stage 列表");
+    assert.equal(stages[0].stage, 2, "STAGE 行照常解析");
+    const summary = await summarizeStages(waoDir);
+    assert.equal(summary.count, 1, "旧 DECL 正文/索引行不计入阶段数");
+    assert.deepEqual([...summary.declared].sort((a, b) => a - b), [2], "已声明阶段只有 2");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

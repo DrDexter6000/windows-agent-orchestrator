@@ -2,11 +2,11 @@
 //
 // TD-98 阶段 2d：wao command family 从 cli.js 拆出（行为不变，纯搬迁）。
 //
-// 命令族：wao init | decision | handoff | declare | stage | doctor |
+// 命令族：wao init | decision | handoff | stage | doctor |
 //         onboarding | sweep-claude-config | accept | lanes
 //
 // 依赖：
-//   - 外部模块：../waoDir.js、../waoDecisions.js、../waoDeclare.js、
+//   - 外部模块：../waoDir.js、../waoDecisions.js、
 //     ../waoStage.js、../waoHandoff.js、../application/oauthDirSweep.js、
 //     ../application/acceptanceRecord.js
 //   - 共享工具：./shared.js（parseOptions/resolveTargetCwd）
@@ -21,7 +21,6 @@ import { tmpdir } from "node:os";
 
 import { initWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
 import { addDecision, listDecisions, readDecision } from "../waoDecisions.js";
-import { addDeclare, listDeclares, summarizeDeclares, REASON_CODES } from "../waoDeclare.js";
 import { addStage, summarizeStages, STAGE_NUMBERS, PANEL_SKIP_REASONS, PANEL_STAGES } from "../waoStage.js";
 import { writeHandoff, readHandoff } from "../waoHandoff.js";
 import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
@@ -176,37 +175,6 @@ async function waoDecisionCommand(args, config) {
 }
 
 /**
- * wao declare：Lead 自做声明（TD-82）。
- * Lead 自己完成一个本可派发的任务时，用此命令声明理由，让自做行为对用户/dashboard 可见。
- * 强制力 = 曝光（可见），不是拦截。Lead 仍全权可自做。
- * reason 必须是枚举值（REASON_CODES），防"声明"退化成自由文本失去约束力。
- */
-async function waoDeclareCommand(args, config) {
-  const options = parseOptions(args);
-  const cwd = resolveTargetCwd(options);
-  // 决定 0111：本地状态槽位落状态目录（链接工作树里=主工作树）。
-  const waoDir = getWaoStateDir(cwd, { explicit: options.stateDir, configured: config.stateDir });
-
-  if (options.task) {
-    // add：写一条声明。--task 必填，--reason 必填且需在枚举内。
-    if (!options.reason) {
-      throw new Error(`wao declare requires --reason <code>。合法值：[${REASON_CODES.join(", ")}]`);
-    }
-    const path = await addDeclare(waoDir, {
-      task: options.task,
-      reason: options.reason,
-      note: options.note,
-    });
-    console.log(JSON.stringify({ declared: true, path, reason: options.reason }, null, 2));
-    return;
-  }
-  // 无 --task → 默认列出现有声明（裸 "wao declare" = 自省视图）。
-  const summary = await summarizeDeclares(waoDir);
-  const declares = await listDeclares(waoDir);
-  console.log(JSON.stringify({ ...summary, declares }, null, 2));
-}
-
-/**
  * wao stage：Lead 阶段声明（TD-83）。
  * Lead 走完 pipeline 的一个阶段时，用此命令声明产物，让 pipeline 进度对用户/dashboard 可见。
  * 强制力 = 曝光（可见），不是拦截。Lead 仍全权可跳过任意阶段，但跳过会在 dashboard 留缺口。
@@ -305,7 +273,7 @@ async function waoStageCommand(args, config) {
   const summary = await summarizeStages(waoDir);
   const progress = STAGE_NUMBERS.map((n) => `[${n}]${summary.declared.has(n) ? "✓" : "—"}`).join(" ");
   // 注意：declared 是 Set，JSON.stringify(Set) → {}。转数组输出，便于人读 + pipeline 解析。
-  // R9：panel 分布（席位记录数 + skip 理由分布，仿 declare byReason）为加性字段。
+  // R9：panel 分布（席位记录数 + skip 理由分布）为加性字段。
   console.log(JSON.stringify({
     declared: [...summary.declared].sort((a, b) => a - b),
     count: summary.count,
@@ -455,7 +423,7 @@ async function waoSweepClaudeConfigCommand(args) {
 // 正式子命令与下方 dispatch 同步；ask 等退役墓碑不进入本集合。
 // 0064：+lanes（车道画像只读查询面）。
 export const WAO_SUBCOMMANDS = [
-  "init", "decision", "handoff", "declare", "stage", "doctor", "onboarding",
+  "init", "decision", "handoff", "stage", "doctor", "onboarding",
   "sweep-claude-config", "accept", "lanes",
 ];
 
@@ -471,10 +439,6 @@ export async function waoCommand(args, config) {
   }
   if (sub === "handoff") {
     await waoHandoffCommand(tail, config);
-    return;
-  }
-  if (sub === "declare") {
-    await waoDeclareCommand(tail, config);
     return;
   }
   if (sub === "stage") {

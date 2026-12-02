@@ -325,15 +325,15 @@ test("M8-2: 空目录（无 run）不崩，返回空结构", () => {
   assert.equal(dash.summary.flagged, 0);
 });
 
-test("TD-82: buildDashboard 第二参数 selfDeclared 注入 summary（曝光 Lead 自做）", () => {
-  // 不传 selfDeclared → 默认 count:0（不阻塞现有 dashboard 调用方）
+test("TD-83: buildDashboard 第二参数 stageProgress 注入 summary（pipeline 进度曝光）", () => {
+  // 不传 stageProgress → 默认空（不阻塞现有 dashboard 调用方）
   const dash1 = buildDashboard([]);
-  assert.deepEqual(dash1.summary.selfDeclared, { count: 0, byReason: {} },
-    "不传 selfDeclared 时默认 count:0");
-  // 传 selfDeclared → 注入 summary
-  const dash2 = buildDashboard([], { count: 3, byReason: { "too-small": 2, "too-coupled": 1 } });
-  assert.equal(dash2.summary.selfDeclared.count, 3, "selfDeclared.count 注入");
-  assert.equal(dash2.summary.selfDeclared.byReason["too-small"], 2, "byReason 注入");
+  assert.deepEqual(dash1.summary.stageProgress, { declared: [], count: 0 },
+    "不传 stageProgress 时默认空");
+  // 传 stageProgress → 注入 summary
+  const dash2 = buildDashboard([], { declared: [1, 3], count: 2 });
+  assert.deepEqual(dash2.summary.stageProgress, { declared: [1, 3], count: 2 },
+    "stageProgress 注入");
 });
 
 test("M8-2: runsDashboardCommand 渲染 text 输出（含 header + rows + summary，异常标 ⚠）", async () => {
@@ -351,7 +351,7 @@ test("M8-2: runsDashboardCommand 渲染 text 输出（含 header + rows + summar
       JSON.stringify({ type: "scorecard.warn", detail: "no evidence", ts: "2026-06-26T10:05:00.000Z" }) + "\n");
 
     const out = await captureLog(async () => {
-      // R23-D 隔离：dashboard 的 selfDeclared/stageProgress 潜伏读
+      // R23-D 隔离：dashboard 的 stageProgress 潜伏读
       // resolveTargetCwd() 回退 process.cwd() → 主仓 .wao/pipeline/；
       // 显式 --cwd 钉进 temp 目录（.wao 未 init → 静默 count:0）。
       await runsDashboardCommand(["--run-dir", dir, "--cwd", dir], { runDir: dir });
@@ -400,7 +400,7 @@ test("WF-9: runsDashboardCommand 长 runId 不得撑乱列对齐", async () => {
       JSON.stringify({ type: "run.state_change", to: "running", ts: "2026-06-26T10:01:00.000Z" }) + "\n");
 
     const out = await captureLog(async () => {
-      // R23-D 隔离：dashboard 的 selfDeclared/stageProgress 潜伏读
+      // R23-D 隔离：dashboard 的 stageProgress 潜伏读
       // resolveTargetCwd() 回退 process.cwd() → 主仓 .wao/pipeline/；
       // 显式 --cwd 钉进 temp 目录（.wao 未 init → 静默 count:0）。
       await runsDashboardCommand(["--run-dir", dir, "--cwd", dir], { runDir: dir });
@@ -427,7 +427,7 @@ test("M8-2: runsDashboardCommand 空目录输出 'No runs found.'（不崩）", 
   const dir = mkdtempSync(join(tmpdir(), "wao-dash-empty-"));
   try {
     const out = await captureLog(async () => {
-      // R23-D 隔离：dashboard 的 selfDeclared/stageProgress 潜伏读
+      // R23-D 隔离：dashboard 的 stageProgress 潜伏读
       // resolveTargetCwd() 回退 process.cwd() → 主仓 .wao/pipeline/；
       // 显式 --cwd 钉进 temp 目录（.wao 未 init → 静默 count:0）。
       await runsDashboardCommand(["--run-dir", dir, "--cwd", dir], { runDir: dir });

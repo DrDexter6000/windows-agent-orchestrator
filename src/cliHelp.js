@@ -87,7 +87,6 @@ Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor
   wao decision add --title T [--body B | --body-file F] [--context C] [--cwd DIR]
   wao decision list [--format json] [--cwd DIR]
   wao decision show <id> [--cwd DIR]
-  wao declare --task T --reason <code> [--note N] [--cwd DIR]  # Lead 自做声明（reason 为闭集码）；裸 wao declare 列出现有声明
   wao stage <n> --task T [--artifacts a,b] [--note N] [--panel-seats id[,id] [--reviewed-run <runId>[,<runId>]] | --panel-skip-reason <code>] [--registry FILE] [--run-dir DIR] [--cwd DIR]  # 阶段声明（n: 1=spec 2=plan 3=派发 4=验收 5=汇总 6=总结；panel 字段只在 2/4 登记）；裸 wao stage 列出进度与缺口
   wao handoff write --from R --to R --summary S [--artifacts a,b] [--cwd DIR]
   wao handoff read <role> [--format json] [--cwd DIR]   # 最新一份写给该角色的 handoff
@@ -101,7 +100,7 @@ Notes:
   - 完整用法与场景说明见使用手册（wao manual 列各页；wao manual <页> <节> 按节读；没有全局 wao 时在安装根 npm run cli -- manual）。
   - run 的逐 flag 说明：run --help（--help 必须紧跟 run 之后）。
   - runId 内嵌时间戳为 UTC；本地时间需自行换算。
-  - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/declare/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树——决定 0111；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\\wao\\dashboard，测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。
+  - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树——决定 0111；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\\wao\\dashboard，测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。
 `;
 
 // A-1（friction 2026-08-15 #1）：run <agentId> 的 agentId 位置误填顶层命令名时

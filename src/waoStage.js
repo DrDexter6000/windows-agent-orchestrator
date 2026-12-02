@@ -1,5 +1,5 @@
 /**
- * .wao/decisions/ 下的 Lead 阶段声明（stage）读写。
+ * .wao/pipeline/ 下的 Lead 阶段声明（stage）读写。
  *
  * 背景（TD-83）：dogfood 反复观察到 Lead 倾向"敷衍"——只派一次 worker（通常是
  * researcher）然后自己把剩下全干完，跳过 spec/plan/汇总/总结等编排产物。根因是
@@ -9,14 +9,10 @@
  * Lead 仍全权可跳过任意阶段，但每走完一个阶段必须 `wao stage <n>` 声明，让 pipeline
  * 进度对用户/dashboard 可见。跳过阶段会在 dashboard 留缺口（[1]spec — 而非 ✓）。
  *
- * 与 declare 的关系：declare 管"派工 vs 自做"，stage 管"走了 pipeline 哪几步"。
- * 两者正交——stage 声明的产物本身就是 Lead 的编排工作（spec/plan/summary），
- * 属合法自做，不需要 declare；stage 不替代 declare 管 leaf 活的自做。
- *
  * 产物正文不进 .wao/（违反 SSOT：spec 是契约要进版本控制，.wao/ 在 gitignore）。
  * stage 声明只存元数据 + artifacts 路径指针，指向 docs/ 或 runs/<runId>.jsonl。
  * 声明存进 .wao/pipeline/ 槽位（TD-91：与 decisions/ 的 ADR 分离——STAGE 是运行时声明，
- * decisions 是冻结决策）。用 STAGE- 前缀与 DECL- 区分。
+ * decisions 是冻结决策）。用 STAGE- 前缀与 ADR 的 NNNN- 区分。
  *
  * STAGE_NUMBERS 是阶段编号的权威枚举（SSOT），SKILL.md 和 docs-consistency 守卫指向它。
  * 改这个数组 = 同步改 SKILL 文档 + 守卫测试。
@@ -47,7 +43,7 @@ export const STAGE_DESC = {
   6: "自审自检 + 总结报告",
 };
 
-/** STAGE- 文件名前缀（与 ADR 的 NNNN- 和 DECL- 区分）。 */
+/** STAGE- 文件名前缀（与 ADR 的 NNNN- 区分）。 */
 const STAGE_PREFIX = "STAGE-";
 
 /**
@@ -151,7 +147,7 @@ export async function addStage(waoDir, { stage, task, artifacts, note, panel }) 
   ].filter((l) => l !== "").join("\n");
   await writeFile(filePath, (content.endsWith("\n") ? content : content + "\n"), "utf8");
 
-  // map 索引行（pipeline/map.md，与 ADR/DECL 索引行视觉区分：STAGE 前缀 + 阶段号）。
+  // map 索引行（pipeline/map.md，与 ADR 索引行视觉区分：STAGE 前缀 + 阶段号）。
   // panel 摘要为加性第 5 列；无 panel 的旧行照常 4 列解析（向后兼容）。
   const artifactsSummary = artifactList.length > 0 ? artifactList[0].slice(0, 40) : "(无产物)";
   const panelSummary = panel?.seats
@@ -260,7 +256,7 @@ export async function listStages(waoDir) {
 /**
  * 统计阶段声明（供 dashboard 聚合——让 pipeline 进度可见）。
  * 返回每个阶段是否已声明 + 已声明阶段数 + panel 分布（R9：席位记录数与
- * skip 理由分布，仿 declare 的 byReason）。
+ * skip 理由分布）。
  * @returns {Promise<{declared: Set<number>, stages: Array<object>, count: number,
  *   panel: {records: number, seatsRecords: number, bySkipReason: Object<string, number>}}>}
  */

@@ -9,8 +9,7 @@
 //   - 外部模块：../transcript.js（readTranscript/findState）、../metrics.js
 //     （aggregateRunUsages/aggregateSummary/formatDuration）、../diagnosis.js
 //     （diagnoseFailure）、../waoDir.js
-//     （getWaoStateDir）、../waoDeclare.js（summarizeDeclares）、../waoStage.js
-//     （summarizeStages）
+//     （getWaoStateDir）、../waoStage.js（summarizeStages）
 //   - 共享 service：../application/runWait.js（runs wait 的等待服务；MCP
 //     run_await_result 复用其活性投影）、../application/runSemanticsNotes.js（semanticNotes 同一 selector）
 //   - 共享工具：./shared.js（parseOptions/resolveTargetCwd，纯函数）
@@ -104,7 +103,6 @@ import {
 } from "../application/runVerifyCommit.js";
 import { createHash } from "node:crypto";
 import { getWaoStateDir } from "../waoDir.js";
-import { summarizeDeclares } from "../waoDeclare.js";
 import { summarizeStages } from "../waoStage.js";
 // R23-F/B Round B (TD-130): `runs gate` 出口——同机验证串行化闸的只读查询与
 // 人工破锁。commands → core 下向边（与 runs delivery → runDeliveryReverify 同向）。
@@ -1943,7 +1941,7 @@ async function loadRunOnlyFiles(runDir) {
  *   - failed / timed_out
  *   - completed 但 scorecard.warn 无证据（与 M8-1 默认 warn 联动）
  */
-export function buildDashboard(runs, selfDeclared = null, stageProgress = null) {
+export function buildDashboard(runs, stageProgress = null) {
   const rows = runs.map(({ runId, events }) => {
     const agentId = events[0]?.agentId ?? "(unknown)";
     // R20 (TD-128 M3)：dashboard 行的 state/tokens/cost/evidence 读取经
@@ -1999,10 +1997,6 @@ export function buildDashboard(runs, selfDeclared = null, stageProgress = null) 
       totalCost,
       running,
       flagged,
-      // TD-82：Lead 自做声明（曝光机制——让"没派工"对用户可见）。
-      // selfDeclared 来自 .wao/pipeline/ 的 DECL- 文件（runsDashboardCommand 注入），
-      // 不是 run events——WAO 看不见 Lead 的非 WAO 工具调用，只能靠 Lead 主动声明。
-      selfDeclared: selfDeclared ?? { count: 0, byReason: {} },
       // TD-83：Lead 阶段声明（pipeline 进度曝光——让"跳过 spec/plan/汇总/总结"对用户可见）。
       // stageProgress 来自 .wao/pipeline/ 的 STAGE- 文件（runsDashboardCommand 注入）。
       // declared 是已声明阶段号的 Set，count 是已声明阶段数。
@@ -2871,16 +2865,12 @@ export async function runsDashboardCommand(args, config) {
         .slice(0, latestN)
         .map((x) => x.r);
     }
-    // TD-82：读 .wao/pipeline/ 下的 Lead 自做声明，注入 dashboard（曝光机制）。
+    // TD-83：读 .wao/pipeline/ 下的阶段声明，注入 dashboard（pipeline 进度曝光）。
     // .wao/ 未 init 时静默跳过（count:0），不阻塞 dashboard。
     // 决定 0111：pipeline/ 是状态槽位——经 getWaoStateDir 读（链接工作树里=主工作树）。
-    let selfDeclared = null;
     let stageProgress = null;
     const cwd = resolveTargetCwd(options);
     const waoDir = getWaoStateDir(cwd, { explicit: options.stateDir, configured: config.stateDir });
-    try {
-      selfDeclared = await summarizeDeclares(waoDir);
-    } catch { /* .wao/ 未 init，无声明——dashboard 照常显示 */ }
     try {
       const stageSummary = await summarizeStages(waoDir);
       stageProgress = {
@@ -2888,7 +2878,7 @@ export async function runsDashboardCommand(args, config) {
         count: stageSummary.count,
       };
     } catch { /* .wao/ 未 init——pipeline 进度留空 */ }
-    const dash = buildDashboard(runs, selfDeclared, stageProgress);
+    const dash = buildDashboard(runs, stageProgress);
     if (asJson) {
       console.log(JSON.stringify(dash, null, 2));
       return;
@@ -2924,10 +2914,7 @@ export async function runsDashboardCommand(args, config) {
       console.log(`${row.runId.padEnd(widths.runId)} ${row.agentId.padEnd(widths.agentId)} ${row.state.padEnd(widths.state)} ${row.tokens.padEnd(widths.tokens)} ${row.cost.padEnd(widths.cost)} ${row.evidence.padEnd(widths.evidence)} ${row.age}${row.flag}`);
     }
     const s = dash.summary;
-    console.log(`[summary] total=${s.total} running=${s.running} flagged=${s.flagged} cost=$${s.totalCost.toFixed(4)}` +
-      (s.selfDeclared.count > 0
-        ? ` | Lead自做=${s.selfDeclared.count} 理由分布=${JSON.stringify(s.selfDeclared.byReason)}`
-        : ""));
+    console.log(`[summary] total=${s.total} running=${s.running} flagged=${s.flagged} cost=$${s.totalCost.toFixed(4)}`);
     // TD-83：pipeline 阶段进度行——让"跳过 spec/plan/汇总/总结"对用户可见（曝光机制）。
     if (s.stageProgress.count > 0 || s.stageProgress.declared.length === 0) {
       const stageNames = ["", "spec", "plan", "派发", "验收", "汇总", "总结"];

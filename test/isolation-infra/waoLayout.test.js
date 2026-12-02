@@ -30,7 +30,7 @@ export function assertWaoTopLevelClean(waoDir) {
 /**
  * 守卫2（导出供复用）：decisions/map.md 每行索引对应实际存在的正文文件，
  * 且每个正文文件都在 map 里有索引。双向一致。
- * TD-91：STAGE/DECL 已挪到 pipeline/，decisions 只查 ADR（NNNN-）。
+ * TD-91：STAGE 已挪到 pipeline/，decisions 只查 ADR（NNNN-）。
  */
 export async function assertDecisionsMapConsistency(waoDir) {
   const decisionsDir = join(waoDir, "decisions");
@@ -52,20 +52,19 @@ export async function assertDecisionsMapConsistency(waoDir) {
   for (const id of mapIds) {
     assert.ok(fileIds.has(id), `decisions map 索引 ${id} 但正文文件不存在（悬空索引）`);
   }
-  // TD-91：decisions/ 不应再有 STAGE-/DECL-（已挪到 pipeline/）。
-  // 如果 decisions/ 出现 STAGE-/DECL-，说明旧代码路径或旧声明残留——抓出来。
-  const strayRuntime = files.filter((f) => /^STAGE-|^DECL-/.test(f));
-  // 注意：files 已过滤为 NNNN- 格式，strayRuntime 理论恒空。但若有人手写也抓不到——
-  // 这里额外扫全部 decisions 目录内容确保无 STAGE-/DECL- 残留。
+  // TD-91：decisions/ 不应再有 STAGE-（已挪到 pipeline/）。
+  // files 已过滤为 NNNN- 格式，因此额外扫全部 decisions 目录内容确保无 STAGE- 残留。
   const allDecisionsFiles = readdirSync(decisionsDir);
-  const strayInDir = allDecisionsFiles.filter((f) => /^STAGE-|^DECL-/.test(f));
+  const strayInDir = allDecisionsFiles.filter((f) => /^STAGE-/.test(f));
   assert.equal(strayInDir.length, 0,
-    `decisions/ 不应有 STAGE-/DECL-（TD-91 已挪到 pipeline/），发现：${strayInDir.join(", ")}`);
+    `decisions/ 不应有 STAGE-（TD-91 已挪到 pipeline/），发现：${strayInDir.join(", ")}`);
 
-  // TD-83/TD-91：pipeline/ 的 STAGE-/DECL- 正文与 pipeline/map.md 索引计数一致。
-  // 防 agent 绕过 wao stage/declare 命令直接写文件（写正文没更新 map）。
+  // TD-83/TD-91：pipeline/ 的 STAGE- 正文与 pipeline/map.md 索引计数一致。
+  // 防 agent 绕过 wao stage 命令直接写文件（写正文没更新 map）。
   // TD-107：pipeline/ 是运行时槽位（由 wao stage 命令创建），在干净 worktree 里可能
   // 不存在——此时 0 正文与空 map 计数一致（vacuously consistent），不应 ENOENT 崩。
+  // 旧运行时声明（DECL 正文/索引行）不在新代码产生，读时也不参与本守卫：
+  // 只统计 STAGE- 前缀，历史资产留着不算脱节。
   const pipelineDir = join(waoDir, "pipeline");
   const pipelineExists = existsSync(pipelineDir);
   const pipelineMapPath = join(pipelineDir, "map.md");
@@ -75,10 +74,6 @@ export async function assertDecisionsMapConsistency(waoDir) {
   const stageMapLines = pipelineMap.split("\n").filter((l) => /^STAGE\s*\|/.test(l));
   assert.equal(stageFiles.length, stageMapLines.length,
     `pipeline STAGE- 正文 ${stageFiles.length} 个但 map 索引 ${stageMapLines.length} 行（脱节）`);
-  const declFiles = (pipelineExists ? readdirSync(pipelineDir) : []).filter((f) => /^DECL-.*\.md$/.test(f));
-  const declMapLines = pipelineMap.split("\n").filter((l) => /^DECL\s*\|/.test(l));
-  assert.equal(declFiles.length, declMapLines.length,
-    `pipeline DECL- 正文 ${declFiles.length} 个但 map 索引 ${declMapLines.length} 行（脱节）`);
 }
 
 test("S3-5 守卫1: tmpdir 合法 .wao/ → assertWaoTopLevelClean 通过", async () => {

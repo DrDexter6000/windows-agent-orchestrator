@@ -21,8 +21,8 @@ import { join, resolve } from "node:path";
 import { mainWorktreeRoot, productionProjectIo } from "./projectIdentity.js";
 
 // 锁死的 6 个顶层槽位。新增槽位是架构变更，需同步改 waoLayout.test.js 守卫。
-// TD-91：pipeline/ 槽位——STAGE-/DECL- 运行时声明专用，与 decisions/（ADR 冻结决策）分离。
-// 原先 STAGE/DECL 写进 decisions/（被 git 跟踪），实验声明和真实 ADR 混在一起污染版本库。
+// TD-91：pipeline/ 槽位——STAGE- 运行时声明专用，与 decisions/（ADR 冻结决策）分离。
+// 原先 STAGE 写进 decisions/（被 git 跟踪），实验声明和真实 ADR 混在一起污染版本库。
 // 0045 §4.2：migration=台账迁移证据包槽（.wao/migration/0045-ledger/，证据文件入库）。
 export const WAO_TOP_LEVEL_SLOTS = ["project.md", "decisions", "pipeline", "handoff", "runs", "migration"];
 
@@ -189,12 +189,12 @@ const MAP_HEADER = {
 
 <!-- 索引：ADR 冻结决策（NNNN-*.md）。一行一条，不放正文。随代码版本化。 -->
 <!-- 格式：<编号> | <标题> | <一句话> -->
-<!-- TD-91：STAGE/DECL 运行时声明已挪到 pipeline/，本目录只留 ADR。 -->
+<!-- TD-91：STAGE 运行时声明已挪到 pipeline/，本目录只留 ADR。 -->
 `,
   pipeline: `# Pipeline Map
 
-<!-- 索引：STAGE/DECL 运行时声明。一行一条，不放正文。gitignore（每轮临时）。 -->
-<!-- 格式：STAGE | <n> | <task> | <artifact> [| panel=seats:<ids> 或 panel=skip:<code>]  或  DECL | <task> | <reason> -->
+<!-- 索引：STAGE 运行时声明。一行一条，不放正文。gitignore（每轮临时）。 -->
+<!-- 格式：STAGE | <n> | <task> | <artifact> [| panel=seats:<ids> 或 panel=skip:<code>] -->
 <!-- panel 第 5 列（决策 0023，R9 加性）：三席会审席位/跳过理由摘要；无 panel 的旧行 4 列照常解析。 -->
 `,
   handoff: `# Handoff Map

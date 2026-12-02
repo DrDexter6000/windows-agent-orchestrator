@@ -195,7 +195,6 @@ const CORE_TOP = Object.freeze(new Set([
   // application 服务与 scripts/canonical-test.mjs 均为下向 import。
   "src/verificationGate.js",
   "src/waoDecisions.js",
-  "src/waoDeclare.js",
   "src/waoDir.js",
   "src/waoHandoff.js",
   "src/waoStage.js",

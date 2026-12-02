@@ -3,7 +3,7 @@
 // 决定 0111：链接工作树的 .wao 本地状态落到主工作树（decisions/ 留在工作树）。
 // 真实 git 冒烟（os.tmpdir() 下 mkdtemp 建仓、`git worktree add` 出链接工作树，
 // 同 projectIdentityLinkedWorktreeGit.test.js 的夹具纪律）：
-//   - 不带 --state-dir、只有配置默认值：consult 组记录目录、wao stage/declare/
+//   - 不带 --state-dir、只有配置默认值：consult 组记录目录、wao stage/
 //     handoff 落主工作树 .wao/；wao decision add 落工作树 .wao/decisions/；
 //     runs dashboard 读主工作树 pipeline/。
 //   - 显式 --state-dir .wao 留在工作树。
@@ -107,7 +107,7 @@ test("0111 CLI: 只有配置默认值——consult 组记录目录接到主工�
   }
 });
 
-test("0111 CLI: wao stage/declare/handoff 落主工作树 .wao/；wao decision add 落工作树 .wao/decisions/", async () => {
+test("0111 CLI: wao stage/handoff 落主工作树 .wao/；wao decision add 落工作树 .wao/decisions/", async () => {
   const root = mkdtempSync(join(tmpdir(), "wao-0111w-"));
   try {
     const { main, wt } = makeRepoWithWorktree(root);
@@ -121,10 +121,6 @@ test("0111 CLI: wao stage/declare/handoff 落主工作树 .wao/；wao decision a
     assert.ok(readdirSync(join(main, ".wao", "pipeline")).some((f) => f.startsWith("STAGE-1-")),
       "STAGE 落主工作树 pipeline/");
     assert.ok(!existsSync(join(wt, ".wao", "pipeline")), "链接工作树不建 pipeline/");
-
-    await captureLog(() => waoCommand(["declare", "--task", "小事", "--reason", "too-small", "--cwd", wt], config));
-    assert.ok(readdirSync(join(main, ".wao", "pipeline")).some((f) => f.startsWith("DECL-")),
-      "DECL 落主工作树 pipeline/");
 
     await captureLog(() => waoCommand(["handoff", "write", "--from", "a", "--to", "b", "--summary", "s", "--cwd", wt], config));
     assert.ok(readdirSync(join(main, ".wao", "handoff")).length > 1, "交接卡落主工作树 handoff/");

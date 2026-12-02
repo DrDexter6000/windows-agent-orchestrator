@@ -93,7 +93,6 @@
       "isolation-infra/stateChangeReasons.test.js",
       "isolation-infra/staticRunsGuard.test.js",
       "isolation-infra/waoDecisions.test.js",
-      "isolation-infra/waoDeclare.test.js",
       "isolation-infra/waoDir.test.js",
       "isolation-infra/waoHandoff.test.js",
       "isolation-infra/waoLayout.test.js",

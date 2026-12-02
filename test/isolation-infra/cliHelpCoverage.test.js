@@ -265,7 +265,7 @@ const FLAG_MODULE_COMMANDS = {
   "src/commands/worktree.js": ["worktree list", "worktree remove", "worktree reclaim"],
   "src/commands/wao.js": [
     "wao init", "wao decision add", "wao decision list", "wao decision show",
-    "wao declare", "wao stage", "wao handoff write", "wao handoff read",
+    "wao stage", "wao handoff write", "wao handoff read",
     "wao doctor", "wao onboarding", "wao accept", "wao sweep-claude-config", "wao lanes",
   ],
 };

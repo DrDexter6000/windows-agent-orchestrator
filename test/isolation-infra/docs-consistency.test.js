@@ -775,14 +775,6 @@ test("SKILL.md scorecard 示例必须推荐 --scorecard-rules-file，避免 Powe
     "SKILL.md 不得继续推荐失效的 PowerShell inline JSON 转义示例");
 });
 
-test("TD-82: SKILL.md 不复制 wao declare 理由码，改由裸命令查询", async () => {
-  const skill = read("SKILL.md");
-  assert.ok(/bare `wao stage` or `wao declare`/.test(skill), "SKILL.md 未说明裸命令查询枚举");
-  const { REASON_CODES } = await import("../../src/waoDeclare.js");
-  assert.ok(REASON_CODES.length > 0, "waoDeclare.js 必须保有理由码 SSOT");
-  assert.ok(REASON_CODES.every((code) => !skill.includes(`\`${code}\``)), "SKILL.md 不应复制理由码枚举");
-});
-
 test("TD-83: SKILL.md 不复制 pipeline 阶段号，改由裸命令查询", () => {
   // 代码值钉（STAGE_NUMBERS deepEqual）已迁 test/isolation-infra/waoStage.test.js
   // （TD-168 清扫：代码值钉归代码测试文件）；此处保留 SKILL 文面钉。
@@ -808,7 +800,7 @@ test("Prompt surfaces 保持薄入口与 Lead/worker 边界", () => {
   assert.ok(!/每个任务走这 6 步|每个任务都走/.test(skill), "Lead SKILL 不应强迫所有任务走六阶段");
   for (const role of ["researcher", "coder", "tester", "auditor"]) {
     const prompt = read(`config/roles/${role}.md`);
-    assert.ok(!/roadmap|wao stage|wao declare/i.test(prompt), `${role} 不应收到 Lead roadmap/pipeline 规则`);
+    assert.ok(!/roadmap|wao stage/i.test(prompt), `${role} 不应收到 Lead roadmap/pipeline 规则`);
   }
 });
 

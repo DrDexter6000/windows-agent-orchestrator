@@ -509,7 +509,6 @@ test("help: 列出所有 main() 真实路由的命令族（防 help 与代码漂
   // wao 族（整族曾缺席）
   assert.match(out, /wao init/, "help 必须列出 wao init");
   assert.match(out, /wao decision/, "help 必须列出 wao decision");
-  assert.match(out, /wao declare/, "help 必须列出 wao declare（TD-82 自做声明）");
   assert.match(out, /wao stage/, "help 必须列出 wao stage（TD-83 阶段声明）");
   assert.doesNotMatch(out, /^  spawn /m, "已退役的 spawn 不得继续出现在 help");
   assert.doesNotMatch(out, /^  wao ask /m, "已退役的 wao ask 不得继续出现在 help");
@@ -530,49 +529,6 @@ test("help: 列出所有 main() 真实路由的命令族（防 help 与代码漂
   assert.match(out, /wao handoff read <role> \[--format json\]/, "help 必须标注 wao handoff read --format json（TD-86）");
   // TD-112（D2 A4）：collect --final（最终 assistant 文本一屏出口）入 help。
   assert.match(out, /collect <runId> [^\n]*--final/, "help 必须列出 collect --final（TD-112）");
-});
-
-test("TD-82: wao declare 写入声明 + wao declare（裸）列出汇总（端到端）", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-declare-e2e-"));
-  try {
-    // 先 init .wao/（declare 依赖 decisions/ 槽位）
-    spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
-    // 写一条声明
-    const r = spawnSync(process.execPath, [
-      "src/cli.js", "wao", "declare",
-      "--task", "改了 help 文本",
-      "--reason", "too-small",
-      "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
-    assert.equal(r.status, 0, `declare 应成功，stderr=${r.stderr}`);
-    assert.match(r.stdout, /"declared": true/, "输出 declared:true");
-    assert.match(r.stdout, /"reason": "too-small"/, "输出 reason");
-    // 裸 wao declare 列出汇总
-    const r2 = spawnSync(process.execPath, ["src/cli.js", "wao", "declare", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
-    assert.match(r2.stdout, /"count": 1/, "汇总 count:1");
-    assert.match(r2.stdout, /"too-small": 1/, "byReason 含 too-small:1");
-  } finally {
-    rmrfRetry(dir);
-  }
-});
-
-test("TD-82: wao declare 非法 reason fail-fast（枚举约束）", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-declare-bad-"));
-  try {
-    spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
-    const r = spawnSync(process.execPath, [
-      "src/cli.js", "wao", "declare",
-      "--task", "x", "--reason", "因为我想",
-      "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
-    assert.notEqual(r.status, 0, "非法 reason 必须 fail-fast");
-    assert.match(r.stderr, /reason 必须是枚举值/, "stderr 解释合法枚举值");
-  } finally {
-    rmrfRetry(dir);
-  }
 });
 
 test("TD-83: wao stage 写入声明 + wao stage（裸）列出 pipeline 缺口（端到端）", () => {
@@ -794,11 +750,14 @@ test("R9 兼容: 无 panel 第 5 列的旧 STAGE 索引行照常解析（July pi
   const { dir } = makePanelFixture("wao-stage-panel-compat-");
   try {
     // 手工构造新旧两种行并存（主仓 .wao/pipeline/map.md 的 July pilot 旧行在
-    // worktree 内不存在——这里用临时目录构造等价形状）。
+    // worktree 内不存在——这里用临时目录构造等价形状）。另带一行更早的 DECL
+    // 运行时索引（该声明形态已退役、不再产生，历史行仍可能留在旧 map 里）：
+    // STAGE 解析按前缀取行，旧 DECL 行必须被照常忽略、不报错。
     const mapPath = join(dir, ".wao", "pipeline", "map.md");
     writeFileSync(mapPath, [
       "# Pipeline Map",
       "",
+      "DECL | 旧运行时声明 | too-small",
       "STAGE | 1 | 旧形状四列：无 panel | docs/01-prd.md",
       `STAGE | 2 | 新形状：有 panel | docs/plan.md | panel=seats:coder_hq+auditor`,
       "",
@@ -807,7 +766,7 @@ test("R9 兼容: 无 panel 第 5 列的旧 STAGE 索引行照常解析（July pi
       { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
     assert.equal(bare.status, 0, `旧行混合必须照常解析，stderr=${bare.stderr}`);
     const summary = JSON.parse(bare.stdout);
-    assert.equal(summary.count, 2);
+    assert.equal(summary.count, 2, "旧 DECL 索引行不计入 STAGE 声明数");
     const old = summary.stages.find((s) => s.stage === 1);
     assert.equal(old.panel, null, "旧行（无第 5 列）panel 解析为 null");
     assert.equal(old.artifact, "docs/01-prd.md", "旧行既有列不受影响");
@@ -1028,16 +987,16 @@ function runCliCapture(cmd) {
 }
 
 test("bare wao-namespace subcommand at top level executes as `wao <sub>` (exit 0)", () => {
-  // 裸 declare 指向一个空的临时目录：没有 .wao/pipeline 时固定输出零声明，
+  // 裸 stage 指向一个空的临时目录：没有 .wao/pipeline 时固定输出零阶段声明，
   // 只读、无副作用，结果不随运行它的检出变化。
   const dir = mkdtempSync(join(tmpdir(), "wao-bare-sub-"));
   try {
     const cwdArg = `--cwd "${dir}"`;
-    const bare = runCliCapture(`declare ${cwdArg}`);
+    const bare = runCliCapture(`stage ${cwdArg}`);
     assert.equal(bare.status, 0, `裸顶层子命令必须执行成功而非报 Unknown（stderr: ${bare.stderr}）`);
-    const namespaced = runCliCapture(`wao declare ${cwdArg}`);
+    const namespaced = runCliCapture(`wao stage ${cwdArg}`);
     assert.equal(namespaced.status, 0, `wao <sub> 两段式照旧可用（stderr: ${namespaced.stderr}）`);
-    assert.equal(JSON.parse(bare.stdout).count, 0, "空目录没有声明");
+    assert.equal(JSON.parse(bare.stdout).count, 0, "空目录没有阶段声明");
     assert.deepEqual(JSON.parse(bare.stdout), JSON.parse(namespaced.stdout), "两种写法输出相同");
   } finally {
     rmrfRetry(dir);
