@@ -219,3 +219,8 @@
 | TD-280 | zcode / kimi-web 的严格评分演练以 failed 收尾，认证演练没有重跑 | 第 184 批核对：报不出退出码的后端把 commandsPassed 记不适用、只降 conditional（run-reliability.mjs:264-281）；12-02 v0.14.0 逐车道重跑，zcode、kimi 记 conditional |
 | TD-334 | 复用运行的 native 会话 id 只在正常收口时写下，停止的 codex 子运行续不了（no_provider_session） | 第 165 批（决定 0142 §5）运行中途拿到 native id 即写 run.provider_session_bound，停止路径随之覆盖；B165-BIND-1 钉住续派预检从 no_provider_session 变 ok（第 184 批核对） |
 | TD-397 | 普通隔离沿联接点建树：源仓 `.wao-worktrees` 是指向仓外的联接点或符号链接时，工作树或私有克隆照样建到仓外 | 第 185 批：建树与私有克隆前逐段 lstat 校验隔离根，链接或非目录即具名拒绝（git 与 exclude 都还没动），所有隔离模式都不再退回源仓；普通建目录失败保留原降级；拒绝时释放 runId 占用 |
+| TD-84 | 目标项目未 init 时 `wao declare` / `wao stage` 以 ENOENT 崩溃 | 第 188 批：写声明前 `mkdir(.wao/pipeline, recursive)`，未 init 的目录上声明成功，列表路径缺目录仍返回空 |
+| TD-124 | `runs/` 卫生守卫：单行多段 join 逃逸、白名单按行正则不锚定内容、深度 2 以下写入者未覆盖 | 第 188 批：`"runs"` 后跟逗号也命中；白名单改为文件加整行文本相等（同文件另三行纯内存换算逐行登记）；深度边界维持 `scripts/canonical-test.mjs` 注释所写，已知写入者都在 0–2 层 |
+| TD-141 | 机器护栏只覆盖被断言的面，需出「机器护栏对文档化不变量」对照清单 | 第 188 批出清单（见该批提交说明）：AGENTS.md 不变量 5 补断言（依赖恰为两个、只在 `src/mcp/**` 引用，layering 守卫）；1/2/4/6 属语义、`/tmp` 与 talking-cli 无现存违例，接受不加守卫 |
+| TD-380 | 静默提示旧回退模板按对象下标取运行时状态文案，原型键显示 JavaScript 内建值 | 第 188 批：闭集与 `Object.hasOwn` 双重判断，命中才取文案，否则固定文案 |
+| TD-381 | `run_diagnose` 顶层 `state` 原样回显转录里的 `run.state_change.to` | 第 188 批：只认 `RUN_STATES` 闭集，其余写 `unknown` |
