@@ -39,6 +39,8 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 到终态的席位（MCP 面与 CLI 面各自渲染）；delivery_continuable（决定 0112）
 // 是收口且未采纳的可续交付——MCP run_delivery 带 waitMs 因收口提前返回，与
 // CLI --until-settled 的收口终行各自渲染，提示窄缺陷可用 run_continue 续修；
+// 该情形在运行以 completed_empty 收口（completedEmpty 入参，b197）时不提示
+// 续接同一会话，改说空完成事实与另起派发；
 // delivery_superseded（第 120 批）是收口的交付已有被采纳的后代——谱系只裁决
 // 最终候选，这里无需再裁决（不再提示 run_delivery review / run_continue）。
 export const NEXT_STEP_SITUATIONS = Object.freeze([
@@ -241,6 +243,16 @@ function render(surface, situation, runId, extras) {
       // null（未决定）与 "rejected" 两支（accepted 的交付不可续，提示判定已排除）。
       // 第 137a 批：CLI 面写 CLI 命令（wao runs continue），不再点名 MCP 工具；
       // 未决定那句的 runId 触顶长度不短于改前（77 字符）。
+      // b197：运行以 completed_empty 收口（worker 没产出任何模型输出）时不建议
+      // 续接同一会话——交付本身没有新工作，续接只会把同一棵空树再打包一遍；
+      // 改为陈述事实并指出可另起一次派发（从父交付提交起步）。只给建议，不替
+      // Lead 决定；两面各自成句，与其它情形同一对写法。
+      if (extras.completedEmpty) {
+        text = surface === "mcp"
+          ? "Delivery settled. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance."
+          : `Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.`;
+        break;
+      }
       text = surface === "mcp"
         ? (extras.acceptanceStatus === "rejected"
           ? "Delivery settled; the Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance."
@@ -389,6 +401,10 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  * @param {string|null} [input.acceptanceStatus]
  * @param {string|null} [input.terminalState] — verifier_gone 用：收口事实里的
  *   运行终态（"failed" → 重新打包形状的续验文案；其余/completed → 既有文案）
+ * @param {boolean} [input.completedEmpty] — delivery_continuable 用（b197）：运行
+ *   的绑定 run.completed 带闭集 completionMarker=completed_empty（worker 零产出）
+ *   时置 true——那一支不说"续接同一会话"，改为陈述空完成事实并指出可另起派发。
+ *   传 true 之外的值一律按未设置处理（其余情形/面不读它）。
  * @param {string|null} [input.supersededByRunId] — delivery_superseded 用：那个
  *   已被采纳的后代 runId（第 120 批的派生事实）
  * @param {string[]} [input.seatRunIds] — CLI consult：未终态席位的 runId 清单
@@ -409,6 +425,7 @@ export function buildNextStep({
   settlementReason = null,
   acceptanceStatus = null,
   terminalState = null,
+  completedEmpty = false,
   supersededByRunId = null,
   seatRunIds = null,
   consultId = null,
@@ -480,6 +497,7 @@ export function buildNextStep({
     settlementReason,
     acceptanceStatus,
     terminalState,
+    completedEmpty: completedEmpty === true,
     supersededByRunId,
     seatRunIds: Array.isArray(seatRunIds) ? seatRunIds : [],
     consultId,

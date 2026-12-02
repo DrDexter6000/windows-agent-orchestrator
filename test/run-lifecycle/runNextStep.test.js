@@ -376,6 +376,58 @@ test("NEXT-10: delivery_continuable——两面 × 未决定/已拒收四句；a
   );
 });
 
+// b197：运行以 completed_empty 收口（worker 没产出任何模型输出）时，可续提示
+// 不再建议续接同一会话——改为陈述空完成事实，并指出可另起一次派发（从父交付
+// 提交起步）。两面各自成句；只有显式 completedEmpty: true 才走这一支。
+test("NEXT-10b (b197): delivery_continuable + completedEmpty——两面说空完成事实、不再提示续接", () => {
+  const cli = buildNextStep({
+    surface: "cli", situation: "delivery_continuable", runId: RUN_ID, acceptanceStatus: null, completedEmpty: true,
+  });
+  assert.equal(cli,
+    `Settled. Delivery awaits the Lead's review: wao runs delivery review ${RUN_ID} --all. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.`);
+  const mcp = buildNextStep({
+    surface: "mcp", situation: "delivery_continuable", acceptanceStatus: null, completedEmpty: true,
+  });
+  assert.equal(mcp,
+    "Delivery settled. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.");
+
+  for (const text of [cli, mcp]) {
+    // 事实：空完成 + 交付不携带新工作 + 另起派发的出路。
+    assert.match(text, /completion was empty \(completed_empty\)/);
+    assert.match(text, /produced no model output/);
+    assert.match(text, /carries no new work/);
+    assert.match(text, /dispatch a new run from the parent delivery commit/);
+    // 不再建议续接同一会话（两面都不点名 run_continue / wao runs continue）。
+    assert.ok(!/run_continue|wao runs continue/.test(text), `不建议续接同一会话：${text}`);
+    // 措辞纪律（与 NEXT-06 同一组）：不带宿主名、不建议 accept/reject。
+    for (const host of ["claude-code", "claude-desktop", "codex", "zcode", "kimi-web", "kimi-code", "opencode", "dsh"]) {
+      assert.ok(!text.includes(host), `不得出现宿主名 ${host}: ${text}`);
+    }
+    assert.ok(!/run_delivery_decide|\b(accept|accepts|reject|rejects)\b/i.test(text), `不建议 accept/reject: ${text}`);
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${text.length} > ${NEXT_STEP_MAX_LEN}`);
+  }
+  // MCP 面不落 id；CLI 面只在这一条真实 runId 的命令里出现。
+  assert.ok(!mcp.includes(RUN_ID), "MCP 面不含 runId");
+  assert.equal(cli.split(RUN_ID).length - 1, 1, "runId 只出现在审查命令里");
+  // 模板比可续提示短：更长的 id 也放得下；超长仍按上限守卫抛错（不截断）。
+  const id120 = "run_" + "y".repeat(116);
+  assert.ok(buildNextStep({
+    surface: "cli", situation: "delivery_continuable", runId: id120, acceptanceStatus: null, completedEmpty: true,
+  }).length <= NEXT_STEP_MAX_LEN);
+  assert.throws(() => buildNextStep({
+    surface: "cli", situation: "delivery_continuable", runId: "r".repeat(400), acceptanceStatus: null, completedEmpty: true,
+  }), /exceeds 480/);
+  // 只有显式 true 才改口；false / 其它值走既有可续文案（逐字不变，见 NEXT-10）。
+  for (const flag of [false, undefined, "true"]) {
+    const unchanged = buildNextStep({
+      surface: "cli", situation: "delivery_continuable", runId: RUN_ID, acceptanceStatus: null,
+      ...(flag === undefined ? {} : { completedEmpty: flag }),
+    });
+    assert.ok(unchanged.includes(`wao runs continue ${RUN_ID} --prompt-file <FILE>`), `completedEmpty=${JSON.stringify(flag)} 不改口`);
+    assert.ok(!unchanged.includes("completed_empty"));
+  }
+});
+
 // 第 83 批 B：runner_gone——非终态运行已无 runner 进程（CLI 面）。出口是
 // settle（先 dry-run 看门、--apply 才写，记 failed / process_missing）或 stop，
 // 只在 Lead 决定时用；交付请求过的运行，工作树里未提交的改动仍在，先看再定。

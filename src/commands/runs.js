@@ -913,6 +913,27 @@ function supersededTextLine(supersededByRunId) {
   return `Superseded: a descendant delivery was already accepted (${supersededByRunId}); no Lead decision is needed here`;
 }
 
+// b197：空完成（worker 没产出任何模型输出）的收口事实行。权威是绑定本 run 的
+// run.completed 上的闭集 completionMarker（控制面事实；诊断面同一 fail-closed
+// 绑定读法见 src/diagnosis.js）。收口输出把这件事放在第一屏——b197 现场里 Lead
+// 是 17 分钟后才发现这一轮模型根本没干活。只陈述事实，不解释、不裁决；没有这个
+// marker 的运行输出逐字不变。
+const COMPLETED_EMPTY_TEXT_LINE =
+  "Completion: completed_empty — the worker produced no model output; any delivery from this run carries no new work.";
+
+/**
+ * @param {object[]|null} events — 等待器读到的同一份快照事件
+ * @param {string} runId
+ * @returns {boolean} 该 run 的 run.completed 是否带 completed_empty 标记
+ */
+function runCompletedEmpty(events, runId) {
+  return Array.isArray(events) && events.some(
+    (e) => e && e.type === "run.completed"
+      && e.runId === runId
+      && e.completionMarker === "completed_empty",
+  );
+}
+
 // 第 136 批：收口终行的交付要点里列出的改动路径条数（文本行与 JSON 对象用同
 // 一个小常量——两面给同一批事实）。
 const SETTLED_DELIVERY_FILES_SHOWN = 3;
@@ -1005,6 +1026,9 @@ async function continuationLandNote(ref, { events, runId, runDir, readTranscript
  * delivery_settled 另给交付要点（Delivery 行 / JSON delivery 对象），同样只取
  * 这份快照；续修子交付的落地方式（Land 行 / JSON land）的谱系事实用
  * --since-parent 的读取，会读一次父转录。
+ * b197：本 run 的 run.completed 带 completionMarker=completed_empty 时，Settlement
+ * 行后多一行 Completion 事实（worker 零产出、交付不携带新工作）；同一次收口里
+ * delivery_continuable 的 nextStep 改说空完成事实，不再建议续接同一会话。
  */
 async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
   if (outcome.kind === "settled") {
@@ -1046,12 +1070,17 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
       // 服务/收口事实里表示未决定的 "pending" 转成 null（buildNextStep 的合同）。
       acceptanceStatus = s.facts.acceptanceStatus === "rejected" ? "rejected" : null;
     }
+    // b197：空完成事实（绑定本 run 的 run.completed.completionMarker=completed_empty）。
+    // 收口输出多一行事实；可续提示也不再建议续接同一会话（buildNextStep 的
+    // completedEmpty 入参），其余情形逐字不变。
+    const completedEmpty = runCompletedEmpty(outcome.events, runId);
     const nextStep = buildNextStep({
       surface: "cli",
       situation,
       runId,
       settlementReason: s.reason,
       acceptanceStatus,
+      ...(completedEmpty ? { completedEmpty } : {}),
       ...(supersededByRunId ? { supersededByRunId } : {}),
     });
     const reverify = s.facts.reverifyStatus === "complete" ? `; reverify ${s.facts.effectiveVerificationStatus}` : "";
@@ -1070,6 +1099,7 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
       lines: [
         `Run: ${runId} (${s.facts.state})`,
         `Settlement: settled (${s.reason}${verification})`,
+        ...(completedEmpty ? [COMPLETED_EMPTY_TEXT_LINE] : []),
         ...(delivery ? [deliveryTextLine(delivery)] : []),
         ...(land ? [`Land: ${land}`] : []),
         `Next step: ${nextStep}`,

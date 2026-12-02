@@ -1528,6 +1528,105 @@ test("U-12: 可续未决定交付收口 → 终行与 JSON 的 nextStep 用 deli
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// b197：运行以 completed_empty 收口（worker 没产出任何模型输出）时，收口输出多
+// 一行 Completion 事实——Lead 在第一屏就看到"这一轮模型没干活"，不必 17 分钟后
+// 自己发现。同一份快照的可续提示不再建议续接同一会话（改说事实与另起派发）。
+// 没有这个 marker 的运行输出逐字不变（下方阴性对照 + U-12/U-01 的原有断言）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+function completed(runId, { completionMarker } = {}) {
+  return {
+    type: "run.completed", runId, agentId: "coder_low",
+    ...(completionMarker ? { completionMarker } : {}),
+  };
+}
+
+const COMPLETION_EMPTY_LINE =
+  "Completion: completed_empty — the worker produced no model output; any delivery from this run carries no new work.";
+
+test("U-12b (b197): completed_empty 的收口交付——多一行 Completion 事实，可续提示不再建议续接", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_u12b";
+    const ref = makeRef(runId);
+    writeLines(dir, runId, [
+      started(runId),
+      lineageFirst(runId),
+      created(runId, ref),
+      stateChange(runId, "completed"),
+      completed(runId, { completionMarker: "completed_empty" }),
+      outcome(runId, "passed", ref),
+    ]);
+    const r = await runWaitSettled({ dir, runId });
+    assert.equal(r.exitCode, undefined, "收口退出 0");
+    assert.equal(r.outLines.length, 5, `终行五行，实际: ${JSON.stringify(r.outLines)}`);
+    assert.equal(r.outLines[0], `Run: ${runId} (completed)`);
+    assert.equal(r.outLines[1], "Settlement: settled (delivery_settled; verification passed)");
+    // 事实行紧跟 Settlement，在交付要点之前。
+    assert.equal(r.outLines[2], COMPLETION_EMPTY_LINE);
+    assert.equal(r.outLines[3], `Delivery: ${"d".repeat(12)} on ${"b".repeat(12)}, 1 file(s): src/a.js`);
+    assert.equal(r.outLines[4],
+      `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.`);
+    assert.ok(!/wao runs continue|run_continue/.test(r.out), "空完成不再建议续接同一会话");
+
+    // JSON 面：键序与既有收口一致（没有新键），nextStep 同款事实与建议。
+    const j = await runWaitSettled({ dir, runId, asJson: true });
+    assert.equal(j.exitCode, undefined);
+    const parsed = JSON.parse(j.out);
+    assert.deepEqual(Object.keys(parsed), ["settled", "runId", "state", "settlement", "delivery", "nextStep"]);
+    assert.equal(parsed.settlement.reason, "delivery_settled");
+    assert.match(parsed.nextStep, /The run's completion was empty \(completed_empty\)/);
+    assert.match(parsed.nextStep, /dispatch a new run from the parent delivery commit/);
+    assert.ok(!/wao runs continue/.test(parsed.nextStep));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("U-12c (b197): Completion 行只随绑定本 run 的 completionMarker 出现——其它收口输出逐字不变", async () => {
+  const dir = makeRunDir();
+  try {
+    // 阴性对照：同样收口、没有 marker（U-12 的既有形状）→ 不出现 Completion 行。
+    const plain = "run_u12c_plain";
+    const ref = makeRef(plain);
+    writeLines(dir, plain, [
+      started(plain), lineageFirst(plain), created(plain, ref), stateChange(plain, "completed"),
+      completed(plain), outcome(plain, "passed", ref),
+    ]);
+    const r = await runWaitSettled({ dir, runId: plain });
+    assert.equal(r.outLines.length, 4, `无 marker 仍是四行: ${JSON.stringify(r.outLines)}`);
+    assert.ok(!r.out.includes("Completion:"), "无 marker 不出现 Completion 行");
+
+    // 空完成 + 无交付（no_delivery_requested）：同样给这一行事实，nextStep 照旧。
+    const noDelivery = "run_u12c_nodelivery";
+    writeLines(dir, noDelivery, [
+      started(noDelivery, { delivery: false }),
+      stateChange(noDelivery, "completed"),
+      completed(noDelivery, { completionMarker: "completed_empty" }),
+    ]);
+    const nd = await runWaitSettled({ dir, runId: noDelivery });
+    assert.equal(nd.outLines.length, 4, `终行四行，实际: ${JSON.stringify(nd.outLines)}`);
+    assert.equal(nd.outLines[2], COMPLETION_EMPTY_LINE);
+    assert.equal(nd.outLines[3],
+      `Next step: Settled. No delivery was requested; collect the result with wao collect ${noDelivery}. Verification passed is not acceptance.`);
+
+    // 跨 run 的 marker 不驱动本 run 的事实（fail-closed 绑定）：另一条转录里的
+    // run.completed 冒充不了本 run。
+    const foreign = "run_u12c_foreign";
+    const fref = makeRef(foreign);
+    writeLines(dir, foreign, [
+      started(foreign), lineageFirst(foreign), created(foreign, fref), stateChange(foreign, "completed"),
+      completed("run_u12c_other", { completionMarker: "completed_empty" }),
+      outcome(foreign, "passed", fref),
+    ]);
+    const fr = await runWaitSettled({ dir, runId: foreign });
+    assert.ok(!fr.out.includes("Completion:"), "别的 runId 的 marker 不算本 run 的空完成");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 function continuationFact(runId, parentRunId, rootRunId) {
   return {
     type: "run.background_submitted", runId, agentId: "coder_low",

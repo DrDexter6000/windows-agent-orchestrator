@@ -68,6 +68,13 @@ function resultReportsMissingProviderSession(obj) {
  *   type:"result" + success + 后台任务未做完    → metricsEvent(usage)（+ 同上补发规则），
  *                                              但不发 doneEvent("completed")——见下方
  *                                              `system/background_tasks_changed`
+ *   type:"result" + success + num_turns 为数字 0 → 只发 metricsEvent(usage)。这不是
+ *                                              回合结束：续接时 CLI 先为上一会话被打断
+ *                                              的后台任务补发通知、再发一个没有任何模型
+ *                                              回合的 success result，之后才处理新提示词
+ *                                              （b197；见 handleLine 内注释）。
+ *                                              num_turns 缺失或非数字时行为不变；
+ *                                              出错帧照旧收口。
  *   type:"result" + 出错帧（is_error 或 subtype 以 error 开头）的 errors/result
  *                                              含 No conversation found with session ID
  *                                             → metricsEvent(usage) + doneEvent("failed",
@@ -282,6 +289,22 @@ export class ClaudeStreamParser extends LineStreamParser {
       if (obj.is_error || obj.subtype === "error") {
         events.push(doneEvent("failed", obj.result ?? obj.subtype ?? "claude error"));
       } else {
+        // b197（2026-12-02）：`num_turns: 0` 的 success result 不是一个模型回合，不能当
+        // 回合结束收口。实测（claude-code 2.1.330，`claude --resume <会话>` +
+        // `-p --input-format stream-json --replay-user-messages`）：续接时 CLI 先为父
+        // 会话里被打断的后台任务补发 `system/task_notification`，再发一个
+        // `result/success`——result 为空串、input/output 0 token、`num_turns: 0`、
+        // `is_error: false`——然后才处理 stdin 上的新提示词。把它读成完成，运行 3 秒
+        // 就以 completed_empty 收口：0 token、worker 根本没干活，交付却照常打包出
+        // 一棵与父交付相同的树、再跑一遍验证（b197 实测）。
+        // 只扣"数字 0"：num_turns 缺失或非数字（旧 CLI / 其它 provider 形状）保持原行为。
+        // 出错帧不受影响：is_error 的帧已在上面收口；subtype 以 error 开头的帧
+        //（is_error 缺省/为 false 的旧形状，见 0114 的 isErrorResultFrame）照原路走，
+        // 即使带 num_turns: 0 也不被这条规则改写。metrics 照发（全 0，无害）。
+        // M12-21 的 result.result 补发也一并跳过：零回合的正文不是模型回答（实际是空串）。
+        // 若进程只发了这种空回合就退出，共享退出兜底（exit 0 → completed /
+        // completed_empty）照旧收口——解析器不伪造完成，见 ProcessBackend。
+        if (obj.num_turns === 0 && !isErrorResultFrame(obj)) return events;
         // M12-21: completed-empty truth — recover a final answer that the
         // provider delivered ONLY in the terminal result.result field (no
         // streamed assistant text). Without this recovery the answer is lost

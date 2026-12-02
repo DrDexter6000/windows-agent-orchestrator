@@ -751,3 +751,149 @@ test("b194: 扣住的完成不在流结束处伪造——解析器 flush 不补 
   assert.equal(events.filter((e) => e.kind === "done").length, 0);
   assert.deepEqual(p.flush(), [], "解析器不伪造完成；进程退出后由共享退出码兜底收口");
 });
+
+// ---------------------------------------------------------------------------
+// b197: 续接时 CLI 先发一个"没有任何模型回合"的 success result（num_turns: 0），
+// 之后才处理新提示词——它不能当回合结束收口。
+//
+// 生产实测（claude-code 2.1.330，`claude --resume <会话>` + `-p --input-format
+// stream-json --replay-user-messages`；父会话的三个后台子代理在第一个 result 后被
+// 强杀，5 秒后写入新提示词）：
+//   1.6s system/task_notification ×3（父会话被打断的后台任务补发通知）
+//   1.8s system/init
+//   1.8s result/success  result=""  usage 0/0  num_turns=0  is_error=false
+//   2.2s system/init
+//   5.0s user isReplay:true（WAO 写入的新提示词的回显）
+//   ...  assistant / tool_use / tool_result（真正干活）
+//   13.6s result/success result="DONE: ..." usage 6/639 num_turns=3
+// 旧解析器在 1.8s 那个空 result 就发 done(completed)——运行 3 秒以 completed_empty
+// 收口，交付打包出一棵与父交付相同的树（b197）。
+// 只扣"数字 0"：num_turns 缺失或非数字时行为不变；出错帧不受影响。
+// 若进程只发了这种空回合就退出，共享退出兜底（exit 0 → completed /
+// completed_empty）照旧收口（解析器不伪造完成——见上面 b194 的 flush 用例）。
+// ---------------------------------------------------------------------------
+
+const zeroTurnResult = (over = {}) => JSON.stringify({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result: "",
+  num_turns: 0,
+  usage: { input_tokens: 0, output_tokens: 0 },
+  ...over,
+}) + "\n";
+
+test("b197: 续接帧序列——空回合 result 不收口，真实 result 只在最后收口一次", () => {
+  const p = new ClaudeStreamParser();
+  const uuid = "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607";
+  const events = p.feed(
+    '{"type":"system","subtype":"task_notification","task_id":"old-a1"}\n'
+    + '{"type":"system","subtype":"task_notification","task_id":"old-a2"}\n'
+    + '{"type":"system","subtype":"task_notification","task_id":"old-a3"}\n'
+    + '{"type":"system","subtype":"init","session_id":"abc"}\n'
+    + zeroTurnResult()
+    + '{"type":"system","subtype":"init","session_id":"abc"}\n'
+    + JSON.stringify({
+      type: "user",
+      uuid,
+      isReplay: true,
+      message: { role: "user", content: [{ type: "text", text: "new prompt" }] },
+    }) + "\n"
+    + '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"DONE: fix applied"}]}}\n'
+    + '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok","is_error":false}]}}\n'
+    + JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "DONE: fix applied",
+      num_turns: 3,
+      usage: { input_tokens: 6, output_tokens: 639 },
+    }) + "\n",
+  );
+  // 三个 task_notification 是未知 system 子类型（忽略）；空回合只有 metrics。
+  assert.deepEqual(events.map((e) => e.kind), [
+    "runtime_activity",       // init
+    "metrics",                // 空回合 result（0/0）
+    "runtime_activity",       // 第二个 init
+    "correction_acknowledged", // 新提示词回显
+    "message",                // assistant 真正干活
+    "tool_result",            // tool_result 证据
+    "metrics",                // 真实 result 的用量
+    "done",                   // 唯一的收口
+  ]);
+  assert.equal(events[1].tokens.input, 0);
+  assert.equal(events[1].tokens.output, 0);
+  assert.equal(events[6].tokens.input, 6);
+  assert.equal(events[6].tokens.output, 639);
+  assert.equal(events.filter((e) => e.kind === "done").length, 1, "空回合不额外产生 done");
+  assert.equal(events.at(-1).reason, "completed");
+  assert.equal(events.at(-1).marker, undefined, "真实 result 收口不带 completed_empty");
+  assert.ok(!JSON.stringify(events).includes("old-a1"), "后台任务补发通知零载荷");
+});
+
+test("b197: 单独一个 num_turns: 0 的 success result 不发 done（也不走 M12-21 补发）", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(zeroTurnResult());
+  assert.deepEqual(events.map((e) => e.kind), ["metrics"], "只有 metrics（全 0），没有 done");
+  // 即使正文非空也不补发 assistant 消息：零回合的正文不是模型回答（真实帧是空串）。
+  const withText = p.feed(zeroTurnResult({ result: "no model turn happened" }));
+  assert.deepEqual(withText.map((e) => e.kind), ["metrics"], "零回合跳过 M12-21 正文补发");
+  assert.deepEqual(p.flush(), [], "解析器不伪造完成；进程退出后由共享退出码兜底收口");
+});
+
+test("b197: num_turns 缺失或非数字时行为不变", () => {
+  const cases = [
+    { label: "缺失", frame: { result: "Hello!" } },
+    { label: "字符串 \"0\"", frame: { result: "Hello!", num_turns: "0" } },
+    { label: "null", frame: { result: "Hello!", num_turns: null } },
+    { label: "1", frame: { result: "Hello!", num_turns: 1 } },
+  ];
+  for (const { label, frame } of cases) {
+    const p = new ClaudeStreamParser();
+    const events = p.feed(JSON.stringify({
+      type: "result", subtype: "success", is_error: false, ...frame,
+    }) + "\n");
+    assert.equal(events.filter((e) => e.kind === "done").length, 1, `${label}：照旧收口`);
+    assert.equal(events.at(-1).reason, "completed", `${label}：completed`);
+  }
+});
+
+test("b197: 出错帧不受影响——num_turns: 0 的出错帧仍按原路收口", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(JSON.stringify({
+    type: "result", subtype: "error", is_error: true, result: "boom", num_turns: 0,
+    usage: { input_tokens: 1, output_tokens: 0 },
+  }) + "\n");
+  assert.deepEqual(events.map((e) => e.kind), ["metrics", "done"]);
+  assert.equal(events.at(-1).reason, "failed");
+
+  // is_error 为 false、subtype 以 error 开头的旧形状（见 0114 的 isErrorResultFrame）：
+  // 本规则不碰它，行为与改动前一致（success 分支照旧 done(completed)）。
+  const legacyErrorShape = new ClaudeStreamParser();
+  const legacy = legacyErrorShape.feed(JSON.stringify({
+    type: "result", subtype: "error_during_execution", is_error: false, result: "", num_turns: 0,
+  }) + "\n");
+  assert.deepEqual(legacy.map((e) => e.kind), ["done"]);
+  assert.equal(legacy.at(-1).reason, "completed", "出错形状的帧不受零回合规则改写");
+});
+
+test("b197 + b194 叠加：后台任务未做完时零回合 result 也不收口，做完后的真实 result 才收口", () => {
+  const p = new ClaudeStreamParser();
+  const pending = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + zeroTurnResult()
+    + '{"type":"result","subtype":"success","is_error":false,"result":"still working",'
+    + '"num_turns":2,"usage":{"input_tokens":10,"output_tokens":2}}\n',
+  );
+  assert.equal(pending.filter((e) => e.kind === "done").length, 0,
+    "零回合 result 不清 pending、也不收口；有正文的 result 仍按 b194 扣住");
+  // 任务列表清空后，零回合 result 依旧不算收口——只有真实回合的 result 才收口。
+  const stillHeld = p.feed(bgTasksFrame([]) + zeroTurnResult());
+  assert.equal(stillHeld.filter((e) => e.kind === "done").length, 0, "零回合 result 在任何 pending 状态下都不收口");
+  const drained = p.feed('{"type":"result","subtype":"success","is_error":false,"result":"DONE",'
+    + '"num_turns":3,"usage":{"input_tokens":30,"output_tokens":9}}\n');
+  assert.deepEqual(drained.map((e) => e.kind), ["metrics", "message", "done"]);
+  assert.equal(drained.at(-1).reason, "completed");
+  assert.equal(pending.concat(stillHeld, drained).filter((e) => e.kind === "done").length, 1,
+    "整个运行只在真实 result 处收口一次");
+});
