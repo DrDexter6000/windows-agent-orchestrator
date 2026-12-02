@@ -5,19 +5,18 @@
  * worker，而是 WAO 控制平面看不见 Lead 的非 WAO 工具调用（Edit/Write/Bash 不产
  * transcript），所以"自做"零摩擦、"派发"高摩擦，默认行为永远选摩擦最小的路。
  *
- * declare 的强制力 = 曝光（可见），不是拦截。Lead 仍全权可自做，但自做一个本可
- * 派发的任务时必须声明，让自做行为对用户和 dashboard 可见。声明存进 .wao/pipeline/
+ * declare 的强制力 = 曝光（可见），不是拦截。Lead 全权可自做（SKILL.md：小改动
+ * Lead 自己做），不必事先声明；想让某次自做对用户和 dashboard 可见时再声明。声明存进 .wao/pipeline/
  * 槽位（TD-91：与 decisions/ 的 ADR 分离——DECL 是运行时声明，decisions 是冻结决策）。
  *
- * REASON_CODES 是理由码的权威枚举（SSOT），SKILL.md 和 docs-consistency 守卫指向它。
- * 改这个数组 = 同步改 SKILL 文档 + 守卫测试。
+ * REASON_CODES 是理由码的权威枚举（SSOT）；SKILL.md 不抄枚举，只指向裸 `wao declare`
+ * （docs-consistency 守卫）。
  */
 import { readFile, writeFile, readdir, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * 理由码权威枚举（SSOT）。SKILL.md 的派工章节必须与此一致
- * （test/docs-consistency.test.js 守卫）。
+ * 理由码权威枚举（SSOT）。
  *
  * 每个 code = Lead 把可派任务留给自己做的合法理由。
  * 选择是克制的：覆盖真实场景，但不开放自由文本（防逃避——自由文本让"声明"

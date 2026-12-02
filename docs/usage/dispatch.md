@@ -217,13 +217,12 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
     "mode": "git_commit_v1",
     "allowedPaths": ["src"],
     "verificationSetupCommands": ["npm ci"],
-    "verificationCommands": ["npm test"],
-    "verificationTimeoutMs": 3600000
+    "verificationCommands": ["npm run test:one -- test/example.test.js"]
   }
 }
 ```
 
-`delivery` 可选（规格各字段见 `wao manual delivery "场景 4b"`）；`verificationCommands` 与 `verificationUnavailableReason` 二选一。交付后 WAO 会独立重跑这些命令（不采信 worker 自己跑过的结果），所以只列证明这次改动所需的最窄一组，整套测试留给 Lead 合入前跑。WAO 强制 persistent worktree 隔离，模型不能传 `isolate`。未声明 OS 写沙箱的车道，包容是写后侦测、不是写前阻止（codex 例外，见[架构](../02-architecture.md) §4.6）。registry certification 是 advisory 证据、不是派发门（显式门见「只派已认证的车道」与认证清单门禁）。
+`delivery` 可选（规格各字段见 `wao manual delivery "场景 4b"`）；`verificationCommands` 与 `verificationUnavailableReason` 二选一。WAO 强制 persistent worktree 隔离，模型不能传 `isolate`。未声明 OS 写沙箱的车道，包容是写后侦测、不是写前阻止（codex 例外，见[架构](../02-architecture.md) §4.6）。registry certification 是 advisory 证据、不是派发门（显式门见「只派已认证的车道」与认证清单门禁）。
 
 单条 verification 命令的执行预算（可选 `verificationTimeoutMs`）：整数 ms，闭界 `[1000, 7200000]`，缺省 300000（仅字段缺失时）。它只约束 exact verifier 的逐条 setup/assertion 命令，不是 `runs wait` / `run_await_result` 的观察窗口。非法值在任何副作用之前被拒：MCP 在 wire 就挡掉，CLI 与核心由 `prepareDeliveryRequest` 报 `invalid_verification`；resume 遇到损坏的持久预算拒绝续跑（`RunManager.resume` 返回 null，两种 resume 姿态的表现见场景 5）。超时如实投影为闭集 `command_timeout` / `setup_timeout`，不自动加宽、重试、停止或判定。初次派发的校验时点见[架构](../02-architecture.md) §4.7，持久化与继承见 §4.8 第 6 条。
 

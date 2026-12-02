@@ -61,11 +61,11 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 要机械可读的结论，就声明闭集字段 `--fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`（MCP `fields: {"Q1": ["PASS","PASS_WITH_NOTES","FIX_FIRST"]}`），并把任务书第一题写成 `Q1:` 结论题。WAO 在每席提示词末尾（固定会审合同之后）追加格式行：每个 `Qn` 单独一行写 `Qn: <值>`，值取自闭集。键写 `Q1`、`Q2`（不带前导零），每键至少一个候选值，候选值只由文字（含中文）、数字、`_` 与 `-` 组成——一项不合格整次拒绝、零派发。取值只认紧跟：值紧跟该块 `Qn` 锚点（中间只允许空白含换行、`*` / `**` 与反引号；标题形 `## Q1` 可带分隔符、允许换行），且单独成词（前后不紧跟文字、数字、`_` 或 `-`）；值大小写敏感；"Q1: 不是 PASS"这类记未填，同一 `Qn` 多块的有效值不同也记未填。结论并列在回执 `fieldValues`，不出结论词。
 
-候选值的含义由任务书定，WAO 不解释。用上面这组时，任务书写明口径：`FIX_FIRST` 只给不修就不能合入的问题（正确性、安全、数据），外观、措辞、单处排版这类写 `PASS_WITH_NOTES`。一席给 `FIX_FIRST` 不自动等于拦下，修不修由 Lead 判断。
+候选值的含义由任务书定，WAO 不解释；用上面这组时怎么给，见下文「审查口径与轮次」。
 
 ### 审查口径与轮次
 
-固定会审合同带一句口径——以全局为重，边缘或概率极小的问题可以提，但条首标【边缘】并写明触发条件与可能性。轮数没有上限，再审与否由 Lead 判断必要性和 ROI。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
+固定会审合同带一句口径——以全局为重，边缘或概率极小的问题可以提，但条首标【边缘】并写明触发条件与可能性。首轮任务书写明必改口径：必改（用上面那组结论字段时即 `FIX_FIRST`）只给不修就不能合入的问题——正确性、安全、数据——并附现实触发场景；外观、措辞、单处排版这类记备注（`PASS_WITH_NOTES`）。一席判必改不自动等于拦下，修不修由 Lead 判断。轮数没有上限，再审与否由 Lead 判断必要性和 ROI。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
 
 ### 等待
 
@@ -143,7 +143,7 @@ npm run cli -- wao stage --cwd <目标项目>
 ```
 
 - 跳过理由闭集（SSOT：`src/waoStage.js` 的 `PANEL_SKIP_REASONS`）：`no_reviewer_available` / `low_risk_small_task` / `time_critical` / `owner_direct`。细节差异（如 provider 临时不可用）进 `--note`，不扩闭集。
-- 组席与替补由 Lead 决定：副审席不可用、超时或无 verdict 时可换另一条车道，不阻断 dispatch；仅项目权威明令必审时停为 governance block，不得称 WAO control-plane failure。Lead 先自审方案和结果，意见不替代 Lead 裁定；首轮任务书写明必改口径，必改须附现实触发场景，其余记备注，复核一轮后 Lead 收口。
+- 组席与替补由 Lead 决定：副审席不可用、超时或无 verdict 时可换另一条车道，不阻断 dispatch；仅项目权威明令必审时停为 governance block，不得称 WAO control-plane failure。Lead 先自审方案和结果，意见不替代 Lead 裁定；必改口径见「审查口径与轮次」。
 - 其余 stage（1/3/5/6）带 panel 参数 fail-fast（panel 字段只在方案（2）/交付物验收（4）登记）；同一 stage 允许多条记录，返工/窄复核照常再登记。
 - 席位不声明角色，对抗性是派生事实：带 `--reviewed-run <runId>` 登记时，按当时的 registry 车道配置 × 被审 run 的 `run.started` 钉住作者——审者车道与作者车道不同 = 对抗前提成立；同车道 = 回避违反，大声提示（advisory，不阻断）。`--reviewed-run` 可给多个 runId（共同作者），只要有一位作者与某席同车道就报回避违反，其他作者缺证据不抹掉它；作者不可读或缺 `run.started` 时如实输出 unknown，不折叠成"无违反"。
 - stage 2/4 落盘成功且无 panel 字段时，JSON 输出加性字段 `panelAdvisory`（未记录会审提示；exit 0 不变——非门禁）；stage 4 成功输出固定复述红线："评审意见是证据不是验收；`run_delivery_decide` 只由 Lead 调用"。panel 记录写进 STAGE 正文 frontmatter 与 `pipeline/map.md` 索引行第 5 列（无 panel 的旧行照常解析）。
