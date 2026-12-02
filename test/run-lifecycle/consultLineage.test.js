@@ -476,7 +476,7 @@ test("CL-11: 首轮克隆建在 WAO 自己的目录（<runDir>/.consult-lineage/
     assert.equal(hashGitDir(e.root), gitBefore, "源仓 .git 逐字节未动（含 info/exclude）");
     assert.equal(existsSync(join(e.root, ".wao-worktrees")), false, "被审仓里没有多出任何目录");
     assert.equal(git(e.root, "status", "--porcelain"), "", "被审仓不会因此被判脏");
-    assert.equal(proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }).ok, true);
+    assert.equal((await proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root })).ok, true);
     const again = await ensureConsultLineageClone({
       runDir: e.runDir, sourceRoot: e.root, keyHash: e.keyHash, branch: 1, targetSha: e.sha,
       createFn: async () => { throw new Error("must not clone again"); },
@@ -503,7 +503,7 @@ test("CL-12: 克隆根与克隆身份：runDir 下的段是联接点 → 零建�
     // 克隆目录本身是联接点（指向外面一棵"看起来像克隆"的树）。
     mkdirSync(join(outside, "fake", ".git"), { recursive: true });
     symlinkSync(join(outside, "fake"), e.derived.path, "junction");
-    assert.deepEqual(proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
+    assert.deepEqual(await proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
       { ok: false, reason: "not_owned", why: "link" });
     assert.equal((await ensureConsultLineageClone({
       runDir: e.runDir, sourceRoot: e.root, keyHash: e.keyHash, branch: 1, targetSha: e.sha,
@@ -516,7 +516,7 @@ test("CL-12: 克隆根与克隆身份：runDir 下的段是联接点 → 零建�
     try {
       git(e.runDir, "clone", "-q", "--shared", other.root, e.derived.path);
       git(e.derived.path, "checkout", "-q", "-b", e.derived.branch);
-      assert.deepEqual(proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
+      assert.deepEqual(await proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
         { ok: false, reason: "not_owned", why: "origin" });
     } finally { rm(other.root); }
     rmSync(e.derived.path, { recursive: true, force: true });
@@ -528,7 +528,7 @@ test("CL-12: 克隆根与克隆身份：runDir 下的段是联接点 → 零建�
     assert.equal(created.ok, true);
     git(created.path, "checkout", "-q", "-b", "personal");
     writeFileSync(join(created.path, "mine.txt"), "mine\n");
-    assert.deepEqual(proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
+    assert.deepEqual(await proveConsultClone({ runDir: e.runDir, cloneName: e.derived.name, expectedSource: e.root }),
       { ok: false, reason: "not_owned", why: "branch" });
     assert.deepEqual(await alignConsultClone({ runDir: e.runDir, sourceRoot: e.root, cloneName: e.derived.name, targetSha: e.sha }),
       { ok: false, reason: "not_owned", why: "branch" });
@@ -612,7 +612,7 @@ test("TD-404: 正常路径 proveConsultClone 从 3 次 git 调用降到 2 次（
       calls.push(args.filter((a) => a !== "--no-optional-locks"));
       return execFileSync(cmd, args, opts);
     };
-    const proven = proveOf(e, { execFn: spy });
+    const proven = await proveOf(e, { execFn: spy });
     assert.equal(proven.ok, true, JSON.stringify(proven));
     assert.equal(proven.name, e.derived.name);
     assert.equal(calls.length, 2, `原 3 次 → 2 次，实测 ${JSON.stringify(calls)}`);
@@ -623,7 +623,7 @@ test("TD-404: 正常路径 proveConsultClone 从 3 次 git 调用降到 2 次（
       withHead.push(args.filter((a) => a !== "--no-optional-locks"));
       return execFileSync(cmd, args, opts);
     };
-    assert.equal(proveOf(e, { expectedHead: e.sha, execFn: spy2 }).ok, true, "HEAD 等于槽里记的 SHA → 通过");
+    assert.equal((await proveOf(e, { expectedHead: e.sha, execFn: spy2 })).ok, true, "HEAD 等于槽里记的 SHA → 通过");
     assert.equal(withHead.length, 2, `原 4 次 → 2 次，实测 ${JSON.stringify(withHead)}`);
   } finally { e.cleanup(); }
 });
@@ -635,7 +635,7 @@ test("TD-404: 分离 HEAD → 不属于本谱系（why: branch，不是 git 失�
     // 合并调用拿到的是引用名那一行 "HEAD"（不是 refs/heads/*），按分支不符判 branch。两种都
     // 保留克隆（拒绝方向相同），这里钉任务书要求的更精确原因。
     git(e.clonePath, "checkout", "-q", "--detach", "HEAD");
-    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "branch" });
+    assert.deepEqual(await proveOf(e), { ok: false, reason: "not_owned", why: "branch" });
     assert.equal(existsSync(join(e.clonePath, "a.txt")), true, "只判定，不动克隆");
   } finally { e.cleanup(); }
 });
@@ -643,12 +643,12 @@ test("TD-404: 分离 HEAD → 不属于本谱系（why: branch，不是 git 失�
 test("TD-404: HEAD 漂移 → head_drift；一致 → 通过（提交与分支来自同一次 rev-parse）", async () => {
   const e = await existingClone();
   try {
-    assert.equal(proveOf(e, { expectedHead: e.sha }).ok, true);
+    assert.equal((await proveOf(e, { expectedHead: e.sha })).ok, true);
     const moved = commitAnother(e.root, "drift\n"); // 源仓前进；克隆仍停在槽里记的旧 SHA
     assert.notEqual(moved, e.sha);
-    assert.deepEqual(proveOf(e, { expectedHead: moved }), { ok: false, reason: "not_owned", why: "head_drift" });
+    assert.deepEqual(await proveOf(e, { expectedHead: moved }), { ok: false, reason: "not_owned", why: "head_drift" });
     assert.equal(git(e.clonePath, "rev-parse", "HEAD"), e.sha, "没有 reset");
-    assert.equal(proveOf(e, { expectedHead: e.sha }).ok, true, "对照：仍等于槽里记的 SHA 时通过");
+    assert.equal((await proveOf(e, { expectedHead: e.sha })).ok, true, "对照：仍等于槽里记的 SHA 时通过");
   } finally { e.cleanup(); }
 });
 
@@ -656,9 +656,9 @@ test("TD-404: origin 多条 → origin；缺失 → git（config --get-all 退�
   const e = await existingClone();
   try {
     git(e.clonePath, "config", "--add", "remote.origin.url", e.root);
-    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "origin" });
+    assert.deepEqual(await proveOf(e), { ok: false, reason: "not_owned", why: "origin" });
     git(e.clonePath, "config", "--unset-all", "remote.origin.url");
-    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "git" }, "没有 origin 时 git 失败，照旧判 git");
+    assert.deepEqual(await proveOf(e), { ok: false, reason: "not_owned", why: "git" }, "没有 origin 时 git 失败，照旧判 git");
   } finally { e.cleanup(); }
 });
 
@@ -668,16 +668,16 @@ test("TD-404: 顶层不是克隆自己 → toplevel；`.git` 在但不是仓 →
     const other = join(e.runDir, "other-worktree");
     mkdirSync(other, { recursive: true });
     git(e.clonePath, "config", "core.worktree", other);
-    assert.deepEqual(proveOf(e), { ok: false, reason: "not_owned", why: "toplevel" });
+    assert.deepEqual(await proveOf(e), { ok: false, reason: "not_owned", why: "toplevel" });
     git(e.clonePath, "config", "--unset", "core.worktree");
-    assert.equal(proveOf(e).ok, true, "对照：撤销 core.worktree 后证明通过");
+    assert.equal((await proveOf(e)).ok, true, "对照：撤销 core.worktree 后证明通过");
   } finally { e.cleanup(); }
 
   const noRepo = await existingClone();
   try {
     rmSync(join(noRepo.clonePath, ".git"), { recursive: true, force: true });
     mkdirSync(join(noRepo.clonePath, ".git")); // 在盘但不是仓库：git 失败
-    assert.deepEqual(proveOf(noRepo), { ok: false, reason: "not_owned", why: "git" });
+    assert.deepEqual(await proveOf(noRepo), { ok: false, reason: "not_owned", why: "git" });
   } finally { noRepo.cleanup(); }
 
   const malformed = await existingClone();
@@ -685,7 +685,7 @@ test("TD-404: 顶层不是克隆自己 → toplevel；`.git` 在但不是仓 →
     const oneLine = (cmd, args, opts) => (args.includes("rev-parse")
       ? "only-one-line\n"
       : execFileSync(cmd, args, opts));
-    assert.deepEqual(proveOf(malformed, { execFn: oneLine }), { ok: false, reason: "not_owned", why: "git" },
+    assert.deepEqual(await proveOf(malformed, { execFn: oneLine }), { ok: false, reason: "not_owned", why: "git" },
       "输出行数不是 2（或带 expectedHead 的 3）→ 保守判 git 失败");
   } finally { malformed.cleanup(); }
 });
@@ -1206,7 +1206,7 @@ test("CL-27: origin 必须恰好一条且是源仓（孤儿克隆也一样）：
   const s = await seatWithClone();
   try {
     git(s.clonePath, "config", "--add", "remote.origin.url", s.root); // 两条，其中一条就是源仓
-    assert.deepEqual(proveConsultClone({ runDir: s.runDir, cloneName: s.name, expectedSource: s.root }),
+    assert.deepEqual(await proveConsultClone({ runDir: s.runDir, cloneName: s.name, expectedSource: s.root }),
       { ok: false, reason: "not_owned", why: "origin" });
     assert.deepEqual((await planOf(s)).items.map((i) => [i.action, i.reason]), [["keep", "clone_not_owned"]]);
 

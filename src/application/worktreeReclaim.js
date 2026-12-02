@@ -72,23 +72,29 @@
 // owner 心跳（ownerLiveness）、定向 worktree 管理条目清理
 //（isolation.removeWorktreeAdminEntry）全部走既有单一实现，本模块不另写。
 //
-// 性能：转录只读、只解析一次（buildTranscriptFacts 的共享 readMemo），建好
-// byRun（runId → 事实）、byRoot（rootRunId → 候选文件集）、byDeclaredReal
-//（声明工作树 realpath → runId 集）三个索引与 per-file 事实（声明绑定 + 线系
-// 归属 + (size, mtimeMs)戳），计划面全部 runId 与 apply 面的普查级事实共用；
-// 线系枚举按 byRoot 预筛后仍走 enumerateLineageMembers 单一实现。apply 删每
-// 棵树前的复核按磁盘现状**增量刷新**（refreshTranscriptFacts）：现枚举逐文件
-// stat，新出现或 size/mtime 变了的文件现读重算，未变的沿用索引事实（转录只
-// 追加——size/mtime 不变即内容不变）；成员名单与线系候选集都用刷新后的聚合，
-// 不用 apply 开头那份。普查与分类用索引，删除前复核读最新。
+// 性能（TD-404 第二步）：计划阶段把每份转录的精简事实（声明绑定、线系归属、
+// 终态/活动时刻/裁决/打包/闭态等）按"路径 + size + mtimeMs"缓存在运行目录的
+// .reclaim-facts-cache.json 里，未变的文件不再解析（转录只追加，结束的运行不再
+// 变）；完整事件只在少数运行真正需要时按需读盘（线系枚举与被取代派生）。计划
+// 阶段对树、分支、会审谱系克隆的只读 git 核对彼此独立，按 GIT_READ_CONCURRENCY
+// 有界并发（异步 execFile），结果按键/输入顺序收——条目与顺序不变。缓存只是加速：
+// 删掉它计划结果不变。建好 byRun（runId → 事实）、byRoot（rootRunId → 候选文件集）、
+// byDeclaredReal（声明工作树 realpath → runId 集）三个索引与 per-file 事实，计划面
+// 全部 runId 与 apply 面的普查级事实共用；线系枚举按 byRoot 预筛后仍走
+// enumerateLineageMembers 单一实现。apply 删每棵树前的复核按磁盘现状**增量刷新**
+//（refreshTranscriptFacts）：现枚举逐文件 stat，新出现或 size/mtime 变了的文件现读
+// 重算，未变的沿用索引事实（转录只追加——size/mtime 不变即内容不变）；成员名单与
+// 线系候选集都用刷新后的聚合，不用 apply 开头那份。普查与分类用索引，删除前复核
+// 读最新（apply 不读计划缓存）。
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import {
   constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
-  realpathSync, rmSync, rmdirSync, statSync, writeFileSync,
+  realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { gitChildEnv, isValidRunId } from "../delivery.js";
 import {
   isConsultLineageCloneName,
@@ -151,6 +157,17 @@ export const RECENT_BOUND_EVENT_MS = 15 * 60_000;
 /** 脏树内容备份的单树字节上限（TD-374）：<runId>.diff 与全部未忽略新文件副本合计。
  * 超限的树不删（apply 记 skipped/dirty_backup_too_large，分支也不删）。 */
 export const DIRTY_BACKUP_MAX_BYTES = 256 * 1024 * 1024;
+
+/** 计划阶段只读 git 核对（各工作树 / 各分支 / 各会审谱系克隆）的并发上限（TD-404
+ * 第二步）：这些核对彼此独立，串行跑是积压大时的主要耗时；上限同时约住本模块与
+ * consultLineage 的克隆核对。 */
+export const GIT_READ_CONCURRENCY = 6;
+
+/** 转录事实缓存的格式版本：改精简事实的字段语义必须 +1（版本不符整份重建）。 */
+const RECLAIM_FACTS_CACHE_VERSION = 1;
+
+/** 转录事实缓存文件名（运行目录下）。只是加速：删掉它计划结果不变。 */
+export const RECLAIM_FACTS_CACHE_FILE = ".reclaim-facts-cache.json";
 
 /** 不计入近期活动（计划第 3 类与执行门共用的 recent_event 谓词）的绑定事件
  * 类型闭集（第 133 批）：只收 Lead 自己的记账事件——自身不启动也不续跑任何
@@ -217,10 +234,64 @@ function gitOk(args, cwd) {
   }
 }
 
+const execFileAsync = promisify(execFile);
+
+/** 计划阶段只读 git 的异步执行器（TD-404 第二步）：与 gitText 同一组参数、env 与
+ * windowsHide，只把 execFileSync 换成异步 execFile（并发核对的底座）。 */
+async function gitTextAsync(args, cwd) {
+  const { stdout } = await execFileAsync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: gitChildEnv(),
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return String(stdout);
+}
+
+function gitReadOnlyAsync(args, cwd) {
+  return gitTextAsync(["--no-optional-locks", ...args], cwd);
+}
+
+async function gitOkAsync(args, cwd) {
+  try {
+    await gitTextAsync(args, cwd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 有界并发 map：结果按输入顺序收（内部完成顺序无关），limit ≤ 1 时退化为逐个串行。 */
+async function mapConcurrent(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(Math.floor(limit), items.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/** 计划阶段的异步 git 读缝：只给 computeTreeFingerprint / inspectLineageClone 用；
+ * 缺省（apply 与既有调用方）仍走同步 gitText / gitReadOnly，apply 的 git 调用不动。 */
+const ASYNC_GIT = Object.freeze({ readOnly: gitReadOnlyAsync, text: gitTextAsync });
+
 /** --git-common-dir 在子目录里输出相对路径（../../.git 形态）：先 resolve 到
  * 调用 cwd 再 realpath，才能得到可比的绝对身份。 */
 function commonDirOf(cwd) {
   return realpathSync(resolve(cwd, gitReadOnly(["rev-parse", "--git-common-dir"], cwd).trim()));
+}
+
+/** commonDirOf 的异步形态（计划阶段用；apply 仍走上面那份同步实现）。 */
+async function commonDirOfAsync(cwd) {
+  return realpathSync(resolve(cwd, (await gitReadOnlyAsync(["rev-parse", "--git-common-dir"], cwd)).trim()));
 }
 
 /** 决定 0102：私有克隆的盘面形状——目录下 .git 是目录（登记树的 .git 是文件），
@@ -392,13 +463,17 @@ export function untrackedIgnoredManifest(treePath, records, nestedExcluded = [],
  * 树的内容指纹四件套 + 脏位。任一 git 调用或清单遍历失败 → 抛错（计划侧归
  * undeterminable，apply 侧归跳过）。
  * @param {string} treePath
- * @param {{nestedExcluded?: string[]}} [opts] 在册嵌套 worktree 的相对路径集
+ * @param {{nestedExcluded?: string[], git?: {readOnly: Function, text: Function}}} [opts]
+ *   nestedExcluded：在册嵌套 worktree 的相对路径集；git：读缝（计划阶段注入异步
+ *   执行器让多树核对并发；缺省同步，apply 与既有调用方的 git 调用不变）。
  */
-export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } = {}) {
+export async function computeTreeFingerprint(treePath, { nestedExcluded = [], git = null } = {}) {
+  const gitRead = git?.readOnly ?? gitReadOnly;
+  const gitRun = git?.text ?? gitText;
   // TD-404：HEAD 与索引路径来自同一目录的同一次 rev-parse（原为两次调用；输出按参数顺序
   // 逐行打印：提交、索引路径）。形状不是两行就抛错——与原来任一次读失败同样归"读不出"，
   // 绝不猜着解析。
-  const revParse = gitReadOnly(["rev-parse", "HEAD", "--git-path", "index"], treePath)
+  const revParse = (await gitRead(["rev-parse", "HEAD", "--git-path", "index"], treePath))
     .split(/\r?\n/).map((l) => l.trim());
   while (revParse.length > 0 && revParse[revParse.length - 1] === "") revParse.pop();
   if (revParse.length !== 2 || revParse.some((l) => l.length === 0)) {
@@ -421,7 +496,7 @@ export async function computeTreeFingerprint(treePath, { nestedExcluded = [] } =
   const indexDiffSha256 = await hashGitOutput([
     "--no-optional-locks", "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
   ], treePath);
-  const records = parseStatusZ(gitText([
+  const records = parseStatusZ(await gitRun([
     "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
   ], treePath));
   return {
@@ -466,13 +541,16 @@ function splitIndexInventory(lsFilesVerboseStage) {
  * assume-unchanged 等会把改动藏起来，清点不了就不判）+ computeTreeFingerprint 的 HEAD 与脏位。
  * 注入给 consultLineage 的回收计划/apply（那边不另写判脏）。
  * @param {string} clonePath
+ * @param {{readOnly: Function, text: Function}|null} [git] 读缝：计划阶段注入异步执行器
+ *   （多克隆判脏并发）；缺省同步（apply 走这一份，git 调用不变）。
  * @returns {Promise<{ok:true, head:string, dirty:object}|{ok:false, reason:"inventory_unreadable"|"dirty_unreadable"}>}
  */
-export async function inspectLineageClone(clonePath) {
+export async function inspectLineageClone(clonePath, git = null) {
+  const gitRead = git?.readOnly ?? gitReadOnly;
   try {
     // TD-404：-v 与 -s 合并成一次 `ls-files -v -s`（同一份输出拆回原两项输入），
     // 判定仍走 indexInventoryUnreliable——不是第二套规则。
-    const inventory = splitIndexInventory(gitReadOnly(["ls-files", "-v", "-s"], clonePath));
+    const inventory = splitIndexInventory(await gitRead(["ls-files", "-v", "-s"], clonePath));
     if (indexInventoryUnreliable(inventory.verbose, inventory.stage)) {
       return { ok: false, reason: "inventory_unreadable" };
     }
@@ -480,33 +558,100 @@ export async function inspectLineageClone(clonePath) {
     return { ok: false, reason: "inventory_unreadable" };
   }
   try {
-    const fp = await computeTreeFingerprint(clonePath);
+    const fp = await computeTreeFingerprint(clonePath, { git });
     return { ok: true, head: fp.head, dirty: fp.dirty };
   } catch {
     return { ok: false, reason: "dirty_unreadable" };
   }
 }
 
+/** 转录事实缓存的路径（运行目录下）。 */
+function reclaimFactsCachePath(runDirAbs) {
+  return join(runDirAbs, RECLAIM_FACTS_CACHE_FILE);
+}
+
+/**
+ * 精简事实的形状校验（缓存读入时整份校验）：字段缺席、类型不对、枚举值不在闭集
+ * 都算"内容不像样"，整份丢弃重建。刻意只认计划阶段真正消费的那些字段。
+ */
+function isCachedFileFacts(facts) {
+  if (!facts || typeof facts !== "object" || Array.isArray(facts)) return false;
+  if (!(facts.declaredPath === null || typeof facts.declaredPath === "string")) return false;
+  if (!Array.isArray(facts.roots) || facts.roots.some((r) => typeof r !== "string")) return false;
+  if (!(facts.state === null || typeof facts.state === "string")) return false;
+  if (!(facts.lastTs === null || typeof facts.lastTs === "string")) return false;
+  if (!(facts.decision === null || facts.decision === "accepted" || facts.decision === "rejected")) return false;
+  if (typeof facts.packaged !== "boolean") return false;
+  if (!(facts.worktreeForm === null || typeof facts.worktreeForm === "string")) return false;
+  if (!(facts.lineageRoot === null || typeof facts.lineageRoot === "string")) return false;
+  if (typeof facts.lineageClosed !== "boolean") return false;
+  return typeof facts.empty === "boolean";
+}
+
+/**
+ * 读运行目录下的转录事实缓存。读不出 / 版本不符 / 内容不像样 → null（整份重建，
+ * 缓存只是加速，绝不让坏缓存影响计划）。
+ */
+function loadReclaimFactsCache(runDirAbs) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(reclaimFactsCachePath(runDirAbs), "utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.version !== RECLAIM_FACTS_CACHE_VERSION) return null;
+  const files = parsed.files;
+  if (!files || typeof files !== "object" || Array.isArray(files)) return null;
+  for (const [path, entry] of Object.entries(files)) {
+    if (typeof path !== "string" || path.length === 0) return null;
+    if (!entry || typeof entry !== "object") return null;
+    if (!Number.isFinite(entry.size) || !Number.isFinite(entry.mtimeMs)) return null;
+    if (!isCachedFileFacts(entry.facts)) return null;
+  }
+  return { version: RECLAIM_FACTS_CACHE_VERSION, files };
+}
+
+/** 写缓存：临时文件 + rename（原子替换；写不进去就算了，不影响计划）。 */
+function writeReclaimFactsCache(runDirAbs, entries) {
+  const target = reclaimFactsCachePath(runDirAbs);
+  const tmp = `${target}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({
+      version: RECLAIM_FACTS_CACHE_VERSION,
+      files: Object.fromEntries(entries),
+    }), "utf8");
+    renameSync(tmp, target);
+  } catch {
+    try { rmSync(tmp, { force: true }); } catch { /* 加速面：失败不影响计划 */ }
+  }
+}
+
 /**
  * 转录事实索引：三处枚举（runs/ 平铺 + projects/* 桶 + runs-archive/<yyyy-mm>/
- * 归档面，与 lineageClose 的成员枚举同一文件集）的全部转录**只读、只解析一次**
- *（共享 readMemo），派生：
- *   byRun         runId → { files, twin, events(单文件), state/lastTs/decision/
- *                 packaged(单文件), declared/declaredReal(孪生须全票一致) }
+ * 归档面，与 lineageClose 的成员枚举同一文件集）的全部转录只读**一次**，派生：
+ *   byRun         runId → { files, twin, declared/declaredReal(孪生须全票一致) }
  *   byRoot        rootRunId → 候选文件集（自身 + 绑定该 root 的成员文件；喂给
  *                 enumerateLineageMembers 预筛，成员判据与全量一致）
  *   byDeclaredReal 声明工作树 realpath（小写）→ runId 集（apply 按树找全部成员）
  *   fileStamps    path → {size, mtimeMs}（apply 删树前增量刷新的比对基准）
- *   fileFacts     path → per-file 事实 {ok, runId, declaredPath, declaredReal,
- *                 roots}（刷新时未变的文件直接沿用）
+ *   fileFacts     path → per-file 事实（声明绑定、线系归属、终态/活动时刻/裁决/
+ *                 打包/闭态等精简事实；刷新时未变的文件直接沿用）
+ *   readFn        path → Promise<{ok, events}>——**按需**读完整事件（线系枚举与
+ *                 被取代派生要完整事件；只对这些少数文件读盘）
  * 毒化面 poison（全局拒绝全部线系枚举）：任一转录不可读、或归档枚举 skipped
  *（含归档根读不出）——文件内容未知时无法判定它属于哪条线系，只能全局保守，
  * 与 lineageClose 全量候选集下的行为一致。孪生状态冲突**不进全局毒化**：两份
  * 转录都可读，冲突 runId 归属哪条线系是已知的（byRoot 照常收录），只有包含该
  * 孪生的线系会被 enumerateLineageMembers 自己拒绝（twin_state_mismatch），无
  * 关线系照常枚举——同样与 lineageClose 一致。
+ *
+ * TD-404 第二步（factsCache: true，只给计划阶段）：按"路径 + size + mtimeMs"读
+ * 精简事实缓存，未变的文件不再解析（转录只追加，结束的运行不再变；size/mtime
+ * 不变即内容不变——与 apply 增量刷新同一前提）；变了的文件现读、重算、回写。
+ * 缓存不存完整事件、也从不改变任何判定：删掉缓存只会让计划多做几遍解析。
+ * apply 不带这个选项——执行前复核始终现读磁盘。
  */
-export async function buildTranscriptFacts(runDirAbs) {
+export async function buildTranscriptFacts(runDirAbs, { factsCache = false } = {}) {
   // 第 120 批续修（N1/R1）：先严格枚举。桶/存储根读不出时严格枚举抛出——退回
   // 非严格清单（计划其余逻辑保持 b120 之前的样子），并记下"枚举不完整"：
   // 派生读器据此不出任何"被取代"依据（看不全清单时不能断言谱系里没有环），
@@ -523,16 +668,30 @@ export async function buildTranscriptFacts(runDirAbs) {
   }
   const { files, skipped: archiveSkipped } = enumerated;
   if (archiveSkipped.length > 0) enumerationIncomplete = true;
-  const readMemo = new Map();
-  const readFn = async (path) => {
-    if (!readMemo.has(path)) {
-      try {
-        readMemo.set(path, { ok: true, events: await readTranscript(path) });
-      } catch {
-        readMemo.set(path, { ok: false });
-      }
+  const cached = factsCache && !enumerationIncomplete ? loadReclaimFactsCache(runDirAbs) : null;
+  let cacheDirty = factsCache && cached === null;
+  const cacheEntries = new Map();
+  const readMemo = new Map(); // 已现读的文件（命中缓存的不装）
+  const inFlight = new Map(); // 在途读（同一路径并发请求只解析一次）
+  const readFn = (path) => {
+    if (readMemo.has(path)) return Promise.resolve(readMemo.get(path));
+    if (!inFlight.has(path)) {
+      const task = (async () => {
+        try {
+          const value = { ok: true, events: await readTranscript(path) };
+          readMemo.set(path, value);
+          return value;
+        } catch {
+          const value = { ok: false };
+          readMemo.set(path, value);
+          return value;
+        } finally {
+          inFlight.delete(path);
+        }
+      })();
+      inFlight.set(path, task);
     }
-    return readMemo.get(path);
+    return inFlight.get(path);
   };
   const byRun = new Map();
   for (const f of files) {
@@ -546,32 +705,41 @@ export async function buildTranscriptFacts(runDirAbs) {
   const fileFacts = new Map();
   for (const f of files) {
     const runId = f.name.replace(/\.jsonl$/, "");
+    fileFacts.set(f.path, { ok: false, runId, declaredPath: null, declaredReal: null, roots: null });
     let st = null;
     try {
       st = statSync(f.path);
       fileStamps.set(f.path, { size: st.size, mtimeMs: st.mtimeMs });
     } catch { /* stat 失败：该文件按不可读处理 */ }
-    fileFacts.set(f.path, { ok: false, runId, declaredPath: null, declaredReal: null, roots: null });
+    if (st === null) continue;
+    const hit = cached?.files?.[f.path];
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+      fileFacts.set(f.path, fileFactsFromCached(f, runId, hit.facts));
+      cacheEntries.set(f.path, hit);
+      continue;
+    }
+    let events;
+    try {
+      events = await readTranscript(f.path);
+    } catch {
+      continue; // 读不出：不缓存（下次仍要现读，毒化面照旧）
+    }
+    readMemo.set(f.path, { ok: true, events });
+    const facts = deriveFileFacts(f, events);
+    fileFacts.set(f.path, facts);
+    if (factsCache) {
+      cacheEntries.set(f.path, { size: st.size, mtimeMs: st.mtimeMs, facts: cachedFileFacts(facts) });
+      cacheDirty = true;
+    }
   }
   for (const entry of byRun.values()) {
-    const reads = [];
-    for (const f of entry.files) reads.push(await readFn(f.path));
-    if (reads.some((r) => !r.ok)) {
+    const perFile = entry.files.map((f) => fileFacts.get(f.path));
+    if (perFile.some((r) => r?.ok !== true)) {
       unreadable.add(entry.runId);
       continue;
     }
     entry.twin = entry.files.length > 1;
-    const eventsPerFile = reads.map((r) => r.events);
-    entry.readsEvents = eventsPerFile;
-    const declaredPerFile = eventsPerFile.map((ev) => {
-      const started = ev.find((e) => e && e.type === "run.started" && e.runId === entry.runId);
-      return typeof started?.worktreePath === "string" ? started.worktreePath : null;
-    });
-    // per-file 事实（增量刷新的复用单元）：声明绑定与线系归属按文件派生；
-    // 聚合（byDeclaredReal/byRoot）由此折叠，与索引构造共用同一语义。
-    entry.files.forEach((f, i) => {
-      fileFacts.set(f.path, deriveFileFacts(f, eventsPerFile[i], declaredPerFile[i]));
-    });
+    const declaredPerFile = perFile.map((r) => r.declaredPath);
     // 孪生声明的绑定须全票一致；单文件照读。失效声明路径不绑定。
     entry.declared = entry.twin
       ? (declaredPerFile.every((d) => typeof d === "string") && new Set(declaredPerFile).size === 1
@@ -579,10 +747,10 @@ export async function buildTranscriptFacts(runDirAbs) {
         : null)
       : declaredPerFile[0];
     if (entry.declared != null) {
-      entry.declaredReal = fileFacts.get(entry.files[0].path)?.declaredReal ?? null;
+      entry.declaredReal = perFile[0].declaredReal ?? null;
     }
     if (entry.twin) {
-      const states = eventsPerFile.map((ev) => lastBoundState(ev, entry.runId));
+      const states = perFile.map((r) => r.state);
       if (states.some((s) => s !== states[0])) twinMismatch.push(entry.runId);
     }
   }
@@ -595,6 +763,13 @@ export async function buildTranscriptFacts(runDirAbs) {
       reason: "archive_enumeration_skipped",
       detail: archiveSkipped[0]?.dir ?? archiveSkipped[0]?.file ?? "",
     };
+  }
+  if (cached !== null) {
+    // 库里少了一些文件（被删/归档移走）：顺手重写，别让旧条目一直留着。
+    if (Object.keys(cached.files).length !== cacheEntries.size) cacheDirty = true;
+  }
+  if (factsCache && !enumerationIncomplete && cacheDirty) {
+    writeReclaimFactsCache(runDirAbs, cacheEntries);
   }
   // twinMismatch 不进全局毒化（见函数注释）；线系内拒绝由 enumerateLineageMembers
   // 按 byRoot 候选集自己完成。
@@ -613,18 +788,14 @@ export async function buildTranscriptFacts(runDirAbs) {
   };
 }
 
-/** per-file 事实派生：声明绑定（run.started.worktreePath 的 realpath；失效声
- * 明路径不绑定）+ 线系归属（自身 ∪ bound session_reuse / background_submitted
- * 的 rootRunId）。declaredPath 由调用方传入时直接用（孪生 unanimity 判定与
- * per-file 派生共用同一次 find）。 */
-function deriveFileFacts(f, events, declaredPath) {
+/** per-file 事实派生：声明绑定（run.started.worktreePath）、线系归属（自身 ∪
+ * bound session_reuse / background_submitted 的 rootRunId）、以及计划分类要用的
+ * 精简事实（终态、最后计入活动时刻、合法裁决、打包、闭态、私有克隆形态、空文件）。
+ * 全是事件数组的纯投影——缓存存的就是这一份，命中时不重解析事件。 */
+function deriveFileFacts(f, events) {
   const runId = f.name.replace(/\.jsonl$/, "");
-  const path = typeof declaredPath === "string"
-    ? declaredPath
-    : (() => {
-      const started = events.find((e) => e && e.type === "run.started" && e.runId === runId);
-      return typeof started?.worktreePath === "string" ? started.worktreePath : null;
-    })();
+  const started = events.find((e) => e && e.type === "run.started" && e.runId === runId);
+  const path = typeof started?.worktreePath === "string" ? started.worktreePath : null;
   let declaredReal = null;
   if (path != null) {
     try {
@@ -632,12 +803,60 @@ function deriveFileFacts(f, events, declaredPath) {
     } catch { /* 声明路径已失效：不绑定 */ }
   }
   const roots = new Set([runId]);
+  let lineageRoot = null;
   for (const e of events) {
     if (!e || e.runId !== runId) continue;
-    if ((e.type === "run.session_reuse" || e.type === "run.background_submitted")
-      && typeof e.rootRunId === "string") roots.add(e.rootRunId);
+    if (e.type === "run.session_reuse" || e.type === "run.background_submitted") {
+      if (typeof e.rootRunId === "string") {
+        roots.add(e.rootRunId);
+        if (lineageRoot === null) lineageRoot = e.rootRunId; // 与 lineageRootFromEvents 同一取法：首条
+      }
+    }
   }
-  return { ok: true, runId, declaredPath: path, declaredReal, roots: [...roots] };
+  const packaged = hasPackagedDelivery(events, runId);
+  return {
+    ok: true,
+    runId,
+    declaredPath: path,
+    declaredReal,
+    roots: [...roots],
+    state: lastBoundState(events, runId),
+    lastTs: lastCountedActivityTs(events, runId),
+    decision: deliveryDecision(events, runId),
+    packaged,
+    worktreeForm: typeof started?.worktreeForm === "string" ? started.worktreeForm : null,
+    lineageRoot,
+    lineageClosed: lineageClosedIn(events, runId),
+    empty: events.length === 0,
+  };
+}
+
+/** 缓存条目里存的精简事实（不存完整事件）。 */
+function cachedFileFacts(facts) {
+  return {
+    declaredPath: facts.declaredPath,
+    roots: facts.roots,
+    state: facts.state,
+    lastTs: facts.lastTs,
+    decision: facts.decision,
+    packaged: facts.packaged,
+    worktreeForm: facts.worktreeForm,
+    lineageRoot: facts.lineageRoot,
+    lineageClosed: facts.lineageClosed,
+    empty: facts.empty,
+  };
+}
+
+/** 缓存命中 → 本轮 per-file 事实：声明路径的 realpath 必须现算（目录可能刚被删），
+ * 其余字段来自缓存（同 size/mtime 的内容解析结果）。 */
+function fileFactsFromCached(f, runId, cached) {
+  let declaredReal = null;
+  if (cached.declaredPath != null) {
+    try {
+      declaredReal = realpathSync(resolve(cached.declaredPath));
+    } catch { /* 声明路径已失效：不绑定 */ }
+  }
+  return { ...cached, ok: true, runId, declaredReal };
 }
 
 /** per-file 事实 → 聚合索引（byDeclaredReal / byRoot）。索引构造与 apply 删树
@@ -777,9 +996,9 @@ export function mainWorktreeBranch(main) {
 }
 
 /** 仓库身份事实（git 为准）。失败 → 抛错（plan 整体失败）。 */
-function repoIdentity(repoCwd) {
-  const gitCommonDir = commonDirOf(repoCwd);
-  const worktrees = parseWorktreePorcelain(gitReadOnly(["worktree", "list", "--porcelain"], repoCwd));
+async function repoIdentity(repoCwd) {
+  const gitCommonDir = await commonDirOfAsync(repoCwd);
+  const worktrees = parseWorktreePorcelain(await gitReadOnlyAsync(["worktree", "list", "--porcelain"], repoCwd));
   const main = worktrees[0];
   if (!main) throw new Error(`worktree reclaim: no worktrees listed for ${repoCwd}`);
   const mainWorktreePath = realpathSync(main.path);
@@ -817,13 +1036,14 @@ function pathFreeOfSymlinks(p) {
  * real 用未再解析的 join 形态——范围形状按树真实路径的父目录精确比对，根
  * 自身是链接时其下树的 realpath 会解析到别处而不命中（保守保留）。
  */
-function allowedWorktreeRoots(repo) {
+async function allowedWorktreeRoots(repo, limit = GIT_READ_CONCURRENCY) {
   const roots = [{
     real: join(repo.mainWorktreePath, ".wao-worktrees"),
     parentReal: repo.mainWorktreePath,
     gitCommonDir: repo.gitCommonDir,
     linked: false,
   }];
+  const candidates = [];
   for (const wt of repo.worktrees.slice(1)) {
     const raw = resolve(wt.path);
     let real;
@@ -834,23 +1054,29 @@ function allowedWorktreeRoots(repo) {
     }
     if (samePath(real, repo.mainWorktreePath)) continue;
     if (!pathFreeOfSymlinks(raw)) continue;
-    let common;
+    candidates.push({ raw, real });
+  }
+  // 每个关联工作树的 common dir 核对彼此独立 → 有界并发（结果按登记顺序收）。
+  const commons = await mapConcurrent(candidates, limit, async (c) => {
     try {
-      common = commonDirOf(raw);
+      return await commonDirOfAsync(c.raw);
     } catch {
-      continue;
+      return null;
     }
-    if (!samePath(common, repo.gitCommonDir)) continue;
-    const rootRaw = join(real, ".wao-worktrees");
+  });
+  candidates.forEach((c, i) => {
+    const common = commons[i];
+    if (common === null || !samePath(common, repo.gitCommonDir)) return;
+    const rootRaw = join(c.real, ".wao-worktrees");
     let st;
     try {
       st = lstatSync(rootRaw);
     } catch {
-      continue;
+      return;
     }
-    if (!st.isDirectory() || st.isSymbolicLink()) continue;
-    roots.push({ real: rootRaw, parentReal: real, gitCommonDir: repo.gitCommonDir, linked: true });
-  }
+    if (!st.isDirectory() || st.isSymbolicLink()) return;
+    roots.push({ real: rootRaw, parentReal: c.real, gitCommonDir: repo.gitCommonDir, linked: true });
+  });
   return roots;
 }
 
@@ -911,7 +1137,7 @@ function isDirEmpty(path) {
 }
 
 /**
- * 普查+分类+写计划（只读，除写出计划文件本身）。
+ * 普查+分类+写计划（只读，除写出计划文件与运行目录下的转录事实缓存）。
  * @param {object} p
  * @param {string} p.repoCwd 被清退仓库（任意目录，git 解析到仓库级事实）
  * @param {string} p.runDir 转录目录（三处枚举的根）
@@ -919,23 +1145,26 @@ function isDirEmpty(path) {
  * @param {string} [p.outPath] 计划写出路径
  * @param {Function} [p.now] 时钟缝
  * @param {object} [p.referenceScanIo] 引用扫描读缝（测试注入读失败；缺省 node:fs）
+ * @param {number} [p.gitConcurrency] 只读 git 核对的并发上限（测试缝；缺省
+ *   GIT_READ_CONCURRENCY）。只影响并发度，不影响任何判定的顺序或结果。
  * @returns {Promise<{plan: object, planSha256: string, outPath: string}>}
  */
 export async function planWorktreeReclaim({
   repoCwd, runDir, includeRunIds = [], outPath, now = Date.now, referenceScanIo,
+  gitConcurrency = GIT_READ_CONCURRENCY,
 }) {
-  const repo = repoIdentity(repoCwd);
-  const allowedRoots = allowedWorktreeRoots(repo);
+  const limit = Math.max(1, Math.floor(Number.isFinite(gitConcurrency) ? gitConcurrency : GIT_READ_CONCURRENCY));
+  const repo = await repoIdentity(repoCwd);
+  const allowedRoots = await allowedWorktreeRoots(repo, limit);
   const scopeRootOf = (real) => allowedRoots.find((r) => samePath(dirname(real), r.real)) ?? null;
   const runDirAbs = resolve(runDir);
   const included = new Set(includeRunIds);
   const refScan = referencedShortShas(repo.mainWorktreePath, referenceScanIo);
 
-  const transcripts = await buildTranscriptFacts(runDirAbs);
+  const transcripts = await buildTranscriptFacts(runDirAbs, { factsCache: true });
   // 第 120 批续修（审查 B3）：派生"被取代"的读器复用转录事实索引——成员候选
   // 直接取索引的 byRoot（零额外 I/O，不做全库字节预筛），转录内容也走同一份
-  // 共享 memo。读不出的文件仍按"无法推导"折叠：byRoot 里不可读的 run 只保留
-  // 自身归属，候选集不含它时自然断边（保守方向）。
+  // 共享 memo（缓存命中的文件只在需要完整事件时现读）。
   const supersession = createLineageSupersession({
     runDir: runDirAbs,
     readTranscriptFn: async (path) => {
@@ -951,26 +1180,30 @@ export async function planWorktreeReclaim({
     memberFilesForRoot: (rootRunId) => transcripts.byRoot.get(rootRunId) ?? [],
   });
   const supersessionCache = new Map(); // runId → {lineageClosed, supersededByRunId}
-  async function supersessionOf(runId, events) {
+  async function supersessionOf(runId) {
     if (!supersessionCache.has(runId)) {
       let derived = { lineageClosed: false, supersededByRunId: null };
       try {
-        const r = await supersession.forRun({ runId, events });
-        derived = {
-          lineageClosed: r.lineageClosed === true,
-          supersededByRunId: typeof r.supersededByRunId === "string" ? r.supersededByRunId : null,
-        };
+        const events = await fullEventsOf(runId);
+        if (Array.isArray(events)) {
+          const r = await supersession.forRun({ runId, events });
+          derived = {
+            lineageClosed: r.lineageClosed === true,
+            supersededByRunId: typeof r.supersededByRunId === "string" ? r.supersededByRunId : null,
+          };
+        }
       } catch { /* 派生读不出：不推导（保持待裁决） */ }
       supersessionCache.set(runId, derived);
     }
     return supersessionCache.get(runId);
   }
   const runInfoCache = new Map();
-  /** 线系闭态（分类门与树成员门共用）：读根转录。 */
-  function lineageClosedOf(runId, events) {
-    const root = lineageRootFromEvents(events, runId) ?? runId;
+  /** 线系闭态（分类门与树成员门共用）：读根转录的 bound 闭态事实。 */
+  function lineageClosedOf(runId) {
+    const info = runInfo(runId);
+    const root = info.lineageRoot ?? runId;
     const rootInfo = runInfo(root);
-    return rootInfo.events ? lineageClosedIn(rootInfo.events, root) : false;
+    return rootInfo.facts ? rootInfo.lineageClosed === true : false;
   }
   /**
    * 第 120 批续修（G1/K1/K2）：树的成员放行门。树的每个成员（属主、共享成员、
@@ -986,18 +1219,17 @@ export async function planWorktreeReclaim({
     for (const memberId of memberIds) {
       const info = runInfo(memberId);
       if (info.twin) {
-        const entry = transcripts.byRun.get(memberId);
-        const copies = Array.isArray(entry?.readsEvents) ? entry.readsEvents : [];
-        if (copies.some((ev) => hasPackagedDelivery(ev, memberId))) {
+        const files = transcripts.byRun.get(memberId)?.files ?? [];
+        if (files.some((f) => transcripts.fileFacts.get(f.path)?.packaged === true)) {
           return { ok: false, blockedBy: memberId };
         }
         continue;
       }
-      if (!info.events) continue;
-      if (!hasPackagedDelivery(info.events, memberId)) continue;
-      if (deliveryDecision(info.events, memberId) !== null) continue;
-      if (lineageClosedOf(memberId, info.events)) continue;
-      const derived = await supersessionOf(memberId, info.events);
+      if (!info.facts) continue;
+      if (info.packaged !== true) continue;
+      if (info.decision !== null) continue;
+      if (lineageClosedOf(memberId)) continue;
+      const derived = await supersessionOf(memberId);
       if (typeof derived.supersededByRunId === "string") {
         superseded.push(memberId);
         continue;
@@ -1006,7 +1238,11 @@ export async function planWorktreeReclaim({
     }
     return { ok: true, superseded: superseded.sort() };
   }
-  /** 读一个 runId 的绑定事件事实（事实索引上的缓存视图；twin → 二义性位）。 */
+  /**
+   * 读一个 runId 的绑定事件事实（事实索引上的缓存视图；twin → 二义性位）。
+   * `events` 不再随索引预载：只有线系枚举与被取代派生要完整事件，按需读盘
+   * （`fullEventsOf`），命中缓存的文件不会为了分类再被整份解析一次。
+   */
   function runInfo(runId) {
     if (runInfoCache.has(runId)) return runInfoCache.get(runId);
     const entry = transcripts.byRun.get(runId);
@@ -1014,7 +1250,16 @@ export async function planWorktreeReclaim({
       missing: !entry,
       twin: false,
       unreadable: false,
+      facts: null,
       events: null,
+      state: null,
+      lastTs: null,
+      decision: null,
+      packaged: false,
+      worktreeForm: null,
+      lineageRoot: null,
+      lineageClosed: false,
+      empty: false,
       declared: null,
       declaredReal: null,
     };
@@ -1031,14 +1276,37 @@ export async function planWorktreeReclaim({
     info.declared = entry.declared ?? null;
     info.declaredReal = entry.declaredReal ?? null;
     if (!entry.twin) {
-      info.events = entry.readsEvents[0];
-      info.state = lastBoundState(info.events, runId);
-      info.lastTs = lastCountedActivityTs(info.events, runId);
-      info.decision = deliveryDecision(info.events, runId);
-      info.packaged = hasPackagedDelivery(info.events, runId);
+      const facts = transcripts.fileFacts.get(entry.files[0].path);
+      if (facts?.ok === true) {
+        info.facts = facts;
+        info.state = facts.state;
+        info.lastTs = facts.lastTs;
+        info.decision = facts.decision;
+        info.packaged = facts.packaged === true;
+        info.worktreeForm = facts.worktreeForm;
+        info.lineageRoot = facts.lineageRoot;
+        info.lineageClosed = facts.lineageClosed === true;
+        info.empty = facts.empty === true;
+      }
     }
     runInfoCache.set(runId, info);
     return info;
+  }
+  /** 按需读一个运行的全部事件（读一次后留在 info 上；读不出返回 null）。 */
+  async function fullEventsOf(runId) {
+    const info = runInfo(runId);
+    if (!info.facts) return null;
+    if (Array.isArray(info.events)) return info.events;
+    const files = transcripts.byRun.get(runId)?.files ?? [];
+    const reads = [];
+    for (const f of files) {
+      const r = await transcripts.readFn(f.path);
+      if (r.ok !== true) return null;
+      reads.push(r.events);
+    }
+    if (reads.length === 0) return null;
+    info.events = reads[0];
+    return info.events;
   }
 
   /** 分支并入缓存（分类门与信息字段共用同一 git 事实）。 */
@@ -1054,7 +1322,9 @@ export async function planWorktreeReclaim({
   }
 
   const branches = [];
-  for (const line of gitReadOnly(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/wao/"], repo.mainWorktreePath).split(/\r?\n/)) {
+  for (const line of (await gitReadOnlyAsync([
+    "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/wao/",
+  ], repo.mainWorktreePath)).split(/\r?\n/)) {
     const m = line.match(/^(\S+)\s+([0-9a-f]{40})$/);
     if (m) branches.push({ branch: m[1], tip: m[2] });
   }
@@ -1064,7 +1334,13 @@ export async function planWorktreeReclaim({
   // （<runDir>/.consult-lineage/clones/），不在任何源仓的 .wao-worktrees 下，所以这里直接扫
   // 那个目录——覆盖所有源根（主检出还是链接工作树都一样），与本次计划的源仓无关；最后使用
   // 结束 > 24h 且席位终态、停止已核验才进回收项，apply 在同一把槽锁内重核并删除。
-  const lineagePlan = await planConsultLineageReclaim({ runDir: runDirAbs, now, inspectCloneFn: inspectLineageClone });
+  // 克隆的只读 git 核对（归属证明 + 判脏/索引清点）在 consultLineage 里按同一上限并发。
+  const lineagePlan = await planConsultLineageReclaim({
+    runDir: runDirAbs,
+    now,
+    inspectCloneFn: (clonePath) => inspectLineageClone(clonePath, ASYNC_GIT),
+    checkConcurrency: limit,
+  });
 
   // 普查：登记 worktree（登记路径的目录名即 runId 面）∪ 每个允许根下的空壳
   // 目录与未登记链接 ∪ wao/* 分支。raw 路径经 resolve 归一为原生分隔符——git
@@ -1135,6 +1411,56 @@ export async function planWorktreeReclaim({
   for (const h of husks) addTreeCandidate(h.name, { kind: "husk", husk: h });
   for (const s of looseSymlinks) addTreeCandidate(s.name, { kind: "loose", loose: s });
 
+  // ── 计划阶段只读 git 核对：树 / 分支有界并发（TD-404 第二步）──
+  // 这些核对彼此独立：按原来的遍历顺序建任务表，以同一上限并发跑，结果按键收集
+  //（键与完成顺序无关）；计划条目仍按 runId 排序、字段照旧，输出逐字节不变。
+  // 只预取"分类真会走到核对面"的主体（主检出、缺失目录、符号链接、范围外路径
+  // 在更早的门就保留），不改变任何判定的求值顺序与依据。
+  const branchTipLive = new Map(); // refs/heads/<branch> → {ok, tip}
+  const treeFactsCache = new Map(); // 树路径 → {treeBranch, treeHead, fingerprint} | null
+  {
+    const prefetchTasks = [];
+    for (const b of branches) {
+      const ref = `refs/heads/${b.branch}`;
+      prefetchTasks.push(async () => {
+        try {
+          const tip = (await gitReadOnlyAsync(["rev-parse", ref], repo.mainWorktreePath)).trim();
+          branchTipLive.set(ref, { ok: true, tip });
+        } catch {
+          branchTipLive.set(ref, { ok: false });
+        }
+        mergedCache.set(ref, await gitOkAsync([
+          "--no-optional-locks", "merge-base", "--is-ancestor", ref, compareBase,
+        ], repo.mainWorktreePath));
+      });
+    }
+    for (const e of worktreeEntries) {
+      if (e.real == null || samePath(e.real, repo.mainWorktreePath)) continue;
+      if (!scopeRootOf(e.real) || !isValidRunId(basename(e.real))) continue;
+      let isLink = false;
+      try {
+        isLink = lstatSync(e.raw).isSymbolicLink();
+      } catch { /* 读不出：照常预取，失败即 null */ }
+      if (isLink) continue;
+      prefetchTasks.push(async () => {
+        // 在册嵌套 worktree 不计入本树清单（它们有自己的条目与指纹），否则
+        // 内树先删后外树清单变化，嵌套要两轮 apply 才清得完。
+        const nestedExcluded = worktreeEntries
+          .filter((x) => x.raw !== e.raw && isBelow(x.raw, e.raw))
+          .map((x) => relative(e.raw, x.raw).split(sep).join("/"));
+        try {
+          const treeBranch = (await gitReadOnlyAsync(["rev-parse", "--abbrev-ref", "HEAD"], e.raw)).trim();
+          const treeHead = (await gitReadOnlyAsync(["rev-parse", "HEAD"], e.raw)).trim();
+          const fingerprint = await computeTreeFingerprint(e.raw, { nestedExcluded, git: ASYNC_GIT });
+          treeFactsCache.set(e.raw, { treeBranch, treeHead, fingerprint });
+        } catch {
+          treeFactsCache.set(e.raw, null); // 读不出：每个求值方各自归 undeterminable
+        }
+      });
+    }
+    await mapConcurrent(prefetchTasks, limit, (task) => task());
+  }
+
   const targetRunIds = new Set();
   for (const e of worktreeEntries) targetRunIds.add(basename(e.raw));
   for (const h of husks) targetRunIds.add(h.name);
@@ -1165,11 +1491,10 @@ export async function planWorktreeReclaim({
   // 的 twin_state_mismatch），无关线系照常枚举——与 buildTranscriptFacts 的
   // 函数注释同一事实。
   const lineageCache = new Map();
-  // 树级 git 事实缓存（按树路径）：共享树的成员不重复跑 git 子进程。
-  const treeFactsCache = new Map();
-  async function lineageOf(runId, events) {
+  async function lineageOf(runId) {
     if (transcripts.poison) return { root: runId, enumerated: { members: [], refuse: `${transcripts.poison.reason}:${transcripts.poison.detail}` } };
-    const root = lineageRootFromEvents(events, runId) ?? runId;
+    const info = runInfo(runId);
+    const root = info.lineageRoot ?? runId;
     if (!lineageCache.has(root)) {
       lineageCache.set(root, await enumerateLineageMembers(root, transcripts.byRoot.get(root) ?? [], transcripts.readFn));
     }
@@ -1246,8 +1571,8 @@ export async function planWorktreeReclaim({
 
     // 线系根与闭态：任何有事件的 run 都求值（第 5/8 类的"线系已关"不限于
     // 复用线系形态）。
-    if (info.events) {
-      f.lineageClosed = lineageClosedOf(runId, info.events);
+    if (info.facts) {
+      f.lineageClosed = lineageClosedOf(runId);
     }
 
     // 2 out_of_scope。
@@ -1276,9 +1601,8 @@ export async function planWorktreeReclaim({
     // 名是合法 runId、可读转录以 worktreeForm:"private_clone" 把本 runId 绑定
     // 到此目录。首版一律保留（自动回收记入台账，另批做）；认不出来源的克隆
     // 照旧按外来处理，不会被误删。
-    if (f.treePath && f.treeRealPath && info.events && isValidRunId(basename(f.treeRealPath))) {
-      const startedEv = info.events.find((e) => e && e.type === "run.started" && e.runId === runId);
-      if (startedEv?.worktreeForm === "private_clone"
+    if (f.treePath && f.treeRealPath && info.facts && isValidRunId(basename(f.treeRealPath))) {
+      if (info.worktreeForm === "private_clone"
         && info.declaredReal != null && samePath(info.declaredReal, f.treeRealPath)
         && privateCloneAlternatesHit(f.treePath, repo.gitCommonDir)) {
         keep("tree_protection", "private_clone");
@@ -1288,7 +1612,7 @@ export async function planWorktreeReclaim({
     if (f.isHusk) {
       // 空壳目录里如果还有别的仓库的 git 元数据（common dir 指向别处），不碰。
       try {
-        const foreignCommon = commonDirOf(f.treePath);
+        const foreignCommon = await commonDirOfAsync(f.treePath);
         if (!samePath(foreignCommon, repo.gitCommonDir)) { keep("out_of_scope", "foreign_worktree"); return; }
       } catch { /* 无 git 元数据的空壳：正常路径 */ }
     }
@@ -1310,29 +1634,38 @@ export async function planWorktreeReclaim({
 
     // git 事实读不出来 → undeterminable。
     if (f.branch) {
-      try {
-        const live = gitReadOnly(["rev-parse", `refs/heads/${f.branch.branch}`], repo.mainWorktreePath).trim();
-        if (live.toLowerCase() !== f.branch.tip.toLowerCase()) {
-          keep("undeterminable", "git_fact_failed", "branch_tip_moved_during_plan"); return;
+      const ref = `refs/heads/${f.branch.branch}`;
+      let live = branchTipLive.get(ref);
+      if (!live) {
+        // 兜底（预取只覆盖普查时的 wao/* 分支）：现读一次。
+        try {
+          live = { ok: true, tip: (await gitReadOnlyAsync(["rev-parse", ref], repo.mainWorktreePath)).trim() };
+        } catch {
+          live = { ok: false };
         }
-      } catch {
+        branchTipLive.set(ref, live);
+      }
+      if (!live.ok) {
         keep("undeterminable", "git_fact_failed", "branch_tip_unreadable"); return;
+      }
+      if (live.tip.toLowerCase() !== f.branch.tip.toLowerCase()) {
+        keep("undeterminable", "git_fact_failed", "branch_tip_moved_during_plan"); return;
       }
     }
     if (f.treePath && !f.isHusk && !f.isLooseSymlink) {
       // 树级 git 事实（HEAD/分支/指纹）按树路径缓存：共享树的成员会重复求值
       // 同一棵树，每成员 5 个 git 子进程在大线系上是平方级放大；同一棵树在同
-      // 一份计划里共享同一份事实快照。
+      // 一份计划里共享同一份事实快照。普查后已预取；未预取的树现算一次。
       if (!treeFactsCache.has(f.treePath)) {
         try {
-          const treeBranch = gitReadOnly(["rev-parse", "--abbrev-ref", "HEAD"], f.treePath).trim();
-          const treeHead = gitReadOnly(["rev-parse", "HEAD"], f.treePath).trim();
           // 在册嵌套 worktree 不计入本树清单（它们有自己的条目与指纹），否则
           // 内树先删后外树清单变化，嵌套要两轮 apply 才清得完。
           const nestedExcluded = worktreeEntries
             .filter((e) => e.raw !== f.treePath && isBelow(e.raw, f.treePath))
             .map((e) => relative(f.treePath, e.raw).split(sep).join("/"));
-          const fingerprint = await computeTreeFingerprint(f.treePath, { nestedExcluded });
+          const treeBranch = (await gitReadOnlyAsync(["rev-parse", "--abbrev-ref", "HEAD"], f.treePath)).trim();
+          const treeHead = (await gitReadOnlyAsync(["rev-parse", "HEAD"], f.treePath)).trim();
+          const fingerprint = await computeTreeFingerprint(f.treePath, { nestedExcluded, git: ASYNC_GIT });
           treeFactsCache.set(f.treePath, { treeBranch, treeHead, fingerprint });
         } catch {
           treeFactsCache.set(f.treePath, null); // 读不出：每个求值方各自归 undeterminable
@@ -1357,8 +1690,8 @@ export async function planWorktreeReclaim({
     // 里有别的成员；孤立运行的"线系"是平凡的，落到 5/8 处置。判定全部复用
     // lineageClose 的实现）。线系成员同时入列——共享树成员的保留性要在树
     // 去重时可见。
-    if (info.events) {
-      const { root, enumerated } = await lineageOf(runId, info.events);
+    if (info.facts) {
+      const { root, enumerated } = await lineageOf(runId);
       if (enumerated.refuse) { keep("undeterminable", "lineage_refused", enumerated.refuse); return; }
       for (const m of enumerated.members) {
         if (!enqueued.has(m.runId)) {
@@ -1366,7 +1699,7 @@ export async function planWorktreeReclaim({
           pendingIds.push(m.runId);
         }
       }
-      const hasReuseLineage = lineageRootFromEvents(info.events, runId) !== null
+      const hasReuseLineage = info.lineageRoot !== null
         || enumerated.members.some((m) => m.runId !== root);
       if (hasReuseLineage) {
         f.lineageRoot = root;
@@ -1375,7 +1708,7 @@ export async function planWorktreeReclaim({
         //（否则会被下一行的"成员非终态"误报成 lineage_member_active）。
         const emptyMember = enumerated.members.find((m) => {
           const mi = runInfo(m.runId);
-          return Array.isArray(mi.events) && mi.events.length === 0;
+          return mi.facts != null && mi.empty === true;
         });
         if (emptyMember) { keep("undeterminable", "transcript_empty_now", emptyMember.runId); return; }
         if (enumerated.members.some((m) => !TERMINAL_STATES.includes(m.state ?? ""))) {
@@ -1400,8 +1733,8 @@ export async function planWorktreeReclaim({
     // 第 120 批：已有被采纳后代的祖先（派生事实）不再被"已打包未裁决"挡住——
     // 只撤掉这一个阻塞；树脏（undecided_dirty_tree）等其余保护照旧。
     const decided = info.decision === "accepted" || info.decision === "rejected";
-    if (!decided && !f.lineageClosed && info.events) {
-      const derived = await supersessionOf(runId, info.events);
+    if (!decided && !f.lineageClosed && info.facts) {
+      const derived = await supersessionOf(runId);
       f.supersededByRunId = derived.supersededByRunId;
     }
     if (!decided && !f.lineageClosed) {
@@ -1453,8 +1786,14 @@ export async function planWorktreeReclaim({
     // 住。按收口状态判（determineRunSettlement，与读取面同一实现），不靠事件
     // 时间碰运气。放在 7 之后：其余保留类命中的照旧（undecided+pending 仍报第
     // 5 类 delivery_packaged_undecided），只有其余门都放行的形状才落到本门。
-    if (info.packaged && info.events) {
-      const settlement = determineRunSettlement(info.events, runId);
+    if (info.packaged && info.facts) {
+      // 收口判定要完整事件（按需读盘；打包的运行通常已在线系枚举里读过）。
+      const events = await fullEventsOf(runId);
+      // 读不出（批准期间夹具/文件被并发改动这类竞态）：无法证明已收口，按未收口
+      // 保留——方向与"读不出就保守"一致，且不给回收类放行。
+      const settlement = Array.isArray(events)
+        ? determineRunSettlement(events, runId)
+        : { status: "unsettled", reason: "transcript_unreadable_now" };
       if (settlement.status === "unsettled") {
         keep("running", "delivery_unsettled", settlement.reason);
         return;
@@ -1702,26 +2041,26 @@ export async function planWorktreeReclaim({
   }
 
   // 信息字段（不作安全依据）：并入 / cherry+ 行数 / 相对清退后仍保留引用的独有提交。
+  // 逐条核对彼此独立 → 有界并发；结果写回同一条目，字段与顺序不变。
   const excludeArgs = [...deleteBranchSet].map((b) => `--exclude=${b}`);
-  for (const item of items) {
-    if (!item.branchTip) continue;
+  await mapConcurrent(items.filter((item) => item.branchTip), limit, async (item) => {
     const ref = `refs/heads/${item.branch}`;
     item.info = { mergedIntoMain: branchMergedIntoMain(ref) };
     try {
-      item.info.cherryPlus = gitReadOnly(["cherry", compareBase, ref], repo.mainWorktreePath)
+      item.info.cherryPlus = (await gitReadOnlyAsync(["cherry", compareBase, ref], repo.mainWorktreePath))
         .split(/\r?\n/).filter((l) => l.startsWith("+")).length;
     } catch {
       item.info.cherryPlus = null;
     }
     try {
-      const out = gitReadOnly([
+      const out = (await gitReadOnlyAsync([
         "rev-list", "--count", ref, "--not", ...excludeArgs, "--branches", ...excludeArgs, "--tags",
-      ], repo.mainWorktreePath).trim();
+      ], repo.mainWorktreePath)).trim();
       item.info.uniqueCommitsVsKept = /^\d+$/.test(out) ? Number(out) : null;
     } catch {
       item.info.uniqueCommitsVsKept = null;
     }
-  }
+  });
 
   const byCategory = {};
   for (const cat of RECLAIM_CATEGORIES) byCategory[cat] = 0;

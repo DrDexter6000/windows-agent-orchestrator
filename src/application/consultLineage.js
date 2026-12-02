@@ -49,10 +49,11 @@
 //   - 键材料/路由信封绝不带原始工作区路径、agentId 或 provider session id。
 
 import { createHash, randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
@@ -121,6 +122,10 @@ export const CONSULT_CLONE_UPDATE_REASONS = Object.freeze([
 
 /** 回收门槛：最后一次使用结束超过 24 小时且没有在跑的席位。 */
 export const CONSULT_LINEAGE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** 计划阶段克隆只读 git 核对（归属证明 + 判脏/索引清点）的并发上限（TD-404 第
+ * 二步）：各克隆彼此独立，逐个串行是积压大时的主要耗时。 */
+export const CONSULT_CLONE_CHECK_CONCURRENCY = 6;
 
 export const CONSULT_LINEAGE_STORE_DIR = ".consult-lineage";
 const CLONES_SUBDIR = "clones";
@@ -562,6 +567,42 @@ const git = (args, cwd, execFn) => String(execFn("git", args, {
   cwd, env: gitChildEnv(), encoding: "utf8", stdio: "pipe", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
 }));
 
+const execFileAsync = promisify(execFile);
+
+/**
+ * 计划阶段的异步 git 执行缝（TD-404 第二步）：参数、env 与 windowsHide 与同步
+ * `git` 同一写法，只把同步执行换成异步 execFile；归属证明因此能多克隆并发。
+ * 缺省（apply / 更新路径）仍注入 execFileSync——那边的 git 调用不动。
+ */
+async function gitExecAsync(cmd, args, opts) {
+  const { stdout } = await execFileAsync(cmd, args, opts);
+  return String(stdout);
+}
+
+/** 计划阶段归属证明的异步读法（与 `git` 同一组 options）。 */
+async function gitOutAsync(args, cwd, execFn) {
+  return String(await execFn("git", args, {
+    cwd, env: gitChildEnv(), encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+  }));
+}
+
+/** 有界并发 map：结果按输入顺序收（完成顺序无关），limit ≤ 1 时退化为逐个串行。 */
+async function mapConcurrent(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(Math.floor(limit), items.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 const isRealDir = (p) => {
   try {
     const st = lstatSync(p);
@@ -611,10 +652,10 @@ function originMatches(origin, expectedSource) {
  * （expectedSource 缺省 = 只要求恰一条，孤儿克隆在不知道源仓时用）；给了 expectedHead 时 HEAD
  * 必须等于它（槽里记的上次检出 SHA；不等 = 克隆被动过）。通过才允许更新或删除。
  *
- * @returns {{ok:true, path:string, branch:string, name:string}|{ok:false, reason:"missing_clone"|"not_owned",
- *   why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"|"name"}}
+ * @returns {Promise<{ok:true, path:string, branch:string, name:string}|{ok:false, reason:"missing_clone"|"not_owned",
+ *   why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"|"name"}>}
  */
-export function proveConsultClone({ runDir, cloneName, expectedSource = null, expectedHead = null, execFn = execFileSync }) {
+export async function proveConsultClone({ runDir, cloneName, expectedSource = null, expectedHead = null, execFn = execFileSync }) {
   if (!isConsultLineageCloneName(cloneName)) return { ok: false, reason: "not_owned", why: "name" };
   let realRunDir;
   try {
@@ -642,7 +683,7 @@ export function proveConsultClone({ runDir, cloneName, expectedSource = null, ex
     const revArgs = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
     if (expectedHead !== null) revArgs.push("HEAD");
     revArgs.push("--symbolic-full-name", "HEAD");
-    const lines = git(revArgs, path, execFn).split(/\r?\n/).map((l) => l.trim());
+    const lines = (await gitOutAsync(revArgs, path, execFn)).split(/\r?\n/).map((l) => l.trim());
     while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
     if (lines.length !== (expectedHead === null ? 2 : 3)) {
       return { ok: false, reason: "not_owned", why: "git" };
@@ -653,7 +694,7 @@ export function proveConsultClone({ runDir, cloneName, expectedSource = null, ex
     if (lines[expectedHead === null ? 1 : 2] !== `refs/heads/${branch}`) {
       return { ok: false, reason: "not_owned", why: "branch" };
     }
-    const origins = git(["config", "--get-all", "remote.origin.url"], path, execFn)
+    const origins = (await gitOutAsync(["config", "--get-all", "remote.origin.url"], path, execFn))
       .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
     if (origins.length !== 1 || !originMatches(origins[0], expectedSource)) {
       return { ok: false, reason: "not_owned", why: "origin" };
@@ -694,7 +735,7 @@ export async function ensureConsultLineageClone({
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
-  const proven = proveConsultClone({ runDir, cloneName: derived.name, expectedSource: sourceRoot, execFn });
+  const proven = await proveConsultClone({ runDir, cloneName: derived.name, expectedSource: sourceRoot, execFn });
   if (!proven.ok) return proven;
   return cloneAtTarget(proven.path, proven.branch, targetSha, execFn)
     ? { ok: true, path: proven.path, branch: proven.branch }
@@ -714,7 +755,7 @@ export async function ensureConsultLineageClone({
  */
 export async function alignConsultClone({ runDir, sourceRoot, cloneName, targetSha, expectedHead = null, execFn = execFileSync }) {
   if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
-  const proven = proveConsultClone({ runDir, cloneName, expectedSource: sourceRoot, expectedHead, execFn });
+  const proven = await proveConsultClone({ runDir, cloneName, expectedSource: sourceRoot, expectedHead, execFn });
   if (!proven.ok) return proven;
   const { path } = proven;
   try {
@@ -834,13 +875,24 @@ export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn 
  * 槽不再引用的孤儿：没有活着的运行才进回收项；**槽没列全**（目录读不出、有槽读不出/损坏）
  * 时不能据此判定孤儿，该克隆保留。`.consult-lineage` 或 `clones` 本身是链接 → 整面保留。
  *
+ * TD-404 第二步：各克隆的只读 git 核对（归属证明、判脏/索引清点）彼此独立，按
+ * checkConcurrency 有界并发；转录读取（孤儿占用扫描、代空闲判定）仍按名字顺序
+ * 逐个走——共享读缓存才有意义，并发全库扫描只会把同一批转录重复解析多次。
+ * 条目一律按名字顺序收，字段与逐个串行时逐字节相同。
+ *
+ * @param {object} input
+ * @param {Function} [input.execFn] 归属证明的 git 执行缝（缺省异步 execFile；
+ *   传同步执行器即退回逐个串行，测试拿它对照串行/并发结果）。
+ * @param {number} [input.checkConcurrency] 克隆 git 核对的并发上限（缺省
+ *   CONSULT_CLONE_CHECK_CONCURRENCY）。
  * @returns {Promise<{items:object[], keep:number, reclaim:number}>}
  */
 export async function planConsultLineageReclaim({
-  runDir, now = Date.now, readTranscriptFn = readTranscript, execFn = execFileSync,
+  runDir, now = Date.now, readTranscriptFn = readTranscript, execFn = gitExecAsync,
   occupancyFn = consultCloneOccupancy, inspectCloneFn = null, store,
+  checkConcurrency = CONSULT_CLONE_CHECK_CONCURRENCY,
 }) {
-  const items = [];
+  const limit = Math.max(1, Math.floor(Number.isFinite(checkConcurrency) ? checkConcurrency : CONSULT_CLONE_CHECK_CONCURRENCY));
   const clock = now();
   const base = (extra) => ({
     action: "keep", keyHash: null, branch: null, cloneName: null, clonePath: null, runId: null,
@@ -848,15 +900,16 @@ export async function planConsultLineageReclaim({
   });
   const storeDir = join(resolve(runDir), CONSULT_LINEAGE_STORE_DIR);
   const cloneRoot = join(storeDir, CLONES_SUBDIR);
-  if (!pathPresent(cloneRoot)) return { items, keep: 0, reclaim: 0 };
+  if (!pathPresent(cloneRoot)) return { items: [], keep: 0, reclaim: 0 };
   if (!isRealDir(storeDir) || !isRealDir(cloneRoot)) {
-    items.push(base({ clonePath: cloneRoot, reason: "clones_root_link" }));
-    return { items, keep: 1, reclaim: 0 };
+    return { items: [base({ clonePath: cloneRoot, reason: "clones_root_link" })], keep: 1, reclaim: 0 };
   }
   let names = [];
   try { names = readdirSync(cloneRoot).filter(isConsultLineageCloneName).sort(); } catch { names = []; }
   const { entries: slots, complete } = await (store ?? createConsultLineageStore(runDir)).listEntries();
-  for (const name of names) {
+
+  // 每条克隆先按原顺序定位槽（纯读，不碰 git）。
+  const scopes = names.map((name) => {
     const [, key16, branchText] = CLONE_NAME_RE.exec(name);
     const branch = Number(branchText);
     const clonePath = join(cloneRoot, name);
@@ -866,40 +919,90 @@ export async function planConsultLineageReclaim({
       const gen = entry.branch === branch ? genOf(entry) : entry.prior.find((g) => g.branch === branch);
       if (gen) { hit = { keyHash, entry, gen }; break; }
     }
-    const keepItem = (reason, extra = {}) => items.push(base({ cloneName: name, clonePath, branch, reason, ...extra }));
-    if (!hit) {
-      if (!complete) { keepItem("slot_listing_incomplete", { orphan: true }); continue; }
-      const hint = slots.find((s) => s.keyHash.startsWith(key16))?.entry.workspace ?? null;
-      if (!proveConsultClone({ runDir, cloneName: name, expectedSource: hint, execFn }).ok) {
-        keepItem("clone_not_owned", { orphan: true });
+    return {
+      name,
+      branch,
+      clonePath,
+      hit,
+      slotHint: slots.find((s) => s.keyHash.startsWith(key16))?.entry.workspace ?? null,
+    };
+  });
+  const decisions = new Array(scopes.length).fill(null);
+  const setDecision = (index, item) => { decisions[index] = item; };
+  const keepItem = (index, reason, extra = {}) => {
+    const s = scopes[index];
+    setDecision(index, base({ cloneName: s.name, clonePath: s.clonePath, branch: s.branch, reason, ...extra }));
+  };
+
+  // 阶段 A（有界并发，git）：归属证明。槽没列全的孤儿本来就直接保留，不证明。
+  const proofRequests = [];
+  scopes.forEach((s, index) => {
+    if (s.hit) proofRequests.push({ index, expectedSource: s.hit.entry.workspace });
+    else if (complete) proofRequests.push({ index, expectedSource: s.slotHint });
+  });
+  const proofs = new Map();
+  await mapConcurrent(proofRequests, limit, async ({ index, expectedSource }) => {
+    const s = scopes[index];
+    proofs.set(index, await proveConsultClone({ runDir, cloneName: s.name, expectedSource, execFn }));
+  });
+
+  // 阶段 B（按名字顺序）：占用扫描与代空闲判定都读转录，保持逐个走（读缓存按
+  // 路径热）；只有需要判脏的克隆进下一阶段。
+  const inspectRequests = [];
+  for (let index = 0; index < scopes.length; index += 1) {
+    const s = scopes[index];
+    if (!s.hit) {
+      if (!complete) { keepItem(index, "slot_listing_incomplete", { orphan: true }); continue; }
+      if (!proofs.get(index)?.ok) { keepItem(index, "clone_not_owned", { orphan: true }); continue; }
+      if ((await occupancyFn(runDir, s.clonePath, readTranscriptFn)).occupied) {
+        keepItem(index, "orphan_in_use", { orphan: true });
         continue;
       }
-      if ((await occupancyFn(runDir, clonePath, readTranscriptFn)).occupied) { keepItem("orphan_in_use", { orphan: true }); continue; }
-      const insp = await inspectClone(inspectCloneFn, clonePath, null);
-      if (!insp.ok) { keepItem(insp.reason, { orphan: true }); continue; }
-      items.push(base({ action: "reclaim", cloneName: name, clonePath, branch, orphan: true, dirty: insp.needsBackup, reason: "unreferenced" }));
+      inspectRequests.push({ index, clonePath: s.clonePath, recordedHead: null, orphan: true, lastUsedAt: null, common: null });
       continue;
     }
-    const { keyHash, entry, gen } = hit;
+    const { keyHash, entry, gen } = s.hit;
     const common = {
-      keyHash, branch, cloneName: name, clonePath, rootConsultId: entry.rootConsultId, workspace: entry.workspace, runId: gen.runId,
+      keyHash, branch: s.branch, cloneName: s.name, clonePath: s.clonePath,
+      rootConsultId: entry.rootConsultId, workspace: entry.workspace, runId: gen.runId,
     };
-    if (!proveConsultClone({ runDir, cloneName: name, expectedSource: entry.workspace, execFn }).ok) {
-      items.push(base({ ...common, reason: "clone_not_owned" }));
-      continue;
-    }
+    if (!proofs.get(index)?.ok) { setDecision(index, base({ ...common, reason: "clone_not_owned" })); continue; }
     let lastUsedAt = null;
     if (gen.state !== "retired") {
       const idle = await generationIdle(runDir, gen.runId, clock, readTranscriptFn);
       lastUsedAt = idle.lastTs ?? null;
-      if (!idle.idle) { items.push(base({ ...common, lastUsedAt, reason: idle.reason })); continue; }
+      if (!idle.idle) { setDecision(index, base({ ...common, lastUsedAt, reason: idle.reason })); continue; }
     }
-    const insp = await inspectClone(inspectCloneFn, clonePath, gen.clone?.head ?? null);
-    if (!insp.ok) { items.push(base({ ...common, lastUsedAt, reason: insp.reason })); continue; }
-    items.push(base({
-      ...common, action: "reclaim", lastUsedAt, dirty: insp.needsBackup, reason: gen.state === "retired" ? "retired" : "idle",
+    inspectRequests.push({ index, clonePath: s.clonePath, recordedHead: gen.clone?.head ?? null, orphan: false, lastUsedAt, common });
+  }
+
+  // 阶段 C（有界并发，git）：判脏/索引清点；结果按请求（= 名字）顺序收。
+  await mapConcurrent(inspectRequests, limit, async (req) => {
+    req.insp = await inspectClone(inspectCloneFn, req.clonePath, req.recordedHead);
+  });
+
+  // 阶段 D（按名字顺序）：发出条目（与逐个串行时的字段、字段顺序一致）。
+  for (const req of inspectRequests) {
+    const insp = req.insp;
+    if (!insp.ok) {
+      if (req.orphan) keepItem(req.index, insp.reason, { orphan: true });
+      else setDecision(req.index, base({ ...req.common, lastUsedAt: req.lastUsedAt, reason: insp.reason }));
+      continue;
+    }
+    if (req.orphan) {
+      setDecision(req.index, base({
+        action: "reclaim", cloneName: scopes[req.index].name, clonePath: req.clonePath,
+        branch: scopes[req.index].branch, orphan: true, dirty: insp.needsBackup, reason: "unreferenced",
+      }));
+      continue;
+    }
+    setDecision(req.index, base({
+      ...req.common, action: "reclaim", lastUsedAt: req.lastUsedAt, dirty: insp.needsBackup,
+      reason: scopes[req.index].hit.gen.state === "retired" ? "retired" : "idle",
     }));
   }
+
+  const items = decisions.filter((item) => item !== null);
   return {
     items,
     keep: items.filter((i) => i.action === "keep").length,
@@ -967,7 +1070,7 @@ export async function applyConsultLineageReclaim({
         if (!gen) return skip("ownership_changed");
         hint = entry.workspace;
       }
-      const proven = proveConsultClone({ runDir, cloneName: name, expectedSource: hint, execFn });
+      const proven = await proveConsultClone({ runDir, cloneName: name, expectedSource: hint, execFn });
       if (!proven.ok) {
         if (proven.reason !== "missing_clone") return skip("clone_not_owned", proven.why);
         // 目录已经没了：没有要删的东西，只把槽里的记录收掉（不依赖源仓是否还在）。

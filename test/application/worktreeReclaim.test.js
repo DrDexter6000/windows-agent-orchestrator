@@ -6,7 +6,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, utimesSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { symlinkSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -16,6 +16,7 @@ import { execFileSync, spawn } from "node:child_process";
 
 import {
   planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
+  GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE,
 } from "../../src/application/worktreeReclaim.js";
 import { indexInventoryUnreliable } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
@@ -2452,4 +2453,122 @@ test("CLI：计划文本在 apply 之前就列出谱系克隆条目与计数（�
   assert.ok(itemLine, "逐条列出回收项");
   assert.match(itemLine, /原因=idle/);
   assert.match(itemLine, /脏克隆：删除前先把未保存内容备份/);
+});
+
+// ============================================================================
+// TD-404 第二步：计划阶段只读 git 核对有界并发 + 转录事实缓存
+//   - 树/分支/谱系克隆的核对彼此独立：并发跑与逐个串行的计划逐字节相同；
+//   - 转录事实缓存只加速：命中、追加失效、损坏、版本不符、删除后都与无缓存计划相同。
+// ============================================================================
+
+test("TD-404 第二步：树/分支/谱系克隆的只读 git 核对——串行与有界并发产出逐字节相同的计划", async () => {
+  const s = await scenario();
+  // 3 棵树 + 各自分支（树核对与分支核对面）
+  for (const id of ["run_cc_a", "run_cc_b", "run_cc_c"]) {
+    const wt = s.wt(id);
+    s.seed(id, decidedRunEvents({
+      repo: s.repo, wt, branch: `wao/${id}`, baseCommit: s.mainCommit, decision: "accepted",
+    }));
+  }
+  // 2 条只有分支的目标（无树）：并入判定/信息字段各自跑 git
+  for (const id of ["run_cc_b1", "run_cc_b2"]) {
+    git(["branch", `wao/${id}`], s.repo);
+    s.seed(id, [{ type: "run.state_change", from: null, to: "completed", reason: "done" }]);
+  }
+  // 2 个会审谱系克隆：一个可回收、一个 24h 内用过（保留），覆盖克隆核对的并发面
+  const cloneReclaim = await seedLineageClone(s, { agentId: "seat_a", runId: "run_cc_lineage_a" });
+  s.seed("run_cc_lineage_a", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  await seedLineageClone(s, { agentId: "seat_b", runId: "run_cc_lineage_b" });
+  s.seed("run_cc_lineage_b", lineageSeatEvents(fixedNow() - 1000));
+
+  const cachePath = join(s.runDir, RECLAIM_FACTS_CACHE_FILE);
+  const outSerial = join(s.base, "plan-serial.json");
+  const outConcurrent = join(s.base, "plan-concurrent.json");
+  rmSync(cachePath, { force: true });
+  const serial = await s.plan({ gitConcurrency: 1, outPath: outSerial });
+  rmSync(cachePath, { force: true });
+  const concurrent = await s.plan({ gitConcurrency: GIT_READ_CONCURRENCY, outPath: outConcurrent });
+
+  assert.equal(GIT_READ_CONCURRENCY, 6, "并发上限常量是 6");
+  assert.equal(serial.planSha256, concurrent.planSha256, "串行与并发的计划 sha256 相同（逐字节）");
+  assert.deepEqual(serial.plan, concurrent.plan);
+  assert.deepEqual(readFileSync(outConcurrent), readFileSync(outSerial), "写出的计划文件逐字节相同");
+  // 夹具活性：三类核对都真的产出了条目（否则这条没有牙）
+  assert.ok(serial.plan.items.some((i) => i.action === "remove_tree"), "树核对产出了回收项");
+  assert.ok(serial.plan.items.some((i) => i.action === "delete_branch"), "分支核对产出了删除项");
+  assert.ok(serial.plan.lineageClones.some((i) => i.cloneName === cloneReclaim.name && i.action === "reclaim"),
+    "谱系克隆核对产出了回收项");
+  assert.ok(serial.plan.lineageClones.some((i) => i.action === "keep"), "谱系克隆核对产出了保留项");
+});
+
+test("TD-404 第二步：转录事实缓存只加速——命中/追加失效/损坏/版本不符/删除都与无缓存计划相同", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_cache_a");
+  const transcriptPath = s.seed("run_cache_a", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_cache_a", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  // 库里再放 20 份与候选无关的终态转录：全局扫描若没被缓存挡住，第二次计划会把它们全部重解析。
+  const dummyIds = Array.from({ length: 20 }, (_, i) => `run_cache_dummy_${String(i).padStart(2, "0")}`);
+  for (const id of dummyIds) {
+    s.seed(id, [{ type: "run.state_change", from: null, to: "completed", reason: "done" }]);
+  }
+  const cachePath = join(s.runDir, RECLAIM_FACTS_CACHE_FILE);
+  const planNow = async () => (await s.plan()).plan;
+  /** 无缓存参照（每次先删缓存；内容不变时结果必须与有缓存一致）。 */
+  const planWithoutCache = async () => { rmSync(cachePath, { force: true }); return planNow(); };
+
+  const reference = await planWithoutCache();
+  // 1) 第一遍建缓存；2) 命中缓存的一遍与无缓存逐字节相同。
+  const created = await planNow();
+  assert.deepEqual(created, reference, "建缓存那一遍的计划与无缓存一致");
+  assert.ok(existsSync(cachePath), "计划在运行目录下写出缓存文件");
+  const cacheDoc = JSON.parse(readFileSync(cachePath, "utf8"));
+  assert.equal(cacheDoc.version, 1, "缓存带格式版本号");
+  assert.equal(Object.keys(cacheDoc.files).length, 21, "每份转录一条精简事实（1 个候选 + 20 个无关）");
+  assert.deepEqual(readdirSync(s.runDir).filter((n) => n.includes(".tmp")), [], "临时文件已被 rename 收掉");
+
+  // 命中：被缓存盖住的 20 份无关转录不该再被整份解析（只按需读候选/线系涉及的文件）。
+  const fspCjs = require("node:fs/promises");
+  const realReadFile = fspCjs.readFile;
+  let transcriptReads = 0;
+  fspCjs.readFile = (p, ...rest) => {
+    if (typeof p === "string" && p.endsWith(".jsonl")) transcriptReads += 1;
+    return realReadFile(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  let hit;
+  try {
+    hit = await planNow();
+  } finally {
+    fspCjs.readFile = realReadFile;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(hit, reference, "命中缓存：计划与无缓存相同");
+  assert.ok(transcriptReads > 0 && transcriptReads < dummyIds.length + 1,
+    `命中缓存的这一遍只按需读少量转录（实测 ${transcriptReads} 份；全库 ${dummyIds.length + 1} 份）`);
+
+  // 3) 损坏：读不出 → 当没有，整份重建。
+  writeFileSync(cachePath, "{ this is not json\n", "utf8");
+  assert.deepEqual(await planNow(), reference, "缓存损坏：当没有缓存，整份重建后计划相同");
+  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 1, "损坏后重建为合法缓存");
+  // 形状不像样（版本对、字段坏）同样整份丢弃。
+  writeFileSync(cachePath, JSON.stringify({ version: 1, files: { "C:/nope.jsonl": { size: 1, mtimeMs: 1, facts: { roots: "no" } } } }), "utf8");
+  assert.deepEqual(await planNow(), reference, "内容不像样：整份丢弃重建后计划相同");
+  // 4) 版本不符：整份重建。
+  writeFileSync(cachePath, JSON.stringify({ version: 999, files: {} }), "utf8");
+  assert.deepEqual(await planNow(), reference, "缓存版本不符：整份重建后计划相同");
+  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 1, "版本不符后重建为当前版本");
+
+  // 5) 文件追加（size/mtime 变）→ 该文件失效、现读重算；与删掉缓存的对照逐字节相同。
+  appendFileSync(transcriptPath, `${JSON.stringify({
+    ts: OLD_TS, seq: 999, runId: "run_cache_a", agentId: "coder_hq", type: "run.delivery_rejected",
+  })}\n`, "utf8");
+  const appendedWithCache = await planNow();
+  const appendedNoCache = await planWithoutCache();
+  assert.deepEqual(appendedWithCache, appendedNoCache, "追加后旧缓存不再被采用，计划与无缓存一致");
+  assert.notDeepEqual(appendedWithCache, reference, "追加真的改变了计划（否则这条没有牙）");
+
+  // 6) 删掉缓存文件：结果不变。
+  rmSync(cachePath, { force: true });
+  assert.deepEqual(await planNow(), appendedNoCache, "删除缓存文件后计划结果不变");
 });
