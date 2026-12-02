@@ -214,3 +214,4 @@
 | TD-344 | 权威边界句五处逐字等重复与缺口（2026-11-08 地图第二轮） | 第 166 批收掉其余重复；第 168 批按 Owner 12-01 决定：权威边界句只在 `docs/01-prd.md` §0，SKILL.md 保留整句投影，README、architecture 改指针，ADR-0018 冻结；守卫 M12-0-01 改为只认家与投影、其余活文档不得再抄 |
 | TD-400 | `runs wait` 定时叫醒的两处边缘：到点判出冲突时顶层 `reason` 仍写 `check_in_due`；重挂命令照抄的 `--run-dir` 含 `$` 时被 PowerShell 展开 | 第 179 批：单、多目标的顶层 `reason` 跟着聚合结局走（冲突写 conflict）；`--run-dir` 含空白或 PowerShell 特殊字符（含 `#` 与弯引号）时用单引号、单引号类字符双写，真实 pwsh 解析回原值；顺带修了中断快照的 RangeError |
 | TD-402 | 越界事件"先越界、后被删"时，树内回退的 `resolvedPath` 和 `physical_outside` 并排显示 | 第 179 批：能证明 `resolvedPath` 在本 run 工作树内、`physicalLanding` 在树外时，诊断与看板不输出回退值，以 `physicalLanding` 为主；`~\...`、`\\?\` 显示形式先还原再比较，证明不了照旧输出 |
+| TD-156 | runs/ 无保留策略，全量扫描随文件数增长变慢（当时约 2–4 s，逼近 5 s 阈值） | 12-02 实测：canonical 的 runs/ 守卫一次扫描约 25 ms（runs/ 下 34,382 个文件），离阈值两个数量级；保留策略等真有读面变慢再另立条目 |

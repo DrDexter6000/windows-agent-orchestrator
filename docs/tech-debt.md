@@ -33,7 +33,6 @@
 | TD-143 | 证据链层依赖 runtime 厂商 transcript 访问政策，且治理方法论无第二读者与操作者 | 开放 | 等样本：backend 收紧 transcript 或日志访问、且现有 Backend/parser 保不住证据链时（kimi 2.6/2.7 的接口变化已适配，TD-362）；第二操作者加入前补交接文档 |  |
 | TD-149 | repackage 的 allowedPaths 仍硬拒目录/尾斜杠条目，dispatch 收而 repackage 拒；waitWindowHint 缺 MCP 非泄漏钉 | 开放 | 等样本：实际被拒收目录清单时立项；触碰 delivery/repackage 面时顺带 | src/application/runDeliveryRepackage.js docs/02-architecture.md |
 | TD-153 | `runs list --since` 不走历史扫描通道；unknown 展示态不能作为过滤条件 | 开放 | 择机：下次改 CLI 查询面时让 --since 走历史扫描通道、放开 unknown 过滤 | src/scorecard.js src/transcript.js docs/usage.md |
-| TD-156 | runs/无保留策略，全量扫描随文件数增长变慢，当前约2-4秒逼近阈值 | 开放 | 等样本：全量扫描耗时破 5s 阈值即转按年龄归档（不删除） | scripts/canonical-test.mjs |
 | TD-158 | 上游空窗期的派发重试脚本已收编，还没有在真实的空窗连败里用过 | 开放 | 等样本：下次上游空窗连败时启用并评估转正 | scripts/dispatch-with-liveness.mjs |
 | TD-163 | 自然清理时进程仍活或探测抛错的证停告警路径缺自然路径等价测试 | 开放 | 择机：下次触碰 processStopVerify/证停面时补自然路径等价测试（第 162b 批只给续跑清理这条新路径补了测试） | 0030 |
 | TD-164 | 结构化信封试点获 Owner 批准后只跑了首臂，判死条件还没评估（跨模型 KV 直传已裁定不适用） | 开放 | 择机：试点随主线批次；三个重看条件任一满足即重评 |  |
@@ -100,7 +99,7 @@
 | TD-380 | 静默提示的旧回退模板按对象下标取运行时状态文案：转录里 `runtime_activity.status` 为 `constructor`、`__proto__` 这类原型键时，CLI 提示显示 JavaScript 内建值（第 149 批 sol 复核发现；新的心跳已停分支已改成严格闭集判断） | 开放 | 下次改 `describeActivity` 或静默提示时：旧模板也先做严格成员判断，命中才取文案 | src/application/runStatus.js |
 | TD-381 | `run_diagnose` 的顶层 `state` 原样回显转录里的 `run.state_change.to`：畸形值（如带控制字符的 5,006 字符串）整段通过（第 141 批 sol 会审发现，与新字段无关的旧问题） | 开放 | 下次改诊断或 MCP 状态面时：`state` 只认 `RUN_STATES` 闭集，其余写 `unknown` | src/mcp/server.js src/transcript.js |
 | TD-382 | Owner 看板不显示"言行不符"（worker 自述与转录事实对不上）：正则识别自述误报不可控，Owner 定本期不做 | 开放 | 等 worker 回报有结构化自述字段时再做 | 0131 |
-| TD-383 | 可续谱系根在 `.lineage-reuse` 各留一条槽记录、从不清扫（决定 0133 后每次交付派发都留一条），close/reclaim 每次全量读；派发后 5 分钟内关闭该谱系判忙；另有第 154 批复核余下的五条边缘情形，按决定不再修（见决定 0133 已知边界） | 开放 | 槽记录量明显拖慢 close/reclaim，或忙判误挡时再加按终态清扫 | 0133 |
+| TD-383 | 可续谱系根在 `.lineage-reuse` 各留一条槽记录、从不清扫（决定 0133 后每次交付派发都留一条），close/reclaim 每次全量读；派发后 5 分钟内关闭该谱系判忙；另有第 154 批复核余下的五条边缘情形，按决定不再修（见决定 0133 已知边界） ；12-02 实测 495 条、共 814 KB，回收计划里读槽不显著（耗时剖析见 TD-404） | 开放 | 槽记录量明显拖慢 close/reclaim，或忙判误挡时再加按终态清扫 | 0133 |
 | TD-389 | `install.ps1` 认 WAO 进程只按绝对入口路径：相对路径启动的认不出，参数里顺带出现入口路径的别的进程会被误认，读不到命令行的进程只警告后继续（进程枚举本身失败时直接停下） | 开放 | 择机：WAO 进程有可核对的身份标记（如 pid 文件）时改用它 | 0137 |
 | TD-390 | Owner 看板的三处已知缺口（决定 0131、0132）：车道额度的重置时间没有数据，只显示最近观测；同一故障的连续重试没有合并成一行；慢客户端的背压只用假响应验证过 | 开放 | 等样本：Owner 用看板时嫌这几处碍事，或遇到真实的慢客户端 | 0131 0132 |
 | TD-391 | 组件层 `supportsSessionReuseConsistency` 对 claude-code 与 codex 判不了。claude-code 在 `SESSION_REUSE_EVIDENCE_SOURCES` 没有登记证据，`session-reuse-drill.mjs` 与 `PHASE6_BACKEND_SHAPES` 里也还没有它的形状；codex 的证据绑定指纹 v1-0b00af3d3105d66c，当前是 v1-f0c0f9e46145b134。第 162a 批真实 component-check 中两者因此记 fail，停止演练三后端全过 | 开放 | 下次给这两个后端跑 component-check 前：codex 重跑复用演练刷新证据；claude-code 先补演练形状，再跑一次并登记 | scripts/reliability/componentDrills.mjs scripts/reliability/session-reuse-drill.mjs |
@@ -110,3 +109,4 @@
 | TD-398 | WAO 的文件锁只凭时间戳判过期：线系根锁（600 s）、转录追加锁（30 s）等，持有者超时仍在锁内时第二个进程即可接管，释放时也不核对持有者；第 163 批会审槽锁已改为凭 pid 存活与令牌判定 | 开放 | 抽出一个凭 pid 存活加令牌的锁供各处共用，其余锁逐个迁过去；先盘点所有 `wx` 锁 | src/application/lineageClose.js src/transcript.js |
 | TD-401 | 第 165 批纠偏入口的边缘：先停再续成功后 `run.correction_continued` 恰好写入失败，同 id 重试拿不回子运行；回看被重放后继取代的旧交付仍提示可续派；前台 CLI 运行不在纠偏机制内 | 开放 | 择机：遇到实例再修，前台运行按需另立设计 | 0142 src/application/runCorrection.js src/application/runContinue.js |
 | TD-403 | 第三轮 workflow 地图梳理（2026-12-01）延后的小项：`references/` 在 ssot 类别表无登记、宿主项目里打不开事故页；决定档模板两说（ssot §1.2 表与 `wao decision add` 写三段英文骨架，正文与新决定写背景/决定/被否方案/已知局限）；团队页缺 0135 规则的指针；对拍脚本 `registry-lane-overrides-compare.mjs` 无读者入口；普通批次的分支工作树放哪没写；代启屏保没有面向使用者的一句；consult:144 与团队页 auditor 的复述 | 开放 | 择机：改到相关页时顺手做；`references/` 入口与模板统一先定方案 | docs/ssot.md src/waoDecisions.js |
+| TD-404 | `wao worktree reclaim` 生成计划要 35–66 s（12-02 实测，4 棵树、3 个分支、22 个会审谱系克隆）。剖析：整份读取解析运行转录约 8 s，另有字符解码与垃圾回收约 7 s；22 个谱系克隆逐个 git 核对身份约 5 s；树与分支的 git 调用约 5 s。读 `.lineage-reuse` 槽不显著 | 开放 | Lead 用着嫌慢或单次过 60 s 时再做：转录只读收口需要的事实、克隆核对合并 git 调用 | src/application/worktreeReclaim.js src/application/consultLineage.js |
