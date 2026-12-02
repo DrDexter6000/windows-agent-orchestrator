@@ -7,7 +7,7 @@
 //   B 轮次：交付会审同一谱系第 1、2、3 轮；跨谱系不串；follows 串联 1→2→3；follows 指向
 //     不存在的会审 → 具名拒绝（零派发）；两种算法取较大值；旧记录（没有 round）现算且不回写。
 //   C 提醒（CLI）：第 3 轮起 run 开始时 stderr 一行 + 结果/show/wait 输出里一行原文；
-//     第 1、2 轮输出不变；提醒不改退出码、结论与席位派发；--seat 原文输出不混入提醒。
+//     第 1 轮输出不变（Owner 2026-12-02 把起点提前到第 2 轮）；提醒不改退出码、结论与席位派发；--seat 原文输出不混入提醒。
 //
 // MCP 面的同类断言在 test/mcp-surface/mcpConsultRound.test.js。
 // 全部假派发；真实文件面一律 mkdtempSync(tmpdir)。
@@ -33,7 +33,8 @@ import { readTranscript } from "../../src/transcript.js";
 import { consultCommand, renderCouncilDiffText, CONSULT_USAGE } from "../../src/commands/consult.js";
 
 // Owner 给定的提醒原文（一字不改）——测试里独立钉一份，不引用源码常量。
-const ADVISORY = "本次会审已超过2轮，请注意掌握节奏、请独立思考、客观判断：继续会审的必要性和ROI。";
+const ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
+const MARK = "继续会审的必要性和ROI";
 const REVIEW_TONE = "以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。";
 // 第 155 批之前的固定句（历史会审 prompt 落盘的就是它）。
 const OLD_CONTRACT_TEXT = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。";
@@ -337,7 +338,8 @@ test("R155-B5: 旧记录（没有 round/follows）按谱系事实现算，不回
     });
     const [a, b, c] = [await rerender(ids[0]), await rerender(ids[1]), await rerender(ids[2])];
     assert.ok(!("round" in a) && !("roundAdvisory" in a), "第 1 轮不带");
-    assert.ok(!("round" in b) && !("roundAdvisory" in b), "第 2 轮不带");
+    assert.equal(b.round, 2, "第 2 轮起带");
+    assert.equal(b.roundAdvisory, ADVISORY);
     assert.equal(c.round, 3, "第 3 轮（只数当时已有的同谱系会审，别的谱系不算）");
     assert.equal(c.roundAdvisory, ADVISORY);
     assert.deepEqual(ids.map((id) => readFileSync(join(world.consultsDir, `${id}.json`), "utf8")), filesBefore, "旧记录文件一字未动");
@@ -358,7 +360,9 @@ test("R155-B6: 记录里写了合法 round 就用它；不合法的 round 当旧
     assert.equal(five.round, 5);
     assert.equal(five.roundAdvisory, ADVISORY);
     const two = await rerender(legacyRecord("consult_20261101000000000r2000", "2026-11-01T00:00:00.000Z", null, { round: 2 }));
-    assert.ok(!("round" in two) && !("roundAdvisory" in two));
+    assert.equal(two.roundAdvisory, ADVISORY, "第 2 轮起带");
+    const one = await rerender(legacyRecord("consult_20261101000000000r1000", "2026-11-01T00:00:00.000Z", null, { round: 1 }));
+    assert.ok(!("round" in one) && !("roundAdvisory" in one));
     const bogus = await rerender(legacyRecord("consult_20261101000000000rbad0", "2026-11-01T00:00:00.000Z", null, { round: "3" }));
     assert.ok(!("round" in bogus), "字符串 round 不当真，按旧记录现算（无谱系 = 第 1 轮）");
   } finally {
@@ -389,7 +393,7 @@ function runArgs(world, extra = []) {
   return ["run", world.briefFile, "--seats", "seat_a,seat_b", "--cwd", world.dir, "--run-dir", world.runDir, ...extra];
 }
 
-test("R155-C1: consult run——第 3 轮起 stderr 开头一行 + 结果里一行原文；第 1、2 轮什么都不加", async () => {
+test("R155-C1: consult run——第 2 轮起每轮 stderr 开头一行 + 结果里一行原文；第 1 轮什么都不加", async () => {
   const world = makeWorld("wao-r155-c1-");
   try {
     writeRun(world, "run_root_c");
@@ -398,24 +402,24 @@ test("R155-C1: consult run——第 3 轮起 stderr 开头一行 + 结果里一�
     const calls = [];
     const run = (reviewed, extra = []) => capture(() => consultCommand(runArgs(world, ["--reviewed-run", reviewed, ...extra]), {}, cliDeps(world, calls)));
     const first = await run("run_root_c");
+    assert.ok(!first.err.includes(MARK), "第 1 轮：stderr 没有提醒");
+    assert.ok(!first.out.includes(MARK), "第 1 轮：stdout 没有提醒");
     const second = await run("run_cont_c1");
-    for (const [label, got] of [["第 1 轮", first], ["第 2 轮", second]]) {
-      assert.ok(!got.err.includes("本次会审已超过2轮"), `${label}：stderr 没有提醒`);
-      assert.ok(!got.out.includes("本次会审已超过2轮"), `${label}：stdout 没有提醒`);
-    }
     const third = await run("run_cont_c2");
-    assert.equal(third.errLines[0], ADVISORY, "第 3 轮：开始时（扇出前）stderr 第一行就是原文");
-    assert.equal(third.errLines.filter((l) => l === ADVISORY).length, 1, "stderr 恰一行");
-    assert.ok(third.errLines.some((l) => l.startsWith("[consult] consult_") && l.includes("started")), "之后才是扇出提示");
-    assert.equal(third.out.split("\n").filter((l) => l === ADVISORY).length, 1, "结果里恰一行原文");
-    // 第 156 批：文本面首行是 label 行——提醒在 label 与渲染头部两行之后（第 4 行）。
-    assert.equal(third.out.split("\n")[3], ADVISORY, "紧跟 label 行与头部两行");
+    for (const [label, got] of [["第 2 轮", second], ["第 3 轮", third]]) {
+      assert.equal(got.errLines[0], ADVISORY, `${label}：开始时（扇出前）stderr 第一行就是原文`);
+      assert.equal(got.errLines.filter((l) => l === ADVISORY).length, 1, `${label}：stderr 恰一行`);
+      assert.ok(got.errLines.some((l) => l.startsWith("[consult] consult_") && l.includes("started")), `${label}：之后才是扇出提示`);
+      assert.equal(got.out.split("\n").filter((l) => l === ADVISORY).length, 1, `${label}：结果里恰一行原文`);
+      // 第 156 批：文本面首行是 label 行——提醒在 label 与渲染头部两行之后（第 4 行）。
+      assert.equal(got.out.split("\n")[3], ADVISORY, `${label}：紧跟 label 行与头部两行`);
+    }
   } finally {
     cleanup(world);
   }
 });
 
-test("R155-C1b: consult run --format json——第 2 轮没有 round/roundAdvisory 键，第 3 轮有", async () => {
+test("R155-C1b: consult run --format json——第 1 轮没有 round/roundAdvisory 键，第 2 轮起有", async () => {
   const world = makeWorld("wao-r155-c1b-");
   try {
     writeRun(world, "run_root_j");
@@ -423,10 +427,12 @@ test("R155-C1b: consult run --format json——第 2 轮没有 round/roundAdviso
     writeRun(world, "run_cont_j2", "run_root_j");
     const calls = [];
     const run = (reviewed) => capture(() => consultCommand(runArgs(world, ["--reviewed-run", reviewed, "--format", "json"]), {}, cliDeps(world, calls)));
-    await run("run_root_j");
+    const first = JSON.parse((await run("run_root_j")).out);
+    assert.ok(!("round" in first) && !("roundAdvisory" in first));
+    assert.equal(first.record.round, 1, "记录本身写 round（持久事实）");
     const second = JSON.parse((await run("run_cont_j1")).out);
-    assert.ok(!("round" in second) && !("roundAdvisory" in second));
-    assert.equal(second.record.round, 2, "记录本身写 round（持久事实）");
+    assert.equal(second.round, 2);
+    assert.equal(second.roundAdvisory, ADVISORY);
     const third = JSON.parse((await run("run_cont_j2")).out);
     assert.equal(third.round, 3);
     assert.equal(third.roundAdvisory, ADVISORY);
@@ -456,22 +462,22 @@ test("R155-C2: 渲染——第 3 轮只多一行原文（头部两行之后）�
   assert.deepEqual(warned, [...plain.slice(0, 2), ADVISORY, ...plain.slice(2)]);
 });
 
-test("R155-C3: consult show / wait——第 3 轮记录各打一行原文，第 2 轮不打；--seat 原文输出不混入", async () => {
+test("R155-C3: consult show / wait——第 3 轮记录各打一行原文，第 1 轮不打；--seat 原文输出不混入", async () => {
   const world = makeWorld("wao-r155-c3-");
   try {
     writeSeatRun(world, "run_seat_done_a", "Q1: 可行\n");
     const seats = [{ agentId: "seat_a", runId: "run_seat_done_a", runState: "completed", formatState: "structured", backend: null, provider: null }];
     writeRecord(world, legacyRecord("consult_20261127000000000round3", "2026-11-27T00:00:00.000Z", null, { round: 3, seats }));
-    writeRecord(world, legacyRecord("consult_20261127000000000round2", "2026-11-27T00:00:00.000Z", null, { round: 2, seats }));
+    writeRecord(world, legacyRecord("consult_20261127000000000round1", "2026-11-27T00:00:00.000Z", null, { round: 1, seats }));
     const where = ["--cwd", world.dir, "--run-dir", world.runDir];
     const show3 = await capture(() => consultCommand(["show", "consult_20261127000000000round3", ...where], {}));
     assert.equal(show3.outLines.join("\n").split("\n").filter((l) => l === ADVISORY).length, 1);
-    const show2 = await capture(() => consultCommand(["show", "consult_20261127000000000round2", ...where], {}));
-    assert.ok(!show2.out.includes("本次会审已超过2轮"));
+    const show1 = await capture(() => consultCommand(["show", "consult_20261127000000000round1", ...where], {}));
+    assert.ok(!show1.out.includes(MARK));
     const wait3 = await capture(() => consultCommand(["wait", "consult_20261127000000000round3", "--wait-ms", "180000", ...where], {}));
     assert.equal(wait3.out.split("\n").filter((l) => l === ADVISORY).length, 1);
-    const wait2 = await capture(() => consultCommand(["wait", "consult_20261127000000000round2", "--wait-ms", "180000", ...where], {}));
-    assert.ok(!wait2.out.includes("本次会审已超过2轮"));
+    const wait1 = await capture(() => consultCommand(["wait", "consult_20261127000000000round1", "--wait-ms", "180000", ...where], {}));
+    assert.ok(!wait1.out.includes(MARK));
     const showJson = JSON.parse((await capture(() => consultCommand(["show", "consult_20261127000000000round3", "--format", "json", ...where], {}))).out);
     assert.equal(showJson.round, 3);
     assert.equal(showJson.roundAdvisory, ADVISORY);
@@ -483,22 +489,23 @@ test("R155-C3: consult show / wait——第 3 轮记录各打一行原文，第 
   }
 });
 
-test("R155-C4: 提醒不改退出码、结论与席位派发（同一输入第 2 轮与第 3 轮对比）", async () => {
+test("R155-C4: 提醒不改退出码、结论与席位派发（同一输入第 1 轮与第 2 轮对比）", async () => {
   const world = makeWorld("wao-r155-c4-");
   try {
     const fields = { Q1: ["PASS", "FIX_FIRST"] };
     const exitBefore = process.exitCode;
-    const second = await consult(world, { declaredFields: fields, follows: (await consult(world)).result.consultId });
+    const second = await consult(world, { declaredFields: fields });
     const third = await consult(world, { declaredFields: fields, follows: second.result.consultId });
-    assert.deepEqual(second.advisories, RULES_BLOCK, "第 2 轮：只有规则块（156 批）");
-    assert.deepEqual(third.advisories, [ADVISORY, ...RULES_BLOCK], "第 3 轮：轮次提醒在前、规则块在后");
+    assert.deepEqual(second.advisories, RULES_BLOCK, "第 1 轮：只有规则块（156 批）");
+    assert.deepEqual(third.advisories, [ADVISORY, ...RULES_BLOCK], "第 2 轮：轮次提醒在前、规则块在后");
     assert.equal(process.exitCode, exitBefore, "退出码不变");
     assert.equal(third.calls.length, second.calls.length, "席位派发数相同");
     assert.deepEqual(third.calls.map((c) => c.agentId), second.calls.map((c) => c.agentId));
     assert.deepEqual(third.calls.map((c) => c.prompt), second.calls.map((c) => c.prompt), "席位 prompt 不受轮次影响");
     const strip = (r) => ({ seats: r.seats.map((s) => [s.agentId, s.runState, s.formatState]), fieldDiff: r.fieldDiff, fieldValues: r.fieldValues });
     assert.deepEqual(strip(third.result), strip(second.result), "结论/席位状态不变");
-    const extra = Object.keys(third.result).filter((k) => !(k in second.result));
+    // 第 2 轮接续第 1 轮（follows）会多出接续关系的 rootConsultId，与提醒无关；提醒本身只多 round 与 roundAdvisory。
+    const extra = Object.keys(third.result).filter((k) => !(k in second.result) && k !== "rootConsultId");
     assert.deepEqual(extra.sort(), ["round", "roundAdvisory"]);
   } finally {
     cleanup(world);

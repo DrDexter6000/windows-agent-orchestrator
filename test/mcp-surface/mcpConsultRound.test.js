@@ -1,7 +1,7 @@
 // test/mcp-surface/mcpConsultRound.test.js
 //
 // 第 155 批（台账 TD-385）：run_consult 的会审轮次——MCP 面。
-//   · 第 3 轮起回执带 round 与提醒原文；第 1、2 轮回执不带这两个键（text 通道与改前同形）
+//   · 第 2 轮起每轮回执带 round 与提醒原文；第 1 轮回执不带这两个键（text 通道与改前同形；Owner 2026-12-02 起点由第 3 轮提前到第 2 轮）
 //   · 新增可选输入 follows（这是哪一场的下一轮）：串联 1→2→3；指向读不出的会审 → 具名拒绝、零派发
 //   · 读取模式（consultId）按记录里的 round（旧记录现算）带同一句
 //   · 提醒不改席位派发
@@ -15,7 +15,8 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 // Owner 给定的提醒原文（一字不改）。
-const ADVISORY = "本次会审已超过2轮，请注意掌握节奏、请独立思考、客观判断：继续会审的必要性和ROI。";
+const ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
+const MARK = "继续会审的必要性和ROI";
 const BRIEF = "会审任务书\n\n## Q1 方案可行吗\n";
 
 function makeGitRepo(dir) {
@@ -113,7 +114,7 @@ const create = (client, dir, extra = {}) => client.callTool({
 
 const errText = (res) => (res?.content ?? []).map((c) => c.text || "").join(" ");
 
-test("MCR155-1: 交付会审——第 3 轮起回执带 round + 提醒原文；第 1、2 轮两个键都没有（text 通道也没有）", async () => {
+test("MCR155-1: 交付会审——第 2 轮起回执带 round + 提醒原文；第 1 轮两个键都没有（text 通道也没有）", async () => {
   await withWorld("wao-mcr155-1-", async ({ dir, runDir, client, dispatchCalls }) => {
     writeRun(runDir, "run_root_m");
     writeRun(runDir, "run_cont_m1", "run_root_m");
@@ -121,11 +122,12 @@ test("MCR155-1: 交付会审——第 3 轮起回执带 round + 提醒原文；�
     writeRun(runDir, "run_other_m");
     const first = await create(client, dir, { reviewedRunId: "run_root_m" });
     const second = await create(client, dir, { reviewedRunId: "run_cont_m1" });
-    for (const [label, res] of [["第 1 轮", first], ["第 2 轮", second]]) {
-      assert.notEqual(res.isError, true, `${label}：${errText(res)}`);
-      assert.ok(!("round" in res.structuredContent) && !("roundAdvisory" in res.structuredContent), `${label}：回执没有 round/roundAdvisory`);
-      assert.ok(!res.content[0].text.includes("本次会审已超过2轮"), `${label}：text 通道没有提醒`);
-    }
+    assert.notEqual(first.isError, true, errText(first));
+    assert.ok(!("round" in first.structuredContent) && !("roundAdvisory" in first.structuredContent), "第 1 轮：回执没有 round/roundAdvisory");
+    assert.ok(!first.content[0].text.includes(MARK), "第 1 轮：text 通道没有提醒");
+    assert.notEqual(second.isError, true, errText(second));
+    assert.equal(second.structuredContent.round, 2);
+    assert.equal(second.structuredContent.roundAdvisory, ADVISORY, "第 2 轮起提醒");
     const third = await create(client, dir, { reviewedRunId: "run_cont_m2" });
     assert.notEqual(third.isError, true, errText(third));
     assert.equal(third.structuredContent.round, 3);
@@ -148,7 +150,8 @@ test("MCR155-2: follows 串联 1→2→3；记录写 follows；follows 指向读
     assert.notEqual(p1.isError, true, errText(p1));
     assert.ok(!("round" in p1.structuredContent));
     const p2 = await create(client, dir, { follows: p1.structuredContent.consultId });
-    assert.ok(!("round" in p2.structuredContent), "第 2 轮不带提醒");
+    assert.equal(p2.structuredContent.round, 2);
+    assert.equal(p2.structuredContent.roundAdvisory, ADVISORY, "第 2 轮起提醒");
     const p3 = await create(client, dir, { follows: p2.structuredContent.consultId });
     assert.equal(p3.structuredContent.round, 3);
     assert.equal(p3.structuredContent.roundAdvisory, ADVISORY);
@@ -180,7 +183,7 @@ test("MCR155-2: follows 串联 1→2→3；记录写 follows；follows 指向读
   });
 });
 
-test("MCR155-3: 读取模式——记录里 round≥3 的回执带同一句，round≤2 的不带；旧记录按谱系现算", async () => {
+test("MCR155-3: 读取模式——记录里 round≥2 的回执带同一句，round=1 的不带；旧记录按谱系现算", async () => {
   await withWorld("wao-mcr155-3-", async ({ dir, runDir, consultsDir, client }) => {
     writeSeatRun(runDir, "run_consult_stub_seat_a");
     const seat = { agentId: "seat_a", runId: "run_consult_stub_seat_a", runState: "completed", formatState: "structured", backend: null, provider: null };
@@ -191,6 +194,7 @@ test("MCR155-3: 读取模式——记录里 round≥3 的回执带同一句，ro
     const write = (consultId, extra) => writeFileSync(join(consultsDir, `${consultId}.json`), JSON.stringify({ consultId, ...base, ...extra }), "utf8");
     write("consult_20261127000000000round3", { round: 3 });
     write("consult_20261127000000000round2", { round: 2 });
+    write("consult_20261127000000000round1", { round: 1 });
     // 旧记录（没有 round）：三场同谱系的交付会审，最后一场现算为第 3 轮。
     writeRun(runDir, "run_root_o");
     writeRun(runDir, "run_cont_o1", "run_root_o");
@@ -205,9 +209,12 @@ test("MCR155-3: 读取模式——记录里 round≥3 的回执带同一句，ro
     assert.equal(r3.structuredContent.round, 3);
     assert.equal(r3.structuredContent.roundAdvisory, ADVISORY);
     const r2 = await read("consult_20261127000000000round2");
-    assert.ok(!("round" in r2.structuredContent) && !("roundAdvisory" in r2.structuredContent));
-    assert.ok(!r2.content[0].text.includes("本次会审已超过2轮"));
-    assert.ok(!("round" in (await read("consult_20261002000000000legacy2")).structuredContent));
+    assert.equal(r2.structuredContent.roundAdvisory, ADVISORY, "第 2 轮起带");
+    const r1 = await read("consult_20261127000000000round1");
+    assert.ok(!("round" in r1.structuredContent) && !("roundAdvisory" in r1.structuredContent));
+    assert.ok(!r1.content[0].text.includes(MARK));
+    assert.equal((await read("consult_20261002000000000legacy2")).structuredContent.round, 2, "旧记录现算为第 2 轮，也带");
+    assert.ok(!("round" in (await read("consult_20261001000000000legacy1")).structuredContent), "旧记录现算为第 1 轮，不带");
     const legacy3 = await read("consult_20261003000000000legacy3");
     assert.equal(legacy3.structuredContent.round, 3);
     assert.equal(legacy3.structuredContent.roundAdvisory, ADVISORY);

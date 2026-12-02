@@ -63,7 +63,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 审查口径与轮次
 
-固定会审合同带一句口径——以全局为重，边缘或概率极小的问题可以提，但条首标【边缘】并写明触发条件与可能性。轮数没有上限，再审与否由 Lead 判断必要性和 ROI。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 3 轮起，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
+固定会审合同带一句口径——以全局为重，边缘或概率极小的问题可以提，但条首标【边缘】并写明触发条件与可能性。轮数没有上限，再审与否由 Lead 判断必要性和 ROI。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带 Owner 原话提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
 
 ### 等待
 

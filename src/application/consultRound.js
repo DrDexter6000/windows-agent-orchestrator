@@ -1,6 +1,7 @@
 // src/application/consultRound.js
 //
-// 第 155 批（台账 TD-385）：会审轮次。同一个审查对象的会审超过 2 轮时提醒 Lead，
+// 第 155 批（台账 TD-385）：会审轮次。同一个审查对象的会审从第 2 轮起每轮提醒 Lead
+// （Owner 2026-12-02：起点由第 3 轮提前到第 2 轮，原话加上"这是建议、不是要求停止"），
 // 只提醒——不阻止、不改任何结果。
 //
 // 轮次怎么算（本文件是唯一定义处）：
@@ -31,12 +32,12 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
 import { declaredLineageRoot } from "./lineageSupersession.js";
 
 /** Owner 给定的提醒原文（一字不改）。 */
-export const CONSULT_ROUND_ADVISORY = "本次会审已超过2轮，请注意掌握节奏、请独立思考、客观判断：继续会审的必要性和ROI。";
+export const CONSULT_ROUND_ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
 
-const ADVISORY_FROM_ROUND = 3;
+const ADVISORY_FROM_ROUND = 2;
 const CONSULT_RECORD_FILE_RE = /^consult_[A-Za-z0-9_-]+\.json$/;
 
-/** 第 3 轮起带 {round, roundAdvisory}；第 1、2 轮什么都不带（输出与改前逐字节相同）。 */
+/** 第 2 轮起带 {round, roundAdvisory}；第 1 轮什么都不带（输出与改前逐字节相同）。 */
 export function consultRoundFacts(round) {
   return Number.isInteger(round) && round >= ADVISORY_FROM_ROUND
     ? { round, roundAdvisory: CONSULT_ROUND_ADVISORY }

@@ -1699,7 +1699,7 @@ export async function rerenderConsultFromRecord({
   }
 
   // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。第 3 轮起
-  // 带 {round, roundAdvisory}，第 1、2 轮结果与改前逐字节相同。
+  // 带 {round, roundAdvisory}，第 1 轮结果与改前逐字节相同。
   const roundFacts = consultRoundFacts(
     await consultRoundOfRecord(record, { consultsDir, lineageDirs, runDir, readTranscriptFn, readdirFn, readFileFn }),
   );
