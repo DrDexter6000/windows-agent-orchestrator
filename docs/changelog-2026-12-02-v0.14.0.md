@@ -75,6 +75,12 @@
 
 - deepseek-pro：常驻豁免，记在决定 0038 修订条。Owner 本版发版开始时再次确认（2026-12-02）："批准，deepseek-pro 豁免"。本版未派发、未探测。状态是"豁免"，不是"通过"。
 
-## 发版门槛证据
+## 发版门槛证据（2026-12-02，本地实跑）
 
-（待第 4、5 步跑完后填写。）
+- 机械部分（rel-0.14.0 工作树）：`npm run map` 的"完全不可达""只经弱边可达"两栏为空，"只经中边可达"80 个（与上一版持平），1043 个跟踪文件；横切守卫组全过；`npm run gen:surface` 无变化。
+- 全量 `npm test`（rel-0.14.0 的 b1fcab52，经 `suite-health/telemetry/suite-run.ps1` 同步记录机器状态）：verdict=pass，412/412，isolation 0，runsGuard clean，806 s（02:01–02:15Z）。
+- reliability 逐车道（主检出 b1fcab52，串行，02:15–02:26Z），全部 ALL PASS：
+  - certified（strict-dispatch）：astra、sol。
+  - conditional（supervised-dispatch）：glm-flash、glm-pro、kimi、deepseek-flash、opus、fable、sonnet。
+  - deepseek-pro：常驻豁免，未跑（见上节）。
+- `npm run smoke`：claude-code、codex 两路通过（02:26Z，回复 "smoke ok"）。
