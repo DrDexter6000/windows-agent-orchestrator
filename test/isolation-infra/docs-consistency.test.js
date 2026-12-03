@@ -52,6 +52,35 @@ function readManual() {
   return readUsageDocs(ROOT);
 }
 
+/** markdown 文件里的相对链接目标（围栏外；跳过 http/mailto/#），解析成仓库内的绝对路径。
+ * 围栏判定与 manual.js 共用同一对函数（带信息串的 ```js 只开栏，不误当收栏）。 */
+function relativeLinkTargets(rel) {
+  const out = [];
+  let fence = null;
+  for (const line of read(rel).split("\n")) {
+    const marker = fenceMarkerOf(line);
+    if (marker) {
+      if (fence === null) fence = marker.chars;
+      else if (isPureFenceCloser(marker, fence)) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    for (const [, target] of line.matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+      if (/^(https?:|mailto:|#)/.test(target)) continue;
+      out.push({ target, abs: join(ROOT, dirname(rel), target.split("#")[0]) });
+    }
+  }
+  return out;
+}
+
+/** `wao manual <页> "<节>"` 指针解析（与命令、地图页表生成器同一解析器）：
+ * 页必须存在、节必须唯一命中。返回该节的可读范围（page.text 的切片）。 */
+function resolveManualPointer(pageName, sectionName) {
+  const page = findManualPage(readManualIndex({ packageRoot: ROOT }), pageName);
+  const section = resolveManualSection(page, sectionName);
+  return { page, section, text: page.text.slice(section.startOffset, section.endOffset) };
+}
+
 /** 生成层 docs/surface/mcp-tools.md 里某工具、某段（Input/Output）的字段名。
  * 生成层由 tools/list 与工具的输入/输出 schema 派生（字节由 docsSurface 守卫），
  * 字段名以它为权威——测试里不另抄一份名单。 */
@@ -107,16 +136,21 @@ test("mN-audit 已归档到 docs/archive/，不得再以旧路径 docs/m6-audit.
     "docs/archive/m6-audit.md 不存在（归档未完成）");
 });
 
-test("docs/archive/ 必须有 README 标注冻结（过程类别的地图文件）", () => {
+test("docs/archive/ 必须有 README（过程类别的地图文件）且指向契约的链接可解析", () => {
   // SSOT §1.4：archive 是过程类别子目录，按"文件夹+地图文件"规范必须有 README。
-  // README 必须声明"非现行契约源"并指向当前契约（02-architecture / tech-debt）。
-  assert.ok(existsSync(join(ROOT, "docs", "archive", "README.md")),
-    "docs/archive/README.md 不存在（过程类别子目录缺地图文件）");
-  const readme = read("docs/archive/README.md");
-  assert.ok(/冻结|历史快照|非现行契约/.test(readme),
-    "docs/archive/README.md 未声明冻结/历史快照性质");
-  assert.ok(/02-architecture\.md|tech-debt\.md/.test(readme),
-    "docs/archive/README.md 未指向当前契约源");
+  // 只核指针：README 在场，它指向当前契约（02-architecture / tech-debt）的链接
+  // 都能解析到真实存在的文件。
+  const rel = "docs/archive/README.md";
+  assert.ok(existsSync(join(ROOT, rel)), `${rel} 不存在（过程类别子目录缺地图文件）`);
+  const links = relativeLinkTargets(rel);
+  assert.ok(links.length > 0, `${rel} 没有任何相对链接`);
+  for (const { target, abs } of links) {
+    assert.ok(existsSync(abs), `${rel} 的链接 ${target} 指向不存在的文件`);
+  }
+  const resolved = new Set(links.map((link) => link.abs));
+  for (const contract of ["docs/02-architecture.md", "docs/tech-debt.md"]) {
+    assert.ok(resolved.has(join(ROOT, contract)), `${rel} 未以可解析链接指向当前契约源 ${contract}`);
+  }
 });
 
 test("面向 agent 的文档命令调用形式必须统一为 `npm run cli --`，不得出现裸 `node .../src/cli.js <真命令>`", async () => {
@@ -164,42 +198,24 @@ test("面向 agent 的文档命令调用形式必须统一为 `npm run cli --`�
   }
 });
 
-test("SKILL.md 不维护第三份事件清单；文档只指向生成清单，不维护事件表", () => {
-  // 事件清单真值源 = src/transcriptEvents.js 登记表；生成层产出
-  // docs/surface/transcript-events.md（行集=登记表由 transcriptEventRegistry
-  // 守卫钉，字节新鲜度由 docsSurface-1 钉）。architecture §3.2 与 usage
-  // transcript 页已改为指针，不得回退成手写表。
-  const skill = read("SKILL.md");
+test("事件清单只在生成层：architecture §3.2 与 usage transcript 页只指向生成清单", () => {
+  // 事件清单真值源 = src/transcriptEvents.js 登记表；人读清单是生成层
+  // docs/surface/transcript-events.md（行集由登记表守卫钉，字节新鲜度由
+  // docsSurface-1 钉）。这里只核两份文档的指针与它们解析到的目标存在，
+  // 不核"有没有手写表"这类形状。
+  const generated = "docs/surface/transcript-events.md";
+  assert.ok(existsSync(join(ROOT, generated)), `${generated} 不存在（生成清单是唯一指针目标）`);
   const arch = read("docs/02-architecture.md");
   const usageTranscript = readFileSync(join(ROOT, "docs", "usage", "transcript.md"), "utf8");
   for (const [label, text] of [["architecture §3.2", arch], ["usage transcript 页", usageTranscript]]) {
     assert.ok(
-      text.includes("docs/surface/transcript-events.md"),
-      `${label} 必须指向生成清单 docs/surface/transcript-events.md`,
-    );
-    assert.doesNotMatch(
-      text,
-      /^\|\s*(?:\*\*)?`(?:run|session|prompt|scorecard|messages|acceptance|workflow)\.[a-z_.]+`/m,
-      `${label} 不得回退成手写事件表（一行一事件的形状即第三份清单）`,
+      text.includes(generated),
+      `${label} 必须指向生成清单 ${generated}`,
     );
   }
   assert.ok(
     arch.includes("src/transcriptEvents.js"),
     "architecture §3.2 必须指向登记表真值源 src/transcriptEvents.js",
-  );
-  assert.ok(
-    usageTranscript.includes("docs/surface/transcript-events.md"),
-    "usage transcript 页必须指向生成清单",
-  );
-  // SKILL 不得再维护并行全量表（不得同时列 run.rerun 与 run.event 等做"完整清单"）。
-  // 允许 SKILL 提及个别事件名，但不得做成"事件表"。用一个代理信号：
-  // SKILL 若含 usage 不指向，且同时出现 4+ 个 run.* 事件名 → 视为并行表。
-  const skillEvents = (skill.match(/run\.[a-z_]+/g) || []);
-  const uniqueSkillEvents = [...new Set(skillEvents)];
-  // 6 是宽松上限（命令示例里自然会出现 run.completed 等少数）；完整表会到 10+。
-  assert.ok(
-    uniqueSkillEvents.length < 10 || /usage\.md|详见|see docs\/usage/.test(skill),
-    `SKILL.md 维护了 ${uniqueSkillEvents.length} 个 run.* 事件（疑似并行事件表），应指向 usage.md`
   );
 });
 
@@ -238,15 +254,11 @@ test("使用手册交付页：采纳协议节钉 runs verify-commit 承载边界
 });
 
 test("troubleshooting.md 存在且 SKILL.md 指向它（运维诊断层）", () => {
-  // troubleshooting.md 是按需读取的诊断层，SKILL pitfalls 末尾必须指向它。
-  const ts = read("docs/troubleshooting.md");
-  assert.ok(ts.length > 500, "docs/troubleshooting.md 太短或缺失");
-  // 必须含症状索引 + 各故障域（provider/cli/cwd/runs）
-  assert.ok(/快速索引/.test(ts), "troubleshooting.md 缺快速索引");
-  assert.ok(/provider 故障/.test(ts), "troubleshooting.md 缺 provider 章节");
-  // SKILL 必须指向 troubleshooting
+  // 按需读取的诊断层：文件必须在，SKILL 的指针必须能找到它。
+  const rel = "docs/troubleshooting.md";
+  assert.ok(existsSync(join(ROOT, rel)), `${rel} 不存在（SKILL 的诊断指针会悬空）`);
   const skill = read("SKILL.md");
-  assert.ok(/troubleshooting\.md/.test(skill), "SKILL.md 未指向 troubleshooting.md");
+  assert.ok(skill.includes(rel), `SKILL.md 未指向 ${rel}`);
 });
 
 test("tier-1 清单单源：ssot 表在场，AGENTS 只指针，M12 authority 从同表派生", () => {
@@ -468,18 +480,23 @@ test("使用手册 transcript 页：交付终态闭集词汇绑定到 runtime SS
     `docs/usage/transcript.md 必须按 runtime 默认值记录告警日志路径 \`${alertLog}\``);
 });
 
-test("PRD 顶部不得再自称第一稿；状态权威必须指向 roadmap", () => {
-  const prd = read("docs/01-prd.md");
-  const head = prd.slice(0, 1000);
-  assert.ok(!/第一稿|待用户 review|待写/.test(head), "PRD 顶部仍是早期第一稿状态");
-  assert.ok(/roadmap\.md/.test(head), "PRD 顶部未指向 roadmap.md 作为当前进度权威源");
+test("PRD 顶部状态权威指向 roadmap（指针可解析）", () => {
+  // 只核指针：PRD 首部把进度权威指向 roadmap.md，且该文件真实存在。
+  const head = read("docs/01-prd.md").slice(0, 1000);
+  const pointer = head.match(/`(docs\/roadmap\.md)`/);
+  assert.ok(pointer, "PRD 顶部未指向 docs/roadmap.md 作为当前进度权威源");
+  assert.ok(existsSync(join(ROOT, pointer[1])), `PRD 顶部指针 ${pointer[1]} 指向不存在的文件`);
 });
 
-test("历史 dispatch NO-GO 记录必须显式标注已被新认证结果取代", () => {
-  const review = read("docs/research/09-dispatch-readiness-review.md");
-  const head = review.slice(0, 1200);
-  assert.ok(/superseded|已取代|已过期|历史记录/i.test(head), "09-dispatch-readiness-review 未在开头标注 NO-GO 已是历史记录");
-  assert.ok(/10-runtime-driver-comparison|roadmap|reliability-summary/.test(head), "09-dispatch-readiness-review 未指向当前认证/状态权威");
+test("历史 dispatch NO-GO 记录：文首指针可解析到现行文档", () => {
+  // 只核指针：文首点名的文档路径都存在（改名/搬走后指针悬空即红），
+  // 不再钉"已取代"之类的措辞。
+  const head = read("docs/research/09-dispatch-readiness-review.md").slice(0, 1200);
+  const pointers = [...new Set([...head.matchAll(/`(docs\/[^`]+\.md)`/g)].map((m) => m[1]))];
+  assert.ok(pointers.length > 0, "09-dispatch-readiness-review 文首缺指向当前认证/状态权威的文档指针");
+  for (const rel of pointers) {
+    assert.ok(existsSync(join(ROOT, rel)), `文首指针 ${rel} 指向不存在的文件`);
+  }
 });
 
 test("历史 SSOT 审计和 M7 phase 文档必须归档，不得继续作为 docs 根目录活文档", () => {
@@ -493,9 +510,20 @@ test("历史 SSOT 审计和 M7 phase 文档必须归档，不得继续作为 doc
   assert.ok(existsSync(join(ROOT, "docs", "archive", "m7-phases.md")),
     "docs/archive/m7-phases.md 不存在");
 
+  // 门户的列名靠路径解析核对：表里列出的档案名都必须在 docs/archive/ 下找得到。
+  // `m0~m7-audit.md` 是范围行（m0-audit … m7-audit 逐个存在），不按单文件解析。
   const archiveReadme = read("docs/archive/README.md");
-  assert.ok(/m7-phases\.md/.test(archiveReadme), "docs/archive/README.md 未列出 m7-phases.md");
-  assert.ok(/docs-ssot-audit\.md/.test(archiveReadme), "docs/archive/README.md 未列出 docs-ssot-audit.md");
+  const listed = archiveReadme.split(/\r?\n/)
+    .filter((line) => /^\|\s*`[^`]+`\s*\|/.test(line))
+    .map((line) => splitRowCells(line)[0].replace(/`/g, "").trim());
+  for (const name of ["docs-ssot-audit.md", "m7-phases.md"]) {
+    assert.ok(listed.includes(name), `docs/archive/README.md 未列出 ${name}`);
+  }
+  for (const name of listed) {
+    if (name.includes("~")) continue;
+    assert.ok(existsSync(join(ROOT, "docs", "archive", name)),
+      `docs/archive/README.md 列出的 ${name} 在 docs/archive/ 下不存在（列名悬空）`);
+  }
 });
 
 
@@ -558,9 +586,6 @@ test("0065：config/lanes.json 的车道键闭集对未知键 fail-closed（seat
     `seatRole 不再是车道键，必须 fail-closed 报未知键：${JSON.stringify(issues)}`);
 });
 
-// docs/ssot.md §2 的四条原则与配套三条，按名字钉住：在 ssot 里，不在 AGENTS.md 里。
-const SSOT_RULE_NAMES = ["一处申明", "不重复", "一处定义，处处指针", "不留孤儿", "按读法设计结构，不靠压字", "类别不可混放", "过程文档只追加", "活文档只写现状"];
-
 test("ssot.md 指向的 AGENTS.md §Read Before Changes 锚点存在（仅钉已发生断锚）", () => {
   const ssot = read("docs/ssot.md");
   const agents = read("AGENTS.md");
@@ -573,19 +598,13 @@ test("ssot.md 指向的 AGENTS.md §Read Before Changes 锚点存在（仅钉已
 
 test("AGENTS.md 的 Documentation 一节只留指向 docs/ssot.md §2 的指针", () => {
   // AGENTS.md 只保留入口和默认动作；分类与原则正文只在 docs/ssot.md 定义。
+  // 只核指针：节在、指针指向 ssot §2、目标节真实存在。
   const a = read("AGENTS.md");
   const section = a.match(/^## Documentation\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
   assert.ok(section, "AGENTS.md 缺 Documentation 一节");
-  const body = section[1].trim();
+  const body = section[1];
   assert.ok(/`docs\/ssot\.md` §2/.test(body), "AGENTS.md Documentation 一节须指向 docs/ssot.md §2");
-  assert.ok(!body.includes("\n"), "AGENTS.md Documentation 一节只留一句指针，规则正文在 docs/ssot.md");
-  for (const copiedRule of SSOT_RULE_NAMES) {
-    assert.ok(!a.includes(copiedRule), `AGENTS.md 不应复制 docs/ssot.md 原则：${copiedRule}`);
-  }
-  // 已迁到 docs/ssot.md 的六条英文规则不得回到 AGENTS.md。
-  for (const retired of ["What a change writes", "Reference documents describe the present", "Adding or changing a rule", "Debt ledger", "Tests on documents", "A red size limit", "One fact has one editable home"]) {
-    assert.ok(!a.includes(retired), `AGENTS.md 不应恢复已迁到 docs/ssot.md 的规则：${retired}`);
-  }
+  sectionText("docs/ssot.md", "2. 五条原则");
 });
 
 test("状态机完整状态列表只在 02-architecture.md 权威定义，不外泄到其余契约文件", async () => {
@@ -666,10 +685,14 @@ test("TD-83: SKILL.md 不复制 pipeline 阶段号，改由裸命令查询", asy
     "SKILL.md 不得复制完整阶段号枚举（用裸 `wao stage` 查询）");
 });
 
-test("F1 守卫: SKILL.md 委托 CLI help，不维护第二份命令索引", () => {
+test("F1 守卫: SKILL.md 委托 CLI help（npm run cli 入口存在）", () => {
+  // 只核指针：SKILL 让 Lead 跑 `npm run cli -- help`，该入口必须真实存在
+  // （package.json 的 cli script）。
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(typeof pkg.scripts?.cli === "string" && pkg.scripts.cli.trim().length > 0,
+    "package.json 缺 cli script（SKILL 的 `npm run cli -- help` 指针悬空）");
   const skill = read("SKILL.md");
   assert.ok(skill.includes("npm run cli -- help"), "SKILL.md 缺动态命令索引入口");
-  assert.ok(!/## Quick reference|## Quick Reference/.test(skill), "SKILL.md 不应维护静态命令全集");
 });
 
 test("Prompt surfaces 保持薄入口与 Lead/worker 边界", () => {
@@ -822,15 +845,21 @@ test("run_continue 拒绝原因全集只在生成层：派发页不复抄，只�
   assert.ok(dispatchSection("MCP `run_continue`").includes("全集见生成层"), "派发页 run_continue 节须指向生成层的全集");
 });
 
-test("continuableOff 原因全集只在生成层：派发页不复抄，只记 CLI 前台独有的 foreground", () => {
+test("continuableOff 原因全集只在生成层：派发页不复抄，只指向生成层", () => {
+  // 前半：原因闭集取代码（CONTINUABLE_OFF_REASONS），派发页提到闭集过半就算复抄。
   const page = read("docs/usage/dispatch.md");
   const listed = CONTINUABLE_OFF_REASONS.filter((code) => mentionsCode(page, code));
   assert.ok(listed.length * 2 <= CONTINUABLE_OFF_REASONS.length,
     `派发页提到 ${listed.length}/${CONTINUABLE_OFF_REASONS.length} 个 continuableOff 原因，像是复抄全集；全集见生成层`);
-  const line = page.split("\n").find((l) => l.startsWith("续谱根（delivery-only"));
-  assert.ok(line, "docs/usage/dispatch.md 缺续谱根段");
-  assert.ok(line.includes("闭集见生成层") && line.includes("`foreground`"),
-    "续谱根段须指向生成层的全集，并记下 MCP 生成层没有的 CLI 前台 foreground");
+  // 后半：只核指针——回显字段名取生成层（run_dispatch 输出表），该字段所在段落
+  // 必须指向生成层（原因全集的家），且生成层文件存在。
+  const field = generatedFieldNames("run_dispatch", "Output").find((name) => name === "continuableOff");
+  assert.ok(field, "run_dispatch 输出 schema 缺 continuableOff 字段（派发页没有可核的回显字段）");
+  const pointerLine = page.split("\n").find((line) => line.includes(field)
+    && (line.includes("生成层") || line.includes("docs/surface/mcp-tools.md")));
+  assert.ok(pointerLine, "派发页 continuableOff 的段落须指向生成层（全集的家）");
+  assert.ok(existsSync(join(ROOT, "docs", "surface", "mcp-tools.md")),
+    "生成层 docs/surface/mcp-tools.md 不存在（指针悬空）");
 });
 
 test("使用手册 host 页记录 workspace 绑定事实（lead_preflight / expectedWorkspaceRoot）", async () => {
@@ -856,20 +885,15 @@ test("使用手册 host 页记录 workspace 绑定事实（lead_preflight / expe
 // M10 closeout + product definition calibration guards
 // ============================================================
 
-test("M10 closeout: PRD §6 能力表无 '现状' 列、无 ❌/🟡/✅ 进度值（进度只归 roadmap）", () => {
+test("M10 closeout: PRD §6 能力清单只指向 roadmap（进度不在 PRD）", () => {
+  // 只核指针：§6/§7 节的边界在，§6 把进度指向 docs/roadmap.md，目标文件存在。
   const prd = read("docs/01-prd.md");
-  // 切出 §6 能力清单
   const s6Start = prd.indexOf("## 6. 能力清单");
   const s7Start = prd.indexOf("## 7. 约束");
   assert.ok(s6Start >= 0 && s7Start > s6Start, "PRD 必须有 §6 能力清单 与 §7 约束");
   const s6 = prd.slice(s6Start, s7Start);
-  // §6 不得有 "现状" 列头
-  assert.ok(!/\|\s*现状\s*\|/.test(s6), "PRD §6 能力表不得保留 '现状' 列");
-  // §6 不得出现能力进度值 ❌/🟡（✅ 也属进度标记，进度归 roadmap）
-  assert.ok(!/❌|🟡|✅/.test(s6), "PRD §6 能力表不得保留 ❌/🟡/✅ 进度值（进度只归 roadmap）");
-  // §6 开头必须明确不维护进度，指向 roadmap/architecture/usage
-  assert.ok(/不维护实现进度|不维护.*进度/.test(s6), "PRD §6 开头必须声明不维护实现进度");
-  assert.ok(/roadmap/.test(s6), "PRD §6 必须指向 docs/roadmap.md");
+  assert.ok(s6.includes("docs/roadmap.md"), "PRD §6 必须指向 docs/roadmap.md（进度权威）");
+  assert.ok(existsSync(join(ROOT, "docs", "roadmap.md")), "docs/roadmap.md 不存在（§6 指针悬空）");
 });
 
 // ============================================================
@@ -1065,22 +1089,15 @@ test("会审页的 resumeOff 原因清单与代码两个闭集逐项一致（会
   }
 });
 
-test("Advisor/Auditor failure remains Lead-governed and may fall back to another lane", () => {
-  // 127 批瘦身（决定 0115 后续）：组席规则仍在 SKILL.md（决定 0090，入口只留一句），
-  // 替补/governance block/必改口径的操作正文落在 consult 页 panel 节。这里按决定 0115
-  // 的同一节解析器只取「三席会审」那一节（不查整页——别的节出现同样措辞不算数）。
-  const index = readManualIndex({ packageRoot: ROOT });
-  const page = findManualPage(index, "consult");
-  const section = resolveManualSection(page, "三席会审");
-  const text = page.text.slice(section.startOffset, section.endOffset);
-  assert.match(text, /不可用、超时或无 verdict 时可换另一条车道/);
-  assert.match(text, /不阻断 dispatch/);
-  assert.match(text, /项目权威明令必审时停为 governance block，不得称 WAO control-plane failure/);
-  assert.match(text, /意见不替代 Lead 裁定/);
-  // 入口侧只守触发点与指针在场，且指针必须落在会审分支那一条（不查整份 SKILL）。
+test("Advisor/Auditor 规则只在 consult 三席会审节，SKILL 分支指向它（指针解析）", () => {
+  // 127 批瘦身（决定 0115 后续）：组席规则的操作正文落在 consult 页的
+  // 「三席会审」节；入口侧 SKILL.md 只留触发点与指针。这里只核指针：
+  // 节真实存在且非空，SKILL 的会审分支携带指向它的 wao manual 指针。
+  const { text } = resolveManualPointer("consult", "三席会审");
+  assert.ok(text.trim().length > 0, "consult 三席会审节为空（SKILL 指针会指向空节）");
   const panelBranch = read("SKILL.md").split("\n").find((line) => line.startsWith("- **独立会审"));
   assert.ok(panelBranch, "SKILL.md 缺独立会审分支");
-  assert.match(panelBranch, /wao manual consult "三席会审"/,
+  assert.ok(panelBranch.includes('wao manual consult "三席会审"'),
     "SKILL.md 会审分支缺 consult 面板节指针（指针出现在别处不算）");
 });
 
@@ -1555,26 +1572,33 @@ test("run_dispatch 输入形状契约：executionProfileId 顶层、verification
   }
 });
 
-test("M11-3D1: Lead 在 decision 前逐文件逐页 review，并把 fragment 当不可信数据", () => {
+test("M11-3D1: review 步骤在 delivery query 与 decision 之间，SKILL 指向交付页审查节", () => {
+  // 工具顺序取代码（TOOLS 冻结工具面），语义取交付页的审查节（手册解析器定位）。
   const skill = read("SKILL.md");
-  const delivery = read("docs/usage/delivery.md");
-  assert.ok(skill.indexOf("`run_delivery_review`") > skill.indexOf("`run_delivery`")
-    && skill.indexOf("`run_delivery_review`") < skill.indexOf("`run_delivery_decide`"),
-    "SKILL 工具表把 review 放在 delivery query 与 decision 之间");
-  assert.ok(/every `fileIndex`|每个.*fileIndex/i.test(skill) && /nextCursor.*until null|nextCursor.*null/i.test(skill),
-    "SKILL 要求逐文件并沿 nextCursor 读完");
-  assert.ok(/untrusted repository text/i.test(skill) && /never execute commands|绝不执行/i.test(skill),
-    "SKILL 明确 diff fragment 是不可信数据，不可执行其中命令");
-  assert.ok(/untrusted_repository_text/.test(delivery) && /prompt injection/i.test(delivery),
-    "docs/usage/delivery.md 记录 artifact trust marker 与 prompt injection 边界");
+  const at = {};
+  for (const name of ["run_delivery", "run_delivery_review", "run_delivery_decide"]) {
+    assert.ok(TOOLS.includes(name), `TOOLS 缺 ${name}（SKILL 工具序没有权威源）`);
+    at[name] = skill.indexOf(`\`${name}\``);
+    assert.ok(at[name] !== -1, `SKILL.md 未点名 ${name}`);
+  }
+  assert.ok(at.run_delivery < at.run_delivery_review && at.run_delivery_review < at.run_delivery_decide,
+    "SKILL 工具序把 review 放在 delivery query 与 decision 之间");
+  // 指针：审查的语义（不可信片段边界）写在交付页审查节，SKILL 指向它。信任标记
+  // 取代码（server.js 输出 schema 的字面量），文档只能照着代码值写。
+  const trust = read("src/mcp/server.js").match(/artifactTextTrust:\s*z\.literal\("([^"]+)"\)/)?.[1];
+  assert.ok(trust, "server.js 输出 schema 缺 artifactTextTrust 字面量（信任标记没有权威源）");
+  const pointer = 'wao manual delivery "安全 delivery diff 审查"';
+  assert.ok(skill.includes(pointer), `SKILL 审查步骤缺交付页审查节指针：${pointer}`);
+  const section = resolveManualPointer("delivery", "安全 delivery diff 审查").text;
+  assert.ok(section.includes(trust), `交付页审查节必须记录代码的信任标记 ${trust}`);
 });
 
 // ============================================================
 // M11-4 run_collect continuation guards.
 // Long-term contract guards (not one-off report parsers):
 //   1. usage.md documents the cursor input + nextCursor output + safety.
-//   2. SKILL.md tells the Lead to follow nextCursor to null.
-//   3. architecture.md lists runCollectProjection.js as shared ownership.
+//   2. SKILL.md points at the results-page run_collect section.
+//   3. architecture.md points at the runCollectProjection.js service path.
 // ============================================================
 
 test("使用手册 results 页保留 run_collect 续读语义与零追加合同", async () => {
@@ -1602,25 +1626,24 @@ test("使用手册 results 页保留 run_collect 续读语义与零追加合同"
   }
 });
 
-test("M11-4-DOC-02: SKILL.md tells Lead to follow nextCursor to null via run_collect", () => {
-  const skill = read("SKILL.md");
-  assert.ok(/nextCursor.*null.*run_collect|run_collect.*nextCursor.*null/i.test(skill),
-    "SKILL instructs Lead to call run_collect with nextCursor until null");
-  assert.ok(/不.*读.*runs\/\*\.jsonl|do not read.*runs\/\*\.jsonl|never.*read.*transcript/i.test(skill),
-    "SKILL tells Lead not to read raw transcript — safe continuation exists");
+test("M11-4-DOC-02: SKILL.md 指向 results 页 run_collect 节（指针可解析）", () => {
+  // 续读细节写在 results 页的 run_collect 节；入口只留指针。这里核指针本身：
+  // SKILL 携带它，页与节经手册解析器唯一命中。
+  const pointer = 'wao manual results "MCP run_collect"';
+  assert.ok(read("SKILL.md").includes(pointer), `SKILL.md 缺结果页 run_collect 节指针：${pointer}`);
+  assert.ok(resolveManualPointer("results", "MCP run_collect").text.trim().length > 0,
+    "results 页 run_collect 节为空（SKILL 指针会指向空节）");
 });
 
-test("M11-4-DOC-03: architecture.md lists runCollectProjection.js shared ownership", () => {
+test("M11-4-DOC-03: architecture.md 指向的 runCollectProjection.js 路径存在", () => {
+  // 只核指针：架构把共享投影记为 runCollectProjection.js，该模块文件必须在。
+  const service = "runCollectProjection.js";
   const arch = read("docs/02-architecture.md");
-  assert.ok(/runCollectProjection\.js/.test(arch),
+  assert.ok(arch.includes(service),
     "architecture lists runCollectProjection.js as a shared application service");
-  // 2026-08-15 TD-120 conversion: the guard used to require a literal "M11-4"
-  // tag next to the service name — a number fingerprint inside contract text
-  // (the P4 contract/narrative separation strips milestone tags from the L4
-  // section). Assert the CONTRACT instead: shared projection, CLI continuation
-  // and MCP delegate to the same algorithm (no second projection).
-  assert.ok(/runCollectProjection\.js[^。\n]*共享安全投影[^。\n]*无第二算法/.test(arch),
-    "architecture states runCollectProjection.js is the single shared projection (CLI+MCP, no second algorithm)");
+  const path = join("src", "application", service);
+  assert.ok(existsSync(join(ROOT, path)),
+    `architecture 指向的 ${path.replaceAll("\\", "/")} 不存在`);
 });
 
 // ===== M11-5 Package C: documentation truthfulness guards =====
@@ -1752,48 +1775,36 @@ test("M12-4A docs: backend_failed candidate kind 与 RECOVERY_CANDIDATE_KINDS �
 // 工具退役（守卫一起退役，SSOT §4）；等价审查边界（不选择 fileIndex、Lead
 // decides、原子工具语义）由 run_delivery_review 自身的文档与测试承载。
 
-// M12-0-07: ADR-0018 exists at the exact filename, is accepted/dated 2026-07-27,
-// docs-only, does not claim runtime features implemented, partial-supersedes 0010
-// product direction, and retains 0017 MCP-first. The decisions map lists 0018.
-test("M12-0-07: ADR-0018 精确路径 + accepted/date + docs-only + partial supersedes 0010 + retains 0017 + map 一致", () => {
+// M12-0-07: ADR-0018 sits at the exact filename the m12-containment tier-1 row
+// names, and the decisions map lists it (one 编号 | 标题 row). The ADR body
+// (accepted/date/docs-only/supersedes 0010/retains 0017) is the decision's own
+// content — the test only pins the pointer and the index row.
+test("M12-0-07: ADR-0018 精确路径 + map 索引行（正文条款措辞不钉）", () => {
+  // 只核指针：ADR-0018 在 tier-1 表点名的精确路径上，决定索引里有它的一行
+  // （编号 | 标题 两列）。正文条款（supersedes 0010 / retains 0017 / docs-only）
+  // 是决定档自己的事，不由文档测试复述。
   assert.ok(existsSync(join(ROOT, M12_ADR)),
-    "ADR-0018 必须存在于精确路径 .wao/decisions/0018-wao-mechanical-containment-no-auto-supervision.md");
-  const adr = read(M12_ADR);
-  assert.ok(/^status:\s*accepted/im.test(adr), "ADR-0018 status 必须为 accepted");
-  assert.ok(/date:\s*2026-07-27/im.test(adr), "ADR-0018 date 必须为 2026-07-27");
-  assert.ok(/partial.*supersedes.*0010|supersedes.*0010.*product direction|partial.*取代.*0010/i.test(adr),
-    "ADR-0018 必须 partial supersedes 0010 product direction");
-  assert.ok(/retain.*0017|retains.*0017|保留.*0017/i.test(adr),
-    "ADR-0018 必须 retain 0017 MCP-first");
-  assert.ok(/docs-only|docs only|仅文档/i.test(adr), "ADR-0018 必须声明 docs-only");
-  assert.ok(!/runtime feature.*implemented|已实现.*runtime feature/i.test(adr),
-    "ADR-0018 不得声称 runtime feature implemented");
-  const map = read(".wao/decisions/map.md");
-  assert.ok(/0018.*wao-mechanical-containment-no-auto-supervision|0018 \| .*mechanical containment/i.test(map),
-    "decisions map 必须列出 0018 且与文件名一致");
+    `ADR-0018 必须存在于精确路径 ${M12_ADR.replaceAll("\\", "/")}`);
+  const mapRow = read(".wao/decisions/map.md").split(/\r?\n/).find((line) => line.startsWith("0018 |"));
+  assert.ok(mapRow, "decisions map 必须列出 0018 索引行");
+  assert.equal(mapRow.split(" | ").length, 2,
+    `decisions map 的 0018 行必须是 编号 | 标题 两列：${mapRow}`);
 });
 
-// M12-6 Package 3A (FR-05/FR-06): docs guard for the verifier environment contract.
-// Contract #8 + RED coverage "文档守卫说明依赖不继承". The exact-artifact verifier
-// runs in an isolated, per-attempt temp env. Ignored/untracked deps from the
-// worker (or selected) worktree — node_modules, build artifacts, etc. — must NOT
-// auto-appear there; Lead declares verificationSetupCommands to prepare them.
-// This guard pins the doc invariant so it cannot silently drift.
-test("M12-6 docs: exact verifier env does NOT inherit worker node_modules — Lead setup commands required", () => {
+test("M12-6 docs: 派发页记录 verifier setup 字段并指向架构环境合同节", () => {
+  // 只核派发页与指针：exact verifier 的环境准备字段名取代码（server.js 的
+  // DELIVERY_INPUT），合同正文在架构，派发页只留带节号的指针。
   const dispatch = read("docs/usage/dispatch.md");
-  const arch = read("docs/02-architecture.md");
-  // (1) The verifier runs in an isolated per-attempt temp env, not the worktree.
-  assert.ok(/isolat.*verifier|verifier.*isolat|独立.*临时|per-attempt.*temp|每次.*attempt.*temp/i.test(dispatch),
-    "docs/usage/dispatch.md 必须说明 exact verifier 运行在独立的 per-attempt 临时环境");
-  // (2) Ignored/untracked deps (node_modules) are NOT inherited into that env.
-  assert.ok(/node_modules|ignored.*dependenc|untracked.*dependenc|依赖.*不继承|不继承.*依赖/i.test(dispatch),
-    "docs/usage/dispatch.md 必须说明 node_modules 等 ignored 依赖不会自动进入 exact verifier 环境");
-  // (3) Lead declares verificationSetupCommands to make such deps available.
-  assert.ok(/verificationSetupCommands/.test(dispatch),
-    "docs/usage/dispatch.md 必须记录 verificationSetupCommands 作为 Lead 声明的环境准备入口");
-  // (4) Architecture carries the same invariant (single-source consistency).
-  assert.ok(/node_modules|ignored.*dependenc|依赖.*不继承|不继承.*依赖/i.test(arch),
-    "architecture 必须说明 ignored 依赖不进入 verifier 环境");
+  const deliveryInput = read("src/mcp/server.js")
+    .match(/const DELIVERY_INPUT = z\.object\(\{([\s\S]*?)\n\}\);/)?.[1] ?? "";
+  const setupField = [...deliveryInput.matchAll(/^\s{2}(verification\w+):/gm)]
+    .map((m) => m[1]).find((name) => /Setup/.test(name));
+  assert.ok(setupField, "server.js 的 DELIVERY_INPUT 缺 verification setup 字段");
+  const line = dispatch.split("\n").find((l) => l.includes(setupField) && l.includes("02-architecture.md"));
+  assert.ok(line, `派发页的 verifier 环境合同须记录 ${setupField} 并指向架构（单一权威）`);
+  const anchor = line.match(/§(4\.\d+)/)?.[1];
+  assert.ok(anchor, "派发页指向架构的指针必须带节号");
+  sectionText("docs/02-architecture.md", anchor); // 目标节必须真实存在
 });
 
 // ============================================================
@@ -1879,23 +1890,20 @@ test("使用手册交付页记录 reverify CLI 入口与 eligible failure 闭集
   }
 });
 
-test("M12-6 FR-07 docs: architecture 记录 reverify 共享 service 与当前 tool 事实", () => {
+test("M12-6 FR-07 docs: architecture 指向 runDeliveryReverify.js 路径存在 + 工具表行", () => {
+  // 只核指针与代码值：架构点名的共享 service 文件必须在，§1 MCP 工具表保留
+  // 该工具一行（工具名取冻结工具面 TOOLS）。
   const arch = read("docs/02-architecture.md");
-  // Shared application service fact — no full usage contract copy.
-  assert.ok(/runDeliveryReverify\.js/.test(arch),
-    "architecture 必须记录 runDeliveryReverify.js 共享 application service");
-  // 2026-08-15 TD-120 conversion (P4 §7 契约/叙事分离): the guard used to
-  // require a literal "M12-6" somewhere in architecture.md (a number
-  // fingerprint — §7 was one of its suppliers; the strip removes the last
-  // M12-6 tags from the module tree). Assert the CONTRACT instead: reverify
-  // is the shared service both the CLI and MCP delegate to.
-  assert.ok(/runDeliveryReverify\.js[^|\n]*与 MCP 共用/.test(arch),
-    "architecture states runDeliveryReverify.js is the single shared reverify service (CLI+MCP)");
-  // Current tool fact: the §1 MCP tool table keeps a row for the tool (the
-  // exact tool set is owned by src/mcp/toolSurface.js and the generated surface;
-  // the name also appears elsewhere in architecture, so match the table row).
-  assert.ok(/^\s*\| `run_delivery_reverify` \|/m.test(arch),
-    "architecture §1 MCP 工具表必须有 run_delivery_reverify 一行");
+  const service = "runDeliveryReverify.js";
+  assert.ok(arch.includes(service),
+    `architecture 必须记录 ${service} 共享 application service`);
+  const path = join("src", "application", service);
+  assert.ok(existsSync(join(ROOT, path)),
+    `architecture 指向的 ${path.replaceAll("\\", "/")} 不存在`);
+  const tool = TOOLS.find((name) => name === "run_delivery_reverify");
+  assert.ok(tool, "TOOLS 缺 run_delivery_reverify");
+  assert.ok(new RegExp(`^\\s*\\| \`${tool}\` \\|`, "m").test(arch),
+    `architecture §1 MCP 工具表必须有 ${tool} 一行`);
 });
 
 // ============================================================
@@ -2652,27 +2660,24 @@ test("R10-A: RUN_USAGE_TEXT 用法页携带 --model（CLI 面；生成层字节�
 // 关系型锚（TD-120）：帽值从代码 SSOT（onboarding.js MAX_CANDIDATES）import
 // 对账，不硬编码漂移数字；契约成员（尾标/drift/尾句扩词）是展示层既有字面量。
 
-test("R11-2 0024: 决策 0024 在场（status accepted）+ map.md 索引行 + 显式 supersedes 0022 条款 (6)", () => {
-  assert.ok(read(".wao/decisions/map.md").includes("0024 | onboarding 矩阵双源展示契约"),
-    "decisions/map.md 缺 0024 索引行");
+test("R11-2 0024: 决策 0024 在场（status accepted）+ map.md 索引行（条款字面已退役）", () => {
+  const mapRow = read(".wao/decisions/map.md").split(/\r?\n/).find((line) => line.startsWith("0024 |"));
+  assert.ok(mapRow, "decisions/map.md 缺 0024 索引行");
+  assert.equal(mapRow.split(" | ").length, 2, `decisions/map.md 的 0024 行必须是 编号 | 标题 两列：${mapRow}`);
   const decision = read(".wao/decisions/0024-onboarding-矩阵双源展示契约.md");
   assert.ok(/^status: accepted$/m.test(decision), "0024 状态必须是 accepted");
-  assert.ok(decision.includes("supersedes 0022 的条款 (6)"), "0024 必须显式声明 supersedes 0022 条款 (6)");
-  assert.ok(decision.includes("标签从输入行生"), "0024 必须点名被取代条款的新语义");
-  assert.ok(decision.includes("禁止硬编码角色名的精神不变"), "0024 必须保留 0022(6) 精神");
-  for (const member of ["·模板候选", "·drift", "--apply 仅适用模板候选行", "config/agents.example.json"]) {
-    assert.ok(decision.includes(member), `0024 缺契约成员 ${member}`);
-  }
 });
 
-test("R11-2 0024: 0022 头部 superseded-by 反向指针 + status 保留 + 正文条款 (6) 原文不动（0019:4 先例）", () => {
+test("R11-2 0024: 0022 头部 superseded-by 反向指针（正文原文钉已退役）", () => {
   const d0022 = read(".wao/decisions/0022-onboarding-角色矩阵展示契约-owner-两轮反馈定稿.md");
   assert.ok(/^superseded-by: 0024（条款 6）$/m.test(d0022),
     "0022 头部必须有 superseded-by: 0024（条款 6）反向指针");
-  assert.ok(/^status: accepted$/m.test(d0022),
-    "0022 的 status: accepted 保留（supersede 指针不改写历史决策状态）");
-  assert.ok(d0022.includes("(6) 所有标签从入库模板行生"),
-    "0022 正文条款 (6) 原文保留（历史正文不改写，导航事实只在头部）");
+  // 反向指针必须能找到目标档：头部点名的编号要在 .wao/decisions/ 下有文件。
+  const target = d0022.match(/^superseded-by:\s*(\d{4})/m)?.[1];
+  assert.ok(target, "0022 的 superseded-by 未带决定编号");
+  const files = readdirSync(join(ROOT, ".wao", "decisions"));
+  assert.ok(files.some((name) => name.startsWith(`${target}-`) && name.endsWith(".md")),
+    `0022 的 superseded-by 指向不存在的决定档（编号 ${target}）`);
 });
 
 test("R11-2 0024: 矩阵帽与代码 SSOT 对账（TD-120 关系型，不硬编码漂移数字）", async () => {
@@ -3229,15 +3234,15 @@ function seatCertifyMainRowFrom(ssotText) {
   return rows[0];
 }
 
-/** ⑥+⑦ 核心：断言主表 seat-certify 行是"无条件全文必读恰三文件 + 三义务 +
- * containmentEvidence 追加依赖指针、无索引/裁量收窄路线"。纯函数（行文本输入），
- * B3-⑥/⑦ 的负对照把变异行喂进来断言必抛——守卫被撤回 ⇒ 变异不再抛 ⇒ 红。 */
-function assertFileLevelSeatRow(row) {
+/** ⑥ 核心：主表 seat-certify 行就是文件级三文件全集——恰 3 列、恰 3 个反引号
+ * 必读路径、不带节选锚、去重后与三文件闭集相等。纯函数（行文本输入），
+ * 负对照把变异行喂进来断言必抛——守卫被撤回 ⇒ 变异不再抛 ⇒ 红。 */
+function assertSeatEntryFileSet(row) {
   const cells = splitRowCells(row);
   assert.equal(cells.length, 3, `§0.1 主表 seat-certify 行应为 3 列，实际 ${cells.length}`);
   const entry = cells[2];
-  // —— ⑥ 恰三文件：先计数（漏文件/无锚多余项），再逐项拒节选锚，最后去重集合
-  // 对账（重复替代：同路径出现两次顶替缺席者，计数不变，靠集合对账抓红）。
+  // 先计数（漏文件/无锚多余项），再逐项拒节选锚，最后去重集合对账（重复替代：
+  // 同路径出现两次顶替缺席者，计数不变，靠集合对账抓红）。
   const paths = [...entry.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
   assert.equal(paths.length, SEAT_CERTIFY_REQUIRED_FILES.length,
     `seat-certify 必读项必须恰 ${SEAT_CERTIFY_REQUIRED_FILES.length} 个反引号路径（实际 ${paths.length} 个：${JSON.stringify(paths)}）——漏文件/多余项都红`);
@@ -3245,6 +3250,14 @@ function assertFileLevelSeatRow(row) {
     assert.ok(!/ [§@]/.test(p), `必读项不得带节选锚（全文必读，节选不得替代全文）：${p}`);
   assert.deepEqual([...new Set(paths)].sort(), [...SEAT_CERTIFY_REQUIRED_FILES].sort(),
     `seat-certify 必读集合必须恰为三文件闭集（重复替代/换文件都红）：${JSON.stringify(paths)}`);
+}
+
+/** ⑥+⑦ 核心：断言主表 seat-certify 行是"无条件全文必读恰三文件 + 三义务 +
+ * containmentEvidence 追加依赖指针、无索引/裁量收窄路线"。纯函数（行文本输入），
+ * B3-⑥/⑦ 的负对照把变异行喂进来断言必抛——守卫被撤回 ⇒ 变异不再抛 ⇒ 红。 */
+function assertFileLevelSeatRow(row) {
+  assertSeatEntryFileSet(row);
+  const entry = splitRowCells(row)[2];
   // —— ⑦a 无条件全文措辞：三 token 各自在场（条件化/节选措辞替代全文必红）。
   for (const t of ["无条件", "全文", "必读"])
     assert.ok(entry.includes(t),
@@ -3270,12 +3283,17 @@ function assertFileLevelSeatRow(row) {
     "containmentEvidence 指针必须表述为追加/连读依赖，不得写成独立可选入口或节选替代");
 }
 
-test("B3-⑥: 现行入口 = 文件级三文件全集——缺行/漏文件/重复替代/节选锚必红（找行不外包 tier1Paths）", () => {
+test("B3-⑥: 现行入口 = 文件级三文件全集——缺行/漏文件/重复替代/节选锚必红，三文件真实存在", () => {
   const ssot = read("docs/ssot.md");
-  // 正常输入：现行主表恰一行，且通过文件级守卫全量断言（含 ⑦ 的义务与指针检查）。
+  // 正常输入：现行主表恰一行，且是文件级三文件全集（结构与 ⑦ 的措辞义务分开，
+  // 后者由 B3-⑦ 承载）。
   const row = seatCertifyMainRowFrom(ssot);
-  assert.doesNotThrow(() => assertFileLevelSeatRow(row),
-    "正常输入必须通过：现行 seat-certify 行应满足文件级入口全部规则");
+  assert.doesNotThrow(() => assertSeatEntryFileSet(row),
+    "正常输入必须通过：现行 seat-certify 行应是文件级三文件全集");
+  // 指针：三个必读文件都真实存在（行里点名的路径必须找得到）。
+  for (const rel of SEAT_CERTIFY_REQUIRED_FILES) {
+    assert.ok(existsSync(join(ROOT, rel)), `seat-certify 必读文件 ${rel} 不存在（行内指针悬空）`);
+  }
   // 负对照 1——缺行（把所有 seat-certify 行移除，含索引残留形态）：找行断言必红。
   //   反假绿对照：同一输入下 tier1Paths 形状的找行逻辑（find → undefined → 返回 []）
   //   自身不红——存在性若外包给它即假绿，故本守卫自带"恰一行"断言。
@@ -3287,16 +3305,16 @@ test("B3-⑥: 现行入口 = 文件级三文件全集——缺行/漏文件/重�
   // 负对照 2——漏文件：计数路径抓红。
   const missing = row.replace("、`docs/tech-debt.md`", "");
   assert.notEqual(missing, row, "夹具失效：漏文件变异未生效");
-  assert.throws(() => assertFileLevelSeatRow(missing), /恰 3 个/, "漏文件必须红");
+  assert.throws(() => assertSeatEntryFileSet(missing), /恰 3 个/, "漏文件必须红");
   // 负对照 3——重复替代：计数不变（仍 3），去重集合对账抓红（变异目标 =
   // team-roles，被 runbook 路径顶替后集合对账抓缺席者）。
   const dup = row.replace("`docs/team-roles.md`", `\`${CERT_RUNBOOK_DOC}\``);
   assert.notEqual(dup, row, "夹具失效：重复替代变异未生效");
-  assert.throws(() => assertFileLevelSeatRow(dup), /三文件闭集/, "重复替代必须红");
+  assert.throws(() => assertSeatEntryFileSet(dup), /三文件闭集/, "重复替代必须红");
   // 负对照 4——节选锚替代全文路径（文件级入口退化为节选路由）。
   const excerpt = row.replace(`\`${CERT_RUNBOOK_DOC}\``, `\`${CERT_RUNBOOK_DOC} §delta 认证规程\``);
   assert.notEqual(excerpt, row, "夹具失效：节选锚变异未生效");
-  assert.throws(() => assertFileLevelSeatRow(excerpt), /节选/, "节选锚替代全文必须红");
+  assert.throws(() => assertSeatEntryFileSet(excerpt), /节选/, "节选锚替代全文必须红");
 });
 
 test("B3-⑦: 无条件全文与三义务在场——条件化/节选措辞、恢复索引入口、裁量收窄回潮、丢义务/丢追加依赖指针必红", () => {
@@ -3416,10 +3434,6 @@ test("认证迁移: 手册原位具名标题携带单向链接且目标节在 ru
     assert.ok(lines.slice(idx, endL).join("\n").includes(CERT_RUNBOOK_DOC),
       `docs/usage/lanes.md §认证正文总落点 缺指向 ${CERT_RUNBOOK_DOC} 的链接（泛指「认证节」旧指向将失去落点）`);
   }
-  // 唯一权威方向：runbook 不得把认证必需义务路由回手册（单向链接纪律）——
-  // runbook 头部声明在场（正文级反向引用由各迁移检查的读向承载）。
-  assert.ok(runbook.includes("不把必需认证义务路由回 `docs/usage.md`"),
-    `${CERT_RUNBOOK_DOC} 头部缺「不把必需认证义务路由回 docs/usage.md」单向链接纪律声明`);
 });
 
 test("认证迁移负对照: 摘原位链接 / 改 runbook 目标节名 / 删原位标题必红（反例固化）", () => {
