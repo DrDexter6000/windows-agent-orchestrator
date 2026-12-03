@@ -34,9 +34,13 @@ import {
 import { validateLanesStructure, LANE_WIRING_KEYS } from "../../src/dispatchResolution.js";
 import { matchedCertRecord } from "../../src/runManager.js";
 import { laneFingerprint as laneFingerprintOf } from "../../src/application/identityProjection.js";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join, resolve, dirname } from "node:path";
+
+// 仓库根：与 docs-consistency 同一条解析链（本文件按 import.meta 位置定根）。
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 // ── 夹具：一份结构合法、四轴齐备的车道表（loadLanesConfig 产物同形状） ──────
 function lanesDocOf(lanes) {
@@ -606,4 +610,20 @@ test("160 文件面：临时注册表（laneOverrides 启用车道 + 自包含�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── 车道表通道形状（原厂通道事实） ─────────────────────────────────────────
+// 从 docs-consistency 原样移入：这是代码/配置值钉，不是文档守卫。
+
+test("M12 canonical value pins: 车道表的通道形状（原厂通道事实）", () => {
+  const lanes = JSON.parse(readFileSync(join(REPO_ROOT, "config", "lanes.json"), "utf8")).lanes ?? [];
+  const byId = new Map(lanes.map((l) => [l.id, l]));
+  const flash = byId.get("glm-flash");
+  assert.ok(flash && typeof flash === "object", "车道表缺 glm-flash");
+  assert.equal(flash.provider, undefined, "车道条目不写 provider wrapper 块（通道由 backend 表达）");
+  assert.equal(flash.wiring?.sessionReuse, "lead_workspace", "researcher 复用政策的接线承载");
+  const dsp = byId.get("deepseek-pro");
+  assert.equal(dsp?.model?.providerID, "deepseek-official", "ACP 双字段 model 形状");
+  assert.equal(byId.get("deepseek-flash")?.model?.id, "deepseek-flash",
+    "策略钉：deepseek-flash 车道用视觉档 deepseek-flash（勿配默认档 deepseek-v4-flash）——这是 Owner 裁定的档位事实");
 });
