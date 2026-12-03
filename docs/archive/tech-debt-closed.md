@@ -232,3 +232,4 @@
 | TD-405 | 源码注释里写着规矩或点名文档，没人维护，会和家里的规矩打架 | 12-03 逐行分类全部 104 行（`src/`、`scripts/` 注释里点名文档的行）：93 行只说代码做什么、出处真实存在，保留；第 203 批改 11 行——5 行复述规矩改成指针，6 行指向已不存在或说反了的修正（如 `waoStage.js` 仍写"SKILL 必须与阶段号一致"）。新写注释照 ssot §2 只描述机制 |
 | TD-310 | 带 sessionReuse 的只读运行（`lead_workspace`）每轮分到新的链接工作树，却续接上一轮的会话，deepseek-acp 以"session cwd does not match"拒绝 | 第 204 批：只读复用轮改跑与复用槽同寿的按代私有克隆（`<runDir>/.lead-workspace/clones/`），同代各轮同一目录；旧代与孤儿克隆由 `wao worktree reclaim` 的 `leadWorkspaceClones` 面回收。真实 deepseek-flash 两轮冒烟：同目录、真续接、HEAD 跟上源仓 |
 | TD-254 | readOnly×lead_workspace 错位：kimi 服务端会话的 cwd 钉在首轮树，复用轮可能另建树 | 随 TD-310 一起改（第 204 批）：只读复用轮同代各轮同一克隆目录，续接时 cwd 不变 |
+| TD-407 | 观察：coder 合同加"修 bug 或审查发现时找出违反同一条规矩的所有地方一并修"能否改变 worker 只修被点名场景的习惯 | 同题对照（第 204 批首轮续修原题，旧/新合同各 2 个 deepseek-flash 同时派，sol 盲评）：任务书没点名的 8 条同类路径，旧组各全修 3 条、新组各 2 条加 3 条部分，看不出差别；四个都没先列清点路径。第 206 批撤回那句 |
