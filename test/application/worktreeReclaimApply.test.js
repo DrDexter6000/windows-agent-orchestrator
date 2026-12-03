@@ -2429,3 +2429,59 @@ async function seedLineageScenarioWithBadHead() {
   writeFileSync(slotPath, JSON.stringify(slot));
   return { clonePath: seeded.clonePath, slotPath, run: () => s.planAndApply() };
 }
+
+// ============================================================================
+// 第 204 批（TD-310）：lead_workspace 只读复用克隆的 apply 面
+//   - 计划里的 reclaim 项在对应槽锁内重核后删除；当前代的 clone 记录不清（下一轮在原路径
+//     重建、照常续接）；
+//   - 24h 内的 keep 项原样保留（零删除）。
+// ============================================================================
+
+import { createReadOnlyClone } from "../../src/isolation.js";
+
+const LW_APPLY_DAY = 24 * 60 * 60 * 1000;
+
+async function seedLeadWorkspaceCloneForApply(s, {
+  runId, updatedAt = fixedNow() - 2 * LW_APPLY_DAY, endedAt = OLD_TS,
+}) {
+  const key16 = createHash("sha256").update(runId).digest("hex").slice(0, 16);
+  const keyHash = key16.repeat(4);
+  const name = `lw-${key16}-e0`;
+  const clonesRoot = join(s.runDir, ".lead-workspace", "clones");
+  mkdirSync(clonesRoot, { recursive: true });
+  const clonePath = join(clonesRoot, name);
+  await createReadOnlyClone(s.repo, name, { destPath: clonePath, branchName: `wao/${name}` });
+  const head = git(["rev-parse", "HEAD"], clonePath);
+  mkdirSync(join(s.runDir, ".session-reuse"), { recursive: true });
+  const slotPath = join(s.runDir, ".session-reuse", `${keyHash}.json`);
+  writeFileSync(slotPath, JSON.stringify({ runId, updatedAt, clone: { head } }), "utf8");
+  s.seed(runId, [
+    { type: "run.started", backend: "test", cwd: s.repo, worktreePath: clonePath, ts: endedAt },
+    { type: "run.state_change", from: null, to: "completed", reason: "done", ts: endedAt },
+    { type: "run.stop_verified", outcome: "verified", ts: endedAt },
+  ]);
+  return { keyHash, name, clonePath, head, slotPath };
+}
+
+test("第 204 批（TD-310）：apply 删空闲只读复用克隆；当前代 clone 记录保留；24h 内的保留", async () => {
+  const s = await scenario();
+  const old = await seedLeadWorkspaceCloneForApply(s, { runId: "run_lw_apply_old" });
+  const recent = await seedLeadWorkspaceCloneForApply(s, {
+    runId: "run_lw_apply_recent", updatedAt: fixedNow() - 1000, endedAt: new Date(fixedNow() - 1000).toISOString(),
+  });
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const planOf = (name) => plan.leadWorkspaceClones.find((i) => i.cloneName === name);
+  assert.equal(planOf(old.name).action, "reclaim");
+  assert.deepEqual([planOf(recent.name).action, planOf(recent.name).reason], ["keep", "recently_used"]);
+
+  const removed = result.results.find((r) => r.action === "remove_lead_workspace_clone" && r.cloneName === old.name);
+  assert.ok(removed, `apply 结果应含只读复用克隆项：${JSON.stringify(result.results)}`);
+  assert.equal(removed.outcome, "removed");
+  assert.equal(existsSync(old.clonePath), false, "目录整个被删");
+  const slot = JSON.parse(readFileSync(old.slotPath, "utf8"));
+  assert.deepEqual(slot.clone, { head: old.head }, "当前代的 clone 记录保留（下一轮在原路径重建）");
+  assert.equal(slot.runId, "run_lw_apply_old");
+  assert.ok(result.results.some((r) => r.action === "keep_lead_workspace_clone"), "24h 内的进 keep 项");
+  assert.equal(existsSync(recent.clonePath), true, "24h 内的克隆不删");
+});

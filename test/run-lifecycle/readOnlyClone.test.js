@@ -134,27 +134,44 @@ test("0102: 只读非复用走私有克隆——run.started 新字段、worker c
   } finally { cleanupDir(dir); }
 });
 
-test("0102: 复用轮仍走链接树——persistent、无 worktreeForm、克隆缝零调用", async () => {
+test("0102/TD-310: 只读复用轮采用按代私有克隆（persistent、无 worktreeForm、两个建树缝都零调用）；缺克隆描述符 fail closed", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-pc-reuse-"));
   try {
     makeGitRepo(dir);
+    const head = gitOut(["rev-parse", "HEAD"], dir);
     const calls = { clone: 0, worktree: 0 };
     const backend = fakeBackend({ isAlive: () => true });
     const mgr = makeManager(dir, backend, {
       createReadOnlyCloneFn: recordingCloneFn(calls),
       createWorktreeFn: recordingWorktreeFn(calls, (await import("../../src/isolation.js")).createWorktree),
     });
+    const reuse = { mode: "lead_workspace", opaqueUuid: deriveOpaqueUuid({ leadSession: "lead-pc", workspace: dir, agentId: "kimi" }), turn: "first" };
+    // TD-310：只读复用轮的执行树由派发服务准备（与复用槽同寿的私有克隆），RunManager
+    // 只采用它并复核 HEAD；缺描述符 = 拒绝（绝不退回每轮一棵链接工作树）。
+    await assert.rejects(
+      () => mgr.start("kimi", {
+        prompt: "hi", readOnly: true, runId: "run_pc_ru0", sessionReuse: reuse,
+      }),
+      /requires reuseWorktree and snapshotGitHead/,
+      "缺按代克隆描述符的只读复用轮 fail closed",
+    );
+    const adoptedName = "lw-0011223344556677-e0";
+    const adopted = join(dir, ".lead-workspace", "clones", adoptedName);
+    const cloned = await createReadOnlyClone(dir, adoptedName, { destPath: adopted, branchName: `wao/${adoptedName}` });
     const run = await mgr.start("kimi", {
       prompt: "hi",
       readOnly: true,
       runId: "run_pc_ru1",
-      sessionReuse: { mode: "lead_workspace", opaqueUuid: deriveOpaqueUuid({ leadSession: "lead-pc", workspace: dir, agentId: "kimi" }), turn: "first" },
+      sessionReuse: { ...reuse, turn: "first" },
+      reuseWorktree: { path: adopted, branch: cloned.branch },
+      snapshotGitHead: head,
     });
-    assert.equal(calls.clone, 0, "复用轮不走克隆缝");
-    assert.equal(calls.worktree, 1, "复用轮走 createWorktreeFn");
+    assert.equal(calls.clone, 0, "采用既有克隆：不走克隆缝");
+    assert.equal(calls.worktree, 0, "复用轮不走 createWorktreeFn");
     const started = readEvents(run.transcript.filePath).find((e) => e.type === "run.started");
     assert.equal(started.worktreeStrategy, "persistent");
-    assert.equal(started.worktreeForm, undefined, "链接树无 worktreeForm");
+    assert.equal(started.worktreePath, adopted, "执行树=采用的谱系克隆");
+    assert.equal(started.worktreeForm, undefined, "克隆无 worktreeForm（不是 0102 的 ephemeral 形态）");
     assert.ok(existsSync(started.worktreePath), "persistent 树保留");
     assert.equal(readEvents(run.transcript.filePath).filter((e) => WT_EVENT_TYPES.includes(e.type)).length, 0,
       "零 worktree 事件");

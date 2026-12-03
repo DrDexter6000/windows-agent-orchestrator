@@ -1,13 +1,18 @@
 import { mkdir } from "node:fs/promises";
 import { lstatSync, existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, projectCorrections, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
 import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from "./projectIdentity.js";
 import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError, listTranscriptsDeep } from "./projectBuckets.js";
-import { createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone, recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths, ISOLATION_ROOT_LINK_CODE } from "./isolation.js";
+import {
+  createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone,
+  recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths, ISOLATION_ROOT_LINK_CODE,
+  LEAD_WORKSPACE_CLONE_NAME_RE, LEAD_WORKSPACE_STORE_DIR, leadWorkspaceCloneRootPath,
+  proveCloneLeafIdentity, sameRealPathIdentity,
+} from "./isolation.js";
 import { checkScorecard } from "./scorecard.js";
 import { raiseAlert } from "./alerts.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "./frictionLog.js";
@@ -2055,6 +2060,15 @@ export class RunManager {
     // 不碰树）。会审快照（snapshotGitHead）以**实际执行树**为准：采用的克隆在这里复核实际
     // HEAD，新建的私有克隆由 createReadOnlyClone 钉在它上面；都不要求源仓此刻 HEAD 还是它。
     const consultLineageWorktree = sessionReuse?.mode === "consult_lineage";
+    // 第 204 批（TD-310）：lead_workspace 的**只读**复用轮也采用按代私有克隆（与复用槽
+    // 同寿，同一代的每轮 cwd 不变）。描述符由派发服务（dispatchRun → prepareLeadWorkspaceClone）
+    // 建好/对齐后经 runner 传进来；没有它就 fail closed——绝不退回"每轮一棵链接工作树"
+    // （provider 会话续接时 cwd 会不匹配，正是本批要去掉的错位）。
+    const leadWorkspaceWorktree = sessionReuse?.mode === "lead_workspace" && readOnly;
+    if (leadWorkspaceWorktree && (!reuseWorktree || !snapshotGitHead)) {
+      throw new Error("lead_workspace read-only reuse requires reuseWorktree and snapshotGitHead (the per-generation private clone is the execution tree)");
+    }
+    const adoptedCloneWorktree = consultLineageWorktree || leadWorkspaceWorktree;
     if (snapshotGitHead && (!isCanonicalCommitId(snapshotGitHead) || !readOnly || delivery || frozenGitHead)) {
       throw new Error("snapshotGitHead requires a canonical commit id on a read-only non-delivery run without frozenGitHead");
     }
@@ -2062,7 +2076,7 @@ export class RunManager {
       throw new Error("consult_lineage routing requires reuseWorktree and snapshotGitHead (the lineage clone is the execution tree)");
     }
     if (reuseWorktree) {
-      if (!delivery && !consultLineageWorktree) {
+      if (!delivery && !adoptedCloneWorktree) {
         throw new Error("reuseWorktree requires delivery mode (continuation runs deliver a git_commit_v1)");
       }
       if (frozenGitHead) {
@@ -2074,7 +2088,73 @@ export class RunManager {
       if (typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
         throw new Error("reuseWorktree.branch must be a non-empty string");
       }
-      if (consultLineageWorktree) {
+      if (adoptedCloneWorktree) {
+        // 第 204 批（TD-310，sol #7）：lead_workspace 只读复用克隆除了 HEAD，还要核对身份——
+        // 路径必须在 <runDir>/.lead-workspace/clones/ 下、目录名是 lw-<16hex>-e<n>、实际当前
+        // 分支等于描述符的分支且等于 wao/<目录名>，叶目录本身与其 .git 都不是链接。
+        // 不符 = 拒绝（零 spawn），绝不在一棵来路不明的树上跑。会审谱系克隆的检查与文案不变。
+        if (leadWorkspaceWorktree) {
+          const rawPath = resolve(reuseWorktree.path);
+          const cloneName = basename(rawPath);
+          const derivedRoot = leadWorkspaceCloneRootPath(runDir ?? this.config.runDir);
+          const derivedPath = join(derivedRoot, cloneName);
+          const expectedBranch = `wao/${cloneName}`;
+          // sol 新 #6：叶目录身份复核——克隆目录与其 .git 都必须是真实目录（不是符号链接/
+          // 联接点），realpath(克隆目录) 与推导路径同一处，git 顶层 realpath 也必须是它。判据
+          // 的单一实现在 isolation.js（application/privateClone.js 的 provePrivateClone 用同一
+          // 份；core 不能上向 import application，所以这里取 core 的那一份）。
+          const leaf = LEAD_WORKSPACE_CLONE_NAME_RE.test(cloneName)
+            ? proveCloneLeafIdentity({
+              segmentDirs: [
+                join(resolve(runDir ?? this.config.runDir), LEAD_WORKSPACE_STORE_DIR),
+                derivedRoot,
+                rawPath,
+                join(rawPath, ".git"),
+              ],
+              clonePath: rawPath,
+              derivedPath,
+            })
+            : { ok: false, why: "name" };
+          let toplevel = null;
+          if (leaf.ok) {
+            try {
+              toplevel = String(
+                execFileSync("git", ["rev-parse", "--show-toplevel"], {
+                  cwd: reuseWorktree.path,
+                  encoding: "utf8",
+                  env: gitChildEnv(),
+                  stdio: ["pipe", "pipe", "ignore"],
+                  windowsHide: true,
+                }),
+              ).trim();
+            } catch {
+              toplevel = null;
+            }
+          }
+          const topOk = leaf.ok && toplevel !== null && sameRealPathIdentity(toplevel, derivedPath);
+          let actualBranch = null;
+          if (topOk) {
+            try {
+              actualBranch = String(
+                execFileSync("git", ["symbolic-ref", "-q", "HEAD"], {
+                  cwd: reuseWorktree.path,
+                  encoding: "utf8",
+                  env: gitChildEnv(),
+                  stdio: ["pipe", "pipe", "ignore"],
+                  windowsHide: true,
+                }),
+              ).trim();
+            } catch {
+              actualBranch = null;
+            }
+          }
+          if (!topOk || reuseWorktree.branch !== expectedBranch || actualBranch !== `refs/heads/${expectedBranch}`) {
+            throw new Error(
+              "lead_workspace_clone_identity_mismatch: the adopted lead-workspace clone is not at the derived "
+              + "per-generation path and branch; refusing to spawn from a wrong tree. Re-issue the dispatch.",
+            );
+          }
+        }
         let adoptedHead = null;
         try {
           adoptedHead = String(
@@ -2090,10 +2170,11 @@ export class RunManager {
           adoptedHead = null;
         }
         if (adoptedHead !== snapshotGitHead) {
-          throw new Error(
-            "consult_lineage_clone_head_mismatch: the adopted lineage clone is not at the consult snapshot commit; "
-            + "refusing to spawn from a wrong base. Re-issue the consult round.",
-          );
+          throw new Error(consultLineageWorktree
+            ? "consult_lineage_clone_head_mismatch: the adopted lineage clone is not at the consult snapshot commit; "
+              + "refusing to spawn from a wrong base. Re-issue the consult round."
+            : "lead_workspace_clone_head_mismatch: the adopted lead-workspace clone is not at the dispatch target commit; "
+              + "refusing to spawn from a wrong base. Re-issue the dispatch.");
         }
       }
     }

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
 import { RunManager, Run } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
-import { recycleRunBranch } from "../../src/isolation.js";
+import { createReadOnlyClone, recycleRunBranch } from "../../src/isolation.js";
 import {
   worktreeReleaseVerdict,
   worktreeFactsFromEvents,
@@ -124,24 +124,35 @@ test("TD-251 W1a: 停止未确认（无 isAlive/session 探针缺席）→ 留�
   } finally { cleanupDir(dir); }
 });
 
-test("TD-251 W1a: sessionReuse 复用轮 → persistent（树保留、零 worktree 事件）", async () => {
+test("TD-251 W1a / TD-310: 只读复用轮 → persistent（树保留、零 worktree 事件）；执行树=采用的按代私有克隆", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td251-reuse-"));
   try {
     makeGitRepo(dir);
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
     const backend = fakeBackend();
     const mgr = makeManager(dir, backend);
+    // TD-310：只读复用轮的执行树是派发服务准备的按代私有克隆（与复用槽同寿），
+    // RunManager 采用它、跑完不删——resume 不得误删（opus 反例）。
+    const cloneName = "lw-8899aabbccddeeff-e0";
+    const clonePath = join(dir, ".lead-workspace", "clones", cloneName);
+    const cloned = await createReadOnlyClone(dir, cloneName, {
+      destPath: clonePath, branchName: `wao/${cloneName}`,
+    });
     const run = await mgr.start("kimi", {
       prompt: "hi",
       readOnly: true,
       runId: "run_td251_ru1",
       sessionReuse: { mode: "lead_workspace", opaqueUuid: deriveOpaqueUuid({ leadSession: "lead-td251", workspace: dir, agentId: "kimi" }), turn: "first" },
+      reuseWorktree: { path: clonePath, branch: cloned.branch },
+      snapshotGitHead: head,
     });
     await run.waitForCompletion({});
     const events = readFileSync(run.transcript.filePath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const started = events.find((e) => e.type === "run.started");
     assert.ok(started?.worktreePath, "复用轮仍有强制隔离");
     assert.equal(started.worktreeStrategy, "persistent", "复用轮=persistent（resume 不得误删——opus 反例）");
-    assert.ok(existsSync(started.worktreePath), "复用轮树保留（kimi 会话 cwd 钉首轮树——opus 反例）");
+    assert.equal(started.worktreePath, clonePath, "执行树=采用的按代私有克隆");
+    assert.ok(existsSync(started.worktreePath), "复用轮树保留（kimi 会话 cwd 钉同一棵树——opus 反例）");
     assert.equal(events.filter((e) => WT_EVENT_TYPES.includes(e.type)).length, 0, "零 worktree 事件");
   } finally { cleanupDir(dir); }
 });

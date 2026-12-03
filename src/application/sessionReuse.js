@@ -47,7 +47,7 @@
 //     never enters argv.
 
 import { createHash } from "node:crypto";
-import { readFile, mkdir, writeFile, rename, unlink, rmdir, stat } from "node:fs/promises";
+import { readFile, mkdir, writeFile, rename, unlink, rmdir, stat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { TERMINAL_STATES, readTranscript, findState, findLatestBound } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
@@ -82,6 +82,31 @@ export const SESSION_ROUTING_MODES = Object.freeze(["lead_workspace", "run_linea
 // importing delivery.js — keeps this module's dependency contract intact).
 // Rejects path separators, shell metacharacters, leading dot/dash.
 const RUN_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+// 路由槽目录名（缺省；lead_workspace 只读复用轮的克隆登记也在这里）。
+export const SESSION_REUSE_STORE_DIR = ".session-reuse";
+
+// 克隆记录里的完整提交 SHA（40/64 位小写十六进制）。与 consultLineage 的
+// isConsultTargetSha 同一个形状；这里不 import 它（本模块是 provider-neutral SSOT）。
+const HEAD_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+// TD-310：待回收克隆记录的有界条数。换代时只追加、不覆盖；超过上限最旧的记录丢掉
+//（目录保留，交给 worktree reclaim 的 leadWorkspaceClones 面直接扫目录处置）。
+export const REUSE_SLOT_MAX_PENDING_CLONES = 16;
+
+/**
+ * 追加一条待回收克隆记录（纯函数：只追加、不覆盖；超过上限保留最新的 N 条）。
+ * 同一代只留一条（换代不会重复写同一 epoch；防御性去重）。
+ * @param {{epoch:number, head:string}[]|undefined} priors
+ * @param {{epoch:number, head:string}} record
+ * @returns {{epoch:number, head:string}[]}
+ */
+export function appendPendingCloneRecord(priors, record) {
+  const base = Array.isArray(priors)
+    ? priors.filter((g) => g && Number.isInteger(g.epoch) && g.epoch !== record.epoch)
+    : [];
+  return [...base, { epoch: record.epoch, head: record.head }].slice(-REUSE_SLOT_MAX_PENDING_CLONES);
+}
 
 const OPAQUE_SESSION_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -152,19 +177,30 @@ const STALE_MS = 5 * 60 * 1000;
 // Cross-process mutual-exclusion timeout for the per-key routing lock.
 const LOCK_TIMEOUT_MS = 5000;
 // 命名管道独占锁的用途前缀（TD-398）。两种槽各一把：复用路由与谱系路由。
-// 改这些字符串等于换一把锁——同一槽位的跨进程互斥会失效，不要改。
-const SESSION_REUSE_SLOT_LOCK_PURPOSE = "session-reuse-slot";
+// 改这些字符串等于换一把锁：新旧服务并存时同一槽位的跨进程互斥会失效，所以不要改。
+export const SESSION_REUSE_SLOT_LOCK_PURPOSE = "session-reuse-slot";
 const LINEAGE_REUSE_SLOT_LOCK_PURPOSE = "lineage-reuse-slot";
+// 复用槽锁只取槽键前 16 位十六进制（= 按代克隆目录名里的那一段）：派发/准备克隆用完整
+// 槽键、无槽孤儿的回收只有目录名里的 16 位前缀，两者必须落在同一把锁上才能互斥。
+// 这不会制造"新旧服务共用槽位却互斥失效"的缺口：Lead 会话身份是每个 MCP 服务实例一个
+// 随机 UUID（src/mcp/server.js 的 randomUUID，仅测试注入固定值），不同服务实例不共用
+// 槽键；同一键的不同写法（完整键 / 16 位前缀）本就该是同一把锁。
+const SESSION_REUSE_SLOT_LOCK_KEY_CHARS = 16;
 
 /**
  * 槽锁名（TD-398）：运行目录真实路径 + 槽键；用途区分复用路由与谱系路由。
+ * `session-reuse-slot` 只取键的前 16 位十六进制（见上面的说明）；谱系路由仍用完整键，
+ * 行为不变。
  * @param {"session-reuse-slot"|"lineage-reuse-slot"} purpose
  * @param {string} runDir
  * @param {string} keyHash
  * @returns {string} 命名管道锁名
  */
 export function reuseSlotLockName(purpose, runDir, keyHash) {
-  return exclusiveLockName(purpose, runDir, keyHash);
+  const key = purpose === SESSION_REUSE_SLOT_LOCK_PURPOSE
+    ? String(keyHash).slice(0, SESSION_REUSE_SLOT_LOCK_KEY_CHARS)
+    : keyHash;
+  return exclusiveLockName(purpose, runDir, key);
 }
 
 /**
@@ -206,6 +242,8 @@ export function canonicalizeWorkspacePath(p) {
  */
 const LANE_FP_RE = /^lane:[0-9a-f]{16}$/;
 const ROLE_SHA_RE = /^(?:[0-9a-f]{64}|none)$/;
+// TD-310 执行树形态标记（只进键材料与 uuid 派生）：短小写 token，闭集由调用方给。
+const TREE_MARKER_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** Workspace + canonical agentId validation shared by both reuse keyspaces. */
 function canonicalWorkspaceAndAgent({ workspace, agentId }) {
@@ -218,7 +256,7 @@ function canonicalWorkspaceAndAgent({ workspace, agentId }) {
   return { workspace: canonicalizeWorkspacePath(workspace), agentId };
 }
 
-function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch }) {
+function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree }) {
   if (typeof leadSession !== "string" || leadSession.length === 0) {
     throw new Error("sessionReuse: leadSession is required (server-owned Lead session identity)");
   }
@@ -247,6 +285,17 @@ function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint,
     }
     out.roleSha256 = roleSha256;
   }
+  // TD-310：执行树形态标记（只读复用轮 = 按代私有克隆）。只读与非只读派发的
+  // provider 会话必须分开：同一 Lead/工作区/车道/角色先只读后非只读时，两者的
+  // cwd 形态不同（克隆 vs 源工作区/链接树），拿同一个 uuid 续接会把会话带进
+  // 另一个 cwd。标记只进键材料与 uuid 派生；缺席 = 本批之前逐字节相同的材料
+  //（非只读复用轮不传，存量槽与 uuid 不迁移）。
+  if (tree !== undefined) {
+    if (typeof tree !== "string" || !TREE_MARKER_RE.test(tree)) {
+      throw new Error("sessionReuse: tree marker must be a short lowercase token");
+    }
+    out.tree = tree;
+  }
   if (epoch !== undefined && epoch >= 1) out.epoch = epoch;
   return out;
 }
@@ -256,6 +305,7 @@ function identityMaterialLines(c) {
   let lines = "";
   if (c.laneFingerprint !== undefined) lines += `\nlaneFp=${c.laneFingerprint}`;
   if (c.roleSha256 !== undefined) lines += `\nroleSha=${c.roleSha256}`;
+  if (c.tree !== undefined) lines += `\ntree=${c.tree}`;
   if (c.epoch !== undefined) lines += `\nepoch=${c.epoch}`;
   return lines;
 }
@@ -275,11 +325,11 @@ function identityMaterialLines(c) {
  * provider session id (claude-code --session-id), an abandoned (failed/
  * poisoned) conversation is thereby structurally unrecoverable.
  *
- * @param {{leadSession:string, workspace:string, agentId:string, epoch?:number}} input
+ * @param {{leadSession:string, workspace:string, agentId:string, epoch?:number, tree?:string}} input
  * @returns {string} a well-formed RFC 4122 v4 UUID
  */
-export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch }) {
-  const c = canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch });
+export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree }) {
+  const c = canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree });
   // Delimiter-tagged material prevents cross-field collision ambiguity.
   const material = `lead=${c.leadSession}\nworkspace=${c.workspace}\nagent=${c.agentId}` + identityMaterialLines(c);
   const digest = createHash("sha256").update(material, "utf8").digest();
@@ -298,10 +348,10 @@ export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerpr
  * @param {{leadSession:string, workspace:string, agentId:string}} input
  * @returns {string} 64-char hex
  */
-export function deriveReuseKeyHash({ leadSession, workspace, agentId, laneFingerprint, roleSha256 }) {
+export function deriveReuseKeyHash({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree }) {
   // 0052：keyHash 绝不携带 epoch——epoch 属于 uuid 派生（换会话），路由槽必须
   // 跨代数稳定（否则失败弃档后槽位漂移，busy 门与代数记忆全部失效）。
-  const opaque = deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256 });
+  const opaque = deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree });
   return createHash("sha256").update(opaque, "utf8").digest("hex");
 }
 
@@ -349,7 +399,7 @@ const PROVIDER_SESSION_BOUND_DAMAGED_TEXT =
 // 决定 0133：槽存储用到的文件系统操作收成一个可注入的 io（缺省 node:fs/promises）——
 // 让"写临时文件 / rename"失败的清理路径可以在测试里确定性地触发。槽锁不走 io：
 // 它是命名管道独占锁（TD-398），没有锁文件可注入。
-const NODE_IO = Object.freeze({ readFile, mkdir, writeFile, rename, unlink, rmdir, stat });
+const NODE_IO = Object.freeze({ readFile, mkdir, writeFile, rename, unlink, rmdir, stat, readdir });
 
 async function readRoutingEntryFile(filePath, io = NODE_IO) {
   let raw;
@@ -390,32 +440,99 @@ async function readRoutingEntryFile(filePath, io = NODE_IO) {
     && (!Number.isInteger(parsed.epoch) || parsed.epoch < 0)) {
     throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
   }
+  // TD-310 lead_workspace 只读复用轮的克隆记录（可选第四/五字段）：
+  //   clone  = 这一代最后一轮检出的完整 SHA（{head}）；
+  //   priors = 换代前各代的待回收记录 [{epoch, head}]（有上限、只追加不覆盖——旧克隆
+  //            的回收要拿它做身份/独有提交的证明，删成或确认不在才由 prepare 移除）。
+  // 在场就必须是上面这个有界形状；坏形状 = damage（present-but-invalid 同纪律）。
+  if (parsed.clone !== undefined
+    && (!parsed.clone || typeof parsed.clone !== "object" || Array.isArray(parsed.clone)
+      || typeof parsed.clone.head !== "string" || !HEAD_SHA_RE.test(parsed.clone.head))) {
+    throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
+  }
+  if (parsed.priors !== undefined) {
+    if (!Array.isArray(parsed.priors) || parsed.priors.length > REUSE_SLOT_MAX_PENDING_CLONES) {
+      throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
+    }
+    for (const gen of parsed.priors) {
+      if (!gen || typeof gen !== "object" || Array.isArray(gen)
+        || !Number.isInteger(gen.epoch) || gen.epoch < 0
+        || typeof gen.head !== "string" || !HEAD_SHA_RE.test(gen.head)) {
+        throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
+      }
+    }
+  }
   return parsed;
 }
 
 /**
  * Default filesystem routing store: one JSON file per reuse key under
  * `<runDir>/.session-reuse/`. Each entry is a bounded routing fact:
- * `{ runId, updatedAt }`. The opaque uuid / Lead id / workspace are never
+ * `{ runId, updatedAt }`（lead_workspace 只读复用轮另带可选的 epoch 与克隆记录，
+ * 见 readRoutingEntryFile）。The opaque uuid / Lead id / workspace are never
  * persisted here — they are recomputed deterministically each turn.
  * 槽锁不在本目录（TD-398：按键命名的命名管道独占锁，见 withKeyLock）。
  *
+ * 决定 0133 的注入写法（io / 失败清理路径）照旧：io 缺省 node:fs/promises。
+ * TD-310：导出并加 deleteEntry，供 lead_workspace 只读复用轮的克隆登记 / 换代 /
+ * 认领撤回（releaseReuseTurn）在同一把槽锁内读写。
+ *
  * @param {string} runDir
- * @returns {{dir:string, readEntry:Function, writeEntry:Function}}
+ * @param {object} [ioOverrides]
+ * @returns {{dir:string, io:object, readEntry:Function, writeEntry:Function, deleteEntry:Function}}
  */
-function defaultReuseStore(runDir) {
-  const dir = join(runDir, ".session-reuse");
+export function createReuseStore(runDir, ioOverrides) {
+  const io = { ...NODE_IO, ...(ioOverrides ?? {}) };
+  const dir = join(runDir, SESSION_REUSE_STORE_DIR);
   return {
     dir,
+    io,
     async readEntry(keyHash) {
-      return readRoutingEntryFile(join(dir, `${keyHash}.json`));
+      return readRoutingEntryFile(join(dir, `${keyHash}.json`), io);
     },
     async writeEntry(keyHash, entry) {
-      await mkdir(dir, { recursive: true });
-      await writeAtomicEntry(join(dir, `${keyHash}.json`), entry);
+      await io.mkdir(dir, { recursive: true });
+      await writeAtomicEntry(join(dir, `${keyHash}.json`), entry, io);
+    },
+    async deleteEntry(keyHash) {
+      try {
+        await io.unlink(join(dir, `${keyHash}.json`));
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+      }
+    },
+    /**
+     * 全部槽（TD-310：只读复用克隆的回收面要靠槽文件找完整 keyHash）。
+     * complete=false = 槽目录读不出（非"不存在"），或有槽读不出/损坏——此时不能据此
+     * 断定某个克隆没有槽（回收面按保守处理）。
+     */
+    async listEntries() {
+      let names;
+      try {
+        names = await io.readdir(dir);
+      } catch (error) {
+        return { entries: [], complete: error?.code === "ENOENT" };
+      }
+      const entries = [];
+      let complete = true;
+      for (const name of names) {
+        const m = /^([0-9a-f]{64})\.json$/.exec(name);
+        if (!m) continue;
+        let entry;
+        try {
+          entry = await readRoutingEntryFile(join(dir, name), io);
+        } catch {
+          complete = false;
+          continue;
+        }
+        if (entry === null) continue; // 读的瞬间已被删掉：等于没有
+        entries.push({ keyHash: m[1], entry });
+      }
+      return { entries, complete };
     },
   };
 }
+const defaultReuseStore = (runDir) => createReuseStore(runDir);
 
 // A routing entry's updatedAt is written as Date.now() by this module. A value
 // that is further in the future than this tolerance cannot be explained by
@@ -513,6 +630,55 @@ async function withKeyLock(store, keyHash, fn, { runDir, purpose, noWrite } = {}
 }
 
 /**
+ * 同一把复用槽锁（TD-310）：lead_workspace 只读复用轮的克隆登记 / 换代 / 旧代回收
+ * 与 resolveReuseTurn 的 read-decide-write、releaseReuseTurn 的撤回互斥。锁名与
+ * 用途字符串跟 resolveReuseTurn 完全相同（同一个键 = 同一把锁），进程退出即释放。
+ * 拿不到锁（超时）或锁名算不出来就 reject——调用方零派发。
+ *
+ * @param {string} runDir
+ * @param {string} keyHash
+ * @param {Function} fn 锁内回调
+ * @param {{reuseStore?:object, noWrite?:Function}} [opts]
+ */
+export async function withReuseSlotLock(runDir, keyHash, fn, { reuseStore, noWrite } = {}) {
+  const store = reuseStore ?? createReuseStore(runDir);
+  return withKeyLock(store, keyHash, fn, {
+    runDir, purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE, ...(typeof noWrite === "function" ? { noWrite } : {}),
+  });
+}
+
+/**
+ * 撤回 resolveReuseTurn 刚写下的认领（TD-310：只读复用轮的克隆建不出来时派发拒绝，
+ * 不能把槽留在"已被本轮认领"的状态——那会让同一身份的下一次派发在 5 分钟里看到
+ * 一个不存在的 run 而判 busy）。按内容核对：只有槽当前的 runId 仍是自己才动，恢复
+ * 认领前的条目（没有就删）；别人的条目一律不碰。
+ *
+ * @param {object} input
+ * @param {string} input.runDir
+ * @param {{keyHash:string, runId:string, previousEntry:object|null}} input.claim
+ * @param {object} [input.reuseStore]
+ * @returns {Promise<boolean>} true = 槽仍是自己、已撤回
+ */
+export async function releaseReuseTurn({ runDir, claim, reuseStore }) {
+  if (!claim || typeof claim !== "object"
+    || typeof claim.keyHash !== "string" || claim.keyHash.length !== 64
+    || typeof claim.runId !== "string" || claim.runId.length === 0) {
+    throw new Error("sessionReuse: invalid reuse turn claim token");
+  }
+  const store = reuseStore ?? createReuseStore(runDir);
+  return withKeyLock(store, claim.keyHash, async () => {
+    const current = await store.readEntry(claim.keyHash);
+    if (!current || current.runId !== claim.runId) return false;
+    if (claim.previousEntry && typeof claim.previousEntry.runId === "string") {
+      await store.writeEntry(claim.keyHash, claim.previousEntry);
+    } else {
+      await store.deleteEntry(claim.keyHash);
+    }
+    return true;
+  }, { runDir, purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE, noWrite: (released) => released === false });
+}
+
+/**
  * 槽存储失败（文件系统错误、条目损坏、等锁超时）——与编程/校验错误区分开：派发服务的
  * 自动续修只吞这一类（静默关闭），其余照常抛出。message 与原错误一致。
  */
@@ -579,15 +745,21 @@ function isRoutingStorageFailure(error) {
  *   conversation (first + epoch+1) instead of resuming; never bypasses busy.
  * @param {object} [input.reuseStore] — injectable for tests
  * @param {number} [input.now=Date.now()] — injectable clock for tests
- * @returns {Promise<{kind:"first", routing:{mode, opaqueUuid, turn:"first"}} | {kind:"resume", routing:{mode, opaqueUuid, turn:"resume", priorRunId:string}} | {kind:"busy", activeRunId:string}>}
+ * @returns {Promise<{kind:"first", epoch:number, routing:{mode, opaqueUuid, turn:"first"}, claim:object}
+ *   | {kind:"resume", epoch:number, routing:{mode, opaqueUuid, turn:"resume", priorRunId:string}, claim:object}
+ *   | {kind:"busy", activeRunId:string}>}
+ *   epoch = 本轮的会话代数（0 = 旧形状）；claim = 认领凭据（releaseReuseTurn 的撤回输入，
+ *   内部标识，绝不跨 application 边界）。
  */
-export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, agentId, laneFingerprint, roleSha256, fresh = false, reuseStore, now }) {
+export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, agentId, laneFingerprint, roleSha256, tree, fresh = false, reuseStore, now }) {
   const store = reuseStore ?? defaultReuseStore(runDir);
   const clock = typeof now === "number" ? now : Date.now();
+  // TD-310：tree = 执行树形态标记。只读复用轮传 lead_workspace_clone（与按代私有克隆
+  // 绑定）；非只读复用轮不传 —— 键材料与 uuid 逐字节保持本批之前的样子。
   const baseIdentity = { leadSession, workspace, agentId, laneFingerprint, roleSha256 };
+  if (tree !== undefined) baseIdentity.tree = tree;
   const keyHash = deriveReuseKeyHash(baseIdentity);
   const uuidFor = (epoch) => deriveOpaqueUuid(epoch >= 1 ? { ...baseIdentity, epoch } : baseIdentity);
-  const entryFor = (epoch) => (epoch >= 1 ? { runId, updatedAt: clock, epoch } : { runId, updatedAt: clock });
 
   return withKeyLock(store, keyHash, async () => {
     const entry = await store.readEntry(keyHash);
@@ -600,6 +772,33 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
     // it, whether the store is the real one or an injected test double.
     if (entry) assertRoutingEntryUsable(entry, clock);
     let epoch = Number.isInteger(entry?.epoch) ? entry.epoch : 0;
+    // TD-310：只读复用轮的谱系克隆记录跨轮携带。同代（epoch 不变，例如
+    // completed 但没有 session.created 的"崩在会话之前"降级）保留 clone 记录与待回收
+    // 列表；换代号（失败弃档 / fresh / 逾期）把旧代的 clone 头**追加**进待回收列表
+    //（只追加、不覆盖，最多 REUSE_SLOT_MAX_PENDING_CLONES 条）——旧克隆的回收要拿它做
+    // 归属证明，不能丢。认领撤回（releaseReuseTurn）恢复的是认领前的整条条目，所以这里
+    // 只改"本轮认领写什么"。
+    const previousEpoch = epoch;
+    const previousClone = entry?.clone && typeof entry.clone.head === "string" ? { head: entry.clone.head } : null;
+    const carryPriors = Array.isArray(entry?.priors) ? entry.priors : [];
+    const entryFor = (nextEpoch) => {
+      const next = { runId, updatedAt: clock };
+      if (nextEpoch >= 1) next.epoch = nextEpoch;
+      // TD-310（sol 新 #4）：换代只追加、不丢列表。当前代有 clone 记录时把它的头追加进
+      // 待回收列表；没有 clone（认领后没建成克隆就退出、老代从没建过克隆）时，已有列表
+      // **原样带过去**——不能因为当前代没记录就把整个待回收列表丢掉。同代认领同样原样携带。
+      if (nextEpoch === previousEpoch) {
+        if (previousClone) next.clone = previousClone;
+        if (carryPriors.length > 0) next.priors = carryPriors;
+      } else {
+        const pending = previousClone
+          ? appendPendingCloneRecord(carryPriors, { epoch: previousEpoch, head: previousClone.head })
+          : carryPriors;
+        if (pending.length > 0) next.priors = pending;
+      }
+      return next;
+    };
+    const claim = { keyHash, runId, previousEntry: entry ?? null };
 
     // A prior/other run claims this slot.
     if (entry && entry.runId && entry.runId !== runId) {
@@ -690,7 +889,9 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
             // never from the envelope/argv.
             return {
               kind: "resume",
+              epoch,
               routing: { mode: "lead_workspace", opaqueUuid: uuidFor(epoch), turn: "resume", priorRunId: entry.runId },
+              claim,
             };
           }
           // Terminal(completed) without session.created — crashed before the
@@ -732,7 +933,7 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
 
     // Claim the slot for this new first turn.
     await store.writeEntry(keyHash, entryFor(epoch));
-    return { kind: "first", routing: { mode: "lead_workspace", opaqueUuid: uuidFor(epoch), turn: "first" } };
+    return { kind: "first", epoch, routing: { mode: "lead_workspace", opaqueUuid: uuidFor(epoch), turn: "first" }, claim };
   }, { runDir, purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE });
 }
 

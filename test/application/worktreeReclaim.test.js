@@ -2572,3 +2572,84 @@ test("TD-404 第二步：转录事实缓存只加速——命中/追加失效/�
   rmSync(cachePath, { force: true });
   assert.deepEqual(await planNow(), appendedNoCache, "删除缓存文件后计划结果不变");
 });
+
+// ============================================================================
+// 第 204 批（TD-310）：lead_workspace 只读复用克隆的 plan / CLI 面
+//   - 克隆在 run-dir 自己的 .lead-workspace/clones/ 下，不在被审仓里；计划直接扫那个
+//     目录（不看槽），单列 leadWorkspaceClones，不进通用 items；
+//   - 计划文本在 apply 之前就列出计数与条目。
+// ============================================================================
+
+import { createHash } from "node:crypto";
+
+const LEAD_WORKSPACE_LW_DAY = 24 * 60 * 60 * 1000;
+
+/** 在场景 runDir 里造一棵 solo 的只读复用克隆（名字 lw-<key16>-e0）+ 槽 + 闲暇转录。 */
+async function seedLeadWorkspaceClone(s, { runId, updatedAt = fixedNow() - 2 * LEAD_WORKSPACE_LW_DAY, endedAt = OLD_TS, dirty = false } = {}) {
+  const key16 = createHash("sha256").update(runId).digest("hex").slice(0, 16);
+  const keyHash = key16.repeat(4);
+  const name = `lw-${key16}-e0`;
+  const clonesRoot = join(s.runDir, ".lead-workspace", "clones");
+  mkdirSync(clonesRoot, { recursive: true });
+  const clonePath = join(clonesRoot, name);
+  await createReadOnlyClone(s.repo, name, { destPath: clonePath, branchName: `wao/${name}` });
+  const head = git(["rev-parse", "HEAD"], clonePath);
+  mkdirSync(join(s.runDir, ".session-reuse"), { recursive: true });
+  writeFileSync(
+    join(s.runDir, ".session-reuse", `${keyHash}.json`),
+    JSON.stringify({ runId, updatedAt, clone: { head } }),
+    "utf8",
+  );
+  s.seed(runId, [
+    { type: "run.started", backend: "test", cwd: s.repo, worktreePath: clonePath, ts: endedAt },
+    { type: "run.state_change", from: null, to: "completed", reason: "done", ts: endedAt },
+    { type: "run.stop_verified", outcome: "verified", ts: endedAt },
+  ]);
+  if (dirty) writeFileSync(join(clonePath, "scratch.txt"), "x\n");
+  return { keyHash, key16, name, clonePath, head };
+}
+
+test("第 204 批（TD-310）：只读复用克隆单列在 leadWorkspaceClones，不进通用 items、不在被审仓里", async () => {
+  const s = await scenario();
+  const clone = await seedLeadWorkspaceClone(s, { runId: "run_lw_owner" });
+  assert.equal(existsSync(join(s.repo, ".wao-worktrees")), false, "被审仓里没有这棵克隆");
+  const { plan } = await s.plan();
+  assert.equal(plan.items.some((i) => i.runId === clone.name), false, "只读复用克隆不进通用 items");
+  assert.deepEqual(plan.leadWorkspaceClones.map((i) => [i.cloneName, i.action, i.reason]), [[clone.name, "reclaim", "idle"]]);
+  assert.equal(plan.leadWorkspaceClones[0].keyHash, clone.keyHash, "条目带完整槽键");
+  assert.deepEqual(plan.counts.leadWorkspaceClones, { keep: 0, reclaim: 1 });
+});
+
+test("第 204 批（TD-310）：脏 / 最近使用的只读复用克隆在计划里保留并给闭集原因", async () => {
+  const s = await scenario();
+  const dirty = await seedLeadWorkspaceClone(s, { runId: "run_lw_dirty", dirty: true });
+  const recent = await seedLeadWorkspaceClone(s, {
+    runId: "run_lw_recent", updatedAt: fixedNow() - 1000, endedAt: new Date(fixedNow() - 1000).toISOString(),
+  });
+  const { plan } = await s.plan();
+  const byName = new Map(plan.leadWorkspaceClones.map((i) => [i.cloneName, i]));
+  assert.deepEqual([byName.get(dirty.name).action, byName.get(dirty.name).reason], ["keep", "clone_dirty"]);
+  assert.deepEqual([byName.get(recent.name).action, byName.get(recent.name).reason], ["keep", "recently_used"]);
+  assert.deepEqual(plan.counts.leadWorkspaceClones, { keep: 2, reclaim: 0 });
+});
+
+test("第 204 批（TD-310）CLI：计划文本在 apply 之前就列出只读复用克隆条目与计数", async () => {
+  const s = await scenario();
+  const clone = await seedLeadWorkspaceClone(s, { runId: "run_lw_cli" });
+  const outPath = join(s.base, "plan-lw-cli.json");
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...a) => logs.push(a.join(" "));
+  try {
+    await worktreeCommand(["reclaim", "--cwd", s.repo, "--out", outPath, "--run-dir", s.runDir], { runDir: s.runDir });
+  } finally {
+    console.log = origLog;
+  }
+  const summary = logs.find((l) => l.includes("只读复用克隆"));
+  assert.ok(summary, `计划文本应有只读复用克隆计数行：${logs.join(" | ")}`);
+  assert.match(summary, /回收 1，保留 0/);
+  const itemLine = logs.find((l) => l.includes(`回收只读复用克隆 ${clone.name}`));
+  assert.ok(itemLine, "逐条列出回收项");
+  assert.match(itemLine, /原因=idle/);
+  assert.match(itemLine, /代数=0/);
+});

@@ -25,7 +25,8 @@ import { readRegistry } from "../registry.js";
 import { loadLanesConfig } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
-import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, deriveLineageOpaqueUuid, validateSessionReuseRouting } from "./sessionReuse.js";
+import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, releaseReuseTurn, deriveLineageOpaqueUuid, deriveOpaqueUuid, deriveReuseKeyHash, validateSessionReuseRouting } from "./sessionReuse.js";
+import { LEAD_WORKSPACE_CLONE_TREE, prepareLeadWorkspaceClone } from "./leadWorkspaceClone.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { identifyProjectFromCwd, productionProjectIo, projectFactFromCwd } from "../projectIdentity.js";
 import { resolveRunDirForWrite, projectFactForWrite, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, maxNewTranscriptDirLength, TranscriptResolutionError } from "../projectBuckets.js";
@@ -877,6 +878,8 @@ export async function dispatchRun({
   // block are defense-in-depth (unreachable via this path; they keep the
   // block self-contained if the hoist is ever restructured).
   let sessionReuseRouting = null;
+  // TD-310：本轮 lead_workspace 只读复用轮的换代事实（写进 run.session_reuse）。
+  let leadWorkspaceCloneSwitch = null;
   if (reuseEligible) {
     if (typeof leadSession !== "string" || leadSession.length === 0) {
       throw new Error("dispatchRun: leadSession is required for a sessionReuse agent (server-owned Lead session identity)");
@@ -884,12 +887,17 @@ export async function dispatchRun({
     if (typeof cwd !== "string" || cwd.length === 0) {
       throw new SessionReuseWorkspaceRequiredError();
     }
+    // TD-310（sol #3）：只读复用轮的键材料多一个执行树形态标记——只读跑按代私有克隆，非只读
+    // 跑源工作区/链接树，两者 cwd 形态不同，绝不能拿同一个 uuid 互相续接。非只读复用轮的
+    // 键材料**不带**这个标记（逐字节同本批之前，存量槽与 uuid 不迁移）。
+    const reuseTree = readOnly ? LEAD_WORKSPACE_CLONE_TREE : undefined;
     const reuseDecision = await resolveReuseTurn({
       runDir: resolvedRunDir,
       runId: finalRunId,
       leadSession,
       workspace: cwd,
       agentId,
+      ...(reuseTree !== undefined ? { tree: reuseTree } : {}),
       fresh,
       ...reuseIdentityMaterial,
     });
@@ -897,6 +905,62 @@ export async function dispatchRun({
       throw new ReuseBusyError(reuseDecision.activeRunId);
     }
     sessionReuseRouting = reuseDecision.routing;
+    // 第 204 批（TD-310）：只读复用轮的执行树是**与复用槽同寿**的私有克隆——同一代的
+    // 每一轮都在同一个目录里跑，续接时 provider 会话的 cwd 不变（链接工作树每轮换一个
+    // 目录：deepseek-acp 续接直接拒绝、claude-code --resume 找不到会话）。克隆在
+    // resolveReuseTurn 认领之后、转录/派生 runner 参数之前准备（同一把槽锁内）；
+    // 证明不过就换代（新路径、首轮）并把原因如实交给下面的 run.session_reuse 事实。
+    // 非只读复用轮、带交付的派发、run_lineage / consult_lineage 都不走这里。
+    if (readOnly) {
+      const reuseKeyHash = deriveReuseKeyHash({
+        leadSession, workspace: cwd, agentId, tree: reuseTree, ...reuseIdentityMaterial,
+      });
+      // MCP 派发会冻结调用目标的 HEAD（frozenGitHead，已证明的"当前 HEAD"）。用它当检出
+      // 目标：克隆的 HEAD 随结构被复核（runner 侧 snapshotGitHead），不需要第二个 pin；
+      // 不传的话两者同时在场会撞既有互斥门（frozenGitHead × snapshotGitHead）。
+      const frozenCloneTarget = typeof frozenGitHead === "string" && isCanonicalCommitId(frozenGitHead)
+        ? frozenGitHead
+        : null;
+      const prepared = await prepareLeadWorkspaceClone({
+        runDir: resolvedRunDir,
+        runId: finalRunId,
+        sourceRoot: ownershipCwd ?? cwd,
+        keyHash: reuseKeyHash,
+        epoch: reuseDecision.epoch,
+        turn: reuseDecision.kind === "resume" ? "resume" : "first",
+        targetSha: frozenCloneTarget,
+      });
+      if (!prepared.ok) {
+        // 撤回本轮认领（否则同一身份的下一次派发会把一个不存在的 run 看成 busy），零派发。
+        // 同代克隆上还有没停止核验的运行（completed 先落盘、停止确认在后）→ 与既有
+        // resolveReuseTurn 的 busy 同一错误形状；克隆建不出来 → 具名拒绝。绝不回退到
+        // 链接工作树——那正是本批要去掉的错位。
+        await releaseReuseTurn({ runDir: resolvedRunDir, claim: reuseDecision.claim }).catch(() => {});
+        if (prepared.reason === "clone_busy") {
+          throw new ReuseBusyError(prepared.activeRunId ?? reuseDecision.claim.runId);
+        }
+        throw new Error(
+          "dispatchRun: lead_workspace read-only reuse requires a per-generation private clone, "
+          + `but it could not be prepared (${prepared.reason}); the run was not dispatched.`,
+        );
+      }
+      reuseWorktree = { path: prepared.path, branch: prepared.branch };
+      snapshotGitHead = prepared.targetSha;
+      // 冻结已由克隆结构性钉住（采用的克隆 HEAD 必须等于 snapshotGitHead），不再作为第二个
+      // pin 传给 runner（两者互斥）；--frozen-git-head 因此对这一轮缺席。
+      frozenGitHead = null;
+      leadWorkspaceCloneSwitch = prepared.generationSwitch;
+      if (prepared.generationSwitch) {
+        // 本轮不续接：新一代 = 新 opaque uuid + 首轮（provider 会话换了，cwd 也跟着换了）。
+        sessionReuseRouting = {
+          mode: "lead_workspace",
+          opaqueUuid: deriveOpaqueUuid({
+            leadSession, workspace: cwd, agentId, tree: reuseTree, ...reuseIdentityMaterial, epoch: prepared.epoch,
+          }),
+          turn: "first",
+        };
+      }
+    }
   }
   // 第 163 批：会审席谱系路由（内部信封，已由 consultLineage 在服务层认领）。
   // 只校验形状与模式——请求的复用绝不静默降级成新会话（ADR-0031 §3.6 同纪律）。
@@ -912,14 +976,19 @@ export async function dispatchRun({
   }
   // 第 163 批：谱系克隆描述符（path/branch）只在会审谱系路由下有意义；形状在
   // 这里校验一次（runner 侧同款 fail-closed），避免半截描述符进 argv。
+  // 第 204 批（TD-310）：lead_workspace 只读复用轮的按代克隆也走同一个描述符（由上面的
+  // prepareLeadWorkspaceClone 填入），其余复用形态仍不许带它。
+  const hasLeadWorkspaceClone = leadWorkspaceCloneSwitch !== null
+    || (reuseEligible && readOnly && reuseWorktree !== null && reuseWorktree !== undefined);
   if (reuseWorktree !== null && reuseWorktree !== undefined) {
-    if (!hasConsultLineage
+    if ((!hasConsultLineage && !hasLeadWorkspaceClone)
       || typeof reuseWorktree.path !== "string" || reuseWorktree.path.length === 0
       || typeof reuseWorktree.branch !== "string" || reuseWorktree.branch.length === 0) {
-      throw new Error("dispatchRun: reuseWorktree requires a consult_lineage routing and {path, branch}");
+      throw new Error("dispatchRun: reuseWorktree requires a consult_lineage routing or a lead_workspace read-only clone, plus {path, branch}");
     }
   }
   // 第 163 批：快照提交只给只读非交付派发，且与 frozenGitHead 互斥（两种校验口径）。
+  // 第 204 批：lead_workspace 只读复用轮同样带执行树的提交（采用的克隆 HEAD 必须等于它）。
   if (snapshotGitHead !== null && snapshotGitHead !== undefined) {
     if (!isCanonicalCommitId(snapshotGitHead) || !readOnly || publicDelivery
       || (frozenGitHead !== null && frozenGitHead !== undefined)) {
@@ -1364,6 +1433,17 @@ export async function dispatchRun({
       // never the opaque uuid, Lead id, or workspace.
       ...(sessionReuseRouting.mode === "run_lineage" && lineageRootRunId
         ? { rootRunId: lineageRootRunId }
+        : {}),
+      // 第 204 批（TD-310）：只读复用轮换代的具名原因（闭集，见 leadWorkspaceClone.js）。
+      // 只有真的换了代才写；载荷是原因 + 代数区间，无路径/argv/uuid。
+      ...(leadWorkspaceCloneSwitch
+        ? {
+          cloneGenerationSwitch: {
+            reason: leadWorkspaceCloneSwitch.reason,
+            from: leadWorkspaceCloneSwitch.fromEpoch,
+            to: leadWorkspaceCloneSwitch.toEpoch,
+          },
+        }
         : {}),
     });
   }

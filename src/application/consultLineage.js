@@ -49,18 +49,25 @@
 //   - 键材料/路由信封绝不带原始工作区路径、agentId 或 provider session id。
 
 import { createHash, randomBytes } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
-import { gitChildEnv } from "../delivery.js";
-import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent, ensureRealDirectorySegments } from "../isolation.js";
+import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
+import {
+  alignPrivateClone,
+  ensureCloneRootDirectory,
+  ensurePrivateClone,
+  gitExecAsync,
+  isCanonicalCloneSha,
+  isRealDirectory,
+  provePrivateClone,
+} from "./privateClone.js";
 import { ExclusiveLockTimeoutError, exclusiveLockName, withExclusiveLock } from "./exclusiveLock.js";
 import {
   canonicalizeWorkspacePath,
@@ -135,15 +142,12 @@ const RUN_ID_RE = /^[A-Za-z0-9_-]+$/;
 const CONSULT_ID_RE = /^consult_[A-Za-z0-9_-]+$/;
 const LANE_FP_RE = /^lane:[0-9a-f]{16}$/;
 const ROLE_SHA_RE = /^(?:[0-9a-f]{64}|none)$/;
-const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const STALE_CLAIM_MS = 5 * 60 * 1000; // 已认领但转录迟迟不出现：超过它按"不确定"处理
 
 const NODE_IO = Object.freeze({
   readFile, writeFile, mkdir, rename, unlink, readdir,
 });
-
-const foldPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
 
 // ===== 键派生（纯函数） =====
 
@@ -203,7 +207,7 @@ export function isConsultLineageCloneName(name) {
 
 /** 当前轮冻结的提交 SHA（40/64 位小写十六进制）。 */
 export function isConsultTargetSha(value) {
-  return typeof value === "string" && SHA_RE.test(value);
+  return isCanonicalCloneSha(value);
 }
 
 // ===== 槽存储（独立目录/锁；不碰 lead_workspace 与 run_lineage） =====
@@ -561,63 +565,18 @@ export async function releaseConsultSeatClaim({ runDir, claim, store }) {
   });
 }
 
-// ===== 克隆：根目录校验、归属证明、建立、更新 =====
+// ===== 克隆：根目录校验、归属证明、建立、更新（共享原语见 privateClone.js） =====
+//
+// 本文件只做会审侧的推导：路径 = `<runDir>/.consult-lineage/clones/consult-<key16>-b<代数>`，
+// 分支 = `wao/<同名>`。证明/对齐/建立/根校验的判据都在 privateClone.js（lead_workspace 的
+// 只读复用克隆共用同一套，TD-310），这里的导出保持原签名与原判据。
 
-const git = (args, cwd, execFn) => String(execFn("git", args, {
-  cwd, env: gitChildEnv(), encoding: "utf8", stdio: "pipe", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
-}));
-
-const execFileAsync = promisify(execFile);
-
-/**
- * 计划阶段的异步 git 执行缝（TD-404 第二步）：参数、env 与 windowsHide 与同步
- * `git` 同一写法，只把同步执行换成异步 execFile；归属证明因此能多克隆并发。
- * 缺省（apply / 更新路径）仍注入 execFileSync——那边的 git 调用不动。
- */
-async function gitExecAsync(cmd, args, opts) {
-  const { stdout } = await execFileAsync(cmd, args, opts);
-  return String(stdout);
+/** 会审谱系克隆的推导根（realpath 之后），克隆名与分支由路径函数推导。 */
+function consultCloneRoots(runDir) {
+  const realRunDir = realpathSync(resolve(runDir));
+  const storeDir = join(realRunDir, CONSULT_LINEAGE_STORE_DIR);
+  return { ancestorDirs: [storeDir], cloneRoot: join(storeDir, CLONES_SUBDIR) };
 }
-
-/** 计划阶段归属证明的异步读法（与 `git` 同一组 options）。 */
-async function gitOutAsync(args, cwd, execFn) {
-  return String(await execFn("git", args, {
-    cwd, env: gitChildEnv(), encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
-  }));
-}
-
-/** 有界并发 map：结果按输入顺序收（完成顺序无关），limit ≤ 1 时退化为逐个串行。 */
-async function mapConcurrent(items, limit, fn) {
-  const results = new Array(items.length);
-  let next = 0;
-  const workerCount = Math.max(1, Math.min(Math.floor(limit), items.length));
-  const workers = Array.from({ length: workerCount }, async () => {
-    for (;;) {
-      const index = next;
-      next += 1;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index], index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
-const isRealDir = (p) => {
-  try {
-    const st = lstatSync(p);
-    return st.isDirectory() && !st.isSymbolicLink();
-  } catch {
-    return false;
-  }
-};
-const isLink = (p) => {
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
-};
 
 /**
  * 建克隆前：逐段 lstat 校验 `<runDir>/.consult-lineage` 与其下 `clones`——不在就逐级建（先
@@ -626,23 +585,11 @@ const isLink = (p) => {
  * @returns {{ok:true, root:string}|{ok:false, reason:"clone_root_link"|"clone_root_unusable"}}
  */
 export function ensureConsultCloneRoot(runDir) {
-  const root = resolve(runDir);
-  try { mkdirSync(root, { recursive: true }); } catch { return { ok: false, reason: "clone_root_unusable" }; }
-  const ensured = ensureRealDirectorySegments(root, [CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR]);
+  const ensured = ensureCloneRootDirectory(runDir, [CONSULT_LINEAGE_STORE_DIR, CLONES_SUBDIR]);
   if (!ensured.ok) {
-    return { ok: false, reason: ensured.reason === "mkdir_failed" ? "clone_root_unusable" : "clone_root_link" };
+    return { ok: false, reason: ensured.reason === "unusable" ? "clone_root_unusable" : "clone_root_link" };
   }
   return { ok: true, root: ensured.path };
-}
-
-function originMatches(origin, expectedSource) {
-  if (typeof expectedSource !== "string" || expectedSource.length === 0) return origin.length > 0;
-  if (canonicalizeWorkspacePath(origin) === canonicalizeWorkspacePath(expectedSource)) return true;
-  try {
-    return foldPath(realpathSync(origin)) === foldPath(realpathSync(expectedSource));
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -651,71 +598,22 @@ function originMatches(origin, expectedSource) {
  * 致；git 顶层就是它自己；当前分支就是推导出的 WAO 分支；origin 恰一条且是源仓
  * （expectedSource 缺省 = 只要求恰一条，孤儿克隆在不知道源仓时用）；给了 expectedHead 时 HEAD
  * 必须等于它（槽里记的上次检出 SHA；不等 = 克隆被动过）。通过才允许更新或删除。
+ * 判据本体在 privateClone.js 的 provePrivateClone（与 lead_workspace 克隆共用）。
  *
  * @returns {Promise<{ok:true, path:string, branch:string, name:string}|{ok:false, reason:"missing_clone"|"not_owned",
  *   why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"|"name"}>}
  */
 export async function proveConsultClone({ runDir, cloneName, expectedSource = null, expectedHead = null, execFn = execFileSync }) {
   if (!isConsultLineageCloneName(cloneName)) return { ok: false, reason: "not_owned", why: "name" };
-  let realRunDir;
+  let roots;
   try {
-    realRunDir = realpathSync(resolve(runDir));
+    roots = consultCloneRoots(runDir);
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
-  const storeDir = join(realRunDir, CONSULT_LINEAGE_STORE_DIR);
-  const cloneRoot = join(storeDir, CLONES_SUBDIR);
-  const path = join(cloneRoot, cloneName);
-  const branch = `wao/${cloneName}`;
-  if (!pathPresent(path)) return { ok: false, reason: "missing_clone" };
-  const segments = [storeDir, cloneRoot, path, join(path, ".git")];
-  if (segments.some(isLink)) return { ok: false, reason: "not_owned", why: "link" };
-  if (!segments.every(isRealDir)) return { ok: false, reason: "not_owned", why: "not_dir" };
-  try {
-    if (foldPath(realpathSync(path)) !== foldPath(path)) return { ok: false, reason: "not_owned", why: "realpath" };
-    // TD-404：顶层路径与当前分支合并成一次 rev-parse（原为 rev-parse --show-toplevel +
-    // symbolic-ref -q HEAD 两个进程；有 expectedHead 时原来还要再跑一次 rev-parse HEAD）。
-    // --symbolic-full-name 只改变它**之后**的 rev 参数输出形态（粘连），所以取提交的 HEAD
-    // 必须排在它前面；输出按参数顺序逐行打印，行序恒为：顶层路径、（有 expectedHead 时）
-    // 提交、引用名。顶层层级/分支/HEAD 三个复核仍然是同一次调用读到的同一棵仓。
-    // 分离 HEAD 时引用名输出 "HEAD"（不是 refs/heads/*）→ 下面照旧判 branch；git 失败
-    // （非仓库、损坏）或行数不是这个形状都按 git 失败处理（保守）。
-    const revArgs = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
-    if (expectedHead !== null) revArgs.push("HEAD");
-    revArgs.push("--symbolic-full-name", "HEAD");
-    const lines = (await gitOutAsync(revArgs, path, execFn)).split(/\r?\n/).map((l) => l.trim());
-    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-    if (lines.length !== (expectedHead === null ? 2 : 3)) {
-      return { ok: false, reason: "not_owned", why: "git" };
-    }
-    if (foldPath(realpathSync(lines[0])) !== foldPath(path)) {
-      return { ok: false, reason: "not_owned", why: "toplevel" };
-    }
-    if (lines[expectedHead === null ? 1 : 2] !== `refs/heads/${branch}`) {
-      return { ok: false, reason: "not_owned", why: "branch" };
-    }
-    const origins = (await gitOutAsync(["config", "--get-all", "remote.origin.url"], path, execFn))
-      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
-    if (origins.length !== 1 || !originMatches(origins[0], expectedSource)) {
-      return { ok: false, reason: "not_owned", why: "origin" };
-    }
-    if (expectedHead !== null && lines[1] !== expectedHead) {
-      return { ok: false, reason: "not_owned", why: "head_drift" };
-    }
-  } catch {
-    return { ok: false, reason: "not_owned", why: "git" };
-  }
-  return { ok: true, path, branch, name: cloneName };
-}
-
-/** HEAD 对准 targetSha 且在 WAO 分支上（读失败 = false）。 */
-function cloneAtTarget(path, branch, targetSha, execFn) {
-  try {
-    return git(["rev-parse", "HEAD"], path, execFn).trim() === targetSha
-      && git(["symbolic-ref", "-q", "HEAD"], path, execFn).trim() === `refs/heads/${branch}`;
-  } catch {
-    return false;
-  }
+  return provePrivateClone({
+    ...roots, cloneName, branch: `wao/${cloneName}`, expectedSource, expectedHead, execFn,
+  });
 }
 
 /**
@@ -729,17 +627,15 @@ export async function ensureConsultLineageClone({
 }) {
   if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
   const derived = consultLineageClonePath({ runDir, keyHash, branch });
-  if (pathPresent(derived.path)) return alignConsultClone({ runDir, sourceRoot, cloneName: derived.name, targetSha, execFn });
+  let roots;
   try {
-    await createFn(sourceRoot, derived.name, { commitish: targetSha, destPath: derived.path, branchName: derived.branch });
+    roots = consultCloneRoots(runDir);
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
-  const proven = await proveConsultClone({ runDir, cloneName: derived.name, expectedSource: sourceRoot, execFn });
-  if (!proven.ok) return proven;
-  return cloneAtTarget(proven.path, proven.branch, targetSha, execFn)
-    ? { ok: true, path: proven.path, branch: proven.branch }
-    : { ok: false, reason: "head_mismatch" };
+  return ensurePrivateClone({
+    ...roots, cloneName: derived.name, branch: derived.branch, sourceRoot, targetSha, createFn, execFn,
+  });
 }
 
 /**
@@ -752,37 +648,20 @@ export async function ensureConsultLineageClone({
  *   3. 按 SHA 精确 fetch（失败不再拉 HEAD）                 object_missing / fetch_failed
  *   4. checkout -B WAO 分支到 SHA（不留 detached HEAD）     checkout_failed
  *   5. 复核实际 HEAD 与分支                                 head_mismatch
+ * 判据本体在 privateClone.js 的 alignPrivateClone（与 lead_workspace 克隆共用）。
  */
 export async function alignConsultClone({ runDir, sourceRoot, cloneName, targetSha, expectedHead = null, execFn = execFileSync }) {
   if (!isConsultTargetSha(targetSha)) return { ok: false, reason: "head_mismatch" };
-  const proven = await proveConsultClone({ runDir, cloneName, expectedSource: sourceRoot, expectedHead, execFn });
-  if (!proven.ok) return proven;
-  const { path } = proven;
+  if (!isConsultLineageCloneName(cloneName)) return { ok: false, reason: "not_owned", why: "name" };
+  let roots;
   try {
-    if (git(["--no-optional-locks", "status", "--porcelain"], path, execFn).trim().length > 0) {
-      return { ok: false, reason: "dirty" };
-    }
+    roots = consultCloneRoots(runDir);
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
-  try {
-    git(["fetch", "--no-tags", "--quiet", "--", realpathSync(sourceRoot), targetSha], path, execFn);
-  } catch {
-    try {
-      git(["cat-file", "-e", `${targetSha}^{commit}`], realpathSync(sourceRoot), execFn);
-    } catch {
-      return { ok: false, reason: "object_missing" };
-    }
-    return { ok: false, reason: "fetch_failed" };
-  }
-  try {
-    git(["checkout", "-q", "-B", proven.branch, targetSha], path, execFn);
-  } catch {
-    return { ok: false, reason: "checkout_failed" };
-  }
-  return cloneAtTarget(path, proven.branch, targetSha, execFn)
-    ? { ok: true, path, branch: proven.branch }
-    : { ok: false, reason: "head_mismatch" };
+  return alignPrivateClone({
+    ...roots, cloneName, branch: `wao/${cloneName}`, sourceRoot, targetSha, expectedHead, execFn,
+  });
 }
 
 // ===== 续接轮提示 =====
@@ -813,6 +692,23 @@ export function buildConsultResumePrompt({ previousSha, currentSha, body }) {
 
 // ===== 回收（`wao worktree reclaim` 的 lineageClones 面） =====
 
+/** 有界并发 map：结果按输入顺序收（完成顺序无关），limit ≤ 1 时退化为逐个串行。 */
+async function mapConcurrent(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(Math.floor(limit), items.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 /** 一代的"最后一次使用结束"事实：终态 + 停止已核验才算结束；时间取最后一条事件。 */
 async function generationIdle(runDir, runId, clock, readTranscriptFn) {
   const f = await readConsultRunFacts(runDir, runId, readTranscriptFn);
@@ -840,31 +736,100 @@ async function inspectClone(inspectCloneFn, clonePath, recordedHead) {
 }
 
 /**
- * 孤儿克隆（槽不再引用）有没有活着的运行在用：扫运行存储里全部转录，任何
- * `run.started.worktreePath` 指向它、且没终态或没证明停止的运行 = 占用；读不出 = 按占用。
- * @returns {Promise<{occupied:boolean, why?:string}>}
+ * 路径身份（真实路径 + Windows 不区分大小写 + 统一分隔符）。realpath 读不出（目录已
+ * 删除等）时退回 resolve 的词法路径——只用于"是否在克隆内"的边界比较。
  */
-export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn = readTranscript) {
+function foldPathIdentity(p) {
+  let real;
+  try {
+    real = realpathSync.native(resolve(p));
+  } catch {
+    real = resolve(p);
+  }
+  const slashed = real.replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+}
+
+/**
+ * 一个运行路径是否落在克隆内（按 "/" 分段边界；真实路径比较，Windows 不区分大小写）。
+ * 回收/占用判定都用它：运行既可能以克隆为 worktreePath，也可能直接以克隆为 cwd
+ * （无隔离派发），两种都算"在用这棵克隆"。
+ */
+export function pathInsideClone(candidate, clonePath) {
+  if (typeof candidate !== "string" || candidate.length === 0) return false;
+  const target = foldPathIdentity(clonePath);
+  const value = foldPathIdentity(candidate);
+  if (value === target) return true;
+  const prefix = target.endsWith("/") ? target : `${target}/`;
+  return value.startsWith(prefix);
+}
+
+/**
+ * 扫运行存储里全部转录，列出"用过某棵克隆"的运行事实（TD-310 第 6 条：同时看
+ * `run.started.worktreePath` 与 `run.started.cwd`——有运行直接以克隆为 cwd 时漏判会
+ * 让回收/换代在别人脚下动目录）。每条 run.started（带任一路径字段）一条事实；
+ * 归属/终态/停止核验与 consultRunFactsFromEvents 同一读法。
+ *
+ * 枚举用严格模式（`listTranscriptsDeep(..., { strict: true })`，sol 新 #5）：项目转录桶读
+ * 不出（EACCES 等）时**不能**当成"没有任何运行用过这棵克隆"——那样换代/回收会把别人脚下
+ * 的目录删掉。枚举报错一律返回 `{ok:false}`，调用方按"占用未知"保守处理。
+ *
+ * @param {object} [options]
+ * @param {object} [options.io] listTranscriptsDeep 的文件系统注入缝（测试模拟桶 stat 失败）
+ * @returns {Promise<{ok:true, usages:object[]}|{ok:false, why:"transcripts_unlistable"|"transcript_unreadable"}>}
+ */
+export async function collectRunPathUsages(runDir, readTranscriptFn = readTranscript, { io } = {}) {
   let listed;
   try {
-    listed = listTranscriptsDeep(resolve(runDir));
+    listed = listTranscriptsDeep(resolve(runDir), { strict: true, ...(io ? { io } : {}) });
   } catch {
-    return { occupied: true, why: "transcripts_unlistable" };
+    return { ok: false, why: "transcripts_unlistable" };
   }
-  const target = canonicalizeWorkspacePath(clonePath);
+  const usages = [];
   for (const t of listed) {
     let events;
     try {
       events = await readTranscriptFn(t.path);
     } catch (error) {
       if (error?.code === "ENOENT") continue;
-      return { occupied: true, why: "transcript_unreadable" };
+      return { ok: false, why: "transcript_unreadable" };
     }
-    const started = Array.isArray(events)
-      ? events.find((e) => e && e.type === "run.started" && typeof e.worktreePath === "string") : null;
-    if (!started || canonicalizeWorkspacePath(started.worktreePath) !== target) continue;
-    const facts = consultRunFactsFromEvents(events, started.runId);
-    if (facts.status !== "ok" || !facts.terminal || !facts.stopVerified) return { occupied: true, why: "run_alive" };
+    if (!Array.isArray(events)) continue;
+    const seen = new Set();
+    for (const e of events) {
+      if (!e || e.type !== "run.started") continue;
+      const paths = [e.worktreePath, e.cwd].filter((p) => typeof p === "string" && p.length > 0);
+      if (paths.length === 0) continue;
+      const key = typeof e.runId === "string" ? e.runId : "";
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const facts = consultRunFactsFromEvents(events, e.runId);
+      const ok = facts.status === "ok";
+      usages.push({
+        runId: typeof e.runId === "string" ? e.runId : null,
+        paths,
+        terminal: ok ? facts.terminal === true : false,
+        stopVerified: ok ? facts.stopVerified === true : false,
+        lastTs: ok && Number.isFinite(facts.lastTs) ? facts.lastTs : null,
+      });
+    }
+  }
+  return { ok: true, usages };
+}
+
+/**
+ * 克隆有没有活着的运行在用：任何 `run.started` 的 worktreePath 或 cwd 落在它里面、且没
+ * 终态或没证明停止的运行 = 占用；转录枚举/读取出错一律按占用（占用未知）。会审与
+ * lead_workspace 只读复用克隆共用这一个判据（回收、换代、同代对齐前都用它）。
+ * @param {object} [options] 透传给 collectRunPathUsages（io 注入缝）
+ * @returns {Promise<{occupied:boolean, why?:string, runId?:string|null}>}
+ */
+export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn = readTranscript, options = {}) {
+  const collected = await collectRunPathUsages(runDir, readTranscriptFn, options);
+  if (!collected.ok) return { occupied: true, why: collected.why };
+  for (const usage of collected.usages) {
+    if (!usage.paths.some((p) => pathInsideClone(p, clonePath))) continue;
+    if (!usage.terminal || !usage.stopVerified) return { occupied: true, why: "run_alive", runId: usage.runId };
   }
   return { occupied: false };
 }
@@ -901,7 +866,7 @@ export async function planConsultLineageReclaim({
   const storeDir = join(resolve(runDir), CONSULT_LINEAGE_STORE_DIR);
   const cloneRoot = join(storeDir, CLONES_SUBDIR);
   if (!pathPresent(cloneRoot)) return { items: [], keep: 0, reclaim: 0 };
-  if (!isRealDir(storeDir) || !isRealDir(cloneRoot)) {
+  if (!isRealDirectory(storeDir) || !isRealDirectory(cloneRoot)) {
     return { items: [base({ clonePath: cloneRoot, reason: "clones_root_link" })], keep: 1, reclaim: 0 };
   }
   let names = [];

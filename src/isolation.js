@@ -802,6 +802,31 @@ export function indexInventoryUnreliable(lsVerbose, lsStage) {
   return lsStage.split(/\r?\n/).some((line) => line.startsWith("160000 "));
 }
 
+/**
+ * `git ls-files -v -s` 的组合输出拆回 indexInventoryUnreliable 的两份输入（TD-404 的
+ * "一次调用拆两用"；TD-374 判脏判据的入参形状）。会审谱系克隆的判脏
+ *（worktreeReclaim.inspectLineageClone）与 lead_workspace 克隆的删前判脏共用。
+ * @param {string} lsFilesVerboseStage
+ * @returns {{verbose:string, stage:string}}
+ */
+export function splitIndexInventory(lsFilesVerboseStage) {
+  const verbose = [];
+  const stage = [];
+  for (const line of String(lsFilesVerboseStage).split(/\r?\n/)) {
+    if (line.length === 0) continue;
+    const tab = line.indexOf("\t");
+    if (tab < 0) {
+      verbose.push(line);
+      continue;
+    }
+    const fields = line.slice(0, tab);
+    const path = line.slice(tab + 1);
+    verbose.push(`${fields.slice(0, 1)} ${path}`);
+    stage.push(`${fields.slice(2)}\t${path}`);
+  }
+  return { verbose: verbose.join("\n"), stage: stage.join("\n") };
+}
+
 /** 词法 basename（不触盘；Windows 两分隔符都认）。 */
 function basenameOf(p) {
   const norm = p.replace(/\//g, "\\").replace(/\\+$/, "");
@@ -938,6 +963,64 @@ export function recycleRunBranch(sourceCwd, runId, { execFn = execFileSync } = {
 
 /** 克隆 remote.origin.pushurl 的固定不可用值（.invalid 是保留 TLD，永不可达）。 */
 export const READ_ONLY_CLONE_PUSHURL = "https://wao.invalid/push-forbidden";
+
+// ===== TD-310：lead_workspace 只读复用轮的按代克隆布局 =====
+//
+// 克隆放在 WAO 运行目录下（`<runDir>/.lead-workspace/clones/lw-<槽键前 16 位>-e<代数>`），
+// 与复用槽同寿、同一代各轮共用（续接时 provider 会话的 cwd 不变）。布局与目录名形状
+// 在这一层定义：RunManager（core）在采用克隆时要核对路径与分支，application 层的
+// leadWorkspace/pipeline 也读它——core 不能上向 import application，所以单一出处放这里。
+export const LEAD_WORKSPACE_STORE_DIR = ".lead-workspace";
+export const LEAD_WORKSPACE_CLONES_SUBDIR = "clones";
+export const LEAD_WORKSPACE_CLONE_NAME_RE = /^lw-([0-9a-f]{16})-e(\d+)$/;
+
+/** 目录名是否 lead_workspace 按代克隆形状。 */
+export function isLeadWorkspaceCloneName(name) {
+  return typeof name === "string" && LEAD_WORKSPACE_CLONE_NAME_RE.test(name);
+}
+
+/** `<runDir>/.lead-workspace/clones`（所有按代克隆的父目录）。 */
+export function leadWorkspaceCloneRootPath(runDir) {
+  return join(resolve(runDir), LEAD_WORKSPACE_STORE_DIR, LEAD_WORKSPACE_CLONES_SUBDIR);
+}
+
+/**
+ * 路径身份比较（真实路径 best-effort；win32 折叠大小写）。realpath 读不出时退回
+ * `resolve` 的词法路径——只用于"这两个路径是不是同一处"的判定，不用于存在性。
+ * 与 application/privateClone.js 原有的比较语义相同（同一判据的 core 出处）。
+ */
+export function sameRealPathIdentity(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const real = (p) => {
+    try {
+      return realpathSync.native(resolve(p));
+    } catch {
+      return resolve(p);
+    }
+  };
+  const fold = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  return fold(real(a)) === fold(real(b));
+}
+
+/**
+ * 私有克隆的叶目录身份（决定 0102/0140 判据的 core 单一出处）：给定要逐段检查的目录链
+ *（克隆根之上的各级目录 + 克隆目录 + 其 .git），要求：
+ *   - 任何一段都不是符号链接/联接点（link）；
+ *   - 每一段都是真实目录（not_dir）；
+ *   - realpath(克隆目录) 与推导路径同一处（realpath；win32 折叠大小写）。
+ * application/privateClone.js 的 provePrivateClone（会审谱系克隆 / lead_workspace 克隆的
+ * 归属证明）与 RunManager（采用 lead_workspace 克隆前的复核）共用这一份；core 不能
+ * 上向 import application，所以判据放在这一层。
+ *
+ * @param {{segmentDirs:string[], clonePath:string, derivedPath:string}} input
+ * @returns {{ok:true}|{ok:false, why:"link"|"not_dir"|"realpath"}}
+ */
+export function proveCloneLeafIdentity({ segmentDirs, clonePath, derivedPath }) {
+  if (segmentDirs.some(isLinkAt)) return { ok: false, why: "link" };
+  if (!segmentDirs.every(isRealDirectory)) return { ok: false, why: "not_dir" };
+  if (!sameRealPathIdentity(clonePath, derivedPath)) return { ok: false, why: "realpath" };
+  return { ok: true };
+}
 
 /**
  * 建一个只读运行的私有克隆（决定 0102）。

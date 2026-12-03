@@ -101,6 +101,12 @@ import {
   planConsultLineageReclaim,
   applyConsultLineageReclaim,
 } from "./consultLineage.js";
+// 第 204 批（TD-310）：lead_workspace 只读复用克隆的回收面（与 lineageClones 平行）。
+import {
+  applyLeadWorkspaceCloneReclaim,
+  isLeadWorkspaceCloneName,
+  planLeadWorkspaceCloneReclaim,
+} from "./leadWorkspaceClone.js";
 import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
 import { readTranscript, TERMINAL_STATES } from "../transcript.js";
 import { checkOwnerLiveness } from "./ownerLiveness.js";
@@ -119,7 +125,8 @@ import { createLineageSupersession, legalDeliveryDecision } from "./lineageSuper
 // `git worktree remove --force`——它在 Windows 上会跟进 junction 删掉树外文件）；删前对
 // 树里的链接与索引标志的检查也复用 isolation 的实现，不另写一份。
 import {
-  findTreeLinkHazard, indexInventoryUnreliable, removeWorktree, removeWorktreeAdminEntry, TREE_CONTAINS_JUNCTION,
+  findTreeLinkHazard, indexInventoryUnreliable, leadWorkspaceCloneRootPath, removeWorktree,
+  removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
 } from "../isolation.js";
 
 /** 类别闭集（计划 items[].category 与计数键）。 */
@@ -508,33 +515,6 @@ export async function computeTreeFingerprint(treePath, { nestedExcluded = [], gi
   };
 }
 
-/**
- * `git ls-files -v -s` 的合并输出（TD-404）拆回 `ls-files -v` 与 `ls-files -s` 两份文本：
- * 合并行 = `<tag> <mode> <sha> <stage>\t<path>`，所以 -v 行是 `<tag> <path>`、-s 行是
- * `<mode> <sha> <stage>\t<path>`——与两次单跑逐行相同（路径的引号转义由 git 按同一规则
- * 生成；Windows 文件名不允许控制字符，首个 TAB 恒为字段分隔）。没有 TAB 的行不是这两条
- * 命令的形状：原样计入 -v 交同一个谓词判（有则判不可信，保守）。判定仍只有
- * indexInventoryUnreliable 一份，本函数只做格式还原。逐例等价见 TD-404 批次证据：
- * 普通条目 / skip-worktree / assume-unchanged / 冲突 stage 1/2/3 / gitlink 160000 /
- * 空索引 / 特殊文件名 / 损坏索引 / 非仓库。
- */
-function splitIndexInventory(lsFilesVerboseStage) {
-  const verbose = [];
-  const stage = [];
-  for (const line of lsFilesVerboseStage.split(/\r?\n/)) {
-    if (line.length === 0) continue;
-    const tab = line.indexOf("\t");
-    if (tab < 0) {
-      verbose.push(line);
-      continue;
-    }
-    const fields = line.slice(0, tab);
-    const path = line.slice(tab + 1);
-    verbose.push(`${fields.slice(0, 1)} ${path}`);
-    stage.push(`${fields.slice(2)}\t${path}`);
-  }
-  return { verbose: verbose.join("\n"), stage: stage.join("\n") };
-}
 
 /**
  * 会审谱系克隆的判脏：与通用回收同一套 TD-374 判据——索引标志清点（skip-worktree、
@@ -1342,6 +1322,12 @@ export async function planWorktreeReclaim({
     checkConcurrency: limit,
   });
 
+  // 第 204 批（TD-310）：lead_workspace 只读复用克隆的回收计划。与会审谱系克隆同理——
+  // 克隆在 WAO 运行目录的 `.lead-workspace/clones/` 下、不在任何源仓里，直接扫目录（不看
+  // 槽：宿主重启后 Lead 会话身份变了，老槽再没人用，靠换代永远清不到）。条件：用过它的
+  // 运行都已终态且停止已核验、最后一次使用结束 > 24h、无占用、干净、无独有提交。
+  const leadWorkspacePlan = await planLeadWorkspaceCloneReclaim({ runDir: runDirAbs, now });
+
   // 普查：登记 worktree（登记路径的目录名即 runId 面）∪ 每个允许根下的空壳
   // 目录与未登记链接 ∪ wao/* 分支。raw 路径经 resolve 归一为原生分隔符——git
   // porcelain 在 Windows 输出正斜杠，与 node join 的反斜杠混比会让前缀判定静
@@ -2076,6 +2062,12 @@ export async function planWorktreeReclaim({
     keep: lineageClones.filter((i) => i.action === "keep").length,
     reclaim: lineageClones.filter((i) => i.action === "reclaim").length,
   };
+  // 第 204 批：lead_workspace 只读复用克隆面（与 lineageClones 并列）。
+  const leadWorkspaceClones = leadWorkspacePlan.items;
+  const leadWorkspaceCounts = {
+    keep: leadWorkspaceClones.filter((i) => i.action === "keep").length,
+    reclaim: leadWorkspaceClones.filter((i) => i.action === "reclaim").length,
+  };
 
   const plan = {
     version: 1,
@@ -2093,9 +2085,11 @@ export async function planWorktreeReclaim({
       waoBranches: branches.length,
       byCategory,
       lineageClones: lineageCounts,
+      leadWorkspaceClones: leadWorkspaceCounts,
     },
     items,
     lineageClones,
+    leadWorkspaceClones,
   };
   const bytes = Buffer.from(JSON.stringify(plan, null, 2) + "\n", "utf8");
   if (outPath) writeFileSync(outPath, bytes);
@@ -2823,10 +2817,20 @@ export async function applyWorktreeReclaim({
   const lineageTargetOf = (i) => (isConsultLineageCloneName(i.cloneName)
     ? join(planRunDir, ".consult-lineage", "clones", i.cloneName)
     : null);
+  // 第 204 批（TD-310）：lead_workspace 只读复用克隆面（旧计划没有这个键 = 不处置）。
+  const leadWorkspaceItems = Array.isArray(plan.leadWorkspaceClones)
+    ? plan.leadWorkspaceClones.filter((i) => i && typeof i === "object")
+    : [];
+  const leadWorkspaceReclaimItems = leadWorkspaceItems.filter((i) => i.action === "reclaim");
+  const leadWorkspaceKeepItems = leadWorkspaceItems.filter((i) => i.action !== "reclaim");
+  const leadWorkspaceTargetOf = (i) => (isLeadWorkspaceCloneName(i.cloneName)
+    ? join(leadWorkspaceCloneRootPath(planRunDir), i.cloneName)
+    : null);
   const targets = [
     ...treeItems.map((i) => i.treePath),
     ...huskItems.map((i) => i.treePath),
     ...lineageReclaimItems.map(lineageTargetOf).filter((p) => p !== null),
+    ...leadWorkspaceReclaimItems.map(leadWorkspaceTargetOf).filter((p) => p !== null),
   ];
 
   const stamp = new Date(now());
@@ -3350,6 +3354,31 @@ export async function applyWorktreeReclaim({
       results.push({
         runId: item.runId ?? null, action: "keep_lineage_clone", outcome: "kept",
         reason: item.reason ?? "kept", ...(item.clonePath ? { clonePath: item.clonePath } : {}),
+      });
+    }
+
+    // ── 第 204 批（TD-310）：lead_workspace 只读复用克隆（在对应槽锁内重核占用/最后使用
+    // > 24h/干净/无独有提交再删；当前代的 clone 记录不清——下一轮在原路径重建、照常续接）。──
+    for (const item of leadWorkspaceReclaimItems) {
+      const target = leadWorkspaceTargetOf(item);
+      const r = target === null
+        ? { outcome: "skipped", reason: "bad_item" }
+        : await applyLeadWorkspaceCloneReclaim({ runDir: planRunDir, item, now });
+      results.push({
+        runId: item.runId ?? null,
+        action: "remove_lead_workspace_clone",
+        outcome: r.outcome === "deleted" ? "removed" : r.outcome,
+        ...(r.reason ? { reason: r.reason } : {}),
+        ...(r.detail ? { detail: r.detail } : {}),
+        cloneName: item.cloneName ?? null,
+        clonePath: target,
+      });
+    }
+    for (const item of leadWorkspaceKeepItems) {
+      results.push({
+        runId: item.runId ?? null, action: "keep_lead_workspace_clone", outcome: "kept",
+        reason: item.reason ?? "kept", cloneName: item.cloneName ?? null,
+        ...(item.clonePath ? { clonePath: item.clonePath } : {}),
       });
     }
 

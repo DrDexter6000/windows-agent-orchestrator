@@ -77,7 +77,9 @@ async function worktreeReclaimCommand(rest, config) {
     }
     for (const r of result.results) {
       const why = r.reason ? `（${r.reason}${r.detail ? `：${r.detail}` : ""}）` : "";
-      console.log(`  ${r.action} ${r.runId}${r.branch ? ` ${r.branch}` : ""} -> ${r.outcome}${why}`);
+      // 克隆面（谱系/只读复用）没有 runId 时用它自己的名字，别打一行 null。
+      const who = r.runId ?? r.cloneName ?? null;
+      console.log(`  ${r.action} ${who}${r.branch ? ` ${r.branch}` : ""} -> ${r.outcome}${why}`);
     }
     // TD-374：脏树删前备份了几棵、存在哪里（跳过的树与原因已在上面逐项列出，如
     // dirty_backup_failed / dirty_backup_too_large——跳过的树没删、分支也没删）。
@@ -160,6 +162,19 @@ async function worktreeReclaimCommand(rest, config) {
       console.log(
         `  回收谱系克隆 ${c.cloneName}  原因=${c.reason}  最后使用=${last}  源仓=${c.workspace ?? "无"}`
         + (c.dirty ? "  脏克隆：删除前先把未保存内容备份进记录的 dirty/" : ""),
+      );
+    }
+  }
+  // 只读复用克隆（TD-310）在 run-dir 自己的 .lead-workspace/clones/ 下，同样单列一面。
+  const leadWorkspace = plan.leadWorkspaceClones ?? [];
+  if (leadWorkspace.length > 0) {
+    const counts = plan.counts.leadWorkspaceClones ?? { keep: 0, reclaim: 0 };
+    console.log(`  只读复用克隆（run-dir 下 .lead-workspace/clones）：回收 ${counts.reclaim}，保留 ${counts.keep}`);
+    for (const c of leadWorkspace.filter((i) => i.action === "reclaim")) {
+      const last = Number.isFinite(c.lastUsedAt) ? new Date(c.lastUsedAt).toISOString() : "无";
+      console.log(
+        `  回收只读复用克隆 ${c.cloneName}  原因=${c.reason}  代数=${c.epoch ?? "?"}  最后使用=${last}`
+        + `  槽键=${c.keyHash ? `${c.keyHash.slice(0, 16)}…` : "无（无槽）"}`,
       );
     }
   }

@@ -17,6 +17,13 @@ import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { COMMAND_NAMES, SPAWN_RETIRED_MESSAGE, WAO_ASK_RETIRED_MESSAGE } from "../../src/cliHelp.js";
 import { captureLog, runCliOnPathNode, makeDoctorPanelFixture, doctorPanelRun } from "./_cliTestHelpers.mjs";
 
+// 本测试进程可能运行在 WAO worker 上下文里（派发族测试在 worker 上下文会按决定 0047 的
+// env 标记 / worktree cwd 两臂被拒——那是预期行为，不是回归）：本文件有几条用例会起真实
+// CLI 的 `run --background`。删掉血统标记并启用守卫自带的 Lead 豁免（与 consultLineageE2e
+// 等派发族测试同一写法），模拟普通 Lead/Host 侧调用环境——只影响本测试进程。
+delete process.env.WAO_IN_WORKER;
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+
 test("registry validate: prependArgs 必须是数组", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-registry-validate-"));
   try {
