@@ -13,7 +13,8 @@
 //   R5 找不到槽按无槽处理（扫目录的回收面能清掉孤儿克隆）；
 //   R6 目录已不在 / 名字不合形状 → 具名跳过；
 //   R7 克隆根是联接点 → 整面保留；
-//   R8 计划之后同键派发在原路径重建了克隆 → 两次 apply 都 ownership_changed 跳过。
+//   R8 计划之后同键派发在原路径重建了克隆 → 两次 apply 都 ownership_changed 跳过；
+//   R9 克隆 HEAD 出计划前就与槽记录不同 → 按计划记下的实际 HEAD 核对，可回收。
 //
 // 时间用注入的 now 造"最后一次使用已超过 24 小时"（不等待真实时间）。
 
@@ -456,6 +457,49 @@ test("LWC-R8: 计划之后同键派发在原路径重建了克隆 → 两次 app
     assert.deepEqual([freshItem.action, freshItem.reason], ["reclaim", "idle"]);
     assert.equal(freshItem.recordedHead, sha2);
     const deleted = await applyLeadWorkspaceCloneReclaim({ runDir, item: freshItem, now: () => later });
+    assert.deepEqual(deleted, { outcome: "deleted" });
+    assert.equal(existsSync(clonePath), false);
+  } finally {
+    rm(runDir);
+    rm(repo);
+  }
+});
+
+test("LWC-R9: 克隆 HEAD 在出计划前就与槽记录不同（对齐后、写槽前退出）→ 计划与 apply 同一判据，可回收；批准之后再变才跳过", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lwr-drift-"));
+  const repo = makeRepo();
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LEAD_WORKSPACE_CLONE_REUSE_MAX_AGE_MS - 60_000).toISOString();
+    const { clonePath } = await makeClonedSlot({ runDir, repo, runId: "run_r9_a", updatedAt: now - 2 * DAY });
+    const name = clonePath.split(/[\\/]/).pop();
+    const sha1 = git(clonePath, "rev-parse", "HEAD");
+    writeRunTranscript(runDir, { runId: "run_r9_a", worktreePath: clonePath, ts: oldTs });
+
+    // 模拟"同代对齐完成、写槽前退出"：克隆已在源仓的新提交上，槽仍记旧 SHA。
+    writeFileSync(join(repo, "a.txt"), "two\n", "utf8");
+    git(repo, "commit", "-q", "-am", "next");
+    const sha2 = git(repo, "rev-parse", "HEAD");
+    git(clonePath, "fetch", "-q", "origin", "main");
+    git(clonePath, "checkout", "-q", "-B", `wao/${name}`, "FETCH_HEAD");
+    assert.equal(git(clonePath, "rev-parse", "HEAD"), sha2);
+
+    const later = now + 2 * DAY;
+    const plan = await planLeadWorkspaceCloneReclaim({ runDir, now: () => later });
+    const item = plan.items.find((i) => i.cloneName === name);
+    assert.deepEqual([item.action, item.reason], ["reclaim", "idle"]);
+    assert.equal(item.recordedHead, sha1, "槽记录仍是旧 SHA");
+    assert.equal(item.cloneHead, sha2, "计划记下克隆实际 HEAD");
+
+    // 批准之后克隆又被动过 → 跳过。
+    git(clonePath, "checkout", "-q", "-B", `wao/${name}`, sha1);
+    const moved = await applyLeadWorkspaceCloneReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(moved, { outcome: "skipped", reason: "ownership_changed" });
+    assert.equal(existsSync(clonePath), true);
+
+    // 恢复到计划时的样子 → 同一份计划能删（以前这里会永远 ownership_changed）。
+    git(clonePath, "checkout", "-q", "-B", `wao/${name}`, sha2);
+    const deleted = await applyLeadWorkspaceCloneReclaim({ runDir, item, now: () => later });
     assert.deepEqual(deleted, { outcome: "deleted" });
     assert.equal(existsSync(clonePath), false);
   } finally {

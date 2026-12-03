@@ -626,10 +626,23 @@ const basePlanItem = (extra) => ({
   runId: null,
   lastUsedAt: null,
   recordedHead: null,
+  cloneHead: null,
   pendingRecord: false,
   reason: null,
   ...extra,
 });
+
+/** 克隆当前 HEAD（读不出 = null）。 */
+function readCloneHead(clonePath, execFn) {
+  try {
+    const head = String(execFn("git", ["rev-parse", "HEAD"], {
+      cwd: clonePath, env: gitChildEnv(), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+    })).trim();
+    return isCanonicalCloneSha(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
 
 /** 槽里这一代的检出 SHA（当前代 = clone.head；更早各代 = priors 里的记录）。 */
 function recordedHeadFor(entry, epoch) {
@@ -783,7 +796,14 @@ export async function planLeadWorkspaceCloneReclaim({
       items.push(basePlanItem({ ...common, reason: judge.reason }));
       continue;
     }
-    items.push(basePlanItem({ ...common, action: "reclaim", reason: "idle" }));
+    // 记下克隆此刻实际的 HEAD：apply 核对"批准之后没再变"用它，而不是槽里记的 SHA——
+    // 同代对齐后、写槽前退出会让两者在出计划前就不同（内容已判安全），用槽记录比会永远跳过。
+    const cloneHead = readCloneHead(proven.path, execFn);
+    if (cloneHead === null) {
+      items.push(basePlanItem({ ...common, reason: "clone_unreadable" }));
+      continue;
+    }
+    items.push(basePlanItem({ ...common, cloneHead, action: "reclaim", reason: "idle" }));
   }
   return {
     items,
@@ -850,6 +870,7 @@ export async function applyLeadWorkspaceCloneReclaim({
   const plannedKeyHash = typeof item.keyHash === "string" && /^[0-9a-f]{64}$/.test(item.keyHash)
     ? item.keyHash : null;
   const plannedHead = isCanonicalCloneSha(item.recordedHead) ? item.recordedHead : null;
+  const plannedCloneHead = isCanonicalCloneSha(item.cloneHead) ? item.cloneHead : null;
 
   try {
     // 锁名 = 目录名里的 16 位前缀（sessionReuse 的槽锁只取键前 16 位）：有槽的派发/克隆
@@ -871,16 +892,11 @@ export async function applyLeadWorkspaceCloneReclaim({
       // 与计划时对比：认领/代记录/克隆 HEAD 任一变了就跳过（可能已有新一轮在用这棵树）。
       const currentHead = recordedHeadFor(entry, epoch);
       if (keyHash !== plannedKeyHash || currentHead !== plannedHead) return skip("ownership_changed");
-      if (currentHead !== null) {
-        let actualHead = null;
-        try {
-          actualHead = String(execFn("git", ["rev-parse", "HEAD"], {
-            cwd: clonePath, env: gitChildEnv(), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
-          })).trim();
-        } catch {
-          actualHead = null;
-        }
-        if (actualHead !== currentHead) return skip("ownership_changed");
+      // 克隆实际 HEAD 与出计划时记下的比（旧计划没有 cloneHead 时退回槽记录）：
+      // 批准之后又被对齐过 = 有新一轮动过它。
+      const expectedCloneHead = plannedCloneHead ?? currentHead;
+      if (expectedCloneHead !== null && readCloneHead(clonePath, execFn) !== expectedCloneHead) {
+        return skip("ownership_changed");
       }
       if (!pathPresent(clonePath)) return skip("already_gone");
       let occupancy;
