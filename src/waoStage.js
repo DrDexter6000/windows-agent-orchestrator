@@ -3,9 +3,9 @@
  *
  * 背景（TD-83）：dogfood 反复观察到 Lead 倾向"敷衍"——只派一次 worker（通常是
  * researcher）然后自己把剩下全干完，跳过 spec/plan/汇总/总结等编排产物。根因是
- * SKILL.md 的"职责链"是散文建议，阶段 1/2/5/6 没有任何产物 gate，跳过 = 隐形。
+ * 阶段 1/2/5/6 没有任何产物 gate，跳过 = 隐形。
  *
- * stage 把散文职责链升级为"6 阶段产物门控 pipeline"。强制力 = 曝光（可见），不是拦截。
+ * stage 把这些阶段做成"6 阶段产物门控 pipeline"。强制力 = 曝光（可见），不是拦截。
  * Lead 仍全权可跳过任意阶段，但每走完一个阶段必须 `wao stage <n>` 声明，让 pipeline
  * 进度对用户/dashboard 可见。跳过阶段会在 dashboard 留缺口（[1]spec — 而非 ✓）。
  *
@@ -14,8 +14,8 @@
  * 声明存进 .wao/pipeline/ 槽位（TD-91：与 decisions/ 的 ADR 分离——STAGE 是运行时声明，
  * decisions 是冻结决策）。用 STAGE- 前缀与 ADR 的 NNNN- 区分。
  *
- * STAGE_NUMBERS 是阶段编号的权威枚举（SSOT），SKILL.md 和 docs-consistency 守卫指向它。
- * 改这个数组 = 同步改 SKILL 文档 + 守卫测试。
+ * STAGE_NUMBERS 是阶段编号的权威枚举（SSOT）；SKILL.md 不抄阶段号，只指向裸
+ * `wao stage`（docs-consistency 守卫核对）。
  *
  * R9（决策 0023，三席会审产品化）：stage 2/4 可携带 panel 记录（--panel-seats
  * 自报副审 / --panel-skip-reason 跳过理由闭集码）。Advisory 非门禁：无 panel
@@ -25,8 +25,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * 阶段定义（SSOT）。SKILL.md 的职责链章节必须与此一致
- * （test/docs-consistency.test.js 守卫）。
+ * 阶段定义（SSOT）。
  *
  * 每个 stage = pipeline 的一步，顺序固定（理解→编排→派发→验收→汇总→总结）。
  * 编号是枚举不用自由文本，防 Lead 跳号或自造阶段逃避门控。
@@ -47,8 +46,8 @@ export const STAGE_DESC = {
 const STAGE_PREFIX = "STAGE-";
 
 /**
- * 三席会审跳过理由码的权威闭集（SSOT，R9/决策 0023）。SKILL/docs/cliHelp 的
- * 表述与 docs-consistency 守卫都 import 本数组对账，不复制值指纹（TD-120）。
+ * 三席会审跳过理由码的权威闭集（SSOT，R9/决策 0023）。手册与守卫从本数组取值，
+ * 不复制（TD-120）。
  * 细节差异（如 provider 临时不可用）进 --note，不扩闭集。
  */
 export const PANEL_SKIP_REASONS = Object.freeze([

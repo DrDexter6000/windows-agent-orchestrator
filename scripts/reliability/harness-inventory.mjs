@@ -6,8 +6,7 @@
 //
 // 读什么（环境读取面纪律，docs/milestone-discipline.md §7）：本地侧读
 // --registry 指定的注册表文件，【缺省 config/agents.json】——这是 Lead 的盘点
-// 命令，缺省就读 live 注册表；测试与模板试跑一律显式 --registry 注入，绝不裸用
-// 默认。官方最新侧：npm 发行的四个 backend 各一次对 npm 公共注册表 dist-tags
+// 命令，缺省就读 live 注册表。官方最新侧：npm 发行的四个 backend 各一次对 npm 公共注册表 dist-tags
 // 端点的 GET（Node 内置 fetch，不经 npm 进程——`npm view` 会读用户 .npmrc（可能
 // 指向私有源并带凭据）、写 npm 缓存与日志，违背本命令"不读凭据、不写文件"的
 // 只读边界）；zcode 不查网络，读本机 ZCode 更新器日志的最近一条结论。

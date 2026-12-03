@@ -737,7 +737,7 @@ export function isDeclaredUnverifiableDelivery(events, runId, createdRef) {
  * TD-179: validate the single bound decision event against the created ref,
  * the (optional) original outcome event, and the reverify chain projection.
  *
- * Normative rules (docs/02-architecture.md delivery-decision section):
+ * Checks (the contract lives in the docs/02-architecture.md delivery-decision section):
  *   - identity: the decision's DeliveryRef must be a usable object with the
  *     SAME canonical (runId, baseCommit, deliveryCommit) as the created ref;
  *   - any PRESENT top-level deliveryCommit / embedded verifiedCommit must

@@ -3,7 +3,7 @@
 // TD-223（2026-10-07）：claude-code native OAuth 临时配置目录的存量清扫（纯函数模块）。
 // 背景：backends/claudeCode.js 的 prepareClaudeOauthConfigDir 每次 spawn 在
 // os.tmpdir() 建 wao-claude-oauth-* 目录（含 ~/.claude/.credentials.json 副本），
-// 修复前 run 终态无任何删除——%TEMP% 实测堆积 1308 个（docs/tech-debt.md TD-223）。
+// 修复前 run 终态无任何删除——%TEMP% 实测堆积 1308 个（TD-223）。
 // 修复后 backend.dispose() 在 run 终态删除本进程创建的目录；本模块负责**进程外
 // 视角**的存量清扫：带 .wao-owner.json 标记的目录按 pid 存活判定（创建者进程还
 // 活着就不删——那是活 run 的目录）；无标记/标记不可解析（修复前的遗留目录）按

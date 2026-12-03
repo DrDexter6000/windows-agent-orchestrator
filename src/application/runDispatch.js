@@ -793,7 +793,7 @@ export async function dispatchRun({
   // and spawns with cwd: agent.cwd (the ENOENT-blames-the-executable trap); an
   // HTTP backend (no preflightInvocation) threads cwd to
   // the serve API as a REMOTE directory hint — no local spawn, no local
-  // ENOENT trap — and is exempt, exactly as docs/usage.md promises and as
+  // ENOENT trap — and is exempt, exactly as docs/usage/dispatch.md describes and as
   // layer 2 already exempts it (symmetric semantics: local-spawn backends are
   // checked at BOTH layers, HTTP backends at NEITHER). The backend instance is
   // resolved through the caller-injected backendFor when present and the
