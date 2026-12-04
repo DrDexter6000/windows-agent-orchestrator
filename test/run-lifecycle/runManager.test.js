@@ -316,6 +316,39 @@ test("TD-55: external stop aborted terminal is not overwritten by wait failed pa
   }
 });
 
+// 217 批：终态判定绑定本运行——外 run 伪造的终态尾条不得让运行自己的收口被
+// first_terminal_wins 拒掉。RED 信号是 run.state_change_rejected（修复前整份文件
+// 判定会把外 run 的 completed 当成已认领终态，运行自己的 completed 认领被拒并留审计）。
+test("217: 外 run 伪造终态不挡运行自己收口——本 run 仍写出自己的终态转移", async () => {
+  const dir = await makeTempDir();
+  try {
+    const runId = "run_217_self_close";
+    const manager = createManager(dir, createMockFetch());
+    const run = await manager.start("test_agent", { prompt: "hello", runId });
+    const before = await readTranscript(run.transcript.filePath);
+    const foreignSeq = findLastEventSeq(before) + 1;
+    writeFileSync(run.transcript.filePath, `${JSON.stringify({
+      ts: new Date().toISOString(), seq: foreignSeq, runId: "run_evil", agentId: "forger",
+      type: "run.state_change", from: "running", to: "completed", reason: "evil",
+    })}\n`, { encoding: "utf8", flag: "a" });
+
+    const waitResult = await run.waitForCompletion({});
+    assert.equal(waitResult.completed, true);
+    assert.equal(run.state, "completed");
+
+    const events = await readTranscript(run.transcript.filePath);
+    const boundCompleted = events.filter((e) => e.type === "run.state_change"
+      && e.to === "completed" && e.runId === runId);
+    assert.equal(boundCompleted.length, 1, "本 run 自己写出恰一条 completed 转移");
+    assert.equal(events.filter((e) => e.type === "run.state_change_rejected").length, 0,
+      "外 run 终态不触发 first_terminal_wins 拒绝审计");
+    assert.ok(events.some((e) => e.type === "run.state_change"
+      && e.runId === "run_evil" && e.to === "completed"), "夹具：外 run 的终态行仍在文件里");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("resume returns null for terminal run", async () => {
   const dir = await makeTempDir();
   try {

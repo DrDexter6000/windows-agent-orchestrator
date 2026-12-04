@@ -148,8 +148,8 @@ test("planLaneOnboarding + factory 探测: zcode 缺 binary → 拒绝并点名�
   assert.match(missing.reason, /docs\/usage\/lanes\.md/);
 
   const foundPath = ZCODE_STANDARD_BINARY_PATHS[0];
-  // PERSONAL 不在子进程继承集合里：只能从条目 env 解析（这里条目 env 给出两者，
-  // 证明"能解析到真实文件就不写 env 覆盖"）。
+  // PERSONAL 与 BUILTIN 都在子进程继承集合里（TD-330）：条目 env 给出两者时，
+  // 证明"能解析到真实文件就不写 env 覆盖"。
   const foundProbe = probeLane({
     ...composed,
     env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "C:/cfg/builtin.json", ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "C:/cfg/personal.json" },
@@ -188,7 +188,7 @@ test("planLaneOnboarding: kimi 缺可信本地端点 → 拒绝（不替用户�
   assert.equal(ok.ok, true);
 });
 
-test("factory 本机值探测：按子进程实际继承集合判断承重环境变量（条目 env 可用；PERSONAL 不在继承集合）", () => {
+test("factory 本机值探测：按子进程实际继承集合判断承重环境变量（条目 env 可用；BUILTIN/PERSONAL 同族继承）", () => {
   const lane = LANES.lanes.find((l) => l.id === "glm-flash");
   const composed = { ...lane, cwd: ".", binary: "C:/zcode/zcode.cjs" };
   // 条目 env 里能解析到真实文件 → 就绪；不写 env 覆盖。
@@ -198,7 +198,7 @@ test("factory 本机值探测：按子进程实际继承集合判断承重环境
   );
   assert.deepEqual(fromAgentEnv.unreadyNames, []);
   assert.deepEqual(fromAgentEnv.values, {}, "承重 env 不写覆盖");
-  // BUILTIN 在进程环境里 = 子进程会继承 → 就绪；PERSONAL 在进程环境里**不继承** → 未就绪。
+  // BUILTIN 在进程环境里 = 子进程会继承 → 就绪；PERSONAL 不在进程环境里 → 未就绪。
   const builtinInProc = probeLane(composed, {
     isFile: () => true,
     processEnv: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "C:/cfg/b.json" },
@@ -208,9 +208,9 @@ test("factory 本机值探测：按子进程实际继承集合判断承重环境
     isFile: () => true,
     processEnv: { ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "C:/cfg/p.json" },
   });
-  assert.ok(personalInProc.unreadyNames.includes("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"),
-    "PERSONAL 不在 buildChildEnv 的继承集合里 → 进程环境不算");
-  // User 作用域同理：BUILTIN 可用；PERSONAL 不算。
+  assert.deepEqual(personalInProc.unreadyNames, ["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"],
+    "PERSONAL 也在 buildChildEnv 的继承集合里 → 进程环境算");
+  // User 作用域同理：两者都在继承集合里——BUILTIN 只给 User 值时 PERSONAL 仍缺，反之亦然。
   const builtinUser = probeLane(composed, {
     isFile: () => true,
     userEnv: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "C:/cfg/user-b.json" },
@@ -220,7 +220,8 @@ test("factory 本机值探测：按子进程实际继承集合判断承重环境
     isFile: () => true,
     userEnv: { ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "C:/cfg/user-p.json" },
   });
-  assert.ok(personalUser.unreadyNames.includes("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"));
+  assert.deepEqual(personalUser.unreadyNames, ["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"],
+    "PERSONAL 从 User 作用域也能解析");
   // 路径是目录（isFile=false）→ 未就绪，即使值在场。
   const dirPath = probeLane(composed, {
     isFile: () => false,

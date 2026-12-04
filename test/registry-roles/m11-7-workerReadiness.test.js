@@ -67,10 +67,17 @@ test("M11-7-R1a: optional env names are NOT required (no false blocker)", () => 
   assert.ok(inheritedEnvNames(codex).includes("CODEX_HOME"), "CODEX_HOME is inherited (optional)");
   const zcode = { backend: "zcode", id: "coder_zcode" };
   assert.deepEqual(requiredCredentialNames(zcode), [], "zcode has NO required creds (login shared with desktop)");
+  const zcodeInherited = inheritedEnvNames(zcode);
   assert.ok(
-    inheritedEnvNames(zcode).includes("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"),
+    zcodeInherited.includes("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"),
     "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE is inherited (optional) — app-server exits without it",
   );
+  // TD-330：PERSONAL 与 BUILTIN 同族（都是文件路径，不是凭据）——doctor 两者都
+  // 当承重变量检查，进程继承名单必须同时放行这两个。
+  assert.deepEqual(zcodeInherited, [
+    "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+    "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+  ], "zcode inherits BOTH provider config file variables");
 });
 
 test("M11-7-R1b: explicitly-declared REQUIRED credential blocks when missing", async () => {
