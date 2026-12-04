@@ -36,7 +36,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 `runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。runDir 下的 `.runner-<runId>.stderr` 先于转录删除或归档，删不掉、移不动或目标已存在时这一对都不动。
 
-`--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——技术债与摩擦记录多以 runId 文件名为证据锚，改名即锚灭失。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
+`--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——别处的记录多以 runId 文件名为引用锚，改名会断引用。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
 
 归档后的 run 不再出现在 `runs list`、`runs metrics --summary`、`runs dashboard`、`runs grep`；按 runId 直读（status/tail/collect 等）会 ENOENT。法医取证进 `runs-archive/` 按原文件名查。
 
@@ -57,7 +57,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 四步：
 
-1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（决定档等私有记录不在仓库里时用；清单记进计划，apply 按 sha 绑定）。
+1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（引用记录放在仓库外时用；清单记进计划，apply 按 sha 绑定）。
 2. 审阅与判定：谁判定、哪些要用户同意，见 `docs/02-architecture.md` §4.3「人工清退」。`include_required` 类保留项（未并入 main，且 tip 短 SHA 被 docs/、README 或 `--ref-root` 指定的目录引用，或只有分支没有树且三处无转录）判定可以回收的，带 `--include <runId>` 重新生成计划。
 3. 执行：`npm run cli -- worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]`。apply 重核仓库与计划绑定，一律用计划里的运行目录（不一致拒绝）；分支先进 bundle（完整历史，list-heads 含 tip）；树逐棵复核：嵌套项先重证范围（父树在册同仓、路径未变、无链接；旧形状不动）、内容指纹、逐成员现读转录后才摘，ref 比对后才删；删前对依赖被取代放行者按现状重证、其余已打包成员复核（裁决/线系/被取代三条都不满足才跳过：`delivery_packaged_undecided_now`；枚举不完整时计划不出删除项、执行跳过）；记录（计划副本、逐项结果、快照、bundle sha256）落 `<runs 同级>/runs-archive/<yyyy-mm>/worktree-reclaim-*/`，成败都落；记录写失败、目录缺失或删分支时登记读不出以非零退出码结束并列出已删部分。
 4. 收口：`npm run hygiene`。

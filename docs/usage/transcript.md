@@ -19,7 +19,7 @@ read_when: transcript 的位置与事件清单入口（清单在生成层）
 - 反过来 completed 也不保证交付成功：打包成功即转 completed，验证在其后执行且不回改终态；成败要看结果里的 deliveryRef 与 verification 结果。
 - 区分"worker 是否产出过模型工作"看 completionMarker：`run.completed` / `run.delivery_failed` / `run.error`(phase=delivery) 可携带 `completionMarker: "completed_empty"`（闭集 DONE_MARKERS 成员），表示 worker 零产出。
 - 空 diff 打包失败（`empty_diff`）另有一种相反情形：worker 按交付合同停手并上报了 `SCOPE_EXPANSION_REQUIRED`。此时 `run.delivery_failed` / `run.error`(phase=delivery) 携带 `workerDeclared: "scope_expansion_required"`，`runs diagnose` / `run_diagnose` 的 evidence 多一条 "worker stopped on purpose…" 事实；路径与理由在 worker 的最终回复里（`collect <runId> --final`），失败码仍是 `empty_diff`，不为它新增码值。
-- 排查入口：MCP `run_diagnose` / `run_await_result`（CLI 对应 `runs diagnose` / `runs wait`；category=no_effect ↔ code=completed_empty）。交付类 + completed_empty 的失败出口（scorecard 门拦下或打包失败）还会向 `runs/ALERTS.log` 写 level=no_effect 告警，每 run 至多一次。
+- 排查入口：MCP `run_diagnose` / `run_await_result`（CLI 对应 `runs diagnose` / `runs wait`；category=no_effect ↔ code=completed_empty）。交付类 + completed_empty 的失败出口（scorecard 门拦下或打包失败）还会向该运行转录旁的 `ALERTS.log` 写 level=no_effect 告警，每 run 至多一次。
 
 ## 直接读 transcript
 
