@@ -498,7 +498,7 @@ registry certification **默认是 advisory 证据，不是 permission gate**：
 - **Owner 旁路**：`manualOverride:"cleared"` 在 summary 中**找到该 worker 记录后**才生效（无记录仍拒），并绕过身份、状态、新鲜度三项检查。
 - **配套可见性（非阻塞）**：`registry validate` 对已注册但 summary 记录缺 `providerKey` / `lastFullHealthyRunAt` 的 lane 输出 legacy 台账 advisory（随 validate 既有 ⚠ warning 通道逐行打印/进 `--format json` 的 `warnings[]`，不改 validate 的通过/失败语义）；存量记录**不自动重认证**——补全新维度/新字段的唯一路径是对目标 worker 重跑 `npm run reliability -- --agent <id>`。
 
-**lead_preflight 证明边界**：preflight 完成永不意味着任何 worker 已被认证/授权/做过 live check（每个 worker 的 `providerReadiness` 恒为 unknown/not_checked）。
+**lead_preflight 证明边界**：preflight 完成永不意味着任何 worker 已被认证/授权/做过 live check（`providerReadiness` 恒为 unknown/not_checked，所以预检省略该字段，`registry list` 照带）。
 
 **conditional worker 边界**：Active run、conditional worker、dirty workspace 只是事实，不自动禁止派发。
 
