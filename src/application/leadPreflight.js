@@ -53,14 +53,12 @@ import { countProjectBuckets, PROJECT_BUCKET_HINT_THRESHOLD } from "../projectBu
 import {
   projectLaneProfiles,
   readLaneTraits,
-  CAVEATS_CAP,
-  CAVEAT_MAX_CHARS,
-  COST_MAX_CHARS,
+  compactLaneRow,
   COST_TIER_MAX,
   COST_TIER_SCALE_MAX_CHARS,
+  LANE_DETAIL_POINTER,
   OWNER_RULES_CAP,
   OWNER_RULE_MAX_CHARS,
-  PROJECTED_NOTE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   RATING_BASES,
@@ -69,8 +67,6 @@ import {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
-  SCORE_LABEL_MAX_CHARS,
-  SCORED_DIMENSIONS,
 } from "./laneProfile.js";
 // 0087 §5：MCP 服务处在 worker 上下文时 lanes 置 null（WAO 不向 worker 投影
 // 画像）。判定注入以便测试；缺省读真实 env/cwd。
@@ -89,14 +85,11 @@ import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 
 export {
-  CAVEATS_CAP,
-  CAVEAT_MAX_CHARS,
-  COST_MAX_CHARS,
   COST_TIER_MAX,
   COST_TIER_SCALE_MAX_CHARS,
+  LANE_DETAIL_POINTER,
   OWNER_RULES_CAP,
   OWNER_RULE_MAX_CHARS,
-  PROJECTED_NOTE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   RATING_BASES,
@@ -105,8 +98,6 @@ export {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
-  SCORE_LABEL_MAX_CHARS,
-  SCORED_DIMENSIONS,
 };
 
 /**
@@ -546,30 +537,41 @@ export async function aggregateLeadPreflight({
     //（cwd/sessionReuse/missingCredentialEnvNames/dispatchHold 随行），legacy 注入
     // 缺字段时按各自 null/[] 兜底（同 reasoningEffort 惯例），绝不编造。会审修正：
     // **不截断**——原 registry_list 返回全部有效席位，registry 本身无条目数上限。
-    workers = agents.map((a) => ({
-      id: a.id,
-      backend: a.backend,
-      model: a.model,
-      reasoningEffort: a.reasoningEffort ?? null,
-      certification: a.certification,
-      // TD-111: certification advisory context（inventory 服务已闭集/bounded 校验；
-      // ?? null 兜底 service-shaped 注入缺字段的 legacy 形状，同 reasoningEffort 惯例）。
-      certificationReasonCode: a.certificationReasonCode ?? null,
-      certificationLastHealthyAt: a.certificationLastHealthyAt ?? null,
-      cwd: a.cwd,
-      sessionReuse: a.sessionReuse ?? null,
-      credentialAvailability: a.credentialAvailability,
-      missingCredentialEnvNames: Array.isArray(a.missingCredentialEnvNames)
-        ? a.missingCredentialEnvNames
-        : [],
-      // M12-6 FR-02: strict provider readiness truth. The inventory service
-      // provides it; the fallback keeps this aggregator truthful even when a
-      // caller supplies a service-shaped inventory without the field (only
-      // unknown/not_checked values can be derived here — no probe exists).
-      providerReadiness: a.providerReadiness ?? buildProviderReadiness(a.credentialAvailability),
-      // TD-283: Owner 暂停说明，advisory only——告知、从不拦截。
-      dispatchHold: a.dispatchHold ?? null,
-    }));
+    // 208 批：预检不做实时探测——providerReadiness 三个状态都是规范值
+    //（authenticationStatus/entitlementStatus=unknown、liveCheckStatus=not_checked）
+    // 时省略该字段（credentialAvailability 在 worker 顶层已有；预检已有一条
+    // observation 说明未做实时检查）。服务给了非常规/残缺形状时照旧原样带。
+    const omitsProviderReadiness = (pr) => pr != null
+      && pr.authenticationStatus === "unknown"
+      && pr.entitlementStatus === "unknown"
+      && pr.liveCheckStatus === "not_checked";
+    workers = agents.map((a) => {
+      const providerReadiness = a.providerReadiness ?? buildProviderReadiness(a.credentialAvailability);
+      return {
+        id: a.id,
+        backend: a.backend,
+        model: a.model,
+        reasoningEffort: a.reasoningEffort ?? null,
+        certification: a.certification,
+        // TD-111: certification advisory context（inventory 服务已闭集/bounded 校验；
+        // ?? null 兜底 service-shaped 注入缺字段的 legacy 形状，同 reasoningEffort 惯例）。
+        certificationReasonCode: a.certificationReasonCode ?? null,
+        certificationLastHealthyAt: a.certificationLastHealthyAt ?? null,
+        cwd: a.cwd,
+        sessionReuse: a.sessionReuse ?? null,
+        credentialAvailability: a.credentialAvailability,
+        missingCredentialEnvNames: Array.isArray(a.missingCredentialEnvNames)
+          ? a.missingCredentialEnvNames
+          : [],
+        // M12-6 FR-02: strict provider readiness truth. The inventory service
+        // provides it; the fallback keeps this aggregator truthful even when a
+        // caller supplies a service-shaped inventory without the field (only
+        // unknown/not_checked values can be derived here — no probe exists).
+        ...(omitsProviderReadiness(providerReadiness) ? {} : { providerReadiness }),
+        // TD-283: Owner 暂停说明，advisory only——告知、从不拦截。
+        dispatchHold: a.dispatchHold ?? null,
+      };
+    });
     checkStatus.workers = "observed";
     // M12-25: partial inventory — valid workers are returned, but the workers
     // section is a WARNING (→ complete=false) when any entry was omitted. This
@@ -881,13 +883,16 @@ export async function aggregateLeadPreflight({
         // notices（降级观察）各记一条 preflight 观察。152 批：now 提到 preflight
         // 顶层（lanes 子对象不带）。156 批修正一：投影里的 poolPeaks 留在投影内
         // 供 laneRules 用；预检的 rows 已带 quotaPool 与 peakNow，池级重复视图
-        // 不在这里透传（工具面与每次输出都省一截）。
+        // 不在这里透传（工具面与每次输出都省一截）。208 批：rows 经 compactLaneRow
+        // 瘦身（caveats/cost 原文与每格 n/note/score 移出预检），顶层 detail
+        // 指针指向完整画像出口 wao lanes；ownerRules 全文仍只在这里给全。
         lanes = {
           scale: projection.scale,
           dimensionLabels: projection.dimensionLabels,
           costTierScale: projection.costTierScale ?? null,
           ownerRules: projection.ownerRules ?? null,
-          rows: projection.rows,
+          detail: LANE_DETAIL_POINTER,
+          rows: Array.isArray(projection.rows) ? projection.rows.map(compactLaneRow) : [],
         };
         now = projection.now ?? null;
         for (const id of (projection.omittedLaneIds ?? [])) {

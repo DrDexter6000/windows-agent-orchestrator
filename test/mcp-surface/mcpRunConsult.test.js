@@ -38,8 +38,8 @@
 //       semantic guards, NOT a drilldown carrier.
 //   F — receipt capacity boundary: metadata-max shape ≤ receipt cap (8KiB,
 //       Chinese headings + populated field values); body independence
-//       (5 seats × 100KB replies → still within cap). 第 156 批修正一：laneRules
-//       完整规则放得下才带，放不下换具名容量降级（帽不抬、规则原文不截断）。
+//       (5 seats × 100KB replies → still within cap). 第 208 批：laneRules 不再
+//       复制规则全文（只有 ruleCount + 指针 + 此刻高峰），回执帽与规则体量无关。
 //   G — pure pager edges (paginateConsultText): empty text; envelope-over-cap
 //       throws; tiny-cap hard split is code-point safe and lossless.
 //
@@ -69,9 +69,7 @@ import { DRILLDOWN_TOOLS } from "../../src/application/runDrilldowns.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 import { buildConsultLabel } from "../../src/application/dispatchLabel.js";
-import { RULES_UNAVAILABLE_REASON, RULES_RECEIPT_CAPACITY_REASON } from "../../src/application/laneRules.js";
-// 159 批：预算夹具的数字取自 laneProfile SSOT（经 laneRules 转出同一常量）。
-import { OWNER_RULES_TOTAL_MAX_CHARS, OWNER_RULE_MAX_CHARS } from "../../src/application/laneRules.js";
+import { OWNER_RULES_CAP, RULES_HINT, RULES_RECEIPT_CAPACITY_REASON, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
 // ---- harness ----
 
@@ -991,29 +989,27 @@ test("MRC-E1: run_consult sits between run_dispatch_contract_check and run_conti
 
 // 第 156 批修正一：F1/F2 的输入按帽合同边界重做——120 字中文题名 + 恰好 32 字
 // 席位 id + 10 问，label 经真实构造函数（buildConsultLabel，与 Owner 看板同一条
-// 链），不再用"恰好 80 字"的合成串。规则夹具保留当前 Owner 规则体量（6 条 ×
-// 70 字 + 4 行高峰：2 池合并行 + 2 逐车道行）；0097 配置上限全量（8 条 × 120 字
-// + 16 行高峰）另测。两种边界都放不下完整规则 → 具名容量降级（帽不抬、规则原文
-// 不截断）；现有真实规模（6 条 × 70–110 字、2 行高峰、2 席、7 问）仍带完整规则。
+// 链），不再用"恰好 80 字"的合成串。第 208 批：laneRules 只带规则条数 + 指针 +
+// 此刻高峰行（不再复制规则全文）——回执体积与 Owner 规则体量无关；高峰行仍按
+// 池合并/逐车道的两形夹具（当前 4 行、0097 配置上限 16 行）。
 const TITLE_156_120 = "题".repeat(120);
 const PEAK_NOW_156 = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "周五 09:00" };
-const rulesFixture156 = (count, len) => Array.from({ length: count }, (_, i) => "规".repeat(len - 1) + String(i % 10));
 const peaksFixture156 = (rows) => Array.from({ length: rows }, (_, i) => (i % 2 === 0
   ? { pool: "池".repeat(20), lanes: ["a".repeat(20), "b".repeat(20)], peakNow: PEAK_NOW_156 }
   : { lane: "c".repeat(20), peakNow: PEAK_NOW_156 }));
-const laneRulesFixture156 = (count, len, rows) => ({
-  rules: rulesFixture156(count, len),
+const laneRulesFixture156 = (count, rows) => ({
+  ruleCount: count,
+  rulesHint: RULES_HINT,
   now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: peaksFixture156(rows) },
 });
-/** 现有规则体量（当前 6 条规则的规模 + 4 行高峰）——合同边界用。 */
-const LANE_RULES_156_CURRENT = laneRulesFixture156(6, 70, 4);
-/** 0097 配置上限全量（8 条 × 120 字 + 16 行高峰）。 */
-const LANE_RULES_156_CONFIG_MAX = laneRulesFixture156(8, 120, 16);
-/** 现有真实规模（6 条 × 70–110 字、2 行高峰）。 */
-const LANE_RULES_156_REAL = laneRulesFixture156(6, 110, 2);
-/** 159 批：规则写到总字数预算上限（8 条 × 125 字，合计恰好 1000 字压线；单条
- *  ≤ 新单条上限——单条不再钉 120）。 */
-const LANE_RULES_159_TOTAL_BUDGET = laneRulesFixture156(8, 125, 4);
+/** 现有规则条数（6 条）+ 4 行高峰——合同边界用。 */
+const LANE_RULES_156_CURRENT = laneRulesFixture156(6, 4);
+/** 0097 配置上限全量（8 条规则 + 16 行高峰）。 */
+const LANE_RULES_156_CONFIG_MAX = laneRulesFixture156(8, 16);
+/** 现有真实规模（6 条规则、2 行高峰）。 */
+const LANE_RULES_156_REAL = laneRulesFixture156(6, 2);
+/** 159 批：规则条数压上限（OWNER_RULES_CAP 条）；208 批起规则体量不影响回执。 */
+const LANE_RULES_159_TOTAL_BUDGET = laneRulesFixture156(OWNER_RULES_CAP, 4);
 const seatId156 = (i) => (i === 0 ? "s".repeat(32) : "s".repeat(31) + String(i));
 const heading120 = (i) => `问题标题第${i}号`.repeat(18).slice(0, 120);
 const heading70 = (i) => `问题标题第${i}号`.repeat(10);
@@ -1076,19 +1072,16 @@ function boundaryFixture156({ laneRules, withNextStep = false }) {
   return { result, body, measure };
 }
 
-test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 问）回执 ≤8KiB；完整规则放不下 → 具名容量降级", () => {
+test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 问）回执 ≤8KiB；laneRules 只带条数+指针", () => {
   const { result, body, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CURRENT });
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES,
     `合同边界回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  // 前提：这个边界下完整规则确实放不下（夹具没有自欺）。
-  const fullBytes = Buffer.byteLength(JSON.stringify({ ...receipt, laneRules: LANE_RULES_156_CURRENT }), "utf8");
-  assert.ok(fullBytes > CONSULT_RECEIPT_CAP_BYTES,
-    `前提：合同边界 + 完整规则放不下（实测 ${fullBytes}B > ${CONSULT_RECEIPT_CAP_BYTES}B）`);
-  assert.deepEqual(receipt.laneRules,
-    { rules: null, rulesReason: RULES_RECEIPT_CAPACITY_REASON, now: null },
-    "放不下时换具名容量降级（规则原文指向 lead_preflight 的 lanes.ownerRules）");
+  assert.deepEqual(receipt.laneRules, LANE_RULES_156_CURRENT, "laneRules 原样（条数 + 指针 + 此刻）");
+  assert.equal("rules" in receipt.laneRules, false, "208 批：回执不再复制规则全文");
+  assert.deepEqual(Object.keys(receipt.laneRules).sort(), ["now", "ruleCount", "rulesHint"],
+    "laneRules 恰三键（无 rules 数组）");
   assert.equal(receipt.label, result.label, "label 经真实构造进回执");
   assert.ok(receipt.label.length <= 80, `label ≤80（实测 ${receipt.label.length}）`);
   assert.ok(receipt.label.endsWith("…"), "120 字题名被截断（省略号收尾）");
@@ -1103,41 +1096,35 @@ test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 �
   }
 });
 
-test("MRC-F1b: 配置上限全量（8 条×120 字 + 16 行高峰）也走同一具名容量降级，回执仍 ≤8KiB", () => {
+test("MRC-F1b: 配置上限全量（8 条规则计 + 16 行高峰）→ 帽内：只把此刻快照换成具名容量降级，条数+指针保留", () => {
   const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CONFIG_MAX, withNextStep: true });
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `配置上限全量回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  const fullBytes = Buffer.byteLength(JSON.stringify({ ...receipt, laneRules: LANE_RULES_156_CONFIG_MAX }), "utf8");
-  assert.ok(fullBytes > CONSULT_RECEIPT_CAP_BYTES, `前提：配置上限全量放不下（实测 ${fullBytes}B）`);
-  assert.deepEqual(receipt.laneRules,
-    { rules: null, rulesReason: RULES_RECEIPT_CAPACITY_REASON, now: null },
-    "同一具名容量降级");
+  assert.deepEqual(receipt.laneRules, {
+    ruleCount: LANE_RULES_156_CONFIG_MAX.ruleCount,
+    rulesHint: RULES_HINT,
+    rulesReason: RULES_RECEIPT_CAPACITY_REASON,
+    now: null,
+  }, "放不下时只略去体积大的此刻快照（条数 + 指针保留，帽不抬、名单不截断）");
+  assert.equal("rules" in receipt.laneRules, false, "不复制规则全文");
   assert.equal(typeof receipt.nextStep, "string", "未终态席位仍带 nextStep");
 });
 
-// 159 批：Owner 规则改按总字数预算把关（单条上限=总预算 1000）。规则写到预算
-// 压线（8 条 × 125 字，合计 1000）时回执帽的裁决不变：放得下才带原文，放不下
-// 换同一具名容量降级——帽不抬、规则原文不截断（第 156 批修正一的裁决原样）。
-test("MRC-F1c: 规则合计压总字数预算（8 条×125 字=1000，159 批预算上限）→ 回执 ≤8KiB；放不下 → 同一具名容量降级", () => {
-  // 夹具自证（没有自欺）：合计恰好 = 总预算，每条都在单条上限内。
-  const total = LANE_RULES_159_TOTAL_BUDGET.rules.reduce((s, r) => s + r.length, 0);
-  assert.equal(total, OWNER_RULES_TOTAL_MAX_CHARS, `夹具规则合计 ${total} = 总预算`);
-  assert.ok(LANE_RULES_159_TOTAL_BUDGET.rules.every((r) => r.length <= OWNER_RULE_MAX_CHARS),
-    "每条 ≤ 单条上限（=总预算）");
+// 159 批：Owner 规则按总字数预算把关（单条上限=总预算 1000）；208 批起回执只带
+// 规则条数 + 指针——规则体量再大也不进回执，帽与规则无关。
+test("MRC-F1c: 规则条数压上限（OWNER_RULES_CAP 条）→ 回执 ≤8KiB；laneRules 仍是条数+指针", () => {
   const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_159_TOTAL_BUDGET, withNextStep: true });
+  assert.equal(LANE_RULES_159_TOTAL_BUDGET.ruleCount, OWNER_RULES_CAP, "夹具条数=Owner 规则条数上限");
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
-  assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `预算压线回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  const fullBytes = Buffer.byteLength(JSON.stringify({ ...receipt, laneRules: LANE_RULES_159_TOTAL_BUDGET }), "utf8");
-  assert.ok(fullBytes > CONSULT_RECEIPT_CAP_BYTES, `前提：预算压线规则放不下（实测 ${fullBytes}B）`);
-  assert.deepEqual(receipt.laneRules,
-    { rules: null, rulesReason: RULES_RECEIPT_CAPACITY_REASON, now: null },
-    "放不下时走同一具名容量降级（规则原文指向 lead_preflight 的 lanes.ownerRules）");
+  assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `条数压线回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
+  assert.deepEqual(receipt.laneRules, LANE_RULES_159_TOTAL_BUDGET, "条数 + 指针原样");
+  assert.equal("rules" in receipt.laneRules, false, "规则原文不进回执");
   assert.equal(typeof receipt.nextStep, "string", "未终态席位仍带 nextStep");
 });
 
-test("MRC-F3: 现有真实规模（6 条×70–110 字 + 2 行高峰 + 2 席 + 7 问）仍带完整 Owner 规则", () => {
+test("MRC-F3: 现有真实规模（6 条规则 + 2 行高峰 + 2 席 + 7 问）只带条数 + 指针", () => {
   const ids = [seatId156(0), seatId156(1)];
   const questions = Array.from({ length: 7 }, (_, i) => ({ q: i + 1, heading: heading70(i) }));
   const body = "正文不应进回执。".repeat(100);
@@ -1177,7 +1164,7 @@ test("MRC-F3: 现有真实规模（6 条×70–110 字 + 2 行高峰 + 2 席 + 7
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `真实规模回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  assert.deepEqual(receipt.laneRules, LANE_RULES_156_REAL, "放得下 → 完整规则原文不截断");
+  assert.deepEqual(receipt.laneRules, LANE_RULES_156_REAL, "回执只带条数 + 指针（不复制规则原文）");
   assert.equal(typeof receipt.nextStep, "string", "未终态席位 → nextStep 在场");
 });
 
@@ -1481,20 +1468,16 @@ test("MRC-A3: create 与 read 两条路径都带 nextStep；席位到终态后�
   }
 });
 
-test("MRC-F2: 合同边界 + 未终态席位（nextStep）回执仍 ≤8KiB；完整规则放不下 → 具名容量降级（帽不抬）", () => {
+test("MRC-F2: 合同边界 + 未终态席位（nextStep）回执仍 ≤8KiB；laneRules 保留指针与此刻", () => {
   const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CURRENT, withNextStep: true });
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   assert.equal(typeof receipt.nextStep, "string", "有未终态席位 → 带 nextStep");
   assert.equal(typeof receipt.label, "string", "label 在回执里（真实构造）");
-  const fullBytes = Buffer.byteLength(JSON.stringify({ ...receipt, laneRules: LANE_RULES_156_CURRENT }), "utf8");
-  assert.ok(fullBytes > CONSULT_RECEIPT_CAP_BYTES,
-    `前提：合同边界 + nextStep + 完整规则放不下（实测 ${fullBytes}B > ${CONSULT_RECEIPT_CAP_BYTES}B）`);
-  assert.deepEqual(receipt.laneRules,
-    { rules: null, rulesReason: RULES_RECEIPT_CAPACITY_REASON, now: null },
-    "放不下 → 具名容量降级（不是静默省略，也不是截断规则原文）");
+  assert.deepEqual(receipt.laneRules, LANE_RULES_156_CURRENT, "laneRules 原样（条数 + 指针 + 此刻）");
+  assert.equal("rules" in receipt.laneRules, false, "208 批：不复制规则全文");
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES,
-    `合同边界 + nextStep + 具名降级回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）；帽不得抬`);
+    `合同边界 + nextStep 回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）；帽不得抬`);
   assert.ok(!JSON.stringify(receipt).includes("正文不应进回执"), "正文仍不进回执");
 });
 
@@ -1560,9 +1543,9 @@ test("156 修正一: run_consult 创建回执的 laneRules 注入越界值 → �
     const NOW = { beijing: "周四 15:00", holidaysRecognized: false };
     const PEAK = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "18:00" };
     const OVER_BOUND = [
-      ["车道 id 65 字", { rules: ["规则一"], now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] } }],
-      ["规则 9 条", { rules: Array.from({ length: 9 }, (_, i) => `规则${i}`), now: { ...NOW, peaks: [] } }],
-      ["peakNow: null", { rules: ["规则一"], now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] } }],
+      ["车道 id 65 字", { ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] } }],
+      ["规则条数超限", { ruleCount: 9, rulesHint: RULES_HINT, now: { ...NOW, peaks: [] } }],
+      ["peakNow: null", { ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] } }],
     ];
     for (const [label, laneRules] of OVER_BOUND) {
       const fake = async () => ({
@@ -1596,7 +1579,7 @@ test("156 修正一: run_consult 创建回执的 laneRules 注入越界值 → �
         assert.equal(res.structuredContent.consultId, "consult_20260101000000000overbd", `${label}: consultId 在回执里`);
         assert.equal("label" in res.structuredContent, false, `${label}: 越界 label 按缺省`);
         assert.deepEqual(res.structuredContent.laneRules,
-          { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
+          { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
           `${label}: 只有 laneRules 换成共享降级形`);
       } finally {
         await client.close();

@@ -8,8 +8,13 @@
 // 固定 UTC+8）；"此刻"计算（validPeak/peakNowAt/beijingNowLabel）也在本模块
 // ——WAO 只算"世界现在是什么样"（此刻是否高峰、到几点），不算"该派谁"。
 // 159 批：Owner 规则改按总字数预算把关（合计 ≤1000 字；单条上限=总预算，
-// 与注意事项的单条上限脱钩）——规则每次都要原样带上（laneRules、会审回执、
-// lead_preflight），要守的是总量，不是每一条的长度。
+// 与注意事项的单条上限脱钩）——规则全文只在 lead_preflight 的 lanes.ownerRules
+// 一处给全（第 208 批起 laneRules 回执只给条数与指针），要守的是总量，不是每
+// 一条的长度。
+// 208 批（回执瘦身）：projectLaneProfiles 仍是完整投影（wao lanes 不经它；派发
+// 事实行 laneFactsLine 与会审/派发回执 laneRules 仍要其中的 n/score/规则全文）；
+// lead_preflight 的 rows 由 compactLaneRow 收缩（去掉 caveats/cost 原文与每格的
+// n/note/score，改带 caveatCount），细节出口由顶层 detail 指针指向 wao lanes。
 //
 // 定位与边界（0087 §5；0097 修订）：
 //   - 画像文件名字面量只出现在本模块（隔离守卫 test/registry-roles/laneTraits.test.js
@@ -82,8 +87,12 @@ export const REVIEW_REASONS_CAP = 4;
 export const COST_MAX_CHARS = 200;
 /** quotaPool（额度池名：同名车道共用一份额度）的字符数。 */
 export const QUOTA_POOL_MAX_CHARS = 40;
-/** 投影时每格备注截到的字符数（文件里的备注上限另见 validateRatingCell）。 */
+/** 投影时每格备注截到的字符数（文件里的备注上限另见 validateRatingCell；完整
+ *  投影用——lead_preflight 的紧凑行不投影 note）。 */
 export const PROJECTED_NOTE_MAX_CHARS = 80;
+/** lead_preflight 的 lanes 细节出口指针（208 批）：同一事实只在一处给全——
+ *  预检行只带选车道时点的关键事实，注意事项/成本原文/评分出处见 wao lanes。 */
+export const LANE_DETAIL_POINTER = "完整画像（注意事项、成本、评分出处）见 wao lanes";
 /** 投影里刻度行的字符数。 */
 export const SCALE_MAX_CHARS = 240;
 // 0097（选车道的关键事实）：以下上限同样只写在这里，MCP 出参 schema 经聚合器
@@ -708,5 +717,40 @@ export function projectLaneProfiles({ lanesDoc, traitsResult, nowMs = Date.now()
     rows,
     omittedLaneIds,
     notices,
+  };
+}
+
+/**
+ * lead_preflight 的紧凑行（208 批）：完整投影行 → 预检行。预检每行只留选车道
+ * 时点需要的事实——id/族系/成本档/此刻高峰/星级与依据/评分状态与待复核原因/
+ * 额度池/暂停说明/上下文窗口/能否看图看视频/注意事项条数。去掉 caveats 与 cost
+ * 原文、每格的 n/note/score（注意：未评的维度依旧缺席）——这些细节与 ownerRules
+ * 全文由预检顶层 detail 指针指向的 wao lanes 给全。纯函数，不改输入。
+ * @param {object} row projectLaneProfiles 的 rows[] 条目
+ * @returns {object} 预检行
+ */
+export function compactLaneRow(row) {
+  const ratings = {};
+  for (const d of RATING_DIMENSIONS) {
+    const cell = row?.ratings?.[d];
+    if (cell == null) continue;
+    ratings[d] = { stars: cell.stars, basis: cell.basis };
+  }
+  return {
+    id: row?.id,
+    family: row?.family,
+    costTier: row?.costTier,
+    // 152 批：声明了合法 peak 的行带"此刻"状态与下一边界；没声明的行不带该键。
+    ...(row?.peakNow !== undefined ? { peakNow: row.peakNow } : {}),
+    ratings,
+    ratingsState: row?.ratingsState,
+    reviewReasons: row?.reviewReasons,
+    // 208 批：注意事项原文移出预检，只留条数（0 也写——空表是事实）。
+    caveatCount: Array.isArray(row?.caveats) ? row.caveats.length : 0,
+    quotaPool: row?.quotaPool,
+    dispatchHold: row?.dispatchHold,
+    contextWindowTokens: row?.contextWindowTokens,
+    imageInput: row?.imageInput,
+    videoInput: row?.videoInput,
   };
 }

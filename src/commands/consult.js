@@ -357,7 +357,7 @@ async function consultRunCommand(args, config, deps = {}) {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     env: process.env,
     // TD-283：席位目标车道带 Owner 暂停说明 → 每席一行 stderr advisory（只提示
-    // 不拦截，派发照常进行）。第 156 批：规则块与每席车道事实行走同一通道。
+    // 不拦截，派发照常进行）。第 156 批：规则指针与每席车道事实行走同一通道。
     advisorySink: (line) => console.error(line),
     // 第 156 批：laneRules 构造与车道事实行的测试缝（同 loadLanesConfigFn 模式；
     // 缺省=服务内单一构造/单一实现——CLI 不拼装内容）。

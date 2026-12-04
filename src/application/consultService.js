@@ -81,10 +81,10 @@ import { projectReadOnlyObservation } from "./runReadOnlyObservation.js";
 // runNextStep.js，本模块只提供席位判定并转交）。
 import { buildNextStep } from "./runNextStep.js";
 // 第 156 批：会审结果带 label（[席位A+席位B] 任务书标题——与 Owner 看板同一取
-// 法）与 laneRules（Owner 规则原文 + 此刻高峰快照；CLI 面经 advisorySink 打
-// stderr 的那几行也来自同一构造/渲染）。画像只经 laneProfile 的投影——本模块
-// 不直接引用 laneProfile（依赖边由 test/registry-roles/laneTraits.test.js 钉：
-// laneRules/laneFactsLine ← 本模块）。
+// 法）与 laneRules（规则条数 + 指针 + 此刻高峰快照，208 批起不再复制规则全文；
+// CLI 面经 advisorySink 打 stderr 的那几行也来自同一构造/渲染）。画像只经
+// laneProfile 的投影——本模块不直接引用 laneProfile（依赖边由
+// test/registry-roles/laneTraits.test.js 钉：laneRules/laneFactsLine ← 本模块）。
 import { buildLaneRules, degradedLaneRules, renderLaneRulesLines, receiptCapacityLaneRules } from "./laneRules.js";
 import { buildConsultLabel, isUsableLabel } from "./dispatchLabel.js";
 import { laneFactsLine } from "./laneFactsLine.js";
@@ -906,11 +906,10 @@ export async function runConsult({
   // 组记录写的车道与实际派发的目标同源。读不到 = null（解析透传、无提示）。
   const consultLanesDoc = requestLanesDoc ?? (() => { try { return lanesDocFn(); } catch { return null; } })();
   // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）与
-  // laneRules（Owner 规则原文 + 此刻高峰快照）。label 随组记录持久（读取模式经
+  // laneRules（规则条数 + 指针 + 此刻高峰快照）。label 随组记录持久（读取模式经
   // 记录回放）；laneRules 是创建时点的快照，只在结果上携带、不持久。开始时经
-  // advisory 通道打一次（规则每条一行 + 此刻；MCP 面的 sink 是 no-op，零输出）。
-  // 修正一：label 走 Owner 看板同一条脱敏链（环境秘密值的精确脱敏）；构造那一跳
-  // 的意外抛错（生产实现不会抛；防注入/未来改动）只让字段缺省——会审照常扇出。
+  // advisory 通道打一次（规则指针一行 + 此刻；MCP 面的 sink 是 no-op，零输出）。
+  // label 走 Owner 看板同一条脱敏链（环境秘密值的精确脱敏）。
   let label = null;
   try {
     label = buildConsultLabel({
@@ -1761,11 +1760,11 @@ export const CONSULT_PAGE_CAP_BYTES = 12 * 1024;
  * × ≤120 字中文标题 × 短字段值 × 无视角原文（recordPath 取）——正文体积完全
  * 无关；派发失败原因每席至多 400 码元，不在这个成立边界内。
  *
- * 第 156 批起回执还带 label（≤80 字）与 laneRules（Owner 规则原文 + 此刻高峰
- * 快照）。laneRules 按「整份回执放得下才带完整原文」处理（修正一）：
- * projectConsultReceipt 用与本帽同一种序列化测量——放得下就带完整规则；放不下
- * 就换成具名降级形 {rules:null, rulesReason:回执容量原因, now:null}（规则原文
- * 指向 lead_preflight 的 lanes.ownerRules）。帽不抬、规则原文不截断。已知未收紧：
+ * 第 156 批起回执还带 label（≤80 字）与 laneRules（规则条数 + 指针 + 此刻高峰
+ * 快照；第 208 批起不再复制 Owner 规则全文——同一事实只在 lead_preflight 的
+ * lanes.ownerRules 与 wao lanes 给全，回执里只有指向它们的指针）。整份回执
+ * 放不下时只把体积大的 laneRules.now 换成具名容量降级形（条数 + 指针保留，
+ * 帽不抬、名单不截断）。已知未收紧：
  * ① 每席都给每问声明字段时，字段键按问重复整段席位 id——合同边界最坏（5 席 ×
  * 32 字 id × 10 问 × 120 字标题、一字答案）实测约 8.4–8.5 KB，略超帽（第 156 批
  * 交付会审第二轮；MRC-F2 用短键夹具，没覆盖这一形）；② schema 上限超界或字段值
@@ -1928,10 +1927,10 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     })
     : null;
   // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）与
-  // laneRules（创建时点快照；读取路径 result 不带 → 键缺省）。修正一：label 只有
-  // 「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）；laneRules 的容量降级在
-  // 下面按整份回执的序列化字节统一裁决（唯一一处）。
-  const buildReceipt = (laneRulesValue) => ({
+  // laneRules（创建时点快照；读取路径 result 不带 → 键缺省）。label 只有
+  // 「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）；laneRules 是构造方给的
+  // 小对象（规则条数 + 指针 + 此刻高峰），208 批起回执不再因规则全文破帽。
+  const receipt = {
     view: "receipt",
     consultId: result.consultId,
     recordPath: result.recordPath,
@@ -1940,7 +1939,7 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；记录/读取同源）。
     ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),
     ...(isUsableLabel(result.label) ? { label: result.label } : {}),
-    ...(laneRulesValue != null ? { laneRules: laneRulesValue } : {}),
+    ...(result.laneRules != null ? { laneRules: result.laneRules } : {}),
     questions: result.questions,
     brief: result.brief,
     budgetMs: result.budgetMs,
@@ -1950,14 +1949,14 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     fieldDiff: result.fieldDiff,
     fieldValues: result.fieldValues,
     bricks: result.bricks,
-  });
-  const receipt = buildReceipt(result.laneRules);
-  // 第 156 批修正一：8 KiB 帽的裁决只在这里。放得下 → 完整 Owner 规则原文照带；
-  // 放不下 → 只把 laneRules 换成具名降级形（规则原文指向 lead_preflight 的
-  // lanes.ownerRules），不抬帽、不截断规则原文，也不影响已受理的会审。
-  if (result.laneRules != null
+  };
+  // 第 156 批修正一（208 批沿用同一裁决点）：8 KiB 帽只在这里裁决。放得下 →
+  // 条数 + 指针 + 此刻快照照带；放不下（病态高峰名单撑破回执）→ 只把体积大的
+  // laneRules.now 换成具名容量降级形（条数 + 指针保留），不抬帽、不截断名单，
+  // 也不影响已受理的会审。
+  if (receipt.laneRules != null
     && Buffer.byteLength(JSON.stringify(receipt), "utf8") > CONSULT_RECEIPT_CAP_BYTES) {
-    return buildReceipt(receiptCapacityLaneRules());
+    return { ...receipt, laneRules: receiptCapacityLaneRules(receipt.laneRules) };
   }
   return receipt;
 }

@@ -560,7 +560,13 @@ const RED_23_WIRE = 75492;
 // isolationViolation 出参新增可选 physicalLanding（与 resolvedPath 并列的物理落点，
 // 上限同为 ISOLATION_DISPLAY_PATH_MAX_CHARS）：89179→89231（实测；描述与
 // inputSchema 零改动，desc/hostVisible 冻结线未动；Owner 硬顶 94532 内）。
-const FROZEN_17_WIRE_CEILING = 89231;
+// 第 208 批（回执瘦身，本批任务书授权按实测重冻；只减不增）：lead_preflight 的
+// lanes 行去掉 caveats/cost 与每格 n/note/score（改带 caveatCount + 顶层 detail
+// 指针）、workers 省略规范未探测的 providerReadiness、laneRules 不再复制 Owner
+// 规则全文（ruleCount + rulesHint 指针；容量降级只略去此刻快照）：89231→88628
+// （实测；scripts/measure-mcp-surface.mjs 同口径 fullWire 88662；Owner 硬顶
+// 94532 内）。描述与 inputSchema 零改动（desc/hostVisible 冻结线未动）。
+const FROZEN_17_WIRE_CEILING = 88628;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -909,10 +915,14 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 第 167 批（TD-399，本批任务书授权重冻；additive）：run_diagnose 的
 // isolationViolation 出参新增可选 physicalLanding——outputSchema 在 stripped
 // 载荷内，SHA 如实翻新；描述与 inputSchema 零改动（desc/hostVisible 冻结线未动）。
-// （历史值：e54d3663d07002b6ad417cc8966dc80285bf2bb68dee76a5aa8b419855fccbf0
-// 为第 165 批 final 后的冻结值。）
+// 第 208 批（回执瘦身，本批任务书授权按实测重冻；只减不增）：laneRules/
+// lanes 投影/worker providerReadiness 三处 outputSchema 收缩——stripped 载荷
+// 如实翻新；描述与 inputSchema 零改动。
+// （历史值：83636b4ae071688848fceca6145ff7d9b523ea930a3ab9105b1dceac8dd5356d
+// 为第 167 批后的冻结值；addead8b269ab2c7c452a515bd005ae4dee1d6434136f705ed72f1cad17082cd
+// 为本批 rulesHint 上限未收窄前的中间值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "83636b4ae071688848fceca6145ff7d9b523ea930a3ab9105b1dceac8dd5356d";
+  "6d2117c56668d66f047330a0a9348f424f57cc43d080c982ae71b9eef43945d5";
 // 第 119 批（v0.10.0 真删除式减面，Owner 批准）：三个工具整面移出（schemas 随之
 // 离开 stripped 载荷）、lead_preflight 输入改名 expectedWorkspaceRoot 并增
 // workspaceRoot/call_target、run_status/run_diagnose 输入增可选目标——SHA 如实翻新。
@@ -1098,7 +1108,8 @@ const FROZEN_17_DESC_CEILING = 11371;
 // 续谱与能力推导）、run_continue/run_correct 的 prompt 写法说明与 run_correct 描述：
 // 21877→22592（实测；wire 硬顶内）。第 165 批再修：stop.refusal 闭集 enum
 // 与 run_stop.reason 说明使 inputSchema +154：22592→22746（实测；硬顶内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 22746;
+// 第 208 批：只改 outputSchema（hostVisible 不统计），按同口径实测 22742 重冻。
+const FROZEN_17_HOSTVISIBLE_CEILING = 22742;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

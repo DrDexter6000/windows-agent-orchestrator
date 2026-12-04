@@ -406,6 +406,21 @@ test("0097 wao lanes --json：带 costTierScale/ownerRules/costTier/score，不�
   } finally { cleanupDir(dir); }
 });
 
+// 208 批（回执瘦身）：wao lanes 是完整画像的出口——预检行变短不连累这里；
+// 注意事项与成本原文照旧逐条打印。
+test("208 批 wao lanes：完整画像出口不变——注意事项与成本原文照旧打印", async () => {
+  const { dir, traitsResult } = makeTableEnv();
+  traitsResult.traits.t1.caveats = ["注意甲", "注意乙"];
+  traitsResult.traits.t1.cost = "按量计费（完整原文）";
+  try {
+    const lines = await runLanesCapture(dir, traitsResult);
+    const text = lines.join("\n");
+    assert.ok(text.includes("注意事项:"), "注意事项块在场");
+    assert.ok(text.includes("- 注意甲") && text.includes("- 注意乙"), "注意事项逐条打印");
+    assert.ok(text.includes("成本: 按量计费（完整原文）"), "成本原文打印");
+  } finally { cleanupDir(dir); }
+});
+
 test("wao lanes：车道表权威失败（结构非法）→ exitCode 1 + 不渲染车道面", async () => {
   const dir = makeEnv();
   try {

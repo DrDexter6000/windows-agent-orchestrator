@@ -371,10 +371,23 @@ test("M9-1-07: real stdio result matches direct getRegistryInventory() semantics
     const parsed = JSON.parse(textBlock.text);
 
     // 决定 0129：preflight workers 条目逐字段透传同一服务的输出（同形）。
+    // 208 批：预检省略规范未探测的 providerReadiness（三个状态都是 unknown/
+    // unknown/not_checked）——顶层 credentialAvailability 与一条 observation
+    // 承载同一事实；其余字段仍逐字段透传。
+    const expected = direct.map(({ providerReadiness, ...rest }) => {
+      assert.deepEqual(providerReadiness, {
+        configurationStatus: "configured",
+        authenticationStatus: "unknown",
+        entitlementStatus: "unknown",
+        liveCheckStatus: "not_checked",
+        credentialAvailability: rest.credentialAvailability,
+      }, "前提：直接服务输出的是规范未探测形状");
+      return rest;
+    });
     assert.deepEqual(
       parsed.workers,
-      direct,
-      "MCP workers array equals direct getRegistryInventory() output (field-for-field)",
+      expected,
+      "MCP workers array equals direct getRegistryInventory() output minus the canonical no-probe providerReadiness",
     );
   } finally {
     if (client) await client.close();

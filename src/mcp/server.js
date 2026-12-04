@@ -368,14 +368,13 @@ import {
   // src/application/laneProfile.js; re-exported by the aggregator so this
   // module never imports laneProfile directly — isolation guard edge).
   // 0097: costTier/costTierScale/ownerRules/score bounds join the same SSOT.
-  CAVEATS_CAP,
-  CAVEAT_MAX_CHARS,
-  COST_MAX_CHARS,
+  // 208 批：预检行只投影精简事实（caveatCount + detail 指针）——caveats/cost
+  // 原文与每格 n/note/score 的 schema 成员随之移出工具面。
   COST_TIER_MAX,
   COST_TIER_SCALE_MAX_CHARS,
+  LANE_DETAIL_POINTER,
   OWNER_RULES_CAP,
   OWNER_RULE_MAX_CHARS,
-  PROJECTED_NOTE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   RATING_BASES,
@@ -384,22 +383,21 @@ import {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
-  SCORE_LABEL_MAX_CHARS,
-  SCORED_DIMENSIONS,
 } from "../application/leadPreflight.js";
 // 0097 §4：派发受理回显所选车道一行事实（只陈列，不推荐；fail-open——画像读
 // 失败或车道不在画像里时 laneFactsLine 返回 null，派发照常）。守卫边
 //（laneFactsLine ← mcp/server.js）由 test/registry-roles/laneTraits.test.js 钉。
 import { laneFactsLine, LANE_FACTS_LINE_MAX_CHARS } from "../application/laneFactsLine.js";
-// 第 156 批：Owner 车道规则原文 + 此刻高峰快照（laneRules 单一构造；上限常量随
+// 第 156 批：Owner 规则入口 + 此刻高峰快照（laneRules 单一构造；上限常量随
 // 构造模块转出自 laneProfile SSOT）与派发 label（[车道] 任务名，标题取法与
 // Owner 看板同源）。守卫边（laneRules ← mcp/server.js）同样由
 // test/registry-roles/laneTraits.test.js 钉。
 import {
   buildLaneRules,
   degradedLaneRules,
-  RULES_UNAVAILABLE_REASON,
+  RULES_HINT,
   RULES_RECEIPT_CAPACITY_REASON,
+  RULES_UNAVAILABLE_REASON,
   BEIJING_LABEL_MAX_CHARS,
   PEAK_LANE_ID_MAX_CHARS,
 } from "../application/laneRules.js";
@@ -530,8 +528,9 @@ const PREFLIGHT_DETAIL_VALUES = Object.freeze(["certificationEvidence"]);
 // wire can NEVER carry authenticated/entitled/checked — this inventory path
 // performs no provider probe. Fields state only what was observed: the registry
 // entry is configured; authentication/entitlement are unknown; no live check
-// was done. The strict object is REQUIRED on every agent (a service output
-// without it fails closed instead of silently omitting the truth).
+// was done. 208 批：规范值（unknown/unknown/not_checked）的条目由聚合器省略该
+// 字段（顶层 credentialAvailability 已承载凭据事实）；字段保留为可选，只有
+// 非常规/残缺形状才原样带——闭集校验照旧。
 const PROVIDER_READINESS = z.object({
   configurationStatus: z.enum(CONFIGURATION_STATUSES),
   authenticationStatus: z.enum(AUTHENTICATION_STATUSES),
@@ -573,7 +572,11 @@ const AGENT_ENTRY = z.object({
   sessionReuse: z.enum(["lead_workspace"]).nullable(),
   credentialAvailability: z.enum(["available", "missing", "not_required"]),
   missingCredentialEnvNames: z.array(z.string()).max(32),
-  providerReadiness: PROVIDER_READINESS,
+  // M12-6 FR-02: strict provider readiness truth. 208 批：预检不做实时探测时，
+  // 三个状态都是规范值（unknown/unknown/not_checked）的条目省略该字段——
+  // credentialAvailability 在顶层已有，预检已有一条 observation 说明未做实时
+  // 检查；服务给了非常规/残缺形状时才原样带（闭集校验照旧）。
+  providerReadiness: PROVIDER_READINESS.optional(),
   // TD-283: the lane's Owner pause note (dispatchHold in config/lanes.json),
   // joined by lane id in the shared inventory service. null when the lane has
   // no hold or the lane table is unavailable. Bounded to the lanes.json
@@ -1103,21 +1106,25 @@ const CONTRACT_ADVISORY_ENTRY = z.object({
 const CONTRACT_ADVISORIES_SCHEMA = z.array(CONTRACT_ADVISORY_ENTRY)
   .max(CONTRACT_CHECK_ADVISORY_CODES.length);
 
-// 第 156 批：laneRules——Owner 车道规则原文 + "此刻"高峰快照（结构化；单一构造
+// 第 156 批：laneRules——Owner 规则入口 + "此刻"高峰快照（结构化；单一构造
 // buildLaneRules 的产物）。上限全部取自 laneProfile SSOT（经 laneRules 转出），
-// 两层不各写一份。rules=null 必带闭集原因 rulesReason（绝不静默省略）；now=null
-// 是整字段降级（画像/车道表不可用）。peaks 两形：{pool,lanes,peakNow}=同池声明
-// 一致合并行、{lane,peakNow}=不一致/无池的逐车道行——peakNow 与 lanes 投影行
-// 同一格式。run_dispatch 与 run_consult 回执带；run_continue 不带（车道随谱系
-// 固定）。
+// 两层不各写一份。208 批：规则全文不再随回执走——只给 ruleCount 与指针
+// rulesHint（全文在 lead_preflight 的 lanes.ownerRules 或 wao lanes）；规则不可用
+// 时 ruleCount:null + 闭集原因 rulesReason（绝不静默省略）。now=null 是整字段
+// 降级（画像/车道表不可用）。peaks 两形：{pool,lanes,peakNow}=同池声明一致合并行、
+// {lane,peakNow}=不一致/无池的逐车道行——peakNow 与 lanes 投影行同一格式。
+// run_dispatch 与 run_consult 回执带；run_continue 不带（车道随谱系固定）。
 const LANE_RULES_PEAK_NOW = z.object({
   state: z.enum(["peak", "off_peak"]),
   until: z.string().min(1).max(32),
   untilLocal: z.string().min(1).max(16),
 }).strict();
 const LANE_RULES_OUTPUT = z.object({
-  rules: z.array(z.string().min(1).max(OWNER_RULE_MAX_CHARS)).max(OWNER_RULES_CAP).nullable(),
-  // 闭集：构造函数那一个固定串，或会审回执容量降级的第二固定串（修正一）。
+  ruleCount: z.number().int().nonnegative().max(OWNER_RULES_CAP).nullable(),
+  // 固定指针句（规则全文在 lead_preflight 的 lanes.ownerRules 或 wao lanes）。
+  rulesHint: z.string().min(1).max(RULES_HINT.length).optional(),
+  // 闭集：构造函数的固定"不可用"串，或会审回执容量的第二固定串（整份回执
+  // 放不下此刻高峰快照时，now 置 null 并给具名原因）。
   rulesReason: z.enum([RULES_UNAVAILABLE_REASON, RULES_RECEIPT_CAPACITY_REASON]).optional(),
   now: z.object({
     beijing: z.string().min(1).max(BEIJING_LABEL_MAX_CHARS),
@@ -1188,9 +1195,10 @@ const RUN_DISPATCH_OUTPUT = z.object({
   // 画像读失败或车道不在画像里时缺省——fail-open，绝不影响派发）。accepted:false
   // 不给；run_continue 不给。
   laneFacts: z.string().min(1).max(LANE_FACTS_LINE_MAX_CHARS).optional(),
-  // 第 156 批：受理回执带 Owner 规则原文 + 此刻高峰快照（只陈列非推荐；构造失败
-  // 只降级该字段——{rules:null,rulesReason,now:null}，绝不把受理折成错误）。
-  // accepted:false 不给。
+  // 第 156 批：受理回执带规则条数 + 指针 + 此刻高峰快照（只陈列非推荐；构造
+  // 失败只降级该字段——{ruleCount:null,rulesReason,now:null}，绝不把受理折成
+  // 错误）。208 批起不再复制 Owner 规则全文（全文见 lead_preflight 的
+  // lanes.ownerRules 或 wao lanes）。accepted:false 不给。
   laneRules: LANE_RULES_OUTPUT.optional(),
   // 决定 0129：就地预检（原 run_dispatch_contract_check 的承接）给出的 advisory
   // 码 + 固定说明——只是提醒、从不拦截；零提醒 = 键缺省。accepted:false 不给。
@@ -3272,37 +3280,24 @@ const LEAD_PREFLIGHT_INPUT = z.object({
 // constants (re-exported by the aggregator), so a projection that passed the
 // app layer always passes here and the two layers cannot drift apart; id,
 // family and label bounds are generous wire limits on values defined elsewhere.
-// 0097: rows carry costTier (nullable); only the cells of SCORED_DIMENSIONS
-// may carry score {hits,total,label} — the same list the app layer validates
-// against (a score on any other dimension makes that lane invalid there), so
-// score stays structurally forbidden on the other four. The top level carries
-// costTierScale and ownerRules (null = missing or degraded, never fabricated).
+// 0097: rows carry costTier (nullable). 208 批（回执瘦身）：lead_preflight 的每
+// 行只留 {stars,basis} 两格键（n/note/score 移出预检——细节出口是 wao lanes），
+// caveats/cost 原文换成 caveatCount 整数；顶层 detail 是指向完整画像的固定指针。
+// The top level carries costTierScale and ownerRules (null = missing or degraded,
+// never fabricated) — ownerRules 全文只在这里给全。
 const LANE_RATING_CELL_OUTPUT = z.object({
   stars: z.number().int().min(1).max(5),
   basis: z.enum([...RATING_BASES]),
-  n: z.number().int().positive().nullable(),
-  note: z.string().max(PROJECTED_NOTE_MAX_CHARS).nullable(),
-}).strict();
-// Written out, not LANE_RATING_CELL_OUTPUT.extend(...): shared field instances
-// would serialize as long $ref paths on the wire (+230 bytes, measured).
-const LANE_RATING_CELL_WITH_SCORE = z.object({
-  stars: z.number().int().min(1).max(5),
-  basis: z.enum([...RATING_BASES]),
-  n: z.number().int().positive().nullable(),
-  note: z.string().max(PROJECTED_NOTE_MAX_CHARS).nullable(),
-  score: z.object({
-    hits: z.number().int().nonnegative(),
-    total: z.number().int().positive(),
-    label: z.string().min(1).max(SCORE_LABEL_MAX_CHARS),
-  }).strict().optional(),
 }).strict();
 const LANES_PROJECTION_OUTPUT = z.object({
   scale: z.string().min(1).max(SCALE_MAX_CHARS),
   // 0097: Owner-given relative cost scale note + ordered Owner policy rules
-  // (earlier wins). null = missing/degraded at the app layer — reported there
-  // as an observation, never faked here.
+  // (earlier wins; full text lives HERE only). null = missing/degraded at the
+  // app layer — reported there as an observation, never faked here.
   costTierScale: z.string().min(1).max(COST_TIER_SCALE_MAX_CHARS).nullable(),
   ownerRules: z.array(z.string().min(1).max(OWNER_RULE_MAX_CHARS)).max(OWNER_RULES_CAP).nullable(),
+  // 208 批：细节出口指针（"完整画像…见 wao lanes"）——固定句，上界取常量长度。
+  detail: z.string().min(1).max(LANE_DETAIL_POINTER.length),
   dimensionLabels: z.object({
     research: z.string().max(32),
     code: z.string().max(32),
@@ -3327,12 +3322,12 @@ const LANES_PROJECTION_OUTPUT = z.object({
     }).strict().optional(),
     ratings: z.object(Object.fromEntries(RATING_DIMENSIONS.map((d) => [
       d,
-      (SCORED_DIMENSIONS.includes(d) ? LANE_RATING_CELL_WITH_SCORE : LANE_RATING_CELL_OUTPUT).optional(),
+      LANE_RATING_CELL_OUTPUT.optional(),
     ]))).strict(),
     ratingsState: z.enum([...RATINGS_STATES]),
     reviewReasons: z.array(z.string().max(REVIEW_REASON_MAX_CHARS)).max(REVIEW_REASONS_CAP),
-    caveats: z.array(z.string().max(CAVEAT_MAX_CHARS)).max(CAVEATS_CAP),
-    cost: z.string().max(COST_MAX_CHARS).nullable(),
+    // 208 批：注意事项条数（0 也写）；原文只在 wao lanes。
+    caveatCount: z.number().int().nonnegative(),
     // 153 批：额度池名（同名车道共用一份额度——一条限流或用尽时同池车道多半
     // 也不行）。null = 画像没给，不造默认值；上限 = laneProfile SSOT 同一常量。
     quotaPool: z.string().min(1).max(QUOTA_POOL_MAX_CHARS).nullable(),
@@ -5396,7 +5391,7 @@ export function createWaoMcpServer({
             const facts = (laneFactsLineFn ?? laneFactsLine)(factsLaneId, { lanesDoc: requestLanesDoc });
             return facts == null ? {} : { laneFacts: facts };
           })(),
-          // 第 156 批：受理回执带 label 与 laneRules（Owner 规则原文 + 此刻高峰
+          // 第 156 批：受理回执带 label 与 laneRules（规则条数 + 指针 + 此刻高峰
           // 快照；单一构造，任何失败只降级该字段）。accepted:false 都不给。
           // 修正一：laneRules 在整份回执校验前先按 LANE_RULES_OUTPUT 严格预校验——
           // 畸形换共享降级形，绝不让已受理的派发回成 isError。
@@ -5875,7 +5870,7 @@ export function createWaoMcpServer({
         // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
         // 第 156 批修正一：laneRules 在回执组装前先按 LANE_RULES_OUTPUT 严格预
         // 校验——注入缝/未来改动返回越界值时换共享降级形；会审已扇出，绝不让它
-        // 回成 isError（结构化回执里 consultId 必须在）。容量降级在投影一处裁决。
+        // 回成 isError（结构化回执里 consultId 必须在）。
         const receiptSource = result.laneRules != null
           ? { ...result, laneRules: laneRulesForReceipt(result.laneRules) }
           : result;
