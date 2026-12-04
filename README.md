@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.14.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-02-v0.14.0.md)
+[![version](https://img.shields.io/badge/version-v0.15.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,27 +58,23 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.14.0 (2026-12-02)
+## What's new in v0.15.0 (2026-12-04)
 
-- **Upgrade action** — dispatch no longer accepts `correctable` or `continuable` (an old spec carrying
-  either is refused with a migration hint). Background runs get an in-flight correction channel
-  whenever the backend supports it, and delivery runs become continuation roots automatically.
-  `run_correct` (CLI `wao runs correct`) is the single correction entry; without a channel, add
-  `stopThenContinue: true` with `observedSeq` to stop and continue in one call.
-- **Upgrade action** — `wao runs wait --until-settled` can now exit 6 before settlement: on a timer
-  (every 30 minutes by default, `--check-in-minutes 10–240`), and early when a read-only run writes
-  or a run writes outside `allowedPaths`. Re-arm with the printed command and `--ack`.
-  Background waiters that treat any non-zero exit as failure need updating. Restart MCP hosts.
-- **Reviews** — `consult run --follows` resumes each seat's own previous session by default
-  (`--fresh` opts out); seat clones live under WAO's run directory. Whether to
-  review, which lane tier, how many seats and rounds is the Lead's call.
-- **Manual** — every page opens with a quick-look table (`wao manual <page> "先看这里"`); sections
-  have a per-lookup byte budget instead of a whole-manual cap.
-- **Fixes** — isolation diagnosis leads with the physical landing when the in-tree fallback path is
-  misleading; `runs wait` reports `conflict` as the top-level reason; echoed `--run-dir` values are
-  single-quoted for PowerShell; `wao mcp bind` help states the codex `--cwd` fallback.
-- Scope, review record and release-gate evidence:
-  [`docs/changelog-2026-12-02-v0.14.0.md`](docs/changelog-2026-12-02-v0.14.0.md).
+- **Upgrade action** — `lead_preflight` lane rows are slimmer (about half the bytes): each row keeps
+  id, family, cost tier, peak status, star ratings with their basis type, review reasons, caveat count,
+  quota pool, dispatch hold and context/media facts. Caveat and cost text and rating sources move to
+  `wao lanes`. Dispatch and consult receipts carry `laneRules` as a count, a pointer and the current
+  peak snapshot; the full Owner rules live in `lanes.ownerRules` and `wao lanes`. Restart MCP hosts.
+- **Read-only runs** — read-only reuse rounds run in per-generation private clones under the run
+  directory, not in linked worktrees of your repository; `wao worktree reclaim` collects them.
+- **Reclaim** — `--ref-root <dir>` (repeatable) also counts short-SHA references in `.md` files kept
+  outside the repository; planning caches per-transcript facts and runs read-only git checks concurrently.
+- **Reviews** — from round 2 on, every consult receipt carries a one-line reminder to weigh necessity,
+  economy and ROI; it is advice, not a stop.
+- **Stability and docs** — transcript and remaining time-based locks are named-pipe exclusive locks;
+  docs state rules directly, safety rules sit in `AGENT_ONBOARDING.md` §6, and `wao decision` says where
+  to look when a project has no `decisions/`.
+- Full changelog: [`docs/changelog-2026-12-04-v0.15.0.md`](docs/changelog-2026-12-04-v0.15.0.md).
 
 ## Current status
 

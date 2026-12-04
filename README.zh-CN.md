@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.14.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-02-v0.14.0.md)
+[![version](https://img.shields.io/badge/version-v0.15.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 [English](README.md) · 简体中文
@@ -50,21 +50,17 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
   AlpacaEval 2.0 上超过 GPT-4 Omni。WAO 把同一原理做成审查纪律：意见留痕，裁定归
   Lead；效果因任务与配置而异。
 
-## v0.14.0 新增（2026-12-02）
+## v0.15.0 新增（2026-12-04）
 
-- **升级要动手**——派发不再接受 `correctable`、`continuable`（旧规格带了会被拒绝并给迁移提示）。后端支持时，
-  后台运行自动有在途纠偏通道，带交付的运行自动成为续谱根。`run_correct`（CLI `wao runs correct`）是唯一纠偏入口；
-  没有通道时加 `stopThenContinue: true` 与 `observedSeq`，一次调用先停再续。
-- **升级要动手**——`wao runs wait --until-settled` 现在可能在收口前以退出码 6 返回：定时（默认每 30 分钟，
-  `--check-in-minutes 10–240`），以及只读运行写了文件、或写到 `allowedPaths` 之外时提前叫醒。照回执打印的命令带
-  `--ack` 重挂。把任何非零退出都当失败的后台等待要改。MCP 宿主要重启。
-- **会审**——`consult run --follows` 默认让每席续接自己上一轮的会话（`--fresh` 关掉）；席位克隆放在 WAO 的运行目录下。
-  要不要审、用哪档车道、几席几轮由 Lead 判断。
-- **使用手册**——每页开头一张导航表（`wao manual <页> "先看这里"`）；改为每节预算，不再设整本总量上限。
-- **修复**——隔离诊断在树内回退路径会误导时以物理落点为主；`runs wait` 冲突时顶层 `reason` 写 `conflict`；回显的
-  `--run-dir` 对 PowerShell 用单引号；`wao mcp bind` 的帮助写明 codex 省略 `--cwd` 时的回退。
-- 范围、会审记录与发版门槛证据见
-  [`docs/changelog-2026-12-02-v0.14.0.md`](docs/changelog-2026-12-02-v0.14.0.md)。
+- **升级要动手**——`lead_preflight` 的车道行瘦身（字节约减半）：每行保留 id、族系、成本档、高峰状态、星级与依据类型、
+  待复核原因、注意事项条数、额度池、暂停说明与上下文/媒体事实；注意事项与成本原文、评分出处改在 `wao lanes`。派发与会审回执的
+  `laneRules` 只带条数、全文去处与此刻高峰，Owner 规则全文在 `lanes.ownerRules` 与 `wao lanes`。MCP 宿主要重启。
+- **只读运行**——只读复用轮改在运行目录下的按代私有克隆里跑，不再占用你仓库的链接工作树；`wao worktree reclaim` 负责回收。
+- **清退**——`--ref-root <dir>`（可重复）把仓库外 `.md` 里的短 SHA 引用也算进去；出计划按转录缓存事实、只读 git 检查并发跑。
+- **会审**——第 2 轮起每轮回执带一句提醒：掂量必要性、经济性和 ROI，这是建议、不是叫停。
+- **稳定性与文档**——转录锁与其余计时锁改为命名管道独占锁；文档直接陈述规则，安全规则集中在 `AGENT_ONBOARDING.md` §6；
+  项目里没有 `decisions/` 时 `wao decision` 会说明去哪找。
+- 完整变更见 [`docs/changelog-2026-12-04-v0.15.0.md`](docs/changelog-2026-12-04-v0.15.0.md)。
 
 ## 当前状态
 
