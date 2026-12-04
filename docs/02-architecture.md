@@ -420,7 +420,7 @@ reason 写入侧闭集 SSOT：`STATE_CHANGE_REASONS`（`src/transcript.js`）。
 
 **每次转移写 `run.state_change` 事件**，含 `{ from, to, reason }`。
 
-**跨进程终态仲裁**：`JsonlTranscript.transitionState` 在 append lock 内原子完成（读事件 → 检查既有终态 → 分配 seq → 批量 append）。**first terminal wins**：已有终态（terminal `run.state_change` 或 legacy terminal fact）时，任何后续转移（含 `running`/`submitted` 复活）被拒并写 `run.state_change_rejected`。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计、不写终态。RunManager 决定合法转移；Transcript 只负责跨进程原子提交与终态不可逆，不把状态机策略下沉到 L1。
+**跨进程终态仲裁**：`JsonlTranscript.transitionState` 在 append lock 内原子完成（读事件 → 检查既有终态 → 分配 seq → 批量 append）。**first terminal wins**：本运行已有终态（本 runId 的 terminal `run.state_change` 或 legacy terminal fact；外来 runId 不算）时，任何后续转移（含 `running`/`submitted` 复活）被拒并写 `run.state_change_rejected`。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计、不写终态。RunManager 决定合法转移；Transcript 只管原子提交与终态不可逆。
 
 **stop 副作用所有权**：`stop` 先 `transitionState` claim `aborted`，只有 accepted winner 执行破坏性副作用（taskkill / backend.abort）；loser 零副作用。`run.stop_requested` 不在 claim 前单独 append，而经 `attemptEvents` 同批提交（accepted: stop_requested → run.aborted{verification:"pending"} → state_change；rejected: stop_requested → state_change_rejected）。winner 执行后追加 `run.stop_verified`（进程已死或服务端会话确认静默）或 `run.stop_unverified`（可能仍活 + raiseAlert）。`verified` 以后置 PID 存活检查为准（taskkill exitCode=0 不单独产生 verified=true——PID 可能复用/僵尸）：`isPidAlive` 仅 `ESRCH` 返回 false，`EPERM`/未知保守 true；taskkill 后 `waitForPidExit`（默认 5 轮 × 200ms，可注入）补偿 Windows PID 回收延迟，耗尽仍 alive → unverified + raiseAlert。两类事件写 `outcome`/`taskkillCalled`/`taskkillExitCode`/`processAliveBefore`/`processAliveAfter`（进程路径）或 `backend`/`method`/`taskkillCalled`（服务端路径），可重建"为何 verified"。
 
