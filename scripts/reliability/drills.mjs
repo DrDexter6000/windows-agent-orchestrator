@@ -128,7 +128,7 @@ const REQUIRED_DRILL_DEPS = Object.freeze([
  * @param {string} [deps.transcriptDir] — 可选：drill 转录的持久化 run 目录
  *   （TD-186 复核 FAIL-B）。提供时 runStrictScorecardDrill 的派发显式 --run-dir
  *   到该目录——runId 会进 executionProfile.drillRunIds 的 drill，转录必须落在
- *   可回查位置（tmpDir 会在收尾被整体删除）。不提供时行为与旧版一致（组件层
+ *   可回查位置（tmpDir 的内容会在收尾被清空）。不提供时行为与旧版一致（组件层
  *   入口不记 drillRunIds，无此约束）。
  * @returns {object} 绑定该环境的 drill glue（runCli / 各 drill / ensureTmpGitRepo /
  *   readRunEvents）
@@ -184,7 +184,7 @@ export function createDrills(deps) {
       "--registry", registry,
       "--cwd", tmpDir,
       // TD-186 复核 FAIL-B：scorecard 的 runId 会进 executionProfile.drillRunIds，
-      // 转录必须落在可回查位置（tmpDir 收尾会被整体删除）——注入了 transcriptDir
+      // 转录必须落在可回查位置（tmpDir 收尾会被清空）——注入了 transcriptDir
       // 就显式 --run-dir 过去；未注入（组件层入口）保持旧默认不变。
       ...(transcriptDir ? ["--run-dir", transcriptDir] : []),
       "--scorecard-rules", JSON.stringify(scorecardRules),

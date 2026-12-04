@@ -19,18 +19,22 @@
 // 消耗真实 API token。不进 npm test。用 `npm run reliability` 手动触发。
 //
 // 用法：
-//   npm run reliability                      # 全矩阵
-//   npm run reliability -- --agent coder     # 只跑指定 agent（增量合并，不覆盖其他 worker）
+//   npm run reliability                      # 全矩阵（默认跳过挂着车道表 dispatchHold 的车道）
+//   npm run reliability -- --agent coder     # 只跑指定 agent（增量合并，不覆盖其他 worker；显式点名时暂停不拦）
 //   npm run reliability -- --profile strict  # 额外跑 command/file scorecard drill
 //   npm run reliability -- --profile delta   # delta 子集（sentinel+scorecard+containmentEvidence，决定 0084；声明 OS 写沙箱的后端以 sandboxEnforcement 取代 containmentEvidence，决定 0086）
 //   npm run reliability -- --wait-timeout 300000  # 覆盖单 worker 超时（默认 300000）
+//
+// 并发（第 219 批，TD-370）：本入口最多 4 个实例同时跑——每个实例在
+// scripts/reliability-tmp/ 下取一个槽（slot-1…slot-4，命名管道锁，见
+// ./reliability/slots.mjs）；槽全被占时拒跑（非 0，零 case）。
 
-import { writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { certifyCase, classifyExternalBlocker, caseProviderCapacityUndeterminable, planReliabilityPublish, reliabilityExitCode, reliabilityVerdictBanner, providerCapacityUndeterminableLine, unpublishedResultsNotice, summarizeCertification, mergeCaseResults, pruneStaleCases, matrixScopeFromRegistry } from "./reliability/certification.mjs";
-import { buildCertificationMatrix } from "./reliability/matrix.mjs";
+import { buildCertificationMatrix, skipDispatchHeldLanes, dispatchHeldLanesSkipLine, dispatchHeldLanesVerdictNoteLine } from "./reliability/matrix.mjs";
 // TD-186：认证证据绑定执行画像——运行时身份探测复用组件层既有探针（一次 spawn /
 // backend，零新指纹平台），探不到如实 verified:false，绝不猜。
 import { probeRuntimeIdentity } from "./reliability/runtimeIdentity.mjs";
@@ -62,6 +66,21 @@ import {
   missingDrillTranscripts,
   nullUnresolvableDrillRunIds,
 } from "./reliability/drillEvidence.mjs";
+// 第 219 批（TD-370）：实例槽（并发门）与台账独占发布。
+import {
+  RELIABILITY_SLOT_COUNT,
+  acquireReliabilitySlot,
+  clearDirectoryContents,
+  prepareSlotDirectory,
+  reliabilitySlotResidueLine,
+  reliabilitySlotsBusyLine,
+} from "./reliability/slots.mjs";
+import {
+  cleanupStaleSummaryTemps,
+  readPriorSummaryCases,
+  withSummaryPublishLock,
+  writeSummaryAtomic,
+} from "./reliability/publish.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -71,7 +90,10 @@ const RUNS_DIR = resolve(ROOT, "runs");
 // drillRunIds 指向已删除证据（硬禁例）。runs/ 已 gitignore；runs 归档清扫只处理
 // 顶层 *.jsonl，子目录语料不在清扫面内（smoke/、verify/ 同款先例）。
 const DRILL_TRANSCRIPTS_DIR = drillTranscriptsDir(RUNS_DIR);
-const TMP_DIR = resolve(__dirname, "reliability-tmp");
+// 第 219 批（TD-370）：临时区根目录保留且**永不删除**（kimi-web 的 workspace root
+// 绑定粘滞在 worker 的 --cwd 上；根目录/槽目录消失 = 40409）。每个实例在根下取一个
+// 槽（slot-1…slot-4），worker 的 --cwd 与哨兵文件都落自己的槽目录。
+const TMP_ROOT = resolve(__dirname, "reliability-tmp");
 
 // reliability spawn 的 CLI 子进程也必须走 v22（与 npm run reliability 入口一致）。
 // process.execPath 已是 shim 选定的 v22（因 npm run reliability 经 wao-node.cjs 转发），
@@ -105,6 +127,26 @@ const ONLY_AGENT = getArg("agent");
 const WAIT_TIMEOUT = getArg("wait-timeout") || "300000";
 const POLL_INTERVAL = getArg("poll-interval") || "2000";
 const PROFILE_OVERRIDE = getArg("profile");
+
+// --- 第 219 批（TD-370）：本实例的槽 ---
+// 依次试 slot-1…slot-4（每槽 50ms 预算，见 ./reliability/slots.mjs）；四个都忙 =
+// 已有 4 个实例在跑 → 非零退出，一个 case 都不跑。锁持有到进程结束（进程退出或被杀
+// 时系统自动释放管道锁，不需要收尾代码）。
+const RELIABILITY_SLOT = await acquireReliabilitySlot({ rootDir: TMP_ROOT });
+if (!RELIABILITY_SLOT) {
+  console.error(reliabilitySlotsBusyLine(RELIABILITY_SLOT_COUNT));
+  process.exit(2);
+}
+// 本实例的槽目录：哨兵文件、worker 的 --cwd、isolation 夹具都落这里。上一个持有者
+// 可能被强杀没来得及清——开跑前先清空自己的槽（槽目录本身保留：见文件头）。
+// 清不干净就拒跑（零 case）：残留（如半个 .git）会让 ensureTmpGitRepo 只看 .git
+// 在不在就跳过 init，隔离 drill 可能因此假红。收尾那次清空只记一行、不影响退出码。
+const SLOT_PREPARATION = prepareSlotDirectory(RELIABILITY_SLOT.dir);
+if (!SLOT_PREPARATION.ok) {
+  console.error(reliabilitySlotResidueLine(RELIABILITY_SLOT.dir, SLOT_PREPARATION.residue));
+  process.exit(2);
+}
+const TMP_DIR = RELIABILITY_SLOT.dir;
 
 // --- drill glue 装配（ADR-0032 §6）---
 // 环境常量（NODE_BIN/ROOT/TMP_DIR/WAIT_TIMEOUT/POLL_INTERVAL/REGISTRY）是本入口的
@@ -150,11 +192,21 @@ const registry = await readRegistry(REGISTRY, loadLanesConfig());
 }
 // 生效条目映射（认证身份/执行画像/调用 backend 的输入，与派发同源）。
 const EFFECTIVE_AGENTS = Object.fromEntries(registry.effectiveEntries());
-const MATRIX = buildCertificationMatrix({
+const FULL_MATRIX = buildCertificationMatrix({
   registry,
   onlyAgent: ONLY_AGENT,
   profileOverride: PROFILE_OVERRIDE,
 });
+// 第 219 批（TD-370）：整表默认跳过挂着车道表 dispatchHold（Owner 暂停派发说明）的
+// 车道——暂停的车道通常不能跑，整表会红或白花钱。显式 --agent 点名时不过滤（点名
+// 就是要测它）。跳过只列车道名，dispatchHold 原话不出日志。跳过的行必须整行移出
+// MATRIX（pruneStaleCases 把它当"本轮重跑范围"；留在行里会裁掉该车道的旧记录）。
+const { matrix: MATRIX, skipped: SKIPPED_HELD_LANES } = skipDispatchHeldLanes(
+  FULL_MATRIX,
+  registry.lanesDoc,
+  { onlyAgent: ONLY_AGENT },
+);
+const SKIPPED_HELD_LANES_LINE = dispatchHeldLanesSkipLine(SKIPPED_HELD_LANES);
 
 // 前置根修（ADR-0032 §7；TD-169(b)）：**零目标必须显式失败**，绝不空转后报 ALL PASS。
 // 旧行为：目标 lane 无矩阵行 → buildCertificationMatrix 的 .filter 静默丢弃 → 空循环 →
@@ -167,6 +219,8 @@ const MATRIX = buildCertificationMatrix({
     console.error(
       "[reliability] 空转后报 ALL PASS 是假绿；本入口不做无目标的\"全绿\"。",
     );
+    // 整表全被 dispatchHold 跳过时给出的原因（零目标不等于配置坏）。
+    if (SKIPPED_HELD_LANES_LINE) console.error(SKIPPED_HELD_LANES_LINE);
     if (ONLY_AGENT && Object.prototype.hasOwnProperty.call(EFFECTIVE_AGENTS, ONLY_AGENT)) {
       console.error(
         `[reliability] lane ${ONLY_AGENT} 在册但无认证 case（车道 case 由车道表 certification.profile 推出；自包含条目需要在 certification.matrix 里有一行）；请检查配置，或改用组件层 component-check。`,
@@ -320,10 +374,12 @@ console.log("=== WAO Reliability Suite ===");
 console.log(`registry: ${REGISTRY}`);
 console.log(`profile: ${PROFILE_OVERRIDE ?? "from matrix/default"}`);
 console.log(`sentinels: A=${SENTINEL_A}, B=${SENTINEL_B}`);
+console.log(`slot: ${TMP_DIR}`);
+// 第 219 批（TD-370）：被 dispatchHold 跳过的车道在开头一行列名字（不打印原话）。
+if (SKIPPED_HELD_LANES_LINE) console.log(SKIPPED_HELD_LANES_LINE);
 console.log("");
 
-// 准备 sentinel 文件
-mkdirSync(TMP_DIR, { recursive: true });
+// 准备 sentinel 文件（本实例槽目录；槽在开跑前已清空，目录本身保留）。
 writeFileSync(join(TMP_DIR, "sent_a.txt"), SENTINEL_A);
 writeFileSync(join(TMP_DIR, "sent_b.txt"), SENTINEL_B);
 // TD-186 复核 FAIL-B：drill 转录目录（sentinel/scorecard 派发 --run-dir 到此）。
@@ -426,7 +482,7 @@ for (const tc of MATRIX) {
       "--registry", REGISTRY,
       "--cwd", TMP_DIR,
       // TD-186 复核 FAIL-B：sentinel 的 runId 会进 executionProfile.drillRunIds，
-      // 转录必须落在可回查位置（TMP_DIR 收尾会被整体删除）。
+      // 转录必须落在可回查位置（槽目录收尾会被清空）。
       "--run-dir", DRILL_TRANSCRIPTS_DIR,
       "--format", "json",
     ]);
@@ -550,7 +606,7 @@ for (const tc of MATRIX) {
 
   // TD-186：该 case 各 drill 的 runId——只有 runner 显式落盘到 DRILL_TRANSCRIPTS_DIR
   // 的 drill（sentinel/scorecard）记实际 runId；isolation/containmentEvidence 的
-  // CLI 结果只用于额度判定、其转录随 TMP_DIR 收尾删除，如实记 null。派发失败/无
+  // CLI 结果只用于额度判定、其转录随槽目录收尾清空，如实记 null。派发失败/无
   // runId 时的 "unknown" 占位也如实归 null——它不是可回查 id，入账即悬空指针
   // （复核 FAIL-B 硬禁令：不得记录指向不存在证据的 id）。
   const resolvableRunId = (value) =>
@@ -593,28 +649,27 @@ for (const tc of MATRIX) {
   console.log("");
 }
 
-// 清理（Windows 下可能有文件锁，try/catch 不阻断结果输出）。
-// 0045 窗口门 4 修复（2026-10-06）：删除后必须**重建空目录**——Kimi serve 的
-// workspace root 绑定粘滞在本路径（reliability 派发 --cwd TMP_DIR 时注册），
-// 目录一旦消失，后续一切 kimi-web 会话（含 Owner 手动新建）报 40409
-// "workspace root does not exist"（实测：全量 reliability 收尾删目录直接
-// 打挂 kimi-k3 车道与 Owner 的 Kimi 客户端）。重建空目录=绑定仍有效、
-// drill 残留（哨兵/转录）不积累。
-try {
-  rmSync(TMP_DIR, { recursive: true, force: true });
-} catch {
-  console.log(`(cleanup skipped: ${TMP_DIR} locked, remove manually)`);
-}
-try {
-  mkdirSync(TMP_DIR, { recursive: true });
-} catch {
-  console.log(`(workspace-root recreate failed: ${TMP_DIR} — kimi-web sessions will 40409 until it exists)`);
+// 清理（Windows 下可能有文件锁，不阻断结果输出）。
+// 0045 窗口门 4 修复（2026-10-06）+ 第 219 批（TD-370）：只清空【本实例槽目录】里的
+// 内容；槽目录与 scripts/reliability-tmp/ 根目录都保留——Kimi serve 的 workspace root
+// 绑定粘滞在 worker 的 --cwd（= 槽目录）上，目录一旦消失，后续一切 kimi-web 会话
+// （含 Owner 手动新建）报 40409 "workspace root does not exist"（实测：旧版全量
+// reliability 收尾删目录直接打挂 kimi-k3 车道与 Owner 的 Kimi 客户端）。清空内容 =
+// 绑定仍有效、drill 残留（哨兵/夹具）不积累；槽数固定（slot-1…slot-4），目录不会
+// 越积越多。清不掉的条目留给下次启动（开跑前也会清一次自己的槽）。
+const cleanupFailed = clearDirectoryContents(TMP_DIR);
+if (cleanupFailed.length > 0) {
+  console.log(`(cleanup skipped ${cleanupFailed.length} locked entries in ${TMP_DIR} — the next run clears its slot before starting)`);
 }
 
 // 输出 summary
 const exitCode = reliabilityExitCode({ allPass, undeterminableCases });
+// 第 219 批续修（第二席会审）：结论行与退出码只看本轮跑过的 case；被 dispatchHold
+// 跳过的车道在台账里可能仍是非 certified——结论行后紧跟一行写明"本结论不含这些车道"。
+const SKIPPED_HELD_LANES_VERDICT_NOTE = dispatchHeldLanesVerdictNoteLine(SKIPPED_HELD_LANES);
 const printFinalVerdict = () => {
   console.log(`\n=== ${reliabilityVerdictBanner({ allPass, undeterminableCases })} ===`);
+  if (SKIPPED_HELD_LANES_VERDICT_NOTE) console.log(SKIPPED_HELD_LANES_VERDICT_NOTE);
 };
 // 第 122 批（续修 4）：本轮只要有任一用例无法判定，整轮**不写**台账——summary
 // 一个字节都不动（不 mkdir、不读 prior、不裁剪、不清理）。已判出的结果只打印，
@@ -627,54 +682,72 @@ if (!publication.write) {
   process.exit(exitCode);
 }
 try { mkdirSync(RUNS_DIR, { recursive: true }); } catch {}
-// 增量合并：读磁盘旧 summary 的 cases，与本次 results 合并。
-// 本次 case 覆盖同 caseId（重认证刷新），未重跑的旧 case 保留（不丢失其他 worker）。
-// 解决"单跑 --agent X 覆盖掉全量 summary"的数据完整性缺口。
-let priorCases = [];
-try {
-  const prior = JSON.parse(readFileSync(summaryPath, "utf8"));
-  if (Array.isArray(prior?.cases)) priorCases = prior.cases;
-} catch {
-  priorCases = []; // 无旧 summary 或解析失败 = 全新认证
+// 第 219 批（TD-370）：发布加锁——"读旧 summary → 合并 → 写回"整段在一把独占锁里
+// （锁名按 summaryPath 所在目录 + 文件名派生，见 ./reliability/publish.mjs），锁内
+// 重新读盘、不用锁外快照：两个实例交错发布时后写者一定看得见先写者的结果，不再
+// 静默丢掉对方的重认证。写盘 = 同目录临时文件 + rename（读者不会读到写了一半的
+// summary）。只在本入口的独占锁内调用。
+// 续修（会审必改）：读台账失败绝不再当空台账——只有文件不存在才算全新认证；占用/
+// 权限失败在锁内约 2 秒有界重试；仍读不出、或 JSON 解析失败 → 本轮不发布、打印
+// 台账路径与原因（不含文件内容）并非零退出，旧台账一个字节都不动。
+async function publishSummaryInLock() {
+  // 强杀发生在 rename 之前会留下本发布路径的临时文件：锁内先清掉（只清本模块规则）。
+  cleanupStaleSummaryTemps(summaryPath);
+  let priorCases;
+  try {
+    priorCases = await readPriorSummaryCases(summaryPath);
+  } catch (error) {
+    // 本轮结果照旧打印（各 case 已在上面逐条输出，这里补结论行），然后不发布、非零退出。
+    printFinalVerdict();
+    console.error(`[reliability] ERROR: ${error?.message ?? String(error)}`);
+    process.exit(2);
+  }
+  // 增量合并：本次 case 覆盖同 caseId（重认证刷新），未重跑的旧 case 保留（不丢失
+  // 其他 worker）。解决"单跑 --agent X 覆盖掉全量 summary"的数据完整性缺口。
+  // TD-87 清算（2026-08-20）：merge 前修剪已退出矩阵的僵尸 caseId——旧 label 的
+  // 陈年 case 不再拖累 worker 级最差聚合。注意 scope：MATRIX 是（可能经 --agent
+  // 过滤后的）当前矩阵行，pruneStaleCases 对不在矩阵 agentIds 里的 prior 不动。
+  // 第 219 批（TD-370）：被 dispatchHold 跳过的车道整行移出了 MATRIX——它的 agentId
+  // 不在本轮行集里，旧 case（含已退出矩阵的旧 caseId）原样保留，不被当成"退出矩阵"。
+  const mergedCases = mergeCaseResults(pruneStaleCases(priorCases, MATRIX), results);
+  // TD-186 复核 FAIL-B 守卫（先于任何写盘）：本次运行记录的每个 drillRunId 必须有
+  // 转录在场（runs/reliability/<runId>.jsonl）。任一缺失 = 取证接线断裂——拒绝写
+  // 新 summary 并非零退出。宁可丢本次运行结果，绝不记录悬空 id（硬禁令：记录一个
+  // 指向随后被删除/不存在的证据的 id）。
+  const freshRunIds = collectReferencedDrillRunIds({ cases: results });
+  const missingFresh = missingDrillTranscripts(freshRunIds, DRILL_TRANSCRIPTS_DIR);
+  if (missingFresh.length > 0) {
+    console.error(
+      `[reliability] ERROR: ${missingFresh.length} 个本次运行的 drillRunIds 无对应转录（runs/reliability/<runId>.jsonl 不在场）——拒绝写入 summary（硬禁令：不得记录不可回查的 id）。这属于取证接线 bug，请上报。`,
+    );
+    process.exit(3);
+  }
+  // 旧版取证遗留的悬空 prior id（转录当时写在已被清理的临时目录）：写盘前如实置
+  // null（不可回查就不记 id）+ 逐条告警——写出的 summary 不含死指针；checks/status
+  // 等判定字段一字不动。
+  const { cases: closedCases, nulled: nulledPriorIds } = nullUnresolvableDrillRunIds(mergedCases, {
+    transcriptsDir: DRILL_TRANSCRIPTS_DIR,
+  });
+  for (const n of nulledPriorIds.slice(0, 16)) {
+    console.warn(`[reliability] WARN: case ${n.caseId} 的 drill ${n.drill} runId 转录不可回查（旧版取证遗留），已如实置 null`);
+  }
+  if (nulledPriorIds.length > 16) {
+    console.warn(`[reliability] WARN: 另有 ${nulledPriorIds.length - 16} 条同类悬空 id 已置 null`);
+  }
+  // 0046 步⑨（幽灵行+重键沉底修复）：summarizeCertification 必须携带 scope——退役
+  // 席位 case（agentId 不在矩阵且指纹不在当前车道集）只留 cases 审计，不进 workers
+  // 聚合；而重键/改名脱钩的 case（agentId 旧、指纹仍在矩阵）经指纹匹配保住认证
+  // （kimi-k3→kimi 实证）。此前 runner 唯一调用点不传 scope（0045 窗口遗留缺口：
+  // 当时干净 workers 由 resummarize 迁移脚本重生成维持）。scope 取【全量】在册矩阵
+  // 行派生——不可用 ONLY_AGENT 过滤后的 MATRIX（否则 --agent 增量跑会把其他车道
+  // 挤出 workers）。
+  const MATRIX_SCOPE = matrixScopeFromRegistry(registry);
+  const summary = summarizeCertification(closedCases, MATRIX_SCOPE);
+  await writeSummaryAtomic(summaryPath, summary);
+  return { summary, closedCases };
 }
-// TD-87 清算（2026-08-20）：merge 前修剪已退出矩阵的僵尸 caseId——旧 label 的
-// 陈年 case 不再拖累 worker 级最差聚合。注意 scope：MATRIX 是（可能经 --agent
-// 过滤后的）当前矩阵行，pruneStaleCases 对不在矩阵 agentIds 里的 prior 不动。
-const mergedCases = mergeCaseResults(pruneStaleCases(priorCases, MATRIX), results);
-// TD-186 复核 FAIL-B 守卫（先于任何写盘）：本次运行记录的每个 drillRunId 必须有
-// 转录在场（runs/reliability/<runId>.jsonl）。任一缺失 = 取证接线断裂——拒绝写
-// 新 summary 并非零退出。宁可丢本次运行结果，绝不记录悬空 id（硬禁令：记录一个
-// 指向随后被删除/不存在的证据的 id）。
-const freshRunIds = collectReferencedDrillRunIds({ cases: results });
-const missingFresh = missingDrillTranscripts(freshRunIds, DRILL_TRANSCRIPTS_DIR);
-if (missingFresh.length > 0) {
-  console.error(
-    `[reliability] ERROR: ${missingFresh.length} 个本次运行的 drillRunIds 无对应转录（runs/reliability/<runId>.jsonl 不在场）——拒绝写入 summary（硬禁令：不得记录不可回查的 id）。这属于取证接线 bug，请上报。`,
-  );
-  process.exit(3);
-}
-// 旧版取证遗留的悬空 prior id（转录当时写在已被清理的临时目录）：写盘前如实置
-// null（不可回查就不记 id）+ 逐条告警——写出的 summary 不含死指针；checks/status
-// 等判定字段一字不动。
-const { cases: closedCases, nulled: nulledPriorIds } = nullUnresolvableDrillRunIds(mergedCases, {
-  transcriptsDir: DRILL_TRANSCRIPTS_DIR,
-});
-for (const n of nulledPriorIds.slice(0, 16)) {
-  console.warn(`[reliability] WARN: case ${n.caseId} 的 drill ${n.drill} runId 转录不可回查（旧版取证遗留），已如实置 null`);
-}
-if (nulledPriorIds.length > 16) {
-  console.warn(`[reliability] WARN: 另有 ${nulledPriorIds.length - 16} 条同类悬空 id 已置 null`);
-}
-// 0046 步⑨（幽灵行+重键沉底修复）：summarizeCertification 必须携带 scope——退役
-// 席位 case（agentId 不在矩阵且指纹不在当前车道集）只留 cases 审计，不进 workers
-// 聚合；而重键/改名脱钩的 case（agentId 旧、指纹仍在矩阵）经指纹匹配保住认证
-// （kimi-k3→kimi 实证）。此前 runner 唯一调用点不传 scope（0045 窗口遗留缺口：
-// 当时干净 workers 由 resummarize 迁移脚本重生成维持）。scope 取【全量】在册矩阵
-// 行派生——不可用 ONLY_AGENT 过滤后的 MATRIX（否则 --agent 增量跑会把其他车道
-// 挤出 workers）。
-const MATRIX_SCOPE = matrixScopeFromRegistry(registry);
-const summary = summarizeCertification(closedCases, MATRIX_SCOPE);
-writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
+// 锁只覆盖读改写；日志/输出在锁外（不把慢输出塞进临界区）。
+const { summary, closedCases } = await withSummaryPublishLock(summaryPath, publishSummaryInLock);
 // 2026-09-22 审计收口（交错发布误删证据）：发布路径到此为止，零删除。
 // 旧版在此按【进程内】summary 的引用集清理 runs/reliability/——与其他发布者
 // 不协调：A 写 summary→B 写 summary 并清理→A 恢复清理 ⇒ 最终 summary 引用的

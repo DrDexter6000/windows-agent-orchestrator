@@ -8,6 +8,7 @@ import {
   summarizeCertification,
   mergeCaseResults,
   pruneStaleCases,
+  matrixScopeFromRegistry,
   drillRunProviderCapacity,
   caseProviderCapacityUndeterminable,
   planReliabilityPublish,
@@ -17,6 +18,13 @@ import {
   unpublishedResultsNotice,
   PROVIDER_CAPACITY_UNDETERMINABLE_NOTE,
 } from "../../scripts/reliability/certification.mjs";
+// 第 219 批（TD-370）：整表默认跳过挂 dispatchHold 的车道（过滤 + 跳过行的形制）。
+import {
+  buildCertificationMatrix,
+  dispatchHeldLanesSkipLine,
+  dispatchHeldLanesVerdictNoteLine,
+  skipDispatchHeldLanes,
+} from "../../scripts/reliability/matrix.mjs";
 import { inconclusiveCheck, naCheck } from "../../scripts/reliability/checkStates.mjs";
 import { diagnoseFailure } from "../../src/diagnosis.js";
 import {
@@ -1345,7 +1353,12 @@ test("第 122 批（续修 4）: 没有无法判定时入口走第 122 批之前
   const noWriteAt = entry.indexOf("if (!publication.write)");
   assert.ok(noWriteAt >= 0, "入口先判整轮不写");
   assert.ok(noWriteAt < entry.indexOf("mkdirSync(RUNS_DIR,"), "不写分支在任何目录准备之前");
-  assert.ok(noWriteAt < entry.indexOf("const prior = JSON.parse(readFileSync(summaryPath"), "不写分支不读 prior 台账");
+  // 第 219 批续修：台账读取收敛到 publish.mjs 的可测小函数（不再内联 JSON.parse
+  // 吞掉读失败）——不写分支同样在发布加锁/读台账之前。
+  assert.ok(noWriteAt < entry.indexOf("withSummaryPublishLock(summaryPath"), "不写分支在发布加锁之前");
+  assert.match(entry, /await readPriorSummaryCases\(summaryPath\)/, "台账读取走 publish.mjs 的可测小函数");
+  assert.doesNotMatch(entry, /const prior = JSON\.parse\(readFileSync\(summaryPath/,
+    "入口不得内联读台账（读失败会被当成空台账）");
   assert.match(entry, /planReliabilityPublish\(\{ results, undeterminableCases \}\)/);
   assert.match(entry, /unpublishedResultsNotice\(\{ results, undeterminableCases \}\)/);
 });
@@ -1398,4 +1411,166 @@ test("第 122 批: reliabilityExitCode / reliabilityVerdictBanner——失败与
   const both = reliabilityVerdictBanner({ allPass: false, undeterminableCases: [detail] });
   assert.match(both, /FAILED/, "失败要说");
   assert.match(both, /UNDETERMINABLE/, "无法判定也要说");
+});
+// =====================================================================
+// 第 219 批（TD-370）：整表默认跳过挂着车道表 dispatchHold 的车道
+//
+// 事故形态：不带 --agent 跑整表时会去探测挂着暂停（车道表 dispatchHold）的车道——
+// 暂停的车道通常不能用，整表就会红或白花钱。根修：整表默认整条跳过；显式 --agent
+// 点名照跑（点名就是要测它）。跳过只跳执行不够——必须把行整行移出本轮矩阵，否则
+// pruneStaleCases 把它当"正在重认证"，该车道已退出矩阵的旧 caseId 记录会被裁掉。
+// =====================================================================
+
+const HELD_LANE_ID = "held_lane";
+const LIVE_LANE_ID = "live_lane";
+const SELF_ENTRY_ID = "self_entry";
+
+// 合成车道表：held_lane 挂着 Owner 暂停说明，live_lane 正常；自包含条目 self_entry
+// 不在车道表里（dispatchHold 只存在于车道表——不该误伤自包含条目）。
+const HELD_LANES_DOC = {
+  ok: true,
+  lanes: [
+    { id: HELD_LANE_ID, dispatchHold: "Owner 原话：这台机器先别跑" },
+    { id: LIVE_LANE_ID },
+  ],
+};
+const HELD_REGISTRY_DOC = {
+  agents: {
+    [HELD_LANE_ID]: { backend: "zcode", model: { id: "held-model", providerID: "deepseek" } },
+    [LIVE_LANE_ID]: { backend: "zcode", model: { id: "live-model", providerID: "deepseek" } },
+    [SELF_ENTRY_ID]: { backend: "codex", model: { id: "self-model" } },
+  },
+  certification: {
+    matrix: [HELD_LANE_ID, LIVE_LANE_ID, SELF_ENTRY_ID].map((agentId) => ({
+      agentId,
+      drills: ["sentinel"],
+      requiredCategories: ["core"],
+    })),
+  },
+};
+
+function heldLaneProofCase({ caseId, agentId, modelId, status = "certified" }) {
+  return {
+    caseId,
+    agentId,
+    backend: "zcode",
+    providerID: "deepseek",
+    modelId,
+    providerKey: null,
+    requiredCategories: ["core"],
+    profile: "basic",
+    drills: ["sentinel"],
+    checks: [{ name: "sentinelA", pass: true, category: "core", detail: "x", capability: "readFiles" }],
+    certification: {
+      status,
+      recommendedUse: status === "certified" ? "strict-dispatch" : "supervised-dispatch",
+      reason: null,
+      reasonCode: null,
+      failedChecks: [],
+      capabilities: { readFiles: true },
+    },
+  };
+}
+
+test("第 219 批（TD-370）: 整表默认跳过挂 dispatchHold 的车道；--agent 点名时不过滤", () => {
+  const full = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC });
+  assert.deepEqual(full.map((row) => row.agentId), [HELD_LANE_ID, LIVE_LANE_ID, SELF_ENTRY_ID]);
+  const { matrix, skipped } = skipDispatchHeldLanes(full, HELD_LANES_DOC);
+  assert.deepEqual(skipped, [HELD_LANE_ID], "只跳挂暂停的车道（自包含条目不在车道表里，不受影响）");
+  assert.deepEqual(matrix.map((row) => row.agentId), [LIVE_LANE_ID, SELF_ENTRY_ID]);
+  // 显式点名：暂停不拦认证（点名就是要测它）。
+  const named = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC, onlyAgent: HELD_LANE_ID });
+  const pointed = skipDispatchHeldLanes(named, HELD_LANES_DOC, { onlyAgent: HELD_LANE_ID });
+  assert.deepEqual(pointed.matrix.map((row) => row.agentId), [HELD_LANE_ID], "--agent 点名的暂停车道照跑");
+  assert.deepEqual(pointed.skipped, [], "点名模式不过滤");
+  // 车道表不可用（ok:false）时不跳过任何行（不猜暂停）。
+  assert.deepEqual(skipDispatchHeldLanes(full, { ok: false }).skipped, []);
+  // 跳过行只列车道名，dispatchHold 原话不出日志。
+  const line = dispatchHeldLanesSkipLine(skipped);
+  assert.match(line, new RegExp(HELD_LANE_ID));
+  assert.ok(!line.includes("Owner 原话"), "不打印 dispatchHold 原文");
+  assert.equal(dispatchHeldLanesSkipLine([]), null, "没有跳过 → 不出行");
+  assert.equal(dispatchHeldLanesSkipLine(undefined), null);
+});
+
+test("第 219 批（TD-370）: 被跳过车道的旧 case 不被当成退出矩阵裁掉，且仍在 workers 聚合", () => {
+  const full = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC });
+  const { matrix: runnable, skipped } = skipDispatchHeldLanes(full, HELD_LANES_DOC);
+  assert.deepEqual(skipped, [HELD_LANE_ID]);
+  // prior：被跳过车道有一条已退出矩阵的旧 caseId（旧 label）记录；本轮重跑车道另有
+  // 一条旧 label 记录（既有 TD-87 修剪语义的对照）。
+  const priorHeldRetiredLabel = heldLaneProofCase({
+    caseId: "held_lane_old_label", agentId: HELD_LANE_ID, modelId: "held-model",
+  });
+  const priorLiveRetiredLabel = heldLaneProofCase({
+    caseId: "live_lane_old_label", agentId: LIVE_LANE_ID, modelId: "live-model",
+  });
+  const priorLive = heldLaneProofCase({
+    caseId: LIVE_LANE_ID, agentId: LIVE_LANE_ID, modelId: "live-model", status: "conditional",
+  });
+  const freshLive = heldLaneProofCase({ caseId: LIVE_LANE_ID, agentId: LIVE_LANE_ID, modelId: "live-model" });
+  const merged = mergeCaseResults(
+    pruneStaleCases([priorHeldRetiredLabel, priorLiveRetiredLabel, priorLive], runnable),
+    [freshLive],
+  );
+  const mergedCaseIds = merged.map((c) => c.caseId);
+  assert.ok(mergedCaseIds.includes("held_lane_old_label"),
+    "被跳过车道的旧 case 原样保留（它不在本轮矩阵里，不是退出矩阵）");
+  assert.ok(!mergedCaseIds.includes("live_lane_old_label"),
+    "本轮重跑车道的旧 caseId 照旧被修剪（TD-87 语义不变）");
+  // 反例活性：若只跳过执行、把行留在本轮矩阵里，prune 会把它当正在重认证，旧 caseId 被裁掉。
+  assert.equal(pruneStaleCases([priorHeldRetiredLabel], full).length, 0,
+    "反例活性：留在矩阵里的被跳过车道会被 prune 裁掉——所以必须整行移出矩阵");
+  // 发布 scope 取全量（matrixScopeFromRegistry(registry)）：被跳过的车道仍在册，
+  // 旧 case 仍进 workers 聚合（一次没跑不等于认证结果消失）。
+  const summary = summarizeCertification(merged, matrixScopeFromRegistry(HELD_REGISTRY_DOC));
+  const heldWorker = Object.values(summary.workers)
+    .find((w) => Array.isArray(w.agentIds) && w.agentIds.includes(HELD_LANE_ID));
+  assert.ok(heldWorker, "被跳过车道仍在 workers 聚合里");
+  assert.equal(heldWorker.status, "certified", "旧认证结果原样保留（本轮没跑它，不改写）");
+  assert.ok(summary.cases.some((c) => c.caseId === "held_lane_old_label"),
+    "旧 case 仍在台账审计集里");
+});
+
+test("第 219 批（TD-370）源级钉: 入口用过滤后的矩阵跑/裁剪，跳过行在开头打印（不含原话）", () => {
+  const entry = readFileSync(new URL("../../scripts/run-reliability.mjs", import.meta.url), "utf8");
+  // 过滤用 registry 自带车道表（同一次合成，不另读一份）+ 显式 --agent 透传。
+  assert.match(
+    entry,
+    /skipDispatchHeldLanes\(\s*FULL_MATRIX,\s*registry\.lanesDoc,\s*\{ onlyAgent: ONLY_AGENT \},?\s*\)/s,
+    "过滤消费 registry.lanesDoc（车道表的单一读法）并显式传 onlyAgent",
+  );
+  assert.match(entry, /const \{ matrix: MATRIX, skipped: SKIPPED_HELD_LANES \} = skipDispatchHeldLanes/,
+    "跑矩阵 = 过滤后的矩阵");
+  assert.match(entry, /dispatchHeldLanesSkipLine\(SKIPPED_HELD_LANES\)/, "跳过行由纯函数成形");
+  assert.match(entry, /if \(SKIPPED_HELD_LANES_LINE\) console\.log\(SKIPPED_HELD_LANES_LINE\)/,
+    "开头打印一行跳过车道名");
+  assert.match(entry, /if \(SKIPPED_HELD_LANES_LINE\) console\.error\(SKIPPED_HELD_LANES_LINE\)/,
+    "整表全被跳过时零目标报错也说明原因");
+  assert.match(entry, /for \(const tc of MATRIX\)/, "跑的是过滤后的矩阵");
+  assert.match(entry, /pruneStaleCases\(priorCases, MATRIX\)/, "裁剪只吃过滤后的本轮矩阵（被跳过车道旧记录保留）");
+  assert.match(entry, /matrixScopeFromRegistry\(registry\)/, "发布 scope 仍取全量在册矩阵（被跳过车道不脱钩）");
+});
+
+// 第 219 批续修（第二席会审）：结论行只看本轮跑过的 case，被跳过的暂停车道在台账里
+// 可能仍是非 certified——结论行后必须紧跟一行写明"本结论不含这些车道"（退出码不变）。
+
+const entrySource = readFileSync(new URL("../../scripts/run-reliability.mjs", import.meta.url), "utf8");
+
+test("第 219 批续修（TD-370）: 有跳过车道时结论行后面紧跟跳过说明行（含数量、车道名、不含原话）", () => {
+  const skipped = ["held_a", "held_b"];
+  const note = dispatchHeldLanesVerdictNoteLine(skipped);
+  assert.match(note, /^skipped 2 lane\(s\) \(dispatchHold\): held_a, held_b/,
+    "形制：skipped N lane(s) (dispatchHold): <车道名>");
+  assert.match(note, /本结论不含这些车道/, "写明本结论不含这些车道");
+  assert.equal(dispatchHeldLanesVerdictNoteLine([]), null, "没有跳过 → 不出行");
+  assert.equal(dispatchHeldLanesVerdictNoteLine(undefined), null);
+  // 入口：结论行打印后紧跟这一行（同一个 printFinalVerdict）；
+  assert.match(
+    entrySource,
+    /console\.log\(`\\n=== \$\{reliabilityVerdictBanner\(\{ allPass, undeterminableCases \}\)\} ===`\);\s*if \(SKIPPED_HELD_LANES_VERDICT_NOTE\) console\.log\(SKIPPED_HELD_LANES_VERDICT_NOTE\);/s,
+    "结论行后紧跟跳过说明行",
+  );
+  // 退出码仍只看本轮 case（不因跳过车道改变）。
+  assert.match(entrySource, /const exitCode = reliabilityExitCode\(\{ allPass, undeterminableCases \}\);/);
 });

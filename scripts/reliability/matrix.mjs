@@ -1,6 +1,9 @@
 // 决定 0086：OS 写沙箱能力声明（enforcesWriteSandbox）的读取 SSOT——矩阵构建
 // 按声明选 drill 词汇，共享代码不按运行时名分支。
 import { backendCapabilitySnapshot } from "../../src/backends/factory.js";
+// 第 219 批（TD-370）：车道表 dispatchHold（Owner 的暂停派发说明）的既有读法——
+// 整表默认跳过的过滤复用 src 的单一实现，不在这里重新解析车道表。
+import { dispatchHoldsByLane } from "../../src/dispatchResolution.js";
 
 // ADR-0025 §5 / 决定 0084 / 决定 0086：delta 认证子集的 drill 词汇 SSOT。
 // 新（harness × 模型）组合走 delta 认证：sentinel（core 能力）+ scorecard（strict 证据）
@@ -86,6 +89,51 @@ export function effectiveMatrixSource(registry) {
   const agents = registry?.agents ?? {};
   const configured = registry?.certification?.matrix;
   return { rows: Array.isArray(configured) ? configured : [], agents };
+}
+
+/**
+ * 第 219 批（TD-370）：整表默认跳过挂着车道表 `dispatchHold`（Owner 暂停派发说明）
+ * 的车道。显式 `--agent <lane>` 时**不过滤**——点名就是要测它，暂停不拦认证。
+ *
+ * 读法复用 src/dispatchResolution.js 的 dispatchHoldsByLane（车道表的既有单一实现，
+ * 不在这里重新解析车道表）；返回的 skipped 只含车道名——dispatchHold 原话不进日志。
+ *
+ * 跳过的车道必须整行移出矩阵（而不是留在行里再跳过执行）：runner 的
+ * pruneStaleCases(priorCases, MATRIX) 把本轮矩阵行当"重跑范围"，留下的行会被当成
+ * 正在重认证，该车道已退出矩阵的旧 caseId 记录会被裁掉。
+ *
+ * @param {object[]} matrix buildCertificationMatrix 的产物
+ * @param {object} lanesDoc 车道表（loadLanesConfig 的产物；registry 句柄自带 lanesDoc）
+ * @param {{onlyAgent?: string|null}} [opts]
+ * @returns {{matrix: object[], skipped: string[]}}
+ */
+export function skipDispatchHeldLanes(matrix, lanesDoc, { onlyAgent = null } = {}) {
+  if (onlyAgent) return { matrix, skipped: [] };
+  const holds = dispatchHoldsByLane(lanesDoc);
+  const skipped = [];
+  const runnable = matrix.filter((row) => {
+    const agentId = row?.agentId;
+    if (typeof agentId !== "string" || !Object.prototype.hasOwnProperty.call(holds, agentId)) return true;
+    skipped.push(agentId);
+    return false;
+  });
+  return { matrix: runnable, skipped };
+}
+
+/** 跳过行的固定形制（只列车道名；没有跳过时为 null）。 */
+export function dispatchHeldLanesSkipLine(skippedLanes) {
+  if (!Array.isArray(skippedLanes) || skippedLanes.length === 0) return null;
+  return `[reliability] skipped lanes (dispatchHold): ${skippedLanes.join(", ")}`;
+}
+
+/**
+ * 第 219 批续修（第二席会审）：结论行（`=== … ===`）后面的跳过说明。结论行与退出码
+ * 只看本轮跑过的 case，而被跳过的车道在台账里可能仍是非 certified——必须紧跟一行
+ * 写明"本结论不含这些车道"。没有跳过时为 null（不出行）。
+ */
+export function dispatchHeldLanesVerdictNoteLine(skippedLanes) {
+  if (!Array.isArray(skippedLanes) || skippedLanes.length === 0) return null;
+  return `skipped ${skippedLanes.length} lane(s) (dispatchHold): ${skippedLanes.join(", ")} — 本结论不含这些车道（其台账旧记录保持原样）`;
 }
 
 /**
