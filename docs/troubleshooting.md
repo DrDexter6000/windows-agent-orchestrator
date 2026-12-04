@@ -286,7 +286,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 
 ### 6.9 zcode 运行什么时候会被控制面自动收口（生命体征口径）
 
-- **口径**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就继续等，去留由 Lead 决定，WAO 只提供事实与建议。例外：上游宣布本轮主轮请求不再重试（如 GLM 额度用尽，429/1310）时几秒内以 failed 收口，额度类诊断为 `provider_capacity`，不等停滞门（架构 §2.5）；上游还在重试退避时记 `provider_retry` 生命体征，照常继续等。三道收口门、生命体征判据与错误文案合同见架构 §2.5「zcode 自动收口口径」。
+- **口径**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就继续等，去留由 Lead 决定，WAO 只提供事实与建议。例外：上游宣布本轮主轮请求不再重试（如 GLM 额度用尽，429/1310）时几秒内以 failed 收口，额度类诊断为 `provider_capacity`，不等停滞门（架构 §2.5）；本该收口时上游正处在有效的重试退避窗内，这次收口会被挡住、运行继续等（可能记一条 `provider_retry`）。三道收口门、生命体征判据与错误文案合同见架构 §2.5「zcode 自动收口口径」。
 - **证词会看错**：无关插件进程耗 CPU、反复崩溃重启的 helper、别人在同一个未隔离的工作目录里写文件，都能让其实没在推进的运行一直"活着"；`.gitignore` 排除的写入、宿主内部工作、低 CPU 的等待则读不出活动（另：空闲基线高于阈值也读成活着；宿主内部工作、断链后代、短命进程、非 git 目录也读不出活动）。所以去留要 Lead 自己看。
 - **Lead 怎么判断去留**：转录长时间没有新的动作或正文时，三个面都会直接给提示（阈值、各面字段、提示写什么与怎么读，见[监督](usage/supervise.md#lead-quiet-supervision)）。
 - **中止**（先看最新状态并写明理由，见 usage）：`stop` / MCP `run_stop` 的停止路由按会话事实决定（见架构 §4.1）。会话记录既无 pid 也无 `serveUrl` 的运行停不下：核实其进程后手动结束进程树，runner 在时转录以 `transport closed` 落 failed。
@@ -433,7 +433,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 ### 8.4 session reuse 关联面拒绝时的运维处置
 
 - **症状**：一次本应"复用上次会话"的派发被**拒**，文案属于固定四类（槽位存在但损坏 / 前任无可寻址 session id / 前任转录不可读 / runner 未拿到 id——四类全文与判定细则的单一权威是 `src/application/sessionReuse.js` 常量）。
-- **这是刻意的 fail-closed**：已有会话槽却证明不了前任会话时**拒绝**恢复，绝不静默新建会话。看到拒绝**不要**当成故障去绕——静默新会话正是这条契约要防的。
+- **这是刻意的 fail-closed**：遇到上面四类情况就**拒绝**恢复，绝不静默新建会话。看到拒绝**不要**当成故障去绕——静默新会话正是这条契约要防的。
 - **状态在哪**：`<runDir>/.session-reuse/<sha256(opaqueUuid)>.json`（有界事实 `{runId, updatedAt}`；不含 provider session id——真源是前任转录的 `session.created.backendSessionId`）；lineage 面在 `.lineage-reuse/` 同构。
 - **operator 恢复（唯一受支持的动作）**：确认无在飞 run 后，删除对应的那**一个**条目文件，下次同身份派发按"条目缺失"回到 `first`。不要手编条目内容（写入是原子 rename+校验，手编绕过校验），也不要删整个目录（一次丢掉全部身份关联）。
 - **怎么定位是哪个 hash**：条目文件名即 `sha256(opaqueUuid)`（身份材料见 `docs/02-architecture.md` §4.10，专家复用与谱系续接身份不同；磁盘不含原值，安全设计无法反查）——按最近被拒派发时间（`updatedAt`）缩小范围删对应条目。
