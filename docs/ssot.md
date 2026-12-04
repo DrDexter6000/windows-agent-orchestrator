@@ -13,7 +13,7 @@
 
 | action id | 行动面 | 必读文件 / 入口 |
 |---|---|---|
-| `repo-change` | Lead 与独立开发 agent（不带任务书）修改代码或文档 | **必读**：`docs/02-architecture.md` 前言与 §0（含改动→阅读索引）、`docs/ssot.md`、`docs/testing.md`、`docs/milestone-discipline.md` §2（验收 gate）、§5（不留技术债）、§6.6（修一处验证同类路径）；改生产代码（`src/`、`scripts/`、`bin/`）时加读 §6.1（真实运行证据）、§6.2（红绿纪律）与 §7（环境与状态测试），写或改测试时加读 §6.2 与 §7；改 provider、完成判定、metrics 或 silentTimeout 时加读 §6.7；拆任务时读 §1 与 §6.4，做技术债审计时读 §3、§6.3、§6.5，做重大方案取舍或关闭工作流时读 §8。**按改动读**：architecture 索引命中的节；`docs/milestone-discipline.md` §8–§9 在发版或收尾清退时读；`docs/troubleshooting.md` 在排障、改 delivery 失败模式或动 provider/CLI/cwd/runs 运维条目时读；`docs/surface/` 是生成层——改 MCP 工具、CLI help 或 transcript 事件后用 `npm run gen:surface` 再生成，不手改；改了 CLI 命令或 MCP 工具的行为、参数或输出，读 `docs/usage.md` 按事分页表里对应的手册页；`SKILL.md` 在改 Lead 操作纪律时读；`docs/roadmap.md` 在判断项目阶段或发版后回写时读；以上都没覆盖的文件，用 `git grep -n` 在 `docs/` 里搜它的文件名以及它实现的命令或 MCP 工具名，读写到的节（车道表、角色、画像、认证脚本这类改动多半还命中 `contract-edit`、`seat-certify`、`harness-certify` 行） |
+| `repo-change` | Lead 与独立开发 agent（不带任务书）修改代码或文档 | **必读**：`docs/02-architecture.md` 前言与 §0（含改动→阅读索引）、`docs/ssot.md`、`docs/testing.md`、`docs/milestone-discipline.md` §2（验收 gate）、§5（不留技术债）、§6.6（修一处验证同类路径）；改生产代码（`src/`、`scripts/`、`bin/`）时加读 §6.1（真实运行证据）、§6.2（红绿纪律）与 §7（环境与状态测试），写或改测试时加读 §6.2 与 §7；改 provider、完成判定、metrics 或 silentTimeout 时加读 §6.7；拆任务时读 §6.4，做技术债审计时读 §3、§6.3、§6.5，做重大方案取舍或关闭工作流时读 §8。**按改动读**：architecture 索引命中的节；`docs/milestone-discipline.md` §8 在收尾清退时读、§9 在定版本号时读；`docs/troubleshooting.md` 在排障、改 delivery 失败模式或动 provider/CLI/cwd/runs 运维条目时读；`docs/surface/` 是生成层——改 MCP 工具、CLI help 或 transcript 事件后用 `npm run gen:surface` 再生成，不手改；改了 CLI 命令或 MCP 工具的行为、参数或输出，读 `docs/usage.md` 按事分页表里对应的手册页；`SKILL.md` 在改 Lead 操作纪律时读；`docs/roadmap.md` 在判断项目阶段或发版后回写时读；以上都没覆盖的文件，用 `git grep -n` 在 `docs/` 里搜它的文件名以及它实现的命令或 MCP 工具名，读写到的节（车道表、角色、画像、认证脚本这类改动多半还命中 `contract-edit`、`seat-certify`、`harness-certify` 行） |
 | `worker-repo-change` | 带任务书的 worker（由 WAO 派发、按 Lead 任务书改代码或文档） | **必读**：`docs/02-architecture.md` 前言与 §0（含改动→阅读索引）及 §0 索引命中的节；`docs/testing.md`；`docs/milestone-discipline.md` §2（验收 gate）、§5（不留技术债）、§6.6（修一处验证同类路径；补丁交付说明自声明治标/治本；同类问题第二次先写归因）。**按改动读**：与 repo-change 行的“按改动读”相同（改 CLI/MCP 行为读对应手册页、改 delivery 失败模式或 provider 条目读 troubleshooting、改工具或 help 后再生成 `docs/surface/` 等，都随之覆盖）；另加：改生产代码时读 milestone-discipline §6.1、§6.2 与 §7，写或改测试时读 §6.2 与 §7；改 provider、完成判定、metrics 或 silentTimeout 时读 §6.7；改文档时读 `docs/ssot.md` §2–§4；任务书点名的文件照读 |
 | `m12-containment` | 改 mechanical-containment 产品边界 | `docs/01-prd.md`、`docs/02-architecture.md`、`README.md`、`SKILL.md` |
 | `contract-edit` | 写当前接口、模型、状态、角色、技术债或进度 | 按所写内容读，不必全读：接口、模型、状态读 `docs/02-architecture.md` §0 索引命中的节；改产品边界加读 `docs/01-prd.md`；角色读 `docs/team-roles.md` 与对应 `config/roles/*.md`；车道或运行时组合（模型、接线、换 harness、同席迁移）读 `docs/team-roles.md` 对应节；进度读 `docs/roadmap.md`；改仓库级规矩读 `AGENTS.md`；改 Lead 操作纪律读 `SKILL.md` |
@@ -23,7 +23,7 @@
 | `user-daily` | Lead / 用户 agent 日常使用 | `SKILL.md`、`docs/usage.md` |
 | `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证） |
 | `seat-certify` | 给某席位/车道装配做组合层认证（certified / conditional / draft-only；台账键=车道内容指纹，席位名仅 provenance） | 无条件全文必读：`docs/certification-runbook.md`、`docs/team-roles.md`。两份不得收窄，也不得按 Lead 裁量收窄（含不得以节选或索引替代）；维护者另须全文读私有台账（在册限制；不在公开仓库）；多行动面命中取并集；正文显式依赖继续跟进；读取输出被截断必须补齐。追加依赖（非独立入口、非节选替代）：判读 containmentEvidence 或 sandboxEnforcement（越界写拦截活体取证）时连读 docs/02-architecture.md §4.6 Coder Delivery Contract（containment 事件合同）与 §4.1 状态机（终态判定）；判读身份头、历史身份投影、resume、续接或会话复用相关证据时连读 docs/02-architecture.md §1 的 canonical worker identity 条、§3.3 的历史身份投影段、§4.2 的 resume 段、§4.10 Expert Session Reuse，与 docs/usage/dispatch.md 的 MCP run_continue 节（续接资格拒绝）；车道表事实（四轴、默认接线、认证档位、别名）以 config/lanes.json 为数据权威 |
-| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免；发版 reliability 门槛的逐次豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
+| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
 
 维护者另读私有记录里与本次行动相关的决定与在册技术债（含在册限制与待 Owner 裁定的条目）。
 
@@ -69,7 +69,7 @@ ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不�
 | `llms.txt` | 仓库根索引（llms.txt 惯例）：只放链接与一句话定位，不承载内容 |
 | `docs/smoke-guide.md` | smoke 测试操作 |
 | `docs/troubleshooting.md` | 诊断手册（provider/cwd/runs/completion/进程/backend） |
-| `docs/milestone-discipline.md` | 发版（§9 检查单）/审计纪律（how-to 性质） |
+| `docs/milestone-discipline.md` | 验收、技术债与测试纪律；版本号规则与发版门槛（§9） |
 
 **铁律**：坑/故障的"现象+做法"写这里；根因分析/教训写过程类别（事故复盘）。运维文档可指向事故，但**不复制事故正文**。
 
@@ -131,7 +131,7 @@ Owner 定，适用于仓库里的每个文件。
 
 ## 3. 一次改动写什么，以及写新文档前的强制流程
 
-一次改动写：代码和测试；每项变了的事实，改它的家；只有在几个备选之间做了取舍才写决定；技术债开或关时台账一行。普通开发批次的经过——改了什么、怎么验证、谁审的、run 与会审 id——写进提交说明，不写成文档；发版、事故、工作流收尾按 `docs/milestone-discipline.md` 的要求留记录。
+一次改动写：代码和测试；每项变了的事实，改它的家；只有在几个备选之间做了取舍才写决定；技术债开或关时台账一行。普通开发批次的经过——改了什么、怎么验证、谁审的、run 与会审 id——写进提交说明，不写成文档；发版、事故与工作流收尾的记录由维护者另行保管，不进本仓库。
 
 > `AGENTS.md` 的 Documentation 一节指向本文 §2–§4。任何 agent（含人类）想新建 .md 文件时，**先回答三个问题**：
 

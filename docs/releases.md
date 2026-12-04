@@ -1,6 +1,6 @@
 # 发版快照索引
 
-每个版本的 changelog 快照（冻结的过程记录，只追加不回改），发版规矩见 `docs/milestone-discipline.md` §9。
+每个版本的 changelog 快照（冻结的过程记录，只追加不回改），版本号规则见 `docs/milestone-discipline.md` §9。
 
 | 文件 | 版本与日期 |
 |------|-----------|
