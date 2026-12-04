@@ -25,10 +25,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, utimesSync, readFileSync,
+  mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, utimesSync, readFileSync, readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+// 第 219 批（TD-370）：台账发布的独占锁（命名管道锁 + 同目录临时文件 rename）+ 台账
+// 读取（只有 ENOENT 算空台账；占用有界重试；读不出/解析失败 → 不发布）。
+import {
+  SummaryLedgerReadError,
+  cleanupStaleSummaryTemps,
+  readPriorSummaryCases,
+  summaryPublishLockName,
+  summaryTempFilePrefix,
+  withSummaryPublishLock,
+  writeSummaryAtomic,
+} from "../../scripts/reliability/publish.mjs";
 import {
   drillTranscriptsDir,
   collectReferencedDrillRunIds,
@@ -70,19 +81,23 @@ function certCase(caseId, runId) {
 }
 
 // 复刻 run-reliability.mjs 的发布序列（守卫 fresh → prior 悬空置 null → merge →
-// summarize → write）。返回进程内 summary 副本——【旧版清理的依据，审计反例中的
+// summarize → 写盘）。返回进程内 summary 副本——【旧版清理的依据，审计反例中的
 // "旧快照"】；新版发布路径到此为止，零删除。
-function publishCase({ transcriptsDir, summaryPath, priorCases, freshCases }) {
+// 第 219 批（TD-370）：写盘同样经独占锁 + 原子写（与入口一致）；priorCases 仍是
+// 调用方显式传入的旧快照——这正是审计反例要重放的并发窗口，锁只保证写不交错。
+async function publishCase({ transcriptsDir, summaryPath, priorCases, freshCases }) {
   const freshRunIds = collectReferencedDrillRunIds({ cases: freshCases });
   const missing = missingDrillTranscripts(freshRunIds, transcriptsDir);
   if (missing.length > 0) {
     throw new Error(`publish guard rejected (dangling fresh ids): ${missing.join(", ")}`);
   }
-  const merged = mergeCaseResults(priorCases, freshCases);
-  const { cases } = nullUnresolvableDrillRunIds(merged, { transcriptsDir });
-  const summary = summarizeCertification(cases);
-  writeFileSync(summaryPath, JSON.stringify(summary, null, 2), "utf8");
-  return summary;
+  return withSummaryPublishLock(summaryPath, async () => {
+    const merged = mergeCaseResults(priorCases, freshCases);
+    const { cases } = nullUnresolvableDrillRunIds(merged, { transcriptsDir });
+    const summary = summarizeCertification(cases);
+    await writeSummaryAtomic(summaryPath, summary);
+    return summary;
+  });
 }
 
 // 硬禁令断言：磁盘上【最终】summary 引用的每个转录都必须存在。
@@ -120,7 +135,7 @@ function writeTranscript(transcriptsDir, runId, mtime) {
 
 // —— 钉①：审计反例重放（交错发布）——
 
-test("审计反例钉①（交错发布）: A 写→B 写→B 清→A 恢复清——最终 summary 引用的转录全部在场", () => {
+test("审计反例钉①（交错发布）: A 写→B 写→B 清→A 恢复清——最终 summary 引用的转录全部在场", async () => {
   const { dir, transcriptsDir, summaryPath, now, beyondAge } = setupStage();
   try {
     writeTranscript(transcriptsDir, "run_a", beyondAge);
@@ -129,14 +144,14 @@ test("审计反例钉①（交错发布）: A 写→B 写→B 清→A 恢复清�
     // A、B 并发起跑：各自启动时读到的磁盘 prior 相同（空）——A 先收尾写盘。
     const priorAtStart = [];
     // A 收尾：写 summary_A（引用 run_a）。发布路径零删除——A 不清理。
-    const summaryA = publishCase({
+    const summaryA = await publishCase({
       transcriptsDir, summaryPath,
       priorCases: priorAtStart,
       freshCases: [certCase("auditor+effort-high", "run_a")],
     });
     // B 收尾：写 summary_B（引用 run_b；同 caseId 重认证，覆盖 A 的 case——
     // 此刻磁盘 summary 只引用 run_b）。
-    publishCase({
+    await publishCase({
       transcriptsDir, summaryPath,
       priorCases: priorAtStart,
       freshCases: [certCase("auditor+effort-high", "run_b")],
@@ -168,7 +183,7 @@ test("审计反例钉①（交错发布）: A 写→B 写→B 清→A 恢复清�
 
 // —— 钉②：审计反例重放（中断变体）——
 
-test("审计反例钉②（中断变体）: B 写完 summary 即中断，A 再收尾——最终 summary 引用的转录全部在场", () => {
+test("审计反例钉②（中断变体）: B 写完 summary 即中断，A 再收尾——最终 summary 引用的转录全部在场", async () => {
   const { dir, transcriptsDir, summaryPath, now, beyondAge } = setupStage();
   try {
     writeTranscript(transcriptsDir, "run_a", beyondAge);
@@ -176,14 +191,14 @@ test("审计反例钉②（中断变体）: B 写完 summary 即中断，A 再�
 
     const priorAtStart = [];
     // A 收尾：写 summary_A（引用 run_a）。
-    const summaryA = publishCase({
+    const summaryA = await publishCase({
       transcriptsDir, summaryPath,
       priorCases: priorAtStart,
       freshCases: [certCase("auditor+effort-high", "run_a")],
     });
     // B 收尾：写 summary_B（引用 run_b）——随后【中断】：不再执行任何步骤
     // （旧版的 B 进程内清理没有发生）。
-    publishCase({
+    await publishCase({
       transcriptsDir, summaryPath,
       priorCases: priorAtStart,
       freshCases: [certCase("auditor+effort-high", "run_b")],
@@ -210,7 +225,7 @@ test("审计反例钉②（中断变体）: B 写完 summary 即中断，A 再�
 
 // —— 钉③：防退化（零删除 ≠ 永不清理）——
 
-test("维护钉③（防零删除退化）: 超龄未引用转录被维护步骤删除；被引用的绝不删（无论多老）；未超龄不删", () => {
+test("维护钉③（防零删除退化）: 超龄未引用转录被维护步骤删除；被引用的绝不删（无论多老）；未超龄不删", async () => {
   const { dir, transcriptsDir, summaryPath, now, beyondAge } = setupStage();
   try {
     writeTranscript(transcriptsDir, "run_ref", beyondAge);   // 超龄 + 被引用
@@ -235,7 +250,7 @@ test("维护钉③（防零删除退化）: 超龄未引用转录被维护步骤
 
     // 维护后再跑一次发布（重认证引用 run_fresh1——模拟慢一拍的发布者）：
     // 该转录当时未删，发布守卫通过，新 summary 引用可解析。
-    publishCase({
+    await publishCase({
       transcriptsDir, summaryPath,
       priorCases: [],
       freshCases: [certCase("auditor+effort-high", "run_fresh1")],
@@ -244,4 +259,238 @@ test("维护钉③（防零删除退化）: 超龄未引用转录被维护步骤
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
   }
+});
+
+// ════ 第 219 批（TD-370）：台账发布的独占锁 ════
+//
+// 事故形态：旧发布器是"读旧 summary → 合并 → 写回"的不加锁读改写——两个实例交错
+// 发布时，后写者写的是它先读到的旧内容，先写者的结果被静默丢掉。根修：整段读改写
+// 进一把命名管道独占锁，锁内重新读盘；写盘 = 同目录临时文件 + rename。
+
+test("第 219 批（TD-370）发布锁: 两个交错发布都在锁内重读——两边结果都在（无锁的读改写会丢一个）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-publish-lock-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    // 与入口同款：锁内重新读盘（publish.mjs 的读取函数）→ 合并 → 原子写回。
+    const publish = (caseId, holdMs) => withSummaryPublishLock(summaryPath, async () => {
+      const priorCases = await readPriorSummaryCases(summaryPath);
+      // 把"陈旧快照"的窗口放大：先读、再慢写。无锁时另一个发布者会在这个窗口插进来，
+      // 各自写回只看得到自己 + 起跑前的快照，先写者的结果被覆盖丢失。
+      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      await writeSummaryAtomic(summaryPath, summarizeCertification(
+        mergeCaseResults(priorCases, [certCase(caseId, null)]),
+      ));
+    });
+    const first = publish("case-a", 120);
+    await new Promise((resolve) => setTimeout(resolve, 20)); // 让 A 先拿到锁
+    const second = publish("case-b", 0);
+    await Promise.all([first, second]);
+    const disk = JSON.parse(readFileSync(summaryPath, "utf8"));
+    assert.deepEqual(
+      disk.cases.map((c) => c.caseId).sort(),
+      ["case-a", "case-b"],
+      "交错发布后两边结果都在（后写者在锁内重读，看得见先写者）",
+    );
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批（TD-370）发布写盘: 同目录临时文件 + rename（不留 .tmp、内容可解析）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-publish-atomic-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    writeFileSync(summaryPath, JSON.stringify({ version: 1, cases: [{ caseId: "old" }] }, null, 2), "utf8");
+    await writeSummaryAtomic(summaryPath, { version: 1, cases: [{ caseId: "new" }] });
+    assert.deepEqual(readdirSync(dir), ["reliability-summary.json"],
+      "临时文件已 rename 掉——目录里只剩台账（读者不会读到半截 JSON）");
+    assert.deepEqual(JSON.parse(readFileSync(summaryPath, "utf8")).cases.map((c) => c.caseId), ["new"],
+      "目标文件被整体替换为新内容");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批（TD-370）发布锁名: 按 summaryPath 所在目录 + 文件名派生（同文件同锁，别的文件/目录不同锁）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-publish-name-"));
+  try {
+    const summaryPath = join(dir, "reliability-summary.json");
+    assert.equal(summaryPublishLockName(summaryPath), summaryPublishLockName(summaryPath),
+      "同一文件 = 同一把锁");
+    assert.notEqual(
+      summaryPublishLockName(summaryPath),
+      summaryPublishLockName(join(dir, "other-summary.json")),
+      "同目录不同文件 = 不同锁",
+    );
+    const nested = join(dir, "nested");
+    mkdirSync(nested, { recursive: true });
+    assert.notEqual(
+      summaryPublishLockName(summaryPath),
+      summaryPublishLockName(join(nested, "reliability-summary.json")),
+      "不同目录 = 不同锁",
+    );
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+// ════ 第 219 批续修（TD-370）：台账读取绝不把失败当空台账 ════
+//
+// 会审实测：另一个进程独占打开文件时读取报 EBUSY；句柄随后释放，旧实现照常发布，
+// 台账里只剩本轮 case——其他车道（含被跳过的暂停车道）的旧记录全丢。根修：只有
+// ENOENT 算空台账；EBUSY/EPERM/EACCES 在锁内有界重试（约 2 秒）；仍读不出、或
+// JSON 解析失败 → 不发布、打印台账路径与原因、非零退出（旧文件一个字节不动）。
+
+// 与入口同款的最小发布序列：锁内清旧临时文件 → 读台账（可注入）→ 合并 → 原子写。
+async function publishLikeEntry(summaryPath, freshCases, readOptions) {
+  return withSummaryPublishLock(summaryPath, async () => {
+    cleanupStaleSummaryTemps(summaryPath);
+    const priorCases = await readPriorSummaryCases(summaryPath, readOptions);
+    const summary = summarizeCertification(mergeCaseResults(priorCases, freshCases));
+    await writeSummaryAtomic(summaryPath, summary);
+    return summary;
+  });
+}
+
+function busyError(code = "EBUSY") {
+  return Object.assign(new Error(`simulated ${code}`), { code });
+}
+
+test("第 219 批续修（TD-370）台账读取: 文件不存在 = 空台账（唯一能当全新的失败），正常发布", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-missing-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    assert.deepEqual(await readPriorSummaryCases(summaryPath), [], "ENOENT = 全新认证（空台账）");
+    const summary = await publishLikeEntry(summaryPath, [certCase("case-new", null)]);
+    assert.deepEqual(summary.cases.map((c) => c.caseId), ["case-new"], "全新认证照常发布");
+    assert.deepEqual(JSON.parse(readFileSync(summaryPath, "utf8")).cases.map((c) => c.caseId), ["case-new"]);
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批续修（TD-370）台账读取: 先报 EBUSY 后恢复 → 有界重试读到旧记录，合并后旧记录都在", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-retry-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    // 上一轮已发布的旧台账（含一条"其他车道"的旧 case）。
+    await writeSummaryAtomic(summaryPath, summarizeCertification([certCase("case-old", null)]));
+    let attempts = 0;
+    const flakyRead = (path, encoding) => {
+      attempts += 1;
+      if (attempts <= 2) throw busyError("EBUSY"); // 模拟另一个进程独占打开文件（句柄随后释放）
+      return readFileSync(path, encoding);
+    };
+    const summary = await publishLikeEntry(
+      summaryPath,
+      [certCase("case-new", null)],
+      { readFile: flakyRead, sleep: async () => {} },
+    );
+    assert.equal(attempts, 3, "EBUSY 被有界重试（不当作空台账）");
+    assert.deepEqual(summary.cases.map((c) => c.caseId).sort(), ["case-new", "case-old"],
+      "重试后读到旧记录，合并后新旧都在");
+    assert.deepEqual(
+      JSON.parse(readFileSync(summaryPath, "utf8")).cases.map((c) => c.caseId).sort(),
+      ["case-new", "case-old"],
+      "发布后的台账保留旧记录",
+    );
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批续修（TD-370）台账读取: 一直 EBUSY → 不发布、旧文件字节不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-busy-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    await writeSummaryAtomic(summaryPath, summarizeCertification([certCase("case-old", null)]));
+    const beforeBytes = readFileSync(summaryPath);
+    await assert.rejects(
+      publishLikeEntry(
+        summaryPath,
+        [certCase("case-new", null)],
+        { readFile: () => { throw busyError("EBUSY"); }, budgetMs: 60 },
+      ),
+      (error) => {
+        assert.ok(error instanceof SummaryLedgerReadError, "读不出 = SummaryLedgerReadError（不是空台账）");
+        assert.equal(error.code, "SUMMARY_LEDGER_UNREADABLE");
+        assert.ok(error.message.includes(summaryPath), "说明行带台账路径");
+        assert.match(error.message, /EBUSY/, "说明行带原因");
+        return true;
+      },
+    );
+    assert.deepEqual(readFileSync(summaryPath), beforeBytes, "不发布：旧文件字节不变（旧记录不丢）");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批续修（TD-370）台账读取: JSON 损坏 → 不发布、旧文件字节不变、报错不回显文件内容", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-corrupt-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    const corrupt = '{"cases": [{"caseId": "SENTINEL_IN_FILE"';
+    writeFileSync(summaryPath, corrupt, "utf8");
+    await assert.rejects(
+      publishLikeEntry(summaryPath, [certCase("case-new", null)]),
+      (error) => {
+        assert.ok(error instanceof SummaryLedgerReadError);
+        assert.match(error.message, /JSON 解析失败/);
+        assert.ok(error.message.includes(summaryPath), "说明行带台账路径");
+        assert.ok(!error.message.includes("SENTINEL_IN_FILE"), "不打印文件内容");
+        return true;
+      },
+    );
+    assert.equal(readFileSync(summaryPath, "utf8"), corrupt, "不发布：旧文件字节不变");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批续修（TD-370）: 发布前清掉本发布路径的旧临时文件（别的写入者的临时文件不动）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-publish-temps-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    const prefix = summaryTempFilePrefix(summaryPath);
+    const staleA = `${prefix}111-aaa.tmp`;
+    const staleB = `${prefix}222-bbb.tmp`;
+    const foreignAtomicWriteTemp = ".wao-tmp-999-deadbeef"; // src/atomicWriteSync.js 的临时文件（别的写入者）
+    const foreignFile = "reliability-summary.json"; // 目录里的正常文件
+    writeFileSync(join(dir, staleA), "{}");
+    writeFileSync(join(dir, staleB), "{}");
+    writeFileSync(join(dir, foreignAtomicWriteTemp), "{}");
+    writeFileSync(join(dir, foreignFile), "{}");
+    const removed = cleanupStaleSummaryTemps(summaryPath).sort();
+    assert.deepEqual(removed, [staleA, staleB].sort(), "只清符合本模块命名规则的旧临时文件");
+    assert.equal(existsSync(join(dir, staleA)), false);
+    assert.equal(existsSync(join(dir, staleB)), false);
+    assert.equal(existsSync(join(dir, foreignAtomicWriteTemp)), true, "别的写入者的临时文件不动");
+    assert.equal(existsSync(join(dir, foreignFile)), true, "台账文件本身不动");
+    assert.deepEqual(cleanupStaleSummaryTemps(summaryPath), [], "再清为空（幂等）");
+    assert.deepEqual(cleanupStaleSummaryTemps(join(dir, "missing", "s.json")), [],
+      "目录不存在也安全（没有残留）");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});
+
+test("第 219 批续修（TD-370）源级钉: 入口读台账走 publish.mjs；读不出→打结论+路径原因并非零退出（不写盘）", () => {
+  const entry = readFileSync(new URL("../../scripts/run-reliability.mjs", import.meta.url), "utf8");
+  assert.match(entry, /await readPriorSummaryCases\(summaryPath\)/, "入口只调用可测小函数");
+  assert.doesNotMatch(entry, /priorCases = \[\];/, "读失败不得被当成空台账");
+  assert.doesNotMatch(entry, /const prior = JSON\.parse\(readFileSync\(summaryPath/, "入口不得内联读台账");
+  // 锁内先清本发布路径的旧临时文件，再读台账。
+  const cleanupAt = entry.indexOf("cleanupStaleSummaryTemps(summaryPath)");
+  const readAt = entry.indexOf("readPriorSummaryCases(summaryPath)");
+  assert.ok(cleanupAt > 0 && readAt > cleanupAt, "清旧临时文件在读取之前（同在锁内）");
+  assert.match(entry, /withSummaryPublishLock\(summaryPath, publishSummaryInLock\)/,
+    "读取/合并/写回整段在独占锁里");
+  // 读失败分支：先打印本轮结论，再打带路径+原因的一行，非零退出（写盘在成功路径上）。
+  assert.match(
+    entry,
+    /printFinalVerdict\(\);\s*console\.error\(`\[reliability\] ERROR: \$\{error\?\.message \?\? String\(error\)\}`\);\s*process\.exit\(2\);/s,
+    "读不出：结论照出 + 报错 + 非零退出",
+  );
+  // 成功路径的写盘在读取之后（读失败分支已 exit，够不到写）。
+  assert.ok(entry.indexOf("await writeSummaryAtomic(summaryPath, summary)") > readAt);
 });

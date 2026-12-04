@@ -4,8 +4,10 @@
 //
 // 复核实证：sentinel/scorecard drill 的 run 转录原本落在 TMP_DIR/runs/
 // （runCli 子进程 cwd=tmpDir，CLI 的 runDir 默认 "runs" 随 cwd 相对解析），而
-// run-reliability.mjs 结尾 rmSync(TMP_DIR) 把它们连同目录一并删除——summary 里
+// 旧版 run-reliability.mjs 结尾 rmSync(TMP_DIR) 把它们连同目录一并删除——summary 里
 // 记录的 drillRunIds 指向已删除的证据。硬禁令：记录一个指向随后被删除的证据的 id。
+// （第 219 批 TD-370 后临时区只剩实例槽、收尾只清空槽内容；这条方案仍然成立——
+// 槽会被清空，转录不能寄存在里面。）
 //
 // 方案（任务书三选一中的方案 1：转录保留在可解析位置）：
 //   - sentinel/scorecard 派发显式 --run-dir 到 <runs>/reliability/，转录落
