@@ -96,18 +96,20 @@ export function probeMachineWiring(agent, { isFileFn, processEnv = process.env, 
 
 /**
  * 额度读取能力查询（第 220 批，TD-408 第一刀）：按 agent.backend 构造后端，它
- * 实现了 quotaScope / readQuota 就交出读取器，否则 null——共享层只调本函数，
+ * 实现了 quotaContext / readQuota 就交出读取器，否则 null——共享层只调本函数，
  * 不出现后端身份串，也不自己按运行时名分支（仓库不变量 3）。null 即"该车道没有
  * 额度数据源"。这是可选能力，不是认证能力轴：不进 BACKEND_CAPABILITY_AXES。
  *
  * 返回的读取器：
  *   source          数据源标签（进读数的 source 字段）
- *   scopeOf(agent, { resolver }) → Promise<string|null>  登录作用域键（缓存按它分）
- *   read(agent, { resolver, timeoutMs, now }) → Promise<object>  quotaRead.js 闭集形状的读数
+ *   contextOf(agent, { resolver }) → Promise<{ok:true, scopeKey, childEnv, cwd}
+ *     | {ok:false, reasonCode}>  一次调用算出读取进程的全部输入（环境、cwd 与作用域键）
+ *   read(agent, { resolver, timeoutMs, now, context }) → Promise<object>
+ *     quotaRead.js 闭集形状的读数；context 是 contextOf 的结果，缓存键与 spawn 环境同源
  *
  * @param {object} agent - 规范化后的 agent（读 backend 与车道入口/环境）
  * @param {object} [opts] - 透传 backendFor
- * @returns {{ source: string|null, scopeOf: Function, read: Function }|null}
+ * @returns {{ source: string|null, contextOf: Function, read: Function }|null}
  */
 export function quotaReaderFor(agent, opts = {}) {
   let backend;
@@ -116,10 +118,10 @@ export function quotaReaderFor(agent, opts = {}) {
   } catch {
     return null; // 未知后端：能力面不猜
   }
-  if (typeof backend.readQuota !== "function" || typeof backend.quotaScope !== "function") return null;
+  if (typeof backend.readQuota !== "function" || typeof backend.quotaContext !== "function") return null;
   return {
     source: typeof backend.quotaSource === "string" ? backend.quotaSource : null,
-    scopeOf: (a, o) => backend.quotaScope(a, o),
+    contextOf: (a, o) => backend.quotaContext(a, o),
     read: (a, o) => backend.readQuota(a, o),
   };
 }

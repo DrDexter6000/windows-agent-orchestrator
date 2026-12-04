@@ -8,14 +8,14 @@
 //
 // 行为由环境变量选择（经车道条目的 env 传入——子进程环境由 buildChildEnv 构建）：
 //   FAKE_APP_SERVER_MODE       ok（缺省）| silent | rpc_error | bad_shape | nonjson
-//                              | garbage | die | noise
+//                              | garbage | die | noise | stderr_flood
 //   FAKE_APP_SERVER_LOG        请求日志文件：启动先写一行 "#start {元数据}"，之后
 //                              每收到一行 stdin 原样追加一行
 //   FAKE_APP_SERVER_RESETS_AT  逗号分隔的 Unix 秒，覆盖两个窗口的 resetsAt
 //
 // ok 应答里故意带上 accountId 与 rateLimitUpsell 两个哨兵：读取面不得把它们带出来。
 // 应答按请求的 method 匹配、沿用请求的 id——不假设调用方用哪两个 id。
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const mode = process.env.FAKE_APP_SERVER_MODE ?? "ok";
@@ -34,6 +34,7 @@ log(`#start ${JSON.stringify({
   pid: process.pid,
   argv: process.argv.slice(2),
   mode,
+  cwd: process.cwd(),
   codexHome: process.env.CODEX_HOME ?? null,
   uninherited: process.env.WAO_QUOTA_TEST_UNINHERITED ?? null,
 })}`);
@@ -42,6 +43,14 @@ if (mode === "garbage") {
   // 根本不讲协议：只吐一行非 JSON 就退出。
   process.stdout.write("not a JSON-RPC server at all\n");
   process.exit(0);
+}
+
+if (mode === "stderr_flood") {
+  // 同步往 stderr 灌满输出：读取面若把 stderr 接成管道却不消费，这里的 writeSync
+  // 会在管道缓冲写满后阻塞，握手永远完不成、读取只能等超时；stdio 为 "ignore"
+  //（或读取面持续消费）时写到 NUL，照常应答。
+  const chunk = `stderr-flood ${"x".repeat(8192)}\n`;
+  for (let i = 0; i < 40; i += 1) writeSync(2, chunk);
 }
 
 const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);

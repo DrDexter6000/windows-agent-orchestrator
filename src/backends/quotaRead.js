@@ -12,14 +12,15 @@
 //     observedAt: ISO 字符串, source: string|null }
 //   - ok：reasonCode=null，limits 按上游额度项列出，source=读到它的数据源；
 //   - no_source：该车道没有可读的额度数据源——limits 空，其余 null，source=null；
-//   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一，limits 空，其余
+//   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一（credential_rejected =
+//     车道 env 里写了凭据形状的键，与派发同一道检查，不起子进程），limits 空，其余
 //     null。
 // 结果里没有任何自由文本字段：失败原因只有闭集码，子进程原文与响应原文无处可放。
 
 export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
 
 export const QUOTA_READ_FAILED_REASONS = Object.freeze([
-  "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape",
+  "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape", "credential_rejected",
 ]);
 
 export const QUOTA_WINDOW_KINDS = Object.freeze(["primary", "secondary"]);

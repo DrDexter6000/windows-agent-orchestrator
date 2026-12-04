@@ -1,22 +1,27 @@
 // src/backends/codexQuota.js
 //
-// 第 220 批（TD-408 第一刀）：codex 额度只读面。codex CLI 自带 app-server
-// （`codex app-server`：stdio 上的 JSON-RPC 2.0，一行一条消息），它的只读请求
-// account/rateLimits/read 用 codex 自己的登录向后端查额度——不跑模型、不花 token。
+// 第 220 批（TD-408 第一刀）：codex 额度读取面。codex CLI 自带 app-server
+// （`codex app-server`：stdio 上的 JSON-RPC 2.0，一行一条消息），它的
+// account/rateLimits/read 请求用 codex 自己的登录向后端查额度——不跑模型、不花 token。
 //
 // 协议依据：`codex app-server generate-json-schema --out <目录>` 本地生成的
 // ClientRequest.json、ClientNotification.json 与 v2/GetAccountRateLimitsResponse.json。
 //
 // 硬边界：
-//   - 只读。本模块发到子进程的恰是 initialize 请求、initialized 通知、
-//     account/rateLimits/read 请求三条；绝不调用
-//     account/rateLimitResetCredit/consume（会消耗一张重置券）或任何写方法，
-//     也不应答服务端的反向请求。
+//   - WAO 只发三条消息：initialize 请求、initialized 通知、account/rateLimits/read
+//     请求。不发任何写请求，绝不调用 account/rateLimitResetCredit/consume（会消耗一张
+//     重置券），也不应答服务端的反向请求。
+//   - codex 的登录刷新不在 WAO 手里：codex 需要刷新登录时可能自行刷新并写回它自己的
+//     凭据文件——这与 codex 平时的行为相同。
 //   - 不取、不输出 accountId 与 rateLimitUpsell：响应只经白名单投影
 //     （projectRateLimits）拷出要的字段，绝不整体透传。
 //   - 错误不带原文：读数里没有自由文本字段，只有闭集原因码
-//     （QUOTA_READ_FAILED_REASONS）；stderr 不读、不留。
+//     （QUOTA_READ_FAILED_REASONS）；stderr 不读、不留（stdio 的 stderr 是 "ignore"）。
 //   - 拿到响应（或超时、出错）后立刻结束子进程：树杀 + 有界等待退出。
+//
+// 已知局限：app-server 在被结束之前自己退出时，它拉起的孙进程可能留在系统里——本模块
+// 只保证结束我们这次 spawn 的进程树（外加结束流程里的直接 SIGKILL 兜底），不追这种
+// 自行退出后的残留。
 //
 // 读数形状的唯一定义在 ./quotaRead.js（运行时中立）。
 
@@ -25,7 +30,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-import { buildChildEnv } from "./processBackend.js";
+import { buildChildEnv, forbiddenAgentEnvKey } from "./processBackend.js";
 import { QUOTA_READ_TIMEOUT_MS, QUOTA_WINDOW_KINDS, quotaReadingFailed } from "./quotaRead.js";
 import { assessWorkerReadiness, createEnvResolver } from "../application/credentialReadiness.js";
 import { WAO_VERSION } from "../version.js";
@@ -40,7 +45,7 @@ const INITIALIZE_METHOD = "initialize";
 const INITIALIZED_NOTIFICATION = "initialized";
 const RATE_LIMITS_METHOD = "account/rateLimits/read";
 // params 只发这一个键：跳过重置券明细查询，响应仍带可用数量。同一结构里的
-// supportsLunaReserve 会让后端记录实验曝光，只读面不发它。
+// supportsLunaReserve 会让后端记录实验曝光，额度读取面不发它。
 const RATE_LIMITS_PARAMS = Object.freeze({ excludeResetCreditDetails: true });
 const CLIENT_INFO = Object.freeze({ name: "wao", version: WAO_VERSION });
 const CODEX_HOME_ENV = "CODEX_HOME";
@@ -148,27 +153,48 @@ export function projectRateLimits(result, observedAt) {
   };
 }
 
-// ── 登录作用域 ────────────────────────────────────────────────────────────────
+// ── 登录作用域与子进程环境 ────────────────────────────────────────────────────
 
-/** 环境里某名字的值：名字大小写不敏感，后展开的键（车道 env 段）胜出。 */
-function envValue(env, name) {
-  let found;
-  for (const [key, value] of Object.entries(env ?? {})) {
-    if (key.toUpperCase() === name) found = value;
-  }
-  return found;
+/**
+ * 子进程实际会收到的某个环境变量的值（名字大小写不敏感）。
+ *
+ * Windows：Node 把 env 交给子进程时按名字排序后构造环境块，同名不同大小写只有
+ * 排序最前的那一个到达子进程（真子进程实测；测试用假 app-server 观察钉住这一点）。
+ * 所以这里按码元序取最小的那个键——缓存键与子进程看到的值因此同源。
+ * 其余平台：同名键按插入序后者胜出（与旧行为一致）。
+ *
+ * @param {Record<string,string>} env 子进程环境
+ * @param {string} name 变量名（大写）
+ * @param {string} platform
+ * @returns {string|undefined}
+ */
+function childEnvValue(env, name, platform) {
+  const wanted = name.toUpperCase();
+  const keys = Object.keys(env ?? {}).filter((key) => key.toUpperCase() === wanted);
+  if (keys.length === 0) return undefined;
+  const key = platform === "win32" ? [...keys].sort()[0] : keys[keys.length - 1];
+  return env[key];
 }
 
 /**
- * 登录作用域键：生效的 CODEX_HOME 的规范化绝对路径。没设时用默认值
- * <主目录>/.codex（与 mcpWorkspaceActivation 的用户级注册同一口径）。
- * Windows 下大小写与尾斜杠归一——同一个目录不因写法不同分裂成两个作用域。
+ * 登录作用域键：子进程实际收到的 CODEX_HOME 的规范化绝对路径。没设时用默认值
+ * <主目录>/.codex（与 mcpWorkspaceActivation 的用户级注册同一口径）。相对路径按
+ * **子进程的 cwd** 解析（子进程就是这么解析的，不是按 WAO 进程的 cwd）；Windows 下
+ * 大小写与尾斜杠归一——同一个目录不因写法不同分裂成两个作用域。
+ *
+ * @param {Record<string,string>} childEnv 即将交给子进程的那份环境
+ * @param {object} [opts]
+ * @param {() => string} [opts.homedir]
+ * @param {string} [opts.platform]
+ * @param {string} [opts.cwd] 子进程的工作目录（相对路径的解析基准）
  */
-export function quotaScopeKey(childEnv, { homedir: homeDir = homedir, platform = process.platform } = {}) {
-  const value = envValue(childEnv, CODEX_HOME_ENV.toUpperCase());
+export function quotaScopeKey(childEnv, {
+  homedir: homeDir = homedir, platform = process.platform, cwd = process.cwd(),
+} = {}) {
+  const value = childEnvValue(childEnv, CODEX_HOME_ENV, platform);
   const effective = typeof value === "string" && value.length > 0 ? value : path.join(homeDir(), ".codex");
   const pathApi = platform === "win32" ? path.win32 : path.posix;
-  const absolute = pathApi.resolve(effective);
+  const absolute = pathApi.resolve(cwd, effective);
   const trimmed = absolute.replace(/[\\/]+$/, "");
   const root = pathApi.parse(absolute).root;
   const canonical = trimmed.length > root.length ? trimmed : absolute;
@@ -176,24 +202,45 @@ export function quotaScopeKey(childEnv, { homedir: homeDir = homedir, platform =
 }
 
 /**
- * 额度读取的子进程环境与作用域键——与真实派发同一套：继承名单取同一个
- * credentialEnvNames，可选变量（CODEX_HOME 等）同样经用户环境桥解析
- * （assessWorkerReadiness；派发前 RunManager 做的是同一件事），环境由同一个
- * buildChildEnv 构建。不发 WAO_* 控制变量：这不是 worker 运行。
- * 解析器由调用方按次传入（一次命令一个），同一个名字的用户环境只读一次。
+ * 一次额度读取的上下文：子进程环境、工作目录与登录作用域键。读取器按能力暴露它，
+ * 缓存层用同一次调用的结果既派生缓存键、又交给读取进程——缓存键与真正 spawn 用的
+ * 环境因此不可能不同源。
+ *
+ * 与真实派发同一套环境：继承名单取同一个 credentialEnvNames，可选变量（CODEX_HOME
+ * 等）同样经用户环境桥解析（assessWorkerReadiness；派发前 RunManager 做的是同一件
+ * 事），环境由同一个 buildChildEnv 构建。不发 WAO_* 控制变量：这不是 worker 运行。
+ *
+ * 凭据面：车道 env 里写凭据形状的键时，派发会拒绝（processBackend.spawn 的同一道
+ * 检查，forbiddenAgentEnvKey），额度读取也拒绝且不起子进程（credential_rejected）。
+ *
+ * @param {object} backend ProcessBackend 实例（提供 credentialEnvNames）
+ * @param {object} agent 生效条目（normalize 后）
+ * @param {object} [opts] { resolver } 本次命令的环境解析器（用户环境桥按名字只读一次）
+ * @returns {Promise<{ok:true, scopeKey:string, childEnv:Record<string,string>, cwd:string}
+ *   | {ok:false, reasonCode:"spawn_failed"|"credential_rejected"}>}
  */
-export async function quotaChildEnv(backend, agent, { resolver } = {}) {
-  const inheritedNames = backend.credentialEnvNames(agent);
-  const { resolvedEnv } = await assessWorkerReadiness({
-    agent,
-    resolver: resolver ?? createEnvResolver(),
-    names: inheritedNames,
-  });
-  const childEnv = buildChildEnv(inheritedNames, agent?.env ?? {}, {}, resolvedEnv);
-  return { childEnv, scopeKey: quotaScopeKey(childEnv) };
+export async function quotaContextFor(backend, agent, { resolver } = {}) {
+  if (forbiddenAgentEnvKey(agent?.env) !== null) {
+    // 与派发同一道检查：凭据不得写进车道 agent.env（那里的值原样进子进程环境）。
+    return { ok: false, reasonCode: "credential_rejected" };
+  }
+  try {
+    const inheritedNames = backend.credentialEnvNames(agent);
+    const { resolvedEnv } = await assessWorkerReadiness({
+      agent,
+      resolver: resolver ?? createEnvResolver(),
+      names: inheritedNames,
+    });
+    const childEnv = buildChildEnv(inheritedNames, agent?.env ?? {}, {}, resolvedEnv);
+    const cwd = typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : process.cwd();
+    return { ok: true, childEnv, cwd, scopeKey: quotaScopeKey(childEnv, { cwd }) };
+  } catch {
+    // 车道 env 触发拒收（如向下派发豁免标记）或环境解析失败：读取进程起不来。
+    return { ok: false, reasonCode: "spawn_failed" };
+  }
 }
 
-// ── 一次性只读会话 ────────────────────────────────────────────────────────────
+// ── 一次性会话 ────────────────────────────────────────────────────────────────
 
 async function endChild(child, killFn, spawnedOk) {
   // 没起来（ENOENT 等）或已经退出：没有可结束的进程。
@@ -222,7 +269,7 @@ async function endChild(child, killFn, spawnedOk) {
  * @param {object} input
  * @param {{ binary: string, args: string[], windowsVerbatimArguments: boolean }} input.compiled
  *   compileInvocation 的结果（车道入口 + app-server 子命令）
- * @param {Record<string, string>} input.childEnv  quotaChildEnv 构建的子进程环境
+ * @param {Record<string, string>} input.childEnv  quotaContextFor 构建的子进程环境
  * @param {string} input.cwd
  * @param {number} [input.timeoutMs]  一次读取的总预算（起进程到拿到响应）
  * @param {Function} [input.spawnFn]
@@ -240,7 +287,9 @@ export async function readCodexQuota({
   try {
     child = spawnFn(compiled.binary, compiled.args, {
       cwd,
-      stdio: ["pipe", "pipe", "pipe"],
+      // stderr 直接丢弃：它没人消费，接成管道就会被写满的子进程卡到超时；这里的
+      // 读数也从不带 stderr 原文。stdin/stdout 是 JSON-RPC 通道。
+      stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
       windowsVerbatimArguments: compiled.windowsVerbatimArguments,
       env: childEnv,
@@ -277,7 +326,7 @@ export async function readCodexQuota({
     }
     if (!isPlainObject(frame)) return;
     // 通知、服务端反向请求（带 method 又带 id）、无 id 的帧、陌生 id 的应答：
-    // 一律不理，也不应答——这是一次性只读会话，读完就走。
+    // 一律不理，也不应答——这是一次性会话，读完就走。
     if (typeof frame.method === "string" || !Object.hasOwn(frame, "id")) return;
     const waiter = waiters.get(String(frame.id));
     if (!waiter) return;

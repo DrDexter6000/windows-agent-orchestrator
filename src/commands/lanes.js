@@ -22,10 +22,12 @@
 //     展示。画像加载器经 lanesView.js 的 re-export 取得（0087 守卫边：
 //     本文件不准直接引用 laneProfile.js）。
 // 220 批（TD-408 第一刀）：--quota——显式带开关才读各车道的额度剩余与重置时间
-//   （只读、不花 token；读取与缓存在 application/laneQuota.js，按后端能力取数据
-//   源）。每条车道多一行"额度"，--json 每条车道多一个 quota 字段；读失败不改变
-//   其余输出与退出码；不带开关时行为逐字节不变。lanesView 不碰额度（保持纯
-//   函数）：额度在这里读好后随行注入。
+//   （不跑模型、不花 token；WAO 只发 initialize / initialized /
+//   account/rateLimits/read，不发写请求——codex 需要刷新登录时可能自行刷新并写回
+//   它自己的凭据文件，与 codex 平时的行为相同。读取与缓存在
+//   application/laneQuota.js，按后端能力取数据源）。每条车道多一行"额度"，--json
+//   每条车道多一个 quota 字段；读失败不改变其余输出与退出码；不带开关时行为逐字节
+//   不变。lanesView 不碰额度（保持纯函数）：额度在这里读好后随行注入。
 
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -36,6 +38,7 @@ import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
 import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE } from "../application/lanesView.js";
 import { collectLaneQuota } from "../application/laneQuota.js";
+import { noQuotaSource } from "../backends/quotaRead.js";
 // 本次请求的车道表（一次调用读一次；不再有配对判定）。
 import { lanesDocForCall } from "./shared.js";
 import { probeCliOnPath, probeKeyEnvSource, probeKimiTokenFile } from "./onboarding.js";
@@ -189,11 +192,21 @@ function utcClock(unixSec) {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`;
 }
 
-/** 与本车道共用额度池的其它车道（画像 quotaPool，车道表事实；声明序）。 */
-function quotaPoolPeers(row, rows) {
-  const pool = row.traits?.quotaPool;
-  if (typeof pool !== "string") return [];
-  return rows.filter((other) => other.id !== row.id && other.traits?.quotaPool === pool).map((other) => other.id);
+/** 与本车道读同一份额度的其它车道：读取时的缓存键相同（同一次读取/同一份缓存）
+ *  才算。只是画像里同一个额度池、但登录目录不同的，各读了一次，不算共用。 */
+function sharedQuotaPeers(row, rows, cacheKeys) {
+  const key = cacheKeys?.get(row.id);
+  if (typeof key !== "string" || key.length === 0) return [];
+  return rows.filter((other) => other.id !== row.id && cacheKeys?.get(other.id) === key).map((other) => other.id);
+}
+
+/**
+ * --quota 时一条车道的读数。读取服务对每条车道都会给读数；万一缺了（防御），兜成
+ * 闭集形状的 no_source——不能让 --json 的 quota 字段整个消失、文本行也缺席。
+ */
+export function quotaReadingFor(quotaById, laneId, observedAtIso) {
+  const reading = quotaById?.get?.(laneId);
+  return reading ?? noQuotaSource(observedAtIso);
 }
 
 /** "额度:" 冒号后的值：读数时间、每个额度项的每个窗口、重置券、可正常用量、共用注记。 */
@@ -385,13 +398,17 @@ export async function lanesCommand(args, config) {
   // 220 批：额度只在显式带 --quota 时读。读取从不抛出，每条车道都拿到闭集形状的
   // 读数（没有数据源、读失败都是读数的一种），所以这一步不改退出码，也不改其余
   // 输出。config.laneQuota 是测试缝（读取器/缓存/用户环境读器的注入）。
-  const quotaById = options.quota
+  const quota = options.quota
     ? await collectLaneQuota({ lanes: view.lanes, agents: registryAgents }, config?.laneQuota)
     : null;
+  const quotaById = quota?.readings ?? null;
+  const quotaCacheKeys = quota?.cacheKeys ?? null;
+  // 读数缺失时的兜底观测时间：与"此刻"用同一个时钟缝（同一命令一次观察）。
+  const quotaObservedAt = new Date(nowMs).toISOString();
 
   if (options.json) {
     const payload = quotaById
-      ? { ...view, lanes: view.lanes.map((row) => ({ ...row, quota: quotaById.get(row.id) })), registryPath }
+      ? { ...view, lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })), registryPath }
       : { ...view, registryPath };
     console.log(JSON.stringify(payload, null, 2));
   } else {
@@ -452,9 +469,14 @@ export async function lanesCommand(args, config) {
     } else {
       for (const row of view.lanes) {
         out.push("");
-        const reading = quotaById?.get(row.id) ?? null;
-        out.push(...renderLane(row, width, view.dimensionLabels, options.evidence,
-          reading ? { reading, peers: quotaPoolPeers(row, view.lanes) } : null));
+        // 带 --quota 时每条车道都有额度行：读数缺了也兜成 no_source（见 quotaReadingFor）。
+        const quotaForRow = options.quota
+          ? {
+              reading: quotaReadingFor(quotaById, row.id, quotaObservedAt),
+              peers: sharedQuotaPeers(row, view.lanes, quotaCacheKeys),
+            }
+          : null;
+        out.push(...renderLane(row, width, view.dimensionLabels, options.evidence, quotaForRow));
       }
       if (view.issues.length > 0) {
         out.push("");

@@ -1,6 +1,6 @@
 // test/backends/codexQuota.test.js
 //
-// 第 220 批（TD-408 第一刀）：codex 后端的额度只读能力 readQuota / quotaScope。
+// 第 220 批（TD-408 第一刀）：codex 后端的额度读取能力 readQuota / quotaContext。
 //
 // 钉住的声称：
 //   - 握手序列恰为 initialize → initialized（通知）→ account/rateLimits/read
@@ -11,9 +11,13 @@
 //     退出、或根本不讲协议 → protocol_error；失败结果不带子进程原文；stdout 里
 //     夹杂的非 JSON 行、通知、服务端反向请求、陌生 id 的应答都不影响读取；
 //   - 子进程与真实派发同一套起法：车道配置的可执行文件、同一个 buildChildEnv
-//     （CODEX_HOME 到达子进程，名单外的变量不进）、windowsHide；
-//   - 登录作用域键跟生效的 CODEX_HOME 走（进程环境 / 车道 env 覆盖 / 用户环境桥 /
-//     未设用默认值）；
+//     （CODEX_HOME 到达子进程，名单外的变量不进）、windowsHide；stderr 不接管道
+//     （子进程灌满 stderr 也照常应答）；
+//   - 凭据面：车道 env 里凭据形状的键走派发同一道检查（credential_rejected），
+//     不起子进程；
+//   - 登录作用域键跟子进程实际收到的 CODEX_HOME 走（进程环境 / 车道 env 覆盖 /
+//     用户环境桥 / 未设用默认值）；相对路径按子进程 cwd 解析；Windows 上同名不同
+//     大小写的键取子进程真正收到的那个值；
 //   - 能力面：只有 codex 后端有这两个方法，工厂按能力查询返回，其余后端与未知
 //     后端得 null；它不是认证能力轴。
 //
@@ -21,7 +25,7 @@
 // ——本文件绝不启动真实 codex、绝不联网。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +72,13 @@ const noBridge = () => createEnvResolver(async () => undefined);
 
 /** 用户环境桥的假读器：只对给定名字返回值，其余缺席。 */
 const bridgeWith = (values) => createEnvResolver(async (name) => values[name]);
+
+/** 车道额度上下文的作用域键：能力调用一次算出 {环境, cwd, 作用域键}。 */
+async function scopeKeyOf(backend, agent, opts = {}) {
+  const context = await backend.quotaContext(agent, opts);
+  assert.equal(context.ok, true, "环境构建成功");
+  return context.scopeKey;
+}
 
 function readFakeLog(logPath) {
   if (!existsSync(logPath)) return { start: null, requests: [] };
@@ -188,7 +199,8 @@ test("readQuota：正常应答 → ok；握手序列、字段、不泄漏 accoun
       assert.deepEqual(spawns[0].args, [FAKE_HELPER, "app-server"], "prependArgs 之后恰一个 app-server");
       assert.equal(spawns[0].opts.windowsHide, true, "子进程 windowsHide");
       assert.equal(spawns[0].opts.cwd, dir, "工作目录 = 车道 cwd");
-      assert.deepEqual(spawns[0].opts.stdio, ["pipe", "pipe", "pipe"], "stdio 三路管道（JSON-RPC 走 stdio）");
+      assert.deepEqual(spawns[0].opts.stdio, ["pipe", "pipe", "ignore"],
+        "stdin/stdout 是 JSON-RPC 管道，stderr 不读也不留（ignore）");
       assert.equal(kills.length, 1, "拿到响应后结束子进程（恰一次）");
 
       // 子进程环境由 buildChildEnv 构建：CODEX_HOME（继承名单内）到达，名单外变量不进。
@@ -343,6 +355,32 @@ test("readQuota：失败结果从不抛出，也不带任何自由文本", async
   } finally { cleanupDir(dir); }
 });
 
+test("readQuota：子进程先把 stderr 灌满再应答也不阻塞——stderr 不接管道（stdio: ignore）", async () => {
+  const { dir, logPath, agent } = makeEnv("stderr_flood");
+  try {
+    const result = await new CodexBackend().readQuota(agent(), {
+      resolver: noBridge(), now: FIXED_NOW, timeoutMs: 5_000,
+    });
+    assert.equal(result.status, "ok", "stderr 写满不会把读取拖到超时");
+    assert.deepEqual(result.limits.map((l) => l.limitId), ["codex", "review"], "应答照常投影");
+    const { start, requests } = readFakeLog(logPath);
+    assert.deepEqual(requests.map((r) => r.method), HANDSHAKE_METHODS, "握手照常走完");
+    assert.ok(await waitForExit(start.pid), "子进程已结束");
+  } finally { cleanupDir(dir); }
+});
+
+test("readQuota：车道 env 带凭据形状的键 → credential_rejected（与派发同一道检查），不起子进程", async () => {
+  for (const name of ["OPENAI_API_KEY", "LANE_ACCESS_TOKEN", "SOME_SECRET"]) {
+    const { dir, logPath, agent } = makeEnv("ok");
+    try {
+      const laneAgent = agent({ env: { ...agent().env, [name]: "test-secret-value" } });
+      const result = await new CodexBackend().readQuota(laneAgent, { resolver: noBridge(), now: FIXED_NOW });
+      assert.deepEqual(result, failedShape("credential_rejected"), name);
+      assert.equal(existsSync(logPath), false, `没有起子进程（${name}）`);
+    } finally { cleanupDir(dir); }
+  }
+});
+
 // ════ 2. 纯函数：响应投影 ════
 
 const window = (over = {}) => ({ usedPercent: 10, windowDurationMins: 60, resetsAt: 1_800_000_000, ...over });
@@ -435,21 +473,21 @@ test("quotaScopeKey：生效的 CODEX_HOME → 规范化路径；没设用默认
   );
 });
 
-test("quotaScope：同一登录作用域给同一个键，不同的分开——进程环境 / 车道 env / 用户环境桥 / 默认值", async () => {
+test("quotaContext：同一登录作用域给同一个键，不同的分开——进程环境 / 车道 env / 用户环境桥 / 默认值", async () => {
   const backend = new CodexBackend();
   const base = { id: "sol", backend: "codex", cwd: "D:/wao-quota-scope" };
   await withProcessEnv({ CODEX_HOME: undefined }, async () => {
-    const byDefault = await backend.quotaScope(base, { resolver: noBridge() });
+    const byDefault = await scopeKeyOf(backend, base, { resolver: noBridge() });
     assert.equal(byDefault, quotaScopeKey({}, { homedir }), "未设 → 默认作用域");
-    assert.equal(await backend.quotaScope({ ...base, id: "astra" }, { resolver: noBridge() }), byDefault, "两条未设的车道同键");
+    assert.equal(await scopeKeyOf(backend, { ...base, id: "astra" }, { resolver: noBridge() }), byDefault, "两条未设的车道同键");
 
-    const bridged = await backend.quotaScope(base, { resolver: bridgeWith({ CODEX_HOME: "C:\\Homes\\Bridged" }) });
+    const bridged = await scopeKeyOf(backend, base, { resolver: bridgeWith({ CODEX_HOME: "C:\\Homes\\Bridged" }) });
     assert.equal(bridged, "c:\\homes\\bridged", "用户级环境里的 CODEX_HOME 进键");
 
     await withProcessEnv({ CODEX_HOME: "C:\\Homes\\Process" }, async () => {
-      const fromProcess = await backend.quotaScope(base, { resolver: noBridge() });
+      const fromProcess = await scopeKeyOf(backend, base, { resolver: noBridge() });
       assert.equal(fromProcess, "c:\\homes\\process", "进程环境进键");
-      const fromAgent = await backend.quotaScope(
+      const fromAgent = await scopeKeyOf(backend,
         { ...base, env: { CODEX_HOME: "C:\\Homes\\Agent" } }, { resolver: noBridge() },
       );
       assert.equal(fromAgent, "c:\\homes\\agent", "车道 env 压过进程环境——与派发同一优先级");
@@ -458,31 +496,90 @@ test("quotaScope：同一登录作用域给同一个键，不同的分开——�
   });
 });
 
-test("quotaScope：环境构建不了（车道 env 带向下派发豁免标记）→ null，不抛出", async () => {
+test("quotaContext：相对路径的 CODEX_HOME 按子进程（车道）的 cwd 解析——cwd 不同就是两个登录作用域", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-codex-quota-rel-"));
+  const cwds = { sol: join(dir, "lane-sol"), astra: join(dir, "lane-astra") };
+  mkdirSync(cwds.sol, { recursive: true });
+  mkdirSync(cwds.astra, { recursive: true });
+  const logPath = join(dir, "fake.log");
+  const relativeHome = "codex-home";
+  const laneAgent = (id) => ({
+    id,
+    backend: "codex",
+    cwd: cwds[id],
+    binary: process.execPath,
+    prependArgs: [FAKE_HELPER],
+    env: { FAKE_APP_SERVER_MODE: "ok", FAKE_APP_SERVER_LOG: logPath, CODEX_HOME: relativeHome },
+  });
+  try {
+    const backend = new CodexBackend();
+    const solScope = await scopeKeyOf(backend, laneAgent("sol"), { resolver: noBridge() });
+    const astraScope = await scopeKeyOf(backend, laneAgent("astra"), { resolver: noBridge() });
+    assert.notEqual(solScope, astraScope, "同一条相对路径落在两个车道目录上：两个作用域，不能共用读数");
+    assert.equal(solScope, quotaScopeKey({ CODEX_HOME: relativeHome }, { cwd: cwds.sol }),
+      "作用域按子进程 cwd 解析相对路径");
+    assert.equal(astraScope, quotaScopeKey({ CODEX_HOME: relativeHome }, { cwd: cwds.astra }));
+
+    // 真子进程：两条车道各起一次；子进程收到的仍是那条相对路径，但 cwd 是各自车道的。
+    await backend.readQuota(laneAgent("sol"), { resolver: noBridge(), now: FIXED_NOW });
+    await backend.readQuota(laneAgent("astra"), { resolver: noBridge(), now: FIXED_NOW });
+    const starts = readFileSync(logPath, "utf8").split("\n").filter((l) => l.startsWith("#start "))
+      .map((l) => JSON.parse(l.slice("#start ".length)));
+    assert.equal(starts.length, 2, "两个作用域各读一次");
+    assert.deepEqual(starts.map((s) => s.cwd).sort(), [cwds.sol, cwds.astra].sort(), "子进程 cwd = 车道 cwd");
+    for (const start of starts) assert.equal(start.codexHome, relativeHome, "子进程收到的是同一条相对路径");
+  } finally { cleanupDir(dir); }
+});
+
+test("quotaContext：Windows 同名不同大小写的 CODEX_HOME——缓存键取子进程真正收到的值", { skip: process.platform !== "win32" }, async () => {
+  const { dir, logPath, agent } = makeEnv("ok");
+  try {
+    await withProcessEnv({ CODEX_HOME: join(dir, "inherited-home") }, async () => {
+      // 车道 env 再写一个小写变体：两条键都进子进程环境对象，但 Windows 上子进程只
+      // 收到大小写排序最前的那一个（实测；钉在真子进程的观察上）。
+      const laneAgent = agent({ env: { ...agent().env, codex_home: join(dir, "agent-lower-home") } });
+      const backend = new CodexBackend();
+      const scope = await scopeKeyOf(backend, laneAgent, { resolver: noBridge() });
+      await backend.readQuota(laneAgent, { resolver: noBridge(), now: FIXED_NOW });
+      const { start } = readFakeLog(logPath);
+      assert.equal(start.codexHome, join(dir, "inherited-home"), "子进程实际收到的是继承的 CODEX_HOME");
+      assert.equal(scope, quotaScopeKey({ CODEX_HOME: join(dir, "inherited-home") }),
+        "缓存键用的就是子进程实际收到的那个值");
+    });
+  } finally { cleanupDir(dir); }
+});
+
+test("quotaContext：环境构建不了（车道 env 带向下派发豁免标记）→ spawn_failed，不抛出", async () => {
   const backend = new CodexBackend();
-  const scope = await backend.quotaScope(
-    { id: "sol", backend: "codex", cwd: "D:/wao-quota-scope", env: { WAO_ALLOW_NESTED_DISPATCH: "1" } },
-    { resolver: noBridge() },
-  );
-  assert.equal(scope, null);
-  const reading = await backend.readQuota(
-    { id: "sol", backend: "codex", cwd: "D:/wao-quota-scope", env: { WAO_ALLOW_NESTED_DISPATCH: "1" } },
-    { resolver: noBridge(), now: FIXED_NOW },
-  );
+  const rejected = { id: "sol", backend: "codex", cwd: "D:/wao-quota-scope", env: { WAO_ALLOW_NESTED_DISPATCH: "1" } };
+  const context = await backend.quotaContext(rejected, { resolver: noBridge() });
+  assert.deepEqual(context, { ok: false, reasonCode: "spawn_failed" });
+  const reading = await backend.readQuota(rejected, { resolver: noBridge(), now: FIXED_NOW });
   assert.deepEqual(reading, failedShape("spawn_failed"));
+});
+
+test("quotaContext：凭据形状的键走派发的同一道检查 → credential_rejected，不起子进程", async () => {
+  const { dir, logPath, agent } = makeEnv("ok");
+  try {
+    const laneAgent = agent({ env: { ...agent().env, OPENAI_API_KEY: "test-secret-value" } });
+    const backend = new CodexBackend();
+    const context = await backend.quotaContext(laneAgent, { resolver: noBridge() });
+    assert.deepEqual(context, { ok: false, reasonCode: "credential_rejected" }, "能力调用就给闭集原因，不碰环境");
+    assert.equal(existsSync(logPath), false, "没有起子进程");
+  } finally { cleanupDir(dir); }
 });
 
 // ════ 4. 能力面 ════
 
-test("能力面：只有 codex 后端有 readQuota/quotaScope；工厂按能力查询，其余后端与未知后端得 null；不是认证能力轴", () => {
+test("能力面：只有 codex 后端有 readQuota/quotaContext；工厂按能力查询，其余后端与未知后端得 null；不是认证能力轴", () => {
   const codex = backendFor({ backend: "codex" });
   assert.equal(typeof codex.readQuota, "function");
-  assert.equal(typeof codex.quotaScope, "function");
+  assert.equal(typeof codex.quotaContext, "function");
   assert.equal(codex.quotaSource, QUOTA_SOURCE);
 
   const reader = quotaReaderFor({ backend: "codex" });
   assert.equal(reader.source, "codex-app-server");
-  assert.equal(typeof reader.scopeOf, "function");
+  assert.equal(typeof reader.contextOf, "function");
   assert.equal(typeof reader.read, "function");
 
   const others = [
@@ -494,7 +591,7 @@ test("能力面：只有 codex 后端有 readQuota/quotaScope；工厂按能力�
   for (const [name, spec] of others) {
     const backend = backendFor(spec);
     assert.equal(typeof backend.readQuota, "undefined", `${name} 不实现额度读取`);
-    assert.equal(typeof backend.quotaScope, "undefined", `${name} 不实现作用域键`);
+    assert.equal(typeof backend.quotaContext, "undefined", `${name} 不实现读取上下文`);
     assert.equal(quotaReaderFor(spec), null, `${name} 没有额度数据源`);
   }
   assert.equal(quotaReaderFor({ backend: "no-such-backend" }), null, "未知后端不猜");

@@ -519,6 +519,31 @@ test("无失败原话: 退出报错逐字不变（stderr 优先 / 无 stderr 回
   assert.equal(codexDone.error, "process exited with code 1; stderr: Reading additional input from stdin...");
 });
 
+// 第 220 批会审必改项：额度读取每轮都走 _kill（树杀 taskkill）。taskkill 起不来
+// 时会在子进程对象上异步 emit 'error'（不是抛出）；没有监听就是未捕获异常，会把
+// 承载 `wao lanes --quota` 的整个进程带崩。监听只吞错——杀没杀成由调用方的
+// SIGKILL 兜底判定。
+test("第 220 批：taskkill 起不来（ENOENT）不让命令崩——error 被吞掉，不触发同步兜底", async () => {
+  const backend = new ProcessBackend({
+    parserClass: ClaudeStreamParser,
+    buildArgs: () => [],
+    killSpawnFn: () => {
+      const killer = new EventEmitter();
+      setImmediate(() => {
+        const error = new Error("spawn taskkill ENOENT");
+        error.code = "ENOENT";
+        killer.emit("error", error);
+      });
+      return killer;
+    },
+  });
+  let killed = 0;
+  const child = { pid: 4242, exitCode: null, signalCode: null, kill() { killed += 1; } };
+  backend._kill(child);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(killed, 0, "异步的 spawn 失败走 error 事件，不是这里的同步兜底分支");
+});
+
 test("abort 能杀掉长时进程", async () => {
   const backend = makeBackend(ClaudeStreamParser, () => ["-e", mockLongRunning()]);
   const agent = makeAgent();

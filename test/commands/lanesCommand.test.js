@@ -13,11 +13,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lanesCommand } from "../../src/commands/lanes.js";
+import { lanesCommand, quotaReadingFor } from "../../src/commands/lanes.js";
 import { displayWidth } from "../../src/application/onboarding.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { createQuotaCache } from "../../src/application/laneQuota.js";
-import { quotaReadingFailed } from "../../src/backends/quotaRead.js";
+import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -886,8 +886,9 @@ function makeQuotaEnv({ wired = false } = {}) {
   return { dir, traitsResult };
 }
 
-/** 假读取器（经 config.laneQuota 缝注入）：只给 codex 后端的车道，同一个作用域。 */
-function fakeQuotaReaders(produce = () => qOkReading()) {
+/** 假读取器（经 config.laneQuota 缝注入）：只给 codex 后端的车道；作用域按车道名给
+ *  （默认同一个 = 读的是同一份），上下文由能力调用一次算出。 */
+function fakeQuotaReaders(produce = () => qOkReading(), scopeOf = () => "home-a") {
   const calls = [];
   return {
     calls,
@@ -899,9 +900,11 @@ function fakeQuotaReaders(produce = () => qOkReading()) {
         if (agent.backend !== "codex") return null;
         return {
           source: "codex-app-server",
-          scopeOf: async () => "home-a",
-          read: async (a) => {
-            calls.push({ phase: "read", id: a.id });
+          contextOf: async () => ({
+            ok: true, scopeKey: scopeOf(agent), childEnv: { LANE_FAKE_ENV: "1" }, cwd: agent.cwd,
+          }),
+          read: async (a, opts) => {
+            calls.push({ phase: "read", id: a.id, context: opts.context });
             return produce(a);
           },
         };
@@ -1100,7 +1103,30 @@ test("第 220 批 wao lanes --quota：读失败 → 读取失败（原因码）�
     for (const row of asJson.payload.lanes) assert.equal(row.quota.status, "no_source");
     const unwired = await runQuotaLanes(off.dir, off.traitsResult, ["--quota"], { laneQuota: idle.laneQuota });
     const blocks = laneBlocks(unwired.text);
-    assert.equal(quotaValueOf(blocks.sol), "无数据源（车道未启用或条目无效，不读）；与 astra 共用");
-    assert.equal(quotaValueOf(blocks.other), "无数据源（车道未启用或条目无效，不读）", "独占额度池的车道不带共用注记");
+    assert.equal(quotaValueOf(blocks.sol), "无数据源（车道未启用或条目无效，不读）", "没有读数就没有缓存键——不标共用");
+    assert.equal(quotaValueOf(blocks.other), "无数据源（车道未启用或条目无效，不读）", "同样没有缓存键，不带共用注记");
   } finally { cleanupDir(off.dir); }
+});
+
+test("第 220 批 wao lanes --quota：只有缓存键相同才标共用——同一个额度池但作用域不同，各读一次、都不标", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  // sol、astra 在画像里同一个 quotaPool，但登录作用域不同（各用各的登录目录）。
+  const readers = fakeQuotaReaders(() => qOkReading(), (agent) => `home-${agent.id}`);
+  try {
+    const { text } = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+    assert.deepEqual(readers.calls.filter((c) => c.phase === "read").map((c) => c.id), ["sol", "astra"],
+      "作用域不同的两条车道各读一次");
+    const blocks = laneBlocks(text);
+    assert.ok(!quotaValueOf(blocks.sol).includes("共用"), `sol 不标共用（实际：${quotaValueOf(blocks.sol)}）`);
+    assert.ok(!quotaValueOf(blocks.astra).includes("共用"), `astra 不标共用（实际：${quotaValueOf(blocks.astra)}）`);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 220 批 wao lanes --quota：读数缺失兜底——quota 字段不消失、额度行照常写", () => {
+  const readings = new Map([["sol", qOkReading()]]);
+  const observedAt = "2026-12-04T12:34:56.000Z";
+  assert.equal(quotaReadingFor(readings, "sol", observedAt), readings.get("sol"), "有的读数原样返回");
+  assert.deepEqual(quotaReadingFor(readings, "astra", observedAt), noQuotaSource(observedAt), "缺的兜成 no_source");
+  assert.deepEqual(quotaReadingFor(null, "sol", observedAt), noQuotaSource(observedAt), "整个读取结果缺席也兜得住");
+  assert.deepEqual(Object.keys(quotaReadingFor(readings, "astra", observedAt)), QUOTA_KEYS, "兜底值仍是闭集形状");
 });

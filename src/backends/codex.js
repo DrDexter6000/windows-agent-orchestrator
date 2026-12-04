@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ProcessBackend, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { CodexStreamParser } from "./parsers/codex.js";
 import {
-  APP_SERVER_SUBCOMMAND, QUOTA_SOURCE, quotaChildEnv, readCodexQuota,
+  APP_SERVER_SUBCOMMAND, QUOTA_SOURCE, quotaContextFor, readCodexQuota,
 } from "./codexQuota.js";
 import { QUOTA_READ_TIMEOUT_MS, quotaReadingFailed } from "./quotaRead.js";
 import { inheritedEnvNames } from "../envPolicy.js";
@@ -97,9 +97,9 @@ export class CodexBackend extends ProcessBackend {
   // ProcessBackend 把本轮合同重述进提示词。
   resumeKeepsSessionInstructions = true;
 
-  // 第 220 批（TD-408 第一刀）：额度只读能力。可选能力，不是认证能力轴（不进
+  // 第 220 批（TD-408 第一刀）：额度读取能力。可选能力，不是认证能力轴（不进
   // BACKEND_CAPABILITY_AXES）——共享层经 factory 的 quotaReaderFor 按能力查询拿到
-  // quotaScope / readQuota，不按运行时名分支；其余后端不实现，结果即无数据源。
+  // quotaContext / readQuota，不按运行时名分支；其余后端不实现，结果即无数据源。
   // 协议、环境与投影都在 ./codexQuota.js；读数形状在 ./quotaRead.js。
   quotaSource = QUOTA_SOURCE;
 
@@ -202,39 +202,48 @@ export class CodexBackend extends ProcessBackend {
   }
 
   /**
-   * 第 220 批：本车道额度读取的登录作用域键——生效 CODEX_HOME 的规范化路径
-   * （codexQuota.js 的 quotaScopeKey）。缓存层用它区分"读的是哪个登录"。
-   * 环境构建不了时返回 null，不抛出。
+   * 第 220 批：本车道额度读取的上下文——子进程环境、工作目录与登录作用域键
+   * （codexQuota.js 的 quotaContextFor）。作用域键从**即将交给子进程的同一份 env
+   * 与 cwd** 派生（相对路径按子进程 cwd 解析），缓存层因此不可能与真正 spawn 用的
+   * 环境不同源。环境构建不了 / 车道 env 带凭据形状的键时返回 { ok:false,
+   * reasonCode }，不抛出。
    *
    * @param {object} agent 生效条目（normalize 后）
    * @param {object} [opts] { resolver }：本次命令的环境解析器（用户环境桥按名字只读一次）
-   * @returns {Promise<string|null>}
+   * @returns {Promise<{ok:true, scopeKey:string, childEnv:object, cwd:string}
+   *   | {ok:false, reasonCode:"spawn_failed"|"credential_rejected"}>}
    */
-  async quotaScope(agent, opts = {}) {
-    try {
-      return (await quotaChildEnv(this, agent, opts)).scopeKey;
-    } catch {
-      return null;
-    }
+  async quotaContext(agent, opts = {}) {
+    return quotaContextFor(this, agent, opts);
   }
 
   /**
    * 第 220 批：读本车道的额度剩余与重置时间——起一次 codex app-server，握手后发
-   * 只读请求 account/rateLimits/read，然后结束子进程（不跑模型、不花 token）。
-   * 与真实派发同一套起法：resolveInvocationPrefix 解析车道入口、
-   * compileInvocation 编译 argv、buildChildEnv 构建环境。从不抛出：一切失败都是
+   * account/rateLimits/read 请求，然后结束子进程（不跑模型、不花 token；只发
+   * initialize / initialized / account/rateLimits/read，不发写请求；codex 需要刷新
+   * 登录时可能自行写回它自己的凭据文件，与平时行为相同）。
+   * 与真实派发同一套起法：resolveInvocationPrefix 解析车道入口、compileInvocation
+   * 编译 argv、quotaContextFor 构建环境。缓存层会把 quotaContext 算好的上下文传进来，
+   * 这里不再第二次构建环境（缓存键与 spawn 环境同一份）。从不抛出：一切失败都是
    * 闭集原因码的 read_failed 读数，不带子进程原文。
    *
    * @param {object} agent 生效条目（normalize 后）
-   * @param {object} [opts] { resolver, timeoutMs, now }
+   * @param {object} [opts] { resolver, timeoutMs, now, context }
+   *   context：quotaContext 的结果（缓存层传回，保证与缓存键同源）
    * @returns {Promise<object>} quotaRead.js 闭集形状的读数（ok / read_failed）
    */
   async readQuota(agent, opts = {}) {
     const now = typeof opts.now === "function" ? opts.now : Date.now;
-    let context;
+    const provided = opts.context;
+    const context = provided?.ok === true && provided.childEnv && typeof provided.cwd === "string"
+      ? provided
+      : await quotaContextFor(this, agent, opts);
+    if (!context || context.ok !== true) {
+      const reasonCode = context?.reasonCode === "credential_rejected" ? "credential_rejected" : "spawn_failed";
+      return quotaReadingFailed(reasonCode, new Date(now()).toISOString(), QUOTA_SOURCE);
+    }
     let compiled;
     try {
-      context = await quotaChildEnv(this, agent, opts);
       const prefix = await this.resolveInvocationPrefix(agent ?? {});
       compiled = compileInvocation({
         binary: prefix.binary,
@@ -242,13 +251,13 @@ export class CodexBackend extends ProcessBackend {
         platform: process.platform,
       });
     } catch {
-      // 入口解析不了、命令行超预算、环境构建不了：读取进程起不来。
+      // 入口解析不了、命令行超预算：读取进程起不来。
       return quotaReadingFailed("spawn_failed", new Date(now()).toISOString(), QUOTA_SOURCE);
     }
     return readCodexQuota({
       compiled,
       childEnv: context.childEnv,
-      cwd: typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : process.cwd(),
+      cwd: context.cwd,
       timeoutMs: opts.timeoutMs,
       spawnFn: this._spawnFn,
       killFn: (child) => this._kill(child),

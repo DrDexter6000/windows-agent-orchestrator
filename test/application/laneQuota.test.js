@@ -5,13 +5,15 @@
 //
 // 钉住的声称：
 //   - 同键并发只读一次（在途合并）；两条同作用域的车道拿到同一份读数；
-//   - 键 = 来源 + 登录作用域（生效 CODEX_HOME 的规范化路径），不是车道名、也不是
-//     额度池名：不同 CODEX_HOME 分开读，换作用域就重读；
+//   - 键 = 来源 + 登录作用域；作用域与交给读取进程的 env/cwd 是同一次能力调用的
+//     结果（缓存键不会和真正 spawn 的环境不同源）。不是车道名、也不是额度池名：
+//     不同 CODEX_HOME 分开读，换作用域就重读；只有缓存键相同的车道才算"读的是
+//     同一份"（cacheKeys 里给出）。
 //   - ok 读数缓存 5 分钟，但到最早的 resetsAt 提前失效；重置时刻已过的读数不缓存；
 //   - 失败不缓存；并发失败的读也只试一次；
 //   - 没有读取器、未接线、条目无效的车道 → no_source，且不去问读取器；
-//   - 读取器抛错 / 给不出作用域 / 给出闭集外的读数 → read_failed，不上抛，不连累
-//     别的车道，闭集外的内容不外泄；
+//   - 读取器抛错 / 给不出作用域 → read_failed，不上抛，不连累别的车道，闭集外的
+//     内容不外泄；车道 env 被凭据检查拒绝 → credential_rejected，同样不起进程；
 //   - 一次调用里各车道共用同一个环境解析器（用户环境桥按名字只读一次）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -42,25 +44,39 @@ const windowAt = (resetsAtSec) => ({
 const lane = (id, wiring = "wired") => ({ id, wiring });
 const agent = (id, over = {}) => ({ id, backend: "fake", cwd: "D:/wao-lane-quota", ...over });
 
-/** 假读取器：scopeOfLane(agent) 给作用域（null = 该车道没有读取器），produce 给读数。 */
-function recordingReaders(scopeOfLane, produce = () => okReading()) {
+/** 读取上下文：能力调用一次算出 {环境, cwd, 作用域键}（假读取器只关心作用域键）。 */
+const okContext = (scopeKey, over = {}) => ({
+  ok: true, scopeKey, childEnv: { LANE_FAKE_ENV: "1" }, cwd: "D:/wao-lane-quota", ...over,
+});
+
+/** 假读取器：contextOfLane(agent) 给上下文（null = 该车道没有读取器），produce 给读数。 */
+function recordingReaders(contextOfLane, produce = () => okReading()) {
   const calls = [];
   const readerFor = (a) => {
-    const scope = scopeOfLane(a);
-    if (scope === null) return null;
+    const context = contextOfLane(a);
+    if (context === null) return null;
     return {
       source: SOURCE,
-      scopeOf: async (subject, opts) => { calls.push({ phase: "scope", id: subject.id, resolver: opts.resolver }); return scope; },
-      read: async (subject, opts) => { calls.push({ phase: "read", id: subject.id, resolver: opts.resolver }); return produce(subject, opts); },
+      contextOf: async (subject, opts) => {
+        calls.push({ phase: "context", id: subject.id, resolver: opts.resolver });
+        return context;
+      },
+      read: async (subject, opts) => {
+        calls.push({ phase: "read", id: subject.id, resolver: opts.resolver, context: opts.context });
+        return produce(subject, opts);
+      },
     };
   };
   return { calls, readerFor };
 }
 const readCalls = (calls) => calls.filter((c) => c.phase === "read");
-const scopesOf = (calls) => calls.filter((c) => c.phase === "scope").map((c) => c.id);
+const contextCalls = (calls) => calls.filter((c) => c.phase === "context");
 
-/** 真实的作用域推导（生效 CODEX_HOME → 规范化路径），不起进程。 */
-const realScopeOf = (a) => quotaScopeKey(buildChildEnv(["CODEX_HOME"], a.env ?? {}, {}, {}));
+/** 真实的作用域推导（子进程实际收到的 CODEX_HOME → 规范化路径），不起进程。 */
+const realContextOf = (a) => {
+  const cwd = a.cwd ?? "D:/wao-lane-quota";
+  return okContext(quotaScopeKey(buildChildEnv(["CODEX_HOME"], a.env ?? {}, {}, {}), { cwd }), { cwd });
+};
 
 // ════ 缓存本体 ════
 
@@ -96,21 +112,49 @@ test("quotaCacheKey：来源与作用域都进键，不同组合不撞键", () =
 // ════ 服务：同键只读一次 ════
 
 test("collectLaneQuota：同一作用域的两条车道只读一次，两条拿到同一份读数", async () => {
-  const { calls, readerFor } = recordingReaders(() => "home-a", (a) => okReading({ resetCredits: 2 }));
-  const readings = await collectLaneQuota(
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), (a) => okReading({ resetCredits: 2 }));
+  const { readings } = await collectLaneQuota(
     { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } },
     { readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }) },
   );
   assert.equal(readCalls(calls).length, 1, "sol、astra 同作用域——读取器只被调一次");
-  assert.deepEqual(scopesOf(calls), ["sol", "astra"], "两条车道各自问了一次作用域");
+  assert.deepEqual(contextCalls(calls).map((c) => c.id), ["sol", "astra"], "两条车道各自问了一次作用域（一次能力调用算全上下文）");
   assert.deepEqual([...readings.keys()], ["sol", "astra"], "每条车道都有读数，顺序=车道序");
   assert.equal(readings.get("sol"), readings.get("astra"), "两条车道是同一个读数对象");
   assert.equal(readings.get("sol").status, "ok");
   assert.equal(readings.get("sol").resetCredits, 2);
+  // 读取器拿到的就是派生缓存键的那份上下文（env/cwd 不再第二次构建）。
+  assert.equal(readCalls(calls)[0].context.scopeKey, "home-a");
+  assert.deepEqual(readCalls(calls)[0].context.childEnv, { LANE_FAKE_ENV: "1" });
+});
+
+test("collectLaneQuota：只有缓存键相同的车道才算读的同一份（cacheKeys 给出），额度池名不参与", async () => {
+  const { calls, readerFor } = recordingReaders((a) => okContext(`home-${a.id}`));
+  const { readings, cacheKeys } = await collectLaneQuota(
+    { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } },
+    { readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }) },
+  );
+  assert.equal(readCalls(calls).length, 2, "登录作用域不同：各读各的");
+  assert.notEqual(cacheKeys.get("sol"), cacheKeys.get("astra"), "不同作用域 → 不同缓存键");
+  assert.notEqual(readings.get("sol"), readings.get("astra"), "两份读数");
+});
+
+test("collectLaneQuota：凭据检查拒绝 → credential_rejected，不读、不共用；别的车道照常", async () => {
+  const { calls, readerFor } = recordingReaders((a) => (a.id === "sol"
+    ? { ok: false, reasonCode: "credential_rejected" }
+    : okContext("home-astra")));
+  const { readings, cacheKeys } = await collectLaneQuota(
+    { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } },
+    { readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }) },
+  );
+  assert.deepEqual(readings.get("sol"), quotaReadingFailed("credential_rejected", iso(T0), SOURCE));
+  assert.equal(cacheKeys.has("sol"), false, "没起读取进程就没有缓存键");
+  assert.equal(readings.get("astra").status, "ok", "别的车道照常");
+  assert.deepEqual(readCalls(calls).map((c) => c.id), ["astra"], "被拒的车道不调用读取器");
 });
 
 test("collectLaneQuota：键跟作用域走，不跟车道名——换了作用域就重读，换回来还是缓存", async () => {
-  const scopes = { sol: "home-a", astra: "home-a" };
+  const scopes = { sol: okContext("home-a"), astra: okContext("home-a") };
   const { calls, readerFor } = recordingReaders((a) => scopes[a.id]);
   const cache = createQuotaCache({ now: makeClock().now });
   const input = { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } };
@@ -120,17 +164,17 @@ test("collectLaneQuota：键跟作用域走，不跟车道名——换了作用�
   await collectLaneQuota(input, { readerFor, cache, now: makeClock().now });
   assert.equal(readCalls(calls).length, 1, "第二次调用命中缓存，不再读");
 
-  scopes.astra = "home-b";
+  scopes.astra = okContext("home-b");
   await collectLaneQuota(input, { readerFor, cache, now: makeClock().now });
   assert.equal(readCalls(calls).length, 2, "astra 换了作用域——只为它重读");
   assert.equal(readCalls(calls).at(-1).id, "astra");
-  scopes.astra = "home-a";
+  scopes.astra = okContext("home-a");
   await collectLaneQuota(input, { readerFor, cache, now: makeClock().now });
   assert.equal(readCalls(calls).length, 2, "换回原作用域：那份还在缓存里");
 });
 
 test("collectLaneQuota：不同 CODEX_HOME 分开读——作用域取自生效的 CODEX_HOME（车道 env）", async () => {
-  const { calls, readerFor } = recordingReaders(realScopeOf);
+  const { calls, readerFor } = recordingReaders(realContextOf);
   const input = {
     lanes: [lane("sol"), lane("astra"), lane("spare")],
     agents: {
@@ -139,7 +183,7 @@ test("collectLaneQuota：不同 CODEX_HOME 分开读——作用域取自生效�
       spare: agent("spare", { env: { CODEX_HOME: "C:\\Homes\\B" } }),
     },
   };
-  const readings = await collectLaneQuota(input, {
+  const { readings } = await collectLaneQuota(input, {
     readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }),
   });
   assert.equal(readCalls(calls).length, 2, "两个登录作用域各读一次");
@@ -154,7 +198,7 @@ test("collectLaneQuota：ok 读数缓存 5 分钟，但到最早的 resetsAt 提
   assert.equal(QUOTA_CACHE_TTL_MS, 5 * 60_000);
   const clock = makeClock();
   const resetsAtSec = (T0 + 60_000) / 1000; // 一分钟后重置，早于 5 分钟
-  const { calls, readerFor } = recordingReaders(() => "home-a", () => okReading({ limits: [windowAt(resetsAtSec)] }));
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits: [windowAt(resetsAtSec)] }));
   const cache = createQuotaCache({ now: clock.now });
   const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
 
@@ -170,7 +214,7 @@ test("collectLaneQuota：ok 读数缓存 5 分钟，但到最早的 resetsAt 提
 test("collectLaneQuota：没有 resetsAt（或很晚）的读数活满 5 分钟；重置时刻已过的读数根本不缓存", async () => {
   const clock = makeClock();
   let current = okReading();
-  const { calls, readerFor } = recordingReaders(() => "home-a", () => current);
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => current);
   const cache = createQuotaCache({ now: clock.now });
   const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
 
@@ -196,7 +240,7 @@ test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5
     windowAt((T0 + 40 * 60_000) / 1000), // 晚于 5 分钟
     { limitId: "review", limitName: "Code Review", windows: [{ kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000 }] },
   ];
-  const { calls, readerFor } = recordingReaders(() => "home-a", () => okReading({ limits }));
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits }));
   const cache = createQuotaCache({ now: clock.now });
   const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
 
@@ -212,11 +256,11 @@ test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5
 // ════ 服务：失败 ════
 
 test("collectLaneQuota：失败不缓存；并发失败的读也只试一次", async () => {
-  const { calls, readerFor } = recordingReaders(() => "home-a", () => quotaReadingFailed("timeout", iso(T0), SOURCE));
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => quotaReadingFailed("timeout", iso(T0), SOURCE));
   const cache = createQuotaCache({ now: makeClock().now });
   const input = { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } };
 
-  const readings = await collectLaneQuota(input, { readerFor, cache, now: makeClock().now });
+  const { readings } = await collectLaneQuota(input, { readerFor, cache, now: makeClock().now });
   assert.equal(readCalls(calls).length, 1, "同一次调用里并发失败只试一次");
   assert.deepEqual(readings.get("sol"), quotaReadingFailed("timeout", iso(T0), SOURCE));
   assert.equal(readings.get("astra"), readings.get("sol"));
@@ -226,8 +270,8 @@ test("collectLaneQuota：失败不缓存；并发失败的读也只试一次", a
 });
 
 test("collectLaneQuota：没有读取器、未接线、条目无效的车道 → no_source，不去问读取器", async () => {
-  const { calls, readerFor } = recordingReaders((a) => (a.id === "sol" ? "home-a" : null));
-  const readings = await collectLaneQuota({
+  const { calls, readerFor } = recordingReaders((a) => (a.id === "sol" ? okContext("home-a") : null));
+  const { readings } = await collectLaneQuota({
     lanes: [lane("sol"), lane("other"), lane("off", "unwired"), lane("broken", "invalid")],
     agents: { sol: agent("sol"), other: agent("other"), broken: agent("broken") },
   }, { readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }) });
@@ -236,7 +280,7 @@ test("collectLaneQuota：没有读取器、未接线、条目无效的车道 →
   assert.deepEqual(readings.get("other"), noQuotaSource(iso(T0)), "后端没有额度读取能力");
   assert.deepEqual(readings.get("off"), noQuotaSource(iso(T0)), "未接线");
   assert.deepEqual(readings.get("broken"), noQuotaSource(iso(T0)), "条目无效");
-  assert.deepEqual(scopesOf(calls), ["sol"], "没有读取器的车道到不了问作用域那一步；未接线/无效的车道根本不问读取器");
+  assert.deepEqual(contextCalls(calls).map((c) => c.id), ["sol"], "没有读取器的车道到不了问作用域那一步；未接线/无效的车道根本不问读取器");
   assert.equal(readCalls(calls).length, 1);
 });
 
@@ -244,11 +288,11 @@ test("collectLaneQuota：读取器抛错 / 给不出作用域 → read_failed，
   const cache = createQuotaCache({ now: makeClock().now });
   const expected = quotaReadingFailed("unexpected_shape", iso(T0), SOURCE);
 
-  const throwing = recordingReaders((a) => (a.id === "sol" ? "home-a" : "home-b"), (a) => {
+  const throwing = recordingReaders((a) => (a.id === "sol" ? okContext("home-a") : okContext("home-b")), (a) => {
     if (a.id === "sol") throw new Error("RAW_READER_ERROR_TEXT");
     return okReading();
   });
-  const readings = await collectLaneQuota(
+  const { readings } = await collectLaneQuota(
     { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") } },
     { readerFor: throwing.readerFor, cache, now: makeClock().now },
   );
@@ -261,9 +305,9 @@ test("collectLaneQuota：读取器抛错 / 给不出作用域 → read_failed，
   );
   assert.equal(readCalls(throwing.calls).length, 3, "抛错的读也不缓存");
 
-  const noScope = recordingReaders(() => "ignored", () => okReading());
-  noScope.readerFor = (a) => ({ source: SOURCE, scopeOf: async () => null, read: async () => { noScope.calls.push({ phase: "read", id: a.id }); return okReading(); } });
-  const scopeless = await collectLaneQuota(
+  const noScope = recordingReaders(() => okContext("ignored"), () => okReading());
+  noScope.readerFor = (a) => ({ source: SOURCE, contextOf: async () => ({ ok: false, reasonCode: "spawn_failed" }), read: async () => { noScope.calls.push({ phase: "read", id: a.id }); return okReading(); } });
+  const { readings: scopeless } = await collectLaneQuota(
     { lanes: [lane("sol")], agents: { sol: agent("sol") } },
     { readerFor: noScope.readerFor, now: makeClock().now },
   );
@@ -292,9 +336,9 @@ test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（une
   ];
   for (const [i, reading] of malformed.entries()) {
     const cache = createQuotaCache({ now: clock.now });
-    const { calls, readerFor } = recordingReaders(() => `home-malformed-${i}`, () => reading);
+    const { calls, readerFor } = recordingReaders(() => okContext(`home-malformed-${i}`), () => reading);
     const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
-    const got = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).get("sol");
+    const got = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).readings.get("sol");
     assert.deepEqual(got, expected, `用例 ${i}：${JSON.stringify(reading)}`);
     await collectLaneQuota(input, { readerFor, cache, now: clock.now });
     assert.equal(readCalls(calls).length, 2, `用例 ${i}：闭集外的读数不缓存`);
@@ -304,24 +348,24 @@ test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（une
 test("collectLaneQuota：缓存过期后重读失败——给上层的是失败读数，不是那份旧数据；恢复后照常", async () => {
   const clock = makeClock();
   let current = okReading({ limits: [windowAt((T0 + 60_000) / 1000)] });
-  const { calls, readerFor } = recordingReaders(() => "home-stale", () => current);
+  const { calls, readerFor } = recordingReaders(() => okContext("home-stale"), () => current);
   const cache = createQuotaCache({ now: clock.now });
   const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
 
-  const fresh = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).get("sol");
+  const fresh = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).readings.get("sol");
   assert.equal(fresh.status, "ok");
   clock.advance(61_000); // 缓存到 resetsAt 失效
   current = quotaReadingFailed("timeout", iso(clock.now()), SOURCE);
-  const stale = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).get("sol");
+  const stale = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).readings.get("sol");
   assert.deepEqual(stale, quotaReadingFailed("timeout", iso(clock.now()), SOURCE), "过期后读到失败就是失败，不拿旧数据顶");
   assert.notEqual(stale, fresh);
   assert.equal(readCalls(calls).length, 2);
 
   current = okReading({ resetCredits: 5 });
-  const back = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).get("sol");
+  const back = (await collectLaneQuota(input, { readerFor, cache, now: clock.now })).readings.get("sol");
   assert.equal(back.status, "ok", "下一次成功照常返回并重新缓存");
   assert.equal(back.resetCredits, 5);
-  assert.equal((await collectLaneQuota(input, { readerFor, cache, now: clock.now })).get("sol"), back, "恢复后的读数又进缓存");
+  assert.equal((await collectLaneQuota(input, { readerFor, cache, now: clock.now })).readings.get("sol"), back, "恢复后的读数又进缓存");
   assert.equal(readCalls(calls).length, 3);
 });
 
@@ -329,7 +373,7 @@ test("collectLaneQuota：缓存过期后重读失败——给上层的是失败�
 
 test("collectLaneQuota：一次调用里各车道共用同一个环境解析器；不给就自建一个", async () => {
   const resolver = createEnvResolver(async () => undefined);
-  const { calls, readerFor } = recordingReaders(() => "home-a");
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"));
   await collectLaneQuota(
     { lanes: [lane("sol"), lane("astra")], agents: { sol: agent("sol"), astra: agent("astra") }, resolver },
     { readerFor, now: makeClock().now, cache: createQuotaCache({ now: makeClock().now }) },
@@ -339,7 +383,7 @@ test("collectLaneQuota：一次调用里各车道共用同一个环境解析器�
 
   // 不给解析器时自建：经 userEnvReader 缝确认它被装了进去（不读真实的 Windows 用户环境）。
   const asked = [];
-  const bare = recordingReaders(() => "home-bare-resolver");
+  const bare = recordingReaders(() => okContext("home-bare-resolver"));
   await collectLaneQuota(
     { lanes: [lane("solo")], agents: { solo: agent("solo") } },
     {
@@ -355,7 +399,7 @@ test("collectLaneQuota：一次调用里各车道共用同一个环境解析器�
 
 test("collectLaneQuota：不给缓存时用进程级缓存——两次调用只读一次", async () => {
   // 进程级缓存是模块里的单例：这里用别处没用过的作用域名，避免与同文件其它用例串味。
-  const { calls, readerFor } = recordingReaders(() => "home-process-singleton");
+  const { calls, readerFor } = recordingReaders(() => okContext("home-process-singleton"));
   const input = { lanes: [lane("solo")], agents: { solo: agent("solo") } };
   await collectLaneQuota(input, { readerFor, now: makeClock().now });
   await collectLaneQuota(input, { readerFor, now: makeClock().now });
@@ -363,8 +407,8 @@ test("collectLaneQuota：不给缓存时用进程级缓存——两次调用只�
 });
 
 test("collectLaneQuota：输入缺 lane/agents 字段时给空结果，不抛出", async () => {
-  const readings = await collectLaneQuota({}, { readerFor: () => null, now: makeClock().now });
+  const { readings } = await collectLaneQuota({}, { readerFor: () => null, now: makeClock().now });
   assert.equal(readings.size, 0);
-  const noAgents = await collectLaneQuota({ lanes: [lane("sol")] }, { readerFor: () => { throw new Error("must not be asked"); }, now: makeClock().now });
+  const { readings: noAgents } = await collectLaneQuota({ lanes: [lane("sol")] }, { readerFor: () => { throw new Error("must not be asked"); }, now: makeClock().now });
   assert.deepEqual(noAgents.get("sol"), noQuotaSource(iso(T0)), "没有生效条目 = 未接线口径");
 });

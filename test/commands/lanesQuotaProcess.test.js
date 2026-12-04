@@ -1,12 +1,15 @@
 // test/commands/lanesQuotaProcess.test.js
 //
 // 第 220 批（TD-408 第一刀）：`wao lanes --quota` 端到端。真实的工厂
-// （quotaReaderFor）、真实的 codex 后端（readQuota / quotaScope）、真实的缓存与
+// （quotaReaderFor）、真实的 codex 后端（readQuota / quotaContext）、真实的缓存与
 // 读取服务（collectLaneQuota）、真实的子进程——唯一的替身是 codex 可执行文件：
 // 车道条目的 binary / prependArgs 指向假 app-server
 // （test/codexAppServerFake.helper.mjs）。不注入读取器，所以"只读一次"是按假
 // app-server 的启动次数数出来的。绝不启动真实 codex、绝不联网、不读真实的
 // Windows 用户环境（经 config.laneQuota.userEnvReader 缝给空的读器）。
+//
+// 第 220 批修正轮补钉：相对路径 CODEX_HOME 按各车道 cwd 解析（两个作用域）、
+// 只有缓存键相同才标共用、车道 env 的凭据形状键与派发同一道检查（credential_rejected）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
@@ -38,8 +41,9 @@ const traitWithPool = (quotaPool) => ({
   quotaPool,
 });
 
-/** 夹具：sol、astra（codex，车道入口 = 假 app-server）与 other（zcode）。 */
-function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}) } = {}) {
+/** 夹具：sol、astra（codex，车道入口 = 假 app-server）与 other（zcode）。
+ *  laneEnv/laneCwd：按车道造环境变量与工作目录（相对路径 CODEX_HOME 的用例用）。 */
+function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), laneCwd = () => null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-lanes-quota-e2e-"));
   mkdirSync(join(dir, "runs"), { recursive: true });
   const logPath = join(dir, "fake-app-server.log");
@@ -54,7 +58,7 @@ function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}) }
   const laneOverrides = {};
   for (const id of wired) {
     laneOverrides[id] = {
-      cwd: dir,
+      cwd: laneCwd(id, dir) ?? dir,
       binary: process.execPath,
       prependArgs: [FAKE_HELPER],
       env: { FAKE_APP_SERVER_MODE: mode, FAKE_APP_SERVER_LOG: logPath, ...laneEnv(id, dir) },
@@ -176,7 +180,7 @@ test("端到端：两条 codex 车道的 CODEX_HOME 不同 → 分开读，各�
     laneEnv: (id, dir) => ({ CODEX_HOME: join(dir, id === "sol" ? "home-a" : "home-b") }),
   });
   try {
-    await runLanes(env, ["--quota"]);
+    const { text } = await runLanes(env, ["--quota"]);
     const { starts } = fakeLog(env);
     assert.equal(starts.length, 2, "两个登录作用域各读一次");
     assert.deepEqual(
@@ -184,6 +188,44 @@ test("端到端：两条 codex 车道的 CODEX_HOME 不同 → 分开读，各�
       [join(env.dir, "home-a"), join(env.dir, "home-b")].sort(),
       "每次读取的子进程用的是各自车道的 CODEX_HOME",
     );
+    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
+      "读的是两份：不标共用（画像里同一个额度池也不标）");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：相对路径 CODEX_HOME + 两条车道 cwd 不同 → 各按自己的 cwd 解析，分开读、不标共用", async () => {
+  const laneCwds = {};
+  const env = makeEnv({
+    laneEnv: () => ({ CODEX_HOME: "codex-home" }),
+    laneCwd: (id, dir) => {
+      const cwd = join(dir, `lane-${id}`);
+      mkdirSync(cwd, { recursive: true });
+      laneCwds[id] = cwd;
+      return cwd;
+    },
+  });
+  try {
+    const { text } = await runLanes(env, ["--quota"]);
+    const { starts } = fakeLog(env);
+    assert.equal(starts.length, 2, "同一条相对路径落在两个车道目录上：两个作用域，各读一次");
+    assert.deepEqual(starts.map((s) => s.cwd).sort(), [laneCwds.sol, laneCwds.astra].sort(),
+      "子进程 cwd = 车道 cwd（缓存键按它解析相对路径）");
+    for (const start of starts) assert.equal(start.codexHome, "codex-home", "子进程收到的仍是那条相对路径");
+    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
+      "各读各的：不标共用");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：车道 env 带凭据形状的键 → 读取失败（credential_rejected），不起子进程；别的车道照常", async () => {
+  const env = makeEnv({ laneEnv: (id) => (id === "sol" ? { OPENAI_API_KEY: "test-secret-value" } : {}) });
+  try {
+    const { text, exitCode } = await runLanes(env, ["--quota"]);
+    assert.equal(quotaLineOf(text, "sol"), "读取失败（credential_rejected）",
+      "与派发同一道检查；没起读取进程，也就没有缓存键——不标共用");
+    assert.match(quotaLineOf(text, "astra"), /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/, "另一条车道照常读到");
+    assert.equal(fakeLog(env).starts.length, 1, "只有 astra 起了子进程");
+    assert.ok(!text.includes("test-secret-value"), "凭据值不外泄");
+    assert.equal(exitCode, undefined, "读失败不改退出码");
   } finally { cleanupDir(env.dir); }
 });
 
@@ -213,7 +255,8 @@ test("端到端：不带 --quota、或 codex 车道未接线 → 不起任何子
     for (const row of asJson.payload.lanes) assert.deepEqual(Object.keys(row.quota), ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "observedAt", "source"]);
     assert.ok(asJson.payload.lanes.every((row) => row.quota.status === "no_source"));
     const asText = await runLanes(unwired, ["--quota"]);
-    assert.equal(quotaLineOf(asText.text, "sol"), "无数据源（车道未启用或条目无效，不读）；与 astra 共用");
+    assert.equal(quotaLineOf(asText.text, "sol"), "无数据源（车道未启用或条目无效，不读）",
+      "未接线 = 没有读数、没有缓存键，也不标共用");
     assert.equal(existsSync(unwired.logPath), false);
   } finally { cleanupDir(unwired.dir); }
 });
