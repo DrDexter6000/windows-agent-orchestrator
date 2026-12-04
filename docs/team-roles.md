@@ -1,7 +1,7 @@
 # WAO 团队角色与派工原则
 
 > 状态：现行。Lead 的职责、worker 角色清单与 Lead 的派工原则；worker 角色的合同全文在 `config/roles/*.md`。
-> 上游：`AGENT_ONBOARDING.md`（部署模型）、`SKILL.md`、`references/safety-incidents.md`（安全红线）。
+> 上游：`AGENT_ONBOARDING.md`（部署模型与 §6 安全边界）、`SKILL.md`。
 
 ## 部署模型（前提）
 
@@ -18,12 +18,12 @@ WAO 是"装一次，开发多个项目"的工具：
 4. Chief-Advisor / Auditor 是 Lead Agent 的平级合作伙伴；canonical `agentId` 保持 `auditor`，同一专家按需承担前置建议与后置审计
 5. 默认进程式 backend（进程死即会话死，停止可核实）；serve 型车道（kimi-web）按其认证与停止验证证据使用
 
-## Lane：角色多通道（决策 0025）
+## Lane：角色多通道
 
 **lane = 一个具体执行通道**（固定 backend × provider × model × effort 组合）。这四项写在车道表 `config/lanes.json`，registry 条目放本机接线（合并规则见[架构](02-architecture.md) §2.3）。
 
 1. 角色与车道解绑：车道键=模型家族短名（清单见 `config/lanes.json`），角色是派发时按任务显式选择的帽子（`--lane <车道> --role <角色>`，角色库=`config/roles/*.md`）。
-2. 新旧 harness 用独立 agentId 并存，禁止原位换。原因：认证历史要隔离、可回退；provider 会话复用键按 canonical agentId 派生、不含 harness——原位换会把 A 通道会话续到 B 通道 harness。适用面：禁令针对新旧 harness 双活的切换；旧通道已死（订阅取消/停服）时 Owner 可裁定原位迁移（会话复用机制随迁移重估、认证历史作废重跑）。换 harness 驱动同一模型 = Owner 建新 lane 条目 + 认证，之后 Lead 派发时在既有条目间点名切换。模型面 vs runtime 面分叉：接入新模型 = lane 内操作（改既有 backend 的 model 字段）；接入新 runtime（另一 CLI/runtime 驱动）= 新 backend = Owner 裁定（先例 ADR-0028）。操作食谱见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
+2. 新旧 harness 用独立 agentId 并存，禁止原位换。原因：认证历史要隔离、可回退；provider 会话复用键按 canonical agentId 派生、不含 harness——原位换会把 A 通道会话续到 B 通道 harness。适用面：禁令针对新旧 harness 双活的切换；旧通道已死（订阅取消/停服）时 Owner 可裁定原位迁移（会话复用机制随迁移重估、认证历史作废重跑）。换 harness 驱动同一模型 = Owner 建新 lane 条目 + 认证，之后 Lead 派发时在既有条目间点名切换。模型面 vs runtime 面分叉：接入新模型 = lane 内操作（改既有 backend 的 model 字段）；接入新 runtime（另一 CLI/runtime 驱动）= 新 backend = Owner 裁定。操作食谱见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 3. 组合权 = Owner，选择权 = Lead。Owner 的组合动作是在车道表（`config/lanes.json`）加或改一条车道 + 付认证费；车道表里的每条车道即一条已付认证费的 lane。供应商死亡类突发允许两段式：入册先行 + 切换当刻 smoke 首跑 + 承重前补 delta。这是集合边界与纪律，不是自动 MCP 门禁（认证默认是 advisory 证据；可选的 MCP 边界认证清单门禁见 `docs/certification-runbook.md`）。
 4. 新 lane 的认证走 delta 子集 → `conditional`（`certificationScope:"delta"` 标注），全量重跑升 `certified`。检查集合与规程见 `docs/certification-runbook.md`「delta 认证规程」。
 
@@ -70,14 +70,14 @@ WAO 是"装一次，开发多个项目"的工具：
 Lead 收到需求
   → 必要时派 Researcher 调研（输出 brief + affectedFiles）
   → Lead 出执行方案
-  → 方案定稿后，Lead 按风险决定是否会审、几席几轮（advisory 模式；见 SKILL.md 与决定 0143；wao stage 2 留痕）
+  → 方案定稿后，Lead 按风险决定是否会审、几席几轮（advisory 模式；见 SKILL.md；wao stage 2 留痕）
   → Lead 独立裁定方案，选实现车道，以 --lane <车道> --role coder 派发
   → 必要时派 Tester 提供独立执行证据
   → 交付物验收前同上，按风险决定是否会审（audit 模式；wao stage 4 留痕）
   → Lead 整合，汇报 owner
 ```
 
-Tester 的轮询反馈给 Lead，异常时 Lead 介入。同一 auditor 会话连审方案与交付两阶段会侵蚀独立性（ADR 0019 §3）；两阶段分席更稳。
+Tester 的轮询反馈给 Lead，异常时 Lead 介入。同一 auditor 会话连审方案与交付两阶段会侵蚀独立性；两阶段分席更稳。
 
 ## 车道与角色的事实在哪里
 

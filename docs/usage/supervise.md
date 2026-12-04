@@ -13,7 +13,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 |---|---|---|
 | 等一个运行到终态 | MCP `run_await_result`（单次 `waitMs` 0..270000，缺省 45000）。窗口正常到期（`observation.outcome` 为 `window_expired`）只回活性摘要、不停 worker，再调一次即可；因可数苗头提前返回时看下一行。CLI `wao runs wait <runId>`（`--wait-ms` 30000..600000，缺省 270000），窗口到期也退出 0，是否终态看输出 | 「MCP 等待（`run_await_result`）」 |
 | 等待因可数苗头提前返回 | 看摘要，需要时读 `run_activity`；继续等就把 `attentionId` 加进 MCP 的 `acknowledgedAttentionIds`。CLI 照退出码 6 输出里的重挂命令继续（`--ack` 只能配 `--until-settled`） | 「可数苗头（`attention`）」 |
-| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`（宿主要能在后台命令退出时叫醒 Lead）：默认每 30 分钟叫醒一次（退出 6），照输出的重挂命令继续；多个运行一起等就列 runId（去重后 2–16 个），先有结果的先返回。交付运行终态后，MCP 用 `run_delivery` 带 `waitMs`（单次窗口 1000..300000，到期时验证可能还在跑）等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）」 |
+| 挂着等到收口（含交付验证） | 后台跑 `wao runs wait <runId> --until-settled`（宿主要能在后台命令退出时叫醒 Lead）：默认每 30 分钟叫醒一次（退出 6），照输出的重挂命令继续；多个运行一起等就列 runId（去重后 2–16 个），先有结果的先返回。交付运行终态后，MCP 用 `run_delivery` 带 `waitMs`（单次窗口 1000..300000，到期时验证可能还在跑）等验证 | 「等待到收口：`runs wait --until-settled` 与 `nextStep`」 |
 | 看一眼现在怎样 | MCP `run_status`（可带 `expectedWorkspaceRoot` 核验归属）；CLI `wao status <runId>` | 「MCP `run_status`（即时状态查询）」 |
 | 看它最近在干什么 | MCP `run_activity`（绑定工作区、脱敏、分页）；CLI `wao tail <runId>` 是运维用的原始事件输出（默认最后 20 条），转给别人前留意 | 「MCP `run_activity`（活动时间线下钻）」 |
 | 停掉它 | CLI：`wao status <runId>` 读 `observedSeq`，再 `wao stop <runId> --observed-seq N --reason TEXT`。MCP：两步都对同一个 `runId`、同一个项目根——先读 `run_activity` 最新条目的 `seq`（没有条目传 0；目标项目不是宿主缺省绑定时也要传 `expectedWorkspaceRoot`），再 `run_stop`，带 `observedSeq`、`reason` 与项目 Git 顶层的 `expectedWorkspaceRoot` | 「MCP `run_stop`（停止运行）」 |
@@ -30,7 +30,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 - **少查询、长等待**：优先 `run_await_result` 等终态提前返回的等待工具，用缺省 waitMs 反复调用（不拉长单次窗口）。到期无实质变化就继续等；不要每隔几秒点查，也不要为同一状态串联 status/activity/collect/diagnose。查询完成不等于必须发用户消息。
 - **安静不等于失去监督**：按观察窗口检查终态、Owner 输入与活性/异常信号。断连或超时只代表本次观察不完整；恢复后先点查原 run，不重复派发。长等待、沉默和耗时都不是自动 stop/retry 或接受交付的理由。
 - **WAO 什么时候自己收口、什么时候等你决定**：口径同一条——控制面只在运行没有生命体征时因"等不到进展"自动收口，有生命体征就不替你放弃。各车道体征与落点不同，kimi-web 有一处例外：
-  - **zcode**：任一生命体征（动作/正文、模型流、工具子进程、工作目录变化）成立就继续等，都没有才约 5–10 分钟收口；上游宣布本轮不再重试时几秒内收口。判据与事件见 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径决定-0067) 与[架构](../02-architecture.md) §2.5。
+  - **zcode**：任一生命体征（动作/正文、模型流、工具子进程、工作目录变化）成立就继续等，都没有才约 5–10 分钟收口；上游宣布本轮不再重试时几秒内收口。判据与事件见 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径) 与[架构](../02-architecture.md) §2.5。
   - **kimi-web**：命令/工具结果分别在输入就绪与工具结束时落；turn 结构有变化算进度，没有变化时 60–240 秒问 serve，不活跃或问不到就收口；自上次产出增长以来续命静默满 30 分钟也收口；超过 30 分钟不落任何帧的命令会被收掉。
   - **进程式后端**（codex / claude-code / deepseek-acp）：没有轮内自动收口门，运行到进程退出或 Lead 中止；崩溃、协议错误照常收口。codex / claude-code 静默满 5 分钟后取基线、30 秒后再比对，落 `process_active`/`files_changed` 只是给 Lead 看的事实，不收口；deepseek-acp 的命令在调用到达时落 `tool_use`。
 
@@ -64,7 +64,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 `run_stop` 让 MCP host 停止一个失控的 worker run，与 CLI `stop` 复用同一 service（`runStop.js`）。destructive、目标必传——`expectedWorkspaceRoot` 给出本项目 Git 顶层，run 不属于它即拒（不读缺省绑定）；不返回 PID/path/session 等跨项目探测标识。
 
-停止之前（为什么见决定 0069；对所有车道相同）：
+停止之前（对所有车道相同）：
 
 1. 先看它在做什么：MCP `run_activity`（缺省最新在前）；CLI `status <runId>`。
 2. 最近 10 分钟内有生命体征（任何 worker 事件，含 `runtime_activity`）就不要随意中止——建议，不拦你：长测试、长思考、等后台任务都是这副样子。
@@ -151,16 +151,16 @@ WAO 只在可信、非终态快照上报事实；是否纠偏由 Lead 定。闭�
 
 CLI fallback：`status` 轮询或 `tail --follow` 也能拼出观察，但语义不等同。
 
-## 等待到收口：`runs wait --until-settled` 与 `nextStep`（决定 0095）
+## 等待到收口：`runs wait --until-settled` 与 `nextStep`
 
 **收口（settled）**是同一份可信快照上的闭集判定：运行已终态；有交付时，原始验证与最新 reverify 链都已有结果。未请求交付、打包失败、隔离失败都算收口；事实校验 malformed、原始验证尚无结果却已有 reverify 事实、reverify malformed、孤立 reverify 链、绑定的打包失败不止一条、请求了交付而终态后既无 `delivery_created` 也无 `delivery_failed` 是"无法判定"。收口不含"验证通过""Lead 已验收""WAO 收尾已完成"——`verification passed is not acceptance` 恒成立。
 
 `wao runs wait <runId> --until-settled`（与 `--wait-ms` 互斥）：每 15 秒重解析、读新快照、判一次；只读、不停 worker、不设总时长。退出码：`0` 收口（终行带 `nextStep`；交付收口另有 `Delivery:`/JSON `delivery`，续修子交付另加 `Land:`；JSON 键 `settled`/`runId`/`state`/`settlement`/`nextStep`）；`3` 连续 4 轮不可信/无法判定，或 `verifier_gone`（终态等验证、验证进程已不在；completed 不可重试，重新打包的按相同范围再跑 `runs delivery repackage`；JSON 附 `basis`），或 `runner_gone`（非终态但 runner 已由只读干跑 `runs settle` 证明不在）；`4` 持久冲突；`5` `runner_unproven`（静默满 30 分钟、心跳不新鲜、本轮证明被未知类理由拒绝；JSON 附 `refusal`/`quietMinutes`/`rebootedSinceLastActivity`）。`nextStep` 先 `status` 再干跑 `runs settle`；停/结算/重挂归 Lead。`130` SIGINT（只输出一份快照）。两道证明各每 5 分钟至多一次，成立后重解析/重读/再判：已收口 0，仍等验证或非终态 3。诚实边界：能否唤醒取决于宿主；前台运行、resumed、reverify 进程已死、证明被正面证据拒绝会一直等；未知类拒绝静默满 30 分钟以 5 退出。非终态满 30 分钟无新体征时进度行给 `runs settle`/`stop`（只在 Lead 决定时用）。进度：文本写 stdout，`--format json` 写 stderr；首轮、状态/原因变化、不可信轮及其后一轮、距上一行满 5 分钟时打印。
 
-第 164 批（TD-395）：`runs wait --until-settled` 也判 attention（两证明后重读；已走终态/冲突/不可信出口的轮不判）。看到未确认苗头提前返回，退出码 `6`——这是提醒，不是终态，照输出里的重挂命令继续等；文本给原因、计数、≤3 行 `recent` 与重挂命令，JSON 带 `attention`/`summary`/`rearmCommand`。`--ack`（≤32，只配 `--until-settled`）让已看过的段不再叫醒；重挂的 `--ack` 取所有目标仍在 `signals` 的 id，超 32 只留锚点最新。`--check-in-minutes`（10–240，只配 `--until-settled`；缺省 30 分钟）在命令层计时，到点只返回一次 `check_in_due`、退出码 6，给未收口目标的 `summary`；attentionId 由截止时刻派生并带 `dueAt`，重挂照抄分钟数、计时重开。三条原因与去重边界见上节。
+`runs wait --until-settled` 也判 attention（两证明后重读；已走终态/冲突/不可信出口的轮不判）。看到未确认苗头提前返回，退出码 `6`——这是提醒，不是终态，照输出里的重挂命令继续等；文本给原因、计数、≤3 行 `recent` 与重挂命令，JSON 带 `attention`/`summary`/`rearmCommand`。`--ack`（≤32，只配 `--until-settled`）让已看过的段不再叫醒；重挂的 `--ack` 取所有目标仍在 `signals` 的 id，超 32 只留锚点最新。`--check-in-minutes`（10–240，只配 `--until-settled`；缺省 30 分钟）在命令层计时，到点只返回一次 `check_in_due`、退出码 6，给未收口目标的 `summary`；attentionId 由截止时刻派生并带 `dueAt`，重挂照抄分钟数、计时重开。三条原因与去重边界见上节。
 
-多目标：`<runId> [<runId>...]`（去重后 2–16 个，仅 `--until-settled`）先到先返回：首个结局立即停其余（唤醒在睡的、不再新起证明，在途的跑完；证明排队，至多一个在跑）；停掉的目标即时判定一次：收口、首次解析即冲突，或当前可信快照上的 attention；其余交给重挂。有结局的各打同款终行，仍在等的补 `Still waiting: …` 与重挂行（照抄 `--run-dir`/`--format json`，第 164 批另有仍有效的 `--ack` 与原 `--check-in-minutes`）；JSON `{multi,results,remaining,rearmCommand}`；进度行各带 runId。attention 也停表，但目标是非终态、仍留在 `remaining` 里（不像 settled 那样移除）。退出码取最需处置的（`4 > 5 > 3 > 6 > 0`）；SIGINT 130，有结局照打终行、其余打中断快照。
+多目标：`<runId> [<runId>...]`（去重后 2–16 个，仅 `--until-settled`）先到先返回：首个结局立即停其余（唤醒在睡的、不再新起证明，在途的跑完；证明排队，至多一个在跑）；停掉的目标即时判定一次：收口、首次解析即冲突，或当前可信快照上的 attention；其余交给重挂。有结局的各打同款终行，仍在等的补 `Still waiting: …` 与重挂行（照抄 `--run-dir`/`--format json`，另带仍有效的 `--ack` 与原 `--check-in-minutes`）；JSON `{multi,results,remaining,rearmCommand}`；进度行各带 runId。attention 也停表，但目标是非终态、仍留在 `remaining` 里（不像 settled 那样移除）。退出码取最需处置的（`4 > 5 > 3 > 6 > 0`）；SIGINT 130，有结局照打终行、其余打中断快照。
 
-重启之后：主机重启杀掉后台等待与全部 runner，宿主应用重启只杀等待（runner 经 WMI 启动桥存活，决定 0120）。回来先 `lead_preflight` 核对未结运行；等待以非 0 码退出时先看 `run_status` 再决定是否重挂。
+重启之后：主机重启杀掉后台等待与全部 runner，宿主应用重启只杀等待（runner 经 WMI 启动桥存活）。回来先 `lead_preflight` 核对未结运行；等待以非 0 码退出时先看 `run_status` 再决定是否重挂。
 
 `nextStep` 是一句固定英文模板。CLI 等待结果带没等到收口时怎么接着等（按体征年龄分档，阈值同安静监督）。CLI 面写命令、带 runId；MCP 面由 `run_dispatch`、`run_continue`、`run_delivery`、`run_consult` 带（先写工具名；派发/续修/会审回执另给带 id 的 CLI 等待，宿主有后台命令行时用，放不下不加）。`run_await_result` 只在 attention 返回时带一条 `nextStep`：看摘要，需要时读 `run_activity`，继续等就把 attentionId 加进 `acknowledgedAttentionIds`；其余仍无。模板上限 480 字符（`NEXT_STEP_MAX_LEN`，超限抛错）。`run_delivery` 带 waitMs 的等待同由收口判定决定（"验证中拒收"与"reverify pending"未收口也会等；区间与缺省见[交付](delivery.md)）。

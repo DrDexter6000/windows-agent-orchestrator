@@ -21,7 +21,7 @@
 
 ## MCP 工具名 ↔ CLI 命令速查
 
-MCP 工具面（ADR-0021 冻结）与 CLI 子命令名**不一一对应**——本表按用途映射常用的工具，非改名（名字两侧均不动），全集见 `docs/surface/mcp-tools.md`；本表由 docs-consistency 守卫绑定断言（表内名字漂移即红）。
+MCP 工具面（已冻结）与 CLI 子命令名**不一一对应**——本表按用途映射常用的工具，非改名（名字两侧均不动），全集见 `docs/surface/mcp-tools.md`；本表由 docs-consistency 守卫绑定断言（表内名字漂移即红）。
 
 | 用途 | MCP 工具 | CLI 等价 | 差异注 |
 |---|---|---|---|
@@ -29,7 +29,7 @@ MCP 工具面（ADR-0021 冻结）与 CLI 子命令名**不一一对应**——�
 | 等待/观察 | `run_await_result` | `runs wait <runId>` | 同族等待 service；CLI 另有 `--until-settled` 收口等待 |
 | 收集结果 | `run_collect` | `collect <runId>` | 等价（CLI 另有 `--final`/游标续读） |
 | 全局统计 | —（无直接等价） | `runs summary` / `runs list` | MCP 无统计投影；运行清单见下行 |
-| run 列表 | `lead_preflight` `recentRuns`（0129） | `runs list` | 同一 `listRuns`（limit 1..100、activeOnly）；非等价：CLI 过滤更多，MCP 范围随调用目标且嵌在 preflight 节 |
+| run 列表 | `lead_preflight` `recentRuns` | `runs list` | 同一 `listRuns`（limit 1..100、activeOnly）；非等价：CLI 过滤更多，MCP 范围随调用目标且嵌在 preflight 节 |
 | 派发 | `run_dispatch` | `run <agentId> …` | MCP 无前台阻塞语义，CLI run 前台等待 |
 | 验收/交付查询与决策 | `run_delivery` / `run_delivery_decide` | `runs delivery <runId> [--accept/--reject]` | CLI 覆盖查询与 accept/reject；review 见下行 |
 | 交付审查（diff/review） | `run_delivery_review` | `runs delivery review <runId> --file-index N` | 两次调用（见交付页） |

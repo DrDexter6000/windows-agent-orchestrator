@@ -2390,7 +2390,7 @@ export const USAGE_PANEL_ALLOWLIST = Object.freeze([
 test("ADR 0023 关系型守卫: 使用手册 consult 页 panel 节 skip 码与 waoStage SSOT 一致（前向覆盖 + 反向对账）", async () => {
   const { PANEL_SKIP_REASONS } = await import("../../src/waoStage.js");
   const consult = read("docs/usage/consult.md");
-  const heading = "## 三席会审记录：`wao stage` panel 字段（决策 0023，advisory 非门禁）";
+  const heading = "## 三席会审记录：`wao stage` panel 字段（advisory 非门禁）";
   const start = consult.indexOf(heading);
   assert.ok(start !== -1, "docs/usage/consult.md 缺 wao stage panel 节（ADR 0023）");
   const rest = consult.slice(start + heading.length);
@@ -2651,13 +2651,14 @@ test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook /
     /^##+ .*接入新模型/m.test(read("docs/certification-runbook.md")),
     "docs/certification-runbook.md 缺「接入新模型 / 新运行时」节标题（TD-161 接入食谱落点）",
   );
-  // (3) team-roles.md §Lane 节含 ADR-0028 指针（模型面 vs runtime 面分叉定义）。
+  // (3) team-roles.md §Lane 节指向 runbook 的接入节（模型面 vs runtime 面分叉定义；
+  // 第 210 批：用户面文档不再引用决定号，改钉公开落点）。
   const roles = read("docs/team-roles.md");
   const laneStart = roles.indexOf("## Lane");
   const laneEnd = roles.indexOf("## 角色清单");
   assert.ok(laneStart !== -1 && laneEnd > laneStart, "team-roles.md 缺 §Lane 节边界");
-  assert.ok(/ADR-?0028/.test(roles.slice(laneStart, laneEnd)),
-    "team-roles.md §Lane 节缺 ADR-0028 指针（接新模型=lane 内操作；接新 runtime=Owner 裁定）");
+  assert.ok(/docs\/certification-runbook\.md.*接入新模型/.test(roles.slice(laneStart, laneEnd)),
+    "team-roles.md §Lane 节缺接入节指针（docs/certification-runbook.md「接入新模型」）");
   // (4) AGENT_ONBOARDING.md 含接入节指针（§4c 选择表后）。F4 收紧：两个关键词必须
   // 同行共现——分立 includes 时删掉指针行里的目标路径仍能靠别处出现的同一路径
   // 假通过（auditor 变异验证实证）。

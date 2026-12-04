@@ -141,7 +141,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 ### 私有主目录（根治助手进程堆积）
 
-助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法（为什么见决定 0074）。
+助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。
 
 车道覆盖（`laneOverrides.kimi`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
 

@@ -22,7 +22,7 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 
 ## MCP stdio 接口
 
-WAO 是 MCP-first 控制面（为什么见决定 0017）：一个 MCP host（如 Claude Desktop、Codex、OpenCode、其它 agent runtime）可通过 stdio 把 WAO 当作 MCP server 调用，CLI 是 fallback。每个工具直接调用共享 application service，不 shell-out CLI。工具计数、参数与形状不在本页维护，见生成层 docs/surface/mcp-tools.md。
+WAO 是 MCP-first 控制面：一个 MCP host（如 Claude Desktop、Codex、OpenCode、其它 agent runtime）可通过 stdio 把 WAO 当作 MCP server 调用，CLI 是 fallback。每个工具直接调用共享 application service，不 shell-out CLI。工具计数、参数与形状不在本页维护，见生成层 docs/surface/mcp-tools.md。
 
 常用 Lead 闭环：`lead_preflight`（带 `expectedWorkspaceRoot` 看该项目；workers 即 worker 清单）→ `run_dispatch` → `run_await_result`（等终态，可重复调用）→ `run_delivery`（交付事实，可带 `waitMs` 等收口）→ `run_delivery_review`（审查）→ `run_delivery_decide`（验收）。原子观察工具（`run_status` / `run_collect` / `run_activity` / `run_diagnose`）、`run_stop` / `lead_preflight` `recentRuns` 恢复入口、Lead 授权的 `run_continue` / `run_correct`，各工具的完整语义按任务分页：[派发](dispatch.md)、[监督](supervise.md)、[取结果与查历史](results.md)、[交付与验收](delivery.md)、[会审](consult.md)。
 
@@ -81,9 +81,9 @@ WAO 的 MCP 工具全部始终注册，不按宿主名分支、也不是权限�
 
 渐进式披露（观察类工具的输出统一携带 `availableDrilldowns`）详见[取结果与查历史](results.md)。
 
-`run_dispatch` 在派发前**就地**跑同一份合同预检（决定 0129 的"规矩下沉"；与保留的 `run_dispatch_contract_check` 工具是同一函数）：会让派发被拒的合同问题照旧在任何副作用之前按既有固定文案拒绝（权威仍是 `run_dispatch`）；只是提醒、不拦截的 advisory 码随受理回执的 `contractAdvisories` 给出（闭集码 + 固定说明，零提醒不带该键；`nextStep` 届时提醒先看它）。预检只看 delivery/profile 的机械合同，不预评 `expectedGitHead`/`expectedDirty`、续谱/后端会话资格或 worker 凭据；预检自身意外失败按 advisory 缺席处理，绝不把可派发的调用折成失败。
+`run_dispatch` 在派发前**就地**跑同一份合同预检（与保留的 `run_dispatch_contract_check` 工具是同一函数）：会让派发被拒的合同问题照旧在任何副作用之前按既有固定文案拒绝（权威仍是 `run_dispatch`）；只是提醒、不拦截的 advisory 码随受理回执的 `contractAdvisories` 给出（闭集码 + 固定说明，零提醒不带该键；`nextStep` 届时提醒先看它）。预检只看 delivery/profile 的机械合同，不预评 `expectedGitHead`/`expectedDirty`、续谱/后端会话资格或 worker 凭据；预检自身意外失败按 advisory 缺席处理，绝不把可派发的调用折成失败。
 
-`run_dispatch_contract_check` 是保留的 advisory 只读预检（决定 0129 会审修正：它独有的"只预检不派发"在 MCP 面没有等价物——worker 启动前看合同是否有效、按需改请求；省略 `executionProfileId` 时列出 `availableProfiles`（只有 id 与命令计数））。它与 `run_dispatch` 同源输入（这里 `expectedWorkspaceRoot` 可选）、同一 application 校验，返回闭集 workspace/registry/contract 视图与有界 issue 码；`contractValid` 只反映 delivery/profile 机械合同；`sections.contract:"unknown"` 表示预检本身没完成（不是合同错），派发仍由 `run_dispatch` 权威校验；可选 `expectedWorkspaceRoot` 只选本次检查的项目（`workspaceScope` 如实标注）。sections 独立 settle 为 `observed`/`unknown`，零副作用——不是门禁，`run_dispatch` 不依赖它；它**接受**顶层 `readOnly` 但**不评估**。
+`run_dispatch_contract_check` 是保留的 advisory 只读预检（它独有的"只预检不派发"在 MCP 面没有等价物——worker 启动前看合同是否有效、按需改请求；省略 `executionProfileId` 时列出 `availableProfiles`（只有 id 与命令计数））。它与 `run_dispatch` 同源输入（这里 `expectedWorkspaceRoot` 可选）、同一 application 校验，返回闭集 workspace/registry/contract 视图与有界 issue 码；`contractValid` 只反映 delivery/profile 机械合同；`sections.contract:"unknown"` 表示预检本身没完成（不是合同错），派发仍由 `run_dispatch` 权威校验；可选 `expectedWorkspaceRoot` 只选本次检查的项目（`workspaceScope` 如实标注）。sections 独立 settle 为 `observed`/`unknown`，零副作用——不是门禁，`run_dispatch` 不依赖它；它**接受**顶层 `readOnly` 但**不评估**。
 
 `run_dispatch` 的可选顶层输入 `executionProfileId`（与 `delivery` 同级）只提供验证命令、与 inline `delivery.verificationCommands`/`verificationSetupCommands`/`verificationUnavailableReason` 互斥；未知/冲突由共享 resolver 拒绝。派发细节见[派发](dispatch.md)。
 
@@ -101,7 +101,7 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 ## MCP `lead_preflight`（advisory 启动检查）
 
-`lead_preflight` 让 Lead 一次调用完成 workspace 绑定 + worker credential 可用性 + active-run 查询 + 车道画像（决定 0129 起 worker 清单与最近运行清单也在此）。车道画像经 `lanes` 字段给出（星级、族系、成本档、此刻高峰、注意事项条数、`dispatchHold` 说明）；注意事项与成本原文、评分出处在 `wao lanes`，字段见 `docs/surface/mcp-tools.md`。**advisory，不是 gate**：每项检查独立结算（一项失败不吞其他），输出是事实供 Lead 判断，绝不自动中止——不产生 permit/token/approval 状态，`run_dispatch` 不依赖它曾成功。`complete` 仅表示机械事实（registry 可读、必需凭据 env 名存在/不存在、active run 可数）是否可读取，不是 authenticated/entitled/live-checked 的证明，也不是"是否应派发"的裁定。认证/授权证明边界见 `docs/certification-runbook.md` §认证与当前就绪。
+`lead_preflight` 让 Lead 一次调用完成 workspace 绑定 + worker credential 可用性 + active-run 查询 + 车道画像，worker 清单与最近运行清单也在此。车道画像经 `lanes` 字段给出（星级、族系、成本档、此刻高峰、注意事项条数、`dispatchHold` 说明）；注意事项与成本原文、评分出处在 `wao lanes`，字段见 `docs/surface/mcp-tools.md`。**advisory，不是 gate**：每项检查独立结算（一项失败不吞其他），输出是事实供 Lead 判断，绝不自动中止——不产生 permit/token/approval 状态，`run_dispatch` 不依赖它曾成功。`complete` 仅表示机械事实（registry 可读、必需凭据 env 名存在/不存在、active run 可数）是否可读取，不是 authenticated/entitled/live-checked 的证明，也不是"是否应派发"的裁定。认证/授权证明边界见 `docs/certification-runbook.md` §认证与当前就绪。
 
 输入 `expectedWorkspaceRoot` 可选（≤1024 字符的绝对路径）。提供时当场用 `proveWorkspace` 证明（canonical Git 顶层，子目录拒绝）、**只作用于这一次调用**（`workspace.source` 报 `call_target`）、不写任何共享状态——服务实例没有会话级选择可写；证明失败返回固定文案且**不展示任何项目的运行、待办等内容**（不回落到 roots/启动配置展示别的项目）。省略时按 MCP roots（client roots/list）→ 启动配置 `--workspace-root` 解析缺省绑定，两者都不可用即未绑定。`workspace.workspaceRoot` 是绑定根规范化后的绝对路径（Lead/host 已显式提交并经证明，非 credential，故返回；未绑定为 `null`）；`workspace.projectBucket` 是绑定根所属项目的非绝对标签（链接工作树取主工作树的项目；认不出项目时为 null）；其余输出不含绝对路径/credential value/prompt/command/PID/session。不返回 `PASS`/`FAIL`；check-level 状态为 `observed`/`warning`/`unknown`。`manualChecks` 指向 CLI 命令（`wao registry list` / `wao runs list`），允许 Lead 独立复核（与聚合结论不同时，Lead 可依据直接证据继续并记录 friction）。Active run、conditional worker、dirty workspace 的派发边界见 `docs/certification-runbook.md` §认证与当前就绪。
 
@@ -117,7 +117,7 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 项目桶超过 64 个时，`observations` 多一行 `run buckets: …`（桶数与阈值；按 runId 解析要逐桶查），不影响 `complete`。
 
-`open item:` 行是待 Lead 收口的事实行，候选集为绑定仓库的 `wao/run_*` 分支，以及 unresolved 里最新 5 个、runner 经证明已不在的运行（证明见监督页 `runner_gone`）；只告知事实与去向，不动手（见决定 0113）。
+`open item:` 行是待 Lead 收口的事实行，候选集为绑定仓库的 `wao/run_*` 分支，以及 unresolved 里最新 5 个、runner 经证明已不在的运行（证明见监督页 `runner_gone`）；只告知事实与去向，不动手。
 
 ## 项目级 Workspace Activation（`mcp bind`，可选）
 
@@ -125,7 +125,7 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 ### 三类宿主与 `mcp status`
 
-`mcp bind/status/unbind` 命令是各 agent harness 接入 WAO MCP 的操作面（Human Owner 面，不是 MCP 工具）：`bind` 给出或写入注册，`status` 回答"这个 harness 上 WAO 的 MCP 注册了没有"。宿主闭集与能力由 `src/hostAdapters/hostDescriptors.js` 冻结描述符表派生，三能力轴：snippet（能产出该宿主形态的注册片段）/ autoBind（`bind` 能真写该宿主配置）/ hostVerified（已在真实宿主上验证加载）。三种能力为何分开算，见决定 0043。
+`mcp bind/status/unbind` 命令是各 agent harness 接入 WAO MCP 的操作面（Human Owner 面，不是 MCP 工具）：`bind` 给出或写入注册，`status` 回答"这个 harness 上 WAO 的 MCP 注册了没有"。宿主闭集与能力由 `src/hostAdapters/hostDescriptors.js` 冻结描述符表派生，三能力轴：snippet（能产出该宿主形态的注册片段）/ autoBind（`bind` 能真写该宿主配置）/ hostVerified（已在真实宿主上验证加载）。
 
 - **autoBind 宿主（当前 = codex）**：`bind` 真写目标项目 `.codex/config.toml` 中的 WAO managed block（含 `--workspace-root` 绑定到项目 canonical Git root），提供持久项目级默认——但不是正常使用的前置条件。
 - **snippet-only 宿主（当前 = claude-code、zcode、kimi-code、opencode、claude-desktop、dsh）**：`bind` **emit 精确注册片段而非写配置**——零写入，输出明说 `SNIPPET GENERATED — NOT BOUND`（输出片段 ≠ 绑定成功）；文件式注册的宿主另带 `configFile`（要并入片段的配置文件位置）。`status` 只读探测该宿主自己的配置，返回四态之一：`registered`（生效的 wao 条目指向本安装）/ `registered_other_target`（生效条目指向另一份 WAO 安装）/ `not_registered`（没有条目，或条目被禁用）/ `unknown`（配置读不了或解析不了——只有文件确实不存在才算"没有"，权限错误、损坏的 JSON 一律 unknown，绝不折算成未注册）。多个配置来源按**该宿主自己的覆盖语义**取生效条目——Claude Code 是高优先级整条覆盖（高优先级来源读不了时整体 unknown），opencode 是各来源按键合并（任一来源读不了即 unknown），dsh 是各 profile 独立组合（任一 profile 的 `cordis.patch.yml` 或 `cordis.yml` 注册即 registered；同一 profile 内有按 id 覆盖、禁用表达式或读不出的写法时记 unknown）；`sources` 按优先级从高到低列出看过的每个位置并标出 `effective`（dsh 不排优先级，`effective` 恒 false）。`registered` 只说明配置里有条目，宿主要开新会话才加载。`unbind` 返回 `nothing_to_unbind`（WAO 从未写其配置）。

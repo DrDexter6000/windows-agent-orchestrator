@@ -17,7 +17,7 @@ read_when: 多席只读会审、会审席位记录、审计席测试协议
 | 席位要跑派发族测试 | 任务书写明 `WAO_ALLOW_NESTED_DISPATCH=1` 的具体命令 | 场景 4e |
 | 登记会审记录 | `wao stage 2 --task "<任务>" --panel-seats a,b`（交付验收用 `4`；不组席用 `--panel-skip-reason`） | 「三席会审记录」 |
 
-## 场景 4d：多席只读会审（wao consult，决定 0039）
+## 场景 4d：多席只读会审（wao consult）
 
 `consult run` 一个动作召集多席只读咨询：机械扇出、收集、并列呈现（council-diff）。WAO 不做语义合成——不汇总意见、不裁分歧；接受、取舍与判断都在 Lead。
 
@@ -57,7 +57,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 **不变式（机器守卫钉住）**：① 零信息损失——每席回复按问题锚点（行首 `## Q1` / `Q1:` 形）只分组，不摘要、不截断、不重排隐藏，开场 + 按原顺序的归组块 + 未归类拼接逐字节等于原文（默认文本按 brief 的题号展示，席位多写的题号只在结构化结果与原文出口里）；② 标记即提示——闭集字段值不同只标"字段值不同(Qn)"，永不输出"一致/分歧"类结论；③ malformed 零自动重发——格式不合格只是观察事实，WAO 不替 Lead 重问。
 
-### 结论字段（决定 0128"声明即合同"）
+### 结论字段（声明即合同）
 
 要机械可读的结论，就声明闭集字段 `--fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`（MCP `fields: {"Q1": ["PASS","PASS_WITH_NOTES","FIX_FIRST"]}`），并把任务书第一题写成 `Q1:` 结论题。WAO 在每席提示词末尾（固定会审合同之后）追加格式行：每个 `Qn` 单独一行写 `Qn: <值>`，值取自闭集。键写 `Q1`、`Q2`（不带前导零），每键至少一个候选值，候选值只由文字（含中文）、数字、`_` 与 `-` 组成——一项不合格整次拒绝、零派发。取值只认紧跟：值紧跟该块 `Qn` 锚点（中间只允许空白含换行、`*` / `**` 与反引号；标题形 `## Q1` 可带分隔符、允许换行），且单独成词（前后不紧跟文字、数字、`_` 或 `-`）；值大小写敏感；"Q1: 不是 PASS"这类记未填，同一 `Qn` 多块的有效值不同也记未填。结论并列在回执 `fieldValues`，不出结论词。
 
@@ -108,15 +108,15 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 组记录与独立性
 
-每次扇出后即在 `<项目根>/.wao/runs/consults/<consultId>.json`（默认路径）落一份组记录（席位-runId 映射，意见到决策的回链锚点，供 decisions/declare 引用），收集结束后覆盖为完整观察；链接工作树时落主工作树（决定 0111）。组记录不写 `runs/`（防 metrics 聚合双计）、不写认证台账、不产生任何 delivery 事件。席位子 run 是普通只读 run（`readOnly` 声明 + 强制隔离），回复正文的唯一权威在各 run 转录，经 runId 回链。呈现尾部附独立性三块砖（厂族 / 非作者 / 会话独立性），都是 advisory 事实、不下结论：厂族直读 registry 原始字段（`backend` + `model.providerID`），不做族系归类；会话独立性按席写 `providerSessionRelation`，旧记录没有路由事实显示"未提供"。
+每次扇出后即在 `<项目根>/.wao/runs/consults/<consultId>.json`（默认路径）落一份组记录（席位-runId 映射，意见到决策的回链锚点，供 decisions/declare 引用），收集结束后覆盖为完整观察；链接工作树时落主工作树。组记录不写 `runs/`（防 metrics 聚合双计）、不写认证台账、不产生任何 delivery 事件。席位子 run 是普通只读 run（`readOnly` 声明 + 强制隔离），回复正文的唯一权威在各 run 转录，经 runId 回链。呈现尾部附独立性三块砖（厂族 / 非作者 / 会话独立性），都是 advisory 事实、不下结论：厂族直读 registry 原始字段（`backend` + `model.providerID`），不做族系归类；会话独立性按席写 `providerSessionRelation`，旧记录没有路由事实显示"未提供"。
 
-### 名字与车道规则（决定 0134）
+### 名字与车道规则
 
 结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一行规则指针（条数与全文去向）、此刻各额度池高峰与每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时去掉其中的此刻高峰快照并给原因；这是让回执贴近 8 KiB 目标的唯一降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 
-决定 0047 的防向下派发门拒绝 worker 上下文里的一切向下派发，派发族测试（runDispatch / runManager 等直接构造 RunManager 的）在审计席（验收会审席、复核席）里会整片被拒。要真跑，走正式豁免口 `WAO_ALLOW_NESTED_DISPATCH=1`（`src/nestedDispatchGuard.js` 的设计内行为，env 标记臂与 cwd 臂都不拦截）。纪律（协议要求，机器面已配合加固）：
+防向下派发门拒绝 worker 上下文里的一切向下派发，派发族测试（runDispatch / runManager 等直接构造 RunManager 的）在审计席（验收会审席、复核席）里会整片被拒。要真跑，走正式豁免口 `WAO_ALLOW_NESTED_DISPATCH=1`（`src/nestedDispatchGuard.js` 的设计内行为，env 标记臂与 cwd 臂都不拦截）。纪律（协议要求，机器面已配合加固）：
 
 1. **Lead 授权、命令级作用域**：豁免只出现在审计任务书里的具体命令行，只作用于那一个子进程（POSIX shell：`WAO_ALLOW_NESTED_DISPATCH=1 npm run test:one -- test/run-lifecycle/runManager.test.js`；PowerShell：`cmd /c "set WAO_ALLOW_NESTED_DISPATCH=1&& npm run test:one -- test/run-lifecycle/runManager.test.js"`）；**绝不 setx、不进任何默认 env、不写进车道配置**——车道配置带它会被 `buildChildEnv` 具名拒绝（processBackend.js 注入拒收，大小写不敏感），继承与凭据路径的同名键一律剔除。
 2. **审计回执四件证据**，缺一不可：命令原文 + brief 文件 SHA256（派发前 Lead 留档）；worker 横幅行（`[canonical] NOTE: … Lead 豁免 …`，证明豁免生效且如实报告）；verdict 行（`# pass N / # fail M` 原文）；报告路径（在 `os.tmpdir()` 下，**不得写进 worktree**——审计只读，落进去即越界写入）。
@@ -127,9 +127,9 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 审计席位的 PATH 上常是 v24 的 node，定向测试一律走 `npm run test:one`，由它选对 Node 版本并配好子进程环境（怎么跑测试见 `docs/testing.md`）。
 
-## 三席会审记录：`wao stage` panel 字段（决策 0023，advisory 非门禁）
+## 三席会审记录：`wao stage` panel 字段（advisory 非门禁）
 
-发起会审的命令见上文「怎么发起」。方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。要不要审、几席几轮由 Lead 判断（规则见 `SKILL.md`，决定 0143）；不审时登记理由：
+发起会审的命令见上文「怎么发起」。方案（stage 2）与交付物验收（stage 4）可登记会审 panel 记录。要不要审、几席几轮由 Lead 判断（规则见 `SKILL.md`）；不审时登记理由：
 
 ```powershell
 # 登记自报副审席位（registry 存在性校验；自报、未验证——评审旁证走 --artifacts 的转录文件）
