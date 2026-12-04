@@ -404,7 +404,7 @@ export async function lanesCommand(args, config) {
   const quotaById = quota?.readings ?? null;
   const quotaCacheKeys = quota?.cacheKeys ?? null;
   // 读数缺失时的兜底观测时间：与"此刻"用同一个时钟缝（同一命令一次观察）。
-  const quotaObservedAt = new Date(nowMs).toISOString();
+  const quotaObservedAt = quotaById ? new Date(nowMs).toISOString() : null;
 
   if (options.json) {
     const payload = quotaById
