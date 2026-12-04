@@ -33,7 +33,7 @@ WAO 是面向 Lead Agent 的多 runtime 协作工具。它通过 MCP/CLI 提供�
 - **WAO 不自动做语义任务分解**，不强制固定 workflow，不强制调用 Advisor/Auditor。
 - **Advisor/Auditor 是 Lead 低信心或高风险时的可选质量杠杆**，不是默认流水线节点。
 
-> 架构决策见 `.wao/decisions/0017-mcp-first-control-surface.md`。
+> 架构决策见决定 0017（维护者私有记录，不在公开仓库）。
 
 ---
 
@@ -42,12 +42,12 @@ WAO 是面向 Lead Agent 的多 runtime 协作工具。它通过 MCP/CLI 提供�
 用户长期使用 RunMaestro 协调多个本地 agent runtime（opencode / codex / claude code）协作开发。
 RunMaestro 升级后工作流彻底崩溃——主控 Agent 无法调度 worker，调度链条瘫痪。
 
-崩溃根因（详见 `research/02`）：
+崩溃根因（详见调研 02，维护者私有记录）：
 - 把状态机、门控、冲突仲裁**外包给 LLM**，靠自然语言 prompt 自执行
 - 三源 system prompt（Maestro playbook / runtime 自身配置 / 项目 governance）**全量灌进主控，无仲裁**
 - 编排逻辑写进 agent 脑子，与 runtime 自身 prompt 体系冲突，且不可解
 
-同时，市面上**没有**满足以下全部条件的工具（详见 `research/01`）：
+同时，市面上**没有**满足以下全部条件的工具（详见调研 01，维护者私有记录）：
 - Windows 原生（无 Docker/WSL 重依赖）
 - headless（可被脚本/CI/LLM 驱动，不依赖 GUI）
 - runtime-agnostic（见下方定义）
@@ -62,7 +62,7 @@ RunMaestro 升级后工作流彻底崩溃——主控 Agent 无法调度 worker�
 > ② 短期 `[S]` 就能在一个任务流里混用多 runtime——多 runtime 混用由 Lead 用多次派发组合。
 > 短期 `[S]` 只验证"多个 backend 各自能跑"。
 
-Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它是 macOS-first + Docker + Electron + 闭源，不可用（详见 `research/04`）。
+Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它是 macOS-first + Docker + Electron + 闭源，不可用（详见调研 04，维护者私有记录）。
 
 ## 2. 目标用户
 
@@ -72,7 +72,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 | **次要** | 想要可脚本化/CI 驱动的 agent 编排、且排斥重 GUI 的 power user；任意 MCP-capable Agent Runtime 可作为 Lead host 接入 WAO |
 | **非目标** | 企业团队、云用户、GUI-first 用户、需要细粒度多人协作的场景 |
 
-> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离，见 `docs/tech-debt.md` TD-104），当前不是目标用户；Windows-native 定位与不排期 POSIX lane 见本文 §4。
+> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离，见技术债 TD-104，维护者私有记录），当前不是目标用户；Windows-native 定位与不排期 POSIX lane 见本文 §4。
 
 ## 3. 目标（成功长什么样）
 
@@ -199,7 +199,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 4. **隔离**：不同 run 用不同 worktree，进程互不残留（有 cleanup 钩子）。
 5. **可观测**：`runs metrics` 能给出 token / 时长 / 成功率聚合。
 6. **测试全绿**：`npm test` 通过，覆盖状态机、恢复、多 backend。
-7. **实际跑通**：在真实外部项目上完成至少一次真实的多 agent 并行开发任务（完成事实与具体 runId/commit 见 `docs/archive/roadmap-2026-10-14.md` 的 M10 行；delivery 仅在 WAO 侧验证，未集成进目标项目）。
+7. **实际跑通**：在真实外部项目上完成至少一次真实的多 agent 并行开发任务（完成事实与具体 runId/commit 见冻结快照 roadmap-2026-10-14.md 的 M10 行，维护者私有记录；delivery 仅在 WAO 侧验证，未集成进目标项目）。
 
 ## 9. 风险与缓解
 
@@ -216,9 +216,9 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 | PRD 章节 | 来源 |
 |---------|------|
-| 问题陈述 | `research/02`（RunMaestro）、`research/01`（生态空白） |
-| 目标/非目标 | `research/03`（定位）、`research/05` D2（与 Niuma 关系） |
+| 问题陈述 | research/02（RunMaestro）、research/01（生态空白）——维护者私有记录 |
+| 目标/非目标 | research/03（定位）、research/05 D2（与 Niuma 关系）——维护者私有记录 |
 | 用户故事 | 实战 pain（RunMaestro 崩溃）+ Niuma 验证的能力 |
-| 能力清单 | `research/03` 四层架构 + `research/05` D3（目标分层） |
-| 约束 | AGENTS.md + `research/05` D1（隔离方案） |
-| 验收标准 | `research/05` D3（短期目标）+ `research/04`（scorecard 思想） |
+| 能力清单 | research/03 四层架构 + research/05 D3（目标分层）——维护者私有记录 |
+| 约束 | AGENTS.md + research/05 D1（隔离方案）——调研部分是维护者私有记录 |
+| 验收标准 | research/05 D3（短期目标）+ research/04（scorecard 思想）——维护者私有记录 |

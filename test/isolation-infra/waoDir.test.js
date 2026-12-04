@@ -42,6 +42,7 @@ test("S3-1: 已有 state/ 的旧布局 validateWaoDir 仍 ok（0094：state 转�
     assert.ok(result.ok, "带可选 state/ 的旧布局应放行");
     assert.deepEqual(result.missing, []);
     assert.deepEqual(result.unexpected, [], "state/ 不算多余文件");
+    assert.equal(result.decisionsPresent, true, "init 建了 decisions/");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -101,6 +102,22 @@ test("S3-1: validateWaoDir 检测缺失槽位 + 多余文件", async () => {
     result = validateWaoDir(join(dir, ".wao"), join(dir, ".wao"));
     assert.ok(!result.ok, "有多余文件应不 ok");
     assert.ok(result.unexpected.includes("rogue-doc.md"), "应报出非法文件");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// 第 209 批：项目可以不把决定档放进仓库——.wao/decisions/ 缺席不是缺槽位、不算失败。
+test("209: 没有 .wao/decisions/ 时 validateWaoDir 仍 ok（缺席不算缺槽位），decisionsPresent=false", async () => {
+  const dir = await makeTempDir();
+  try {
+    await initWaoDir(dir, join(dir, ".wao"), join(dir, ".wao"));
+    await rm(join(dir, ".wao", "decisions"), { recursive: true, force: true });
+    const result = validateWaoDir(join(dir, ".wao"), join(dir, ".wao"));
+    assert.equal(result.ok, true, "缺 decisions/ 不是缺槽位");
+    assert.deepEqual(result.missing, [], "missing 不得把 decisions 算进去");
+    assert.deepEqual(result.unexpected, []);
+    assert.equal(result.decisionsPresent, false, "decisionsPresent 应如实报缺席（doctor 用它给说明行）");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -222,7 +239,7 @@ test("0111: validateWaoDir 分离目录——各边缺槽位/多余文件分开�
     // 两边都不存在 → 未初始化。
     assert.deepEqual(
       validateWaoDir(decisionsDir, stateDir),
-      { ok: false, initialized: false, missing: [], unexpected: [] },
+      { ok: false, initialized: false, missing: [], unexpected: [], decisionsPresent: false },
     );
     // 决定目录只有 decisions（fresh clone 形状），状态目录不存在 → initialized、
     // 缺 5 个状态槽位（doctor 的 fresh-clone WARN 形状）。
@@ -232,8 +249,20 @@ test("0111: validateWaoDir 分离目录——各边缺槽位/多余文件分开�
     assert.ok(!half.ok);
     assert.deepEqual(half.missing, ["project.md", "pipeline", "handoff", "runs", "migration"]);
     assert.deepEqual(half.unexpected, []);
-    // 状态目录出现多余文件 → unexpected 上报。
+    assert.equal(half.decisionsPresent, true);
+    // 第 209 批：决定目录里没有 decisions/（决定档不在仓库），状态目录齐全 →
+    // missing 里不出现 decisions，只报 decisionsPresent=false。
+    await rm(join(decisionsDir, "decisions"), { recursive: true, force: true });
     await mkdir(stateDir, { recursive: true });
+    for (const slot of ["project.md", "pipeline", "handoff", "runs", "migration"]) {
+      if (slot === "project.md") await writeFile(join(stateDir, slot), "", "utf8");
+      else await mkdir(join(stateDir, slot), { recursive: true });
+    }
+    const noDecisions = validateWaoDir(decisionsDir, stateDir);
+    assert.equal(noDecisions.ok, true, "缺 decisions/ 不是缺槽位");
+    assert.deepEqual(noDecisions.missing, []);
+    assert.equal(noDecisions.decisionsPresent, false);
+    // 状态目录出现多余文件 → unexpected 上报。
     await writeFile(join(stateDir, "rogue.md"), "x");
     const dirty = validateWaoDir(decisionsDir, stateDir);
     assert.deepEqual(dirty.unexpected, ["rogue.md"]);

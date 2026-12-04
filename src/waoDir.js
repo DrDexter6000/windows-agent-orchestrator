@@ -7,7 +7,8 @@
  * agent 不直接建文件，通过 wao 命令读写，本模块提供底层目录操作。
  *
  * 布局的三条保证：
- *   1. 顶层槽位封闭：6 必需 + 可选 inbox/state（validateWaoDir 负向断言多余文件）
+ *   1. 顶层槽位封闭：6 个 init 槽位 + 可选 inbox/state（validateWaoDir
+ *      负向断言多余文件）；decisions/ 可以不在仓库里，缺席不算缺槽位（第 209 批）
  *   2. map.md 只放索引（waoDecisions 的写入命令保证）
  *   3. 除 decisions/ 外都在 .gitignore 里（过程性，不进版本控制）
  *
@@ -31,6 +32,12 @@ export const WAO_TOP_LEVEL_SLOTS = ["project.md", "decisions", "pipeline", "hand
 // （init 后仍只有上面 6 个槽位），validateWaoDir 对它们放行但不要求存在
 // （missing 只查必需槽位）。
 export const WAO_OPTIONAL_TOP_LEVEL_SLOTS = ["inbox", "state"];
+
+// 布局校验的必需槽位 = 6 槽位去掉 decisions：第 209 批起决定档可以不在仓库里
+// （项目可以只把运行时状态放这里，决定档放维护者私有仓库）。缺席不是缺槽位、
+// 不是错误；doctor 另给一条说明行。`wao init` 仍按 WAO_TOP_LEVEL_SLOTS 建它
+// （宿主项目可以有决定档）。
+const VALIDATED_REQUIRED_SLOTS = WAO_TOP_LEVEL_SLOTS.filter((slot) => slot !== "decisions");
 
 // decisions/pipeline/handoff 有 map.md（索引），project.md 是单文件，runs 无 map。
 const SLOTS_WITH_MAP = ["decisions", "pipeline", "handoff"];
@@ -136,37 +143,42 @@ function scanSlots(dir, required) {
  * 两者相同（主检出/显式 --state-dir）→ 单目录全槽位校验，与拆分前逐字节同义；
  * 两者不同（链接工作树重定向）→ decisions/ 在决定目录查，其余必需槽位在
  * 状态目录查，missing/unexpected 合并上报。
+ *
+ * 第 209 批：decisions/ 不是必需槽位——项目可以选择不把决定档放进仓库。
+ * 缺席不进 missing、不算失败，结果里的 decisionsPresent 供 doctor 给说明行。
  * @param {string} decisionsDir 决定目录（getWaoDir 的结果）
  * @param {string} stateDir 状态目录（getWaoStateDir 的结果）
- * @returns {{ok: boolean, initialized: boolean, missing: string[], unexpected: string[]}}
- *   - 未 init：{ok:false, initialized:false}
+ * @returns {{ok: boolean, initialized: boolean, missing: string[], unexpected: string[], decisionsPresent: boolean}}
+ *   - 未 init：{ok:false, initialized:false, decisionsPresent:false}
  *   - init 但结构坏：{ok:false, initialized:true, missing/unexpected 非空}
  *   - 合法：{ok:true, initialized:true, missing/unexpected 空}
  */
 export function validateWaoDir(decisionsDir, stateDir) {
   if (decisionsDir === stateDir) {
     if (!existsSync(decisionsDir)) {
-      return { ok: false, initialized: false, missing: [], unexpected: [] };
+      return { ok: false, initialized: false, missing: [], unexpected: [], decisionsPresent: false };
     }
-    const { missing, unexpected } = scanSlots(decisionsDir, WAO_TOP_LEVEL_SLOTS);
+    const { missing, unexpected } = scanSlots(decisionsDir, VALIDATED_REQUIRED_SLOTS);
+    const decisionsPresent = existsSync(join(decisionsDir, "decisions"));
     const ok = missing.length === 0 && unexpected.length === 0;
-    return { ok, initialized: true, missing, unexpected };
+    return { ok, initialized: true, missing, unexpected, decisionsPresent };
   }
   const decisionsExists = existsSync(decisionsDir);
   const stateExists = existsSync(stateDir);
   if (!decisionsExists && !stateExists) {
-    return { ok: false, initialized: false, missing: [], unexpected: [] };
+    return { ok: false, initialized: false, missing: [], unexpected: [], decisionsPresent: false };
   }
   const decisions = decisionsExists
-    ? scanSlots(decisionsDir, ["decisions"])
-    : { missing: ["decisions"], unexpected: [] };
+    ? scanSlots(decisionsDir, [])
+    : { missing: [], unexpected: [] };
   const state = stateExists
     ? scanSlots(stateDir, STATE_SLOTS)
     : { missing: [...STATE_SLOTS], unexpected: [] };
+  const decisionsPresent = existsSync(join(decisionsDir, "decisions"));
   const missing = [...decisions.missing, ...state.missing];
   const unexpected = [...decisions.unexpected, ...state.unexpected];
   const ok = missing.length === 0 && unexpected.length === 0;
-  return { ok, initialized: true, missing, unexpected };
+  return { ok, initialized: true, missing, unexpected, decisionsPresent };
 }
 
 const PROJECT_TEMPLATE = `# Project

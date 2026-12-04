@@ -70,7 +70,7 @@ Commands:
   feedback close <id> --note <text> [--inbox-dir DIR] [--format json]   # 标为已处理并写明怎么处理（不改写已有处理说明）
   worktree list [--cwd DIR]
   worktree remove <path>   # 只删 git 登记在册、没上锁的链接工作树；删后目录仍在就报错退出
-  worktree reclaim [--cwd DIR] [--include <runId>]... --out <plan.json> [--run-dir DIR]   # 只读普查分类写清退计划，打印计划 sha256（--apply 须带同一值）
+  worktree reclaim [--cwd DIR] [--include <runId>]... [--ref-root <dir>]... --out <plan.json> [--run-dir DIR]   # 只读普查分类写清退计划，打印计划 sha256（--apply 须带同一值）；--ref-root 把该目录的 .md 也纳入短 SHA 引用面（记进计划）
   worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]   # 执行已批准计划：分支先全量进 bundle，复核后摘树删分支，记录落 runs-archive/
 
 MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code, codex, zcode, kimi-code, opencode, claude-desktop, dsh):

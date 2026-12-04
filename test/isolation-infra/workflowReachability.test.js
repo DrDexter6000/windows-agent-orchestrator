@@ -4,7 +4,7 @@
 // scripts/map-lib.mjs（npm run map 的同一实现；边语义与移植来源见该文件头注）。
 //
 // 硬层（本文件）：真实仓库里除约定文件（LICENSE、.gitignore 等，工具链按惯例名字
-// 加载）外，每个跟踪文件都要从入口经强边 + 中边可达：只经弱边（文档只提到它的
+// 加载）外，每个会进仓库的文件都要从入口经强边 + 中边可达：只经弱边（文档只提到它的
 // 目录，不算加载）与完全不可达都判红并列出路径。只经中边可达不判红，只在
 // npm run map 报告里列出。
 //
@@ -111,15 +111,20 @@ test("变异自检：注入集删掉一条引用后，硬层必须判红", () =>
   assert.ok(violations.includes("src/plugs/alpha-plugin.js"), "变异应连带暴露只经 codedir 可达的插件");
 });
 
-test("硬层守卫：真实仓库里除约定文件外每个跟踪文件都从入口经强边+中边可达", (t) => {
+test("硬层守卫：真实仓库里除约定文件外每个会进仓库的文件都从入口经强边+中边可达", (t) => {
   // 只有不在 git 检出里（例如解开的发布包）才跳过；git 本身出错时让测试失败，不当跳过。
   if (!existsSync(join(ROOT, ".git"))) {
     t.skip("not a git checkout");
     return;
   }
-  const files = execFileSync("git", ["-c", "core.quotepath=off", "ls-files"], {
-    cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28,
-  }).split("\n").filter(Boolean)
+  // 文件集 = 已跟踪 + 未跟踪且未忽略（与 controlBytes/desensitization 的"会进仓库的
+  // 文件"同一口径）：交付里的新文件在提交前还是未跟踪，必须同样可达；只列缓存会把
+  // 新入口判成不存在、把只被它引用的旧文件判成孤儿。
+  const files = execFileSync(
+    "git",
+    ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 },
+  ).split("\0").filter(Boolean)
     // 工作树里已删、尚未提交的文件（本批删除了模板守卫测试）：可达性看**现存**文件，
     // 否则"删除文件"这条交付会以孤儿身份误红。
     .filter((f) => existsSync(join(ROOT, f)));

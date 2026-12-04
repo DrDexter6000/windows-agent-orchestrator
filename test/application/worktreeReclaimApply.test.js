@@ -77,6 +77,26 @@ test("绑定：仓库身份不符 → 整体拒绝，零删除", async () => {
   assert.ok(git(["branch", "--list", "wao/run_ident"], s.repo).length > 0);
 });
 
+test("绑定：计划带 --ref-root 清单（第 209 批）→ apply 按计划 sha 接受，ref-root 只影响计划期引用面", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_rref");
+  s.accepted("run_rref", wt);
+  // 额外引用面：目录存在、里面没有引用任何提交。
+  const refRoot = join(s.base, "private-records");
+  mkdirSync(refRoot, { recursive: true });
+  writeFileSync(join(refRoot, "notes.md"), "无关记录\n", "utf8");
+  const outPath = join(s.base, "plan.json");
+  const { plan, planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow, refRoots: [refRoot],
+  });
+  assert.deepEqual(plan.refRoots, [refRoot], "计划里记下 ref-root 清单");
+  const result = await applyWorktreeReclaim({
+    planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+  });
+  assert.equal(result.refused, undefined, `带 refRoots 字段的计划不应被 plan_unreadable 拒绝：${result.refused}`);
+  assert.equal(outcomeOf(result, "remove_tree", "run_rref").outcome, "removed", "计划内容照常执行");
+});
+
 test("绑定：保全目录落在删除目标内 → 整体拒绝，零删除", async () => {
   const s = await scenario();
   const wt = s.wt("run_pv");

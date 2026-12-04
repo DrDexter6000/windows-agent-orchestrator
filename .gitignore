@@ -25,12 +25,15 @@ researcher_test.txt
 
 # reliability 套件临时文件（sentinel 文件、bad-agents 配置）
 scripts/reliability-tmp/
-# .wao/ 下除 decisions/（ADR 冻结决策，随代码版本化）外，其余运行时状态不入库。
+# .wao/ 下除 decisions/ 外，其余运行时状态不入库。
 # TD-91：STAGE/DECL 运行时声明已挪到 pipeline/（gitignore），不再混进 decisions/。
 # 注意 git 目录忽略陷阱：直接写 .wao/ + !.wao/decisions/ 无效（git 不进入被忽略目录遍历）。
 # 正确写法：先 unignore .wao/ 本身让 git 进入，再 .wao/* 忽略全部，最后 !.wao/decisions/ 例外。
 .wao/*
 !.wao/decisions/
+# 第 209 批：决定档移出公开仓库（维护者私有记录，不在本仓库）——本机不在检出里放决定档，
+# 再加一条忽略防误提交。宿主项目仍可用 `wao init` 建自己的 .wao/decisions/（规则在 waoDir.js）。
+.wao/decisions/
 
 # 本地开发 scratch 区（取证脚本、TDD-list 草稿、孤儿计划簇等不入库）
 .dev/

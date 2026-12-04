@@ -2600,7 +2600,7 @@ export class RunManager {
         + `(sessionOutlivesProcess=true). Without an owner driving waitForCompletion, this run would bypass `
         + `the token-budget gate, event polling, and cleanup abort — the exact path of the 2026-06-18 quota-drain `
         + `incident (7.4h runaway session). Either call waitForCompletion, or use the detached background runner `
-        + `(\`run --background\`) which owns the lifecycle. See docs/incidents/2026-06-18-glm-quota-drain.md + TD-39.`
+        + `(\`run --background\`) which owns the lifecycle. See the 2026-06-18 quota-drain incident record + TD-39.`
       );
     }
 

@@ -1,7 +1,7 @@
 # Changelog 2026-11-03 — v0.8.1 发版快照（v0.8.0 → v0.8.1）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-11-03。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`，0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md` 部分取代；发版动作：`docs/milestone-discipline.md` §9。
+> 冻结日期：2026-11-03。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录），0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md`（维护者私有记录）部分取代；发版动作：`docs/milestone-discipline.md` §9。
 > 范围：tag `v0.8.0` → tag `v0.8.1`：TD-332、b70 批（Lead 使用反馈）、决定 0109。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。发版门槛证据在打标后追加于文末（§9 第 6 步）。
 
 ## 主题分组（按用户可感知的能力）

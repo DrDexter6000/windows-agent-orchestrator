@@ -842,13 +842,15 @@ export async function waoDoctorCommand(args, config) {
   // 都是 run wao init 之前的预期状态，不应与 401/key 缺/CLI 缺同列让 exit=1。
   // 决定 0111：decisions/ 查决定目录（随分支提交），其余槽位查状态目录（链接
   // 工作树里=主工作树）；显式 --state-dir 给了就两者同目录（不重定向）。
+  // 第 209 批：decisions/ 不是必需槽位——项目可以不把决定档放进仓库；缺席给
+  // wao_decisions 说明行（info），不计入缺槽位/warn/FAIL。
   const waoDecisionsDir = getWaoDir(cwd, options.stateDir ?? config.stateDir);
   const waoStateDir = getWaoStateDir(cwd, { explicit: options.stateDir, configured: config.stateDir });
   const waoCheck = validateWaoDir(waoDecisionsDir, waoStateDir);
   if (waoCheck.ok) {
     pushCheck(checks, { name: "wao_init", pass: true, detail: ".wao/ 已初始化" });
   } else if (waoCheck.initialized && waoCheck.unexpected.length === 0 && waoCheck.missing.length > 0) {
-    // fresh clone 实际命中态：.wao/ 只含 git 跟踪的 decisions/（缺其余槽位且无多余）。
+    // fresh clone 实际命中态：.wao/ 只含 git 跟踪的槽位（缺其余槽位且无多余）。
     pushCheck(checks, {
       name: "wao_init",
       pass: true,
@@ -876,6 +878,18 @@ export async function waoDoctorCommand(args, config) {
       level: "warn",
       detail: `.wao/ 未初始化——preflight 的正常初态，不计入 FAIL；如需项目记录：run: npm run cli -- wao init --cwd ${cwd}`,
       fix: `npm run cli -- wao init --cwd ${cwd}`,
+    });
+  }
+  // 第 209 批：决定档可以不在本仓库（项目可以选择不把决定档放进仓库）——
+  // decisions/ 缺席不是错误、不算缺槽位；给一条说明行，指出怎么指到别处。
+  if (waoCheck.initialized && waoCheck.decisionsPresent === false) {
+    pushCheck(checks, {
+      name: "wao_decisions",
+      pass: true,
+      level: "info",
+      detail: `决定档不在本仓库（${waoDecisionsDir} 下没有 decisions/）——项目可以不把决定档放进仓库；`
+        + `要用时把 \`wao decision add|list|show --state-dir <dir>\` 指向存放决定档的目录`,
+      fix: "决定档放在别处：wao decision … --state-dir <dir> 指向那个目录（缺省 .wao）",
     });
   }
   // 决定 0111：cwd 是链接工作树、且改动前的 .wao/ 落点（决定目录）里有

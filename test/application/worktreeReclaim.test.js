@@ -16,7 +16,7 @@ import { execFileSync, spawn } from "node:child_process";
 
 import {
   planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
-  GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE,
+  GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE, REF_ROOT_MAX_FILE_BYTES,
 } from "../../src/application/worktreeReclaim.js";
 import { indexInventoryUnreliable } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
@@ -1578,6 +1578,61 @@ test("CLI：--include=<id> 等号写法生效（不再静默忽略）", async ()
   assert.ok(branch.notes.includes("--include 点名"));
 });
 
+test("CLI：--ref-root=<dir> 与重复给出进计划；不存在的目录 / 与 --apply 同给都 fail-fast", async () => {
+  const s = await scenario();
+  seedLibraryDummy(s);
+  const refA = join(s.base, "cli-ref-a");
+  const refB = join(s.base, "cli-ref-b");
+  mkdirSync(refA, { recursive: true });
+  mkdirSync(refB, { recursive: true });
+  writeFileSync(join(refA, "a.md"), "无引用\n", "utf8");
+  const outPath = join(s.base, "plan-refroot.json");
+  await worktreeCommand([
+    "reclaim", "--cwd", s.repo, "--out", outPath,
+    "--ref-root", refA, `--ref-root=${refB}`, "--run-dir", s.runDir,
+  ], {});
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  assert.deepEqual(plan.refRoots, [resolve(refA), resolve(refB)],
+    "两种写法都收；plan 里记绝对路径（去重排序）");
+  // 拼错目录：显式给的名字必须存在，不能被扫描器当 ENOENT 吞掉。
+  await assert.rejects(
+    () => worktreeCommand([
+      "reclaim", "--cwd", s.repo, "--out", join(s.base, "plan-bad.json"),
+      "--ref-root", join(s.base, "no-such-ref-root"), "--run-dir", s.runDir,
+    ], {}),
+    /不是存在的目录/,
+  );
+  // apply 只认计划（ref-root 清单已被计划 sha 绑定）：重给是错用，不静默忽略。
+  await assert.rejects(
+    () => worktreeCommand([
+      "reclaim", "--apply", outPath, "--expect-sha256", "0".repeat(64),
+      "--run-dir", s.runDir, "--ref-root", refA,
+    ], {}),
+    /不接受 --ref-root/,
+  );
+});
+
+// 第 209 批 sol 会审必改：缺值/空值不能丢旗标（丢 = 少扫一个引用面），也不能把
+// 空值 resolve 成当前目录（等于把无关目录当引用面）。
+test("CLI：--ref-root 缺值 / 空值 / 纯空白当场拒绝（不丢旗标、不扫当前目录）", async () => {
+  const s = await scenario();
+  seedLibraryDummy(s);
+  const base = ["reclaim", "--cwd", s.repo, "--run-dir", s.runDir];
+  const cases = [
+    ["行尾缺值", (out) => [...base, "--out", out, "--ref-root"], /--ref-root 缺值/],
+    ["后面紧跟旗标", (out) => [...base, "--out", out, "--ref-root", "--cwd", s.repo], /--ref-root 缺值/],
+    ["等号空值", (out) => [...base, "--out", out, "--ref-root="], /--ref-root 的值为空/],
+    ["等号纯空白", (out) => [...base, "--out", out, "--ref-root=   "], /--ref-root 的值为空/],
+    ["空参数值", (out) => [...base, "--out", out, "--ref-root", ""], /--ref-root 的值为空/],
+    ["空白参数值", (out) => [...base, "--out", out, "--ref-root", "   "], /--ref-root 的值为空/],
+  ];
+  for (const [i, [label, argsOf, re]] of cases.entries()) {
+    const out = join(s.base, `plan-refroot-bad-${i}.json`);
+    await assert.rejects(() => worktreeCommand(argsOf(out), {}), re, `${label} 必须当场拒绝`);
+    assert.ok(!existsSync(out), `${label}：拒绝即不出计划（不静默扫当前目录）`);
+  }
+});
+
 test("分类：引用文本读不出（注入缝，无独占锁）→ 已并入分支照常回收；未并入分支 undeterminable/reference_scan_failed", async () => {
   const s = await scenario();
   // 已并入分支（tip = main 提交，只读评审形态）：引用检查对它不生效，扫描失败
@@ -1610,6 +1665,166 @@ test("分类：引用文本读不出（注入缝，无独占锁）→ 已并入�
   assert.equal(item.reason, "reference_scan_failed");
   assert.equal(item.action, "keep");
   assert.equal(itemsOf(plan, "run_rf").filter((i) => i.action === "remove_tree").length, 0);
+});
+
+// 第 209 批：决定档不再放公开仓库——被清退仓库里没有 .wao/decisions/ 是正常形态，
+// 引用面照常工作（不能因此把未并入分支判成 reference_scan_failed）。
+test("分类：没有 .wao/decisions/ 时引用扫描照常（不是'引用面读不出'）", async () => {
+  const s = await scenario();
+  seedLibraryDummy(s);
+  const wt = s.wt("run_nod");
+  commitIn(wt, "feature.txt", "x\n");
+  s.seed("run_nod", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_nod", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  assert.ok(!existsSync(join(s.repo, ".wao", "decisions")), "夹具前提：仓库里没有 .wao/decisions/");
+  const { plan } = await s.plan();
+  const item = oneItem(plan, "run_nod");
+  assert.equal(item.category, "reclaim", "缺 .wao/decisions/ 不算引用面读不出，照常回收");
+  assert.notEqual(item.reason, "reference_scan_failed");
+});
+
+// 第 209 批（`--ref-root <dir>`，可重复）：目录下的 .md 文件也纳入 7 位短 SHA
+// 收集——决定档等记录搬到维护者私有仓库后，被引用的未合并分支仍要保护。
+test("分类：--ref-root 目录下的 .md 引用短 SHA → include_required/referenced_short_sha；不给则照旧回收", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_rr");
+  const sha = commitIn(wt, "feature.txt", "x\n");
+  s.seed("run_rr", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_rr", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  // 引用写在仓库外（维护者私有记录目录的形态）的一个 .md 里。
+  const refRoot = join(s.base, "private-records");
+  mkdirSync(join(refRoot, "decisions"), { recursive: true });
+  writeFileSync(join(refRoot, "decisions", "0100-branch.md"), `钉住 ${sha.slice(0, 7)} 不变。\n`, "utf8");
+  // 非 .md 文件不纳入引用面（--ref-root 只收 .md）。
+  writeFileSync(join(refRoot, "notes.txt"), `钉住 ${sha.slice(0, 7)}。\n`, "utf8");
+
+  const without = await s.plan();
+  assert.equal(oneItem(without.plan, "run_rr").category, "reclaim", "不给 --ref-root 时照旧（只扫 docs/、.wao/decisions/、README）");
+  assert.deepEqual(without.plan.refRoots, [], "计划记下空清单");
+
+  const withRoot = await s.plan({ refRoots: [refRoot] });
+  const item = oneItem(withRoot.plan, "run_rr");
+  assert.equal(item.category, "include_required");
+  assert.equal(item.reason, "referenced_short_sha");
+  assert.deepEqual(withRoot.plan.refRoots, [resolve(refRoot)], "计划记下 ref-root（绝对路径）");
+  assert.notEqual(withRoot.planSha256, without.planSha256, "ref-root 清单进计划体，计划 sha 因而不同");
+
+  // 只给 .txt 所在的目录（没有 .md）：不构成引用证据。
+  const txtOnly = join(s.base, "txt-only");
+  mkdirSync(txtOnly, { recursive: true });
+  writeFileSync(join(txtOnly, "notes.txt"), `钉住 ${sha.slice(0, 7)}。\n`, "utf8");
+  const txtPlan = await s.plan({ refRoots: [txtOnly] });
+  assert.equal(oneItem(txtPlan.plan, "run_rr").category, "reclaim", "--ref-root 只收 .md");
+});
+
+test("分类：--ref-root 重复给出时清单去重排序；读不出的 .md 归 reference_scan_failed", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_rr2");
+  commitIn(wt, "feature.txt", "x\n");
+  s.seed("run_rr2", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_rr2", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  const a = join(s.base, "ref-a");
+  const b = join(s.base, "ref-b");
+  mkdirSync(a, { recursive: true });
+  mkdirSync(b, { recursive: true });
+  writeFileSync(join(a, "a.md"), "无引用\n", "utf8");
+  writeFileSync(join(b, "b.md"), "无引用\n", "utf8");
+  const { plan } = await s.plan({ refRoots: [b, a, b] });
+  assert.deepEqual(plan.refRoots, [resolve(a), resolve(b)], "去重后按路径排序");
+  // 额外的 .md 读不出 → failed（不能断言"未被引用"），未并入分支归无法判定。
+  const io = {
+    lstatSync,
+    readdirSync,
+    readFileSync: (p, enc) => {
+      if (p === join(b, "b.md")) {
+        const err = new Error("injected read failure");
+        err.code = "EBUSY";
+        throw err;
+      }
+      return readFileSync(p, enc);
+    },
+  };
+  const failed = await s.plan({ refRoots: [b], referenceScanIo: io });
+  const item = oneItem(failed.plan, "run_rr2");
+  assert.equal(item.category, "undeterminable");
+  assert.equal(item.reason, "reference_scan_failed");
+});
+
+// 第 209 批 sol 会审必改：ref-root 只要扫不全就不能静默少扫——ENOENT（扫描途中
+// 目录/文件消失）与其它读错误同一路径，未合并分支按"无法断言"保留。
+test("分类：ref-root 扫描途中目录/文件消失（ENOENT）→ undeterminable/reference_scan_failed，未合并分支保留", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_rr3");
+  commitIn(wt, "feature.txt", "x\n");
+  s.seed("run_rr3", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_rr3", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  const refRoot = join(s.base, "ref-gone");
+  mkdirSync(refRoot, { recursive: true });
+  writeFileSync(join(refRoot, "ref.md"), "无引用\n", "utf8");
+  const enoent = (message) => {
+    const err = new Error(message);
+    err.code = "ENOENT";
+    return err;
+  };
+  const ioDirGone = {
+    lstatSync,
+    readFileSync,
+    readdirSync: (p, opts) => {
+      if (p === refRoot) throw enoent("injected: ref-root disappeared mid-scan");
+      return readdirSync(p, opts);
+    },
+  };
+  const ioFileGone = {
+    lstatSync,
+    readdirSync,
+    readFileSync: (p, enc) => {
+      if (p === join(refRoot, "ref.md")) throw enoent("injected: file disappeared mid-scan");
+      return readFileSync(p, enc);
+    },
+  };
+  for (const [label, io] of [["目录消失", ioDirGone], ["文件消失", ioFileGone]]) {
+    const { plan } = await s.plan({ refRoots: [refRoot], referenceScanIo: io });
+    const item = oneItem(plan, "run_rr3");
+    assert.equal(item.category, "undeterminable", `${label}：ref-root 扫不全必须按无法判定处理`);
+    assert.equal(item.reason, "reference_scan_failed", `${label}：与权限错误同一保留理由`);
+    assert.equal(item.action, "keep", `${label}：未合并分支必须保留`);
+    assert.equal(itemsOf(plan, "run_rr3").filter((i) => i.action === "remove_tree").length, 0);
+  }
+});
+
+// 第 209 批 sol 会审必改：ref-root 不设总量上限（逐文件读、逐文件抽短 SHA）；
+// 单文件超上限按"无法断言"处理，不静默跳过。
+test("分类：ref-root 单文件超上限 → 无法断言（不静默跳过）；总量 >2 MiB 但每文件小 → 正常扫完并保护", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_rr4");
+  const sha = commitIn(wt, "feature.txt", "x\n");
+  s.seed("run_rr4", decidedRunEvents({
+    repo: s.repo, wt, branch: "wao/run_rr4", baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  // 单文件超上限：8 MiB + 1 字节。按无法断言处理（保留分支），不是跳过。
+  const hugeRoot = join(s.base, "ref-huge");
+  mkdirSync(hugeRoot, { recursive: true });
+  writeFileSync(join(hugeRoot, "huge.md"), Buffer.alloc(REF_ROOT_MAX_FILE_BYTES + 1, 0x78));
+  const huge = await s.plan({ refRoots: [hugeRoot] });
+  const hugeItem = oneItem(huge.plan, "run_rr4");
+  assert.equal(hugeItem.category, "undeterminable", "超单文件上限不能静默跳过");
+  assert.equal(hugeItem.reason, "reference_scan_failed");
+
+  // 总量 >2 MiB（三个各约 1.1 MB 的 .md）但每个文件都远小于单文件上限：正常扫完。
+  const manyRoot = join(s.base, "ref-many");
+  mkdirSync(manyRoot, { recursive: true });
+  const oneMiB = 1_100_000;
+  writeFileSync(join(manyRoot, "a.md"), `${"x".repeat(oneMiB - 40)}\n无引用\n`, "utf8");
+  writeFileSync(join(manyRoot, "b.md"), `${"y".repeat(oneMiB)}\n无引用\n`, "utf8");
+  writeFileSync(join(manyRoot, "c.md"), `${"z".repeat(oneMiB - 40)}\n钉住 ${sha.slice(0, 7)}\n`, "utf8");
+  const many = await s.plan({ refRoots: [manyRoot] });
+  const manyItem = oneItem(many.plan, "run_rr4");
+  assert.equal(manyItem.category, "include_required", "总量超过 2 MiB 不影响逐文件扫描");
+  assert.equal(manyItem.reason, "referenced_short_sha", "被引用的未合并分支要保护");
 });
 
 test("分类（第 120 批续修第 7 轮 R1）：归档枚举 skipped（归档里的符号链接）→ 枚举不完整，整份计划不出删除项", async () => {

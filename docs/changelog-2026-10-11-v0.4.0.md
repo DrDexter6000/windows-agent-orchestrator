@@ -1,7 +1,7 @@
 # Changelog 2026-10-11 — v0.4.0 发版快照（v0.2.0 → v0.4.0，含 v0.3.x 段指针）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-10-11。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`。
+> 冻结日期：2026-10-11。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录）。
 > 范围：tag `v0.2.0` → tag `v0.4.0`（d564d78）。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。
 >
 > **欠账承认（0038 纪律未落实段）**：0038 规定每次 MINOR/MAJOR 发版配一份 changelog 快照。v0.3.0（2026-10-05）与 v0.3.1（2026-10-07）未配（v0.3.1 属 PATCH，不在 0038 强制范围；v0.3.0 属欠账）。本文件**不事后补造**该段的门禁证据——v0.3.x 只给范围指针，其发版事实以 tag 与决定档为权威。自本快照起，README 版本徽章与 What's new 节版本由 `docs-consistency` 守卫钉到 package.json 单一来源（防再次漂移）。

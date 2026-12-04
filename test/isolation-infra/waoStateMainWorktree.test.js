@@ -359,6 +359,49 @@ test("0111 CLI: doctor 提示工作树里留下的本地状态（info，不判�
   }
 });
 
+test("209: doctor 对缺席的 decisions/ 给说明行（info，不算缺槽位/不判失败）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-209d-"));
+  try {
+    // 空注册表：没有 worker 需要的 CLI/key 检查会 WARN，verdict 可确定断言。
+    writeFileSync(join(root, "agents.json"), JSON.stringify({ agents: {} }), "utf8");
+    // 齐全的 .wao/，只是没有 decisions/（决定档放在了私有仓库）。
+    mkdirSync(join(root, ".wao"), { recursive: true });
+    writeFileSync(join(root, ".wao", "project.md"), "", "utf8");
+    for (const slot of ["pipeline", "handoff", "runs", "migration"]) {
+      mkdirSync(join(root, ".wao", slot), { recursive: true });
+    }
+    const lines = [];
+    const orig = console.log;
+    const savedExit = process.exitCode;
+    console.log = (...a) => lines.push(a.map(String).join(" "));
+    try {
+      await waoDoctorCommand(["--format", "json", "--cwd", root], {
+        ...CONFIG(root),
+        userEnvReader: async () => undefined,
+        scopedEnvReader: async () => ({ status: "absent" }),
+      });
+    } finally {
+      console.log = orig;
+      process.exitCode = savedExit;
+    }
+    const jsonLine = lines.find((l) => l.trimStart().startsWith("{"));
+    assert.ok(jsonLine, "doctor json 输出在场");
+    const parsed = JSON.parse(jsonLine);
+    const waoInit = parsed.checks.find((c) => c.name === "wao_init");
+    assert.equal(waoInit.status, "ok", "缺 decisions/ 不是缺槽位（wao_init 仍 OK）");
+    assert.ok(!/decisions/.test(waoInit.detail), "wao_init 的缺槽位清单不列 decisions");
+    const info = parsed.checks.find((c) => c.name === "wao_decisions");
+    assert.ok(info, "缺 decisions/ 给一条说明行");
+    assert.equal(info.status, "info", "说明行是 info，不计 DEGRADED/FAIL");
+    assert.equal(info.pass, true);
+    assert.match(info.detail, /决定档不在本仓库/);
+    assert.match(info.detail, /--state-dir/, "说明怎么把决定档指向别处");
+    assert.equal(parsed.verdict, "HEALTHY（advisory，非门禁）", "info 不影响 verdict");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("0111 CLI: runs dashboard 在链接工作树里读主工作树的 pipeline 进度", async () => {
   const root = mkdtempSync(join(tmpdir(), "wao-0111p-"));
   try {

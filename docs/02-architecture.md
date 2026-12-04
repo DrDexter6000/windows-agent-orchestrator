@@ -1,8 +1,8 @@
 # 技术架构 Spec
 
 > 状态：契约层。本文档定义 WAO 当前的**接口契约、数据模型、状态机、模块边界**，不含具体算法实现，随代码同步维护。
-> **实现进度**见 `docs/roadmap.md`，**技术债**见 `docs/tech-debt.md`。
-> 上游：`docs/01-prd.md`（需求）；决策记录见 `.wao/decisions/`。
+> **实现进度**见 `docs/roadmap.md`，**技术债**在维护者私有台账（不在公开仓库）。
+> 上游：`docs/01-prd.md`（需求）；决策记录是维护者私有记录，不在公开仓库。
 >
 > **权威边界**：见 `docs/01-prd.md` §0（为什么见决定 0018）。
 > 等待类调用（MCP `run_await_result` / CLI `runs wait`）是 liveness observation，supervision 属于 Lead。certification/readiness 默认是 advisory evidence（MCP 边界可选打开认证清单门禁，见 `docs/certification-runbook.md`）。

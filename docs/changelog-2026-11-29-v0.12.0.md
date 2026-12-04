@@ -1,7 +1,7 @@
 # Changelog 2026-11-29 — v0.12.0 发版快照（v0.11.0 → v0.12.0）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-11-29。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`，0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md` 部分取代；发版动作：`docs/milestone-discipline.md` §9。
+> 冻结日期：2026-11-29。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录），0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md`（维护者私有记录）部分取代；发版动作：`docs/milestone-discipline.md` §9。
 > 范围：tag `v0.11.0` → tag `v0.12.0`：第 140–161 批，决定 0131–0137（另有 0021、0042、0044、0064、0081、0082、0085、0087、0090、0097、0108、0112、0113、0124、0133、0135、0136 的修订或补记）。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。发版门槛证据在打标后写入下文。
 
 ## 主题分组（按用户可感知的能力）

@@ -140,7 +140,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 ### 2.3 scorecard rules 没生效（PowerShell JSON quoting）
 
 - **症状**：`--scorecard-rules '{"requireEvidence":true}'` 传了，但 `runs scorecard` 返回 "no rules"
-- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立；经过与取证见事故复盘 `docs/incidents/2026-06-26-fresh-agent-e2e-frictionlog.md` N2
+- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立；经过与取证见事故复盘 2026-06-26 fresh-agent E2E（维护者私有记录）N2
 - **修复（PowerShell）**：从文件读，绕开 shell quoting；`--scorecard-rules-file` 与 `--scorecard-rules` 互斥（`src/commands/run.js`）：
   ```powershell
   --scorecard-rules-file rules.json

@@ -1,7 +1,7 @@
 // scripts/map-lib.mjs
 //
 // 原则 4（docs/ssot.md §2 第 4 条"不留孤儿"）共用的引用图扫描器：纯库，导入零
-// 副作用，不碰 fs 与 git——跟踪文件清单与读文件函数由调用方注入（npm run map
+// 副作用，不碰 fs 与 git——会进仓库的文件清单与读文件函数由调用方注入（npm run map
 // 用真实仓库，workflowReachability.test.js 用注入的小文件集做逐类边检查）。
 // 边规则移植自 Lead 2026-10-31 的只读扫描器 ref-graph-reference.mjs（runs-archive
 // 2026-11 dev-worktree-batch67b）；报告用不到的部分（git 提交活跃度、文件字节数、
@@ -13,8 +13,7 @@
 //   path     强：正文含完整仓库相对路径（正斜杠或反斜杠形态）。
 //   link     强：markdown 链接或引号形态的相对路径（(rel)、(rel#、./rel 等）。
 //   import   强：js/mjs/cjs 里 from/import()/require() 的相对说明符（解析后可补 .js）。
-//   decision 强：决定编号（决定/决策/decision(s)/ADR + 四位数，支持顿号/逗号列表；
-//               map.md 另认行首 "NNNN |" 行）。
+//   decision 强：决定编号（决定/决策/decision(s)/ADR + 四位数，支持顿号/逗号列表）。
 //   manifest 强：test/manifest.json 里带引号的 test/ 相对 *.js 路径。
 //   codedir  中：代码在字符串字面量里按目录加载（引号全路径、join 段、相对目录串）。
 //   name     中：长度 ≥10 且全仓唯一的裸文件名被正文提及（新增同名文件会让这条边
@@ -99,9 +98,6 @@ export function buildWorkflowGraph({ files: inputFiles, readFile }) {
     }
     for (const m of t.matchAll(/(?:决定|决策|decisions?|ADR)[\s\-#:：]*((?:\d{4})(?:\s*(?:[、,，/]|和|与|及|and)\s*\d{4})*)/gi)) {
       for (const n of m[1].match(/\d{4}/g)) { const d = decisionByNumber.get(n); if (d) add(d, "decision"); }
-    }
-    if (a === ".wao/decisions/map.md") {
-      for (const m of t.matchAll(/^(\d{4})\s*\|/gm)) { const d = decisionByNumber.get(m[1]); if (d) add(d, "decision"); }
     }
     if (a === "test/manifest.json") {
       for (const m of t.matchAll(/"([^"\s]+\.(?:js|mjs|cjs))"/g)) add(posix.join("test", m[1]), "manifest");

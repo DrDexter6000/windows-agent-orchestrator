@@ -1,7 +1,7 @@
 # Changelog 2026-11-02 — v0.8.0 发版快照（v0.7.0 → v0.8.0）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-11-02。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`；发版动作：`docs/milestone-discipline.md` §9。
+> 冻结日期：2026-11-02。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录）；发版动作：`docs/milestone-discipline.md` §9。
 > 范围：tag `v0.7.0` → tag `v0.8.0`：新决定 0102–0108，以及同期的修复与文档整理。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。发版门槛证据在打标后追加于文末（§9 第 6 步）。
 
 ## 主题分组（按用户可感知的能力）
@@ -58,7 +58,7 @@
 
 ## SSOT 核查（§9 第 0 步）
 
-- 机械部分（main c243645 上）：`npm run map` 的"完全不可达""只经弱边可达"两栏为空；"只经中边可达"20 个，逐条过目，都是按目录或按文件名加载、设计如此：`docs/archive/` 的六份 m0–m5 审计稿（docs-consistency 按目录读）、`playbooks/lead/` 的四个 playbook（`playbookCatalog.js`）、`scripts/reliability/dsh-acp/evidence/` 的四份证据、`src/owner-dashboard/` 的两份静态资源、四个测试夹具与 helper。Lead 第一次看报告时截断了输出，记成 8 个；会审 deepseek-flash 实测指出是 20 个，Lead 已逐条补看。横切守卫组 228/228 通过。
+- 机械部分（main c243645 上）：`npm run map` 的"完全不可达""只经弱边可达"两栏为空；"只经中边可达"20 个，逐条过目，都是按目录或按文件名加载、设计如此：`docs/archive/`（维护者私有记录）的六份 m0–m5 审计稿（docs-consistency 按目录读）、`playbooks/lead/` 的四个 playbook（`playbookCatalog.js`）、`scripts/reliability/dsh-acp/evidence/` 的四份证据、`src/owner-dashboard/` 的两份静态资源、四个测试夹具与 helper。Lead 第一次看报告时截断了输出，记成 8 个；会审 deepseek-flash 实测指出是 20 个，Lead 已逐条补看。横切守卫组 228/228 通过。
 - Lead 扫描：按本周期改动过的事实搜索现行文档——退役名（opencode / opencode-serve、provider 块、provider 通道、`apiKeyEnv`、`baseUrl`、`registry check`）与新事实（`skill link`/`unlink`、`registry align`、`npm run map`、`lane_wiring`、`explicit_dispatch_continuable_unsupported`、私有克隆），并核对示例里的 agent id。没有查出漂移：opencode 只剩 MCP 宿主与历史记录里的提法，`providerKey` 只作恒为 null 的身份字段出现。
 - 会审 consult_20261102202642270kk3ydb（sol、deepseek-flash，都判 FIX_FIRST）查出关键词扫不到的问题：
   - `wao worktree remove` 在 git 拒绝时强删目录，私有克隆、主检出和普通目录都会被不经检查删掉；`docs/troubleshooting.md` §4.4 的清理步骤正指向它（deepseek-flash 在临时克隆里复现）。
