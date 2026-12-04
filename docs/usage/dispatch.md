@@ -246,7 +246,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 返回时 transcript 已可读且为 `pending`；关闭 MCP host 后，detached runner 独立驱动 worker 到自然终态（token 闸门、等待窗到期通知、兜底 abort 都生效，到期不杀），写入共享 transcript。Lead 结束回合前按返回的 `nextStep` 挂好等待，`run_status` 只做即时查询。
 
-**派发结果带 `label` 与 `laneRules`（决定 0134）**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是派发那一刻的 Owner 车道规则原文与各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `rules: null` 加原因。
+**派发结果带 `label` 与 `laneRules`（决定 0134）**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `ruleCount: null` 加原因。
 
 ### 复用型专家的路由
 

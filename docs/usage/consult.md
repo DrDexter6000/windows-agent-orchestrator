@@ -112,7 +112,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 名字与车道规则（决定 0134）
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一次车道规则、每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时把它换成带原因的 `rules: null`；这是让回执贴近 8 KiB 目标的唯一降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一行规则指针（条数与全文去向）、此刻各额度池高峰与每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时去掉其中的此刻高峰快照并给原因；这是让回执贴近 8 KiB 目标的唯一降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 
