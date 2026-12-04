@@ -663,7 +663,7 @@ test("record【检查五态】: state 进台账且三态必须带原因（缺原
   assert.throws(() => recordComponentCheck({
     ...base,
     checks: [{ name: "x", pass: true, state: "certified", detail: "d" }],
-  }), /outside the ADR-0032 §8 closed set/);
+  }), /outside the closed set/);
   // legacy 布尔形状照常落账（无 state 字段）。
   const legacy = recordComponentCheck({ ...base, checks: [{ name: "x", pass: true, detail: "d" }] });
   assert.equal(legacy.checks[0].state, undefined);

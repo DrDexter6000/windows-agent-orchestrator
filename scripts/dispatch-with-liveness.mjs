@@ -111,7 +111,7 @@ const KNOWN_VALUE_FLAGS = new Set([
 // 注册表事实不是本 run 进程已退出证据；详见 shouldRedispatch 条件③）。
 const KNOWN_BOOLEAN_FLAGS = new Set(["--allow-process-death-inference"]);
 
-export const USAGE = `dispatch-with-liveness — TD-158 Lead 派发活性工具
+export const USAGE = `dispatch-with-liveness — Lead 派发活性工具
 用法:
   node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs --agent <id> --prompt-file <path> --cwd <dir> [选项] [-- <run 透传 flags>]
 选项:
@@ -125,7 +125,7 @@ export const USAGE = `dispatch-with-liveness — TD-158 Lead 派发活性工具
                               run.stop_verified（复核三轮定谳：类别不是证据）
   --help / -h                本页
 透传: "--" 之后的参数原样转给 \`run\`（如 --model / --reasoning / --isolate / --registry / --run-dir）。
-保留（拒绝出现于透传）: ${RESERVED_PASSTHROUGH_FLAGS.join(" ")}——脚本自有派发形状，或属 TD-148 红线。
+保留（拒绝出现于透传）: ${RESERVED_PASSTHROUGH_FLAGS.join(" ")}——脚本固定用后台派发，这些参数由脚本管理；观察窗用 --liveness-window-ms 控制。
 重派谓词（三条件同时满足）: ① 前一轮已 terminal；② completed_empty/零证据 marker；③ run_stop 证停或进程式无会话残留。`;
 
 // ===== 纯函数区（导出，dry 测试钉住；无 I/O） =====
@@ -204,7 +204,7 @@ export function parseDispatchArgs(argv) {
   for (const f of passthrough) {
     if (RESERVED_PASSTHROUGH_FLAGS.includes(f)) {
       return bad(
-        `${f} is managed by dispatch-with-liveness (fixed dispatch shape / TD-148 red line: dispatch-side wait caps kill workers — supervise via this tool's observation window instead)`,
+        `${f} is managed by dispatch-with-liveness (the script always dispatches in the background and owns these flags; control the observation window with --liveness-window-ms)`,
       );
     }
   }

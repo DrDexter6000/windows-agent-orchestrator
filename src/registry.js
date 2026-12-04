@@ -62,8 +62,8 @@ export function unknownBackendGuidance(backend) {
   return (
     `unknown backend: ${escapeControlChars(backend)} (supported: ${KNOWN_BACKENDS.join("/")}). ` +
     `To use a different model, configure the model/reasoning fields on an existing backend; ` +
-    `to add a new backend (a different CLI/runtime), that is an Owner decision — ` +
-    `see ADR-0028 (previously evaluated candidates, e.g. zcode).`
+    `to add a new backend (a different CLI/runtime), ask the Owner for approval — ` +
+    `the steps are in docs/certification-runbook.md, section "接入新模型 / 新运行时".`
   );
 }
 
@@ -132,7 +132,7 @@ function normalizeModelPolicy(id, agent) {
 
   // --- provider rejection (decision 0106: provider channel retired) ---
   if (agent.provider !== undefined && agent.provider !== null) {
-    throw new Error(`Agent ${id}: provider is no longer supported (decision 0106) — remove the provider block`);
+    throw new Error(`Agent ${id}: provider is no longer supported — remove the provider block`);
   }
 
   // --- model validation ---
@@ -661,10 +661,10 @@ const COMMON_ENTRY_KEYS = Object.freeze({
   cwd: "registry.js normalizeAgent + runManager 派发 cwd 门 + 各 backend 的 spawn/会话工作目录",
   model: "registry.js normalizeModelPolicy + 各 backend validateAgentPolicy + runManager 覆盖",
   reasoning: "registry.js normalizeModelPolicy + 各 backend validateAgentPolicy + runManager 覆盖",
-  provider: "registry.js normalizeModelPolicy（decision 0106：非 null 即拒）",
+  provider: "registry.js normalizeModelPolicy（非 null 即拒）",
   waitTimeout: "application/timeoutPolicy.js（runManager/runDispatch 派发时限）",
   silentTimeout: "runManager.js spawn 等待策略（options > agent > config 链，静默早失败）",
-  tokenBudget: "runManager.js token 预算硬闸门 + commands/registry.js capabilityCrossCheckWarnings（TD-87 交叉提示）",
+  tokenBudget: "runManager.js token 预算硬闸门 + commands/registry.js capabilityCrossCheckWarnings（能力交叉提示）",
   tokenBudgetMultiplier: "runManager.js token 预算硬闸门（百分比，缺省 100）",
   isolation: "runManager.js dispatchRun resolveIsolation（isolate flag > agent.isolation > config default）",
   systemPrompt: "runManager/runDispatch 角色合同源 + application/registryEntryValidate.js 校验加载",

@@ -121,7 +121,7 @@ async function main(argv) {
     const guard = checkNodeVersion(process.version);
     if (!guard.ok) {
       console.error(`WAO 拒绝启动：${guard.reason}`);
-      console.error("（进程隔离依赖 Node v22 的内置 Job Object；详见 docs/02-architecture.md §4.3 + ADR 0013）");
+      console.error("（进程隔离依赖 Node v22 的内置 Job Object；详见 docs/02-architecture.md §4.3）");
       process.exitCode = 1;
       return;
     }

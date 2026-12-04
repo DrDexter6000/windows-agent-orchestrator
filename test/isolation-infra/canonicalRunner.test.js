@@ -2812,7 +2812,7 @@ test("TD-233: workerBannerLine — 命中 WAO_IN_WORKER 给出 0047 预期红说
   assert.ok(line, "命中必须返回横幅行");
   assert.ok(line.startsWith("[canonical]"), "横幅走套件既有 [canonical] stderr 通道");
   assert.ok(line.includes("WAO_IN_WORKER"), "横幅点名检测到的 env");
-  assert.ok(line.includes("0047"), "横幅点名决定 0047（防向下派发门）");
+  assert.ok(line.includes("防向下派发门"), "横幅点名防向下派发门");
   assert.ok(line.includes("预期") && line.includes("非回归"), "横幅必须说明会红属预期非回归");
 });
 

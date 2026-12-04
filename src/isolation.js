@@ -49,7 +49,7 @@ export class IsolationRootLinkError extends Error {
     const why = ISOLATION_ROOT_LINK_REASONS[reason] ?? ISOLATION_ROOT_LINK_REASONS.not_dir;
     super(
       `Refusing to create the isolation root: ${segmentPath} ${why}; `
-      + `the worktree/clone root must be a real directory inside the source checkout (TD-397)`,
+      + `the worktree/clone root must be a real directory inside the source checkout`,
     );
     this.name = "IsolationRootLinkError";
     this.code = ISOLATION_ROOT_LINK_CODE;

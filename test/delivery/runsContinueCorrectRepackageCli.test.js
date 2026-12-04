@@ -617,7 +617,7 @@ test("137a-C14: 0047 嵌套派发门在 CLI 续修入口生效——worker 上�
       ["continue", ...continueArgs(promptFile, repo, ["--format", "json"])], makeConfig(repo), { continueRunFn: svc },
     ));
     assert.ok(r.error, "worker 上下文被拒");
-    assert.match(r.error.message, /^nested dispatch refused \(decision 0047\)/);
+    assert.match(r.error.message, /^nested dispatch refused: a WAO worker must not dispatch work downward/);
     assert.equal(svc.calls.length, 0, "服务从未被调用");
     assert.equal(r.out, "");
   } finally {

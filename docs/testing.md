@@ -1,10 +1,10 @@
 # 运行 WAO 自己的测试
 
-本页是开发 WAO 时"何时跑全量、何时跑定向测试"以及"怎样用真实车道试用分支代码"的唯一权威。失败的判读与处置见 `docs/troubleshooting.md` §8，为什么这样定见决定 0077、0110、0118。
+本页是开发 WAO 时"何时跑全量、何时跑定向测试"以及"怎样用真实车道试用分支代码"的唯一权威。失败的判读与处置见 `docs/troubleshooting.md` §8。
 
 ## 两种跑法
 
-- **全量**：`npm test`。`scripts/canonical-test.mjs` 按 `test/manifest.json` 把全部测试文件分波跑完，再把失败文件单独重跑一次做隔离判定。耗时随机器负载约 15–40 分钟。每个测试文件在 manifest 里恰好归入一个资源组（pure / git / worktree / process / lock / timeout / mcp），运行器按组分波；单跑复核只给首轮失败加上 `stable_fail` / `isolation_pass` / `environment_invalid` 分类，不会把它改判为通过。结果写在 `test-results.json`：每个文件的 `durationMs`（文件内各测试耗时之和，不含模块加载）和复核条目的 `isolationDurationMs` 只作观测，缺失时为 `null`，不影响结论。同一台机器上的全量与交付验证共用一把串行化闸，后到者排队，排队不计入任何预算（见[交付与验收](usage/delivery.md)场景 4b）。全量期间 WAO 会向 Windows 申请保持唤醒（尽力而为；`WAO_KEEP_AWAKE=0` 关闭，行为见 `docs/02-architecture.md` §4.5，决定 0093）。
+- **全量**：`npm test`。`scripts/canonical-test.mjs` 按 `test/manifest.json` 把全部测试文件分波跑完，再把失败文件单独重跑一次做隔离判定。耗时随机器负载约 15–40 分钟。每个测试文件在 manifest 里恰好归入一个资源组（pure / git / worktree / process / lock / timeout / mcp），运行器按组分波；单跑复核只给首轮失败加上 `stable_fail` / `isolation_pass` / `environment_invalid` 分类，不会把它改判为通过。结果写在 `test-results.json`：每个文件的 `durationMs`（文件内各测试耗时之和，不含模块加载）和复核条目的 `isolationDurationMs` 只作观测，缺失时为 `null`，不影响结论。同一台机器上的全量与交付验证共用一把串行化闸，后到者排队，排队不计入任何预算（见[交付与验收](usage/delivery.md)场景 4b）。全量期间 WAO 会向 Windows 申请保持唤醒（尽力而为；`WAO_KEEP_AWAKE=0` 关闭，行为见 `docs/02-architecture.md` §4.5）。
 - **定向**：`npm run test:one -- <测试文件…>`。它与全量用同一套子进程环境与超时，文件名拼错或匹配不到会直接失败。不用它而直接调 `node --test` 时，必须带 `--test-timeout=1200000`，否则挂死的测试没有上限；子进程被版本守卫拒绝时设 `WAO_SKIP_VERSION_GUARD=1`。大批定向测试不要与全量同时在一台机器上跑。
 
 `npm run test:report` 是裸 `node --test`，不是验收证据。
@@ -16,8 +16,8 @@
 | 开发中 | 改动所在的测试文件，加上直接消费被改模块的测试 |
 | 送审前 | 改动涉及的测试文件，加上横切守卫组；新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`（它核对 `test/manifest.json` 与磁盘一致） |
 | 合入 main 前 | 在最终候选上跑一次全量 |
-| 只改文档（`.md`；会被注入 worker 的角色合同 `config/roles/*.md` 除外）的批次，合入前 | 横切守卫组，加上读这些文档的测试，不跑全量（决定 0110） |
-| 只改画像数据（`config/lane-traits.json`）的批次，合入前 | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组，不跑全量（决定 0089） |
+| 只改文档（`.md`；会被注入 worker 的角色合同 `config/roles/*.md` 除外）的批次，合入前 | 横切守卫组，加上读这些文档的测试，不跑全量 |
+| 只改画像数据（`config/lane-traits.json`）的批次，合入前 | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组，不跑全量 |
 
 **横切守卫组**：`test/isolation-infra/docs-consistency.test.js`、`test/isolation-infra/docsSurface.test.js`、`test/isolation-infra/staticRunsGuard.test.js`、`test/isolation-infra/desensitization.test.js`、`test/isolation-infra/controlBytes.test.js`、`test/mcp-surface/m12-10-tool-surface.test.js`、`test/isolation-infra/cliHelpCoverage.test.js`、`test/isolation-infra/workflowReachability.test.js`、`test/isolation-infra/transcriptPathGuard.test.js`、`test/isolation-infra/gitOptionalLocksGuard.test.js`、`test/isolation-infra/backendSwitchCensus.test.js`。它们检查文档与代码一致、生成层是否需要再生成、测试有没有写进仓库的 `runs/`、被跟踪文件里有没有混进控制字节或非 UTF-8 内容（比如正则里的 `\b` 落成了退格字节）、有没有凭据形状的字面量、MCP 工具面的字节上限、CLI 帮助有没有漏掉实现了的子命令与旗标、每个跟踪文件是否从入口经强边或中边可达、`src/` 有没有绕过唯一入口拼转录文件名、git 参数数组有没有带 `--no-optional-locks`、后端 id 字面量是否登记，除可达性守卫约 30 秒外都是几秒钟跑完，却最常抓到改动的连带问题。新增这类跨全仓的守卫时，把它加进这张清单。
 
@@ -52,7 +52,7 @@
 |---|---|
 | 只改测试文件或文档（`*.md`、`docs/**`；角色合同 `config/roles/*.md` 除外，算共享核心），不碰公共夹具（`test/fixtures/**`、`test/_*.mjs`、`test/reporter.mjs`） | 被改的测试文件；改了文档时加上横切守卫组与读这些文档的测试；新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js` |
 | 只改画像数据（`config/lane-traits.json`） | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组 |
-| 触及共享核心：测试、文档与画像数据以外的一切改动（`src/**`、`config/**`、`scripts/**` 等；公共夹具与测试运行器见下一行） | 逐个列出、不用跨文件通配：被改模块的直接测试、读被改文件的测试（按文件名搜）与横切守卫组；改了 `src/**` 时加上 `test/isolation-infra/layering.test.js`，改了角色合同时加上按目录读它们的 `test/registry-roles/roleContracts.test.js`，新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`。批次的全量只在最终候选上跑一次（决定 0118） |
+| 触及共享核心：测试、文档与画像数据以外的一切改动（`src/**`、`config/**`、`scripts/**` 等；公共夹具与测试运行器见下一行） | 逐个列出、不用跨文件通配：被改模块的直接测试、读被改文件的测试（按文件名搜）与横切守卫组；改了 `src/**` 时加上 `test/isolation-infra/layering.test.js`，改了角色合同时加上按目录读它们的 `test/registry-roles/roleContracts.test.js`，新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`。批次的全量只在最终候选上跑一次 |
 | 公共夹具与测试运行器（`test/fixtures/**`、`test/_*.mjs`、`test/reporter.mjs`、`scripts/canonical-test.mjs`、`scripts/test-one.mjs`） | `npm test`，并声明 `verificationTimeoutMs ≥ 3600000`（下限，按全量的实际耗时留余量） |
 
 - 任务书把 worker 自检命令与 `verificationCommands` 分开写。worker 自检一律定向，汇报写明"这些文件通过，其余未测"。

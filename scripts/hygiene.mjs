@@ -13,16 +13,16 @@ export const defaultExists = (p) => { try { fs.accessSync(p); return true; } cat
 export const ROOT_WHITELIST = new Map([
   ["HANDOFF.md", "墓碑指针：撤销历史'唯一续接状态页'自称"],
   ["HANDOFF-ARCHIVED-20260929.md", "墓碑指向的冻结原文（行号锚点保持）"],
-  ["gen-surface-T2.json", "TD-185 引用的验收证据（tracked 文档引用，留明面）"],
-  ["gen-surface-T2-binding.json", "TD-185 引用的验收绑定（同上）"],
+  ["gen-surface-T2.json", "gen-surface 的验收证据（tracked 文档引用，留明面）"],
+  ["gen-surface-T2-binding.json", "gen-surface 的验收绑定（同上）"],
   ["shared-cost", "活证据（t3 发布验收）+ 三本归档日志 + 墓碑"],
-  ["cleanup-consult-20260929", "2026-09 清洁包案卷（ADR 0034/0035 引用）"],
+  ["cleanup-consult-20260929", "2026-09 清洁包案卷"],
   ["s3-integration-t3-20260930", "S3 前作集成的 T3 证据目录（工作流闭合时移入 archive 并除名）"],
   ["archive-2026-09", "历史证据冷藏室（含 INDEX.md 与移动清单，内容不逐件检查）"],
   ["archive-2026-10", "历史证据冷藏室：根目录上的演练与测试残留（含 INDEX.md 与哈希核验的移动清单，内容不逐件检查）"],
-  ["consults", "M13 Agent Union 会审组记录（席位-runId 映射/意见-决策回链——决定 0039）"],
-  ["serve-maintenance", "WAO 自己写的活状态：serve 清扫台账 sweep-ledger.jsonl 与回收锁 recycle.lock（serveMaintenance.js serveMaintenanceDir，决定 0057 落 runs 槽）+ lineage 关闭锁 lineage-locks/（lineageClose.js）"],
-  ["session-reuse-drill", "TD-184 会话复用 drill 的 scratch 子目录：注册表复制件 drill-agents-*.json + run 目录 phase6-reuse-runs-*/（scripts/reliability/session-reuse-drill.mjs 与 dsh-acp/wao-reuse-drill.mjs）"],
+  ["consults", "M13 Agent Union 会审组记录（席位-runId 映射/意见-决策回链）"],
+  ["serve-maintenance", "WAO 自己写的活状态：serve 清扫台账 sweep-ledger.jsonl 与回收锁 recycle.lock（serveMaintenance.js serveMaintenanceDir）+ lineage 关闭锁 lineage-locks/（lineageClose.js）"],
+  ["session-reuse-drill", "会话复用 drill 的 scratch 子目录：注册表复制件 drill-agents-*.json + run 目录 phase6-reuse-runs-*/（scripts/reliability/session-reuse-drill.mjs 与 dsh-acp/wao-reuse-drill.mjs）"],
 ]);
 
 // ---- W4 config ----

@@ -2597,10 +2597,10 @@ export class RunManager {
       await disposeCloneOnEarlyExit();
       throw new Error(
         `Refused fire-and-forget spawn: backend "${agent.backend}" holds sessions outside the WAO process `
-        + `(sessionOutlivesProcess=true). Without an owner driving waitForCompletion, this run would bypass `
-        + `the token-budget gate, event polling, and cleanup abort — the exact path of the 2026-06-18 quota-drain `
-        + `incident (7.4h runaway session). Either call waitForCompletion, or use the detached background runner `
-        + `(\`run --background\`) which owns the lifecycle. See the 2026-06-18 quota-drain incident record + TD-39.`
+        + `(sessionOutlivesProcess=true). Such a session can outlive the WAO process: without continuous `
+        + `supervision nothing enforces the token budget, polls events, or runs cleanup. `
+        + `Either call waitForCompletion, or use the detached background runner `
+        + `(\`run --background\`) which owns the lifecycle.`
       );
     }
 
@@ -2879,7 +2879,7 @@ export class RunManager {
       if (String(e?.message ?? "").includes("Unknown agent")) {
         throw new Error(
           "legacy_dispatch_unsupported: this run's envelope agentId predates the lane-keyed registry "
-          + `(recorded "${transcript.context.agentId}"); cross-era resume is refused by 0045 §1.3 — start a new dispatch instead`,
+          + `(recorded "${transcript.context.agentId}"); cross-era resume is refused — start a new dispatch instead`,
         );
       }
       throw e;

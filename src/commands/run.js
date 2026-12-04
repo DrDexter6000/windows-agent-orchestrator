@@ -329,7 +329,7 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
     // when --reasoning was given (ordinary dispatches stay byte-identical).
     ...(result.effectiveReasoning ? { reasoning: result.effectiveReasoning } : {}),
     note: appendLabelHint(
-      "detached runner owns lifecycle (token gate / observation-deadline notice / natural terminal — expiry never stops the worker, ADR-0030). Wait to settlement: `wao runs wait <runId> --until-settled`; exit 6 is a reminder — continue with its re-arm command.",
+      "detached runner owns lifecycle (token gate / observation-deadline notice / natural terminal — deadline expiry only reminds, it never stops the worker). Wait to settlement: `wao runs wait <runId> --until-settled`; exit 6 is a reminder — continue with its re-arm command.",
       label,
     ),
   }, null, 2));

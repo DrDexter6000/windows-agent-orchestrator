@@ -47,8 +47,8 @@ test("TD87-CERT-T1: deepseek-acp 形状（真 SSOT 路径）+ input=null → not
   assert.equal(c.category, "observability");
   assert.equal(c.capability, "metrics");
   assert.match(c.stateReason, /not applicable|reportsTokenUsage=false/);
-  assert.match(c.stateReason, /reportsTokenUsage=false \(TD-87 capability declaration\)/,
-    "stateReason 明示判定来源（TD-87 能力声明）");
+  assert.match(c.stateReason, /reportsTokenUsage=false \(capability declaration\)/,
+    "stateReason 明示判定来源（能力声明）");
   assert.match(c.stateReason, /input=null/, "input 事实照常透明");
   assert.match(c.detail, /not applicable: backend declares reportsTokenUsage=false/);
   // N/A≠可选检查：optional 未设置——类目【覆盖】由 certifyCase 的状态感知逻辑

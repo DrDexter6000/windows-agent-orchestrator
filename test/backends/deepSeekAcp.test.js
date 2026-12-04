@@ -1140,7 +1140,7 @@ test("ACP sessionReuse（§3.6）：resume 轮无关联 id 双拒绝；first 轮
         prompt: "x",
         sessionReuse: { mode: "lead_workspace", turn: "resume", opaqueUuid: "0f1e2d3c-4b5a-4978-8976-a5b4c3d2e1f0", priorRunId: "run_prior_1" },
       }),
-      /cannot resume the provider session.*§3\.6 association.*refusing instead of silently starting a fresh session/s,
+      /cannot resume the provider session.*no transcript-recovered prior provider session id.*refusing instead of silently starting a fresh session/s,
     );
 
     // 双拒绝点 2（spawn 权威防线）：同样拒绝。
@@ -1152,7 +1152,7 @@ test("ACP sessionReuse（§3.6）：resume 轮无关联 id 双拒绝；first 轮
         prompt: "x",
         sessionReuse: { mode: "lead_workspace", turn: "resume", opaqueUuid: "0f1e2d3c-4b5a-4978-8976-a5b4c3d2e1f0", priorRunId: "run_prior_1" },
       }),
-      /cannot resume the provider session.*§3\.6 association/s,
+      /cannot resume the provider session.*no transcript-recovered prior provider session id/s,
     );
     assert.ok(!bareChild.stdin.readableEnded, "未发任何会话请求即拒绝");
 

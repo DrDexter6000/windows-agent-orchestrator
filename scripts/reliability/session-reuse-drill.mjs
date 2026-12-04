@@ -123,7 +123,7 @@ if (runtimeIdentity.verified !== true) {
 const evidencePath = join(ROOT, cfg.evidenceRel);
 mkdirSync(dirname(evidencePath), { recursive: true });
 const evidence = {
-  drill: `TD-184 phase6 session-reuse association (real dispatch, ${backendName})`,
+  drill: `codex session-reuse association (real dispatch, ${backendName})`,
   format: "phase6-session-reuse-self-contained-v1",
   date: new Date().toISOString(),
   node: process.version,
@@ -276,7 +276,7 @@ const run2ToolEvents = toolEventCount(t2.events, r2.runId);
 evidence.steps.run2.toolEventCount = run2ToolEvents;
 if (run2ToolEvents !== 0) fail(`run2 used ${run2ToolEvents} tool/command/file events — marker reachable from workspace, differential invalid`);
 if (evidence.steps.run2.runSessionReuseTurn !== "resume") fail("run2 run.session_reuse.turn !== resume");
-if (sid2 === null) fail("run2 has no late-bound native session id — a run3 would be fail-closed refused (TD-188 shape)");
+if (sid2 === null) fail("run2 has no late-bound native session id — a run3 would be fail-closed refused");
 if (!echo2.includes(MARKER)) fail("run2 did not echo the marker (context not carried)");
 
 // ── 正向 run 3（会审修③，链深 ≥2）：路由条目应已推进到 run2，run3 续 run2 ──

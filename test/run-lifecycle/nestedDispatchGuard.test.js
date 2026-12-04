@@ -31,7 +31,7 @@ test("0047 ①: 判定纯函数——env 标记/worktree cwd/豁免/放行", () 
 test("0047 ②: assertNotNestedDispatchContext——worker 上下文抛固定文案，Lead 放行", () => {
   assert.throws(
     () => assertNotNestedDispatchContext({ [NESTED_DISPATCH_ENV_MARKER]: "1" }, "/any"),
-    /nested dispatch refused \(decision 0047\)/,
+    /nested dispatch refused: a WAO worker must not dispatch work downward/,
   );
   assert.throws(
     () => assertNotNestedDispatchContext({ [NESTED_DISPATCH_ENV_MARKER]: "1" }, "/any"),
@@ -57,7 +57,7 @@ test("0047 ② b: RunManager.start 咽喉门——env 标记进程内即拒（�
     await assert.rejects(
       () => mgr.start("whatever_lane", { prompt: "x" }),
       (e) => {
-        assert.match(e.message, /nested dispatch refused \(decision 0047\)/);
+        assert.match(e.message, /nested dispatch refused: a WAO worker must not dispatch work downward/);
         assert.match(e.message, /env-marker/);
         return true;
       },

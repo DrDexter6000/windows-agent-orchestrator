@@ -91,7 +91,7 @@ if (runtimeIdentity.verified !== true) {
 
 const evidencePath = join(ROOT, "scripts", "reliability", "dsh-acp", "evidence", "phase6-session-reuse.json");
 const evidence = {
-  drill: "ADR-0031 §3.6 phase6 session-reuse association (real dispatch)",
+  drill: "ACP session-reuse association (real dispatch)",
   date: new Date().toISOString(),
   node: process.version,
   dsh: runtimeIdentity.version,

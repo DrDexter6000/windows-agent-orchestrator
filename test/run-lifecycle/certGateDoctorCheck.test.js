@@ -91,7 +91,7 @@ test("TD-256 doctor：三作用域全缺席 → 恒 INFO，进程=关（默认�
     assert.ok(check.detail.includes("User 作用域：未设置"), "User=未设置");
     assert.ok(check.detail.includes("Machine 作用域：未设置"), "Machine=未设置");
     assert.ok(check.detail.includes("不能代表"), "配置面边界声明在场");
-    assert.ok(check.detail.includes("0046"), "合同指针在场");
+    assert.ok(check.detail.includes("开启须 Owner 同意"), "开启条件在场");
   } finally {
     restore();
     rmSync(root, { recursive: true, force: true });

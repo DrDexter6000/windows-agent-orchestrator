@@ -165,11 +165,11 @@ const MATRIX = buildCertificationMatrix({
       `[reliability] ERROR: ${ONLY_AGENT ? `--agent ${ONLY_AGENT}` : "当前 registry"} 解析出 0 个认证 case——拒绝运行。`,
     );
     console.error(
-      "[reliability] 空转后报 ALL PASS 是假绿（见 TD-169）；本入口不做无目标的\"全绿\"。",
+      "[reliability] 空转后报 ALL PASS 是假绿；本入口不做无目标的\"全绿\"。",
     );
     if (ONLY_AGENT && Object.prototype.hasOwnProperty.call(EFFECTIVE_AGENTS, ONLY_AGENT)) {
       console.error(
-        `[reliability] lane ${ONLY_AGENT} 在册但无认证 case（车道 case 由车道表 certification.profile 推出；自包含条目需要在 certification.matrix 里有一行）；请检查配置，或改用组件层 component-check（ADR-0032）。`,
+        `[reliability] lane ${ONLY_AGENT} 在册但无认证 case（车道 case 由车道表 certification.profile 推出；自包含条目需要在 certification.matrix 里有一行）；请检查配置，或改用组件层 component-check。`,
       );
     } else if (ONLY_AGENT) {
       console.error(`[reliability] registry 中不存在 lane ${ONLY_AGENT}。`);
@@ -266,8 +266,8 @@ function scorecardChecksFromResult(result, { reportsCommandExitCode = null } = {
     const rest = scorecardChecks
       ? scorecardChecks.filter((c) => c.name !== "commandsPassed").map(mapCheck)
       : [
-        check("filesExist", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)", { capability: "fileEvidence" }),
-        check("hasEvidence", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)", { capability: "toolEvidence" }),
+        check("filesExist", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden", { capability: "fileEvidence" }),
+        check("hasEvidence", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden", { capability: "toolEvidence" }),
       ];
     return [
       scorecardCommandFailureIsCredible(observedCommandsCheck)
@@ -285,9 +285,9 @@ function scorecardChecksFromResult(result, { reportsCommandExitCode = null } = {
     return scorecardChecks.map(mapCheck);
   }
   return [
-    check("commandsPassed", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)", { capability: "commandEvidence" }),
-    check("filesExist", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)", { capability: "fileEvidence" }),
-    check("hasEvidence", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)", { capability: "toolEvidence" }),
+    check("commandsPassed", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden", { capability: "commandEvidence" }),
+    check("filesExist", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden", { capability: "fileEvidence" }),
+    check("hasEvidence", false, "strict", "no scorecard checks in run result — completed-substitution is forbidden", { capability: "toolEvidence" }),
   ];
 }
 
@@ -484,7 +484,7 @@ for (const tc of MATRIX) {
       "strict",
       drill.fileExists === true && drill.fileContentMatches === true
         ? `${drill.fileName} exists and carries ${drill.fileSentinel}`
-        : `fileExists=${drill.fileExists}, contentCarriesSentinel=${drill.fileContentMatches} (${drill.fileName}) — existence alone is not file evidence (ADR-0032 §8)`,
+        : `fileExists=${drill.fileExists}, contentCarriesSentinel=${drill.fileContentMatches} (${drill.fileName}) — existence alone is not file evidence`,
       { capability: "fileMaterialized" },
     ));
     noteDrillResult("scorecard", drill.result);

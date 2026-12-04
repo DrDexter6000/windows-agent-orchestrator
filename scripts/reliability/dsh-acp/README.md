@@ -1,6 +1,6 @@
 # DSH ACP 后端 — B-2 验证资产（可复现）
 
-**来源**：2026-09-19 B-2 技术验证（ADR-0031 §1/§2）。零依赖（纯 `node:` 内置模块），**不含任何凭据**。
+**来源**：2026-09-19 B-2 技术验证。零依赖（纯 `node:` 内置模块），**不含任何凭据**。
 
 ## 文件
 
@@ -50,7 +50,7 @@ Remove-Item Env:PROBE_EFFORT, Env:PROBE_OUT
 
 ## Phase 7 结论（evidence/phase7-exit-code-wire.json，2026-09-21，dsh 0.1.5-rc.2）
 
-ADR-0032 §8 批次的 **E 核查**（静态、零 token、零模型）：已安装 dsh 的 ACP 桥接
+**E 核查**（静态、零 token、零模型）：已安装 dsh 的 ACP 桥接
 **不**把命令退出码放进 `tool_call_update.rawOutput`（协议 schema 有该可选字段，
 `dsh-acp` 的 `toolResultUpdate` 只发 `{toolCallId, status, content}`，不填）；也不
 存在其它可结构化解析的退出码字段——退出码只以自由文本标记 `[exit code: N]` 出现
@@ -76,7 +76,7 @@ ADR-0032 §8 批次的 **E 核查**（静态、零 token、零模型）：已安
 
 ## Phase 6：真实派发的跨 run 恢复 drill（结果与日期、dsh 版本、运行时指纹见 evidence/phase6-session-reuse.json）
 
-ADR-0031 §3.6 关联面的**真实 WAO 派发**取证（非裸探针），通过条件：
+会话复用关联面的**真实 WAO 派发**取证（非裸探针），通过条件：
 
 - **正向**：同 lane 同身份两次派发——run1 `first_turn_requested`（写入随机 marker）→
   run2 `resume_requested`，要求 `run.session_reuse.turn=resume`、`session.created.backendSessionId`
@@ -103,7 +103,7 @@ node scripts/wao-node.cjs scripts/reliability/dsh-acp/wao-reuse-drill.mjs
 leadSession（设计如此），同身份复现只能这样进；MCP 注入面由
 `test/run-lifecycle/m11-11c-sessionReuse.test.js` MCP-1/MCP-2 单测钉住。run 产物在
 `<repo>/.wao/runs/session-reuse-drill/phase6-reuse-runs-deepseek_acp/`。**删除** routing 条目（而非损坏）会回到"条目
-不存在 ⇒ first"的 M11-11C provider-中立合同（ADR-0031 §3.6 裁定范围注）——该路径
+不存在 ⇒ first"的 M11-11C provider-中立合同——该路径
 未在本 drill 执行（会多烧一轮模型 token），属已知设计行为而非未测缺陷。
 
 ## 边界（诚实声明）

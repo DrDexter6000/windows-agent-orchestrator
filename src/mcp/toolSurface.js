@@ -78,7 +78,7 @@ export const TOOLS = Object.freeze([
   // （run_dispatch_contract_check 保留）——防误加回。
   for (const folded of ["registry_list", "runs_list", "run_delivery_review_bundle"]) {
     if (TOOLS.includes(folded)) {
-      throw new Error(`toolSurface: ${folded} was folded into its survivor (decision 0129) and must not return`);
+      throw new Error(`toolSurface: ${folded} was folded into its survivor and must not return`);
     }
   }
 }

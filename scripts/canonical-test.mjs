@@ -2188,9 +2188,9 @@ export function workerBannerLine(env = process.env) {
     // TD-246（2026-10-10 摩擦处置批）：旧文案"cwd 臂仍按原样生效"与守卫事实矛盾
     // ——nestedDispatchGuard 在豁免口即 return null（:46），env 标记臂与 cwd 臂
     // 【均】不拦截。豁免=0047 语义内的整体旁路，横幅如实报告。
-    return `${prefix}，且检测到 Lead 豁免（WAO_ALLOW_NESTED_DISPATCH=1）——0047 语义内的整体旁路：env 标记臂与 cwd 臂均不拦截（守卫在豁免口即返回）；仅报告上下文事实，不预判红绿；未做任何 env 剥除或注入。`;
+    return `${prefix}，且检测到 Lead 豁免（WAO_ALLOW_NESTED_DISPATCH=1）——防向下派发门整体旁路：env 标记臂与 cwd 臂均不拦截（守卫在豁免口即返回）；仅报告上下文事实，不预判红绿；未做任何 env 剥除或注入。`;
   }
-  return `${prefix}——派发族测试受决定 0047（防向下派发门）约束会变红，属预期行为非回归；未做任何 env 豁免。`;
+  return `${prefix}——派发族测试受防向下派发门约束会变红，属预期行为非回归；未做任何 env 豁免。`;
 }
 
 async function main() {
@@ -2376,7 +2376,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
   }
   for (const adv of outcome.adjudicationAdvisories ?? []) {
     if (adv.kind === "worker-context-suppressed") {
-      console.error(`[canonical] ADVISORY：${adv.path} 本应命中登记册条目 ${adv.entryIds.join(",")}，但本 run 处于 worker 上下文（WAO_IN_WORKER 或 worktree cwd——含 Lead 的验证租约/worktree），自动裁定按 0054 §1 关闭——verdict 保持 fail（此处措辞中性：规则同时覆盖 worker 自助与 Lead 验证两类场景）。`);
+      console.error(`[canonical] ADVISORY：${adv.path} 本应命中登记册条目 ${adv.entryIds.join(",")}，但本 run 处于 worker 上下文（WAO_IN_WORKER 或 worktree cwd——含 Lead 的验证租约/worktree），自动裁定关闭——verdict 保持 fail（此处措辞中性：规则同时覆盖 worker 自助与 Lead 验证两类场景）。`);
     } else if (adv.kind === "entry-not-usable") {
       console.error(`[canonical] ADVISORY：${adv.path} 签名命中登记册条目 ${adv.entryIds.join(",")} 但条目已过期/非 active（衰减机制）——verdict 保持 fail；若干扰形仍真实发生，请人工重新裁定登记。`);
     } else {

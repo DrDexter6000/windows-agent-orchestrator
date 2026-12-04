@@ -173,6 +173,6 @@ export async function derivePanelFacts({ seatFacts, reviewedRunIds = [], runDir,
     pairwise,
     authorAvoidanceViolations: perSeat.filter((s) => s.authorRelation === "same_lane").map((s) => s.agentId),
     // 来源声明（sol P1：记录必须携带；自报席位富化≠实际会审验证）。
-    basis: "seats=registry 当前配置事实（登记时快照）；authors=各被审 run 的 run.started 钉住事实（车道指纹比对）。车道不同=对抗前提成立，非对抗成立（0019 §3 其余回避规则仍由 Lead 判断）；本派生不证明实际评审发生。",
+    basis: "seats=registry 当前配置事实（登记时快照）；authors=各被审 run 的 run.started 钉住事实（车道指纹比对）。车道不同=对抗前提成立，非对抗成立（其余回避规则仍由 Lead 判断）；本派生不证明实际评审发生。",
   };
 }

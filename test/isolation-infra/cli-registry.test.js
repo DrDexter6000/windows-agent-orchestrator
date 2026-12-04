@@ -75,10 +75,10 @@ test("0065: registry validate 对在场 seatRole 出弃用 advisory——不拒�
       "--registry", registryPath,
     ], { cwd: process.cwd(), encoding: "utf8" });
     assert.equal(result.status, 0, "字段在场不拒载（迁移期兼容——validate 仍 valid）");
-    assert.match(result.stdout, /legacy_seat: seatRole 已废弃（0045 §1\.2 终局：对抗性按审者×作者车道派生；读取面忽略）/,
+    assert.match(result.stdout, /legacy_seat: seatRole 已废弃（对抗性按审者×作者车道派生；读取面忽略）/,
       "弃用 advisory 固定文案");
     assert.match(result.stdout, /legacy_bad_value: seatRole 已废弃/, "坏值同样 advisory（闭集校验已删除）");
-    assert.ok(!result.stdout.includes("legacy_seat: seatRole 已废弃（0045 §1.2 终局：对抗性按审者×作者车道派生；读取面忽略）——adversarial"),
+    assert.ok(!result.stdout.includes("legacy_seat: seatRole 已废弃（对抗性按审者×作者车道派生；读取面忽略）——adversarial"),
       "不回显字段值（固定安全形状）");
     assert.ok(!/clean_seat[^\n]*seatRole/.test(result.stdout), "无字段的席位无 advisory");
   } finally {
@@ -119,7 +119,7 @@ test("0065: wao stage --reviewed-run 对抗性派生——同车道回避违反�
     assert.equal(outV.panel.derived.authorContext, "derived");
     assert.equal(outV.panel.derived.seats[0].authorRelation, "same_lane", "同 registry 轴=同车道（指纹比对）");
     assert.deepEqual(outV.panel.derived.authorAvoidanceViolations, ["coder_hq"]);
-    assert.match(viol.stderr, /⚠ 回避违反（0019 §3）：席位 coder_hq 与被审产出作者同车道/, "大声提示");
+    assert.match(viol.stderr, /⚠ 回避违反：席位 coder_hq 与被审产出作者同车道/, "大声提示");
     assert.match(outV.panel.derived.basis, /registry 当前配置事实/, "来源声明（sol 条款）");
     // (2) 跨车道席位（auditor 模型轴 claude-opus-5 ≠ 作者 glm-5.3）。
     const ok = spawnSync(process.execPath, [
@@ -704,7 +704,7 @@ test("R9 需求 4: 无 panel 的 stage 2/4 → panelAdvisory + stdout 仍可 JSO
       ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
       assert.equal(r.status, 0, `stage ${n} 无 panel 必须照常成功（advisory 非门禁），stderr=${r.stderr}`);
       const out = JSON.parse(r.stdout); // stdout 是纯 JSON——任何提示只能走加性字段
-      assert.match(out.panelAdvisory, /未记录会审——要不要审、几席几轮由 Lead 判断（决策 0143）/);
+      assert.match(out.panelAdvisory, /未记录会审——要不要审、几席几轮由 Lead 判断/);
       assert.match(out.panelAdvisory, /--panel-skip-reason/);
       assert.ok(!("panel" in out), "无 panel 字段时输出 panel 对象不在场");
     }

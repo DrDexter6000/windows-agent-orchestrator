@@ -158,7 +158,7 @@ export function certifyCase(caseResult = {}) {
     reason = "required strict certification evidence is inconclusive; explicit Owner qualification is required before dispatchable use";
   } else if (strictNaIsDeclaredExitCodeGap) {
     status = "conditional";
-    reason = "command exit-code evidence is not applicable for this backend (declared capability gap); conditional per decision 0073 (Lead's criterion under the Owner's 2026-10-13 delegation)";
+    reason = "command exit-code evidence is not applicable for this backend (declared capability gap); conditional — the Owner delegated this criterion to the Lead on 2026-10-13";
   } else if (
     hasFailedCategory(failedChecks, "operational") ||
     hasFailedCategory(failedChecks, "observability")
@@ -173,7 +173,7 @@ export function certifyCase(caseResult = {}) {
     reason = `required certification evidence is inconclusive: ${requiredOtherInconclusive.map((c) => c.name).join(", ")}`;
   } else if (positiveCheckCount === 0) {
     status = "conditional";
-    reason = "no positive check evidence — every check is not-applicable/blocked/inconclusive (ADR-0032 §8: N/A never contributes green)";
+    reason = "no positive check evidence — every check is not-applicable/blocked/inconclusive (N/A never contributes green)";
   } else if (certificationScopeForCase(caseResult) === "delta") {
     // ADR-0025 §5（Owner 方案 A，2026-08-19）：delta 子集全过 ≠ 全量认证——
     // status 落 conditional；升级唯一路径 = 全量重跑（mergeCaseResults 增量

@@ -8,7 +8,7 @@
 
 **核心价值**：WAO 的价值是把 worker token 消耗路由到外部 provider quota——WAO 让 Lead 用确定性原语把任务派给外部 worker runtime（claude-code / codex / kimi-web 等），把 token 账单落在 worker 的 provider 上，而不是把活揽回 Lead 自己的上下文。WAO 是 Lead 的**辅助执行控制面**，不是门禁，也不是第二个语义总管。
 
-> **权威边界（ADR 0018）**：WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。
+> **权威边界**：WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。
 > （English: WAO monitors, never supervises; packages, never accepts; presents, never decides.）
 > Lead 独占用户需求、目标、拆解、并行/串行、worker/context/allowed paths/verification/acceptance criteria、correction prompt、retry/switch/scope/fallback、语义审查、accept/reject、集成、报告。WAO 只机械执行 validate/resolve/inject/execute/observe/preserve/redact/project/collect exact evidence/run Lead-specified checks/package bounded artifact/record Lead decision。
 
@@ -28,12 +28,11 @@ WAO 是面向 Lead Agent 的多 runtime 协作工具。它通过 MCP/CLI 提供�
 
 ### 0.2 非目标 / 责任边界
 
-- **多租户、企业级权限系统和强身份隔离不是 WAO roadmap**；本地单用户下仍必须做好凭据最小暴露与输出脱敏（见 `docs/02-architecture.md` §2.5「worker 环境与输出边界」与台账 TD-104）。
+- **多租户、企业级权限系统和强身份隔离不是 WAO roadmap**；本地单用户下仍必须做好凭据最小暴露与输出脱敏（见 `docs/02-architecture.md` §2.5「worker 环境与输出边界」）。
 - **WAO 不为缺少 goal/autonomy 的 Lead runtime 实现 goal loop**，不替 Lead 做持续语义推理；WAO 提供 durable execution、liveness observation、recovery 和 evidence（监督由 Lead 负责）。
 - **WAO 不自动做语义任务分解**，不强制固定 workflow，不强制调用 Advisor/Auditor。
 - **Advisor/Auditor 是 Lead 低信心或高风险时的可选质量杠杆**，不是默认流水线节点。
 
-> 架构决策见决定 0017（维护者私有记录，不在公开仓库）。
 
 ---
 
@@ -42,12 +41,12 @@ WAO 是面向 Lead Agent 的多 runtime 协作工具。它通过 MCP/CLI 提供�
 用户长期使用 RunMaestro 协调多个本地 agent runtime（opencode / codex / claude code）协作开发。
 RunMaestro 升级后工作流彻底崩溃——主控 Agent 无法调度 worker，调度链条瘫痪。
 
-崩溃根因（详见调研 02，维护者私有记录）：
+崩溃根因：
 - 把状态机、门控、冲突仲裁**外包给 LLM**，靠自然语言 prompt 自执行
 - 三源 system prompt（Maestro playbook / runtime 自身配置 / 项目 governance）**全量灌进主控，无仲裁**
 - 编排逻辑写进 agent 脑子，与 runtime 自身 prompt 体系冲突，且不可解
 
-同时，市面上**没有**满足以下全部条件的工具（详见调研 01，维护者私有记录）：
+同时，市面上**没有**满足以下全部条件的工具：
 - Windows 原生（无 Docker/WSL 重依赖）
 - headless（可被脚本/CI/LLM 驱动，不依赖 GUI）
 - runtime-agnostic（见下方定义）
@@ -62,7 +61,7 @@ RunMaestro 升级后工作流彻底崩溃——主控 Agent 无法调度 worker�
 > ② 短期 `[S]` 就能在一个任务流里混用多 runtime——多 runtime 混用由 Lead 用多次派发组合。
 > 短期 `[S]` 只验证"多个 backend 各自能跑"。
 
-Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它是 macOS-first + Docker + Electron + 闭源，不可用（详见调研 04，维护者私有记录）。
+Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它是 macOS-first + Docker + Electron + 闭源，不可用。
 
 ## 2. 目标用户
 
@@ -72,7 +71,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 | **次要** | 想要可脚本化/CI 驱动的 agent 编排、且排斥重 GUI 的 power user；任意 MCP-capable Agent Runtime 可作为 Lead host 接入 WAO |
 | **非目标** | 企业团队、云用户、GUI-first 用户、需要细粒度多人协作的场景 |
 
-> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离，见技术债 TD-104，维护者私有记录），当前不是目标用户；Windows-native 定位与不排期 POSIX lane 见本文 §4。
+> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离），当前不是目标用户；Windows-native 定位与不排期 POSIX lane 见本文 §4。
 
 ## 3. 目标（成功长什么样）
 
@@ -84,7 +83,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 ## 4. 非目标（明确不做）
 
-- ❌ GUI 控制台 / kanban（headless 优先；Owner 本地只读看板只观察，不派发、不裁决，见决定 0131）
+- ❌ GUI 控制台 / kanban（headless 优先；Owner 本地只读看板只观察，不派发、不裁决）
 - ❌ POSIX lane：Windows-native 是差异化定位，不是待偿还的移植债。重看的条件是出现明确的外部 POSIX 需求或第二位需要 POSIX 的贡献者，且 Windows 侧的差异化体验已经固化；改判由 Owner 定。
 - ❌ 云服务 / 远程调度
 - ❌ agent reasoning framework（不实现推理循环、不自己做 LLM 调用、不自动做语义任务分解）
@@ -114,9 +113,9 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 ### 5.3 工作流编排（中期目标）
 
-多步编排由 Lead 组合派发、会审与续接完成（决定 0094：WAO 不提供 DAG 执行；ADR 0018 的编排归属不变——语义拆解、路由、worker 选择都由 Lead 决定，不做自动语义编排）。
+多步编排由 Lead 组合派发、会审与续接完成（WAO 不提供 DAG 执行；编排归属不变——语义拆解、路由、worker 选择都由 Lead 决定，不做自动语义编排）。
 
-- U8–U11（可复用流程、精确调度、自定义节点扩展、改流程定义即改进）原由 DAG 引擎承载，随决定 0094 退役：需要时由 Lead 组合派发、会审与续接；量大、重复的流水线由宿主侧脚本调用这些原语，验收仍归 Lead。
+- U8–U11（可复用流程、精确调度、自定义节点扩展、改流程定义即改进）原由 DAG 引擎承载，已退役：需要时由 Lead 组合派发、会审与续接；量大、重复的流水线由宿主侧脚本调用这些原语，验收仍归 Lead。
 
 ### 5.4 长任务可监督与可恢复（中长期）
 
@@ -151,14 +150,14 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 ### L3 编排层
 
-> 多步编排由 Lead 组合派发、会审与续接（决定 0094）；原 WorkflowEngine/DAG 引擎已退役。
+> 多步编排由 Lead 组合派发、会审与续接；原 WorkflowEngine/DAG 引擎已退役。
 
 | 能力 | 阶段 |
 |------|------|
-| 内置工作流模板（parallel / sequential） | [M]（已随决定 0094 退役） |
-| 声明式 DAG（YAML） | [M]（已随决定 0094 退役） |
-| 数据依赖 vs 执行依赖解耦 | [M]（已随决定 0094 删除） |
-| 可插拔节点类型（Lead-authored deterministic） | [M]（已随决定 0094 退役） |
+| 内置工作流模板（parallel / sequential） | [M]（已退役） |
+| 声明式 DAG（YAML） | [M]（已退役） |
+| 数据依赖 vs 执行依赖解耦 | [M]（已删除） |
+| 可插拔节点类型（Lead-authored deterministic） | [M]（已退役） |
 | 结构化 handoff（`wao handoff`） | [M]（仍在——通用交接卡，非 DAG 专属） |
 
 ### L4 接口层
@@ -199,7 +198,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 4. **隔离**：不同 run 用不同 worktree，进程互不残留（有 cleanup 钩子）。
 5. **可观测**：`runs metrics` 能给出 token / 时长 / 成功率聚合。
 6. **测试全绿**：`npm test` 通过，覆盖状态机、恢复、多 backend。
-7. **实际跑通**：在真实外部项目上完成至少一次真实的多 agent 并行开发任务（完成事实与具体 runId/commit 见冻结快照 roadmap-2026-10-14.md 的 M10 行，维护者私有记录；delivery 仅在 WAO 侧验证，未集成进目标项目）。
+7. **实际跑通**：在真实外部项目上完成至少一次真实的多 agent 并行开发任务（delivery 仅在 WAO 侧验证，未集成进目标项目）。
 
 ## 9. 风险与缓解
 
@@ -209,16 +208,3 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 | 进程级隔离清理不彻底（Niuma 的 3% 失败来源） | Job Object 强制子进程随父退出；端口表 + cleanup 钩子 |
 | 短期目标贪多，做不完 | 严格按 [S] 清单，[M]/[L] 不进短期 |
 | 无对照物场景的验收难定义 | 留作 [L]，先用"测试真通过 + 产出真存在"做证据链门控 |
-
----
-
-## 附：本文档的来源映射
-
-| PRD 章节 | 来源 |
-|---------|------|
-| 问题陈述 | research/02（RunMaestro）、research/01（生态空白）——维护者私有记录 |
-| 目标/非目标 | research/03（定位）、research/05 D2（与 Niuma 关系）——维护者私有记录 |
-| 用户故事 | 实战 pain（RunMaestro 崩溃）+ Niuma 验证的能力 |
-| 能力清单 | research/03 四层架构 + research/05 D3（目标分层）——维护者私有记录 |
-| 约束 | AGENTS.md + research/05 D1（隔离方案）——调研部分是维护者私有记录 |
-| 验收标准 | research/05 D3（短期目标）+ research/04（scorecard 思想）——维护者私有记录 |

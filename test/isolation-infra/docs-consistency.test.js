@@ -2640,14 +2640,14 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
 // ---------------------------------------------------------------------------
 
 test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook / team-roles / onboarding）", () => {
-  // (1) 02-architecture AgentDef backend enum 行紧邻处含 ADR-0028 指针
+  // (1) 02-architecture AgentDef backend enum 行紧邻处注明成员增减属 Owner 决策
   //（闭集成员增补属 Owner 决策；曾评估未纳入的 runtime 先例）。
   const archLines = read("docs/02-architecture.md").split("\n");
   const enumIdx = archLines.findIndex((l) => /backend:\s*"claude-code"/.test(l));
   assert.ok(enumIdx !== -1, "02-architecture.md 缺 AgentDef backend enum 行");
   const enumWindow = archLines.slice(enumIdx, enumIdx + 3).join("\n");
-  assert.ok(/ADR-?0028/.test(enumWindow),
-    "02-architecture.md backend enum 行（紧邻处）缺 ADR-0028 指针");
+  assert.ok(/Owner 决策/.test(enumWindow),
+    "02-architecture.md backend enum 行（紧邻处）缺「成员增减属 Owner 决策」注记");
   // (2) 认证 runbook 含「接入新模型」节标题（TD-161 接入食谱落点）。
   assert.ok(
     /^##+ .*接入新模型/m.test(read("docs/certification-runbook.md")),
@@ -3165,7 +3165,7 @@ test("TD-191③/0043: 宿主闭集 = hostDescriptors 唯一权威，docs 条件�
   const arch = read("docs/02-architecture.md");
   const host = read("docs/usage/host.md");
   // 1) 架构与手册 host 页的冻结工具面段必须点名描述符表为宿主闭集权威（宿主条件句在位）
-  assert.ok(arch.includes("hostDescriptors.js") && arch.includes("决定 0043"),
+  assert.ok(arch.includes("hostDescriptors.js"),
     "architecture 冻结工具面段必须携带宿主条件句并指向 hostDescriptors 唯一权威");
   assert.ok(host.includes("hostDescriptors.js"),
     "docs/usage/host.md 冻结工具面段必须指向 hostDescriptors 唯一权威");

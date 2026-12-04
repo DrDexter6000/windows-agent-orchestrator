@@ -123,7 +123,8 @@ test("certifyCase 0073: the declared command exit-code gap is conditional (Owner
   assert.deepEqual(result.failedChecks, [], "N/A is an unavailable qualification axis, not a judged failure");
   assert.equal(result.capabilities.commandEvidence, undefined, "N/A must not create a green or red capability claim");
   assert.match(result.reason, /command exit-code evidence is not applicable/i);
-  assert.match(result.reason, /decision 0073/);
+  assert.match(result.reason, /declared capability gap/);
+  assert.match(result.reason, /2026-10-13/);
 });
 
 test("certifyCase 0073: the ruling covers that one axis only — any other required strict N/A stays draft-only", () => {

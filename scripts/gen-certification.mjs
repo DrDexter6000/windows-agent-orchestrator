@@ -284,7 +284,7 @@ export function renderCertification() {
   if (missingVitalSigns.length > 0) {
     throw new Error(
       `gen-certification: CAPABILITY_NOTES.vitalSigns is required for every backend (missing: ${missingVitalSigns.join(", ")}) `
-      + "— 写明读得到哪些生命体征、哪些落成转录事实、有哪些收口门（决定 0069）",
+      + "— 写明读得到哪些生命体征、哪些落成转录事实、有哪些收口门",
     );
   }
   // 探针（共享工厂构造——构造期零副作用；validateAgentPolicy 是纯校验）。
@@ -305,7 +305,7 @@ export function renderCertification() {
 
   const lines = [];
   lines.push(MARKER);
-  lines.push("# WAO backend 能力与配置表达力（认证事实生成层，TD-162）");
+  lines.push("# WAO backend 能力与配置表达力（认证事实生成层）");
   lines.push("");
   lines.push(AUDIENCE);
   lines.push("");
@@ -315,7 +315,7 @@ export function renderCertification() {
   lines.push("- 配置表达力三轴：对经共享工厂构造的 backend 实例调用 `validateAgentPolicy` 的**行为探针**派生——探针从 `src/backends/factory.js` `POLICY_PROBE_BASES` 登记的最小合法底稿深拷贝出发，一次只改或只加被测的一项（底稿合法性/最小性在生成期校验）。");
   lines.push("- 每 backend 条件与限制说明：`src/backends/factory.js` `CAPABILITY_NOTES`（单一出处，§二之末逐条渲染）。");
   lines.push("");
-  lines.push("漂移纪律：判定词与档位集合**只在生成期从代码派生**；磁盘副本由字节钉守卫（`npm run gen:certification -- --check` + `test/isolation-infra/docsSurface.test.js` + `test/isolation-infra/docs-consistency.test.js` 的 TD-162 生成物守卫）钉住。**守卫的实际保证是「换行归一化后文本一致」**（CRLF/LF 视为相同——`.gitattributes` 已钉 `docs/surface/*.md eol=lf`），不是原始字节相等。入口合同（2026-09-22 收束包拆分）：`scripts/gen-certification.mjs` 是**纯库**——导出 `renderCertification()` 与探针内核具名导出（`probeExpressivity` / `checkProbeBase`），导入零副作用、零入口探测（任何 argv 形状下 import 都不生成/不检查/不退出）；进程入口是薄 CLI `scripts/gen-certification-cli.mjs`（无参＝写出、恰好 `--check`＝只读比对、其他任何参数＝非零退出且不写不查）——改 backend 代码/`CAPABILITY_NOTES` 后须 `npm run gen:certification` 再生成并提交。");
+  lines.push("漂移纪律：判定词与档位集合**只在生成期从代码派生**；磁盘副本由字节钉守卫（`npm run gen:certification -- --check` + `test/isolation-infra/docsSurface.test.js` + `test/isolation-infra/docs-consistency.test.js` 的生成物守卫）钉住。**守卫的实际保证是「换行归一化后文本一致」**（CRLF/LF 视为相同——`.gitattributes` 已钉 `docs/surface/*.md eol=lf`），不是原始字节相等。入口合同（2026-09-22 收束包拆分）：`scripts/gen-certification.mjs` 是**纯库**——导出 `renderCertification()` 与探针内核具名导出（`probeExpressivity` / `checkProbeBase`），导入零副作用、零入口探测（任何 argv 形状下 import 都不生成/不检查/不退出）；进程入口是薄 CLI `scripts/gen-certification-cli.mjs`（无参＝写出、恰好 `--check`＝只读比对、其他任何参数＝非零退出且不写不查）——改 backend 代码/`CAPABILITY_NOTES` 后须 `npm run gen:certification` 再生成并提交。");
   lines.push("");
   lines.push(`## 一、${axesCountLabel()}轴能力闭集声明（strict === true）`);
   lines.push("");

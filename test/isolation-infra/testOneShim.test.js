@@ -83,7 +83,7 @@ test("test:one：worker 上下文横幅与全量同源同措辞（无豁免形�
   });
   assert.equal(r.status, 0);
   assert.match(r.stderr, /worker 上下文（WAO_IN_WORKER=1）/);
-  assert.match(r.stderr, /决定 0047/);
+  assert.match(r.stderr, /防向下派发门/);
 });
 
 test("test:one：worker 上下文 + Lead 豁免时横幅如实报告（豁免形态）", () => {

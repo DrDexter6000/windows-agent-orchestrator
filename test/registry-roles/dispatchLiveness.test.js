@@ -72,10 +72,11 @@ test("TD-158: 保留 flag 出现于透传即拒（--wait-timeout 是 TD-148 杀 
     const r = parseDispatchArgs([...base, "--", flag, "x"]);
     assert.ok(r.error && r.error.includes(`${flag} is managed`), `${flag} 应被拒绝：${r.error}`);
   }
-  // --wait-timeout 的拒绝文案必须点名 TD-148 红线（防回归：派发侧等待上限会杀 worker）
+  // 保留 flag 的拒绝文案必须说明"由脚本管理、观察窗走 --liveness-window-ms"（防回归：
+  // 派发侧等待上限不再由调用方透传）
   assert.match(
     parseDispatchArgs([...base, "--", "--wait-timeout", "85000"]).error,
-    /TD-148/,
+    /managed by dispatch-with-liveness.*--liveness-window-ms/,
   );
 });
 
@@ -95,8 +96,8 @@ test("TD-158: 合法调用逐字段解析 + 透传原样保留 + registry/run-di
   assert.deepEqual(r.passthrough, ["--model", "gpt-5.6-sol", "--isolate", "--registry", "config/agents.json", "--run-dir", "D:/tmp/wao-dl-fixture/runs"]);
 });
 
-test("TD-158: USAGE 钉关键内容（TD-158 出处、观察窗默认、透传说明）", () => {
-  assert.ok(USAGE.includes("TD-158"));
+test("TD-158: USAGE 钉关键内容（固定后台派发、观察窗默认、透传说明）", () => {
+  assert.ok(USAGE.includes("脚本固定用后台派发"));
   assert.ok(USAGE.includes("--liveness-window-ms"));
   assert.ok(USAGE.includes("--prompt-file"));
 });

@@ -113,7 +113,7 @@ test("TD-229 doctor：令牌缺席（env 删值 + reader 返回空）→ INFO �
     assert.ok(check, "有条目");
     assert.equal(check.status, "info", "缺席也恒 INFO");
     assert.ok(check.detail.includes("凭据拷贝模式"), `模式报对：${check.detail}`);
-    assert.ok(check.detail.includes("TD-229"), "指向 TD-229（轮换缺陷可追溯）");
+    assert.ok(check.detail.includes("副本内续期会让 ~/.claude 原登录失效"), "写明续期会让原登录失效（可追溯）");
     assert.ok(check.fix && check.fix.includes("claude setup-token"), `fix 给出迁移命令：${check.fix}`);
   } finally {
     restore();

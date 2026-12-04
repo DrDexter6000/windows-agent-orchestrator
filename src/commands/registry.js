@@ -278,7 +278,7 @@ async function registryValidateCommand(args, config) {
       // 0065（0045 §1.2 终局）：seatRole 弃用 advisory——raw 在场即提示（不回显值，
       // 固定安全形状；不拒载不改变 valid/退出码）。归一化已 strip 该字段。
       if (agent && typeof agent === "object" && Object.prototype.hasOwnProperty.call(agent, "seatRole")) {
-        warnings.push("seatRole 已废弃（0045 §1.2 终局：对抗性按审者×作者车道派生；读取面忽略）——可从 registry 删除该字段");
+        warnings.push("seatRole 已废弃（对抗性按审者×作者车道派生；读取面忽略）——可从 registry 删除该字段");
       }
       // TD-318 复核：条目自带的 id 字段不再生效（normalizeAgent 恒以键名为 id）。
       // 与键名不一致时给固定文案 warning——不回显那个值（它可能携带换行/敏感串，

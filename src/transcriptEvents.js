@@ -35,7 +35,7 @@
 export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   {
     type: "run.started",
-    description: "run 创建；记录生效 backend/cwd/model/worktreePath 与显式 override、agentArgs 摘要（count+sha256 指纹+addDirs 暴露面路径；无 args 缺席）。带 `--model` 覆盖的派发另含显式 `modelOverride` 字段，`model` 为合成后策略——只替换 `.id`，兄弟字段保留；`reasoning` 无条件落盘（agent 无 reasoning 时 JSON 省略该键），带 `--reasoning` 覆盖的派发另含显式 `reasoningOverride` 字段，合成后同样只替换 `.effort`；`providerKey` 无条件落盘，恒为 `null`（与 legacy 父 run 的字段缺失区分），也是 `run_continue` 续跑漂移比对的父侧 durable 事实（父侧为非 null 字符串时续跑拒绝）；delivery 派发另含 delivery 块（allowedPaths 等交付合同事实）；只读 ephemeral 轮的隔离树形态为私有克隆（决定 0102）时另含 `worktreeForm: \"private_clone\"` 与 `worktreeBaseCommit`（冻结基点完整 SHA）——resume 的延迟释放处置与回收普查按 worktreeForm 分流，没有该字段的转录一律按链接工作树处理。可选 `taskType`：派发时已知的任务类型（闭集 SSOT `OWNER_TASK_TYPES` = `src/transcript.js`；只在已知时写——CLI `--tag type=image` 写 `image`，会审席位按有无被审 run 写 `plan_review` 或 `delivery_review`，续修与 CLI retry 继承父运行/原运行的值；读侧结论 `untyped` 永不落盘）。可选 `retryOf`：CLI retry 的新运行记原 runId。两者缺席 = 这次派发没有对应事实（载荷字节不变）。",
+    description: "run 创建；记录生效 backend/cwd/model/worktreePath 与显式 override、agentArgs 摘要（count+sha256 指纹+addDirs 暴露面路径；无 args 缺席）。带 `--model` 覆盖的派发另含显式 `modelOverride` 字段，`model` 为合成后策略——只替换 `.id`，兄弟字段保留；`reasoning` 无条件落盘（agent 无 reasoning 时 JSON 省略该键），带 `--reasoning` 覆盖的派发另含显式 `reasoningOverride` 字段，合成后同样只替换 `.effort`；`providerKey` 无条件落盘，恒为 `null`（与 legacy 父 run 的字段缺失区分），也是 `run_continue` 续跑漂移比对的父侧 durable 事实（父侧为非 null 字符串时续跑拒绝）；delivery 派发另含 delivery 块（allowedPaths 等交付合同事实）；只读 ephemeral 轮的隔离树形态为私有克隆时另含 `worktreeForm: \"private_clone\"` 与 `worktreeBaseCommit`（冻结基点完整 SHA）——resume 的延迟释放处置与回收普查按 worktreeForm 分流，没有该字段的转录一律按链接工作树处理。可选 `taskType`：派发时已知的任务类型（闭集 SSOT `OWNER_TASK_TYPES` = `src/transcript.js`；只在已知时写——CLI `--tag type=image` 写 `image`，会审席位按有无被审 run 写 `plan_review` 或 `delivery_review`，续修与 CLI retry 继承父运行/原运行的值；读侧结论 `untyped` 永不落盘）。可选 `retryOf`：CLI retry 的新运行记原 runId。两者缺席 = 这次派发没有对应事实（载荷字节不变）。",
   },
   {
     type: "run.state_change",
@@ -47,7 +47,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.background_submitted",
-    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（第 165 批起由后端能力推导的在途纠偏通道事实——run_correct 的稳定门事实，resume 也从它恢复；旧运行缺席=当时没有通道）、可选 mcpParentImage（MCP 父进程镜像名溯源）、D2-②b 首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
+    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（由后端能力推导的在途纠偏通道事实——run_correct 的稳定门事实，resume 也从它恢复；旧运行缺席=当时没有通道）、可选 mcpParentImage（MCP 父进程镜像名溯源）、首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
   },
   {
     type: "run.session_reuse",
@@ -71,7 +71,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.metrics",
-    description: "token 用量、成本与耗时事实；含 `usageScope`（`run` 本运行 / `session` 会话累计 / `unknown`，决定 0114）与可选 `firstRequest`（后端看得到逐请求用量时的首个请求 input/cacheRead）；旁路，不触发状态转移。",
+    description: "token 用量、成本与耗时事实；含 `usageScope`（`run` 本运行 / `session` 会话累计 / `unknown`）与可选 `firstRequest`（后端看得到逐请求用量时的首个请求 input/cacheRead）；旁路，不触发状态转移。",
   },
   {
     type: "run.event",
@@ -111,7 +111,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.timed_out",
-    description: "legacy：只出现在旧转录。现在等待窗到期不写此事件，改写 `run.observation_deadline_reached`（通知不杀）；状态值保留在类型与 TERMINAL_STATES 中仅为读取 legacy 转录（findState/诊断/投影不得回归）。为什么见决定 0030。",
+    description: "legacy：只出现在旧转录。现在等待窗到期不写此事件，改写 `run.observation_deadline_reached`（通知不杀）；状态值保留在类型与 TERMINAL_STATES 中仅为读取 legacy 转录（findState/诊断/投影不得回归）。等待窗到期只通知、不终止 worker，因此不再写此事件。",
     legacy: true,
   },
   {
@@ -168,7 +168,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.delivery_failed",
-    description: "delivery 打包失败，含 deliveryCode + 脱敏摘要。打包中途发生过索引重置（决定 0130）时另携 stagedResetPaths（有界仓库相对路径清单）与超限标记 stagedResetTruncated（仅超限时出现；absent 非 null）。completionMarker:\"completed_empty\"（闭集 DONE_MARKERS 成员）表示 worker 零产出；空 diff 且 worker 按交付合同上报越界停手时另携 workerDeclared:\"scope_expansion_required\"（闭集标记，不带路径/理由自由文本——路径与理由在 worker 最终回复里）；由错误对象结构化属性（status/code/syscall/signal，不读消息原文）分得出的打包环境类别另携 errorClass（闭集 git_index_locked/file_locked/permission_denied/disk_full/git_spawn_failed/git_timeout/git_command_failed，SSOT=src/deliveryErrorClass.js；分不出时键缺席，absent 非 null）。",
+    description: "delivery 打包失败，含 deliveryCode + 脱敏摘要。打包中途发生过索引重置时另携 stagedResetPaths（有界仓库相对路径清单）与超限标记 stagedResetTruncated（仅超限时出现；absent 非 null）。completionMarker:\"completed_empty\"（闭集 DONE_MARKERS 成员）表示 worker 零产出；空 diff 且 worker 按交付合同上报越界停手时另携 workerDeclared:\"scope_expansion_required\"（闭集标记，不带路径/理由自由文本——路径与理由在 worker 最终回复里）；由错误对象结构化属性（status/code/syscall/signal，不读消息原文）分得出的打包环境类别另携 errorClass（闭集 git_index_locked/file_locked/permission_denied/disk_full/git_spawn_failed/git_timeout/git_command_failed，SSOT=src/deliveryErrorClass.js；分不出时键缺席，absent 非 null）。",
   },
   {
     type: "run.delivery_verification_passed",
@@ -284,7 +284,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.worktree_branch_kept",
-    description: "保留判定，两种树形态各一义：链接树是分支回收判定保留分支（{uniqueCommits：独有提交数} 或 {reason：-d 拒绝等原因}），分支回收失败绝不反过来污染释放结果（独立 try，事件即事实）；私有克隆（run.started.worktreeForm 为 private_clone，决定 0102）是删前检查判保留、整个克隆不删（{uniqueCommits：克隆里新写、源仓对象库没有的提交数} 或 {reason：head_drift / nested_worktree / probe_failed}）。",
+    description: "保留判定，两种树形态各一义：链接树是分支回收判定保留分支（{uniqueCommits：独有提交数} 或 {reason：-d 拒绝等原因}），分支回收失败绝不反过来污染释放结果（独立 try，事件即事实）；私有克隆（run.started.worktreeForm 为 private_clone）是删前检查判保留、整个克隆不删（{uniqueCommits：克隆里新写、源仓对象库没有的提交数} 或 {reason：head_drift / nested_worktree / probe_failed}）。",
   },
   {
     type: "run.lineage_closed",
@@ -300,22 +300,22 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "workflow.started",
-    description: "legacy：只出现在旧转录（workflow 层已由决定 0094 退役，不再有写入方）。DAG 执行开始（写独立 `wf_*.jsonl`，经 JsonlTranscript.append）：载荷 {workflowId, nodeCount, layers}；payload 冲突字段重命名保护信封（nodeRunId/nodeType/nodeAgentId）。",
+    description: "legacy：只出现在旧转录（workflow 层已退役，不再有写入方）。DAG 执行开始（写独立 `wf_*.jsonl`，经 JsonlTranscript.append）：载荷 {workflowId, nodeCount, layers}；payload 冲突字段重命名保护信封（nodeRunId/nodeType/nodeAgentId）。",
     legacy: true,
   },
   {
     type: "workflow.node.started",
-    description: "legacy：只出现在旧转录（workflow 层已由决定 0094 退役，不再有写入方）。DAG 节点开始（`wf_*.jsonl`）：载荷 {nodeId, nodeType, nodeAgentId}——节点的 type/agentId 写盘前改名，不覆盖信封字段。",
+    description: "legacy：只出现在旧转录（workflow 层已退役，不再有写入方）。DAG 节点开始（`wf_*.jsonl`）：载荷 {nodeId, nodeType, nodeAgentId}——节点的 type/agentId 写盘前改名，不覆盖信封字段。",
     legacy: true,
   },
   {
     type: "workflow.node.completed",
-    description: "legacy：只出现在旧转录（workflow 层已由决定 0094 退役，不再有写入方）。DAG 节点完成（`wf_*.jsonl`）：载荷 {nodeId, runId→nodeRunId, completed, error?}——typed 拒绝文案（如 dispatch_cwd_not_found）随本事件落盘，是 CLI 汇总外的唯一持久诊断出口。",
+    description: "legacy：只出现在旧转录（workflow 层已退役，不再有写入方）。DAG 节点完成（`wf_*.jsonl`）：载荷 {nodeId, runId→nodeRunId, completed, error?}——typed 拒绝文案（如 dispatch_cwd_not_found）随本事件落盘，是 CLI 汇总外的唯一持久诊断出口。",
     legacy: true,
   },
   {
     type: "workflow.completed",
-    description: "legacy：只出现在旧转录（workflow 层已由决定 0094 退役，不再有写入方）。DAG 执行完成（`wf_*.jsonl`）：载荷 {workflowId, completed, executed[], skipped[]}。",
+    description: "legacy：只出现在旧转录（workflow 层已退役，不再有写入方）。DAG 执行完成（`wf_*.jsonl`）：载荷 {workflowId, completed, executed[], skipped[]}。",
     legacy: true,
   },
 ].map((entry) => Object.freeze({ legacy: false, ...entry })));
