@@ -97,3 +97,4 @@
 | TD-403 | 第三轮 workflow 地图梳理（12-01）延后的小项：`references/` 在 ssot 类别表无登记；决定档模板两说（§1.2 表写 context/decision/consequences，正文与新建决定写背景/决定/被否方案/已知局限，`wao decision add` 写三段英文骨架）；团队页缺 0135 的指针；普通批次的分支工作树放哪没写；代启屏保没有面向使用者的一句；consult 页与团队页 auditor 段重复（原 consult:144 行号已漂移） | 开放 | 择机：改到相关页时顺手做；`references/` 入口与模板统一先定方案 | docs/ssot.md src/waoDecisions.js |
 | TD-408 | 各车道额度的剩余与重置时间没有数据源：`lead_preflight` 与 Owner 看板只有最近观测。12-04 对比 Orca（能看各家用量与重置时间）时三方认为值得做：只作只读事实给 Lead，换不换车道仍由 Lead 定，不自动换号 | 开放 | 择机：先做读取便宜的运行时，每家一个读取口放在 Backend 后 | 0131 |
 | TD-409 | 观察：worker 卡在要 Lead 拍板的地方时没有固定的提问格式，可能自己猜。设想：最终回答按固定格式写问题，控制面从转录读出，Lead 用 `run_continue` 回答（学 Orca `ask` 的意图，不学回调通道） | 开放 | 等样本：在真实运行里找到 worker 该问却瞎猜的实例再做；没有就了结 |  |
+| TD-410 | 几个源文件过大，难读、易冲突、worker 读一次很费 token：`src/mcp/server.js` 约 423 KB、`src/runManager.js` 约 323 KB、`src/commands/runs.js` 约 216 KB（12-04 量） | 开放 | 择机：下次要大改其中一个时按职责拆开，不单独为拆而拆 |  |
