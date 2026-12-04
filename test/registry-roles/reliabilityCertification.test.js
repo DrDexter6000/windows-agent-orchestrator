@@ -101,7 +101,7 @@ test("certifyCase: core passes but strict evidence fails -> draft-only", () => {
   assert.equal(result.capabilities.commandEvidence, false);
 });
 
-test("certifyCase 0073: the declared command exit-code gap is conditional (Owner ruling 2026-10-13); it never reaches certified", () => {
+test("certifyCase 0073: the declared command exit-code gap is conditional; it never reaches certified", () => {
   const result = certifyCase({
     caseId: "deepseek-acp delta",
     checks: [
@@ -124,7 +124,7 @@ test("certifyCase 0073: the declared command exit-code gap is conditional (Owner
   assert.equal(result.capabilities.commandEvidence, undefined, "N/A must not create a green or red capability claim");
   assert.match(result.reason, /command exit-code evidence is not applicable/i);
   assert.match(result.reason, /declared capability gap/);
-  assert.match(result.reason, /2026-10-13/);
+  assert.match(result.reason, /conditional/);
 });
 
 test("certifyCase 0073: the ruling covers that one axis only — any other required strict N/A stays draft-only", () => {
