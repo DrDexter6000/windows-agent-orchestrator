@@ -94,6 +94,36 @@ export function probeMachineWiring(agent, { isFileFn, processEnv = process.env, 
   return backend.probeMachineWiring({ agent, isFileFn, processEnv, loadBearingEnvDecls, resolveLoadBearingEnvFull, userEnvValues });
 }
 
+/**
+ * 额度读取能力查询（第 220 批，TD-408 第一刀）：按 agent.backend 构造后端，它
+ * 实现了 quotaScope / readQuota 就交出读取器，否则 null——共享层只调本函数，
+ * 不出现后端身份串，也不自己按运行时名分支（仓库不变量 3）。null 即"该车道没有
+ * 额度数据源"。这是可选能力，不是认证能力轴：不进 BACKEND_CAPABILITY_AXES。
+ *
+ * 返回的读取器：
+ *   source          数据源标签（进读数的 source 字段）
+ *   scopeOf(agent, { resolver }) → Promise<string|null>  登录作用域键（缓存按它分）
+ *   read(agent, { resolver, timeoutMs, now }) → Promise<object>  quotaRead.js 闭集形状的读数
+ *
+ * @param {object} agent - 规范化后的 agent（读 backend 与车道入口/环境）
+ * @param {object} [opts] - 透传 backendFor
+ * @returns {{ source: string|null, scopeOf: Function, read: Function }|null}
+ */
+export function quotaReaderFor(agent, opts = {}) {
+  let backend;
+  try {
+    backend = backendFor(agent, opts);
+  } catch {
+    return null; // 未知后端：能力面不猜
+  }
+  if (typeof backend.readQuota !== "function" || typeof backend.quotaScope !== "function") return null;
+  return {
+    source: typeof backend.quotaSource === "string" ? backend.quotaSource : null,
+    scopeOf: (a, o) => backend.quotaScope(a, o),
+    read: (a, o) => backend.readQuota(a, o),
+  };
+}
+
 // ── 服务端中止实现的选择（wao stop / run_stop 的服务端路由，唯一选择处） ─────────
 //
 // 会话记录（session.created）带 serveUrl 的运行，停止时由这里按会话记录的 backend

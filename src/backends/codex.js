@@ -1,8 +1,12 @@
 import { existsSync } from "node:fs";
 import { spawnSync, execSync } from "node:child_process";
 import { join } from "node:path";
-import { ProcessBackend, isProcessPlaceholderSessionId } from "./processBackend.js";
+import { ProcessBackend, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { CodexStreamParser } from "./parsers/codex.js";
+import {
+  APP_SERVER_SUBCOMMAND, QUOTA_SOURCE, quotaChildEnv, readCodexQuota,
+} from "./codexQuota.js";
+import { QUOTA_READ_TIMEOUT_MS, quotaReadingFailed } from "./quotaRead.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 
 // 决定 0086：codex 车道每次调用显式启用的 OS 写沙箱参数。首轮 `exec` 与 resume 轮
@@ -92,6 +96,12 @@ export class CodexBackend extends ProcessBackend {
   // developer instructions，新的 `-c developer_instructions` 不生效。resume 轮由
   // ProcessBackend 把本轮合同重述进提示词。
   resumeKeepsSessionInstructions = true;
+
+  // 第 220 批（TD-408 第一刀）：额度只读能力。可选能力，不是认证能力轴（不进
+  // BACKEND_CAPABILITY_AXES）——共享层经 factory 的 quotaReaderFor 按能力查询拿到
+  // quotaScope / readQuota，不按运行时名分支；其余后端不实现，结果即无数据源。
+  // 协议、环境与投影都在 ./codexQuota.js；读数形状在 ./quotaRead.js。
+  quotaSource = QUOTA_SOURCE;
 
   /**
    * M11-9 capability: Codex can express model (--model) and reasoning
@@ -189,6 +199,61 @@ export class CodexBackend extends ProcessBackend {
       return { binary: process.execPath, prependArgs: [jsPath] };
     }
     return super.resolveBinary(agent);
+  }
+
+  /**
+   * 第 220 批：本车道额度读取的登录作用域键——生效 CODEX_HOME 的规范化路径
+   * （codexQuota.js 的 quotaScopeKey）。缓存层用它区分"读的是哪个登录"。
+   * 环境构建不了时返回 null，不抛出。
+   *
+   * @param {object} agent 生效条目（normalize 后）
+   * @param {object} [opts] { resolver }：本次命令的环境解析器（用户环境桥按名字只读一次）
+   * @returns {Promise<string|null>}
+   */
+  async quotaScope(agent, opts = {}) {
+    try {
+      return (await quotaChildEnv(this, agent, opts)).scopeKey;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 第 220 批：读本车道的额度剩余与重置时间——起一次 codex app-server，握手后发
+   * 只读请求 account/rateLimits/read，然后结束子进程（不跑模型、不花 token）。
+   * 与真实派发同一套起法：resolveInvocationPrefix 解析车道入口、
+   * compileInvocation 编译 argv、buildChildEnv 构建环境。从不抛出：一切失败都是
+   * 闭集原因码的 read_failed 读数，不带子进程原文。
+   *
+   * @param {object} agent 生效条目（normalize 后）
+   * @param {object} [opts] { resolver, timeoutMs, now }
+   * @returns {Promise<object>} quotaRead.js 闭集形状的读数（ok / read_failed）
+   */
+  async readQuota(agent, opts = {}) {
+    const now = typeof opts.now === "function" ? opts.now : Date.now;
+    let context;
+    let compiled;
+    try {
+      context = await quotaChildEnv(this, agent, opts);
+      const prefix = await this.resolveInvocationPrefix(agent ?? {});
+      compiled = compileInvocation({
+        binary: prefix.binary,
+        builtArgs: [...prefix.args, APP_SERVER_SUBCOMMAND],
+        platform: process.platform,
+      });
+    } catch {
+      // 入口解析不了、命令行超预算、环境构建不了：读取进程起不来。
+      return quotaReadingFailed("spawn_failed", new Date(now()).toISOString(), QUOTA_SOURCE);
+    }
+    return readCodexQuota({
+      compiled,
+      childEnv: context.childEnv,
+      cwd: typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : process.cwd(),
+      timeoutMs: opts.timeoutMs,
+      spawnFn: this._spawnFn,
+      killFn: (child) => this._kill(child),
+      now,
+    });
   }
 
   /**

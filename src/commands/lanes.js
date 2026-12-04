@@ -21,6 +21,11 @@
 //     src/application/laneProfile.js）；画像路径经视图对象的 traitsPath 字段
 //     展示。画像加载器经 lanesView.js 的 re-export 取得（0087 守卫边：
 //     本文件不准直接引用 laneProfile.js）。
+// 220 批（TD-408 第一刀）：--quota——显式带开关才读各车道的额度剩余与重置时间
+//   （只读、不花 token；读取与缓存在 application/laneQuota.js，按后端能力取数据
+//   源）。每条车道多一行"额度"，--json 每条车道多一个 quota 字段；读失败不改变
+//   其余输出与退出码；不带开关时行为逐字节不变。lanesView 不碰额度（保持纯
+//   函数）：额度在这里读好后随行注入。
 
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -30,6 +35,7 @@ import { getRegistryInventoryWithIssues } from "../application/registryInventory
 import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
 import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE } from "../application/lanesView.js";
+import { collectLaneQuota } from "../application/laneQuota.js";
 // 本次请求的车道表（一次调用读一次；不再有配对判定）。
 import { lanesDocForCall } from "./shared.js";
 import { probeCliOnPath, probeKeyEnvSource, probeKimiTokenFile } from "./onboarding.js";
@@ -38,14 +44,15 @@ import { probeCliOnPath, probeKeyEnvSource, probeKimiTokenFile } from "./onboard
 import { escapeControlChars } from "../safeText.js";
 
 function parseOptions(args) {
-  const options = { json: false, evidence: false, registry: undefined, runDir: undefined };
+  const options = { json: false, evidence: false, quota: false, registry: undefined, runDir: undefined };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--json") options.json = true;
     else if (a === "--evidence") options.evidence = true;
+    else if (a === "--quota") options.quota = true;
     else if (a === "--registry") options.registry = args[++i];
     else if (a === "--run-dir") options.runDir = args[++i];
-    else throw new Error(`wao lanes: unknown option "${a}"（支持：--json / --evidence / --registry FILE / --run-dir DIR）`);
+    else throw new Error(`wao lanes: unknown option "${a}"（支持：--json / --evidence / --quota / --registry FILE / --run-dir DIR）`);
   }
   return options;
 }
@@ -154,9 +161,66 @@ function sharedQuotaPoolsBlock(rows) {
   ];
 }
 
+// ── 220 批：额度行（--quota）─────────────────────────────────────────────────
+// 额度是给 Lead 选车道参考的事实，不改派发。读数形状的唯一定义在
+// src/backends/quotaRead.js（status: ok | no_source | read_failed）。
+
+const QUOTA_WINDOW_LABEL = { primary: "主窗口", secondary: "次窗口" };
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+/** 本地时间 YYYY-MM-DD HH:mm。 */
+function localClock(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** 本地时间并明写偏移（读的人不用猜是哪个时区）。 */
+function localDateTime(ms) {
+  const offsetMin = -new Date(ms).getTimezoneOffset();
+  const abs = Math.abs(offsetMin);
+  return `${localClock(ms)} UTC${offsetMin >= 0 ? "+" : "-"}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+}
+
+function utcClock(unixSec) {
+  const d = new Date(unixSec * 1000);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`;
+}
+
+/** 与本车道共用额度池的其它车道（画像 quotaPool，车道表事实；声明序）。 */
+function quotaPoolPeers(row, rows) {
+  const pool = row.traits?.quotaPool;
+  if (typeof pool !== "string") return [];
+  return rows.filter((other) => other.id !== row.id && other.traits?.quotaPool === pool).map((other) => other.id);
+}
+
+/** "额度:" 冒号后的值：读数时间、每个额度项的每个窗口、重置券、可正常用量、共用注记。 */
+function quotaValue(reading, peers, notWired) {
+  const shared = peers.length > 0 ? `；与 ${peers.join("、")} 共用` : "";
+  if (reading.status === "read_failed") return `读取失败（${reading.reasonCode}）${shared}`;
+  if (reading.status === "no_source") {
+    return `无数据源${notWired ? "（车道未启用或条目无效，不读）" : ""}${shared}`;
+  }
+  const parts = [`读于 ${localClock(Date.parse(reading.observedAt))}`];
+  for (const limit of reading.limits) {
+    const windows = limit.windows.length === 0
+      ? "无窗口数据"
+      : limit.windows.map((w) => `${QUOTA_WINDOW_LABEL[w.kind] ?? w.kind} 已用 ${w.usedPercent}%（`
+        + `${w.windowMins === null ? "窗口长度未知" : `${w.windowMins} 分钟`}，`
+        + `${w.resetsAt === null ? "重置时间未知" : `重置 ${localDateTime(w.resetsAt * 1000)} / ${utcClock(w.resetsAt)}`}）`).join("，");
+    parts.push(`${limit.limitName ?? limit.limitId ?? "额度"}: ${windows}`);
+  }
+  parts.push(`重置券 ${reading.resetCredits === null ? "数量未知" : `${reading.resetCredits} 张`}`);
+  parts.push(`可正常用量: ${reading.ordinaryUsageAllowed === null ? "未知" : reading.ordinaryUsageAllowed ? "是" : "否"}`);
+  return `${parts.join("；")}${shared}`;
+}
+
 // 153 批：细节只列例外（常态不占行）；evidence/source/sha256 是审计出处，
 // 收进 --evidence。行序与各行内容不变，只少掉"人人一样"的行。
-function renderLane(row, width, dimensionLabels, evidence) {
+// 220 批：quota（只在 --quota 时给）= { reading, peers }——额度行放在车道块末尾。
+function renderLane(row, width, dimensionLabels, evidence, quota = null) {
   const body = width - 4; // 缩进 4 后的可用宽
   const lines = [];
   const emit = (label, value) => {
@@ -248,6 +312,9 @@ function renderLane(row, width, dimensionLabels, evidence) {
       lines.push(`  credential: token 文件 ${row.readyTokenFile}（kimiHome 车道凭据=server.token；缺失或为空=未就绪；doctor 同查此文件）`);
     }
   }
+  if (quota) {
+    emit("额度", quotaValue(quota.reading, quota.peers, row.wiring !== "wired"));
+  }
   return lines;
 }
 
@@ -315,8 +382,17 @@ export async function lanesCommand(args, config) {
     readyRows: ready.rows, registryError,
   });
 
+  // 220 批：额度只在显式带 --quota 时读。读取从不抛出，每条车道都拿到闭集形状的
+  // 读数（没有数据源、读失败都是读数的一种），所以这一步不改退出码，也不改其余
+  // 输出。config.laneQuota 是测试缝（读取器/缓存/用户环境读器的注入）。
+  const quotaById = options.quota
+    ? await collectLaneQuota({ lanes: view.lanes, agents: registryAgents }, config?.laneQuota)
+    : null;
+
   if (options.json) {
-    const payload = { ...view, registryPath };
+    const payload = quotaById
+      ? { ...view, lanes: view.lanes.map((row) => ({ ...row, quota: quotaById.get(row.id) })), registryPath }
+      : { ...view, registryPath };
     console.log(JSON.stringify(payload, null, 2));
   } else {
     const width = 120;
@@ -376,7 +452,9 @@ export async function lanesCommand(args, config) {
     } else {
       for (const row of view.lanes) {
         out.push("");
-        out.push(...renderLane(row, width, view.dimensionLabels, options.evidence));
+        const reading = quotaById?.get(row.id) ?? null;
+        out.push(...renderLane(row, width, view.dimensionLabels, options.evidence,
+          reading ? { reading, peers: quotaPoolPeers(row, view.lanes) } : null));
       }
       if (view.issues.length > 0) {
         out.push("");
