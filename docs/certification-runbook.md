@@ -161,8 +161,8 @@ npm run smoke           # 自动探测 claude/codex
 npm run smoke -- claude # 只测 claude
 npm run smoke -- --isolate  # 测 worktree 隔离
 
-# 跑 runtime certification（消耗真实 API token）
-npm run reliability
+# 跑认证（消耗真实 token；最多 4 实例并发）
+npm run reliability   # 整表跳过暂停（dispatchHold）车道；--agent 点名照跑
 npm run reliability -- --profile strict
 npm run reliability -- --profile delta   # delta 子集（新 lane 先行认证，见下节）
 
@@ -171,7 +171,7 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --dry-
 node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-age-days 7
 ```
 
-`npm run reliability` 解析出 0 个认证 case 时 exit 2，不报 ALL PASS；注册表的认证矩阵有非法行（手写行指向车道、悬空、同一自包含条目多行）时，跑任何 case 之前就拒绝、exit 2，与 `registry validate` 同一判据（`npm run component-check` 的零目标规则见「组件层验证」第 13 条）。
+`npm run reliability` 解析出 0 个认证 case 时 exit 2，不报 ALL PASS；注册表的认证矩阵有非法行时，跑任何 case 之前就拒绝、exit 2，与 `registry validate` 同一判据（component-check 的零目标规则见「组件层验证」第 13 条）。
 
 ## delta 认证规程
 
