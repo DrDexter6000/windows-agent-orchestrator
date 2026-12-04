@@ -107,6 +107,10 @@ decides. The playbook catalog is read on demand via MCP resources
 application service as the CLI fallback, producing identical transcript durable facts.
 The tool table is generated in [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md); the Lead's routing contract is in [`SKILL.md`](SKILL.md).
 
+**Owner dashboard** — `wao dashboard` opens a local, read-only browser page for the human
+owner: runs across projects, items that need attention, and live worker activity,
+without pouring that activity into the Lead's context (`wao manual maintenance`).
+
 **Milestones:** progress and per-milestone scope live in
 [`docs/roadmap.md`](docs/roadmap.md) — the single authority for milestone
 progress (this README deliberately does not restate the completed range here).

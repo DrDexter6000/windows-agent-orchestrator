@@ -83,6 +83,9 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 不占工具面。每个改状态的操作都与 CLI fallback 调用同一共享 application service，产生
 相同的 transcript 持久事实。工具表由代码生成在 [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md)；Lead 的路由契约见 [`SKILL.md`](SKILL.md)。
 
+**Owner 看板**——`wao dashboard` 为人类 Owner 打开本地只读网页：跨项目的运行、待你关注的事项和 worker 实时活动，
+不把这些活动灌进 Lead 的上下文（`wao manual maintenance`）。
+
 **里程碑进度**：以 [`docs/roadmap.md`](docs/roadmap.md) 为唯一权威（每期范围与完成状态都在那里）——README 刻意不复述已完成范围。
 
 认证默认是关于 worker 已记录可靠性的 advisory 证据，不是派发许可门；Owner 可在 MCP 边界打开门禁，只派已认证车道。两层验证、delta 认证
