@@ -33,7 +33,7 @@
           "stars": 5,
           "basis": "measured",
           "n": 225,
-          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（第 116 批起读各项目会审记录与审计员只读运行，结论含按答复开头推断，决定 0128 之前的口径），统计到 2026-11-18",
+          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
           "note": "最严：认出结论的 122 次里判先修 100 次；同场比 deepseek-flash 严 2、松 1、同 8，比 opus 严 1、同 4；常附可复现的反例"
         },
         "design": {
@@ -148,7 +148,7 @@
           "basis": "measured",
           "n": 174,
           "score": { "hits": 137, "total": 174, "label": "与 Lead 终裁一致" },
-          "evidence": "提交 0b06602：台账重建 12 份同题材料（如 run_20261013194459495xmuqx9）",
+          "evidence": "提交 0b06602：台账重建 12 份同题材料",
           "note": "同批 deepseek-flash 144；守格式最好"
         },
         "code": {
@@ -156,14 +156,14 @@
           "basis": "measured",
           "n": 159,
           "score": { "hits": 56, "total": 159, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计（脚本 runs-archive/2026-11/dev-worktree-b115-20261118/lineage.mjs）",
+          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
           "note": "落地 127/159，平均修正 0.74 轮，修完多能落地；life-index 大活一次落地 4/15、中位 83 分钟/谱系；横评隐藏测试 79/84"
         },
         "review": {
           "stars": 1,
           "basis": "measured",
           "n": 17,
-          "evidence": "提交 4f1b7fd、412dc47；同题横评（10-17 五题×3 轮、10-29 V1 复测，按答案键人工判分），运行如 run_202610171842445443q0yyz；标为中等严重仍判通过见 run_20261029033516395a1rk5f",
+          "evidence": "提交 4f1b7fd、412dc47；同题横评（10-17 五题×3 轮、10-29 V1 复测，按答案键人工判分）；另见标为中等严重仍判通过的实例",
           "note": "该判先修的 17 次（会审 2、横评 15）全判通过；横评关键缺陷只找到 7/24，自己标为中等严重的缺陷也放行"
         },
         "design": {
@@ -217,7 +217,7 @@
           "basis": "measured",
           "n": 99,
           "score": { "hits": 68, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-10-29，台账重建 5 题×1 轮，逐条对照 Lead 终裁）；运行如 run_202610290624000489r3zuf",
+          "evidence": "同题横评（2026-10-29，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
           "note": "同日 kimi 68、deepseek-flash 70；引文 4 处不逐字、2 处超长；GLM 高峰时段中位用时 10.0 分钟"
         },
         "code": {
@@ -225,7 +225,7 @@
           "basis": "measured",
           "n": 23,
           "score": { "hits": 14, "total": 23, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计（脚本 runs-archive/2026-11/dev-worktree-b115-20261118/lineage.mjs）",
+          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
           "note": "落地 17/23，平均修正 0.13 轮（WAO 16 条、d2-domain 7 条）；横评隐藏测试 27/28、DEC-05 未过"
         },
         "review": {
@@ -233,7 +233,7 @@
           "basis": "measured",
           "n": 5,
           "score": { "hits": 1, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-10-29，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；运行如 run_20261029064019971uwopzm",
+          "evidence": "同题横评（2026-10-29，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
           "note": "5 题都该判先修，全答 PASS_WITH_NOTES（含自标中等严重的）；找到的含两处半分；同日 kimi 5/8、4/5；中位 22.2 分钟"
         },
         "design": {
@@ -282,7 +282,7 @@
           "basis": "measured",
           "n": 99,
           "score": { "hits": 68, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，台账重建 5 题×1 轮，逐条对照 Lead 终裁）；运行如 run_20261029032023925b809zt",
+          "evidence": "同题横评（2026-10-29，K3.1 Pro，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
           "note": "同轮 deepseek-flash 70/99；中位用时 3.0 分钟"
         },
         "code": {
@@ -290,7 +290,7 @@
           "basis": "measured",
           "n": 2,
           "score": { "hits": 26, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，2 个实现题×1 轮，按隐藏测试判分）；运行如 run_20261029033538314zj2ryq",
+          "evidence": "同题横评（2026-10-29，K3.1 Pro，2 个实现题×1 轮，按隐藏测试判分）",
           "note": "横评全过 1/2，用时 20/21 分钟；实际交付 2 条（life-index）各修 2 轮才落地"
         },
         "review": {
@@ -298,8 +298,8 @@
           "basis": "measured",
           "n": 5,
           "score": { "hits": 5, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；运行如 run_20261029032116699xqj24a；实际会审 `npm run lane-review-stats -- --since 2026-10-29`；b81 三席同审见 consult_20261107082131876oo95dt",
-          "note": "判先修 4/5（同轮 deepseek-flash 6/8、5/5）；实际会审判定不比同场松，但 b81 所找缺陷少于 deepseek-flash、opus"
+          "evidence": "同题横评（2026-10-29，K3.1 Pro，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；实际会审 `npm run lane-review-stats -- --since 2026-10-29`；另有一次三席同审",
+          "note": "判先修 4/5（同轮 deepseek-flash 6/8、5/5）；实际会审判定不比同场松，但那次三席同审所找缺陷少于 deepseek-flash、opus"
         },
         "design": {
           "stars": 4,
@@ -357,14 +357,14 @@
           "basis": "measured",
           "n": 14,
           "score": { "hits": 8, "total": 14, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计（脚本 runs-archive/2026-11/dev-worktree-b115-20261118/lineage.mjs）",
+          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
           "note": "落地 13/14，平均修正 0.36 轮；carloha_fde 13 条中位 13 分钟/谱系"
         },
         "review": {
           "stars": 4,
           "basis": "measured",
           "n": 81,
-          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（第 116 批起读各项目会审记录与审计员只读运行，结论含按答复开头推断，决定 0128 之前的口径），统计到 2026-11-18",
+          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
           "note": "认出结论的 54 次里判先修 29 次；同场比 deepseek-flash 严 3、松 2、同 16，比 sol 松 1、同 4"
         },
         "design": {
@@ -469,7 +469,7 @@
           "basis": "measured",
           "n": 99,
           "score": { "hits": 67, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）；运行如 run_20261125195635397bptk0y",
+          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
           "note": "引文全部逐字，超长 5 处；中位用时 2.1 分钟；同题 deepseek-flash 70/99、kimi 68/99"
         },
         "code": {
@@ -477,15 +477,15 @@
           "basis": "measured",
           "n": 2,
           "score": { "hits": 28, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，2 个实现题×1 轮，按隐藏测试判分）；第 149 批谱系 run_20261125213057601h1xwsc（3 轮落地）",
-          "note": "横评两题全过（同题 glm-flash 27/28、kimi 26/28 均 3 星）；第 149 批实交付修两轮才落地，漏的是不可信输入的边界；样本少"
+          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，2 个实现题×1 轮，按隐藏测试判分）；一次实交付谱系（3 轮落地）",
+          "note": "横评两题全过（同题 glm-flash 27/28、kimi 26/28 均 3 星）；那次实交付修两轮才落地，漏的是不可信输入的边界；样本少"
         },
         "review": {
           "stars": 2,
           "basis": "measured",
           "n": 5,
           "score": { "hits": 4, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；运行如 run_20261125210727324he2usm",
+          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
           "note": "判先修 2/5，偏松：V1 实测证明了凭据前缀泄漏，却评为低、判通过；中位 3.2 分钟；同题 kimi 5/8、判先修 4/5（3 星）"
         },
         "design": {
@@ -583,7 +583,7 @@
           "basis": "measured",
           "n": 396,
           "score": { "hits": 277, "total": 396, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（台账重建 5 题：10-17 三轮、10-29 rc.4 复测一轮，逐条对照 Lead 终裁）；运行如 run_20261017183554062qzyrui",
+          "evidence": "同题横评（台账重建 5 题：10-17 三轮、10-29 rc.4 复测一轮，逐条对照 Lead 终裁）",
           "note": "10-29 复测 70/99 与前三轮持平（glm-pro 三轮 204/297）；中位用时 2.4 分钟"
         },
         "code": {
@@ -591,7 +591,7 @@
           "basis": "measured",
           "n": 45,
           "score": { "hits": 16, "total": 45, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18 与 11-21 至 11-26，五个项目已收口的交付谱系按首轮车道计（脚本 runs-archive/2026-11/dev-worktree-b115-20261118/lineage.mjs）",
+          "evidence": "WAO 运行记录 2026-10-25 至 11-18 与 11-21 至 11-26，五个项目已收口的交付谱系按首轮车道计",
           "note": "11-21 起落地 22 条只 2 条一次过、平均修 1.3 轮（同期 carloha_fde 的 glm-pro 8/15）；此前 14/23；横评隐藏测试 107/112"
         },
         "review": {
@@ -599,7 +599,7 @@
           "basis": "measured",
           "n": 20,
           "score": { "hits": 24, "total": 32, "label": "关键缺陷找到" },
-          "evidence": "同题横评（5 个含真缺陷的会审题：10-17 三轮、10-29 rc.4 复测一轮，按答案键人工判分）；运行如 run_2026101718424367861t4ai",
+          "evidence": "同题横评（5 个含真缺陷的会审题：10-17 三轮、10-29 rc.4 复测一轮，按答案键人工判分）",
           "note": "横评判先修 15/20；实际会审 165 次（10-29 起），同场比 opus 严 2、松 3、同 16，比 sol 严 1、松 2、同 8"
         },
         "design": {
