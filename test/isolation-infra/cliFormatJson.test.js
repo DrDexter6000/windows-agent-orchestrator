@@ -15,7 +15,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -356,6 +356,23 @@ test("TD-86 守卫: wao decision list 默认 text 输出逐行索引（CLI 级�
     const r = await runCli(["wao", "decision", "list", "--cwd", dir]);
     assert.equal(r.status, 0);
     assert.equal(r.stdout.trim(), "0001 | 状态读丰富查询", "无 --format 时逐行打印，字节不变");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("wao decision：状态目录下没有 decisions/ 时 list 在 stderr 说明去向、add 明确拒绝", async () => {
+  const dir = makeTempDir("wao-dec-missing-");
+  try {
+    mkdirSync(join(dir, ".wao"), { recursive: true });
+    const list = await runCli(["wao", "decision", "list", "--cwd", dir]);
+    assert.equal(list.status, 0, "list 仍是只读查询，退出码 0");
+    assert.equal(list.stdout.trim(), "", "没有索引行");
+    assert.match(list.stderr, /no decisions\/ under .*--state-dir <dir>/, "stderr 说明决定档可能在别处");
+    const add = await runCli(["wao", "decision", "add", "--cwd", dir, "--title", "t"]);
+    assert.notEqual(add.status, 0, "add 不在缺失的目录里建档");
+    assert.match(add.stderr, /--state-dir <dir>/);
+    assert.ok(!existsSync(join(dir, ".wao", "decisions")), "add 失败时不建 decisions/");
   } finally {
     cleanupDir(dir);
   }

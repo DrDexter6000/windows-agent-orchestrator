@@ -54,3 +54,5 @@ Plain JavaScript ESM, named exports, two-space indentation, and async/await. Mat
 ## WAO Development Lead Only (workers skip)
 
 Start work by checking `wao feedback list` (how: `docs/usage/host.md` §反馈收件箱); each open entry either enters the ledger or is closed with a written reason. Workers do not do this.
+
+The ledger, decisions, incident reports, plans and release evidence are kept in a private repository, not here. On the maintainer's machine, `.dev/maintainer.md` in the main checkout (untracked) says where it is and how to use it; read it before recording any of these, before `wao worktree reclaim`, and before a release.

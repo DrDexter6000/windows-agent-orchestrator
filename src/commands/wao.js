@@ -16,7 +16,8 @@
 // 本模块内部 helper：resolveArtifactPath（wao stage 的 run 路径解析，随 stage 搬迁）。
 
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 import { initWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
@@ -140,6 +141,11 @@ async function waoDecisionCommand(args, config) {
   const options = parseOptions(tail);
   const cwd = resolveTargetCwd(options);
   const waoDir = getWaoDir(cwd, options.stateDir ?? config.stateDir);
+  // 决定档可以不在本状态目录里（放在别的仓库）：缺 decisions/ 时说清楚去向，
+  // 不让 list 静默返回空、add/show 报裸 ENOENT。
+  const missingDecisions = `no decisions/ under ${waoDir} — if the decision records live elsewhere, pass --state-dir <dir>`;
+  const decisionsPresent = existsSync(join(waoDir, "decisions"));
+  if ((sub === "add" || sub === "show") && !decisionsPresent) throw new Error(missingDecisions);
 
   if (sub === "add") {
     if (!options.title) throw new Error("wao decision add requires --title");
@@ -154,6 +160,7 @@ async function waoDecisionCommand(args, config) {
     return;
   }
   if (sub === "list") {
+    if (!decisionsPresent) console.error(missingDecisions);
     const list = await listDecisions(waoDir);
     // TD-86（D2 A1）：--format json 包装 {decisions: string[]}——map 索引行原样，
     // 不发明 id/title 解析。
