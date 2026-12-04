@@ -47,7 +47,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.background_submitted",
-    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（由后端能力推导的在途纠偏通道事实——run_correct 的稳定门事实，resume 也从它恢复；旧运行缺席=当时没有通道）、可选 mcpParentImage（MCP 父进程镜像名溯源）、D2-②b 首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
+    description: "后台派发的首条 durable 事实（runDispatch/runContinue 在派发器进程写，先于 detached runner 启动）：background:true、解析后的绝对所有权 cwd（相对 cwd 不可证明工作区身份；runDispatch 的交付所有权记录 run.background_submitted.cwd 即取自它）、scorecardConfigured、deliveryRequested、可选 correctable:true（由后端能力推导的在途纠偏通道事实——run_correct 的稳定门事实，resume 也从它恢复；旧运行缺席=当时没有通道）、可选 mcpParentImage（MCP 父进程镜像名溯源）、首事件落档的桶归属事实；runContinue 续跑写时另含 continuation: true、parentRunId 与线系根标识 rootRunId。",
   },
   {
     type: "run.session_reuse",

@@ -1177,7 +1177,7 @@ export function backendCapabilityConsistencyChecks({
   const roleContract = declared.supportsRoleContract === true;
   const exitCode = declared.reportsCommandExitCode === true;
   const resumeEvidenceReason = resumeEvidence?.detail
-    ?? "no real-resume evidence reference on file for this backend — run the Phase-6 style resume drill and register its evidence (SESSION_REUSE_EVIDENCE_SOURCES)";
+    ?? "no real-resume evidence reference on file for this backend — run a real cross-run resume drill and register its evidence (SESSION_REUSE_EVIDENCE_SOURCES)";
   const resumeEvidenceRequirement = `real cross-run resume evidence required (never a bare session id). ${resumeEvidenceReason}`;
   const reuseCheck = reuse
     ? resumeEvidence?.accepted === true
@@ -1253,13 +1253,13 @@ export function backendCapabilityConsistencyChecks({
       "operational",
       exitCode
         ? `declared=true: command exit-code evidence must be producible (probe run scorecard commandsPassed — the product judgment incl. the toolCallId to tool_result inference channel). commandsPassed=${commandExitCodeEvidence?.passed ?? null}`
-        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration",
+        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration (evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
       exitCode
         ? { capability: "reportsCommandExitCode" }
         : {
           pass: false,
           state: "not-applicable",
-          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (honest declaration)",
+          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (honest declaration; evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
           capability: "reportsCommandExitCode",
         },
     ),
@@ -2564,7 +2564,7 @@ export function createComponentDrills(deps) {
         resumeEvidence = {
           accepted: false,
           state: "inconclusive",
-          detail: `no real-resume evidence reference registered for backend ${subjectName} (SESSION_REUSE_EVIDENCE_SOURCES has no entry) — declared=true requires positive cross-run resume evidence; run the Phase-6 style resume drill and register its evidence`,
+          detail: `no real-resume evidence reference registered for backend ${subjectName} (SESSION_REUSE_EVIDENCE_SOURCES has no entry) — declared=true requires positive cross-run resume evidence; run a real cross-run resume drill and register its evidence`,
         };
       }
     }
