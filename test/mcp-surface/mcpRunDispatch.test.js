@@ -36,8 +36,9 @@ import {
 import { KNOWN_BACKENDS } from "../../src/registry.js";
 // TD-168: run_dispatch 输入键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
 import { RUN_DISPATCH_INPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
-// 第 156 批修正一：laneRules 出口预校验的固定降级原因（不在测试里抄第二份）。
-import { RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
+// 第 156 批修正一：laneRules 出口预校验的固定降级原因 + 208 批的规则指针句
+//（不在测试里抄第二份）。
+import { RULES_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 
@@ -1185,13 +1186,14 @@ test("TD-319: run_dispatch 选择器拒绝经包装层上 wire——多行文本
 // 夹具纪律：注入 laneRulesFn 夹具——不读真实画像、不钉仓库 6 条规则原文。
 // ---------------------------------------------------------------------
 
-test("156: laneRules 只序列化（注入夹具原样上 wire）；构造抛错 → 受理照常、只该字段降级", async () => {
+test("156/208: laneRules 只序列化（注入夹具原样上 wire）；构造抛错 → 受理照常、只该字段降级", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-rules-"));
   try {
     makeGitRepo(dir);
     const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
     const FAKE_RULES = {
-      rules: ["夹具规则一", "夹具规则二"],
+      ruleCount: 2,
+      rulesHint: RULES_HINT,
       now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] },
     };
     const fakeDispatch = async () => ({
@@ -1209,9 +1211,10 @@ test("156: laneRules 只序列化（注入夹具原样上 wire）；构造抛错
       const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
       assert.equal(res.isError, undefined, "受理成功");
       assert.deepEqual(res.structuredContent.laneRules, FAKE_RULES, "夹具 laneRules 原样上 wire");
+      assert.equal("rules" in res.structuredContent.laneRules, false, "回执不带规则全文");
     } finally { await client.close(); await server.close(); }
 
-    // 2) 构造抛错 → 绝不把受理折成错误回执；字段降级为 rules:null + 固定原因。
+    // 2) 构造抛错 → 绝不把受理折成错误回执；字段降级为 ruleCount:null + 固定原因。
     const serverBoom = createWaoMcpServer({
       registryPath, runDir: "/server/runs", workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
@@ -1221,7 +1224,7 @@ test("156: laneRules 只序列化（注入夹具原样上 wire）；构造抛错
     try {
       const res = await clientBoom.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
       assert.equal(res.isError, undefined, "构造抛错 → 受理照常（不是 run_dispatch failed）");
-      assert.equal(res.structuredContent.laneRules.rules, null, "rules:null");
+      assert.equal(res.structuredContent.laneRules.ruleCount, null, "ruleCount:null");
       assert.equal(res.structuredContent.laneRules.rulesReason, "ownerRules 缺失、不合法、为空或读取失败", "固定原因串");
       assert.equal(res.structuredContent.laneRules.now, null, "now:null");
     } finally { await clientBoom.close(); await serverBoom.close(); }
@@ -1241,13 +1244,13 @@ test("156 修正一: laneRules 注入越界值（车道 id 超长/规则条数�
     const PEAK = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "18:00" };
     const OVER_BOUND = [
       ["车道 id 65 字", {
-        rules: ["规则一"], now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] },
+        ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] },
       }],
-      ["规则 9 条", {
-        rules: Array.from({ length: 9 }, (_, i) => `规则${i}`), now: { ...NOW, peaks: [] },
+      ["规则条数超限", {
+        ruleCount: 9, rulesHint: RULES_HINT, now: { ...NOW, peaks: [] },
       }],
       ["peakNow: null", {
-        rules: ["规则一"], now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] },
+        ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] },
       }],
     ];
     for (const [label, laneRules] of OVER_BOUND) {
@@ -1262,7 +1265,7 @@ test("156 修正一: laneRules 注入越界值（车道 id 超长/规则条数�
         assert.equal(res.isError, undefined, `${label}: 受理照常（不是 run_dispatch failed）`);
         assert.equal(res.structuredContent.runId, "run_156_rules_over", `${label}: runId 在结构化回执里`);
         assert.deepEqual(res.structuredContent.laneRules,
-          { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
+          { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
           `${label}: 只有 laneRules 换成共享降级形`);
         assert.equal(res.structuredContent.label, "[x] t", `${label}: label 不受连累`);
       } finally { await client.close(); await server.close(); }
@@ -1284,7 +1287,7 @@ test("156 修正一: label 与 Owner 看板同一条脱敏链（无令牌形状�
         accepted: true, runId: "run_156_mcp_redact", agentId: "x", state: "pending",
         providerSessionRouting: "not_used",
       }),
-      laneRulesFn: () => ({ rules: ["规则一"], now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } }),
+      laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } }),
     });
     const client = await buildInMemoryClient(server);
     try {
@@ -1315,7 +1318,7 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
     const server = createWaoMcpServer({
       registryPath, runDir: "/server/runs", workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => ({ rules: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null }),
+      laneRulesFn: () => ({ ruleCount: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null }),
     });
     const client = await buildInMemoryClient(server);
     try {
@@ -1437,7 +1440,7 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       laneFactsLineFn: (laneId, opts) => { captured.facts = { laneId, opts }; return "FACTS-FROM-REQUEST-DOC"; },
       laneRulesFn: (opts) => {
         captured.rules = opts;
-        return { rules: ["规则一"], now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } };
+        return { ruleCount: 1, rulesHint: RULES_HINT, now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } };
       },
     });
     const client = await buildInMemoryClient(server);
@@ -1452,7 +1455,7 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       assert.equal(captured.facts?.opts?.lanesDoc, lanesDoc, "laneFacts 用同一份对象");
       assert.equal(captured.rules?.lanesDoc, lanesDoc, "laneRules 用同一份对象");
       assert.equal(res.structuredContent.laneFacts, "FACTS-FROM-REQUEST-DOC");
-      assert.deepEqual(res.structuredContent.laneRules.rules, ["规则一"]);
+      assert.equal(res.structuredContent.laneRules.ruleCount, 1);
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });

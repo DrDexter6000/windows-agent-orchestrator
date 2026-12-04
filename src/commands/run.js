@@ -37,10 +37,10 @@ import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveRea
 import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
 // 0097 §4：派发时回显所选车道一行事实（只陈列非推荐；fail-open——null 不打印）。
 import { laneFactsLine } from "../application/laneFactsLine.js";
-// 第 156 批：laneRules（Owner 车道规则原文 + 此刻高峰快照——stderr 行与 JSON
-// 字段同源）与 label（[车道] 任务名，TD-384）。单一构造/渲染；依赖边由
-// test/registry-roles/laneTraits.test.js 钉。修正一：取规则那一跳抛错用共享
-// 降级形；label 与 Owner 看板同一条脱敏链（createSecretRedactor）。
+// 第 156 批：laneRules（规则条数 + 指针 + 此刻高峰快照——stderr 行与 JSON
+// 字段同源，208 批起不再复制规则全文）与 label（[车道] 任务名，TD-384）。单一
+// 构造/渲染；依赖边由 test/registry-roles/laneTraits.test.js 钉。修正一：取规则
+// 那一跳抛错用共享降级形；label 与 Owner 看板同一条脱敏链（createSecretRedactor）。
 import { buildLaneRules, degradedLaneRules, renderLaneRulesLines } from "../application/laneRules.js";
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
 import { createSecretRedactor } from "../secretRedaction.js";
@@ -452,7 +452,7 @@ export async function runCommand(args, config) {
   let dispatchHoldLine = null;
   // 0097 §4：所选车道一行事实（解析块内取，块外打印；fail-open）。
   let laneFactsText = null;
-  // 第 156 批：Owner 车道规则原文 + 此刻高峰快照（解析块内取，块外打印；构造
+  // 第 156 批：规则条数 + 指针 + 此刻高峰快照（解析块内取，块外打印；构造
   // 失败自降级为"不可用"行——fail-degrade，绝不阻塞派发）。laneRulesFn：测试缝。
   let laneRules = null;
   const wantsLaneRole = options.lane !== undefined || options.role !== undefined;

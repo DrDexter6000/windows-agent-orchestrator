@@ -26,6 +26,7 @@ import {
   ratingsState,
   projectLaneProfiles,
   buildScaleLine,
+  LANE_DETAIL_POINTER,
   RATING_DIMENSIONS,
   DIMENSION_LABELS,
   PROJECTION_ROWS_CAP,
@@ -647,9 +648,11 @@ test("MCP lead_preflight：合法投影过整份出参 schema（形状即 LEAD_P
       assert.equal(typeof lanes.scale, "string");
       assert.deepEqual(Object.keys(lanes.dimensionLabels), RATING_DIMENSIONS);
       const row = lanes.rows[0];
+      assert.equal(lanes.detail, LANE_DETAIL_POINTER, "208 批：顶层 detail 指针指向完整画像出口");
       assert.deepEqual(Object.keys(row).sort(),
-        ["caveats", "contextWindowTokens", "cost", "costTier", "dispatchHold", "family", "id", "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput"]);
+        ["caveatCount", "contextWindowTokens", "costTier", "dispatchHold", "family", "id", "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput"]);
       assert.deepEqual(Object.keys(row.ratings), ["research"], "只含已评维度（夹具只评了 research）");
+      assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "208 批：每格只留 stars/basis");
       assert.equal(row.ratingsState, "current");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
@@ -923,6 +926,66 @@ test("0097 preflight 聚合器：lanes 带 costTierScale/ownerRules；notices �
   assert.equal(result.lanes.rows[0].costTier, null);
   assert.ok(result.observations.some((o) => o.includes("lane profiles: 车道 la 画像：costTier 不合法")));
   assert.equal(result.complete, true, "观察不改 complete");
+});
+
+// 208 批（回执瘦身）：预检行只留选车道时点的关键事实——caveats/cost 原文与每格
+// n/note/score 移出（改带 caveatCount），细节出口是顶层 detail 指针指向的
+// wao lanes；ownerRules 全文仍只在预检一处给全。wao lanes 本身不经此投影
+//（lanesView 直接渲染画像），输出不变。
+test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指针）；ownerRules 全文仍在", async () => {
+  const entry = entryWithRating({ note: "样本备注", score: { hits: 3, total: 5, label: "与终裁一致" } });
+  entry.caveats = ["注意一", "注意二"];
+  entry.cost = "按量计费（单价原文）";
+  const projection = projectLaneProfiles({
+    lanesDoc: laneDoc([LANE_A]),
+    traitsResult: {
+      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+      costTierScale: "成本档说明", ownerRules: ["规则甲", "规则乙"],
+      traits: { la: entry }, invalidIds: [], issues: [],
+    },
+  });
+  const result = await aggregateLeadPreflight({
+    workspaceBinding: binding,
+    registryPath: "/r.json", runDir: "/runs",
+    getRegistryInventoryFn: noWorkers,
+    listRunsFn: noRuns,
+    workerContextFn: () => null,
+    laneProfilesFn: async () => projection,
+  });
+  assert.equal(result.lanes.detail, LANE_DETAIL_POINTER, "顶层 detail 指向完整画像出口");
+  assert.deepEqual(result.lanes.ownerRules, ["规则甲", "规则乙"], "规则全文仍在预检一处给全");
+  const row = result.lanes.rows[0];
+  assert.deepEqual(Object.keys(row).sort(), [
+    "caveatCount", "contextWindowTokens", "costTier", "dispatchHold", "family", "id",
+    "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput",
+  ], "预检行键集（没有 caveats/cost）");
+  assert.equal("caveats" in row, false, "注意事项原文移出预检");
+  assert.equal("cost" in row, false, "成本原文移出预检");
+  assert.equal(row.caveatCount, 2, "条数如实（整数）");
+  assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "每格只留 stars/basis");
+  assert.equal("note" in row.ratings.research, false, "note 移出预检");
+  assert.equal("n" in row.ratings.research, false, "n 移出预检");
+  assert.equal("score" in row.ratings.research, false, "score 移出预检");
+  assert.ok(!JSON.stringify(result.lanes).includes("注意一"), "注意事项原文不出现在预检任何字段");
+  assert.ok(!JSON.stringify(result.lanes).includes("单价原文"), "成本原文不出现在预检任何字段");
+
+  // 无注意事项也写 0（空表是事实）。
+  const zeroProjection = projectLaneProfiles({
+    lanesDoc: laneDoc([LANE_A]),
+    traitsResult: {
+      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+      costTierScale: null, ownerRules: [], traits: { la: entryWithRating() }, invalidIds: [], issues: [],
+    },
+  });
+  const zeroResult = await aggregateLeadPreflight({
+    workspaceBinding: binding,
+    registryPath: "/r.json", runDir: "/runs",
+    getRegistryInventoryFn: noWorkers,
+    listRunsFn: noRuns,
+    workerContextFn: () => null,
+    laneProfilesFn: async () => zeroProjection,
+  });
+  assert.equal(zeroResult.lanes.rows[0].caveatCount, 0, "0 也写");
 });
 
 // ── 0097 真实数据：config/lane-traits.json 本身 ─────────────────────────────

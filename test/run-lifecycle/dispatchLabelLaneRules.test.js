@@ -1,8 +1,9 @@
 // test/run-lifecycle/dispatchLabelLaneRules.test.js
 //
 // 第 156 批（TD-384）CLI `wao run` 的出口钉：
-//   - stderr：Owner 规则块（每条一行，[wao] 前缀，与 laneFacts 同一时点、规则块
-//     在车道行之前）；构造降级 → 恰一行"不可用"；fail-degrade 不阻塞派发；
+//   - stderr：规则一行指针（条数 + 全文去向，[wao] 前缀，与 laneFacts 同一时点、
+//     规则行在车道行之前；208 批起不再逐条打印规则原文）；构造降级 → 恰一行
+//     "不可用"；fail-degrade 不阻塞派发；
 //   - --background 的 JSON：label（[车道] 任务名/退回 runId）+ laneRules + note
 //     末尾的命名短提示（后台任务可命名 <label>）；
 //   - 前台文本：label: 一行；前台 --format json：laneRules 在结果里（label 不进
@@ -22,18 +23,20 @@ import { readRegistry } from "../../src/registry.js";
 import { runCommand } from "../../src/commands/run.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
-import { HOLIDAYS_NOTE } from "../../src/application/laneRules.js";
+import { HOLIDAYS_NOTE, RULES_HINT } from "../../src/application/laneRules.js";
 
 const LANES = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
   lanes: [{ id: "fixture-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} }],
 };
 
+const FIXTURE_RULES = ["夹具规则甲：非高峰优先低价车道", "夹具规则乙：越级要写理由"];
 const FAKE_RULES = {
-  rules: ["夹具规则甲：非高峰优先低价车道", "夹具规则乙：越级要写理由"],
+  ruleCount: FIXTURE_RULES.length,
+  rulesHint: RULES_HINT,
   now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] },
 };
-const DEGRADED_RULES = { rules: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null };
+const DEGRADED_RULES = { ruleCount: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null };
 
 function makeGitRepo(dir) {
   execSync("git init", { cwd: dir, stdio: "pipe" });
@@ -97,7 +100,7 @@ function baseConfig(dir, registryPath, over = {}) {
   };
 }
 
-test("156 CLI stderr：规则块每条一行带 [wao] 前缀、在车道事实行之前；派发照常", async () => {
+test("156 CLI stderr：规则一行指针带 [wao] 前缀、在车道事实行之前；派发照常", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-err-"));
   try {
     makeGitRepo(dir);
@@ -110,18 +113,20 @@ test("156 CLI stderr：规则块每条一行带 [wao] 前缀、在车道事实�
     const { stderr } = await withCapturedConsole(async () => {
       await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
     });
-    const rulesLines = stderr.filter((l) => l.startsWith("[wao] 以下为 Owner 原文") || /^\[wao\] \d+\. 夹具规则/.test(l));
-    assert.ok(rulesLines.length >= 3, "标头 + 两条规则行");
-    assert.equal(stderr[stderr.findIndex((l) => l.includes("以下为 Owner 原文")) + 1], "[wao] 1. 夹具规则甲：非高峰优先低价车道");
+    const pointerLine = `[wao] Owner 规则 ${FIXTURE_RULES.length} 条；${RULES_HINT}`;
+    assert.ok(stderr.includes(pointerLine), "规则行=一行指针（条数 + 全文去向）");
+    for (const rule of FIXTURE_RULES) {
+      assert.ok(!stderr.some((l) => l.includes(rule)), "规则原文不再逐条打印");
+    }
     assert.ok(stderr.some((l) => l.includes(`此刻（北京时间 周四 15:00；${HOLIDAYS_NOTE}）`)), "此刻行带节假日口径（同一常量）");
     const factsIdx = stderr.findIndex((l) => l.includes("所选车道事实"));
-    const rulesIdx = stderr.findIndex((l) => l.includes("以下为 Owner 原文"));
-    assert.ok(rulesIdx >= 0 && factsIdx > rulesIdx, "规则块在车道事实行之前");
+    const rulesIdx = stderr.indexOf(pointerLine);
+    assert.ok(rulesIdx >= 0 && factsIdx > rulesIdx, "规则指针在车道事实行之前");
     assert.equal(capture.spawned, 1, "派发照常完成（fail-degrade 不拦截）");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("156 修正一 CLI stderr：顺序与 consult run 一致——规则块 → 暂停说明行 → 所选车道事实行", async () => {
+test("156 修正一 CLI stderr：顺序与 consult run 一致——规则指针 → 暂停说明行 → 所选车道事实行", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-order-"));
   try {
     makeGitRepo(dir);
@@ -138,11 +143,11 @@ test("156 修正一 CLI stderr：顺序与 consult run 一致——规则块 →
     const { stderr } = await withCapturedConsole(async () => {
       await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
     });
-    const rulesIdx = stderr.findIndex((l) => l.includes("以下为 Owner 原文"));
+    const rulesIdx = stderr.findIndex((l) => l.includes("Owner 规则"));
     const holdIdx = stderr.findIndex((l) => l.includes("dispatchHold="));
     const factsIdx = stderr.findIndex((l) => l.includes("所选车道事实"));
-    assert.ok(rulesIdx >= 0, "规则块在场");
-    assert.ok(holdIdx > rulesIdx, `暂停说明行在规则块之后（rules=${rulesIdx}, hold=${holdIdx}）`);
+    assert.ok(rulesIdx >= 0, "规则指针在场");
+    assert.ok(holdIdx > rulesIdx, `暂停说明行在规则指针之后（rules=${rulesIdx}, hold=${holdIdx}）`);
     assert.ok(factsIdx > holdIdx, `所选车道事实行在暂停说明之后（hold=${holdIdx}, facts=${factsIdx}）`);
     assert.equal(capture.spawned, 1, "派发照常完成");
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -211,8 +216,8 @@ test("156 CLI --background JSON：label + laneRules 进结果；note 末尾带�
     assert.ok(parsed.note.includes("wao runs wait <runId> --until-settled"), "note 仍带等待半句");
     assert.ok(parsed.note.endsWith(" （后台任务可命名 [fixture-lane] 夹具任务）"), `note 末尾命名短提示: ${parsed.note}`);
     assert.ok(!/codex|claude\s+code|cursor|zcode/i.test(parsed.note), "提示不写宿主名");
-    // stderr 也带规则块（启动前，同一时点）。
-    assert.ok(stderr.some((l) => l.includes("以下为 Owner 原文")), "stderr 规则块在场");
+    // stderr 也带规则指针（启动前，同一时点）。
+    assert.ok(stderr.some((l) => l.includes(`Owner 规则 ${FIXTURE_RULES.length} 条；${RULES_HINT}`)), "stderr 规则指针在场");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

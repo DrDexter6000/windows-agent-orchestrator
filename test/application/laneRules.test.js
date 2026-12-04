@@ -1,13 +1,16 @@
 // test/application/laneRules.test.js
 //
 // 第 156 批：派发/会审回执新增结构化字段 laneRules 的钉（单一构造 buildLaneRules
-// + 单一 stderr 渲染 renderLaneRulesLines；内容只经 laneProfile 投影）：
-//   - rules：夹具规则全部、按序、不截断，标明 Owner 原文；
+// + 单一 stderr 渲染 renderLaneRulesLines；内容只经 laneProfile 投影）。
+// 第 208 批（回执瘦身）后钉的新形状：
+//   - 规则不再随回执复制全文——只给 ruleCount 与固定指针 rulesHint（全文在
+//     lead_preflight 的 lanes.ownerRules 或 wao lanes）；
 //   - now：同额度池一致才合并成一行；不一致/无池逐条车道；时钟注入钉高峰边界；
 //     holidaysRecognized=false（渲染写"法定节假日不识别"）；
-//   - 规则不可读/不合法/为空 → rules:null + 固定原因串，绝不静默省略；
-//   - 生成函数抛错 → 只降级本字段（{rules:null, now:null}），不抛；
-//   - 渲染：每条一行、[wao] 前缀由调用方加（本函数给纯行）、无推荐措辞。
+//   - 规则不可读/不合法/为空 → ruleCount:null + 固定原因串，绝不静默省略；
+//   - 生成函数抛错 → 只降级本字段（{ruleCount:null, now:null}），不抛；
+//   - 渲染：规则一行指针 + 此刻段；[wao] 前缀由调用方加（本函数给纯行）、
+//     无推荐措辞。
 //
 // 夹具纪律：规则与车道全用夹具（不钉仓库 6 条规则原文、不钉真实车道名——
 // Owner 改规则/改表这里不红）。
@@ -19,7 +22,7 @@ import assert from "node:assert/strict";
 import {
   buildLaneRules,
   renderLaneRulesLines,
-  OWNER_RULES_HEADER,
+  RULES_HINT,
   HOLIDAYS_NOTE,
   RULES_UNAVAILABLE_REASON,
 } from "../../src/application/laneRules.js";
@@ -82,11 +85,17 @@ const THU_20 = bjMs(2026, 11, 26, 20, 0);
 
 const build = (over = {}) => buildLaneRules({ lanesDoc: LANES_DOC, traitsResult: TRAITS_OK, nowMsFn: () => THU_15, ...over });
 
-// ── 构造：rules ─────────────────────────────────────────────────────────────
+// ── 构造：规则条数 + 指针（208 批）─────────────────────────────────────────
 
-test("rules：夹具规则全部、按声明序、不截断（rule 串逐字等于夹具）", () => {
-  const { rules } = build();
-  assert.deepEqual(rules, FIXTURE_RULES, "全部、按序、逐字不截断");
+test("208 批：回执只给规则条数与指针，不复制规则全文", () => {
+  const laneRules = build();
+  assert.equal(laneRules.ruleCount, FIXTURE_RULES.length, "规则条数=Owner 规则条数");
+  assert.equal(laneRules.rulesHint, RULES_HINT, "固定指针句（全文去向）");
+  assert.equal("rules" in laneRules, false, "回执不带 rules 全文数组");
+  for (const rule of FIXTURE_RULES) {
+    assert.ok(!JSON.stringify(laneRules).includes(rule), `规则原文「${rule.slice(0, 6)}…」不进 laneRules`);
+  }
+  assert.equal("caveats" in laneRules, false, "注意事项不在本字段");
 });
 
 test("now：北京快照 + 同池一致合并一行；不一致逐车道；无池逐车道；无高峰不出现", () => {
@@ -175,62 +184,64 @@ test("修正一：同池全部声明且一致 → 合并一行，并占第一个
   assert.deepEqual(now.peaks[0].peakNow, { state: "peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "18:00" });
 });
 
-// ── 降级：rules null + 固定原因 ─────────────────────────────────────────────
+// ── 降级：ruleCount null + 固定原因 ─────────────────────────────────────────
 
-test("ownerRules 不合法（加载器置 null）→ rules:null + 固定原因，now 照常", () => {
+test("ownerRules 不合法（加载器置 null）→ ruleCount:null + 固定原因，now 照常", () => {
   const degraded = build({ traitsResult: { ...TRAITS_OK, ownerRules: null } });
-  assert.equal(degraded.rules, null);
+  assert.equal(degraded.ruleCount, null);
   assert.equal(degraded.rulesReason, RULES_UNAVAILABLE_REASON, "固定原因串");
+  assert.equal(degraded.rulesHint, undefined, "不可用时不带指针");
   assert.ok(degraded.now != null && degraded.now.peaks.length === 4, "规则降级不连累 now");
 });
 
-test("ownerRules 为空数组 → 同样 rules:null + 原因（不为空集造默认）", () => {
+test("ownerRules 为空数组 → 同样 ruleCount:null + 原因（不为空集造默认）", () => {
   const degraded = build({ traitsResult: { ...TRAITS_OK, ownerRules: [] } });
-  assert.equal(degraded.rules, null);
+  assert.equal(degraded.ruleCount, null);
   assert.equal(degraded.rulesReason, RULES_UNAVAILABLE_REASON);
   assert.ok(degraded.now != null);
 });
 
-test("画像不可读/车道表停用 → 整字段降级（rules:null + 原因，now:null），不抛", () => {
+test("画像不可读/车道表停用 → 整字段降级（ruleCount:null + 原因，now:null），不抛", () => {
   const unreadable = build({ traitsResult: { state: "unreadable", path: "x", sha256: null, scale: null, costTierScale: null, ownerRules: [], traits: {}, invalidIds: [], issues: [], observations: [] } });
-  assert.deepEqual(unreadable, { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
+  assert.deepEqual(unreadable, { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
   const disabledLanes = build({ lanesDoc: { ok: false, sha256: null, lanes: [], issues: ["停用"] } });
-  assert.deepEqual(disabledLanes, { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
+  assert.deepEqual(disabledLanes, { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
     "非默认 --registry 车道表停用同形");
 });
 
 test("生成途中的任何异常 → 只降级本字段，不上抛（受理绝不变错误回执）", () => {
   const boom = build({ nowMsFn: () => { throw new Error("clock boom"); } });
-  assert.deepEqual(boom, { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
+  assert.deepEqual(boom, { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
   const boomLanes = build({ lanesDoc: { get ok() { throw new Error("boom"); } } });
-  assert.deepEqual(boomLanes, { rules: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
+  assert.deepEqual(boomLanes, { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null });
 });
 
 // ── 渲染：stderr 的那几行 ─────────────────────────────────────────────────────
 
-test("渲染：标头标明 Owner 原文；规则每条一行、按序带序号；此刻行带节假日口径", () => {
+test("渲染：规则一行指针（条数 + 全文去向），不再逐条打印；此刻行带节假日口径", () => {
   const lines = renderLaneRulesLines(build());
-  assert.equal(lines[0], OWNER_RULES_HEADER, "标头（含“以下为 Owner 原文”）");
-  assert.deepEqual(lines.slice(1, 4), ["1. 夹具规则甲：非高峰优先派低价车道", "2. 夹具规则乙：越过某车道要写理由", "3. 夹具规则丙：特殊场景另有说明"],
-    "每条一行、按声明序");
-  const nowLine = lines[4];
+  assert.equal(lines[0], `Owner 规则 ${FIXTURE_RULES.length} 条；${RULES_HINT}`, "一行指针（不再有规则原文行）");
+  for (const rule of FIXTURE_RULES) {
+    assert.ok(!lines.some((l) => l.includes(rule)), "规则原文不进 stderr");
+  }
+  const nowLine = lines[1];
   assert.equal(nowLine, `此刻（北京时间 周四 15:00；${HOLIDAYS_NOTE}）：`);
-  assert.deepEqual(lines.slice(5), [
+  assert.deepEqual(lines.slice(2), [
     "额度池 夹具池甲（pool-a-1、pool-a-2）：此刻高峰（至 18:00）",
     "车道 pool-b-1：此刻非高峰（至 周五 09:00）",
     "车道 pool-b-2：此刻非高峰（至 16:00）",
     "车道 solo：此刻高峰（至 18:00）",
   ], "池合并行在前、逐车道行在后；peakNow 措辞与 laneFactsLine 同一形制");
   for (const line of lines) assert.ok(!/[\u0000-\u001f]/.test(line), "行内无原始控制字节");
-  // WAO 固定措辞不出现推荐语（夹具规则原文除外——那是 Owner 原文，照录）。
-  for (const line of [lines[0], nowLine, ...lines.slice(5)]) {
+  // WAO 固定措辞不出现推荐语。
+  for (const line of lines) {
     for (const banned of ["更便宜", "建议", "应该"]) {
       assert.ok(!line.includes(banned), `固定行不出现推荐词"${banned}"：${line}`);
     }
   }
 });
 
-test("渲染降级：rules:null → 恰一行不可用行（固定文案）；now:null 时无此刻段", () => {
+test("渲染降级：ruleCount:null → 恰一行不可用行（固定文案）；now:null 时无此刻段", () => {
   const degradedLines = renderLaneRulesLines(build({ traitsResult: { ...TRAITS_OK, ownerRules: null } }));
   assert.deepEqual(degradedLines.slice(0, 1), [`车道规则不可用：${RULES_UNAVAILABLE_REASON}`]);
   assert.ok(degradedLines[1].startsWith("此刻（北京时间"), "now 仍在 → 此刻段照常");

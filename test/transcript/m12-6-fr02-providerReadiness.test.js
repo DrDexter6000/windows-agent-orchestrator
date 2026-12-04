@@ -10,12 +10,16 @@
 //      live-checked without a real provider probe: configurationStatus is
 //      always "configured", authenticationStatus/entitlementStatus always
 //      "unknown", liveCheckStatus always "not_checked", even when
-//      credentialAvailability is "available" or "not_required";
+//      credentialAvailability is "available" or "not_required". 208 批：
+//      lead_preflight 对这三个规范未探测值省略 worker.providerReadiness
+//      （顶层 credentialAvailability + 一条 observation 承载同一事实）；
+//      其它形状仍原样带出。
 //  (c) the MCP wire schema exposes the strict providerReadiness object and the
 //      diagnosis code closed set (single enums, no second hand-maintained list);
 //  (d) malformed/attacker-controlled service output fails closed — invalid
-//      codes project to null, missing providerReadiness is rejected, and no
-//      raw value ever leaks into the wire.
+//      codes project to null, an injected non-canonical readiness is carried
+//      verbatim at the app layer but unknown fields never survive the strict
+//      wire schema, and no raw value ever leaks into the wire.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -238,7 +242,7 @@ test("M12-6-FR02-C1: registry inventory projects strict providerReadiness (unkno
   }
 });
 
-test("M12-6-FR02-C2: lead_preflight worker gets providerReadiness fallback even when inventory omits it", async () => {
+test("M12-6-FR02-C2: lead_preflight omits the canonical no-probe providerReadiness (fallback included)", async () => {
   const result = await aggregateLeadPreflight({
     workspaceBinding: { bound: false },
     registryPath: "/r.json", runDir: "/runs",
@@ -247,16 +251,16 @@ test("M12-6-FR02-C2: lead_preflight worker gets providerReadiness fallback even 
     ],
   });
   assert.equal(result.workers.length, 1);
-  assert.deepEqual(result.workers[0].providerReadiness, {
-    configurationStatus: "configured",
-    authenticationStatus: "unknown",
-    entitlementStatus: "unknown",
-    liveCheckStatus: "not_checked",
-    credentialAvailability: "available",
-  });
+  // 208 批：预检不做实时探测——规范值（unknown/unknown/not_checked）不再逐 worker
+  // 重复；credentialAvailability 在 worker 顶层，预检另有 observation 说明未做
+  // 实时检查。字段缺席 ≠ "检查过且正常"（schema 与测试 D2/D3 仍钉闭集）。
+  assert.equal("providerReadiness" in result.workers[0], false, "规范未探测形状省略该字段");
+  assert.equal(result.workers[0].credentialAvailability, "available", "凭据事实仍在顶层");
+  assert.ok(result.observations.some((line) => /not checked/i.test(line)),
+    "预检仍如实说明未做实时检查");
 });
 
-test("M12-6-FR02-C3: lead_preflight passes a service-provided providerReadiness through verbatim", async () => {
+test("M12-6-FR02-C3: lead_preflight omits a service-provided canonical providerReadiness", async () => {
   const provided = {
     configurationStatus: "configured",
     authenticationStatus: "unknown",
@@ -271,7 +275,27 @@ test("M12-6-FR02-C3: lead_preflight passes a service-provided providerReadiness 
       { id: "w", backend: "claude-code", model: "m", certification: null, credentialAvailability: "not_required", providerReadiness: provided, cwd: "/A", missingCredentialEnvNames: [] },
     ],
   });
-  assert.deepEqual(result.workers[0].providerReadiness, provided);
+  assert.equal("providerReadiness" in result.workers[0], false,
+    "三个状态都是规范未探测值 → 省略（同一事实不在顶层重复）");
+});
+
+test("M12-6-FR02-C4: a non-canonical providerReadiness shape is still carried verbatim (defensive)", async () => {
+  // 未来的 providerReadiness 可能会带真实探测状态；聚合器只在三个状态都是
+  // 规范未探测值时省略，其它形状（含 legacy/残缺注入）原样透传，绝不编造。
+  const provided = {
+    configurationStatus: "configured",
+    entitlementStatus: "unknown",
+    liveCheckStatus: "not_checked",
+    credentialAvailability: "not_required",
+  };
+  const result = await aggregateLeadPreflight({
+    workspaceBinding: { bound: false },
+    registryPath: "/r.json", runDir: "/runs",
+    getRegistryInventoryFn: async () => [
+      { id: "w", backend: "claude-code", model: "m", certification: null, credentialAvailability: "not_required", providerReadiness: provided, cwd: "/A", missingCredentialEnvNames: [] },
+    ],
+  });
+  assert.deepEqual(result.workers[0].providerReadiness, provided, "非规范形状照旧原样带出");
 });
 
 // ===== (d) MCP wire: schema exposes strict closed sets; handler projects safely =====
@@ -435,29 +459,29 @@ test("M12-6-FR02-D7: malformed category fails closed with fixed safe text, no le
   }
 });
 
-test("M12-6-FR02-D8: registry_list service output WITHOUT providerReadiness is rejected, no leak", async () => {
-  const SENTINEL = "glm-secret-sentinel-d8";
+test("M12-6-FR02-D8: lead_preflight inventory WITHOUT providerReadiness stays accepted (fallback derived, canonical values omitted)", async () => {
   const server = createWaoMcpServer({
     registryPath: "/r.json", runDir: "/runs",
     getRegistryInventoryFn: async () => [
-      { id: "coder_low", backend: "claude-code", model: SENTINEL, reasoningEffort: null, certification: "certified", cwd: "/repo", sessionReuse: null, credentialAvailability: "available", missingCredentialEnvNames: [] },
+      { id: "coder_low", backend: "claude-code", model: "glm-5-turbo", reasoningEffort: null, certification: "certified", cwd: "/repo", sessionReuse: null, credentialAvailability: "available", missingCredentialEnvNames: [] },
     ],
   });
   const client = await buildInMemoryClient(server);
   try {
-    let rejected = false;
-    let res = null;
-    try { res = await client.callTool({ name: "registry_list", arguments: {} }); } catch { rejected = true; }
-    assert.ok(rejected || res?.isError === true, "missing providerReadiness must be rejected, not silently projected");
-    const dumped = JSON.stringify(res ?? {});
-    assert.ok(!dumped.includes(SENTINEL), "no raw agent content leak");
+    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    assert.equal(res.isError, undefined, "legacy service shape is accepted (fallback derived)");
+    const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+    assert.equal(parsed.workers[0].id, "coder_low");
+    // 208 批：fallback 的三个状态都是规范未探测值 → 字段省略（不是拒绝、不是编造）。
+    assert.equal("providerReadiness" in parsed.workers[0], false, "规范未探测值不逐 worker 重复");
+    assert.equal(parsed.workers[0].credentialAvailability, "available", "凭据事实仍在顶层");
   } finally {
     await client.close();
     await server.close();
   }
 });
 
-test("M12-6-FR02-D9: lead_preflight workers (原 registry_list 承接) round-trips providerReadiness through the wire", async () => {
+test("M12-6-FR02-D9: lead_preflight workers omit the canonical no-probe providerReadiness on the wire", async () => {
   const pr = {
     configurationStatus: "configured",
     authenticationStatus: "unknown",
@@ -475,9 +499,11 @@ test("M12-6-FR02-D9: lead_preflight workers (原 registry_list 承接) round-tri
   try {
     const res = await client.callTool({ name: "lead_preflight", arguments: {} });
     assert.equal(res.isError, undefined);
-    assert.deepEqual(res.structuredContent.workers[0].providerReadiness, pr, "structuredContent carries providerReadiness");
+    assert.equal("providerReadiness" in res.structuredContent.workers[0], false,
+      "structuredContent omits the canonical no-probe object");
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
-    assert.deepEqual(parsed.workers[0].providerReadiness, pr, "text JSON carries providerReadiness");
+    assert.equal("providerReadiness" in parsed.workers[0], false,
+      "text JSON omits it too (same projection)");
   } finally {
     await client.close();
     await server.close();

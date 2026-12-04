@@ -29,6 +29,7 @@ import {
   ConsultFollowsRefusalError,
 } from "../../src/application/consultService.js";
 import { resolveNewConsultRound } from "../../src/application/consultRound.js";
+import { RULES_HINT } from "../../src/application/laneRules.js";
 import { readTranscript } from "../../src/transcript.js";
 import { consultCommand, renderCouncilDiffText, CONSULT_USAGE } from "../../src/commands/consult.js";
 
@@ -107,7 +108,8 @@ function legacyRecord(consultId, createdAt, reviewedRunId, extra = {}) {
 let idCounter = 0;
 const nextId = () => `consult_20261127${String(++idCounter).padStart(8, "0")}r155`;
 
-const RULES_BLOCK = ["以下为 Owner 原文（车道规则，按声明顺序）：", "1. 夹具规则"];
+// 208 批：规则不再逐条打印——开始时的规则行只有一行指针（条数 + 全文去向）。
+const RULES_BLOCK = [`Owner 规则 1 条；${RULES_HINT}`];
 
 function makeServiceInput(world, calls) {
   return {
@@ -121,8 +123,8 @@ function makeServiceInput(world, calls) {
     env: {},
     registryReadFn: async () => ({ getAgent: () => ({ backend: "codex", cwd: "." }), listAgents: () => [] }),
     lanesDocFn: () => null,
-    // 第 156 批：规则块与每席车道事实行注入夹具（不读真实画像；车道事实行恒缺省）。
-    laneRulesFn: () => ({ rules: ["夹具规则"], now: null }),
+    // 第 156 批：规则指针行与每席车道事实行注入夹具（不读真实画像；车道事实行恒缺省）。
+    laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: null }),
     laneFactsLineFn: () => null,
     idFn: nextId,
     dispatchFn: async (input) => {
