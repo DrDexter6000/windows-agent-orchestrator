@@ -14,7 +14,7 @@ Claude Code、Codex、Kimi、GLM（ZCode）、DeepSeek 作为 worker 派发到�
 token 账单落在 worker 自己的 provider 配额上，每次运行都落成可审计的 transcript，
 而控制面永远不替你做决策。
 
-> **价值与边界（ADR 0018）：** WAO 的价值是把 worker token 消耗路由到外部 provider
+> **价值与边界：** WAO 的价值是把 worker token 消耗路由到外部 provider
 > 配额——让 Lead 把真实工作派给外部 worker runtime，账单记在 worker 的 provider 上，
 > 而不是把工作拉回 Lead 自己的上下文里烧钱。WAO 是辅助执行控制面，不是门禁，也不是
 > 第二个语义总管。权威边界只在 [`docs/01-prd.md`](docs/01-prd.md) §0 写一处。
@@ -54,12 +54,12 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
 
 - **升级要动手**——派发不再接受 `correctable`、`continuable`（旧规格带了会被拒绝并给迁移提示）。后端支持时，
   后台运行自动有在途纠偏通道，带交付的运行自动成为续谱根。`run_correct`（CLI `wao runs correct`）是唯一纠偏入口；
-  没有通道时加 `stopThenContinue: true` 与 `observedSeq`，一次调用先停再续（决定 0142）。
+  没有通道时加 `stopThenContinue: true` 与 `observedSeq`，一次调用先停再续。
 - **升级要动手**——`wao runs wait --until-settled` 现在可能在收口前以退出码 6 返回：定时（默认每 30 分钟，
   `--check-in-minutes 10–240`），以及只读运行写了文件、或写到 `allowedPaths` 之外时提前叫醒。照回执打印的命令带
-  `--ack` 重挂（决定 0141）。把任何非零退出都当失败的后台等待要改。MCP 宿主要重启。
-- **会审**——`consult run --follows` 默认让每席续接自己上一轮的会话（`--fresh` 关掉）；席位克隆放在 WAO 的运行目录下
-  （决定 0140）。要不要审、用哪档车道、几席几轮由 Lead 判断（决定 0143）。
+  `--ack` 重挂。把任何非零退出都当失败的后台等待要改。MCP 宿主要重启。
+- **会审**——`consult run --follows` 默认让每席续接自己上一轮的会话（`--fresh` 关掉）；席位克隆放在 WAO 的运行目录下。
+  要不要审、用哪档车道、几席几轮由 Lead 判断。
 - **使用手册**——每页开头一张导航表（`wao manual <页> "先看这里"`）；改为每节预算，不再设整本总量上限。
 - **修复**——隔离诊断在树内回退路径会误导时以物理落点为主；`runs wait` 冲突时顶层 `reason` 写 `conflict`；回显的
   `--run-dir` 对 PowerShell 用单引号；`wao mcp bind` 的帮助写明 codex 省略 `--cwd` 时的回退。
@@ -68,12 +68,12 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
 
 ## 当前状态
 
-WAO 是 **MCP-first 控制平面**（决定 0017）。任意 lead agent runtime——Claude Desktop、
+WAO 是 **MCP-first 控制平面**。任意 lead agent runtime——Claude Desktop、
 Codex CLI、OpenCode 或任何 MCP host——以 stdio MCP server 方式驱动 WAO。WAO 拥有派发、
 状态、隔离、transcript、交付验证与 Lead 接受/拒绝决策的持久记录（它记录 Lead 的决策，
 不替 Lead 决策）；worker 只收到有界的任务 prompt，不参与编排。
 
-WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129：三个只读工具的能力并入幸存者——worker/运行清单并入 `lead_preflight`、审查组合并入 `run_delivery` + `run_delivery_review`；`run_dispatch_contract_check` 因"只预检不派发"在 MCP 面没有等价物而保留）：
+WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环：
 
 > `preflight（按调用带目标根；workers 清单 + 最近运行）→ dispatch → await result → delivery query/review → Lead decision`
 
@@ -90,8 +90,7 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 
 认证默认是关于 worker 已记录可靠性的 advisory 证据，不是派发许可门；Owner 可在 MCP 边界打开门禁，只派已认证车道。两层验证、delta 认证
 规程与上游原语复核 SOP 见 [`docs/certification-runbook.md`](docs/certification-runbook.md)；
-每席实时状态：`npm run cli -- registry list`。里程碑：[`docs/roadmap.md`](docs/roadmap.md)；
-在册技术债：`docs/tech-debt.md`（维护者私有记录，不在公开仓库）。
+每席实时状态：`npm run cli -- registry list`。里程碑：[`docs/roadmap.md`](docs/roadmap.md)。
 
 ## 快速开始
 
@@ -121,8 +120,6 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 | **理解架构**（分层、接口、状态机） | [`docs/02-architecture.md`](docs/02-architecture.md) |
 | **看需求 / 非目标 / 验收** | [`docs/01-prd.md`](docs/01-prd.md) |
 | **跟里程碑 / 进度** | [`docs/roadmap.md`](docs/roadmap.md) |
-| **看在册技术债** | `docs/tech-debt.md`——维护者私有记录，不在公开仓库 |
-| **读调研 / 设计决策** | `docs/research/`、`.wao/decisions/`——维护者私有记录，不在公开仓库 |
 
 仓库贡献规范（原则、代码风格、约束）在 [`AGENTS.md`](AGENTS.md)。
 

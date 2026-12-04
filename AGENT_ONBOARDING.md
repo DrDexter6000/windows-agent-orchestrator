@@ -34,7 +34,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 - `.wao/` 建在**被开发的目标项目里**（因为它记的是那个项目的开发状态）。
 - worker 的 `cwd` 怎么解析、agents.json 为什么不写死派发目标：见 §4c（cwd 语义）与 §4e（CLI `--cwd` 与 MCP `expectedWorkspaceRoot` 的分工）。
 
-**安装形态与"我实际用的是哪份 WAO"**：执行权威=**唯一一份物理检出**。技能发现路径与全局入口应以目录链接（junction）指向它——链接同体，不存在同步义务；任一入口若是物理拷贝而非链接，它就是漂移源（`wao doctor` 如实报告），收敛方式=改为链接或删除，**不维护拷贝同步**。installer 根是**没有开发仓的机器**上的安装形态，不与开发仓在同一台机器上并存。`wao doctor` 的 `invocation_method` 检查项**只报事实不裁决**：PATH 上有无全局 `wao`、版本是否漂移、skills 槽位是链接还是拷贝（链接显示目标）、当前检出根在哪；链接目标恰为当前检出时附报分支与未提交改动数（advisory，不阻断）。多份并存时收敛为一份属 Owner 机器裁定；判断"刚才那条命令用了哪份"以 doctor 报告的检出根 + 实际调用形态为准。为什么这样定，见决定 0049。
+**安装形态与"我实际用的是哪份 WAO"**：执行权威=**唯一一份物理检出**。技能发现路径与全局入口应以目录链接（junction）指向它——链接同体，不存在同步义务；任一入口若是物理拷贝而非链接，它就是漂移源（`wao doctor` 如实报告），收敛方式=改为链接或删除，**不维护拷贝同步**。installer 根是**没有开发仓的机器**上的安装形态，不与开发仓在同一台机器上并存。`wao doctor` 的 `invocation_method` 检查项**只报事实不裁决**：PATH 上有无全局 `wao`、版本是否漂移、skills 槽位是链接还是拷贝（链接显示目标）、当前检出根在哪；链接目标恰为当前检出时附报分支与未提交改动数（advisory，不阻断）。多份并存时收敛为一份属 Owner 机器裁定；判断"刚才那条命令用了哪份"以 doctor 报告的检出根 + 实际调用形态为准。
 
 ## 3. 前置条件检查
 
@@ -55,7 +55,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 > WAO 必须跑在 **Node v22**（为什么是 v22、`npm run` 怎么自动选到 v22、系统默认 node 不是 v22 时怎么切，见 `docs/usage/install.md`「Node 为什么必须 v22」）。
 > 下面命令里的 `<WAO目录>` 指 WAO 仓的根路径。
 >
-> 第一次必读：**`SKILL.md`**（Lead 操作纪律）和 **`references/safety-incidents.md`**（其背后的真实事故）；命令参考用 `npm run cli -- --help`（生成副本 `docs/surface/cli.md`）。不读懂不要派发任务。
+> 第一次必读：**`SKILL.md`**（Lead 操作纪律）和本文 **§6 安全边界**；命令参考用 `npm run cli -- --help`（生成副本 `docs/surface/cli.md`）。不读懂不要派发任务。
 >
 > 机器消费提示：脚本/agent 解析 WAO 输出时用 `npm run cli --silent -- <command>`——不带 `--silent` 时 npm 会把脚本 banner 打进 stdout，污染 `--format json` 的解析。
 
@@ -109,8 +109,8 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
 - **升级或回滚之后重启已打开的 MCP 宿主**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异（决定 0137）。旧格式注册表由升级时的自动迁移转换（见 §4c）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到这次改版之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
-- **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 除 `decisions/`（随代码入库，升级/回滚会随之更换）外同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
+- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异。旧格式注册表由升级时的自动迁移转换（见 §4c）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
+- **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
 ### 4b. 装 WAO skill 到 runtime 目录（一次性）
 
@@ -123,7 +123,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 - 各宿主的槽位路径与核实证据的家是**宿主表**（`src/hostAdapters/hostDescriptors.js` 的 `skillSlot` 字段）——本文档不再逐个列路径，`--apply` 会建在核实过的槽位里；没有核实槽位的宿主（命令会明说）**按该宿主的文档安装**，WAO 不写宿主配置文件。
 - 共享槽位（如 codex 与 kimi-code 都读的用户级目录）只链接一次，两个宿主同时受益——`wao doctor` 的逐槽位报告会列出每个槽位被哪些宿主读。
-- 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身（非递归 rmdir），目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**（决定 0049）。
+- 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身（非递归 rmdir），目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**。
 - "链接在"不等于"宿主已加载"：槽位读不读以宿主表的核实证据为准。
 
 **不要把 WAO skill 装到被开发项目目录**（如 `<目标项目>`）——那是目标项目，不是 runtime 目录。装错位置会污染项目。
@@ -179,9 +179,9 @@ npm run cli -- wao doctor --cwd <目标项目>
 
 **doctor 是建议性（advisory）自检报告，不是使用门禁**：它按 registry 里保留的 worker 收窄检查（scoped）——Node 版本、保留 worker 需要的 CLI 在 PATH、保留 worker 声明的凭据 env 名、agents.json 配置、目标项目的 `.wao/` 是否初始化。verdict 分三级：`HEALTHY`（无 FAIL 无 WARN）/ `DEGRADED（N warn）`（仅 WARN）/ `BROKEN（N fail）`（有 FAIL）——HEALTHY/DEGRADED 可直接继续；BROKEN 项按各条 `run:` 提示处理后由 owner 裁决是否继续，不自动阻断。
 
-**（可选）`.wao init` 项目规划记录**：`npm run cli -- wao init --cwd <目标项目>` 会在目标项目根建 `.wao/`（6 必需槽位：project.md/decisions/pipeline/handoff/runs/migration），用于记录项目的计划/状态/决策/交接——它不是 MCP workspace 绑定或 `run_dispatch` 的前提，没有 `.wao/` 照样能派发任务；需要项目级记录时再补。inbox 与 state 是可选槽位（init 不预建，已存在的历史 state/ 布局放行）。另：fresh clone 自带的 `.wao/` 只含 git 跟踪的 `decisions/`，把 WAO 仓自身当目标项目用时先跑一次 `wao init` 补齐其余槽位。目标项目是链接工作树（`git worktree add`）时，除 `decisions/` 外的本地状态默认落到主工作树的 `.wao/`（`decisions/` 随分支提交留在工作树），详见决定 0111。
+**（可选）`.wao init` 项目规划记录**：`npm run cli -- wao init --cwd <目标项目>` 会在目标项目根建 `.wao/`（6 个槽位：project.md/decisions/pipeline/handoff/runs/migration；`decisions/` 可以缺席），用于记录项目的计划/状态/决策/交接——它不是 MCP workspace 绑定或 `run_dispatch` 的前提，没有 `.wao/` 照样能派发任务；需要项目级记录时再补。inbox 与 state 是可选槽位（init 不预建，已存在的历史 state/ 布局放行）。另：WAO 仓自身不带 `.wao/`，把它当目标项目用时先跑一次 `wao init`。目标项目是链接工作树（`git worktree add`）时，除 `decisions/` 外的本地状态默认落到主工作树的 `.wao/`（`decisions/` 若随分支提交，就留在工作树）。
 
-### 4e. 连接 MCP Host（主控通道，Decision 0017）
+### 4e. 连接 MCP Host（主控通道）
 
 在 MCP host（Claude Desktop / Codex CLI / OpenCode / 任意 MCP client）里把 WAO 注册为 stdio server。正式注册走 `mcp bind`：codex 由它直接写入目标项目的 `.codex/config.toml`（带 `--cwd <目标项目>`，不带则依次取 `WAO_TARGET_CWD`、当前目录；写入后重启或新开 Codex 任务才生效）；其余宿主由它打印宿主形态的注册片段——Node v22 shim `scripts/wao-node.cjs`、`src/mcp/stdio.js`、registry 与 runDir 都是绝对路径（宿主启动 cwd 不保证在 WAO 仓内），由你并入宿主自己的配置：
 
@@ -233,12 +233,13 @@ npm run cli -- wao handoff write --from lead --to coder --summary "任务描述"
 
 ## 6. 安全边界（绝对不可违反）
 
-这些来自真实事故（烧掉上亿 token 的教训），详见 `references/safety-incidents.md`：
+无人值守或对停止敏感的工作开始前先读本节。worker 看不到这些约束，由 Lead 负责：
 
 1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
-2. **`stop` 之后看 `stop_verified`，不只看命令返回。** abort 请求成功 ≠ 后台停了。
-3. **任务结束后检查残余进程**（按所用 backend）：kimi-web 车道的会话进程群（kimi.exe 及子进程）用 `wao serve status` 检查、必要时按 `docs/usage/lanes.md` 的 serve 维护配方处置——进程名在场本身不等于泄漏。看不见的后台进程曾烧了一夜 token。
-4. **用 `.wao/` 记录，不新建文档，不把上下文塞 session。**
+2. **`stop` 之后看 `stop_verified`，不只看命令返回。** abort 请求成功 ≠ 后台停了。任何模型在某些任务上都可能一直跑下去，别假设它会自己停。
+3. **任务结束后检查残余进程**（按所用 backend）：kimi-web 车道的会话进程群（kimi.exe 及子进程）用 `wao serve status` 检查、必要时按 `docs/usage/lanes.md` 的 serve 维护配方处置——进程名在场本身不等于泄漏；进程式车道用 `tasklist` 查残留。
+4. **无人值守时盯 `ALERTS.log`**（在该运行转录旁边）：停止没核实、超预算（运行随即失败并清理）、交付运行空完成被拦下时，WAO 写到这里并尝试弹窗。
+5. **用 `.wao/` 记录，不新建文档，不把上下文塞 session。**
 
 **核心**：token 拿来用是投资，可接受；无人值守的无用循环 + 不清理残余，绝对不可接受。
 
@@ -246,7 +247,7 @@ npm run cli -- wao handoff write --from lead --to coder --summary "任务描述"
 
 ## 7. 进阶：多步任务
 
-多步任务用现有原语组合：并行研究与核验用 `run_consult`（CLI `consult run`），实现加验证用带交付规格的派发（`run --delivery-spec-file` / `run_dispatch`），续接与纠偏用 `run_continue` / `run_correct`。WAO 不提供预先声明的多步计划（决定 0094）。
+多步任务用现有原语组合：并行研究与核验用 `run_consult`（CLI `consult run`），实现加验证用带交付规格的派发（`run --delivery-spec-file` / `run_dispatch`），续接与纠偏用 `run_continue` / `run_correct`。WAO 不提供预先声明的多步计划。
 
 ---
 
@@ -314,10 +315,10 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 | `parsers/` | backend 输出解析 |
 
   此外还有 `application/`、`commands/`、`process/` 等域目录。新测试文件必须同批登记进 `test/manifest.json`；怎么跑、何时跑全量、失败怎么判读见 `docs/testing.md`。改 delivery、解析或分类逻辑时绿测试不够，要对照真实转录冒烟（`AGENTS.md`）。
-- **测试必要性四问**：触碰某测试文件时顺带过一遍——可证伪吗（哪种错误实现会红）/ 独有覆盖吗（是否已被更强断言覆盖）/ 是值指纹吗（硬编码计数/ID/文案——优先改为从权威源派生）/ 测的是行为还是自家夹具。删测试走三级规程：Owner 冻结契约须 Owner 明示；值指纹退役留记录；事故 provenance 钉同族留一。
-- **技术债**：发现债不顺手修，先在台账登记一行（台账是维护者私有记录，不在公开仓库；格式见表头），触发条件到了再偿还。
+- **测试必要性四问**：触碰某测试文件时顺带过一遍——可证伪吗（哪种错误实现会红）/ 独有覆盖吗（是否已被更强断言覆盖）/ 是值指纹吗（硬编码计数/ID/文案——优先改为从权威源派生）/ 测的是行为还是自家夹具。删测试走三级规程：Owner 冻结契约须 Owner 明示；值指纹测试退役在提交说明里写明；为防同一事故复发的同类测试，删到只留一条。
+- **别顺手修无关问题**：改动中发现的无关问题写进 PR 正文或另开 issue。
 
-**首次贡献**可以从一个状态为「开放」的技术债小尾巴起步：读条目，找到对应源码与测试目录；按 `docs/testing.md` 定向跑相关测试确认起点全绿；写测试、改实现（新测试文件登记 manifest）；在最终候选上跑一次 `npm test`；提 PR，正文写清技术债编号与验证证据。
+**首次贡献**：找到要改的源码与测试目录；按 `docs/testing.md` 定向跑相关测试确认起点全绿；写测试、改实现（新测试文件登记 manifest）；在最终候选上跑一次 `npm test`；提 PR，正文写清改了什么与验证证据。
 
 ---
 
@@ -328,5 +329,3 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 2. 让它读本文件
 3. 让它跑 `registry list` / `registry validate` + `wao doctor`
 4. doctor 报告无阻点（或你裁决可继续）后，让它跑 §4f 的只读 canary
-
-onboarding 文档本身用 `.wao/` 机制维护——更新时用 `wao decision add` 记录变更原因，不要直接堆砌版本历史。

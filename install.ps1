@@ -518,7 +518,7 @@ function Write-WaoNextSteps {
     Write-Host '  npm run cli -- wao doctor --cwd <目标项目>                            # §4d'
     Write-Host ''
     Write-Host '可选：npm link（每台机器一次，暴露全局 wao 命令）——本脚本不执行它，见 AGENT_ONBOARDING.md §4a。'
-    Write-Host "首次使用前必读：SKILL.md 与 references/safety-incidents.md（$WaoDocOnboarding §4）。"
+    Write-Host "首次使用前必读：SKILL.md 与 $WaoDocOnboarding §6（安全边界）。"
 }
 
 # ── 安装主流程 ────────────────────────────────────────────────────────────────

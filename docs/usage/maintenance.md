@@ -36,7 +36,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 `runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。runDir 下的 `.runner-<runId>.stderr` 先于转录删除或归档，删不掉、移不动或目标已存在时这一对都不动。
 
-`--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——技术债与摩擦记录多以 runId 文件名为证据锚，改名即锚灭失。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
+`--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——别处的记录多以 runId 文件名为引用锚，改名会断引用。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
 
 归档后的 run 不再出现在 `runs list`、`runs metrics --summary`、`runs dashboard`、`runs grep`；按 runId 直读（status/tail/collect 等）会 ENOENT。法医取证进 `runs-archive/` 按原文件名查。
 
@@ -51,13 +51,13 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 ## 批量清退 worktree 与分支（`wao worktree reclaim`）
 
-派发 advisory 弹行，或 `npm run hygiene` 的 W4/W5 变红时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3，决定 0085），本节清退的是残留树与分支。
+派发 advisory 弹行，或 `npm run hygiene` 的 W4/W5 变红时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3），本节清退的是残留树与分支。
 
 每批收尾三步：合入 → 有交付的每一轮都记裁决（另派新运行修正时，被取代的前几轮也要记；续修谱系只裁决最终候选：采纳后代后，符合条件的祖先自动算被取代（条件见 delivery 页「验证失败采纳协议」节；拒收末代时不推导，祖先仍待裁决）；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
 
 四步：
 
-1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（决定档等私有记录不在仓库里时用；清单记进计划，apply 按 sha 绑定）。
+1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（引用记录放在仓库外时用；清单记进计划，apply 按 sha 绑定）。
 2. 审阅与判定：谁判定、哪些要用户同意，见 `docs/02-architecture.md` §4.3「人工清退」。`include_required` 类保留项（未并入 main，且 tip 短 SHA 被 docs/、README 或 `--ref-root` 指定的目录引用，或只有分支没有树且三处无转录）判定可以回收的，带 `--include <runId>` 重新生成计划。
 3. 执行：`npm run cli -- worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]`。apply 重核仓库与计划绑定，一律用计划里的运行目录（不一致拒绝）；分支先进 bundle（完整历史，list-heads 含 tip）；树逐棵复核：嵌套项先重证范围（父树在册同仓、路径未变、无链接；旧形状不动）、内容指纹、逐成员现读转录后才摘，ref 比对后才删；删前对依赖被取代放行者按现状重证、其余已打包成员复核（裁决/线系/被取代三条都不满足才跳过：`delivery_packaged_undecided_now`；枚举不完整时计划不出删除项、执行跳过）；记录（计划副本、逐项结果、快照、bundle sha256）落 `<runs 同级>/runs-archive/<yyyy-mm>/worktree-reclaim-*/`，成败都落；记录写失败、目录缺失或删分支时登记读不出以非零退出码结束并列出已删部分。
 4. 收口：`npm run hygiene`。
@@ -68,7 +68,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 ### 运行目录里的私有克隆
 
-会审谱系克隆（`<run-dir>/.consult-lineage/clones/consult-<key16>-b<代数>`）不在任何源仓里，计划直接扫这个目录，单列 `lineageClones`；计划文本在 apply 之前就列出回收项（名字、原因、最后使用、源仓、脏克隆提示）与计数。回收项：席位终态、停止已核验、最后一次使用结束超过 24 小时的克隆（原因 `idle`），已退役的代（`retired`），槽不再引用且没有活着运行在用的孤儿克隆（`unreferenced`）。保留：`seat_running`（含终态已落盘但停止未核验）、`recently_used`、`seat_unknown`、`clone_not_owned`（路径有链接，或顶层/分支/`origin` 对不上）、`orphan_in_use`、`slot_listing_incomplete`（槽没读全，不判孤儿）、`inventory_unreadable` / `dirty_unreadable`（判不了脏）、`clones_root_link`。apply 在与认领同一把槽锁内（孤儿按克隆名里的 key16 取同一把，锁内重读槽）重核、再证明克隆身份；树里有目录链接拒删（`tree_contains_link`）；克隆脏（已跟踪改动或未跟踪文件），或 HEAD 不等于槽里记的 SHA（被动过，其后的提交另存 `.bundle`），先按通用回收同一套判脏与备份（TD-374）存进记录的 `dirty/`，备份不成就保留（`dirty_backup_failed` / `dirty_backup_too_large` / `dirty_snapshot_failed`）；然后标退役再删，以整个目录是否还在判成败。结果：`removed`（目录已删而槽记录没清掉时带 `slot_clear_failed`，如实报告）、`delete_failed`、`skipped`（`slot_gone`、`ownership_changed`、`already_gone`、`slot_write_failed`、`slot_io_error`、`slot_lock_failed`、`bad_item`、`dirty_not_backed_up` 等）。契约见 `docs/02-architecture.md` §4.10，用法见 `docs/usage/consult.md`。
+会审谱系克隆（`<run-dir>/.consult-lineage/clones/consult-<key16>-b<代数>`）不在任何源仓里，计划直接扫这个目录，单列 `lineageClones`；计划文本在 apply 之前就列出回收项（名字、原因、最后使用、源仓、脏克隆提示）与计数。回收项：席位终态、停止已核验、最后一次使用结束超过 24 小时的克隆（原因 `idle`），已退役的代（`retired`），槽不再引用且没有活着运行在用的孤儿克隆（`unreferenced`）。保留：`seat_running`（含终态已落盘但停止未核验）、`recently_used`、`seat_unknown`、`clone_not_owned`（路径有链接，或顶层/分支/`origin` 对不上）、`orphan_in_use`、`slot_listing_incomplete`（槽没读全，不判孤儿）、`inventory_unreadable` / `dirty_unreadable`（判不了脏）、`clones_root_link`。apply 在与认领同一把槽锁内（孤儿按克隆名里的 key16 取同一把，锁内重读槽）重核、再证明克隆身份；树里有目录链接拒删（`tree_contains_link`）；克隆脏（已跟踪改动或未跟踪文件），或 HEAD 不等于槽里记的 SHA（被动过，其后的提交另存 `.bundle`），先按通用回收同一套判脏与备份存进记录的 `dirty/`，备份不成就保留（`dirty_backup_failed` / `dirty_backup_too_large` / `dirty_snapshot_failed`）；然后标退役再删，以整个目录是否还在判成败。结果：`removed`（目录已删而槽记录没清掉时带 `slot_clear_failed`，如实报告）、`delete_failed`、`skipped`（`slot_gone`、`ownership_changed`、`already_gone`、`slot_write_failed`、`slot_io_error`、`slot_lock_failed`、`bad_item`、`dirty_not_backed_up` 等）。契约见 `docs/02-architecture.md` §4.10，用法见 `docs/usage/consult.md`。
 
 只读复用克隆（`<run-dir>/.lead-workspace/clones/lw-<key16>-e<代数>`）单列 `leadWorkspaceClones`，不备份：最后使用结束超过 24 小时、用过它的运行都终态且停止已核验、无占用、干净、索引无隐藏标记、无独有提交才回收，其余保留并写明闭集原因。apply 在派发同一把槽锁内重新枚举槽并重核，与计划不符即跳过（`ownership_changed`）。删掉的克隆下一轮在原路径重建，会话照常续接。
 
@@ -90,7 +90,7 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 
 行为契约：
 
-- 每个运行目录一个常驻实例（决定 0131 第 2 条）。`wao dashboard` 先核对已在跑的实例：协议、pid 与创建时间、端口归属、`/health` 的 nonce、运行目录，全对就复用；没有或确定已失效才经 WMI 拉起。命令随即退出，实例留在后台；不开机自启，不闲置退出。看板覆盖运行目录里的全部项目，`--cwd`（缺省为当前目录）指到其中某个已知项目时链接带上项目筛选，不要求 Git 仓库；运行目录要已存在。
+- 每个运行目录一个常驻实例。`wao dashboard` 先核对已在跑的实例：协议、pid 与创建时间、端口归属、`/health` 的 nonce、运行目录，全对就复用；没有或确定已失效才经 WMI 拉起。命令随即退出，实例留在后台；不开机自启，不闲置退出。看板覆盖运行目录里的全部项目，`--cwd`（缺省为当前目录）指到其中某个已知项目时链接带上项目筛选，不要求 Git 仓库；运行目录要已存在。
 - 经全局 `wao` 调用时，看板读取的 run 目录从受信安装根解析（见[安装与配置](install.md)「安装本工具」一节的受信安装根段），不会静默落到当前目录的 `runs/`；显式 `--run-dir` 照原样使用。
 - 打开的链接是 `http://127.0.0.1:<port>/v2/#code=<一次性码>`（URL 只作为结构化 argv 交给系统默认处理器，不经 shell）。码 60 秒内有效、只能用一次；页面先清掉片段，再凭码换会话令牌（24 小时，实例重启即失效）。过期就再运行一次 `wao dashboard`。`--no-open` 或打开失败时把链接打印一次。
 - `status` 打印 pid、端口、启动时间、协议、build 与健康，不打印码与令牌。`stop` 请实例自己退出，10 秒没退出就如实报错，不强杀、不删记录。`restart` 确认旧实例退出后才拉起。实例运行的代码与当前不同时，`wao dashboard` 提示 restart。
@@ -99,9 +99,9 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 - 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
 - `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
-看板三页：Overview、Workers、Attention，中英文。Workers 的侧栏有 Activity、Deliverable、Brief 三个页签，Activity 经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询（决定 0132）。页面经 `/api/session` 兑换启动码，此外只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
+看板三页：Overview、Workers、Attention，中英文。Workers 的侧栏有 Activity、Deliverable、Brief 三个页签，Activity 经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面经 `/api/session` 兑换启动码，此外只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
 
-安全边界：loopback + 会话令牌 + GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；启动码只走 URL 片段与兑换请求的 `Authorization` 头，会话令牌只存 `sessionStorage`，都不进 query/server log/localStorage。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示（决定 0131 第 3 条）。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
+安全边界：loopback + 会话令牌 + GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；启动码只走 URL 片段与兑换请求的 `Authorization` 头，会话令牌只存 `sessionStorage`，都不进 query/server log/localStorage。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
 
 ## worktree 清理失败（Permission denied）
 
@@ -112,4 +112,4 @@ git worktree prune --expire 10.minutes
 wao worktree remove .wao-worktrees/<runId>
 ```
 
-只读 run 的私有克隆不在 worktree 登记里，上面两条都不删它。直接删目录之前确认三件事：`git -C <克隆> rev-list --all HEAD | git -C <源仓> cat-file --batch-check` 两条命令都没有报错，输出里没有 `missing` 行（有就是源仓缺的提交；它连 stash 也查，比决定 0102 的自动检查更保守）；`git -C <克隆> worktree list` 只列出克隆自己；`git -C <克隆> status --short` 里没有要留的改动（删目录会一并丢掉）。
+只读 run 的私有克隆不在 worktree 登记里，上面两条都不删它。直接删目录之前确认三件事：`git -C <克隆> rev-list --all HEAD | git -C <源仓> cat-file --batch-check` 两条命令都没有报错，输出里没有 `missing` 行（有就是源仓缺的提交；它连 stash 也查，比 WAO 的自动检查更保守）；`git -C <克隆> worktree list` 只列出克隆自己；`git -C <克隆> status --short` 里没有要留的改动（删目录会一并丢掉）。

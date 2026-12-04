@@ -13,7 +13,7 @@ against real repositories: the token bill lands on each worker's own provider, e
 is captured as an auditable transcript, and the control plane never makes decisions for
 you.
 
-> **Value & boundary (ADR 0018):** WAO's value is routing worker token spend onto
+> **Value & boundary:** WAO's value is routing worker token spend onto
 > external provider quota — it lets a Lead dispatch real work to external worker runtimes
 > so the token bill lands on the worker's provider, instead of pulling the work back into
 > the Lead's own context. WAO is an assisted execution control plane, not a gate and not a
@@ -64,14 +64,14 @@ you.
   either is refused with a migration hint). Background runs get an in-flight correction channel
   whenever the backend supports it, and delivery runs become continuation roots automatically.
   `run_correct` (CLI `wao runs correct`) is the single correction entry; without a channel, add
-  `stopThenContinue: true` with `observedSeq` to stop and continue in one call (decision 0142).
+  `stopThenContinue: true` with `observedSeq` to stop and continue in one call.
 - **Upgrade action** — `wao runs wait --until-settled` can now exit 6 before settlement: on a timer
   (every 30 minutes by default, `--check-in-minutes 10–240`), and early when a read-only run writes
-  or a run writes outside `allowedPaths`. Re-arm with the printed command and `--ack` (decision 0141).
+  or a run writes outside `allowedPaths`. Re-arm with the printed command and `--ack`.
   Background waiters that treat any non-zero exit as failure need updating. Restart MCP hosts.
 - **Reviews** — `consult run --follows` resumes each seat's own previous session by default
-  (`--fresh` opts out); seat clones live under WAO's run directory (decision 0140). Whether to
-  review, which lane tier, how many seats and rounds is the Lead's call (decision 0143).
+  (`--fresh` opts out); seat clones live under WAO's run directory. Whether to
+  review, which lane tier, how many seats and rounds is the Lead's call.
 - **Manual** — every page opens with a quick-look table (`wao manual <page> "先看这里"`); sections
   have a per-lookup byte budget instead of a whole-manual cap.
 - **Fixes** — isolation diagnosis leads with the physical landing when the in-tree fallback path is
@@ -82,17 +82,14 @@ you.
 
 ## Current status
 
-WAO is an **MCP-first control plane** (Decision 0017). A lead agent runtime — Claude
+WAO is an **MCP-first control plane**. A lead agent runtime — Claude
 Desktop, Codex CLI, OpenCode, or any MCP host — drives WAO as a stdio MCP server. WAO
 owns dispatch, state, isolation, transcripts, delivery verification, and durable Lead
 accept/reject decision recording (it records the Lead's decision; it does not accept or
 reject for the Lead); workers receive only a bounded task prompt and stay out of
 orchestration.
 
-WAO exposes **17 MCP tools** covering the supervised Lead loop (decision 0129 folded
-three read-only tools into their survivors — registry/run listings into `lead_preflight`,
-the review bundle into `run_delivery` + `run_delivery_review` — and kept
-`run_dispatch_contract_check`, whose check-only precheck has no MCP equivalent):
+WAO exposes **17 MCP tools** covering the supervised Lead loop:
 
 > `preflight (per-call target; workers + recent runs) → dispatch → await result → delivery query/review → Lead decision`
 
@@ -100,7 +97,7 @@ the review bundle into `run_delivery` + `run_delivery_review` — and kept
 convenes bounded multi-seat, cross-family consultations: mechanical fan-out, verbatim
 collection, and a council-diff view that places each seat's full original answer side
 by side (CLI renders in full; the MCP face returns a capped receipt and pages each
-seat's answer losslessly — decision 0051) — advice is recorded, never auto-synthesized;
+seat's answer losslessly) — advice is recorded, never auto-synthesized;
 the Lead reads the divergence and
 decides. The playbook catalog is read on demand via MCP resources
 (`wao://playbooks`), not tools. Every state-changing operation calls the same shared
@@ -121,7 +118,7 @@ certified lanes. Two-tier verification, the delta certification procedure, and t
 upstream-primitive refresh SOP live in
 [`docs/certification-runbook.md`](docs/certification-runbook.md); live per-worker status:
 `npm run cli -- registry list`. Milestone history:
-[`docs/roadmap.md`](docs/roadmap.md); open debt: `docs/tech-debt.md` (maintainer-private record, not in this repo).
+[`docs/roadmap.md`](docs/roadmap.md).
 
 ## Quick start
 
@@ -151,8 +148,6 @@ Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md):
 | **Understand the architecture** (layers, interfaces, state machine) | [`docs/02-architecture.md`](docs/02-architecture.md) |
 | **See requirements / non-goals / acceptance** | [`docs/01-prd.md`](docs/01-prd.md) |
 | **Track milestones / progress** | [`docs/roadmap.md`](docs/roadmap.md) |
-| **See open tech debt** | `docs/tech-debt.md` — maintainer-private record, not in this repo |
-| **Read research / design decisions** | `docs/research/`, `.wao/decisions/` — maintainer-private records, not in this repo |
 
 Repository contribution guidelines (principles, coding style, constraints) live in
 [`AGENTS.md`](AGENTS.md).

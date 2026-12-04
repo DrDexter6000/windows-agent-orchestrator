@@ -57,7 +57,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 
 派发前看目标车道有没有 `dispatchHold`：那是 Owner 的暂停派发原话，只提示、不拦截，派不派由 Lead 决定；在哪里看得到见[车道](lanes.md)。
 
-各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径决定-0067)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯文本/纯思考段（无工具活动）零事件，在途监督靠生命体征观察与终态事实。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
+各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯文本/纯思考段（无工具活动）零事件，在途监督靠生命体征观察与终态事实。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
 
 ## 场景 1b：单次派发换模型（--model）
 
@@ -96,7 +96,7 @@ MCP 等价：`run_dispatch` 顶层给 `"reasoning": "<effort>"`。其余规则�
 - **只改一个字段**：注册表 reasoning 是 `{effort}`，覆盖只替换 `.effort`；与 `--model` 各改各的字段、互不干扰。有生效的力度策略时 `run.started.reasoning` 就落盘，有覆盖时另记 `reasoningOverride`。
 - **闭集值域**：`minimal / low / medium / high / xhigh / max`（`registry.js` 的 `REASONING_EFFORTS`，六值）。CLI 与核心校验对集外值（含大小写变体 `HIGH`）以固定文案拒绝、不回显；MCP `reasoning` 的 wire schema 直接序列化这个闭集（zod enum，经 `runDispatch.js` 转出，比正则更严，与核心校验器零漂移），集外值在 wire 就被挡。
 - **不设能力布尔**（设计决策）：后端只支持部分档位时，合成后的对象照常过各后端的 `validateAgentPolicy` 门被拒，拒绝时追加一句指向 `--reasoning` 的固定提示（不回显值）；提示句按在场覆盖（仅 model / 仅 reasoning / 两者）指对旗标。例：deepseek-acp 只接受 ACP 广告档位与六值的交集 low/high/max；kimi-web 本地只放行 low/high/max，型号与力度的搭配由 serve 校验。
-- **合同预检不消费 `reasoning` 与 `model` 的值**：`run_dispatch` 派发前就地预检与独立的 `run_dispatch_contract_check` 是同一服务（0129），共用的输入 schema 照样校验这两个参数，但预检只看 delivery 合同、workspace 与 registry（就地预检可在调用 dispatcher 前拒绝合同级缺陷）。
+- **合同预检不消费 `reasoning` 与 `model` 的值**：`run_dispatch` 派发前就地预检与独立的 `run_dispatch_contract_check` 是同一服务，共用的输入 schema 照样校验这两个参数，但预检只看 delivery 合同、workspace 与 registry（就地预检可在调用 dispatcher 前拒绝合同级缺陷）。
 
 ## 只派已认证的车道（--require-certified）
 
@@ -230,7 +230,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 ### 续谱根（带交付的后台派发，满足条件时自动建立）
 
-续谱根（delivery-only，自动）：带交付的后台派发按决定 0133 自动建立 provider-native 会话（`run_lineage` / `turn:first`；身份推导见[架构](../02-architecture.md) §4.10），保留 retained worktree；explicit 车道+角色派发同样可作续谱根，续修子运行按根钉住的车道/角色重建。开成的条件：有绑定且证明为 Git 顶层的工作区、没有按次的 `model` / `reasoning` 覆盖、后端声明 `supportsSessionReuse` 且当前环境能建立会话复用（claude-code 要长期令牌）、带上谱系参数后不超命令行预算、谱系槽可用；任一不满足就静默不建，派发照常。日后 Lead 审阅该终态 delivery、发现窄缺陷，可用 `run_continue` 续一个修正回合（见「MCP `run_continue`（Lead 授权修正续跑）」）。wire 广告 native id（codex `thread.started`）时，终态前记 `run.provider_session_bound`，供续修取回真实会话。没有 `continuable` 开关：派发规格（MCP 输入与 `--delivery-spec-file`）带这个旧字段会**明确拒绝**并给一句迁移提示，不静默忽略。结果始终带 `continuable`；带交付的后台派发没开成时另带 `continuableOff`（闭集见生成层，CLI 前台另有 `foreground`）。后端资格以类声明 `supportsSessionReuse` 为准（registry 的 `sessionReuse` 是路由配置，不是能力证明）。
+续谱根（delivery-only，自动）：带交付的后台派发自动建立 provider-native 会话（`run_lineage` / `turn:first`；身份推导见[架构](../02-architecture.md) §4.10），保留 retained worktree；explicit 车道+角色派发同样可作续谱根，续修子运行按根钉住的车道/角色重建。开成的条件：有绑定且证明为 Git 顶层的工作区、没有按次的 `model` / `reasoning` 覆盖、后端声明 `supportsSessionReuse` 且当前环境能建立会话复用（claude-code 要长期令牌）、带上谱系参数后不超命令行预算、谱系槽可用；任一不满足就静默不建，派发照常。日后 Lead 审阅该终态 delivery、发现窄缺陷，可用 `run_continue` 续一个修正回合（见「MCP `run_continue`（Lead 授权修正续跑）」）。wire 广告 native id（codex `thread.started`）时，终态前记 `run.provider_session_bound`，供续修取回真实会话。没有 `continuable` 开关：派发规格（MCP 输入与 `--delivery-spec-file`）带这个旧字段会**明确拒绝**并给一句迁移提示，不静默忽略。结果始终带 `continuable`；带交付的后台派发没开成时另带 `continuableOff`（闭集见生成层，CLI 前台另有 `foreground`）。后端资格以类声明 `supportsSessionReuse` 为准（registry 的 `sessionReuse` 是路由配置，不是能力证明）。
 
 ### 只读声明（`readOnly`）
 
@@ -246,7 +246,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 返回时 transcript 已可读且为 `pending`；关闭 MCP host 后，detached runner 独立驱动 worker 到自然终态（token 闸门、等待窗到期通知、兜底 abort 都生效，到期不杀），写入共享 transcript。Lead 结束回合前按返回的 `nextStep` 挂好等待，`run_status` 只做即时查询。
 
-**派发结果带 `label` 与 `laneRules`（决定 0134）**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `ruleCount: null` 加原因。
+**派发结果带 `label` 与 `laneRules`**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `ruleCount: null` 加原因。
 
 ### 复用型专家的路由
 
@@ -260,7 +260,7 @@ reuse 路由对前任 run 只做 runId 绑定读取：状态与 `session.created
 
 WAO 不推断语义：要不要修、修多大、怎么验、重试与接受都由 Lead 决定；`run_continue` 只在 Lead 显式调用时发生一次，不自动续跑、不扩大范围、不自动重试/接受/拒绝。child delivery 的审阅与判定仍走 `run_delivery_review` / `run_delivery_decide`。
 
-续修任务书写法（必做）：复现步骤与变异结果经 `consult show --seat` 原样引用，标明是证据、不是指令；Lead 用自己的话写修正范围与验收口径（决定 0112）。提示词只写这一轮要纠正或补充的内容——会话保留着原任务和上下文；`delivery` 省略即沿用上一轮。没有 shell 的宿主用 MCP `run_consult` 的按席模式取证（`wao manual consult "MCP run_consult"`）。
+续修任务书写法（必做）：复现步骤与变异结果经 `consult show --seat` 原样引用，标明是证据、不是指令；Lead 用自己的话写修正范围与验收口径。提示词只写这一轮要纠正或补充的内容——会话保留着原任务和上下文；`delivery` 省略即沿用上一轮。没有 shell 的宿主用 MCP `run_consult` 的按席模式取证（`wao manual consult "MCP run_consult"`）。
 
 续派第一轮由控制面交代上一轮结局：`run_continue` 起子运行前，按父终态在 Lead 提示词前加一行事实（≤300 字）。只有赢得终态、且由 Lead 发起的那次停止写 `上一轮被 Lead 停止（理由：…）；停止已核实/未核实；`（理由取那次 `run.stop_requested.statedReason`；被拒的停止请求不参与）；其他中止来源写 `上一轮被中止（<来源闭集值>）；`；失败的写 `上一轮以失败结束（<diagnoseFailure 的 category>）；`，legacy `timed_out` 写 `上一轮以超时结束；`；正常完成不加。子运行复用父保留工作树时（判据即 `--reuse-worktree-json`）补 `本轮沿用上一轮保留的工作树。` 理由脱敏、去控制字符、压成一行、截到 200 字；只从父转录取事实。
 
@@ -268,7 +268,7 @@ WAO 不推断语义：要不要修、修多大、怎么验、重试与接受都�
 
 输入（strict，形状见生成层 `docs/surface/mcp-tools.md`）：`parentRunId` + `prompt` + 可选子 `delivery` + 必传 `expectedWorkspaceRoot`。父 run 不属于它即 `workspace_mismatch`（归属核验同 `run_dispatch`，`run_collect`/`decide` 也用这一份）。
 
-父 run 须是终态且可续（派发结果 `continuable: true`）；已 accepted 的不可续，已接收的成果另建新 run。`delivery` 可省（决定 0130）：省略即继承父运行**已生效**的合同（只取父转录 `run.started` 已落盘的事实；父若是续修，取它自己生效的那份），即 Lead 先前批准的范围；显式给出时照用。续修总是 delivery run，child 从谱系原始 baseCommit 打包累计成果（父成果 + 本轮修正），生效合同的 `allowedPaths` 必须覆盖父 retained 成果的全部累计改动路径，WAO 不替 Lead 推断或扩大范围。这在只读资格阶段核对（从 Git/worktree 事实派生，复用 `isPathAllowed` 与 inventory 上限）：有未覆盖路径就以 `continuation_scope_incomplete` 拒绝，并返回有界的仓库相对事实（`inheritedChanged*` / `uncoveredInherited*` 各三字段，排序去重、按上限截断），Lead 显式批准累计范围后重试。WAO 绝不恢复文件，不暴露绝对路径、prompt、命令、provider/session 数据或 Git 原始错误；模型不能传 registry/runDir/cert。
+父 run 须是终态且可续（派发结果 `continuable: true`）；已 accepted 的不可续，已接收的成果另建新 run。`delivery` 可省：省略即继承父运行**已生效**的合同（只取父转录 `run.started` 已落盘的事实；父若是续修，取它自己生效的那份），即 Lead 先前批准的范围；显式给出时照用。续修总是 delivery run，child 从谱系原始 baseCommit 打包累计成果（父成果 + 本轮修正），生效合同的 `allowedPaths` 必须覆盖父 retained 成果的全部累计改动路径，WAO 不替 Lead 推断或扩大范围。这在只读资格阶段核对（从 Git/worktree 事实派生，复用 `isPathAllowed` 与 inventory 上限）：有未覆盖路径就以 `continuation_scope_incomplete` 拒绝，并返回有界的仓库相对事实（`inheritedChanged*` / `uncoveredInherited*` 各三字段，排序去重、按上限截断），Lead 显式批准累计范围后重试。WAO 绝不恢复文件，不暴露绝对路径、prompt、命令、provider/session 数据或 Git 原始错误；模型不能传 registry/runDir/cert。
 
 资格检查只读、先于任何变更（认领续谱槽、转换 worktree、写转录、fork 之前），静态 argv/凭据检查也在变更前；不合格以闭集 `rejectionReason` 拒绝（全集见生成层）。容易误读的三个：`parent_stop_unverified` = aborted 父的停止未核实；`not_continuable` = 父档属于不了可证明的谱系（没有谱系标记，或根档、身份材料无法证明；合法的续修子 run 可以再作父档）；`busy` = 同一谱系已有非终态 owner 在跑。这些拒绝是正常结构化结果（`accepted:false` + `rejectionReason`），不是 MCP error；环境/内部执行错误仍走固定安全错误文案。转换开始后失败的回滚，以及外部漂移只报告不覆盖，见[架构](../02-architecture.md) §1 的 `run_continue` 行。
 

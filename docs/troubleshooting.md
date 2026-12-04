@@ -18,8 +18,8 @@
 | `run_diagnose` 报 `git_index_locked`：打包时工作树索引锁在场，没有重打包候选 | [§4.6](#46-打包以-git_index_locked-失败工作树索引锁在场) |
 | 派发受理后运行随即 failed，诊断码 `lanes_merge_spec_missing` 等 | [§4.7](#47-运行起跑前被拒lanes_merge_spec_missing-等) |
 | 长文档/大文件写入期间摘要不变，分不清在推进还是卡死 | [§6.8 双维度判读](#68-长文档大文件写入期间摘要不变分不清在推进还是卡死) |
-| zcode（glm）运行很久不结束，或被判 `turn stalled`——控制面什么时候会自动收口 | [§6.9](#69-zcode-运行什么时候会被控制面自动收口生命体征口径决定-0067) |
-| 进程起来不久就退出，worker 一件事都没做（启动期退出） | [§7.14](#714-启动期退出进程起来不久就退出worker-一件事都没做td-180) |
+| zcode（glm）运行很久不结束，或被判 `turn stalled`——控制面什么时候会自动收口 | [§6.9](#69-zcode-运行什么时候会被控制面自动收口生命体征口径) |
+| 进程起来不久就退出，worker 一件事都没做（启动期退出） | [§7.14](#714-启动期退出进程起来不久就退出worker-一件事都没做) |
 | 多行 prompt 被截断（只传第一行） | [§2 CLI 与 shell](#2-cli-与-shell) |
 | worker 在错误的仓库目录干活 | [§3 工作目录](#3-工作目录cwd) |
 | 终态 spawn_error：报 node.exe ENOENT 但 node.exe 存在 | [§3.2 cwd 目录不存在](#32-run-终态-spawn_error报错说-nodeexe-enoent-但-nodeexe-明明存在) |
@@ -37,7 +37,7 @@
 | `npm test` stderr 打 another full suite WARNING / 同机另一全量在跑 | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
 | 交付验证报 `command_timeout` 但单独复跑很快（原因未明，处置见 §8.1） | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明) |
 | 验证在排队等待 / 想查同机验证闸持有者或残留租约 | [§8.1](#81-npm-test-exit-1-但失败全为-isolation_pass波内红隔离绿--原因未明)（`runs gate` 只读查询） |
-| 主仓根全量尾部 runs-guard RED（套件期间出现新 runs/ 条目） | [§8.2](#82-主仓根跑全量前确认无活跃-workerruns-guard-红灯td-134) |
+| 主仓根全量尾部 runs-guard RED（套件期间出现新 runs/ 条目） | [§8.2](#82-主仓根跑全量前确认无活跃-workerruns-guard-红灯) |
 | `npm test` 某波长时间不动 / 尾部 `watchdog backstop fired` 或 crashReason=watchdog_timeout | [§8.3](#83-npm-test-波次挂死或长滞看门狗分诊) |
 
 ## delivery 失败模式 → 正确工具（闭集查表）
@@ -96,7 +96,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **修复**：按 statusCode 处理——401 查 key（§1.5 / §7.6 的 doctor 检查），quota/限流 等待或换 provider
 - **kimi-web 服务端故障**：终态 `failed`、本运行最后一条带字符串 `error` 的 `run.error`（`phase: wait`）且文本恰为 `kimi turn failed (…, error: provider.api_error: …)`（或只有码）时，`run_diagnose` 归 `provider_disconnect`；401/429 或产出证据等更具体规则先判。`run_activity` 的 `kind` 为 `"error"`（看板 Activity 的类型码 `ERR`）。
 
-### 1.5 派发报 `credential missing: <ENV>`，但变量明明已 setx（TD-144）
+### 1.5 派发报 `credential missing: <ENV>`，但变量明明已 setx
 
 - **症状**：派发秒报 typed 错误 `credential missing: OPENROUTER_API_KEY`（registry 条目声明了 `credentialEnv`）；转录零写入、零 fork。PowerShell 查 User 作用域明明有值。
 - **判读**：凭据解析顺序是 process.env → Windows Current-User registry（`HKCU\Environment`）→ missing，两个源都找不到才报。每次派发现读注册表、无跨次缓存：setx 之后不用重启宿主，下一次派发即生效；解析到的值由控制面注入 worker 子进程 env（值只进子进程 env 与脱敏器，不进 argv/日志/转录）。仍会报 missing 的情形：值只写在 Machine 作用域（解析不读它），或声明的 env 名与实际设置的名字不一致。
@@ -119,13 +119,13 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
   - 父 run 是新的 Codex run，但 wire 上没有广告 native id（无绑定事实）——同上不可续接，重新派发一个新的可续交付；
   - 绑定事实损坏（重复/空/占位值/与原 spawn 身份不一致）——fail-closed 拒绝，绝不回落占位值。
 - **验证**：查父转录（经解析链定位）：应恰有一条 `session.created`（`backendSessionId` 形如 `proc_<pid>`）且恰有一条 `run.provider_session_bound`（`providerSessionId` 为 codex `thread.started` 广告的 native id）。
-- **修复/规避**：对旧父 run，让 Lead 重新派发一个带交付的后台运行并接手冻结候选——按决定 0133 的自动规则，环境允许时会建立续谱根（结果 `continuable:true`）；新 run 会记录绑定事实，之后 `run_continue` 即用真实 native id 续接。claude-code 父 run 不受影响（resume 编译 opaque uuid，proc 身份不是阻断）；ACP 的 native `session.created` 照常可续接。
+- **修复/规避**：对旧父 run，让 Lead 重新派发一个带交付的后台运行并接手冻结候选——环境允许时会建立续谱根（结果 `continuable:true`）；新 run 会记录绑定事实，之后 `run_continue` 即用真实 native id 续接。claude-code 父 run 不受影响（resume 编译 opaque uuid，proc 身份不是阻断）；ACP 的 native `session.created` 照常可续接。
 
 ### 1.7 claude-code 续修报 provider 会话不存在
 
 - **症状**：续修轮（`turn:resume`）启动即失败（约 2 秒、0 token）；`run.error` 固定句 `provider session not found`，`runs diagnose` 给同名事实（category `crash`），不回显 opaque uuid。
 - **根因**：每轮必须共用同一个 `CLAUDE_CONFIG_DIR`（CLI 的会话记录在里面）。本版按 opaque uuid 的 sha256 在 `os.tmpdir()` 建稳定目录（`wao-claude-session-*`），`dispose()` 不删，14 天无使用才清扫；目录被手工删、换机器或升级前旧谱系都会接不回。
-- **处置**：确认 `CLAUDE_CODE_OAUTH_TOKEN` 可解析（会话目录只在长期令牌模式建；拷贝模式带 `sessionReuse` 的 spawn 启动前固定失败，TD-229）。旧谱系重新派发一个带交付的后台运行（决定 0133 自动建续谱根）；先 `wao sweep-claude-config` dry-run 看清单。
+- **处置**：确认 `CLAUDE_CODE_OAUTH_TOKEN` 可解析（会话目录只在长期令牌模式建；拷贝模式带 `sessionReuse` 的 spawn 启动前固定失败）。旧谱系重新派发一个带交付的后台运行（自动建续谱根）；先 `wao sweep-claude-config` dry-run 看清单。
 
 ---
 
@@ -140,7 +140,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 ### 2.3 scorecard rules 没生效（PowerShell JSON quoting）
 
 - **症状**：`--scorecard-rules '{"requireEvidence":true}'` 传了，但 `runs scorecard` 返回 "no rules"
-- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立；经过与取证见事故复盘 2026-06-26 fresh-agent E2E（维护者私有记录）N2
+- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立。
 - **修复（PowerShell）**：从文件读，绕开 shell quoting；`--scorecard-rules-file` 与 `--scorecard-rules` 互斥（`src/commands/run.js`）：
   ```powershell
   --scorecard-rules-file rules.json
@@ -267,7 +267,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 
 ### 6.6 静默无响应早失败（silentTimeout）
 
-- **症状**：上游静默拒收（不报错也不回复）。waitTimeout 到期只通知、不终止（ADR-0030），收口要靠下面的判据。
+- **症状**：上游静默拒收（不报错也不回复）。waitTimeout 到期只通知、不终止，收口要靠下面的判据。
 - **现状**：`silentTimeout` 的解析顺序（调用参数 → registry 条目 → 全局配置）与各 backend 的收口判据见架构 §2.5「静默门」。
 
 ### 6.8 长文档/大文件写入期间摘要不变，分不清"在推进"还是"卡死"
@@ -284,13 +284,13 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **边界**：计数饱和（交错写入下有效上限远低于扫描上限）不影响判读——×20 与 ×30 都是
   "在推进"；"卡死"判定归时间维度。
 
-### 6.9 zcode 运行什么时候会被控制面自动收口（生命体征口径，决定 0067）
+### 6.9 zcode 运行什么时候会被控制面自动收口（生命体征口径）
 
-- **口径**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就继续等，去留由 Lead 决定，WAO 只提供事实与建议。例外：上游宣布本轮主轮请求不再重试（如 GLM 额度用尽，429/1310）时几秒内以 failed 收口，额度类诊断为 `provider_capacity`，不等停滞门（架构 §2.5）。三道收口门、生命体征判据与错误文案合同见架构 §2.5「zcode 自动收口口径」；读数与阈值来由见决定 0067，上游重试退避窗（`provider_retry`）见决定 0069。
+- **口径**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就继续等，去留由 Lead 决定，WAO 只提供事实与建议。例外：上游宣布本轮主轮请求不再重试（如 GLM 额度用尽，429/1310）时几秒内以 failed 收口，额度类诊断为 `provider_capacity`，不等停滞门（架构 §2.5）；本该收口时上游正处在有效的重试退避窗内，这次收口会被挡住、运行继续等（可能记一条 `provider_retry`）。三道收口门、生命体征判据与错误文案合同见架构 §2.5「zcode 自动收口口径」。
 - **证词会看错**：无关插件进程耗 CPU、反复崩溃重启的 helper、别人在同一个未隔离的工作目录里写文件，都能让其实没在推进的运行一直"活着"；`.gitignore` 排除的写入、宿主内部工作、低 CPU 的等待则读不出活动（另：空闲基线高于阈值也读成活着；宿主内部工作、断链后代、短命进程、非 git 目录也读不出活动）。所以去留要 Lead 自己看。
 - **Lead 怎么判断去留**：转录长时间没有新的动作或正文时，三个面都会直接给提示（阈值、各面字段、提示写什么与怎么读，见[监督](usage/supervise.md#lead-quiet-supervision)）。
 - **中止**（先看最新状态并写明理由，见 usage）：`stop` / MCP `run_stop` 的停止路由按会话事实决定（见架构 §4.1）。会话记录既无 pid 也无 `serveUrl` 的运行停不下：核实其进程后手动结束进程树，runner 在时转录以 `transport closed` 落 failed。
-- **诚实边界**：流分片是上游内部遥测：只在 zcode CLI 0.16.9 实测过续命，3.18.x 只确认通知形状未变、未复测；进程活跃度阈值来自一次真机探针，不是长期统计。读数与来由见决定 0067。
+- **诚实边界**：流分片是上游内部遥测：只在 zcode CLI 0.16.9 实测过续命，3.18.x 只确认通知形状未变、未复测；进程活跃度阈值来自一次真机探针，不是长期统计。
 
 ---
 
@@ -334,7 +334,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **第一反应（纪律）**：**别先怀疑模型能力**。"completed 但空"几乎总是**证据提取断链**，不是模型没做。先抓原始 stream-json 看模型到底输出了什么，再判断
 - **现状（parser 行为）**：claudeCode parser 按 message id + content 签名去重——claude-code 对同一 message 的 thinking 块和 text 块分两条 stream-json 行发出、共享同一 id，只按 id 去重会误杀 text 行，因此只有字面完全相同的重发行才被跳过。命令工具识别闭集 Bash/PowerShell/Cmd（Windows 上 claude-code 暴露 PowerShell/Cmd），都产出 command 事件。成功 result 事件含非空 `result.result`、且此前未流式输出过相同 assistant 文本时，parser 补发恰好一条 assistant 消息再 done（避免 resume 场景的最终答案丢失）
 - **验证**：直接跑 `claude -p "..." --output-format stream-json` 抓原始输出，对比 transcript——若原始有但 transcript 没，就是 parser 没捕获
-- **教训（决策 0009）**：观测异常（空输出）+ 领域常识（LLM 当然会回复/跑命令）矛盾时，**先查证据链再下结论**
+- **教训**：观测异常（空输出）+ 领域常识（LLM 当然会回复/跑命令）矛盾时，**先查证据链再下结论**
 
 ### 7.8 认证判 draft-only/rejected 但模型其实会（认证误判）
 
@@ -345,7 +345,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 ### 7.9 改了配置但 worker 行为没变（配置真相源）
 
 - **症状**：在 `config/agents.json` 改车道的 model 或 effort 报错或不生效；或 `--lane` 报 `lane_not_enabled`
-- **根因**：车道的四轴、默认接线与认证档位只取 `config/lanes.json`（决定 0137）；`laneOverrides` 只放本机差异，车道 id 不在里面就是本机没启用
+- **根因**：车道的四轴、默认接线与认证档位只取 `config/lanes.json`；`laneOverrides` 只放本机差异，车道 id 不在里面就是本机没启用
 - **修复**：改车道表（runbook「改一条车道」）；`wao onboarding --agent <车道> --apply` 启用；`wao lanes` 看四轴与是否启用
 
 ### 7.10 backend 最后失败，但 retained worktree 里已有候选改动
@@ -374,7 +374,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **迁移（Owner 一次性）**：`claude setup-token` 生成长期令牌 → `setx CLAUDE_CODE_OAUTH_TOKEN "<token>"`；`wao doctor` 的 `claude_oauth_token_mode` 显示"长期令牌模式"即生效；迁移后跑一次全量 `npm test` 复验。迁移前勿派 native run——副本内续期会作废当前登录。
 - **残留清理**：run 终态会删除本 run 创建的临时目录；进程崩溃等残留由 `npm run cli -- wao sweep-claude-config` 清扫（先不带 `--apply` 看清单）。
 
-### 7.14 启动期退出：进程起来不久就退出，worker 一件事都没做（TD-180）
+### 7.14 启动期退出：进程起来不久就退出，worker 一件事都没做
 
 - **症状**：进程式后端启动后数秒到数分钟以 `process exited with code 1` 失败。`runs diagnose` 归 `crash`（用量到顶时归 `provider_capacity`，见下）；退出前零 worker 事件时另列一条"进程退出前未观察到任何 worker 事件（会话建立后 Ns 退出）"——这条事实不限于启动期，任何退出前没有 worker 事件的崩溃都会附，秒数说明它离启动有多远。
 - **已知案例**（均为 codex 后端）：
@@ -406,12 +406,12 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **预防（机器级 advisory inflight 标记）**：runner 开跑前（runs-guard 基线快照之前）在**机器级状态目录**（win32 `%LOCALAPPDATA%\wao`，回退 `~/.wao-machine`；经 `src/machineGatePaths.js`，对 harness per-attempt TEMP 注入免疫）放 `wao-canonical-test.inflight` **机器全局 advisory 标记（非锁）**。同机另一全量在跑时，本套件 stderr 打一行 `[canonical] WARNING: another full suite started at <ts> (pid <n>) — results may be affected by resource contention`；**WARNING = 结果可能受资源争用污染，顺序复跑即可**——永不阻塞、永不等待、不吃任何预算。崩溃残留的孤儿标记：pid 探活证死则打 `[canonical] NOTICE: stale inflight marker`；自己持有同机验证租约的全量随即接管（删前复读，内容没变才删，再建本次的标记），不持租约的全量（含交付验证里的）只打这一行；pid 活/不可判仍打 WARNING，不产生新失败面；标记只在自持的退出路径删除（强杀不删，孤儿由下一次持租约的全量接管）。
 - **根治层（同机验证串行化闸）**：`verification.lease` 租约闸把交付验证与直连的 canonical 全量串行化；租约参数、fail-open、kill switch 与 `runs gate` / `--release`（破锁失败 fail-closed 非零退出）的合同见架构 §4.8，运维语义见[交付与验收](usage/delivery.md)场景 4b。不经闸的跑法（fail-open、kill switch、单文件跑）仍由上面的 inflight 标记兜底告警。
 
-### 8.2 主仓根跑全量前确认无活跃 worker（runs-guard 红灯，TD-134）
+### 8.2 主仓根跑全量前确认无活跃 worker（runs-guard 红灯）
 
 - **症状**：主仓根 `npm test` 尾部 `[canonical] RED runs-guard: N new entries in the REAL runs/ ...`，exit 1——**即使全部测试通过**。
 - **根因**：runs-guard 对 `runs/` 做基线-现状差分但**不做进程归属**——套件运行期间任何非套件写入者（另一会话的 MCP dispatch、手动 `wao run`、升级时没排干的旧版 daemon）落地的新条目都触发同一红灯。真实归因是"另一会话的 dispatch"，不是"测试写入"，但红灯文案无法区分。
 - **前置确认（运维规程）**：**主仓根跑全量前确认无活跃 worker**（`runs dashboard` / 活跃 run 检查）；从带 daemon 的旧版升级过的，先按升级须知排干旧 daemon（`AGENT_ONBOARDING.md`「升级已有安装」）。交付 worktree 管道天然免疫（worktree 无 `runs/` ⇒ 空基线）。
-- **状态**：根修（进程归属或隔离 run-dir）待真实痛点再立项。
+- **状态**：尚无根本修复（进程归属或隔离 run-dir）。
 
 ### 8.3 `npm test` 波次挂死或长滞（看门狗分诊）
 
@@ -430,15 +430,15 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **kill 环节自身挂住**：看门狗对 `killTreeFn` 设 10s 期限竞速（`KILL_TREE_DEADLINE_MS`）——taskkill 异常不返回时到期放弃等待、照常进探针环节（stderr 出现 `killTree did not return within ...ms — proceeding to liveness probes`），探针决定死活，看门狗自己绝不做无限等待。
 - **后备：手工二分（适用于单文件复跑）**：拿到肇事文件后 `node scripts/wao-node.cjs --test test/<file>` 单发复跑确认仍挂；再在该文件内二分（注释后半部测试）定位具体挂死用例。
 
-### 8.4 session reuse 关联面拒绝时的运维处置（ADR-0031 §3.6）
+### 8.4 session reuse 关联面拒绝时的运维处置
 
-- **症状**：一次本应"复用上次会话"的派发被**拒**，文案属于固定四类（槽位存在但损坏 / 前任无可寻址 session id / 前任转录不可读 / runner 未拿到 id——四类全文与判定细则的单一权威是 `src/application/sessionReuse.js` 常量，ADR-0031 §3.6）。
-- **这是刻意的 fail-closed**：ADR-0031 §3.6 要求"缺失/损坏时**拒绝**恢复，绝不静默新建会话"。看到拒绝**不要**当成故障去绕——静默新会话正是这条契约要防的。
+- **症状**：一次本应"复用上次会话"的派发被**拒**，文案属于固定四类（槽位存在但损坏 / 前任无可寻址 session id / 前任转录不可读 / runner 未拿到 id——四类全文与判定细则的单一权威是 `src/application/sessionReuse.js` 常量）。
+- **这是刻意的 fail-closed**：遇到上面四类情况就**拒绝**恢复，绝不静默新建会话。看到拒绝**不要**当成故障去绕——静默新会话正是这条契约要防的。
 - **状态在哪**：`<runDir>/.session-reuse/<sha256(opaqueUuid)>.json`（有界事实 `{runId, updatedAt}`；不含 provider session id——真源是前任转录的 `session.created.backendSessionId`）；lineage 面在 `.lineage-reuse/` 同构。
 - **operator 恢复（唯一受支持的动作）**：确认无在飞 run 后，删除对应的那**一个**条目文件，下次同身份派发按"条目缺失"回到 `first`。不要手编条目内容（写入是原子 rename+校验，手编绕过校验），也不要删整个目录（一次丢掉全部身份关联）。
 - **怎么定位是哪个 hash**：条目文件名即 `sha256(opaqueUuid)`（身份材料见 `docs/02-architecture.md` §4.10，专家复用与谱系续接身份不同；磁盘不含原值，安全设计无法反查）——按最近被拒派发时间（`updatedAt`）缩小范围删对应条目。
-- **已知不可达（非本节对象）**：条目被删（ENOENT）按合同回到 `first`——降级不是拒绝，不在 §3.6 fail-closed 范围（ADR-0031 §3.6 范围注）。
-- **仍未闭合（已登记债务）**：resume 失败会永久孤儿化关联链（单槽指针被覆盖后按"终态无 session.created ⇒ first"降级，无显式断链信号）；本节 runbook 是当前唯一人工出口。
+- **已知不可达（非本节对象）**：条目被删（ENOENT）按合同回到 `first`——降级不是拒绝，不在上面的 fail-closed 范围。
+- **已知局限**：resume 失败会永久孤儿化关联链（单槽指针被覆盖后按"终态无 session.created ⇒ first"降级，无显式断链信号）；本节 runbook 是当前唯一人工出口。
 
 ---
 
