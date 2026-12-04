@@ -1,0 +1,262 @@
+// test/commands/lanesQuotaProcess.test.js
+//
+// 第 220 批（TD-408 第一刀）：`wao lanes --quota` 端到端。真实的工厂
+// （quotaReaderFor）、真实的 codex 后端（readQuota / quotaContext）、真实的缓存与
+// 读取服务（collectLaneQuota）、真实的子进程——唯一的替身是 codex 可执行文件：
+// 车道条目的 binary / prependArgs 指向假 app-server
+// （test/codexAppServerFake.helper.mjs）。不注入读取器，所以"只读一次"是按假
+// app-server 的启动次数数出来的。绝不启动真实 codex、绝不联网、不读真实的
+// Windows 用户环境（经 config.laneQuota.userEnvReader 缝给空的读器）。
+//
+// 第 220 批修正轮补钉：相对路径 CODEX_HOME 按各车道 cwd 解析（两个作用域）、
+// 只有缓存键相同才标共用、车道 env 的凭据形状键与派发同一道检查（credential_rejected）。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { lanesCommand } from "../../src/commands/lanes.js";
+import { createQuotaCache } from "../../src/application/laneQuota.js";
+import { WAO_VERSION } from "../../src/version.js";
+
+const FAKE_HELPER = join(dirname(fileURLToPath(import.meta.url)), "..", "codexAppServerFake.helper.mjs");
+
+function cleanupDir(dir) {
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+
+const unrated = () => ({ stars: null, basis: null });
+const traitWithPool = (quotaPool) => ({
+  ratings: {
+    research: unrated(), code: unrated(), review: unrated(), design: unrated(),
+    longHorizon: unrated(), writing: unrated(), visual: unrated(),
+  },
+  ratedAgainst: null,
+  cost: "按量计费",
+  caveats: [],
+  contextWindow: { tokens: 1000000, source: "official（测试）" },
+  multimodal: { image: true, video: false, source: "official" },
+  quotaPool,
+});
+
+/** 夹具：sol、astra（codex，车道入口 = 假 app-server）与 other（zcode）。
+ *  laneEnv/laneCwd：按车道造环境变量与工作目录（相对路径 CODEX_HOME 的用例用）。 */
+function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), laneCwd = () => null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lanes-quota-e2e-"));
+  mkdirSync(join(dir, "runs"), { recursive: true });
+  const logPath = join(dir, "fake-app-server.log");
+  writeFileSync(join(dir, "lanes.json"), JSON.stringify({
+    schema: 2,
+    lanes: [
+      { id: "sol", backend: "codex", model: { id: "gpt-test-sol" }, reasoning: { effort: "high" }, aliases: {} },
+      { id: "astra", backend: "codex", model: { id: "gpt-test-astra" }, reasoning: { effort: "medium" }, aliases: {} },
+      { id: "other", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} },
+    ],
+  }), "utf8");
+  const laneOverrides = {};
+  for (const id of wired) {
+    laneOverrides[id] = {
+      cwd: laneCwd(id, dir) ?? dir,
+      binary: process.execPath,
+      prependArgs: [FAKE_HELPER],
+      env: { FAKE_APP_SERVER_MODE: mode, FAKE_APP_SERVER_LOG: logPath, ...laneEnv(id, dir) },
+    };
+  }
+  laneOverrides.other = { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir };
+  writeFileSync(join(dir, "agents.json"), JSON.stringify({ laneOverrides }), "utf8");
+  const traitsResult = {
+    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
+    scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
+    costTierScale: null, ownerRules: [], observations: [],
+    traits: { sol: traitWithPool("codex 订阅"), astra: traitWithPool("codex 订阅"), other: traitWithPool("GLM Coding Plan") },
+    invalidIds: [], issues: [],
+  };
+  return {
+    dir,
+    logPath,
+    // 每个夹具自己的缓存；空的读器 = 不读真实的 Windows 用户环境。
+    laneQuota: { cache: createQuotaCache(), userEnvReader: async () => undefined },
+    config: {
+      registry: join(dir, "agents.json"), runDir: join(dir, "runs"),
+      loadLanesConfigFn: () => ({
+        ok: true, path: join(dir, "lanes.json"), sha256: "a".repeat(64),
+        lanes: JSON.parse(readFileSync(join(dir, "lanes.json"), "utf8")).lanes, issues: [], rolesHint: [],
+      }),
+      readLaneTraitsFn: () => traitsResult,
+    },
+  };
+}
+
+async function runLanes(env, args) {
+  const chunks = [];
+  const origLog = console.log;
+  console.log = (...a) => { chunks.push(a.join(" ")); };
+  const prevExit = process.exitCode;
+  process.exitCode = undefined;
+  let exitCode;
+  try {
+    await lanesCommand(
+      ["--registry", join(env.dir, "agents.json"), "--run-dir", join(env.dir, "runs"), ...args],
+      { ...env.config, laneQuota: env.laneQuota },
+    );
+  } finally {
+    exitCode = process.exitCode;
+    process.exitCode = prevExit;
+    console.log = origLog;
+  }
+  const text = chunks.join("\n");
+  return { text, payload: args.includes("--json") ? JSON.parse(text) : null, exitCode };
+}
+
+/** 假 app-server 的日志：启动元数据行与它收到的请求行。 */
+function fakeLog(env) {
+  if (!existsSync(env.logPath)) return { starts: [], requests: [] };
+  const lines = readFileSync(env.logPath, "utf8").split("\n").filter(Boolean);
+  return {
+    starts: lines.filter((l) => l.startsWith("#start ")).map((l) => JSON.parse(l.slice("#start ".length))),
+    requests: lines.filter((l) => !l.startsWith("#start ")).map((l) => JSON.parse(l)),
+  };
+}
+
+const quotaLineOf = (text, laneId) => {
+  const block = text.split(`lane ${laneId} — `)[1]?.split("\nlane ")[0] ?? "";
+  const lines = block.split("\n");
+  const at = lines.findIndex((l) => l === "  额度:" || l.startsWith("  额度: "));
+  assert.ok(at >= 0, `车道 ${laneId} 有额度行`);
+  if (lines[at] !== "  额度:") return lines[at].slice("  额度: ".length);
+  const segs = [];
+  for (let i = at + 1; i < lines.length && lines[i].startsWith("    "); i++) segs.push(lines[i].slice(4));
+  return segs.join("");
+};
+
+test("端到端：wao lanes --quota 读 codex 额度——sol、astra 只起一次假 app-server，两条都显示并注明共用", async () => {
+  const env = makeEnv();
+  try {
+    const first = await runLanes(env, ["--quota"]);
+    const { starts, requests } = fakeLog(env);
+    assert.equal(starts.length, 1, "sol、astra 共用一份额度：假 app-server 只被拉起一次");
+    assert.deepEqual(starts[0].argv, ["app-server"], "车道入口之后恰一个 app-server 子命令");
+    assert.deepEqual(requests.map((r) => r.method), ["initialize", "initialized", "account/rateLimits/read"],
+      "握手序列恰三条");
+    assert.deepEqual(requests[0], { id: 1, method: "initialize", params: { clientInfo: { name: "wao", version: WAO_VERSION } } });
+    assert.deepEqual(requests[2], { id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } });
+    assert.ok(!requests.some((r) => /consume/.test(JSON.stringify(r))), "请求序列里从未出现 consume");
+
+    const sol = quotaLineOf(first.text, "sol");
+    const astra = quotaLineOf(first.text, "astra");
+    assert.match(sol, /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；Codex: 主窗口 已用 37%（300 分钟，重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2} \/ \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC）/);
+    assert.ok(sol.includes("次窗口 已用 81%（10080 分钟，"), "每个窗口都列出");
+    assert.ok(sol.includes("；重置券 2 张；可正常用量: 是"), "重置券与可正常用量");
+    assert.ok(sol.endsWith("；与 astra 共用") && astra.endsWith("；与 sol 共用"), "两条都注明共用");
+    assert.equal(sol.replace(/；与 astra 共用$/, ""), astra.replace(/；与 sol 共用$/, ""), "两条显示同样的额度内容");
+    assert.equal(quotaLineOf(first.text, "other"), "无数据源", "非 codex 车道无数据源");
+    for (const sentinel of ["acct-FAKE_ACCOUNT_SENTINEL", "FAKE_UPSELL_SENTINEL", "accountId", "rateLimitUpsell"]) {
+      assert.ok(!first.text.includes(sentinel), `文本输出不带 ${sentinel}`);
+    }
+
+    // 第二次命令带 --json：读数在进程级缓存里（5 分钟内），不再起进程。
+    const second = await runLanes(env, ["--quota", "--json"]);
+    assert.equal(fakeLog(env).starts.length, 1, "缓存命中——第二次不再起子进程");
+    const byId = Object.fromEntries(second.payload.lanes.map((r) => [r.id, r.quota]));
+    assert.equal(byId.sol.status, "ok");
+    assert.deepEqual(byId.astra, byId.sol, "共用额度池的两条车道是同一份读数");
+    assert.equal(byId.sol.source, "codex-app-server");
+    assert.equal(byId.sol.limits[0].limitId, "codex");
+    assert.equal(byId.sol.resetCredits, 2);
+    assert.equal(byId.other.status, "no_source", "非 codex 车道无数据源");
+    const serialized = JSON.stringify(second.payload);
+    for (const sentinel of ["acct-FAKE_ACCOUNT_SENTINEL", "FAKE_UPSELL_SENTINEL", "accountId", "rateLimitUpsell"]) {
+      assert.ok(!serialized.includes(sentinel), `--json 输出不带 ${sentinel}`);
+    }
+    assert.equal(first.exitCode, undefined);
+    assert.equal(second.exitCode, undefined);
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：两条 codex 车道的 CODEX_HOME 不同 → 分开读，各起一次、各用各的登录作用域", async () => {
+  const env = makeEnv({
+    laneEnv: (id, dir) => ({ CODEX_HOME: join(dir, id === "sol" ? "home-a" : "home-b") }),
+  });
+  try {
+    const { text } = await runLanes(env, ["--quota"]);
+    const { starts } = fakeLog(env);
+    assert.equal(starts.length, 2, "两个登录作用域各读一次");
+    assert.deepEqual(
+      starts.map((s) => s.codexHome).sort(),
+      [join(env.dir, "home-a"), join(env.dir, "home-b")].sort(),
+      "每次读取的子进程用的是各自车道的 CODEX_HOME",
+    );
+    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
+      "读的是两份：不标共用（画像里同一个额度池也不标）");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：相对路径 CODEX_HOME + 两条车道 cwd 不同 → 各按自己的 cwd 解析，分开读、不标共用", async () => {
+  const laneCwds = {};
+  const env = makeEnv({
+    laneEnv: () => ({ CODEX_HOME: "codex-home" }),
+    laneCwd: (id, dir) => {
+      const cwd = join(dir, `lane-${id}`);
+      mkdirSync(cwd, { recursive: true });
+      laneCwds[id] = cwd;
+      return cwd;
+    },
+  });
+  try {
+    const { text } = await runLanes(env, ["--quota"]);
+    const { starts } = fakeLog(env);
+    assert.equal(starts.length, 2, "同一条相对路径落在两个车道目录上：两个作用域，各读一次");
+    assert.deepEqual(starts.map((s) => s.cwd).sort(), [laneCwds.sol, laneCwds.astra].sort(),
+      "子进程 cwd = 车道 cwd（缓存键按它解析相对路径）");
+    for (const start of starts) assert.equal(start.codexHome, "codex-home", "子进程收到的仍是那条相对路径");
+    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
+      "各读各的：不标共用");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：车道 env 带凭据形状的键 → 读取失败（credential_rejected），不起子进程；别的车道照常", async () => {
+  const env = makeEnv({ laneEnv: (id) => (id === "sol" ? { OPENAI_API_KEY: "test-secret-value" } : {}) });
+  try {
+    const { text, exitCode } = await runLanes(env, ["--quota"]);
+    assert.equal(quotaLineOf(text, "sol"), "读取失败（credential_rejected）",
+      "与派发同一道检查；没起读取进程，也就没有缓存键——不标共用");
+    assert.match(quotaLineOf(text, "astra"), /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/, "另一条车道照常读到");
+    assert.equal(fakeLog(env).starts.length, 1, "只有 astra 起了子进程");
+    assert.ok(!text.includes("test-secret-value"), "凭据值不外泄");
+    assert.equal(exitCode, undefined, "读失败不改退出码");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：读失败（JSON-RPC 错误）→ 两条都写读取失败（原因码），只试一次，退出码不变、原文不外泄", async () => {
+  const env = makeEnv({ mode: "rpc_error" });
+  try {
+    const { text, exitCode } = await runLanes(env, ["--quota"]);
+    assert.equal(quotaLineOf(text, "sol"), "读取失败（rpc_error）；与 astra 共用");
+    assert.equal(quotaLineOf(text, "astra"), "读取失败（rpc_error）；与 sol 共用");
+    assert.equal(fakeLog(env).starts.length, 1, "并发失败只试一次");
+    assert.ok(!text.includes("FAKE_RAW_ERROR_TEXT"), "错误原文不进输出");
+    assert.equal(exitCode, undefined, "读失败不改退出码");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("端到端：不带 --quota、或 codex 车道未接线 → 不起任何子进程", async () => {
+  const env = makeEnv();
+  try {
+    await runLanes(env, []);
+    assert.equal(existsSync(env.logPath), false, "不带 --quota 不起进程");
+  } finally { cleanupDir(env.dir); }
+
+  const unwired = makeEnv({ wired: [] });
+  try {
+    const asJson = await runLanes(unwired, ["--quota", "--json"]);
+    assert.equal(existsSync(unwired.logPath), false, "未接线的 codex 车道不起进程");
+    for (const row of asJson.payload.lanes) assert.deepEqual(Object.keys(row.quota), ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "observedAt", "source"]);
+    assert.ok(asJson.payload.lanes.every((row) => row.quota.status === "no_source"));
+    const asText = await runLanes(unwired, ["--quota"]);
+    assert.equal(quotaLineOf(asText.text, "sol"), "无数据源（车道未启用或条目无效，不读）",
+      "未接线 = 没有读数、没有缓存键，也不标共用");
+    assert.equal(existsSync(unwired.logPath), false);
+  } finally { cleanupDir(unwired.dir); }
+});

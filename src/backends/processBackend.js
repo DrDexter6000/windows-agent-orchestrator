@@ -143,6 +143,7 @@ export class ProcessBackend {
     quietClock = null,
     quietSampleAfterMs = QUIET_SAMPLE_AFTER_MS,
     quietSampleWindowMs = QUIET_SAMPLE_WINDOW_MS,
+    killSpawnFn = null,
   } = {}) {
     if (!parserClass) throw new Error("parserClass is required");
     if (!buildArgs) throw new Error("buildArgs is required");
@@ -172,6 +173,8 @@ export class ProcessBackend {
     this._quietClock = typeof quietClock === "function" ? quietClock : () => performance.now();
     this._quietSampleAfterMs = quietSampleAfterMs;
     this._quietSampleWindowMs = quietSampleWindowMs;
+    // 树杀用的 spawn（测试注入缝：taskkill 起不来时不该让承载命令崩掉）。
+    this._killSpawnFn = killSpawnFn ?? spawn;
   }
 
   // M12-16: provider-neutral in-flight correction capability. The base
@@ -355,8 +358,8 @@ export class ProcessBackend {
     const args = compiled.args;
     const windowsVerbatimArguments = compiled.windowsVerbatimArguments;
     const agentEnv = agent.env ?? {};
-    const forbiddenAgentEnv = Object.keys(agentEnv).find(isSecretEnvName);
-    if (forbiddenAgentEnv) {
+    const forbiddenAgentEnv = forbiddenAgentEnvKey(agentEnv);
+    if (forbiddenAgentEnv !== null) {
       throw new Error(`secret-like agent.env key is not allowed: ${forbiddenAgentEnv}`);
     }
     const inheritedNames = this.credentialEnvNames(agent);
@@ -751,7 +754,11 @@ export class ProcessBackend {
   _kill(child) {
     if (!child || child.exitCode !== null || child.signalCode) return;
     try {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      const killer = this._killSpawnFn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      // taskkill 起不来（ENOENT 等）是子进程对象上的异步 'error'，不抛出；没有监听
+      // 就是未捕获异常，会把承载本次读取/派发的进程整个带崩。吞掉错误——只当这次
+      // 没杀成，结束流程里还有直接 SIGKILL 的兜底（codexQuota 的 endChild 等）。
+      killer.on("error", () => {});
     } catch {
       try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
     }
@@ -795,6 +802,17 @@ export class ProcessBackend {
       return name;
     }
   }
+}
+
+/**
+ * agent.env 的凭据面检查（TD-104 派发拒收的同一判据；第 220 批起额度读取也走它，
+ * 不另抄一份）：凭据只能经注册表声明的凭据名从用户环境桥解析，不得写进车道
+ * agent.env——那里的值会原样进子进程环境。
+ * @param {object|null|undefined} agentEnv
+ * @returns {string|null} 第一个凭据形状的键名（只回键名，绝不回值）；没有则 null
+ */
+export function forbiddenAgentEnvKey(agentEnv) {
+  return Object.keys(agentEnv ?? {}).find(isSecretEnvName) ?? null;
 }
 
 export function buildChildEnv(inheritedNames, agentEnv, waoEnv, resolvedCredentials = {}) {

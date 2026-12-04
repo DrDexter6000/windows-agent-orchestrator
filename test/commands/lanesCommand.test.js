@@ -13,9 +13,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lanesCommand } from "../../src/commands/lanes.js";
+import { lanesCommand, quotaReadingFor } from "../../src/commands/lanes.js";
 import { displayWidth } from "../../src/application/onboarding.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import { createQuotaCache } from "../../src/application/laneQuota.js";
+import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -815,4 +817,316 @@ test("153 修正一 wao lanes：未接线车道与画像无效车道照常渲染
     const v1Block = text.split("lane v1")[1].split("lane u1")[0];
     assert.ok(!v1Block.includes("接线:"), "接线一致不占行");
   } finally { cleanupDir(dir); }
+});
+
+// ── 第 220 批（TD-408 第一刀）：--quota ──────────────────────────────────────
+//
+// 额度由命令层读好后注入（lanesView 保持纯函数）：不带 --quota 时行为与此前逐字节
+// 一致，且不去读；带 --quota 时每条车道多一行"额度"（--json 多一个 quota 字段），
+// 共用额度池的车道只读一次并注明共用，读失败不改变其余输出与退出码。
+// 这里的读取器一律是注入的假读取器——本文件不起任何子进程、绝不启动真实 codex；
+// 真实工厂 + 真实后端 + 假 app-server 的端到端在 test/commands/lanesQuotaProcess.test.js。
+
+const GOLDEN_TEXT_BEFORE_QUOTA = "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 12:30（法定节假日不识别，按工作日算）\n  车道   族系      写代码  把关  调研  成本档  此刻  状态\n  sol    GPT       —       —     —     3       —     未评\n  astra  GPT       —       —     —     3       —     未评\n  other  未知族系  —       —     —     1       —     未评\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  共用额度:\n    codex 订阅：sol、astra\n  Owner 规则（排在前面的优先）:\n    - 规则一（先）\n    - 规则二（后）\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手\n  动评分的车道除外）；与车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=车道表 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane sol — codex · gpt-test-sol · effort high · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent sol --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane astra — codex · gpt-test-astra · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent astra --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane other — zcode · p1/m1 · effort max · 推断族系 未知族系\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent other --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（GLM Coding Plan）: GLM Coding Plan 订阅\n  上下文: 1000000 tokens · 图片 是 · 视频 否";
+const GOLDEN_JSON_BEFORE_QUOTA = "{\"state\":\"ok\",\"lanes\":[{\"id\":\"sol\",\"backend\":\"codex\",\"modelId\":\"gpt-test-sol\",\"providerID\":null,\"effort\":\"high\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"astra\",\"backend\":\"codex\",\"modelId\":\"gpt-test-astra\",\"providerID\":null,\"effort\":\"medium\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"other\",\"backend\":\"zcode\",\"modelId\":\"p1/m1\",\"providerID\":null,\"effort\":\"max\",\"family\":\"未知族系\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"GLM Coding Plan 订阅\",\"costTier\":1,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"GLM Coding Plan\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null}],\"issues\":[],\"lanesSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"registryError\":null,\"traitsSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"traitsScale\":\"5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\",\"costTierScale\":\"成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\",\"ownerRules\":[\"规则一（先）\",\"规则二（后）\"],\"dimensionLabels\":{\"research\":\"调研整理\",\"code\":\"写代码\",\"review\":\"抓 bug/把关\",\"design\":\"方案设计\",\"longHorizon\":\"长程自主\",\"writing\":\"文案\",\"visual\":\"视觉设计\"},\"sourceNotes\":{\"profile\":\"画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手动评分的车道除外）；与车道表身份不一致即待复核\",\"certification\":\"认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读\",\"readyState\":\"就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\",\"dispatchHold\":\"暂停说明=车道表 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\"}}";
+
+const Q_NOW_ISO = "2026-12-04T12:00:00.000Z";
+const Q_RESETS = [1_800_000_000, 1_800_000_600]; // 2027-01-15 08:00 / 08:10 UTC
+const QUOTA_KEYS = ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "observedAt", "source"];
+
+const qOkReading = (over = {}) => ({
+  status: "ok",
+  reasonCode: null,
+  limits: [{
+    limitId: "codex",
+    limitName: "Codex",
+    windows: [
+      { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: Q_RESETS[0] },
+      { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: Q_RESETS[1] },
+    ],
+  }],
+  resetCredits: 2,
+  ordinaryUsageAllowed: true,
+  observedAt: Q_NOW_ISO,
+  source: "codex-app-server",
+  ...over,
+});
+
+/** 夹具：sol、astra（codex，共用额度池「codex 订阅」）与 other（zcode）。
+ *  wired=false：三条都未接线——不跑就绪探测，输出与机器环境无关（逐字节对照用）。
+ *  wired=true：三条都接线——就绪探测随机器变，断言只看额度行与"其余行不变"。 */
+function makeQuotaEnv({ wired = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lanescmd-quota-"));
+  mkdirSync(join(dir, "runs"), { recursive: true });
+  writeFileSync(join(dir, "lanes.json"), JSON.stringify({
+    schema: 2,
+    lanes: [
+      { id: "sol", backend: "codex", model: { id: "gpt-test-sol" }, reasoning: { effort: "high" }, aliases: {} },
+      { id: "astra", backend: "codex", model: { id: "gpt-test-astra" }, reasoning: { effort: "medium" }, aliases: {} },
+      { id: "other", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} },
+    ],
+  }), "utf8");
+  const laneOverrides = wired
+    ? { sol: { cwd: dir }, astra: { cwd: dir }, other: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir } }
+    : {};
+  writeFileSync(join(dir, "agents.json"), JSON.stringify({ laneOverrides }), "utf8");
+  const traitsResult = {
+    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
+    costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
+    ownerRules: ["规则一（先）", "规则二（后）"],
+    observations: [],
+    traits: {
+      sol: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度", costTier: 3 }),
+      astra: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度", costTier: 3 }),
+      other: baseEntry({ quotaPool: "GLM Coding Plan", cost: "GLM Coding Plan 订阅", costTier: 1 }),
+    },
+    invalidIds: [],
+    issues: [],
+  };
+  return { dir, traitsResult };
+}
+
+/** 假读取器（经 config.laneQuota 缝注入）：只给 codex 后端的车道；作用域按车道名给
+ *  （默认同一个 = 读的是同一份），上下文由能力调用一次算出。 */
+function fakeQuotaReaders(produce = () => qOkReading(), scopeOf = () => "home-a") {
+  const calls = [];
+  return {
+    calls,
+    laneQuota: {
+      cache: createQuotaCache(),
+      userEnvReader: async () => undefined,
+      readerFor: (agent) => {
+        calls.push({ phase: "reader", id: agent.id, backend: agent.backend });
+        if (agent.backend !== "codex") return null;
+        return {
+          source: "codex-app-server",
+          contextOf: async () => ({
+            ok: true, scopeKey: scopeOf(agent), childEnv: { LANE_FAKE_ENV: "1" }, cwd: agent.cwd,
+          }),
+          read: async (a, opts) => {
+            calls.push({ phase: "read", id: a.id, context: opts.context });
+            return produce(a);
+          },
+        };
+      },
+    },
+  };
+}
+
+async function runQuotaLanes(dir, traitsResult, args, over = {}) {
+  const chunks = [];
+  const origLog = console.log;
+  console.log = (...a) => { chunks.push(a.join(" ")); };
+  const prevExit = process.exitCode;
+  process.exitCode = undefined;
+  let exitCode;
+  try {
+    await lanesCommand(
+      ["--registry", join(dir, "agents.json"), "--run-dir", join(dir, "runs"), ...args],
+      {
+        registry: "config/agents.json", runDir: join(dir, "runs"),
+        loadLanesConfigFn: () => lanesDocOf(dir),
+        readLaneTraitsFn: () => traitsResult,
+        nowMsFn: () => TBL_NOW,
+        ...over,
+      },
+    );
+  } finally {
+    exitCode = process.exitCode;
+    process.exitCode = prevExit;
+    console.log = origLog;
+  }
+  const text = chunks.join("\n");
+  return {
+    text,
+    lines: text.split("\n"),
+    payload: args.includes("--json") ? JSON.parse(text) : null,
+    exitCode,
+  };
+}
+
+/** 文本面按车道切块：{ laneId: 该车道块（从 "lane X — " 行到下一块之前）}。 */
+function laneBlocks(text) {
+  const blocks = {};
+  let current = null;
+  for (const line of text.split("\n")) {
+    const m = /^lane (\S+) — /.exec(line);
+    if (m) {
+      current = m[1];
+      blocks[current] = [];
+    }
+    if (current) blocks[current].push(line);
+  }
+  return Object.fromEntries(Object.entries(blocks).map(([id, lines]) => [id, lines.join("\n")]));
+}
+
+/** 取车道块里"额度:"的值：单行直接取；折行时续行（4 空格缩进）拼回原文。 */
+function quotaValueOf(block) {
+  const lines = block.split("\n");
+  const at = lines.findIndex((l) => l === "  额度:" || l.startsWith("  额度: "));
+  assert.ok(at >= 0, `车道块里有额度行（实际块：\n${block}）`);
+  if (lines[at] !== "  额度:") return lines[at].slice("  额度: ".length);
+  const segs = [];
+  for (let i = at + 1; i < lines.length && lines[i].startsWith("    "); i++) segs.push(lines[i].slice(4));
+  assert.ok(segs.length > 0, "折行的额度行有续行");
+  return segs.join("");
+}
+
+/** 去掉额度行（及其续行）后的行——用来比对"其余输出不变"。 */
+function withoutQuotaLines(lines) {
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (line === "  额度:") {
+      skipping = true;
+      continue;
+    }
+    if (line.startsWith("  额度: ")) continue;
+    if (skipping && line.startsWith("    ")) continue;
+    skipping = false;
+    out.push(line);
+  }
+  return out;
+}
+
+test("第 220 批 wao lanes：不带 --quota 时文本与 --json 输出与此前逐字节一致，且不去读额度", async () => {
+  const { dir, traitsResult } = makeQuotaEnv();
+  const readers = fakeQuotaReaders();
+  try {
+    const text = await runQuotaLanes(dir, traitsResult, [], { laneQuota: readers.laneQuota });
+    assert.equal(text.text, GOLDEN_TEXT_BEFORE_QUOTA, "文本输出逐字节不变");
+    assert.equal(readers.calls.length, 0, "不带 --quota 不问读取器、不起任何进程");
+
+    const json = await runQuotaLanes(dir, traitsResult, ["--json"], { laneQuota: readers.laneQuota });
+    const { registryPath: _registryPath, traitsPath: _traitsPath, ...rest } = json.payload;
+    assert.equal(JSON.stringify(rest), GOLDEN_JSON_BEFORE_QUOTA, "--json 输出逐字节不变（只去掉临时目录路径）");
+    for (const row of json.payload.lanes) assert.ok(!("quota" in row), `车道 ${row.id} 不带 quota 字段`);
+    assert.equal(readers.calls.length, 0);
+    assert.equal(text.exitCode, undefined, "退出码不变");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 220 批 wao lanes --quota：sol、astra 只读一次，两条显示同样内容并注明共用；非 codex 车道显示无数据源；其余输出不变", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  const readers = fakeQuotaReaders();
+  try {
+    const plain = await runQuotaLanes(dir, traitsResult, [], { laneQuota: readers.laneQuota });
+    const withQuota = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+
+    assert.deepEqual(readers.calls.filter((c) => c.phase === "read").map((c) => c.id), ["sol"],
+      "sol、astra 共用一份额度——读取器只被调一次");
+    assert.deepEqual(readers.calls.filter((c) => c.phase === "reader").map((c) => c.id), ["sol", "astra", "other"],
+      "三条接线车道各问了一次能力（按声明序）");
+
+    const blocks = laneBlocks(withQuota.text);
+    assert.deepEqual(Object.keys(blocks), ["sol", "astra", "other"], "三条车道块都在");
+    const solQuota = quotaValueOf(blocks.sol);
+    const astraQuota = quotaValueOf(blocks.astra);
+    assert.ok(solQuota.endsWith("；与 astra 共用"), `sol 注明与 astra 共用（实际：${solQuota}）`);
+    assert.ok(astraQuota.endsWith("；与 sol 共用"), `astra 注明与 sol 共用（实际：${astraQuota}）`);
+    assert.equal(
+      solQuota.replace(/；与 astra 共用$/, ""),
+      astraQuota.replace(/；与 sol 共用$/, ""),
+      "两条车道显示同样的额度内容（只有共用对象的名字不同）",
+    );
+    assert.equal(quotaValueOf(blocks.other), "无数据源", "非 codex 车道显示无数据源");
+
+    // 其余输出一字不改：去掉额度行后与不带开关时逐行相同；退出码不变。
+    assert.deepEqual(withoutQuotaLines(withQuota.lines), plain.lines, "带 --quota 不改变其余输出");
+    assert.equal(withQuota.exitCode, plain.exitCode, "退出码不变");
+
+    // --json：每条车道多一个 quota 字段（闭集形状）。
+    const json = await runQuotaLanes(dir, traitsResult, ["--json", "--quota"], { laneQuota: readers.laneQuota });
+    for (const row of json.payload.lanes) assert.deepEqual(Object.keys(row.quota), QUOTA_KEYS, `车道 ${row.id} 的 quota 字段`);
+    const byId = Object.fromEntries(json.payload.lanes.map((r) => [r.id, r.quota]));
+    assert.deepEqual(byId.sol, qOkReading(), "sol 的 quota 就是读数闭集形状");
+    assert.deepEqual(byId.astra, byId.sol, "共用额度池的两条车道是同一份读数（JSON 各自序列化，比内容）");
+    assert.deepEqual(byId.other, {
+      status: "no_source", reasonCode: null, limits: [], resetCredits: null, ordinaryUsageAllowed: null,
+      observedAt: byId.other.observedAt, source: null,
+    }, "非 codex 车道：无数据源");
+    assert.match(byId.other.observedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个窗口（已用/窗口长度/本地+UTC 重置时间）、重置券、可正常用量", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  const prevTz = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai"; // 固定时区：本地时间的写法可以逐字断言（UTC+8，无夏令时）
+  try {
+    const partial = qOkReading({
+      resetCredits: null,
+      ordinaryUsageAllowed: null,
+      limits: [
+        { limitId: "review", limitName: "Code Review", windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null }] },
+        { limitId: null, limitName: null, windows: [] },
+        ...qOkReading().limits,
+      ],
+    });
+    const readers = fakeQuotaReaders(() => partial);
+    const { text } = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+    assert.equal(
+      quotaValueOf(laneBlocks(text).sol),
+      "读于 2026-12-04 20:00；Code Review: 主窗口 已用 0%（窗口长度未知，重置时间未知）；额度: 无窗口数据；"
+      + "Codex: 主窗口 已用 37%（300 分钟，重置 2027-01-15 16:00 UTC+08:00 / 2027-01-15 08:00 UTC），"
+      + "次窗口 已用 81%（10080 分钟，重置 2027-01-15 16:10 UTC+08:00 / 2027-01-15 08:10 UTC）；"
+      + "重置券 数量未知；可正常用量: 未知；与 astra 共用",
+    );
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+    cleanupDir(dir);
+  }
+});
+
+test("第 220 批 wao lanes --quota：读失败 → 读取失败（原因码），不改变其余输出与退出码；未接线车道 → 无数据源（不读）", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  const readers = fakeQuotaReaders(() => quotaReadingFailed("timeout", Q_NOW_ISO, "codex-app-server"));
+  try {
+    const plain = await runQuotaLanes(dir, traitsResult, [], { laneQuota: readers.laneQuota });
+    const failed = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+    const blocks = laneBlocks(failed.text);
+    assert.equal(quotaValueOf(blocks.sol), "读取失败（timeout）；与 astra 共用");
+    assert.equal(quotaValueOf(blocks.astra), "读取失败（timeout）；与 sol 共用");
+    assert.equal(quotaValueOf(blocks.other), "无数据源");
+    assert.deepEqual(withoutQuotaLines(failed.lines), plain.lines, "读失败不改变其余输出");
+    assert.equal(failed.exitCode, plain.exitCode, "退出码不变");
+    const json = await runQuotaLanes(dir, traitsResult, ["--json", "--quota"], { laneQuota: readers.laneQuota });
+    assert.deepEqual(Object.keys(json.payload.lanes.find((r) => r.id === "sol").quota), QUOTA_KEYS);
+  } finally { cleanupDir(dir); }
+
+  // 未接线：不问读取器；文本写明为什么不读。
+  const off = makeQuotaEnv();
+  const idle = fakeQuotaReaders();
+  try {
+    const asJson = await runQuotaLanes(off.dir, off.traitsResult, ["--quota", "--json"], { laneQuota: idle.laneQuota });
+    assert.equal(idle.calls.length, 0, "未接线的车道不去问读取器");
+    for (const row of asJson.payload.lanes) assert.equal(row.quota.status, "no_source");
+    const unwired = await runQuotaLanes(off.dir, off.traitsResult, ["--quota"], { laneQuota: idle.laneQuota });
+    const blocks = laneBlocks(unwired.text);
+    assert.equal(quotaValueOf(blocks.sol), "无数据源（车道未启用或条目无效，不读）", "没有读数就没有缓存键——不标共用");
+    assert.equal(quotaValueOf(blocks.other), "无数据源（车道未启用或条目无效，不读）", "同样没有缓存键，不带共用注记");
+  } finally { cleanupDir(off.dir); }
+});
+
+test("第 220 批 wao lanes --quota：只有缓存键相同才标共用——同一个额度池但作用域不同，各读一次、都不标", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  // sol、astra 在画像里同一个 quotaPool，但登录作用域不同（各用各的登录目录）。
+  const readers = fakeQuotaReaders(() => qOkReading(), (agent) => `home-${agent.id}`);
+  try {
+    const { text } = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+    assert.deepEqual(readers.calls.filter((c) => c.phase === "read").map((c) => c.id), ["sol", "astra"],
+      "作用域不同的两条车道各读一次");
+    const blocks = laneBlocks(text);
+    assert.ok(!quotaValueOf(blocks.sol).includes("共用"), `sol 不标共用（实际：${quotaValueOf(blocks.sol)}）`);
+    assert.ok(!quotaValueOf(blocks.astra).includes("共用"), `astra 不标共用（实际：${quotaValueOf(blocks.astra)}）`);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 220 批 wao lanes --quota：读数缺失兜底——quota 字段不消失、额度行照常写", () => {
+  const readings = new Map([["sol", qOkReading()]]);
+  const observedAt = "2026-12-04T12:34:56.000Z";
+  assert.equal(quotaReadingFor(readings, "sol", observedAt), readings.get("sol"), "有的读数原样返回");
+  assert.deepEqual(quotaReadingFor(readings, "astra", observedAt), noQuotaSource(observedAt), "缺的兜成 no_source");
+  assert.deepEqual(quotaReadingFor(null, "sol", observedAt), noQuotaSource(observedAt), "整个读取结果缺席也兜得住");
+  assert.deepEqual(Object.keys(quotaReadingFor(readings, "astra", observedAt)), QUOTA_KEYS, "兜底值仍是闭集形状");
 });
