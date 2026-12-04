@@ -209,7 +209,7 @@ const NO_PROGRESS_FLOOR_MS = 300_000;
 const NO_PROGRESS_FACTOR = 3;
 const NO_PROGRESS_CEILING_MS = 600_000;
 
-// 流活性证词（2026-10-12，Carloha 消费者侧反馈 + 三轮 glm-pro 真机探针）。
+// 流活性证词（2026-10-12，宿主项目反馈 + 三轮 glm-pro 真机探针）。
 //
 // 事故形态：run_20261012102243802j45ncc / run_20261012104046786m8kann——整文件
 // 重写类任务上 GLM-5.3（max/high）单个模型请求连续思考数分钟，被停滞门判

@@ -23,7 +23,7 @@
 | `user-daily` | Lead / 用户 agent 日常使用 | `SKILL.md`、`docs/usage.md` |
 | `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证） |
 | `seat-certify` | 给某席位/车道装配做组合层认证（certified / conditional / draft-only；台账键=车道内容指纹，席位名仅 provenance） | 无条件全文必读：`docs/certification-runbook.md`、`docs/team-roles.md`。两份不得收窄，也不得按 Lead 裁量收窄（含不得以节选或索引替代）；维护者另须全文读私有台账（在册限制；不在公开仓库）；多行动面命中取并集；正文显式依赖继续跟进；读取输出被截断必须补齐。追加依赖（非独立入口、非节选替代）：判读 containmentEvidence 或 sandboxEnforcement（越界写拦截活体取证）时连读 docs/02-architecture.md §4.6 Coder Delivery Contract（containment 事件合同）与 §4.1 状态机（终态判定）；判读身份头、历史身份投影、resume、续接或会话复用相关证据时连读 docs/02-architecture.md §1 的 canonical worker identity 条、§3.3 的历史身份投影段、§4.2 的 resume 段、§4.10 Expert Session Reuse，与 docs/usage/dispatch.md 的 MCP run_continue 节（续接资格拒绝）；车道表事实（四轴、默认接线、认证档位、别名）以 config/lanes.json 为数据权威 |
-| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
+| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
 
 维护者另读私有记录里与本次行动相关的决定与在册技术债（含在册限制与待 Owner 裁定的条目）。
 
@@ -121,7 +121,7 @@ Owner 定，适用于仓库里的每个文件。
 配套四条：
 
 - **类别不可混放**。根因分析进事故复盘（过程），现象+做法进 troubleshooting（运维），接口定义进 architecture（契约）。跨类别只指针不复制。
-- **过程文档只追加**。事故复盘、mN-audit、research、决定定格后不改写事实；修复状态、被取代状态一律用指针，不回改正文叙述。
+- **过程文档只追加**。事故复盘、审计、调研、决定定格后不改写事实；修复状态、被取代状态一律用指针，不回改正文叙述。
 - **活文档只写现状**。不再为真的就替换；不追加"改了什么、何时、哪一批"。
 - **活文档净增为零**。加一句就找一句删；确需净增，用大白话写明理由，经 Owner 批准。
 

@@ -1274,37 +1274,37 @@ test("P29 older than 7 days (real chain): ONE group per section; exactly 7 days 
 });
 
 test("P30 project filter and names (real chain): the filter narrows the lists by slug; people read the NAME; counts stay with the Overview", async () => {
-  const slug = "carloha-8629bc9a";
+  const slug = "acme-8629bc9a";
   const proj = (s, name) => ({ slug: s, name });
   const wait = (id, project) => snapRun(`run_${id}`, { project, deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) });
   const split = splitReview("s", 2, { projectSlug: slug, reviewedRunId: "run_srev" });
   const snap = snapshotOf({
-    projects: [snapProject(slug, "Carloha Agent"), snapProject("docs-site", "docs-site")],
+    projects: [snapProject(slug, "Acme Agent"), snapProject("docs-site", "docs-site")],
     runs: [
-      ...split.runs.map((run) => ({ ...run, project: proj(slug, "Carloha Agent") })),
-      wait("a", proj(slug, "Carloha Agent")), wait("c", proj("docs-site", "docs-site")),
+      ...split.runs.map((run) => ({ ...run, project: proj(slug, "Acme Agent") })),
+      wait("a", proj(slug, "Acme Agent")), wait("c", proj("docs-site", "docs-site")),
     ],
     consults: [split.consult],
   });
   const bodies = await chain(snap);
   const names = new Map(bodies.overview.projects.map((p) => [p.slug, p.name]));
-  assert.deepEqual([...names], [["carloha-8629bc9a", "Carloha Agent"], ["docs-site", "docs-site"]]);
+  assert.deepEqual([...names], [["acme-8629bc9a", "Acme Agent"], ["docs-site", "docs-site"]]);
   const all = attentionOf(bodies, null, names);
   const filtered = attentionOf(bodies, slug, names);
-  assert.deepEqual(ids(all.decide.items).sort(), ["awaiting_decision:run_a", "awaiting_decision:run_c", "consult_split:carloha-8629bc9a:consult_s"]);
-  assert.deepEqual(ids(filtered.decide.items).sort(), ["awaiting_decision:run_a", "consult_split:carloha-8629bc9a:consult_s"]);
+  assert.deepEqual(ids(all.decide.items).sort(), ["awaiting_decision:run_a", "awaiting_decision:run_c", "consult_split:acme-8629bc9a:consult_s"]);
+  assert.deepEqual(ids(filtered.decide.items).sort(), ["awaiting_decision:run_a", "consult_split:acme-8629bc9a:consult_s"]);
   // Display carries the NAME, the slug stays the key.
-  assert.deepEqual(itemById(filtered, "awaiting_decision:run_a").projects, [{ slug, name: "Carloha Agent" }]);
+  assert.deepEqual(itemById(filtered, "awaiting_decision:run_a").projects, [{ slug, name: "Acme Agent" }]);
   // A name the Overview does not give falls back to the slug.
   assert.deepEqual(itemById(attentionOf(bodies, null, new Map()), "awaiting_decision:run_a").projects, [{ slug, name: slug }]);
   // The page body says which project it is filtered to, by name.
   const net = netOf(bodies);
   const main = model.buildMain({ net, page: "attention", project: slug, visit: visitFirst(), nowMs: GEN_MS });
   assert.equal(main.project, slug);
-  assert.equal(main.projectName, "Carloha Agent");
+  assert.equal(main.projectName, "Acme Agent");
   // The Workers page asks the server for the project's rows: its data is keyed by that very request.
   const slugNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, slug);
-  assert.equal(model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }).projectName, "Carloha Agent");
+  assert.equal(model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }).projectName, "Acme Agent");
   const unknownNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, "unknown-slug");
   assert.equal(model.buildMain({ net: unknownNet, page: "workers", project: "unknown-slug", visit: visitFirst(), nowMs: GEN_MS }).projectName, "unknown-slug");
   assert.deepEqual(model.buildMain({ net, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }), { page: "message", kind: "loading" }, "rows fetched for no project are not this project's rows");
@@ -1989,20 +1989,20 @@ test("V12 Attention: empty sections say so; the project chip shows the project N
   assert.deepEqual(byClass(root, "empty").map((n) => n.textContent), ["Nothing needs your decision.", "No alerts."]);
   assert.deepEqual(byClass(root, "section-count").map((n) => n.className), ["section-count tone-gray", "section-count tone-gray"]);
   // A project whose slug carries a hash: the page shows the name.
-  const slug = "carloha-8629bc9a";
+  const slug = "acme-8629bc9a";
   const snap = snapshotOf({
-    projects: [snapProject(slug, "Carloha Agent")],
-    runs: [snapRun("run_w", { project: { slug, name: "Carloha Agent" }, title: "Waiting one", deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) })],
+    projects: [snapProject(slug, "Acme Agent")],
+    runs: [snapRun("run_w", { project: { slug, name: "Acme Agent" }, title: "Waiting one", deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) })],
   });
   const bodies = await chain(snap);
   const root2 = region();
   const actions = noopActions();
   const vm = mainOf(netOf(bodies), "attention", { project: slug });
   renderMain(root2, vm, "en", { ...UI0(), selected: "awaiting_decision:run_w" }, actions);
-  assert.equal(byClass(root2, "chip")[0].textContent, "Project: Carloha Agent✕");
+  assert.equal(byClass(root2, "chip")[0].textContent, "Project: Acme Agent✕");
   assert.ok(!root2.textContent.includes("8629bc9a"), "the slug's hash is nowhere on the page");
-  assert.equal(byClass(byClass(root2, "item")[0], "item-meta")[0].textContent, "Carloha Agent · 3h");
-  assert.match(byClass(root2, "row-detail")[0].textContent, /ProjectCarloha Agent/);
+  assert.equal(byClass(byClass(root2, "item")[0], "item-meta")[0].textContent, "Acme Agent · 3h");
+  assert.match(byClass(root2, "row-detail")[0].textContent, /ProjectAcme Agent/);
   const clear = byClass(root2, "chip-x")[0];
   assert.equal(clear.tag, "button");
   assert.equal(clear.getAttribute("aria-label"), "Clear filter");
@@ -2011,20 +2011,20 @@ test("V12 Attention: empty sections say so; the project chip shows the project N
 });
 
 test("V13 Workers page: the project filter chip shows the NAME, clears itself and survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
-  const slug = "carloha-8629bc9a";
-  const bodies = await chain(snapshotOf({ projects: [snapProject(slug, "Carloha Agent")], runs: [snapRun("run_c", { project: { slug, name: "Carloha Agent" } })] }));
+  const slug = "acme-8629bc9a";
+  const bodies = await chain(snapshotOf({ projects: [snapProject(slug, "Acme Agent")], runs: [snapRun("run_c", { project: { slug, name: "Acme Agent" } })] }));
   const net = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, slug);
   const vm = workersVmOf(net, workers.emptyView(slug));
   const root = region();
   const actions = noopActions();
   renderWorkersPage(root, vm, "en", actions);
   assert.equal(byClass(root, "placeholder").length, 0, "no placeholder line any more");
-  assert.equal(byClass(root, "chip")[0].textContent, "Project: Carloha Agent✕");
+  assert.equal(byClass(root, "chip")[0].textContent, "Project: Acme Agent✕");
   byClass(root, "chip-x")[0].click();
   assert.deepEqual(actions.calls.pop(), ["setFilter", "project", null]);
   const zh = region();
   renderWorkersPage(zh, vm, "zh", noopActions());
-  assert.equal(byClass(zh, "chip")[0].textContent, "项目：Carloha Agent✕", "the filter survives the language switch");
+  assert.equal(byClass(zh, "chip")[0].textContent, "项目：Acme Agent✕", "the filter survives the language switch");
   const bare = region();
   renderWorkersPage(bare, workersVmOf(netOf(bodies, ["workers"])), "en", noopActions());
   assert.equal(byClass(bare, "chip").length, 0);

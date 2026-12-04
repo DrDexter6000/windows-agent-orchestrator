@@ -365,7 +365,7 @@ test("项目名进快照前过同一条安全链：脱敏、清控制字符、�
     // 项目显示名里带绝对路径（.project.json 可手改）：进快照前折成 …/最后一段。
     const PATHY = { slug: "pathy-cccccccccc", name: "D:\\private\\repos\\gamma", key: "D:\\repos\\gamma" };
     // 目录段含空格：后面还跟着分隔符就算目录的一部分（同一条安全链）。
-    const PATHY2 = { slug: "pathy2-dddddddddd", name: "E:\\Carloha Agent\\Temp\\notes.md", key: "D:\\repos\\pathy2" };
+    const PATHY2 = { slug: "pathy2-dddddddddd", name: "E:\\Acme Agent\\Temp\\notes.md", key: "D:\\repos\\pathy2" };
     s.writeProject(DIRTY);
     s.writeProject(LONG);
     s.writeProject(FOLDED);
@@ -1566,17 +1566,17 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
   // 含空格的目录段（三种形状共用）：后面紧跟分隔符、至多 3 个以单个空格相连的词、
   // 且后面跟着空格的词不像文件名（不以 `.` + 1–8 个字母/数字结尾）。满足才折目录，
   // 否则回到旧读法：路径到第一个空白为止。
-  assert.equal(deriveOwnerTitle(String.raw`E:\Carloha Agent\Temp\x.md`), "…/x.md", "Carloha：2 词目录段");
+  assert.equal(deriveOwnerTitle(String.raw`E:\Acme Agent\Temp\x.md`), "…/x.md", "示例：2 词目录段");
   assert.equal(
-    deriveOwnerTitle(String.raw`看 E:\Carloha Agent\Projects\2026-11-18_Deck-市场部\预览-S26.png（新版）`),
+    deriveOwnerTitle(String.raw`看 E:\Acme Agent\Projects\2026-11-18_Deck-市场部\预览-S26.png（新版）`),
     "看 …/预览-S26.png（新版）",
-    "Carloha：多段含空格/中文/破折号/下划线的目录都折掉",
+    "示例：多段含空格/中文/破折号/下划线的目录都折掉",
   );
   assert.equal(deriveOwnerTitle('"D:/My Docs/a b/c.md"'), '"…/c.md"');
   // 段与段之间的重复分隔符（贴 JSON 的转义反斜杠 / 双斜杠）按同一个分隔符处理。
   assert.equal(deriveOwnerTitle("/home//secret/project/notes.md"), "…/notes.md", "POSIX 重复斜杠");
   assert.equal(deriveOwnerTitle(String.raw`D:\\projects\\foo\\x.md`), "…/x.md", "盘符 + 重复反斜杠");
-  assert.equal(deriveOwnerTitle(String.raw`E:\\Carloha Agent\\Temp\\x.md`), "…/x.md", "盘符重复分隔符 + 含空格目录段");
+  assert.equal(deriveOwnerTitle(String.raw`E:\\Acme Agent\\Temp\\x.md`), "…/x.md", "盘符重复分隔符 + 含空格目录段");
   assert.equal(deriveOwnerTitle(String.raw`D:\v1.2\Beta\x.md`), "…/x.md", "目录名带点但后面是分隔符，不受文件名规则影响");
   assert.equal(deriveOwnerTitle(String.raw`D:\a b c\x.md`), "…/x.md", "3 个词的目录段仍算目录");
   assert.equal(deriveOwnerTitle(String.raw`D:\a\my file.md`), "…/my file.md", "最后一段到空白为止：目录不泄漏");
@@ -1630,7 +1630,7 @@ test("路径折叠（共用的 foldAbsolutePaths，第 141 批修正二）：参
     "一句话里的多个参数值各折各的",
   );
   // 加引号的完整路径：到配对的收尾引号为止，目录里怎么有空格都整段折。
-  assert.equal(fold(String.raw`"E:\Carloha Agent\src\a.ts"`), '"…/a.ts"');
+  assert.equal(fold(String.raw`"E:\Acme Agent\src\a.ts"`), '"…/a.ts"');
   assert.equal(fold(String.raw`'C:\Program Files\nodejs\node.exe'`), "'…/node.exe'");
   assert.equal(fold(String.raw`"C:\a b c d e\f.txt"`), '"…/f.txt"', "引号里的目录词数不限（不加引号的最多 3 词）");
   assert.equal(fold(String.raw`"C:\my.proj dir\sub\file.js"`), '"…/file.js"', "引号里的目录词像文件名也整段折");
@@ -1638,11 +1638,11 @@ test("路径折叠（共用的 foldAbsolutePaths，第 141 批修正二）：参
   assert.equal(fold(String.raw`'\\srv\my share\x y\z.md'`), "'…/z.md'", "引号包着的 UNC 路径");
   assert.equal(fold(String.raw`"C:\Data\O'Brien\x.md"`), '"…/x.md"', "路径里有撇号：只认后面是边界的收尾引号");
   assert.equal(
-    fold(String.raw`node "C:\Program Files\nodejs\node.exe" --out='E:\Carloha Agent\o.json' 完成`),
+    fold(String.raw`node "C:\Program Files\nodejs\node.exe" --out='E:\Acme Agent\o.json' 完成`),
     `node "…/node.exe" --out='…/o.json' 完成`,
   );
   // 不加引号、目录名带空格 / 点号 / 多个词（至多 3 词，原有规则）。
-  assert.equal(fold(String.raw`E:\Carloha Agent\src\a.ts`), "…/a.ts");
+  assert.equal(fold(String.raw`E:\Acme Agent\src\a.ts`), "…/a.ts");
   assert.equal(fold(String.raw`C:\Program Files\nodejs\node.exe`), "…/node.exe");
   assert.equal(fold(String.raw`D:\my dir.v2\sub\file.js`), "…/file.js", "点号在最后一个词里：目录后面是分隔符");
   assert.equal(fold(String.raw`C:\Program Files (x86)\Tool Kit\a.exe`), "…/a.exe");

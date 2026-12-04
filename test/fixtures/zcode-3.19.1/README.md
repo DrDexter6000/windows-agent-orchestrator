@@ -1,4 +1,4 @@
-# ZCode 3.19.1 session/messages capture (WAO batch 130)
+# ZCode 3.19.1 session/messages capture
 
 `narration-turn-messages.json` is trimmed from a real `session/messages` result of one WAO glm-pro run on ZCode 3.19.1
 (bundled CLI 0.18.0), read back on 2026-11-21 through `session/resume` in a fresh app-server. Kept: the turn's anchor

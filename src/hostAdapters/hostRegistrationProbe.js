@@ -4,7 +4,7 @@
 // WAO 的 MCP 注册了没有"。0043 第 3 条对 snippet-only 宿主一律返回
 // not_applicable（"注册状态在宿主自己的配置里，WAO 查不了"）——实测后果是 Lead
 // 无从得知自己所在的 harness 有没有 WAO 工具，整日退回命令行（2026-10-12
-// Carloha 反馈）。本模块只读各宿主自己的配置，从不写。
+// 宿主项目反馈）。本模块只读各宿主自己的配置，从不写。
 //
 // 纪律（会审 consult_202610121557386770ygr68 sol 席七条必改已并入）：
 //   · 只读：仅 readFileSync/readdirSync；不 spawn、不写、不建目录。

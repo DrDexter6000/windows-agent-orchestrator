@@ -680,7 +680,7 @@ writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
 // 不协调：A 写 summary→B 写 summary 并清理→A 恢复清理 ⇒ 最终 summary 引用的
 // 转录不存在（B 写完中断、A 再收尾亦复现）。删除唯一入口 = 显式维护步骤
 // （删除前重读磁盘 summary，只删「未被引用 且 超龄」的转录）。
-console.log("Drill transcripts (runs/reliability/): publish path never deletes (audit fix 2026-09-22) — unreferenced transcripts are pruned only by the explicit maintenance step:");
+console.log("Drill transcripts (runs/reliability/): publish path never deletes — unreferenced transcripts are pruned only by the explicit maintenance step:");
 console.log("  node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs [--max-age-days <n>] [--dry-run]");
 console.log(`\nSummary written to ${summaryPath}`);
 if (ONLY_AGENT) {

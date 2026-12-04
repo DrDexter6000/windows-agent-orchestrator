@@ -158,7 +158,7 @@ export function certifyCase(caseResult = {}) {
     reason = "required strict certification evidence is inconclusive; explicit Owner qualification is required before dispatchable use";
   } else if (strictNaIsDeclaredExitCodeGap) {
     status = "conditional";
-    reason = "command exit-code evidence is not applicable for this backend (declared capability gap); conditional — the Owner delegated this criterion to the Lead on 2026-10-13";
+    reason = "command exit-code evidence is not applicable for this backend (declared capability gap); conditional";
   } else if (
     hasFailedCategory(failedChecks, "operational") ||
     hasFailedCategory(failedChecks, "observability")

@@ -1,6 +1,6 @@
-# DSH ACP 后端 — B-2 验证资产（可复现）
+# DSH ACP 后端 — 验证资产（可复现）
 
-**来源**：2026-09-19 B-2 技术验证。零依赖（纯 `node:` 内置模块），**不含任何凭据**。
+**来源**：2026-09-19 技术验证。零依赖（纯 `node:` 内置模块），**不含任何凭据**。
 
 ## 文件
 
@@ -103,7 +103,7 @@ node scripts/wao-node.cjs scripts/reliability/dsh-acp/wao-reuse-drill.mjs
 leadSession（设计如此），同身份复现只能这样进；MCP 注入面由
 `test/run-lifecycle/m11-11c-sessionReuse.test.js` MCP-1/MCP-2 单测钉住。run 产物在
 `<repo>/.wao/runs/session-reuse-drill/phase6-reuse-runs-deepseek_acp/`。**删除** routing 条目（而非损坏）会回到"条目
-不存在 ⇒ first"的 M11-11C provider-中立合同——该路径
+不存在 ⇒ first"的 provider 中立合同——该路径
 未在本 drill 执行（会多烧一轮模型 token），属已知设计行为而非未测缺陷。
 
 ## 边界（诚实声明）

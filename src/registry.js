@@ -126,7 +126,7 @@ function normalizeModelPolicy(id, agent) {
   if (flagInArgs || flagInPrepend) {
     throw new Error(
       `Agent ${id}: model/reasoning flags in args/prependArgs are no longer supported — ` +
-      `migrate to structured model/reasoning fields (see docs/02-architecture.md M11-9)`,
+      `migrate to structured model/reasoning fields (see docs/usage/lanes.md)`,
     );
   }
 

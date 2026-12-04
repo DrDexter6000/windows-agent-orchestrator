@@ -1365,7 +1365,7 @@ test("zcode ⑥d TD-197① 自放大存活（2026-10-02 误杀形态回归钉）
   child.kill();
 });
 
-// ⑥g 流活性证词（2026-10-12，Carloha 反馈 run_20261012102243802j45ncc /
+// ⑥g 流活性证词（2026-10-12，宿主项目反馈 run_20261012102243802j45ncc /
 // run_20261012104046786m8kann + 三轮 glm-pro 真机探针）：长思考步在
 // session/messages 快照里完全不可见（step-start 之后整步完成才一次性落 part），
 // 但 app-server 持续推送 `v4/telemetry/event` kind=stream.chunk 通知帧。停滞门

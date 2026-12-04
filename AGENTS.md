@@ -51,4 +51,4 @@ Plain JavaScript ESM, named exports, two-space indentation, and async/await. Mat
 
 ## Maintainer Only (workers skip)
 
-If the main checkout has an untracked `.dev/maintainer.md`, read it before starting work: it says where the maintainer's records, tools and release checklist are.
+If the main checkout has an untracked `.dev/maintainer.md`, read it before starting work: it says where the maintainer's records and tools are.

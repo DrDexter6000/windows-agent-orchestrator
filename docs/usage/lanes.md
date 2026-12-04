@@ -102,7 +102,7 @@ pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDi
 ```
 
 - 主目录 = 车道的 `kimiHome`，缺省 `~/.kimi-code`。
-- 工作区 = 稳定目录 `D:\projects\.kimi-serve-worker-ws`。不要用可删的临时目录。
+- 工作区 = 稳定目录（例如 `<你的项目根>\.kimi-serve-worker-ws`）。不要用可删的临时目录。
 - serve 的环境剔除与注入（密钥类、`WAO_*`、Lead 宿主的 `CLAUDE*`/`ANTHROPIC*`——一律不分大小写，且 WAO 拉起与手动脚本同一套规则——不进 serve 环境；`KIMI_CODE_HOME` 与 `WAO_IN_WORKER=1` 注入；机制见[架构](../02-architecture.md) §2.6）把 env 传给它的 MCP 子进程与工具 shell，因此 worker 自助派发被拒：席位内 run_dispatch 被拒且报 `Detected worker context: env-marker`；工具 shell 里 `WAO_IN_WORKER` 非空。
 - Owner 人类用主 serve（默认端口 58627，不带 `WAO_IN_WORKER` 标记）。
 - 车道写了 `serveWorkspaceDir` 时，派发在本机端点明确拒绝连接时会自动拉起（超时或端口上已有别的 HTTP 应答都不会）；没写就手动拉起。
@@ -127,7 +127,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
    npm run cli -- serve status                    # 实例元数据/荚规模/会话计数
    npm run cli -- serve sweep                     # 清扫规划（默认 dry-run）
    npm run cli -- serve sweep --apply             # 删"worktree 已亡"的 WAO 认领会话
-   npm run cli -- serve recycle --workspace-dir D:\projects\.kimi-serve-worker-ws
+   npm run cli -- serve recycle --workspace-dir <工作区目录>
    ```
 
    - `sweep` 按 WAO 转录的 `session.created` 认领（扫全部项目桶），只删"worktree 已亡"（形状 + 干净 ENOENT + 父目录在场三条件）的会话；台账在 `.wao/runs/serve-maintenance/sweep-ledger.jsonl`。跨 serve 生效（kimi 会话仓实例间共享）：58627 上由 WAO 历史派发产生的会话同样会被认领。

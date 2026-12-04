@@ -91,7 +91,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 - ❌ Docker 进核心隔离路径（留作可选 environment backend）
 - ❌ 复杂权限系统（AGENTS.md 约束：保持简单）
 - ❌ 自动任务分解（除非显式要求）
-- ❌ 与 `D:\projects\talking-cli` 的任何耦合
+- ❌ 与 talking-cli 项目的任何耦合
 - ❌ 兼容 Maestro 的 playbook 格式
 - ❌ 多租户、企业级权限系统和强身份隔离作为 roadmap 成熟度门（本地单用户凭据卫生仍是质量要求，但 credential broker / 多租户隔离不是产品目标）
 - ❌ 为缺少 goal/autonomy 的 Lead runtime 补齐 goal loop / 持续自主推理（WAO 提供 durable execution、liveness observation、recovery、evidence；监督由 Lead 负责；是否持续在线自主思考属于用户选择的 Lead runtime）

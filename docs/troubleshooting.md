@@ -153,7 +153,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 
 ### 3.1 worker 默认 cwd 落在派发进程所在目录，不是目标仓
 
-- **症状**：worker 在 `D:/projects/windows-agent-orchestrator`（或你敲命令时所在的任何目录）干活，而不是你要它改的目标仓库
+- **症状**：worker 在 WAO 安装目录（或你敲命令时所在的任何目录）干活，而不是你要它改的目标仓库
 - **根因**：车道条目的 `cwd` 缺省为 `.`（自包含条目必须自己写 `cwd`）。`.` 解析为**发起派发的进程的当前工作目录**——CLI 通道=你敲命令时所在目录（`--cwd` 可覆盖）；MCP `run_dispatch` 不用它，派发目标是本次调用必传的 `expectedWorkspaceRoot`。从 WAO 仓根跑 CLI，worker 就落在 WAO 仓。每个 worker 的 cwd 应指向它要操作的目标仓。
 - **边界（须知）**：不传 `--cwd` 时 worker **静默落在派发进程 cwd**——`.` 恒存在，不会早拒绝。各通道差别：
   - 后台 delivery 不受影响：CLI 边界对 `--background` + delivery 强制 `--cwd`，缺失直接抛 `DeliveryCwdRequiredError` 早拒绝。
@@ -334,7 +334,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **第一反应（纪律）**：**别先怀疑模型能力**。"completed 但空"几乎总是**证据提取断链**，不是模型没做。先抓原始 stream-json 看模型到底输出了什么，再判断
 - **现状（parser 行为）**：claudeCode parser 按 message id + content 签名去重——claude-code 对同一 message 的 thinking 块和 text 块分两条 stream-json 行发出、共享同一 id，只按 id 去重会误杀 text 行，因此只有字面完全相同的重发行才被跳过。命令工具识别闭集 Bash/PowerShell/Cmd（Windows 上 claude-code 暴露 PowerShell/Cmd），都产出 command 事件。成功 result 事件含非空 `result.result`、且此前未流式输出过相同 assistant 文本时，parser 补发恰好一条 assistant 消息再 done（避免 resume 场景的最终答案丢失）
 - **验证**：直接跑 `claude -p "..." --output-format stream-json` 抓原始输出，对比 transcript——若原始有但 transcript 没，就是 parser 没捕获
-- **教训**：观测异常（空输出）+ 领域常识（LLM 当然会回复/跑命令）矛盾时，**先查证据链再下结论**
+- **要点**：观测异常（空输出）+ 领域常识（LLM 当然会回复/跑命令）矛盾时，**先查证据链再下结论**
 
 ### 7.8 认证判 draft-only/rejected 但模型其实会（认证误判）
 

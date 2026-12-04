@@ -1070,7 +1070,7 @@ export async function waoDoctorCommand(args, config) {
     let cv = "未知";
     try { cv = JSON.parse(readFileSync(installerPkg, "utf8")).version ?? "未知"; } catch { /* 如实未知 */ }
     rootVersions.push(["C installer 根", cv]);
-    installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}；Owner 裁定的日常执行根）。`);
+    installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}）。`);
   }
   if (shimVersion !== null && shimVersion !== "未知") rootVersions.push(["PATH 全局 shim", shimVersion]);
   installLines.push(`当前检出（安装权威候选之一）：${escapeControlChars(dirname(fileURLToPath(import.meta.url)) + sep + ".." + sep + "..")}（版本 ${escapeControlChars(WAO_VERSION)}）`);
@@ -1083,7 +1083,7 @@ export async function waoDoctorCommand(args, config) {
     installLines.push(
       present.size === 1
         ? `安装形态 ${rootVersions.length} 份在场、版本一致（${escapeControlChars([...present][0])}）——一致性义务满足。`
-        : `**安装形态版本漂移**：${rootVersions.map(([n, v]) => `${n}=${escapeControlChars(v)}`).join(" / ")}——三份一致性维护义务与刷新规则见 AGENT_ONBOARDING §2（日常根=C，Owner 2026-10-02 裁定）。`,
+        : `**安装形态版本漂移**：${rootVersions.map(([n, v]) => `${n}=${escapeControlChars(v)}`).join(" / ")}——多份并存时收敛为唯一一份检出，见 AGENT_ONBOARDING §2。`,
     );
   } else {
     installLines.push("在册安装形态唯一（当前检出）——无一致性义务。");

@@ -14,13 +14,13 @@
 
 ### 仓库脚本与文档
 
-- 去掉 `npm run hygiene` 与 `npm run test:report`；`npm run report` 保留。
+- 去掉仓库维护用的 `npm run hygiene` 与 `npm run test:report`；`npm run report` 保留。
 - `docs/milestone-discipline.md` §9 改为「版本号与发版门槛」：版本号规则、1.0.0 门槛、发版门槛。
 - `AGENTS.md` 更短。
 
 ## 升级须知
 
-- 无需动手。脚本里调用 `npm run hygiene` 或 `npm run test:report` 的，删掉那一步。
+- 无需动手。
 
 ## 本次发版自带的变化
 
