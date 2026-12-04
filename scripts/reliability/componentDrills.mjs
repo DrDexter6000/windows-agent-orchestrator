@@ -1253,13 +1253,13 @@ export function backendCapabilityConsistencyChecks({
       "operational",
       exitCode
         ? `declared=true: command exit-code evidence must be producible (probe run scorecard commandsPassed — the product judgment incl. the toolCallId to tool_result inference channel). commandsPassed=${commandExitCodeEvidence?.passed ?? null}`
-        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration (evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
+        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration",
       exitCode
         ? { capability: "reportsCommandExitCode" }
         : {
           pass: false,
           state: "not-applicable",
-          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (honest declaration; evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
+          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (honest declaration)",
           capability: "reportsCommandExitCode",
         },
     ),

@@ -232,7 +232,7 @@ export const CAPABILITY_NOTES = Object.freeze({
     supportsRoleContract: "`--append-system-prompt`（内容直传，恰好一次）；`--resume` 不采用新值，resume 轮另把本轮合同重述在提示词前面",
     supportsInFlightCorrection: "stdin stream-json 排队（同一活进程；delivered 证明字节被接受，不证明模型执行了该轮）",
     reportsTokenUsage: "result 帧 usage",
-    enforcesWriteSandbox: "无 OS 写沙箱——CLI 未接线沙箱参数，越界写入不会被事先挡住；WAO 观察到越界写入或写入意图时判 `workdir_escape`，运行以失败收口",
+    enforcesWriteSandbox: "无 OS 写沙箱——CLI 未接线沙箱参数，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败",
     vitalSigns: "可读体征：stdout 事件；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内\"等不到进展\"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口；长思考期间读不到体征",
   }),
   codex: Object.freeze({
@@ -250,7 +250,7 @@ export const CAPABILITY_NOTES = Object.freeze({
     supportsSessionReuse: "关联面：resume 信封只携带前任 WAO runId，sessionId 由 spawn 权威按 runId 从转录取回、in-process 送达（不进 argv）；关联缺失/损坏/上游拒绝一律 fail-closed 拒绝，绝不静默新会话；仅 stable-workspace lane 的非 delivery 派发，delivery 一律 fresh",
     supportsRoleContract: "per-dispatch `--patch` personaPrefix（结构化序列化）",
     reportsTokenUsage: "`PromptResponse` 只带 `stopReason`，`session/update` 的 `usage_update {used, size}` 是上下文占用、不是计量（0.2.1-rc.4 实测，2026-10-29）——声明 false；翻转条件 = 有可验证 token 计量通道",
-    enforcesWriteSandbox: "无 OS 写沙箱（进程级）——containment 走操作员安装的 ACP 补丁面，WAO 不在调用层强制 OS 沙箱，越界写入不会被事先挡住；WAO 观察到越界写入或写入意图时判 `workdir_escape`，运行以失败收口",
+    enforcesWriteSandbox: "无 OS 写沙箱（进程级）——containment 走操作员安装的 ACP 补丁面，WAO 不在调用层强制 OS 沙箱，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败",
     vitalSigns: "可读体征：协议帧（握手落 `initialized`）。没有轮内\"等不到进展\"的收口门——握手等非 prompt 请求有 60s 超时，prompt 请求本身不设时限；轮内不落体征事实",
   }),
   // kimi-web。上游事实：只支持 kimi 2.6+——完成判定读 `GET …/agents/main/turns`（2.6.3
@@ -263,7 +263,7 @@ export const CAPABILITY_NOTES = Object.freeze({
     supportsSessionReuse: "resume 轮不 POST /sessions，直接向前任 session id POST prompts；id 取 `session.created.backendSessionId`（服务器自产 session_ id）、runner 运行期补记；resume 轮 id 缺失即派发前拒绝；完成判定同一段逻辑天然工作（turns 端点的轮按 `user_message.prompt_ids` 归属本运行的提示，历史轮不含这些 id，永不重放/误归属；提交前记下最大 ordinal 作翻页边界，往回翻到它为止）",
     supportsInFlightCorrection: "`prompts` 排队 + `prompts:steer` 转入（`steered:true` 即 delivered）；2.6.3 实测：转入后当前轮被打断、无回答结束，纠偏作为下一轮的开场消息开轮做完工作——运行在纠偏那一轮收口（答案取它，用量与工具证据跨两轮累计）；每条被接纳的纠偏都要结算：已转入的在归属轮还 running 时按住（2.7.2 实测：等原轮的在途工具调用结束才开轮，期间 prompts 列表与轮里都看不到它）、最长 30 分钟；此后从最后一次按住起等、上界同 silentTimeout，到界没有轮执行它即运行失败；steer 失败（如 40402 无活动轮）的那条上游可能仍会在后续轮执行——send_failed ≠ 一定未执行，Lead 重发前须知此不对称；它出现在某轮里照常归属，到界既不在轮里也不在队列里则按未执行结算并留一条 system 说明",
     reportsTokenUsage: "turns 端点的轮级 `usage`（input_other/output/input_cache_read/input_cache_creation）实测非零（2.6.3）；通道 = 完成时本运行各归属轮 usage 求和 → metrics 事件（首个请求取第一个归属轮 index 最小的那一步，它没有 usage 就不写），tokenBudget 闸门生效；abort 中止会话正在跑和排队的 prompt（`GET prompts`，先对 queued 逐条、再对 active `POST …/prompts/{promptId}:abort`——只停活动的，排队那条会立刻接着跑），之后稍等再读 prompts 与会话详情：2.6 中止不清已转入、还没开轮的纠偏，它会自己开一轮——又见活动的 prompt，或 `busy` 与 `main_turn_active` 不都是 false，就再中止（这几次读不重试），最多 3 轮，仍停不下抛固定文案；会话已不存在视为已停；上游拒绝/传输失败抛固定文案；绝不调服务器级 `/api/v1/shutdown`；幂等，二次调用复用首次结果），停止验证经停止探针观测会话 busy 状态（中止后会话不忙）；`wao stop` / `run_stop` 同走这条中止与验证，鉴权取 registry 里派发该运行的 agent（`run.started.agentId`，须同为 kimi-web 且 serveUrl 与会话记录一致），agent 或它的 token 取不到（token 按派发时的同一条路解析）、或对不上时不发请求、不认领终态（`run.stop_unverified` 的 outcome 为 `stop_route_unavailable`）——已知边界：中止只停模型这一轮，这一轮已经启动的命令进程跑到自己结束，会话按原规则保留（failed/aborted 的会话留作取证源）；事件流有界终止 = 每条提示的结算上界（silentTimeout，提交滞后不入轮即 silent fail）+ 无进展出口（60–240s 自适应预算 + serve 证词，见本后端的 `vitalSigns`），两出口独立并存；waitTimeout 到期只通知不终止，不构成兜底）",
-    enforcesWriteSandbox: "无 OS 写沙箱——HTTP attach 远端 serve，写发生在服务器侧进程，本机调用层无沙箱面，越界写入不会被事先挡住；WAO 观察到越界写入或写入意图时判 `workdir_escape`，运行以失败收口",
+    enforcesWriteSandbox: "无 OS 写沙箱——HTTP attach 远端 serve，写发生在服务器侧进程，本机调用层无沙箱面，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败",
     vitalSigns: "可读体征：最终轮结构变化（落 `streaming`）、serve 证词（落 `serve_active`）。提示提交后迟迟不入轮：`silentTimeout`，未配置时 8 拍。有最终轮无变化满 60–240s 自适应预算问 serve：不活跃或问不到即收口；活跃则续命，自上次产出增长起续命静默满 30min 仍收口（换了最终轮按新轮重计）——证词是服务端自述、无法交叉印证，口径的已登记例外",
   }),
   // zcode。上游事实 = 2026-10-01 对本机
@@ -276,7 +276,7 @@ export const CAPABILITY_NOTES = Object.freeze({
     supportsSessionReuse: "resume 轮不 `session/create`，次序固定 `session/resume {sessionId}` → `session/setModel` → `session/setMode {sessionId, mode:\"yolo\"}` → `session/send`（setMode 每次派发都发、失败 fail-closed 拒绝——app-server create 默认 build，scorecard 实测写被权限层拦）——resume 是上游持久化恢复 + 注册进**本进程**会话表的唯一途径（bundle 核证：sessions 表每进程一张、setModel 走 requireSession、查表 miss 抛 `Session is not active`、resume 装载注册；跳过 resume 直接 setModel 必失败；依据链与各版本复核见 certification-runbook 原语表 zcode 行）；resume 帧失败/未知形状 fail-closed 拒绝派发；id 取 `session.created.backendSessionId`（zcode 的该值即上游自产 sess_ id——spawn 时刻已知，无 proc_<pid> 占位中间态）；resume 轮 id 缺失/占位即派发前拒绝（live 未逐测——bundle 源码核证形状，见 zcode.js 文件头依据链）；完成判据自 2026-10-10 B′ 根修起为【身份切片】（锚点=本轮新 user 消息，完成=parent 指向它的新 assistant 末位 step-finish；历史变异=基线 id 序列不再前缀→具名失败；resume 历史缺消息身份→发送前拒绝零 token）——上游消息 info.id/role/parentID 与 part id/messageID 已 live 探针实证在场且跨快照稳定（ZCode 3.18 起拼写为 info.messageId/parentMessageId 与 partId，两种都认，不一致按缺身份处理）（glm-flash 三轮 fresh/同进程/跨进程 resume；验收反例组在旧位置判据上实证红）；旧判据的「头部插入→旧 stop 右移→假 completed+发射旧答案」残余就此关闭（该残余曾连带击穿失败即弃与 run_lineage 交付链）",
     supportsInFlightCorrection: "app-server 协议不开放在途注入：活动轮里再发 `session/send` 返回 -32010 \"A prompt is already running for this session\"（live 实测；bundle 运行时虽有 steer 队列，协议方法表里没有注入活动轮的方法）——如实声明 false；翻转条件 = 协议出现注入活动轮的方法并有 live 证据",
     reportsTokenUsage: "`session/usage` 全量计量 live 非零实测（2026-10-01，inputTokens/outputTokens/reasoningTokens/cacheReadTokens/cacheCreationTokens 分量 + totalTokens/modelRequestCount——字段名按上游实现形状，cache 系带 `Tokens` 后缀；0.17.0 实跑仍非零，2026-10-29）——completed 轮取一次 → metrics 事件（分量 1:1 映射，totalTokens 合计不重复计）；会话级累计（非增量），tokenBudget 闸门按累计值比对；abort 双层：RunManager signal 先杀进程树，handle.abort() 在进程仍活时先试 `session/stop`（形状未经 live 验证，失败/未知如实上抛固定错误）再启动 taskkill 树杀（启动 ≠ 树杀成功，结果不核实）；abort 幂等（共享 Promise，二次调用复用首次结果）",
-    enforcesWriteSandbox: "无 OS 写沙箱——app-server 协议无沙箱参数面，越界写入不会被事先挡住；WAO 观察到越界写入或写入意图时判 `workdir_escape`，运行以失败收口",
+    enforcesWriteSandbox: "无 OS 写沙箱——app-server 协议无沙箱参数面，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败",
     vitalSigns: "可读体征：新 part / 工具证据、模型流分片（落 `streaming`）、app-server 后代进程的 CPU / I/O / 生灭（落 `process_active`）、工作目录文件变化（落 `files_changed`）、本轮主轮请求的上游重试等待（`v4/telemetry/event` 的 `model.request.status`：仅本会话、本轮 turnId、`querySource=main_turn` 的 `model_retry_scheduled`，有效到到达时刻+delayMs+30s 余量，落 `provider_retry`；同一安排的重复通知不延长，链上其后出现 started/completed（换 requestId 也算）、turn 结束或换轮即作废且粘住——作废前首见的安排连同其重复通知不再复活续命；failed/stream_stalled 本身不续命；上游上报 maxAttempts=0（重试预算无界）时每个新安排都会重新立窗、没有自动上限，且服务端 retry-after 可把单次退避拉长到远超 300s——有体征运行的去留归 Lead）。三道收口门到点先看体征，全无才收口（约 5–10 分钟）；上游宣布本轮主轮请求不再重试（failed 且 retryable:false 或已到 maxAttempts）时不等三道门，5 秒宽限后 failed 收口；有体征没有自动上限（重试等待不重置停滞预算时钟——退避窗一过仍无进展即收口）",
   }),
 });
