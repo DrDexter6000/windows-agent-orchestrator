@@ -86,16 +86,27 @@ function probeVersion(nodeExe) {
   }
 }
 
+// 补救行：WAO_NODE 设了（指向不存在的文件）时约定目录不参与查找，不建议往那里装，
+// 只建议改指或清掉它；没设时列出约定目录。pathHint 是 PATH 那一步的补救。
+function remedyLines(pathHint) {
+  if (process.env.WAO_NODE) {
+    return `\n请把 env WAO_NODE 改指向受支持的 node.exe，\n` +
+      `或清掉 WAO_NODE（清掉后才会查约定目录 nodejs-v22 / nodejs-v24），\n` +
+      `或${pathHint}。\n`;
+  }
+  return `\n请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
+    `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +
+    `或设 env WAO_NODE 指向受支持的 node.exe，\n` +
+    `或${pathHint}。\n`;
+}
+
 // 兜底指引（exit 127）。detailLines 是本次实际查过的位置及其结果——
 // WAO_NODE 设了就说约定目录"已跳过"，不说它们也没找到。
 function failAllMissGuidance(detailLines) {
   process.stderr.write(
     `WAO 需要 Node 22 或 Node 24（>= 24.23.0，见 package.json 的 engines.node），但没找到可用的 node：\n` +
       detailLines.map((line) => `  - ${line}\n`).join("") +
-      `\n请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
-      `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +
-      `或设 env WAO_NODE 指向受支持的 node.exe，\n` +
-      `或把受支持的 Node 装到 PATH。\n`
+      remedyLines("把受支持的 Node 装到 PATH")
   );
   process.exit(127);
 }
@@ -115,15 +126,13 @@ function failRejectedExplicitNode(nodeExe, version, reason) {
 
 // PATH 腿的候选被守卫拒绝：exit 127 + 中文指引，reason 直接引用守卫文案
 // （单一真相，不在 shim 复述版本规则）。
-function failRejectedPathNode(pathNode, version, reason) {
+function failRejectedPathNode(pathNode, version, reason, detailLines) {
   process.stderr.write(
     `WAO 需要 Node 22 或 Node 24（>= 24.23.0），但 PATH 上的 node 版本被拒绝：\n` +
+      detailLines.map((line) => `  - ${line}\n`).join("") +
       `  - ${pathNode} → ${version}\n` +
-      `  - ${reason}\n\n` +
-      `请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
-      `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +
-      `或设 env WAO_NODE 指向受支持的 node.exe，\n` +
-      `或用受支持的 Node 替换 PATH 上的默认 node（区间见 package.json 的 engines.node）。\n`
+      `  - ${reason}\n` +
+      remedyLines("用受支持的 Node 替换 PATH 上的默认 node（区间见 package.json 的 engines.node）")
   );
   process.exit(127);
 }
@@ -191,7 +200,7 @@ function runWithGuard(guard) {
         launch(pathNode);
         return;
       }
-      failRejectedPathNode(pathNode, version, verdict.reason);
+      failRejectedPathNode(pathNode, version, verdict.reason, detailLines);
       return;
     }
     detailLines.push(`${pathNode}（已跳过：无法探测版本）`);

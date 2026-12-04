@@ -7,7 +7,7 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 
 ## 先看这里
 
-下表写的是开发机上的全局 `wao`（`npm link` 后才有）。第三方安装默认没有它：在 WAO 安装根下改用 `npm run cli -- <同样的参数>`（自动选受支持的 Node）；或用安装根下的 `scripts\wao-cli.cmd`，它只认 `WAO_NODE` 或 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe` 里的 Node 22，PowerShell 里写 `& "<路径>\wao-cli.cmd" …`，cmd.exe 里直接写 `"<路径>\wao-cli.cmd" …`。
+下表写的是开发机上的全局 `wao`（`npm link` 后才有）。第三方安装默认没有它：在 WAO 安装根下改用 `npm run cli -- <同样的参数>`（自动选受支持的 Node）；或用安装根下的 `scripts\wao-cli.cmd`，它只认 `WAO_NODE` 或 `%LOCALAPPDATA%\Programs\nodejs-v22`、`nodejs-v24` 里的 node，PowerShell 里写 `& "<路径>\wao-cli.cmd" …`，cmd.exe 里直接写 `"<路径>\wao-cli.cmd" …`。
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
