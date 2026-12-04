@@ -15,15 +15,15 @@
 |---|---|---|
 | `repo-change` | Lead 与独立开发 agent（不带任务书）修改代码或文档 | **必读**：`docs/02-architecture.md` 前言与 §0（含改动→阅读索引）、`docs/ssot.md`、`docs/testing.md`、`docs/milestone-discipline.md` §2（验收 gate）、§5（不留技术债）、§6.6（修一处验证同类路径）；改生产代码（`src/`、`scripts/`、`bin/`）时加读 §6.1（真实运行证据）、§6.2（红绿纪律）与 §7（环境与状态测试），写或改测试时加读 §6.2 与 §7；改 provider、完成判定、metrics 或 silentTimeout 时加读 §6.7；拆任务时读 §1 与 §6.4，做技术债审计时读 §3、§6.3、§6.5，做重大方案取舍或关闭工作流时读 §8。**按改动读**：architecture 索引命中的节；`docs/milestone-discipline.md` §8–§9 在发版或收尾清退时读；`docs/troubleshooting.md` 在排障、改 delivery 失败模式或动 provider/CLI/cwd/runs 运维条目时读；`docs/surface/` 是生成层——改 MCP 工具、CLI help 或 transcript 事件后用 `npm run gen:surface` 再生成，不手改；改了 CLI 命令或 MCP 工具的行为、参数或输出，读 `docs/usage.md` 按事分页表里对应的手册页；`SKILL.md` 在改 Lead 操作纪律时读；`docs/roadmap.md` 在判断项目阶段或发版后回写时读；以上都没覆盖的文件，用 `git grep -n` 在 `docs/` 里搜它的文件名以及它实现的命令或 MCP 工具名，读写到的节（车道表、角色、画像、认证脚本这类改动多半还命中 `contract-edit`、`seat-certify`、`harness-certify` 行） |
 | `worker-repo-change` | 带任务书的 worker（由 WAO 派发、按 Lead 任务书改代码或文档） | **必读**：`docs/02-architecture.md` 前言与 §0（含改动→阅读索引）及 §0 索引命中的节；`docs/testing.md`；`docs/milestone-discipline.md` §2（验收 gate）、§5（不留技术债）、§6.6（修一处验证同类路径；补丁交付说明自声明治标/治本；同类问题第二次先写归因）。**按改动读**：与 repo-change 行的“按改动读”相同（改 CLI/MCP 行为读对应手册页、改 delivery 失败模式或 provider 条目读 troubleshooting、改工具或 help 后再生成 `docs/surface/` 等，都随之覆盖）；另加：改生产代码时读 milestone-discipline §6.1、§6.2 与 §7，写或改测试时读 §6.2 与 §7；改 provider、完成判定、metrics 或 silentTimeout 时读 §6.7；改文档时读 `docs/ssot.md` §2–§4；任务书点名的文件照读 |
-| `m12-containment` | 改 mechanical-containment 产品边界 | `docs/01-prd.md`、`docs/02-architecture.md`、`README.md`、`SKILL.md`、`.wao/decisions/0018-wao-mechanical-containment-no-auto-supervision.md` |
-| `contract-edit` | 写当前接口、模型、状态、角色、技术债或进度 | 按所写内容读，不必全读：接口、模型、状态读 `docs/02-architecture.md` §0 索引命中的节；改产品边界加读 `docs/01-prd.md`；角色读 `docs/team-roles.md` 与对应 `config/roles/*.md`；车道或运行时组合（模型、接线、换 harness、同席迁移）读 `docs/team-roles.md` 对应节；技术债读 `docs/tech-debt.md`；进度读 `docs/roadmap.md`；改仓库级规矩读 `AGENTS.md`；改 Lead 操作纪律读 `SKILL.md` |
+| `m12-containment` | 改 mechanical-containment 产品边界 | `docs/01-prd.md`、`docs/02-architecture.md`、`README.md`、`SKILL.md`、决定档 0018（维护者私有记录，不在公开仓库） |
+| `contract-edit` | 写当前接口、模型、状态、角色、技术债或进度 | 按所写内容读，不必全读：接口、模型、状态读 `docs/02-architecture.md` §0 索引命中的节；改产品边界加读 `docs/01-prd.md`；角色读 `docs/team-roles.md` 与对应 `config/roles/*.md`；车道或运行时组合（模型、接线、换 harness、同席迁移）读 `docs/team-roles.md` 对应节；技术债读维护者私有台账（不在公开仓库）；进度读 `docs/roadmap.md`；改仓库级规矩读 `AGENTS.md`；改 Lead 操作纪律读 `SKILL.md` |
 | `user-first-use` | 第三方 / 用户 agent 首次接入 | `README.md`、`AGENT_ONBOARDING.md`、`llms.txt`、`mcp bind` 输出 |
 | `user-config` | 第三方 / 用户 agent 配置 | `AGENT_ONBOARDING.md`、`docs/usage/lanes.md`（本机值）、`wao onboarding` 与 `wao doctor` 输出、`mcp bind` 输出 |
 | `user-troubleshoot` | 第三方 / 用户 agent 排障 | `docs/troubleshooting.md`（先看开头的快速索引，再读命中的节；未命中时按报错原文或症状搜正文）、`wao doctor` 输出 |
 | `user-daily` | Lead / 用户 agent 日常使用 | `SKILL.md`、`docs/usage.md` |
-| `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证）、`docs/tech-debt.md`（在册限制须随结论一并标注，如 TD-183） |
-| `seat-certify` | 给某席位/车道装配做组合层认证（certified / conditional / draft-only；台账键=车道内容指纹，席位名仅 provenance） | 无条件全文必读：`docs/certification-runbook.md`、`docs/team-roles.md`、`docs/tech-debt.md`。三份不得收窄，也不得按 Lead 裁量收窄（含不得以节选或索引替代）；多行动面命中取并集；正文显式依赖继续跟进；读取输出被截断必须补齐。追加依赖（非独立入口、非节选替代）：判读 containmentEvidence 或 sandboxEnforcement（越界写拦截活体取证）时连读 docs/02-architecture.md §4.6 Coder Delivery Contract（containment 事件合同）与 §4.1 状态机（终态判定）；判读身份头、历史身份投影、resume、续接或会话复用相关证据时连读 docs/02-architecture.md §1 的 canonical worker identity 条、§3.3 的历史身份投影段、§4.2 的 resume 段、§4.10 Expert Session Reuse，与 docs/usage/dispatch.md 的 MCP run_continue 节（续接资格拒绝）；车道表事实（四轴、默认接线、认证档位、别名）以 config/lanes.json 为数据权威（决定 0137） |
-| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免；发版 reliability 门槛的逐次豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/tech-debt.md`（各条写明待 Owner 裁定或点名的剩余工作）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
+| `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证）、在册限制的台账是维护者私有记录（不在公开仓库），结论须随标注（如 TD-183） |
+| `seat-certify` | 给某席位/车道装配做组合层认证（certified / conditional / draft-only；台账键=车道内容指纹，席位名仅 provenance） | 无条件全文必读：`docs/certification-runbook.md`、`docs/team-roles.md`。两份不得收窄，也不得按 Lead 裁量收窄（含不得以节选或索引替代）；维护者另须全文读私有台账（在册限制；不在公开仓库）；多行动面命中取并集；正文显式依赖继续跟进；读取输出被截断必须补齐。追加依赖（非独立入口、非节选替代）：判读 containmentEvidence 或 sandboxEnforcement（越界写拦截活体取证）时连读 docs/02-architecture.md §4.6 Coder Delivery Contract（containment 事件合同）与 §4.1 状态机（终态判定）；判读身份头、历史身份投影、resume、续接或会话复用相关证据时连读 docs/02-architecture.md §1 的 canonical worker identity 条、§3.3 的历史身份投影段、§4.2 的 resume 段、§4.10 Expert Session Reuse，与 docs/usage/dispatch.md 的 MCP run_continue 节（续接资格拒绝）；车道表事实（四轴、默认接线、认证档位、别名）以 config/lanes.json 为数据权威（决定 0137） |
+| `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免；发版 reliability 门槛的逐次豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、在册技术债台账（维护者私有记录，不在公开仓库；各条写明待 Owner 裁定或点名的剩余工作）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
 
 ## 1. 核心架构：五大类别
 
@@ -49,12 +49,12 @@
 
 ### 1.2 决策 (Decision) —— 为什么这样定
 
-ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不改写"决定"。WAO 已有 `.wao/decisions/` 层承载运行时决策（状态外化的产物）。**架构级重大决策**也走这里，编号续接。
+ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不改写"决定"。决定档是**维护者私有记录，不在公开仓库**（`.wao/decisions/` 这个位置仍由 `wao decision` 读写；宿主项目可以把它放在别处，用 `--state-dir <dir>` 指定）。**架构级重大决策**也走这里，编号续接。
 
 | 位置 | 内容 |
 |------|------|
-| `.wao/decisions/NNNN-slug.md` | 单条决策（context / decision / consequences） |
-| `.wao/decisions/map.md` | 决策索引（一行只放编号和标题，有形状守卫） |
+| 维护者私有记录（不在公开仓库） | 单条决策（context / decision / consequences） |
+| 维护者私有记录（不在公开仓库） | 决策索引（一行只放编号和标题，有形状守卫） |
 
 **与契约的关系**：决策解释"为什么"，契约陈述"是什么"。契约随代码演进；只有在几个备选之间做了取舍时才写一条新决策（至多 8 KB，写背景、决定、被否方案、已知局限），不回改旧决策。一次改动做了什么、怎么验证、谁审的，写进提交说明。
 
@@ -82,15 +82,16 @@ ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不�
 
 | 位置 | 内容 |
 |------|------|
-| `docs/incidents/YYYY-MM-DD-slug.md` | 事故复盘（经过+根因+教训+修复指针） |
+| 维护者私有记录（不在公开仓库） | 事故复盘（经过+根因+教训+修复指针） |
 | `docs/changelog-*.md` | 变更日志 |
-| `docs/archive/mN-audit.md` | 里程碑审计（历史快照，已归档；见 `docs/archive/README.md`） |
-| `docs/archive/docs-ssot-audit.md` | 历史 SSOT 审计快照 |
-| `docs/archive/m7-phases.md` | M7 完成后的 phase plan 历史快照 |
+| `docs/releases.md` | 发版快照索引（`docs/changelog-*.md` 的入口） |
+| 维护者私有记录（不在公开仓库） | 里程碑审计（历史快照） |
+| 维护者私有记录（不在公开仓库） | 历史 SSOT 审计快照 |
+| 维护者私有记录（不在公开仓库） | M7 完成后的 phase plan 历史快照 |
 
-全部过程类档案的入口：`docs/archive/README.md`。
+公开的过程类档案入口：`docs/releases.md`（发版快照）；事故复盘与里程碑审计是维护者私有记录，不在公开仓库。
 
-**铁律**：事故复盘**不维护修复进度**——修复状态用一行指针指向 `tech-debt.md` 的 TD 编号。`docs/archive/` 是过程类别的归档子目录（里程碑审计、整份旧台账与旧 roadmap 等冻结快照），头部由 `archive/README.md` 统一标注"非现行契约源"。
+**铁律**：事故复盘**不维护修复进度**——修复状态用一行指针指向台账的 TD 编号（台账是维护者私有记录，不在公开仓库）。事故复盘、里程碑审计与历史快照档案都已移出公开仓库（维护者私有记录）。
 
 ### 1.5 调研 (Research) —— 当时是怎么想的
 
@@ -98,8 +99,8 @@ ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不�
 
 | 位置 | 内容 |
 |------|------|
-| `docs/research/NN-slug.md` | 调研/推演草稿 |
-| `docs/research/README.md` | 调研索引 + 阅读顺序 |
+| 维护者私有记录（不在公开仓库） | 调研/推演草稿 |
+| 维护者私有记录（不在公开仓库） | 调研索引 + 阅读顺序 |
 
 **铁律**：research 里的任何结论被采纳进契约后，research 文件加一行"✅ 已收敛至 02-architecture.md §X / PRD §Y"。research **不作为契约源**被引用。
 
@@ -125,7 +126,7 @@ Owner 定，适用于仓库里的每个文件。
    - **分层取用**。每次整份装进上下文的入口（`SKILL.md`、MCP 工具说明、注入 worker 的合同）只放选对、用对所需的最少信息；按任务查阅的手写参考页（使用手册各页等）开头先有一节只指路——这页能做什么、最常用的命令、遇到什么情况读哪一节，不复述规则（只有一两个任务、读者扫一眼节名就能找到入口的页可以不加这一节）；细节放在能单独查到的节、子节或子系统文件里，读者用到才取。
    - **单节自身正文有预算**。使用手册按 `wao manual` 能定位的节（`##`、`###`）计量：每节从标题起、到它第一个可定位子节为止（没有子节就到本节结束），按 LF 换行计不超过 6144 个 UTF-8 字节；页标题到第一个可定位节之间的页首同样计量。超了就拆：`##` 拆出 `###`，`###` 过长拆成同级节，或按 §3 拆页；拆分不改已有节名，指针照常可达。父节查询会连同子节一起返回，预算管的是单节自身，不是父节的返回总量。其他大文档同样先拆结构；它们的硬上限见 §4。
    - **压缩不得有语义损失**。前提条件、闭集、例外与拒绝时机不能丢；结构解决得了就不压措辞；确实需要更多篇幅时请 Owner 抬上限。
-   - **专门的阅读要求优先**。要求整份读完的文件（如 §0.1 `seat-certify` 无条件全文必读的三份）、生成参考层、冻结的历史档案，各按自己的约定，不借"分层取用"改成索引或节选。
+   - **专门的阅读要求优先**。要求整份读完的文件（如 §0.1 `seat-certify` 无条件全文必读的两份）、生成参考层、冻结的历史档案，各按自己的约定，不借"分层取用"改成索引或节选。
 
 配套四条：
 
@@ -140,7 +141,7 @@ Owner 定，适用于仓库里的每个文件。
 
 ## 3. 一次改动写什么，以及写新文档前的强制流程
 
-一次改动写：代码和测试；每项变了的事实，改它的家；只有在几个备选之间做了取舍才写决定；技术债开或关时台账一行（格式见 `docs/tech-debt.md` 表头）。普通开发批次的经过——改了什么、怎么验证、谁审的、run 与会审 id——写进提交说明，不写成文档；发版、事故、工作流收尾按 `docs/milestone-discipline.md` 与 `docs/incidents/` 的要求留记录。
+一次改动写：代码和测试；每项变了的事实，改它的家；只有在几个备选之间做了取舍才写决定；技术债开或关时台账一行（台账是维护者私有记录，不在公开仓库；格式见该表表头）。普通开发批次的经过——改了什么、怎么验证、谁审的、run 与会审 id——写进提交说明，不写成文档；发版、事故、工作流收尾按 `docs/milestone-discipline.md` 与事故复盘（维护者私有记录）的要求留记录。
 
 > `AGENTS.md` 的 Documentation 一节指向本文 §2–§4。任何 agent（含人类）想新建 .md 文件时，**先回答三个问题**：
 
@@ -160,14 +161,13 @@ SSOT 规则用 `test/isolation-infra/docs-consistency.test.js` 固化。新增�
 - 旧 worker 名不得出现在面向 lead/user 的入口文档。
 - 状态机完整状态列表只在 `docs/02-architecture.md` 维护。
 - transcript 事件登记表在 `src/transcriptEvents.js` 维护（冻结闭集；`src/transcript.js` 所有写出口共用的序列化守卫保证代码写出的每种事件都已登记，测试基建开严格模式）；生成清单 `docs/surface/transcript-events.md` 由 `npm run gen:surface` 产出，`docs/02-architecture.md` §3.2 与 `docs/usage/transcript.md` 只指向它，不维护表格。
-- 技术债台账 `docs/tech-debt.md` 一条一行、列数与状态固定、行长有上限；每个技术债编号只在台账、已了结清单（`docs/archive/tech-debt-closed.md`）、已偿还归档三者之一有定义行，文档与代码里引用的编号都要有定义（测试夹具与冻结的归档不在检查面）。
-- 决定索引一行只放编号和标题；新决定档有体量上限。
-- 历史审计和 phase plan 必须在 `docs/archive/`，不能回到 docs 根目录充当活文档。
-- seat-certify 入口：§0.1 的行无条件全文必读恰三个文件；多行动面取并集、正文显式依赖跟进、截断补读三项义务在场；containmentEvidence 或 sandboxEnforcement 连读 architecture §4.6/§4.1 是追加依赖指针，不是独立入口；改成索引、节选替代全文或按裁量收窄都会红。
+- 技术债台账与决定索引是维护者私有记录，不在公开仓库；它们的形状守卫随记录一起移出本仓库。
+- 历史审计和 phase plan 是维护者私有记录，不在公开仓库。
+- seat-certify 入口：§0.1 的行无条件全文必读恰当前的公共文档（认证 runbook 与角色库），在册限制台账是维护者私有记录；多行动面取并集、正文显式依赖跟进、截断补读三项义务在场；containmentEvidence 或 sandboxEnforcement 连读 architecture §4.6/§4.1 是追加依赖指针，不是独立入口；改成索引、节选替代全文或按裁量收窄都会红。
 - 认证正文迁出处：使用手册保留具名标题与指向 `docs/certification-runbook.md` 的单向链接，目标节必须真实存在；摘链接、改目标节名、删标题都会红。
 - 使用手册：`docs/usage.md` 的页表与 `docs/usage/` 下的文件一一对应，每页开头指回地图，页内相对链接都能解析到文件；每节自身正文与页首都在 §2 第 5 条的预算内；续跑拒绝原因与 `continuableOff` 的全集只在生成层，派发页不复抄；会审页的 resumeOff 原因清单与代码闭集逐项一致。
 - roadmap：里程碑表里已完成的里程碑不回退；字节上限把它限在一张表的体量。
 - 车道当前型号只写在车道表（`config/lanes.json` 的 `model.id`）：现行文档写车道绑定用车道名或 `<modelId>` 占位；描述具体型号的事实放进成对的 `<!-- model-specific -->` … `<!-- /model-specific -->` 就地标记（文档里提及标记语法须成对写出）。
 - 字节上限：架构、排障、roadmap 等几份大的活文档各有字节上限（使用手册不设总量上限，按每节预算管）；上限红了先改结构（搬走、拆节、删去不再需要的内容），抬高上限由 Owner 决定。
 
-历史审计矩阵不在本文维护；需要查当时发现和收束过程时读 `docs/archive/docs-ssot-audit.md`。当前项目状态以 `docs/roadmap.md`、`docs/tech-debt.md`、`docs/02-architecture.md` 和代码/测试为准。
+历史审计矩阵与在册技术债台账是维护者私有记录，不在公开仓库。当前项目状态以 `docs/roadmap.md`、`docs/02-architecture.md` 和代码/测试为准。

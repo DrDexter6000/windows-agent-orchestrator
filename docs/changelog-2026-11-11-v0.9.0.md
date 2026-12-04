@@ -1,7 +1,7 @@
 # Changelog 2026-11-11 — v0.9.0 发版快照（v0.8.2 → v0.9.0）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-11-11。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`，0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md` 部分取代；发版动作：`docs/milestone-discipline.md` §9。
+> 冻结日期：2026-11-11。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录），0.x 的版本号映射与快照条款由 `.wao/decisions/0109-0x-version-bump-by-upgrade-action.md`（维护者私有记录）部分取代；发版动作：`docs/milestone-discipline.md` §9。
 > 范围：tag `v0.8.2` → tag `v0.9.0`：第 87–103 批，决定 0119–0123。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。发版门槛证据在打标前写入下文。
 
 ## 主题分组（按用户可感知的能力）
@@ -52,7 +52,7 @@
 
 ## SSOT 核查（§9 第 0 步）
 
-- 机械部分（main e5f9415e 上）：`npm run map` 的"完全不可达""只经弱边可达"两栏为空；"只经中边可达"20 个与 v0.8.2 时相同（14 个按目录或文件名加载的资产、6 个经 docs-consistency 目录边可达的 `docs/archive/m0–m5-audit.md`），都不是孤儿。横切守卫组 8 个文件全过。
+- 机械部分（main e5f9415e 上）：`npm run map` 的"完全不可达""只经弱边可达"两栏为空；"只经中边可达"20 个与 v0.8.2 时相同（14 个按目录或文件名加载的资产、6 个经 docs-consistency 目录边可达的 `docs/archive/m0–m5-audit.md`（维护者私有记录）），都不是孤儿。横切守卫组 8 个文件全过。
 - 人工判断：会审 consult_20261111072257038dg3ymr，按批次分两席只读核对本周期改动过的事实（deepseek-flash：第 87–95 批与决定 0119–0121；opus：第 96–103 批与决定 0122–0123），两席都判 FIX_FIRST。
 - 修复（本版发版提交）：
   - `docs/ssot.md` 的 owner-decide 行删掉两项已无出处的待决事项（DSH 旧 harness 线去留、worker 切到 DSH 后是否跑完整 reliability）；

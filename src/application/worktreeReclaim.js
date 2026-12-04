@@ -29,11 +29,11 @@
 //                       与删分支前都按磁盘现状重新推导，证不出就跳过
 //                       （supersession_unproven_now）
 //   6 include_required  只对未并入主分支的分支求值：tip 短 SHA 被被清退仓库的
-//                       docs/、.wao/decisions/、README.md 引用 / 三处找不到转录
-//                       且未并入（已并入的分支不做引用检查——删掉后提交仍在
-//                       主分支上，引用不受影响）。只有分支、没有树的项走本类；
-//                       有树的缺转录项在第 1 类就保留。--include 点名豁免，
-//                       点名者按第 8 类处理并记"--include 点名"
+//                       docs/、.wao/decisions/、README.md 或 --ref-root 指定目录
+//                       下的 .md 引用 / 三处找不到转录且未并入（已并入的分支不做
+//                       引用检查——删掉后提交仍在主分支上，引用不受影响）。只有
+//                       分支、没有树的项走本类；有树的缺转录项在第 1 类就保留。
+//                       --include 点名豁免，点名者按第 8 类处理并记"--include 点名"
 //   7 tree_protection   头指针漂移（detached/换了分支/tip 不等）/ 嵌套保护 /
 //                       空壳非空
 //   7b running(收口)    交付请求了但收口仍 unsettled——验证/补验证未出结果（sol
@@ -1060,26 +1060,53 @@ async function allowedWorktreeRoots(repo, limit = GIT_READ_CONCURRENCY) {
   return roots;
 }
 
+/** 公开仓库引用面（docs/、.wao/decisions/、README.md）的单文件上限：超过按策略
+ * 跳过（不是失败）——这是既有行为，保持不变。 */
+const PUBLIC_SCAN_MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+/** --ref-root（私有记录）的单文件上限：超过按"引用面读不出、无法断言"处理
+ * （failed），不静默跳过——跳过就是少扫，未合并分支会失去引用保护。
+ * ref-root **不设总量上限**：逐文件读、逐文件抽短 SHA，私有记录从 1.8 MB 长到
+ * 任意大都不影响判定（第 209 批 sol 会审必改）。 */
+export const REF_ROOT_MAX_FILE_BYTES = 8 * 1024 * 1024;
+
 /**
- * 被清退仓库的 docs/、.wao/decisions/、README.md 中出现过的 7 位短 SHA 集合。
- * 只对未并入主分支的分支消费（已并入的分支删掉后提交仍从 main 可达）：任一
- * 文件读不出 → failed=true，未并入分支归 undeterminable
- *（reference_scan_failed），不静默漏检。超过 2MB 的文件按策略跳过（不是失
- * 败）。io：读缝（测试注入读失败用；生产缺省 node:fs）。
+ * 被清退仓库的 docs/、.wao/decisions/、README.md（以及 --ref-root 指定的目录里
+ * 的 .md 文件）中出现过的 7 位短 SHA 集合。
+ * 只对未并入主分支的分支消费（已并入的分支删掉后提交仍从 main 可达）：
+ *   - 公开面：目标缺席（ENOENT）是正常形态（没有 docs/ 或 README 的仓库），不算
+ *     失败；在场却读不出才算。单文件超过 2 MB 按策略跳过（不是失败）。
+ *   - ref-root：任何读不全都算失败（`failed=true`）——包括扫描途中目录/文件消失
+ *     的 ENOENT、权限等其它读错误、以及超过单文件上限。显式给的引用面扫不全，
+ *     就不能断言"未被引用"，未并入分支归 undeterminable
+ *     （reference_scan_failed），与权限错误同一路径，绝不静默少扫。
+ * 任一失败即整份按"引用面读不出"处理；计划里记下 ref-root 清单，计划 sha 因而
+ * 绑定它。io：读缝（测试注入读失败用；生产缺省 node:fs）。
  */
-function referencedShortShas(repoRoot, io = { lstatSync, readFileSync, readdirSync }) {
+function referencedShortShas(repoRoot, io = { lstatSync, readFileSync, readdirSync }, refRoots = []) {
   const shas = new Set();
   let failed = false;
-  // 目标缺席（ENOENT）是正常形态（没有 docs/ 或 README 的仓库），不算失败；
-  // 在场却读不出才算——那会让"未被引用"失去证据。
-  const scanFile = (p) => {
+  const scanFile = (p, {
+    missingIsFailure = false,
+    maxBytes = PUBLIC_SCAN_MAX_FILE_BYTES,
+    oversizeFails = false,
+  } = {}) => {
     let text = null;
     try {
       const st = io.lstatSync(p);
-      if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+      if (!st.isFile()) {
+        // Dirent 说是文件、lstat 说不是（扫描途中被换掉）：ref-root 面无法断言。
+        if (missingIsFailure) failed = true;
+        return;
+      }
+      if (st.size > maxBytes) {
+        // 超过上限：公开面按策略跳过（既有行为）；ref-root 面按无法断言处理。
+        if (oversizeFails) failed = true;
+        return;
+      }
       text = io.readFileSync(p, "utf8");
     } catch (error) {
-      if (error?.code !== "ENOENT") failed = true;
+      if (missingIsFailure || error?.code !== "ENOENT") failed = true;
       return;
     }
     for (const m of text.matchAll(/\b[0-9a-f]{7,40}\b/g)) {
@@ -1088,23 +1115,42 @@ function referencedShortShas(repoRoot, io = { lstatSync, readFileSync, readdirSy
       if (m[0].length === 7) shas.add(m[0]);
     }
   };
-  const walk = (dir) => {
+  const walk = (dir, {
+    markdownOnly = false,
+    missingIsFailure = false,
+    maxBytes = PUBLIC_SCAN_MAX_FILE_BYTES,
+    oversizeFails = false,
+  } = {}) => {
     let names;
     try {
       names = io.readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      if (error?.code !== "ENOENT") failed = true;
+      if (missingIsFailure || error?.code !== "ENOENT") failed = true;
       return;
     }
     for (const ent of names) {
       const p = join(dir, ent.name);
-      if (ent.isDirectory()) walk(p);
-      else if (ent.isFile()) scanFile(p);
+      if (ent.isDirectory()) {
+        walk(p, { markdownOnly, missingIsFailure, maxBytes, oversizeFails });
+      } else if (ent.isFile()) {
+        if (markdownOnly && !/\.md$/i.test(ent.name)) continue;
+        scanFile(p, { missingIsFailure, maxBytes, oversizeFails });
+      }
     }
   };
   walk(join(repoRoot, "docs"));
   walk(join(repoRoot, ".wao", "decisions"));
   scanFile(join(repoRoot, "README.md"));
+  // --ref-root：目录下的 .md 也算引用面（文档只提到目录不算加载，但短 SHA 就是
+  // 写在这些 .md 里的）。路径由调用方解析成绝对路径。这一面扫不全即失败。
+  for (const root of refRoots) {
+    walk(root, {
+      markdownOnly: true,
+      missingIsFailure: true,
+      maxBytes: REF_ROOT_MAX_FILE_BYTES,
+      oversizeFails: true,
+    });
+  }
   return { shas, failed };
 }
 
@@ -1125,12 +1171,15 @@ function isDirEmpty(path) {
  * @param {string} [p.outPath] 计划写出路径
  * @param {Function} [p.now] 时钟缝
  * @param {object} [p.referenceScanIo] 引用扫描读缝（测试注入读失败；缺省 node:fs）
+ * @param {string[]} [p.refRoots] 额外引用面（--ref-root，绝对路径；目录下的 .md
+ *   也纳入短 SHA 收集）。记进计划的 refRoots 字段——计划 sha 因而绑定这份清单，
+ *   apply 的 sha 校验保证两边看到的是同一组 ref-root。
  * @param {number} [p.gitConcurrency] 只读 git 核对的并发上限（测试缝；缺省
  *   GIT_READ_CONCURRENCY）。只影响并发度，不影响任何判定的顺序或结果。
  * @returns {Promise<{plan: object, planSha256: string, outPath: string}>}
  */
 export async function planWorktreeReclaim({
-  repoCwd, runDir, includeRunIds = [], outPath, now = Date.now, referenceScanIo,
+  repoCwd, runDir, includeRunIds = [], outPath, now = Date.now, referenceScanIo, refRoots = [],
   gitConcurrency = GIT_READ_CONCURRENCY,
 }) {
   const limit = Math.max(1, Math.floor(Number.isFinite(gitConcurrency) ? gitConcurrency : GIT_READ_CONCURRENCY));
@@ -1139,7 +1188,8 @@ export async function planWorktreeReclaim({
   const scopeRootOf = (real) => allowedRoots.find((r) => samePath(dirname(real), r.real)) ?? null;
   const runDirAbs = resolve(runDir);
   const included = new Set(includeRunIds);
-  const refScan = referencedShortShas(repo.mainWorktreePath, referenceScanIo);
+  const refRootList = [...new Set(refRoots.map((root) => resolve(root)))];
+  const refScan = referencedShortShas(repo.mainWorktreePath, referenceScanIo, refRootList);
 
   const transcripts = await buildTranscriptFacts(runDirAbs, { factsCache: true });
   // 第 120 批续修（审查 B3）：派生"被取代"的读器复用转录事实索引——成员候选
@@ -2080,6 +2130,8 @@ export async function planWorktreeReclaim({
     },
     runDir: runDirAbs,
     include: [...included].sort(),
+    // --ref-root 清单：进计划体，sha 绑定它（apply 只认 sha，不重给 ref-root）。
+    refRoots: refRootList.sort(),
     counts: {
       worktrees: repo.worktrees.length,
       waoBranches: branches.length,

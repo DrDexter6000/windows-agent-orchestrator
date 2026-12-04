@@ -140,7 +140,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 ### 2.3 scorecard rules 没生效（PowerShell JSON quoting）
 
 - **症状**：`--scorecard-rules '{"requireEvidence":true}'` 传了，但 `runs scorecard` 返回 "no rules"
-- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立；经过与取证见事故复盘 `docs/incidents/2026-06-26-fresh-agent-e2e-frictionlog.md` N2
+- **根因**：shell quoting 问题（不是 WAO bug）：PowerShell/npm 转发不一定完好（随 shell 及其版本而变），"双引号 + 转义"同样不成立；经过与取证见事故复盘 2026-06-26 fresh-agent E2E（维护者私有记录）N2
 - **修复（PowerShell）**：从文件读，绕开 shell quoting；`--scorecard-rules-file` 与 `--scorecard-rules` 互斥（`src/commands/run.js`）：
   ```powershell
   --scorecard-rules-file rules.json
@@ -287,7 +287,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 ### 6.9 zcode 运行什么时候会被控制面自动收口（生命体征口径，决定 0067）
 
 - **口径**：控制面只在运行**完全没有生命体征**时自动收口；有生命体征就继续等，去留由 Lead 决定，WAO 只提供事实与建议。例外：上游宣布本轮主轮请求不再重试（如 GLM 额度用尽，429/1310）时几秒内以 failed 收口，额度类诊断为 `provider_capacity`，不等停滞门（架构 §2.5）。三道收口门、生命体征判据与错误文案合同见架构 §2.5「zcode 自动收口口径」；读数与阈值来由见决定 0067，上游重试退避窗（`provider_retry`）见决定 0069。
-- **证词会看错**：无关插件进程耗 CPU、反复崩溃重启的 helper、别人在同一个未隔离的工作目录里写文件，都能让其实没在推进的运行一直"活着"；`.gitignore` 排除的写入、宿主内部工作、低 CPU 的等待则读不出活动（完整清单见决定 0067「诚实边界」）。所以去留要 Lead 自己看。
+- **证词会看错**：无关插件进程耗 CPU、反复崩溃重启的 helper、别人在同一个未隔离的工作目录里写文件，都能让其实没在推进的运行一直"活着"；`.gitignore` 排除的写入、宿主内部工作、低 CPU 的等待则读不出活动（另：空闲基线高于阈值也读成活着；宿主内部工作、断链后代、短命进程、非 git 目录也读不出活动）。所以去留要 Lead 自己看。
 - **Lead 怎么判断去留**：转录长时间没有新的动作或正文时，三个面都会直接给提示（阈值、各面字段、提示写什么与怎么读，见[监督](usage/supervise.md#lead-quiet-supervision)）。
 - **中止**（先看最新状态并写明理由，见 usage）：`stop` / MCP `run_stop` 的停止路由按会话事实决定（见架构 §4.1）。会话记录既无 pid 也无 `serveUrl` 的运行停不下：核实其进程后手动结束进程树，runner 在时转录以 `transport closed` 落 failed。
 - **诚实边界**：流分片是上游内部遥测：只在 zcode CLI 0.16.9 实测过续命，3.18.x 只确认通知形状未变、未复测；进程活跃度阈值来自一次真机探针，不是长期统计。读数与来由见决定 0067。

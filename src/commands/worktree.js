@@ -3,18 +3,22 @@
 // worktree command family：
 //   worktree list [--cwd DIR]
 //   worktree remove <path>
-//   worktree reclaim [--cwd DIR] [--include <runId>]... --out <plan.json> [--run-dir DIR]
+//   worktree reclaim [--cwd DIR] [--include <runId>]... [--ref-root <dir>]... --out <plan.json> [--run-dir DIR]
 //   worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]
 //
 // reclaim 的数据逻辑在 ../application/worktreeReclaim.js（计划=只读普查分类；
 // apply=只执行 sha256 绑定的已批准计划）。本文件只做 CLI 适配。
 //
+// --ref-root（可重复）：额外的引用面目录，目录下的 .md 文件也纳入 7 位短 SHA
+// 收集（计划记下这份清单，计划 sha 绑定它；apply 不重给）。
+//
 // 依赖：
 //   - 外部模块：../isolation.js（listWorktrees/removeWorktree）
 //   - 应用服务：../application/worktreeReclaim.js（planWorktreeReclaim/applyWorktreeReclaim）
 //   - 共享工具：./shared.js（parseOptions，纯函数）
-//   - node built-in：path（join/resolve）
+//   - node built-in：fs（existsSync/statSync）、path（join/resolve）
 
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { linkedWorktreeEntry, listWorktrees, pathPresent, removeWorktree } from "../isolation.js";
@@ -44,9 +48,53 @@ function collectRepeat(rest, flag) {
   return values;
 }
 
+/** --ref-root 可重复给出：手收并校验（`--ref-root <dir>` 与 `--ref-root=<dir>`
+ * 两种写法都收）。缺值（落在行尾，或后面紧跟另一个 -- 旗标）、空串、只有空白
+ * 一律当场拒绝——丢掉旗标等于少扫一个引用面，空值 resolve 出来是当前目录，
+ * 两者都会让"未被引用"的证据失效（第 209 批 sol 会审必改）。 */
+function collectRefRoots(rest) {
+  const values = [];
+  const eq = "--ref-root=";
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i];
+    if (token === "--ref-root") {
+      const next = rest[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error(
+          "worktree reclaim --ref-root 缺值：需要一个目录（--ref-root <dir>）；不能落在行尾，也不能紧跟另一个 -- 旗标"
+          + "——丢掉这个旗标等于少扫一个引用面",
+        );
+      }
+      values.push(next);
+      i += 1;
+    } else if (token.startsWith(eq)) {
+      values.push(token.slice(eq.length));
+    }
+  }
+  return values.map((raw) => {
+    const value = raw.trim();
+    if (value.length === 0) {
+      throw new Error(
+        "worktree reclaim --ref-root 的值为空：需要一个目录（--ref-root <dir>）；空白不算目录",
+      );
+    }
+    return resolve(value);
+  });
+}
+
 async function worktreeReclaimCommand(rest, config) {
   const options = parseOptions(rest);
   const repoCwd = resolve(options.cwd ?? config.cwd ?? process.cwd());
+  // --ref-root（可重复）：额外的引用面目录（如维护者私有记录目录）。缺值/空值
+  // 由 collectRefRoots 当场拒绝；显式给的名字必须存在——拼错了静默当没事，
+  // 等于"未被引用"少了证据；所以这里 fail-fast，不把不存在的目录交给扫描器
+  // 当 ENOENT 吞掉。
+  const refRoots = collectRefRoots(rest);
+  for (const root of refRoots) {
+    if (!existsSync(root) || !statSync(root).isDirectory()) {
+      throw new Error(`worktree reclaim --ref-root 不是存在的目录：${root}`);
+    }
+  }
   // 运行目录：缺省（与相对的 config.runDir）锚在 WAO 安装根（照 cli.js 全局
   // bin 对 config.runDir 的处理），不锚在进程当前目录——--cwd 指向的是被清退
   // 仓库，从别的检出里跑命令时，cwd 下的 runs/ 不是转录库。显式 --run-dir 是
@@ -55,6 +103,11 @@ async function worktreeReclaimCommand(rest, config) {
     ? resolve(options.runDir)
     : resolveConfigPath(config.runDir ?? "runs", readInstallRoot());
   if (options.apply) {
+    if (refRoots.length > 0) {
+      // 计划里已记下生成时的 ref-root 清单并被 sha 绑定；apply 重给一份会让人误以为
+      // 它影响判定（实际只认计划）。静默忽略一个显式旗标是这组命令禁止的形状。
+      throw new Error("worktree reclaim --apply 不接受 --ref-root：ref-root 清单已记进计划并被计划 sha 绑定；重出计划时再给");
+    }
     if (!options.expectSha256) {
       // b78：报错里写出命令形状——Lead 不该靠猜拼参数（值见生成计划时打印的整行命令）。
       throw new Error(
@@ -134,6 +187,7 @@ async function worktreeReclaimCommand(rest, config) {
     repoCwd,
     runDir,
     includeRunIds: collectRepeat(rest, "--include"),
+    refRoots,
     outPath: resolve(options.out),
   });
   if (warning) console.error(renderErrorText(`[worktree reclaim] 提示：${warning}`));
@@ -149,6 +203,9 @@ async function worktreeReclaimCommand(rest, config) {
     console.log(`  照抄执行：wao worktree reclaim --apply "${planPath}" --expect-sha256 ${planSha256} --run-dir "${runDir}"`);
   }
   console.log(`  普查：worktrees ${plan.counts.worktrees}，wao/* 分支 ${plan.counts.waoBranches}；保留 ${kept}，回收 ${byCategory.reclaim ?? 0}`);
+  if ((plan.refRoots ?? []).length > 0) {
+    console.log(`  额外引用面（--ref-root，已记进计划并被 sha 绑定）：${plan.refRoots.join("、")}`);
+  }
   const summary = Object.entries(byCategory).filter(([, v]) => v > 0).map(([c, v]) => `${c}=${v}`).join(" ");
   console.log(`  分类计数（按 runId，含无独立条目的共享成员）：${summary}`);
   // 会审谱系克隆（TD-371）在 run-dir 自己的 .consult-lineage/clones/ 下、不在任何源仓里，计划

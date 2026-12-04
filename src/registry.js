@@ -63,7 +63,7 @@ export function unknownBackendGuidance(backend) {
     `unknown backend: ${escapeControlChars(backend)} (supported: ${KNOWN_BACKENDS.join("/")}). ` +
     `To use a different model, configure the model/reasoning fields on an existing backend; ` +
     `to add a new backend (a different CLI/runtime), that is an Owner decision — ` +
-    `see ADR-0028 (previously evaluated candidates, e.g. zcode) in .wao/decisions/.`
+    `see ADR-0028 (previously evaluated candidates, e.g. zcode).`
   );
 }
 

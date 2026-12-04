@@ -27,7 +27,7 @@
 **DeepSeek quota 黑洞事故修复**（commit 03374cf）
 - 问题：RunManager 终态路径（completed/failed/timed_out）不调用 serve session abort，DeepSeek 无限模型在后台烧光当日 quota
 - 修复：`_runCleanup()` 兜底调 `handle.abort()`（幂等 `_sessionKilled` flag），所有终态路径都发送 abort；后台 session/token 静默验证后续归入 TD-37
-- 复盘：`docs/incidents/2026-06-17-deepseek-quota-drain.md`
+- 复盘：`docs/incidents/2026-06-17-deepseek-quota-drain.md`（维护者私有记录）
 
 **Provider 错误 fast-fail**（commit 5a505f8）
 - 问题：opencode serve 把 provider 401/欠费/限流包成 `info.error` message（parts 为空），旧逻辑看不到 → 卡 submitted 烧超时
@@ -90,7 +90,7 @@
 
 **troubleshooting.md**（commit aa70226）— 按需读取诊断手册，覆盖 provider 故障/CLI&shell/cwd/runs 运维/证据完整性/完成判定，每条 symptom→root-cause→fix + 验证命令，§7 留扩展模板
 
-**tech-debt.md** — TD-1~TD-35 统一登记表（17 已偿还 + 17 开放 + 1 设计约束）
+**tech-debt.md**（维护者私有记录）— TD-1~TD-35 统一登记表（17 已偿还 + 17 开放 + 1 设计约束）
 
 **SSOT 文档对齐**（commit 0e49466 + 5188c40）— README 薄入口、spec 进度标注清理、进度/技术债/transcript 单一权威 + 指针
 

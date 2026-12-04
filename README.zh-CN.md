@@ -91,7 +91,7 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 认证默认是关于 worker 已记录可靠性的 advisory 证据，不是派发许可门；Owner 可在 MCP 边界打开门禁，只派已认证车道。两层验证、delta 认证
 规程与上游原语复核 SOP 见 [`docs/certification-runbook.md`](docs/certification-runbook.md)；
 每席实时状态：`npm run cli -- registry list`。里程碑：[`docs/roadmap.md`](docs/roadmap.md)；
-在册技术债：[`docs/tech-debt.md`](docs/tech-debt.md)。
+在册技术债：`docs/tech-debt.md`（维护者私有记录，不在公开仓库）。
 
 ## 快速开始
 
@@ -115,14 +115,14 @@ WAO 暴露 **17 个 MCP 工具**，覆盖受监督的 Lead 闭环（决定 0129�
 | **查工具参数或 CLI 旗标** | [`docs/surface/`](docs/surface/)——生成参考（再生成：`npm run gen:surface`）；仓库索引：[`llms.txt`](llms.txt) |
 | **对比 backend 能力 / 理解认证** | [`docs/surface/certification.md`](docs/surface/certification.md)（生成）+ [`docs/certification-runbook.md`](docs/certification-runbook.md) |
 | **查每席实时派发认证** | `npm run cli -- registry list`（数据：`runs/reliability-summary.json`，gitignored，由 `npm run reliability` 生成） |
-| **看每个版本发了什么** | `docs/changelog-*.md` 快照，清单见 [docs/archive/README.md](docs/archive/README.md) |
+| **看每个版本发了什么** | `docs/changelog-*.md` 快照，清单见 [docs/releases.md](docs/releases.md) |
 | **跑真实 smoke 测试**（claude/codex） | [`docs/smoke-guide.md`](docs/smoke-guide.md) |
 | **判断何时跑全量、何时跑定向测试** | [`docs/testing.md`](docs/testing.md) |
 | **理解架构**（分层、接口、状态机） | [`docs/02-architecture.md`](docs/02-architecture.md) |
 | **看需求 / 非目标 / 验收** | [`docs/01-prd.md`](docs/01-prd.md) |
 | **跟里程碑 / 进度** | [`docs/roadmap.md`](docs/roadmap.md) |
-| **看在册技术债** | [`docs/tech-debt.md`](docs/tech-debt.md) |
-| **读调研 / 设计决策** | [`docs/research/`](docs/research/) |
+| **看在册技术债** | `docs/tech-debt.md`——维护者私有记录，不在公开仓库 |
+| **读调研 / 设计决策** | `docs/research/`、`.wao/decisions/`——维护者私有记录，不在公开仓库 |
 
 仓库贡献规范（原则、代码风格、约束）在 [`AGENTS.md`](AGENTS.md)。
 

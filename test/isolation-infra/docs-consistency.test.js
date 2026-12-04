@@ -13,7 +13,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // TD-120 (2026-08-15): relationship guards derive counts from the code SSOT
@@ -50,27 +49,6 @@ function read(rel) {
 /** 整本使用手册：地图加 docs/usage/ 下的全部页。 */
 function readManual() {
   return readUsageDocs(ROOT);
-}
-
-/** markdown 文件里的相对链接目标（围栏外；跳过 http/mailto/#），解析成仓库内的绝对路径。
- * 围栏判定与 manual.js 共用同一对函数（带信息串的 ```js 只开栏，不误当收栏）。 */
-function relativeLinkTargets(rel) {
-  const out = [];
-  let fence = null;
-  for (const line of read(rel).split("\n")) {
-    const marker = fenceMarkerOf(line);
-    if (marker) {
-      if (fence === null) fence = marker.chars;
-      else if (isPureFenceCloser(marker, fence)) fence = null;
-      continue;
-    }
-    if (fence !== null) continue;
-    for (const [, target] of line.matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-      if (/^(https?:|mailto:|#)/.test(target)) continue;
-      out.push({ target, abs: join(ROOT, dirname(rel), target.split("#")[0]) });
-    }
-  }
-  return out;
 }
 
 /** `wao manual <页> "<节>"` 指针解析（与命令、地图页表生成器同一解析器）：
@@ -124,34 +102,7 @@ const EXPECTED_M12_AUTHORITY_PATHS = Object.freeze([
   "docs/02-architecture.md",
   "README.md",
   "SKILL.md",
-  ".wao/decisions/0018-wao-mechanical-containment-no-auto-supervision.md",
 ]);
-
-test("mN-audit 已归档到 docs/archive/，不得再以旧路径 docs/m6-audit.md 出现", () => {
-  // A2（归档）：m0~m6-audit 是里程碑历史快照，归入 docs/archive/ 过程类别。
-  // 旧路径不得再有同名文件（避免双份并存漂移）。
-  assert.ok(!existsSync(join(ROOT, "docs", "m6-audit.md")),
-    "docs/m6-audit.md 仍存在于旧路径（应已归档到 docs/archive/）");
-  assert.ok(existsSync(join(ROOT, "docs", "archive", "m6-audit.md")),
-    "docs/archive/m6-audit.md 不存在（归档未完成）");
-});
-
-test("docs/archive/ 必须有 README（过程类别的地图文件）且指向契约的链接可解析", () => {
-  // SSOT §1.4：archive 是过程类别子目录，按"文件夹+地图文件"规范必须有 README。
-  // 只核指针：README 在场，它指向当前契约（02-architecture / tech-debt）的链接
-  // 都能解析到真实存在的文件。
-  const rel = "docs/archive/README.md";
-  assert.ok(existsSync(join(ROOT, rel)), `${rel} 不存在（过程类别子目录缺地图文件）`);
-  const links = relativeLinkTargets(rel);
-  assert.ok(links.length > 0, `${rel} 没有任何相对链接`);
-  for (const { target, abs } of links) {
-    assert.ok(existsSync(abs), `${rel} 的链接 ${target} 指向不存在的文件`);
-  }
-  const resolved = new Set(links.map((link) => link.abs));
-  for (const contract of ["docs/02-architecture.md", "docs/tech-debt.md"]) {
-    assert.ok(resolved.has(join(ROOT, contract)), `${rel} 未以可解析链接指向当前契约源 ${contract}`);
-  }
-});
 
 test("面向 agent 的文档命令调用形式必须统一为 `npm run cli --`，不得出现裸 `node .../src/cli.js <真命令>`", async () => {
   // 命令形式的权威源是 package.json 的 cli script（`npm run cli` 入口）；真命令闭集
@@ -287,7 +238,7 @@ test("tier-1 清单单源：ssot 表在场，AGENTS 只指针，M12 authority �
   for (const rel of tier1Paths("worker-repo-change"))
     assert.ok(existsSync(join(ROOT, rel)), `worker-repo-change tier-1 路径不存在：${rel}`);
   assert.deepEqual(M12_AUTHORITY_PATHS, EXPECTED_M12_AUTHORITY_PATHS,
-    "m12-containment tier-1 行必须精确保留四份 live authority + ADR-0018；删、增、换序都应红");
+    "m12-containment tier-1 行必须精确保留四份 live authority；删、增、换序都应红");
 });
 
 // architecture §0 的「改动→阅读索引」是 repo-change 按改动读的路由表：索引点名
@@ -487,46 +438,6 @@ test("PRD 顶部状态权威指向 roadmap（指针可解析）", () => {
   assert.ok(pointer, "PRD 顶部未指向 docs/roadmap.md 作为当前进度权威源");
   assert.ok(existsSync(join(ROOT, pointer[1])), `PRD 顶部指针 ${pointer[1]} 指向不存在的文件`);
 });
-
-test("历史 dispatch NO-GO 记录：文首指针可解析到现行文档", () => {
-  // 只核指针：文首点名的文档路径都存在（改名/搬走后指针悬空即红），
-  // 不再钉"已取代"之类的措辞。
-  const head = read("docs/research/09-dispatch-readiness-review.md").slice(0, 1200);
-  const pointers = [...new Set([...head.matchAll(/`(docs\/[^`]+\.md)`/g)].map((m) => m[1]))];
-  assert.ok(pointers.length > 0, "09-dispatch-readiness-review 文首缺指向当前认证/状态权威的文档指针");
-  for (const rel of pointers) {
-    assert.ok(existsSync(join(ROOT, rel)), `文首指针 ${rel} 指向不存在的文件`);
-  }
-});
-
-test("历史 SSOT 审计和 M7 phase 文档必须归档，不得继续作为 docs 根目录活文档", () => {
-  assert.ok(!existsSync(join(ROOT, "docs", "docs-ssot-audit.md")),
-    "docs/docs-ssot-audit.md 仍在 docs 根目录；过程审计应归档到 docs/archive/");
-  assert.ok(existsSync(join(ROOT, "docs", "archive", "docs-ssot-audit.md")),
-    "docs/archive/docs-ssot-audit.md 不存在");
-
-  assert.ok(!existsSync(join(ROOT, "docs", "m7-phases.md")),
-    "docs/m7-phases.md 仍在 docs 根目录；M7 已完成，应归档为历史 phase 计划");
-  assert.ok(existsSync(join(ROOT, "docs", "archive", "m7-phases.md")),
-    "docs/archive/m7-phases.md 不存在");
-
-  // 门户的列名靠路径解析核对：表里列出的档案名都必须在 docs/archive/ 下找得到。
-  // `m0~m7-audit.md` 是范围行（m0-audit … m7-audit 逐个存在），不按单文件解析。
-  const archiveReadme = read("docs/archive/README.md");
-  const listed = archiveReadme.split(/\r?\n/)
-    .filter((line) => /^\|\s*`[^`]+`\s*\|/.test(line))
-    .map((line) => splitRowCells(line)[0].replace(/`/g, "").trim());
-  for (const name of ["docs-ssot-audit.md", "m7-phases.md"]) {
-    assert.ok(listed.includes(name), `docs/archive/README.md 未列出 ${name}`);
-  }
-  for (const name of listed) {
-    if (name.includes("~")) continue;
-    assert.ok(existsSync(join(ROOT, "docs", "archive", name)),
-      `docs/archive/README.md 列出的 ${name} 在 docs/archive/ 下不存在（列名悬空）`);
-  }
-});
-
-
 
 test("config/lanes.json 车道的 backend/model/effort 完整且落在 runtime 闭集（四轴唯一出处）", async () => {
   // 第 160 批：模板退役——四轴事实唯一出处是车道表。每条车道经合成器的
@@ -1656,8 +1567,9 @@ test("M11-4-DOC-03: architecture.md 指向的 runCollectProjection.js 路径存�
 // echo or summarize the role. The absolute "绝不保存角色正文/zero-leak" wording
 // is untruthful and must be gone from architecture/usage/tech-debt.
 test("M11-5-C-DOC-1: docs do not claim role body absolutely never in transcript", () => {
-  // 负向检查：使用手册按整本读。
-  for (const [rel, text] of [["docs/02-architecture.md", read("docs/02-architecture.md")], ["docs/usage.md", readManual()], ["docs/tech-debt.md", read("docs/tech-debt.md")]]) {
+  // 负向检查：使用手册按整本读。第 209 批：在册限制的台账已移出公开仓库，
+  // 这项检查只留公开文档两条腿。
+  for (const [rel, text] of [["docs/02-architecture.md", read("docs/02-architecture.md")], ["docs/usage.md", readManual()]]) {
     assert.ok(!/绝不保存角色正文|角色正文零泄漏|never persists role (body|content)/i.test(text),
       `${rel}: must not claim role body absolutely never in transcript (worker output may echo role)`);
   }
@@ -1696,7 +1608,6 @@ test("M11-11D-DOC-04: token forecast is retired from current product surfaces", 
 // ============================================================
 
 const M12_AUTHORITY_PATHS = tier1Paths("m12-containment");
-const M12_ADR = M12_AUTHORITY_PATHS.find((rel) => rel.startsWith(".wao/decisions/0018-"));
 const M12_CN = "WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。";
 const M12_EN = "WAO monitors, never supervises; packages, never accepts; presents, never decides.";
 
@@ -1716,7 +1627,7 @@ const m12Core = (t) => t.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
 const M12_CORE_CN = m12Core(M12_CN);
 const M12_CORE_EN = m12Core(M12_EN);
 test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字出现，其余活文档只写指针", () => {
-  assert.equal(M12_AUTHORITY_PATHS.length, 5, "m12-containment 行应含四份 live authority docs + ADR-0018");
+  assert.equal(M12_AUTHORITY_PATHS.length, 4, "m12-containment 行应含四份 live authority docs");
   const prd = read(M12_HOME);
   const sec0 = prd.slice(prd.indexOf("\n## 0. "), prd.indexOf("\n## 1. "));
   assert.ok(sec0.includes(M12_CN) && sec0.includes(M12_EN), `${M12_HOME} §0 须逐字携带中英权威边界句`);
@@ -1726,12 +1637,13 @@ test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字�
     const at = line.indexOf(label);
     assert.ok(at !== -1 && !/^(\.\d|\d)/.test(line.slice(at + label.length)), `${rel} 投影须在整句同一行注明出处 ${label}（节号精确为 §0）`);
   }
-  const ADR = read(M12_ADR);
-  assert.ok(ADR.includes(M12_CN) && ADR.includes(M12_EN), `${M12_ADR}（冻结）缺整句`);
   const frozen = /^(\.wao\/decisions|docs\/archive|docs\/research|docs\/incidents)\/|^docs\/changelog-/;
   // -z：中文路径不被 core.quotePath 加引号转义（默认 Git 设置下照样能读）。
+  // existsSync：工作树里已删、尚未提交删除的跟踪文件不扫（第 209 批删除的
+  // docs/tech-debt.md 等在 git ls-files 里还在）。
   const live = execFileSync("git", ["ls-files", "-z", "*.md"], { cwd: ROOT, encoding: "utf8" })
-    .split("\0").filter((rel) => rel && !frozen.test(rel) && rel !== M12_HOME && !(rel in M12_PROJECTIONS));
+    .split("\0").filter((rel) => rel && existsSync(join(ROOT, rel)) && !frozen.test(rel)
+      && rel !== M12_HOME && !(rel in M12_PROJECTIONS));
   for (const rel of live) {
     const core = m12Core(read(rel));
     assert.ok(!core.includes(M12_CORE_CN) && !core.includes(M12_CORE_EN), `${rel} 不得复抄权威边界句（含改标点、换行），只写指向 ${M12_HOME} §0 的指针`);
@@ -1751,7 +1663,7 @@ test("M12-0-01: 权威边界句只在家（PRD §0）与 SKILL 投影里逐字�
 // between process-liveness observation/containment (WAO-owned) and supervision
 // (Lead-owned). "不自动监督" (the exact sentence) is allowed; the alternatives
 // "自动监督过程" / "不做语义监督" must be gone.
-test("M12-0-02: authority docs + ADR 禁止旧监督替代表述（自动监督过程 / 不做语义监督）", () => {
+test("M12-0-02: authority docs 禁止旧监督替代表述（自动监督过程 / 不做语义监督）", () => {
   for (const rel of M12_AUTHORITY_PATHS) {
     const text = read(rel);
     assert.ok(!/自动监督过程/.test(text), `${rel} 不得使用替代表述"自动监督过程"`);
@@ -1774,22 +1686,6 @@ test("M12-4A docs: backend_failed candidate kind 与 RECOVERY_CANDIDATE_KINDS �
 // 决定 0129：run_delivery_review_bundle 已删——本守卫钉的组合工具文档正文随
 // 工具退役（守卫一起退役，SSOT §4）；等价审查边界（不选择 fileIndex、Lead
 // decides、原子工具语义）由 run_delivery_review 自身的文档与测试承载。
-
-// M12-0-07: ADR-0018 sits at the exact filename the m12-containment tier-1 row
-// names, and the decisions map lists it (one 编号 | 标题 row). The ADR body
-// (accepted/date/docs-only/supersedes 0010/retains 0017) is the decision's own
-// content — the test only pins the pointer and the index row.
-test("M12-0-07: ADR-0018 精确路径 + map 索引行（正文条款措辞不钉）", () => {
-  // 只核指针：ADR-0018 在 tier-1 表点名的精确路径上，决定索引里有它的一行
-  // （编号 | 标题 两列）。正文条款（supersedes 0010 / retains 0017 / docs-only）
-  // 是决定档自己的事，不由文档测试复述。
-  assert.ok(existsSync(join(ROOT, M12_ADR)),
-    `ADR-0018 必须存在于精确路径 ${M12_ADR.replaceAll("\\", "/")}`);
-  const mapRow = read(".wao/decisions/map.md").split(/\r?\n/).find((line) => line.startsWith("0018 |"));
-  assert.ok(mapRow, "decisions map 必须列出 0018 索引行");
-  assert.equal(mapRow.split(" | ").length, 2,
-    `decisions map 的 0018 行必须是 编号 | 标题 两列：${mapRow}`);
-});
 
 test("M12-6 docs: 派发页记录 verifier setup 字段并指向架构环境合同节", () => {
   // 只核派发页与指针：exact verifier 的环境准备字段名取代码（server.js 的
@@ -2517,33 +2413,15 @@ test("ADR 0023 关系型守卫: 使用手册 consult 页 panel 节 skip 码与 w
   }
 });
 
-test("ADR 0023: 决策 0023 在场 + 四码/两阶段/supersedes 与代码 SSOT 对账", async () => {
+test("ADR 0023: 使用手册 consult 页 panel 节与代码 SSOT 对账（四码/两阶段）", async () => {
   const { PANEL_SKIP_REASONS, PANEL_STAGES } = await import("../../src/waoStage.js");
-  // map.md 索引行是决策档的投影：编号与标题从决策档文件名派生（指针核对）。
-  const decisionFiles = readdirSync(join(ROOT, ".wao/decisions")).filter((name) => /^0023-.*\.md$/.test(name));
-  assert.equal(decisionFiles.length, 1, `决策 0023 档应恰有一个（实际 ${JSON.stringify(decisionFiles)}）`);
-  const decisionFile = decisionFiles[0];
-  const decisionId = decisionFile.slice(0, 4);
-  const decisionTitle = decisionFile.slice(5, -3);
-  assert.ok(read(".wao/decisions/map.md").includes(`${decisionId} | ${decisionTitle}`),
-    `decisions/map.md 缺 ${decisionId} 索引行（须与决策档文件名一致）`);
-  const decision = read(`.wao/decisions/${decisionFile}`);
-  // 头部显式 supersede 0019（导航事实；被取代条款的原文句钉已退役）。
-  assert.ok(/supersedes 0019/.test(decision), "0023 必须显式声明 supersedes 0019");
-  // 关系型（TD-120）：四码从 waoStage SSOT import 对账，不硬编码。
+  const consult = read("docs/usage/consult.md");
   for (const code of PANEL_SKIP_REASONS) {
-    assert.ok(decision.includes(code), `0023 缺 skip 闭集成员 ${code}（与 SSOT 对账）`);
+    assert.ok(consult.includes(code), `docs/usage/consult.md 缺 skip 闭集成员 ${code}（与 SSOT 对账）`);
   }
   for (const n of PANEL_STAGES) {
-    assert.ok(decision.includes(`stage ${n}`), `0023 必须点名 stage ${n}（两节点限定）`);
+    assert.ok(consult.includes(`stage ${n}`), `docs/usage/consult.md 必须点名 stage ${n}（两节点限定）`);
   }
-  // R9-C C-4：双向对账——0023 声明 supersedes 0019 ⟺ 0019 头部声明 superseded-by
-  // 0023（反向指针是导航事实；历史决策正文不改写，status: accepted 保留）。
-  const d0019 = read(".wao/decisions/0019-advisory-panel-review-convention.md");
-  assert.ok(new RegExp(`^superseded-by: ${decisionId}`, "m").test(d0019),
-    "0019 头部必须有 superseded-by: 0023 反向指针（与 0023 的 supersedes 声明双向对账）");
-  assert.ok(/^status: accepted$/m.test(d0019),
-    "0019 的 status: accepted 保留（supersede 指针不改写历史决策状态）");
 });
 
 // ---------------------------------------------------------------------------
@@ -2654,43 +2532,9 @@ test("R10-A: RUN_USAGE_TEXT 用法页携带 --model（CLI 面；生成层字节�
   // docsSurface-1 字节钉重复，已删（TD-168 清扫）。
 });
 
-// ── R11-2（决策 0024）：onboarding 矩阵双源展示契约——决策链 + 文档锚 ─────────
-// 0024 部分取代 0022(6)（模板行生 → 输入行生 + 来源标记）；0022 头部反向指针
-// （superseded-by，0019:4 先例——导航事实：历史正文不改写、status 保留）。
-// 关系型锚（TD-120）：帽值从代码 SSOT（onboarding.js MAX_CANDIDATES）import
-// 对账，不硬编码漂移数字；契约成员（尾标/drift/尾句扩词）是展示层既有字面量。
-
-test("R11-2 0024: 决策 0024 在场（status accepted）+ map.md 索引行（条款字面已退役）", () => {
-  const mapRow = read(".wao/decisions/map.md").split(/\r?\n/).find((line) => line.startsWith("0024 |"));
-  assert.ok(mapRow, "decisions/map.md 缺 0024 索引行");
-  assert.equal(mapRow.split(" | ").length, 2, `decisions/map.md 的 0024 行必须是 编号 | 标题 两列：${mapRow}`);
-  const decision = read(".wao/decisions/0024-onboarding-矩阵双源展示契约.md");
-  assert.ok(/^status: accepted$/m.test(decision), "0024 状态必须是 accepted");
-});
-
-test("R11-2 0024: 0022 头部 superseded-by 反向指针（正文原文钉已退役）", () => {
-  const d0022 = read(".wao/decisions/0022-onboarding-角色矩阵展示契约-owner-两轮反馈定稿.md");
-  assert.ok(/^superseded-by: 0024（条款 6）$/m.test(d0022),
-    "0022 头部必须有 superseded-by: 0024（条款 6）反向指针");
-  // 反向指针必须能找到目标档：头部点名的编号要在 .wao/decisions/ 下有文件。
-  const target = d0022.match(/^superseded-by:\s*(\d{4})/m)?.[1];
-  assert.ok(target, "0022 的 superseded-by 未带决定编号");
-  const files = readdirSync(join(ROOT, ".wao", "decisions"));
-  assert.ok(files.some((name) => name.startsWith(`${target}-`) && name.endsWith(".md")),
-    `0022 的 superseded-by 指向不存在的决定档（编号 ${target}）`);
-});
-
-test("R11-2 0024: 矩阵帽与代码 SSOT 对账（TD-120 关系型，不硬编码漂移数字）", async () => {
-  const { MAX_CANDIDATES: cap } = await import("../../src/application/onboarding.js");
-  const decision = read(".wao/decisions/0024-onboarding-矩阵双源展示契约.md");
-  assert.ok(decision.includes(`MAX_CANDIDATES（${cap}）`),
-    `0024 的帽值必须与代码 SSOT MAX_CANDIDATES（${cap}）对账`);
-  for (const field of ["configuredCount", "templateCandidateCount", "templateOmitted", "privateOmitted"]) {
-    assert.ok(decision.includes(field), `0024 缺有界事实字段 ${field}`);
-  }
-});
-
-
+// ── R11-2（决策 0024）：onboarding 矩阵双源展示契约的公开文档锚 ───────────────
+// 决定档已移出公开仓库（第 209 批），决策链本身不再由文档测试核对；展示层
+// 契约（尾标/drift/尾句扩词）仍由 onboarding 系列守卫按代码 SSOT 检查。
 
 // =====================================================================
 // R11-1（Owner 2026-08-17）：per-dispatch reasoning effort 覆盖（--reasoning /
@@ -2771,8 +2615,9 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
   codes.push(inheritedEcho);
   const home = "docs/usage/dispatch.md";
   const skip = /^(\.wao\/decisions|docs\/archive|docs\/research|docs\/incidents|docs\/surface)\/|^docs\/changelog-/;
+  // existsSync：已删未提交的跟踪文件（第 209 批移出的记录）不扫。
   const live = execFileSync("git", ["ls-files", "-z", "*.md"], { cwd: ROOT, encoding: "utf8" })
-    .split("\0").filter((rel) => rel && !skip.test(rel) && rel !== home);
+    .split("\0").filter((rel) => rel && existsSync(join(ROOT, rel)) && !skip.test(rel) && rel !== home);
   const homeText = read(home);
   for (const code of codes) {
     assert.ok(mentionsCode(homeText, code), `${home} 须携带 ${code}`);
@@ -2784,190 +2629,16 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
     }
   }
 });
-// ---------------------------------------------------------------------------
-// 技术债台账与决定索引的形状。这两张表历史上都被写成流水（文字规范无人守），
-// 所以守形状：一条一行、列数固定、行长有上限。内容不在这里钉。
-// ---------------------------------------------------------------------------
-
-const LEDGER_DOC = "docs/tech-debt.md";
-const LEDGER_CLOSED_DOC = "docs/archive/tech-debt-closed.md";
-const LEDGER_REPAID_DOC = "docs/archive/tech-debt-repaid.md";
-const LEDGER_FROZEN_DOC = "docs/archive/tech-debt-2026-10-13.md";
-const LEDGER_STATES = ["开放", "等待裁定", "设计性约束"];
-const LEDGER_ROW_MAX_BYTES = 700;
-const LEDGER_CLOSED_ROW_MAX_BYTES = 500;
-const DECISION_MAX_BYTES_FROM = 76;
-const DECISION_MAX_BYTES = 8192;
-const DECISION_MAP_ROW_MAX_BYTES = 240;
-const LEDGER_PREAMBLE_MAX_BYTES = 1600;
-
-/**
- * 台账类文件只有一段说明和一张表：表头之前的说明有体量上限，表头之后只能是分隔行
- * 与 TD 行（不换行续写，表后不追加正文）。
- */
-function assertSingleTableFile(rel, rowCount, preambleMaxBytes) {
-  const lines = read(rel).split(/\r?\n/);
-  const header = lines.findIndex((line) => /^\|\s*编号\s*\|/.test(line));
-  assert.ok(header > 0, `${rel}：找不到表头行`);
-  const preambleBytes = Buffer.byteLength(lines.slice(0, header).join("\n"), "utf8");
-  assert.ok(preambleBytes <= preambleMaxBytes,
-    `${rel}：表格之前的说明 ${preambleBytes} 字节，超过 ${preambleMaxBytes}。这里只放格式说明，不放正文`);
-  assert.deepEqual(lines.slice(0, header).filter((line) => line.trimStart().startsWith("|")).map((line) => line.slice(0, 60)), [],
-    `${rel}：表头之前不能有表格行（本文件只有一张表）`);
-  const after = lines.slice(header + 1).filter((line) => line.trim().length > 0);
-  assert.match(after[0] ?? "", /^\|[-\s|]+\|$/, `${rel}：表头下一行必须是分隔行`);
-  const stray = after.slice(1).filter((line) => !/^\|\s*TD-\d+\s*\|/.test(line));
-  assert.deepEqual(stray.map((line) => line.slice(0, 60)), [],
-    `${rel}：表头之后只能是 TD 行（一条一行，不换行续写，表后不追加正文）`);
-  assert.equal(after.length - 1, rowCount, `${rel}：TD 行数与解析结果不符`);
-}
-
-/** 一份台账类文件里的 TD 定义行：[{ id, cells, line }]（表头与分隔行不算）。 */
-function ledgerRows(rel) {
-  return read(rel).split(/\r?\n/)
-    .filter((line) => /^\|\s*TD-\d+\s*\|/.test(line))
-    .map((line) => ({ id: line.match(/TD-\d+/)[0], cells: splitRowCells(line).map((c) => c.trim()), line }));
-}
-
-test("技术债台账：一条一行、五列、状态闭集、行长上限、指针可达", () => {
-  const rows = ledgerRows(LEDGER_DOC);
-  assert.ok(rows.length > 0, "台账解析到 0 行——守卫空转");
-  assertSingleTableFile(LEDGER_DOC, rows.length, LEDGER_PREAMBLE_MAX_BYTES);
-  const decisionIds = new Set(readdirSync(join(ROOT, ".wao/decisions")).map((name) => name.match(/^(\d{4})-/)?.[1]).filter(Boolean));
-  let previous = 0;
-  for (const { id, cells, line } of rows) {
-    assert.equal(cells.length, 5, `${id}：必须是五列（编号 | 问题 | 状态 | 何时处理 | 指针）`);
-    const [, problem, state, when, pointers] = cells;
-    assert.ok(problem.length > 0 && when.length > 0, `${id}：「问题」「何时处理」不能为空`);
-    assert.ok(LEDGER_STATES.includes(state),
-      `${id}：状态只能是 ${LEDGER_STATES.join(" / ")}（实际「${state}」）。已了结的条目移到 ${LEDGER_CLOSED_DOC}`);
-    const bytes = Buffer.byteLength(line, "utf8");
-    assert.ok(bytes <= LEDGER_ROW_MAX_BYTES,
-      `${id}：这一行 ${bytes} 字节，超过 ${LEDGER_ROW_MAX_BYTES}。改写成一句话，细节放进它所属的决定或事故记录并在「指针」列指过去`);
-    for (const pointer of pointers.split(/\s+/).filter(Boolean)) {
-      const resolves = /^\d{4}$/.test(pointer) ? decisionIds.has(pointer) : existsSync(join(ROOT, pointer));
-      assert.ok(resolves, `${id}：指针 ${pointer} 既不是存在的决定编号，也不是仓库里存在的路径`);
-    }
-    const number = Number(id.slice(3));
-    assert.ok(number > previous, `${id}：台账按编号升序排列`);
-    previous = number;
-  }
-});
-
-test("技术债编号只定义一次，文档与代码里引用的编号都有定义", () => {
-  const open = ledgerRows(LEDGER_DOC);
-  const closed = ledgerRows(LEDGER_CLOSED_DOC);
-  const repaid = ledgerRows(LEDGER_REPAID_DOC);
-  assertSingleTableFile(LEDGER_CLOSED_DOC, closed.length, LEDGER_PREAMBLE_MAX_BYTES);
-  for (const { id, cells, line } of closed) {
-    assert.equal(cells.length, 3, `${LEDGER_CLOSED_DOC} ${id}：必须是三列（编号 | 问题 | 了结依据）`);
-    assert.ok(cells[1].length > 0 && cells[2].length > 0, `${LEDGER_CLOSED_DOC} ${id}：「问题」「了结依据」不能为空`);
-    assert.ok(Buffer.byteLength(line, "utf8") <= LEDGER_CLOSED_ROW_MAX_BYTES,
-      `${LEDGER_CLOSED_DOC} ${id}：一行不超过 ${LEDGER_CLOSED_ROW_MAX_BYTES} 字节`);
-  }
-  const all = [...open, ...closed, ...repaid].map((row) => row.id);
-  const duplicated = all.filter((id, index) => all.indexOf(id) !== index);
-  assert.deepEqual(duplicated, [],
-    "同一个 TD 编号只能定义在一处（台账、已了结清单、已偿还归档三者互斥）");
-  const defined = new Set(all);
-
-  // 引用解析：查定义行，不查「文本里出现过」。扫描面 = 文档、决定、源码、配置、
-  // 脚本与参考资料；测试目录（含合成编号的夹具）与冻结的 docs/archive 不扫。
-  const scanned = [];
-  const walk = (rel) => {
-    for (const entry of readdirSync(join(ROOT, rel), { withFileTypes: true })) {
-      const child = `${rel}/${entry.name}`;
-      if (entry.isDirectory()) { if (child !== "docs/archive") walk(child); continue; }
-      if (/\.(md|js|mjs|cjs|json|ps1|txt)$/.test(entry.name)) scanned.push(child);
-    }
-  };
-  for (const top of ["docs", ".wao/decisions", "src", "config", "scripts", "references", "playbooks", "tools", "bin"]) {
-    if (existsSync(join(ROOT, top))) walk(top);
-  }
-  for (const name of readdirSync(ROOT)) if (/\.(md|txt)$/.test(name)) scanned.push(name);
-  const undefinedRefs = new Map();
-  for (const rel of scanned) {
-    for (const match of read(rel).matchAll(/TD-(\d+)/g)) {
-      const id = `TD-${match[1]}`;
-      if (!defined.has(id)) undefinedRefs.set(id, rel);
-    }
-  }
-  assert.deepEqual([...undefinedRefs].map(([id, rel]) => `${id} (${rel})`), [],
-    "引用了没有定义行的 TD 编号（笔误，或关闭时把行删了而没有移到已了结清单）");
-});
-
-test("旧台账的冻结快照不被改写", () => {
-  assert.equal(createHash("sha256").update(readFileSync(join(ROOT, LEDGER_FROZEN_DOC))).digest("hex"),
-    "87721dffba83fceb04ffcb13b1e9700bfecffc92b26b4e142a4fbd55fcfc10c0",
-    `${LEDGER_FROZEN_DOC} 是冻结的历史，不回写。现状写在 ${LEDGER_DOC}`);
-});
-
-test("决定索引一行只放编号和标题；新决定档有体量上限", () => {
-  // 索引文件 = 第一行的标题 + 空行 + 单行 HTML 注释 + 索引行。其余任何行（第二个标题、
-  // 注释后面跟着正文、跨行注释）都按索引行检查，因而通不过。
-  const mapLines = read(".wao/decisions/map.md").split(/\r?\n/);
-  assert.equal(mapLines[0], "# Decisions Map", "map.md 第一行是标题 `# Decisions Map`");
-  const rows = mapLines.slice(1)
-    .filter((line) => line.trim().length > 0 && !/^<!--(?:(?!-->).)*-->$/.test(line));
-  assert.ok(rows.length > 0, "决定索引解析到 0 行——守卫空转");
-  for (const row of rows) {
-    assert.match(row, /^\d{4} \| \S/, `map.md 这一行不是「编号 | 标题」：${row.slice(0, 60)}`);
-    const id = row.slice(0, 4);
-    assert.equal(row.split("|").length, 2, `map.md ${id}：一行只放「编号 | 标题」，摘要写在决定档里`);
-    assert.ok(Buffer.byteLength(row, "utf8") <= DECISION_MAP_ROW_MAX_BYTES,
-      `map.md ${id}：一行不超过 ${DECISION_MAP_ROW_MAX_BYTES} 字节`);
-  }
-  for (const name of readdirSync(join(ROOT, ".wao/decisions"))) {
-    const number = Number(name.match(/^(\d{4})/)?.[1] ?? 0);
-    if (number < DECISION_MAX_BYTES_FROM) continue;
-    const bytes = readFileSync(join(ROOT, ".wao/decisions", name)).length;
-    assert.ok(bytes <= DECISION_MAX_BYTES,
-      `${name} ${bytes} 字节，超过 ${DECISION_MAX_BYTES}。决定档只写背景、决定、否决的备选、已知边界；` +
-      `验证记录、会审往来、测试计数写进提交说明`);
-  }
-});
-
-test("决定档编号唯一、map.md 行严格升序、map 与档两侧编号集合相等", () => {
-  // 第 60 批（2026-10-31）：0019 撞号合并后钉住"一档一号"。按计数查重——先收进
-  // Set 会静默去重，撞号就看不见了（这正是 0019 曾经漏掉的原因）。
-  const counts = new Map();
-  for (const name of readdirSync(join(ROOT, ".wao/decisions"))) {
-    const id = name.match(/^(\d{4})-/)?.[1];
-    if (!id) continue;
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-  const duplicated = [...counts].filter(([, n]) => n > 1).map(([id, n]) => `${id}×${n}`);
-  assert.deepEqual(duplicated, [], "同一编号不得有不止一个决定档（撞号）");
-  const rows = read(".wao/decisions/map.md").split(/\r?\n/).filter((l) => /^\d{4} \| /.test(l));
-  let previous = 0;
-  for (const row of rows) {
-    const n = Number(row.slice(0, 4));
-    assert.ok(n > previous, `map.md 编号必须严格升序：${row.slice(0, 24)}…`);
-    previous = n;
-  }
-  const mapIds = new Set(rows.map((r) => r.slice(0, 4)));
-  assert.deepEqual([...mapIds].sort(), [...counts.keys()].sort(),
-    "map.md 的编号集合必须与编号决定档的编号集合相等（多行少行都红）");
-});
 
 // ---------------------------------------------------------------------------
 // TD-161（2026-09-17 文档批）：接入知识可发现性守卫（ADR-0028 升格批）。
 // 钉指针不钉内容：只断言各落点的指针/节标题**存在**，不断言措辞——内容演化不红，
-// 指针被删才红（TD-120 关系型守卫原则的最小应用）。
+// 指针被删才红（TD-120 关系型守卫原则的最小应用）。第 209 批：ADR-0028 本体已
+// 移出公开仓库，这项守卫只留公开文档侧的落点。
 // ---------------------------------------------------------------------------
 
-test("TD-161: ADR-0028 升格批指针存在性（0028 文件 + map 索引 + 四处文档指针）", () => {
-  // (1) ADR-0028 文件本体存在于精确路径。
-  assert.ok(
-    existsSync(join(ROOT, ".wao/decisions/0028-zcode-as-backend-放弃迁移保持claude-code.md")),
-    "ADR-0028 必须存在于 .wao/decisions/0028-zcode-as-backend-放弃迁移保持claude-code.md",
-  );
-  // (2) decisions map 索引行（数字序插在 0027 与 0029 之间）。
-  assert.ok(
-    /^0028 \| zcode-as-backend/m.test(read(".wao/decisions/map.md")),
-    "decisions/map.md 缺 0028 索引行",
-  );
-  // (3) 02-architecture AgentDef backend enum 行紧邻处含 ADR-0028 指针
+test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook / team-roles / onboarding）", () => {
+  // (1) 02-architecture AgentDef backend enum 行紧邻处含 ADR-0028 指针
   //（闭集成员增补属 Owner 决策；曾评估未纳入的 runtime 先例）。
   const archLines = read("docs/02-architecture.md").split("\n");
   const enumIdx = archLines.findIndex((l) => /backend:\s*"claude-code"/.test(l));
@@ -2975,19 +2646,19 @@ test("TD-161: ADR-0028 升格批指针存在性（0028 文件 + map 索引 + 四
   const enumWindow = archLines.slice(enumIdx, enumIdx + 3).join("\n");
   assert.ok(/ADR-?0028/.test(enumWindow),
     "02-architecture.md backend enum 行（紧邻处）缺 ADR-0028 指针");
-  // (4) 认证 runbook 含「接入新模型」节标题（TD-161 接入食谱落点）。
+  // (2) 认证 runbook 含「接入新模型」节标题（TD-161 接入食谱落点）。
   assert.ok(
     /^##+ .*接入新模型/m.test(read("docs/certification-runbook.md")),
     "docs/certification-runbook.md 缺「接入新模型 / 新运行时」节标题（TD-161 接入食谱落点）",
   );
-  // (5) team-roles.md §Lane 节含 ADR-0028 指针（模型面 vs runtime 面分叉定义）。
+  // (3) team-roles.md §Lane 节含 ADR-0028 指针（模型面 vs runtime 面分叉定义）。
   const roles = read("docs/team-roles.md");
   const laneStart = roles.indexOf("## Lane");
   const laneEnd = roles.indexOf("## 角色清单");
   assert.ok(laneStart !== -1 && laneEnd > laneStart, "team-roles.md 缺 §Lane 节边界");
   assert.ok(/ADR-?0028/.test(roles.slice(laneStart, laneEnd)),
     "team-roles.md §Lane 节缺 ADR-0028 指针（接新模型=lane 内操作；接新 runtime=Owner 裁定）");
-  // (6) AGENT_ONBOARDING.md 含接入节指针（§4c 选择表后）。F4 收紧：两个关键词必须
+  // (4) AGENT_ONBOARDING.md 含接入节指针（§4c 选择表后）。F4 收紧：两个关键词必须
   // 同行共现——分立 includes 时删掉指针行里的目标路径仍能靠别处出现的同一路径
   // 假通过（auditor 变异验证实证）。
   const ob = read("AGENT_ONBOARDING.md");
@@ -3165,7 +2836,7 @@ test("Current documentation heading resolver: missing or ambiguous anchors fail;
 });
 
 test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加依赖指针（§4.6/§4.1，非独立入口），且依赖对真实正文成立", async () => {
-  // (0)（现行）文件级入口的三文件之外，containmentEvidence 的追加依赖以简短指针
+  // (0)（现行）文件级入口的两份必读文件之外，containmentEvidence 的追加依赖以简短指针
   //     保留在 §0.1 主表 seat-certify 行内（入口唯一性由 B3-⑥/⑦ 钉住）。
   const entry = splitRowCells(seatCertifyMainRowFrom(read("docs/ssot.md")))[2];
   assert.ok(entry.includes("§4.6 Coder Delivery Contract"),
@@ -3201,11 +2872,12 @@ test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加
 
 // ============================================================
 // B3 回退后的现行守卫（2026-09-25，TD-187）：seat-certify 文件级入口。
-// §0.1 主表 seat-certify 行是唯一阅读入口：无条件全文必读恰三文件 + 三义务
+// §0.1 主表 seat-certify 行是唯一阅读入口：无条件全文必读各必读文件 + 三义务
 // （多行动面并集 / 正文显式依赖跟进 / 读取截断必须补齐）+ containmentEvidence
-// 追加依赖指针（关系核对在 B3-③）。静态测试只证明规则文本在场，不证明
-// 执行者真读完全文——这是本守卫的固有边界，不是可修的缺口。
-//   ⑥ 入口恰为三文件闭集——缺行 / 漏文件 / 重复替代 / 节选锚替代必红；
+// 追加依赖指针（关系核对在 B3-③）。第 209 批：在册限制的台账移出公开仓库，
+// 必读闭集由三份收为两份（runbook + team-roles）。静态测试只证明规则文本在场，
+// 不证明执行者真读完全文——这是本守卫的固有边界，不是可修的缺口。
+//   ⑥ 入口恰为两份必读文件的闭集——缺行 / 漏文件 / 重复替代 / 节选锚替代必红；
 //     找行不借 tier1Paths（它对缺行返回 []，存在性外包给调用侧即假绿），
 //     自带"恰一行"断言
 //   ⑦ 无条件全文措辞 + 三义务在场——条件化 / 节选措辞、恢复索引入口
@@ -3214,14 +2886,13 @@ test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加
 // assert.notEqual 证明确已生效，防"变异未生效 ⇒ 假绿"（TD-81 教训）。
 // ============================================================
 
-/** seat-certify 文件级入口的三文件闭集（与 §0.1 主表行对账的期望全集）。
+/** seat-certify 文件级入口的必读文件闭集（与 §0.1 主表行对账的期望全集）。
  * 仍在生效的规则正文都在现行文档：认证操作与组件层验证在 runbook，
- * 角色库校验在 team-roles，在册限制在 tech-debt（决定档只说明来由，
- * 不再是阅读集合成员）。 */
+ * 角色库校验在 team-roles；在册限制的台账是维护者私有记录，不在公开仓库，
+ * 因此不是阅读集合成员（决定档同理，只说明来由）。 */
 const SEAT_CERTIFY_REQUIRED_FILES = Object.freeze([
   CERT_RUNBOOK_DOC,
   "docs/team-roles.md",
-  "docs/tech-debt.md",
 ]);
 
 /** 从 ssot 全文取 §0.1 主表 seat-certify 行：缺行 / 多行都红。纯函数（文本输入）。
@@ -3234,8 +2905,8 @@ function seatCertifyMainRowFrom(ssotText) {
   return rows[0];
 }
 
-/** ⑥ 核心：主表 seat-certify 行就是文件级三文件全集——恰 3 列、恰 3 个反引号
- * 必读路径、不带节选锚、去重后与三文件闭集相等。纯函数（行文本输入），
+/** ⑥ 核心：主表 seat-certify 行就是文件级必读文件的全体——恰 3 列、反引号
+ * 必读路径数恰为闭集大小、不带节选锚、去重后与闭集相等。纯函数（行文本输入），
  * 负对照把变异行喂进来断言必抛——守卫被撤回 ⇒ 变异不再抛 ⇒ 红。 */
 function assertSeatEntryFileSet(row) {
   const cells = splitRowCells(row);
@@ -3249,28 +2920,41 @@ function assertSeatEntryFileSet(row) {
   for (const p of paths)
     assert.ok(!/ [§@]/.test(p), `必读项不得带节选锚（全文必读，节选不得替代全文）：${p}`);
   assert.deepEqual([...new Set(paths)].sort(), [...SEAT_CERTIFY_REQUIRED_FILES].sort(),
-    `seat-certify 必读集合必须恰为三文件闭集（重复替代/换文件都红）：${JSON.stringify(paths)}`);
+    `seat-certify 必读集合必须恰为两份必读文件的闭集（重复替代/换文件都红）：${JSON.stringify(paths)}`);
 }
 
-/** ⑥+⑦ 核心：断言主表 seat-certify 行是"无条件全文必读恰三文件 + 三义务 +
+/** seat-certify 入口行里"私有台账另须全文读"那半句的固定锚（第 209 批：台账移出
+ * 公开仓库，但阅读要求不取消）。公开两份的"无条件全文必读"只判这句话之前的
+ * 那半句——不能拿私有台账半句里的"全文"给公开部分兜底。 */
+const SEAT_PRIVATE_LEDGER_ANCHOR = "维护者另须全文读私有台账";
+
+/** ⑥+⑦ 核心：断言主表 seat-certify 行是"无条件全文必读各必读文件 + 三义务 +
  * containmentEvidence 追加依赖指针、无索引/裁量收窄路线"。纯函数（行文本输入），
  * B3-⑥/⑦ 的负对照把变异行喂进来断言必抛——守卫被撤回 ⇒ 变异不再抛 ⇒ 红。 */
 function assertFileLevelSeatRow(row) {
   assertSeatEntryFileSet(row);
   const entry = splitRowCells(row)[2];
-  // —— ⑦a 无条件全文措辞：三 token 各自在场（条件化/节选措辞替代全文必红）。
+  // —— ⑦a-0 私有台账半句：单独核（不在公开两份的闭集里，但阅读要求照旧）。
+  const privateAt = entry.indexOf(SEAT_PRIVATE_LEDGER_ANCHOR);
+  assert.ok(privateAt !== -1,
+    `seat-certify 行缺「${SEAT_PRIVATE_LEDGER_ANCHOR}」——台账搬出公开仓库不等于取消这项全文阅读要求`);
+  assert.ok(entry.slice(privateAt).includes("不在公开仓库"),
+    "私有台账那半句须写明不在公开仓库（读者才知道去哪儿找）");
+  // —— ⑦a 公开两份的"无条件全文必读"：只判锚点之前的那半句（节选/条件化措辞
+  //     替代必红）。私有台账半句的"全文"不参与本判定。
+  const publicPart = entry.slice(0, privateAt);
   for (const t of ["无条件", "全文", "必读"])
-    assert.ok(entry.includes(t),
-      `seat-certify 行缺规则 token "${t}"——必须写明无条件全文必读（条件化/节选阅读单位不得替代全文）`);
+    assert.ok(publicPart.includes(t),
+      `seat-certify 公开两份那半句缺规则 token "${t}"——必须写明无条件全文必读（条件化/节选阅读单位不得替代全文）`);
   // —— ⑦b 不得恢复索引 / 裁量收窄路线（B3 试点已回退，不保留可选索引入口）。
   assert.ok(!entry.includes("§0.1.1"), "seat-certify 行不得再路由 §0.1.1 索引（试点已回退，不得保留可选索引路线）");
   assert.ok(!/阅读单位\s*=/.test(entry), "seat-certify 行不得再声明『阅读单位 = …』收窄（文件级入口唯一）");
-  assert.ok(!entry.includes("当次界定"), "seat-certify 行不得再授权按 Lead 当次界定收窄三文件（全文必读不可裁量收窄）");
-  assert.ok(entry.includes("不得收窄"), "seat-certify 行必须写明三份不得收窄（防裁量收窄回潮的正向钉）");
+  assert.ok(!entry.includes("当次界定"), "seat-certify 行不得再授权按 Lead 当次界定收窄必读文件（全文必读不可裁量收窄）");
+  assert.ok(entry.includes("不得收窄"), "seat-certify 行必须写明必读文件不得收窄（防裁量收窄回潮的正向钉）");
   // —— ⑦c 三义务在场：多面并集 / 正文显式依赖跟进 / 截断补读。
   assert.ok(entry.includes("并集"), "seat-certify 行缺『多行动面取并集』义务（多面命中不得静默收窄为单面）");
   assert.ok(entry.includes("显式依赖") && entry.includes("跟进"),
-    "seat-certify 行缺『正文显式依赖继续跟进』义务（三文件正文写明的依赖不得断读）");
+    "seat-certify 行缺『正文显式依赖继续跟进』义务（必读文件正文写明的依赖不得断读）");
   assert.ok(entry.includes("截断") && entry.includes("补齐"),
     "seat-certify 行缺『读取输出被截断必须补齐』义务（截断不得当读毕）");
   // —— ⑦d containmentEvidence / sandboxEnforcement 追加依赖指针在场（追加/连读表述，
@@ -3278,19 +2962,19 @@ function assertFileLevelSeatRow(row) {
   assert.ok(entry.includes("containmentEvidence") && entry.includes("sandboxEnforcement"),
     "seat-certify 行缺 containmentEvidence / sandboxEnforcement 追加依赖触发词（见 B3-③）");
   assert.ok(/docs\/02-architecture\.md/.test(entry) && entry.includes("§4.6") && entry.includes("§4.1"),
-    "seat-certify 行缺 docs/02-architecture.md §4.6/§4.1 追加依赖指针（三文件外的已知追加依赖）");
+    "seat-certify 行缺 docs/02-architecture.md §4.6/§4.1 追加依赖指针（必读文件外的已知追加依赖）");
   assert.ok(/追加|连读/.test(entry),
     "containmentEvidence 指针必须表述为追加/连读依赖，不得写成独立可选入口或节选替代");
 }
 
-test("B3-⑥: 现行入口 = 文件级三文件全集——缺行/漏文件/重复替代/节选锚必红，三文件真实存在", () => {
+test("B3-⑥: 现行入口 = 文件级必读文件闭集——缺行/漏文件/重复替代/节选锚必红，必读文件真实存在", () => {
   const ssot = read("docs/ssot.md");
-  // 正常输入：现行主表恰一行，且是文件级三文件全集（结构与 ⑦ 的措辞义务分开，
+  // 正常输入：现行主表恰一行，且是文件级必读文件的全体（结构与 ⑦ 的措辞义务分开，
   // 后者由 B3-⑦ 承载）。
   const row = seatCertifyMainRowFrom(ssot);
   assert.doesNotThrow(() => assertSeatEntryFileSet(row),
-    "正常输入必须通过：现行 seat-certify 行应是文件级三文件全集");
-  // 指针：三个必读文件都真实存在（行里点名的路径必须找得到）。
+    "正常输入必须通过：现行 seat-certify 行应是文件级必读文件闭集");
+  // 指针：每份必读文件都真实存在（行里点名的路径必须找得到）。
   for (const rel of SEAT_CERTIFY_REQUIRED_FILES) {
     assert.ok(existsSync(join(ROOT, rel)), `seat-certify 必读文件 ${rel} 不存在（行内指针悬空）`);
   }
@@ -3303,14 +2987,14 @@ test("B3-⑥: 现行入口 = 文件级三文件全集——缺行/漏文件/重�
     "对照失效：缺行输入应使 tier1Paths 形状的 find 返回 undefined（[] 假绿路径在场，本守卫不得外包存在性）");
   assert.throws(() => seatCertifyMainRowFrom(noRow), /恰有一行/, "缺行必须红（行动面失去阅读路由）");
   // 负对照 2——漏文件：计数路径抓红。
-  const missing = row.replace("、`docs/tech-debt.md`", "");
+  const missing = row.replace("、`docs/team-roles.md`", "");
   assert.notEqual(missing, row, "夹具失效：漏文件变异未生效");
-  assert.throws(() => assertSeatEntryFileSet(missing), /恰 3 个/, "漏文件必须红");
-  // 负对照 3——重复替代：计数不变（仍 3），去重集合对账抓红（变异目标 =
+  assert.throws(() => assertSeatEntryFileSet(missing), /恰 2 个/, "漏文件必须红");
+  // 负对照 3——重复替代：计数不变（仍为闭集大小），去重集合对账抓红（变异目标 =
   // team-roles，被 runbook 路径顶替后集合对账抓缺席者）。
   const dup = row.replace("`docs/team-roles.md`", `\`${CERT_RUNBOOK_DOC}\``);
   assert.notEqual(dup, row, "夹具失效：重复替代变异未生效");
-  assert.throws(() => assertSeatEntryFileSet(dup), /三文件闭集/, "重复替代必须红");
+  assert.throws(() => assertSeatEntryFileSet(dup), /两份必读文件的闭集/, "重复替代必须红");
   // 负对照 4——节选锚替代全文路径（文件级入口退化为节选路由）。
   const excerpt = row.replace(`\`${CERT_RUNBOOK_DOC}\``, `\`${CERT_RUNBOOK_DOC} §delta 认证规程\``);
   assert.notEqual(excerpt, row, "夹具失效：节选锚变异未生效");
@@ -3323,14 +3007,26 @@ test("B3-⑦: 无条件全文与三义务在场——条件化/节选措辞、�
   const onDemand = row.replace("无条件全文必读", "按需全文必读");
   assert.notEqual(onDemand, row, "夹具失效：条件化变异未生效");
   assert.throws(() => assertFileLevelSeatRow(onDemand), /"无条件"/, "条件化阅读不得替代无条件全文");
-  // 负对照——节选措辞替代"全文"。
+  // 负对照——节选措辞替代"全文"。第 209 批：只动公开两份那半句（"无条件全文必读"
+  // → "无条件节选必读"）；私有台账半句原样保留，它自己的"全文"不得给公开部分
+  // 兜底——公开部分改成节选必须红。
   const excerptWording = row.replace("无条件全文必读", "无条件节选必读");
   assert.notEqual(excerptWording, row, "夹具失效：节选措辞变异未生效");
-  assert.throws(() => assertFileLevelSeatRow(excerptWording), /"全文"/, "节选措辞不得替代全文");
+  assert.throws(() => assertFileLevelSeatRow(excerptWording), /"全文"/,
+    "公开两份改成节选必读必须红（私有台账半句的『全文』不得兜底）");
+  // 负对照——私有台账那半句被删（或不再要求全文读）：另行判定，必须红。
+  for (const [label, mutated] of [
+    ["整句删除", row.replace("维护者另须全文读私有台账（在册限制；不在公开仓库）；", "")],
+    ["改掉全文要求", row.replace("维护者另须全文读私有台账", "维护者可选翻私有台账")],
+  ]) {
+    assert.notEqual(mutated, row, `夹具失效：私有台账${label}变异未生效`);
+    assert.throws(() => assertFileLevelSeatRow(mutated), /私有台账/,
+      `私有台账阅读要求${label}必须红（台账搬走不取消阅读要求）`);
+  }
   // 负对照——恢复索引入口（试点期路由形状拼回）。audit run_20260925221335498wiqpnc：
   // 旧版单条变异靠"替换"删掉了无条件/全文/必读 token，先在 ⑦a token 检查红，其错误
   // 消息又含"阅读单位"碰巧匹配宽泛正则——真撤掉 ⑦b 索引禁用断言后测试仍绿（假绿）。
-  // 修正纪律：两条变异都只"添加"被禁止的路由，无条件/全文/必读、三文件闭集与三义务
+  // 修正纪律：两条变异都只"添加"被禁止的路由，无条件/全文/必读、必读文件闭集与三义务
   // 原样保留，使唯一能红的恰是对应索引禁用断言；两条形状互相隔离（各自只含一种被禁
   // 形状，不互相遮挡），错误正则精确指向该断言自身的错误消息。
   // 形状一：仅拼回 §0.1.1 索引锚（不含"阅读单位 ="措辞，不遮挡形状二的断言）。
@@ -3346,7 +3042,7 @@ test("B3-⑦: 无条件全文与三义务在场——条件化/节选措辞、�
   // 负对照——Lead 裁量收窄回潮（试点期"范围由 Lead 当次界定"形状）。
   const discretion = row.replace("也不得按 Lead 裁量收窄", "范围可由 Lead 当次界定收窄");
   assert.notEqual(discretion, row, "夹具失效：裁量收窄变异未生效");
-  assert.throws(() => assertFileLevelSeatRow(discretion), /当次界定/, "Lead 裁量收窄回潮必须红（三文件全文必读不可裁量收窄）");
+  assert.throws(() => assertFileLevelSeatRow(discretion), /当次界定/, "Lead 裁量收窄回潮必须红（必读文件全文必读不可裁量收窄）");
   // 负对照——三义务逐个丢失 + containmentEvidence 追加依赖指针丢失。
   const drops = [
     ["并集", row.replace("多行动面命中取并集；", ""), /并集/],

@@ -1,7 +1,7 @@
 # Changelog 2026-10-01 — v0.2.0 发版快照（v0.1.0 → v0.2.0）
 
 > ⏳ **本文件是过程类别（Process Log）的时间冻结快照，不是现行契约源。**（分类标准：`docs/ssot.md` §1.4）
-> 冻结日期：2026-10-01。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`。
+> 冻结日期：2026-10-01。发版依据与版本策略：`.wao/decisions/0038-semver-adoption-and-release-baseline.md`（维护者私有记录）。
 > 范围：tag `v0.1.0`（522b801，2026-08-16）→ tag `v0.2.0`。里程碑进度唯一权威：`docs/roadmap.md`；本文件只记发版时点的范围汇总与证据指针，不复制契约正文。
 
 ## 总量
@@ -26,7 +26,7 @@
 
 ### 过程事故与经验固化
 
-- kimi-web 八轮接线战全过程复盘冻结：`docs/incidents/2026-09-30-kimi-web-wiring.md`（八条教训 + 六问复核清单 + B′ 判据全文）。
+- kimi-web 八轮接线战全过程复盘冻结：`docs/incidents/2026-09-30-kimi-web-wiring.md`（维护者私有记录）（八条教训 + 六问复核清单 + B′ 判据全文）。
 - 卫生守卫首批落地（决定 0035，ADR 0035 W1–W5；`npm run hygiene`）。
 - 安静窗口全量验证方法论成立：T3 首轮 247/247 全绿证据（`.wao/runs/shared-cost/t3-quiet-attempt-20260929/`，gitignored）；白天翻绿族登记 TD-194。
 
