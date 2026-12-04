@@ -703,18 +703,29 @@ function classifyProviderAuthCode(error) {
   return "unauthorized";
 }
 
-// 真正的认证失败：HTTP 401 / 身份验证失败 / unauthorized / 无效 key。
+// 真正的认证失败：像状态码上下文的 401 / 身份验证失败 / unauthorized / 无效 key。
 // C2 收紧：去掉宽泛的 "auth.*fail"/裸 "api_key"（会把配置冲突误判为 provider_auth）。
-// 真实 401 样本含 "401"/"unauthorized"/"身份验证失败"；配置冲突含 "precedence"/"connectors"。
-// 401 只匹配独立数字（\b401\b，写法同 RATE_LIMIT_SIGNAL 的 429 边界）：zcode 静默收口
-// 文案里的毫秒读数（如 "silent stretch 401872ms"、"max recovered gap this turn
-// 14010ms"）与 kimi 信封码 40401 都不得判成认证失败。
-const AUTH_SIGNAL = /\b401\b|身份验证|unauthor|invalid.{0,12}(api[_\s-]?key|key)/i;
+// TD-360：401 只在像状态码的上下文里算数——
+//   - 前面紧挨 status / statusCode / status_code / errorCode / error_code / HTTP /
+//     code / error（中间允许少量非字母数字分隔符，如 ": "、"="、引号、空格，最多 4 个）；
+//   - 状态行写法 "HTTP/<版本> 401"（如 HTTP/1.1 401、HTTP/2 401）；
+//   - kimi-web 自己拼的 "request failed 401"（见 src/backends/kimiWeb.js 的
+//     `kimi web request failed ${response.status}: …`）；
+//   - 中文前缀 "状态码" + 可选 ": / ：" + 401；
+//   - 或后面紧跟（可带空白与连字符）Unauthorized / 未授权（如 "401 - 未授权"）。
+// 报文里偶然出现的独立数字 401（行号、文件数、计数）不再判成认证失败；zcode 收口
+// 文案里的毫秒读数（如 "silent stretch 401872ms"）与 kimi 信封码 40401 同理也不得
+// 命中。整条报文只有孤立 401、没有任何上述上下文的，仍不判认证（本批设计）。
+// 身份验证、unauthor、invalid … key 三个分支保持不变。
+const AUTH_SIGNAL = /(?:\b(?:statusCode|status_code|errorCode|error_code|status|HTTP|code|error)[^A-Za-z0-9]{0,4}401\b|\bHTTP\/[0-9.]+[ \t]+401\b|\brequest[ \t]+failed[ \t]+401\b|状态码[ \t]*[:：]?[ \t]*401\b|\b401\s*-?\s*(?:Unauthorized|未授权)|身份验证|unauthor|invalid.{0,12}(api[_\s-]?key|key))/i;
 
 // 配置冲突（C2 新增）：API key 与 claude.ai 登录打架等配置层问题。
 // 真实例："connectors are disabled because ANTHROPIC_API_KEY...takes precedence"。
-// 这不是 401 认证失败，是配置层冲突——归类不同，Lead 处置方式不同。
-const CONFIG_CONFLICT_SIGNAL = /precedence|connectors.{0,30}disabled|auth source/i;
+// TD-360：precedence 只认锚定句式 "takes precedence"——报文里偶然出现的单个单词
+// precedence（排序、优先级之类的叙述）不是配置冲突；connectors … disabled 与
+// auth source 两个分支保持不变。这不是 401 认证失败，是配置层冲突——归类不同，
+// Lead 处置方式不同。
+const CONFIG_CONFLICT_SIGNAL = /takes precedence|connectors.{0,30}disabled|auth source/i;
 
 // M12-24: capacity matching is intentionally narrow and terminal-only at the
 // call site. Local filesystem/cgroup/memory limits are not provider capacity,
@@ -1289,16 +1300,22 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      门表规则（zcode、kimi-web）同样只认 lastErrorEvent。
   //      通用文本规则（denial/auth/终态额度）一律对 stripUpstreamSummary 之后
   //      的文本匹配——不靠排序防止摘要里的 401 被误抢。
+  //      TD-360：终局错误 = 本运行最后一条 run.error。"不论字段形状"只描述
+  //      「取哪一条」——选择时不按 error 类型过滤，避免跳过其后只有结构化字段的
+  //      run.error、回头去匹配更早一条；它不表示会读取结构化 error 对象的字段。
+  //      终局错误的 error 不是字符串或缺失时，后续文本规则一律按「没有可匹配的
+  //      文本」处理——不读对象字段、不抛错、不匹配，也不得跳回更早一条错误。
   let lastErrorEvent = null;
   for (let i = evs.length - 1; i >= 0; i -= 1) {
     const e = evs[i];
-    if (e.type === "run.error" && typeof e.error === "string") { lastErrorEvent = e; break; }
+    if (e.type === "run.error") { lastErrorEvent = e; break; }
   }
+  const lastErrorText = typeof lastErrorEvent?.error === "string" ? lastErrorEvent.error : "";
   const lastUpstream = lastErrorEvent !== null
-    && (SILENT_CLOSEOUT_GATES.some((g) => g.re.test(lastErrorEvent.error))
-      || ZCODE_TURN_FAILED_SIGNAL.test(lastErrorEvent.error)
-      || ZCODE_UPSTREAM_FAILURE_SIGNAL.test(lastErrorEvent.error))
-    ? parseUpstreamSummary(lastErrorEvent.error)
+    && (SILENT_CLOSEOUT_GATES.some((g) => g.re.test(lastErrorText))
+      || ZCODE_TURN_FAILED_SIGNAL.test(lastErrorText)
+      || ZCODE_UPSTREAM_FAILURE_SIGNAL.test(lastErrorText))
+    ? parseUpstreamSummary(lastErrorText)
     : null;
   // 未被升级/流中断消费的中性摘要事实：链尾 started/completed（请求已完成、轮次
   // 却失败）时收口走原路径，结论只附这条事实——只陈述链尾，不断言流中断。
@@ -1452,7 +1469,7 @@ function diagnoseFailureInner(events, expectedRunId) {
       // 决定 0117：终位收口文案带 unanswered 段时附同款事实——归类仍是本类（有
       // 产出的运行归它），收口时没看到会话只是补充事实。
       if (lastErrorEvent !== null) {
-        const unansweredSeconds = lastErrorEvent.error.match(ZCODE_POLL_UNANSWERED_RE)?.[1];
+        const unansweredSeconds = lastErrorText.match(ZCODE_POLL_UNANSWERED_RE)?.[1];
         if (unansweredSeconds !== undefined) evidence.push(zcodePollUnansweredFact(unansweredSeconds));
       }
       return { category: "evidence_passed_backend_failed", evidence };
@@ -1497,22 +1514,22 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      未知）：收口本身不带上游原因。带摘要但不升级的文案走本条的「带摘要
   //      事实」变体——事实带链尾状态与次数，不再写「收口本身不带上游原因」。
   //      这类 run 此前落 no_effect/crash，且文案里的毫秒读数曾把 AUTH_SIGNAL 的
-  //      裸 401 误触发成 provider_auth（已改 \b401\b）。排序：真认证/配置冲突/
-  //      额度规则之后（上游真给了错误文本的仍按那些规则判），
+  //      裸 401 误触发成 provider_auth（已改：401 只认状态码上下文）。排序：真认证/
+  //      配置冲突/额度规则之后（上游真给了错误文本的仍按那些规则判），
   //      evidence_passed_backend_failed 之后（有产出的运行仍归后者），
   //      no_effect/crash 之前。证据只给事实；不给处方、不回显原文。
   if (state === "failed") {
     const gate = lastErrorEvent !== null
-      ? SILENT_CLOSEOUT_GATES.find((g) => g.re.test(lastErrorEvent.error))
+      ? SILENT_CLOSEOUT_GATES.find((g) => g.re.test(lastErrorText))
       : undefined;
     if (gate) {
       // "无生命体征"只在收口文案自己带着取样结论时才写：进程活动取样不可用时，零 part 两道
       // 门的文案不带这一句。
-      const silence = /no vital signs/.test(lastErrorEvent.error) ? "无生命体征的静默后" : "静默到点后";
+      const silence = /no vital signs/.test(lastErrorText) ? "无生命体征的静默后" : "静默到点后";
       // 决定 0117：收口时 session/messages 仍在途未应答 → unknown——控制面没看到
       // 会话，真实状态未知，不虚构「上游流中断」。4.4 的上游摘要升级先于本槽、
       // 照旧生效；事实只取段里的整数秒数，不回显原文。
-      const unansweredSeconds = lastErrorEvent.error.match(ZCODE_POLL_UNANSWERED_RE)?.[1];
+      const unansweredSeconds = lastErrorText.match(ZCODE_POLL_UNANSWERED_RE)?.[1];
       if (unansweredSeconds !== undefined) {
         evidence.push({
           eventType: "run.error",
@@ -1549,7 +1566,7 @@ function diagnoseFailureInner(events, expectedRunId) {
     //       （状态码不是 4xx，不得声称"4xx 请求级失败"）。
     //     事实只陈述链尾，不虚构 step-finish（这条文案不是 step-finish 路径）。
     if (lastUpstream !== null && lastUpstream.status === "model_request_failed"
-      && ZCODE_UPSTREAM_FAILURE_SIGNAL.test(lastErrorEvent.error)) {
+      && ZCODE_UPSTREAM_FAILURE_SIGNAL.test(lastErrorText)) {
       const statusCode = lastUpstream.statusCode;
       if (statusCode === null || statusCode >= 500) {
         evidence.push({
@@ -1576,7 +1593,7 @@ function diagnoseFailureInner(events, expectedRunId) {
     //    provider_disconnect（轮次失败且请求没有成功完成——流中断仍是最诚实的
     //    归因）；链尾 started/completed → 不归本类（请求已完成、轮次却失败，
     //    不虚构「流中断」），照原路径走、只附 pendingUpstreamFact。
-    if (lastUpstream !== null && ZCODE_TURN_FAILED_SIGNAL.test(lastErrorEvent.error)
+    if (lastUpstream !== null && ZCODE_TURN_FAILED_SIGNAL.test(lastErrorText)
       && (lastUpstream.status === "model_request_failed"
         || lastUpstream.status === "model_stream_stalled"
         || lastUpstream.status === "model_retry_scheduled")) {
@@ -1604,7 +1621,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      text …"）不在门表内，照既有优先级走。
   if (state === "failed") {
     const gate = lastErrorEvent !== null
-      ? KIMI_WEB_SILENT_CLOSEOUT_GATES.find((g) => g.re.test(lastErrorEvent.error))
+      ? KIMI_WEB_SILENT_CLOSEOUT_GATES.find((g) => g.re.test(lastErrorText))
       : undefined;
     if (gate) {
       evidence.push({
@@ -1626,7 +1643,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      产出的运行仍归后者）、no_effect/crash 之前。证据只写固定短语，不回显
   //      报文原文、不给处方。
   if (state === "failed" && lastErrorEvent !== null
-    && DEEPSEEK_ACP_TRANSPORT_FAILED_SIGNAL.test(lastErrorEvent.error)) {
+    && DEEPSEEK_ACP_TRANSPORT_FAILED_SIGNAL.test(lastErrorText)) {
     for (const fact of DEEPSEEK_ACP_TRANSPORT_FAILED_FACTS) {
       evidence.push({ eventType: "run.error", fact });
     }
@@ -1642,7 +1659,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      本条（有产出的运行归它，与其它 provider_disconnect 规则同序）、
   //      no_effect/crash 在本条之后。证据只写固定句式事实，不回显原文。
   if (state === "failed" && lastErrorEvent !== null
-    && NETWORK_UNREACHABLE_SIGNAL.test(stripUpstreamSummary(lastErrorEvent.error))) {
+    && NETWORK_UNREACHABLE_SIGNAL.test(stripUpstreamSummary(lastErrorText))) {
     evidence.push({ eventType: "run.error", fact: NETWORK_UNREACHABLE_FACT });
     return { category: "provider_disconnect", evidence };
   }
@@ -1658,7 +1675,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      no_effect/crash 之前。证据只写固定事实，不回显上游报文、不给处方。
   if (state === "failed" && lastErrorEvent !== null
     && lastErrorEvent.phase === "wait"
-    && KIMI_WEB_PROVIDER_API_ERROR_SIGNAL.test(lastErrorEvent.error)) {
+    && KIMI_WEB_PROVIDER_API_ERROR_SIGNAL.test(lastErrorText)) {
     evidence.push({ eventType: "run.error", fact: KIMI_WEB_PROVIDER_API_ERROR_FACT });
     return { category: "provider_disconnect", evidence };
   }
@@ -1700,7 +1717,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   //      category/code——MCP 工具体面与诊断语义表保持字节兼容）。事实只写固定
   //      短语，绝不回显 uuid 或 provider 原文。
   if (state === "failed" && lastErrorEvent !== null
-    && lastErrorEvent.error.startsWith(PROVIDER_SESSION_NOT_FOUND_ERROR)) {
+    && lastErrorText.startsWith(PROVIDER_SESSION_NOT_FOUND_ERROR)) {
     return {
       category: "crash",
       evidence: [{
@@ -1742,9 +1759,12 @@ function diagnoseFailureInner(events, expectedRunId) {
     (e) => e.type === "run.error" && typeof e.error === "string" && CRASH_EXIT_SIGNAL.test(e.error),
   );
   if (spawnCrash) {
+    // TD-360：error 只按自由文本回显；非字符串（结构化对象/缺失）既不做模板
+    // 字符串的强制转换（toString 异常的形状会抛 TypeError），也不回显对象内容。
+    const spawnDetail = typeof spawnCrash.error === "string" ? spawnCrash.error : "未提供详情";
     evidence.push({
       eventType: "run.error",
-      fact: `启动阶段失败（phase=${spawnCrash.phase}）：${spawnCrash.error ?? "未提供详情"}`,
+      fact: `启动阶段失败（phase=${spawnCrash.phase}）：${spawnDetail}`,
     });
     return { category: "crash", evidence };
   }
