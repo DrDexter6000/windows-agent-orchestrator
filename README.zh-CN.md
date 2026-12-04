@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.0.md)
+[![version](https://img.shields.io/badge/version-v0.15.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.1.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 [English](README.md) · 简体中文
@@ -50,17 +50,13 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
   AlpacaEval 2.0 上超过 GPT-4 Omni。WAO 把同一原理做成审查纪律：意见留痕，裁定归
   Lead；效果因任务与配置而异。
 
-## v0.15.0 新增（2026-12-04）
+## v0.15.1 新增（2026-12-04）
 
-- **升级要动手**——`lead_preflight` 的车道行瘦身（字节约减半）：每行保留 id、族系、成本档、高峰状态、星级与依据类型、
-  待复核原因、注意事项条数、额度池、暂停说明与上下文/媒体事实；注意事项与成本原文、评分出处改在 `wao lanes`。派发与会审回执的
-  `laneRules` 只带条数、全文去处与此刻高峰，Owner 规则全文在 `lanes.ownerRules` 与 `wao lanes`。MCP 宿主要重启。
-- **只读运行**——只读复用轮改在运行目录下的按代私有克隆里跑，不再占用你仓库的链接工作树；`wao worktree reclaim` 负责回收。
-- **清退**——`--ref-root <dir>`（可重复）把仓库外 `.md` 里的短 SHA 引用也算进去；出计划按转录缓存事实、只读 git 检查并发跑。
-- **会审**——第 2 轮起每轮回执带一句提醒：掂量必要性、经济性和 ROI，这是建议、不是叫停。
-- **稳定性与文档**——转录锁与其余计时锁改为命名管道独占锁；文档直接陈述规则，安全规则集中在 `AGENT_ONBOARDING.md` §6；
-  项目里没有 `decisions/` 时 `wao decision` 会说明去哪找。
-- 完整变更见 [`docs/changelog-2026-12-04-v0.15.0.md`](docs/changelog-2026-12-04-v0.15.0.md)。
+- **反馈收件箱**——`wao feedback` 的帮助与宿主手册写明：条目只记在本机，不会自动发往任何地方，由本机操作的人处理。
+- **认证规程**——新增"升级 harness 时"一段：用 `npm run harness-inventory` 盘点，用到才升，升了再认证。
+- **仓库脚本**——去掉 `npm run hygiene` 与 `npm run test:report`；`npm run report` 仍把标准测试结果画成 HTML。
+- **文档**——`docs/milestone-discipline.md` §9 写明版本号规则、1.0.0 门槛与发版门槛。
+- 完整变更见 [`docs/changelog-2026-12-04-v0.15.1.md`](docs/changelog-2026-12-04-v0.15.1.md)。
 
 ## 当前状态
 

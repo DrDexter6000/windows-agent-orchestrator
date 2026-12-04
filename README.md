@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.0.md)
+[![version](https://img.shields.io/badge/version-v0.15.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.1.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,23 +58,16 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.15.0 (2026-12-04)
+## What's new in v0.15.1 (2026-12-04)
 
-- **Upgrade action** — `lead_preflight` lane rows are slimmer (about half the bytes): each row keeps
-  id, family, cost tier, peak status, star ratings with their basis type, review reasons, caveat count,
-  quota pool, dispatch hold and context/media facts. Caveat and cost text and rating sources move to
-  `wao lanes`. Dispatch and consult receipts carry `laneRules` as a count, a pointer and the current
-  peak snapshot; the full Owner rules live in `lanes.ownerRules` and `wao lanes`. Restart MCP hosts.
-- **Read-only runs** — read-only reuse rounds run in per-generation private clones under the run
-  directory, not in linked worktrees of your repository; `wao worktree reclaim` collects them.
-- **Reclaim** — `--ref-root <dir>` (repeatable) also counts short-SHA references in `.md` files kept
-  outside the repository; planning caches per-transcript facts and runs read-only git checks concurrently.
-- **Reviews** — from round 2 on, every consult receipt carries a one-line reminder to weigh necessity,
-  economy and ROI; it is advice, not a stop.
-- **Stability and docs** — transcript and remaining time-based locks are named-pipe exclusive locks;
-  docs state rules directly, safety rules sit in `AGENT_ONBOARDING.md` §6, and `wao decision` says where
-  to look when a project has no `decisions/`.
-- Full changelog: [`docs/changelog-2026-12-04-v0.15.0.md`](docs/changelog-2026-12-04-v0.15.0.md).
+- **Feedback inbox** — `wao feedback` help and the host manual now say entries stay on this machine and
+  are never sent anywhere automatically; whoever runs the machine handles them.
+- **Certification runbook** — a short "upgrading a harness" section: inventory with
+  `npm run harness-inventory`, upgrade only when you need to, re-certify after upgrading.
+- **Repository scripts** — `npm run hygiene` and `npm run test:report` are gone; `npm run report` still
+  renders the canonical test results as HTML.
+- **Docs** — `docs/milestone-discipline.md` §9 states the version rule and the 1.0.0 and release thresholds.
+- Full changelog: [`docs/changelog-2026-12-04-v0.15.1.md`](docs/changelog-2026-12-04-v0.15.1.md).
 
 ## Current status
 
