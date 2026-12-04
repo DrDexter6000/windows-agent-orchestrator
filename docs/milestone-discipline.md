@@ -1,7 +1,7 @@
 # Milestone 工作纪律
 
 > 状态：强制执行。
-> "milestone"现只指已全部完成的 M0–M13 历史系列（`docs/roadmap.md`：无进行中项）；现行开发单位是批次（沿维护者私有台账推进，不在公开仓库）与发版周期（semver + §9 检查单），本纪律对两者同样强制，不允许跳过 gate 或遗留技术债。
+> "milestone"现只指已全部完成的 M0–M13 历史系列（`docs/roadmap.md`：无进行中项）；现行开发单位是批次与发版周期（semver + §9 检查单），本纪律对两者同样强制，不允许跳过 gate 或遗留技术债。
 > 各节适用：§2、§5、§7–§9 现行；§1、§3、§6 部分现行——task 拆分、技术债处置与实战经验按批次执行，`M<milestone>-<序号>` 记法与"每个 milestone 收尾"的语境随系列结束（§6.3/§6.7 仍被测试与决定引用）；§4 已无对象，全节收成指针。
 
 ## 1. Task 拆分要求
@@ -30,7 +30,7 @@ gate 类型按 task 性质选：
 
 milestone 完成后，必须审计以下技术债类别。发现的技术债要么当场修，要么记入 backlog 并标明不修的理由和触发条件。
 
-> 记入的地方只有一处：台账是维护者私有记录（不在公开仓库），一条一行，格式与增删规则见该表表头。
+> 记入的地方只有一处：技术债台账，一条一行。
 
 | 类别 | 检查内容 |
 |------|---------|
@@ -43,11 +43,11 @@ milestone 完成后，必须审计以下技术债类别。发现的技术债要�
 
 ## 4. 完成定义（milestone 级）
 
-milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）：发版门槛见 §9 与决定 0038；真实运行时证据见 §6.1、§6.7；工作流/阶段闭合见 §8 与决定 0034。
+milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）：发版门槛见 §9；真实运行时证据见 §6.1、§6.7；工作流/阶段闭合见 §8。
 
 ## 5. 不留技术债的原则
 
-- 发现即处置：当场修，或经源头判断（含同类问题史检索）后按 Owner 批准的取舍延后并登记触发条件；同类问题第二次出现补丁前必须先写源头归因，不原地打第三个补丁（决定 0034）
+- 发现即处置：当场修，或经源头判断（含同类问题史检索）后按 Owner 批准的取舍延后并登记触发条件；同类问题第二次出现补丁前必须先写源头归因，不原地打第三个补丁
 - 每个临时桥接代码必须标注"何时拆除"
 - 不允许"先跑起来再说"的未测代码合入
 
@@ -84,7 +84,7 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
 
 - 完成判定、provider、metrics 相关代码在每个 backend、每个 provider 各有一条路径。只修打红的那条、不同步其余同类路径，这种局部修复会被独立 reliability 测试（真实 provider）再次打红。
 - 规则：涉及完成判定 / provider / metrics 的修改，必须问"同类路径（其它 backend、其它 provider）有没有同样问题"，全部验证才算完成。npm test 全绿 ≠ 实测可用。
-- 规则（决定 0034 扩展）：补丁交付说明须自声明治标/治本；同类问题第二次出现 → 先检索 tech-debt/事故记录、写一段共同原因归因再动手，不打无归因的第三个补丁。
+- 规则：补丁交付说明须自声明治标/治本；同类问题第二次出现 → 先检索技术债与事故记录、写一段共同原因归因再动手，不打无归因的第三个补丁。
 
 ### 6.7 reliability 套件：完成判定/provider 路径修改的硬门槛
 
@@ -127,10 +127,10 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
 | ② | `registryInventory.buildCertMap` | `<runDir>/reliability-summary.json` | 已钉（服务层缺失/损坏/存在三形状 + providerKey 透传钉）——勿重复造轮子 | `src/application/registryInventory.js` 的 `buildCertMap`；`test/registry-roles/applicationRegistryInventory.test.js` |
 | ③ | `onboarding --endorse-worker` 读台账 | `reliabilitySummaryPath = <config.runDir>/reliability-summary.json` | 已隔离（服务层测试注入路径） | `src/commands/onboarding.js` 的 `reliabilitySummaryPath` |
 | ④ | 认证门 `--require-certified` 读 summary | `<runDir>/reliability-summary.json` | 已隔离（cli.test.js 认证门用例全部注入 `--run-dir`） | `src/runManager.js` 的 `RunManager.start`（`requireCertified` 分支）；`test/isolation-infra/cli.test.js`（`--require-certified` 用例） |
-| ⑤ | `runs dashboard` 读 `.wao/pipeline/` | `resolveTargetCwd` 回退 `process.cwd()`，经 `getWaoStateDir` 得状态目录下的 `pipeline/`（链接工作树与 `.wao-worktrees/<run>` 里是主工作树的 `.wao/`，决定 0111；DECL-/STAGE- 曝光注入） | 已隔离（cli.test.js 的 runsDashboardCommand 用例与 `test/run-lifecycle/boundReadSweep.test.js` 的两处调用都注入 `--cwd <temp>`）；这一面还没有机械守卫，见 7.5 | `src/commands/runs.js` 的 `runsDashboardCommand`；`src/commands/shared.js` 的 `resolveTargetCwd`；`src/waoDir.js` 的 `getWaoStateDir` |
+| ⑤ | `runs dashboard` 读 `.wao/pipeline/` | `resolveTargetCwd` 回退 `process.cwd()`，经 `getWaoStateDir` 得状态目录下的 `pipeline/`（链接工作树与 `.wao-worktrees/<run>` 里是主工作树的 `.wao/`；DECL-/STAGE- 曝光注入） | 已隔离（cli.test.js 的 runsDashboardCommand 用例与 `test/run-lifecycle/boundReadSweep.test.js` 的两处调用都注入 `--cwd <temp>`）；这一面还没有机械守卫，见 7.5 | `src/commands/runs.js` 的 `runsDashboardCommand`；`src/commands/shared.js` 的 `resolveTargetCwd`；`src/waoDir.js` 的 `getWaoStateDir` |
 | ⑥ | `config/agents.json` 默认 registry | `config.registry` 默认 `config/agents.json` | 确认无测试裸用默认（registry 用例全部显式 `--registry`） | `config/default.json` 的 `registry`；`src/cli.js` 的 `hardcodedDefaults.registry` |
 | ⑦ | 写面边界声明 | `frictionLog.js` 写 `<runDir>/../.dev/friction-log/` 及同类写面 | 不测（写污染风险高于盲区收益；向真实环境做写注入的方案已否决）——表内明写一行防静默漏 | `src/frictionLog.js` 的 `frictionLogDirFromRunDir` |
-| ⑧ | 半 .wao 形状注记 | `.wao/decisions/` 不再随本仓库跟踪（决定档是维护者私有记录，不在公开仓库）；pipeline、handoff、会审组记录等本地状态经 `getWaoStateDir` 读写主工作树的 `.wao/`（决定 0111） | 环境差异以此为准——交付验证树与隔离工作树里，不带 `--cwd` 的本地状态读写面看到、写到的是主检出的真实 `.wao/`，测试照 ⑤ 注入 `--cwd <temp>` | `.gitignore` 的 `.wao/*`、`!.wao/decisions/` 与 `.wao/decisions/` 三行 |
+| ⑧ | 半 .wao 形状注记 | `.wao/decisions/` 不随本仓库跟踪；pipeline、handoff、会审组记录等本地状态经 `getWaoStateDir` 读写主工作树的 `.wao/` | 环境差异以此为准——交付验证树与隔离工作树里，不带 `--cwd` 的本地状态读写面看到、写到的是主检出的真实 `.wao/`，测试照 ⑤ 注入 `--cwd <temp>` | `.gitignore` 的 `.wao/*`、`!.wao/decisions/` 与 `.wao/decisions/` 三行 |
 | ⑨ | `harness-inventory` 缺省 registry | `npm run harness-inventory` 缺省读 live `config/agents.json`（Lead 的盘点命令；认证 runbook「harness 版本巡检」②） | 确认无测试裸用默认——用例全部显式 `--registry` temp 夹具，探针/npm 查询/更新器日志读取走注入缝 | `scripts/reliability/harness-inventory.mjs` 的 `parseArgs`（缺省值）与 `collectRows`（注入缝） |
 
 - 规则：每轮触碰环境读取面的 milestone，先重跑四个盘点 grep（reliability-summary / runDir 回落 / .wao 路径 / process.cwd()），枚举表可补不可漏；新面必须落行。
@@ -148,19 +148,19 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
 - 读取面的规则只覆盖 registry validate/list。后续触发登记（出现下述任一情况时扩规则，不提前扩）：runs/dashboard 族出现不带 `--cwd` 的裸调用（单行 argv 规则认不出这一形状）、`registry list` 裸默认 run-dir（argv 形）、execSync 字符串形 spawn 的机械识别。
 - 规则：机械守卫规则必须配合成源单元测试（规则红/合法形状不触发）+ 变异自证，白名单逐条带理由、失效即删。
 
-## 8. 决策与收尾卫生（ADR 0034）
+## 8. 决策与收尾卫生
 
-- 发版（含 PATCH）按 §9 发版检查单执行——决定 0038 与 0109 的操作入口（changelog 快照义务、README 版本守卫、tag 规矩的指针都在彼处，本条不承载流程正文，防同文件第二份陈述漂移）。
+- 发版（含 PATCH）按 §9 发版检查单执行（changelog 快照、README 版本守卫与 tag 规矩都在那里）。
 - 重大取舍（需立决定档级别的）方案对比必须含"重建/重写"行并附长期沉默成本；以成本/工作量为由删除该行越权——成本否决权只在 Owner。
 - run 的树/分支收尾边界：交付分支 `wao/<runId>` 只经 `wao worktree reclaim` 的计划、进了已验证的 bundle 之后才删（谁判定见 `docs/02-architecture.md` §4.3「人工清退」）；ephemeral 只读轮的树是私有克隆，删前查克隆里有没有新提交、有则整个克隆保留+记事件；旧转录的链接树仍在释放成功后回收零独有分支。放行门与流程见 `docs/usage/maintenance.md`「管理历史 run」「批量清退」，本条只收拢边界指针。
 - SKILL.md 受瘦身上限约束不承载正文；当前帽值与变更记录以 docs-consistency 的 SKILL 帽守卫为唯一权威，本条不重复数值，防第二份陈述漂移。
-- 工作流/阶段闭合时跑 `npm run hygiene`（决定 0035 守卫库存 W1–W5）并把结果贴进闭合记录；红灯未处理不得宣告闭合。
+- 工作流/阶段闭合时跑 `npm run hygiene`（守卫库存 W1–W5）并把结果贴进闭合记录；红灯未处理不得宣告闭合。
 
-## 9. 发版检查单（决定 0062）
+## 9. 发版检查单
 
 > 定位：发版纪律的唯一权威家（ssot.md §1.3），规则、有序动作与证据落点都在本节。
 >
-> **版本号**（唯一来源：仓库根 `package.json` 的 `version`）。1.0.0 之前：升级要用户动手（删改命令、参数、MCP 工具或字段，已有输出含义变了，旧配置失效，宿主或 Lead 须改做法）升 MINOR 并附升级须知；其余向后兼容的改动（新增、修复、文档）升 PATCH；两类都有按 MINOR；把错值改对算修复。1.0.0 起按 semver：契约面破坏升 MAJOR、新增能力升 MINOR、修复升 PATCH。已发布的 tag 不改号。**1.0.0 门槛**：全量套件白天首过稳定（台账 TD-194 关闭）。**发版门槛**：打 tag 前全量 `npm test` 绿、`npm run reliability` 通过（第 4、5 步），无条件；deepseek-pro 常驻豁免，直到 Owner 说该模型真的更新上线（Owner 2026-11-29），其余车道逐次具名豁免。
+> **版本号**（唯一来源：仓库根 `package.json` 的 `version`）。1.0.0 之前：升级要用户动手（删改命令、参数、MCP 工具或字段，已有输出含义变了，旧配置失效，宿主或 Lead 须改做法）升 MINOR 并附升级须知；其余向后兼容的改动（新增、修复、文档）升 PATCH；两类都有按 MINOR；把错值改对算修复。1.0.0 起按 semver：契约面破坏升 MAJOR、新增能力升 MINOR、修复升 PATCH。已发布的 tag 不改号。**1.0.0 门槛**：全量套件白天首过稳定。**发版门槛**：打 tag 前全量 `npm test` 绿、`npm run reliability` 通过（第 4、5 步），无条件；deepseek-pro 常驻豁免，直到 Owner 说该模型真的更新上线（Owner 2026-11-29），其余车道逐次具名豁免。
 >
 > 其余文档提及发版只指回本节。每步执行后留证据记录（命令/日期/结果指针，落在当次 changelog 或发版收尾记录里）——空着即未执行。
 
@@ -172,12 +172,12 @@ milestone 级完成定义已无对象（M0–M13 全部完成，不再新增）�
    - 人工判断按批次把本周期切成段，每段一份只读任务书、一场单席会审（`wao consult run <brief> --seats <lane> --fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST`）。不要在一份任务书里按席位分工：席位不知道自己是哪一席，v0.10.0、v0.11.0 都因此漏核过一段。任务书四问：Q1 结论、现状一致、体系完整、台账与决定；席位只读，不跑测试，不调付费运行时。
    - 升 MINOR 时另做一轮使用走查（Owner 2026-12-01）：站在宿主 Lead 的视角沿主要场景线（接入、派发与验收、出错排障、开发与发版、认证、Owner 决定点）走一遍，每步核对读哪份文件、跑哪条命令、照抄能不能成、出错有没有出口。怎么分工（如分线派只读 worker、结论交会审）由 Lead 定。
    - 发现的问题在第 1 步之前修完；查了什么、查到什么、怎么修的，写进当次 changelog 的证据节。`docs-consistency` 守卫只防已知漂移（`docs/ssot.md` §4），不能代替本步。
-1. 改版本号：仓库根 `package.json` 的 `version`（唯一的版本源——CLI 与 MCP 从它派生；README 的版本面是第 2 步的手改字段）；升哪一位按决定 0109。先改号、后跑全量、最后打 tag：版本前缀类测试在改号后才会翻红。
+1. 改版本号：仓库根 `package.json` 的 `version`（唯一的版本源——CLI 与 MCP 从它派生；README 的版本面是第 2 步的手改字段）；升哪一位。先改号、后跑全量、最后打 tag：版本前缀类测试在改号后才会翻红。
 2. 版本面手改同步（全量之前）：README 双语徽章/What's new 标题/快照链接是手写字段被守卫钉到 package.json，不是生成物——升号后必须先手改同步，否则下一步全量必红；同时建立本版的 changelog 快照文件（第 6 步只做追加定稿），并在 `docs/releases.md` 的快照表加一行（没有守卫钉住它）。
 3. surface 再生成：本轮 MCP surface / CLI help 有变动 → `npm run gen:surface` 并提交 `docs/surface/*` 生成物（ssot.md §1.3 生成参考层纪律）；MCP tool-surface 的 wire 冻结面（字节 SSOT）变动走既有重冻流程并附变更注记。
 4. 全量 `npm test` 绿。白天命中既有翻绿处置条件时：保留首红证据、按既有流程复跑后再进下一步——资格闭集与复跑规则以 `docs/troubleshooting.md` §8.1 为权威，本节不复制、不扩大为"任意失败皆可重跑"。
-5. `npm run reliability`（真实 token）通过。做法：逐车道 `npm run reliability -- --agent <lane>`，每条一两分钟、token 不多，不必避开 GLM 高峰；跳过挂着 `dispatchHold` 的车道（整表跑不认暂停标记，会去探测它们），这些车道在发版开始时就问 Owner 是否豁免；不并发（TD-370）；最后 `npm run smoke`。发版门槛无条件（本节开头；§6.7 的交付级触发条件不能反向取消发版义务）。如实区分三种状态：通过 / 未完成（缺项登记，不得勾成通过、不得成为下一版先例）/ 豁免。单席增量重认证 ≠ 本次完整矩阵已跑（§6.7 保留语义）。越界写拦截的证据组成不在本节维护（决定 0084、0086）：见 `docs/certification-runbook.md`「delta 认证规程」的「越界写拦截的证据组成与已知上限」条。唯一开口 = Owner 逐次具名豁免：Owner 原话、对应具体版本与具体缺项（跳过哪些矩阵行/理由/日期），落在当次 changelog；不常驻、不沿用上一版；豁免记录状态是"豁免"，永不是"通过"。Owner 给过的常驻豁免只记在决定 0038 的修订条里（现有 deepseek-pro 一条），每版 changelog 照录。
-6. changelog 快照定稿（每次发版，决定 0109）：`docs/changelog-<date>-vX.Y.Z.md`——只追加不回改，勘误以追加节补。节照上一版：主题分组、升级须知、本次发版自带的变化、SSOT 核查、reliability 豁免、发版门槛证据；总量与发版记录在打 tag 后追加。
-7. 1.0.0 额外门槛判定（打 tag 之前）：TD-194 关闭，即全量套件在白天首过稳定（决定 0038 第 4 条可验证线）。0.x 阶段白天套件波动不阻塞发版（由 0038 第 5 条的复跑流程兜底），但阻塞 1.0.0。
+5. `npm run reliability`（真实 token）通过。做法：逐车道 `npm run reliability -- --agent <lane>`，每条一两分钟、token 不多，不必避开 GLM 高峰；跳过挂着 `dispatchHold` 的车道（整表跑不认暂停标记，会去探测它们），这些车道在发版开始时就问 Owner 是否豁免；不并发；最后 `npm run smoke`。发版门槛无条件（本节开头；§6.7 的交付级触发条件不能反向取消发版义务）。如实区分三种状态：通过 / 未完成（缺项登记，不得勾成通过、不得成为下一版先例）/ 豁免。单席增量重认证 ≠ 本次完整矩阵已跑（§6.7 保留语义）。越界写拦截的证据组成不在本节维护：见 `docs/certification-runbook.md`「delta 认证规程」的「越界写拦截的证据组成与已知上限」条。唯一开口 = Owner 逐次具名豁免：Owner 原话、对应具体版本与具体缺项（跳过哪些矩阵行/理由/日期），落在当次 changelog；不常驻、不沿用上一版；豁免记录状态是"豁免"，永不是"通过"。常驻豁免见本节开头，每版 changelog 照录。
+6. changelog 快照定稿（每次发版）：`docs/changelog-<date>-vX.Y.Z.md`——只追加不回改，勘误以追加节补。节照上一版：主题分组、升级须知、本次发版自带的变化、SSOT 核查、reliability 豁免、发版门槛证据；总量与发版记录在打 tag 后追加。
+7. 1.0.0 额外门槛判定（打 tag 之前）：全量套件在白天首过稳定。0.x 阶段白天套件波动不阻塞发版（由失败文件的隔离复跑兜底，见 `docs/testing.md`），但阻塞 1.0.0。
 8. 最终候选提交：全部证据（第 4/5 步）必须落在 tag 将指向的那个提交上——tag 只指向已验证工件。
 9. 打 tag 并推送：annotated（`git tag -a vX.Y.Z`）→ 先推 main 再推 tag。轻量 tag 违规不重打（重打会改变已发布的 tag 对象），只在 changelog 勘误节登记。

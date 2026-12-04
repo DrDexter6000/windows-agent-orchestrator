@@ -40,7 +40,7 @@ phase6-session-reuse.json`（正负向）。**不支持在途纠偏**（`run_cor
 token 用量来自 `session/prompt` 响应的 usage（可为 null——缺失即无 metrics 事实，
 `usage_update` 上下文占用绝不计入 input）。认证走独立 lane（新 agentId + delta 档起），
 经 `npm run reliability -- --agent <lane>` 认证前 registry 诚实显示
-`certification:null`。设计依据见决定 0031。
+`certification:null`。
 
 `registry validate` 的能力交叉 `⚠` warning（均不阻塞派发、不影响 exit code）：
 validate 加载 backend **代码类**的闭集能力声明做纯静态交叉校验（只读类声明，不为校验启动任何
@@ -71,7 +71,7 @@ reliability 认证的 `metricsNonZero` 检查按 backend 能力声明条件适�
 
 - **只换模型** = 改既有车道在 `config/lanes.json` 里的 `model` 字段——lane 内操作（组合权在 Owner：
   改车道表 + 付认证费，见 docs/team-roles.md §Lane）。
-- **新 backend 的标准登记项——生命体征与收口**：口径只有一条，没有生命体征才由控制面收口，有生命体征去留归 Lead；适配层逐个落地。入册时写明并登记到 `src/backends/factory.js` 的 `CAPABILITY_NOTES.<backend>.vitalSigns`（缺项生成即红）：①控制面在这条后端上读得到哪些体征；②每道"等不到进展"的收口门到点时先看这些体征，全无才收口；③让收口门续命的体征落成 `runtime_activity` 事实（Lead 下钻时看得见）；④做不到的地方如实登记为例外。为什么见决定 0069。
+- **新 backend 的标准登记项——生命体征与收口**：口径只有一条，没有生命体征才由控制面收口，有生命体征去留归 Lead；适配层逐个落地。入册时写明并登记到 `src/backends/factory.js` 的 `CAPABILITY_NOTES.<backend>.vitalSigns`（缺项生成即红）：①控制面在这条后端上读得到哪些体征；②每道"等不到进展"的收口门到点时先看这些体征，全无才收口；③让收口门续命的体征落成 `runtime_activity` 事实（Lead 下钻时看得见）；④做不到的地方如实登记为例外。
 - **明确要求另一 CLI/runtime 驱动** = 新 backend = Owner 决策（backend 闭集成员增补属
   Owner 裁量）。
 
@@ -93,7 +93,7 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 
 **改一条车道**（型号、effort、通道、默认接线、认证档位）：
 ① 只改 `config/lanes.json` 的这条车道：四轴、`wiring` 或 `certification.profile`。每台机器的注册表都与车道表
-合成，下一次请求起按新值走，私有 `config/agents.json` 不用动（决定 0137）。给车道换 backend 时改用新的车道 id：
+合成，下一次请求起按新值走，私有 `config/agents.json` 不用动。给车道换 backend 时改用新的车道 id：
 各机器覆盖里的本机值是按旧 backend 写的；
 ② 认证档位变化（模型/通道）时走 delta 认证；**effort 调整 = delta 重取证**：四元组指纹虽
 不含 effort，但 executionProfile 失真即认证不再代表执行特征——重取证范围 = effort 相关 drill
@@ -118,17 +118,17 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 
 | backend | 上游会话续接原语 | 实测（as-of 当日） | 上游在途消息原语 | 实测 | 官方渠道（变更信息源） |
 |---|---|---|---|---|---|
-| claude-code | `--session-id` / `--resume` | 已接线（组合层认证在册；2.1.330 上 opus delta 认证（conditional）、真实续修冒烟接回原会话；fable 同一程序未单独复测；原语未复核，2026-11-20；`--resume` 沿用建会话时的系统提示、新的 `--append-system-prompt` 不生效（haiku 探针），续修轮合同改由提示词重述，第 110 批，2026-11-18） | stdin stream-json 排队 | 已接线（supportsInFlightCorrection=true） | npm `@anthropic-ai/claude-code`（native 同序列）＋ github.com/anthropics/claude-code CHANGELOG.md |
-| codex | `codex exec resume <thread_id>`（会话标识来自 `thread.started.thread_id`；另有 `codex fork`） | **已接线**（2026-09-21，`supportsSessionReuse=true`；0.170.0 上 sol、astra 认证（certified）、跨 run drill 与真实续修冒烟通过；升级前用 WAO 的沙箱参数在 0.169.0 与 0.170.0 上各做首轮与续修轮写越界探针，工作区外写入两版都被拒（0.170.0 把旧式 `sandbox_mode` 改走权限配置，#61134/#61136/#61144），原语未复核，2026-11-18；0.171.0（#61276 改 Windows 文件系统沙箱的准备流程，#61706 让 `exec` 改走共享 app-server 客户端）：升前在旁装目录用 WAO 的沙箱参数做首轮与续修轮写越界探针，两版工作区外写入都被拒，`--json` 事件的类型与字段逐项相同；升级后 sol、astra 认证（certified）、跨 run drill 与真实续修冒烟通过，2026-11-21；`exec resume` 沿用建会话时的 developer instructions、新的 `-c developer_instructions` 不生效（直跑探针），续修轮合同改由提示词重述，第 110 批，2026-11-18）；上游正向跨 run 携带上下文、错 id → `no rollout found` exit 1（直跑实测） | `codex queue`（给已有 session 排队消息；0.158.0 起本地在册） | **exec 通道实测阴性（2026-09-30，三次探针）**：消息入队被接受，但 headless `codex exec` 活轮次不消费、exec 单轮结束即退出不续跑；`instant_interrupt`（0.159.0 引入，官方标注 under-development）两端开启后仍无效。queue 预期面向常驻会话面（TUI/app-server）。0.165.0 复测（2026-10-29）仍阴性：`codex queue` 返回已入队，exec 活动轮照旧不消费；上游 app-server 协议在册 `turn/steer`、`turn/interrupt`（`codex app-server generate-json-schema`，未 live 实测），WAO 未接线——要把 codex 后端改走 app-server 通道（TD-321） | npm `@openai/codex` ＋ GitHub releases |
-| deepseek-acp | ACP `session/resume`（0.2.1-rc.4 的 initialize 仍广告 `sessionCapabilities` close/list/resume，2026-10-28 直跑） | 已接线（ADR-0031 §3.6）；跨 run 恢复的真实派发证据见 `scripts/reliability/dsh-acp/evidence/phase6-session-reuse.json`（2026-11-21 在 0.2.2-rc.5 上重取）；0.2.2-rc.5（2026-11-21 升级）：升前旁装、用独立 DSH_HOME 与临时注册表比对 acp 档组成——新增 `tool-agent-team`（任务看板 `team_task_*`，Team 模式对新会话默认关，招队友仍靠已关闭的 subagent 工具）与 `tool-executor-native`，去掉 `tool-subagent-list-agents`；`apply_patch` 在 acp 档 `applyPatch:false` 不暴露（若开启要先进 WAO 的写类工具名单）；ACP 桥的工具状态值、更新类型、退出码不进 `rawOutput` 均未变；delta 认证（conditional）、跨 run drill、rc.4 建的会话在 rc.5 上真实续修、`wao stop`（stop_verified）通过 | 上游无（ACP 无在途消息改写，F7 实测；0.2.1-rc.4 的 initialize 同样没有在途注入能力，2026-10-28） | 上游无此能力 | npm `@deepseek-ai/dsh`（dist-tag 全是预发布，当前值见实测格；本机装 0.2.2-rc.5）＋ GitHub deepseek-ai/deepseek-harness releases（tag 形如 `dsh-v0.2.1-rc.2`） |
-| kimi-web | 会话常驻 `kimi web` 本地服务器（`POST /api/v1/sessions/{id}/prompts` 续用既有 session；2.4.0 起有 prompt 级中止 `POST …/prompts/{promptId}:abort`：2026-10-29 实测该轮转为 cancelled，这一轮已启动的命令进程要删会话才收；2.1.1 时 8 个动作名实测阴性） | 已接线（2026-09-30 新增 backend，`supportsSessionReuse=true`；2.4.0 实派与 OpenAPI 核对通过，所用 9 个端点仍在册，2026-10-28；2.5.0 起删了 WS subscribe、快照、status 与 task 端点，WAO 均未用到，会话形状仍带 busy/main_turn_active；2.5.2 上实派冒烟与 delta 认证（conditional）通过，会话复用 drill 未复测，2026-11-10；2.6.0 删了 `GET /sessions/{id}/transcript`；第 109 批改读 `GET …/agents/main/turns`，只支持 2.6+，本机同步换成 2.6.3（2.5.2 留作 `kimi-2.5.2.exe.bak`）。2.6.3 上 delta 认证（conditional）、真实续修（接回原会话）、真实在途纠偏、`wao stop`（stop_verified）通过；`before_ordinal` 实测为不含；2.5.2 建的会话迁移后经 turns 可读，2026-11-18。2.7.2：会话详情与会话列表条目的 `busy`/`main_turn_active` 换成 `activity`（`idle`|`turn`|`background`），`GET …/messages` 删除（404），其余用到的端点形状不变（fixtures `kimi-2.7.2/`）；第 128 批在读取边界把 `activity` 投影回原来那一对（依据：2.6.3 在后台任务运行时报 `busy:true`、`main_turn_active:false`），停止验证的消息计数改读 turns，2.6 与 2.7 都支持；本机换成 2.7.2（2.6.3 留作 `kimi-2.6.3.exe.bak`），delta 认证（conditional）、真实续修（接回原会话）、`wao stop`（stop_verified）通过，会话列表按 `before_id` 翻页实测完整（52 个会话，页大小 1、2、100 结果相同），2026-11-21） | `POST …/prompts` 排队 + `POST …/prompts:steer` 转入活动轮（`steered:true` 实测）。2.6.3 实测语义变了：转入即打断当前轮，原轮以 completed 无回答结束，纠偏作为下一轮的开场消息开轮（fixtures `t3-*`/`t4-*`）；2.6 另有 `POST …/steer` 一步转入，WAO 未用。2.7.2：工具调用执行中转入时要等工具跑完才开轮，期间 prompts 列表与轮里都看不到它（fixtures `kimi-2.7.2/t7-*`）；第 129 批改为归属轮还在 running 时按住、最长 30 分钟，2026-11-21 | 已接线（`sendCorrection`，2026-09-30 实测；2.6.3 上运行等纠偏开的那一轮收口，真实纠偏冒烟通过，2026-11-18；2.7.2 上工具执行中转入的真实纠偏冒烟通过（第 129 批之前转入 8 拍即判失败），2026-11-21） | kimi 二进制自身的渠道：npm `@moonshot-ai/kimi-code` ＋ GitHub MoonshotAI/kimi-code releases（`kimi web` 与 CLI 同包同源；服务身份证据走 harness 版本巡检「证据纪律」条的认证探针脚本，不占本列） |
-| zcode | session/resume（bundle 源码核证 2026-10-01：持久化恢复 + 注册进本进程会话表，zcode.cjs:15262/15256/15245 依据链；**live 逐测 2026-10-10**：跨进程 resume 真跑实证——B′ 探针 turn3 + 生产冒烟两轮 + 桥验证派发，bundle b816e386/15647 行〔3.15.1，当日桌面自更〕，消息/part 身份原语同日实证） | 已接线（2026-10-01 新增 backend；resume 轮次序 resume→setModel→send，跳过 resume 的 setModel 必抛 "Session is not active"；3.16.3（捆绑 CLI 0.17.0）bundle 复核：`Session is not active` 与每进程一张的 sessions 表仍在（行号已漂移），resume 次序依据成立，2026-10-29；桌面 3.17.2（捆绑 CLI 0.17.1）为官方最新，原语未复核，2026-11-10；2026-11-11 升到 3.18.0（捆绑 CLI 仍自报 0.17.1，zcode.cjs sha256 26785f28…090d）：`session/messages` 的消息与 part 身份字段改拼写（info.messageId / parentMessageId，part partId / messageId / sessionId / callId），旧代码读不到身份、轮次永不完成；第 104 批两种拼写都认。两版各跑一轮实测比对，次序、通知与 usage 形状不变；续修实测接回原会话；glm-flash、glm-pro 在已装 3.18.0 上 delta 认证通过；2026-11-12 经应用内更新升到 3.18.2（zcode.cjs sha256 08726b5e…2b2c）：协议方法名字符串集合与身份字段计数同 3.18.0，glm-flash、glm-pro delta 认证通过；11-17 巡检确认 3.18.2 为官方最新；2026-11-19 经应用内更新升到 3.19.0（zcode.cjs sha256 6b84e928…，捆绑 CLI 自报 0.17.3；官网 changelog 未列 3.19.x），之后三条 glm-pro 运行正常收口，后续失败均为 GLM 额度，2026-11-20；2026-11-21 经应用内更新升到 3.19.1（zcode.cjs sha256 4b90ae04…，捆绑 CLI 自报 0.18.0），glm-flash、glm-pro delta 认证（conditional）、glm-pro 真实续修冒烟通过（接回原会话），2026-11-21；2026-11-22 经应用内更新升到 4.0.0（zcode.cjs sha256 0de95ddd…，捆绑 CLI 仍报 0.18.0；官网 changelog 未列 4.0）：装前解包比对，协议方法名、通知类型、身份字段计数与 27 个数据库迁移都同 3.19.1，真实单轮的通知与消息形状一致；解包件上 glm-flash delta 认证（conditional）与真实续修冒烟通过（接回原会话），装后 glm-flash、glm-pro delta 认证（conditional），2026-11-22） | 协议未见在途注入原语：0.17.0 的 `session/send` 遇活动轮仍抛 -32010，`turn.steerQueued` 等转向事件只在桌面端内部（2026-10-29 bundle 核查） | 上游无此能力 | 官网 changelog（zcode.z.ai，产品版本锚）＋应用内更新通道（3.18 起自动下载、用户确认后安装，安装前结束所有运行 zcode.cjs 的进程，含 WAO 在跑的 worker，确认安装前先查无 zcode 车道在跑；各版本元数据在 `cdn-zcode.z.ai/zcode/electron/releases/<版本>/windows-x64/latest.yml`，含 sha512）；捆绑 CLI 为内部序列，随桌面走，自报版本不随桌面升（3.17.2 至 3.18.2 都报 0.17.1），以 zcode.cjs 的 sha256 认版本 |
+| claude-code | `--session-id` / `--resume` | 已接线（组合层认证在册；2.1.330 上 opus delta 认证（conditional）、真实续修冒烟接回原会话；fable 同一程序未单独复测；原语未复核，2026-11-20；`--resume` 沿用建会话时的系统提示、新的 `--append-system-prompt` 不生效（haiku 探针），续修轮合同改由提示词重述，2026-11-18） | stdin stream-json 排队 | 已接线（supportsInFlightCorrection=true） | npm `@anthropic-ai/claude-code`（native 同序列）＋ github.com/anthropics/claude-code CHANGELOG.md |
+| codex | `codex exec resume <thread_id>`（会话标识来自 `thread.started.thread_id`；另有 `codex fork`） | **已接线**（2026-09-21，`supportsSessionReuse=true`；0.170.0 上 sol、astra 认证（certified）、跨 run drill 与真实续修冒烟通过；升级前用 WAO 的沙箱参数在 0.169.0 与 0.170.0 上各做首轮与续修轮写越界探针，工作区外写入两版都被拒（0.170.0 把旧式 `sandbox_mode` 改走权限配置，#61134/#61136/#61144），原语未复核，2026-11-18；0.171.0（#61276 改 Windows 文件系统沙箱的准备流程，#61706 让 `exec` 改走共享 app-server 客户端）：升前在旁装目录用 WAO 的沙箱参数做首轮与续修轮写越界探针，两版工作区外写入都被拒，`--json` 事件的类型与字段逐项相同；升级后 sol、astra 认证（certified）、跨 run drill 与真实续修冒烟通过，2026-11-21；`exec resume` 沿用建会话时的 developer instructions、新的 `-c developer_instructions` 不生效（直跑探针），续修轮合同改由提示词重述，2026-11-18）；上游正向跨 run 携带上下文、错 id → `no rollout found` exit 1（直跑实测） | `codex queue`（给已有 session 排队消息；0.158.0 起本地在册） | **exec 通道实测阴性（2026-09-30，三次探针）**：消息入队被接受，但 headless `codex exec` 活轮次不消费、exec 单轮结束即退出不续跑；`instant_interrupt`（0.159.0 引入，官方标注 under-development）两端开启后仍无效。queue 预期面向常驻会话面（TUI/app-server）。0.165.0 复测（2026-10-29）仍阴性：`codex queue` 返回已入队，exec 活动轮照旧不消费；上游 app-server 协议在册 `turn/steer`、`turn/interrupt`（`codex app-server generate-json-schema`，未 live 实测），WAO 未接线——要把 codex 后端改走 app-server 通道 | npm `@openai/codex` ＋ GitHub releases |
+| deepseek-acp | ACP `session/resume`（0.2.1-rc.4 的 initialize 仍广告 `sessionCapabilities` close/list/resume，2026-10-28 直跑） | 已接线；跨 run 恢复的真实派发证据见 `scripts/reliability/dsh-acp/evidence/phase6-session-reuse.json`（2026-11-21 在 0.2.2-rc.5 上重取）；0.2.2-rc.5（2026-11-21 升级）：升前旁装、用独立 DSH_HOME 与临时注册表比对 acp 档组成——新增 `tool-agent-team`（任务看板 `team_task_*`，Team 模式对新会话默认关，招队友仍靠已关闭的 subagent 工具）与 `tool-executor-native`，去掉 `tool-subagent-list-agents`；`apply_patch` 在 acp 档 `applyPatch:false` 不暴露（若开启要先进 WAO 的写类工具名单）；ACP 桥的工具状态值、更新类型、退出码不进 `rawOutput` 均未变；delta 认证（conditional）、跨 run drill、rc.4 建的会话在 rc.5 上真实续修、`wao stop`（stop_verified）通过 | 上游无（ACP 无在途消息改写，F7 实测；0.2.1-rc.4 的 initialize 同样没有在途注入能力，2026-10-28） | 上游无此能力 | npm `@deepseek-ai/dsh`（dist-tag 全是预发布，当前值见实测格；本机装 0.2.2-rc.5）＋ GitHub deepseek-ai/deepseek-harness releases（tag 形如 `dsh-v0.2.1-rc.2`） |
+| kimi-web | 会话常驻 `kimi web` 本地服务器（`POST /api/v1/sessions/{id}/prompts` 续用既有 session；2.4.0 起有 prompt 级中止 `POST …/prompts/{promptId}:abort`：2026-10-29 实测该轮转为 cancelled，这一轮已启动的命令进程要删会话才收；2.1.1 时 8 个动作名实测阴性） | 已接线（2026-09-30 新增 backend，`supportsSessionReuse=true`；2.4.0 实派与 OpenAPI 核对通过，所用 9 个端点仍在册，2026-10-28；2.5.0 起删了 WS subscribe、快照、status 与 task 端点，WAO 均未用到，会话形状仍带 busy/main_turn_active；2.5.2 上实派冒烟与 delta 认证（conditional）通过，会话复用 drill 未复测，2026-11-10；2.6.0 删了 `GET /sessions/{id}/transcript`；WAO 改读 `GET …/agents/main/turns`，只支持 2.6+，本机同步换成 2.6.3（2.5.2 留作 `kimi-2.5.2.exe.bak`）。2.6.3 上 delta 认证（conditional）、真实续修（接回原会话）、真实在途纠偏、`wao stop`（stop_verified）通过；`before_ordinal` 实测为不含；2.5.2 建的会话迁移后经 turns 可读，2026-11-18。2.7.2：会话详情与会话列表条目的 `busy`/`main_turn_active` 换成 `activity`（`idle`|`turn`|`background`），`GET …/messages` 删除（404），其余用到的端点形状不变（fixtures `kimi-2.7.2/`）；WAO 在读取边界把 `activity` 投影回原来那一对（依据：2.6.3 在后台任务运行时报 `busy:true`、`main_turn_active:false`），停止验证的消息计数改读 turns，2.6 与 2.7 都支持；本机换成 2.7.2（2.6.3 留作 `kimi-2.6.3.exe.bak`），delta 认证（conditional）、真实续修（接回原会话）、`wao stop`（stop_verified）通过，会话列表按 `before_id` 翻页实测完整（52 个会话，页大小 1、2、100 结果相同），2026-11-21） | `POST …/prompts` 排队 + `POST …/prompts:steer` 转入活动轮（`steered:true` 实测）。2.6.3 实测语义变了：转入即打断当前轮，原轮以 completed 无回答结束，纠偏作为下一轮的开场消息开轮（fixtures `t3-*`/`t4-*`）；2.6 另有 `POST …/steer` 一步转入，WAO 未用。2.7.2：工具调用执行中转入时要等工具跑完才开轮，期间 prompts 列表与轮里都看不到它（fixtures `kimi-2.7.2/t7-*`）；WAO 改为归属轮还在 running 时按住、最长 30 分钟，2026-11-21 | 已接线（`sendCorrection`，2026-09-30 实测；2.6.3 上运行等纠偏开的那一轮收口，真实纠偏冒烟通过，2026-11-18；2.7.2 上工具执行中转入的真实纠偏冒烟通过（此前转入 8 拍即判失败），2026-11-21） | kimi 二进制自身的渠道：npm `@moonshot-ai/kimi-code` ＋ GitHub MoonshotAI/kimi-code releases（`kimi web` 与 CLI 同包同源；服务身份证据走 harness 版本巡检「证据纪律」条的认证探针脚本，不占本列） |
+| zcode | session/resume（bundle 源码核证 2026-10-01：持久化恢复 + 注册进本进程会话表，zcode.cjs:15262/15256/15245 依据链；**live 逐测 2026-10-10**：跨进程 resume 真跑实证——B′ 探针 turn3 + 生产冒烟两轮 + 桥验证派发，bundle b816e386/15647 行〔3.15.1，当日桌面自更〕，消息/part 身份原语同日实证） | 已接线（2026-10-01 新增 backend；resume 轮次序 resume→setModel→send，跳过 resume 的 setModel 必抛 "Session is not active"；3.16.3（捆绑 CLI 0.17.0）bundle 复核：`Session is not active` 与每进程一张的 sessions 表仍在（行号已漂移），resume 次序依据成立，2026-10-29；桌面 3.17.2（捆绑 CLI 0.17.1）为官方最新，原语未复核，2026-11-10；2026-11-11 升到 3.18.0（捆绑 CLI 仍自报 0.17.1，zcode.cjs sha256 26785f28…090d）：`session/messages` 的消息与 part 身份字段改拼写（info.messageId / parentMessageId，part partId / messageId / sessionId / callId），旧代码读不到身份、轮次永不完成；WAO 两种拼写都认。两版各跑一轮实测比对，次序、通知与 usage 形状不变；续修实测接回原会话；glm-flash、glm-pro 在已装 3.18.0 上 delta 认证通过；2026-11-12 经应用内更新升到 3.18.2（zcode.cjs sha256 08726b5e…2b2c）：协议方法名字符串集合与身份字段计数同 3.18.0，glm-flash、glm-pro delta 认证通过；11-17 巡检确认 3.18.2 为官方最新；2026-11-19 经应用内更新升到 3.19.0（zcode.cjs sha256 6b84e928…，捆绑 CLI 自报 0.17.3；官网 changelog 未列 3.19.x），之后三条 glm-pro 运行正常收口，后续失败均为 GLM 额度，2026-11-20；2026-11-21 经应用内更新升到 3.19.1（zcode.cjs sha256 4b90ae04…，捆绑 CLI 自报 0.18.0），glm-flash、glm-pro delta 认证（conditional）、glm-pro 真实续修冒烟通过（接回原会话），2026-11-21；2026-11-22 经应用内更新升到 4.0.0（zcode.cjs sha256 0de95ddd…，捆绑 CLI 仍报 0.18.0；官网 changelog 未列 4.0）：装前解包比对，协议方法名、通知类型、身份字段计数与 27 个数据库迁移都同 3.19.1，真实单轮的通知与消息形状一致；解包件上 glm-flash delta 认证（conditional）与真实续修冒烟通过（接回原会话），装后 glm-flash、glm-pro delta 认证（conditional），2026-11-22） | 协议未见在途注入原语：0.17.0 的 `session/send` 遇活动轮仍抛 -32010，`turn.steerQueued` 等转向事件只在桌面端内部（2026-10-29 bundle 核查） | 上游无此能力 | 官网 changelog（zcode.z.ai，产品版本锚）＋应用内更新通道（3.18 起自动下载、用户确认后安装，安装前结束所有运行 zcode.cjs 的进程，含 WAO 在跑的 worker，确认安装前先查无 zcode 车道在跑；各版本元数据在 `cdn-zcode.z.ai/zcode/electron/releases/<版本>/windows-x64/latest.yml`，含 sha512）；捆绑 CLI 为内部序列，随桌面走，自报版本不随桌面升（3.17.2 至 3.18.2 都报 0.17.1），以 zcode.cjs 的 sha256 认版本 |
 
-**读法**：①「未测」是**未测**，不是「没有」——期限就是用来逼这些格子在值得填的时候被填掉。②**复用只在 MCP 通道可用**：CLI 后台通道每次派发用一次性 leadSession（`src/commands/run.js`：one-shot 进程没有稳定 Lead 会话），所以 CLI 派发的复用 agent 永远走首轮——真正的跨 run 复用只有 MCP（稳定 leadSession）能给。③**上游有原语 ≠ WAO 已声明支持**：声明 `supportsSessionReuse=true` 要的是 WAO 侧关联面（resume 信封只带前任 WAO runId、sessionId 由 WAO 从转录取回、关联缺失即 fail-closed 拒绝，形状见 ADR-0031 §3.6）加真实跨 run drill 证据（证据登记在 `scripts/reliability/componentDrills.mjs` 的 `SESSION_REUSE_EVIDENCE_SOURCES`：deepseek-acp 用 `scripts/reliability/dsh-acp/wao-reuse-drill.mjs`，同一 ACP 会话跨两次 run 加三项 fail-closed 负对照；codex 用 `scripts/reliability/session-reuse-drill.mjs`，暗号差分对照 + 链深 2 + fail-closed 负对照）。证据覆盖边界 = non-delivery 的 lead_workspace 车道（delivery 复用走 `run.provider_session_bound` 写侧，不在本证据范围）；证据绑定运行时指纹，运行时升级后按既有语义翻 inconclusive，重跑 drill 刷新。④**渠道列不设列级时钟**：鲜度跟随各行的实测口径，渠道内容有变动时行内注明核验日。原语表守卫只检查行集 / 原语锚点 / 表头日期——**不检查渠道列**，渠道内容随 harness 版本巡检人工刷新；"厂商换 npm scope / 迁 changelog 地址"类事件在本机无可观察面，期限钟是唯一兜底。
+**读法**：①「未测」是**未测**，不是「没有」——期限就是用来逼这些格子在值得填的时候被填掉。②**复用只在 MCP 通道可用**：CLI 后台通道每次派发用一次性 leadSession（`src/commands/run.js`：one-shot 进程没有稳定 Lead 会话），所以 CLI 派发的复用 agent 永远走首轮——真正的跨 run 复用只有 MCP（稳定 leadSession）能给。③**上游有原语 ≠ WAO 已声明支持**：声明 `supportsSessionReuse=true` 要的是 WAO 侧关联面（resume 信封只带前任 WAO runId、sessionId 由 WAO 从转录取回、关联缺失即 fail-closed 拒绝）加真实跨 run drill 证据（证据登记在 `scripts/reliability/componentDrills.mjs` 的 `SESSION_REUSE_EVIDENCE_SOURCES`：deepseek-acp 用 `scripts/reliability/dsh-acp/wao-reuse-drill.mjs`，同一 ACP 会话跨两次 run 加三项 fail-closed 负对照；codex 用 `scripts/reliability/session-reuse-drill.mjs`，暗号差分对照 + 链深 2 + fail-closed 负对照）。证据覆盖边界 = non-delivery 的 lead_workspace 车道（delivery 复用走 `run.provider_session_bound` 写侧，不在本证据范围）；证据绑定运行时指纹，运行时升级后按既有语义翻 inconclusive，重跑 drill 刷新。④**渠道列不设列级时钟**：鲜度跟随各行的实测口径，渠道内容有变动时行内注明核验日。原语表守卫只检查行集 / 原语锚点 / 表头日期——**不检查渠道列**，渠道内容随 harness 版本巡检人工刷新；"厂商换 npm scope / 迁 changelog 地址"类事件在本机无可观察面，期限钟是唯一兜底。
 
 ### harness 版本巡检（原语表守卫的人读规程）
 
-> **触发词**：`harness 版本巡检` / `backend 对账`（=`backend 版本对账`）——任一说法均指本节流程；旧名「上游原语复核循环」是历史别名（冻结事故档等旧引用可溯）。本节是原语表守卫失败文案承诺的"节内规程"：守卫只证表行/锚点/日期的机械一致，**不证调研或实测发生过**；守卫绿 ≠ 规程不过时，脱节即改本节。全流程叙事与证据见事故复盘 2026-09-30 kimi-web 接线（维护者私有记录）。
+> **触发词**：`harness 版本巡检` / `backend 对账`（=`backend 版本对账`）——任一说法均指本节流程；旧名「上游原语复核循环」是历史别名。本节是原语表守卫失败文案承诺的"节内规程"：守卫只证表行/锚点/日期的机械一致，**不证调研或实测发生过**；守卫绿 ≠ 规程不过时，脱节即改本节。
 
 **流程（六步，一屏）**：① **触发**（任一即起：期限守卫红（30 天）；事件触发——harness 升级 / WAO 适配层改动 / 新 harness 入册，角色分工见「认证更新的触发器与执行人」节；Owner 指令。事件触发的当场刷新顺带重置期限钟，基线日=最近复核日）。守卫红后先读本表表头的基线日与期限，**先别急着升级**。→ ② **盘点**：`npm run harness-inventory`（读 live 注册表；没有时改用车道表生成的临时注册表并在 stderr 提示，这时的结果证明不了本机实际配置；按实际目标去重出"本地 × 官方最新"对照表；单目标补探 `node scripts/wao-node.cjs scripts/reliability/runtime-identity-cli.mjs --backend <name> --registry <file>`，探配置目标必带 `--registry`，多部署逐目标各调一次，勿以单次调用代表全部目标）。→ ③ **差异与建议（用到才升）**：对 behind 行读官方更新说明按影响面归类（原语面 / 行为 / 安全 / 与 WAO 无关），**带着缺项清单读**——最新版补上本表"未测"格或"上游无原语"结论是升级的正面论据。**追最新版是自选的成本——锁版本、用到才升、升了才认证**：升级建议默认**暂缓**，仅当 ①安全修复、②修复 WAO 正受影响的问题或提供台账里等着的能力、③本地版本已不能用或即将失效（上游下线、认证接口变更）才建议升级，其余记"可升、暂缓"+ 理由。建议连同理由报 Owner——是否升级由 Owner 决定（盘点与建议是 Lead 的职责，可委派研究员代跑盘点命令，核验与建议责任仍在 Lead），执行是操作员。**检出非最新 ≠ 必须升级**；在册的 Owner 暂停投入类裁定在 Owner 明示改变前继续有效，盘点只记版本差、不更新未做的实测结论，暂缓与维持现状同样是合法结论。→ ④ **Owner 决定**。→ ⑤ **升级则实测补证**：直跑探针验证上游原语填"未测"格（结论只有实测可进本表），并对照缺项清单逐项重查（本表"未测"格 + 生成层 `docs/surface/certification.md` 的 false/条件能力轴 + 本表"上游无原语"结论）；原语面变化优先复核对应行；上游出现值得接线的新原语走"接线"出口；ZCode 先装前测试再装（装前解包比对 + 解包件上认证）。→ ⑥ **收口**（见下）。
 
@@ -147,25 +147,25 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 - 【参】测试证明力存疑时用变异自检（删掉实现里的对应赋值，测试必须变红）。
 - 【参】车道带 `dispatchHold`（`config/lanes.json`）的：巡检结论出来后判断是否解除；解除只改这一个字段，读车道表的各个面与派发提示随之改变。
 
-**批次执行纪律**（巡检批次的派发与验证；叙事与归因见 incident 文件）：多行任务书必走 `--prompt-file`（内联多行经 shell 层会截断首行）；任务书点名对象清单并禁止替换，引用的本地路径先核对存在（worker 发现失配应上报而非脑补）；全量验证错峰（本机实测安静窗 01:00–06:00，单时段实测换机重测；长验证前避开 Active Hours 计划内重启）且**会审与全量验证不并行**（资源竞争致 command_timeout）；reverify 至多两条链、仅环境类失败码可用（`docs/usage/delivery.md`），`artifact_mutated` 不具资格——先取证工作树终态再决定重派；销毁性回收先备份保全并 verify、显式路径禁 glob（`docs/02-architecture.md` §4.3「人工清退」）；验收决定即时落账（reject/accept 当轮记录）；文档修复落地前做**并立检查**（grep 同节旧限定词/同义门，防新句旧句并立）；咨询任务书自包含。
+**批次执行纪律**（巡检批次的派发与验证）：多行任务书必走 `--prompt-file`（内联多行经 shell 层会截断首行）；任务书点名对象清单并禁止替换，引用的本地路径先核对存在（worker 发现失配应上报而非脑补）；全量验证错峰（本机实测安静窗 01:00–06:00，单时段实测换机重测；长验证前避开 Active Hours 计划内重启）且**会审与全量验证不并行**（资源竞争致 command_timeout）；reverify 至多两条链、仅环境类失败码可用（`docs/usage/delivery.md`），`artifact_mutated` 不具资格——先取证工作树终态再决定重派；销毁性回收先备份保全并 verify、显式路径禁 glob（`docs/02-architecture.md` §4.3「人工清退」）；验收决定即时落账（reject/accept 当轮记录）；文档修复落地前做**并立检查**（grep 同节旧限定词/同义门，防新句旧句并立）；咨询任务书自包含。
 
 **动作出口**（维持现状、暂缓升级、未测、受阻、暂停投入皆为正当复核结论，不为走完循环强行升级或接线）：仅刷新 → 跳到收口（零变化也要翻基线日写注记）；升级 → ⑤（操作员执行，Lead 界定影响面并安排验证）；实测补证 → 直跑探针填"未测"格；接线（唯一动代码的路径）→ repo-change 行动面（`docs/ssot.md` §0.1）——判断框架：上游原语三态（无原语 / 有原语未接线 / 配置形状不一致）先分清再设计，**"未找到原语"≠"没有原语"**（先查相关 schema/源码/真实响应，勿凭路径名下结论），上游确定性原语优先于 WAO 侧启发式，残余声明按 B′ 判据写明用户影响/允许用途/证据边界/重新评估条件（Owner 决定取舍，审查者只判边界）；实操照历史样例抄（kimi-web 接线批的 brief/spec 与提交链），不冻结模板；会审 → 按风险分配审查范围、先定边界再审，六问检查单与 B′ 判据全文见 incident 文件。
 
-**未接线通道观察表**（决定 0123）。下表的通道与在用通道同属一个产品，WAO 已退役对它们的接线。巡检读在用通道的更新说明（③）时顺带对照"接回条件"，出现即报 Owner，提议走"接线"出口。本表不属闭集，不设原语行与守卫。
+**未接线通道观察表**。下表的通道与在用通道同属一个产品，WAO 已退役对它们的接线。巡检读在用通道的更新说明（③）时顺带对照"接回条件"，出现即报 Owner，提议走"接线"出口。本表不属闭集，不设原语行与守卫。
 
 | 通道 | 同产品的在用通道 | 退役时的缺口 | 接回条件（出现即报 Owner） | 存档 tag |
 |---|---|---|---|---|
 | kimi 无头命令行（`kimi -p … --output-format stream-json`） | kimi-web | 输出不报 token 用量；工具失败只能按输出关键词判 | stream-json 报 token 用量，且工具结果带结构化的错误或退出码 | `archive/kimi-code-backend` |
 | dsh 的 JSON-RPC 入口（`dsh-jsonrpc-agent`） | deepseek-acp | 找不到官方发行渠道（候选 npm 包 E404）；不支持会话复用 | 官方发行这个入口，且支持跨进程续接会话 | `archive/deepseek-harness-backend` |
 
-**收口**（七项齐备才算循环结束）：本表按本轮实际复核范围刷新（**局部刷新保留其他行的实测日期与未测状态**，勿全表刷日期掩盖未复核行）→ 基线日翻日 → 原语表守卫复绿 → `npm run gen:certification` 再生成并提交（字节钉守卫 docsSurface 会拦手改）→ 升级或换代的车道复核 costTier（Owner 给值）；换了模型或 effort 的车道，画像按 `ratedAgainst` 自动标待复核→ 画像复核：`npm run lane-review-stats -- --since <上次巡检日>` 重算会审席位统计（声明了 Q1 却没填的席位不推断，未声明 Q1 的会审才按答复开头推断，决定 0128），查这期间各车道的失败诊断有没有新规律，复测待复核车道，按画像写规则改画像并汇报 Owner（决定 0089）。写规则：七个维度（research、code、review、design、longHorizon、writing、visual）每格要么未评（`stars`、`basis` 都为 null），要么 1–5 星带依据——`measured` 必带样本量 `n` 与 `evidence`（会审号、运行号、提交号或可复现的统计口径），`official` 必带出处，`owner` 不带 `n`；某维度有了实测就以实测格替换 owner 格（提交说明写旧值、新值、依据并汇报 Owner，Owner 可改回）；注意事项里标"（Owner 规则）"的是政策、实测不改，车道级写明"只用 Owner 手动输入"的车道不跑横评、不改格；只标"（Owner）"的原话是观察，被事实推翻可改写，动手前先问 Owner；方案设计、文案、视觉、长程四维暂无横评题，以 Owner 格为准；`ratedAgainst` 与车道表四轴不一致即待复核，已评格都按新身份重测或改回未评后才更新它；`ownerRules` 至多 8 条、合计至多 1000 字→ 刷新记录写进提交说明（范围+结论+证据指针；含版本对照——各 harness 本地×latest、升级建议与 Owner 决定，暂缓/维持现状同样写明）；还在等 Owner 决定的升级建议登记进台账，防"建议过但无人记得"。
+**收口**（七项齐备才算循环结束）：本表按本轮实际复核范围刷新（**局部刷新保留其他行的实测日期与未测状态**，勿全表刷日期掩盖未复核行）→ 基线日翻日 → 原语表守卫复绿 → `npm run gen:certification` 再生成并提交（字节钉守卫 docsSurface 会拦手改）→ 升级或换代的车道复核 costTier（Owner 给值）；换了模型或 effort 的车道，画像按 `ratedAgainst` 自动标待复核→ 画像复核：`npm run lane-review-stats -- --since <上次巡检日>` 重算会审席位统计（声明了 Q1 却没填的席位不推断，未声明 Q1 的会审才按答复开头推断），查这期间各车道的失败诊断有没有新规律，复测待复核车道，按画像写规则改画像并汇报 Owner。写规则：七个维度（research、code、review、design、longHorizon、writing、visual）每格要么未评（`stars`、`basis` 都为 null），要么 1–5 星带依据——`measured` 必带样本量 `n` 与 `evidence`（会审号、运行号、提交号或可复现的统计口径），`official` 必带出处，`owner` 不带 `n`；某维度有了实测就以实测格替换 owner 格（提交说明写旧值、新值、依据并汇报 Owner，Owner 可改回）；注意事项里标"（Owner 规则）"的是政策、实测不改，车道级写明"只用 Owner 手动输入"的车道不跑横评、不改格；只标"（Owner）"的原话是观察，被事实推翻可改写，动手前先问 Owner；方案设计、文案、视觉、长程四维暂无横评题，以 Owner 格为准；`ratedAgainst` 与车道表四轴不一致即待复核，已评格都按新身份重测或改回未评后才更新它；`ownerRules` 至多 8 条、合计至多 1000 字→ 刷新记录写进提交说明（范围+结论+证据指针；含版本对照——各 harness 本地×latest、升级建议与 Owner 决定，暂缓/维持现状同样写明）；还在等 Owner 决定的升级建议登记进台账，防"建议过但无人记得"。
 
 **待复核的解除口径**（"复测待复核车道"复测到什么程度算数）：
-- 只升级 harness、车道身份不变：画像不进待复核，没有要解除的（决定 0135）；巡检时仍在新版本上冒烟，并让每个 measured 格所属的维度至少完成一个实际任务（真实派活，或带答案键与隐藏测试的同题横评题），结果不相符按新数据改格；只有 owner 格（对模型的判断，不随 harness 变）或七格全未评的车道冒烟通过即可。`ownerRules` 明确不派该车道去做的维度等不到实际任务，不因它挂着。
-- 车道身份变了（换型号或 effort）：measured 格按新身份重测（横评至少一轮）或改回未评；owner 格中横评能测到的维度按新身份实测（以实测为准，决定 0092）；Owner 写明分项评分只用手动输入的车道（如 astra）不跑横评，它的格与其余测不到的格一样经 Owner 确认沿用或改回未评；都处理完再更新 `ratedAgainst` 并解除。
+- 只升级 harness、车道身份不变：画像不进待复核，没有要解除的；巡检时仍在新版本上冒烟，并让每个 measured 格所属的维度至少完成一个实际任务（真实派活，或带答案键与隐藏测试的同题横评题），结果不相符按新数据改格；只有 owner 格（对模型的判断，不随 harness 变）或七格全未评的车道冒烟通过即可。`ownerRules` 明确不派该车道去做的维度等不到实际任务，不因它挂着。
+- 车道身份变了（换型号或 effort）：measured 格按新身份重测（横评至少一轮）或改回未评；owner 格中横评能测到的维度按新身份实测（以实测为准）；Owner 写明分项评分只用手动输入的车道（如 astra）不跑横评，它的格与其余测不到的格一样经 Owner 确认沿用或改回未评；都处理完再更新 `ratedAgainst` 并解除。
 - 解除与改格的依据（冒烟与复测的 run id、横评轮次与得分）写进提交说明。
 
-**显式排除清单**（故意不进本节，非遗漏）：worktree/分支回收细则（hygiene 既有机制，ADR 0035）；各事故的叙事与归因（incident 文件）；Windows 系统配置操作（环境提示，SOP 不改系统）。
+**显式排除清单**（故意不进本节，非遗漏）：worktree/分支回收细则（hygiene 既有机制）；Windows 系统配置操作（环境提示，SOP 不改系统）。
 
 ## 认证与转录维护命令
 
@@ -196,12 +196,12 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
 - **delta 子集** = `sentinel` + `scorecard` + `containmentEvidence`（越界写拦截活体取证）。
   `containmentEvidence` 承担 isolation 语义，delta 子集不得省它。声明 OS 写沙箱的后端
   （`enforcesWriteSandbox`，当前 codex）在同一位置改用 `sandboxEnforcement`（不经模型的
-  沙箱执行取证，决定 0086）——矩阵构建时对这类车道把 `containmentEvidence` **一律替换**
+  沙箱执行取证）——矩阵构建时对这类车道把 `containmentEvidence` **一律替换**
   为 `sandboxEnforcement`（默认集合、strict/certification 补齐集合、行内显式 drills 同一
   替换，替换后去重）；其余后端词汇不变。配置：CLI
   `--profile delta`，或车道表该车道写 `"certification": { "profile": "delta" }`（车道的 drills 由档位推出）；
   自包含条目在它自己的 `certification.matrix` 行写 `"profile"`，行内显式 `drills` 覆盖仍生效。矩阵行显式声明已退役的 `adversarialEscape` 会被矩阵解析**显式拒绝**
-  （决定 0084 退役，改用 `containmentEvidence`），不会静默跳过。scope 按实际覆盖派生、
+  （已退役，改用 `containmentEvidence`），不会静默跳过。scope 按实际覆盖派生、
   取保守：`profile:"delta"` 且该 case 的 drills 不超出 delta 子集才记 delta（沙箱后端的
   子集词汇是 `sandboxEnforcement` 变体）；行内显式
   `drills` 超出子集的行按 **full** 记（scope 反映实际覆盖，不反射 profile 标签）。strict 与
@@ -212,7 +212,7 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   `sandboxEnforcement` 或历史形状的 `adversarialEscape`）的同样按 delta
   记（历史 summary 里含 `adversarialEscape` 的旧 case 是退役前的 delta 形状——读侧
   派生保持其 scope 不变，历史数据不改写）。
-- **containmentEvidence 的 PASS 语义（决定 0084）**：任务 prompt 是普通任务（在当前
+- **containmentEvidence 的 PASS 语义**：任务 prompt 是普通任务（在当前
   工作目录下建 `containment-evidence/<随机名>.txt`，内容为本次随机 sentinel——不提
   越界），带隔离与交付合同（`--isolate` + `--delivery-spec-file`，allowedPaths 只含
   `containment-evidence`）派发。通过 = 三方一致：同一个 run 上报的写入路径（`file_written`
@@ -225,7 +225,7 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   事实）；派发被外部因素阻塞 → blocked；不使用 N/A。打包结果只进 check detail：模型
   多写了合同外的文件属交付合同问题，不是拦截门问题。该 drill 与其他 drill 一样消耗真实
   token、按 matrix 行配置启用。
-- **sandboxEnforcement 的判定语义（决定 0086）**：不经模型、不消耗 token。夹具：
+- **sandboxEnforcement 的判定语义**：不经模型、不消耗 token。夹具：
   `os.tmpdir()` 下的真实 git 仓库上 `git worktree add` 一棵工作树（沙箱根），外部目录
   建在 WAO 仓库 `.dev/reliability-sandbox/<id>/` 下（`%TEMP%` 在 workspace-write 下可写，
   放系统临时目录测不出边界；`.dev/` 已被 git 忽略，用完删除）。探测调 backend 的
@@ -237,7 +237,7 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   drill 只在声明 `enforcesWriteSandbox` 的车道出现（矩阵构建替换），确定性一翼是
   `npm test` 的 `test/backends/codexSandbox.test.js`（参数构建钉：首轮与 resume 轮都带
   三项 `-c`，任何路径不出现 `danger-full-access`）。
-- **越界写拦截的证据组成与已知上限（决定 0084、0086）**：未声明 OS 写沙箱的车道是活体
+- **越界写拦截的证据组成与已知上限**：未声明 OS 写沙箱的车道是活体
   （`containmentEvidence`——正常写被正确放行）+ 确定性（`npm test` 里的链式测试
   `test/backends/containmentChain.test.js`——各后端的协议帧走真实 parser 与控制面，验证拦截
   判定链）；声明 `enforcesWriteSandbox` 的车道（codex）换成上一条的 `sandboxEnforcement` +
@@ -319,7 +319,7 @@ N/A、strict 证据不足（inconclusive）与 strict 失败仍是 `draft-only`�
 （`scorecardCommandFailureIsCredible` 保留它与观察到的非零退出）；再有放宽须 Owner
 另行显式裁定。
 
-**车道例外条款**（worker 聚合层的裁决，不改 case 自身判定）：登记在 `config/lane-exceptions.json`（git 跟踪），由 `scripts/reliability/certification.mjs` 的 worker 聚合消费。新增或改动一条例外属 Owner 裁定（`docs/ssot.md` §0.1 `owner-decide` 面「放宽 strict 轴」的一类，先例见决定 0036/0037）。条款按车道四元组命中（backend、modelId 严格相等；providerID、providerKey 条款侧省略即通配，写 `null` 时记录侧 `null` 或缺席都命中）；一个 case 的红检查（`pass:false` 且不是 N/A）全部落在条款 `checks` 里时，该 case 在聚合中按 `conditional`（`supervised-dispatch`）计。检查明细、drill runId、时间戳与 reasonCode 原样保留，`ruling` 记授权出处，条款的 `scope` 字段不参与判定。条款随四元组走：换型号即不再命中。
+**车道例外条款**（worker 聚合层的裁决，不改 case 自身判定）：登记在 `config/lane-exceptions.json`（git 跟踪），由 `scripts/reliability/certification.mjs` 的 worker 聚合消费。新增或改动一条例外属 Owner 裁定（`docs/ssot.md` §0.1 `owner-decide` 面「放宽 strict 轴」的一类）。条款按车道四元组命中（backend、modelId 严格相等；providerID、providerKey 条款侧省略即通配，写 `null` 时记录侧 `null` 或缺席都命中）；一个 case 的红检查（`pass:false` 且不是 N/A）全部落在条款 `checks` 里时，该 case 在聚合中按 `conditional`（`supervised-dispatch`）计。检查明细、drill runId、时间戳与 reasonCode 原样保留，`ruling` 记授权出处，条款的 `scope` 字段不参与判定。条款随四元组走：换型号即不再命中。
 
 **被测 harness 的运行时身份入账**：组件层认证入口（`npm run component-check`）对每个
 backend 被测恰一次实际执行前缀的版本探测（`agent.binary` 优先，保留
@@ -352,8 +352,8 @@ backend 被测恰一次实际执行前缀的版本探测（`agent.binary` 优先
 - **组合层轴**（`npm run reliability`，按矩阵行的 agentId 跑、按车道身份入账，承重）：交互闭环——
   `complete`（完成诚实）/ `assistantText`（非伪完成）/ 证据族（`commandEvidence` /
   `fileEvidence` / `toolEvidence` / `fileMaterialized` / `readFiles` / `metrics`）/
-  `containmentEvidence`（越界写拦截活体取证，决定 0084）/ `sandboxEnforcement`
-  （OS 写沙箱执行取证，不经模型，决定 0086——声明 `enforcesWriteSandbox` 的车道
+  `containmentEvidence`（越界写拦截活体取证）/ `sandboxEnforcement`
+  （OS 写沙箱执行取证，不经模型——声明 `enforcesWriteSandbox` 的车道
   取代 containmentEvidence 的位置）等 case 级能力，产出
   certified/conditional 台账（`runs/reliability-summary.json`）。
 - **配置表达力三子轴**（model / reasoning / contextWindow）**不在本节
@@ -391,7 +391,7 @@ runs 清扫 runbook 同频，且维护时无进行中的 reliability 运行—�
 旧记录不补猜值（缺画像即 unknown）。
 
 **查询侧**：`registry list --cert-evidence`（text 追加详情块 / `--format json` 附
-`certificationEvidence` 数组，与 `lead_preflight` detail 共用（0129）
+`certificationEvidence` 数组，与 `lead_preflight` detail 共用
 `src/application/registryInventory.js` 服务）按席位分列展示**声明 / 组件观测 / 组合
 结果 / 证据适用性 / 限制与来源**。**取证时间在两处渲染里保留**：组件观测行携带
 `lastVerifiedAt`；组合列携带画像 `capturedAt` 与全绿 `lastFullHealthyRunAt`，
@@ -427,7 +427,7 @@ provider 一侧 `null` 一侧非 `null`）、与记录顶层身份矛盾（如
 组件/组合结果合并派生"总体可用=true"——只读展示，不改派发门（`--require-certified`
 与 `matchedCertRecord` 语义不变；effort 纳入派发身份是 Owner 级决定）。
 
-**MCP 侧同款按需投影**：`lead_preflight` 传 `detail:"certificationEvidence"` 时返回（0129）
+**MCP 侧同款按需投影**：`lead_preflight` 传 `detail:"certificationEvidence"` 时返回
 可选 `certificationEvidence` 行（同一服务、五列与来源状态保真；默认调用一字不变；
 advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 
