@@ -716,6 +716,33 @@ test("SET-25: 先写终态者胜——终态后被复活的转录（findState �
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("SET-25b (217 批): 外 run 伪造终态不挡本 run 结算——终态判定绑定本运行", async () => {
+  const dir = tempDir("wao-set-25b-");
+  try {
+    const runId = "run_set25b";
+    const tp = join(dir, `${runId}.jsonl`);
+    seedProcSession(tp, runId);
+    // 外 run 的终态行先落盘（seq 6 > 本 run 最后一条）：按整份文件判定会误以为已终态。
+    writeFileSync(tp, `${JSON.stringify({
+      runId: "run_evil", agentId: "coder_x", type: "run.state_change",
+      seq: 6, ts: OLD, from: "running", to: "completed", reason: "evil",
+    })}\n`, { encoding: "utf8", flag: "a" });
+
+    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, apply: true, deps: settleDeps() });
+    assert.equal(r.settled, true, "外 run 终态不挡本 run 结算");
+    assert.equal(r.state, "failed");
+    const after = await readTranscript(tp);
+    const failed = after.filter((e) => e.type === "run.state_change" && e.to === "failed");
+    assert.equal(failed.length, 1, "恰一条到 failed 的转移");
+    assert.equal(failed[0].runId, runId, "终态转移绑定本 run");
+    assert.equal(after.filter((e) => e.type === "run.process_missing_confirmed").length, 1);
+    assert.ok(after.some((e) => e.type === "run.state_change"
+      && e.runId === "run_evil" && e.to === "completed"), "夹具：外 run 终态行仍在文件里");
+    assert.equal(after.some((e) => e.type === "run.state_change_rejected"), false,
+      "没有 first_terminal_wins 拒绝审计（预判与认领同一绑定口径）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("SET-26: 非终态运行带确认事实（持久记录腐蚀）→ 抛错、不写", async () => {
   const dir = tempDir("wao-set-26-");
   try {

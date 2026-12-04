@@ -1300,11 +1300,10 @@ export class JsonlTranscript {
       }
       if (events.length > 0) this.seq = Math.max(this.seq, findLastEventSeq(events));
       // Bound scope: only THIS run's claimed terminal blocks the fact (a foreign
-      // forged terminal tail must not suppress the legitimate replay record —
-      // same binding discipline as resume's terminal gate, R18-RES-2).
-      const boundTerminal = _detectExistingTerminal(
-        events.filter((event) => event && event.runId === this.context.runId),
-      );
+      // forged terminal tail must not suppress the legitimate replay record).
+      // One predicate, one claim rule: eventsBoundToRun → _detectExistingTerminal,
+      // the SAME pair transitionState judges with.
+      const boundTerminal = _detectExistingTerminal(eventsBoundToRun(events, this.context.runId));
       if (boundTerminal) {
         this.seq = Math.max(this.seq, findLastEventSeq(events));
         return { accepted: false, state: boundTerminal };
@@ -1332,11 +1331,12 @@ export class JsonlTranscript {
    * 在已有 append lock 内一次完成：读事件 → 检查既有终态 → 分配 seq → 批量 append。
    * 不在持锁期间调公开 append()（避免嵌套锁死锁）——直接在锁内 readFile/appendFile。
    *
-   * 仲裁规则（first terminal wins）：
-   *   - 历史已有 terminal run.state_change → 拒绝任何新转移（含 running/submitted 复活）。
+   * 仲裁规则（first terminal wins，作用域绑定本运行）：
+   *   - 本 run 已有 terminal run.state_change → 拒绝任何新转移（含 running/submitted 复活）。
+   *     外 run 的终态行不参与判定（eventsBoundToRun；与 appendUnlessTerminal 同一谓词）。
    *   - 有 state_change 但均非终态 → 不把 run.error/run.completed 等前置事实当终态。
-   *   - 完全无 state_change → 用 findState 的 legacy fallback 判断是否有 legacy terminal
-   *     fact（旧 transcript 兼容）。
+   *   - 完全无 state_change → 用 findState 的 legacy fallback 判断是否有本 run 的
+   *     legacy terminal fact（旧 transcript 兼容）。
    *
    * TD-100 收尾：options.attemptEvents——意图事件（如 run.stop_requested），无论
    * accepted/rejected 都同批写入。这样 stop 命令不再 claim 前单独 append stop_requested
@@ -1362,9 +1362,9 @@ export class JsonlTranscript {
    *     绑定本 runId、seq 大于它、且是 run.rerun 或 reason=resume_claimed 的
    *     run.state_change，说明停止目标可能已被续跑换掉 → 拒绝（target_changed），
    *     不写终态。
-   *   terminalScopeRunId: 只把绑定该 runId 的既有终态算作已认领终态（TD-377 的
-   *     resume 认领用：外 run 伪造的终态尾条不得把合法续接挡成冲突——R18-RES-2
-   *     的绑定纪律）。缺省不传 = 既有全局 first-terminal-wins，行为逐字节不变。
+   * 终态作用域没有选项：恒取 this.context.runId（与 appendUnlessTerminal 同一绑定
+   * 谓词）——外 run 伪造的终态尾条不得把合法认领挡成 first_terminal_wins。seq 分配
+   * 仍按整份文件（findLastEventSeq 不过滤）。
    * @returns {Promise<{accepted:true, state, transition, facts, attempts}|{accepted:false, state, rejection, attempts}>}
    */
   async transitionState(from, to, reason, options = {}) {
@@ -1385,12 +1385,12 @@ export class JsonlTranscript {
         else throw err;
       }
       if (events.length > 0) this.seq = Math.max(this.seq, findLastEventSeq(events));
-      // TD-377：可选的绑定作用域——只认本 run 自己的既有终态（resume 认领用；
-      // 外 run 伪造的终态行不挡合法续接）。缺省仍是既有全局判定。
-      const terminalScope = typeof options.terminalScopeRunId === "string"
-        && options.terminalScopeRunId.length > 0
-        ? events.filter((event) => event && event.runId === options.terminalScopeRunId)
-        : events;
+      // 终态判定绑定本运行：本 runId 的事件 + 旧式前缀（第一条带非空 runId 的
+      // 事件之前、无 runId 的旧格式事件）参与 first-terminal-wins——外 run 伪造的
+      // 终态行与信封出现之后后插的无 runId 行都不挡本 run 的合法认领/收口，旧
+      // 录里已有的终态也不会被漏看。与 appendUnlessTerminal 共用 eventsBoundToRun
+      // 这一个谓词；seq 分配仍按整份文件（下面的 findLastEventSeq 不过滤）。
+      const terminalScope = eventsBoundToRun(events, this.context.runId);
       const existing = _detectExistingTerminal(terminalScope);
       const baseSeq = Math.max(this.seq, findLastEventSeq(events));
       const attemptEvents = Array.isArray(options.attemptEvents) ? options.attemptEvents : [];
@@ -1445,10 +1445,10 @@ export class JsonlTranscript {
       // 可能已经换了。与 observed_seq_changed 同一写法：attemptEvents 与拒绝审计
       // 同批落盘，不写终态。只认绑定本 runId 的事件。
       if (Number.isInteger(options.targetSinceSeq)) {
-        const movedTarget = events.find((event) => event && event.runId === this.context.runId
-          && Number.isInteger(event.seq) && event.seq > options.targetSinceSeq
-          && (event.type === "run.rerun"
-            || (event.type === "run.state_change" && event.reason === STATE_CHANGE_REASON.resume_claimed)));
+        const movedTarget = eventsBoundToRun(events, this.context.runId)
+          .find((event) => Number.isInteger(event.seq) && event.seq > options.targetSinceSeq
+            && (event.type === "run.rerun"
+              || (event.type === "run.state_change" && event.reason === STATE_CHANGE_REASON.resume_claimed)));
         if (movedTarget) {
           const rejectionPayload = {
             attemptedTo: to,
@@ -1465,7 +1465,8 @@ export class JsonlTranscript {
           this.seq = seq;
           return {
             accepted: false,
-            state: existing ?? findState(events),
+            // 回显同样按绑定作用域求状态：外 run 的伪造终态不得冒充本 run 的状态。
+            state: existing ?? findState(terminalScope),
             rejection: rejectionPayload,
             attempts: writtenAttempts,
           };
@@ -2874,7 +2875,43 @@ export function validateDeliveryFacts(events, options = {}) {
 }
 
 /**
+ * 终态判定的绑定谓词（R18-RES-2 的绑定纪律，本批起成为唯一口径）：
+ * 按文件顺序扫，算作本 run 的事实的有两类——
+ *   - **旧式前缀**：在第一条带非空 runId 的事件之前，没有 runId（缺失 / null /
+ *     空串）的事件。pre-envelope 旧转录里事件都没有 runId；后来追加的新式事件
+ *     一律带 runId，所以"旧前缀 + 新事件"的混合文件里旧终态仍可见。
+ *   - runId 恰好等于本 run 的事件（本运行写的）。
+ * 一旦出现过任何带非空 runId 的事件，其后的无 runId 行一律不算（无信封事件
+ * 只可能来自信封出现之前的旧格式；新式转录里后插的无 runId 行是伪造/损坏，
+ * 不得冒充本 run 的终态或续跑记录）。带别的非空 runId 的事件也一律不算
+ * （外 run 伪造的终态尾条不挡本 run 的合法认领/收口）。
+ * transitionState、appendUnlessTerminal 与 runStop 的终态预判共用这一处；seq
+ * 分配仍按整份文件（findLastEventSeq 不过滤，别改这里）。
+ *
+ * @param {object[]} events
+ * @param {string} [runId]
+ * @returns {object[]}
+ */
+export function eventsBoundToRun(events, runId) {
+  const bound = [];
+  let envelopeSeen = false;
+  for (const event of events) {
+    if (!event || typeof event !== "object") continue;
+    const stamped = typeof event.runId === "string" && event.runId.length > 0;
+    if (stamped) {
+      envelopeSeen = true;
+      if (event.runId === runId) bound.push(event);
+    } else if (!envelopeSeen) {
+      bound.push(event);
+    }
+  }
+  return bound;
+}
+
+/**
  * TD-99 内部：检测事件序列中是否已有"已 claim 的终态"。
+ * 调用方先用 eventsBoundToRun 过滤到本 run 的事件（transitionState /
+ * appendUnlessTerminal 都如此），因此外 run 的终态行到不了这里。
  * - 从后向前扫所有 run.state_change，只要历史中出现过 terminal state_change → 返回
  *   最后一个 terminal（旧双终态 transcript 兼容：last-terminal-wins）。
  *   这堵住"终态后被错误地写了非终态 running"导致复活的后门。
@@ -2895,6 +2932,9 @@ function _detectExistingTerminal(events) {
 /**
  * 认领仲裁的判据（transitionState 持锁时据此拒绝）：已认领的终态，没有则 null。调用方
  * 可据此预判一次 claim 会不会被拒——findState 读出的终态不等于已认领（见上）。
+ * 预判必须传**绑定本 run** 的事件（eventsBoundToRun(events, runId) 的口径——本 runId
+ * 的事件 + 旧式前缀；信封出现之后的无 runId 行不算；runStop 的 boundScope 即此口径）；
+ * 直接传整份转录会把外 run 的伪造终态读成本 run 已认领，与实际认领结果分叉。
  */
 export function claimedTerminalState(events) {
   let lastTerminal = null;

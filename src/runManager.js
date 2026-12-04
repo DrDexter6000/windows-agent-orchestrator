@@ -3194,14 +3194,13 @@ export class RunManager {
       }
       // TD-377：起进程之前原子认领（expectedLastSeq = 读取快照的最后 seq）。
       // 认领被拒 = 具名冲突：读与认领之间转录长过（observed_seq_changed），或
-      // 别人已认领终态（terminal）。两种都不起进程、只 dispose，抛
+      // 本 run 已有终态（terminal）。两种都不起进程、只 dispose，抛
       // ResumeClaimConflictError；拒绝审计由 transitionState 照常落盘。旧实现把
       // 转移放在 spawn 之后且不检查结果——会出现"活着的新 worker + 已终态的运行"。
+      // 终态判定恒绑定本 run（transcript.js 的 eventsBoundToRun 谓词，无选项）：
+      // 外 run 伪造的终态尾条不得把合法续接挡成冲突（TD-128 R18-RES-2 的绑定纪律）。
       const claim = await transcript.transitionState(state, "submitted", STATE_CHANGE_REASON.resume_claimed, {
         expectedLastSeq: seqAtRead,
-        // 只把本 run 自己绑定的既有终态算作"已终态"：外 run 伪造的终态尾条不得
-        // 把合法续接挡成冲突（TD-128 R18-RES-2 的绑定纪律；默认全局判定不变）。
-        terminalScopeRunId: runId,
       });
       if (!claim.accepted) {
         try { await backend.dispose?.(); } catch { /* best-effort：不掩盖冲突 */ }

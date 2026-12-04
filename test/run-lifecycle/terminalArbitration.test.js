@@ -8,7 +8,7 @@
 //
 // 这些测试不依赖 sleep；并发用 Promise.all + 两实例同文件。
 // 跨进程测试用 fork + IPC barrier（ready/go 协议），同样不依赖 sleep。
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fork } from "node:child_process";
 import { join, dirname } from "node:path";
@@ -150,6 +150,66 @@ test("TD-99: 无 state_change 的旧 transcript 若已有 legacy terminal fact�
     const r = await a.transitionState("running", "failed", "backend_error");
     assert.equal(r.accepted, false, "legacy terminal fact 存在时新 claim 必须被拒");
     assert.equal(r.state, "aborted", "现有终态是 aborted（legacy fallback）");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("217 续修: 全部事件无 runId 的旧式转录——已有终态时 pending/aborted 认领与 appendUnlessTerminal 都被拒", async () => {
+  const dir = await makeDir();
+  try {
+    const filePath = join(dir, "run_legacy_no_envelope.jsonl");
+    const ts = new Date().toISOString();
+    // pre-envelope 旧格式：所有事件都没有 runId 字段。
+    await writeFile(filePath, [
+      JSON.stringify({ ts, seq: 1, type: "run.state_change", from: null, to: "pending", reason: "created" }),
+      JSON.stringify({ ts, seq: 2, type: "run.state_change", from: "pending", to: "running", reason: "first_event" }),
+      JSON.stringify({ ts, seq: 3, type: "run.state_change", from: "running", to: "completed", reason: "done" }),
+    ].join("\n") + "\n", "utf8");
+
+    const t = new JsonlTranscript(filePath, { runId: "run_legacy_no_envelope", agentId: "test_agent" });
+    // 无 runId 的旧式事件必须按本运行处理：否则已终态旧运行能被重新打开。
+    const pending = await t.transitionState("completed", "pending", "background_spawned");
+    assert.equal(pending.accepted, false, "旧式终态挡住 pending 认领");
+    assert.equal(pending.state, "completed");
+    const aborted = await t.transitionState("completed", "aborted", "stop_requested");
+    assert.equal(aborted.accepted, false, "旧式终态挡住 aborted 认领");
+    assert.equal(aborted.state, "completed");
+
+    const before = (await readTranscript(filePath)).length;
+    const rerun = await t.appendUnlessTerminal("run.rerun", {
+      originalSessionId: "proc_1", newSessionId: "proc_2", reason: "replay",
+    });
+    assert.equal(rerun.accepted, false, "未终态才写的原语同样被旧式终态挡住");
+    assert.equal(rerun.state, "completed");
+    const after = await readTranscript(filePath);
+    assert.equal(after.length, before, "appendUnlessTerminal 零写入");
+    // 两次 rejected 各留一条审计（不静默消失）。
+    assert.equal(after.filter((e) => e.type === "run.state_change_rejected").length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("217 续修二: 旧式前缀 + 之后带本 runId 的新式事件——前缀里的终态仍挡 pending 认领", async () => {
+  const dir = await makeDir();
+  try {
+    const filePath = join(dir, "run_legacy_prefix.jsonl");
+    const runId = "run_legacy_prefix";
+    const ts = new Date().toISOString();
+    // 前缀（seq 1-3）：pre-envelope 旧格式，无 runId，已有终态 completed。
+    // seq 4：后来追加的新式事件，带本 runId——从这条起信封已出现。
+    await writeFile(filePath, [
+      JSON.stringify({ ts, seq: 1, type: "run.state_change", from: null, to: "pending", reason: "created" }),
+      JSON.stringify({ ts, seq: 2, type: "run.state_change", from: "pending", to: "running", reason: "first_event" }),
+      JSON.stringify({ ts, seq: 3, type: "run.state_change", from: "running", to: "completed", reason: "done" }),
+      JSON.stringify({ ts, seq: 4, runId, agentId: "test_agent", type: "run.error", phase: "wait", error: "late new-format line" }),
+    ].join("\n") + "\n", "utf8");
+
+    const t = new JsonlTranscript(filePath, { runId, agentId: "test_agent" });
+    const pending = await t.transitionState("completed", "pending", "background_spawned");
+    assert.equal(pending.accepted, false, "旧式前缀里的 completed 仍挡 pending 认领");
+    assert.equal(pending.state, "completed");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

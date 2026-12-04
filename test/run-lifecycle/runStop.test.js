@@ -1050,6 +1050,125 @@ test("B92 续修 2: 已终态、invalid pid 的运行 stop → 认领被拒（�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// ── 217 批：终态判定统一绑定本运行 ───────────────────────────────────────────
+//
+// 转录里混进一条外 run 伪造的终态行时，stop 的预判（claimedTerminalState）与认领
+// （transitionState）都必须只认本 run 的终态：外 run 的行不挡停止；本 run 自己的
+// 终态照旧 first-terminal-wins。
+
+/** 在转录尾部追加一条外 run 伪造的终态 state_change（seq 取整份文件最大值 +1）。 */
+async function appendForeignTerminal(tp) {
+  const events = await readTranscript(tp);
+  const lastSeq = events.reduce((max, e) => (Number.isInteger(e.seq) && e.seq > max ? e.seq : max), 0);
+  writeFileSync(tp, `${JSON.stringify({
+    ts: new Date().toISOString(), seq: lastSeq + 1, runId: "run_evil", agentId: "test-agent",
+    type: "run.state_change", from: "running", to: "completed", reason: "evil",
+  })}\n`, { encoding: "utf8", flag: "a" });
+}
+
+test("217-BOUND: 外 run 伪造终态不挡 stop 认领；本 run 终态照拒；两条无路由预判同口径", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-217-bound-"));
+  try {
+    makeGitRepo(dir);
+    const { stopRun } = await import("../../src/application/runStop.js");
+
+    // 腿 1：正常的 proc 会话运行 + 外 run 伪造终态 → 认领 aborted 照常成功。
+    const runId = "run_217_bound";
+    const tp = await seedRunningProcessRun(dir, runId, 91001, dir);
+    await appendForeignTerminal(tp);
+    let killCalls = 0;
+    let alive = true;
+    const result = await stopRun({
+      runId, runDir: dir,
+      deps: defaultDeps({
+        kill: () => { killCalls += 1; alive = false; return { called: true, exitCode: 0 }; },
+        isAlive: () => alive,
+      }),
+    });
+    assert.equal(result.terminalAccepted, true, "外 run 终态不挡本 run 的 stop 认领");
+    assert.equal(result.terminalState, "aborted");
+    assert.equal(result.sideEffectAttempted, true);
+    assert.equal(killCalls, 1, "赢家照常执行击杀");
+    let after = await readTranscript(tp);
+    assert.equal(after.filter((e) => e.type === "run.state_change" && e.to === "aborted" && e.runId === runId).length, 1,
+      "本 run 恰一条 aborted 终态");
+    assert.equal(after.filter((e) => e.type === "run.state_change_rejected").length, 0,
+      "没有 first_terminal_wins 拒绝审计");
+
+    // 腿 2：本 run 自己已有终态 → 照旧被拒（first terminal wins 不变）。
+    const doneId = "run_217_owned_terminal";
+    const doneTp = await seedCompletedRun(dir, doneId, 91002);
+    await appendForeignTerminal(doneTp);
+    const owned = await stopRun({ runId: doneId, runDir: dir, deps: defaultDeps() });
+    assert.equal(owned.rejected, true, "本 run 终态照样拒绝认领");
+    assert.equal(owned.terminalAccepted, false);
+    assert.equal(owned.terminalState, "completed");
+    after = await readTranscript(doneTp);
+    assert.equal(after.filter((e) => e.type === "run.state_change_rejected").length, 1,
+      "本 run 终态路径留下认领被拒审计");
+
+    // 腿 3：无路由（无 hostPid/serveUrl）的非终态运行 + 外 run 伪造终态 → 预判不得
+    // 把外 run 终态当成本 run 已认领，仍走 stopRouteUnavailable。
+    const acpId = "run_217_no_route";
+    const acpTp = await seedAcpUuidRun(dir, acpId, dir);
+    await appendForeignTerminal(acpTp);
+    const noRoute = await stopRun({ runId: acpId, runDir: dir, deps: defaultDeps() });
+    assert.equal(noRoute.stopRouteUnavailable, true, "外 run 终态不触发已终态预判");
+    assert.equal(noRoute.rejected, undefined);
+    assert.equal(noRoute.terminalAccepted, false);
+
+    // 腿 4：invalid pid 的非终态运行 + 外 run 伪造终态 → 预判不得改走认领被拒。
+    const badId = "run_217_bad_pid";
+    const badTp = join(dir, `${badId}.jsonl`);
+    const bad = new JsonlTranscript(badTp, { runId: badId, agentId: "test-agent" });
+    await bad.append("run.started", { backend: "claude-code" });
+    await bad.append("run.background_submitted", { background: true, cwd: dir });
+    await bad.append("session.created", { backend: "process", backendSessionId: "proc_not-a-number" });
+    await bad.transitionState(null, "pending", "created");
+    await bad.transitionState("pending", "running", "first_event");
+    await appendForeignTerminal(badTp);
+    const invalidPid = await stopRun({ runId: badId, runDir: dir, deps: defaultDeps() });
+    assert.equal(invalidPid.invalidPid, true, "外 run 终态不触发已终态预判");
+    assert.equal(invalidPid.rejected, undefined);
+    assert.equal(invalidPid.terminalAccepted, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("217-PREFIX: 新式转录尾部后插的无 runId completed 不算数——stop 认领照常接受", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-217-prefix-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_217_prefix";
+    const tp = await seedRunningProcessRun(dir, runId, 92001, dir);
+    const events = await readTranscript(tp);
+    const lastSeq = events.reduce((max, e) => (Number.isInteger(e.seq) && e.seq > max ? e.seq : max), 0);
+    // 新式转录（种子事件全部带本 runId）尾部后插一条无 runId 的 completed：
+    // 信封已经出现，这条不算本 run 的终态。
+    writeFileSync(tp, `${JSON.stringify({
+      ts: new Date().toISOString(), seq: lastSeq + 1, type: "run.state_change",
+      from: "running", to: "completed", reason: "forged_legacy_tail",
+    })}\n`, { encoding: "utf8", flag: "a" });
+
+    const { stopRun } = await import("../../src/application/runStop.js");
+    let alive = true;
+    const result = await stopRun({
+      runId, runDir: dir,
+      deps: defaultDeps({
+        kill: () => { alive = false; return { called: true, exitCode: 0 }; },
+        isAlive: () => alive,
+      }),
+    });
+    assert.equal(result.terminalAccepted, true, "信封之后的无 runId completed 不算本 run 终态");
+    assert.equal(result.terminalState, "aborted");
+    assert.equal(result.sideEffectAttempted, true);
+    const after = await readTranscript(tp);
+    assert.equal(after.filter((e) => e.type === "run.state_change_rejected").length, 0,
+      "没有 first_terminal_wins 拒绝审计");
+    assert.equal(after.filter((e) => e.type === "run.state_change"
+      && e.to === "aborted" && e.runId === runId).length, 1, "本 run 恰一条 aborted 终态");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ── Architecture boundary ────────────────────────────────────────────────────
 
 test("ARCH-01: runStop.js does not import commands/mcp/SDK/zod", async () => {

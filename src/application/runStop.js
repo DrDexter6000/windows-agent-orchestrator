@@ -26,7 +26,7 @@
 import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { JsonlTranscript, readTranscript, findState, findLatestBound, STATE_CHANGE_REASON, findLastEventSeq, claimedTerminalState } from "../transcript.js";
+import { JsonlTranscript, readTranscript, findState, findLatestBound, STATE_CHANGE_REASON, findLastEventSeq, claimedTerminalState, eventsBoundToRun } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { serverStopTargetFor, serverStopBackendOf, serverStopSessionLabel, SERVER_STOP_ROUTE_TEXT } from "../backends/factory.js";
 import { executeStopWithVerification } from "../backends/serveStopVerify.js";
@@ -288,12 +288,13 @@ export async function stopRun(input) {
   const identityAnchorAt = Date.parse(replayed ? rerun.ts : created.ts);
 
   // R18 (TD-128 W3)：fromState 投影绑定到请求 runId（R15 范式——
-  // `findState(events.filter(bound))`）。fromState 落进 transitionState 写出的
+  // `findState(boundScope)`）。fromState 落进 transitionState 写出的
   // run.state_change.from 字段（审计事实）：外 run 尾条不再供给该审计值。
+  // 绑定谓词与 transitionState 共用 transcript.js 的 eventsBoundToRun（本 runId
+  // 的事件 + 旧式前缀；信封出现之后的无 runId 行不算；带别的非空 runId 的也不算）。
   // legacy 无信封 transcript 到达不了这里——上方 session 查找（findLatestBound）
-  // 已按 "no session metadata" 拒绝（R13-C），故本处无需 legacy 分支（空绑定集
-  // → findState([]) = "pending" 的保守默认仅在理论形状可达）。
-  const boundScope = events.filter((e) => e && e.runId === runId);
+  // 已按 "no session metadata" 拒绝（R13-C）。
+  const boundScope = eventsBoundToRun(events, runId);
   const fromState = findState(boundScope);
   // 决定 0069：Lead 面的 stop 先过理由 + 观察位置这一关（在任何终态认领、事件
   // 追加、击杀之前；不通过 = 零事件、零副作用）。
@@ -357,9 +358,10 @@ export async function stopRun(input) {
     const pid = Number(rawPid);
     if (!Number.isInteger(pid) || pid <= 0) {
       // B92 续修 2：与进程/serveUrl 两条路径同一顺序——先判终态（认领仲裁同一
-      // 判据 claimedTerminalState）：已终态走认领被拒（rejectedStop：审计对、
-      // 不告警、不写 stop_unverified）；非终态才记 invalid_pid。
-      if (claimedTerminalState(events) !== null) {
+      // 判据 claimedTerminalState，传绑定本 run 的事件 boundScope）：已终态走认领
+      // 被拒（rejectedStop：审计对、不告警、不写 stop_unverified）；非终态才记
+      // invalid_pid。
+      if (claimedTerminalState(boundScope) !== null) {
         return await rejectedStop({
           transcript, session, fromState, runId, deps, stopRequestedAttempt,
           backend: "process", targetSinceSeq,
@@ -392,7 +394,7 @@ export async function stopRun(input) {
     // 两条路径同一顺序，先判终态（认领仲裁同一判据 claimedTerminalState）：已终态
     // 走认领被拒（rejectedStop：审计对、不告警、不写 stop_unverified）；非终态才
     // 按"停止目标解析不出"的既有合同如实返回（不认领终态、零击杀、零服务端请求）。
-    if (claimedTerminalState(events) !== null) {
+    if (claimedTerminalState(boundScope) !== null) {
       return await rejectedStop({
         transcript, session, fromState, runId, deps, stopRequestedAttempt,
         backend: serverStopBackendOf(session), targetSinceSeq,
@@ -406,10 +408,11 @@ export async function stopRun(input) {
   // 先解析停止目标，再认领终态：目标解析不出来（需要鉴权的后端取不到派发该运行
   // 的 registry agent 或它的 token、agent 与会话记录对不上、该后端没有服务端中止）
   // 时不认领终态——认领了却发不出中止，转录会说 aborted 而 worker 照跑。终态已认领的
-  // 运行不解析：认领必被拒、零副作用。判据取认领仲裁同一个（claimedTerminalState，同样
-  // 读整份转录）——findState 从旧式终态事实读出的终态并不挡认领。
+  // 运行不解析：认领必被拒、零副作用。判据取认领仲裁同一个（claimedTerminalState，
+  // 传绑定本 run 的 boundScope——与 transitionState 的 eventsBoundToRun 同一口径）：
+  // findState 从旧式终态事实读出的终态并不挡认领，外 run 的伪造终态也不挡。
   let target = null;
-  if (claimedTerminalState(events) === null) {
+  if (claimedTerminalState(boundScope) === null) {
     try {
       target = await serverStopTargetFor(session, {
         fetchImpl: deps.fetchImpl ?? globalThis.fetch,
@@ -445,8 +448,9 @@ export async function stopRun(input) {
  * 与 processStop/serverStop 的 loser 同一条认领被拒路：发起注定被 first-terminal-
  * wins 拒绝的认领，原子留下 stop_requested + run.state_change_rejected 审计对，
  * 返回 rejected 结果——不告警、不写 stop_unverified、零副作用。判据与 serveUrl 分
- * 支的目标解析门同一个（claimedTerminalState——它准确预言认领会不会被拒；legacy
- * 旧式终态事实不挡认领，那条形状照旧走非终态的如实返回路）。
+ * 支的目标解析门同一个（claimedTerminalState，调用方传绑定本 run 的 boundScope——
+ * 它准确预言认领会不会被拒；legacy 旧式终态事实不挡认领，那条形状照旧走非终态的
+ * 如实返回路）。
  */
 async function rejectedStop({ transcript, session, fromState, runId, deps, stopRequestedAttempt, backend, targetSinceSeq }) {
   const termResult = await transcript.transitionState(fromState, "aborted", STATE_CHANGE_REASON.stop_requested, {

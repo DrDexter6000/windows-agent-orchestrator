@@ -70,10 +70,15 @@ const INHERITED_ENV_NAMES = {
   // zcode：登录态与 ZCode 桌面版共享（live
   // 实测无需额外认证）——凭据不在 env 面；登录态落位走 SAFE_INHERITED_ENV 已含
   // 的 APPDATA/LOCALAPPDATA/USERPROFILE 系。
+  // 两个 ZCODE_*_PROVIDER_CONFIG_FILE 是同一族的承重变量：都是文件路径，不是凭据。
   // ZCODE_BUILTIN_PROVIDER_CONFIG_FILE：ZCode 桌面端安装时写入的用户级变量，指向
   // 内置 provider 配置（~/.zcode/v2/runtime/provider/windows-x86_64/…）；缺失时
   // CLI 回落到两条不存在的路径，`app-server` 启动即退（2026-10-01 bisect 实证）。
-  "zcode": ["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"],
+  // ZCODE_PERSONAL_PROVIDER_CONFIG_FILE：同一族的个人 provider 配置文件路径——
+  // doctor（src/application/loadBearingEnv.js）把它与 BUILTIN 一起当承重变量检查，
+  // 进程继承名单必须同步放行（TD-330）：registry 未声明 env 块时，它靠这行才能
+  // 到达 worker；个人配置不在默认位置时缺了它就丢失。
+  "zcode": ["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"],
 };
 
 /**
