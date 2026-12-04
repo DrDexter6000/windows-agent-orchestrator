@@ -2,7 +2,7 @@
 
 里程碑与当前状态。还没了结的事项在 `docs/tech-debt.md`，为什么这样定在 `.wao/decisions/`。各里程碑的完成定义、验收记录与收尾细节在冻结快照 [`archive/roadmap-2026-10-14.md`](./archive/roadmap-2026-10-14.md)。
 
-版本号以 `package.json` 为准；semver 与 v1.0.0 门槛见决定 0038，1.0.0 之前升哪一位见决定 0109。
+版本号以 `package.json` 为准；版本规则、1.0.0 门槛与发版门槛见 `docs/milestone-discipline.md` §9。
 
 ## 里程碑
 
@@ -28,5 +28,5 @@
 ## 仍然有效的约束
 
 - 权威边界：见 `docs/01-prd.md` §0（决定 0018）。
-- MCP 工具面的上下文预算、扩面前提与红线：决定 0078。
+- MCP 工具面的上下文预算、扩面前提与红线：`docs/02-architecture.md`「冻结工具面」。
 - 不排期 POSIX lane：`docs/01-prd.md` §4。
