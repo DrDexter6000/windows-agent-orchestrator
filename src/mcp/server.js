@@ -1405,7 +1405,7 @@ const RUN_CONSULT_INPUT = z.object({
   // "field value differs" markers only; the tool never concludes.
   fields: z.record(z.string().regex(/^Q\d+$/), z.array(z.string().min(1))).optional(),
   reviewedRunId: z.string().min(1).optional(),
-  // 第 155 批：这是哪一场会审的下一轮（轮次 = 那一场 + 1，第 3 轮起结果带提醒；不阻止）。
+  // 第 155 批：这是哪一场会审的下一轮（轮次 = 那一场 + 1，第 2 轮起结果带提醒；不阻止）。
   follows: z.string().min(1).max(128).regex(/^consult_[A-Za-z0-9_-]+$/).optional(),
   // 第 163 批（TD-371）：默认续接各席自己上一轮的 provider 会话；fresh:true 显式
   // 开新支（与 run_dispatch 的 fresh 同名同义），之后 follows 这场会审接这条支。
@@ -1489,7 +1489,7 @@ const RUN_CONSULT_OUTPUT = z.object({
   consultId: z.string().min(1),
   // —— receipt 视图（create 成功与 read 无 seat 同形，同一投影函数）——
   recordPath: z.string().optional(),
-  // 第 155 批：第 3 轮起才带（round + 提醒原文）；第 1、2 轮回执与改前逐字节相同。
+  // 第 155 批：第 2 轮起才带（round + 提醒原文）；第 1 轮回执与改前逐字节相同。
   round: z.number().int().positive().optional(),
   roundAdvisory: z.string().optional(),
   // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；读取模式经记录回放）。

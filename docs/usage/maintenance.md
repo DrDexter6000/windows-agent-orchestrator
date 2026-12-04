@@ -13,7 +13,7 @@ read_when: 清理历史 run 与工作树、后台运行收口、Owner 看板
 | 清掉或归档旧运行 | 先确认没有非终态运行、后台 runner 都已收尾（它只按最后一条事件的时间判龄，不看是否还在跑），再 `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 是删除 | 「管理历史 run」 |
 | runner 死了、运行卡在非终态 | 先 `wao runs settle` 列出候选（看 `eligible`）；再 `wao runs settle --run-id <id> --reason-file F` 干跑（理由文件须非空），确认后加 `--apply` 结算成 failed | 「管理历史 run」 |
 | 停掉或查看一个后台运行 | `wao stop <runId> --observed-seq N --reason TEXT`（先 `wao status <runId>` 拿 `observedSeq`）；等待与查看见监督页 | 「后台运行的托管」，`wao manual supervise` |
-| 批量清掉工作树与分支 | `wao worktree reclaim --out plan.json` 出计划（只读，打印 sha256），审过后照计划打印的整条命令执行（形如 `wao worktree reclaim --apply plan.json --expect-sha256 <hex>`，自定义运行目录时还带 `--run-dir`；分支先进 bundle） | 「批量清退 worktree 与分支（`wao worktree reclaim`）」 |
+| 批量清掉工作树与分支 | `wao worktree reclaim --out plan.json` 出计划（不动仓库，只在运行目录写读取缓存；打印 sha256），审过后照计划打印的整条命令执行（形如 `wao worktree reclaim --apply plan.json --expect-sha256 <hex>`，自定义运行目录时还带 `--run-dir`；分支先进 bundle） | 「批量清退 worktree 与分支（`wao worktree reclaim`）」 |
 | 删工作树报 Permission denied | 上了锁的树 WAO 不删（确要删先 `git worktree unlock`）。Windows 文件锁留下残留时，先确认没有派发在进行、`runs list` 也没有非终态，并确认树里没有要留的文件——包括被 `.gitignore` 忽略的（`git -C <树> status --ignored`；`wao worktree remove` 不查这些，会一起删掉），再 `git worktree prune --expire 10.minutes` 与 `wao worktree remove .wao-worktrees/<runId>`（别用 git 的 `--force`） | 「worktree 清理失败（Permission denied）」 |
 | 打开 Owner 看板 | `wao dashboard`（复用本运行目录的常驻实例，没有就拉起；`status` / `stop` / `restart`） | 「Owner 本地只读看板」 |
 
@@ -58,7 +58,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 四步：
 
 1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（引用记录放在仓库外时用；清单记进计划，apply 按 sha 绑定）。
-2. 审阅与判定：谁判定、哪些要用户同意，见 `docs/02-architecture.md` §4.3「人工清退」。`include_required` 类保留项（未并入 main，且 tip 短 SHA 被 docs/、README 或 `--ref-root` 指定的目录引用，或只有分支没有树且三处无转录）判定可以回收的，带 `--include <runId>` 重新生成计划。
+2. 审阅与判定：谁判定、哪些要用户同意，见 `docs/02-architecture.md` §4.3「人工清退」。`include_required` 类保留项（未并入 main，且 tip 短 SHA 被 docs/、README、`.wao/decisions/` 或 `--ref-root` 指定的目录引用（`--ref-root` 目录读不全时同样保留），或只有分支没有树且三处无转录）判定可以回收的，带 `--include <runId>` 重新生成计划。
 3. 执行：`npm run cli -- worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]`。apply 重核仓库与计划绑定，一律用计划里的运行目录（不一致拒绝）；分支先进 bundle（完整历史，list-heads 含 tip）；树逐棵复核：嵌套项先重证范围（父树在册同仓、路径未变、无链接；旧形状不动）、内容指纹、逐成员现读转录后才摘，ref 比对后才删；删前对依赖被取代放行者按现状重证、其余已打包成员复核（裁决/线系/被取代三条都不满足才跳过：`delivery_packaged_undecided_now`；枚举不完整时计划不出删除项、执行跳过）；记录（计划副本、逐项结果、快照、bundle sha256）落 `<runs 同级>/runs-archive/<yyyy-mm>/worktree-reclaim-*/`，成败都落；记录写失败、目录缺失或删分支时登记读不出以非零退出码结束并列出已删部分。
 4. 收口：`npm run hygiene`。
 

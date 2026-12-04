@@ -6,7 +6,7 @@
 //     都能被 stripConsultSeatContract 剥掉；两个角色文件带同义一句。
 //   B 轮次：交付会审同一谱系第 1、2、3 轮；跨谱系不串；follows 串联 1→2→3；follows 指向
 //     不存在的会审 → 具名拒绝（零派发）；两种算法取较大值；旧记录（没有 round）现算且不回写。
-//   C 提醒（CLI）：第 3 轮起 run 开始时 stderr 一行 + 结果/show/wait 输出里一行原文；
+//   C 提醒（CLI）：第 2 轮起 run 开始时 stderr 一行 + 结果/show/wait 输出里一行原文；
 //     第 1 轮输出不变（Owner 2026-12-02 把起点提前到第 2 轮）；提醒不改退出码、结论与席位派发；--seat 原文输出不混入提醒。
 //
 // MCP 面的同类断言在 test/mcp-surface/mcpConsultRound.test.js。

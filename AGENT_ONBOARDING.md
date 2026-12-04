@@ -223,10 +223,10 @@ npm run cli -- run glm-pro --prompt "你的任务" --cwd <目标项目> --regist
 
 ```
 # 记录一个决策
-npm run cli -- wao decision add --title "为什么选 X" --body "理由"
+npm run cli -- wao decision add --cwd <目标项目> --title "为什么选 X" --body "理由"
 
 # 写交接卡（给下游 worker）
-npm run cli -- wao handoff write --from lead --to coder --summary "任务描述"
+npm run cli -- wao handoff write --cwd <目标项目> --from lead --to coder --summary "任务描述"
 ```
 
 ---
@@ -318,7 +318,7 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 - **测试必要性四问**：触碰某测试文件时顺带过一遍——可证伪吗（哪种错误实现会红）/ 独有覆盖吗（是否已被更强断言覆盖）/ 是值指纹吗（硬编码计数/ID/文案——优先改为从权威源派生）/ 测的是行为还是自家夹具。删测试走三级规程：Owner 冻结契约须 Owner 明示；值指纹测试退役在提交说明里写明；为防同一事故复发的同类测试，删到只留一条。
 - **别顺手修无关问题**：改动中发现的无关问题写进 PR 正文或另开 issue。
 
-**首次贡献**：找到要改的源码与测试目录；按 `docs/testing.md` 定向跑相关测试确认起点全绿；写测试、改实现（新测试文件登记 manifest）；在最终候选上跑一次 `npm test`；提 PR，正文写清改了什么与验证证据。
+**首次贡献**：找到要改的源码与测试目录；按 `docs/testing.md` 定向跑相关测试确认起点全绿；写测试、改实现（新测试文件登记 manifest）；按 `docs/testing.md` 决定最终候选上跑哪些测试（改代码要跑一次全量）；提 PR，正文写清改了什么与验证证据。
 
 ---
 

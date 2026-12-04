@@ -65,7 +65,7 @@ import {
 } from "./consultSeatRoute.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { backendFor as defaultBackendFor } from "../backends/factory.js";
-// 第 155 批（TD-385）：会审轮次与第 3 轮起的提醒（只提醒，不阻止）；算法的唯一定义处。
+// 第 155 批（TD-385）：会审轮次与第 2 轮起的提醒（只提醒，不阻止）；算法的唯一定义处。
 import {
   CONSULT_ROUND_ADVISORY,
   ConsultFollowsRefusalError,
@@ -816,7 +816,7 @@ export async function runConsult({
   const createdAt = new Date(nowFn()).toISOString();
 
   // 第 155 批（TD-385）：轮次在任何派发之前算出（follows 读不出 = 具名拒绝，零派发）。
-  // 第 3 轮起经 advisory 通道打一行提醒——只提醒，不阻止、不改任何结果。历史扫描可能很慢，
+  // 第 2 轮起经 advisory 通道打一行提醒——只提醒，不阻止、不改任何结果。历史扫描可能很慢，
   // 所以放在席位等待计时（startNow）开始之前：查询耗时不吃席位的等待预算。
   const followsId = typeof follows === "string" ? follows : undefined;
   let followedRecord = null;
@@ -1697,7 +1697,7 @@ export async function rerenderConsultFromRecord({
     }
   }
 
-  // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。第 3 轮起
+  // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。第 2 轮起
   // 带 {round, roundAdvisory}，第 1 轮结果与改前逐字节相同。
   const roundFacts = consultRoundFacts(
     await consultRoundOfRecord(record, { consultsDir, lineageDirs, runDir, readTranscriptFn, readdirFn, readFileFn }),
@@ -1934,7 +1934,7 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     view: "receipt",
     consultId: result.consultId,
     recordPath: result.recordPath,
-    // 第 155 批：第 3 轮起（result 带了才有）回执携带 round 与提醒原文；第 1、2 轮不带。
+    // 第 155 批：第 2 轮起（result 带了才有）回执携带 round 与提醒原文；第 1 轮不带。
     ...(typeof result.roundAdvisory === "string" ? { round: result.round, roundAdvisory: result.roundAdvisory } : {}),
     // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；记录/读取同源）。
     ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),

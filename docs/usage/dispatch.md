@@ -217,7 +217,7 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
     "mode": "git_commit_v1",
     "allowedPaths": ["src"],
     "verificationSetupCommands": ["npm ci"],
-    "verificationCommands": ["npm run test:one -- test/example.test.js"]
+    "verificationCommands": ["npm run test:one -- test/<你的测试文件>.test.js"]
   }
 }
 ```
@@ -234,7 +234,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 ### 只读声明（`readOnly`）
 
-只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮仍是 persistent 链接工作树（kimi 只在建会话时提交 cwd，后续轮钉在首轮树）；建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。观察的诚实上限（`no_writes_observed` 不等于没写、越界写不自动停止、终审归 Lead）、机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
+只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮在运行目录下的按代私有克隆里跑（`<runDir>/.lead-workspace/clones/`，同一会话的后续轮钉在本代克隆）；非复用轮建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。观察的诚实上限（`no_writes_observed` 不等于没写、越界写不自动停止、终审归 Lead）、机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
 
 ### 派发目标、回执与之后
 

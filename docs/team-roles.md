@@ -47,7 +47,7 @@ WAO 是"装一次，开发多个项目"的工具：
 
 - **格式六项校验**（`src/application/roleContract.js`，start/resume 与 `registry validate` 共用同一加载器）：文件缺失或不可读、不是常规文件（目录）、超 4096 字节、非法 UTF-8、空白即空、含不安全控制字符（C0 除 TAB/LF/CR、DEL、C1）——任一命中即拒，固定安全文案不回显正文与绝对路径。
 - **角色库成员判定**（`src/dispatchResolution.js`）：成员 = `config/roles/*.md` 的文件名 stem 且过身份字母表（`ID_RE`）；`--role` 给路径穿越、绝对路径或自由文本都解析不到成员（`unknown_role`，choices 列出完整合法全集）。
-- **中立性检查**：角色文件不含编排/落盘标记（`$WAO_CLI` / `WAO_TARGET_CWD` / `wao handoff` / `wao decision` / `wao stage`；`test/registry-roles/roleContracts.test.js` 扫全部角色文件），不收 Lead roadmap/pipeline 规则（`test/isolation-infra/docs-consistency.test.js` 按名单核对 researcher、coder、tester、auditor 四个文件里的 `roadmap` / `wao stage` / `wao declare`）；席位身份由控制面身份头注入，角色文件不写 agentId 或 canonical 身份（`roleContracts.test.js` 目前只核对 `config/roles/auditor.md`）。
+- **中立性检查**：角色文件不含编排/落盘标记（`$WAO_CLI` / `WAO_TARGET_CWD` / `wao handoff` / `wao decision` / `wao stage`；`test/registry-roles/roleContracts.test.js` 扫全部角色文件），不收 Lead roadmap/pipeline 规则；席位身份由控制面身份头注入，角色文件不写 agentId 或 canonical 身份（`roleContracts.test.js` 目前只核对 `config/roles/auditor.md`）。
 
 | 角色 | 定位 | 合同 |
 |---|---|---|

@@ -21,7 +21,7 @@
 | `user-config` | 第三方 / 用户 agent 配置 | `AGENT_ONBOARDING.md`、`docs/usage/lanes.md`（本机值）、`wao onboarding` 与 `wao doctor` 输出、`mcp bind` 输出 |
 | `user-troubleshoot` | 第三方 / 用户 agent 排障 | `docs/troubleshooting.md`（先看开头的快速索引，再读命中的节；未命中时按报错原文或症状搜正文）、`wao doctor` 输出 |
 | `user-daily` | Lead / 用户 agent 日常使用 | `SKILL.md`、`docs/usage.md` |
-| `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证）；结论须随在册限制标注 |
+| `harness-certify` | 给某 harness / LLM 做组件层单独验证（backend conformant / llm verified） | `docs/surface/certification.md`（生成层：backend 能力/配置表达力事实与台账指针；npm run gen:certification 再生成）、`docs/certification-runbook.md`（认证检查结果五态与能力轴分层，含组件层验证） |
 | `seat-certify` | 给某席位/车道装配做组合层认证（certified / conditional / draft-only；台账键=车道内容指纹，席位名仅 provenance） | 无条件全文必读：`docs/certification-runbook.md`、`docs/team-roles.md`。两份不得收窄，也不得按 Lead 裁量收窄（含不得以节选或索引替代）；维护者另须全文读私有台账（在册限制；不在公开仓库）；多行动面命中取并集；正文显式依赖继续跟进；读取输出被截断必须补齐。追加依赖（非独立入口、非节选替代）：判读 containmentEvidence 或 sandboxEnforcement（越界写拦截活体取证）时连读 docs/02-architecture.md §4.6 Coder Delivery Contract（containment 事件合同）与 §4.1 状态机（终态判定）；判读身份头、历史身份投影、resume、续接或会话复用相关证据时连读 docs/02-architecture.md §1 的 canonical worker identity 条、§3.3 的历史身份投影段、§4.2 的 resume 段、§4.10 Expert Session Reuse，与 docs/usage/dispatch.md 的 MCP run_continue 节（续接资格拒绝）；车道表事实（四轴、默认接线、认证档位、别名）以 config/lanes.json 为数据权威 |
 | `owner-decide` | 判断一件事是否只能由 Owner 决定（Lead 不自行决定，也不替 Owner 选） | `AGENTS.md`（新增第三方依赖与开发工具链）、`SKILL.md`（扩大工作：新子系统、协议、持久状态或预计超过半天的独立工作流；安全事故的完整修复）、`AGENT_ONBOARDING.md`（多份安装并存时收敛为唯一检出；新 MCP 宿主入表前的真机验证；删除覆盖 Owner 冻结契约的测试）、`docs/01-prd.md`（POSIX 车道重开）、`docs/02-architecture.md`（MCP 工具真删除式减面）、`src/registry.js`（backend 闭集增减成员）、`docs/team-roles.md`（车道组合与认证费用；旧通道已死时的原位迁移；打开 MCP 认证清单门禁）、`docs/certification-runbook.md`（上游 harness 升级与改变在册的暂停投入裁定；新组合的费用与承重用途；接受认证残余；放宽 strict 轴；effort 纳入派发身份；车道换代后测不到的 Owner 评分是否沿用；组件认证的参照夹具；manualOverride 旁路）、`docs/milestone-discipline.md`（缺陷延后与重大取舍的成本否决；真实运行时证据的豁免；发版 reliability 门槛的逐次豁免）、`docs/ssot.md`（§4：抬高文档字节上限）、`docs/usage/lanes.md`（车道暂停派发说明 dispatchHold）、`docs/usage/delivery.md`（交付审查的只读 fallback 授权）、`docs/usage/supervise.md`（固定频率汇报；项目本地跨会话工作笔记）、`config/lane-traits.json`（车道画像里的 Owner 数据：原话、ownerRules、costTier）、`test/isolation-infra/docs-consistency.test.js` 与 `test/mcp-surface/m12-10-tool-surface.test.js`（SKILL.md 与 MCP 工具面的字节帽）、`src/dispatchResourceAdvisory.js`（wao/run_* 分支帽上调） |
 
@@ -69,7 +69,7 @@ ADR 风格：一条决策一个文件，定下后归档，只追加"修订"不�
 | `llms.txt` | 仓库根索引（llms.txt 惯例）：只放链接与一句话定位，不承载内容 |
 | `docs/smoke-guide.md` | smoke 测试操作 |
 | `docs/troubleshooting.md` | 诊断手册（provider/cwd/runs/completion/进程/backend） |
-| `docs/milestone-discipline.md` | 发版（§9 检查单，0038 与 0109 的操作入口）/审计纪律（how-to 性质） |
+| `docs/milestone-discipline.md` | 发版（§9 检查单）/审计纪律（how-to 性质） |
 
 **铁律**：坑/故障的"现象+做法"写这里；根因分析/教训写过程类别（事故复盘）。运维文档可指向事故，但**不复制事故正文**。
 
@@ -146,7 +146,7 @@ Owner 定，适用于仓库里的每个文件。
 
 ## 4. 当前守卫
 
-SSOT 规则用 `test/isolation-infra/docs-consistency.test.js` 固化。新增的文档测试只做三种：对照代码取值、核对生成文件、核对指针能找到（文件、节名、测试路径存在）；不新增检查某句话在不在的测试。测试只在权威家查，不要求同一句话出现在几份文件里；被保护的文字退役时，测试一起退役。现有守卫防的已知漂移：
+SSOT 规则用 `test/isolation-infra/docs-consistency.test.js` 固化。新增的文档测试只做三种：对照代码取值、核对生成文件、核对指针能找到（文件、节名、测试路径存在）；Owner 保留的字节上限另算；不新增检查某句话在不在的测试。测试只在权威家查，不要求同一句话出现在几份文件里；被保护的文字退役时，测试一起退役。现有守卫防的已知漂移：
 
 - 旧 worker 名不得出现在面向 lead/user 的入口文档。
 - 状态机完整状态列表只在 `docs/02-architecture.md` 维护。

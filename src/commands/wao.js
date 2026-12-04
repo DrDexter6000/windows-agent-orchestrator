@@ -143,7 +143,7 @@ async function waoDecisionCommand(args, config) {
   const waoDir = getWaoDir(cwd, options.stateDir ?? config.stateDir);
   // 决定档可以不在本状态目录里（放在别的仓库）：缺 decisions/ 时说清楚去向，
   // 不让 list 静默返回空、add/show 报裸 ENOENT。
-  const missingDecisions = `no decisions/ under ${waoDir} — if the decision records live elsewhere, pass --state-dir <dir>`;
+  const missingDecisions = `no decisions/ under ${waoDir} — check that --cwd points at the project (run \`wao init\` there first), or pass --state-dir <dir> if the decision records live elsewhere`;
   const decisionsPresent = existsSync(join(waoDir, "decisions"));
   if ((sub === "add" || sub === "show") && !decisionsPresent) throw new Error(missingDecisions);
 
