@@ -130,7 +130,11 @@ export async function readPriorSummaryCases(
   if (prior === null || typeof prior !== "object" || Array.isArray(prior)) {
     throw new SummaryLedgerReadError(abs, "顶层不是 JSON 对象");
   }
-  return Array.isArray(prior.cases) ? prior.cases : [];
+  // cases 缺省 = 只有 workers 等其它字段的台账，按无旧 case 处理；cases 在场却不是数组 =
+  // 台账已损坏，拿空账覆盖会丢记录，同样拒发。
+  if (prior.cases === undefined) return [];
+  if (!Array.isArray(prior.cases)) throw new SummaryLedgerReadError(abs, "cases 不是数组");
+  return prior.cases;
 }
 
 /** 本发布路径的临时文件名前缀（含 summary 文件名，别的台账/别的写入者不会撞上）。 */

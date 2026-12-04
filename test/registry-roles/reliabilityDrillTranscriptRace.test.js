@@ -425,6 +425,26 @@ test("第 219 批续修（TD-370）台账读取: 一直 EBUSY → 不发布、�
   }
 });
 
+test("台账读取: cases 在场却不是数组 → 不发布、旧文件字节不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-cases-obj-"));
+  const summaryPath = join(dir, "reliability-summary.json");
+  try {
+    const odd = '{"cases": {"case-old": {"caseId": "case-old"}}}';
+    writeFileSync(summaryPath, odd, "utf8");
+    await assert.rejects(
+      publishLikeEntry(summaryPath, [certCase("case-new", null)]),
+      (error) => {
+        assert.ok(error instanceof SummaryLedgerReadError);
+        assert.match(error.message, /cases 不是数组/);
+        return true;
+      },
+    );
+    assert.equal(readFileSync(summaryPath, "utf8"), odd, "不发布：旧文件字节不变");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("第 219 批续修（TD-370）台账读取: JSON 损坏 → 不发布、旧文件字节不变、报错不回显文件内容", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-reliability-ledger-corrupt-"));
   const summaryPath = join(dir, "reliability-summary.json");

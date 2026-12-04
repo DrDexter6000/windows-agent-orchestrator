@@ -1005,7 +1005,7 @@ test("401 边界: 真实样本 401 Invalid authentication credentials 仍判 pro
 });
 
 test("TD-360: 报文里孤立的 401（裸数字/计数/行号）不再判 provider_auth", () => {
-  for (const err of ["401", "processed 401 files", "see line 401"]) {
+  for (const err of ["401", "processed 401 files", "see line 401", "request failed 401 times"]) {
     const events = [
       { type: "run.error", phase: "wait", error: err, ts: "2026-10-14T09:00:05.000Z" },
       { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-10-14T09:00:05.000Z" },

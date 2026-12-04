@@ -717,7 +717,7 @@ function classifyProviderAuthCode(error) {
 // 文案里的毫秒读数（如 "silent stretch 401872ms"）与 kimi 信封码 40401 同理也不得
 // 命中。整条报文只有孤立 401、没有任何上述上下文的，仍不判认证（本批设计）。
 // 身份验证、unauthor、invalid … key 三个分支保持不变。
-const AUTH_SIGNAL = /(?:\b(?:statusCode|status_code|errorCode|error_code|status|HTTP|code|error)[^A-Za-z0-9]{0,4}401\b|\bHTTP\/[0-9.]+[ \t]+401\b|\brequest[ \t]+failed[ \t]+401\b|状态码[ \t]*[:：]?[ \t]*401\b|\b401\s*-?\s*(?:Unauthorized|未授权)|身份验证|unauthor|invalid.{0,12}(api[_\s-]?key|key))/i;
+const AUTH_SIGNAL = /(?:\b(?:statusCode|status_code|errorCode|error_code|status|HTTP|code|error)[^A-Za-z0-9]{0,4}401\b|\bHTTP\/[0-9.]+[ \t]+401\b|\brequest[ \t]+failed[ \t]+401(?=[ \t]*(?::|$))|状态码[ \t]*[:：]?[ \t]*401\b|\b401\s*-?\s*(?:Unauthorized|未授权)|身份验证|unauthor|invalid.{0,12}(api[_\s-]?key|key))/i;
 
 // 配置冲突（C2 新增）：API key 与 claude.ai 登录打架等配置层问题。
 // 真实例："connectors are disabled because ANTHROPIC_API_KEY...takes precedence"。
