@@ -30,9 +30,9 @@ read_when: 派出一个 worker：前台或后台、并行、工作树隔离、�
 npm run cli -- <command> [options]
 ```
 
-不要直接 `node src/cli.js <command>`：系统默认 `node` 常是 v24，会被 WAO 硬拒；`npm run cli` 走 v22 shim，是可靠入口。
+不要直接 `node src/cli.js <command>`：系统默认 `node` 可能不受支持，会被 WAO 硬拒；`npm run cli` 经启动器选版本，是可靠入口。
 
-执行过一次性 `npm link` 后优先用全局 `wao`：`wao <command>` 与 `npm run cli -- <command>` 等价（同一 CLI 与 v22 shim，配置与 `runs/` 从安装根解析，见[安装](install.md)），可在任意目录调用。wao 命名空间子命令（doctor/onboarding/…）可直接裸写（`wao doctor`），两段式 `wao wao doctor` 也照旧可用；把顶层命令写进命名空间（如 `wao wao serve`）会收到 Unknown 指路。
+执行过一次性 `npm link` 后优先用全局 `wao`：`wao <command>` 与 `npm run cli -- <command>` 等价（同一 CLI 与启动器，配置与 `runs/` 从安装根解析，见[安装](install.md)），可在任意目录调用。wao 命名空间子命令（doctor/onboarding/…）可直接裸写（`wao doctor`），两段式 `wao wao doctor` 也照旧可用；把顶层命令写进命名空间（如 `wao wao serve`）会收到 Unknown 指路。
 
 脚本化消费（npm 横幅、全局 `wao`）见 `wao manual results "被脚本或 LLM 驱动"`。MCP `run_diagnose` 带 `state` 与 `terminal`，CLI 的诊断 JSON 刻意不带。读结果优先用路径无关的 projection JSON（`collect --format json`），直读转录或 raw collect 才按 kind 解析。转录事件是平铺形状：载荷字段合并进信封顶层，没有嵌套 `payload`，`run.error` 的 `error`/`phase` 也在顶层（信封与优先级见[架构](../02-architecture.md) §3.1）。
 

@@ -956,7 +956,7 @@ export async function waoDoctorCommand(args, config) {
       );
     }
   } else {
-    installLines.push("PATH 上无全局 \`wao\`——用 \`npm run cli -- <command>\`（走 v22 shim）调用；这是仓内正常调用形态，不是安装缺失。");
+    installLines.push("PATH 上无全局 \`wao\`——用 \`npm run cli -- <command>\`（经 Node 启动器）调用；这是仓内正常调用形态，不是安装缺失。");
   }
   // 技能槽位盘点（决定 0107）：按宿主表 skillSlot 逐槽位报告（按槽位路径去重），
   // 替换旧的 ~/.agents/skills 单槽位硬编码探测。全部恒 INFO（5c/5d 纪律：机器

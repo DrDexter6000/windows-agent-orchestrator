@@ -40,7 +40,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 在安装前，确认环境满足（不满足的项先跑 §4d 的 doctor 报告给 owner——doctor 是建议性报告，不是使用门禁）：
 
-- **Node.js v22**（`engines` 为 `>=22 <23`；只支持 v22，其余版本被版本守卫拒绝——为什么必须是 v22、怎么装/切换，见 `docs/usage/install.md`「Node 为什么必须 v22」）——WAO 是 Node ESM，生产依赖仅 `@modelcontextprotocol/sdk` + `zod`（限 `src/mcp/**`），用 `npm ci` 安装（`npm install` 作放宽回退）
+- **Node.js v22 或 v24（≥24.23.0）**（其余版本被版本守卫拒绝；见 `docs/usage/install.md`「Node 版本」）——WAO 是 Node ESM，生产依赖仅 `@modelcontextprotocol/sdk` + `zod`（限 `src/mcp/**`），用 `npm ci` 安装（`npm install` 作放宽回退）
 - **git**：WAO 以 git clone 分发，且 worktree 隔离/交付封装都依赖 git（缺失时装 WAO 的第一步 clone 就会失败；可用 `winget install Git.Git` 或官网安装器补装）
 - **worker 可执行面**：**一条你能认证的车道就够**，不需要装齐。按车道形态分三类：进程 CLI 需在 PATH（claude-code 车道要 `claude`、codex 车道要 `codex`、deepseek-acp 车道要 `dsh`）；zcode 车道用桌面捆绑的 `zcode.cjs` **绝对路径**（registry `binary` 字段，不依赖 PATH）；kimi-web 车道要 kimi 2.6 或更新、本地 serve 已启动（启动/端口见 `docs/usage/lanes.md`「kimi 车道的 worker serve」）；各 runtime 怎么装见 `docs/usage/install.md`「可选的 agent runtime」
 - **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、或 DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）
@@ -51,8 +51,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 ## 4. 安装步骤
 
-> **怎么调用 WAO 命令（必读）**：本文档所有命令都用 `npm run cli -- <command>`，它经 v22 shim 启动；**默认 `node` 不是 v22 时，直接 `node <WAO>/src/cli.js` 会被 version guard 拒绝**。
-> WAO 必须跑在 **Node v22**（为什么是 v22、`npm run` 怎么自动选到 v22、系统默认 node 不是 v22 时怎么切，见 `docs/usage/install.md`「Node 为什么必须 v22」）。
+> **怎么调用 WAO 命令（必读）**：本文档所有命令都用 `npm run cli -- <command>`，它经 Node 启动器选受支持的版本；**默认 `node` 不受支持时，直接 `node <WAO>/src/cli.js` 会被 version guard 拒绝**（见 `docs/usage/install.md`「Node 版本」）。
 > 下面命令里的 `<WAO目录>` 指 WAO 仓的根路径。
 >
 > 第一次必读：**`SKILL.md`**（Lead 操作纪律）和本文 **§6 安全边界**；命令参考用 `npm run cli -- --help`（生成副本 `docs/surface/cli.md`）。不读懂不要派发任务。
@@ -289,7 +288,7 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 3. **超时 / 传输窗口到期**（`timeout` / 等待窗口 / MCP 传输断）：**传输或窗口到期 ≠ worker 停止**——是控制器不再等/stdio 断了，worker 进程可能还活着，别当成 crash，先查进程/重新 await。
 4. **PASS**：clean terminal + `completed` + 非空 assistant 文本。
 
-**host-neutral MCP 片段**：`wao onboarding` 会打印一段通用 `mcpServers.wao` stdio 片段（入口是 Node v22 shim `scripts/wao-node.cjs`，绝对路径正斜杠规范化、带空格也能用）。完整的 host 配置示例以 `docs/usage/host.md` 为权威——本文不复制。
+**host-neutral MCP 片段**：`wao onboarding` 会打印一段通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`，绝对路径正斜杠规范化、带空格也能用）。完整的 host 配置示例以 `docs/usage/host.md` 为权威——本文不复制。
 
 **`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding` 的 JSON 与人类可读输出都附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
 

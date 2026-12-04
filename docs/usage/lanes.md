@@ -57,7 +57,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
 
-车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`（只读参考面）；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`。
+车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，codex 车道的额度余量与重置时间看 `wao lanes --quota`（显式才读）。
 
 车道表（`config/lanes.json`）每条车道可选带 `dispatchHold`：Owner 的暂停派发原话（去首尾空白后非空、≤200 字符、不含控制字符或行分隔符；不合法整表拒载）。WAO 只告知、不拦截：读车道表的各个面和派发时的 stderr 提示都会带上它；派不派由 Lead 决定。它不是接线轴，不参与派发解析的任何裁定。
 

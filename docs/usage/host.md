@@ -7,7 +7,7 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 
 ## 先看这里
 
-下表写的是开发机上的全局 `wao`（`npm link` 后才有）。第三方安装默认没有它：在 WAO 安装根下改用 `npm run cli -- <同样的参数>`（自动选 Node 22）；或用安装根下的 `scripts\wao-cli.cmd`，它只认 `WAO_NODE` 或 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe` 里的 Node 22，PowerShell 里写 `& "<路径>\wao-cli.cmd" …`，cmd.exe 里直接写 `"<路径>\wao-cli.cmd" …`。
+下表写的是开发机上的全局 `wao`（`npm link` 后才有）。第三方安装默认没有它：在 WAO 安装根下改用 `npm run cli -- <同样的参数>`（自动选受支持的 Node）；或用安装根下的 `scripts\wao-cli.cmd`，它只认 `WAO_NODE` 或 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe` 里的 Node 22，PowerShell 里写 `& "<路径>\wao-cli.cmd" …`，cmd.exe 里直接写 `"<路径>\wao-cli.cmd" …`。
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
@@ -67,7 +67,7 @@ OpenCode（`opencode-ai` npm 包，不是已废弃的 `opencode`）作为 MCP Le
 
 要点：
 
-- `command` 必须是数组（`["node", "<wao-node.cjs 绝对路径>", "<stdio.js 绝对路径>", ...]`）。写成单个字符串会被拒绝。第一项是 `node`，第二项是 v22 shim `scripts/wao-node.cjs`（避免系统默认 node 是 v24 触发 WAO versionGuard），第三项起是 stdio entrypoint 与 server-owned 参数。
+- `command` 必须是数组（`["node", "<wao-node.cjs 绝对路径>", "<stdio.js 绝对路径>", ...]`）。写成单个字符串会被拒绝。第一项是 `node`，第二项是启动器 `scripts/wao-node.cjs`（避免系统默认 node 是 v24 触发 WAO versionGuard），第三项起是 stdio entrypoint 与 server-owned 参数。
 - `enabled` 是官方 schema 的 optional 项；显式写 `"enabled": true` 消除配置继承歧义（省略不必然禁用，实际行为取决于 OpenCode 版本与继承链）。
 - `--workspace-root` 指向**目标项目**根（不是 WAO repo），是**只读工具的缺省范围**来源之一；会动工作区的调用只认各自调用里的 `expectedWorkspaceRoot`（写类工具的 schema 已把该字段标为必填）。
 - 这是 host-local 配置，含绝对路径时**默认不建议 commit**；Owner 可把它放进 `.git/info/exclude`（本地忽略，不污染 `.gitignore`）。
