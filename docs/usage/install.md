@@ -29,7 +29,6 @@ read_when: 部署参考：Node v22 约束与切换、可选 runtime 安装、凭
 
 WAO 进程式 backend（claude-code / codex / zcode / deepseek-acp）的"进程死即会话死"隔离，依赖 Node 自 v18+ 内置的 Windows Job Object：父进程退出，OS 自动杀掉全部子进程树。Node v24 上这个内置机制回归（会误杀长进程），v23 非 LTS，其余 major 未经认证，所以守卫只放行 v22。cli / background-runner 入口在启动时硬拒绝 v22 以外的一切版本（`help` / `version` 例外），并指引切 v22。
 
-- v24 上启动会看到 `WAO 拒绝启动：Node v24.x 被拒绝：v24 has a libuv Windows Job Object regression ... 请用 v22`，exit 1。
 - `npm test`、`npm run cli` 等 npm scripts 经 `scripts/wao-node.cjs` 启动器自动选 v22：先看 env `WAO_NODE`，再找共享安装 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe`，最后探测 PATH 上的 node 并经守卫判定。开发 WAO 时怎么跑测试见 `docs/testing.md`。
 
 ### 如何装 / 切到 v22
@@ -66,6 +65,7 @@ clone、`npm ci`、可选 `npm link` 的操作步骤（含 `install.ps1` 一条�
 
 1. worker registry（`config/agents.json`）的配置步骤——用 `wao onboarding --agent <车道> --apply` 在本机启用一条你能认证的车道——见 `AGENT_ONBOARDING.md` §4c。派发选择怎么用认证结果，见 `docs/certification-runbook.md` §认证结果用于派发选择的边界。
 2. （可选）编辑 `config/default.json` 覆盖全局默认值（键集、语义与缺省值见 `docs/02-architecture.md` §8；`waitTimeout` 设值须在 1000..600000）。
+3. 运行、交付验证与全量期间 WAO 让电脑保持唤醒，并按你的屏保设置代启屏保；不要就设 `WAO_KEEP_AWAKE=0`。
 
 ## 验证安装
 
