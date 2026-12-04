@@ -28,6 +28,7 @@
 //   - 外部模块：../waoDir.js（validateWaoDir/getWaoDir/getWaoStateDir）、
 //     ../projectIdentity.js（mainWorktreeRoot——决定 0111 的链接工作树重定向）
 //   - 共享工具：./shared.js（parseOptions/resolveTargetCwd）
+//   - Node 受支持区间（TD-40）：../nodeVersionGuard.js（与 cli.js / backgroundRunner.js 同一实现）
 //   - 凭据读取（M11-7 复用，禁止第二份注册表读取）：../application/credentialReadiness.js
 //     （resolveCredentialEnv——process.env → Windows User 作用域回退 + requiredCredentialNames）
 //   - cwd 存在性判定（R8-2 复用 R7-AB SSOT）：../runManager.js
@@ -52,6 +53,8 @@ import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 // TD-191⑥：安装权威如实化探测消费版本单一来源（决定 0038）。
 import { WAO_VERSION } from "../version.js";
+// TD-40：Node 受支持区间判定（与 cli.js / backgroundRunner.js 同一实现）。
+import { checkNodeVersion } from "../nodeVersionGuard.js";
 import { gitChildEnv } from "../delivery.js";
 
 import { validateWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
@@ -185,13 +188,13 @@ export async function waoDoctorCommand(args, config) {
   const cwd = resolveTargetCwd(options);
   const checks = [];
 
-  // 1. Node 版本（WAO 需 22+）
-  const nodeMajor = parseInt(process.versions.node.split(".")[0], 10);
+  // 1. Node 版本（受支持区间只在 src/nodeVersionGuard.js 判定——此处不复制版本规则）
+  const nodeVerdict = checkNodeVersion(process.version);
   pushCheck(checks, {
     name: "node_version",
-    pass: nodeMajor >= 22,
-    detail: `Node ${process.versions.node} (需要 >=22)`,
-    fix: nodeMajor >= 22 ? undefined : "安装/使用 Node v22（npm run cli 走 scripts/wao-node.cjs 的 v22 shim）",
+    pass: nodeVerdict.ok,
+    detail: `Node ${process.versions.node}`,
+    fix: nodeVerdict.ok ? undefined : `${nodeVerdict.reason}；用 npm run cli（scripts/wao-node.cjs 启动器）选支持版本`,
   });
 
   // 2. registry 读取三态：ok（有 agents 表）/ missing / parse。missing/parse 走回退

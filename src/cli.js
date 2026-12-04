@@ -109,8 +109,8 @@ async function getConfig() {
 // commands/run.js 等从 shared.js import 使用。
 
 async function main(argv) {
-  // TD-40：启动校验 Node 版本——守住 v22 的内置 Windows Job Object 进程隔离。
-  // help 例外（用户始终能查帮助），其余命令在 v24/v23/过低版本上拒绝并指引 v22。
+  // TD-40：启动校验 Node 版本——受支持区间只在 src/nodeVersionGuard.js 判定，此处不复制规则。
+  // help 例外（用户始终能查帮助），其余命令在不受支持的版本上拒绝并给出支持区间。
   // WAO_SKIP_VERSION_GUARD=1 绕过（仅测试用：测试在任意 Node 上跑，不依赖真实进程隔离）。
   const [firstArg] = argv;
   const isHelp = !firstArg || firstArg === "help" || firstArg === "--help" || firstArg === "-h";
@@ -121,7 +121,7 @@ async function main(argv) {
     const guard = checkNodeVersion(process.version);
     if (!guard.ok) {
       console.error(`WAO 拒绝启动：${guard.reason}`);
-      console.error("（进程隔离依赖 Node v22 的内置 Job Object；详见 docs/02-architecture.md §4.3）");
+      console.error("（进程隔离依赖 Node 内置的 Windows Job Object；详见 docs/02-architecture.md §4.3）");
       process.exitCode = 1;
       return;
     }

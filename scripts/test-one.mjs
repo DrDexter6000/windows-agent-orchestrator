@@ -4,7 +4,7 @@
 // F-②（2026-10-10 摩擦处置批，Owner 批准；P1 会审 opus 意见已吸收）：定向测试
 // 入口 `npm run test:one -- <file>`。修掉的"三件套"坑（friction-log F-②，本批
 // 3 次假红归因成本）：
-//   1. PATH v22 —— npm script 链上的 wao-node.cjs 选定（本脚本运行在 v22 下）。
+//   1. Node 版本 —— npm script 链上的 wao-node.cjs 选定（受支持的 v22 或 v24）。
 //   2. env 中和 + TEMP 隔离 + 超时常量 + worker 横幅 —— 全部从 canonical 套件
 //      【同一来源】import（canonical-test.mjs；该模块有直调守卫，import 不触发
 //      main）。红线（会审修订）：本入口【不新增拷贝】——cert 钉值在
@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import {
   buildCanonicalChildEnv,
   isolateSuiteTemp,
+  testRunnerExitArgs,
   TEST_TIMEOUT_MS,
   workerBannerLine,
 } from "./canonical-test.mjs";
@@ -132,14 +133,25 @@ const childEnv = buildCanonicalChildEnv(process.env, { gateHeld: false });
 const { NODE_TEST_CONTEXT: _enclosingRunnerMarker, ...freshRunEnv } = childEnv;
 
 // --test-timeout 与全量同一常量（单一来源 import）：单文件挂死也会被收割。
+// --test-force-exit 与全量共用同一个版本门函数（canonical-test.mjs 的
+// testRunnerExitArgs，不抄第二份）：v24 上这个参数让"超时只记失败、不结束文件
+// 子进程"的形状能收尾；v22 上不加——带上它会把"测试跑完后才出现的错误"的退出码
+// 从 1 变 0，定向跑也会跟着放松（2026-12-04 会审实测）。
+// --test-reporter=tap 必须显式给：node --test 的默认报告器在管道里是 TAP（v22）
+// 或 spec（v24，2026-12-04 实测），下面的通过数只认 TAP 的 "# pass N"——不钉报告器
+// 时 v24 下数不出通过数，被"零通过防护"误判成静默绿（exit 3）。
 // stdio 改 pipe 以便做"零通过防护"（P4 会审 Q3-2：显式传入非测试文件或全
 // skip 的文件会 # pass 0 + exit 0 = 静默绿——glob 零匹配防护覆盖不到这一层），
 // 捕获后原样透传到本进程 stdio。
-const r = spawnSync(process.execPath, ["--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...files], {
-  stdio: ["ignore", "pipe", "pipe"],
-  encoding: "utf8",
-  env: freshRunEnv,
-});
+const r = spawnSync(
+  process.execPath,
+  ["--test", "--test-reporter=tap", `--test-timeout=${TEST_TIMEOUT_MS}`, ...testRunnerExitArgs(), ...files],
+  {
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    env: freshRunEnv,
+  }
+);
 if (r.error) {
   fail(`无法启动 node --test：${r.error.message}`);
 }

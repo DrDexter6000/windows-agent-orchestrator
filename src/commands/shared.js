@@ -150,7 +150,7 @@ export function resolveReadOnlyFlag(options) {
  * waoCliPath（每次调用一次 getWaoCliPath()，与改造前行为一致）。
  *
  * WAO CLI 路径（注入 worker env，让 worker 能调 wao 命令记录状态）
- * TD-90: Windows 上指向 scripts/wao-cli.cmd（v22 shim），避免 worker shell 默认 v24 触发 guard。
+ * TD-90: Windows 上指向 scripts/wao-cli.cmd（版本 shim），避免 worker shell 默认 v24 触发 guard。
  *
  * TD-98 阶段 2c：从 cli.js 移到 shared.js。
  * 导出名与签名 backendFor(agent) 保持不变（test 直接从此 import）。

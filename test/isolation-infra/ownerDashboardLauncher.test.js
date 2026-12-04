@@ -2,8 +2,8 @@
 //
 // `wao dashboard` 启动器与 `wao` 全局 bin（第 145b 批改定）。
 //
-//   A) BIN/WRAPPER — package.json 的 bin 声明、经 wao-node.cjs 的 v22 选择链、
-//      假 WAO_NODE 仍被 127 守卫拦下。
+//   A) BIN/WRAPPER — package.json 的 bin 声明、经 wao-node.cjs 的 Node 版本选择链、
+//      坏 WAO_NODE 仍被 127 版本守卫拦下。
 //   D) HELP — 常驻实例四条命令行都在帮助页上（含 --state-root 的内部旗标注记）。
 //   E) PRODUCTION CODE CONTRACT — 打开器只用结构化 argv（无 shell、无 cmd.exe）。
 //   F) OPENER — 打开器的注入缝：spawn 事件即回、unref、预先失败拒绝、
@@ -14,7 +14,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -54,15 +54,29 @@ test("BIN: wrapper → shim → cli chain runs help on the SELECTED node (WAO_NO
   assert.ok(r.stdout.includes("dashboard"), "help output reaches the CLI");
 });
 
-test("BIN: wrapper does NOT bypass the v22 guard (bogus WAO_NODE → shim 127)", () => {
-  const r = spawnSync(process.execPath, [BIN_WRAPPER, "help"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    env: { ...process.env, WAO_NODE: join(tmpdir(), "wao-no-such-node.exe") },
-    timeout: 30000,
-  });
-  assert.equal(r.status, 127, "shim guard exits 127");
-  assert.ok(/需要 Node v22/.test(r.stderr), "shim guidance printed (guard not bypassed)");
+test("BIN: wrapper does NOT bypass the Node version guard (bogus WAO_NODE → shim 127)", () => {
+  // PATH 只留系统目录、LOCALAPPDATA 指向空目录：机器 PATH 上有受支持的 node、或
+  // 约定目录（nodejs-v22/nodejs-v24）里装着 node 时，坏 WAO_NODE 都不能意外回退
+  // 成功——本用例钉的是"不绕过守卫"，不是"本机别的 node 恰好不可用"。
+  const emptyLocalAppData = mkdtempSync(join(tmpdir(), "wao-bin-empty-la-"));
+  try {
+    const env = { ...process.env, WAO_NODE: join(tmpdir(), "wao-no-such-node.exe"), LOCALAPPDATA: emptyLocalAppData };
+    // Windows 上环境变量名大小写不敏感：Path / PATH 两种写法都得先清掉。
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === "path") delete env[key];
+    }
+    env.PATH = join(process.env.SystemRoot || "C:\\Windows", "System32");
+    const r = spawnSync(process.execPath, [BIN_WRAPPER, "help"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env,
+      timeout: 30000,
+    });
+    assert.equal(r.status, 127, "shim guard exits 127");
+    assert.ok(/需要 Node 22 或 Node 24/.test(r.stderr), "shim guidance printed (guard not bypassed)");
+  } finally {
+    rmSync(emptyLocalAppData, { recursive: true, force: true });
+  }
 });
 
 // =====================================================================

@@ -2,9 +2,9 @@
 // scripts/canonical-test.mjs
 //
 // TD-107 — the canonical test runner. Zero-dependency, repository-owned, invoked
-// through the repo Node22 shim (scripts/wao-node.cjs) so the whole suite runs
-// under Node v22. `npm test` is the sole authoritative entry; this script IS the
-// implementation of that entry.
+// through the repo Node shim (scripts/wao-node.cjs) so the whole suite runs under
+// one of WAO's supported Node versions (v22 or v24 >= 24.23.0). `npm test` is the
+// sole authoritative entry; this script IS the implementation of that entry.
 //
 // Contract (see test/canonicalRunner.test.js for the pinned invariants):
 //   - Reads the explicit TRACKED manifest (test/manifest.json) that assigns every
@@ -23,13 +23,23 @@
 //     Any drift is a HARD failure (non-zero, no tests run).
 //   - Runs WAVES SERIALLY; within a wave, exactly ONE Node child is spawned:
 //       node --test --test-concurrency=<wave limit> --test-timeout=<per-test cap>
-//                --test-reporter ./test/reporter.mjs <files...>
+//                [--test-force-exit on Node 24+] --test-reporter ./test/reporter.mjs
+//                <files...>
 //     Node runs that wave's files (in-process, default isolation) and the custom
 //     structured reporter (test/reporter.mjs) writes a structured test-results.json.
 //     After each child closes the runner reads+validates that JSON immediately and
 //     maps reporter suites to the manifest's expected files (NO human TAP/spec
 //     text, NO regex classification). The next wave then overwrites the
 //     intermediate report; the bounded aggregate is written at the end.
+//     --test-force-exit is version-gated (testRunnerExitArgs below), on BOTH legs
+//     (wave + isolation recheck): Node 24 records a --test-timeout failure but does
+//     NOT end the file's child process, so a file with a still-open handle would
+//     keep the whole wave child alive until R2 (Node 24 behaviour, measured
+//     2026-12-04 on v24.23.0). On Node 22 it is deliberately OFF: with it, errors
+//     that appear only after the tests finished (timer throw, late process.exit(1),
+//     late unhandled rejection, unclosed top-level setInterval) exit 0 instead of 1
+//     — verdicts would silently loosen (review measurement 2026-12-04, v22.23.1 and
+//     v24.23.0 alike). v22 stays exactly as strict as before.
 //   - Runs EVERY wave to completion before summarizing (no early abort — the
 //     ONE deliberate exception is TD-165 R2.4: a watchdog kill whose cleanup
 //     could NOT be confirmed stops every later wave; suspected residue must
@@ -115,9 +125,15 @@
 //     nothing anywhere owned a timer):
 //       R1 per-test timeout (main line of defense) — every `node --test` child
 //          argv (wave first-round AND per-file isolation recheck) carries
-//          --test-timeout=<TEST_TIMEOUT_MS>. Node enforces it at the FILE
-//          level from its OWN parent process, so even a synchronous
-//          `while (true)` body (child event loop blocked) is collected.
+//          --test-timeout=<TEST_TIMEOUT_MS>; Node 24+ also carries
+//          --test-force-exit (testRunnerExitArgs). On Node 22 the timeout is
+//          enforced at the FILE level from the runner's own parent process, so
+//          even a synchronous `while (true)` body (child event loop blocked) is
+//          collected. Node 24 only RECORDS the timeout and --test-force-exit ends
+//          the file child once its run has been reported; a synchronous
+//          `while (true)` is still NOT collectable there (the event loop never
+//          reaches the reporting/exit point), so R2 is what bounds that shape
+//          (Node 24 behaviour, measured 2026-12-04 on v24.23.0).
 //       R2 wave watchdog (backstop) — a wall-clock timer per spawned child; on
 //          expiry it kills EXACTLY that child's process tree
 //          (taskkill /PID <its own pid> /T /F — never a global node.exe hunt),
@@ -272,10 +288,23 @@ export function validateWavePlan(wavePlan, categories) {
 
 // ── TD-165: hang-watchdog budgets (all three injectable; never hardcode) ─────
 // R1 per-test timeout, passed as --test-timeout on every `node --test` child
-// (wave first-round AND isolation recheck). Node enforces it per test at the
-// FILE level from its own parent process (verified 2026-09-19, Node v22.23.1:
-// a synchronous `while (true)` body is collected even with the child's event
-// loop blocked).
+// (wave first-round AND isolation recheck). Node 22 enforces it per test at the
+// FILE level from its own parent process (verified 2026-09-19, Node v22.23.1: a
+// synchronous `while (true)` body is collected even with the child's event loop
+// blocked). Node 24 only RECORDS the failure and leaves the file child alive, so
+// v24 also gets --test-force-exit from testRunnerExitArgs() below; a synchronous
+// `while (true)` there is bounded by R2 instead (measured 2026-12-04 on v24.23.0).
+//
+// testRunnerExitArgs() — the ONLY construction point for those extra flags. It is
+// version-gated because --test-force-exit loosens v22 verification IF applied
+// there: review measurement on 2026-12-04 (v22.23.1 and v24.23.0 alike) shows a
+// test run whose late error appears only after the tests finished (a throw inside
+// a timer, a late process.exit(1), a late unhandled rejection, an unclosed
+// top-level setInterval) exits 0 instead of 1 under the flag. So: v22 keeps the
+// flag OFF and its verdicts stay exactly as before; v24 turns it ON and accepts
+// the cost that such post-run errors / handle leaks are not caught there (the v22
+// full run is the reference for those). scripts/test-one.mjs imports this same
+// function — never a second copy.
 //
 // Derivation — RE-DERIVED 2026-09-21 (TD-173). The original basis was falsified
 // by measurement, not by preference; the constant's own stated purpose is that
@@ -328,6 +357,22 @@ export const WAVE_ALARM_MS = 1800000;
 // anyway (the probes alone decide liveness/death; they never depended on the
 // kill's return value).
 export const KILL_TREE_DEADLINE_MS = 10000;
+
+// The extra `node --test` flags that are VERSION-GATED (see the block above the
+// TD-165 budgets for the full rationale). Node 24: ON, because its
+// --test-timeout only records the failure and leaves the file child alive (an
+// async hang with an open handle would stall the whole wave until R2). Node 22:
+// OFF, because the flag there turns "late error after all tests finished" from
+// exit 1 into exit 0 (review measurement 2026-12-04, v22.23.1 and v24.23.0) —
+// that would silently loosen every v22 verdict.
+//
+// The default source is the RUNNER's own Node: production spawns the wave /
+// isolation children with process.execPath (main() passes it through runSuite).
+// Both call sites and scripts/test-one.mjs use this one function.
+export function testRunnerExitArgs(version = process.versions.node) {
+  const major = Number(String(version).replace(/^v/, "").split(".")[0]);
+  return major >= 24 ? ["--test-force-exit"] : [];
+}
 
 // ── Manifest validation (pure, tested in canonicalRunner.test.js) ────────────
 //
@@ -1293,11 +1338,14 @@ function discoverTestFiles(testDir) {
 // nonzero exit with a clean report → groupError; missing suites → non-pass.
 //
 // TD-165 R1: the child argv carries --test-timeout (per-test cap, Node enforces
-// it at the file level from its own parent). TD-165 R2: when the runChild result
-// reports a fired watchdog, the wave is terminal — the (already-deleted) report
-// is NOT read; every file records crash with crashReason "watchdog_timeout" and
-// a groupError naming the wave + elapsed ms + cleanup status. abortSuite=true
-// (cleanup unconfirmed) tells runCanonical to start NO further waves.
+// it at the file level from its own parent) plus, on Node 24+ only,
+// --test-force-exit from testRunnerExitArgs() (it ends the file child after its
+// run is reported — a Node 24 timeout alone leaves the child alive). TD-165 R2:
+// when the runChild result reports a fired watchdog, the wave is terminal — the
+// (already-deleted) report is NOT read; every file records crash with crashReason
+// "watchdog_timeout" and a groupError naming the wave + elapsed ms + cleanup
+// status. abortSuite=true (cleanup unconfirmed) tells runCanonical to start NO
+// further waves.
 //
 // A wave pools files from one OR MORE resource categories; each file carries its
 // resourceCategory so failures stay attributable to category AND wave. `files` =
@@ -1327,6 +1375,7 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
     "--test",
     `--test-concurrency=${concurrency}`,
     `--test-timeout=${testTimeoutMs}`, // TD-165 R1: per-test cap, enforced by Node at the file level
+    ...testRunnerExitArgs(), // TD-165 R1: v24 only — end the file child after its run is reported
     "--test-reporter", reporterArg,
     ...expectedRels.map((rel) => "test/" + rel),
   ];
@@ -1820,7 +1869,8 @@ export function realDeleteReport(reportPath) {
 // One isolated diagnostic child per first-pass failed file. Verdict by EXIT CODE
 // so a spawn crash (exit null) stays distinct from a clean failure — that feeds
 // classifyIsolation's environment_invalid branch. TD-165: the argv carries the
-// per-test timeout (R1) and the child is supervised exactly like a wave child
+// per-test timeout (R1) plus the version-gated exit flag (testRunnerExitArgs —
+// Node 24+ only), and the child is supervised exactly like a wave child
 // (R2 backstop + R3 alarm); a watchdog kill resolves crash with crashReason
 // "watchdog_timeout" — classifyIsolation reads it as a TRUE test hang
 // (stable_fail), never environment_invalid.
@@ -1832,7 +1882,7 @@ export function realIsolator(nodeExe, repoRoot, env, watchOpts = {}, spawnImpl =
   return ({ file }) => new Promise((resolve) => {
     const start = Date.now();
     let err = "";
-    const child = spawnImpl(nodeExe, ["--test", `--test-timeout=${testTimeoutMs}`, "test/" + file], {
+    const child = spawnImpl(nodeExe, ["--test", `--test-timeout=${testTimeoutMs}`, ...testRunnerExitArgs(), "test/" + file], {
       cwd: repoRoot, env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true,
     });
     child.stderr.on("data", (c) => { err += c; if (err.length > CHILD_BUFFER_CAP) err = err.slice(err.length - CHILD_BUFFER_CAP); });

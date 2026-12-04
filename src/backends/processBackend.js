@@ -96,7 +96,7 @@ class EventQueue {
  * TD-40 进程隔离（"进程死即会话死"）的双重保证，互补非二选一：
  *   (a) Node 内置 Job Object（被动，OS 级）：自 v18+ libuv 把 spawn 子进程绑进 Job Object
  *       （JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE），父进程退出 → OS 自动杀全部子进程树。
- *       v22 上正常工作；v24 是该内置机制回归 → 被 nodeVersionGuard + engines 拒绝。
+ *       受支持的 Node 版本由 nodeVersionGuard + engines 限定（见 src/nodeVersionGuard.js）。
  *   (b) taskkill /pid /T /F（主动）：abort 时主动杀进程树（行业最佳实践，tree-kill/execa 底层同此）。
  * 不实现自定义 Job Object：违反零依赖（需 N-API/FFI 原生模块）且业界无人这样做（内置已够用，见 ADR 0013）。
  */

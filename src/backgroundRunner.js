@@ -243,7 +243,7 @@ export async function runBackground(opts = {}) {
     ? opts.loadRoleContractFn
     : loadRoleContract;
 
-  // TD-90: Windows 上指向 scripts/wao-cli.cmd（v22 shim），避免 worker shell 默认 v24 触发 guard
+  // TD-90: Windows 上指向 scripts/wao-cli.cmd（版本 shim），避免 worker shell 默认 v24 触发 guard
   const waoCliPath = getWaoCliPath();
   // registry 可是路径（生产）或对象（测试注入）。对象时构造一个内存 readRegistry。
   // b158a 修复二：readRegistryFn 是测试注入缝（计数读取次数用），缺省模块 readRegistry。
@@ -712,8 +712,8 @@ async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, e
  * 不落到真标准输出。
  */
 export async function runMain(argv = process.argv.slice(2), { stdin = process.stdin, stdout = process.stdout, backendFor, loadRoleContractFn, loadLanesConfigFn } = {}) {
-  // TD-40：detached runner 是直接 spawn worker 子进程的点，必须在 v24（回归）上拒绝——
-  // 否则子进程树可能被 OS Job Object bug 误杀，产生半完成的孤儿 transcript。
+  // TD-40：detached runner 是直接 spawn worker 子进程的点，必须拒绝不受支持的 Node
+  //（判定只在 src/nodeVersionGuard.js，此处不复制规则）。
   // WAO_SKIP_VERSION_GUARD=1 绕过（仅测试用）。
   if (process.env.WAO_SKIP_VERSION_GUARD !== "1") {
     const versionGuard = checkNodeVersion(process.version);

@@ -39,7 +39,7 @@
 //                 （src/backends/factory.js 构造，零副作用；不按 runtime 名分支）
 //
 // 出处：TD-158（auditor 修正版方案，双席一致）；派发形状依据 TD-148。
-// 运行：node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs ...（Node v22 经 shim）。
+// 运行：node scripts/wao-node.cjs scripts/dispatch-with-liveness.mjs ...（Node 版本经 shim 选）。
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";

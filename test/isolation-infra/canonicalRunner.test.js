@@ -42,6 +42,7 @@ import {
   createInflightMarker, realInflightAdapter, inflightMarkerPath, INFLIGHT_MARKER_FILENAME,
   // TD-165：三层看门狗的常量与真实适配器（预算全部注入 1-5s 小值，绝不用生产默认值）。
   TEST_TIMEOUT_MS, WAVE_WATCHDOG_MS, WAVE_ALARM_MS, KILL_TREE_DEADLINE_MS,
+  testRunnerExitArgs,
   defaultKillTree, realRunChild, realIsolator, realReadReport, realDeleteReport,
   createChildSupervisor, runSuite,
   // TD-181 (a)：首轮失败内容保留（有界 + 截断标识 + 采集失败记 unknown）与次级观测。
@@ -57,6 +58,11 @@ import {
   // TD-255 / 决定 0059：文件级根失败回响判定。
   fileFailureEchoOfSubtests, INTERFERENCE_REGISTRY_NAME,
 } from "../../scripts/canonical-test.mjs";
+
+// 当前运行器的 Node major：--test-force-exit 只在 v24+ 追加（v22 上加了会把
+// "测试跑完后才出现的错误"从 exit 1 变 exit 0，判定被放松；2026-12-04 会审实测）。
+// 本文件里所有"按版本钉 argv"的断言都用它。
+const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
 
 function manifestFixture() {
   return {
@@ -1526,8 +1532,12 @@ test("B5 RED isolationDurationMs 透传：isolator 的 durationMs 进入 isolati
 // TD-165：canonical runner 挂死看门狗（三层）。
 //
 //   R1 per-test 超时直通 —— 每个 `node --test` 子进程 argv 带 --test-timeout
-//      （首轮波 + 隔离重跑两个适配器都要）；Node 在文件级从它自己的父进程
-//      执行超时，同步 while(true) 也拦得住（2026-09-19 v22.23.1 实测）。
+//      （首轮波 + 隔离重跑两个适配器都要）；--test-force-exit 只在跑 v24 时
+//      追加（canonical-test.mjs 的 testRunnerExitArgs，v22 上不加）。v22 在
+//      文件级从它自己的父进程执行超时，同步 while(true) 也拦得住（2026-09-19
+//      v22.23.1 实测）；v24 只记失败、不结束文件子进程，--test-force-exit 让它
+//      在"跑完"后退出，同步 while(true) 却到不了那个点（2026-12-04 v24.23.0
+//      实测）——那种形状由 R2 兜底收尾。
 //   R2 波级兜底看门狗 —— 每个子进程墙钟 timer；到期 taskkill /PID <自己的
 //      pid> /T /F（绝不全局杀 node.exe），kill(pid,0)→ESRCH 探针确认死透
 //      （500ms × 最多 3 次）；确认 ⇒ 全文件 crash + crashReason
@@ -1540,10 +1550,14 @@ test("B5 RED isolationDurationMs 透传：isolator 的 durationMs 进入 isolati
 // 真实子进程全部跑在 mkdtemp tmpdir 的合成 test/ 树上（reporter 用 file://
 // 绝对 URL 指向仓库自带 test/reporter.mjs，报告落在 tmpdir/test-results.json）
 // ——绝不触碰仓库自己的 test/ 与 test-results.json，manifest/discovery 不受影响。
-// 记账事实（2026-09-19 实测钉死，F3 修复轮更新）：挂死测试自身永不产生
-// test:complete；Node 以文件级事件收尾——test:complete(name=文件路径,
-// passed=false) 与 test:fail(同 name)，details.error.message="test timed out
-// after Nms"。reporter（F3 后）把文件级失败事件记入 suite：status=fail +
+// 记账事实（2026-09-19 v22.23.1 实测钉死，F3 修复轮更新；2026-12-04 两版各跑一遍
+// 复测）：挂死测试自身永不产生 test:complete；Node 以文件级事件收尾——
+// test:complete(name=文件路径, passed=false) 与 test:fail(同 name)。
+// 超时原因的位置按版本不同：v22（不加 --test-force-exit）的文件级消息就是
+// "test timed out after Nms"；v24（加 --test-force-exit）的文件级消息是通用的
+// "test failed"、超时原文落在子测条目的结构化 error 里。T8 因此分版本断言：
+// v22 钉文件级消息，v24 认子测条目里的原因。reporter（F3 后）
+// 把文件级失败事件记入 suite：status=fail +
 // fileFailure 原因，同文件已通过的兄弟条目保留可见 ⇒ runWave 映射为
 // "fail"（带原因、指名文件，且进隔离重跑）。修复前的形状：无 suite ⇒
 // missing；兄弟通过时 suite 误记 pass、只剩波级 groupError 不指名文件。
@@ -1570,6 +1584,19 @@ test("TD-165 budgets: 生产默认值钉死（1200s per-test / 3000s 波级兜�
   assert.equal(KILL_TREE_DEADLINE_MS, 10000, "killTree 竞速期限 10s（到期放弃等待，照常进探针环节）");
 });
 
+// TD-165 R1 版本门（会审 2026-12-04）：--test-force-exit 只在 Node 24+ 追加。
+// v22 上带它时，"测试跑完后才出现的错误"（定时器抛异常 / 迟到的 process.exit(1) /
+// 迟到的未处理拒绝 / 不关的顶层 setInterval）退出码从 1 变 0 —— 判定被放松，所以
+// 绝不加。两个适配器（波 + 隔离重跑）与 test-one.mjs 共用这一个函数。
+test("TD-165 R1 gate: testRunnerExitArgs() 只在 Node 24+ 追加 --test-force-exit（v22 绝不加）", () => {
+  assert.deepEqual(testRunnerExitArgs("v22.23.1"), [], "v22：不加（加了会把跑完后才出现的错误判成绿）");
+  assert.deepEqual(testRunnerExitArgs("v21.7.0"), [], "低于 v22：不加");
+  assert.deepEqual(testRunnerExitArgs("v24.23.0"), ["--test-force-exit"], "v24：加（超时只记失败、不结束文件子进程）");
+  assert.deepEqual(testRunnerExitArgs("24.30.1"), ["--test-force-exit"], "无 v 前缀也认");
+  assert.deepEqual(testRunnerExitArgs(), NODE_MAJOR >= 24 ? ["--test-force-exit"] : [],
+    "缺省参数 = 运行器自己的 Node（生产用它起子进程）");
+});
+
 test("TD-165 R1 wiring: runWave 的 argv 默认带 --test-timeout=<生产常量>；注入值覆盖；波名随第二参透传（告警归因）", async () => {
   let seenArgv = null;
   let seenOpts = null;
@@ -1581,6 +1608,13 @@ test("TD-165 R1 wiring: runWave 的 argv 默认带 --test-timeout=<生产常量>
   });
   await drive(undefined, async (argv, opts) => { seenArgv = argv; seenOpts = opts; return { exitCode: 0, stdout: "", stderr: "" }; });
   assert.ok(seenArgv.includes(`--test-timeout=${TEST_TIMEOUT_MS}`), "缺省 ⇒ 生产常量直通（R1 主防线默认在场）");
+  assert.equal(
+    seenArgv.includes("--test-force-exit"),
+    NODE_MAJOR >= 24,
+    NODE_MAJOR >= 24
+      ? "v24：--test-force-exit 恒在场（超时只记失败、不结束文件子进程）"
+      : "v22：绝不带 --test-force-exit（带上会把跑完后才出现的错误从 exit 1 变 0）",
+  );
   assert.equal(seenOpts.waveName, "pure", "波名经第二参注入（R3 告警行 / R2 归因用）");
   assert.ok(seenArgv.includes("--test") && seenArgv.includes("--test-concurrency=1"));
 
@@ -1716,10 +1750,22 @@ test("TD-165 T1: 异步 never-resolve + 注入 1s per-test 超时 ⇒ 该文件�
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("TD-165 T2: 同步 while(true) 死循环 + 注入 1s per-test 超时 ⇒ 父进程级收杀，同样有界收尾", async () => {
+test("TD-165 T2: 同步 while(true) 死循环 + 注入 1s per-test 超时 ⇒ 有界收尾（v22 文件级收杀；v24 由波级兜底收尾）", async () => {
   const root = synthWorkspace("wao-td165-t2-", { "loop.test.js": SYNTH_HANG_SYNC, "ok.test.js": SYNTH_OK });
   try {
     const w = await runSynthWave(root, { rels: ["loop.test.js", "ok.test.js"], testTimeoutMs: 1000, watch: { waveWatchdogMs: 5000 } });
+    if (NODE_MAJOR >= 24) {
+      // Node 24 行为差异（2026-12-04 实测，v24.23.0）：同步死循环锁死文件子进程的
+      // 事件循环，--test-timeout 只记失败、--test-force-exit 也到不了"跑完"这个点，
+      // 整波只能由 R2 兜底看门狗收杀。运行器侧已保证"有界"，但"同波其他文件不受
+      // 影响"在 v24 上做不到（波级杀 = 全文件 crash 并带 crashReason）。
+      assert.ok(w.watchdog && w.watchdog.fired === true,
+        "v24：同步死循环只能由波级兜底看门狗收尾（文件级超时杀不掉它）");
+      assert.ok(w.results.every((r) => r.status === "crash" && r.crashReason === "watchdog_timeout"),
+        `v24：整波判 crash 且带 crashReason（实际 ${JSON.stringify(w.results.map((r) => [r.path, r.status]))}）`);
+      assert.ok(/watchdog backstop fired/.test(w.groupError ?? ""), "v24：groupError 如实写明兜底触发");
+      return;
+    }
     const byPath = new Map(w.results.map((r) => [r.path, r]));
     assert.equal(byPath.get("ok.test.js").status, "pass");
     // F3 修复轮：同 T1——钉"非 pass 且归因到该文件"的语义，不钉 missing 这个具体值。
@@ -1881,7 +1927,7 @@ test("TD-165 T7: slow-wave notices are informational and stop after child close"
   assert.ok(!result.watchdog);
 });
 
-test("TD-165 T8 (F3): 真实 Node22 子进程文件级超时 ⇒ 该文件非 pass 且带结构化 timeout 原因、非零退出、无伪 wave-only groupError、无 watchdog 中止", async () => {
+test("TD-165 T8 (F3): 真实 Node 子进程文件级超时 ⇒ 该文件非 pass 且带结构化 timeout 原因、非零退出、无伪 wave-only groupError、无 watchdog 中止", async () => {
   const root = synthWorkspace("wao-td165-t8-", { "hang.test.js": SYNTH_HANG_ASYNC });
   try {
     const w = await runSynthWave(root, { rels: ["hang.test.js"], testTimeoutMs: 1000, watch: { waveWatchdogMs: 5000 } });
@@ -1902,8 +1948,21 @@ test("TD-165 T8 (F3): 真实 Node22 子进程文件级超时 ⇒ 该文件非 pa
     const suite = raw.suites.find((s) => s.name === "test/hang.test.js");
     assert.ok(suite, "报告中有该文件的 suite");
     assert.equal(suite.status, "fail", "suite 非 pass（修复前该形状误记 pass）");
-    assert.ok(suite.fileFailure && /test timed out/.test(suite.fileFailure.message),
-      `suite 带原因（fileFailure.message 含 "test timed out"，实际 ${JSON.stringify(suite.fileFailure?.message)}）`);
+    assert.ok(suite.fileFailure, "suite 带文件级失败原因");
+    if (NODE_MAJOR >= 24) {
+      // v24（带 --test-force-exit）：文件级消息是通用的 "test failed"，超时原文
+      // 落在子测条目的结构化 error 里（2026-12-04 v24.23.0 实测）。
+      const subtestReason = (Array.isArray(suite.tests) ? suite.tests : [])
+        .map((t) => t?.error?.stack)
+        .find((s) => typeof s === "string" && /test timed out/.test(s));
+      assert.ok(subtestReason,
+        `v24：超时原因落在子测条目的结构化 error（实际 ${JSON.stringify({ fileFailure: suite.fileFailure, tests: suite.tests ?? [] })}）`);
+    } else {
+      // v22（不带 --test-force-exit）：文件级消息本身就是超时原文——保持原来的
+      // 严格断言，不允许把原因偷偷挪到别处还判绿。
+      assert.match(suite.fileFailure.message, /test timed out/,
+        `v22：fileFailure.message 含 "test timed out"（实际 ${JSON.stringify(suite.fileFailure.message)}）`);
+    }
     // 波级语义如常：失败已归因到文件 ⇒ "exit≠0 但报告全 pass" 的 groupError 不再
     // 触发（该规则本身未动）；该文件作为非 pass 进入后续隔离重跑资格。
     assert.equal(w.groupError, null, "归因到文件后不再只剩波级 groupError");
@@ -1967,13 +2026,17 @@ test("TD-165 F2a: 未确认清理 ⇒ 适配器 resolve 前销毁管道 + unref�
 
   // 隔离腿·未确认：stdio ignore stdout ⇒ child.stdout 为 null，可选链必须兜住。
   const iso = fakeChild({ pid: 424244, withStdout: false });
+  let isoArgv = null;
   const isolator = realIsolator(process.execPath, "unused-root", {}, {
     testTimeoutMs: 5000, waveWatchdogMs: 1000, waveAlarmMs: 0,
     killTreeFn: async () => {},
     probeAliveFn: () => {},
     sleepFn: async () => {},
-  }, () => iso.child);
+  }, (_exe, argv) => { isoArgv = argv; return iso.child; });
   const resIso = await withKeepAlive(() => isolator({ file: "x.test.js" }));
+  assert.ok(isoArgv.includes("--test-timeout=5000"), "隔离重跑的 argv 同样带 R1 的 --test-timeout（两腿一致）");
+  assert.equal(isoArgv.includes("--test-force-exit"), NODE_MAJOR >= 24,
+    NODE_MAJOR >= 24 ? "v24：隔离重跑同样带 --test-force-exit" : "v22：隔离重跑同样不带 --test-force-exit");
   assert.equal(resIso.status, "crash");
   assert.equal(resIso.crashReason, "watchdog_timeout");
   assert.equal(resIso.watchdog.confirmed, false);
@@ -3089,7 +3152,13 @@ test("TD-255/0059 端到端反例一（sol）：已登记失败 + 提前 process
     '  if (phase() === "first") assert.ok(false, "registered marker");',
     '});',
     'test("passes too", () => {});',
-    'if (phase() === "first") setTimeout(() => process.exit(1), 400);',
+    // 首轮：让 exit(1) 落在"还在跑"的窗口里（挂住的子测内定时退出），进程半途
+    // 死掉 ⇒ 缺逐文件 summary。不能改成"全部子测跑完后再定时 exit"：v24 带
+    // --test-force-exit，跑完立刻收尾，那个定时器轮不到（2026-12-04 v24.23.0
+    // 实测；v22 不带该参数，但夹具两版共用，这样两版同形）。
+    'test("hangs then exits", () => {',
+    '  if (phase() === "first") { setTimeout(() => process.exit(1), 150); return new Promise(() => {}); }',
+    '});',
     "",
   ].join("\n");
   const report = await runTd255RegistryCase({ fixtureSource: src, fixtureRel: rel });
@@ -3114,7 +3183,14 @@ test("TD-255/0059 端到端反例二（sol）：已登记失败 + 迟到异步�
     '  if (phase() === "first") assert.ok(false, "registered marker");',
     '});',
     'test("passes too", () => {});',
-    'if (phase() === "first") setTimeout(() => { throw new Error("late async regression"); }, 300);',
+    // 首轮：迟到异步错误必须落在"还在跑"的窗口里（下面那个 await 200ms 的子测）。
+    // v24 的 --test-force-exit 会在子测跑完时立刻收尾，跑完后才触发的定时器根本
+    // 轮不到，file 级 diagnostic 就造不出来（2026-12-04 v24.23.0 实测；v22 不带
+    // 该参数，但夹具两版共用，这样两版同形）。
+    'test("still running", async () => {',
+    '  if (phase() === "first") await new Promise((r) => setTimeout(r, 200));',
+    '});',
+    'if (phase() === "first") setTimeout(() => { throw new Error("late async regression"); }, 50);',
     "",
   ].join("\n");
   const report = await runTd255RegistryCase({ fixtureSource: src, fixtureRel: rel });

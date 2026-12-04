@@ -150,13 +150,30 @@ function Assert-WaoGit {
     Write-WaoInfo "git 已就绪：$($git.Source)"
 }
 
-# 探测 Node v22 —— 顺序与 scripts/wao-node.cjs 完全一致（唯一权威）：
-#   腿 1  env WAO_NODE（设置了且文件存在才命中；设置了但失效时与 shim 一致——跳过腿 2 直接看 PATH）
-#   腿 2  %LOCALAPPDATA%\Programs\nodejs-v22\node.exe（约定路径）
-#   腿 3  PATH 上 node 主版本 = 22
-# 返回 @{ Hit; Exe; Source; Version }；未命中时附带 PATH 腿探测到的信息供失败文案用。
+# 探测受支持的 Node —— 顺序与 scripts/wao-node.cjs 完全一致（唯一权威）：
+#   腿 1  env WAO_NODE（文件存在**且版本在支持区间**才命中）
+#   腿 2  %LOCALAPPDATA%\Programs\nodejs-v22\node.exe（约定路径，v22 优先）
+#   腿 3  %LOCALAPPDATA%\Programs\nodejs-v24\node.exe（v22 缺位/不可用时用）
+#   腿 4  PATH 上 node 的版本落在支持区间
+# 版本区间以 src/nodeVersionGuard.js 为唯一实现；本脚本在 clone 之前就要判（拿不到那份
+# 代码），故 Test-WaoSupportedNodeVersion 是必须与它同步的第二份实现——改区间时
+# 守卫、package.json engines 与本函数一起改。
+# 返回 @{ Hit; Exe; Source; Version; EnvRejected }；未命中时附带 PATH 腿探测到的信息
+# 供失败文案用。EnvRejected 非空 = WAO_NODE 指向的文件存在但版本不被支持：显式报错，
+# 不静默回退到别的版本（与 shim 的分支规则一致）。
+function Test-WaoSupportedNodeVersion {
+    param([string]$Version)
+    if (-not $Version) { return $false }
+    if ($Version -match '^v?(\d+)\.(\d+)\.(\d+)') {
+        $major = [int]$Matches[1]
+        $minor = [int]$Matches[2]
+        return (($major -eq 22) -or ($major -eq 24 -and $minor -ge 23))
+    }
+    return $false
+}
+
 function Resolve-WaoNode {
-    $result = @{ Hit = $false; Exe = $null; Source = $null; Version = $null; PathNodeExe = $null; PathNodeVersion = $null }
+    $result = @{ Hit = $false; Exe = $null; Source = $null; Version = $null; EnvRejected = $null; PathNodeExe = $null; PathNodeVersion = $null }
 
     $versionOf = {
         param([string]$Exe)
@@ -170,43 +187,44 @@ function Resolve-WaoNode {
         }
     }
 
-    # 腿 1：env WAO_NODE
+    # 腿 1：env WAO_NODE（除文件存在外还要过版本区间）
     if ($env:WAO_NODE) {
         if (Test-Path -LiteralPath $env:WAO_NODE -PathType Leaf) {
             $ver = & $versionOf $env:WAO_NODE
-            if ($ver) {
+            if ($ver -and (Test-WaoSupportedNodeVersion $ver)) {
                 $result.Hit = $true; $result.Exe = $env:WAO_NODE; $result.Source = 'WAO_NODE'; $result.Version = $ver
                 return $result
             }
+            # 存在但探测失败/版本不受支持：显式覆盖不静默跳过（与 shim 一致）。
+            $result.EnvRejected = @{ Exe = $env:WAO_NODE; Version = $ver }
+            return $result
         }
-        # WAO_NODE 已设置但失效/不可执行：与 shim 的 `WAO_NODE || 约定路径` 语义一致，
-        # 不再回退约定路径，落到 PATH 腿。
+        # WAO_NODE 已设置但文件不存在/不可执行：与 shim 一致——不再回退约定路径，落到 PATH 腿。
     }
     else {
-        # 腿 2：约定路径（仅当 WAO_NODE 未设置时参与，同 shim）
-        $conventional = if ($env:LOCALAPPDATA) {
-            Join-Path $env:LOCALAPPDATA 'Programs\nodejs-v22\node.exe'
-        } else { $null }
-        if ($conventional -and (Test-Path -LiteralPath $conventional -PathType Leaf)) {
-            $ver = & $versionOf $conventional
-            if ($ver) {
-                $result.Hit = $true; $result.Exe = $conventional; $result.Source = '约定路径'; $result.Version = $ver
-                return $result
+        # 腿 2/3：约定路径（仅当 WAO_NODE 未设置时参与，同 shim；v22 优先）。
+        # 候选必须存在**且版本受支持**：v22 目录里的 node 坏了/版本不受支持时继续试 v24。
+        if ($env:LOCALAPPDATA) {
+            foreach ($dirName in @('nodejs-v22', 'nodejs-v24')) {
+                $conventional = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') (Join-Path $dirName 'node.exe')
+                if (-not (Test-Path -LiteralPath $conventional -PathType Leaf)) { continue }
+                $ver = & $versionOf $conventional
+                if ($ver -and (Test-WaoSupportedNodeVersion $ver)) {
+                    $result.Hit = $true; $result.Exe = $conventional; $result.Source = '约定路径'; $result.Version = $ver
+                    return $result
+                }
             }
         }
     }
 
-    # 腿 3：PATH 上 node 主版本 = 22
+    # 腿 4：PATH 上 node 的版本落在支持区间（v22 任意小版本 / v24 >= 24.23.0）
     $nodeCmd = Get-Command node -ErrorAction SilentlyContinue | Where-Object { $_.CommandType -eq 'Application' } | Select-Object -First 1
     if ($nodeCmd) {
         $result.PathNodeExe = $nodeCmd.Source
         $result.PathNodeVersion = & $versionOf $nodeCmd.Source
-        if ($result.PathNodeVersion -match '^v?(\d+)') {
-            $major = [int]$Matches[1]
-            if ($major -eq 22) {
-                $result.Hit = $true; $result.Exe = $nodeCmd.Source; $result.Source = 'PATH'; $result.Version = $result.PathNodeVersion
-                return $result
-            }
+        if (Test-WaoSupportedNodeVersion $result.PathNodeVersion) {
+            $result.Hit = $true; $result.Exe = $nodeCmd.Source; $result.Source = 'PATH'; $result.Version = $result.PathNodeVersion
+            return $result
         }
     }
     return $result
@@ -223,21 +241,32 @@ function Assert-WaoNode {
         }
         return $n
     }
-    Write-Host '[fail] 未找到可用的 Node v22（WAO 把运行版本钉死在 v22）。' -ForegroundColor Red
+    if ($n.EnvRejected) {
+        $rejVer = if ($n.EnvRejected.Version) { $n.EnvRejected.Version } else { '(无法探测版本)' }
+        Write-Host '[fail] env WAO_NODE 指向的 node 不可用（版本不在支持区间）。' -ForegroundColor Red
+        Write-Host "       $($n.EnvRejected.Exe) → $rejVer"
+        Write-Host '       支持区间：Node 22 任意小版本，或 Node 24 >= 24.23.0（与 src/nodeVersionGuard.js 同一区间）。'
+        Write-Host '       怎么做：把 WAO_NODE 指向受支持的 node.exe，或清掉它改用约定目录 / PATH。'
+        Write-Host '               约定目录里的 node 也要过同一版本检查（v22 不可用时自动试 v24）。'
+        Write-Host "       文档：$WaoDocOnboarding §3（前置条件）/ §4a（安装）。"
+        WaoFail '前置检查失败：env WAO_NODE 指向的 Node 版本不被支持'
+    }
+    Write-Host '[fail] 未找到可用的 Node（WAO 支持 Node 22 或 Node 24 >= 24.23.0）。' -ForegroundColor Red
     if ($n.PathNodeExe) {
-        Write-Host "       PATH 上的 node 是 $($n.PathNodeVersion) @ $($n.PathNodeExe)——主版本非 22，被拒绝。"
+        Write-Host "       PATH 上的 node 是 $($n.PathNodeVersion) @ $($n.PathNodeExe)——不在支持区间，被拒绝。"
     }
     if ($env:WAO_NODE) {
-        Write-Host '       env WAO_NODE 已设置但未指向可用的 node.exe（其失效时约定路径不参与探测）。'
+        Write-Host '       env WAO_NODE 已设置但文件不存在（此时约定路径不参与探测，只看 PATH）。'
     }
-    Write-Host '       怎么做：从官方 v22 固定通道安装：https://nodejs.org/dist/latest-v22.x/ '
-    Write-Host '               （装到 %LOCALAPPDATA%\Programs\nodejs-v22 后无需配置即可被识别；装到'
-    Write-Host '                 其它位置则设 env WAO_NODE 指向该 node.exe；也可装 v22 到 PATH 替换默认 node）。'
-    Write-Host '               注意：Node v24 现为 Active LTS，但被 WAO 拒绝（libuv Windows Job Object 回归，'
-    Write-Host '               见 src/nodeVersionGuard.js）——不要装 v24 替代。本脚本不自动安装 Node。'
+    Write-Host '       怎么做：装 Node 22（本机默认，推荐）：https://nodejs.org/dist/latest-v22.x/ '
+    Write-Host '               或 Node 24 的 24.23.0 及以上：https://nodejs.org/dist/latest-v24.x/ '
+    Write-Host '               （装到 %LOCALAPPDATA%\Programs\nodejs-v22 或 nodejs-v24 后无需配置即可被识别；'
+    Write-Host '                 装到其它位置则设 env WAO_NODE 指向该 node.exe；也可把受支持的 Node 装到 PATH）。'
+    Write-Host '               v23、v24 < 24.23.0、v25 及以后都不被支持（判定见 src/nodeVersionGuard.js）。'
+    Write-Host '               本脚本不自动安装 Node。'
     Write-Host '               若 Node 刚装好仍探测不到：新开一个终端再重跑本脚本（当前会话 env 可能未刷新）。'
     Write-Host "       文档：$WaoDocOnboarding §3（前置条件）/ §4a（安装）。"
-    WaoFail '前置检查失败：未找到 Node v22（WAO_NODE → 约定路径 → PATH 三腿均未命中）'
+    WaoFail '前置检查失败：未找到受支持的 Node（WAO_NODE → 约定路径 → PATH 四腿均未命中）'
 }
 
 # ── 要求 3：Ref 解析（默认最新 stable tag，无 tag 回退 main 并明示）──────────────
@@ -438,7 +467,7 @@ function Invoke-WaoRegistryMigration {
     Write-WaoInfo '迁移完成。'
 }
 
-# ── 要求 6：npm ci（用探测到的 v22 运行 npm）──────────────────────────────────
+# ── 要求 6：npm ci（用探测到的受支持 Node 运行 npm）────────────────────────────
 
 function Resolve-WaoNpm {
     param($Node)
@@ -447,12 +476,12 @@ function Resolve-WaoNpm {
         $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
         if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
         if ($npm) { return $npm.Source }
-        WaoFail "PATH 上的 node 缺少配套 npm。`n怎么做：重装 Node v22（官网安装器/npm.cmd 同目录布局）：https://nodejs.org/dist/latest-v22.x/`n文档：$WaoDocOnboarding §4a。"
+        WaoFail "PATH 上的 node 缺少配套 npm。`n怎么做：重装受支持的 Node（官网安装器/npm.cmd 同目录布局）：https://nodejs.org/dist/latest-v22.x/ 或 https://nodejs.org/dist/latest-v24.x/`n文档：$WaoDocOnboarding §4a。"
     }
     # 约定路径 / WAO_NODE 安装：npm.cmd 与 node.exe 同目录（nodejs.org Windows 安装布局）。
     $sibling = Join-Path (Split-Path -Parent $Node.Exe) 'npm.cmd'
     if (Test-Path -LiteralPath $sibling -PathType Leaf) { return $sibling }
-    WaoFail "未找到与 $($Node.Exe) 配套的 npm.cmd（应在同目录）。`n怎么做：确认该 Node 是完整的 nodejs.org 安装（node.exe 与 npm.cmd 同目录），或改用 PATH 上的 v22。`n文档：$WaoDocOnboarding §4a。"
+    WaoFail "未找到与 $($Node.Exe) 配套的 npm.cmd（应在同目录）。`n怎么做：确认该 Node 是完整的 nodejs.org 安装（node.exe 与 npm.cmd 同目录），或改用 PATH 上的受支持 Node。`n文档：$WaoDocOnboarding §4a。"
 }
 
 function Invoke-WaoNpmCi {
@@ -572,7 +601,7 @@ function Invoke-WaoUninstall {
             $npmForUnlink = Get-Command npm.cmd -ErrorAction SilentlyContinue
             if (-not $npmForUnlink) { $npmForUnlink = Get-Command npm -ErrorAction SilentlyContinue }
             if (-not $npmForUnlink) {
-                WaoFail "PATH 上没有 npm，无法运行 skill unlink --all ——已中止卸载（未删除任何文件）。`n怎么做：装好 Node v22/npm 后重跑本脚本。"
+                WaoFail "PATH 上没有 npm，无法运行 skill unlink --all ——已中止卸载（未删除任何文件）。`n怎么做：装好受支持的 Node/npm 后重跑本脚本。"
             }
             try {
                 Push-Location -LiteralPath $Dest
