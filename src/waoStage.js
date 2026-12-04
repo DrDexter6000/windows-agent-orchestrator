@@ -124,23 +124,23 @@ export async function addStage(waoDir, { stage, task, artifacts, note, panel }) 
       : `_（本阶段无外部产物文件——派发/验收阶段的证据在 runs/<runId>.jsonl）_`,
     ``,
     panel?.seats
-      ? `## Panel（三席会审记录，决策 0023）\n副审席位（自报、未验证）: ${panel.seats.join(" + ")}。` +
+      ? `## Panel（三席会审记录）\n副审席位（自报、未验证）: ${panel.seats.join(" + ")}。` +
         `评审旁证（transcript 路径）走上方 Artifacts；席位记录是证据不是验收。`
       : "",
     // 0065：派生事实来源与结果（frontmatter 结构化 + 正文人读各一份；map 行
     // 第 5 列 parsePanelSummary 不动——derived 不进索引摘要）。
     panel?.derived
-      ? `### 派生事实（0045 §1.2，对抗前提=车道不同）\n来源: ${panel.derived.basis}\n` +
+      ? `### 派生事实（对抗前提=车道不同）\n来源: ${panel.derived.basis}\n` +
         `作者上下文: ${panel.derived.authorContext}${panel.derived.reviewedRunIds?.length ? `（${panel.derived.reviewedRunIds.join(", ")}）` : ""}\n` +
         `${panel.derived.authorAvoidanceViolations?.length ? `⚠ 回避违反（席位与作者同车道）: ${panel.derived.authorAvoidanceViolations.join("、")}` : "回避违反: 无（探测可比面内）"}`
       : "",
     panel?.skipReason
-      ? `## Panel（会审跳过登记，决策 0023）\nskip 理由码: \`${panel.skipReason}\`（闭集值）。`
+      ? `## Panel（会审跳过登记）\nskip 理由码: \`${panel.skipReason}\`（闭集值）。`
       : "",
     // R9-C C-8：stage 4 红线句落盘（此前只在 stdout 瞬时输出——评审意见是证据
     // 不是验收的持久化补齐；panel 与无 panel 两种 stage 4 正文都固定写入）。
     stage === 4
-      ? `## 红线（0019 §5 / 0023）\n评审意见是证据不是验收；run_delivery_decide 只由 Lead 调用。`
+      ? `## 红线\n评审意见是证据不是验收；run_delivery_decide 只由 Lead 调用。`
       : "",
     note ? `## Note\n${note}\n` : "",
   ].filter((l) => l !== "").join("\n");
@@ -167,7 +167,7 @@ function assertPanelShape(stage, panel) {
   if ((hasSeats || hasSkip) && !PANEL_STAGES.includes(stage)) {
     throw new Error(
       `panel 字段只在方案（2）/交付物验收（4）登记，got stage ${stage}。` +
-      `（0023 两节点限定；同一阶段允许多条记录，返工/窄复核照常再登记。）`
+      `（两节点限定；同一阶段允许多条记录，返工/窄复核照常再登记。）`
     );
   }
   if (hasSeats && hasSkip) {

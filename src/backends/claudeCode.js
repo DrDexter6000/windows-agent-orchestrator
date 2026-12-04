@@ -59,7 +59,7 @@ const OAUTH_OWNER_MARKER_FILE = ".wao-owner.json";
 export const SESSION_CONFIG_DIR_PREFIX = "wao-claude-session-";
 export const SESSION_REUSE_REQUIRES_TOKEN_ERROR =
   "claude-code session reuse requires a long-term OAuth token: set CLAUDE_CODE_OAUTH_TOKEN "
-  + "(credential-copy mode cannot keep a durable provider session config directory; TD-229)";
+  + "(credential-copy mode cannot keep a durable provider session config directory)";
 export const SESSION_REUSE_INVALID_ROUTING_ERROR =
   "claude-code session reuse requires a validated opaque uuid";
 

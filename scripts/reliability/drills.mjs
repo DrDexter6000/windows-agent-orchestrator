@@ -139,7 +139,7 @@ export function createDrills(deps) {
       // fail fast：缺环境依赖宁可装配时当场红，也不让 undefined 潜进派发参数
       // （那会以更困惑的形态在真实 gate 才失败——TD-69 同族）。
       throw new TypeError(
-        `createDrills: missing required dependency "${key}" (explicit injection per ADR-0032 §6; entry-owned constants must not be duplicated in drills.mjs)`,
+        `createDrills: missing required dependency "${key}" (explicit injection; entry-owned constants must not be duplicated in drills.mjs)`,
       );
     }
   }

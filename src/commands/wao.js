@@ -228,7 +228,7 @@ async function waoStageCommand(args, config) {
       if (panel.derived.authorAvoidanceViolations.length > 0) {
         // 0019 §3 回避机械化：事实大声说，不拒（0023 advisory 性质）。
         console.error(
-          `⚠ 回避违反（0019 §3）：席位 ${panel.derived.authorAvoidanceViolations.join("、")} 与被审产出作者同车道（车道指纹相同）——建议换席；已如实入 panel 记录（advisory，不阻断登记）。`,
+          `⚠ 回避违反：席位 ${panel.derived.authorAvoidanceViolations.join("、")} 与被审产出作者同车道（车道指纹相同）——建议换席；已如实入 panel 记录（advisory，不阻断登记）。`,
         );
       }
     }
@@ -261,7 +261,7 @@ async function waoStageCommand(args, config) {
         : { skipReason: panel.skipReason };
     } else if (PANEL_STAGES.includes(stage)) {
       out.panelAdvisory =
-        "未记录会审——要不要审、几席几轮由 Lead 判断（决策 0143）；不审请用 --panel-skip-reason 登记理由";
+        "未记录会审——要不要审、几席几轮由 Lead 判断；不审请用 --panel-skip-reason 登记理由";
     }
     if (stage === 4) {
       out.acceptanceRedLine = "评审意见是证据不是验收；run_delivery_decide 只由 Lead 调用";
@@ -295,12 +295,12 @@ async function parsePanelOptions(stage, options, config) {
   const skipRaw = typeof options.panelSkipReason === "string" ? options.panelSkipReason : undefined;
   if (!seatsRaw && !skipRaw) return undefined;
   if (seatsRaw && skipRaw) {
-    throw new Error("--panel-seats 与 --panel-skip-reason 互斥——登记了会审席位就不是跳过（决策 0023）。");
+    throw new Error("--panel-seats 与 --panel-skip-reason 互斥——登记了会审席位就不是跳过。");
   }
   if (!PANEL_STAGES.includes(stage)) {
     throw new Error(
       `panel 字段只在方案（2）/交付物验收（4）登记，got stage ${stage}。` +
-      `（决策 0023 两节点限定；同一阶段允许多条记录，返工/窄复核照常再登记。）`
+      `（两节点限定；同一阶段允许多条记录，返工/窄复核照常再登记。）`
     );
   }
   if (skipRaw) {

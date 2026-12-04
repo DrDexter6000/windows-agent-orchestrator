@@ -47,7 +47,7 @@ export const REASONED_CHECK_STATES = Object.freeze([
 function assertReason(reason, state) {
   if (typeof reason !== "string" || reason.trim().length === 0) {
     throw new Error(
-      `checkStates: a "${state}" check requires a non-empty stateReason (ADR-0032 §8: N/A must carry a reason)`,
+      `checkStates: a "${state}" check requires a non-empty stateReason (N/A must carry a reason)`,
     );
   }
 }
@@ -107,7 +107,7 @@ export function checkStateOf(check) {
   if (check?.state !== undefined) {
     if (!CHECK_STATES.includes(check.state)) {
       throw new Error(
-        `checkStates: check "${String(check?.name)}" carries state ${JSON.stringify(check.state)} outside the ADR-0032 §8 closed set [${CHECK_STATES.join("|")}]`,
+        `checkStates: check "${String(check?.name)}" carries state ${JSON.stringify(check.state)} outside the closed set [${CHECK_STATES.join("|")}]`,
       );
     }
     return check.state;
@@ -128,7 +128,7 @@ export function assertCheckStateShape(check, label = "check") {
   if (REASONED_CHECK_STATES.includes(state)) {
     if (typeof check.stateReason !== "string" || check.stateReason.trim().length === 0) {
       throw new Error(
-        `${label} "${String(check?.name)}": state "${state}" requires a non-empty stateReason (ADR-0032 §8)`,
+        `${label} "${String(check?.name)}": state "${state}" requires a non-empty stateReason`,
       );
     }
   }

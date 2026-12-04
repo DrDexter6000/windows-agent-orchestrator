@@ -1916,7 +1916,7 @@ test("zcode ⑥k: 走树静止但作业 CPU 越线 → 不收口、记 process_a
   assert.equal(system.length, 1, "恰好一条作业 system 消息");
   // 如实陈述（第 94 批续修）：不说"no kill-on-close"这类会误导的话——挂上后
   // 子孙随 runner 一起结束是真实效果，消息里写明。
-  assert.equal(system[0].parts[0].text, `zcode process job attached: ${JOB_NAME} (observation-only; processes started after attach end with the runner — decision 0121)`);
+  assert.equal(system[0].parts[0].text, `zcode process job attached: ${JOB_NAME} (observation-only; processes started after attach end with the runner)`);
   // 决定 0068：凭作业活动续命落 process_active（与走树同一闭集成员）。
   assert.deepEqual(
     events.filter((e) => e.kind === "runtime_activity").map((e) => e.status),

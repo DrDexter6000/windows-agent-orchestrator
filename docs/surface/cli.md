@@ -90,5 +90,5 @@ Notes:
   - 完整用法与场景说明见使用手册（wao manual 列各页；wao manual <页> <节> 按节读；没有全局 wao 时在安装根 npm run cli -- manual）。
   - run 的逐 flag 说明：run --help（--help 必须紧跟 run 之后）。
   - runId 内嵌时间戳为 UTC；本地时间需自行换算。
-  - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树——决定 0111；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\wao\dashboard，测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。
+  - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\wao\dashboard，测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。
 ```

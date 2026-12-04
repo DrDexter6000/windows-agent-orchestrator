@@ -617,7 +617,7 @@ export async function waoDoctorCommand(args, config) {
         pass: true,
         level: "info",
         detail: token.source === "missing"
-          ? `claude-code native worker（${nativeClaudeWorkers.join(",")}）走凭据拷贝模式：与 OAuth 续期令牌轮换互斥（TD-229——副本内续期会作废 ~/.claude 原件登录），建议迁移长期令牌`
+          ? `claude-code native worker（${nativeClaudeWorkers.join(",")}）走凭据拷贝模式：与 OAuth 续期令牌轮换互斥——副本内续期会让 ~/.claude 原登录失效，建议迁移长期令牌`
           : `claude-code native worker（${nativeClaudeWorkers.join(",")}）走长期令牌模式（CLAUDE_CODE_OAUTH_TOKEN 已解析，来源 ${token.source === "user_env" ? "Windows 用户环境" : "进程环境"}；隔离目录保持空，不拷贝凭据）`,
         ...(token.source === "missing"
           ? { fix: "claude setup-token 生成长期令牌，然后 setx CLAUDE_CODE_OAUTH_TOKEN \"<token>\"（详见 docs/troubleshooting.md §7.13）" }
@@ -652,10 +652,10 @@ export async function waoDoctorCommand(args, config) {
     const processPresent = typeof process.env[GATE_NAME] === "string";
     const processText = process.env[GATE_NAME] === "1"
       ? "开" : (processPresent ? "已设置但非开启值" : "关（默认）");
-    const detail = "WAO_MCP_REQUIRE_CERTIFIED 门禁可见性（0046 合同：默认关；翻转=Owner 拍板 + setx + 重启宿主 + 决定档记录）"
+    const detail = "WAO_MCP_REQUIRE_CERTIFIED 门禁可见性（默认关；开启须 Owner 同意：setx 设置后重启宿主，并留书面记录）"
       + `——doctor 进程：${processText}；User 作用域：${scopeText(userScope)}；Machine 作用域：${scopeText(machineScope)}。`
       + "本检查是配置面观察：doctor 看的是自身进程与持久作用域，运行中 MCP 宿主的门禁值在其 spawn 时定格，此处不能代表（宿主自报=已登记缺口）。"
-      + "若任一作用域显示开而无拍板记录，按 0046 立案排查（值不回显）。";
+      + "若任一作用域显示开启而查不到对应的 Owner 同意记录，按配置异常排查（值不回显）。";
     pushCheck(checks, { name: "wao_mcp_cert_gate_visibility", pass: true, level: "info", detail });
   }
 
@@ -786,25 +786,25 @@ export async function waoDoctorCommand(args, config) {
         detail = `已配置面：会审探测候选 ≥2 且来自不同族系（${seatList}）`;
         fix = "暂停说明只告知不拦截，派不派由 Lead 决定；解除暂停只改 config/lanes.json 的 dispatchHold";
       } else if (panel.tier === "three_seat" && panel.insufficientFamilyDiversity) {
-        detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（多席时副审宜来自不同族系，0143；`
-          + `对抗性按车道派生，0045 §1.2/wao stage --reviewed-run），建议补配跨族系车道；`
+        detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（多席时副审宜来自不同族系；`
+          + `对抗性按车道派生，见 wao stage --reviewed-run），建议补配跨族系车道；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
         fix = "增配跨族系可用车道（npm run cli -- wao onboarding --agent <id> --apply）；或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       } else if (panel.tier === "two_seat" && panel.singleWorkerVacuous) {
         // C-16：单 worker 场景以空转事实为主句直给（先建议后撤回的话术废除）。
-        detail = `已配置面：registry 仅一名 worker（${seatList}），它通常即被审产出作者（0019 §3 作者回避）`
+        detail = `已配置面：registry 仅一名 worker（${seatList}），它通常即被审产出作者（作者回避）`
           + `——组不成避开作者的会审，要会审先增配第二名 worker；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
         fix = "增配第二名不同族系 worker（npm run cli -- wao onboarding --agent <id> --apply）后才能组成会审；或用 --panel-skip-reason 登记（advisory，非门禁）";
       } else if (panel.tier === "two_seat") {
-        detail = `已配置面：会审探测候选仅 1 名可用（${seatList}）——几席会审由 Lead 按风险判断（决策 0143），`
+        detail = `已配置面：会审探测候选仅 1 名可用（${seatList}）——几席会审由 Lead 按风险判断，`
           + `现在最多 Lead 主审 + 一名副审；要多席就补配第二名（宜不同族系）；`
           + `跳过则在 wao stage 2/4 用 --panel-skip-reason 登记`;
         fix = "按认证增配另一族系的可用 worker（npm run cli -- wao onboarding --agent <id> --apply）可组多席、跨族系"
           + "；"
           + "或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       } else {
-        detail = "已配置面：会审探测候选 0 名可用——暂时组不成会审（要不要审由 Lead 判断，决策 0143）；"
+        detail = "已配置面：会审探测候选 0 名可用——暂时组不成会审（候选计数只是探测结果；要不要审、几席由 Lead 按风险判断并避开作者）；"
           + `有意跳过在 wao stage 2/4 用 --panel-skip-reason 登记（闭集码：${PANEL_SKIP_REASONS.join(" | ")}）`;
         fix = "按认证增配可用 worker（npm run cli -- wao onboarding --agent <id> --apply）可补齐会审席位；或维持现状并用 --panel-skip-reason 登记（advisory，非门禁）";
       }
@@ -949,7 +949,7 @@ export async function waoDoctorCommand(args, config) {
       installLines.push(`版本与当前仓一致（${escapeControlChars(WAO_VERSION)}）。`);
     } else {
       installLines.push(
-        `版本漂移：PATH shim=${escapeControlChars(shimVersion)} vs 当前仓=${escapeControlChars(WAO_VERSION)}——宿主可能调到旧 WAO 行为（TD-191⑥）。`,
+        `版本漂移：PATH shim=${escapeControlChars(shimVersion)} vs 当前仓=${escapeControlChars(WAO_VERSION)}——宿主可能调到旧 WAO 行为；核对 PATH shim、技能链接目标与当前检出。`,
       );
     }
   } else {
@@ -1026,7 +1026,7 @@ export async function waoDoctorCommand(args, config) {
       // 验收修（astra+opus，TD-191⑥）：不预断目标就是 A（当前检出）——如实显示
       // 实际目标；linked-current 已由槽位状态判定，linked-other 显示原目标。
       rootVersions.push([`B skills 槽位 ${slot.dir}（junction）`, slotVersion ?? "未知"]);
-      installLines.push(`skills 槽位 ${slot.dir} 是 junction/symlink → ${escapeControlChars(slot.target ?? "读取失败")}（与该目标同体、天然零拷贝漂移；对照下方"当前检出"行判断是否同一份；TD-191⑥/决定 0107）。`);
+      installLines.push(`skills 槽位 ${slot.dir} 是 junction/symlink → ${escapeControlChars(slot.target ?? "读取失败")}（与该目标同体、天然零拷贝漂移；对照下方"当前检出"行判断是否同一份）。`);
       // 决定 0049 advisory（kimi+opus 会审共同风险项，advisory 不阻断）：junction
       // 换来零漂移的同时丢掉了开发/执行隔离——目标恰为当前检出时，全局入口跑的
       // 就是这份检出的实时状态。如实报告其分支与脏态：非 main 或有未提交改动时
@@ -1042,7 +1042,7 @@ export async function waoDoctorCommand(args, config) {
         } catch { /* 探测失败如实未知 */ }
         const hot = (branch !== "main" && branch !== "未知") || dirtyCount > 0;
         installLines.push(
-          `junction 目标=当前检出：分支 ${escapeControlChars(branch)}${dirtyCount >= 0 ? `、未提交改动 ${dirtyCount} 处` : ""}${hot ? "——全局入口正在执行开发中代码（决定 0049 advisory，不阻断）" : "（开发面干净）"}。`,
+          `junction 目标=当前检出：分支 ${escapeControlChars(branch)}${dirtyCount >= 0 ? `、未提交改动 ${dirtyCount} 处` : ""}${hot ? "——全局入口正在执行开发中代码（advisory，不阻断）" : "（开发面干净）"}。`,
         );
       }
     } else if (slot.state === "not-a-link") {
@@ -1060,7 +1060,7 @@ export async function waoDoctorCommand(args, config) {
           ? `skills 整仓拷贝在场（${escapeControlChars(slot.slotPath)}；同步性未探测）。`
           : inSync
             ? `skills 整仓拷贝（${escapeControlChars(slot.dir)}）与当前仓同步（SKILL.md 一致；版本 ${escapeControlChars(slotVersion ?? "未知")}）。`
-            : `skills 整仓拷贝（${escapeControlChars(slot.dir)}）与当前仓**不同步**（SKILL.md 有差异；版本 ${escapeControlChars(slotVersion ?? "未知")}）——宿主可能加载旧技能（TD-191⑥）。`,
+            : `skills 整仓拷贝（${escapeControlChars(slot.dir)}）与当前仓**不同步**（SKILL.md 有差异；版本 ${escapeControlChars(slotVersion ?? "未知")}）——宿主可能加载旧技能。`,
       );
     }
   }
@@ -1070,7 +1070,7 @@ export async function waoDoctorCommand(args, config) {
     let cv = "未知";
     try { cv = JSON.parse(readFileSync(installerPkg, "utf8")).version ?? "未知"; } catch { /* 如实未知 */ }
     rootVersions.push(["C installer 根", cv]);
-    installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}；Owner 裁定的日常执行根——TD-191⑥）。`);
+    installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}；Owner 裁定的日常执行根）。`);
   }
   if (shimVersion !== null && shimVersion !== "未知") rootVersions.push(["PATH 全局 shim", shimVersion]);
   installLines.push(`当前检出（安装权威候选之一）：${escapeControlChars(dirname(fileURLToPath(import.meta.url)) + sep + ".." + sep + "..")}（版本 ${escapeControlChars(WAO_VERSION)}）`);

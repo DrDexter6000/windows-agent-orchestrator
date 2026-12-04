@@ -4887,7 +4887,7 @@ export function createWaoMcpServer({
               type: "text",
               text: `run_dispatch refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
                 + `lane ${failing.join(", ")} has no certified/conditional record in the certification ledger. `
-                + "Dispatch only dispatches list members (decision 0046). "
+                + "Dispatch only dispatches list members. "
                 + "Certify via the CLI privileged channel (npm run reliability -- --agent <lane>), then retry. "
                 + "The gate is deployment-level and MCP-boundary only; it cannot be changed from tool arguments.",
             }],
@@ -4917,9 +4917,9 @@ export function createWaoMcpServer({
               type: "text",
               text: "run_dispatch refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): "
                 + "per-dispatch reasoning override is mutually exclusive with the gate — a certified record "
-                + "cannot vouch for an uncertified effort (policy per Owner ruling 2026-10-06; the identity "
+                + "cannot vouch for an uncertified effort (the identity "
                 + "fingerprint deliberately excludes effort, and persistent effort drift is covered by the "
-                + "gate's executionProfile comparison; effort changes require delta re-evidence per 0046 §1.9). "
+                + "gate's executionProfile comparison; effort changes require delta re-evidence). "
                 + "Remove the reasoning override, or re-certify the lane at the new effort.",
             }],
           };
@@ -5812,7 +5812,7 @@ export function createWaoMcpServer({
             type: "text",
             text: `run_consult refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
               + `seat(s) ${gateFailingSeats.join(", ")} have no certified/conditional record in the certification `
-              + "ledger. Consult only fans out to list members (decision 0046). Certify via the CLI privileged "
+              + "ledger. Consult only fans out to list members. Certify via the CLI privileged "
               + "channel (npm run reliability -- --agent <lane>), then retry.",
           }],
         };
@@ -5976,8 +5976,7 @@ export function createWaoMcpServer({
           ok: false,
           text: `run_continue refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
             + `parent lane ${failingParent.join(", ")} has no certified/conditional record in the certification `
-            + "ledger. Continuation launches new execution and re-checks the parent assembly (decision 0046, "
-            + "Owner ruling 2026-10-06). Certify via the CLI privileged channel, then retry.",
+            + "ledger. Continuation launches new execution and re-checks the parent assembly. Certify via the CLI privileged channel, then retry.",
         };
       }
     }

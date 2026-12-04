@@ -51,7 +51,7 @@ export function metricsNonZeroCheck({ agent = null, metricsInput = null, capabil
     const declared = snapshot ? String(snapshot.reportsTokenUsage) : "unknown";
     return naCheck(
       "metricsNonZero",
-      `backend declares reportsTokenUsage=${declared} (TD-87 capability declaration) — the metrics axis is not asserted for this lane; input=${metricsInput ?? null}`,
+      `backend declares reportsTokenUsage=${declared} (capability declaration) — the metrics axis is not asserted for this lane; input=${metricsInput ?? null}`,
       "observability",
       { capability: "metrics" },
     );

@@ -201,13 +201,13 @@ const MAP_HEADER = {
 
 <!-- 索引：ADR 冻结决策（NNNN-*.md）。一行一条，不放正文。随代码版本化。 -->
 <!-- 格式：<编号> | <标题> | <一句话> -->
-<!-- TD-91：STAGE 运行时声明已挪到 pipeline/，本目录只留 ADR。 -->
+<!-- STAGE 运行时声明已挪到 pipeline/，本目录只留 ADR。 -->
 `,
   pipeline: `# Pipeline Map
 
 <!-- 索引：STAGE 运行时声明。一行一条，不放正文。gitignore（每轮临时）。 -->
 <!-- 格式：STAGE | <n> | <task> | <artifact> [| panel=seats:<ids> 或 panel=skip:<code>] -->
-<!-- panel 第 5 列（决策 0023，R9 加性）：三席会审席位/跳过理由摘要；无 panel 的旧行 4 列照常解析。 -->
+<!-- panel 第 5 列（R9 加性）：三席会审席位/跳过理由摘要；无 panel 的旧行 4 列照常解析。 -->
 `,
   handoff: `# Handoff Map
 

@@ -1087,7 +1087,7 @@ export async function preflightContinue({
   } catch (e) {
     if (String(e?.message ?? "").includes("Unknown agent")) {
       return refuse("legacy_dispatch_continuable_unsupported", {
-        detail: `the parent run's envelope agentId ("${agentId}") predates the lane-keyed registry; cross-era continuation is refused by 0045 §1.3 — dispatch a new run instead`,
+        detail: `the parent run's envelope agentId ("${agentId}") predates the lane-keyed registry; cross-era continuation is refused — dispatch a new run instead`,
       });
     }
     throw e;

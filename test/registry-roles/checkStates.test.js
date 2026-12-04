@@ -52,8 +52,8 @@ test("checkStateOf: 显式 state 优先；legacy 布尔派生；越闭集抛错�
   assert.equal(checkStateOf({ pass: true }), "pass");
   assert.equal(checkStateOf({ pass: false }), "fail");
   assert.equal(checkStateOf({}), "fail");
-  assert.throws(() => checkStateOf({ state: "skipped", pass: true }), /outside the ADR-0032 §8 closed set/);
-  assert.throws(() => checkStateOf({ state: "certified", pass: true }), /outside the ADR-0032 §8 closed set/, "组合层状态词不是检查状态");
+  assert.throws(() => checkStateOf({ state: "skipped", pass: true }), /outside the closed set/);
+  assert.throws(() => checkStateOf({ state: "certified", pass: true }), /outside the closed set/, "组合层状态词不是检查状态");
 });
 
 test("assertCheckStateShape: 三态缺原因抛错；pass 与 state 矛盾抛错；legacy 形状放行", () => {
@@ -134,7 +134,7 @@ test("metricsNonZeroCheck: 声明不上报 → N/A 检查（带原因 + 声明�
   assert.equal(c.name, "metricsNonZero");
   assert.equal(c.state, "not-applicable");
   assert.equal(c.pass, false, "N/A 绝不置绿");
-  assert.match(c.stateReason, /reportsTokenUsage=false \(TD-87 capability declaration\)/);
+  assert.match(c.stateReason, /reportsTokenUsage=false \(capability declaration\)/);
   assert.match(c.stateReason, /input=null/, "input 事实照常透明");
   assert.equal(c.optional, undefined, "N/A 不得编码为 optional（类目覆盖语义独立承载）");
   // 未知 backend（snapshot=null）→ 同样 N/A（declared=unknown 如实呈现）。

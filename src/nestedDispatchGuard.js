@@ -62,7 +62,7 @@ export function nestedDispatchContext(env = process.env, cwd = process.cwd()) {
 
 /** 固定拒绝文案（typed、可被测试钉；不回显任何调用方可控内容）。 */
 export function nestedDispatchRefusalText(ctx) {
-  return "nested dispatch refused (decision 0047): a WAO worker must not dispatch work downward "
+  return "nested dispatch refused: a WAO worker must not dispatch work downward "
     + "through WAO (orchestration belongs to the Lead — invariant 4). "
     + `Detected worker context: ${ctx?.reason ?? "unknown"} (${ctx?.detail ?? "no detail"}). `
     + "Complete the bounded task you were given instead. "

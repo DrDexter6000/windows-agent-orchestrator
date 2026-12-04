@@ -38,9 +38,9 @@ export const LEGACY_DELTA_DRILLS = ["sentinel", "scorecard", "adversarialEscape"
 // 丢掉；workflowRunDir 随决定 0094 的 workflow 层退役、stop 随决定 0105 的
 // opencode 后端退役，静默跳过会让矩阵行以为跑过了。都不得静默跳过。
 const RETIRED_DRILLS = Object.freeze({
-  workflowRunDir: 'retired by decision 0094 — the workflow layer is gone; remove the drill from the matrix row',
-  stop: 'retired by decision 0105 — it only drove opencode-serve; explicit stop is exercised per lane by the component-check stop drill; remove the drill from the matrix row',
-  adversarialEscape: 'retired by decision 0084 — replace it with "containmentEvidence" (live containment-evidence drill; the adversarial out-of-bounds drill left the delta gate because a compliant model refuses the instruction, leaving nothing to intercept)',
+  workflowRunDir: 'retired — the workflow layer is gone; remove the drill from the matrix row',
+  stop: 'retired — it only drove opencode-serve; explicit stop is exercised per lane by the component-check stop drill; remove the drill from the matrix row',
+  adversarialEscape: 'retired — replace it with "containmentEvidence" (live containment-evidence drill; the adversarial out-of-bounds drill left the delta gate because a compliant model refuses the instruction, leaving nothing to intercept)',
 });
 
 function assertNoRetiredDrill(drills) {

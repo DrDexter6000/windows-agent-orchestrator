@@ -162,7 +162,7 @@ export function componentKeyFor(input = {}) {
     });
   }
   throw new Error(
-    `component kind must be one of [backend|llm] (ADR-0032 kind namespaces), got ${JSON.stringify(input.kind)}`,
+    `component kind must be one of [backend|llm] (kind namespaces), got ${JSON.stringify(input.kind)}`,
   );
 }
 
@@ -199,7 +199,7 @@ export function assertNoCompositionLayerLeak(node, label = "component ledger pay
       if (COMPOSITION_RESERVED_KEYS.includes(k)) {
         throw new Error(
           `${label}: composition-layer reserved key "${k}" leaked at ${path}.${k} `
-          + `(ADR-0032 §5 isolation: component ledger must never carry workers/status/recommendedUse/lastFullHealthyRunAt)`,
+          + `(isolation: component ledger must never carry workers/status/recommendedUse/lastFullHealthyRunAt)`,
         );
       }
       walk(v, `${path}.${k}`);
@@ -287,7 +287,7 @@ function normalizeFixtureRecord(fixture, subjectKind) {
   const identity = fixture.identity ?? {};
   if (!FIXTURE_QUALIFICATION_BASES.includes(fixture.qualifiedBy)) {
     throw new Error(
-      `fixture qualifiedBy must be one of [composition-cert|owner-declared] (ADR-0032 §4 fixture qualification basis), got ${JSON.stringify(fixture.qualifiedBy)}`,
+      `fixture qualifiedBy must be one of [composition-cert|owner-declared] (fixture qualification basis), got ${JSON.stringify(fixture.qualifiedBy)}`,
     );
   }
   return {
@@ -354,7 +354,7 @@ export function recordComponentCheck(input = {}) {
   const kind = input.kind;
   if (!COMPONENT_KINDS.includes(kind)) {
     throw new Error(
-      `component kind must be one of [backend|llm] (ADR-0032 kind namespaces), got ${JSON.stringify(kind)}`,
+      `component kind must be one of [backend|llm] (kind namespaces), got ${JSON.stringify(kind)}`,
     );
   }
   const runtimeIdentity = normalizeRuntimeIdentity(input.runtimeIdentity, kind);
@@ -366,7 +366,7 @@ export function recordComponentCheck(input = {}) {
   if (!COMPONENT_RESULTS.includes(result)) {
     throw new Error(
       `component result must be one of [${COMPONENT_RESULTS.join("|")}] `
-      + `(component-layer closed set, ADR-0032 §1 — certified/conditional are composition-layer words), `
+      + `(component-layer closed set — certified/conditional are composition-layer words), `
       + `got ${JSON.stringify(result)}`,
     );
   }
@@ -754,7 +754,7 @@ export function classifyComponent(fileState, key, context = {}) {
   if (fileState.state === "unparseable") {
     return {
       state: "unparseable",
-      reason: "component ledger unparseable — surface this as an explicit error, never skip silently (ADR-0032 §5)",
+      reason: "component ledger unparseable — surface this as an explicit error, never skip silently",
       error: fileState.error ?? "unknown parse error",
     };
   }
@@ -768,7 +768,7 @@ export function classifyComponent(fileState, key, context = {}) {
   if (record.result === "blocked") {
     return {
       state: "blocked",
-      reason: record.blockedReason ?? "fixture unavailable at verification time (ADR-0032 §4)",
+      reason: record.blockedReason ?? "fixture unavailable at verification time",
       record,
     };
   }
@@ -794,7 +794,7 @@ export function classifyComponent(fileState, key, context = {}) {
     if (fixtureState === "expired") {
       return {
         state: "fixture-decayed",
-        reason: `fixture qualification expired (qualifiedBy ${record.fixture.qualifiedBy}) — historical record demoted to advisory, retained not deleted (ADR-0032 §5)`,
+        reason: `fixture qualification expired (qualifiedBy ${record.fixture.qualifiedBy}) — historical record demoted to advisory, retained not deleted`,
         record,
       };
     }
@@ -807,7 +807,7 @@ export function classifyComponent(fileState, key, context = {}) {
   ) {
     return {
       state: "stale",
-      reason: `codeRef mismatch: record verified at ${shortRef(record.codeRef)}, current HEAD ${shortRef(context.currentCodeRef)} — advisory (ADR-0032 §5)`,
+      reason: `codeRef mismatch: record verified at ${shortRef(record.codeRef)}, current HEAD ${shortRef(context.currentCodeRef)} — advisory`,
       record,
     };
   }
@@ -829,7 +829,7 @@ export function classifyComponent(fileState, key, context = {}) {
   if (ageDays > maxAgeDays) {
     return {
       state: "stale",
-      reason: `record expired: lastVerifiedAt is ${Math.max(0, Math.round(ageDays))} days old (> ${maxAgeDays}) — advisory (ADR-0032 §5)`,
+      reason: `record expired: lastVerifiedAt is ${Math.max(0, Math.round(ageDays))} days old (> ${maxAgeDays}) — advisory`,
       record,
     };
   }

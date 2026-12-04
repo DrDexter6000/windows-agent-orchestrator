@@ -224,7 +224,7 @@ export function renderHostGuideBlock(hostId, result) {
   const lines = [
     "",
     `── Host-specific registration (host: ${d.id} / ${d.label}) ──`,
-    `Capabilities (decision 0043): snippet=${d.snippet} · autoBind=${d.autoBind} · hostVerified=${d.hostVerified}`,
+    `Capabilities: snippet=${d.snippet} · autoBind=${d.autoBind} · hostVerified=${d.hostVerified}`,
   ];
   if (d.autoBind) {
     lines.push(`One command, WAO writes ${d.id} project config:`);
@@ -421,22 +421,22 @@ function panelReadinessLines(r) {
   const seat = (e) => `${e.id}（推断族系：${familyLabel(e.family)}）`;
   const lines = [];
   if (p.tier === "three_seat") {
-    lines.push(`会审就绪（${faceLabel}·按当前环境探测，决策 0023）: 三席可配——探测候选 ≥2（推荐标准：Lead 主审 + 两名副审；候选计数是探测口径，不声称已配齐可派发副审）`);
+    lines.push(`会审就绪（${faceLabel}·按当前环境探测）: 三席可配——探测候选 ≥2（推荐标准：Lead 主审 + 两名副审；候选计数是探测口径，不声称已配齐可派发副审）`);
     lines.push(`  建议配对（族系最大化展示，选位权在 Lead）: ${seat(p.seats[0])} + ${seat(p.seats[1])}`);
     if (p.insufficientFamilyDiversity) {
       lines.push("  跨族系提示：可用候选的已知族系不足两族——副审建议来自不同族系（未知族系不参与判定）");
     }
   } else if (p.tier === "two_seat") {
-    lines.push(`会审就绪（${faceLabel}·按当前环境探测，决策 0023）: 两席可配——探测候选恰 1（次之推荐：Lead 主审 + 一名副审）`);
+    lines.push(`会审就绪（${faceLabel}·按当前环境探测）: 两席可配——探测候选恰 1（次之推荐：Lead 主审 + 一名副审）`);
     lines.push(`  可用候选: ${p.available.map(seat).join("、")}——补齐第二个候选（建议不同族系）可升级三席`);
     if (p.singleWorkerVacuous) {
       // 单 worker 注脚按面感知——已配置面讲"registry 仅一名 worker"，
       // 车道表面讲"车道表仅一条车道"。
       const subject = r.panelFace === "configured" ? "registry 仅一名 worker" : "车道表仅一条车道";
-      lines.push(`  注：${subject}，它通常即被审产出的作者（0019 §3 作者回避）——两席建议事实空转`);
+      lines.push(`  注：${subject}，它通常即被审产出的作者（作者回避）——两席建议事实空转`);
     }
   } else {
-    lines.push(`会审就绪（${faceLabel}·按当前环境探测，决策 0023）: 当前零可用候选（探测口径）`);
+    lines.push(`会审就绪（${faceLabel}·按当前环境探测）: 当前零可用候选（探测口径）`);
     lines.push("  有意跳过会审时，在 wao stage 2/4 用 --panel-skip-reason 登记显式理由（强烈推荐但非强制）");
   }
   if (p.loginUnverified?.length > 0) {

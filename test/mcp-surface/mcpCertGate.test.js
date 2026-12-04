@@ -245,7 +245,7 @@ test("B1：门开 + per-dispatch reasoning 覆盖 = 拒绝（effort 轴在指纹
       assert.equal(Boolean(res.isError), true);
       assert.match(text, /reasoning override is mutually exclusive with the gate/);
       assert.match(text, /deliberately excludes effort/);
-      assert.match(text, /delta re-evidence per 0046/);
+      assert.match(text, /effort changes require delta re-evidence/);
     } finally { await server.close(); }
   } finally { cleanupDir(dir); }
 });

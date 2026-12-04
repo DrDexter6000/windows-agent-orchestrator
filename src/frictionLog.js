@@ -70,7 +70,7 @@ export async function writeFrictionLog(runId, agentId, events, opts) {
   const content = [
     `# Auto friction — ${result.category} (run ${runId})`,
     ``,
-    `> 🟢 机器自动捕获的客观摩擦（debug mode, TD-92）。主观判断（"为什么别扭/怎么绕路"）`,
+    `> 🟢 机器自动捕获的客观摩擦（debug mode）。主观判断（"为什么别扭/怎么绕路"）`,
     `> 机器分不清，留给你在下方 §Subjective 补充。`,
     ``,
     `Generated: ${new Date().toISOString()}  Run: \`${runId}\`  Agent: \`${agentId}\``,

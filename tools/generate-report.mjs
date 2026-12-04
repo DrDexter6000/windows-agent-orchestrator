@@ -240,7 +240,7 @@ function canonicalSuites(data) {
             // 标注——它是子测失败的冗余回响（可裁定的登记册事实），渲染上仍保留
             // 首红原文，但读者不得把它当成一个额外的独立失败计数。
             tests.push({
-              name: `fileFailure${d.fileFailureEcho === true ? " (echo of subtest failures — redundant, adjudicable fact per 0059)" : ""}: ${d.fileFailure.message ?? ""}`,
+              name: `fileFailure${d.fileFailureEcho === true ? " (echo of subtest failures — redundant, adjudicable fact)" : ""}: ${d.fileFailure.message ?? ""}`,
               status: "fail", duration: 0,
               error: { actual: "", expected: "", operator: "fail", stack: d.fileFailure.stack ?? "", diff: null },
             });
@@ -340,7 +340,7 @@ function adaptForRender(data) {
       status: "pass",
       duration: 0,
       tests: adjudicated.map((adj) => ({
-        name: `AUTO-ADJUDICATED：${adj.path} 的 pass 来自登记册条目 ${(adj.matches ?? []).map((m) => m.id).join(",")}——非代码正确性证明（0054）`,
+        name: `AUTO-ADJUDICATED：${adj.path} 的 pass 来自登记册条目 ${(adj.matches ?? []).map((m) => m.id).join(",")}——非代码正确性证明`,
         status: "pass",
         duration: 0,
       })),

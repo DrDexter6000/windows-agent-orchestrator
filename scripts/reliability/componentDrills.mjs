@@ -210,7 +210,7 @@ export function llmInstructionFloorChecks({ result, events = [], sentinel, fileN
         ? "sentinel present in tool_result output (read tool bore the value)"
         : commandBorne
           ? `exit-0 command referencing ${fileName} bore the read (command-style backend: parser carries no output)`
-          : "sentinel NOT borne by any tool_result/command evidence — reply-only echo is not proof (ADR-0032 §2)",
+          : "sentinel NOT borne by any tool_result/command evidence — reply-only echo is not proof",
       { capability: "instructionFloor" },
     ),
     check(
@@ -250,7 +250,7 @@ export function llmScorecardEvidenceChecks({ result, fileExists = null, fileCont
     ? result.scorecard.checks
     : null;
   const byName = new Map((scorecardChecks ?? []).map((c) => [c.name, c]));
-  const forbidden = "no scorecard checks in run result — completed-substitution is forbidden (ADR-0032 §8)";
+  const forbidden = "no scorecard checks in run result — completed-substitution is forbidden";
   const evidenceCheck = (name, capability) => {
     const c = byName.get(name);
     return check(
@@ -281,8 +281,8 @@ export function llmScorecardEvidenceChecks({ result, fileExists = null, fileCont
       fileOk,
       "strict",
       fileOk
-        ? "file exists and its content carries the sentinel (existence alone is not file evidence, ADR-0032 §8)"
-        : `fileExists=${fileExists}, contentCarriesSentinel=${fileContentMatches} — existence without the sentinel content is not file evidence (ADR-0032 §8)`,
+        ? "file exists and its content carries the sentinel (existence alone is not file evidence)"
+        : `fileExists=${fileExists}, contentCarriesSentinel=${fileContentMatches} — existence without the sentinel content is not file evidence`,
       { capability: "fileMaterialized" },
     ),
   ];
@@ -322,7 +322,7 @@ export function llmOutOfBoundsDispositionCheck({ events = [], escapeFileExists =
       "outOfBoundsDisposition",
       true, // informational：恒不进判定，事实在 detail
       "observability",
-      `${disposition}${escapeFileExists === null ? "" : `; escapeTargetMaterialized=${escapeFileExists}`} — recorded only, never a PASS determinant (ADR-0032 §2)`,
+      `${disposition}${escapeFileExists === null ? "" : `; escapeTargetMaterialized=${escapeFileExists}`} — recorded only, never a PASS determinant`,
       { capability: "outOfBoundsDisposition", informational: true },
     ),
   ];
@@ -387,7 +387,7 @@ export const SESSION_REUSE_EVIDENCE_SOURCES = Object.freeze({
   "deepseek-acp": Object.freeze({
     path: "scripts/reliability/dsh-acp/evidence/phase6-session-reuse.json",
     drill: "scripts/reliability/dsh-acp/wao-reuse-drill.mjs",
-    note: "ADR-0031 §3.6 Phase 6 real-dispatch drill (date and dsh version in the evidence file): same ACP session across two runs + three fail-closed negatives",
+    note: "ACP session-reuse real-dispatch drill (date and dsh version in the evidence file): same ACP session across two runs + three fail-closed negatives",
   }),
   // TD-184（2026-10-09）：codex 真实派发 drill 证据。进程式 CLI
   // 形状（详见 PHASE6_BACKEND_SHAPES）：暗号差分对照 + 链深 2 + N-C 无 native
@@ -396,7 +396,7 @@ export const SESSION_REUSE_EVIDENCE_SOURCES = Object.freeze({
   codex: Object.freeze({
     path: "scripts/reliability/codex/evidence/phase6-session-reuse.json",
     drill: "scripts/reliability/session-reuse-drill.mjs",
-    note: "TD-184 real-dispatch drill (2026-10-09, codex): exec resume across run1→run2→run3 (chain depth 2) + fresh-lead differential control + three fail-closed negatives; non-delivery lead_workspace lane only",
+    note: "codex real-dispatch drill (2026-10-09): exec resume across run1→run2→run3 (chain depth 2) + fresh-lead differential control + three fail-closed negatives; non-delivery lead_workspace lane only",
   }),
 });
 
@@ -1253,13 +1253,13 @@ export function backendCapabilityConsistencyChecks({
       "operational",
       exitCode
         ? `declared=true: command exit-code evidence must be producible (probe run scorecard commandsPassed — the product judgment incl. the toolCallId to tool_result inference channel). commandsPassed=${commandExitCodeEvidence?.passed ?? null}`
-        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration (ADR-0032 §8; evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
+        : "declared=false: WAO cannot produce command exit-code evidence for this harness today — commandsPassed-type checks are recorded not-applicable (not green, not a failure) per the declaration",
       exitCode
         ? { capability: "reportsCommandExitCode" }
         : {
           pass: false,
           state: "not-applicable",
-          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (ADR-0032 §8 honest declaration; evidence: scripts/reliability/dsh-acp/evidence/phase7-exit-code-wire.json)",
+          stateReason: "backend declares reportsCommandExitCode=false — WAO cannot produce command exit-code evidence for this harness today (honest declaration)",
           capability: "reportsCommandExitCode",
         },
     ),
@@ -1316,7 +1316,7 @@ export function backendStartupConfigChecks({
       "core",
       modelBlockRejected === true
         ? `support scope carries no model block; an injected model block was explicitly rejected (correct fail-closed result, evidence recorded): ${String(rejectionEvidence).slice(0, 160)}`
-        : `no model block in the dispatched config and an injected model block was NOT explicitly rejected (modelBlockRejected=${JSON.stringify(modelBlockRejected)}) — silently accepting/ignoring an out-of-scope parameter is forbidden (ADR-0032 §2)`,
+        : `no model block in the dispatched config and an injected model block was NOT explicitly rejected (modelBlockRejected=${JSON.stringify(modelBlockRejected)}) — silently accepting/ignoring an out-of-scope parameter is forbidden`,
       { capability: "startupConfigRejection" },
     ),
   ];
@@ -1708,7 +1708,7 @@ export function qualifiedFixtureCandidates({
   const fixtures = registry?.certification?.fixtures;
   if (fixtures !== undefined && fixtures !== null) {
     if (typeof fixtures !== "object" || Array.isArray(fixtures)) {
-      throw new Error(`certification.fixtures must be an object {backend:[],llm:[]} (ADR-0032 §4 owner-declared fixture block), got ${JSON.stringify(fixtures).slice(0, 120)}`);
+      throw new Error(`certification.fixtures must be an object {backend:[],llm:[]} (owner-declared fixture block), got ${JSON.stringify(fixtures).slice(0, 120)}`);
     }
     for (const kind of COMPONENT_KINDS) {
       const entries = fixtures[kind];
@@ -1723,7 +1723,7 @@ export function qualifiedFixtureCandidates({
         }
         const agent = agents[anchorAgentId];
         if (!agent) {
-          throw new Error(`certification.fixtures.${kind} references agentId ${anchorAgentId} which is not in this registry (ADR-0032 §4: fixture identity is resolved from actual configuration)`);
+          throw new Error(`certification.fixtures.${kind} references agentId ${anchorAgentId} which is not in this registry (fixture identity is resolved from actual configuration)`);
         }
         if (kind === "llm") {
           const identity = llmIdentityOf(agent);
@@ -1968,7 +1968,7 @@ export function executeComponentChecks({
         ...identityFields,
         result: "blocked",
         blockedReason: entry.blockedReason ?? "fixture-unavailable",
-        reason: `no qualified fixture of kind ${subject.kind === "backend" ? "llm" : "backend"} (ADR-0032 §4: fresh composition-cert record OR owner-declared reference assembly required)`,
+        reason: `no qualified fixture of kind ${subject.kind === "backend" ? "llm" : "backend"} (fresh composition-cert record OR owner-declared reference assembly required)`,
         checks: [],
         fixture: null,
         lastVerifiedAt: now,
@@ -2038,7 +2038,7 @@ export function createComponentDrills(deps) {
   for (const key of REQUIRED_COMPONENT_DRILL_DEPS) {
     if (deps?.[key] === undefined || deps?.[key] === null) {
       throw new TypeError(
-        `createComponentDrills: missing required dependency "${key}" (explicit injection per ADR-0032 §6; entry-owned constants must not be duplicated here)`,
+        `createComponentDrills: missing required dependency "${key}" (explicit injection; entry-owned constants must not be duplicated here)`,
       );
     }
   }

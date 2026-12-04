@@ -1630,7 +1630,7 @@ export class ZcodeBackend {
           // 如实陈述（第 94 批续修，会审结论）：WAO 不经作业主动击杀，但挂上后
           // app-server 之后起的子孙不再静默脱离 runner 的 libuv 作业，会随 runner
           // 一起结束（详见 processJob.js 文件头）。
-          jobSystemText = `zcode process job attached: ${attached.name} (observation-only; processes started after attach end with the runner — decision 0121)`;
+          jobSystemText = `zcode process job attached: ${attached.name} (observation-only; processes started after attach end with the runner)`;
         } else if (attached !== null) {
           jobSystemText = `zcode process job unavailable (code ${attached.code}, win32 ${attached.win32 ?? "n/a"}) — process-tree evidence only`;
         }

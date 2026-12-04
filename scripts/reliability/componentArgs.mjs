@@ -45,10 +45,10 @@ export const COMPONENT_CHECK_USAGE = `WAO Component Check（组件层验证：ba
   --subject <target>  被测对象：backend（全部 backend）| llm（全部 llm）|
                       <backend-name> | <providerID>/<modelId> | <modelId>
   --registry <file>   注册表路径（默认取 config/default.json 的 registry 键，未设则 config/agents.json）
-  夹具资格（ADR-0032 §4）：新鲜组合认证记录（--composition-summary，默认
+  夹具资格：新鲜组合认证记录（--composition-summary，默认
   runs/reliability-summary.json）或 registry 的 certification.fixtures 声明块，
   二者任一。夹具不可用 → 被测记 blocked（exit 1）。
-  零目标（解析出 0 个被测）→ exit 2，绝不空转报通过（ADR-0032 §7）。`;
+  零目标（解析出 0 个被测）→ exit 2，绝不空转报通过。`;
 
 function looksLikeFlag(value) {
   return typeof value === "string" && value.startsWith("--");

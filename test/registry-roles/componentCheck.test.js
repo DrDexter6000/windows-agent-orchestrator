@@ -332,7 +332,7 @@ test("execute: blocked 记录入账（result=blocked，fixture=null，reason 指
   assert.equal(inputs[0].result, "blocked");
   assert.equal(inputs[0].blockedReason, "fixture-unavailable");
   assert.equal(inputs[0].fixture, null);
-  assert.match(inputs[0].reason, /ADR-0032 §4/);
+  assert.match(inputs[0].reason, /owner-declared reference assembly required/);
   const record = recordComponentCheck(inputs[0]);
   assert.equal(record.result, "blocked");
   const summary = summarizeComponentLedger([record]);
@@ -376,7 +376,7 @@ test("entry【子进程】: 未知被测 → exit 2，台账零副作用（绝�
   try {
     assert.equal(r.status, 2, `stderr: ${r.stderr}`);
     assert.match(r.stderr, /matches no backend name and no llm identity/);
-    assert.match(r.stderr, /ADR-0032 §7/);
+    assert.match(r.stderr, /零目标\/未知被测必须显式失败/);
     assert.equal(existsSync(ledgerPath), false, "exit 2 之前不得写台账");
   } finally {
     cleanupRunEntry({ dir });
@@ -794,7 +794,7 @@ test("0073（会审 sol）: 声明不产出退出码的后端上，\"命令没�
   ]);
   assert.equal(ranUnknown.commands.state, "not-applicable");
   assert.equal(ranUnknown.verdict.status, "conditional");
-  assert.match(ranUnknown.verdict.reason, /decision 0073/);
+  assert.match(ranUnknown.verdict.reason, /declared capability gap/);
 
   // 两条要求里一条没跑、一条退出码未知：没跑的那条让整项保持真失败。
   const mixedScorecard = await checkScorecard({

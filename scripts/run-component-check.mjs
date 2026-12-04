@@ -195,7 +195,7 @@ try {
 }
 if (plan.error) {
   console.error(`[component-check] ERROR: ${plan.error}`);
-  console.error("[component-check] 零目标/未知被测必须显式失败（ADR-0032 §7）——本入口不做无目标的\"通过\"。");
+  console.error("[component-check] 零目标/未知被测必须显式失败——本入口不做无目标的\"通过\"。");
   process.exit(2);
 }
 
@@ -203,7 +203,7 @@ if (plan.error) {
 const totalDrills = plan.subjects.reduce((sum, s) => sum + drillsForKind(s.subject.kind).length, 0);
 if (plan.subjects.length === 0 || totalDrills === 0) {
   console.error(`[component-check] ERROR: --subject ${JSON.stringify(SUBJECT)} 解析出 ${plan.subjects.length} 个被测 / ${totalDrills} 个 drill——拒绝运行。`);
-  console.error("[component-check] 空转后报通过是假绿（TD-169 同族，ADR-0032 §7）；零目标必须显式失败。");
+  console.error("[component-check] 空转后报通过是假绿；零目标必须显式失败。");
   process.exit(2);
 }
 
@@ -266,7 +266,7 @@ for (const input of recordInputs) {
 // 6) 台账（ADR-0032 §5 分文件 + 增量合并 + 键级修剪；unparseable 旧账 → 显式失败）。
 const priorFileState = readComponentLedgerFile(LEDGER_PATH);
 if (priorFileState.state === "unparseable") {
-  console.error(`[component-check] component ledger unparseable (${LEDGER_PATH}): ${priorFileState.error} — surface explicitly, never skip silently (ADR-0032 §5)`);
+  console.error(`[component-check] component ledger unparseable (${LEDGER_PATH}): ${priorFileState.error} — surface explicitly, never skip silently`);
   process.exit(2);
 }
 const priorRecords = priorFileState.state === "loaded" ? (priorFileState.ledger.records ?? []) : [];

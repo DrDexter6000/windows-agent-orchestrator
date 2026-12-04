@@ -150,7 +150,7 @@ test("buildCertificationMatrix【证伪】: 显式声明退役 drill adversarial
     () => buildCertificationMatrix({ registry }),
     (err) => {
       assert.match(err.message, /retired drill "adversarialEscape"/);
-      assert.match(err.message, /decision 0084/);
+      assert.match(err.message, /replace it with "containmentEvidence"/);
       assert.match(err.message, /containmentEvidence/);
       assert.match(err.message, /Silent skip is forbidden/);
       return true;
@@ -174,7 +174,7 @@ test("buildCertificationMatrix【证伪】: 显式声明退役 drill workflowRun
     () => buildCertificationMatrix({ registry }),
     (err) => {
       assert.match(err.message, /retired drill "workflowRunDir"/);
-      assert.match(err.message, /decision 0094/);
+      assert.match(err.message, /workflow layer is gone/);
       assert.match(err.message, /workflow layer is gone/);
       assert.match(err.message, /Silent skip is forbidden/);
       return true;
@@ -192,7 +192,7 @@ test("buildCertificationMatrix【证伪】: 显式声明退役 drill stop 的行
     () => buildCertificationMatrix({ registry }),
     (err) => {
       assert.match(err.message, /retired drill "stop"/);
-      assert.match(err.message, /decision 0105/);
+      assert.match(err.message, /only drove opencode-serve/);
       assert.match(err.message, /component-check stop drill/);
       assert.match(err.message, /Silent skip is forbidden/);
       return true;

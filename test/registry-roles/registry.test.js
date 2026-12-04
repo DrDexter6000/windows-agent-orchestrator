@@ -167,7 +167,7 @@ test("D0106: 任何 backend 的 provider 块 → 固定文案拒绝（决定 010
   const registry = await readRegistry(registryPath);
   assert.throws(
     () => registry.getAgent("coder"),
-    /Agent coder: provider is no longer supported \(decision 0106\) — remove the provider block/,
+    /Agent coder: provider is no longer supported — remove the provider block/,
     "well-formed anthropic-compatible provider block is rejected with the fixed message",
   );
 });
@@ -195,12 +195,12 @@ test("D0106: 半块/旧形状 provider 同样拒绝（不再做形状校验分�
   const registry = await readRegistry(registryPath);
   assert.throws(
     () => registry.getAgent("half"),
-    /provider is no longer supported \(decision 0106\)/,
+    /provider is no longer supported/,
     "half provider block rejected with the same fixed message",
   );
   assert.throws(
     () => registry.getAgent("old_shape"),
-    /provider is no longer supported \(decision 0106\)/,
+    /provider is no longer supported/,
     "old-shape provider on a non-claude backend rejected identically",
   );
 });
@@ -220,7 +220,7 @@ test("D0106: 每个 backend 的任何非 null provider 值 → 同一固定文�
     for (const value of [false, 0, "", [], {}, "x"]) {
       assert.throws(
         () => normalizeAgent("w", { ...base, provider: value }),
-        /Agent w: provider is no longer supported \(decision 0106\) — remove the provider block/,
+        /Agent w: provider is no longer supported — remove the provider block/,
         `${backend}: provider=${JSON.stringify(value)}`,
       );
     }

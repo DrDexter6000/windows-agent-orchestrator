@@ -499,7 +499,7 @@ export class DeepSeekAcpBackend {
     if (task?.sessionReuse?.turn === "resume"
       && (typeof task?.priorProviderSessionId !== "string" || task.priorProviderSessionId.length === 0)) {
       throw new Error(
-        "deepseek-acp cannot resume the provider session: no transcript-recovered prior provider session id reached the backend (ADR-0031 §3.6 association) — refusing instead of silently starting a fresh session",
+        "deepseek-acp cannot resume the provider session: no transcript-recovered prior provider session id reached the backend — refusing instead of silently starting a fresh session",
       );
     }
     return this._compileInvocation(agent, this._representativeRolePatchPath(Boolean(task.roleContract)));
@@ -963,7 +963,7 @@ export class DeepSeekAcpBackend {
         const priorSessionId = task.priorProviderSessionId;
         if (typeof priorSessionId !== "string" || priorSessionId.length === 0) {
           throw new Error(
-            "deepseek-acp cannot resume the provider session: no transcript-recovered prior provider session id reached the backend (ADR-0031 §3.6 association) — refusing instead of silently starting a fresh session",
+            "deepseek-acp cannot resume the provider session: no transcript-recovered prior provider session id reached the backend — refusing instead of silently starting a fresh session",
           );
         }
         const resumed = await request("session/resume", {

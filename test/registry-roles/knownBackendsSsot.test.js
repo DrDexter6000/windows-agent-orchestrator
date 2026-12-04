@@ -35,7 +35,7 @@ test("TD-161: KNOWN_BACKENDS SSOT 恰为五成员且冻结", () => {
   assert.ok(Object.isFrozen(KNOWN_BACKENDS), "闭集必须冻结（防运行期漂移）");
 });
 
-test("TD-161: unknown-backend 报错逐名列出闭集全部成员 + Owner decision + ADR-0028", () => {
+test("TD-161: unknown-backend 报错逐名列出闭集全部成员 + Owner 批准 + 接入步骤指路", () => {
   let err;
   try {
     // 2026-10-01 起 zcode 是闭集成员——unknown 例值换用一个真正不在册的名字。
@@ -47,8 +47,8 @@ test("TD-161: unknown-backend 报错逐名列出闭集全部成员 + Owner decis
   for (const b of KNOWN_BACKENDS) {
     assert.ok(err.message.includes(b), `报错必须逐名列出闭集成员：${b}`);
   }
-  assert.ok(err.message.includes("Owner decision"), "必须含 Owner decision 指路");
-  assert.ok(err.message.includes("ADR-0028"), "必须指向 ADR-0028");
+  assert.ok(err.message.includes("ask the Owner for approval"), "必须含 Owner 批准指路");
+  assert.ok(err.message.includes("docs/certification-runbook.md"), "必须指向接入新运行时的步骤");
   // 坏值回显是既有行为（fixed-safe 纪律允许）。
   assert.ok(err.message.includes("qwen-cli"), "坏值本身回显（既有行为）");
 });
