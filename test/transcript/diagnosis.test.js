@@ -163,6 +163,26 @@ test("M8-3: spawn 阶段崩溃 → crash", () => {
   assert.equal(d.category, "crash");
 });
 
+test("TD-360: 启动阶段 run.error 的 error 不是字符串 → 不抛错，证据写“未提供详情”", () => {
+  // toString 为 null 的形状在模板字符串插值时抛 TypeError；结构化对象则显示 [object Object]。
+  for (const [label, error] of [
+    ["error 对象", { code: "spawn_failed", message: "no binary" }],
+    ["toString 为 null", { toString: null }],
+    ["error 缺失", undefined],
+  ]) {
+    const events = [
+      { type: "run.state_change", to: "running", reason: "start", ts: "2026-10-14T09:00:00.000Z" },
+      { type: "run.error", phase: "spawn", error, ts: "2026-10-14T09:00:01.000Z" },
+      { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-10-14T09:00:01.000Z" },
+    ];
+    const d = diagnoseFailure(events);
+    assert.equal(d.category, "crash", `${label}：仍按启动阶段失败归 crash`);
+    assert.equal(d.evidence[0].fact, "启动阶段失败（phase=spawn）：未提供详情",
+      `${label}：非字符串不回显、不抛错`);
+    assert.doesNotMatch(d.evidence[0].fact, /\[object Object\]/, `${label}：不出现 [object Object]`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // C（按 B 冒烟发现扩充）：真实 transcript 暴露的两个诊断盲区
 //
@@ -906,6 +926,26 @@ test("zcode 上游摘要×绑定: 较早的收口 + 终局 step-finish error（�
   assert.doesNotMatch(joined, /statusCode 500/, "较早收口的摘要不进证据");
 });
 
+test("TD-360: 最后一条 run.error 只有结构化字段 → 不采用更早那条 zcode 收口摘要", () => {
+  const runId = "run_td360_structured_last";
+  const head = [
+    { type: "run.state_change", to: "running", reason: "start", runId, ts: "2026-10-15T09:00:01.000Z" },
+    {
+      type: "run.error", phase: "wait", runId, ts: "2026-10-15T09:05:00.000Z",
+      error: "zcode turn stalled (no model stream chunk observed this turn; process activity unavailable; silent stretch 480000ms exceeded adaptive budget — no vital signs, bounded exit); upstream: last main-turn request model_request_failed (statusCode 429, attempt 11/11)",
+    },
+  ];
+  const failed = { type: "run.state_change", to: "failed", reason: "backend_error", runId, ts: "2026-10-15T09:12:00.000Z" };
+  for (const [label, terminal] of [
+    ["error 非字符串", { type: "run.error", phase: "wait", runId, ts: "2026-10-15T09:12:00.000Z", error: { code: "stream_error", message: "socket closed" } }],
+    ["error 缺失", { type: "run.error", phase: "wait", runId, ts: "2026-10-15T09:12:00.000Z", code: "stream_error" }],
+  ]) {
+    const d = diagnoseFailure([...head, terminal, failed], runId);
+    assert.equal(d.category, "unknown", `${label}：终局错误没有可匹配文本，不得回到更早的错误匹配`);
+    assert.deepEqual(d.evidence, [], `${label}：更早收口的摘要不得进证据`);
+  }
+});
+
 test("kimi-web 收口×绑定: 较早的收口 + 终局进程退出 → 与只有终局错误时同归 crash", () => {
   const runId = "run_kimi_closeout_lastbind_exit";
   const head = [
@@ -964,6 +1004,56 @@ test("401 边界: 真实样本 401 Invalid authentication credentials 仍判 pro
   assert.equal(d.category, "provider_auth", "独立的 401 + 认证凭据文本 → provider_auth");
 });
 
+test("TD-360: 报文里孤立的 401（裸数字/计数/行号）不再判 provider_auth", () => {
+  for (const err of ["401", "processed 401 files", "see line 401"]) {
+    const events = [
+      { type: "run.error", phase: "wait", error: err, ts: "2026-10-14T09:00:05.000Z" },
+      { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-10-14T09:00:05.000Z" },
+    ];
+    const d = diagnoseFailure(events);
+    assert.notEqual(d.category, "provider_auth", `"${err}" 没有状态码上下文，不得判成认证失败`);
+    assert.equal(d.category, "unknown", `"${err}" 没有其它信号 → unknown`);
+  }
+});
+
+test("TD-360: 像状态码上下文的 401 仍判 provider_auth", () => {
+  for (const err of [
+    "HTTP 401",
+    "statusCode: 401",
+    "\"status\":401",
+    "401 Unauthorized",
+    "error 401",
+    // 2026-12-04 会审补：真实认证失败写法（收紧前 \b401\b 都认得出）
+    "HTTP/1.1 401",
+    "HTTP/2 401",
+    "kimi web request failed 401: ",
+    "HTTP 状态码：401",
+    "状态码: 401",
+    "401 - 未授权",
+    "401 - Unauthorized",
+    "errorCode: 401",
+    "error_code: 401",
+    "\"status\" : 401",
+  ]) {
+    const events = [
+      { type: "run.error", phase: "wait", error: err, ts: "2026-10-14T09:00:05.000Z" },
+      { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-10-14T09:00:05.000Z" },
+    ];
+    const d = diagnoseFailure(events);
+    assert.equal(d.category, "provider_auth", `"${err}" 是状态码上下文 → provider_auth`);
+  }
+});
+
+test("TD-360: kimi web request failed 401（空正文）→ provider_auth，不回落 unknown", () => {
+  const events = [
+    { type: "run.error", phase: "wait", error: "kimi web request failed 401: ", ts: "2026-12-04T09:00:05.000Z" },
+    { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-12-04T09:00:05.000Z" },
+  ];
+  const d = diagnoseFailure(events);
+  assert.equal(d.category, "provider_auth", "kimiWeb 自己拼的状态码文案必须能认出 401");
+  assert.equal(d.code, "unauthorized");
+});
+
 test("C2: 配置冲突（API key 与 claude.ai 登录打架）→ config_conflict（非 provider_auth）", () => {
   // B 冒烟真实样本：run_20260625083928248mlo78b
   // 关键：含 "auth"/"API_KEY" 但不是 401 认证失败，是配置层冲突
@@ -1002,6 +1092,21 @@ test("C2 回归: 配置冲突措辞不误判为 provider_auth（AUTH_SIGNAL 不�
   ];
   const d = diagnoseFailure(events);
   assert.notEqual(d.category, "provider_auth", "宽泛 auth 措辞不该误判 provider_auth");
+});
+
+test("TD-360: precedence 只认 takes precedence 短句——单独的 precedence 不判 config_conflict", () => {
+  const bare = diagnoseFailure([
+    { type: "run.error", phase: "wait", error: "operator precedence changed the merge order", ts: "2026-06-26T10:00:05.000Z" },
+    { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-06-26T10:00:05.000Z" },
+  ]);
+  assert.notEqual(bare.category, "config_conflict", "单独出现的 precedence 不是配置冲突");
+  assert.equal(bare.category, "unknown", "没有其它信号 → unknown");
+
+  const real = diagnoseFailure([
+    { type: "run.error", phase: "wait", error: "connectors are disabled because ANTHROPIC_API_KEY is set and takes precedence over your claude.ai login", ts: "2026-06-26T10:00:05.000Z" },
+    { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-06-26T10:00:05.000Z" },
+  ]);
+  assert.equal(real.category, "config_conflict", "真实样本（connectors disabled + takes precedence）仍是配置冲突");
 });
 
 test("M8-3: 信号不足 → unknown（不强归类）", () => {
@@ -2086,9 +2191,9 @@ test("TD-354 边界收紧: 截断 / 收尾 ) 后有附文 / phase 不是 wait �
 
 test("TD-354 排序: 同报文带 401 → provider_auth；带 429 → provider_capacity；有产出 → evidence_passed_backend_failed", () => {
   const with401 = kimiApiErrorDiagnosis(
-    "kimi turn failed (turn t_1, error: provider.api_error: request 401 rejected)",
+    "kimi turn failed (turn t_1, error: provider.api_error: API Error: 401 Authentication Fails)",
   );
-  assert.equal(with401.category, "provider_auth", "报文里的独立 401 → 更具体的认证规则先判");
+  assert.equal(with401.category, "provider_auth", "报文里状态码写法的 401 → 更具体的认证规则先判");
   const with429 = kimiApiErrorDiagnosis(
     "kimi turn failed (turn t_1, error: provider.api_error: too many requests (429))",
   );
