@@ -10,7 +10,7 @@ async function main() {
   try {
     raw = await readFile(INPUT_FILE, "utf8");
   } catch {
-    console.error(`Cannot read ${INPUT_FILE}. Run tests first: npm run test:report`);
+    console.error(`Cannot read ${INPUT_FILE}. Run tests first: npm test`);
     process.exit(1);
   }
 

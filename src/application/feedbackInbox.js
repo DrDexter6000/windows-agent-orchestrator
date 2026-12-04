@@ -1,7 +1,7 @@
 // src/application/feedbackInbox.js
 //
-// 本机反馈收件箱：宿主项目的 Lead 把 WAO 的缺陷或别扭之处写进来，WAO 开发 Lead
-// 在同一台机器上读它。不用 GitHub Issues 的理由：仓库是公开的，宿主项目的名字、
+// 本机反馈收件箱：宿主项目的 Lead 把 WAO 的缺陷或别扭之处写进来，只写本机、不会
+// 自动上报，由本机操作的人处理、需要时自己上报。不用 GitHub Issues 的理由：仓库是公开的，宿主项目的名字、
 // 路径与业务内容不能离开本机。收件箱是 `<根>/.wao/inbox/`，下分 `open/` 与
 // `closed/`，另有 `ids/` 登记每个分出去的 id（空文件，永不删除，保证 id 不复用）；
 // 它不进 git（`.gitignore` 的 `.wao/*` 已忽略 `.wao/decisions/` 以外的一切）。
@@ -12,13 +12,12 @@
 //      执行的都是某个检出里的代码，以代码位置为准。（不依赖 WAO_INSTALL_ROOT：
 //      scripts/wao-cli.cmd 不注入它，而宿主文档推荐的正是这个入口。）
 //   2. packageRoot 在 Git 仓里时取该仓的主检出：`git worktree list --porcelain`
-//      的首条，与 scripts/hygiene.mjs 的 primaryWorktreePath 同一判据。开发
-//      Lead 在 .dev/wt/* 或 .wao-worktrees/* 里看到的因此也是主检出的收件箱。
+//      的首条。在任何链接工作树里看到的因此也是主检出的收件箱。
 //   3. 不在 Git 仓里（安装形态）就用 packageRoot。
 //   4. 收件箱 = `<根>/.wao/inbox/`。`--inbox-dir DIR`（本模块的 inboxDir 选项）
 //      显式覆盖，用法同 `--run-dir`；测试一律用它，绝不碰真实收件箱。
 //
-// 只读面（list/show 与 hygiene 提示）不建目录：目录不存在就是 0 条。
+// 只读面（list/show）不建目录：目录不存在就是 0 条。
 //
 // 架构契约：application 层服务，文件系统与 git 调用全部可注入（deps.fs /
 // deps.execGit / deps.projectLabel / deps.redactor / deps.now /
@@ -53,8 +52,6 @@ export const FEEDBACK_INBOX_DIR_SEGMENTS = Object.freeze([".wao", "inbox"]);
 export const FEEDBACK_OPEN_DIRNAME = "open";
 export const FEEDBACK_CLOSED_DIRNAME = "closed";
 export const FEEDBACK_IDS_DIRNAME = "ids";
-/** hygiene 提示遇到读不出时的闭集原因（消费者按 code 分支，不 parse 文案）。 */
-export const FEEDBACK_INBOX_READ_FAILURE_REASONS = Object.freeze(["inbox-dir-unreadable", "entry-unreadable"]);
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ID_SUFFIX_LEN = 6;
@@ -512,37 +509,4 @@ function removeQuietly(d, path) {
   } catch {
     /* 已不在（或短暂被占用）：残留由下一次 close 清理 */
   }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// hygiene 提示（只打印计数，不打印标题与正文；任何异常由调用方吞掉）
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * hygiene 在 W1–W5 之后打印的提示行（0 条未处理且无读不出 → 空数组）。
- * 读不出时的原因取自闭集 FEEDBACK_INBOX_READ_FAILURE_REASONS。
- *
- * @param {{inboxDir?: string}} [options]
- * @param {object} [deps]
- * @returns {string[]}
- */
-export function feedbackInboxHintLines(options = {}, deps = {}) {
-  const inboxDir = resolveFeedbackInboxDir({ ...deps, ...options });
-  let summary;
-  try {
-    summary = listFeedback({ inboxDir }, deps);
-  } catch (err) {
-    if (err instanceof FeedbackError && err.code === "inbox-unreadable") {
-      return ["反馈收件箱读不出（inbox-dir-unreadable）— 处理: wao feedback list 看能否恢复"];
-    }
-    throw err;
-  }
-  const lines = [];
-  if (summary.open.length > 0) {
-    lines.push(`反馈收件箱：${summary.open.length} 条未处理 — 查看: wao feedback list（收口: wao feedback close <id> --note <text>）`);
-  }
-  if (summary.unreadable > 0) {
-    lines.push(`反馈收件箱读不出（entry-unreadable：${summary.unreadable} 条）— 查看: wao feedback list`);
-  }
-  return lines;
 }

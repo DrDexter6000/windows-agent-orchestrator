@@ -12,11 +12,8 @@
 //   实测痛点：旧实现每次派发恒弹（单日 20+ 次），Lead 已视而不见——警报失去
 //   稀缺性即失效（TD-202）。
 //
-// 分支帽 SSOT 自 scripts/hygiene.mjs 迁至本模块（决定 0042 修订 ADR 0035
-// §Decision 3 的位置细则）：hygiene.mjs 反向 import 并 re-export（scripts→src
-// 合法方向）——单一定义保持，位置随裁定修订。**帽只降不升**：上调须 Owner
-// 明示并同步 hygieneGitState.test.js 的只降钉（2026-10-02 的 175→185 系最后
-// 一次经 declare 的抬升）。
+// 分支帽的唯一定义在本模块。**帽只降不升**：上调须 Owner 明示并同步
+// dispatchResourceAdvisory.test.js 的只降钉。
 //
 // 纪律（先例：src/machineGatePaths.js 的 inflight marker——advisory
 // discipline，never block / never fail）：
@@ -34,10 +31,7 @@
 //
 // git 子进程调用方式对齐 src/ 既有先例（src/isolation.js 的 listWorktrees /
 // isGitRepo：execSync 命令串 + {cwd, encoding:"utf8", windowsHide:true}），
-// 仅追加 timeout 作为 fail-open 的有界等待。两个计数的口径与 scripts/hygiene.mjs
-// 的 listWorktreePaths / countRunBranches 保持一致（同一事实、同一观测），但
-// 不 import scripts/（产品代码不依赖 dev 侧载体；帽的 SSOT 在本模块，hygiene
-// 消费 src）。
+// 仅追加 timeout 作为 fail-open 的有界等待。产品代码不 import scripts/。
 //
 // 形状：顶层命名函数、零相对出边（node 内置 only）——machineGatePaths 同款
 // core 顶层模块（layering 守卫 CORE_TOP 已登记）。子进程执行器与状态目录可
@@ -57,14 +51,13 @@ import { tmpdir } from "node:os";
 export const ADVISORY_GIT_TIMEOUT_MS = 2000;
 
 /**
- * wao/run_* 分支帽（决定 0042 起 SSOT 在此；hygiene.mjs re-export）。
- * 只降不升——上调须 Owner 明示 + 同步 hygieneGitState 只降钉。
+ * wao/run_* 分支帽（唯一定义）。只降不升——上调须 Owner 明示 + 同步只降钉。
  */
 // 0062（2026-10-11）：185→60（只降方向，0042 允许）。存量清理 190→33 后下调——
 // 回收机制（丙′）实地验证期保留棘轮报警灵敏度：kimi 车道 still_present/spawn_error
 // 泄漏路径已修或登记（TD-262），但 resume 路径仍在册，宽帽会让棘轮在泄漏复发时
 // 失去报警作用（opus 审核意见+sol 附议"帽值取舍要明示"）。变更记录=本注释+
-// hygieneGitState/dispatchResourceAdvisory 只降钉+决定 0062。
+// dispatchResourceAdvisory 只降钉。
 export const BRANCH_CAP = 60;
 
 
@@ -96,7 +89,7 @@ function execGit(exec, cwd, command) {
 
 /**
  * 注册 worktree 总数（含主工作树）——`git worktree list --porcelain` 的
- * `worktree ` 条目计数（hygiene.mjs listWorktreePaths 同口径）。
+ * `worktree ` 条目计数。
  */
 function countWorktrees(exec, cwd) {
   const out = execGit(exec, cwd, "git worktree list --porcelain");
@@ -105,7 +98,6 @@ function countWorktrees(exec, cwd) {
 
 /**
  * wao/run_* 分支总数——`git branch --list "wao/run_*"` 的非空行计数
- * （hygiene.mjs countRunBranches 同口径）。
  */
 function countRunBranches(exec, cwd) {
   const out = execGit(exec, cwd, 'git branch --list "wao/run_*"');

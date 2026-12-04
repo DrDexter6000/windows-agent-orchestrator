@@ -79,8 +79,8 @@ const WAIT_MS = 300_000;
 const POLL_MS = 2_000;
 
 // 夹具：复制 registry 到 <repo>/.wao/runs/session-reuse-drill/（cwd 内；不改外层
-// 文件），注入 scratch 车道。W1 卫生：drill 的注册表复制件与 run 目录收进这一个
-// 子目录（hygiene ROOT_WHITELIST 只列该子目录一条），不落 .wao/runs 根。
+// 文件），注入 scratch 车道。drill 的注册表复制件与 run 目录收进这一个子目录，
+// 不落 .wao/runs 根。
 const scratchDir = join(ROOT, ".wao", "runs", "session-reuse-drill");
 const drillRegistry = join(scratchDir, `drill-agents-${backendName.replace(/-/g, "_")}.json`);
 const runDir = join(scratchDir, `phase6-reuse-runs-${backendName.replace(/-/g, "_")}`);

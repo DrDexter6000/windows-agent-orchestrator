@@ -13,7 +13,6 @@
   "scripts": {
     "test": "node scripts/wao-node.cjs scripts/canonical-test.mjs",
     "test:one": "node scripts/wao-node.cjs scripts/test-one.mjs",
-    "test:report": "node --test --test-reporter ./test/reporter.mjs & node tools/generate-report.mjs",
     "report": "node tools/generate-report.mjs",
     "cli": "node scripts/wao-node.cjs src/cli.js",
     "mcp": "node scripts/wao-node.cjs src/mcp/stdio.js",
@@ -23,7 +22,6 @@
     "reliability": "node scripts/wao-node.cjs scripts/run-reliability.mjs",
     "component-check": "node scripts/wao-node.cjs scripts/run-component-check.mjs",
     "harness-inventory": "node scripts/wao-node.cjs scripts/reliability/harness-inventory.mjs",
-    "hygiene": "node scripts/wao-node.cjs scripts/hygiene-cli.mjs",
     "lane-review-stats": "node scripts/wao-node.cjs scripts/lane-review-stats-cli.mjs",
     "map": "node scripts/wao-node.cjs scripts/map.mjs"
   },

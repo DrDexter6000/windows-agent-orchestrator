@@ -18,7 +18,7 @@ read_when: 把 MCP 服务注册进表内七类宿主（宿主表见该页），�
 | 注册了但会话里看不到 wao 工具 | 重启或重载宿主，在新会话里确认能看到并调用 `lead_preflight`；`wao mcp status --host <host>` 只能复核注册，不证明会话已加载 | 「MCP stdio 接口」 |
 | 不绑定，直接用 | 每次调用带 `expectedWorkspaceRoot`（项目 Git 顶层的绝对路径；带了只认它）。哪些工具必传以生成层 `docs/surface/mcp-tools.md` 各工具 input 表的 required 列为准（派发、续修、纠偏、停止、取回答、交付决定与重打包、重验证都必传；`run_consult` 创建模式也必传）；可省略的一般走 MCP roots，再到启动配置，但 `run_status` / `run_diagnose` 省略时按 runId 直读 | 「项目级 Workspace Activation（`mcp bind`，可选）」 |
 | 会话开头看一眼环境与 worker | MCP `lead_preflight`（带 `expectedWorkspaceRoot` 看该项目） | 「MCP `lead_preflight`（advisory 启动检查）」 |
-| 报 WAO 的缺陷或别扭之处 | `wao feedback submit --file <md>`（第三方安装按表前说明替换入口） | 「反馈收件箱（宿主 Lead → WAO 开发 Lead）」 |
+| 报 WAO 的缺陷或别扭之处 | `wao feedback submit --file <md>`（第三方安装按表前说明替换入口） | 「反馈收件箱」 |
 
 ## MCP stdio 接口
 
@@ -188,13 +188,13 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 **`configured` vs `active`**：`mcp status` 返回 `configured`（配置已正确写入），不返回 `active`。真实 Codex host 加载需要 trust + 重启/新任务——只有人在独立的 Codex Desktop 会话中才能验证 `active`。
 
-## 反馈收件箱（宿主 Lead → WAO 开发 Lead）
+## 反馈收件箱
 
-宿主 Lead 发现 WAO 的缺陷或别扭之处时，写进 WAO 检出所在机器的本机收件箱——不用 GitHub Issues（仓库公开，宿主项目名、路径与业务内容不出本机）。收件箱在 `.wao/inbox/`（`.gitignore` 忽略面内，不进 git）；CLI 不联网、不调用任何模型。
+宿主 Lead 发现 WAO 的缺陷或别扭之处时，写进 WAO 检出所在机器的本机收件箱。它只写本机、不会自动上报：由本机操作的人处理，需要时自己整理后上报（宿主项目名、路径与业务内容默认不出本机）。收件箱在 `.wao/inbox/`（`.gitignore` 忽略面内，不进 git）；CLI 不联网、不调用任何模型。
 
 - 开发机（`npm link` 过、有全局 `wao`）：`wao feedback submit --file <md>`。
 - 第三方安装：`& "<WAO 安装根>\scripts\wao-cli.cmd" feedback submit --file <md>`（`.cmd` 由 PowerShell 直接执行，不能 `node xxx.cmd`）。
 
 写什么：最小复现（命令与输入）、预期与实际、WAO 版本或提交；提交前删掉凭据与业务数据（标题、正文、处理说明写盘前都过与转录同一套密钥脱敏）。
 
-回执给 `id` 与条目的相对位置 `open/<id>.json`。开发 Lead 用 `wao feedback list`（`--all` 含已处理）查看、`wao feedback show <id>` 看全文、`wao feedback close <id> --note <怎么处理的>` 收口。收件箱默认落在 WAO 代码所在检出的主检出（任何工作树里读到的都是同一份），`--inbox-dir DIR` 可覆盖。
+回执给 `id` 与条目的相对位置 `open/<id>.json`。处理的人用 `wao feedback list`（`--all` 含已处理）查看、`wao feedback show <id>` 看全文、`wao feedback close <id> --note <怎么处理的>` 收口。收件箱默认落在 WAO 代码所在检出的主检出（任何工作树里读到的都是同一份），`--inbox-dir DIR` 可覆盖。

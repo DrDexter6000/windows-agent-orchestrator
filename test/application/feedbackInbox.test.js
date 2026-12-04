@@ -1,12 +1,11 @@
 // test/application/feedbackInbox.test.js
 //
-// 本机反馈收件箱（src/application/feedbackInbox.js + src/commands/feedback.js +
-// scripts/hygiene-cli.mjs 的提示行）行为钉。资源归组：git（用临时 Git 仓验证
+// 本机反馈收件箱（src/application/feedbackInbox.js + src/commands/feedback.js）行为钉。资源归组：git（用临时 Git 仓验证
 // cwd→Git 顶层→projectLabel 的链路）。
 //
 // 纪律：所有收件箱都是 os.tmpdir() 下的临时目录，一律走 inboxDir（--inbox-dir）
 // 覆盖——绝不读、绝不写真实 .wao/inbox/。反馈正文一律虚构，不含任何真实宿主名。
-// 只读面（list/show/hygiene 提示）必须不建目录。
+// 只读面（list/show）必须不建目录。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,9 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   FEEDBACK_BODY_MAX_BYTES,
-  FEEDBACK_INBOX_READ_FAILURE_REASONS,
   closeFeedback,
-  feedbackInboxHintLines,
   listFeedback,
   resolveFeedbackInboxDir,
   showFeedback,
@@ -161,7 +158,6 @@ test("submit：条目落在 --inbox-dir，不碰解析出的位置，也不碰�
     assert.equal(entry.relativePath, `open/${entry.id}.json`);
     assert.ok(existsSync(entryPath(inboxDir, "open", entry.id)), "条目落在显式收件箱");
     assert.ok(!existsSync(join(fakePrimary, ".wao")), "解析出的位置不被创建/写入");
-    assert.deepEqual([...FEEDBACK_INBOX_READ_FAILURE_REASONS].sort(), ["entry-unreadable", "inbox-dir-unreadable"]);
   }));
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -530,7 +526,6 @@ test("只读面：目录不存在就是 0 条 / 没有这条反馈，且不建�
   withTempHome("wao-fb-readonly-", (home) => {
     const missing = join(home, "never-created");
     assert.deepEqual(listFeedback({ inboxDir: missing }), { open: [], unreadable: 0 });
-    assert.deepEqual(feedbackInboxHintLines({ inboxDir: missing }), [], "0 条未处理 → 静默");
     assert.throws(() => showFeedback("fb_20260102T030405Z_aaaaaa", { inboxDir: missing }), /没有这条反馈/);
     assert.throws(() => closeFeedback("fb_20260102T030405Z_aaaaaa", { note: "虚构", inboxDir: missing }), /没有这条未处理反馈/);
     assert.ok(!existsSync(missing), "只读与未命中路径都不建目录");
@@ -567,77 +562,6 @@ test("脱敏：标题、正文、处理说明里的已登记凭据值写盘前�
     assert.ok(!JSON.stringify(closed).includes(secretValue), "处理说明过同一套脱敏");
     assert.ok(readJson(entryPath(inboxDir, "closed", entry.id)).note.includes("[REDACTED:TEST_API_KEY]"));
   }));
-
-// ─────────────────────────────────────────────────────────────────────────────
-// hygiene 提示（注入根，不碰真实收件箱）
-// ─────────────────────────────────────────────────────────────────────────────
-
-test("hygiene 提示：0 条静默、N 条打印计数、读不出打印闭集原因，且只打印计数", () =>
-  withTempHome("wao-fb-hint-", (home, inboxDir) => {
-    const file = writeBody(home, "body.md", "# 提示虚构反馈\n\n正文。\n");
-    const first = submitFeedback({ file, inboxDir });
-    submitFeedback({ file, inboxDir });
-
-    const lines = feedbackInboxHintLines({ inboxDir });
-    assert.equal(lines.length, 1, "有未处理条目时打印一行");
-    assert.match(lines[0], /2 条未处理/);
-    assert.match(lines[0], /wao feedback list/, "提示里给查看命令");
-    assert.ok(!lines[0].includes("提示虚构反馈"), "只打印计数，不打印标题与正文");
-    assert.ok(!lines[0].includes("正文。"), "只打印计数，不打印标题与正文");
-
-    // 读不出：条目坏 → entry-unreadable 闭集原因。
-    writeFileSync(join(inboxDir, "open", "fb_20260102T030405Z_zzzzzz.json"), "{ broken");
-    const withUnreadable = feedbackInboxHintLines({ inboxDir });
-    const unreadableLine = withUnreadable.find((l) => l.includes("收件箱读不出"));
-    assert.ok(unreadableLine, "读不出时打印'收件箱读不出'");
-    assert.ok(unreadableLine.includes("entry-unreadable"), "原因取自闭集");
-    assert.ok(FEEDBACK_INBOX_READ_FAILURE_REASONS.includes("entry-unreadable"));
-    assert.equal(withUnreadable.length, 2, "未处理一行 + 读不出一行");
-
-    // 目录读不出：注入枚举即抛的 fs 缝 → inbox-dir-unreadable。
-    const boomFs = { readdirSync: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); } };
-    const dirLine = feedbackInboxHintLines({ inboxDir }, { fs: boomFs });
-    assert.equal(dirLine.length, 1);
-    assert.ok(dirLine[0].includes("收件箱读不出"));
-    assert.ok(dirLine[0].includes("inbox-dir-unreadable"));
-
-    // 全部收口 → 回到静默。
-    closeFeedback(first.id, { note: "收口（虚构）", inboxDir });
-    const second = listFeedback({ inboxDir }).open[0];
-    closeFeedback(second.id, { note: "收口（虚构）", inboxDir });
-    // 坏条目仍在 → 只剩读不出一行；清掉它后完全静默。
-    assert.equal(feedbackInboxHintLines({ inboxDir }).length, 1);
-    rmrfRetry(join(inboxDir, "open", "fb_20260102T030405Z_zzzzzz.json"));
-    assert.deepEqual(feedbackInboxHintLines({ inboxDir }), [], "0 条未处理且无读不出 → 静默");
-  }));
-
-test("hygiene 提示：不传 inboxDir 时按注入的 packageRoot / execGit 解析到主检出", () =>
-  withTempHome("wao-fb-hint-deps-", (home) => {
-    const primary = join(home, "primary");
-    const inboxDir = join(primary, ".wao", "inbox");
-    const file = writeBody(home, "hint.md", "# 提示解析\n复现：虚构\n");
-    submitFeedback({ file, inboxDir });
-    const lines = feedbackInboxHintLines({}, {
-      packageRoot: join(home, "worktree"),
-      execGit: (args) => {
-        if (args[0] === "worktree") return `worktree ${primary}\nHEAD 0000000\n`;
-        throw new Error("unexpected git call");
-      },
-    });
-    assert.equal(lines.length, 1);
-    assert.match(lines[0], /1 条未处理/);
-  }));
-
-test("hygiene-cli：提示不参与 W1-W5 判定，PASS 文案与退出码不变", () => {
-  const src = readFileSync(join(REPO_ROOT, "scripts", "hygiene-cli.mjs"), "utf8");
-  assert.ok(src.includes('"hygiene: PASS (5/5)"'), "PASS 文案不变");
-  assert.ok(src.includes("`hygiene: FAIL (${fail} red)"), "FAIL 文案不变");
-  assert.ok(src.includes("process.exit(fail === 0 ? 0 : 1)"), "退出码不变");
-  assert.ok(/try \{[\s\S]*feedbackInboxHintLines\([\s\S]*\} catch/.test(src),
-    "收件箱提示在独立 try/catch 内（任何异常都被吞掉，不让 hygiene 提前终止）");
-  assert.ok(/\badd\("W1"/.test(src) && /\badd\("W5"/.test(src), "W1-W5 检查仍是五个");
-});
-
 // ─────────────────────────────────────────────────────────────────────────────
 // git：忽略面 + 零跟踪；CLI 注册与生成层
 // ─────────────────────────────────────────────────────────────────────────────

@@ -75,7 +75,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 ## 上游 harness 原语对照
 
-见 `docs/certification-runbook.md` §上游 harness 原语对照（实测）（含基线日与刷新期限）。
+见 `docs/certification-runbook.md` §上游 harness 原语对照（实测）（含基线日）。
 
 ## delta 认证规程
 

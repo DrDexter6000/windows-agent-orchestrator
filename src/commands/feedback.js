@@ -1,7 +1,7 @@
 // src/commands/feedback.js
 //
-// `wao feedback` CLI 适配：本机反馈收件箱（宿主项目 Lead 报 WAO 缺陷 → WAO 开发
-// Lead 收口）。收件箱在哪、条目长什么样、并发与失败后的状态，全部由
+// `wao feedback` CLI 适配：本机反馈收件箱（宿主项目 Lead 报 WAO 缺陷，
+// 本机处理）。收件箱在哪、条目长什么样、并发与失败后的状态，全部由
 // ../application/feedbackInbox.js 决定——本文件只做 argv、格式与 console。
 //
 // 子命令：

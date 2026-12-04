@@ -1239,7 +1239,7 @@ test("CB-1: cleanupDir removes nested non-repo fixture without pruning ancestor 
     // 文件语义、对目录恒抛 EPERM（本测试首版踩坑——"专项验证通过"实为跑前
     // 目录不存在的假阳性，套件中 mkdir 后必在、必炸）。scratch 为本测试专属
     // 沙箱（全仓唯一使用者），递归清空+删壳安全，且能自愈被杀兄弟套件留下的
-    // 外来残骸——跨进程残骸归 hygiene W1 辖区，不由本测试失败面承担。
+    // 外来残骸。
     await rm(scratch, { recursive: true, force: true });
   }
 });

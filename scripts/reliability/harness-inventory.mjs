@@ -1,6 +1,6 @@
 // scripts/reliability/harness-inventory.mjs
 //
-// harness 版本盘点一条命令（2026-11-23 第 138 批）：认证 runbook「harness 版本巡检」
+// harness 版本盘点一条命令（2026-11-23 第 138 批）：认证 runbook「升级 harness 时」
 // 前置盘点的发现入口——此前一轮盘点要手打十多条命令（逐 backend 探针 + 逐包
 // npm dist-tag + 翻更新器日志），本命令一次跑完。
 //

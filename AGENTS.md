@@ -32,10 +32,9 @@ Before writing or changing any document, read `docs/ssot.md` §2–§4.
 - `npm run cli -- <command>` - WAO CLI
 - `npm run smoke` - real runtime smoke; consumes tokens
 - `npm run reliability` - runtime/model certification; consumes tokens
-- `npm run harness-inventory` - one-command harness version inventory for the inspection SOP (read-only; defaults to the live registry `config/agents.json`)
+- `npm run harness-inventory` - one-command harness version inventory (read-only; defaults to the live registry `config/agents.json`)
 - `npm run gen:surface` - regenerate docs/surface/* after MCP surface or CLI help changes; commit the output (tool-surface wire-cap tests may need refreeze)
 - `npm run map` - on-demand workflow reference map: edges and reachability tiers of every tracked file (`-- --json` for full output)
-- `npm run hygiene` - workflow closeout checks
 - `node scripts/wao-node.cjs scripts/measure-mcp-surface.mjs` - measure the MCP tool-surface bytes before a cap refreeze
 
 ## Code
@@ -47,12 +46,9 @@ Plain JavaScript ESM, named exports, two-space indentation, and async/await. Mat
 - Use the npm scripts for WAO entrypoints so they select Node 22; do not change the system-wide Node version.
 - On Windows, use an explicit absolute temporary path or `os.tmpdir()`; never use ambiguous POSIX `/tmp` paths.
 - Keep WAO independent from the talking-cli project.
-- The continuation entry is `.strategy/AGENTS.md`: it points to the single live handoff page under `.wao/runs/` (`npm run hygiene` W3 checks it); keep at most one live page, and on workstream close archive that page (hash-verified same-depth move + tombstone pointer) and close the entry — never grow or rewrite archived logs.
 - No GUI or automatic merge/release behavior unless explicitly requested.
 - Never commit `config/agents.json`, `runs/`, `.wao-worktrees/`, credentials, or secrets.
 
-## WAO Development Lead Only (workers skip)
+## Maintainer Only (workers skip)
 
-Start work by checking `wao feedback list` (how: `docs/usage/host.md` §反馈收件箱); each open entry either enters the ledger or is closed with a written reason. Workers do not do this.
-
-The ledger, decisions, incident reports, plans and release evidence are kept in a private repository, not here. On the maintainer's machine, `.dev/maintainer.md` in the main checkout (untracked) says where it is and how to use it; read it before recording any of these, before `wao worktree reclaim`, and before a release.
+If the main checkout has an untracked `.dev/maintainer.md`, read it before starting work: it says where the maintainer's records, tools and release checklist are.

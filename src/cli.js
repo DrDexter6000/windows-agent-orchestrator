@@ -38,7 +38,7 @@ import { consultCommand } from "./commands/consult.js";
 // TD-250（决定 0056）：serve status/sweep/recycle 命令族（kimi-web worker serve
 // 维护；数据逻辑委托 application/serveMaintenance.js + backends/kimiServeOps.js）。
 import { serveCommand } from "./commands/serve.js";
-// 本机反馈收件箱（宿主项目 Lead 报 WAO 缺陷 → WAO 开发 Lead 收口）：纯 CLI 适配，
+// 本机反馈收件箱（宿主项目 Lead 报 WAO 缺陷，本机处理）：纯 CLI 适配，
 // 数据逻辑委托 application/feedbackInbox.js（收件箱根从代码位置解析，不看 cwd）。
 import { feedbackCommand } from "./commands/feedback.js";
 // 决定 0115：wao manual 命令族（在任何目录按页/按节读使用手册）：纯 CLI 适配，

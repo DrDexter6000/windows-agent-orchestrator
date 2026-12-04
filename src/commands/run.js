@@ -593,8 +593,7 @@ export async function runCommand(args, config) {
   // 反劫持同款）；此处仅保留声明解析供下方前后台派发面使用。
   const readOnly = resolveReadOnlyFlag(options);
   // ADR 0035 S3（fail-open advisory）：派发启动时向 Lead 报一行仓库资源存量
-  // （注册 worktree 总数 + wao/run_* 分支总数，RAW 计数、无阈值；详情走
-  // `npm run hygiene`）。计数走 git 子进程，失败/超时 → 该行完全省略，不报错、
+  // （注册 worktree 总数 + wao/run_* 分支总数，RAW 计数、无阈值）。计数走 git 子进程，失败/超时 → 该行完全省略，不报错、
   // 不加失败码、不影响任何既有输出与退出码（machineGatePaths 的 advisory
   // discipline 先例）。stderr 输出（printObservationDeadlineNotice 先例：不污染
   // --format json 的 stdout 管道）。采样 cwd = 显式 --cwd（有则用之），否则 CLI

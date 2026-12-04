@@ -250,7 +250,6 @@
       "application/ownerWorkerDetail.test.js",
       "application/ownerWorkerActivity.test.js",
       "registry-roles/candidateInventory.test.js",
-      "isolation-infra/hygieneGitState.test.js",
       "isolation-infra/desensitization.test.js",
       "isolation-infra/controlBytes.test.js",
       "isolation-infra/workflowReachability.test.js",
