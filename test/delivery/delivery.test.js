@@ -38,13 +38,9 @@ const repoBase = baseRepoFixture("delivery", async (dir) => {
   await writeFile(join(dir, "src", "b.js"), "const b = 2;\n");
   await writeFile(join(dir, "README.md"), "# test\n");
   await writeFile(join(dir, ".gitignore"), "node_modules/\n*.env\nsecret/\n");
-  execSync("git add .", { cwd: dir, stdio: "ignore" });
-  execSync('git commit -m "init"', { cwd: dir, stdio: "ignore" });
-  return execSync("git rev-parse HEAD", {
-    cwd: dir,
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  fixtureGit(["add", "."], dir);
+  fixtureGit(["commit", "-m", "init"], dir);
+  return fixtureGit(["rev-parse", "HEAD"], dir);
 });
 
 /** Create a temp git repo with initial structure. Returns { repo, baseCommit }. */
@@ -56,10 +52,7 @@ async function makeRepo() {
 /** Create a linked worktree at wao/<runId>. */
 function makeWorktree(repo, runId = RUN_ID) {
   const wtPath = join(repo, ".wao-worktrees", runId);
-  execSync(`git worktree add "${wtPath}" -b wao/${runId}`, {
-    cwd: repo,
-    stdio: "ignore",
-  });
+  fixtureGit(["worktree", "add", wtPath, "-b", `wao/${runId}`], repo);
   return wtPath;
 }
 
@@ -263,7 +256,7 @@ test("2A-09: primary checkout fails as non-isolated", async () => {
     // The primary checkout is on main. To isolate the primary-checkout test
     // from the wrong-branch check, put the primary worktree on wao/<runId>
     // so the only failure is "this is the main checkout, not a linked one".
-    execSync(`git checkout -b ${BRANCH}`, { cwd: repo, stdio: "ignore" });
+    fixtureGit(["checkout", "-b", BRANCH], repo);
     await writeFile(join(repo, "src", "a.js"), "modified\n");
     assertDeliveryError(
       () => inspectDelivery(baseInput(repo, baseCommit)),
@@ -313,7 +306,7 @@ test("2A-13: detached HEAD fails closed", async () => {
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
-    execSync("git checkout --detach", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["checkout", "--detach"], wtPath);
     assertDeliveryError(
       () => inspectDelivery(baseInput(wtPath, baseCommit)),
       "detached_head",
@@ -326,10 +319,7 @@ test("2A-13: detached HEAD fails closed", async () => {
 test("2A-14: wrong branch fails closed", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = join(repo, ".wao-worktrees", "other");
-  execSync(`git worktree add "${wtPath}" -b wao/wrong_branch`, {
-    cwd: repo,
-    stdio: "ignore",
-  });
+  fixtureGit(["worktree", "add", wtPath, "-b", "wao/wrong_branch"], repo);
   try {
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
     assertDeliveryError(
@@ -347,8 +337,8 @@ test("2A-15: base commit mismatch fails closed", async () => {
   try {
     // Advance worktree HEAD past base
     await writeFile(join(wtPath, "src", "new.js"), "new\n");
-    execSync("git add .", { cwd: wtPath, stdio: "ignore" });
-    execSync('git commit -m "advance"', { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "."], wtPath);
+    fixtureGit(["commit", "-m", "advance"], wtPath);
     assertDeliveryError(
       () => inspectDelivery(baseInput(wtPath, baseCommit)),
       "base_commit_mismatch",
@@ -372,7 +362,7 @@ test("2A-16: worker-staged changes no longer fail packaging — reset to baselin
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     // Staged state must NOT show up in the worktree-authoritative diff.
     const inspected = inspectDelivery(baseInput(wtPath, baseCommit));
     assert.deepEqual(inspected.changedFiles, ["src/a.js"]);
@@ -382,14 +372,12 @@ test("2A-16: worker-staged changes no longer fail packaging — reset to baselin
     assert.equal("stagedResetTruncated" in ref, false, "no truncation flag under the cap");
     // The commit carries the worktree content (not the staged bytes — same
     // here), and the working-tree file was never touched by the reset.
-    const committed = execSync(`git show ${ref.deliveryCommit}:src/a.js`, {
+    const committed = execFileSync("git", ["show", `${ref.deliveryCommit}:src/a.js`], {
       cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
     });
     assert.equal(committed, "modified\n");
     assert.equal(readFileSync(join(wtPath, "src", "a.js"), "utf8"), "modified\n");
-    const stagedLeft = execSync("git diff --name-only --cached -z", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    });
+    const stagedLeft = fixtureGit(["diff", "--name-only", "--cached", "-z"], wtPath);
     assert.equal(stagedLeft.trim(), "", "index left clean after packaging");
   } finally {
     await cleanupRepo(repo);
@@ -403,11 +391,11 @@ test("2A-16b: staged worktree content differing from index — worktree version 
     // Index holds "staged-only\n"; the worktree holds "worktree\n". Packaging
     // is worktree-authoritative: the commit must contain "worktree\n".
     await writeFile(join(wtPath, "src", "a.js"), "staged-only\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     await writeFile(join(wtPath, "src", "a.js"), "worktree\n");
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
     assert.deepEqual(ref.stagedResetPaths, ["src/a.js"]);
-    const committed = execSync(`git show ${ref.deliveryCommit}:src/a.js`, {
+    const committed = execFileSync("git", ["show", `${ref.deliveryCommit}:src/a.js`], {
       cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
     });
     assert.equal(committed, "worktree\n", "commit matches the working tree, not the staged blob");
@@ -422,11 +410,11 @@ test("2A-16c: staged new file still present in the worktree — delivered as unt
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "new.js"), "brand new\n");
-    execSync("git add src/new.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/new.js"], wtPath);
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
     assert.ok(ref.changedFiles.includes("src/new.js"), "untracked-after-reset file is detected and delivered");
     assert.deepEqual(ref.stagedResetPaths, ["src/new.js"]);
-    const committed = execSync(`git show ${ref.deliveryCommit}:src/new.js`, {
+    const committed = execFileSync("git", ["show", `${ref.deliveryCommit}:src/new.js`], {
       cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
     });
     assert.equal(committed, "brand new\n");
@@ -444,7 +432,7 @@ test("2A-16d: staged-only blob (file staged then deleted from the worktree) is n
     // staged-only bytes are gone and the delivery carries no trace of them.
     // A separate real worktree change keeps the diff non-empty.
     await writeFile(join(wtPath, "src", "ghost.js"), "ghost\n");
-    execSync("git add src/ghost.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/ghost.js"], wtPath);
     rmSync(join(wtPath, "src", "ghost.js")); // Windows 原生命令环境安全（续修 7）
     await writeFile(join(wtPath, "src", "a.js"), "real change\n");
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
@@ -452,7 +440,7 @@ test("2A-16d: staged-only blob (file staged then deleted from the worktree) is n
     assert.deepEqual(ref.stagedResetPaths, ["src/ghost.js"], "the reset fact still names the path");
     let ghostAbsent = false;
     try {
-      execSync(`git show ${ref.deliveryCommit}:src/ghost.js`, {
+      execFileSync("git", ["show", `${ref.deliveryCommit}:src/ghost.js`], {
         cwd: repo, stdio: ["pipe", "pipe", "ignore"],
       });
     } catch {
@@ -469,7 +457,7 @@ test("2A-16e: staged change outside allowedPaths still fails disallowed_path aft
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "README.md"), "# hijacked\n");
-    execSync("git add README.md", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "README.md"], wtPath);
     await writeFile(join(wtPath, "src", "a.js"), "legit\n");
     assertDeliveryError(
       () => packageDelivery(baseInput(wtPath, baseCommit)),
@@ -483,13 +471,11 @@ test("2A-16e: staged change outside allowedPaths still fails disallowed_path aft
 test("2A-16f: reset failure fails closed with pre_staged_changes (held index lock)", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = makeWorktree(repo);
-  const indexPath = execSync("git rev-parse --git-path index", {
-    cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  const indexPath = fixtureGit(["rev-parse", "--git-path", "index"], wtPath);
   const lockPath = resolve(wtPath, indexPath) + ".lock";
   try {
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     await writeFile(lockPath, "", "utf8");
     assertDeliveryError(
       () => packageDelivery(baseInput(wtPath, baseCommit)),
@@ -497,9 +483,7 @@ test("2A-16f: reset failure fails closed with pre_staged_changes (held index loc
     );
     // Fail-closed leaves everything as it was: index still staged, worktree
     // file untouched.
-    const stagedLeft = execSync("git diff --name-only --cached", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    });
+    const stagedLeft = fixtureGit(["diff", "--name-only", "--cached"], wtPath);
     assert.match(stagedLeft, /src\/a\.js/, "staged entry survives a failed reset");
     assert.equal(readFileSync(join(wtPath, "src", "a.js"), "utf8"), "modified\n");
   } finally {
@@ -515,7 +499,7 @@ test("2A-16g: bounded reset fact — 65 staged paths reset, fact lists 64 with t
     for (let i = 0; i < 65; i += 1) {
       await writeFile(join(wtPath, "src", `f${String(i).padStart(2, "0")}.js`), `x${i}\n`);
     }
-    execSync("git add src", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src"], wtPath);
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
     assert.equal(ref.stagedResetPaths.length, 64);
     assert.equal(ref.stagedResetTruncated, true);
@@ -529,16 +513,15 @@ test("2A-16g: bounded reset fact — 65 staged paths reset, fact lists 64 with t
 
 /** 快照 worktree 的暂存路径集（确定性形式，与生产读同款 --no-renames）。 */
 function stagedPaths(wtPath) {
-  return execSync("git diff --no-renames --name-only --cached -z", {
-    cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).split("\0").filter(Boolean).sort();
+  return fixtureGit(["diff", "--no-renames", "--name-only", "--cached", "-z"], wtPath)
+    .split("\0").filter(Boolean).sort();
 }
 
 test("2A-16i: primary checkout refusal leaves the index untouched (proof runs before any reset)", async () => {
   const { repo, baseCommit } = await makeRepo();
   try {
     await writeFile(join(repo, "src", "a.js"), "staged in primary\n");
-    execSync("git add src/a.js", { cwd: repo, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], repo);
     const before = stagedPaths(repo);
     assertDeliveryError(
       () => packageDelivery(baseInput(repo, baseCommit)),
@@ -554,9 +537,9 @@ test("2A-16j: wrong branch refusal leaves the index untouched", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = join(repo, ".wao-worktrees", "other-branch-tree");
   try {
-    execSync(`git worktree add -b other-branch "${wtPath}"`, { cwd: repo, stdio: "ignore" });
+    fixtureGit(["worktree", "add", "-b", "other-branch", wtPath], repo);
     await writeFile(join(wtPath, "src", "a.js"), "staged on wrong branch\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     const before = stagedPaths(wtPath);
     assertDeliveryError(
       () => packageDelivery(baseInput(wtPath, baseCommit)),
@@ -573,7 +556,7 @@ test("2A-16k: subdirectory worktreePath refusal leaves the real worktree index u
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "a.js"), "staged\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     const before = stagedPaths(wtPath);
     assertDeliveryError(
       () => packageDelivery(baseInput(join(wtPath, "src"), baseCommit)),
@@ -591,9 +574,10 @@ test("2A-16l: HEAD drift (base_commit_mismatch) refusal leaves the index untouch
   try {
     // Move HEAD past the base on the delivery branch, then stage a separate file.
     await writeFile(join(wtPath, "drift.txt"), "drift\n");
-    execSync("git add drift.txt && git commit -m drift", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "drift.txt"], wtPath);
+    fixtureGit(["commit", "-m", "drift"], wtPath);
     await writeFile(join(wtPath, "src", "a.js"), "staged after drift\n");
-    execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js"], wtPath);
     const before = stagedPaths(wtPath);
     assertDeliveryError(
       () => packageDelivery(baseInput(wtPath, baseCommit)),
@@ -612,12 +596,14 @@ test("2A-16m: staged rename onto an ignored path refuses and names the destinati
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, ".gitignore"), "ignored.txt\n");
-    execSync("git add .gitignore && git commit -m ignore", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", ".gitignore"], wtPath);
+    fixtureGit(["commit", "-m", "ignore"], wtPath);
     await writeFile(join(wtPath, "src", "b.txt"), "tracked content\n");
-    execSync("git add src/b.txt && git commit -m add-b", { cwd: wtPath, stdio: "ignore" });
-    const newBase = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    fixtureGit(["add", "src/b.txt"], wtPath);
+    fixtureGit(["commit", "-m", "add-b"], wtPath);
+    const newBase = fixtureGit(["rev-parse", "HEAD"], wtPath);
     // sol 的原形态：git mv 到会被忽略的路径，两条路径都在 allowedPaths 内。
-    execSync("git mv src/b.txt src/ignored.txt", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["mv", "src/b.txt", "src/ignored.txt"], wtPath);
     const before = stagedPaths(wtPath);
     assert.throws(
       () => packageDelivery(baseInput(wtPath, newBase, { allowedPaths: ["src"] })),
@@ -640,10 +626,11 @@ test("2A-16n: git add -f of an ignored file refuses with the same closed code", 
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, ".gitignore"), "ignored.txt\n");
-    execSync("git add .gitignore && git commit -m ignore", { cwd: wtPath, stdio: "ignore" });
-    const newBase = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    fixtureGit(["add", ".gitignore"], wtPath);
+    fixtureGit(["commit", "-m", "ignore"], wtPath);
+    const newBase = fixtureGit(["rev-parse", "HEAD"], wtPath);
     await writeFile(join(wtPath, "src", "ignored.txt"), "forced in\n");
-    execSync("git add -f src/ignored.txt", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "-f", "src/ignored.txt"], wtPath);
     const before = stagedPaths(wtPath);
     assert.throws(
       () => packageDelivery(baseInput(wtPath, newBase, { allowedPaths: ["src"] })),
@@ -658,18 +645,18 @@ test("2A-16n: git add -f of an ignored file refuses with the same closed code", 
 // ===== 2A Tests: 复核后 Lead 收口——`git add -N` 条目与悬空符号链接 =====
 
 // `git diff --cached` hides intent-to-add entries; the whole index listing does not.
-const indexEntries = (wt) => execSync("git ls-files -s", { cwd: wt, encoding: "utf8" });
+const indexEntries = (wt) => fixtureGit(["ls-files", "-s"], wt);
 
 test("2A-16r: an intent-to-add entry alone is reset and the file ships with its worktree bytes", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "new.js"), "new file\n");
-    execSync("git add -N src/new.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "-N", "src/new.js"], wtPath);
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
     assert.deepEqual(ref.changedFiles, ["src/new.js"]);
     assert.deepEqual(ref.stagedResetPaths, ["src/new.js"], "the -N entry is a reset fact");
-    const shipped = execSync(`git show ${ref.deliveryCommit}:src/new.js`, { cwd: repo, encoding: "utf8" });
+    const shipped = execFileSync("git", ["show", `${ref.deliveryCommit}:src/new.js`], { cwd: repo, encoding: "utf8" });
     assert.equal(shipped, "new file\n");
   } finally {
     await cleanupRepo(repo);
@@ -681,7 +668,7 @@ test("2A-16s: an intent-to-add entry whose file was deleted is reset, not a comm
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "gone.js"), "short-lived\n");
-    execSync("git add -N src/gone.js", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "-N", "src/gone.js"], wtPath);
     rmSync(join(wtPath, "src", "gone.js"));
     await writeFile(join(wtPath, "src", "a.js"), "real change\n");
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
@@ -697,7 +684,7 @@ test("2A-16t: an intent-to-add entry on an ignored path refuses and leaves the i
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, "src", "late.txt"), "kept\n");
-    execSync("git add -N src/late.txt", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "-N", "src/late.txt"], wtPath);
     // The ignore rule arrives in the worktree only after the -N entry.
     await writeFile(join(wtPath, ".gitignore"), "late.txt\n");
     const before = indexEntries(wtPath);
@@ -716,8 +703,9 @@ test("2A-16u: a force-added dangling symlink on an ignored path refuses (lstat, 
   const wtPath = makeWorktree(repo);
   try {
     await writeFile(join(wtPath, ".gitignore"), "ignored/\n");
-    execSync("git add .gitignore && git commit -m ignore", { cwd: wtPath, stdio: "ignore" });
-    const newBase = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    fixtureGit(["add", ".gitignore"], wtPath);
+    fixtureGit(["commit", "-m", "ignore"], wtPath);
+    const newBase = fixtureGit(["rev-parse", "HEAD"], wtPath);
     mkdirSync(join(wtPath, "src", "ignored"), { recursive: true });
     try {
       symlinkSync("missing-target.txt", join(wtPath, "src", "ignored", "dangling.txt"));
@@ -725,7 +713,7 @@ test("2A-16u: a force-added dangling symlink on an ignored path refuses (lstat, 
       t.skip("symlink creation not permitted on this machine");
       return;
     }
-    execSync("git add -f src/ignored/dangling.txt", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "-f", "src/ignored/dangling.txt"], wtPath);
     await writeFile(join(wtPath, "src", "a.js"), "real change\n");
     const before = indexEntries(wtPath);
     assert.throws(
@@ -746,7 +734,7 @@ test("2A-16o: post-reset packaging failure carries the bounded reset fact on the
   try {
     await writeFile(join(wtPath, "src", "a.js"), "staged\n");
     await writeFile(join(wtPath, "README.md"), "out of scope\n");
-    execSync("git add src/a.js README.md", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["add", "src/a.js", "README.md"], wtPath);
     let caught = null;
     try {
       packageDelivery(baseInput(wtPath, baseCommit));
@@ -769,7 +757,7 @@ test("2A-16p: index-only deletion (git rm --cached) never enters the change read
   const wtPath = makeWorktree(repo);
   try {
     // .gitignore 在基线被跟踪；工作树一字节未动；只从索引删除它。
-    execSync("git rm --cached .gitignore", { cwd: wtPath, stdio: "ignore" });
+    fixtureGit(["rm", "--cached", ".gitignore"], wtPath);
     await writeFile(join(wtPath, "src", "a.js"), "real change\n");
     // 清点（候选清单同款读取）不含仅索引删除的路径。
     assert.deepEqual(listWorktreeChangedPaths(wtPath, baseCommit), ["src/a.js"]);
@@ -777,9 +765,7 @@ test("2A-16p: index-only deletion (git rm --cached) never enters the change read
     assert.deepEqual(inspected.changedFiles, ["src/a.js"], "rm --cached path absent despite being allowed");
     const ref = packageDelivery(baseInput(wtPath, baseCommit, { allowedPaths: ["src", ".gitignore"] }));
     assert.deepEqual(ref.changedFiles, ["src/a.js"]);
-    const names = execSync(`git show ${ref.deliveryCommit} --name-only --format=`, {
-      cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const names = fixtureGit(["show", ref.deliveryCommit, "--name-only", "--format="], repo);
     assert.equal(names, "src/a.js", "the commit carries only the real change");
   } finally {
     await cleanupRepo(repo);
@@ -961,28 +947,16 @@ test("2A-21: inspection is read-only — HEAD, branch, index, working tree uncha
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
 
     // Capture state before
-    const headBefore = execSync("git rev-parse HEAD", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
-    const branchBefore = execSync("git symbolic-ref --short HEAD", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
-    const stagedBefore = execSync("git diff --name-only --cached", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const headBefore = fixtureGit(["rev-parse", "HEAD"], wtPath);
+    const branchBefore = fixtureGit(["symbolic-ref", "--short", "HEAD"], wtPath);
+    const stagedBefore = fixtureGit(["diff", "--name-only", "--cached"], wtPath);
 
     inspectDelivery(baseInput(wtPath, baseCommit));
 
     // Capture state after
-    const headAfter = execSync("git rev-parse HEAD", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
-    const branchAfter = execSync("git symbolic-ref --short HEAD", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
-    const stagedAfter = execSync("git diff --name-only --cached", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const headAfter = fixtureGit(["rev-parse", "HEAD"], wtPath);
+    const branchAfter = fixtureGit(["symbolic-ref", "--short", "HEAD"], wtPath);
+    const stagedAfter = fixtureGit(["diff", "--name-only", "--cached"], wtPath);
 
     assert.equal(headAfter, headBefore, "HEAD must not change");
     assert.equal(branchAfter, branchBefore, "branch must not change");
@@ -993,9 +967,7 @@ test("2A-21: inspection is read-only — HEAD, branch, index, working tree uncha
     assert.equal(content, "modified\n");
 
     // Source checkout HEAD unchanged
-    const mainHead = execSync("git rev-parse HEAD", {
-      cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const mainHead = fixtureGit(["rev-parse", "HEAD"], repo);
     assert.equal(mainHead, baseCommit, "source checkout must not move");
   } finally {
     await cleanupRepo(repo);
@@ -1049,48 +1021,28 @@ test("2A-23: invalid runId with slash fails closed", () => {
 
 // Helper: get full HEAD hash of a worktree
 function getHead(cwd) {
-  return execSync("git rev-parse HEAD", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["rev-parse", "HEAD"], cwd);
 }
 
 // Helper: get repo-local user.name/user.email
 function getRepoIdentity(cwd) {
-  const name = execSync("git config user.name", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
-  const email = execSync("git config user.email", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  const name = fixtureGit(["config", "user.name"], cwd);
+  const email = fixtureGit(["config", "user.email"], cwd);
   return { name, email };
 }
 
 // Helper: list files in a commit (sorted)
 function commitFiles(cwd, commit) {
-  const out = execSync(`git diff-tree --no-commit-id --name-only -r -z ${commit}`, {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  });
+  const out = fixtureGit(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit], cwd);
   return out.split("\0").filter((s) => s.length > 0).sort();
 }
 
 // Helper: get commit author + committer as "Name <email>"
 function commitIdentity(cwd, commit) {
-  const authorName = execSync(
-    `git show -s --format=%an ${commit}`,
-    { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
-  ).trim();
-  const authorEmail = execSync(
-    `git show -s --format=%ae ${commit}`,
-    { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
-  ).trim();
-  const committerName = execSync(
-    `git show -s --format=%cn ${commit}`,
-    { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
-  ).trim();
-  const committerEmail = execSync(
-    `git show -s --format=%ce ${commit}`,
-    { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
-  ).trim();
+  const authorName = fixtureGit(["show", "-s", "--format=%an", commit], cwd);
+  const authorEmail = fixtureGit(["show", "-s", "--format=%ae", commit], cwd);
+  const committerName = fixtureGit(["show", "-s", "--format=%cn", commit], cwd);
+  const committerEmail = fixtureGit(["show", "-s", "--format=%ce", commit], cwd);
   return {
     author: `${authorName} <${authorEmail}>`,
     committer: `${committerName} <${committerEmail}>`,
@@ -1100,31 +1052,23 @@ function commitIdentity(cwd, commit) {
 // Helper: rev-count between two commits
 function revCount(cwd, from, to) {
   return Number(
-    execSync(`git rev-list --count ${from}..${to}`, {
-      cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim(),
+    fixtureGit(["rev-list", "--count", `${from}..${to}`], cwd),
   );
 }
 
 // Helper: get parent of a commit (use ~1, not ^ — caret is cmd.exe escape char)
 function parentHash(cwd, commit) {
-  return execSync(`git rev-parse ${commit}~1`, {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["rev-parse", `${commit}~1`], cwd);
 }
 
 // Helper: get commit message (subject only)
 function commitMessage(cwd, commit) {
-  return execSync(`git show -s --format=%s ${commit}`, {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["show", "-s", "--format=%s", commit], cwd);
 }
 
 // Helper: get current branch of HEAD
 function currentBranch(cwd) {
-  return execSync("git symbolic-ref --short HEAD", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["symbolic-ref", "--short", "HEAD"], cwd);
 }
 
 test("2B-01: packageDelivery creates one commit for allowed tracked + deleted + untracked files", async () => {
@@ -1196,18 +1140,14 @@ test("2B-05: source checkout HEAD/branch/status remain unchanged", async () => {
   try {
     const sourceHeadBefore = getHead(repo);
     const sourceBranchBefore = currentBranch(repo);
-    const sourceStatus = execSync("git status --porcelain", {
-      cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const sourceStatus = fixtureGit(["status", "--porcelain"], repo);
 
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
     packageDelivery(baseInput(wtPath, baseCommit));
 
     assert.equal(getHead(repo), sourceHeadBefore, "source HEAD must not move");
     assert.equal(currentBranch(repo), sourceBranchBefore, "source branch must not change");
-    const sourceStatusAfter = execSync("git status --porcelain", {
-      cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const sourceStatusAfter = fixtureGit(["status", "--porcelain"], repo);
     assert.equal(sourceStatusAfter, sourceStatus, "source status must not change");
   } finally {
     await cleanupRepo(repo);
@@ -1223,9 +1163,7 @@ test("2B-06: delivery worktree HEAD advances to delivery commit and is clean", a
 
     assert.equal(getHead(wtPath), ref.deliveryCommit, "worktree HEAD must be delivery commit");
     assert.equal(currentBranch(wtPath), BRANCH, "worktree branch must remain wao/<runId>");
-    const status = execSync("git status --porcelain", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const status = fixtureGit(["status", "--porcelain"], wtPath);
     assert.equal(status, "", "worktree must be clean after packaging");
   } finally {
     await cleanupRepo(repo);
@@ -1366,13 +1304,11 @@ test("2B-13: after successful packaging with rejecting hook, worktree is clean a
     // HEAD at delivery commit
     assert.equal(getHead(wtPath), ref.deliveryCommit);
     // Index clean
-    const staged = execSync("git diff --name-only --cached", {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const staged = fixtureGit(["diff", "--name-only", "--cached"], wtPath);
     assert.equal(staged, "", "index must be clean after packaging");
 
     // Committed content matches worker content (not modified by hook)
-    const committedA = execSync(`git show ${ref.deliveryCommit}:src/a.js`, {
+    const committedA = execFileSync("git", ["show", `${ref.deliveryCommit}:src/a.js`], {
       cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
     });
     assert.equal(committedA, "worker modified\n", "committed content must match worker content");
@@ -1406,16 +1342,14 @@ test("2B-15: packaging never pushes and creates no remote refs", async () => {
   try {
     // Add a remote (bare) to verify no push happens
     const bareDir = await mkdtemp(join(tmpdir(), "wao-bare-"));
-    execSync(`git init --bare "${bareDir}"`, { stdio: "ignore" });
-    execSync(`git remote add origin "${bareDir}"`, { cwd: repo, stdio: "ignore" });
+    fixtureGit(["init", "--bare", bareDir]);
+    fixtureGit(["remote", "add", "origin", bareDir], repo);
 
     await writeFile(join(wtPath, "src", "a.js"), "modified\n");
     packageDelivery(baseInput(wtPath, baseCommit));
 
     // Remote should have no refs
-    const remoteBranches = execSync("git branch -r", {
-      cwd: repo, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const remoteBranches = fixtureGit(["branch", "-r"], repo);
     assert.equal(remoteBranches, "", "no remote refs should exist");
 
     // Clean up bare repo
@@ -1427,24 +1361,18 @@ test("2B-15: packaging never pushes and creates no remote refs", async () => {
 
 // Helper: get porcelain status (tracked + untracked non-ignored), NUL-delimited
 function porcelainStatus(cwd) {
-  return execSync("git status --porcelain -z", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["status", "--porcelain", "-z"], cwd);
 }
 
 // Helper: get porcelain v1 with untracked-files=all, NUL-delimited
 function porcelainAll(cwd) {
-  return execSync("git status --porcelain=v1 -z --untracked-files=all", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd);
 }
 
 // Helper: check if a commit hash is reachable from a branch
 function isReachable(cwd, commit, fromRef) {
   try {
-    execSync(`git merge-base --is-ancestor ${commit} ${fromRef}`, {
-      cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    });
+    fixtureGit(["merge-base", "--is-ancestor", commit, fromRef], cwd);
     return true;
   } catch {
     return false;
@@ -1453,16 +1381,12 @@ function isReachable(cwd, commit, fromRef) {
 
 // Helper: list all commits reachable from a ref (one per line)
 function reachableCommits(cwd, fromRef) {
-  return execSync(`git rev-list ${fromRef}`, {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim().split(/\s+/).filter(Boolean);
+  return fixtureGit(["rev-list", fromRef], cwd).trim().split(/\s+/).filter(Boolean);
 }
 
 // Helper: get cached (staged) diff file list
 function cachedDiff(cwd) {
-  return execSync("git diff --name-only --cached", {
-    cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
+  return fixtureGit(["diff", "--name-only", "--cached"], cwd);
 }
 
 // ===== 2C Tests: Hook non-execution (plumbing path) =====
@@ -1662,7 +1586,7 @@ function treeHash(cwd, commit) {
 
 // Helper: get full commit message (subject + body, raw)
 function fullCommitMessage(cwd, commit) {
-  return execSync(`git show -s --format=%B ${commit}`, {
+  return execFileSync("git", ["show", "-s", "--format=%B", commit], {
     cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
   });
 }
@@ -1687,8 +1611,8 @@ test("2D-01: pre-commit hook that rewrites authorized file content must NOT exec
     const ref = packageDelivery(baseInput(wtPath, baseCommit));
 
     // Committed content must be worker's intended content, not hook's rewrite
-    const committedContent = execSync(
-      `git show ${ref.deliveryCommit}:src/a.js`,
+    const committedContent = execFileSync(
+      "git", ["show", `${ref.deliveryCommit}:src/a.js`],
       { cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
     );
     assert.equal(committedContent, "worker intended\n",
@@ -1792,10 +1716,8 @@ test("2D-05: expected staged tree === committed tree (write-tree parity)", async
     // The delivery commit's tree must be a valid tree object
     // (we can't easily recompute write-tree after HEAD moved, but we can
     // verify the tree contains exactly the expected files)
-    const treeFiles = execSync(
-      `git ls-tree -r --name-only -z ${ref.deliveryCommit}`,
-      { cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] },
-    ).split("\0").filter(Boolean).sort();
+    const treeFiles = fixtureGit(["ls-tree", "-r", "--name-only", "-z", ref.deliveryCommit], wtPath)
+      .split("\0").filter(Boolean).sort();
     // Must contain src/a.js and src/b.js (original) and src/new.js
     assert.ok(treeFiles.includes("src/a.js"));
     assert.ok(treeFiles.includes("src/b.js"));
@@ -1819,9 +1741,7 @@ test("2D-06: update-ref expected-old CAS protection — branch must not move if 
     const ref1 = packageDelivery(baseInput(wtPath, baseCommit));
 
     // Branch ref must be at deliveryCommit
-    const branchRef = execSync(`git rev-parse refs/heads/${BRANCH}`, {
-      cwd: wtPath, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    }).trim();
+    const branchRef = fixtureGit(["rev-parse", `refs/heads/${BRANCH}`], wtPath);
     assert.equal(branchRef, ref1.deliveryCommit, "branch ref must be at delivery commit");
 
     // Second package with original base must fail (HEAD has moved)
@@ -2140,29 +2060,27 @@ const MONO_BETA = [
   "});",
 ].join("\n") + "\n";
 
-/** Repo whose base contains two monolithic test files with rename detection forced on. */
-async function makeRenameRepo() {
-  const dir = await mkdtemp(join(tmpdir(), "wao-renam-"));
-  execSync("git init -b main", { cwd: dir, stdio: "ignore" });
-  execSync('git config user.email "test@test"', { cwd: dir, stdio: "ignore" });
-  execSync('git config user.name "test"', { cwd: dir, stdio: "ignore" });
+// 第二种母仓形状（改名检测强制开启 + 两个单体测试文件）。initGitRepo 与主形状
+// 同一身份链（init -b main、test@test/test）；复制件与原固定链产物同形。
+const renameRepoBase = baseRepoFixture("delivery-renames", async (dir) => {
   // Force rename detection repo-locally: without --no-renames, git diff
   // collapses a delete + highly-similar add into a single rename pair.
   // Repo-local config makes the regression deterministic independent of the
   // machine's global diff.renames setting (which --no-renames overrides).
-  execSync("git config diff.renames true", { cwd: dir, stdio: "ignore" });
+  fixtureGit(["config", "diff.renames", "true"], dir);
   await mkdir(join(dir, "src"), { recursive: true });
   await writeFile(join(dir, "src", "mono_alpha.test.js"), MONO_ALPHA);
   await writeFile(join(dir, "src", "mono_beta.test.js"), MONO_BETA);
   await writeFile(join(dir, ".gitignore"), "node_modules/\n*.env\nsecret/\n");
-  execSync("git add .", { cwd: dir, stdio: "ignore" });
-  execSync('git commit -m "init"', { cwd: dir, stdio: "ignore" });
-  const baseCommit = execSync("git rev-parse HEAD", {
-    cwd: dir,
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "ignore"],
-  }).trim();
-  return { repo: dir, baseCommit };
+  fixtureGit(["add", "."], dir);
+  fixtureGit(["commit", "-m", "init"], dir);
+  return fixtureGit(["rev-parse", "HEAD"], dir);
+});
+
+/** Copy of the rename-detection mother repo; its base hash equals the fixture value. */
+async function makeRenameRepo() {
+  const base = await renameRepoBase;
+  return { repo: copyGitRepo(base.dir, "wao-renam-"), baseCommit: base.value };
 }
 
 test("2E-01: rename-detection collapse must not mask raw delete+add path identity", async () => {
@@ -2392,7 +2310,7 @@ test("TD-138-B2: merged candidate rev-parse exit-0 malformed shapes fail closed 
           && /branch rolled back to base, working-tree contents preserved/.test(err.message),
         `malformed merged rev-parse output (${label}) must fail closed via the read-failure path`,
       );
-      const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+      const headNow = fixtureGit(["rev-parse", "HEAD"], wtPath);
       assert.equal(headNow, baseCommit, `(${label}) rollback must restore HEAD to base`);
     }
   } finally {
@@ -2423,7 +2341,7 @@ test("TD-138-B3: merged candidate rev-parse non-zero exit follows the same read-
         && /branch rolled back to base, working-tree contents preserved/.test(err.message),
       "git failure on the merged read must keep the original fail-closed path",
     );
-    const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    const headNow = fixtureGit(["rev-parse", "HEAD"], wtPath);
     assert.equal(headNow, baseCommit, "rollback must restore HEAD to base");
   } finally {
     childProcess.execFileSync = realExecFileSync;
@@ -2464,7 +2382,7 @@ test("TD-138-B4: merged metadata read — malformed output fails closed, and wro
           && /branch rolled back to base, working-tree contents preserved/.test(err.message),
         `merged metadata payload (${label}) must fail closed via the original path`,
       );
-      const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+      const headNow = fixtureGit(["rev-parse", "HEAD"], wtPath);
       assert.equal(headNow, baseCommit, `(${label}) rollback must restore HEAD to base`);
     }
   } finally {
@@ -2493,11 +2411,11 @@ test("TD-138-B5: HEAD switched mid-verification does not sway the gate (checks r
   // 姊妹提交：父同 base、说明同 wao-delivery: run_test0001、身份同 WAO 打包身份、
   // 改动路径同 src/a.js、内容不同（树哈希必然不同）。
   await writeFile(join(wtPath, "src", "a.js"), "const a = 'sibling content';\n");
-  execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
-  const siblingTree = execSync("git write-tree", { cwd: wtPath, encoding: "utf8" }).trim();
+  fixtureGit(["add", "src/a.js"], wtPath);
+  const siblingTree = fixtureGit(["write-tree"], wtPath);
   const sibling = execFileSync("git", ["commit-tree", siblingTree, "-p", baseCommit,
     "-m", "wao-delivery: run_test0001"], { cwd: wtPath, encoding: "utf8", env: deliveryIdentityEnv() }).trim();
-  execSync("git reset -q --hard", { cwd: wtPath, stdio: "ignore" }); // 工作树/索引还原到 base
+  fixtureGit(["reset", "-q", "--hard"], wtPath); // 工作树/索引还原到 base
   assert.notEqual(siblingTree, "", "夹具前提：姊妹树可写出");
 
   // 正例腿：门运行中途 HEAD 完整切到姊妹（HEAD+索引+工作树）→ 检查 2–7 读不可变
@@ -2523,7 +2441,7 @@ test("TD-138-B5: HEAD switched mid-verification does not sway the gate (checks r
     syncBuiltinESMExports();
   }
   assert.equal(switched, 1, "夹具前提：切换恰好发生一次（注入缝真的生效）");
-  const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+  const headNow = fixtureGit(["rev-parse", "HEAD"], wtPath);
   assert.equal(headNow, sibling, "夹具前提：工作树停在被切到的姊妹分支上（门不碰它）");
   await cleanupRepo(repo);
 
@@ -2542,8 +2460,8 @@ test("TD-138-B5: HEAD switched mid-verification does not sway the gate (checks r
         if (isGateCandidateRevParse(args)) {
           candidateRevParseSeen += 1;
           // 门按候选读的第一问（父提交/tree）之前，把候选的 loose object 删掉。
-          const objectsDir = resolve(wtPath2, execSync("git rev-parse --git-path objects",
-            { cwd: wtPath2, encoding: "utf8" }).trim());
+          const objectsDir = resolve(wtPath2, realExecFileSync("git",
+            ["rev-parse", "--git-path", "objects"], { cwd: wtPath2, encoding: "utf8" }).trim());
           const sha = candidateSeen;
           rmSync(join(objectsDir, sha.slice(0, 2), sha.slice(2)), { force: true });
         }
@@ -2557,7 +2475,7 @@ test("TD-138-B5: HEAD switched mid-verification does not sway the gate (checks r
         && /branch rolled back to base, working-tree contents preserved/.test(err.message),
       "候选对象被破坏 → 按候选读失败，仍 fail closed 回滚",
     );
-    const headAfter = execSync("git rev-parse HEAD", { cwd: wtPath2, encoding: "utf8" }).trim();
+    const headAfter = fixtureGit(["rev-parse", "HEAD"], wtPath2);
     assert.equal(headAfter, base2, "回滚把 HEAD 拉回 base");
   } finally {
     childProcess.execFileSync = realExecFileSync;
@@ -2575,7 +2493,7 @@ test("TD-138-B6: root-commit HEAD at the gate reports the original HEAD-mismatch
   const childProcess = require("node:child_process");
   const realExecFileSync = childProcess.execFileSync;
   // 孤儿根提交（无父）：不触碰 HEAD，用空树 + commit-tree 直接造。
-  const emptyTree = execSync("git mktree", { cwd: wtPath, encoding: "utf8", input: "" }).trim();
+  const emptyTree = execFileSync("git", ["mktree"], { cwd: wtPath, encoding: "utf8", input: "" }).trim();
   const orphanRoot = execFileSync("git", ["commit-tree", emptyTree, "-m", "orphan root"],
     { cwd: wtPath, encoding: "utf8", env: deliveryIdentityEnv() }).trim();
   assert.notEqual(orphanRoot, baseCommit, "夹具前提：根提交异于 base");
@@ -2609,12 +2527,89 @@ test("TD-138-B6: root-commit HEAD at the gate reports the original HEAD-mismatch
   } finally {
     childProcess.execFileSync = realExecFileSync;
     syncBuiltinESMExports();
-    const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    const headNow = fixtureGit(["rev-parse", "HEAD"], wtPath);
     assert.equal(headNow, baseCommit, "回滚把 HEAD 拉回 base");
     await cleanupRepo(repo);
   }
   assert.equal(hijacked, 1, "夹具前提：第 1 步的读取被注入恰好一次");
   assert.ok(candidateObserved, "夹具前提：候选提交从 CAS 观察到位");
+});
+
+// ===== 第 226 批（TD-138 测试侧）：门尾段切无关分支的真实回归 =====
+//
+// 第 225 批复核决定不设末尾 HEAD 复核：门最后一步 status 之后工作树被切到别的
+// 分支时，复核会误报 commit_integrity，调用方的回滚（reset --mixed 作用于当前
+// 分支）还会把那条无关分支退回打包基线、毁掉它的提交。本组钉真实场景：门最后
+// 一次 status 真跑完、返回之前，把工作树完整切到一条指向独立提交的无关分支——
+// 打包必须照常返回本次写入的候选提交，交付分支与无关分支的 ref 都保持原指向。
+
+test("TD-138-B7: branch switched after the gate's last status — packaging returns the candidate and neither the delivery branch nor the unrelated branch is rolled back", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  // 无关分支：经 plumbing 造一条独立提交（父同 base、树同 base、说明不同），
+  // 挂在不占用任何工作树的分支上——若被回滚波及，它的 ref 会退回 base。
+  const unrelatedTip = fixtureGit(
+    ["commit-tree", fixtureGit(["write-tree"], wtPath), "-p", baseCommit, "-m", "unrelated branch tip"],
+    wtPath,
+  );
+  fixtureGit(["update-ref", "refs/heads/unrelated", unrelatedTip], repo);
+  assert.notEqual(unrelatedTip, baseCommit, "夹具前提：无关分支指向独立提交");
+  const unrelatedBefore = fixtureGit(["rev-parse", "refs/heads/unrelated"], repo);
+
+  // 注入缝（与 TD-138-B5 同款委托 spy）：门第 6+7 步的合并 show 一出现即武装；
+  // 打包内此后的第一次门内 status（argv 即第 8 步形状）真跑完后，把工作树完整
+  // 切到无关分支。此前的同 argv status（重检工作树）都在武装之前，不会被误认。
+  const isGateFinalStatus = (args) => args.length === 5
+    && args[0] === "--no-optional-locks"
+    && args[1] === "status"
+    && args[2] === "--porcelain=v1"
+    && args[3] === "-z"
+    && args[4] === "--untracked-files=all";
+  let armed = false;
+  let switched = 0;
+  let candidate = null;
+  let ref = null;
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args)) {
+        if (args.includes("--format=%an%x00%ae%x00%cn%x00%ce%x00%B")) armed = true;
+        if (armed && switched === 0 && isGateFinalStatus(args)) {
+          switched += 1;
+          const out = realExecFileSync(cmd, args, opts); // 第 8 步照常真跑
+          realExecFileSync("git", ["checkout", "unrelated"], {
+            cwd: opts.cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
+          });
+          return out;
+        }
+        if (args[0] === "update-ref") candidate = args[2]; // CAS 的第三参即候选
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    ref = packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] }));
+    assert.ok(ref.deliveryCommit, "门尾段切走工作树不得影响打包成功");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(switched, 1, "夹具前提：切换恰好发生一次（注入缝真的生效）");
+  assert.ok(candidate, "夹具前提：候选提交从 CAS 观察到位");
+  assert.equal(ref.deliveryCommit, candidate, "打包返回本次写入的候选提交哈希");
+  assert.equal(
+    fixtureGit(["rev-parse", `refs/heads/${BRANCH}`], repo),
+    candidate,
+    "交付分支 ref 保持指向候选提交",
+  );
+  assert.equal(
+    fixtureGit(["rev-parse", "refs/heads/unrelated"], repo),
+    unrelatedBefore,
+    "无关分支 ref 保持原指向（没有被回滚退回 base）",
+  );
+  await cleanupRepo(repo);
 });
 
 // ===== TD-138 A：交付证明点的合并拓扑读取 =====
@@ -2962,17 +2957,17 @@ test("TD-138-A6: calling from inside the main repo's .git directory fails closed
 test("TD-233 council P2-3: kernel rejects an empty-changes delivery commit (parity with recover)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wao-p23-"));
   try {
-    execSync("git init -b main", { cwd: dir, stdio: "ignore" });
-    execSync('git config user.email "wao-delivery@local"', { cwd: dir, stdio: "ignore" });
-    execSync('git config user.name "WAO Delivery"', { cwd: dir, stdio: "ignore" });
+    fixtureGit(["init", "-b", "main"], dir);
+    fixtureGit(["config", "user.email", "wao-delivery@local"], dir);
+    fixtureGit(["config", "user.name", "WAO Delivery"], dir);
     await mkdir(join(dir, "src"), { recursive: true });
     await writeFile(join(dir, "src", "a.js"), "const a = 1;\n");
-    execSync("git add .", { cwd: dir, stdio: "ignore" });
-    execSync('git commit -m "init"', { cwd: dir, stdio: "ignore" });
-    const baseCommit = execSync("git rev-parse HEAD", { cwd: dir, encoding: "utf8" }).trim();
+    fixtureGit(["add", "."], dir);
+    fixtureGit(["commit", "-m", "init"], dir);
+    const baseCommit = fixtureGit(["rev-parse", "HEAD"], dir);
     // 空提交：单父==base、树==base、WAO 消息与身份。
-    execSync(`git commit --allow-empty -m "wao-delivery: ${RUN_ID}"`, { cwd: dir, stdio: "ignore" });
-    const deliveryCommit = execSync("git rev-parse HEAD", { cwd: dir, encoding: "utf8" }).trim();
+    fixtureGit(["commit", "--allow-empty", "-m", `wao-delivery: ${RUN_ID}`], dir);
+    const deliveryCommit = fixtureGit(["rev-parse", "HEAD"], dir);
     const { assertDeliveryCommitInRepository } = await import("../../src/delivery.js");
     await assert.rejects(
       async () => assertDeliveryCommitInRepository({
@@ -3004,7 +2999,7 @@ test("私有索引副本：工作树 diff 不写真实索引；mtime-only 不报
   try {
     const indexPath = resolve(
       wtPath,
-      execSync("git rev-parse --git-path index", { cwd: wtPath, encoding: "utf8" }).trim(),
+      fixtureGit(["rev-parse", "--git-path", "index"], wtPath),
     );
     const indexBefore = readFileSync(indexPath);
 

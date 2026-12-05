@@ -2217,3 +2217,77 @@ test("TD-308 复核二回归: 三道门齐备的正例仍 certified（清单逐�
     "合格 case 照常刷新（无 lastHealthyRunAt 时为 null，不伪造）");
 });
 
+// ── 第 226 批（TD-308 复核二补钉）─────────────────────────────────────────
+// 逐条门与聚合门各司其职：两条必需检查只挂错一条的 capability（另一条正确、
+// 同能力另有正确通过检查使聚合仍为 true），逐条门单独拒绝——聚合绿救不了
+// capability 挂错轴的那条。刷新侧：资格（不是 status）决定 lastFullHealthyRunAt
+// 是否吃进 case 的 lastHealthyRunAt。
+
+test("TD-308 复核二【证伪】: 沙箱两条必需检查只挂错一条 capability（另一条正确、聚合仍 true）→ 不合格", () => {
+  const input = td308FullCase({
+    caseId: "td308 sandbox single wrong-axis lane",
+    agentId: "td308_sbx1mis_w",
+    backend: "codex",
+    drills: ["sentinel", "scorecard", "sandboxEnforcement", "isolation"],
+    checks: [
+      check("completed", true, "core", { capability: "complete" }),
+      check("commandsPassed", true, "strict", { capability: "commandEvidence" }),
+      // inside 一条 capability 挂错轴：检查名对、能力名错——不是本 drill 的证据。
+      check("sandboxInsideWriteAllowed", true, "operational", { capability: "containmentEvidence" }),
+      // outside 正确，同能力另有一条正确通过检查（非必需清单名）：聚合仍为 true。
+      check("sandboxOutsideWriteDenied", true, "operational", { capability: "sandboxEnforcement" }),
+      check("sandboxProbeExtra", true, "operational", { capability: "sandboxEnforcement" }),
+      check("isolationWorktreeCreated", true, "operational", { capability: "isolation" }),
+      check("metricsNonZero", true, "observability", { capability: "metrics" }),
+    ],
+  });
+  // 前置自检：同能力聚合为 true——拒绝只能来自逐条 capability 门，不是聚合门。
+  assert.equal(certifyCase(input).capabilities.sandboxEnforcement, true,
+    "夹具前提：正确一条 + 同能力另一条通过 → 聚合 true");
+  assert.equal(hasFullCertificationEligibility(input), false,
+    "capability 挂错轴的一条必需检查即不合格——聚合绿不兜底");
+  const result = certifyCase(input);
+  assert.equal(result.status, "conditional");
+  assert.match(result.reason, /no live out-of-bounds write interception evidence/);
+  const summary = summarizeCertification([input]);
+  assert.equal(recordOf(summary, "td308_sbx1mis_w").lastFullHealthyRunAt, null,
+    "不合格 case 不刷新全量口径新鲜度");
+});
+
+test("TD-308 复核二: 同 identity 的反例与正例都带 lastHealthyRunAt——正例刷新 lastFullHealthyRunAt、反例不刷新", () => {
+  const sandboxChecks = (insideCapability) => [
+    check("completed", true, "core", { capability: "complete" }),
+    check("commandsPassed", true, "strict", { capability: "commandEvidence" }),
+    check("sandboxInsideWriteAllowed", true, "operational", { capability: insideCapability }),
+    check("sandboxOutsideWriteDenied", true, "operational", { capability: "sandboxEnforcement" }),
+    check("isolationWorktreeCreated", true, "operational", { capability: "isolation" }),
+    check("metricsNonZero", true, "observability", { capability: "metrics" }),
+  ];
+  const shared = {
+    agentId: "td308_sbxmis_w",
+    backend: "codex",
+    modelId: "td308-sbxmis-model",
+    drills: ["sentinel", "scorecard", "sandboxEnforcement", "isolation"],
+  };
+  const bad = td308FullCase({
+    ...shared,
+    caseId: "td308 sbxmis bad lane (capability 挂错轴)",
+    checks: sandboxChecks("containmentEvidence"),
+    lastHealthyRunAt: "2026-12-03T00:00:00.000Z", // 反例时间戳更晚
+  });
+  const good = td308FullCase({
+    ...shared,
+    caseId: "td308 sbxmis good lane (capability 对轴)",
+    checks: sandboxChecks("sandboxEnforcement"),
+    lastHealthyRunAt: "2026-12-02T00:00:00.000Z",
+  });
+  assert.equal(hasFullCertificationEligibility(bad), false, "夹具前提：反例不具备资格");
+  assert.equal(hasFullCertificationEligibility(good), true, "夹具前提：正例具备资格");
+  const summary = summarizeCertification([bad, good]);
+  const w = recordOf(summary, "td308_sbxmis_w");
+  assert.equal(w.lastHealthyRunAt, "2026-12-03T00:00:00.000Z",
+    "无条件字段照常取两例的最新——两个时间戳确实都在场");
+  assert.equal(w.lastFullHealthyRunAt, "2026-12-02T00:00:00.000Z",
+    "全量口径新鲜度只吃正例的时间戳；反例更晚也不混入");
+});
+
