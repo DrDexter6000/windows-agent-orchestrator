@@ -5,7 +5,9 @@
 //   - 每个情形闭集成员、两面（mcp/cli）各自渲染；
 //   - MCP 面不落 id——唯一的例外是第 136 批补的 CLI 命令半句（派发/续修的
 //     runId、consult 的 consultId），先 MCP 写法后 CLI 写法；CLI 面带 runId；
-//   - ≤480（引用 LEAD_ADVISORY_WIRE_MAX_LEN），超限抛错（用超长 runId 触发）；
+//   - ≤480（引用 LEAD_ADVISORY_WIRE_MAX_LEN）；b223（TD-366）起超长且由插入
+//     的 id 造成时降级（占位 id 重渲染 + 句首固定说明，NEXT-24..27：正常 id
+//     逐字节不变、600 字符 id 不抛错、贴阈值的边界），降不掉照旧抛错；
 //   - 不出现宿主名；不建议 accept/reject。
 
 import { test } from "node:test";
@@ -25,6 +27,10 @@ import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../src/application/runQuietAdviso
 import { CONTINUE_INHERITED_DELIVERY_NOTE } from "../../src/application/runContinue.js";
 
 const RUN_ID = "run_20261029210000000nextstp";
+
+// b223（TD-366）：超长 id 降级的句首固定说明（与实现里的常量逐字一致——改措辞
+// 这里要同步，钉死是为了措辞变更显式过测试）。
+const LONG_ID_NOTICE = "Long ids appear as <runId>/<consultId>: use this result's ids. ";
 
 test("NEXT-00: 上限常量与 leadAdvisory 同值（480），情形闭集冻结", () => {
   assert.equal(NEXT_STEP_MAX_LEN, LEAD_ADVISORY_WIRE_MAX_LEN);
@@ -150,11 +156,9 @@ test("NEXT-05: 480 上限——正常输入全部在限内；超限抛错（超�
       assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${situation}/${surface}: ${text.length} > ${NEXT_STEP_MAX_LEN}`);
     }
   }
-  // 守卫：CLI 模板内嵌 runId——超长 runId 使模板超限 → 抛错（不静默截断）。
-  assert.throws(
-    () => buildNextStep({ surface: "cli", situation: "wait_vital_recent", runId: "r".repeat(400), vitalSignAgeMs: 60_000 }),
-    /exceeds 480/,
-  );
+  // 守卫（b223 改降级）：CLI 模板内嵌 runId——超长 runId 使模板超限时不再抛错，
+  // 改为占位 id 降级（NEXT-25 详钉）；id 之外的超长（如过长 suffix）照旧抛错
+  //（NEXT-18 钉住）。
   // 第 136 批续修：MCP 面的 dispatch_accepted 内嵌 runId（CLI 半句）——半句放得下
   // 才加，超长 runId 不抛错（已经受理的派发不能变成报错）；MCP 写法本身恒在限内。
   // 不静默截断：返回的是完整的 MCP 写法，id 不被改写。
@@ -339,17 +343,13 @@ test("NEXT-10: delivery_continuable——两面 × 未决定/已拒收四句；a
   const fits76 = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id76, acceptanceStatus: null });
   assert.ok(fits76.length <= NEXT_STEP_MAX_LEN, `${fits76.length} > ${NEXT_STEP_MAX_LEN}`);
   assert.ok(fits76.includes(`wao runs delivery review ${id76} --all.`));
-  // 第 137a 批：runId 触顶长度不短于改前——77 字符仍放得下，78 字符照旧抛错。
+  // 第 137a 批：runId 触顶长度不短于改前——77 字符仍放得下；b223 起 78 字符
+  // 不再抛错、改走占位 id 降级（边界详钉见 NEXT-26）。
   const id77 = "run_" + "y".repeat(73);
   assert.ok(buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id77, acceptanceStatus: null }).length <= NEXT_STEP_MAX_LEN);
-  assert.throws(
-    () => buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: "run_" + "y".repeat(74), acceptanceStatus: null }),
-    /exceeds 480/,
-  );
-  assert.throws(
-    () => buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: "run_" + "y".repeat(75), acceptanceStatus: null }),
-    /exceeds 480/,
-  );
+  const id78 = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: "run_" + "y".repeat(74), acceptanceStatus: null });
+  assert.ok(id78.length <= NEXT_STEP_MAX_LEN, `78 字符 runId 降级后仍超限：${id78.length}`);
+  assert.ok(id78.startsWith(LONG_ID_NOTICE) && id78.includes("<runId>"));
 
   // CLI 已拒收（第 137a 批：续修同样写 CLI 命令）。
   const cliRejected = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: RUN_ID, acceptanceStatus: "rejected" });
@@ -409,14 +409,16 @@ test("NEXT-10b (b197): delivery_continuable + completedEmpty——两面说空�
   // MCP 面不落 id；CLI 面只在这一条真实 runId 的命令里出现。
   assert.ok(!mcp.includes(RUN_ID), "MCP 面不含 runId");
   assert.equal(cli.split(RUN_ID).length - 1, 1, "runId 只出现在审查命令里");
-  // 模板比可续提示短：更长的 id 也放得下；超长仍按上限守卫抛错（不截断）。
+  // 模板比可续提示短：更长的 id 也放得下；b223 起超长 id 降级（不截断、不抛错）。
   const id120 = "run_" + "y".repeat(116);
   assert.ok(buildNextStep({
     surface: "cli", situation: "delivery_continuable", runId: id120, acceptanceStatus: null, completedEmpty: true,
   }).length <= NEXT_STEP_MAX_LEN);
-  assert.throws(() => buildNextStep({
+  const degradedEmpty = buildNextStep({
     surface: "cli", situation: "delivery_continuable", runId: "r".repeat(400), acceptanceStatus: null, completedEmpty: true,
-  }), /exceeds 480/);
+  });
+  assert.ok(degradedEmpty.length <= NEXT_STEP_MAX_LEN);
+  assert.ok(degradedEmpty.startsWith(LONG_ID_NOTICE) && degradedEmpty.includes("<runId>"));
   // 只有显式 true 才改口；false / 其它值走既有可续文案（逐字不变，见 NEXT-10）。
   for (const flag of [false, undefined, "true"]) {
     const unchanged = buildNextStep({
@@ -525,11 +527,11 @@ test("NEXT-13: runner_unproven——只有 CLI 面；先 status 再干跑 settle
     () => buildNextStep({ surface: "cli", situation: "runner_unproven" }),
     /runId/,
   );
-  // 超长 runId 触发上限守卫（模板内嵌两次 runId）。
-  assert.throws(
-    () => buildNextStep({ surface: "cli", situation: "runner_unproven", runId: "r".repeat(240) }),
-    /exceeds 480/,
-  );
+  // 超长 runId 不再触发上限守卫——b223 起降级（占位 id，模板内嵌两次 runId 与
+  // 既有 <runId> 占位同形；详钉见 NEXT-25/26）。
+  const degradedUnproven = buildNextStep({ surface: "cli", situation: "runner_unproven", runId: "r".repeat(240) });
+  assert.ok(degradedUnproven.length <= NEXT_STEP_MAX_LEN);
+  assert.ok(degradedUnproven.startsWith(LONG_ID_NOTICE) && degradedUnproven.includes("<runId>"));
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -565,11 +567,13 @@ test("NEXT-14: delivery_superseded——两面同一句、点名被采纳的后�
   );
   // CLI 面仍需 runId 渲染（既有合同不变）。
   assert.throws(() => buildNextStep({ surface: "cli", situation: "delivery_superseded", supersededByRunId: DESCENDANT }), /runId/);
-  // 超长后代 runId 触发上限守卫（不静默截断）。
-  assert.throws(
-    () => buildNextStep({ surface: "mcp", situation: "delivery_superseded", supersededByRunId: "r".repeat(500) }),
-    /exceeds 480/,
-  );
+  // 超长后代 runId 不再抛错——b223 起单独降级：省略后代 id、改说太长已省略，
+  // 不给可照抄的命令、不出现占位 <runId>（详钉见 NEXT-25）。
+  const degradedSuperseded = buildNextStep({
+    surface: "mcp", situation: "delivery_superseded", supersededByRunId: "r".repeat(500),
+  });
+  assert.ok(degradedSuperseded.length <= NEXT_STEP_MAX_LEN);
+  assert.ok(!degradedSuperseded.includes("r".repeat(500)));
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -721,8 +725,10 @@ test("NEXT-20: verifier_gone 的 failed 支——带 --cwd 占位；runId 触顶
     assert.ok(text.endsWith(`wao runs delivery ${id} --reject --reason-file <FILE>.`), `${n} 字符：真实 runId 出现在拒收命令里`);
     assert.equal(text.split(id).length - 1, 1, `${n} 字符：真实 runId 只出现一次，重新打包命令用 <runId> 占位`);
   }
-  // 触顶恰为 183（改前 182——不少于此）：184 字符照旧抛错（不改上限、不截断 id）。
-  assert.throws(() => failedFor(ofLength("run_", 184, "y")), /exceeds 480/);
+  // 触顶恰为 183（改前 182——不少于此）：184 字符 b223 起降级，不抛错、不截断。
+  const degraded184 = failedFor(ofLength("run_", 184, "y"));
+  assert.ok(degraded184.length <= NEXT_STEP_MAX_LEN);
+  assert.ok(degraded184.startsWith(LONG_ID_NOTICE) && degraded184.includes("<runId>"));
   // 照抄可用：重新打包命令点名"同一组 allowed paths"，且说明不会产生第二个提交。
   const text = failedFor(RUN_ID);
   assert.match(text, /Call wao runs delivery repackage <runId> --allowed-path <path>\.\.\. --cwd <workspace root> \(the same allowed paths\) to re-run the verification without creating a second commit\./);
@@ -852,4 +858,246 @@ test("NEXT-23: quoteRunDirFlag 生成的值交给真实 pwsh 解析后回显等�
   for (const value of values) {
     assert.equal(parseWithPwsh(value), value, `pwsh 回显 ${JSON.stringify(value)} 后等于原值`);
   }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// b223（TD-366）：nextStep 超长不再抛错。模板本身是静态的，但 CLI 面模板插了
+// 调用方自定义的 id（--run-id、consultId 入参）——合法的长 id 曾让渲染抛错，
+// `runs wait <id> --until-settled` 收口时随之退出 1、丢收口结果。改动前先把全部
+// 情形 × 可用面的输出存成下面的 GOLDEN（期望值逐字节取自改动前）：
+//   - 正常长度 id：所有情形 × 可用面输出逐字节不变（NEXT-24）；
+//   - 每个 id 出口用 600 字符 id 强制走降级：不抛错、≤480、句首带固定说明、
+//     含占位、不含原 id（NEXT-25）；delivery_superseded 单独换省略句；
+//   - 贴阈值的边界：降级前最后一个不超长的长度输出不变，再长 1 字符走降级
+//     （NEXT-26）；consult CLI 的 consultId 边界单钉（NEXT-27）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+const CONSULT_ID_G = "consult_20261029210000000abc123";
+const EIGHT_SEAT_IDS = Array.from({ length: 8 }, (_, i) => `run_2026102921000000${i}nextstp`);
+const SUPERSEDED_LONG_ID_TEXT =
+  "Settled. A descendant of this run was already accepted (its runId was too long to show here); no Lead decision is needed here.";
+
+// 改动前逐字节捕获（脚本在改动前的树上导出）。任何措辞或结构变化都会在这里响。
+const GOLDEN = Object.freeze({
+  "wait_vital_recent": "Signs of life were last observed 2 min ago. Before ending the turn, attach: wao runs wait run_20261029210000000nextstp --until-settled (in the background if your host notifies you when background commands finish, otherwise in the foreground).",
+  "wait_vital_ageing": "Signs of life were last observed 11 min ago. The worker may be inside a long-running command. Run: wao runs wait run_20261029210000000nextstp --until-settled; use wao status run_20261029210000000nextstp if you need detail.",
+  "wait_vital_quiet": "No new signs of life in the transcript for 31 min. Check wao status run_20261029210000000nextstp and wao runs diagnose run_20261029210000000nextstp first; the run has not been stopped. The exits are wao runs settle and wao stop — only on an explicit Lead decision.",
+  "wait_vital_unobservable": "Vital-sign age is not observable on this snapshot. Re-read with wao status run_20261029210000000nextstp before deciding anything.",
+  "wait_terminal": "Terminal state reached. Wait to settlement with wao runs wait run_20261029210000000nextstp --until-settled, or inspect the delivery with wao runs delivery run_20261029210000000nextstp.",
+  "delivery_unsettled_mcp": "Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Call run_delivery again with waitMs to keep waiting. Verification passed is not acceptance.",
+  "delivery_unsettled_cli": "Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Wait with wao runs wait run_20261029210000000nextstp --until-settled. Verification passed is not acceptance.",
+  "dispatch_accepted_mcp": "Background run accepted. Before ending the turn, keep a wait attached: call run_await_result repeatedly with its default waitMs on this run until it settles. If your host has a background shell, you can instead run wao runs wait run_20261029210000000nextstp --until-settled there; one command waits until settlement.",
+  "dispatch_accepted_cli": "Background run accepted. Before ending the turn, keep a wait attached: wao runs wait run_20261029210000000nextstp --until-settled.",
+  "dispatch_accepted_cli_rundir": "Background run accepted. Before ending the turn, keep a wait attached: wao runs wait run_20261029210000000nextstp --run-dir runs2 --until-settled.",
+  "dispatch_accepted_cli_suffix": "Background run accepted. Before ending the turn, keep a wait attached: wao runs wait run_20261029210000000nextstp --until-settled. Delivery contract inherited from the parent run.",
+  "settled_delivery_undecided": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. Verification passed is not acceptance.",
+  "settled_delivery_accepted": "Settled. The Lead decision is recorded: accepted. Verification passed is not acceptance.",
+  "settled_delivery_rejected": "Settled. The Lead decision is recorded: rejected. Verification passed is not acceptance.",
+  "settled_packaging_failed": "Settled: packaging failed. Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
+  "settled_isolation_failed": "Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
+  "settled_no_delivery": "Settled. No delivery was requested; collect the result with wao collect run_20261029210000000nextstp. Verification passed is not acceptance.",
+  "continuable_mcp_undecided": "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. An accepted delivery can no longer be continued. Verification passed is not acceptance.",
+  "continuable_mcp_rejected": "Delivery settled; the Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.",
+  "continuable_mcp_empty": "Delivery settled. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.",
+  "continuable_cli_undecided": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue run_20261029210000000nextstp --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.",
+  "continuable_cli_rejected": "Settled. The Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, wao runs continue run_20261029210000000nextstp --prompt-file <FILE> can resume the same worker conversation; it checks eligibility before changing anything. Verification passed is not acceptance.",
+  "continuable_cli_empty": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.",
+  "superseded": "Settled. A descendant of this run was already accepted (run_20261029210000000child01); no Lead decision is needed here.",
+  "verifier_completed_pending": "Its verification will not finish. Reject it while it is pending: wao runs delivery run_20261029210000000nextstp --reject --reason-file <FILE>. To use its content, adopt the delivery commit by hand under the adoption protocol (wao manual delivery \"验证失败采纳协议\"); wao runs delivery run_20261029210000000nextstp shows the commit.",
+  "verifier_completed_rejected": "Its verification will not finish and the delivery is already rejected; nothing is left to wait for. To use its content, adopt the delivery commit by hand under the adoption protocol (wao manual delivery \"验证失败采纳协议\").",
+  "verifier_failed_pending": "Its verification is no longer running. Call wao runs delivery repackage <runId> --allowed-path <path>... --cwd <workspace root> (the same allowed paths) to re-run the verification without creating a second commit. Or reject it while it is pending: wao runs delivery run_20261029210000000nextstp --reject --reason-file <FILE>.",
+  "runner_gone": "Nothing on this machine can still drive this run. The exits are wao runs settle --run-id run_20261029210000000nextstp --reason-file <FILE> (the dry run lists the gate facts first; --apply writes them, recording failed / process_missing) or wao stop — only on an explicit Lead decision. If a delivery was requested, uncommitted changes may still be in the worktree: inspect them before deciding.",
+  "runner_unproven": "The runner's absence cannot be proven, so the run may still change. First check wao status run_20261029210000000nextstp, then dry-run wao runs settle --run-id run_20261029210000000nextstp --reason-file <FILE> for the gate facts (writes nothing). The Lead decides: stop it (wao stop with the --observed-seq from status and a reason; then a continuable lineage can resume via wao runs continue <runId> --prompt-file <FILE>), settle it, or re-attach the wait.",
+  "attention_mcp": "WAO observed an early-warning fact in this run and returned early. Read summary first; call run_activity if you need the recent commands or paths. If you keep waiting, add this attentionId to acknowledgedAttentionIds so the same segment does not wake you again. WAO only reports facts; whether to correct course is the Lead's decision.",
+  "parent_resumed_cli": "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run with wao run instead.",
+  "parent_resumed_mcp": "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run instead.",
+  "consult_mcp": "3 of 5 seats are not terminal yet. Before ending the turn, keep a wait attached: call run_await_result repeatedly with its default waitMs on each such seat's runId (seats[].runId) until it is terminal, then re-read this consult with run_consult and its consultId. If your host has a background shell, you can instead run wao consult wait consult_20261029210000000abc123 --until-settled there; one command waits for all seats.",
+  "consult_cli_listed": "Seats not terminal yet: run_20261029210000000nextstp. Before ending the turn, attach: wao consult wait consult_20261029210000000abc123 --until-settled (in the background if your host notifies you when background commands finish; otherwise in the foreground), then re-read with wao consult show consult_20261029210000000abc123.",
+  "consult_cli_fallback_text": "Seats not terminal yet (listed above). Before ending the turn, attach: wao consult wait consult_20261029210000000abc123 --until-settled (in the background if your host notifies you when background commands finish; otherwise in the foreground), then re-read with wao consult show consult_20261029210000000abc123.",
+  "consult_cli_fallback_json": "Seats not terminal yet (see seats[].runId). Before ending the turn, attach: wao consult wait consult_20261029210000000abc123 --until-settled (in the background if your host notifies you when background commands finish; otherwise in the foreground), then re-read with wao consult show consult_20261029210000000abc123.",
+});
+
+// 与 GOLDEN 一一对应的构造入参（id 入参化，NEXT-26 边界用例复用）。
+const GOLDEN_BUILDERS = Object.freeze({
+  wait_vital_recent: (id) => runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: 120_000, runId: id }),
+  wait_vital_ageing: (id) => runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: 700_000, runId: id }),
+  wait_vital_quiet: (id) => runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: 31 * 60_000, runId: id }),
+  wait_vital_unobservable: (id) => runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: null, runId: id }),
+  wait_terminal: (id) => runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: id }),
+  delivery_unsettled_mcp: () => buildNextStep({ surface: "mcp", situation: "delivery_unsettled" }),
+  delivery_unsettled_cli: (id) => buildNextStep({ surface: "cli", situation: "delivery_unsettled", runId: id }),
+  dispatch_accepted_mcp: (id) => buildNextStep({ surface: "mcp", situation: "dispatch_accepted", runId: id }),
+  dispatch_accepted_cli: (id) => buildNextStep({ surface: "cli", situation: "dispatch_accepted", runId: id }),
+  dispatch_accepted_cli_rundir: (id) => buildNextStep({ surface: "cli", situation: "dispatch_accepted", runId: id, runDirFlag: "runs2" }),
+  dispatch_accepted_cli_suffix: (id) => buildNextStep({ surface: "cli", situation: "dispatch_accepted", runId: id, suffix: CONTINUE_INHERITED_DELIVERY_NOTE }),
+  settled_delivery_undecided: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "delivery_settled", acceptanceStatus: null }),
+  settled_delivery_accepted: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "delivery_settled", acceptanceStatus: "accepted" }),
+  settled_delivery_rejected: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "delivery_settled", acceptanceStatus: "rejected" }),
+  settled_packaging_failed: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "packaging_failed" }),
+  settled_isolation_failed: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "isolation_failed" }),
+  settled_no_delivery: (id) => buildNextStep({ surface: "cli", situation: "settled_line", runId: id, settlementReason: "no_delivery_requested" }),
+  continuable_mcp_undecided: () => buildNextStep({ surface: "mcp", situation: "delivery_continuable", acceptanceStatus: null }),
+  continuable_mcp_rejected: () => buildNextStep({ surface: "mcp", situation: "delivery_continuable", acceptanceStatus: "rejected" }),
+  continuable_mcp_empty: () => buildNextStep({ surface: "mcp", situation: "delivery_continuable", acceptanceStatus: null, completedEmpty: true }),
+  continuable_cli_undecided: (id) => buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id, acceptanceStatus: null }),
+  continuable_cli_rejected: (id) => buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id, acceptanceStatus: "rejected" }),
+  continuable_cli_empty: (id) => buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id, acceptanceStatus: null, completedEmpty: true }),
+  superseded: () => buildNextStep({ surface: "mcp", situation: "delivery_superseded", supersededByRunId: "run_20261029210000000child01" }),
+  verifier_completed_pending: (id) => buildNextStep({ surface: "cli", situation: "verifier_gone", runId: id, acceptanceStatus: "pending" }),
+  verifier_completed_rejected: (id) => buildNextStep({ surface: "cli", situation: "verifier_gone", runId: id, acceptanceStatus: "rejected" }),
+  verifier_failed_pending: (id) => buildNextStep({ surface: "cli", situation: "verifier_gone", runId: id, acceptanceStatus: "pending", terminalState: "failed" }),
+  runner_gone: (id) => buildNextStep({ surface: "cli", situation: "runner_gone", runId: id }),
+  runner_unproven: (id) => buildNextStep({ surface: "cli", situation: "runner_unproven", runId: id }),
+  attention_mcp: () => buildNextStep({ surface: "mcp", situation: "attention" }),
+  parent_resumed_cli: (id) => buildNextStep({ surface: "cli", situation: "parent_resumed", runId: id }),
+  parent_resumed_mcp: () => buildNextStep({ surface: "mcp", situation: "parent_resumed" }),
+  consult_mcp: () => buildNextStep({ surface: "mcp", situation: "consult_seats_running", seatCount: 5, nonTerminalSeatCount: 3, consultId: CONSULT_ID_G }),
+  consult_cli_listed: (id) => buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: [id], consultId: CONSULT_ID_G }),
+  consult_cli_fallback_text: () => buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: EIGHT_SEAT_IDS, consultId: CONSULT_ID_G, cliJson: false }),
+  consult_cli_fallback_json: () => buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: EIGHT_SEAT_IDS, consultId: CONSULT_ID_G, cliJson: true }),
+});
+
+test("NEXT-24 (b223): 正常长度 id——所有情形 × 可用面的输出与改动前逐字节相同", () => {
+  for (const [key, build] of Object.entries(GOLDEN_BUILDERS)) {
+    assert.equal(build(RUN_ID), GOLDEN[key], `${key} 改动后必须逐字节不变`);
+  }
+});
+
+test("NEXT-25 (b223): 每个插 id 的出口用 600 字符 id 强制降级——不抛错、≤480、句首说明、占位、无原 id", () => {
+  const id600 = "run_" + "x".repeat(596);
+  const c600 = "consult_" + "c".repeat(592);
+  // runId 出口（CLI 面全量 + MCP dispatch_accepted 的 CLI 半句走既有"放不下就不
+  // 加"，600 字符 id 下整句本就在限内、无占位无说明——NEXT-05/15 钉住，不在此列）。
+  const runIdCases = [
+    "wait_vital_recent", "wait_vital_ageing", "wait_vital_quiet", "wait_vital_unobservable",
+    "wait_terminal", "delivery_unsettled_cli", "dispatch_accepted_cli",
+    "dispatch_accepted_cli_rundir", "dispatch_accepted_cli_suffix",
+    "settled_delivery_undecided", "settled_packaging_failed", "settled_isolation_failed",
+    "settled_no_delivery", "continuable_cli_undecided", "continuable_cli_rejected",
+    "continuable_cli_empty", "verifier_completed_pending", "verifier_failed_pending",
+    "runner_gone", "runner_unproven",
+  ];
+  for (const key of runIdCases) {
+    const text = GOLDEN_BUILDERS[key](id600);
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${key}: 降级后 ${text.length} > ${NEXT_STEP_MAX_LEN}`);
+    assert.ok(text.startsWith(LONG_ID_NOTICE), `${key}: 句首必须带固定说明`);
+    assert.ok(text.includes("<runId>"), `${key}: 必须含占位 <runId>`);
+    assert.ok(!text.includes(id600), `${key}: 不得含原 id`);
+  }
+  // 最紧的一句：runner_unproven 占位后固定 414 字符；说明预算 480−414=66——
+  // 66 字符仍装得下（恰好触顶 480），67 起才降不掉。本说明 63 字符，总长 477；
+  // 钉死这层耦合，说明常量改长超预算时这里先响。
+  const unproven600 = GOLDEN_BUILDERS.runner_unproven(id600);
+  assert.equal(unproven600, LONG_ID_NOTICE + GOLDEN.runner_unproven.split(RUN_ID).join("<runId>"));
+  assert.equal(unproven600.length, 477, "说明 63 + 占位模板 414 = 477（66 字符以内都装得下）");
+
+  // consultId 出口：CLI 面（tail 插两次 consultId）600 与 128（入参合法上限）都降级。
+  for (const cid of [c600, "consult_" + "c".repeat(120)]) {
+    const text = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: [RUN_ID], consultId: cid });
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `consultId ${cid.length}: ${text.length}`);
+    assert.ok(text.startsWith(LONG_ID_NOTICE) && text.includes("<consultId>") && !text.includes(cid));
+  }
+  // delivery_superseded 单独处理：两面同一句省略文案——不含原后代 id、不含占位
+  // <runId>（会被误认成当前运行）、也不加句首说明（句中没有占位符）、无命令。
+  for (const surface of ["mcp", "cli"]) {
+    const text = buildNextStep({
+      surface, situation: "delivery_superseded",
+      ...(surface === "cli" ? { runId: RUN_ID } : {}),
+      supersededByRunId: id600,
+    });
+    assert.equal(text, SUPERSEDED_LONG_ID_TEXT);
+    assert.ok(!text.includes(id600) && !text.includes("<runId>") && !text.startsWith(LONG_ID_NOTICE));
+    assert.ok(!text.includes("wao "), "不给可照抄的命令");
+  }
+  // 超长并非 id 造成时降不掉，照旧抛错：正常长度 id + 过长 suffix（另见 NEXT-18）、
+  // 超长 id + 过长 suffix（占位重渲染后 suffix 仍把整句顶破）。
+  assert.throws(
+    () => buildNextStep({ surface: "mcp", situation: "dispatch_accepted", runId: id600, suffix: " " + "s".repeat(340) }),
+    /exceeds 480/,
+  );
+});
+
+test("NEXT-26 (b223): 边界——降级前最后一个不超长的长度输出逐字节不变，再长 1 字符走降级", () => {
+  // 插 runId 的全部 CLI 出口（GOLDEN 里按 RUN_ID 出现次数推触顶长度，不手抄数字）。
+  const boundaryKeys = [
+    "wait_vital_recent", "wait_vital_ageing", "wait_vital_quiet", "wait_vital_unobservable",
+    "wait_terminal", "delivery_unsettled_cli", "dispatch_accepted_cli",
+    "dispatch_accepted_cli_rundir", "dispatch_accepted_cli_suffix",
+    "settled_delivery_undecided", "settled_packaging_failed", "settled_isolation_failed",
+    "settled_no_delivery", "continuable_cli_undecided", "continuable_cli_rejected",
+    "continuable_cli_empty", "verifier_completed_pending", "verifier_failed_pending",
+    "runner_gone", "runner_unproven",
+  ];
+  for (const key of boundaryKeys) {
+    const goldenText = GOLDEN[key];
+    const occurrences = goldenText.split(RUN_ID).length - 1;
+    assert.ok(occurrences >= 1, `${key}: GOLDEN 必须插 RUN_ID`);
+    const fixed = goldenText.length - occurrences * RUN_ID.length;
+    const maxFit = Math.floor((NEXT_STEP_MAX_LEN - fixed) / occurrences);
+    assert.ok(maxFit >= RUN_ID.length, `${key}: 触顶长度不合理（${maxFit}）`);
+    // 恰好放得下的最大长度：输出与 GOLDEN 同构（仅 id 换长度），逐字节不变。
+    const fitsId = ofLength("run_", maxFit, "y");
+    const fits = GOLDEN_BUILDERS[key](fitsId);
+    assert.equal(fits, goldenText.split(RUN_ID).join(fitsId), `${key}: ${maxFit} 字符输出必须逐字节不变`);
+    assert.ok(fits.length <= NEXT_STEP_MAX_LEN, `${key}: ${fits.length}`);
+    // 再长 1 字符：走降级（不抛错、句首说明、占位、无原 id）。
+    const overId = ofLength("run_", maxFit + 1, "y");
+    const degraded = GOLDEN_BUILDERS[key](overId);
+    assert.ok(degraded.length <= NEXT_STEP_MAX_LEN, `${key}: 降级后 ${degraded.length}`);
+    assert.ok(degraded.startsWith(LONG_ID_NOTICE), `${key}: 降级句首带固定说明`);
+    assert.ok(degraded.includes("<runId>"), `${key}: 降级含占位`);
+    assert.ok(!degraded.includes(overId), `${key}: 降级不含原 id`);
+  }
+});
+
+test("NEXT-27 (b223): consult CLI 的 consultId——列席回退照旧先顶上，回退也放不下才降级", () => {
+  // 触顶长度从 GOLDEN 推（listed 1 席、fallback 8 席，consultId 各插两次）。
+  const listedFixed = GOLDEN.consult_cli_listed.length - RUN_ID.length - 2 * CONSULT_ID_G.length;
+  const fallbackFixed = GOLDEN.consult_cli_fallback_text.length - 2 * CONSULT_ID_G.length;
+  const listedMax = Math.floor((NEXT_STEP_MAX_LEN - listedFixed - RUN_ID.length) / 2);
+  const fallbackMax = Math.floor((NEXT_STEP_MAX_LEN - fallbackFixed) / 2);
+  assert.equal(listedMax, 108, "listed 触顶 108");
+  assert.equal(fallbackMax, 115, "fallback 触顶 115");
+  const cid = (n) => "consult_" + "c".repeat(n - 8);
+
+  // listedMax：listed 版逐字节不变；再长 1 字符落回既有回退（不列席位），无说明。
+  const listedAt = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: [RUN_ID], consultId: cid(listedMax) });
+  assert.equal(listedAt, GOLDEN.consult_cli_listed.split(CONSULT_ID_G).join(cid(listedMax)));
+  const fallbackAt = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: [RUN_ID], consultId: cid(listedMax + 1) });
+  assert.ok(fallbackAt.includes("(listed above)") && !fallbackAt.startsWith(LONG_ID_NOTICE));
+  assert.ok(fallbackAt.length <= NEXT_STEP_MAX_LEN);
+
+  // 8 席：fallbackMax 时回退版逐字节不变；再长 1 字符回退也放不下 → 降级
+  //（说明 + 占位 consultId、不列席位、无原 id）。128（入参合法上限）同样降级。
+  const fbAt = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: EIGHT_SEAT_IDS, consultId: cid(fallbackMax) });
+  assert.equal(fbAt, GOLDEN.consult_cli_fallback_text.split(CONSULT_ID_G).join(cid(fallbackMax)));
+  for (const n of [fallbackMax + 1, 128]) {
+    const degraded = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: EIGHT_SEAT_IDS, consultId: cid(n), cliJson: true });
+    assert.ok(degraded.length <= NEXT_STEP_MAX_LEN, `consultId ${n}: ${degraded.length}`);
+    assert.ok(degraded.startsWith(LONG_ID_NOTICE) && degraded.includes("<consultId>"));
+    assert.ok(!degraded.includes(cid(n)), `consultId ${n}: 不含原 id`);
+    for (const seat of EIGHT_SEAT_IDS) assert.ok(!degraded.includes(seat), `consultId ${n}: 回退不列席位`);
+  }
+  // 席位列放得下时降级不丢事实：4 席 + 120 字符 consultId → 保留席位清单 + 占位。
+  const fourSeats = EIGHT_SEAT_IDS.slice(0, 4);
+  const kept = buildNextStep({ surface: "cli", situation: "consult_seats_running", seatRunIds: fourSeats, consultId: cid(120) });
+  assert.ok(kept.startsWith(LONG_ID_NOTICE) && kept.includes("<consultId>") && !kept.includes(cid(120)));
+  for (const seat of fourSeats) assert.ok(kept.includes(seat), "席位清单保留");
+  assert.ok(kept.length <= NEXT_STEP_MAX_LEN);
+});
+
+test("NEXT-28 (b223): MCP 会审 128 字符 consultId——先丢 CLI 半句、不走降级、不抛错", () => {
+  // MCP 面 consultId 只出现在末尾 CLI 半句里（第 136 批起放不下就不加）——128 字符
+  // （入参合法上限）时半句被丢，MCP 写法整句在限内，根本不进超长降级路径。
+  const id128 = "consult_" + "c".repeat(120);
+  assert.equal(id128.length, 128);
+  const text = buildNextStep({
+    surface: "mcp", situation: "consult_seats_running", seatCount: 2, nonTerminalSeatCount: 1, consultId: id128,
+  });
+  assert.match(text, /^1 of 2 seats are not terminal yet\./);
+  assert.ok(!text.includes("If your host has a background shell"), "CLI 半句被丢掉");
+  assert.ok(!text.includes(`wao consult wait ${id128}`) && !text.includes(id128), "不含长 id 的 CLI 命令");
+  assert.ok(!text.startsWith(LONG_ID_NOTICE), "不走降级（句首无说明）");
+  assert.ok(!text.includes("<consultId>"), "不走降级（无占位）");
+  assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${text.length}`);
 });

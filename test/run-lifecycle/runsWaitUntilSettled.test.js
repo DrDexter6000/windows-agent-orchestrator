@@ -1627,6 +1627,104 @@ test("U-12c (b197): Completion 行只随绑定本 run 的 completionMarker 出�
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// b223（TD-366）：合法的长 id 曾让收口终行的 nextStep 渲染抛错——`runs wait
+// <id> --until-settled` 收口时随之退出 1、丢掉收口结果（多目标连带丢其余目标
+// 的输出）。改后：超长 id 走 nextStep 降级（句首说明 + <runId> 占位），收口
+// 结果完整、退出码与短 id 相同。U-12 的可续交付夹具正是改前的复现路径
+//（未决定可续收口的 runId 触顶长度 77——78 字符即抛）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+// 120 字符合法 runId（isValidRunId 只限字母数字下划线连字符，无长度上限）。
+const LONG_RUN_ID = "run_" + "y".repeat(116);
+
+function continuableSettledLines(runId) {
+  const ref = makeRef(runId);
+  return [
+    started(runId), lineageFirst(runId), created(runId, ref), stateChange(runId, "completed"),
+    outcome(runId, "passed", ref),
+  ];
+}
+
+test("U-12d (b223): 单目标 120 字符 runId 收口——不抛错，退出码与收口结果和短 id 相同（文本 + JSON）", async () => {
+  const dir = makeRunDir();
+  try {
+    writeLines(dir, LONG_RUN_ID, continuableSettledLines(LONG_RUN_ID));
+    const r = await runWaitSettled({ dir, runId: LONG_RUN_ID });
+    assert.equal(r.exitCode, undefined, "长 id 收口同样退出 0（改前这里抛错退出 1）");
+    assert.equal(r.outLines.length, 4, `终行四行，实际: ${JSON.stringify(r.outLines)}`);
+    assert.equal(r.outLines[0], `Run: ${LONG_RUN_ID} (completed)`);
+    assert.equal(r.outLines[1], "Settlement: settled (delivery_settled; verification passed)");
+    assert.ok(r.outLines[2].startsWith("Delivery: "));
+    // nextStep 降级：句首说明 + <runId> 占位，审查与续修命令仍在、不含原 id。
+    assert.ok(
+      r.outLines[3].startsWith("Next step: Long ids appear as <runId>/<consultId>: use this result's ids. Settled. Delivery awaits the Lead's review: wao runs delivery review <runId> --all."),
+      `降级终行: ${JSON.stringify(r.outLines[3])}`,
+    );
+    assert.ok(r.outLines[3].includes("wao runs continue <runId> --prompt-file <FILE>"));
+    assert.ok(!r.outLines[3].includes(LONG_RUN_ID), "降级终行不含原 id");
+    assert.ok(r.outLines[3].length - "Next step: ".length <= 480, "降级终行仍在 480 上限内");
+    // 短 id 对照：同夹具退出码相同、终行四行、nextStep 照旧含真实 id。
+    const shortId = "run_u12d_short";
+    writeLines(dir, shortId, continuableSettledLines(shortId));
+    const s = await runWaitSettled({ dir, runId: shortId });
+    assert.equal(s.exitCode, r.exitCode, "收口退出码与短 id 相同");
+    assert.equal(s.outLines.length, 4);
+    assert.ok(s.outLines[3].includes(`wao runs continue ${shortId} --prompt-file <FILE>`));
+    assert.ok(!s.outLines[3].startsWith("Next step: Long ids appear"), "短 id 不走降级");
+    // JSON 面：收口结果完整（键序同 U-12），nextStep 同为降级句。
+    const j = await runWaitSettled({ dir, runId: LONG_RUN_ID, asJson: true });
+    assert.equal(j.exitCode, undefined);
+    const parsed = JSON.parse(j.out);
+    assert.deepEqual(Object.keys(parsed), ["settled", "runId", "state", "settlement", "delivery", "nextStep"]);
+    assert.equal(parsed.runId, LONG_RUN_ID);
+    assert.equal(parsed.settlement.reason, "delivery_settled");
+    assert.deepEqual(parsed.delivery, {
+      deliveryCommit: DELIVERED, baseCommit: BASE, changedFileCount: 1, changedPaths: ["src/a.js"],
+    });
+    assert.ok(parsed.nextStep.startsWith("Long ids appear as <runId>/<consultId>: use this result's ids. "));
+    assert.ok(parsed.nextStep.includes("wao runs continue <runId> --prompt-file <FILE>"));
+    assert.ok(!parsed.nextStep.includes(LONG_RUN_ID));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("U-12e (b223): 多目标一长一短——两个目标都有结果，长 id 降级、短 id 照旧", async () => {
+  const dir = makeRunDir();
+  try {
+    const shortId = "run_u12e_short";
+    writeLines(dir, LONG_RUN_ID, continuableSettledLines(LONG_RUN_ID));
+    writeLines(dir, shortId, continuableSettledLines(shortId));
+    const r = await runWaitSettledMulti({ dir, runIds: [LONG_RUN_ID, shortId] });
+    assert.equal(r.exitCode, undefined, "两个目标都收口 → 0");
+    assert.ok(r.outLines.includes(`Run: ${LONG_RUN_ID} (completed)`), "长 id 目标有终行");
+    assert.ok(r.outLines.includes(`Run: ${shortId} (completed)`), "短 id 目标有终行");
+    const longLine = r.outLines.find((l) => l.startsWith("Next step: Long ids appear as"));
+    assert.ok(longLine, "长 id 目标的终行走降级");
+    assert.ok(!longLine.includes(LONG_RUN_ID), "降级终行不含原 id");
+    assert.ok(
+      r.outLines.some((l) => l.includes(`wao runs continue ${shortId} --prompt-file <FILE>`)),
+      "短 id 目标照旧给完整可续提示",
+    );
+    // JSON：results 每项与单目标同形——两目标各有 nextStep（一降级一照旧）。
+    const j = await runWaitSettledMulti({ dir, runIds: [LONG_RUN_ID, shortId], asJson: true });
+    assert.equal(j.exitCode, undefined);
+    const parsed = JSON.parse(j.out);
+    assert.equal(parsed.multi, true);
+    assert.deepEqual(parsed.remaining, []);
+    assert.equal(parsed.results.length, 2, `两目标都有结果: ${JSON.stringify(parsed.results.map((x) => x.runId))}`);
+    const longResult = parsed.results.find((res) => res.runId === LONG_RUN_ID);
+    const shortResult = parsed.results.find((res) => res.runId === shortId);
+    assert.ok(longResult, "长 id 目标在 results 里");
+    assert.ok(longResult.nextStep.startsWith("Long ids appear as <runId>/<consultId>") && !longResult.nextStep.includes(LONG_RUN_ID));
+    assert.ok(shortResult, "短 id 目标在 results 里");
+    assert.ok(shortResult.nextStep.includes(`wao runs continue ${shortId} --prompt-file <FILE>`));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 function continuationFact(runId, parentRunId, rootRunId) {
   return {
     type: "run.background_submitted", runId, agentId: "coder_low",

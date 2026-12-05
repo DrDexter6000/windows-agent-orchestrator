@@ -11,8 +11,12 @@
 //
 // 措辞纪律：只说"signs of life were last observed N min ago" / "no new signs of
 // life in the transcript for N min"，不断言 worker 在推进或已停；不出现宿主名；
-// 不建议 accept/reject。长度上限引用 LEAD_ADVISORY_WIRE_MAX_LEN（同值 480），
-// 超限抛错（测试钉住）——模板是静态的，超限只可能来自实现错误。
+// 不建议 accept/reject。长度上限引用 LEAD_ADVISORY_WIRE_MAX_LEN（同值 480）。
+// b223（TD-366）：模板是静态的，但 CLI 面模板插了调用方自定义的 id（--run-id、
+// consultId 入参）——合法的长 id 曾让渲染抛错，已受理/已收口的结果跟着变成报错
+//（runs wait <id> --until-settled 收口时退出 1、丢收口结果）。超长且由插入的 id
+// 造成时改为降级重渲染（见 LONG_ID_NOTICE）；降不掉（过长 suffix、实现错误）照旧
+// 抛错（测试钉住）。
 //
 // Architectural contract: pure, no I/O, no clock (age 由调用方传入毫秒), no
 // src/commands/*, src/mcp/*, MCP SDK, or zod.
@@ -83,6 +87,21 @@ const CONSULT_RUNNING_FALLBACK = Object.freeze({
   json: "(see seats[].runId)",
 });
 
+// b223（TD-366）：超长 id 降级——正常长度 id 的输出逐字节不变；超长且由插入的
+// id 造成时，把 id 参数换成占位符**结构化重渲染**（重新调一次渲染，不对最终
+// 文本做字符串替换——不同 id 可能互为前缀），并在句首加这句固定说明（去哪取
+// 真实 id）。说明的长度预算由最长的降级句定：runner_unproven 占位 id 后固定
+// 414 字符，480−414=66——说明到 66 字符仍装得下（414+66=480 恰好触顶），67 起
+// 才降不掉；本句 63 字符，总长 477。这句的措辞变更必须同步
+// test/run-lifecycle/runNextStep.test.js 与 runsWaitUntilSettled.test.js 里的钉死副本。
+const LONG_ID_NOTICE = "Long ids appear as <runId>/<consultId>: use this result's ids. ";
+
+// delivery_superseded 单独处理：后代 id（supersededByRunId）在 CLI 收口 JSON 与
+// MCP 输出里都没有对应字段，占位 <runId> 又会被误认成当前运行——超长时省略
+// 后代 id、改说太长已省略，不给可照抄的命令；句子里没有占位符，不加句首说明。
+const SUPERSEDED_LONG_ID_TEXT =
+  "Settled. A descendant of this run was already accepted (its runId was too long to show here); no Lead decision is needed here.";
+
 function minutesFromMs(ageMs) {
   return Math.floor(ageMs / 60000);
 }
@@ -97,10 +116,12 @@ function backgroundShellClause(command, effect) {
  * 调用方追加在后的一切后缀）不超上限时才加，放不下就不加，MCP 写法与后缀照旧。
  * 合法的长 id 不能让已经受理的结果变成报错（派发已调用、续修已受理、会审记录
  * 已读到）；不改上限、不截断 id。后缀与半句一起在这里算，调用方不再自行拼接。
+ * b223：maxLen 由渲染入口传入（超长 id 降级重渲染时按扣掉句首说明后的预算算，
+ * 保证"说明 + 降级句"整体不超上限）。
  */
-function withCliClauseIfFits(base, clause, suffix) {
+function withCliClauseIfFits(base, clause, suffix, maxLen) {
   const withClause = base + clause + suffix;
-  return withClause.length <= NEXT_STEP_MAX_LEN ? withClause : base + suffix;
+  return withClause.length <= maxLen ? withClause : base + suffix;
 }
 
 // PowerShell 会解释的字符：空白与 $、反引号、引号（含被 PowerShell 认作引号的弯引号）、
@@ -131,16 +152,16 @@ const RUN_DIR_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/;
  * 第 137a 批续修 1：CLI 面的等待命令带上调用方给的 --run-dir（照抄才找得到不在
  * 缺省目录里的运行）。实际值含控制字符、或带上它整句就超上限时写占位
  * `--run-dir <DIR>`——受理已经发生，不能因为一个路径太长让回执变成报错。
- * 占位那句仍超限（只剩 runId 本身长到离谱这一种可能）时由 render 末尾的上限
- * 守卫照旧抛错。
+ * 占位那句仍超限（只剩 runId 本身长到离谱这一种可能）时由 render 的超长降级
+ * 接手（b223）：先按占位 id 重渲染，仍降不掉才抛错。
  */
-function withRunDirIfFits(command, runDirFlag, suffix) {
+function withRunDirIfFits(command, runDirFlag, suffix, maxLen) {
   // 复核（sol）：--run-dir 放在 --until-settled 之前——句末的句号不粘在路径上
   // （放在最后时照抄会把 "." 收进路径）。整句长度与放在最后时相同。
   const tail = ` --until-settled.${suffix}`;
   if (runDirFlag === null) return `${command}${tail}`;
   const actual = `${command} --run-dir ${quoteRunDirFlag(runDirFlag)}${tail}`;
-  if (!RUN_DIR_CONTROL_CHARS_RE.test(runDirFlag) && actual.length <= NEXT_STEP_MAX_LEN) return actual;
+  if (!RUN_DIR_CONTROL_CHARS_RE.test(runDirFlag) && actual.length <= maxLen) return actual;
   return `${command} --run-dir <DIR>${tail}`;
 }
 
@@ -164,10 +185,16 @@ export function buildInterruptedRerunNextStep(mcpTool, cliCommand) {
       "re-runs it, free of the per-call timeout and of an MCP server restart",
     ),
     "",
+    NEXT_STEP_MAX_LEN,
   );
 }
 
-function render(surface, situation, runId, extras) {
+/**
+ * 按面渲染一次（b223：maxLen 是内部"放不下就回退"判断用的预算——正常路径传
+ * 上限本身；超长 id 降级重渲染时传扣掉句首说明后的预算，保证"说明 + 降级句"
+ * 整体不超上限）。只渲染、不设长度守卫——守卫在 render。
+ */
+function renderOnce(surface, situation, runId, extras, maxLen) {
   const m = minutesFromMs(extras.vitalSignAgeMs ?? 0);
   let text;
   switch (situation) {
@@ -204,12 +231,14 @@ function render(surface, situation, runId, extras) {
           "Background run accepted. Before ending the turn, keep a wait attached: call run_await_result repeatedly with its default waitMs on this run until it settles.",
           backgroundShellClause(`wao runs wait ${runId} --until-settled`, "waits until settlement"),
           extras.suffix,
+          maxLen,
         )
         : withRunDirIfFits(
           `Background run accepted. Before ending the turn, keep a wait attached: wao runs wait ${runId}`,
           // 续修 1：调用方给了 --run-dir 就带上（放不下实际值写占位）。
           extras.runDirFlag,
           extras.suffix,
+          maxLen,
         );
       break;
     case "settled_line": {
@@ -279,7 +308,7 @@ function render(surface, situation, runId, extras) {
       // 照抄、交付属于另一棵工作树时，没有它会被归属门拒绝。真实 runId 只出现在
       // 拒收命令里（照抄即用），重新打包命令用 <runId> 占位：两句都带真实 id 时
       // runId 到 99 字符整句就超限抛错，收口结果丢失；现在触顶长度不短于改前
-      // 的 182（实测 183）。
+      // 的 182（实测 183）。b223：真实 runId 更长时降级（见 render）。
       text = extras.acceptanceStatus === "rejected"
         ? "Its verification will not finish and the delivery is already rejected; nothing is left to wait for. To use its content, adopt the delivery commit by hand under the adoption protocol (wao manual delivery \"验证失败采纳协议\")."
         : extras.terminalState === "failed"
@@ -301,7 +330,7 @@ function render(surface, situation, runId, extras) {
       break;
     case "runner_unproven":
       // 第 107 批：证明不了 runner 已不在（静默满 30 分钟 + 未知类拒绝，退出码
-      // 5）。运行可能仍在变化——不说"等待不会改变事实"。先看当前状态、再干跑
+      // 5）。运行可能仍在变化——不说"等待不会改变事实"。先看状态、再干跑
       // settle 看门事实（不写任何东西）；停掉（停掉后可续谱系才能续修——续修只
       // 接终态的父运行）、结算还是重新挂等待，都归 Lead。
       // 第 137a 批：续修写 CLI 命令 wao runs continue；命令比原先的工具名长，同句
@@ -315,6 +344,7 @@ function render(surface, situation, runId, extras) {
           `${extras.nonTerminalSeatCount} of ${extras.seatCount} seats are not terminal yet. Before ending the turn, keep a wait attached: call run_await_result repeatedly with its default waitMs on each such seat's runId (seats[].runId) until it is terminal, then re-read this consult with run_consult and its consultId.`,
           backgroundShellClause(`wao consult wait ${extras.consultId} --until-settled`, "waits for all seats"),
           extras.suffix,
+          maxLen,
         );
       } else {
         // CLI 面：一条 `consult wait <consultId> --until-settled` 等全部席位收口
@@ -324,7 +354,7 @@ function render(surface, situation, runId, extras) {
           + "(in the background if your host notifies you when background commands finish; otherwise "
           + `in the foreground), then re-read with wao consult show ${extras.consultId}.`;
         const listed = `Seats not terminal yet: ${extras.seatRunIds.join(", ")}. ${tail}`;
-        text = listed.length <= NEXT_STEP_MAX_LEN
+        text = listed.length <= maxLen
           ? listed
           : `Seats not terminal yet ${extras.cliJson ? CONSULT_RUNNING_FALLBACK.json : CONSULT_RUNNING_FALLBACK.text}. ${tail}`;
       }
@@ -333,10 +363,37 @@ function render(surface, situation, runId, extras) {
     default:
       throw new Error(`buildNextStep: unknown situation: ${JSON.stringify(situation)}`);
   }
-  if (text.length > NEXT_STEP_MAX_LEN) {
-    throw new Error(`buildNextStep: nextStep exceeds ${NEXT_STEP_MAX_LEN} chars (${text.length}): ${situation}/${surface}`);
-  }
   return text;
+}
+
+/**
+ * b223（TD-366）：先照常渲染，不超上限原样返回（正常长度 id 的输出逐字节不变）。
+ * 超长时降级：delivery_superseded 换用省略后代 id 的固定句（见
+ * SUPERSEDED_LONG_ID_TEXT）；其余情形把 id 参数换成占位符结构化重渲染（重新调
+ * renderOnce，不对最终文本做字符串替换——不同 id 可能互为前缀），并在句首加
+ * LONG_ID_NOTICE。超长并非 id 造成（如过长的 suffix、模板错误）、或降级后仍装
+ * 不下说明与整句时，照旧抛错——降级只会缩短 id 部分，id 换成占位符仍装不下就
+ * 说明超长另有原因。
+ */
+function render(surface, situation, runId, extras) {
+  const text = renderOnce(surface, situation, runId, extras, NEXT_STEP_MAX_LEN);
+  if (text.length <= NEXT_STEP_MAX_LEN) return text;
+  if (situation === "delivery_superseded") {
+    if (SUPERSEDED_LONG_ID_TEXT.length <= NEXT_STEP_MAX_LEN) return SUPERSEDED_LONG_ID_TEXT;
+  } else {
+    const degraded = renderOnce(
+      surface,
+      situation,
+      typeof runId === "string" ? "<runId>" : runId,
+      { ...extras, consultId: typeof extras.consultId === "string" ? "<consultId>" : extras.consultId },
+      // 降级句前面还要装下句首说明：内部"放不下就回退"的判断按扣掉说明后的
+      // 预算算，"说明 + 降级句"整体才保证不超上限。
+      NEXT_STEP_MAX_LEN - LONG_ID_NOTICE.length,
+    );
+    const withNotice = LONG_ID_NOTICE + degraded;
+    if (withNotice.length <= NEXT_STEP_MAX_LEN) return withNotice;
+  }
+  throw new Error(`buildNextStep: nextStep exceeds ${NEXT_STEP_MAX_LEN} chars (${text.length}): ${situation}/${surface}`);
 }
 
 /**
@@ -379,8 +436,13 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  * 文案，其余值渲染 completed 形状的既有文案）；
  * consult_seats_running 在 MCP 面用 seatCount/nonTerminalSeatCount/consultId，
  * 在 CLI 面用 seatRunIds/consultId（可再给 cliJson 选不列 runId 的回退说法）。
- * 长度超上限抛错（consult_seats_running 的 CLI 面有文档化的不列 runId 回退；
- * MCP 面的 CLI 半句放不下就不加——见 withCliClauseIfFits）。
+ * 长度超上限时先降级（b223，TD-366）：调用方自定义的合法长 id（--run-id、
+ * consultId 入参）造成的超长不再抛错——渲染一次不超上限就原样返回（逐字节
+ * 不变）；超长则把 id 参数换成 `<runId>` / `<consultId>` 占位结构化重渲染，
+ * 并在句首加一句固定说明（见 LONG_ID_NOTICE）；delivery_superseded 单独换用
+ * 省略后代 id 的固定句（见 SUPERSEDED_LONG_ID_TEXT）。consult_seats_running 的
+ * CLI 面保留文档化的不列 runId 回退、MCP 面的 CLI 半句放不下就不加
+ *（见 withCliClauseIfFits）；降不掉的超长（过长 suffix、实现错误）照旧抛错。
  *
  * @param {object} input
  * @param {"mcp"|"cli"} input.surface
