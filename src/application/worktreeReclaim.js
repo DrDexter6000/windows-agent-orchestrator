@@ -1036,25 +1036,32 @@ async function allowedWorktreeRoots(repo, limit = GIT_READ_CONCURRENCY) {
     if (!pathFreeOfSymlinks(raw)) continue;
     candidates.push({ raw, real });
   }
+  // TD-138：先做不起进程的目录检查——绝大多数关联工作树没有自己的
+  // .wao-worktrees（只有其中嵌套过 WAO 运行的才有），省掉它们的 git 归属
+  // 证明。两个核对彼此独立，先后不影响结果集与登记顺序。
+  const nested = [];
+  for (const c of candidates) {
+    const rootRaw = join(c.real, ".wao-worktrees");
+    let st;
+    try {
+      st = lstatSync(rootRaw);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) continue;
+    nested.push({ c, rootRaw });
+  }
   // 每个关联工作树的 common dir 核对彼此独立 → 有界并发（结果按登记顺序收）。
-  const commons = await mapConcurrent(candidates, limit, async (c) => {
+  const commons = await mapConcurrent(nested, limit, async ({ c }) => {
     try {
       return await commonDirOfAsync(c.raw);
     } catch {
       return null;
     }
   });
-  candidates.forEach((c, i) => {
+  nested.forEach(({ c, rootRaw }, i) => {
     const common = commons[i];
     if (common === null || !samePath(common, repo.gitCommonDir)) return;
-    const rootRaw = join(c.real, ".wao-worktrees");
-    let st;
-    try {
-      st = lstatSync(rootRaw);
-    } catch {
-      return;
-    }
-    if (!st.isDirectory() || st.isSymbolicLink()) return;
     roots.push({ real: rootRaw, parentReal: c.real, gitCommonDir: repo.gitCommonDir, linked: true });
   });
   return roots;
@@ -1486,9 +1493,10 @@ export async function planWorktreeReclaim({
           .map((x) => relative(e.raw, x.raw).split(sep).join("/"));
         try {
           const treeBranch = (await gitReadOnlyAsync(["rev-parse", "--abbrev-ref", "HEAD"], e.raw)).trim();
-          const treeHead = (await gitReadOnlyAsync(["rev-parse", "HEAD"], e.raw)).trim();
+          // TD-138：HEAD 只读一次——treeHead 取指纹里同一次 rev-parse 的 head
+          //（两次读取之间本代码不写 HEAD；单独的 rev-parse HEAD 删除）。
           const fingerprint = await computeTreeFingerprint(e.raw, { nestedExcluded, git: ASYNC_GIT });
-          treeFactsCache.set(e.raw, { treeBranch, treeHead, fingerprint });
+          treeFactsCache.set(e.raw, { treeBranch, treeHead: fingerprint.head, fingerprint });
         } catch {
           treeFactsCache.set(e.raw, null); // 读不出：每个求值方各自归 undeterminable
         }
@@ -1700,9 +1708,9 @@ export async function planWorktreeReclaim({
             .filter((e) => e.raw !== f.treePath && isBelow(e.raw, f.treePath))
             .map((e) => relative(f.treePath, e.raw).split(sep).join("/"));
           const treeBranch = (await gitReadOnlyAsync(["rev-parse", "--abbrev-ref", "HEAD"], f.treePath)).trim();
-          const treeHead = (await gitReadOnlyAsync(["rev-parse", "HEAD"], f.treePath)).trim();
+          // TD-138：HEAD 只读一次——treeHead 取指纹里同一次 rev-parse 的 head。
           const fingerprint = await computeTreeFingerprint(f.treePath, { nestedExcluded, git: ASYNC_GIT });
-          treeFactsCache.set(f.treePath, { treeBranch, treeHead, fingerprint });
+          treeFactsCache.set(f.treePath, { treeBranch, treeHead: fingerprint.head, fingerprint });
         } catch {
           treeFactsCache.set(f.treePath, null); // 读不出：每个求值方各自归 undeterminable
         }
@@ -2510,8 +2518,11 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   if (hazard) return { skip: TREE_CONTAINS_JUNCTION, detail: `${hazard.path}（${hazard.why}）` };
   // TD-374 b：索引标志（skip-worktree / assume-unchanged / 非正常缓存位 / gitlink）会把改动藏
   // 起来，status 看着干净其实不是——凡清点不了的一律保留。对每棵要删的树都查，不只脏树。
+  // TD-138：-v 与 -s 合并成一次 `ls-files -v -s`（同一份输出经现成拆解器拆回原两项
+  // 输入，与谱系克隆判脏同一套）；判定仍走 indexInventoryUnreliable，不是第二套规则。
   try {
-    if (indexInventoryUnreliable(gitReadOnly(["ls-files", "-v"], p), gitReadOnly(["ls-files", "-s"], p))) {
+    const inventory = splitIndexInventory(gitReadOnly(["ls-files", "-v", "-s"], p));
+    if (indexInventoryUnreliable(inventory.verbose, inventory.stage)) {
       return { skip: "inventory_unreadable", detail: "index_flags" };
     }
   } catch {

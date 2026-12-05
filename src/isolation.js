@@ -805,24 +805,32 @@ export function indexInventoryUnreliable(lsVerbose, lsStage) {
 /**
  * `git ls-files -v -s` 的组合输出拆回 indexInventoryUnreliable 的两份输入（TD-404 的
  * "一次调用拆两用"；TD-374 判脏判据的入参形状）。会审谱系克隆的判脏
- *（worktreeReclaim.inspectLineageClone）与 lead_workspace 克隆的删前判脏共用。
+ *（worktreeReclaim.inspectLineageClone）、reclaim 删前复核与 lead_workspace 克隆的
+ * 删前判脏共用。第 225 批续修必改 2：行格式严格校验——每个非空行按第一个 TAB
+ * 切开，TAB 前的字段段必须形如 `<标签字符> <6 位八进制模式> <40 或 64 位十六进制
+ * 对象名> <阶段 0-3>`，TAB 后的路径段只要求非空（任意字符，含 U+2028/U+2029 这类
+ * JS `.` 不匹配的行分隔符与内嵌 TAB 的引号形态）。不符合（缺 TAB、字段数不对、
+ * 模式/对象名/阶段格式不对、路径为空）一律抛错，绝不把畸形输出当"索引可信"放行。
+ * 调用方的 catch 按各自口径归"清点不了、保留"（reclaim 删前复核
+ * inventory_unreadable；谱系克隆与 lead_workspace 克隆 clone_unreadable），全部
+ * 是保守方向。
  * @param {string} lsFilesVerboseStage
  * @returns {{verbose:string, stage:string}}
  */
 export function splitIndexInventory(lsFilesVerboseStage) {
   const verbose = [];
   const stage = [];
+  const FIELDS = /^(\S) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-3])$/;
   for (const line of String(lsFilesVerboseStage).split(/\r?\n/)) {
     if (line.length === 0) continue;
     const tab = line.indexOf("\t");
-    if (tab < 0) {
-      verbose.push(line);
-      continue;
+    const path = tab < 0 ? "" : line.slice(tab + 1);
+    const m = tab >= 0 ? FIELDS.exec(line.slice(0, tab)) : null;
+    if (!m || path.length === 0) {
+      throw new Error(`splitIndexInventory: malformed ls-files -v -s line: ${JSON.stringify(line)}`);
     }
-    const fields = line.slice(0, tab);
-    const path = line.slice(tab + 1);
-    verbose.push(`${fields.slice(0, 1)} ${path}`);
-    stage.push(`${fields.slice(2)}\t${path}`);
+    verbose.push(`${m[1]} ${path}`);
+    stage.push(`${m[2]} ${m[3]} ${m[4]}\t${path}`);
   }
   return { verbose: verbose.join("\n"), stage: stage.join("\n") };
 }

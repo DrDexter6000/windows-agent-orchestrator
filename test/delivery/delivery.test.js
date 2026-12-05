@@ -2248,34 +2248,100 @@ test("2E-02: omitting rename destinations or sources from allowedPaths fails dis
 
 // ===== ID-B*: delivery identity check batching (single structured git query) =====
 //
-// assertDeliveryIdentity is the SSOT shared by packaging (verifyPostCommitIntegrity,
-// HEAD), verification and recovery (explicit commit). The historical form issued
-// FOUR separate `git show -s --format=%an|%ae|%cn|%ce` child processes per check.
-// These regressions pin the converged contract: exactly ONE git child query per
-// identity check, returning all four fields NUL-separated
-// (%an%x00%ae%x00%cn%x00%ce), same ref and same cwd as before. The proof counts
-// REAL child-process invocations through a narrowly-scoped delegating spy
-// (node:child_process.execFileSync + syncBuiltinESMExports, restored in finally)
-// — it is not a speed threshold.
+// The four WAO identity fields are read ONCE per check as part of one structured
+// `git show -s` child process, compared through the waoIdentityMismatch SSOT.
+// The historical form issued FOUR separate `git show -s --format=%an|%ae|%cn|%ce`
+// child processes per check. 第 225 批（TD-138）：打包门的身份问询并入同一提交的
+// 元数据合并读取（%an%x00%ae%x00%cn%x00%ce%x00%B，消息+身份一次 show）——
+// verifyDelivery/recover 早已是这一形态，打包门随之收敛。断言与 argv 同步更新。
+// The proof counts REAL child-process invocations through a narrowly-scoped
+// delegating spy (node:child_process.execFileSync + syncBuiltinESMExports,
+// restored in finally) — it is not a speed threshold.
 
-/** Identity-query detector: legacy per-field formats + the NUL-batched form. */
+/** Identity-query detector: legacy per-field formats + the NUL-batched forms. */
 const IDENTITY_QUERY_FORMATS = new Set([
   "--format=%an", "--format=%ae", "--format=%cn", "--format=%ce",
   "--format=%an%x00%ae%x00%cn%x00%ce",
+  "--format=%an%x00%ae%x00%cn%x00%ce%x00%B",
 ]);
 
-test("ID-B1: packageDelivery identity check issues exactly ONE git query (NUL-batched four fields, HEAD ref)", async () => {
+test("ID-B1: packageDelivery identity check issues exactly ONE git query (merged message+identity show, HEAD ref)", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = makeWorktree(repo);
   const require = createRequire(import.meta.url);
   const childProcess = require("node:child_process");
   const realExecFileSync = childProcess.execFileSync;
   const queries = [];
+  let ref = null;
   try {
     await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
     childProcess.execFileSync = (cmd, args, opts) => {
       if (cmd === "git" && Array.isArray(args) && args.some((a) => IDENTITY_QUERY_FORMATS.has(a))) {
         queries.push(args);
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    ref = packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] }));
+    assert.ok(ref.deliveryCommit, "packaging must succeed unchanged under the delegating spy");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    await cleanupRepo(repo);
+  }
+  assert.equal(queries.length, 1,
+    `identity check must issue exactly ONE git child query (observed ${queries.length})`);
+  // 续修必改 1：门按不可变的候选提交读（HEAD 在校验中途可被切走），ref 随之从
+  // "HEAD" 换成候选提交本身——ID-B* 原钉的"同 ref (HEAD)"由本断言更新。
+  assert.deepEqual(
+    queries[0],
+    ["show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", ref.deliveryCommit],
+    "the single query must be the merged message+identity NUL form against the immutable candidate commit",
+  );
+});
+
+// ===== TD-138 第 225 批：verifyPostCommitIntegrity 的合并只读元数据 =====
+//
+// 续修必改 1：第 1 步单独 `rev-parse HEAD` 先报"HEAD 不是候选提交"；此后所有提交
+// 对象检查一律按不可变的 candidateCommit 读（父提交与 tree 合成一次
+// `rev-parse <candidate>^ <candidate>^{tree}`，按位置严格解析）；全部检查通过、返回
+// 之前再复核一次 HEAD（校验中途被切走的 HEAD 在此兜住）。提交说明与身份四字段并入
+// 一次五段 NUL show、也按 candidateCommit 读。消息/身份之外的问题不动：rev-list
+// --count（与"父提交就是 base"不等价）、diff-tree、status 照旧。本组钉：进程数与
+// argv 形状（委托 spy 数真实子进程）、旧的单问零残留、畸形/非零退出仍走原失败路径
+//（commit_integrity + 回滚）、校验顺序不变、中途切 HEAD 与根提交两个真实场景。
+
+/** 打包门按候选提交的合并 rev-parse argv 形状（退出 0 的输出按位置解析）。 */
+const isGateCandidateRevParse = (args) => Array.isArray(args) && args.length === 3
+  && args[0] === "rev-parse"
+  && typeof args[1] === "string" && /^[0-9a-f]{40,64}\^$/.test(args[1])
+  && typeof args[2] === "string" && /^[0-9a-f]{40,64}\^\{tree\}$/.test(args[2]);
+
+/** 打包门身份/说明环境（commit-tree 造姊妹/孤儿提交用，与 WAO 打包身份一致）。 */
+function deliveryIdentityEnv() {
+  return {
+    ...process.env,
+    GIT_AUTHOR_NAME: DELIVERY_IDENTITY.name, GIT_AUTHOR_EMAIL: DELIVERY_IDENTITY.email,
+    GIT_COMMITTER_NAME: DELIVERY_IDENTITY.name, GIT_COMMITTER_EMAIL: DELIVERY_IDENTITY.email,
+  };
+}
+
+test("TD-138-B1: packaging gate issues exactly ONE merged rev-parse and ONE merged metadata show; no legacy single-question reads remain", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const counts = { mergedRevParse: 0, legacyParent: 0, legacyTree: 0, legacyMsg: 0, legacyIdentity: 0 };
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args)) {
+        if (isGateCandidateRevParse(args)) counts.mergedRevParse += 1;
+        if (args.length === 2 && args[0] === "rev-parse" && args[1] === "HEAD^") counts.legacyParent += 1;
+        if (args.length === 2 && args[0] === "rev-parse" && args[1] === "HEAD^{tree}") counts.legacyTree += 1;
+        if (args.includes("--format=%B")) counts.legacyMsg += 1;
+        if (args.includes("--format=%an%x00%ae%x00%cn%x00%ce")) counts.legacyIdentity += 1;
       }
       return realExecFileSync(cmd, args, opts);
     };
@@ -2287,13 +2353,268 @@ test("ID-B1: packageDelivery identity check issues exactly ONE git query (NUL-ba
     syncBuiltinESMExports();
     await cleanupRepo(repo);
   }
-  assert.equal(queries.length, 1,
-    `identity check must issue exactly ONE git child query (observed ${queries.length})`);
-  assert.deepEqual(
-    queries[0],
-    ["show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce", "HEAD"],
-    "the single query must be the structured NUL four-field form against the same ref (HEAD)",
-  );
+  assert.equal(counts.mergedRevParse, 1, "父提交/tree 恰好一次按候选提交的合并 rev-parse");
+  assert.equal(counts.legacyParent, 0, "不得再单独问 rev-parse HEAD^");
+  assert.equal(counts.legacyTree, 0, "不得再单独问 rev-parse HEAD^{tree}");
+  assert.equal(counts.legacyMsg, 0, "不得再单独问 show -s --format=%B");
+  assert.equal(counts.legacyIdentity, 0, "不得再单独问四字段身份 show");
+});
+
+test("TD-138-B2: merged candidate rev-parse exit-0 malformed shapes fail closed (commit_integrity + rollback, HEAD back at base)", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const sha1 = baseCommit;
+  const sha2 = "0123456789abcdef0123456789abcdef01234567";
+  const sha3 = "fedcba9876543210fedcba9876543210fedcba98";
+  const malformed = [
+    ["one line", `${sha1}\n`],
+    ["three lines", `${sha1}\n${sha2}\n${sha3}\n`],
+    ["empty middle line", `${sha1}\n\n${sha2}\n`],
+    ["empty output", ""],
+  ];
+  try {
+    for (const [label, payload] of malformed) {
+      await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+      childProcess.execFileSync = (cmd, args, opts) => {
+        if (cmd === "git" && isGateCandidateRevParse(args)) {
+          return payload;
+        }
+        return realExecFileSync(cmd, args, opts);
+      };
+      syncBuiltinESMExports();
+      assert.throws(
+        () => packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] })),
+        (err) => err.deliveryCode === "commit_integrity"
+          && /unexpected rev-parse output/.test(err.message)
+          && /branch rolled back to base, working-tree contents preserved/.test(err.message),
+        `malformed merged rev-parse output (${label}) must fail closed via the read-failure path`,
+      );
+      const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+      assert.equal(headNow, baseCommit, `(${label}) rollback must restore HEAD to base`);
+    }
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    await cleanupRepo(repo);
+  }
+});
+
+test("TD-138-B3: merged candidate rev-parse non-zero exit follows the same read-failure path (commit_integrity + rollback)", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && isGateCandidateRevParse(args)) {
+        throw Object.assign(new Error("injected merged rev-parse failure (128)"), { status: 128 });
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    assert.throws(
+      () => packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] })),
+      (err) => err.deliveryCode === "commit_integrity"
+        && /branch rolled back to base, working-tree contents preserved/.test(err.message),
+      "git failure on the merged read must keep the original fail-closed path",
+    );
+    const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    assert.equal(headNow, baseCommit, "rollback must restore HEAD to base");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    await cleanupRepo(repo);
+  }
+});
+
+test("TD-138-B4: merged metadata read — malformed output fails closed, and wrong message+identity reports the MESSAGE rejection first", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const COMBINED = "--format=%an%x00%ae%x00%cn%x00%ce%x00%B";
+  const cases = [
+    ["three segments (shape rejection)", "WAO Delivery\0wao-delivery@local\0WAO Delivery",
+      /message\+identity query for HEAD returned fewer than five NUL-separated segments/],
+    ["empty output (shape rejection)", "",
+      /message\+identity query for HEAD returned fewer than five NUL-separated segments/],
+    ["wrong message AND wrong identity (message first)", "Attacker\0attacker@evil\0Attacker\0attacker@evil\0totally wrong message",
+      /commit message \(/],
+  ];
+  try {
+    for (const [label, payload, messageShape] of cases) {
+      await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+      childProcess.execFileSync = (cmd, args, opts) => {
+        if (cmd === "git" && Array.isArray(args) && args.includes(COMBINED)) {
+          return payload;
+        }
+        return realExecFileSync(cmd, args, opts);
+      };
+      syncBuiltinESMExports();
+      assert.throws(
+        () => packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] })),
+        (err) => err.deliveryCode === "commit_integrity"
+          && messageShape.test(err.message)
+          && /branch rolled back to base, working-tree contents preserved/.test(err.message),
+        `merged metadata payload (${label}) must fail closed via the original path`,
+      );
+      const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+      assert.equal(headNow, baseCommit, `(${label}) rollback must restore HEAD to base`);
+    }
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    await cleanupRepo(repo);
+  }
+});
+
+// 续修必改 1 与复核的两个真实 git 场景。姊妹提交/孤儿根提交都在临时夹具仓里用
+// 真实 git 提前造好（与 WAO 打包身份一致），spy 只在指定调用序上动作：
+//   B5——门运行中途把工作树 HEAD 完整切到同父/同说明/同身份/同路径不同内容的姊妹
+//        提交：2–7 项按候选提交读全部照旧放行，打包成功且交付的就是候选提交
+//        （检查结果只取决于候选提交本身，与校验之后 HEAD 在哪无关；不设末尾复核，
+//        否则会误报并连累回滚把无关分支退到基线）。反例腿：候选对象本体被破坏
+//        （对象库文件被删）时门的候选读取失败，仍按 commit_integrity 报错回滚。
+//   B6——门第 1 步读到孤儿根提交（无父提交）：必须优先报出原来"HEAD 不是候选
+//        提交"的诊断，而不是落进父提交解析的读失败。
+
+test("TD-138-B5: HEAD switched mid-verification does not sway the gate (checks read the candidate); a broken candidate object still fails closed", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  // 姊妹提交：父同 base、说明同 wao-delivery: run_test0001、身份同 WAO 打包身份、
+  // 改动路径同 src/a.js、内容不同（树哈希必然不同）。
+  await writeFile(join(wtPath, "src", "a.js"), "const a = 'sibling content';\n");
+  execSync("git add src/a.js", { cwd: wtPath, stdio: "ignore" });
+  const siblingTree = execSync("git write-tree", { cwd: wtPath, encoding: "utf8" }).trim();
+  const sibling = execFileSync("git", ["commit-tree", siblingTree, "-p", baseCommit,
+    "-m", "wao-delivery: run_test0001"], { cwd: wtPath, encoding: "utf8", env: deliveryIdentityEnv() }).trim();
+  execSync("git reset -q --hard", { cwd: wtPath, stdio: "ignore" }); // 工作树/索引还原到 base
+  assert.notEqual(siblingTree, "", "夹具前提：姊妹树可写出");
+
+  // 正例腿：门运行中途 HEAD 完整切到姊妹（HEAD+索引+工作树）→ 检查 2–7 读不可变
+  // 候选提交，全部放行；第 8 步 status 对的是切换后的工作树，干净；打包成功。
+  let switched = 0;
+  let ref = null;
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args) && isGateCandidateRevParse(args)) {
+        switched += 1;
+        realExecFileSync("git", ["reset", "--hard", sibling], opts);
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    ref = packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] }));
+    assert.ok(ref.deliveryCommit, "中途切走 HEAD 不得影响按候选提交读的门检查");
+    assert.notEqual(ref.deliveryCommit, sibling, "交付的是候选提交，不是切过去的姊妹");
+    assert.equal(ref.baseCommit, baseCommit, "base 不变");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(switched, 1, "夹具前提：切换恰好发生一次（注入缝真的生效）");
+  const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+  assert.equal(headNow, sibling, "夹具前提：工作树停在被切到的姊妹分支上（门不碰它）");
+  await cleanupRepo(repo);
+
+  // 反例腿：同一场景，但候选对象本体被破坏（loose object 文件删除——哈希即内容，
+  // 这是"候选提交被篡改"唯一现实可达的形态）→ 候选读取失败，仍按 commit_integrity
+  // 报错并回滚（fail closed 不依赖末尾复核）。
+  const { repo: repo2, baseCommit: base2 } = await makeRepo();
+  const wtPath2 = makeWorktree(repo2);
+  let candidateSeen = null;
+  let candidateRevParseSeen = 0;
+  try {
+    await writeFile(join(wtPath2, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args)) {
+        if (args[0] === "update-ref") candidateSeen = args[2]; // CAS 的第三参即候选
+        if (isGateCandidateRevParse(args)) {
+          candidateRevParseSeen += 1;
+          // 门按候选读的第一问（父提交/tree）之前，把候选的 loose object 删掉。
+          const objectsDir = resolve(wtPath2, execSync("git rev-parse --git-path objects",
+            { cwd: wtPath2, encoding: "utf8" }).trim());
+          const sha = candidateSeen;
+          rmSync(join(objectsDir, sha.slice(0, 2), sha.slice(2)), { force: true });
+        }
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    assert.throws(
+      () => packageDelivery(baseInput(wtPath2, base2, { verificationCommands: ["echo ok"] })),
+      (err) => err.deliveryCode === "commit_integrity"
+        && /branch rolled back to base, working-tree contents preserved/.test(err.message),
+      "候选对象被破坏 → 按候选读失败，仍 fail closed 回滚",
+    );
+    const headAfter = execSync("git rev-parse HEAD", { cwd: wtPath2, encoding: "utf8" }).trim();
+    assert.equal(headAfter, base2, "回滚把 HEAD 拉回 base");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    await cleanupRepo(repo2);
+  }
+  assert.ok(candidateSeen, "夹具前提：候选提交从 CAS 观察到位");
+  assert.equal(candidateRevParseSeen, 1, "夹具前提：破坏恰好发生在门的候选读取之前一次");
+});
+
+test("TD-138-B6: root-commit HEAD at the gate reports the original HEAD-mismatch diagnostic before parent parsing", async () => {
+  const { repo, baseCommit } = await makeRepo();
+  const wtPath = makeWorktree(repo);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  // 孤儿根提交（无父）：不触碰 HEAD，用空树 + commit-tree 直接造。
+  const emptyTree = execSync("git mktree", { cwd: wtPath, encoding: "utf8", input: "" }).trim();
+  const orphanRoot = execFileSync("git", ["commit-tree", emptyTree, "-m", "orphan root"],
+    { cwd: wtPath, encoding: "utf8", env: deliveryIdentityEnv() }).trim();
+  assert.notEqual(orphanRoot, baseCommit, "夹具前提：根提交异于 base");
+  let sawUpdateRef = false;
+  let candidateObserved = null;
+  let hijacked = 0;
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args)) {
+        if (args[0] === "update-ref") {
+          sawUpdateRef = true;
+          candidateObserved = args[2]; // CAS 的第三个参数就是候选提交
+        }
+        if (sawUpdateRef && hijacked === 0 && args[0] === "rev-parse" && args[1] === "HEAD"
+          && args.length === 2) {
+          hijacked += 1;
+          return `${orphanRoot}\n`; // 门第 1 步读到根提交
+        }
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    assert.throws(
+      () => packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] })),
+      (err) => err.deliveryCode === "commit_integrity"
+        && err.message === `HEAD (${orphanRoot}) is not candidate commit (${candidateObserved})`
+          + "; branch rolled back to base, working-tree contents preserved",
+      "根提交形态必须优先报出原来的 HEAD 不符诊断（逐字节）",
+    );
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+    const headNow = execSync("git rev-parse HEAD", { cwd: wtPath, encoding: "utf8" }).trim();
+    assert.equal(headNow, baseCommit, "回滚把 HEAD 拉回 base");
+    await cleanupRepo(repo);
+  }
+  assert.equal(hijacked, 1, "夹具前提：第 1 步的读取被注入恰好一次");
+  assert.ok(candidateObserved, "夹具前提：候选提交从 CAS 观察到位");
 });
 
 // ===== TD-138 A：交付证明点的合并拓扑读取 =====
