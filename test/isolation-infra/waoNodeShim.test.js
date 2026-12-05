@@ -164,6 +164,26 @@ test("(b) WAO_NODE 未设、两个约定路径都不存在、PATH 无 node → e
   }
 });
 
+// ===== (b2) WAO_NODE 指向不存在的文件 → 补救只建议改指/清掉它，不建议往约定目录装 =====
+test("(b2) WAO_NODE 指向不存在的文件、PATH 无 node → exit 127，补救不建议约定目录（它们没参与查找）", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "wao-shim-envmiss-"));
+  try {
+    const laRoot = join(tmp, "localappdata");
+    mkdirSync(laRoot);
+    const r = runShim(
+      minimalEnv({ LOCALAPPDATA: laRoot, WAO_NODE: join(tmp, "no-such-node.exe") }),
+      ["-e", "console.log('should-not-run')"]
+    );
+    assert.equal(r.status, 127, `应 exit 127，实际 ${r.status}；stderr: ${r.stderr}`);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /已跳过/, "写明约定目录已跳过");
+    assert.match(r.stderr, /清掉 WAO_NODE/, "补救建议改指或清掉 WAO_NODE");
+    assert.doesNotMatch(r.stderr, /请把受支持的 Node 装到/, "不建议往没参与查找的约定目录装");
+  } finally {
+    rmrfRetry(tmp);
+  }
+});
+
 // ===== (c) PATH 上是 v24.1.0（低于放行下限）→ 拒绝 =====
 test("(c) 最小 PATH 上是 v24.1.0 的 node（低于 24.23.0）→ exit 127 + guard 拒绝文案（不转发）", () => {
   const tmp = mkdtempSync(join(tmpdir(), "wao-shim-v24-"));
