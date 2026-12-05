@@ -7,7 +7,7 @@
 //
 // 依赖：
 //   - 外部模块：../transcript.js（readTranscript/findState）、../metrics.js
-//     （aggregateRunUsages/aggregateSummary/formatDuration）、../diagnosis.js
+//     （formatDuration）、../diagnosis.js
 //     （diagnoseFailure）、../waoDir.js
 //     （getWaoStateDir）、../waoStage.js（summarizeStages）
 //   - 共享 service：../application/runWait.js（runs wait 的等待服务；MCP
@@ -21,8 +21,9 @@
 // （runDeliveryRepackage），都是薄适配层，与 `runs delivery reverify` 同一模式。
 //
 // 本模块内部 helper：parseDuration（runs prune --older-than 与 runs list
-// --since 共用的唯一 duration 解析器，TD-153 提为导出）、loadRunFiles（runs 族
-// 专用）、archiveMonthFromTs/mtimeMonth（runs prune --archive 专用，R23-B1）。
+// --since 共用的唯一 duration 解析器，TD-153 提为导出）、archiveMonthFromTs/mtimeMonth
+//（runs prune --archive 专用，R23-B1）。第 227 批：run 文件枚举移至 ./runsFiles.js，
+// runs metrics 移至 ./runsMetrics.js。
 
 import { unlink, readFile, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";

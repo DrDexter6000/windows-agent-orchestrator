@@ -259,7 +259,8 @@ async function main(argv) {
 
 // TD-98 阶段 2b：runs 命令族（runsCommand + buildDashboard + runsDashboardCommand +
 // list/summary/prune/grep/metrics/scorecard/diagnose + loadRunFiles + parseDuration）
-// 已移至 src/commands/runs.js（上方 import + re-export）。
+// 已移至 src/commands/runs.js（上方 import + re-export；第 227 批起 loadRunFiles 在
+// runsFiles.js、metrics 在 runsMetrics.js）。
 
 
 // TD-98 阶段 2d：wao 命令族（waoCommand 派遣器 + waoDoctorCommand + waoInit/Handoff/Decision/

@@ -2546,70 +2546,73 @@ test("TD-138-B6: root-commit HEAD at the gate reports the original HEAD-mismatch
 test("TD-138-B7: branch switched after the gate's last status — packaging returns the candidate and neither the delivery branch nor the unrelated branch is rolled back", async () => {
   const { repo, baseCommit } = await makeRepo();
   const wtPath = makeWorktree(repo);
-  const require = createRequire(import.meta.url);
-  const childProcess = require("node:child_process");
-  const realExecFileSync = childProcess.execFileSync;
-  // 无关分支：经 plumbing 造一条独立提交（父同 base、树同 base、说明不同），
-  // 挂在不占用任何工作树的分支上——若被回滚波及，它的 ref 会退回 base。
-  const unrelatedTip = fixtureGit(
-    ["commit-tree", fixtureGit(["write-tree"], wtPath), "-p", baseCommit, "-m", "unrelated branch tip"],
-    wtPath,
-  );
-  fixtureGit(["update-ref", "refs/heads/unrelated", unrelatedTip], repo);
-  assert.notEqual(unrelatedTip, baseCommit, "夹具前提：无关分支指向独立提交");
-  const unrelatedBefore = fixtureGit(["rev-parse", "refs/heads/unrelated"], repo);
-
-  // 注入缝（与 TD-138-B5 同款委托 spy）：门第 6+7 步的合并 show 一出现即武装；
-  // 打包内此后的第一次门内 status（argv 即第 8 步形状）真跑完后，把工作树完整
-  // 切到无关分支。此前的同 argv status（重检工作树）都在武装之前，不会被误认。
-  const isGateFinalStatus = (args) => args.length === 5
-    && args[0] === "--no-optional-locks"
-    && args[1] === "status"
-    && args[2] === "--porcelain=v1"
-    && args[3] === "-z"
-    && args[4] === "--untracked-files=all";
-  let armed = false;
-  let switched = 0;
-  let candidate = null;
-  let ref = null;
   try {
-    await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
-    childProcess.execFileSync = (cmd, args, opts) => {
-      if (cmd === "git" && Array.isArray(args)) {
-        if (args.includes("--format=%an%x00%ae%x00%cn%x00%ce%x00%B")) armed = true;
-        if (armed && switched === 0 && isGateFinalStatus(args)) {
-          switched += 1;
-          const out = realExecFileSync(cmd, args, opts); // 第 8 步照常真跑
-          realExecFileSync("git", ["checkout", "unrelated"], {
-            cwd: opts.cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-          });
-          return out;
+    const require = createRequire(import.meta.url);
+    const childProcess = require("node:child_process");
+    const realExecFileSync = childProcess.execFileSync;
+    // 无关分支：经 plumbing 造一条独立提交（父同 base、树同 base、说明不同），
+    // 挂在不占用任何工作树的分支上——若被回滚波及，它的 ref 会退回 base。
+    const unrelatedTip = fixtureGit(
+      ["commit-tree", fixtureGit(["write-tree"], wtPath), "-p", baseCommit, "-m", "unrelated branch tip"],
+      wtPath,
+    );
+    fixtureGit(["update-ref", "refs/heads/unrelated", unrelatedTip], repo);
+    assert.notEqual(unrelatedTip, baseCommit, "夹具前提：无关分支指向独立提交");
+    const unrelatedBefore = fixtureGit(["rev-parse", "refs/heads/unrelated"], repo);
+
+    // 注入缝（与 TD-138-B5 同款委托 spy）：门第 6+7 步的合并 show 一出现即武装；
+    // 打包内此后的第一次门内 status（argv 即第 8 步形状）真跑完后，把工作树完整
+    // 切到无关分支。此前的同 argv status（重检工作树）都在武装之前，不会被误认。
+    const isGateFinalStatus = (args) => args.length === 5
+      && args[0] === "--no-optional-locks"
+      && args[1] === "status"
+      && args[2] === "--porcelain=v1"
+      && args[3] === "-z"
+      && args[4] === "--untracked-files=all";
+    let armed = false;
+    let switched = 0;
+    let candidate = null;
+    let ref = null;
+    try {
+      await writeFile(join(wtPath, "src", "a.js"), "const a = 2;\n");
+      childProcess.execFileSync = (cmd, args, opts) => {
+        if (cmd === "git" && Array.isArray(args)) {
+          if (args.includes("--format=%an%x00%ae%x00%cn%x00%ce%x00%B")) armed = true;
+          if (armed && switched === 0 && isGateFinalStatus(args)) {
+            switched += 1;
+            const out = realExecFileSync(cmd, args, opts); // 第 8 步照常真跑
+            realExecFileSync("git", ["checkout", "unrelated"], {
+              cwd: opts.cwd, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
+            });
+            return out;
+          }
+          if (args[0] === "update-ref") candidate = args[2]; // CAS 的第三参即候选
         }
-        if (args[0] === "update-ref") candidate = args[2]; // CAS 的第三参即候选
-      }
-      return realExecFileSync(cmd, args, opts);
-    };
-    syncBuiltinESMExports();
-    ref = packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] }));
-    assert.ok(ref.deliveryCommit, "门尾段切走工作树不得影响打包成功");
+        return realExecFileSync(cmd, args, opts);
+      };
+      syncBuiltinESMExports();
+      ref = packageDelivery(baseInput(wtPath, baseCommit, { verificationCommands: ["echo ok"] }));
+      assert.ok(ref.deliveryCommit, "门尾段切走工作树不得影响打包成功");
+    } finally {
+      childProcess.execFileSync = realExecFileSync;
+      syncBuiltinESMExports();
+    }
+    assert.equal(switched, 1, "夹具前提：切换恰好发生一次（注入缝真的生效）");
+    assert.ok(candidate, "夹具前提：候选提交从 CAS 观察到位");
+    assert.equal(ref.deliveryCommit, candidate, "打包返回本次写入的候选提交哈希");
+    assert.equal(
+      fixtureGit(["rev-parse", `refs/heads/${BRANCH}`], repo),
+      candidate,
+      "交付分支 ref 保持指向候选提交",
+    );
+    assert.equal(
+      fixtureGit(["rev-parse", "refs/heads/unrelated"], repo),
+      unrelatedBefore,
+      "无关分支 ref 保持原指向（没有被回滚退回 base）",
+    );
   } finally {
-    childProcess.execFileSync = realExecFileSync;
-    syncBuiltinESMExports();
+    await cleanupRepo(repo);
   }
-  assert.equal(switched, 1, "夹具前提：切换恰好发生一次（注入缝真的生效）");
-  assert.ok(candidate, "夹具前提：候选提交从 CAS 观察到位");
-  assert.equal(ref.deliveryCommit, candidate, "打包返回本次写入的候选提交哈希");
-  assert.equal(
-    fixtureGit(["rev-parse", `refs/heads/${BRANCH}`], repo),
-    candidate,
-    "交付分支 ref 保持指向候选提交",
-  );
-  assert.equal(
-    fixtureGit(["rev-parse", "refs/heads/unrelated"], repo),
-    unrelatedBefore,
-    "无关分支 ref 保持原指向（没有被回滚退回 base）",
-  );
-  await cleanupRepo(repo);
 });
 
 // ===== TD-138 A：交付证明点的合并拓扑读取 =====

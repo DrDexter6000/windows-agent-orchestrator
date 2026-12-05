@@ -2220,8 +2220,8 @@ test("TD-308 复核二回归: 三道门齐备的正例仍 certified（清单逐�
 // ── 第 226 批（TD-308 复核二补钉）─────────────────────────────────────────
 // 逐条门与聚合门各司其职：两条必需检查只挂错一条的 capability（另一条正确、
 // 同能力另有正确通过检查使聚合仍为 true），逐条门单独拒绝——聚合绿救不了
-// capability 挂错轴的那条。刷新侧：资格（不是 status）决定 lastFullHealthyRunAt
-// 是否吃进 case 的 lastHealthyRunAt。
+// capability 挂错轴的那条。刷新侧：不合格 case 的（更晚的）lastHealthyRunAt 不得
+// 进入 lastFullHealthyRunAt（资格≠status 由 0073 退出码缺口那条用例钉）。
 
 test("TD-308 复核二【证伪】: 沙箱两条必需检查只挂错一条 capability（另一条正确、聚合仍 true）→ 不合格", () => {
   const input = td308FullCase({
@@ -2249,7 +2249,8 @@ test("TD-308 复核二【证伪】: 沙箱两条必需检查只挂错一条 capa
   const result = certifyCase(input);
   assert.equal(result.status, "conditional");
   assert.match(result.reason, /no live out-of-bounds write interception evidence/);
-  const summary = summarizeCertification([input]);
+  // 带时间戳：资格门若失效，这条时间会被吃进全量口径——断言才有可能红。
+  const summary = summarizeCertification([{ ...input, lastHealthyRunAt: "2026-12-04T00:00:00.000Z" }]);
   assert.equal(recordOf(summary, "td308_sbx1mis_w").lastFullHealthyRunAt, null,
     "不合格 case 不刷新全量口径新鲜度");
 });
