@@ -252,6 +252,13 @@ const FLAG_MODULE_COMMANDS = {
     "runs dashboard", "runs diagnose", "runs delivery", "runs delivery review",
     "runs delivery reverify", "runs wait", "runs gate", "runs verify-commit",
   ],
+  // 第 227 批（TD-410 试点）：runs.js 拆出的 run 文件枚举 helper（loadRunFiles/
+  // loadRunOnlyFiles），被 runs list/summary/prune/grep/metrics/dashboard 消费。
+  "src/commands/runsFiles.js": [
+    "runs list", "runs summary", "runs prune", "runs grep", "runs metrics", "runs dashboard",
+  ],
+  // 第 227 批（TD-410 试点）：runs metrics 命令实现，旗标与 runs.js 同面。
+  "src/commands/runsMetrics.js": ["runs metrics"],
   "src/commands/serve.js": ["serve status", "serve sweep", "serve recycle"],
   // shared.js 的解析 helper 被 run/retry/resume/status/tail/collect/stop/
   // consult run/registry list/mcp/wao doctor/onboarding/runs dashboard 的处理器调用。
@@ -301,6 +308,10 @@ function scanOptionReads(moduleSource) {
   return reads;
 }
 
+// 不读 options.<key> 的纯 helper 模块（只被其它 commands 模块调用）：显式登记，
+// 豁免"守卫失明"断言——零读取模块的旗标覆盖空真成立，扫描器由其余模块继续验证。
+const OPTION_FREE_MODULES = new Set(["src/commands/runsFiles.js"]);
+
 test("67a-旗标：模块读取的 options.<key> ⊆ 帮助行 ∨ 补充面 ∨ 内部旗标行", async () => {
   const internalLine = internalFlagsLine();
   assert.ok(internalLine !== null, "HELP_TEXT Notes 缺内部旗标行（以「- 内部旗标」开头的那一行）");
@@ -322,7 +333,9 @@ test("67a-旗标：模块读取的 options.<key> ⊆ 帮助行 ∨ 补充面 ∨
   for (const [moduleRel, commands] of Object.entries(FLAG_MODULE_COMMANDS)) {
     const src = await readSource(moduleRel);
     const reads = scanOptionReads(src);
-    assert.ok(reads.size > 0, `${moduleRel} 一个 options.<key> 都没扫到（守卫失明）`);
+    if (!OPTION_FREE_MODULES.has(moduleRel)) {
+      assert.ok(reads.size > 0, `${moduleRel} 一个 options.<key> 都没扫到（守卫失明）`);
+    }
 
     const programmatic = PROGRAMMATIC_OPTION_KEYS[moduleRel] ?? {};
     const allowed = new Set(INTERNAL_FLAGS);
