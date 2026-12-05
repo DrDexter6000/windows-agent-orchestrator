@@ -18,6 +18,9 @@ import { dirname, join } from "node:path";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SERVER_SRC = readFileSync(join(REPO_ROOT, "src", "mcp", "server.js"), "utf8");
+// 第 229 批（TD-410）：顶层常量/schema 按工具拆到 src/mcp/tools/（纯搬迁）；闭集
+// SSOT 常量本体的形状钉跟着声明走——DELIVERY_PENDING_GUIDANCE 在 tools/shared.js。
+const SHARED_SRC = readFileSync(join(REPO_ROOT, "src", "mcp", "tools", "shared.js"), "utf8");
 
 // isError: true 与 structuredContent 同处一个 return 对象字面量的共现对——
 // 每一处都必须引用 C2 同源文本常量。判同对象的方法：以 structuredContent 为
@@ -59,6 +62,7 @@ test("TD-241 守卫②: pending 回执指引必须进 structuredContent（闭集
   }
   assert.deepEqual(offenders, [],
     `pending 发射点必须携带 guidance: [...DELIVERY_PENDING_GUIDANCE]（claude 成功面只读 structuredContent）：\n${offenders.join("\n")}`);
-  // SSOT 常量本体形状钉：闭集两个成员、语义不得静默变更。
-  assert.match(SERVER_SRC, /DELIVERY_PENDING_GUIDANCE = Object\.freeze\(\[\s*"poll_run_delivery_with_waitMs_for_settled_outcome",\s*"do_not_reenter_reentry_reexecutes_verification",\s*\]\)/);
+  // SSOT 常量本体形状钉：闭集两个成员、语义不得静默变更（第 229 批起常量在
+  // tools/shared.js，server.js 处理函数经 import 引用）。
+  assert.match(SHARED_SRC, /DELIVERY_PENDING_GUIDANCE = Object\.freeze\(\[\s*"poll_run_delivery_with_waitMs_for_settled_outcome",\s*"do_not_reenter_reentry_reexecutes_verification",\s*\]\)/);
 });

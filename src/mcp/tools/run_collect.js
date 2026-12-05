@@ -1,0 +1,146 @@
+// src/mcp/tools/run_collect.js
+//
+// TD-410（第 229 批）：run_collect 的输入/输出 schema、固定文案与分页一致性守卫。从 src/mcp/server.js 原样拆出（纯搬迁，
+// 行为不变）；server.js 经 import 使用，导出面不变。
+
+import { z } from "zod";
+import { WORKSPACE_MISMATCH_REASONS_TEXT } from "../../application/runWorkspaceOwnership.js";
+import {
+  CURSOR_REJECTED_GUIDANCE,
+  READ_AGENT_ID_SCHEMA,
+  AVAILABLE_DRILLDOWNS,
+} from "./shared.js";
+
+// ===== run_collect bounded projection constants =====
+//
+// M11-4: the projection algorithm + cursor codec live in the shared
+// application module src/application/runCollectProjection.js. Both MCP and
+// CLI delegate to it — there is no second projection algorithm here. The
+// schema constants below are the MCP output contract only.
+
+// 2026-10-02 Lead 体验批（会审 Q2 双通道）：MCP 固定错误文本追加静态诊断指路
+// （静态后缀不破坏"绝不泄漏原始异常"契约；collect 取回失败 ≠ 运行失败——
+// run_diagnose 给的是已记录的运行状态与失败证据，不承诺解释取回故障本身）。
+export const COLLECT_ERROR_TEXT = "run_collect failed — call run_diagnose for the recorded run state and failure evidence";
+// 归属拒绝专属固定文案：目标证明通过，但转录记录的归属不属于它。核验在读之后、
+// serve 取回与审计追加之前 fail-closed（零写入）。固定文案，不回显绝对路径或任何
+// 动态值。TD-324（83 批 W2）：原因清单补全为 ownership SSOT 的六类（此前只列了
+// 另一项目/子目录或非 Git/legacy 三类，漏了相对或已消失、重复、缺 cwd、冲突），
+// 清单本体由 WORKSPACE_MISMATCH_REASONS_TEXT 单一持有；结尾"零写入、换根重试"
+// 的说法不变。
+export const COLLECT_WORKSPACE_MISMATCH_TEXT =
+  "run_collect refused: this run does not belong to the project given by "
+  + `expectedWorkspaceRoot — ${WORKSPACE_MISMATCH_REASONS_TEXT}. `
+  + "Nothing was written; retry with the run's own project root.";
+export const COLLECT_CURSOR_REJECTED_TEXT = `run_collect failed — ${CURSOR_REJECTED_GUIDANCE}`;
+export const COLLECT_LIMIT = 50;
+// Cursor alphabet: base64url (RFC 4648 §5), no padding. ≤192 chars.
+const COLLECT_CURSOR_RE = /^[A-Za-z0-9_-]+$/;
+const COLLECT_CURSOR_MAX = 192;
+
+export const RUN_COLLECT_INPUT = z.object({
+  runId: z.string().min(1),
+  // cursor format is validated INSIDE the handler (via the projection layer)
+  // so that malformed cursors collapse to the fixed `run_collect failed`
+  // text rather than leaking an SDK input-validation error to the caller.
+  // The schema here only accepts an optional string; the trust boundary is
+  // the handler's try/catch.
+  cursor: z.string().optional(),
+  // M12-2A: optional projection mode (closed set). omitted ≡ "full". compact
+  // returns the last assistant verbatim text + full evidence counts in one
+  // call; compact does NOT accept a cursor (rejected in the handler before the
+  // service call). compact is NOT a semantic summary and does NOT decide
+  // whether full output is needed.
+  mode: z.enum(["full", "compact"]).optional(),
+  // per-call target (proved — run_collect appends an audit event to the
+  // run's transcript, so it is an A-class call). The run must belong to it;
+  // the default binding is not consulted. 第 135 批：wire 必填。
+  expectedWorkspaceRoot: z.string().min(1).max(1024),
+}).strict();
+
+const COLLECTED_MESSAGE = z.object({
+  role: z.string(),
+  text: z.string(),
+  truncated: z.boolean(),
+  // TD-224 (2026-10-08): mechanical continuation marker. Present (const true)
+  // ONLY on slices that begin mid-message — a later in-page slice of the same
+  // message, or the first slice after a mid-message cursor resume. Message-
+  // start slices OMIT the key (absent ≡ message start); the projection never
+  // emits false, which keeps compact entries (run_await_result's compact
+  // consumer included) byte-shape-compatible. Reassembly: glue a
+  // continuation:true entry onto the previous entry; an entry without the key
+  // starts a new message. z.literal mirrors the existing optional-marker
+  // pattern (`view: z.literal("compact").optional()` below) — SDK-proven shape.
+  continuation: z.literal(true).optional(),
+});
+
+export const RUN_COLLECT_OUTPUT = z.object({
+  runId: z.string(),
+  agentId: READ_AGENT_ID_SCHEMA,
+  backend: z.string(),
+  reconstructed: z.boolean(),
+  itemCount: z.number(),
+  messages: z.array(COLLECTED_MESSAGE),
+  evidenceCounts: z.object({
+    message: z.number(),
+    command: z.number(),
+    toolUse: z.number(),
+    toolResult: z.number(),
+    fileWritten: z.number(),
+    other: z.number(),
+  }),
+  truncated: z.boolean(),
+  nextCursor: z.string().regex(COLLECT_CURSOR_RE).max(COLLECT_CURSOR_MAX).nullable(),
+  // M12-2A compact-only fields. Optional so full output (the default and the
+  // existing machine-projection contract) carries NONE of them. compact always
+  // sets all three; a strict-schema violation collapses to `run_collect failed`.
+  // No discriminatedUnion / superRefine (SDK-compat risk): the handler/projection
+  // causal tests lock which fields appear in which variant.
+  view: z.literal("compact").optional(),
+  compactStatus: z.enum(["available", "empty", "too_large"]).optional(),
+  assistantMessageCount: z.number().int().nonnegative().optional(),
+  // TD-224: compact-only too_large degradation guidance. Static text set by
+  // the handler exactly when compactStatus === "too_large" (see
+  // COLLECT_COMPACT_TOO_LARGE_GUIDANCE); absent in every other variant. The
+  // text block is JSON.stringify(parsed), so the guidance reaches BOTH the
+  // text content and structuredContent from this one field.
+  compactFallback: z.string().optional(),
+  // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
+  // AVAILABLE_DRILLDOWNS). Only the standalone observation outputs expose it;
+  // the delivery BASE shape deliberately does not carry the field.
+  availableDrilldowns: AVAILABLE_DRILLDOWNS,
+}).strict();
+
+export const RUN_COLLECT_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+
+export const RUN_COLLECT_DESCRIPTION =
+  // 必须保留：not idempotent（M12-10-G 钉，审计追加副作用）；compact 语义。
+  "Collect a run's worker output: bounded, redacted assistant text + evidence counts. " +
+  "expectedWorkspaceRoot (absolute Git worktree top-level); the run must " +
+  "belong to it. Each call appends one messages.collected audit event (not idempotent); " +
+  "cursor = prior nextCursor. mode=compact returns the last assistant text verbatim " +
+  "(<=4000 chars) + full evidence counts; no cursor, no semantic summary.";
+
+// TD-121: page-level truncation must exactly mirror cursor presence (TD-119
+// withheld-only semantics: truncated === hasMore, and hasMore <=> nextCursor).
+// Checked at the MCP boundary so a regression BELOW the projection layer
+// collapses to the fixed error instead of leaking an inconsistent page.
+// Strict boolean comparison on purpose: a wrong-typed value is a violation
+// (fail-closed), and entry-level messages[].truncated (slice marker) is
+// intentionally NOT consulted. Pure; exported for direct unit teeth.
+export function collectPageConsistencyViolation(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return true;
+  const { truncated, nextCursor } = payload;
+  if (typeof truncated !== "boolean") return true;
+  if (nextCursor !== null && typeof nextCursor !== "string") return true;
+  // An empty string is a wrong-VALUED cursor (COLLECT_CURSOR_RE is "+"), so it
+  // is a violation in BOTH pairings: counting "" as present would pass
+  // truncated:true + "", counting it as absent would pass truncated:false + "".
+  if (nextCursor === "") return true;
+  return truncated !== (nextCursor != null);
+}

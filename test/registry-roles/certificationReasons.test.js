@@ -357,13 +357,19 @@ test("TD-111-R2c: identity 不匹配 → 认证（含新字段）不可继承；
 // =====================================================================
 
 test("TD-111-R3: AGENT_ENTRY/lead_preflight 的 certificationReasonCode enum 派生自 SSOT", async () => {
-  const src = readFileSync(new URL("../../src/mcp/server.js", import.meta.url), "utf8");
+  // 第 229 批（TD-410）：AGENT_ENTRY（及其 SSOT import）搬到 src/mcp/tools/shared.js，
+  // LEAD_PREFLIGHT_OUTPUT（复用 AGENT_ENTRY 的 workers 数组）搬到
+  // src/mcp/tools/lead_preflight.js（均纯搬迁）；守卫跟着声明走，第 5 条对三个
+  // 文件都查（不放宽）。
+  const src = readFileSync(new URL("../../src/mcp/tools/shared.js", import.meta.url), "utf8");
+  const leadSrc = readFileSync(new URL("../../src/mcp/tools/lead_preflight.js", import.meta.url), "utf8");
+  const serverSrc = readFileSync(new URL("../../src/mcp/server.js", import.meta.url), "utf8");
 
-  // 1. server.js 从 SSOT import（同源接线，READ_FAILURE_REASONS 范式）。
+  // 1. 消费 AGENT_ENTRY 的模块从 SSOT import（同源接线，READ_FAILURE_REASONS 范式）。
   assert.match(
     src,
     /import\s*\{[^}]*\bCERTIFICATION_REASON_CODES\b[^}]*\}\s*from\s*["'][^"']*application\/certificationReasons\.js["']/,
-    "server.js 必须从 src/application/certificationReasons.js import CERTIFICATION_REASON_CODES",
+    "tools/shared.js 必须从 src/application/certificationReasons.js import CERTIFICATION_REASON_CODES",
   );
 
   // 2. AGENT_ENTRY 声明 certificationReasonCode：enum 由 SSOT 常量展开派生。
@@ -386,17 +392,19 @@ test("TD-111-R3: AGENT_ENTRY/lead_preflight 的 certificationReasonCode enum 派
     (src.match(/certificationReasonCode:\s*z\.enum\(\[\.\.\.CERTIFICATION_REASON_CODES\]\)/g) ?? []).length >= 1,
     "AGENT_ENTRY（lead_preflight.workers 复用同一对象）的 enum 从 SSOT 派生",
   );
-  assert.match(src, /workers:\s*z\.array\(AGENT_ENTRY\)\.nullable\(\)/,
+  assert.match(leadSrc, /workers:\s*z\.array\(AGENT_ENTRY\)\.nullable\(\)/,
     "LEAD_PREFLIGHT_OUTPUT.workers 直接复用 AGENT_ENTRY（同一 schema，决定 0129；无人工上限）");
   assert.match(src, /certificationLastHealthyAt:\s*z\.string\(\)\.nullable\(\)/);
 
-  // 5. 无第二份手工清单：SSOT 码值不得以字符串字面量形式再出现在 server.js。
+  // 5. 无第二份手工清单：SSOT 码值不得以字符串字面量形式再出现在 adapter 源码。
   const { CERTIFICATION_REASON_CODES } = await loadSsot();
-  for (const code of CERTIFICATION_REASON_CODES) {
-    assert.ok(
-      !src.includes(`"${code}"`),
-      `server.js 不得维护第二份手写码清单（发现字面量 "${code}"）`,
-    );
+  for (const [label, text] of [["tools/shared.js", src], ["tools/lead_preflight.js", leadSrc], ["server.js", serverSrc]]) {
+    for (const code of CERTIFICATION_REASON_CODES) {
+      assert.ok(
+        !text.includes(`"${code}"`),
+        `${label} 不得维护第二份手写码清单（发现字面量 "${code}"）`,
+      );
+    }
   }
 });
 

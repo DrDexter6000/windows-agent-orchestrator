@@ -364,24 +364,28 @@ test("AGENT_ONBOARDING.md 最小安装闭环必须使用现行车道名和显式
 
 // playbook catalog 是 MCP resources（wao://playbooks），固定 fail-closed 错误文案
 // 必须是 resource 取向（summary/detail），绝不复现已移除的工具名。本守卫把手册
-// results 页绑定到 src/mcp/server.js 的运行时常量：从 server 源码（SSOT）读出
-// 常量值，断言文档记载的恰是这些字符串，且已移除的工具名在手册与运行时都不复存。
+// results 页绑定到这些运行时常量（第 229 批起 SSOT 在 src/mcp/tools/resources.js，
+// 纯搬迁自 server.js）：从源码（SSOT）读出常量值，断言文档记载的恰是这些字符串，
+// 且已移除的工具名在手册与运行时都不复存。
 test("playbook resources 固定错误文案与 server.js 运行时常量绑定（使用手册 results 页，无漂移）", () => {
-  const server = read("src/mcp/server.js");
+  const resources = read("src/mcp/tools/resources.js");
   const results = read("docs/usage/results.md");
-  // Extract the runtime constant values (the SSOT) from server.js source.
-  const summaryErr = server.match(/PLAYBOOK_SUMMARY_ERROR_TEXT\s*=\s*"([^"]*)"/)?.[1];
-  const detailErr = server.match(/PLAYBOOK_DETAIL_ERROR_TEXT\s*=\s*"([^"]*)"/)?.[1];
-  assert.ok(summaryErr, "src/mcp/server.js must define PLAYBOOK_SUMMARY_ERROR_TEXT");
-  assert.ok(detailErr, "src/mcp/server.js must define PLAYBOOK_DETAIL_ERROR_TEXT");
+  // Extract the runtime constant values (the SSOT) from the resources source.
+  const summaryErr = resources.match(/PLAYBOOK_SUMMARY_ERROR_TEXT\s*=\s*"([^"]*)"/)?.[1];
+  const detailErr = resources.match(/PLAYBOOK_DETAIL_ERROR_TEXT\s*=\s*"([^"]*)"/)?.[1];
+  assert.ok(summaryErr, "src/mcp/tools/resources.js must define PLAYBOOK_SUMMARY_ERROR_TEXT");
+  assert.ok(detailErr, "src/mcp/tools/resources.js must define PLAYBOOK_DETAIL_ERROR_TEXT");
   // Documented vocabulary must equal the runtime constants exactly (no drift).
   assert.ok(results.includes(summaryErr),
     `docs/usage/results.md must document the summary resource fixed error "${summaryErr}"`);
   assert.ok(results.includes(detailErr),
     `docs/usage/results.md must document the detail resource fixed error "${detailErr}"`);
   // The removed tool-named vocabulary must not survive in doc or runtime.
+  const server = read("src/mcp/server.js");
   assert.ok(!/playbook_list failed|playbook_get failed/.test(server),
     "server.js must not emit removed-tool error names (playbook_list/playbook_get failed)");
+  assert.ok(!/playbook_list failed|playbook_get failed/.test(resources),
+    "tools/resources.js must not emit removed-tool error names (playbook_list/playbook_get failed)");
   assert.ok(!/playbook_list failed|playbook_get failed/.test(readManual()),
     "使用手册不得记载已移除工具的错误名（playbook_list/playbook_get failed）");
 });
@@ -922,11 +926,11 @@ test("0094: 已退役说法不得回来（architecture 不得再出现 WorkflowE
 
 test("使用手册 results 页含 playbook 的 MCP resources 与 CLI 两种只读入口", async () => {
   const results = read("docs/usage/results.md");
-  // resources URI 从 server.js 的运行时常量取；CLI 子命令名从 HELP_TEXT 的
-  // playbook 命令行取（两边都是代码权威）。
-  const server = read("src/mcp/server.js");
-  const uri = server.match(/PLAYBOOK_SUMMARY_URI\s*=\s*"([^"]+)"/)?.[1];
-  assert.ok(uri, "src/mcp/server.js 未定义 playbook summary resource URI");
+  // resources URI 从运行时常量取（第 229 批起在 src/mcp/tools/resources.js）；
+  // CLI 子命令名从 HELP_TEXT 的 playbook 命令行取（两边都是代码权威）。
+  const resources = read("src/mcp/tools/resources.js");
+  const uri = resources.match(/PLAYBOOK_SUMMARY_URI\s*=\s*"([^"]+)"/)?.[1];
+  assert.ok(uri, "src/mcp/tools/resources.js 未定义 playbook summary resource URI");
   const { HELP_TEXT } = await import("../../src/cliHelp.js");
   const cliCommands = HELP_TEXT.split("\n")
     .filter((line) => /^\s*playbook (?:list|show)\b/.test(line))
@@ -1455,10 +1459,10 @@ test("run_dispatch 输入形状契约：executionProfileId 顶层、verification
     `run_dispatch 输入 schema 缺 executionProfileId（实际 ${JSON.stringify(dispatchInput)}）`);
   assert.ok(host.includes(executionProfileField),
     `docs/usage/host.md 必须记录 ${executionProfileField}（run_dispatch 的输入字段）`);
-  const deliveryInput = read("src/mcp/server.js")
-    .match(/const DELIVERY_INPUT = z\.object\(\{([\s\S]*?)\n\}\);/)?.[1] ?? "";
+  const deliveryInput = read("src/mcp/tools/shared.js")
+    .match(/const DELIVERY_INPUT = z\.object\(\{([\s\S]*?)\n\}\)\.strict\(\)/)?.[1] ?? "";
   const verificationFields = [...deliveryInput.matchAll(/^\s{2}(verification\w+):/gm)].map((m) => m[1]);
-  assert.ok(verificationFields.length > 0, "server.js 的 DELIVERY_INPUT 缺 verification 字段");
+  assert.ok(verificationFields.length > 0, "tools/shared.js 的 DELIVERY_INPUT 缺 verification 字段");
   // inline 验证断言命令字段（非 setup）必须出现；文档写出的每个 verification*
   // 名字都必须是 DELIVERY_INPUT 的真字段（写错/过时名即红）。
   const assertionField = verificationFields.find((name) => /Commands$/.test(name) && !/Setup/.test(name));
@@ -1497,9 +1501,10 @@ test("M11-3D1: review 步骤在 delivery query 与 decision 之间，SKILL 指�
   assert.ok(at.run_delivery < at.run_delivery_review && at.run_delivery_review < at.run_delivery_decide,
     "SKILL 工具序把 review 放在 delivery query 与 decision 之间");
   // 指针：审查的语义（不可信片段边界）写在交付页审查节，SKILL 指向它。信任标记
-  // 取代码（server.js 输出 schema 的字面量），文档只能照着代码值写。
-  const trust = read("src/mcp/server.js").match(/artifactTextTrust:\s*z\.literal\("([^"]+)"\)/)?.[1];
-  assert.ok(trust, "server.js 输出 schema 缺 artifactTextTrust 字面量（信任标记没有权威源）");
+  // 取代码（run_delivery_review 输出 schema 的字面量，第 229 批起在
+  // src/mcp/tools/run_delivery_review.js），文档只能照着代码值写。
+  const trust = read("src/mcp/tools/run_delivery_review.js").match(/artifactTextTrust:\s*z\.literal\("([^"]+)"\)/)?.[1];
+  assert.ok(trust, "run_delivery_review 输出 schema 缺 artifactTextTrust 字面量（信任标记没有权威源）");
   const pointer = 'wao manual delivery "安全 delivery diff 审查"';
   assert.ok(skill.includes(pointer), `SKILL 审查步骤缺交付页审查节指针：${pointer}`);
   const section = resolveManualPointer("delivery", "安全 delivery diff 审查").text;
@@ -1690,14 +1695,14 @@ test("M12-4A docs: backend_failed candidate kind 与 RECOVERY_CANDIDATE_KINDS �
 // decides、原子工具语义）由 run_delivery_review 自身的文档与测试承载。
 
 test("M12-6 docs: 派发页记录 verifier setup 字段并指向架构环境合同节", () => {
-  // 只核派发页与指针：exact verifier 的环境准备字段名取代码（server.js 的
-  // DELIVERY_INPUT），合同正文在架构，派发页只留带节号的指针。
+  // 只核派发页与指针：exact verifier 的环境准备字段名取代码（DELIVERY_INPUT，
+  // 第 229 批起在 src/mcp/tools/shared.js），合同正文在架构，派发页只留带节号的指针。
   const dispatch = read("docs/usage/dispatch.md");
-  const deliveryInput = read("src/mcp/server.js")
-    .match(/const DELIVERY_INPUT = z\.object\(\{([\s\S]*?)\n\}\);/)?.[1] ?? "";
+  const deliveryInput = read("src/mcp/tools/shared.js")
+    .match(/const DELIVERY_INPUT = z\.object\(\{([\s\S]*?)\n\}\)\.strict\(\)/)?.[1] ?? "";
   const setupField = [...deliveryInput.matchAll(/^\s{2}(verification\w+):/gm)]
     .map((m) => m[1]).find((name) => /Setup/.test(name));
-  assert.ok(setupField, "server.js 的 DELIVERY_INPUT 缺 verification setup 字段");
+  assert.ok(setupField, "tools/shared.js 的 DELIVERY_INPUT 缺 verification setup 字段");
   const line = dispatch.split("\n").find((l) => l.includes(setupField) && l.includes("02-architecture.md"));
   assert.ok(line, `派发页的 verifier 环境合同须记录 ${setupField} 并指向架构（单一权威）`);
   const anchor = line.match(/§(4\.\d+)/)?.[1];
@@ -1923,11 +1928,11 @@ test("M12-10: live docs carry NO tool-profile / restart-to-recover wording", () 
 });
 
 test("M12-10: live docs present the playbook catalog as MCP resources（代码取值）", () => {
-  // resources URI 取 server.js 的运行时常量；工具面上"没有 playbook 工具"这件事
-  // 由冻结工具面 TOOLS 派生（不用手抄退役工具名）。
-  const server = read("src/mcp/server.js");
-  const uri = server.match(/PLAYBOOK_SUMMARY_URI\s*=\s*"([^"]+)"/)?.[1];
-  assert.ok(uri, "src/mcp/server.js 未定义 playbook summary resource URI");
+  // resources URI 取运行时常量（第 229 批起在 src/mcp/tools/resources.js）；工具面上
+  // "没有 playbook 工具"这件事由冻结工具面 TOOLS 派生（不用手抄退役工具名）。
+  const resources = read("src/mcp/tools/resources.js");
+  const uri = resources.match(/PLAYBOOK_SUMMARY_URI\s*=\s*"([^"]+)"/)?.[1];
+  assert.ok(uri, "src/mcp/tools/resources.js 未定义 playbook summary resource URI");
   assert.ok(!TOOLS.some((name) => name.startsWith("playbook")),
     "冻结工具面不得含 playbook 工具（catalog 是 MCP resources）");
   for (const [name, text] of [

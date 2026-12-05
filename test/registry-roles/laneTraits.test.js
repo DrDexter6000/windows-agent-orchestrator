@@ -187,20 +187,24 @@ export function literalOffenders(files) {
 }
 
 /** 导入边扫描（纯函数）：解析相对 import 边，违规引用目标 = 违规。
- *  允许边（0087 §5；0097 修订；156 批再修）：laneProfile ← lanesView/
- *  leadPreflight/laneFactsLine/laneRules；laneFactsLine ← commands/run.js、
- *  mcp/server.js、application/consultService.js（会审每席一行车道事实）；
- *  laneRules（156 批：laneRules 字段单一构造）← commands/run.js、mcp/server.js、
+ *  允许边（0087 §5；0097 修订；156 批再修；229 批 per-tool 拆分追新面）：
+ *  laneProfile ← lanesView/leadPreflight/laneFactsLine/laneRules；
+ *  laneFactsLine ← commands/run.js、mcp/server.js、mcp/tools/run_dispatch.js、
+ *  application/consultService.js（会审每席一行车道事实）；laneRules（156 批：
+ *  laneRules 字段单一构造）← commands/run.js、mcp/server.js、
+ *  mcp/tools/run_dispatch.js、mcp/tools/shared.js（LANE_RULES_OUTPUT 回执 schema）、
  *  application/consultService.js；lanesView ← commands/lanes.js；lanes ←
- *  commands/wao.js；leadPreflight ← mcp/server.js（聚合器这一跳同守）。 */
+ *  commands/wao.js；leadPreflight ← mcp/server.js、mcp/tools/lead_preflight.js、
+ *  mcp/tools/shared.js（聚合器这一跳同守——第 229 批起 MCP 面拆到 tools/，
+ *  server.js 处理函数与拆出的 schema 文件是同一"adapter 面"的边）。 */
 export function importEdgeOffenders(files) {
   const ALLOWED_IMPORTERS = {
     "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js", "src/application/laneFactsLine.js", "src/application/laneRules.js"]),
-    "src/application/laneFactsLine.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/application/consultService.js"]),
-    "src/application/laneRules.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/application/consultService.js"]),
+    "src/application/laneFactsLine.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/application/consultService.js"]),
+    "src/application/laneRules.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/mcp/tools/shared.js", "src/application/consultService.js"]),
     "src/application/lanesView.js": new Set(["src/commands/lanes.js"]),
     "src/commands/lanes.js": new Set(["src/commands/wao.js"]),
-    "src/application/leadPreflight.js": new Set(["src/mcp/server.js"]),
+    "src/application/leadPreflight.js": new Set(["src/mcp/server.js", "src/mcp/tools/lead_preflight.js", "src/mcp/tools/shared.js"]),
   };
   const byPath = new Map(files.map((f) => [f.path, f]));
   const resolveImport = (fromPath, spec) => {
@@ -319,6 +323,10 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
     { path: "src/application/laneRules.js", content: "import { projectLaneProfiles } from './laneProfile.js';" },
     { path: "src/commands/run.js", content: "import { laneFactsLine } from '../application/laneFactsLine.js';\nimport { buildLaneRules } from '../application/laneRules.js';" },
     { path: "src/mcp/server.js", content: "import { aggregateLeadPreflight } from '../application/leadPreflight.js';\nimport { laneFactsLine } from '../application/laneFactsLine.js';\nimport { buildLaneRules } from '../application/laneRules.js';" },
+    // 229 批：MCP 面拆到 src/mcp/tools/（同一 adapter 面的合法边，镜像追新）。
+    { path: "src/mcp/tools/lead_preflight.js", content: "import { aggregateLeadPreflight } from '../../application/leadPreflight.js';" },
+    { path: "src/mcp/tools/run_dispatch.js", content: "import { laneFactsLine } from '../../application/laneFactsLine.js';\nimport { degradedLaneRules } from '../../application/laneRules.js';" },
+    { path: "src/mcp/tools/shared.js", content: "import { OWNER_RULES_CAP } from '../../application/leadPreflight.js';\nimport { RULES_HINT } from '../../application/laneRules.js';" },
     { path: "src/application/consultService.js", content: "import { laneFactsLine } from './laneFactsLine.js';\nimport { buildLaneRules } from './laneRules.js';" },
     { path: "src/commands/lanes.js", content: "import { buildLanesView } from '../application/lanesView.js';" },
     { path: "src/commands/wao.js", content: "import { lanesCommand } from './lanes.js';" },
