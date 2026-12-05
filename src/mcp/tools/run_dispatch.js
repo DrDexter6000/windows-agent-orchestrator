@@ -10,7 +10,6 @@ import {
 } from "../../application/runDispatch.js";
 import { buildNextStep } from "../../application/runNextStep.js";
 import { CONTRACT_CHECK_ADVISORY_CODES } from "../../application/runDispatchContract.js";
-import { join } from "node:path";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
 import { LANE_FACTS_LINE_MAX_CHARS } from "../../application/laneFactsLine.js";
 import { degradedLaneRules } from "../../application/laneRules.js";

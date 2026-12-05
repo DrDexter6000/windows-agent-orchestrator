@@ -4,7 +4,6 @@
 // 行为不变）；server.js 经 import 使用，导出面不变。
 
 import { z } from "zod";
-import { join } from "node:path";
 import { RUNTIME_ACTIVITY_STATUSES } from "../../runEvent.js";
 import {
   ACTIVITY_CATEGORIES,

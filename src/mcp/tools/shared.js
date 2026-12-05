@@ -21,7 +21,6 @@ import {
 } from "../../application/runDispatch.js";
 import { WORKSPACE_MISMATCH_REASONS_TEXT } from "../../application/runWorkspaceOwnership.js";
 import { DISPATCH_HOLD_MAX_CHARS } from "../../dispatchResolution.js";
-import { join } from "node:path";
 import {
   RUN_ATTENTION_SIGNAL_REASONS,
   RUN_ATTENTION_TEXT_CAP,

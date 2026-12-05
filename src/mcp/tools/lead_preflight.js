@@ -15,7 +15,6 @@ import {
   ACTIVITY_BASES,
 } from "../../application/runList.js";
 import { DISPATCH_HOLD_MAX_CHARS } from "../../dispatchResolution.js";
-import { join } from "node:path";
 import {
   ACTIVE_RUNS_CAP,
   RECENT_RUNS_LIMIT_MAX,
