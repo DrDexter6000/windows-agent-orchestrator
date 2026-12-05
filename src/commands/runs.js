@@ -26,6 +26,7 @@ import {
   runsGrepCommand,
   runsScorecardCommand,
   runsDiagnoseCommand,
+  runsDashboardCommand,
 } from "./runsQuery.js";
 import {
   runsDeliveryCommand,

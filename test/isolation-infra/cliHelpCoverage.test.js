@@ -329,7 +329,7 @@ function scanOptionReads(moduleSource) {
   return reads;
 }
 
-// 不读 options.<key> 的纯 helper 模块（只被其它 commands 模块调用）：显式登记，
+// 不读 options.<key> 的模块（helper 或自管旗标解析的命令模块）：显式登记，
 // 豁免"守卫失明"断言——零读取模块的旗标覆盖空真成立，扫描器由其余模块继续验证。
 const OPTION_FREE_MODULES = new Set([
   // 第 227 批（TD-410 试点）：run 文件枚举 helper。

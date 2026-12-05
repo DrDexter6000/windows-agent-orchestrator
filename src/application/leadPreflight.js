@@ -185,7 +185,7 @@ export const WORKSPACE_UNBOUND_REASONS = Object.freeze([
 // and is never echoed verbatim (no paths, no free text). runId must pass a
 // conservative shape gate before display; anything else is dropped.
 const CODE_KNOWN_GATE_OWNERS = Object.freeze([
-  "cli/runs-gate",                            // src/commands/runs.js `runs gate`
+  "cli/runs-gate",                            // src/commands/runsQuery.js `runs gate`
   "RunManager._verifyDeliveryResult",         // src/runManager.js delivery verification
   "runDeliveryRepackage",                     // src/application/runDeliveryRepackage.js
   "runDeliveryReverify",                      // src/application/runDeliveryReverify.js

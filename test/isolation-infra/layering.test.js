@@ -224,7 +224,7 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/commands/run.js -> src/diagnosis.js",
   "src/commands/run.js -> src/transcript.js",
   // src/commands/runs.js:187（migrate-projects --apply）+ src/commands/runsQuery.js:222
-  //（runs list）—— runList（application）；src/commands/runsDeliveryReview.js:182/261
+  //（runs list）—— runList（application）；src/commands/runsDeliveryReview.js:180/259
   // —— deliveryReviewProjection（application）。第 228 批（TD-410）拆分后按新家登记。
   "src/commands/runs.js -> src/application/runList.js",
   "src/commands/runsQuery.js -> src/application/runList.js",
