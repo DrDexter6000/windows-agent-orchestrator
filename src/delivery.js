@@ -293,10 +293,10 @@ function parseNul(output) {
 
 /**
  * The single COMPARISON SSOT for the four WAO identity fields (per-field trim
- * is applied by the caller — read-shape stays with each read path). Both read
+ * is applied by the caller — read-shape stays with each read path). All read
  * paths share it so their comparison semantics can never diverge:
- *   - assertDeliveryIdentity (HEAD read, verifyPostCommitIntegrity/packaging);
- *   - assertCommitMessageAndIdentity (merged known-commit read, kernel/recover).
+ *   - assertCommitMessageAndIdentity (merged known-commit read, kernel/recover);
+ *   - verifyPostCommitIntegrity's merged message+identity read (HEAD, packaging).
  *
  * @param {string} authorName — trimmed author name
  * @param {string} authorEmail — trimmed author email
@@ -319,34 +319,6 @@ function waoIdentityMismatch(authorName, authorEmail, committerName, committerEm
 function assertWaoIdentityFields(authorName, authorEmail, committerName, committerEmail, errorDeliveryCode) {
   const mismatch = waoIdentityMismatch(authorName, authorEmail, committerName, committerEmail);
   if (mismatch !== null) throw new DeliveryError(errorDeliveryCode, mismatch);
-}
-
-/**
- * HEAD identity check (packaging's verifyPostCommitIntegrity): ONE `git show -s`
- * returns all four identity fields NUL-separated (%an%x00%ae%x00%cn%x00%ce) for
- * HEAD. The output must carry exactly four fields — truncated, empty, or
- * extra-field output fails closed with the supplied errorDeliveryCode.
- *
- * @param {string} cwd — repository/worktree path
- * @param {string} errorDeliveryCode — DeliveryCode to throw on mismatch
- *   ("commit_integrity" for packaging, "artifact_mismatch" for verification)
- * @throws {DeliveryError} if author or committer identity does not match, or the
- *   query output is not exactly four NUL-separated fields
- */
-function assertDeliveryIdentity(cwd, errorDeliveryCode) {
-  const fields = String(
-    git(["show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce", "HEAD"], { cwd }),
-  ).split("\0");
-  if (fields.length !== 4) {
-    throw new DeliveryError(
-      errorDeliveryCode,
-      `identity query for HEAD returned ${fields.length} fields (expected 4)`,
-    );
-  }
-  assertWaoIdentityFields(
-    fields[0].trim(), fields[1].trim(), fields[2].trim(), fields[3].trim(),
-    errorDeliveryCode,
-  );
 }
 
 /**
@@ -1831,14 +1803,18 @@ export function rollbackContinuationWorktree(worktreePath, opts) {
 
 /**
  * Unified post-commit integrity gate. Checks:
- *   1. HEAD === candidateCommit
- *   2. parent of HEAD == canonicalBase
- *   3. exactly one commit in canonicalBase..HEAD
- *   4. HEAD^{tree} === expectedTree
+ *   1. HEAD === candidateCommit (standalone read — reports this mismatch first)
+ *   2. parent of candidate == canonicalBase
+ *   3. exactly one commit in canonicalBase..candidate
+ *   4. candidate^{tree} === expectedTree
  *   5. committed files exactly match inspected changedFiles
  *   6. commit message is exactly "wao-delivery: <runId>"
  *   7. author/committer identity is WAO process identity
  *   8. worktree is clean (porcelain v1 --untracked-files=all is empty)
+ *
+ * Checks 2–7 read the immutable candidate commit: a HEAD swapped mid-verification
+ * cannot sway them, and no final HEAD re-check runs (第 225 批复核：末尾复核会把
+ * 校验之后才切走的无关分支误报并连累回滚，故不设).
  *
  * @param {string} cwd — worktree path
  * @param {string} candidateCommit — expected delivery commit hash
@@ -1849,7 +1825,8 @@ export function rollbackContinuationWorktree(worktreePath, opts) {
  * @throws {DeliveryError} with deliveryCode="commit_integrity" on any check failure
  */
 function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expectedTree, changedFiles, expectedMessage) {
-  // 1. HEAD must be at candidateCommit
+  // 1. HEAD must be at candidateCommit（单独读：HEAD 被换成根提交等情形优先报出
+  //    "HEAD 不是候选提交"，不落进父提交解析的读失败）
   const head = String(git(["rev-parse", "HEAD"], { cwd })).trim();
   if (head !== candidateCommit) {
     throw new DeliveryError(
@@ -1858,8 +1835,22 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
     );
   }
 
+  // TD-138 第 225 批（续修）：此后所有提交对象检查一律按 candidateCommit 读——候选
+  // 提交一经 commit-tree 创建不可变，HEAD 在校验中途可被切换（同父/同说明/同身份/
+  // 同路径不同内容的姊妹提交会让按 HEAD 读的检查全部放行）；读 candidate 天然免疫。
+  // parent 与 tree 合并成一次 rev-parse 按位置解析（参数顺序即行序）。解析严格：
+  // 行数不对、某行为空 → 按读失败处理（抛原始错误，与 git 非零退出同路——由调用
+  // 方归 commit_integrity 并回滚），与 computeTreeFingerprint 同一严格度。各校验
+  // 的求值顺序与拒绝文本照旧（head → parent → count → tree）。
+  const revParse = String(git(["rev-parse", `${candidateCommit}^`, `${candidateCommit}^{tree}`], { cwd }))
+    .split(/\r?\n/).map((l) => l.trim());
+  while (revParse.length > 0 && revParse[revParse.length - 1] === "") revParse.pop();
+  if (revParse.length !== 2 || revParse.some((l) => l.length === 0)) {
+    throw new Error("verifyPostCommitIntegrity: unexpected rev-parse output");
+  }
+  const [parent, committedTree] = revParse;
+
   // 2. Parent must be exactly baseCommit
-  const parent = String(git(["rev-parse", "HEAD^"], { cwd })).trim();
   if (parent !== canonicalBase) {
     throw new DeliveryError(
       "commit_integrity",
@@ -1867,9 +1858,10 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
     );
   }
 
-  // 3. Exactly one commit in baseCommit..HEAD
+  // 3. Exactly one commit in baseCommit..candidate（与"父提交就是 base"不等价：合并
+  //    提交、父提交在 base 历史上的形态都会让两者分叉，保留这一问）
   const count = Number(
-    String(git(["rev-list", "--count", `${canonicalBase}..HEAD`], { cwd })).trim(),
+    String(git(["rev-list", "--count", `${canonicalBase}..${candidateCommit}`], { cwd })).trim(),
   );
   if (count !== 1) {
     throw new DeliveryError(
@@ -1879,7 +1871,6 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
   }
 
   // 4. Tree hash must match expected (write-tree output)
-  const committedTree = String(git(["rev-parse", "HEAD^{tree}"], { cwd })).trim();
   if (committedTree !== expectedTree) {
     throw new DeliveryError(
       "commit_integrity",
@@ -1890,7 +1881,7 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
   // 5. Committed files must exactly equal inspected changedFiles (--no-renames:
   //    raw committed path identity, same rename-free contract as staging)
   const committedFiles = parseNul(
-    git(["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", "HEAD"], { cwd }),
+    git(["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", candidateCommit], { cwd }),
   ).sort();
   const changedSorted = [...changedFiles].sort();
   if (
@@ -1903,17 +1894,29 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
     );
   }
 
-  // 6. Commit message must be exact
-  const msg = String(git(["show", "-s", "--format=%B", "HEAD"], { cwd })).trim();
+  // 6+7. TD-138 第 225 批：提交说明与四个身份字段合并成一次 show（commitMetaShowArgs
+  //      的五段 NUL 形态，与 kernel/recover 同一份读取与解析），按 candidateCommit 读。
+  //      校验顺序照旧：先消息、再 author、再 committer，拒绝文本照旧；不足五段
+  //      （截断/空输出）按读失败 fail-closed。比较语义 SSOT：assertWaoIdentityFields。
+  const meta = readCommitMessageAndIdentity(cwd, candidateCommit);
+  if (meta === null) {
+    throw new DeliveryError(
+      "commit_integrity",
+      "message+identity query for HEAD returned fewer than five NUL-separated segments",
+    );
+  }
+  const msg = meta.message.trim();
   if (msg !== expectedMessage) {
     throw new DeliveryError(
       "commit_integrity",
       `commit message (${JSON.stringify(msg)}) != expected (${JSON.stringify(expectedMessage)})`,
     );
   }
-
-  // 7. Author/committer identity must be WAO process identity (SSOT: assertDeliveryIdentity)
-  assertDeliveryIdentity(cwd, "commit_integrity");
+  assertWaoIdentityFields(
+    meta.authorName.trim(), meta.authorEmail.trim(),
+    meta.committerName.trim(), meta.committerEmail.trim(),
+    "commit_integrity",
+  );
 
   // 8. Worktree must be clean
   const porcelain = String(
@@ -1926,6 +1929,11 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
       `worktree is dirty after commit: ${dirtyPaths}`,
     );
   }
+
+  // 第 225 批复核：不设末尾 HEAD 复核——校验之后工作树被切到别的分支时，复核会
+  // 误报 commit_integrity，调用方的回滚还会把那条无关分支退到打包基线、毁掉它的
+  // 提交。候选提交的完整性由第 1 步的单独 HEAD 比对与第 2–7 步按不可变候选提交
+  // 读保证，与校验之后 HEAD 在哪无关。
 }
 
 // ===== Index reset for pre-staged worker changes (第 135 批规矩下沉) =====

@@ -67,7 +67,7 @@ function git(args, cwd) {
 }
 
 // TD-233 B 辅助：带 WAO 交付身份 env 的 git（commit-tree 需要内联身份，
-// 不能依赖仓库 local config——身份必须恰是 assertDeliveryIdentity 认的那套）。
+// 不能依赖仓库 local config——身份必须恰是 assertWaoIdentityFields 比的那套）。
 function gitWithIdentity(cwd, args) {
   return execFileSync("git", args, {
     cwd,

@@ -18,7 +18,7 @@ import {
   planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
   GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE, REF_ROOT_MAX_FILE_BYTES,
 } from "../../src/application/worktreeReclaim.js";
-import { indexInventoryUnreliable } from "../../src/isolation.js";
+import { indexInventoryUnreliable, splitIndexInventory } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
 
@@ -68,6 +68,35 @@ function oneItem(plan, runId) {
   assert.ok(items.length > 0, `plan 应含 ${runId} 的条目`);
   return items[0];
 }
+
+test("TD-138-R225-4：范围根直证——两个关联工作树各自的嵌套运行树都拿到自己父树的范围证明，主根树不带该字段（allowedWorktreeRoots 成员与形状）", async () => {
+  const s = await scenario();
+  const wtMain = s.wt("run_nr_m");
+  s.seed("run_nr_m", decidedRunEvents({ repo: s.repo, wt: wtMain, branch: "wao/run_nr_m", baseCommit: s.mainCommit, decision: "accepted" }));
+  const devA = makeLinkedWorktree(s.repo, join(s.base, "devnra"), "devnra");
+  const wtA = makeRunTreeIn(devA, "run_nr_a");
+  s.seed("run_nr_a", decidedRunEvents({ repo: devA, wt: wtA, branch: "wao/run_nr_a", baseCommit: s.mainCommit, decision: "accepted" }));
+  const devB = makeLinkedWorktree(s.repo, join(s.base, "devnrb"), "devnrb");
+  const wtB = makeRunTreeIn(devB, "run_nr_b");
+  s.seed("run_nr_b", decidedRunEvents({ repo: devB, wt: wtB, branch: "wao/run_nr_b", baseCommit: s.mainCommit, decision: "accepted" }));
+  const { plan } = await s.plan();
+  // 成员资格：每个嵌套树的范围证明恰好指向自己的父树（范围根在集合里且归属正确）。
+  const proof = { "run_nr_a": realpathSync(devA), "run_nr_b": realpathSync(devB) };
+  for (const [runId, expectedRoot] of Object.entries(proof)) {
+    const tree = itemsOf(plan, runId).find((i) => i.action === "remove_tree");
+    assert.ok(tree, `${runId} 应有 remove_tree（父树是允许根）`);
+    assert.equal(tree.scopeRoot, expectedRoot, `${runId} 的范围根指向自己的父树`);
+    assert.equal(tree.scopeGitCommonDir, plan.repo.gitCommonDir, `${runId} 的归属证明 = 本仓 common dir`);
+    assert.equal(oneItem(plan, runId).category, "reclaim");
+  }
+  // 形状：主根（主检出 .wao-worktrees，恒在列的第一项）下的树不带范围证明字段；
+  // 两个关联工作树本身不是运行树，照旧 outside_worktrees_dir 保留。
+  const treeMain = itemsOf(plan, "run_nr_m").find((i) => i.action === "remove_tree");
+  assert.ok(treeMain, "主根树照旧可回收");
+  assert.ok(!("scopeRoot" in treeMain), "主根树不携带范围证明字段（主根常在首位的形状）");
+  assert.equal(oneItem(plan, "devnra").reason, "outside_worktrees_dir");
+  assert.equal(oneItem(plan, "devnrb").reason, "outside_worktrees_dir");
+});
 
 test("分类：源工作树本身 → out_of_scope/source_worktree", async () => {
   const s = await scenario();
@@ -2495,6 +2524,224 @@ for (const shape of INDEX_INVENTORY_SHAPES) {
 
 // 兜底：未用到的导入保持显式（OLD_TS 供手工调试种子扩展）。
 void OLD_TS; void rmSync;
+
+// ===== 第 225 批续修必改 2：splitIndexInventory 的行格式严格校验 ==============
+//
+// 合法行形如 `<标签字符> <6 位八进制模式> <40 或 64 位十六进制对象名> <阶段 0-3><TAB><路径>`；
+// 不符合（缺 TAB、字段数不对、模式/对象名/阶段格式不对、路径为空）一律抛错，
+// 调用方的 catch 归"清点不了、保留"（reclaim 删前复核 inventory_unreadable；
+// 谱系克隆 inspectLineageClone 与 lead_workspace 克隆 probeCloneDeletable 是
+// clone_unreadable），三个调用方都是保守方向。拆回的两份输入与逐字节等价的
+// 真实 `ls-files -v` / `ls-files -s` 输出喂同一谓词时判定一致。
+
+test("续修必改 2：splitIndexInventory 接受合法行（含 40/64 位对象名、多阶段、U+2028/U+2029 路径、内嵌 TAB 的引号形态）并逐字节拆回两份输入", () => {
+  const SHA40 = "45b983be36b73c0788dc9cbcb76cbb80fc7bb057";
+  const SHA64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const out = [
+    `H 100644 ${SHA40} 0\ta.txt`,
+    `S 100755 ${SHA40} 0\tbin/run.sh`,
+    `h 100644 ${SHA64} 0\t类.md`,
+    `M 100644 ${SHA40} 2\tconflicted.txt`,
+    `H 160000 ${SHA40} 0\tsub`,
+    // 路径段是任意非空字符：U+2028/U+2029 是 JS `.` 不匹配的行分隔符
+    //（core.quotePath=false 时合法文件名可以原样出现），不得判畸形。
+    `H 100644 ${SHA40} 0\t\u2028sep\u2029path`,
+    `H 100644 ${SHA40} 0\t"tab\tinside"`,
+  ].join("\n") + "\n";
+  const { verbose, stage } = splitIndexInventory(out);
+  assert.deepEqual(verbose.split(/\r?\n/).filter((l) => l.length > 0),
+    ["H a.txt", "S bin/run.sh", "h 类.md", "M conflicted.txt", "H sub",
+      "H \u2028sep\u2029path", "H \"tab\tinside\""]);
+  assert.deepEqual(stage.split(/\r?\n/).filter((l) => l.length > 0),
+    [`100644 ${SHA40} 0\ta.txt`, `100755 ${SHA40} 0\tbin/run.sh`, `100644 ${SHA64} 0\t类.md`,
+      `100644 ${SHA40} 2\tconflicted.txt`, `160000 ${SHA40} 0\tsub`,
+      `100644 ${SHA40} 0\t\u2028sep\u2029path`, `100644 ${SHA40} 0\t"tab\tinside"`]);
+  // 拆回的输入喂同一谓词：gitlink 形态照旧判不可信（第二套规则不存在）。
+  assert.equal(indexInventoryUnreliable(verbose, stage), true, "gitlink 行 → 不可信");
+  const clean = splitIndexInventory(`H 100644 ${SHA40} 0\ta.txt\n`);
+  assert.equal(indexInventoryUnreliable(clean.verbose, clean.stage), false, "正常行 → 可信");
+});
+
+test("续修必改 2：splitIndexInventory 空输入/纯空行 → 两份空输出（可信）", () => {
+  assert.deepEqual(splitIndexInventory(""), { verbose: "", stage: "" });
+  assert.deepEqual(splitIndexInventory("\n\n"), { verbose: "", stage: "" });
+});
+
+for (const [label, payload] of [
+  ["缺 TAB（截断）", `H 160000 45b983be36b73c0788dc9cbcb76cbb80fc7bb057 0`],
+  ["字段数不对（多一列）", `H 100644 45b983be36b73c0788dc9cbcb76cbb80fc7bb057 0 0\ta.txt`],
+  ["模式格式不对（5 位）", `H 10064 45b983be36b73c0788dc9cbcb76cbb80fc7bb057 0\ta.txt`],
+  ["对象名不是十六进制", `H 100644 zzz983be36b73c0788dc9cbcb76cbb80fc7bb057 0\ta.txt`],
+  ["阶段越界（4）", `H 100644 45b983be36b73c0788dc9cbcb76cbb80fc7bb057 4\ta.txt`],
+  ["路径为空", `H 100644 45b983be36b73c0788dc9cbcb76cbb80fc7bb057 0\t`],
+  ["垃圾行", "garbage line"],
+]) {
+  test(`续修必改 2：splitIndexInventory 畸形行抛错——${label}`, () => {
+    assert.throws(() => splitIndexInventory(payload),
+      /splitIndexInventory: malformed ls-files -v -s line/,
+      `畸形输出不得被当成"索引可信"：${label}`);
+  });
+}
+
+// ===== TD-138 第 225 批：回收计划的合并只读 git 读取 ==========================
+//
+// 计划阶段走异步 execFile（promisify 在模块加载时定型，事后打补丁追不进去），
+// 所以本组经"打补丁 → 带查询串动态 import 新鲜模块实例"注入计数/输出：新鲜实例
+// 的 promisify 捕获打补丁后的 execFile，其余模块全部沿用原始绑定。钉三件事：
+// 树级 HEAD 不再单独 rev-parse（并入 computeTreeFingerprint 同一次读取）、指纹
+// 读取畸形/失败仍按读失败 fail-closed、范围根候选先做不起进程的目录检查。行为
+// 等价用"同一场景未注入的基线计划逐条 deepEqual"证明。
+
+/** 计数/注入计划阶段异步 git 的 spy；返回 { fresh, counts, restore }。fresh 是
+ * 打了补丁后动态加载的 worktreeReclaim 新鲜实例（只此实例走 spy；每次调用换一
+ * 个查询串——同串会被模块缓存命中，promisify 就定型在上一个 spy 上）。注入面
+ * fingerprintRevParse 是 async () => {stdout, stderr}（抛错即非零退出形态）。
+ * 注意：execFile 带 nodejs 的自定义 promisify 符号（worktreeReclaim 的
+ * execFileAsync 走它），spy 必须挂同一符号，否则承诺解析形状错位。 */
+let td225SpySeq = 0;
+async function installAsyncGitSpy(s, { inject } = {}) {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFile = childProcess.execFile;
+  const mainRepoPath = resolve(s.repo);
+  const PROM = Symbol.for("nodejs.util.promisify.custom");
+  const realPromiseExecFile = realExecFile[PROM] ?? ((file, args, opts) => new Promise((resolve, reject) => {
+    realExecFile(file, args, opts, (err, stdout, stderr) => (err ? reject(err) : resolve({ stdout, stderr })));
+  }));
+  const counts = {};
+  const count = (key) => { counts[key] = (counts[key] ?? 0) + 1; };
+  const classify = (args, opts = {}) => {
+    const rest = args[0] === "--no-optional-locks" ? args.slice(1) : args;
+    if (rest[0] !== "rev-parse") return null;
+    if (rest.length === 2 && rest[1] === "HEAD") return "singleTreeHead";
+    if (rest.length === 3 && rest[1] === "--abbrev-ref" && rest[2] === "HEAD") return "abbrevRefHead";
+    if (rest.length === 4 && rest[1] === "HEAD" && rest[2] === "--git-path" && rest[3] === "index") {
+      return "fingerprintRevParse";
+    }
+    if (rest[1] === "--git-common-dir") {
+      // 主检出自身的 common dir 询问（repoIdentity，既有调用）与候选树的归属
+      // 证明（allowedWorktreeRoots，本批优化面）argv 相同——按 cwd 区分。
+      return opts?.cwd && mainRepoPath && resolve(String(opts.cwd)) !== mainRepoPath
+        ? "commonDirCandidate"
+        : "commonDir";
+    }
+    return null;
+  };
+  const spy = (file, args, opts, cb) => {
+    if (file === "git" && Array.isArray(args)) {
+      const kind = classify(args, opts);
+      if (kind) count(kind);
+    }
+    return realExecFile(file, args, opts, cb);
+  };
+  spy[PROM] = async (file, args, opts) => {
+    if (file === "git" && Array.isArray(args)) {
+      const kind = classify(args, opts);
+      if (kind) count(kind);
+      if (kind === "fingerprintRevParse" && inject?.fingerprintRevParse) {
+        return inject.fingerprintRevParse();
+      }
+    }
+    return realPromiseExecFile(file, args, opts);
+  };
+  childProcess.execFile = spy;
+  syncBuiltinESMExports();
+  const fresh = await import(`../../src/application/worktreeReclaim.js?td138r225-${td225SpySeq += 1}`);
+  return {
+    fresh,
+    counts,
+    restore() {
+      childProcess.execFile = realExecFile;
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** 一棵已采纳、干净的回收树（remove_tree + delete_branch 的标准形态）。 */
+function seedAcceptedTree(s, runId) {
+  const wt = s.wt(runId);
+  s.seed(runId, decidedRunEvents({
+    repo: s.repo, wt, branch: `wao/${runId}`, baseCommit: s.mainCommit, decision: "accepted",
+  }));
+  return wt;
+}
+
+/** 计划条目的可比投影（去掉与顺序无关的杂音字段，按 runId 排序）。 */
+function planItemsProjection(plan) {
+  return JSON.stringify(plan.items.map((i) => ({
+    runId: i.runId, action: i.action, category: i.category, reason: i.reason ?? null, detail: i.detail ?? null,
+  })).sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)));
+}
+
+test("TD-138-R225-1：树级 HEAD 不再单独 rev-parse（并入指纹同一次读取），分类结果与基线逐条一致", async () => {
+  const s = await scenario();
+  seedAcceptedTree(s, "run_td225a");
+  // 基线：未注入时同一场景的计划（同一份代码路径的对照）。
+  const baseline = (await s.plan()).plan;
+  const spy = await installAsyncGitSpy(s);
+  let plan;
+  try {
+    ({ plan } = await spy.fresh.planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, now: fixedNow }));
+  } finally {
+    spy.restore();
+  }
+  assert.equal(planItemsProjection(baseline), planItemsProjection(plan), "计划与基线逐条一致");
+  const tree = plan.items.find((i) => i.action === "remove_tree" && i.runId === "run_td225a");
+  assert.ok(tree, "夹具前提：干净采纳树照旧可回收");
+  assert.equal(spy.counts.singleTreeHead ?? 0, 0, "树级 HEAD 不得再单独 rev-parse");
+  assert.ok((spy.counts.abbrevRefHead ?? 0) >= 1, "rev-parse --abbrev-ref HEAD 保留");
+  assert.ok((spy.counts.fingerprintRevParse ?? 0) >= 1, "指纹内部一次 rev-parse HEAD --git-path index 仍在");
+});
+
+test("TD-138-R225-2：指纹读取畸形（行数不对/空行/部分输出）与 git 非零退出 → 同一读失败路径留树", async () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const shapes = [
+    ["一行（缺 index 路径）", async () => ({ stdout: `${SHA}\n`, stderr: "" })],
+    ["三行（多一行）", async () => ({ stdout: `${SHA}\na\nb\n`, stderr: "" })],
+    ["空行", async () => ({ stdout: `${SHA}\n\na\n`, stderr: "" })],
+    ["空输出", async () => ({ stdout: "", stderr: "" })],
+    ["非零退出", async () => { throw Object.assign(new Error("git exited 128"), { code: 128 }); }],
+  ];
+  for (const [label, inject] of shapes) {
+    const i = shapes.findIndex((x) => x[0] === label);
+    const runId = `run_td225b${i}`;
+    const s = await scenario();
+    seedAcceptedTree(s, runId);
+    const spy = await installAsyncGitSpy(s, {
+      inject: { fingerprintRevParse: inject },
+    });
+    try {
+      const { plan } = await spy.fresh.planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, now: fixedNow });
+      const item = plan.items.find((x) => x.runId === runId);
+      assert.ok(item, `(${label}) 夹具前提：树在场`);
+      assert.equal(item.action, "keep", `(${label}) 读失败 → 保留`);
+      assert.equal(item.category, "undeterminable", `(${label}) 指纹读不出 → 无法判定`);
+      assert.equal(item.reason, "git_fact_failed", `(${label}) 保留理由`);
+      assert.equal(item.detail, "tree_head_or_fingerprint_unreadable", `(${label}) detail 指向树事实读取`);
+      assert.equal(itemsOf(plan, runId).filter((x) => x.action === "remove_tree").length, 0, `(${label}) 没有 remove_tree`);
+      assert.equal(plan.counts.byCategory.reclaim, 0, `(${label}) 没有任何回收项`);
+    } finally {
+      spy.restore();
+    }
+  }
+});
+
+test("TD-138-R225-3：范围根候选先做目录检查——没有 .wao-worktrees 子目录的关联工作树不再起 git 归属进程，计划与基线一致", async () => {
+  const s = await scenario();
+  seedAcceptedTree(s, "run_td225c");
+  const wtNested = seedAcceptedTree(s, "run_td225d");
+  mkdirSync(join(wtNested, ".wao-worktrees"), { recursive: true }); // 唯一仍需 git 归属证明的候选
+  const baseline = (await s.plan()).plan;
+  const spy = await installAsyncGitSpy(s);
+  let plan;
+  try {
+    ({ plan } = await spy.fresh.planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, now: fixedNow }));
+  } finally {
+    spy.restore();
+  }
+  assert.equal(planItemsProjection(baseline), planItemsProjection(plan), "计划与基线逐条一致");
+  assert.equal(spy.counts.commonDirCandidate ?? 0, 1, "只有带 .wao-worktrees 子目录的候选（run_td225d）起一次 git 归属证明");
+});
 
 // ===== 决定 0102：私有克隆的盘点识别 =========================================
 

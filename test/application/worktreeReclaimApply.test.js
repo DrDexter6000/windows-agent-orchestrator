@@ -1269,6 +1269,99 @@ test("执行（TD-374）：assume-unchanged 的树同样留树", async () => {
   assert.ok(existsSync(wt));
 });
 
+// ===== TD-138 第 225 批：apply 删前索引清点合并成一次 git ls-files -v -s =====
+//
+// 判定走同一个 indexInventoryUnreliable（不是第二套规则）；本组钉住：删树复核
+// 对每棵树只发一次 `-v -s` 合并清点、旧的 -v/-s 单问零残留；合并输出畸形（退出
+// 0 的垃圾形状）与 git 非零退出都按原来的失败路径留树（inventory_unreadable）。
+
+/** 判定一次同步 git 调用是不是索引清点（区分合并 -v -s 与旧的 -v/-s 单问）。 */
+function classifyIndexInventoryQuery(args) {
+  const rest = args[0] === "--no-optional-locks" ? args.slice(1) : args;
+  if (rest[0] !== "ls-files" || rest.includes("--others")) return "other";
+  const hasV = rest.includes("-v");
+  const hasS = rest.includes("-s");
+  if (hasV && hasS) return "merged";
+  if (hasV) return "legacyVerbose";
+  if (hasS) return "legacyStage";
+  return "other";
+}
+
+test("执行（TD-138 第 225 批）：删树复核恰好一次 ls-files -v -s 合并清点，单问零残留", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_td225i");
+  s.accepted("run_td225i", wt);
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const counts = { merged: 0, legacyVerbose: 0, legacyStage: 0 };
+  try {
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args)) {
+        const kind = classifyIndexInventoryQuery(args);
+        if (kind !== "other") counts[kind] += 1;
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    const { result } = await s.planAndApply();
+    assert.equal(outcomeOf(result, "remove_tree", "run_td225i").outcome, "removed", "夹具前提：干净采纳树照旧删掉");
+  } finally {
+    childProcess.execFileSync = realExecFileSync;
+    syncBuiltinESMExports();
+  }
+  assert.equal(counts.merged, 1, "删树复核恰好一次合并清点");
+  assert.equal(counts.legacyVerbose, 0, "不得再单独跑 ls-files -v");
+  assert.equal(counts.legacyStage, 0, "不得再单独跑 ls-files -s");
+});
+
+test("执行（TD-138 第 225 批）：合并清点输出畸形与非零退出 → 按原失败路径留树（fail closed）", async () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const shapes = [
+    // 畸形行（拆解器严格抛错 → catch → ls_files_failed）：
+    ["畸形行：截断（无 TAB）", `H 160000 ${SHA} 0`, "ls_files_failed"],
+    ["畸形行：垃圾（缺 TAB）", "garbage line\nanother garbage\n", "ls_files_failed"],
+    ["畸形行：模式格式不对", `H 10064 ${SHA} 0\ta.txt\n`, "ls_files_failed"],
+    ["畸形行：阶段越界", `H 100644 ${SHA} 9\ta.txt\n`, "ls_files_failed"],
+    ["畸形行：路径为空", `H 100644 ${SHA} 0\t\n`, "ls_files_failed"],
+    // 形状合法、判定不可信（拆解器正常拆回 → indexInventoryUnreliable → index_flags）：
+    ["S = skip-worktree", `S 100644 ${SHA} 0\ta.txt\n`, "index_flags"],
+    ["gitlink（mode 160000）", `H 160000 ${SHA} 0\ta.txt\n`, "index_flags"],
+    ["非零退出", null, "ls_files_failed"],
+  ];
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  for (const [label, payload, detail] of shapes) {
+    const s = await scenario();
+    const wt = s.wt("run_td225j");
+    writeFileSync(join(wt, "a.txt"), "const a = 'kept';\n");
+    s.accepted("run_td225j", wt);
+    childProcess.execFileSync = (cmd, args, opts) => {
+      if (cmd === "git" && Array.isArray(args) && classifyIndexInventoryQuery(args) === "merged") {
+        if (payload === null) {
+          throw Object.assign(new Error("injected ls-files failure (128)"), { status: 128 });
+        }
+        return payload;
+      }
+      return realExecFileSync(cmd, args, opts);
+    };
+    syncBuiltinESMExports();
+    try {
+      const { result } = await s.planAndApply();
+      const r = outcomeOf(result, "remove_tree", "run_td225j");
+      assert.equal(r.outcome, "skipped", `(${label}) 留树`);
+      assert.equal(r.reason, "inventory_unreadable", `(${label}) 保留理由`);
+      assert.equal(r.detail, detail, `(${label}) detail 沿用原失败路径`);
+      assert.equal(readFileSync(join(wt, "a.txt"), "utf8"), "const a = 'kept';\n", `(${label}) 树原样`);
+      assert.equal(outcomeOf(result, "delete_branch", "run_td225j").reason, "tree_not_removed", `(${label}) 分支不删`);
+    } finally {
+      childProcess.execFileSync = realExecFileSync;
+      syncBuiltinESMExports();
+    }
+  }
+});
+
 test("执行（TD-374）：计划后 .git/info/exclude 改了，原本被忽略的文件变成未忽略 → 跳过（content_changed），不凭旧状态只留清单就删", async () => {
   const s = await scenario();
   const wt = s.wt("run_bkex");
