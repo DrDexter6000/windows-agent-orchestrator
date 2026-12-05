@@ -635,7 +635,7 @@ _runCleanup() (session abort; persistent worktree 不删)
 
 **身份 SSOT**（`src/delivery.js`）：
 
-author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：`verifyPostCommitIntegrity`（packaging，`commit_integrity`）经 `assertDeliveryIdentity` 读 HEAD 的四个身份字段；已知提交的证明（`assertCommittedDeliveryRef` 经内核、交付恢复，`artifact_mismatch`）用一次 `git show` 同时读消息与身份，先比消息再比身份。
+author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：`verifyPostCommitIntegrity`（packaging，`commit_integrity`）与已知提交的证明（`assertCommittedDeliveryRef` 经内核、交付恢复，`artifact_mismatch`）都用一次 `git show` 同时读消息与身份，先比消息再比身份。
 
 `verifyDeliveryFn` 构造函数参数（默认 `verifyDelivery`）仅供测试/组合注入。
 

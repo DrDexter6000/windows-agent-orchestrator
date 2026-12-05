@@ -234,17 +234,16 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   `certificationScope:"delta"`（按该 worker case 的 profile/drill 覆盖派生，混合取保守值
   "delta"）。`CERTIFICATION_STATUSES` 闭集不变；scope 只活在磁盘 summary + 本文档层，**不进**
   CLI `registry list` / MCP `lead_preflight` workers 投影——wire 上该形状的 `certificationReasonCode` 为
-  `null`（闭集无 delta 码，为保 MCP 面零改动不加码，不伪造近似码）。必需类目整类没有覆盖时按缺
+  `null`（闭集无 delta 码）。必需类目整类没有覆盖时按缺
   类目处理（`missing_certification_checks`）；类目都已覆盖、strict 以外的必需类目里仍有 inconclusive
   检查时，case 落 `conditional`，自由文本 reason 列出这些检查，`certificationReasonCode` 为 `null`。
   必需 strict 检查 inconclusive 仍落 `draft-only`。
 - **全量重跑升级**：对目标 worker 重跑全量（`npm run reliability -- --agent <id>`，不带
   `--profile delta`，或 strict 行），`mergeCaseResults` 以 caseId 为键增量合并——本次全量 case
-  覆盖同 caseId 的旧 delta case，status 升 `certified`、scope 升 `"full"`；未重跑的其他 worker
-  结果保留。
+  覆盖同 caseId 的旧 delta case，scope 升 `"full"`；车道 case 有全量资格（带 backend，含 scorecard、
+  isolation 与后端相配的活体取证、其必需检查逐条通过）才 `certified`，否则 `conditional`；旧台账同判。
 - **监督口径**：`conditional` 的 `recommendedUse` 显示值是
-  `supervised-dispatch`，"监督" = Lead 人工盯，**无机制保障**——不存在自动监督档、自动降级或
-  自动限制机制。显式 CLI `--require-certified` 门对 conditional 照常放行（core 全过即放行
+  `supervised-dispatch`，"监督" = Lead 人工盯，**无机制保障**（无自动监督、降级或限制）。显式 CLI `--require-certified` 门对 conditional 照常放行（core 全过即放行
   的既有阈值），身份比对与 per-worker 新鲜度判定同等适用。
 
 ## 认证检查结果五态与能力轴分层
