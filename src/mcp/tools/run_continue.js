@@ -4,14 +4,23 @@
 // 行为不变）；server.js 经 import 使用，导出面不变。
 
 import { z } from "zod";
-import { CONTINUE_REJECTION_REASONS } from "../../application/runContinue.js";
+import {
+  CONTINUE_REJECTION_REASONS,
+  continueRun,
+  projectContinueOutcome,
+  CONTINUE_INHERITED_DELIVERY_NOTE,
+} from "../../application/runContinue.js";
 import { INVENTORY_PATHS_LIMIT } from "../../application/candidateInventory.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 import {
   DELIVERY_INPUT,
   REAL_AGENT_ID_SCHEMA,
+  lanesMergeUnavailableTextOf,
+  dispatchLabelForReceipt,
 } from "./shared.js";
+import { appendLabelHint } from "../../application/dispatchLabel.js";
+import { buildNextStep } from "../../application/runNextStep.js";
 
 // ===== run_continue (M12-7 Lead-authorized correction continuation) constants =====
 //
@@ -149,3 +158,127 @@ export const RUN_CONTINUE_DESCRIPTION =
   "parent's effective contract. Eligibility: read-only, " +
   "closed-set, before any mutation. WAO never infers correction, scope, " +
   "verification, retry, or acceptance — the Lead reviews and decides.";
+
+// ===== registerRunContinue(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunContinue(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    globalWaitTimeout,
+    resolveUserEnv,
+    resolveBackendFor,
+    prepareContinueCall,
+    continueRunFn,
+  } = ctx;
+  const continueService = continueRunFn ?? continueRun;
+  register(
+    "run_continue",
+    {
+      description: RUN_CONTINUE_DESCRIPTION,
+      inputSchema: RUN_CONTINUE_INPUT,
+      outputSchema: RUN_CONTINUE_OUTPUT,
+      annotations: RUN_CONTINUE_ANNOTATIONS,
+    },
+    async ({ parentRunId, prompt, delivery, expectedWorkspaceRoot }) => {
+      const prepared = await prepareContinueCall({ parentRunId, delivery, expectedWorkspaceRoot });
+      if (!prepared.ok) {
+        return { isError: true, content: [{ type: "text", text: prepared.text }] };
+      }
+
+      let result;
+      try {
+        result = await continueService({
+          parentRunId,
+          prompt,
+          delivery,
+          runDir,
+          registryPath,
+          lanesMergeDoc: prepared.lanesDoc,
+          authorizedWorkspaceRoot: prepared.workspaceCwd,
+          userEnvReader: resolveUserEnv,
+          // Certification advisory (same contract as run_dispatch): registry
+          // certification is evidence, never a permission gate. Server-owned —
+          // the model cannot inject or override the field.
+          requireCertified: false,
+          globalWaitTimeout,
+          backendFor: resolveBackendFor,
+        });
+      } catch (e) {
+        // Credential-missing: fixed actionable text (names safe; values never).
+        if (e && e.name === "CredentialMissingError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: CONTINUE_CREDENTIAL_MISSING_TEXT }],
+          };
+        }
+        // b158a 修复一：车道表不可用 → 具名文案（不折成通用失败）。
+        {
+          const lanesText = lanesMergeUnavailableTextOf(e);
+          if (lanesText !== null) {
+            return { isError: true, content: [{ type: "text", text: lanesText }] };
+          }
+        }
+        // All other environmental failures (registry read, spawn, lineage store
+        // I/O, argv length): fixed safe text. Never concatenate dynamic content.
+        return {
+          isError: true,
+          content: [{ type: "text", text: CONTINUE_ERROR_TEXT }],
+        };
+      }
+
+      // Project the structured outcome through the output schema in ONE try/catch.
+      // Success → child dispatch identity + lineage facts. Refusal → closed-set
+      // rejectionReason. agentId is the canonical registry id the parent carried
+      // (validated by the service); on a refusal it is null. The opaque provider
+      // uuid, Lead id, workspace path, and any active lineage runId never appear.
+      //
+      // 第 137a 批：字段挑选与两个可选键（guidance、累计范围事实及其安全投影）在
+      // 应用层 projectContinueOutcome——CLI `runs continue` 与这里同一份；本层只
+      // 加按面渲染的 nextStep，再用输出 schema 校验一遍。M12-22 的
+      // continuation_scope_incomplete 路径事实投影 fail closed（null）时整组省略，
+      // 闭集原因照旧带给 Lead。
+      try {
+        // 第 156 批（TD-384）：受理回执带 label（车道=谱系固定的父装配身份）；
+        // nextStep 末尾挂命名短提示（放不下只丢提示——第 147 批同款纪律）。
+        // 修正一：label 走同一脱敏链，构造抛错/越界值按缺省（提示也随之不加）。
+        const continueLabel = result.accepted === true && typeof result.agentId === "string"
+          ? dispatchLabelForReceipt({ lane: result.agentId, prompt, fallbackId: result.runId })
+          : null;
+        const parsed = RUN_CONTINUE_OUTPUT.parse({
+          ...projectContinueOutcome(result, delivery),
+          ...(continueLabel != null ? { label: continueLabel } : {}),
+          // 决定 0095：受理成功的后台续跑附 nextStep（MCP 面模板；第 136 批起末尾
+          // 的 CLI 半句带子运行自己的 runId）；拒收不给。
+          // 第 135 批（决定 0130）：delivery 省略的受理回执在 nextStep 末尾补
+          // 半句固定文案，写明这次用的是继承来的父运行合同（不新增 wire 字段）。
+          ...(result.accepted === true
+            ? {
+                // 第 136 批续修：继承合同那半句作为后缀交给 buildNextStep，与 CLI
+                // 半句一起算长度（放不下就只是不加半句，已受理的续修不变成报错）。
+                nextStep: appendLabelHint(buildNextStep({
+                  surface: "mcp",
+                  situation: "dispatch_accepted",
+                  runId: result.runId,
+                  suffix: delivery === undefined ? CONTINUE_INHERITED_DELIVERY_NOTE : "",
+                }), continueLabel, LEAD_ADVISORY_WIRE_MAX_LEN),
+              }
+            : result.rejectionReason === "parent_resumed"
+              ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
+              : {}),
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch {
+        return {
+          isError: true,
+          content: [{ type: "text", text: CONTINUE_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

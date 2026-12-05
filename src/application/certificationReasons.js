@@ -11,7 +11,7 @@
 //   - certification.mjs 用 reasonCodeFor() 在 case 级产出 reasonCode；
 //   - registryInventory.js 用 CERTIFICATION_REASON_CODES 在投影层做闭集校验
 //     （越界码 fail-closed 为 null，绝不透出到 MCP enum parse）；
-//   - src/mcp/server.js 的 AGENT_ENTRY / LEAD_PREFLIGHT_OUTPUT enum 从本常量
+//   - src/mcp/tools/lead_preflight.js 的 AGENT_ENTRY / LEAD_PREFLIGHT_OUTPUT enum 从本常量
 //     派生（READ_FAILURE_REASONS 同源接线范式），无第二份手工清单。
 //
 // 安全铁律：blockerReason 原文（含路径/命令/stderr/配额错误文本）绝不进码、

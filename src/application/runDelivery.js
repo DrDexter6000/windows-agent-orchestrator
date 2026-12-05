@@ -91,7 +91,7 @@ export const DELIVERY_READINESS_STATES = Object.freeze([
 
 // 决定 0095：SAFE_ISOLATION_VIOLATION_CODES 与隔离违例投影（M12-13/M12-14）
 // 的家已移至 runSettlement.js（避免与收口判定的依赖成环）；这里再导出，
-// runAwaitResult / server.js 等既有消费者不改。
+// runAwaitResult / MCP 面 src/mcp/tools/run_await_result.js 等既有消费者不改。
 export { projectIsolationViolation, projectIsolationViolationCode, SAFE_ISOLATION_VIOLATION_CODES };
 
 // M12-13/M12-14: projectIsolationViolation / projectIsolationViolationCode 的
@@ -115,7 +115,7 @@ const DELIVERY_VERIFICATION_OUTCOME_TYPES = new Set([
 ]);
 
 // Shared waitMs bounds. The MCP zod schema is built FROM these constants (see
-// src/mcp/server.js) so the schema and the service business boundary cannot
+// src/mcp/tools/run_delivery.js) so the schema and the service business boundary cannot
 // drift — there is one waitMs range, locked here.
 export const DELIVERY_WAIT_MS_MIN = 1000;
 export const DELIVERY_WAIT_MS_MAX = 300000;
@@ -123,7 +123,7 @@ const DELIVERY_WAIT_POLL_INTERVAL_MS = 1000;
 
 // M12-9 Package C: the closed sets for delivery verification / acceptance /
 // decision projection. These are the SHARED authority consumed by BOTH the
-// run_delivery MCP projection (src/mcp/server.js) AND the run_await_result
+// run_delivery MCP projection (src/mcp/tools/run_delivery.js) AND the run_await_result
 // terminal-outcome projector (src/application/runAwaitResult.js) so the two
 // cannot drift on what a verification/acceptance status or a verification
 // failure code is. Each is frozen; the MCP zod enums are built FROM these

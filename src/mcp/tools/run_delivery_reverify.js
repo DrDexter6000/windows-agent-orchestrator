@@ -11,12 +11,16 @@ import {
   REVERIFY_SETUP_COMMAND_MAX_LENGTH,
   REVERIFY_TIMEOUT_MS_MIN,
   REVERIFY_TIMEOUT_MS_MAX,
+  runDeliveryReverify,
 } from "../../application/runDeliveryReverify.js";
 import { REVERIFY_FAILURE_CODES } from "../../transcript.js";
 import {
   COMMIT_HASH_SCHEMA,
   DELIVERY_PENDING_GUIDANCE,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { isValidRunId } from "../../delivery.js";
+import { buildInterruptedRerunNextStep } from "../../application/runNextStep.js";
 
 // ===== run_delivery_reverify (audited unchanged-artifact re-verification) constants =====
 // M12-6 Package 3B2a: the Lead invokes ONE audited re-verification of the SAME
@@ -96,3 +100,146 @@ export const RUN_DELIVERY_REVERIFY_DESCRIPTION =
   "expectedWorkspaceRoot (absolute Git worktree top-level); the " +
   "run must belong to it. Reentrant — retries converge on the same commit. " +
   "The decision stays the Lead's (run_delivery_decide).";
+
+// ===== registerRunDeliveryReverify(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDeliveryReverify(ctx) {
+  const {
+    register,
+    runDir,
+    withBoundedWait,
+    DELIVERY_BOUNDED_WAIT_MS,
+    runDeliveryReverifyFn,
+  } = ctx;
+  const deliveryReverifyService = runDeliveryReverifyFn ?? runDeliveryReverify;
+  // ===== run_delivery_reverify (audited unchanged-artifact re-verification) =====
+
+  register(
+    "run_delivery_reverify",
+    {
+      description: RUN_DELIVERY_REVERIFY_DESCRIPTION,
+      inputSchema: RUN_DELIVERY_REVERIFY_INPUT,
+      outputSchema: RUN_DELIVERY_REVERIFY_OUTPUT,
+      annotations: RUN_DELIVERY_REVERIFY_ANNOTATIONS,
+    },
+    async ({ runId, reason, attempt, setupCommands, timeoutMs, expectedWorkspaceRoot }) => {
+      try {
+        // Pre-validate runId before workspace binding or any service call.
+        if (!isValidRunId(runId)) {
+          return { isError: true, content: [{ type: "text", text: DELIVERY_REVERIFY_ERROR_TEXT }] };
+        }
+        // the reverify target comes ONLY from this call's
+        // expectedWorkspaceRoot (proved canonical Git top-level). The service
+        // proves ownership + verifies the unchanged artifact against that
+        // root — the default binding is not consulted.
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return { isError: true, content: [{ type: "text", text: target.error }] };
+        }
+        const result = await withBoundedWait(deliveryReverifyService({
+          runId,
+          runDir,
+          reason,
+          ...(attempt !== undefined ? { attempt } : {}),
+          ...(setupCommands !== undefined ? { setupCommands } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          authorizedWorkspaceRoot: target.proof.root,
+        }), { runId, op: "run_delivery_reverify" });
+        if (result?.__boundedWaitPending) {
+          const pending = RUN_DELIVERY_REVERIFY_OUTPUT.parse({
+            status: "pending",
+            runId,
+            guidance: [...DELIVERY_PENDING_GUIDANCE],
+          });
+          return {
+            content: [{
+              type: "text",
+              text: `run_delivery_reverify pending: re-verification still running after the bounded wait `
+                + `(${Math.round(DELIVERY_BOUNDED_WAIT_MS / 1000)}s). The re-verification continues in this MCP `
+                + `server process; if that process is replaced, it stops. Poll `
+                + `run_delivery with { runId: "${runId}", waitMs } for the settled outcome (including a late failure). `
+                + "Avoid concurrent re-calls while the first is in flight — reentry re-executes verification. "
+                // 第 137a 批：同 run_delivery_repackage 的 pending 回执——出路先 MCP 后 CLI。
+                // 续修 1（会审 kimi、sol）：CLI 写法要能重跑**同一次尝试**——按本次调用的
+                // 实际输入补齐。只给 --reason 时，原调用 attempt: 2 的照抄会按缺省
+                // attempt 1 读回第一条链的旧结果。attempt 2 才写（1 是缺省）；显式给了
+                // timeoutMs 写那个数；非空 setupCommands 写文件占位（内容就是同一组
+                // 命令——命令正文不进回执）；--cwd 只给占位，不回显绝对路径。三个值
+                // 都过输入 schema（闭集 / 有界整数），runId 已过 isValidRunId。
+                + buildInterruptedRerunNextStep(
+                  "run_delivery_reverify",
+                  [
+                    `wao runs delivery reverify ${runId}`,
+                    `--reason ${reason}`,
+                    ...(attempt === 2 ? ["--attempt 2"] : []),
+                    ...(Array.isArray(setupCommands) && setupCommands.length > 0
+                      ? ["--setup-commands-file <FILE>"]
+                      : []),
+                    ...(timeoutMs !== undefined ? [`--timeout-ms ${timeoutMs}`] : []),
+                    "--cwd <expectedWorkspaceRoot>",
+                  ].join(" "),
+                ),
+            }],
+            structuredContent: pending,
+          };
+        }
+        // TD-324：withBoundedWait 把服务拒绝按值返回（TD-215 迟拒合同；TD-226 在
+        // repackage 面的同款补丁）——先把原始错误原样重抛，让下方 typed 分类看见
+        // 本来的 code（归属拒绝），而不是被 "runId mismatch" 掩盖成笼统文案。
+        if (result instanceof Error) throw result;
+        // Build a NEW payload from the service result — validate every field
+        // through closed sets. Any violation throws → fixed safe error with no
+        // structuredContent; no command/path/stderr/event/credential is echoed.
+        if (result.runId !== runId) throw new Error("runId mismatch");
+        const deliveryCommit = COMMIT_HASH_SCHEMA.parse(result.deliveryCommit);
+        if (!Number.isInteger(result.attempt) || result.attempt < 1 || result.attempt > 2) {
+          throw new Error("bad reverify attempt");
+        }
+        if (!["created", "resumed", "idempotent"].includes(result.state)) {
+          throw new Error("bad reverify state");
+        }
+        if (!REVERIFY_REASONS.includes(result.reason)) throw new Error("bad reverify reason");
+        if (!["passed", "failed", "unavailable"].includes(result.verificationStatus)) {
+          throw new Error("bad verificationStatus");
+        }
+        if (result.failureCode !== null && result.failureCode !== undefined
+            && !REVERIFY_FAILURE_CODES.includes(result.failureCode)) {
+          throw new Error("bad failureCode");
+        }
+        const failureCode = result.failureCode ?? null;
+        if (typeof result.requested !== "boolean") throw new Error("requested not boolean");
+        if (typeof result.outcomeRecorded !== "boolean") throw new Error("outcomeRecorded not boolean");
+        const payload = {
+          runId,
+          deliveryCommit,
+          attempt: result.attempt,
+          state: result.state,
+          reason: result.reason,
+          verificationStatus: result.verificationStatus,
+          failureCode,
+          requested: result.requested,
+          outcomeRecorded: result.outcomeRecorded,
+        };
+        const parsed = RUN_DELIVERY_REVERIFY_OUTPUT.parse({ ...payload, status: "ok" });
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // TD-324（83 批 W2）：归属拒绝专属固定文案——服务层 Phase 0 的 typed code
+        // （先于任何转录追加与验证执行，零副作用），不再折叠成笼统 failed。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DELIVERY_REVERIFY_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: DELIVERY_REVERIFY_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

@@ -12,6 +12,8 @@ import {
   DELIVERY_VERIFICATION_FAILURE_CODES,
   DELIVERY_ACCEPTANCE_STATUSES,
   DELIVERY_DECISION_TYPES,
+  getRunDelivery,
+  getRunDeliveryReadiness,
 } from "../../application/runDelivery.js";
 import {
   ADOPTION_STATUSES,
@@ -24,7 +26,10 @@ import {
   CHANGED_PATHS_LIMIT,
   validateProjectedPath,
 } from "../../application/deliveryReview.js";
-import { INVENTORY_PATHS_LIMIT } from "../../application/candidateInventory.js";
+import { INVENTORY_PATHS_LIMIT, computeCandidateInventory } from "../../application/candidateInventory.js";
+import { describePendingVerificationGate } from "../../application/verificationGateView.js";
+import { buildNextStep } from "../../application/runNextStep.js";
+import { isValidRunId } from "../../delivery.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
 import { selectDrilldowns } from "../../application/runDrilldowns.js";
 import { selectSemanticNotes } from "../../application/runSemanticsNotes.js";
@@ -42,6 +47,8 @@ import {
   AVAILABLE_DRILLDOWNS,
   SEMANTIC_NOTES,
   ISOLATION_FAILURE_SCHEMA,
+  WORKSPACE_NOT_BOUND_TEXT,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
 
 // ===== run_delivery (read-only query) constants =====
@@ -677,3 +684,221 @@ export function buildRunDeliveryPayload(runId, view) {
 // 之内；WAO_DELIVERY_WAIT_MS 覆写不变。导出仅为测试钉缺省值（缺省路径的 45s
 // 行为没法在测试里真等）。
 export const DELIVERY_BOUNDED_WAIT_DEFAULT_MS = 45_000;
+
+// ===== registerRunDelivery(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDelivery(ctx) {
+  const {
+    register,
+    runDir,
+    resolveReadWorkspaceBinding,
+    getRunDeliveryFn,
+    getRunDeliveryReadinessFn,
+    createVerificationGateFn,
+    computeCandidateInventoryFn,
+  } = ctx;
+  const deliveryQueryService = getRunDeliveryFn ?? getRunDelivery;
+  const deliveryReadinessService = getRunDeliveryReadinessFn ?? getRunDeliveryReadiness;
+  const candidateInventoryReader = computeCandidateInventoryFn ?? computeCandidateInventory;
+  /**
+   * Build the SDK-native readiness keepalive hook used by run_delivery's
+   * bounded wait. No progress token means no notifications.
+   * Notification transport failure is owned by the application wait service,
+   * which treats the side channel as best-effort and preserves observation.
+   */
+  function makeDeliveryProgressPoll(extra) {
+    const progressToken = extra?._meta?.progressToken;
+    const hasKeepalive = progressToken !== undefined && progressToken !== null
+      && typeof extra?.sendNotification === "function";
+    if (!hasKeepalive) return undefined;
+    return async ({ fraction }) => {
+      const progress = Math.max(1, Math.floor(fraction * 100));
+      await extra.sendNotification({
+        method: "notifications/progress",
+        params: { progressToken, progress, total: 100 },
+      });
+    };
+  }
+
+  // TD-267：验证 pending 时并入验证闸租约快照（与 CLI runs delivery 同一份推导）；
+  // 查不到或形状不合就省略，不让附加信息拖垮查询。
+  async function attachVerificationGate(payload, view, runId) {
+    const gate = await describePendingVerificationGate(view, runId, { createGate: createVerificationGateFn });
+    const parsed = gate ? VERIFICATION_GATE_VIEW_SCHEMA.safeParse(gate) : null;
+    if (parsed?.success) payload.verificationGate = parsed.data;
+  }
+  register(
+    "run_delivery",
+    {
+      description: RUN_DELIVERY_DESCRIPTION,
+      inputSchema: RUN_DELIVERY_INPUT,
+      outputSchema: RUN_DELIVERY_OUTPUT,
+      annotations: RUN_DELIVERY_ANNOTATIONS,
+    },
+    async (input, extra) => {
+      try {
+        const runId = input?.runId;
+        const waitMs = input?.waitMs;
+
+        // M11-10: bounded read-only readiness handshake. The long poll re-reads
+        // the transcript repeatedly, so it is workspace-bound (same proof as
+        // run_await_result) and reuses the SDK-native notifications/progress
+        // keepalive so a resetTimeoutOnProgress client spans the wait across the
+        // MCP 60s default request timeout. The service never writes, never
+        // stop/retry/accept/rejects; a pending-at-deadline outcome is a truthful
+        // fact returned in the structured payload, never an error.
+        if (waitMs !== undefined) {
+          const resolvedBinding = await resolveReadWorkspaceBinding(input?.expectedWorkspaceRoot);
+          if (resolvedBinding.error) {
+            return { isError: true, content: [{ type: "text", text: resolvedBinding.error }] };
+          }
+          const binding = resolvedBinding.binding;
+          if (!binding.bound) {
+            return { isError: true, content: [{ type: "text", text: WORKSPACE_NOT_BOUND_TEXT }] };
+          }
+          const onPoll = makeDeliveryProgressPoll(extra);
+
+          const result = await deliveryReadinessService({
+            runId,
+            runDir,
+            waitMs,
+            authorizedWorkspaceRoot: binding.root,
+            // 第 120 批续修（审查 A5）：派生"被取代"时后代 D 必须通过同一个
+            // 会话绑定根的归属核验。
+            descendantWorkspaceRoot: binding.root,
+            // M12-1S1: the wait path is already workspace-bound; thread the
+            // inventory reader so a settled disallowed_path failure carries
+            // the same additive nullable candidateInventory.
+            computeInventoryFn: candidateInventoryReader,
+            ...(onPoll ? { onPoll } : {}),
+          });
+          // Validate the readiness label through the closed-set enum — a value
+          // outside the SSOT collapses to the fixed error.
+          READINESS_ENUM.parse(result.readiness);
+          if (typeof result.waitReturnedEarly !== "boolean") throw new Error("bad waitReturnedEarly");
+          const payload = {
+            ...buildRunDeliveryPayload(runId, result),
+            readiness: result.readiness,
+            waitReturnedEarly: result.waitReturnedEarly,
+          };
+          // M12-13: isolation-failure evidence is projected AFTER the shared
+          // builder (the review bundle strict-parses the builder output against
+          // the BASE and must stay byte-identical) — standalone only.
+          payload.isolationFailure = safeProjectIsolationFailure(result.isolationFailure);
+          // 决定 0098：adoption 由共享 service 附带（等待路径 git 只在返回前查
+          // 一次，不进轮询）；安全投影后进独立出参。
+          payload.adoption = safeProjectAdoption(result.adoption);
+          // M12-8B: bounded progressive-disclosure metadata (wait path — same
+          // projection as the point-in-time path via selectDeliveryDrilldowns).
+          payload.availableDrilldowns = selectDeliveryDrilldowns(payload);
+          // M12-12: self-describing notes (same shared projection as the
+          // point-in-time path via selectDeliverySemanticNotes).
+          payload.semanticNotes = selectDeliverySemanticNotes(payload);
+          await attachVerificationGate(payload, result, runId);
+          // 决定 0095：带 waitMs 的等待到期仍未收口（waitReturnedEarly:false 是
+          // 唯一的"还在等"返回形状——settled/undeterminable 都提前返回）时给
+          // nextStep；不带 waitMs 的即时查询不给。
+          if (result.waitReturnedEarly === false) {
+            payload.nextStep = buildNextStep({ surface: "mcp", situation: "delivery_unsettled" });
+          } else if (result.supersededByRunId && isValidRunId(result.supersededByRunId)) {
+            // 第 120 批：收口的交付已有被采纳的后代（派生事实）——无需再裁决，
+            // 也不再给 run_continue 提示（谱系只裁决最终候选）。第 120 批续修
+            // （审查 A5）：渲染前对后代 runId 再做一次合法性校验。
+            payload.nextStep = buildNextStep({
+              surface: "mcp",
+              situation: "delivery_superseded",
+              supersededByRunId: result.supersededByRunId,
+            });
+          } else if (result.resumedHint === true) {
+            // 第 165 批（final）：被崩溃重放过的运行不能续派——不给
+            // delivery_continuable（那会建议 run_continue），改说重放事实。
+            payload.nextStep = buildNextStep({
+              surface: "mcp",
+              situation: "parent_resumed",
+            });
+          } else if (result.continuableHint === true) {
+            // 决定 0112：因收口提前返回、且服务在同一份快照上判定了"带
+            // continuable 派发的谱系成员、未采纳、线系未闭合"时给可续提示
+            //（服务侧内部布尔，不进 BASE 出参）。acceptanceStatus 的"pending"
+            //（未决定）转成 null 再传；已采纳时判定恒 false，走不进这里。
+            payload.nextStep = buildNextStep({
+              surface: "mcp",
+              situation: "delivery_continuable",
+              acceptanceStatus: payload.acceptanceStatus === "rejected" ? "rejected" : null,
+            });
+          }
+          const parsed = RUN_DELIVERY_OUTPUT.parse(payload);
+          return {
+            content: [{ type: "text", text: JSON.stringify(parsed) }],
+            structuredContent: parsed,
+          };
+        }
+
+        // Point-in-time query (unchanged shape — no readiness/waitReturnedEarly).
+        // The payload is built from the SAME projection as the wait path.
+        //
+        // M12-1S1: the candidate inventory reads the candidate worktree, so it
+        // is authority-gated by the workspace binding. An unbound/failed
+        // binding does NOT error the query — the service simply returns
+        // candidateInventory null (never an unbound worktree/Git read).
+        const resolvedBinding = await resolveReadWorkspaceBinding(input?.expectedWorkspaceRoot);
+        if (resolvedBinding.error) {
+          return { isError: true, content: [{ type: "text", text: resolvedBinding.error }] };
+        }
+        const binding = resolvedBinding.binding;
+        const inventoryAuthority = binding.bound
+          ? { authorizedWorkspaceRoot: binding.root, computeInventoryFn: candidateInventoryReader }
+          : {};
+        // 第 120 批续修（审查 A5/B1）：后代 runId 只在会话绑定根核验过被查询
+        // 运行的读面上带出——绑定根同时作为 D 的归属核验根；未绑定（无归属
+        // 授权）时不做派生，零全库预筛。
+        const supersessionScope = binding.bound
+          ? { descendantWorkspaceRoot: binding.root }
+          : { skipSupersession: true };
+        const delivery = await deliveryQueryService({ runId, runDir, ...inventoryAuthority, ...supersessionScope });
+        const payload = buildRunDeliveryPayload(runId, delivery);
+        // M12-13: isolation-failure evidence is projected AFTER the shared
+        // builder (the review bundle strict-parses the builder output against
+        // the BASE and must stay byte-identical) — standalone only.
+        payload.isolationFailure = safeProjectIsolationFailure(delivery.isolationFailure);
+        // 决定 0098：adoption 由共享 service 附带（仓库根=调用目标或会话绑定根；
+        // 未绑定 → service 报 unchecked/unbound，不跑 git）；安全投影后进独立出参。
+        payload.adoption = safeProjectAdoption(delivery.adoption);
+        // M12-8B: bounded progressive-disclosure metadata (point-in-time path).
+        payload.availableDrilldowns = selectDeliveryDrilldowns(payload);
+        // M12-12: self-describing notes (point-in-time path).
+        payload.semanticNotes = selectDeliverySemanticNotes(payload);
+        await attachVerificationGate(payload, delivery, runId);
+        // 第 120 批：即时查询也给出"已有被采纳的后代，无需再裁决"（派生事实，
+        // 复用已有的可选 nextStep 字段——不改输出 schema）。等待路径在收口
+        // 提前返回时给同一句。第 120 批续修（审查 A5）：渲染前校验后代 runId。
+        if (delivery.supersededByRunId && isValidRunId(delivery.supersededByRunId)) {
+          payload.nextStep = buildNextStep({
+            surface: "mcp",
+            situation: "delivery_superseded",
+            supersededByRunId: delivery.supersededByRunId,
+          });
+        }
+        const parsed = RUN_DELIVERY_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // 0097 五′：归属拒绝专属固定文案（wait 路径在初始读与每次轮询读前
+        // fail-closed 核验归属；固定文案，不回显路径或 runId）。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DELIVERY_QUERY_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: DELIVERY_QUERY_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

@@ -381,9 +381,13 @@ test("playbook resources 固定错误文案与 server.js 运行时常量绑定�
   assert.ok(results.includes(detailErr),
     `docs/usage/results.md must document the detail resource fixed error "${detailErr}"`);
   // The removed tool-named vocabulary must not survive in doc or runtime.
-  const server = read("src/mcp/server.js");
+  // 第 230 批（TD-410）：注册块搬进 src/mcp/tools/，否定式扫描 = server.js +
+  // 全部 tools/*.js 合并文本（只扩面，不放宽）。
+  const server = [read("src/mcp/server.js"),
+    ...readdirSync(join(ROOT, "src", "mcp", "tools")).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => read(join("src", "mcp", "tools", f)))].join("\n");
   assert.ok(!/playbook_list failed|playbook_get failed/.test(server),
-    "server.js must not emit removed-tool error names (playbook_list/playbook_get failed)");
+    "MCP adapter must not emit removed-tool error names (playbook_list/playbook_get failed)");
   assert.ok(!/playbook_list failed|playbook_get failed/.test(resources),
     "tools/resources.js must not emit removed-tool error names (playbook_list/playbook_get failed)");
   assert.ok(!/playbook_list failed|playbook_get failed/.test(readManual()),

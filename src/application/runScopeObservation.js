@@ -60,7 +60,7 @@
 //     observe it.
 //
 // The exported *_CAP / STATUSES / SOURCE constants are the SINGLE source for
-// the MCP output schema bounds (src/mcp/server.js imports them) — schema and
+// the MCP output schema bounds (src/mcp/tools/run_activity.js imports them) — schema and
 // projector can never drift.
 
 import { createSecretRedactor } from "../secretRedaction.js";

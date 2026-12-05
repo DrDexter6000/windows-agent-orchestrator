@@ -2,17 +2,28 @@
 //
 // TD-410（第 229 批）：lead_preflight（只读聚合预检）的输入/输出 schema、certificationEvidence 行投影与文案。从 src/mcp/server.js 原样拆出（纯搬迁，
 // 行为不变）；server.js 经 import 使用，导出面不变。
+// 第 230 批（TD-410）：AGENT_ENTRY（与只为它服务的 PROVIDER_READINESS）自
+// tools/shared.js 原样搬入（唯一消费者本文件），注册块自 server.js 原样搬入
+// registerLeadPreflight(ctx)。
 
 import { z } from "zod";
 import {
+  CONFIGURATION_STATUSES,
+  AUTHENTICATION_STATUSES,
+  ENTITLEMENT_STATUSES,
+  LIVE_CHECK_STATUSES,
   REGISTRY_ISSUE_CODES,
   REGISTRY_ISSUES_CAP,
   CERT_EVIDENCE_APPLICABILITY,
   CERT_LEDGER_SOURCE_STATES,
+  getRegistryInventoryWithIssues,
+  getCertificationEvidenceInventory,
+  normalizeInventoryResult,
 } from "../../application/registryInventory.js";
 import {
   ACTIVITY_STATUSES,
   ACTIVITY_BASES,
+  listRuns,
 } from "../../application/runList.js";
 import { DISPATCH_HOLD_MAX_CHARS } from "../../dispatchResolution.js";
 import {
@@ -33,9 +44,74 @@ import {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
+  aggregateLeadPreflight,
 } from "../../application/leadPreflight.js";
 import { RUN_STATES } from "../../transcript.js";
-import { AGENT_ENTRY } from "./shared.js";
+import { proveCallWorkspaceRoot } from "./shared.js";
+import { createRunSummaryCache } from "../../application/runSummaryCache.js";
+import { readServerBuildFacts } from "../../application/serverBuildFacts.js";
+import { CERTIFICATION_REASON_CODES } from "../../application/certificationReasons.js";
+
+// M12-6 FR-02: strict provider readiness truth projection. Enums derive from
+// the registryInventory.js SSOT (z.enum(CONFIGURATION_STATUSES) etc.), so the
+// wire can NEVER carry authenticated/entitled/checked — this inventory path
+// performs no provider probe. Fields state only what was observed: the registry
+// entry is configured; authentication/entitlement are unknown; no live check
+// was done. 208 批：规范值（unknown/unknown/not_checked）的条目由聚合器省略该
+// 字段（顶层 credentialAvailability 已承载凭据事实）；字段保留为可选，只有
+// 非常规/残缺形状才原样带——闭集校验照旧。
+const PROVIDER_READINESS = z.object({
+  configurationStatus: z.enum(CONFIGURATION_STATUSES),
+  authenticationStatus: z.enum(AUTHENTICATION_STATUSES),
+  entitlementStatus: z.enum(ENTITLEMENT_STATUSES),
+  liveCheckStatus: z.enum(LIVE_CHECK_STATUSES),
+  credentialAvailability: z.enum(["available", "missing", "not_required"]),
+}).strict();
+
+// The structured worker entry shape — 决定 0129 起由 lead_preflight.workers[]
+// 独占承载（原 registry_list 的输出条目同一份 schema，不再各写一份）。
+// certification is nullable because an agent may have no reliability-summary
+// entry.
+// M11-7: credentialAvailability (available|missing|not_required) is DISTINCT
+// from certification and ONLY reflects whether registry-declared REQUIRED
+// credentials are present — not full runtime health. missingCredentialEnvNames
+// lists the env var NAMES only (never values).
+export const AGENT_ENTRY = z.object({
+  id: z.string(),
+  backend: z.string(),
+  model: z.string(),
+  // M11-9: reasoning effort from structured field; null when absent (runtime default).
+  reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]).nullable(),
+  certification: z.string().nullable(),
+  // TD-111: closed-set machine code for WHY the worker is not certified (SSOT
+  // CERTIFICATION_REASON_CODES; blocked > core > strict > ops/obs > missing
+  // branch precedence). null when certified / no summary / legacy summary
+  // without the field — never fabricated, never free text. The enum derives
+  // from the SSOT import (no second list). .default(null): an injected/legacy
+  // service entry without the field collapses to null (same accept-legacy
+  // philosophy as normalizeInventoryResult) instead of failing the whole tool.
+  certificationReasonCode: z.enum([...CERTIFICATION_REASON_CODES]).nullable().default(null),
+  // TD-111: bounded ISO-8601 UTC timestamp of the worker's most recent
+  // all-green case (certification freshness). null when never green / legacy.
+  certificationLastHealthyAt: z.string().nullable().default(null),
+  cwd: z.string(),
+  // M11-11C: configured expert-session-reuse mode, nullable. Projects which
+  // experts retain a provider-native conversation across turns for the current
+  // Lead session + the call's target project. Closed set (today: "lead_workspace").
+  sessionReuse: z.enum(["lead_workspace"]).nullable(),
+  credentialAvailability: z.enum(["available", "missing", "not_required"]),
+  missingCredentialEnvNames: z.array(z.string()).max(32),
+  // M12-6 FR-02: strict provider readiness truth. 208 批：预检不做实时探测时，
+  // 三个状态都是规范值（unknown/unknown/not_checked）的条目省略该字段——
+  // credentialAvailability 在顶层已有，预检已有一条 observation 说明未做实时
+  // 检查；服务给了非常规/残缺形状时才原样带（闭集校验照旧）。
+  providerReadiness: PROVIDER_READINESS.optional(),
+  // TD-283: the lane's Owner pause note (dispatchHold in config/lanes.json),
+  // joined by lane id in the shared inventory service. null when the lane has
+  // no hold or the lane table is unavailable. Bounded to the lanes.json
+  // validation limit; advisory only — informs, never blocks.
+  dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullable().default(null),
+});
 
 // Fixed safe text returned when the underlying service fails. Intentionally
 // constant — never concatenate dynamic content here (no err.message, no path,
@@ -409,3 +485,222 @@ export const LEAD_PREFLIGHT_DESCRIPTION =
   "re-verify via manualChecks. `open item:` observation lines list what awaits " +
   "Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback " +
   "inbox) with the next command.";
+
+// ===== registerLeadPreflight(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerLeadPreflight(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    resolveWorkspaceBinding,
+    resolveUserEnv,
+    serverLanesDoc,
+    runnerGoneProofCache,
+    runnerGoneDeps,
+    laneProfilesFn,
+    workerContextFn,
+    getRegistryInventoryFn,
+    getCertificationEvidenceFn,
+    listRunsFn,
+    runSummaryCache,
+    leadPreflightRunnerGoneProbe,
+  } = ctx;
+  // M12-18: one cache instance per server. Handlers receive a facts reader
+  // that serves the metadata-validated run facts; listRuns re-applies the
+  // current binding, registry, knownAgentIds, heartbeat and filters against them per query.
+  const summaryCache = runSummaryCache ?? createRunSummaryCache();
+  const cachedRunFactsReader = (filePath) => summaryCache.read(filePath);
+  // M12-25: the default inventory service is the PARTIAL projection — it returns
+  // valid agents + bounded safe per-entry issues, so one malformed entry never
+  // hides the healthy workers. (An injected getRegistryInventoryFn may return
+  // either the legacy bare array or the {agents, issues, issuesTruncated} shape;
+  // lead_preflight normalizes accordingly.) The strict
+  // getRegistryInventory is still exported for CLI `registry list`/`validate`.
+  const service = getRegistryInventoryFn ?? getRegistryInventoryWithIssues;
+  // ADR-0032 修订（2026-09-22）：按需认证证据详情服务（与 CLI 共用同一判断）。
+  const certEvidenceService = getCertificationEvidenceFn ?? getCertificationEvidenceInventory;
+  const listRunsService = listRunsFn ?? listRuns;
+  // TD-341：lead_preflight 的 runner 缺席证明探针注入缝（测试桩；缺省走共享
+  // 证明入口，见 leadPreflight.js Section 3b）。
+  const leadPreflightRunnerGoneProbeFn = leadPreflightRunnerGoneProbe;
+  register(
+    "lead_preflight",
+    {
+      description: LEAD_PREFLIGHT_DESCRIPTION,
+      inputSchema: LEAD_PREFLIGHT_INPUT,
+      outputSchema: LEAD_PREFLIGHT_OUTPUT,
+      annotations: LEAD_PREFLIGHT_ANNOTATIONS,
+    },
+    async ({ expectedWorkspaceRoot, detail, recentRuns }) => {
+      // M11-8A: advisory single-call preflight. 批 119（A3）：可选
+      // expectedWorkspaceRoot 用 proveCallWorkspaceRoot 当场证明、只作用于这一
+      // 次调用（source "call_target"）、不写任何共享状态（服务实例已无会话选择
+      // 可写）。证明失败返回其固定文案，isError 且无 structuredContent——绝不
+      // 回落到 roots/启动配置展示别的项目的运行、待办等内容。省略时按
+      // MCP roots → 启动配置解析缺省绑定；解析器本身抛错时传 null，聚合器报
+      // workspace=unknown（不伪造 known-unbound）。
+      let workspaceBinding = null;
+      if (expectedWorkspaceRoot !== undefined) {
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return { isError: true, content: [{ type: "text", text: target.error }] };
+        }
+        workspaceBinding = { bound: true, source: "call_target", ...target.proof };
+      } else {
+        try {
+          workspaceBinding = await resolveWorkspaceBinding();
+        } catch {
+          workspaceBinding = null;
+        }
+      }
+      // 决定 0129：原 registry_list detail 的承接——仅在显式请求时读证据，且
+      // 先于聚合器（证据服务抛错/形状违约 ⇒ 整次调用 fail-closed 到固定错误
+      // 文本：请求了详情却静默省略，会被读成"查过了、没有证据行"（伪事实）；
+      // 即便聚合器随后也失败，这一失败也如实上抛，不吞）。默认调用零额外读。
+      // b158a 修复一：一次 preflight 恰读一次车道表（名册/认证证据/残留事实行共用）。
+      const preflightLanesDoc = serverLanesDoc();
+      let certEvidence = null;
+      if (detail === "certificationEvidence") {
+        try {
+          certEvidence = projectCertEvidenceRows(
+            await certEvidenceService({ registryPath, runDir, lanesMergeDoc: preflightLanesDoc }),
+          );
+        } catch {
+          return {
+            isError: true,
+            content: [{ type: "text", text: SERVICE_ERROR_TEXT }],
+          };
+        }
+      }
+      // M11-8A closeout (P3/truth): read the registry EXACTLY ONCE. Capture the
+      // outcome (snapshot or failure) and pass a resolver that replays THAT
+      // outcome — never lets the aggregator fall back to a second default read.
+      // This prevents first-fail/second-success skew between workers and
+      // knownAgentIds. b158a 修复一：一次 preflight 恰读一次车道表——名册/认证
+      // 证据/残留事实行共用同一份（停用时事实行不给出）。
+      let inventorySnapshot = null;
+      let inventoryFailed = false;
+      try {
+        const rawSnapshot = await service({ registryPath, runDir, userEnvReader: resolveUserEnv, lanesMergeDoc: preflightLanesDoc });
+        // M12-25B: normalize through the SINGLE shared shape. Accepts the legacy
+        // bare-array AND the partial {agents, issues, issuesTruncated} shapes;
+        // THROWS on null/malformed → inventoryFailed (the aggregator then reports
+        // workers=unknown, NEVER observed-empty). Idempotent, so the replayed
+        // normalized snapshot is accepted as-is by the aggregator's normalize.
+        inventorySnapshot = normalizeInventoryResult(rawSnapshot);
+      } catch {
+        inventoryFailed = true;
+      }
+      // M12-25: knownAgentIds derive from the VALID agents only (malformed
+      // entries are not known agents). On failure knownAgentIds is [] (degraded
+      // validation — run agentIds show as 'unknown'), which is NOT a workers
+      // "observed" claim. The inventoryResolver replays the SAME normalized
+      // snapshot — including its issues — so the aggregator threads them through
+      // without a second read.
+      const knownAgentIds = inventoryFailed ? [] : inventorySnapshot.agents.map((a) => a.id);
+      // Replay the single outcome: success → return the normalized snapshot;
+      // failure → throw (so the aggregator marks workers=unknown). Never
+      // undefined (which would trigger a fallback re-read).
+      const inventoryResolver = inventoryFailed
+        ? async () => { throw new Error("registry snapshot failed"); }
+        : async () => inventorySnapshot;
+      let payload;
+      try {
+        payload = await aggregateLeadPreflight({
+          workspaceBinding,
+          registryPath,
+          runDir,
+          userEnvReader: resolveUserEnv,
+          lanesMergeDoc: preflightLanesDoc,
+          getRegistryInventoryFn: inventoryResolver,
+          // Server-build drift facts (the git subprocess lives in
+          // serverBuildFacts.js; the aggregator only consumes the result).
+          serverBuildFactsFn: readServerBuildFacts,
+          // 0087: lane-profile injection seams (same pattern as
+          // getRegistryInventoryFn — production defaults live in the
+          // aggregator; tests replay synthetic projections/contexts).
+          ...(typeof laneProfilesFn === "function" ? { laneProfilesFn } : {}),
+          ...(typeof workerContextFn === "function" ? { workerContextFn } : {}),
+          listRunsFn: (workspaceBinding && workspaceBinding.bound)
+            ? (args) => listRunsService({ ...args, knownAgentIds, readSummaryFn: cachedRunFactsReader })
+            : undefined,
+          // 决定 0129：按需 recentRuns 节（原 runs_list 的承接）——不传 = 聚合器
+          // 不扫描、输出无该键；传了（哪怕 {}）= 请求，聚合器按 limit/activeOnly
+          // 解析（limit 缺省 50、上限 100；activeOnly 先筛活动再截断）。
+          ...(recentRuns !== undefined ? { recentRuns } : {}),
+          // TD-341：runner 缺席证明（unresolved 候选 → open item 行）的读器、
+          // 缓存与测试注入缝（preflight 级 probe 桩；缺省走共享证明入口）。
+          runnerGoneDeps,
+          runnerGoneCache: runnerGoneProofCache,
+          ...(typeof leadPreflightRunnerGoneProbeFn === "function"
+            ? { runnerGoneProbeFn: leadPreflightRunnerGoneProbeFn }
+            : {}),
+        });
+        // 0087: settle the lanes section INDEPENDENTLY before the full output
+        // validation — a projection that fails the sub-schema is nulled with
+        // one bounded observation and must NEVER degrade the whole preflight
+        // (the other sections are untouched; complete is not a lanes input).
+        if (payload && payload.lanes != null) {
+          const lanesCheck = LANES_PROJECTION_OUTPUT.safeParse(payload.lanes);
+          if (!lanesCheck.success) {
+            payload.lanes = null;
+            if (Array.isArray(payload.observations) && payload.observations.length < 64) {
+              payload.observations.push("lane profiles projection failed output validation — use wao lanes");
+            }
+          }
+        }
+        // 决定 0129：请求了详情 ⇒ 证据行必在（读已成功；parse 的闭集校验兜底）。
+        if (certEvidence != null) {
+          payload.certificationEvidence = certEvidence;
+        }
+        // Validate AND return the parsed safe object — not the raw payload.
+        // parse() with strict schemas strips any internal-only / unknown fields
+        // so the Lead never sees fields that bypassed the output contract.
+        payload = LEAD_PREFLIGHT_OUTPUT.parse(payload);
+      } catch {
+        // Even aggregate failure must NOT block independent tools, and must NOT
+        // fake unknown as known-empty/false. Return null for unreadable sections.
+        const fallback = {
+          workspace: null,
+          workers: null,
+          // M12-25: no partial-inventory issues derivable on aggregate failure.
+          registryIssues: [],
+          registryIssuesTruncated: false,
+          activeRuns: null,
+          activeRunCount: null,
+          activeRunsTruncated: false,
+          unresolvedRunCount: null,
+          // 0087: no lane profiles derivable on aggregate failure.
+          lanes: null,
+          // 152 批：now 与 lanes 同源——聚合失败同样 null（不单独读时钟）。
+          now: null,
+          observations: [],
+          warnings: ["lead_preflight could not aggregate — retry this call; sections settle independently"],
+          manualChecks: [
+            "wao registry list — verify worker certification + credential availability",
+            "wao runs list — verify the workspace binding and active runs independently",
+          ],
+          checkStatus: { workspace: "unknown", workers: "unknown", activeRuns: "unknown" },
+          complete: false,
+          // 决定 0129（会审修正）：请求了 recentRuns 就如实给 null（读不出），
+          // 让 Lead 能区分"没请求"（键缺席）与"请求了但读不出"（null）。
+          ...(recentRuns !== undefined ? { recentRuns: null } : {}),
+        };
+        // 请求了详情且证据已成功读出 ⇒ fallback 也如实带上（伪省略同样不可接受）。
+        if (certEvidence != null) {
+          fallback.certificationEvidence = certEvidence;
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify(fallback) }],
+          structuredContent: fallback,
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload) }],
+        structuredContent: payload,
+      };
+    },
+  );
+}

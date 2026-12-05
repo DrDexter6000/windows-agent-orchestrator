@@ -8,7 +8,13 @@ import { REVIEW_UNAVAILABLE_REASONS } from "../../application/reviewUnavailableR
 import {
   boundWorkspaceMismatchText,
   CURSOR_REJECTED_GUIDANCE,
+  WORKSPACE_NOT_BOUND_TEXT,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { getRunDeliveryReview } from "../../application/runDeliveryReview.js";
+import { projectReviewResult } from "../../application/deliveryReviewProjection.js";
+import { CursorRejectedError } from "../../application/runActivityProjection.js";
+import { isValidRunId } from "../../delivery.js";
 
 // ===== run_delivery_review (M11-3C read-only workspace-bound diff projection) =====
 // M11-3C closeout: projectReviewResult is now a shared SSOT in
@@ -79,3 +85,97 @@ export const DELIVERY_REVIEW_DESCRIPTION =
 //（一页审查）两次调用替代；两次调用没有组合工具的跨结果保证，Lead 自行对照
 // deliveryCommit/changedFileCount。README/SKILL/手册里指向它的地方已同批改指
 // 这两个原子工具。
+
+// ===== registerRunDeliveryReview(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDeliveryReview(ctx) {
+  const { register, runDir, resolveReadWorkspaceBinding, getRunDeliveryReviewFn } = ctx;
+  const deliveryReviewService = getRunDeliveryReviewFn ?? getRunDeliveryReview;
+  // ===== run_delivery_review (M11-3C workspace-bound read-only diff projection) =====
+
+  register(
+    "run_delivery_review",
+    {
+      description: DELIVERY_REVIEW_DESCRIPTION,
+      inputSchema: DELIVERY_REVIEW_INPUT,
+      outputSchema: DELIVERY_REVIEW_OUTPUT,
+      annotations: DELIVERY_REVIEW_ANNOTATIONS,
+    },
+    async (input) => {
+      // The service output is UNTRUSTED. The handler must build a NEW validated
+      // payload from the service result — it must NOT return the raw service
+      // object or parse-then-return. The entire service call + projection +
+      // cross-field validation + outputSchema.parse is inside ONE try/catch so
+      // any violation collapses to the fixed error with no structuredContent.
+      try {
+        // M11-3C closeout: pre-validate model input BEFORE workspace binding or
+        // any service call. Invalid runId/cursor → fixed error, serviceCalls=0.
+        const runId = input?.runId;
+        if (!isValidRunId(runId)) {
+          return { isError: true, content: [{ type: "text", text: DELIVERY_REVIEW_ERROR_TEXT }] };
+        }
+        const cursor = input?.cursor;
+        if (cursor !== undefined) {
+          if (typeof cursor !== "string" || cursor.length === 0 || cursor.length > 192
+              || !/^[A-Za-z0-9_-]+$/.test(cursor)) {
+            return { isError: true, content: [{ type: "text", text: DELIVERY_REVIEW_ERROR_TEXT }] };
+          }
+        }
+        const fileIndex = input?.fileIndex;
+
+        // Workspace binding — review is workspace-bound (the service needs the
+        // authorized source repo to prove the exact commit). No binding → the
+        // service is NEVER called.
+        const resolvedBinding = await resolveReadWorkspaceBinding(input?.expectedWorkspaceRoot);
+        if (resolvedBinding.error) {
+          return { isError: true, content: [{ type: "text", text: resolvedBinding.error }] };
+        }
+        const binding = resolvedBinding.binding;
+        if (!binding.bound) {
+          return { isError: true, content: [{ type: "text", text: WORKSPACE_NOT_BOUND_TEXT }] };
+        }
+
+        const result = await deliveryReviewService({
+          runId,
+          runDir,
+          authorizedWorkspaceRoot: binding.root,
+          fileIndex,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+
+        // Build a NEW payload from the service result — validate every field and
+        // cross-check consistency. Any violation throws → fixed error.
+        const payload = projectReviewResult(result, { runId });
+        DELIVERY_REVIEW_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(payload) }],
+          structuredContent: payload,
+        };
+      } catch (e) {
+        // F5: a rejected cursor (typed CursorRejectedError from the decode/
+        // validation path — including the not-yet-paginated artifact gates)
+        // gets the dedicated recovery copy; every other failure keeps the
+        // fixed generic error with no structuredContent.
+        if (e instanceof CursorRejectedError) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DELIVERY_REVIEW_CURSOR_REJECTED_TEXT }],
+          };
+        }
+        // TD-324（83 批 W2）：归属拒绝专属固定文案（run_activity 同款纪律；服务层
+        // typed code，先于任何 Git 证明与内容读取）——不再折叠成笼统 failed。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DELIVERY_REVIEW_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: DELIVERY_REVIEW_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

@@ -2,7 +2,7 @@
 //
 // M12-8 Package A: SHARED read-only activity timeline projector.
 //
-// The Lead-view MCP tool (run_activity, via src/mcp/server.js) calls
+// The Lead-view MCP tool (run_activity, via src/mcp/tools/run_activity.js) calls
 // projectRunActivity; the Owner audience was retired in 145a and the Owner
 // activity projections (ownerWorkerActivity.js) reuse only its row/summary
 // helpers. No caller may return raw service output. The projector owns:
@@ -51,7 +51,7 @@
 //     serveUrl, cwd, prompt, path, secret, or worker text.
 //
 // The exported *_CAP constants are the SINGLE source for the MCP output
-// schema bounds (src/mcp/server.js imports them) — schema and projector can
+// schema bounds (src/mcp/tools/run_activity.js imports them) — schema and projector can
 // never drift.
 
 import { createHash } from "node:crypto";
@@ -246,7 +246,7 @@ const DIGEST_B64_LEN = 22; // ceil(16/3)*4 without padding → 22 base64url char
 // choices, it NEVER auto-retries, NEVER auto-restarts pagination, and NEVER
 // decides for the caller. The status is a small closed set (today one member,
 // cursor_rejected); the choices are the EXACT two static recovery paths. The
-// MCP output schema (server.js) is built from these exported constants so the
+// MCP output schema (src/mcp/tools/run_activity.js) is built from these exported constants so the
 // wire enum cannot drift from what buildCursorRecovery emits.
 export const ACTIVITY_CURSOR_RECOVERY_STATUSES = Object.freeze(["cursor_rejected"]);
 export const ACTIVITY_CURSOR_RECOVERY_CHOICES = Object.freeze([

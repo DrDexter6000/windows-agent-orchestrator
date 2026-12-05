@@ -18,6 +18,7 @@ import {
   RUN_AWAIT_RESULT_DEFAULT_MS,
   RUN_AWAIT_RESULT_MAX_MS,
   READ_FAILURE_REASONS,
+  runAwaitResult,
 } from "../../application/runAwaitResult.js";
 import {
   OBSERVATION_OUTCOMES,
@@ -32,6 +33,7 @@ import { PACKAGING_FAILURE_CODES } from "../../deliveryFailureCodes.js";
 import {
   DIAGNOSIS_CATEGORIES,
   DIAGNOSIS_CODES,
+  ISOLATION_VIOLATION_REASONS,
 } from "../../diagnosis.js";
 import {
   RUN_STATES,
@@ -45,7 +47,15 @@ import {
   RUN_ATTENTION_SUMMARY,
   AVAILABLE_DRILLDOWNS,
   SEMANTIC_NOTES,
+  WORKSPACE_NOT_BOUND_TEXT,
+  COLLECT_COMPACT_TOO_LARGE_GUIDANCE,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { isValidRunId } from "../../delivery.js";
+import { safeProjectAgentId } from "../../canonicalAgentId.js";
+import { selectDrilldowns } from "../../application/runDrilldowns.js";
+import { selectSemanticNotes } from "../../application/runSemanticsNotes.js";
+import { buildNextStep } from "../../application/runNextStep.js";
 
 // ===== observation/termination facts（等待族共享投影）constants =====
 // 批 119（A5）：MCP 长轮询等待工具已真删除——长等待用重复 run_await_result
@@ -246,3 +256,191 @@ export const RUN_AWAIT_RESULT_DESCRIPTION =
   "facts (read-only writes, non-git-ignored outside paths) can return early as " +
   "observation.outcome=attention with summary and an attention-only nextStep. Idempotent, " +
   "snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.";
+
+// ===== registerRunAwaitResult(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunAwaitResult(ctx) {
+  const { register, runDir, resolveReadWorkspaceBinding, runAwaitResultFn } = ctx;
+  const runAwaitResultService = runAwaitResultFn ?? runAwaitResult;
+  // ===== run_await_result (M12-3 read-only composite; 批 119 起是 MCP 面唯一的
+  // 等待工具——重复调用（单次 waitMs 用缺省值，TD-364）直到终态；长等待走 CLI
+  // `wao runs wait <runId> --until-settled`） =====
+
+  register(
+    "run_await_result",
+    {
+      description: RUN_AWAIT_RESULT_DESCRIPTION,
+      inputSchema: RUN_AWAIT_RESULT_INPUT,
+      outputSchema: RUN_AWAIT_RESULT_OUTPUT,
+      annotations: RUN_AWAIT_RESULT_ANNOTATIONS,
+    },
+    async (input, extra) => {
+      try {
+        const runId = input?.runId;
+        if (!isValidRunId(runId)) {
+          return { isError: true, content: [{ type: "text", text: RUN_AWAIT_RESULT_ERROR_TEXT }] };
+        }
+        const resolvedBinding = await resolveReadWorkspaceBinding(input?.expectedWorkspaceRoot);
+        if (resolvedBinding.error) {
+          return { isError: true, content: [{ type: "text", text: resolvedBinding.error }] };
+        }
+        const binding = resolvedBinding.binding;
+        if (!binding.bound) {
+          return { isError: true, content: [{ type: "text", text: WORKSPACE_NOT_BOUND_TEXT }] };
+        }
+
+        // Standard notifications/progress keepalive (opt-in via onprogress),
+        // same mechanism as run_delivery's wait. The service throttles to a
+        // 30000 ms default INDEPENDENT of its internal poll interval, so
+        // notifications stay bounded even with a tiny poll interval.
+        const progressToken = extra?._meta?.progressToken;
+        const hasKeepalive = progressToken !== undefined && progressToken !== null
+          && typeof extra?.sendNotification === "function";
+        const onProgress = hasKeepalive
+          ? async ({ fraction }) => {
+              const progress = Math.max(1, Math.floor(fraction * 100));
+              await extra.sendNotification({
+                method: "notifications/progress",
+                params: {
+                  progressToken,
+                  progress,
+                  total: 100,
+                },
+              });
+            }
+          : undefined;
+
+        const result = await runAwaitResultService({
+          runId,
+          runDir,
+          ...(input?.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
+          waitMs: input?.waitMs ?? RUN_AWAIT_RESULT_DEFAULT_MS,
+          authorizedWorkspaceRoot: binding.root,
+          ...(input?.acknowledgedAttentionIds !== undefined
+            ? { acknowledgedAttentionIds: input.acknowledgedAttentionIds }
+            : {}),
+          ...(onProgress ? { onProgress } : {}),
+        });
+
+        // M12-6 FR-08: cross-field truth boundary BEFORE any structured content
+        // is published. The service contract is
+        //   observationOutcome==="observed"    ⇔ readFailureReason===null
+        //   observationOutcome==="read_failure" ⇔ readFailureReason∈READ_FAILURE_REASONS
+        // A malformed/injected service result violating either direction must
+        // NEVER be silently coerced into a valid-looking outcome (e.g. a
+        // read_failure with a null reason, or an observed outcome carrying a
+        // reason) — it collapses to the fixed opaque error below with no
+        // structuredContent and no dynamic detail. This is an explicit adapter
+        // check, NOT a zod superRefine: the SDK's serialization of custom
+        // refinements into the JSON output schema is not reliable, and the
+        // check must run before the schema parse regardless.
+        const outcome = result?.observationOutcome;
+        const reason = result?.readFailureReason;
+        const invariantHolds = (outcome === "observed" && reason === null)
+          || (outcome === "read_failure" && READ_FAILURE_REASONS.includes(reason));
+        if (!invariantHolds) {
+          // Fixed opaque error — the catch below must not see any dynamic text.
+          throw new Error("run_await_result service contract violation");
+        }
+
+        const payload = {
+          runId,
+          agentId: safeProjectAgentId(result.agentId),
+          state: result.state,
+          terminal: result.terminal,
+          cursor: result.cursor,
+          returnedEarly: result.returnedEarly,
+          waitedMs: result.waitedMs,
+          observationOutcome: outcome,
+          readFailureReason: reason,
+          liveness: result.liveness,
+          activityEventCount: result.activityEventCount,
+          lastActivityKind: result.lastActivityKind,
+          ownerHeartbeat: result.ownerHeartbeat,
+          result: result.result,
+          outcome: result.outcome ?? null,
+          // M12-14: additive closed-set isolation reason. Gated on the ALREADY
+          // safe-projected outcome code so the reason can never appear without
+          // a workdir_escape settlement, and admitted only as an exact SSOT
+          // member — an absent/malformed/unknown value collapses to null.
+          isolationFailureReason: result.outcome?.delivery?.isolationFailureCode === "workdir_escape"
+            && ISOLATION_VIOLATION_REASONS.includes(result.isolationFailureReason)
+            ? result.isolationFailureReason
+            : null,
+          // M12-11: additive observation/termination facts (the shared
+          // observation/termination schema). No fabricated fields — termination
+          // is null unless a terminal state was cleanly observed.
+          observation: result.observation,
+          termination: result.termination ?? null,
+          ...(result.attention && result.summary
+            ? { attention: result.attention, summary: result.summary }
+            : {}),
+        };
+
+        // M12-8B: bounded progressive-disclosure metadata — a pure function of
+        // the already-projected machine facts (state/outcome/result status).
+        payload.availableDrilldowns = selectDrilldowns("run_await_result", {
+          state: payload.state,
+          terminal: payload.terminal,
+          observationOutcome: payload.observationOutcome,
+          readFailureReason: payload.readFailureReason ?? null,
+          liveness: payload.liveness,
+          resultStatus: payload.result?.status ?? "unavailable",
+          // M12-9 Package C: outcome-derived read facts pick the most relevant
+          // read-only drilldown (delivery review / diagnose) on a terminal run.
+          outcomeReadiness: payload.outcome?.delivery?.readiness ?? null,
+          outcomeVerificationStatus: payload.outcome?.delivery?.verificationStatus ?? null,
+          outcomeDeliveryFailureCode: payload.outcome?.delivery?.failureCode ?? null,
+          // 批 119：终态而交付仍未收口（收口判定 SSOT）——下钻指向 run_delivery 等收口。
+          deliverySettlementPending: payload.terminal === true && result.deliverySettlementPending === true,
+        });
+        // M12-12: self-describing notes — a pure function of the M12-11
+        // observation outcome + termination source, plus (on a terminal run) the
+        // M12-9 outcome diagnosis category + delivery facts. Attached immediately
+        // before the strict parse (same trust boundary as availableDrilldowns).
+        // TD-232：compact too_large 带内降级指引（run_collect 同款静态文本，
+        // 由 server.js 单一常量承载——两工具零漂移）。
+        if (payload.result && payload.result.status === "too_large") {
+          payload.result.compactFallback = COLLECT_COMPACT_TOO_LARGE_GUIDANCE;
+        }
+        // 第 164 批：只有 attention 返回带 nextStep（看摘要 / 读 run_activity /
+        // 继续等时把 attentionId 加进下一轮的 acknowledgedAttentionIds）。
+        if (payload.attention) {
+          payload.nextStep = buildNextStep({ surface: "mcp", situation: "attention" });
+        }
+        payload.semanticNotes = selectSemanticNotes("run_await_result", {
+          observationOutcome: payload.observationOutcome,
+          outcome: payload.observation?.outcome,
+          terminal: payload.terminal,
+          terminationSource: payload.termination?.source ?? null,
+          diagnosisCategory: payload.outcome?.diagnosis?.category ?? null,
+          deliveryReadiness: payload.outcome?.delivery?.readiness ?? null,
+          deliveryVerificationStatus: payload.outcome?.delivery?.verificationStatus ?? null,
+          deliveryFailureCode: payload.outcome?.delivery?.failureCode ?? null,
+          deliveryRequested: payload.outcome?.delivery?.requested ?? null,
+          transcriptQuiet: result.transcriptQuiet === true,
+        });
+
+        const parsed = RUN_AWAIT_RESULT_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // 0097 五′：归属拒绝专属固定文案（服务在初始读与每次轮询读前 fail-closed
+        // 核验归属；固定文案，不回显路径或 runId）。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_AWAIT_RESULT_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: RUN_AWAIT_RESULT_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

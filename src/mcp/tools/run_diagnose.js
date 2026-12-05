@@ -10,12 +10,19 @@ import {
   ISOLATION_DESTINATIONS,
   ISOLATION_DISPLAY_PATH_MAX_CHARS,
   ISOLATION_VIOLATION_REASONS,
+  isValidDiagnosisCode,
+  projectIsolationViolation,
 } from "../../diagnosis.js";
 import {
   boundWorkspaceMismatchText,
   AVAILABLE_DRILLDOWNS,
   SEMANTIC_NOTES,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { getRunDiagnosis } from "../../application/runDiagnosis.js";
+import { selectDrilldowns } from "../../application/runDrilldowns.js";
+import { selectSemanticNotes } from "../../application/runSemanticsNotes.js";
+import { RUN_STATES } from "../../transcript.js";
 
 export const DIAGNOSE_WORKSPACE_MISMATCH_TEXT = boundWorkspaceMismatchText("run_diagnose");
 // ===== run_diagnose safe projection constants =====
@@ -108,3 +115,115 @@ export const RUN_DIAGNOSE_DESCRIPTION =
   "when given, the run must belong to it or the call is refused; when omitted the read is " +
   "direct by runId. The Lead decides; facts only. Self-explaining semanticNotes; " +
   "wao://semantics/{id}.";
+
+// ===== registerRunDiagnose(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDiagnose(ctx) {
+  const { register, runDir, getRunDiagnosisFn } = ctx;
+  const diagnosisService = getRunDiagnosisFn ?? getRunDiagnosis;
+  register(
+    "run_diagnose",
+    {
+      description: RUN_DIAGNOSE_DESCRIPTION,
+      inputSchema: RUN_DIAGNOSE_INPUT,
+      outputSchema: RUN_DIAGNOSE_OUTPUT,
+      annotations: RUN_DIAGNOSE_ANNOTATIONS,
+    },
+    async ({ runId, expectedWorkspaceRoot }) => {
+      // Entire service call + safe projection + output validation in ONE try/catch.
+      try {
+        // 批 119（A4）：带 expectedWorkspaceRoot 时先证明，服务在读转录后
+        // fail-closed 核验归属；不带时按 runId 直读，逐字节不变。
+        let authorizedWorkspaceRoot;
+        if (expectedWorkspaceRoot !== undefined) {
+          const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+          if (target.error) {
+            return { isError: true, content: [{ type: "text", text: target.error }] };
+          }
+          authorizedWorkspaceRoot = target.proof.root;
+        }
+        const diag = await diagnosisService({
+          runId,
+          runDir,
+          ...(authorizedWorkspaceRoot !== undefined ? { authorizedWorkspaceRoot } : {}),
+        });
+        // Safe projection: only event TYPES from evidence (no raw fact/error/path).
+        // Exact-set filter: only the 8 types diagnoseFailure can legitimately produce
+        // pass through. Everything else — paths, commands, control chars, and
+        // pure-ASCII secret-shaped strings — maps to "unknown".
+        const allTypes = (Array.isArray(diag.evidence) ? diag.evidence : [])
+          .map((e) => {
+            const t = e?.eventType;
+            if (typeof t !== "string" || t.length === 0 || t.length > DIAGNOSE_MAX_TYPE_CHARS) return "unknown";
+            return SAFE_DIAGNOSIS_EVENT_TYPES.has(t) ? t : "unknown";
+          });
+        const signalEventTypes = allTypes.slice(0, DIAGNOSE_MAX_SIGNALS);
+        // M12-6 FR-02 / M12-21: closed-set code projection via the (category,
+        // code) pair check. provider_auth carries a provider code; no_effect
+        // carries completed_empty; every other category is null. An invalid
+        // pairing or attacker-controlled value fails closed to null, never raw.
+        const code = isValidDiagnosisCode(diag.category, diag.code)
+          ? diag.code
+          : null;
+        const payload = {
+          runId: diag.runId,
+          // TD-381：state 来自转录里不可信的 run.state_change.to，绝不原样回显。
+          // 只认 RUN_STATES 闭集，其余（畸形字符串/对象/控制字符长串）一律
+          // "unknown"；其余字段的投影语义不变。
+          state: RUN_STATES.includes(diag.state) ? diag.state : "unknown",
+          terminal: diag.terminal,
+          category: diag.category,
+          code,
+          signalEventTypes,
+          signalCount: allTypes.length,
+          signalsTruncated: allTypes.length > DIAGNOSE_MAX_SIGNALS,
+        };
+        // 第 141b 批：越界类别的机读事实。服务给出的 isolationViolation 在这里当
+        // 不可信输入再过一遍同一个清理（闭集成员、控制字符转义、统一限长、
+        // physicalLanding/escapedAt 只给 *_physical_outside、多余键丢弃）；不是
+        // workdir_escape 一律不带。
+        if (payload.category === "workdir_escape") {
+          const isolationViolation = projectIsolationViolation(diag.isolationViolation);
+          if (isolationViolation !== null) payload.isolationViolation = isolationViolation;
+        }
+        // M12-8B: bounded progressive-disclosure metadata — a pure function of
+        // the already-projected safe fields.
+        payload.availableDrilldowns = selectDrilldowns("run_diagnose", {
+          state: payload.state,
+          terminal: payload.terminal,
+          category: payload.category,
+        });
+        // M12-12: self-describing notes — a pure function of the already-projected
+        // safe fields. Attached immediately before the strict parse so any
+        // out-of-set value collapses to the fixed safe error with no partial
+        // structuredContent (same trust boundary as availableDrilldowns).
+        payload.semanticNotes = selectSemanticNotes("run_diagnose", {
+          category: payload.category,
+        });
+        // M12-8B closeout: the strict output schema is the trust boundary —
+        // return the PARSED safe object. Any unknown field or out-of-set value
+        // collapses to the fixed safe error with no partial structuredContent,
+        // never a raw echo of the pre-parse payload.
+        const parsed = RUN_DIAGNOSE_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // 批 119（A4）：带 expectedWorkspaceRoot 时的归属拒绝专属固定文案
+        //（服务 fail-closed 核验；不回显路径或 runId）。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DIAGNOSE_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: DIAGNOSE_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

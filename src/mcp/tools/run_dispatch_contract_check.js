@@ -9,7 +9,8 @@ import {
   CONTRACT_CHECK_ISSUE_CODES,
   CONTRACT_CHECK_SECTIONS,
 } from "../../application/runDispatchContract.js";
-import { DELIVERY_VERIFICATION_COMMANDS_MAX } from "./shared.js";
+import { DELIVERY_VERIFICATION_COMMANDS_MAX, RUN_DISPATCH_INPUT, proveCallWorkspaceRoot } from "./shared.js";
+import { projectBucketLabel } from "../../projectIdentity.js";
 
 // ===== run_dispatch_contract_check (M12-9 advisory precheck) constants =====
 //
@@ -101,3 +102,113 @@ export const RUN_DISPATCH_CONTRACT_CHECK_DESCRIPTION =
   "against that proved project instead of the default binding; workspaceScope in the result " +
   "names the scope actually used. NOT a gate — contractValid never auto-blocks; run_dispatch " +
   "stays authoritative.";
+
+// ===== registerRunDispatchContractCheck(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDispatchContractCheck(ctx) {
+  const {
+    register,
+    registryPath,
+    serverLanesDoc,
+    contractCheckService,
+    resolveWorkspaceBinding,
+  } = ctx;
+
+  // 决定 0129（第 134 批会审修正）：run_dispatch_contract_check **保留**——它
+  // 独有的"只预检不派发"（worker 启动前看 contractValid/issueCodes/节状态/路径
+  // 提醒并据此改请求）在 MCP 面没有等价物；省略 executionProfileId 时列出
+  // availableProfiles 也只在它这里。run_dispatch 派发前的就地预检是"规矩下沉"，
+  // 与独立预检并存、不互相依赖。
+
+  register(
+    "run_dispatch_contract_check",
+    {
+      description: RUN_DISPATCH_CONTRACT_CHECK_DESCRIPTION,
+      // Shares run_dispatch's INPUT schema — the same agentId/prompt/delivery/
+      // executionProfileId surface, validated identically. Known/unknown/
+      // conflict for the profile is decided downstream by the shared resolver.
+      inputSchema: RUN_DISPATCH_INPUT,
+      outputSchema: RUN_DISPATCH_CONTRACT_CHECK_OUTPUT,
+      annotations: RUN_DISPATCH_CONTRACT_CHECK_ANNOTATIONS,
+    },
+    async ({ agentId, prompt, delivery, executionProfileId, expectedWorkspaceRoot }) => {
+      // Read-only advisory precheck. Resolve the workspace scope so the result
+      // can report it, but — unlike run_dispatch — a binding failure is NOT a
+      // hard refusal: it surfaces as the closed-set "unknown" workspace section
+      // (never faked observed/unbound). The service never dispatches, forks, or
+      // writes a transcript; it only reads the registry and consumes the
+      // resolved scope. A call that supplies expectedWorkspaceRoot is checked
+      // against THAT proved project (call_target) instead of the default
+      // binding; an unprovable target is refused with the fixed target text
+      // before any registry read.
+      let workspaceBinding = null;
+      let workspaceScope = { source: null, projectBucket: null };
+      if (expectedWorkspaceRoot !== undefined) {
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return { isError: true, content: [{ type: "text", text: target.error }] };
+        }
+        workspaceBinding = { bound: true, source: "call_target", ...target.proof };
+        workspaceScope = {
+          source: "call_target",
+          projectBucket: projectBucketLabel(target.proof.root),
+        };
+      } else {
+        try {
+          workspaceBinding = await resolveWorkspaceBinding();
+        } catch {
+          workspaceBinding = null;
+        }
+        workspaceScope = workspaceBinding?.bound
+          ? {
+              source: workspaceBinding.source ?? null,
+              projectBucket: projectBucketLabel(workspaceBinding.root),
+            }
+          : { source: null, projectBucket: null };
+      }
+      try {
+        const result = await contractCheckService({
+          agentId,
+          prompt,
+          delivery,
+          executionProfileId,
+          workspaceBinding,
+          registryPath,
+          // b158a：与派发同一份生效注册表（presence 校验同源）。
+          lanesMergeDoc: serverLanesDoc(),
+        });
+        // Output boundary: project EXACTLY the published fields and parse them
+        // through RUN_DISPATCH_CONTRACT_CHECK_OUTPUT, so the service's internal
+        // precheck extras (advisories/deliveryErrorCode) never cross the wire
+        // and an oversized or malformed service object collapses to the fixed
+        // error text below. issueCodes already carries every code (contract
+        // level or advisory). workspaceScope states which project this check
+        // actually used.
+        const parsed = RUN_DISPATCH_CONTRACT_CHECK_OUTPUT.parse({
+          advisory: result.advisory,
+          contractValid: result.contractValid,
+          sections: result.sections,
+          issueCodes: result.issueCodes,
+          observations: result.observations,
+          profile: result.profile,
+          ...(result.availableProfiles !== undefined ? { availableProfiles: result.availableProfiles } : {}),
+          workspaceScope,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch {
+        // The service is fail-closed internally and should never throw, but a
+        // defensive collapse keeps the tool contract (bounded result or fixed
+        // safe text — never an unstructured error). This also catches any
+        // output-schema parse failure (unknown or oversized fields).
+        return {
+          isError: true,
+          content: [{ type: "text", text: CONTRACT_CHECK_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

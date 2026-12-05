@@ -2,7 +2,7 @@
 //
 // M11-3C closeout: SHARED safe-output projection for run_delivery_review.
 //
-// Both the MCP adapter (src/mcp/server.js) and the CLI adapter
+// Both the MCP adapter (src/mcp/tools/run_delivery_review.js) and the CLI adapter
 // (src/commands/runsDeliveryReview.js) MUST call projectReviewResult — neither may return the
 // raw service output directly. This is the single trust boundary that:
 //   - rejects unknown keys;

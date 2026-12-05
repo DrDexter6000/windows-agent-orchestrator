@@ -357,19 +357,26 @@ test("TD-111-R2c: identity 不匹配 → 认证（含新字段）不可继承；
 // =====================================================================
 
 test("TD-111-R3: AGENT_ENTRY/lead_preflight 的 certificationReasonCode enum 派生自 SSOT", async () => {
-  // 第 229 批（TD-410）：AGENT_ENTRY（及其 SSOT import）搬到 src/mcp/tools/shared.js，
-  // LEAD_PREFLIGHT_OUTPUT（复用 AGENT_ENTRY 的 workers 数组）搬到
-  // src/mcp/tools/lead_preflight.js（均纯搬迁）；守卫跟着声明走，第 5 条对三个
-  // 文件都查（不放宽）。
-  const src = readFileSync(new URL("../../src/mcp/tools/shared.js", import.meta.url), "utf8");
-  const leadSrc = readFileSync(new URL("../../src/mcp/tools/lead_preflight.js", import.meta.url), "utf8");
-  const serverSrc = readFileSync(new URL("../../src/mcp/server.js", import.meta.url), "utf8");
+  // 第 229 批（TD-410）：LEAD_PREFLIGHT_OUTPUT（复用 AGENT_ENTRY 的 workers 数组）搬到
+  // src/mcp/tools/lead_preflight.js。第 230 批（TD-410）：AGENT_ENTRY（与只为它服务的
+  // PROVIDER_READINESS）是 lead_preflight 的唯一消费者，从 tools/shared.js 原样搬入
+  // lead_preflight.js——守卫跟着声明走；第 5 条扩为 server.js + 全部 tools/*.js 的
+  // 合并扫描（不放宽）。
+  const src = readFileSync(new URL("../../src/mcp/tools/lead_preflight.js", import.meta.url), "utf8");
+  const leadSrc = src;
+  const { readdirSync } = await import("node:fs");
+  const mcpToolDir = new URL("../../src/mcp/tools", import.meta.url);
+  const mcpMerged = [
+    readFileSync(new URL("../../src/mcp/server.js", import.meta.url), "utf8"),
+    ...readdirSync(mcpToolDir).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => readFileSync(new URL(`../../src/mcp/tools/${f}`, import.meta.url), "utf8")),
+  ].join("\n");
 
   // 1. 消费 AGENT_ENTRY 的模块从 SSOT import（同源接线，READ_FAILURE_REASONS 范式）。
   assert.match(
     src,
     /import\s*\{[^}]*\bCERTIFICATION_REASON_CODES\b[^}]*\}\s*from\s*["'][^"']*application\/certificationReasons\.js["']/,
-    "tools/shared.js 必须从 src/application/certificationReasons.js import CERTIFICATION_REASON_CODES",
+    "tools/lead_preflight.js 必须从 src/application/certificationReasons.js import CERTIFICATION_REASON_CODES",
   );
 
   // 2. AGENT_ENTRY 声明 certificationReasonCode：enum 由 SSOT 常量展开派生。
@@ -398,7 +405,7 @@ test("TD-111-R3: AGENT_ENTRY/lead_preflight 的 certificationReasonCode enum 派
 
   // 5. 无第二份手工清单：SSOT 码值不得以字符串字面量形式再出现在 adapter 源码。
   const { CERTIFICATION_REASON_CODES } = await loadSsot();
-  for (const [label, text] of [["tools/shared.js", src], ["tools/lead_preflight.js", leadSrc], ["server.js", serverSrc]]) {
+  for (const [label, text] of [["server.js + tools/*.js", mcpMerged]]) {
     for (const code of CERTIFICATION_REASON_CODES) {
       assert.ok(
         !text.includes(`"${code}"`),

@@ -352,10 +352,14 @@ test("R-09: application service has no MCP/CLI/SDK reverse dependency; adapter d
   for (const re of forbidden) {
     assert.ok(!re.test(serviceSrc), `service must not match ${re}`);
   }
-  const mcpSrc = readFileSync(
-    fileURLToPath(new URL("../../src/mcp/server.js", import.meta.url)),
-    "utf8",
-  );
+  // 第 230 批（TD-410）：注册块搬进 src/mcp/tools/，扫描面 = server.js + 全部
+  // tools/*.js 合并文本（否定式只扩面；playbookCatalog 的消费边在 resources.js）。
+  const mcpDir = fileURLToPath(new URL("../../src/mcp/tools", import.meta.url));
+  const mcpSrc = [
+    readFileSync(fileURLToPath(new URL("../../src/mcp/server.js", import.meta.url)), "utf8"),
+    ...readdirSync(mcpDir).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => readFileSync(mcpDir + "/" + f, "utf8")),
+  ].join("\n// ==== merged guard scan ====\n");
   assert.ok(!/from\s+["']node:child_process["']/.test(mcpSrc),
     "MCP adapter does not shell out (no child_process import)");
   assert.ok(/playbookCatalog\.js/.test(mcpSrc),

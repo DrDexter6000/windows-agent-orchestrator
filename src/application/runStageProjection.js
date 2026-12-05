@@ -72,7 +72,7 @@
 //     isValidRunId SSOT — no second copy of either.
 //
 // The exported EXECUTION_STAGES constant is the SINGLE source for the MCP
-// run_status output schema (src/mcp/server.js imports it) — schema and
+// run_status output schema (src/mcp/tools/run_status.js imports it) — schema and
 // projector can never drift.
 
 import { TERMINAL_STATES } from "../transcript.js";

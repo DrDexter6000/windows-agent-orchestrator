@@ -12,7 +12,11 @@ import {
   RUN_ATTENTION_SUMMARY,
   AVAILABLE_DRILLDOWNS,
   boundWorkspaceMismatchText,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { getRunStatus } from "../../application/runStatus.js";
+import { safeProjectAgentId } from "../../canonicalAgentId.js";
+import { selectDrilldowns } from "../../application/runDrilldowns.js";
 
 /**
  * Defensive field check for run_status payload normalization: a field counts as
@@ -117,3 +121,157 @@ export const RUN_STATUS_DESCRIPTION =
 // 批 119（A4）：run_status / run_diagnose 带调用目标根时的归属拒绝专属文案
 //（同款构造器；不带该参数时两工具按 runId 直读，无此分支）。
 export const STATUS_WORKSPACE_MISMATCH_TEXT = boundWorkspaceMismatchText("run_status");
+
+// ===== registerRunStatus(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunStatus(ctx) {
+  const {
+    register,
+    runDir,
+    runnerGoneProofCache,
+    runnerGoneDeps,
+    getRunStatusFn,
+  } = ctx;
+  const statusService = getRunStatusFn ?? getRunStatus;
+  register(
+    "run_status",
+    {
+      description: RUN_STATUS_DESCRIPTION,
+      inputSchema: RUN_STATUS_INPUT,
+      outputSchema: RUN_STATUS_OUTPUT,
+      annotations: RUN_STATUS_ANNOTATIONS,
+    },
+    async ({ runId, expectedWorkspaceRoot }) => {
+      // The entire service call + safe-payload construction + output-schema
+      // validation are inside ONE try/catch. Any malformed service result or
+      // schema mismatch must collapse to the fixed safe text — never leak the
+      // SDK's detailed Output validation error (which can include field names,
+      // expected types, or internal structure).
+      try {
+        // 批 119（A4）：带 expectedWorkspaceRoot 时先证明，服务在读转录后
+        // fail-closed 核验归属；不带时按 runId 直读，逐字节不变。
+        let authorizedWorkspaceRoot;
+        if (expectedWorkspaceRoot !== undefined) {
+          const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+          if (target.error) {
+            return { isError: true, content: [{ type: "text", text: target.error }] };
+          }
+          authorizedWorkspaceRoot = target.proof.root;
+        }
+        // TD-341：runner 缺席证明 deps + 节流缓存注入（适配层接线）。前置筛选
+        // 不过的运行零证明、字节不变。
+        const status = await statusService({
+          runId,
+          runDir,
+          ...(authorizedWorkspaceRoot !== undefined ? { authorizedWorkspaceRoot } : {}),
+          runnerGoneDeps,
+          runnerGoneCache: runnerGoneProofCache,
+        });
+        // Normalize timestamps defensively: a legacy/malformed transcript event
+        // may have lastEventType present but lastEventTs null/NaN/non-string.
+        // Incomplete pairs collapse to null rather than producing a payload that
+        // would fail output-schema validation downstream.
+        const lastEvent = isStringField(status.lastEventType) && isStringField(status.lastEventTs)
+          ? {
+              type: status.lastEventType,
+              ts: status.lastEventTs,
+              meaning: status.lastEventMeaning ?? null,
+            }
+          : null;
+        const lastActivity = isStringField(status.lastActivityTs) && isStringField(status.lastActivityEventKind)
+          ? {
+              kind: status.lastActivityEventKind,
+              ts: status.lastActivityTs,
+              secondsSince: typeof status.secondsSinceActivity === "number" && Number.isFinite(status.secondsSinceActivity)
+                ? status.secondsSinceActivity
+                : null,
+            }
+          : null;
+        // M12-17: normalize the stage defensively — a service value whose phase
+        // is outside the closed set (or a missing/malformed stage object)
+        // degrades to "unknown" with null age; it can never leak an unvalidated
+        // string onto the wire or crash the strict output schema.
+        const rawStage = status.executionStage;
+        const executionStage =
+          rawStage && typeof rawStage === "object" && EXECUTION_STAGES.includes(rawStage.phase)
+            ? {
+                phase: rawStage.phase,
+                sinceTs: isStringField(rawStage.sinceTs) ? rawStage.sinceTs : null,
+                secondsSince: typeof rawStage.secondsSince === "number" && Number.isFinite(rawStage.secondsSince)
+                  ? rawStage.secondsSince
+                  : null,
+              }
+            : { phase: "unknown", sinceTs: null, secondsSince: null };
+        // TD-150 批B: normalize the scorecard summary defensively — a malformed
+        // service value degrades to ABSENT (never null, never partial). The name
+        // list keeps only usable strings; evidence/detail free text can never
+        // ride along because no other field of the check is read.
+        // TD-153 (2026-09-18) semantic tightening: bad SHAPES (non-array
+        // failedChecks / non-string entries) still normalize per M4 above; a
+        // WELL-FORMED string that is NOT a closed-set member (and a list
+        // exceeding the catalog size) is NO LONGER silently passed through —
+        // the strict output schema's enum + derived max below reject the parse
+        // and the whole call collapses to STATUS_ERROR_TEXT. Drift defense
+        // (TD-161 lesion family): no filtering-then-"complete", no truncation.
+        const rawScorecard = status.scorecardSummary;
+        const scorecardSummary =
+          rawScorecard && typeof rawScorecard === "object" && !Array.isArray(rawScorecard)
+            ? {
+                passed: rawScorecard.passed === true,
+                failedChecks: Array.isArray(rawScorecard.failedChecks)
+                  ? rawScorecard.failedChecks.filter((n) => isStringField(n))
+                  : [],
+              }
+            : undefined;
+        const payload = {
+          runId: status.runId,
+          // M11-8B closeout: project agentId through the SSOT (closed-set).
+          // A service value that is not a valid canonical id → "unknown".
+          agentId: safeProjectAgentId(status.agentId),
+          state: status.state,
+          terminal: status.terminal,
+          executionStage,
+          lastEvent,
+          lastActivity,
+          ...(scorecardSummary ? { scorecardSummary } : {}),
+          ...(isStringField(status.leadAdvisoryWire) ? { leadAdvisory: status.leadAdvisoryWire } : {}),
+          ...(status.activitySummary ? { activitySummary: status.activitySummary } : {}),
+        };
+        // M12-8B: bounded progressive-disclosure metadata — a pure function of
+        // the already-projected machine facts (no extra reads, no semantics).
+        // TD-150 批B: the scorecard fact joins the fact matrix — a visible
+        // scorecard failure (warn-gate completed run) steers the drilldowns.
+        payload.availableDrilldowns = selectDrilldowns("run_status", {
+          state: payload.state,
+          terminal: payload.terminal,
+          scorecardFailed: payload.scorecardSummary?.passed === false,
+        });
+        // M11-8B closeout: return the PARSED safe object. The strict output
+        // schema is the trust boundary; a malformed service result (extra keys,
+        // invalid agentId, bad types) collapses to the fixed safe text.
+        const parsed = RUN_STATUS_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // 批 119（A4）：带 expectedWorkspaceRoot 时的归属拒绝专属固定文案
+        //（服务 fail-closed 核验；不回显路径或 runId）。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: STATUS_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        // Redaction: fixed safe text. Covers service throw, malformed result,
+        // and any payload/schema mismatch. Never surface err.message/path/secret
+        // or SDK validation detail.
+        return {
+          isError: true,
+          content: [{ type: "text", text: STATUS_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

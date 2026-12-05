@@ -8,10 +8,30 @@ import { CONSULT_RESUME_OFF_REASONS } from "../../application/consultLineage.js"
 import {
   CONSULT_WAIT_MAX_MS,
   consultTextSha256,
+  runConsult,
+  loadConsultRecordWithFallback,
+  rerenderConsultFromRecord,
+  CONSULT_PAGE_CAP_BYTES,
+  paginateConsultText,
+  projectConsultReceipt,
+  DeclaredFieldRefusalError,
+  ConsultFollowsRefusalError,
 } from "../../application/consultService.js";
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 import { TERMINAL_STATES } from "../../transcript.js";
-import { LANE_RULES_OUTPUT } from "./shared.js";
+import {
+  LANE_RULES_OUTPUT,
+  proveCallWorkspaceRoot,
+  WORKSPACE_NOT_BOUND_TEXT,
+  lanesMergeUnavailableTextOf,
+  registryMigrationRequiredTextOf,
+  laneRulesForReceipt,
+} from "./shared.js";
+import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
+import { join } from "node:path";
+import { getWaoStateDir } from "../../waoDir.js";
+import { readRegistry } from "../../registry.js";
+import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
 
 // ===== run_consult (M13-r2 multi-seat read-only council consult) constants =====
 //
@@ -299,4 +319,401 @@ export function consultSeatPageMeasure(consultId) {
       pageText: candidate,
     })), "utf8");
   };
+}
+
+// ===== registerRunConsult(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunConsult(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    consultsDir,
+    certGateFailingLanes,
+    dispatcher,
+    readLanesDoc,
+    resolveWorkspaceBinding,
+    runConsultFn,
+  } = ctx;
+  // M13-r2: council consult wiring. The service receives the server's dispatcher
+  // (the SAME injectable dispatchRunFn seam every dispatch-bearing tool uses);
+  // the READ mode below never threads it — zero dispatch is structural there.
+  const consultService = runConsultFn ?? runConsult;
+  register(
+    "run_consult",
+    {
+      description: RUN_CONSULT_DESCRIPTION,
+      inputSchema: RUN_CONSULT_INPUT,
+      outputSchema: RUN_CONSULT_OUTPUT,
+      annotations: RUN_CONSULT_ANNOTATIONS,
+    },
+    async (input) => {
+      // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
+      // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
+      try {
+        assertNotNestedDispatchContext();
+      } catch (e) {
+        return { isError: true, content: [{ type: "text", text: String(e.message) }] };
+      }
+      // M13-r2 (0039): dual-mode contract. Mode discrimination lives HERE in the
+      // handler — a top-level .refine() on the inputSchema would break its
+      // tools/list JSON-schema property serialization (M9-2B-01, same root cause
+      // as RUN_DISPATCH_INPUT). Wrong-mode input is refused with a fixed text
+      // BEFORE any service/dispatch call (counts stay 0).
+      const readMode = input.consultId !== undefined;
+      const hasCreateField = input.brief !== undefined || input.seats !== undefined
+        || input.perspectives !== undefined || input.fields !== undefined
+        || input.reviewedRunId !== undefined || input.follows !== undefined
+        || input.fresh !== undefined;
+      if (readMode && hasCreateField) {
+        return { isError: true, content: [{ type: "text", text: RUN_CONSULT_MODE_TEXT }] };
+      }
+      if (!readMode && (input.brief === undefined || input.seats === undefined)) {
+        return { isError: true, content: [{ type: "text", text: RUN_CONSULT_MODE_TEXT }] };
+      }
+      // 0051 分页参数守门（全部在 service/dispatch 调用之前——拒绝时派发计数
+      // 恒为 0）：create 模式禁带 seat/page；page 只与 seat 同现。
+      if (!readMode && (input.seat !== undefined || input.page !== undefined)) {
+        return { isError: true, content: [{ type: "text", text: RUN_CONSULT_PAGING_IN_CREATE_TEXT }] };
+      }
+      if (readMode && input.page !== undefined && input.seat === undefined) {
+        return { isError: true, content: [{ type: "text", text: RUN_CONSULT_PAGE_WITHOUT_SEAT_TEXT }] };
+      }
+
+      // — two scope authorities, by mode:
+      //   read mode (B-class): the default binding remains the DEFAULT scope
+      //     (records + paging follow it; no dispatch happens on this path) —
+      //     but a call may pass expectedWorkspaceRoot to prove and use that
+      //     root for this read instead, so a consult created under Y stays
+      //     readable without rebinding the instance-wide selection;
+      //   create mode (A-class): EVERY seat's cwd, the consult record, and the
+      //     transcript attribution come ONLY from this call's
+      //     expectedWorkspaceRoot — proved canonical Git top-level, never the
+      //     default binding / MCP roots / server config, and no session state
+      //     is ever written. The binding is not resolved on this path at
+      //     all (no roots/list round-trip, no 5s wait).
+      let consultTarget = null;
+      let effectiveRoot = null;
+      if (readMode) {
+        if (input.expectedWorkspaceRoot !== undefined) {
+          const target = proveCallWorkspaceRoot(input.expectedWorkspaceRoot);
+          if (target.error) {
+            return { isError: true, content: [{ type: "text", text: target.error }] };
+          }
+          effectiveRoot = target.proof.root;
+        } else {
+          let consultBinding = { bound: false };
+          try {
+            consultBinding = await resolveWorkspaceBinding();
+          } catch {
+            consultBinding = { bound: false };
+          }
+          effectiveRoot = consultBinding.bound ? consultBinding.root : null;
+        }
+      } else {
+        const target = proveCallWorkspaceRoot(input.expectedWorkspaceRoot);
+        if (target.error) {
+          return { isError: true, content: [{ type: "text", text: target.error }] };
+        }
+        consultTarget = target.proof;
+        effectiveRoot = target.proof.root;
+      }
+      // 没有可用项目根（读模式未绑定）、也没有显式给定记录目录：拒绝，不退回
+      // 进程当前目录。
+      if (effectiveRoot === null && consultsDir === undefined) {
+        return { isError: true, content: [{ type: "text", text: WORKSPACE_NOT_BOUND_TEXT }] };
+      }
+      // 决定 0111：组记录是 .wao 本地状态——effectiveRoot 是链接工作树时取其
+      // 主工作树的 .wao（getWaoStateDir 重定向；读不出照旧按根自身）。
+      // legacyRecordsDir = 改动前的落点（<root>/.wao/runs/consults，不重定向），
+      // 只在读模式作 ENOENT 回退。
+      const recordsDir = consultsDir ?? join(getWaoStateDir(effectiveRoot), "runs", "consults");
+      const legacyRecordsDir = effectiveRoot === null
+        ? undefined
+        : join(effectiveRoot, ".wao", "runs", "consults");
+
+      if (readMode) {
+        // 找不到 / 读不了记录，与记录读到了但重渲染或投影失败，是两回事，分开报。
+        let record;
+        let recordDir;
+        try {
+          ({ record, consultsDir: recordDir } = await loadConsultRecordWithFallback({
+            consultId: input.consultId,
+            consultsDir: recordsDir,
+            fallbackConsultsDir: legacyRecordsDir,
+          }));
+        } catch {
+          return { isError: true, content: [{ type: "text", text: RUN_CONSULT_READ_ERROR_TEXT }] };
+        }
+        try {
+          const result = await rerenderConsultFromRecord({
+            record,
+            runDir,
+            consultsDir: recordDir,
+            lineageDirs: [recordsDir, legacyRecordsDir],
+            env: process.env,
+          });
+          if (input.seat !== undefined) {
+            const seatResult = (result.seats ?? []).find((s) => s.agentId === input.seat);
+            if (!seatResult) {
+              return {
+                isError: true,
+                content: [{
+                  type: "text",
+                  text: `run_consult refused: seat not in this consult record: ${input.seat}`,
+                }],
+              };
+            }
+            const text = typeof seatResult.finalText === "string" ? seatResult.finalText : "";
+            if (text.length === 0) {
+              return {
+                isError: true,
+                content: [{
+                  type: "text",
+                  text: `run_consult refused: seat ${seatResult.agentId} has no final text to page ` +
+                    `(runState: ${seatResult.runState}, formatState: ${seatResult.formatState})`,
+                }],
+              };
+            }
+            const sha = consultTextSha256(text);
+            const textFinal = TERMINAL_STATES.includes(seatResult.runState);
+            const measureForSeat = consultSeatPageMeasure(result.consultId);
+            const measure = (candidate) => measureForSeat(seatResult, candidate);
+            const { pages, totalChars } = paginateConsultText(text, {
+              capBytes: CONSULT_PAGE_CAP_BYTES,
+              measure,
+            });
+            const page = input.page ?? 1;
+            if (page > pages.length) {
+              return {
+                isError: true,
+                content: [{
+                  type: "text",
+                  text: `run_consult refused: page ${page} out of range (totalPages: ${pages.length}) — ` +
+                    "re-read the receipt for the current page count",
+                }],
+              };
+            }
+            const parsed = RUN_CONSULT_OUTPUT.parse(buildConsultSeatPageView({
+              consultId: result.consultId,
+              seat: seatResult,
+              textFinal,
+              textSha256: sha,
+              page,
+              totalPages: pages.length,
+              pageText: pages[page - 1],
+            }));
+            return {
+              content: [{ type: "text", text: JSON.stringify(parsed) }],
+              structuredContent: parsed,
+            };
+          }
+          // 0051 回执重渲染（与 create 成功同一投影函数——同形，不造第三种形状）。
+          const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(result, {
+            pageMeasure: consultSeatPageMeasure(result.consultId),
+          }));
+          return {
+            content: [{ type: "text", text: JSON.stringify(parsed) }],
+            structuredContent: parsed,
+          };
+        } catch {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_CONSULT_RENDER_ERROR_TEXT }],
+          };
+        }
+      }
+
+      // ---- Create mode: closed-set input checks BEFORE any dispatch. Seat ids
+      // are model-supplied bounded strings (safe to name back — they are not
+      // secrets); every refusal below leaves the dispatch count at 0. The
+      // target (consultTarget) was already proved above — every seat's cwd and
+      // the record live under THAT root, regardless of the default binding.
+      const seatIds = input.seats;
+      const duplicates = [...new Set(seatIds.filter((id, i) => seatIds.indexOf(id) !== i))];
+      if (duplicates.length > 0) {
+        return {
+          isError: true,
+          content: [{
+            type: "text",
+            text: `run_consult refused: seats must be unique (duplicates: ${duplicates.join(", ")})`,
+          }],
+        };
+      }
+      if (input.perspectives !== undefined) {
+        const stray = [...new Set(
+          input.perspectives.map((p) => p.agentId).filter((id) => !seatIds.includes(id)),
+        )];
+        if (stray.length > 0) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: `run_consult refused: perspectives mention seat(s) not in seats: ${stray.join(", ")}`,
+            }],
+          };
+        }
+      }
+      // Per-seat registry existence (closed-set refusal naming the missing seats).
+      // An unreadable registry fails closed here — existence cannot be proven,
+      // so nothing is dispatched. b158a 修复二：一次请求恰读一次车道表——入口
+      // 席位检查、认证门与扇出服务的 lanesDocFn 共用同一份；合并停用时也把
+      // 这份表交给服务（与 run_dispatch 的选择器用表一致，入口与服务不会各判一套）。
+      const consultRequestLanesDoc = readLanesDoc();
+      const consultLanesMergeDoc = consultRequestLanesDoc;
+      let registry;
+      try {
+        registry = await readRegistry(registryPath, consultLanesMergeDoc);
+      } catch (e) {
+        const lanesText = lanesMergeUnavailableTextOf(e);
+        if (lanesText !== null) {
+          return { isError: true, content: [{ type: "text", text: lanesText }] };
+        }
+        return { isError: true, content: [{ type: "text", text: RUN_CONSULT_ERROR_TEXT }] };
+      }
+      // 0046 ⑨：席位门走与 CLI 同款解析——席位名可能是车道别名（本会话首腿实测
+      // 踩中：MCP 门裸 getAgent 拒掉别名席位，CLI 路径在 dogfood 时已修同款）。
+      // 别名表当前为空（0046 步⑥），此修复为机制一致性——未来别名回用时不再漏。
+      const consultSeatLaneId = (id) => {
+        try {
+          registry.getAgent(id);
+          return id;
+        } catch {
+          // fallthrough 到别名解析
+        }
+        try {
+          const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
+          const resolution = resolveDispatchTarget({
+            agentId: id, lanesDoc: consultRequestLanesDoc,
+            registryAgents, roleLibrary: listRoleLibrary(),
+          });
+          return resolution.kind === "resolved" ? resolution.agentId : null;
+        } catch {
+          return null;
+        }
+      };
+      const missing = seatIds.filter((id) => consultSeatLaneId(id) === null);
+      if (missing.length > 0) {
+        return {
+          isError: true,
+          content: [{
+            type: "text",
+            text: `run_consult refused: seat(s) not in registry: ${missing.join(", ")}`,
+          }],
+        };
+      }
+      // 0046 收口补丁（三席会审双洞之二，opus+sol 双席独立复现）：consult 扇出不
+      // 经 run_dispatch 处理器——门禁必须在此逐席生效，任一席位不在清单=整体拒绝
+      // 零派发（点名缺席者）。
+      let gateFailingSeats;
+      try {
+        gateFailingSeats = await certGateFailingLanes(seatIds, consultLanesMergeDoc);
+      } catch (error) {
+        const migrationText = registryMigrationRequiredTextOf(error);
+        if (migrationText !== null) {
+          return { isError: true, content: [{ type: "text", text: migrationText }] };
+        }
+        throw error;
+      }
+      if (gateFailingSeats !== null && gateFailingSeats.length > 0) {
+        return {
+          isError: true,
+          content: [{
+            type: "text",
+            text: `run_consult refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
+              + `seat(s) ${gateFailingSeats.join(", ")} have no certified/conditional record in the certification `
+              + "ledger. Consult only fans out to list members. Certify via the CLI privileged "
+              + "channel (npm run reliability -- --agent <lane>), then retry.",
+          }],
+        };
+      }
+
+      const perspectivesBySeat = new Map(
+        (input.perspectives ?? []).map((p) => [p.agentId, p.text]),
+      );
+      // 失败时要能说清席位派出去了没有：数派发通道真正交回 runId 的次数（调用了但
+      // 抛错、或没交回 runId 的不算）。
+      let seatsDispatched = 0;
+      const countingDispatcher = async (request) => {
+        const dispatched = await dispatcher(request);
+        if (typeof dispatched?.runId === "string" && dispatched.runId.length > 0) seatsDispatched += 1;
+        return dispatched;
+      };
+      try {
+        const result = await consultService({
+          briefText: input.brief,
+          seats: seatIds.map((agentId) => ({
+            agentId,
+            ...(perspectivesBySeat.has(agentId)
+              ? { perspectiveText: perspectivesBySeat.get(agentId) }
+              : {}),
+          })),
+          ...(input.fields !== undefined ? { declaredFields: input.fields } : {}),
+          ...(input.reviewedRunId !== undefined ? { reviewedRunId: input.reviewedRunId } : {}),
+          ...(input.follows !== undefined ? { follows: input.follows } : {}),
+          // 第 163 批：显式 fresh（开新支）与会审目标根（冻结本轮目标 SHA + 谱系
+          // 私有克隆的源仓）；两者都只在本调用内生效。
+          ...(input.fresh === true ? { fresh: true } : {}),
+          workspaceRoot: consultTarget.root,
+          // 入口已证明过一次：根和此刻的 HEAD 原样交给服务层，不再证明第二遍。
+          provenWorkspace: { root: consultTarget.root, gitHead: consultTarget.gitHead },
+          // 决定 0111 的旧落点：读 follows 记录、数同谱系会审记录都与状态目录合并。
+          ...(legacyRecordsDir !== undefined ? { fallbackConsultsDir: legacyRecordsDir } : {}),
+          budgetMs: input.waitMs,
+          // MCP face domain: 0..600000 (0 = fan out + immediate point-in-time
+          // snapshot). The service's own default floor (CONSULT_WAIT_MIN_MS,
+          // 180000 — the consult CLI domain since 决定 0095, decoupled from the
+          // wait family) is the CLI/r1 policy — injected down to this face's
+          // floor here.
+          budgetFloorMs: RUN_CONSULT_WAIT_MIN_MS,
+          registryPath,
+          // b158a 修复一/二：席位身份事实/别名解析/暂停提示/派发共用同一份表
+          //（一次请求恰读一次；合并启用与停用两种状态都经 lanesDocFn 交给服务）。
+          lanesMergeDoc: consultLanesMergeDoc,
+          lanesDocFn: () => consultRequestLanesDoc,
+          runDir,
+          consultsDir: recordsDir,
+          cwd: consultTarget.root,
+          env: process.env,
+          dispatchFn: countingDispatcher,
+        });
+        // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
+        // 第 156 批修正一：laneRules 在回执组装前先按 LANE_RULES_OUTPUT 严格预
+        // 校验——注入缝/未来改动返回越界值时换共享降级形；会审已扇出，绝不让它
+        // 回成 isError（结构化回执里 consultId 必须在）。
+        const receiptSource = result.laneRules != null
+          ? { ...result, laneRules: laneRulesForReceipt(result.laneRules) }
+          : result;
+        const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(receiptSource, {
+          pageMeasure: consultSeatPageMeasure(result.consultId),
+        }));
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (error) {
+        // 决定 0128 续修：候选值不合格的创建拒绝原样回自己的固定文案（点名
+        // Qn、说明约束；不含候选值原文——service 层已保证）。
+        if (error instanceof DeclaredFieldRefusalError || error instanceof ConsultFollowsRefusalError) {
+          return { isError: true, content: [{ type: "text", text: error.message }] };
+        }
+        // 旧格式注册表 → 具名拒绝 + 迁移命令（零派发，不折成通用失败）。
+        {
+          const migrationText = registryMigrationRequiredTextOf(error);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+        }
+        // Any service/output failure (including an oversized or malformed
+        // result object) collapses to one of two fixed safe texts — never an
+        // unstructured error, never dynamic content. Which one says whether
+        // seat runs may already exist.
+        return {
+          isError: true,
+          content: [{ type: "text", text: seatsDispatched === 0 ? RUN_CONSULT_ERROR_TEXT : RUN_CONSULT_ERROR_AFTER_DISPATCH_TEXT }],
+        };
+      }
+    },
+  );
 }

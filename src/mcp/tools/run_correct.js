@@ -12,7 +12,10 @@ import {
   CORRECTION_ID_MAX_LEN,
   CORRECTION_PROMPT_MAX_LEN,
   STOP_REFUSAL_CODES,
+  correctRun,
+  correctNextStep,
 } from "../../application/runCorrection.js";
+import { proveCallWorkspaceRoot } from "./shared.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
 
 // ===== run_correct (M12-16 / 第 165 批 TD-394: the ONE correction entry) =====
@@ -119,3 +122,149 @@ export const RUN_CORRECT_DESCRIPTION =
   "terminal run without one gets terminal_run. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level; the run must belong to it). WAO never " +
   "auto-stops/retries/re-scopes/accepts; the prompt is never returned.";
+
+// ===== registerRunCorrect(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunCorrect(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    globalWaitTimeout,
+    resolveUserEnv,
+    serverLanesDoc,
+    resolveBackendFor,
+    prepareContinueCall,
+    correctRunFn,
+  } = ctx;
+  const correctService = correctRunFn ?? correctRun;
+  register(
+    "run_correct",
+    {
+      description: RUN_CORRECT_DESCRIPTION,
+      inputSchema: RUN_CORRECT_INPUT,
+      outputSchema: RUN_CORRECT_OUTPUT,
+      annotations: RUN_CORRECT_ANNOTATIONS,
+    },
+    async ({ runId, correctionId, prompt, expectedWorkspaceRoot, stopThenContinue, observedSeq }) => {
+      // 第 165 批（TD-394）：跨字段校验写在处理器里（不给顶层 Zod 对象加
+      // .refine()——那会破坏 tools/list 的 JSON Schema）。stopThenContinue:true
+      // 时 observedSeq 必填；单独的 observedSeq 必须是合法位置形状。
+      if (stopThenContinue !== undefined && typeof stopThenContinue !== "boolean") {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
+      if (observedSeq !== undefined && (!Number.isInteger(observedSeq) || observedSeq < 0)) {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
+      if (stopThenContinue === true && !Number.isInteger(observedSeq)) {
+        return { isError: true, content: [{ type: "text", text: CORRECT_ERROR_TEXT }] };
+      }
+      // the correction target comes ONLY from this call's
+      // expectedWorkspaceRoot (proved canonical Git top-level). The shared
+      // service verifies the run belongs to this target via
+      // verifyRunWorkspaceOwnership — the default binding is not consulted.
+      // A missing or unprovable target refuses before any append.
+      let workspaceCwd;
+      {
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: target.error }],
+          };
+        }
+        workspaceCwd = target.proof.root;
+      }
+
+      let result;
+      try {
+        // 第 165 批：只有明确请求先停再续时才接上续派侧的车道表/后端/凭据接线
+        //（有在途通道时这份接线不被使用，也不该改变排队语义）。
+        const stopPath = stopThenContinue === true;
+        result = await correctService({
+          runId,
+          correctionId,
+          prompt,
+          runDir,
+          authorizedWorkspaceRoot: workspaceCwd,
+          stopThenContinue: stopPath,
+          observedSeq,
+          ...(stopPath ? {
+            registryPath,
+            lanesMergeDoc: serverLanesDoc(),
+            userEnvReader: resolveUserEnv,
+            globalWaitTimeout,
+            requireCertified: false,
+            backendFor: resolveBackendFor,
+            // 与 run_continue 同一份防向下派发/目标证明/车道表/认证清单接线。
+            continueOptions: {
+              prepareCall: () => prepareContinueCall({
+                parentRunId: runId,
+                delivery: undefined,
+                expectedWorkspaceRoot,
+              }),
+            },
+          } : {}),
+        });
+      } catch {
+        // Any environmental failure (transcript I/O, lock contention, spawn):
+        // fixed safe text. Never concatenate dynamic content; the prompt is
+        // never echoed.
+        return {
+          isError: true,
+          content: [{ type: "text", text: CORRECT_ERROR_TEXT }],
+        };
+      }
+      // 边界门拒绝带固定文案原样返回（先于输出 schema，按 isError 面呈现）。
+      if (typeof result?.boundaryText === "string" && result.boundaryText.length > 0) {
+        return { isError: true, content: [{ type: "text", text: result.boundaryText }] };
+      }
+
+      // Project the closed-set outcome through the output schema in ONE try/catch.
+      // Success spans queued (just appended), pending (idempotent re-queue),
+      // delivered, rejected (closed-set reason), and the 第 165 批
+      // continued / stopped_not_continued variants. The prompt, session id,
+      // workspace path, PID, provider name, and argv NEVER appear in the result.
+      try {
+        let nextStepSituation = null;
+        let nextStepDetail = null;
+        if (result.outcome === "rejected") {
+          if (result.reason === "terminal_run") {
+            nextStepSituation = "terminal_run";
+          } else if (result.stopThenContinue === "refused_before_stop") {
+            nextStepSituation = "refused_before_stop";
+            nextStepDetail = result.continueRejectionReason ?? null;
+          } else if (result.reason === "not_correctable" && result.stop?.refusal) {
+            nextStepSituation = "stop_refused";
+            nextStepDetail = result.stop.refusal;
+          } else if (result.reason === "not_correctable") {
+            nextStepSituation = "not_correctable";
+          }
+        }
+        const parsed = RUN_CORRECT_OUTPUT.parse({
+          runId: result.runId,
+          correctionId: result.correctionId,
+          outcome: result.outcome,
+          reason: result.outcome === "rejected" ? result.reason : null,
+          stop: result.stop ?? null,
+          childRunId: result.childRunId ?? null,
+          continueRejectionReason: result.continueRejectionReason ?? null,
+          stopThenContinue: result.stopThenContinue ?? null,
+          ...(nextStepSituation !== null
+            ? { nextStep: correctNextStep("mcp", nextStepSituation, nextStepDetail) }
+            : {}),
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch {
+        return {
+          isError: true,
+          content: [{ type: "text", text: CORRECT_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

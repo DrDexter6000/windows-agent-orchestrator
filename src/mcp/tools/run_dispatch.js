@@ -7,24 +7,34 @@ import { z } from "zod";
 import {
   PROVIDER_SESSION_ROUTING,
   CONTINUABLE_OFF_REASONS,
+  dispatchRun,
 } from "../../application/runDispatch.js";
 import { buildNextStep } from "../../application/runNextStep.js";
 import { CONTRACT_CHECK_ADVISORY_CODES } from "../../application/runDispatchContract.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
 import { LANE_FACTS_LINE_MAX_CHARS } from "../../application/laneFactsLine.js";
-import { degradedLaneRules } from "../../application/laneRules.js";
-import {
-  buildDispatchLabel,
-  isUsableLabel,
-  DISPATCH_LABEL_MAX_CHARS,
-} from "../../application/dispatchLabel.js";
+import { buildLaneRules, degradedLaneRules } from "../../application/laneRules.js";
+import { DISPATCH_LABEL_MAX_CHARS, appendLabelHint } from "../../application/dispatchLabel.js";
 import { ALLOWED_PATHS_RULE_TEXT } from "../../delivery.js";
-import { createSecretRedactor } from "../../secretRedaction.js";
 import {
   RUN_DISPATCH_INPUT,
   LANE_RULES_OUTPUT,
   REAL_AGENT_ID_SCHEMA,
+  lanesMergeUnavailableTextOf,
+  registryMigrationRequiredTextOf,
+  proveCallWorkspaceRoot,
+  laneRulesForReceipt,
+  dispatchLabelForReceipt,
 } from "./shared.js";
+import { randomUUID } from "node:crypto";
+import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
+import { readRegistry } from "../../registry.js";
+import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
+import { isValidCanonicalAgentId } from "../../canonicalAgentId.js";
+import { checkWorkspaceExpectation } from "../../application/workspaceExpectation.js";
+import { resolveDeliveryVerification } from "../../application/executionProfiles.js";
+import { laneFactsLine } from "../../application/laneFactsLine.js";
+import { commitDispatchResourceAdvisory } from "../../dispatchResourceAdvisory.js";
 
 // Fixed safe text returned when run dispatch fails. Never concatenate dynamic
 // content (err.message, path, argv, env) — the model learns only that dispatch
@@ -215,29 +225,6 @@ const CONTRACT_ADVISORY_ENTRY = z.object({
 export const CONTRACT_ADVISORIES_SCHEMA = z.array(CONTRACT_ADVISORY_ENTRY)
   .max(CONTRACT_CHECK_ADVISORY_CODES.length);
 
-// 第 156 批修正一：laneRules 的出口纪律——先按本 schema 严格预校验。构造函数
-// 正常实现产出的值必过；注入缝/未来改动返回越界值（车道 id 超长、规则条数超限、
-// peakNow:null 等）时换成共享降级形。绝不出现"run/会审已受理、宿主却收到
-// isError、结构化回执里没有 runId/consultId"（contractAdvisories 同一先例）。
-export function laneRulesForReceipt(value) {
-  const parsed = LANE_RULES_OUTPUT.safeParse(value);
-  return parsed.success ? parsed.data : degradedLaneRules();
-}
-
-// 第 156 批修正一：label 的出口纪律——构造抛错、越界值一律按缺省（字段省略、
-// 命名提示不加）。脱敏链与 Owner 看板同源（createSecretRedactor(process.env)）。
-export function dispatchLabelForReceipt(input) {
-  try {
-    const value = buildDispatchLabel({
-      ...input,
-      redactString: createSecretRedactor(process.env).redactString,
-    });
-    return isUsableLabel(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
 // run_dispatch output: runId + agentId + accepted + state + additive workspaceProof
 // + additive providerSessionRouting. No paths, PID, prompt, argv, opaque session
 // id, Lead id, or provider payload. M11-8B final closeout: strict root; agentId
@@ -322,3 +309,698 @@ export const RUN_DISPATCH_DESCRIPTION =
   "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
   "marks an image-generation task for the Owner dashboard's grouping; it does not affect " +
   "dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
+
+// ===== registerRunDispatch(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunDispatch(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    globalWaitTimeout,
+    resolveUserEnv,
+    leadSession,
+    laneFactsLineFn,
+    laneRulesFn,
+    dispatchResourceAdvisorySampleFn,
+    dispatchResourceAdvisoryCommitFn,
+    certGateFailingLanes,
+    dispatcher,
+    readLanesDoc,
+    contractCheckService,
+    resolveBackendFor,
+  } = ctx;
+  // M11-11C: server-owned Lead session identity — stable for the lifetime of
+  // this server (one Lead session), injectable for tests. Host restart yields
+  // a new identity, which starts fresh provider conversations for reusable
+  // experts (the opaque uuid is derived from this identity).
+  const resolveLeadSession = (typeof leadSession === "string" && leadSession.length > 0)
+    ? leadSession
+    : randomUUID();
+  register(
+    "run_dispatch",
+    {
+      description: RUN_DISPATCH_DESCRIPTION,
+      inputSchema: RUN_DISPATCH_INPUT_STRICT,
+      outputSchema: RUN_DISPATCH_OUTPUT,
+      annotations: RUN_DISPATCH_ANNOTATIONS,
+    },
+    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType }) => {
+      // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
+      // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
+      try {
+        assertNotNestedDispatchContext();
+      } catch (e) {
+        return { isError: true, content: [{ type: "text", text: String(e.message) }] };
+      }
+      // 0045 §1.4 第 5 步：派发目标选择器（{agentId} 或 {lane, role} 二选一闭集，
+      // dispatchResolution 单一真相）。lane/role 在场或 agentId 缺席→解析；错误=
+      // 固定文案带闭集码+完整合法全集（≤32 项截断指向 lead_preflight workers），零派发。
+      let effectiveAgentId = agentId;
+      let resolvedLane;
+      let resolvedRole;
+      let resolvedRoleId;
+      let resolvedFrom;
+      // 0097 §4：回显行用解析所得车道键（explicit/alias 都有 laneId；agentId 直派
+      // 时席位键即车道键）。laneFactsLine 只陈列事实，fail-open。
+      let factsLaneId = agentId;
+      // 一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用同一
+      // 个对象（任何路径都合成）。这份表的哈希经 --lanes-merge 交给 detached
+      // runner（runDispatch 内部）。
+      const requestLanesDoc = readLanesDoc();
+      const requestLanesMergeDoc = requestLanesDoc;
+      {
+        // 决定 0114 修订：仅 {agentId} 的旧形态也要过解析器——别名必须解析成
+        // 车道+别名角色执行（否则 runner 拿不到 --role，材料两侧不同源）。
+        // 解析器不可用/不认的旧 agentId 回落既有 dispatchRun 语义；显式
+        // {lane,role} 或解析器错误仍按既有固定选择器文案拒绝。
+        let resolution = null;
+        try {
+          const lanesDoc = requestLanesDoc;
+          // b158a：解析输入用生效条目（与随后 dispatchRun/runner 同一份配置）。
+          const registry = await readRegistry(registryPath, requestLanesMergeDoc);
+          const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
+          resolution = resolveDispatchTarget({
+            agentId, lane, role,
+            lanesDoc, registryAgents, roleLibrary: listRoleLibrary(),
+          });
+        } catch (error) {
+          // b158a 修复一：车道表不可用是具名拒绝，纯 {agentId} 路径也不折成通用
+          // 失败（否则认证门/派发前的同一条错误会被吞掉或改写）。
+          const lanesText = lanesMergeUnavailableTextOf(error);
+          if (lanesText !== null) {
+            return { isError: true, content: [{ type: "text", text: lanesText }] };
+          }
+          if (lane !== undefined || role !== undefined || agentId === undefined) throw error;
+        }
+        if (resolution && resolution.kind === "error") {
+          // 显式 {lane,role} / 无目标 / 非法字母表：保持既有固定选择器文案。
+          if (lane !== undefined || role !== undefined || agentId === undefined) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: dispatchSelectorErrorText(resolution) }],
+            };
+          }
+          // 仅 {agentId} 的旧调用：解析器不认时回到旧语义（registry/形状门裁决），
+          // 但合法规范 id 仍保持字节兼容。
+          if (!isValidCanonicalAgentId(agentId)) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+            };
+          }
+          resolution = null;
+        }
+        if (resolution) {
+          if (resolution.source === "explicit" || resolution.source === "alias") {
+            effectiveAgentId = resolution.agentId; // 接线席位（过渡）；runner 侧重解析生效
+            // 决定 0114 修订：别名与显式都按“车道 + 角色”执行——同一解析结果
+            // 同时进 runner 的 --lane/--role 与冻结材料，别名再保留来源注记。
+            resolvedLane = resolution.laneId;
+            resolvedRole = resolution.roleId;
+            resolvedFrom = resolution.source === "alias" ? "alias" : undefined;
+          }
+          // 0045 W4b：生效复用策略按执行角色取（别名/显式同一角色值）。
+          resolvedRoleId = resolution.roleId ?? undefined;
+          if (typeof resolution.laneId === "string") factsLaneId = resolution.laneId;
+        }
+      }
+      const agentIdInput = effectiveAgentId;
+      // 0046 §5 步⑨（D10 认证清单门禁——部署级开关，默认关）：
+      // WAO_MCP_REQUIRE_CERTIFIED=1 时，MCP 边界的 run_dispatch 只放行认证清单
+      // 成员（成员资格=selectCertRecord 双空间命中且 status ∈ {certified,
+      // conditional}——例外条款族的 conditional 是常态；新鲜度不进门，保持展示）。
+      // 语义边界（会审三席共识）：门禁只驻 MCP 边界（模型可达面）——CLI 保持
+      // Owner/Lead 特权通道（认证 drill 本身经 CLI 自举，全局门=自举悖论）；
+      // 台账缺失/不可读=门开着时 fail-closed；环境变量在宿主进程 spawn 时定格，
+      // 模型不可经 tool args 翻转。翻转/回退：setx WAO_MCP_REQUIRE_CERTIFIED 1
+      // （或删除该变量回退）+ 重启宿主。这是 ADR 0018"advisory 非门禁"的 0046 §1.4
+      // 部署级修订（Owner 指令：派发只派认证清单中的），非全局翻默认。
+      {
+        // 0046 收口补丁（三席会审双洞之一，opus 席复现）：门开时拒绝 per-dispatch
+        // model 覆盖——否则可借已认证车道跑未认证模型（P1-1 互斥先例的门禁继承）。
+        // reasoning 覆盖是否同拒待 Owner 裁定（0046 把 effort 调整定为 delta 重取证，
+        // 同族推理适用，但按纪律不擅自扩闭集）。failing !== null 即门开。
+        let failing;
+        try {
+          failing = await certGateFailingLanes([agentIdInput], requestLanesMergeDoc);
+        } catch (error) {
+          const migrationText = registryMigrationRequiredTextOf(error);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+          throw error;
+        }
+        if (failing !== null && failing.length > 0) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: `run_dispatch refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): `
+                + `lane ${failing.join(", ")} has no certified/conditional record in the certification ledger. `
+                + "Dispatch only dispatches list members. "
+                + "Certify via the CLI privileged channel (npm run reliability -- --agent <lane>), then retry. "
+                + "The gate is deployment-level and MCP-boundary only; it cannot be changed from tool arguments.",
+            }],
+          };
+        }
+        if (failing !== null && model !== undefined) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: "run_dispatch refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): "
+                + "per-dispatch model override is mutually exclusive with the gate (a certified lane id cannot "
+                + "vouch for an unlisted model — P1-1 precedent). Remove the model override, or certify a dedicated lane.",
+            }],
+          };
+        }
+        // B1（Owner 2026-10-06 批）：reasoning(effort) 覆盖同拒——**政策取向而非指纹
+        // 推论**（身份指纹=四元组，effort 有意不进指纹；b158a 起 effort 的配置来源
+        // 是车道表，这里只做持久配置漂移的门禁比对）：
+        // 已认证记录不能为未取证的执行参数背书（0046 §1.9 effort 调整=delta 重取证）。
+        // 持久配置漂移的同族机制约束=门禁侧 effort 比对（见 certGateFailingLanes，
+        // opus 补席审计盲区修，Owner B1 批复精神延伸）。
+        if (failing !== null && reasoning !== undefined) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: "run_dispatch refused by the certification-list gate (WAO_MCP_REQUIRE_CERTIFIED=1): "
+                + "per-dispatch reasoning override is mutually exclusive with the gate — a certified record "
+                + "cannot vouch for an uncertified effort (the identity "
+                + "fingerprint deliberately excludes effort, and persistent effort drift is covered by the "
+                + "gate's executionProfile comparison; effort changes require delta re-evidence). "
+                + "Remove the reasoning override, or re-certify the lane at the new effort.",
+            }],
+          };
+        }
+      }
+      // Round 4 Bundle B: readOnly × delivery is a contradictory declaration.
+      // Handler-layer mutual exclusion (M9-2B-01: NOT a top-level schema
+      // .refine() — that breaks tools/list JSON-schema serialization). The
+      // fixed text carries the closed-set reason code read_only_delivery_conflict;
+      // the dispatcher is never called (zero transcript, zero fork), and the
+      // shared service re-refuses the same combination defensively
+      // (ReadOnlyDeliveryConflictError, folded to this same text below).
+      if (readOnly === true && delivery) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: DISPATCH_READ_ONLY_DELIVERY_CONFLICT_TEXT }],
+        };
+      }
+      // the dispatch target comes ONLY from this call's
+      // expectedWorkspaceRoot — proved via proveWorkspace (canonical Git
+      // top-level). The MCP roots / server config are NOT
+      // consulted (a shared server instance can no longer redirect another
+      // session's dispatch), and no session state is ever touched. A
+      // missing or unprovable target refuses with a fixed text BEFORE any
+      // side effect (zero transcript, zero fork, zero worktree).
+      let workspaceCwd;
+      let workspaceProof = null;
+      // M12-6 (P1-A): the server-proven frozen HEAD threaded internally to the
+      // dispatcher. This is the call-target proof's gitHead — distinct from the
+      // model-owned expectedGitHead (consumed for the expectation check and
+      // never forwarded). RunManager.start revalidates/pins it to defeat a
+      // frozen-base TOCTOU.
+      let workspaceFrozenHead = null;
+      // 决定 0129：就地预检消费的已证明绑定（与期望检查同一次证明，不二次解析）。
+      let workspaceProofBinding = null;
+      {
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: target.error }],
+          };
+        }
+        // M12-6 (FR-03): head/dirty expectation preflight. The target is
+        // proven ONCE here at the dispatch boundary; the optional frozen
+        // expectations are compared against this fresh proof BEFORE the
+        // dispatcher is ever invoked. On mismatch the dispatch is refused
+        // (fixed safe text naming only the closed-set mismatch category) —
+        // zero provider process, transcript, worktree, or run.
+        const binding = { bound: true, source: "call_target", ...target.proof };
+        const expectation = checkWorkspaceExpectation({
+          binding,
+          expectedGitHead,
+          expectedDirty,
+        });
+        if (!expectation.matched) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: dispatchExpectationMismatchText(expectation.mismatch) }],
+          };
+        }
+        // The target IS the requested root, so the root expectation is
+        // structurally satisfied — reported as matched (never null).
+        workspaceProof = { ...expectation.proof, expectedWorkspaceRootMatch: true };
+        workspaceCwd = target.proof.root;
+        workspaceFrozenHead = target.proof.gitHead;
+        workspaceProofBinding = binding;
+      }
+
+      // 决定 0129：派发前就地跑同一份预检服务（runDispatchContractCheck ——
+      // 同一函数，不复制），与独立的 run_dispatch_contract_check 工具并存。
+      // 合同级问题照旧在任何副作用之前拒绝（dispatcher 调用计数为 0），且映射
+      // 到既有固定文案，拒绝语义不变：
+      //   - invalid_verification_path      → 既有专属文案（与 dispatcher typed
+      //     DeliveryError 同一条）；
+      //   - delivery_invalid + typed 码
+      //     invalid_allowed_paths          → 既有专属文案；
+      //   - 其余合同级码（profile_unknown / profile_requires_delivery /
+      //     profile_inline_conflict / delivery_invalid）→ 通用 DISPATCH_ERROR_TEXT
+      //     （与下方 resolver !ok 分支同一文案）。
+      // 只有**原本就会拒**的合同缺陷才产出合同级码：预检服务内部把
+      // prepareDeliveryRequest 的 typed DeliveryError 当合同缺陷，其余意外异常
+      // 不产出合同级码（contract 节 unknown；其它 advisory 照旧）——绝不误拦可
+      // 派发的调用。
+      // 只是提醒、不拦截的 advisory 码（CONTRACT_CHECK_ADVISORY_CODES 闭集，如
+      // referenced_path_probe_miss / verification_dir_test_form /
+      // verification_bare_node）随受理回执的 contractAdvisories 给出；预检服务
+      // 自身意外抛错时同样按 advisory 缺席处理（权威是本 handler 自己的结构校验）。
+      // 提醒数组在这里用 CONTRACT_ADVISORIES_SCHEMA 严格预校验：畸形/超限整组
+      // 丢弃（回执不带该键），保证 host 绝不会在 run 已启动后才收到 isError。
+      let contractAdvisories = null;
+      {
+        let precheck = null;
+        try {
+          precheck = await contractCheckService({
+            agentId: agentIdInput,
+            prompt,
+            delivery,
+            executionProfileId,
+            // 派发上下文里工作区恒为已证明的调用目标（上方 proveCallWorkspaceRoot）。
+            workspaceBinding: { bound: true, source: "call_target", ...workspaceProofBinding },
+            registryPath,
+            // b158a：与派发同一份生效注册表（presence 校验同源）。
+            lanesMergeDoc: requestLanesMergeDoc,
+          });
+        } catch {
+          precheck = null; // advisory 缺席，不拦派发
+        }
+        if (precheck && Array.isArray(precheck.issueCodes)) {
+          const blocking = precheck.issueCodes.filter((c) => !CONTRACT_CHECK_ADVISORY_CODES.includes(c));
+          if (blocking.length > 0) {
+            if (precheck.issueCodes.includes("invalid_verification_path")) {
+              return {
+                isError: true,
+                content: [{ type: "text", text: DISPATCH_INVALID_VERIFICATION_PATH_TEXT }],
+              };
+            }
+            if (precheck.deliveryErrorCode === "invalid_allowed_paths") {
+              return {
+                isError: true,
+                content: [{ type: "text", text: DISPATCH_INVALID_ALLOWED_PATHS_TEXT }],
+              };
+            }
+            return {
+              isError: true,
+              content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+            };
+          }
+          if (Array.isArray(precheck.advisories) && precheck.advisories.length > 0) {
+            const checked = CONTRACT_ADVISORIES_SCHEMA.safeParse(precheck.advisories);
+            contractAdvisories = checked.success ? checked.data : null;
+          }
+        }
+      }
+
+      // M12-9 Package B: resolve the delivery verification from the selected
+      // profile OR the inline block via the SHARED resolver — the single
+      // structural authority for what a valid profile/inline combination is.
+      // run_dispatch never depends on the precheck above having succeeded —
+      // this IS its own real structural validation. It runs BEFORE the
+      // dispatcher is called, so any invalid contract collapses to the fixed
+      // dispatch error with the dispatcher call count at 0:
+      //   - unknown profile id             → resolver !ok (profile_unknown);
+      //   - profile without a delivery     → resolver !ok (profile_requires_delivery);
+      //   - profile + inline verification  → resolver !ok (profile_inline_conflict);
+      //   - no profile, delivery without verification (no commands AND no
+      //     reason) → rejected here (prepareDeliveryRequest would also reject it
+      //     downstream, but we refuse at the boundary so nothing reaches the
+      //     dispatcher).
+      let effectiveDelivery = delivery;
+      if (delivery || executionProfileId) {
+        const resolved = resolveDeliveryVerification({ delivery, executionProfileId });
+        if (!resolved.ok) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+          };
+        }
+        if (
+          resolved.source === "inline"
+          && resolved.verification.commands.length === 0
+          && !resolved.verification.unavailableReason
+        ) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+          };
+        }
+        // A profile supplies ONLY verification commands — mode/allowedPaths are
+        // the Lead's inline delivery. Fold the profile's verification into the
+        // effective delivery the dispatcher consumes. All OTHER Lead-declared
+        // fields (M12-13: the per-command execution timeout) are preserved.
+        if (resolved.profileId) {
+          effectiveDelivery = {
+            mode: delivery.mode,
+            allowedPaths: delivery.allowedPaths,
+            verificationCommands: resolved.verification.commands,
+            ...(resolved.verification.setupCommands.length > 0
+              ? { verificationSetupCommands: resolved.verification.setupCommands }
+              : {}),
+            ...(delivery.verificationTimeoutMs !== undefined
+              ? { verificationTimeoutMs: delivery.verificationTimeoutMs }
+              : {}),
+          };
+        }
+      }
+
+      // 第 147 批：分支帽/资源计数提示——与 CLI 同一判定与静默规则（帽内且与上次
+      // 一致返回 null）。采样放在派发之前（与 CLI 一样在派发启动时刻看资源存量）：
+      // 派发后再跑 git 会推迟受理回执，让回执里的 pending 与实际状态脱节。
+      // 修正一：采样只读、不写状态；只有受理回执真正带出这行时（下面的
+      // advisoryIncluded）才 commit。派发被拒/提示放不下 → 不记账，下一次相同
+      // 计数不会被静默吞掉。任何失败都只省略提示（fail-open）。
+      let advisorySample = null;
+      let resourceAdvisory = null;
+      if (typeof dispatchResourceAdvisorySampleFn === "function") {
+        try {
+          advisorySample = dispatchResourceAdvisorySampleFn(workspaceCwd);
+          const line = advisorySample?.line;
+          if (typeof line === "string" && line.length > 0) resourceAdvisory = line;
+        } catch {
+          advisorySample = null;
+          resourceAdvisory = null;
+        }
+      }
+      // M11-7 (CTO closeout): the MCP adapter does NOT re-read the registry or
+      // re-implement readiness. dispatchRun owns the background-preflight: it
+      // reads the registry, assesses credential availability via the shared SSOT
+      // (same one lead_preflight workers use), and throws CredentialMissingError before
+      // any transcript/fork when a REQUIRED credential is absent. The adapter
+      // only passes the userEnvReader and collapses the typed error to fixed
+      // actionable text.
+      let result;
+      try {
+        result = await dispatcher({
+          agentId: agentIdInput,
+          prompt,
+          registryPath,
+          // b158a：生效车道表（一次请求同一份；哈希随 --lanes-merge 交给 runner）。
+          lanesMerge: requestLanesMergeDoc,
+          runDir,
+          ...(resolvedLane !== undefined ? { resolvedLane } : {}),
+          ...(resolvedRole !== undefined ? { resolvedRole } : {}),
+          ...(resolvedRoleId !== undefined ? { resolvedRoleId } : {}),
+          ...(resolvedFrom !== undefined ? { resolvedFrom } : {}),
+          // 0052 P0-3：fresh 逃生口透传（lead_workspace 复用会话重置）。
+          ...(fresh === true ? { fresh: true } : {}),
+          // M10-pre2/server-proven canonical workspace root as cwd.
+          // The model supplies the target via expectedWorkspaceRoot, but the
+          // cwd itself is the PROVEN canonical root (proveWorkspace) — arbitrary
+          // or subdirectory paths never reach the dispatcher.
+          cwd: workspaceCwd,
+          // Certification advisory closeout: registry certification is recorded
+          // reliability evidence, NOT a permission gate — the MCP control plane
+          // must never force it, or a Fresh clone with no reliability-summary
+          // fails at the gate before the provider even spawns. The Lead may
+          // dispatch any configured worker. Explicit --require-certified (CLI)
+          // and RunManager's opt-in gate remain fully intact. The field stays
+          // server-owned — the model cannot inject or override it (strict input
+          // schema rejects it before the service is called).
+          requireCertified: false,
+          // M10-pre closeout: thread server-owned global config.waitTimeout to the
+          // detached runner. This is NOT --wait-timeout (never externally controllable).
+          globalWaitTimeout,
+          // M9-7A: optional delivery request — service validates via prepareDeliveryRequest.
+          // M12-9: pass the profile-resolved EFFECTIVE delivery (inline block, or the
+          // frozen profile's verification commands folded into the delivery). The
+          // profile supplies ONLY verification commands; mode/allowedPaths are the
+          // Lead's inline delivery.
+          ...(effectiveDelivery ? { delivery: effectiveDelivery } : {}),
+          // 第 165 批（TD-394）：continuable / correctable 不再是派发入参——
+          // 在途纠偏能力由服务从已构造后端的能力推导；带交付的后台派发按决定
+          // 0133 的自动规则建立谱系根（回执 continuable / continuableOff）。
+          // Round 4 Bundle B: Lead read-only declaration, threaded verbatim
+          // (default absent/false = ordinary dispatch, byte-compatible). The
+          // service pushes --isolate --read-only to the runner so
+          // RunManager.start forces isolation + persists the declaration.
+          ...(readOnly ? { readOnly: true } : {}),
+          // R10-A: per-dispatch model override, threaded verbatim (default
+          // absent = ordinary dispatch, byte-compatible). The wire schema
+          // already enforced the SSOT shape; the service re-refuses the reuse
+          // shapes (typed ModelOverrideConflictError → fixed text below) and
+          // pushes --model to the detached runner so RunManager.start
+          // synthesizes model.id over the registry policy.
+          ...(model !== undefined ? { modelOverride: model } : {}),
+          // R11-1: per-dispatch reasoning effort override, threaded verbatim
+          // (default absent = ordinary dispatch, byte-compatible). The wire
+          // schema already enforced the closed set; the service re-refuses the
+          // reuse shapes (typed ReasoningOverrideConflictError → fixed text
+          // below) and pushes --reasoning to the detached runner so
+          // RunManager.start synthesizes reasoning.effort over the registry
+          // policy.
+          ...(reasoning !== undefined ? { reasoningOverride: reasoning } : {}),
+          // 第 141b 批（决定 0131 §5）：任务类型原样交给 dispatchRun（缺省 = 不放这个
+          // 键，入参与 argv 逐字节不变）；wire 已卡死闭集 "image"，服务层同一闭集再核一次。
+          ...(taskType !== undefined ? { taskType } : {}),
+          // M12-6 (P1-A): server-proven frozen HEAD threaded internally (never
+          // model-supplied). RunManager.start revalidates/pins it.
+          frozenGitHead: workspaceFrozenHead,
+          // M11-7: Windows user-env reader for the credential preflight + bridge.
+          userEnvReader: resolveUserEnv,
+          // M11-11C: server-owned Lead session identity (never model-supplied).
+          // dispatchRun uses it ONLY to resolve reuse routing for agents that
+          // declare sessionReuse; it is never echoed in the result.
+          leadSession: resolveLeadSession,
+          // M12-7: the auto lineage decision needs the selected backend's
+          // declared session-reuse capability; M12-16 / 第 165 批: the in-flight
+          // correction channel is derived from the same constructed backend.
+          // 决定 0133：带交付的后台派发回归自动判定，故恒透传。
+          backendFor: resolveBackendFor,
+        });
+      } catch (e) {
+        // Credential-missing: fixed actionable text (names are safe to surface;
+        // values are never in the error). All other failures: fixed dispatch text.
+        if (e && e.name === "CredentialMissingError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_CREDENTIAL_MISSING_TEXT }],
+          };
+        }
+        // b158a 修复一：车道表不可用（纯 {agentId} 路径的解析 catch 不再吞掉它，
+        // dispatchRun 的读取也会抛它）——具名文案，不折成通用失败。
+        {
+          const lanesText = lanesMergeUnavailableTextOf(e);
+          if (lanesText !== null) {
+            return { isError: true, content: [{ type: "text", text: lanesText }] };
+          }
+        }
+        // Round 4 Bundle B: readOnly × delivery refused by the shared service
+        // (defense-in-depth — the handler already refused it up front). Same
+        // fixed text + closed-set reason code as the handler-layer rejection.
+        if (e && e.name === "ReadOnlyDeliveryConflictError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_READ_ONLY_DELIVERY_CONFLICT_TEXT }],
+          };
+        }
+        // R10-A: model override × provider-session reuse refused by the shared
+        // service (the registry-side reuse policy is only knowable there). The
+        // handler cannot pre-refuse it — the registry is not read at this
+        // boundary — so this collapse branch IS the model-facing face.
+        if (e && e.name === "ModelOverrideConflictError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_MODEL_OVERRIDE_CONFLICT_TEXT }],
+          };
+        }
+        // R11-1: reasoning effort override × provider-session reuse refused by
+        // the shared service (same registry-side knowledge boundary as the
+        // model conflict above — this collapse branch IS the model-facing face).
+        if (e && e.name === "ReasoningOverrideConflictError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_REASONING_OVERRIDE_CONFLICT_TEXT }],
+          };
+        }
+        // 2026-10-04: continuable/correctable eligibility — 第 165 批（TD-394）
+        // 外部开关删除后这些具名拒绝不再存在（谱系做不到就静默关闭，在途纠偏
+        // 按能力推导）；旧类型只可能来自过期的注入调用方，折成通用固定文案。
+        // M11-11C: reusable-expert busy — fixed actionable text. The active
+        // runId / opaque session id are NEVER surfaced (contract 8).
+        if (e && e.name === "ReuseBusyError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_REUSE_BUSY_TEXT }],
+          };
+        }
+        // M12-6 (FR-04 / P1-B): invalid_verification_path — surface the closed-set
+        // code (actionable) WITHOUT echoing the offending path/command/error. This
+        // is a typed DeliveryError from prepareDeliveryRequest, thrown before any
+        // transcript/fork; it must not collapse to the opaque generic dispatch text.
+        if (e && e.name === "DeliveryError" && e.deliveryCode === "invalid_verification_path") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_INVALID_VERIFICATION_PATH_TEXT }],
+          };
+        }
+        if (e && e.name === "DeliveryError" && e.deliveryCode === "invalid_allowed_paths") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_INVALID_ALLOWED_PATHS_TEXT }],
+          };
+        }
+        // R7-C (C-4): the R7-AB layer-1 cwd existence refusal — the exact
+        // configuration mistake this commit targets — gets its own closed-set
+        // text instead of the opaque generic dispatch text. The typed error's
+        // MESSAGE carries the resolved path for CLI/local stderr; it is
+        // deliberately dropped here (fixed text only, no path on the wire).
+        if (e && e.name === "DispatchCwdNotFoundError") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: DISPATCH_CWD_NOT_FOUND_TEXT }],
+          };
+        }
+        // 旧格式注册表 → 具名拒绝 + 迁移命令（不折成通用失败）。
+        {
+          const migrationText = registryMigrationRequiredTextOf(e);
+          if (migrationText !== null) {
+            return { isError: true, content: [{ type: "text", text: migrationText }] };
+          }
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+        };
+      }
+      // Only runId/agentId/accepted/state — strip transcriptPath and any internal detail.
+      // M11-8B final closeout: the returned agentId MUST be the exact id the
+      // Lead requested. This is the dispatch identity binding: a service that
+      // returns a different valid id, a missing/unknown/injected value, or any
+      // non-canonical value collapses to the fixed dispatch error — it never
+      // succeeds, never returns structuredContent, and never leaks the
+      // mismatched value. The requested agentId is itself canonical-validated
+      // (it came from the strict input schema, but we re-check defensively).
+      // safeProjectAgentId is NOT used here: a dispatch may never return the
+      // "unknown" sentinel — that would disguise a binding failure as success.
+      try {
+        // 0045 §1.4：绑定基准=解析后身份（explicit=接线席位——R3 auditor 裁定
+        // "成功派发必须返回确定且匹配解析结果的身份"；读取损坏历史才可 unknown）。
+        if (!isValidCanonicalAgentId(agentIdInput)) {
+          throw new Error("dispatch requested agentId is not canonical");
+        }
+        // Identity binding: the service MUST return exactly the resolved id.
+        if (result.agentId !== agentIdInput) {
+          throw new Error("dispatch agentId binding mismatch");
+        }
+        // M12-6 (FR-03): attach the bounded workspace proof derived from the
+        // single proven binding (resolved above). It exposes source, canonical
+        // head, dirty flag, and nullable match booleans — never the absolute
+        // workspace path, prompt, argv, PID, or credentials.
+        // 第 147 批：先按原样生成不带资源提示的受理 nextStep；提示只在整句仍
+        // ≤480 时追加（修正一：绝不为了塞提示挤掉 CLI 等待半句）。
+        const acceptedNextStep = result.accepted === true
+          ? buildDispatchAcceptedNextStep({
+              runId: result.runId,
+              contractAdvisories,
+              resourceAdvisory,
+            })
+          : null;
+        // 第 156 批（TD-384）：受理回执带 label（车道段=解析后的绑定身份）；无法
+        // 构造（连 runId 都没有）→ 键缺省，绝不影响受理。修正一：构造抛错与越界
+        // 值同样只让字段缺省（与 laneRules 同一降级纪律），命名提示随之不加。
+        const dispatchLabelValue = result.accepted === true
+          ? dispatchLabelForReceipt({ lane: result.agentId, prompt, fallbackId: result.runId })
+          : null;
+        const parsed = RUN_DISPATCH_OUTPUT.parse({
+          runId: result.runId,
+          agentId: result.agentId,
+          accepted: result.accepted,
+          state: result.state,
+          workspaceProof,
+          // M12-25: forward the routing REQUEST truth only (required truth, not a
+          // compatibility default). dispatchRun returns an explicit closed-set
+          // value on every accepted/rejected path; an injected/malformed
+          // dispatcher that omits it makes the enum fail here → the surrounding
+          // catch returns the fixed safe run_dispatch error (never fabricates
+          // not_used). An out-of-set value fails the same way; the routing mode /
+          // opaque uuid / Lead id / workspace the dispatcher might also return are
+          // NEVER forwarded (the handler selects exactly these keys).
+          providerSessionRouting: result.providerSessionRouting,
+          // 决定 0133：续修回显。continuable 严格 === true 才算开（缺失/畸形读成
+          // false，不虚报谱系）；continuableOff 只在服务给了闭集原因时带，域外值
+          // 让 enum 失败 → 外层 catch 折成固定派发错误（同 providerSessionRouting）。
+          continuable: result.continuable === true,
+          ...(result.continuableOff !== undefined ? { continuableOff: result.continuableOff } : {}),
+          // 决定 0095：受理成功的后台运行附 nextStep（MCP 面模板；第 136 批起
+          // 末尾的 CLI 半句带本次受理的 runId）；accepted:false 不给。决定 0129：
+          // 有 contractAdvisories 时 nextStep 追加半句（先看提醒，需要就停掉重派）。
+          // 第 136 批续修：后缀交给 buildNextStep 与 CLI 半句一起算长度——合法的
+          // 长 runId 下整句放不下时只是不加半句，不让已受理的派发变成报错。
+          // 第 147 批：分支帽提示也挂在既有 nextStep 末尾（不放新字段/不改 schema）；
+          // 放不下时只丢这行提示，合同提醒、CLI 半句与受理结果照旧。
+          // 第 156 批：命名短提示（后台任务可命名 <label>）同款纪律挂最末——
+          // 放不下只丢提示，label 本身已在回执字段里。
+          ...(acceptedNextStep != null
+            ? { nextStep: appendLabelHint(acceptedNextStep.nextStep, dispatchLabelValue, LEAD_ADVISORY_WIRE_MAX_LEN) }
+            : {}),
+          // 决定 0129：受理回执携带就地预检的 advisory 码（零提醒 = 键缺省；
+          // accepted:false 不给）。数组已在派发前用同一 schema 严格预校验过：
+          // 畸形/超限整组丢弃，绝不出现"run 已启动、宿主却收到 isError"。
+          ...(result.accepted === true && contractAdvisories != null
+            ? { contractAdvisories }
+            : {}),
+          // 决定 0097 §4：受理成功附所选车道一行事实（无 [wao] 前缀）。回显失败
+          // =laneFactsLine 返回 null → 键缺省，绝不把受理折成错误。b158a 修复二：
+          // 复用本次请求读到的车道表（不再另读一版）。
+          ...(() => {
+            if (result.accepted !== true) return {};
+            const facts = (laneFactsLineFn ?? laneFactsLine)(factsLaneId, { lanesDoc: requestLanesDoc });
+            return facts == null ? {} : { laneFacts: facts };
+          })(),
+          // 第 156 批：受理回执带 label 与 laneRules（规则条数 + 指针 + 此刻高峰
+          // 快照；单一构造，任何失败只降级该字段）。accepted:false 都不给。
+          // 修正一：laneRules 在整份回执校验前先按 LANE_RULES_OUTPUT 严格预校验——
+          // 畸形换共享降级形，绝不让已受理的派发回成 isError。
+          ...(dispatchLabelValue != null ? { label: dispatchLabelValue } : {}),
+          ...(() => {
+            if (result.accepted !== true) return {};
+            // 构造那一跳的意外抛错（含注入缝）也只降级本字段——受理绝不折成错误。
+            let value;
+            try {
+              // b158a 修复二：同 run_dispatch 请求的那份表（laneRules/ownerRules 与
+              // 派发用表同源，不再另读）。
+              value = (laneRulesFn ?? buildLaneRules)({ lanesDoc: requestLanesDoc });
+            } catch {
+              value = degradedLaneRules();
+            }
+            return { laneRules: laneRulesForReceipt(value) };
+          })(),
+        });
+        // 第 147 批修正一：只有这行提示真正进了受理回执（advisoryIncluded）才把
+        // 采样计数记成"已展示"；派发被拒、提示放不下、输出校验失败都不记账。
+        if (acceptedNextStep?.advisoryIncluded === true) {
+          try {
+            (dispatchResourceAdvisoryCommitFn ?? commitDispatchResourceAdvisory)(advisorySample);
+          } catch {
+            // 记账失败不影响已构造好的回执（下次按"变化"重弹，保守可见）。
+          }
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch {
+        return {
+          isError: true,
+          content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

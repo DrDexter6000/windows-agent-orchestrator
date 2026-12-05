@@ -70,7 +70,7 @@
 //   - git 只经注入缝 execGitFn（结构化 argv、不经 shell、--no-optional-locks，
 //     写法照 serverBuildFacts.js）；文件系统只经 readDirFn/existsSync。
 //   - 不读 config/agents.json，不 import src/commands/**、src/mcp/**、SDK、zod。
-//   - 每行以 `open item: ` 开头、≤512 字符（src/mcp/server.js 观察行上限），
+//   - 每行以 `open item: ` 开头、≤512 字符（src/mcp/tools/lead_preflight.js 观察行上限），
 //     只陈述事实并写明去哪看，不含绝对路径、不含动态错误文本。
 //
 // 各来源独立结算（决定 0113 第 4 条）：这里的 collectLeadOpenItems 顶层
@@ -113,7 +113,7 @@ import {
 
 /** 观察行前缀（决定 0113 第 1 条；SKILL 的批次收尾按它找这些行）。 */
 export const OPEN_ITEM_PREFIX = "open item: ";
-/** 单行上限 = src/mcp/server.js lead_preflight observations 的 z.string().max(512)。 */
+/** 单行上限 = src/mcp/tools/lead_preflight.js observations 的 z.string().max(512)。 */
 export const OPEN_ITEM_MAX_CHARS = 512;
 /** 每行至多点名的 runId 个数（决定 0113：个数 + 至多 5 个 runId）。 */
 export const OPEN_ITEM_RUNIDS_CAP = 5;

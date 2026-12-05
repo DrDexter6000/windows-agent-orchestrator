@@ -23,6 +23,9 @@ import {
   ACTIVITY_CURSOR_MAX_CHARS,
   ACTIVITY_CURSOR_RECOVERY_STATUSES,
   ACTIVITY_CURSOR_RECOVERY_CHOICES,
+  projectRunActivity,
+  CursorRejectedError,
+  buildCursorRecovery,
 } from "../../application/runActivityProjection.js";
 import {
   SCOPE_OBSERVATION_STATUSES,
@@ -40,7 +43,12 @@ import {
   boundWorkspaceMismatchText,
   READ_AGENT_ID_SCHEMA,
   AVAILABLE_DRILLDOWNS,
+  WORKSPACE_NOT_BOUND_TEXT,
+  proveCallWorkspaceRoot,
 } from "./shared.js";
+import { readRunActivity } from "../../application/runActivity.js";
+import { isValidRunId } from "../../delivery.js";
+import { selectDrilldowns } from "../../application/runDrilldowns.js";
 
 // ===== run_activity (M12-8 read-only activity timeline) constants =====
 //
@@ -306,3 +314,106 @@ export const RUN_ACTIVITY_DESCRIPTION =
   "stop decision. cursor_rejected (stale, cross-run, cross-view, or out-of-range) → " +
   "re-request page 1 without a cursor or use afterSeq — no auto-retry; other failures stay " +
   `the fixed generic error. pageSize default ${LEAD_PAGE_DEFAULT}. Idempotent; workspace-bound.`;
+
+// ===== registerRunActivity(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunActivity(ctx) {
+  const { register, runDir, resolveReadWorkspaceBinding, readRunActivityFn } = ctx;
+  const runActivityReader = readRunActivityFn ?? readRunActivity;
+  // ===== run_activity (M12-8 read-only activity timeline) =====
+
+  register(
+    "run_activity",
+    {
+      description: RUN_ACTIVITY_DESCRIPTION,
+      inputSchema: RUN_ACTIVITY_INPUT,
+      outputSchema: RUN_ACTIVITY_OUTPUT,
+      annotations: RUN_ACTIVITY_ANNOTATIONS,
+    },
+    async (input) => {
+      try {
+        const runId = input?.runId;
+        if (!isValidRunId(runId)) {
+          return { isError: true, content: [{ type: "text", text: RUN_ACTIVITY_ERROR_TEXT }] };
+        }
+        const resolvedBinding = await resolveReadWorkspaceBinding(input?.expectedWorkspaceRoot);
+        if (resolvedBinding.error) {
+          return { isError: true, content: [{ type: "text", text: resolvedBinding.error }] };
+        }
+        const binding = resolvedBinding.binding;
+        if (!binding.bound) {
+          return { isError: true, content: [{ type: "text", text: WORKSPACE_NOT_BOUND_TEXT }] };
+        }
+
+        // Single read-only snapshot (zero append). The reader verifies workspace
+        // ownership fail-closed; the returned snapshot is UNTRUSTED and handed
+        // to the pure projector for all classification/redaction/cursor shaping.
+        const snapshot = await runActivityReader({
+          runId,
+          runDir,
+          authorizedWorkspaceRoot: binding.root,
+        });
+
+        const page = projectRunActivity(snapshot, {
+          runId,
+          order: input?.order ?? "desc",
+          ...(input?.categories ? { categories: input.categories } : {}),
+          ...(input?.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
+          ...(input?.cursor ? { cursor: input.cursor } : {}),
+          ...(input?.pageSize !== undefined ? { pageSize: input.pageSize } : {}),
+        });
+
+        // M12-8B: bounded progressive-disclosure metadata — a pure function of
+        // the projected page facts (zero extra reads, zero append).
+        page.availableDrilldowns = selectDrilldowns("run_activity", {
+          terminal: page.terminal,
+          nextCursor: page.nextCursor,
+        });
+
+        const parsed = RUN_ACTIVITY_OUTPUT.parse(page);
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // M12-19: a rejected cursor (stale / cross-run / cross-view / snapshot-
+        // changed / out-of-range / malformed token) is classified by TYPE
+        // (instanceof CursorRejectedError) — never by matching error strings —
+        // and folded into the BOUNDED structured recovery: cursor_rejected + the
+        // static choices. isError:true so the SDK SKIPS success-output-schema
+        // validation (the declared outputSchema is the success shape; the SDK
+        // drops a top-level union outputSchema) and passes the recovery
+        // structuredContent through unchanged. The payload is the SSOT constants
+        // only (validated by the strict recovery parser), so it reveals no raw
+        // cursor, no mismatch subtype, no path, and no dynamic error text. WAO
+        // presents facts + choices only — it never auto-retries or auto-restarts
+        // pagination (the recovery carries no page-1 result). Every other
+        // failure (workspace, envelope, malformed service result, output
+        // validation, unexpected internal error) falls through to the fixed
+        // generic error with NO structuredContent.
+        if (e instanceof CursorRejectedError) {
+          return {
+            isError: true,
+            // C2：text 自含恢复要点（同一 SSOT 常量生成），claude 类只读 text 的
+            // 宿主不再失明；前缀不变。
+            content: [{ type: "text", text: RUN_ACTIVITY_CURSOR_REJECTED_TEXT }],
+            structuredContent: RUN_ACTIVITY_RECOVERY.parse(buildCursorRecovery()),
+          };
+        }
+        // 0097 五′：归属拒绝专属固定文案——Lead 分得清"属于另一项目"与一般失败
+        //（run_collect 同款纪律；固定文案，不回显路径或 runId）。
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_ACTIVITY_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: RUN_ACTIVITY_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

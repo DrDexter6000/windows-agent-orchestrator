@@ -8,19 +8,11 @@
 
 import { z } from "zod";
 import {
-  CONFIGURATION_STATUSES,
-  AUTHENTICATION_STATUSES,
-  ENTITLEMENT_STATUSES,
-  LIVE_CHECK_STATUSES,
-} from "../../application/registryInventory.js";
-import { CERTIFICATION_REASON_CODES } from "../../application/certificationReasons.js";
-import {
   MODEL_OVERRIDE_MAX,
   MODEL_OVERRIDE_WIRE_PATTERN,
   REASONING_EFFORTS,
 } from "../../application/runDispatch.js";
 import { WORKSPACE_MISMATCH_REASONS_TEXT } from "../../application/runWorkspaceOwnership.js";
-import { DISPATCH_HOLD_MAX_CHARS } from "../../dispatchResolution.js";
 import {
   RUN_ATTENTION_SIGNAL_REASONS,
   RUN_ATTENTION_TEXT_CAP,
@@ -55,7 +47,10 @@ import {
   RULES_UNAVAILABLE_REASON,
   BEIJING_LABEL_MAX_CHARS,
   PEAK_LANE_ID_MAX_CHARS,
+  degradedLaneRules,
 } from "../../application/laneRules.js";
+import { buildDispatchLabel, isUsableLabel } from "../../application/dispatchLabel.js";
+import { createSecretRedactor } from "../../secretRedaction.js";
 import { renderErrorText } from "../../safeText.js";
 import {
   McpError,
@@ -103,67 +98,6 @@ export const READ_AGENT_ID_SCHEMA = z.union([
   REAL_AGENT_ID_BRANCH,
   z.literal(UNKNOWN_AGENT_ID),
 ]);
-
-// M12-6 FR-02: strict provider readiness truth projection. Enums derive from
-// the registryInventory.js SSOT (z.enum(CONFIGURATION_STATUSES) etc.), so the
-// wire can NEVER carry authenticated/entitled/checked — this inventory path
-// performs no provider probe. Fields state only what was observed: the registry
-// entry is configured; authentication/entitlement are unknown; no live check
-// was done. 208 批：规范值（unknown/unknown/not_checked）的条目由聚合器省略该
-// 字段（顶层 credentialAvailability 已承载凭据事实）；字段保留为可选，只有
-// 非常规/残缺形状才原样带——闭集校验照旧。
-const PROVIDER_READINESS = z.object({
-  configurationStatus: z.enum(CONFIGURATION_STATUSES),
-  authenticationStatus: z.enum(AUTHENTICATION_STATUSES),
-  entitlementStatus: z.enum(ENTITLEMENT_STATUSES),
-  liveCheckStatus: z.enum(LIVE_CHECK_STATUSES),
-  credentialAvailability: z.enum(["available", "missing", "not_required"]),
-}).strict();
-
-// The structured worker entry shape — 决定 0129 起由 lead_preflight.workers[]
-// 独占承载（原 registry_list 的输出条目同一份 schema，不再各写一份）。
-// certification is nullable because an agent may have no reliability-summary
-// entry.
-// M11-7: credentialAvailability (available|missing|not_required) is DISTINCT
-// from certification and ONLY reflects whether registry-declared REQUIRED
-// credentials are present — not full runtime health. missingCredentialEnvNames
-// lists the env var NAMES only (never values).
-export const AGENT_ENTRY = z.object({
-  id: z.string(),
-  backend: z.string(),
-  model: z.string(),
-  // M11-9: reasoning effort from structured field; null when absent (runtime default).
-  reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]).nullable(),
-  certification: z.string().nullable(),
-  // TD-111: closed-set machine code for WHY the worker is not certified (SSOT
-  // CERTIFICATION_REASON_CODES; blocked > core > strict > ops/obs > missing
-  // branch precedence). null when certified / no summary / legacy summary
-  // without the field — never fabricated, never free text. The enum derives
-  // from the SSOT import (no second list). .default(null): an injected/legacy
-  // service entry without the field collapses to null (same accept-legacy
-  // philosophy as normalizeInventoryResult) instead of failing the whole tool.
-  certificationReasonCode: z.enum([...CERTIFICATION_REASON_CODES]).nullable().default(null),
-  // TD-111: bounded ISO-8601 UTC timestamp of the worker's most recent
-  // all-green case (certification freshness). null when never green / legacy.
-  certificationLastHealthyAt: z.string().nullable().default(null),
-  cwd: z.string(),
-  // M11-11C: configured expert-session-reuse mode, nullable. Projects which
-  // experts retain a provider-native conversation across turns for the current
-  // Lead session + the call's target project. Closed set (today: "lead_workspace").
-  sessionReuse: z.enum(["lead_workspace"]).nullable(),
-  credentialAvailability: z.enum(["available", "missing", "not_required"]),
-  missingCredentialEnvNames: z.array(z.string()).max(32),
-  // M12-6 FR-02: strict provider readiness truth. 208 批：预检不做实时探测时，
-  // 三个状态都是规范值（unknown/unknown/not_checked）的条目省略该字段——
-  // credentialAvailability 在顶层已有，预检已有一条 observation 说明未做实时
-  // 检查；服务给了非常规/残缺形状时才原样带（闭集校验照旧）。
-  providerReadiness: PROVIDER_READINESS.optional(),
-  // TD-283: the lane's Owner pause note (dispatchHold in config/lanes.json),
-  // joined by lane id in the shared inventory service. null when the lane has
-  // no hold or the lane table is unavailable. Bounded to the lanes.json
-  // validation limit; advisory only — informs, never blocks.
-  dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullable().default(null),
-});
 
 // b158a 修复一：车道表不可用的具名拒绝文案（run_dispatch / run_continue /
 // run_consult / run_stop 共用）——写原因码并指向 config/lanes.json，不回显表里
@@ -622,5 +556,28 @@ export function proveCallWorkspaceRoot(expectedWorkspaceRoot) {
     return { proof: proveWorkspace(expectedWorkspaceRoot) };
   } catch {
     return { error: CALL_TARGET_INVALID_TEXT };
+  }
+}
+
+// 第 156 批修正一：laneRules 的出口纪律——先按本 schema 严格预校验。构造函数
+// 正常实现产出的值必过；注入缝/未来改动返回越界值（车道 id 超长、规则条数超限、
+// peakNow:null 等）时换成共享降级形。绝不出现"run/会审已受理、宿主却收到
+// isError、结构化回执里没有 runId/consultId"（contractAdvisories 同一先例）。
+export function laneRulesForReceipt(value) {
+  const parsed = LANE_RULES_OUTPUT.safeParse(value);
+  return parsed.success ? parsed.data : degradedLaneRules();
+}
+
+// 第 156 批修正一：label 的出口纪律——构造抛错、越界值一律按缺省（字段省略、
+// 命名提示不加）。脱敏链与 Owner 看板同源（createSecretRedactor(process.env)）。
+export function dispatchLabelForReceipt(input) {
+  try {
+    const value = buildDispatchLabel({
+      ...input,
+      redactString: createSecretRedactor(process.env).redactString,
+    });
+    return isUsableLabel(value) ? value : null;
+  } catch {
+    return null;
   }
 }

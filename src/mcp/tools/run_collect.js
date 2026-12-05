@@ -9,7 +9,14 @@ import {
   CURSOR_REJECTED_GUIDANCE,
   READ_AGENT_ID_SCHEMA,
   AVAILABLE_DRILLDOWNS,
+  proveCallWorkspaceRoot,
+  COLLECT_COMPACT_TOO_LARGE_GUIDANCE,
 } from "./shared.js";
+import { collectRunMessages } from "../../application/runCollect.js";
+import { projectCollectResult } from "../../application/runCollectProjection.js";
+import { safeProjectAgentId } from "../../canonicalAgentId.js";
+import { selectDrilldowns } from "../../application/runDrilldowns.js";
+import { CursorRejectedError } from "../../application/runActivityProjection.js";
 
 // ===== run_collect bounded projection constants =====
 //
@@ -143,4 +150,127 @@ export function collectPageConsistencyViolation(payload) {
   // truncated:true + "", counting it as absent would pass truncated:false + "".
   if (nextCursor === "") return true;
   return truncated !== (nextCursor != null);
+}
+
+// ===== registerRunCollect(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunCollect(ctx) {
+  const { register, runDir, collectRunMessagesFn, projectCollectResultFn } = ctx;
+  const collectService = collectRunMessagesFn ?? collectRunMessages;
+  register(
+    "run_collect",
+    {
+      description: RUN_COLLECT_DESCRIPTION,
+      inputSchema: RUN_COLLECT_INPUT,
+      outputSchema: RUN_COLLECT_OUTPUT,
+      annotations: RUN_COLLECT_ANNOTATIONS,
+    },
+    async ({ runId, cursor, mode, expectedWorkspaceRoot }) => {
+      // Entire service call + projection + redaction + output validation in ONE
+      // try/catch. Any failure collapses to the fixed safe text — never leak
+      // SDK output-validation error, raw exception, path, or secret.
+      //
+      // M11-4 CTO rework (Fix D): MCP is ALWAYS in projection mode, so the
+      // audit append is ALWAYS deferred until projection + output validation
+      // succeed. The OLD code only deferred when a cursor was present, so a
+      // cursor-less page 1 whose service succeeded but projection failed
+      // still appended an audit event (RED-3). Now page 1 also commits zero
+      // on any failure.
+      //
+      // M12-2A: compact+cursor is rejected BEFORE the service call / read /
+      // append. compact reads the same snapshot but never paginates, so a
+      // cursor is meaningless and must not reach the service. Only the fixed
+      // safe text is returned.
+      //
+      // run_collect appends one audit event to the run's transcript,
+      // so it is an A-class call — the target comes ONLY from this call's
+      // expectedWorkspaceRoot. collectRunMessages verifies the run's
+      // ownership against that root (fail closed before any read-side fetch
+      // or append); the default binding is not consulted.
+      try {
+        if ((mode ?? "full") === "compact" && cursor != null) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: COLLECT_ERROR_TEXT }],
+          };
+        }
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: target.error }],
+          };
+        }
+        const raw = await collectService({
+          runId, runDir, limit: COLLECT_LIMIT, cursor,
+          deferAppend: true,
+          authorizedWorkspaceRoot: target.proof.root,
+        });
+        const payload = (projectCollectResultFn ?? projectCollectResult)(raw, { runId, cursor, mode });
+        // TD-121: fail closed on a page whose page-level truncated/nextCursor
+        // pair is inconsistent (see collectPageConsistencyViolation). This runs
+        // BEFORE agentId projection, drilldown selection, the schema parse, and
+        // the deferred audit commit — a violating page appends nothing and
+        // collapses to the fixed safe text via the catch below.
+        if (collectPageConsistencyViolation(payload)) {
+          throw new Error("collect page consistency violation");
+        }
+        // M11-8B closeout: project agentId through the SSOT and return the
+        // PARSED safe object. The strict schema is the trust boundary.
+        payload.agentId = safeProjectAgentId(payload.agentId);
+        // TD-224: compact too_large gets an actionable in-band fallback —
+        // static guidance text attached BEFORE the schema parse (fail-closed:
+        // a bad attach collapses to the fixed error with zero audit append).
+        if (payload.compactStatus === "too_large") {
+          payload.compactFallback = COLLECT_COMPACT_TOO_LARGE_GUIDANCE;
+        }
+        // M12-8B: bounded progressive-disclosure metadata — computed BEFORE the
+        // schema parse so the deferred-audit semantics hold unchanged: any
+        // drilldown failure would collapse to the fixed error with zero append
+        // (commitAppend still runs only after parse succeeds).
+        payload.availableDrilldowns = selectDrilldowns("run_collect", {
+          view: payload.view ?? "full",
+          nextCursor: payload.nextCursor,
+          compactStatus: payload.compactStatus ?? null,
+        });
+        const parsed = RUN_COLLECT_OUTPUT.parse(payload);
+        // Projection + schema validation succeeded → safe to commit the audit.
+        if (typeof raw.commitAppend === "function") {
+          await raw.commitAppend();
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          structuredContent: parsed,
+        };
+      } catch (e) {
+        // F5: a rejected cursor (malformed / stale / cross-run / snapshot-
+        // changed / out-of-range — classified by TYPE, never by message) gets
+        // the dedicated recovery copy instead of the generic diagnose pointer
+        // (a rejected cursor is not a run failure). Zero-audit ordering is
+        // preserved by structure: CursorRejectedError can only leave the
+        // projection, which runs BEFORE the deferred commitAppend — a rejected
+        // cursor appends no messages.collected event.
+        if (e instanceof CursorRejectedError) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: COLLECT_CURSOR_REJECTED_TEXT }],
+          };
+        }
+        // Ownership refusal gets its own fixed text: the Lead must be able to
+        // tell "this run belongs to another project" from a generic collect
+        // failure. Zero writes (the verifier runs before the audit commit).
+        if (e?.code === "workspace_not_authorized") {
+          return {
+            isError: true,
+            content: [{ type: "text", text: COLLECT_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        return {
+          isError: true,
+          content: [{ type: "text", text: COLLECT_ERROR_TEXT }],
+        };
+      }
+    },
+  );
 }

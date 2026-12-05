@@ -1563,7 +1563,7 @@ export async function waitForConsult({
 /**
  * 从组记录只读重渲染 council-diff 结果对象（M13-r2；0051 修订：CLI `consult
  * show` 与 MCP `run_consult` 读取模式共用本内核——但"MCP 面同形输出"合同已废
- * 止，MCP 面在本内核之上加回执/按席分页投影层（见 server.js 投影与决定 0051）；
+ * 止，MCP 面在本内核之上加回执/按席分页投影层（见 src/mcp/tools/run_consult.js 投影与决定 0051）；
  * 代码自 CLI 适配层原样上移，CLI 字节面不变）。
  *
  * 重渲染语义：经组记录的席位-runId 映射回读各 transcript，重新归组/比对；

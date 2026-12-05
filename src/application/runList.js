@@ -30,7 +30,8 @@ import { checkOwnerLiveness, DEFAULT_OWNER_LIVENESS_THRESHOLD_MS } from "./owner
 // ONLY when a known non-terminal transcript has a FRESH owner heartbeat. A
 // non-terminal run without a fresh heartbeat is unresolved — NEVER inferred
 // failed/dead/stopped, and still discoverable in the ordinary list. These
-// enums are the single SSOT for the MCP output schemas (server.js imports them).
+// enums are the single SSOT for the MCP output schemas (第 230 批起由
+// src/mcp/tools/lead_preflight.js imports them).
 export const ACTIVITY_STATUSES = ["terminal", "active", "unresolved", "unknown"];
 export const ACTIVITY_BASES = [
   "terminal_state",

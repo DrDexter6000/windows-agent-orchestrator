@@ -2,7 +2,7 @@
 //
 // M11-4: SHARED safe-output projection + continuation (pagination) for run_collect.
 //
-// Both the MCP adapter (src/mcp/server.js) and the CLI adapter
+// Both the MCP adapter (src/mcp/tools/run_collect.js) and the CLI adapter
 // (src/commands/observe.js) MUST call projectCollectResult — neither may
 // return the raw service output directly when operating in projection mode
 // (MCP always; CLI when --format json / --cursor is used). The default CLI

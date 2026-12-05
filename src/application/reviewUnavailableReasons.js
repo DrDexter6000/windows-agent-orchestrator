@@ -4,7 +4,7 @@
 //
 // This is the single contract that BOTH the application safe-output projection
 // (deliveryReviewProjection.js → projectReviewResult) and the MCP output schema
-// (server.js → DELIVERY_REVIEW_OUTPUT) consume. There is no second hand-
+// (src/mcp/tools/run_delivery_review.js → DELIVERY_REVIEW_OUTPUT) consume. There is no second hand-
 // maintained enum; the two cannot drift.
 //
 // Members:

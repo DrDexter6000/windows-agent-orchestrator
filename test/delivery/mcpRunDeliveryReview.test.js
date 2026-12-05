@@ -459,9 +459,16 @@ test("M11-3C-07: cursor passed opaquely; adapter has no shell-out; no hostDepend
   }
 
   // Static check: MCP adapter does not import child_process / does not shell out.
-  const { readFileSync } = await import("node:fs");
+  // 第 230 批（TD-410）：注册块/处理函数搬进 src/mcp/tools/，否定式扫描改为
+  // server.js + 全部 tools/*.js 合并文本（只扩面，不放宽）。
+  const { readFileSync, readdirSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const srvSrc = readFileSync(fileURLToPath(new URL("../../src/mcp/server.js", import.meta.url)), "utf8");
+  const mcpDir = fileURLToPath(new URL("../../src/mcp/tools", import.meta.url));
+  const srvSrc = [
+    readFileSync(fileURLToPath(new URL("../../src/mcp/server.js", import.meta.url)), "utf8"),
+    ...readdirSync(mcpDir).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => readFileSync(mcpDir + "/" + f, "utf8")),
+  ].join("\n// ==== merged guard scan ====\n");
   assert.ok(!/node:child_process/.test(srvSrc), "MCP adapter has no child_process import");
   assert.ok(!/shell:\s*true/.test(srvSrc), "no shell:true");
 });

@@ -9,8 +9,11 @@ import {
   STOP_REASON_MIN_LEN,
   STOP_REASON_MAX_LEN,
   STOP_OBSERVATION_MAX_AGE_SECONDS,
+  stopRun,
 } from "../../application/runStop.js";
 import { RUN_STATES } from "../../transcript.js";
+import { isValidRunId } from "../../delivery.js";
+import { proveCallWorkspaceRoot, LANES_MERGE_UNAVAILABLE_TEXT } from "./shared.js";
 
 // ===== run_stop (workspace-bound destructive) constants =====
 
@@ -95,3 +98,121 @@ export const RUN_STOP_DESCRIPTION =
   "claims terminal 'aborted' and runs the destructive side effect (kill/abort); " +
   "concurrent/late callers rejected, zero side effects. Not idempotent; " +
   "after terminal a passing call writes only a rejection audit fact.";
+
+// ===== registerRunStop(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
+// 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
+// 按原注册顺序调用本函数。 =====
+export function registerRunStop(ctx) {
+  const {
+    register,
+    registryPath,
+    runDir,
+    resolveUserEnv,
+    serverLanesDoc,
+    stopRunFn,
+  } = ctx;
+  const stopService = stopRunFn ?? stopRun;
+  // ===== run_stop (workspace-bound destructive) =====
+
+  register(
+    "run_stop",
+    {
+      description: RUN_STOP_DESCRIPTION,
+      inputSchema: RUN_STOP_INPUT,
+      outputSchema: RUN_STOP_OUTPUT,
+      annotations: RUN_STOP_ANNOTATIONS,
+    },
+    async ({ runId, reason, observedSeq, expectedWorkspaceRoot }) => {
+      try {
+        // FIX-A: validate runId before calling service — prevents path escape
+        // at the MCP layer so the service is never invoked for malicious runIds.
+        if (!isValidRunId(runId)) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_STOP_ERROR_TEXT }],
+          };
+        }
+        // the stop target comes ONLY from this call's
+        // expectedWorkspaceRoot (proved canonical Git top-level). stopRun
+        // verifies the run's ownership against this root — the default binding
+        // is not consulted.
+        const target = proveCallWorkspaceRoot(expectedWorkspaceRoot);
+        if (target.error) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: target.error }],
+          };
+        }
+        // registryPath：服务端中止需要鉴权的后端取派发该运行的 agent（启动配置的
+        // 同一份 registry）。停止目标解析不出来时服务不认领终态，下面的 payload
+        // 如实回显 terminalAccepted:false / sideEffectAttempted:false。
+        const result = await stopService({
+          runId,
+          runDir,
+          registryPath,
+          // b158a：停止目标的后端身份取生效条目（私有去四轴后 raw 无 backend）。
+          lanesMergeDoc: serverLanesDoc(),
+          authorizedWorkspaceRoot: target.proof.root,
+          justification: { reason, observedSeq },
+          // 停止目标的 token 与派发走同一个 user-env 读取器。
+          deps: { userEnvReader: resolveUserEnv },
+        });
+        // Build safe output payload — use the request runId, not service return.
+        // TD-324（83 批 W2）：authorized:false 的唯一成因是归属核验（服务在任何
+        // 终态认领/事件追加/击杀之前 fail-closed）——归属拒绝专属固定文案，不再
+        // 折叠成笼统 failed；固定文案，不回显归属细节。
+        if (result.authorized === false) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_STOP_WORKSPACE_MISMATCH_TEXT }],
+          };
+        }
+        // 决定 0069：理由 / 观察位置不满足——固定文案的拒绝，零副作用。
+        if (result.preconditionFailed) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: RUN_STOP_PRECONDITION_TEXT[result.preconditionFailed] ?? RUN_STOP_PRECONDITION_TEXT.observation_unknown,
+            }],
+          };
+        }
+        // TD-377：锁内目标校验拒绝——零终态认领、零击杀，但拒绝审计已落盘；
+        // 与上面的前置拒绝分开给固定文案。
+        if (result.targetChangedUnderLock) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: RUN_STOP_TARGET_CHANGED_UNDER_LOCK_TEXT }],
+          };
+        }
+        // b158a 修复一：车道表不可用导致停止目标解析不出——固定文案写原因码并
+        // 指向 config/lanes.json（不回显表里的值），不折成通用 JSON 回执。
+        if (result.outcome === "stop_route_unavailable"
+          && typeof result.routeError === "string"
+          && result.routeError.includes("lanes_merge_unavailable")) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: LANES_MERGE_UNAVAILABLE_TEXT }],
+          };
+        }
+        const payload = {
+          runId,
+          terminalAccepted: result.terminalAccepted,
+          terminalState: result.terminalState,
+          sideEffectAttempted: result.sideEffectAttempted,
+          stopVerified: result.stopVerified ?? null,
+        };
+        RUN_STOP_OUTPUT.parse(payload);
+        return {
+          content: [{ type: "text", text: JSON.stringify(payload) }],
+          structuredContent: payload,
+        };
+      } catch {
+        return {
+          isError: true,
+          content: [{ type: "text", text: RUN_STOP_ERROR_TEXT }],
+        };
+      }
+    },
+  );
+}

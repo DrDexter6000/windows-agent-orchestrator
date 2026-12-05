@@ -12,12 +12,24 @@
 // 扫源形状（gitChildEnvGuard 同款纪律）：绕过即红。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const SERVER_SRC = readFileSync(join(REPO_ROOT, "src", "mcp", "server.js"), "utf8");
+// 第 230 批（TD-410）：注册块/处理函数搬进 src/mcp/tools/<tool>.js（纯搬迁）；
+// 本守卫改扫 server.js + 全部 tools/*.js 的合并文本，并保留计数下限（见各断言）
+// ——扫描对象变空时断言不得恒真。
+const MCP_FILES = ["src/mcp/server.js",
+  ...readdirSync(join(REPO_ROOT, "src", "mcp", "tools")).filter((f) => f.endsWith(".js"))
+    .map((f) => `src/mcp/tools/${f}`).sort()];
+const SERVER_SRC = MCP_FILES
+  .map((p) => readFileSync(join(REPO_ROOT, ...p.split("/")), "utf8"))
+  .join(String.fromCharCode(10) + "// ==== merged guard scan (server.js + src/mcp/tools/*.js) ====" + String.fromCharCode(10));
+// 计数下限：HEAD server.js 恰有 26 处 structuredContent 发射点（第 230 批全部在
+// tools/ 与 server.js 的合并文本里），扫描面不得缩水到空。
+assert.ok((SERVER_SRC.match(/structuredContent:/g) ?? []).length >= 26,
+  "merged MCP source must still carry >=26 structuredContent sites (guard scan must not go empty)");
 // 第 229 批（TD-410）：顶层常量/schema 按工具拆到 src/mcp/tools/（纯搬迁）；闭集
 // SSOT 常量本体的形状钉跟着声明走——DELIVERY_PENDING_GUIDANCE 在 tools/shared.js。
 const SHARED_SRC = readFileSync(join(REPO_ROOT, "src", "mcp", "tools", "shared.js"), "utf8");

@@ -183,7 +183,7 @@ const LINEAGE_REUSE_SLOT_LOCK_PURPOSE = "lineage-reuse-slot";
 // 复用槽锁只取槽键前 16 位十六进制（= 按代克隆目录名里的那一段）：派发/准备克隆用完整
 // 槽键、无槽孤儿的回收只有目录名里的 16 位前缀，两者必须落在同一把锁上才能互斥。
 // 这不会制造"新旧服务共用槽位却互斥失效"的缺口：Lead 会话身份是每个 MCP 服务实例一个
-// 随机 UUID（src/mcp/server.js 的 randomUUID，仅测试注入固定值），不同服务实例不共用
+// 随机 UUID（src/mcp/tools/run_dispatch.js 的 resolveLeadSession 接线 randomUUID，仅测试注入固定值），不同服务实例不共用
 // 槽键；同一键的不同写法（完整键 / 16 位前缀）本就该是同一把锁。
 const SESSION_REUSE_SLOT_LOCK_KEY_CHARS = 16;
 

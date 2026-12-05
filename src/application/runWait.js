@@ -54,7 +54,8 @@ export function buildWaitWindowHint(ownCapMs) {
   return `观察窗到期非终态；本命令上限 ${ownCapMs}ms；同族：${WAIT_FAMILY_CAPS}`;
 }
 
-// M12-11: re-export so src/mcp/server.js imports the closed set from ONE place.
+// M12-11: re-export so the MCP adapter imports the closed set from ONE place
+// （第 230 批起消费链是 src/mcp/tools/run_await_result.js ← runAwaitResult.js）。
 export { READ_FAILURE_REASONS };
 
 // M12-11: build the fail-closed read_failure result for run_wait. A snapshot

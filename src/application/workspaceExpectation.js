@@ -48,7 +48,7 @@ export const WORKSPACE_EXPECTATION_MISMATCH_FIELDS = Object.freeze([
  * Short forms (7..39 hex) are a DELIBERATELY WEAKENED assertion: they match the
  * proven head by PREFIX (provenHead.startsWith(expected)). Full forms (40/64
  * hex) are unchanged exact-equality assertions (a same-length prefix IS an
- * exact match). Exported as the SINGLE shape SSOT: src/mcp/server.js binds the
+ * exact match). Exported as the SINGLE shape SSOT: src/mcp/tools/shared.js binds the
  * run_dispatch inputSchema regex to this same
  * source so the wire pattern and the matching semantics can never drift.
  * isCanonicalCommitId (delivery.js) is intentionally NOT reused here — it stays
