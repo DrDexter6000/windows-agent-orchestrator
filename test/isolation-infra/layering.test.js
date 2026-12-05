@@ -223,9 +223,12 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/commands/run.js -> src/application/timeoutPolicy.js",
   "src/commands/run.js -> src/diagnosis.js",
   "src/commands/run.js -> src/transcript.js",
-  // src/commands/runs.js:361/983 —— runList / deliveryReviewProjection（application）
-  "src/commands/runs.js -> src/application/deliveryReviewProjection.js",
+  // src/commands/runs.js:187（migrate-projects --apply）+ src/commands/runsQuery.js:222
+  //（runs list）—— runList（application）；src/commands/runsDeliveryReview.js:182/261
+  // —— deliveryReviewProjection（application）。第 228 批（TD-410）拆分后按新家登记。
   "src/commands/runs.js -> src/application/runList.js",
+  "src/commands/runsQuery.js -> src/application/runList.js",
+  "src/commands/runsDeliveryReview.js -> src/application/deliveryReviewProjection.js",
   // src/commands/stop.js:43 —— runStop（application）
   "src/commands/stop.js -> src/application/runStop.js",
   // src/frictionLog.js:52 —— diagnosis（core 同层）
@@ -240,9 +243,11 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/application/lineageClose.js -> src/projectBuckets.js",
   "src/application/lineageClose.js -> src/transcript.js",
   "src/application/runContinue.js -> src/application/lineageClose.js",
-  "src/commands/runs.js -> src/application/lineageClose.js",
+  // 第 228 批（TD-410）：runs lifecycle 段拆出后，lineageClose/runSettle 的动态
+  // 接线随 runsLifecycle.js（adapters→application 下向）。
+  "src/commands/runsLifecycle.js -> src/application/lineageClose.js",
   // runs settle 结算出口：CLI 动态接线（adapters→application 下向）。
-  "src/commands/runs.js -> src/application/runSettle.js",
+  "src/commands/runsLifecycle.js -> src/application/runSettle.js",
   "src/runManager.js -> src/backends/serveStopVerify.js",
 ]);
 

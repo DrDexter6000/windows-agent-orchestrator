@@ -125,7 +125,8 @@ const SUBCOMMAND_SPECS = [
       forecast: "已退役命令的墓碑分支（runs.js 固定报错指路，永不执行，帮助不列）",
     },
   },
-  { command: "runs delivery", module: "src/commands/runs.js", dispatcher: "runsDeliveryCommand", scanVar: "args[0]" },
+  // 第 228 批（TD-410）：runsDeliveryCommand 随 delivery/写面段迁至 runsLifecycle.js。
+  { command: "runs delivery", module: "src/commands/runsLifecycle.js", dispatcher: "runsDeliveryCommand", scanVar: "args[0]" },
   { command: "playbook", module: "src/commands/playbook.js", dispatcher: "playbookCommand" },
   { command: "feedback", module: "src/commands/feedback.js", dispatcher: "feedbackCommand" },
   { command: "worktree", module: "src/commands/worktree.js", dispatcher: "worktreeCommand" },
@@ -246,19 +247,39 @@ const FLAG_MODULE_COMMANDS = {
   "src/commands/playbook.js": ["playbook list", "playbook show"],
   "src/commands/registry.js": ["registry list", "registry validate"],
   "src/commands/run.js": ["run"],
-  "src/commands/runs.js": [
-    "runs list", "runs summary", "runs prune", "runs migrate-projects", "runs grep",
-    "runs lineage-close", "runs settle", "runs metrics", "runs scorecard",
-    "runs dashboard", "runs diagnose", "runs delivery", "runs delivery review",
-    "runs delivery reverify", "runs wait", "runs gate", "runs verify-commit",
-  ],
+  // 第 228 批（TD-410）：runs.js 拆分后只余分派与 migrate-projects 内联分支——
+  // 直接读 options.<key> 的只剩 migrate-projects，其余命令族按实际读取点登记到
+  // 各自文件（runsWait/runsQuery/runsDeliveryReview/runsLifecycle）。
+  "src/commands/runs.js": ["runs migrate-projects"],
+  // 第 228 批（TD-410）：runs delivery 评审段（自管旗标严格解析，零 options.<key> 读取）。
+  "src/commands/runsDeliveryReview.js": ["runs delivery review", "runs delivery reverify"],
   // 第 227 批（TD-410 试点）：runs.js 拆出的 run 文件枚举 helper（loadRunFiles/
   // loadRunOnlyFiles），被 runs list/summary/prune/grep/metrics/dashboard 消费。
   "src/commands/runsFiles.js": [
     "runs list", "runs summary", "runs prune", "runs grep", "runs metrics", "runs dashboard",
   ],
+  // 第 228 批（TD-410）：runs 生命周期/写面段（delivery/lineage-close/settle 直接
+  // 读 options；continue/correct/repackage/verify-commit 自管旗标严格解析）。
+  "src/commands/runsLifecycle.js": [
+    "runs delivery", "runs continue", "runs correct", "runs delivery repackage",
+    "runs verify-commit", "runs lineage-close", "runs settle",
+  ],
   // 第 227 批（TD-410 试点）：runs metrics 命令实现，旗标与 runs.js 同面。
   "src/commands/runsMetrics.js": ["runs metrics"],
+  // 第 228 批（TD-410）：跨新文件共用的小函数（deriveSupersededByRunId/
+  // supersededTextLine/parseCommandsFileBuffer），零 options.<key> 读取；登记其
+  // 消费命令族。
+  "src/commands/runsShared.js": [
+    "runs wait", "runs delivery", "runs delivery reverify", "runs verify-commit",
+  ],
+  // 第 228 批（TD-410）：runs 只读查询族（list/summary/prune/grep/scorecard/
+  // dashboard/diagnose 直接读 options；gate 自管旗标解析）。
+  "src/commands/runsQuery.js": [
+    "runs list", "runs summary", "runs prune", "runs grep", "runs scorecard",
+    "runs dashboard", "runs diagnose", "runs gate",
+  ],
+  // 第 228 批（TD-410）：runs 等待命令族（自管旗标严格解析，零 options.<key> 读取）。
+  "src/commands/runsWait.js": ["runs wait"],
   "src/commands/serve.js": ["serve status", "serve sweep", "serve recycle"],
   // shared.js 的解析 helper 被 run/retry/resume/status/tail/collect/stop/
   // consult run/registry list/mcp/wao doctor/onboarding/runs dashboard 的处理器调用。
@@ -310,7 +331,17 @@ function scanOptionReads(moduleSource) {
 
 // 不读 options.<key> 的纯 helper 模块（只被其它 commands 模块调用）：显式登记，
 // 豁免"守卫失明"断言——零读取模块的旗标覆盖空真成立，扫描器由其余模块继续验证。
-const OPTION_FREE_MODULES = new Set(["src/commands/runsFiles.js"]);
+const OPTION_FREE_MODULES = new Set([
+  // 第 227 批（TD-410 试点）：run 文件枚举 helper。
+  "src/commands/runsFiles.js",
+  // 第 228 批（TD-410）：runs.js 拆分后分派与 migrate-projects 的 parseOptions
+  // 落在局部 mopts；runsWait/runsDeliveryReview 自管旗标严格解析；runsShared 纯
+  // helper——四者均零 options.<key> 读取。
+  "src/commands/runs.js",
+  "src/commands/runsShared.js",
+  "src/commands/runsWait.js",
+  "src/commands/runsDeliveryReview.js",
+]);
 
 test("67a-旗标：模块读取的 options.<key> ⊆ 帮助行 ∨ 补充面 ∨ 内部旗标行", async () => {
   const internalLine = internalFlagsLine();
