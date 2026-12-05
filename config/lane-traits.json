@@ -189,7 +189,7 @@
         "providerID": null,
         "effort": "max"
       },
-      "costTier": 1.5,
+      "costTier": 2,
       "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" },
       "cost": "GLM Coding Plan 订阅；每 5 小时与每周各有额度上限。（Owner）智谱官方理论上没有涨价，但最近体感额度变贵、消耗很快，不能无条件作为默认干活 worker",
       "quotaPool": "GLM Coding Plan",

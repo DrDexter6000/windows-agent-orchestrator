@@ -61,6 +61,7 @@ import {
   OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
+  QUOTA_POOL_NOTE,
   RATING_BASES,
   RATING_DIMENSIONS,
   RATINGS_STATES,
@@ -92,6 +93,7 @@ export {
   OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
+  QUOTA_POOL_NOTE,
   RATING_BASES,
   RATING_DIMENSIONS,
   RATINGS_STATES,
@@ -891,6 +893,9 @@ export async function aggregateLeadPreflight({
           dimensionLabels: projection.dimensionLabels,
           costTierScale: projection.costTierScale ?? null,
           ownerRules: projection.ownerRules ?? null,
+          // 222 批：共用额度的固定说明（laneProfile SSOT 同一句，wao lanes 共用
+          // 额度块也用它）；lanes 为 null（worker 上下文等）时本键随子对象一起缺席。
+          quotaPoolNote: QUOTA_POOL_NOTE,
           detail: LANE_DETAIL_POINTER,
           rows: Array.isArray(projection.rows) ? projection.rows.map(compactLaneRow) : [],
         };

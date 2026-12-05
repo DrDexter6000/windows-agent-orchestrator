@@ -540,7 +540,7 @@ test("preflight：worker 上下文 → lanes=null + 观察一句；不进 checkS
     workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
     laneProfilesFn: goodProjection,
   });
-  assert.equal(result.lanes, null, "worker 上下文不投影画像");
+  assert.equal(result.lanes, null, "worker 上下文不投影画像（quotaPoolNote 随 lanes 一起缺席）");
   assert.ok(result.observations.some((o) => /not shown in a worker context/.test(o)));
   assert.ok(!("lanes" in result.checkStatus), "lanes 不进 checkStatus");
   assert.equal(result.complete, true, "lanes 不影响 complete");
@@ -558,6 +558,8 @@ test("preflight：lanes 独立结算——投影 null/抛错各记一条观察�
   assert.equal(withLanes.complete, true);
   assert.ok(withLanes.lanes != null, "非 worker 上下文投影在场");
   assert.deepEqual(withLanes.lanes.rows.map((r) => r.id), ["la"]);
+  // 222 批：带画像时 lanes 子对象带固定说明 quotaPoolNote（SSOT 同句）。
+  assert.equal(withLanes.lanes.quotaPoolNote, QUOTA_POOL_NOTE, "共用额度固定说明在场");
 
   const nullLanes = await aggregateLeadPreflight({ ...base, laneProfilesFn: async () => null });
   assert.equal(nullLanes.lanes, null);
@@ -649,6 +651,8 @@ test("MCP lead_preflight：合法投影过整份出参 schema（形状即 LEAD_P
       assert.deepEqual(Object.keys(lanes.dimensionLabels), RATING_DIMENSIONS);
       const row = lanes.rows[0];
       assert.equal(lanes.detail, LANE_DETAIL_POINTER, "208 批：顶层 detail 指针指向完整画像出口");
+      // 222 批：共用额度固定说明（同一 SSOT 常量；上限也取常量长度——同句入 schema）。
+      assert.equal(lanes.quotaPoolNote, QUOTA_POOL_NOTE, "lanes 子对象带共用额度固定说明");
       assert.deepEqual(Object.keys(row).sort(),
         ["caveatCount", "contextWindowTokens", "costTier", "dispatchHold", "family", "id", "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput"]);
       assert.deepEqual(Object.keys(row.ratings), ["research"], "只含已评维度（夹具只评了 research）");
@@ -692,6 +696,7 @@ import {
   OWNER_RULES_CAP,
   OWNER_RULE_MAX_CHARS,
   OWNER_RULES_TOTAL_MAX_CHARS,
+  QUOTA_POOL_NOTE,
   SCORE_LABEL_MAX_CHARS,
   SCORED_DIMENSIONS,
   PROJECTION_NOTICES_CAP,

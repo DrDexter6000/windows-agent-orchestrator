@@ -36,7 +36,7 @@ import { readRegistry, normalizeAgent } from "../registry.js";
 import { getRegistryInventoryWithIssues } from "../application/registryInventory.js";
 import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
-import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE } from "../application/lanesView.js";
+import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE } from "../application/lanesView.js";
 import { collectLaneQuota } from "../application/laneQuota.js";
 import { noQuotaSource } from "../backends/quotaRead.js";
 // 本次请求的车道表（一次调用读一次；不再有配对判定）。
@@ -143,7 +143,9 @@ const RATINGS_STATE_LINES = {
 
 /** 153 修正一：共用额度块——一池一行（不按 120 列硬折，车道名不再被劈开）。
  *  只列两条及以上车道共用的池；池序=池内第一条车道的声明序，池内车道按声明
- *  序。没有共用池返回 null（整块不写）。 */
+ *  序。没有共用池返回 null（整块不写）。222 批：标题下加一行固定说明
+ *（laneProfile SSOT 同一句；lead_preflight 的 lanes.quotaPoolNote 也用它），
+ *  渲染层给块内各行统一缩进，说明行与池行同缩进。 */
 function sharedQuotaPoolsBlock(rows) {
   const poolOrder = [];
   const byPool = new Map();
@@ -160,6 +162,7 @@ function sharedQuotaPoolsBlock(rows) {
   if (shared.length === 0) return null;
   return [
     "共用额度:",
+    QUOTA_POOL_NOTE,
     ...shared.map((p) => `${p}：${byPool.get(p).join("、")}`),
   ];
 }

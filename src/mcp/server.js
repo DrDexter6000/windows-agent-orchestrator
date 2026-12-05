@@ -377,6 +377,7 @@ import {
   OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
+  QUOTA_POOL_NOTE,
   RATING_BASES,
   RATING_DIMENSIONS,
   RATINGS_STATES,
@@ -3296,6 +3297,10 @@ const LANES_PROJECTION_OUTPUT = z.object({
   // app layer — reported there as an observation, never faked here.
   costTierScale: z.string().min(1).max(COST_TIER_SCALE_MAX_CHARS).nullable(),
   ownerRules: z.array(z.string().min(1).max(OWNER_RULE_MAX_CHARS)).max(OWNER_RULES_CAP).nullable(),
+  // 222 批：共用额度的固定说明（同池共用的后果，派发前看得见）——固定句，
+  // 单一文本在 laneProfile SSOT（经聚合器转出），上界取常量长度；lanes 为
+  // null（worker 上下文等）时随子对象一起缺席。
+  quotaPoolNote: z.string().min(1).max(QUOTA_POOL_NOTE.length),
   // 208 批：细节出口指针（"完整画像…见 wao lanes"）——固定句，上界取常量长度。
   detail: z.string().min(1).max(LANE_DETAIL_POINTER.length),
   dimensionLabels: z.object({

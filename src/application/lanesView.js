@@ -34,11 +34,13 @@ import {
   beijingNowLabel,
   // 156 批修正一：节假日口径的文字形式（唯一家在 laneProfile）。
   HOLIDAYS_NOTE,
+  // 222 批：共用额度的固定说明（唯一家在 laneProfile）。
+  QUOTA_POOL_NOTE,
 } from "./laneProfile.js";
 
 // 命令层（src/commands/lanes.js）经本模块取画像加载器与"此刻"计算——它不准
 // 直接引用 laneProfile.js（0087 §5 守卫边）。
-export { readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE };
+export { readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE };
 
 /** 画布常量：derived issues 上限（诚实截断标志，防 registry 异常膨胀刷屏）。 */
 const DERIVED_ISSUE_CAP = 16;
@@ -195,6 +197,9 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     // 0097：顶层两键原样投影（文件不可读/不合法时 null/[]——不造默认值冒充）。
     costTierScale: traitsResult?.state === "ok" ? traitsResult.costTierScale ?? null : null,
     ownerRules: traitsResult?.state === "ok" ? traitsResult.ownerRules ?? null : null,
+    // 222 批：共用额度的固定说明（laneProfile SSOT 同一句；--json 顶层与 wao
+    // lanes 共用额度块共用）——固定事实，不随车道表状态变化。
+    quotaPoolNote: QUOTA_POOL_NOTE,
     dimensionLabels: { ...DIMENSION_LABELS },
     // 头部事实来源（人读面与 --json 同源；渲染层只投影不加工）。153 批：order
     // 删除（对照表标题已说行序）、panel 删除（会审对抗性是 wao stage 的事，其

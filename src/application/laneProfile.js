@@ -87,6 +87,10 @@ export const REVIEW_REASONS_CAP = 4;
 export const COST_MAX_CHARS = 200;
 /** quotaPool（额度池名：同名车道共用一份额度）的字符数。 */
 export const QUOTA_POOL_MAX_CHARS = 40;
+// 222 批：quotaPool 的固定说明——共用额度这层后果派发前要看得见。同一句话只写
+// 这一处：lead_preflight 的 lanes.quotaPoolNote 与 wao lanes 共用额度块都用它。
+export const QUOTA_POOL_NOTE =
+  "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。";
 /** 投影时每格备注截到的字符数（文件里的备注上限另见 validateRatingCell；完整
  *  投影用——lead_preflight 的紧凑行不投影 note）。 */
 export const PROJECTED_NOTE_MAX_CHARS = 80;
