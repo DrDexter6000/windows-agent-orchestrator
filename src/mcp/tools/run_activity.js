@@ -44,7 +44,6 @@ import {
   READ_AGENT_ID_SCHEMA,
   AVAILABLE_DRILLDOWNS,
   WORKSPACE_NOT_BOUND_TEXT,
-  proveCallWorkspaceRoot,
 } from "./shared.js";
 import { readRunActivity } from "../../application/runActivity.js";
 import { isValidRunId } from "../../delivery.js";

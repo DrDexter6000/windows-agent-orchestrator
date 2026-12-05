@@ -48,7 +48,6 @@ import {
   SEMANTIC_NOTES,
   ISOLATION_FAILURE_SCHEMA,
   WORKSPACE_NOT_BOUND_TEXT,
-  proveCallWorkspaceRoot,
 } from "./shared.js";
 
 // ===== run_delivery (read-only query) constants =====

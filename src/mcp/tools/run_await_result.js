@@ -49,7 +49,6 @@ import {
   SEMANTIC_NOTES,
   WORKSPACE_NOT_BOUND_TEXT,
   COLLECT_COMPACT_TOO_LARGE_GUIDANCE,
-  proveCallWorkspaceRoot,
 } from "./shared.js";
 import { isValidRunId } from "../../delivery.js";
 import { safeProjectAgentId } from "../../canonicalAgentId.js";

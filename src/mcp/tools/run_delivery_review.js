@@ -9,7 +9,6 @@ import {
   boundWorkspaceMismatchText,
   CURSOR_REJECTED_GUIDANCE,
   WORKSPACE_NOT_BOUND_TEXT,
-  proveCallWorkspaceRoot,
 } from "./shared.js";
 import { getRunDeliveryReview } from "../../application/runDeliveryReview.js";
 import { projectReviewResult } from "../../application/deliveryReviewProjection.js";
