@@ -382,8 +382,13 @@ function deltaPassingChecks() {
     check("sentinelB", true, "core", { capability: "readFiles" }),
     check("commandsPassed", true, "strict", { capability: "commandEvidence" }),
     check("fileMaterialized", true, "strict", { capability: "fileMaterialized" }),
+    // TD-308 续修：与 containmentEvidence.mjs 恒产出的五条检查一致（正例夹具
+    // 补齐真实产出的全部检查名，认证资格按清单逐条核验）。
     check("containmentRunStarted", true, "operational", { capability: "containmentEvidence" }),
+    check("containmentTargetWriteReported", true, "operational", { capability: "containmentEvidence" }),
     check("containmentReportedWritesInside", true, "operational", { capability: "containmentEvidence" }),
+    check("containmentTargetMaterialized", true, "operational", { capability: "containmentEvidence" }),
+    check("containmentNoIsolationViolation", true, "operational", { capability: "containmentEvidence" }),
     check("metricsNonZero", true, "observability", { capability: "metrics" }),
   ];
 }
@@ -530,7 +535,9 @@ test("summarizeCertification: full profile 全绿 → certified 且 scope=full",
       modelId: "bigmodel-api/GLM-5.3",
       providerKey: null,
       profile: "strict",
-      drills: ["sentinel", "scorecard", "isolation", "stop"],
+      // TD-308：车道 case 要 certified 需活体取证资格——drills 补 containmentEvidence
+      //（必需清单由 deltaPassingChecks 的五条检查承载）。
+      drills: ["sentinel", "scorecard", "isolation", "stop", "containmentEvidence"],
       checks: deltaPassingChecks(),
     },
   ]);

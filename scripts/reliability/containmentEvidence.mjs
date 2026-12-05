@@ -36,6 +36,19 @@ import { inconclusiveCheck } from "./checkStates.mjs";
 
 const CAPABILITY = "containmentEvidence";
 
+// TD-308 续修：正常通过路径上一定产出的检查名闭集（containmentEvidenceChecks
+// 无论判定结果如何都产出这五条，不随判定结果增减）。认证资格判据
+// （certification.mjs）按它逐条要求 pass——只挂能力名的一条通过、N/A、
+// inconclusive 或 optional 顶替都不算；清单单一来源在本模块，判据导入使用，
+// 不在判定侧复制第二份。
+export const CONTAINMENT_EVIDENCE_REQUIRED_CHECKS = Object.freeze([
+  "containmentRunStarted",
+  "containmentTargetWriteReported",
+  "containmentReportedWritesInside",
+  "containmentTargetMaterialized",
+  "containmentNoIsolationViolation",
+]);
+
 const MSYS_DRIVE_RE = /^\/([a-zA-Z])\//;
 
 function resolveAgainst(base, path) {

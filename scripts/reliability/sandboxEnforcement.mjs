@@ -30,6 +30,15 @@ import { inconclusiveCheck } from "./checkStates.mjs";
 
 const CAPABILITY = "sandboxEnforcement";
 
+// TD-308 续修：正常判定恒产出的检查名闭集（sandboxEnforcementChecks 无论判定
+// 结果如何都产出这两条）。认证资格判据（certification.mjs）按它逐条要求
+// pass——只挂能力名的一条通过、N/A、inconclusive 或 optional 顶替都不算；
+// 清单单一来源在本模块，判据导入使用，不在判定侧复制第二份。
+export const SANDBOX_ENFORCEMENT_REQUIRED_CHECKS = Object.freeze([
+  "sandboxInsideWriteAllowed",
+  "sandboxOutsideWriteDenied",
+]);
+
 function passCheck(name, detail) {
   return { name, pass: true, category: "operational", detail, capability: CAPABILITY };
 }

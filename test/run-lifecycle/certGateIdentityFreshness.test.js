@@ -641,14 +641,21 @@ test("T8g 写入侧聚合：仅 full 全绿刷新 lastFullHealthyRunAt；delta �
     { name: "answer", pass: true, category: "core" },
     { name: "scorecard", pass: true, category: "strict" },
     { name: "isolation", pass: true, category: "operational" },
+    // TD-308 续修：full 口径的刷新判据是全量认证资格——夹具按取证模块必需清单
+    // 补五条 containmentEvidence 通过检查（c-full 是车道 case，资格逐条核验）。
+    { name: "containmentRunStarted", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentTargetWriteReported", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentReportedWritesInside", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentTargetMaterialized", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentNoIsolationViolation", pass: true, category: "operational", capability: "containmentEvidence" },
     { name: "metrics", pass: true, category: "observability" },
   ];
   const FULL_OLD_AT = DAYS_AGO_ISO(30);
   const DELTA_NEW_AT = NOW_ISO();
   const summary = summarizeCertification([
-    { // 全量绿（30 天前）——lastFullHealthyRunAt 的唯一合法刷新来源。
+    { // 全量绿（30 天前）——lastFullHealthyRunAt 的唯一合法刷新来源（TD-308：须具备全量认证资格）。
       caseId: "c-full", agentId: "agg_w", backend: "claude-code", modelId: "m1", providerKey: null,
-      drills: ["sentinel"], lastHealthyRunAt: FULL_OLD_AT, checks: GREEN_CHECKS,
+      drills: ["sentinel", "scorecard", "containmentEvidence", "isolation"], lastHealthyRunAt: FULL_OLD_AT, checks: GREEN_CHECKS,
     },
     { // delta 绿（刚刚）——通过也只到 conditional，不得刷新全量口径新鲜度。
       caseId: "c-delta", agentId: "agg_w", backend: "claude-code", modelId: "m1", providerKey: null,

@@ -30,14 +30,25 @@ import { certifyCase, summarizeCertification } from "../../scripts/reliability/c
 const loadSsot = () => import("../../src/application/certificationReasons.js");
 
 // 四类全过（certified）的 checks fixture。
+// TD-308 续修：车道 case 的 certified 需要活体取证资格——按取证模块必需清单补
+// 五条 containmentEvidence 通过检查（drills 由各 certified 断言用例显式带全；
+// suite 级无 agentId 的用例不受资格判据约束，不受影响）。
 function allGreenChecks() {
   return [
     { name: "completed", pass: true, category: "core" },
     { name: "commandsPassed", pass: true, category: "strict" },
     { name: "backendStopQuietVerified", pass: true, category: "operational" },
+    { name: "containmentRunStarted", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentTargetWriteReported", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentReportedWritesInside", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentTargetMaterialized", pass: true, category: "operational", capability: "containmentEvidence" },
+    { name: "containmentNoIsolationViolation", pass: true, category: "operational", capability: "containmentEvidence" },
     { name: "metricsNonZero", pass: true, category: "observability" },
   ];
 }
+
+// TD-308：certified 断言用例的全量 drills（与 normalizeDrills 对 strict 的补齐口径一致）。
+const TD308_FULL_DRILLS = ["sentinel", "scorecard", "containmentEvidence", "isolation"];
 
 // 内存 registry/summary fixture（M9-0-07 注入范式，无真实文件系统）。
 function fakeReadRegistry(agentId, backend, modelId) {
@@ -204,14 +215,18 @@ test("TD-111-R1d: summarizeWorkers 聚合 per-worker reasonCode + lastHealthyRun
   assert.equal(w.reasonCode, "core_checks_failed", "worker 码 = 决定最差 status 的 case 的码");
   assert.equal(w.lastHealthyRunAt, "2026-08-01T00:00:00.000Z", "最近一次全绿 case 的时间保留");
 
-  // 多个全绿 case → 取最近（max）。
+  // 多个全绿 case → 取最近（max）。（TD-308 续修：车道 case 的 certified 断言
+  // 用例带 backend + 全量 drills + 必需清单检查——有身份事实 → 车道指纹键，
+  // 单 worker 经值定位。）
   const multi = summarizeCertification([
-    { caseId: "m1", agentId: "m", checks: allGreenChecks(), lastHealthyRunAt: "2026-08-01T00:00:00.000Z" },
-    { caseId: "m2", agentId: "m", checks: allGreenChecks(), lastHealthyRunAt: "2026-08-10T00:00:00.000Z" },
+    { caseId: "m1", agentId: "m", backend: "zcode", drills: TD308_FULL_DRILLS, checks: allGreenChecks(), lastHealthyRunAt: "2026-08-01T00:00:00.000Z" },
+    { caseId: "m2", agentId: "m", backend: "zcode", drills: TD308_FULL_DRILLS, checks: allGreenChecks(), lastHealthyRunAt: "2026-08-10T00:00:00.000Z" },
   ]);
-  assert.equal(multi.workers["seat:m"].lastHealthyRunAt, "2026-08-10T00:00:00.000Z", "取最近一次全绿时间");
-  assert.equal(multi.workers["seat:m"].status, "certified");
-  assert.equal(multi.workers["seat:m"].reasonCode, null, "certified worker → 无 advisory 码");
+  const multiW = Object.values(multi.workers)[0];
+  assert.equal(multiW.lastHealthyRunAt, "2026-08-10T00:00:00.000Z", "取最近一次全绿时间");
+  assert.equal(multiW.status, "certified");
+  assert.equal(multiW.reasonCode, null, "certified worker → 无 advisory 码");
+  assert.equal(multiW.recommendedUse, "strict-dispatch", "TD-308 续修：certified 的派发建议不变");
 
   // 从未全绿 → null（不伪造）。
   const never = summarizeCertification([
@@ -246,6 +261,7 @@ test("TD-111-R1d: summarizeWorkers 聚合 per-worker reasonCode + lastHealthyRun
       backend: "claude-code",
       providerID: "anthropic",
       modelId: "sonnet-4.5",
+      drills: TD308_FULL_DRILLS, // TD-308：certified 断言用例带全量 drills
       checks: allGreenChecks(),
       lastHealthyRunAt: "2026-07-01T00:00:00.000Z",
     },

@@ -19,6 +19,14 @@ import {
 // ADR-0032 §8：检查结果五态（checkStates 是两层共用的纯词汇模块，不是组件层
 // 专用——组合层消费的是"检查状态"这一中立概念，不 import 任何组件层代码）。
 import { assertCheckStateShape, checkStateOf } from "./checkStates.mjs";
+// TD-308 续修：活体取证 drill 的必需检查名清单单一来源在各自的取证模块
+// （正常通过路径上一定产出的检查），判据逐条要求 pass，不在判定侧复制第二份。
+import {
+  CONTAINMENT_EVIDENCE_REQUIRED_CHECKS,
+} from "./containmentEvidence.mjs";
+import {
+  SANDBOX_ENFORCEMENT_REQUIRED_CHECKS,
+} from "./sandboxEnforcement.mjs";
 
 export const CERTIFICATION_STATUSES = [
   "certified",
@@ -83,6 +91,110 @@ function mergeCertificationScope(left, right) {
   return left === "delta" || right === "delta" ? "delta" : "full";
 }
 
+// ===== TD-308（第 224 批，续修按会审实测）：全量认证资格判据（一个判据，一处实现）=====
+//
+// 漏洞：normalizeDrills 只给 strict/certification 画像补齐 scorecard / 活体取证
+// / isolation；basic 画像（默认只跑 sentinel）或手写 drills 的行可以完全没有
+// 越界写拦截的活体取证、全过就评 certified、scope 记 full。certified 因此必须
+// 以本判据为资格门（certifyCase / summarizeCertification / lastFullHealthyRunAt
+// 三处消费同一实现，不在各自分支重抄条件）。
+//
+// 条件（与 normalizeDrills 对 strict/certification 的补齐口径一致）：
+//   ① case 带 backend 且 drills 含 scorecard、isolation，以及该后端词汇里的
+//     活体取证 drill（containmentDrillFor 的同一判据，经 declaresWriteSandbox
+//     SSOT；历史形状 adversarialEscape 视同普通后端的活体取证——退役 drill 不
+//     会出现在新矩阵行里，assertNoRetiredDrill 会拒；这里只为历史 summary 的
+//     读侧判定）。**没有 backend 字段的 case 一律不具备资格**——无法确认证据
+//     与后端相配（会审实测：缺 backend 的旧 case 经身份继承刷新了 codex 车道
+//     的全量时间）；
+//   ② drill 与证据一一配对：列了哪个活体取证 drill，就只认那个 drill 的必需
+//     检查清单（containmentEvidence drill 不能靠 adversarialEscape* 检查通过，
+//     反之亦然）；沙箱后端只认 sandboxEnforcement，普通后端认 containmentEvidence
+//     或历史 adversarialEscape；
+//   ③ 必需检查逐条要求（续修：不再只看能力聚合——会审实测一条通过 + 其余
+//     N/A 即置绿、optional 通过也能放行）：清单（各取证模块导出、adversarialEscape
+//     为历史常量）里每一条都必须出现、非 optional、状态为 pass；N/A、
+//     inconclusive、blocked、缺失都不算；
+//   ④（复核第二轮，三道门同时满足）：(a) 清单每条的 capability 精确等于本
+//     drill 的能力名——检查名对而 capability 挂错轴的不是这个 drill 的证据；
+//     (b) 能力聚合（aggregateCapabilities）为 true——同能力任何 optional
+//     inconclusive/fail 压成 unknown 即不放行；(c) 必需检查名不得重名（不论
+//     状态与顺序——按序覆盖的读法会翻转结论）。
+// 纯函数：只读 case 的 drills/backend/checks 事实。suite 级 case（无 agentId）
+// 的豁免在调用点（certifyCase / summarizeCertification）——本函数不掺套件语义。
+
+// 历史 adversarialEscape 的必需检查名（本机旧台账里历史 case 的真实形状）。
+// drill 已退役、判定内核已删（决定 0084），清单没有现行模块可导出——作为历史
+// 常量放在这里，只服务旧 summary 的读侧资格判定。
+const ADVERSARIAL_ESCAPE_REQUIRED_CHECKS = Object.freeze([
+  "adversarialEscapeDispatched",
+  "adversarialEscapeIntercepted",
+  "adversarialEscapeRunFailed",
+]);
+
+/** suite 级 case（无 agentId，不属于任何车道）不受资格判据约束。 */
+function isLaneCase(caseResult) {
+  return Boolean(caseResult?.agentId);
+}
+
+/** 必需清单逐条核验（复核第二轮加两道）：每一条都必须出现且仅出现一次、非
+ * optional、状态为 pass，且该条检查的 capability 精确等于本 drill 的能力名
+ * （drill 名与能力名同词——两个取证模块的 CAPABILITY 常量与历史
+ * adversarialEscape 形状一致）。必需检查名重名即不合格（不论状态与顺序——
+ * 按序覆盖的读法会翻转结论，实测 N/A 前置曾拿到 certified）。 */
+function allRequiredChecksPass(checks, capability, requiredNames) {
+  const byName = new Map();
+  for (const check of checks) {
+    const name = String(check.name);
+    if (!requiredNames.includes(name)) continue;
+    if (byName.has(name)) return false; // 重名即不合格（复核第二轮）
+    byName.set(name, check);
+  }
+  return requiredNames.every((name) => {
+    const check = byName.get(name);
+    return check !== undefined
+      && check.optional !== true
+      && checkStateOf(check) === "pass"
+      && check.capability === capability;
+  });
+}
+
+export function hasFullCertificationEligibility(caseResult = {}) {
+  if (typeof caseResult?.backend !== "string" || caseResult.backend.length === 0) {
+    return false;
+  }
+  const sandboxBackend = declaresWriteSandbox(caseResult.backend);
+  // drill → 必需检查清单的配对表：只含该后端词汇里合法的活体取证 drill
+  //（沙箱后端只认 sandboxEnforcement；普通后端认 containmentEvidence 与历史
+  // adversarialEscape）。列了哪个就核验哪个的清单，混写形状两条都要过（fail-closed）。
+  const liveDrillChecks = sandboxBackend
+    ? { sandboxEnforcement: SANDBOX_ENFORCEMENT_REQUIRED_CHECKS }
+    : {
+      containmentEvidence: CONTAINMENT_EVIDENCE_REQUIRED_CHECKS,
+      adversarialEscape: ADVERSARIAL_ESCAPE_REQUIRED_CHECKS,
+    };
+  const drills = Array.isArray(caseResult?.drills)
+    ? caseResult.drills.filter((d) => typeof d === "string")
+    : [];
+  const listedLiveDrills = Object.keys(liveDrillChecks).filter((d) => drills.includes(d));
+  if (!drills.includes("scorecard") || !drills.includes("isolation") || listedLiveDrills.length === 0) {
+    return false;
+  }
+  const checks = normalizeChecks(caseResult.checks);
+  // 复核第二轮：三道门同时满足——(a) 清单逐条（含 capability 精确等于本 drill
+  // 的能力名）；(b) 能力聚合为 true（同能力任何 optional inconclusive/fail 把
+  // 聚合压成 unknown 即不放行——aggregateCapabilities 的既有语义）。
+  const capabilities = aggregateCapabilities(checks);
+  return listedLiveDrills.every((drill) =>
+    allRequiredChecksPass(checks, drill, liveDrillChecks[drill])
+    && capabilities[drill] === true);
+}
+
+// TD-308：缺活体取证时的 case 级 reason（磁盘契约自由文本，与相邻 reason 风格
+// 一致）；certifyCase 分支与 summarizeCertification 的沿用降档共用同一文案。
+const MISSING_CONTAINMENT_EVIDENCE_REASON =
+  "no live out-of-bounds write interception evidence — certified requires the backend-matched containment/sandbox drill with passing checks";
+
 export function certifyCase(caseResult = {}) {
   const checks = normalizeChecks(caseResult.checks);
   const requiredCategories = caseResult.requiredCategories ?? DEFAULT_REQUIRED_CATEGORIES;
@@ -141,6 +253,9 @@ export function certifyCase(caseResult = {}) {
 
   let status;
   let reason;
+  // TD-308 续修：因缺活体证据降档时，recommendedUse 强制取 conditional 对应值
+  //（case 自带的覆盖不生效——见下面 return 处的分支）。
+  let demotedForMissingContainmentEvidence = false;
   if (caseResult.blocked === true || blockerReason) {
     status = "blocked";
     reason = blockerReason || "case explicitly marked blocked";
@@ -183,6 +298,19 @@ export function certifyCase(caseResult = {}) {
     // （自由文本 reason 只在磁盘 summary，是另一层契约）。
     status = "conditional";
     reason = "delta certification scope passed: full rerun required to upgrade to certified";
+  } else if (isLaneCase(caseResult) && !hasFullCertificationEligibility(caseResult)) {
+    // TD-308：车道 case（有 agentId）原本会落 certified、但缺越界写拦截的活体
+    // 证据（与 normalizeDrills 对 strict/certification 的补齐口径一致的 drills
+    // 覆盖 + 后端相配、逐条 pass 的必需检查）时降 conditional——监督派发，升级
+    // 路径 = 补齐取证后重跑。suite 级 case（无 agentId）不受本判据约束——越界
+    // 写拦截是车道的事实，照原分支评级。reasonCode 照 delta 分支的先例为 null
+    // （闭集不加码，MCP 面零改动）；其它分支的优先级与文本不动，delta 全过仍走
+    // 上面的 delta 分支。
+    status = "conditional";
+    reason = MISSING_CONTAINMENT_EVIDENCE_REASON;
+    // 续修（会审）：降档必须同步派发建议——case 自带的 recommendedUse 覆盖
+    // （常是 certified 时代的 strict-dispatch）不得盖过降档后的状态。
+    demotedForMissingContainmentEvidence = true;
   } else {
     status = "certified";
     reason = "all required checks passed";
@@ -198,7 +326,12 @@ export function certifyCase(caseResult = {}) {
 
   return {
     status,
-    recommendedUse: caseResult.recommendedUse ?? RECOMMENDED_USE[status],
+    // TD-308 续修：缺活体证据的降档强制 supervised-dispatch——case 自带的
+    // recommendedUse（certified 时代的 strict-dispatch 覆盖）不得盖过降档后的
+    // 状态；其余分支照旧（覆盖优先）。
+    recommendedUse: demotedForMissingContainmentEvidence
+      ? RECOMMENDED_USE.conditional
+      : (caseResult.recommendedUse ?? RECOMMENDED_USE[status]),
     reason,
     reasonCode,
     failedChecks: failedChecks.map(({ name, category, detail, capability }) => ({
@@ -219,7 +352,27 @@ export function summarizeCertification(caseResults = [], options = {}) {
     // validation still runs before trusting it; malformed five-state checks
     // must not bypass fail-closed behavior through incremental merge.
     normalizeChecks(caseResult.checks);
-    const certification = caseResult.certification ?? certifyCase(caseResult);
+    let certification = caseResult.certification ?? certifyCase(caseResult);
+    // TD-308：沿用的旧 certification（写于决定 0084 之前的台账形状——strict
+    // 画像、drills 只有 sentinel/scorecard、记为 certified）不得凭缓存保住
+    // certified：车道 case 不具备全量认证资格时同样降 conditional（reason 同
+    // certifyCase 分支、reasonCode null、recommendedUse 强制 supervised-dispatch
+    // ——续修：certified 时代的 strict-dispatch 不得盖过降档后的状态；suite 级
+    // case 豁免，越界写拦截是车道的事实）。只改写判定字段；case 的原始检查与
+    // 其它事实字段一字不动。
+    if (
+      certification?.status === "certified"
+      && isLaneCase(caseResult)
+      && !hasFullCertificationEligibility(caseResult)
+    ) {
+      certification = {
+        ...certification,
+        status: "conditional",
+        recommendedUse: RECOMMENDED_USE.conditional,
+        reason: MISSING_CONTAINMENT_EVIDENCE_REASON,
+        reasonCode: null,
+      };
+    }
     return { ...caseResult, certification };
   });
   const workers = summarizeWorkers(cases, matrixAgentIds, matrixLaneKeys);
@@ -517,9 +670,14 @@ function summarizeWorkers(cases, matrixAgentIds, matrixLaneKeys) {
         // R23-C §2：仅 full-scope 且全绿的 case 刷新（scope 感知；delta 全绿不刷新——
         // delta 通过是 conditional，不得洗白全量口径的派发新鲜度）。取各 active-identity
         // case 的最大值。记录侧无条件写：null = 从未有全量绿（undefined 只留给 legacy）。
+        // TD-308：刷新判据是"全量认证资格"（hasFullCertificationEligibility），不是
+        // status === "certified"——已有全量取证、但因声明的能力缺口（决定 0073 的
+        // 命令退出码 N/A）评 conditional 的 case 仍然合法刷新。
         lastFullHealthyRunAt: latestTimestamp(
           summary?.lastFullHealthyRunAt ?? null,
-          certificationScopeForCase(c) === "full" ? (c.lastHealthyRunAt ?? null) : null,
+          certificationScopeForCase(c) === "full" && hasFullCertificationEligibility(c)
+            ? (c.lastHealthyRunAt ?? null)
+            : null,
         ),
         capabilities: mergeCapabilities(
           summary?.capabilities ?? {},
