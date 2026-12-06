@@ -21,7 +21,6 @@ import { ID_RE, agentAxes } from "./dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver, readWindowsUserEnv } from "./application/credentialReadiness.js";
 import { inheritedEnvNames } from "./envPolicy.js";
 import { validateSessionReuseRouting, resolvePriorProviderSessionId, PROVIDER_SESSION_BOUND_EVENT } from "./application/sessionReuse.js";
-import { REASONING_EFFORTS } from "./registry.js";
 // One definition (diagnosis.js) with a compatibility re-export here; both
 // consumers resolve the same binding.
 export { ISOLATION_DISPLAY_PATH_MAX_CHARS } from "./diagnosis.js";
@@ -42,13 +41,8 @@ import {
   isValidReasoningOverride, assertValidReasoningOverride,
   selectCertRecord, matchedCertRecord, validateAgentPolicyWithOverrideHint,
 } from "./run/dispatchInputs.js";
-import {
-  classifyReportedWriteContainment,
-  classifyReportedWriteIntentContainment, readIsolationDestinationRoots,
-  describeIsolationOutsideWrite, isTd372RelaxableConfirmation,
-} from "./run/isolationContainment.js";
 import { ResumeClaimConflictError, RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS, _abandonResumeSpawn } from "./run/resumeCleanup.js";
-import { worktreeOccupiedByOtherRuns, disposeReadOnlyClone } from "./run/worktreeOccupancy.js";
+import { disposeReadOnlyClone } from "./run/worktreeOccupancy.js";
 import { Run } from "./run/run.js";
 
 export { DispatchCwdNotFoundError, resolvePredictedDispatchCwd, probePredictedDispatchCwd, assertExistingDispatchCwd, MODEL_OVERRIDE_MAX, MODEL_OVERRIDE_WIRE_PATTERN, isValidModelOverride, assertValidModelOverride, isValidReasoningOverride, assertValidReasoningOverride, selectCertRecord, matchedCertRecord } from "./run/dispatchInputs.js";
