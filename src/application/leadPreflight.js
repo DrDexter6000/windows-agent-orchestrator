@@ -186,7 +186,7 @@ export const WORKSPACE_UNBOUND_REASONS = Object.freeze([
 // conservative shape gate before display; anything else is dropped.
 const CODE_KNOWN_GATE_OWNERS = Object.freeze([
   "cli/runs-gate",                            // src/commands/runsQuery.js `runs gate`
-  "RunManager._verifyDeliveryResult",         // src/runManager.js delivery verification
+  "RunManager._verifyDeliveryResult",         // src/run/run.js delivery verification (232nd-batch TD-410 split)
   "runDeliveryRepackage",                     // src/application/runDeliveryRepackage.js
   "runDeliveryReverify",                      // src/application/runDeliveryReverify.js
   "scripts/canonical-test.mjs",               // scripts/canonical-test.mjs

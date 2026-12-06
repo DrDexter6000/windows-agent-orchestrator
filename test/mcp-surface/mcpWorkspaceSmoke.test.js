@@ -201,7 +201,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
     // 8. Wait for terminal state, then for the durable delivery verification outcome.
     //
     // Why two phases (M11-3D pre sync):
-    //   Production order in runManager.js is:
+    //   Production order in src/run/run.js is:
     //     run.completed (terminal state_change)
     //       → _runCleanup()
     //       → run.delivery_verification_{passed|failed|unavailable}
@@ -217,7 +217,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
     //
     // No non-delivery inference: this dispatch always requests delivery, and
     // run.delivery_created is written in the SAME atomic batch as the terminal
-    // completed transition (runManager.js _finalizeDelivery → transitionState
+    // completed transition (src/run/run.js _finalizeDelivery → transitionState
     // attemptEvents). "Completed without delivery_created" is therefore a hard
     // failure (delivery_created_missing_or_duplicate), never a reason to skip
     // the delivery wait. The former ~5s "no created ⇒ non-delivery" grace only

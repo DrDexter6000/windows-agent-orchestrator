@@ -432,11 +432,11 @@ test("使用手册 transcript 页：交付终态闭集词汇绑定到 runtime SS
     "STATE_CHANGE_REASONS 必须含 delivery_failed（文档已钉该词，移除即双红）");
   assert.ok(/reason=`delivery_failed`/.test(transcriptPage),
     "docs/usage/transcript.md 必须写 reason=`delivery_failed`");
-  // SSOT 4：运行告警实际写到转录所在目录（RunManager._alertsLogPath；alerts.js 的
-  // 缺省路径没有调用方用到——第 210 批改钉生效路径）。
+  // SSOT 4：运行告警实际写到转录所在目录（Run._alertsLogPath，第 232 批 TD-410 起
+  // 住在 src/run/run.js；alerts.js 的缺省路径没有调用方用到——第 210 批改钉生效路径）。
   assert.ok(/_alertsLogPath\(\) \{\s*const dir = this\.transcript\?\.filePath\s*\?\s*dirname\(this\.transcript\.filePath\)/
-    .test(read("src/runManager.js")),
-    "src/runManager.js _alertsLogPath 必须把告警写在转录所在目录");
+    .test(read("src/run/run.js")),
+    "src/run/run.js _alertsLogPath 必须把告警写在转录所在目录");
   assert.ok(transcriptPage.includes("转录旁的 `ALERTS.log`"),
     "docs/usage/transcript.md 必须写明告警日志在转录旁（`ALERTS.log`）");
 });

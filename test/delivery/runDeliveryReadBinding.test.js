@@ -14,7 +14,7 @@
 //           failed 尾条曾为非 failed run 凭空打开该门（process_missing 非终态
 //           门同理）——候选投影自 R20 起只由本 run 自身事件门控；
 //        ③ usage.md 行为变更条（候选门控）。
-//   M6 runManager.js —— _externalTerminalState 绑定到本 run runId
+//   M6 src/run/run.js —— _externalTerminalState 绑定到本 run runId
 //      （this.transcript.context.runId）；不可归属 → 不采纳（null），落既有
 //      自身终态化路径（fail-closed 方向，R18 W3 注释先例）。:2192 的无绑定
 //      采纳曾是交付丢失向量（伪终态 → 跳过 _finalizeDelivery → run 以

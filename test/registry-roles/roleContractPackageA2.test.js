@@ -465,12 +465,19 @@ test("M11-5-A2-ARCH2: resume role-contract region is capability-driven, no silen
 // ---------------------------------------------------------------------
 // A2-ARCH3: residual comments mentioning the old path-based flag
 //           (--append-system-prompt-file) and roleContractPath are removed
-//           from runManager.js.
+//           from runManager.js and the run split files (第 232 批 TD-410 起
+//           Run 类住在 src/run/run.js——否定式扫描面跟着代码走，按目录读).
 // ---------------------------------------------------------------------
-test("M11-5-A2-ARCH3: runManager has no residual roleContractPath / append-system-prompt-file references", () => {
-  const src = readFileSync(resolve(process.cwd(), "src/runManager.js"), "utf8");
-  assert.ok(!/roleContractPath/.test(src),
-    "no roleContractPath residue in runManager.js");
-  assert.ok(!/append-system-prompt-file/.test(src),
-    "no --append-system-prompt-file residue in runManager.js");
+test("M11-5-A2-ARCH3: runManager + src/run have no residual roleContractPath / append-system-prompt-file references", () => {
+  const sources = [
+    "src/runManager.js",
+    ...readdirSync(resolve(process.cwd(), "src/run")).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => `src/run/${f}`),
+  ].map((rel) => readFileSync(resolve(process.cwd(), rel), "utf8"));
+  for (const src of sources) {
+    assert.ok(!/roleContractPath/.test(src),
+      "no roleContractPath residue in runManager.js / src/run/*.js");
+    assert.ok(!/append-system-prompt-file/.test(src),
+      "no --append-system-prompt-file residue in runManager.js / src/run/*.js");
+  }
 });

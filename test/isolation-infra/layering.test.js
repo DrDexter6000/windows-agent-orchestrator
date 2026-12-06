@@ -207,11 +207,11 @@ const ADAPTER_DIRS = Object.freeze(["src/mcp/", "src/commands/"]);
 // 语义目录 import core 变 2→2 合法、更浅语义目录被 application import 变
 // 1→2 合法）。未登记的新顶层文件或新子目录一律 fail-closed。
 const CORE_DIRS = Object.freeze([
-  // 第 231 批（TD-410）：src/runManager.js 的顶层辅助拆分目录（派发输入校验
-  // dispatchInputs.js、隔离包含判定 isolationContainment.js、resume 清理
-  // resumeCleanup.js、运行存储占用扫描 worktreeOccupancy.js）。与 runManager.js
-  // 同层（core），只被 runManager.js 消费（runManager 的静态边随之分流；动态
-  // import 披露清单的三条边全部留在 runManager.js，不变）。
+  // TD-410：src/runManager.js 的拆分目录（第 231 批：派发输入校验 dispatchInputs.js、
+  // 隔离包含判定 isolationContainment.js、resume 清理 resumeCleanup.js、运行存储占用
+  // 扫描 worktreeOccupancy.js；第 232 批：Run 类整类 run.js）。与 runManager.js
+  // 同层（core），被 runManager.js 与 src/run/ 内部互消消费（动态 import 披露清单的
+  // 三条边自第 232 批起随 Run 类记在 run.js 名下）。
   "src/run/",
 ]);
 
@@ -239,9 +239,10 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/commands/stop.js -> src/application/runStop.js",
   // src/frictionLog.js:52 —— diagnosis（core 同层）
   "src/frictionLog.js -> src/diagnosis.js",
-  // src/runManager.js —— timeoutPolicy/processStopVerify（shared）+ serveStopVerify（backends）
-  "src/runManager.js -> src/application/processStopVerify.js",
-  "src/runManager.js -> src/application/timeoutPolicy.js",
+  // src/run/run.js（第 232 批 TD-410：Run 类拆出后随代码走）——timeoutPolicy/
+  // processStopVerify（shared）+ serveStopVerify（backends）
+  "src/run/run.js -> src/application/processStopVerify.js",
+  "src/run/run.js -> src/application/timeoutPolicy.js",
   "src/commands/lifecycle.js -> src/application/timeoutPolicy.js",
   // b158a 修复二：resume 失败事实抽到 src/resumeFailureFact.js（静态 import
   // transcript/projectBuckets），backgroundRunner 不再动态 import transcript。
@@ -254,7 +255,7 @@ const DYNAMIC_DISCLOSED = Object.freeze([
   "src/commands/runsLifecycle.js -> src/application/lineageClose.js",
   // runs settle 结算出口：CLI 动态接线（adapters→application 下向）。
   "src/commands/runsLifecycle.js -> src/application/runSettle.js",
-  "src/runManager.js -> src/backends/serveStopVerify.js",
+  "src/run/run.js -> src/backends/serveStopVerify.js",
 ]);
 
 // ===== 第三方依赖收口（AGENTS.md 不变量 5）=====

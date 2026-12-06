@@ -92,8 +92,8 @@ function waitReadFailureResult({ runId, agentId, state, cursor, waitedMs, window
 
 // ── Progress event types (closed set) ────────────────────────────────────────
 //
-// NOTE: run.metrics is a DISTINCT transcript type written by runManager (see
-// src/runManager.js:791 — `transcript.append("run.metrics", {tokens, costUsd})`),
+// NOTE: run.metrics is a DISTINCT transcript type written by Run (see
+// src/run/run.js:602 — `transcript.append("run.metrics", {tokens, costUsd})`),
 // NOT `run.event` with kind=metrics. Earlier this set listed only "run.event"
 // and silently dropped standalone metrics events, causing real runs whose only
 // window activity was a token-usage tick to be misreported as silent. The

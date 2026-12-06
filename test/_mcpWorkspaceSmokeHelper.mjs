@@ -183,7 +183,7 @@ export async function waitForSmokeTerminal({
  *
  * No non-delivery inference: the smoke always requests delivery, and
  * run.delivery_created is written in the SAME atomic batch as the terminal
- * completed transition (runManager.js _finalizeDelivery -> transitionState
+ * completed transition (src/run/run.js _finalizeDelivery -> transitionState
  * attemptEvents), so "completed without delivery_created" is a classified
  * failure, never a reason to shorten or skip this wait.
  *

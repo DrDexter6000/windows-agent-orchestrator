@@ -663,8 +663,9 @@ test("P4-T4: 无 requireAcceptance → 不输出 acceptance check（opt-in）", 
 // 咨询收敛，Owner 2026-09-18 指令批准（含 wire schema 收窄）。
 //   防线① 跨 rules 矩阵 emitted names 并集 == SCORECARD_CHECK_NAMES（等值断言，
 //          子集断言漏死名——登记未发射的新名/改名只有等值能抓）。
-//   防线② 静态杂散扫描：scorecard.js / runManager.js 两构造文件的 name:"..."
-//          字面量全部 ∈ 两闭集（抓矩阵未覆盖路径的绕过字面量）。
+//   防线② 静态杂散扫描：scorecard.js 与 run/run.js（第 232 批 TD-410 起
+//          evidence_audit 构造端随 Run 类在此；runManager.js 一并在扫）的
+//          name:"..." 字面量全部 ∈ 两闭集（抓矩阵未覆盖路径的绕过字面量）。
 //   防线③ wire fail-closed 在 test/mcp-surface/mcpRunStatus.test.js（M4 兄弟用例）。
 // ============================================================
 
@@ -756,7 +757,13 @@ test("TD-153 构造端不变式: 非成员/undefined/重复名 throw，合法集
 
 test("TD-153 防线②: 静态杂散扫描 — 两构造文件的 name 字面量全在两闭集内", () => {
   const scorecardSrc = readFileSync(resolve(import.meta.dirname, "../../src/scorecard.js"), "utf8");
-  const runManagerSrc = readFileSync(resolve(import.meta.dirname, "../../src/runManager.js"), "utf8");
+  // 第 232 批（TD-410）：evidence_audit 构造端（_auditEvidenceOnFailure）随 Run 类
+  // 搬到 src/run/run.js——扫描面跟着代码走：run.js 与 runManager.js 一起扫
+  // （runManager.js 现零裸字面量，继续在扫面内兜住残余字面量）。
+  const runSrc = [
+    readFileSync(resolve(import.meta.dirname, "../../src/run/run.js"), "utf8"),
+    readFileSync(resolve(import.meta.dirname, "../../src/runManager.js"), "utf8"),
+  ].join("\n");
   // 审计 F1 收严：覆盖三种引号形态+任意空白（单引号/模板字面量/宽松空格曾漏检）。
   // 残余（诚实声明）：完全动态拼接的名字无静态形态可扫——那层归构造端不变式+
   // 评审（双席咨询既定边界：三层之外不假装有第四层）。
@@ -765,14 +772,14 @@ test("TD-153 防线②: 静态杂散扫描 — 两构造文件的 name 字面量
   // 在引用+不变式，不在字面量）。出现任何 name:"..." 字面量即违背 SSOT 纪律。
   const scLiterals = [...scorecardSrc.matchAll(literalRe)].map((m) => m[2]).filter((s) => s.length > 0);
   assert.deepEqual(scLiterals, [], "scorecard.js 零裸 name 字面量（一律 CHECK_NAME.X 引用）");
-  // runManager.js：evidence_audit 构造字面量必须 ∈ SCORECARD ∪ EVIDENCE_AUDIT
+  // run/run.js：evidence_audit 构造字面量必须 ∈ SCORECARD ∪ EVIDENCE_AUDIT
   // 两闭集之并——矩阵未覆盖路径的绕过新名在此当场红（无关 name 字段被扫到时，
   // 守卫迫使作者显式归类，这是设计而非误报）。
   // 空串放行：name: "" 是对象默认占位形状（非发射检查名——发射端不变式对空串同样 throw）。
-  const rmLiterals = [...runManagerSrc.matchAll(literalRe)].map((m) => m[2]).filter((s) => s.length > 0);
+  const rmLiterals = [...runSrc.matchAll(literalRe)].map((m) => m[2]).filter((s) => s.length > 0);
   const legal = new Set([...SCORECARD_CHECK_NAMES, ...EVIDENCE_AUDIT_CHECK_NAMES]);
   assert.ok(rmLiterals.length >= EVIDENCE_AUDIT_CHECK_NAMES.length, "三处 evidence_audit 字面量在扫");
   for (const lit of rmLiterals) {
-    assert.ok(legal.has(lit), `runManager.js name 字面量 "${lit}" ∈ 两闭集之并`);
+    assert.ok(legal.has(lit), `run.js name 字面量 "${lit}" ∈ 两闭集之并`);
   }
 });
