@@ -16,8 +16,18 @@
 import { workersPath } from "./api.js";
 
 export const POLL_MS = 5000;
-export const PAGES = Object.freeze(["overview", "workers", "attention"]);
-export const DEFAULT_PAGE = "overview";
+/** The three pages of the shell (batch 235a): Now / Map / History. */
+export const PAGES = Object.freeze(["now", "map", "hist"]);
+export const DEFAULT_PAGE = "now";
+/** Old links land here: #overview → #map, #workers… → #hist, #attention… → #now. */
+const LEGACY_PAGES = Object.freeze({ overview: "map", workers: "hist", attention: "now" });
+
+/** The canonical page of a name: the three pages, with the old names as plain aliases of their landing pages. */
+export function canonicalPage(page) {
+  return PAGES.includes(page) ? page : (LEGACY_PAGES[page] ?? DEFAULT_PAGE);
+}
+/** The one landing section of the Now page (both old Attention sections live under it). */
+const SECTIONS = Object.freeze(["need"]);
 export const DAY_MS = 86_400_000;
 /** Attention items older than this fold into one "older" group per section. */
 export const LEGACY_AFTER_MS = 7 * DAY_MS;
@@ -33,6 +43,8 @@ export const COMMIT_SHORT_LENGTH = 8;
 export const TASK_TYPES = Object.freeze(["research", "code", "test", "plan_review", "delivery_review", "image", "untyped"]);
 const RUNNING_STATES = new Set(["pending", "submitted", "running"]);
 const STATUSES = new Set(["loading", "ready", "stale", "unavailable"]);
+/** A review seat's verdict: the closed set the server sends. */
+const Q1_VALUES = new Set(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
 /** Alerts, most severe first (quota exhausted blocks dispatch). A kind outside the list ranks last. */
 export const ALERT_SEVERITY = Object.freeze(["quota_exhausted", "failed", "silent", "process_only", "rate_limited"]);
 export const ATTENTION_SECTIONS = Object.freeze(["decide", "anomalies"]);
@@ -79,56 +91,102 @@ export function isValidProject(value) {
   return typeof value === "string" && value.length <= PROJECT_SLUG_MAX && PROJECT_SLUG_RE.test(value);
 }
 
+// The History page's filter values (the closed sets the list matches against). They live here
+// because they are part of the page fragment's grammar; the list code (workers.js) re-exports them.
+export const STATUS_VALUES = Object.freeze(["starting", "running", "decide", "completed", "failed", "stopped"]);
+export const HEALTH_VALUES = Object.freeze(["progress", "process_only", "silent", "unknown"]);
+const LANE_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const RUN_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+export const SEARCH_MAX = 64;
+
+/** A search text: trimmed, no control characters, at most SEARCH_MAX characters; anything else is no search. */
+export function cleanQuery(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed.length > SEARCH_MAX || CONTROL_RE.test(trimmed) ? "" : trimmed;
+}
+
+/** The state of one page, as the fragment carries it: the page, its filter and its open run. */
+export const emptyPageState = (page = DEFAULT_PAGE) => ({ page, project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+
+const FILTER_SHAPES = {
+  lane: (value) => LANE_RE.test(value),
+  type: (value) => TASK_TYPES.includes(value),
+  status: (value) => STATUS_VALUES.includes(value),
+  health: (value) => HEALTH_VALUES.includes(value),
+};
+
 /**
- * "#attention?project=shop-api&section=decide" -> { page, project, section }.
- * An unknown or missing page is the Overview. A project filter counts on the Workers and
- * Attention pages (and only with the slug shape); a landing section (decide | anomalies,
- * the red / amber part of Attention) only on Attention. The query starts at the first "?" or
- * "&" ("#workers&project=x" reads like "#workers?project=x"); the rest of the Workers state
- * (lane, type, status, health, search, the open run) is workers.js's parseWorkersHash.
+ * The fragment of the shell (batch 235a):
+ *   "#now", "#map", "#hist" with `run=<runId>` on every page (the open run's detail),
+ *   `project=<slug>` on Now and History, `section=need` on Now (the landing), and — on History
+ *   only — the list filters lane / type / status / health / q. The query starts at the first "?"
+ *   or "&" ("#hist&project=x" reads like "#hist?project=x"); a repeated key is decided once
+ *   (the first counts); a value outside its closed set is not state.
+ * Old links land: "#overview" → the Map, "#workers…" → History with its filters, "#attention…"
+ * → Now landing on the Need-you section (section=decide and section=anomalies both mean need:
+ * the anomalies are listed under that section too).
  */
 export function parseHash(hash) {
   let raw = typeof hash === "string" ? hash : "";
   if (raw.startsWith("#")) raw = raw.slice(1);
   const cut = raw.search(/[?&]/);
   const name = cut < 0 ? raw : raw.slice(0, cut);
-  const query = cut < 0 ? "" : raw.slice(cut + 1);
-  const page = PAGES.includes(name) ? name : DEFAULT_PAGE;
-  let project = null;
-  let section = null;
-  if (page !== "overview" && PAGES.includes(name)) {
-    const params = new URLSearchParams(query);
-    const candidate = params.get("project");
-    if (isValidProject(candidate)) project = candidate;
-    const landing = params.get("section");
-    if (page === "attention" && ATTENTION_SECTIONS.includes(landing)) section = landing;
+  const state = emptyPageState();
+  state.page = canonicalPage(name);
+  if (cut < 0) return state;
+  const seen = new Set();
+  for (const [key, value] of new URLSearchParams(raw.slice(cut + 1))) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === "run") { if (RUN_ID_RE.test(value)) state.run = value; }
+    else if (key === "project") { if (state.page !== "map" && isValidProject(value)) state.project = value; }
+    else if (key === "section") { if (state.page === "now" && (SECTIONS.includes(value) || value === "decide" || value === "anomalies")) state.section = "need"; }
+    else if (state.page === "hist" && Object.hasOwn(FILTER_SHAPES, key)) { if (FILTER_SHAPES[key](value)) state[key] = value; }
+    else if (state.page === "hist" && key === "q") state.q = cleanQuery(value);
   }
-  return { page, project, section };
+  return state;
 }
 
-/** The canonical fragment of a page (+ its project filter and landing section). */
-export function formatHash(page, project = null, section = null) {
-  const name = PAGES.includes(page) ? page : DEFAULT_PAGE;
+/** The canonical fragment of a page state: the keys in a fixed order, only those that are set. */
+export function formatHash(state) {
+  const next = typeof state === "string" ? parseHash(state) : state;
+  const page = PAGES.includes(next?.page) ? next.page : DEFAULT_PAGE;
   const parts = [];
-  if (name !== "overview" && isValidProject(project)) parts.push(`project=${encodeURIComponent(project)}`);
-  if (name === "attention" && ATTENTION_SECTIONS.includes(section)) parts.push(`section=${section}`);
-  return parts.length === 0 ? `#${name}` : `#${name}?${parts.join("&")}`;
+  if (page !== "map" && isValidProject(next?.project)) parts.push(`project=${encodeURIComponent(next.project)}`);
+  if (page === "now" && SECTIONS.includes(next?.section)) parts.push(`section=${next.section}`);
+  if (page === "hist") {
+    for (const key of Object.keys(FILTER_SHAPES)) {
+      const value = next?.[key];
+      if (typeof value === "string" && FILTER_SHAPES[key](value)) parts.push(`${key}=${encodeURIComponent(value)}`);
+    }
+    const q = cleanQuery(next?.q);
+    if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
+  }
+  if (typeof next?.run === "string" && RUN_ID_RE.test(next.run)) parts.push(`run=${encodeURIComponent(next.run)}`);
+  return parts.length === 0 ? `#${page}` : `#${page}?${parts.join("&")}`;
 }
 // ===== what each page reads =====
 
 const PATHS_BY_PAGE = Object.freeze({
-  overview: Object.freeze(["/api/overview", "/api/workers"]),
-  attention: Object.freeze(["/api/overview", "/api/attention", "/api/workers"]),
+  now: Object.freeze(["/api/overview", "/api/attention", "/api/workers"]),
+  map: Object.freeze(["/api/overview", "/api/workers"]),
+  hist: null, // the History page narrows its rows to the project on the wire (the path is the body's key)
 });
 
 /**
- * The read routes a page polls. Every page includes /api/overview: the top bar counts come from it.
- * The Workers page reads the rows (narrowed to one project by the server when the project filter is set,
- * so the row cap applies to that project alone) and the attention items its rows point at. The path IS
- * the key of the retained body: data fetched for another project is never mistaken for this one's.
+ * The read routes a page polls. Every page includes /api/overview: the Need-you bar and the
+ * freshness come from it. Now adds the attention items and the rows (the cards and compact rows
+ * are drawn from them); History reads the rows (narrowed to one project by the server when the
+ * project filter is set, so the row cap applies to that project alone) and the attention items
+ * its rows point at. The path IS the key of the retained body: data fetched for another project
+ * is never mistaken for this one's.
  */
-export function endpointsFor(page, project = null) {
-  if (page === "workers") return ["/api/overview", workersPath(isValidProject(project) ? project : null), "/api/attention"];
+export function endpointsFor(rawPage, project = null) {
+  const page = canonicalPage(rawPage);
+  if (page === "hist") return ["/api/overview", workersPath(isValidProject(project) ? project : null), "/api/attention"];
   return PATHS_BY_PAGE[PAGES.includes(page) ? page : DEFAULT_PAGE];
 }
 
@@ -139,15 +197,6 @@ export function topbarCounts(overview) {
   const counts = overview?.counts;
   if (counts === null || typeof counts !== "object") return null;
   return { needsYou: openAndUnknown(counts.decide), alerts: openAndUnknown(counts.anomalies) };
-}
-
-/**
- * The look of a top-bar count: above zero, Needs you is the solid accent chip (the one accent block
- * of the screen) and Alerts the warn outline; zero (or no data) is gray — words and number together.
- */
-export function countTone(kind, n) {
-  if (!Number.isFinite(n) || n <= 0) return "gray";
-  return kind === "needsYou" ? "accent" : "warn";
 }
 
 // ===== one polling cycle -> what the page may show =====
@@ -208,7 +257,8 @@ function failedCycle(prev, reason, nowMs) {
  * @param {{page: string, paths: string[], results: Array<{ok: boolean, body?: object, reason?: string}>}} cycle
  * @param {number} nowMs — the client clock at the end of the cycle
  */
-export function applyCycle(prev, { page, paths, results }, nowMs) {
+export function applyCycle(prev, { page: rawPage, paths, results }, nowMs) {
+  const page = canonicalPage(rawPage);
   const failures = results.filter((result) => !result.ok);
   if (failures.length > 0) {
     const reason = FAILURE_ORDER.find((candidate) => failures.some((f) => f.reason === candidate)) ?? "server";
@@ -260,7 +310,8 @@ export function latestGeneration(net) {
  * own generatedAt (since generatedAt + STALE_AFTER_MS — the same snapshot coming back again and
  * again is stale too); the publication time is unreadable. With several, the earliest moment wins.
  */
-export function freshnessOf(net, nowMs, page = null) {
+export function freshnessOf(net, nowMs, rawPage = null) {
+  const page = rawPage === null ? null : canonicalPage(rawPage);
   const latest = latestGeneration(net);
   if (latest === null) return { kind: net.problem === "noToken" ? "idle" : "loading", sinceMs: null };
   const shown = page === null ? null : net.pages[page] ?? null;
@@ -540,7 +591,8 @@ function itemOf(raw, section, rowsById, projectNames, refMs) {
   const runIds = [...involvedOf(raw)];
   const workers = runIds.slice(0, WORKER_LIST_MAX).map((runId) => {
     const row = rowsById.get(runId);
-    return { runId, title: text(row?.title) ?? text(row?.subtitle), lane: text(row?.laneKey) };
+    const q1 = row?.consult !== null && typeof row?.consult === "object" && Q1_VALUES.has(row.consult.q1) ? row.consult.q1 : null;
+    return { runId, title: text(row?.title) ?? text(row?.subtitle), lane: text(row?.laneKey), q1 };
   });
   const sinceMs = msOf(raw.since);
   const resolvedAtMs = msOf(raw.resolvedAt);
@@ -618,10 +670,161 @@ export function buildAttention({ attention, workers, projectNames = new Map() },
   };
 }
 
+// ===== the five-cell stage track (batch 235a) =====
+//
+// 派活 → 干活 → 交付 → 验证 → 拍板, inferred from the fields the interface already carries —
+// and only from them: a cell the facts do not reach is "not observed" (the dashed square), never
+// guessed. Marks: done | current | future | unknown | bad | ended (the same set the detail's
+// squares have always had).
+
+export const TRACK_STAGES = Object.freeze(["dispatch", "work", "deliver", "verify", "decide"]);
+const TRACK_TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
+const TRACK_VERIFY_WORDS = new Set(["passed", "failed", "unavailable", "pending"]);
+
+/** The track of one run, from facts already on the wire. `delivery` carries the normalized facts. */
+export function inferTrack({ state, ran, delivery = null }) {
+  const d = delivery ?? {};
+  const terminal = TRACK_TERMINAL.has(state);
+  const running = !terminal && (state === "running" || d.stageActive === true);
+  const hasCommit = d.hasCommit === true;
+  const verifyStatus = TRACK_VERIFY_WORDS.has(d.verify) ? d.verify : null;
+  const decided = d.decision === "accepted" || d.decision === "rejected" || d.decision === "superseded";
+  const waiting = !decided && d.awaiting === true;
+  const marks = {};
+
+  // 拍板: decided how it ended (adopted done; rejected / superseded ended on purpose); waiting is now.
+  marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting ? "current" : "future";
+  // 验证: the verification's own result; without one, reaching the decision still does not make one up.
+  if (verifyStatus === "passed") marks.verify = "done";
+  else if (verifyStatus === "failed" || verifyStatus === "unavailable") marks.verify = "bad";
+  else if (verifyStatus === "pending") marks.verify = waiting ? "unknown" : "current";
+  else marks.verify = decided || waiting ? "unknown" : "future";
+  // 交付: a problem failed it, the commit made it, anything past it without a commit is unobserved.
+  let deliver;
+  if (d.problem != null && d.problem !== false) deliver = "bad";
+  else if (hasCommit) deliver = "done";
+  else if (verifyStatus !== null || decided || waiting) deliver = "unknown";
+  else if (terminal && d.hasDelivery === true) deliver = "current";
+  else deliver = "future";
+  marks.deliver = deliver;
+  // 干活: now while running; a failed / timed-out run died somewhere below; stopped on purpose ends it.
+  let work;
+  if (running) work = "current";
+  else if (state === "completed") work = "done";
+  else if (state === "aborted") work = hasCommit ? "done" : ran ? "ended" : "unknown";
+  else if (!terminal) work = "future";
+  else work = null;
+  // The death cell of a failed / timed-out run: the leftmost negative fact, else while working.
+  let death = null;
+  if (state === "failed" || state === "timed_out") {
+    if (marks.verify === "bad") death = "verify";
+    else if (deliver === "bad" || hasCommit) {
+      death = "deliver";
+      if (deliver !== "bad") marks.deliver = "bad";
+    } else death = "work";
+    work = death === "work" ? "bad" : ran === true ? "done" : "unknown";
+  }
+  // A stopped run with a delivery: it stopped at the delivery stage.
+  if (state === "aborted" && hasCommit && deliver !== "bad") marks.deliver = "ended";
+  marks.work = work;
+  // 派活: done once the run got going; while it has not, it is here.
+  marks.dispatch = terminal || running ? "done" : "current";
+  // A run that died: the cells past its death are not guessed (facts already earned stay).
+  if (death !== null || state === "aborted") {
+    const stopAt = TRACK_STAGES.indexOf(death ?? (hasCommit ? "deliver" : "work"));
+    for (let i = stopAt + 1; i < TRACK_STAGES.length; i += 1) {
+      const id = TRACK_STAGES[i];
+      if (marks[id] === "done" || marks[id] === "ended") continue;
+      marks[id] = "unknown";
+    }
+  }
+  // A finished run has no "not yet": what its facts do not cover was simply not observed.
+  if (terminal && !running) {
+    for (const id of TRACK_STAGES) if (marks[id] === "future") marks[id] = "unknown";
+  }
+  const cells = TRACK_STAGES.map((id) => ({ id, mark: marks[id] }));
+  const current = cells.find((cell) => cell.mark === "current")?.id ?? null;
+  const dead = state === "failed" || state === "timed_out" ? "failed" : state === "aborted" ? "stopped" : null;
+  return { cells, current, dead };
+}
+
+/** The track facts of a /api/workers row (the card's input). */
+export function trackFromRow(row) {
+  const delivery = row?.delivery !== null && typeof row?.delivery === "object" ? row.delivery : null;
+  const acceptance = delivery?.acceptance?.status;
+  const settled = delivery?.settlement?.status === "settled" && delivery?.settlement?.reason === "delivery_settled";
+  const reason = delivery?.settlement?.reason;
+  return inferTrack({
+    state: typeof row?.state === "string" ? row.state : "",
+    ran: row?.state === "completed" || msOf(row?.lastEffectAt) !== null,
+    delivery: {
+      hasDelivery: delivery !== null,
+      hasCommit: shortCommit(delivery?.commit) !== null,
+      verify: delivery?.verification?.status,
+      decision: acceptance === "accepted" || acceptance === "rejected" ? acceptance : null,
+      awaiting: acceptance === "pending" && settled && delivery?.branchPresent !== false,
+      problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
+    },
+  });
+}
+
+/** The track facts of a /api/worker body (the detail's input). */
+export function trackFromBody(body) {
+  const run = body?.run !== null && typeof body?.run === "object" ? body.run : {};
+  const delivery = body?.delivery !== null && typeof body?.delivery === "object" ? body.delivery : {};
+  // A git delivery is one the deliverable names so (the axis alone also rides on consult seats).
+  const kind = body?.deliverable !== null && typeof body?.deliverable === "object" && typeof body.deliverable.kind === "string" ? body.deliverable.kind : "none";
+  const gitDelivery = kind === "code" || kind === "image";
+  const decisionResult = typeof delivery.decision?.result === "string" ? delivery.decision.result : null;
+  const unavailable = delivery.state === "unavailable";
+  const problem = typeof delivery.packagingFailure === "string" && delivery.packagingFailure !== ""
+    ? "packaging_failed"
+    : delivery.isolationFailure !== null && typeof delivery.isolationFailure === "object"
+      ? "isolation_failed"
+      : delivery.ambiguous === true || (unavailable && delivery.reason === "delivery_facts_conflict")
+        ? "ambiguous"
+        : null;
+  return inferTrack({
+    state: typeof run.state === "string" ? run.state : "",
+    ran: run.state === "completed" || msOf(body?.health?.lastEffectAt) !== null,
+    delivery: {
+      stageActive: run.stage === "active",
+      hasDelivery: gitDelivery ? true : false,
+      // The axis carries the commit as the id itself; the deliverable wraps it in { hash }.
+      hasCommit: gitDelivery && (typeof delivery.commit === "string" ? delivery.commit !== "" : typeof delivery.commit?.hash === "string" && delivery.commit.hash !== ""),
+      verify: gitDelivery ? delivery.verification?.status : null,
+      decision: decisionResult,
+      awaiting: delivery.awaitingDecision === true,
+      problem: gitDelivery || unavailable ? problem : null,
+    },
+  });
+}
+
+// ===== lanes =====
+
+/**
+ * The lanes strip, straight from the Overview body: one chip per lane the server lists (a lane is
+ * listed when it has runs or an unresolved capacity item), with its running count and, when stated,
+ * why it is limited. Nothing about unlisted lanes is claimed.
+ */
+export function lanesOf(overview) {
+  const lanes = Array.isArray(overview?.lanes) ? overview.lanes : [];
+  return lanes
+    .filter((lane) => lane !== null && typeof lane === "object" && typeof lane.laneKey === "string")
+    .map((lane) => ({
+      laneKey: lane.laneKey,
+      running: Number.isInteger(lane.running) && lane.running > 0 ? lane.running : 0,
+      limit: lane.capacity !== null && typeof lane.capacity === "object" && (lane.capacity.kind === "quota_exhausted" || lane.capacity.kind === "rate_limited")
+        ? lane.capacity.kind
+        : null,
+      observedAtMs: lane.capacity !== null && typeof lane.capacity === "object" ? msOf(lane.capacity.observedAt) : null,
+    }));
+}
+
 // ===== the two regions the app draws =====
 
 /** slug -> project name, from the Overview body (the name is what people read; the slug is the key). */
-function projectNamesOf(overview) {
+export function projectNamesOf(overview) {
   const names = new Map();
   for (const project of Array.isArray(overview?.projects) ? overview.projects : []) {
     if (typeof project?.slug === "string") names.set(project.slug, text(project.name) ?? project.slug);
@@ -636,16 +839,13 @@ function projectNamesOf(overview) {
  * newer publication elsewhere reads Stale until it has its own new cycle. A page with nothing cached
  * has no body to disagree with: the newest publication is used.
  */
-export function buildTopbar(net, page, nowMs) {
+export function buildTopbar(net, rawPage, nowMs) {
+  const page = canonicalPage(rawPage);
   const overview = (net.pages[page] ?? latestGeneration(net))?.bodies["/api/overview"];
   const counts = overview === undefined ? null : topbarCounts(overview);
   return {
     page,
     counts,
-    tones: {
-      needsYou: countTone("needsYou", counts === null ? null : counts.needsYou),
-      alerts: countTone("alerts", counts === null ? null : counts.alerts),
-    },
     freshness: freshnessOf(net, nowMs, page),
   };
 }
@@ -653,8 +853,11 @@ export function buildTopbar(net, page, nowMs) {
 /**
  * The page body, from the page's own retained cycle. Without it (never loaded, or only some of its
  * routes) it is a message: the problem when there is one, otherwise "loading".
+ * The Now and History pages' own view models need the view state / project filter that lives in the
+ * fragment, so buildMain hands their bodies over and app.js calls workers.nowPage / workers.workersPage.
  */
-export function buildMain({ net, page, project, visit, nowMs }) {
+export function buildMain({ net, page: rawPage, project, visit, nowMs }) {
+  const page = canonicalPage(rawPage);
   const paths = endpointsFor(page, project);
   const generation = net.pages[page] ?? null;
   if (generation === null || !paths.every((path) => generation.bodies[path] !== undefined)) {
@@ -662,24 +865,21 @@ export function buildMain({ net, page, project, visit, nowMs }) {
   }
   const refMs = msOf(generation.generatedAt) ?? nowMs;
   const bodies = generation.bodies;
+  const stale = freshnessOf(net, nowMs, page);
+  const staleMsg = stale.kind === "stale" ? (net.problem !== null ? `state.${net.problem}` : "fresh.staleNoTime") : null;
+  const mapBodies = { overview: bodies["/api/overview"], workers: bodies["/api/workers"], attention: bodies["/api/attention"] };
   const projectNames = projectNamesOf(bodies["/api/overview"]);
   const projectName = project === null ? null : projectNames.get(project) ?? project;
-  if (page === "overview") {
-    return { page, ...buildOverview({ overview: bodies["/api/overview"], workers: bodies["/api/workers"] }, { refMs, visit }) };
+  if (page === "map") {
+    return { page, project: null, projectName: null, staleMsg, refMs, bodies: mapBodies, ...buildOverview({ overview: bodies["/api/overview"], workers: bodies["/api/workers"] }, { refMs, visit }) };
   }
-  if (page === "attention") {
-    return {
-      page, project, projectName,
-      ...buildAttention({ attention: bodies["/api/attention"], workers: bodies["/api/workers"], projectNames }, { refMs, project }),
-    };
-  }
-  // The list itself is workers.js's workersPage(): it needs the view state (filters, the open run), which
-  // lives in the URL fragment next to the page, not in the polled data.
+  // now and hist: the page's own builder is workers.js's, with the fragment's state.
   return {
-    page: "workers",
+    page,
     project,
     projectName,
     refMs,
-    bodies: { overview: bodies[paths[0]], workers: bodies[paths[1]], attention: bodies[paths[2]] },
+    staleMsg,
+    bodies: { overview: bodies["/api/overview"], workers: bodies["/api/workers"], attention: bodies["/api/attention"] },
   };
 }

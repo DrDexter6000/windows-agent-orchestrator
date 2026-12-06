@@ -88,7 +88,7 @@ function makeBrowser({ hash = "", fetchImpl } = {}) {
     localStorage: makeStorage(),
     fetches: [],
     listeners: new Map(),
-    elements: { topbar: new FakeNode("div"), main: new FakeNode("div"), sidebar: new FakeNode("div") },
+    elements: { topbar: new FakeNode("div"), main: new FakeNode("div"), sidebar: new FakeNode("div"), alert: new FakeNode("div"), tabbar: new FakeNode("nav") },
   };
   browser.documentElement = new FakeNode("html");
   const fakeDocument = {

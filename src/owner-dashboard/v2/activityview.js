@@ -24,6 +24,8 @@ import { msOf } from "./model.js";
 import { ACTIVITY_FILTERS, activityRangeLabel, activityRef, activitySeqLabel } from "./activity.js";
 
 const RT_WORDS = new Set(["initialized", "streaming", "provider_retry", "process_active", "files_changed", "serve_active"]);
+// The stream status's tone classes are a constant table (the literal-class guard reads it).
+const ACT_STATUS_CLASS = Object.freeze({ live: "act-status-live", stale: "act-status-stale" });
 const rtWord = (status, lang) => t(lang, RT_WORDS.has(status) ? `sb.a.rt.${status}` : "sb.a.rt.unknown");
 
 /** The stable pieces of one Activity host: created once, updated independently afterwards. */
@@ -288,10 +290,8 @@ function eventRow(row, runId, lang, actions, fresh) {
   return h(
     "li",
     { class: `act-row${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-c act-c1" }, seqCell(row, runId, actions)),
-    h("div", { class: "act-c act-c2 mono", text: timeText(row.ts) }),
-    h("div", { class: "act-c act-c3" }, h("span", { class: "act-code mono", text: row.code })),
-    h("div", { class: "act-c act-c4" }, tagNodes(row, lang), eventBody(row, lang, actions)),
+    h("div", { class: "act-meta" }, seqCell(row, runId, actions), h("span", { class: "act-time", text: timeText(row.ts) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    h("div", { class: "act-body" }, eventBody(row, lang, actions)),
   );
 }
 
@@ -300,10 +300,8 @@ function stateRow(row, runId, lang, actions, fresh) {
   return h(
     "li",
     { class: `act-row act-state${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-c act-c1" }, seqCell(row, runId, actions)),
-    h("div", { class: "act-c act-c2 mono", text: timeText(row.ts) }),
-    h("div", { class: "act-c act-c3" }, h("span", { class: "act-code mono", text: row.code })),
-    h("div", { class: "act-c act-c4" }, h("span", { text: label }), row.reason === null ? null : h("span", { class: "muted", text: ` · ${row.reason}` }), tagNodes(row, lang)),
+    h("div", { class: "act-meta" }, seqCell(row, runId, actions), h("span", { class: "act-time", text: timeText(row.ts) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    h("div", { class: "act-body" }, h("span", { text: label }), row.reason === null ? null : h("span", { class: "muted", text: ` · ${row.reason}` })),
   );
 }
 
@@ -311,16 +309,8 @@ function foldRow(row, lang, fresh) {
   return h(
     "li",
     { class: `act-row act-fold${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-c act-c1" }, h("span", { class: "act-seq mono", text: activityRangeLabel(row.fromSeq, row.toSeq) ?? "#?" })),
-    h("div", { class: "act-c act-c2 mono", text: timeText(row.fromTs) }),
-    h("div", { class: "act-c act-c3" }, h("span", { class: "act-code mono", text: row.code })),
-    h(
-      "div",
-      { class: "act-c act-c4" },
-      h("span", { class: "act-fold-sum mono" }, chevron(false), h("span", { text: tn(lang, "sb.a.rtEvents", row.count) })),
-      h("span", { class: "muted", text: ` · ${rtWord(row.status, lang)}` }),
-      tagNodes(row, lang),
-    ),
+    h("div", { class: "act-meta" }, h("span", { class: "act-seq mono", text: activityRangeLabel(row.fromSeq, row.toSeq) ?? "#?" }), h("span", { class: "act-time", text: timeText(row.fromTs) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    h("div", { class: "act-body" }, h("span", { class: "act-fold-sum mono" }, chevron(false), h("span", { text: tn(lang, "sb.a.rtEvents", row.count) })), h("span", { class: "muted", text: ` · ${rtWord(row.status, lang)}` })),
   );
 }
 
@@ -465,7 +455,6 @@ function syncRows(frame, vm, lang, actions) {
 function filterRow(vm, lang, actions) {
   const buttons = [];
   for (const filter of ACTIVITY_FILTERS) {
-    if (buttons.length > 0) buttons.push(h("span", { class: "act-dot", "aria-hidden": "true", text: " · " }));
     buttons.push(h("button", {
       type: "button",
       class: "act-filter-btn",
@@ -501,7 +490,7 @@ function streamChildren(vm, lang, sui, actions) {
     vm.newCountExact === false && !vm.following
       ? h("span", { class: "muted act-new-note", text: t(lang, "sb.a.newEventsHole") })
       : null,
-    h("span", { class: `act-status mono act-status-${vm.freshness.kind}`, role: "status", text: statusText(vm, lang) }),
+    h("span", { class: ["act-status mono", ACT_STATUS_CLASS[vm.freshness.kind] ?? null].filter(Boolean).join(" "), role: "status", text: statusText(vm, lang) }),
     copy === null
       ? null
       : copy.result === "ok"

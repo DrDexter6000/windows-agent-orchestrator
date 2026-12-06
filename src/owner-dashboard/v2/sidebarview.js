@@ -1,162 +1,81 @@
 // src/owner-dashboard/v2/sidebarview.js
 //
-// Draws the worker side panel (detail.js's view model). DOM code, same text-safety rule as every v2 view:
-// plain text nodes only. A brief, an answer, a path or a command is drawn as the text the server sent
-// (already redacted, folded and bounded there); the panel is read-only — its buttons only open another
-// worker, pick a tab, fold a list, or copy a reference.
+// Draws the worker detail (detail.js's view model) into the detail column. DOM code, same
+// text-safety rule as every v2 view: plain text nodes only. A brief, an answer, a path or a
+// command is drawn as the text the server sent (already redacted, folded and bounded there);
+// the column is read-only — its buttons only open another run, pick a tab, fold a list, or copy
+// a reference.
+//
+// Batch 235a: the drawer is gone. Narrow, the column is the whole screen (‹ 返回 on top); wide,
+// it is the right column beside the list. The top panel is the status square + one sentence + the
+// dial, one line of 车道 · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
+// the continuation chain, and the failure diagnosis. Below it the segmented control 动态 / 交付 /
+// 任务书 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
+// stable frame.
 
-import { chevron, h, invalidateRegion, mount, silentSquare, skeletonNodes } from "./views.js";
+import { chevron, h, invalidateRegion, mount, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
+import { dialNode, stageTrack } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { renderActivity } from "./activityview.js";
 
-// The stage track's squares (visual spec §5): one SHAPE per mark, never colour alone —
-//   done    solid accent (the past is the accent, solid)
-//   current the accent OUTLINE with the accent-soft outer frame (now, not yet solid)
-//   future  an empty square, the line colour's outline
-//   bad     solid bad
-//   ended   solid faint (stopped on purpose)
-//   unknown dashed outline (nothing observed)
-// The square's aria-label names the mark in words (the label beside it names the STEP, not the mark).
-const MARK_CLASS = { done: "sym-mark-done", current: "sym-mark-current", future: "sym-mark-future", unknown: "sym-mark-unknown", bad: "sym-mark-bad", ended: "sym-mark-ended" };
-
-/** The step marks of the last draw, per panel root: only a step whose mark CHANGED animates (300 ms). */
+/**
+ * The stage track's cells whose mark changed since the last draw (done / current / bad / ended):
+ * only they animate (300 ms). The first draw of a panel animates nothing: a state arriving is not
+ * the panel opening.
+ */
 const lastMarks = new WeakMap();
-/** The pending close timer of a panel root (the drawer slides back for 350 ms before it hides). */
-const closeTimers = new WeakMap();
-/** The five stable regions of an open panel (head / axes / tabs / panel / foot), per root. */
+/** The four stable regions of an open detail (head / top / tabs / panel), per root. */
 const frames = new WeakMap();
-/** The stable Activity host inside a panel region, so its list is never rebuilt wholesale. */
+/** The stable Activity host inside the panel region, so its list is never rebuilt wholesale. */
 const activityHosts = new WeakMap();
 /** Bumped whenever a detail frame is (re)created, so an old message signature can never suppress it. */
 const frameEpoch = new WeakMap();
 
-const addClass = (node, name) => {
-  const classes = new Set(String(node.className ?? "").split(/\s+/).filter(Boolean));
-  classes.add(name);
-  node.className = [...classes].join(" ");
-};
-const removeClass = (node, name) => {
-  const classes = String(node.className ?? "").split(/\s+/).filter((cls) => cls !== "" && cls !== name);
-  node.className = classes.join(" ");
-};
-/**
- * Reduced motion: show the result at once. An environment that cannot answer `matchMedia` (the Node tests'
- * fake window, a very old browser) is treated as reduced: no animation is better than a stuck panel.
- */
-const reducedMotion = () => {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
-};
-
-/**
- * The step ids whose mark changed since the last draw (done / current / bad / ended). The first draw of a
- * panel animates nothing: the design's 300 ms line growth is "a state arrived", not "the panel opened".
- */
-function arrivedSteps(root, vm) {
+function arrivedCells(root, vm) {
   const previous = lastMarks.get(root);
   const sameRun = previous !== undefined && previous.runId === vm.runId;
   const next = new Map();
   const arrived = new Set();
-  const collect = (axis, steps) => {
-    for (const step of steps) {
-      const key = `${axis}:${step.id}`;
-      next.set(key, step.mark);
-      if (sameRun && previous.marks.get(key) !== step.mark && step.mark !== "future") arrived.add(key);
-    }
-  };
-  collect("run", vm.axes.run.steps);
-  if (vm.axes.delivery !== null) collect("delivery", vm.axes.delivery.steps);
+  for (const cell of vm.track.cells) {
+    next.set(cell.id, cell.mark);
+    if (sameRun && previous.marks.get(cell.id) !== cell.mark && cell.mark !== "future" && cell.mark !== "unknown") arrived.add(cell.id);
+  }
   lastMarks.set(root, { runId: vm.runId, marks: next });
   return arrived;
 }
 
-// ===== axes =====
+// ===== the top panel =====
 
-function stepNode(step, lang, label, arrived = false, axis = "run") {
-  return h(
-    "li",
-    { class: `step step-${step.mark}${arrived ? " step-arrive" : ""}`, "data-step": `${axis}:${step.id}` },
-    h("span", { class: `sym ${MARK_CLASS[step.mark] ?? "sym-mark-unknown"}`, role: "img", "aria-label": t(lang, `sb.mark.${step.mark}`) }),
-    h("span", { class: "step-label", text: label }),
-  );
+/** The one status sentence: how the run stands (its own health word), waiting named when it waits. */
+function statusWords(vm, lang) {
+  const health = vm.health;
+  const word = health.terminal ? t(lang, `sb.state.${health.word}`) : t(lang, `health.${health.word}`);
+  return vm.track.current === "decide" ? `${word} · ${t(lang, "st.now.decide")}` : word;
 }
 
-function axisRow(name, steps, lang, notes) {
-  return h(
-    "div",
-    { class: "axis" },
-    h("span", { class: "axis-name", text: name }),
-    h("ol", { class: "steps" }, steps),
-    notes.length > 0 ? h("div", { class: "axis-notes" }, notes) : null,
-  );
-}
-
-function runAxisNode(axis, lang, arrived) {
-  const notes = [];
-  if (axis.stageUnknown) notes.push(h("span", { class: "tone-warn", text: t(lang, "sb.stageUnknown") }));
-  if (axis.startingAgeMs !== null) {
-    notes.push(h("span", { class: axis.startingSlow ? "tone-warn" : "muted", text: t(lang, "sb.startingFor", { d: formatDuration(lang, axis.startingAgeMs) }) }));
+/** The dial of the top panel (the cards' own words): waiting for the Lead counts from the
+ * delivery's settle moment (the decision's own clock), still running from its start, ended does
+ * not tick. A wait without a settle clock is not invented: it keeps the run dial. */
+function panelDial(vm, lang) {
+  const waitingMs = vm.track.current === "decide" && Number.isFinite(vm.deliverable?.decision?.awaitingForMs) ? vm.deliverable.decision.awaitingForMs : null;
+  if (waitingMs !== null) {
+    const ref = typeof vm.refMs === "number" ? vm.refMs : Date.now();
+    return dialNode("wait", ref - waitingMs, lang);
   }
-  return axisRow(t(lang, "sb.axis.run"), axis.steps.map((step) => stepNode(step, lang, t(lang, `sb.step.${step.id}`), arrived.has(`run:${step.id}`), "run")), lang, notes);
+  if (vm.health.terminal) return h("span", { class: "dur mono", text: t(lang, "sb.ranFor", { d: formatDuration(lang, vm.elapsedMs ?? 0) }) });
+  if (typeof vm.elapsedMs !== "number") return null;
+  const since = (typeof vm.refMs === "number" ? vm.refMs : Date.now()) - vm.elapsedMs;
+  return dialNode("run", since, lang);
 }
 
-function previousDecisionWord(decision, lang) {
-  return t(lang, `sb.prev.${decision === "accepted" || decision === "rejected" || decision === "superseded" ? decision : "pending"}`);
+function trackArrived(track, arrived, lang) {
+  const node = stageTrack(track, lang, true);
+  for (const cell of node.querySelectorAll?.("[data-st]") ?? []) {
+    if (arrived.has(cell.getAttribute("data-st"))) cell.className = `${cell.className} st-arrive`;
+  }
+  return node;
 }
-
-function deliveryAxisNode(axis, lang, actions, arrived) {
-  const steps = axis.steps.map((step) => {
-    const label = t(lang, `sb.step.${step.id}`);
-    const detail = step.id === "verify" && step.detail !== null && step.detail !== undefined ? ` · ${t(lang, `sb.d.vstatus.${step.detail}`)}` : "";
-    return stepNode(step, lang, `${label}${detail}`, arrived.has(`delivery:${step.id}`), "delivery");
-  });
-  const notes = [];
-  if (axis.problem !== null) notes.push(h("span", { class: "tone-warn", text: t(lang, `sb.delivery.problem.${axis.problem}`) }));
-  if (axis.reverify !== null) notes.push(h("span", { class: "muted", text: `${t(lang, "sb.reverify")}: ${axis.reverify}` }));
-  return [
-    axisRow(t(lang, "sb.axis.delivery"), steps, lang, notes),
-    axis.round === null
-      ? null
-      : h(
-        "p",
-        { class: "axis-round" },
-        h("span", { text: t(lang, axis.round.complete ? "sb.round" : "sb.roundAtLeast", { n: axis.round.number }) }),
-        axis.round.continues === null
-          ? null
-          : [
-            h("span", { text: ` · ${t(lang, "sb.continues")} ` }),
-            h("button", { type: "button", class: "link-btn mono", "data-fk": "prev-round", on: { click: () => actions.openWorker(axis.round.continues) }, text: axis.round.continues }),
-            axis.round.continuesDecision === null ? null : h("span", { text: ` (${previousDecisionWord(axis.round.continuesDecision, lang)})` }),
-          ],
-      ),
-  ];
-}
-
-function consultAxisNode(axis, lang, actions) {
-  const state = axis.seatState === null ? t(lang, "at.runState.unknown") : t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(axis.seatState) ? axis.seatState : "unknown"}`);
-  return h(
-    "div",
-    { class: "axis axis-review" },
-    h("span", { class: "axis-name", text: t(lang, "sb.axis.review") }),
-    h(
-      "div",
-      { class: "axis-notes" },
-      h("span", { text: t(lang, "sb.review.thisSeat", { state }) }),
-      axis.replied === null ? null : h("span", { text: ` · ${t(lang, axis.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
-      h("span", { class: "mono", text: ` · ${t(lang, "ov.seats", { in: axis.seatsIn, total: axis.seatsTotal })}` }),
-      h("span", { class: axis.complete ? "muted" : "tone-warn", text: ` · ${t(lang, axis.complete ? "sb.review.complete" : "sb.review.incomplete")}` }),
-      axis.reviewedRunId === null
-        ? null
-        : [
-          h("span", { text: ` · ${t(lang, "sb.review.reviewed")} ` }),
-          h("button", { type: "button", class: "link-btn mono", "data-fk": "reviewed-run", on: { click: () => actions.openWorker(axis.reviewedRunId) }, text: axis.reviewedRunId }),
-        ],
-    ),
-  );
-}
-
-// ===== header =====
 
 function failureNode(failure, lang) {
   const rows = [];
@@ -164,8 +83,9 @@ function failureNode(failure, lang) {
   if (reason !== "") rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, "sb.diag") }), h("dd", { class: "mono", text: reason })));
   const iso = failure.isolation;
   if (iso !== null) {
-    for (const [key, value] of [["reason", iso.reason], ["destination", iso.destination], ["reported", iso.reportedPath], ["resolved", iso.resolvedPath], ["physicalLanding", iso.physicalLanding], ["escapedAt", iso.escapedAt]]) {
-      if (value !== null) rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, `sb.iso.${key}`) }), h("dd", { class: "mono", text: value })));
+    for (const [key, label] of [["reason", "sb.iso.reason"], ["destination", "sb.iso.destination"], ["reportedPath", "sb.iso.reported"], ["resolvedPath", "sb.iso.resolved"], ["physicalLanding", "sb.iso.physicalLanding"], ["escapedAt", "sb.iso.escapedAt"]]) {
+      const value = iso[key];
+      if (value !== null) rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, label) }), h("dd", { class: "mono", text: value })));
     }
   }
   for (const entry of failure.evidence) {
@@ -178,45 +98,101 @@ function healthWord(health, lang) {
   return health.terminal ? t(lang, `sb.state.${health.word}`) : t(lang, `health.${health.word}`);
 }
 
-function headerNodes(vm, lang, actions) {
-  const sub = [t(lang, `type.${vm.type}`), vm.lane, vm.projectName].filter((part) => part !== null && part !== "").join(" · ");
+/** The continuation chain: 第 1 轮 · 已退回 → 第 2 轮 · 进行中 (the previous round opens). */
+function roundChain(vm, lang, actions) {
+  const round = vm.round;
+  if (round === null) return null;
+  const nodes = [];
+  if (round.continues !== null) {
+    const prevWord = t(lang, `sb.prev.${["accepted", "rejected", "superseded"].includes(round.continuesDecision) ? round.continuesDecision : "pending"}`);
+    nodes.push(
+      h("span", { class: "chain-node" },
+        h("button", { type: "button", class: "link-btn mono", "data-fk": "prev-round", on: { click: () => actions.openWorker(round.continues) }, text: `${t(lang, "wk.round", { n: round.number - 1 })} · ${prevWord} · ${round.continues}` })),
+      h("span", { class: "chain-ar", "aria-hidden": "true", text: "→" }),
+    );
+  }
+  const current = vm.health.terminal
+    ? `${t(lang, "wk.round", { n: round.number })} · ${healthWord(vm.health, lang)}`
+    : `${t(lang, "wk.round", { n: round.number })} · ${t(lang, "wk.stage.active")}`;
+  nodes.push(h("span", { class: "chain-node chain-cur", text: current }));
+  return h("div", { class: "chain" }, nodes);
+}
+
+/** The review seat's facts line (本席 … · 已到 N / M 席 · 被审的运行). */
+function consultLine(consult, lang, actions) {
+  const state = consult.seatState === null ? t(lang, "at.runState.unknown") : t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(consult.seatState) ? consult.seatState : "unknown"}`);
+  return h(
+    "p",
+    { class: "sb-consult" },
+    h("span", { text: t(lang, "sb.review.thisSeat", { state }) }),
+    consult.replied === null ? null : h("span", { text: ` · ${t(lang, consult.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
+    h("span", { class: "mono", text: ` · ${t(lang, "ov.seats", { in: consult.seatsIn, total: consult.seatsTotal })}` }),
+    h("span", { class: consult.complete ? "muted" : "tone-warn", text: ` · ${t(lang, consult.complete ? "sb.review.complete" : "sb.review.incomplete")}` }),
+    consult.reviewedRunId === null
+      ? null
+      : [
+        h("span", { text: ` · ${t(lang, "sb.review.reviewed")} ` }),
+        h("button", { type: "button", class: "link-btn mono", "data-fk": "reviewed-run", on: { click: () => actions.openWorker(consult.reviewedRunId) }, text: consult.reviewedRunId }),
+      ],
+  );
+}
+
+function topPanelNodes(vm, lang, actions, arrived) {
   const health = vm.health;
-  const healthParts = [healthWord(health, lang)];
-  if (health.progressAgoMs !== null) healthParts.push(t(lang, "sb.lastProgress", { ago: formatAgo(lang, health.progressAgoMs) }));
-  if (health.heartbeatAgoMs !== null) healthParts.push(t(lang, "sb.lastHeartbeat", { ago: formatAgo(lang, health.heartbeatAgoMs) }));
+  const subParts = [vm.lane, vm.projectName, health.progressAgoMs !== null ? t(lang, "sb.lastProgress", { ago: formatAgo(lang, health.progressAgoMs) }) : null]
+    .filter((part) => part !== null && part !== undefined && part !== "");
   return [
     h(
       "div",
-      { class: "sb-title-row" },
-      h("h2", { class: "sb-title" }, h("span", { text: vm.title }), vm.subtitle === null ? null : h("span", { class: "sb-subtitle", text: vm.subtitle })),
-      h("span", { class: "sb-run mono", text: vm.runId }),
-      h("button", { type: "button", class: "sb-close", "aria-label": t(lang, "sb.close"), "data-fk": "sb-close", on: { click: () => actions.closeWorker() }, text: "✕" }),
+      { class: "panel" },
+      h("div", { class: "stat" }, h("span", { class: `sym ${SYM_CLASS[vm.track.current === "decide" ? "warn" : health.tone] ?? "sym-unknown"}`, role: "img", "aria-label": statusWords(vm, lang) }), h("span", { text: statusWords(vm, lang) }), h("span", { class: "stat-dial" }, panelDial(vm, lang))),
+      h("p", { class: "panel-sub", text: t(lang, "say.sub", { lane: vm.lane ?? "—", name: vm.projectName ?? "—", ago: health.progressAgoMs !== null ? formatAgo(lang, health.progressAgoMs) : t(lang, "ago.now") }) }),
+      trackArrived(vm.track, arrived, lang),
+      vm.consult === null ? null : consultLine(vm.consult, lang, actions),
+      roundChain(vm, lang, actions),
+      vm.notes.stageUnknown ? h("p", { class: "sb-note", role: "status", text: t(lang, "sb.stageUnknown") }) : null,
+      vm.notes.startingAgeMs !== null
+        ? h("p", { class: `sb-note${vm.notes.startingSlow ? " tone-warn" : ""}`, role: "status", text: t(lang, "sb.startingFor", { d: formatDuration(lang, vm.notes.startingAgeMs) }) })
+        : null,
+      vm.problem !== null ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, `sb.delivery.problem.${vm.problem}`) }) : null,
+      health.failure === null ? null : failureNode(health.failure, lang),
+      vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
+      vm.stale ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, "sb.stale") }) : null,
     ),
-    h(
-      "p",
-      { class: "sb-sub" },
-      h("span", { text: sub }),
-      vm.elapsedMs === null ? null : h("span", { class: "sb-elapsed mono", text: t(lang, health.terminal ? "sb.ranFor" : "sb.runningFor", { d: formatDuration(lang, vm.elapsedMs) }) }),
-    ),
-    h("p", { class: "sb-health" }, silentSquare(health.tone), h("span", { text: healthParts.join(" · ") })),
-    health.failure === null ? null : failureNode(health.failure, lang),
-    vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
-    vm.stale ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, "sb.stale") }) : null,
   ];
 }
 
-// ===== tabs =====
+// ===== header (‹ 返回 + title) =====
 
-const tabsButtons = (tab, lang, actions) => TABS.map((id) => h("button", {
-  type: "button",
-  class: "sb-tab",
-  "aria-pressed": tab === id ? "true" : "false",
-  "data-fk": `tab:${id}`,
-  on: { click: () => actions.setTab(id) },
-  text: t(lang, `sb.tab.${id}`),
-}));
+function headNodes(vm, lang, actions, copy = null) {
+  return [
+    h(
+      "div",
+      { class: "dhead" },
+      h("button", { type: "button", class: "back", "data-fk": "sb-back", on: { click: () => actions.closeRun() }, text: `‹ ${t(lang, "sb.back")}` }),
+      h("span", { class: "dhead-ttl", title: vm.title }, h("span", { text: vm.title }), vm.subtitle === null ? null : h("span", { class: "sb-subtitle", text: vm.subtitle })),
+      h("button", { type: "button", class: "btn sb-copy-lead", "data-fk": "sb-copy-lead", on: { click: () => actions.copyWorkerRef(vm) }, text: t(lang, copy === "ok" ? "at.copied" : copy === "fail" ? "at.copyFailed" : "sb.copyLead") }),
+    ),
+  ];
+}
 
-// ===== Deliverable =====
+function messageNodes(vm, lang, actions) {
+  let key = "sb.error";
+  if (vm.message === "loading") key = "sb.loading";
+  else if (vm.message === "notFound" || vm.message === "unavailable") key = `sb.${vm.message}`;
+  else if (vm.problem === "unauthorized") key = "state.unauthorized";
+  return [
+    h(
+      "div",
+      { class: "dhead" },
+      h("button", { type: "button", class: "back", "data-fk": "sb-back", on: { click: () => actions.closeRun() }, text: `‹ ${t(lang, "sb.back")}` }),
+      h("span", { class: "dhead-ttl mono", text: vm.runId }),
+    ),
+    vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
+    vm.message === "loading" ? skeletonNodes() : null,
+    h("div", { class: "sb-body" }, h("p", { class: "message", role: "status", text: t(lang, key) })),
+  ];
+}
 
 const sourceWord = (source, lang) => t(lang, source === "system_observed" || source === "worker_reported" ? `sb.d.source.${source}` : "sb.d.source.unknown");
 
@@ -417,53 +393,29 @@ function briefNodes(vm, lang) {
   ];
 }
 
-function footerNodes(vm, lang, sui, actions) {
-  const copy = sui.copy !== null && sui.copy !== undefined ? sui.copy : null;
-  return [
-    h("code", { class: "ref mono", "data-ref": `worker:${vm.runId}`, text: vm.ref }),
-    h("button", { type: "button", class: "btn", "data-fk": "sb-copy", on: { click: () => actions.copyWorkerRef(vm) }, text: t(lang, copy === "ok" ? "at.copied" : "at.copy") }),
-    copy === "fail" ? h("span", { class: "copy-status", role: "status", text: t(lang, "at.copyFailed") }) : null,
-  ];
-}
+// The footer is gone (235b acceptance): the machine reference is not shown and copying has ONE
+// entry, the head's Copy for the Lead (its copied text still carries the reference).
 
-function messageNodes(vm, lang, actions) {
-  let key = "sb.error";
-  if (vm.message === "loading") key = "sb.loading";
-  else if (vm.message === "notFound" || vm.message === "unavailable") key = `sb.${vm.message}`;
-  else if (vm.problem === "unauthorized") key = "state.unauthorized";
-  return [
-    h(
-      "div",
-      { class: "sb-title-row" },
-      h("h2", { class: "sb-title", text: vm.runId }),
-      h("button", { type: "button", class: "sb-close", "aria-label": t(lang, "sb.close"), "data-fk": "sb-close", on: { click: () => actions.closeWorker() }, text: "✕" }),
-    ),
-    vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
-    vm.message === "loading" ? skeletonNodes() : null,
-    h("p", { class: "message", role: "status", text: t(lang, key) }),
-  ];
-}
-
-// ===== the panel's stable regions =====
+// ===== the column's stable regions =====
 
 /**
- * Five direct children of the aside, created once and updated separately afterwards: the header, the two
- * progress axes, the tabs, the tab body and the footer. A quiet poll may redraw the header (its ages tick)
- * without touching the Activity list, a selection or the scroll position.
+ * Five direct children of the aside, created once and updated separately afterwards: the head
+ * (‹ 返回 + title), the top panel, the segmented control and the tab body. A quiet poll
+ * may redraw the panel (its ages tick) without touching the Activity list, a selection or the
+ * scroll position.
  */
 function ensureFrame(root) {
   const current = frames.get(root);
-  if (current !== undefined && root.children.length === 5 && root.children[0] === current.head && root.children[4] === current.foot) {
+  if (current !== undefined && root.children.length === 4 && root.children[0] === current.head) {
     current.created = false;
     return current;
   }
   const head = h("div", { class: "sb-head" });
-  const axes = h("div", { class: "sb-axes" });
+  const top = h("div", { class: "sb-top" });
   const tabs = h("nav", { class: "sb-tabs" });
   const panel = h("div", { class: "sb-panel" });
-  const foot = h("footer", { class: "sb-foot" });
-  root.replaceChildren(head, axes, tabs, panel, foot);
-  const next = { head, axes, tabs, panel, foot, created: true };
+  root.replaceChildren(head, top, tabs, panel);
+  const next = { head, top, tabs, panel, created: true };
   frames.set(root, next);
   frameEpoch.set(root, (frameEpoch.get(root) ?? 0) + 1);
   return next;
@@ -479,63 +431,44 @@ function ensureActivityHost(panel) {
   return next;
 }
 
-const headSignature = (vm, lang) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.stale, lang]);
-const axesSignature = (vm, lang) => JSON.stringify(["axes", vm.axes, lang]);
+/** The segmented control: the sliding block is positioned by the [data-tab] attribute, CSS only. */
+function segNode(tab, lang, actions) {
+  return h(
+    "nav",
+    { class: "seg", "data-tab": tab, "aria-label": t(lang, "sb.tabs") },
+    h("span", { class: "hl", "aria-hidden": "true" }),
+    TABS.map((id) => h("button", {
+      type: "button",
+      class: "seg-btn",
+      "aria-pressed": tab === id ? "true" : "false",
+      "data-fk": `tab:${id}`,
+      on: { click: () => actions.setTab(id) },
+      text: t(lang, `sb.tab.${id}`),
+    })),
+  );
+}
+
+const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, copy, lang]);
+const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, lang]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
-const footSignature = (vm, lang, sui) => JSON.stringify(["foot", vm.runId, vm.ref, sui.copy, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])
   : JSON.stringify(["brief", vm.brief, lang]));
 
 /**
- * Draw the side panel into `root` (an <aside>): hidden and empty while no worker is open. `sui` is
+ * Draw the detail into `root` (an <aside>): hidden and empty while no run is open. `sui` is
  * { tab, filesOpen, imageOpen, copy, eventCopy }; `wanted` the images the Deliverable needs
  * (detail.imagesWanted), `views` the image store's view (id -> { state, url }) and `activity` the
  * Activity tab's view model (activity.buildActivityView of the feed).
  *
- * Closing is the one change that keeps the DOM for a moment: the panel slides back for 350 ms (CSS) and is
- * hidden after that, unless the Owner reduced motion — then it is hidden at once.
+ * Closing hides the column at once: it is a column now, not a drawer that slides back.
  */
 export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activity = null) {
   if (vm === null) {
-    const timer = closeTimers.get(root);
-    if (root.getAttribute("hidden") !== null) {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        closeTimers.delete(root);
-        removeClass(root, "sb-closing");
-      }
-      return false;
-    }
-    if (reducedMotion()) {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        closeTimers.delete(root);
-      }
-      removeClass(root, "sb-closing");
-      root.setAttribute("hidden", "");
-      lastMarks.delete(root);
-      return mount(root, "closed", () => []);
-    }
-    if (timer === undefined) {
-      addClass(root, "sb-closing");
-      const closing = setTimeout(() => {
-        closeTimers.delete(root);
-        removeClass(root, "sb-closing");
-        root.setAttribute("hidden", "");
-        lastMarks.delete(root);
-        mount(root, "closed", () => []);
-      }, 350);
-      closeTimers.set(root, closing);
-    }
-    return false;
+    root.setAttribute("hidden", "");
+    lastMarks.delete(root);
+    return mount(root, "closed", () => []);
   }
-  const closing = closeTimers.get(root);
-  if (closing !== undefined) {
-    clearTimeout(closing);
-    closeTimers.delete(root);
-  }
-  removeClass(root, "sb-closing");
   root.removeAttribute("hidden");
   root.setAttribute("aria-label", t(lang, "sb.label"));
 
@@ -547,18 +480,14 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
   let changed = frame.created;
   const tab = activeTab(sui.tab, vm.defaultTab);
 
-  changed = mount(frame.head, headSignature(vm, lang), () => headerNodes(vm, lang, actions)) || changed;
+  const copy = sui.copy !== null && sui.copy !== undefined ? sui.copy : null;
+  changed = mount(frame.head, headSignature(vm, lang, copy), () => headNodes(vm, lang, actions, copy)) || changed;
 
-  const arrived = arrivedSteps(root, vm);
-  const axes = [
-    runAxisNode(vm.axes.run, lang, arrived),
-    vm.axes.delivery === null ? null : deliveryAxisNode(vm.axes.delivery, lang, actions, arrived),
-    vm.axes.consult === null ? null : consultAxisNode(vm.axes.consult, lang, actions),
-  ];
-  changed = mount(frame.axes, axesSignature(vm, lang), () => axes) || changed;
+  const arrived = arrivedCells(root, vm);
+  changed = mount(frame.top, topSignature(vm, lang), () => topPanelNodes(vm, lang, actions, arrived)) || changed;
 
   frame.tabs.setAttribute("aria-label", t(lang, "sb.tabs"));
-  changed = mount(frame.tabs, tabsSignature(tab, lang), () => tabsButtons(tab, lang, actions)) || changed;
+  changed = mount(frame.tabs, tabsSignature(tab, lang), () => [segNode(tab, lang, actions)]) || changed;
 
   if (tab === "activity") {
     if (activity === null) {
@@ -575,6 +504,5 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
       : briefNodes(vm, lang))) || changed;
   }
 
-  changed = mount(frame.foot, footSignature(vm, lang, sui), () => footerNodes(vm, lang, sui, actions)) || changed;
   return changed;
 }

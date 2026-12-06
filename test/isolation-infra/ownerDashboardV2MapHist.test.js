@@ -1,0 +1,802 @@
+// test/isolation-infra/ownerDashboardV2MapHist.test.js
+//
+// Batch 235b: the Map page (projects → runs, after the Owner's prototype) and the History page
+// (search + chip filters + one compact column of rows), plus the six leftovers of the 235a
+// acceptance round:
+//   A  wide: an open detail never hides the list column (the full-screen rule is narrow-only)
+//   B  the detail panel's top-right dial (waiting counts from the delivery, in the cards' words)
+//   D  the activity stream bar: spacing between the square and its words, row inside the margins
+//   E  the copy box: the sentence on one line, the hint under it, the button on the right
+//   F  the Now page's finished section: the first eight, the rest behind a History link
+//   W  the wording sweep: no Attention/anomalies/liveness/unsettled/settle; zh without English UI words
+//
+// Fixture discipline (the batches' rule): the list rows and attention items are the real
+// /api/overview, /api/workers and /api/attention bodies through the real server; the panel body is
+// projectWorkerDetail's real output for fixture transcripts. Deterministic: no network, no browser.
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { projectWorkerDetail } from "../../src/application/ownerWorkerDetail.js";
+import * as model from "../../src/owner-dashboard/v2/model.js";
+import * as workers from "../../src/owner-dashboard/v2/workers.js";
+import * as detail from "../../src/owner-dashboard/v2/detail.js";
+import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
+const readV2 = (name) => readFileSync(join(V2, name), "utf8");
+const cssSource = readV2("styles.css");
+const cssRule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*+?^$\\/]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(cssSource)?.[1] ?? "";
+/** The body of one top-level @media block (its inner rules end indented; the block closes at column 0). */
+const mediaBlock = (query) => new RegExp(`@media ${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)\\n\\}\\n`).exec(cssSource)?.[1] ?? "";
+
+// ===== the real server, driven without a socket =====
+
+function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
+  const req = { method, url, headers: { ...headers } };
+  const state = { statusCode: 200, headers: {}, body: "" };
+  const res = {
+    setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
+    writeHead(status) { state.statusCode = status; },
+    write(c) { state.body += typeof c === "string" ? c : Buffer.from(c).toString("utf8"); },
+    end(c) { if (c !== undefined) this.write(c); },
+  };
+  return Promise.resolve(handler(req, res)).then(() => ({ status: state.statusCode, headers: state.headers, body: state.body }));
+}
+
+const makeServer = (extra = {}) => createOwnerDashboardServer({
+  runDir: "/server/owned/runs",
+  env: {},
+  nowFn: () => 1_000_000,
+  ...extra,
+});
+
+const GEN = "2026-11-26T10:42:18.000Z";
+const GEN_MS = Date.parse(GEN);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const ago = (ms) => new Date(GEN_MS - ms).toISOString();
+const COMMIT = (ch) => ch.repeat(40);
+const NONE = { status: "none", reason: null };
+
+const snapProject = (slug, name = slug) => ({ slug, name, repo: "available", branchesObservedAt: GEN, consultRecords: "available" });
+function snapRun(runId, over = {}) {
+  return {
+    runId,
+    project: { slug: "shop-api", name: "shop-api" },
+    availability: "ok",
+    state: "completed",
+    terminal: true,
+    liveness: "terminal",
+    stage: "terminal",
+    agentId: "glm-pro",
+    laneId: "glm-pro",
+    roleId: "coder",
+    readOnly: false,
+    deliveryRequested: false,
+    title: `title of ${runId}`,
+    titleBasis: "first_line",
+    taskType: "code",
+    typeBasis: "persisted",
+    startedAt: ago(5 * HOUR),
+    terminalAt: ago(4 * HOUR),
+    terminalSeq: null,
+    stageSince: ago(5 * HOUR),
+    lastEffectAt: ago(4 * HOUR),
+    quietSince: ago(5 * HOUR),
+    quietSinceSeq: null,
+    lastVitalAt: ago(4 * HOUR),
+    lastHeartbeatAt: null,
+    lastProcessActiveAt: null,
+    retryOf: null,
+    parentRunId: null,
+    delivery: null,
+    failure: null,
+    capacity: null,
+    lineageRootRunId: runId,
+    lineageRootConflict: false,
+    supersessionUndeterminable: false,
+    legalDecision: null,
+    supersededByRunId: null,
+    ...over,
+  };
+}
+const snapLive = (runId, over = {}) => snapRun(runId, {
+  state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null, startedAt: ago(10 * MIN), lastEffectAt: ago(MIN), ...over,
+});
+const snapDelivery = (over = {}) => ({
+  settlement: { status: "settled", reason: "delivery_settled" },
+  commit: COMMIT("c"),
+  changedCount: 3,
+  verification: { status: "passed", reverify: NONE },
+  acceptance: { status: "pending", decidedAt: null, decidedSeq: null },
+  settledAt: ago(HOUR),
+  settledSeq: null,
+  ambiguous: false,
+  packagingFailure: null,
+  isolationFailure: null,
+  branchPresent: true,
+  ...over,
+});
+const snapSeat = (runId, q1, over = {}) => ({ agentId: `seat_${runId}`, runId, runState: q1 === null ? "running" : "completed", q1, replied: q1 !== null, ...over });
+const snapConsult = (over = {}) => ({
+  consultId: "consult_order", projectSlug: "shop-api", createdAt: ago(25 * MIN), reviewedRunId: "run_rev", q1Declared: true, declaredFields: null, seats: [], ...over,
+});
+const snapshotOf = ({ runs = [], consults = [], projects = [snapProject("shop-api")] } = {}) => ({ generatedAt: GEN, projects, runs, consults });
+
+async function chain(snapshot, now = GEN_MS) {
+  const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
+  const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => now });
+  assert.equal(await s.refreshNow(), "ready");
+  const get = async (url) => {
+    const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });
+    assert.equal(r.status, 200, url);
+    return JSON.parse(r.body);
+  };
+  return { overview: await get("/api/overview"), workers: await get("/api/workers"), attention: await get("/api/attention"), get };
+}
+
+/**
+ * The shop: a waiting delivery review with three seats (two answered), a running pair, a starting
+ * run, a finished pair with one settled delivery waiting for the Lead, one failed run — the shape
+ * the Now file's fixture draws, lean enough to count entries by hand.
+ */
+function shopSnapshot() {
+  const runs = [
+    snapLive("run_r1", { title: "Migrate orders table", startedAt: ago(38 * MIN), lastEffectAt: ago(40 * MIN) }),
+    snapLive("run_r2", { laneId: "opus", agentId: "opus", title: "Refactor payment module", startedAt: ago(20 * MIN), lastEffectAt: ago(20_000) }),
+    snapLive("run_st", { title: "Warm up", state: "pending", stage: "starting", startedAt: ago(20_000), lastEffectAt: null }),
+    snapRun("run_rev", { title: "Order export", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(HOUR), settledSeq: 7 }) }),
+    snapRun("run_s1", { title: "Seat one", laneId: "sol", agentId: "sol", taskType: "delivery_review", terminalAt: ago(40 * MIN), terminalSeq: 12 }),
+    snapRun("run_s2", { title: "Seat two", laneId: "astra", agentId: "astra", taskType: "delivery_review", terminalAt: ago(30 * MIN), terminalSeq: 14 }),
+    snapLive("run_k", { title: "Delivery review: order export", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(6 * MIN), lastEffectAt: ago(5 * MIN) }),
+    snapRun("run_pay", { title: "Refactor payment module", deliveryRequested: true, terminalAt: ago(HOUR), delivery: snapDelivery({ commit: COMMIT("b"), verification: { status: "failed", reverify: NONE }, settledAt: ago(12 * MIN), settledSeq: 52 }) }),
+    snapRun("run_done1", { title: "Done one", terminalAt: ago(HOUR) }),
+    snapRun("run_fail", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
+  ];
+  return snapshotOf({
+    runs,
+    consults: [snapConsult({ seats: [snapSeat("run_s1", "PASS"), snapSeat("run_s2", "FIX_FIRST"), snapSeat("run_k", null)] })],
+    projects: [snapProject("shop-api")],
+  });
+}
+
+let shopOnce = null;
+const getShop = () => (shopOnce ??= chain(shopSnapshot()));
+
+const OK = (body) => ({ ok: true, body });
+const OVERVIEW = "/api/overview";
+const WORKERS = "/api/workers";
+const ATTENTION = "/api/attention";
+const netOf = (bodies, prev = model.INITIAL_NET, nowMs = GEN_MS) => {
+  const byPath = { [OVERVIEW]: bodies.overview, [WORKERS]: bodies.workers, [ATTENTION]: bodies.attention };
+  let net = prev;
+  for (const name of ["now", "map", "hist"]) {
+    const paths = model.endpointsFor(name);
+    net = model.applyCycle(net, { page: name, paths, results: paths.map((path) => OK(byPath[path.split("?")[0]])) }, nowMs);
+  }
+  return net;
+};
+const visitFirst = () => ({ kind: "first", cutoffMs: null });
+const mainOf = async (page, bodies = null) => model.buildMain({ net: netOf(bodies ?? await getShop()), page, project: null, visit: visitFirst(), nowMs: GEN_MS });
+
+/** The map page's vm: buildMain's map result (the blocks' ordering facts) plus the runs per project. */
+const mapVmOf = async (bodies = null) => workers.mapPage(await mainOf("map", bodies));
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.textContent = text; this.parent = null; }
+  get parentNode() { return this.parent; }
+}
+
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
+    this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
+  }
+  get parentNode() { return this.parent; }
+  get textContent() { return this.ownText !== null ? this.ownText : this.children.map((c) => c.textContent).join(""); }
+  set textContent(value) { this.ownText = String(value); this.children = []; }
+  append(...nodes) {
+    for (const node of nodes) {
+      assert.ok(node instanceof FakeNode || node instanceof FakeText, `only nodes can be appended, got ${String(node)}`);
+      node.parent = this;
+      this.children.push(node);
+    }
+  }
+  replaceChildren(...nodes) {
+    if (fakeDocument.activeElement !== null && this.contains(fakeDocument.activeElement)) fakeDocument.activeElement = null;
+    for (const old of this.children) old.parent = null;
+    this.children = [];
+    this.ownText = null;
+    this.append(...nodes);
+  }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  addEventListener(event, fn) { this.listeners.set(event, [...(this.listeners.get(event) ?? []), fn]); }
+  click() { for (const fn of this.listeners.get("click") ?? []) fn({ type: "click" }); }
+  fire(event, payload) { for (const fn of this.listeners.get(event) ?? []) fn({ type: event, target: this, ...payload }); }
+  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+  focus() { fakeDocument.activeElement = this; }
+  walk(visit) { for (const child of this.children) { if (child instanceof FakeNode) { visit(child); child.walk(visit); } } }
+  querySelectorAll(selector) {
+    const attr = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    assert.ok(attr, `fake DOM supports only [attr] selectors, got ${selector}`);
+    const out = [];
+    this.walk((node) => { if (node.attrs.has(attr)) out.push(node); });
+    return out;
+  }
+}
+
+const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text) };
+const fakeSelection = { rangeCount: 0, isCollapsed: true, anchorNode: null };
+globalThis.document = fakeDocument;
+globalThis.window = { getSelection: () => fakeSelection };
+after(() => { delete globalThis.document; delete globalThis.window; });
+
+const { renderMain } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
+const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
+
+const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
+const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
+const byTag = (root, tag) => find(root, (n) => n.tag === tag);
+const region = (tag = "div") => { const node = new FakeNode(tag); fakeDocument.activeElement = null; return node; };
+const recorder = () => {
+  const calls = [];
+  const rec = (name) => (...args) => { calls.push([name, ...args]); };
+  return {
+    calls,
+    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting"].map((n) => [n, rec(n)])),
+  };
+};
+const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
+const UI0 = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+const pageOf = (vm, lang = "en", actions = recorder()) => { const root = region(); renderWorkersPage(root, vm, lang, actions); return { root, actions }; };
+
+// =====================================================================
+// A) wide: an open detail never hides the list column
+// =====================================================================
+
+test("A1 the full-screen detail is a NARROW rule only: wide keeps all three columns beside each other", () => {
+  const narrow = mediaBlock("(width < 900px)");
+  assert.match(narrow, /html\[data-detail="open"\] \.listcol\s*\{\s*display:\s*none/, "narrow: an open detail hides the list column (with the top bar and the Need-you bar)");
+  assert.match(narrow, /html\[data-detail="open"\] \.detailcol\s*\{\s*display:\s*block/, "narrow: the detail takes the screen");
+  // The rules live ONLY inside the narrow block: neither the global area nor the wide block hides the list.
+  assert.doesNotMatch(cssSource.split("@media")[0], /data-detail/, "no full-screen detail rule outside a media block");
+  assert.doesNotMatch(mediaBlock("(min-width: 900px)"), /data-detail/, "wide: no rule hides the list when a detail is open");
+  // Wide shows the open card's outline instead (the selection's place on a three-column screen).
+  assert.match(cssRule(".card-open"), /border-color:\s*var\(--accent\)/);
+});
+
+// =====================================================================
+// B) the detail panel's top-right dial
+// =====================================================================
+
+const T0 = GEN_MS - 8 * HOUR;
+const iso = (ms) => new Date(ms).toISOString();
+
+function builder(runId, agentId = "glm-pro") {
+  const events = [];
+  let seq = 0;
+  let clock = T0;
+  const b = {
+    events,
+    runId,
+    clock(ms) { clock = ms; return b; },
+    add(type, payload = {}) {
+      seq += 1;
+      events.push({ ...payload, seq, ts: iso(clock), type, runId, agentId });
+      return b;
+    },
+  };
+  return b;
+}
+
+function head(b, { at = T0, deliveryRequested = false, prompt = "# Migrate orders table\nThe task text.", roleId = "coder", laneId = "glm-pro", taskType, continuation = null } = {}) {
+  b.clock(at).add("run.background_submitted", {
+    background: true,
+    cwd: "/fixture/repo",
+    deliveryRequested,
+    ...(continuation ? { continuation: true, parentRunId: continuation.parentRunId, rootRunId: continuation.rootRunId } : {}),
+  });
+  b.add("run.state_change", { from: null, to: "pending", reason: "background_spawned" });
+  b.clock(at + 1000).add("run.started", {
+    backend: "claude-code",
+    cwd: "/fixture/repo",
+    worktreePath: `/fixture/repo/.wao-worktrees/${b.runId}`,
+    worktreeBranch: `wao/${b.runId}`,
+    model: { id: "glm-5.3" },
+    laneId,
+    roleId,
+    resolvedFrom: "explicit",
+    ...(taskType ? { taskType } : {}),
+  });
+  if (prompt !== null) b.clock(at + 2000).add("prompt.sent", { prompt });
+}
+
+function working(b, at) {
+  b.clock(at).add("session.created", { backend: "claude-code", backendSessionId: "proc_4242", serveUrl: null });
+  b.add("run.submitted", {});
+  b.add("run.state_change", { from: "pending", to: "submitted", reason: "spawned" });
+  b.clock(at + 10).add("run.state_change", { from: "submitted", to: "running", reason: "first_event" });
+}
+
+const say = (b, at, text) => b.clock(at).add("run.event", { kind: "message", role: "assistant", parts: [{ type: "text", text }] });
+
+function terminal(b, at, state = "completed") {
+  const fact = { completed: "run.completed", failed: "run.error", aborted: "run.aborted" }[state];
+  b.clock(at).add(fact, state === "failed" ? { phase: "wait", error: "boom" } : {});
+  b.clock(at).add("run.state_change", { from: "running", to: state, reason: state });
+}
+
+const FILES = ["src/orders/migrate.js", "src/orders/legacy.js", "docs/notes.md"];
+
+function deliveryRef(runId, { commit = COMMIT("c"), files = FILES, verification } = {}) {
+  return {
+    schemaVersion: 1,
+    kind: "git_commit",
+    runId,
+    baseCommit: COMMIT("0"),
+    deliveryCommit: commit,
+    branch: `wao/${runId}`,
+    worktreePath: `/fixture/repo/.wao-worktrees/${runId}`,
+    changedFiles: files,
+    verification: verification ?? { status: "pending", commands: ["npm test"], verifiedCommit: commit, results: [] },
+    acceptance: { status: "pending", reviewerType: "lead_agent" },
+    integration: { status: "pending", targetCommit: null },
+  };
+}
+
+function verifiedRef(runId, status, opts = {}) {
+  const commit = opts.commit ?? COMMIT("c");
+  const ok = { index: 0, command: "npm test", exitCode: 0, timedOut: false, durationMs: 4321, stdoutBytes: 12, stderrBytes: 0, stdoutTail: "", stderrTail: "" };
+  const verification = {
+    passed: { status, commands: ["npm test"], results: [ok], verifiedCommit: commit },
+    failed: { status, commands: ["npm test"], results: [{ ...ok, exitCode: 1, durationMs: 777 }], verifiedCommit: commit, failureCode: "command_failed", failedPhase: "assertion", failedCommandIndex: 0 },
+    unavailable: { status, unavailableReason: "no runnable verification", commands: [], results: [], verifiedCommit: commit },
+  }[status];
+  return deliveryRef(runId, { ...opts, verification });
+}
+
+/** A delivered run's events; `t0` moves the whole transcript, so a delivery can sit days back. */
+function deliveredEvents(runId, { status = "passed", decision = null, files = FILES, commit = COMMIT("c"), verified = true, continuation = null, headOver = {}, t0 = T0 } = {}) {
+  const b = builder(runId);
+  head(b, { deliveryRequested: true, continuation, ...headOver, at: t0 });
+  working(b, t0 + 3000);
+  say(b, t0 + 4000, "I implemented everything and all tests pass.");
+  terminal(b, t0 + 5000);
+  b.clock(t0 + 6000).add("run.delivery_created", { delivery: deliveryRef(runId, { files, commit }) });
+  if (verified) b.clock(t0 + 7000).add(`run.delivery_verification_${status}`, { delivery: verifiedRef(runId, status, { files, commit }) });
+  if (decision) {
+    b.clock(t0 + 8000).add(`run.delivery_${decision}`, {
+      delivery: { ...verifiedRef(runId, "passed", { files, commit }), acceptance: { status: decision, reviewerType: "lead_agent" } },
+      deliveryCommit: commit,
+      reason: "lead decision",
+    });
+  }
+  return b.events;
+}
+
+const proveOk = async ({ changedFiles }) => ({ ok: true, stats: new Map(changedFiles.map((file, i) => [file, { added: 10 + i, deleted: i, binary: false }])) });
+
+/** The /api/worker body the server answers: status fields + projectWorkerDetail's real DTO. */
+async function bodyOf({ run, events, runs = [run], consults = [], prove = proveOk, now = GEN_MS }) {
+  const snapshot = snapshotOf({ runs, consults });
+  const dto = await projectWorkerDetail({
+    run, snapshot, runsById: new Map(runs.map((r) => [r.runId, r])), events, now, env: {}, repoRoot: "/fixture/repo", proveDelivery: prove,
+  });
+  return { status: "ready", generatedAt: GEN, ...dto };
+}
+
+const panelOf = (body, note = null) => detail.buildSidebar({
+  feed: { runId: body.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: body.runId, note }, nowMs: GEN_MS,
+});
+
+/** A finished coder run with a delivery, in the snapshot's shape. */
+const finishedRow = (runId, over = {}) => snapRun(runId, {
+  startedAt: iso(T0), terminalAt: iso(T0 + 5000), lastEffectAt: iso(T0 + 4000), lastVitalAt: iso(T0 + 5000), deliveryRequested: true, ...over,
+});
+
+test("B1 the panel's top-right dial: waiting counts from the delivery's settle moment in the cards' words (never empty), still running counts from the start", async () => {
+  const row = finishedRow("run_waitB");
+  const body = await bodyOf({ run: row, events: deliveredEvents("run_waitB"), runs: [row] });
+  const vm = panelOf(body);
+  assert.equal(vm.track.current, "decide", "fixture: the run waits for the Lead");
+  const root = region();
+  const actions = recorder();
+  renderSidebar(root, vm, "en", SUI(), [], {}, actions);
+  const dial = byClass(root, "stat-dial")[0];
+  const text = dial.textContent;
+  assert.match(text, /^waiting \d/, `the wait, in the cards' words, at the panel's right (got ${JSON.stringify(text)})`);
+  assert.equal(find(root, (n) => n.attrs.get("data-dialkind") === "wait").length, 1, "it is a live wait dial, not a frozen word");
+  const zh = region();
+  renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
+  assert.match(byClass(zh, "stat-dial")[0].textContent, /^等 \d/, "same in Chinese");
+  // A day and more: the day words (never 36:10:00).
+  const oldRow = finishedRow("run_waitB2");
+  const oldBody = await bodyOf({ run: oldRow, events: deliveredEvents("run_waitB2", { t0: GEN_MS - 30 * HOUR }), runs: [oldRow] });
+  const oldRoot = region();
+  renderSidebar(oldRoot, panelOf(oldBody), "zh", SUI(), [], {}, recorder());
+  assert.match(byClass(oldRoot, "stat-dial")[0].textContent, /天/, "above a day the panel reads day words");
+});
+
+// =====================================================================
+// D) the stream bar: spacing, margins
+// =====================================================================
+
+test("D1 the stream bar's square keeps its distance from its words and the row stays inside the page margins", () => {
+  const follow = cssRule(".act-follow");
+  assert.match(follow, /display:\s*inline-flex/, "the square and its words are one flex row");
+  assert.match(follow, /gap:\s*6px/, "with a gap between them");
+  const stream = cssRule(".act-stream");
+  assert.match(stream, /(padding-left:\s*8px|padding:\s*10px 0 10px 8px)/, "the bar's content sits off the page margin, so the pulse rings stay inside it");
+  assert.doesNotMatch(stream, /margin-left:\s*-/, "and the bar itself never bleeds past the margin");
+});
+
+// =====================================================================
+// E) the copy box: sentence, hint under it, button on the right
+// =====================================================================
+
+test("E1 the copy box stacks: the sentence on its own single line, the hint under it, the button on the right", async () => {
+  const bodies = await getShop();
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+  const root = region();
+  renderMain(root, vm, "en", UI0(), recorder());
+  const box = byClass(root, "copybox")[0];
+  assert.ok(box, "a decide card carries its copy box");
+  assert.equal(box.children.length, 2, "the box is the text column and the button");
+  const q = box.children[0];
+  assert.equal(q.className, "q");
+  assert.equal(q.children[1].tag, "small", "the hint rides under the sentence, inside the text column");
+  assert.equal(byClass(q, "copy-say").length, 1, "the sentence is its own line");
+  assert.equal(box.children[1].tag, "button", "the button is on the right");
+  // The sentence never wraps under the button: it is a single ellipsised line.
+  const say = cssRule(".copybox .q .copy-say");
+  assert.match(say, /white-space:\s*nowrap/);
+  assert.match(say, /text-overflow:\s*ellipsis/);
+  assert.match(cssRule(".copybox .copy-hint"), /display:\s*block/, "the hint sits under the sentence, never beside it");
+});
+
+// =====================================================================
+// F) the finished section: the first eight, the rest behind a History link
+// =====================================================================
+
+function wideFinishedSnapshot() {
+  const runs = [
+    // The unsettled one comes first (the list's own order), then eleven plain finished runs.
+    snapRun("run_u0", { title: "Undecided", deliveryRequested: true, terminalAt: ago(15 * MIN), delivery: snapDelivery({ settledAt: ago(10 * MIN), settledSeq: 3 }) }),
+    ...Array.from({ length: 11 }, (_, i) => snapRun(`run_f${String(i).padStart(2, "0")}`, { title: `Finished ${i}`, terminalAt: ago((i + 1) * 20 * MIN) })),
+    snapLive("run_alive", { title: "Still going" }),
+  ];
+  return snapshotOf({ runs, projects: [snapProject("shop-api")] });
+}
+
+test("F1 the finished section shows the first eight (unsettled first) and a line to the History page for the rest", async () => {
+  const bodies = await chain(wideFinishedSnapshot());
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+  assert.equal(vm.recent.entries.length, 12, "fixture: twelve finished entries");
+  const root = region();
+  const actions = recorder();
+  renderMain(root, vm, "en", UI0(), actions);
+  const finishedSec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === "Finished");
+  assert.ok(finishedSec, "the Finished section is drawn");
+  const rows = byClass(root, "row").filter((r) => typeof r.getAttribute("data-fk") === "string" && r.getAttribute("data-fk").startsWith("row:"));
+  assert.equal(rows.length, 8, "eight rows, never sixty");
+  assert.equal(rows[0].getAttribute("data-fk"), "row:run_u0", "the unsettled one first (the list's own order)");
+  const more = find(root, (n) => n.getAttribute("data-fk") === "recent-more")[0];
+  assert.ok(more, "the rest have a line of their own");
+  assert.match(more.textContent, /\b4\b/, "it names how many");
+  more.click();
+  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", null, null], "it opens the History page");
+  const zh = region();
+  renderMain(zh, vm, "zh", UI0(), recorder());
+  assert.match(find(zh, (n) => n.getAttribute("data-fk") === "recent-more")[0].textContent, /历史页/, "same line in Chinese");
+});
+
+// =====================================================================
+// M) the Map page: projects → runs
+// =====================================================================
+
+test("M1 the map groups by project: one block per project, its head names it and counts its runs, one progress square per run", async () => {
+  const vm = await mapVmOf();
+  assert.deepEqual(vm.projects.map((p) => p.slug), ["shop-api"], "fixture: one project");
+  const project = vm.projects[0];
+  assert.equal(project.name, "shop-api");
+  assert.equal(project.runCount, 10, "ten listed runs (the review's three seats are three runs)");
+  assert.equal(project.prog.length, project.runCount, "one progress square per run");
+  // The review's seats are ONE entry (the same merge rule as the Now page).
+  const groups = project.entries.filter((entry) => entry.kind === "group");
+  assert.equal(groups.length, 1, "the review is one entry");
+  assert.deepEqual(groups[0].cards.map((c) => c.runId), ["run_s2", "run_k", "run_s1"], "the seats in lane order");
+  // No invented layer: the vm carries no tasks and the view draws none.
+  assert.ok(!("tasks" in vm) && !("tasks" in project), "no task layer in the model");
+});
+
+test("M2 the map orders projects: ones with something for you first, then those with runs going, the rest by their latest activity", async () => {
+  const runs = [
+    snapLive("run_a1", { title: "Shop work" }),
+    snapRun("run_waitD", { project: { slug: "docs-site", name: "docs-site" }, title: "Docs decide", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ verification: { status: "failed", reverify: NONE }, settledAt: ago(30 * MIN), settledSeq: 9 }) }),
+    snapRun("run_old", { project: { slug: "docs-site", name: "docs-site" }, title: "Old docs run", terminalAt: ago(5 * HOUR) }),
+  ];
+  const snapshot = snapshotOf({ runs, projects: [snapProject("shop-api"), snapProject("docs-site")] });
+  const vm = await mapVmOf(await chain(snapshot));
+  assert.deepEqual(vm.projects.map((p) => p.slug), ["docs-site", "shop-api"], "the project with something for you comes first");
+});
+
+test("M3 the map draws the prototype's blocks: head, progress squares, run rows that open the detail; no summary line, no lanes strip, no task boxes", async () => {
+  const vm = await mapVmOf();
+  const root = region();
+  const actions = recorder();
+  renderMain(root, vm, "en", UI0(), actions);
+  const blocks = byClass(root, "proj");
+  assert.equal(blocks.length, 1);
+  const head = byClass(blocks[0], "ph")[0];
+  assert.equal(byTag(head, "b")[0].textContent, "shop-api");
+  assert.equal(byClass(head, "lab")[0].textContent, "10 runs", "the head counts the runs");
+  const prog = byClass(blocks[0], "prog")[0];
+  assert.equal(byClass(prog, "sym").length, 10, "one square per run");
+  const rows = byClass(blocks[0], "rn");
+  assert.equal(rows.length, 8, "eight run rows (the review's seats are one row)");
+  // A running row carries the live accent square; its sub reads lane · one sentence.
+  const liveRow = rows.find((r) => r.getAttribute("data-fk") === "rn:run_r1");
+  assert.ok(liveRow, "rows are addressable by run");
+  assert.equal(byClass(liveRow, "sym").some((s) => s.className.split(" ").includes("sym-run")), true, "a going run shows the live square");
+  assert.match(liveRow.textContent, /glm-pro · /, "the sub opens with the lane");
+  liveRow.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_r1"], "a row opens the detail");
+  // The review's row expands into its seats on request.
+  const groupRow = rows.find((r) => byClass(r, "rn-x").length > 0);
+  assert.ok(groupRow, "the merged review row carries its own expander");
+  const chev = byClass(groupRow, "rn-x")[0];
+  chev.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleCardFold", "map:shop-api:consult_order"], "the expander folds the seats");
+  // Nothing the prototype leaves out, nothing it never had:
+  assert.equal(byClass(root, "task").length, 0, "no task boxes: the interface has no task layer");
+  assert.equal(byClass(root, "summary").length, 0, "no summary line (the prototype's map has none)");
+  assert.equal(byClass(root, "since").length, 0, "no since-your-visit line here");
+  assert.equal(byClass(root, "lanes").length, 0, "no lanes strip here (they live on the Now page)");
+  assert.ok(!/示意|canvas|画布/.test(root.textContent), "the prototype's explainer note is not copied over");
+});
+
+test("M4 the map speaks both languages, words only where they belong", async () => {
+  const vm = await mapVmOf();
+  const zh = region();
+  renderMain(zh, vm, "zh", UI0(), recorder());
+  assert.match(byClass(zh, "ph")[0].textContent, /10 个运行/, "the head's count reads in Chinese");
+  const en = region();
+  renderMain(en, vm, "en", UI0(), recorder());
+  assert.match(byClass(en, "ph")[0].textContent, /10 runs/, "and in English");
+});
+
+// =====================================================================
+// H) the History page: search, chip filters, one compact column
+// =====================================================================
+
+const histVmOf = async (view = null) => {
+  const bodies = await getShop();
+  return workers.buildWorkers(bodies, { refMs: GEN_MS, view: view ?? workers.emptyView() });
+};
+
+test("H1 the controls: a search box, chip filters for type and status (the picked one solid), exactly two dropdowns (project, lane)", async () => {
+  const vm = await histVmOf();
+  const { root, actions } = pageOf(vm);
+  assert.equal(byClass(root, "wk-search").length, 1, "the search box");
+  const chips = byClass(root, "fchip");
+  const statuses = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("status:"));
+  const types = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("type:"));
+  assert.equal(statuses.length, 6, "status chips: All / running / waiting / done / failed / stopped");
+  assert.equal(types.length, 8, "type chips: All + every type the server sends");
+  assert.equal(statuses.filter((c) => c.getAttribute("aria-pressed") === "true").length, 1, "exactly one picked chip per row (All, until picked)");
+  const selects = byClass(root, "wk-select");
+  assert.equal(selects.length, 2, "project and lane stay dropdowns");
+  assert.equal(selects.filter((s) => s.getAttribute("aria-label") === "Health").length, 0, "no health dropdown");
+  const coding = types.find((c) => c.textContent === "Coding");
+  coding.click();
+  assert.deepEqual(actions.calls.pop(), ["setFilter", "type", "code"], "a chip click sets that filter");
+  // The old links' health filter still lands (as a removable chip, without a dropdown of its own).
+  const healthVm = await histVmOf({ ...workers.emptyView(), health: "silent" });
+  const healthPage = pageOf(healthVm);
+  assert.equal(healthPage.root ? byClass(healthPage.root, "chip").length >= 1 : false, true, "a set health shows as a removable chip");
+  assert.equal(byClass(healthPage.root, "wk-select").length, 2, "still exactly two dropdowns");
+});
+
+test("H2 the list is one compact column of rows: square + title + lane · words, merged reviews, no cards, no nested boxes", async () => {
+  const vm = await histVmOf();
+  const { root, actions } = pageOf(vm);
+  const rows = byClass(root, "rows").flatMap((r) => byClass(r, "row"));
+  assert.equal(rows.length, vm.sequence.length, "one row per listed run (the review's seats one row)");
+  assert.equal(byClass(root, "wcard").length, 0, "no wide cards");
+  assert.equal(byClass(root, "wgroup").length, 0, "no nested group boxes");
+  assert.equal(byClass(root, "section-title").length, 0, "no section heads: one column, the squares carry the state");
+  const groupRow = rows.find((r) => r.getAttribute("data-fk") === "row:run_s2", "the merged review row answers to its first seat");
+  assert.ok(groupRow, "the review is one row");
+  assert.match(groupRow.textContent, /2\/3 seats answered/, "its sub says how many seats answered");
+  groupRow.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_s2"], "opening it opens the first seat's detail");
+  const solo = rows.find((r) => r.getAttribute("data-fk") === "row:run_fail");
+  assert.ok(solo, "solo runs have their rows");
+  assert.match(solo.textContent, /glm-pro/, "the sub opens with the lane");
+  solo.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_fail"]);
+});
+
+test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
+  assert.match(cssRule(".wk-search"), /width:\s*100%/, "the search box takes its column, not a fixed width");
+  assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "chip rows wrap instead of overflowing");
+  for (const [name, rule] of Object.entries({ select: cssRule(".wk-select"), row: cssRule(".row"), title: cssRule(".row-title") })) {
+    assert.doesNotMatch(rule, /width:\s*\d{3,}px/, `${name}: no fixed pixel width`);
+  }
+  assert.match(cssRule(".wk-select"), /max-width:\s*100%/, "a dropdown never grows past its column; it wraps to its own row instead");
+  assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/, "the control row wraps: narrow screens give each control its own line");
+  // The row cells that could overflow give way: the title shrinks, the sub stays short.
+  assert.match(cssRule(".row-title"), /min-width:\s*0/);
+  assert.match(cssRule(".row-sub"), /max-width:\s*55%/);
+});
+
+test("H4 the waiting filter: 等拍板 finds the runs whose delivery waits for the Lead; 进行中 includes dispatching runs", async () => {
+  const decide = await histVmOf({ ...workers.emptyView(), status: "decide" });
+  const decideIds = [];
+  for (const entry of [...decide.running.entries, ...decide.finished.entries]) {
+    for (const card of entry.kind === "group" ? entry.cards : [entry.card]) decideIds.push(card.runId);
+  }
+  assert.ok(decideIds.includes("run_rev"), "a settled delivery awaiting the Lead");
+  assert.ok(decideIds.includes("run_pay"), "a failed verification awaiting the Lead");
+  assert.ok(!decideIds.includes("run_done1"), "a plainly finished run is not waiting");
+  assert.ok(!decideIds.includes("run_fail"), "a plain failure is not waiting");
+  assert.ok(!decideIds.includes("run_r1"), "a running run is not waiting");
+  // 进行中: the dispatching run counts as going.
+  const going = await histVmOf({ ...workers.emptyView(), status: "running" });
+  const goingIds = [];
+  for (const entry of [...going.running.entries, ...going.starting.cards.map((card) => ({ kind: "card", card })), ...going.finished.entries]) {
+    for (const card of entry.kind === "group" ? entry.cards : [entry.card]) goingIds.push(card.runId);
+  }
+  assert.ok(goingIds.includes("run_st"), "a starting run is still going");
+  assert.ok(goingIds.includes("run_r1"));
+  assert.ok(!goingIds.includes("run_done1"), "finished is not going");
+  // The old links keep landing: a fragment status the chips do not show still filters.
+  const old = workers.parseWorkersHash("#hist?status=starting");
+  assert.equal(old.status, "starting", "old #hist?status=starting links keep their meaning");
+});
+
+// =====================================================================
+// W) the wording sweep
+// =====================================================================
+
+test("A-empty the map folds every run-less project into one quiet line instead of a pile of empty blocks", async () => {
+  const runs = [snapLive("run_solo", { title: "The only going run" })];
+  const snapshot = snapshotOf({ runs, projects: [snapProject("shop-api"), snapProject("_sandbox"), snapProject("batch21")] });
+  const vm = await mapVmOf(await chain(snapshot));
+  assert.equal(vm.projects.length, 1, "only projects with listed runs get a block");
+  assert.equal(vm.emptyProjects, 2, "the run-less projects are counted, not drawn");
+  const root = region();
+  renderMain(root, vm, "en", UI0(), recorder());
+  assert.equal(byClass(root, "proj").length, 1);
+  const emptyLine = byClass(root, "map-empty")[0];
+  assert.ok(emptyLine, "the run-less projects share one quiet line");
+  assert.match(emptyLine.textContent, /\b2\b/);
+  const zh = region();
+  renderMain(zh, vm, "zh", UI0(), recorder());
+  assert.match(byClass(zh, "map-empty")[0].textContent, /2 个项目/);
+});
+
+test("A-await the map and the History rows speak the SAME waiting words as the Now page: a delivery awaiting the Lead is never 'Done'", async () => {
+  const bodies = await getShop();
+  // The map row.
+  const mapVm = workers.mapPage(await mainOf("map", bodies));
+  const mapRoot = region();
+  renderMain(mapRoot, mapVm, "en", UI0(), recorder());
+  const mapRow = find(mapRoot, (n) => n.getAttribute("data-fk") === "rn:run_rev")[0];
+  assert.ok(mapRow, "the waiting run's map row");
+  assert.match(mapRow.textContent, /awaiting your call/, "the words match the orange square (never 'Done')");
+  // The History row.
+  const histVm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const histRoot = region();
+  renderWorkersPage(histRoot, histVm, "en", recorder());
+  const histRow = find(histRoot, (n) => n.getAttribute("data-fk") === "row:run_rev")[0];
+  assert.match(histRow.textContent, /awaiting your call/);
+  const zhRow = find((() => { const r = region(); renderWorkersPage(r, histVm, "zh", recorder()); return r; })(), (n) => n.getAttribute("data-fk") === "row:run_rev")[0];
+  assert.match(zhRow.textContent, /等主控拍板/);
+});
+
+test("A-gutter the list column's content sits one gutter in, on narrow exactly like on wide: one rule carries it", () => {
+  const global = cssSource.split("@media")[0];
+  assert.match(global, /\.page \{[^}]*padding-left: var\(--pad\)/s, "the page's gutter is set once, outside the media blocks");
+  assert.match(global, /\.page \{[^}]*padding-right: var\(--pad\)/s);
+  assert.doesNotMatch(mediaBlock("(min-width: 900px)"), /\.page \{[^}]*padding-left/, "the wide block does not re-declare it (one place)");
+  // The map's first block and the History's controls start one section-gap down, like the Now page's headers.
+  const secTop = cssRule(".page-title, .sec").match(/margin:\s*(\d+)px/);
+  const projTop = cssRule(".proj").match(/margin:\s*(\d+)px/);
+  const wkTop = cssRule(".wk-top").match(/margin:\s*(\d+)px/);
+  assert.ok(secTop && projTop && wkTop, "all three rules declare a top margin");
+  assert.equal(projTop[1], secTop[1], "the map's first block keeps the section gap");
+  assert.equal(wkTop[1], secTop[1], "so does the History's control row");
+});
+
+test("A-ago relative times take ONE unit: minutes under an hour, hours under a day, days beyond — the card dials keep their own words", () => {
+  assert.equal(i18n.formatAgo("en", 40 * 60000), "40m ago");
+  assert.equal(i18n.formatAgo("en", 90 * 60000), "1h ago");
+  assert.equal(i18n.formatAgo("en", 5 * 3600000), "5h ago");
+  assert.equal(i18n.formatAgo("en", 30 * 3600000), "1d ago");
+  assert.equal(i18n.formatAgo("zh", 40 * 60000), "40 分钟前");
+  assert.equal(i18n.formatAgo("zh", 5 * 3600000), "5 小时前");
+  assert.equal(i18n.formatAgo("zh", 30 * 3600000), "1 天前");
+  assert.equal(i18n.formatAgo("en", 30_000), "just now");
+});
+
+test("A-foot the detail's footer no longer shows the machine reference or a second copy button; copying stays the head's one entry", async () => {
+  const row = finishedRow("run_foot");
+  const body = await bodyOf({ run: row, events: deliveredEvents("run_foot"), runs: [row] });
+  const vm = panelOf(body);
+  const root = region();
+  const actions = recorder();
+  renderSidebar(root, vm, "en", SUI(), [], {}, actions);
+  assert.equal(byClass(root, "ref").length, 0, "the machine string is not shown");
+  assert.equal(find(root, (n) => n.getAttribute("data-fk") === "sb-copy").length, 0, "no second copy button");
+  const lead = find(root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.ok(lead, "the head's Copy for the Lead is the one entry");
+  lead.click();
+  assert.deepEqual(actions.calls.pop(), ["copyWorkerRef", vm], "it still copies (the reference rides in the copied text)");
+});
+
+test("A-deliver the Deliverable's own words: the decision square keeps its distance; WAO's own observations say so; a seat count reads 1/1 seats answered", async () => {
+  assert.match(cssRule(".sb-decision .sym"), /margin-right:\s*6px/, "the decision square is not glued to its words");
+  assert.equal(i18n.STRINGS.en["sb.d.source.system_observed"], "checked by WAO");
+  assert.equal(i18n.STRINGS.zh["sb.d.source.system_observed"], "WAO 核对过");
+  assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} seats answered");
+  assert.equal(i18n.STRINGS.zh["ov.seats"], "{in}/{total} 席已回");
+});
+
+test("A-projfilter the project filter matches by slug, against the real row shape: a project's rows show, other projects' do not, and the old #workers link lands the same", async () => {
+  const slug = "windows-agent-orchestrator-poc-8629bc9a";
+  const runs = [
+    snapLive("run_win1", { project: { slug, name: "windows-agent-orchestrator-poc" }, title: "Repo work one" }),
+    snapLive("run_win2", { project: { slug, name: "windows-agent-orchestrator-poc" }, title: "Repo work two" }),
+    snapLive("run_other", { project: { slug: "other-site", name: "other-site" }, title: "Other work" }),
+  ];
+  const snapshot = snapshotOf({ runs, projects: [snapProject(slug, "windows-agent-orchestrator-poc"), snapProject("other-site")] });
+  const bodies = await chain(snapshot);
+  // The old link's spelling and the new one parse to the same project state.
+  assert.equal(workers.parseWorkersHash("#workers?project=" + slug).project, slug);
+  assert.equal(workers.parseWorkersHash("#hist?project=" + slug).project, slug);
+  // The History page shows the project's rows and nothing else.
+  const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView(slug) });
+  assert.equal(vm.empty, null, "the project's runs are on the list (never 'none')");
+  assert.equal(vm.matched, 2);
+  const { root } = pageOf(vm);
+  const ids = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk"));
+  assert.deepEqual(ids.sort(), ["row:run_win1", "row:run_win2"]);
+  // A shape the server never sends but the client survives: a bare-string project rides too.
+  const stringShaped = { overview: bodies.overview, workers: { truncated: false, workers: runs.map((r) => ({ ...r, project: r.project.slug })) }, attention: bodies.attention };
+  const def = workers.buildWorkers(stringShaped, { refMs: GEN_MS, view: workers.emptyView(slug) });
+  assert.equal(def.matched, 2, "a string project field matches by slug as well");
+  const defNone = workers.buildWorkers(stringShaped, { refMs: GEN_MS, view: workers.emptyView("other-site") });
+  assert.equal(defNone.matched, 1, "and the other project's own row is the one it keeps");
+});
+
+test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on screen; English stays English, Chinese stays Chinese", () => {
+  const banned = /unsettled|settle|attention|anomal|liveness/i;
+  for (const lang of i18n.LANGS) {
+    for (const [key, value] of Object.entries(i18n.STRINGS[lang])) {
+      assert.doesNotMatch(value, banned, `${lang}.${key}`);
+    }
+  }
+  // English text is English: no Chinese characters in the English strings.
+  for (const [key, value] of Object.entries(i18n.STRINGS.en)) {
+    assert.doesNotMatch(value, /[\u4e00-\u9fff]/, `en.${key}`);
+  }
+  // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
+  // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl"]);
+  for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
+    const stripped = value.replace(/\{[a-z]+\}/g, " ");
+    for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {
+      assert.ok(allowed.has(word[0]), `zh.${key} carries the English word "${word[0]}"`);
+    }
+  }
+});

@@ -8,14 +8,15 @@
 //   createDetailFeed   which worker is open and what its detail request says, with the guard that makes
 //                      A -> B -> A safe: every selection change starts a new epoch and an answer that
 //                      belongs to an older epoch is dropped, even when it is for the same run.
-//   buildSidebar       the view model of the open worker: header, health, the two progress axes, the
-//                      Deliverable and Brief tabs.
+//   buildSidebar       the view model of the open worker: header, health, the five-cell stage track
+//                      (with the starting notes, the continuation chain and the review seat's facts),
+//                      the Deliverable and Brief tabs.
 //
 // Nothing is made up. A fact the body does not carry is not shown; no deliverable is "none observed",
 // never filled in from what the assistant said; a source (system observed / worker reported) comes
 // from the body, never from this code.
 
-import { TASK_TYPES, evidenceCode, msOf, shortCommit } from "./model.js";
+import { TASK_TYPES, evidenceCode, msOf, shortCommit, trackFromBody } from "./model.js";
 
 /** A file list longer than this is folded behind a disclosure. */
 export const FILES_FOLD_AFTER = 8;
@@ -107,98 +108,60 @@ export function createDetailFeed({ fetchDetail, onChange }) {
 /** The reference an Owner pastes to the Lead: the run number, with the event number when one is known. */
 export const workerRef = (runId, seq = null) => evidenceCode({ runId, seq }) ?? String(runId);
 
-// ===== the two progress axes =====
+// ===== the stage track and its side facts (batch 235a: one five-cell track replaces the two axes) =====
 
-/**
- * Step marks: done, current, future, unknown (the body cannot tell), bad (a problem on
- * this step), ended (stopped on purpose). The view draws each as a square whose color and
- * aria-label name the mark.
- */
-function runAxis(run, lastEffectAt) {
+/** Starting's own facts: how long (only when the server bound the stage), and whether that is slow. */
+function runNotesOf(run) {
   const state = text(run?.state);
   const terminal = TERMINAL.has(state);
   const stage = text(run?.stage);
   const stageAgeMs = count(run?.stageAgeMs);
-  // Starting is lit ONLY by the stage the server bound ("starting"). A run that is pending / submitted with no
-  // bound stage is "stage unknown" (plan A6): Starting is not lit and no start is made up (no age).
   const starting = !terminal && stage === "starting";
-  const stageUnknown = !terminal && stage !== "starting" && stage !== "active";
-  const steps = [];
-  if (terminal) {
-    // Ended: it started; it ran when it completed or did real work. A run that failed or was stopped without
-    // any observed work is not claimed to have reached Running.
-    const ran = state === "completed" || text(lastEffectAt) !== null;
-    steps.push({ id: "starting", mark: "done" }, { id: "running", mark: ran ? "done" : "unknown" });
-    const endId = state === "completed" ? "completed" : state === "aborted" ? "stopped" : state === "timed_out" ? "timed_out" : "failed";
-    steps.push({ id: endId, mark: endId === "completed" ? "done" : endId === "stopped" ? "ended" : "bad" });
-  } else if (starting) {
-    steps.push({ id: "starting", mark: "current" }, { id: "running", mark: "future" });
-  } else if (state === "running" || stage === "active") {
-    steps.push({ id: "starting", mark: "done" }, { id: "running", mark: "current" });
-  } else if (state === "pending" || state === "submitted") {
-    // Not running yet, but how far it got is not known: Starting is "not observed", Running is still ahead.
-    steps.push({ id: "starting", mark: "unknown" }, { id: "running", mark: "future" });
-  } else {
-    steps.push({ id: "starting", mark: "unknown" }, { id: "running", mark: "unknown" });
-  }
   return {
-    steps,
-    // Starting only: how long, and whether that is long enough to flag; stage unknown: said as such.
+    // A run that is pending / submitted with no bound stage is "stage unknown" (plan A6): no start is made up.
     startingAgeMs: starting ? stageAgeMs : null,
     startingSlow: starting && stageAgeMs !== null && stageAgeMs > STARTING_SLOW_MS,
-    stageUnknown,
+    stageUnknown: !terminal && stage !== "starting" && stage !== "active",
   };
 }
+
 const VERIFY_WORDS = new Set(["passed", "failed", "unavailable", "pending"]);
 
-function deliveryAxis(delivery, run, refMs) {
+/** The Lead's decision in the deliverable's words, with how long it has been waiting. */
+function decisionOf(delivery, refMs) {
   if (!isObject(delivery)) return null;
-  const terminal = TERMINAL.has(text(run?.state));
-  const status = VERIFY_WORDS.has(delivery.verification?.status) ? delivery.verification.status : null;
   const result = text(delivery.decision?.result);
-  const awaiting = delivery.awaitingDecision;
-  const settled = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
-  const problem = text(delivery.packagingFailure) !== null || isObject(delivery.isolationFailure) || delivery.ambiguous === true;
-  const commit = text(delivery.commit) !== null;
+  const settledMs = msOf(delivery.settledAt);
+  return {
+    result: result === "accepted" ? "adopted" : result === "rejected" ? "rejected" : result === "superseded" ? "superseded" : delivery.awaitingDecision === true ? "awaiting" : null,
+    supersededBy: text(delivery.decision?.supersededByRunId),
+    awaitingForMs: delivery.awaitingDecision === true && settledMs !== null ? Math.max(0, refMs - settledMs) : null,
+  };
+}
 
-  const commitMark = commit ? "done" : problem ? "bad" : terminal ? "current" : "future";
-  let verifyMark = "future";
-  if (status === "passed") verifyMark = "done";
-  else if (status === "failed" || status === "unavailable") verifyMark = "bad";
-  else if (commit) verifyMark = "current";
-  let awaitMark = "future";
-  if (awaiting === true) awaitMark = "current";
-  else if (result === "accepted" || result === "rejected") awaitMark = "done";
-  else if (result === "superseded") awaitMark = "ended";
-  else if (awaiting === null && settled) awaitMark = "unknown";
-  // The last step appears when the Lead has decided (adopted / rejected / superseded) — like the Run axis, which
-  // shows how it ended only once it has ended; until then the axis stops at "Awaiting Lead".
-  const final = result === "accepted" ? { id: "adopted", mark: "done" } : result === "rejected" ? { id: "rejected", mark: "ended" } : result === "superseded" ? { id: "superseded", mark: "ended" } : null;
-
+/** The continuation chain (a later round, or one that names the run it continues). */
+function roundOf(delivery) {
+  if (!isObject(delivery)) return null;
   const round = isObject(delivery.round) ? delivery.round : {};
   const number = Number.isInteger(round.number) && round.number >= 1 ? round.number : 1;
   const continues = text(round.continuesRunId);
-  const settledMs = msOf(delivery.settledAt);
-  return {
-    steps: [
-      { id: "commit", mark: commitMark },
-      { id: "verify", mark: verifyMark, detail: status },
-      { id: "awaiting", mark: awaitMark },
-      ...(final === null ? [] : [final]),
-    ],
-    // Marked only when this run is a continuation (a later round, or one that names the run it continues).
-    round: number > 1 || continues !== null
-      ? { number, complete: round.complete !== false, continues, continuesDecision: text(round.continuesDecision) }
-      : null,
-    decision: result === "accepted" ? "adopted" : result === "rejected" ? "rejected" : result === "superseded" ? "superseded" : awaiting === true ? "awaiting" : null,
-    supersededBy: text(delivery.decision?.supersededByRunId),
-    awaitingForMs: awaiting === true && settledMs !== null ? Math.max(0, refMs - settledMs) : null,
-    reverify: text(delivery.verification?.reverify?.status) !== null && delivery.verification.reverify.status !== "none" ? delivery.verification.reverify.status : null,
-    problem: text(delivery.packagingFailure) !== null ? "packaging_failed" : isObject(delivery.isolationFailure) ? "isolation_failed" : delivery.ambiguous === true ? "ambiguous" : null,
-  };
+  return number > 1 || continues !== null
+    ? { number, complete: round.complete !== false, continues, continuesDecision: text(round.continuesDecision) }
+    : null;
 }
 
-function consultAxis(consult) {
+/** A delivery problem, in one word, from the facts the body carries. */
+function deliveryProblemOf(delivery, deliverable) {
+  if (!isObject(delivery)) return null;
+  if (text(delivery.packagingFailure) !== null) return "packaging_failed";
+  if (isObject(delivery.isolationFailure)) return "isolation_failed";
+  if (delivery.ambiguous === true) return "ambiguous";
+  const conflict = isObject(deliverable) && deliverable.state === "unavailable" && text(deliverable.reason) === "delivery_facts_conflict";
+  return conflict ? "ambiguous" : null;
+}
+
+/** The review seat's own facts (the whole group's count and whether it is complete). */
+function consultFacts(consult) {
   if (!isObject(consult)) return null;
   return {
     seatState: text(consult.thisSeat?.runState),
@@ -331,7 +294,7 @@ function verificationOf(verification) {
 }
 
 /** The Deliverable tab: one of none | research | consult | code | image (a git delivery, bound or unavailable). */
-function deliverableOf(body, axis) {
+function deliverableOf(body, decision) {
   const d = isObject(body.deliverable) ? body.deliverable : { kind: "none", state: "none" };
   const runId = body.runId;
   if (d.kind === "consult") {
@@ -374,7 +337,7 @@ function deliverableOf(body, axis) {
       images: d.kind === "image"
         ? (Array.isArray(d.images) ? d.images : []).filter(isObject).map((image) => ({ index: count(image.index), path: text(image.path) ?? "" }))
         : [],
-      decision: axis === null ? null : { result: axis.decision, supersededBy: axis.supersededBy, awaitingForMs: axis.awaitingForMs },
+      decision,
     };
   }
   return { kind: "none" };
@@ -419,7 +382,7 @@ export function buildSidebar({ feed, open, nowMs }) {
   const refMs = msOf(body.generatedAt) ?? nowMs;
   const identity = isObject(body.identity) ? body.identity : {};
   const health = healthOf(body, refMs);
-  const axisDelivery = deliveryAxis(body.delivery, body.run, refMs);
+  const decision = decisionOf(body.delivery, refMs);
   // The Copy ref follows the detail's own bound event number (the snapshot fact, which survives the
   // attention item's 24-hour window); only with none does it fall back to the event the attention
   // evidence named, then to the bare run number.
@@ -439,15 +402,18 @@ export function buildSidebar({ feed, open, nowMs }) {
     lane: text(identity.laneKey),
     projectName: text(identity.project?.name) ?? text(identity.project?.slug),
     elapsedMs: count(identity.elapsedMs),
+    refMs,
     health,
-    axes: {
-      run: runAxis(body.run, body.health?.lastEffectAt),
-      delivery: axisDelivery,
-      consult: consultAxis(body.consult),
-    },
+    // The five-cell stage track (dispatch / work / deliver / verify / decide), the starting notes,
+    // the continuation chain and the review seat's facts — the facts the old axes carried, one track.
+    track: trackFromBody(body),
+    notes: runNotesOf(body.run),
+    round: roundOf(body.delivery),
+    problem: deliveryProblemOf(body.delivery, body.deliverable),
+    consult: consultFacts(body.consult),
     // Still running opens on Activity, ended on Deliverable (until the Owner picks a tab).
     defaultTab: health.terminal ? "deliverable" : "activity",
-    deliverable: deliverableOf(body, axisDelivery),
+    deliverable: deliverableOf(body, decision),
     brief: isObject(body.brief)
       ? {
         present: body.brief.state === "present",

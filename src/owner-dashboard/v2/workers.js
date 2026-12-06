@@ -11,22 +11,24 @@
 // count, a review verdict, how long a delivery has waited) is simply not shown on a card; the side
 // panel has it.
 
-import { TASK_TYPES, isValidProject, msOf, shortCommit } from "./model.js";
+import {
+  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
+  buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
+} from "./model.js";
 
-export const STATUS_VALUES = Object.freeze(["starting", "running", "completed", "failed", "stopped"]);
-/** The liveness values a running worker can have; a finished worker has none of them. */
-export const HEALTH_VALUES = Object.freeze(["progress", "process_only", "silent", "unknown"]);
-export const SEARCH_MAX = 64;
+// The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
+export { STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery };
+
 const FILTER_KEYS = Object.freeze(["project", "lane", "type", "status", "health"]);
 /** The order the filter row is drawn and written in. */
 export const FILTER_ORDER = FILTER_KEYS;
 
-const LANE_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const RUN_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
-// eslint-disable-next-line no-control-regex
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-
 const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
+
+/** The type chips: every type the interface knows (All is the unset chip). */
+export const TYPE_CHIPS = Object.freeze([...TASK_TYPES]);
+/** The status chips: going (running or dispatching), waiting for the Lead, done, failed, stopped. */
+export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "failed", "stopped"]);
 /** A review seat's verdict: the closed set the server sends. */
 const Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
 /** Open attention kinds that mean "the delivery / review is not settled yet". */
@@ -55,59 +57,32 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 // ===== the view state and its place in the fragment =====
 
-/** No filter, no search, nothing open (the project filter is the one an Overview link brings). */
+/** No filter, no search, nothing open (the project filter is the one a Map link brings). */
 export const emptyView = (project = null) => ({ project, lane: null, type: null, status: null, health: null, q: "", run: null });
 
 const SHAPES = {
   project: isValidProject,
-  lane: (value) => LANE_RE.test(value),
+  lane: (value) => /^[A-Za-z0-9._-]{1,128}$/.test(value),
   type: (value) => TASK_TYPES.includes(value),
   status: (value) => STATUS_VALUES.includes(value),
   health: (value) => HEALTH_VALUES.includes(value),
-  run: (value) => RUN_ID_RE.test(value),
+  run: (value) => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/.test(value),
 };
 
-/** A search text: trimmed, no control characters, at most SEARCH_MAX characters; anything else is no search. */
-export function cleanQuery(value) {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  return trimmed.length > SEARCH_MAX || CONTROL_RE.test(trimmed) ? "" : trimmed;
-}
-
 /**
- * The Workers state out of a fragment. The query starts at the first "?" or "&" after the page name:
- * "#workers?project=shop-api&lane=glm-pro&run=run_1" (what formatWorkersHash writes) and
- * "#workers&project=shop-api&lane=glm-pro" both read the same. Any other page, an unknown key, a value
- * outside its closed set or a repeated key is simply not part of the state.
+ * The History list's state out of a fragment: model.parseHash reads the whole page state (old
+ * "#workers…" links included); only when the hash names the History page are its filters the
+ * list's state.
  */
 export function parseWorkersHash(hash) {
-  let raw = typeof hash === "string" ? hash : "";
-  if (raw.startsWith("#")) raw = raw.slice(1);
-  const cut = raw.search(/[?&]/);
-  const name = cut < 0 ? raw : raw.slice(0, cut);
-  const view = emptyView();
-  if (name !== "workers" || cut < 0) return view;
-  const seen = new Set();
-  for (const [key, value] of new URLSearchParams(raw.slice(cut + 1))) {
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (key === "q") view.q = cleanQuery(value);
-    else if (Object.hasOwn(SHAPES, key) && SHAPES[key](value)) view[key] = value;
-  }
-  return view;
+  const state = parseHash(hash);
+  if (state.page !== "hist") return emptyView();
+  return { project: state.project, lane: state.lane, type: state.type, status: state.status, health: state.health, q: state.q, run: state.run };
 }
 
-/** The canonical fragment of a Workers state: the keys in a fixed order, only those that are set. */
+/** The canonical fragment of a History state (the page state's History-only writing). */
 export function formatWorkersHash(view) {
-  const parts = [];
-  for (const key of FILTER_KEYS) {
-    const value = view?.[key];
-    if (typeof value === "string" && SHAPES[key](value)) parts.push(`${key}=${encodeURIComponent(value)}`);
-  }
-  const q = cleanQuery(view?.q);
-  if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
-  if (typeof view?.run === "string" && SHAPES.run(view.run)) parts.push(`run=${encodeURIComponent(view.run)}`);
-  return parts.length === 0 ? "#workers" : `#workers?${parts.join("&")}`;
+  return formatHash({ ...emptyPageState("hist"), ...view, page: "hist" });
 }
 
 /** True when any filter or search is set (the open run is not a filter). */
@@ -133,16 +108,35 @@ const statusOf = (row) => {
 /** A running-group row is one that has not ended; a state the transcript cannot tell stays there, unclaimed. */
 const isFinished = (row) => TERMINAL.has(row.state);
 
-function matches(row, view) {
-  if (view.project !== null && row.project?.slug !== view.project) return false;
+/** A run waits for the Lead when a decide item hangs on it, or its settled delivery awaits the decision. */
+const waitingForLead = (row, index) => (Array.isArray(row.attentionIds) ? row.attentionIds : []).some((id) => index.get(id)?.section === "decide")
+  || (TERMINAL.has(row.state) && deliveryOf(row)?.decision === "awaiting");
+
+/** The row's project slug, from either shape the server sends ({slug, name} or the bare slug). */
+const rowProjectSlug = (row) => (typeof row.project === "string" ? row.project : text(row.project?.slug));
+
+function matches(row, view, index = null) {
+  if (view.project !== null) {
+    const slug = rowProjectSlug(row);
+    if (slug !== null && slug !== view.project) return false; // no project on the row: the server already narrowed the list — keep it
+  }
   if (view.lane !== null && row.laneKey !== view.lane) return false;
   if (view.type !== null && (TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped") !== view.type) return false;
-  if (view.status !== null && statusOf(row) !== view.status) return false;
+  if (view.status !== null) {
+    const status = statusOf(row);
+    if (view.status === "running") {
+      if (status !== "running" && status !== "starting") return false;
+    } else if (view.status === "decide") {
+      if (index === null || !waitingForLead(row, index)) return false;
+    } else if (status !== view.status) return false;
+  }
   if (view.health !== null && row.liveness !== view.health) return false;
   const q = cleanQuery(view.q).toLowerCase();
   if (q !== "") {
     const commit = typeof row.delivery?.commit === "string" ? row.delivery.commit : "";
-    if (!String(row.runId).toLowerCase().includes(q) && !(commit !== "" && commit.startsWith(q))) return false;
+    const title = typeof row.title === "string" ? row.title.toLowerCase() : "";
+    const lane = typeof row.laneKey === "string" ? row.laneKey.toLowerCase() : "";
+    if (!String(row.runId).toLowerCase().includes(q) && !title.includes(q) && !lane.includes(q) && !(commit !== "" && commit.startsWith(q))) return false;
   }
   return true;
 }
@@ -207,19 +201,23 @@ function cardOf(row, refMs, index) {
   const round = isObject(row.round) && Number.isInteger(row.round.number) && row.round.number > 1
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
+  const quietMs = msOf(row.quietSince);
   return {
     runId: row.runId,
     title: text(row.title) ?? text(row.subtitle) ?? row.runId,
     subtitle: text(row.title) === null ? null : text(row.subtitle),
     type: TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped",
     lane: text(row.laneKey),
-    projectSlug: text(row.project?.slug),
+    projectSlug: rowProjectSlug(row),
     status,
     state: text(row.state),
     stage: text(row.stage),
     health: text(row.liveness),
     tone,
     mark,
+    // The dial's anchor points (epoch ms): when it started, and how long it has been quiet.
+    startedMs: startedMs,
+    quietMs: quietMs === null ? null : Math.max(0, refMs - quietMs),
     associated: attached.length > 0,
     unsettled,
     round,
@@ -348,7 +346,7 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const options = optionsOf(overview, rows, view);
   const nameOf = (key, value) => options[key]?.find((option) => option.value === value)?.name ?? null;
 
-  const shown = rows.filter((row) => matches(row, view));
+  const shown = rows.filter((row) => matches(row, view, index));
   // Only a Starting run that belongs to no review folds into the Starting line; a seat stays in its group
   // (the group lives in Running while any seat has not ended, Starting or not).
   const folds = (row) => statusOf(row) === "starting" && !(isObject(row.consult) && typeof row.consult.groupId === "string");
@@ -363,10 +361,12 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const starting = { count: startingCards.length, cards: startingCards, open: startingOpen || view.status === "starting" };
   // THE visible order: what the page draws, top to bottom, and so what the arrow keys walk. The page draws
   // exactly these three parts in this order (Running, the Starting line's cards when it is open, Finished).
+  // One key per VISIBLE row (a merged review is one row: its first seat's id stands for it), so the
+  // arrow-key walk and the drawn rows stay the same list.
   const sequence = [
-    ...cardsOf(running).map((card) => card.runId),
+    ...running.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
     ...(starting.open ? startingCards.map((card) => card.runId) : []),
-    ...cardsOf(finished).map((card) => card.runId),
+    ...finished.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
   ];
 
   // The open run: where it stands relative to the filters and the default range.
@@ -408,6 +408,43 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   };
 }
 
+// ===== the Map page (projects → runs) =====
+
+/**
+ * The runs of the map, grouped by project over the SAME list the History page draws: entries per
+ * review-merged group and solo card, ordered going first (the list's own compare), then the
+ * dispatching ones, then the finished ones (unsettled first). A project's progress row is one
+ * square per listed run. Ordering of the PROJECTS is the overview's own (compareBlocks): ones with
+ * something for you first, then those with runs going, the rest by their latest activity.
+ */
+export function buildMap({ overview, workers, attention }, { refMs, blocks = [] }) {
+  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
+  const runningEntries = [...vm.running.entries].sort(compareRunning);
+  const finishedEntries = [...vm.finished.entries].sort(compareFinished);
+  const startingEntries = vm.starting.cards.map((card) => ({ kind: "card", card, finished: false }));
+  const entries = [...runningEntries, ...startingEntries, ...finishedEntries];
+  const bySlug = new Map(blocks.map((block) => [block.slug, { slug: block.slug, name: block.name, runCount: 0, prog: [], entries: [] }]));
+  for (const entry of entries) {
+    const slug = (entry.kind === "card" ? entry.card.projectSlug : entry.cards[0].projectSlug) ?? "";
+    const project = bySlug.get(slug);
+    if (project === undefined) continue;
+    const cards = entry.kind === "card" ? [entry.card] : entry.cards;
+    project.entries.push(entry);
+    project.runCount += cards.length;
+    for (const card of cards) project.prog.push({ tone: card.tone, mark: card.mark });
+  }
+  const all = [...bySlug.values()];
+  const withRuns = all.filter((project) => project.runCount > 0);
+  // Projects with no listed run share one quiet line under the blocks; they are not drawn as blocks.
+  return { projects: withRuns, emptyProjects: all.length - withRuns.length };
+}
+
+/** The page vm of buildMain's map result plus the runs per project. */
+export function mapPage(main) {
+  const { bodies, refMs, ...rest } = main;
+  return { ...rest, ...buildMap(bodies, { refMs, blocks: rest.blocks ?? [] }) };
+}
+
 /**
  * The event number to put in a reference to `runId`: the latest (greatest) event number among the evidence
  * the attention items name for THAT run — a failed run's terminal event, a silent run's last real action, a
@@ -433,6 +470,80 @@ export function evidenceSeqFor(attention, runId) {
 export function workersPage(main, view, startingOpen = false) {
   const { bodies, refMs, ...rest } = main;
   return { ...rest, ...buildWorkers(bodies, { refMs, view, startingOpen }) };
+}
+
+// ===== the Now page (batch 235a) =====
+
+/**
+ * What one "Need you" item needs for its card / row, read straight from the rows the item names:
+ * the primary run's stage track, and — for a split review — its seats' lanes and verdicts.
+ * Nothing is invented: without a listed row there is no track, and a chip without a verdict says so.
+ */
+function decorateNeedItem(item, rowsById) {
+  const primary = item.workers[0] ?? null;
+  const row = primary === null ? undefined : rowsById.get(primary.runId);
+  item.track = row === undefined ? null : trackFromRow(row);
+  // A split review's seats: every involved run except the reviewed one, in the item's order.
+  item.seatChips = item.kind === "consult_split"
+    ? item.workers.slice(1).map((worker) => ({ runId: worker.runId, lane: worker.lane, q1: worker.q1 }))
+    : [];
+  return item;
+}
+
+const dialAnchorOf = (entry) => {
+  if (entry.kind === "card") return entry.card.startedMs ?? null;
+  const starts = entry.cards.map((card) => card.startedMs).filter((ms) => ms !== null && ms !== undefined);
+  return starts.length === 0 ? null : Math.min(...starts);
+};
+
+/**
+ * The Now page's view model, from the three bodies of one publication. Every ordering and grouping
+ * rule is the list's own (buildAttention / buildWorkers): Need-you first (decide items as cards,
+ * anomalies as compact rows, older than 7 days folded), then the unfinished runs (a review's seats
+ * one card), then the finished ones (unsettled first), then the lanes grid. A solo entry carries its
+ * stage track (inferred by model.trackFromRow); a review entry carries its seats and no track.
+ */
+export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
+  const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
+  const rowsById = new Map((Array.isArray(workers?.workers) ? workers.workers : [])
+    .filter((row) => isObject(row) && typeof row.runId === "string")
+    .map((row) => [row.runId, row]));
+  for (const item of need.decide.items) decorateNeedItem(item, rowsById);
+  for (const item of need.decide.legacy) decorateNeedItem(item, rowsById);
+  for (const item of need.anomalies.items) decorateNeedItem(item, rowsById);
+  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
+  const withTrack = (entry) => {
+    entry.sinceMs = dialAnchorOf(entry);
+    entry.track = entry.kind === "card" && rowsById.has(entry.card.runId) ? trackFromRow(rowsById.get(entry.card.runId)) : null;
+    return entry;
+  };
+  for (const entry of vm.running.entries) withTrack(entry);
+  for (const entry of vm.finished.entries) withTrack(entry);
+  for (const card of vm.starting.cards) card.track = rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId)) : null;
+  return {
+    need,
+    // The unfinished runs: the list's running entries first (associated items first, longest without
+    // progress), then the Starting ones (the list's own order) — they have not ended either.
+    active: { entries: vm.running.entries },
+    starting: { count: vm.starting.count, cards: vm.starting.cards },
+    recent: { entries: vm.finished.entries },
+    lanes: lanesOf(overview),
+  };
+}
+
+/**
+ * The page vm of buildMain's Now result. `project` narrows the Need-you section (the fragment's
+ * filter); the runs and the lanes stay whole-directory, like the Attention page they replace.
+ */
+export function nowPage(main, project = null) {
+  const { bodies, refMs, ...rest } = main;
+  return {
+    ...rest,
+    ...buildNow(
+      { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention, projectNames: projectNamesOf(bodies.overview) },
+      { refMs, project },
+    ),
+  };
 }
 
 // ===== moving between workers =====

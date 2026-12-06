@@ -5,22 +5,27 @@
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
 // the token and the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order: token fragment first (stored, fragment cleared), then the page
-// fragment (#overview | #workers | #attention, optionally ?project=<slug> and, on
-// Attention, &section=decide|anomalies; on Workers also the filters, the search and the open
-// worker: &lane= &type= &status= &health= &q= &run=), then language and the "last visit"
-// cut-off from localStorage, then polling.
+// Boot order: token fragment first (stored, fragment cleared), then the page fragment
+// (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening
+// the detail on every page, section=need landing on the Need-you section, and on History the
+// filters), then language and the "last visit" cut-off from localStorage, then polling.
+//
+// The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
+// the Need-you bar under it (the one solid accent block; while it is on screen the tab selection
+// goes quiet), the list column, the detail column (the whole screen on narrow, the right column on
+// wide), and the tab bar / rail whose sliding block the CSS positions from html[data-page].
 //
 // Read-only: the page only reads the /api routes (the three list routes every 5 seconds, the open
-// worker's detail with them, a delivered image when its tab is open, and the Activity tab's event
+// run's detail with them, a delivered image when its tab is open, and the Activity tab's event
 // stream while that tab is open — its rows arrive as they happen, with the page after the cursor
 // polled again whenever the stream is not up) and shows them. There is no control that changes
-// anything on the server.
+// anything on the server. The dials tick once a second against the client clock; every other
+// duration counts to the publication's own generatedAt.
 
 import {
-  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, endpointsFor, formatHash, parseHash, parseStoredVisit, visitWindow,
+  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
 } from "./model.js";
-import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, isLang, isTheme, resolveLang, resolveTheme } from "./i18n.js";
+import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDialText, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
   TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
@@ -29,8 +34,8 @@ import {
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
-import { closesSidebar, formatWorkersHash, neighborRun, parseWorkersHash, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, focusCard, focusSection, renderMain, renderTopbar, selectRefText } from "./views.js";
+import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
+import { addContentIn, focusCard, focusSection, renderAlertBar, renderMain, renderTabbar, renderTopbar, selectRefText } from "./views.js";
 import { renderWorkersPage } from "./workersview.js";
 import { renderSidebar } from "./sidebarview.js";
 
@@ -40,17 +45,16 @@ const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
 const AUTO_OLDER_MAX = 8;
 
-const freshUi = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false });
-/** The side panel's own state: the tab picked (null: the default of the worker's state), folds, the open image, the copy results. */
+const freshUi = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+/** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
-
-/** The fragment of a page: the Workers page carries its whole view state, the others page + project + section. */
-const fragmentOf = (page, project, section, view) => (page === "workers" ? formatWorkersHash(view) : formatHash(page, project, section));
 
 async function boot() {
   const topbarEl = document.getElementById("topbar");
+  const alertEl = document.getElementById("alert");
   const mainEl = document.getElementById("main");
   const sidebarEl = document.getElementById("sidebar");
+  const tabbarEl = document.getElementById("tabbar");
   const local = () => window.localStorage;
   const session = () => window.sessionStorage;
 
@@ -87,10 +91,10 @@ async function boot() {
     });
   }
 
-  // 2. The page fragment, canonicalized so a refresh lands on the same page.
-  const fromHash = parseHash(window.location.hash);
-  const fromView = parseWorkersHash(window.location.hash);
-  const canonical = fragmentOf(fromHash.page, fromHash.project, fromHash.section, fromView);
+  // 2. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
+  //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now).
+  const fromState = parseHash(window.location.hash);
+  const canonical = formatHash(fromState);
   if (window.location.hash !== canonical) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search + canonical);
   }
@@ -104,13 +108,12 @@ async function boot() {
     lang: resolveLang(readStored(local, LANG_STORAGE_KEY)),
     // The visual theme: dark unless the Owner switched (an unreadable record falls back to dark).
     theme: resolveTheme(readStored(local, THEME_STORAGE_KEY)),
-    page: fromHash.page,
-    project: fromHash.project,
-    section: fromHash.section,
-    // The Workers page's own state (filters, search, the open worker): it lives in the fragment too.
-    view: fromView,
-    // The part of Attention to land on once it is drawn (a marker / count was clicked); applied once.
-    landing: fromHash.section,
+    // The page state (parseHash): the page, its filters, its open run, its landing section.
+    ps: fromState,
+    // The ⋯ menu of the top bar.
+    menu: false,
+    // The part of the Now page to land on once it is drawn (the Need-you bar was clicked); applied once.
+    landing: fromState.section,
     // The card to put the focus on once it is drawn (the arrow keys moved to it); applied once.
     focusRun: null,
     // The visible cards in order, from the last draw (what the arrow keys walk through).
@@ -120,9 +123,13 @@ async function boot() {
     sui: freshSui(),
     // The unscrollable panel's auto-fetch budget for older pages (reset when the panel scrolls or the tab is re-entered).
     autoOlder: 0,
+    // Armed when the Owner leaves the Activity TAB (a tab switch): coming back re-judges follow from
+    // the scroll position. The detail degrading to a message does NOT arm it — coming back from a
+    // brief "loading" keeps the follow state the tab left with.
+    activityLeftByTab: false,
   };
 
-  // ----- the open worker: its detail, the images of its Deliverable, and the Activity stream -----
+  // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
   const detail = createDetailFeed({
     fetchDetail: (runId) => (token === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(workerPath(runId), token)),
     onChange: () => render(),
@@ -151,9 +158,9 @@ async function boot() {
     onChange: () => render(),
   });
 
-  /** The panel follows the fragment: open on the Workers page with a run, closed everywhere else. */
+  /** The detail column follows the fragment: open on any page whose state carries run=<id>. */
   function syncDetail() {
-    const wanted = state.page === "workers" ? state.view.run : null;
+    const wanted = state.ps.run;
     if (wanted === detail.get().runId) return;
     state.sui = freshSui();
     activity.close();
@@ -164,7 +171,7 @@ async function boot() {
   /** True while the Activity tab is the one on screen (set by render; the poll reads it). */
   const activityShowing = () => state.activityShowing === true;
 
-  /** Put the panel's scroll at the top (following, newest first) — a direct assignment, no scripted motion. */
+  /** Put the column's scroll at the top (following, newest first) — a direct assignment, no scripted motion. */
   function scrollActivityToTop() {
     sidebarEl.scrollTop = 0;
   }
@@ -183,32 +190,74 @@ async function boot() {
     return activityShowing() ? activity.poll().catch(() => false) : Promise.resolve(false);
   }
 
+  /** The open run's detail state: runId, the range / filter note (History only) and the evidence seq. */
+  function openOf(main) {
+    if (state.ps.run === null) return null;
+    if (state.ps.page === "hist" && main.page === "hist" && main.open !== null && main.open !== undefined) return main.open;
+    // Another page: no range / filter note (those are History facts). The evidence seq comes from
+    // the attention body when this page reads one.
+    const attention = main.page === "now" ? main.bodies.attention : null;
+    return { runId: state.ps.run, note: null, project: state.ps.project, seq: attention === null ? null : evidenceSeqFor(attention, state.ps.run) };
+  }
+
+  /** The one-second dial tick: the [data-dial] spans recount against the client clock. Nothing else moves. */
+  function tickDials() {
+    if (typeof document.querySelectorAll !== "function") return;
+    for (const node of document.querySelectorAll("[data-dial]")) {
+      const since = Number(node.getAttribute("data-dial"));
+      if (!Number.isFinite(since)) continue;
+      const kind = node.getAttribute("data-dialkind") === "wait" ? "wait" : "run";
+      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : "dial.run", { d: formatDialText(state.lang, Math.max(0, Date.now() - since)) });
+    }
+  }
+
   function render() {
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
     document.documentElement.setAttribute("data-theme", state.theme);
+    document.documentElement.setAttribute("data-page", state.ps.page);
     const nowMs = Date.now();
-    renderTopbar(topbarEl, buildTopbar(state.net, state.page, nowMs), state.lang, actions, state.theme);
-    const body = buildMain({ net: state.net, page: state.page, project: state.project, visit, nowMs });
+    const topbar = buildTopbar(state.net, state.ps.page, nowMs);
+    renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu);
+    // The Need-you bar: on when there is something to act on; while it is the one solid block of
+    // the screen, the tab selection goes quiet.
+    const alertOn = topbar.counts !== null && (topbar.counts.needsYou > 0 || topbar.counts.alerts > 0);
+    if (alertEl !== null) {
+      renderAlertBar(alertEl, topbar, state.lang, actions);
+      if (alertOn) alertEl.removeAttribute("hidden");
+      else alertEl.setAttribute("hidden", "");
+    }
+    document.documentElement.setAttribute("data-quiet", alertOn ? "true" : "false");
+    if (tabbarEl !== null) renderTabbar(tabbarEl, state.ps.page, state.lang, actions);
+    const body = buildMain({ net: state.net, page: state.ps.page, project: state.ps.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
     const wasLoading = state.mainLoading === true;
     let open = null;
-    if (body.page === "workers") {
-      const vm = workersPage(body, state.view, state.ui.startingOpen);
+    if (body.page === "hist") {
+      const vm = workersPage(body, state.ps, state.ui.startingOpen);
       state.sequence = vm.sequence;
       renderWorkersPage(mainEl, vm, state.lang, actions);
       open = vm.open;
     } else {
       state.sequence = [];
-      renderMain(mainEl, body, state.lang, state.ui, actions);
-      // The list has not arrived (loading, an error): a worker linked in the fragment still opens.
-      if (state.page === "workers" && state.view.run !== null) open = { runId: state.view.run, note: null, project: state.view.project, seq: null };
+      if (body.page === "now") {
+        renderMain(mainEl, nowPage(body, state.ps.project), state.lang, { ...state.ui, run: state.ps.run }, actions);
+      } else if (body.page === "map") {
+        renderMain(mainEl, mapPage(body), state.lang, state.ui, actions);
+      } else {
+        renderMain(mainEl, body, state.lang, state.ui, actions);
+      }
+      open = openOf(body);
     }
     if (wasLoading && body.page !== "message") addContentIn(mainEl);
     state.mainLoading = loadingNow;
-    if (state.landing !== null && body.page === "attention" && focusSection(mainEl, state.landing)) state.landing = null;
+    if (state.landing !== null && state.ps.page === "now" && focusSection(mainEl, state.landing)) state.landing = null;
     if (state.focusRun !== null && focusCard(mainEl, state.focusRun)) state.focusRun = null;
+    // The detail column shows itself when a run is open (html[data-detail]); narrow, it takes the screen.
+    document.documentElement.setAttribute("data-detail", state.ps.run === null ? "closed" : "open");
     const sidebar = buildSidebar({ feed: detail.get(), open, nowMs });
-    // The default tab is decided ONCE, when this worker first opens: a run that ends while its Activity
+    if (sidebar === null) sidebarEl.setAttribute("data-hint", t(state.lang, "sb.empty"));
+    else sidebarEl.removeAttribute("data-hint");
+    // The default tab is decided ONCE, when this run first opens: a run that ends while its Activity
     // tab is open stays there for the last batch and the "ended" line (it does not jump to Deliverable).
     if (sidebar !== null && sidebar.kind === "detail" && state.sui.tab === null) {
       state.sui = { ...state.sui, tab: sidebar.defaultTab };
@@ -218,33 +267,36 @@ async function boot() {
     images.want(wanted);
     // The Activity tab draws (and polls) only while it is the open tab of a ready detail.
     const showing = sidebar !== null && sidebar.kind === "detail" && tab === "activity";
-    // Coming back to the tab: the panel's scroll position is the truth now — the tab's content was
-    // replaced while it was away (a panel whose list shrank has its scroll clamped), so the state the
-    // tab left with (following / paused) may disagree with where the panel actually is. A feed that
-    // is not on this run yet (a fresh open) keeps its own start.
-    if (showing && state.activityShowing !== true && activity.get().runId === sidebar.runId && activity.get().phase === "ready") {
-      state.autoOlder = 0;
-      if (sidebarEl.scrollTop <= 2) activity.follow();
-      else activity.pause("scroll");
-    }
+    // Arm the re-judge ONLY when the Owner left the tab themselves (a tab switch). The detail
+    // degrading to a message (loading / unavailable) and coming back is not a tab switch: the tab
+    // keeps the follow state it left with.
+    if (!showing && sidebar !== null && sidebar.kind === "detail") state.activityLeftByTab = true;
     state.activityShowing = showing;
     const activityView = showing ? buildActivityView(activity.get()) : null;
     const sidebarWasLoading = state.sidebarLoading === true;
     state.sidebarLoading = sidebar !== null && sidebar.kind === "message" && sidebar.message === "loading";
     renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, activityView);
+    // The re-judge reads the scroll AFTER the tab's content is attached (the redraw above may have
+    // replaced it, and a shrunken list clamps the scroll): the column's scroll position is the truth now.
+    if (showing && state.activityLeftByTab && activity.get().runId === sidebar.runId && activity.get().phase === "ready") {
+      state.activityLeftByTab = false;
+      state.autoOlder = 0;
+      if (sidebarEl.scrollTop <= 2) activity.follow();
+      else activity.pause("scroll");
+    }
     // The tab's event stream is held only while the tab is on screen: leaving the tab cancels it
     // right after this draw (a hidden tab shows no status, so nothing stale is ever drawn), and
     // coming back tries the stream again.
     activity.setVisible(state.activityShowing === true);
     if (sidebarWasLoading && sidebar !== null && sidebar.kind === "detail") addContentIn(sidebarEl);
     if (state.activityShowing) {
-      // The tab just became visible (or the worker just opened): load its first page.
+      // The tab just became visible (or the run just opened): load its first page.
       if (activity.get().runId !== sidebar.runId) {
         state.autoOlder = 0;
         activity.open(sidebar.runId);
       }
       if (activity.takeScrollRequest()) scrollActivityToTop();
-      // A list that never fills the panel can never be scrolled to its bottom, where older pages load.
+      // A list that never fills the column can never be scrolled to its bottom, where older pages load.
       // Fill it up: one page per draw, a bounded run of them, counting only requests that really
       // started (the "Load older events" button at the list's end is there besides).
       if (sidebarEl.clientHeight > 0 && sidebarEl.scrollHeight <= sidebarEl.clientHeight) {
@@ -278,9 +330,9 @@ async function boot() {
     polling = true;
     let delayMs = POLL_MS;
     try {
-      const page = state.page;
-      const paths = endpointsFor(page, state.project);
-      // The open worker's detail is refreshed with the lists (its own request, its own answer); the
+      const page = state.ps.page;
+      const paths = endpointsFor(page, state.ps.project);
+      // The open run's detail is refreshed with the lists (its own request, its own answer); the
       // Activity tab's own poll starts on the same tick (its answer renders itself) and stops itself
       // once the run has ended — the list cycle never waits for it. While the tab's event stream is up
       // that poll reads nothing (once a minute it re-reads the newest page).
@@ -304,9 +356,9 @@ async function boot() {
   }
 
   // ----- what the controls do -----
-  /** Write the Workers state to the fragment: a new history entry, or (typing) the current one. */
-  function writeView(next, replace = false) {
-    const hash = formatWorkersHash(next);
+  /** Write the page state to the fragment: a new history entry, or (typing) the current one. */
+  function writeState(next, replace = false) {
+    const hash = formatHash(next);
     if (!replace) {
       window.location.hash = hash;
       return;
@@ -316,25 +368,31 @@ async function boot() {
   }
   // The fragment is the truth: two writes in a row (two arrow keys) must not both start from the state the
   // first one has not been drawn into yet.
-  const baseView = () => parseWorkersHash(window.location.hash);
+  const baseState = () => parseHash(window.location.hash);
 
   const actions = {
     navigate(page, project, section = null) {
-      window.location.hash = formatHash(page, project, section);
+      window.location.hash = formatHash({ ...baseState(), page, project, section, run: null });
     },
     clearFilter() {
-      window.location.hash = formatHash(state.page, null, null);
+      writeState({ ...baseState(), project: null });
     },
     setLang(code) {
       if (!isLang(code) || code === state.lang) return;
       state.lang = code;
+      state.menu = false;
       writeStored(local, LANG_STORAGE_KEY, code);
       render();
     },
     setTheme(next) {
       if (!isTheme(next) || next === state.theme) return;
       state.theme = next;
+      state.menu = false;
       writeStored(local, THEME_STORAGE_KEY, next);
+      render();
+    },
+    toggleMenu(open) {
+      state.menu = open === true;
       render();
     },
     select(id) {
@@ -349,10 +407,16 @@ async function boot() {
       state.ui = { ...state.ui, resolvedOpen: !state.ui.resolvedOpen };
       render();
     },
-    async copyRef(item) {
+    toggleCardFold(foldKey) {
+      state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
+      render();
+    },
+    async copyRef(item, quote = null) {
+      // The copied phrase is the card's own sentence with the run reference at the end; the plain
+      // reference is the fallback (a copy from a context without a sentence).
       let copied = false;
       try {
-        await navigator.clipboard.writeText(item.ref);
+        await navigator.clipboard.writeText(quote ?? item.ref);
         copied = true;
       } catch {
         copied = false;
@@ -361,22 +425,26 @@ async function boot() {
       render();
       if (!copied) selectRefText(mainEl, item.id);
     },
-    // ----- Workers page and side panel -----
+    // ----- the History page and the detail column -----
     setFilter(key, value) {
-      writeView({ ...baseView(), [key]: value });
+      writeState({ ...baseState(), [key]: value });
     },
     setQuery(value) {
-      writeView({ ...baseView(), q: value }, true);
+      writeState({ ...baseState(), q: value }, true);
     },
     toggleStarting() {
       state.ui = { ...state.ui, startingOpen: !state.ui.startingOpen };
       render();
     },
-    openWorker(runId) {
-      writeView({ ...baseView(), run: runId });
+    openRun(runId) {
+      writeState({ ...baseState(), run: runId });
     },
-    closeWorker() {
-      writeView({ ...baseView(), run: null });
+    openWorker(runId) {
+      // The detail column's own way to another run (a seat, a reviewed run, a continuation).
+      writeState({ ...baseState(), run: runId });
+    },
+    closeRun() {
+      writeState({ ...baseState(), run: null });
     },
     setTab(id) {
       state.sui = { ...state.sui, tab: id };
@@ -450,30 +518,27 @@ async function boot() {
   /** The fragment changed (a link, back / forward, a control that wrote it): take it over and draw. */
   function applyLocation() {
     const next = parseHash(window.location.hash);
-    const nextView = parseWorkersHash(window.location.hash);
-    const viewChanged = JSON.stringify(nextView) !== JSON.stringify(state.view);
-    if (next.page !== state.page || next.project !== state.project || next.section !== state.section || viewChanged) {
-      const pageChanged = next.page !== state.page;
-      const projectChanged = next.project !== state.project;
+    const keys = ["page", "project", "section", "run", "lane", "type", "status", "health", "q"];
+    const changed = keys.some((key) => next[key] !== state.ps[key]);
+    if (changed) {
+      const pageChanged = next.page !== state.ps.page;
+      const projectChanged = next.project !== state.ps.project;
       // Another page or another project filter starts a fresh selection; only landing elsewhere on
       // the same page keeps what is open.
-      if (pageChanged || next.project !== state.project) state.ui = freshUi();
-      state.page = next.page;
-      state.project = next.project;
-      state.section = next.section;
-      state.view = nextView;
+      if (pageChanged || projectChanged) state.ui = freshUi();
+      state.ps = next;
       state.landing = next.section;
+      state.menu = false;
       syncDetail();
       render();
-      if (pageChanged) pollSoon();
-      else if (projectChanged && state.page === "workers") pollSoon();
+      if (pageChanged || projectChanged) pollSoon();
     }
   }
 
   window.addEventListener("hashchange", () => {
     // A new token or start-code link pasted into this tab changes only the fragment, which the
     // browser does not reload for: reload so the boot sequence takes it and clears the fragment.
-    // 145b 修正一 #14：带项目筛选的 #workers?project=…&code=… 形态也认（splitCodeFromHash）。
+    // 145b 修正一 #14：带项目筛选的 #hist?project=…&code=… 形态也认（splitCodeFromHash 与页名无关）。
     if (window.location.hash.startsWith("#token=") || splitCodeFromHash(window.location.hash) !== null) {
       window.location.reload();
       return;
@@ -481,9 +546,10 @@ async function boot() {
     applyLocation();
   });
 
-  // The open panel: Esc closes it, the arrow keys walk the list, a click on the empty page closes it.
+  // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence
+  // it drew), a click on the empty History page closes it.
   document.addEventListener("keydown", (event) => {
-    if (state.page !== "workers" || state.view.run === null) return;
+    if (state.ps.run === null) return;
     const target = event.target;
     const action = sidebarKeyAction({
       key: event.key,
@@ -497,24 +563,36 @@ async function boot() {
     if (action === null) return;
     event.preventDefault();
     if (action === "close") {
-      actions.closeWorker();
+      actions.closeRun();
       return;
     }
-    const next = neighborRun(state.sequence, parseWorkersHash(window.location.hash).run, action === "next" ? 1 : -1);
+    if (state.sequence.length === 0) return;
+    const next = neighborRun(state.sequence, parseHash(window.location.hash).run, action === "next" ? 1 : -1);
     if (next === null) return;
     state.focusRun = next;
-    actions.openWorker(next);
+    actions.openRun(next);
+  });
+
+  // The ⋯ menu closes on a click anywhere outside it (every page).
+  document.addEventListener("click", (event) => {
+    if (!state.menu) return;
+    const target = event.target;
+    const hit = typeof target?.closest === "function" ? target.closest(".menu, .menu-btn") : null;
+    if (hit === null) {
+      state.menu = false;
+      render();
+    }
   });
 
   document.addEventListener("click", (event) => {
-    if (state.page !== "workers" || state.view.run === null) return;
+    if (state.ps.page !== "hist" || state.ps.run === null) return;
     const target = event.target;
     const inside = (selector) => typeof target?.closest === "function" && target.closest(selector) !== null;
-    if (closesSidebar({ inSidebar: inside("#sidebar"), inTopbar: inside("#topbar"), keep: inside("button, select, input, [data-keep]") })) actions.closeWorker();
+    if (closesSidebar({ inSidebar: inside("#sidebar"), inTopbar: inside("#topbar"), keep: inside("button, select, input, [data-keep]") })) actions.closeRun();
   });
 
   // The Activity stream: at the top it follows (the newest rows are there); scrolling away from the top
-  // pauses it and asks for the next older page when the bottom is reached (the panel is the scroll
+  // pauses it and asks for the next older page when the bottom is reached (the column is the scroll
   // container; older rows join at the list's end, so nothing on screen moves).
   sidebarEl.addEventListener("scroll", () => {
     if (!state.activityShowing) return;
@@ -542,6 +620,13 @@ async function boot() {
   syncDetail();
   render();
   pollSoon();
+
+  // The dials tick once a second; the interval never holds the process open (a browser tab dies
+  // with the page, and a test process must be able to exit).
+  if (typeof setInterval === "function") {
+    const ticker = setInterval(tickDials, 1000);
+    if (ticker !== null && typeof ticker === "object" && typeof ticker.unref === "function") ticker.unref();
+  }
 }
 
 boot();

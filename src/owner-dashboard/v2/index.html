@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <!-- The color scheme follows the theme (styles.css): dark is the default, light only after the
        Owner switches (app.js records it under wao_v2_theme). -->
   <meta name="referrer" content="no-referrer">
@@ -11,13 +11,21 @@
   <link rel="stylesheet" href="/v2/styles.css">
 </head>
 <body>
-  <!-- The regions are drawn by /v2/app.js (plain-text DOM nodes only); the worker side
-       panel starts hidden and covers the right part of the page below the top bar while a
-       worker is open. The absolute /v2/ paths matter: "/v2" without a trailing slash would
-       resolve a relative path against "/". -->
-  <header class="topbar" id="topbar"></header>
-  <main class="page" id="main"></main>
-  <aside class="sidebar" id="sidebar" hidden></aside>
+  <!-- The regions are drawn by /v2/app.js (plain-text DOM nodes only). The shell (235a + fix):
+       the prototype's three columns — the left rail (the tab bar), the list column, the detail
+       column. The top bar and the Need-you bar live INSIDE the list column, exactly as the
+       prototype draws them; the page scrolls as one (no inner column scrollbars). Narrow, an
+       open detail takes the whole screen (html[data-detail]) — its own ‹ Back head row is the
+       top of the screen. The page is the whole document; no nested scroll regions. -->
+  <div id="app">
+    <main class="listcol" id="listcol">
+      <header class="topbar" id="topbar"></header>
+      <div class="alertbar" id="alert" hidden></div>
+      <div class="page" id="main"></div>
+    </main>
+    <aside class="detailcol" id="sidebar" hidden></aside>
+    <nav class="tabbar" id="tabbar"></nav>
+  </div>
   <script type="module" src="/v2/app.js"></script>
 </body>
 </html>

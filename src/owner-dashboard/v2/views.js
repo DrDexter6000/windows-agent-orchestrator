@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES } from "./model.js";
-import { formatAgo, formatClock, formatDuration, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDialText, formatDuration, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -44,12 +44,14 @@ export function h(tag, props, ...children) {
  * A status square: an 8px block colored by `tone` (run | warn | bad | ok | idle | unknown), with the
  * state named in words as its accessible label — meaning never rests on color alone.
  */
-export const symbol = (tone, label) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, role: "img", "aria-label": label ?? "" });
+// The squares' classes are a constant table, so the literal-class guard sees every name the views write.
+export const SYM_CLASS = Object.freeze({ run: "sym-run", warn: "sym-warn", bad: "sym-bad", ok: "sym-ok", idle: "sym-idle", unknown: "sym-unknown" });
+export const symbol = (tone, label) => h("span", { class: tone === null ? "sym" : `sym ${SYM_CLASS[tone] ?? "sym-unknown"}`, role: "img", "aria-label": label ?? "" });
 /**
  * The same square when the words beside it already say what it means (a marker, a flag, a card's
  * line, a section count): silent to the screen reader, which would otherwise read the same words twice.
  */
-export const silentSquare = (tone) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, "aria-hidden": "true" });
+export const silentSquare = (tone) => h("span", { class: tone === null ? "sym" : `sym ${SYM_CLASS[tone] ?? "sym-unknown"}`, "aria-hidden": "true" });
 export const chevron = (open) => h("span", { class: open ? "chev chev-open" : "chev", "aria-hidden": "true" });
 
 /** Add one class name to a node (the fake DOMs of the tests have plain className strings, as do real nodes). */
@@ -127,38 +129,22 @@ export function mount(root, signature, build) {
   return true;
 }
 
-// ===== top bar =====
+// ===== top bar (batch 235a: thin — brand, freshness, the ⋯ menu) =====
 
+/** The freshness words of the thin bar: Live while fresh, Polling while nothing is loaded, Offline when stale. */
 function freshnessLabel(freshness, lang) {
-  if (freshness.kind === "polling") return t(lang, "fresh.polling");
-  if (freshness.kind === "loading") return t(lang, "fresh.loading");
+  if (freshness.kind === "polling") return t(lang, "top.live");
+  if (freshness.kind === "loading") return t(lang, "top.polling");
   if (freshness.kind === "stale") {
-    return freshness.sinceMs === null ? t(lang, "fresh.staleNoTime") : t(lang, "fresh.stale", { time: formatClock(freshness.sinceMs) });
+    return freshness.sinceMs === null ? t(lang, "top.offNoTime") : t(lang, "top.off", { time: formatClock(freshness.sinceMs) });
   }
   return "";
-}
-
-function badge(kind, count, tone, lang, actions, anim = null) {
-  const needs = kind === "needsYou";
-  const classes = ["badge", `badge-${kind}`, `badge-${tone}`];
-  if (anim !== null) classes.push(`badge-${anim}`);
-  return h(
-    "button",
-    {
-      type: "button",
-      class: classes.join(" "),
-      "data-fk": `top:${kind}`,
-      on: { click: () => actions.navigate("attention", null, needs ? "decide" : "anomalies") },
-    },
-    h("span", { class: "badge-label", text: t(lang, needs ? "top.needsYou" : "top.alerts") }),
-    h("span", { class: "badge-n mono", text: count === null ? "—" : String(count) }),
-  );
 }
 
 function langButton(code, label, lang, actions) {
   return h("button", {
     type: "button",
-    class: "lang-btn",
+    class: "menu-item lang-btn",
     "aria-pressed": lang === code ? "true" : "false",
     "data-fk": `lang:${code}`,
     on: { click: () => actions.setLang(code) },
@@ -166,11 +152,11 @@ function langButton(code, label, lang, actions) {
   });
 }
 
-/** The theme switch beside the language group: pressed while dark, labeled with the current theme. */
+/** The theme switch: pressed while dark, labeled with the current theme. */
 function themeButton(theme, lang, actions) {
   return h("button", {
     type: "button",
-    class: "theme-btn",
+    class: "menu-item theme-btn",
     "aria-pressed": theme === "dark" ? "true" : "false",
     "data-fk": "theme",
     on: { click: () => actions.setTheme(theme === "dark" ? "light" : "dark") },
@@ -178,232 +164,526 @@ function themeButton(theme, lang, actions) {
   });
 }
 
-const separator = () => h("span", { class: "sep", "aria-hidden": "true", text: "|" });
-
-function topbarNodes(vm, lang, actions, anim, theme) {
-  const nav = h(
-    "nav",
-    { class: "nav", "aria-label": t(lang, "nav.label") },
-    PAGES.map((page) => h("button", {
-      type: "button",
-      class: "nav-btn",
-      "aria-current": vm.page === page ? "page" : null,
-      "data-fk": `nav:${page}`,
-      on: { click: () => actions.navigate(page, null) },
-      text: t(lang, `nav.${page}`),
-    })),
-  );
-  const fresh = h("span", { class: `fresh fresh-${vm.freshness.kind} mono`, role: "status", text: freshnessLabel(vm.freshness, lang) });
-  const side = h(
-    "div",
-    { class: "topbar-side" },
-    badge("needsYou", vm.counts === null ? null : vm.counts.needsYou, vm.tones.needsYou, lang, actions, anim.needsYou),
-    separator(),
-    badge("alerts", vm.counts === null ? null : vm.counts.alerts, vm.tones.alerts, lang, actions, anim.alerts),
-    separator(),
-    fresh,
-    separator(),
+function topbarNodes(vm, lang, actions, theme, menuOpen) {
+  const menu = menuOpen === true
+    ? h(
+      "div",
+      { class: "menu" },
+      h("span", { class: "menu-lab", text: t(lang, "lang.label") }),
+      langButton("en", "EN", lang, actions),
+      langButton("zh", "中", lang, actions),
+      h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
+      themeButton(theme, lang, actions),
+    )
+    : null;
+  return [
     h(
       "div",
-      { class: "lang", role: "group", "aria-label": t(lang, "lang.label") },
-      langButton("en", "EN", lang, actions),
-      separator(),
-      langButton("zh", "中", lang, actions),
+      { class: "top" },
+      h("span", { class: "brand" }, h("span", { text: "WAO" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
+      h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
+      h("button", {
+        type: "button",
+        class: "icon-btn menu-btn",
+        "aria-label": t(lang, "top.menu"),
+        "aria-expanded": menuOpen === true ? "true" : "false",
+        "data-fk": "menu",
+        on: { click: () => actions.toggleMenu(!(menuOpen === true)) },
+        text: "⋯",
+      }),
     ),
-    separator(),
-    themeButton(theme, lang, actions),
-  );
-  return [h("div", { class: "topbar-inner" }, h("span", { class: "brand", text: "WAO" }), nav, side)];
+    menu,
+  ];
 }
 
-/** The count of the last draw, per bar: a +1 bumps (300 ms), a clear recedes (250 ms), the first 200 ms. */
-const lastCounts = new WeakMap();
-
 /**
- * Draw the top bar. `theme` ("dark" | "light") takes part in the signature, so a switch redraws.
+ * Draw the thin top bar. `theme` and `menuOpen` take part in the signature, so a switch or the
+ * ⋯ toggling redraws. The language and theme switches live in the menu.
  */
-export function renderTopbar(root, vm, lang, actions, theme = "dark") {
-  const previous = lastCounts.get(root);
-  const animFor = (kind, count) => {
-    if (count === null || count === undefined) return null;
-    if (previous === undefined) return "first";
-    const before = previous[kind];
-    if (before === null || before === undefined) return "first";
-    if (count > before) return "bump";
-    if (count === 0 && before > 0) return "clear";
-    return null;
-  };
-  const anim = {
-    needsYou: animFor("needsYou", vm.counts === null ? null : vm.counts.needsYou),
-    alerts: animFor("alerts", vm.counts === null ? null : vm.counts.alerts),
-  };
-  const redrew = mount(root, JSON.stringify([vm, lang, theme]), () => topbarNodes(vm, lang, actions, anim, theme));
-  if (redrew) {
-    lastCounts.set(root, {
-      needsYou: vm.counts === null ? null : vm.counts.needsYou,
-      alerts: vm.counts === null ? null : vm.counts.alerts,
-    });
-  }
+export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false) {
+  return mount(root, JSON.stringify([vm, lang, theme, menuOpen === true]), () => topbarNodes(vm, lang, actions, theme, menuOpen));
+}
+
+// ===== the Need-you bar (the one solid accent block; batch 235a) =====
+
+function alertBarNodes(vm, lang, actions, anim = null) {
+  const counts = vm.counts;
+  if (counts === null || counts === undefined) return [];
+  const need = Number.isFinite(counts.needsYou) ? counts.needsYou : 0;
+  const trouble = Number.isFinite(counts.alerts) ? counts.alerts : 0;
+  if (need <= 0 && trouble <= 0) return [];
+  const parts = [
+    need > 0 ? t(lang, "alert.decide", { n: need }) : null,
+    trouble > 0 ? t(lang, "alert.trouble", { n: trouble }) : null,
+  ].filter((part) => part !== null);
+  return [h(
+    "button",
+    {
+      type: "button",
+      class: "alert",
+      "data-fk": "alert",
+      on: { click: () => actions.navigate("now", null, "need") },
+    },
+    h("span", { class: "alert-k", text: t(lang, "at.needsYou") }),
+    h("span", { class: `alert-n mono${anim === null ? "" : ` ${anim}`}`, text: String(need + trouble) }),
+    h("span", { class: "alert-x", text: parts.join(" · ") }),
+    h("span", { class: "alert-go", "aria-hidden": "true", text: "›" }),
+  )];
+}
+
+/** The count of the last draw, per bar: the first number lands (200 ms), a +1 bumps (300 ms). */
+const lastAlertCount = new WeakMap();
+
+/** Draw the Need-you bar; empty when there is nothing to act on (the app hides the region then). */
+export function renderAlertBar(root, vm, lang, actions) {
+  const counts = vm.counts;
+  const need = counts !== null && counts !== undefined && Number.isFinite(counts.needsYou) ? counts.needsYou : 0;
+  const trouble = counts !== null && counts !== undefined && Number.isFinite(counts.alerts) ? counts.alerts : 0;
+  const total = need + trouble;
+  const previous = lastAlertCount.get(root);
+  const anim = total <= 0 ? null : previous === undefined || previous <= 0 ? "badge-first" : total > previous ? "badge-bump" : null;
+  const redrew = mount(root, JSON.stringify([vm.counts, lang, anim]), () => alertBarNodes(vm, lang, actions, anim));
+  if (redrew) lastAlertCount.set(root, total);
   return redrew;
+}
+
+// ===== the tab bar / rail (batch 235a) =====
+
+function tabbarNodes(page, lang, actions) {
+  return [
+    PAGES.map((name) => h("button", {
+      type: "button",
+      class: "tab",
+      "aria-current": page === name ? "page" : null,
+      "data-tab": name,
+      "data-fk": `tab:${name}`,
+      on: { click: () => actions.navigate(name, null, null) },
+    }, h("em", { text: String(PAGES.indexOf(name) + 1).padStart(2, "0") }), h("span", { text: t(lang, `nav.${name}`) }))),
+  ];
+}
+
+/** Draw the bottom tab bar (narrow) or the left rail (wide); the sliding block is positioned by CSS alone. */
+export function renderTabbar(root, page, lang, actions) {
+  return mount(root, JSON.stringify([page, lang]), () => tabbarNodes(page, lang, actions));
 }
 
 // ===== shared pieces =====
 
-function filterBar(project, projectName, lang, actions) {
-  if (project === null) return null;
-  return h(
-    "div",
-    { class: "filter-bar" },
-    h(
-      "span",
-      { class: "chip" },
-      h("span", { text: t(lang, "filter.project", { name: projectName }) }),
-      h("button", {
-        type: "button",
-        class: "chip-x",
-        "aria-label": t(lang, "filter.clear"),
-        "data-fk": "chip-clear",
-        on: { click: () => actions.clearFilter() },
-        text: "✕",
-      }),
-    ),
-  );
-}
-
 const pageTitle = (lang, page) => h("h1", { class: "sr-only", text: t(lang, `nav.${page}`) });
 
-// ===== Overview =====
+// ===== the Now page (batch 235a) =====
 
-/** A count, written "≥ N" when the Workers list was cut (the true number may be higher). */
-const countText = (value, lowerBound) => (lowerBound ? `≥ ${value}` : value);
-
-function sinceLine(since, lang) {
-  const counts = [
-    t(lang, "count.finished", { n: countText(since.finished, since.lowerBound) }),
-    t(lang, "count.failed", { n: countText(since.failed, since.lowerBound) }),
-  ];
-  if (since.stopped > 0) counts.push(t(lang, "count.stopped", { n: countText(since.stopped, since.lowerBound) }));
-  const key = since.kind === "first" ? "since.first" : since.truncated ? "since.visitTruncated" : "since.visit";
-  return t(lang, key, { ago: formatAgo(lang, since.agoMs), counts: counts.join(" · ") });
+/**
+ * The sentence a Need-you card's copy button copies: one plain-language ask with the item's own
+ * reference at the end — the same reference the attention detail shows, identical in both languages.
+ */
+export function needQuote(item, lang) {
+  return `${needSentence(item, lang)} ${item.ref}`;
 }
 
-function marker(tone, label, focusKey, onClick) {
-  return h(
-    "button",
-    { type: "button", class: `marker marker-${tone}`, "data-fk": focusKey, on: { click: onClick } },
-    silentSquare(tone),
-    h("span", { text: label }),
-  );
+/** The human sentence only — what the copy box SHOWS; the reference rides in the copied text. */
+export function needSentence(item, lang) {
+  const name = item.headline ?? kindLabel(item.kind, lang);
+  return t(lang, KIND_KEYS.has(item.kind) && item.kind !== "other" ? `need.quote.${item.kind}` : "need.quote.awaiting_decision", { name });
 }
 
-function healthText(entry, lang) {
-  const word = t(lang, `health.${entry.health}`);
-  return entry.ageMs === null ? word : `${word} ${formatDuration(lang, entry.ageMs)}`;
+/** A dial span: the words once, the epoch in data-dial — the app's ticker keeps the text current. */
+export function dialNode(kind, sinceMs, lang) {
+  if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs)) return null;
+  const elapsed = Math.max(0, Date.now() - sinceMs);
+  return h("span", {
+    class: "dur mono",
+    "data-dial": String(sinceMs),
+    "data-dialkind": kind,
+  }, t(lang, kind === "wait" ? "dial.wait" : "dial.run", { d: formatDialText(lang, elapsed) }));
 }
 
-function typeRowNode(row, lang, actions) {
-  return h(
-    "li",
-    { class: "type-row" },
-    h("span", { class: "c-type", text: t(lang, `type.${row.type}`) }),
-    h("span", { class: "c-count mono", text: String(row.count) }),
-    h("span", { class: "c-lanes mono", text: row.lanes.join(", ") }),
-    h("span", { class: "c-longest mono", text: row.longestMs === null ? "" : t(lang, "ov.longest", { d: formatDuration(lang, row.longestMs) }) }),
-    h(
+/** The stage track's right-hand label: the current stage, or how the run died. */
+function trackLabel(track, lang) {
+  if (track.current !== null) return { word: t(lang, `st.now.${track.current}`), tone: track.current === "decide" ? "warn" : "" };
+  if (track.dead === "failed") return { word: t(lang, "st.dead.failed"), tone: "bad" };
+  if (track.dead === "stopped") return { word: t(lang, "st.dead.stopped"), tone: "" };
+  // Decided / otherwise finished: name the deepest stage the facts reached.
+  const reached = [...track.cells].reverse().find((cell) => cell.mark === "done");
+  return { word: t(lang, `st.${reached?.id ?? "work"}`), tone: "" };
+}
+
+const MARK_CLASS = Object.freeze({ done: "sym-mark-done", current: "sym-mark-current", future: "sym-mark-future", unknown: "sym-mark-unknown", bad: "sym-mark-bad", ended: "sym-mark-ended" });
+
+/** The words of a track cell (its aria-label names the stage and its mark). */
+const TRACK_MARK_WORD = { done: "sb.mark.done", current: "sb.mark.current", future: "sb.mark.future", unknown: "sb.mark.unknown", bad: "sb.mark.bad", ended: "sb.mark.ended" };
+
+/**
+ * The five-cell stage track (spec §5): 12px squares joined by 2px lines, the past solid accent, the
+ * current an accent outline with the soft frame, a problem solid bad, a stop solid faint, the
+ * unobserved dashed. `big` shows every stage name; the mini shows only the right-hand label.
+ */
+export function stageTrack(track, lang, big = false) {
+  const label = trackLabel(track, lang);
+  const stateWord = label !== null ? label.word : t(lang, `st.${track.cells[track.cells.length - 1].id}`);
+  const cells = [];
+  track.cells.forEach((cell, index) => {
+    if (index > 0) cells.push(h("span", { class: `link${["done", "bad", "ended"].includes(track.cells[index].mark) ? " link-done" : ""}`, "aria-hidden": "true" }));
+    const word = t(lang, `st.${cell.id}`);
+    cells.push(h(
       "span",
-      { class: "c-flags" },
-      row.unhealthy.map((entry) => h(
-        "span",
-        { class: "flag flag-warn" },
-        silentSquare("warn"),
-        // The named run opens straight in the Workers side panel.
-        h("button", {
-          type: "button",
-          class: "link-btn mono",
-          "data-fk": `run:${entry.runId}`,
-          on: { click: () => actions.openWorker(entry.runId) },
-          text: entry.runId,
-        }),
-        h("span", { text: healthText(entry, lang) }),
-      )),
-      row.seats === null ? null : h("span", { class: "flag flag-muted", text: t(lang, "ov.seats", { in: row.seats.in, total: row.seats.total }) }),
-      row.starting > 0 ? h("span", { class: "flag flag-muted", text: t(lang, "ov.startingRow", { n: row.starting }) }) : null,
-    ),
+      { class: `st st-${cell.mark}`, "data-st": cell.id },
+      h("span", { class: `sym ${MARK_CLASS[cell.mark] ?? MARK_CLASS.unknown}`, role: "img", "aria-label": `${word} · ${t(lang, TRACK_MARK_WORD[cell.mark])}` }),
+      h("span", { class: "st-name", text: word }),
+    ));
+  });
+  return h(
+    "div",
+    { class: `stages${big ? " big" : " mini"}`, "aria-label": t(lang, "track.label", { state: stateWord }) },
+    cells,
+    !big ? h("span", { class: `stlab${label.tone === "warn" ? " stlab-w" : label.tone === "bad" ? " stlab-b" : ""}`, text: label.word }) : null,
   );
 }
 
-function projectNode(block, truncated, lang, actions) {
-  const name = h(
+/** A review's seats: outlined chips, the lane in caps + the verdict in its own tone. */
+const SEAT_WORD = { PASS: "seat.pass", PASS_WITH_NOTES: "seat.notes", FIX_FIRST: "seat.fix" };
+const SEAT_TONE = { PASS: "seat-pass", PASS_WITH_NOTES: "seat-notes", FIX_FIRST: "seat-fix" };
+
+export function seatsNode(chips, lang) {
+  return h("div", { class: "seats" }, chips.map((chip) => {
+    const known = chip.q1 !== null && Object.hasOwn(SEAT_WORD, chip.q1);
+    return h("span", { class: `seat${known ? ` ${SEAT_TONE[chip.q1]}` : " seat-wait"}` },
+      h("span", { class: "lab", text: chip.lane ?? chip.runId }),
+      h("span", { text: known ? t(lang, SEAT_WORD[chip.q1]) : t(lang, "seat.wait") }));
+  }));
+}
+
+/** One numbered section header: 01 需要你 3 (spec §5). The Need-you one is the landing mark. */
+function secNode(no, name, count, landing = null) {
+  return h(
     "h2",
-    { class: "project-name" },
+    { class: "sec", ...(landing === null ? {} : { "data-section-title": landing, tabindex: "-1" }) },
+    h("em", { text: no }),
+    h("b", { text: name }),
+    count === null ? null : h("span", { class: "sec-n mono", text: String(count) }),
+  );
+}
+
+/** A card's "细节" fold: 项目 / 车道 / 开始 / 交付提交 / 引用 — only the facts that exist. */
+function cardFold(foldKey, open, lang, rows, actions) {
+  return h(
+    "div",
+    { class: `acc${open ? " acc-open" : ""}` },
     h("button", {
       type: "button",
-      class: "link-btn",
-      "data-fk": `proj:${block.slug}`,
-      on: { click: () => actions.navigate("workers", block.slug) },
-      text: block.name,
-    }),
+      class: "acc-h",
+      "aria-expanded": open ? "true" : "false",
+      "data-fk": `acc:${foldKey}`,
+      on: { click: () => actions.toggleCardFold(foldKey) },
+    }, h("span", { text: t(lang, "card.detail") }), h("span", { class: "chev", "aria-hidden": "true" })),
+    h("div", { class: "acc-b" }, h("div", {}, h("dl", { class: "kv" }, rows))),
   );
-  const markers = h(
-    "div",
-    { class: "markers" },
-    block.decide > 0
-      ? marker("warn", tn(lang, "ov.needYou", block.decide), `mk:decide:${block.slug}`, () => actions.navigate("attention", block.slug, "decide"))
-      : null,
-    block.anomalies > 0
-      ? marker("warn", tn(lang, "ov.alert", block.anomalies), `mk:anomalies:${block.slug}`, () => actions.navigate("attention", block.slug, "anomalies"))
-      : null,
-  );
-  if (block.idle) {
-    const note = block.lastFinishedAgoMs !== null
-      ? t(lang, "ov.idleLast", { ago: formatAgo(lang, block.lastFinishedAgoMs) })
-      : t(lang, truncated ? "ov.idle" : "ov.idleNone");
-    return h("section", { class: "project project-idle" }, h("div", { class: "project-head" }, name, h("span", { class: "idle-note", text: note }), markers));
+}
+
+const kvRow = (label, ...value) => [h("dt", { text: label }), h("dd", {}, ...value)];
+
+/** A Need-you item as a card: three lines, the copy box, and the details fold. */
+function needCard(item, lang, ui, actions) {
+  const foldKey = `need:${item.id}`;
+  const open = ui.folds?.[foldKey] === true;
+  const quote = needQuote(item, lang);
+  const sinceMs = item.sinceMs;
+  const track = item.track;
+  const lines = [];
+  const lane = item.workers[0]?.lane ?? item.laneKey;
+  if (item.kind === "consult_split") {
+    lines.push(h("span", { class: "meta" }, h("span", { class: "ln", text: lane ?? "" }), lane ? h("span", { class: "sep", text: " · " }) : null, h("span", { class: "say", text: t(lang, "say.split") })));
+    lines.push(item.seatChips.length > 0 ? seatsNode(item.seatChips, lang) : null);
+  } else {
+    const verifyMark = track?.cells.find((cell) => cell.id === "verify")?.mark ?? "unknown";
+    const verifyWord = verifyMark === "done" ? t(lang, "wk.verify.passed") : verifyMark === "bad" ? t(lang, "wk.verify.failed") : verifyMark === "current" ? t(lang, "wk.verify.pending") : t(lang, "at.unknown");
+    lines.push(h("span", { class: "meta" }, h("span", { class: "ln", text: lane ?? "" }), lane ? h("span", { class: "sep", text: " · " }) : null, h("span", { class: "say", text: t(lang, "say.wait", { state: verifyWord }) })));
+    lines.push(track === null ? null : stageTrack(track, lang));
   }
+  const copy = ui.copy !== null && ui.copy?.id === item.id ? ui.copy.result : null;
+  const kv = [];
+  if (item.projects.length > 0) kv.push(...kvRow(t(lang, "at.d.project"), item.projects.map((project) => project.name).join(", ")));
+  if (lane !== null && lane !== undefined) kv.push(...kvRow(t(lang, "wk.filter.lane"), h("span", { class: "mono", text: lane })));
+  if (sinceMs !== null) kv.push(...kvRow(t(lang, "card.started"), formatClock(sinceMs)));
+  if (item.commit !== undefined && item.commit !== null) kv.push(...kvRow(t(lang, "card.commit"), h("span", { class: "mono", text: item.commit })));
+  kv.push(...kvRow(t(lang, "at.d.ref"), h("code", { class: "ref mono", "data-ref": item.id, text: item.ref })));
   return h(
-    "section",
-    { class: "project" },
-    h("div", { class: "project-head" }, name, markers),
-    block.typeRows.length > 0
-      ? h("ul", { class: "type-rows" }, block.typeRows.map((row) => typeRowNode(row, lang, actions)))
-      : h("p", { class: "idle-note", text: t(lang, "ov.runningNoDetail", { n: block.runningCount }) }),
-  );
-}
-
-function laneNode(lanes, lang) {
-  return h(
-    "section",
-    { class: "lanes" },
-    h("h2", { class: "lanes-title", text: t(lang, "ov.lanes") }),
-    h("span", { class: "lanes-use", text: tn(lang, "ov.lanesInUse", lanes.inUse) }),
-    lanes.throttled.map((lane) => h(
-      "span",
-      { class: "flag flag-warn" },
-      silentSquare("warn"),
-      h("span", { text: t(lang, lane.quota ? "ov.laneQuota" : "ov.laneThrottled", { lane: lane.laneKey, time: formatClock(lane.observedAtMs) }) }),
-    )),
-  );
-}
-
-function overviewNodes(vm, lang, actions) {
-  const parts = [tn(lang, "ov.projects", vm.headline.projects), tn(lang, "ov.running", vm.headline.running)];
-  if (vm.headline.starting > 0) parts.push(t(lang, "ov.starting", { n: vm.headline.starting }));
-  return [
-    pageTitle(lang, "overview"),
+    "article",
+    { class: `card${ui.run === (item.workers[0]?.runId ?? null) ? " card-open" : ""}` },
     h(
-      "section",
-      { class: "summary" },
-      h("p", { class: "headline", text: parts.join(" · ") }),
-      h("p", { class: "since", text: sinceLine(vm.since, lang) }),
-      vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
+      "button",
+      { type: "button", class: "card-main", "data-fk": `need:${item.id}`, on: { click: () => { const runId = item.workers[0]?.runId; if (typeof runId === "string") actions.openRun(runId); } } },
+      h("span", { class: "card-r1" }, symbol("warn", t(lang, "at.needsYou")), h("span", { class: "card-title", title: item.headline ?? item.id, text: item.headline ?? kindLabel(item.kind, lang) }), dialNode("wait", sinceMs, lang)),
+      h("span", { class: "card-r2" }, lines),
     ),
-    vm.blocks.length === 0 ? h("p", { class: "empty", text: t(lang, "ov.empty") }) : null,
-    vm.blocks.map((block) => projectNode(block, vm.truncated, lang, actions)),
-    vm.lanes === null ? null : laneNode(vm.lanes, lang),
+    h(
+      "div",
+      { class: "copybox" },
+      h("div", { class: "q" }, h("span", { class: "copy-say", text: needSentence(item, lang) }), h("small", { class: "copy-hint", text: t(lang, "need.copyHint") })),
+      h("button", { type: "button", class: "btn", "data-fk": `copy:${item.id}`, on: { click: () => actions.copyRef(item, quote) }, text: t(lang, copy === "ok" ? "at.copied" : "at.copy") }),
+      copy === "fail" ? h("span", { class: "copy-status", role: "status", text: t(lang, "at.copyFailed") }) : null,
+    ),
+    cardFold(foldKey, open, lang, kv, actions),
+  );
+}
+
+/** A run card of the Now page: square + title + dial, the lane's one sentence, the track (or seats). */
+function runCardNode(entry, lang, ui, actions) {
+  const card = entry.kind === "card" ? entry.card : null;
+  const runId = card !== null ? card.runId : entry.cards[0].runId;
+  const foldKey = `card:${runId}`;
+  const open = ui.folds?.[foldKey] === true;
+  const isGroup = entry.kind === "group";
+  const title = card !== null ? card.title : entry.title;
+  const tone = card !== null ? card.tone : "run";
+  const markWord = card !== null ? card.mark : "wk.status.running";
+  const live = card === null || card.outcome === null && card.status !== "starting" && card.status !== "unknown";
+  const square = live ? symbol("run", t(lang, markWord)) : symbol(tone, t(lang, markWord));
+  // Line 2: the lane and one plain sentence — activity while it works, the delivery's verdict while it waits.
+  let say;
+  if (isGroup) say = h("span", { class: "say", text: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }) });
+  else if (card.outcome === null) {
+    say = card.health === "silent"
+      ? h("span", { class: "say tone-warn", text: card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }) })
+      : card.progressAgoMs === null
+        ? h("span", { class: "say", text: t(lang, "say.none") })
+        : h("span", { class: "say", text: t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) }) });
+  } else {
+    say = h("span", { class: "say", text: [card.lane !== null ? card.lane : null, t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`), card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ") });
+  }
+  const lane = card?.lane ?? entry.cards[0].lane;
+  const line2 = h("span", { class: "meta" }, lane === null || lane === undefined || isGroup ? null : h("span", { class: "ln", text: lane }), say);
+  const body = isGroup ? seatsNode(entry.cards.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang) : entry.track === null ? null : stageTrack(entry.track, lang);
+  const kv = [];
+  if (card?.projectName !== null && card?.projectName !== undefined) kv.push(...kvRow(t(lang, "at.d.project"), card.projectName));
+  if (lane !== null && lane !== undefined) kv.push(...kvRow(t(lang, "wk.filter.lane"), h("span", { class: "mono", text: lane })));
+  const startedMs = entry.sinceMs;
+  if (startedMs !== null && startedMs !== undefined) kv.push(...kvRow(t(lang, "card.started"), formatClock(startedMs)));
+  if (card?.delivery?.commit !== null && card?.delivery?.commit !== undefined && card?.delivery?.commit !== false) kv.push(...kvRow(t(lang, "card.commit"), h("span", { class: "mono", text: card.delivery.commit })));
+  kv.push(...kvRow(t(lang, "at.d.ref"), h("span", { class: "mono", text: runId })));
+  return h(
+    "article",
+    { class: `card${ui.run === runId ? " card-open" : ""}` },
+    h(
+      "button",
+      { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
+      h("span", { class: "card-r1" }, square, h("span", { class: "card-title", title, text: title }), dialNode("run", entry.sinceMs, lang)),
+      h("span", { class: "card-r2" }, line2, body),
+    ),
+    cardFold(foldKey, open, lang, kv, actions),
+  );
+}
+
+/** A starting run: the same card at dispatch (its track's first cell is the current one). */
+function startingCardNode(card, lang, ui, actions) {
+  const entry = { kind: "card", card, sinceMs: card.startedMs, track: card.track };
+  return runCardNode(entry, lang, ui, actions);
+}
+
+/** An anomaly as a compact row: square + title + one reason + how long ago. Run-backed rows open it. */
+function anomalyRowNode(item, lang, actions) {
+  const runId = item.workers[0]?.runId ?? null;
+  const failed = item.kind === "failed";
+  const square = failed ? symbol("bad", t(lang, "kind.failed")) : symbol("warn", t(lang, "at.alerts"));
+  const body = [
+    square,
+    h("span", { class: "row-title", text: item.headline ?? kindLabel(item.kind, lang) }),
+    h("span", { class: "row-sub", text: [kindLabel(item.kind, lang), item.durationMs === null ? null : formatAgo(lang, item.durationMs)].filter((part) => part !== null).join(" · ") }),
+  ];
+  if (runId === null) return h("div", { class: "row" }, body);
+  return h("button", { type: "button", class: "row", "data-fk": `anom:${item.id}`, on: { click: () => actions.openRun(runId) } }, body);
+}
+
+/** A finished run as a compact row (the unsettled delivery first — the list's own order). */
+function recentRowNode(entry, lang, actions) {
+  const card = entry.kind === "card" ? entry.card : null;
+  const runId = card !== null ? card.runId : entry.cards[0].runId;
+  const title = card !== null ? card.title : entry.title;
+  const tone = entry.unsettled ? "warn" : card !== null && card.outcome === "completed" ? "ok" : card !== null && card.outcome === "stopped" ? "idle" : "bad";
+  const word = entry.unsettled
+    ? t(lang, "wk.decision.awaiting")
+    : card !== null
+      ? t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`)
+      : t(lang, "wk.out.completed");
+  const lane = card?.lane ?? entry.cards[0].lane;
+  const sub = [lane, word, card !== null && card.endedAgoMs !== null ? formatAgo(lang, card.endedAgoMs) : null].filter((part) => part !== null && part !== undefined).join(" · ");
+  return h(
+    "button",
+    { type: "button", class: "row", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
+    symbol(tone, t(lang, entry.unsettled ? "wk.decision.awaiting" : card?.mark ?? "wk.out.completed")),
+    h("span", { class: "row-title", text: title }),
+    h("span", { class: "row-sub", text: sub }),
+  );
+}
+
+/** One lane of the lanes strip: name, its running squares, one note. */
+function laneChipNode(lane, lang) {
+  const occ = lane.running > 0
+    ? Array.from({ length: lane.running }, () => h("i", { "aria-hidden": "true" }))
+    : [h("i", { class: "idle", "aria-hidden": "true" })];
+  const note = lane.limit !== null
+    ? { text: t(lang, lane.limit === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatClock(lane.observedAtMs) }), warn: true }
+    : { text: t(lang, "lane.busy", { n: lane.running }), warn: false };
+  return h("div", { class: `lanechip${note.warn ? " lanechip-limit" : ""}` },
+    h("b", { text: lane.laneKey }),
+    h("span", { class: "occ", "aria-hidden": "true" }, occ),
+    h("small", { class: note.warn ? "tone-warn" : null, text: note.text }));
+}
+
+/** The legacy fold of a Need-you half (the list's own rule: older than 7 days). */
+function legacyFold(kind, section, lang, ui, actions) {
+  if (section.legacy.length === 0) return null;
+  const open = ui.legacyOpen?.[kind] === true;
+  const label = t(lang, "at.legacy", { n: section.legacy.length });
+  return h(
+    "div",
+    { class: "legacy" },
+    h("button", { type: "button", class: "disclosure", "aria-expanded": open ? "true" : "false", "data-fk": `legacy:${kind}`, on: { click: () => actions.toggleLegacy(kind) } }, chevron(open), h("span", { text: label })),
+    open ? h("div", { class: "legacy-rows" }, kind === "decide" ? section.legacy.map((item) => needCard(item, lang, ui, actions)) : section.legacy.map((item) => anomalyRowNode(item, lang, actions))) : null,
+  );
+}
+
+function nowNodes(vm, lang, ui, actions) {
+  const parts = [pageTitle(lang, "now")];
+  if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
+  let no = 0;
+  const nextNo = () => String(++no).padStart(2, "0");
+  // 01 需要你: the decide items as cards, the anomalies as compact rows, the older ones folded.
+  if (vm.need.decide.total > 0 || vm.need.anomalies.total > 0) {
+    const needCount = vm.need.decide.total + vm.need.anomalies.total;
+    parts.push(secNode(nextNo(), t(lang, "at.needsYou"), needCount, "need"));
+    parts.push(h("div", { class: "cards" }, vm.need.decide.items.map((item) => needCard(item, lang, ui, actions))));
+    parts.push(legacyFold("decide", vm.need.decide, lang, ui, actions));
+    if (vm.need.anomalies.items.length > 0) parts.push(h("div", { class: "rows" }, vm.need.anomalies.items.map((item) => anomalyRowNode(item, lang, actions))));
+    parts.push(legacyFold("anomalies", vm.need.anomalies, lang, ui, actions));
+  }
+  // 02 正在干: the unfinished runs (a review's seats one card).
+  if (vm.active.entries.length > 0 || vm.starting.count > 0) {
+    parts.push(secNode(nextNo(), t(lang, "wk.running"), vm.active.entries.length + vm.starting.count));
+    parts.push(h("div", { class: "cards" }, [
+      ...vm.active.entries.map((entry) => runCardNode(entry, lang, ui, actions)),
+      ...vm.starting.cards.map((card) => startingCardNode(card, lang, ui, actions)),
+    ]));
+  }
+  // 03 刚结束: compact rows — the list's own order, the first eight, the rest on the History page.
+  const RECENT_MAX = 8;
+  if (vm.recent.entries.length > 0) {
+    parts.push(secNode(nextNo(), t(lang, "wk.finished"), null));
+    parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, RECENT_MAX).map((entry) => recentRowNode(entry, lang, actions))));
+    const rest = vm.recent.entries.length - RECENT_MAX;
+    if (rest > 0) {
+      parts.push(h(
+        "button",
+        { type: "button", class: "row-more", "data-fk": "recent-more", on: { click: () => actions.navigate("hist", null, null) } },
+        h("span", { text: t(lang, "recent.more", { n: rest }) }),
+        h("span", { class: "row-more-go", "aria-hidden": "true", text: "›" }),
+      ));
+    }
+  }
+  // 04 车道.
+  if (vm.lanes.length > 0) {
+    parts.push(secNode(nextNo(), t(lang, "ov.lanes"), null));
+    parts.push(h("div", { class: "lanes" }, vm.lanes.map((lane) => laneChipNode(lane, lang))));
+  }
+  if (parts.length === 1) parts.push(h("p", { class: "empty", text: t(lang, "wk.empty.none") }));
+  return parts;
+}
+
+// ===== the Map page (batch 235b): projects → runs, after the Owner's prototype =====
+
+/** The one status voice for an ended run everywhere (map / history / now): a delivery waiting for the
+ * Lead says so — the orange square and the words agree; only a settled run is Done. */
+export function endedWordsOf(card, lang) {
+  if (card.unsettled) return t(lang, "wk.decision.awaiting");
+  return [
+    t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`),
+    card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs),
+  ].filter((part) => part !== null).join(" · ");
+}
+
+/** The one sentence a map row says beside the lane: going runs their activity, ended ones their outcome. */
+function mapWords(entry, lang) {
+  if (entry.kind === "group") {
+    const word = entry.finished === true && !entry.unsettled ? t(lang, "wk.out.completed") : t(lang, "wk.decision.awaiting");
+    return [t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }), word].join(" · ");
+  }
+  const card = entry.card;
+  if (card.outcome !== null) return endedWordsOf(card, lang);
+  if (card.status === "starting") return t(lang, "wk.status.starting");
+  if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
+  return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+}
+
+/** One seat line under an expanded review row: its own square, title and verdict. */
+function mapSeatRow(card, lang, actions) {
+  const word = card.q1 !== null ? t(lang, card.q1 === "FIX_FIRST" ? "seat.fix" : card.q1 === "PASS" ? "seat.pass" : "seat.notes") : t(lang, "seat.wait");
+  return h(
+    "button",
+    { type: "button", class: "rn rn-seat", "data-fk": `rn:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
+    symbol(card.tone, t(lang, card.mark)),
+    h("span", { class: "ttl", title: card.title, text: card.title }),
+    h("span", { class: "sub", text: [card.lane ?? "", word].filter((part) => part !== "").join(" · ") }),
+  );
+}
+
+/** One run row (or a merged review with its own expander). A click opens the run's detail. */
+function mapRowNode(entry, lang, ui, actions) {
+  const isGroup = entry.kind === "group";
+  const runId = isGroup ? entry.cards[0].runId : entry.card.runId;
+  const title = isGroup ? entry.title : entry.card.title;
+  const tone = isGroup ? (entry.finished === true && !entry.unsettled ? "ok" : entry.unsettled ? "warn" : "run") : entry.card.tone;
+  const mark = isGroup ? (entry.finished === true && !entry.unsettled ? "wk.out.completed" : entry.unsettled ? "wk.decision.awaiting" : "wk.status.running") : entry.card.mark;
+  const live = !isGroup && entry.card.outcome === null && entry.card.status !== "starting" && entry.card.status !== "unknown";
+  const face = symbol(live ? "run" : tone, t(lang, mark));
+  const lane = isGroup ? entry.cards[0].lane : entry.card.lane;
+  const body = h("span", { class: "ttl", title, text: title });
+  const sub = h("span", { class: "sub", text: [lane ?? "", mapWords(entry, lang)].filter((part) => part !== "").join(" · ") });
+  if (!isGroup) {
+    return h("button", { type: "button", class: "rn", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub);
+  }
+  const open = ui.folds?.[`map:${entry.groupId}`] === true;
+  return h(
+    "div",
+    { class: "rn-group" },
+    h(
+      "div",
+      { class: "rn" },
+      h("button", { type: "button", class: "rn-main", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub),
+      h("button", {
+        type: "button",
+        class: "rn-x",
+        "aria-expanded": open ? "true" : "false",
+        "aria-label": t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }),
+        "data-fk": `rn-x:${entry.groupId}`,
+        on: { click: () => actions.toggleCardFold(`map:${entry.groupId}`) },
+      }, chevron(open)),
+    ),
+    open ? h("div", { class: "rn-seats" }, entry.cards.map((seat) => mapSeatRow(seat, lang, actions))) : null,
+  );
+}
+
+/** One project block: the head (name · N runs), the progress squares, then the run rows. */
+function mapProjectNode(project, lang, ui, actions) {
+  return h(
+    "section",
+    { class: "proj" },
+    h("div", { class: "ph" }, h("b", { text: project.name }), h("span", { class: "lab", text: tn(lang, "map.runs", project.runCount) })),
+    project.prog.length > 0 ? h("div", { class: "prog" }, project.prog.map((square) => silentSquare(square.tone))) : null,
+    project.entries.length > 0 ? h("div", { class: "runs" }, project.entries.map((entry) => mapRowNode(entry, lang, ui, actions))) : null,
+    project.entries.length === 0 ? h("p", { class: "idle-note", text: t(lang, "map.none") }) : null,
+  );
+}
+
+function mapNodes(vm, lang, ui, actions) {
+  return [
+    pageTitle(lang, "map"),
+    vm.staleMsg !== null && vm.staleMsg !== undefined ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
+    vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
+    vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, "ov.empty") }) : null,
+    vm.projects.map((project) => mapProjectNode(project, lang, ui, actions)),
+    vm.emptyProjects > 0 ? h("p", { class: "map-empty", text: t(lang, "map.emptyProjects", { n: vm.emptyProjects }) }) : null,
   ];
 }
-
-// ===== Attention =====
 
 const KIND_KEYS = new Set([
   "consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision",
@@ -411,239 +691,6 @@ const KIND_KEYS = new Set([
 ]);
 
 const kindLabel = (kind, lang) => t(lang, KIND_KEYS.has(kind) ? `kind.${kind}` : "kind.other");
-
-function detailRow(label, ...value) {
-  return h("div", { class: "detail-row" }, h("dt", { text: label }), h("dd", {}, ...value));
-}
-
-/** The involved worker's run number opens its side panel; the title and lane stay text. */
-function workerLine(worker, actions) {
-  return h(
-    "div",
-    { class: "worker-line" },
-    h("button", {
-      type: "button",
-      class: "link-btn mono",
-      "data-fk": `open:${worker.runId}`,
-      on: { click: () => actions.openWorker(worker.runId) },
-      text: worker.runId,
-    }),
-    worker.title === null ? null : h("span", { text: ` · ${worker.title}` }),
-    worker.lane === null ? null : h("span", { class: "mono", text: ` · ${worker.lane}` }),
-  );
-}
-
-function evidenceLine(entry, lang) {
-  return h(
-    "div",
-    { class: "evidence-line" },
-    h("span", { class: "mono", text: entry.code }),
-    entry.atMs === null ? null : h("span", { class: "mono", text: ` · ${formatClock(entry.atMs)}` }),
-    entry.hasSeq ? null : h("span", { class: "muted", text: ` · ${t(lang, "at.noSeq")}` }),
-  );
-}
-
-function detailNode(item, detailId, lang, ui, actions) {
-  const copy = ui.copy !== null && ui.copy.id === item.id ? ui.copy.result : null;
-  const rows = [];
-  if (item.projects.length > 0) rows.push(detailRow(t(lang, "at.d.project"), item.projects.map((project) => project.name).join(", ")));
-  if (item.commit !== undefined) {
-    // Delivery items only: the short commit as the transcript bound it; "unknown" when it cannot be told uniquely.
-    rows.push(detailRow(t(lang, "at.d.commit"), item.commit === null ? t(lang, "at.unknown") : h("span", { class: "mono", text: item.commit })));
-  }
-  if (item.workers.length > 0) {
-    rows.push(detailRow(
-      t(lang, "at.d.workers"),
-      item.workers.map((worker) => workerLine(worker, actions)),
-      item.moreWorkers > 0 ? h("div", { class: "muted", text: t(lang, "at.more", { n: item.moreWorkers }) }) : null,
-    ));
-  }
-  if (item.laneKey !== null) {
-    rows.push(detailRow(t(lang, "at.d.lane"), h("span", { class: "mono", text: item.capacityCode === null ? item.laneKey : `${item.laneKey} · ${item.capacityCode}` })));
-  }
-  if (item.failure !== null && (item.failure.category !== null || item.failure.code !== null)) {
-    rows.push(detailRow(t(lang, "at.d.reason"), h("span", { class: "mono", text: [item.failure.category, item.failure.code].filter((part) => part !== null).join(" · ") })));
-  }
-  if (item.followUp !== null) {
-    rows.push(detailRow(
-      t(lang, "at.d.followUp"),
-      followUpText(item, lang),
-      item.followUpRuns.map((entry) => h("div", { class: "worker-line" }, h("span", { class: "mono", text: entry.runId }), h("span", { text: ` · ${runStateText(entry.state, lang)}` }))),
-    ));
-  }
-  if (item.sinceMs !== null) {
-    rows.push(detailRow(t(lang, "at.d.since"), h("span", { class: "mono", text: formatClock(item.sinceMs) })));
-  }
-  if (item.durationMs !== null) rows.push(detailRow(t(lang, "at.d.duration"), formatDuration(lang, item.durationMs)));
-  rows.push(detailRow(t(lang, "at.d.involved"), String(item.involved)));
-  if (item.evidence.length > 0) {
-    rows.push(detailRow(t(lang, "at.d.evidence"), item.evidence.map((entry) => evidenceLine(entry, lang))));
-  }
-  if (item.section === "resolved" && item.resolvedAgoMs !== null) {
-    rows.push(detailRow(t(lang, "at.d.resolved"), formatAgo(lang, item.resolvedAgoMs)));
-  }
-  rows.push(detailRow(t(lang, "at.d.ref"), h("code", { class: "ref mono", "data-ref": item.id, text: item.ref })));
-  return h(
-    "div",
-    { class: "row-detail", id: detailId },
-    h("dl", { class: "detail-list" }, rows),
-    h(
-      "div",
-      { class: "detail-actions" },
-      h("button", {
-        type: "button",
-        class: "btn",
-        "data-fk": `copy:${item.id}`,
-        on: { click: () => actions.copyRef(item) },
-        text: t(lang, copy === "ok" ? "at.copied" : "at.copy"),
-      }),
-      copy === "fail" ? h("span", { class: "copy-status", role: "status", text: t(lang, "at.copyFailed") }) : null,
-    ),
-  );
-}
-
-const LANE_KIND_SET = new Set(["quota_exhausted", "rate_limited"]);
-const RUN_STATE_KEYS = new Set(["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"]);
-
-const runStateText = (state, lang) => t(lang, RUN_STATE_KEYS.has(state) ? `at.runState.${state}` : "at.runState.unknown");
-
-/** "no follow-up" / "follow-up unknown" / "follow-up: failed" (the state of the latest follow-up run). */
-function followUpText(item, lang) {
-  if (item.followUp === null) return null;
-  if (item.followUp === "exists") return t(lang, "at.followUp.exists", { state: runStateText(item.followUpRuns.at(-1)?.state ?? null, lang) });
-  return t(lang, `at.followUp.${item.followUp}`);
-}
-
-/**
- * The right-hand line of a collapsed row.
- *   resolved  how it ended · how long ago
- *   alerts    projects · lane · run · follow-up (only where the server states one) · duration
- *             — a lane item (quota / throttled) is about the lane, not one run: its title already
- *             names the lane, so it shows projects · affected workers · duration instead
- *   needs you projects · workers involved (if several) · duration
- * Nothing is made up: a kind without a follow-up fact shows none.
- */
-function itemMeta(item, lang) {
-  const names = item.projects.map((project) => project.name).join(", ");
-  const duration = item.durationMs === null ? null : formatDuration(lang, item.durationMs);
-  if (item.section === "resolved") {
-    const how = item.resolution === null ? null : t(lang, `at.res.${item.resolution}`);
-    return [how, item.resolvedAgoMs === null ? null : formatAgo(lang, item.resolvedAgoMs)].filter((part) => part !== null).join(" · ");
-  }
-  const several = item.involved > 1 ? tn(lang, "at.involved", item.involved) : null;
-  if (item.section === "anomalies" && !LANE_KIND_SET.has(item.kind)) {
-    const worker = item.workers[0];
-    return [
-      names,
-      worker?.lane ?? null,
-      worker === undefined ? null : worker.runId,
-      followUpText(item, lang),
-      duration,
-    ].filter((part) => part !== null && part !== "").join(" · ");
-  }
-  return [names, several, duration].filter((part) => part !== null && part !== "").join(" · ");
-}
-/** The square of an Attention row: decide = needs you (warn), a failed anomaly = bad, the rest warn, resolved = ok. */
-function itemSquare(item, lang) {
-  if (item.section === "decide") return symbol("warn", t(lang, "at.needsYou"));
-  if (item.section === "resolved") return symbol("ok", t(lang, "at.d.resolved"));
-  if (item.kind === "failed") return symbol("bad", t(lang, "kind.failed"));
-  return symbol("warn", t(lang, "at.alerts"));
-}
-
-function itemRow(item, index, lang, ui, actions, isNew = false) {
-  const selected = ui.selected === item.id;
-  const detailId = `detail-${item.section}-${index}`;
-  const title = item.headline === null ? kindLabel(item.kind, lang) : `${kindLabel(item.kind, lang)} · ${item.headline}`;
-  const classes = ["item"];
-  if (selected) classes.push("item-selected");
-  // Mask reveal (650 ms) only for a row that appeared after the previous draw.
-  if (isNew) classes.push("item-new");
-  return h(
-    "li",
-    { class: classes.join(" ") },
-    h(
-      "button",
-      {
-        type: "button",
-        class: "item-btn",
-        "aria-expanded": selected ? "true" : "false",
-        "aria-controls": selected ? detailId : null,
-        "data-fk": `item:${item.id}`,
-        on: { click: () => actions.select(item.id) },
-      },
-      itemSquare(item, lang),
-      h(
-        "span",
-        { class: "item-title" },
-        h("span", { text: title }),
-        item.state === "unknown" ? h("span", { class: "tag", text: t(lang, "at.unconfirmed") }) : null,
-      ),
-      h("span", { class: "item-meta mono", text: itemMeta(item, lang) }),
-      chevron(selected),
-    ),
-    selected ? detailNode(item, detailId, lang, ui, actions) : null,
-  );
-}
-
-function disclosure(label, open, focusKey, onClick) {
-  return h(
-    "button",
-    { type: "button", class: "disclosure", "aria-expanded": open ? "true" : "false", "data-fk": focusKey, on: { click: onClick } },
-    chevron(open),
-    h("span", { text: label }),
-  );
-}
-
-function sectionNode(kind, section, lang, ui, actions, fresh) {
-  const decide = kind === "decide";
-  // Zero: the count's words AND its square go neutral together.
-  const tone = section.total === 0 ? "mute" : "warn";
-  const open = ui.legacyOpen[kind] === true;
-  const isNew = (item) => fresh.has(`${item.section}:${item.id}`);
-  const list = [];
-  section.items.forEach((item, index) => list.push(itemRow(item, index, lang, ui, actions, isNew(item))));
-  if (section.legacy.length > 0) {
-    list.push(h(
-      "li",
-      { class: "legacy" },
-      disclosure(t(lang, "at.legacy", { n: section.legacy.length }), open, `legacy:${kind}`, () => actions.toggleLegacy(kind)),
-      open ? h("ul", { class: "rows rows-nested" }, section.legacy.map((item, index) => itemRow(item, section.items.length + index, lang, ui, actions, isNew(item)))) : null,
-    ));
-  }
-  return h(
-    "section",
-    { class: `section section-${decide ? "decide" : "anomalies"}`, "data-section": kind },
-    h(
-      "div",
-      { class: "section-head" },
-      h(
-        "h2",
-        // tabindex -1: focusable by code only (focusSection), never a tab stop.
-        { class: "section-title", tabindex: "-1", "data-section-title": kind },
-        h("span", { text: t(lang, decide ? "at.needsYou" : "at.alerts") }),
-        h("span", { class: `section-count tone-${tone}` }, silentSquare(tone === "mute" ? "idle" : "warn"), h("span", { class: "mono", text: String(section.total) })),
-      ),
-      h("span", { class: "sort-hint", text: t(lang, decide ? "at.sort.decide" : "at.sort.anomalies") }),
-    ),
-    list.length > 0 ? h("ul", { class: "rows" }, list) : h("p", { class: "empty", text: t(lang, decide ? "at.empty.decide" : "at.empty.anomalies") }),
-  );
-}
-
-function attentionNodes(vm, lang, ui, actions, fresh) {
-  return [
-    pageTitle(lang, "attention"),
-    filterBar(vm.project, vm.projectName, lang, actions),
-    sectionNode("decide", vm.decide, lang, ui, actions, fresh),
-    sectionNode("anomalies", vm.anomalies, lang, ui, actions, fresh),
-    h(
-      "section",
-      { class: "section section-resolved" },
-      disclosure(t(lang, "at.resolved", { n: vm.resolved.length }), ui.resolvedOpen, "resolved", () => actions.toggleResolved()),
-      ui.resolvedOpen ? h("ul", { class: "rows" }, vm.resolved.map((item, index) => itemRow(item, index, lang, ui, actions, fresh.has(`${item.section}:${item.id}`)))) : null,
-    ),
-  ];
-}
 
 // ===== page body =====
 
@@ -670,36 +717,12 @@ export function skeletonNodes() {
   );
 }
 
-/** The Attention rows the last draw put on screen (only a row that was not there animates). */
-const attentionSeen = new WeakMap();
-
-function attentionKeys(vm) {
-  const keys = new Set();
-  for (const section of ["decide", "anomalies"]) {
-    for (const item of [...vm[section].items, ...vm[section].legacy]) keys.add(`${item.section}:${item.id}`);
-  }
-  for (const item of vm.resolved) keys.add(`${item.section}:${item.id}`);
-  return keys;
-}
-
-/**
- * Draw the page body of Overview, Attention or a message (the Workers page is workersview.js's
- * renderWorkersPage: it keeps its search box alive between draws). `ui` is
- * { selected, legacyOpen: {decide, anomalies}, resolvedOpen, copy }; it takes part in the signature,
- * so a toggle redraws and a quiet poll does not.
- */
 export function renderMain(root, vm, lang, ui, actions) {
-  if (vm.page === "attention") {
-    const previous = attentionSeen.get(root);
-    const keys = attentionKeys(vm);
-    const fresh = new Set();
-    if (previous !== undefined) for (const key of keys) if (!previous.has(key)) fresh.add(key);
-    const redrew = mount(root, JSON.stringify([vm, lang, ui]), () => attentionNodes(vm, lang, ui, actions, fresh));
-    if (redrew) attentionSeen.set(root, keys);
-    return redrew;
+  if (vm.page === "now") {
+    return mount(root, JSON.stringify([vm, lang, ui]), () => nowNodes(vm, lang, ui, actions));
   }
   return mount(root, JSON.stringify([vm, lang, ui]), () => {
-    if (vm.page === "overview") return overviewNodes(vm, lang, actions);
+    if (vm.page === "map") return mapNodes(vm, lang, ui, actions);
     return messageNodes(vm, lang);
   });
 }
@@ -715,7 +738,8 @@ export function claim(root, marker) {
 /** Put the focus on a worker card (the browser scrolls it into view); false when it is not drawn. */
 export function focusCard(root, runId) {
   for (const node of root.querySelectorAll("[data-fk]")) {
-    if (node.getAttribute("data-fk") === `card:${runId}`) {
+    const key = node.getAttribute("data-fk");
+    if (key === `card:${runId}` || key === `row:${runId}`) {
       node.focus();
       return true;
     }
