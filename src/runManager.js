@@ -23,10 +23,6 @@ import { classifyDeliveryError } from "./deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "./deliveryVerification.js";
 import { loadRoleContract, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification, roleContractSha256, declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "./application/roleContract.js";
 import { assertNotNestedDispatchContext } from "./nestedDispatchGuard.js";
-// TD-377 续修：证停面静态接线——动态 import 失败会在核验前抛错、盖掉调用方的
-// 原错误；两处探针模块都是 shared/backends 下向依赖，静态 import 合法。
-import { verifyProcessExit } from "./application/processStopVerify.js";
-import { verifyStopQuiet } from "./backends/serveStopVerify.js";
 import { ID_RE, agentAxes } from "./dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver, readWindowsUserEnv } from "./application/credentialReadiness.js";
 import { inheritedEnvNames } from "./envPolicy.js";
@@ -37,11 +33,11 @@ import { ISOLATION_VIOLATION_REASONS, ISOLATION_PHYSICAL_ERROR_CODES, ISOLATION_
 // consumers resolve the same binding.
 export { ISOLATION_DISPLAY_PATH_MAX_CHARS } from "./diagnosis.js";
 // R11-1: the closed effort set SSOT lives in the registry (its historical
-// home since M11-9); the per-dispatch override validators below are hosted
-// HERE, with the synthesis site, mirroring the MODEL_OVERRIDE precedent.
+// home since M11-9); the per-dispatch override validators live in
+// ./run/dispatchInputs.js, mirroring the MODEL_OVERRIDE precedent.
 // Re-exported so the downward channel (runDispatch.js) hands the CLI/MCP
 // boundaries ONE import surface for the whole override SSOT — same hosting
-// discipline as MODEL_OVERRIDE_MAX/_WIRE_PATTERN below.
+// discipline as MODEL_OVERRIDE_MAX/_WIRE_PATTERN.
 export { REASONING_EFFORTS } from "./registry.js";
 import { holdAwake } from "./keepAwake.js";
 import { normalizeUsageScope, normalizeFirstRequest } from "./metrics.js";
@@ -701,8 +697,8 @@ export class RunManager {
     }
 
     // R7-AB (layer 2): working-directory existence early-refusal, shared SSOT
-    // with dispatchRun (defined in THIS module — DispatchCwdNotFoundError +
-    // assertExistingDispatchCwd above; runDispatch imports them downward).
+    // with dispatchRun (DispatchCwdNotFoundError + assertExistingDispatchCwd in
+    // ./run/dispatchInputs.js; runDispatch imports them downward via this module).
     // Covers the FOREGROUND family that never goes through dispatchRun: `run`
     // without --background (commands/run.js → start) and `retry`.
     //

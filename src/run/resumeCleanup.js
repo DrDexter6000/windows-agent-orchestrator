@@ -5,7 +5,7 @@
 // 证停探针）。从 src/runManager.js 原样拆出（纯搬迁，行为不变）；
 // runManager.js 经 import 使用，导出面不变。
 
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { raiseAlert } from "../alerts.js";
 // resume 清理新进程时的保守本机 pid 存活探测（与 stop/settle 同一个 liveness
 // SSOT；shared 层，core 下向 import 合法）。

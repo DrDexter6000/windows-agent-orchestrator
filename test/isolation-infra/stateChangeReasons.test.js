@@ -26,7 +26,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
@@ -199,12 +199,8 @@ const REASON_DEFAULT_LITERAL = /reason\s*=\s*["'`][a-zA-Z_]+["'`]/;
 // 第 231 批（TD-410）：runManager.js 的顶层辅助拆到 src/run/*.js，转移 reason
 // 的生产面随代码分流（resumeCleanup.js 带 backend.abort 调用点）——本守卫的
 // 扫描面跟着代码走：生产者名单 + 拆分目录全部文件一起扫。
-const RUN_SPLIT_FILES = [
-  "src/run/dispatchInputs.js",
-  "src/run/isolationContainment.js",
-  "src/run/resumeCleanup.js",
-  "src/run/worktreeOccupancy.js",
-];
+const RUN_SPLIT_FILES = readdirSync(join(ROOT, "src", "run"))
+  .filter((f) => f.endsWith(".js")).sort().map((f) => `src/run/${f}`);
 
 test("stateChangeReasons: 生产者文件不得以裸字符串字面量作为转移 reason（散落字面量反回归）", () => {
   for (const rel of [...PRODUCER_FILES, ...RUN_SPLIT_FILES]) {

@@ -321,10 +321,8 @@ test("M11-5-C2: RunManager source never persists roleContract to transcript", ()
   // 同时扫 runManager.js 与拆分目录全部文件。
   const src = [
     "src/runManager.js",
-    "src/run/dispatchInputs.js",
-    "src/run/isolationContainment.js",
-    "src/run/resumeCleanup.js",
-    "src/run/worktreeOccupancy.js",
+    ...readdirSync(resolve(process.cwd(), "src/run")).filter((f) => f.endsWith(".js")).sort()
+      .map((f) => `src/run/${f}`),
   ].map((rel) => readFileSync(resolve(process.cwd(), rel), "utf8")).join("\n");
   // transcript.append calls must not carry roleContract/roleContractPath.
   // Find every transcript.append call and assert none mention roleContract.

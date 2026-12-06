@@ -23,7 +23,7 @@ import { REASONING_EFFORTS } from "../registry.js";
 // forbids core→application upward edges (the whitelist is exactly empty), so
 // a sibling src/application/ module is not importable from core, but a NEW
 // CORE_TOP module would be legal; this file follows the existing typed-error
-// precedent (ReadOnlyWorktreeRequiredError below) rather than widening the
+// precedent (ReadOnlyWorktreeRequiredError in runManager.js) rather than widening the
 // top-level registry.
 //
 // Defect this closes (2026-08-16, 22 researcher spawn_error runs in runs/):
@@ -148,7 +148,7 @@ export function assertExistingDispatchCwd(input) {
 // for the background path exactly as canonicalAgentId discipline is for ids:
 // backgroundRunner's parseSimpleFlags treats any "--"-prefixed argv token as
 // the next FLAG, so a "--foo" value would silently split the pair and misparse
-// the rest of the runner argv. Hosting here (with the synthesis site below)
+// the rest of the runner argv. Hosting here (synthesis site: RunManager.start)
 // follows the DispatchCwdNotFoundError precedent: runDispatch.js imports this
 // downward and re-exports it so the application service keeps one SSOT, and the
 // CLI/MCP boundaries validate the same contract with zero drift. The exported
@@ -192,7 +192,7 @@ export function assertValidModelOverride(value) {
 // REASONING_EFFORTS enum, exported by registry.js), so the contract is exact
 // membership — no length/charset rules needed, and a non-member value is
 // malformed regardless of shape. Hosting follows the MODEL_OVERRIDE precedent
-// (with the synthesis site below); runDispatch.js imports this downward and
+// (synthesis site: RunManager.start); runDispatch.js imports this downward and
 // re-exports it so the application service / CLI / MCP boundaries validate the
 // same set with zero drift. The MCP wire schema serializes the enum from the
 // same exported array (z.enum — closed-set on the wire, stricter than a regex).
@@ -242,10 +242,10 @@ export function assertValidReasoningOverride(value) {
 // — re-certification is the only path across it (same lesson as TD-131's
 // backend/model).
 //
-// Hosting: HERE (core), imported DOWNWARD by src/application/registryInventory.js
+// Hosting: HERE (core), imported DOWNWARD (via runManager.js) by src/application/registryInventory.js
 // (the display path's former private copy, same direction discipline as the
 // R10-A/R11-1 override validators runDispatch.js consumes) — the P1-1 gate
-// below and the inventory projection must share ONE judgment, not two. A
+// in RunManager.start and the inventory projection must share ONE judgment, not two. A
 // separate src/application module would be an application-bucket file and
 // core→application is an upward edge (frozen empty whitelist, TD-122), so the
 // R7-AB hosting precedent applies: core hosts, application imports down.
