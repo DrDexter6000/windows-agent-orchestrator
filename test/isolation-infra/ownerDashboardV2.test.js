@@ -1334,7 +1334,9 @@ test("P30 project filter and names (real chain): the filter narrows the lists by
   assert.equal(main.projectName, "Acme Agent");
   // The Workers page asks the server for the project's rows: its data is keyed by that very request.
   const slugNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, slug);
-  assert.equal(model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }).projectName, "Acme Agent");
+  const slugMain = model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS });
+  assert.equal(slugMain.projectName, "Acme Agent");
+  assert.deepEqual(slugMain.bodies.workers, bodies.workers, "the project's rows reach the page from the request that fetched them");
   const unknownNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, "unknown-slug");
   assert.equal(model.buildMain({ net: unknownNet, page: "workers", project: "unknown-slug", visit: visitFirst(), nowMs: GEN_MS }).projectName, "unknown-slug");
   assert.deepEqual(model.buildMain({ net, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }), { page: "message", kind: "loading" }, "rows fetched for no project are not this project's rows");

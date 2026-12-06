@@ -867,11 +867,13 @@ export function buildMain({ net, page: rawPage, project, visit, nowMs }) {
   const bodies = generation.bodies;
   const stale = freshnessOf(net, nowMs, page);
   const staleMsg = stale.kind === "stale" ? (net.problem !== null ? `state.${net.problem}` : "fresh.staleNoTime") : null;
-  const mapBodies = { overview: bodies["/api/overview"], workers: bodies["/api/workers"], attention: bodies["/api/attention"] };
+  // The rows are keyed by the request that fetched them: /api/workers?project=… when the page is filtered.
+  const workersBody = bodies[paths.find((path) => path.startsWith("/api/workers")) ?? "/api/workers"];
+  const pageBodies = { overview: bodies["/api/overview"], workers: workersBody, attention: bodies["/api/attention"] };
   const projectNames = projectNamesOf(bodies["/api/overview"]);
   const projectName = project === null ? null : projectNames.get(project) ?? project;
   if (page === "map") {
-    return { page, project: null, projectName: null, staleMsg, refMs, bodies: mapBodies, ...buildOverview({ overview: bodies["/api/overview"], workers: bodies["/api/workers"] }, { refMs, visit }) };
+    return { page, project: null, projectName: null, staleMsg, refMs, bodies: pageBodies, ...buildOverview({ overview: bodies["/api/overview"], workers: workersBody }, { refMs, visit }) };
   }
   // now and hist: the page's own builder is workers.js's, with the fragment's state.
   return {
@@ -880,6 +882,6 @@ export function buildMain({ net, page: rawPage, project, visit, nowMs }) {
     projectName,
     refMs,
     staleMsg,
-    bodies: { overview: bodies["/api/overview"], workers: bodies["/api/workers"], attention: bodies["/api/attention"] },
+    bodies: pageBodies,
   };
 }
