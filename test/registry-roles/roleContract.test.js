@@ -316,7 +316,16 @@ test("M11-5-C1: MCP run_dispatch schema rejects role override keys", async () =>
 //     is structural, not a one-off runtime check).
 // ---------------------------------------------------------------------
 test("M11-5-C2: RunManager source never persists roleContract to transcript", () => {
-  const src = readFileSync(resolve(process.cwd(), "src/runManager.js"), "utf8");
+  // 第 231 批（TD-410）：runManager.js 的顶层辅助拆到 src/run/*.js（resumeCleanup /
+  // worktreeOccupancy 各带 transcript.append 调用点）——本扫描面跟着代码走：
+  // 同时扫 runManager.js 与拆分目录全部文件。
+  const src = [
+    "src/runManager.js",
+    "src/run/dispatchInputs.js",
+    "src/run/isolationContainment.js",
+    "src/run/resumeCleanup.js",
+    "src/run/worktreeOccupancy.js",
+  ].map((rel) => readFileSync(resolve(process.cwd(), rel), "utf8")).join("\n");
   // transcript.append calls must not carry roleContract/roleContractPath.
   // Find every transcript.append call and assert none mention roleContract.
   const appendCalls = src.match(/transcript\.append\([^)]+\)/g) || [];

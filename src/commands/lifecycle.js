@@ -12,7 +12,8 @@
 //   - 外部模块：../transcript.js（findLatestBound/findFirstBound——R13 起 retry
 //     的 prompt.sent/run.started 读取走带 runId 绑定的共享读取器）
 //   - 共享工具：./shared.js（parseOptions/loadRun/newRunManager/resolveIsolateFlag）
-//   - 核心门：../runManager.js（R12 覆盖形状/闭集校验 SSOT——与 run/resume 同源）
+//   - 核心门：../run/dispatchInputs.js（R12 覆盖形状/闭集校验 SSOT——与 run/resume
+//     同源；经 ../runManager.js 转出）
 //   - 同层：./run.js（ADR-0030 到期通知行 printObservationDeadlineNotice 单一定义处）
 //
 // forkResumeRunner 是测试注入缝（spawnFn 可替换）；retry/resumeCommand 仍非测试面。
@@ -35,8 +36,8 @@ import { parseOptions, loadRun, newRunManager, resolveIsolateFlag, cliWaitOption
 import { assertLanesMergeDocUsable } from "../registry.js";
 // ADR-0030（TD-151）：前台等待的到期通知行（单一定义处，run/resume/retry 共用）。
 import { printObservationDeadlineNotice } from "./run.js";
-// R12: the per-dispatch override shape SSOT (hosted in runManager.js with the
-// synthesis site). Same import discipline as run.js's validators — one source
+// R12: the per-dispatch override shape SSOT (hosted in src/run/dispatchInputs.js;
+// re-exported through runManager.js). Same import discipline as run.js's validators — one source
 // for the CLI/MCP/start faces, zero drift. Adapters(0)→core(2) is downward.
 import { assertValidModelOverride, assertValidReasoningOverride, isValidModelOverride, isValidReasoningOverride, ResumeClaimConflictError } from "../runManager.js";
 

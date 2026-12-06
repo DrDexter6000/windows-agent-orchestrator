@@ -31,8 +31,9 @@
 //   - Node 受支持区间（TD-40）：../nodeVersionGuard.js（与 cli.js / backgroundRunner.js 同一实现）
 //   - 凭据读取（M11-7 复用，禁止第二份注册表读取）：../application/credentialReadiness.js
 //     （resolveCredentialEnv——process.env → Windows User 作用域回退 + requiredCredentialNames）
-//   - cwd 存在性判定（R8-2 复用 R7-AB SSOT）：../runManager.js
-//     （probePredictedDispatchCwd——assertExistingDispatchCwd 的非抛出探针形态）
+//   - cwd 存在性判定（R8-2 复用 R7-AB SSOT）：../run/dispatchInputs.js
+//     （probePredictedDispatchCwd——assertExistingDispatchCwd 的非抛出探针形态；
+//     经 ../runManager.js 转出）
 //   - backend 能力解析（R8-2 与 R7 派发门同一能力键）：../backends/factory.js
 //     （backendFor——构造无副作用，仅读 preflightInvocation 能力标记；
 //     commands→backends 下向边，precedent：./shared.js 同款 import）
@@ -681,8 +682,8 @@ export async function waoDoctorCommand(args, config) {
     // backend（经共享工厂解析后声明 preflightInvocation 能力）；HTTP serve
     // backend（cwd 是远端目录提示）豁免——对它 WARN 会是
     // 与派发语义相悖的假预警（CE-13/RCE-6 钉死的不拒面上 doctor 不得更严）。
-    // "." 经 path.resolve 解析为**发起派发的进程的 cwd**（SSOT 见 runManager.js
-    // resolvePredictedDispatchCwd：CLI 通道=你敲命令时所在目录；MCP 通道=MCP
+    // "." 经 path.resolve 解析为**发起派发的进程的 cwd**（SSOT 见
+    // src/run/dispatchInputs.js resolvePredictedDispatchCwd：CLI 通道=你敲命令时所在目录；MCP 通道=MCP
     // 服务进程的 cwd，由 host 决定），任何进程 cwd 都存在 ⇒ 不进 WARN 面；R8-C
     // C-8 起对 cwd === "." 的 worker 出一条 INFO（不计 DEGRADED，R5-B advisory
     // 语义）：R8-1 去占位化把"忘传 --cwd"从 typed 早拒绝换成静默落在派发进程

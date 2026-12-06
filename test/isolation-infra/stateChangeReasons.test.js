@@ -196,8 +196,18 @@ const ABORT_SECOND_ARG_LITERAL = /\.abort\(\s*[^,()]*,\s*["'`][a-z_]+["'`]/;
 // 形态 C：reason 默认参回退为字面量（abort/gracefulShutdown 的默认值）。
 const REASON_DEFAULT_LITERAL = /reason\s*=\s*["'`][a-zA-Z_]+["'`]/;
 
+// 第 231 批（TD-410）：runManager.js 的顶层辅助拆到 src/run/*.js，转移 reason
+// 的生产面随代码分流（resumeCleanup.js 带 backend.abort 调用点）——本守卫的
+// 扫描面跟着代码走：生产者名单 + 拆分目录全部文件一起扫。
+const RUN_SPLIT_FILES = [
+  "src/run/dispatchInputs.js",
+  "src/run/isolationContainment.js",
+  "src/run/resumeCleanup.js",
+  "src/run/worktreeOccupancy.js",
+];
+
 test("stateChangeReasons: 生产者文件不得以裸字符串字面量作为转移 reason（散落字面量反回归）", () => {
-  for (const rel of PRODUCER_FILES) {
+  for (const rel of [...PRODUCER_FILES, ...RUN_SPLIT_FILES]) {
     const src = read(rel);
     const viaState = src.match(new RegExp(REASON_AFTER_STATE_LITERAL.source, "g")) ?? [];
     for (const hit of viaState) {

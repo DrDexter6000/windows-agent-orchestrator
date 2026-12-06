@@ -29,8 +29,8 @@ import { CERTIFICATION_REASON_CODES } from "./certificationReasons.js";
 // D2-②b 残留修复（2026-10-10）：drill 转录回查走 projectBuckets 解析链 SSOT
 // （平铺→桶扫描），与写侧 scripts/reliability/drillEvidence.mjs 同一布局事实。
 import { resolveTranscriptPath } from "../projectBuckets.js";
-// TD-131: 认证身份匹配 SSOT 从 core 下向复用（../runManager.js 的
-// matchedCertRecord——与 runDispatch.js 消费 R10-A/R11-1 覆盖校验器同一
+// TD-131: 认证身份匹配 SSOT 从 core 下向复用（../run/dispatchInputs.js 的
+// matchedCertRecord，经 ../runManager.js 转出——与 runDispatch.js 消费 R10-A/R11-1 覆盖校验器同一
 // application→core 下向纪律）。显示层投影与 P1-1 派发门共用同一判定，
 // 不存在第二套 identity 匹配规则。
 import { matchedCertRecord, selectCertRecord } from "../runManager.js";
@@ -473,7 +473,7 @@ function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null) {
 }
 
 // TD-111 → TD-131: 单一 identity 匹配规则（matchedCertRecord，TD-131 起自
-// ../runManager.js 下向复用，与 P1-1 派发门共用）——summary 记录的 backend/modelId
+// ../run/dispatchInputs.js（经 ../runManager.js 转出）下向复用，与 P1-1 派发门共用）——summary 记录的 backend/modelId
 // （providerID 双侧声明时同比对）与 registry 当前 identity 不一致 → 认证不可继承
 // （原 certificationFor 语义，certification 输出 = matched ? matched.status : null，
 // 行为不变；两新 advisory 字段共用同一规则）。本模块不再持有私有副本。

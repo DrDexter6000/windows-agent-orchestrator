@@ -271,7 +271,8 @@ export const RUN_DISPATCH_INPUT = z.object({
   // registry; replaces only the registry model's `.id` (contextWindow /
   // providerID / variant survive — the service synthesizes, never swaps). The
   // pattern + max are the SAME SSOT constants the core validator uses
-  // (runManager.js, re-exported through runDispatch.js), so the wire contract
+  // (src/run/dispatchInputs.js, re-exported through runManager.js → runDispatch.js),
+  // so the wire contract
   // and the service re-check cannot drift. A regex — not a .refine() — so the
   // constraint serializes into the tools/list JSON schema (M9-2B-01).
   // Mutually exclusive with provider-session reuse (reusable experts and

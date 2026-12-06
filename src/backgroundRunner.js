@@ -456,7 +456,7 @@ export async function runBackground(opts = {}) {
       // dispatchRun's argv) so RunManager.start synthesizes model.id over the
       // registry policy (siblings preserved) and persists the explicit
       // modelOverride fact on run.started. Absent for ordinary dispatch
-      // (byte-compatible). The SSOT shape gate (runManager.js) forbids a
+      // (byte-compatible). The SSOT shape gate (src/run/dispatchInputs.js) forbids a
       // "--"-prefixed value, so parseSimpleFlags restores the pair exactly.
       ...(opts.modelOverride !== undefined && opts.modelOverride !== null
         ? { modelOverride: opts.modelOverride }
@@ -466,7 +466,7 @@ export async function runBackground(opts = {}) {
       // reasoning.effort over the registry policy (siblings preserved) and
       // persists the explicit reasoningOverride fact on run.started. Absent
       // for ordinary dispatch (byte-compatible). The closed-set gate
-      // (runManager.js SSOT) forbids a "--"-prefixed value by membership, so
+      // (src/run/dispatchInputs.js SSOT) forbids a "--"-prefixed value by membership, so
       // parseSimpleFlags restores the pair exactly.
       ...(opts.reasoningOverride !== undefined && opts.reasoningOverride !== null
         ? { reasoningOverride: opts.reasoningOverride }

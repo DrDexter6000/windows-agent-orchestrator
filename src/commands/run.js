@@ -51,8 +51,9 @@ import { COMMAND_NAMES, RUN_USAGE_TEXT } from "../cliHelp.js";
 // Round 6 Bundle R6-A (F-5-12): DeliveryCwdRequiredError is the typed refusal
 // for a --background delivery dispatch without an explicit --cwd.
 // R10-A: assertValidModelOverride is the core SSOT shape gate for the
-// per-dispatch --model override (hosted in runManager.js with the synthesis
-// site; re-exported by runDispatch per the typed-error precedent).
+// per-dispatch --model override (hosted in src/run/dispatchInputs.js;
+// re-exported through runManager.js and runDispatch per the typed-error
+// precedent).
 // R11-1: assertValidReasoningOverride is the same SSOT discipline for the
 // per-dispatch --reasoning effort override (closed REASONING_EFFORTS set).
 import { dispatchRun, DeliveryCwdRequiredError, CONTINUABLE_OFF_FOREGROUND, assertValidModelOverride, assertValidReasoningOverride } from "../application/runDispatch.js";

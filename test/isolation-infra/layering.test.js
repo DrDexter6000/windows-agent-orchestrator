@@ -206,8 +206,14 @@ const ADAPTER_DIRS = Object.freeze(["src/mcp/", "src/commands/"]);
 // 取消"未识别子目录自动归 core"——新子目录静默归 core 可双向放过违例（更深
 // 语义目录 import core 变 2→2 合法、更浅语义目录被 application import 变
 // 1→2 合法）。未登记的新顶层文件或新子目录一律 fail-closed。
-// 当前为空——src/workflow/ 随决定 0094（workflow 层退役）删除。
-const CORE_DIRS = Object.freeze([]);
+const CORE_DIRS = Object.freeze([
+  // 第 231 批（TD-410）：src/runManager.js 的顶层辅助拆分目录（派发输入校验
+  // dispatchInputs.js、隔离包含判定 isolationContainment.js、resume 清理
+  // resumeCleanup.js、运行存储占用扫描 worktreeOccupancy.js）。与 runManager.js
+  // 同层（core），只被 runManager.js 消费（runManager 的静态边随之分流；动态
+  // import 披露清单的三条边全部留在 runManager.js，不变）。
+  "src/run/",
+]);
 
 // 上向边白名单现为空（TD-122 归零：sessionReuse 经 CORE_MEMBERS 归 core，
 // upward 2→0）；机制保留——未来合法上向例外须先改 docs SSOT 再回填本清单

@@ -19,7 +19,7 @@ import { isSecretEnvName } from "./secretRedaction.js";
 // Closed-set effort enum — the complete set of reasoning effort values WAO
 // recognizes. Backends translate only these; anything else is malformed.
 // R11-1: EXPORTED so the per-dispatch reasoning override SSOT
-// (runManager.js isValid/assertValidReasoningOverride, re-exported downward
+// (src/run/dispatchInputs.js isValid/assertValidReasoningOverride, re-exported downward
 // through runDispatch.js for the CLI/MCP boundaries — the MODEL_OVERRIDE
 // hosting precedent) validates against THIS array with zero drift; the MCP
 // z.enum wire schema serializes the same six members from the same source.
@@ -393,7 +393,7 @@ export function normalizeAgent(id, agent) {
   }
   // R7-C (C-8): a non-string truthy cwd (e.g. {} / 42 / true) used to pass
   // this truthiness check and silently skip the R7-AB cwd-existence early
-  // refusal downstream (runManager.js resolvePredictedDispatchCwd only
+  // refusal downstream (src/run/dispatchInputs.js resolvePredictedDispatchCwd only
   // recognizes strings) — fail closed at the registry SSOT instead, exactly
   // like `registry validate` surfaces every other malformed entry.
   if (typeof agent.cwd !== "string") {

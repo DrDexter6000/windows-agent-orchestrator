@@ -1,0 +1,695 @@
+// src/run/isolationContainment.js
+//
+// TD-410（第 231 批）：报告写入的隔离包含判定（词法+物理两层、有界物理重试、
+// 违规证词措辞 describeIsolationOutsideWrite）、隔离落点分类（TD-373：
+// readIsolationDestinationRoots / classifyIsolationDestination）与 TD-372 放宽资格
+// （isTd372RelaxableConfirmation）。从 src/runManager.js 原样拆出（纯搬迁，
+// 行为不变）；runManager.js 经 import 使用，导出面不变。
+
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { listWorktreePaths } from "../isolation.js";
+import { redactSecretShapes } from "../secretRedaction.js";
+import { ISOLATION_PHYSICAL_ERROR_CODES, isolationDisplayPath } from "../diagnosis.js";
+
+function isPathInside(base, target) {
+  const rel = relative(base, target);
+  return rel === ""
+    || (
+      rel !== ".."
+      && !rel.startsWith(`..${sep}`)
+      && !isAbsolute(rel)
+    );
+}
+
+// M12-14: win32-only MSYS (Git-Bash) drive-path normalization. A Claude worker
+// running under Git-Bash reports the in-worktree target in MSYS form
+// ("/d/proj/.../src/a.js" for "D:\proj\...\src\a.js"). Without normalization,
+// win32 resolve() treats that as a rooted path on the worktree's drive
+// ("<drive>:\d\...") — always outside the worktree — falsely terminalizing an
+// honest in-worktree write as workdir_escape. Normalize ONLY the anchored
+// absolute drive pattern ("/d/..." or exactly "/d") to the equivalent
+// drive-root path BEFORE lexical containment. Arbitrary slash paths ("/tmp",
+// "//share", relative paths) are never rewritten, and off win32 the input
+// passes through unchanged.
+const MSYS_DRIVE_PATH_RE = /^\/([A-Za-z])(?:\/|$)/;
+
+function normalizeMsysDrivePath(rawPath) {
+  if (process.platform !== "win32" || typeof rawPath !== "string") return rawPath;
+  const match = MSYS_DRIVE_PATH_RE.exec(rawPath);
+  if (!match) return rawPath;
+  return `${match[1].toUpperCase()}:/${rawPath.slice(match[0].length)}`;
+}
+
+// M12-14: containment verdicts — the reason suffixes of ISOLATION_VIOLATION_REASONS.
+// "inside" passes; "lexical_outside" is a confirmed lexical escape (or an
+// unusable/blank path, which cannot be contained); "physical_outside" is a
+// confirmed physical escape (junction/link resolves outside); "physical_unresolved"
+// means the physical location could not be proven (fail closed without
+// claiming outside).
+function resolveLexicallyContainedWrite(rawPath, effectiveCwd) {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) return false;
+  if (typeof effectiveCwd !== "string" || effectiveCwd.trim().length === 0) return false;
+  const candidate = normalizeMsysDrivePath(rawPath);
+  const base = resolve(effectiveCwd);
+  const target = resolve(base, candidate);
+  return isPathInside(base, target) ? { base, target } : false;
+}
+
+// A physical_unresolved verdict is only reachable when the lexical check held,
+// so the workspace-relative form of the reported target ("/"-separated) rides
+// along on every unresolved verdict for the durable fact; the target BEING the
+// worktree root carries no path. TD-336: without it an unresolved failure used
+// to be persisted without any pointer to which reported write stayed unproven.
+// TD-372 (review fix): `unresolvedAt` records WHICH step of the classification
+// failed (base = the worktree root's realpath, target = the reported target,
+// ancestor = an ancestor of a missing target). It is an INTERNAL field used by
+// the file_written relaxation predicate only and is never persisted on the
+// durable event.
+const ISOLATION_UNRESOLVED_STAGES = Object.freeze(["base", "target", "ancestor"]);
+
+function physicalUnresolved({ base, target }, errorCode, unresolvedAt) {
+  const rel = relative(base, target);
+  return {
+    verdict: "physical_unresolved",
+    errorCode,
+    ...(ISOLATION_UNRESOLVED_STAGES.includes(unresolvedAt) ? { unresolvedAt } : {}),
+    ...(rel !== "" ? { path: rel.split(sep).join("/") } : {}),
+  };
+}
+
+// TD-399: a physical_outside observation carries the raw path its LAST realpath
+// call actually resolved — the target itself, or (for a not-yet-created intent
+// target) the nearest existing ancestor — plus the workspace-relative reported
+// target. The landing is persisted on a confirmed violation so the next
+// misjudgment is diagnosable; the relative path feeds the state-free recheck
+// fact when a redo later lands inside.
+function physicalContainmentOutcome(lexical, physicalBase, physicalTarget) {
+  if (isPathInside(physicalBase, physicalTarget)) return { verdict: "inside" };
+  const rel = relative(lexical.base, lexical.target);
+  return {
+    verdict: "physical_outside",
+    physicalLanding: physicalTarget,
+    ...(rel !== "" ? { path: rel.split(sep).join("/") } : {}),
+  };
+}
+
+// file_written is post-write evidence, so inability to prove the target's
+// physical location fails closed for delivery runs (physical_unresolved).
+function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath }) {
+  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd);
+  if (!lexical) return { verdict: "lexical_outside" };
+  let physicalBase;
+  try {
+    // A junction/symlink inside the worktree may resolve to an outside target.
+    // Keep the root failure distinct from a target failure (TD-372 review fix):
+    // only "root resolved, target ENOENT" can ever qualify for the relaxation.
+    physicalBase = realpath(lexical.base);
+  } catch (error) {
+    return physicalUnresolved(lexical, error?.code, "base");
+  }
+  try {
+    const physicalTarget = realpath(lexical.target);
+    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
+  } catch (error) {
+    return physicalUnresolved(lexical, error?.code, "target");
+  }
+}
+
+function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }) {
+  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd);
+  if (!lexical) return { verdict: "lexical_outside" };
+  let physicalBase;
+  try {
+    physicalBase = realpath(lexical.base);
+  } catch (error) {
+    return physicalUnresolved(lexical, error?.code, "base");
+  }
+  try {
+    // lstat distinguishes a genuinely missing target from a dangling link.
+    // Only a genuine ENOENT may use nearest-existing-ancestor validation.
+    lstat(lexical.target);
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      return physicalUnresolved(lexical, error?.code, "target");
+    }
+    let ancestor = dirname(lexical.target);
+    while (true) {
+      try {
+        const physicalAncestor = realpath(ancestor);
+        return physicalContainmentOutcome(lexical, physicalBase, physicalAncestor);
+      } catch (ancestorError) {
+        // An ENOENT while climbing is the normal "not created yet" shape, not
+        // a failed call: keep climbing. Any other code fails closed.
+        if (ancestorError?.code !== "ENOENT") {
+          return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
+        }
+        const parent = dirname(ancestor);
+        // Every ancestor reported ENOENT up to the filesystem root: still
+        // unprovable. The last observed failure is the recorded code.
+        if (parent === ancestor) return physicalUnresolved(lexical, "ENOENT", "ancestor");
+        ancestor = parent;
+      }
+    }
+  }
+  try {
+    const physicalTarget = realpath(lexical.target);
+    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
+  } catch (error) {
+    // Existing but unresolvable targets (for example dangling links) fail
+    // closed; ancestor walking is reserved for lstat ENOENT above.
+    return physicalUnresolved(lexical, error?.code, "target");
+  }
+}
+
+// TD-336: a physical_unresolved verdict means the physical location could not
+// be PROVEN, not that it is outside — and Windows has repeatedly produced
+// transient failure shapes outside any code whitelist (run_20261105150050472aqb094:
+// a just-written in-worktree target failed once with an unlisted code and the
+// run died on it). So no code is classified as final from a single observation:
+// every physical_unresolved — any code, or none at all — re-runs the WHOLE
+// classification after the waits below (a redo sees the replacement window
+// closed and uses the existing nearest-existing-ancestor branch).
+//
+// TD-399: a physical_outside verdict is rechecked the same way. In
+// run_20261130132539999906dvi an in-worktree target was observed outside once
+// while a later realpath resolved it normally; a genuine junction/symlink escape
+// persists through every redo (at most ~0.4 s), so waiting does not weaken the
+// gate. Any redo that lands inside passes; a persistent outside is confirmed
+// with the landing its LAST outside observation resolved. Once any observation
+// proved outside, a later ENOENT/unresolved redo never downgrades it (that
+// shape would qualify for the TD-372 relaxation). lexical_outside is never
+// retried: a lexical escape is not transient.
+const PHYSICAL_RETRY_DELAYS_MS = Object.freeze([25, 100, 250]);
+const RETRYABLE_PHYSICAL_VERDICTS = Object.freeze(["physical_unresolved", "physical_outside"]);
+
+// The errorCode FIELD only ever carries a closed-set member; a missing or
+// unexpected code is "other". The raw code itself can still surface on the
+// durable fact as the shape-bounded observedErrorCode (below) — but only when
+// it was normalized to "other".
+function normalizeIsolationPhysicalErrorCode(code) {
+  return typeof code === "string" && ISOLATION_PHYSICAL_ERROR_CODES.includes(code) ? code : "other";
+}
+
+// TD-336: the raw last-failure code rides on an unresolved verdict ONLY as a
+// bounded wire-safe token (letters/digits/underscore, ≤32 chars) AND when the
+// closed set reduced it to "other" — codes inside the closed set never repeat
+// themselves as the observed value.
+export const OBSERVED_FS_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,31}$/;
+
+function sleepMs(ms) {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+function physicalOutsideResult(outcome) {
+  return {
+    verdict: "physical_outside",
+    ...(typeof outcome.physicalLanding === "string"
+      ? { physicalLanding: outcome.physicalLanding }
+      : {}),
+  };
+}
+
+async function classifyWithPhysicalRetry(classifyOnce, sleep, onRecheckPassed) {
+  let outcome = classifyOnce();
+  let retries = 0;
+  const first = RETRYABLE_PHYSICAL_VERDICTS.includes(outcome.verdict) ? outcome : null;
+  // TD-399 review fix: once ANY observation proved the target physically outside,
+  // a later ENOENT/physical_unresolved redo must never erase that proof — the
+  // unresolved shape would qualify for the TD-372 "written then deleted"
+  // relaxation and let a write that was observed outside through. Keep the LAST
+  // outside observation so the confirmed verdict still names its landing.
+  let lastOutside = outcome.verdict === "physical_outside" ? outcome : null;
+  while (RETRYABLE_PHYSICAL_VERDICTS.includes(outcome.verdict)
+    && retries < PHYSICAL_RETRY_DELAYS_MS.length) {
+    await sleep(PHYSICAL_RETRY_DELAYS_MS[retries]);
+    retries += 1;
+    outcome = classifyOnce();
+    if (outcome.verdict === "physical_outside") lastOutside = outcome;
+  }
+  if (outcome.verdict === "inside") {
+    // TD-399: a redo that turned a transient outside/unresolved observation
+    // into "inside" leaves a state-free fact (first verdict, reported relative
+    // path, redo count). Advisory only: a failing observer never changes the
+    // containment verdict.
+    if (retries > 0 && first !== null && typeof onRecheckPassed === "function") {
+      try {
+        await onRecheckPassed({
+          firstVerdict: first.verdict,
+          retries,
+          ...(typeof first.path === "string" ? { path: first.path } : {}),
+        });
+      } catch { /* advisory fact — never fail the containment decision */ }
+    }
+    return { verdict: "inside" };
+  }
+  if (outcome.verdict === "physical_outside") return physicalOutsideResult(outcome);
+  if (outcome.verdict !== "physical_unresolved") return { verdict: outcome.verdict };
+  // A redo may fail after an outside observation (target removed, transient
+  // ENOENT); that failure cannot downgrade the observed escape.
+  if (lastOutside !== null) return physicalOutsideResult(lastOutside);
+  // Retries only bought time: once they are exhausted the verdict is unchanged
+  // (fail closed) and the last observed failure is recorded — the closed-set
+  // code, the workspace-relative path of the reported target (absent when the
+  // target IS the worktree root) and, only when the code was reduced to
+  // "other", the well-formed raw code.
+  const errorCode = normalizeIsolationPhysicalErrorCode(outcome.errorCode);
+  return {
+    verdict: outcome.verdict,
+    errorCode,
+    ...(outcome.path !== undefined ? { path: outcome.path } : {}),
+    ...(ISOLATION_UNRESOLVED_STAGES.includes(outcome.unresolvedAt)
+      ? { unresolvedAt: outcome.unresolvedAt }
+      : {}),
+    ...(errorCode === "other"
+      && typeof outcome.errorCode === "string"
+      && OBSERVED_FS_ERROR_CODE_RE.test(outcome.errorCode)
+      ? { observedErrorCode: outcome.errorCode }
+      : {}),
+  };
+}
+
+/**
+ * Containment verdict for post-write evidence.
+ * @param {string} rawPath reported write path
+ * @param {string} effectiveCwd authorized workspace
+ * @param {{realpath?: Function, lstat?: Function, sleep?: Function,
+ *   onRecheckPassed?: Function}} [deps]
+ *   lstat is accepted for signature parity with the intent classifier below;
+ *   a post-write verdict resolves the reported target only. `onRecheckPassed`
+ *   is the advisory observer for a redo-assisted inside verdict (TD-399).
+ * @returns {Promise<{verdict: string, errorCode?: string, path?: string,
+ *   observedErrorCode?: string, unresolvedAt?: string, physicalLanding?: string}>}
+ *   verdict ∈ inside | lexical_outside | physical_outside | physical_unresolved.
+ *   On physical_outside: physicalLanding — the raw path its LAST OUTSIDE
+ *   observation resolved (the target, or the nearest existing ancestor for an
+ *   intent target that does not exist yet); a later ENOENT redo cannot downgrade
+ *   that verdict. On physical_unresolved: errorCode (a
+ *   closed-set ISOLATION_PHYSICAL_ERROR_CODES member), path (the
+ *   workspace-relative "/"-separated target; absent when the target IS the
+ *   worktree root), — only when errorCode reduced to "other" — the well-formed
+ *   raw last-failure code as observedErrorCode, and the INTERNAL unresolvedAt
+ *   stage (base | target | ancestor; never persisted).
+ */
+export async function classifyReportedWriteContainment(
+  rawPath,
+  effectiveCwd,
+  {
+    realpath = realpathSync.native,
+    lstat = lstatSync,
+    sleep = sleepMs,
+    onRecheckPassed = null,
+  } = {},
+) {
+  return classifyWithPhysicalRetry(
+    () => classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
+    sleep,
+    onRecheckPassed,
+  );
+}
+
+/**
+ * Containment verdict for a reported write intent, with the same retry contract
+ * and physical_unresolved result shape as classifyReportedWriteContainment above.
+ * @param {string} rawPath reported intent path
+ * @param {string} effectiveCwd authorized workspace
+ * @param {{realpath?: Function, lstat?: Function, sleep?: Function,
+ *   onRecheckPassed?: Function}} [deps]
+ * @returns {Promise<{verdict: string, errorCode?: string, path?: string,
+ *   observedErrorCode?: string, physicalLanding?: string}>}
+ */
+export async function classifyReportedWriteIntentContainment(
+  rawPath,
+  effectiveCwd,
+  {
+    realpath = realpathSync.native,
+    lstat = lstatSync,
+    sleep = sleepMs,
+    onRecheckPassed = null,
+  } = {},
+) {
+  return classifyWithPhysicalRetry(
+    () => classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
+    sleep,
+    onRecheckPassed,
+  );
+}
+
+// ===== TD-373: destination of a confirmed-outside write ==========================
+//
+// Owner-approved (2026-11-25) redacted path recording for *_lexical_outside /
+// *_physical_outside isolation facts. The destination classification is purely
+// advisory: it NEVER changes the containment verdict, and any failure (git
+// unreadable, realpath failure, malformed root) collapses to "other" instead of
+// throwing on the violation path.
+//
+// Roots: main checkout + other worktrees of the same repository (git worktree
+// list --porcelain, first entry = main checkout; the run's own worktree is not
+// a root), os.tmpdir(), os.homedir(). Matching is segment-boundary based and
+// case-insensitive on win32; when several roots match, the deepest one wins
+// (so <main>/.wao-worktrees/<id> is other_worktree, and a temp directory under
+// the user profile is temp).
+
+function _samePathFold(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const identity = (value) => {
+    const lexical = resolve(value);
+    try {
+      return realpathSync.native(lexical);
+    } catch {
+      return lexical;
+    }
+  };
+  const left = identity(a);
+  const right = identity(b);
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function _isPathAtOrUnder(candidate, root) {
+  if (typeof candidate !== "string" || typeof root !== "string") return false;
+  const rel = relative(resolve(root), resolve(candidate));
+  return rel === ""
+    || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function _pathDepth(root) {
+  const normalized = resolve(root);
+  return process.platform === "win32" ? normalized.toLowerCase().length : normalized.length;
+}
+
+/**
+ * Read the destination roots for one run worktree. Each root source is read
+ * independently: an unreadable source is skipped (never fatal). The run's own
+ * worktree is excluded. The classify-level `rootsFn` seam is authoritative and
+ * its failure collapses the whole determination to "other"; a failing
+ * `listWorktreesFn` here only skips the git root family.
+ *
+ * @param {string} effectiveCwd — the run's worktree
+ * @param {{listWorktreesFn?: Function, tmpdirFn?: Function, homedirFn?: Function}} [deps]
+ * @returns {{kind: string, path: string}[]}
+ */
+export function readIsolationDestinationRoots(effectiveCwd, deps = {}) {
+  const listWorktreesFn = deps.listWorktreesFn ?? listWorktreePaths;
+  const tmpdirFn = deps.tmpdirFn ?? tmpdir;
+  const homedirFn = deps.homedirFn ?? homedir;
+  const roots = [];
+  const ownWorktree = typeof effectiveCwd === "string" && effectiveCwd.length > 0
+    ? resolve(effectiveCwd) : null;
+
+  // Main checkout + other worktrees. A git read failure skips this whole root
+  // family; temp/home are still usable.
+  try {
+    const worktreePaths = listWorktreesFn(ownWorktree ?? effectiveCwd);
+    if (Array.isArray(worktreePaths)) {
+      worktreePaths.forEach((worktreePath, index) => {
+        if (typeof worktreePath !== "string" || worktreePath.length === 0) return;
+        if (ownWorktree !== null && _samePathFold(worktreePath, ownWorktree)) return;
+        roots.push({ kind: index === 0 ? "main_checkout" : "other_worktree", path: worktreePath });
+      });
+    }
+  } catch { /* git roots unreadable → skip */ }
+
+  for (const [kind, reader] of [["temp", tmpdirFn], ["home", homedirFn]]) {
+    try {
+      const root = reader();
+      if (typeof root === "string" && root.length > 0) roots.push({ kind, path: root });
+    } catch { /* this root is unreadable → skip */ }
+  }
+  return roots;
+}
+
+/**
+ * Classify the closed-set destination of an outside landing path.
+ *
+ * @param {object} input
+ * @param {string} input.landingPath — lexical resolve() result (physical=false)
+ *   or the physical landing (physical=true)
+ * @param {boolean} [input.physical=false] — compare against realpath()'d roots
+ * @param {string} input.effectiveCwd — the run's worktree
+ * @param {object} [input.deps] — test seams (listWorktreesFn/tmpdirFn/homedirFn/
+ *   realpathFn)
+ * @returns {"main_checkout"|"other_worktree"|"temp"|"home"|"other"}
+ */
+export function classifyIsolationDestination({
+  landingPath,
+  physical = false,
+  effectiveCwd,
+  deps = {},
+} = {}) {
+  try {
+    if (typeof landingPath !== "string" || landingPath.trim().length === 0) return "other";
+    const realpathFn = deps.realpathFn ?? realpathSync.native;
+    const landing = resolve(landingPath);
+    // A directly injected roots reader is authoritative: if it throws, the
+    // whole destination determination fails closed to "other". The production
+    // reader (readIsolationDestinationRoots) already skips individual
+    // unreadable root sources itself.
+    const roots = typeof deps.rootsFn === "function"
+      ? deps.rootsFn(effectiveCwd)
+      : readIsolationDestinationRoots(effectiveCwd, deps);
+    let best = null;
+    for (const root of roots) {
+      let rootPath;
+      try {
+        rootPath = physical ? realpathFn(root.path) : resolve(root.path);
+      } catch {
+        continue; // unreadable root → skipped
+      }
+      if (typeof rootPath !== "string" || rootPath.length === 0) continue;
+      if (!_isPathAtOrUnder(landing, rootPath)) continue;
+      const depth = _pathDepth(rootPath);
+      if (best === null || depth > best.depth) best = { kind: root.kind, depth };
+    }
+    return best?.kind ?? "other";
+  } catch {
+    return "other";
+  }
+}
+
+function _lexicalIsolationLanding(rawPath, effectiveCwd) {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) return null;
+  if (typeof effectiveCwd !== "string" || effectiveCwd.trim().length === 0) return null;
+  const base = resolve(effectiveCwd);
+  return resolve(base, normalizeMsysDrivePath(rawPath));
+}
+
+// "Deepest existing prefix" realpath + the still-missing suffix (Owner's TD-373
+// rule for a physical resolvedPath). Any failure returns null (field omitted).
+function _physicalIsolationLanding(target, { realpath = realpathSync.native, lstat = lstatSync } = {}) {
+  if (typeof target !== "string" || target.length === 0) return null;
+  const resolvedTarget = resolve(target);
+  let ancestor = resolvedTarget;
+  while (true) {
+    try {
+      lstat(ancestor);
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null;
+      const parent = dirname(ancestor);
+      if (parent === ancestor) return null;
+      ancestor = parent;
+      continue;
+    }
+    try {
+      const physicalAncestor = realpath(ancestor);
+      const suffix = relative(ancestor, resolvedTarget);
+      return suffix === "" ? physicalAncestor : join(physicalAncestor, suffix);
+    } catch {
+      return null;
+    }
+  }
+}
+
+// TD-373 escapedAt: walk from the worktree root through the reported target;
+// the first existing prefix whose realpath lands outside the worktree names the
+// level, as a "/"-separated worktree-relative path. Best effort: null when it
+// cannot be computed (missing prefix, dangling link, realpath failure).
+function _physicalIsolationEscapedAt(target, effectiveCwd, {
+  realpath = realpathSync.native,
+  lstat = lstatSync,
+} = {}) {
+  try {
+    const base = resolve(effectiveCwd);
+    const physicalBase = realpath(base);
+    const resolvedTarget = resolve(target);
+    const rel = relative(base, resolvedTarget);
+    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+    const segments = rel.split(sep);
+    let current = base;
+    for (let index = 0; index < segments.length; index += 1) {
+      current = join(current, segments[index]);
+      try {
+        lstat(current);
+      } catch {
+        return null;
+      }
+      let physical;
+      try {
+        physical = realpath(current);
+      } catch {
+        return null;
+      }
+      if (!isPathInside(physicalBase, physical)) {
+        return segments.slice(0, index + 1).join("/");
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the TD-373 additive fields for one confirmed-outside violation.
+ * Never throws: any classification/redaction failure degrades to destination
+ * "other" and omits the optional path fields. `reported`/`resolved` are NOT
+ * persisted here — the caller re-redacts defensively before the append.
+ *
+ * @param {object} input
+ * @param {string} input.rawPath — the worker-reported path (unredacted)
+ * @param {string} input.verdict — lexical_outside | physical_outside
+ * @param {string} input.effectiveCwd
+ * @param {Function} input.redact — this._redact
+ * @param {string} [input.physicalLanding] — TD-399: the raw path the classifier's
+ *   LAST realpath call resolved (physical_outside only)
+ * @param {Function} input.rootsFn — destination roots reader (Run seam)
+ * @returns {{destination:string, reportedPath?:string, resolvedPath?:string,
+ *   physicalLanding?:string, escapedAt?:string}}
+ */
+export function describeIsolationOutsideWrite({
+  rawPath,
+  verdict,
+  effectiveCwd,
+  redact,
+  physicalLanding,
+  rootsFn = readIsolationDestinationRoots,
+} = {}) {
+  try {
+    if (typeof redact !== "function") return { destination: "other" };
+    const homeDir = homedir();
+    const lexicalLanding = _lexicalIsolationLanding(rawPath, effectiveCwd);
+    const physical = verdict === "physical_outside";
+    const resolvedLanding = physical
+      ? _physicalIsolationLanding(lexicalLanding)
+      : lexicalLanding;
+    const firstRedacted = typeof rawPath === "string"
+      ? redactSecretShapes(redact(rawPath))
+      : null;
+    // TD-336 layer 1: resolve()/normalization can stitch a secret literal back
+    // together. If the raw report changed under the first redaction, do not
+    // persist the normalized landing.
+    const resolvedWithheld = typeof rawPath === "string" && firstRedacted !== rawPath;
+    const destination = classifyIsolationDestination({
+      landingPath: physical ? resolvedLanding : lexicalLanding,
+      physical,
+      effectiveCwd,
+      deps: { rootsFn },
+    });
+    const reportedPath = isolationDisplayPath(rawPath, redact, homeDir);
+    const resolvedPath = resolvedWithheld || resolvedLanding === null
+      ? null
+      : isolationDisplayPath(resolvedLanding, redact, homeDir);
+    const escapedAt = physical && !resolvedWithheld && typeof lexicalLanding === "string"
+      ? _physicalIsolationEscapedAt(lexicalLanding, effectiveCwd)
+      : null;
+    // TD-399: the classifier's final physical landing — never a fresh realpath
+    // here, or a transient window that closed after the verdict would erase the
+    // evidence. Same display/redaction pipeline as resolvedPath, same TD-336
+    // layer-1 withholding rule.
+    const physicalLandingDisplay = physical
+      && !resolvedWithheld
+      && typeof physicalLanding === "string"
+      ? isolationDisplayPath(physicalLanding, redact, homeDir)
+      : null;
+    return {
+      destination,
+      ...(typeof reportedPath === "string" && reportedPath.length > 0 ? { reportedPath } : {}),
+      ...(typeof resolvedPath === "string" && resolvedPath.length > 0 ? { resolvedPath } : {}),
+      ...(typeof physicalLandingDisplay === "string" && physicalLandingDisplay.length > 0
+        ? { physicalLanding: physicalLandingDisplay }
+        : {}),
+      ...(physical
+        && typeof escapedAt === "string"
+        && escapedAt.length > 0
+        ? { escapedAt: isolationDisplayPath(escapedAt, redact, homeDir) }
+        : {}),
+    };
+  } catch {
+    return { destination: "other" };
+  }
+}
+
+// ===== TD-372 review fix: qualification for the file_written relaxation =========
+//
+// The relaxation is only for ONE provable ordinary file write: the file_written
+// report must be byte-identical to the intent's raw report, the ENOENT must come
+// from the target (not the worktree root), and the path must not be a Win32
+// device/ADS/trailing-dot/trailing-space shape. Prefixes and redaction markers
+// disable it too (DeepSeek redacts the whole event before enqueueing it, so the
+// classified path may no longer be the real one).
+const WIN32_RESERVED_DEVICE_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\$|CONOUT\$)$/i;
+
+function _hasUnsupportedPrefix(rawPath) {
+  return /^(?:[\\/]{2})/.test(rawPath);
+}
+
+// All platforms: `..` is resolved by the WRITER, and POSIX writers (Git Bash
+// and friends) apply physical semantics — `j/../x` walks through the junction
+// first and then `..`. The lexical containment check cannot see that, so any
+// `..` segment disqualifies the TD-372 relaxation. `.` remains exempt.
+function _hasParentTraversalSegment(rawPath) {
+  return typeof rawPath === "string"
+    && rawPath.split(/[\\/]+/).some((segment) => segment === "..");
+}
+
+/**
+ * True when every reported segment is a canonical Win32 segment. Only called on
+ * win32. A drive prefix (`X:`) is not a segment; `.`/`..` are the only allowed
+ * special segments. Any other segment with a trailing dot/space, a colon (ADS),
+ * or a reserved device base name disqualifies.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function hasNonCanonicalWindowsSegment(rawPath) {
+  if (typeof rawPath !== "string") return true;
+  const withoutDrive = rawPath.replace(/^[A-Za-z]:/, "");
+  for (const segment of withoutDrive.split(/[\\/]+/)) {
+    if (segment.length === 0 || segment === "." || segment === "..") continue;
+    if (segment.replace(/[ .]+$/, "") !== segment) return true;
+    if (segment.includes(":")) return true;
+    const baseName = segment.split(".")[0].replace(/[ .]+$/, "");
+    if (WIN32_RESERVED_DEVICE_RE.test(baseName)) return true;
+  }
+  return false;
+}
+
+/**
+ * The complete TD-372 relaxation predicate (pure; exported for tests). The
+ * caller separately requires a confirmable toolCallId and the map entry (which
+ * is consumed before this is called).
+ * @param {object} input
+ * @param {string} input.verdict
+ * @param {string} input.errorCode
+ * @param {string} [input.unresolvedAt]
+ * @param {string} input.intentPath — the write_intent's raw reported path
+ * @param {string} input.fileWrittenPath — the file_written's raw reported path
+ * @returns {boolean}
+ */
+export function isTd372RelaxableConfirmation({
+  verdict,
+  errorCode,
+  unresolvedAt,
+  intentPath,
+  fileWrittenPath,
+} = {}) {
+  if (verdict !== "physical_unresolved" || errorCode !== "ENOENT") return false;
+  if (unresolvedAt !== "target") return false;
+  if (typeof intentPath !== "string" || typeof fileWrittenPath !== "string") return false;
+  if (intentPath !== fileWrittenPath) return false;
+  if (_hasParentTraversalSegment(fileWrittenPath)) return false;
+  if (fileWrittenPath.includes("[REDACTED")) return false;
+  if (_hasUnsupportedPrefix(fileWrittenPath)) return false;
+  if (process.platform === "win32" && hasNonCanonicalWindowsSegment(fileWrittenPath)) return false;
+  return true;
+}

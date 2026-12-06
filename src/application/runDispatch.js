@@ -47,7 +47,8 @@ import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoni
 import { backendFor as defaultBackendFor } from "../backends/factory.js";
 
 // R7-AB: the working-directory existence early-refusal SSOT (the typed
-// DispatchCwdNotFoundError + the shared assert) lives in src/runManager.js —
+// DispatchCwdNotFoundError + the shared assert) lives in src/run/dispatchInputs.js
+// (the 231st-batch split of runManager.js; re-exported through runManager.js) —
 // the core-layer spawn authority — so RunManager.start throws the SAME typed
 // error with ONE class definition across both authorities. This module
 // imports it DOWNWARD (application→core, the same direction as its existing
@@ -60,15 +61,16 @@ import { backendFor as defaultBackendFor } from "../backends/factory.js";
 // (callers and tests import the dispatch typed errors from runDispatch.js).
 export { DispatchCwdNotFoundError } from "../runManager.js";
 // R10-A: re-export the per-dispatch model override SSOT (shape constants +
-// validator) from its core home (runManager.js — the synthesis site), keeping
+// validator) from its core home (src/run/dispatchInputs.js, re-exported through
+// runManager.js), keeping
 // this module's established "typed-error/SSOT import surface stable" pattern.
 // The MCP boundary imports the wire pattern from HERE, never from core
 // directly, mirroring the DispatchCwdNotFoundError precedent.
 export { isValidModelOverride, assertValidModelOverride, MODEL_OVERRIDE_MAX, MODEL_OVERRIDE_WIRE_PATTERN } from "../runManager.js";
 // R11-1: re-export the per-dispatch reasoning effort override SSOT (closed-set
 // validators + the REASONING_EFFORTS enum the wire schema serializes) through
-// the same downward re-export channel — core (runManager.js, with the
-// synthesis site / registry.js, the enum home) holds the SSOT, application
+// the same downward re-export channel — core (src/run/dispatchInputs.js, the
+// validator home / registry.js, the enum home; re-exported through runManager.js) holds the SSOT, application
 // re-exports, CLI/MCP import from HERE so the boundaries cannot drift from the
 // core validator (the MODEL_OVERRIDE hosting precedent).
 export { isValidReasoningOverride, assertValidReasoningOverride, REASONING_EFFORTS } from "../runManager.js";
@@ -774,7 +776,7 @@ export async function dispatchRun({
   }
 
   // R7-AB (layer 1): working-directory existence early-refusal, shared SSOT
-  // with RunManager.start (../runManager.js — same typed error, same
+  // with RunManager.start (src/run/dispatchInputs.js — same typed error, same
   // prediction semantics). The PREDICTED cwd is the directory the worker spawn
   // will run in: the explicit cwd argument when it is a non-empty string, else
   // the registry entry's agent.cwd (registry normalization requires that field
