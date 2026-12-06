@@ -23,7 +23,7 @@
 | 脱敏 | `src/secretRedaction.js` | §2.5「worker 环境与输出边界」、§3.1 |
 | 转录 | `src/transcript.js`、`src/projectBuckets.js`、`src/transcriptEvents.js` | §3 全章 |
 | 状态机与 stop | `src/application/runStop.js`、`src/application/runSettle.js` | §4.1、§1「retained-candidate recovery」 |
-| RunManager 与派发 | `src/runManager.js`、`src/application/runDispatch.js` | §4.2 |
+| RunManager 与派发 | `src/runManager.js`、`src/run/`、`src/application/runDispatch.js` | §4.2 |
 | 隔离与清退 | `src/isolation.js`、`src/application/worktreeReclaim.js` | §4.3 |
 | 后台 runner | `src/backgroundRunner.js` | §4.5 |
 | 交付打包与重封装 | `src/delivery.js`、`src/application/runDeliveryRepackage.js` | §4.6、§4.7、§1「retained-candidate recovery」 |

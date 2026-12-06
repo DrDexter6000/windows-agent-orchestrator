@@ -30,7 +30,7 @@ Every event type any production write outlet may write, one row each. The single
 | `run.budget_exceeded` | token 预算硬闸触发事实（budget/used/multiplier/backendSessionId）：超限即转 failed（reason=budget_exceeded）并兜底 abort；同时 raiseAlert（告警失败不阻塞终态）。 |
 | `run.isolation_failed` | 非交付、非只读 run 的 worktree 隔离创建失败事实（{error} 有界摘要）：写后降级用原 cwd 继续（交付与只读形态 fail-closed 拒绝派发，不写本事件）。 |
 | `run.isolation_violation` | 写越界硬安全线（workdir escape）事实：安全 run-bound 载荷（如 code:"workdir_escape"），触发转 failed（reason=workdir_escape）；同时是恢复分类的冲突事实（存在即不可按 backend_failed/process_missing 恢复）。越界原因附闭集 `destination` 与脱敏的 `reportedPath`、`resolvedPath`、`physicalLanding`（物理越界最后一次 realpath 落点）与 `escapedAt`（物理越界层级）；`physical_outside` 与 `physical_unresolved` 一样按 25/100/250 ms 复核，复核改判树内时只写 `run.event kind:"isolation_recheck_passed"`，不改状态。 |
-| `run.evidence_audit` | backend 失败但证据审计通过（passed:true + note + checks，检查名闭集见 runManager 构造端 SSOT）："证据其实通过了，任务可能做对了，需人工确认"——终态仍 failed（不撒谎），诊断归 Lead，不自动改终态。 |
+| `run.evidence_audit` | backend 失败但证据审计通过（passed:true + note + checks，检查名闭集见 src/run/run.js 构造端 SSOT）："证据其实通过了，任务可能做对了，需人工确认"——终态仍 failed（不撒谎），诊断归 Lead，不自动改终态。 |
 | `scorecard.checked` | scorecard 门控结果（passed + checks），仅配了 rules 时写。 |
 | `scorecard.warn` | scorecard 默认 warn 模式不通过（{detail, checks}）：只记 warn 不转 failed，仍走 completed；`--scorecard-mode hard` 升级硬闸（改写 run.error + 转 failed），off 关闭。 |
 | `messages.collected` | collect 命令拉取消息（runCollect 经注入的 _append 写恰一条审计事件；载荷为有界消息投影）。 |

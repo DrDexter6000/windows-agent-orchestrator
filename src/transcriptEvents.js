@@ -128,7 +128,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.evidence_audit",
-    description: "backend 失败但证据审计通过（passed:true + note + checks，检查名闭集见 runManager 构造端 SSOT）：\"证据其实通过了，任务可能做对了，需人工确认\"——终态仍 failed（不撒谎），诊断归 Lead，不自动改终态。",
+    description: "backend 失败但证据审计通过（passed:true + note + checks，检查名闭集见 src/run/run.js 构造端 SSOT）：\"证据其实通过了，任务可能做对了，需人工确认\"——终态仍 failed（不撒谎），诊断归 Lead，不自动改终态。",
   },
   {
     type: "scorecard.checked",
