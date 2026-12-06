@@ -22,9 +22,8 @@
 //     now:null} 或一行不可用行，绝不把已受理的派发或会审折成错误回执。
 //   - 只陈列，不是推荐：WAO 自己的固定措辞不出现"更便宜/建议/应该"（不变量 4/6）。
 //   - 依赖边（test/registry-roles/laneTraits.test.js 钉）：本模块只准被
-//     src/commands/run.js、src/mcp/tools/run_dispatch.js（第 230 批起处理函数所在）
-//     与 src/application/consultService.js
-//     引用；本模块引用 laneProfile（画像读取与投影的唯一归宿）。
+//     src/commands/run.js、src/mcp/tools/run_dispatch.js、src/mcp/tools/shared.js
+//     与 src/application/consultService.js 引用；本模块引用 laneProfile（画像读取与投影的唯一归宿）。
 import {
   readLaneTraits,
   projectLaneProfiles,
