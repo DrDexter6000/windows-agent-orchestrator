@@ -905,14 +905,18 @@ button:focus-visible {
 .act-page-btn:disabled { color: var(--ink-2); cursor: default; }
 .act-page { color: var(--ink-2); }
 
+/* Above the list and sticky at the panel's top while the sidebar scrolls (newest first). */
 .act-stream {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
-  margin-top: 12px;
+  margin-bottom: 12px;
   padding: 10px 0;
-  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   font: 400 14px/20px var(--sans);
 }
 

@@ -458,7 +458,7 @@ test("A2 filters are the server's own: All / Messages / Commands / Errors, each 
   for (const path of apiPaths) assert.equal(api.isDataPath(path), true, path);
 });
 
-test("A3 older pages go ABOVE what is on screen, with no duplicate and no hole: the page's own beforeSeq is used and the old rows are kept as they were", async () => {
+test("A3 older pages join the feed before what is shown and are drawn at the list's end, with no duplicate and no hole: the page's own beforeSeq is used and the old rows are kept as they were", async () => {
   const b = transcript("run_many");
   b.clock(T0 + 1000);
   for (let i = 0; i < 230; i += 1) {
@@ -472,21 +472,25 @@ test("A3 older pages go ABOVE what is on screen, with no duplicate and no hole: 
   assert.equal(vm.older.available, true);
   const firstRow = feed.get().rows[0];
   const firstKey = firstRow.key;
-  const anchor = { key: firstKey, offset: 0 };
 
-  assert.equal(feed.loadOlder(anchor), true);
+  assert.equal(feed.loadOlder(), true);
   await settle();
   vm = activity.buildActivityView(feed.get());
-  assert.equal(pages.at(-1).beforeSeq, 32, "the page above is cut at the first event number shown, as the route answered");
+  assert.equal(pages.at(-1).beforeSeq, 32, "the older page is cut at the first event number shown, as the route answered");
   assert.equal(vm.rows.length, 230, "nothing is fetched twice and nothing is lost");
   const seqs = vm.rows.map((row) => row.seq);
   assert.deepEqual(seqs, Array.from({ length: 230 }, (_, i) => i + 2), "every event exactly once, in order");
   assert.equal(new Set(vm.rows.map((row) => row.key)).size, 230);
   const at = feed.get().rows.findIndex((row) => row.key === firstKey);
-  assert.equal(at, 30, "the previously first row now sits below the 30 older events");
+  assert.equal(at, 30, "the previously first row now sits below the 30 older events (the feed stays chronological)");
   assert.equal(feed.get().rows[at], firstRow, "and it is the same view-model object: the rows on screen were not rebuilt");
-  assert.deepEqual(feed.takePrependAnchor(), anchor, "the visible-row anchor comes back for the app to restore");
   assert.equal(vm.older.available, false, "the transcript's first event is reached");
+
+  // Newest first on screen: the drawn list starts with the newest event and the older page is its end.
+  const { root } = renderActivity(vm);
+  const drawn = rowsOf(root).map((row) => row.getAttribute("data-act-key"));
+  assert.equal(drawn[0], "event:231", "the newest event is the first drawn row");
+  assert.deepEqual(drawn.slice(-2), ["event:3", "event:2"], "the older page is drawn at the list's end, oldest last");
 });
 
 test("A4 a real gap is drawn as the server reports it and it interrupts a fold; old archives keep their missing / reused event numbers as marks", async () => {
@@ -515,12 +519,14 @@ test("A4 a real gap is drawn as the server reports it and it interrupts a fold; 
   const states = oldVm.rows.map((row) => [row.summary, row.seqState]);
   assert.deepEqual(states, [["no number", "missing"], ["reused A", "conflict"], ["reused B", "conflict"]]);
   const oldRoot = renderActivity(oldVm).root;
-  assert.equal(byClass(oldRoot, "act-seq")[0].textContent, "#?", "a missing event number is not invented");
-  assert.deepEqual(byClass(oldRoot, "tag").map((n) => n.textContent), ["no event number", "event number reused", "event number reused"]);
+  const missingRow = byClass(oldRoot, "act-row").find((node) => node.textContent.includes("no number"));
+  assert.equal(byClass(missingRow, "act-seq")[0].textContent, "#?", "a missing event number is not invented");
+  // The marks travel with their rows: drawn newest first, the missing number's tag comes last.
+  assert.deepEqual(byClass(oldRoot, "tag").map((n) => n.textContent), ["event number reused", "event number reused", "no event number"]);
   assert.equal(byTag(oldRoot, "button").filter((n) => n.getAttribute("data-fk").startsWith("act-seq:")).length, 0, "only an addressable (ok seq) code is a copy button");
 });
 
-test("A5 following and pausing: at the bottom new events follow; scrolling up, selecting text and expanding a row pause it; N new events wait, resume on click, and the state never uses 'stop' wording", async () => {
+test("A5 following and pausing: at the top new events follow; scrolling away from the top, selecting text and expanding a row pause it; N new events wait, resume on click, and the state never uses 'stop' wording", async () => {
   const b = liveTranscript();
   let events = b.events;
   const made = await openedFeed("run_live", events);
@@ -547,7 +553,7 @@ test("A5 following and pausing: at the bottom new events follow; scrolling up, s
 
   const { root, actions } = renderActivity(vm);
   const button = byClass(root, "act-new-btn")[0];
-  assert.equal(button.textContent, "↓ 2 new events");
+  assert.equal(button.textContent, "↑ 2 new events");
   button.click();
   assert.deepEqual(actions.calls.pop(), ["resumeActivity"]);
   assert.equal(feed.follow(), true);
@@ -555,10 +561,12 @@ test("A5 following and pausing: at the bottom new events follow; scrolling up, s
   assert.equal(vm.following, true);
   assert.equal(vm.newCount, 0);
   assert.equal(vm.rows.length, firstCount + 2, "resuming applies everything that waited");
-  assert.equal(feed.takeScrollRequest(), true, "and asks the view to go back to the bottom");
+  assert.equal(feed.takeScrollRequest(), true, "and asks the view to scroll to the top (newest first)");
   assert.ok(!/stop/i.test(readV2("activityview.js")), "the pause wording is not the stop-worker wording");
-  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "Paused following"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "已暂停跟随"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "Paused · scroll to top to resume"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "已暂停 · 回到顶部继续"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.following": "Newest first · following"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.following": "最新在上 · 跟随中"/);
 
   // Every trigger, each starting from a following feed.
   const fresh = async () => { const made2 = await openedFeed("run_live", events); return made2.feed; };
@@ -650,6 +658,28 @@ test("A26 (145a migration) the page that ends the run repairs an in-place exit c
   const asked = pages.length;
   assert.equal(await feed.poll(), false, "a run that has ended is not asked again");
   assert.equal(pages.length, asked);
+});
+
+test("A27 newest first on screen while the feed stays chronological: a command or tool call and the outputs right after it stay one block (command above, output below), and the blocks are what is reversed", async () => {
+  const b = transcript("run_order");
+  b.clock(T0 + 1000);
+  say(b, T0 + 1000, "opening line"); // MSG #2
+  b.clock(T0 + 2000).add("run.event", { kind: "command", command: "npm test", toolCallId: "call-1", exitCode: 0 }); // CMD #3
+  b.clock(T0 + 3000).add("run.event", { kind: "tool_result", tool: "call-1", output: "ok" }); // OUT #4
+  say(b, T0 + 4000, "middle line"); // MSG #5
+  b.clock(T0 + 5000).add("run.event", { kind: "tool_use", tool: "Read", input: { file_path: "src/a.js" } }); // TOOL #6
+  b.clock(T0 + 6000).add("run.event", { kind: "tool_result", tool: "call-read", output: "file body" }); // OUT #7
+  say(b, T0 + 7000, "closing line"); // MSG #8
+  const { feed } = await openedFeed("run_order", b.events);
+  const vm = activity.buildActivityView(feed.get());
+  assert.deepEqual(vm.rows.map((row) => row.seq), [2, 3, 4, 5, 6, 7, 8], "the feed's rows stay chronological — the reversal is the view's");
+  const { root } = renderActivity(vm);
+  assert.deepEqual(
+    rowsOf(root).map((row) => row.getAttribute("data-act-key")),
+    ["event:8", "event:6", "event:7", "event:5", "event:3", "event:4", "event:2"],
+    "newest block first; a command and a tool call keep the outputs that follow them right below, and the block sorts as one",
+  );
+  assert.match(byClass(rowByKey(root, "event:4"), "act-fold-btn")[0].textContent, /1 line/, "the output is still drawn under its command");
 });
 
 
@@ -905,7 +935,7 @@ test("A15 a catch-up longer than the page cap stops with an explicit not-loaded 
   assert.equal(fresh.lastSeq, lastBefore + 2000);
 });
 
-test("A15b while paused, a catch-up stopped at the page cap says ↓ 1600+ (not an exact number) and says some events in between were not loaded", async () => {
+test("A15b while paused, a catch-up stopped at the page cap says ↑ 1600+ (not an exact number) and says some events in between were not loaded", async () => {
   const b = transcript("run_hicap");
   b.clock(T0 + 1000);
   for (let i = 0; i < 20; i += 1) say(b, T0 + 1000 + i, `first ${i + 1}`);
@@ -917,7 +947,7 @@ test("A15b while paused, a catch-up stopped at the page cap says ↓ 1600+ (not 
   assert.equal(vm.newCount, 1600, "eight pages of 200 visible events");
   assert.equal(vm.newCountExact, false);
   const { root } = renderActivity(vm);
-  assert.equal(byClass(root, "act-new-btn")[0].textContent, "↓ 1600+ new events");
+  assert.equal(byClass(root, "act-new-btn")[0].textContent, "↑ 1600+ new events");
   assert.equal(byClass(root, "act-new-note")[0].textContent, "some events in between were not loaded");
   assert.equal(feed.follow(), true);
   const resumed = activity.buildActivityView(feed.get());
@@ -946,7 +976,7 @@ test("A22 hidden count is for the whole loaded range: an unchanged poll keeps it
   assert.equal(hidden(), 2);
 });
 
-test("A23 the + belongs only to the pause that hit the cap: after resume and a new pause with one fully caught-up event, the count is exactly ↓ 1", async () => {
+test("A23 the + belongs only to the pause that hit the cap: after resume and a new pause with one fully caught-up event, the count is exactly ↑ 1", async () => {
   const b = transcript("run_plus");
   b.clock(T0 + 1000);
   for (let i = 0; i < 20; i += 1) say(b, T0 + 1000 + i, `first ${i + 1}`);
@@ -964,7 +994,7 @@ test("A23 the + belongs only to the pause that hit the cap: after resume and a n
   assert.equal(feed.get().newCount, 1);
   assert.equal(feed.get().newCountExact, true, "the old marker is not this pause's gap");
   const { root } = renderActivity(activity.buildActivityView(feed.get()));
-  assert.equal(byClass(root, "act-new-btn")[0].textContent, "↓ 1 new events");
+  assert.equal(byClass(root, "act-new-btn")[0].textContent, "↑ 1 new events");
   assert.equal(byClass(root, "act-new-note").length, 0);
 });
 
@@ -2755,7 +2785,7 @@ async function bootActivityApp(t, { runId = "run_live", snapshot, listBodies, de
   return { ...browser, tick };
 }
 
-test("A11 the app wiring: the Activity tab polls every 5 s while the run is live; scrolling, selecting and expanding pause it with N new events; the selection, expansion and scroll survive polls; the code copies runId#seq; a terminal detail report does not move the tab and the stream ends on Activity", async (t) => {
+test("A11 the app wiring: the Activity tab polls every 5 s while the run is live; scrolling down, selecting and expanding pause it with N new events; the selection, expansion and scroll survive polls; the code copies runId#seq; a terminal detail report does not move the tab and the stream ends on Activity", async (t) => {
   const run = snapRun("run_live", {
     state: "running", terminal: false, liveness: "progress", stage: "active",
     startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
@@ -2784,32 +2814,32 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   assert.match(sidebar.textContent, /second line/, "the new event is appended");
   assert.equal(byClass(sidebar, "act-new-btn").length, 0, "following applies it straight away");
 
-  // Scrolling up pauses; a new event waits as a count; the pause state is not a stop.
-  sidebar.scrollTop = 0;
+  // Scrolling down away from the top pauses; a new event waits as a count; the pause state is not a stop.
+  sidebar.scrollTop = 40;
   sidebar.scrollHeight = 1000;
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused following/);
+  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused · scroll to top to resume/);
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 7, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "third line" }] });
   await b.tick(5000);
   const waiting = byClass(sidebar, "act-new-btn")[0];
-  assert.equal(waiting.textContent, "↓ 1 new events");
+  assert.equal(waiting.textContent, "↑ 1 new events");
   assert.ok(!sidebar.textContent.includes("third line"), "what the Owner is reading does not move");
 
-  // The button resumes and puts the stream back at the bottom.
+  // The button resumes and puts the stream back at the top (newest first).
   b.clickOn(waiting);
   await b.tick();
   assert.match(sidebar.textContent, /third line/);
   assert.equal(byClass(sidebar, "act-new-btn").length, 0);
-  assert.equal(sidebar.scrollTop, sidebar.scrollHeight - sidebar.clientHeight, "anchored at the bottom again");
+  assert.equal(sidebar.scrollTop, 0, "back at the top, where the newest rows are");
 
   // Selecting a line pauses it too — and the next poll must not replace the selected node.
   const list = byClass(sidebar, "act-list")[0];
   const selectedLine = byClass(list, "act-line")[0] ?? byClass(list, "act-c")[0];
   b.selectIn(selectedLine);
   await settle();
-  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused following/);
+  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused · scroll to top to resume/);
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 8, ts: iso(T0 + 4500), kind: "message", role: "assistant", parts: [{ type: "text", text: "selection survives" }] });
   await b.tick(5000);
   assert.equal(fakeSelection.rangeCount, 1);
@@ -2819,7 +2849,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   assert.deepEqual([fakeSelection.anchorOffset, fakeSelection.focusOffset], [0, 0]);
   assert.ok(sidebar.contains(fakeSelection.anchorNode), "the selection is still in the document (the list was not replaced)");
   assert.ok(sidebar.contains(fakeSelection.focusNode));
-  assert.match(byClass(sidebar, "act-new-btn")[0].textContent, /↓ 1 new events/);
+  assert.match(byClass(sidebar, "act-new-btn")[0].textContent, /↑ 1 new events/);
 
   // Expanding an output keeps its state and the scroll position across a poll too; the keyboard focus
   // follows the same control into the rebuilt row, and the rows after it are not re-inserted.
@@ -2842,7 +2872,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   await b.tick(5000);
   assert.equal(byClass(sidebar, "act-out").length, 1, "the expanded row is still open after the poll");
   assert.equal(sidebar.scrollTop, 30, "and the view did not move");
-  assert.match(byClass(sidebar, "act-new-btn")[0].textContent, /↓ 2 new events/);
+  assert.match(byClass(sidebar, "act-new-btn")[0].textContent, /↑ 2 new events/);
 
   // The event code copies runId#seq.
   const seqButton = byClass(sidebar, "act-seq-btn")[0];
@@ -2869,7 +2899,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
 });
 
 
-test("A17 the visible row is the anchor of an older page even when the Owner keeps scrolling while the request is in flight: the row keeps its node and its viewport offset", async (t) => {
+test("A17 reaching the bottom loads an older page and the older rows join at the list's end: the rows on screen keep their nodes, the viewport is not compensated", async (t) => {
   const run = snapRun("run_anchor", {
     state: "running", terminal: false, liveness: "progress", stage: "active",
     startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
@@ -2886,21 +2916,69 @@ test("A17 the visible row is the anchor of an older page even when the Owner kee
   const sidebar = b.elements.sidebar;
   const list = byClass(sidebar, "act-list")[0];
   assert.equal(rowsOf(sidebar).length, 200, "the newest page is on screen");
-  sidebar.scrollTop = 0;
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:231", "newest first: the latest event is the first drawn row");
+  sidebar.scrollTop = 900;
   sidebar.scrollHeight = 1000;
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.ok(b.calls.some((call) => String(call.url).includes("beforeSeq=")), "the older page request started and is held");
-  sidebar.scrollTop = 40; // the Owner keeps scrolling while it is in flight
+  assert.ok(b.calls.some((call) => String(call.url).includes("beforeSeq=")), "the older page request started (near the bottom) and is held");
   const visibleRow = list.children[2];
   const anchorKey = visibleRow.getAttribute("data-act-key");
   b.releaseOlder();
   await b.tick();
-  assert.equal(rowsOf(sidebar).length, 230, "the older page was inserted above");
+  assert.equal(rowsOf(sidebar).length, 230, "the older page is in the list");
   const still = find(sidebar, (node) => node.getAttribute("data-act-key") === anchorKey)[0];
-  assert.equal(still, visibleRow, "the row visible when the answer arrived was not rebuilt");
-  assert.equal(sidebar.scrollTop, 640, "40 (where the Owner had scrolled) + 30 inserted rows * 20px");
+  assert.equal(still, visibleRow, "the row on screen was not rebuilt");
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:231", "the newest rows keep their places at the top");
+  assert.equal(list.children[200].getAttribute("data-act-key"), "event:31", "the older page joins right after the newest page's end");
+  assert.equal(list.children[229].getAttribute("data-act-key"), "event:2", "the transcript's first event is the last drawn row");
+  assert.equal(sidebar.scrollTop, 900, "no scroll compensation: appending at the end does not move the viewport");
+});
+
+test("A28 paused at the bottom of the scroll: new rows stay out of the list while the count grows; resume puts the newest row at the top and the panel at scrollTop 0", async (t) => {
+  const run = snapRun("run_pause", {
+    state: "running", terminal: false, liveness: "progress", stage: "active",
+    startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
+  });
+  const snapshot = snapshotOf({ runs: [run] });
+  const bodies = await chain(snapshot);
+  const listBodies = new Map([["/api/overview", bodies.overview], ["/api/workers", bodies.workers], ["/api/attention", bodies.attention]]);
+  const detailEvents = liveTranscript("run_pause").events;
+  const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
+  const activityEvents = liveTranscript("run_pause").events;
+  const b = await bootActivityApp(t, { runId: "run_pause", snapshot, listBodies, detail, activityEvents });
+  const sidebar = b.elements.sidebar;
+  const list = byClass(sidebar, "act-list")[0];
+
+  // Following at the top: a new event is drawn at once, as the FIRST row of the list.
+  activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 4, ts: iso(T0 + 3000), kind: "message", role: "assistant", parts: [{ type: "text", text: "live row" }] });
+  await b.tick(5000);
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:4", "following: the new row enters at the top");
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "and needs no button");
+  assert.equal(sidebar.scrollTop, 0);
+
+  // Scrolling down away from the top pauses: the next events wait outside the list, the count grows.
+  sidebar.scrollTop = 200;
+  sidebar.scrollHeight = 1000;
+  sidebar.clientHeight = 100;
+  b.scroll();
+  await settle();
+  assert.ok(byClass(sidebar, "act-paused").length > 0, "paused");
+  activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 5, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "held one" }] });
+  activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 6, ts: iso(T0 + 4100), kind: "message", role: "assistant", parts: [{ type: "text", text: "held two" }] });
+  await b.tick(5000);
+  assert.equal(byClass(sidebar, "act-new-btn")[0].textContent, "↑ 2 new events");
+  assert.ok(!sidebar.textContent.includes("held one"), "the held rows are not in the list");
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:4", "the list did not move");
+
+  // Resume from the button: the held rows enter at the top (newest first) and the panel is at the top.
+  b.clickOn(byClass(sidebar, "act-new-btn")[0]);
+  await b.tick();
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:6", "the newest held row is the first drawn row");
+  assert.equal(list.children[1].getAttribute("data-act-key"), "event:5", "the older held row right below it");
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
+  assert.equal(sidebar.scrollTop, 0, "resume puts the panel at scrollTop 0 (direct assignment, newest in view)");
 });
 
 test("A17b a folded row that is merged with the older page is found again by its old seq range, even though its key changes", async (t) => {
@@ -2923,7 +3001,7 @@ test("A17b a folded row that is merged with the older page is found again by its
   assert.ok(before, "the latest page is one folded row");
   const oldKey = before.getAttribute("data-act-key");
   const oldFrom = before.getAttribute("data-range-from");
-  sidebar.scrollTop = 0;
+  sidebar.scrollTop = 900;
   sidebar.scrollHeight = 1000;
   sidebar.clientHeight = 100;
   b.scroll();
@@ -2935,7 +3013,7 @@ test("A17b a folded row that is merged with the older page is found again by its
   assert.notEqual(folds[0].getAttribute("data-act-key"), oldKey, "the merge changed the key");
   assert.ok(Number(folds[0].getAttribute("data-range-from")) < Number(oldFrom), "the range now covers the older run");
   assert.equal(byClass(sidebar, "act-in").length, 0, "a merged / extended row does not replay the fade");
-  assert.equal(sidebar.scrollTop, 0, "the anchor was found by its old range and kept in place");
+  assert.equal(sidebar.scrollTop, 900, "no scroll compensation: the merge replaces one row and the viewport stays");
 });
 
 test("A25 full-text paging keeps the keyboard focus on the same control while the next page loads", async () => {
@@ -3255,7 +3333,7 @@ test("M3 only a NEW Attention row gets the 650 ms mask reveal: a redraw of the s
   assert.doesNotMatch(reveal, /opacity/, "the text stays opaque; only the clip and a small slide move it");
 });
 
-test("M4 the sidebar's appended events: only the rows new since the last draw carry the 120 ms fade (no stagger), and the follow state keeps the stream at the bottom", async () => {
+test("M4 the sidebar's new events: only the rows new since the last draw carry the 120 ms fade (no stagger), and a following append asks to scroll to the top", async () => {
   const b = liveTranscript();
   const events = b.events;
   const { feed } = await openedFeed("run_live", events);
@@ -3274,7 +3352,7 @@ test("M4 the sidebar's appended events: only the rows new since the last draw ca
   assert.match(fresh[0].textContent, /second line/);
   assert.ok(!MOTION.includes("animation-delay"), "no stagger: every row starts at once");
   assert.match(MOTION, /\.act-in \{ animation: act-in 120ms var\(--ease\); \}/);
-  assert.equal(feed.takeScrollRequest(), true, "a following append asks to stay anchored at the bottom");
+  assert.equal(feed.takeScrollRequest(), true, "a following append asks to scroll to the top (newest first)");
 
   // A redraw with no new rows: nothing carries the class again.
   renderActivity(second, "en", recorder(), SUI(), root);

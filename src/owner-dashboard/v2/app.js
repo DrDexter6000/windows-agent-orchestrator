@@ -158,65 +158,9 @@ async function boot() {
   /** True while the Activity tab is the one on screen (set by render; the poll reads it). */
   const activityShowing = () => state.activityShowing === true;
 
-  /** Put the panel's scroll at the bottom (following) — a browser scroll, no layout change of the list. */
-  function scrollActivityToBottom() {
-    sidebarEl.scrollTop = Math.max(0, sidebarEl.scrollHeight - sidebarEl.clientHeight);
-  }
-
-  /** The Activity list (its stable node) or null. */
-  const activityList = () => sidebarEl.querySelectorAll("[data-act-list]")[0] ?? null;
-
-  /**
-   * The row visible at the top of the panel and its viewport offset, taken before asking for an older
-   * page. The row (not the request-time scrollTop) is the anchor: the Owner may keep scrolling while the
-   * page is on its way.
-   */
-  function captureActivityAnchor() {
-    const list = activityList();
-    if (list === null) return null;
-    const top = sidebarEl.getBoundingClientRect().top;
-    for (const row of list.children) {
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom > top + 1) {
-        const rawFrom = row.getAttribute("data-range-from");
-        const rawTo = row.getAttribute("data-range-to");
-        const from = rawFrom === null ? null : Number(rawFrom);
-        const to = rawTo === null ? null : Number(rawTo);
-        return {
-          key: row.getAttribute("data-act-key"),
-          offset: rect.top - top,
-          ...(Number.isInteger(from) && Number.isInteger(to) ? { fromSeq: from, toSeq: to } : {}),
-        };
-      }
-    }
-    return null;
-  }
-
-  /** The row the anchor became after a fold merge: exact key first, then the range that contains it. */
-  function findAnchorRow(list, anchor) {
-    for (const row of list.children) {
-      if (row.getAttribute("data-act-key") === anchor.key) return row;
-    }
-    if (!Number.isInteger(anchor.fromSeq) || !Number.isInteger(anchor.toSeq)) return null;
-    for (const row of list.children) {
-      const rawFrom = row.getAttribute("data-range-from");
-      const rawTo = row.getAttribute("data-range-to");
-      const from = rawFrom === null ? null : Number(rawFrom);
-      const to = rawTo === null ? null : Number(rawTo);
-      if (Number.isInteger(from) && Number.isInteger(to) && from <= anchor.fromSeq && to >= anchor.toSeq) return row;
-    }
-    return null;
-  }
-
-  /** Put the anchored row back at the same viewport offset after older rows were inserted above it. */
-  function restoreActivityAnchor(anchor) {
-    if (anchor === null) return;
-    const list = activityList();
-    if (list === null) return;
-    const row = findAnchorRow(list, anchor);
-    if (row === null) return;
-    const moved = row.getBoundingClientRect().top - sidebarEl.getBoundingClientRect().top - anchor.offset;
-    if (moved !== 0) sidebarEl.scrollTop += moved;
+  /** Put the panel's scroll at the top (following, newest first) — a direct assignment, no scripted motion. */
+  function scrollActivityToTop() {
+    sidebarEl.scrollTop = 0;
   }
 
   /** Is `node` inside the Activity list (the only place a selection pauses following)? */
@@ -279,12 +223,9 @@ async function boot() {
     if (state.activityShowing) {
       // The tab just became visible (or the worker just opened): load its first page.
       if (activity.get().runId !== sidebar.runId) activity.open(sidebar.runId);
-      if (activity.takeScrollRequest()) scrollActivityToBottom();
-      const anchor = activity.takePrependAnchor();
-      if (anchor !== null) restoreActivityAnchor(anchor);
+      if (activity.takeScrollRequest()) scrollActivityToTop();
     } else {
       activity.takeScrollRequest();
-      activity.takePrependAnchor();
     }
   }
 
@@ -533,20 +474,18 @@ async function boot() {
     if (closesSidebar({ inSidebar: inside("#sidebar"), inTopbar: inside("#topbar"), keep: inside("button, select, input, [data-keep]") })) actions.closeWorker();
   });
 
-  // The Activity stream: at the bottom it follows; scrolling up pauses it and asks for the next older
-  // page when the top is reached (the panel is the scroll container).
+  // The Activity stream: at the top it follows (the newest rows are there); scrolling away from the top
+  // pauses it and asks for the next older page when the bottom is reached (the panel is the scroll
+  // container; older rows join at the list's end, so nothing on screen moves).
   sidebarEl.addEventListener("scroll", () => {
     if (!state.activityShowing) return;
-    const atBottom = sidebarEl.scrollTop + sidebarEl.clientHeight >= sidebarEl.scrollHeight - 2;
-    if (atBottom) {
+    if (sidebarEl.scrollTop <= 2) {
       if (activity.follow()) render();
       return;
     }
     if (activity.pause("scroll")) render();
-    if (sidebarEl.scrollTop <= 0 && activity.canLoadOlder()) {
-      // The anchor is taken when the answer arrives (before the old page is inserted), not now.
-      activity.loadOlder(() => captureActivityAnchor());
-    }
+    const atBottom = sidebarEl.scrollTop + sidebarEl.clientHeight >= sidebarEl.scrollHeight - 2;
+    if (atBottom && activity.canLoadOlder()) activity.loadOlder();
   });
 
   // A selected line in the Activity list pauses following too (the Owner is copying something).

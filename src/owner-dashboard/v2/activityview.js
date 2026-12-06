@@ -4,10 +4,15 @@
 // as every v2 view: plain text nodes only. Rows, seq numbers, paths, commands and outputs are drawn as
 // the server sent them (already redacted, folded and bounded there); nothing here parses markup.
 //
-// The tab lives in stable slots: the filter, the notes, the list, the "older" note and the stream status
-// are separate nodes. The list is updated row by row by its key — a new row is appended, a row whose
-// content changed is replaced, everything else keeps its DOM node, so a poll that only changes the count
-// (or adds one event at the bottom) never destroys a text selection or the scroll position.
+// The feed's rows are chronological; this tab shows them NEWEST FIRST. A command or tool call and the
+// output rows that follow it are shown as one block (command above, outputs below) and the BLOCKS are
+// what is reversed — grouping is adjacency only, no inference about what a row means.
+//
+// The tab lives in stable slots: the filter, the notes, the stream status, the list and the "older" note
+// are separate nodes. The stream status sits above the list and sticks to the panel's top while it
+// scrolls. The list is updated row by row by its key — a new row is inserted at its display place, a row
+// whose content changed is replaced, everything else keeps its DOM node, so a poll that only changes the
+// count (or adds one event at the top) never destroys a text selection or the scroll position.
 //
 // The rows are drawn in four columns — #seq / time / type code / summary — aligned like the design; a
 // state change is the same four cells on a rule across the whole row; a gap / an unloaded hole is a line
@@ -251,6 +256,28 @@ function eventBody(row, lang, actions) {
   return h("div", { class: "act-summary" }, h("span", { text: row.code === "TOOL" ? row.summary : "" }));
 }
 
+// ===== display order =====
+
+/**
+ * The rows in display order. The feed's rows are chronological; a command or tool call and the
+ * consecutive output rows right after it are one block (so the reversal cannot put an output above its
+ * command), every other row is a block of its own, and the blocks are reversed — newest first. Grouping
+ * is adjacency only: any other row between outputs and the call that made them ends the block.
+ */
+function displayOrder(rows) {
+  const blocks = [];
+  const opensBlock = (row) => row.row === "event" && (row.code === "CMD" || row.code === "TOOL");
+  for (const row of rows) {
+    const last = blocks[blocks.length - 1];
+    if (!opensBlock(row) && row.row === "event" && row.code === "OUT" && last !== undefined && opensBlock(last[0])) {
+      last.push(row);
+    } else {
+      blocks.push([row]);
+    }
+  }
+  return blocks.reverse().flat();
+}
+
 // ===== rows =====
 
 function rowSignature(row, lang) {
@@ -347,7 +374,9 @@ function ensureFrame(host) {
   const list = h("ol", { class: "act-list", "data-act-list": "" });
   const older = h("div", { class: "act-older-slot" });
   const stream = h("div", { class: "act-stream-slot" });
-  const root = h("div", { class: "act" }, filter, hidden, problem, h("div", { class: "act-scroll" }, empty, list, older), stream);
+  // The stream status (with the "new events" way in) sits ABOVE the list and sticks to the panel's top;
+  // the "older" note stays below the list, where the older rows are.
+  const root = h("div", { class: "act" }, filter, hidden, problem, stream, h("div", { class: "act-scroll" }, empty, list, older));
   host.replaceChildren(root);
   const frame = { root, filter, hidden, problem, empty, list, older, stream, nodes: new Map(), keys: new Set(), ranges: [], runId: null };
   frames.set(host, frame);
@@ -375,7 +404,7 @@ function syncRows(frame, vm, lang, actions) {
   const previousRanges = frame.ranges;
   const nextNodes = new Map();
   let changed = false;
-  const desired = vm.rows.map((row) => {
+  const desired = displayOrder(vm.rows).map((row) => {
     const signature = rowSignature(row, lang);
     const existing = frame.nodes.get(row.key);
     if (existing !== undefined && rowSignatures.get(existing) === signature) {

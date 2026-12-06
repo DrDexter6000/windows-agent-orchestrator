@@ -16,18 +16,18 @@
 //                       ACTIVITY_CATCHUP_PAGE_MAX pages, an explicit "not loaded" row marks the uncovered
 //                       range and a reload starts the tail over; paused, the count is then inexact and
 //                       shown as "N+".
-//                       Following is a state, not a side effect: while paused (scrolled up, a selection, an
-//                       expanded row) the caught-up rows wait aside and only the count changes, and only
-//                       "↓ N new events" / a scroll back to the bottom puts them in front of the Owner.
+//                       Following is a state, not a side effect: while paused (scrolled away from the top, a
+//                       selection, an expanded row) the caught-up rows wait aside and only the count changes,
+//                       and only "↑ N new events" / a scroll back to the top puts them in front of the Owner.
 //                       A transcript without event numbers has no cursor: every poll replaces the newest
 //                       page whole (never merge) so its folded counts cannot grow on their own. A page
 //                       with an unnumbered timeline row switches the whole session to that replace mode.
 //                       The hidden count belongs to the loaded range (it is added per new page and never
 //                       cleared by an empty poll); "N+" belongs only to the pause that hit the catch-up cap.
-//   buildActivityView   the rows in display order (events, folded runtime activity, gap / not-loaded
-//                       lines), what is expanded, the full-text page, and the stream status
-//                       (Live while the event stream is up / Polling 5s / Stale since / ended with the
-//                       run's own event total).
+//   buildActivityView   the rows in chronological order (events, folded runtime activity, gap / not-loaded
+//                       lines; the view draws them newest first), what is expanded, the full-text page, and
+//                       the stream status (Live while the event stream is up / Polling 5s / Stale since /
+//                       ended with the run's own event total).
 //
 // Nothing is made up. seq numbers, ranges, gaps and counts are the server's; a missing or conflicting seq
 // keeps its mark and is never renumbered. A folded run that overlaps or touches an already shown one is
@@ -244,7 +244,6 @@ export function createActivityFeed({
   let loadingPage = false;
   let loadingOlder = false;
   let scrollRequest = false;
-  let prependAnchor = null;
   // The stream: the open try, the last frame's transport cursor, how many tries came to nothing, whether
   // the tab is on screen (a hidden tab holds no stream).
   let attempt = null;
@@ -880,7 +879,6 @@ export function createActivityFeed({
       loadingOlder = false;
       activePoll = null;
       scrollRequest = false;
-      prependAnchor = null;
       return true;
     },
 
@@ -928,12 +926,8 @@ export function createActivityFeed({
       return true;
     },
 
-    /**
-     * Fetch the page above the oldest one shown (the server's own `older.beforeSeq`). `anchor` may be a
-     * function: it is called when the answer is about to be applied (before the old page is inserted) and
-     * its return value comes back from takePrependAnchor().
-     */
-    loadOlder(anchor = null) {
+    /** Fetch the page above the oldest one shown (the server's own `older.beforeSeq`). */
+    loadOlder() {
       if (state.phase !== "ready" || loadingOlder || loadingPage || state.stale) return false; // a dead table has no older pages
       const older = state.oldestOlder;
       if (!isObject(older) || older.available !== true || !Number.isInteger(older.beforeSeq)) return false;
@@ -948,14 +942,8 @@ export function createActivityFeed({
           if (!current(mine, gen)) return; // another worker, or the table was replaced since: this page belongs to the old one
           if (result.ok === true && pageOk(result.body) && hasData(result.body)) {
             const olderUnits = unitsOf(result.body);
-            // The anchor is taken NOW, before the old page is inserted: the Owner may have scrolled
-            // while the request was in flight, and the coordinate must belong to that moment.
-            let currentAnchor = null;
-            try {
-              currentAnchor = typeof anchor === "function" ? anchor() : anchor;
-            } catch {
-              currentAnchor = null;
-            }
+            // The feed stays chronological: the older page joins before what is shown, and the view draws
+            // it at the list's end (below the rows on screen, so no scroll compensation is needed).
             // While paused the held-back tail must keep the newly inserted older prefix too.
             const rows = mergeUnits([...olderUnits, ...state.rows]);
             const pendingRows = state.pendingRows === null ? null : mergeUnits([...olderUnits, ...state.pendingRows]);
@@ -965,7 +953,6 @@ export function createActivityFeed({
               oldestOlder: isObject(result.body.older) ? result.body.older : { available: false, beforeSeq: null, reason: null },
               olderHidden: state.olderHidden + (Number.isInteger(result.body.hidden?.filtered) ? result.body.hidden.filtered : 0),
             });
-            if (currentAnchor !== null && typeof currentAnchor === "object") prependAnchor = currentAnchor;
           } else {
             set({ problem: result.ok === false ? result.reason : "server", staleSinceMs: state.staleSinceMs ?? now() });
           }
@@ -984,9 +971,9 @@ export function createActivityFeed({
     pause,
     follow,
 
-    /** The Owner scrolled: up pauses, back at the bottom resumes. Returns true when the state changed. */
-    scrolled(up) {
-      return up ? pause("scroll") : follow();
+    /** The Owner scrolled: away from the top pauses, back at the top resumes. Returns true when the state changed. */
+    scrolled(away) {
+      return away ? pause("scroll") : follow();
     },
 
     /** Expand / collapse one row; expanding pauses following (the Owner is reading it). */
@@ -1045,18 +1032,11 @@ export function createActivityFeed({
       return true;
     },
 
-    /** Take (and clear) the "go to the bottom" request set by an applied page or a resumed follow. */
+    /** Take (and clear) the "go to the newest rows" request set by an applied page or a resumed follow. */
     takeScrollRequest() {
       if (!scrollRequest) return false;
       scrollRequest = false;
       return true;
-    },
-
-    /** Take (and clear) the visible-row anchor of the page that was just prepended. */
-    takePrependAnchor() {
-      const anchor = prependAnchor;
-      prependAnchor = null;
-      return anchor;
     },
   };
 
@@ -1091,7 +1071,8 @@ export function createActivityFeed({
 }
 
 /**
- * The Activity view model: what the view draws, in display order.
+ * The Activity view model: what the view draws. The rows are chronological — the view orders them
+ * newest first.
  *
  * @param {object} state — createActivityFeed().get()
  */
