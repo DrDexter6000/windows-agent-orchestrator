@@ -244,14 +244,11 @@ async function boot() {
         activity.open(sidebar.runId);
       }
       if (activity.takeScrollRequest()) scrollActivityToTop();
-      // The scroll bottom is the only entry to an older page: a list that never fills the panel never
-      // gets there. Fill it up — one page per draw, a bounded run of them (the explicit "Load older
-      // events" button at the list's end is there besides).
+      // A list that never fills the panel can never be scrolled to its bottom, where older pages load.
+      // Fill it up: one page per draw, a bounded run of them, counting only requests that really
+      // started (the "Load older events" button at the list's end is there besides).
       if (sidebarEl.clientHeight > 0 && sidebarEl.scrollHeight <= sidebarEl.clientHeight) {
-        if (activity.canLoadOlder() && state.autoOlder < AUTO_OLDER_MAX) {
-          state.autoOlder += 1;
-          activity.loadOlder();
-        }
+        if (activity.canLoadOlder() && state.autoOlder < AUTO_OLDER_MAX && activity.loadOlder()) state.autoOlder += 1;
       } else {
         state.autoOlder = 0;
       }
@@ -407,6 +404,7 @@ async function boot() {
     },
     // ----- Activity tab -----
     setActivityFilter(filter) {
+      state.autoOlder = 0; // another filter is another list: it may need its own fill-up
       if (activity.setFilter(filter)) render();
     },
     toggleActivityRow(key) {

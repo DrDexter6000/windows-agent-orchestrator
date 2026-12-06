@@ -2523,6 +2523,10 @@ test("F12 the card square is the card's own state, never a default: starting an 
   assert.equal(squareOf("run_q0"), "sym sym-idle");
   assert.equal(squareOf("run_q2"), "sym sym-unknown");
   assert.equal(squareOf("run_q4"), "sym sym-run");
+  // Line two does not always carry the state word, so the card's square names it itself.
+  const labelOf = (runId) => byClass(cardByRun(root, runId), "sym")[0].getAttribute("aria-label");
+  assert.equal(labelOf("run_q0"), "Starting");
+  assert.equal(labelOf("run_q4"), "Running");
 });
 
 test("D6b the health square: liveness unknown is the dashed unknown square, not the running accent", async () => {

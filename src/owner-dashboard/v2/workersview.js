@@ -10,7 +10,7 @@
 //   .wk-search   the search box                 — built once; only its value and words are synced
 //   .wk-list     the two groups of worker cards — redrawn when they change
 
-import { claim, chevron, h, mount, silentSquare } from "./views.js";
+import { claim, chevron, h, mount, symbol } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { FILTER_ORDER, hasFilters } from "./workers.js";
 
@@ -135,9 +135,9 @@ function cardNode(card, open, lang, actions) {
       h(
         "span",
         { class: "wcard-l1" },
-        // The square's color is the card's state; the state word stands in line two of the same
-        // card, so the square itself is silent (a screen reader would read the word twice).
-        silentSquare(card.tone),
+        // The square's color is the card's state, and line two does not always say it (a running
+        // card with a decision waiting still reads "Running ..."), so the square names its state.
+        symbol(card.tone, t(lang, card.mark)),
         h(
           "span",
           { class: "wcard-head" },
