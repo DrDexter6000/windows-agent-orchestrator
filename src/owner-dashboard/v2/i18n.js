@@ -17,6 +17,14 @@ export const LANGS = Object.freeze(["en", "zh"]);
 export const DEFAULT_LANG = "en";
 export const LANG_STORAGE_KEY = "wao_v2_lang";
 
+// The visual theme, next to the language: the same closed set + resolve-from-storage pattern.
+// Dark is the default and the fallback (an unreadable record never flips the page to light).
+export const THEMES = Object.freeze(["dark", "light"]);
+export const DEFAULT_THEME = "dark";
+export const THEME_STORAGE_KEY = "wao_v2_theme";
+export const isTheme = (value) => THEMES.includes(value);
+export const resolveTheme = (value) => (isTheme(value) ? value : DEFAULT_THEME);
+
 const EN = {
   "nav.label": "Main navigation",
   "nav.overview": "Overview",
@@ -30,6 +38,8 @@ const EN = {
   "fresh.staleNoTime": "Stale",
   "fresh.live": "Live",
   "lang.label": "Language",
+  "theme.dark": "Dark",
+  "theme.light": "Light",
 
   "state.loading": "Loading…",
   "state.unavailable": "No data yet: the server has not been able to read the run directory.",
@@ -382,6 +392,8 @@ const ZH = {
   "fresh.staleNoTime": "数据过期",
   "fresh.live": "实时",
   "lang.label": "语言",
+  "theme.dark": "深色",
+  "theme.light": "浅色",
 
   "state.loading": "载入中…",
   "state.unavailable": "暂时没有数据：服务端还没能读到运行目录。",

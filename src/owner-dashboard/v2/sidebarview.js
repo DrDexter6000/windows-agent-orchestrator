@@ -10,7 +10,10 @@ import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { renderActivity } from "./activityview.js";
 
-const MARK_GLYPHS = { done: "✓", current: "●", future: "○", unknown: "?", bad: "▲", ended: "■" };
+// The step marks as status squares: done ok, current the running accent (with its pulse),
+// a problem bad; ended / not yet empty outlines; the unobserved one dashed. The square's
+// aria-label names the mark in words (never color alone).
+const MARK_TONES = { done: "ok", current: "run", future: "idle", unknown: "unknown", bad: "bad", ended: "idle" };
 
 /** The step marks of the last draw, per panel root: only a step whose mark CHANGED animates (300 ms). */
 const lastMarks = new WeakMap();
@@ -69,9 +72,8 @@ function stepNode(step, lang, label, arrived = false, axis = "run") {
   return h(
     "li",
     { class: `step step-${step.mark}${arrived ? " step-arrive" : ""}`, "data-step": `${axis}:${step.id}` },
-    h("span", { class: "step-glyph", "aria-hidden": "true", text: MARK_GLYPHS[step.mark] }),
+    symbol(MARK_TONES[step.mark] ?? "unknown", t(lang, `sb.mark.${step.mark}`)),
     h("span", { class: "step-label", text: label }),
-    h("span", { class: "sr-only", text: ` (${t(lang, `sb.mark.${step.mark}`)})` }),
   );
 }
 
@@ -87,9 +89,9 @@ function axisRow(name, steps, lang, notes) {
 
 function runAxisNode(axis, lang, arrived) {
   const notes = [];
-  if (axis.stageUnknown) notes.push(h("span", { class: "tone-amber", text: t(lang, "sb.stageUnknown") }));
+  if (axis.stageUnknown) notes.push(h("span", { class: "tone-warn", text: t(lang, "sb.stageUnknown") }));
   if (axis.startingAgeMs !== null) {
-    notes.push(h("span", { class: axis.startingSlow ? "tone-amber" : "muted", text: t(lang, "sb.startingFor", { d: formatDuration(lang, axis.startingAgeMs) }) }));
+    notes.push(h("span", { class: axis.startingSlow ? "tone-warn" : "muted", text: t(lang, "sb.startingFor", { d: formatDuration(lang, axis.startingAgeMs) }) }));
   }
   return axisRow(t(lang, "sb.axis.run"), axis.steps.map((step) => stepNode(step, lang, t(lang, `sb.step.${step.id}`), arrived.has(`run:${step.id}`), "run")), lang, notes);
 }
@@ -105,7 +107,7 @@ function deliveryAxisNode(axis, lang, actions, arrived) {
     return stepNode(step, lang, `${label}${detail}`, arrived.has(`delivery:${step.id}`), "delivery");
   });
   const notes = [];
-  if (axis.problem !== null) notes.push(h("span", { class: "tone-amber", text: t(lang, `sb.delivery.problem.${axis.problem}`) }));
+  if (axis.problem !== null) notes.push(h("span", { class: "tone-warn", text: t(lang, `sb.delivery.problem.${axis.problem}`) }));
   if (axis.reverify !== null) notes.push(h("span", { class: "muted", text: `${t(lang, "sb.reverify")}: ${axis.reverify}` }));
   return [
     axisRow(t(lang, "sb.axis.delivery"), steps, lang, notes),
@@ -138,7 +140,7 @@ function consultAxisNode(axis, lang, actions) {
       h("span", { text: t(lang, "sb.review.thisSeat", { state }) }),
       axis.replied === null ? null : h("span", { text: ` · ${t(lang, axis.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
       h("span", { class: "mono", text: ` · ${t(lang, "ov.seats", { in: axis.seatsIn, total: axis.seatsTotal })}` }),
-      h("span", { class: axis.complete ? "muted" : "tone-amber", text: ` · ${t(lang, axis.complete ? "sb.review.complete" : "sb.review.incomplete")}` }),
+      h("span", { class: axis.complete ? "muted" : "tone-warn", text: ` · ${t(lang, axis.complete ? "sb.review.complete" : "sb.review.incomplete")}` }),
       axis.reviewedRunId === null
         ? null
         : [
@@ -191,10 +193,10 @@ function headerNodes(vm, lang, actions) {
       h("span", { text: sub }),
       vm.elapsedMs === null ? null : h("span", { class: "sb-elapsed mono", text: t(lang, health.terminal ? "sb.ranFor" : "sb.runningFor", { d: formatDuration(lang, vm.elapsedMs) }) }),
     ),
-    h("p", { class: `sb-health tone-${health.tone}` }, symbol(health.glyph), h("span", { text: healthParts.join(" · ") })),
+    h("p", { class: "sb-health" }, symbol(health.tone, healthWord(health, lang)), h("span", { text: healthParts.join(" · ") })),
     health.failure === null ? null : failureNode(health.failure, lang),
     vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
-    vm.stale ? h("p", { class: "sb-note tone-amber", role: "status", text: t(lang, "sb.stale") }) : null,
+    vm.stale ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, "sb.stale") }) : null,
   ];
 }
 
@@ -261,7 +263,7 @@ function commandRow(command, lang) {
 function verificationNode(verification, lang) {
   if (verification === null) return null;
   const status = verification.status === null ? t(lang, "sb.d.vstatus.none") : t(lang, `sb.d.vstatus.${verification.status}`);
-  const tone = verification.status === "failed" || verification.status === "unavailable" ? "tone-amber" : "";
+  const tone = verification.status === "failed" || verification.status === "unavailable" ? "tone-warn" : "";
   return h(
     "div",
     { class: "sb-verify" },
@@ -277,7 +279,7 @@ function verificationNode(verification, lang) {
     verification.unavailableReason === null ? null : h("p", { class: "sb-line", text: verification.unavailableReason }),
     verification.failure === null
       ? null
-      : h("p", { class: "sb-line tone-amber" }, h("span", { text: `${t(lang, "sb.d.failure")}: ` }), h("span", { class: "mono", text: [verification.failure.code, verification.failure.phase, verification.failure.commandIndex === null ? null : String(verification.failure.commandIndex + 1)].filter((part) => part !== null).join(" · ") })),
+      : h("p", { class: "sb-line tone-warn" }, h("span", { text: `${t(lang, "sb.d.failure")}: ` }), h("span", { class: "mono", text: [verification.failure.code, verification.failure.phase, verification.failure.commandIndex === null ? null : String(verification.failure.commandIndex + 1)].filter((part) => part !== null).join(" · ") })),
     verification.setupCommands.length > 0 ? [h("p", { class: "muted", text: t(lang, "sb.d.setup") }), h("ul", { class: "cmds" }, verification.setupCommands.map((command) => commandRow(command, lang)))] : null,
     verification.commands.length > 0 ? [h("p", { class: "muted", text: t(lang, "sb.d.commands") }), h("ul", { class: "cmds" }, verification.commands.map((command) => commandRow(command, lang)))] : null,
   );
@@ -288,7 +290,7 @@ function seatRow(seat, scope, lang, actions) {
   const state = t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(seat.runState) ? seat.runState : "unknown"}`);
   const body = [
     h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
-    h("span", { class: `seat-q1 mono ${seat.q1 === "FIX_FIRST" ? "tone-red" : ""}`.trim(), text: verdict }),
+    h("span", { class: `seat-q1 mono ${seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
   ];
   if (seat.runId === null || seat.current) {
@@ -300,8 +302,8 @@ function seatRow(seat, scope, lang, actions) {
 function verdictNotes(group, lang) {
   if (!group.q1Declared) return [h("span", { class: "muted", text: t(lang, "sb.d.noVerdicts") })];
   const notes = [];
-  if (group.verdictsDiffer === true) notes.push(h("span", { class: "tag tag-amber", text: t(lang, "sb.d.split") }));
-  if (group.anyFixFirst === true) notes.push(h("span", { class: "tag tag-red", text: t(lang, "sb.d.fixFirst") }));
+  if (group.verdictsDiffer === true) notes.push(h("span", { class: "tag tag-warn", text: t(lang, "sb.d.split") }));
+  if (group.anyFixFirst === true) notes.push(h("span", { class: "tag tag-bad", text: t(lang, "sb.d.fixFirst") }));
   return notes;
 }
 
@@ -326,8 +328,8 @@ function decisionNode(decision, lang, actions) {
   const text = t(lang, `sb.d.decision.${decision.result}`);
   return h(
     "p",
-    { class: `sb-line sb-decision ${decision.result === "awaiting" ? "tone-red" : ""}`.trim() },
-    symbol(decision.result === "awaiting" ? "●" : "✓"),
+    { class: `sb-line sb-decision ${decision.result === "awaiting" ? "tone-warn" : ""}`.trim() },
+    symbol(decision.result === "awaiting" ? "warn" : decision.result === "rejected" ? "bad" : decision.result === "superseded" ? "idle" : "ok", t(lang, `sb.d.decision.${decision.result}`)),
     h("strong", { text }),
     decision.awaitingForMs === null ? null : h("span", { class: "mono", text: ` · ${formatDuration(lang, decision.awaitingForMs)}` }),
     decision.supersededBy === null ? null : [h("span", { text: " " }), h("button", { type: "button", class: "link-btn mono", "data-fk": "superseded-by", on: { click: () => actions.openWorker(decision.supersededBy) }, text: decision.supersededBy })],
@@ -339,7 +341,7 @@ function imageNode(image, spec, views, sui, lang, actions) {
   const open = sui.imageOpen === spec.id;
   let body;
   if (view === undefined || view.state === "loading") body = h("span", { class: "muted", text: t(lang, "sb.d.imageLoading") });
-  else if (view.state === "failed" || view.url === null) body = h("span", { class: "tone-amber", text: t(lang, "sb.d.imageFailed") });
+  else if (view.state === "failed" || view.url === null) body = h("span", { class: "tone-warn", text: t(lang, "sb.d.imageFailed") });
   else {
     body = h(
       "button",
@@ -388,8 +390,8 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
   // all (the facts contradict each other) that is ALL there is: it is not "no deliverable".
   const reason = t(lang, `sb.d.unavailable.${["delivery_facts_conflict", "repository_unknown", "git_read_failed"].includes(d.reason) ? d.reason : "other"}`);
   return [
-    d.state === "unavailable" ? h("p", { class: "sb-line tone-amber" }, t(lang, d.commit === null ? "sb.d.unavailableNoFacts" : "sb.d.unavailableNote")) : null,
-    d.state === "unavailable" ? h("p", { class: "sb-line tone-amber" }, reason) : null,
+    d.state === "unavailable" ? h("p", { class: "sb-line tone-warn" }, t(lang, d.commit === null ? "sb.d.unavailableNoFacts" : "sb.d.unavailableNote")) : null,
+    d.state === "unavailable" ? h("p", { class: "sb-line tone-warn" }, reason) : null,
     d.commit === null ? null : sectionHead(t(lang, "sb.d.commit"), d.commit.short === null ? null : h("span", { class: "mono sb-hash", text: ` ${d.commit.short}` })),
     d.commit === null ? null : h("p", { class: "muted", text: sourceWord(d.commit.source, lang) }),
     filesNode(d.files, lang, sui, actions),

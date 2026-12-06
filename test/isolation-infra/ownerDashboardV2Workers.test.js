@@ -347,15 +347,20 @@ test("W5 the two groups (real rows): Running = associated item first, then the l
   assert.equal(starting.starting.open, true, "asking for the Starting ones shows them");
   assert.deepEqual(starting.sequence.sort(), ["run_s1", "run_s2"]);
   // Card facts as the rows carry them.
-  assert.equal(cardOf(vm, "run_quiet").tone, "amber");
-  assert.equal(cardOf(vm, "run_quiet").glyph, "▲");
+  assert.equal(cardOf(vm, "run_quiet").tone, "warn");
+  assert.equal(cardOf(vm, "run_quiet").mark, "health.silent", "the square's word is the state, never color alone");
   assert.equal(cardOf(vm, "run_quiet").associated, true);
-  assert.equal(cardOf(vm, "run_fresh").tone, "quiet");
-  assert.equal(cardOf(vm, "run_rev").tone, "red");
+  assert.equal(cardOf(vm, "run_fresh").tone, "run");
+  assert.equal(cardOf(vm, "run_fresh").mark, "wk.status.running");
+  assert.equal(cardOf(vm, "run_rev").tone, "warn");
+  assert.equal(cardOf(vm, "run_rev").mark, "wk.decision.awaiting");
   assert.equal(cardOf(vm, "run_rev").unsettled, true);
-  assert.equal(cardOf(vm, "run_done").glyph, "✓");
-  assert.equal(cardOf(vm, "run_stop").glyph, "■");
-  assert.equal(cardOf(vm, "run_fail").tone, "amber");
+  assert.equal(cardOf(vm, "run_done").tone, "ok");
+  assert.equal(cardOf(vm, "run_done").mark, "wk.out.completed");
+  assert.equal(cardOf(vm, "run_stop").tone, "idle");
+  assert.equal(cardOf(vm, "run_stop").mark, "wk.out.stopped");
+  assert.equal(cardOf(vm, "run_fail").tone, "bad");
+  assert.equal(cardOf(vm, "run_fail").mark, "wk.out.failed");
   assert.equal(cardOf(vm, "run_quiet").runningMs, 50 * MIN, "elapsed counts to the publication time");
   assert.equal(cardOf(vm, "run_quiet").progressAgoMs, 40 * MIN);
   assert.equal(cardOf(vm, "run_done").endedAgoMs, 3 * HOUR);
@@ -763,19 +768,20 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     events: (() => { const b = builder("run_hd"); head(b, { prompt: "# Migrate orders table\nbody" }); return b.events; })(),
   }));
   assert.deepEqual([quiet.kind, quiet.title, quiet.subtitle, quiet.type, quiet.lane, quiet.projectName, quiet.elapsedMs], ["detail", "Migrate orders table", null, "code", "glm-pro", "Shop API", 38 * MIN]);
-  assert.deepEqual([quiet.health.word, quiet.health.tone, quiet.health.glyph, quiet.health.terminal], ["silent", "amber", "▲", false]);
+  assert.deepEqual([quiet.health.word, quiet.health.tone, quiet.health.terminal], ["silent", "warn", false]);
+  assert.equal(quiet.health.glyph, undefined, "the glyph is gone; the view draws the square");
   assert.deepEqual([quiet.health.progressAgoMs, quiet.health.heartbeatAgoMs], [11 * MIN, 4 * MIN], "two separate times, counted to the publication time");
   assert.equal(quiet.defaultTab, "activity", "still running opens on Activity");
   assert.equal(quiet.ref, "run_hd", "the reference carries the run number");
   assert.equal(detail.workerRef("run_hd", 137), "run_hd#0137", "and the event number when one is known");
   assert.equal(detail.workerRef("run_hd", 0), "run_hd");
   const calm = panelOf(await bodyOf({ run: snapLive("run_ok2"), events: (() => { const b = builder("run_ok2"); head(b); return b.events; })() }));
-  assert.deepEqual([calm.health.word, calm.health.tone], ["progress", "gray"]);
+  assert.deepEqual([calm.health.word, calm.health.tone], ["progress", "run"]);
   assert.equal(calm.health.heartbeatAgoMs, null, "no heartbeat on record: no time is made up");
   const noBeat = panelOf(await bodyOf({ run: snapLive("run_po", { liveness: "process_only" }), events: (() => { const b = builder("run_po"); head(b); return b.events; })() }));
-  assert.deepEqual([noBeat.health.word, noBeat.health.tone], ["process_only", "amber"]);
+  assert.deepEqual([noBeat.health.word, noBeat.health.tone], ["process_only", "warn"]);
   const done = panelOf(await bodyOf({ run: finishedRow("run_dn"), events: deliveredEvents("run_dn") }));
-  assert.deepEqual([done.health.word, done.health.terminal, done.health.tone, done.defaultTab], ["completed", true, "gray", "deliverable"], "ended opens on Deliverable");
+  assert.deepEqual([done.health.word, done.health.terminal, done.health.tone, done.defaultTab], ["completed", true, "ok", "deliverable"], "ended opens on Deliverable");
   assert.equal(done.elapsedMs, 5000, "an ended run's duration is start to end, not up to now");
   // The title of a continuation is the lineage root's, with this round's first line as the subtitle.
   const root = finishedRow("run_root2", { title: "Search index" });
@@ -794,7 +800,7 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
   });
   const failed = panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events }));
   assert.equal(failed.health.word, "failed");
-  assert.equal(failed.health.tone, "amber");
+  assert.equal(failed.health.tone, "bad");
   assert.equal(failed.health.failure.category, "workdir_escape");
   assert.deepEqual(failed.health.failure.isolation, {
     reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
@@ -1303,8 +1309,8 @@ test("V1 the Workers page (real rows): two groups with counts, single-column car
     assert.equal(card.getAttribute("type"), "button");
   }
   // Line one: health symbol, title, type · lane, run number — left to right, the run number last.
-  assert.equal(line(cardByRun(root, "run_quiet"), 1), "▲Migrate orders tableCodingglm-prorun_quiet", "symbol, title, then the type / lane / run number columns");
-  assert.equal(line(cardByRun(root, "run_cont"), 1), "●Search indexRound 2Codingglm-prorun_cont", "a continuation says its round");
+  assert.equal(line(cardByRun(root, "run_quiet"), 1), "Migrate orders tableCodingglm-prorun_quiet", "square (word in its aria-label), title, then the type / lane / run number columns");
+  assert.equal(line(cardByRun(root, "run_cont"), 1), "Search indexRound 2Codingglm-prorun_cont", "a continuation says its round");
   // Line two, running: stage, running time, last progress, the worrying word.
   assert.equal(line(cardByRun(root, "run_quiet"), 2), "Running 50m · last progress 40m ago · silent");
   assert.equal(line(cardByRun(root, "run_fresh"), 2), "Running 20m · last progress just now");
@@ -1316,7 +1322,7 @@ test("V1 the Workers page (real rows): two groups with counts, single-column car
   assert.equal(line(cardByRun(root, "run_done"), 2), "Done 3h ago");
   assert.equal(line(cardByRun(root, "run_sol"), 2), "Done 40m ago · PASS", "a seat that has answered says its verdict");
   assert.equal(line(cardByRun(root, "run_astra"), 2), "Done 30m ago · FIX_FIRST");
-  assert.ok(byClass(cardByRun(root, "run_astra"), "tone-red").some((n) => n.textContent === "FIX_FIRST"), "FIX_FIRST is red and a word");
+  assert.ok(byClass(cardByRun(root, "run_astra"), "tone-bad").some((n) => n.textContent === "FIX_FIRST"), "FIX_FIRST is the bad tone and a word");
   // Review group: head with the seats count, the seat cards under it.
   const heads = byClass(root, "wgroup-head");
   assert.equal(heads.length, 1);
@@ -1344,7 +1350,7 @@ test("V1 the Workers page (real rows): two groups with counts, single-column car
   assert.deepEqual(byClass(zh, "section-title").map((n) => n.textContent), ["运行中6", "已结束7"]);
   assert.equal(line(cardByRun(zh, "run_quiet"), 2), "运行中 50 分钟 · 最后进展 40 分钟前 · 静默");
   assert.equal(line(cardByRun(zh, "run_rev"), 2), "完成 4 小时前 · aaaaaaaa · 声明 11 个文件 · 验证通过 · 等 Lead 裁决");
-  assert.equal(line(cardByRun(zh, "run_cont"), 1), "●Search index第 2 轮写代码glm-prorun_cont");
+  assert.equal(line(cardByRun(zh, "run_cont"), 1), "Search index第 2 轮写代码glm-prorun_cont");
   assert.equal(line(cardByRun(zh, "run_sol"), 2), "完成 40 分钟前 · PASS", "the verdict is data: the same word in both languages");
   assert.equal(line(cardByRun(zh, "run_quiet"), 1).includes("run_quiet"), true);
   assert.equal(byClass(zh, "wgroup-seats")[0].textContent, "已到 2 / 3 席");
@@ -1473,8 +1479,8 @@ test("V6 the side panel header and health (real body): title, run number, type �
   assert.equal(byClass(root, "sb-title")[0].textContent, "Migrate orders table");
   assert.equal(byClass(root, "sb-run")[0].textContent, "run_hd");
   assert.equal(byClass(root, "sb-sub")[0].textContent, "Coding · glm-pro · Shop APIRunning 38m");
-  assert.equal(byClass(root, "sb-health")[0].textContent, "▲silent · last progress 11m ago · last heartbeat 4m ago");
-  assert.ok(byClass(root, "sb-health")[0].className.includes("tone-amber"));
+  assert.equal(byClass(root, "sb-health")[0].textContent, "silent · last progress 11m ago · last heartbeat 4m ago");
+  assert.equal(byClass(root, "sb-health")[0].className.includes("tone-"), false, "the line text keeps the page color; the square carries the tone");
   const close = byClass(root, "sb-close")[0];
   assert.equal(close.tag, "button");
   assert.equal(close.getAttribute("aria-label"), "Close");
@@ -1498,7 +1504,7 @@ test("V6 the side panel header and health (real body): title, run number, type �
   const zh = region("aside");
   renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
   assert.equal(byClass(zh, "sb-sub")[0].textContent, "写代码 · glm-pro · Shop API已运行 38 分钟");
-  assert.equal(byClass(zh, "sb-health")[0].textContent, "▲静默 · 最后进展 11 分钟前 · 最后心跳 4 分钟前");
+  assert.equal(byClass(zh, "sb-health")[0].textContent, "静默 · 最后进展 11 分钟前 · 最后心跳 4 分钟前");
   assert.equal(byClass(zh, "sb-title")[0].textContent, "Migrate orders table", "the title is data");
   assert.equal(byClass(zh, "ref")[0].textContent, "run_hd", "the reference is the same string in both languages");
   // Closed: hidden and empty.
@@ -1507,7 +1513,7 @@ test("V6 the side panel header and health (real body): title, run number, type �
   assert.equal(root.children.length, 0);
 });
 
-test("V7 the progress axes drawn (real bodies): marks as glyph + word, the delivery steps with the verification result, the round with a way back to the previous one", async () => {
+test("V7 the progress axes drawn (real bodies): marks as a square whose aria-label names the state, the delivery steps with the verification result, the round with a way back to the previous one", async () => {
   const first = finishedRow("run_r1", { delivery: snapDelivery({ acceptance: { status: "rejected", decidedAt: ago(2 * HOUR), decidedSeq: 3 } }) });
   const second = finishedRow("run_r2", { parentRunId: "run_r1", lineageRootRunId: "run_r1" });
   const vm = panelOf(await bodyOf({ run: second, events: deliveredEvents("run_r2", { continuation: { parentRunId: "run_r1", rootRunId: "run_r1" } }), runs: [first, second] }));
@@ -1517,14 +1523,14 @@ test("V7 the progress axes drawn (real bodies): marks as glyph + word, the deliv
   const axes = byClass(root, "axis");
   assert.deepEqual(axes.map((a) => byClass(a, "axis-name")[0].textContent), ["RUN", "DELIVERY"]);
   const stepsOf = (axis) => byClass(axis, "step").map((s) => s.textContent);
-  assert.deepEqual(stepsOf(axes[0]), ["✓Starting (done)", "✓Running (done)", "✓Completed (done)"]);
-  assert.deepEqual(stepsOf(axes[1]), ["✓Commit (done)", "✓Verify · Passed (done)", "●Awaiting Lead (now)"], "undecided: three steps, as in the design (the last one comes with the decision)");
+  assert.deepEqual(stepsOf(axes[0]), ["Starting", "Running", "Completed"]);
+  assert.deepEqual(stepsOf(axes[1]), ["Commit", "Verify · Passed", "Awaiting Lead"], "undecided: three steps, as in the design (the last one comes with the decision)");
   const decided = region("aside");
   renderSidebar(decided, panelOf(await bodyOf({ run: finishedRow("run_ok"), events: deliveredEvents("run_ok", { decision: "accepted" }) })), "en", SUI(), [], {}, recorder());
-  assert.deepEqual(stepsOf(byClass(decided, "axis")[1]), ["✓Commit (done)", "✓Verify · Passed (done)", "✓Awaiting Lead (done)", "✓Adopted (done)"]);
+  assert.deepEqual(stepsOf(byClass(decided, "axis")[1]), ["Commit", "Verify · Passed", "Awaiting Lead", "Adopted"]);
   const refused = region("aside");
   renderSidebar(refused, panelOf(await bodyOf({ run: finishedRow("run_no"), events: deliveredEvents("run_no", { decision: "rejected" }) })), "en", SUI(), [], {}, recorder());
-  assert.deepEqual(stepsOf(byClass(refused, "axis")[1]).slice(2), ["✓Awaiting Lead (done)", "■Rejected (ended)"]);
+  assert.deepEqual(stepsOf(byClass(refused, "axis")[1]).slice(2), ["Awaiting Lead", "Rejected"]);
   const round = byClass(root, "axis-round")[0];
   assert.equal(round.textContent, "Round 2 · continues run_r1 (rejected)");
   const back = find(round, (n) => n.tag === "button")[0];
@@ -1535,22 +1541,22 @@ test("V7 the progress axes drawn (real bodies): marks as glyph + word, the deliv
   renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
   assert.equal(byClass(zh, "axis-round")[0].textContent, "第 2 轮 · 接续 run_r1 (已拒收)");
   assert.deepEqual(byClass(zh, "axis").map((a) => byClass(a, "axis-name")[0].textContent), ["运行", "交付"]);
-  assert.deepEqual(stepsOf(byClass(zh, "axis")[0]), ["✓启动 (已完成)", "✓运行 (已完成)", "✓完成 (已完成)"]);
+  assert.deepEqual(stepsOf(byClass(zh, "axis")[0]), ["启动", "运行", "完成"]);
   // Problem and unknown marks keep a word (never colour alone).
   const bad = panelOf(await bodyOf({ run: finishedRow("run_vf"), events: deliveredEvents("run_vf", { status: "failed" }) }));
   const badRoot = region("aside");
   renderSidebar(badRoot, bad, "en", SUI(), [], {}, recorder());
-  assert.ok(stepsOf(byClass(badRoot, "axis")[1]).includes("▲Verify · Failed (problem)"));
+  assert.ok(stepsOf(byClass(badRoot, "axis")[1]).includes("Verify · Failed"), "the failed step keeps its word in the square aria-label");
   const failedRun = panelOf(await bodyOf({ run: finishedRow("run_fl", { state: "failed", lastEffectAt: null, deliveryRequested: false }), events: (() => { const b = builder("run_fl"); head(b); working(b, T0 + 3000); terminal(b, T0 + 5000, "failed"); return b.events; })() }));
   const flRoot = region("aside");
   renderSidebar(flRoot, failedRun, "en", SUI(), [], {}, recorder());
-  assert.deepEqual(stepsOf(byClass(flRoot, "axis")[0]), ["✓Starting (done)", "?Running (not observed)", "▲Failed (problem)"]);
+  assert.deepEqual(stepsOf(byClass(flRoot, "axis")[0]), ["Starting", "Running", "Failed"]);
   // Starting: how long, amber when over 30s; a run with no stage binding says so.
   const st = panelOf(await bodyOf({ run: snapLive("run_st", { state: "pending", stage: "starting", stageSince: ago(45_000), lastEffectAt: null }), events: (() => { const b = builder("run_st"); head(b); return b.events; })() }));
   const stRoot = region("aside");
   renderSidebar(stRoot, st, "en", SUI(), [], {}, recorder());
   assert.equal(byClass(stRoot, "axis-notes")[0].textContent, "starting for <1m");
-  assert.ok(byClass(stRoot, "tone-amber").some((n) => n.textContent === "starting for <1m"), "over 30s is flagged");
+  assert.ok(byClass(stRoot, "tone-warn").some((n) => n.textContent === "starting for <1m"), "over 30s is flagged");
   // Review axis.
   const seatRows = [finishedRow("run_sol", { deliveryRequested: false, taskType: "delivery_review" }), snapLive("run_kimi", { taskType: "delivery_review" })];
   const seat = panelOf(await bodyOf({ run: seatRows[1], events: (() => { const b = builder("run_kimi"); head(b); working(b, T0 + 3000); return b.events; })(), runs: seatRows, consults: [snapConsult({ seats: [snapSeat("run_sol", "PASS"), snapSeat("run_kimi", null)] })] }));
@@ -1651,7 +1657,7 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   assert.deepEqual(seatView.actions.calls.pop(), ["openWorker", "run_rev"], "the reviewed run opens too");
   byClass(seatView.root, "seat-btn")[0].click();
   assert.deepEqual(seatView.actions.calls.pop(), ["openWorker", "run_astra"], "a click on a seat opens THAT seat's panel");
-  assert.ok(byClass(seatView.root, "seat-q1").some((n) => n.className.includes("tone-red") && n.textContent === "FIX_FIRST"), "FIX_FIRST carries the red tone and the word");
+  assert.ok(byClass(seatView.root, "seat-q1").some((n) => n.className.includes("tone-bad") && n.textContent === "FIX_FIRST"), "FIX_FIRST carries the bad tone and the word");
   // Research: the answer text as sent (and only as text), the source.
   const answer = (id, textValue) => { const b = builder(id); head(b); working(b, T0 + 3000); say(b, T0 + 4000, textValue); terminal(b, T0 + 5000); return b.events; };
   const research = panelOf(await bodyOf({ run: finishedRow("run_rs", { taskType: "research", deliveryRequested: false }), events: answer("run_rs", "Use <b>keyset</b> pagination.\n- it scales") }));
@@ -1673,7 +1679,7 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   assert.ok(!panelRoot(none).root.textContent.includes("I committed everything"));
   // Unavailable: the transcript's facts stay, the reason is named, no line counts, no images.
   const gone = panelRoot(panelOf(await bodyOf({ run: finishedRow("run_g"), events: deliveredEvents("run_g"), prove: proveGone }))).root;
-  assert.ok(byClass(gone, "tone-amber")[0].textContent.startsWith("The delivery object is unavailable; the facts below are as the transcript recorded them."));
+  assert.ok(byClass(gone, "tone-warn")[0].textContent.startsWith("The delivery object is unavailable; the facts below are as the transcript recorded them."));
   assert.ok(gone.textContent.includes("Git could not be read, or the object is gone."));
   assert.deepEqual(textsOf(gone, "file-stats"), ["—", "—", "—"], "no counts are invented");
   // Images: a thumbnail per image file, the path beside it, bound to its blob URL; states are words.
@@ -1734,7 +1740,7 @@ test("V11 messages and notes: loading / not found / rejected token as text with 
   for (const expected of ["Diagnosisworkdir_escape", "Violationfile_written_physical_outside", "Went tomain_checkout", "Reported path..\\escape\\a.txt", "Resolved pathD:\\outside\\main\\a.txt", "Physical landingD:\\outside\\landing.txt", "Escaped atD:\\outside\\link"]) {
     assert.ok(rows.includes(expected), `${expected} in ${JSON.stringify(rows)}`);
   }
-  assert.equal(byClass(failed.root, "sb-health")[0].textContent.startsWith("▲Failed"), true);
+  assert.equal(byClass(failed.root, "sb-health")[0].textContent.startsWith("Failed"), true);
   assert.ok(byClass(panelRoot(panelOf(await bodyOf({ run: finishedRow("run_bad2", { state: "failed", failure: { category: "workdir_escape", code: "x" } }), events: failB.events.map((e) => ({ ...e, runId: "run_bad2" })) })), "zh").root, "detail-row").map((n) => n.textContent).some((t) => t.startsWith("诊断")));
 });
 
@@ -1835,7 +1841,13 @@ function installBrowser({ hash, details, artifacts = new Map(), lang = null, sho
     get activeElement() { return fakeDocument.activeElement; },
     getElementById: (id) => elements[id] ?? null,
     addEventListener: on(listeners.document),
-    documentElement: { lang: "" },
+    // The theme reaches the page through this attribute (app.js render).
+    documentElement: {
+      lang: "",
+      attrs: new Map(),
+      setAttribute(name, value) { this.attrs.set(name, value); },
+      getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; },
+    },
   };
   globalThis.window = {
     getSelection: () => fakeSelection,
@@ -2230,7 +2242,7 @@ test("G5 the layout of the spec: panel from below the top bar, 45% wide, 1px sea
   assert.match(css, /\.link-btn\.mono\s*\{\s*font:\s*400 13px\/20px var\(--mono\)/, "a run number that is a button keeps the monospaced face");
   assert.match(sidebar, /padding:\s*24px 32px 0/);
   assert.match(sidebar, /border-left:\s*1px solid var\(--line\)/);
-  assert.match(sidebar, /background:\s*var\(--surface\)/);
+  assert.match(sidebar, /background:\s*var\(--surf\)/);
   assert.match(rule(".sidebar[hidden]"), /display:\s*none/);
   assert.match(rule(".wk-page"), /max-width:\s*calc\(55vw - var\(--gutter\)\)/, "the list never grows under the panel and never re-lays out when it opens");
   assert.match(rule(".wcard-btn"), /min-height:\s*64px/);
@@ -2474,7 +2486,7 @@ test("F5 a run with no bound stage is 'stage unknown' (plan A6), the same in the
   const unknownPanel = panelOf(await bodyOf({ run: rows[2], events: (() => { const b = builder("run_c2"); head(b); return b.events; })() }));
   const unknownRoot = panelRoot(unknownPanel).root;
   const steps = byClass(byClass(unknownRoot, "axis")[0], "step").map((s) => s.textContent);
-  assert.deepEqual(steps, ["?Starting (not observed)", "○Running (not yet)"]);
+  assert.deepEqual(steps, ["Starting", "Running"], "the marks are words on the squares, not glyph characters");
   assert.equal(byClass(unknownRoot, "axis-notes")[0].textContent, "stage unknown");
   assert.ok(!unknownRoot.textContent.includes("starting for"), "no age is made up");
   assert.equal(byClass(panelRoot(unknownPanel, "zh").root, "axis-notes")[0].textContent, "阶段未知");
@@ -2627,10 +2639,10 @@ test("F7b the card: type, lane and run number own FIXED columns (English sets th
   assert.ok(laneCol >= "deepseek-flash".length * 7, "the lane column holds a long lane name");
   assert.ok(runCol >= "run_20261124120411173esiy9d".length * 7.8, "the run column holds a whole run number");
   assert.match(cssRule(".wcard-l2"), new RegExp(`padding-left:\\s*${symbolCol + gap}px`), "line two starts under the title");
-  assert.match(cssRule(".wcard-title"), /font:\s*600 22px\/30px var\(--serif\)/, "the title: the serif 'item title' level of the README");
+  assert.match(cssRule(".wcard-title"), /font:\s*600 15\.5px\/30px var\(--font\)/, "the title: the 15.5 card-title level of the visual spec");
   assert.match(cssRule(".wcard-run"), /white-space:\s*nowrap/);
   // 64px: title line + line two + padding.
-  const titleLine = px(cssRule(".wcard-title"), /font:\s*600 22px\/(\d+)px/);
+  const titleLine = px(cssRule(".wcard-title"), /font:\s*600 15\.5px\/(\d+)px/);
   const lineTwo = px(cssRule(".wcard-l2"), /font:\s*400 14px\/(\d+)px/);
   const pad = px(cssRule(".wcard-btn"), /padding:\s*(\d+)px \d+px/);
   assert.equal(titleLine + lineTwo + 2 * pad, 64, "two lines + padding = the 64px card");
@@ -2718,12 +2730,12 @@ test("F8 Deliverable reads Commit -> Verification -> the Lead's decision (-> the
   });
   assert.deepEqual(order, ["h:Commit cccccccc", "files", "h:Verification", "decision", "h:Delivery review consult_order"], "Commit (with its files), Verification, the Lead's decision, then the review of it");
   // The design's ticks: grey, not ink; the current dot and a problem keep their own look.
-  assert.match(cssRule(".step-done .step-glyph"), /color:\s*var\(--ink-2\)/);
-  assert.match(cssRule(".step-bad .step-glyph"), /color:\s*var\(--amber\)/);
-  assert.doesNotMatch(cssRule(".step-current"), /--ink-2/);
+  assert.match(cssRule(".sym-ok"), /background:\s*var\(--ok\)/);
+  assert.match(cssRule(".sym-bad"), /background:\s*var\(--bad\)/);
+  assert.doesNotMatch(cssRule(".step-current"), /--mute/);
   // Tabs: 400 until picked, 600 when picked.
-  assert.match(cssRule(".sb-tab"), /font:\s*400 16px\/24px var\(--sans\)/);
-  assert.match(cssRule('.sb-tab[aria-pressed="true"]'), /font-weight:\s*600/);
+  assert.match(cssRule(".sb-tab"), /font:\s*600 11px\/16px var\(--font\)/);
+  assert.match(cssRule('.sb-tab[aria-pressed="true"]'), /border-bottom-color:\s*var\(--accent\)/);
   // The footer has ONE margin-top (the pinning `auto`); a later 8px used to cancel it.
   assert.equal([...cssRule(".sb-foot").matchAll(/margin-top:/g)].length, 1);
   assert.match(cssRule(".sb-foot"), /margin-top:\s*auto/);

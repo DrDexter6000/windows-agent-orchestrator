@@ -88,14 +88,14 @@ function lineTwo(card, lang) {
     const timed = (card.stage === "active" || card.stage === "starting") && card.runningMs !== null;
     parts.push({ text: timed ? `${stageWord} ${formatDuration(lang, card.runningMs)}` : stageWord });
     parts.push({ text: card.progressAgoMs === null ? t(lang, "wk.noProgress") : t(lang, "wk.lastProgress", { ago: formatAgo(lang, card.progressAgoMs) }) });
-    if (card.health === "silent" || card.health === "process_only") parts.push({ text: t(lang, `health.${card.health}`), tone: "amber" });
+    if (card.health === "silent" || card.health === "process_only") parts.push({ text: t(lang, `health.${card.health}`), tone: "warn" });
     return parts;
   }
   const word = t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`);
   parts.push({ text: card.endedAgoMs === null ? word : `${word} ${formatAgo(lang, card.endedAgoMs)}` });
   if (card.failure !== null) parts.push({ text: card.failure, mono: true });
   // A review seat that has answered: its own verdict.
-  if (card.q1 !== null) parts.push({ text: card.q1, mono: true, tone: card.q1 === "FIX_FIRST" ? "red" : null });
+  if (card.q1 !== null) parts.push({ text: card.q1, mono: true, tone: card.q1 === "FIX_FIRST" ? "bad" : null });
   const delivery = card.delivery;
   if (delivery !== null) {
     if (delivery.commit !== null) parts.push({ text: delivery.commit, mono: true });
@@ -104,7 +104,7 @@ function lineTwo(card, lang) {
     if (delivery.changedCount !== null) parts.push({ text: tn(lang, "wk.filesDeclared", delivery.changedCount) });
     if (delivery.verification !== null) parts.push({ text: t(lang, `wk.verify.${delivery.verification}`) });
     if (delivery.problem !== null) parts.push({ text: t(lang, `wk.problem.${delivery.problem}`) });
-    if (delivery.decision !== null) parts.push({ text: t(lang, `wk.decision.${delivery.decision}`), tone: delivery.decision === "awaiting" ? "red" : null });
+    if (delivery.decision !== null) parts.push({ text: t(lang, `wk.decision.${delivery.decision}`), tone: delivery.decision === "awaiting" ? "warn" : null });
   }
   return parts;
 }
@@ -135,7 +135,8 @@ function cardNode(card, open, lang, actions) {
       h(
         "span",
         { class: "wcard-l1" },
-        symbol(card.glyph, card.tone === "quiet" ? null : card.tone),
+        // The square's color is the card's state; its word (card.mark) is the square's label.
+        symbol(card.tone, t(lang, card.mark)),
         h(
           "span",
           { class: "wcard-head" },
@@ -185,7 +186,7 @@ function sectionNode(key, group, hint, extra, open, lang, actions) {
         "h2",
         { class: "section-title" },
         h("span", { text: t(lang, `wk.${key}`) }),
-        h("span", { class: "section-count tone-gray" }, h("span", { class: "mono", text: String(group.count) })),
+        h("span", { class: "section-count tone-mute" }, h("span", { class: "mono", text: String(group.count) })),
       ),
       h("span", { class: "sort-hint", text: hint }),
     ),

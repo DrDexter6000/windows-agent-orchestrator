@@ -2669,7 +2669,12 @@ function installAppBrowser({ hash, listBodies, detail, activityEvents, holdOlder
     get activeElement() { return fakeDocument.activeElement; },
     getElementById: (id) => elements[id] ?? null,
     addEventListener: on(listeners.document),
-    documentElement: { lang: "" },
+    documentElement: {
+      lang: "",
+      attrs: new Map(),
+      setAttribute(name, value) { this.attrs.set(name, value); },
+      getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; },
+    },
   };
   globalThis.window = {
     getSelection: () => fakeSelection,
@@ -3191,8 +3196,8 @@ test("M5 the top counts: nothing on a cold bar, 200 ms when the first number arr
   assert.match(classesOf(root, "needsYou"), /badge-gray/);
   assert.match(MOTION, /\.badge-first \.badge-n \{ animation: badge-first 200ms var\(--ease\); \}/);
   assert.match(MOTION, /\.badge-bump \.badge-n \{ animation: badge-bump 300ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.badge-needsYou\.badge-clear \{ animation: badge-clear-red 250ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.badge-alerts\.badge-clear \{ animation: badge-clear-amber 250ms var\(--ease\); \}/);
+  assert.match(MOTION, /\.badge-needsYou\.badge-clear::before \{ animation: badge-clear-solid 250ms var\(--ease\) forwards; \}/);
+  assert.match(MOTION, /\.badge-alerts\.badge-clear \{ animation: badge-clear-warn 250ms var\(--ease\); \}/);
 });
 
 test("M6 the run / delivery axes grow their line in 300 ms only when a step's mark actually changes; a plain redraw never replays it", async () => {
@@ -3229,7 +3234,7 @@ test("M6 the run / delivery axes grow their line in 300 ms only when a step's ma
   assert.deepEqual(byClass(root, "step-arrive").map((node) => node.getAttribute("data-step")), ["run:running", "run:completed"], "the step that got its tick and the one that became current");
   assert.equal(renderSidebar(root, next, "en", SUI({ tab: "brief" }), [], {}, recorder()), false, "same data: no redraw, no replay");
   assert.match(MOTION, /\.step-arrive::before \{ animation: step-line 300ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.step-arrive \.step-glyph \{ animation: step-mark 300ms var\(--ease\); \}/);
+  assert.match(MOTION, /\.step-arrive \.sym \{ animation: step-mark 300ms var\(--ease\); \}/);
 });
 
 
@@ -3251,6 +3256,7 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.match(MOTION, /#050/);
   assert.match(MOTION, /#069/);
   assert.match(MOTION, /#081/);
+  assert.match(MOTION, /#163/, "the running square's pulse joined the set");
   assert.match(MOTION, /MIT License, © 2026 Shohei Ohtaki, https:\/\/showheyohtaki\.github\.io\/motion-prompt\//);
   assert.match(CSS, new RegExp(`--ease: ${EASE.replace(/[.()]/g, "\\$&")}`), "one curve, declared once");
   // Every transition / animation declaration in the motion section uses the curve — the reduced-motion
@@ -3266,7 +3272,7 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.match(reduced, /animation:\s*none\s*!important/);
   assert.match(reduced, /transition:\s*none\s*!important/);
   // The table's durations.
-  for (const [what, ms] of [["step", 300], ["badge first", 200], ["badge +1", 300], ["badge clear", 250], ["attention reveal", 650], ["drawer open", 380], ["drawer close", 350], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120]]) {
+  for (const [what, ms] of [["step", 300], ["badge first", 200], ["badge +1", 300], ["badge clear", 250], ["attention reveal", 650], ["drawer open", 380], ["drawer close", 350], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
     assert.match(moving, new RegExp(`[\\s:]${ms}ms`), `${what}: ${ms} ms`);
   }
   // Page switches are 0 ms: nothing on the page body transitions.
@@ -3293,6 +3299,8 @@ test("M2 only properties that do not trigger reflow move: transitions never name
   assert.doesNotMatch(sidebar, /transition|animation/, "the layout rule itself keeps its geometry");
   assert.match(MOTION, /\.sidebar \{ animation: drawer-open 380ms var\(--ease\); \}/);
   assert.match(MOTION, /\.sidebar\.sb-closing \{ animation: drawer-close 350ms var\(--ease\) forwards; \}/);
+  assert.match(MOTION, /\.sym-run::before \{ animation: sym-pulse 1570ms var\(--ease\) infinite; \}/);
+  assert.match(MOTION, /\.sym-run::after \{ animation: sym-pulse 1570ms var\(--ease\) -785ms infinite; \}/, "two rings, half a period apart (a phase offset, not a stagger)");
   assert.match(MOTION, /\.wcard:hover \{ transform: translateY\(-1px\); outline-color: var\(--line\); \}/);
   assert.doesNotMatch(CSS, /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing gets a shadow");
 });

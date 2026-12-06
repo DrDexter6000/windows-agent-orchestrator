@@ -20,7 +20,7 @@
 import {
   INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, endpointsFor, formatHash, parseHash, parseStoredVisit, visitWindow,
 } from "./model.js";
-import { LANG_STORAGE_KEY, isLang, resolveLang } from "./i18n.js";
+import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, isLang, isTheme, resolveLang, resolveTheme } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
   TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
@@ -100,6 +100,8 @@ async function boot() {
 
   const state = {
     lang: resolveLang(readStored(local, LANG_STORAGE_KEY)),
+    // The visual theme: dark unless the Owner switched (an unreadable record falls back to dark).
+    theme: resolveTheme(readStored(local, THEME_STORAGE_KEY)),
     page: fromHash.page,
     project: fromHash.project,
     section: fromHash.section,
@@ -179,8 +181,9 @@ async function boot() {
 
   function render() {
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+    document.documentElement.setAttribute("data-theme", state.theme);
     const nowMs = Date.now();
-    renderTopbar(topbarEl, buildTopbar(state.net, state.page, nowMs), state.lang, actions);
+    renderTopbar(topbarEl, buildTopbar(state.net, state.page, nowMs), state.lang, actions, state.theme);
     const body = buildMain({ net: state.net, page: state.page, project: state.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
     const wasLoading = state.mainLoading === true;
@@ -301,6 +304,12 @@ async function boot() {
       if (!isLang(code) || code === state.lang) return;
       state.lang = code;
       writeStored(local, LANG_STORAGE_KEY, code);
+      render();
+    },
+    setTheme(next) {
+      if (!isTheme(next) || next === state.theme) return;
+      state.theme = next;
+      writeStored(local, THEME_STORAGE_KEY, next);
       render();
     },
     select(id) {

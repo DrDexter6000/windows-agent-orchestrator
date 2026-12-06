@@ -187,15 +187,21 @@ function cardOf(row, refMs, index) {
   const effectMs = msOf(row.lastEffectAt);
   const terminalMs = msOf(row.terminalAt);
   const status = statusOf(row);
-  let tone = "quiet";
-  let glyph = "·";
+  // The card's square (an 8px block; the view draws it) and the state word its color stands for —
+  // the word travels with the card (card.mark) so the meaning never rests on color alone.
+  let tone = "run";
+  let mark = "wk.status.running";
   if (finished) {
-    if (unsettled || attached.some((entry) => entry?.section === "decide")) [tone, glyph] = ["red", "●"];
-    else if (status === "failed" || attached.length > 0) [tone, glyph] = ["amber", "▲"];
-    else if (status === "stopped") [tone, glyph] = ["gray", "■"];
-    else [tone, glyph] = ["gray", "✓"];
-  } else if (attached.some((entry) => entry?.section === "decide")) [tone, glyph] = ["red", "●"];
-  else if (attached.length > 0 || row.liveness === "silent" || row.liveness === "process_only") [tone, glyph] = ["amber", "▲"];
+    if (unsettled || attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
+    else if (status === "failed") [tone, mark] = ["bad", "wk.out.failed"];
+    else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
+    else if (status === "stopped") [tone, mark] = ["idle", "wk.out.stopped"];
+    else [tone, mark] = ["ok", "wk.out.completed"];
+  } else if (attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
+  else if (attached.some((entry) => entry?.kind === "failed")) [tone, mark] = ["bad", "wk.out.failed"];
+  else if (row.liveness === "silent") [tone, mark] = ["warn", "health.silent"];
+  else if (row.liveness === "process_only") [tone, mark] = ["warn", "health.process_only"];
+  else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
   const round = isObject(row.round) && Number.isInteger(row.round.number) && row.round.number > 1
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
@@ -211,7 +217,7 @@ function cardOf(row, refMs, index) {
     stage: text(row.stage),
     health: text(row.liveness),
     tone,
-    glyph,
+    mark,
     associated: attached.length > 0,
     unsettled,
     round,
