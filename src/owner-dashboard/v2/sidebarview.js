@@ -5,15 +5,20 @@
 // (already redacted, folded and bounded there); the panel is read-only — its buttons only open another
 // worker, pick a tab, fold a list, or copy a reference.
 
-import { chevron, h, invalidateRegion, mount, skeletonNodes, symbol } from "./views.js";
+import { chevron, h, invalidateRegion, mount, silentSquare, skeletonNodes } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { renderActivity } from "./activityview.js";
 
-// The step marks as status squares: done ok, current the running accent (with its pulse),
-// a problem bad; ended / not yet empty outlines; the unobserved one dashed. The square's
-// aria-label names the mark in words (never color alone).
-const MARK_TONES = { done: "ok", current: "run", future: "idle", unknown: "unknown", bad: "bad", ended: "idle" };
+// The stage track's squares (visual spec §5): one SHAPE per mark, never colour alone —
+//   done    solid accent (the past is the accent, solid)
+//   current the accent OUTLINE with the accent-soft outer frame (now, not yet solid)
+//   future  an empty square, the line colour's outline
+//   bad     solid bad
+//   ended   solid faint (stopped on purpose)
+//   unknown dashed outline (nothing observed)
+// The square's aria-label names the mark in words (the label beside it names the STEP, not the mark).
+const MARK_CLASS = { done: "sym-mark-done", current: "sym-mark-current", future: "sym-mark-future", unknown: "sym-mark-unknown", bad: "sym-mark-bad", ended: "sym-mark-ended" };
 
 /** The step marks of the last draw, per panel root: only a step whose mark CHANGED animates (300 ms). */
 const lastMarks = new WeakMap();
@@ -72,7 +77,7 @@ function stepNode(step, lang, label, arrived = false, axis = "run") {
   return h(
     "li",
     { class: `step step-${step.mark}${arrived ? " step-arrive" : ""}`, "data-step": `${axis}:${step.id}` },
-    symbol(MARK_TONES[step.mark] ?? "unknown", t(lang, `sb.mark.${step.mark}`)),
+    h("span", { class: `sym ${MARK_CLASS[step.mark] ?? "sym-mark-unknown"}`, role: "img", "aria-label": t(lang, `sb.mark.${step.mark}`) }),
     h("span", { class: "step-label", text: label }),
   );
 }
@@ -193,7 +198,7 @@ function headerNodes(vm, lang, actions) {
       h("span", { text: sub }),
       vm.elapsedMs === null ? null : h("span", { class: "sb-elapsed mono", text: t(lang, health.terminal ? "sb.ranFor" : "sb.runningFor", { d: formatDuration(lang, vm.elapsedMs) }) }),
     ),
-    h("p", { class: "sb-health" }, symbol(health.tone, healthWord(health, lang)), h("span", { text: healthParts.join(" · ") })),
+    h("p", { class: "sb-health" }, silentSquare(health.tone), h("span", { text: healthParts.join(" · ") })),
     health.failure === null ? null : failureNode(health.failure, lang),
     vm.note === null ? null : h("p", { class: "sb-note", role: "status", text: t(lang, `sb.note.${vm.note}`) }),
     vm.stale ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, "sb.stale") }) : null,
@@ -329,7 +334,7 @@ function decisionNode(decision, lang, actions) {
   return h(
     "p",
     { class: `sb-line sb-decision ${decision.result === "awaiting" ? "tone-warn" : ""}`.trim() },
-    symbol(decision.result === "awaiting" ? "warn" : decision.result === "rejected" ? "bad" : decision.result === "superseded" ? "idle" : "ok", t(lang, `sb.d.decision.${decision.result}`)),
+    silentSquare(decision.result === "awaiting" ? "warn" : decision.result === "rejected" ? "bad" : decision.result === "superseded" ? "idle" : "ok"),
     h("strong", { text }),
     decision.awaitingForMs === null ? null : h("span", { class: "mono", text: ` · ${formatDuration(lang, decision.awaitingForMs)}` }),
     decision.supersededBy === null ? null : [h("span", { text: " " }), h("button", { type: "button", class: "link-btn mono", "data-fk": "superseded-by", on: { click: () => actions.openWorker(decision.supersededBy) }, text: decision.supersededBy })],

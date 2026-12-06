@@ -266,7 +266,7 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["copyEventCode", "resumeActivity", "setActivityFilter", "toggleActivityRow", "openActivityFull", "activityFullPage", "closeActivityFull", "reloadActivity"].map((name) => [name, rec(name)])),
+    ...Object.fromEntries(["copyEventCode", "resumeActivity", "setActivityFilter", "toggleActivityRow", "openActivityFull", "activityFullPage", "closeActivityFull", "reloadActivity", "loadOlderActivity"].map((name) => [name, rec(name)])),
   };
 };
 const SUI = (over = {}) => ({ tab: "activity", filesOpen: false, imageOpen: null, copy: null, eventCopy: null, ...over });
@@ -403,7 +403,8 @@ test("A1 the four columns and every type code's default display, from the server
   assert.equal(byClass(outToggle, "chev").length, 1, "with the disclosure's own arrow");
   assert.match(cells("event:6")[3], /src\/orders\/migrate\.js · line counts unknown/);
   assert.ok(rowByKey(root, "event:7").className.includes("act-state"), "a state change is the same four cells on a rule");
-  assert.match(cells("fold:ok:8")[3], /▸ 2 events · process active/);
+  assert.match(cells("fold:ok:8")[3], /2 events · process active/);
+  assert.equal(byClass(rowByKey(root, "fold:ok:8"), "chev").length, 1, "the folded run carries the CSS chevron, not a glyph character");
   assert.match(cells("event:10")[3], /upstream 429, retrying in 60s/, "the error text is on screen without opening anything");
   assert.equal(find(rowByKey(root, "event:10"), (node) => node.getAttribute("data-fk") === "act-open:event:10").length, 0, "an error has no collapse control");
   assert.match(byClass(root, "act-gap")[0].textContent, /#0011–0012 missing/);
@@ -2986,6 +2987,164 @@ test("A28 paused at the bottom of the scroll: new rows stay out of the list whil
   assert.equal(sidebar.scrollTop, 0, "resume puts the panel at scrollTop 0 (direct assignment, newest in view)");
 });
 
+test("A29 the stream bar sticks on a layer tall enough to stick in: the sticky node is a direct child of the tab root, ahead of the list", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const root = region();
+  paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
+  const tab = root.children[0];
+  assert.equal(byClass(root, "act")[0], tab, "one tab root under the host");
+  const stream = byClass(root, "act-stream")[0];
+  assert.ok(stream, "the stream bar is drawn");
+  assert.equal(stream.parentNode, tab, "the sticky bar's parent is the tab root, not a wrapper as tall as the bar itself");
+  const scroll = byClass(root, "act-scroll")[0];
+  const list = byClass(root, "act-list")[0];
+  assert.ok(scroll.contains(list), "the list lives in the scrolling region");
+  assert.ok(tab.children.indexOf(stream) < tab.children.indexOf(scroll), "the bar sits before the list");
+  const CSS = readV2("styles.css");
+  assert.match(CSS, /\.act-stream\s*\{[^}]*position:\s*sticky/, "the bar carries the sticky rule");
+  assert.match(CSS, /\.act-stream\s*\{[^}]*background:\s*var\(--surf\)/, "and its own face, so rows scroll under it unseen");
+  assert.doesNotMatch(CSS, /act-stream-slot/, "no extra layer is left around the bar");
+});
+
+test("A29b the last glyphs are squares and CSS arrows: following a pulsing ok square, paused a warn outline, the folded row the card's chevron", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const root = region();
+  paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
+  assert.ok(!/[●❚▸]/.test(root.textContent), "no glyph characters anywhere in the stream");
+  assert.equal(byClass(root, "act-follow")[0].children[0].className, "sym sym-live", "following: the live square (the words beside it carry the meaning)");
+  assert.ok(byClass(root, "act-follow")[0].children[0].getAttribute("aria-hidden") === "true", "the square is silent next to its words");
+  const fold = byClass(root, "act-fold")[0];
+  assert.ok(fold, "a folded run is on screen");
+  assert.equal(byClass(fold, "chev").length, 1, "the folded row carries the CSS chevron, like a card disclosure");
+  feed.pause("scroll");
+  const root2 = region();
+  paintActivity(root2, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
+  assert.equal(byClass(root2, "act-follow")[0].children[0].className, "sym sym-paused", "paused: the warn outline square");
+});
+
+test("A29c an explicit Load-older button sits at the list's end: the way down that does not depend on the panel scrolling at all", async () => {
+  const history = transcript("run_btn");
+  history.clock(T0 + 1000);
+  for (let i = 0; i < 230; i += 1) say(history, T0 + 1000 + i, `old ${i + 1}`);
+  const { feed } = await openedFeed("run_btn", history.events);
+  const actions = recorder();
+  const root = region();
+  paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), actions);
+  const btn = find(root, (n) => n.getAttribute("data-fk") === "act-older")[0];
+  assert.ok(btn, "the button is drawn while an older page exists");
+  assert.equal(btn.textContent, "Load older events");
+  btn.click();
+  assert.deepEqual(actions.calls.pop(), ["loadOlderActivity"]);
+  assert.equal(feed.loadOlder(), true);
+  for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  const root2 = region();
+  paintActivity(root2, activity.buildActivityView(feed.get()), "en", SUI(), actions);
+  assert.equal(find(root2, (n) => n.getAttribute("data-fk") === "act-older").length, 0, "paging exhausted: the button goes");
+});
+
+test("A32 a panel the list cannot fill still reaches the older pages: fetched on its own, a bounded run of them, the button does the rest", async (t) => {
+  const run = snapRun("run_short", {
+    state: "running", terminal: false, liveness: "progress", stage: "active",
+    startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
+  });
+  const snapshot = snapshotOf({ runs: [run] });
+  const bodies = await chain(snapshot);
+  const listBodies = new Map([["/api/overview", bodies.overview], ["/api/workers", bodies.workers], ["/api/attention", bodies.attention]]);
+  const detailEvents = liveTranscript("run_short").events;
+  const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
+  const history = transcript("run_short");
+  history.clock(T0 + 1000);
+  for (let i = 0; i < 1000; i += 1) say(history, T0 + 1000 + i, `ev ${i + 1}`);
+  const b = await bootActivityApp(t, { runId: "run_short", snapshot, listBodies, detail, activityEvents: history.events });
+  const sidebar = b.elements.sidebar;
+  assert.equal(rowsOf(sidebar).length, 200, "the newest page alone is on screen at boot");
+  // The panel has no scrollbar at all: the bottom, the only entry to an older page, is unreachable.
+  sidebar.clientHeight = 300;
+  sidebar.scrollHeight = 100;
+  await b.tick(5000);
+  await settle();
+  const olderCalls = b.calls.filter((c) => String(c.url).includes("beforeSeq="));
+  assert.ok(olderCalls.length >= 1, "an unscrollable panel fetched an older page by itself");
+  assert.ok(olderCalls.length <= 8, "bounded — a few pages to fill the panel, not a fetch loop");
+  const rows = rowsOf(sidebar).length;
+  assert.ok(rows > 200, "the fetched rows joined the list");
+  const btn = find(sidebar, (n) => n.getAttribute("data-fk") === "act-older")[0];
+  assert.ok(btn, "the explicit Load-older button is there");
+  b.clickOn(btn);
+  await b.tick();
+  assert.ok(rowsOf(sidebar).length > rows, "the button loads the next older page past the auto cap");
+});
+
+test("A33 coming back to the Activity tab re-judges following from the panel's scroll position, not from the state the tab left with", async (t) => {
+  const run = snapRun("run_back", {
+    state: "running", terminal: false, liveness: "progress", stage: "active",
+    startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
+  });
+  const snapshot = snapshotOf({ runs: [run] });
+  const bodies = await chain(snapshot);
+  const listBodies = new Map([["/api/overview", bodies.overview], ["/api/workers", bodies.workers], ["/api/attention", bodies.attention]]);
+  const detailEvents = liveTranscript("run_back").events;
+  const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
+  const activityEvents = liveTranscript("run_back").events;
+  const b = await bootActivityApp(t, { runId: "run_back", snapshot, listBodies, detail, activityEvents });
+  const sidebar = b.elements.sidebar;
+  const tab = (name) => find(sidebar, (node) => node.className === "sb-tab" && node.textContent === name)[0];
+  const followLine = () => byClass(sidebar, "act-follow")[0].textContent;
+  // Scrolled to the middle: paused.
+  sidebar.scrollTop = 40;
+  sidebar.scrollHeight = 1000;
+  sidebar.clientHeight = 100;
+  b.scroll();
+  await b.tick();
+  assert.match(followLine(), /Paused/);
+  // To Brief and back: the panel is still mid-scroll, so paused is the truth — and the view is not pulled anywhere.
+  b.clickOn(tab("Deliverable"));
+  await b.tick();
+  b.clickOn(tab("Activity"));
+  await b.tick();
+  assert.equal(sidebar.scrollTop, 40, "the view was not pulled to the top");
+  assert.match(followLine(), /Paused/, "mid-panel: paused stands");
+  // Back at the top: coming back follows again.
+  sidebar.scrollTop = 0;
+  b.clickOn(tab("Deliverable"));
+  await b.tick();
+  b.clickOn(tab("Activity"));
+  await b.tick();
+  assert.match(followLine(), /following/, "at the top: following");
+  assert.equal(sidebar.scrollTop, 0);
+});
+
+test("A34 the drawn side panel and Activity carry no glyph characters either: squares with one tone each, words beside the silent ones", async (t) => {
+  const run = snapRun("run_glyphs", {
+    state: "running", terminal: false, liveness: "progress", stage: "active",
+    startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
+  });
+  const snapshot = snapshotOf({ runs: [run] });
+  const bodies = await chain(snapshot);
+  const listBodies = new Map([["/api/overview", bodies.overview], ["/api/workers", bodies.workers], ["/api/attention", bodies.attention]]);
+  const detailEvents = liveTranscript("run_glyphs").events;
+  const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
+  const activityEvents = everyType("run_glyphs");
+  const b = await bootActivityApp(t, { runId: "run_glyphs", snapshot, listBodies, detail, activityEvents, stream: "open" });
+  const sidebar = b.elements.sidebar;
+  assert.ok(!/[●▲✓■○❚▸]/.test(sidebar.textContent), "no old glyph character anywhere in the drawn panel");
+  const TONES = new Set([
+    "sym-run", "sym-warn", "sym-bad", "sym-ok", "sym-idle", "sym-unknown", "sym-live", "sym-paused",
+    "sym-mark-done", "sym-mark-current", "sym-mark-future", "sym-mark-unknown", "sym-mark-bad", "sym-mark-ended",
+  ]);
+  const squares = byClass(sidebar, "sym");
+  assert.ok(squares.length > 0, "squares are drawn (the axes, the health line, the stream bar)");
+  for (const sq of squares) {
+    const tones = sq.className.split(" ").filter((c) => c.startsWith("sym-"));
+    assert.equal(tones.length, 1, `exactly one tone (${sq.className})`);
+    assert.ok(TONES.has(tones[0]), `${tones[0]} is a tone of the stylesheet`);
+    const hidden = sq.getAttribute("aria-hidden") === "true";
+    const label = sq.getAttribute("aria-label");
+    if (hidden) assert.equal(label, null, "a silent square next to its words carries no label");
+    else assert.ok(typeof label === "string" && label.length > 0, `a lone square says what it means (${label})`);
+  }
+});
+
 test("A17b a folded row that is merged with the older page is found again by its old seq range, even though its key changes", async (t) => {
   const run = snapRun("run_foldanchor", {
     state: "running", terminal: false, liveness: "progress", stage: "active",
@@ -3177,7 +3336,7 @@ test("M5 the top counts: nothing on a cold bar, 200 ms when the first number arr
   const vmOf = (needsYou, alerts) => ({
     page: "overview",
     counts: { needsYou, alerts },
-    tones: { needsYou: needsYou > 0 ? "red" : "gray", alerts: alerts > 0 ? "amber" : "gray" },
+    tones: { needsYou: needsYou > 0 ? "accent" : "gray", alerts: alerts > 0 ? "warn" : "gray" },
     freshness: { kind: "polling", sinceMs: null },
   });
   const classesOf = (root, kind) => byClass(root, `badge-${kind}`)[0].className;
@@ -3187,6 +3346,8 @@ test("M5 the top counts: nothing on a cold bar, 200 ms when the first number arr
   renderTopbar(root, vmOf(2, 3), "en", recorder());
   assert.match(classesOf(root, "needsYou"), /badge-first/);
   assert.match(classesOf(root, "alerts"), /badge-first/);
+  assert.match(classesOf(root, "needsYou"), /badge-accent/, "above zero Needs you IS the solid accent chip");
+  assert.match(classesOf(root, "alerts"), /badge-warn/, "above zero Alerts is the warn outline");
   renderTopbar(root, vmOf(3, 4), "en", recorder());
   assert.match(classesOf(root, "needsYou"), /badge-bump/, "+1");
   assert.match(classesOf(root, "alerts"), /badge-bump/);
@@ -3196,7 +3357,9 @@ test("M5 the top counts: nothing on a cold bar, 200 ms when the first number arr
   assert.match(classesOf(root, "needsYou"), /badge-gray/);
   assert.match(MOTION, /\.badge-first \.badge-n \{ animation: badge-first 200ms var\(--ease\); \}/);
   assert.match(MOTION, /\.badge-bump \.badge-n \{ animation: badge-bump 300ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.badge-needsYou\.badge-clear::before \{ animation: badge-clear-solid 250ms var\(--ease\) forwards; \}/);
+  // The clear animation is REAL: the accent fill layer exists in the clear state (it only existed
+  // under .badge-accent before, so the rule could never fire) and fades it out.
+  assert.match(MOTION, /\.badge-needsYou\.badge-clear::before\s*\{[^}]*content:\s*"";[^}]*background:\s*var\(--accent\);[^}]*animation: badge-clear-solid 250ms var\(--ease\) forwards;/);
   assert.match(MOTION, /\.badge-alerts\.badge-clear \{ animation: badge-clear-warn 250ms var\(--ease\); \}/);
 });
 
@@ -3215,7 +3378,7 @@ test("M6 the run / delivery axes grow their line in 300 ms only when a step's ma
     lane: "glm-pro",
     projectName: "shop-api",
     elapsedMs: 1000,
-    health: { terminal: false, word: "progress", tone: "gray", glyph: "●", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null },
+    health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null },
     axes: {
       run: { steps: [{ id: "starting", mark: "done" }, { id: "running", mark: "current" }], startingAgeMs: null, startingSlow: false, stageUnknown: false },
       delivery: null,
@@ -3229,6 +3392,7 @@ test("M6 the run / delivery axes grow their line in 300 ms only when a step's ma
   const root = region("aside");
   assert.equal(renderSidebar(root, vm, "en", SUI({ tab: "brief" }), [], {}, recorder()), true);
   assert.equal(byClass(root, "step-arrive").length, 0, "the panel opening is not a state arrival");
+  assert.equal(byClass(root, "sb-health")[0].children[0].className, "sym sym-run", "the health square is drawn from the vm's tone");
   const next = { ...vm, axes: { ...vm.axes, run: { ...vm.axes.run, steps: [{ id: "starting", mark: "done" }, { id: "running", mark: "done" }, { id: "completed", mark: "current" }] } } };
   assert.equal(renderSidebar(root, next, "en", SUI({ tab: "brief" }), [], {}, recorder()), true);
   assert.deepEqual(byClass(root, "step-arrive").map((node) => node.getAttribute("data-step")), ["run:running", "run:completed"], "the step that got its tick and the one that became current");

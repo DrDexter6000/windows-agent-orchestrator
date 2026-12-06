@@ -37,6 +37,8 @@ import { renderSidebar } from "./sidebarview.js";
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 /** After a cycle whose answers came from two publications: ask again soon. */
 const SKIPPED_RETRY_MS = 1000;
+/** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
+const AUTO_OLDER_MAX = 8;
 
 const freshUi = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false });
 /** The side panel's own state: the tab picked (null: the default of the worker's state), folds, the open image, the copy results. */
@@ -116,6 +118,8 @@ async function boot() {
     net: token === null ? { ...INITIAL_NET, problem: codeProblem ?? "noToken" } : INITIAL_NET,
     ui: freshUi(),
     sui: freshSui(),
+    // The unscrollable panel's auto-fetch budget for older pages (reset when the panel scrolls or the tab is re-entered).
+    autoOlder: 0,
   };
 
   // ----- the open worker: its detail, the images of its Deliverable, and the Activity stream -----
@@ -213,8 +217,18 @@ async function boot() {
     const wanted = imagesWanted(sidebar, tab);
     images.want(wanted);
     // The Activity tab draws (and polls) only while it is the open tab of a ready detail.
-    state.activityShowing = sidebar !== null && sidebar.kind === "detail" && tab === "activity";
-    const activityView = state.activityShowing ? buildActivityView(activity.get()) : null;
+    const showing = sidebar !== null && sidebar.kind === "detail" && tab === "activity";
+    // Coming back to the tab: the panel's scroll position is the truth now — the tab's content was
+    // replaced while it was away (a panel whose list shrank has its scroll clamped), so the state the
+    // tab left with (following / paused) may disagree with where the panel actually is. A feed that
+    // is not on this run yet (a fresh open) keeps its own start.
+    if (showing && state.activityShowing !== true && activity.get().runId === sidebar.runId && activity.get().phase === "ready") {
+      state.autoOlder = 0;
+      if (sidebarEl.scrollTop <= 2) activity.follow();
+      else activity.pause("scroll");
+    }
+    state.activityShowing = showing;
+    const activityView = showing ? buildActivityView(activity.get()) : null;
     const sidebarWasLoading = state.sidebarLoading === true;
     state.sidebarLoading = sidebar !== null && sidebar.kind === "message" && sidebar.message === "loading";
     renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, activityView);
@@ -225,8 +239,22 @@ async function boot() {
     if (sidebarWasLoading && sidebar !== null && sidebar.kind === "detail") addContentIn(sidebarEl);
     if (state.activityShowing) {
       // The tab just became visible (or the worker just opened): load its first page.
-      if (activity.get().runId !== sidebar.runId) activity.open(sidebar.runId);
+      if (activity.get().runId !== sidebar.runId) {
+        state.autoOlder = 0;
+        activity.open(sidebar.runId);
+      }
       if (activity.takeScrollRequest()) scrollActivityToTop();
+      // The scroll bottom is the only entry to an older page: a list that never fills the panel never
+      // gets there. Fill it up — one page per draw, a bounded run of them (the explicit "Load older
+      // events" button at the list's end is there besides).
+      if (sidebarEl.clientHeight > 0 && sidebarEl.scrollHeight <= sidebarEl.clientHeight) {
+        if (activity.canLoadOlder() && state.autoOlder < AUTO_OLDER_MAX) {
+          state.autoOlder += 1;
+          activity.loadOlder();
+        }
+      } else {
+        state.autoOlder = 0;
+      }
     } else {
       activity.takeScrollRequest();
     }
@@ -396,6 +424,10 @@ async function boot() {
     /** The "not loaded" marker's way out: drop the shown stream and load the newest page again. */
     reloadActivity() {
       if (activity.reload()) render();
+    },
+    /** The list-end button: fetch the page above the oldest one shown. */
+    loadOlderActivity() {
+      if (activity.loadOlder()) render();
     },
     resumeActivity() {
       if (activity.follow()) render();

@@ -225,10 +225,11 @@ function healthOf(body, refMs) {
   const outcome = state === "completed" ? "completed" : state === "aborted" ? "stopped" : state === "timed_out" ? "timed_out" : state === "failed" ? "failed" : null;
   const liveness = ["progress", "process_only", "silent", "unknown"].includes(health.liveness) ? health.liveness : "unknown";
   // The square's color (the view draws it beside the words): completed ok, failed/timed out bad,
-  // stopped empty, silent / process-only warn, still going the running accent.
+  // stopped empty, silent / process-only warn, still going the running accent. Liveness unknown —
+  // nothing observed yet — is the dashed unknown square, never the running accent.
   const tone = terminal
     ? (outcome === "failed" || outcome === "timed_out" ? "bad" : outcome === "stopped" ? "idle" : "ok")
-    : liveness === "silent" || liveness === "process_only" ? "warn" : "run";
+    : liveness === "silent" || liveness === "process_only" ? "warn" : liveness === "unknown" ? "unknown" : "run";
   return {
     terminal,
     word: terminal ? outcome : liveness,

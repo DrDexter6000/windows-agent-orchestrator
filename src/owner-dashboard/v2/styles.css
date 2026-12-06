@@ -96,6 +96,9 @@ body {
 
 button { font: inherit; color: inherit; }
 
+/* 圆角一律为 0 (spec §4): controls state it outright, the rest never set a radius. */
+button, input, select { border-radius: 0; }
+
 /* Focus: 2px accent, offset outward (spec §5). */
 button:focus-visible {
   outline: 2px solid var(--accent);
@@ -138,6 +141,10 @@ button:focus-visible {
 /* Stopped / unknown / not yet: an empty square, outline only; unobserved one is dashed. */
 .sym-idle { background: none; border: 1.5px solid var(--faint); }
 .sym-unknown { background: none; border: 1.5px dashed var(--faint); }
+/* The stream bar's follow mark: following the good colour (with the pulse, motion section),
+   paused the warning colour as an outline. */
+.sym-live { background: var(--ok); }
+.sym-paused { background: none; border: 1.5px solid var(--warn); }
 
 /* ===== top bar (the same on every page) ===== */
 
@@ -783,12 +790,23 @@ button:focus-visible {
 }
 .steps { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 0; margin: 0; padding: 0; list-style: none; }
 .step { display: inline-flex; align-items: baseline; gap: 6px; font: 400 13px/20px var(--font); }
-.step + .step::before { content: ""; display: inline-block; align-self: center; width: 24px; margin: 0 8px; border-top: 1px solid var(--line2); }
+.step + .step::before { content: ""; display: inline-block; align-self: center; width: 24px; margin: 0 8px; border-top: 2px solid var(--line2); }
 .step-current { font-weight: 600; }
 .step-future, .step-unknown { color: var(--mute); }
 .axis-notes { grid-column: 2; color: var(--mute); font: 400 13px/19px var(--font); }
 .axis-review .axis-notes { color: var(--fg); font-size: 13px; line-height: 20px; }
 .axis-round { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); font: 400 13px/20px var(--font); }
+
+/* The stage track's squares (spec §5): 12px nodes with 2px edges, one SHAPE per mark — the past
+   solid accent, the current an accent outline with the accent-soft outer frame, the future the
+   line colour's outline, a problem solid bad, ended solid faint, the unobserved dashed. */
+.step .sym { width: 12px; height: 12px; }
+.sym-mark-done { background: var(--accent); }
+.sym-mark-current { background: none; border: 2px solid var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
+.sym-mark-future { background: none; border: 2px solid var(--line2); }
+.sym-mark-unknown { background: none; border: 2px dashed var(--faint); }
+.sym-mark-bad { background: var(--bad); }
+.sym-mark-ended { background: var(--faint); }
 
 .sb-tabs { display: flex; gap: 24px; margin-top: 16px; border-bottom: 1px solid var(--line); }
 
@@ -926,7 +944,9 @@ button:focus-visible {
 .act-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-path { color: var(--fg); }
-.act-stats, .act-exit, .act-fold-sum { color: var(--mute); }
+.act-stats, .act-exit { color: var(--mute); }
+/* The folded row's count with the card's chevron ahead of it. */
+.act-fold-sum { display: inline-flex; align-items: center; gap: 4px; color: var(--mute); }
 
 .act-pre {
   margin: 4px 0 0;
@@ -1079,13 +1099,22 @@ button:focus-visible {
   to { opacity: 1; transform: none; }
 }
 
-/* #071 Badge: first 200 ms; +1 300 ms from 1.30x; cleared 250 ms, the accent fill (a ::before layer)
-   fades to nothing and the words recede to grey. The number keeps its width (2ch, tabular), so the bar
-   never shifts when the count grows. */
+/* #071 Badge: first 200 ms; +1 300 ms from 1.30x; cleared 250 ms — the needs-you chip re-draws its
+   accent fill as a ::before layer for the clear state alone and fades it out (in the clear state the
+   tone is already gray, so the fill has to be drawn here to have something to fade), and the alerts
+   words recede to grey. The number keeps its width (2ch, tabular), so the bar never shifts when the
+   count grows. */
 .badge-n { width: 2ch; text-align: right; font-variant-numeric: tabular-nums; }
 .badge-first .badge-n { animation: badge-first 200ms var(--ease); }
 .badge-bump .badge-n { animation: badge-bump 300ms var(--ease); }
-.badge-needsYou.badge-clear::before { animation: badge-clear-solid 250ms var(--ease) forwards; }
+.badge-needsYou.badge-clear::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--accent);
+  animation: badge-clear-solid 250ms var(--ease) forwards;
+}
 .badge-alerts.badge-clear { animation: badge-clear-warn 250ms var(--ease); }
 
 @keyframes badge-first {
@@ -1174,7 +1203,8 @@ button:focus-visible {
 .wcard { transition: transform 300ms var(--ease), outline-color 300ms var(--ease), border-color 300ms var(--ease); outline: 1px solid transparent; outline-offset: -1px; }
 .wcard:hover { transform: translateY(-1px); outline-color: var(--line); }
 
-/* Sidebar event append: a synchronous 120 ms fade, no stagger; following keeps the stream at the bottom. */
+/* Sidebar event append: a synchronous 120 ms fade, no stagger; following keeps the newest rows in
+   view at the top of the panel. */
 .act-in { animation: act-in 120ms var(--ease); }
 
 @keyframes act-in {
@@ -1182,10 +1212,10 @@ button:focus-visible {
   to { opacity: 1; }
 }
 
-/* #163 Pulse: the running square breathes — a square ring grows from 1x to 2.5x while fading
-   0.75 -> 0, period 1.57s; two rings half a period apart (the negative delay is a phase offset,
-   not a stagger). Only transform and opacity move; the square itself never changes size. */
-.sym-run { position: relative; }
+/* #163 Pulse: a running (accent) or live (ok) square breathes — a square ring grows from 1x to 2.5x
+   while fading 0.75 -> 0, period 1.57s; two rings half a period apart (the negative delay is a phase
+   offset, not a stagger). Only transform and opacity move; the square itself never changes size. */
+.sym-run, .sym-live { position: relative; }
 .sym-run::before,
 .sym-run::after {
   content: "";
@@ -1194,8 +1224,18 @@ button:focus-visible {
   border: 1px solid var(--accent);
   pointer-events: none;
 }
+.sym-live::before,
+.sym-live::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 1px solid var(--ok);
+  pointer-events: none;
+}
 .sym-run::before { animation: sym-pulse 1570ms var(--ease) infinite; }
 .sym-run::after { animation: sym-pulse 1570ms var(--ease) -785ms infinite; }
+.sym-live::before { animation: sym-pulse 1570ms var(--ease) infinite; }
+.sym-live::after { animation: sym-pulse 1570ms var(--ease) -785ms infinite; }
 
 @keyframes sym-pulse {
   from { opacity: 0.75; transform: scale(1); }

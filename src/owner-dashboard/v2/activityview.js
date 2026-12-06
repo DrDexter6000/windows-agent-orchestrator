@@ -91,7 +91,7 @@ function seqCell(row, runId, actions) {
 
 const tagNodes = (row, lang) => [
   row.seqState === "missing" ? h("span", { class: "tag", text: t(lang, "at.noSeq") }) : null,
-  row.seqState === "conflict" ? h("span", { class: "tag tag-amber", text: t(lang, "sb.a.seqConflict") }) : null,
+  row.seqState === "conflict" ? h("span", { class: "tag tag-warn", text: t(lang, "sb.a.seqConflict") }) : null,
 ];
 
 /** A message: its first lines (the server's own excerpt) or the full text once it has been asked for. */
@@ -222,7 +222,7 @@ function fullBlock(row, lang, actions) {
     return h("div", { class: "act-full-block" }, h("p", { class: "muted", text: t(lang, "sb.a.fullLoading") }), fullPager(row, lang, actions));
   }
   if (full.state === "failed") {
-    return h("div", { class: "act-full-block" }, h("p", { class: "tone-amber", text: t(lang, "sb.a.fullFailed") }), fullPager(row, lang, actions));
+    return h("div", { class: "act-full-block" }, h("p", { class: "tone-warn", text: t(lang, "sb.a.fullFailed") }), fullPager(row, lang, actions));
   }
   return h(
     "div",
@@ -317,7 +317,7 @@ function foldRow(row, lang, fresh) {
     h(
       "div",
       { class: "act-c act-c4" },
-      h("span", { class: "act-fold-sum mono", text: `▸ ${tn(lang, "sb.a.rtEvents", row.count)}` }),
+      h("span", { class: "act-fold-sum mono" }, chevron(false), h("span", { text: tn(lang, "sb.a.rtEvents", row.count) })),
       h("span", { class: "muted", text: ` · ${rtWord(row.status, lang)}` }),
       tagNodes(row, lang),
     ),
@@ -373,9 +373,11 @@ function ensureFrame(host) {
   const empty = h("div", { class: "act-empty-slot" });
   const list = h("ol", { class: "act-list", "data-act-list": "" });
   const older = h("div", { class: "act-older-slot" });
-  const stream = h("div", { class: "act-stream-slot" });
-  // The stream status (with the "new events" way in) sits ABOVE the list and sticks to the panel's top;
-  // the "older" note stays below the list, where the older rows are.
+  // The stream status is the sticky node ITSELF (no wrapper: a slot of its own would be exactly as
+  // tall as the bar, and sticky has no room to stick in). Its parent is the tab root, so it sticks
+  // to the panel's top while the whole tab scrolls; the "older" note stays below the list, where the
+  // older rows are.
+  const stream = h("div", { class: "act-stream" });
   const root = h("div", { class: "act" }, filter, hidden, problem, stream, h("div", { class: "act-scroll" }, empty, list, older));
   host.replaceChildren(root);
   const frame = { root, filter, hidden, problem, empty, list, older, stream, nodes: new Map(), keys: new Set(), ranges: [], runId: null };
@@ -476,15 +478,15 @@ function filterRow(vm, lang, actions) {
   return h("div", { class: "act-filter", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons);
 }
 
-function streamNode(vm, lang, sui, actions) {
+/** The children of the sticky stream bar (the bar itself is the tab's stable slot). */
+function streamChildren(vm, lang, sui, actions) {
   const copy = sui.eventCopy ?? null;
   // Paused when a reset replaced the transcript: the new table waits aside — even with as many rows as the old one
   // and a page that never scrolls, the way in is a click here (it is the same resume the "new events" button is).
   const showWaiting = !vm.following && (vm.replaced === true || vm.newCount > 0 || vm.newCountExact === false);
-  return h(
-    "div",
-    { class: "act-stream" },
-    h("span", { class: `act-follow${vm.following ? "" : " act-paused"}` }, h("span", { "aria-hidden": "true", text: vm.following ? "● " : "❚❚ " }), h("span", { text: t(lang, vm.following ? "sb.a.following" : "sb.a.paused") })),
+  return [
+    // The square repeats no words: the state word stands right beside it (aria-hidden).
+    h("span", { class: `act-follow${vm.following ? "" : " act-paused"}` }, h("span", { class: vm.following ? "sym sym-live" : "sym sym-paused", "aria-hidden": "true" }), h("span", { text: t(lang, vm.following ? "sb.a.following" : "sb.a.paused") })),
     showWaiting
       ? h("button", {
         type: "button",
@@ -511,7 +513,7 @@ function streamNode(vm, lang, sui, actions) {
           h("span", { text: `${t(lang, "at.copyFailed")} ` }),
           h("code", { class: "ref mono", "data-ref": `event-copy:${copy.key}`, text: copy.ref }),
         ),
-  );
+  ];
 }
 
 function statusText(vm, lang) {
@@ -526,6 +528,22 @@ function olderNote(vm, lang) {
   if (vm.older === null || vm.older.available === true || vm.older.reason === null) return null;
   const key = vm.older.reason === "unnumbered" ? "sb.a.olderUnnumbered" : vm.older.reason === "capped" ? "sb.a.olderCapped" : null;
   return key === null ? null : h("p", { class: "muted act-older", text: t(lang, key) });
+}
+
+/**
+ * The way to the older rows that does not depend on the panel scrolling at all: a button at the
+ * list's end, drawn whenever the server says an older page exists. (Reaching the bottom by scrolling
+ * is the other entry; a list that never fills the panel can never get there.)
+ */
+function olderButton(vm, lang, actions) {
+  if (vm.older === null || vm.older.available !== true) return null;
+  return h("button", {
+    type: "button",
+    class: "act-reload-btn",
+    "data-fk": "act-older",
+    on: { click: () => actions.loadOlderActivity() },
+    text: t(lang, "sb.a.loadOlder"),
+  });
 }
 
 function problemNode(vm, lang) {
@@ -553,11 +571,12 @@ export function renderActivity(host, vm, lang, sui, actions) {
   changed = mount(frame.empty, JSON.stringify(["empty", vm.phase, vm.rows.length, lang]), () => (empty === null ? [] : [empty])) || changed;
   changed = syncRows(frame, vm, lang, actions) || changed;
   const older = olderNote(vm, lang);
-  changed = mount(frame.older, JSON.stringify(["older", vm.older, lang]), () => (older === null ? [] : [older])) || changed;
+  const loadOlder = olderButton(vm, lang, actions);
+  changed = mount(frame.older, JSON.stringify(["older", vm.older, lang]), () => [older, loadOlder]) || changed;
   changed = mount(
     frame.stream,
     JSON.stringify(["stream", vm.following, vm.pausedBy, vm.newCount, vm.replaced, vm.freshness, vm.total, sui.eventCopy, lang]),
-    () => [streamNode(vm, lang, sui, actions)],
+    () => streamChildren(vm, lang, sui, actions),
   ) || changed;
   return changed;
 }

@@ -2223,7 +2223,7 @@ test("G4 blob URLs are made and revoked in one place (app.js, through the store)
   assert.equal([...app.matchAll(/URL\.createObjectURL\(blob\)/g)].length, 1);
   assert.equal([...app.matchAll(/URL\.revokeObjectURL\(url\)/g)].length, 1);
   assert.match(app, /window\.addEventListener\("pagehide", \(\) => images\.release\(\)\)/, "leaving the page revokes every one");
-  assert.match(app, /images\.want\(wanted\);[\s\S]{0,400}renderSidebar\(/, "what is on screen is what the store holds: asked at every draw");
+  assert.match(app, /images\.want\(wanted\);[\s\S]{0,900}renderSidebar\(/, "what is on screen is what the store holds: asked at every draw");
   assert.match(codeOf("sidebarview.js"), /h\("img", \{ class: "thumb", src: view\.url, alt: image\.path \}\)/, "an <img> only from a store URL, with the path as its alt text");
   assert.ok(!/<img/i.test(readV2("index.html")), "no image in the page itself");
 });
@@ -2492,6 +2492,97 @@ test("F5 a run with no bound stage is 'stage unknown' (plan A6), the same in the
   assert.equal(byClass(panelRoot(unknownPanel, "zh").root, "axis-notes")[0].textContent, "阶段未知");
 });
 
+test("F12 the card square is the card's own state, never a default: starting an idle outline, stage unknown the dashed unknown, only truly running the running accent (word travels with it)", async () => {
+  const combos = [
+    ["pending", "starting"],
+    ["submitted", "starting"],
+    ["pending", "stage_unknown"],
+    ["submitted", "stage_unknown"],
+    ["running", "active"],
+    ["running", "stage_unknown"],
+  ];
+  const rows = combos.map(([state, stage], i) => snapLive(`run_q${i}`, {
+    state, stage, title: `${state}/${stage}`, startedAt: ago(5 * MIN), stageSince: stage === "starting" ? ago(20_000) : null, lastEffectAt: null,
+  }));
+  const bodies = await chain(snapshotOf({ runs: rows }));
+  const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const expect = [
+    ["idle", "wk.status.starting"], ["idle", "wk.status.starting"],
+    ["unknown", "wk.status.unknown"], ["unknown", "wk.status.unknown"],
+    ["run", "wk.status.running"], ["run", "wk.status.running"],
+  ];
+  for (let i = 0; i < combos.length; i += 1) {
+    const card = cardOf(vm, `run_q${i}`);
+    assert.deepEqual([card.tone, card.mark], expect[i], `${combos[i].join("/")}: the square and its word come from the card's own state`);
+  }
+  // Drawn: the class on the card's square (its word stands in line two of the same card). The
+  // Starting cards are drawn only when the Starting line is open.
+  const open = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView(), startingOpen: true });
+  const { root } = pageOf(open);
+  const squareOf = (runId) => byClass(cardByRun(root, runId), "sym")[0].className;
+  assert.equal(squareOf("run_q0"), "sym sym-idle");
+  assert.equal(squareOf("run_q2"), "sym sym-unknown");
+  assert.equal(squareOf("run_q4"), "sym sym-run");
+});
+
+test("D6b the health square: liveness unknown is the dashed unknown square, not the running accent", async () => {
+  const unk = panelOf(await bodyOf({
+    run: snapLive("run_unk2", { liveness: "unknown", startedAt: ago(5 * MIN), lastEffectAt: null }),
+    events: (() => { const b = builder("run_unk2"); head(b); return b.events; })(),
+  }));
+  assert.deepEqual([unk.health.word, unk.health.tone], ["unknown", "unknown"]);
+  const { root } = panelRoot(unk);
+  const square = byClass(root, "sb-health")[0].children[0];
+  assert.equal(square.className, "sym sym-unknown", "the drawn square is the unknown one");
+  // A starting run has observed no life either: the same unknown square (never the running accent).
+  const st = panelOf(await bodyOf({
+    run: snapLive("run_st9", { state: "pending", stage: "starting", liveness: "unknown", startedAt: ago(20_000), lastEffectAt: null }),
+    events: (() => { const b = builder("run_st9"); head(b); return b.events; })(),
+  }));
+  assert.deepEqual([st.health.word, st.health.tone], ["unknown", "unknown"]);
+});
+
+test("V7b the stage-track squares: one shape per mark (spec §5), the class names the shape, the square's word names the mark", async () => {
+  const axisOf = async (row, makeEvents) => {
+    const vm = panelOf(await bodyOf({ run: row, events: makeEvents() }));
+    return panelRoot(vm).root;
+  };
+  const marksOf = (root) => byClass(root, "axis")[0] && byClass(byClass(root, "axis")[0], "step").map((step) => {
+    const square = byClass(step, "sym")[0];
+    return `${step.getAttribute("data-step")} ${square.className.split(" ").find((c) => c.startsWith("sym-mark-"))} "${square.getAttribute("aria-label")}"`;
+  });
+  const marksClassOf = (root) => byClass(root, "axis")[0] && byClass(byClass(root, "axis")[0], "step").map((step) => byClass(step, "sym")[0].className.split(" ").find((c) => c.startsWith("sym-mark-")));
+  const runEvents = (id, { stage = "active", work = true, end = null } = {}) => () => {
+    const b = builder(id);
+    head(b);
+    if (work) working(b, T0 + 3000);
+    if (end !== null) terminal(b, T0 + 5000, end);
+    return b.events;
+  };
+  // Ended: everything reached is solid accent; failed is solid bad; stopped solid faint (ended).
+  assert.deepEqual(marksClassOf(await axisOf(finishedRow("run_m_c"), runEvents("run_m_c", { end: "completed" }))), ["sym-mark-done", "sym-mark-done", "sym-mark-done"]);
+  assert.deepEqual(marksClassOf(await axisOf(finishedRow("run_m_f", { state: "failed" }), runEvents("run_m_f", { end: "failed" }))), ["sym-mark-done", "sym-mark-done", "sym-mark-bad"]);
+  assert.deepEqual(marksClassOf(await axisOf(finishedRow("run_m_s", { state: "aborted" }), runEvents("run_m_s", { end: "aborted" }))), ["sym-mark-done", "sym-mark-done", "sym-mark-ended"]);
+  // Running: past solid accent, current the accent outline (NOT the solid accent, NOT a second solid colour).
+  const runningRoot = await axisOf(snapLive("run_m_r"), runEvents("run_m_r"));
+  assert.deepEqual(marksClassOf(runningRoot), ["sym-mark-done", "sym-mark-current"]);
+  assert.match(cssRule(".sym-mark-current"), /border:\s*2px solid var\(--accent\)/, "current: the accent outline");
+  assert.match(cssRule(".sym-mark-current"), /outline:\s*2px solid var\(--accent-soft\)/, "and the accent-soft outer frame");
+  assert.doesNotMatch(cssRule(".sym-mark-current"), /background:\s*var\(--accent\)/, "not the solid accent");
+  // Not started / not observed: the line2 outline and the dashed unknown.
+  const startingRoot = await axisOf(snapLive("run_m_st", { state: "pending", stage: "starting", lastEffectAt: null }), () => { const b = builder("run_m_st"); head(b); return b.events; });
+  assert.deepEqual(marksClassOf(startingRoot), ["sym-mark-current", "sym-mark-future"]);
+  const unknownRoot = await axisOf(snapLive("run_m_u", { state: "pending", stage: "stage_unknown", lastEffectAt: null }), () => { const b = builder("run_m_u"); head(b); return b.events; });
+  assert.deepEqual(marksClassOf(unknownRoot), ["sym-mark-unknown", "sym-mark-future"], "not observed: Starting dashed, Running still ahead");
+  // The square's word is the mark, in both languages (never colour alone).
+  const words = marksOf(await axisOf(finishedRow("run_m_c"), runEvents("run_m_c", { end: "completed" })));
+  assert.match(words[0], /"done"/);
+  const zhBody = await bodyOf({ run: finishedRow("run_m_c"), events: runEvents("run_m_c", { end: "completed" })() });
+  const zhRoot = panelRoot(panelOf(zhBody), "zh").root;
+  const zhWords = byClass(byClass(zhRoot, "axis")[0], "step").map((step) => byClass(step, "sym")[0].getAttribute("aria-label"));
+  assert.deepEqual(zhWords, ["已完成", "已完成", "已完成"]);
+});
+
 test("F6 Copy ref carries the event number the evidence names for THIS run (the greatest one); without evidence it stays the bare run number", async () => {
   const bodies = await variantChain((snap) => {
     // a rate-limited failure: the failed item's evidence (terminal event 40) and the lane item's (observed at 33)
@@ -2716,7 +2807,7 @@ test("F7d (145a fix 1) at 1024 the side-panel title keeps a real width: the run 
   assert.ok(wideTitle >= 200, `the one-row title keeps ${wideTitle}px at 1440px`);
 });
 
-test("F8 Deliverable reads Commit -> Verification -> the Lead's decision (-> the review), the ticks of finished steps are the secondary grey, and a tab that is not picked is weight 400", async () => {
+test("F8 Deliverable reads Commit -> Verification -> the Lead's decision (-> the review), the status-square tones keep their CSS rules, and a tab that is not picked is weight 400", async () => {
   const run = finishedRow("run_code");
   const seatRows = [finishedRow("run_sol", { deliveryRequested: false, taskType: "delivery_review", laneId: "sol", agentId: "sol" }), finishedRow("run_astra", { deliveryRequested: false, taskType: "delivery_review", laneId: "astra", agentId: "astra" })];
   const vm = panelOf(await bodyOf({ run, events: deliveredEvents("run_code"), runs: [run, ...seatRows], consults: [snapConsult({ reviewedRunId: "run_code", seats: [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST")] })] }));

@@ -45,6 +45,11 @@ export function h(tag, props, ...children) {
  * state named in words as its accessible label — meaning never rests on color alone.
  */
 export const symbol = (tone, label) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, role: "img", "aria-label": label ?? "" });
+/**
+ * The same square when the words beside it already say what it means (a marker, a flag, a card's
+ * line, a section count): silent to the screen reader, which would otherwise read the same words twice.
+ */
+export const silentSquare = (tone) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, "aria-hidden": "true" });
 export const chevron = (open) => h("span", { class: open ? "chev chev-open" : "chev", "aria-hidden": "true" });
 
 /** Add one class name to a node (the fake DOMs of the tests have plain className strings, as do real nodes). */
@@ -286,7 +291,7 @@ function marker(tone, label, focusKey, onClick) {
   return h(
     "button",
     { type: "button", class: `marker marker-${tone}`, "data-fk": focusKey, on: { click: onClick } },
-    symbol(tone, label),
+    silentSquare(tone),
     h("span", { text: label }),
   );
 }
@@ -310,7 +315,7 @@ function typeRowNode(row, lang, actions) {
       row.unhealthy.map((entry) => h(
         "span",
         { class: "flag flag-warn" },
-        symbol("warn", t(lang, `health.${entry.health}`)),
+        silentSquare("warn"),
         // The named run opens straight in the Workers side panel.
         h("button", {
           type: "button",
@@ -374,7 +379,7 @@ function laneNode(lanes, lang) {
     lanes.throttled.map((lane) => h(
       "span",
       { class: "flag flag-warn" },
-      symbol("warn", t(lang, lane.quota ? "kind.quota_exhausted" : "kind.rate_limited")),
+      silentSquare("warn"),
       h("span", { text: t(lang, lane.quota ? "ov.laneQuota" : "ov.laneThrottled", { lane: lane.laneKey, time: formatClock(lane.observedAtMs) }) }),
     )),
   );
@@ -592,6 +597,7 @@ function disclosure(label, open, focusKey, onClick) {
 
 function sectionNode(kind, section, lang, ui, actions, fresh) {
   const decide = kind === "decide";
+  // Zero: the count's words AND its square go neutral together.
   const tone = section.total === 0 ? "mute" : "warn";
   const open = ui.legacyOpen[kind] === true;
   const isNew = (item) => fresh.has(`${item.section}:${item.id}`);
@@ -616,7 +622,7 @@ function sectionNode(kind, section, lang, ui, actions, fresh) {
         // tabindex -1: focusable by code only (focusSection), never a tab stop.
         { class: "section-title", tabindex: "-1", "data-section-title": kind },
         h("span", { text: t(lang, decide ? "at.needsYou" : "at.alerts") }),
-        h("span", { class: `section-count tone-${tone}` }, symbol("warn", t(lang, decide ? "at.needsYou" : "at.alerts")), h("span", { class: "mono", text: String(section.total) })),
+        h("span", { class: `section-count tone-${tone}` }, silentSquare(tone === "mute" ? "idle" : "warn"), h("span", { class: "mono", text: String(section.total) })),
       ),
       h("span", { class: "sort-hint", text: t(lang, decide ? "at.sort.decide" : "at.sort.anomalies") }),
     ),

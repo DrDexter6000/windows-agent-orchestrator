@@ -283,7 +283,7 @@ export function createActivityFeed({
     return true;
   }
 
-  /** Resume following: the rows held aside are applied, the view is asked to go to the bottom. */
+  /** Resume following: the rows held aside are applied, the view is asked to put the newest rows in front (the panel back at the top). */
   function follow() {
     if (state.following) return false;
     const pending = state.pendingRows;

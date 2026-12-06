@@ -2005,6 +2005,7 @@ test("V12 Attention: empty sections say so; the project chip shows the project N
   renderMain(root, mainOf(netOf(calm), "attention"), "en", UI0(), noopActions());
   assert.deepEqual(byClass(root, "empty").map((n) => n.textContent), ["Nothing needs your decision.", "No alerts."]);
   assert.deepEqual(byClass(root, "section-count").map((n) => n.className), ["section-count tone-mute", "section-count tone-mute"]);
+  assert.deepEqual(byClass(root, "section-count").map((n) => byClass(n, "sym")[0].className), ["sym sym-idle", "sym sym-idle"], "a zero count's square is neutral together with its words");
   // A project whose slug carries a hash: the page shows the name.
   const slug = "acme-8629bc9a";
   const snap = snapshotOf({
@@ -2368,6 +2369,8 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   const css = readV2("styles.css");
   // 圆角一律为 0: no non-zero radius declaration survives.
   for (const m of css.matchAll(/border-radius:\s*([^;]+);/g)) assert.equal(m[1].trim(), "0", `border-radius must be 0, got ${m[0]}`);
+  // The controls state it outright (spec §4).
+  assert.match(cssRule("button, input, select"), /border-radius:\s*0/);
   // Cards, buttons, inputs: 1.5px borders; separators: 1px.
   assert.match(cssRule(".btn"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".chip"), /border:\s*1\.5px solid var\(--line2\)/);
@@ -2614,7 +2617,10 @@ test("V19 every status square is an 8px block with a readable text alternative; 
       assert.equal(tones.length, 1, `${where}: exactly one state tone (${sq.className})`);
       assert.ok(TONES.has(tones[0]), `${where}: ${tones[0]} is a state tone`);
       const label = sq.getAttribute("aria-label");
-      assert.ok(typeof label === "string" && label.length > 0, `${where}: the square says what it means (${label})`);
+      // A square next to words that already say what it means (a marker, a flag, a section count) is
+      // silent: the screen reader would read the same words twice. A lone square must speak.
+      if (sq.getAttribute("aria-hidden") === "true") assert.equal(label, null, `${where}: a silent square carries no label (its words stand beside it)`);
+      else assert.ok(typeof label === "string" && label.length > 0, `${where}: the square says what it means (${label})`);
     }
   };
   // Top bar has no squares at all (the chips are the marks themselves).
@@ -2629,8 +2635,21 @@ test("V19 every status square is an 8px block with a readable text alternative; 
   const attention = region();
   renderMain(attention, await attentionVm(), "en", { ...UI0(), resolvedOpen: true }, noopActions());
   checkSquares(attention, "attention");
-  // No glyph character anywhere on the drawn pages (separators are words).
+  // No glyph character anywhere on the drawn pages (separators are words). The side panel and the
+  // Activity tab are checked with the real app in ownerDashboardV2Activity.test.js (A34).
   for (const root of [overview, attention]) {
-    assert.ok(!/[●▲✓■○?]/.test(root.textContent), "the old symbols are gone; the words and colors carry the meaning");
+    assert.ok(!/[●▲✓■○❚▸?]/.test(root.textContent), "the old symbols are gone; the words and colors carry the meaning");
   }
+});
+
+test("G21 every tone-* / tag-* / sym-* / badge-* class name the v2 views write out has a rule in the stylesheet", () => {
+  const css = readV2("styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const missing = [];
+  for (const name of V2_JS) {
+    const code = readV2(name);
+    for (const m of code.matchAll(/\b(?:tone|tag|sym|badge)-[a-z][a-zA-Z-]*/g)) {
+      if (!css.includes(`.${m[0]}`)) missing.push(`${name}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(missing, [], "a class a view writes must have a rule (the old amber names had none, so the warning colour was lost)");
 });

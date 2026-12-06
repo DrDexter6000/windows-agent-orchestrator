@@ -188,9 +188,11 @@ function cardOf(row, refMs, index) {
   const terminalMs = msOf(row.terminalAt);
   const status = statusOf(row);
   // The card's square (an 8px block; the view draws it) and the state word its color stands for —
-  // the word travels with the card (card.mark) so the meaning never rests on color alone.
-  let tone = "run";
-  let mark = "wk.status.running";
+  // the word travels with the card (card.mark) so the meaning never rests on color alone. The
+  // square comes from the card's OWN state: starting the empty outline, stage unknown the dashed
+  // unknown; only a run that IS running carries the running accent. Nothing defaults to Running.
+  let tone = status === "starting" ? "idle" : status === "unknown" ? "unknown" : "run";
+  let mark = status === "starting" ? "wk.status.starting" : status === "unknown" ? "wk.status.unknown" : "wk.status.running";
   if (finished) {
     if (unsettled || attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
     else if (status === "failed") [tone, mark] = ["bad", "wk.out.failed"];
