@@ -5,114 +5,97 @@
 
 English · [简体中文](README.zh-CN.md)
 
-**Rent judgment, buy labor, seat the council.**
+**Keep your agent. Hire the rest.**
 
-Put your existing coding-agent subscriptions to work. WAO lets one Lead agent — or you,
-from any MCP host — dispatch Claude Code, Codex, Kimi, GLM (ZCode) and DeepSeek workers
-against real repositories. The token bill lands on each worker's own provider, every run
-is captured as an auditable transcript, and the control plane never makes decisions for
-you: WAO is an assisted execution control plane, not a gate and not a second semantic
-supervisor. The authority boundary is stated once, in [`docs/01-prd.md`](docs/01-prd.md) §0.
+WAO lets the agent you already use (Claude Code, Codex, Claude Desktop, OpenCode, any MCP
+host) hand work to Claude Code, Codex, GLM, Kimi and DeepSeek workers on your own Windows
+machine. Each worker runs in its vendor's own harness, on the subscriptions and quota you
+already have. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
 
-**New to WAO?** Start with [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md). One worker is enough
-to begin; you do not need every runtime or provider credential.
+> **Start here:** point your agent at this repo and say *"install WAO by following
+> [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
 
-## How it works
-
-A Lead agent (Claude Desktop, Codex CLI, OpenCode or any MCP host) drives WAO as a stdio MCP
-server; every MCP tool has a CLI equivalent (`wao …`) that calls the same application service.
-
-1. **Preflight** — `lead_preflight` shows the ready workers, the lanes and recent runs for the target repository.
-2. **Dispatch** — `run_dispatch` sends a bounded task to a lane. The worker runs in its own
-   isolated worktree on its own provider quota; it sees the task and its role, never the
-   Lead's orchestration context.
-3. **Watch** — every event lands in the run's transcript, the single source of truth;
-   `run_await_result` and `run_activity` give the Lead a bounded view.
-4. **Deliver** — WAO packages the worker's changes as a commit and runs the verification
-   commands the Lead named; `run_delivery_review` shows a bounded, redacted review, never a raw diff.
-5. **Review** — `run_consult` (the **Agent Union**) asks several cross-family seats the same
-   question and lays their full answers side by side; advice is recorded, never auto-synthesized.
-6. **Decide** — the Lead accepts or rejects; WAO records the decision and never makes it.
-
-WAO exposes **17 MCP tools**; the generated table is
-[`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) and the Lead's operating rules are in
-[`SKILL.md`](SKILL.md). For the human owner, `wao dashboard` opens a local, read-only page with
-runs across projects, items that need attention and live worker activity, without pouring
-any of it into the Lead's context.
-
-## Lanes
-
-A lane is a named worker configuration (runtime, model, effort, default wiring) from
-[`config/lanes.json`](config/lanes.json); a machine enables the lanes it has credentials for.
-`wao lanes` shows them on one screen: measured star ratings per kind of work with sample
-sizes, the Owner's relative cost tier, shared quota pools, peak hours and the Owner's lane
-rules; `--evidence` adds the sources and `--quota` reads the codex lanes' remaining quota.
-The Lead picks the lane; WAO only lays out the facts.
-
-Certification (`npm run reliability`) records each lane's tested reliability. By default it is
-advisory evidence, not a dispatch gate; the Owner can switch on an MCP-boundary gate that
-dispatches only certified lanes. Procedure: [`docs/certification-runbook.md`](docs/certification-runbook.md).
+Windows-native, no Docker or WSL · two production dependencies · 1,600+ commits and
+20 releases in five months, built with itself
 
 ## Why WAO
 
-- **Route the token bill** — workers spend their own provider quota; the Lead's context
-  stays small and cheap.
-- **First-party harnesses** — WAO drives each vendor's own CLI directly (no protocol
-  re-implementation): ZCode for GLM, the Kimi desktop web channel, Codex CLI, DeepSeek
-  over ACP. All 10 seats in the reference fleet run on first-party harnesses; 5 backend
-  adapters are supported in total — per-axis facts in the generated
-  [capability matrix](docs/surface/certification.md).
-- **Rent judgment, buy labor** — seat your strongest model as advisor and auditor (plan
-  review, delivery gating) and let cost-efficient models do the bulk of the work.
-- **A council beats a genius — and costs less than one.** Model families err differently,
-  so cross-family review covers blind spots. The pattern has independent backing —
-  OpenRouter's Fusion council [reports](https://openrouter.ai/blog/announcements/fusion-beats-frontier)
-  cheaper panels outscoring frontier flagships, and the Mixture-of-Agents paper
-  ([arXiv:2406.04692](https://arxiv.org/abs/2406.04692)) topped GPT-4 Omni on AlpacaEval 2.0
-  with open-source models only. Results depend on task and configuration.
-- **Windows-native, minimal footprint** — plain Node ESM on Node 22 or 24; two direct
-  production dependencies (`@modelcontextprotocol/sdk` + `zod`, confined to `src/mcp/**`);
-  no Docker/WSL; worktree isolation and process-tree cleanup tuned for Windows.
+### Every model in its own harness
+
+A vendor tunes its harness for its own model: prompts, tools, caching, permissions. WAO
+drives that harness directly and re-implements nobody's protocol: Claude Code, Codex CLI,
+ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP. Tokens are billed to the
+worker's own subscription or API quota instead of being burned in your Lead's context.
+5 backend adapters are supported, and 10 lanes ship preconfigured.
+
+### Cheap hands, sharp eyes, a council on call
+
+Model families make different mistakes. Let a cost-efficient model do the work and a
+stronger one check it, or put one question to several families with `run_consult`. Every
+seat's full answer stays on record, nothing is blended into a summary, and your Lead
+makes the call. `wao lanes` shows who is good at what on one screen: star ratings for
+coding, bug-catching and research (measured ones carry their sample size), cost tier,
+shared quota pools and peak hours. Outside evidence for councils:
+[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
+[Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
+
+### No new app to learn
+
+WAO has no chat window and no IDE. It is an MCP server with 17 MCP tools, plus a CLI. The
+interface, remote access and everything else you like stay with the host you already
+know. The one screen WAO adds is for you: a local, read-only dashboard of runs across
+projects, items that need your attention and live worker activity.
+
+### Work comes back with a receipt
+
+A delivery task runs in its own git worktree and comes back as a commit, together with
+the results of the checks your Lead named. WAO never merges it for you. Every run is
+written to a transcript, and that file is the record, whatever any agent remembers. WAO
+watches, packages and presents; it does not supervise, accept or decide. The boundary
+is stated once, in [`docs/01-prd.md`](docs/01-prd.md) §0.
+
+## How a delivery goes
+
+1. Your Lead checks the workers and lanes (`lead_preflight`) and dispatches a bounded task (`run_dispatch`).
+2. It waits and watches (`run_await_result`, `run_activity`) while the worker runs in its own worktree.
+3. It reads the delivery and its check results (`run_delivery`, `run_delivery_review`), asking a council first if it wants one.
+4. It accepts or rejects (`run_delivery_decide`); WAO records the decision.
+
+Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
+
+## Built by using it
+
+WAO began when an upgrade broke the orchestrator its author relied on, a tool that kept
+its state machine in prompts. Research started in mid-June 2026 and the first public
+commit landed on 2026-06-29. Since then (as of v0.15.2):
+
+- about 230 development batches, each one a task brief, a worker delivery, a cross-family
+  review, a full test run on Windows and a Lead decision, all dispatched through WAO itself
+- 400+ test files; the full suite runs on Windows before code lands
+- more than 400 technical-debt items logged along the way: about 330 closed, about 80 still open
 
 ## What's new in v0.15.2 (2026-12-06)
 
-- **Lanes and quota** — `wao lanes --quota` reads the codex lanes' remaining quota and reset times
-  on request; the shipped Owner rules drop the fixed fallback order and ask for a checkable reason
-  when leaving the default lane.
-- **Runs and diagnosis** — terminal state only counts this run's own events; diagnosis reads this
-  run's last `run.error` and judges auth failures more strictly; over-long wait hints no longer drop results.
-- **Certification** — the reliability gate can run up to 4 instances at once and skips held lanes in
-  full-table runs; `certified` now requires every required check to pass with matching capability evidence.
-- **Runtime** — Node 22 and Node 24 (≥24.23.0) are both supported.
-- **Code structure** — `runs.js`, `src/mcp/server.js` and `runManager.js` are split by responsibility
-  (`src/mcp/tools/`, `src/run/`); behavior and import paths are unchanged.
+- **Quota on request** — `wao lanes --quota` shows the codex lanes' remaining quota and reset times.
+- **Node 24** — Node 22 and Node 24 (≥24.23.0) are both supported.
+- **Stricter certification** — `certified` now needs every required check passed with matching capability evidence.
 - Full changelog: [`docs/changelog-2026-12-06-v0.15.2.md`](docs/changelog-2026-12-06-v0.15.2.md).
 
 ## Quick start
 
-Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md):
+Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install WAO,
+§4b install the skill into your agent, §4c enable one lane, §4d validate, §4e connect your
+MCP host, §4f run a first read-only canary.
 
-- §3 Prerequisites — environment checks, including the supported Node version
-- §4a Install WAO itself — one-command installer or manual steps; upgrade & rollback
-- §4b Install the WAO skill into your agent runtime
-- §4c Configure ONE lane — the lane table, `laneOverrides` and the per-runtime auth choice table
-- §4d Validate the registry and self-check the environment
-- §4e Connect an MCP host — `mcp bind` and per-host registration
-- §4f First read-only canary
-
-## Documentation map (single source of truth)
+## Documentation map
 
 | You want to… | Read this |
 |---|---|
-| **Start from zero** | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) — the single new-user setup path |
-| **Operate WAO as a Lead agent** | [`SKILL.md`](SKILL.md) (operating rules) · [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) (generated tool table) |
-| **Deploy, configure or run it by hand** | [`docs/usage.md`](docs/usage.md) — the manual, one page per task |
-| **Look up a tool parameter or CLI flag** | [`docs/surface/`](docs/surface/) — generated reference (regen: `npm run gen:surface`); repo index: [`llms.txt`](llms.txt) |
-| **Compare backends / certify a lane** | [`docs/surface/certification.md`](docs/surface/certification.md) (generated) · [`docs/certification-runbook.md`](docs/certification-runbook.md) · live status: `npm run cli -- registry list` |
-| **See what shipped in each release** | [`docs/releases.md`](docs/releases.md) — the changelog snapshots |
-| **Understand the architecture** | [`docs/02-architecture.md`](docs/02-architecture.md) (layers, interfaces, state machine) · [`docs/01-prd.md`](docs/01-prd.md) (requirements, non-goals) |
-| **Track milestones** | [`docs/roadmap.md`](docs/roadmap.md) |
-| **Contribute to WAO** | [`AGENTS.md`](AGENTS.md) (repository contract) · [`docs/testing.md`](docs/testing.md) · [`docs/smoke-guide.md`](docs/smoke-guide.md) |
+| **Get started** | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) |
+| **Operate WAO as a Lead agent** | [`SKILL.md`](SKILL.md) · [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) (generated tool table) |
+| **Configure and run it by hand** | [`docs/usage.md`](docs/usage.md) · [`docs/surface/`](docs/surface/) (generated reference) · [`docs/releases.md`](docs/releases.md) |
+| **Understand the design** | [`docs/02-architecture.md`](docs/02-architecture.md) · [`docs/01-prd.md`](docs/01-prd.md) · [`docs/roadmap.md`](docs/roadmap.md) |
+| **Contribute** | [`AGENTS.md`](AGENTS.md) · [`docs/testing.md`](docs/testing.md) · [`docs/certification-runbook.md`](docs/certification-runbook.md) |
 
 ## License
 
