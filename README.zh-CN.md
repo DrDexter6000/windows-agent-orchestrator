@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.1.md)
+[![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 [English](README.md) · 简体中文
@@ -50,13 +50,14 @@ token 账单落在 worker 自己的 provider 配额上，每次运行都落成�
   AlpacaEval 2.0 上超过 GPT-4 Omni。WAO 把同一原理做成审查纪律：意见留痕，裁定归
   Lead；效果因任务与配置而异。
 
-## v0.15.1 新增（2026-12-04）
+## v0.15.2 新增（2026-12-06）
 
-- **反馈收件箱**——`wao feedback` 的帮助与宿主手册写明：条目只记在本机，不会自动发往任何地方，由本机操作的人处理。
-- **认证规程**——新增"升级 harness 时"一段：用 `npm run harness-inventory` 盘点，用到才升，升了再认证。
-- **仓库脚本**——去掉 `npm run hygiene` 与 `npm run test:report`；`npm run report` 仍把标准测试结果画成 HTML。
-- **文档**——`docs/milestone-discipline.md` §9 写明版本号规则、1.0.0 门槛与发版门槛。
-- 完整变更见 [`docs/changelog-2026-12-04-v0.15.1.md`](docs/changelog-2026-12-04-v0.15.1.md)。
+- **车道与额度**——`wao lanes --quota` 按需读取 codex 车道的额度余量与重置时间；随仓库发的 Owner 规则去掉固定换道顺序，偏离默认车道要写一句可核对的理由。
+- **运行与诊断**——终态只认本运行自己的事件；诊断取本运行最后一条 `run.error`，鉴权失败判定更严；收口提示过长不再丢结果。
+- **认证**——可靠性门最多 4 个实例并发，整表跑跳过暂停的车道；评 certified 要求必需检查逐条通过、能力证据对得上。
+- **运行环境**——支持 Node 22 与 Node 24（≥24.23.0）。
+- **代码结构**——`runs.js`、`src/mcp/server.js`、`runManager.js` 按职责拆开（`src/mcp/tools/`、`src/run/`），行为与导入路径不变。
+- 完整变更见 [`docs/changelog-2026-12-06-v0.15.2.md`](docs/changelog-2026-12-06-v0.15.2.md)。
 
 ## 当前状态
 

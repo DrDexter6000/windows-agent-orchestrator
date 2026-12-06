@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-04-v0.15.1.md)
+[![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
@@ -58,16 +58,19 @@ you.
   review discipline: advice is recorded, the Lead decides. Results depend on task and
   configuration.
 
-## What's new in v0.15.1 (2026-12-04)
+## What's new in v0.15.2 (2026-12-06)
 
-- **Feedback inbox** — `wao feedback` help and the host manual now say entries stay on this machine and
-  are never sent anywhere automatically; whoever runs the machine handles them.
-- **Certification runbook** — a short "upgrading a harness" section: inventory with
-  `npm run harness-inventory`, upgrade only when you need to, re-certify after upgrading.
-- **Repository scripts** — `npm run hygiene` and `npm run test:report` are gone; `npm run report` still
-  renders the canonical test results as HTML.
-- **Docs** — `docs/milestone-discipline.md` §9 states the version rule and the 1.0.0 and release thresholds.
-- Full changelog: [`docs/changelog-2026-12-04-v0.15.1.md`](docs/changelog-2026-12-04-v0.15.1.md).
+- **Lanes and quota** — `wao lanes --quota` reads the codex lanes' remaining quota and reset times
+  on request; the shipped Owner rules drop the fixed fallback order and ask for a checkable reason
+  when leaving the default lane.
+- **Runs and diagnosis** — terminal state only counts this run's own events; diagnosis reads this
+  run's last `run.error` and judges auth failures more strictly; over-long wait hints no longer drop results.
+- **Certification** — the reliability gate can run up to 4 instances at once and skips held lanes in
+  full-table runs; `certified` now requires every required check to pass with matching capability evidence.
+- **Runtime** — Node 22 and Node 24 (≥24.23.0) are both supported.
+- **Code structure** — `runs.js`, `src/mcp/server.js` and `runManager.js` are split by responsibility
+  (`src/mcp/tools/`, `src/run/`); behavior and import paths are unchanged.
+- Full changelog: [`docs/changelog-2026-12-06-v0.15.2.md`](docs/changelog-2026-12-06-v0.15.2.md).
 
 ## Current status
 
