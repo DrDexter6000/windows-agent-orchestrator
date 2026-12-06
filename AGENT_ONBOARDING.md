@@ -60,7 +60,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 ### 4a. 装 WAO 本体（一次性）
 
-**一条命令（可选，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node v22/git、不改 PATH、不执行 npm link：
+**一条命令（可选，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/windows-agent-orchestrator/main/install.ps1 | iex"
@@ -82,7 +82,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
 
 `npm link` 之后可以从任意目录用全局 `wao <command>` 代替 `npm run cli -- <command>`（如 `wao dashboard`、`wao doctor`），写法见 `docs/usage/dispatch.md`。不 link 时全部命令都用 `npm run cli -- <command>`。
 
-预期内的安装期告警（不是装坏了）：`npm ci` 尾部可能显示 `N vulnerabilities`——全部来自 `@modelcontextprotocol/sdk` 的传递依赖（hono/fast-uri/ip-address 等 HTTP 库）；WAO 以 stdio server 运行、不暴露这些库的网络面，不阻塞上手。若你的默认 node 是 v23/v24，`npm ci` 还会先给一条 `EBADENGINE` 警告（engines 已收紧为仅 v22；npm 默认只警告不阻断）——随后所有 WAO 命令经 `npm run` 走 v22 shim，不受影响。
+预期内的安装期告警（不是装坏了）：`npm ci` 尾部可能显示 `N vulnerabilities`——全部来自 `@modelcontextprotocol/sdk` 的传递依赖（hono/fast-uri/ip-address 等 HTTP 库）；WAO 以 stdio server 运行、不暴露这些库的网络面，不阻塞上手。若你的默认 node 不在支持区间（见 `docs/usage/install.md`「Node 版本」），`npm ci` 还会先给一条 `EBADENGINE` 警告（npm 默认只警告不阻断）——随后所有 WAO 命令经 `npm run` 走 Node 启动器，不受影响。
 
 #### 升级与回滚
 
@@ -182,7 +182,7 @@ npm run cli -- wao doctor --cwd <目标项目>
 
 ### 4e. 连接 MCP Host（主控通道）
 
-在 MCP host（Claude Desktop / Codex CLI / OpenCode / 任意 MCP client）里把 WAO 注册为 stdio server。正式注册走 `mcp bind`：codex 由它直接写入目标项目的 `.codex/config.toml`（带 `--cwd <目标项目>`，不带则依次取 `WAO_TARGET_CWD`、当前目录；写入后重启或新开 Codex 任务才生效）；其余宿主由它打印宿主形态的注册片段——Node v22 shim `scripts/wao-node.cjs`、`src/mcp/stdio.js`、registry 与 runDir 都是绝对路径（宿主启动 cwd 不保证在 WAO 仓内），由你并入宿主自己的配置：
+在 MCP host（Claude Desktop / Codex CLI / OpenCode / 任意 MCP client）里把 WAO 注册为 stdio server。正式注册走 `mcp bind`：codex 由它直接写入目标项目的 `.codex/config.toml`（带 `--cwd <目标项目>`，不带则依次取 `WAO_TARGET_CWD`、当前目录；写入后重启或新开 Codex 任务才生效）；其余宿主由它打印宿主形态的注册片段——Node 启动器 `scripts/wao-node.cjs`、`src/mcp/stdio.js`、registry 与 runDir 都是绝对路径（宿主启动 cwd 不保证在 WAO 仓内），由你并入宿主自己的配置：
 
 ```
 npm run cli -- mcp bind --host <host> --cwd <目标项目>

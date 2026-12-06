@@ -3,7 +3,7 @@
 
 Audience: repository-level agents and humans; the online Lead reads SKILL.md + per-result semanticNotes instead.
 
-Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK InMemoryTransport pair (throwaway registry/runDir under os.tmpdir(); no provider connection, no tokens, no spawn — listTools never invokes a handler). Sections are in the exact registration order. Each section carries the description verbatim, the four annotation hints, and the TOP-LEVEL input/output schema fields (name/type/required + enum closed sets; const is a one-value closed set). Nested object/array shapes, patterns, bounds, and defaults are omitted — the authoritative contract is the wire itself (src/mcp/server.js + src/mcp/toolSurface.js).
+Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK InMemoryTransport pair (throwaway registry/runDir under os.tmpdir(); no provider connection, no tokens, no spawn — listTools never invokes a handler). Sections are in the exact registration order. Each section carries the description verbatim, the four annotation hints, and the TOP-LEVEL input/output schema fields (name/type/required + enum closed sets; const is a one-value closed set). Nested object/array shapes, patterns, bounds, and defaults are omitted — the authoritative contract is the wire itself (src/mcp/tools/<tool>.js + src/mcp/server.js + src/mcp/toolSurface.js).
 
 ## lead_preflight
 

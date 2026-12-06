@@ -161,8 +161,8 @@ npm run smoke           # 自动探测 claude/codex
 npm run smoke -- claude # 只测 claude
 npm run smoke -- --isolate  # 测 worktree 隔离
 
-# 跑认证（消耗真实 token；最多 4 实例并发）
-npm run reliability   # 整表跳过暂停（dispatchHold）车道；--agent 点名照跑
+# 跑认证（消耗真实 token；同一检出最多 4 实例并发，槽满直接退出）
+npm run reliability   # 整表跳过暂停（dispatchHold）车道：不跑、不计入本轮结论，台账旧 case 保留、汇总按现行规则重算；--agent 点名照跑
 npm run reliability -- --profile strict
 npm run reliability -- --profile delta   # delta 子集（新 lane 先行认证，见下节）
 
@@ -238,10 +238,11 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   类目处理（`missing_certification_checks`）；类目都已覆盖、strict 以外的必需类目里仍有 inconclusive
   检查时，case 落 `conditional`，自由文本 reason 列出这些检查，`certificationReasonCode` 为 `null`。
   必需 strict 检查 inconclusive 仍落 `draft-only`。
-- **全量重跑升级**：对目标 worker 重跑全量（`npm run reliability -- --agent <id>`，不带
-  `--profile delta`，或 strict 行），`mergeCaseResults` 以 caseId 为键增量合并——本次全量 case
-  覆盖同 caseId 的旧 delta case，scope 升 `"full"`；车道 case 有全量资格（带 backend，含 scorecard、
-  isolation 与后端相配的活体取证、其必需检查逐条通过）才 `certified`，否则 `conditional`；旧台账同判。
+- **全量重跑升级**：对目标 worker 跑 strict 全量（`npm run reliability -- --agent <id> --profile strict`；
+  车道表里多数车道的默认档位是 delta，只带 `--agent` 跑的仍是 delta），`mergeCaseResults` 以 caseId 为键增量合并——本次全量 case
+  覆盖同 caseId 的旧 delta case，scope 升 `"full"`。**全量资格**：case 带 backend，含 scorecard、isolation 与
+  后端相配的活体取证；每项必需检查恰好出现一次、不是 optional、逐条通过，且挂在对应的能力轴上，能力汇总为
+  `true`。有全量资格才 `certified`；缺资格只把本可 `certified` 的结果降为 `conditional`，其余状态照常；旧台账同判。
 - **监督口径**：`conditional` 的 `recommendedUse` 显示值是
   `supervised-dispatch`，"监督" = Lead 人工盯，**无机制保障**（无自动监督、降级或限制）。显式 CLI `--require-certified` 门对 conditional 照常放行（core 全过即放行
   的既有阈值），身份比对与 per-worker 新鲜度判定同等适用。
@@ -455,7 +456,7 @@ advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 
 核心边界一句话：**认证是历史可靠性记录，不等于"此刻可启动"**——当前凭据、授权与容量只能由实际 run 的终态事实形成。
 
-**认证 advisory 上下文**：每个 agent 额外携带两个 advisory 字段——`certificationReasonCode`（闭集机器码，解释"为什么不是 certified"：`case_blocked`（外部 blocker：provider/credential/quota，或显式 blocked）/ `core_checks_failed` / `strict_evidence_failed` / `operational_or_observability_failed` / `missing_certification_checks`，分支优先级与 reliability 认定一致，blocked 优先于 core 失败）与 `certificationLastHealthyAt`（该 worker 最近一次全绿 case 的 bounded ISO-8601 UTC 时间戳，认证新鲜度）。`certificationReasonCode` 在 `certified` 时为 `null`（闭集权威 `certificationReasons.js` 只对 certified 规定原因码为 null，时间字段不受此约束）；`certificationLastHealthyAt` 与 status 投影**相互独立**——无 summary 记录、identity（backend/modelId；记录与 agent 双侧声明 `providerID` 时同比对；`providerKey` 同为第 4 比对维——记录侧缺字段 = legacy 容忍，显式 null = 已观察无接入方，判定与派发门共用 `runManager.js` 的 `matchedCertRecord` SSOT）变更后认证不可继承、以及旧格式 summary（缺字段）时为 `null`；`certified` 且存在合法全绿历史时**保留该历史时间**（合法历史时间不因 status 为 certified 而清空）——两字段一律**不伪造**。闭集唯一权威在 `src/application/certificationReasons.js`（MCP schema enum 从它派生，无第二份清单）；worker 级 `reasonCode` 取"决定最终（最差）status 的 case"的码，`lastHealthyRunAt` 聚合 active identity 各 case 的最近全绿时间（旧 identity 的全绿不计入）。两字段只含闭集码/日期——blockerReason 原文、路径、命令、stderr 绝不进任何 wire 输出（磁盘 summary 里的自由文本 `reason` 是另一层契约，保持不变）。
+**认证 advisory 上下文**：每个 agent 额外携带两个 advisory 字段——`certificationReasonCode`（闭集机器码，解释"为什么不是 certified"：`case_blocked`（外部 blocker：provider/credential/quota，或显式 blocked）/ `core_checks_failed` / `strict_evidence_failed` / `operational_or_observability_failed` / `missing_certification_checks`，分支优先级与 reliability 认定一致，blocked 优先于 core 失败）与 `certificationLastHealthyAt`（该 worker 最近一次全绿 case 的 bounded ISO-8601 UTC 时间戳，认证新鲜度）。`certificationReasonCode` 在 `certified` 时为 `null`（闭集权威 `certificationReasons.js` 只对 certified 规定原因码为 null，时间字段不受此约束）；`certificationLastHealthyAt` 与 status 投影**相互独立**——无 summary 记录、identity（backend/modelId；记录与 agent 双侧声明 `providerID` 时同比对；`providerKey` 同为第 4 比对维——记录侧缺字段 = legacy 容忍，显式 null = 已观察无接入方，判定与派发门共用 `src/run/dispatchInputs.js` 的 `matchedCertRecord` SSOT（经 `runManager.js` 转出））变更后认证不可继承、以及旧格式 summary（缺字段）时为 `null`；`certified` 且存在合法全绿历史时**保留该历史时间**（合法历史时间不因 status 为 certified 而清空）——两字段一律**不伪造**。闭集唯一权威在 `src/application/certificationReasons.js`（MCP schema enum 从它派生，无第二份清单）；worker 级 `reasonCode` 取"决定最终（最差）status 的 case"的码，`lastHealthyRunAt` 聚合 active identity 各 case 的最近全绿时间（旧 identity 的全绿不计入）。两字段只含闭集码/日期——blockerReason 原文、路径、命令、stderr 绝不进任何 wire 输出（磁盘 summary 里的自由文本 `reason` 是另一层契约，保持不变）。
 
 **凭据可用性**：`certification` 是历史可靠性认证结果，不等于"此刻可启动"。`credentialAvailability`（`available` / `missing` / `not_required`）只反映 worker **registry 显式声明为必需**的 credential（`credentialEnv` / `tokenEnv`）是否在当前环境可用——不声称 runtime 整体健康。优先 `process.env`，回退 Windows Current-User 环境，两处都缺失则为 `missing`；未声明必需凭据的 worker 为 `not_required`。**可选继承变量**（如 `OPENAI_BASE_URL`、`CODEX_HOME`）会被继承但不参与 missing gate——不会因缺少可选配置阻止派发。`missingCredentialEnvNames` 列出缺失的必需 env 变量**名**（绝不包含值）。`run_dispatch` 在 transcript 写入和 fork 前用同一 readiness 检查拒绝 `missing` 的 worker（零 transcript、零 fork），返回固定可行动错误。WAO 不保存/轮换凭据，不批量导入用户环境，只读取 registry 明确声明的精确变量名；设置或轮换凭据后**无需重启 Host**（每次评估重新观察当前状态）。
 
@@ -466,7 +467,7 @@ advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 - `liveCheckStatus`（恒为 `"not_checked"`）——本次调用**没有做 live check**；
 - `credentialAvailability`——同"凭据可用性"语义，只证明必需凭据 env 名存在（或无需凭据）。
 
-这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实。
+这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实（codex 车道可用 `wao lanes --quota` 显式读一次额度余量，见 `docs/usage/lanes.md`）。
 
 **语义铁律**：preflight/registry 查询"完成"只表示机械事实（registry 可读、必需凭据 env 名存在/不存在、配置条目存在）可读，**不是** authenticated/entitled/live-checked 的证明。本包不做 provider 网络请求、不读凭据值，所以结构上不可能投影出 `authenticated` / `entitled` / `checked`——MCP schema 的枚举直接派生自这些闭集常量（`src/application/registryInventory.js` 的 `CONFIGURATION_STATUSES` / `AUTHENTICATION_STATUSES` / `ENTITLEMENT_STATUSES` / `LIVE_CHECK_STATUSES`），不存在第二份手工维护列表。真实认证/授权状态只能来自实际运行/诊断（见 `run_diagnose` 的 `code`）。
 
@@ -477,9 +478,9 @@ registry certification **默认是 advisory 证据，不是 permission gate**：
 - **记录选择**：席位键精确命中优先（`manualOverride` 坐记录上）；未命中且台账为车道键空间（lane-v1）时按身份事实匹配扫描（同一 `matchedCertRecord` 判定）。
 - **身份比对（四元组）**：记录的 backend/modelId（`providerID` 在记录与 agent 双侧声明时同比对；`providerKey` 维当前侧恒为 `null`）必须与该 agent 当前生效条目的配置一致，不一致按未认证拒绝（固定文案，不回显配置值；判定与 `lead_preflight` workers 投影共用 `matchedCertRecord` SSOT）——改车道表换型号（或自包含条目换 backend/model）后不重跑 reliability，旧组合的认证不放行。`providerKey` 记录侧缺字段（undefined）= legacy 跳过该维；显式 `null` = 现行恒值，与当前侧匹配；非空字符串不匹配任何车道（重认证是唯一路径）。
 - **status 阈值**：`certified` / `conditional` 放行（core 全过即放行的阈值）；其余按未认证拒绝。
-- **新鲜度（全量口径）**：读该 worker 的 `lastFullHealthyRunAt`（仅 full-scope 且全绿的 case 刷新；delta 全绿是 conditional，不洗白全量口径的派发新鲜度；记录侧无条件写，`null` = 从未有全量绿）。仅 legacy 记录缺该字段（undefined）才回落旧判据 `lastHealthyRunAt`（文案如实标注实际读取的字段名）；显式 `null` 与坏时间不回落、直接 fail-closed 拒绝（固定文案锚点"无新鲜认证/认证已过期"；过期 reason 只展示天数，不回显磁盘时间戳原文）。超过新鲜窗口（默认 30 天）即拒。
+- **新鲜度（全量口径）**：读该 worker 的 `lastFullHealthyRunAt`（仅有全量资格（见上文「全量重跑升级」）且全绿的 case 刷新；delta 全绿是 conditional，不洗白全量口径的派发新鲜度；记录侧无条件写，`null` = 从未有全量绿）。仅 legacy 记录缺该字段（undefined）才回落旧判据 `lastHealthyRunAt`（文案如实标注实际读取的字段名）；显式 `null` 与坏时间不回落、直接 fail-closed 拒绝（固定文案锚点"无新鲜认证/认证已过期"；过期 reason 只展示天数，不回显磁盘时间戳原文）。超过新鲜窗口（默认 30 天）即拒。
 - **Owner 旁路**：`manualOverride:"cleared"` 在 summary 中**找到该 worker 记录后**才生效（无记录仍拒），并绕过身份、状态、新鲜度三项检查。
-- **配套可见性（非阻塞）**：`registry validate` 对已注册但 summary 记录缺 `providerKey` / `lastFullHealthyRunAt` 的 lane 输出 legacy 台账 advisory（随 validate 既有 ⚠ warning 通道逐行打印/进 `--format json` 的 `warnings[]`，不改 validate 的通过/失败语义）；存量记录**不自动重认证**——补全新维度/新字段的唯一路径是对目标 worker 重跑 `npm run reliability -- --agent <id>`。
+- **配套可见性（非阻塞）**：`registry validate` 对已注册但 summary 记录缺 `providerKey` / `lastFullHealthyRunAt` 的 lane 输出 legacy 台账 advisory（随 validate 既有 ⚠ warning 通道逐行打印/进 `--format json` 的 `warnings[]`，不改 validate 的通过/失败语义）；存量记录**不自动重认证**——补全新维度/新字段的唯一路径是对目标 worker 重跑 `npm run reliability -- --agent <id> --profile strict`。
 
 **lead_preflight 证明边界**：preflight 完成永不意味着任何 worker 已被认证/授权/做过 live check（`providerReadiness` 恒为 unknown/not_checked，所以预检省略该字段，`registry list` 照带）。
 

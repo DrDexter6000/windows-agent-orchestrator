@@ -36,7 +36,7 @@ export const USAGE = `WAO Reliability Suite（真实 runtime 认证；消耗 tok
   --registry <file>   注册表路径（默认取 config/default.json 的 registry 键，未设则 config/agents.json）
   其余参数见 docs/certification-runbook.md。
 
-不传 --agent/--profile 时按矩阵全量跑（贵）。未知参数一律拒绝（exit 2）。`;
+不传 --agent/--profile 时按矩阵全量跑（贵；跳过暂停派发的车道）。未知参数一律拒绝（exit 2）。`;
 
 function looksLikeFlag(value) {
   return typeof value === "string" && value.startsWith("--");

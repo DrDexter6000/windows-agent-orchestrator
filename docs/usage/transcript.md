@@ -9,7 +9,7 @@ read_when: transcript 的位置与事件清单入口（清单在生成层）
 
 每个 run 的事件流存在该 run 的转录文件里，每行一个 JSON 事件。新 run 写 `runs/projects/<slug>/<runId>.jsonl`；旧平铺 `runs/<runId>.jsonl` 只读兼容，长期共存。定位转录一律经 `src/projectBuckets.js` 的解析链，不要自己拼路径。
 
-`run.message` 不是落盘事件类型：RunManager 把 message 的 role/parts 传给 scorecard 供 `requireAssistantText` 检查，不写进 transcript。
+`run.message` 不是落盘事件类型：Run（`src/run/run.js`）把 message 的 role/parts 传给 scorecard 供 `requireAssistantText` 检查，不写进 transcript。
 
 状态机的完整定义见 `docs/02-architecture.md` §4.1，本文不复制状态列表。
 

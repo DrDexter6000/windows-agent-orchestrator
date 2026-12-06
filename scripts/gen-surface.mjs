@@ -238,7 +238,7 @@ function renderMcpToolsMd(tools) {
     + "four annotation hints, and the TOP-LEVEL input/output schema fields (name/type/required "
     + "+ enum closed sets; const is a one-value closed set). Nested object/array shapes, "
     + "patterns, bounds, and defaults are omitted — the authoritative contract is the wire "
-    + "itself (src/mcp/server.js + src/mcp/toolSurface.js).",
+    + "itself (src/mcp/tools/<tool>.js + src/mcp/server.js + src/mcp/toolSurface.js).",
     "",
   ];
   for (const tool of tools) pushToolSection(lines, tool);
@@ -302,7 +302,7 @@ function renderTranscriptEventsMd() {
     );
   }
   lines.push(
-    "`run.message` 不是落盘事件类型（RunManager 把 message 快照传给 scorecard，不写进 "
+    "`run.message` 不是落盘事件类型（Run（`src/run/run.js`）把 message 快照传给 scorecard，不写进 "
     + "transcript），因此不在本表。状态机 `reason` 的闭集见 `STATE_CHANGE_REASONS`（`src/transcript.js`）。",
     "",
   );

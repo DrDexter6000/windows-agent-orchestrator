@@ -25,7 +25,7 @@ WAO 是"装一次，开发多个项目"的工具：
 1. 角色与车道解绑：车道键=模型家族短名（清单见 `config/lanes.json`），角色是派发时按任务显式选择的帽子（`--lane <车道> --role <角色>`，角色库=`config/roles/*.md`）。
 2. 新旧 harness 用独立 agentId 并存，禁止原位换。原因：认证历史要隔离、可回退；provider 会话复用键按 canonical agentId 派生、不含 harness——原位换会把 A 通道会话续到 B 通道 harness。适用面：禁令针对新旧 harness 双活的切换；旧通道已死（订阅取消/停服）时 Owner 可裁定原位迁移（会话复用机制随迁移重估、认证历史作废重跑）。换 harness 驱动同一模型 = Owner 建新 lane 条目 + 认证，之后 Lead 派发时在既有条目间点名切换。模型面 vs runtime 面分叉：接入新模型 = lane 内操作（改既有 backend 的 model 字段）；接入新 runtime（另一 CLI/runtime 驱动）= 新 backend = Owner 裁定。操作食谱见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 3. 组合权 = Owner，选择权 = Lead。Owner 的组合动作是在车道表（`config/lanes.json`）加或改一条车道 + 付认证费；车道表里的每条车道即一条已付认证费的 lane。供应商死亡类突发允许两段式：入册先行 + 切换当刻 smoke 首跑 + 承重前补 delta。这是集合边界与纪律，不是自动 MCP 门禁（认证默认是 advisory 证据；可选的 MCP 边界认证清单门禁见 `docs/certification-runbook.md`）。
-4. 新 lane 的认证走 delta 子集 → `conditional`（`certificationScope:"delta"` 标注），全量重跑升 `certified`。检查集合与规程见 `docs/certification-runbook.md`「delta 认证规程」。
+4. 新 lane 的认证走 delta 子集 → `conditional`（`certificationScope:"delta"` 标注），strict 全量重跑且有全量资格才升 `certified`。检查集合与规程见 `docs/certification-runbook.md`「delta 认证规程」。
 
 ## 角色清单
 

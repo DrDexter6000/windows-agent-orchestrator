@@ -9,7 +9,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 看有哪些车道、能不能用 | `wao lanes`（一屏参考；出处加 `--evidence`）；`wao doctor` 做环境体检 | 「registry 配置详解」 |
+| 看有哪些车道、能不能用 | `wao lanes`（一屏参考；出处加 `--evidence`；codex 车道额度余量加 `--quota`，读不到的显示未知）；`wao doctor` 做环境体检 | 「registry 配置详解」 |
 | 在本机启用一条车道 | `wao onboarding --agent <车道>` 预览，加 `--apply` 写进 `config/agents.json` 的 `laneOverrides`。zcode 要找得到本机 `binary`；kimi 不能只靠 onboarding——先拉起 serve，再在覆盖里写 `serveUrl` 等本机值 | 「本机值（覆盖里写什么）」 |
 | 报 `registry_migration_required` | 旧格式（没有 `laneOverrides`，车道键还在 `agents` 里）：先预览、再加 `--apply` 跑 `scripts/migration/registry-lane-overrides.mjs`（自定义注册表带报错给出的 `--registry FILE`）。新格式（已有 `laneOverrides`）里 `agents` 的试验条目与车道同名：给试验条目和认证矩阵里对应的 `agentId` 改名 | 「旧格式迁移」 |
 | deepseek 车道报目录权限错（`SetNamedSecurityInfoW failed`） | 车道默认接线已关掉 harness 的写入沙箱（`DSH_PERMISSION_MODE=danger-full-access`），通常碰不到；想保留沙箱就在 `laneOverrides.<车道>` 写 `"env": {}`，并对每个项目目录跑 harness 自带的修复脚本（它会改目录权限，影响见该节） | 「deepseek 车道的目录权限前提」 |

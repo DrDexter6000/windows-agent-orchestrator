@@ -2359,9 +2359,9 @@ test("TD-138-B4: merged metadata read — malformed output fails closed, and wro
   const COMBINED = "--format=%an%x00%ae%x00%cn%x00%ce%x00%B";
   const cases = [
     ["three segments (shape rejection)", "WAO Delivery\0wao-delivery@local\0WAO Delivery",
-      /message\+identity query for HEAD returned fewer than five NUL-separated segments/],
+      /message\+identity query for the candidate commit returned fewer than five NUL-separated segments/],
     ["empty output (shape rejection)", "",
-      /message\+identity query for HEAD returned fewer than five NUL-separated segments/],
+      /message\+identity query for the candidate commit returned fewer than five NUL-separated segments/],
     ["wrong message AND wrong identity (message first)", "Attacker\0attacker@evil\0Attacker\0attacker@evil\0totally wrong message",
       /commit message \(/],
   ];

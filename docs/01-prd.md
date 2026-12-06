@@ -181,7 +181,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 ## 7. 约束
 
-- **平台**：Windows 原生，Node ESM（`"type": "module"`），Node ≥ 22
+- **平台**：Windows 原生，Node ESM（`"type": "module"`），Node 22 或 24（区间见 `docs/usage/install.md`「Node 版本」）
 - **隔离**：worktree + 进程组 + 端口表；Docker 不进核心路径
 - **依赖**：不引入依赖，除非显著降低真实复杂度（沿用 AGENTS.md）
 - **风格**：两空格缩进，async/await，命名导出，backend 行为隔离在 `src/backends/`

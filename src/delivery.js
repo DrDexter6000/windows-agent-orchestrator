@@ -1902,7 +1902,7 @@ function verifyPostCommitIntegrity(cwd, candidateCommit, canonicalBase, expected
   if (meta === null) {
     throw new DeliveryError(
       "commit_integrity",
-      "message+identity query for HEAD returned fewer than five NUL-separated segments",
+      "message+identity query for the candidate commit returned fewer than five NUL-separated segments",
     );
   }
   const msg = meta.message.trim();

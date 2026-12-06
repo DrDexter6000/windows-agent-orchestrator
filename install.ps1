@@ -260,8 +260,13 @@ function Assert-WaoNode {
     }
     Write-Host '       怎么做：装 Node 22（本机默认，推荐）：https://nodejs.org/dist/latest-v22.x/ '
     Write-Host '               或 Node 24 的 24.23.0 及以上：https://nodejs.org/dist/latest-v24.x/ '
-    Write-Host '               （装到 %LOCALAPPDATA%\Programs\nodejs-v22 或 nodejs-v24 后无需配置即可被识别；'
-    Write-Host '                 装到其它位置则设 env WAO_NODE 指向该 node.exe；也可把受支持的 Node 装到 PATH）。'
+    if ($env:WAO_NODE) {
+        Write-Host '               （把 env WAO_NODE 改指向受支持的 node.exe，或清掉它——清掉后才会查约定目录'
+        Write-Host '                 %LOCALAPPDATA%\Programs\nodejs-v22 / nodejs-v24；也可把受支持的 Node 装到 PATH）。'
+    } else {
+        Write-Host '               （装到 %LOCALAPPDATA%\Programs\nodejs-v22 或 nodejs-v24 后无需配置即可被识别；'
+        Write-Host '                 装到其它位置则设 env WAO_NODE 指向该 node.exe；也可把受支持的 Node 装到 PATH）。'
+    }
     Write-Host '               v23、v24 < 24.23.0、v25 及以后都不被支持（判定见 src/nodeVersionGuard.js）。'
     Write-Host '               本脚本不自动安装 Node。'
     Write-Host '               若 Node 刚装好仍探测不到：新开一个终端再重跑本脚本（当前会话 env 可能未刷新）。'

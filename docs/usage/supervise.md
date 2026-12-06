@@ -163,4 +163,4 @@ CLI fallback：`status` 轮询或 `tail --follow` 也能拼出观察，但语义
 
 重启之后：主机重启杀掉后台等待与全部 runner，宿主应用重启只杀等待（runner 经 WMI 启动桥存活）。回来先 `lead_preflight` 核对未结运行；等待以非 0 码退出时先看 `run_status` 再决定是否重挂。
 
-`nextStep` 是一句固定英文模板。CLI 等待结果带没等到收口时怎么接着等（按体征年龄分档，阈值同安静监督）。CLI 面写命令、带 runId；MCP 面由 `run_dispatch`、`run_continue`、`run_delivery`、`run_consult` 带（先写工具名；派发/续修/会审回执另给带 id 的 CLI 等待，宿主有后台命令行时用，放不下不加）。`run_await_result` 只在 attention 返回时带一条 `nextStep`：看摘要，需要时读 `run_activity`，继续等就把 attentionId 加进 `acknowledgedAttentionIds`；其余仍无。模板上限 480 字符（`NEXT_STEP_MAX_LEN`，超限抛错）。`run_delivery` 带 waitMs 的等待同由收口判定决定（"验证中拒收"与"reverify pending"未收口也会等；区间与缺省见[交付](delivery.md)）。
+`nextStep` 是一句固定英文模板。CLI 等待结果带没等到收口时怎么接着等（按体征年龄分档，阈值同安静监督）。CLI 面写命令、带 runId；MCP 面由 `run_dispatch`、`run_continue`、`run_delivery`、`run_consult` 带（先写工具名；派发/续修/会审回执另给带 id 的 CLI 等待，宿主有后台命令行时用，放不下不加）。`run_await_result` 只在 attention 返回时带一条 `nextStep`：看摘要，需要时读 `run_activity`，继续等就把 attentionId 加进 `acknowledgedAttentionIds`；其余仍无。模板上限 480 字符（`NEXT_STEP_MAX_LEN`）：id 太长放不下时，当前运行的 id 换成 `<runId>` / `<consultId>` 占位并说明先替换再执行（真实 id 在同一结果里），仍放不下才抛错。`run_delivery` 带 waitMs 的等待同由收口判定决定（"验证中拒收"与"reverify pending"未收口也会等；区间与缺省见[交付](delivery.md)）。

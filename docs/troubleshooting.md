@@ -94,6 +94,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **根因**：provider API 返回错误，worker runtime 把错误包进失败响应
 - **WAO 行为**：完成判定检测到错误事实即 `done(failed)` 并透传错误，不等超时
 - **修复**：按 statusCode 处理——401 查 key（§1.5 / §7.6 的 doctor 检查），quota/限流 等待或换 provider
+- **判定边界**：`request failed 401` 这种写法要在 `401` 后接冒号或报文结束才算鉴权证据；报文里偶然出现的裸 `401` 不算
 - **kimi-web 服务端故障**：终态 `failed`、本运行最后一条带字符串 `error` 的 `run.error`（`phase: wait`）且文本恰为 `kimi turn failed (…, error: provider.api_error: …)`（或只有码）时，`run_diagnose` 归 `provider_disconnect`；401/429 或产出证据等更具体规则先判。`run_activity` 的 `kind` 为 `"error"`（看板 Activity 的类型码 `ERR`）。
 
 ### 1.5 派发报 `credential missing: <ENV>`，但变量明明已 setx
@@ -190,7 +191,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 
 - **症状**：kimi web serve 里有多个会话对应已结束的 run，仍在烧 token
 - **根因**：run 结束时未被中止的会话不会被 provider 停止——无限多轮模型会一直烧到 quota
-- **现状**：`stop` 命令和 RunManager 终态清理路径都接入后台 quietness 验证——abort 后轮询会话状态与 token/message 稳定性；观察面不可读会诚实记录 unverified，确认仍 active 时告警。kimi-web 终态还会释放上游会话（`supportsSessionRelease`）；WAO 拉起的 serve 由空闲看护在闲置一段时间后优雅关停（`docs/usage/lanes.md`）
+- **现状**：`stop` 命令和 Run 的终态清理路径（`_runCleanup`，`src/run/run.js`）都接入后台 quietness 验证——abort 后轮询会话状态与 token/message 稳定性；观察面不可读会诚实记录 unverified，确认仍 active 时告警。kimi-web 终态还会释放上游会话（`supportsSessionRelease`）；WAO 拉起的 serve 由空闲看护在闲置一段时间后优雅关停（`docs/usage/lanes.md`）
 - **修复**：`wao serve sweep` 清扫 WAO 认领且 worktree 已亡的会话（默认 dry-run，`--apply` 才删）；必要时 `wao serve recycle` 重启 serve。
 - **诊断**：`wao serve status` 看实例元数据与会话计数
 

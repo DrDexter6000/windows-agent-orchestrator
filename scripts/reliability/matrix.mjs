@@ -133,7 +133,7 @@ export function dispatchHeldLanesSkipLine(skippedLanes) {
  */
 export function dispatchHeldLanesVerdictNoteLine(skippedLanes) {
   if (!Array.isArray(skippedLanes) || skippedLanes.length === 0) return null;
-  return `skipped ${skippedLanes.length} lane(s) (dispatchHold): ${skippedLanes.join(", ")} — 本结论不含这些车道（其台账旧记录保持原样）`;
+  return `skipped ${skippedLanes.length} lane(s) (dispatchHold): ${skippedLanes.join(", ")} — 本结论不含这些车道（不重跑；台账旧 case 保留，汇总按现行规则重算）`;
 }
 
 /**

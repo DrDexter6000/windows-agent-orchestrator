@@ -189,7 +189,7 @@ npm run cli -- resume <runId> --wait
 resume 的两种姿态：
 
 - 不带 `--wait`（托管）：CLI fork 一个 detached resume runner 后立即返回；runner 持有 handle、等到终态并写 ownership 心跳，监督走 `runs status` / `runs wait`。CLI 先做廉价预检（绑定的终态判定 + 首条绑定的 `session.created` / `run.started` / `prompt.sent`，最后一项是进程重放必需），已终态或不可续接就直接打印拒绝形状（`resumed:false`）、零 fork，竞态由 runner 兜底。fork 后的失败不回传：runner 向本 run 转录追加 `run.error`（phase=resume；认领冲突走下面各自的审计或清理事实），以转录为准，别只信 `resumed:true`。认领被拒写 `run.state_change_rejected`（`attemptedReason=resume_claimed`）；起进程后 rerun 被拒写清理事实（`run.stop_verified` / `run.stop_unverified`，`path=resume_claim_cleanup`、`detail=rerun_rejected`）。
-- 带 `--wait`（前台等待）：核心返回 null 或认领冲突时打印 `resumed:false`（其他拒绝照常抛错）；否则 CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的 Node v22 一节）；要存活就用托管续跑或 `--background`。
+- 带 `--wait`（前台等待）：核心返回 null 或认领冲突时打印 `resumed:false`（其他拒绝照常抛错）；否则 CLI 进程持有续跑 worker 等到自然终态，等待窗到期同 `run` 前台（通知不杀）。认领冲突打印 `{ runId, resumed: false, reason: "resume_claim_conflict", detail }`：`observed_seq_changed` / `terminal` 在认领阶段挡住、不起进程；`rerun_rejected` 是起进程后写 `run.rerun` 被拒，随即清理（同上条的清理事实）。本进程退出或被杀时 worker 被 Windows Job Object 连坐终止，这是隔离机制的设计（见[安装与配置](install.md)的「Node 版本」一节）；要存活就用托管续跑或 `--background`。
 
 ## MCP `run_dispatch`（受监督的后台派发）
 

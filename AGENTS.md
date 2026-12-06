@@ -43,7 +43,7 @@ Plain JavaScript ESM, named exports, two-space indentation, and async/await. Mat
 
 ## Boundaries
 
-- Use the npm scripts for WAO entrypoints so they select Node 22; do not change the system-wide Node version.
+- Use the npm scripts for WAO entrypoints so they select a supported Node (22, or 24 ≥24.23.0); do not change the system-wide Node version.
 - On Windows, use an explicit absolute temporary path or `os.tmpdir()`; never use ambiguous POSIX `/tmp` paths.
 - Keep WAO independent from the talking-cli project.
 - No GUI or automatic merge/release behavior unless explicitly requested.
