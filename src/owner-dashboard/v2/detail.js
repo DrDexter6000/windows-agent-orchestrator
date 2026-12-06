@@ -110,8 +110,9 @@ export const workerRef = (runId, seq = null) => evidenceCode({ runId, seq }) ?? 
 // ===== the two progress axes =====
 
 /**
- * Step marks: done (✓), current (●), future (○), unknown (?: the body cannot tell), bad (▲: a problem on
- * this step), ended (■: stopped on purpose).
+ * Step marks: done, current, future, unknown (the body cannot tell), bad (a problem on
+ * this step), ended (stopped on purpose). The view draws each as a square whose color and
+ * aria-label name the mark.
  */
 function runAxis(run, lastEffectAt) {
   const state = text(run?.state);
@@ -223,12 +224,15 @@ function healthOf(body, refMs) {
   const failure = isObject(health.failure) ? health.failure : null;
   const outcome = state === "completed" ? "completed" : state === "aborted" ? "stopped" : state === "timed_out" ? "timed_out" : state === "failed" ? "failed" : null;
   const liveness = ["progress", "process_only", "silent", "unknown"].includes(health.liveness) ? health.liveness : "unknown";
-  const tone = terminal ? (outcome === "failed" || outcome === "timed_out" ? "amber" : "gray") : liveness === "silent" || liveness === "process_only" ? "amber" : "gray";
+  // The square's color (the view draws it beside the words): completed ok, failed/timed out bad,
+  // stopped empty, silent / process-only warn, still going the running accent.
+  const tone = terminal
+    ? (outcome === "failed" || outcome === "timed_out" ? "bad" : outcome === "stopped" ? "idle" : "ok")
+    : liveness === "silent" || liveness === "process_only" ? "warn" : "run";
   return {
     terminal,
     word: terminal ? outcome : liveness,
     tone,
-    glyph: tone === "amber" ? "▲" : "●",
     progressAgoMs: ago(health.lastEffectAt),
     heartbeatAgoMs: ago(health.lastHeartbeatAt),
     failure: failure === null

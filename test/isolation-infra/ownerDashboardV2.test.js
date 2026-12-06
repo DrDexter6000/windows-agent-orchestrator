@@ -580,15 +580,15 @@ test("P10 page fragment: three pages, default Overview, project filter only on W
   assert.equal(model.POLL_MS, 5000, "lists poll every 5 seconds (A4)");
 });
 
-test("P11 top bar counts: open + unknown of the whole directory; red/amber only above zero", () => {
+test("P11 top bar counts: open + unknown of the whole directory; above zero Needs you is the solid accent chip, Alerts the warn outline", () => {
   const body = (decide, anomalies) => ({ counts: { decide, anomalies } });
   assert.deepEqual(model.topbarCounts(body({ open: 2, unknown: 1 }, { open: 0, unknown: 3 })), { needsYou: 3, alerts: 3 });
   assert.deepEqual(model.topbarCounts(body({ open: 0, unknown: 0 }, {})), { needsYou: 0, alerts: 0 });
   assert.equal(model.topbarCounts({}), null);
   assert.equal(model.topbarCounts(undefined), null);
-  assert.equal(model.countTone("needsYou", 2), "red");
+  assert.equal(model.countTone("needsYou", 2), "accent");
   assert.equal(model.countTone("needsYou", 0), "gray", "zero: label and number go gray together");
-  assert.equal(model.countTone("alerts", 1), "amber");
+  assert.equal(model.countTone("alerts", 1), "warn");
   assert.equal(model.countTone("alerts", 0), "gray");
   for (const bad of [null, undefined, NaN, -1]) {
     assert.equal(model.countTone("needsYou", bad), "gray");
@@ -1576,7 +1576,7 @@ const noopActions = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    navigate: rec("navigate"), clearFilter: rec("clearFilter"), setLang: rec("setLang"), select: rec("select"),
+    navigate: rec("navigate"), clearFilter: rec("clearFilter"), setLang: rec("setLang"), setTheme: rec("setTheme"), select: rec("select"),
     toggleLegacy: rec("toggleLegacy"), toggleResolved: rec("toggleResolved"), copyRef: rec("copyRef"),
     openWorker: rec("openWorker"), setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"),
     closeWorker: rec("closeWorker"), setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"),
@@ -1596,11 +1596,11 @@ async function attentionVm(project = null) {
 }
 const topbarOf = (net, page = "overview", nowMs = GEN_MS) => model.buildTopbar(net, page, nowMs);
 
-test("V1 top bar: WAO, three real nav buttons, counts with symbols, freshness, EN | 中 last; a count lands on its own section", async () => {
+test("V1 top bar: WAO, three real nav buttons, the counts (solid accent chip / warn outline), freshness, EN | 中 and the theme switch last; a count lands on its own section", async () => {
   const net = netOf(await getShop());
   const root = region();
   const actions = noopActions();
-  renderTopbar(root, topbarOf(net, "attention"), "en", actions);
+  renderTopbar(root, topbarOf(net, "attention"), "en", actions, "dark");
   assert.deepEqual(withText(root, "WAO").map((n) => n.className), ["brand"]);
   const nav = byTag(root, "nav")[0];
   const buttons = byTag(nav, "button");
@@ -1609,43 +1609,60 @@ test("V1 top bar: WAO, three real nav buttons, counts with symbols, freshness, E
   assert.deepEqual(buttons.map((b) => b.getAttribute("aria-current")), [null, null, "page"]);
   buttons[1].click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "workers", null]);
-  // Counts: red circle + words + number; amber triangle + words + number (the real counts: 3 and 4).
+  // Counts: the whole Needs-you badge is the one solid accent chip; Alerts is the warn outline (the real counts: 3 and 4).
   const needs = byClass(root, "badge-needsYou")[0];
   const alerts = byClass(root, "badge-alerts")[0];
-  assert.equal(needs.textContent, "●Needs you3");
-  assert.equal(alerts.textContent, "▲Alerts4");
-  assert.ok(needs.className.split(" ").includes("badge-red"));
-  assert.ok(alerts.className.split(" ").includes("badge-amber"));
-  assert.equal(byClass(needs, "sym")[0].getAttribute("aria-hidden"), "true");
+  assert.equal(needs.textContent, "Needs you3");
+  assert.equal(alerts.textContent, "Alerts4");
+  assert.ok(needs.className.split(" ").includes("badge-accent"), "needs you above zero: the solid accent chip");
+  assert.ok(alerts.className.split(" ").includes("badge-warn"), "alerts above zero: the warn outline");
   needs.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "decide"], "Needs you lands on the red section");
+  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "decide"], "Needs you lands on the decide section");
   alerts.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "anomalies"], "Alerts lands on the amber section");
-  // Freshness and language, language switch last.
+  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "anomalies"], "Alerts lands on the anomalies section");
+  // Freshness, language, and the theme switch beside it.
   assert.equal(byClass(root, "fresh")[0].textContent, "Polling 5s");
   assert.equal(byClass(root, "fresh")[0].getAttribute("role"), "status");
   const side = byClass(root, "topbar-side")[0];
-  const lastGroup = side.children[side.children.length - 1];
-  assert.equal(lastGroup.getAttribute("aria-label"), "Language");
-  assert.deepEqual(byTag(lastGroup, "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"]]);
-  byTag(lastGroup, "button")[1].click();
+  const langGroup = find(root, (n) => n.getAttribute("aria-label") === "Language")[0];
+  assert.deepEqual(byTag(langGroup, "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"]]);
+  byTag(langGroup, "button")[1].click();
   assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
+  const theme = byClass(root, "theme-btn")[0];
+  assert.equal(theme.getAttribute("type"), "button");
+  assert.equal(theme.textContent, "Dark", "the button names the current theme");
+  assert.equal(theme.getAttribute("aria-pressed"), "true", "pressed while dark");
+  theme.click();
+  assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
-test("V2 top bar: zero turns label AND number gray (symbol stays); no data reads as dashes", async () => {
+test("V1b the theme switch reads both languages and both states", () => {
+  for (const [lang, dark, light] of [["en", "Dark", "Light"], ["zh", "深色", "浅色"]]) {
+    const rootDark = region();
+    renderTopbar(rootDark, { page: "overview", counts: null, tones: { needsYou: "gray", alerts: "gray" }, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "dark");
+    assert.equal(byClass(rootDark, "theme-btn")[0].textContent, dark);
+    assert.equal(byClass(rootDark, "theme-btn")[0].getAttribute("aria-pressed"), "true");
+    const rootLight = region();
+    renderTopbar(rootLight, { page: "overview", counts: null, tones: { needsYou: "gray", alerts: "gray" }, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "light");
+    assert.equal(byClass(rootLight, "theme-btn")[0].textContent, light);
+    assert.equal(byClass(rootLight, "theme-btn")[0].getAttribute("aria-pressed"), "false");
+  }
+});
+
+test("V2 top bar: zero turns label AND number gray (no solid chip, no outline); no data reads as dashes", async () => {
   const empty = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
   const root = region();
   renderTopbar(root, topbarOf(netOf(empty)), "en", noopActions());
   for (const cls of ["badge-needsYou", "badge-alerts"]) {
     const badge = byClass(root, cls)[0];
     assert.ok(badge.className.split(" ").includes("badge-gray"), `${cls} is gray at zero`);
-    assert.ok(!/badge-(red|amber)/.test(badge.className));
-    assert.match(badge.textContent, /^[●▲]/, "the symbol is still there");
+    assert.ok(!/badge-(accent|warn)/.test(badge.className));
+    assert.match(badge.textContent, /^(Needs you|Alerts)/, "the words are there, no block");
     assert.match(badge.textContent, /0$/);
   }
   const cold = region();
   renderTopbar(cold, topbarOf(model.INITIAL_NET), "en", noopActions());
-  assert.equal(byClass(cold, "badge-needsYou")[0].textContent, "●Needs you—");
+  assert.equal(byClass(cold, "badge-needsYou")[0].textContent, "Needs you—");
   assert.equal(byClass(cold, "fresh")[0].textContent, "Loading…");
 });
 
@@ -1683,21 +1700,21 @@ test("V4 Overview (real chain): headline, since-line, project blocks, markers an
   assert.equal(byClass(root, "headline")[0].textContent, "3 projects · 6 workers running · 3 starting");
   assert.equal(byClass(root, "since")[0].textContent, "Since your last visit (3h ago): 6 finished · 2 failed");
   assert.deepEqual(byClass(root, "project-name").map((n) => n.textContent), ["shop-api", "docs-site", "mobile-app"]);
-  assert.deepEqual(byClass(root, "marker").map((n) => n.textContent), ["●3 need you", "▲4 alerts"]);
+  assert.deepEqual(byClass(root, "marker").map((n) => n.textContent), ["3 need you", "4 alerts"]);
   assert.match(byClass(root, "idle-note")[0].textContent, /^idle · last run finished 5h ago$/);
   assert.deepEqual(byClass(root, "type-row").map((n) => byClass(n, "c-type")[0].textContent), ["Coding", "Research", "Delivery review", "Coding", "Image"]);
   const [code, research, review, , image] = byClass(root, "type-row");
   assert.equal(byClass(code, "c-count")[0].textContent, "3");
   assert.equal(byClass(code, "c-lanes")[0].textContent, "glm-pro, opus");
   assert.equal(byClass(code, "c-longest")[0].textContent, "longest 38m");
-  assert.equal(byClass(code, "flag")[0].textContent, "▲run_r1silent 40m");
+  assert.equal(byClass(code, "flag")[0].textContent, "run_r1silent 40m");
   assert.equal(byClass(research, "flag")[0].textContent, "1 starting", "Starting, not queued");
   assert.equal(byClass(review, "flag")[0].textContent, "2 of 3 seats in", "a review row says how many seats have arrived");
   assert.equal(byClass(image, "flag")[0].textContent, "2 starting");
   const lane = byClass(root, "lanes")[0];
   assert.equal(byClass(lane, "lanes-title")[0].textContent, "Lanes");
   assert.equal(byClass(lane, "lanes-use")[0].textContent, "6 in use");
-  assert.match(byClass(lane, "flag")[0].textContent, /^▲kimi throttled, last seen \d\d:\d\d$/);
+  assert.match(byClass(lane, "flag")[0].textContent, /^kimi throttled, last seen \d\d:\d\d$/);
   assert.ok(!/queued/i.test(root.textContent), "never 'queued'");
 });
 
@@ -1728,11 +1745,11 @@ test("V6 Overview in 中文 (real chain): interface words change, data does not;
   renderMain(zh, vm, "zh", UI0(), noopActions());
   assert.equal(byClass(zh, "headline")[0].textContent, "3 个项目 · 6 个 worker 运行中 · 3 个启动中");
   assert.equal(byClass(zh, "since")[0].textContent, "上次来访（3 小时前）后：完成 6 项 · 失败 2 项");
-  assert.deepEqual(byClass(zh, "marker").map((n) => n.textContent), ["●3 项需要你", "▲4 项异常"]);
+  assert.deepEqual(byClass(zh, "marker").map((n) => n.textContent), ["3 项需要你", "4 项异常"]);
   assert.deepEqual(byClass(zh, "type-row").map((n) => byClass(n, "c-type")[0].textContent), ["写代码", "调研", "交付会审", "写代码", "生图"]);
   assert.equal(byClass(byClass(zh, "type-row")[2], "flag")[0].textContent, "已到 2 / 3 席");
   assert.match(byClass(zh, "idle-note")[0].textContent, /^空闲 · 上次运行结束于 5 小时前$/);
-  assert.match(byClass(zh, "lanes")[0].textContent, /车道6 条在用▲kimi 限流，最近观测于/);
+  assert.match(byClass(zh, "lanes")[0].textContent, /车道6 条在用kimi 限流，最近观测于/);
   // Verbatim data: project names, lane names, run numbers.
   const data = (root) => ({
     names: byClass(root, "project-name").map((n) => n.textContent),
@@ -1776,8 +1793,8 @@ test("V8 Attention (real chain): two sections with symbol + words + count; colla
   const root = region();
   renderMain(root, await attentionVm(), "en", UI0(), noopActions());
   const [needs, alerts, resolved] = byClass(root, "section");
-  assert.equal(byClass(needs, "section-title")[0].textContent, "Needs you●3", "the count includes the older group");
-  assert.equal(byClass(alerts, "section-title")[0].textContent, "Alerts▲4");
+  assert.equal(byClass(needs, "section-title")[0].textContent, "Needs you3", "the count includes the older group");
+  assert.equal(byClass(alerts, "section-title")[0].textContent, "Alerts4");
   assert.equal(byClass(needs, "sort-hint")[0].textContent, "involved workers › duration");
   const rowTitles = (section) => byClass(section, "item-title").map((n) => n.textContent);
   assert.deepEqual(rowTitles(needs), ["Delivery review split · Order export", "Verification failed · Refactor payment module"], "the older group is not listed until opened");
@@ -1987,7 +2004,7 @@ test("V12 Attention: empty sections say so; the project chip shows the project N
   const root = region();
   renderMain(root, mainOf(netOf(calm), "attention"), "en", UI0(), noopActions());
   assert.deepEqual(byClass(root, "empty").map((n) => n.textContent), ["Nothing needs your decision.", "No alerts."]);
-  assert.deepEqual(byClass(root, "section-count").map((n) => n.className), ["section-count tone-gray", "section-count tone-gray"]);
+  assert.deepEqual(byClass(root, "section-count").map((n) => n.className), ["section-count tone-mute", "section-count tone-mute"]);
   // A project whose slug carries a hash: the page shows the name.
   const slug = "acme-8629bc9a";
   const snap = snapshotOf({
@@ -2285,12 +2302,32 @@ test("G8 the static table and the old guard: v2 files are all reachable only thr
   for (const name of readdirSync(V2)) assert.ok(V2_FILES.includes(name), `unexpected file in v2/: ${name}`);
 });
 
-// ----- visual spec -----
+// ----- visual spec (style E: industrial skeleton x champagne gold; dark default, light on switch) -----
 
-const cssVar = (css, name) => {
-  const m = new RegExp(`--${name}:\\s*(#[0-9A-Fa-f]{6})`).exec(css);
-  assert.ok(m, `css variable --${name}`);
-  return m[1];
+/** One `selector { … }` rule body, or "" when absent. */
+const cssRule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*+?^$\\/]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(readV2("styles.css"))?.[1] ?? "";
+/** The variable declarations of one theme block (`:root` = light, `:root[data-theme="dark"]` = dark). */
+const themeBlock = (css, dark) => {
+  const block = (dark ? /:root\[data-theme="dark"\]\s*\{([^}]*)\}/ : /(?:^|\n):root\s*\{([^}]*)\}/).exec(css);
+  assert.ok(block, dark ? "the dark theme block exists" : "the light theme block exists");
+  return block[1];
+};
+const varsOf = (block) => Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+
+// Spec §2.1, both sets verbatim.
+const PALETTE = {
+  light: {
+    bg: "#f3f0e8", surf: "#faf8f2", fg: "#1d1c18", mute: "#6f6a5d", faint: "#9c9686",
+    line: "#e2ddd0", line2: "#c9c2b0",
+    accent: "#806229", "accent-soft": "rgba(128,98,41,.14)", "accent-line": "rgba(128,98,41,.45)", "on-accent": "#faf8f2",
+    ok: "#58744c", warn: "#a65519", bad: "#a5503f",
+  },
+  dark: {
+    bg: "#0d0e0c", surf: "#121310", fg: "#ece6d6", mute: "#9a9483", faint: "#625e53",
+    line: "#1d1d19", line2: "#3a382f",
+    accent: "#c8a96a", "accent-soft": "rgba(200,169,106,.16)", "accent-line": "rgba(200,169,106,.45)", "on-accent": "#0d0e0c",
+    ok: "#9db592", warn: "#e0894a", bad: "#c8776a",
+  },
 };
 
 function luminance(hex) {
@@ -2305,72 +2342,110 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test("G9 the palette is CSS variables with the designed values", () => {
+test("G9 the palette is two theme blocks with the designed values; color literals live only in them", () => {
   const css = readV2("styles.css");
-  const expected = {
-    ink: "#20252B", "ink-2": "#5F6873", line: "#D8DDE3", red: "#B4232C", "red-bg": "#FAEAEB", amber: "#895300", "amber-bg": "#FFF4DB",
-    page: "#F6F7F8", surface: "#FFFFFF", selected: "#ECEFF2", skeleton: "#E9E7E5",
-  };
-  for (const [name, hex] of Object.entries(expected)) assert.equal(cssVar(css, name).toUpperCase(), hex, `--${name}`);
-  // Colors are written once, as variables (the rest of the stylesheet refers to them). Comments are
-  // stripped first: batch 143b's motion attribution names the motion-prompt issue numbers (#068 …), which
-  // are not colors.
-  const outsideRoot = css.replace(/:root\s*\{[^}]*\}/, "").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(outsideRoot, /#[0-9A-Fa-f]{3,8}\b/, "no color literal outside :root");
+  for (const theme of ["light", "dark"]) {
+    const vars = varsOf(themeBlock(css, theme === "dark"));
+    for (const [name, value] of Object.entries(PALETTE[theme])) {
+      assert.equal(vars[name], value, `--${name} (${theme})`);
+    }
+  }
+  assert.equal(varsOf(themeBlock(css, true)).accent, PALETTE.dark.accent, "dark is its own set, not a rerun of light");
+  // Dark is the default: the page carries data-theme="dark" and the stylesheet keys the dark block on it.
+  assert.match(readV2("index.html"), /data-theme="dark"/);
+  assert.match(css, /:root\[data-theme="dark"\]/);
+  // Colors are written once, inside the two variable blocks (the rest of the stylesheet refers to them).
+  // Comments are stripped first: the motion attribution names issue numbers (#068 …), which are not colors.
+  const outsideVars = css
+    .replace(/:root\s*\{[^}]*\}/, "")
+    .replace(/:root\[data-theme="dark"\]\s*\{[^}]*\}/, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(outsideVars, /#[0-9A-Fa-f]{3,8}\b/, "no hex literal outside the two blocks");
+  assert.doesNotMatch(outsideVars, /\b(?:rgb|rgba|hsl|hsla)\(/i, "no rgb(a)/hsl(a) literal outside the two blocks");
 });
 
-test("G10 layout numbers: 64px top bar, 48px page margins, 3px charcoal section rules, 4px radius, no shadows", () => {
+test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators, the 24px grid on the page base, no shadows or decorative gradients", () => {
   const css = readV2("styles.css");
-  assert.match(css, /--topbar-h:\s*64px/);
-  assert.match(css, /--gutter:\s*48px/);
-  assert.match(css, /\.topbar\s*\{[^}]*padding:\s*0 var\(--gutter\)/);
-  assert.match(css, /\.page\s*\{[^}]*padding:\s*32px var\(--gutter\)/);
-  assert.match(css, /\.project\s*\{[^}]*border-top:\s*3px solid var\(--ink\)/);
-  assert.match(css, /\.section\s*\{[^}]*border-top:\s*3px solid var\(--ink\)/);
-  assert.match(css, /\.item\s*\{[^}]*border-bottom:\s*1px solid var\(--line\)/);
-  assert.match(css, /\.btn\s*\{[^}]*border-radius:\s*4px/);
+  // 圆角一律为 0: no non-zero radius declaration survives.
+  for (const m of css.matchAll(/border-radius:\s*([^;]+);/g)) assert.equal(m[1].trim(), "0", `border-radius must be 0, got ${m[0]}`);
+  // Cards, buttons, inputs: 1.5px borders; separators: 1px.
+  assert.match(cssRule(".btn"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".chip"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".wk-select, .wk-search"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".wcard"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".item"), /border-bottom:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".project"), /border-top:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".section"), /border-top:\s*1px solid var\(--line\)/);
+  // The page base carries the 24px grid; card faces are solid and cover it.
+  const body = cssRule("body");
+  assert.match(body, /background-color:\s*var\(--bg\)/);
+  assert.match(body, /background-image:\s*linear-gradient\((?:var\(--line\)[^)]*\)|90deg,\s*var\(--line\)[^)]*\)),\s*linear-gradient\(90deg,\s*var\(--line\)[^)]*\)/);
+  assert.match(body, /background-size:\s*24px 24px/);
+  for (const selector of [".topbar", ".sidebar", ".wcard", ".ref"]) {
+    assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
+  }
   assert.doesNotMatch(css, /box-shadow|text-shadow|drop-shadow/);
-  // Type scale: serif titles, sans body, mono figures.
-  assert.match(css, /\.headline\s*\{[^}]*font:\s*600 36px\/48px var\(--serif\)/);
-  assert.match(css, /\.section-title\s*\{[^}]*font:\s*600 26px\/34px var\(--serif\)/);
-  assert.match(css, /\.project-name\s*\{[^}]*font:\s*600 22px\/30px var\(--serif\)/);
-  assert.match(css, /body\s*\{[^}]*font:\s*400 15px\/22px var\(--sans\)/);
-  assert.match(css, /\.mono\s*\{[^}]*font-size:\s*13px;[^}]*line-height:\s*20px/);
+  // The only gradients are the grid lines and the skeleton's sweep band (both drawn with variables).
+  const gradients = [...css.matchAll(/linear-gradient\(([^;)]*)/g)].map((m) => m[1]);
+  assert.ok(gradients.every((g) => g.includes("var(--")), `every gradient draws with variables (${gradients.length})`);
+  // Type scale of spec §3.
+  assert.match(cssRule(".brand"), /font:\s*600 20px\/\d+px var\(--font\)/);
+  assert.match(cssRule(".brand"), /letter-spacing:\s*-0\.02em/);
+  assert.match(cssRule(".headline"), /font:\s*600 20px\/\d+px var\(--font\)/);
+  assert.match(cssRule(".wcard-title"), /font:\s*600 15\.5px\/30px var\(--font\)/);
+  assert.match(cssRule("body"), /font:\s*400 14px\/21px var\(--font\)/);
+  assert.match(cssRule(".mono"), /font-size:\s*13px/);
+  assert.match(cssRule(".mono"), /line-height:\s*20px/);
+  // Small labels (section titles, page tabs, lane names): uppercase with tracking.
+  for (const selector of [".nav-btn", ".section-title", ".sb-tab"]) {
+    assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
+    assert.match(cssRule(selector), /letter-spacing:\s*0\.1em/, `${selector} carries tracking`);
+  }
 });
 
-test("G11 fonts: system fallback stacks only; LATIN faces first, then the CJK faces (so English headings never land on SimSun)", () => {
+test("G11 fonts: the two Windows system stacks only; no serif anywhere; tabular figures; families only through the variables", () => {
   const css = readV2("styles.css");
   const stack = (name) => new RegExp(`--${name}:\\s*([^;]+);`).exec(css)[1].trim();
-  assert.equal(stack("serif"), 'Georgia, Cambria, "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif');
-  assert.equal(stack("sans"), '"Segoe UI", "Helvetica Neue", Arial, "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif');
-  assert.equal(stack("mono"), '"IBM Plex Mono", "Cascadia Mono", Consolas, monospace');
-  for (const name of ["serif", "sans"]) {
-    const members = stack(name).split(",").map((m) => m.trim().replace(/^"|"$/g, ""));
-    const firstCjk = members.findIndex((m) => /Source Han|Noto .* CJK|Songti|SimSun|YaHei|PingFang/.test(m));
-    assert.ok(firstCjk > 0, `${name}: a Latin face comes before the first CJK face`);
-    assert.ok(members.slice(0, firstCjk).every((m) => !/SimSun|YaHei|PingFang|Songti|CJK|Source Han/.test(m)), `${name}: nothing CJK among the Latin faces`);
-    assert.equal(members.indexOf("SimSun") === -1 || members.indexOf("SimSun") > firstCjk - 1, true);
-  }
-  assert.match(css, /\.headline\s*\{[^}]*font:\s*600 /, "the headings keep weight 600");
+  assert.equal(stack("font"), '"Bahnschrift", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif');
+  assert.equal(stack("mono"), '"Cascadia Mono", Consolas, monospace');
+  const latin = stack("font").split(",")[0].trim().replace(/^"|"$/g, "");
+  assert.equal(latin, "Bahnschrift", "a Latin face comes before the CJK faces");
+  assert.doesNotMatch(css, /Georgia|Times New Roman|SimSun|Songti|Source Han|Noto.*CJK|IBM Plex|Segoe|Helvetica|Arial|PingFang/, "no face of the old stacks remains");
+  assert.doesNotMatch(css, /--serif/);
+  assert.match(css, /font-variant-numeric:\s*tabular-nums/, "figures are tabular");
   assert.doesNotMatch(css, /@font-face|url\(|fonts\.googleapis|woff/i);
   const fontFamilies = [...css.matchAll(/font-family:\s*([^;]+);/g)].map((m) => m[1].trim());
-  assert.ok(fontFamilies.every((f) => f === "var(--mono)"), "font-family only through the variables");
+  assert.ok(fontFamilies.every((f) => f === "var(--font)" || f === "var(--mono)"), `font-family only through the variables, got ${[...new Set(fontFamilies)]}`);
 });
 
-test("G12 WCAG AA: every text pair measures >= 4.5:1; focus ring and chevron >= 3:1", () => {
+test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors text; the focus ring is the accent", () => {
   const css = readV2("styles.css");
-  const c = (name) => cssVar(css, name);
-  const pairs = [
-    ["ink on page", c("ink"), c("page")], ["ink on surface", c("ink"), c("surface")], ["ink on selected row", c("ink"), c("selected")],
-    ["secondary on page", c("ink-2"), c("page")], ["secondary on surface", c("ink-2"), c("surface")], ["secondary on selected row", c("ink-2"), c("selected")],
-    ["red on page", c("red"), c("page")], ["red on surface", c("red"), c("surface")], ["red on selected row", c("red"), c("selected")], ["red on its tint", c("red"), c("red-bg")],
-    ["amber on page", c("amber"), c("page")], ["amber on surface", c("amber"), c("surface")], ["amber on selected row", c("amber"), c("selected")], ["amber on its tint", c("amber"), c("amber-bg")],
-  ];
-  for (const [what, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${what}: ${contrast(fg, bg).toFixed(2)}:1`);
-  assert.ok(contrast(c("focus"), c("page")) >= 3 && contrast(c("focus"), c("selected")) >= 3, "focus ring");
-  assert.ok(contrast(c("ink-2"), c("selected")) >= 3, "chevron");
-  // Keyboard: a visible focus style on every button.
-  assert.match(css, /button:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)/);
+  for (const theme of ["light", "dark"]) {
+    const vars = varsOf(themeBlock(css, theme === "dark"));
+    const c = (name) => {
+      const hex = vars[name];
+      assert.match(hex, /^#[0-9A-Fa-f]{6}$/, `${theme}.${name}`);
+      return hex;
+    };
+    const pairs = [
+      ["fg on bg", c("fg"), c("bg")], ["fg on surf", c("fg"), c("surf")],
+      ["mute on bg", c("mute"), c("bg")], ["mute on surf", c("mute"), c("surf")],
+      ["accent on bg", c("accent"), c("bg")], ["accent on surf", c("accent"), c("surf")],
+      ["warn on bg", c("warn"), c("bg")], ["warn on surf", c("warn"), c("surf")],
+      ["bad on bg", c("bad"), c("bg")], ["bad on surf", c("bad"), c("surf")],
+      ["ok on bg", c("ok"), c("bg")], ["ok on surf", c("ok"), c("surf")],
+      ["on-accent on accent", c("on-accent"), c("accent")],
+    ];
+    for (const [what, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${theme}: ${what}: ${contrast(fg, bg).toFixed(2)}:1`);
+    assert.ok(contrast(c("accent"), c("bg")) >= 3 && contrast(c("accent"), c("surf")) >= 3, `${theme}: focus ring`);
+  }
+  // --faint misses 3:1 in both themes: lines, empty squares and placeholders only, never text.
+  for (const m of css.matchAll(/(?<![-\w])color:\s*([^;]+);/g)) {
+    assert.ok(!m[1].includes("var(--faint)"), `text must not take --faint: ${m[0]}`);
+  }
+  // Keyboard: a visible accent focus ring on every button, 2px, offset outward.
+  assert.match(cssRule("button:focus-visible"), /outline:\s*2px solid var\(--accent\)/);
+  assert.match(cssRule("button:focus-visible"), /outline-offset:\s*2px/);
   assert.doesNotMatch(css, /outline:\s*(none|0)\b/);
 });
 
@@ -2427,7 +2502,7 @@ test("G14 keyboard-first: only <button>s are clickable, whatever the page; no fa
   assert.doesNotMatch(views, /role:\s*"(button|link|tab|menuitem)"/, "no fake buttons");
   assert.deepEqual([...codeOf("views.js").matchAll(/tabindex[^,}]*/g)].map((m) => m[0].trim()), ['tabindex: "-1"'], "one tabindex in the code");
   assert.doesNotMatch(readV2("index.html"), /tabindex/i, "no tabindex in the page");
-  assert.match(readV2("index.html"), /<html lang="en">/, "English is the default document language");
+  assert.match(readV2("index.html"), /<html lang="en" data-theme="dark">/, "English document, dark theme until the Owner switches");
 });
 test("G15 app.js: the clipboard failure falls back to selecting the text; no write to the server exists", () => {
   const app = sourceOf("app.js");
@@ -2490,4 +2565,72 @@ test("G19 freshness is derived from the clock at every redraw (never frozen in t
   // A switch to another page fetches that page at once (a cached page older than the newest publication is Stale until then).
   assert.match(app, /if \(pageChanged\) pollSoon\(\);/);
   assert.match(app, /if \(polling\) pollAgain = true;/, "a switch during a round is not lost: the next round starts right after it");
+});
+
+// ----- theme switch (style E: dark default, light only after the Owner switches) -----
+
+test("G20 the theme: dark is the default and every failure's fallback; the choice is stored under wao_v2_theme and reaches <html> only in app.js", () => {
+  // A closed set of two, dark first; anything unreadable is dark.
+  assert.deepEqual([...i18n.THEMES], ["dark", "light"]);
+  assert.equal(i18n.DEFAULT_THEME, "dark");
+  assert.equal(i18n.THEME_STORAGE_KEY, "wao_v2_theme");
+  assert.equal(i18n.isTheme("dark"), true);
+  assert.equal(i18n.isTheme("light"), true);
+  assert.equal(i18n.isTheme("DARK"), false, "case-sensitive, like the language");
+  assert.equal(i18n.resolveTheme("light"), "light");
+  for (const junk of [null, undefined, "", "system", "Dark", "dark "]) assert.equal(i18n.resolveTheme(junk), "dark", String(junk));
+  // The words live in the string table (both languages).
+  assert.equal(i18n.t("en", "theme.dark"), "Dark");
+  assert.equal(i18n.t("en", "theme.light"), "Light");
+  assert.equal(i18n.t("zh", "theme.dark"), "深色");
+  assert.equal(i18n.t("zh", "theme.light"), "浅色");
+  // The page ships dark and carries no fixed color-scheme meta (the stylesheet follows the theme).
+  const html = readV2("index.html");
+  assert.match(html, /<html lang="en" data-theme="dark">/);
+  assert.doesNotMatch(html, /color-scheme/);
+  const css = readV2("styles.css");
+  assert.match(css, /(?:^|\n)html\s*\{[^}]*color-scheme:\s*light/);
+  assert.match(css, /html\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*dark/);
+  // The app reads and writes the key only through store.js (its try/catch is the failure fallback) and
+  // applies it to documentElement; resolveTheme decides, so a corrupt record falls back to dark.
+  const app = codeOf("app.js");
+  assert.match(app, /resolveTheme\(readStored\(local, THEME_STORAGE_KEY\)\)/);
+  assert.match(app, /writeStored\(local, THEME_STORAGE_KEY, next\)/);
+  assert.match(app, /document\.documentElement\.setAttribute\("data-theme", state\.theme\)/);
+  assert.match(app, /renderTopbar\((?:[^()]*|\([^)]*\))*state\.theme\)/, "the bar is drawn for the current theme");
+  // The DOM-free modules stay DOM-free (i18n gained the theme helpers; G6 re-runs over all of them).
+  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js"]) {
+    assert.doesNotMatch(codeOf(name), /\b(document|window|navigator|localStorage|sessionStorage|location|history|fetch|setTimeout)\b/, name);
+  }
+});
+
+test("V19 every status square is an 8px block with a readable text alternative; the old glyph characters are gone", async () => {
+  const TONES = new Set(["sym-run", "sym-warn", "sym-bad", "sym-ok", "sym-idle", "sym-unknown"]);
+  const checkSquares = (root, where) => {
+    const squares = byClass(root, "sym");
+    assert.ok(squares.length > 0, `${where}: squares are drawn`);
+    for (const sq of squares) {
+      const tones = sq.className.split(" ").filter((c) => c.startsWith("sym-"));
+      assert.equal(tones.length, 1, `${where}: exactly one state tone (${sq.className})`);
+      assert.ok(TONES.has(tones[0]), `${where}: ${tones[0]} is a state tone`);
+      const label = sq.getAttribute("aria-label");
+      assert.ok(typeof label === "string" && label.length > 0, `${where}: the square says what it means (${label})`);
+    }
+  };
+  // Top bar has no squares at all (the chips are the marks themselves).
+  const top = region();
+  renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions());
+  assert.equal(byClass(top, "sym").length, 0, "the counts carry words and numbers, not squares");
+  // Overview: markers, unhealthy flags, throttled lanes.
+  const overview = region();
+  renderMain(overview, await overviewVm(), "en", UI0(), noopActions());
+  checkSquares(overview, "overview");
+  // Attention: section heads and every row, open and resolved.
+  const attention = region();
+  renderMain(attention, await attentionVm(), "en", { ...UI0(), resolvedOpen: true }, noopActions());
+  checkSquares(attention, "attention");
+  // No glyph character anywhere on the drawn pages (separators are words).
+  for (const root of [overview, attention]) {
+    assert.ok(!/[●▲✓■○?]/.test(root.textContent), "the old symbols are gone; the words and colors carry the meaning");
+  }
 });

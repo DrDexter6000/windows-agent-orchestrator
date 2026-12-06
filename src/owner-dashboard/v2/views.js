@@ -40,7 +40,11 @@ export function h(tag, props, ...children) {
   return node;
 }
 
-export const symbol = (glyph, tone = null) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, "aria-hidden": "true", text: glyph });
+/**
+ * A status square: an 8px block colored by `tone` (run | warn | bad | ok | idle | unknown), with the
+ * state named in words as its accessible label — meaning never rests on color alone.
+ */
+export const symbol = (tone, label) => h("span", { class: tone === null ? "sym" : `sym sym-${tone}`, role: "img", "aria-label": label ?? "" });
 export const chevron = (open) => h("span", { class: open ? "chev chev-open" : "chev", "aria-hidden": "true" });
 
 /** Add one class name to a node (the fake DOMs of the tests have plain className strings, as do real nodes). */
@@ -141,7 +145,6 @@ function badge(kind, count, tone, lang, actions, anim = null) {
       "data-fk": `top:${kind}`,
       on: { click: () => actions.navigate("attention", null, needs ? "decide" : "anomalies") },
     },
-    symbol(needs ? "●" : "▲"),
     h("span", { class: "badge-label", text: t(lang, needs ? "top.needsYou" : "top.alerts") }),
     h("span", { class: "badge-n mono", text: count === null ? "—" : String(count) }),
   );
@@ -158,9 +161,21 @@ function langButton(code, label, lang, actions) {
   });
 }
 
+/** The theme switch beside the language group: pressed while dark, labeled with the current theme. */
+function themeButton(theme, lang, actions) {
+  return h("button", {
+    type: "button",
+    class: "theme-btn",
+    "aria-pressed": theme === "dark" ? "true" : "false",
+    "data-fk": "theme",
+    on: { click: () => actions.setTheme(theme === "dark" ? "light" : "dark") },
+    text: t(lang, theme === "dark" ? "theme.dark" : "theme.light"),
+  });
+}
+
 const separator = () => h("span", { class: "sep", "aria-hidden": "true", text: "|" });
 
-function topbarNodes(vm, lang, actions, anim) {
+function topbarNodes(vm, lang, actions, anim, theme) {
   const nav = h(
     "nav",
     { class: "nav", "aria-label": t(lang, "nav.label") },
@@ -190,6 +205,8 @@ function topbarNodes(vm, lang, actions, anim) {
       separator(),
       langButton("zh", "中", lang, actions),
     ),
+    separator(),
+    themeButton(theme, lang, actions),
   );
   return [h("div", { class: "topbar-inner" }, h("span", { class: "brand", text: "WAO" }), nav, side)];
 }
@@ -197,7 +214,10 @@ function topbarNodes(vm, lang, actions, anim) {
 /** The count of the last draw, per bar: a +1 bumps (300 ms), a clear recedes (250 ms), the first 200 ms. */
 const lastCounts = new WeakMap();
 
-export function renderTopbar(root, vm, lang, actions) {
+/**
+ * Draw the top bar. `theme` ("dark" | "light") takes part in the signature, so a switch redraws.
+ */
+export function renderTopbar(root, vm, lang, actions, theme = "dark") {
   const previous = lastCounts.get(root);
   const animFor = (kind, count) => {
     if (count === null || count === undefined) return null;
@@ -212,7 +232,7 @@ export function renderTopbar(root, vm, lang, actions) {
     needsYou: animFor("needsYou", vm.counts === null ? null : vm.counts.needsYou),
     alerts: animFor("alerts", vm.counts === null ? null : vm.counts.alerts),
   };
-  const redrew = mount(root, JSON.stringify([vm, lang]), () => topbarNodes(vm, lang, actions, anim));
+  const redrew = mount(root, JSON.stringify([vm, lang, theme]), () => topbarNodes(vm, lang, actions, anim, theme));
   if (redrew) {
     lastCounts.set(root, {
       needsYou: vm.counts === null ? null : vm.counts.needsYou,
@@ -262,11 +282,11 @@ function sinceLine(since, lang) {
   return t(lang, key, { ago: formatAgo(lang, since.agoMs), counts: counts.join(" · ") });
 }
 
-function marker(tone, glyph, label, focusKey, onClick) {
+function marker(tone, label, focusKey, onClick) {
   return h(
     "button",
     { type: "button", class: `marker marker-${tone}`, "data-fk": focusKey, on: { click: onClick } },
-    symbol(glyph),
+    symbol(tone, label),
     h("span", { text: label }),
   );
 }
@@ -289,8 +309,8 @@ function typeRowNode(row, lang, actions) {
       { class: "c-flags" },
       row.unhealthy.map((entry) => h(
         "span",
-        { class: "flag flag-amber" },
-        symbol("▲"),
+        { class: "flag flag-warn" },
+        symbol("warn", t(lang, `health.${entry.health}`)),
         // The named run opens straight in the Workers side panel.
         h("button", {
           type: "button",
@@ -323,10 +343,10 @@ function projectNode(block, truncated, lang, actions) {
     "div",
     { class: "markers" },
     block.decide > 0
-      ? marker("red", "●", tn(lang, "ov.needYou", block.decide), `mk:decide:${block.slug}`, () => actions.navigate("attention", block.slug, "decide"))
+      ? marker("warn", tn(lang, "ov.needYou", block.decide), `mk:decide:${block.slug}`, () => actions.navigate("attention", block.slug, "decide"))
       : null,
     block.anomalies > 0
-      ? marker("amber", "▲", tn(lang, "ov.alert", block.anomalies), `mk:anomalies:${block.slug}`, () => actions.navigate("attention", block.slug, "anomalies"))
+      ? marker("warn", tn(lang, "ov.alert", block.anomalies), `mk:anomalies:${block.slug}`, () => actions.navigate("attention", block.slug, "anomalies"))
       : null,
   );
   if (block.idle) {
@@ -353,8 +373,8 @@ function laneNode(lanes, lang) {
     h("span", { class: "lanes-use", text: tn(lang, "ov.lanesInUse", lanes.inUse) }),
     lanes.throttled.map((lane) => h(
       "span",
-      { class: "flag flag-amber" },
-      symbol("▲"),
+      { class: "flag flag-warn" },
+      symbol("warn", t(lang, lane.quota ? "kind.quota_exhausted" : "kind.rate_limited")),
       h("span", { text: t(lang, lane.quota ? "ov.laneQuota" : "ov.laneThrottled", { lane: lane.laneKey, time: formatClock(lane.observedAtMs) }) }),
     )),
   );
@@ -518,10 +538,17 @@ function itemMeta(item, lang) {
   }
   return [names, several, duration].filter((part) => part !== null && part !== "").join(" · ");
 }
+/** The square of an Attention row: decide = needs you (warn), a failed anomaly = bad, the rest warn, resolved = ok. */
+function itemSquare(item, lang) {
+  if (item.section === "decide") return symbol("warn", t(lang, "at.needsYou"));
+  if (item.section === "resolved") return symbol("ok", t(lang, "at.d.resolved"));
+  if (item.kind === "failed") return symbol("bad", t(lang, "kind.failed"));
+  return symbol("warn", t(lang, "at.alerts"));
+}
+
 function itemRow(item, index, lang, ui, actions, isNew = false) {
   const selected = ui.selected === item.id;
   const detailId = `detail-${item.section}-${index}`;
-  const [tone, glyph] = item.section === "decide" ? ["red", "●"] : item.section === "anomalies" ? ["amber", "▲"] : ["gray", "✓"];
   const title = item.headline === null ? kindLabel(item.kind, lang) : `${kindLabel(item.kind, lang)} · ${item.headline}`;
   const classes = ["item"];
   if (selected) classes.push("item-selected");
@@ -540,7 +567,7 @@ function itemRow(item, index, lang, ui, actions, isNew = false) {
         "data-fk": `item:${item.id}`,
         on: { click: () => actions.select(item.id) },
       },
-      h("span", { class: `sym sym-${tone}`, "aria-hidden": "true", text: glyph }),
+      itemSquare(item, lang),
       h(
         "span",
         { class: "item-title" },
@@ -565,7 +592,7 @@ function disclosure(label, open, focusKey, onClick) {
 
 function sectionNode(kind, section, lang, ui, actions, fresh) {
   const decide = kind === "decide";
-  const tone = section.total === 0 ? "gray" : decide ? "red" : "amber";
+  const tone = section.total === 0 ? "mute" : "warn";
   const open = ui.legacyOpen[kind] === true;
   const isNew = (item) => fresh.has(`${item.section}:${item.id}`);
   const list = [];
@@ -580,7 +607,7 @@ function sectionNode(kind, section, lang, ui, actions, fresh) {
   }
   return h(
     "section",
-    { class: `section section-${decide ? "red" : "amber"}`, "data-section": kind },
+    { class: `section section-${decide ? "decide" : "anomalies"}`, "data-section": kind },
     h(
       "div",
       { class: "section-head" },
@@ -589,7 +616,7 @@ function sectionNode(kind, section, lang, ui, actions, fresh) {
         // tabindex -1: focusable by code only (focusSection), never a tab stop.
         { class: "section-title", tabindex: "-1", "data-section-title": kind },
         h("span", { text: t(lang, decide ? "at.needsYou" : "at.alerts") }),
-        h("span", { class: `section-count tone-${tone}` }, symbol(decide ? "●" : "▲"), h("span", { class: "mono", text: String(section.total) })),
+        h("span", { class: `section-count tone-${tone}` }, symbol("warn", t(lang, decide ? "at.needsYou" : "at.alerts")), h("span", { class: "mono", text: String(section.total) })),
       ),
       h("span", { class: "sort-hint", text: t(lang, decide ? "at.sort.decide" : "at.sort.anomalies") }),
     ),

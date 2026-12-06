@@ -141,10 +141,13 @@ export function topbarCounts(overview) {
   return { needsYou: openAndUnknown(counts.decide), alerts: openAndUnknown(counts.anomalies) };
 }
 
-/** red / amber only while the count is above zero; zero (or no data) is gray. */
+/**
+ * The look of a top-bar count: above zero, Needs you is the solid accent chip (the one accent block
+ * of the screen) and Alerts the warn outline; zero (or no data) is gray — words and number together.
+ */
 export function countTone(kind, n) {
   if (!Number.isFinite(n) || n <= 0) return "gray";
-  return kind === "needsYou" ? "red" : "amber";
+  return kind === "needsYou" ? "accent" : "warn";
 }
 
 // ===== one polling cycle -> what the page may show =====
