@@ -1,15 +1,15 @@
 import { mkdir } from "node:fs/promises";
-import { lstatSync, existsSync, readFileSync, realpathSync, statSync, openSync, readSync, closeSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, projectCorrections, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
 import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from "./projectIdentity.js";
-import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError, listTranscriptsDeep } from "./projectBuckets.js";
+import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError } from "./projectBuckets.js";
 import {
   createWorktree, createReadOnlyClone, removeWorktree, removeWorktreeNoForce, removeReadOnlyClone,
-  recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, listWorktreePaths, ISOLATION_ROOT_LINK_CODE,
+  recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict, ISOLATION_ROOT_LINK_CODE,
   LEAD_WORKSPACE_CLONE_NAME_RE, LEAD_WORKSPACE_STORE_DIR, leadWorkspaceCloneRootPath,
   proveCloneLeafIdentity, sameRealPathIdentity,
 } from "./isolation.js";
@@ -17,15 +17,12 @@ import { checkScorecard } from "./scorecard.js";
 import { raiseAlert } from "./alerts.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "./frictionLog.js";
 import { assessRunEvidence } from "./runEvidenceAssessment.js";
-import { createSecretRedactor, redactSecretShapes } from "./secretRedaction.js";
+import { createSecretRedactor } from "./secretRedaction.js";
 import { prepareDeliveryRequest, packageDelivery as defaultPackageDelivery, proveLinkedWorktree, isValidRunId, DeliveryError, gitChildEnv, isCanonicalCommitId } from "./delivery.js";
 import { classifyDeliveryError } from "./deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "./deliveryVerification.js";
 import { loadRoleContract, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification, roleContractSha256, declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "./application/roleContract.js";
 import { assertNotNestedDispatchContext } from "./nestedDispatchGuard.js";
-// TD-377：resume 清理新进程时的保守本机 pid 存活探测（与 stop/settle 同一个
-// liveness SSOT；shared 层，core 下向 import 合法）。
-import { isPidAlive } from "./application/ownerLiveness.js";
 // TD-377 续修：证停面静态接线——动态 import 失败会在核验前抛错、盖掉调用方的
 // 原错误；两处探针模块都是 shared/backends 下向依赖，静态 import 合法。
 import { verifyProcessExit } from "./application/processStopVerify.js";
