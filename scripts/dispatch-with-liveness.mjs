@@ -34,7 +34,7 @@
 //                 silent 闭集，与 `runs wait` 同一算法；message/command/tool_use/
 //                 file_written 是其计数内核 ACTIVITY_KIND_MAP 的确定子集）
 //   - 证停：      transcript 的 run.stop_verified / run.stop_unverified 事实
-//                 （src/runManager.js _verifyStopQuietIfCapable 写入面）
+//                 （src/run/run.js _verifyStopQuietIfCapable 写入面）
 //   - 会话是否活过进程：backend 实例的 sessionOutlivesProcess 属性
 //                 （src/backends/factory.js 构造，零副作用；不按 runtime 名分支）
 //
@@ -302,7 +302,7 @@ export function shouldRedispatch(runSummary) {
 
   // auditor F3：显式未证停事实（run.stop_unverified）必须阻断——backend 类别是
   // 注册表层的类事实（“该类 backend 进程退出即无会话残留”），不是本 run 进程
-  // 已退出的证据；终态先于 cleanup 证停写入（runManager._verifyStopQuietIfCapable），
+  // 已退出的证据；终态先于 cleanup 证停写入（Run._verifyStopQuietIfCapable），
   // 谓词可能抢在证停前跑。stopUnverified=true 时 backendNoSession 臖失效。
   const explicitUnverified = s.stopUnverified === true;
   // 复核三轮定谳：类别是注册表事实不是本 run 进程已退出证据（processBackend 有

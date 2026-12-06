@@ -226,7 +226,7 @@ test("R20-DLV-4: 合法路径回归 — 全绑定 delivery 事实照常投影（
 });
 
 // =====================================================================
-// M6：runManager._externalTerminalState —— 交付丢失向量（:2192 无绑定采纳）
+// M6：Run._externalTerminalState —— 交付丢失向量（:2192 无绑定采纳）
 // =====================================================================
 
 async function makeRepo(prefix = "wao-r20-rm-repo-") {

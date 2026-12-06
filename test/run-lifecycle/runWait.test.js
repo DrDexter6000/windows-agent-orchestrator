@@ -413,7 +413,7 @@ test("WAIT-11 (P1-C): run.metrics counted as progress, kind=metrics", async () =
     const events = await readTranscript(tp);
     const lastSeq = events[events.length - 1].seq;
     const t = new JsonlTranscript(tp, { runId: "run_metrics", agentId: "coder_low", initialSeq: lastSeq });
-    // run.metrics is its own transcript type (see src/run/run.js:602).
+    // run.metrics is its own transcript type (see src/run/run.js).
     await t.append("run.metrics", { tokens: { input: 10, output: 5 }, costUsd: 0.001 });
     const { runWait } = await import("../../src/application/runWait.js");
     const result = await runWait({

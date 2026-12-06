@@ -1438,7 +1438,7 @@ function diagnoseFailureInner(events, expectedRunId) {
   }
 
   // 4.5) TD-95 #5 + TD-80 evidence_passed_backend_failed：backend 崩了但证据通过了。
-  //   runManager 的 _auditEvidenceOnFailure 在 failed 路径写 run.evidence_audit {passed:true}。
+  //   Run（src/run/run.js）的 _auditEvidenceOnFailure 在 failed 路径写 run.evidence_audit {passed:true}。
   //   必须在 crash/provider_disconnect/no_effect 之前判——否则会被 exit code 抢归 crash。
   //   让 Lead 知道"任务可能做对了，需人工确认"，而非被 'crash' 误导。
   //   TD-80：TD-95 之前的历史 transcript 没有 run.evidence_audit，这类 legacy run
