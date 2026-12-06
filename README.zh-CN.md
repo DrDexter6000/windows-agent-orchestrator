@@ -2,6 +2,8 @@
 
 [![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
+[![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
+[![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 
 [English](README.md) · 简体中文
 
@@ -9,14 +11,16 @@
 
 你平时用哪个 agent 当主控（Claude Code、Codex、Claude Desktop、OpenCode，或任何 MCP host），
 就继续用它。WAO 让它在你自己的 Windows 电脑上，把活派给 Claude Code、Codex、GLM、Kimi、
-DeepSeek 这些 worker。每个 worker 跑在自家原厂的 harness 里，花的是你已经买好的订阅和额度。
+DeepSeek 这些 worker。每个 worker 跑在自家原厂的 harness 里，你的主控也还在你用惯的那个软件里
+（界面、远程操作、computer use，以及厂商以后推出的新功能，照用不误，WAO 一样都不用重造）。
+花的是你已经买好的订阅和额度。
 主控始终是你的 agent；WAO 只管派活、记账，到此为止。
 
 > **从这里开始：**把这个仓库丢给你的 agent，说一句"按
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 装好 WAO"。有一个 worker 就能起步。
 
-Windows 原生，不要 Docker 也不要 WSL · 只有两个生产依赖 · 五个月 1,600+ 个提交、20 个版本，
-一直用它开发它自己
+Windows 原生，不要 Docker 也不要 WSL · 只有两个生产依赖 · WAO 造 WAO：每一版都是用它自己
+派活、会审、测出来的
 
 ## 为什么用 WAO
 
@@ -44,10 +48,10 @@ WAO 没有聊天窗口，也不是 IDE。它就是一个带 17 个 MCP 工具的
 
 ### 交活带凭据
 
-交付任务在独立的 git 工作树里跑，交回来的是一个提交，附上主控指定的检查结果。合不合并由你定，
-WAO 从不替你合。每次运行都写进 transcript，以这份文件为准，不以哪个 agent 的记忆为准。
-WAO 负责盯、打包、呈现，不监督、不验收、不做决定；这条边界只在
-[`docs/01-prd.md`](docs/01-prd.md) §0 写一处。
+交付任务在独立的 git 工作树里跑，交回来的是一个提交，附上主控指定的检查结果。合不合并由你或你的
+主控 agent 定，WAO 从不替你合。每次运行都写进 transcript，以这份文件为准，不以哪个 agent 的记忆为准。
+WAO 负责盯、打包、呈现，不监督、不验收、不做决定。这是 WAO 的宪法性原则，写在
+[`docs/01-prd.md`](docs/01-prd.md) §0。
 
 ## 一次交付怎么走
 
@@ -56,12 +60,33 @@ WAO 负责盯、打包、呈现，不监督、不验收、不做决定；这条�
 3. 主控读交付和检查结果（`run_delivery`、`run_delivery_review`），想要的话先开一场会审。
 4. 主控采纳或退回（`run_delivery_decide`），WAO 记下这个决定。
 
+```mermaid
+flowchart LR
+  L["你的主控 agent"] -- "run_dispatch" --> W["worker<br/>原厂 harness<br/>独立 git 工作树"]
+  W -- "提交 + 检查结果" --> D["交付"]
+  D -. "可选：run_consult" .-> C["会审<br/>别家模型"]
+  C -. "各席原话" .-> L
+  D -- "run_delivery_review" --> L
+  L -- "run_delivery_decide" --> R["决定记进 transcript"]
+```
+
 非交付任务、中途停止、续接、纠偏：见 [`SKILL.md`](SKILL.md)。
 
 ## 用出来的，不是想出来的
 
 作者原本依赖的编排工具把状态机写在提示词里，一次升级就整个塌了，WAO 由此而来。
-2026 年 6 月中旬开始调研，6 月 29 日公开仓库的第一个提交。到 v0.15.2 为止：
+2026 年 6 月中旬开始调研，6 月 29 日公开仓库的第一个提交。
+
+```mermaid
+timeline
+  2026-06 : 开始调研 : 公开仓库第一个提交（06-29）
+  2026-08 : v0.1.0
+  2026-10 : 7 个版本，v0.2.0 → v0.7.0
+  2026-11 : 8 个版本，v0.8.0 → v0.13.0
+  2026-12 : 已发 4 个版本，v0.14.0 → v0.15.2
+```
+
+到 v0.15.2 为止：
 
 - 约 230 个开发批次，每批都是任务书 → worker 交付 → 跨家族会审 → Windows 上跑全量测试 →
   主控拍板，全部用 WAO 自己派发

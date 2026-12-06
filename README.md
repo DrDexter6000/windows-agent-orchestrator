@@ -2,6 +2,8 @@
 
 [![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
+[![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
+[![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -9,14 +11,16 @@ English · [简体中文](README.zh-CN.md)
 
 WAO lets the agent you already use (Claude Code, Codex, Claude Desktop, OpenCode, any MCP
 host) hand work to Claude Code, Codex, GLM, Kimi and DeepSeek workers on your own Windows
-machine. Each worker runs in its vendor's own harness, on the subscriptions and quota you
+machine. Each worker runs in its vendor's own harness, and your Lead stays in the app you
+already use (its interface, remote control, computer use and whatever its vendor ships next
+all keep working; WAO rebuilds none of it). The work runs on the subscriptions and quota you
 already have. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
 
 > **Start here:** point your agent at this repo and say *"install WAO by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
 
-Windows-native, no Docker or WSL · two production dependencies · 1,600+ commits and
-20 releases in five months, built with itself
+Windows-native, no Docker or WSL · two production dependencies · WAO builds WAO: every
+release was dispatched, reviewed and tested through itself
 
 ## Why WAO
 
@@ -49,10 +53,10 @@ projects, items that need your attention and live worker activity.
 ### Work comes back with a receipt
 
 A delivery task runs in its own git worktree and comes back as a commit, together with
-the results of the checks your Lead named. WAO never merges it for you. Every run is
-written to a transcript, and that file is the record, whatever any agent remembers. WAO
-watches, packages and presents; it does not supervise, accept or decide. The boundary
-is stated once, in [`docs/01-prd.md`](docs/01-prd.md) §0.
+the results of the checks your Lead named. Whether it merges is up to you or your Lead;
+WAO never merges it. Every run is written to a transcript, and that file is the record,
+whatever any agent remembers. WAO watches, packages and presents; it does not supervise,
+accept or decide. That is WAO's constitution, set down in [`docs/01-prd.md`](docs/01-prd.md) §0.
 
 ## How a delivery goes
 
@@ -61,13 +65,34 @@ is stated once, in [`docs/01-prd.md`](docs/01-prd.md) §0.
 3. It reads the delivery and its check results (`run_delivery`, `run_delivery_review`), asking a council first if it wants one.
 4. It accepts or rejects (`run_delivery_decide`); WAO records the decision.
 
+```mermaid
+flowchart LR
+  L["Your Lead agent"] -- "run_dispatch" --> W["Worker<br/>vendor's own harness<br/>own git worktree"]
+  W -- "commit + check results" --> D["Delivery"]
+  D -. "optional: run_consult" .-> C["Council<br/>other model families"]
+  C -. "full answers" .-> L
+  D -- "run_delivery_review" --> L
+  L -- "run_delivery_decide" --> R["Decision recorded<br/>in the transcript"]
+```
+
 Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
 
 ## Built by using it
 
 WAO began when an upgrade broke the orchestrator its author relied on, a tool that kept
 its state machine in prompts. Research started in mid-June 2026 and the first public
-commit landed on 2026-06-29. Since then (as of v0.15.2):
+commit landed on 2026-06-29.
+
+```mermaid
+timeline
+  2026-06 : research starts : first public commit (06-29)
+  2026-08 : v0.1.0
+  2026-10 : 7 releases, v0.2.0 → v0.7.0
+  2026-11 : 8 releases, v0.8.0 → v0.13.0
+  2026-12 : 4 releases so far, v0.14.0 → v0.15.2
+```
+
+Since then (as of v0.15.2):
 
 - about 230 development batches, each one a task brief, a worker delivery, a cross-family
   review, a full test run on Windows and a Lead decision, all dispatched through WAO itself
