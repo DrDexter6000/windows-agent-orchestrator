@@ -887,6 +887,102 @@ test("X4c (240b) a task with a running member is Running only — its waiting / 
   assert.ok(!ended.wait.items.some((item) => taskOf(item.entry)), "still not a plain waiting row");
 });
 
+/** 240f (sol's fixture): the same delivery reviewed twice — the older session still has a seat out, the newer
+ * session has ended. The whole task is Running: "running" is a fact of ALL its members. */
+function twoReviewSessionsSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_twice", { title: "Reviewed twice", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 3 }) }),
+      snapLive("run_old_seat", { title: "Older session seat", taskType: "delivery_review", laneId: "opus", agentId: "opus", startedAt: ago(20 * MIN) }),
+      snapRun("run_new_seat", { title: "Newer session seat", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN), terminalAt: ago(5 * MIN), terminalSeq: 9 }),
+    ],
+    consults: [
+      snapConsult({ consultId: "review_old", reviewedRunId: "run_twice", createdAt: ago(30 * MIN), seats: [snapSeat("run_old_seat", null)] }),
+      snapConsult({ consultId: "review_new", reviewedRunId: "run_twice", createdAt: ago(15 * MIN), seats: [snapSeat("run_new_seat", "PASS")] }),
+    ],
+  });
+}
+
+test("X4d (240f) 'running' counts EVERY member: an older review session with a live seat keeps the task in Running although the newest session has ended", async () => {
+  const bodies = await chain(twoReviewSessionsSnapshot());
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  const taskOf = (entry) => entry !== null && entry.runIds.includes("run_twice");
+  const entry = vm.active.entries.find(taskOf);
+  assert.ok(entry, "the task is in Running: the older session's seat is still out");
+  assert.equal(entry.kind, "card");
+  assert.equal(entry.card.runId, "run_twice");
+  assert.equal(vm.active.entries.length, 1, "one task, one card");
+  assert.ok(!vm.handling.items.some((item) => taskOf(item.entry)), "not parked in Being handled");
+  assert.ok(!vm.wait.items.some((item) => taskOf(item.entry)), "not a waiting row");
+  // Section 02's count is that one task; the lanes' own running count is the seat's one run.
+  const laneRunning = bodies.overview.lanes.reduce((sum, lane) => sum + lane.running, 0);
+  assert.equal(laneRunning, 1, "the fixture's one busy run");
+  // The card shows the newest session (display is another matter) but is timed by the ONE running member.
+  assert.equal(entry.review.groupId, "shop-api:review_new", "the newest session is what the card displays");
+  assert.equal(entry.live?.runId, "run_old_seat", "the live seat of the older session is the running representative");
+  assert.equal(entry.sinceMs, Date.parse(ago(20 * MIN)), "the timer counts from the representative's own start");
+  // The map draws the same task in review, in the same member's lane.
+  const pano = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies });
+  const task = pano.projects.flatMap((project) => project.tasks).find((item) => item.runIds.includes("run_twice"));
+  assert.ok(task, "the task is on the map");
+  assert.equal(task.station, 4);
+  assert.equal(task.when.kind, "review");
+  assert.equal(task.lane, "opus", "the map's lane is the same running representative's");
+  // Drawn: one Running card, in review, in that seat's lane; no work-type hat while the seat speaks.
+  const { root } = await drawNow("zh", {}, vm);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Reviewed twice");
+  assert.ok(card, "the card is drawn in Running");
+  assert.equal(byClass(card, "stt")[0].textContent, "会审中");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Opus");
+  assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(20 * MIN))), "the band's timer is the representative's");
+  assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), [], "a review seat speaks: no work-type hat");
+});
+
+test("X4e (240f) one representative for the card and the map: a running review seat times the card, leaves the task's own stage track and shows no hat; the map reads the same member", async () => {
+  const bodies = await chain(runningSeatSnapshot(true));
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  const entry = vm.active.entries.find((item) => item.kind === "card" && item.card.runId === "run_round2");
+  assert.ok(entry, "round 2's task is Running");
+  assert.equal(entry.live.runId, "run_seat_live", "the latest-started live member speaks");
+  assert.equal(entry.sinceMs, Date.parse(ago(10 * MIN)), "from the seat's start, not round 2's (4h ago)");
+  const row = (runId) => bodies.workers.workers.find((item) => item.runId === runId);
+  const seatTrack = model.trackFromRow(row("run_seat_live"), false);
+  const taskTrack = model.trackFromRow(row("run_round2"), false);
+  assert.equal(taskTrack.current, "decide", "fixture: the task's own delivered-not-taken track stands at the Lead's turn");
+  assert.notEqual(taskTrack.current, seatTrack.current, "fixture: the seat's own stage differs from the task's");
+  // 240f (Lead's ruling): while a review seat runs, the five cells stand at 验证 in progress — the platform
+  // map's 4th station ("in review"); 主控处理 waits until nothing of the task runs.
+  assert.deepEqual(entry.track.cells.map((cell) => [cell.id, cell.mark]), [
+    ["dispatch", "done"], ["work", "done"], ["deliver", "done"], ["verify", "current"], ["decide", "future"],
+  ], "the five cells stand at verify in progress, exactly where the map draws the task");
+  assert.equal(entry.track.current, "verify");
+  // The map: the same task, its reviews from the session, its lane from the same representative.
+  const pano = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies });
+  const task = pano.projects.flatMap((project) => project.tasks).find((item) => item.runIds.includes("run_round1"));
+  assert.ok(task);
+  assert.equal(task.station, 4, "in review, not at a work stage");
+  assert.equal(task.when.kind, "review");
+  assert.deepEqual(task.reviewers, { total: 1, in: 0, split: false });
+  assert.equal(task.lane, "sonnet", "the map's lane is the running seat's, like the card's");
+  // Drawn: the lane and the timer are the representative's; the hat is gone; the track's current cell is 验证.
+  const { root } = await drawNow("zh", {}, vm);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Sonnet");
+  assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(10 * MIN))));
+  assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), []);
+  const current = byClass(card, "st").find((cell) => cell.className.split(" ").includes("st-current"));
+  assert.equal(current?.getAttribute("data-st"), "verify", "the card's current stage is verify in progress, not the seat's 'work'");
+  // The seat ends: the same task goes back to the inference's own track — 主控处理 is current again.
+  const endedBodies = await chain(runningSeatSnapshot(false));
+  const ended = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: endedBodies }, null);
+  const stopped = ended.handling.items.find((item) => item.entry !== null && item.entry.runIds.includes("run_round1"))?.entry;
+  assert.ok(stopped, "with the seat ended the task waits for the Lead (being handled)");
+  assert.deepEqual(stopped.track.cells.map((cell) => [cell.id, cell.mark]), [
+    ["dispatch", "done"], ["work", "done"], ["deliver", "done"], ["verify", "done"], ["decide", "current"],
+  ], "back to the task's own track: the Lead's turn is current");
+  assert.equal(stopped.track.current, "decide");
+});
+
 test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
   const vm = await nowVmOf();
   const { root, actions } = await drawNow("zh");
@@ -914,14 +1010,15 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   assert.deepEqual(textOfAll(byClass(solo, "st-name")), ["派活", "干活", "交付", "验证", "主控处理"]);
   const enSolo = byClass((await drawNow("en")).root, "stages")[0];
   assert.deepEqual(textOfAll(byClass(enSolo, "st-name")), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"]);
-  // The status words (right side of row 1): working / N minutes quiet / in review (the running seat).
+  // The status words (right side of row 1): working / HH:MM quiet / in review (the running seat).
   const bySTitle = (title) => cards.find((card) => byClass(card, "card-title")[0].textContent === title);
   assert.equal(byClass(bySTitle("Refactor payment module"), "stt")[0].textContent, "干活中");
-  assert.match(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, /^\d+ 分钟没动静$/);
+  assert.equal(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, "没动静 00:40", "240f: the one clock, no seconds");
   assert.equal(byClass(bySTitle("Order export"), "stt")[0].textContent, "会审中", "a running review seat's stage is the status word");
-  // The type hat: the task is code, so it says 写代码; the running review seat does not change the task's type.
+  // The type hat names the kind of WORK the task is. A running review seat is not writing code: while it speaks
+  // for the card the hat is left out (240f, Owner's call). A running work round keeps the task's own type hat.
   assert.deepEqual(byClass(bySTitle("Refactor payment module"), "lane-hat").map((n) => n.textContent), ["写代码"]);
-  assert.deepEqual(byClass(bySTitle("Order export"), "lane-hat").map((n) => n.textContent), ["写代码"], "the task's own type, not the seat's");
+  assert.deepEqual(byClass(bySTitle("Order export"), "lane-hat").map((n) => n.textContent), [], "240f: a review seat speaks, so no work-type hat");
   // (A delivered task whose reviewers are still out, and a plan review, are drawn in ownerDashboardV2Pano.test.js.)
   void actions;
 });

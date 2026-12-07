@@ -198,12 +198,14 @@ const JSON_OK = (body) => ({ status: 200, ok: true, json: async () => body });
 
 test("boot (real): #code= clears the fragment AND the stored token in the SAME synchronous step, before the exchange settles", async (t) => {
   trackPageTimers(t);
+  // 第 240f 批：兑换请求由用例手动放行。等假 fetch 真的进入 /api/session 再断言——不靠"模块加载多快"这种固定睡眠。
+  let releaseExchange = null;
+  const exchangeGate = new Promise((resolve) => { releaseExchange = resolve; });
   const browser = makeBrowser({
     hash: "#code=" + "ab".repeat(32),
     fetchImpl: async (url) => {
       if (url === "/api/session") {
-        // 兑换挂起：在它落定前断言同步步骤已经完成。
-        await new Promise((r) => setTimeout(r, 60));
+        await exchangeGate;
         return JSON_OK({ token: "cd".repeat(32), expiresAt: 1 });
       }
       return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
@@ -216,11 +218,16 @@ test("boot (real): #code= clears the fragment AND the stored token in the SAME s
   globalThis.window = browser.window;
   bootEpoch += 1;
   const importStarted = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
-  // import 触发 boot()：清片段与清存储必须在兑换网络往返之前就发生。
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(!browser.sessionStorage.getItem("wao_v2_token"), "the stored token is cleared BEFORE the exchange settles (empty or gone)");
-  assert.ok(browser.replaceStates.some((url) => !String(url).includes("#code=")), "the fragment was cleared synchronously");
-  await importStarted.catch(() => {});
+  // import 触发 boot()：清片段与清存储是它同步段的一部分。等兑换请求离开页面（进入 /api/session），
+  // 再断言那两步已经完成；随后才放行兑换（断言失败也放行并等 boot 落定，不留悬挂的模块加载）。
+  try {
+    await until(() => browser.fetches.some((fetch) => fetch.url === "/api/session"), "the code exchange to reach /api/session");
+    assert.ok(!browser.sessionStorage.getItem("wao_v2_token"), "the stored token is cleared BEFORE the exchange settles (empty or gone)");
+    assert.ok(browser.replaceStates.some((url) => !String(url).includes("#code=")), "the fragment was cleared synchronously");
+  } finally {
+    releaseExchange();
+    await importStarted.catch(() => {});
+  }
   const settle = () => new Promise((r) => setTimeout(r, 25));
   await settle();
   await settle();

@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDuration, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -435,7 +435,7 @@ function entryStatus(entry, lang) {
   // Delivered, the reviewers still out: the card says how many have answered.
   if (card.outcome !== null && entry.review !== null && entry.review !== undefined) return { word: t(lang, "ov.seats", { in: entry.review.seatsIn, total: entry.review.seatsTotal }), tone };
   const quiet = card.mark === "health.silent" || card.mark === "kind.silent";
-  if (quiet && card.quietMs !== null) return { word: t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }), tone };
+  if (quiet && card.quietMs !== null) return { word: t(lang, "say.quiet", { d: formatDurationClock(lang, card.quietMs) }), tone };
   if (card.mark === "health.process_only" || card.mark === "kind.process_only") return { word: t(lang, card.mark), tone };
   const current = entry.track?.current ?? null;
   return { word: current === null ? faceWord(face, lang) : t(lang, `st.now.${current}`), tone };
@@ -477,7 +477,9 @@ function runCardNode(entry, lang, ui, actions) {
   const live = isGroup || entry.live === null || entry.live === undefined ? null : entry.live;
   const laneCard = live ?? card;
   const lane = isGroup ? tn(lang, "card.review", entry.seatsTotal) : laneCard?.lane ?? "";
-  const hatType = !isGroup && card !== null && LANE_HAT_TYPES.has(card.type) ? card.type : null;
+  // 240f: the hat names the kind of WORK the task is; a running review seat is not writing code, and while it
+  // speaks for the card the hat is left out. A running work round keeps the task's own type hat.
+  const hatType = !isGroup && card !== null && (live === null || live.consult === null) && LANE_HAT_TYPES.has(card.type) ? card.type : null;
   const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
   const top = [
@@ -803,7 +805,7 @@ export function rowVoiceOf(card, lang) {
 
 function latelyOf(card, lang) {
   if (card.tone === "run") return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
-  if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
+  if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDurationClock(lang, card.quietMs) });
   return null;
 }
 
@@ -863,7 +865,7 @@ function panoWhen(task, lang) {
   const plain = (text) => h("span", { class: "pz-when", text });
   if (when.kind === "run") return dialNode("run", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "pz.fresh"));
   if (when.kind === "wait") return dialNode("wait", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "st.now.decide"));
-  if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDuration(lang, when.quietMs) }));
+  if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDurationClock(lang, when.quietMs) }));
   if (when.kind === "word") return plain(t(lang, when.mark));
   if (when.kind === "failed") return plain(when.why === null ? t(lang, "stt.failed") : `${t(lang, "stt.failed")} · ${when.why}`);
   if (when.kind === "delivered") return plain(when.agoMs === null ? t(lang, "stt.delivered") : t(lang, "pz.delivered", { ago: formatAgo(lang, when.agoMs) }));

@@ -70,7 +70,8 @@
 // 第 238 批：主控在处理（handling）与已落地（不列）。三种事分开，不混在一个"等主控处理"里：
 //   - 真在等：未了结、handling 为 null 的主控事项；
 //   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since、并且**还挂着**的
-//     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项；或一场还没结束的会审
+//     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项（第 240f 批：已打包、未裁决、
+//     没落地的交付事实也算挂着——验证还在跑或验证失败都算，不等 2 小时的待裁决提醒生成）；或一场还没结束的会审
 //     （席位 / 审查续修还在跑；已经结束的席位与续修不算证据），或（2）交付提交是某个别的本地
 //     分支头的祖先（快照 delivery.branches.mergedBranch，不含本运行的 wao/<runId>、也不含任何
 //     wao/run_* 分支）。
@@ -312,6 +313,21 @@ function supersessionOf(run, runsById) {
 }
 
 const isDecided = (acceptance) => acceptance?.status === "accepted" || acceptance?.status === "rejected";
+
+/**
+ * 第 240f 批：一轮工作"自己还挂着"的交付事实——交付已经打包（有交付提交）、还没裁决、也没落地、分支还在，
+ * 不管验证是在跑、通过、失败还是收口了，都算挂着：这段交付已经在主控手上，旧事项不能先回到"真在等"。
+ * 没有交付提交、已被拒收（算已裁决）、已落地的都不算。
+ */
+function deliveryStillWithLead(run) {
+  const delivery = run?.delivery;
+  if (delivery === null || delivery === undefined) return false;
+  if (text(delivery.commit) === null) return false; // 没有可指认的交付提交：没有挂在主控手上的交付
+  if (delivery.branchPresent !== true) return false; // 分支不在（或仓库读不出）：没有可等的交付
+  if (isDecided(delivery.acceptance)) return false; // 已裁决（含被拒收）
+  if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，不挂在待裁决
+  return true;
+}
 
 /**
  * 候选运行里，在 afterMs 之后完成的最早一个（state 为 completed 且 terminalAt 更晚）。
@@ -714,6 +730,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
    * 这一代里"自己还挂着未了结的主控事项"的运行：它就是某条未了结事项的被挂运行，且这条事项不会
    * 因为"已落地"被拿掉（已落地的交付不是"在等主控"，它只是没记收下）。第 240b 批：
    * 更新的一轮工作只有自己还挂着事项，才算"主控在处理"的证据。
+   * 第 240f 批：交付事实本身也算"还挂着"——交付已打包（有交付提交）、还没裁决、也没落地，就有一件事
+   * 在主控手上（验证还在跑或验证失败都算）；待裁决提醒要满 2 小时才生成，不能让它生出来之前旧事项先变回
+   * "真在等"（满 2 小时再变回"在处理"）。
    */
   const pendingOwnerRuns = new Set();
   for (const item of [...decide, ...anomalies]) {
@@ -723,11 +742,13 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (item.kind !== "failed" && branches?.landed === true) continue;
     pendingOwnerRuns.add(item.runIds[0]);
   }
+  for (const run of runs) if (deliveryStillWithLead(run)) pendingOwnerRuns.add(run.runId);
   /**
    * 同一件事里在 since 之后才开始、并且**还挂着**的最晚一个"新动静"，没有就 null。排除事项
    * 自己的运行与证据（它们是这件事本身）。第 240b 批：只认三种证据——
    *   - 更新的一轮**工作**还在跑（非终态）；
-   *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；
+   *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；第 240f 批：它自己的
+   *     交付已打包、还没裁决、也没落地，也算挂着（验证在跑或失败都算；待裁决提醒要满 2 小时才生成）；
    *   - **还没结束**的会审席位（审查正在进行），以及它的续修（谱系根是席位：还在跑才算）。
    * 结束了、自己也没有未了结事项的一轮不算：被停 / 失败超过 24 小时 / 没有交付 / 交付被拒之后，
    * 旧事项要回到"等主控处理"，不能被一条早已结束的运行永远停在"主控在处理"。

@@ -16,7 +16,7 @@
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDuration, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -194,7 +194,7 @@ function topPanelNodes(vm, lang, actions, arrived) {
       roundChain(vm, lang, actions),
       vm.notes.stageUnknown ? h("p", { class: "sb-note", role: "status", text: t(lang, "sb.stageUnknown") }) : null,
       vm.notes.startingAgeMs !== null
-        ? h("p", { class: `sb-note${vm.notes.startingSlow ? " tone-warn" : ""}`, role: "status", text: t(lang, "sb.startingFor", { d: formatDuration(lang, vm.notes.startingAgeMs) }) })
+        ? h("p", { class: `sb-note${vm.notes.startingSlow ? " tone-warn" : ""}`, role: "status", text: t(lang, "sb.startingFor", { d: formatDurationClock(lang, vm.notes.startingAgeMs) }) })
         : null,
       vm.problem !== null ? h("p", { class: "sb-note tone-warn", role: "status", text: t(lang, `sb.delivery.problem.${vm.problem}`) }) : null,
       health.failure === null ? null : failureNode(health.failure, lang),
@@ -278,7 +278,7 @@ function commandRow(command, lang) {
   let result = t(lang, "sb.d.noResult");
   if (command.ran) {
     result = command.timedOut ? t(lang, "sb.d.timedOut") : command.exitCode === null ? t(lang, "sb.d.noResult") : t(lang, "sb.d.exit", { n: command.exitCode });
-    if (command.durationMs !== null) result += ` · ${formatDuration(lang, command.durationMs)}`;
+    if (command.durationMs !== null) result += ` · ${formatDurationClock(lang, command.durationMs)}`;
   }
   return h("li", { class: "cmd-row" }, h("span", { class: "mono cmd", text: command.command ?? "" }), h("span", { class: "mono cmd-result", text: result }));
 }
@@ -380,7 +380,7 @@ function decisionNode(decision, lang, actions) {
     { class: `sb-line sb-decision ${decision.result === "awaiting" ? "tone-warn" : ""}`.trim() },
     silentSquare(decision.result === "awaiting" ? "warn" : decision.result === "rejected" ? "bad" : decision.result === "superseded" ? "idle" : "ok"),
     h("strong", { text }),
-    decision.awaitingForMs === null ? null : h("span", { class: "mono", text: ` · ${formatDuration(lang, decision.awaitingForMs)}` }),
+    decision.awaitingForMs === null ? null : h("span", { class: "mono", text: ` · ${formatDurationClock(lang, decision.awaitingForMs)}` }),
     decision.supersededBy === null ? null : [h("span", { text: " " }), h("button", { type: "button", class: "link-btn", "data-fk": "superseded-by", on: { click: () => actions.openWorker(decision.supersededBy) }, text: t(lang, "sb.openNewer") })],
   );
 }

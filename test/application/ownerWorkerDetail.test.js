@@ -931,6 +931,12 @@ test("最近动静（第 240e 批）：已结束的运行取它最后一条事�
   // 结束后才落盘的事件不算"更晚的动静"：仍停在终态那一刻。
   const late = [...b.events, { ...b.events.at(-1), seq: 99, ts: iso(T0 + 7000), type: "run.state_change" }];
   assert.equal((await detail(late)).health.lastActiveAt, iso(T0 + 5000), "不晚于结束时间");
+  // 第 240f 批：最后一条可读事件早于终态（行列里的终态时刻比转录尾部晚）——取的是那条事件的时间，不是终态时刻。
+  assert.equal(
+    (await detail(b.events, { terminalAt: iso(T0 + 9000) })).health.lastActiveAt,
+    iso(T0 + 5000),
+    "the last readable event is EARLIER than the terminal time: its own time is read, not the terminalAt fallback",
+  );
   // 事件时刻与实质动作都读不到：null（页面不写这一项；不拿读取时刻、文件 mtime 或现在兜底）。
   assert.equal((await detail([], { terminalAt: null, lastVitalAt: null })).health.lastActiveAt, null);
 });

@@ -1820,6 +1820,51 @@ test("A 第 240b 批：更新的一轮还在跑，或它自己还挂着未了结
   assert.deepEqual(pending.counts.decide, { open: 1, unknown: 0 }, "只有旧事项被压住；新一轮自己的待裁决仍计件数");
 });
 
+test("A 第 240f 批：新一轮刚交付、待裁决提醒还没生成时，旧事项也算「主控在处理」——交付事实本身就挂在主控手上；被拒收 / 已落地 / 没有交付仍回到真在等", () => {
+  // run_rev 交付 8 小时未裁决；run_round2 是它的续修。opus 的三种状态表：还在跑 / 30 分钟前交付 / 3 小时前交付。
+  const pair = (round2) => snapshot([
+    run({ runId: "run_rev", delivery: undecided(null, { settledAt: ago(8 * HOUR) }) }),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", parentRunId: "run_rev", startedAt: ago(2 * HOUR), terminalAt: ago(30 * MINUTE), delivery: null, ...round2 }),
+  ]);
+  const running = derive(pair(live({ runId: "run_round2", lineageRootRunId: "run_rev", parentRunId: "run_rev", startedAt: ago(HOUR) })));
+  assert.deepEqual(byId(running.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "还在跑");
+  assert.deepEqual(running.counts.decide, { open: 0, unknown: 0 });
+  // 30 分钟前交付：它自己的待裁决事项还不满 2 小时、还没生成——但交付已打包、未裁决、没落地，算挂着。
+  const freshRound = derive(pair({ delivery: delivered({ settledAt: ago(30 * MINUTE) }) }));
+  assert.deepEqual(byId(freshRound.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "刚交付：交付事实算主控在处理");
+  assert.deepEqual(freshRound.counts.decide, { open: 0, unknown: 0 }, "旧事项被压住；新一轮自己的待裁决还不满 2 小时，不生成事项");
+  // 已交付、验证还在跑（还没收口）：交付提交已经在主控手上，旧事项同样算在处理。
+  const verifyingRound = derive(pair({
+    delivery: delivered({
+      settledAt: null,
+      settlement: { status: "unsettled", reason: "verification_pending" },
+      verification: { status: "pending", reverify: NONE },
+    }),
+  }));
+  assert.deepEqual(byId(verifyingRound.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "验证进行中：交付事实算主控在处理");
+  assert.deepEqual(verifyingRound.counts.decide, { open: 0, unknown: 0 }, "验证还没收口：新一轮自己没有待裁决事项");
+  // 3 小时前交付：新一轮自己的待裁决事项已经生成，旧事项仍算在处理。
+  const olderRound = derive(pair({ startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: delivered({ settledAt: ago(3 * HOUR) }) }));
+  assert.deepEqual(byId(olderRound.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "交付满 2 小时");
+  assert.deepEqual(olderRound.counts.decide, { open: 1, unknown: 0 }, "这次计的是新一轮自己的待裁决");
+  // 已交付、验证失败、还没裁决：交付挂在主控手上（要主控处理），旧事项同样算在处理。
+  const failedVerificationRound = derive(pair({ delivery: delivered({ settledAt: ago(HOUR), verification: { status: "failed", reverify: NONE } }) }));
+  assert.deepEqual(byId(failedVerificationRound.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "验证失败未裁决：交付事实算主控在处理");
+  assert.deepEqual(failedVerificationRound.counts.decide, { open: 1, unknown: 0 }, "新一轮自己的验证失败事项计 1 件");
+  // 被拒收 = 已裁决：不算挂着，旧事项回到真在等。
+  const rejectedRound = derive(pair({ delivery: delivered({ settledAt: ago(30 * MINUTE), acceptance: { status: "rejected", decidedAt: ago(20 * MINUTE) } }) }));
+  assert.equal(byId(rejectedRound.decide, "awaiting_decision:run_rev").handling, null, "被拒收：回到真在等");
+  assert.deepEqual(rejectedRound.counts.decide, { open: 1, unknown: 0 });
+  // 已落地：主控已经收下，不算挂着。
+  const landedRound = derive(pair({ delivery: delivered({ settledAt: ago(30 * MINUTE), branches: { landed: true, landedBranch: "main", mergedBranch: null } }) }));
+  assert.equal(byId(landedRound.decide, "awaiting_decision:run_rev").handling, null, "已落地：回到真在等");
+  assert.deepEqual(landedRound.counts.decide, { open: 1, unknown: 0 });
+  // 没有交付：回到真在等。
+  const noDelivery = derive(pair({}));
+  assert.equal(byId(noDelivery.decide, "awaiting_decision:run_rev").handling, null, "没有交付：回到真在等");
+  assert.deepEqual(noDelivery.counts.decide, { open: 1, unknown: 0 });
+});
+
 test("A 第 240b 批：审查席位的续修（谱系根是席位）——续修还在跑算处理中，已结束不算，按谱系根识别而不是只认登记的席位", () => {
   const reviewSnap = (terminalAt) => snapshot(
     [

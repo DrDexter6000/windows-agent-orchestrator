@@ -308,6 +308,8 @@ function reviewOfSeats(seats, whole) {
   const review = {
     groupId,
     cards,
+    // Every listed seat of the session, whether the page's filters show it or not: the task's members.
+    members: all,
     seatsIn: cards[0].consult.seatsIn,
     seatsTotal: Math.max(cards[0].consult.seatsTotal, all.length),
     finished: declared === undefined ? cards.every((card) => card.outcome !== null) : declared,
@@ -319,6 +321,15 @@ function reviewOfSeats(seats, whole) {
   };
   review.face = groupStatusOf(review);
   return review;
+}
+
+/**
+ * Batch 240f: the ONE running member that speaks for a task — every work round (shown or not) and every seat of
+ * every review session is a member; the latest-started live one wins, the same moment by runId descending (newestFirst).
+ * The Now card and the platform map read this same member (lane, timer, stage). null: nothing of the task is running.
+ */
+function liveRepresentativeOf(cards) {
+  return cards.filter((card) => card.outcome === null).sort(newestFirst)[0] ?? null;
 }
 
 /**
@@ -364,6 +375,10 @@ function entriesOf(cards, seatsOf, roundsOf, isShown = () => true) {
       .map((review) => ({ ...review, cards: review.cards.filter((card) => isShown(card)) }))
       .filter((review) => review.cards.length > 0);
     if (work.length === 0 && reviews.length === 0) continue;
+    // 240f: whether the task is running is the WHOLE task's fact — every work round and every seat of every
+    // review session, not just the newest review the card happens to show (an older session may still be out).
+    const goingAll = workAll.some((card) => card.outcome === null)
+      || reviewsAll.some((review) => !review.finished);
     const runIds = members.map((card) => card.runId);
     if (work.length === 0) {
       // No visible work round: the newest visible review speaks for the task. Its creation is still the
@@ -373,18 +388,22 @@ function entriesOf(cards, seatsOf, roundsOf, isShown = () => true) {
         createdMs: workAll.length > 0 ? createdMsOf(workAll) : createdMsOf(reviewsAll.flatMap((review) => review.cards)),
         rounds: workAll.length > 0 ? Math.max(workAll.length, roundsOf(taskKey)) : 1,
         runIds,
+        // The task is finished only when NO part of it is still going (batch 240f: all members, not the shown one).
+        finished: !goingAll,
+        workDone: !goingAll,
+        // The same running representative the card / the map read: any member of the whole task.
+        live: liveRepresentativeOf(members),
       }));
       continue;
     }
-    entries.push(taskEntry(taskKey, work, reviews[0] ?? null, roundsOf, { workAll, runIds }));
+    entries.push(taskEntry(taskKey, work, reviews[0] ?? null, roundsOf, { workAll, reviewsAll, runIds }));
   }
   return entries;
 }
 
 function groupEntry(taskKey, review, over = {}) {
   const cards = review.cards;
-  const live = cards.filter((card) => card.outcome === null);
-  const progress = (live.length > 0 ? live : cards).map((card) => card.progressMs).filter((ms) => ms !== null);
+  const progress = review.members.filter((card) => card.outcome === null).map((card) => card.progressMs).filter((ms) => ms !== null);
   const entry = {
     kind: "group",
     key: review.groupId,
@@ -399,6 +418,10 @@ function groupEntry(taskKey, review, over = {}) {
     review: null,
     finished: review.finished,
     workDone: review.finished,
+    // 240f: the newest running seat is the group card's representative member (null: nothing runs), and every
+    // listed seat of the session is a member (the shown / filtered ones are only what is drawn).
+    live: liveRepresentativeOf(review.members),
+    members: review.members,
     // 240: a review-only task was created with its earliest seat (its seats' later activity never moves it).
     createdMs: createdMsOf(cards),
     associated: cards.some((card) => card.associated),
@@ -418,29 +441,28 @@ function groupEntry(taskKey, review, over = {}) {
   return { ...entry, ...over };
 }
 
-function taskEntry(taskKey, work, review, roundsOf, { workAll = work, runIds = null } = {}) {
+function taskEntry(taskKey, work, review, roundsOf, { workAll = work, reviewsAll = null, runIds = null } = {}) {
   const rep = work[0];
-  const unfinished = work.filter((card) => card.outcome === null);
   const seats = review === null ? [] : review.cards;
-  const liveSeats = seats.filter((card) => card.outcome === null);
   const parts = [...work, ...seats];
-  const going = unfinished.length > 0 || (review !== null && !review.finished);
-  const progress = [...unfinished, ...liveSeats].map((card) => card.progressMs).filter((ms) => ms !== null);
+  // 240f: the whole task's members — every work round and every seat of every review session (shown or hidden).
+  const allSeats = (reviewsAll ?? [review]).filter((session) => session !== null).flatMap((session) => session.members);
+  const membersAll = [...workAll, ...allSeats];
+  const live = liveRepresentativeOf(membersAll);
+  const going = live !== null || (reviewsAll ?? [review]).some((session) => session !== null && !session.finished);
+  const progress = membersAll.filter((card) => card.outcome === null).map((card) => card.progressMs).filter((ms) => ms !== null);
   const base = { tone: rep.tone, mark: rep.mark };
   // Delivered with the reviewers still out: the task is going, and the square says how the review stands. Otherwise
   // the task's colour is its worst part's.
   const reviewing = review !== null && !review.finished && rep.outcome !== null && !rep.decideAttached;
   const worst = reviewing || (review !== null && SEVERITY[review.face.tone] > SEVERITY[base.tone]) ? review.face : base;
-  // The newest member still running (a work round or a review seat): while one runs, the task is Running
-  // (Owner 240b) and this member's lane / stage speaks for the card.
-  const live = parts.filter((card) => card.outcome === null).sort(newestFirst)[0] ?? null;
   return {
     kind: "card",
     key: taskKey,
     openId: rep.runId,
     taskKey,
     card: rep,
-    // The newest running member (null when the task has stopped): lane / stage of the card while it runs.
+    // The one running member (null when the task has stopped): lane / stage / timer of the card while it runs.
     live,
     // The newest round's own number counts too: round 1 may be out of the list (it ended long ago).
     rounds: Math.max(workAll.length, roundsOf(taskKey), rep.round?.number ?? 1),
@@ -452,7 +474,8 @@ function taskEntry(taskKey, work, review, roundsOf, { workAll = work, runIds = n
     // 240b: computed over ALL work rounds, so a filter that hides the first one cannot move the task.
     createdMs: createdMsOf(workAll),
     // The work itself has stopped (every round ended): what hangs on the task can wait for the Lead even while a reviewer is still out.
-    workDone: unfinished.length === 0,
+    // 240f: every work round counts, not only the shown ones.
+    workDone: workAll.every((card) => card.outcome !== null),
     associated: parts.some((card) => card.associated),
     unsettled: parts.some((card) => card.unsettled),
     progressMs: progress.length === 0 ? rep.progressMs : Math.min(...progress),
@@ -658,7 +681,11 @@ function quietWhen(card) {
  * is not drawn at all.
  */
 function panoTask(entry, primary, rowsById, refMs) {
-  const rep = entry.kind === "group" ? entry.cards[0] : entry.card;
+  // Batch 240f: the ONE running representative member speaks for the task here too (lane / stage). A running
+  // review seat does not move the task's own stage: the track stays the newest work round's, exactly the track
+  // the Now card draws; a running work round draws its own.
+  const live = entry.kind === "card" ? entry.live ?? null : null;
+  const rep = entry.kind === "group" ? entry.cards[0] : live !== null && live.consult === null ? live : entry.card;
   const row = rowsById.get(rep.runId);
   const track = entry.kind === "card" && row !== undefined ? trackFromRow(row, rep.decideAttached) : null;
   const inFlight = track !== null && (track.current === "deliver" || track.current === "verify");
@@ -712,15 +739,22 @@ function panoTask(entry, primary, rowsById, refMs) {
     mode = rep.tone === "warn" ? "quiet" : "run";
     when = mode === "quiet" ? quietWhen(rep) : station === 1 ? { kind: "fresh" } : { kind: "run", sinceMs: rep.startedMs };
   }
-  const items = primary === null ? [] : [primary];
-  const split = items.some((item) => item.kind === "consult_split");
-  const review = entry.kind === "group" ? { total: entry.seatsTotal, in: entry.seatsIn } : entry.review === null ? null : { total: entry.review.seatsTotal, in: entry.review.seatsIn };
+  // The reviewers' head count and the disagreement tag are the SAME session's facts (batch 240f): the split item
+  // names its seats, and it belongs to the review this card shows only when it names one of them — an older
+  // session's disagreement never lands on the newest session's count.
+  const shownSeats = entry.kind === "group" ? entry.members ?? entry.cards : entry.review === null ? [] : entry.review.members;
+  const shownSeatIds = new Set(shownSeats.map((card) => card.runId));
+  const split = primary !== null && primary.kind === "consult_split"
+    && primary.seatRunIds.some((runId) => shownSeatIds.has(runId));
+  const review = entry.kind === "group"
+    ? { total: entry.seatsTotal, in: entry.seatsIn }
+    : entry.review === null ? null : { total: entry.review.seatsTotal, in: entry.review.seatsIn };
   return {
     key: entry.key,
     runId: openIdOf(entry),
     runIds: entry.runIds,
     title: entry.kind === "group" ? entry.title : rep.title,
-    lane: entry.kind === "group" ? null : rep.lane,
+    lane: entry.kind === "group" ? null : (live !== null ? live.lane : rep.lane),
     mode,
     station,
     failedAt,
@@ -876,9 +910,10 @@ const WAIT_KIND_ORDER = Object.freeze(["consult_split", "quota_exhausted", "veri
 
 /**
  * The waiting items, bucketed by the task they hang on (an item names its runs; a split review names the
- * reviewed run, then its reviewers). An item whose task is still WORKING is not waiting — the task is in Running (a
- * reviewer still out does not hold a delivered task back: the Lead is asked as soon as the server asks).
- * An item no listed run answers to (a lane's quota, say) is a bucket of its own, with no task.
+ * reviewed run, then its reviewers). An item whose task is still running is not waiting — the task is in
+ * Running, and its items wait until it has stopped (batch 240b: running first; a review seat still out keeps
+ * the whole task in Running, delivery or not). An item no listed run answers to (a lane's quota, say) is a
+ * bucket of its own, with no task.
  */
 function waitingByTask(need, entries) {
   const entryByRun = new Map();
@@ -970,7 +1005,25 @@ const compareWaiting = (a, b) => ascNullLast(a.sinceMs, b.sinceMs) || byText(a.i
 const compareHandled = (a, b) => descNullLast(a.entry?.createdMs ?? null, b.entry?.createdMs ?? null)
   || byText(a.entry?.key ?? a.id, b.entry?.key ?? b.id);
 
+/**
+ * Batch 240f: while a REVIEW seat speaks for the task, the five cells stand where the platform map draws the
+ * task — 验证 in progress (the map's "in review" station, the 4th); the Lead's turn does not light until the
+ * task has stopped and really waits for the Lead. Any other running member — or none — keeps the inference's
+ * own track. Only the cells change; the track's dead fact is the run's own.
+ */
+function trackWhileReviewRuns(track) {
+  if (track === null) return null;
+  const cells = track.cells.map((cell) => {
+    if (cell.id === "verify") return { ...cell, mark: "current" };
+    if (cell.id === "decide" && cell.mark === "current") return { ...cell, mark: "future" };
+    return cell;
+  });
+  return { cells, current: "verify", dead: track.dead };
+}
+
 const dialAnchorOf = (entry) => {
+  // 240f: the timer counts from the ONE running representative member (the same one the map's track reads).
+  if (entry.live !== null && entry.live !== undefined) return entry.live.startedMs ?? null;
   if (entry.kind === "card") return entry.card.startedMs ?? null;
   const starts = entry.cards.map((card) => card.startedMs).filter((ms) => ms !== null && ms !== undefined);
   return starts.length === 0 ? null : Math.min(...starts);
@@ -1009,8 +1062,15 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);
   const withTrack = (entry) => {
     entry.sinceMs = dialAnchorOf(entry);
-    // Running first (Owner 240b): a running review seat / round draws its own stage, not the newest round's.
-    entry.track = entry.kind === "card" ? trackOfCard(entry.live ?? entry.card) : null;
+    // 240f: the one running member speaks for the card. A review seat does not run the task's work: the track
+    // stays the task's own (the newest work round's), and stands at 验证 in progress — the same station the
+    // platform map draws ("in review"); 主控处理 lights only when nothing of the task runs. A running work
+    // round draws its own stage; with nothing running the inference's own track stands.
+    const live = entry.kind === "card" ? entry.live ?? null : null;
+    const reviewRuns = live !== null && live.consult !== null;
+    const trackCard = live !== null && live.consult === null ? live : entry.card;
+    const track = entry.kind === "card" ? trackOfCard(trackCard) : null;
+    entry.track = reviewRuns ? trackWhileReviewRuns(track) : track;
     return entry;
   };
   for (const entry of vm.running.entries) withTrack(entry);

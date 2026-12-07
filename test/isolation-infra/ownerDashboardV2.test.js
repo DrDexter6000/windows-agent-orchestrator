@@ -1830,7 +1830,7 @@ test("V8b a failure is a waiting row (its square is red, the row opens its run);
   // A silent run's card is in Running: how long it has been quiet is its status word, in the attention colour.
   const silentCard = find(root, (n) => n.getAttribute("data-fk") === "card:run_r1")[0].parent;
   assert.equal(byClass(silentCard, "card-title")[0].textContent, "Migrate orders table");
-  assert.match(byClass(silentCard, "stt")[0].textContent, /^no activity for \d+m$/);
+  assert.equal(byClass(silentCard, "stt")[0].textContent, "no activity 00:40", "240f: the one clock (no seconds)");
   assert.ok(byClass(silentCard, "stt")[0].className.split(" ").includes("tone-warn"));
   // A failed run is the failure colour, not the attention colour.
   assert.ok(byClass(failed, "sym")[0].className.split(" ").includes("sym-bad"), "failed is red");
