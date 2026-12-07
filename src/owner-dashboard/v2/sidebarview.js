@@ -14,7 +14,7 @@
 // 任务书 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
 // stable frame.
 
-import { chevron, h, invalidateRegion, mount, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
+import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
@@ -163,9 +163,10 @@ function seatSwitchNode(vm, lang, actions) {
     { class: "seatsw" },
     h("span", { text: t(lang, "sb.seatsw") }),
     d.seats.map((seat) => {
-      const label = `${seat.lane ?? "—"} · ${seatWordOf(seat.q1, lang, seat.replied)}`;
-      if (seat.runId === null) return h("span", { class: "seatsw-off", text: label });
-      return h("button", { type: "button", "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
+      const seatFacts = { replied: seat.replied, runState: seat.runState };
+      const label = `${seat.lane ?? "—"} · ${seatWordOf(seat.q1, lang, seatFacts)}`;
+      if (seat.runId === null) return h("span", { class: `seatsw-off ${seatToneOf(seat.q1, seatFacts)}`, text: label });
+      return h("button", { type: "button", class: seatToneOf(seat.q1, seatFacts), "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
     }),
   );
 }
@@ -299,11 +300,13 @@ function verificationNode(verification, lang) {
 }
 
 function seatRow(seat, scope, lang, actions) {
-  const verdict = seatWordOf(seat.q1, lang, seat.replied);
+  const seatFacts = { replied: seat.replied, runState: seat.runState };
+  const verdict = seatWordOf(seat.q1, lang, seatFacts);
+  const tone = seatToneOf(seat.q1, seatFacts);
   const state = t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(seat.runState) ? seat.runState : "unknown"}`);
   const body = [
     h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
-    h("span", { class: `seat-q1 ${seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
+    h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
   ];
   if (seat.runId === null || seat.current) {

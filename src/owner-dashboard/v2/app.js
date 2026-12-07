@@ -27,7 +27,7 @@
 import {
   INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
 } from "./model.js";
-import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDialText, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
+import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDialFor, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
   TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
@@ -51,7 +51,7 @@ const COPIED_MS = 1600;
 /** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
 
-const freshUi = () => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, folds: {}, dd: null });
+const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false, recent: false }, dd: null });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
 
@@ -250,7 +250,7 @@ async function boot() {
       const since = Number(node.getAttribute("data-dial"));
       if (!Number.isFinite(since)) continue;
       const kind = node.getAttribute("data-dialkind");
-      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : kind === "oldest" ? "dial.oldest" : "dial.run", { d: formatDialText(state.lang, Math.max(0, Date.now() - since)) });
+      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : kind === "oldest" ? "dial.oldest" : "dial.run", { d: formatDialFor(kind, state.lang, Math.max(0, Date.now() - since)) });
     }
   }
 
@@ -472,21 +472,10 @@ async function boot() {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
       render();
     },
-    async copyRef(item, quote = null) {
-      // The copied phrase is the card's own sentence with the run reference at the end; the plain
-      // reference is the fallback (a copy from a context without a sentence).
-      let copied = false;
-      try {
-        await navigator.clipboard.writeText(quote ?? item.ref);
-        copied = true;
-      } catch {
-        copied = false;
-      }
-      // A failed copy opens the item's fold: the reference it selects for Ctrl+C has to be on screen.
-      state.ui = { ...state.ui, copy: { id: item.id, result: copied ? "ok" : "fail" }, folds: copied ? state.ui.folds : { ...state.ui.folds, [`need:${item.id}`]: true } };
+    /** A Now-page section shows its first five tasks; this opens / folds the rest (kept while the page stays). */
+    toggleMore(section) {
+      state.ui = { ...state.ui, moreOpen: { ...state.ui.moreOpen, [section]: !(state.ui.moreOpen?.[section] === true) } };
       render();
-      if (copied) copiedForAWhile();
-      if (!copied) selectRefText(mainEl, item.id);
     },
     // ----- the History page and the detail column -----
     setFilter(key, value) {

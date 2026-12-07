@@ -275,8 +275,9 @@ test("T1 the stage track from a ROW (real bodies): not started = dispatch, runni
   assert.equal(waits("run_rev"), true, "fixture: the split review's decide item names it");
   assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"), waits("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" });
   assert.equal(model.trackFromRow(row("run_rev"), waits("run_rev")).current, "decide");
-  // Without a decide item the same row is a delivery nobody took yet — not a wait: 拍板 is not observed (the row says "Done · delivery not taken yet").
-  assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "unknown" });
+  // Without a decide item the same row is a delivery nobody took yet — the map draws it at the Lead's
+  // station in the neutral colour, so the track stops there too (the run says "Done · delivery not taken yet").
+  assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" });
   // Verification failed: verify is the bad cell — and the delivery still waits for the Lead, so 拍板
   // is where it stands (the later stage wins, the bad cell keeps its colour).
   assert.deepEqual(marksOf(model.trackFromRow(row("run_pay"), waits("run_pay"))), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
@@ -300,7 +301,7 @@ test("T2 the track invents nothing: a stopped run ends where it stopped; no obse
   const row = (id) => bodies.workers.workers.find((r) => r.runId === id);
   assert.deepEqual(marksOf(model.trackFromRow(row("run_stop"))), { dispatch: "done", work: "ended", deliver: "unknown", verify: "unknown", decide: "unknown" });
   assert.deepEqual(model.trackFromRow(row("run_stop")).dead, "stopped");
-  assert.deepEqual(marksOf(model.trackFromRow(row("run_stop_late"))), { dispatch: "done", work: "done", deliver: "ended", verify: "done", decide: "unknown" }, "the delivery's own verification fact stays; the stop ends the delivery stage");
+  assert.deepEqual(marksOf(model.trackFromRow(row("run_stop_late"))), { dispatch: "done", work: "done", deliver: "ended", verify: "done", decide: "current" }, "the delivery's own verification fact stays; a delivery nobody took is at the Lead's turn");
   assert.deepEqual(marksOf(model.trackFromRow(row("run_quiet_start"))), { dispatch: "done", work: "bad", deliver: "unknown", verify: "unknown", decide: "unknown" }, "no work observed: died at work all the same, but no claim that it worked");
   assert.deepEqual(marksOf(model.trackFromRow(row("run_pending"))), { dispatch: "current", work: "future", deliver: "future", verify: "future", decide: "future" });
   assert.deepEqual(marksOf(model.trackFromRow(row("run_adopted"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "done" });
@@ -437,7 +438,7 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["navigate", "setLang", "setTheme", "openRun", "select", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["navigate", "setLang", "setTheme", "openRun", "select", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleMore"].map((n) => [n, rec(n)])),
   };
 };
 
@@ -547,29 +548,23 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 1, "exactly the open run's card is outlined");
   renderMain(root, vm, "en", ui236(), actions);
   assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 0);
-  // The waiting cards: two rows + a reason; a copy box inside the closed fold.
-  const waiting = byClass(root, "wcard");
-  assert.equal(waiting.length, vm.wait.items.length, "one card per waiting item");
+  // The waiting tasks: the same compact rows as Just finished — title, then AI · state · waiting time · reviewers.
+  renderMain(root, vm, "zh", ui236(), actions);
+  const waiting = rowsAfter(root, "等主控处理");
+  assert.equal(waiting.length, Math.min(5, vm.wait.items.length), "one row per waiting task");
   const first = waiting[0];
-  assert.equal(byClass(first, "r0").length + byClass(first, "r1").length + byClass(first, "why").length, 3);
-  const copyBox = byClass(first, "copybox")[0];
-  assert.ok(copyBox, "the copy box");
-  byTag(copyBox, "button")[0].click();
-  const call = actions.calls.pop();
-  assert.equal(call[0], "copyRef");
-  assert.equal(call[1].id, vm.wait.items[0].id);
-  assert.ok(typeof call[2] === "string" && call[2].endsWith(call[1].ref), "the copied phrase ends with the reference");
-  // The box shows only the human sentence — the machine reference rides in the copied text.
-  const boxText = byClass(copyBox, "copy-say")[0].textContent;
-  const fullQuote = needQuote(vm.wait.items[0], "en");
-  assert.equal(boxText, fullQuote.slice(0, fullQuote.length - vm.wait.items[0].ref.length - 1), "the box shows only the sentence");
-  assert.ok(!boxText.includes("run_"), "no machine reference on screen");
+  assert.equal(byClass(first, "row-title").length, 1, "the title");
+  assert.equal(byClass(first, "row-sub").length, 1, "one line of words under it");
+  assert.match(byClass(first, "row-sub")[0].textContent, /已等 \d/, "the waiting time");
+  assert.equal(byClass(root, "wcard").length + byClass(root, "copybox").length, 0, "no wide card, no copy fold");
+  first.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", vm.wait.items[0].entry?.openId ?? vm.wait.items[0].workers[0].runId], "the row opens the detail");
   // Running cards: a review's reviewers are buttons under its title rows; solo ones carry the track.
   const activeCards = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("card:"));
   assert.equal(activeCards.length, vm.active.entries.length + vm.starting.cards.length, "one card per unfinished entry");
-  assert.equal(byClass(root, "seats").length, 1);
+  assert.equal(byClass(root, "seats").length, 0, "the waiting rows count reviewers in words; no seat chips on this page");
   // Finished rows and the lanes grid.
-  assert.equal(byClass(byClass(root, "rows")[0], "row").length, Math.min(8, vm.recent.entries.length));
+  assert.equal(byClass(byClass(root, "rows")[1], "row").length, Math.min(5, vm.recent.entries.length));
   const lanes = byClass(root, "lanes")[0];
   assert.equal(byClass(lanes, "lanechip").length, vm.lanes.length);
   // The dial ticks carry their since value.
@@ -670,14 +665,15 @@ test("W5 the card's stage track names its five stages (the last is the Lead's tu
   assert.deepEqual(byClass(byClass(zh, "stages").find((t) => !t.className.split(" ").includes("big")), "st-name").map((n) => n.textContent), ["派活", "干活", "交付", "验证", "主控处理"]);
 });
 
-test("W6 the copy box column can never flow under the button: the column shrinks, the sentence clips, the hint stacks under it", () => {
-  const rule = /\.copybox \.q\s*\{([^}]*)\}/.exec(readV2("styles.css"))[1];
-  assert.match(rule, /min-width:\s*0/, "the column can shrink");
-  const say = /\.copybox \.q \.copy-say\s*\{([^}]*)\}/.exec(readV2("styles.css"))[1];
-  assert.match(say, /overflow:\s*hidden/, "the sentence is the line that clips");
-  assert.match(say, /text-overflow:\s*ellipsis/);
-  const hint = /\.copybox \.copy-hint\s*\{([^}]*)\}/.exec(readV2("styles.css"))[1];
-  assert.match(hint, /display:\s*block/, "the hint sits under the sentence, never beside it");
+test("W6 the compact row is two lines: the title gives way on the first, the words take their own full-width line (no copy box any more)", () => {
+  const css = readV2("styles.css");
+  const rule = /\.row-2\s*\{([^}]*)\}/.exec(css)[1];
+  assert.match(rule, /grid-template-rows:\s*auto auto/, "two rows: the title above, the words below");
+  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(css)[1], /grid-row:\s*2/, "the words are the second row");
+  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(css)[1], /max-width:\s*none/, "and take the full width");
+  assert.match(/\.row-title\s*\{([^}]*)\}/.exec(css)[1], /min-width:\s*0/, "a long title gives way");
+  assert.match(/\.row-title\s*\{([^}]*)\}/.exec(css)[1], /text-overflow:\s*ellipsis/);
+  assert.equal(/\.copybox/.test(css), false, "the waiting card's copy box is gone");
 });
 
 test("W7 the columns scroll, the page does not — and no native scrollbar shows or takes room (the thin thumb is X10/X11)", () => {
@@ -744,67 +740,56 @@ test("X1 (236b) the Now page has four sections in this order — Running, Waitin
   assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
 });
 
-test("X2 (236b, 237) 'Waiting for the Lead': what has STOPPED (a delivery not taken, a failure), a card per task, longest wait first; the oldest wait stands on the section line; a silent run and a split review that still has a reviewer out are not here", async () => {
+test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row per task, longest wait first; the oldest wait stands on the section line; a silent run and a split review that still has a reviewer out are not here", async () => {
   const vm = await nowVmOf();
   assert.ok(vm.wait, "the view model carries the waiting list");
-  assert.equal(vm.wait.items.length, 4, "the split review, the failed verification and the two failed runs — a task per card, not an item per card");
+  assert.equal(vm.wait.items.length, 4, "the split review, the failed verification and the two failed runs — a task per row, not an item per row");
   const { root } = await drawNow("zh");
-  const cards = byClass(root, "wcard");
-  assert.equal(cards.length, vm.wait.items.length);
-  const since = cards.map((card) => Number(byClass(card, "tm")[0].getAttribute("data-dial")));
+  const rows = rowsAfter(root, "等主控处理");
+  assert.equal(rows.length, vm.wait.items.length);
+  const since = rows.map((row) => Number(byClass(row, "dur")[0].getAttribute("data-dial")));
   assert.deepEqual(since, [...since].sort((a, b) => a - b), "the longest wait (the earliest start) comes first");
-  assert.deepEqual(since, vm.wait.items.map((item) => item.sinceMs), "the cards follow the view model's order");
+  assert.deepEqual(since, vm.wait.items.map((item) => item.sinceMs), "the rows follow the view model's order");
   const side = byClass(byClass(root, "sec")[1], "side")[0];
   assert.equal(side.getAttribute("data-dial"), String(since[0]), "the section line names the oldest wait");
   assert.match(side.textContent, /^最久已等 \d/);
   const enSide = byClass(byClass((await drawNow("en")).root, "sec")[1], "side")[0];
   assert.match(enSide.textContent, /^longest wait \d/);
-  for (const card of cards) {
-    const r0 = byClass(card, "r0")[0];
-    const r1 = byClass(card, "r1")[0];
-    assert.equal(byClass(r0, "lane").length, 1, "row 0: the AI's name");
-    assert.match(byClass(r0, "tm")[0].textContent, /^已等 \d/, "row 0: the time, with its prefix");
-    const square = byClass(r1, "sym")[0];
-    assert.ok(typeof square.getAttribute("aria-label") === "string" && square.getAttribute("aria-label").length > 0, "row 1: the square says its state");
-    assert.equal(byClass(r1, "card-title").length, 1, "row 1: the task name");
-    assert.equal(byClass(r1, "stt").length, 1, "row 1: the status word, right-aligned");
-    assert.equal(byClass(card, "why").length, 1, "one sentence of reason");
-    const acc = byClass(card, "acc")[0];
-    assert.ok(!acc.className.split(" ").includes("acc-open"), "the copy line and the details are folded by default");
-    assert.equal(byClass(acc, "acc-h")[0].textContent, "复制给主控 · 细节");
-    assert.equal(byClass(card, "copybox").length, 1, "the copy box lives inside the fold");
-    assert.ok(byClass(card, "kv").length === 1 && byClass(card, "ref").length === 1, "the reference lives in the details only");
-    assert.ok(!card.textContent.includes("需要你") && !card.textContent.includes("拍板"));
+  for (const row of rows) {
+    assert.equal(byClass(row, "row-title").length, 1, "the task name");
+    assert.equal(byClass(row, "stt").length, 1, "the status word");
+    const square = byClass(row, "sym")[0];
+    assert.ok(typeof square.getAttribute("aria-label") === "string" && square.getAttribute("aria-label").length > 0, "the square says its state");
+    assert.match(byClass(row, "dur")[0].textContent, /^已等 \d/, "the waiting time (its H:MM format is pinned at its own format test)");
+    assert.equal(byClass(row, "seat").length + byClass(row, "copybox").length + byClass(row, "acc").length, 0, "no chips, no copy line, no details fold: the row opens the detail");
+    assert.ok(!row.textContent.includes("需要你") && !row.textContent.includes("拍板"));
   }
-  // The split review: its card names the AI that did the work, says what is the matter, and carries the three reviewers.
-  const split = cards.find((card) => byClass(card, "card-title")[0].textContent === "Order export");
+  // The split review: its row names the AI that did the work, says what is the matter, and counts the reviewers.
+  const split = rows.find((row) => byClass(row, "row-title")[0].textContent === "Order export");
   assert.ok(split, "the split review's task is waiting for the Lead although a reviewer is still out");
-  assert.equal(byClass(split, "lane")[0].textContent, "glm-pro");
-  assert.equal(byClass(split, "stt")[0].textContent, "审查意见不一");
-  assert.equal(byClass(split, "why")[0].textContent, "审查人意见不一致，等主控处理");
-  assert.equal(byClass(split, "seat").length, 3);
-  // The delivery waiting: orange (the server's decide item hangs on it), "delivered", checks and the Lead's call.
-  const pay = cards.find((card) => byClass(card, "card-title")[0].textContent === "Refactor payment module");
+  assert.match(byClass(split, "row-sub")[0].textContent, /^glm-pro · 审查意见不一 · 已等 \d.* · 2\/3 人已答/);
+  // The delivery waiting: orange (the server's decide item hangs on it), "delivered".
+  const pay = rows.find((row) => byClass(row, "row-title")[0].textContent === "Refactor payment module");
   assert.equal(byClass(pay, "stt")[0].textContent, "交付了");
-  assert.equal(byClass(byClass(pay, "r1")[0], "sym")[0].getAttribute("aria-label"), "等主控处理", "orange stays the decide item's: the same word as everywhere");
-  assert.match(byClass(pay, "why")[0].textContent, /等主控收下或退回修改$/);
+  assert.equal(byClass(pay, "sym")[0].getAttribute("aria-label"), "等主控处理", "orange stays the decide item's: the same word as everywhere");
   // A failure waits too, in the failure colour; a silent run does not wait (it is going, its card says how long it has been quiet).
-  const broke = cards.find((card) => byClass(card, "card-title")[0].textContent === "Broke");
+  const broke = rows.find((row) => byClass(row, "row-title")[0].textContent === "Broke");
   assert.equal(byClass(broke, "stt")[0].textContent, "失败");
-  assert.ok(byClass(byClass(broke, "r1")[0], "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
-  assert.ok(!cards.some((card) => byClass(card, "card-title")[0].textContent === "Migrate orders table"), "a silent run is not a waiting card");
+  assert.ok(byClass(broke, "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
+  assert.ok(!rows.some((row) => byClass(row, "row-title")[0].textContent === "Migrate orders table"), "a silent run is not a waiting row");
 });
 
-test("X3 (236b) the waiting list's copy: one plain sentence with the reference at the end — the card's copy button copies exactly that", async () => {
+test("X3 (237b) the waiting row stands for one sentence; the detail's Copy for the Lead copies exactly that, reference at the end (the row itself has no copy control)", async () => {
   const vm = await nowVmOf();
-  const { root, actions } = await drawNow("zh");
-  const card = byClass(root, "wcard").find((c) => byClass(c, "card-title")[0].textContent === "Refactor payment module");
-  const item = vm.wait.items.find((i) => i.headline === "Refactor payment module");
-  byTag(byClass(card, "copybox")[0], "button")[0].click();
-  const call = actions.calls.pop();
-  assert.equal(call[0], "copyRef");
-  assert.equal(call[2], needQuote(item, "zh"));
-  assert.ok(call[2].endsWith(item.ref) && call[2].startsWith("看一下"), `a sentence, then the reference: ${call[2]}`);
+  const bodies = await getShop();
+  const item = vm.wait.items.find((i) => i.kind === "consult_split");
+  const ask = workers.askOfTask(bodies.attention, bodies.workers.workers, "run_rev", "Order export");
+  assert.deepEqual([ask.kind, ask.name, ask.ref], [item.kind, item.headline, item.ref], "the speaking item of the task, not the first item on the run");
+  const quote = views236.askQuote(ask, "zh");
+  assert.equal(quote, needQuote(item, "zh"));
+  assert.ok(quote.endsWith(item.ref) && quote.startsWith("看一下"), `a sentence, then the reference: ${quote}`);
+  const { root } = await drawNow("zh");
+  assert.equal(byClass(root, "copybox").length, 0, "the section copies nothing itself: the detail's head does");
 });
 
 test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
@@ -839,28 +824,121 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   void actions;
 });
 
-test("X5 (236b, 237) every reviewer is a button that opens THAT reviewer's run; the card's own click opens the task's newest run; the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
+test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run; the waiting row counts them in words (never chips); the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
   const vm = await nowVmOf();
   const reviewed = vm.wait.items.find((item) => item.kind === "consult_split").entry;
   const group = { cards: reviewed.review.cards };
   const { root, actions } = await drawNow("zh");
-  const card = byClass(root, "wcard").find((c) => byClass(c, "seat").length > 0);
-  const seats = byClass(card, "seat");
+  const row = rowsAfter(root, "等主控处理").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
+  assert.match(byClass(row, "row-sub")[0].textContent, /2\/3 人已答/, "the waiting row counts the reviewers, it does not draw them");
+  assert.equal(byClass(row, "seat").length, 0);
+  // The reviewer component itself (the running review's row card uses it): a button per reviewer, its own run.
+  const seats = byTag(views236.seatsNode(group.cards.map((card) => ({ runId: card.runId, lane: card.lane, q1: card.q1, ended: card.outcome !== null })), "zh", actions), "button");
   assert.equal(seats.length, group.cards.length);
-  assert.ok(seats.every((seat) => seat.tag === "button" && seat.getAttribute("type") === "button"), "a seat is a real button");
+  assert.ok(seats.every((seat) => seat.getAttribute("type") === "button"), "a seat is a real button");
   assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${c.lane}${["建议先改", "还没答", "通过"][i]}`));
   assert.equal(new Set(seats.map((s) => s.getAttribute("data-fk"))).size, seats.length, "each button has its own focus key");
   seats.forEach((seat, i) => {
     seat.click();
     assert.deepEqual(actions.calls.pop(), ["openRun", group.cards[i].runId], `seat ${i} opens its own run`);
   });
-  byTag(card, "button").find((b) => b.className.split(" ").includes("main")).click();
-  assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "the card's own click opens the task's newest run");
-  assert.deepEqual(textOfAll(byClass((await drawNow("en")).root, "seat")).sort(), ["astrafix first", "kimino answer yet", "solpass"].sort());
   for (const [q1, word] of [["PASS", "通过"], ["PASS_WITH_NOTES", "通过·有意见"], ["FIX_FIRST", "建议先改"], [null, "还没答"]]) {
     const node = views236.seatsNode([{ runId: "run_x", lane: "opus", q1 }], "zh", actions);
     assert.equal(byClass(node, "lab")[0].textContent + word, byTag(node, "button")[0].textContent, `the word for ${q1}`);
   }
+});
+
+/** The waiting section's rows and the finished section's rows, found by the section header that precedes them. */
+const rowsAfter = (root, title) => {
+  const sec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === title);
+  assert.ok(sec, `the ${title} section`);
+  const parent = sec.parentNode;
+  return byClass(parent.children[parent.children.indexOf(sec) + 1], "row");
+};
+
+test("X34 (237b) 'Waiting for the Lead' is compact rows — the same component as 'Just finished' — square, title, the item's status word, 'waiting' time and the reviewers counted in words; no gold band, no seat chips, no copy fold", async () => {
+  const vm = await nowVmOf();
+  const { root, actions } = await drawNow("zh");
+  assert.equal(byClass(root, "wcard").length, 0, "the wide waiting cards are gone");
+  assert.equal(byClass(root, "copybox").length, 0, "the copy line is gone from the section");
+  const waitRows = rowsAfter(root, "等主控处理");
+  assert.equal(waitRows.length, Math.min(5, vm.wait.items.length), "one compact row per waiting task");
+  for (const row of waitRows) {
+    assert.equal(row.tag, "button");
+    assert.ok(row.className.split(" ").includes("row"));
+    assert.equal(row.children[0].className.split(" ").includes("sym"), true, "the square");
+    assert.equal(row.children[1].className, "row-title", "the title");
+    assert.equal(row.children.at(-1).className, "row-sub", "one line of words under it");
+  }
+  const split = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Order export");
+  assert.ok(split, "the split review's task");
+  assert.match(split.textContent, /审查意见不一/, "the item that speaks says the disagreement");
+  assert.match(split.textContent, /已等 \d/, "the waiting time, with its prefix");
+  assert.match(split.textContent, /2\/3 人已答/, "the reviewers are counted in words, not chips");
+  assert.equal(byClass(split, "seat").length, 0);
+  assert.ok(byClass(split, "sym")[0].className.split(" ").includes("sym-warn"), "a decide item is orange");
+  assert.match(byClass(split, "stt")[0].className, /tone-warn/, "and the status word with it");
+  const broke = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Broke");
+  assert.ok(byClass(broke, "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
+  assert.equal(byClass(broke, "stt")[0].textContent, "失败");
+  split.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "the row opens the detail");
+  // The same component: the class shape of a waiting row and a finished row is the same.
+  const recentRows = rowsAfter(root, "刚结束");
+  assert.ok(recentRows.length > 0);
+  const shape = (row) => row.children.map((child) => child.className.split(" ")[0]).join("|");
+  assert.deepEqual([...new Set([...waitRows, ...recentRows].map(shape))], ["sym|row-title|row-sub"], "one row component, the same parts");
+});
+
+test("X36 (237b) each section shows five tasks and folds the rest behind a button; the fold stays open over a poll, collapses when the page is left, and the header keeps the whole count", async () => {
+  const runs = [];
+  for (let i = 0; i < 6; i += 1) runs.push(snapRun(`run_w${i}`, { title: `Waited ${i}`, state: "failed", startedAt: ago((6 - i) * HOUR), terminalAt: ago((6 - i) * HOUR - MIN), failure: { category: "provider_error", code: "backend_error" } }));
+  for (let i = 0; i < 6; i += 1) runs.push(snapRun(`run_d${i}`, { title: `Done ${i}`, startedAt: ago(4 * HOUR + i * MIN), terminalAt: ago(3 * HOUR + i * MIN) }));
+  const bodies = await chain(snapshotOf({ runs }));
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
+  assert.equal(vm.wait.items.length, 6);
+  assert.equal(vm.recent.entries.length, 6);
+  const { root, actions } = await drawNow("zh", {}, vm);
+  assert.equal(rowsAfter(root, "等主控处理").length, 5, "five waiting rows");
+  assert.equal(rowsAfter(root, "刚结束").length, 5, "five finished rows");
+  const moreWait = find(root, (n) => n.getAttribute("data-fk") === "more:wait")[0];
+  const moreRecent = find(root, (n) => n.getAttribute("data-fk") === "more:recent")[0];
+  assert.ok(moreWait && moreRecent, "a fold under each fifth row");
+  assert.equal(moreWait.textContent.includes("还有 1 件") && moreWait.textContent.includes("展开"), true, "the waiting fold says how many and what it does");
+  assert.equal(moreRecent.textContent.includes("还有 1 件") && moreRecent.textContent.includes("展开"), true);
+  assert.equal(moreWait.getAttribute("aria-expanded"), "false");
+  moreWait.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleMore", "wait"], "the fold is a button of the page");
+  const open = await drawNow("zh", { moreOpen: { wait: true, recent: true } }, vm);
+  assert.equal(rowsAfter(open.root, "等主控处理").length, 6, "opened, every waiting task is drawn");
+  assert.equal(rowsAfter(open.root, "刚结束").length, 6);
+  const lessWait = find(open.root, (n) => n.getAttribute("data-fk") === "more:wait")[0];
+  assert.equal(lessWait.textContent.includes("收起"), true, "the same place now says 'show less'");
+  assert.equal(lessWait.getAttribute("aria-expanded"), "true");
+  const waitSec = byClass(open.root, "sec").find((sec) => byTag(sec, "b")[0]?.textContent === "等主控处理");
+  assert.equal(byClass(waitSec, "sec-n")[0].textContent, "6", "the header still counts every task");
+  // Exactly five: no button at all.
+  const five = await chain(snapshotOf({ runs: runs.filter((run) => ["run_w0", "run_w1", "run_w2", "run_w3", "run_w4", "run_d0", "run_d1", "run_d2", "run_d3", "run_d4"].includes(run.runId)) }));
+  const fiveVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: five.overview, workers: five.workers, attention: five.attention } }, null);
+  assert.equal(fiveVm.wait.items.length, 5);
+  assert.equal(fiveVm.recent.entries.length, 5);
+  const fiveRoot = (await drawNow("zh", {}, fiveVm)).root;
+  assert.equal(find(fiveRoot, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("more:")).length, 0, "five is not more");
+});
+
+test("X37 (237b) the seven-day-old leftovers stay folded at the end of the section, after the 'more' button", async () => {
+  const runs = [];
+  for (let i = 0; i < 6; i += 1) runs.push(snapRun(`run_w${i}`, { title: `Waited ${i}`, state: "failed", startedAt: ago((6 - i) * HOUR), terminalAt: ago((6 - i) * HOUR - MIN), failure: { category: "provider_error", code: "backend_error" } }));
+  runs.push(snapRun("run_oldw", { title: "Old wait", deliveryRequested: true, startedAt: ago(8 * DAY + HOUR), terminalAt: ago(8 * DAY), delivery: snapDelivery({ commit: COMMIT("o"), settledAt: ago(8 * DAY) }) }));
+  const bodies = await chain(snapshotOf({ runs }));
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
+  assert.equal(vm.wait.items.length, 6);
+  assert.equal(vm.wait.legacy.length, 1);
+  assert.equal(vm.wait.total, 7);
+  const { root } = await drawNow("zh", {}, vm);
+  const parts = root.children.map((child) => child.className.split(" ")[0]);
+  assert.equal(parts[parts.indexOf("row-more") + 1], "legacy", "the leftover fold comes after the 'more' button");
+  assert.equal(byClass(root, "legacy")[0].textContent.includes("遗留"), true, "and it is still a fold of its own");
 });
 
 test("X6 (236b) the Need-you bar is gone: no export, no region, no style, no quiet flag — the selected tab is always the solid block", () => {
@@ -1099,9 +1177,20 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.equal(i18n.formatDialText("zh", DAY6), "6 天 18 小时");
   assert.equal(i18n.formatDialText("en", DAY6), "6d 18h");
   assert.equal(i18n.formatDialText("zh", 12 * MIN + 4_000), "12:04", "under an hour: the dial");
-  assert.equal(i18n.formatDialText("zh", 2 * HOUR + 10 * MIN + 5_000), "2:10:05", "under a day: the dial with hours");
+  assert.equal(i18n.formatDialText("zh", 2 * HOUR + 10 * MIN + 5_000), "2:10:05", "a RUNNING dial keeps its seconds");
+  // The waiting clock (Owner 237b): H:MM only, floored; the day/hour words from a day on.
+  for (const lang of ["zh", "en"]) {
+    assert.deepEqual(
+      [7 * MIN + 3_000, HOUR + 53 * MIN + 14_000, 13 * HOUR + 28 * MIN, 23 * HOUR + 59 * MIN + 59_000].map((ms) => i18n.formatDialFor("wait", lang, ms)),
+      ["0:07", "1:53", "13:28", "23:59"],
+      `${lang}: H:MM, no seconds`,
+    );
+    assert.deepEqual([i18n.formatDialFor("oldest", lang, 25 * HOUR), i18n.formatDialFor("run", lang, 25 * HOUR)], [i18n.formatDialText(lang, 25 * HOUR), i18n.formatDialText(lang, 25 * HOUR)], `${lang}: 25h is the day/hour words`);
+  }
+  assert.deepEqual([i18n.formatDialText("zh", 25 * HOUR), i18n.formatDialText("en", 25 * HOUR)], ["1 天 1 小时", "1d 1h"]);
+  assert.equal(i18n.formatDialFor("run", "en", HOUR + 53 * MIN + 14_000), "1:53:14", "the running timer is untouched");
   assert.equal(i18n.t("zh", "dial.run", { d: "07:34" }), "已运行 07:34");
-  assert.equal(i18n.t("zh", "dial.wait", { d: "1:02:03" }), "已等 1:02:03");
+  assert.equal(i18n.t("zh", "dial.wait", { d: "1:02" }), "已等 1:02");
   assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 小时" }), "最久已等 6 天 18 小时");
   assert.equal(i18n.t("en", "dial.oldest", { d: "6d 18h" }), "longest wait 6d 18h");
   for (const lang of ["zh", "en"]) {

@@ -693,10 +693,14 @@ export function inferTrack({ state, ran, delivery = null }) {
   const verifyStatus = TRACK_VERIFY_WORDS.has(d.verify) ? d.verify : null;
   const decided = d.decision === "accepted" || d.decision === "rejected" || d.decision === "superseded";
   const waiting = !decided && d.awaiting === true;
+  // The Lead's turn is also where a settled delivery nobody has taken yet stands — the same fact the row's
+  // own status says ("done · delivery not taken yet"), and the station the platform map draws it at.
+  const notTaken = !decided && d.notTaken === true;
   const marks = {};
 
-  // 主控处理 (the Lead's turn): decided how it ended (adopted done; rejected / superseded ended on purpose); waiting is now.
-  marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting ? "current" : "future";
+  // 主控处理 (the Lead's turn): decided how it ended (adopted done; rejected / superseded ended on purpose); waiting —
+  // a decide item, or a delivery nobody has taken — is now.
+  marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting || notTaken ? "current" : "future";
   // 验证: the verification's own result; without one, reaching the decision still does not make one up.
   if (verifyStatus === "passed") marks.verify = "done";
   else if (verifyStatus === "failed" || verifyStatus === "unavailable") marks.verify = "bad";
@@ -732,12 +736,13 @@ export function inferTrack({ state, ran, delivery = null }) {
   marks.work = work;
   // 派活: done once the run got going; while it has not, it is here.
   marks.dispatch = terminal || running ? "done" : "current";
-  // A run that died: the cells past its death are not guessed (facts already earned stay).
+  // A run that died: the cells past its death are not guessed (facts already earned stay). The Lead's turn is
+  // not a guess: a decide item or a delivery nobody took still stands there.
   if (death !== null || state === "aborted") {
     const stopAt = TRACK_STAGES.indexOf(death ?? (hasCommit ? "deliver" : "work"));
     for (let i = stopAt + 1; i < TRACK_STAGES.length; i += 1) {
       const id = TRACK_STAGES[i];
-      if (marks[id] === "done" || marks[id] === "ended") continue;
+      if (marks[id] === "done" || marks[id] === "ended" || (id === "decide" && (waiting || notTaken))) continue;
       marks[id] = "unknown";
     }
   }
@@ -753,12 +758,14 @@ export function inferTrack({ state, ran, delivery = null }) {
 
 /**
  * The track facts of a /api/workers row (the card's input). The Lead's-turn cell is the run's status
- * (runStatusOf): it stands there while — and only while — a decide item hangs on the run.
+ * (runStatusOf): it stands there while a decide item hangs on the run, or while the run's delivery is
+ * settled and nobody has taken it (the delivery the map draws at the Lead's station in the neutral colour).
  */
 export function trackFromRow(row, decideAttached = false) {
   const delivery = row?.delivery !== null && typeof row?.delivery === "object" ? row.delivery : null;
   const acceptance = delivery?.acceptance?.status;
   const reason = delivery?.settlement?.reason;
+  const facts = deliveryFactsOfRow(delivery);
   return inferTrack({
     state: typeof row?.state === "string" ? row.state : "",
     ran: row?.state === "completed" || msOf(row?.lastEffectAt) !== null,
@@ -768,6 +775,7 @@ export function trackFromRow(row, decideAttached = false) {
       verify: delivery?.verification?.status,
       decision: acceptance === "accepted" || acceptance === "rejected" ? acceptance : null,
       awaiting: decideAttached,
+      notTaken: facts !== null && facts.awaiting === true && facts.branchPresent === true,
       problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
     },
   });
@@ -789,6 +797,7 @@ export function trackFromBody(body, decideAttached = false) {
       : delivery.ambiguous === true || (unavailable && delivery.reason === "delivery_facts_conflict")
         ? "ambiguous"
         : null;
+  const facts = deliveryFactsOfAxis(body?.delivery);
   return inferTrack({
     state: typeof run.state === "string" ? run.state : "",
     ran: run.state === "completed" || msOf(body?.health?.lastEffectAt) !== null,
@@ -799,10 +808,11 @@ export function trackFromBody(body, decideAttached = false) {
       hasCommit: gitDelivery && (typeof delivery.commit === "string" ? delivery.commit !== "" : typeof delivery.commit?.hash === "string" && delivery.commit.hash !== ""),
       verify: gitDelivery ? delivery.verification?.status : null,
       decision: decisionResult,
-      // 等主控处理只来自页面已有的事实：decide 事项挂在这个运行上。服务端的 awaitingDecision 标记
-      // 没有事项时不亮当前——列表会写"完成 · 交付还没收"，详情与它同一句话。分支已回收 /
-      // 看不到时同样不亮。
+      // 等主控处理来自页面已有的事实：decide 事项挂在这个运行上，或交付已收口、待裁决、分支还在
+      // （服务端的 awaitingDecision 与 branchPresent）——后者是"交付了还没收下"，列表写"完成 · 交付还没收"，
+      // 平台图在"主控处理"站用中性色画它，所以阶段轨也停在那一站。
       awaiting: decideAttached,
+      notTaken: facts !== null && facts.awaiting === true && facts.branchPresent === true,
       problem: gitDelivery || unavailable ? problem : null,
     },
   });

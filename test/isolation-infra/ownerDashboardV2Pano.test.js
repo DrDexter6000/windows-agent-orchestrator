@@ -21,9 +21,10 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
-import { GEN_MS, DAY, HOUR, MIN, ago, chain, snapRun, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { GEN_MS, DAY, HOUR, MIN, COMMIT, ago, chain, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
@@ -226,9 +227,9 @@ test("J2 the foot: 'N more projects have nothing moving right now · History ›
   rest.click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true]);
   const legend = byClass(root, "pz-legend")[0];
-  assert.deepEqual(byTag(legend, "span").map((span) => span.textContent), ["In progress", "Waiting for the Lead", "No activity", "Went wrong", "Station not reached"]);
+  assert.deepEqual(byTag(legend, "span").map((span) => span.textContent), ["In progress", "Waiting for the Lead", "Delivered, not taken yet", "No activity", "Went wrong", "Station not reached"]);
   const zh = await drawMap("zh");
-  assert.deepEqual(byTag(byClass(zh.root, "pz-legend")[0], "span").map((span) => span.textContent), ["正在办", "等主控处理", "没动静", "出了状况", "还没到的站"]);
+  assert.deepEqual(byTag(byClass(zh.root, "pz-legend")[0], "span").map((span) => span.textContent), ["正在办", "等主控处理", "交付了，还没收下", "没动静", "出了状况", "还没到的站"]);
   assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(bodies))).root, "pz-rest")[0].children.map((child) => child.textContent), ["另有 2 个项目这会儿没有在动的事", "去历史 ›"]);
 });
 
@@ -311,6 +312,53 @@ test("T3 the drawing needs no inline style and no script: places are CSS attribu
   assert.doesNotMatch(CSS.slice(CSS.indexOf("237 — the platform map")), /(?<![-\w])color:\s*var\(--faint\)/, "no text in --faint");
 });
 
+test("T4 the Lead's station is the Now page's own judgment: orange only where a decide item hangs, a fresh delivery neutral with its own time word, a delivery the Lead took not drawn — and the counts follow the drawing", async () => {
+  const world = await getWorld();
+  const map = await mapVm(world);
+  const now = await nowVm(world);
+  const drawnTask = (runId) => map.projects.flatMap((project) => project.tasks).find((task) => task.runId === runId);
+  const waitOf = (runId) => now.wait.items.find((item) => item.entry?.runIds.includes(runId));
+  // The three delivered things of the fixture:
+  // 1. delivered and a decide item hangs on it: orange, counted with the Now page's own waiting items.
+  assert.equal(drawnTask("run_ex").mode, "wait");
+  assert.equal(drawnTask("run_ex").station, 5);
+  assert.equal(waitOf("run_ex").face.tone, "warn", "the Now page's item is the attention colour");
+  // 2. delivered, no decide item, the Lead has not taken it: neutral, still at the Lead's station, its own words.
+  assert.equal(drawnTask("run_fresh").mode, "fresh");
+  assert.equal(drawnTask("run_fresh").station, 5);
+  assert.equal(drawnTask("run_fresh").when.kind, "delivered");
+  assert.equal(waitOf("run_fresh"), undefined, "no decide item: the Now waiting list does not hold it");
+  const freshRow = now.recent.entries.find((entry) => entry.card?.runId === "run_fresh");
+  assert.ok(freshRow.card.voice.includes("wk.delivery.notTaken"), "the Now page says the Lead has not taken it");
+  // 3. delivered and taken: the server already handled it, it is not drawn.
+  assert.equal(drawnTask("run_acc"), undefined);
+  assert.ok(now.recent.entries.some((entry) => entry.card?.runId === "run_acc"), "the Now page still lists it as just finished");
+  // The station row counts what is drawn there; orange is the decide items' alone, the same batch as Now's.
+  const station5 = map.projects.flatMap((project) => project.tasks).filter((task) => task.station === 5);
+  assert.equal(map.stations[4].n, station5.length, "the Lead's count = the tasks drawn at the Lead's station");
+  assert.equal(station5.filter((task) => task.mode === "wait").length, now.wait.items.filter((item) => item.face.tone === "warn").length, "orange count = the Now page's orange items");
+  assert.equal(station5.filter((task) => task.mode === "bad").length, now.wait.items.filter((item) => item.face.tone === "bad").length, "red count = the Now page's red failures");
+  // Drawn: the fresh delivery is neutral (never the attention colour) and says when it was delivered, not "waiting".
+  assert.match(cssRule(".st-fresh"), /--c:\s*var\(--fg\)/, "the neutral look is the normal foreground, not gold and not orange");
+  const { root } = await drawMap("en", UI(), map);
+  const fresh = byFk(root, "pz:run_fresh");
+  assert.ok(fresh.className.split(" ").includes("st-fresh"));
+  assert.match(byClass(fresh, "pz-when")[0].textContent, /^delivered · /);
+  assert.doesNotMatch(byClass(fresh, "pz-when")[0].textContent, /^waiting|^已等/);
+  assert.equal(byTag(byClass(root, "pz-sg").at(4), "em")[0].textContent, String(station5.length), "the station row's count follows the drawing");
+  // The detail's top track stops where the map draws the task: a delivered, not-taken run is at the Lead's turn.
+  assert.equal(model.trackFromRow(world.workers.workers.find((row) => row.runId === "run_fresh"), false).current, "decide");
+});
+
+test("T4b a long title stays whole in the accessible name while the drawing clips it to one line", async () => {
+  const title = "G-D3a: the brief's collection line comes from the read diagnosis";
+  const bodies = await chain(snapshotOf({ runs: [snapLive("run_long", { title })] }));
+  const { root } = await drawMap("en", UI(), await mapVm(bodies));
+  const task = byFk(root, "pz:run_long");
+  assert.equal(byClass(task, "ttl")[0].textContent, title, "the whole title is in the node");
+  assert.ok(task.getAttribute("aria-label").includes(title), "and the whole title is the accessible name");
+});
+
 // =====================================================================
 // W) WIDE
 // =====================================================================
@@ -325,7 +373,13 @@ test("W1 wide: the list column takes the middle AND the right column while the m
   assert.ok(container, "the container query");
   assert.match(container, /\.pz-node \{[^}]*position:\s*absolute[^}]*width:\s*calc\(20% - 14px\)/s, "a node as wide as its column, standing in it");
   assert.match(container, /\.pz-mark \{ display: none; \}/, "the small square gives way to the node");
-  assert.match(container, /\.pz-node \.ttl \{[^}]*-webkit-line-clamp:\s*2/s);
+  // A long title is ONE line with an ellipsis, never two lines running into the labels and the time; the
+  // labels and the time keep their own row. The whole title stays in the button's accessible name (the DOM test).
+  assert.match(container, /\.pz-node \.ttl \{[^}]*white-space:\s*nowrap/s, "the title never wraps inside the node");
+  assert.match(container, /\.pz-node \.ttl \{[^}]*text-overflow:\s*ellipsis/s, "the rest is an ellipsis");
+  assert.doesNotMatch(container, /-webkit-line-clamp/, "no two-line clamp: it would overlap the labels' row");
+  assert.match(container, /\.pz-tags \{[^}]*grid-row:\s*2/, "the small labels sit on the second row");
+  assert.match(container, /\.pz-when \{[^}]*grid-row:\s*2/, "and the time with them");
   // Narrow drawing: the selected track has its outline only while drawn narrow.
   assert.match(CSS, /@container \(max-width: 859px\) \{\s*\.pz-task\.sel \{ outline: 2px solid var\(--accent\); outline-offset: -2px; \}/);
   // The app tells the stylesheet which page is on (html[data-page]) and whether a run is open (html[data-detail]).
@@ -357,36 +411,126 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.ok(seats.every((seat) => seat.tag === "button"));
   seats[0].click();
   assert.equal(actions.calls.pop()[0], "openRun");
-  // The waiting task: one card, its reviewers under it, the disagreement is its word; the delivery wait is the same task.
-  const wait = byClass(root, "wcard").find((card) => byClass(card, "card-title")[0].textContent === "Order export");
+  // The waiting task: one compact row; the disagreement is its status word, the reviewers are counted in words;
+  // the delivery wait is the same task.
+  const wait = byClass(root, "row").find((row) => byClass(row, "row-title")[0].textContent === "Order export");
   assert.ok(wait);
   assert.equal(byClass(wait, "stt")[0].textContent, "Reviewers disagree");
-  assert.equal(byClass(wait, "seat").length, 3);
-  assert.equal(byClass(wait, "lane")[0].textContent, "glm-pro");
-  assert.match(byClass(wait, "tm")[0].textContent, /^waiting /);
-  assert.equal(byClass(wait, "tm")[0].getAttribute("data-dial"), String(GEN_MS - 3 * HOUR), "the task's longest wait: the delivery's 3 hours");
+  assert.equal(byClass(wait, "seat").length, 0, "no reviewer chips on the waiting row");
+  assert.match(byClass(wait, "row-sub")[0].textContent, /^glm-pro · Reviewers disagree · waiting /);
+  assert.match(byClass(wait, "row-sub")[0].textContent, /3\/3 reviewers answered/);
+  assert.equal(byClass(wait, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 2 * HOUR), "the speaking item's own wait: the split review was raised 2 hours ago");
   assert.equal(vm.wait.total, 2);
   // The silent run is a going card in the attention colour, not a waiting one.
   assert.ok(byFk(root, "card:run_quiet"));
-  assert.ok(!byClass(root, "wcard").some((card) => byClass(card, "card-title")[0].textContent === "Slow job"));
+  assert.ok(!byClass(root, "row").some((row) => byClass(row, "row-title")[0].textContent === "Slow job"));
+});
+
+/** Three rounds of one task; the decide item hangs on round 1, the newest round (3) is already accepted. */
+function roundsSnapshot() {
+  return snapshotOf({ runs: [
+    snapRun("run_x1", { title: "Same job", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(3 * HOUR), settledSeq: 5 }) }),
+    snapRun("run_x2", { title: "Same job", parentRunId: "run_x1", lineageRootRunId: "run_x1", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    snapRun("run_x3", { title: "Same job", parentRunId: "run_x2", lineageRootRunId: "run_x1", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("3"), acceptance: { status: "accepted", decidedAt: ago(30 * MIN), decidedSeq: 6 }, settledAt: ago(HOUR) }) }),
+  ] });
+}
+
+test("C3 the waiting row's square, status word and time come from the item that speaks — not from the representative round (a decide item on round 1, the newest round 3)", async () => {
+  const bodies = await chain(roundsSnapshot());
+  const vm = await nowVm(bodies);
+  const item = vm.wait.items.find((entry) => entry.entry?.runIds.includes("run_x1"));
+  assert.ok(item, "the task waits for the Lead");
+  assert.equal(item.entry.kind, "card");
+  assert.equal(item.entry.card.runId, "run_x3", "the representative is the newest round");
+  assert.equal(item.entry.face.tone, "ok", "the representative itself is green: the Lead accepted round 3");
+  assert.equal(item.face.tone, "warn", "the item that speaks is the attention colour");
+  assert.equal(item.sinceMs, GEN_MS - 3 * HOUR, "the time is the speaking item's own wait");
+  const { root } = await drawNow("en", UI(), vm);
+  const row = byClass(root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Same job");
+  assert.ok(row, "one waiting row for the task");
+  assert.equal(byClass(row, "round-tag")[0].textContent, "Round 3");
+  assert.match(byClass(row, "sym")[0].className, /sym-warn/, "the square is orange");
+  assert.match(byClass(row, "stt")[0].className, /tone-warn/, "and the status word with it");
+  assert.equal(byClass(row, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 3 * HOUR), "and the time");
+});
+
+/** A delivery review whose CIs all ended with nothing to say: two seats failed, one answered PASS. */
+function failedSeatsSnapshot() {
+  const seat = (runId, lane, over = {}) => snapRun(runId, {
+    title: `Seat ${runId}`, laneId: lane, agentId: lane, taskType: "delivery_review",
+    startedAt: ago(2 * HOUR), terminalAt: ago(100 * MIN), ...over,
+  });
+  return snapshotOf({
+    runs: [
+      snapRun("run_fr", { title: "Order export", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("f"), acceptance: { status: "accepted", decidedAt: ago(HOUR), decidedSeq: 2 }, settledAt: ago(2 * HOUR) }) }),
+      seat("run_fs1", "fable", { state: "failed", failure: { category: "provider_error", code: "backend_error" } }),
+      seat("run_fs2", "kimi", { state: "failed", failure: { category: "provider_error", code: "backend_error" } }),
+      seat("run_fs3", "sol"),
+    ],
+    consults: [snapConsult({
+      consultId: "consult_f", reviewedRunId: "run_fr", createdAt: ago(2 * HOUR),
+      seats: [snapSeat("run_fs1", null, { runState: "failed", replied: false }), snapSeat("run_fs2", null, { runState: "failed", replied: false }), snapSeat("run_fs3", "PASS")],
+    })],
+  });
+}
+
+test("C4 a review that ended without answers: its waiting row counts the seats that did not finish in the failure colour's words; on a running review card the chips say 'did not finish' (not 'no answer yet'), in both languages", async () => {
+  const bodies = await chain(failedSeatsSnapshot());
+  const vm = await nowVm(bodies);
+  const { root } = await drawNow("en", UI(), vm);
+  const row = byClass(root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
+  assert.ok(row, "the failed review is a waiting row");
+  assert.equal(byClass(row, "stt")[0].textContent, "Failed");
+  assert.equal(byClass(row, "seat").length, 0, "no chips on the row");
+  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 reviewers answered · 2 reviewers did not finish/, "the ended seats with no verdict are counted, not drawn");
+  const zh = await drawNow("zh", UI(), vm);
+  const zhRow = byClass(zh.root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
+  assert.match(byClass(zhRow, "row-sub")[0].textContent, /1\/3 人已答 · 2 位审查人没完成/);
+  // The chips themselves (a review still going: two seats ended without an answer, one still out).
+  const runningSeats = snapshotOf({
+    runs: [
+      snapRun("run_ps1", { title: "Seat one", laneId: "fable", agentId: "fable", taskType: "delivery_review", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(100 * MIN), failure: { category: "provider_error", code: "backend_error" } }),
+      snapRun("run_ps2", { title: "Seat two", laneId: "kimi", agentId: "kimi", taskType: "delivery_review", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(95 * MIN), failure: { category: "provider_error", code: "backend_error" } }),
+      snapLive("run_ps3", { title: "Seat three", laneId: "sol", agentId: "sol", taskType: "delivery_review", startedAt: ago(5 * MIN), lastEffectAt: ago(MIN) }),
+    ],
+    consults: [snapConsult({
+      consultId: "consult_p", reviewedRunId: null, createdAt: ago(2 * HOUR),
+      seats: [snapSeat("run_ps1", null, { runState: "failed", replied: false }), snapSeat("run_ps2", null, { runState: "failed", replied: false }), snapSeat("run_ps3", null)],
+    })],
+  });
+  const group = await chain(runningSeats);
+  const groupRoot = (await drawNow("en", UI(), await nowVm(group))).root;
+  const card = byClass(groupRoot, "card").find((node) => byClass(node, "seat").length > 0);
+  assert.ok(card, "a running review's card carries its reviewer chips");
+  const seats = byClass(card, "seat");
+  assert.deepEqual(seats.map((seat) => seat.textContent), ["fableDid not finish", "kimiDid not finish", "solno answer yet"], "an ended seat without a verdict did not finish; a running one has not answered yet");
+  assert.ok(seats[0].className.split(" ").includes("seat-unfinished") && seats[1].className.split(" ").includes("seat-unfinished"), "the failure colour, not the dashed 'waiting' look");
+  assert.ok(seats[2].className.split(" ").includes("seat-wait"));
+  assert.match(cssRule(".seat-unfinished"), /color:\s*var\(--bad\)/);
+  assert.match(cssRule(".seat-unfinished"), /border-color:\s*var\(--bad\)/);
+  const zhGroup = (await drawNow("zh", UI(), await nowVm(group))).root;
+  const zhCard = byClass(zhGroup, "card").find((node) => byClass(node, "seat").length > 0);
+  assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["fable没完成", "kimi没完成", "sol还没答"]);
 });
 
 test("C2 the whole card opens its run: the main button's hit area is stretched over the card in CSS; the reviewers and the details fold are buttons of their own above it; no button inside a button, and only buttons are clickable", async () => {
   // CSS: the pseudo-element covers the card (the card is the positioned box); the parts that must stay separate sit above.
-  assert.match(cssRule(".card, .wcard"), /position:\s*relative/);
-  assert.match(cssRule(".card-main::after, .wcard .main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
-  assert.match(cssRule(".card .seat, .wcard .seat, .card .acc, .wcard .acc"), /position:\s*relative[^}]*z-index:\s*1/);
+  assert.match(CSS, /(?:^|\n)\.card\s*\{\s*position:\s*relative;/, "the card is the positioned box");
+  assert.match(cssRule(".card-main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
+  assert.match(cssRule(".card .seat, .card .acc"), /position:\s*relative[^}]*z-index:\s*1/);
   // DOM: seats and the fold are SIBLINGS of the main button, never inside it.
   const { root } = await drawNow("en", UI({ legacyOpen: { wait: true } }));
-  const cards = [...byClass(root, "card"), ...byClass(root, "wcard")];
-  assert.ok(cards.length >= 6);
+  const cards = byClass(root, "card");
+  assert.ok(cards.length >= 4);
   for (const card of cards) {
-    const mains = card.children.filter((child) => child.tag === "button" && (child.className.split(" ").includes("card-main") || child.className.split(" ").includes("main")));
+    const mains = card.children.filter((child) => child.tag === "button" && child.className.split(" ").includes("card-main"));
     assert.ok(mains.length <= 1);
     for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
     for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
     for (const fold of byClass(card, "acc")) assert.ok(!mains.some((main) => main.contains(fold)));
   }
+  // The waiting rows are one button each, with nothing nested inside them.
+  for (const row of byClass(root, "row")) assert.equal(byTag(row, "button").length, 0);
   for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button", "only a <button> has a click handler");
 });
 
@@ -394,7 +538,7 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
 // L) THE FOLD OF THE OLD, AND A DRAWING THAT MUST NOT FAIL
 // =====================================================================
 
-test("L1 a waiting task older than 7 days is in the fold at the END of the list, not in 'the longest wait'; opened, every card in it is drawn — the item with an 'unhealthy' kind used to take the whole page down", async () => {
+test("L1 a waiting task older than 7 days is in the fold at the END of the list, not in 'the longest wait'; opened, every row in it is drawn — the item with an 'unhealthy' kind used to take the whole page down", async () => {
   const bodies = await getWorld();
   const oldRow = { ...bodies.workers.workers.find((row) => row.runId === "run_bad"), runId: "run_old", taskKey: "run_old", title: "Eight days ago", startedAt: ago(8 * DAY + HOUR), terminalAt: ago(8 * DAY), attentionIds: [] };
   const oldFailed = { id: "failed:run_old", kind: "failed", state: "open", runIds: ["run_old"], projectSlugs: ["shop-api"], since: ago(8 * DAY), evidence: [], failure: { category: "provider_error", code: "backend_error" }, followUp: "none", followUpRuns: [] };
@@ -408,16 +552,16 @@ test("L1 a waiting task older than 7 days is in the fold at the END of the list,
   assert.equal(vm.wait.legacy.length, 1);
   const closed = await drawNow("en", UI(), vm);
   assert.equal(byClass(closed.root, "legacy").length, 1);
-  assert.equal(byClass(byClass(closed.root, "legacy")[0], "wcard").length, 0, "folded");
-  // The fold is the LAST thing of the waiting section: right after the waiting cards, before "Just finished".
+  assert.equal(byClass(byClass(closed.root, "legacy")[0], "row").length, 0, "folded");
+  // The fold is the LAST thing of the waiting section: right after the waiting rows, before "Just finished".
   const kids = closed.root.children.map((child) => child.className.split(" ")[0]);
-  assert.equal(kids[kids.indexOf("legacy") - 1], "cards");
+  assert.equal(kids[kids.indexOf("legacy") - 1], "rows");
   assert.equal(kids[kids.indexOf("legacy") + 1], "sec");
   const open = await drawNow("zh", UI({ legacyOpen: { wait: true } }), vm);
-  const folded = byClass(byClass(open.root, "legacy")[0], "wcard");
+  const folded = byClass(byClass(open.root, "legacy")[0], "row");
   assert.equal(folded.length, 1);
-  assert.equal(byClass(folded[0], "card-title")[0].textContent, "Eight days ago");
-  assert.equal(byClass(folded[0], "r1")[0].children[0].className.includes("sym-bad"), true, "a failure is red, in the fold too");
+  assert.equal(byClass(folded[0], "row-title")[0].textContent, "Eight days ago");
+  assert.equal(byClass(folded[0], "sym")[0].className.includes("sym-bad"), true, "a failure is red, in the fold too");
   assert.equal(byClass(byClass(open.root, "sec")[1], "sec-n")[0].textContent, "3", "the fold counts");
   // The silent one, 9 days old, is a going card and not in the list at all.
   assert.equal(vm.wait.items.some((item) => item.kind === "silent") || vm.wait.legacy.some((item) => item.kind === "silent"), false);

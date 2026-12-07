@@ -153,14 +153,14 @@ test("S3 a failed run is the failure colour in the waiting list; only a decide i
   assert.equal(model.groupStatusOf({ finished: true, seatFailedCount: 1, seatDecideCount: 0, anomalyKind: "failed" }).tone, "bad", "a failed reviewer is the failure colour too");
 });
 
-test("S4 one waiting entry per task: the primary item is the reviewers' disagreement, its time is the task's longest wait, and the entry knows its task", async () => {
+test("S4 one waiting entry per task: the primary item is the reviewers' disagreement, its time is that item's own wait, and the entry knows its task", async () => {
   const vm = await nowVm();
   const split = vm.wait.items.find((item) => item.kind === "consult_split");
   assert.equal(split.entry.card.runId, "run_ex");
-  assert.equal(split.sinceMs, GEN_MS - 3 * HOUR, "the delivery has waited 3 hours: that is the task's wait");
-  assert.equal(split.durationMs, 3 * HOUR);
-  assert.deepEqual(vm.wait.items.map((item) => item.sinceMs), [GEN_MS - 3 * HOUR, GEN_MS - 30 * MIN], "the longest wait first");
-  assert.equal(vm.wait.sinceMs, GEN_MS - 3 * HOUR, "the section's oldest wait counts tasks");
+  assert.equal(split.sinceMs, GEN_MS - 2 * HOUR, "the split review was raised 2 hours ago: the speaking item's own wait, not the delivery's 3 hours");
+  assert.equal(split.durationMs, 2 * HOUR);
+  assert.deepEqual(vm.wait.items.map((item) => item.sinceMs), [GEN_MS - 2 * HOUR, GEN_MS - 30 * MIN], "the speaking items' own waits, the longest first");
+  assert.equal(vm.wait.sinceMs, GEN_MS - 2 * HOUR, "the section's oldest wait counts the speaking items' own waits");
 });
 
 test("S5 older than 7 days: folded behind the last of the waiting list, not part of 'the longest wait', but part of the count; every folded item has the face the view reads", async () => {
@@ -180,7 +180,7 @@ test("S5 older than 7 days: folded behind the last of the waiting list, not part
   assert.equal(vm.wait.legacy[0].id, "failed:run_old");
   assert.equal(vm.wait.items.length, 2, "the fold is not among the plain items");
   assert.equal(vm.wait.total, 3, "it still counts");
-  assert.equal(vm.wait.sinceMs, GEN_MS - 3 * HOUR, "'the longest wait' does not look at the fold");
+  assert.equal(vm.wait.sinceMs, GEN_MS - 2 * HOUR, "'the longest wait' does not look at the fold");
   for (const item of [...vm.wait.items, ...vm.wait.legacy]) assert.ok(item.face && typeof item.face.tone === "string" && typeof item.face.mark === "string", `${item.id} has the face the card reads`);
 });
 
@@ -300,8 +300,10 @@ test("M4 the four looks: going, waiting, no activity, failed — and the time wo
   assert.equal(taskOf(vm, "run_l2").when.sinceMs, GEN_MS - 12 * MIN);
   assert.equal(taskOf(vm, "run_ex").mode, "wait");
   assert.equal(taskOf(vm, "run_ex").when.kind, "wait");
-  assert.equal(taskOf(vm, "run_ex").when.sinceMs, GEN_MS - 3 * HOUR, "the task's longest wait");
-  assert.equal(taskOf(vm, "run_fresh").when.sinceMs, GEN_MS - 35 * MIN, "no item yet: since the run ended");
+  assert.equal(taskOf(vm, "run_ex").when.sinceMs, GEN_MS - 2 * HOUR, "the speaking item's own wait");
+  assert.equal(taskOf(vm, "run_fresh").mode, "fresh");
+  assert.equal(taskOf(vm, "run_fresh").when.kind, "delivered");
+  assert.equal(taskOf(vm, "run_fresh").when.agoMs, 35 * MIN, "delivered 35 minutes ago (when the run ended: the row carries no settled time)");
   assert.equal(taskOf(vm, "run_quiet").mode, "quiet");
   assert.equal(taskOf(vm, "run_quiet").when.kind, "quiet");
   assert.equal(taskOf(vm, "run_quiet").when.quietMs, 40 * MIN);
@@ -365,4 +367,38 @@ test("M8 projects with nothing live are not drawn: they are the 'N more projects
   const vm = await mapVm(await chain(snapshot));
   assert.equal(vm.projects.length, 2);
   assert.equal(vm.restCount, 2);
+});
+
+test("M10 the detail's Copy for the Lead asks what the waiting row asks: the speaking item of the TASK (not merely the first item on the open run), reference included", async () => {
+  const bodies = await getWorld();
+  const now = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
+  const split = now.wait.items.find((item) => item.kind === "consult_split");
+  assert.ok(split, "fixture: the reviewed task's speaking item is the split review");
+  const ask = workers.askOfTask(bodies.attention, bodies.workers.workers, "run_ex", "Order export");
+  assert.deepEqual([ask.kind, ask.name, ask.ref], [split.kind, split.headline, split.ref], "the same kind, name and reference the waiting row stands for");
+  assert.equal(workers.askOfTask(bodies.attention, bodies.workers.workers, "run_done", "Done one"), null, "nothing waits on a plain finished run");
+});
+
+test("M9 the Lead's station is the Now page's own batch: orange only for a decide item, red for a failure, neutral for a fresh delivery, nothing for a delivery the Lead took", async () => {
+  const vm = await mapVm();
+  const now = await nowVm();
+  const task = (id) => taskOf(vm, id);
+  const waitOf = (id) => now.wait.items.find((item) => item.entry?.runIds.includes(id));
+  // Delivered with a decide item: orange, in the Now waiting list too.
+  assert.equal(task("run_ex").mode, "wait");
+  assert.equal(task("run_ex").station, 5);
+  assert.equal(waitOf("run_ex").face.tone, "warn");
+  // Delivered, no decide item, not taken: neutral at the Lead's station, with the delivery's own time.
+  assert.equal(task("run_fresh").mode, "fresh");
+  assert.equal(task("run_fresh").station, 5);
+  assert.equal(task("run_fresh").when.kind, "delivered");
+  assert.equal(task("run_fresh").when.agoMs, 35 * MIN);
+  assert.equal(waitOf("run_fresh"), undefined, "no decide item: it is not in the Now waiting list");
+  assert.ok(now.recent.entries.some((entry) => entry.card?.runId === "run_fresh" && entry.card.voice.includes("wk.delivery.notTaken")), "but the Now page says the Lead has not taken it");
+  // Delivered and taken: the server handled it; it is not drawn.
+  assert.equal(task("run_acc"), undefined);
+  // Counts: the station's number is the drawn tasks there; orange is the Now page's orange items.
+  assert.equal(vm.stations[4].n, vm.projects.flatMap((project) => project.tasks).filter((taskItem) => taskItem.station === 5).length);
+  assert.equal(vm.projects.flatMap((project) => project.tasks).filter((taskItem) => taskItem.mode === "wait").length, now.wait.items.filter((item) => item.face.tone === "warn").length);
+  assert.equal(vm.projects.flatMap((project) => project.tasks).filter((taskItem) => taskItem.mode === "bad").length, now.wait.items.filter((item) => item.face.tone === "bad").length);
 });

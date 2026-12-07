@@ -379,11 +379,12 @@ async function until(predicate, what, ms = 4000) {
 const textOf = (node) => node.textContent;
 const sectionTitle = (sec) => textOf(elementsUnder(sec).find((n) => n.tag === "b"));
 
-test("boot (real): the Now page drawn from the real server's bodies — section titles and counts, the waiting cards (longest wait first), the running card, no Need-you bar anywhere, read back from the drawn regions", async (t) => {
+test("boot (real): the Now page drawn from the real server's bodies — section titles and counts, the waiting rows (longest wait first), the running card, no Need-you bar anywhere, read back from the drawn regions", async (t) => {
   trackPageTimers(t);
   const { browser, server } = await openPage(t, { hash: "#now" });
   const { topbar, main } = browser.elements;
-  await until(() => byClass(main, "sec").length >= 3 && byClass(main, "wcard").length >= 2, "the Now page to be drawn");
+  const needRows = () => byClass(main, "row").filter((row) => String(row.getAttribute("data-fk") ?? "").startsWith("need:"));
+  await until(() => byClass(main, "sec").length >= 3 && needRows().length >= 2, "the Now page to be drawn");
   // The page drew from the server's own bodies: the counts have the server's shape (open / unknown per kind).
   const overview = JSON.parse((await driveServer(server.handler, "/api/overview", { authorization: `Bearer ${server.token}` })).body);
   assert.deepEqual(Object.keys(overview.counts.decide).sort(), ["open", "unknown"], "counts.decide is { open, unknown }");
@@ -395,16 +396,16 @@ test("boot (real): the Now page drawn from the real server's bodies — section 
   assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["正在干", "等主控处理", "刚结束"], "the section titles, in order");
   assert.deepEqual(secs.slice(0, 2).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["1", "2"], "the counts beside the titles: one going, two waiting for the Lead");
   assert.match(textOf(byClass(secs[1], "side")[0]), /^最久已等 \d/, "the oldest wait on the section line");
-  // The waiting cards: the delivery that has waited longest first, then the failure.
-  const cards = byClass(main, "wcard");
-  assert.deepEqual(cards.map((card) => textOf(byClass(card, "card-title")[0])), ["Waiting for the Lead", "Broken"], "longest wait first");
+  // The waiting rows: the delivery that has waited longest first, then the failure — the compact component.
+  assert.deepEqual(needRows().map((row) => textOf(byClass(row, "row-title")[0])), ["Waiting for the Lead", "Broken"], "longest wait first");
   const delivery = atFk(main, "need:awaiting_decision:run_boot_wait");
-  assert.ok(delivery, "the waiting delivery is a card with its own main button");
+  assert.ok(delivery, "the waiting delivery is a row with its own focus key");
+  assert.equal(delivery.tag, "button");
   assert.equal(textOf(byClass(delivery, "stt")[0]), "交付了");
-  assert.equal(textOf(byClass(delivery, "why")[0]), "验证通过，等主控收下或退回修改");
-  assert.equal(textOf(byClass(main, "copy-say")[0]), "处理一下「Waiting for the Lead」的交付", "the sentence is ready to copy");
+  assert.match(textOf(byClass(delivery, "row-sub")[0]), /已等 \d/, "the waiting time in the row's words");
+  assert.equal(byClass(main, "copy-say").length + byClass(main, "copybox").length, 0, "the copy line lives in the detail's head now");
   const failed = atFk(main, "need:failed:run_boot_fail");
-  assert.ok(failed, "the failure is a waiting card too (no compact row any more)");
+  assert.ok(failed, "the failure is a waiting row too");
   assert.equal(textOf(byClass(failed, "stt")[0]), "失败");
   assert.match(textOf(failed), /Broken/);
   // The running card: two rows under a gold band.

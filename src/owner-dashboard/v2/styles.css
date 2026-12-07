@@ -478,9 +478,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* The whole card opens its run (237): the main button's hit area is stretched over the card by a pseudo-element
    — no handler on a non-button, no button inside a button. The reviewers and the details fold sit above it and
    stay buttons of their own; so does the details' text (it can be selected). */
-.card, .wcard { position: relative; }
-.card-main::after, .wcard .main::after { content: ""; position: absolute; inset: 0; }
-.card .seat, .wcard .seat, .card .acc, .wcard .acc { position: relative; z-index: 1; }
+.card { position: relative; }
+.card-main::after { content: ""; position: absolute; inset: 0; }
+.card .seat, .card .acc { position: relative; z-index: 1; }
 
 /* "Round 2": the small label of a task that has been through more than one round. */
 .round-tag { flex: none; padding: 0 5px; border: 1px solid var(--line2); color: var(--mute); font: 600 10.5px/16px var(--font); letter-spacing: 0.04em; white-space: nowrap; }
@@ -521,6 +521,22 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .row-open { outline: 2px solid var(--accent); outline-offset: -2px; }
 .row-sub { color: var(--mute); font-size: 12px; line-height: 18px; flex: none; max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.row:hover { background: var(--accent-soft); }
+
+/* The Now page's two task sections (Waiting for the Lead / Just finished): two lines on the same row component —
+   the title line above, the AI · state · time · reviewers line below. */
+.row-2 {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 1px;
+  padding: 4px 12px;
+}
+.row-2 .sym { grid-column: 1; grid-row: 1 / 3; }
+.row-2 .row-title { grid-column: 2; grid-row: 1; }
+.row-2 .round-tag { grid-column: 3; grid-row: 1; }
+.row-2 .row-sub { grid-column: 2 / 4; grid-row: 2; max-width: none; }
 
 /* lanes strip */
 .lanes {
@@ -641,32 +657,9 @@ button.row:hover { background: var(--accent-soft); }
 .seat-notes { border-color: var(--accent-line); color: var(--accent); }
 .seat-fix { border-color: var(--bad); color: var(--bad); }
 .seat-wait { border-style: dashed; }
-
-/* the copy box of a waiting card: the sentence in its own column (min-width 0, single line
-   with an ellipsis) — it can never flow under the button */
-.copybox {
-  margin: 8px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1.5px solid var(--line2);
-  padding: 8px 8px 8px 11px;
-  background: var(--bg);
-}
-
-.copybox .q {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 19px;
-}
-
-.copybox .q .copy-say { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-.copybox .copy-hint { display: block; margin-top: 2px; color: var(--mute); font-size: 10.5px; line-height: 14px; letter-spacing: 0.06em; }
+.seat-unfinished { border-color: var(--bad); color: var(--bad); }
 
 /* the details accordion (#052) */
-/* The details fold and the copy box line up with the card's own text column. */
 .acc { margin: 0; }
 
 .acc-h {
@@ -1360,7 +1353,7 @@ button.row:hover { background: var(--accent-soft); }
 
 /* Row 0 of a card: a gold band, edge to edge — the AI's name on the left, the timer on the right.
    Its words are --on-accent on --accent (the pair the contrast guard measures). */
-.card .r0, .wcard .r0 {
+.card .r0 {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1374,9 +1367,7 @@ button.row:hover { background: var(--accent-soft); }
   font-size: 12px;
 }
 
-.wcard .r0 { margin-top: -10px; }
-
-.card .r0 .lane, .wcard .r0 .lane {
+.card .r0 .lane {
   flex: 1;
   min-width: 0;
   font-size: 11.5px;
@@ -1388,7 +1379,7 @@ button.row:hover { background: var(--accent-soft); }
   text-overflow: ellipsis;
 }
 
-.card .r0 .tm, .wcard .r0 .tm {
+.card .r0 .tm {
   flex: none;
   color: var(--on-accent);
   font: 600 12px/18px var(--font);
@@ -1401,21 +1392,6 @@ button.row:hover { background: var(--accent-soft); }
 .stt.tone-accent { color: var(--accent); }
 .stt.tone-warn { color: var(--warn); }
 .stt.tone-bad { color: var(--bad); }
-
-/* A waiting item: the same two rows, one sentence of reason, the copy line folded away with the details. */
-.wcard {
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.wcard .main { display: flex; flex-direction: column; gap: 5px; width: 100%; text-align: left; }
-.wcard .card-title { font-size: 14.5px; line-height: 22px; }
-.wcard .why { color: var(--mute); font-size: 12.5px; line-height: 19px; }
-button.main:hover .card-title { text-decoration: underline; }
 
 /* Reviewers are buttons. */
 button.seat { cursor: pointer; }
@@ -1435,6 +1411,7 @@ button.seat:hover { background: var(--accent-soft); }
 .seatsw-off { display: inline-flex; align-items: center; border-style: dashed; }
 .seatsw button:hover { color: var(--fg); }
 .seatsw button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.seatsw .seat-unfinished { border-color: var(--bad); color: var(--bad); }
 
 /* The floating scroll thumb (one per scroll column; views.thinThumb). Shown by an attribute while the column
    scrolls, faded by a CSS transition; near the column's right edge it widens (scaleX: no reflow) and can be dragged. */
@@ -1622,6 +1599,8 @@ button.seat:hover { background: var(--accent-soft); }
 .st-run { --c: var(--accent); }
 .st-wait, .st-quiet { --c: var(--warn); }
 .st-bad { --c: var(--bad); }
+/* A delivered task nobody has taken yet: the Lead's station, in the neutral foreground — never the attention colour. */
+.st-fresh { --c: var(--fg); }
 
 /* Narrow: one line of words, then the track with the square standing at its station. */
 .pz-task { display: block; position: relative; width: 100%; padding: 8px 8px 7px 0; min-height: 54px; text-align: left; }
@@ -1699,7 +1678,7 @@ button.seat:hover { background: var(--accent-soft); }
   .pz-task:hover .pz-node, .pz-task.sel .pz-node { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--surf); }
   .pz-node .sq { display: block; position: relative; width: 8px; height: 8px; margin-top: 5px; background: var(--c); border: 2px solid var(--c); }
   .st-quiet .pz-node .sq { background: none; }
-  .pz-node .ttl { grid-column: 2 / 4; font-size: 13px; line-height: 1.3; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .pz-node .ttl { grid-column: 2 / 4; font-size: 13px; line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pz-tags { grid-column: 1 / 3; grid-row: 2; align-self: end; min-width: 0; overflow: hidden; }
   .pz-when { grid-column: 3; grid-row: 2; align-self: end; }
 }

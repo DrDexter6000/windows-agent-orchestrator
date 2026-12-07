@@ -14,7 +14,7 @@
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
-  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
 } from "./model.js";
 
 // The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
@@ -591,10 +591,16 @@ function quietWhen(card) {
 
 /**
  * One live task as the platform map draws it: the station its square stands at (1–5), its look (`mode`: run | wait |
- * quiet | bad), where it broke when it failed, the time words (`when`) and the small labels. null: nothing live
- * about it (a finished task nobody has to look at again).
+ * fresh | quiet | bad), where it broke when it failed, the time words (`when`) and the small labels. null: nothing
+ * live about it (a finished task nobody has to look at again).
+ *
+ * `primary` is the item that speaks for the task in the Now page's waiting list (primaryOf) — null when no decide
+ * item / unhandled failure hangs on it. The map reads the SAME item: its face decides whether the Lead's station is
+ * orange (a decide item) or red (a failure), and its own since is the wait. A delivered task with no item is drawn
+ * there in the neutral colour only while the Now page says the Lead has not taken it; a delivery the server already
+ * handled is not drawn at all.
  */
-function panoTask(entry, items, rowsById) {
+function panoTask(entry, primary, rowsById, refMs) {
   const rep = entry.kind === "group" ? entry.cards[0] : entry.card;
   const row = rowsById.get(rep.runId);
   const track = entry.kind === "card" && row !== undefined ? trackFromRow(row, rep.decideAttached) : null;
@@ -603,17 +609,27 @@ function panoTask(entry, items, rowsById) {
   let station;
   let failedAt = 0;
   let when;
-  if (entry.workDone && entry.kind === "card" && rep.status === "failed" && items.length > 0) {
-    mode = "bad";
+  if (entry.workDone && primary !== null) {
+    // The Lead's turn, exactly as the Now page's waiting list says it: the speaking item's face and its own wait.
     station = 5;
-    failedAt = brokeAt(track);
-    when = { kind: "failed", why: rep.failure };
-  } else if (entry.workDone && (items.length > 0 || (entry.finished && entry.unsettled))) {
-    mode = "wait";
-    station = 5;
-    when = { kind: "wait", sinceMs: earliest(items.map((item) => item.sinceMs)) ?? entry.terminalMs };
+    if (primary.face.tone === "bad") {
+      mode = "bad";
+      if (entry.kind === "card") failedAt = brokeAt(track);
+      when = { kind: "failed", why: entry.kind === "card" ? rep.failure : null };
+    } else {
+      mode = "wait";
+      when = { kind: "wait", sinceMs: primary.sinceMs ?? entry.terminalMs };
+    }
   } else if (entry.finished) {
-    if (inFlight) {
+    if (entry.kind === "card" && rep.mark === "wk.delivery.notTaken") {
+      // Delivered, no decide item, and the Now page says the Lead has not taken it: the Lead's station in the
+      // neutral colour. The words name when it was delivered, never how long it "waited" for a decision nobody asked.
+      mode = "fresh";
+      station = 5;
+      // The workers row carries no settled time; when the run ended is the delivery's own time on the wire.
+      const deliveredMs = rep.terminalMs;
+      when = { kind: "delivered", agoMs: deliveredMs === null ? null : Math.max(0, refMs - deliveredMs) };
+    } else if (inFlight) {
       mode = "run";
       station = STATIONS.indexOf(track.current) + 1;
       when = { kind: "stage", stage: track.current };
@@ -632,6 +648,7 @@ function panoTask(entry, items, rowsById) {
     mode = rep.tone === "warn" ? "quiet" : "run";
     when = mode === "quiet" ? quietWhen(rep) : station === 1 ? { kind: "fresh" } : { kind: "run", sinceMs: rep.startedMs };
   }
+  const items = primary === null ? [] : [primary];
   const split = items.some((item) => item.kind === "consult_split");
   const review = entry.kind === "group" ? { total: entry.seatsTotal, in: entry.seatsIn } : entry.review === null ? null : { total: entry.review.seatsTotal, in: entry.review.seatsIn };
   return {
@@ -663,7 +680,7 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
   const names = projectNamesOf(overview);
   const attached = attachmentsOf(attention);
   const rowsById = new Map(rows.map((row) => [row.runId, row]));
-  const need = buildAttention({ attention, workers, projectNames: names }, { refMs, project: null });
+  const need = decorateNeed(buildAttention({ attention, workers, projectNames: names }, { refMs, project: null }), rowsById, attached);
   const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
   // A run that is only dispatching is a task of its own, one card.
   const starting = vm.starting.cards.map((card) => entriesOf([card], () => [], () => 1)[0]);
@@ -671,7 +688,10 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
   const buckets = waitingByTask(need, entries);
   const byProject = new Map();
   for (const entry of entries) {
-    const task = panoTask(entry, buckets.get(entry.key)?.items ?? [], rowsById);
+    const bucket = buckets.get(entry.key);
+    // The SAME speaking item the Now page's waiting list puts on the card (nil: nothing hangs on the task).
+    const primary = bucket === undefined ? null : primaryOf(bucket, refMs);
+    const task = panoTask(entry, primary, rowsById, refMs);
     if (task === null || task.projectSlug === null) continue;
     const list = byProject.get(task.projectSlug);
     if (list === undefined) byProject.set(task.projectSlug, [task]);
@@ -727,6 +747,43 @@ export function evidenceSeqFor(attention, runId) {
 }
 
 /**
+ * The ask a run's detail copies: the waiting item that speaks for its TASK — the same item the Now page's
+ * waiting row stands for (WAIT_KIND_ORDER) — not merely the first item naming the open run. `rows` are the
+ * publication's /api/workers rows (the task's rounds and reviewers); without them only the open run's own
+ * items count. null when nothing waits on the task. The returned name may be null (the view then says the
+ * kind's own word, exactly as the waiting row does).
+ */
+export function askOfTask(attention, rows, runId, title = null) {
+  const listed = Array.isArray(rows) ? rows.filter((row) => isObject(row) && typeof row.runId === "string") : [];
+  const mine = listed.find((row) => row.runId === runId);
+  const taskKey = mine === undefined ? null : taskKeyOf(mine);
+  const involved = new Set([runId]);
+  for (const row of listed) if (taskKey !== null && taskKeyOf(row) === taskKey) involved.add(row.runId);
+  const rank = (raw) => {
+    const at = WAIT_KIND_ORDER.indexOf(String(raw.kind));
+    return at < 0 ? WAIT_KIND_ORDER.length : at;
+  };
+  const candidates = [];
+  for (const section of ["decide", "anomalies"]) {
+    for (const raw of Array.isArray(attention?.[section]) ? attention[section] : []) {
+      if (!isObject(raw)) continue;
+      // The waiting list's own filter: every decide item, and only a FAILURE from the anomalies.
+      if (section === "anomalies" && raw.kind !== "failed") continue;
+      const ids = [...(Array.isArray(raw.runIds) ? raw.runIds : []), ...(Array.isArray(raw.seatRunIds) ? raw.seatRunIds : [])];
+      if (ids.some((id) => involved.has(id))) candidates.push(raw);
+    }
+  }
+  candidates.sort((a, b) => rank(a) - rank(b) || ascNullLast(msOf(a.since), msOf(b.since)) || byText(String(a.id), String(b.id)));
+  const raw = candidates[0];
+  if (raw === undefined) return null;
+  const laneItem = raw.kind === "quota_exhausted" || raw.kind === "rate_limited";
+  const ids = [...(Array.isArray(raw.runIds) ? raw.runIds : []), ...(Array.isArray(raw.seatRunIds) ? raw.seatRunIds : [])];
+  const row = ids.map((id) => listed.find((entry) => entry.runId === id)).find((entry) => entry !== undefined);
+  const name = laneItem ? text(raw.laneKey) : text(row?.title) ?? text(row?.subtitle) ?? text(title);
+  return { kind: String(raw.kind), name, ref: refOf(raw) };
+}
+
+/**
  * The page vm of buildMain's Workers result plus the view state. The publication time stays out of the
  * result: what is drawn is the durations, so a poll that changes nothing visible redraws nothing.
  */
@@ -770,8 +827,10 @@ function waitingByTask(need, entries) {
 }
 
 /**
- * One waiting card per task: the primary item speaks (the card's words and copy line), the task's longest wait
- * is its time, and the task's own square is its colour.
+ * One waiting card per task: the primary item speaks. Its own face is the card's square and status word, and its
+ * own since is the wait (a decide item hanging on an older round is the one that asks, not the representative
+ * round's colour or the task's other items' waits). The entry stays for the title, the rounds and the reviewers;
+ * only when an item has no face of its own (no listed run) does the entry's status colour stand in.
  */
 function primaryOf(bucket, refMs) {
   const rank = (item) => {
@@ -780,11 +839,10 @@ function primaryOf(bucket, refMs) {
   };
   const items = [...bucket.items].sort((a, b) => rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id));
   const primary = items[0];
-  const since = earliest(items.map((item) => item.sinceMs));
-  primary.sinceMs = since;
+  const since = primary.sinceMs;
   primary.durationMs = since === null ? null : Math.max(0, refMs - since);
   primary.entry = bucket.entry;
-  if (bucket.entry !== null) primary.face = { ...bucket.entry.face };
+  if (primary.face === undefined && bucket.entry !== null) primary.face = { ...bucket.entry.face };
   return primary;
 }
 
@@ -803,6 +861,14 @@ function decorateNeedItem(item, rowsById, attached) {
   item.face = rowStatusOf(row ?? {}, attachment);
   item.entry = null;
   return item;
+}
+
+/** Every item of the attention gets its face (the Now cards and the platform map read the same one). */
+function decorateNeed(need, rowsById, attached) {
+  for (const list of [need.decide.items, need.decide.legacy, need.anomalies.items, need.anomalies.legacy]) {
+    for (const item of list) decorateNeedItem(item, rowsById, attached);
+  }
+  return need;
 }
 
 /** The waiting list's order: the longest wait first (the earliest start), an unknown start last, then the id. */
@@ -830,9 +896,7 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
     .map((row) => [row.runId, row]));
   const attached = attachmentsOf(attention);
   // Every item gets its face — the ones that end up folded away too: a card draws whatever the list hands it.
-  for (const list of [need.decide.items, need.decide.legacy, need.anomalies.items, need.anomalies.legacy]) {
-    for (const item of list) decorateNeedItem(item, rowsById, attached);
-  }
+  decorateNeed(need, rowsById, attached);
   const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
   // The track's last cell (the Lead's turn) is the card's own status: it stands there while a decide item hangs on the run.
   const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);

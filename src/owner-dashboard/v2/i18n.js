@@ -57,7 +57,6 @@ const EN = {
   "map.runs.one": "{n} run",
   "map.runs.other": "{n} runs",
   "map.none": "No runs listed in the default range.",
-  "recent.more": "{n} more on History",
   "map.emptyProjects": "{n} more projects had no runs in this period",
   "ov.projects.one": "{n} project",
   "ov.projects.other": "{n} projects",
@@ -118,6 +117,7 @@ const EN = {
   "seat.notes": "pass · notes",
   "seat.fix": "fix first",
   "seat.wait": "no answer yet",
+  "seat.unfinished": "Did not finish",
   "say.active": "active {ago}",
   "say.none": "no activity yet",
   "say.quiet": "no activity for {d}",
@@ -135,6 +135,9 @@ const EN = {
   "card.detail": "Details",
   "card.started": "Started",
   "card.commit": "Delivered",
+  "row.more.one": "{n} more · Show",
+  "row.more.other": "{n} more · Show",
+  "row.less": "Show less",
   "lane.busy": "{n} running",
   "lane.throttled": "throttled · last seen {time}",
   "lane.quota": "quota used up · last seen {time}",
@@ -190,6 +193,8 @@ const EN = {
   "wk.seatNeeds.one": "{n} reviewer waiting for the Lead",
   "wk.seatNeeds.other": "{n} reviewers waiting for the Lead",
   "wk.seatFailed.other": "{n} reviewers could not finish",
+  "wk.seatUnfinished.one": "{n} reviewer did not finish",
+  "wk.seatUnfinished.other": "{n} reviewers did not finish",
   "wk.problem.packaging_failed": "packaging failed",
   "wk.problem.isolation_failed": "isolation violation",
   "wk.round": "Round {n}",
@@ -481,9 +486,11 @@ const EN = {
   "pz.restGo": "History ›",
   "pz.lg.run": "In progress",
   "pz.lg.wait": "Waiting for the Lead",
+  "pz.lg.fresh": "Delivered, not taken yet",
   "pz.lg.quiet": "No activity",
   "pz.lg.bad": "Went wrong",
   "pz.lg.future": "Station not reached",
+  "pz.delivered": "delivered · {ago}",
 };
 
 /** The dial's clock format: mm:ss under an hour, h:mm:ss above; unreadable is empty. */
@@ -504,6 +511,25 @@ export function formatDialText(lang, ms) {
   if (ms < 86_400_000) return formatDial(ms);
   const seconds = Math.floor(ms / 1000);
   return t(lang, "dial.dh", { d: Math.floor(seconds / 86_400), h: Math.floor((seconds % 86_400) / 3_600) });
+}
+
+/**
+ * The WAITING clock (Owner 237b): hours and minutes only, floored — "0:07", "1:53", "23:59" — and the
+ * "N days H hours" words from a day on. One format for every waiting duration (the card, the rows, the
+ * section's oldest wait); running timers keep their seconds (formatDialText).
+ */
+export function formatWaitText(lang, ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
+  if (ms < 86_400_000) {
+    const minutes = Math.floor(Math.max(0, ms) / 60_000);
+    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+  }
+  return formatDialText(lang, ms);
+}
+
+/** The dial's text of one kind: waiting durations drop the seconds, running ones keep them. */
+export function formatDialFor(kind, lang, ms) {
+  return kind === "wait" || kind === "oldest" ? formatWaitText(lang, ms) : formatDialText(lang, ms);
 }
 
 const ZH = {
@@ -538,7 +564,6 @@ const ZH = {
   "map.runs.one": "{n} 个运行",
   "map.runs.other": "{n} 个运行",
   "map.none": "默认范围内没有列出的运行。",
-  "recent.more": "其余 {n} 条在历史页",
   "map.emptyProjects": "另有 {n} 个项目这段时间没有运行",
   "ov.projects.one": "{n} 个项目",
   "ov.projects.other": "{n} 个项目",
@@ -599,6 +624,7 @@ const ZH = {
   "seat.notes": "通过·有意见",
   "seat.fix": "建议先改",
   "seat.wait": "还没答",
+  "seat.unfinished": "没完成",
   "say.active": "{ago}有动静",
   "say.none": "还没有动静",
   "say.quiet": "{d}没动静",
@@ -616,6 +642,9 @@ const ZH = {
   "card.detail": "细节",
   "card.started": "开始",
   "card.commit": "交付提交",
+  "row.more.one": "还有 {n} 件 · 展开",
+  "row.more.other": "还有 {n} 件 · 展开",
+  "row.less": "收起",
   "lane.busy": "{n} 个在跑",
   "lane.throttled": "限流 · 最近观测于 {time}",
   "lane.quota": "额度用尽 · 最近观测于 {time}",
@@ -671,6 +700,8 @@ const ZH = {
   "wk.seatNeeds.one": "{n} 位审查人等主控处理",
   "wk.seatNeeds.other": "{n} 位审查人等主控处理",
   "wk.seatFailed.other": "{n} 位审查人没完成",
+  "wk.seatUnfinished.one": "{n} 位审查人没完成",
+  "wk.seatUnfinished.other": "{n} 位审查人没完成",
   "wk.problem.packaging_failed": "打包失败",
   "wk.problem.isolation_failed": "隔离违规",
   "wk.round": "第 {n} 轮",
@@ -962,9 +993,11 @@ const ZH = {
   "pz.restGo": "去历史 ›",
   "pz.lg.run": "正在办",
   "pz.lg.wait": "等主控处理",
+  "pz.lg.fresh": "交付了，还没收下",
   "pz.lg.quiet": "没动静",
   "pz.lg.bad": "出了状况",
   "pz.lg.future": "还没到的站",
+  "pz.delivered": "交付了 · {ago}",
 };
 
 export const STRINGS = Object.freeze({ en: Object.freeze(EN), zh: Object.freeze(ZH) });
