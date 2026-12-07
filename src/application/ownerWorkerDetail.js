@@ -64,7 +64,7 @@ import {
   liveDeliveryFacts,
   projectDelivery,
 } from "./ownerReadModel.js";
-import { consultSeatsArrived, ownerLaneKey, ownerRunTitles } from "./ownerAttention.js";
+import { consultSeatsArrived, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
 
@@ -662,6 +662,8 @@ export async function projectWorkerDetail({
       project: run.project === null || run.project === undefined ? null : { slug: text(run.project.slug), name: text(run.project.name) },
       startedAt: text(run.startedAt),
       elapsedMs,
+      // 这个运行属于哪件事（与 Workers 行同一个派生）：详情据它列出同一件事的各轮。不透明串，只做相等比较。
+      taskKey: ownerTaskKey(run, runsById, snapshot),
     },
     health: {
       liveness: memberOf(OWNER_LIVENESS_VALUES, run.liveness) ?? "unknown",

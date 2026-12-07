@@ -118,7 +118,8 @@
 //     事项。给了 project 时，attentionIds 只列 projectSlugs 含该项目的未了结事项——与
 //     /api/attention?project=X 同一筛选，不会"有 id 查不到"。卡片标题：续修运行
 //     （lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作副标题；根不在快照里
-//     （或根没有标题）就只用本轮标题。
+//     （或根没有标题）就只用本轮标题。每行另带 taskKey（这一行属于哪件事，页面据此"一件事
+//     一行"）与 reviewOf，派生见 ownerTaskFacts。
 //   - ownerLanes：有运行在跑、或有未了结额度事项的车道各一行；额度摘要取 since 最晚的
 //     那一件（同一时刻 quota_exhausted 在前）。额度事项分属 decide（quota_exhausted）与
 //     anomalies（rate_limited）两栏，汇总两栏都读。
@@ -681,6 +682,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
  * 席位运行 → 它所在会审组的摘要，外加本席自己已给出的结论 q1（闭集；没答复或结论不在闭集内为 null）。
  * 一个运行同时出现在多个组里时取 createdAt 最早的那个组（快照里的 consults 已按 createdAt 升序）。
  * 没有座位或没有 consultId 的组记录不成摘要。
+ * 值是 { consult: 上面的摘要, reviewedRunId: 该组记录的被审运行（方案会审为 null） }；Workers 行取 consult，
+ * taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts）。
  *
  * finished（第 143b 批修正一）：整组是否结束，按**全部**席位的运行状态判定（每一席都到终态），
  * 与列表上可见的席位无关——按车道等筛选掉还在启动的那一席后，整组仍不能算结束。前端只筛可见卡片，
@@ -698,14 +701,60 @@ function consultBySeatRun(snapshot) {
       seatsTotal: seats.length,
       finished: seats.every((seat) => TERMINAL_STATES.includes(seat?.runState)),
     };
+    // 交付审查会审记录里的被审运行；方案会审没有（null）。
+    const reviewed = text(consult.reviewedRunId);
+    const reviewedRunId = reviewed !== null && reviewed.length > 0 ? reviewed : null;
     for (const seat of seats) {
       // q1: this seat's own verdict (closed set), only for a seat that has answered; null otherwise.
       if (typeof seat?.runId === "string" && !out.has(seat.runId)) {
-        out.set(seat.runId, { ...summary, q1: seat.replied === true && OWNER_CONSULT_Q1_VALUES.includes(seat.q1) ? seat.q1 : null });
+        out.set(seat.runId, {
+          consult: { ...summary, q1: seat.replied === true && OWNER_CONSULT_Q1_VALUES.includes(seat.q1) ? seat.q1 : null },
+          reviewedRunId,
+        });
       }
     }
   }
   return out;
+}
+
+/** 谱系键：谱系根的 runId；读不到（没有、空串、谱系声明冲突）就是自己的 runId。 */
+function lineageKey(run) {
+  const root = text(run.lineageRootRunId);
+  return root !== null && root.length > 0 ? root : run.runId;
+}
+
+/**
+ * 一个运行属于哪件事（taskKey）与它审的是哪次运行（reviewOf）——Owner 看板"一件事一行"的分组事实。
+ * taskKey 是不透明的非空串，页面只拿它做相等比较：
+ *   - 交付审查会审的席位（会审组记录有 reviewedRunId）：被审那次运行的 taskKey；被审运行不在快照里
+ *     就用 reviewedRunId 本身。被审运行本身若也是会审席位，不再往上追（只取它的谱系键）。
+ *     reviewOf 是 reviewedRunId；
+ *   - 方案会审的席位（没有 reviewedRunId）：consult:<groupId>，同一场会审的各席相同；
+ *   - 其余（普通运行、续修轮）：谱系键，同一谱系的各轮相同。
+ * 会审成员身份压过谱系；一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
+ * 只读快照里的运行与会审组，与 Workers 的项目筛选无关（筛选只决定哪些行出现，不改键）。
+ *
+ * @param {object} run — 快照里的运行行
+ * @param {Map<string, object>} runsById — 快照里的运行（按 runId）
+ * @param {{consult: {groupId: string}, reviewedRunId: string|null}|undefined} seat — consultBySeatRun 里这个运行的条目
+ * @returns {{taskKey: string, reviewOf: string|null}}
+ */
+function ownerTaskFacts(run, runsById, seat) {
+  if (seat === undefined) return { taskKey: lineageKey(run), reviewOf: null };
+  if (seat.reviewedRunId === null) return { taskKey: `consult:${seat.consult.groupId}`, reviewOf: null };
+  const reviewed = runsById.get(seat.reviewedRunId);
+  return { taskKey: reviewed === undefined ? seat.reviewedRunId : lineageKey(reviewed), reviewOf: seat.reviewedRunId };
+}
+
+/**
+ * 单个 worker 详情用的 taskKey：与 Workers 行同一个派生（ownerTaskFacts），详情据它列出同一件事的各轮。
+ * @param {object} run — 快照里的运行行
+ * @param {Map<string, object>} runsById
+ * @param {object} snapshot — 同一份快照（会审组）
+ * @returns {string}
+ */
+export function ownerTaskKey(run, runsById, snapshot) {
+  return ownerTaskFacts(run, runsById, consultBySeatRun(snapshot).get(run.runId)).taskKey;
 }
 
 /**
@@ -718,13 +767,15 @@ function consultBySeatRun(snapshot) {
  *   project 给了就只留该项目的运行
  * @returns {Array<{run: object, laneKey: string|null, title: string|null, subtitle: string|null,
  *   attentionIds: string[], consult: {groupId: string, seatsIn: number, seatsTotal: number,
- *   finished: boolean, q1: string|null}|null}>}
+ *   finished: boolean, q1: string|null}|null, taskKey: string, reviewOf: string|null}>}
  *   attentionIds 是该运行挂着的未了结事项的 id（先 decide 后 anomalies，各按列表顺序；给了
  *   project 时只列 projectSlugs 含该项目的事项，与 /api/attention?project=X 一致）；
  *   consult 是这个运行（当会审席位时）所在会审组的摘要：groupId 是 <项目 slug>:<consultId>，
  *   seatsIn 是几席已到（consultSeatsArrived 口径：已到终态且收到答复），seatsTotal 是总席数，
  *   finished 是整组是否结束（全部席位都到终态；与可见席位无关）；
- *   不是会审席位、或没有会审组记录就是 null
+ *   不是会审席位、或没有会审组记录就是 null；
+ *   taskKey（非空串）是这一行属于哪件事、reviewOf 是交付审查席位所审的运行 id（其余 null），
+ *   派生见 ownerTaskFacts（页面只拿 taskKey 做相等比较）
  */
 export function selectOwnerWorkers(snapshot, attention, { now, project = null } = {}) {
   requireNow(now);
@@ -748,12 +799,15 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
   for (const run of runs) {
     if (project !== null && slugOf(run) !== project) continue;
     if (run.terminal !== false && !flagged.has(run.runId) && !withinWindow(msOf(run.terminalAt), now, OWNER_ATTENTION_WINDOW_MS)) continue;
+    const seatOf = consultOf.get(run.runId);
     rows.push({
       run,
       laneKey: ownerLaneKey(run),
       ...ownerRunTitles(run, runsById),
       attentionIds: [...(attached.get(run.runId) ?? [])],
-      consult: consultOf.get(run.runId) ?? null,
+      consult: seatOf?.consult ?? null,
+      // 项目筛选只决定哪些行出现；键用整份快照算，不随筛选变。
+      ...ownerTaskFacts(run, runsById, seatOf),
     });
   }
   rows.sort((a, b) => {

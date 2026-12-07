@@ -34,6 +34,7 @@ test("label 形状：[<车道>] <任务名>；标题取法与 Owner 看板同源
     { prompt: "# curl -u admin:hunter22 https://x", lane: "e" },
     { prompt: "# 标题带控制\u0007字符", lane: "f" },
     { prompt: "   \n\n  \n# 跳过空行后的标题", lane: "g" },
+    { prompt: String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`, lane: "h" },
   ];
   for (const { prompt, lane } of cases) {
     const label = buildDispatchLabel({ lane, prompt, fallbackId: "run_x" });
@@ -50,6 +51,9 @@ test("label 形状：[<车道>] <任务名>；标题取法与 Owner 看板同源
     "[f] 标题带控制\uFFFD字符", "控制字符按看板同一链清洗（U+FFFD）");
   assert.equal(buildDispatchLabel({ lane: "a", prompt: "# 修登录超时\n\n正文……", fallbackId: "r" }),
     "[a] 修登录超时", "ATX 标题去 # 记号");
+  // 第 236a 批：第一行只是"读某个任务书文件"，标题取文件名（与看板同一实现，label 跟着变）。
+  assert.equal(buildDispatchLabel({ lane: "h", prompt: String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`, fallbackId: "r" }),
+    "[h] E4-3-fb-weekly-cross", "读任务书文件的一行：label 取文件名，不再是一串相同的 Read and follow …");
 });
 
 test("label 上限：整个 label ≤80 字符，超出截断加省略号", () => {
