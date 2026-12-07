@@ -17,6 +17,7 @@
 // from the body, never from this code.
 
 import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, runStatusOf, shortCommit, trackFromBody } from "./model.js";
+import { askOfTask } from "./workers.js";
 
 /** A file list longer than this is folded behind a disclosure. */
 export const FILES_FOLD_AFTER = 8;
@@ -433,9 +434,9 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     kind: "detail",
     ...base,
     ref: workerRef(open.runId, boundSeq),
-    // The "copy for the Lead" ask: what hangs on the run (the same words and reference its waiting card copies),
-    // else a plain "look at" with the run's reference.
-    ask: askOfRun(attention, open.runId, title) ?? { kind: null, name: title, ref: workerRef(open.runId, boundSeq) },
+    // The "copy for the Lead" ask: the item that speaks for the TASK — the same sentence/kind/reference the Now
+    // page's waiting row stands for; else the item on the open run, else a plain "look at" with the run's reference.
+    ask: askOfTask(attention, rows, open.runId, title) ?? askOfRun(attention, open.runId, title) ?? { kind: null, name: title, ref: workerRef(open.runId, boundSeq) },
     note,
     title,
     subtitle: text(identity.subtitle),

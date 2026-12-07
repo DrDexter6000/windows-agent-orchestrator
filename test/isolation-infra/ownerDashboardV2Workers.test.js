@@ -736,11 +736,13 @@ test("D4 the track's delivery cells (real bodies): commit -> verify -> decide fr
   terminal(bare, T0 + 5000);
   const before = panelOf(await bodyOf({ run: finishedRow("run_bare"), events: bare.events })).track;
   assert.deepEqual(Object.fromEntries(before.cells.map((c) => [c.id, c.mark])), { dispatch: "done", work: "done", deliver: "unknown", verify: "unknown", decide: "unknown" }, "nothing committed: the delivery stages were not observed");
-  // Committed, verification still running: verify is now.
-  assert.deepEqual(await deliveryMarks("run_pend", { verified: false }), { dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "unknown" }, "the run ended undecided: 拍板 has not been observed");
-  // Passed: waiting for the Lead.
+  // Committed, verification still running: verify is now; the body's delivery facts are not settled yet, so the Lead's turn has not come.
+  assert.deepEqual(await deliveryMarks("run_pend", { verified: false }), { dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "unknown" }, "the run ended undecided: the Lead's turn has not been observed");
+  // Passed, but the row carries no delivery at all: the branch cannot be seen, so the Lead's turn is not claimed.
   const passed = panelOf(await bodyOf({ run: finishedRow("run_pass"), events: deliveredEvents("run_pass"), runs: [finishedRow("run_pass")] }));
-  assert.deepEqual(Object.fromEntries(passed.track.cells.map((c) => [c.id, c.mark])), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "unknown" }, "no decide item yet (the wait is under the window): 拍板 not current, the list says 交付还没收");
+  assert.deepEqual(Object.fromEntries(passed.track.cells.map((c) => [c.id, c.mark])), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "unknown" }, "branch unobservable: no claim that the Lead's turn has come");
+  // The same delivery with its branch still there and nobody having taken it: the Lead's turn, as the map draws it.
+  assert.deepEqual(await deliveryMarks("run_lead", { status: "passed" }), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" }, "the delivery is not taken: the Lead's turn");
   // Failed / unavailable verification: verify keeps the bad cell — and a failed verification IS a decide item, so 拍板 stands current.
   assert.deepEqual(await deliveryMarks("run_vf", { status: "failed" }), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
   assert.deepEqual(await deliveryMarks("run_vu", { status: "unavailable" }), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
@@ -1296,7 +1298,7 @@ after(() => { delete globalThis.document; delete globalThis.window; });
 
 const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
 const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
-const { renderMain } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderMain, askQuote, needQuote } = await import("../../src/owner-dashboard/v2/views.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -3136,6 +3138,32 @@ test("X21 (236b) the detail of one reviewer carries a switch bar over every revi
   assert.equal(byClass(plain.root, "seatsw").length, 0);
 });
 
+test("X21b a reviewer seat that ended without an answer says 'did not finish' in the failure colour — the same words as the card's chips, never 'no answer yet'", async () => {
+  const seatRows = [
+    finishedRow("run_sw_sol", { deliveryRequested: false, taskType: "delivery_review", laneId: "sol", agentId: "sol" }),
+    finishedRow("run_sw_astra", { deliveryRequested: false, taskType: "delivery_review", laneId: "astra", agentId: "astra", state: "failed", failure: { category: "provider_error", code: "backend_error" } }),
+    snapLive("run_sw_kimi", { taskType: "delivery_review", laneId: "kimi", agentId: "kimi" }),
+  ];
+  const quick = (id) => { const b = builder(id); head(b, { prompt: "# Delivery review\nReview it." }); working(b, T0 + 3000); return b.events; };
+  const consult = snapConsult({ seats: [snapSeat("run_sw_sol", "PASS"), snapSeat("run_sw_astra", null, { runState: "failed", replied: false }), snapSeat("run_sw_kimi", null)] });
+  const vm = panelOf(await bodyOf({ run: seatRows[2], events: quick("run_sw_kimi"), runs: seatRows, consults: [consult] }));
+  const en = panelRoot(vm, "en");
+  const bar = byClass(en.root, "seatsw")[0];
+  const buttons = byTag(bar, "button");
+  assert.deepEqual(buttons.map((n) => n.textContent), ["sol · pass", "astra · Did not finish", "kimi · no answer yet"], "an ended seat with no verdict did not finish; a running one has not answered yet");
+  const failed = buttons[1];
+  assert.ok(failed.className.split(" ").includes("seat-unfinished"));
+  assert.match(cssRule(".seatsw .seat-unfinished"), /color:\s*var\(--bad\)/);
+  assert.match(cssRule(".seatsw .seat-unfinished"), /border-color:\s*var\(--bad\)/);
+  // The Deliverable tab's seat list reads the same (the verdict cell takes the failure colour).
+  const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
+  const row = byClass(deliverable.root, "seat-row").find((node) => node.textContent.includes("Did not finish"));
+  assert.ok(row, "the deliverable's seat list too");
+  assert.ok(byClass(row, "seat-q1")[0].className.split(" ").includes("tone-bad"));
+  const zh = panelRoot(vm, "zh");
+  assert.deepEqual(byTag(byClass(zh.root, "seatsw")[0], "button").map((n) => n.textContent), ["sol · 通过", "astra · 没完成", "kimi · 还没答"]);
+});
+
 test("X22 (236b) the detail's words: a round says 第 N 轮 (no run number), a newer round exists, the reviewers are 审查人 — and the run reference stays out of the panel", async () => {
   const seatRows = [finishedRow("run_sol", { deliveryRequested: false, taskType: "delivery_review", laneId: "sol", agentId: "sol" }), finishedRow("run_astra", { deliveryRequested: false, taskType: "delivery_review", laneId: "astra", agentId: "astra" })];
   const quick = (id) => { const b = builder(id); head(b, { prompt: "# Delivery review\nReview it." }); working(b, T0 + 3000); return b.events; };
@@ -3221,7 +3249,7 @@ test("X25 (236b) the History filters survive a trip to another tab: project, AI,
   assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Completed", "shop-api", "AI"]);
 });
 
-test("X25b (237) 'N more on History' from the Now page opens History CLEAN even when History had filters when the Owner left it", async (t) => {
+test("X25b (237b) the Now page's 'N more' expands in place — it never leaves the page — and History keeps the filters the Owner left", async (t) => {
   const runs = Array.from({ length: 10 }, (_, i) => snapRun(`run_fin${i}`, { title: `Finished ${i}`, startedAt: ago((12 + i) * MIN), terminalAt: ago((2 + i) * MIN) }));
   const shop = await chain(snapshotOf({ runs }));
   const b = await bootApp(t, { hash: "#hist?lane=glm-pro&q=Finished", details: new Map(), shop });
@@ -3229,50 +3257,42 @@ test("X25b (237) 'N more on History' from the Now page opens History CLEAN even 
   b.clickOn(tabButton(b, "now"));
   await b.tick();
   assert.equal(b.location.hash, "#now");
-  const more = find(b.elements.main, (n) => n.getAttribute("data-fk") === "recent-more")[0];
-  assert.ok(more, "ten finished runs: eight rows and the line to History");
+  const recentRows = () => find(b.elements.main, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:"));
+  assert.equal(recentRows().length, 5, "ten finished runs: five rows");
+  const more = find(b.elements.main, (n) => n.getAttribute("data-fk") === "more:recent")[0];
+  assert.ok(more, "and the fold under the fifth");
+  assert.match(more.textContent, /5 more/);
   b.clickOn(more);
   await b.tick();
-  assert.equal(b.location.hash, "#hist", "no lane, no search: History starts clean");
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "AI"]);
-  assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "");
-  // The plain tab, afterwards, brings the Owner's own filters back (that is what 'clean' did not touch) — here none were set again.
-  b.clickOn(tabButton(b, "now"));
-  await b.tick();
+  assert.equal(b.location.hash, "#now", "the fold does not navigate");
+  assert.equal(recentRows().length, 10, "all ten are drawn in place");
+  // History still has the Owner's filters: the fold touched only the Now page's own state.
   b.clickOn(tabButton(b, "hist"));
   await b.tick();
-  assert.equal(b.location.hash, "#hist");
+  assert.equal(b.location.hash, "#hist?lane=glm-pro&q=Finished");
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "glm-pro"]);
+  assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "Finished");
 });
 
-test("X26 (236b) 'Copied' goes back to the original word after 1.6 s — on the waiting card and on the detail head; both copy the SAME sentence (a plain sentence, then the reference)", async (t) => {
-  const b = await bootApp(t, { hash: "#now", details: await detailsOf(SHOP_IDS), lang: "zh" });
-  const card = byClass(b.elements.main, "wcard").find((n) => byClass(n, "card-title")[0].textContent === "Rate limiter");
-  assert.ok(card, "the waiting delivery of run_unres is a card");
-  const copyBtn = () => byTag(byClass(byClass(b.elements.main, "wcard").find((n) => byClass(n, "card-title")[0].textContent === "Rate limiter"), "copybox")[0], "button")[0];
-  assert.equal(copyBtn().textContent, "复制");
-  b.clickOn(copyBtn());
-  await b.tick();
-  assert.equal(b.copied.length, 1);
-  assert.equal(copyBtn().textContent, "已复制");
-  await b.tick(1500);
-  assert.equal(copyBtn().textContent, "已复制", "still copied before 1.6 s");
-  await b.tick(200);
-  assert.equal(copyBtn().textContent, "复制", "back to the original word after about 1.6 s");
-  // The detail: the same sentence.
-  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "need:awaiting_decision:run_unres")[0]);
-  await b.tick();
-  assert.equal(b.location.hash, "#now?run=run_unres");
+test("X26 (237b) the detail's Copy for the Lead copies exactly the sentence the waiting row stands for — one plain sentence, then the reference; 'Copied' goes back after 1.6 s", async (t) => {
+  const bodies = await getShop();
+  const now = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
+  const item = now.wait.items.find((waiting) => waiting.entry?.runIds.includes("run_unres"));
+  assert.ok(item, "the waiting delivery of run_unres is a task of the section");
+  const b = await bootApp(t, { hash: "#now?run=run_unres", details: await detailsOf(SHOP_IDS), lang: "zh" });
   const headBtn = () => byClass(b.elements.sidebar, "sb-copy-lead")[0];
   assert.equal(headBtn().textContent, "复制给主控");
   b.clickOn(headBtn());
   await b.tick();
-  assert.equal(b.copied.length, 2);
-  assert.equal(b.copied[1], b.copied[0], "the card and the detail copy one and the same text");
+  assert.equal(b.copied.length, 1);
+  assert.equal(b.copied[0], needQuote(item, "zh"), "the old card's sentence and the detail's are one and the same");
   assert.match(b.copied[0], /^处理一下「Rate limiter」的交付 \S+/, "a plain sentence first");
   assert.ok(b.copied[0].includes("run_unres"), "and the reference at the end");
   assert.equal(headBtn().textContent, "已复制");
-  await b.tick(1700);
-  assert.equal(headBtn().textContent, "复制给主控");
+  await b.tick(1500);
+  assert.equal(headBtn().textContent, "已复制", "still copied before 1.6 s");
+  await b.tick(200);
+  assert.equal(headBtn().textContent, "复制给主控", "back to the original word after about 1.6 s");
 });
 
 test("X27 (236b) the detail of a run nothing waits on copies a plain sentence too — with the run reference at the end, never the bare reference alone", async (t) => {
@@ -3386,6 +3406,44 @@ test("X31 (237) the platform map in the app: html[data-page] says which page is 
   await b.tick();
   assert.equal(b.location.hash, "#map", "the map tab brings the full-width map back");
   assert.equal(html().getAttribute("data-detail"), "closed");
+});
+
+test("X35 (237b) the Now page's section folds: five rows at first, the fold expands in place, a poll keeps it open, and leaving the page collapses it again", async (t) => {
+  const shop = await variantChain((snap) => {
+    for (let i = 0; i < 4; i += 1) snap.runs.push(snapRun(`run_extra_fail_${i}`, { title: `Extra broke ${i}`, state: "failed", startedAt: ago((5 + i) * HOUR), terminalAt: ago((5 + i) * HOUR - MIN), failure: { category: "provider_error", code: "backend_error" } }));
+    for (let i = 0; i < 6; i += 1) snap.runs.push(snapRun(`run_extra_done_${i}`, { title: `Extra done ${i}`, startedAt: ago(6 * HOUR + i * MIN), terminalAt: ago(5 * HOUR + i * MIN) }));
+  });
+  const b = await bootApp(t, { hash: "#now", details: new Map(), shop });
+  const now = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: shop.overview, workers: shop.workers, attention: shop.attention } }, null);
+  assert.ok(now.wait.items.length > 5 && now.recent.entries.length > 5, "the fixture fills both sections past five");
+  const rowsOf = (title) => {
+    const sec = byClass(b.elements.main, "sec").find((node) => byTag(node, "b")[0]?.textContent === title);
+    const parent = sec.parentNode;
+    return byClass(parent.children[parent.children.indexOf(sec) + 1], "row");
+  };
+  const fold = (section) => find(b.elements.main, (node) => node.getAttribute("data-fk") === `more:${section}`)[0];
+  assert.equal(rowsOf("Waiting for the Lead").length, 5, "five waiting rows");
+  assert.equal(rowsOf("Just finished").length, 5, "five finished rows");
+  assert.equal(fold("wait").getAttribute("aria-expanded"), "false");
+  assert.equal(fold("recent").getAttribute("aria-expanded"), "false");
+  b.clickOn(fold("wait"));
+  await b.tick();
+  assert.equal(rowsOf("Waiting for the Lead").length, now.wait.items.length, "the rest is drawn in place");
+  assert.equal(fold("wait").textContent.includes("Show less"), true);
+  b.clickOn(fold("recent"));
+  await b.tick();
+  assert.equal(rowsOf("Just finished").length, now.recent.entries.length);
+  await b.tick(5000);
+  assert.equal(rowsOf("Waiting for the Lead").length, now.wait.items.length, "a poll keeps the Owner's fold open");
+  assert.equal(rowsOf("Just finished").length, now.recent.entries.length);
+  // A trip to another page and back: the section starts folded again.
+  b.clickOn(tabButton(b, "hist"));
+  await b.tick();
+  b.clickOn(tabButton(b, "now"));
+  await b.tick();
+  assert.equal(rowsOf("Waiting for the Lead").length, 5);
+  assert.equal(rowsOf("Just finished").length, 5);
+  assert.equal(fold("wait").getAttribute("aria-expanded"), "false");
 });
 
 test("X32 (237) a drawing that throws does not freeze the page: the error is caught and recorded on <html>, polling goes on, and the next good drawing clears the record", async (t) => {
