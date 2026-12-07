@@ -82,7 +82,7 @@ const EN = {
   "ov.idleNone": "idle · no run finished in the last 24h",
   "health.silent": "No activity",
   "health.process_only": "Process running, no new activity",
-  "ov.lanes": "AIs",
+  "ov.lanes": "AI lanes",
   "ov.lanesInUse.one": "{n} in use",
   "ov.lanesInUse.other": "{n} in use",
   "ov.laneThrottled": "{lane} throttled, last seen {time}",
@@ -118,6 +118,10 @@ const EN = {
   "seat.fix": "fix first",
   "seat.wait": "no answer yet",
   "seat.unfinished": "Did not finish",
+  // 240: a seat that ended with an answer — "answered" when the review declared no Q1, so an
+  // absent Q1 is never called a failure; the declared-but-unfilled case says exactly that.
+  "seat.answered": "Answered",
+  "seat.answeredNoVerdict": "Answered, no verdict",
   "say.active": "active {ago}",
   "say.none": "no activity yet",
   "say.quiet": "no activity for {d}",
@@ -138,6 +142,10 @@ const EN = {
   "row.more.one": "{n} more · Show",
   "row.more.other": "{n} more · Show",
   "row.less": "Show less",
+  // 240: "Just finished" hands everything older to History instead of expanding in place.
+  "row.moreHist.one": "{n} more · History ›",
+  "row.moreHist.other": "{n} more · History ›",
+  "lane.none": "No AI is running",
   "lane.busy": "{n} running",
   "lane.throttled": "throttled · last seen {time}",
   "lane.quota": "quota used up · last seen {time}",
@@ -327,7 +335,7 @@ const EN = {
   "sb.d.noStats": "—",
   "sb.d.verification": "Verification",
   "sb.d.source.system_observed": "checked by WAO",
-  "sb.d.source.worker_reported": "Worker reported",
+  "sb.d.source.worker_reported": "Reported by the run",
   "sb.d.source.unknown": "Source not stated",
   "sb.d.vstatus.passed": "Passed",
   "sb.d.vstatus.failed": "Failed",
@@ -358,7 +366,6 @@ const EN = {
   "sb.d.seatsCut": "Some reviewers are not listed.",
   "sb.d.consult": "Reviewers",
   "sb.d.thisSeat": "this reviewer",
-  "sb.d.noVerdict": "no verdict",
   "sb.d.answer": "Answer",
   "sb.d.answerCut": "Showing the first {n} of {total} characters.",
   "sb.d.images": "Images",
@@ -535,15 +542,17 @@ export function formatDialText(lang, ms) {
 }
 
 /**
- * The WAITING clock (Owner 237b): hours and minutes only, floored — "0:07", "1:53", "23:59" — and the
- * "N days H hours" words from a day on. One format for every waiting duration (the card, the rows, the
- * section's oldest wait); running timers keep their seconds (formatDialText).
+ * The WAITING clock (Owner 237b, 240): hours and minutes only, floored, the hour zero padded —
+ * "00:07", "08:39", "23:59" — and the "N days H hours" words from a day on. One format for every
+ * waiting duration (the card, the rows, the section's oldest wait); running timers keep their
+ * seconds (formatDialText).
  */
 export function formatWaitText(lang, ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
   if (ms < 86_400_000) {
     const minutes = Math.floor(Math.max(0, ms) / 60_000);
-    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+    const two = (n) => String(n).padStart(2, "0");
+    return `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
   }
   return formatDialText(lang, ms);
 }
@@ -610,7 +619,7 @@ const ZH = {
   "ov.idleNone": "空闲 · 最近 24 小时没有运行结束",
   "health.silent": "没动静",
   "health.process_only": "程序在跑，没有新动态",
-  "ov.lanes": "AI",
+  "ov.lanes": "AI 车道",
   "ov.lanesInUse.one": "{n} 个在用",
   "ov.lanesInUse.other": "{n} 个在用",
   "ov.laneThrottled": "{lane} 限流，最近观测于 {time}",
@@ -646,6 +655,8 @@ const ZH = {
   "seat.fix": "建议先改",
   "seat.wait": "还没答",
   "seat.unfinished": "没完成",
+  "seat.answered": "已答",
+  "seat.answeredNoVerdict": "答了，没给结论",
   "say.active": "{ago}有动静",
   "say.none": "还没有动静",
   "say.quiet": "{d}没动静",
@@ -666,6 +677,9 @@ const ZH = {
   "row.more.one": "还有 {n} 件 · 展开",
   "row.more.other": "还有 {n} 件 · 展开",
   "row.less": "收起",
+  "row.moreHist.one": "还有 {n} 件 · 去历史 ›",
+  "row.moreHist.other": "还有 {n} 件 · 去历史 ›",
+  "lane.none": "现在没有 AI 在跑",
   "lane.busy": "{n} 个在跑",
   "lane.throttled": "限流 · 最近观测于 {time}",
   "lane.quota": "额度用尽 · 最近观测于 {time}",
@@ -855,7 +869,7 @@ const ZH = {
   "sb.d.noStats": "—",
   "sb.d.verification": "验证",
   "sb.d.source.system_observed": "WAO 核对过",
-  "sb.d.source.worker_reported": "运行自述",
+  "sb.d.source.worker_reported": "运行自己报的",
   "sb.d.source.unknown": "来源未标明",
   "sb.d.vstatus.passed": "通过",
   "sb.d.vstatus.failed": "失败",
@@ -886,7 +900,6 @@ const ZH = {
   "sb.d.seatsCut": "还有审查人没列出来。",
   "sb.d.consult": "审查人",
   "sb.d.thisSeat": "这位审查人",
-  "sb.d.noVerdict": "没有结论",
   "sb.d.answer": "答复",
   "sb.d.answerCut": "只显示前 {n} 个字符，共 {total} 个。",
   "sb.d.images": "图片",

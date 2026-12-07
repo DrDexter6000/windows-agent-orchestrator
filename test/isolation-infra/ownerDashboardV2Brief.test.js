@@ -400,3 +400,35 @@ test("S2 (239) an Activity filter click keeps the same place: pinned -> pinned, 
   assert.match(view, /root\.scrollTop = pin/);
   assert.doesNotMatch(view + app, /scrollTo\s*\(|behavior\s*:\s*["']smooth/);
 });
+
+test("S3 (240) a filtered Activity list keeps the tab bar against the column's top: the panel holds a minimum height (the column minus the sticky bars), so two messages cannot clamp the scroll back to the very top", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(here, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
+  const rule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*+?^$\\/]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const px = (re) => Number(re.exec(css)?.[1]);
+  const head = px(/--sb-head-h:\s*(\d+)px/);
+  const tabs = px(/--sb-tabs-h:\s*(\d+)px/);
+  assert.ok(head > 0 && tabs > 0, "--sb-head-h and --sb-tabs-h are named heights");
+  // The one change: a minimum height on the tab body — the column's own height minus the two sticky bars.
+  assert.match(rule(".sb-panel"), /min-height:\s*calc\(100dvh - var\(--sb-head-h\) - var\(--sb-tabs-h\)\)/, "the panel is at least the column minus the sticky parts");
+  assert.doesNotMatch(rule(".sb-panel"), /border|background|box-shadow/, "only a minimum height: nothing is drawn");
+  // The same rule on a wide column (the detail column is 100% of the app shell at every width).
+  assert.doesNotMatch(css, /@media[^{]*\{[^}]*\.sb-panel[^}]*min-height/, "no width query takes the minimum height away or changes it");
+  // The bug's shape, simulated with the stylesheet's own numbers: an 800px column, the top panel ending 240px
+  // down (the pin), and a "say" filter that leaves two message rows.
+  const viewport = 800;
+  const top = 240;
+  const pin = top; // sidebarview.followZone: below (head + top) minus head
+  const content = 40 + 2 * 56; // the filter row and two messages — shorter than the column
+  const withoutMin = head + top + tabs + content;
+  assert.equal(Math.max(0, withoutMin - viewport), 0, "without the minimum height the list cannot be scrolled to the pin at all");
+  const panel = Math.max(viewport - head - tabs, content);
+  const maxScroll = Math.max(0, head + top + tabs + panel - viewport);
+  assert.ok(maxScroll >= pin, "with the minimum height the pinned place is reachable with two messages");
+  // The browser clamps scrollTop to the content's height when the list shrinks under the reader.
+  const scrollTop = Math.min(pin, maxScroll);
+  assert.equal(scrollTop, pin, "the tab bar stays against the top of the column — never back at the page top");
+});

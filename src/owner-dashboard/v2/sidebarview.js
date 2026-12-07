@@ -152,8 +152,9 @@ function consultLine(consult, lang, actions) {
 }
 
 /**
- * The reviewers of the review this run sits in, one button each, the one on screen pressed: a click opens THAT
+ * One reviewer of the review this run sits in, a button each, the one on screen pressed: a click opens THAT
  * reviewer's detail (through the fragment, like every other way to a run). A reviewer with no run to open is text.
+ * `q1Declared` is the review's own fact: whether a Q1 verdict was asked for at all (batch 240).
  */
 function seatSwitchNode(vm, lang, actions) {
   const d = vm.deliverable;
@@ -163,7 +164,7 @@ function seatSwitchNode(vm, lang, actions) {
     { class: "seatsw" },
     h("span", { text: t(lang, "sb.seatsw") }),
     d.seats.map((seat) => {
-      const seatFacts = { replied: seat.replied, runState: seat.runState };
+      const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared: d.q1Declared };
       const label = `${seat.lane ?? "—"} · ${seatWordOf(seat.q1, lang, seatFacts)}`;
       if (seat.runId === null) return h("span", { class: `seatsw-off ${seatToneOf(seat.q1, seatFacts)}`, text: label });
       return h("button", { type: "button", class: seatToneOf(seat.q1, seatFacts), "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
@@ -299,24 +300,44 @@ function verificationNode(verification, lang) {
   );
 }
 
-function seatRow(seat, scope, lang, actions) {
-  const seatFacts = { replied: seat.replied, runState: seat.runState };
+/**
+ * One reviewer of a review list, two lines (Owner 240): line 1 the name, the "this reviewer" mark after it and the
+ * verdict word; line 2 the run's own state and whether it answered. The lines keep a minimum width, and a narrow
+ * column wraps them one under the other — never the right-hand words squeezed into one character per line.
+ */
+function seatRow(seat, scope, q1Declared, lang, actions) {
+  const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared };
   const verdict = seatWordOf(seat.q1, lang, seatFacts);
   const tone = seatToneOf(seat.q1, seatFacts);
   const state = t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(seat.runState) ? seat.runState : "unknown"}`);
-  const body = [
-    h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
-    h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
-    h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
-  ];
-  if (seat.runId === null || seat.current) {
-    return h("li", { class: "seat-row seat-current" }, body, seat.current ? h("span", { class: "tag", text: t(lang, "sb.d.thisSeat") }) : null);
-  }
+  const body = h(
+    "span",
+    { class: "seat-cells" },
+    h(
+      "span",
+      { class: "seat-line seat-line-main" },
+      h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
+      seat.current ? h("span", { class: "tag", text: t(lang, "sb.d.thisSeat") }) : null,
+      h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
+    ),
+    h(
+      "span",
+      { class: "seat-line seat-line-extra" },
+      h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
+    ),
+  );
+  if (seat.runId === null || seat.current) return h("li", { class: "seat-row seat-current" }, body);
   return h("li", { class: "seat-row" }, h("button", { type: "button", class: "seat-btn", "data-fk": `seat:${scope}:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, body));
 }
 
+/**
+ * The notes under a review's heading: "the reviewers did not give a verdict" only when the review DECLARED Q1 and
+ * not one reviewer gave one (batch 240 — a review that asked for no verdict is not a failing review); then the
+ * disagreement and the fix-first notes the declared verdicts carry.
+ */
 function verdictNotes(group, lang) {
-  if (!group.q1Declared) return [h("span", { class: "muted", text: t(lang, "sb.d.noVerdicts") })];
+  if (!group.q1Declared) return [];
+  if (group.seats.every((seat) => seat.q1 === null)) return [h("span", { class: "muted", text: t(lang, "sb.d.noVerdicts") })];
   const notes = [];
   if (group.verdictsDiffer === true) notes.push(h("span", { class: "tag tag-warn", text: t(lang, "sb.d.split") }));
   if (group.anyFixFirst === true) notes.push(h("span", { class: "tag tag-bad", text: t(lang, "sb.d.fixFirst") }));
@@ -328,14 +349,18 @@ function reviewsNode(reviews, lang, actions) {
   return h(
     "div",
     { class: "sb-reviews" },
-    reviews.map((review, index) => h(
-      "div",
-      { class: "sb-review" },
-      sectionHead(t(lang, "sb.d.reviews"), review.consultId === null ? null : h("span", { class: "mono", text: ` ${review.consultId}` })),
-      h("p", { class: "sb-line" }, verdictNotes(review, lang), review.afterCurrentDelivery === false ? h("span", { class: "tag", text: t(lang, "sb.d.review.early") }) : null),
-      h("ul", { class: "seats" }, review.seats.map((seat) => seatRow(seat, `r${index}`, lang, actions))),
-      review.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
-    )),
+    reviews.map((review, index) => {
+      const notes = verdictNotes(review, lang);
+      const early = review.afterCurrentDelivery === false ? h("span", { class: "tag", text: t(lang, "sb.d.review.early") }) : null;
+      return h(
+        "div",
+        { class: "sb-review" },
+        sectionHead(t(lang, "sb.d.reviews"), review.consultId === null ? null : h("span", { class: "mono", text: ` ${review.consultId}` })),
+        notes.length === 0 && early === null ? null : h("p", { class: "sb-line" }, notes, early),
+        h("ul", { class: "seats" }, review.seats.map((seat) => seatRow(seat, `r${index}`, review.q1Declared, lang, actions))),
+        review.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
+      );
+    }),
   );
 }
 
@@ -391,13 +416,16 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
     ];
   }
   if (d.kind === "consult") {
+    const notes = verdictNotes(d, lang);
     return [
       sectionHead(t(lang, "sb.d.consult"), d.consultId === null ? null : h("span", { class: "mono", text: ` ${d.consultId}` })),
-      h("p", { class: "sb-line" }, verdictNotes(d, lang), h("span", { class: "muted", text: ` ${sourceWord("worker_reported", lang)}` })),
+      // A review that asked for no verdict says nothing here: "运行自述" was unclear, and the seat rows below
+      // already carry their own run facts (Owner 240).
+      notes.length === 0 ? null : h("p", { class: "sb-line" }, notes),
       d.reviewedRunId === null
         ? null
         : h("p", { class: "sb-line" }, h("button", { type: "button", class: "link-btn", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: t(lang, "sb.openReviewed") })),
-      h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", lang, actions))),
+      h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", d.q1Declared, lang, actions))),
       d.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
     ];
   }

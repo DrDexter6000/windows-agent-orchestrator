@@ -330,23 +330,28 @@ test("W4 default range (the server's selectOwnerWorkers): unfinished, unsettled 
   assert.ok(!(await listOf({ ...workers.emptyView(), run: "run_old_done" })).sequence.includes("run_old_done"), "an unlisted run is not in the arrow-key order");
 });
 
-test("W5 the two groups (real rows): Running = associated item first, then the longest without progress; Starting is one line, never 'queued'; Finished = unsettled first, then newest end; failed and stopped stay", async () => {
+test("W5 (240) the two groups (real rows): every task list is ordered by when the TASK was created — the newest-created first, the same moment by taskKey; Starting is one line, never 'queued'; never by the latest activity", async () => {
   const vm = await listOf();
-  assert.deepEqual(idsOf(vm.running.entries), ["run_quiet", "run_rev", "run_mid", "run_fresh"],
-    "run_quiet has an open silent item (40m without progress); the reviewed order export is ONE task with the split-review item (its quietest live reviewer 5m); then 12m, 20s without progress");
+  assert.deepEqual(idsOf(vm.running.entries), ["run_fresh", "run_mid", "run_quiet", "run_rev"],
+    "created 20m / 30m / 50m / 5h ago: the newest-created first, whatever each run did last");
   assert.equal(vm.running.count, 4, "four tasks: the review's three reviewers hang on the run they reviewed");
-  assert.deepEqual(idsOf(vm.finished.entries), ["run_cont", "run_unres", "run_fail", "run_stop", "run_docs", "run_done"],
-    "unsettled (waiting 30m / 3h) by newest end, then the rest by newest end — failed and stopped are in the list");
+  assert.deepEqual(idsOf(vm.finished.entries), ["run_fail", "run_cont", "run_stop", "run_docs", "run_done", "run_unres"],
+    "2h (three tasks: run_fail, then the task keyed run_root, then run_stop), then 3h, 4h, 6h");
   assert.equal(vm.finished.count, 6);
+  // A task's creation time is its FIRST round's start (a review-only task: its earliest seat).
+  const createdOf = (runId) => [...vm.running.entries, ...vm.finished.entries].find((entry) => entry.runIds.includes(runId)).createdMs;
+  assert.equal(createdOf("run_cont"), Date.parse(ago(2 * HOUR)), "run_cont's own round 2 is 2h old; its round 1 is not listed");
+  assert.equal(createdOf("run_rev"), Date.parse(ago(5 * HOUR)), "the reviewed task is as old as its work round, not its newest reviewer");
   assert.equal(vm.starting.count, 2, "the Starting runs are a count and a line");
-  assert.deepEqual(vm.starting.cards.map((c) => c.runId), ["run_s2", "run_s1"], "listed under the line, the one that has been starting longest first");
+  assert.deepEqual(vm.starting.cards.map((c) => c.runId), ["run_s1", "run_s2"], "the newest-created starting run first");
   assert.ok(!idsOf(vm.running.entries).includes("run_s1") && !idsOf(vm.finished.entries).includes("run_s1"), "no Starting run among the cards");
   assert.equal(vm.starting.open, false);
   assert.ok(!vm.sequence.includes("run_s1"), "collapsed Starting runs are not in the arrow-key order");
-  assert.deepEqual(vm.sequence, ["run_quiet", "run_rev", "run_mid", "run_fresh", "run_cont", "run_unres", "run_fail", "run_stop", "run_docs", "run_done"], "the visible order: a task with its reviewers is ONE stop (the run they reviewed stands for it)");
+  assert.deepEqual(vm.sequence, ["run_fresh", "run_mid", "run_quiet", "run_fail", "run_cont", "run_stop", "run_docs", "run_done", "run_rev", "run_unres"],
+    "the visible order is ONE created-newest-first order: a task does not jump when it ends (a task with its reviewers is ONE stop)");
   const starting = await listOf({ ...workers.emptyView(), status: "starting" });
   assert.equal(starting.starting.open, true, "asking for the Starting ones shows them");
-  assert.deepEqual(starting.sequence.sort(), ["run_s1", "run_s2"]);
+  assert.deepEqual(starting.sequence, ["run_s1", "run_s2"], "opened, the starting cards join the same created order");
   // Card facts as the rows carry them.
   assert.equal(cardOf(vm, "run_quiet").tone, "warn");
   assert.equal(cardOf(vm, "run_quiet").mark, "kind.silent", "the square's word is the state, never color alone (the anomaly's own word)");
@@ -368,19 +373,55 @@ test("W5 the two groups (real rows): Running = associated item first, then the l
   assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", landed: false, branch: "present", problem: null });
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1], ["PASS", "FIX_FIRST", null], "a seat card knows its own verdict");
   assert.equal(cardOf(vm, "run_fail").failure, "backend_error");
-  // A run with no real work yet sorts by when it started.
+  // A task created later goes to the front, even if it has done no work yet (240: creation, never activity).
   const lone = await chain(snapshotOf({ runs: [snapLive("run_a", { lastEffectAt: null, startedAt: ago(30 * MIN) }), snapLive("run_b", { lastEffectAt: ago(10 * MIN), startedAt: ago(40 * MIN) })] }));
   const loneVm = workers.buildWorkers(lone, { refMs: GEN_MS, view: workers.emptyView() });
-  assert.deepEqual(idsOf(loneVm.running.entries), ["run_a", "run_b"], "30m since its start without any work ranks before 10m since the last real work");
+  assert.deepEqual(idsOf(loneVm.running.entries), ["run_a", "run_b"], "run_a was created later (30m) than run_b (40m): it comes first, having done no work yet changes nothing");
   assert.equal(cardOf(loneVm, "run_a").progressAgoMs, null, "no progress yet is said as such, not as 0");
-  // An associated item outranks the wait: a worker with an open item sits above one that has gone longer without
-  // progress but has none (run_old_quiet has done no real work for 3h, yet nothing flags it: its quiet clock is fresh).
+  // An open attention item no longer moves a task up: creation does (240).
   const assoc = await chain(snapshotOf({ runs: [
     snapLive("run_flagged", { startedAt: ago(2 * HOUR), lastEffectAt: ago(35 * MIN), quietSince: ago(35 * MIN), liveness: "silent" }),
     snapLive("run_old_quiet", { startedAt: ago(3 * HOUR), lastEffectAt: null, quietSince: ago(MIN) }),
   ] }));
   assert.deepEqual(assoc.workers.workers.map((r) => [r.runId, r.attentionIds.length > 0]).sort(), [["run_flagged", true], ["run_old_quiet", false]], "fixture: only run_flagged has an open item");
-  assert.deepEqual(idsOf(workers.buildWorkers(assoc, { refMs: GEN_MS, view: workers.emptyView() }).running.entries), ["run_flagged", "run_old_quiet"], "the associated worker first, whatever the wait");
+  assert.deepEqual(idsOf(workers.buildWorkers(assoc, { refMs: GEN_MS, view: workers.emptyView() }).running.entries), ["run_flagged", "run_old_quiet"], "2h before 3h: creation decides, the open item does not");
+});
+
+test("W5b (240) a task's place is fixed once it was created: new activity does not move it, a new round does not move it; a brand-new task goes to the front — the same moment by taskKey, the same on every redraw", async () => {
+  const base = await listOf();
+  // 1. New activity inside an old task (run_quiet: created 50m ago) — it stays behind the newer-created ones.
+  const busy = await variantChain((snap) => {
+    const row = snap.runs.find((run) => run.runId === "run_quiet");
+    row.lastEffectAt = ago(MIN);
+    row.quietSince = ago(MIN);
+    row.liveness = "progress";
+  });
+  const busyVm = await listOf(workers.emptyView(), { bodies: busy });
+  assert.deepEqual(idsOf(busyVm.running.entries), idsOf(base.running.entries), "the same places although a run just did something");
+  // 2. A continuation round of the oldest finished task (run_unres, created 6h ago): the newest round does not move it.
+  const continued = await variantChain((snap) => {
+    snap.runs.push(snapRun("run_unres2", { title: "Rate limiter, round 2", lineageRootRunId: "run_unres", parentRunId: "run_unres", startedAt: ago(2 * MIN), terminalAt: ago(MIN) }));
+  });
+  const contVm = await listOf(workers.emptyView(), { bodies: continued });
+  assert.equal(contVm.finished.entries.length, base.finished.entries.length, "still one task for the two rounds");
+  assert.equal(idsOf(contVm.finished.entries).at(-1), "run_unres2", "the oldest task stays last although its newest round just ended");
+  // 3. A task created now goes to the front of its list, of the arrow-key order and of the map's tracks.
+  const fresh = await variantChain((snap) => {
+    snap.runs.push(snapLive("run_brand_new", { title: "Brand new", startedAt: ago(30_000), lastEffectAt: ago(10_000) }));
+  });
+  const freshVm = await listOf(workers.emptyView(), { bodies: fresh });
+  assert.equal(idsOf(freshVm.running.entries)[0], "run_brand_new");
+  assert.equal(freshVm.sequence[0], "run_brand_new");
+  // 4. Two tasks created at the same moment: taskKey order, and a second drawing of the same bodies is identical.
+  const tied = snapshotOf({ runs: [
+    snapLive("run_tie_b", { title: "Tie B", startedAt: ago(HOUR) }),
+    snapLive("run_tie_a", { title: "Tie A", startedAt: ago(HOUR) }),
+  ] });
+  const tieBodies = await chain(tied);
+  const tieOnce = workers.buildWorkers(tieBodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const tieTwice = workers.buildWorkers(tieBodies, { refMs: GEN_MS, view: workers.emptyView() });
+  assert.deepEqual(idsOf(tieOnce.running.entries), ["run_tie_a", "run_tie_b"], "the same start: taskKey order");
+  assert.deepEqual(idsOf(tieTwice.running.entries), idsOf(tieOnce.running.entries), "a redraw cannot reorder them");
 });
 
 test("W6 reviews and rounds (real rows): the reviewers of a review hang on the task they reviewed, and its head says how many are in; a continuation says which round (the task counts them), 'at least' when the chain is cut", async () => {
@@ -1196,8 +1237,8 @@ test("B5 the closed request set: each route has only its own query keys, each of
 test("K1 moving between workers: the arrow keys walk the visible order, Esc closes, text fields keep their keys, a click on the empty page closes", async () => {
   const vm = await listOf();
   const seq = vm.sequence;
-  assert.equal(workers.neighborRun(seq, "run_quiet", 1), "run_rev");
-  assert.equal(workers.neighborRun(seq, "run_rev", -1), "run_quiet");
+  const at = (id) => seq.indexOf(id);
+  assert.equal(workers.neighborRun(seq, "run_quiet", 1), seq[at("run_quiet") + 1], "down walks the drawn order (created newest first)");
   assert.equal(workers.neighborRun(seq, seq[0], -1), null, "up from the first: stay");
   assert.equal(workers.neighborRun(seq, seq.at(-1), 1), null, "down from the last: stay");
   assert.equal(seq.includes("run_kimi"), false, "a review's reviewers are no stop of their own on the walk (the run they reviewed stands for the row)");
@@ -1693,7 +1734,7 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   const consult = snapConsult({ seats: [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", null)] });
   const seat = panelOf(await bodyOf({ run: seatRows[0], events: quick("run_sol"), runs: seatRows, consults: [consult] }));
   const seatView = panelRoot(seat);
-  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["solpasscompleted · repliedthis reviewer", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
+  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["solthis reviewerpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
   assert.deepEqual(byClass(seatView.root, "seat-btn").length, 2, "this seat is not a link to itself");
   assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first", "this reviewer"]);
   const reviewedBtn = find(seatView.root, (n) => n.className === "link-btn" && n.getAttribute("data-fk") === "reviewed-run")[0];
@@ -1709,7 +1750,7 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   const researchView = panelRoot(research).root;
   assert.equal(byClass(researchView, "sb-text")[0].textContent, "Use <b>keyset</b> pagination.\n- it scales", "markup characters are drawn as text, verbatim");
   assert.equal(byTag(researchView, "b").length, 0, "and never become elements");
-  assert.ok(byClass(researchView, "sb-panel")[0].textContent.includes("Worker reported"));
+  assert.ok(byClass(researchView, "sb-panel")[0].textContent.includes("Reported by the run"), "whose word the answer is, in plain words");
   const longAnswer = panelOf(await bodyOf({ run: finishedRow("run_rl", { taskType: "research", deliveryRequested: false }), events: answer("run_rl", "z".repeat(70_000)) }));
   assert.ok(panelRoot(longAnswer).root.textContent.includes("Showing the first 65536 of 70000 characters."));
   // None: said plainly, in both languages; the assistant's claim is not shown.
@@ -1983,7 +2024,7 @@ test("A1 a link with a worker opens its panel on load: list and panel are drawn 
   assert.equal(b.location.hash, "#hist?lane=opus&run=run_mid", "the fragment was canonicalized (spelling, order)");
   assert.equal(b.elements.sidebar.attrs.has("hidden"), false);
   assert.equal(sidebarTitle(b), "Refactor payment module");
-  assert.deepEqual(find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk")), ["row:run_mid", "row:run_fresh"], "lane=opus narrows the list");
+  assert.deepEqual(find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk")), ["row:run_fresh", "row:run_mid"], "lane=opus narrows the list (created newest first)");
   assert.equal(find(b.elements.main, (n) => n.getAttribute("aria-pressed") === "true" && String(n.getAttribute("data-fk") ?? "").startsWith("row:"))[0].getAttribute("data-fk"), "row:run_mid");
   assert.equal(triggerOf(b.elements.main, "lane").textContent, "opus", "the lane filter shows on its trigger");
   assert.equal(byClass(b.elements.main, "chip").length, 0);
@@ -2008,26 +2049,32 @@ test("A2 the panel follows the fragment: a card opens it, the arrow keys walk th
   const down = b.key("ArrowDown");
   assert.equal(down.prevented, true, "a handled key is not left to scroll the page");
   await b.tick();
-  assert.equal(b.location.hash, "#hist?run=run_rev");
-  assert.equal(sidebarTitle(b), "Order export");
-  assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "row:run_rev", "the focus follows the open row");
+  assert.equal(b.location.hash, "#hist?run=run_fail", "the next row of the created order");
+  assert.equal(sidebarTitle(b), "Broke");
+  assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "row:run_fail", "the focus follows the open row");
   b.key("ArrowDown");
   await b.tick();
-  assert.equal(b.location.hash, "#hist?run=run_mid", "a task with its reviewers is ONE stop: the run they reviewed stands for the row");
+  assert.equal(b.location.hash, "#hist?run=run_cont", "and the next one after that; a task with its reviewers is ONE stop");
   b.key("ArrowUp");
   b.key("ArrowUp");
   await b.tick();
   assert.equal(b.location.hash, "#hist?run=run_quiet");
+  b.key("ArrowUp");
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?run=run_mid");
+  b.key("ArrowUp");
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?run=run_fresh", "the first row of the created order");
   const stay = b.key("ArrowUp");
   await b.tick();
-  assert.equal(b.location.hash, "#hist?run=run_quiet", "up from the first: stay");
+  assert.equal(b.location.hash, "#hist?run=run_fresh", "up from the first: stay");
   assert.equal(stay.prevented, true);
   // A text field keeps its arrows; keys with modifiers and other keys do nothing.
   const typing = b.key("ArrowDown", { tagName: "INPUT" });
   assert.equal(typing.prevented, false);
   assert.equal(b.key("a").prevented, false);
   await b.tick();
-  assert.equal(b.location.hash, "#hist?run=run_quiet");
+  assert.equal(b.location.hash, "#hist?run=run_fresh");
   // Esc closes (back removes the run from the fragment but keeps the page and the filters).
   b.key("Escape");
   await b.tick();
@@ -2113,7 +2160,7 @@ test("A5 filters and search through the app: every change is a fragment (a histo
   // A menu pick writes its filter.
   await pickIn(b, "lane", "opus");
   assert.equal(b.location.hash, "#hist?lane=opus");
-  assert.deepEqual(ids(), ["run_mid", "run_fresh"]);
+  assert.deepEqual(ids(), ["run_fresh", "run_mid"], "created newest first");
   assert.equal(b.history.pushed.at(-1), "#hist?lane=opus");
   // A second filter (the result menu), then clearing the first one only (its menu's All …).
   await pickIn(b, "status", "running");
@@ -2137,7 +2184,7 @@ test("A5 filters and search through the app: every change is a fragment (a histo
   // Back to an earlier state: filters and search both follow the fragment.
   b.back("#hist?lane=opus");
   await b.tick();
-  assert.deepEqual(ids(), ["run_mid", "run_fresh"]);
+  assert.deepEqual(ids(), ["run_fresh", "run_mid"]);
   assert.equal(byTag(b.elements.main, "input")[0].value, "", "the search box follows the fragment when it is not being typed in");
   // A pasted link with search and a worker: both are restored at once.
   b.back("#hist?q=run_s&run=run_quiet");
@@ -2471,7 +2518,7 @@ test("F4 a review stays ONE group while any seat is unfinished — Starting or n
     "the two answered reviewers stay with the review, and so does the one that is still Starting");
   assert.equal(task.review.finished, false);
   assert.ok(!vm.finished.entries.some((e) => e.kind === "group" || e.runIds.some((id) => ["run_sol", "run_astra"].includes(id))), "the answered reviewers are not pulled to Finished");
-  assert.deepEqual(vm.starting.cards.map((c) => c.runId), ["run_s2", "run_s1"], "the Starting line holds only the runs that belong to no review");
+  assert.deepEqual(vm.starting.cards.map((c) => c.runId), ["run_s1", "run_s2"], "the Starting line holds only the runs that belong to no review (newest-created first)");
   assert.equal(vm.starting.count, 2);
   assert.equal(cardOf(vm, "run_kimi").status, "starting");
   // One order for the page and for the keys: the drawn rows ARE the sequence — closed, hand-opened, filtered.
@@ -2485,14 +2532,13 @@ test("F4 a review stays ONE group while any seat is unfinished — Starting or n
     const v = await listOf(view, { bodies, ...options });
     assert.deepEqual(domOrder(pageOf(v).root), v.sequence, (what) + ": the page draws the rows in the order the arrow keys walk");
   }
-  // Open the Starting line by hand: from the last going row, Down goes to the first Starting row — not to Finished.
+  // Open the Starting line by hand: the Starting cards are the newest-created tasks, so they lead the same order.
   const repOf = (entry) => entry.openId;
   const opened = await listOf(workers.emptyView(), { bodies, startingOpen: true });
-  const lastGoing = repOf(opened.running.entries.at(-1));
-  assert.equal(workers.neighborRun(opened.sequence, lastGoing, 1), "run_s2", "the next row on screen");
-  assert.equal(workers.neighborRun(opened.sequence, "run_s1", 1), repOf(opened.finished.entries[0]), "and after the Starting rows, the first Finished one");
+  assert.deepEqual(opened.sequence.slice(0, 2), ["run_s1", "run_s2"], "the Starting rows lead the created order");
+  assert.equal(workers.neighborRun(opened.sequence, "run_s2", 1), repOf(opened.running.entries[0]), "after them, the newest going task");
   const closed = await listOf(workers.emptyView(), { bodies });
-  assert.equal(workers.neighborRun(closed.sequence, lastGoing, 1), repOf(closed.finished.entries[0]), "a closed Starting line is not in the walk");
+  assert.equal(workers.neighborRun(closed.sequence, "run_s2", 1), closed.sequence[0], "a closed Starting line is not in the walk");
 });
 
 test("F5 a run with no bound stage is 'stage unknown' (plan A6), the same in the list and the panel: not Starting, no invented start; Running group; the filter 'starting' does not match it", async () => {
@@ -2806,23 +2852,21 @@ test("F9a the app, a project filter and a worker of ANOTHER project that is stil
   assert.equal(byClass(b.elements.sidebar, "sb-note")[0].textContent, "Not in the current list (the filters or the default range).");
 });
 
-test("F9b the app, the Starting line opened by hand: Down from the last running card lands on the first Starting card (what is drawn next), not on Finished", async (t) => {
-  const b = await bootApp(t, { hash: "#hist?run=run_fresh", details: await detailsOf([...SHOP_IDS, "run_s1", "run_s2"]) });
+test("F9b (240) the app, the Starting line opened by hand: its cards join the same created order (they are the newest tasks) and the arrow keys follow exactly what is drawn", async (t) => {
+  const b = await bootApp(t, { hash: "#hist?run=run_s1", details: await detailsOf([...SHOP_IDS, "run_s1", "run_s2"]) });
   const before = domOrder(b.elements.main);
-  assert.ok(!before.includes("run_s2"), "closed: the Starting cards are not drawn");
+  assert.ok(!before.includes("run_s1"), "closed: the Starting cards are not drawn");
   b.clickOn(byClass(b.elements.main, "disclosure")[0]);
   await b.tick();
   const opened = domOrder(b.elements.main);
-  assert.deepEqual(opened.slice(opened.indexOf("run_fresh") + 1, opened.indexOf("run_fresh") + 3), ["run_s2", "run_s1"], "drawn right after the last running card");
+  assert.deepEqual(opened.slice(0, 2), ["run_s1", "run_s2"], "the newest-created tasks come first once the line is open");
+  const at = opened.indexOf("run_s1");
   b.key("ArrowDown");
   await b.tick();
   assert.equal(b.location.hash, "#hist?run=run_s2", "the very next card on screen");
   b.key("ArrowDown");
   await b.tick();
-  assert.equal(b.location.hash, "#hist?run=run_s1");
-  b.key("ArrowDown");
-  await b.tick();
-  assert.equal(b.location.hash, `#hist?run=${opened[opened.indexOf("run_s1") + 1]}`, "then the first Finished card");
+  assert.equal(b.location.hash, `#hist?run=${opened[at + 2]}`, "then the next row on screen");
   // Closing the line again takes its cards out of the walk.
   b.clickOn(byClass(b.elements.main, "disclosure")[0]);
   await b.tick();
@@ -3167,6 +3211,95 @@ test("X21b a reviewer seat that ended without an answer says 'did not finish' in
   assert.deepEqual(byTag(byClass(zh.root, "seatsw")[0], "button").map((n) => n.textContent), ["sol · 通过", "astra · 没完成", "kimi · 还没答"]);
 });
 
+// ----- 240: a seat's words come from its RUN's facts, never from whether q1 has a value -----
+
+/** A delivery review of two seats, both runs listed: the switch bar and the Deliverable's list read them. */
+async function consultOf(seats, q1Declared) {
+  const rows = [
+    finishedRow("run_nq_sol", { deliveryRequested: false, taskType: "delivery_review", laneId: "sol", agentId: "sol" }),
+    finishedRow("run_nq_astra", { deliveryRequested: false, taskType: "delivery_review", laneId: "astra", agentId: "astra" }),
+  ];
+  const quick = (id) => { const b = builder(id); head(b, { prompt: "# Delivery review\nReview it." }); working(b, T0 + 3000); return b.events; };
+  const consult = snapConsult({ q1Declared, seats });
+  return panelOf(await bodyOf({ run: rows[0], events: quick("run_nq_sol"), runs: rows, consults: [consult] }));
+}
+const seatWordsOf = (root) => byTag(byClass(root, "seatsw")[0], "button").map((n) => n.textContent);
+
+test("X21c (240) a review that declares no Q1 is not 'unfinished': two seats completed and answered read 'Answered' — in the switch bar and the Deliverable's list, in both languages, and 'No review verdicts were given' is not said", async () => {
+  const vm = await consultOf([
+    snapSeat("run_nq_sol", null, { runState: "completed", replied: true }),
+    snapSeat("run_nq_astra", null, { runState: "completed", replied: true }),
+  ], false);
+  const en = panelRoot(vm, "en");
+  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered", "astra · Answered"]);
+  const chips = byTag(byClass(en.root, "seatsw")[0], "button");
+  assert.ok(chips.every((node) => node.className.split(" ").includes("seat-answered")), "the neutral answered look");
+  assert.ok(chips.every((node) => !node.className.split(" ").includes("seat-unfinished")), "never the failure colour");
+  assert.ok(chips.every((node) => !node.className.split(" ").includes("seat-wait")), "nor the dashed waiting look");
+  assert.match(cssRule(".seatsw .seat-answered"), /color:\s*var\(--mute\)/, "neutral words, not the failure red");
+  const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
+  assert.deepEqual(textsOf(deliverable.root, "seat-q1"), ["Answered", "Answered"]);
+  assert.doesNotMatch(deliverable.root.textContent, /Did not finish|No review verdicts were given/, "nothing claims a missing verdict");
+  const zh = panelRoot(vm, "zh");
+  assert.deepEqual(seatWordsOf(zh.root), ["sol · 已答", "astra · 已答"]);
+  const zhDeliverable = panelRoot(vm, "zh", SUI({ tab: "deliverable" }));
+  assert.deepEqual(textsOf(zhDeliverable.root, "seat-q1"), ["已答", "已答"]);
+  assert.doesNotMatch(zhDeliverable.root.textContent, /没完成|审查人没有给出结论/);
+});
+
+test("X21d (240) a review that DID declare Q1 and got answers without a verdict says so: 'Answered, no verdict', neutral — and 'No review verdicts were given' appears once", async () => {
+  const vm = await consultOf([
+    snapSeat("run_nq_sol", null, { runState: "completed", replied: true }),
+    snapSeat("run_nq_astra", null, { runState: "completed", replied: true }),
+  ], true);
+  const en = panelRoot(vm, "en");
+  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered, no verdict", "astra · Answered, no verdict"]);
+  assert.ok(byTag(byClass(en.root, "seatsw")[0], "button").every((node) => !node.className.split(" ").includes("seat-unfinished")), "not the failure colour");
+  const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
+  assert.equal(deliverable.root.textContent.split("No review verdicts were given").length - 1, 1, "the sentence appears once, and only because Q1 was declared");
+  const zh = panelRoot(vm, "zh");
+  assert.deepEqual(seatWordsOf(zh.root), ["sol · 答了，没给结论", "astra · 答了，没给结论"]);
+  assert.match(panelRoot(vm, "zh", SUI({ tab: "deliverable" })).root.textContent, /审查人没有给出结论/);
+});
+
+test("X21e (240) a failed seat is 'Did not finish' in the failure colour even when the review declared no Q1 — the run's facts decide, not q1", async () => {
+  const vm = await consultOf([
+    snapSeat("run_nq_sol", null, { runState: "completed", replied: true }),
+    snapSeat("run_nq_astra", null, { runState: "failed", replied: false }),
+  ], false);
+  const en = panelRoot(vm, "en");
+  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered", "astra · Did not finish"]);
+  const astra = byTag(byClass(en.root, "seatsw")[0], "button")[1];
+  assert.ok(astra.className.split(" ").includes("seat-unfinished"));
+  const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
+  const row = byClass(deliverable.root, "seat-row").find((node) => node.textContent.includes("Did not finish"));
+  assert.ok(row, "the Deliverable's seat list too");
+  assert.ok(byClass(row, "seat-q1")[0].className.split(" ").includes("tone-bad"));
+});
+
+test("X21f (240) the Deliverable's seat list never reads one character per line: narrow, each reviewer is TWO rows (name + status, then the rest); the right column keeps a minimum width", async () => {
+  // The right column (the state / reply words) cannot be squeezed to its one-character min-content.
+  const extra = cssRule(".seat-line-extra");
+  assert.match(extra, /min-width:\s*136px/, "the right column has a minimum width");
+  // Narrow: each reviewer takes two rows — the name + status line, then the supplementary line.
+  const narrow = mediaBlock("(max-width: 520px)");
+  assert.ok(narrow, "a narrow rule exists");
+  assert.match(narrow, /\.seat-line-main\s*\{[^}]*flex:\s*1 1 100%/, "line 1 takes the whole width");
+  assert.match(narrow, /\.seat-line-extra\s*\{[^}]*flex:\s*1 1 100%/, "line 2 wraps under it");
+  assert.match(narrow, /\.seat-line-extra\s*\{[^}]*min-width:\s*0/, "and may use the full row");
+  // The words do not wrap per character: the supplementary line is a normal flex line.
+  assert.match(cssRule(".seat-line"), /display:\s*flex/);
+  // The 'this reviewer' mark rides the name line, not a squeezed column of its own.
+  const ready = await consultOf([snapSeat("run_nq_sol", "PASS"), snapSeat("run_nq_astra", null, { runState: "completed", replied: true })], true);
+  const root = panelRoot(ready, "en", SUI({ tab: "deliverable" })).root;
+  const current = byClass(root, "seat-row").find((row) => byClass(row, "tag").length > 0);
+  assert.ok(current, "the seat on screen carries the mark");
+  const main = byClass(current, "seat-line-main")[0];
+  assert.ok(main, "line 1 exists");
+  assert.equal(byClass(main, "tag")[0].textContent, "this reviewer", "the mark sits on the name line");
+  assert.ok(byClass(main, "seat-lane")[0], "after the name");
+});
+
 test("X22 (236b) the detail's words: a round says 第 N 轮 (no run number), a newer round exists, the reviewers are 审查人 — and the run reference stays out of the panel", async () => {
   const seatRows = [finishedRow("run_sol", { deliveryRequested: false, taskType: "delivery_review", laneId: "sol", agentId: "sol" }), finishedRow("run_astra", { deliveryRequested: false, taskType: "delivery_review", laneId: "astra", agentId: "astra" })];
   const quick = (id) => { const b = builder(id); head(b, { prompt: "# Delivery review\nReview it." }); working(b, T0 + 3000); return b.events; };
@@ -3252,7 +3385,7 @@ test("X25 (236b) the History filters survive a trip to another tab: project, AI,
   assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Completed", "shop-api", "AI"]);
 });
 
-test("X25b (237b) the Now page's 'N more' expands in place — it never leaves the page — and History keeps the filters the Owner left", async (t) => {
+test("X25b (237b, 240) the Now page's 'N more · History' goes to a CLEAN History (the filters the Owner left are cleared there) and never expands in place; History keeps the filters the Owner left when the Owner walks there itself", async (t) => {
   const runs = Array.from({ length: 10 }, (_, i) => snapRun(`run_fin${i}`, { title: `Finished ${i}`, startedAt: ago((12 + i) * MIN), terminalAt: ago((2 + i) * MIN) }));
   const shop = await chain(snapshotOf({ runs }));
   const b = await bootApp(t, { hash: "#hist?lane=glm-pro&q=Finished", details: new Map(), shop });
@@ -3262,19 +3395,19 @@ test("X25b (237b) the Now page's 'N more' expands in place — it never leaves t
   assert.equal(b.location.hash, "#now");
   const recentRows = () => find(b.elements.main, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:"));
   assert.equal(recentRows().length, 5, "ten finished runs: five rows");
-  const more = find(b.elements.main, (n) => n.getAttribute("data-fk") === "more:recent")[0];
-  assert.ok(more, "and the fold under the fifth");
-  assert.match(more.textContent, /5 more/);
+  const more = find(b.elements.main, (n) => n.getAttribute("data-fk") === "more:hist")[0];
+  assert.ok(more, "the way to History under the fifth");
+  assert.equal(more.textContent, "5 more · History ›");
   b.clickOn(more);
   await b.tick();
-  assert.equal(b.location.hash, "#now", "the fold does not navigate");
-  assert.equal(recentRows().length, 10, "all ten are drawn in place");
-  // History still has the Owner's filters: the fold touched only the Now page's own state.
-  b.clickOn(tabButton(b, "hist"));
+  assert.equal(b.location.hash, "#hist", "History, with the filters cleared");
+  assert.equal(recentRows().length, 10, "all ten are listed there");
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "AI"], "no filter was kept");
+  assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "", "and no search text");
+  // Coming back to Now, the section is still five rows (nothing expanded in place).
+  b.clickOn(tabButton(b, "now"));
   await b.tick();
-  assert.equal(b.location.hash, "#hist?lane=glm-pro&q=Finished");
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "glm-pro"]);
-  assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "Finished");
+  assert.equal(recentRows().length, 5);
 });
 
 test("X26 (237b) the detail's Copy for the Lead copies exactly the sentence the waiting row stands for — one plain sentence, then the reference; 'Copied' goes back after 1.6 s", async (t) => {
@@ -3411,10 +3544,10 @@ test("X31 (237) the platform map in the app: html[data-page] says which page is 
   assert.equal(html().getAttribute("data-detail"), "closed");
 });
 
-test("X35 (237b) the Now page's section folds: five rows at first, the fold expands in place, a poll keeps it open, and leaving the page collapses it again", async (t) => {
+test("X35 (237b, 240) the Waiting section's fold: five rows first, expanding in place, kept open by a poll, folded again after leaving the page; 'Just finished' never expands — its fifth row hands the rest to History", async (t) => {
   const shop = await variantChain((snap) => {
     for (let i = 0; i < 4; i += 1) snap.runs.push(snapRun(`run_extra_fail_${i}`, { title: `Extra broke ${i}`, state: "failed", startedAt: ago((5 + i) * HOUR), terminalAt: ago((5 + i) * HOUR - MIN), failure: { category: "provider_error", code: "backend_error" } }));
-    for (let i = 0; i < 6; i += 1) snap.runs.push(snapRun(`run_extra_done_${i}`, { title: `Extra done ${i}`, startedAt: ago(6 * HOUR + i * MIN), terminalAt: ago(5 * HOUR + i * MIN) }));
+    for (let i = 0; i < 6; i += 1) snap.runs.push(snapRun(`run_extra_done_${i}`, { title: `Extra done ${i}`, startedAt: ago(2 * HOUR), terminalAt: ago((2 + i) * MIN) }));
   });
   const b = await bootApp(t, { hash: "#now", details: new Map(), shop });
   const now = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: shop.overview, workers: shop.workers, attention: shop.attention } }, null);
@@ -3424,21 +3557,19 @@ test("X35 (237b) the Now page's section folds: five rows at first, the fold expa
     const parent = sec.parentNode;
     return byClass(parent.children[parent.children.indexOf(sec) + 1], "row");
   };
-  const fold = (section) => find(b.elements.main, (node) => node.getAttribute("data-fk") === `more:${section}`)[0];
+  const fold = (key) => find(b.elements.main, (node) => node.getAttribute("data-fk") === `more:${key}`)[0];
   assert.equal(rowsOf("Waiting for the Lead").length, 5, "five waiting rows");
   assert.equal(rowsOf("Just finished").length, 5, "five finished rows");
   assert.equal(fold("wait").getAttribute("aria-expanded"), "false");
-  assert.equal(fold("recent").getAttribute("aria-expanded"), "false");
+  assert.equal(fold("recent"), undefined, "the finished section has no in-place fold any more");
+  assert.ok(fold("hist"), "it has the way to History instead");
   b.clickOn(fold("wait"));
   await b.tick();
   assert.equal(rowsOf("Waiting for the Lead").length, now.wait.items.length, "the rest is drawn in place");
   assert.equal(fold("wait").textContent.includes("Show less"), true);
-  b.clickOn(fold("recent"));
-  await b.tick();
-  assert.equal(rowsOf("Just finished").length, now.recent.entries.length);
   await b.tick(5000);
   assert.equal(rowsOf("Waiting for the Lead").length, now.wait.items.length, "a poll keeps the Owner's fold open");
-  assert.equal(rowsOf("Just finished").length, now.recent.entries.length);
+  assert.equal(rowsOf("Just finished").length, 5, "and the finished rows never grow in place");
   // A trip to another page and back: the section starts folded again.
   b.clickOn(tabButton(b, "hist"));
   await b.tick();

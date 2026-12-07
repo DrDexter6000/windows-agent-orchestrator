@@ -257,7 +257,7 @@ const recorder = () => {
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
-const UI0 = () => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, ...over });
 const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
 
 // =====================================================================
@@ -476,23 +476,27 @@ test("E1 the waiting row carries no copy box any more: the Copy for the Lead liv
 });
 
 // =====================================================================
-// F) the finished section: the first five, the rest behind the section's own fold
+// F) the finished section: the first five of the last two hours, the rest on History
 // =====================================================================
 
-function wideFinishedSnapshot() {
+function wideFinishedSnapshot(plain = 11) {
   const runs = [
-    // The unsettled one comes first (the list's own order), then eleven plain finished runs.
-    snapRun("run_u0", { title: "Undecided", deliveryRequested: true, terminalAt: ago(15 * MIN), delivery: snapDelivery({ settledAt: ago(10 * MIN), settledSeq: 3 }) }),
-    ...Array.from({ length: 11 }, (_, i) => snapRun(`run_f${String(i).padStart(2, "0")}`, { title: `Finished ${i}`, terminalAt: ago((i + 1) * 20 * MIN) })),
+    // The newest-created one first in the section (240: creation, not "unsettled first"), then the plain runs.
+    snapRun("run_u0", { title: "Undecided", deliveryRequested: true, startedAt: ago(20 * MIN), terminalAt: ago(15 * MIN), delivery: snapDelivery({ settledAt: ago(10 * MIN), settledSeq: 3 }) }),
+    ...Array.from({ length: plain }, (_, i) => snapRun(`run_f${String(i).padStart(2, "0")}`, { title: `Finished ${i}`, startedAt: ago((i + 2) * 20 * MIN), terminalAt: ago((i + 1) * 6 * MIN) })),
     snapLive("run_alive", { title: "Still going" }),
   ];
   return snapshotOf({ runs, projects: [snapProject("shop-api")] });
 }
 
-test("F1 the finished section shows the first five (unsettled first) and folds the rest in place — a poll keeps it open, a language switch too", async () => {
-  const bodies = await chain(wideFinishedSnapshot());
-  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
-  assert.equal(vm.recent.entries.length, 12, "fixture: twelve finished entries");
+const finishedVmOf = async (snapshot) => {
+  const bodies = await chain(snapshot);
+  return workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+};
+
+test("F1 (240) the finished section shows the first five and hands the rest to History — one button 'N more · History ›' that navigates with the filters cleared, never an in-place fold", async () => {
+  const vm = await finishedVmOf(wideFinishedSnapshot());
+  assert.equal(vm.recent.entries.length, 12, "fixture: twelve finished entries inside two hours");
   const root = region();
   const actions = recorder();
   renderMain(root, vm, "en", UI0(), actions);
@@ -500,21 +504,23 @@ test("F1 the finished section shows the first five (unsettled first) and folds t
   assert.ok(finishedSec, "the Just-finished section is drawn");
   const rows = byClass(root, "row").filter((r) => typeof r.getAttribute("data-fk") === "string" && r.getAttribute("data-fk").startsWith("row:"));
   assert.equal(rows.length, 5, "five rows, never sixty");
-  assert.equal(rows[0].getAttribute("data-fk"), "row:run_u0", "the unsettled one first (the list's own order)");
-  const more = find(root, (n) => n.getAttribute("data-fk") === "more:recent")[0];
-  assert.ok(more, "the rest have a fold of their own");
-  assert.match(more.textContent, /\b7\b/, "it names how many");
+  assert.equal(rows[0].getAttribute("data-fk"), "row:run_u0", "the newest-created task first (240: creation, not 'unsettled first')");
+  const more = find(root, (n) => n.getAttribute("data-fk") === "more:hist")[0];
+  assert.ok(more, "the rest have History's own way");
+  assert.equal(more.textContent, "7 more · History ›");
   more.click();
-  assert.deepEqual(actions.calls.pop(), ["toggleMore", "recent"], "it opens the section in place");
-  const open = region();
-  renderMain(open, vm, "en", { ...UI0(), moreOpen: { recent: true } }, recorder());
-  assert.equal(byClass(open, "row").length, 12, "opened: every finished task is drawn");
-  assert.match(find(open, (n) => n.getAttribute("data-fk") === "more:recent")[0].textContent, /Show less/);
-  // The same fold stays open over a language switch (the Owner's choice is not the language's).
+  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true], "a clean History: the Owner's filters cleared");
+  assert.equal(find(root, (n) => n.getAttribute("data-fk") === "more:recent").length, 0, "no in-place fold any more");
+  // The same in Chinese; the Owner's own hide stays the page's, not the language's.
   const zh = region();
-  renderMain(zh, vm, "zh", { ...UI0(), moreOpen: { recent: true } }, recorder());
-  assert.equal(byClass(zh, "row").length, 12);
-  assert.match(find(zh, (n) => n.getAttribute("data-fk") === "more:recent")[0].textContent, /收起/);
+  renderMain(zh, vm, "zh", UI0(), recorder());
+  assert.equal(byClass(zh, "row").length, 5);
+  assert.equal(find(zh, (n) => n.getAttribute("data-fk") === "more:hist")[0].textContent, "还有 7 件 · 去历史 ›");
+  // Five or fewer: no button at all.
+  const five = region();
+  renderMain(five, await finishedVmOf(wideFinishedSnapshot(4)), "en", UI0(), recorder());
+  assert.equal(byClass(five, "row").length, 5);
+  assert.equal(find(five, (n) => n.getAttribute("data-fk") === "more:hist").length, 0, "five is not more");
 });
 
 // =====================================================================
@@ -534,22 +540,27 @@ test("M1 the map groups by project: one card per project with live things, its b
   assert.equal(project.tasks.find((task) => task.runId === "run_rev").reviewers.total, 3);
 });
 
-test("M2 the map orders projects: ones with something for you first, then the rest by their latest activity", async () => {
+test("M2 (240) the map orders projects by their NEWEST-created task (newest first), never by trouble or the latest activity", async () => {
   const runs = [
-    snapLive("run_a1", { title: "Shop work" }),
-    snapRun("run_waitD", { project: { slug: "docs-site", name: "docs-site" }, title: "Docs decide", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ verification: { status: "failed", reverify: NONE }, settledAt: ago(30 * MIN), settledSeq: 9 }) }),
-    snapRun("run_old", { project: { slug: "docs-site", name: "docs-site" }, title: "Old docs run", terminalAt: ago(5 * HOUR) }),
+    snapLive("run_a1", { title: "Shop work", startedAt: ago(3 * HOUR) }),
+    snapRun("run_waitD", { project: { slug: "docs-site", name: "docs-site" }, title: "Docs decide", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), delivery: snapDelivery({ verification: { status: "failed", reverify: { status: "none", reason: null } }, settledAt: ago(30 * MIN), settledSeq: 9 }) }),
+    snapRun("run_newD", { project: { slug: "docs-site", name: "docs-site" }, title: "New docs run", state: "failed", startedAt: ago(2 * MIN), terminalAt: ago(MIN), failure: { category: "provider_error", code: "backend_error" } }),
   ];
   const snapshot = snapshotOf({ runs, projects: [snapProject("shop-api"), snapProject("docs-site")] });
   const vm = await mapVmOf(await chain(snapshot));
-  assert.deepEqual(vm.projects.map((p) => p.key), ["docs-site", "shop-api"], "the project with something for you comes first");
+  assert.deepEqual(vm.projects.map((p) => p.key), ["docs-site", "shop-api"], "docs-site's newest task is 2m old, shop-api's 3h — the trouble inside docs-site does not decide it");
+  assert.deepEqual(vm.projects.map((p) => p.attention), [true, false], "and the project in trouble is not lifted by it");
 });
 
-test("M3 the map draws the prototype's cards: a gold band per project, a track per task that opens the detail, the failed one in red with a dashed line; no summary line, no lanes strip", async () => {
+test("M3 the map draws the prototype's cards: a gold band per project, a track per task that opens the detail, the failed one in red with a dashed line; folded by default (240), no summary line, no lanes strip", async () => {
   const vm = await mapVmOf();
+  const folded = region();
+  renderMain(folded, vm, "en", UI0(), recorder());
+  assert.equal(byClass(folded, "pz-task").length, 0, "every project card starts folded (Owner 240)");
+  assert.equal(byClass(folded, "pz-dens").length, 1, "the one line of squares stands in for the tracks");
   const root = region();
   const actions = recorder();
-  renderMain(root, vm, "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ pzOpen: { "shop-api": true } }), actions);
   const blocks = byClass(root, "pz-proj");
   assert.equal(blocks.length, 1);
   const head = byClass(blocks[0], "pz-ph")[0];
@@ -654,7 +665,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(byClass(healthPage.root, "wk-ddt").length, 4, "still exactly four triggers");
 });
 
-test("H2 the list is one compact column of rows: square + title + lane · words, merged reviews, no cards, no nested boxes", async () => {
+test("H2 (240) the list is one compact column of TWO-LINE rows — the same component as 'Just finished': line 1 title (+ Round N), line 2 AI · state · time · reviewers; merged reviews, no cards, no nested boxes", async () => {
   const vm = await histVmOf();
   const { root, actions } = pageOf(vm);
   const rows = byClass(root, "rows").flatMap((r) => byClass(r, "row"));
@@ -662,9 +673,20 @@ test("H2 the list is one compact column of rows: square + title + lane · words,
   assert.equal(byClass(root, "wcard").length, 0, "no wide cards");
   assert.equal(byClass(root, "wgroup").length, 0, "no nested group boxes");
   assert.equal(byClass(root, "section-title").length, 0, "no section heads: one column, the squares carry the state");
+  for (const row of rows) {
+    assert.ok(row.className.split(" ").includes("row-2"), "the Now page's two-line row component");
+    assert.equal(byClass(row, "row-title").length, 1, "line 1: the title");
+    assert.equal(byClass(row, "row-sub").length, 1, "line 2: the words");
+  }
+  // The CSS puts the title (and its round tag) on the first line, the words on the second.
+  const rule = /\.row-2\s*\{([^}]*)\}/.exec(cssSource)[1];
+  assert.match(rule, /grid-template-rows:\s*auto auto/);
+  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(cssSource)[1], /grid-row:\s*2/);
+  assert.match(/\.row-2 \.round-tag\s*\{([^}]*)\}/.exec(cssSource)[1], /grid-row:\s*1/, "the round tag rides the first line");
   const groupRow = rows.find((r) => r.getAttribute("data-fk") === "row:run_rev", "the reviewed task's row answers to the reviewed run");
   assert.ok(groupRow, "the review hangs on its task: one row");
   assert.ok(!rows.some((r) => r.getAttribute("data-fk") === "row:run_s2"), "a reviewer is not a row of its own");
+  assert.match(byClass(groupRow, "row-sub")[0].textContent, /^glm-pro · /, "line 2 opens with the AI");
   assert.match(groupRow.textContent, /2\/3 reviewers answered/, "its sub says how many reviewers answered");
   groupRow.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "opening it opens the task's newest run");
@@ -673,6 +695,21 @@ test("H2 the list is one compact column of rows: square + title + lane · words,
   assert.match(solo.textContent, /glm-pro/, "the sub opens with the lane");
   solo.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_fail"]);
+  // AI · state · time: a plainly finished row's line 2 is the status words with when it ended.
+  const plain = rows.find((r) => r.getAttribute("data-fk") === "row:run_done1");
+  assert.match(byClass(plain, "row-sub")[0].textContent, /^glm-pro · Done · 1h ago$/, "the AI, the state and the time on one line");
+  // A task with several rounds shows 'Round 2' on the first line (the same tag the Now page draws).
+  const two = await chain(snapshotOf({ runs: [
+    snapRun("run_round1", { title: "Two rounds", terminalAt: ago(2 * HOUR) }),
+    snapRun("run_round2", { title: "Two rounds", lineageRootRunId: "run_round1", terminalAt: ago(20 * MIN) }),
+  ] }));
+  const twoVm = workers.buildWorkers(two, { refMs: GEN_MS, view: workers.emptyView() });
+  const twoRoot = pageOf(twoVm).root;
+  const roundRow = find(twoRoot, (n) => n.getAttribute("data-fk") === "row:run_round2")[0];
+  assert.ok(roundRow, "the newest round stands for the task");
+  assert.equal(byClass(roundRow, "round-tag")[0].textContent, "Round 2");
+  assert.equal(byClass(roundRow, "row-title")[0].textContent, "Two rounds");
+  assert.equal(roundRow.getAttribute("aria-pressed"), "false", "the open-run mark stays a pressed state");
 });
 
 test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
@@ -745,7 +782,7 @@ test("A-await the map's track and the History rows speak the SAME waiting words 
   // The map's track (its label is the state in words).
   const mapVm = workers.mapPage(await mainOf("map", bodies));
   const mapRoot = region();
-  renderMain(mapRoot, mapVm, "en", UI0(), recorder());
+  renderMain(mapRoot, mapVm, "en", UI0({ pzOpen: { "shop-api": true } }), recorder());
   const mapRow = find(mapRoot, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
   assert.ok(mapRow, "the waiting run's track");
   assert.match(mapRow.getAttribute("aria-label"), /Waiting for the Lead/, "the words match the orange look (never 'Done')");
@@ -848,10 +885,10 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     snapRun("run_failx", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
     // 4. silent.
     snapLive("run_sil", { title: "Quiet", liveness: "silent", quietSince: ago(40 * MIN), lastEffectAt: ago(40 * MIN) }),
-    // 5. branch taken back.
-    snapRun("run_bpf", { title: "Branch taken", deliveryRequested: true, terminalAt: ago(6 * HOUR), delivery: snapDelivery({ commit: "c".repeat(40), settledAt: ago(5 * HOUR), settledSeq: 10, branchPresent: false }) }),
+    // 5. branch taken back (inside the two-hour "Just finished" window, so the Now page draws it too).
+    snapRun("run_bpf", { title: "Branch taken", deliveryRequested: true, terminalAt: ago(90 * MIN), delivery: snapDelivery({ commit: "c".repeat(40), settledAt: ago(80 * MIN), settledSeq: 10, branchPresent: false }) }),
     // 6. branch not visible.
-    snapRun("run_bpn", { title: "Branch hidden", deliveryRequested: true, terminalAt: ago(7 * HOUR), delivery: snapDelivery({ commit: "d".repeat(40), settledAt: ago(6 * HOUR), settledSeq: 11, branchPresent: null }) }),
+    snapRun("run_bpn", { title: "Branch hidden", deliveryRequested: true, terminalAt: ago(100 * MIN), delivery: snapDelivery({ commit: "d".repeat(40), settledAt: ago(90 * MIN), settledSeq: 11, branchPresent: null }) }),
   ];
   const snapshot = snapshotOf({ runs, consults: [snapConsult({ seats: [snapSeat("run_s1", "PASS"), snapSeat("run_s2", "FIX_FIRST"), snapSeat("run_s3", null)] })] });
   const bodies = await chain(snapshot);
@@ -870,7 +907,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     run_ntk: { tone: "ok", word: /not yet accepted by the Lead/, why: "no decide item: the good colour, and the words say the delivery is waiting" },
     run_failx: { tone: "bad", word: /Failed/, why: "a failure is red; only a decide item makes it the attention colour" },
     run_sil: { tone: "warn", word: /No activity/, why: "no activity is the warning everywhere: the anomaly word, the same on all pages" },
-    run_bpf: { tone: "ok", word: /Done · 6h ago/, why: "a taken-back branch is a settled run: plain Done" },
+    run_bpf: { tone: "ok", word: /Done · 1h ago/, why: "a taken-back branch is a settled run: plain Done" },
     run_bpn: { tone: "idle", word: /delivery not visible/, why: "no branch: the delivery cannot be seen — said, not invented" },
   };
   for (const [runId, want] of Object.entries(expect)) {
@@ -911,11 +948,11 @@ test("A-mark the map's open task carries the selected mark (any run of the task 
   const bodies = await getShop();
   const mapVm = workers.mapPage(await mainOf("map", bodies));
   const root = region();
-  renderMain(root, { ...mapVm }, "en", { ...UI0(), run: "run_s1" }, recorder());
+  renderMain(root, { ...mapVm }, "en", UI0({ run: "run_s1", pzOpen: { "shop-api": true } }), recorder());
   const marked = find(root, (n) => n.className.split(" ").includes("sel")).map((n) => n.getAttribute("data-fk"));
   assert.deepEqual(marked, ["pz:run_rev"], "a reviewer's run is open: the task it reviewed is the marked track");
   const none = region();
-  renderMain(none, { ...mapVm }, "en", { ...UI0(), run: null }, recorder());
+  renderMain(none, { ...mapVm }, "en", UI0({ run: null, pzOpen: { "shop-api": true } }), recorder());
   assert.equal(find(none, (n) => n.className.split(" ").includes("sel")).length, 0);
 });
 

@@ -20,8 +20,8 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, faceWord, h, mount, symbol, taskVoiceOf } from "./views.js";
-import { formatDuration, t, tn } from "./i18n.js";
+import { claim, chevron, h, mount, taskRowNode } from "./views.js";
+import { t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
 const WORKERS_MARKER = "workers-page";
@@ -137,40 +137,24 @@ const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips
 
 // ===== the rows =====
 
-/** A starting run (the Starting line's own card): one row, the run's own status. */
-function startingRow(card, openRunId, lang, actions) {
-  const open = openRunId === card.runId;
-  return h(
-    "button",
-    { type: "button", class: open ? "row row-open" : "row", "aria-pressed": open ? "true" : "false", "data-fk": `row:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
-    symbol(card.tone, faceWord(card, lang)),
-    h("span", { class: "row-title", title: card.title, text: card.title }),
-    h("span", { class: "row-sub", text: [card.lane ?? "", taskVoiceOf({ kind: "card", card, review: null }, lang)].filter((part) => part !== "").join(" · ") }),
-  );
-}
-
 /**
- * One row per TASK: the square is the task's (its worst part's), the title the newest round's, the words the
- * newest round's plus its reviewers'; "round N" when there were several. A click opens the newest round (a
- * review's first reviewer); the row is the open one while ANY of the task's runs is open — the detail's own links
- * walk to the earlier rounds and the reviewers.
+ * One row per TASK — the Now page's own two-line component (batch 240): line 1 the title and "round N", line 2
+ * AI · state · time · the reviewers' count. The one row of a task opens its newest round (a review's first
+ * reviewer); the row is the open one while ANY of the task's runs is open — the detail's own links walk to the
+ * earlier rounds and the reviewers.
  */
 function taskRow(entry, openRunId, lang, actions) {
-  const runId = entry.openId;
   const open = openRunId !== null && entry.runIds.includes(openRunId);
-  const title = entry.kind === "group" ? entry.title : entry.card.title;
-  const lane = entry.kind === "group" ? entry.cards[0].lane : entry.card.lane;
-  return h(
-    "button",
-    { type: "button", class: open ? "row row-open" : "row", "aria-pressed": open ? "true" : "false", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
-    symbol(entry.face.tone, faceWord(entry.face, lang)),
-    h("span", { class: "row-title", title, text: title }),
-    entry.rounds > 1 ? h("span", { class: "round-tag", text: t(lang, "wk.round", { n: entry.rounds }) }) : null,
-    h("span", { class: "row-sub", text: [lane ?? "", taskVoiceOf(entry, lang)].filter((part) => part !== "").join(" · ") }),
-  );
+  return taskRowNode(entry, lang, actions, open);
 }
 
-/** The visible order is the list's own sequence (running, the open Starting line's cards, finished). */
+/** A starting run (the Starting line's own row): the same component, the task's own status. */
+function startingRow(card, openRunId, lang, actions) {
+  const entry = { kind: "card", card, rounds: 1, review: null, face: { tone: card.tone, mark: card.mark } };
+  return taskRowNode(entry, lang, actions, openRunId === card.runId);
+}
+
+/** The visible order is the list's own sequence (one created-newest-first order; the Starting cards join it when open). */
 function rowNodes(vm, lang, actions) {
   const byId = new Map();
   for (const entry of [...vm.running.entries, ...vm.finished.entries]) byId.set(entry.openId, entry);
