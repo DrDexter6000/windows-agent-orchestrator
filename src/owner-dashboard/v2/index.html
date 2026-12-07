@@ -11,16 +11,15 @@
   <link rel="stylesheet" href="/v2/styles.css">
 </head>
 <body>
-  <!-- The regions are drawn by /v2/app.js (plain-text DOM nodes only). The shell (235a + fix):
-       the prototype's three columns — the left rail (the tab bar), the list column, the detail
-       column. The top bar and the Need-you bar live INSIDE the list column, exactly as the
-       prototype draws them; the page scrolls as one (no inner column scrollbars). Narrow, an
-       open detail takes the whole screen (html[data-detail]) — its own ‹ Back head row is the
-       top of the screen. The page is the whole document; no nested scroll regions. -->
+  <!-- The regions are drawn by /v2/app.js (plain-text DOM nodes only). The shell: the
+       prototype's three columns — the left rail (the tab bar), the list column, the detail
+       column. The top bar lives INSIDE the list column, exactly as the prototype draws it.
+       The page itself never scrolls: the list column and the detail column are each their own
+       scroll box (a thin floating thumb, no native scrollbar). Narrow, an open detail takes the
+       whole screen (html[data-detail]) — its own ‹ Back head row is the top of the screen. -->
   <div id="app">
     <main class="listcol" id="listcol">
       <header class="topbar" id="topbar"></header>
-      <div class="alertbar" id="alert" hidden></div>
       <div class="page" id="main"></div>
     </main>
     <aside class="detailcol" id="sidebar" hidden></aside>

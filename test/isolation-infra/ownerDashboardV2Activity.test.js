@@ -257,7 +257,8 @@ globalThis.window = { getSelection: () => fakeSelection };
 after(() => { delete globalThis.document; delete globalThis.window; });
 
 const { renderActivity: paintActivity } = await import("../../src/owner-dashboard/v2/activityview.js");
-const { renderAlertBar, renderMain, renderTopbar, selectRefText, h: nodeOf } = await import("../../src/owner-dashboard/v2/views.js");
+const views = await import("../../src/owner-dashboard/v2/views.js");
+const { renderMain, renderTopbar, selectRefText, h: nodeOf } = views;
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -3370,22 +3371,11 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
 });
 
 
-test("M5 the Need-you count: no bar no count, 200 ms when the first number lands, 300 ms on +1 — and the number keeps its width", () => {
-  const vmOf = (needsYou, alerts) => ({ counts: needsYou === null ? null : { needsYou, alerts }, freshness: { kind: "polling", sinceMs: null } });
-  const root = region();
-  renderAlertBar(root, vmOf(null, null), "en", recorder());
-  assert.equal(byClass(root, "alert").length, 0, "no bar: no count to animate");
-  renderAlertBar(root, vmOf(2, 3), "en", recorder());
-  assert.match(byClass(root, "alert-n")[0].className, /badge-first/, "the first number lands");
-  assert.equal(byClass(root, "alert-n")[0].textContent, "5", "the count is the sum of the two kinds");
-  renderAlertBar(root, vmOf(3, 3), "en", recorder());
-  assert.match(byClass(root, "alert-n")[0].className, /badge-bump/, "+1");
-  assert.doesNotMatch(byClass(root, "alert-n")[0].className, /badge-first/, "the landing is over");
-  renderAlertBar(root, vmOf(3, 3), "en", recorder());
-  assert.doesNotMatch(byClass(root, "alert-n")[0].className, /badge-(first|bump)/, "a quiet poll animates nothing");
+test("M5 the Need-you count is gone with its bar: no renderer, no count animation, no badge rule — the only badge-like motion left is the stage track's (M6)", () => {
+  assert.equal(typeof renderMain, "function");
+  assert.equal(views.renderAlertBar, undefined, "no bar, no count to animate");
+  assert.doesNotMatch(CSS, /badge-first|badge-bump|\.alert-n|@keyframes badge/, "the count's keyframes and rules left with the bar");
   assert.match(MOTION, /\.seg \.hl \{ transition: transform 250ms var\(--ease\), background-color 200ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.alert-n\.badge-bump \{ animation: badge-bump 300ms var\(--ease\); \}/);
-  assert.match(CSS, /\.alert-n\s*\{[^}]*font-variant-numeric:\s*tabular-nums/s, "the number keeps its width, so +1 never moves the bar");
 });
 
 test("M6 the stage track's cells land their mark in 300 ms only when the mark actually changed; a plain redraw never replays it", async () => {
@@ -3441,7 +3431,6 @@ const EASE = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 test("M1 the motion: the design's durations on ONE ease-out curve, the required attribution, and a reduced-motion rule that turns it all off", () => {
   assert.ok(MOTION_START > 0, "the motion section exists");
   assert.match(MOTION, /#068/);
-  assert.match(MOTION, /#071/);
   assert.match(MOTION, /#052/, "the cards' details accordion");
   assert.match(MOTION, /#060/, "the segmented control's sliding block");
   assert.match(MOTION, /#069/);
@@ -3462,13 +3451,13 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.match(reduced, /animation:\s*none\s*!important/);
   assert.match(reduced, /transition:\s*none\s*!important/);
   // The table's durations.
-  for (const [what, ms] of [["step", 300], ["badge first", 200], ["badge +1", 300], ["accordion close", 320], ["accordion open", 350], ["seg slide", 250], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
+  for (const [what, ms] of [["step", 300], ["accordion close", 320], ["accordion open", 350], ["seg slide", 250], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
     assert.match(moving, new RegExp(`[\\s:]${ms}ms`), `${what}: ${ms} ms`);
   }
   // Page switches are 0 ms: nothing on the list column transitions.
   assert.doesNotMatch(cssRule(".listcol"), /transition|animation/);
-  // The Need-you count keeps a fixed width.
-  assert.match(CSS, /\.alert-n\s*\{[^}]*font-variant-numeric:\s*tabular-nums/, "the count keeps its width, so +1 never moves the bar");
+  // The Need-you count (and its #071 badge motion) left with the bar.
+  assert.doesNotMatch(CSS, /\.alert-n/, "no count left to keep a fixed width");
 });
 
 test("M2 only properties that do not trigger reflow move: transitions never name width/height/top/left/margin/padding, and keyframes only touch transform / opacity / clip-path / color", () => {
@@ -3490,7 +3479,9 @@ test("M2 only properties that do not trigger reflow move: transitions never name
   assert.match(MOTION, /\.seg \.hl \{ transition: transform 250ms var\(--ease\), background-color 200ms var\(--ease\); \}/);
   assert.match(MOTION, /\.sym-run::before \{ animation: sym-pulse 1570ms var\(--ease\) infinite; \}/);
   assert.match(MOTION, /\.sym-run::after \{ animation: sym-pulse 1570ms var\(--ease\) -785ms infinite; \}/, "two rings, half a period apart (a phase offset, not a stagger)");
-  assert.doesNotMatch(MOTION, /\.wcard/, "the wide cards are gone (235b compact rows): no card motion left behind");
+  // 236b: .wcard is the waiting card of the Now page (its stylesheet block sits at the end, after the motion section):
+  // the guard is about card MOTION — no rule of any card carries a transition or an animation.
+  for (const rule of MOTION.matchAll(/(?:^|\n)([^{}\n]*\.(?:wcard|card)\b[^{}\n]*)\{([^}]*)\}/g)) assert.doesNotMatch(rule[2], /transition|animation/, `${rule[1].trim()}: no card motion`);
   // The one shadow in the sheet is the floating filter menu's (236c), drawn with --pop-shadow.
   assert.doesNotMatch(CSS.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);

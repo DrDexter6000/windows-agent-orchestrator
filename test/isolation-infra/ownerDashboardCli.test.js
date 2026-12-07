@@ -3,8 +3,8 @@
 // 第 145b 批：`wao dashboard` 命令层（常驻实例启动器与运维出口的 CLI 适配）。
 //
 // 经注入 controlIo（假的世界）驱动 launch/status/stop/restart 的对外行为：
-//   - 启动/复用都签发启动码，URL 只进片段（#code=…，或带项目筛选的
-//     #workers?project=…&code=…），绝不进查询串；
+//   - 启动/复用都签发启动码，URL 只进片段（只有 #code=…，不带页名、不带项目筛选，
+//     打开后落在默认的"现在"页），绝不进查询串；
 //   - --no-open 或打开失败时 URL 打印一次（只进 stdout）；
 //   - build 三态的提示行；运行目录缺失的固定报错；
 //   - status 如实（不含启动码与令牌）；stop 超时不强杀的文案；restart 中止。
@@ -13,9 +13,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { dashboardCommand } from "../../src/commands/dashboard.js";
 import { runsDashboardCommand } from "../../src/commands/runs.js";
@@ -79,6 +80,7 @@ function tempRunDir() {
   return [dir, () => rmSync(dir, { recursive: true, force: true })];
 }
 
+const HERE = dirname(fileURLToPath(import.meta.url));
 const baseConfig = { runDir: "/runs", registry: "config/agents.json" };
 
 // =====================================================================
@@ -106,41 +108,45 @@ test("LAUNCH: fresh instance — URL is /v2/#code=<64hex> (fragment only), opene
   }
 });
 
-test("LAUNCH: --cwd inside a known project adds the project filter to the fragment", async () => {
+test("LAUNCH: the opened URL never carries a page fragment — --cwd inside a known project no longer adds #workers?project=…, the page lands on Now", async () => {
   const [dir, done] = tempRunDir();
   try {
     const world = {};
     const opened = [];
     await dashboardCommand(["--run-dir", dir, "--cwd", "D:/proj/shop"], baseConfig, {
       controlIo: makeIo(world),
+      // The old code looked the directory up and wrote the project into the fragment; a lookup that finds one must change nothing now.
       filterIo: {
-        identifyFn: (cwd) => ({ kind: "project", key: "d:/proj/shop", displayName: "shop" }),
+        identifyFn: () => ({ kind: "project", key: "d:/proj/shop", displayName: "shop" }),
         bucketIndexFn: () => ({ entries: { "d:/proj/shop": "shop-api" } }),
       },
       openUrlFn: async (url) => { opened.push(url); },
       log: () => {},
     });
-    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#workers?project=shop-api&code=${"0f".repeat(32)}`]);
+    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#code=${"0f".repeat(32)}`], "only the start code rides the fragment: no page, no project filter");
+    assert.ok(!/#(?:workers|hist|now|map)/.test(opened[0]), "no page name in the fragment — the default page (Now) opens");
+    assert.ok(!opened[0].includes("project="), "no project filter");
   } finally {
     done();
   }
 });
 
-test("LAUNCH: --cwd that maps to no known project opens the unfiltered overview", async () => {
+test("LAUNCH: restart opens the same fragment-free URL; the old filter injection is gone from the command", async () => {
   const [dir, done] = tempRunDir();
   try {
-    const world = {};
     const opened = [];
-    await dashboardCommand(["--run-dir", dir, "--cwd", "D:/elsewhere"], baseConfig, {
-      controlIo: makeIo(world),
+    await dashboardCommand(["restart", "--run-dir", dir, "--cwd", "D:/proj/shop"], baseConfig, {
+      controlIo: makeIo({}),
       filterIo: {
-        identifyFn: () => ({ kind: "unattributed" }),
-        bucketIndexFn: () => ({ entries: {} }),
+        identifyFn: () => ({ kind: "project", key: "d:/proj/shop", displayName: "shop" }),
+        bucketIndexFn: () => ({ entries: { "d:/proj/shop": "shop-api" } }),
       },
       openUrlFn: async (url) => { opened.push(url); },
       log: () => {},
     });
-    assert.match(opened[0], /\/v2\/#code=[0-9a-f]{64}$/);
+    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#code=${"0f".repeat(32)}`], "even with an injected project lookup the URL has no filter");
+    const source = readFileSync(join(HERE, "..", "..", "src", "commands", "dashboard.js"), "utf8");
+    assert.doesNotMatch(source, /filterFragmentOf|identifyProjectFromCwd|loadBucketIndex|#workers/, "the --cwd project filter code is removed, not left dead");
   } finally {
     done();
   }

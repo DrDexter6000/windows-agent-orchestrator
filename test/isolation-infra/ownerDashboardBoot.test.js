@@ -36,10 +36,28 @@ function trackPageTimers(t) {
     if (fromPage) ids.add(id);
     return id;
   };
+  // The page's one-second dial ticker is an interval: it must not outlive the fake DOM it ticks (a slow machine
+  // reaches its first tick after the test deleted the globals — an uncaught ReferenceError in a later test).
+  const realSetInterval = globalThis.setInterval;
+  const intervals = new Set();
+  globalThis.setInterval = function tracked(fn, ms, ...rest) {
+    const id = realSetInterval.call(globalThis, fn, ms, ...rest);
+    let fromPage = false;
+    try {
+      fromPage = /owner-dashboard[\\/]v2[\\/]app\.js/.test(String(new Error().stack));
+    } catch {
+      fromPage = false;
+    }
+    if (fromPage) intervals.add(id);
+    return id;
+  };
   t.after(() => {
     globalThis.setTimeout = realSetTimeout;
+    globalThis.setInterval = realSetInterval;
     for (const id of ids) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
     ids.clear();
+    intervals.clear();
   });
 }
 
@@ -47,8 +65,10 @@ class FakeNode {
   constructor(tag = "div") {
     this.tag = tag; this.className = ""; this.children = []; this.parent = null;
     this.attrs = new Map(); this.listeners = new Map(); this.ownText = null;
-    this.scrollTop = 0; this.scrollHeight = 100; this.clientHeight = 50;
+    this.scrollTop = 0; this.scrollHeight = 100; this.clientHeight = 50; this.style = {};
   }
+  hasAttribute(name) { return this.attrs.has(String(name)); }
+  fire(name, payload = {}) { for (const fn of this.listeners.get(name) ?? []) fn({ type: name, target: this, ...payload }); }
   append(...nodes) { for (const n of nodes) { if (n && n.parent) n.parent = null; n.parent = this; this.children.push(n); } }
   appendChild(node) { this.append(node); return node; }
   replaceChildren(...nodes) { for (const old of this.children) old.parent = null; this.children = []; this.ownText = null; this.append(...nodes); }
@@ -100,7 +120,7 @@ function makeStorage() {
 }
 
 /** 一次可控的浏览器世界：hash、历史、存储、fetch（按 URL 回调）。 */
-function makeBrowser({ hash = "", fetchImpl } = {}) {
+function makeBrowser({ hash = "", fetchImpl, shell = false } = {}) {
   const browser = {
     hash,
     pathname: "/v2/",
@@ -111,8 +131,10 @@ function makeBrowser({ hash = "", fetchImpl } = {}) {
     localStorage: makeStorage(),
     fetches: [],
     listeners: new Map(),
-    elements: { topbar: new FakeNode("div"), main: new FakeNode("div"), sidebar: new FakeNode("div"), alert: new FakeNode("div"), tabbar: new FakeNode("nav") },
+    elements: { topbar: new FakeNode("div"), main: new FakeNode("div"), sidebar: new FakeNode("div"), tabbar: new FakeNode("nav") },
   };
+  // The real page has a list column (the scroll box of the list pages) and a body the thin thumbs float on.
+  if (shell) browser.elements.listcol = new FakeNode("main");
   browser.documentElement = new FakeNode("html");
   const fakeDocument = {
     activeElement: null,
@@ -121,6 +143,7 @@ function makeBrowser({ hash = "", fetchImpl } = {}) {
     createTextNode: (text) => new FakeText(text),
     getElementById: (id) => browser.elements[id] ?? null,
     addEventListener() {},
+    body: new FakeNode("body"),
   };
   const windowObj = {
     get location() {
@@ -314,7 +337,7 @@ function worldAt(now) {
 }
 
 /** Boot the real page (app.js) in a fake browser whose every fetch is answered by the real server; the stored token logs it in. */
-async function openPage(t, { hash, lang = "zh" }) {
+async function openPage(t, { hash, lang = "zh", shell = false }) {
   const now = Date.now();
   const { snapshot, events } = worldAt(now);
   const readModel = {
@@ -326,6 +349,7 @@ async function openPage(t, { hash, lang = "zh" }) {
   const server = createOwnerDashboardServer({ runDir: "/server/owned/runs", env: {}, nowFn: () => now, createReadModelFn: () => readModel });
   assert.equal(await server.refreshNow(), "ready");
   const browser = makeBrowser({
+    shell,
     hash,
     fetchImpl: async (url, init) => {
       const answer = await driveServer(server.handler, String(url), init?.headers);
@@ -355,37 +379,42 @@ async function until(predicate, what, ms = 4000) {
 const textOf = (node) => node.textContent;
 const sectionTitle = (sec) => textOf(elementsUnder(sec).find((n) => n.tag === "b"));
 
-test("boot (real): the Now page drawn from the real server's bodies — page title, section titles and counts, the Need-you card, the anomaly row, the alert bar and its counts, read back from the drawn regions", async (t) => {
+test("boot (real): the Now page drawn from the real server's bodies — section titles and counts, the waiting cards (longest wait first), the running card, no Need-you bar anywhere, read back from the drawn regions", async (t) => {
   trackPageTimers(t);
   const { browser, server } = await openPage(t, { hash: "#now" });
-  const { topbar, alert, main } = browser.elements;
-  await until(() => byClass(main, "sec").length >= 3 && byClass(alert, "alert-n").length > 0, "the Now page and the alert bar to be drawn");
+  const { topbar, main } = browser.elements;
+  await until(() => byClass(main, "sec").length >= 3 && byClass(main, "wcard").length >= 2, "the Now page to be drawn");
   // The page drew from the server's own bodies: the counts have the server's shape (open / unknown per kind).
   const overview = JSON.parse((await driveServer(server.handler, "/api/overview", { authorization: `Bearer ${server.token}` })).body);
   assert.deepEqual(Object.keys(overview.counts.decide).sort(), ["open", "unknown"], "counts.decide is { open, unknown }");
   assert.deepEqual(Object.keys(overview.counts.anomalies).sort(), ["open", "unknown"], "counts.anomalies is { open, unknown }");
   assert.deepEqual([overview.counts.decide.open, overview.counts.anomalies.open], [1, 1], "fixture: one delivery waits for the Lead, one run failed");
-  // Titles: the page's own, then the sections in order with their counts.
-  assert.equal(textOf(byClass(main, "sr-only")[0]), "现在", "the page title");
+  // Titles: the page's own, then the sections in order with their counts (one going, two waiting).
+  assert.equal(textOf(byClass(main, "sr-only")[0]), "现在", "the page name stays for screen readers");
   const secs = byClass(main, "sec");
-  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["需要你", "运行中", "已结束"], "the section titles, in order");
-  assert.deepEqual(secs.slice(0, 2).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["2", "1"], "the counts beside the titles: two for you, one going");
-  // The Need-you card: the delivery that waits, with its sentence ready to copy.
-  const card = atFk(main, "need:awaiting_decision:run_boot_wait");
-  assert.ok(card, "the waiting delivery is drawn as a Need-you card");
-  assert.match(textOf(card), /Waiting for the Lead/);
-  assert.equal(textOf(byClass(main, "copy-say")[0]), "处理一下「Waiting for the Lead」的交付");
-  // The anomaly row and the going card.
-  const failedRow = atFk(main, "anom:failed:run_boot_fail");
-  assert.ok(failedRow, "the failure is a compact row");
-  assert.match(textOf(failedRow), /Broken/);
-  assert.match(textOf(failedRow), /失败/);
-  assert.match(textOf(atFk(main, "card:run_boot_go")), /Still going/);
-  // The alert bar: the one solid block, its number and its two parts.
-  assert.equal(alert.getAttribute("hidden"), null, "the bar is shown");
-  assert.equal(textOf(byClass(alert, "alert-k")[0]), "需要你");
-  assert.equal(textOf(byClass(alert, "alert-n")[0]), "2");
-  assert.equal(textOf(byClass(alert, "alert-x")[0]), "1 件等主控拍板 · 1 件出了状况");
+  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["正在干", "等主控处理", "刚结束"], "the section titles, in order");
+  assert.deepEqual(secs.slice(0, 2).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["1", "2"], "the counts beside the titles: one going, two waiting for the Lead");
+  assert.match(textOf(byClass(secs[1], "side")[0]), /^最久已等 \d/, "the oldest wait on the section line");
+  // The waiting cards: the delivery that has waited longest first, then the failure.
+  const cards = byClass(main, "wcard");
+  assert.deepEqual(cards.map((card) => textOf(byClass(card, "card-title")[0])), ["Waiting for the Lead", "Broken"], "longest wait first");
+  const delivery = atFk(main, "need:awaiting_decision:run_boot_wait");
+  assert.ok(delivery, "the waiting delivery is a card with its own main button");
+  assert.equal(textOf(byClass(delivery, "stt")[0]), "交付了");
+  assert.equal(textOf(byClass(delivery, "why")[0]), "验证通过，等主控收或退");
+  assert.equal(textOf(byClass(main, "copy-say")[0]), "处理一下「Waiting for the Lead」的交付", "the sentence is ready to copy");
+  const failed = atFk(main, "need:failed:run_boot_fail");
+  assert.ok(failed, "the failure is a waiting card too (no compact row any more)");
+  assert.equal(textOf(byClass(failed, "stt")[0]), "失败");
+  assert.match(textOf(failed), /Broken/);
+  // The running card: two rows under a gold band.
+  const going = atFk(main, "card:run_boot_go");
+  assert.match(textOf(going), /Still going/);
+  assert.equal(textOf(byClass(going, "stt")[0]), "干活中");
+  assert.match(textOf(byClass(going, "tm")[0]), /^已运行 \d/);
+  // Nothing of the old bar: no region, no count, no words.
+  assert.equal(browser.document.getElementById("alert"), null, "the page has no Need-you region to draw into");
+  for (const region of [topbar, main]) assert.doesNotMatch(textOf(region), /需要你|拍板|alert/, "no Need-you words on the page");
   assert.equal(textOf(byClass(topbar, "fresh")[0]), "实时", "fresh data reads Live");
   // Nothing placeholder-shaped reached any region.
   for (const [name, region] of Object.entries(browser.elements)) assert.doesNotMatch(textOf(region), /undefined|NaN|\[object/, `${name}: no placeholder leaks onto the page`);
@@ -393,7 +422,7 @@ test("boot (real): the Now page drawn from the real server's bodies — page tit
 
 // The page wires the attention body into the panel: the list row and the open run's panel say one thing.
 for (const [runId, want] of [
-  ["run_boot_wait", { tone: "sym-warn", aria: "等主控拍板", words: "等主控拍板" }],
+  ["run_boot_wait", { tone: "sym-warn", aria: "等主控处理", words: "等主控处理" }],
   ["run_boot_nt", { tone: "sym-ok", aria: "交付还没收", words: "完成 · 交付还没收" }],
 ]) {
   test(`boot (real): ${runId} opened from the Now page — its list row and the detail panel agree on colour, aria words and status words`, async (t) => {
@@ -414,6 +443,25 @@ for (const [runId, want] of [
     assert.ok(onList.words.includes(want.words), `the row says the same words (got ${JSON.stringify(onList.words)})`);
   });
 }
+
+test("boot (real): opened with no page in the fragment (what the launcher's URL leaves after the start code) it lands on Now, and both scroll columns float a thin thumb", async (t) => {
+  trackPageTimers(t);
+  const { browser } = await openPage(t, { hash: "", shell: true });
+  const { main, listcol, sidebar } = browser.elements;
+  await until(() => byClass(main, "sec").length >= 3, "the Now page to be drawn");
+  assert.equal(browser.hash, "#now", "no fragment is the Now page, written canonically");
+  assert.ok(!browser.replaceStates.some((url) => /#(?:hist|workers|map)/.test(String(url))), "no page and no project filter in any written fragment");
+  assert.deepEqual(byClass(main, "sec").slice(0, 3).map(sectionTitle), ["正在干", "等主控处理", "刚结束"]);
+  // One thin thumb per scroll column, on the body; nothing shows until a column scrolls.
+  const thumbs = byClass(browser.document.body, "sthumb");
+  assert.equal(thumbs.length, 2, "one for the list column, one for the detail column");
+  assert.ok(thumbs.every((thumb) => !thumb.hasAttribute("data-show")), "hidden until something scrolls");
+  listcol.scrollHeight = 2000; listcol.clientHeight = 500; listcol.scrollTop = 100;
+  listcol.fire("scroll");
+  assert.ok(thumbs[0].hasAttribute("data-show"), "scrolling the list shows the list's thumb");
+  assert.ok(!thumbs[1].hasAttribute("data-show"), "and only that one");
+  assert.equal(sidebar.scrollTop, 0);
+});
 
 test("boot (real): a 401 from any data request clears the stored token (api.js single-fetch hook)", async (t) => {
   trackPageTimers(t);

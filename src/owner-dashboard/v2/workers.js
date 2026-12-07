@@ -485,7 +485,7 @@ export function workersPage(main, view, startingOpen = false) {
 // ===== the Now page (batch 235a) =====
 
 /**
- * What one "Need you" item needs for its card / row, read straight from the rows the item names:
+ * What one waiting item needs for its card, read straight from the rows the item names:
  * the primary run's stage track, and — for a split review — its seats' lanes and verdicts.
  * Nothing is invented: without a listed row there is no track, and a chip without a verdict says so.
  */
@@ -506,6 +506,9 @@ function decorateNeedItem(item, rowsById, attached) {
   return item;
 }
 
+/** The waiting list's order: the longest wait first (the earliest start), an unknown start last, then the id. */
+const compareWaiting = (a, b) => ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id);
+
 const dialAnchorOf = (entry) => {
   if (entry.kind === "card") return entry.card.startedMs ?? null;
   const starts = entry.cards.map((card) => card.startedMs).filter((ms) => ms !== null && ms !== undefined);
@@ -514,10 +517,11 @@ const dialAnchorOf = (entry) => {
 
 /**
  * The Now page's view model, from the three bodies of one publication. Every ordering and grouping
- * rule is the list's own (buildAttention / buildWorkers): Need-you first (decide items as cards,
- * anomalies as compact rows, older than 7 days folded), then the unfinished runs (a review's seats
- * one card), then the finished ones (unsettled first), then the lanes grid. A solo entry carries its
- * stage track (inferred by model.trackFromRow); a review entry carries its seats and no track.
+ * rule is the list's own (buildAttention / buildWorkers): the unfinished runs (a review's seats one
+ * card), then everything that waits for the Lead — the decide items and the anomalies in ONE list,
+ * the longest wait first, the ones older than 7 days folded apart — then the finished runs (unsettled
+ * first), then the lanes grid. A solo entry carries its stage track (inferred by model.trackFromRow);
+ * a review entry carries its seats and no track.
  */
 export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
   const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
@@ -529,7 +533,7 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   for (const item of need.decide.legacy) decorateNeedItem(item, rowsById, attached);
   for (const item of need.anomalies.items) decorateNeedItem(item, rowsById, attached);
   const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
-  // The track's 拍板 cell is the card's own status: it stands there while a decide item hangs on the run.
+  // The track's last cell (the Lead's turn) is the card's own status: it stands there while a decide item hangs on the run.
   const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);
   const withTrack = (entry) => {
     entry.sinceMs = dialAnchorOf(entry);
@@ -539,8 +543,13 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   for (const entry of vm.running.entries) withTrack(entry);
   for (const entry of vm.finished.entries) withTrack(entry);
   for (const card of vm.starting.cards) card.track = trackOfCard(card);
+  // What waits for the Lead: the old Need-you items (decide + anomalies), one list, the longest wait first.
+  const waitItems = [...need.decide.items, ...need.anomalies.items].sort(compareWaiting);
+  const waitLegacy = [...need.decide.legacy, ...need.anomalies.legacy].sort(compareWaiting);
+  const starts = [...waitItems, ...waitLegacy].map((item) => item.sinceMs).filter((ms) => ms !== null);
   return {
     need,
+    wait: { items: waitItems, legacy: waitLegacy, total: waitItems.length + waitLegacy.length, sinceMs: starts.length === 0 ? null : Math.min(...starts) },
     // The unfinished runs: the list's running entries first (associated items first, longest without
     // progress), then the Starting ones (the list's own order) — they have not ended either.
     active: { entries: vm.running.entries },
@@ -551,7 +560,7 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
 }
 
 /**
- * The page vm of buildMain's Now result. `project` narrows the Need-you section (the fragment's
+ * The page vm of buildMain's Now result. `project` narrows the waiting list (the fragment's
  * filter); the runs and the lanes stay whole-directory, like the Attention page they replace.
  */
 export function nowPage(main, project = null) {

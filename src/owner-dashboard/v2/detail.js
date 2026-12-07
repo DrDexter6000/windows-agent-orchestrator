@@ -16,7 +16,7 @@
 // never filled in from what the assistant said; a source (system observed / worker reported) comes
 // from the body, never from this code.
 
-import { TASK_TYPES, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, runStatusOf, shortCommit, trackFromBody } from "./model.js";
+import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, runStatusOf, shortCommit, trackFromBody } from "./model.js";
 
 /** A file list longer than this is folded behind a disclosure. */
 export const FILES_FOLD_AFTER = 8;
@@ -396,12 +396,16 @@ export function buildSidebar({ feed, open, nowMs, attention = null }) {
   // worker belongs to ANOTHER project than the project filter, say that: the filter is what hides it.
   const ownProject = text(identity.project?.slug);
   const note = base.note === "unlisted" && text(open.project) !== null && ownProject !== null && ownProject !== open.project ? "projectHidden" : base.note;
+  const title = text(identity.title) ?? open.runId;
   return {
     kind: "detail",
     ...base,
     ref: workerRef(open.runId, boundSeq),
+    // The "copy for the Lead" ask: what hangs on the run (the same words and reference its waiting card copies),
+    // else a plain "look at" with the run's reference.
+    ask: askOfRun(attention, open.runId, title) ?? { kind: null, name: title, ref: workerRef(open.runId, boundSeq) },
     note,
-    title: text(identity.title) ?? open.runId,
+    title,
     subtitle: text(identity.subtitle),
     type: TASK_TYPES.includes(identity.taskType) ? identity.taskType : "untyped",
     lane: text(identity.laneKey),

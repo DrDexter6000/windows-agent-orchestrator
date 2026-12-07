@@ -34,7 +34,7 @@ const readV2 = (name) => readFileSync(join(V2, name), "utf8");
 const cssSource = readV2("styles.css");
 const cssRule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*+?^$\\/]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(cssSource)?.[1] ?? "";
 /** The body of one top-level @media block (its inner rules end indented; the block closes at column 0). */
-const mediaBlock = (query) => new RegExp(`@media ${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)\\n\\}\\n`).exec(cssSource)?.[1] ?? "";
+const mediaBlock = (query) => new RegExp(`@media ${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)\\r?\\n\\}\\r?\\n`).exec(cssSource)?.[1] ?? "";
 
 // ===== the real server, driven without a socket =====
 
@@ -257,7 +257,7 @@ const recorder = () => {
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
-const UI0 = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+const UI0 = () => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
 const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
 
 // =====================================================================
@@ -266,7 +266,7 @@ const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { cons
 
 test("A1 the full-screen detail is a NARROW rule only: wide keeps all three columns beside each other", () => {
   const narrow = mediaBlock("(width < 900px)");
-  assert.match(narrow, /html\[data-detail="open"\] \.listcol\s*\{\s*display:\s*none/, "narrow: an open detail hides the list column (with the top bar and the Need-you bar)");
+  assert.match(narrow, /html\[data-detail="open"\] \.listcol\s*\{\s*display:\s*none/, "narrow: an open detail hides the list column (the top bar goes with it)");
   assert.match(narrow, /html\[data-detail="open"\] \.detailcol\s*\{\s*display:\s*block/, "narrow: the detail takes the screen");
   // The rules live ONLY inside the narrow block: neither the global area nor the wide block hides the list.
   assert.doesNotMatch(cssSource.split("@media")[0], /data-detail/, "no full-screen detail rule outside a media block");
@@ -434,7 +434,7 @@ test("B1 the panel's top-right dial: waiting counts from the delivery's settle m
   assert.equal(find(root, (n) => n.attrs.get("data-dialkind") === "wait").length, 1, "it is a live wait dial, not a frozen word");
   const zh = region();
   renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
-  assert.match(byClass(zh, "stat-dial")[0].textContent, /^等 \d/, "same in Chinese");
+  assert.match(byClass(zh, "stat-dial")[0].textContent, /^已等 \d/, "same in Chinese (the timer carries its prefix)");
   // A day and more: the day words (never 36:10:00).
   const oldRow = finishedRow("run_waitB2", { startedAt: iso(GEN_MS - 31 * HOUR), terminalAt: iso(GEN_MS - 30 * HOUR), lastEffectAt: iso(GEN_MS - 30 * HOUR - 1000), lastVitalAt: iso(GEN_MS - 30 * HOUR), delivery: snapDelivery({ settledAt: iso(GEN_MS - 30 * HOUR + 6000), settledSeq: 12 }) });
   const oldBody = await bodyOf({ run: oldRow, events: deliveredEvents("run_waitB2", { t0: GEN_MS - 30 * HOUR }), runs: [oldRow] });
@@ -499,8 +499,8 @@ test("F1 the finished section shows the first eight (unsettled first) and a line
   const root = region();
   const actions = recorder();
   renderMain(root, vm, "en", UI0(), actions);
-  const finishedSec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === "Finished");
-  assert.ok(finishedSec, "the Finished section is drawn");
+  const finishedSec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === "Just finished");
+  assert.ok(finishedSec, "the Just-finished section is drawn");
   const rows = byClass(root, "row").filter((r) => typeof r.getAttribute("data-fk") === "string" && r.getAttribute("data-fk").startsWith("row:"));
   assert.equal(rows.length, 8, "eight rows, never sixty");
   assert.equal(rows[0].getAttribute("data-fk"), "row:run_u0", "the unsettled one first (the list's own order)");
@@ -508,7 +508,7 @@ test("F1 the finished section shows the first eight (unsettled first) and a line
   assert.ok(more, "the rest have a line of their own");
   assert.match(more.textContent, /\b4\b/, "it names how many");
   more.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", null, null], "it opens the History page");
+  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true], "it opens the History page, clean (no remembered filter)");
   const zh = region();
   renderMain(zh, vm, "zh", UI0(), recorder());
   assert.match(find(zh, (n) => n.getAttribute("data-fk") === "recent-more")[0].textContent, /历史页/, "same line in Chinese");
@@ -606,7 +606,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(top.children[0].className, "wk-search", "the search comes first");
   assert.equal(byClass(top.children[1], "wk-ddbar").length, 1, "the line of triggers sits under it");
   const triggers = byClass(root, "wk-ddt");
-  assert.deepEqual(triggers.map((n) => n.textContent), ["Type", "Result", "Project", "AI"], "one slim line, four triggers");
+  assert.deepEqual(triggers.map((n) => n.textContent), ["Type", "Status", "Project", "AI"], "one slim line, four triggers");
   assert.deepEqual(triggers.map((n) => n.getAttribute("aria-expanded")), ["false", "false", "false", "false"]);
   assert.equal(byClass(root, "fchip").length, 0, "no chip rows");
   assert.equal(byTag(root, "select").length, 0, "no native selects");
@@ -627,7 +627,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(type.menu.children[0].textContent, "All types");
   assert.deepEqual(type.menu.children.map((n) => n.getAttribute("aria-checked")), ["true", ...Array(7).fill("false")], "unset: the All item is the current one");
   const status = await itemsOf("status")();
-  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All results", "Running", "Awaiting decision", "Completed", "Failed", "Stopped"]);
+  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped"]);
   assert.deepEqual((await itemsOf("project")()).menu.children.map((n) => n.textContent), ["All projects", "shop-api"]);
   const lane = await itemsOf("lane")();
   assert.equal(lane.menu.children[0].textContent, "All AIs");
@@ -639,7 +639,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.deepEqual(type.page.actions.calls.pop(), ["setFilter", "type", null], "All … clears it");
   // A chosen value: the trigger shows it, outlined (data-set), and its menu marks it.
   const chosen = pageOf(await histVmOf({ ...workers.emptyView(), type: "code", lane: "opus" }), "en", recorder(), "type");
-  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Result", "Project", "opus"]);
+  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "Project", "opus"]);
   assert.deepEqual(byClass(chosen.root, "wk-dd").map((n) => n.getAttribute("data-set")), ["true", null, null, "true"]);
   assert.deepEqual(byClass(chosen.root, "wk-ddm")[0].children.filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent), ["Coding"]);
   assert.equal(byClass(chosen.root, "chip").length, 0, "no chip with a cross: the trigger itself shows what is chosen");
@@ -660,7 +660,7 @@ test("H2 the list is one compact column of rows: square + title + lane · words,
   assert.equal(byClass(root, "section-title").length, 0, "no section heads: one column, the squares carry the state");
   const groupRow = rows.find((r) => r.getAttribute("data-fk") === "row:run_s2", "the merged review row answers to its first seat");
   assert.ok(groupRow, "the review is one row");
-  assert.match(groupRow.textContent, /2\/3 seats answered/, "its sub says how many seats answered");
+  assert.match(groupRow.textContent, /2\/3 reviewers answered/, "its sub says how many reviewers answered");
   groupRow.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_s2"], "opening it opens the first seat's detail");
   const solo = rows.find((r) => r.getAttribute("data-fk") === "row:run_fail");
@@ -739,15 +739,15 @@ test("A-await the map and the History rows speak the SAME waiting words as the N
   renderMain(mapRoot, mapVm, "en", UI0(), recorder());
   const mapRow = find(mapRoot, (n) => n.getAttribute("data-fk") === "rn:run_rev")[0];
   assert.ok(mapRow, "the waiting run's map row");
-  assert.match(mapRow.textContent, /awaiting your call/, "the words match the orange square (never 'Done')");
+  assert.match(mapRow.textContent, /waiting for the Lead/, "the words match the orange square (never 'Done')");
   // The History row.
   const histVm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
   const histRoot = region();
   renderWorkersPage(histRoot, histVm, "en", recorder());
   const histRow = find(histRoot, (n) => n.getAttribute("data-fk") === "row:run_rev")[0];
-  assert.match(histRow.textContent, /awaiting your call/);
+  assert.match(histRow.textContent, /waiting for the Lead/);
   const zhRow = find((() => { const r = region(); renderWorkersPage(r, histVm, "zh", recorder()); return r; })(), (n) => n.getAttribute("data-fk") === "row:run_rev")[0];
-  assert.match(zhRow.textContent, /等主控拍板/);
+  assert.match(zhRow.textContent, /等主控处理/);
 });
 
 test("A-gutter the list column's content sits one gutter in, on narrow exactly like on wide: one rule carries it", () => {
@@ -755,13 +755,15 @@ test("A-gutter the list column's content sits one gutter in, on narrow exactly l
   assert.match(global, /\.page \{[^}]*padding-left: var\(--pad\)/s, "the page's gutter is set once, outside the media blocks");
   assert.match(global, /\.page \{[^}]*padding-right: var\(--pad\)/s);
   assert.doesNotMatch(mediaBlock("(min-width: 900px)"), /\.page \{[^}]*padding-left/, "the wide block does not re-declare it (one place)");
-  // The map's first block and the History's controls start one section-gap down, like the Now page's headers.
-  const secTop = cssRule(".page-title, .sec").match(/margin:\s*(\d+)px/);
+  // The map's first block keeps the section gap of the Now page's headers; the History's controls start the 12px under the
+  // top bar that every page leaves (no page title any more).
+  const secTop = cssRule(".sec").match(/margin:\s*(\d+)px/);
   const projTop = cssRule(".proj").match(/margin:\s*(\d+)px/);
   const wkTop = cssRule(".wk-top").match(/margin:\s*(\d+)px/);
   assert.ok(secTop && projTop && wkTop, "all three rules declare a top margin");
   assert.equal(projTop[1], secTop[1], "the map's first block keeps the section gap");
-  assert.equal(wkTop[1], secTop[1], "so does the History's control row");
+  assert.equal(wkTop[1], "12", "the History's control row starts 12px under the top bar, like the page gap");
+  assert.match(cssSource, /\.page-gap\s*\{[^}]*height:\s*12px/s, "the same 12px of air the other pages carry");
 });
 
 test("A-ago relative times take ONE unit: minutes under an hour, hours under a day, days beyond — the card dials keep their own words", () => {
@@ -794,8 +796,8 @@ test("A-deliver the Deliverable's own words: the decision square keeps its dista
   assert.match(cssRule(".sb-decision .sym"), /margin-right:\s*6px/, "the decision square is not glued to its words");
   assert.equal(i18n.STRINGS.en["sb.d.source.system_observed"], "checked by WAO");
   assert.equal(i18n.STRINGS.zh["sb.d.source.system_observed"], "WAO 核对过");
-  assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} seats answered");
-  assert.equal(i18n.STRINGS.zh["ov.seats"], "{in}/{total} 席已回");
+  assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} reviewers answered");
+  assert.equal(i18n.STRINGS.zh["ov.seats"], "已答 {in}/{total}");
 });
 
 test("A-projfilter the project filter matches by slug, against the real row shape: a project's rows show, other projects' do not, and the old #workers link lands the same", async () => {
@@ -860,7 +862,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
 
   const squareOf = (row) => byClass(row, "sym")[0];
   const expect = {
-    run_rev: { tone: "warn", word: /awaiting your call/, why: "a decide item hangs on it" },
+    run_rev: { tone: "warn", word: /waiting for the Lead/, why: "a decide item hangs on it" },
     run_ntk: { tone: "ok", word: /delivery not taken yet/, why: "no decide item: the good colour, and the words say the delivery is waiting" },
     run_failx: { tone: "warn", word: /Failed/, why: "its anomaly names it" },
     run_sil: { tone: "warn", word: /Silent/, why: "silent is the warning everywhere: the anomaly word, the same on all pages" },
@@ -886,19 +888,23 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     const ns = squareOf(nowRow).className.split(" ").find((c) => c.startsWith("sym-"));
     assert.equal(ns, hs, runId + ": the Now page agrees with the others on the colour");
     assert.equal(squareOf(nowRow).getAttribute("aria-label"), squareOf(h).getAttribute("aria-label"), runId + ": and on the aria words");
-    assert.match(nowRow.textContent, want.word, runId + ": and says it");
+    // A going run's card names its state by the square (aria) and its stage by the word on the title row; a finished
+    // run's row says it in words.
+    if (going) assert.match(squareOf(nowRow).getAttribute("aria-label"), want.word, runId + ": the card's square says it");
+    else assert.match(nowRow.textContent, want.word, runId + ": and says it");
   }
   // The unfinished review: one row per list, the going colour, the seats' count only — never the waiting words.
   for (const [where, row] of [["history", rowOf(hist, "row:run_s2")], ["map", rowOf(map, "rn:run_s2")]]) {
     assert.ok(row, "the review is one " + where + " row (its first seat stands for it)");
     assert.equal(squareOf(row).className.split(" ").find((c) => c.startsWith("sym-")), "sym-run", where + ": seats still out is the going colour");
-    assert.match(row.textContent, /2\/3 seats answered/, where + ": the seats' count");
-    assert.doesNotMatch(row.textContent, /awaiting your call/, where + ": never the waiting words while seats are out");
+    assert.match(row.textContent, /2\/3 reviewers answered/, where + ": the reviewers' count");
+    assert.doesNotMatch(row.textContent, /waiting for the Lead/, where + ": never the waiting words while reviewers are out");
   }
-  // The waiting count agrees with the top bar.
-  const waitingRows = find(hist, (n) => n.getAttribute("aria-pressed") !== "true" && n.className.split(" ").includes("row")).filter((n) => byClass(n, "sym")[0]?.className.includes("sym-warn") && /awaiting your call/.test(n.textContent));
-  const bar = model.buildTopbar(netOf(bodies, "map"), "hist", GEN_MS);
-  assert.equal(waitingRows.length, bar.counts.needsYou, "the orange waiting rows on the list are exactly the top bar's count (" + bar.counts.needsYou + ")");
+  // The waiting count agrees with the directory's own decide count (the top bar's number moved to the overview body alone).
+  const waitingRows = find(hist, (n) => n.getAttribute("aria-pressed") !== "true" && n.className.split(" ").includes("row")).filter((n) => byClass(n, "sym")[0]?.className.includes("sym-warn") && /waiting for the Lead/.test(n.textContent));
+  const decideCount = bodies.overview.counts.decide.open + bodies.overview.counts.decide.unknown;
+  assert.equal(waitingRows.length, decideCount, "the orange waiting rows on the list are exactly the overview's decide count (" + decideCount + ")");
+  assert.deepEqual(Object.keys(model.buildTopbar(netOf(bodies, "map"), "hist", GEN_MS)).sort(), ["freshness", "page"], "the top bar itself carries no counts any more");
 });
 
 test("A-mark the map's open run's row carries the selected mark, like the history rows and the now cards", async () => {
@@ -1010,7 +1016,7 @@ test("S2 a seat is never 'waiting for the Lead' because its review item names it
     assert.equal(onMap.tone, "sym-ok", `${lang}: the seat on the map is a plain finished run`);
     assert.equal(onPanel.tone, onMap.tone, `${lang}: the panel agrees on the colour`);
     assert.equal(onPanel.aria, onMap.aria, `${lang}: and on the aria words`);
-    assert.doesNotMatch(`${onPanel.words} ${onMap.words}`, /awaiting your call|waiting for your call|等主控拍板|等拍板/, `${lang}: neither says the seat waits`);
+    assert.doesNotMatch(`${onPanel.words} ${onMap.words}`, /waiting for the Lead|等主控处理|等拍板/, `${lang}: neither says the seat waits`);
     // The reviewed run IS named in runIds: it waits, and list and panel say so in the same words.
     const lists = await listLooks(bodies, "run_rv", lang);
     const panel = panelLooks(reviewedBody, lang);
@@ -1023,12 +1029,12 @@ test("S2 a seat is never 'waiting for the Lead' because its review item names it
   }
 });
 
-test("S3 a going run with a decide item (the lane's quota ran out) is 'awaiting your call' on the card, every list and the panel — the stage track may still stand at Work", async () => {
+test("S3 a going run with a decide item (the AI's quota ran out) is 'waiting for the Lead' on the card's square, every list and the panel — the card's title row still names its stage (working)", async () => {
   const run = snapLive("run_q", { title: "Quota hit", capacity: { code: "quota_exhausted", observedAt: ago(20 * MIN), observedSeq: 5 } });
   const bodies = await chain(snapshotOf({ runs: [run] }));
   assert.ok(bodies.attention.decide.some((item) => item.kind === "quota_exhausted" && item.runIds.includes("run_q")), "fixture: the server derives a quota_exhausted decide item naming the run");
   const events = () => { const b = builder("run_q"); head(b); working(b, GEN_MS - 10 * MIN); return b.events; };
-  for (const [lang, words] of [["en", "awaiting your call"], ["zh", "等主控拍板"]]) {
+  for (const [lang, words, stage] of [["en", "waiting for the Lead", "working"], ["zh", "等主控处理", "干活中"]]) {
     const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
     assert.equal(panel.tone, "sym-warn", `${lang}: the panel is the attention colour`);
     assert.equal(panel.words, words, `${lang}: and says the waiting words`);
@@ -1036,7 +1042,10 @@ test("S3 a going run with a decide item (the lane's quota ran out) is 'awaiting 
     for (const [page, looks] of Object.entries(lists)) {
       assert.equal(looks.tone, "sym-warn", `${lang}: ${page}`);
       assert.equal(looks.aria, panel.aria, `${lang}: ${page} and the panel share the aria words`);
-      assert.ok(looks.words.includes(words), `${lang}: ${page} says '${words}' (got ${JSON.stringify(looks.words)})`);
+      assert.equal(looks.aria, words, `${lang}: ${page}: the square says '${words}'`);
+      // The lists say it in words; the Now card keeps its title row for the stage and lets the square speak.
+      if (page === "now") assert.ok(looks.words.includes(stage), `${lang}: now: the card names its stage '${stage}' (got ${JSON.stringify(looks.words)})`);
+      else assert.ok(looks.words.includes(words), `${lang}: ${page} says '${words}' (got ${JSON.stringify(looks.words)})`);
     }
   }
 });
@@ -1072,7 +1081,7 @@ test("S5 a live review group: the square's colour, its aria words and the words 
   };
   for (const [stage, snapshot] of Object.entries(states)) {
     const bodies = await chain(snapshot);
-    for (const [lang, failedWords] of [["en", "1 seat failed"], ["zh", "1 席失败"]]) {
+    for (const [lang, failedWords] of [["en", "1 reviewer failed"], ["zh", "1 人失败"]]) {
       const lists = await listLooks(bodies, "run_gb", lang);
       const [first, ...rest] = Object.entries(lists);
       for (const [page, looks] of rest) {
@@ -1081,14 +1090,17 @@ test("S5 a live review group: the square's colour, its aria words and the words 
       }
       for (const [page, looks] of Object.entries(lists)) {
         assert.equal(looks.aria, failedWords, `${stage} ${lang}: ${page}: the aria words are the failed seat, the words beside the square say the same`);
-        assert.ok(looks.words.includes(failedWords), `${stage} ${lang}: ${page}: the words beside the square (got ${JSON.stringify(looks.words)})`);
+        // The lists say it in words; a going review's Now card keeps its title row for the reviewers' count (0/2 answered)
+        // and lets the red square speak (aria).
+        if (page === "now" && stage === "live") assert.match(looks.words, lang === "en" ? /\d\/2 reviewers answered/ : /已答 \d\/2/, `${stage} ${lang}: now: the card's status word is the count`);
+        else assert.ok(looks.words.includes(failedWords), `${stage} ${lang}: ${page}: the words beside the square (got ${JSON.stringify(looks.words)})`);
       }
       if (stage === "live") for (const [page, looks] of Object.entries(lists)) assert.equal(looks.tone, "sym-bad", `${lang}: ${page}: a seat failed while the others are out: the failure colour`);
     }
   }
 });
 
-test("S6 the Now page's anomaly row is the run's status too: a run that failed 15 minutes ago (no delivery, the server's failed item) is the attention colour 'Failed' on the anomaly row, the just-finished row, the map, the History row and the panel", async () => {
+test("S6 the Now page's waiting card for a failure is the run's status too: a run that failed 15 minutes ago (no delivery, the server's failed item) is the attention colour 'Failed' on the waiting card, the just-finished row, the map, the History row and the panel", async () => {
   const run = snapRun("run_af", { title: "Broke early", state: "failed", startedAt: ago(40 * MIN), terminalAt: ago(15 * MIN), terminalSeq: 30, lastEffectAt: ago(16 * MIN), failure: { category: "provider_error", code: "backend_error" } });
   const bodies = await chain(snapshotOf({ runs: [run] }));
   assert.ok(bodies.attention.anomalies.some((item) => item.kind === "failed" && item.runIds.includes("run_af")), "fixture: the server derives the failed item");
@@ -1096,7 +1108,7 @@ test("S6 the Now page's anomaly row is the run's status too: a run that failed 1
   for (const [lang, word] of [["en", "Failed"], ["zh", "失败"]]) {
     const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
     assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-warn", word, word], `${lang}: the panel`);
-    const lists = { ...(await listLooks(bodies, "run_af", lang)), anomaly: nowLooks(bodies, "anom:failed:run_af", lang) };
+    const lists = { ...(await listLooks(bodies, "run_af", lang)), waiting: nowLooks(bodies, "need:failed:run_af", lang) };
     for (const [page, looks] of Object.entries(lists)) {
       assert.equal(looks.tone, "sym-warn", `${lang}: ${page}: the attention colour (the failure's item names the run), not the failure colour of a bare square`);
       assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
@@ -1105,11 +1117,11 @@ test("S6 the Now page's anomaly row is the run's status too: a run that failed 1
   }
 });
 
-test("S7 the Need-you card's square is the run's status too: a delivery that waited 3 hours is 'awaiting your call' on the card, the just-finished row, the map, the History row and the panel — never 'Needs you'", async () => {
+test("S7 the waiting card's square is the run's status too: a delivery that waited 3 hours is 'waiting for the Lead' on the card, the just-finished row, the map, the History row and the panel — never 'Needs you'", async () => {
   const run = finishedRow("run_nc", { title: "Waited long", delivery: snapDelivery({ settledAt: iso(GEN_MS - 3 * HOUR - 7000), settledSeq: 9 }) });
   const bodies = await chain(snapshotOf({ runs: [run] }));
   assert.ok(bodies.attention.decide.some((item) => item.kind === "awaiting_decision" && item.runIds.includes("run_nc")), "fixture: the server derives the awaiting_decision item");
-  for (const [lang, word] of [["en", "awaiting your call"], ["zh", "等主控拍板"]]) {
+  for (const [lang, word] of [["en", "waiting for the Lead"], ["zh", "等主控处理"]]) {
     const panel = panelLooks(await bodyOf({ run, events: deliveredEvents("run_nc", { t0: GEN_MS - 3 * HOUR }), runs: [run] }), lang);
     assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-warn", word, word], `${lang}: the panel`);
     const lists = { ...(await listLooks(bodies, "run_nc", lang)), card: nowLooks(bodies, "need:awaiting_decision:run_nc", lang) };
@@ -1135,7 +1147,9 @@ test("S8 a plainly running run (progress a minute ago, nothing attached) says th
     for (const [page, looks] of Object.entries(await listLooks(bodies, "run_ok", lang))) {
       assert.equal(looks.tone, "sym-run", `${lang}: ${page}`);
       assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
-      assert.ok(looks.words.includes(`${word} · ${lately}`), `${lang}: ${page}: the status word first, then what it did lately (got ${JSON.stringify(looks.words)})`);
+      // The lists say the status word first, then what it did lately; the Now card's title row names its stage instead.
+      if (page === "now") assert.ok(looks.words.includes(lang === "en" ? "working" : "干活中"), `${lang}: now: the stage word (got ${JSON.stringify(looks.words)})`);
+      else assert.ok(looks.words.includes(`${word} · ${lately}`), `${lang}: ${page}: the status word first, then what it did lately (got ${JSON.stringify(looks.words)})`);
     }
   }
 });
@@ -1153,9 +1167,9 @@ test("S9 a review group filtered down to one seat keeps the whole group's square
   };
   const whole = rowOf(workers.emptyView());
   const kimi = rowOf({ ...workers.emptyView(), lane: "kimi" });
-  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 seat failed"]);
+  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 reviewer failed"]);
   assert.deepEqual([kimi.tone, kimi.aria], [whole.tone, whole.aria], "the lane filter hides a seat, not the group's failure");
-  assert.match(kimi.words, /0\/2 seats answered · 1 seat failed/, "and its words count the whole group");
+  assert.match(kimi.words, /0\/2 reviewers answered · 1 reviewer failed/, "and its words count the whole group");
 });
 
 test("A-quota every decide kind has its own human sentence (never the raw key), and the quota kind does not say 'done working'", () => {
@@ -1168,12 +1182,12 @@ test("A-quota every decide kind has its own human sentence (never the raw key), 
     }
   }
   // The quota card's line is the quota's own line: no "done working", no verification words.
-  assert.equal(i18n.STRINGS.en["say.quota"], "The lane's quota ran out; waiting for the Lead to handle it");
-  assert.equal(i18n.STRINGS.zh["say.quota"], "车道的额度用完了，等主控处理");
+  assert.equal(i18n.STRINGS.en["say.quota"], "The AI's quota ran out; waiting for the Lead to handle it");
+  assert.equal(i18n.STRINGS.zh["say.quota"], "额度用完了，等主控处理");
 });
 
 test("A-layout no element of any page carries a fixed pixel width that could push a narrow screen sideways", () => {
-  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-title", ".row-sub", ".stages", ".copybox", ".lanes", ".proj", ".rn", ".tabbar", ".card", ".card-r1", ".card-r2"]) {
+  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-title", ".row-sub", ".stages", ".copybox", ".lanes", ".proj", ".rn", ".tabbar", ".card", ".r1", ".wcard"]) {
     const rule = cssRule(selector);
     assert.ok(rule !== "", selector + " has a rule");
     assert.doesNotMatch(rule, /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");

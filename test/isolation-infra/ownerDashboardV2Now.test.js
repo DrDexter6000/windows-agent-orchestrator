@@ -194,12 +194,12 @@ const nowVmOf = async (over = {}) => {
 // R) ROUTES
 // =====================================================================
 
-test("R1 the fragment grammar: #now / #map / #hist, default #now, run= on all three, project only on now/hist, section only on now", () => {
+test("R1 the fragment grammar: #now / #map / #hist, default #now, run= on all three, project only on now/hist; section= is no state any more (236b)", () => {
   assert.deepEqual([...model.PAGES], ["now", "map", "hist"]);
   assert.equal(model.DEFAULT_PAGE, "now");
-  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
   assert.deepEqual(model.parseHash(""), model.parseHash("#now"), "no fragment is the Now page");
   assert.deepEqual(model.parseHash("#nope"), model.parseHash("#now"));
   // run= on all three pages.
@@ -211,32 +211,30 @@ test("R1 the fragment grammar: #now / #map / #hist, default #now, run= on all th
   assert.equal(model.parseHash("#now?project=shop-api").project, "shop-api");
   assert.equal(model.parseHash("#hist?project=shop-api").project, "shop-api");
   assert.equal(model.parseHash("#map?project=shop-api").project, null);
-  // section only on now, only the canonical value.
-  assert.equal(model.parseHash("#now?section=need").section, "need");
-  assert.equal(model.parseHash("#hist?section=need").section, null);
-  assert.equal(model.parseHash("#now?section=nope").section, null);
+  // The Need-you landing is gone: section= is no state on any page.
+  for (const hash of ["#now?section=need", "#hist?section=need", "#now?section=nope"]) assert.deepEqual(model.parseHash(hash), model.parseHash(hash.split("?")[0]), hash);
   // hist-only filters.
   assert.equal(model.parseHash("#hist?lane=opus&type=code&status=running&health=silent&q=a3").lane, "opus");
   assert.equal(model.parseHash("#now?lane=opus").lane, null, "the filters belong to the History page alone");
 });
 
-test("R2 old links land: #overview → #map, #workers… → #hist with its filters, #attention… → #now landing on the Need-you section", () => {
+test("R2 old links land: #overview → #map, #workers… → #hist with its filters, #attention… → #now (the old landing section is dropped)", () => {
   assert.equal(model.parseHash("#overview").page, "map");
   const hist = model.parseHash("#workers?project=shop-api&lane=opus&run=run_1");
   assert.equal(hist.page, "hist");
   assert.deepEqual([hist.project, hist.lane, hist.run], ["shop-api", "opus", "run_1"], "the filters and the open run survive the landing");
   const need = model.parseHash("#attention?project=shop-api&section=decide");
-  assert.deepEqual([need.page, need.project, need.section], ["now", "shop-api", "need"], "decide lands on the Need-you section");
-  assert.equal(model.parseHash("#attention?section=anomalies").section, "need", "anomalies live under the Need-you section too");
+  assert.deepEqual([need.page, need.project], ["now", "shop-api"], "an old attention link lands on Now");
+  assert.deepEqual(model.parseHash("#attention?section=anomalies"), model.parseHash("#now"));
   // The canonical writing round-trips; a legacy hash is replaced at boot.
   assert.equal(model.formatHash(model.parseHash("#workers?project=shop-api")), "#hist?project=shop-api");
-  assert.equal(model.formatHash(model.parseHash("#attention?section=decide")), "#now?section=need");
+  assert.equal(model.formatHash(model.parseHash("#attention?section=decide")), "#now");
   assert.equal(model.formatHash(model.parseHash("#overview")), "#map");
-  for (const hash of ["#now", "#map", "#hist", "#now?run=run_1", "#now?section=need&run=run_1", "#hist?project=shop-api&q=a3&run=run_1", "#map?run=run_1"]) {
+  for (const hash of ["#now", "#map", "#hist", "#now?run=run_1", "#now?project=shop-api&run=run_1", "#hist?project=shop-api&q=a3&run=run_1", "#map?run=run_1"]) {
     const ps = model.parseHash(hash);
     assert.equal(model.formatHash(ps), hash, `fixed point ${hash}`);
   }
-  // The order is canonical: project, section, lane, type, status, health, q, run.
+  // The order is canonical: project, lane, type, status, health, q, run.
   assert.equal(model.formatHash({ ...model.parseHash("#hist"), project: "shop-api", q: "a3", run: "run_1" }), "#hist?project=shop-api&q=a3&run=run_1");
 });
 
@@ -326,12 +324,18 @@ test("D1 the dial format: mm:ss under an hour, h:mm:ss above, negative clamps to
 // N) THE NOW PAGE MODEL
 // =====================================================================
 
-test("N1 buildNow: Need-you first (decide cards, then anomaly rows, the older than 7 days folded), then Running, then Finished, then Lanes", async () => {
+test("N1 buildNow: the running runs, then everything waiting for the Lead in ONE list (decide cards and anomalies, longest wait first, older than 7 days folded apart), then Finished, then Lanes", async () => {
   const vm = await nowVmOf();
   assert.equal(vm.need.decide.total >= 2, true, "the split review and the failed verification are waiting");
   assert.deepEqual(vm.need.decide.items.map((item) => item.section), ["decide", "decide"]);
   assert.deepEqual(vm.need.anomalies.items.every((item) => item.section === "anomalies"), true);
   assert.equal(vm.need.decide.legacy.length, 0);
+  // The waiting list is the union, in one order: the earliest start (the longest wait) first.
+  assert.deepEqual(vm.wait.items.map((item) => item.id).sort(), [...vm.need.decide.items, ...vm.need.anomalies.items].map((item) => item.id).sort());
+  const starts = vm.wait.items.map((item) => item.sinceMs);
+  assert.deepEqual(starts, [...starts].sort((a, b) => a - b), "longest wait first");
+  assert.equal(vm.wait.sinceMs, starts[0], "the section line's number is the oldest wait");
+  assert.equal(vm.wait.total, vm.wait.items.length + vm.wait.legacy.length);
   // Running keeps the existing order rule and merges a review's seats into ONE entry.
   const kinds = vm.active.entries.map((entry) => entry.kind);
   assert.ok(kinds.includes("group"), "the review's seats are one entry");
@@ -372,8 +376,10 @@ class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
     this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
-    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0;
+    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.style = {}; this.rect = { top: 0, bottom: 500, left: 0, right: 100, width: 100 };
   }
+  getBoundingClientRect() { return this.rect; }
+  fire(event, payload = {}) { for (const fn of this.listeners.get(event) ?? []) fn({ type: event, target: this, ...payload }); }
   get parentNode() { return this.parent; }
   get textContent() { return this.ownText !== null ? this.ownText : this.children.map((c) => c.textContent).join(""); }
   set textContent(value) { this.ownText = String(value); this.children = []; }
@@ -408,7 +414,7 @@ class FakeNode {
     return out;
   }
 }
-const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text) };
+const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
 const fakeSelection = { rangeCount: 0, isCollapsed: true, anchorNode: null };
 globalThis.document = fakeDocument;
 globalThis.window = { getSelection: () => fakeSelection };
@@ -431,10 +437,9 @@ const recorder = () => {
 
 const psOf = (over = {}) => ({ page: "now", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "", ...over });
 
-test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / Offline · last HH:MM), and the ⋯ menu with the language and theme switches", () => {
+test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / Offline · last HH:MM), and the ⋯ menu with the language switch and the theme switch that says what it does", () => {
   const topbarOf = (over = {}) => ({
     page: "now",
-    counts: { needsYou: 2, alerts: 1 },
     freshness: { kind: "polling", sinceMs: null },
     ...over,
   });
@@ -455,7 +460,7 @@ test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / O
   const menu = byClass(open, "menu")[0];
   assert.ok(menu, "open: the menu is drawn");
   const buttons = byTag(menu, "button");
-  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"], ["Dark", "true"]]);
+  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"], ["Switch to light", null]], "the theme button names its action; the language buttons keep their pressed state");
   buttons[1].click();
   assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
   buttons[2].click();
@@ -464,60 +469,43 @@ test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / O
   const zh = region();
   renderTopbar(zh, topbarOf(), "zh", actions, "dark", true);
   assert.equal(byClass(zh, "brand-sub")[0]?.textContent, "看板");
-  assert.deepEqual(byTag(byClass(zh, "menu")[0], "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "false"], ["中", "true"], ["深色", "true"]]);
+  assert.deepEqual(byTag(byClass(zh, "menu")[0], "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "false"], ["中", "true"], ["切换到浅色", null]]);
   // The old nav buttons and counts are gone from the bar.
   assert.equal(byClass(root, "nav-btn").length, 0);
   assert.equal(byClass(root, "badge").length, 0);
 });
 
-test("V2 the freshness words: Live while fresh, Polling while nothing is loaded yet, Offline · last HH:MM when stale", () => {
+test("V2 the freshness words: Live while fresh, Polling while nothing is loaded yet, Offline · last [date] HH:MM when stale (a time not from today carries its date)", () => {
   const words = (freshness, lang = "en") => {
     const root = region();
-    renderTopbar(root, { page: "now", counts: null, freshness }, lang, recorder(), "dark", false);
+    renderTopbar(root, { page: "now", freshness }, lang, recorder(), "dark", false);
     return byClass(root, "fresh")[0].textContent;
   };
   const at = new Date(2026, 11, 6, 12, 4).getTime();
   assert.match(words({ kind: "polling", sinceMs: null }), /Live/);
   assert.match(words({ kind: "loading", sinceMs: null }), /Polling/);
-  assert.equal(words({ kind: "stale", sinceMs: at }), `Offline · last ${i18n.formatClock(at)}`);
-  assert.equal(words({ kind: "stale", sinceMs: at }, "zh"), `已断开 · 最后 ${i18n.formatClock(at)}`);
+  assert.equal(words({ kind: "stale", sinceMs: at }), `Offline · last ${i18n.formatWhen(at)}`);
+  assert.equal(words({ kind: "stale", sinceMs: at }, "zh"), `已断开 · 最后 ${i18n.formatWhen(at)}`);
+  const today = Date.now();
+  assert.equal(words({ kind: "stale", sinceMs: today }), `Offline · last ${i18n.formatClock(today)}`, "today: the bare clock");
+  assert.match(words({ kind: "stale", sinceMs: today - 3 * DAY }), /^Offline · last \d+-\d\d \d\d:\d\d$/, "an earlier day: date and clock");
   assert.equal(words({ kind: "stale", sinceMs: null }), "Offline");
   assert.equal(words({ kind: "polling", sinceMs: null }, "zh"), "实时");
   assert.equal(words({ kind: "loading", sinceMs: null }, "zh"), "轮询");
   assert.equal(words({ kind: "idle", sinceMs: null }), "");
 });
 
-test("V3 the Need-you bar: one solid accent block with the count and the two sentences, a button to the Need-you section; hidden when there is nothing; it takes the quiet flag", () => {
-  const alertVm = (needsYou, alerts) => ({ counts: needsYou === null ? null : { needsYou, alerts }, fresh: { kind: "polling", sinceMs: null } });
-  const draw = (vm, lang = "en") => {
-    const root = region();
-    const actions = recorder();
-    renderAlertBar(root, vm, lang, actions);
-    return { root, actions };
-  };
-  // Nothing: the bar says so (the app hides the region).
-  const calm = draw(alertVm(0, 0));
-  assert.equal(byClass(calm.root, "alert").length, 0);
-  // Something: 需要你 [3] 2 awaiting · 1 in trouble › (textContent joins without spaces)
-  const busy = draw(alertVm(2, 1));
-  const bar = byClass(busy.root, "alert")[0];
-  assert.equal(bar.tag, "button");
-  assert.equal(byClass(bar, "alert-k")[0].textContent, "Needs you");
-  assert.equal(byClass(bar, "alert-n")[0].textContent, "3");
-  assert.equal(byClass(bar, "alert-x")[0].textContent, "2 awaiting your decision · 1 in trouble");
-  assert.equal(byClass(bar, "alert-go")[0].textContent, "›");
-  bar.click();
-  assert.deepEqual(busy.actions.calls.pop(), ["navigate", "now", null, "need"]);
-  const zh = draw(alertVm(2, 1), "zh");
-  assert.equal(byClass(zh.root, "alert-k")[0].textContent, "需要你");
-  assert.equal(byClass(zh.root, "alert-x")[0].textContent, "2 件等主控拍板 · 1 件出了状况");
-  // Only decide items: the trouble sentence is left out.
-  assert.equal(byClass(draw(alertVm(2, 0)).root, "alert-x")[0].textContent, "2 awaiting your decision");
-  // No data yet: no bar.
-  assert.equal(byClass(draw(alertVm(null, null)).root, "alert").length, 0);
+test("V3 the Need-you bar is gone: the top bar draws the brand, the freshness and the menu — no counts, no bar, nothing that jumps", () => {
+  const root = region();
+  renderTopbar(root, { page: "now", freshness: { kind: "polling", sinceMs: null }, counts: { needsYou: 2, alerts: 1 } }, "zh", recorder(), "dark", false);
+  assert.deepEqual(byClass(root, "top")[0].children.map((c) => c.className.split(" ")[0]), ["brand", "fresh", "icon-btn"]);
+  assert.equal(byClass(root, "alert").length, 0);
+  assert.ok(!root.textContent.includes("需要你") && !root.textContent.includes("拍板"));
+  assert.equal(views236.renderAlertBar, undefined, "the bar's renderer is deleted");
+  assert.equal(readV2("index.html").includes('id="alert"'), false, "and its region");
 });
 
-test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the selected one is a full solid accent cell (quiet: soft block with an outline), no sliding block", () => {
+test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the selected one is ALWAYS the full solid accent cell, no sliding block, no quiet state", () => {
   const root = region();
   const actions = recorder();
   renderTabbar(root, "now", "en", actions);
@@ -527,7 +515,7 @@ test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the se
   assert.deepEqual(tabs.map((b) => b.getAttribute("aria-current")), ["page", null, null]);
   assert.equal(byClass(root, "hl").length, 0, "no sliding block: the cell itself carries the state");
   tabs[1].click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "map", null, null]);
+  assert.deepEqual(actions.calls.pop(), ["navigate", "map"], "a tab goes to its page; the app brings back the page's own filters");
   const zh = region();
   renderTabbar(zh, "hist", "zh", actions);
   assert.deepEqual(byClass(zh, "tab").map((b) => b.textContent), ["01现在", "02全景", "03历史"]);
@@ -535,70 +523,49 @@ test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the se
   const css = readV2("styles.css");
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*color:\s*var\(--on-accent\)/s);
-  assert.match(css, /\[data-quiet="true"\][^{]*\.tab\[aria-current="page"\][^{]*\{[^}]*background:\s*var\(--accent-soft\)/s);
-  assert.match(css, /\[data-quiet="true"\][^{]*\.tab\[aria-current="page"\][^{]*\{[^}]*color:\s*var\(--accent\)/s);
+  assert.doesNotMatch(css, /data-quiet/, "no state turns the selected tab into an outline");
   assert.match(css, /@media \(min-width:\s*900px\)/, "the rail layout joins at 900px");
 });
 
-test("V5 the Now page: numbered section headers, the decide cards with a copy box, the anomaly rows, the lanes grid; empty sections are not drawn", async () => {
+test("V5 the Now page: numbered section headers, the running cards, the waiting cards with their copy box in a fold, the finished rows, the lanes grid; empty sections are not drawn", async () => {
   const root = region();
   const actions = recorder();
   const vm = await nowVmOf();
-  renderMain(root, vm, "en", { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false }, actions);
-  // Numbered sections in order, none empty.
+  renderMain(root, vm, "en", ui236(), actions);
   const secs = byClass(root, "sec");
-  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Needs you"], ["02", "Running"], ["03", "Finished"], ["04", "Lanes"]]);
-  // The Need-you section is focusable by code (the landing).
-  const needTitle = find(root, (n) => n.getAttribute("data-section-title") === "need")[0];
-  assert.ok(needTitle, "the Need-you header carries the landing mark");
-  assert.equal(needTitle.getAttribute("tabindex"), "-1");
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Running"], ["02", "Waiting for the Lead"], ["03", "Just finished"], ["04", "Lanes"]]);
+  assert.deepEqual(secs.slice(0, 2).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total)], "the counts beside the titles");
   // Wide: the selected run's own card carries the accent outline (ui.run = the fragment's run).
   const runId = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
-  renderMain(root, vm, "en", { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, run: runId }, actions);
-  const openCards = byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open"));
-  assert.equal(openCards.length, 1, "exactly the open run's card is outlined");
-  renderMain(root, vm, "en", { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false }, actions);
+  renderMain(root, vm, "en", ui236({ run: runId }), actions);
+  assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 1, "exactly the open run's card is outlined");
+  renderMain(root, vm, "en", ui236(), actions);
   assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 0);
-  // The decide cards: three lines + a copy box + a details fold.
-  const cards = byClass(root, "card");
-  const hasFk = (card, prefix) => find(card, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith(prefix)).length > 0;
-  const needCards = cards.filter((card) => hasFk(card, "need:"));
-  assert.equal(needCards.length, vm.need.decide.items.length, "one card per decide item");
-  const first = needCards[0];
-  assert.equal(byClass(first, "card-r1").length, 1, "line 1");
-  assert.equal(byClass(first, "card-r2").length, 1, "line 2");
+  // The waiting cards: two rows + a reason; a copy box inside the closed fold.
+  const waiting = byClass(root, "wcard");
+  assert.equal(waiting.length, vm.wait.items.length, "one card per waiting item");
+  const first = waiting[0];
+  assert.equal(byClass(first, "r0").length + byClass(first, "r1").length + byClass(first, "why").length, 3);
   const copyBox = byClass(first, "copybox")[0];
   assert.ok(copyBox, "the copy box");
-  const copyBtn = byTag(copyBox, "button")[0];
-  copyBtn.click();
+  byTag(copyBox, "button")[0].click();
   const call = actions.calls.pop();
   assert.equal(call[0], "copyRef");
-  assert.equal(call[1].id, vm.need.decide.items[0].id);
+  assert.equal(call[1].id, vm.wait.items[0].id);
   assert.ok(typeof call[2] === "string" && call[2].endsWith(call[1].ref), "the copied phrase ends with the reference");
-  // The split review's card shows its seats, not a track; the other card shows the track.
-  const seatsCards = needCards.filter((card) => byClass(card, "seat").length > 0);
-  const trackCards = needCards.filter((card) => byClass(card, "stages").length > 0);
-  assert.equal(seatsCards.length, 1);
-  assert.equal(trackCards.length, 1);
-  // Anomaly rows: compact, one per anomaly, not cards.
-  const anomRows = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("anom:"));
-  assert.equal(anomRows.length, vm.need.anomalies.items.length, "one compact row per anomaly");
-  // Running cards (the review merged into one; the Starting ones are cards too).
+  // The box shows only the human sentence — the machine reference rides in the copied text.
+  const boxText = byClass(copyBox, "copy-say")[0].textContent;
+  const fullQuote = needQuote(vm.wait.items[0], "en");
+  assert.equal(boxText, fullQuote.slice(0, fullQuote.length - vm.wait.items[0].ref.length - 1), "the box shows only the sentence");
+  assert.ok(!boxText.includes("run_"), "no machine reference on screen");
+  // Running cards: a review's reviewers are buttons under its title rows; solo ones carry the track.
   const activeCards = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("card:"));
   assert.equal(activeCards.length, vm.active.entries.length + vm.starting.cards.length, "one card per unfinished entry");
-  // Lanes grid.
+  assert.equal(byClass(root, "seats").length, 1);
+  // Finished rows and the lanes grid.
+  assert.equal(byClass(byClass(root, "rows")[0], "row").length, Math.min(8, vm.recent.entries.length));
   const lanes = byClass(root, "lanes")[0];
   assert.equal(byClass(lanes, "lanechip").length, vm.lanes.length);
-  // Card line 2 opens with the lane name, then the sentence.
-  const laneWord = vm.need.decide.items[0].workers[0]?.lane;
-  assert.ok(typeof laneWord === "string" && laneWord.length > 0, "the decide item carries its lane");
-  assert.ok(byClass(first, "card-r2")[0].textContent.includes(laneWord + " · "), "line 2 opens with the lane name");
-  // The copy box shows only the human sentence — the machine reference rides in the copied text.
-  const boxText = find(byClass(first, "copybox")[0], (n) => n.className.split(" ").includes("copy-say"))[0].textContent;
-  const fullQuote = needQuote(vm.need.decide.items[0], "en");
-  assert.ok(fullQuote.endsWith(vm.need.decide.items[0].ref), "the copied text ends with the reference");
-  assert.equal(boxText, fullQuote.slice(0, fullQuote.length - vm.need.decide.items[0].ref.length - 1), "the box shows only the sentence");
-  assert.ok(!boxText.includes("run_"), "no machine reference on screen");
   // The dial ticks carry their since value.
   const dials = find(root, (n) => n.attrs.has("data-dial"));
   assert.ok(dials.length >= 1, "the cards carry dial durations");
@@ -610,25 +577,29 @@ test("V5 the Now page: numbered section headers, the decide cards with a copy bo
   }
   for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button");
   for (const b of byTag(root, "button")) assert.equal(b.getAttribute("type"), "button");
+  // An empty page draws no section at all, only the one plain sentence.
+  const empty = region();
+  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, recent: { entries: [] }, lanes: [] }, "en", ui236(), actions);
+  assert.equal(byClass(empty, "sec").length, 0);
+  assert.equal(byClass(empty, "empty").length, 1);
 });
 
-test("V6 opening a run from any page goes through the fragment (openRun); the details fold and the anomaly row both name it", async () => {
+test("V6 opening a run from any page goes through the fragment (openRun); a waiting card, a finished row and a running card all name it; the details fold toggles in place", async () => {
   const root = region();
   const actions = recorder();
   const vm = await nowVmOf();
-  renderMain(root, vm, "en", { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false }, actions);
+  renderMain(root, vm, "en", ui236(), actions);
   const openRun = (node) => { node.click(); const call = actions.calls.pop(); return call; };
   const cardBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("card:"))[0];
   const cardCall = openRun(cardBtn);
   assert.deepEqual([cardCall[0], cardCall[1]], ["openRun", cardBtn.getAttribute("data-fk").slice("card:".length)]);
-  const anomBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("anom:"))[0];
-  const anomCall = openRun(anomBtn);
-  assert.equal(anomCall[0], "openRun");
-  assert.equal(typeof anomCall[1], "string");
-  assert.match(anomCall[1], /^run_/, "a run-backed anomaly row opens that run");
+  const waitBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("need:"))[0];
+  const waitCall = openRun(waitBtn);
+  assert.equal(waitCall[0], "openRun");
+  assert.match(waitCall[1], /^run_/, "a run-backed waiting card opens that run");
   const recentBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:"))[0];
   const recentCall = openRun(recentBtn);
-  assert.deepEqual([recentCall[0], recentCall[1]], ["openRun", recentCall[1] && recentBtn.getAttribute("data-fk").slice("row:".length)]);
+  assert.deepEqual([recentCall[0], recentCall[1]], ["openRun", recentBtn.getAttribute("data-fk").slice("row:".length)]);
   // The details fold toggles without leaving the page.
   const foldBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("acc:"))[0];
   assert.ok(foldBtn, "the details fold");
@@ -636,62 +607,61 @@ test("V6 opening a run from any page goes through the fragment (openRun); the de
   assert.deepEqual(actions.calls.pop()[0], "toggleCardFold");
 });
 
-test("W1 the top bar and the Need-you bar live INSIDE the list column (rail | list column | detail column)", () => {
+test("W1 the top bar lives INSIDE the list column (rail | list column | detail column); there is no Need-you region", () => {
   const html = readV2("index.html");
   const colAt = html.indexOf('id="listcol"');
   const topAt = html.indexOf('id="topbar"');
-  const alertAt = html.indexOf('id="alert"');
   const closeAt = html.indexOf("</main>");
   assert.ok(colAt > 0, "the list column exists");
   assert.ok(topAt > colAt && topAt < closeAt, "the top bar is inside the list column (not across the window)");
-  assert.ok(alertAt > topAt && alertAt < closeAt, "the Need-you bar is inside the list column too");
+  assert.ok(!html.includes('id="alert"'), "no Need-you bar region");
 });
 
-test("W2 narrow: an open detail takes the whole screen — the list column (top bar and Need-you bar with it) is hidden", () => {
+test("W2 narrow: an open detail takes the whole screen — the list column (top bar with it) is hidden", () => {
   const css = readV2("styles.css");
   assert.match(css, /html\[data-detail="open"\] \.listcol \{ display: none; \}/);
   assert.match(css, /html\[data-detail="open"\] \.detailcol \{ display: block; \}/);
 });
 
-test("W3 dial durations: dial clock under 24h, day words above — never 151:17:37", () => {
+test("W3 dial durations: dial clock under 24h, '6 天 18 时' above — never 151:17:37", () => {
   const DAY = 86_400_000;
   assert.equal(i18n.formatDialText("en", 12 * 60_000 + 4_000), "12:04");
   assert.equal(i18n.formatDialText("zh", 12 * 60_000 + 4_000), "12:04");
   assert.equal(i18n.formatDialText("en", DAY + 2 * 3_600_000), "1d 2h");
-  assert.equal(i18n.formatDialText("zh", DAY + 2 * 3_600_000), "1 天 2 小时");
+  assert.equal(i18n.formatDialText("zh", DAY + 2 * 3_600_000), "1 天 2 时");
   assert.equal(i18n.formatDialText("en", 6 * DAY + 7 * 3_600_000), "6d 7h");
-  assert.equal(i18n.formatDialText("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 小时");
+  assert.equal(i18n.formatDialText("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 时");
   assert.equal(i18n.formatDialText("en", 151 * 3_600_000 + 17 * 60_000), "6d 7h", "151:17:37 never appears");
 });
 
-test("W4 a running card with no activity time says so — no dash", async () => {
+test("W4 a running card with no activity time still reads clean — its stage word, no dash, nothing undefined", async () => {
   const bodies = await chain(snapshotOf({ runs: [snapLive("run_none", { title: "No signal", startedAt: ago(MIN), lastEffectAt: null })] }));
   const at = (lang) => {
     const root = region();
-    renderMain(root, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null), lang, { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} }, recorder());
-    return byClass(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:run_none"))[0].parentNode, "card-r2")[0].textContent;
+    renderMain(root, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null), lang, ui236(), recorder());
+    return byClass(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:run_none"))[0], "r1")[0].textContent;
   };
   const en = at("en");
-  assert.match(en, /no activity yet/);
-  assert.ok(!en.includes("—"), "no dash is drawn");
-  assert.match(at("zh"), /还没有动静/);
+  assert.match(en, /No signal/);
+  assert.match(en, /working$/);
+  assert.ok(!en.includes("—") && !en.includes("undefined"), "no dash is drawn");
+  assert.match(at("zh"), /干活中$/);
 });
 
-test("W5 the mini stage track names its stages and always carries the right-hand stage word", async () => {
+test("W5 the card's stage track names its five stages (the last is the Lead's turn); the state word stands on the title row, not on the track", async () => {
   const root = region();
   const vm = await nowVmOf();
-  const ui = { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} };
-  renderMain(root, vm, "en", ui, recorder());
+  renderMain(root, vm, "en", ui236(), recorder());
   const track = byClass(root, "stages").find((t) => !t.className.split(" ").includes("big"));
   assert.ok(track, "a mini track on a card");
-  assert.deepEqual(byClass(track, "st-name").map((n) => n.textContent), ["Dispatch", "Work", "Deliver", "Verify", "Decide"], "every square is named (the Owner cannot read bare squares)");
-  const lab = byClass(track, "stlab")[0];
-  assert.ok(lab && lab.textContent.length > 0, "the right-hand stage word is ALWAYS there");
+  assert.deepEqual(byClass(track, "st-name").map((n) => n.textContent), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"], "every square is named (the Owner cannot read bare squares)");
+  assert.equal(byClass(track, "stlab").length, 0, "no word at the track's right end");
+  assert.ok(byClass(track.parentNode, "stt")[0].textContent.length > 0, "the status word is on the title row of the same card");
   assert.doesNotMatch(readV2("styles.css"), /\.stages\.mini \.st \.sym[^}]*width:\s*10px/);
   assert.match(readV2("styles.css"), /\.sym-mark-unknown \{ background: none; border: 2px dashed var\(--faint\); \}/);
   const zh = region();
-  renderMain(zh, vm, "zh", ui, recorder());
-  assert.deepEqual(byClass(byClass(zh, "stages").find((t) => !t.className.split(" ").includes("big")), "st-name").map((n) => n.textContent), ["派活", "干活", "交付", "验证", "拍板"]);
+  renderMain(zh, vm, "zh", ui236(), recorder());
+  assert.deepEqual(byClass(byClass(zh, "stages").find((t) => !t.className.split(" ").includes("big")), "st-name").map((n) => n.textContent), ["派活", "干活", "交付", "验证", "主控处理"]);
 });
 
 test("W6 the copy box column can never flow under the button: the column shrinks, the sentence clips, the hint stacks under it", () => {
@@ -704,23 +674,19 @@ test("W6 the copy box column can never flow under the button: the column shrinks
   assert.match(hint, /display:\s*block/, "the hint sits under the sentence, never beside it");
 });
 
-test("W7 the page scrolls as one — no inner column scrollbars; scrollbars are thin, square, quiet", () => {
+test("W7 the columns scroll, the page does not — and no native scrollbar shows or takes room (the thin thumb is X10/X11)", () => {
   const css = readV2("styles.css");
-  assert.ok(!/\.col\s*\{[^}]*overflow:\s*auto/.test(css), "the columns are not their own scroll regions");
-  assert.match(css, /html \{[^}]*scrollbar-gutter:\s*stable/s);
-  assert.match(css, /scrollbar-width:\s*thin/);
-  assert.match(css, /scrollbar-color:\s*var\(--line2\)\s*transparent/);
-  assert.match(css, /::-webkit-scrollbar \{[^}]*width:\s*4px/s);
-  assert.match(css, /::-webkit-scrollbar-thumb \{[^}]*background:\s*var\(--line2\)/s);
-  assert.match(css, /::-webkit-scrollbar-thumb:hover \{[^}]*background:\s*var\(--mute\)/s);
+  assert.match(css, /\.listcol,\s*\.detailcol\s*\{[^}]*overflow-y:\s*auto/s, "the two columns are their own scroll regions");
+  assert.match(css, /scrollbar-width:\s*none/);
+  assert.doesNotMatch(css, /scrollbar-gutter/);
   assert.match(css, /\.sb-panel \{[^}]*padding-bottom:\s*(?:[7-9]\d|\d{3})px/s);
   assert.match(css, /\.sb-foot \{[^}]*position:\s*sticky/s);
 });
 
-test("W8 the three detail tabs render into the SAME container, and it is not its own scroll region", async () => {
+test("W8 the three detail tabs render into the SAME container, and it is not its own scroll region (the detail column is the one scroll box)", async () => {
   const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
   const track = { cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, i) => ({ id, mark: i === 0 ? "done" : i === 1 ? "current" : "future" })), current: "work", dead: null };
-  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
+  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", ask: { kind: null, name: "Tabs", ref: "run_tabs" }, title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
   const panels = [];
   for (const tab of ["activity", "deliverable", "brief"]) {
     const root = region();
@@ -732,7 +698,6 @@ test("W8 the three detail tabs render into the SAME container, and it is not its
   assert.ok(panels.every((panel) => panel.className === "sb-panel"), "the three tabs share the ONE plain container");
   const css = readV2("styles.css");
   assert.ok(!/\.sb-panel\s*\{[^}]*overflow:\s*auto/.test(css), "the tab body is not an independent scroll region");
-  assert.match(css, /scrollbar-gutter:\s*stable/);
 });
 
 test("V7 the guard's own words: no Animated word, the reduced-motion rule exists, and the seg/tab highlight slides are CSS transitions on transform", () => {
@@ -745,4 +710,342 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
   // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the one floating
   // filter menu (236c), whose single shadow tier is drawn with --pop-shadow.
   assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+});
+
+// =====================================================================
+// X) 236b — THE SHELL AND THE NOW PAGE AFTER THE v4 PROTOTYPE
+// =====================================================================
+//
+// Owner 12-07: no "Needs you" bar or section (the Lead asks in the session when it needs the Owner);
+// the Now page is Running / Waiting for the Lead / Just finished / Lanes; every run card is the same two rows
+// (AI name · time / title · status); every reviewer of a review is a button; no native scrollbar anywhere.
+
+const views236 = await import("../../src/owner-dashboard/v2/views.js");
+const ui236 = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, ...over });
+const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
+  const root = region();
+  const actions = recorder();
+  renderMain(root, vmOver ?? await nowVmOf(), lang, ui236(over), actions);
+  return { root, actions };
+};
+const secTitles = (root) => byClass(root, "sec").map((sec) => byTag(sec, "b")[0]?.textContent);
+const textOfAll = (nodes) => nodes.map((n) => n.textContent);
+
+test("X1 (236b) the Now page has four sections in this order — Running, Waiting for the Lead, Just finished, Lanes; no Needs-you section, no jump target", async () => {
+  const en = await drawNow("en");
+  assert.deepEqual(secTitles(en.root), ["Running", "Waiting for the Lead", "Just finished", "Lanes"]);
+  assert.deepEqual(byClass(en.root, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
+  const zh = await drawNow("zh");
+  assert.deepEqual(secTitles(zh.root), ["正在干", "等主控处理", "刚结束", "车道"]);
+  assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
+});
+
+test("X2 (236b) 'Waiting for the Lead': the old Need-you items (delivery waiting, split review, failure, silent run), longest wait first, a card each; the oldest wait stands on the section line", async () => {
+  const vm = await nowVmOf();
+  assert.ok(vm.wait, "the view model carries the waiting list");
+  assert.equal(vm.wait.items.length, vm.need.decide.items.length + vm.need.anomalies.items.length, "every old Need-you item, decide cards and anomaly rows alike");
+  const { root } = await drawNow("zh");
+  const cards = byClass(root, "wcard");
+  assert.equal(cards.length, vm.wait.items.length);
+  const since = cards.map((card) => Number(byClass(card, "tm")[0].getAttribute("data-dial")));
+  assert.deepEqual(since, [...since].sort((a, b) => a - b), "the longest wait (the earliest start) comes first");
+  assert.deepEqual(since, vm.wait.items.map((item) => item.sinceMs), "the cards follow the view model's order");
+  const side = byClass(byClass(root, "sec")[1], "side")[0];
+  assert.equal(side.getAttribute("data-dial"), String(since[0]), "the section line names the oldest wait");
+  assert.match(side.textContent, /^最久已等 \d/);
+  const enSide = byClass(byClass((await drawNow("en")).root, "sec")[1], "side")[0];
+  assert.match(enSide.textContent, /^longest wait \d/);
+  for (const card of cards) {
+    const r0 = byClass(card, "r0")[0];
+    const r1 = byClass(card, "r1")[0];
+    assert.equal(byClass(r0, "lane").length, 1, "row 0: the AI's name");
+    assert.match(byClass(r0, "tm")[0].textContent, /^已等 \d/, "row 0: the time, with its prefix");
+    const square = byClass(r1, "sym")[0];
+    assert.ok(typeof square.getAttribute("aria-label") === "string" && square.getAttribute("aria-label").length > 0, "row 1: the square says its state");
+    assert.equal(byClass(r1, "card-title").length, 1, "row 1: the task name");
+    assert.equal(byClass(r1, "stt").length, 1, "row 1: the status word, right-aligned");
+    assert.equal(byClass(card, "why").length, 1, "one sentence of reason");
+    const acc = byClass(card, "acc")[0];
+    assert.ok(!acc.className.split(" ").includes("acc-open"), "the copy line and the details are folded by default");
+    assert.equal(byClass(acc, "acc-h")[0].textContent, "复制给主控 · 细节");
+    assert.equal(byClass(card, "copybox").length, 1, "the copy box lives inside the fold");
+    assert.ok(byClass(card, "kv").length === 1 && byClass(card, "ref").length === 1, "the reference lives in the details only");
+    assert.ok(!card.textContent.includes("需要你") && !card.textContent.includes("拍板"));
+  }
+  // The split review: a review's lane word, its status word and its reason.
+  const split = cards.find((card) => byClass(card, "lane")[0].textContent === "会审 · 3 人");
+  assert.ok(split, "the split review's row 0 says 会审 · 3 人");
+  assert.equal(byClass(split, "stt")[0].textContent, "审查意见不一");
+  assert.equal(byClass(split, "why")[0].textContent, "审查人意见不一致，等主控裁定");
+  // The delivery waiting: orange (the server's decide item hangs on it), "delivered", checks and the Lead's call.
+  const pay = cards.find((card) => byClass(card, "card-title")[0].textContent === "Refactor payment module");
+  assert.equal(byClass(pay, "stt")[0].textContent, "交付了");
+  assert.equal(byClass(byClass(pay, "r1")[0], "sym")[0].getAttribute("aria-label"), "等主控处理", "orange stays the decide item's: the same word as everywhere");
+  assert.match(byClass(pay, "why")[0].textContent, /等主控收或退$/);
+  // A failure and a silent run are waiting too, in the status words of the prototype.
+  const broke = cards.find((card) => byClass(card, "card-title")[0].textContent === "Broke");
+  assert.equal(byClass(broke, "stt")[0].textContent, "失败");
+  const silent = cards.find((card) => byClass(card, "card-title")[0].textContent === "Migrate orders table");
+  assert.match(byClass(silent, "stt")[0].textContent, /^\d+ 分钟没动静$/);
+});
+
+test("X3 (236b) the waiting list's copy: one plain sentence with the reference at the end — the card's copy button copies exactly that", async () => {
+  const vm = await nowVmOf();
+  const { root, actions } = await drawNow("zh");
+  const card = byClass(root, "wcard").find((c) => byClass(c, "card-title")[0].textContent === "Refactor payment module");
+  const item = vm.wait.items.find((i) => i.headline === "Refactor payment module");
+  byTag(byClass(card, "copybox")[0], "button")[0].click();
+  const call = actions.calls.pop();
+  assert.equal(call[0], "copyRef");
+  assert.equal(call[2], needQuote(item, "zh"));
+  assert.ok(call[2].endsWith(item.ref) && call[2].startsWith("看一下"), `a sentence, then the reference: ${call[2]}`);
+});
+
+test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
+  const vm = await nowVmOf();
+  const { root, actions } = await drawNow("zh");
+  const cards = byClass(root, "card").filter((card) => find(card, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:")).length > 0);
+  assert.equal(cards.length, vm.active.entries.length + vm.starting.cards.length);
+  for (const card of cards) {
+    const main = byTag(card, "button")[0];
+    assert.deepEqual(byClass(main, "r0").length + byClass(main, "r1").length, 2, "two rows in the clickable top");
+    assert.equal(main.children[0].className, "r0", "the gold band is the FIRST row");
+    assert.equal(main.children[1].className, "r1", "title and status are the SECOND row");
+    const r0 = byClass(card, "r0")[0];
+    assert.deepEqual(r0.children.map((c) => c.className.split(" ")[0]), ["lane", "tm"], "name left, timer right");
+    assert.match(byClass(r0, "tm")[0].textContent, /^已运行 \d/);
+    const r1 = byClass(card, "r1")[0];
+    assert.deepEqual(r1.children.map((c) => c.className.split(" ")[0]), ["sym", "card-title", "stt"], "square, title, status word");
+    assert.ok(r1.children[0].getAttribute("aria-label")?.length > 0, "the square still speaks");
+    assert.equal(byClass(card, "stlab").length, 0, "the status word moved up to row 1");
+    assert.equal(byClass(card, "alert").length, 0);
+  }
+  // The solo cards carry the five named stages; the last is the Lead's turn, never 拍板.
+  const solo = cards.find((card) => byClass(card, "stages").length > 0);
+  assert.deepEqual(textOfAll(byClass(solo, "st-name")), ["派活", "干活", "交付", "验证", "主控处理"]);
+  const enSolo = byClass((await drawNow("en")).root, "stages")[0];
+  assert.deepEqual(textOfAll(byClass(enSolo, "st-name")), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"]);
+  // The status words (right side of row 1): working / N minutes quiet / reviewers answered.
+  const bySTitle = (title) => cards.find((card) => byClass(card, "card-title")[0].textContent === title);
+  assert.equal(byClass(bySTitle("Refactor payment module"), "stt")[0].textContent, "干活中");
+  assert.match(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, /^\d+ 分钟没动静$/);
+  const group = cards.find((card) => byClass(card, "seat").length > 0);
+  assert.equal(byClass(byClass(group, "r0")[0], "lane")[0].textContent, "会审 · 3 人");
+  assert.equal(byClass(group, "stt")[0].textContent, "已答 2/3");
+  assert.equal(byClass(group, "stages").length, 0, "a review draws its reviewers, not a track");
+  void actions;
+});
+
+test("X5 (236b) every reviewer is a button that opens THAT reviewer's run; the card's own click still opens the first; the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
+  const vm = await nowVmOf();
+  const group = vm.active.entries.find((entry) => entry.kind === "group");
+  const { root, actions } = await drawNow("zh");
+  const card = byClass(root, "card").find((c) => byClass(c, "seat").length > 0);
+  const seats = byClass(card, "seat");
+  assert.equal(seats.length, group.cards.length);
+  assert.ok(seats.every((seat) => seat.tag === "button" && seat.getAttribute("type") === "button"), "a seat is a real button");
+  assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${c.lane}${["建议先改", "还没答", "通过"][i]}`));
+  assert.equal(new Set(seats.map((s) => s.getAttribute("data-fk"))).size, seats.length, "each button has its own focus key");
+  seats.forEach((seat, i) => {
+    seat.click();
+    assert.deepEqual(actions.calls.pop(), ["openRun", group.cards[i].runId], `seat ${i} opens its own run`);
+  });
+  byTag(card, "button").find((b) => b.className.split(" ").includes("card-main")).click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", group.cards[0].runId], "the whole card still opens the first reviewer");
+  assert.deepEqual(textOfAll(byClass((await drawNow("en")).root, "seat")).sort(), ["astrafix first", "kimino answer yet", "solpass"].sort());
+  for (const [q1, word] of [["PASS", "通过"], ["PASS_WITH_NOTES", "通过·有意见"], ["FIX_FIRST", "建议先改"], [null, "还没答"]]) {
+    const node = views236.seatsNode([{ runId: "run_x", lane: "opus", q1 }], "zh", actions);
+    assert.equal(byClass(node, "lab")[0].textContent + word, byTag(node, "button")[0].textContent, `the word for ${q1}`);
+  }
+});
+
+test("X6 (236b) the Need-you bar is gone: no export, no region, no style, no quiet flag — the selected tab is always the solid block", () => {
+  assert.equal(views236.renderAlertBar, undefined);
+  const html = readV2("index.html");
+  assert.doesNotMatch(html, /id="alert"|alertbar/);
+  const css = readV2("styles.css");
+  assert.doesNotMatch(css, /\.alert\b|\.alertbar|data-quiet|alert-/);
+  for (const name of ["app.js", "views.js", "model.js", "workers.js"]) assert.doesNotMatch(readV2(name), /renderAlertBar|alertEl|data-quiet|topbarCounts|needsYou/, `${name}: nothing of the bar is left`);
+  assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*color:\s*var\(--on-accent\)/s);
+});
+
+test("X7 (236b) no 'Needs you' / 拍板 / 'awaiting your decision' anywhere on the site, in either language — in the string tables and in the code's own words", () => {
+  const banned = /需要你|拍板|awaiting your decision|needs? you\b|waiting for your call|your call/i;
+  for (const lang of ["en", "zh"]) for (const [key, value] of Object.entries(i18n.STRINGS[lang])) assert.doesNotMatch(value, banned, `${lang} ${key}: ${value}`);
+  for (const name of ["app.js", "views.js", "model.js", "workers.js", "workersview.js", "sidebarview.js", "detail.js", "index.html"]) {
+    const code = readV2(name).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    assert.doesNotMatch(code, /需要你|拍板|awaiting your decision|Needs you|alert\.(decide|trouble)|at\.needsYou|top\.needsYou/, `${name}`);
+  }
+});
+
+test("X8 (236b) the white words: AI / reviewers / a newer round exists / Lead's turn / waiting for the Lead — both languages, and no 席 left on the page", () => {
+  const { en, zh } = i18n.STRINGS;
+  assert.deepEqual([zh["wk.filter.lane"], zh["at.d.lane"], zh["wk.chip.lane"]], ["AI", "AI", "AI：{name}"]);
+  assert.deepEqual([en["wk.filter.lane"], en["at.d.lane"], en["wk.chip.lane"]], ["AI", "AI", "AI: {name}"]);
+  assert.deepEqual([zh["st.decide"], en["st.decide"]], ["主控处理", "Lead's turn"]);
+  assert.deepEqual([zh["wk.decision.awaiting"], en["wk.decision.awaiting"]], ["等主控处理", "waiting for the Lead"]);
+  assert.deepEqual([zh["wk.status.decide"], en["wk.status.decide"]], ["等主控处理", "Waiting for the Lead"]);
+  assert.deepEqual([zh["sb.prev.superseded"], en["sb.prev.superseded"]], ["有更新的一轮", "a newer round exists"]);
+  assert.deepEqual([zh["sb.d.decision.superseded"], en["sb.d.decision.superseded"]], ["有更新的一轮", "A newer round exists"]);
+  assert.deepEqual([zh["seat.pass"], zh["seat.notes"], zh["seat.fix"], zh["seat.wait"]], ["通过", "通过·有意见", "建议先改", "还没答"]);
+  assert.deepEqual([zh["at.d.ref"], en["at.d.ref"]], ["引用", "Reference"]);
+  for (const [key, value] of Object.entries(zh)) assert.doesNotMatch(value, /席|取代|续接|续修/, `zh ${key}: ${value}`);
+  for (const [key, value] of Object.entries(en)) assert.doesNotMatch(value, /\bseats?\b|superseded|continuation/i, `en ${key}: ${value}`);
+});
+
+test("X9 (236b) no page title: below the top bar there is only a 12px gap; the page name stays for screen readers", async () => {
+  const { root } = await drawNow("zh");
+  assert.deepEqual(root.children.slice(0, 2).map((c) => c.className), ["sr-only", "page-gap"]);
+  assert.equal(root.children[1].textContent, "", "the gap carries no words");
+  assert.equal(byClass(root, "page-title").length, 0);
+  const css = readV2("styles.css");
+  assert.match(css, /\.page-gap\s*\{[^}]*height:\s*12px/s);
+  assert.doesNotMatch(css, /\.page-title/);
+});
+
+test("X10 (236b) no native scrollbar anywhere, and none of its width: every scroll box hides it; a thin 3px accent thumb floats instead", () => {
+  const css = readV2("styles.css");
+  assert.match(css, /(?:^|\n)\*\s*\{[^}]*scrollbar-width:\s*none/s);
+  assert.match(css, /\*::-webkit-scrollbar\s*\{[^}]*display:\s*none/s);
+  assert.doesNotMatch(css, /scrollbar-gutter|scrollbar-color|::-webkit-scrollbar-(?:thumb|track|corner)/, "no scrollbar is styled, none takes room");
+  assert.match(css, /\.sthumb\s*\{[^}]*position:\s*fixed[^}]*width:\s*3px[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.sthumb\s*\{[^}]*opacity:\s*0[^}]*transition:[^}]*opacity/s, "it fades by a CSS transition");
+  assert.match(css, /\.sthumb\[data-show\]\s*\{[^}]*opacity:\s*[.0-9]+/s, "shown by an attribute, not a class change");
+  assert.match(css, /\.sthumb\[data-hot\]\s*\{[^}]*transform:\s*scaleX\(2\)[^}]*pointer-events:\s*auto/s, "near the right edge it widens (scaleX from its right edge: nothing reflows) and can be dragged");
+  assert.doesNotMatch(/\.sthumb\s*\{[^}]*\}/s.exec(css)[0].match(/transition:[^;]*/)[0], /width/, "the transition never names width");
+});
+
+test("X11 (236b) the thin thumb: it shows while the box scrolls and fades after 1 s, widens near the right edge (14px), drags by setting scrollTop; all by data-* attributes", () => {
+  const timers = [];
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms, dead: false }); return timers.length; };
+  globalThis.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].dead = true; };
+  try {
+    assert.equal(typeof views236.thinThumb, "function", "views.js owns the thumb (DOM code)");
+    const box = new FakeNode("div");
+    box.scrollHeight = 1000; box.clientHeight = 500; box.scrollTop = 250;
+    const thumb = views236.thinThumb(box);
+    assert.ok(thumb.className.split(" ").includes("sthumb"));
+    assert.ok(fakeDocument.body.children.includes(thumb), "it floats on the page body");
+    assert.equal(thumb.getAttribute("data-show"), null, "hidden until something scrolls");
+    box.fire("scroll");
+    assert.notEqual(thumb.getAttribute("data-show"), null, "scrolling shows it");
+    assert.deepEqual([thumb.style.height, thumb.style.top, thumb.style.left], ["250px", "125px", "95px"], "length = visible share, place = scroll share, hugging the right edge");
+    const hide = timers.filter((x) => !x.dead).at(-1);
+    assert.equal(hide.ms, 1000, "it stays 1 second after the last scroll");
+    hide.fn();
+    assert.equal(thumb.getAttribute("data-show"), null, "then it fades out");
+    box.fire("mousemove", { clientX: 90 });
+    assert.notEqual(thumb.getAttribute("data-hot"), null, "within 14px of the right edge it wakes up");
+    assert.deepEqual([thumb.style.left], ["95px"], "it widens by CSS (scaleX from the right edge); the place does not move");
+    box.fire("mousemove", { clientX: 40 });
+    assert.equal(thumb.getAttribute("data-hot"), null, "away from the edge it goes back to sleep");
+    box.fire("mousemove", { clientX: 95 });
+    thumb.fire("pointerdown", { clientY: 100, pointerId: 1 });
+    assert.notEqual(thumb.getAttribute("data-drag"), null);
+    thumb.fire("pointermove", { clientY: 150 });
+    assert.equal(box.scrollTop, 350, "dragging moves the content straight away (50px of thumb = 100px of page)");
+    thumb.fire("pointerup", {});
+    assert.equal(thumb.getAttribute("data-drag"), null);
+    // Nothing to scroll: nothing to show.
+    box.scrollHeight = 400;
+    box.fire("scroll");
+    assert.equal(thumb.style.display, "none");
+  } finally {
+    globalThis.setTimeout = real.setTimeout;
+    globalThis.clearTimeout = real.clearTimeout;
+  }
+});
+
+test("X12 (236b) the background grid is centred on the page (it was drawn from the left edge, so the right side looked wider)", () => {
+  assert.match(readV2("styles.css"), /(?:^|\n)body\s*\{[^}]*background-position:\s*center top/s);
+});
+
+test("X13 (236b) wide or narrow, the page itself never scrolls: the list and the detail are their own scroll boxes inside a screen-high shell", () => {
+  const css = readV2("styles.css");
+  assert.match(css, /(?:^|\n)html,\s*body\s*\{[^}]*height:\s*100%[^}]*overflow:\s*hidden/s);
+  assert.match(css, /(?:^|\n)#app\s*\{[^}]*height:\s*100dvh/s);
+  assert.match(css, /(?:^|\n)\.listcol,\s*\.detailcol\s*\{[^}]*overflow-y:\s*auto[^}]*height:\s*100%/s);
+  const wide = /@media \(min-width:\s*900px\)\s*\{([\s\S]*?)\r?\n\}\r?\n/.exec(css)[1];
+  assert.match(wide, /#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(440px,\s*760px\)\s+minmax\(0,\s*1fr\)/s, "three columns beside each other");
+  assert.doesNotMatch(wide, /min-height:\s*100vh/, "no column stretches the document");
+});
+
+test("X14 (236b) the theme menu says what the click does: Switch to light / 切换到浅色 on dark, Switch to dark / 切换到深色 on light", () => {
+  const draw = (lang, theme) => {
+    const root = region();
+    const actions = recorder();
+    renderTopbar(root, { page: "now", freshness: { kind: "polling", sinceMs: null } }, lang, actions, theme, true);
+    const button = byClass(root, "theme-btn")[0];
+    return { button, actions };
+  };
+  assert.equal(draw("en", "dark").button.textContent, "Switch to light");
+  assert.equal(draw("en", "light").button.textContent, "Switch to dark");
+  assert.equal(draw("zh", "dark").button.textContent, "切换到浅色");
+  assert.equal(draw("zh", "light").button.textContent, "切换到深色");
+  const { button, actions } = draw("zh", "dark");
+  button.click();
+  assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
+});
+
+test("X15 (236b) clock times carry their date once they are not today (12-01 11:01); durations above a day read 6 天 18 时; every timer has its prefix", async () => {
+  const at = (month, day, h, m) => new Date(2026, month - 1, day, h, m).getTime();
+  const now = at(12, 7, 12, 0);
+  assert.equal(i18n.formatWhen(at(12, 7, 8, 53), now), "08:53");
+  assert.equal(i18n.formatWhen(at(12, 1, 11, 1), now), "12-01 11:01");
+  assert.equal(i18n.formatWhen(at(11, 30, 23, 5), now), "11-30 23:05");
+  assert.equal(i18n.formatWhen(at(12, 6, 23, 59), now), "12-06 23:59", "yesterday is not today");
+  assert.equal(i18n.formatWhen(NaN, now), "--:--");
+  const DAY6 = 6 * DAY + 18 * HOUR;
+  assert.equal(i18n.formatDialText("zh", DAY6), "6 天 18 时");
+  assert.equal(i18n.formatDialText("en", DAY6), "6d 18h");
+  assert.equal(i18n.formatDialText("zh", 12 * MIN + 4_000), "12:04", "under an hour: the dial");
+  assert.equal(i18n.formatDialText("zh", 2 * HOUR + 10 * MIN + 5_000), "2:10:05", "under a day: the dial with hours");
+  assert.equal(i18n.t("zh", "dial.run", { d: "07:34" }), "已运行 07:34");
+  assert.equal(i18n.t("zh", "dial.wait", { d: "1:02:03" }), "已等 1:02:03");
+  assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 时" }), "最久已等 6 天 18 时");
+  assert.equal(i18n.t("en", "dial.oldest", { d: "6d 18h" }), "longest wait 6d 18h");
+  for (const lang of ["zh", "en"]) {
+    const { root } = await drawNow(lang);
+    const dials = find(root, (n) => n.attrs.has("data-dial"));
+    assert.ok(dials.length >= 8);
+    const prefix = lang === "zh" ? /^(已运行|已等|最久已等) / : /^(running|waiting|longest wait) /;
+    for (const node of dials) assert.match(node.textContent, prefix, "a timer never looks like a clock time");
+  }
+  // The details fold's start time reads the date too.
+  const { root } = await drawNow("zh");
+  const started = byClass(root, "card").flatMap((card) => byTag(card, "dd")).map((dd) => dd.textContent).filter((t) => /^\d\d:\d\d$|^\d+-\d\d \d\d:\d\d$/.test(t));
+  assert.ok(started.length > 0, "the cards' details name a start time");
+});
+
+test("X16 (236b) the lanes section: a lane with runs says 'N 个在跑', an idle one says 空闲, a limited one says why in the warning colour; no empty placeholder squares", async () => {
+  const en = await drawNow("en");
+  const chips = byClass(byClass(en.root, "lanes")[0], "lanechip");
+  const small = (name) => byTag(chips.find((chip) => byTag(chip, "b")[0].textContent === name), "small")[0].textContent;
+  assert.equal(small("glm-pro"), "2 running");
+  assert.equal(small("opus"), "1 running");
+  assert.match(small("kimi"), /^throttled · last seen /, "a limited lane says why, whatever it is running");
+  const limited = chips.find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  assert.ok(byTag(limited, "small")[0].className.split(" ").includes("tone-warn"));
+  // The server lists a lane that has runs going or a capacity item; a listed lane with nothing going and no limit reads 空闲.
+  const idleVm = { ...await nowVmOf(), lanes: [...(await nowVmOf()).lanes, { laneKey: "sol", running: 0, limit: null, observedAtMs: null }] };
+  const idle = await drawNow("zh", {}, idleVm);
+  const chip = byClass(byClass(idle.root, "lanes")[0], "lanechip").find((c) => byTag(c, "b")[0].textContent === "sol");
+  assert.ok(chip, "the idle lane is drawn");
+  assert.equal(byTag(chip, "small")[0].textContent, "空闲");
+  assert.equal(byClass(chip, "idle").length, 0, "no empty placeholder square");
+  assert.equal(byClass(chip, "occ")[0].children.length, 0);
+  const busy = await drawNow("zh");
+  const busyChip = byClass(byClass(busy.root, "lanes")[0], "lanechip").find((c) => byTag(c, "b")[0].textContent === "glm-pro");
+  assert.equal(byTag(busyChip, "small")[0].textContent, "2 个在跑");
+  assert.equal(byClass(busyChip, "occ")[0].children.length, 2, "one square per running run");
+});
+
+test("X17 (236b) the Now page's old Need-you landing is gone from the fragment too: section= is no state, an old link lands on Now", () => {
+  assert.deepEqual(model.parseHash("#now?section=need"), model.parseHash("#now"));
+  assert.deepEqual(model.parseHash("#attention?section=decide"), model.parseHash("#now"));
+  assert.equal(model.formatHash(model.parseHash("#now?section=need&run=run_1")), "#now?run=run_1");
+  assert.ok(!("section" in model.parseHash("#now")), "the page state has no section");
+  assert.equal(views236.focusSection, undefined);
 });

@@ -8,12 +8,13 @@
 //
 // Batch 235a: the drawer is gone. Narrow, the column is the whole screen (‹ 返回 on top); wide,
 // it is the right column beside the list. The top panel is the status square + one sentence + the
-// dial, one line of 车道 · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
-// the continuation chain, and the failure diagnosis. Below it the segmented control 动态 / 交付 /
+// dial, one line of AI · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
+// the continuation chain, and the failure diagnosis. A reviewer's detail starts with the switch bar of
+// the review's reviewers (batch 236b). Below it the segmented control 动态 / 交付 /
 // 任务书 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
 // stable frame.
 
-import { chevron, h, invalidateRegion, mount, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
+import { chevron, h, invalidateRegion, mount, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
@@ -105,7 +106,7 @@ function roundChain(vm, lang, actions) {
     const prevWord = t(lang, `sb.prev.${["accepted", "rejected", "superseded"].includes(round.continuesDecision) ? round.continuesDecision : "pending"}`);
     nodes.push(
       h("span", { class: "chain-node" },
-        h("button", { type: "button", class: "link-btn mono", "data-fk": "prev-round", on: { click: () => actions.openWorker(round.continues) }, text: `${t(lang, "wk.round", { n: round.number - 1 })} · ${prevWord} · ${round.continues}` })),
+        h("button", { type: "button", class: "link-btn", "data-fk": "prev-round", on: { click: () => actions.openWorker(round.continues) }, text: `${t(lang, "wk.round", { n: round.number - 1 })} · ${prevWord}` })),
       h("span", { class: "chain-ar", "aria-hidden": "true", text: "→" }),
     );
   }
@@ -124,22 +125,40 @@ function consultLine(consult, lang, actions) {
     { class: "sb-consult" },
     h("span", { text: t(lang, "sb.review.thisSeat", { state }) }),
     consult.replied === null ? null : h("span", { text: ` · ${t(lang, consult.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
-    h("span", { class: "mono", text: ` · ${t(lang, "ov.seats", { in: consult.seatsIn, total: consult.seatsTotal })}` }),
+    h("span", { text: ` · ${t(lang, "ov.seats", { in: consult.seatsIn, total: consult.seatsTotal })}` }),
     h("span", { class: consult.complete ? "muted" : "tone-warn", text: ` · ${t(lang, consult.complete ? "sb.review.complete" : "sb.review.incomplete")}` }),
     consult.reviewedRunId === null
       ? null
       : [
-        h("span", { text: ` · ${t(lang, "sb.review.reviewed")} ` }),
-        h("button", { type: "button", class: "link-btn mono", "data-fk": "reviewed-run", on: { click: () => actions.openWorker(consult.reviewedRunId) }, text: consult.reviewedRunId }),
+        h("span", { text: " · " }),
+        h("button", { type: "button", class: "link-btn", "data-fk": "reviewed-run", on: { click: () => actions.openWorker(consult.reviewedRunId) }, text: t(lang, "sb.openReviewed") }),
       ],
+  );
+}
+
+/**
+ * The reviewers of the review this run sits in, one button each, the one on screen pressed: a click opens THAT
+ * reviewer's detail (through the fragment, like every other way to a run). A reviewer with no run to open is text.
+ */
+function seatSwitchNode(vm, lang, actions) {
+  const d = vm.deliverable;
+  if (d.kind !== "consult" || d.seats.length === 0) return null;
+  return h(
+    "div",
+    { class: "seatsw" },
+    h("span", { text: t(lang, "sb.seatsw") }),
+    d.seats.map((seat) => {
+      const label = `${seat.lane ?? "—"} · ${seatWordOf(seat.q1, lang, seat.replied)}`;
+      if (seat.runId === null) return h("span", { class: "seatsw-off", text: label });
+      return h("button", { type: "button", "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
+    }),
   );
 }
 
 function topPanelNodes(vm, lang, actions, arrived) {
   const health = vm.health;
-  const subParts = [vm.lane, vm.projectName, health.progressAgoMs !== null ? t(lang, "sb.lastProgress", { ago: formatAgo(lang, health.progressAgoMs) }) : null]
-    .filter((part) => part !== null && part !== undefined && part !== "");
   return [
+    seatSwitchNode(vm, lang, actions),
     h(
       "div",
       { class: "panel" },
@@ -265,11 +284,11 @@ function verificationNode(verification, lang) {
 }
 
 function seatRow(seat, scope, lang, actions) {
-  const verdict = seat.q1 === null ? t(lang, "sb.d.noVerdict") : seat.q1;
+  const verdict = seatWordOf(seat.q1, lang, seat.replied);
   const state = t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(seat.runState) ? seat.runState : "unknown"}`);
   const body = [
     h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
-    h("span", { class: `seat-q1 mono ${seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
+    h("span", { class: `seat-q1 ${seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
   ];
   if (seat.runId === null || seat.current) {
@@ -311,7 +330,7 @@ function decisionNode(decision, lang, actions) {
     silentSquare(decision.result === "awaiting" ? "warn" : decision.result === "rejected" ? "bad" : decision.result === "superseded" ? "idle" : "ok"),
     h("strong", { text }),
     decision.awaitingForMs === null ? null : h("span", { class: "mono", text: ` · ${formatDuration(lang, decision.awaitingForMs)}` }),
-    decision.supersededBy === null ? null : [h("span", { text: " " }), h("button", { type: "button", class: "link-btn mono", "data-fk": "superseded-by", on: { click: () => actions.openWorker(decision.supersededBy) }, text: decision.supersededBy })],
+    decision.supersededBy === null ? null : [h("span", { text: " " }), h("button", { type: "button", class: "link-btn", "data-fk": "superseded-by", on: { click: () => actions.openWorker(decision.supersededBy) }, text: t(lang, "sb.openNewer") })],
   );
 }
 
@@ -359,7 +378,7 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
       h("p", { class: "sb-line" }, verdictNotes(d, lang), h("span", { class: "muted", text: ` ${sourceWord("worker_reported", lang)}` })),
       d.reviewedRunId === null
         ? null
-        : h("p", { class: "sb-line" }, h("span", { text: `${t(lang, "sb.d.reviewed")}: ` }), h("button", { type: "button", class: "link-btn mono", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: d.reviewedRunId })),
+        : h("p", { class: "sb-line" }, h("button", { type: "button", class: "link-btn", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: t(lang, "sb.openReviewed") })),
       h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", lang, actions))),
       d.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
     ];
@@ -446,8 +465,8 @@ function segNode(tab, lang, actions) {
   );
 }
 
-const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, copy, lang]);
-const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, lang]);
+const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.ask, copy, lang]);
+const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])
