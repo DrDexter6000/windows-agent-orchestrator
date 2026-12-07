@@ -31,7 +31,7 @@ import { encodeStreamFrame } from "../../src/application/ownerWorkerStream.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
 import * as activity from "../../src/owner-dashboard/v2/activity.js";
-import { formatClock, formatClockSeconds } from "../../src/owner-dashboard/v2/i18n.js";
+import { formatClock, formatClockSeconds, STRINGS } from "../../src/owner-dashboard/v2/i18n.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -255,7 +255,7 @@ globalThis.window = { getSelection: () => fakeSelection };
 after(() => { delete globalThis.document; delete globalThis.window; });
 
 const { renderActivity: paintActivity } = await import("../../src/owner-dashboard/v2/activityview.js");
-const { renderMain, renderTopbar, selectRefText } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderAlertBar, renderMain, renderTopbar, selectRefText } = await import("../../src/owner-dashboard/v2/views.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -358,7 +358,7 @@ async function chain(snapshot) {
 // A) THE ACTIVITY TAB
 // =====================================================================
 
-test("A1 the four columns and every type code's default display, from the server's real rows: seq / time / code / summary; messages 6 lines, commands one line with an exit code, outputs folded with a line count, tools one line, writes a path and unknown counts, states a rule, RT folded, errors open", async () => {
+test("A1 two-line rows and every type code's default display, from the server's real rows: meta line = seq / time / code, content on its own full-width lines; messages 6 lines, commands one line with an exit code, outputs folded with a line count, tools one line, writes a path and unknown counts, states a rule, RT folded, errors open", async () => {
   const events = everyType();
   const { feed } = await openedFeed("run_x", events);
   const vm = activity.buildActivityView(feed.get());
@@ -389,26 +389,31 @@ test("A1 the four columns and every type code's default display, from the server
   assert.equal(err.text, "upstream 429, retrying in 60s");
   assert.deepEqual([gap.fromSeq, gap.toSeq, gap.count], [11, 12, 2], "the server's real gap");
 
-  // The drawn tab: four cells per row, event numbers and times aligned, the state on a rule, the gap a line.
+  // The drawn tab: two lines per row — the meta line (seq · time · code), then the content on its
+  // own full-width lines. The state change is the same two lines on a rule, the gap a line of its own.
   const { root } = renderActivity(vm);
   const rows = rowsOf(root);
   assert.equal(rows.length, vm.rows.length - 1, "the gap is a line of its own");
-  for (const row of rows) assert.equal(byClass(row, "act-c").length, 4, row.getAttribute("data-act-key"));
-  const cells = (key) => byClass(rowByKey(root, key), "act-c").map((cell) => cell.textContent);
-  assert.deepEqual(cells("event:2").slice(0, 3), ["#0002", formatClockSeconds(T0 + 1000), "MSG"]);
-  assert.deepEqual(cells("event:3").slice(0, 3), ["#0003", formatClockSeconds(T0 + 2000), "CMD"]);
-  assert.match(cells("event:3")[3], /npm test -- orders · exit 1/);
+  const metaOf = (key) => byClass(rowByKey(root, key), "act-meta").map((n) => n.textContent);
+  const bodyOf = (key) => byClass(rowByKey(root, key), "act-body").map((n) => n.textContent);
+  for (const row of rows) assert.equal(byClass(row, "act-meta").length, 1, row.getAttribute("data-act-key"));
+  assert.match(metaOf("event:2")[0], /#0002/);
+  assert.ok(metaOf("event:2")[0].includes(formatClockSeconds(T0 + 1000)), "the time rides on the meta line");
+  assert.match(metaOf("event:2")[0], /MSG/);
+  assert.match(metaOf("event:3")[0], /#0003/);
+  assert.match(metaOf("event:3")[0], /CMD/);
+  assert.match(bodyOf("event:3")[0], /npm test -- orders · exit 1/);
   const outToggle = byClass(rowByKey(root, "event:4"), "act-fold-btn")[0];
   assert.equal(outToggle.textContent, "50 lines", "the output is folded to its line count");
   assert.equal(byClass(outToggle, "chev").length, 1, "with the disclosure's own arrow");
-  assert.match(cells("event:6")[3], /src\/orders\/migrate\.js · line counts unknown/);
-  assert.ok(rowByKey(root, "event:7").className.includes("act-state"), "a state change is the same four cells on a rule");
-  assert.match(cells("fold:ok:8")[3], /2 events · process active/);
+  assert.match(bodyOf("event:6")[0], /src\/orders\/migrate\.js · line counts unknown/);
+  assert.ok(rowByKey(root, "event:7").className.includes("act-state"), "a state change is the same two lines on a rule");
+  assert.match(bodyOf("fold:ok:8")[0], /2 events · process active/);
   assert.equal(byClass(rowByKey(root, "fold:ok:8"), "chev").length, 1, "the folded run carries the CSS chevron, not a glyph character");
-  assert.match(cells("event:10")[3], /upstream 429, retrying in 60s/, "the error text is on screen without opening anything");
+  assert.match(bodyOf("event:10")[0], /upstream 429, retrying in 60s/, "the error text is on screen without opening anything");
   assert.equal(find(rowByKey(root, "event:10"), (node) => node.getAttribute("data-fk") === "act-open:event:10").length, 0, "an error has no collapse control");
   assert.match(byClass(root, "act-gap")[0].textContent, /#0011–0012 missing/);
-  // Message lines: exactly the server's head.
+  // Message lines: exactly the server's head, full width in the body.
   assert.deepEqual(byClass(rowByKey(root, "event:2"), "act-line").map((n) => n.textContent), ["Line one", "Line two", "Line three", "Line four", "Line five", "Line six"]);
   // Keyboard only: every control is a real button with its own focus key.
   const buttons = byTag(root, "button");
@@ -422,8 +427,37 @@ test("A1 the four columns and every type code's default display, from the server
   // The same rows in Chinese differ only in interface words.
   const zh = renderActivity(vm, "zh").root;
   assert.match(byClass(zh, "act-gap")[0].textContent, /#0011–0012 缺失/);
-  assert.match(byClass(rowByKey(zh, "fold:ok:8"), "act-c")[3].textContent, /2 条 · 进程在动/);
+  assert.match(byClass(rowByKey(zh, "fold:ok:8"), "act-body")[0].textContent, /2 条 · 进程在动/);
 });
+
+test("A-filter-zh the chips read 全部 / 说 / 动手 / 出错 in Chinese", () => {
+  assert.deepEqual(["all", "messages", "commands", "errors"].map((f) => STRINGS.zh[`sb.a.filter.${f}`]), ["全部", "说", "动手", "出错"]);
+});
+
+test("A-filter the filters are a row of chips — 全部 / 说 / 动手 / 出错 — the picked one solid; rows are two lines (meta above, content full width)", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const vm = activity.buildActivityView(feed.get());
+  const { root } = renderActivity(vm);
+  const picks = byClass(root, "act-filter-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]);
+  assert.deepEqual(picks.map((pair) => pair[0]), ["All", "Messages", "Commands", "Errors"]);
+  // The picked filter is the solid chip; the others stay outlined.
+  assert.equal(byClass(root, "act-filter-btn").filter((n) => n.getAttribute("aria-pressed") === "true").length, 1);
+  // No separators between the chips: the gap is spacing, not dots (Owner 235b).
+  assert.equal(byClass(root, "act-dot").length, 0, "the chips keep their distance by spacing, not dots");
+  // Rows are two lines: a meta line (seq · time · code) above a full-width body.
+  const row = rowByKey(root, "event:2");
+  assert.ok(row, "the first event's row is drawn");
+  assert.equal(byClass(row, "act-meta").length, 1, "the meta line");
+  assert.equal(byClass(row, "act-body").length, 1, "the content line");
+  assert.ok(byClass(row, "act-meta")[0].textContent.includes("#0002"), "the seq lives on the meta line");
+  // The stylesheet makes the picked chip solid and keeps rows two-line.
+  const css = readV2("styles.css");
+  const chipAt = css.indexOf('.act-filter-btn[aria-pressed="true"] {');
+  assert.ok(chipAt >= 0 && css.slice(chipAt, chipAt + 160).includes("background: var(--accent)"), "the picked chip is solid");
+  const rowAt = css.indexOf(".act-row {");
+  assert.ok(rowAt >= 0 && css.slice(rowAt, rowAt + 160).includes("display: block"), "a row is a block: meta above, body below");
+});
+
 
 test("A2 filters are the server's own: All / Messages / Commands / Errors, each page re-read from the latest cursor and the hidden count shown", async () => {
   const events = everyType();
@@ -2644,7 +2678,9 @@ function installAppBrowser({ hash, listBodies, detail, activityEvents, holdOlder
   const sidebar = new FakeNode("aside");
   sidebar.setAttribute("id", "sidebar");
   sidebar.setAttribute("hidden", "");
-  const elements = { topbar, main, sidebar };
+  const alertbar = new FakeNode("div"); alertbar.setAttribute("id", "alert"); alertbar.setAttribute("hidden", "");
+  const tabbar = new FakeNode("nav"); tabbar.setAttribute("id", "tabbar");
+  const elements = { topbar, main, sidebar, alert: alertbar, tabbar };
   const listeners = { window: new Map(), document: new Map() };
   const on = (side) => (type, fn) => side.set(type, [...(side.get(type) ?? []), fn]);
   const fire = (side, type, event) => { for (const fn of side.get(type) ?? []) fn(event); };
@@ -2890,7 +2926,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   // decided when the worker opened, so it stays on Activity (it must not jump to Deliverable).
   detail.run.state = "completed";
   await b.tick(5000);
-  assert.equal(find(sidebar, (n) => n.className === "sb-tab" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity");
+  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity");
   assert.doesNotMatch(byClass(sidebar, "act-status")[0].textContent, /^Ended/);
 
   // Then the stream's last batch arrives: it is taken and the status says the run has ended.
@@ -2898,7 +2934,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   activityEvents.push({ type: "run.state_change", runId: "run_live", agentId: "glm-pro", seq: 11, ts: iso(T0 + 5001), from: "running", to: "completed", reason: "completed" });
   await b.tick(5000);
   assert.match(byClass(sidebar, "act-status")[0].textContent, /^Ended · \d+ events$/);
-  assert.equal(find(sidebar, (n) => n.className === "sb-tab" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity", "the ended run finishes on Activity");
+  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity", "the ended run finishes on Activity");
   const asked = b.calls.filter((call) => String(call.url).startsWith("/api/worker/activity")).length;
   await b.tick(5000);
   assert.equal(b.calls.filter((call) => String(call.url).startsWith("/api/worker/activity")).length, asked, "a terminal run stops the Activity poll");
@@ -3088,7 +3124,7 @@ test("A33 coming back to the Activity tab re-judges following from the panel's s
   const activityEvents = liveTranscript("run_back").events;
   const b = await bootActivityApp(t, { runId: "run_back", snapshot, listBodies, detail, activityEvents });
   const sidebar = b.elements.sidebar;
-  const tab = (name) => find(sidebar, (node) => node.className === "sb-tab" && node.textContent === name)[0];
+  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
   const followLine = () => byClass(sidebar, "act-follow")[0].textContent;
   // Scrolled to the middle: paused.
   sidebar.scrollTop = 40;
@@ -3133,7 +3169,7 @@ test("A34 the drawn side panel and Activity carry no glyph characters either: sq
     "sym-mark-done", "sym-mark-current", "sym-mark-future", "sym-mark-unknown", "sym-mark-bad", "sym-mark-ended",
   ]);
   const squares = byClass(sidebar, "sym");
-  assert.ok(squares.length > 0, "squares are drawn (the axes, the health line, the stream bar)");
+  assert.ok(squares.length > 0, "squares are drawn (the stage track, the status square, the stream bar)");
   for (const sq of squares) {
     const tones = sq.className.split(" ").filter((c) => c.startsWith("sym-"));
     assert.equal(tones.length, 1, `exactly one tone (${sq.className})`);
@@ -3228,8 +3264,8 @@ test("A20 tab switching in any order always shows the selected tab's body: Brief
   const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
   const b = await bootActivityApp(t, { runId: "run_tabs", snapshot, listBodies, detail, activityEvents: liveTranscript("run_tabs").events });
   const sidebar = b.elements.sidebar;
-  const tab = (name) => find(sidebar, (node) => node.className === "sb-tab" && node.textContent === name)[0];
-  const pressed = () => find(sidebar, (node) => node.className === "sb-tab" && node.getAttribute("aria-pressed") === "true")[0].textContent;
+  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
+  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].textContent;
   const briefShown = () => byClass(sidebar, "act-list").length === 0 && sidebar.textContent.includes("Brief body.");
 
   b.clickOn(tab("Brief"));
@@ -3279,8 +3315,8 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   const b = await bootActivityApp(t, { snapshot, listBodies, detail, activityEvents, stream: "open" });
   const sidebar = b.elements.sidebar;
   const status = () => byClass(sidebar, "act-status")[0].textContent;
-  const tab = (name) => find(sidebar, (node) => node.className === "sb-tab" && node.textContent === name)[0];
-  const pressed = () => find(sidebar, (node) => node.className === "sb-tab" && node.getAttribute("aria-pressed") === "true")[0].textContent;
+  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
+  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].textContent;
   const push = (entry, seq, text) => {
     activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq, ts: iso(T0 + seq * 1000), kind: "message", role: "assistant", parts: [{ type: "text", text }] });
     b.pushFrames(entry, [{ id: cursorFor(seq), event: "rows", data: { ...pageOf("run_live", activityEvents, { afterSeq: seq - 1 }), updates: [] } }]);
@@ -3332,41 +3368,29 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
 });
 
 
-test("M5 the top counts: nothing on a cold bar, 200 ms when the first number arrives, 300 ms on +1, 250 ms when a count clears to gray — and the number's cell never changes width", () => {
-  const vmOf = (needsYou, alerts) => ({
-    page: "overview",
-    counts: { needsYou, alerts },
-    tones: { needsYou: needsYou > 0 ? "accent" : "gray", alerts: alerts > 0 ? "warn" : "gray" },
-    freshness: { kind: "polling", sinceMs: null },
-  });
-  const classesOf = (root, kind) => byClass(root, `badge-${kind}`)[0].className;
+test("M5 the Need-you count: no bar no count, 200 ms when the first number lands, 300 ms on +1 — and the number keeps its width", () => {
+  const vmOf = (needsYou, alerts) => ({ counts: needsYou === null ? null : { needsYou, alerts }, freshness: { kind: "polling", sinceMs: null } });
   const root = region();
-  renderTopbar(root, { ...vmOf(null, null), counts: null, tones: { needsYou: "gray", alerts: "gray" } }, "en", recorder());
-  assert.doesNotMatch(byClass(root, "badge-needsYou")[0].className, /badge-(first|bump|clear)/, "a cold bar has no number to animate");
-  renderTopbar(root, vmOf(2, 3), "en", recorder());
-  assert.match(classesOf(root, "needsYou"), /badge-first/);
-  assert.match(classesOf(root, "alerts"), /badge-first/);
-  assert.match(classesOf(root, "needsYou"), /badge-accent/, "above zero Needs you IS the solid accent chip");
-  assert.match(classesOf(root, "alerts"), /badge-warn/, "above zero Alerts is the warn outline");
-  renderTopbar(root, vmOf(3, 4), "en", recorder());
-  assert.match(classesOf(root, "needsYou"), /badge-bump/, "+1");
-  assert.match(classesOf(root, "alerts"), /badge-bump/);
-  renderTopbar(root, vmOf(0, 4), "en", recorder());
-  assert.match(classesOf(root, "needsYou"), /badge-(gray|clear)/, "clearing recedes to gray");
-  assert.match(classesOf(root, "needsYou"), /badge-clear/);
-  assert.match(classesOf(root, "needsYou"), /badge-gray/);
-  assert.match(MOTION, /\.badge-first \.badge-n \{ animation: badge-first 200ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.badge-bump \.badge-n \{ animation: badge-bump 300ms var\(--ease\); \}/);
-  // The clear animation is REAL: the accent fill layer exists in the clear state (it only existed
-  // under .badge-accent before, so the rule could never fire) and fades it out.
-  assert.match(MOTION, /\.badge-needsYou\.badge-clear::before\s*\{[^}]*content:\s*"";[^}]*background:\s*var\(--accent\);[^}]*animation: badge-clear-solid 250ms var\(--ease\) forwards;/);
-  assert.match(MOTION, /\.badge-alerts\.badge-clear \{ animation: badge-clear-warn 250ms var\(--ease\); \}/);
+  renderAlertBar(root, vmOf(null, null), "en", recorder());
+  assert.equal(byClass(root, "alert").length, 0, "no bar: no count to animate");
+  renderAlertBar(root, vmOf(2, 3), "en", recorder());
+  assert.match(byClass(root, "alert-n")[0].className, /badge-first/, "the first number lands");
+  assert.equal(byClass(root, "alert-n")[0].textContent, "5", "the count is the sum of the two kinds");
+  renderAlertBar(root, vmOf(3, 3), "en", recorder());
+  assert.match(byClass(root, "alert-n")[0].className, /badge-bump/, "+1");
+  assert.doesNotMatch(byClass(root, "alert-n")[0].className, /badge-first/, "the landing is over");
+  renderAlertBar(root, vmOf(3, 3), "en", recorder());
+  assert.doesNotMatch(byClass(root, "alert-n")[0].className, /badge-(first|bump)/, "a quiet poll animates nothing");
+  assert.match(MOTION, /\.seg \.hl \{ transition: transform 250ms var\(--ease\), background-color 200ms var\(--ease\); \}/);
+  assert.match(MOTION, /\.alert-n\.badge-bump \{ animation: badge-bump 300ms var\(--ease\); \}/);
+  assert.match(CSS, /\.alert-n\s*\{[^}]*font-variant-numeric:\s*tabular-nums/s, "the number keeps its width, so +1 never moves the bar");
 });
 
-test("M6 the run / delivery axes grow their line in 300 ms only when a step's mark actually changes; a plain redraw never replays it", async () => {
-  // The view marks a step whose mark changed since the previous draw. This is driven by the real panel view
+test("M6 the stage track's cells land their mark in 300 ms only when the mark actually changed; a plain redraw never replays it", async () => {
+  // The view marks a cell whose mark changed since the previous draw. This is driven by the real panel view
   // model: the first draw is quiet, a state change animates, and a redraw with the same marks does not.
   const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
+  const trackOf = (marks, current) => ({ cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, i) => ({ id, mark: marks[i] })), current, dead: null });
   const vm = {
     kind: "detail",
     runId: "run_anim",
@@ -3378,12 +3402,14 @@ test("M6 the run / delivery axes grow their line in 300 ms only when a step's ma
     lane: "glm-pro",
     projectName: "shop-api",
     elapsedMs: 1000,
+    refMs: GEN_MS,
     health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null },
-    axes: {
-      run: { steps: [{ id: "starting", mark: "done" }, { id: "running", mark: "current" }], startingAgeMs: null, startingSlow: false, stageUnknown: false },
-      delivery: null,
-      consult: null,
-    },
+    status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }),
+    track: trackOf(["done", "current", "future", "future", "future"], "work"),
+    notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false },
+    round: null,
+    problem: null,
+    consult: null,
     defaultTab: "activity",
     deliverable: { kind: "none" },
     brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 },
@@ -3391,16 +3417,14 @@ test("M6 the run / delivery axes grow their line in 300 ms only when a step's ma
   };
   const root = region("aside");
   assert.equal(renderSidebar(root, vm, "en", SUI({ tab: "brief" }), [], {}, recorder()), true);
-  assert.equal(byClass(root, "step-arrive").length, 0, "the panel opening is not a state arrival");
-  assert.equal(byClass(root, "sb-health")[0].children[0].className, "sym sym-run", "the health square is drawn from the vm's tone");
-  const next = { ...vm, axes: { ...vm.axes, run: { ...vm.axes.run, steps: [{ id: "starting", mark: "done" }, { id: "running", mark: "done" }, { id: "completed", mark: "current" }] } } };
+  assert.equal(byClass(root, "st-arrive").length, 0, "the panel opening is not a state arrival");
+  assert.equal(byClass(root, "stat")[0].children[0].className, "sym sym-run", "the status square is drawn from the vm's tone");
+  const next = { ...vm, track: trackOf(["done", "done", "current", "future", "future"], "deliver") };
   assert.equal(renderSidebar(root, next, "en", SUI({ tab: "brief" }), [], {}, recorder()), true);
-  assert.deepEqual(byClass(root, "step-arrive").map((node) => node.getAttribute("data-step")), ["run:running", "run:completed"], "the step that got its tick and the one that became current");
+  assert.deepEqual(byClass(root, "st-arrive").map((node) => node.getAttribute("data-st")), ["work", "deliver"], "the cell that got done and the one that became current");
   assert.equal(renderSidebar(root, next, "en", SUI({ tab: "brief" }), [], {}, recorder()), false, "same data: no redraw, no replay");
-  assert.match(MOTION, /\.step-arrive::before \{ animation: step-line 300ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.step-arrive \.sym \{ animation: step-mark 300ms var\(--ease\); \}/);
+  assert.match(MOTION, /\.st-arrive \.sym \{ animation: step-mark 300ms var\(--ease\); \}/);
 });
-
 
 // =====================================================================
 // M) MOTION
@@ -3416,8 +3440,8 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.ok(MOTION_START > 0, "the motion section exists");
   assert.match(MOTION, /#068/);
   assert.match(MOTION, /#071/);
-  assert.match(MOTION, /#005/);
-  assert.match(MOTION, /#050/);
+  assert.match(MOTION, /#052/, "the cards' details accordion");
+  assert.match(MOTION, /#060/, "the segmented control's sliding block");
   assert.match(MOTION, /#069/);
   assert.match(MOTION, /#081/);
   assert.match(MOTION, /#163/, "the running square's pulse joined the set");
@@ -3436,13 +3460,13 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.match(reduced, /animation:\s*none\s*!important/);
   assert.match(reduced, /transition:\s*none\s*!important/);
   // The table's durations.
-  for (const [what, ms] of [["step", 300], ["badge first", 200], ["badge +1", 300], ["badge clear", 250], ["attention reveal", 650], ["drawer open", 380], ["drawer close", 350], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
+  for (const [what, ms] of [["step", 300], ["badge first", 200], ["badge +1", 300], ["accordion close", 320], ["accordion open", 350], ["seg slide", 250], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
     assert.match(moving, new RegExp(`[\\s:]${ms}ms`), `${what}: ${ms} ms`);
   }
-  // Page switches are 0 ms: nothing on the page body transitions.
-  assert.doesNotMatch(cssRule(".page"), /transition|animation/);
-  // The counts keep a fixed width.
-  assert.match(CSS, /\.badge-n\s*\{[^}]*width:\s*2ch/, "the count keeps its width, so +1 never moves the bar");
+  // Page switches are 0 ms: nothing on the list column transitions.
+  assert.doesNotMatch(cssRule(".listcol"), /transition|animation/);
+  // The Need-you count keeps a fixed width.
+  assert.match(CSS, /\.alert-n\s*\{[^}]*font-variant-numeric:\s*tabular-nums/, "the count keeps its width, so +1 never moves the bar");
 });
 
 test("M2 only properties that do not trigger reflow move: transitions never name width/height/top/left/margin/padding, and keyframes only touch transform / opacity / clip-path / color", () => {
@@ -3458,51 +3482,14 @@ test("M2 only properties that do not trigger reflow move: transitions never name
       assert.ok(allowed.has(decl[1]), `keyframes animate ${decl[1]}`);
     }
   }
-  // The sidebar opens with a transform, not by moving the layout; the lift uses an outline, not a border.
-  const sidebar = cssRule(".sidebar");
-  assert.doesNotMatch(sidebar, /transition|animation/, "the layout rule itself keeps its geometry");
-  assert.match(MOTION, /\.sidebar \{ animation: drawer-open 380ms var\(--ease\); \}/);
-  assert.match(MOTION, /\.sidebar\.sb-closing \{ animation: drawer-close 350ms var\(--ease\) forwards; \}/);
+  // The sliding selections move with a transform; the layout rules keep their geometry.
+  const detailcol = cssRule(".detailcol");
+  assert.doesNotMatch(detailcol, /transition|animation/, "the layout rule itself keeps its geometry");
+  assert.match(MOTION, /\.seg \.hl \{ transition: transform 250ms var\(--ease\), background-color 200ms var\(--ease\); \}/);
   assert.match(MOTION, /\.sym-run::before \{ animation: sym-pulse 1570ms var\(--ease\) infinite; \}/);
   assert.match(MOTION, /\.sym-run::after \{ animation: sym-pulse 1570ms var\(--ease\) -785ms infinite; \}/, "two rings, half a period apart (a phase offset, not a stagger)");
-  assert.match(MOTION, /\.wcard:hover \{ transform: translateY\(-1px\); outline-color: var\(--line\); \}/);
+  assert.doesNotMatch(MOTION, /\.wcard/, "the wide cards are gone (235b compact rows): no card motion left behind");
   assert.doesNotMatch(CSS, /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing gets a shadow");
-});
-
-test("M3 only a NEW Attention row gets the 650 ms mask reveal: a redraw of the same items (or a poll that changes something else) never replays it", async () => {
-  const first = await chain(snapshotOf({ runs: [snapRun("run_a", { state: "failed", title: "Failed A", terminalAt: ago(HOUR), terminalSeq: 40, failure: { category: "provider_error", code: "backend_error" } })] }));
-  const vmOf = (bodies) => ({ page: "attention", project: null, projectName: null, ...model.buildAttention({ attention: bodies.attention, workers: bodies.workers }, { refMs: GEN_MS, project: null }) });
-  const root = region();
-  const ui = { selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null };
-  assert.equal(renderMain(root, vmOf(first), "en", ui, recorder()), true);
-  assert.equal(byClass(root, "item-new").length, 0, "the first draw is not an arrival: nothing replays on load");
-  assert.equal(byTag(root, "button").length > 0, true);
-
-  // A poll of the same publication: untouched.
-  assert.equal(renderMain(root, vmOf(first), "en", ui, recorder()), false, "same data: no redraw at all, so no reveal");
-  assert.equal(byClass(root, "item-new").length, 0);
-
-  // A new failed run appears: only its row carries the class.
-  const second = await chain(snapshotOf({
-    runs: [
-      snapRun("run_a", { state: "failed", title: "Failed A", terminalAt: ago(HOUR), terminalSeq: 40, failure: { category: "provider_error", code: "backend_error" } }),
-      snapRun("run_b", { state: "failed", title: "Failed B", terminalAt: ago(10 * MIN), terminalSeq: 50, failure: { category: "provider_error", code: "backend_error" } }),
-    ],
-  }));
-  assert.equal(renderMain(root, vmOf(second), "en", ui, recorder()), true);
-  const fresh = byClass(root, "item-new");
-  assert.equal(fresh.length, 1, "exactly one new row");
-  assert.match(fresh[0].textContent, /Failed B/);
-  assert.equal(fresh[0].tag, "li");
-  // The previous row is still there, without the class.
-  assert.ok(byClass(root, "item").some((node) => /Failed A/.test(node.textContent) && !node.className.includes("item-new")));
-
-  // The CSS: clip reveal, no opacity animation, at most one line of movement.
-  assert.match(MOTION, /\.item-new \{ animation: item-reveal 650ms var\(--ease\); \}/);
-  const reveal = /@keyframes item-reveal \{([\s\S]*?)\n\}/.exec(MOTION)[1];
-  assert.match(reveal, /clip-path: inset\(0 0 calc\(100% - 1px\) 0\)/);
-  assert.match(reveal, /translateY\(-8px\)/);
-  assert.doesNotMatch(reveal, /opacity/, "the text stays opaque; only the clip and a small slide move it");
 });
 
 test("M4 the sidebar's new events: only the rows new since the last draw carry the 120 ms fade (no stagger), and a following append asks to scroll to the top", async () => {

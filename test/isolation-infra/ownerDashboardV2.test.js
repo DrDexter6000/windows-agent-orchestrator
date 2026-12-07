@@ -290,6 +290,7 @@ test("S11 real HTTP, raw request paths: /v2/../app.js and /v2/app.js/.. are 404 
         res.on("end", () => resolve({ status: res.statusCode, type: res.headers["content-type"], location: res.headers.location, body: Buffer.concat(chunks).toString("utf8") }));
       });
       req.on("error", reject);
+      req.on("error", reject);
       req.end();
     });
     assert.equal((await get("/v2")).status, 200);
@@ -357,13 +358,13 @@ test("P3 A6: the interface says Starting / 启动中, never queued", () => {
 });
 
 test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other", () => {
-  assert.equal(i18n.t("en", "nav.overview"), "Overview");
-  assert.equal(i18n.t("zh", "nav.overview"), "总览");
-  assert.equal(i18n.t("fr", "nav.overview"), "Overview", "unknown language -> English");
-  assert.equal(i18n.t(undefined, "nav.overview"), "Overview");
+  assert.equal(i18n.t("en", "nav.now"), "Now");
+  assert.equal(i18n.t("zh", "nav.now"), "现在");
+  assert.equal(i18n.t("fr", "nav.now"), "Now", "unknown language -> English");
+  assert.equal(i18n.t(undefined, "nav.now"), "Now");
   assert.equal(i18n.t("zh", "no.such.key"), "no.such.key", "missing everywhere -> the key");
-  assert.equal(i18n.t("en", "fresh.stale", { time: "10:41" }), "Stale since 10:41");
-  assert.equal(i18n.t("en", "fresh.stale", {}), "Stale since {time}", "an unfilled placeholder stays visible");
+  assert.equal(i18n.t("en", "top.off", { time: "10:41" }), "Offline · last 10:41");
+  assert.equal(i18n.t("en", "top.off", {}), "Offline · last {time}", "an unfilled placeholder stays visible");
   assert.equal(i18n.t("en", "count.failed", { n: 0 }), "0 failed", "0 is a value, not 'missing'");
   assert.equal(i18n.tn("en", "ov.alert", 1), "1 alert");
   assert.equal(i18n.tn("en", "ov.alert", 2), "2 alerts");
@@ -371,6 +372,10 @@ test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other",
   assert.equal(i18n.tn("en", "ov.needYou", 1), "1 needs you");
   assert.equal(i18n.tn("en", "ov.needYou", 2), "2 need you");
   assert.equal(i18n.tn("zh", "ov.needYou", 2), "2 项需要你");
+  // The dial's format: mm:ss, h:mm:ss above an hour, unreadable empty.
+  assert.equal(i18n.formatDial(12 * 60_000 + 4_000), "12:04");
+  assert.equal(i18n.formatDial((60 + 12) * 60_000 + 4_000), "1:12:04");
+  assert.equal(i18n.formatDial("x"), "");
   // The English fallback for a key missing from Chinese rests on every zh key existing in en.
   for (const key of Object.keys(i18n.STRINGS.zh)) assert.ok(key in i18n.STRINGS.en, key);
 });
@@ -545,55 +550,51 @@ test("P9 request(): closed route set, bearer header only, outcomes without any s
   assert.match(calls.at(-1).url, /^\/api\/worker\/event\?runId=run_1&seq=2&part=message$/);
 });
 
-test("P10 page fragment: three pages, default Overview, project filter only on Workers/Attention", () => {
-  assert.deepEqual(model.parseHash("#overview"), { page: "overview", project: null, section: null });
-  assert.deepEqual(model.parseHash("#workers"), { page: "workers", project: null, section: null });
-  assert.deepEqual(model.parseHash("#attention"), { page: "attention", project: null, section: null });
-  assert.deepEqual(model.parseHash("#workers?project=shop-api"), { page: "workers", project: "shop-api", section: null });
-  assert.deepEqual(model.parseHash("#attention?project=docs.site_2"), { page: "attention", project: "docs.site_2", section: null });
-  for (const open of ["", "#", undefined, null, "#nope", "#Overview", "#ATTENTION", `#token=${TOKEN}`, "#overview?project=x"]) {
-    assert.deepEqual(model.parseHash(open), { page: "overview", project: null, section: null }, String(open));
+test("P10 page fragment: three pages, default Now, old links land, project only on Now/History, run= everywhere", () => {
+  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#hist?project=shop-api").project, "shop-api");
+  assert.deepEqual(model.parseHash("#now?project=docs.site_2").project, "docs.site_2");
+  // Old links land on their new page; the filters and the open run survive.
+  assert.equal(model.parseHash("#overview").page, "map");
+  assert.equal(model.parseHash("#workers?project=shop-api&run=run_1").page, "hist");
+  assert.equal(model.parseHash("#workers?project=shop-api&run=run_1").run, "run_1");
+  assert.equal(model.parseHash("#attention?project=shop-api").page, "now");
+  assert.equal(model.parseHash("#attention?section=decide").section, "need");
+  for (const open of ["", "#", undefined, null, "#nope", "#Now", "#HIST", `#token=${TOKEN}`, "#now?lane=x"]) {
+    assert.equal(model.parseHash(open).page, "now", String(open));
   }
-  for (const bad of ["#workers?project=", "#workers?project=-x", "#workers?project=a/b", "#workers?project=a b", "#workers?project=%3Cb%3E", `#workers?project=${"a".repeat(129)}`]) {
-    assert.deepEqual(model.parseHash(bad), { page: "workers", project: null, section: null }, bad);
+  for (const bad of ["#hist?project=", "#hist?project=-x", "#hist?project=a/b", "#hist?project=a b", `#hist?project=${"a".repeat(129)}`]) {
+    assert.equal(model.parseHash(bad).project, null, bad);
   }
-  assert.equal(model.formatHash("overview"), "#overview");
-  assert.equal(model.formatHash("workers", "shop-api"), "#workers?project=shop-api");
-  assert.equal(model.formatHash("attention", "shop-api"), "#attention?project=shop-api");
-  assert.equal(model.formatHash("overview", "shop-api"), "#overview", "Overview carries no filter");
-  assert.equal(model.formatHash("workers", "bad slug"), "#workers", "an invalid slug is dropped");
-  assert.equal(model.formatHash("nope"), "#overview");
+  assert.equal(model.formatHash({ page: "now" }), "#now");
+  assert.equal(model.formatHash({ page: "hist", project: "shop-api" }), "#hist?project=shop-api");
+  assert.equal(model.formatHash({ page: "map", project: "shop-api" }), "#map", "the Map carries no filter");
+  assert.equal(model.formatHash({ page: "hist", project: "bad slug" }), "#hist", "an invalid slug is dropped");
+  assert.equal(model.formatHash({ page: "nope" }), "#now");
+  assert.equal(model.formatHash({ page: "hist", q: "  spaced  " }), "#hist?q=spaced", "writing trims the search");
   for (const page of model.PAGES) {
     for (const project of [null, "shop-api"]) {
-      const hash = model.formatHash(page, project);
-      assert.equal(model.formatHash(model.parseHash(hash).page, model.parseHash(hash).project), hash, `round trip ${hash}`);
+      const hash = model.formatHash({ page, project });
+      assert.equal(model.formatHash(model.parseHash(hash)), hash, `round trip ${hash}`);
     }
   }
-  assert.deepEqual([...model.PAGES], ["overview", "workers", "attention"]);
-  assert.deepEqual([...model.endpointsFor("overview")], ["/api/overview", "/api/workers"]);
-  assert.deepEqual([...model.endpointsFor("workers")], ["/api/overview", "/api/workers", "/api/attention"], "Workers reads the rows and the items they point at");
-  assert.deepEqual([...model.endpointsFor("workers", "shop-api")], ["/api/overview", "/api/workers?project=shop-api", "/api/attention"], "the server narrows the rows to the project (its row cap then applies to that project alone)");
-  assert.deepEqual([...model.endpointsFor("workers", "bad slug")], ["/api/overview", "/api/workers", "/api/attention"], "an invalid slug is no filter");
-  assert.deepEqual([...model.endpointsFor("attention", "shop-api")], ["/api/overview", "/api/attention", "/api/workers"], "Attention filters on the page, not in the request");
-  assert.deepEqual([...model.endpointsFor("attention")], ["/api/overview", "/api/attention", "/api/workers"]);
-  assert.deepEqual([...model.endpointsFor("junk")], ["/api/overview", "/api/workers"]);
+  assert.deepEqual([...model.PAGES], ["now", "map", "hist"]);
+  assert.deepEqual([...model.endpointsFor("map")], ["/api/overview", "/api/attention", "/api/workers"], "the map's square words come from the attention items");
+  assert.deepEqual([...model.endpointsFor("hist")], ["/api/overview", "/api/workers", "/api/attention"], "History reads the rows and the items they point at");
+  assert.deepEqual([...model.endpointsFor("hist", "shop-api")], ["/api/overview", "/api/workers?project=shop-api", "/api/attention"], "the server narrows the rows to the project (its row cap then applies to that project alone)");
+  assert.deepEqual([...model.endpointsFor("now", "shop-api")], ["/api/overview", "/api/attention", "/api/workers"], "Now reads the items and the rows beside them");
+  assert.deepEqual([...model.endpointsFor("junk")], ["/api/overview", "/api/attention", "/api/workers"]);
   assert.equal(model.POLL_MS, 5000, "lists poll every 5 seconds (A4)");
 });
 
-test("P11 top bar counts: open + unknown of the whole directory; above zero Needs you is the solid accent chip, Alerts the warn outline", () => {
+test("P11 the Need-you counts: open + unknown of the whole directory, one number for the bar", () => {
   const body = (decide, anomalies) => ({ counts: { decide, anomalies } });
   assert.deepEqual(model.topbarCounts(body({ open: 2, unknown: 1 }, { open: 0, unknown: 3 })), { needsYou: 3, alerts: 3 });
   assert.deepEqual(model.topbarCounts(body({ open: 0, unknown: 0 }, {})), { needsYou: 0, alerts: 0 });
   assert.equal(model.topbarCounts({}), null);
   assert.equal(model.topbarCounts(undefined), null);
-  assert.equal(model.countTone("needsYou", 2), "accent");
-  assert.equal(model.countTone("needsYou", 0), "gray", "zero: label and number go gray together");
-  assert.equal(model.countTone("alerts", 1), "warn");
-  assert.equal(model.countTone("alerts", 0), "gray");
-  for (const bad of [null, undefined, NaN, -1]) {
-    assert.equal(model.countTone("needsYou", bad), "gray");
-    assert.equal(model.countTone("alerts", bad), "gray");
-  }
 });
 
 // ----- fixtures: a read-model snapshot, derived and served by the REAL server -----
@@ -615,7 +616,7 @@ const OK = (body) => ({ ok: true, body });
 const OVERVIEW = "/api/overview";
 const WORKERS = "/api/workers";
 const ATTENTION = "/api/attention";
-const PAGE_PATHS = { overview: [OVERVIEW, WORKERS], workers: [OVERVIEW, WORKERS, ATTENTION], attention: [OVERVIEW, ATTENTION, WORKERS] };
+const PAGE_PATHS = { now: [OVERVIEW, ATTENTION, WORKERS], map: [OVERVIEW, ATTENTION, WORKERS], hist: [OVERVIEW, WORKERS, ATTENTION], overview: [OVERVIEW, ATTENTION, WORKERS], workers: [OVERVIEW, WORKERS, ATTENTION], attention: [OVERVIEW, ATTENTION, WORKERS] };
 
 const NONE = { status: "none", reason: null };
 const snapProject = (slug, name = slug) => ({ slug, name, repo: "available", branchesObservedAt: GEN, consultRecords: "available" });
@@ -702,12 +703,12 @@ async function chain(snapshot, now = GEN_MS) {
 }
 
 /** The page state after the page's own polling cycle(s), from bodies of one publication. */
-function netOf(bodies, pages = ["overview", "workers", "attention"], prev = model.INITIAL_NET, nowMs = GEN_MS, project = null) {
+function netOf(bodies, pages = ["overview", "attention", "workers"], prev = model.INITIAL_NET, nowMs = GEN_MS, project = null) {
   const byPath = { [OVERVIEW]: bodies.overview, [WORKERS]: bodies.workers, [ATTENTION]: bodies.attention };
   let net = prev;
   for (const page of pages) {
     // The Workers page asks for its rows narrowed to the project filter: the path is the key of the body.
-    const paths = page === "workers" ? model.endpointsFor("workers", project) : PAGE_PATHS[page];
+    const paths = page === "workers" || page === "hist" ? model.endpointsFor("workers", project) : PAGE_PATHS[page];
     net = model.applyCycle(net, { page, paths, results: paths.map((path) => OK(byPath[path.split("?")[0]])) }, nowMs);
   }
   return net;
@@ -765,9 +766,9 @@ const shopChain = () => chain(shopSnapshot());
 test("P12 applyCycle: a consistent cycle stores that page's data; freshness reads Polling", async () => {
   const bodies = await shopChain();
   const net = netOf(bodies, ["overview"], model.INITIAL_NET, GEN_MS + 5000);
-  assert.deepEqual(Object.keys(net.pages), ["overview"]);
-  assert.equal(net.pages.overview.generatedAt, GEN);
-  assert.deepEqual(Object.keys(net.pages.overview.bodies).sort(), [OVERVIEW, WORKERS]);
+  assert.deepEqual(Object.keys(net.pages), ["map"], "stored under the canonical page name");
+  assert.equal(net.pages.map.generatedAt, GEN);
+  assert.deepEqual(Object.keys(net.pages.map.bodies).sort(), [ATTENTION, OVERVIEW, WORKERS]);
   assert.equal(net.failingSinceMs, null);
   assert.equal(net.serverStale, null);
   assert.equal(net.problem, null);
@@ -788,7 +789,7 @@ test("P13 applyCycle: a failed cycle keeps every page's data and goes stale from
   assert.equal(second.failingSinceMs, GEN_MS + 1000, "the streak starts at the first failure");
   assert.equal(second.problem, "server");
   assert.deepEqual(model.freshnessOf(second, GEN_MS + 6000), { kind: "stale", sinceMs: GEN_MS + 1000 });
-  const recovered = model.applyCycle(second, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.workers)] }, GEN_MS + 11000);
+  const recovered = model.applyCycle(second, { page: "overview", paths: PAGE_PATHS.overview, results: PAGE_PATHS.overview.map((path) => OK(path === "/api/attention" ? bodies.attention : path === "/api/workers" ? bodies.workers : bodies.overview)) }, GEN_MS + 11000);
   assert.equal(recovered.failingSinceMs, null);
   assert.equal(recovered.problem, null);
   assert.deepEqual(model.freshnessOf(recovered, GEN_MS + 11000), { kind: "polling", sinceMs: null });
@@ -809,7 +810,7 @@ test("P14 applyCycle: the server's own stale status keeps the data, stale since 
   const at = new Date(GEN_MS - 2000).toISOString();
   const net = model.applyCycle(model.INITIAL_NET, { page: "workers", paths: PAGE_PATHS.workers, results: [OK(stale(at))] }, GEN_MS + 100);
   assert.deepEqual(net.serverStale, { sinceMs: GEN_MS - 2000 });
-  assert.ok(net.pages.workers, "the last publication is still shown");
+  assert.ok(net.pages.hist, "the last publication is still shown");
   assert.deepEqual(model.freshnessOf(net, GEN_MS + 100), { kind: "stale", sinceMs: GEN_MS - 2000 });
   const noTime = model.applyCycle(model.INITIAL_NET, { page: "workers", paths: PAGE_PATHS.workers, results: [OK(stale(null))] }, GEN_MS + 100);
   assert.deepEqual(model.freshnessOf(noTime, GEN_MS + 100), { kind: "stale", sinceMs: GEN_MS });
@@ -831,7 +832,7 @@ test("P15 applyCycle: loading / unavailable carry no data; answers from two publ
   // Two publications within one cycle: the previous state comes back as the SAME object.
   const prev = netOf(bodies, ["overview"]);
   const newer = new Date(GEN_MS + 5000).toISOString();
-  const cycle = { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK({ ...bodies.workers, generatedAt: newer })] };
+  const cycle = { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] };
   assert.equal(model.applyCycle(prev, cycle, GEN_MS + 9), prev, "no half-old, half-new screen");
   assert.equal(model.applyCycle(model.INITIAL_NET, cycle, GEN_MS + 9), model.INITIAL_NET);
 });
@@ -873,19 +874,20 @@ test("P36 freshness by age: a snapshot that stops being renewed reads Stale 30s 
   let mismatching = net;
   for (let i = 1; i <= 60; i += 1) {
     const newer = new Date(GEN_MS + i * 5000).toISOString();
-    mismatching = model.applyCycle(mismatching, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK({ ...bodies.workers, generatedAt: newer })] }, GEN_MS + i * 5000);
+    mismatching = model.applyCycle(mismatching, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] }, GEN_MS + i * 5000);
   }
   assert.equal(mismatching, net);
   assert.equal(model.freshnessOf(mismatching, GEN_MS + 60 * 5000).kind, "stale");
   // A fresh publication clears it.
-  const renewed = { ...bodies, overview: { ...bodies.overview, generatedAt: new Date(GEN_MS + 3 * MIN).toISOString() }, workers: { ...bodies.workers, generatedAt: new Date(GEN_MS + 3 * MIN).toISOString() } };
+  const renewedAt = new Date(GEN_MS + 3 * MIN).toISOString();
+  const renewed = { ...bodies, overview: { ...bodies.overview, generatedAt: renewedAt }, attention: { ...bodies.attention, generatedAt: renewedAt }, workers: { ...bodies.workers, generatedAt: renewedAt } };
   const next = netOf(renewed, ["overview"], again, GEN_MS + 3 * MIN);
   assert.deepEqual(model.freshnessOf(next, GEN_MS + 3 * MIN + 1000), { kind: "polling", sinceMs: null });
   // Failing requests and an old snapshot together: the EARLIEST moment is the "since".
   const failing = model.applyCycle(net, { page: "overview", paths: PAGE_PATHS.overview, results: [{ ok: false, reason: "network" }, { ok: false, reason: "network" }] }, GEN_MS + 20_000);
   assert.deepEqual(model.freshnessOf(failing, GEN_MS + 40_000), { kind: "stale", sinceMs: GEN_MS + 20_000 });
   // An unreadable publication time cannot be judged fresh.
-  const odd = netOf({ ...bodies, overview: { ...bodies.overview, generatedAt: "not a time" }, workers: { ...bodies.workers, generatedAt: "not a time" } }, ["overview"]);
+  const odd = netOf({ ...bodies, overview: { ...bodies.overview, generatedAt: "not a time" }, attention: { ...bodies.attention, generatedAt: "not a time" }, workers: { ...bodies.workers, generatedAt: "not a time" } }, ["overview"]);
   assert.deepEqual(model.freshnessOf(odd, GEN_MS), { kind: "stale", sinceMs: null });
 });
 
@@ -893,22 +895,51 @@ test("P37 each page keeps its last complete data: Attention → Workers → Atte
   const bodies = await shopChain();
   // The Owner visited Attention, then Workers (a different route set), and the page is on Attention again.
   let net = netOf(bodies, ["attention", "workers"]);
-  assert.deepEqual(Object.keys(net.pages).sort(), ["attention", "workers"]);
+  assert.deepEqual(Object.keys(net.pages).sort(), ["hist", "now"]);
   // The next poll fails.
   net = model.applyCycle(net, { page: "attention", paths: PAGE_PATHS.attention, results: PAGE_PATHS.attention.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 5000);
-  const attention = mainOf(net, "attention");
-  assert.equal(attention.page, "attention", "the Attention page still shows what it showed before");
-  assert.ok(attention.decide.total > 0);
-  assert.equal(mainOf(net, "workers").page, "workers", "so does the page visited in between");
+  const now = workers.nowPage(mainOf(net, "attention"), null);
+  assert.equal(now.page, "now", "the Now page still shows what it showed before");
+  assert.ok(now.need.decide.total > 0);
+  assert.equal(mainOf(net, "workers").page, "hist", "so does the page visited in between");
   assert.deepEqual(model.buildTopbar(net, "attention", GEN_MS + 5000).freshness, { kind: "stale", sinceMs: GEN_MS + 5000 });
   assert.deepEqual(model.buildTopbar(net, "attention", GEN_MS + 5000).counts, { needsYou: 3, alerts: 4 }, "the counts of the last data");
   // A page never loaded has nothing to show: the problem.
   assert.deepEqual(mainOf(net, "overview"), { page: "message", kind: "network" });
   // Recovery clears the mark (and refills the page just polled).
-  const back = model.applyCycle(net, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.workers)] }, GEN_MS + 10_000);
+  const back = model.applyCycle(net, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map((path) => OK(path.split("?")[0] === "/api/workers" ? bodies.workers : path === "/api/attention" ? bodies.attention : bodies.overview)) }, GEN_MS + 10_000);
   assert.deepEqual(model.freshnessOf(back, GEN_MS + 10_000), { kind: "polling", sinceMs: null });
-  assert.equal(mainOf(back, "overview").page, "overview");
-  assert.equal(mainOf(back, "attention").page, "attention", "the others are still there");
+  assert.equal(mainOf(back, "overview").page, "map");
+  assert.equal(mainOf(back, "attention").page, "now", "the others are still there");
+});
+
+test("P42 the stale words sit above the kept content on every kept page (map / now / hist / workers)", async () => {
+  const bodies = await shopChain();
+  let net = netOf(bodies, ["map", "attention", "workers", "hist"]);
+  net = model.applyCycle(net, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 5000);
+  for (const page of ["map", "now", "hist"]) {
+    const raw = mainOf(net, page);
+    assert.equal(raw.staleMsg, "state.network", page + " carries the stale key");
+    // now and hist draw through workers.js's page builders (the app's own path).
+    if (page === "now") {
+      const root = region();
+      renderMain(root, workers.nowPage(raw, null), "en", UI0(), noopActions());
+      assert.ok(byClass(root, "message").length >= 1, "now says the stale words above its kept content");
+    } else if (page === "hist") {
+      const root = region();
+      renderWorkersPage(root, workers.workersPage(raw, workers.emptyView()), "en", noopActions());
+      assert.ok(byClass(root, "message").length >= 1, "hist says the stale words above its kept content");
+    } else {
+      const root = region();
+      renderMain(root, workers.mapPage(raw), "en", UI0(), noopActions());
+      assert.ok(byClass(root, "message").length >= 1, "map says the stale words above its kept content");
+    }
+  }
+  const workersVm = workers.workersPage(mainOf(net, "workers"), workers.emptyView());
+  assert.equal(workersVm.staleMsg, "state.network", "the workers page carries the key too");
+  const wroot = region();
+  renderWorkersPage(wroot, workersVm, "en", noopActions());
+  assert.ok(byClass(wroot, "message").length >= 1, "the workers page says the stale words above its kept cards");
 });
 
 test("P38 top bar and body are one publication: a cached page shows ITS OWN counts and is Stale while a newer snapshot exists elsewhere", async () => {
@@ -921,13 +952,13 @@ test("P38 top bar and body are one publication: a cached page shows ITS OWN coun
   net = netOf(B, ["workers"], net, GEN_MS + 10_000);
   assert.equal(model.latestGeneration(net).generatedAt, new Date(GEN_MS + 10_000).toISOString());
   // Back on Attention: the body is publication A's (3 items) …
-  const body = mainOf(net, "attention");
-  assert.equal(body.decide.total, 3);
+  const body = workers.nowPage(mainOf(net, "attention"), null);
+  assert.equal(body.need.decide.total, 3);
   // … and so is the top bar: the same counts, and it says Stale (A is older than B) from the moment B existed — not "Polling".
   const bar = model.buildTopbar(net, "attention", GEN_MS + 10_500);
   assert.deepEqual(bar.counts, { needsYou: 3, alerts: 4 }, "the counts of the data on screen, not of the newest publication elsewhere");
   assert.deepEqual(bar.freshness, { kind: "stale", sinceMs: GEN_MS + 10_000 });
-  assert.equal(bar.counts.needsYou, body.decide.total, "bar = body");
+  assert.equal(bar.counts.needsYou, body.need.decide.total, "bar = body");
   // The page whose data IS the newest is fresh and shows its own numbers.
   const workersBar = model.buildTopbar(net, "workers", GEN_MS + 10_500);
   assert.deepEqual(workersBar.counts, { needsYou: 2, alerts: 4 });
@@ -936,7 +967,7 @@ test("P38 top bar and body are one publication: a cached page shows ITS OWN coun
   const back = netOf(B, ["attention"], net, GEN_MS + 11_000);
   assert.deepEqual(model.buildTopbar(back, "attention", GEN_MS + 11_000).counts, { needsYou: 2, alerts: 4 });
   assert.deepEqual(model.buildTopbar(back, "attention", GEN_MS + 11_000).freshness, { kind: "polling", sinceMs: null });
-  assert.equal(mainOf(back, "attention").decide.total, 2);
+  assert.equal(workers.nowPage(mainOf(back, "attention"), null).need.decide.total, 2);
   // A page with nothing cached has no body to disagree with: the bar uses the newest publication.
   const cold = netOf(B, ["workers"], model.INITIAL_NET, GEN_MS + 10_000);
   assert.deepEqual(model.buildTopbar(cold, "attention", GEN_MS + 10_500).counts, { needsYou: 2, alerts: 4 });
@@ -1304,7 +1335,9 @@ test("P30 project filter and names (real chain): the filter narrows the lists by
   assert.equal(main.projectName, "Acme Agent");
   // The Workers page asks the server for the project's rows: its data is keyed by that very request.
   const slugNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, slug);
-  assert.equal(model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }).projectName, "Acme Agent");
+  const slugMain = model.buildMain({ net: slugNet, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS });
+  assert.equal(slugMain.projectName, "Acme Agent");
+  assert.deepEqual(slugMain.bodies.workers, bodies.workers, "the project's rows reach the page from the request that fetched them");
   const unknownNet = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, "unknown-slug");
   assert.equal(model.buildMain({ net: unknownNet, page: "workers", project: "unknown-slug", visit: visitFirst(), nowMs: GEN_MS }).projectName, "unknown-slug");
   assert.deepEqual(model.buildMain({ net, page: "workers", project: slug, visit: visitFirst(), nowMs: GEN_MS }), { page: "message", kind: "loading" }, "rows fetched for no project are not this project's rows");
@@ -1329,7 +1362,7 @@ test("P31 involved workers (real chain): a split review involves the reviewed ru
   assert.deepEqual(item.workers.map((w) => w.runId), ["run_vrev", "run_v1", "run_v2", "run_v3", "run_v4"], "reviewed run first, then seats in order");
   assert.equal(item.moreWorkers, 0);
   assert.equal(item.headline, "Reviewed v", "the title is the reviewed run's");
-  assert.deepEqual(item.workers[0], { runId: "run_vrev", title: "Reviewed v", lane: "glm-pro" });
+  assert.deepEqual(item.workers[0], { runId: "run_vrev", title: "Reviewed v", lane: "glm-pro", q1: null });
   // More than the list cap: the rest is a count.
   const big = splitReview("w", 7);
   const bigItem = itemById(attentionOf(await chain(snapshotOf({ runs: big.runs, consults: [big.consult] }))), "consult_split:shop-api:consult_w");
@@ -1344,7 +1377,7 @@ test("P31 involved workers (real chain): a split review involves the reviewed ru
     workers: { workers: [] },
   }, { refMs: GEN_MS, project: null });
   assert.equal(gone.decide.items[0].headline, null);
-  assert.deepEqual(gone.decide.items[0].workers, [{ runId: "run_not_listed", title: null, lane: null }]);
+  assert.deepEqual(gone.decide.items[0].workers, [{ runId: "run_not_listed", title: null, lane: null, q1: null }]);
 });
 
 test("P32 references (real chain): 'item id [event codes]' with the REAL event numbers; without one the bare run number; same string in both languages", async () => {
@@ -1455,39 +1488,40 @@ test("P35 buildMain: a page without its own retained data is a message (the prob
   assert.deepEqual(mainOf({ ...model.INITIAL_NET, problem: "noToken" }, "overview"), { page: "message", kind: "noToken" });
   // After the Overview's own cycle: Workers (rows + items) has not been polled yet, so it has no data of its own.
   const net = netOf(bodies, ["overview"]);
-  assert.equal(mainOf(net, "overview").page, "overview");
+  assert.equal(mainOf(net, "overview").page, "map");
   assert.deepEqual(mainOf(net, "workers"), { page: "message", kind: "loading" });
   assert.deepEqual(mainOf(net, "attention"), { page: "message", kind: "loading" });
   const all = netOf(bodies);
-  assert.equal(mainOf(all, "workers").page, "workers");
+  assert.equal(mainOf(all, "workers").page, "hist");
   const filtered = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, "shop-api");
   const workers = mainOf(filtered, "workers", { project: "shop-api" });
-  assert.deepEqual([workers.page, workers.project, workers.projectName], ["workers", "shop-api", "shop-api"]);
+  assert.deepEqual([workers.page, workers.project, workers.projectName], ["hist", "shop-api", "shop-api"]);
   assert.deepEqual(Object.keys(workers.bodies).sort(), ["attention", "overview", "workers"], "the page body carries the three bodies of its publication");
   assert.deepEqual(mainOf(all, "workers", { project: "shop-api" }), { page: "message", kind: "loading" }, "data fetched for another filter is not this filter's data");
-  const stale = model.applyCycle(all, { page: "overview", paths: PAGE_PATHS.overview, results: [{ ok: false, reason: "network" }, { ok: false, reason: "network" }] }, GEN_MS + 5000);
-  assert.equal(mainOf(stale, "overview").page, "overview", "stale data is still shown");
+  const stale = model.applyCycle(all, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 5000);
+  assert.equal(mainOf(stale, "map").page, "map", "stale data is still shown");
 });
 
-test("P41 landing on Attention: the fragment carries an optional section, only for Attention, and round-trips", () => {
-  assert.deepEqual([...model.ATTENTION_SECTIONS], ["decide", "anomalies"]);
-  assert.deepEqual(model.parseHash("#attention?section=decide"), { page: "attention", project: null, section: "decide" });
-  assert.deepEqual(model.parseHash("#attention?project=shop-api&section=anomalies"), { page: "attention", project: "shop-api", section: "anomalies" });
-  assert.deepEqual(model.parseHash("#attention?section=resolved"), { page: "attention", project: null, section: null }, "only the two sections");
-  assert.deepEqual(model.parseHash("#workers?section=decide"), { page: "workers", project: null, section: null }, "Attention only");
-  assert.deepEqual(model.parseHash("#overview?section=decide"), { page: "overview", project: null, section: null });
-  assert.deepEqual(model.parseHash("#attention?section=decide&section=anomalies"), { page: "attention", project: null, section: "decide" });
-  assert.equal(model.formatHash("attention", "shop-api", "decide"), "#attention?project=shop-api&section=decide");
-  assert.equal(model.formatHash("attention", null, "anomalies"), "#attention?section=anomalies");
-  assert.equal(model.formatHash("attention", "shop-api"), "#attention?project=shop-api");
-  assert.equal(model.formatHash("workers", "shop-api", "decide"), "#workers?project=shop-api", "a section is Attention-only");
-  assert.equal(model.formatHash("attention", null, "bogus"), "#attention");
-  for (const [page, project, section] of [["attention", "shop-api", "decide"], ["attention", null, "anomalies"], ["workers", "docs-site", null], ["overview", null, null]]) {
-    const hash = model.formatHash(page, project, section);
+test('P41 landing on the Need-you section: the fragment carries section=need on the Now page only (the old decide / anomalies values land there too), and round-trips', () => {
+  assert.deepEqual(model.parseHash('#now?section=need'), { page: 'now', project: null, section: 'need', run: null, lane: null, type: null, status: null, health: null, q: '' });
+  assert.deepEqual(model.parseHash('#now?project=shop-api&section=need').section, 'need');
+  // The old Attention sections land on the Need-you section (the anomalies are listed under it too).
+  assert.equal(model.parseHash('#attention?section=decide').section, 'need');
+  assert.equal(model.parseHash('#attention?section=anomalies').section, 'need');
+  assert.equal(model.parseHash('#now?section=resolved').section, null, 'only the one section');
+  assert.equal(model.parseHash('#hist?section=need').section, null, 'the Now page only');
+  assert.equal(model.parseHash('#map?section=need').section, null);
+  assert.equal(model.parseHash('#now?section=need&section=x').section, 'need', 'of a repeated key the first counts');
+  assert.equal(model.formatHash({ page: 'now', project: 'shop-api', section: 'need' }), '#now?project=shop-api&section=need');
+  assert.equal(model.formatHash({ page: 'hist', project: 'shop-api', section: 'need' }), '#hist?project=shop-api', 'a section is Now-only');
+  assert.equal(model.formatHash({ page: 'now', section: 'bogus' }), '#now');
+  for (const [page, project, section] of [['now', 'shop-api', 'need'], ['now', null, null], ['hist', 'docs-site', null], ['map', null, null]]) {
+    const hash = model.formatHash({ page, project, section });
     const parsed = model.parseHash(hash);
-    assert.equal(model.formatHash(parsed.page, parsed.project, parsed.section), hash, hash);
+    assert.equal(model.formatHash(parsed), hash, hash);
   }
 });
+
 
 // =====================================================================
 // V) VIEWS — against a tiny in-memory DOM
@@ -1563,7 +1597,7 @@ globalThis.document = fakeDocument;
 globalThis.window = fakeWindow;
 after(() => { delete globalThis.document; delete globalThis.window; });
 
-const { renderTopbar, renderMain, selectRefText, focusSection } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderTopbar, renderAlertBar, renderTabbar, renderMain, selectRefText, focusSection } = await import("../../src/owner-dashboard/v2/views.js");
 const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
@@ -1578,456 +1612,353 @@ const noopActions = () => {
     calls,
     navigate: rec("navigate"), clearFilter: rec("clearFilter"), setLang: rec("setLang"), setTheme: rec("setTheme"), select: rec("select"),
     toggleLegacy: rec("toggleLegacy"), toggleResolved: rec("toggleResolved"), copyRef: rec("copyRef"),
-    openWorker: rec("openWorker"), setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"),
-    closeWorker: rec("closeWorker"), setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"),
+    openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
+    setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"),
+    setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"),
   };
 };
-const UI0 = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false });
-/** The Workers page vm of a net: buildMain's body plus the view state (filters live in the fragment). */
-const workersVmOf = (net, view = workers.emptyView()) => workers.workersPage(mainOf(net, "workers", { project: view.project }), view);
+const UI0 = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+/** The History page vm of a net: buildMain's body plus the view state (filters live in the fragment). */
+const workersVmOf = (net, view = workers.emptyView()) => workers.workersPage(mainOf(net, "hist", { project: view.project }), view);
+/** The Now page vm of a net (the Need-you section replaced the Attention page; batch 235a). */
+const nowVmOf = async (project = null, bodies = null) => workers.nowPage(mainOf(netOf(bodies ?? await getShop()), "now", { project }), project);
 
 let shopBodiesOnce = null;
 const getShop = () => (shopBodiesOnce ??= shopChain());
 async function overviewVm(visit = visitAgo(3 * HOUR)) {
-  return mainOf(netOf(await getShop()), "overview", { visit });
+  return workers.mapPage(mainOf(netOf(await getShop()), "map", { visit }));
 }
-async function attentionVm(project = null) {
-  return mainOf(netOf(await getShop()), "attention", { project });
-}
-const topbarOf = (net, page = "overview", nowMs = GEN_MS) => model.buildTopbar(net, page, nowMs);
+const topbarOf = (net, page = "now", nowMs = GEN_MS) => model.buildTopbar(net, page, nowMs);
 
-test("V1 top bar: WAO, three real nav buttons, the counts (solid accent chip / warn outline), freshness, EN | 中 and the theme switch last; a count lands on its own section", async () => {
+test("V1 the thin top bar: WAO + the small word, the freshness words, and the ⋯ menu carrying the language and theme switches; the bar itself has neither nav nor counts", async () => {
   const net = netOf(await getShop());
   const root = region();
   const actions = noopActions();
-  renderTopbar(root, topbarOf(net, "attention"), "en", actions, "dark");
-  assert.deepEqual(withText(root, "WAO").map((n) => n.className), ["brand"]);
-  const nav = byTag(root, "nav")[0];
-  const buttons = byTag(nav, "button");
-  assert.deepEqual(buttons.map((b) => b.textContent), ["Overview", "Workers", "Attention"]);
-  for (const b of buttons) assert.equal(b.getAttribute("type"), "button", "a real button, keyboard reachable");
-  assert.deepEqual(buttons.map((b) => b.getAttribute("aria-current")), [null, null, "page"]);
+  renderTopbar(root, topbarOf(net, "now"), "en", actions, "dark", false);
+  assert.deepEqual(byClass(root, "brand").map((n) => n.children[0].textContent), ["WAO"]);
+  assert.equal(byClass(root, "brand-sub")[0].textContent, "Dashboard");
+  // Freshness with its square; a status, not a control.
+  const fresh = byClass(root, "fresh")[0];
+  assert.equal(fresh.getAttribute("role"), "status");
+  assert.equal(fresh.textContent, "Live");
+  // The menu button; the menu itself is not drawn while closed.
+  const menuBtn = byClass(root, "menu-btn")[0];
+  assert.equal(menuBtn.getAttribute("type"), "button");
+  assert.equal(menuBtn.textContent, "⋯");
+  assert.equal(byClass(root, "menu").length, 0, "closed: no menu");
+  assert.equal(byClass(root, "nav-btn").length, 0, "the nav buttons are the tab bar's now");
+  assert.equal(byClass(root, "badge").length, 0, "the counts are the Need-you bar's now");
+  menuBtn.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleMenu", true]);
+  // Open: language EN | 中 and the theme switch, in the menu.
+  const open = region();
+  renderTopbar(open, topbarOf(net, "now"), "en", actions, "dark", true);
+  const menu = byClass(open, "menu")[0];
+  const buttons = byTag(menu, "button");
+  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"], ["Dark", "true"]]);
+  for (const b of buttons) assert.equal(b.getAttribute("type"), "button");
   buttons[1].click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "workers", null]);
-  // Counts: the whole Needs-you badge is the one solid accent chip; Alerts is the warn outline (the real counts: 3 and 4).
-  const needs = byClass(root, "badge-needsYou")[0];
-  const alerts = byClass(root, "badge-alerts")[0];
-  assert.equal(needs.textContent, "Needs you3");
-  assert.equal(alerts.textContent, "Alerts4");
-  assert.ok(needs.className.split(" ").includes("badge-accent"), "needs you above zero: the solid accent chip");
-  assert.ok(alerts.className.split(" ").includes("badge-warn"), "alerts above zero: the warn outline");
-  needs.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "decide"], "Needs you lands on the decide section");
-  alerts.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", null, "anomalies"], "Alerts lands on the anomalies section");
-  // Freshness, language, and the theme switch beside it.
-  assert.equal(byClass(root, "fresh")[0].textContent, "Polling 5s");
-  assert.equal(byClass(root, "fresh")[0].getAttribute("role"), "status");
-  const side = byClass(root, "topbar-side")[0];
-  const langGroup = find(root, (n) => n.getAttribute("aria-label") === "Language")[0];
-  assert.deepEqual(byTag(langGroup, "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"]]);
-  byTag(langGroup, "button")[1].click();
   assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
-  const theme = byClass(root, "theme-btn")[0];
-  assert.equal(theme.getAttribute("type"), "button");
-  assert.equal(theme.textContent, "Dark", "the button names the current theme");
-  assert.equal(theme.getAttribute("aria-pressed"), "true", "pressed while dark");
-  theme.click();
+  buttons[2].click();
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
-test("V1b the theme switch reads both languages and both states", () => {
+test("V1b the theme switch reads both languages and both states (in the menu)", () => {
   for (const [lang, dark, light] of [["en", "Dark", "Light"], ["zh", "深色", "浅色"]]) {
     const rootDark = region();
-    renderTopbar(rootDark, { page: "overview", counts: null, tones: { needsYou: "gray", alerts: "gray" }, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "dark");
+    renderTopbar(rootDark, { page: "now", counts: null, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "dark", true);
     assert.equal(byClass(rootDark, "theme-btn")[0].textContent, dark);
     assert.equal(byClass(rootDark, "theme-btn")[0].getAttribute("aria-pressed"), "true");
     const rootLight = region();
-    renderTopbar(rootLight, { page: "overview", counts: null, tones: { needsYou: "gray", alerts: "gray" }, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "light");
+    renderTopbar(rootLight, { page: "now", counts: null, freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "light", true);
     assert.equal(byClass(rootLight, "theme-btn")[0].textContent, light);
     assert.equal(byClass(rootLight, "theme-btn")[0].getAttribute("aria-pressed"), "false");
   }
 });
 
-test("V2 top bar: zero turns label AND number gray (no solid chip, no outline); no data reads as dashes", async () => {
-  const empty = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
+test("V2 the Need-you bar: above zero it is one button — 需要你, the count, the two sentences, the way in; zero or no data draws nothing", async () => {
+  const net = netOf(await getShop());
   const root = region();
-  renderTopbar(root, topbarOf(netOf(empty)), "en", noopActions());
-  for (const cls of ["badge-needsYou", "badge-alerts"]) {
-    const badge = byClass(root, cls)[0];
-    assert.ok(badge.className.split(" ").includes("badge-gray"), `${cls} is gray at zero`);
-    assert.ok(!/badge-(accent|warn)/.test(badge.className));
-    assert.match(badge.textContent, /^(Needs you|Alerts)/, "the words are there, no block");
-    assert.match(badge.textContent, /0$/);
-  }
+  const actions = noopActions();
+  renderAlertBar(root, topbarOf(net, "now"), "en", actions);
+  const bar = byClass(root, "alert")[0];
+  assert.equal(bar.tag, "button", "the bar is one real button");
+  assert.equal(byClass(bar, "alert-k")[0].textContent, "Needs you");
+  assert.equal(byClass(bar, "alert-n")[0].textContent, "7", "3 waiting + 4 in trouble");
+  assert.equal(byClass(bar, "alert-x")[0].textContent, "3 awaiting your decision · 4 in trouble");
+  bar.click();
+  assert.deepEqual(actions.calls.pop(), ["navigate", "now", null, "need"]);
+  const zh = region();
+  renderAlertBar(zh, topbarOf(net, "now"), "zh", actions);
+  assert.equal(byClass(zh, "alert-k")[0].textContent, "需要你");
+  assert.equal(byClass(zh, "alert-x")[0].textContent, "3 件等主控拍板 · 4 件出了状况");
+  // Nothing to act on: no bar at all (the app hides the region).
+  const calm = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
+  const quiet = region();
+  renderAlertBar(quiet, topbarOf(netOf(calm), "now"), "en", actions);
+  assert.equal(byClass(quiet, "alert").length, 0);
   const cold = region();
-  renderTopbar(cold, topbarOf(model.INITIAL_NET), "en", noopActions());
-  assert.equal(byClass(cold, "badge-needsYou")[0].textContent, "Needs you—");
-  assert.equal(byClass(cold, "fresh")[0].textContent, "Loading…");
+  renderAlertBar(cold, { counts: null, freshness: { kind: "loading", sinceMs: null } }, "en", actions);
+  assert.equal(byClass(cold, "alert").length, 0);
 });
 
-test("V3 top bar freshness: Polling 5s / Stale since HH:MM / plain Stale / nothing for a missing token", () => {
+test("V3 the freshness words: Live while fresh, Polling while nothing is loaded, Offline · last HH:MM when stale", () => {
   const text = (freshness, lang = "en") => {
     const root = region();
-    renderTopbar(root, { page: "overview", counts: null, tones: { needsYou: "gray", alerts: "gray" }, freshness }, lang, noopActions());
+    renderTopbar(root, { page: "now", counts: null, freshness }, lang, noopActions(), "dark", false);
     return byClass(root, "fresh")[0].textContent;
   };
   const at = new Date(2026, 10, 26, 10, 41).getTime();
-  assert.equal(text({ kind: "polling", sinceMs: null }), "Polling 5s");
-  assert.equal(text({ kind: "stale", sinceMs: at }), "Stale since 10:41");
-  assert.equal(text({ kind: "stale", sinceMs: at }, "zh"), "过期自 10:41");
-  assert.equal(text({ kind: "stale", sinceMs: null }), "Stale");
+  assert.equal(text({ kind: "polling", sinceMs: null }), "Live");
+  assert.equal(text({ kind: "polling", sinceMs: null }, "zh"), "实时");
+  assert.equal(text({ kind: "loading", sinceMs: null }), "Polling");
+  assert.equal(text({ kind: "loading", sinceMs: null }, "zh"), "轮询");
+  assert.equal(text({ kind: "stale", sinceMs: at }), "Offline · last 10:41");
+  assert.equal(text({ kind: "stale", sinceMs: at }, "zh"), "已断开 · 最后 10:41");
+  assert.equal(text({ kind: "stale", sinceMs: null }), "Offline");
   assert.equal(text({ kind: "idle", sinceMs: null }), "");
-  assert.equal(text({ kind: "polling", sinceMs: null }, "zh"), "轮询 5 秒");
 });
 
-test("V3b a snapshot that stops being renewed turns the label to Stale since the moment it crossed 30s (from the real state)", async () => {
-  const net = netOf(await getShop(), ["overview"], model.INITIAL_NET, GEN_MS);
+test("V3b a snapshot that stops being renewed turns the words to Offline · last the moment it crossed 30s (from the real state)", async () => {
+  const net = netOf(await getShop(), ["map"], model.INITIAL_NET, GEN_MS);
   const label = (nowMs) => {
     const root = region();
-    renderTopbar(root, topbarOf(net, "overview", nowMs), "en", noopActions());
+    renderTopbar(root, topbarOf(net, "map", nowMs), "en", noopActions(), "dark", false);
     return byClass(root, "fresh")[0].textContent;
   };
-  assert.equal(label(GEN_MS + 5000), "Polling 5s");
-  assert.equal(label(GEN_MS + 30_000), "Polling 5s");
-  assert.equal(label(GEN_MS + 31_000), `Stale since ${i18n.formatClock(GEN_MS + 30_000)}`);
-  assert.equal(label(GEN_MS + 10 * MIN), `Stale since ${i18n.formatClock(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
+  assert.equal(label(GEN_MS + 5000), "Live");
+  assert.equal(label(GEN_MS + 30_000), "Live");
+  assert.equal(label(GEN_MS + 31_000), `Offline · last ${i18n.formatClock(GEN_MS + 30_000)}`);
+  assert.equal(label(GEN_MS + 10 * MIN), `Offline · last ${i18n.formatClock(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
 });
-
-test("V4 Overview (real chain): headline, since-line, project blocks, markers and rows as drawn text", async () => {
-  const root = region();
-  renderMain(root, await overviewVm(), "en", UI0(), noopActions());
-  assert.equal(byClass(root, "headline")[0].textContent, "3 projects · 6 workers running · 3 starting");
-  assert.equal(byClass(root, "since")[0].textContent, "Since your last visit (3h ago): 6 finished · 2 failed");
-  assert.deepEqual(byClass(root, "project-name").map((n) => n.textContent), ["shop-api", "docs-site", "mobile-app"]);
-  assert.deepEqual(byClass(root, "marker").map((n) => n.textContent), ["3 need you", "4 alerts"]);
-  assert.match(byClass(root, "idle-note")[0].textContent, /^idle · last run finished 5h ago$/);
-  assert.deepEqual(byClass(root, "type-row").map((n) => byClass(n, "c-type")[0].textContent), ["Coding", "Research", "Delivery review", "Coding", "Image"]);
-  const [code, research, review, , image] = byClass(root, "type-row");
-  assert.equal(byClass(code, "c-count")[0].textContent, "3");
-  assert.equal(byClass(code, "c-lanes")[0].textContent, "glm-pro, opus");
-  assert.equal(byClass(code, "c-longest")[0].textContent, "longest 38m");
-  assert.equal(byClass(code, "flag")[0].textContent, "run_r1silent 40m");
-  assert.equal(byClass(research, "flag")[0].textContent, "1 starting", "Starting, not queued");
-  assert.equal(byClass(review, "flag")[0].textContent, "2 of 3 seats in", "a review row says how many seats have arrived");
-  assert.equal(byClass(image, "flag")[0].textContent, "2 starting");
-  const lane = byClass(root, "lanes")[0];
-  assert.equal(byClass(lane, "lanes-title")[0].textContent, "Lanes");
-  assert.equal(byClass(lane, "lanes-use")[0].textContent, "6 in use");
-  assert.match(byClass(lane, "flag")[0].textContent, /^kimi throttled, last seen \d\d:\d\d$/);
-  assert.ok(!/queued/i.test(root.textContent), "never 'queued'");
-});
-
-test("V5 Overview: a project name opens Workers with its filter; the red marker lands on Needs you, the amber one on Alerts", async () => {
+test("V4 the Map (real chain): project blocks with the run count, progress squares, run rows that open the detail; no summary line, no markers, never 'queued'", async () => {
   const root = region();
   const actions = noopActions();
   renderMain(root, await overviewVm(), "en", UI0(), actions);
-  const nameButtons = byTag(byClass(root, "project-name")[0], "button");
-  assert.equal(nameButtons.length, 1, "the project name is a real button");
-  assert.equal(nameButtons[0].getAttribute("type"), "button");
-  nameButtons[0].click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "workers", "shop-api"]);
-  const [needs, alert] = byClass(root, "marker");
-  assert.equal(needs.tag, "button");
-  needs.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", "shop-api", "decide"], "red → the Needs you section");
-  alert.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "attention", "shop-api", "anomalies"], "amber → the Alerts section");
-  byTag(byClass(root, "project-name")[2], "button")[0].click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "workers", "mobile-app"], "an idle project too");
+  assert.equal(byClass(root, "headline").length, 0, "no headline line (the prototype's map has none)");
+  assert.equal(byClass(root, "since").length, 0, "no since-your-visit line here");
+  assert.equal(byClass(root, "marker").length, 0, "no markers: the blocks are ORDERED by the same facts instead");
+  const blocks = byClass(root, "proj");
+  assert.deepEqual(blocks.map((b) => byClass(b, "ph")[0].children[0].textContent), ["shop-api", "docs-site", "mobile-app"], "the heads name the projects, the one with something for you first");
+  const rows = byClass(blocks[0], "rn");
+  assert.ok(rows.length > 0, "the runs are rows");
+  const solo = rows.find((r) => r.getAttribute("data-fk") === "rn:run_r1");
+  assert.ok(solo, "a row per run, addressable by run");
+  solo.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_r1"]);
+  assert.ok(!/queued/i.test(root.textContent), "never 'queued'");
 });
 
-test("V6 Overview in 中文 (real chain): interface words change, data does not; same grid, same blocks; seats read 已到 2 / 3 席", async () => {
+test("V5 the Map: a merged review is one row with its own expander; the row opens a seat's detail", async () => {
+  const root = region();
+  const actions = noopActions();
+  renderMain(root, await overviewVm(), "en", UI0(), actions);
+  const groupRow = find(root, (n) => n.className.split(" ").includes("rn") && find(n, (c) => c.className.split(" ").includes("rn-x")).length > 0)[0];
+  assert.ok(groupRow, "the review is one row with an expander");
+  byClass(groupRow, "rn-main")[0].click();
+  assert.equal(actions.calls.at(-1)[0], "openRun", "the row itself opens a seat's detail");
+  const chev = byClass(groupRow, "rn-x")[0];
+  chev.click();
+  const [kind, key] = actions.calls.at(-1);
+  assert.equal(kind, "toggleCardFold", "the expander folds the seats");
+  assert.match(key, /^map:/, "the fold key is the map's own namespace");
+});
+
+test("V6 the Map in Chinese (real chain): interface words change, data does not; the same blocks", async () => {
   const vm = await overviewVm();
   const en = region();
   const zh = region();
   renderMain(en, vm, "en", UI0(), noopActions());
   renderMain(zh, vm, "zh", UI0(), noopActions());
-  assert.equal(byClass(zh, "headline")[0].textContent, "3 个项目 · 6 个 worker 运行中 · 3 个启动中");
-  assert.equal(byClass(zh, "since")[0].textContent, "上次来访（3 小时前）后：完成 6 项 · 失败 2 项");
-  assert.deepEqual(byClass(zh, "marker").map((n) => n.textContent), ["3 项需要你", "4 项异常"]);
-  assert.deepEqual(byClass(zh, "type-row").map((n) => byClass(n, "c-type")[0].textContent), ["写代码", "调研", "交付会审", "写代码", "生图"]);
-  assert.equal(byClass(byClass(zh, "type-row")[2], "flag")[0].textContent, "已到 2 / 3 席");
-  assert.match(byClass(zh, "idle-note")[0].textContent, /^空闲 · 上次运行结束于 5 小时前$/);
-  assert.match(byClass(zh, "lanes")[0].textContent, /车道6 条在用kimi 限流，最近观测于/);
-  // Verbatim data: project names, lane names, run numbers.
-  const data = (root) => ({
-    names: byClass(root, "project-name").map((n) => n.textContent),
-    lanes: byClass(root, "c-lanes").map((n) => n.textContent),
-    runs: find(root, (n) => n.className.split(" ").includes("flag") && /run_/.test(n.textContent)).map((n) => byClass(n, "mono")[0].textContent),
-  });
-  assert.deepEqual(data(zh), data(en));
-  const shape = (root) => JSON.stringify([byClass(root, "project").length, byClass(root, "type-row").length, byClass(root, "marker").length, byTag(root, "button").length]);
+  assert.match(byClass(zh, "ph")[0].textContent, /个运行/, "the head's count reads in Chinese");
+  // Verbatim data: project names, lane names.
+  const names = (root) => byClass(root, "proj").map((b) => byClass(b, "ph")[0].children[0].textContent);
+  const lanes = (root) => find(root, (n) => n.className.split(" ").includes("sub")).map((n) => n.textContent.split(" · ")[0]);
+  assert.deepEqual(names(zh), names(en));
+  assert.deepEqual(lanes(zh), lanes(en));
+  const shape = (root) => JSON.stringify([byClass(root, "proj").length, byClass(root, "rn").length, byTag(root, "button").length]);
   assert.equal(shape(zh), shape(en));
 });
 
-test("V7 Overview: first visit says so; a capped list writes '≥ N'; empty directory; truncated notice", async () => {
+test("V7 the Map: a capped list says so; an empty directory says so", async () => {
   const bodies = await getShop();
-  const first = region();
-  renderMain(first, mainOf(netOf(bodies, ["overview"]), "overview", { visit: visitFirst() }), "en", UI0(), noopActions());
-  assert.equal(byClass(first, "since")[0].textContent, "No earlier visit on record · last 24h: 7 finished · 2 failed");
-  assert.equal(byClass(first, "note").length, 0, "no notice when the list is complete");
-  // The Workers list was capped: the counts are a lower bound, the notice is shown.
+  const clean = region();
+  renderMain(clean, workers.mapPage(mainOf(netOf(bodies, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
+  assert.equal(byClass(clean, "note").length, 0, "no notice when the list is complete");
+  // The runs list was capped: the notice is shown (the blocks may be incomplete).
   const capped = { ...bodies, workers: { ...bodies.workers, truncated: true } };
   const root = region();
-  renderMain(root, mainOf(netOf(capped, ["overview"]), "overview", { visit: visitAgo(3 * HOUR) }), "en", UI0(), noopActions());
-  assert.equal(byClass(root, "since")[0].textContent, "Since your last visit (3h ago): ≥ 6 finished · ≥ 2 failed");
+  renderMain(root, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
   assert.equal(byClass(root, "note").length, 1, "the truncation notice");
   const zh = region();
-  renderMain(zh, mainOf(netOf(capped, ["overview"]), "overview", { visit: visitAgo(3 * HOUR) }), "zh", UI0(), noopActions());
-  assert.equal(byClass(zh, "since")[0].textContent, "上次来访（3 小时前）后：完成 ≥ 6 项 · 失败 ≥ 2 项");
-  // Visited three days ago: the text says only the last 24h are counted.
-  const old = region();
-  renderMain(old, mainOf(netOf(bodies, ["overview"]), "overview", { visit: visitAgo(3 * DAY) }), "en", UI0(), noopActions());
-  assert.equal(byClass(old, "since")[0].textContent, "Since your last visit (3d ago; only the last 24h are counted): 7 finished · 2 failed");
+  renderMain(zh, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "zh", UI0(), noopActions());
+  assert.equal(byClass(zh, "note").length, 1, "same notice in Chinese");
   // Empty directory.
   const nothing = await chain(snapshotOf({ projects: [], runs: [] }));
   const root2 = region();
-  renderMain(root2, mainOf(netOf(nothing, ["overview"]), "overview"), "en", UI0(), noopActions());
-  assert.equal(byClass(root2, "headline")[0].textContent, "0 projects · 0 workers running");
+  renderMain(root2, workers.mapPage(mainOf(netOf(nothing, ["map"]), "map")), "en", UI0(), noopActions());
   assert.equal(byClass(root2, "empty")[0].textContent, "No projects yet.");
-  assert.equal(byClass(root2, "lanes").length, 0, "no lane row when nothing is throttled");
+  assert.equal(byClass(root2, "proj").length, 0);
 });
 
-test("V8 Attention (real chain): two sections with symbol + words + count; collapsed rows; resolved and the older group folded", async () => {
+test("V8 the Now page (real chain): numbered sections, Need-you first (decide cards, then anomaly rows, the older group folded), then Running, Finished, Lanes", async () => {
   const root = region();
-  renderMain(root, await attentionVm(), "en", UI0(), noopActions());
-  const [needs, alerts, resolved] = byClass(root, "section");
-  assert.equal(byClass(needs, "section-title")[0].textContent, "Needs you3", "the count includes the older group");
-  assert.equal(byClass(alerts, "section-title")[0].textContent, "Alerts4");
-  assert.equal(byClass(needs, "sort-hint")[0].textContent, "involved workers › duration");
-  const rowTitles = (section) => byClass(section, "item-title").map((n) => n.textContent);
-  assert.deepEqual(rowTitles(needs), ["Delivery review split · Order export", "Verification failed · Refactor payment module"], "the older group is not listed until opened");
-  assert.deepEqual(byClass(needs, "item-meta").map((n) => n.textContent), ["shop-api · 4 workers · 25m", "shop-api · 12m"], "4 = the reviewed run and its three seats");
-  assert.deepEqual(rowTitles(alerts), ["Failed · Throttled", "Failed · Broke", "Silent · Migrate orders table", "Lane throttled · kimi"]);
-  const legacy = byClass(needs, "legacy")[0];
-  assert.equal(byClass(legacy, "disclosure")[0].textContent, "Older than 7 days (1)", "only the count");
-  assert.equal(byClass(legacy, "item").length, 0);
-  assert.equal(byClass(resolved, "disclosure")[0].getAttribute("aria-expanded"), "false");
-  assert.equal(byClass(resolved, "item").length, 0, "collapsed by default");
-  for (const b of byClass(root, "item-btn")) {
-    assert.equal(b.tag, "button");
-    assert.equal(b.getAttribute("type"), "button");
-    assert.equal(b.getAttribute("aria-expanded"), "false");
+  const actions = noopActions();
+  const vm = await nowVmOf();
+  renderMain(root, vm, "en", UI0(), actions);
+  const secs = byClass(root, "sec");
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
+    [["01", "Needs you", "7"], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Finished", null], ["04", "Lanes", null]]);
+  // The Need-you header is the landing mark, focusable by code only.
+  const needTitle = find(root, (n) => n.getAttribute("data-section-title") === "need")[0];
+  assert.equal(needTitle.getAttribute("tabindex"), "-1");
+  // Decide items are cards (the split review first — the list's own order), the anomalies compact rows under them.
+  const needCards = byClass(root, "card").filter((card) => find(card, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length > 0);
+  assert.deepEqual(needCards.map((card) => byClass(card, "card-title")[0].textContent),
+    vm.need.decide.items.map((item) => item.headline ?? item.id), "one card per decide item, in the section's order");
+  const split = needCards[0];
+  assert.ok(byClass(split, "seat").length >= 2, "the split review's card shows its seats");
+  assert.ok(byClass(split, "copybox").length === 1, "and its copy box");
+  const second = needCards[1];
+  assert.ok(byClass(second, "stages").length === 1, "the failed verification's card shows its track");
+  const anomRows = find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:"));
+  assert.equal(anomRows.length, vm.need.anomalies.items.length, "one compact row per anomaly");
+  const legacy = byClass(root, "legacy");
+  assert.equal(legacy.length, 1, "the decide half has an older-than-7-days fold (the anomalies half has none here)");
+  assert.equal(byClass(legacy[0], "disclosure")[0].textContent, "Older than 7 days (1)");
+  assert.equal(byClass(legacy[0], "card").length + byClass(legacy[0], "row").length, 0, "folded by default");
+});
+
+test("V8b anomaly rows show the title, the kind as the reason and how long ago — a run-backed row opens that run, a lane item stands as text", async () => {
+  const root = region();
+  const actions = noopActions();
+  const vm = await nowVmOf();
+  renderMain(root, vm, "en", UI0(), actions);
+  const rows = Object.fromEntries(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:"))
+    .map((n) => [n.getAttribute("data-fk"), n]));
+  const failed = rows["anom:failed:run_rl"];
+  assert.ok(failed.tag === "button");
+  assert.equal(byClass(failed, "row-title")[0].textContent, "Throttled");
+  assert.match(byClass(failed, "row-sub")[0].textContent, /^Failed · /);
+  failed.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_rl"]);
+  const laneItem = rows["anom:rate_limited:kimi"];
+  assert.ok(laneItem, "the lane's own alert is there");
+  if (laneItem.tag === "button") {
+    laneItem.click();
+    assert.match(actions.calls.pop()[1], /^run_/, "a run-backed lane item opens the run it names");
   }
+  // A silent run's row: the kind names the reason; no follow-up fact is invented.
+  const silent = rows["anom:silent:run_r1"];
+  assert.equal(byClass(silent, "row-title")[0].textContent, "Migrate orders table");
+  assert.match(byClass(silent, "row-sub")[0].textContent, /^Silent · /);
 });
 
-test("V8b Alerts rows show run, lane and follow-up in the row itself — and invent nothing", async () => {
-  const root = region();
-  renderMain(root, await attentionVm(), "en", UI0(), noopActions());
-  const alerts = byClass(root, "section")[1];
-  const meta = Object.fromEntries(byClass(alerts, "item").map((li) => [byClass(li, "item-btn")[0].getAttribute("data-fk"), byClass(li, "item-meta")[0].textContent]));
-  // run_rl failed on kimi (its lane), no follow-up known; run_f3 on glm-pro.
-  assert.equal(meta["item:failed:run_rl"], "shop-api · kimi · run_rl · no follow-up · 35m");
-  assert.equal(meta["item:failed:run_f3"], "shop-api · glm-pro · run_f3 · no follow-up · 30m");
-  // A silent run has no follow-up fact in the data: none is written (no "no follow-up").
-  assert.equal(meta["item:silent:run_r1"], "shop-api · glm-pro · run_r1 · 40m");
-  // A lane item is about the lane: its title names it; the row shows projects and duration.
-  assert.equal(meta["item:rate_limited:kimi"], "shop-api · 35m");
-  assert.ok(!/follow-up/i.test(meta["item:silent:run_r1"] + meta["item:rate_limited:kimi"]), "only a failure has a follow-up fact");
-  // A failure with a follow-up already running says so.
-  const rerun = await chain(snapshotOf({ runs: [
-    snapRun("run_a", { title: "A", state: "failed", terminalAt: ago(3 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapLive("run_a2", { lineageRootRunId: "run_a", startedAt: ago(2 * HOUR) }),
-  ] }));
-  const root2 = region();
-  renderMain(root2, mainOf(netOf(rerun), "attention"), "zh", UI0(), noopActions());
-  assert.equal(byClass(byClass(root2, "section")[1], "item-meta")[0].textContent, "shop-api · glm-pro · run_a · 后续：运行中 · 3 小时");
-});
-
-test("V8c a failure whose retry has already started and failed again says so — in the row and in the detail, in both languages (never 'unknown')", async () => {
+test("V8c a failure whose retry has already started ranks last (the model's own order), still — never 'unknown'", async () => {
   const bodies = await chain(snapshotOf({ runs: [
     snapRun("run_first", { title: "Export orders", state: "failed", terminalAt: ago(3 * HOUR), terminalSeq: 21, failure: { category: "provider_error", code: "backend_error" } }),
     snapRun("run_retry1", { title: "Export orders (retry)", retryOf: "run_first", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(100 * MIN), failure: { category: "provider_error", code: "backend_error" } }),
     snapLive("run_retry2", { title: "Export orders (retry 2)", retryOf: "run_first", startedAt: ago(30 * MIN) }),
+    snapRun("run_b", { title: "B", state: "failed", terminalAt: ago(2 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
   ] }));
-  const vm = mainOf(netOf(bodies), "attention");
-  const first = vm.anomalies.items.find((i) => i.id === "failed:run_first");
-  assert.equal(first.followUp, "exists");
-  assert.deepEqual(first.followUpRuns, [{ runId: "run_retry1", state: "failed" }, { runId: "run_retry2", state: "running" }]);
-  // The newest retry is running: the row says "running"; the detail lists both retries with their states.
-  const en = region();
-  renderMain(en, vm, "en", { ...UI0(), selected: "failed:run_first" }, noopActions());
-  assert.match(byClass(en, "item-meta").map((n) => n.textContent).find((m) => m.includes("run_first")), /follow-up: running/);
-  assert.match(byClass(en, "row-detail")[0].textContent, /Follow-upfollow-up: running.*run_retry1 · failed.*run_retry2 · running/);
-  const zh = region();
-  renderMain(zh, vm, "zh", { ...UI0(), selected: "failed:run_first" }, noopActions());
-  assert.match(byClass(zh, "row-detail")[0].textContent, /后续后续：运行中.*run_retry1 · 失败.*run_retry2 · 运行中/);
-  // Only the failed retry is left (the other one is gone): the row says it failed.
-  const onlyFailed = await chain(snapshotOf({ runs: [
-    snapRun("run_first", { title: "Export orders", state: "failed", terminalAt: ago(3 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapRun("run_retry1", { title: "Export orders (retry)", retryOf: "run_first", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(100 * MIN), failure: { category: "provider_error", code: "backend_error" } }),
-  ] }));
-  const rowOf = (lang) => {
-    const root = region();
-    renderMain(root, mainOf(netOf(onlyFailed), "attention"), lang, UI0(), noopActions());
-    return byClass(root, "item").map((li) => byClass(li, "item-meta")[0].textContent).find((m) => m.includes("run_first"));
-  };
-  assert.equal(rowOf("en"), "shop-api · glm-pro · run_first · follow-up: failed · 3h");
-  assert.equal(rowOf("zh"), "shop-api · glm-pro · run_first · 后续：失败 · 3 小时");
-  // A failed retry is not a disposition in progress: it does not push the item down the list.
-  const sortSnap = await chain(snapshotOf({ runs: [
-    snapRun("run_a", { state: "failed", terminalAt: ago(5 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapRun("run_a_retry", { retryOf: "run_a", state: "failed", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapRun("run_b", { state: "failed", terminalAt: ago(2 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapRun("run_c", { state: "failed", terminalAt: ago(4 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-    snapLive("run_c_retry", { retryOf: "run_c", startedAt: ago(3 * HOUR) }),
-  ] }));
-  const order = ids(attentionOf(sortSnap).anomalies.items).filter((id) => id.startsWith("failed:run_") && !id.includes("retry"));
-  // run_a (5h, its retry failed) and run_b (2h, none) come before run_c (its retry is RUNNING), longest first.
-  assert.deepEqual(order, ["failed:run_a", "failed:run_b", "failed:run_c"]);
+  const vm = workers.nowPage(mainOf(netOf(bodies), "now"), null);
+  const order = vm.need.anomalies.items.map((item) => item.id).filter((id) => id.startsWith("failed:run_") && !id.includes("retry"));
+  assert.deepEqual(order, ["failed:run_b", "failed:run_first"], "a retry in progress pushes the item to the end; the longest lasting of the rest first");
+  assert.equal(vm.need.anomalies.items.find((item) => item.id === "failed:run_first").followUp, "exists");
+  assert.deepEqual(vm.need.anomalies.items.find((item) => item.id === "failed:run_first").followUpRuns.map((run) => run.state), ["failed", "running"]);
 });
-test("V9 Attention: rows are buttons; selecting expands one row — project, delivery version, workers incl. seats, evidence with event numbers, Copy ref", async () => {
-  const vm = await attentionVm();
+
+test("V9 a Need-you card: the copy box copies the ask with the reference at the end — the same words' shape in both languages; the details fold names project, lane, started, reference", async () => {
+  const vm = await nowVmOf();
   const root = region();
   const actions = noopActions();
-  const first = vm.decide.items[0];
-  assert.equal(first.id, "consult_split:shop-api:consult_order");
-  renderMain(root, vm, "en", { ...UI0(), selected: first.id }, actions);
-  const open = byClass(root, "item-selected");
-  assert.equal(open.length, 1, "only the selected row is open");
-  const btn = byClass(open[0], "item-btn")[0];
-  assert.equal(btn.getAttribute("aria-expanded"), "true");
-  const detail = byClass(open[0], "row-detail")[0];
-  assert.equal(btn.getAttribute("aria-controls"), detail.getAttribute("id"));
-  assert.deepEqual(byTag(detail, "dt").map((n) => n.textContent), ["Project", "Delivery version", "Workers", "Since", "Lasting", "Involved workers", "Observed from", "Reference"]);
-  const text = detail.textContent;
-  assert.match(text, /Delivery versionaaaaaaaa/, "the reviewed run's commit, short");
-  for (const runId of ["run_rev", "run_s1", "run_s2", "run_r4"]) assert.ok(text.includes(runId), `${runId} is listed`);
-  assert.match(text, /run_rev · Order export · glm-pro/);
-  assert.match(text, /run_s1#0012 · \d\d:\d\d/, "the evidence carries the real event number");
-  assert.match(text, /run_s2#0014 · \d\d:\d\d/);
-  assert.ok(!text.includes("no event number"));
-  assert.equal(byTag(detail, "code")[0].textContent, "consult_split:shop-api:consult_order [run_s1#0012 run_s2#0014]");
-  const copy = byClass(detail, "btn")[0];
-  assert.equal(copy.textContent, "Copy ref");
-  copy.click();
-  assert.deepEqual(actions.calls.pop(), ["copyRef", first]);
-  assert.equal(byClass(detail, "btn").length, 1, "no Open worker button in this batch");
-  assert.ok(!/Open worker/i.test(root.textContent));
-  btn.click();
-  assert.deepEqual(actions.calls.pop(), ["select", first.id]);
+  const item = vm.need.decide.items[0];
+  renderMain(root, vm, "en", UI0(), actions);
+  const cardBtn = find(root, (n) => n.getAttribute("data-fk") === `need:${item.id}`)[0];
+  assert.ok(cardBtn, "the card's main button");
+  const copyBtn = find(byClass(root, "copybox")[0], (n) => n.tag === "button")[0];
+  assert.ok(copyBtn);
+  copyBtn.click();
+  const call = actions.calls.pop();
+  assert.equal(call[0], "copyRef");
+  assert.equal(call[1].id, item.id);
+  assert.ok(call[2].endsWith(item.ref), "the phrase ends with the reference");
+  assert.ok(call[2].startsWith("Look into") || call[2].startsWith("Handle"), `${call[2]}: an ask, not just the code`);
+  // The fold: 项目 / 车道 / 开始 / 引用.
+  const foldBtn = find(root, (n) => n.getAttribute("data-fk") === `acc:need:${item.id}`)[0];
+  foldBtn.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleCardFold", `need:${item.id}`]);
+  const openRoot = region();
+  renderMain(openRoot, vm, "en", { ...UI0(), folds: { [`need:${item.id}`]: true } }, actions);
+  const kv = byClass(openRoot, "kv")[0];
+  const labels = byTag(kv, "dt").map((n) => n.textContent);
+  assert.deepEqual(labels.filter((l) => l !== "Delivered"), ["Project", "Lane", "Started", "Reference"]);
+  assert.equal(byTag(kv, "code")[0].textContent, item.ref);
+  // 中文: the ask's words change; the reference does not.
+  const zhRoot = region();
+  const zhActions = noopActions();
+  renderMain(zhRoot, vm, "zh", UI0(), zhActions);
+  const zhCopy = find(byClass(zhRoot, "copybox")[0], (n) => n.tag === "button")[0];
+  zhCopy.click();
+  const zhCall = zhActions.calls.pop();
+  assert.ok(zhCall[2].endsWith(item.ref));
+  assert.ok(zhCall[2] !== call[2]);
+  assert.equal(byTag(byClass(zhRoot, "copybox")[0], "button")[0].textContent, "复制引用");
 });
 
-test("V9b a failed row's detail: reason and follow-up; evidence without an event number is flagged", async () => {
-  const bare = await chain(snapshotOf({ runs: [snapRun("run_nb", { title: "No number", state: "failed", terminalAt: ago(HOUR), failure: { category: "provider_error", code: "backend_error" } })] }));
-  const vm = mainOf(netOf(bare), "attention");
+test("V10 opening a run from the Now page goes through the fragment, from every kind of row", async () => {
+  const vm = await nowVmOf();
   const root = region();
-  renderMain(root, vm, "en", { ...UI0(), selected: "failed:run_nb" }, noopActions());
-  const detail = byClass(root, "row-detail")[0];
-  assert.deepEqual(byTag(detail, "dt").map((n) => n.textContent), ["Project", "Workers", "Reason", "Follow-up", "Since", "Lasting", "Involved workers", "Observed from", "Reference"]);
-  assert.match(detail.textContent, /Reasonprovider_error · backend_error/);
-  assert.match(detail.textContent, /Follow-upno follow-up/);
-  assert.match(detail.textContent, /run_nb · \d\d:\d\d · no event number/);
-  assert.equal(byTag(detail, "code")[0].textContent, "failed:run_nb [run_nb]");
-  // The same item with a real event number: no flag, and the code carries it.
-  const numbered = await getShop();
-  const vm2 = mainOf(netOf(numbered), "attention");
-  const root2 = region();
-  renderMain(root2, vm2, "en", { ...UI0(), selected: "failed:run_f3" }, noopActions());
-  assert.match(root2.textContent, /run_f3#0090 · \d\d:\d\d/);
-  assert.ok(!root2.textContent.includes("no event number"));
+  const actions = noopActions();
+  renderMain(root, vm, "en", UI0(), actions);
+  const click = (fk) => {
+    find(root, (n) => n.getAttribute("data-fk") === fk)[0].click();
+    return actions.calls.pop();
+  };
+  const runOfFirstCard = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
+  assert.deepEqual(click(`card:${runOfFirstCard}`), ["openRun", runOfFirstCard], "a running card");
+  assert.deepEqual(click(`anom:failed:run_rl`), ["openRun", "run_rl"], "an anomaly row");
+  assert.deepEqual(click(`row:${vm.recent.entries[0].kind === "card" ? vm.recent.entries[0].card.runId : vm.recent.entries[0].cards[0].runId}`), ["openRun", vm.recent.entries[0].kind === "card" ? vm.recent.entries[0].card.runId : vm.recent.entries[0].cards[0].runId], "a finished row");
 });
 
-test("V9c delivery version: the short commit; 'unknown' when the commit could not be told; no row for other kinds", async () => {
-  const unknown = await chain(snapshotOf({ runs: [snapRun("run_nc", { title: "No commit", deliveryRequested: true, delivery: snapDelivery({
-    settlement: { status: "undeterminable", reason: "delivery_facts_malformed" }, commit: null, verification: null, acceptance: { status: null, decidedAt: null }, settledAt: null, ambiguous: true,
-  }) })] }));
+test("V11 the older-than-7-days fold opens on request; empty Need-you draws no section and the numbering closes up", async () => {
+  const vm = await nowVmOf();
   const root = region();
-  renderMain(root, mainOf(netOf(unknown), "attention"), "en", { ...UI0(), selected: "delivery_ambiguous:run_nc" }, noopActions());
-  assert.match(byClass(root, "row-detail")[0].textContent, /Delivery versionunknown/);
-  const zh = region();
-  renderMain(zh, mainOf(netOf(unknown), "attention"), "zh", { ...UI0(), selected: "delivery_ambiguous:run_nc" }, noopActions());
-  assert.match(byClass(zh, "row-detail")[0].textContent, /交付版本未知/);
-  const shop = region();
-  renderMain(shop, await attentionVm(), "en", { ...UI0(), selected: "silent:run_r1" }, noopActions());
-  assert.ok(!byTag(byClass(shop, "row-detail")[0], "dt").map((n) => n.textContent).includes("Delivery version"), "a silent worker has no delivery");
-  const pay = region();
-  renderMain(pay, await attentionVm(), "en", { ...UI0(), selected: "verification_failed:run_pay" }, noopActions());
-  assert.match(byClass(pay, "row-detail")[0].textContent, /Delivery versionbbbbbbbb/);
-});
-
-test("V10 the reference is the same string in both languages; event codes and run numbers are verbatim", async () => {
-  const vm = await attentionVm();
-  const target = vm.anomalies.items.find((i) => i.id === "silent:run_r1");
-  assert.equal(target.ref, "silent:run_r1 [run_r1#0138]");
-  const en = region();
-  const zh = region();
-  renderMain(en, vm, "en", { ...UI0(), selected: target.id }, noopActions());
-  renderMain(zh, vm, "zh", { ...UI0(), selected: target.id }, noopActions());
-  const refOf = (root) => byTag(root, "code")[0].textContent;
-  assert.equal(refOf(en), refOf(zh));
-  assert.equal(refOf(en), target.ref);
-  const evidence = (root) => byClass(root, "evidence-line").map((n) => byClass(n, "mono")[0].textContent);
-  assert.deepEqual(evidence(zh), evidence(en), "event codes are verbatim");
-  assert.deepEqual(evidence(en), ["run_r1#0138"]);
-  assert.equal(byTag(zh, "dt").map((n) => n.textContent).includes("观测依据"), true);
-  assert.equal(byClass(zh, "btn")[0].textContent, "复制引用");
-});
-
-test("V11 Attention: the older group and Resolved open on request; unknown state is tagged, not hidden", async () => {
-  const vm = await attentionVm();
-  const root = region();
-  renderMain(root, vm, "en", { ...UI0(), legacyOpen: { decide: true, anomalies: false }, resolvedOpen: true }, noopActions());
+  const actions = noopActions();
+  renderMain(root, vm, "en", { ...UI0(), legacyOpen: { decide: true, anomalies: false } }, actions);
   const legacy = byClass(root, "legacy")[0];
   assert.equal(byClass(legacy, "disclosure")[0].getAttribute("aria-expanded"), "true");
-  const rows = byClass(legacy, "item");
-  assert.equal(rows.length, 1);
-  assert.equal(byClass(rows[0], "item-title")[0].textContent, "Awaiting Lead decision · Old delivery");
-  assert.equal(byClass(rows[0], "item-meta")[0].textContent, "shop-api · 9d");
-  assert.equal(byClass(root, "section-resolved").length, 1);
-  const actions = noopActions();
-  const root2 = region();
-  renderMain(root2, vm, "en", UI0(), actions);
-  byTag(byClass(root2, "legacy")[0], "button")[0].click();
+  const folded = find(legacy, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
+  assert.equal(folded.length, vm.need.decide.legacy.length);
+  assert.equal(byClass(folded[0], "card-title")[0].textContent, "Old delivery");
+  byTag(byClass(legacy, "disclosure")[0], "button").length === 0 ? byClass(legacy, "disclosure")[0].click() : byClass(legacy, "disclosure")[0].click();
   assert.deepEqual(actions.calls.pop(), ["toggleLegacy", "decide"]);
-  byTag(byClass(root2, "section-resolved")[0], "button")[0].click();
-  assert.deepEqual(actions.calls.pop(), ["toggleResolved"]);
-  // A resolved row: how it ended and how long ago (a quota resolved by a later success).
-  const quota = snapRun("run_q", { laneId: "kimi", agentId: "kimi", state: "failed", terminalAt: ago(2 * HOUR), failure: { category: "provider_capacity", code: "quota_exhausted" }, capacity: { code: "quota_exhausted", observedAt: ago(2 * HOUR) } });
-  const ok = snapRun("run_ok", { laneId: "kimi", agentId: "kimi", terminalAt: ago(30 * MIN) });
-  const bodies = await chain(snapshotOf({ runs: [quota, ok] }));
-  const root3 = region();
-  renderMain(root3, mainOf(netOf(bodies), "attention"), "en", { ...UI0(), resolvedOpen: true }, noopActions());
-  const row = byClass(byClass(root3, "section-resolved")[0], "item")[0];
-  assert.equal(byClass(row, "item-title")[0].textContent, "Lane quota exhausted · kimi");
-  assert.equal(byClass(row, "item-meta")[0].textContent, "a later run succeeded · 30m ago");
-  // An unconfirmed item (hand-made state): tagged.
-  const odd = region();
-  const unknownItem = { ...vm, decide: { ...vm.decide, items: [{ ...vm.decide.items[1], state: "unknown" }, ...vm.decide.items.slice(2)] } };
-  renderMain(odd, unknownItem, "en", UI0(), noopActions());
-  assert.equal(byClass(odd, "tag")[0].textContent, "unconfirmed");
-});
-
-test("V12 Attention: empty sections say so; the project chip shows the project NAME (never the slug) and clears the filter", async () => {
+  // Nothing needs you: no Need-you section; the numbering closes up (Finished becomes 01).
   const calm = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
-  const root = region();
-  renderMain(root, mainOf(netOf(calm), "attention"), "en", UI0(), noopActions());
-  assert.deepEqual(byClass(root, "empty").map((n) => n.textContent), ["Nothing needs your decision.", "No alerts."]);
-  assert.deepEqual(byClass(root, "section-count").map((n) => n.className), ["section-count tone-mute", "section-count tone-mute"]);
-  assert.deepEqual(byClass(root, "section-count").map((n) => byClass(n, "sym")[0].className), ["sym sym-idle", "sym sym-idle"], "a zero count's square is neutral together with its words");
-  // A project whose slug carries a hash: the page shows the name.
-  const slug = "acme-8629bc9a";
-  const snap = snapshotOf({
-    projects: [snapProject(slug, "Acme Agent")],
-    runs: [snapRun("run_w", { project: { slug, name: "Acme Agent" }, title: "Waiting one", deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) })],
-  });
-  const bodies = await chain(snap);
-  const root2 = region();
-  const actions = noopActions();
-  const vm = mainOf(netOf(bodies), "attention", { project: slug });
-  renderMain(root2, vm, "en", { ...UI0(), selected: "awaiting_decision:run_w" }, actions);
-  assert.equal(byClass(root2, "chip")[0].textContent, "Project: Acme Agent✕");
-  assert.ok(!root2.textContent.includes("8629bc9a"), "the slug's hash is nowhere on the page");
-  assert.equal(byClass(byClass(root2, "item")[0], "item-meta")[0].textContent, "Acme Agent · 3h");
-  assert.match(byClass(root2, "row-detail")[0].textContent, /ProjectAcme Agent/);
-  const clear = byClass(root2, "chip-x")[0];
-  assert.equal(clear.tag, "button");
-  assert.equal(clear.getAttribute("aria-label"), "Clear filter");
-  clear.click();
-  assert.deepEqual(actions.calls.pop(), ["clearFilter"]);
+  const quietRoot = region();
+  renderMain(quietRoot, await nowVmOf(null, calm), "en", UI0(), actions);
+  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "Finished"]]);
+  assert.equal(byClass(quietRoot, "lanes").length, 0, "no lanes strip without listed lanes");
 });
 
+test("V12 the lanes strip (real chain): one chip per listed lane, its running squares, and the throttled lane says why", async () => {
+  const root = region();
+  const vm = await nowVmOf();
+  renderMain(root, vm, "en", UI0(), noopActions());
+  const lanes = byClass(root, "lanes")[0];
+  const chips = byClass(lanes, "lanechip");
+  assert.equal(chips.length, vm.lanes.length);
+  const kimi = chips.find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  assert.ok(kimi, "the throttled lane is listed");
+  assert.ok(kimi.className.split(" ").includes("lanechip-limit"));
+  assert.match(byTag(kimi, "small")[0].textContent, /^throttled · last seen \d\d:\d\d$/);
+  const busy = chips.find((chip) => vm.lanes.find((lane) => lane.laneKey === byTag(chip, "b")[0].textContent)?.running > 0);
+  assert.equal(byTag(busy, "small")[0].textContent, `${vm.lanes.find((lane) => lane.laneKey === byTag(busy, "b")[0].textContent).running} running`);
+  const zh = region();
+  renderMain(zh, vm, "zh", UI0(), noopActions());
+  const zhKimi = byClass(byClass(zh, "lanes")[0], "lanechip").find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  assert.match(byTag(zhKimi, "small")[0].textContent, /^限流 · 最近观测于 \d\d:\d\d$/);
+});
 test("V13 Workers page: the project filter chip shows the NAME, clears itself and survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
   const slug = "acme-8629bc9a";
   const bodies = await chain(snapshotOf({ projects: [snapProject(slug, "Acme Agent")], runs: [snapRun("run_c", { project: { slug, name: "Acme Agent" } })] }));
@@ -2067,43 +1998,41 @@ test("V14 messages: loading, no token, rejected token, unreachable — as text, 
 test("V15 a quiet poll leaves the DOM alone; a real change redraws and keeps the focused button", async () => {
   const root = region();
   const actions = noopActions();
-  const vm = await attentionVm();
-  const ui = { ...UI0(), selected: vm.decide.items[0].id };
+  const vm = await nowVmOf();
+  const ui = { ...UI0(), folds: { [`need:${vm.need.decide.items[0].id}`]: true } };
   assert.equal(renderMain(root, vm, "en", ui, actions), true, "first draw");
   const before = root.children[0];
-  assert.equal(renderMain(root, await attentionVm(), "en", { ...ui }, actions), false, "same data, same language, same UI: untouched");
+  const again = await nowVmOf();
+  assert.equal(renderMain(root, again, "en", { ...ui }, actions), false, "same data, same language, same UI: untouched");
   assert.equal(root.children[0], before, "the very same nodes");
   // A change of UI state does redraw.
-  assert.equal(renderMain(root, vm, "en", { ...ui, resolvedOpen: true }, actions), true, "a toggle redraws");
-  assert.equal(renderMain(root, vm, "en", { ...ui, resolvedOpen: true, selected: null }, actions), true, "a selection change redraws");
+  const foldKey = `need:${vm.need.decide.items[0].id}`;
+  assert.equal(renderMain(root, vm, "en", { ...ui, folds: {} }, actions), true, "a fold toggle redraws");
   assert.equal(renderMain(root, vm, "en", { ...ui }, actions), true);
-  // Focus the selected row's button, then change the language: it is redrawn and focused again.
-  const key = `item:${vm.decide.items[0].id}`;
-  byClass(root, "item-btn")[0].focus();
+  // Focus a card's button, then change the language: it is redrawn and focused again.
+  const key = `need:${vm.need.decide.items[0].id}`;
+  find(root, (n) => n.getAttribute("data-fk") === key)[0].focus();
   assert.equal(fakeDocument.activeElement.getAttribute("data-fk"), key);
   assert.equal(renderMain(root, vm, "zh", ui, actions), true);
   assert.equal(fakeDocument.activeElement.getAttribute("data-fk"), key, "focus found again by key");
   assert.ok(root.contains(fakeDocument.activeElement), "and it is the new node");
 });
 
-test("V15b the copy fallback's selection survives the next poll's redraw: a changed duration redraws the row, the reference stays selected", async () => {
+test("V15b the copy fallback's selection survives the next poll's redraw: a changed duration redraws the card, the reference stays selected", async () => {
   const bodies = await getShop();
-  const at = (nowMs) => mainOf(netOf(bodies, ["overview", "workers", "attention"], model.INITIAL_NET, nowMs), "attention");
-  // Same data one minute later: the durations moved, so the page is redrawn.
-  const later = async () => {
-    const newer = await chain(shopSnapshot(), GEN_MS + MIN);
-    return mainOf(netOf(newer, ["overview", "workers", "attention"], model.INITIAL_NET, GEN_MS + MIN), "attention");
-  };
-  const vm = at(GEN_MS);
-  const id = "silent:run_r1";
+  const nowAt = (b, nowMs) => workers.nowPage(mainOf(netOf(b, ["now"], model.INITIAL_NET, nowMs), "now"), null);
+  const later = async () => nowAt(await chain(shopSnapshot(), GEN_MS + MIN), GEN_MS + MIN);
+  const vm = nowAt(bodies, GEN_MS);
+  const item = vm.need.decide.items.find((i) => i.ref === "silent:run_r1 [run_r1#0138]") ?? vm.need.decide.items[0];
+  const id = item.id;
   const root = region();
-  const ui = { ...UI0(), selected: id, copy: { id, result: "fail" } };
+  const ui = { ...UI0(), copy: { id, result: "fail" } };
   renderMain(root, vm, "en", ui, noopActions());
   assert.equal(selectRefText(root, id), true, "the clipboard refused: the reference text is selected");
   const selected = fakeSelection.ranges[0].node;
   assert.equal(selected.getAttribute("data-ref"), id);
   // A quiet poll: nothing redrawn, selection untouched.
-  assert.equal(renderMain(root, at(GEN_MS), "en", { ...ui }, noopActions()), false);
+  assert.equal(renderMain(root, nowAt(bodies, GEN_MS), "en", { ...ui }, noopActions()), false);
   assert.equal(fakeSelection.ranges[0].node, selected);
   // A poll that changes what is shown: the region is rebuilt, the selection is put back on the NEW node.
   const newer = await later();
@@ -2113,32 +2042,34 @@ test("V15b the copy fallback's selection survives the next poll's redraw: a chan
   assert.notEqual(now, selected, "on the redrawn node, not the detached one");
   assert.ok(root.contains(now));
   assert.equal(now.getAttribute("data-ref"), id);
-  assert.equal(now.textContent, "silent:run_r1 [run_r1#0138]");
-  // When the row is gone, nothing is selected (no stray selection left behind).
-  assert.equal(renderMain(root, newer, "en", { ...ui, selected: null }, noopActions()), true);
+  assert.equal(now.textContent, item.ref);
+  // When the card is gone, nothing is selected (no stray selection left behind).
+  const calm = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
+  assert.equal(renderMain(root, nowAt(calm, GEN_MS + MIN), "en", { ...ui }, noopActions()), true);
   assert.equal(fakeSelection.ranges.length, 0);
   // A selection somewhere else (not a reference) is not touched by the restore logic.
   const other = region();
   renderMain(other, newer, "en", { ...ui }, noopActions());
-  fakeSelection.ranges = [{ node: byClass(other, "headline")[0] ?? other }];
+  fakeSelection.ranges = [{ node: byClass(other, "sec")[0] ?? other }];
   renderMain(other, newer, "zh", { ...ui }, noopActions());
   assert.equal(fakeSelection.ranges.length, 0, "only a selected reference is restored");
 });
 
-test("V16 switching language keeps the page, the filter, the selection and every expansion", async () => {
-  const vm = await attentionVm("shop-api");
-  const ui = { selected: vm.decide.items[0].id, legacyOpen: { decide: true, anomalies: false }, resolvedOpen: true, copy: { id: vm.decide.items[0].id, result: "ok" } };
+test("V16 switching language keeps the page, the folds and every expansion", async () => {
+  const vm = await nowVmOf("shop-api");
+  const foldKey = `need:${vm.need.decide.items[0].id}`;
+  const ui = { ...UI0(), legacyOpen: { decide: true, anomalies: false }, folds: { [foldKey]: true }, copy: { id: vm.need.decide.items[0].id, result: "ok" } };
   const en = region();
   const zh = region();
   renderMain(en, vm, "en", ui, noopActions());
   renderMain(zh, vm, "zh", ui, noopActions());
   const state = (root) => ({
-    chip: byClass(root, "chip").length,
-    selected: byClass(root, "item-selected").map((n) => byClass(n, "item-btn")[0].getAttribute("data-fk")),
-    expanded: byClass(root, "item-btn").map((n) => n.getAttribute("aria-expanded")),
-    legacy: byClass(root, "legacy")[0].children.length,
-    resolved: byClass(root, "item").length,
-    sections: byClass(root, "section").length,
+    secs: byClass(root, "sec").length,
+    cards: byClass(root, "card").length,
+    folded: byClass(root, "kv").length,
+    legacy: byClass(root, "legacy").length,
+    rows: byClass(root, "row").length,
+    lanes: byClass(root, "lanechip").length,
   });
   assert.deepEqual(state(zh), state(en));
   assert.equal(byClass(en, "btn")[0].textContent, "Copied");
@@ -2149,28 +2080,27 @@ test("V17 text only: server text with markup characters is drawn as text, verbat
   const evil = "<img src=x onerror=alert(1)>&amp;";
   const bodies = await chain(snapshotOf({ runs: [snapRun("run_evil", { title: evil, deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) })] }));
   const root = region();
-  renderMain(root, mainOf(netOf(bodies), "attention"), "en", { ...UI0(), selected: "awaiting_decision:run_evil" }, noopActions());
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null), "en", UI0(), noopActions());
   assert.ok(root.textContent.includes(evil), "shown exactly as received");
   assert.equal(find(root, (n) => n.tag === "img" || n.tag === "script").length, 0, "no element was created from it");
 });
 
-test("V18 landing: focusSection puts the focus on the heading of the section; false when that page part is not drawn", async () => {
+test("V18 landing: focusSection puts the focus on the Need-you header of the Now page; false when that part is not drawn", async () => {
   const root = region();
-  renderMain(root, await attentionVm(), "en", UI0(), noopActions());
-  assert.equal(focusSection(root, "anomalies"), true);
-  assert.equal(fakeDocument.activeElement.getAttribute("data-section-title"), "anomalies");
+  renderMain(root, await nowVmOf(), "en", UI0(), noopActions());
+  assert.equal(focusSection(root, "need"), true);
+  assert.equal(fakeDocument.activeElement.getAttribute("data-section-title"), "need");
   assert.equal(fakeDocument.activeElement.tag, "h2");
   assert.equal(fakeDocument.activeElement.getAttribute("tabindex"), "-1", "focusable by code, never a tab stop");
-  assert.equal(focusSection(root, "decide"), true);
-  assert.equal(fakeDocument.activeElement.getAttribute("data-section-title"), "decide");
+  // A page without the section: false, and nothing focused.
   const overview = region();
   renderMain(overview, await overviewVm(), "en", UI0(), noopActions());
-  assert.equal(focusSection(overview, "decide"), false, "the Overview has no such section");
+  assert.equal(focusSection(overview, "need"), false, "the Map has no such section");
   assert.equal(fakeDocument.activeElement, null);
-  // A redraw keeps the landing: the section title is data-driven, present on every Attention draw.
+  // A redraw keeps the landing: the Need-you header is data-driven, present on every Now draw.
   const again = region();
-  renderMain(again, await attentionVm("shop-api"), "zh", UI0(), noopActions());
-  assert.equal(focusSection(again, "decide"), true);
+  renderMain(again, await nowVmOf("shop-api"), "zh", UI0(), noopActions());
+  assert.equal(focusSection(again, "need"), true);
 });
 
 // =====================================================================
@@ -2331,6 +2261,8 @@ const PALETTE = {
   },
 };
 
+// Contrast math and the stylesheet scans live BEFORE the tests that use them: a test run on its own
+// (--test-name-pattern) must not meet a const that is not initialised yet.
 function luminance(hex) {
   const channel = (i) => {
     const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
@@ -2342,6 +2274,146 @@ const contrast = (a, b) => {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 };
+/** The selector of the rule a position sits in: the text before the nearest unclosed "{" (comments blanked first, same length). */
+function selectorAt(css, index) {
+  const blank = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+  let depth = 0;
+  let open = -1;
+  for (let i = index - 1; i >= 0 && open < 0; i -= 1) {
+    if (blank[i] === "}") depth += 1;
+    else if (blank[i] === "{") {
+      if (depth === 0) open = i;
+      else depth -= 1;
+    }
+  }
+  if (open < 0) return "";
+  let start = open;
+  while (start > 0 && !"{};".includes(blank[start - 1])) start -= 1;
+  return blank.slice(start, open).trim();
+}
+/**
+ * EVERY `color:` declaration of the stylesheet (the baseline scan: each one, not the first of a rule;
+ * background-color / border-color / accent-color are other properties) that takes --faint. The one
+ * exemption is the rule whose selector is EXACTLY `.chain-ar` — the round chain's decorative arrow,
+ * aria-hidden; its meaning rides in the words beside it (235b review). A look-alike selector is not it.
+ */
+const faintTextOffenders = (css) => [...css.matchAll(/(?<![-\w])color:\s*([^;]+);/g)]
+  .filter((m) => m[1].includes("var(--faint)"))
+  .map((m) => ({ selector: selectorAt(css, m.index), declaration: m[0] }))
+  .filter((o) => o.selector !== ".chain-ar");
+/** A focus ring switched off anywhere: the baseline pattern (none / 0, any spacing), and a ring drawn in a transparent colour. */
+const OUTLINE_OFF = /(?<![-\w])outline(?:-color|-style)?:\s*(?:0\b|[^;}]*\b(?:none|transparent)\b)/;
+/**
+ * Every `selector { body }` leaf rule of the stylesheet, in order (comments blanked; an @media wrapper is not a rule).
+ * `scoped` marks a rule inside an @-block (@media print, a width query…): it does not apply on every screen.
+ */
+const cssRules = (css) => {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, " ");
+  return [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => {
+    const before = text.slice(0, m.index);
+    const depth = (before.match(/\{/g) ?? []).length - (before.match(/\}/g) ?? []).length;
+    return { selector: m[1].trim(), body: m[2], scoped: depth > 0 };
+  });
+};
+const ACCENT_RING = { outline: "2px solid var(--accent)", "outline-offset": "2px" };
+/**
+ * The focus ring wherever the stylesheet touches it. A later rule wins the cascade, so EVERY rule that names a
+ * :focus-visible is read (the baseline read the standalone button:focus-visible rule): it may only give the
+ * accent ring — outline 2px solid var(--accent), offset 2px, no other outline property — and the LAST rule that
+ * names button:focus-visible on its own or in a list is the one that applies to a button, so it must give both.
+ */
+function focusRingProblems(css) {
+  const problems = [];
+  // :focus too — a keyboard-focused button matches it, so a later :focus rule covers the ring (235 recheck-5).
+  const rules = cssRules(css).filter((rule) => rule.selector.split(",").some((s) => /:focus(?:-visible)?(?![-\w])/.test(s)));
+  const outlines = (body) => [...body.matchAll(/(?<![-\w])(outline[a-z-]*)\s*:\s*([^;]+?)\s*(?:;|$)/g)].map((m) => [m[1], m[2]]);
+  const declared = (body) => Object.fromEntries(outlines(body));
+  for (const { selector, body } of rules) {
+    // Every declaration in order: an earlier `!important` one wins over a later plain one (235 recheck-5).
+    for (const [name, value] of outlines(body)) {
+      if (ACCENT_RING[name] !== value) problems.push(`${selector} { ${name}: ${value} } is not the accent ring`);
+    }
+  }
+  // The ring every screen gets: only a top-level rule counts (one inside @media print or a width query does not).
+  const forButton = rules.filter((rule) => !rule.scoped && rule.selector.split(",").some((s) => s.trim() === "button:focus-visible"));
+  const winner = forButton.at(-1);
+  if (winner === undefined) problems.push("no top-level rule names button:focus-visible");
+  else for (const [name, value] of Object.entries(ACCENT_RING)) if (declared(winner.body)[name] !== value) problems.push(`the last button:focus-visible rule (${winner.selector}) does not set ${name}: ${value}`);
+  return problems;
+}
+
+test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors text; the focus ring is the accent", () => {
+  const css = readV2("styles.css");
+  for (const theme of ["light", "dark"]) {
+    const vars = varsOf(themeBlock(css, theme === "dark"));
+    const c = (name) => {
+      const hex = vars[name];
+      assert.match(hex, /^#[0-9A-Fa-f]{6}$/, `${theme}.${name}`);
+      return hex;
+    };
+    const pairs = [
+      ["fg on bg", c("fg"), c("bg")], ["fg on surf", c("fg"), c("surf")],
+      ["mute on bg", c("mute"), c("bg")], ["mute on surf", c("mute"), c("surf")],
+      ["accent on bg", c("accent"), c("bg")], ["accent on surf", c("accent"), c("surf")],
+      ["warn on bg", c("warn"), c("bg")], ["warn on surf", c("warn"), c("surf")],
+      ["bad on bg", c("bad"), c("bg")], ["bad on surf", c("bad"), c("surf")],
+      ["ok on bg", c("ok"), c("bg")], ["ok on surf", c("ok"), c("surf")],
+      ["on-accent on accent", c("on-accent"), c("accent")],
+    ];
+    for (const [what, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${theme}: ${what}: ${contrast(fg, bg).toFixed(2)}:1`);
+    assert.ok(contrast(c("accent"), c("bg")) >= 3 && contrast(c("accent"), c("surf")) >= 3, `${theme}: focus ring`);
+  }
+  // --faint misses 3:1 in both themes: lines, empty squares and placeholders only, never text.
+  // Every color declaration is scanned (the baseline's scan); the one exemption is the exact .chain-ar rule.
+  for (const offender of faintTextOffenders(css)) assert.fail(`text must not take --faint: ${offender.selector} { ${offender.declaration} }`);
+  // Keyboard: a visible accent focus ring on every button, 2px, offset outward — and no later rule takes it away.
+  assert.deepEqual(focusRingProblems(css), [], "the focus ring is the accent ring in every :focus-visible rule, the last one for buttons included");
+  assert.doesNotMatch(css, OUTLINE_OFF);
+});
+
+test("G12b the contrast helpers themselves: luminance/contrast are exercised (they are not dead code)", () => {
+  const white = "#ffffff", black = "#000000";
+  assert.equal(contrast(white, white), 1);
+  assert.ok(contrast(white, black) > 20, "black on white is far past AA");
+});
+
+test("G12c the G12 scans have teeth: every color declaration is read (a second one too), only the exact .chain-ar selector is exempt, and a removed focus ring is caught", () => {
+  // The probe styles the evidence run used: each of them must be caught, in the order written.
+  const probe = [
+    ".chain-ar { color: var(--faint); }",
+    ".chain-ar-extra { color: var(--faint); }",
+    ".probe { color: var(--fg); color: var(--faint); outline:  none; }",
+    "@media (width < 900px) {",
+    "  .nested .chain-ar { color: var(--faint); }",
+    "}",
+    ".ok { background-color: var(--faint); border-color: var(--faint); color: var(--mute); }",
+  ].join("\n");
+  assert.deepEqual(faintTextOffenders(probe).map((o) => o.selector), [".chain-ar-extra", ".probe", ".nested .chain-ar"]);
+  assert.deepEqual(faintTextOffenders(".chain-ar { color: var(--faint); }"), [], "the exact .chain-ar rule alone is the one exemption");
+  assert.ok(OUTLINE_OFF.test(probe), "outline:  none (any spacing) is caught");
+  assert.ok(OUTLINE_OFF.test(".x { outline: 0; }") && !OUTLINE_OFF.test(".x { outline: 2px solid var(--accent); outline-offset: 0; }"));
+  // The focus ring: the real rule is fine; a later rule that covers it (transparent, 0 offset, none) is caught — also one that
+  // names the button inside a list or a longer selector.
+  const ring = "button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }";
+  assert.deepEqual(focusRingProblems(ring), []);
+  assert.ok(OUTLINE_OFF.test("button:focus-visible { outline: 1px solid transparent; outline-offset: 0; }"), "a transparent ring is a removed ring");
+  for (const cover of [
+    "button:focus-visible { outline: 1px solid transparent; outline-offset: 0; }",
+    "button:focus-visible { outline: none; }",
+    ".row:focus-visible { outline: 0; }",
+    "button:focus-visible { outline-color: transparent; }",
+    "button:focus-visible, .x:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }",
+  ]) assert.notDeepEqual(focusRingProblems(`${ring}\n${cover}`), [], `a later cover is caught: ${cover}`);
+  assert.notDeepEqual(focusRingProblems("button:focus-visible { background: none; }"), [], "a stylesheet whose button rule gives no ring is caught");
+  assert.notDeepEqual(focusRingProblems(".x { color: red; }"), [], "no rule at all is caught");
+  // The 235 recheck-4 break: the whole ring rule moved into @media print — screens lose it.
+  assert.notDeepEqual(focusRingProblems(`@media print {\n${ring}\n}`), [], "a ring that only exists inside an @-block is caught");
+  // The 235 recheck-5 breaks: a :focus cover in a width query, and an earlier !important outline in the same rule.
+  assert.notDeepEqual(focusRingProblems(`${ring}\n@media (max-width: 900px) { button:focus { outline: 1px solid var(--bg); outline-offset: 0; } }`), [], "a :focus cover is caught");
+  assert.notDeepEqual(focusRingProblems(`${ring}\n@media (max-width: 900px) { button:focus-visible { outline: 1px solid var(--bg) !important; outline: 2px solid var(--accent); outline-offset: 2px; } }`), [], "an earlier !important outline is caught");
+  // Known limit (threat model: accidental regressions, not crafted CSS): a `}` inside a CSS string upsets the
+  // nesting count, so `.p::before { content: "}"; }` ahead of an @media print ring is not caught.
+});
 
 test("G9 the palette is two theme blocks with the designed values; color literals live only in them", () => {
   const css = readV2("styles.css");
@@ -2375,16 +2447,20 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(cssRule(".btn"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".chip"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".wk-select, .wk-search"), /border:\s*1\.5px solid var\(--line2\)/);
-  assert.match(cssRule(".wcard"), /border:\s*1\.5px solid var\(--line2\)/);
-  assert.match(cssRule(".item"), /border-bottom:\s*1px solid var\(--line\)/);
-  assert.match(cssRule(".project"), /border-top:\s*1px solid var\(--line\)/);
-  assert.match(cssRule(".section"), /border-top:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".proj"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".card"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".rows"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".panel"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".lanes"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".row"), /border-top:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".proj > .ph"), /border-bottom:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".act-row"), /border-bottom:\s*1px solid var\(--line\)/);
   // The page base carries the 24px grid; card faces are solid and cover it.
   const body = cssRule("body");
   assert.match(body, /background-color:\s*var\(--bg\)/);
   assert.match(body, /background-image:\s*linear-gradient\((?:var\(--line\)[^)]*\)|90deg,\s*var\(--line\)[^)]*\)),\s*linear-gradient\(90deg,\s*var\(--line\)[^)]*\)/);
   assert.match(body, /background-size:\s*24px 24px/);
-  for (const selector of [".topbar", ".sidebar", ".wcard", ".ref"]) {
+  for (const selector of [".card", ".rows", ".panel", ".lanes", ".proj", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
   assert.doesNotMatch(css, /box-shadow|text-shadow|drop-shadow/);
@@ -2394,94 +2470,66 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   // Type scale of spec §3.
   assert.match(cssRule(".brand"), /font:\s*600 20px\/\d+px var\(--font\)/);
   assert.match(cssRule(".brand"), /letter-spacing:\s*-0\.02em/);
-  assert.match(cssRule(".headline"), /font:\s*600 20px\/\d+px var\(--font\)/);
-  assert.match(cssRule(".wcard-title"), /font:\s*600 15\.5px\/30px var\(--font\)/);
+  assert.match(cssRule(".proj > .ph b"), /font-size:\s*15\.5px/);
+  assert.match(cssRule(".card-title"), /font:\s*600 15\.5px\/24px var\(--font\)/);
+  assert.match(cssRule(".rn .ttl"), /min-width:\s*0/, "the run row's title gives way (the map's rows are the cards' heir)");
   assert.match(cssRule("body"), /font:\s*400 14px\/21px var\(--font\)/);
   assert.match(cssRule(".mono"), /font-size:\s*13px/);
   assert.match(cssRule(".mono"), /line-height:\s*20px/);
-  // Small labels (section titles, page tabs, lane names): uppercase with tracking.
-  for (const selector of [".nav-btn", ".section-title", ".sb-tab"]) {
+  // Small labels (section titles, seat chips, the Need-you bar, the details fold): uppercase with tracking.
+  for (const selector of [".sb-h", ".lanechip b", ".acc-h", ".alert-k", ".seg-btn"]) {
     assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
-    assert.match(cssRule(selector), /letter-spacing:\s*0\.1em/, `${selector} carries tracking`);
+    assert.match(cssRule(selector), /letter-spacing:\s*0\.1(?:[0-9]+)?em/, `${selector} carries tracking`);
   }
 });
 
-test("G11 fonts: the two Windows system stacks only; no serif anywhere; tabular figures; families only through the variables", () => {
+test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px tall, the list column about 440px, the Need-you bar the only solid accent; Chinese stays left-aligned in the same layout", () => {
   const css = readV2("styles.css");
-  const stack = (name) => new RegExp(`--${name}:\\s*([^;]+);`).exec(css)[1].trim();
-  assert.equal(stack("font"), '"Bahnschrift", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif');
-  assert.equal(stack("mono"), '"Cascadia Mono", Consolas, monospace');
-  const latin = stack("font").split(",")[0].trim().replace(/^"|"$/g, "");
-  assert.equal(latin, "Bahnschrift", "a Latin face comes before the CJK faces");
-  assert.doesNotMatch(css, /Georgia|Times New Roman|SimSun|Songti|Source Han|Noto.*CJK|IBM Plex|Segoe|Helvetica|Arial|PingFang/, "no face of the old stacks remains");
-  assert.doesNotMatch(css, /--serif/);
-  assert.match(css, /font-variant-numeric:\s*tabular-nums/, "figures are tabular");
-  assert.doesNotMatch(css, /@font-face|url\(|fonts\.googleapis|woff/i);
-  const fontFamilies = [...css.matchAll(/font-family:\s*([^;]+);/g)].map((m) => m[1].trim());
-  assert.ok(fontFamilies.every((f) => f === "var(--font)" || f === "var(--mono)"), `font-family only through the variables, got ${[...new Set(fontFamilies)]}`);
-});
-
-test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors text; the focus ring is the accent", () => {
-  const css = readV2("styles.css");
-  for (const theme of ["light", "dark"]) {
-    const vars = varsOf(themeBlock(css, theme === "dark"));
-    const c = (name) => {
-      const hex = vars[name];
-      assert.match(hex, /^#[0-9A-Fa-f]{6}$/, `${theme}.${name}`);
-      return hex;
-    };
-    const pairs = [
-      ["fg on bg", c("fg"), c("bg")], ["fg on surf", c("fg"), c("surf")],
-      ["mute on bg", c("mute"), c("bg")], ["mute on surf", c("mute"), c("surf")],
-      ["accent on bg", c("accent"), c("bg")], ["accent on surf", c("accent"), c("surf")],
-      ["warn on bg", c("warn"), c("bg")], ["warn on surf", c("warn"), c("surf")],
-      ["bad on bg", c("bad"), c("bg")], ["bad on surf", c("bad"), c("surf")],
-      ["ok on bg", c("ok"), c("bg")], ["ok on surf", c("ok"), c("surf")],
-      ["on-accent on accent", c("on-accent"), c("accent")],
-    ];
-    for (const [what, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${theme}: ${what}: ${contrast(fg, bg).toFixed(2)}:1`);
-    assert.ok(contrast(c("accent"), c("bg")) >= 3 && contrast(c("accent"), c("surf")) >= 3, `${theme}: focus ring`);
+  assert.match(css, /--rail-w:\s*88px/);
+  assert.match(css, /--tabbar-h:\s*52px/);
+  assert.match(css, /\@media \(min-width:\s*900px\)[\s\S]*#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(440px,\s*760px\)/s);
+  assert.match(css, /@media \(min-width:\s*900px\)/);
+  // The Need-you bar is the one solid accent block; the quiet selection is a soft block with an outline.
+  assert.match(cssRule(".alert"), /background:\s*var\(--accent\)/);
+  assert.match(cssRule(".alert"), /color:\s*var\(--on-accent\)/);
+  assert.match(css, /html\[data-quiet=\"true"\] \.tab\[aria-current="page"\]\s*\{[^}]*outline:\s*2px solid var\(--accent\)/s);
+  // The sliding selections are positioned by attribute selectors, never by a measured style.
+  // The rail's selection is the cell itself (aria-current); no measured sliding block exists.
+  assert.doesNotMatch(css, /\.tabbar \.hl/);
+  assert.match(css, /\.tab\[aria-current="page"\]\s*\{/);
+  for (const tab of ["activity", "deliverable", "brief"]) {
+    assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\] \\.hl`));
   }
-  // --faint misses 3:1 in both themes: lines, empty squares and placeholders only, never text.
-  for (const m of css.matchAll(/(?<![-\w])color:\s*([^;]+);/g)) {
-    assert.ok(!m[1].includes("var(--faint)"), `text must not take --faint: ${m[0]}`);
-  }
-  // Keyboard: a visible accent focus ring on every button, 2px, offset outward.
-  assert.match(cssRule("button:focus-visible"), /outline:\s*2px solid var\(--accent\)/);
-  assert.match(cssRule("button:focus-visible"), /outline-offset:\s*2px/);
-  assert.doesNotMatch(css, /outline:\s*(none|0)\b/);
-});
-
-test("G13 English sets the minimum widths: nav, counts and the type column; Chinese stays left-aligned in them", () => {
-  const css = readV2("styles.css");
-  assert.match(css, /\.nav-btn\s*\{[^}]*min-width:\s*96px[^}]*text-align:\s*left/s);
-  assert.match(css, /\.badge-needsYou\s*\{\s*min-width:\s*128px/);
-  assert.match(css, /\.badge-alerts\s*\{\s*min-width:\s*108px/);
-  assert.match(css, /\.type-row\s*\{[^}]*grid-template-columns:\s*minmax\(176px, 220px\)/);
+  assert.match(css, /\.fchip\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--accent\)/s, "the History chips carry the picked state in CSS");
   assert.doesNotMatch(css, /text-align:\s*justify/, "no justified text");
   assert.doesNotMatch(css, /:lang\(|\[lang/, "one layout for both languages: no per-language rules");
 });
 
 test("G14 keyboard-first: only <button>s are clickable, whatever the page; no fake buttons; the only tabindex is the code-only -1 of a section heading", async () => {
   const clickable = (root) => find(root, (n) => n.listeners.has("click")).map((n) => n.tag);
-  const attention = await attentionVm();
-  const uiOpen = { selected: attention.decide.items[0].id, legacyOpen: { decide: true, anomalies: true }, resolvedOpen: true, copy: null };
+  const now = await nowVmOf();
   const drawn = [];
   const top = region();
-  renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions());
+  renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions(), "dark", true);
   drawn.push(top);
+  const tabbar = region();
+  renderTabbar(tabbar, "now", "en", noopActions());
+  drawn.push(tabbar);
+  const alert = region();
+  renderAlertBar(alert, topbarOf(netOf(await getShop())), "en", noopActions());
+  drawn.push(alert);
   const pages = [
-    [await overviewVm(), UI0()], [attention, UI0()], [await attentionVm("shop-api"), uiOpen],
+    [await overviewVm(), UI0()], [now, UI0()], [await nowVmOf("shop-api"), UI0()],
   ];
   for (const [vm, ui] of pages) {
     const root = region();
     renderMain(root, vm, "zh", ui, noopActions());
     drawn.push(root);
   }
-  // The Workers page (its own renderer: the search box lives outside the redrawn parts).
+  // The History page (its own renderer: the search box lives outside the redrawn parts).
   for (const view of [workers.emptyView(), workers.emptyView("shop-api"), { ...workers.emptyView(), status: "starting" }]) {
     const root = region();
-    renderWorkersPage(root, workers.workersPage(mainOf(netOf(await getShop(), ["workers"], model.INITIAL_NET, GEN_MS, view.project), "workers", { project: view.project }), view, true), "zh", noopActions());
+    renderWorkersPage(root, workers.workersPage(mainOf(netOf(await getShop(), ["hist"], model.INITIAL_NET, GEN_MS, view.project), "hist", { project: view.project }), view, true), "zh", noopActions());
     drawn.push(root);
   }
   const tags = drawn.flatMap(clickable);
@@ -2507,9 +2555,9 @@ test("G14 keyboard-first: only <button>s are clickable, whatever the page; no fa
   assert.doesNotMatch(readV2("index.html"), /tabindex/i, "no tabindex in the page");
   assert.match(readV2("index.html"), /<html lang="en" data-theme="dark">/, "English document, dark theme until the Owner switches");
 });
-test("G15 app.js: the clipboard failure falls back to selecting the text; no write to the server exists", () => {
+test("G15 app.js: the clipboard failure falls back to selecting the text; the Need-you copy carries the ask with the reference; no write to the server exists", () => {
   const app = sourceOf("app.js");
-  assert.match(app, /try\s*\{\s*await navigator\.clipboard\.writeText\(item\.ref\);[\s\S]*?\}\s*catch\s*\{[\s\S]*?copied = false/);
+  assert.match(app, /try\s*\{\s*await navigator\.clipboard\.writeText\(quote \?\? item\.ref\);[\s\S]*?\}\s*catch\s*\{[\s\S]*?copied = false/);
   assert.match(app, /if \(!copied\) selectRefText\(mainEl, item\.id\)/);
   assert.match(app, /item\.ref/);
   assert.doesNotMatch(app, /method:\s*["'](POST|PUT|PATCH|DELETE)/i);
@@ -2528,21 +2576,19 @@ test("G16 (145a) the legacy UI is gone from the tree: src/owner-dashboard holds 
   assert.doesNotMatch(readV2("app.js"), /\/api\/(runs|activity)\b/, "the v2 client never speaks the retired routes");
 });
 
-test("G17 the marker / count landing is wired end to end: top bar and project markers pick the section, the fragment carries it, the app focuses it once drawn", () => {
+test("G17 the Need-you landing is wired end to end: the bar navigates to the Need-you section, the fragment carries it, the app focuses it once drawn", () => {
   const views = codeOf("views.js");
-  assert.match(views, /actions\.navigate\("attention", null, needs \? "decide" : "anomalies"\)/, "the top-bar counts");
-  assert.match(views, /actions\.navigate\("attention", block\.slug, "decide"\)/, "the red marker");
-  assert.match(views, /actions\.navigate\("attention", block\.slug, "anomalies"\)/, "the amber marker");
+  assert.match(views, /actions\.navigate\("now", null, "need"\)/, "the Need-you bar");
   const app = codeOf("app.js");
-  assert.match(app, /state\.landing !== null && body\.page === "attention" && focusSection\(mainEl, state\.landing\)\) state\.landing = null/, "applied once, after the section is drawn");
-  assert.match(app, /formatHash\(page, project, section\)/);
-  assert.match(app, /next\.section !== state\.section/, "landing elsewhere on the same page counts as a change");
-  assert.match(app, /if \(pageChanged \|\| next\.project !== state\.project\) state\.ui = freshUi\(\)/, "landing in the other section keeps what is open");
+  assert.match(app, /state\.landing !== null && state\.ps\.page === "now" && focusSection\(mainEl, state\.landing\)\) state\.landing = null/, "applied once, after the section is drawn");
+  assert.match(app, /formatHash\(\{ \.\.\.baseState\(\), page, project, section, run: null \}\)/, "a page switch writes the whole state");
+  assert.match(app, /\["page", "project", "section", "run", "lane", "type", "status", "health", "q"\][\s\S]{0,120}\.some/, "landing elsewhere counts as a change (the section is part of the state)");
+  assert.match(app, /if \(pageChanged \|\| projectChanged\) state\.ui = freshUi\(\)/, "a page or filter change starts a fresh selection");
 });
 
 test("G18 the section counts keep the monospaced face (only size and line height follow the heading); project NAMES, not slugs, are displayed", () => {
   const css = readV2("styles.css");
-  const rule = /\.section-count \.mono\s*\{([^}]*)\}/.exec(css);
+  const rule = /\.sec-n\s*\{([^}]*)\}/.exec(css);
   assert.ok(rule, "the rule exists");
   assert.doesNotMatch(rule[1], /font:\s*inherit/, "no shorthand that would reset the family");
   assert.doesNotMatch(rule[1], /font-family/, "the family stays the one .mono sets");
@@ -2553,23 +2599,22 @@ test("G18 the section counts keep the monospaced face (only size and line height
   const views = codeOf("views.js");
   assert.doesNotMatch(views, /project\.slug|\.projectSlugs|projects\.join/, "a slug is a key, never display text (except the Overview block's own name fallback in the model)");
   assert.match(views, /item\.projects\.map\(\(project\) => project\.name\)/);
-  assert.match(views, /t\(lang, "filter\.project", \{ name: projectName \}\)/);
+  assert.match(codeOf("workersview.js"), /t\(lang, chip\.key === "project" \? "filter\.project" : `wk\.chip\.\$\{chip\.key\}`/, "the filter chip names the project by NAME");
 });
 
 test("G19 freshness is derived from the clock at every redraw (never frozen in the state)", async () => {
   const app = codeOf("app.js");
-  assert.match(app, /buildTopbar\(state\.net, state\.page, nowMs\)/);
+  assert.match(app, /buildTopbar\(state\.net, state\.ps\.page, nowMs\)/);
   assert.ok(!("freshness" in model.INITIAL_NET), "the state holds no freshness field: freshnessOf derives it");
-  const net = netOf(await getShop(), ["overview"]);
+  const net = netOf(await getShop(), ["map"]);
   assert.deepEqual(Object.keys(net).sort(), ["failingSinceMs", "pages", "problem", "serverStale"]);
   const m = codeOf("model.js");
   assert.match(m, /export const STALE_AFTER_MS = 30_000/);
   assert.match(m, /nowMs - generatedMs > STALE_AFTER_MS/);
   // A switch to another page fetches that page at once (a cached page older than the newest publication is Stale until then).
-  assert.match(app, /if \(pageChanged\) pollSoon\(\);/);
+  assert.match(app, /if \(pageChanged \|\| projectChanged\) pollSoon\(\);/);
   assert.match(app, /if \(polling\) pollAgain = true;/, "a switch during a round is not lost: the next round starts right after it");
 });
-
 // ----- theme switch (style E: dark default, light only after the Owner switches) -----
 
 test("G20 the theme: dark is the default and every failure's fallback; the choice is stored under wao_v2_theme and reaches <html> only in app.js", () => {
@@ -2600,7 +2645,7 @@ test("G20 the theme: dark is the default and every failure's fallback; the choic
   assert.match(app, /resolveTheme\(readStored\(local, THEME_STORAGE_KEY\)\)/);
   assert.match(app, /writeStored\(local, THEME_STORAGE_KEY, next\)/);
   assert.match(app, /document\.documentElement\.setAttribute\("data-theme", state\.theme\)/);
-  assert.match(app, /renderTopbar\((?:[^()]*|\([^)]*\))*state\.theme\)/, "the bar is drawn for the current theme");
+  assert.match(app, /renderTopbar\([^;]*state\.theme[^;]*\);/, "the bar is drawn for the current theme (the call carries state.theme)");
   // The DOM-free modules stay DOM-free (i18n gained the theme helpers; G6 re-runs over all of them).
   for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js"]) {
     assert.doesNotMatch(codeOf(name), /\b(document|window|navigator|localStorage|sessionStorage|location|history|fetch|setTimeout)\b/, name);
@@ -2608,7 +2653,7 @@ test("G20 the theme: dark is the default and every failure's fallback; the choic
 });
 
 test("V19 every status square is an 8px block with a readable text alternative; the old glyph characters are gone", async () => {
-  const TONES = new Set(["sym-run", "sym-warn", "sym-bad", "sym-ok", "sym-idle", "sym-unknown"]);
+  const TONES = new Set(["sym-run", "sym-warn", "sym-bad", "sym-ok", "sym-idle", "sym-unknown", "sym-mark-done", "sym-mark-current", "sym-mark-future", "sym-mark-unknown", "sym-mark-bad", "sym-mark-ended"]);
   const checkSquares = (root, where) => {
     const squares = byClass(root, "sym");
     assert.ok(squares.length > 0, `${where}: squares are drawn`);
@@ -2623,33 +2668,40 @@ test("V19 every status square is an 8px block with a readable text alternative; 
       else assert.ok(typeof label === "string" && label.length > 0, `${where}: the square says what it means (${label})`);
     }
   };
-  // Top bar has no squares at all (the chips are the marks themselves).
+  // Top bar: the freshness square is CSS ::before, not a node — the bar draws no squares at all.
   const top = region();
-  renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions());
-  assert.equal(byClass(top, "sym").length, 0, "the counts carry words and numbers, not squares");
-  // Overview: markers, unhealthy flags, throttled lanes.
+  renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions(), "dark", false);
+  assert.equal(byClass(top, "sym").length, 0, "the bar's freshness is a drawn square in CSS, not a node");
+  // Map: markers, unhealthy flags, throttled lanes.
   const overview = region();
   renderMain(overview, await overviewVm(), "en", UI0(), noopActions());
-  checkSquares(overview, "overview");
-  // Attention: section heads and every row, open and resolved.
-  const attention = region();
-  renderMain(attention, await attentionVm(), "en", { ...UI0(), resolvedOpen: true }, noopActions());
-  checkSquares(attention, "attention");
-  // No glyph character anywhere on the drawn pages (separators are words). The side panel and the
-  // Activity tab are checked with the real app in ownerDashboardV2Activity.test.js (A34).
-  for (const root of [overview, attention]) {
+  checkSquares(overview, "map");
+  // Now: the Need-you cards, the anomaly rows, the stage tracks, the seats.
+  const now = region();
+  renderMain(now, await nowVmOf(), "en", UI0(), noopActions());
+  checkSquares(now, "now");
+  // No glyph character anywhere on the drawn pages (separators are words). The detail column and the
+  // Activity tab are checked with the real app in ownerDashboardV2Workers/Activity.test.js.
+  for (const root of [overview, now]) {
     assert.ok(!/[●▲✓■○❚▸?]/.test(root.textContent), "the old symbols are gone; the words and colors carry the meaning");
   }
 });
 
-test("G21 every tone-* / tag-* / sym-* / badge-* class name the v2 views write out has a rule in the stylesheet", () => {
+test("G21 every tone-* / tag-* / sym-* / badge-* class name the v2 views write out has a rule in the stylesheet (word-boundary matched; comments stripped; the dynamic names live in constant tables)", () => {
   const css = readV2("styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const missing = [];
   for (const name of V2_JS) {
-    const code = readV2(name);
-    for (const m of code.matchAll(/\b(?:tone|tag|sym|badge)-[a-z][a-zA-Z-]*/g)) {
-      if (!css.includes(`.${m[0]}`)) missing.push(`${name}: ${m[0]}`);
+    // Strip comments first: prose may name a class without the view writing it.
+    const code = codeOf(name);
+    for (const m of code.matchAll(/\b(?:tone|tag|sym|badge)-[a-z][a-zA-Z0-9-]*/g)) {
+      const literal = m[0];
+      // Word boundary: sym-mark-don must NOT count as sym-mark-done.
+      const hasRule = new RegExp(`\\.${literal.replace(/[-]/g, "\\-")}(?![a-zA-Z0-9-])`).test(css);
+      if (!hasRule) missing.push(`${name}: ${literal}`);
     }
+    // The dynamic class names are constant tables, so this guard sees them: no template that
+    // interpolates into one of these prefixes may remain outside a table literal.
+    for (const m of code.matchAll(/(?:tone|tag|sym|badge)-\$\{/g)) missing.push(`${name}: dynamic class template ${m[0]}…`);
   }
-  assert.deepEqual(missing, [], "a class a view writes must have a rule (the old amber names had none, so the warning colour was lost)");
+  assert.deepEqual(missing, [], "a class a view writes must have a rule, spelled out where the guard can see it");
 });

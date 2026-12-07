@@ -3,22 +3,25 @@
  * WAO Owner dashboard v2, visual style E (Owner 2026-12-06): the skeleton of a precision
  * instrument in the colors of a wrist watch. Grid, numbering, squares, square corners say
  * "this is a machine at work"; one champagne-gold accent on a warm near-black says restraint.
- * designs/v2/README.md is superseded for looks by the palette and geometry below; the
- * information structure is unchanged.
+ *
+ * Batch 235a rebuilt the shell after the Owner's prototype; the fix batch tuned it to the
+ * prototype's real geometry: the top bar and the Need-you bar live INSIDE the list column
+ * (rail | list column | detail column), the selected rail/tab cell is a full solid accent
+ * block (quiet: soft block + outline), the detail's ‹ Back head row carries Copy for the
+ * Lead, cards name their lane and stage squares, durations above a day read in day words,
+ * the page scrolls as ONE (no inner column scrollbars), scrollbars are thin and quiet.
  *
  * Dark is the default (<html data-theme="dark"> in index.html); light is only used after the
  * Owner switches, and the choice lives in localStorage under wao_v2_theme (app.js). Neither
  * follows the system. `color-scheme` follows the theme.
  *
  * Meaning never rests on color alone: every status square carries a text alternative (its
- * aria-label names the state), and zero counts turn gray together with their words.
+ * aria-label names the state), and the selected rail cell is positioned by aria-current /
+ * [data-tab] attributes — CSS only, never measured by script.
  *
  * No web fonts are bundled or linked: the two Windows system stacks only. No shadows, no
  * gradients — the only linear-gradients paint the background grid lines and the skeleton's
  * sweep band, which the motion spec keeps. Radius is 0 everywhere.
- *
- * Batch 143b's motion section stays at the end of this file, with #163's pulse added: the
- * durations are unchanged, and a prefers-reduced-motion rule turns it all off.
  */
 
 :root {
@@ -51,8 +54,10 @@
   --font: "Bahnschrift", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
 
-  --topbar-h: 64px;
-  --gutter: 48px;
+  --topbar-h: 52px;
+  --rail-w: 88px;
+  --tabbar-h: 52px;
+  --pad: 16px;
 }
 
 :root[data-theme="dark"] {
@@ -76,12 +81,20 @@
 }
 
 /* color-scheme follows the theme (dark by default, light after a switch). */
-html { color-scheme: light; }
+html { color-scheme: light; scrollbar-gutter: stable; }
 html[data-theme="dark"] { color-scheme: dark; }
 
-* { box-sizing: border-box; }
+/* The scrollbars: thin, square, quiet — the track transparent, the thumb the line colour,
+   brightening to --mute under the pointer. Colors ride the theme variables. */
+* { box-sizing: border-box; border-radius: 0; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+*::-webkit-scrollbar { width: 4px; height: 4px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--line2); }
+*::-webkit-scrollbar-thumb:hover { background: var(--mute); }
+*::-webkit-scrollbar-corner { background: transparent; }
 
-/* The page base carries the 24px grid; every card face below is solid --surf and covers it. */
+/* The page base carries the 24px grid; every card face below is solid --surf and covers it.
+   The page scrolls as ONE document (no nested scroll regions). */
 body {
   margin: 0;
   background-color: var(--bg);
@@ -92,15 +105,16 @@ body {
   color: var(--fg);
   font: 400 14px/21px var(--font);
   font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 
-button { font: inherit; color: inherit; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 
 /* 圆角一律为 0 (spec §4): controls state it outright, the rest never set a radius. */
 button, input, select { border-radius: 0; }
 
 /* Focus: 2px accent, offset outward (spec §5). */
-button:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -146,25 +160,31 @@ button:focus-visible {
 .sym-live { background: var(--ok); }
 .sym-paused { background: none; border: 1.5px solid var(--warn); }
 
-/* ===== top bar (the same on every page) ===== */
+/* ===== the shell: rail | list column | detail column; the page scrolls as one ===== */
+
+#app { min-height: 100vh; }
+
+/* The list column owns the top bar and the Need-you bar (the prototype's geometry). */
+.listcol { min-width: 0; }
+
+/* The list column's one horizontal gutter — the same variable on narrow and wide, set here once.
+   The bottom tab bar stays full-width; the top bar and the Need-you bar sit inside this column. */
+.page { padding-left: var(--pad); padding-right: var(--pad); }
 
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 1;
-  min-height: var(--topbar-h);
-  background: var(--surf);
-  border-bottom: 1px solid var(--line);
-  padding: 0 var(--gutter);
+  z-index: 30;
+  background: var(--bg);
 }
 
-/* The 1px rule under the bar is part of its 64px. */
-.topbar-inner {
+.top {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0 32px;
-  min-height: calc(var(--topbar-h) - 1px);
+  gap: 12px;
+  min-height: var(--topbar-h);
+  padding: 6px max(var(--pad), env(safe-area-inset-right, 0px)) 6px max(var(--pad), env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--line);
 }
 
 .brand {
@@ -172,112 +192,195 @@ button:focus-visible {
   letter-spacing: -0.02em;
 }
 
-.nav { display: flex; align-items: stretch; align-self: stretch; gap: 8px; }
-
-/* Page tabs are labels: uppercase with tracking. The selected tab is an accent underline,
-   never a solid block (the solid accent belongs to the Needs-you chip alone). */
-.nav-btn {
-  min-width: 96px;
-  min-height: calc(var(--topbar-h) - 1px);
-  padding: 0 12px;
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  text-align: left;
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+.brand-sub {
+  margin-left: 8px;
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.12em;
   color: var(--mute);
-  cursor: pointer;
 }
-
-.nav-btn:hover { color: var(--fg); }
-
-.nav-btn[aria-current="page"] {
-  color: var(--fg);
-  border-bottom-color: var(--accent);
-}
-
-.topbar-side {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-left: auto;
-}
-
-.sep { color: var(--mute); }
-
-/* The counts. Needs you above zero IS the one solid accent chip of the screen (spec §2.2) —
-   its fill is a ::before layer so the clear animation can fade it out. Alerts above zero is
-   the warn outline. Zero (or no data): gray words, no block, no outline. */
-.badge {
-  position: relative;
-  isolation: isolate;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-height: 40px;
-  padding: 10px;
-  background: none;
-  border: 0;
-  font: 600 12.5px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-
-.badge-needsYou { min-width: 128px; }
-.badge-alerts { min-width: 108px; }
-.badge-accent { color: var(--on-accent); }
-.badge-accent::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--accent);
-}
-.badge-warn {
-  border: 1.5px solid var(--warn);
-  color: var(--warn);
-}
-.badge-gray { color: var(--mute); }
-.badge:hover .badge-label { text-decoration: underline; }
-.badge-n { min-width: 2ch; font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 
 .fresh {
-  min-width: 148px;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   color: var(--mute);
-  text-transform: none;
-  letter-spacing: 0;
+  font-size: 12px;
 }
 
-.fresh-stale { color: var(--warn); font-weight: 600; }
+.fresh::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--ok);
+}
 
-.lang { display: inline-flex; align-items: center; gap: 8px; }
+.fresh-stale { color: var(--warn); }
+.fresh-stale::before { background: var(--warn); }
 
-.lang-btn, .theme-btn {
-  min-width: 28px;
-  min-height: 40px;
-  padding: 4px 2px;
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  font: 600 12.5px/16px var(--font);
-  letter-spacing: 0.1em;
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+  color: var(--mute);
+  font-size: 16px;
+}
+
+.icon-btn:hover { color: var(--fg); border-color: var(--mute); }
+
+/* The ⋯ menu: language and theme, one under the other. */
+.menu {
+  position: fixed;
+  right: var(--pad);
+  top: calc(var(--topbar-h) + 8px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 4px;
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+}
+
+.menu-lab {
+  padding: 8px 12px 2px;
+  color: var(--mute);
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
+}
+
+.menu-item {
+  min-height: 40px;
+  padding: 0 12px;
+  text-align: left;
+  font-size: 13px;
+}
+
+.menu-item:hover { background: var(--accent-soft); }
+.menu-item[aria-pressed="true"] { color: var(--accent); }
+
+/* ===== the Need-you bar: the one solid accent block on the screen (inside the list column) ===== */
+
+.alertbar[hidden] { display: none; }
+
+.alert {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 29;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 2 * var(--pad));
+  min-height: 44px;
+  margin: 12px auto 0;
+  padding: 0 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  text-align: left;
+}
+
+.alert-k {
+  font: 700 11px/16px var(--font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.alert-n {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  background: var(--on-accent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+}
+
+.alert-x {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alert-go { font-weight: 700; }
+
+/* ===== the columns and the page scroll ===== */
+
+.page { padding-bottom: calc(var(--tabbar-h) + 32px); }
+
+.detailcol { display: none; }
+
+/* Narrow only (width < 900px): an open detail takes the whole screen — the list column (top bar
+   and Need-you bar with it) is hidden, the detail's own ‹ Back head row is the top of the screen.
+   Wide keeps all three columns beside each other; there the open card's accent border is the
+   selection, never a hidden column. */
+@media (width < 900px) {
+  html[data-detail="open"] .listcol { display: none; }
+  html[data-detail="open"] .detailcol { display: block; }
+}
+
+/* ===== the tab bar / rail: the selected CELL is a full solid accent block ===== */
+
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  height: var(--tabbar-h);
+  padding: 0 max(0px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(0px, env(safe-area-inset-left, 0px));
+  background: var(--bg);
+  border-top: 1.5px solid var(--line2);
+}
+
+.tab {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font: 600 13px/18px var(--font);
+  letter-spacing: 0.12em;
   color: var(--mute);
-  cursor: pointer;
+  transition: background-color 250ms var(--ease), color 250ms var(--ease);
 }
 
-.lang-btn[aria-pressed="true"], .theme-btn[aria-pressed="true"] {
-  color: var(--fg);
-  border-bottom-color: var(--accent);
+.tab em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--mute);
 }
 
-/* ===== page ===== */
+.tab[aria-current="page"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
 
-.page { padding: 32px var(--gutter) 64px; }
+.tab[aria-current="page"] em { color: var(--on-accent); }
+
+/* While the Need-you bar is on screen it is the solid block; the selected cell quiets to a
+   soft block with the accent words and an accent outline. */
+html[data-quiet="true"] .tab[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
+
+/* ===== page pieces ===== */
 
 .message, .empty, .note {
   margin: 16px 0;
@@ -285,17 +388,19 @@ button:focus-visible {
   font: 400 14px/21px var(--font);
 }
 
-.filter-bar { margin: 0 0 16px; }
-
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   padding: 2px 4px 2px 12px;
   background: var(--surf);
   border: 1.5px solid var(--line2);
   font: 400 13px/19px var(--font);
 }
+
+.chip > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .chip-x {
   padding: 2px 8px;
@@ -315,39 +420,11 @@ button:focus-visible {
 .flag-warn { color: var(--warn); }
 .flag-muted { color: var(--mute); font-weight: 400; }
 
-/* ===== Overview ===== */
-
-.summary { margin: 0 0 8px; }
-
-.headline {
-  margin: 0;
-  font: 600 20px/28px var(--font);
-}
-
-.since {
-  margin: 4px 0 0;
-  color: var(--mute);
-  font: 400 13px/20px var(--font);
-}
-
-.project {
-  margin-top: 32px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
-.project-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 24px;
-}
-
-.project-name {
-  margin: 0;
-  font: 600 15.5px/24px var(--font);
-}
+.tone-warn { color: var(--warn); }
+.tone-bad { color: var(--bad); }
+.tone-ok { color: var(--ok); }
+.tone-accent { color: var(--accent); }
+.tone-mute { color: var(--mute); }
 
 .link-btn {
   padding: 0;
@@ -362,148 +439,38 @@ button:focus-visible {
 /* A run number that is a button keeps the monospaced face of a run number (the shorthand above resets it). */
 .link-btn.mono { font: 400 13px/20px var(--mono); }
 
-.markers { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-left: auto; }
-
-.marker {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 2px 4px;
-  background: none;
-  border: 0;
-  font: 600 13px/20px var(--font);
+/* Buttons: the 1.5px outline, fg words (spec §5's secondary button — the one accent block of a
+   screen stays the Need-you bar). */
+.btn {
+  min-height: 36px;
+  padding: 0 14px;
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  color: var(--fg);
+  font: 600 12.5px/18px var(--font);
+  flex: none;
   cursor: pointer;
 }
 
-.marker:hover { text-decoration: underline; }
-.marker-warn { color: var(--warn); }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
 
-.project-idle .project-name { color: var(--mute); }
-.project-idle .project-head { align-items: baseline; justify-content: flex-start; }
-.idle-note { color: var(--mute); font: 400 13px/20px var(--font); }
+.copy-status { color: var(--warn); font: 400 13px/19px var(--font); }
 
-.type-rows { list-style: none; margin: 12px 0 0; padding: 0; }
-
-.type-row {
-  display: grid;
-  grid-template-columns: minmax(176px, 220px) 56px minmax(160px, 1.2fr) 150px minmax(200px, 1.6fr);
-  align-items: baseline;
-  gap: 0 16px;
-  min-height: 40px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-/* The type name is a lane-level label: uppercase with tracking. */
-.c-type {
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.c-count, .c-lanes, .c-longest { font-size: 13px; }
-.c-flags { display: flex; flex-direction: column; gap: 2px; }
-
-.lanes {
+.disclosure {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin-top: 32px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
-.lanes-title {
-  margin: 0;
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.lanes-use { color: var(--mute); }
-
-/* ===== Attention ===== */
-
-.section {
-  margin-top: 32px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 24px;
-}
-
-.section-title {
-  display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
-  margin: 0;
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.section-count {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-/* The count keeps the monospaced face of .mono; only its size and line height follow the heading. */
-.section-count .mono { font-size: inherit; line-height: inherit; font-weight: 600; }
-.tone-warn { color: var(--warn); }
-.tone-bad { color: var(--bad); }
-.tone-ok { color: var(--ok); }
-.tone-accent { color: var(--accent); }
-.tone-mute { color: var(--mute); }
-
-.sort-hint { color: var(--mute); font: 400 12.5px/18px var(--font); }
-
-.section-resolved { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 0; }
-
-.rows { list-style: none; margin: 8px 0 0; padding: 0; }
-.rows-nested { margin-top: 0; padding-left: 24px; }
-
-.item { border-bottom: 1px solid var(--line); }
-/* Selected: a solid face over the grid plus the accent line — no filled color block. */
-.item-selected { background: var(--surf); outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
-
-.item-btn {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto 24px;
-  align-items: baseline;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 10px 8px;
+  padding: 12px 8px;
   background: none;
   border: 0;
-  text-align: left;
-  font: 600 15.5px/24px var(--font);
+  font: 600 14px/21px var(--font);
   cursor: pointer;
 }
 
-.item-title { overflow-wrap: anywhere; }
-.item-meta { color: var(--mute); text-align: right; overflow-wrap: anywhere; }
-
-.tag {
-  margin-left: 8px;
-  padding: 0 6px;
-  border: 1px solid var(--line2);
-  color: var(--mute);
-  font: 400 12px/18px var(--font);
-}
+.legacy { padding: 0 0 4px; }
+.legacy-rows { padding-left: 8px; }
 
 .chev {
-  align-self: center;
-  justify-self: center;
   display: inline-block;
   width: 8px;
   height: 8px;
@@ -514,7 +481,459 @@ button:focus-visible {
 
 .chev-open { transform: rotate(45deg); }
 
-.row-detail { padding: 4px 8px 16px 44px; }
+/* ===== the Now page: numbered sections, cards, compact rows, lanes ===== */
+
+.page-title, .sec {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 16px 0 8px;
+  color: var(--mute);
+  font: 600 11px/16px var(--font);
+  letter-spacing: 0.12em;
+}
+
+.sec em { font-style: normal; color: var(--accent); }
+.sec b { color: var(--fg); font-weight: 600; font-size: 12px; }
+.sec::after { content: ""; flex: 1; height: 1px; background: var(--line2); align-self: center; }
+.sec-n { font-size: inherit; line-height: inherit; }
+
+.cards { display: flex; flex-direction: column; gap: 10px; }
+
+.card {
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+/* The open run's own card carries the accent outline. */
+.card-open { border-color: var(--accent); }
+
+.card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  min-height: 40px;
+}
+
+.card-main:hover .card-title { text-decoration: underline; }
+
+.card-r1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.card-title {
+  font: 600 15.5px/24px var(--font);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dur {
+  color: var(--mute);
+  font-size: 12.5px;
+  line-height: 18px;
+  flex: none;
+}
+
+.card-r2 {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.meta {
+  color: var(--mute);
+  font-size: 12.5px;
+  line-height: 19px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+/* The lane stays put on the left; the sentence wraps inside its own box beside it. */
+.meta .ln { color: var(--fg); flex: none; }
+.meta .sep { flex: none; }
+.meta .say { min-width: 0; }
+.say { font-size: 13.5px; line-height: 20px; }
+
+/* compact rows */
+.rows { display: flex; flex-direction: column; background: var(--surf); border: 1.5px solid var(--line2); }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+  width: 100%;
+  text-align: left;
+}
+
+.row:first-child { border-top: 0; }
+.row-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+
+.row-open { outline: 2px solid var(--accent); outline-offset: -2px; }
+.row-sub { color: var(--mute); font-size: 12px; line-height: 18px; flex: none; max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.row:hover { background: var(--accent-soft); }
+
+/* lanes strip */
+.lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+}
+
+.lanechip {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin: 0 -1px -1px 0;
+}
+
+.lanechip b {
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.lanechip .occ { display: flex; gap: 3px; align-items: center; min-height: 8px; }
+.lanechip .occ i { width: 7px; height: 7px; background: var(--accent); }
+.lanechip .occ i.idle { background: none; border: 1.5px solid var(--line2); }
+.lanechip small { color: var(--mute); font-size: 11px; line-height: 16px; }
+.lanechip-limit small { color: var(--warn); }
+
+/* the stage track: five 12px squares joined by 2px lines (spec §5); the mini track on a card
+   shows the stage names too (the Owner cannot read bare squares) */
+.stages { display: flex; align-items: center; margin-top: 2px; }
+
+.st {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  position: relative;
+  z-index: 1;
+}
+
+.st .sym { width: 12px; height: 12px; }
+.st-name {
+  font: 400 10px/12px var(--font);
+  color: var(--mute);
+  white-space: nowrap;
+}
+
+.st-done .sym { background: var(--accent); border: 0; }
+.st-done .st-name { color: var(--mute); }
+.st-current .sym { background: none; border: 2px solid var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
+.st-current .st-name { color: var(--fg); }
+.st-future .sym { background: none; border: 2px solid var(--line2); }
+.st-unknown .sym { background: none; border: 2px dashed var(--faint); }
+.st-bad .sym { background: var(--bad); border: 0; }
+.st-ended .sym { background: var(--faint); border: 0; }
+
+/* The mark shapes themselves (spec §5), named for the guard: the past solid accent, the current the
+   accent outline with the soft frame, the future the line colour's outline, a problem solid bad, a
+   stop solid faint, the unobserved a dashed square of the SAME size as the other cells. */
+.sym-mark-done { background: var(--accent); }
+.sym-mark-current { background: none; border: 2px solid var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
+.sym-mark-future { background: none; border: 2px solid var(--line2); }
+.sym-mark-unknown { background: none; border: 2px dashed var(--faint); }
+.sym-mark-bad { background: var(--bad); }
+.sym-mark-ended { background: var(--faint); }
+
+.link {
+  flex: 1;
+  height: 2px;
+  background: var(--line2);
+  position: relative;
+  min-width: 12px;
+}
+
+.link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+.link-done::after { transform: scaleX(1); }
+
+.stages.big { padding: 6px 2px 2px; align-items: flex-start; }
+.stages.big .st { gap: 5px; }
+.stages.big .st-name { font: 600 10.5px/14px var(--font); letter-spacing: 0.1em; color: var(--mute); }
+.stages.big .st-done .st-name { color: var(--mute); }
+.stages.big .st-current .st-name { color: var(--fg); }
+
+/* The right-hand stage word: ALWAYS present on a card's mini track. */
+.stlab {
+  margin-left: 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mute);
+  white-space: nowrap;
+  flex: none;
+}
+
+.stlab-w { color: var(--warn); }
+.stlab-b { color: var(--bad); }
+
+/* review seats: outlined chips, the lane in caps + the verdict */
+.seats { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1.5px solid var(--line2);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mute);
+}
+
+.seat .lab {
+  font: 600 10px/14px var(--font);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.seat-pass { border-color: var(--ok); color: var(--ok); }
+.seat-notes { border-color: var(--accent-line); color: var(--accent); }
+.seat-fix { border-color: var(--bad); color: var(--bad); }
+.seat-wait { border-style: dashed; }
+
+/* the copy box of a Need-you card: the sentence in its own column (min-width 0, single line
+   with an ellipsis) — it can never flow under the button */
+.copybox {
+  margin: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1.5px solid var(--line2);
+  padding: 8px 8px 8px 11px;
+  background: var(--bg);
+}
+
+.copybox .q {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.copybox .q .copy-say { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.copybox .copy-hint { display: block; margin-top: 2px; color: var(--mute); font-size: 10.5px; line-height: 14px; letter-spacing: 0.06em; }
+
+/* the details accordion (#052) */
+/* The details fold and the copy box line up with the card's own text column. */
+.acc { margin: 0 12px; }
+
+.acc-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mute);
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  min-height: 24px;
+}
+
+.acc-h:hover { color: var(--fg); }
+
+.acc-b {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.acc-open .acc-b { grid-template-rows: 1fr; opacity: 1; }
+.acc-b > div { overflow: hidden; }
+
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  line-height: 19px;
+  padding-top: 8px;
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--mute);
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding-top: 2px;
+}
+
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.ref {
+  display: inline-block;
+  flex: none;
+  padding: 2px 6px;
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.tag { margin-left: 8px; padding: 0 6px; border: 1px solid var(--line2); color: var(--mute); font: 400 12px/18px var(--font); }
+
+.tag-warn { color: var(--warn); border-color: var(--warn); }
+.tag-bad { color: var(--bad); border-color: var(--bad); }
+
+/* ===== the Map page (batch 235b): projects → runs, after the Owner's prototype ===== */
+
+/* The project block: one bordered face, its head naming the project and counting its runs. */
+.proj {
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  margin: 16px 0 14px;
+}
+
+.proj > .ph {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.proj > .ph b { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proj > .ph .lab { flex: none; color: var(--mute); font: 400 12px/17px var(--font); }
+
+/* The progress row: one square per run, colored by its state. */
+.prog { display: flex; flex-wrap: wrap; gap: 3px; padding: 10px 12px 0; }
+
+/* The run rows: square (or the live square) + title + lane · one sentence, one click each. */
+.runs { display: flex; flex-direction: column; margin: 4px 0 0; }
+
+.rn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: 400 13px/19px var(--font);
+  text-align: left;
+}
+
+button.rn-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
+
+.rn .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rn .sub { flex: none; max-width: 55%; color: var(--mute); font-size: 11.5px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A merged review's own expander: the chevron button beside the row, the seats under it when open. */
+.rn-x {
+  flex: none;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  cursor: pointer;
+}
+
+.rn-seats { padding: 0 0 4px 28px; }
+.rn-seat { min-height: 30px; font-size: 12.5px; }
+
+/* ===== the History page (batch 235b): search + chip filters + one compact column ===== */
+
+.wk-page { max-width: none; }
+
+.wk-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 16px 0 12px;
+}
+
+.wk-select, .wk-search {
+  min-height: 36px;
+  padding: 0 10px;
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  color: var(--fg);
+  font: 400 13px/18px var(--font);
+}
+
+/* The search takes its column; the dropdowns take their words' width and wrap to their own line
+   on a narrow screen — never a fixed pixel width, never text cut off by the column. */
+.wk-search { flex: 1 1 auto; width: 100%; min-width: 160px; }
+.wk-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+
+.wk-matched { margin: 0 0 8px; }
+
+/* The chip rows (type, status): small outlined buttons, the picked one solid (spec §5). */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+
+.fchip {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+  color: var(--mute);
+  font: 600 12px/16px var(--font);
+  cursor: pointer;
+}
+
+.fchip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.fchip:hover { color: var(--fg); }
+.fchip[aria-pressed="true"]:hover { color: var(--on-accent); }
+
+.wstarting { margin-top: 4px; }
+
+/* The rest-have-a-History-link line under the Now page's finished rows. */
+.row-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1.5px solid var(--line2);
+  background: none;
+  color: var(--mute);
+  font: 400 13px/19px var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.row-more:hover { color: var(--fg); background: var(--accent-soft); }
+
+
+.rows-nested { margin-top: 0; padding-left: 24px; }
 
 .detail-list { margin: 0; }
 
@@ -530,315 +949,144 @@ button:focus-visible {
 
 .muted { color: var(--mute); }
 
-.ref {
-  display: inline-block;
-  padding: 2px 6px;
-  background: var(--surf);
-  border: 1px solid var(--line2);
-  overflow-wrap: anywhere;
-  user-select: all;
-}
+/* ===== the detail column ===== */
 
-.detail-actions { display: flex; align-items: center; gap: 16px; margin-top: 12px; }
+/* Wide: the hidden column still shows as the empty-state hint carrier (the app writes the
+   hint words into data-hint). Narrow: hidden entirely (the list column takes the screen). */
+.detailcol[hidden] { display: none; }
 
-/* Buttons: the 1.5px outline, fg words (spec §5's secondary button — the only accent block on a
-   screen stays the Needs-you chip, so no button paints itself solid). */
-.btn {
-  padding: 8px 16px;
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-  color: var(--fg);
-  font: 600 12.5px/18px var(--font);
-  cursor: pointer;
-}
-
-.btn:hover { background: var(--accent-soft); }
-
-.copy-status { color: var(--warn); font: 400 13px/19px var(--font); }
-
-.disclosure {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 8px;
-  background: none;
-  border: 0;
-  font: 600 14px/21px var(--font);
-  cursor: pointer;
-}
-
-.legacy { list-style: none; }
-
-/* ===== Workers ===== */
-
-/* The list keeps one width whether or not the panel is open (the panel covers the right 45%, so the list
-   stays in the left 55%: nothing is re-laid out when it opens). */
-.wk-page { max-width: calc(55vw - var(--gutter)); }
-
-.wk-top {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin: 0 0 16px;
-}
-
-/* The five selects are ONE block of fixed width (5 x --wk-select + 4 gaps) that never wraps inside; the search box
-   sits beside it, and it is the search box that drops to the next line in a narrower window. */
-.wk-filters {
-  --wk-select: 104px;
-  display: flex;
-  align-items: center;
-  flex: 0 1 calc(5 * var(--wk-select) + 4 * 8px);
-  flex-wrap: nowrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.wk-select, .wk-search {
-  height: 40px;
-  padding: 0 10px;
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-  color: var(--fg);
-  font: 400 13px/18px var(--font);
-}
-
-/* Five selects and the search box fit ONE row at 1440px (a 744px column: 552 + 12 + 160 = 724): the selects have a
-   fixed basis and an upper limit and may shrink (min-width 0), so a long English option or a Chinese label never
-   widens them; the search box starts at 160px and takes what is left. Only a narrower window wraps the row. */
-.wk-select { flex: 0 1 var(--wk-select); min-width: 0; max-width: 140px; }
-.wk-search { flex: 1 1 160px; min-width: 160px; }
-/* With a filter SET the row holds chips instead of some selects. Chips and selects share ONE column with
-   an upper limit that may shrink (min-width 0), so the search box keeps its 160 px place in the same row
-   at 1440px; a long English or Chinese chip gives way with an ellipsis instead of pushing the search box
-   to the next line. Only a narrower window wraps the row. */
-.wk-filters-chips {
-  flex: 1 1 calc(5 * var(--wk-select) + 4 * 8px);
-  max-width: calc(100% - 172px);
-  flex-wrap: nowrap;
-  min-width: 0;
-}
-.wk-filters .chip { flex: 0 1 auto; min-width: 0; max-width: 220px; }
-.wk-filters .chip > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.wk-select:focus-visible, .wk-search:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.wk-matched { margin: 0 0 8px; }
-
-/* Run cards: solid faces with the 1.5px outline, spaced 10px (spec §4/§5). */
-.wcard, .wgroup { list-style: none; }
-.wcard {
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-  margin: 0 0 10px;
-}
-.wcard-selected { border-color: var(--accent); }
-
-.wcard-btn {
-  display: block;
-  width: 100%;
-  min-height: 64px;
-  padding: 7px 8px;
-  background: none;
-  border: 0;
-  text-align: left;
-  cursor: pointer;
-}
-
-/* Line one is a grid: square | title | type | lane | run number. The title gives way (ellipsis); type, lane and
-   run number own fixed columns whose widths are set by the ENGLISH words, so nothing moves when the language
-   is switched. Title 30px + line two 20px + 2 x 7px padding = the 64px card of the design. */
-.wcard-l1 {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 108px 100px 216px;
-  align-items: baseline;
-  column-gap: 10px;
-  font: 400 14px/20px var(--font);
-}
-
-.wcard-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.wcard-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 15.5px/30px var(--font); }
-.wcard-type, .wcard-lane { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
-.wcard-run { color: var(--mute); white-space: nowrap; }
-
-.wcard-l2 {
-  display: block;
-  padding-left: 30px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--mute);
-  font: 400 14px/20px var(--font);
-}
-.wcard .tag { flex: none; white-space: nowrap; }
-
-.wgroup-head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  padding: 10px 8px 2px;
-  font: 600 14px/21px var(--font);
-}
-
-.wgroup-seats { color: var(--mute); }
-.wgroup-cards { list-style: none; margin: 0; padding: 0 0 0 24px; }
-.wstarting { margin-top: 4px; }
-
-/* 145a: with the side panel open at 1024px the list column is only 55vw - gutter wide, and the five fixed
-   columns left the title about 15px (one character). At these widths the title keeps a real minimum (160px)
-   and type / lane move to their own line inside the same grid row instead of pushing the card — and the
-   page — sideways. The base five-column layout above is unchanged at 1440px; at ≤1000px the panel takes
-   the whole width and the base layout already has room.
-   145a fix 1: the breakpoint joins the full-width block exactly (≤1000 / >1000), so a fractional viewport
-   can never fall between two queries that both miss. */
-@media (width > 1000px) and (width <= 1300px) {
-  .wcard-l1 {
-    grid-template-columns: 20px minmax(160px, 1fr) 216px;
-    grid-template-areas:
-      "sym head run"
-      ". type lane";
-  }
-
-  .wcard-l1 > .sym { grid-area: sym; }
-  .wcard-head { grid-area: head; }
-  .wcard-type { grid-area: type; }
-  .wcard-lane { grid-area: lane; }
-  .wcard-run { grid-area: run; }
-}
-
-/* 145a fix 1: the side panel is 45% wide (~460px at 1024), and its one-row title row gave the 206px run
-   number all of its width, squeezing the title to ~100px. At this narrow-panel range the run number moves
-   below the title (the close button stays top-right) and the title keeps a 200px minimum. At 1440 the
-   one-row flex layout above is unchanged. */
-@media (width > 1000px) and (width <= 1200px) {
-  .sb-title-row {
-    display: grid;
-    grid-template-columns: minmax(200px, 1fr) auto;
-    grid-template-areas:
-      "title close"
-      "run run";
-    align-items: baseline;
-    column-gap: 16px;
-    row-gap: 4px;
-  }
-
-  .sb-title-row > .sb-title { grid-area: title; }
-  .sb-title-row > .sb-run { grid-area: run; }
-  .sb-title-row > .sb-close { grid-area: close; justify-self: end; }
-}
-
-/* ===== worker side panel ===== */
-
-/* Starts below the top bar, covers the right 45% of the page; 1px seam on its left. */
-.sidebar {
-  position: fixed;
-  top: var(--topbar-h);
-  right: 0;
-  bottom: 0;
-  width: 45%;
-  min-width: 420px;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  padding: 24px 32px 0;
-  background: var(--surf);
-  border-left: 1px solid var(--line);
-}
-
-.sidebar[hidden] { display: none; }
-
-.sb-title-row { display: flex; align-items: baseline; gap: 16px; }
-.sb-title { flex: 1 1 auto; min-width: 0; margin: 0; font: 600 15.5px/24px var(--font); overflow-wrap: anywhere; }
-.sb-subtitle { display: block; color: var(--mute); font: 400 13px/20px var(--font); }
-.sb-run { flex: none; color: var(--mute); }
-
-.sb-close {
-  flex: none;
-  min-width: 40px;
-  min-height: 40px;
-  background: none;
-  border: 0;
-  font: 600 14px/21px var(--font);
-  cursor: pointer;
-}
-
-.sb-sub { display: flex; justify-content: space-between; gap: 16px; margin: 4px 0 0; color: var(--mute); font: 400 13px/20px var(--font); }
-.sb-health { display: flex; align-items: baseline; gap: 6px; margin: 4px 0 0; font: 600 13px/20px var(--font); }
-.sb-note { margin: 8px 0 0; padding: 4px 8px; background: var(--accent-soft); font: 400 13px/19px var(--font); }
-.sb-failure { margin-top: 8px; }
-.evidence-fact { color: var(--mute); }
-
-.sb-axes { margin-top: 12px; border-top: 1px solid var(--line); }
-
-.axis {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 12px;
-  padding: 8px 0;
+.sb-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  padding-top: 6px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
-.axis-name {
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+.dhead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px max(var(--pad), env(safe-area-inset-right, 0px)) 10px max(var(--pad), env(safe-area-inset-left, 0px));
 }
-.steps { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 0; margin: 0; padding: 0; list-style: none; }
-.step { display: inline-flex; align-items: baseline; gap: 6px; font: 400 13px/20px var(--font); }
-.step + .step::before { content: ""; display: inline-block; align-self: center; width: 24px; margin: 0 8px; border-top: 2px solid var(--line2); }
-.step-current { font-weight: 600; }
-.step-future, .step-unknown { color: var(--mute); }
-.axis-notes { grid-column: 2; color: var(--mute); font: 400 13px/19px var(--font); }
-.axis-review .axis-notes { color: var(--fg); font-size: 13px; line-height: 20px; }
-.axis-round { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); font: 400 13px/20px var(--font); }
 
-/* The stage track's squares (spec §5): 12px nodes with 2px edges, one SHAPE per mark — the past
-   solid accent, the current an accent outline with the accent-soft outer frame, the future the
-   line colour's outline, a problem solid bad, ended solid faint, the unobserved dashed. */
-.step .sym { width: 12px; height: 12px; }
-.sym-mark-done { background: var(--accent); }
-.sym-mark-current { background: none; border: 2px solid var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
-.sym-mark-future { background: none; border: 2px solid var(--line2); }
-.sym-mark-unknown { background: none; border: 2px dashed var(--faint); }
-.sym-mark-bad { background: var(--bad); }
-.sym-mark-ended { background: var(--faint); }
+.dhead-ttl {
+  flex: 1;
+  min-width: 0;
+  font: 600 15.5px/24px var(--font);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
-.sb-tabs { display: flex; gap: 24px; margin-top: 16px; border-bottom: 1px solid var(--line); }
+.sb-subtitle { display: block; color: var(--mute); font: 400 13px/20px var(--font); }
 
-/* The detail tabs are labels too. */
-.sb-tab {
-  padding: 8px 0;
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
+.back {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+  font: 600 12.5px/18px var(--font);
+  flex: none;
+}
+
+.sb-top { padding: 14px var(--pad) 0; }
+
+.panel {
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel .stat {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 15.5px/24px var(--font);
+}
+
+.stat-dial { margin-left: auto; font-weight: 400; color: var(--mute); font-size: 13px; }
+.panel-sub { margin: 0; color: var(--mute); font-size: 12.5px; line-height: 19px; }
+
+.chain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--mute);
-  font: 600 11px/16px var(--font);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  cursor: pointer;
+  flex-wrap: wrap;
 }
 
-.sb-tab[aria-pressed="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+.chain-node { padding: 2px 8px; border: 1.5px solid var(--line2); }
+.chain-node .link-btn { color: inherit; }
+.chain-cur { border-color: var(--accent); color: var(--accent); }
+.chain-ar { color: var(--faint); }
 
-.sb-panel { flex: 1 0 auto; padding: 16px 0 24px; }
+.sb-consult { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--mute); }
+
+.sb-note { margin: 0; padding: 4px 8px; background: var(--accent-soft); font: 400 13px/19px var(--font); }
+.sb-failure { margin-top: 4px; }
+.evidence-fact { color: var(--mute); }
+
+/* the segmented control (the sliding block: CSS positions it from [data-tab]) */
+.sb-tabs { position: relative; margin: 12px var(--pad) 0; }
+
+.seg {
+  position: relative;
+  display: flex;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+}
+
+.seg .hl {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  width: calc(100% / 3);
+  height: 100%;
+  background: var(--accent-soft);
+  border-bottom: 2px solid var(--accent);
+}
+
+.seg[data-tab="activity"] .hl { transform: translateX(0); }
+.seg[data-tab="deliverable"] .hl { transform: translateX(100%); }
+.seg[data-tab="brief"] .hl { transform: translateX(200%); }
+
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  height: 40px;
+  font: 600 13px/18px var(--font);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+.seg-btn[aria-pressed="true"] { color: var(--accent); }
+
+.sb-panel { flex: 1 0 auto; padding: 16px var(--pad); padding-bottom: 88px; }
 .sb-h { margin: 16px 0 4px; font: 600 11px/16px var(--font); letter-spacing: 0.1em; text-transform: uppercase; }
 .sb-panel > .sb-h:first-child { margin-top: 0; }
 .sb-h .mono { font-size: inherit; line-height: inherit; }
 .sb-line { margin: 4px 0; font: 400 14px/21px var(--font); overflow-wrap: anywhere; }
+
+.sb-decision .sym { margin-right: 6px; }
 .sb-panel .muted { margin: 2px 0; font: 400 13px/19px var(--font); }
 
-.files, .cmds, .seats, .images { list-style: none; margin: 4px 0; padding: 0; }
+.files, .cmds, .images { list-style: none; margin: 4px 0; padding: 0; }
 .file-row, .cmd-row, .seat-row, .image-row { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .file-row, .cmd-row { display: flex; justify-content: space-between; gap: 16px; }
 .file-path, .cmd { overflow-wrap: anywhere; }
 .file-stats, .cmd-result { flex: none; color: var(--mute); white-space: nowrap; }
 
-/* Review seats: the lane is an uppercase label; the verdict word carries its tone. */
+/* Review seats (the Deliverable tab's list): the lane is an uppercase label; the verdict word carries its tone. */
 .seat-row { display: flex; align-items: baseline; gap: 16px; }
 .seat-row .seat-btn { padding: 0; }
 
@@ -864,8 +1112,6 @@ button:focus-visible {
   text-transform: uppercase;
 }
 .seat-q1 { min-width: 120px; }
-.tag-warn { color: var(--warn); border-color: var(--warn); }
-.tag-bad { color: var(--bad); border-color: var(--bad); }
 
 .sb-text {
   margin: 0;
@@ -888,49 +1134,64 @@ button:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
-  padding: 12px 0;
+  padding: 12px var(--pad);
   background: var(--surf);
   border-top: 1px solid var(--line);
 }
 
-/* ===== worker side panel: Activity tab ===== */
+/* ===== the detail column's Activity tab (two-line rows: meta above, content below) ===== */
 
-/* Four columns, as the design: event number | time | type code | summary. The three short columns are
-   fixed, so event numbers and times line up down the stream; the summary is the one that wraps. */
-.act-filter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 0; margin: 0 0 8px; }
+/* The filters are a row of chips; the picked one solid. */
+.act-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
 
 .act-filter-btn {
-  padding: 2px 0;
+  min-height: 28px;
+  padding: 2px 10px;
   background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  border: 1.5px solid var(--line2);
   color: var(--mute);
   font: 600 12px/16px var(--font);
   cursor: pointer;
 }
 
-.act-filter-btn[aria-pressed="true"] { color: var(--fg); border-bottom-color: var(--accent); }
-.act-filter-btn:hover { color: var(--fg); }
+.act-filter-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
 
-.act-dot { color: var(--mute); }
+.act-filter-btn:hover { color: var(--fg); }
+.act-filter-btn[aria-pressed="true"]:hover { color: var(--on-accent); }
+
 .act-hidden { margin: 0 0 8px; font: 400 13px/19px var(--font); }
 
 .act-list { list-style: none; margin: 0; padding: 0; }
 
+/* Two lines per row: the meta line (seq · time · code) as small mono text, then the content
+   on its own full-width lines. */
 .act-row {
-  display: grid;
-  grid-template-columns: 96px 72px 56px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 0 10px;
-  padding: 5px 0;
+  display: block;
+  padding: 6px 0;
   border-bottom: 1px solid var(--line);
 }
 
-.act-c { min-width: 0; }
-.act-c2, .act-c3 { white-space: nowrap; }
-.act-c4 { overflow-wrap: anywhere; font: 400 13px/19px var(--font); }
+.act-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font: 400 11.5px/16px var(--mono);
+  color: var(--mute);
+}
+
+.act-meta .act-code { font-weight: 600; }
+.act-meta .tag { margin-left: 4px; }
+
+.act-body { margin-top: 2px; min-width: 0; font: 400 13px/19px var(--font); }
+.act-body .act-line, .act-body .act-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-body .act-path { color: var(--fg); }
+.act-body .act-stats, .act-body .act-exit { color: var(--mute); }
+
 .act-seq { color: var(--mute); }
-.act-code { font-weight: 600; }
 
 .act-seq-btn {
   padding: 0;
@@ -941,6 +1202,7 @@ button:focus-visible {
 }
 
 .act-seq-btn:hover { text-decoration: underline; }
+.act-code { font-weight: 600; }
 .act-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-path { color: var(--fg); }
@@ -956,6 +1218,7 @@ button:focus-visible {
   overflow-wrap: anywhere;
   max-height: 360px;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .act-full-text { margin-top: 2px; }
@@ -984,7 +1247,7 @@ button:focus-visible {
 
 .act-omitted { margin: 2px 0; font: 400 12px/18px var(--mono); }
 
-/* A state change is a rule across the whole row (the four cells are still there). */
+/* A state change is a rule across the whole row (the same two lines). */
 .act-state { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .act-gap { padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--mute); font: 400 12px/18px var(--mono); }
 .act-isolation { margin-top: 6px; }
@@ -1025,24 +1288,27 @@ button:focus-visible {
 .act-page-btn:disabled { color: var(--mute); cursor: default; }
 .act-page { color: var(--mute); }
 
-/* Above the list and sticky at the panel's top while the sidebar scrolls (newest first); its own
-   background keeps the rows scrolling under it from showing through. */
+/* The stream bar sticks below the detail's own head row while the page scrolls (newest first);
+   its own background keeps the rows scrolling under it from showing through. */
 .act-stream {
   position: sticky;
-  top: 0;
-  z-index: 1;
+  top: 61px;
+  z-index: 5;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
   margin-bottom: 12px;
-  padding: 10px 0;
+  padding: 10px 0 10px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--surf);
   font: 400 13px/19px var(--font);
 }
 
-.act-follow { color: var(--fg); }
+.act-follow { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); }
+
+/* The map's quiet line for the projects without runs. */
+.map-empty { margin: 4px 0 24px; color: var(--mute); font: 400 12.5px/18px var(--font); }
 .act-paused { color: var(--mute); }
 
 .act-new-btn {
@@ -1060,62 +1326,90 @@ button:focus-visible {
 
 /* ===== narrow windows ===== */
 
-/* 145a fix 1: the full-width-panel block ends exactly where the narrow-card block starts (both use the
-   Media Queries Level 4 range syntax), so no fractional viewport can fall between them. */
 @media (width <= 1000px) {
-  :root { --gutter: 24px; }
-
-  .type-row { grid-template-columns: minmax(150px, 1fr) 40px minmax(0, 1fr); }
-  .c-longest, .c-flags { grid-column: 1 / -1; }
   .detail-row { grid-template-columns: 1fr; gap: 0; }
-  .row-detail { padding-left: 8px; }
+}
 
-  .wk-page { max-width: none; }
-  .sidebar { width: 100%; min-width: 0; padding: 24px; }
-  .axis { grid-template-columns: 1fr; }
-  .axis-notes { grid-column: 1; }
+/* ===== wide (>= 900px): rail | list column | detail column, all three visible ===== */
+
+@media (min-width: 900px) {
+  #app {
+    display: grid;
+    grid-template-columns: var(--rail-w) minmax(440px, 760px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .listcol {
+    grid-column: 2;
+    border-right: 1.5px solid var(--line2);
+    min-height: 100vh;
+  }
+
+  .detailcol {
+    grid-column: 3;
+    display: block;
+    padding-bottom: 24px;
+    min-height: 100vh;
+  }
+
+  .detailcol[hidden] {
+    display: block;
+  }
+
+  /* The empty detail column: the hint the app writes into data-hint. */
+  .detailcol[hidden]::before {
+    content: attr(data-hint);
+    display: block;
+    padding: 40vh var(--pad) 0;
+    color: var(--mute);
+    font: 400 14px/21px var(--font);
+    text-align: center;
+  }
+
+  /* The tab bar becomes the left rail: full-height, cells stacked. */
+  .tabbar {
+    right: auto;
+    top: 0;
+    bottom: auto;
+    width: var(--rail-w);
+    height: 100vh;
+    flex-direction: column;
+    padding: 12px 0;
+    border-top: 0;
+    border-right: 1.5px solid var(--line2);
+  }
+
+  .tab { flex: none; height: 64px; flex-direction: column; gap: 2px; font-size: 12.5px; }
+
+  html[data-quiet="true"] .tab[aria-current="page"] {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .back { display: none; }
+  .sb-top { max-width: 780px; }
 }
 
 /* ===== motion (decision 0131 A3; /v2 only) ===== */
 
-/* Motion: reference motion-prompt #068, #071, #005, #050, #069, #081, #163 (MIT License, © 2026 Shohei Ohtaki, https://showheyohtaki.github.io/motion-prompt/). */
-/* Every duration uses the one curve, var(--ease); no bounce. Only transform / opacity / clip-path and color
-   change — never width, height, top, left, margin or padding, so nothing reflows while it moves.
-   Page switches are 0 ms: the page body is replaced, nothing on .page transitions. */
+/* Motion: reference motion-prompt #068, #071, #052, #060, #069, #081, #163 (MIT License, © 2026 Shohei Ohtaki, https://showheyohtaki.github.io/motion-prompt/). */
+/* Every duration uses the one curve, var(--ease); no bounce. Only transform / opacity / color /
+   background-color change — never width, height, top, left, margin or padding, so nothing reflows
+   while it moves. Page switches are 0 ms: the page body is replaced, nothing on .listcol transitions. */
 
-/* #068 Step indicator: 300 ms — a newly reached step grows its connecting line and lands its mark. */
+/* #068 Step indicator: 300 ms — a newly reached cell of the stage track lands its mark. */
 .sym { transition: background-color 300ms var(--ease); }
-.step + .step::before { transform-origin: left center; }
-.step-arrive::before { animation: step-line 300ms var(--ease); }
-.step-arrive .sym { animation: step-mark 300ms var(--ease); }
-
-@keyframes step-line {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
-}
+.st-arrive .sym { animation: step-mark 300ms var(--ease); }
 
 @keyframes step-mark {
   from { opacity: 0; transform: scale(0.8); }
   to { opacity: 1; transform: none; }
 }
 
-/* #071 Badge: first 200 ms; +1 300 ms from 1.30x; cleared 250 ms — the needs-you chip re-draws its
-   accent fill as a ::before layer for the clear state alone and fades it out (in the clear state the
-   tone is already gray, so the fill has to be drawn here to have something to fade), and the alerts
-   words recede to grey. The number keeps its width (2ch, tabular), so the bar never shifts when the
-   count grows. */
-.badge-n { width: 2ch; text-align: right; font-variant-numeric: tabular-nums; }
-.badge-first .badge-n { animation: badge-first 200ms var(--ease); }
-.badge-bump .badge-n { animation: badge-bump 300ms var(--ease); }
-.badge-needsYou.badge-clear::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--accent);
-  animation: badge-clear-solid 250ms var(--ease) forwards;
-}
-.badge-alerts.badge-clear { animation: badge-clear-warn 250ms var(--ease); }
+/* #071 Badge: the Need-you bar's count — first 200 ms; +1 300 ms from 1.30x. */
+.alert-n { font-variant-numeric: tabular-nums; }
+.alert-n.badge-first { animation: badge-first 200ms var(--ease); }
+.alert-n.badge-bump { animation: badge-bump 300ms var(--ease); }
 
 @keyframes badge-first {
   from { opacity: 0; transform: scale(0.8); }
@@ -1127,40 +1421,16 @@ button:focus-visible {
   to { transform: none; }
 }
 
-@keyframes badge-clear-solid {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
+/* #052 Accordion (the cards' details fold): open 350 ms, close 320 ms; the chevron turns 180deg. */
+.acc-h .chev { transition: transform 350ms var(--ease); }
+.acc-open .acc-h .chev { transform: rotate(225deg) translateY(1px); }
+.acc-b { transition: grid-template-rows 320ms var(--ease), opacity 320ms var(--ease); }
+.acc-open .acc-b { transition-duration: 350ms; }
 
-@keyframes badge-clear-warn {
-  from { color: var(--warn); }
-  to { color: var(--mute); }
-}
-
-/* #005 Mask reveal: 650 ms — a row that appeared at this draw slides out from behind a 1 px clip line;
-   the text stays opaque and moves 8 px, under one 24 px line. Existing rows never carry the class. */
-.item-new { animation: item-reveal 650ms var(--ease); }
-
-@keyframes item-reveal {
-  from { clip-path: inset(0 0 calc(100% - 1px) 0); transform: translateY(-8px); }
-  to { clip-path: inset(0); transform: none; }
-}
-
-/* #050 Drawer: open 380 ms from the right, close 350 ms back the same way. The top bar does not move
-   (the panel is fixed below it; only the panel itself is transformed). sidebarview.js hides it after
-   the close, unless the Owner reduced motion. */
-.sidebar { animation: drawer-open 380ms var(--ease); }
-.sidebar.sb-closing { animation: drawer-close 350ms var(--ease) forwards; }
-
-@keyframes drawer-open {
-  from { transform: translateX(100%); }
-  to { transform: none; }
-}
-
-@keyframes drawer-close {
-  from { transform: none; }
-  to { transform: translateX(100%); }
-}
+/* #060 Segmented control (the detail's tabs): the selected block slides 250 ms — positioned by
+   [data-tab], so CSS alone moves it. The tab/rail cells change colour in the same 250 ms. */
+.seg .hl { transition: transform 250ms var(--ease), background-color 200ms var(--ease); }
+.tab { transition: background-color 250ms var(--ease), color 250ms var(--ease); }
 
 /* #069 Skeleton: the placeholder appears in 150 ms; a 160 px light band sweeps it every 900 ms; the
    content that replaces it appears in 300 ms (addContentIn, only when the first load ends). */
@@ -1198,13 +1468,11 @@ button:focus-visible {
   to { opacity: 1; }
 }
 
-/* #081 Hover lift: in and out, 300 ms each — the card rises 1 px and gains a 1 px grey outline (outline,
-   not border: it takes no room). */
-.wcard { transition: transform 300ms var(--ease), outline-color 300ms var(--ease), border-color 300ms var(--ease); outline: 1px solid transparent; outline-offset: -1px; }
-.wcard:hover { transform: translateY(-1px); outline-color: var(--line); }
+/* #081 Hover lift: in and out, 300 ms each — the History card rises 1 px and gains a 1 px grey
+   outline (outline, not border: it takes no room). */
 
 /* Sidebar event append: a synchronous 120 ms fade, no stagger; following keeps the newest rows in
-   view at the top of the panel. */
+   view at the top of the column. */
 .act-in { animation: act-in 120ms var(--ease); }
 
 @keyframes act-in {

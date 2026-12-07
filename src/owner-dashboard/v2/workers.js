@@ -11,26 +11,28 @@
 // count, a review verdict, how long a delivery has waited) is simply not shown on a card; the side
 // panel has it.
 
-import { TASK_TYPES, isValidProject, msOf, shortCommit } from "./model.js";
+import {
+  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
+  buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, runStatusOf,
+} from "./model.js";
 
-export const STATUS_VALUES = Object.freeze(["starting", "running", "completed", "failed", "stopped"]);
-/** The liveness values a running worker can have; a finished worker has none of them. */
-export const HEALTH_VALUES = Object.freeze(["progress", "process_only", "silent", "unknown"]);
-export const SEARCH_MAX = 64;
+// The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
+export { STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery };
+
 const FILTER_KEYS = Object.freeze(["project", "lane", "type", "status", "health"]);
 /** The order the filter row is drawn and written in. */
 export const FILTER_ORDER = FILTER_KEYS;
 
-const LANE_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const RUN_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
-// eslint-disable-next-line no-control-regex
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-
 const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
+
+/** The type chips: every type the interface knows (All is the unset chip). */
+export const TYPE_CHIPS = Object.freeze([...TASK_TYPES]);
+/** The status chips: going (running or dispatching), waiting for the Lead, done, failed, stopped. */
+export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "failed", "stopped"]);
 /** A review seat's verdict: the closed set the server sends. */
 const Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
 /** Open attention kinds that mean "the delivery / review is not settled yet". */
-const UNSETTLED_KINDS = new Set(["consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision"]);
 
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null);
 const isObject = (value) => value !== null && typeof value === "object";
@@ -55,59 +57,32 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 // ===== the view state and its place in the fragment =====
 
-/** No filter, no search, nothing open (the project filter is the one an Overview link brings). */
+/** No filter, no search, nothing open (the project filter is the one a Map link brings). */
 export const emptyView = (project = null) => ({ project, lane: null, type: null, status: null, health: null, q: "", run: null });
 
 const SHAPES = {
   project: isValidProject,
-  lane: (value) => LANE_RE.test(value),
+  lane: (value) => /^[A-Za-z0-9._-]{1,128}$/.test(value),
   type: (value) => TASK_TYPES.includes(value),
   status: (value) => STATUS_VALUES.includes(value),
   health: (value) => HEALTH_VALUES.includes(value),
-  run: (value) => RUN_ID_RE.test(value),
+  run: (value) => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/.test(value),
 };
 
-/** A search text: trimmed, no control characters, at most SEARCH_MAX characters; anything else is no search. */
-export function cleanQuery(value) {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  return trimmed.length > SEARCH_MAX || CONTROL_RE.test(trimmed) ? "" : trimmed;
-}
-
 /**
- * The Workers state out of a fragment. The query starts at the first "?" or "&" after the page name:
- * "#workers?project=shop-api&lane=glm-pro&run=run_1" (what formatWorkersHash writes) and
- * "#workers&project=shop-api&lane=glm-pro" both read the same. Any other page, an unknown key, a value
- * outside its closed set or a repeated key is simply not part of the state.
+ * The History list's state out of a fragment: model.parseHash reads the whole page state (old
+ * "#workers…" links included); only when the hash names the History page are its filters the
+ * list's state.
  */
 export function parseWorkersHash(hash) {
-  let raw = typeof hash === "string" ? hash : "";
-  if (raw.startsWith("#")) raw = raw.slice(1);
-  const cut = raw.search(/[?&]/);
-  const name = cut < 0 ? raw : raw.slice(0, cut);
-  const view = emptyView();
-  if (name !== "workers" || cut < 0) return view;
-  const seen = new Set();
-  for (const [key, value] of new URLSearchParams(raw.slice(cut + 1))) {
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (key === "q") view.q = cleanQuery(value);
-    else if (Object.hasOwn(SHAPES, key) && SHAPES[key](value)) view[key] = value;
-  }
-  return view;
+  const state = parseHash(hash);
+  if (state.page !== "hist") return emptyView();
+  return { project: state.project, lane: state.lane, type: state.type, status: state.status, health: state.health, q: state.q, run: state.run };
 }
 
-/** The canonical fragment of a Workers state: the keys in a fixed order, only those that are set. */
+/** The canonical fragment of a History state (the page state's History-only writing). */
 export function formatWorkersHash(view) {
-  const parts = [];
-  for (const key of FILTER_KEYS) {
-    const value = view?.[key];
-    if (typeof value === "string" && SHAPES[key](value)) parts.push(`${key}=${encodeURIComponent(value)}`);
-  }
-  const q = cleanQuery(view?.q);
-  if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
-  if (typeof view?.run === "string" && SHAPES.run(view.run)) parts.push(`run=${encodeURIComponent(view.run)}`);
-  return parts.length === 0 ? "#workers" : `#workers?${parts.join("&")}`;
+  return formatHash({ ...emptyPageState("hist"), ...view, page: "hist" });
 }
 
 /** True when any filter or search is set (the open run is not a filter). */
@@ -116,46 +91,45 @@ export const hasFilters = (view) => FILTER_KEYS.some((key) => view[key] !== null
 // ===== rows =====
 
 /**
- * The status of a row, from what the server bound. Starting is the server's own stage ("starting");
- * Running needs the state "running" (or the stage "active"). A run that is pending / submitted — or of a
- * state the transcript cannot tell — with NO bound stage is none of them: "unknown" (plan A6: no stage is
- * made up, and no start is invented). No filter option matches "unknown"; it stays in the Running group.
+ * The status of a row, from what the server bound (model.phaseOf). Starting is the server's own stage
+ * ("starting"); Running needs the state "running" (or the stage "active"). A run that is pending / submitted
+ * — or of a state the transcript cannot tell — with NO bound stage is none of them: "unknown" (plan A6: no
+ * stage is made up, and no start is invented). No filter option matches "unknown"; it stays in the Running group.
  */
-const statusOf = (row) => {
-  if (row.state === "completed") return "completed";
-  if (row.state === "failed" || row.state === "timed_out") return "failed";
-  if (row.state === "aborted") return "stopped";
-  if (row.stage === "starting") return "starting";
-  if (row.state === "running" || row.stage === "active") return "running";
-  return "unknown";
-};
+const statusOf = (row) => phaseOf(row.state, row.stage);
 
 /** A running-group row is one that has not ended; a state the transcript cannot tell stays there, unclaimed. */
 const isFinished = (row) => TERMINAL.has(row.state);
 
-function matches(row, view) {
-  if (view.project !== null && row.project?.slug !== view.project) return false;
+/** The row's project slug, from either shape the server sends ({slug, name} or the bare slug). */
+const rowProjectSlug = (row) => (typeof row.project === "string" ? row.project : text(row.project?.slug));
+
+/** `attached`: model.attachmentsOf of the page's attention (null: not known, so "waiting" matches nothing). */
+function matches(row, view, attached = null) {
+  if (view.project !== null) {
+    const slug = rowProjectSlug(row);
+    if (slug !== null && slug !== view.project) return false; // no project on the row: the server already narrowed the list — keep it
+  }
   if (view.lane !== null && row.laneKey !== view.lane) return false;
   if (view.type !== null && (TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped") !== view.type) return false;
-  if (view.status !== null && statusOf(row) !== view.status) return false;
+  if (view.status !== null) {
+    const status = statusOf(row);
+    if (view.status === "running") {
+      if (status !== "running" && status !== "starting") return false;
+    } else if (view.status === "decide") {
+      // The same question every square asks (runStatusOf.waiting): a decide item hangs on the run.
+      if (attached === null || attached.get(row.runId)?.decide !== true) return false;
+    } else if (status !== view.status) return false;
+  }
   if (view.health !== null && row.liveness !== view.health) return false;
   const q = cleanQuery(view.q).toLowerCase();
   if (q !== "") {
     const commit = typeof row.delivery?.commit === "string" ? row.delivery.commit : "";
-    if (!String(row.runId).toLowerCase().includes(q) && !(commit !== "" && commit.startsWith(q))) return false;
+    const title = typeof row.title === "string" ? row.title.toLowerCase() : "";
+    const lane = typeof row.laneKey === "string" ? row.laneKey.toLowerCase() : "";
+    if (!String(row.runId).toLowerCase().includes(q) && !title.includes(q) && !lane.includes(q) && !(commit !== "" && commit.startsWith(q))) return false;
   }
   return true;
-}
-
-/** id -> { section, kind } of the open attention items (what a row's attentionIds stand for). */
-function attentionIndex(attention) {
-  const index = new Map();
-  for (const section of ["decide", "anomalies"]) {
-    for (const item of Array.isArray(attention?.[section]) ? attention[section] : []) {
-      if (isObject(item) && typeof item.id === "string" && !index.has(item.id)) index.set(item.id, { section, kind: String(item.kind) });
-    }
-  }
-  return index;
 }
 
 /** The delivery summary of a finished card (only facts the row carries). */
@@ -163,64 +137,82 @@ function deliveryOf(row) {
   const delivery = row.delivery;
   if (!isObject(delivery)) return null;
   const acceptance = delivery.acceptance?.status ?? null;
-  const settledForLead = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
+  // Settled and not decided: the facts the status reads (model.deliveryFactsOfRow), so the words and
+  // this summary cannot disagree about what is waiting.
+  const waiting = deliveryFactsOfRow(delivery).awaiting;
   let decision = null;
   if (acceptance === "accepted") decision = "adopted";
   else if (acceptance === "rejected") decision = "rejected";
-  else if (acceptance === "pending" && settledForLead && delivery.branchPresent !== false) decision = "awaiting";
+  // Only a delivery whose branch is still there can wait for the Lead (the attention rule's own
+  // premise). branchPresent false: taken back. null: not visible — said, never invented.
+  else if (waiting && delivery.branchPresent === true) decision = "awaiting";
   const reason = delivery.settlement?.reason;
+  const branch = typeof delivery.branchPresent === "boolean" ? (delivery.branchPresent ? "present" : "taken") : delivery.branchPresent === null ? "hidden" : null;
   return {
     commit: shortCommit(delivery.commit),
     changedCount: Number.isInteger(delivery.changedCount) && delivery.changedCount >= 0 ? delivery.changedCount : null,
     verification: text(delivery.verification?.status),
     decision,
+    branch: waiting ? branch : null,
     problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
   };
 }
 
-function cardOf(row, refMs, index) {
-  const attached = (Array.isArray(row.attentionIds) ? row.attentionIds : []).map((id) => index.get(id) ?? null);
+const attachmentIn = (attached, runId) => attached.get(runId) ?? NO_ATTACHMENT;
+
+/**
+ * The ONE status of a /api/workers row (model.runStatusOf) with what hangs on it. A row the page does not
+ * list (`{}`) is a run about which only the attachment is known: the item's own word, in the attention colour.
+ */
+const rowStatusOf = (row, attachment) => runStatusOf({
+  state: row.state, stage: row.stage, liveness: row.liveness,
+  decideAttached: attachment.decide, anomalyKind: attachment.anomalyKind, delivery: deliveryFactsOfRow(row.delivery),
+});
+
+/** `attached`: model.attachmentsOf of the page's attention (the decide / anomaly items hanging on each run). */
+function cardOf(row, refMs, attached) {
+  const attachment = attachmentIn(attached, row.runId);
   const finished = isFinished(row);
   const delivery = finished ? deliveryOf(row) : null;
-  const unsettled = attached.some((entry) => entry !== null && UNSETTLED_KINDS.has(entry.kind)) || delivery?.decision === "awaiting";
+  const unsettled = attachment.decide || delivery?.decision === "awaiting";
   const startedMs = msOf(row.startedAt);
   const effectMs = msOf(row.lastEffectAt);
   const terminalMs = msOf(row.terminalAt);
   const status = statusOf(row);
   // The card's square (an 8px block; the view draws it) and the state word its color stands for —
-  // the word travels with the card (card.mark) so the meaning never rests on color alone. The
-  // square comes from the card's OWN state: starting the empty outline, stage unknown the dashed
-  // unknown; only a run that IS running carries the running accent. Nothing defaults to Running.
-  let tone = status === "starting" ? "idle" : status === "unknown" ? "unknown" : "run";
-  let mark = status === "starting" ? "wk.status.starting" : status === "unknown" ? "wk.status.unknown" : "wk.status.running";
-  if (finished) {
-    if (unsettled || attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
-    else if (status === "failed") [tone, mark] = ["bad", "wk.out.failed"];
-    else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
-    else if (status === "stopped") [tone, mark] = ["idle", "wk.out.stopped"];
-    else [tone, mark] = ["ok", "wk.out.completed"];
-  } else if (attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
-  else if (attached.some((entry) => entry?.kind === "failed")) [tone, mark] = ["bad", "wk.out.failed"];
-  else if (row.liveness === "silent") [tone, mark] = ["warn", "health.silent"];
-  else if (row.liveness === "process_only") [tone, mark] = ["warn", "health.process_only"];
-  else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
-  const round = isObject(row.round) && Number.isInteger(row.round.number) && row.round.number > 1
+  // the word travels with the card (card.mark) so the meaning never rests on color alone. Colour, word
+  // and the status words are the run's ONE status (model.runStatusOf): the same function the panel,
+  // the filter and the stage track read.
+  const face = rowStatusOf(row, attachment);
+  const { tone, mark } = face;
+  const decideAttached = face.waiting;
+  const round =isObject(row.round) && Number.isInteger(row.round.number) && row.round.number > 1
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
+  const quietMs = msOf(row.quietSince);
   return {
     runId: row.runId,
     title: text(row.title) ?? text(row.subtitle) ?? row.runId,
     subtitle: text(row.title) === null ? null : text(row.subtitle),
+    projectName: text(row.project?.name) ?? text(row.project?.slug),
+    decideAttached,
+    anomalyKind: attachment.anomalyKind,
     type: TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped",
     lane: text(row.laneKey),
-    projectSlug: text(row.project?.slug),
+    projectSlug: rowProjectSlug(row),
     status,
     state: text(row.state),
     stage: text(row.stage),
     health: text(row.liveness),
     tone,
     mark,
-    associated: attached.length > 0,
+    // The status words (i18n keys) and whether an ended row may add how long ago it ended — also the status's.
+    voice: face.voice,
+    ago: face.ago,
+    // The dial's anchor points (epoch ms): when it started, and how long it has been quiet.
+    startedMs: startedMs,
+    quietMs: quietMs === null ? null : Math.max(0, refMs - quietMs),
+    associated: attachment.any,
     unsettled,
     round,
     // The group facts are the server's: the whole group's seat count / how many arrived / whether it has
@@ -271,8 +263,12 @@ const compareSeats = (a, b) => byText(a.lane ?? "", b.lane ?? "") || byText(a.ru
  * Whether the group has ended is the SERVER's fact (consult.finished over ALL seats): filtering a
  * still-starting seat out of the page must not move the remaining, ended seats to Finished. Only when the
  * server does not state it (an older body) does the old "no visible live seat" rule apply.
+ *
+ * The group's square and the seat counts in its words are the WHOLE group's facts too: `seatsOf(groupId)` gives
+ * every listed seat of it, whether or not the page's filters show it — the square stands for the group, so a
+ * lane filter that hides the failed seat does not turn the group's failure into "Running".
  */
-function entriesOf(cards) {
+function entriesOf(cards, seatsOf) {
   const groups = new Map();
   const entries = [];
   for (const card of cards) {
@@ -290,7 +286,11 @@ function entriesOf(cards) {
   }
   for (const entry of entries) {
     if (entry.kind === "card") {
-      Object.assign(entry, { associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs });
+      Object.assign(entry, {
+        associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs,
+        decideAttached: entry.card.decideAttached, anomalyKind: entry.card.anomalyKind, seatFailedCount: entry.card.outcome === "failed" ? 1 : 0, seatDecideCount: entry.card.decideAttached ? 1 : 0,
+        face: { tone: entry.card.tone, mark: entry.card.mark },
+      });
       continue;
     }
     entry.cards.sort(compareSeats);
@@ -306,7 +306,14 @@ function entriesOf(cards) {
     entry.terminalMs = ended.length === 0 ? null : Math.max(...ended);
     entry.type = entry.cards[0].type;
     entry.title = entry.cards[0].title;
-    entry.seatsTotal = Math.max(entry.seatsTotal, entry.cards.length);
+    const whole = seatsOf(entry.groupId);
+    entry.seatsTotal = Math.max(entry.seatsTotal, whole.length);
+    entry.seatFailedCount = whole.filter((card) => card.outcome === "failed").length;
+    entry.seatDecideCount = whole.filter((card) => card.decideAttached).length;
+    entry.decideAttached = entry.seatDecideCount > 0;
+    entry.anomalyKind = whole.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null;
+    // The merged review's square: colour and word from the one group status (model.groupStatusOf).
+    entry.face = groupStatusOf(entry);
   }
   return entries;
 }
@@ -344,18 +351,19 @@ function optionsOf(overview, rows, view) {
 export function buildWorkers({ overview, workers, attention }, { refMs, view, startingOpen = false }) {
   const rows = (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
   const truncated = workers?.truncated === true;
-  const index = attentionIndex(attention);
+  const attached = attachmentsOf(attention);
   const options = optionsOf(overview, rows, view);
   const nameOf = (key, value) => options[key]?.find((option) => option.value === value)?.name ?? null;
 
-  const shown = rows.filter((row) => matches(row, view));
+  const shown = rows.filter((row) => matches(row, view, attached));
   // Only a Starting run that belongs to no review folds into the Starting line; a seat stays in its group
   // (the group lives in Running while any seat has not ended, Starting or not).
   const folds = (row) => statusOf(row) === "starting" && !(isObject(row.consult) && typeof row.consult.groupId === "string");
-  const startingCards = shown.filter(folds).map((row) => cardOf(row, refMs, index));
+  const startingCards = shown.filter(folds).map((row) => cardOf(row, refMs, attached));
   // Entries are built over ALL other listed cards at once, so the seats of one review are one entry even when
   // some have ended and some have not.
-  const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, index)));
+  const seatsOf = (groupId) => rows.filter((row) => isObject(row.consult) && row.consult.groupId === groupId).map((row) => cardOf(row, refMs, attached));
+  const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, attached)), seatsOf);
   const running = entries.filter((entry) => !entry.finished).sort(compareRunning);
   const finished = entries.filter((entry) => entry.finished).sort(compareFinished);
   startingCards.sort((a, b) => ascNullLast(a.progressMs, b.progressMs) || byText(a.runId, b.runId));
@@ -363,10 +371,12 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const starting = { count: startingCards.length, cards: startingCards, open: startingOpen || view.status === "starting" };
   // THE visible order: what the page draws, top to bottom, and so what the arrow keys walk. The page draws
   // exactly these three parts in this order (Running, the Starting line's cards when it is open, Finished).
+  // One key per VISIBLE row (a merged review is one row: its first seat's id stands for it), so the
+  // arrow-key walk and the drawn rows stay the same list.
   const sequence = [
-    ...cardsOf(running).map((card) => card.runId),
+    ...running.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
     ...(starting.open ? startingCards.map((card) => card.runId) : []),
-    ...cardsOf(finished).map((card) => card.runId),
+    ...finished.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
   ];
 
   // The open run: where it stands relative to the filters and the default range.
@@ -379,7 +389,7 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   let note = null;
   if (view.run !== null) {
     const row = rowOf(view.run);
-    if (row !== undefined) note = matches(row, view) ? null : "filtered";
+    if (row !== undefined) note = matches(row, view, attached) ? null : "filtered";
     else if (hasFilters(view)) note = "unlisted";
     else note = truncated ? null : "outOfRange";
   }
@@ -408,6 +418,43 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   };
 }
 
+// ===== the Map page (projects → runs) =====
+
+/**
+ * The runs of the map, grouped by project over the SAME list the History page draws: entries per
+ * review-merged group and solo card, ordered going first (the list's own compare), then the
+ * dispatching ones, then the finished ones (unsettled first). A project's progress row is one
+ * square per listed run. Ordering of the PROJECTS is the overview's own (compareBlocks): ones with
+ * something for you first, then those with runs going, the rest by their latest activity.
+ */
+export function buildMap({ overview, workers, attention }, { refMs, blocks = [] }) {
+  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
+  const runningEntries = [...vm.running.entries].sort(compareRunning);
+  const finishedEntries = [...vm.finished.entries].sort(compareFinished);
+  const startingEntries = vm.starting.cards.map((card) => ({ kind: "card", card, finished: false }));
+  const entries = [...runningEntries, ...startingEntries, ...finishedEntries];
+  const bySlug = new Map(blocks.map((block) => [block.slug, { slug: block.slug, name: block.name, runCount: 0, prog: [], entries: [] }]));
+  for (const entry of entries) {
+    const slug = (entry.kind === "card" ? entry.card.projectSlug : entry.cards[0].projectSlug) ?? "";
+    const project = bySlug.get(slug);
+    if (project === undefined) continue;
+    const cards = entry.kind === "card" ? [entry.card] : entry.cards;
+    project.entries.push(entry);
+    project.runCount += cards.length;
+    for (const card of cards) project.prog.push({ tone: card.tone, mark: card.mark });
+  }
+  const all = [...bySlug.values()];
+  const withRuns = all.filter((project) => project.runCount > 0);
+  // Projects with no listed run share one quiet line under the blocks; they are not drawn as blocks.
+  return { projects: withRuns, emptyProjects: all.length - withRuns.length };
+}
+
+/** The page vm of buildMain's map result plus the runs per project. */
+export function mapPage(main) {
+  const { bodies, refMs, ...rest } = main;
+  return { ...rest, ...buildMap(bodies, { refMs, blocks: rest.blocks ?? [] }) };
+}
+
 /**
  * The event number to put in a reference to `runId`: the latest (greatest) event number among the evidence
  * the attention items name for THAT run — a failed run's terminal event, a silent run's last real action, a
@@ -433,6 +480,89 @@ export function evidenceSeqFor(attention, runId) {
 export function workersPage(main, view, startingOpen = false) {
   const { bodies, refMs, ...rest } = main;
   return { ...rest, ...buildWorkers(bodies, { refMs, view, startingOpen }) };
+}
+
+// ===== the Now page (batch 235a) =====
+
+/**
+ * What one "Need you" item needs for its card / row, read straight from the rows the item names:
+ * the primary run's stage track, and — for a split review — its seats' lanes and verdicts.
+ * Nothing is invented: without a listed row there is no track, and a chip without a verdict says so.
+ */
+function decorateNeedItem(item, rowsById, attached) {
+  const primary = item.workers[0] ?? null;
+  const row = primary === null ? undefined : rowsById.get(primary.runId);
+  item.track = row === undefined ? null : trackFromRow(row, attachmentIn(attached, row.runId).decide);
+  // The card's / row's square is the primary run's status — the very one its list rows and panel draw. Where
+  // nothing hangs on the run in the attention (it cannot be told), the item itself is all there is: its own
+  // section's attachment, so the square is still the attention colour with the item's own word.
+  const own = primary === null ? NO_ATTACHMENT : attachmentIn(attached, primary.runId);
+  const attachment = own.any ? own : { decide: item.section === "decide", anomalyKind: item.section === "anomalies" ? item.kind : null, any: true };
+  item.face = rowStatusOf(row ?? {}, attachment);
+  // A split review's seats: every involved run except the reviewed one, in the item's order.
+  item.seatChips = item.kind === "consult_split"
+    ? item.workers.slice(1).map((worker) => ({ runId: worker.runId, lane: worker.lane, q1: worker.q1 }))
+    : [];
+  return item;
+}
+
+const dialAnchorOf = (entry) => {
+  if (entry.kind === "card") return entry.card.startedMs ?? null;
+  const starts = entry.cards.map((card) => card.startedMs).filter((ms) => ms !== null && ms !== undefined);
+  return starts.length === 0 ? null : Math.min(...starts);
+};
+
+/**
+ * The Now page's view model, from the three bodies of one publication. Every ordering and grouping
+ * rule is the list's own (buildAttention / buildWorkers): Need-you first (decide items as cards,
+ * anomalies as compact rows, older than 7 days folded), then the unfinished runs (a review's seats
+ * one card), then the finished ones (unsettled first), then the lanes grid. A solo entry carries its
+ * stage track (inferred by model.trackFromRow); a review entry carries its seats and no track.
+ */
+export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
+  const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
+  const rowsById = new Map((Array.isArray(workers?.workers) ? workers.workers : [])
+    .filter((row) => isObject(row) && typeof row.runId === "string")
+    .map((row) => [row.runId, row]));
+  const attached = attachmentsOf(attention);
+  for (const item of need.decide.items) decorateNeedItem(item, rowsById, attached);
+  for (const item of need.decide.legacy) decorateNeedItem(item, rowsById, attached);
+  for (const item of need.anomalies.items) decorateNeedItem(item, rowsById, attached);
+  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
+  // The track's 拍板 cell is the card's own status: it stands there while a decide item hangs on the run.
+  const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);
+  const withTrack = (entry) => {
+    entry.sinceMs = dialAnchorOf(entry);
+    entry.track = entry.kind === "card" ? trackOfCard(entry.card) : null;
+    return entry;
+  };
+  for (const entry of vm.running.entries) withTrack(entry);
+  for (const entry of vm.finished.entries) withTrack(entry);
+  for (const card of vm.starting.cards) card.track = trackOfCard(card);
+  return {
+    need,
+    // The unfinished runs: the list's running entries first (associated items first, longest without
+    // progress), then the Starting ones (the list's own order) — they have not ended either.
+    active: { entries: vm.running.entries },
+    starting: { count: vm.starting.count, cards: vm.starting.cards },
+    recent: { entries: vm.finished.entries },
+    lanes: lanesOf(overview),
+  };
+}
+
+/**
+ * The page vm of buildMain's Now result. `project` narrows the Need-you section (the fragment's
+ * filter); the runs and the lanes stay whole-directory, like the Attention page they replace.
+ */
+export function nowPage(main, project = null) {
+  const { bodies, refMs, ...rest } = main;
+  return {
+    ...rest,
+    ...buildNow(
+      { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention, projectNames: projectNamesOf(bodies.overview) },
+      { refMs, project },
+    ),
+  };
 }
 
 // ===== moving between workers =====
