@@ -89,7 +89,7 @@ const CODE_FRAGMENT_PREFIX = "#code=";
 /**
  * 145b：片段里的启动码。三种形态：
  *   #code=<64hex>                    —— 独占片段（无筛选）
- *   #<page>?[…&]code=<64hex>[&…]     —— 与页面筛选共处（--cwd 定初始项目筛选时用）
+ *   #<page>?[…&]code=<64hex>[&…]     —— 与页面筛选共处（旧链接带筛选时）
  *   其它                              —— null（没有码，不动片段）
  * 返回 { code, remaining }：code 是合法形状的码或 null（形状不对也返回，让调用方清片段）；
  * remaining 是清掉码之后应保留的片段（独占形态为 ""，共处形态去掉 code 组件）。
