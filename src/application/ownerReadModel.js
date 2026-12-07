@@ -1193,9 +1193,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   let projectKeys = new Map();
   // slug → "available" | "unknown"：这一轮该项目会审目录有没有列出来。
   let consultProjectStatus = new Map();
-  // slug → { key, repo, observedAtMs, branches: Set<runId>|null, deliveries: [{runId, commit}] }
+  // slug → { key, identity, repo, observedAtMs, branches: Set<runId>|null, deliveries: [{runId, commit}] }
   // （分支观测，至多每 OWNER_BRANCH_REFRESH_MS 一次；失败如实记 unknown，不沿用过期结果。key 是这一轮
-  // 观测的仓库根：同一 slug 改指到另一个仓库时当作没观测过）
+  // 观测的仓库根；第 240f 批：identity 是它的 realpath——同一 slug 改指到另一个仓库时当作没观测过）
   let branchIndex = new Map();
   // （分支头提交, 交付提交）→ 祖先判定（第 238 批）。分支头不动就不重算，跨轮沿用。
   const ancestryCache = createAncestryCache();
@@ -1422,6 +1422,29 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 仓库根的真实身份（realpath）。第 240f 批：同一个项目路径（.project.json 的 key）改指另一个仓库时
+   * 路径字符串不变，只有真实路径能分辨——分支观测、在途作业和写回都要按它核对。读不出 → null。
+   */
+  async function repoIdentityOf(path) {
+    try {
+      return await realpath(path);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 第 240f 批：作废某个项目的在途祖先判定（关停 / 换仓库的那一刻就停）：`current` 置灰后，作业的
+   * 下一次 merge-base、分支循环与写回都会看到它。幂等。
+   */
+  function invalidateContainmentJob(slug) {
+    const running = containmentInflight.get(slug);
+    if (running === undefined) return;
+    running.current = false;
+    containmentInflight.delete(slug);
   }
 
   /**
@@ -1927,8 +1950,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
    * 的结果冒充这一轮的观测。项目没有仓库事实（没有 key，或 多个 key 指向同一个 slug）
    * 时丢掉旧观测；不再有交付运行的项目，只要 key 没变就留着最后一次观测，但 key 已变 /
    * 已没了 / 已变成 null（或 key 目录不再存在）时丢掉——旧观测属于别的仓库或已不可观测。
-   * 观测按 (slug, key) 有效：同一 slug 的 key 换成了另一个仓库时，旧观测作废、立刻重新
-   * 观测。只认 key 自己的仓库：没有 `<key>/.git` 的目录（顶层 key、非仓库、仓库子目录、
+   * 观测按 (slug, key, 仓库真实身份) 有效：同一 slug 的 key 换成另一个仓库、或同一个路径改指
+   * 另一个仓库（第 240f 批：key 字符串不变，realpath 变了）时，旧观测作废、立刻重新观测。
+   * 只认 key 自己的仓库：没有 `<key>/.git` 的目录（顶层 key、非仓库、仓库子目录、
    * 指向仓库子目录的 junction）按 unknown，不调 git；GIT_CEILING_DIRECTORIES 仍保留，
    * 防空的 .git 目录向上发现祖先仓库。
    *
@@ -1970,26 +1994,45 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
         next.delete(slug);
         return;
       }
+      // 第 240f 批：先解析仓库的真实身份（realpath）。决定复用观测之前要比较它——同一个路径改指另一个
+      // 仓库时，旧的分支集合、观测时刻和结论都不属于这个仓库，必须重观测。
+      const identity = await repoIdentityOf(key);
+      // 第 240f 批（sol 必改 5）：关停可能发生在真实路径解析在途时——关掉就不再枚举分支（for-each-ref）。
+      if (backgroundStopped) return;
       const previous = next.get(slug);
-      // key 变了 = 换成另一个仓库：当作没观测过（旧集合与旧时刻都不能用）。
-      if (previous !== undefined && previous.key === key && now !== null && previous.observedAtMs !== null
+      // key 或真实身份变了 = 换成另一个仓库：旧观测作废；旧作业也在解析出身份的这一课就作废——不等新
+      // 仓库的分支枚举完成（枚举可能很慢，旧作业会继续往下查）。
+      if (previous !== undefined && (previous.key !== key || (identity !== null && previous.identity !== identity))) {
+        invalidateContainmentJob(slug);
+      }
+      // 同一个仓库：窗口内直接复用旧观测。
+      if (previous !== undefined && previous.key === key && previous.identity === identity && identity !== null
+        && now !== null && previous.observedAtMs !== null
         && previous.observedAtMs <= now && now - previous.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
         return;
       }
       // 仓库根不存在或不是目录、或不是它自己的仓库（没有 <key>/.git）：没有可观测的分支，
       // 不记观测时刻（下一轮再看——stat 很便宜，目录一出现就能观测到）。
       if (!(await isDirectory(key)) || !(await pathExists(join(key, ".git")))) {
-        next.set(slug, { key, repo: "unknown", observedAtMs: null, branches: null, deliveries: [] });
+        next.set(slug, { key, identity, repo: "unknown", observedAtMs: null, branches: null, deliveries: [] });
         return;
       }
+      // 第 240f 批（窄复核）：关停可能恰好撞在 `.git` 的存在检查上（两个 stat 在途）。检查放在发起枚举的
+      // 前一行——关掉就不再起 for-each-ref。
+      if (backgroundStopped) return;
       let branches = null;
       try {
-        branches = new Set(await listRunBranchRunIds(execGit, key));
+        // 第 240f 批：同一个观测里的 git 查询都用已经解析好的仓库根（链接在解析后改指也仍查这个仓库）；
+        // 身份读不出才退回 key。
+        branches = new Set(await listRunBranchRunIds(execGit, identity ?? key));
       } catch {
         branches = null;
       }
+      // 第 240f 批（sol 必改 5）：枚举在途时关停——迟到的分支集合不交接，也不起后台作业。
+      if (backgroundStopped) return;
       next.set(slug, {
         key,
+        identity,
         repo: branches === null ? "unknown" : "available",
         observedAtMs: now,
         branches,
@@ -2004,7 +2047,15 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     for (const slug of [...next.keys()]) {
       if (wanted.has(slug)) continue;
       const key = keys.get(slug);
-      if (key === undefined || key === null || next.get(slug)?.key !== key) {
+      const kept = next.get(slug);
+      if (key === undefined || key === null || kept === undefined || kept.key !== key) {
+        next.delete(slug);
+        continue;
+      }
+      // 第 240f 批：同一个路径改指另一个仓库（真实身份变了）时，旧观测与在途作业同样作废。
+      const identity = await repoIdentityOf(key);
+      if (kept.identity !== identity) {
+        invalidateContainmentJob(slug);
         next.delete(slug);
         continue;
       }
@@ -2026,6 +2077,13 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
    *     不等旧作业结束；缓存的键也带上身份，浅克隆与完整仓库的同一对提交各算各的。
    *   - 服务 close() 之后不再起新的 merge-base；在途的子进程照常收尾，结果不再写回。
    *
+   * 第 240f 批：
+   *   - 仓库身份在分支观测那一轮就解析好（observeBranches），复用已完成的观测 / 在途作业之前比较它；
+   *     同一个路径改指另一个仓库时旧作业作废、新仓库立刻开始。
+   *   - 同一个作业里的全部 git 查询都用这条已经解析好的仓库根（真实路径）。
+   *   - 每次排下一条 merge-base 之前问一次作业是否仍然有效（关停 / 换仓库后不再起），
+   *     写回之前再核对一次仓库身份（迟到的结果一律丢弃）。
+   *
    * 与分支观测同一个 30 秒窗口：窗口内、同一个仓库的已完成结果直接沿用，起过的作业没算完就不叠加。
    * 算完的落进 containmentIndex，**下一轮** snapshot 才带上（这一轮已经出快照了）；
    * 读不出（仓库不是仓库、git 失败）时给空表：branches 全 null，不当作"没收进去"。
@@ -2034,42 +2092,37 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     if (backgroundStopped) return;
     for (const [slug, observed] of branchFactsPerSlug) {
       if (observed === null || observed === undefined || observed.branches === null || typeof observed.key !== "string") {
-        const running = containmentInflight.get(slug);
-        if (running !== undefined) {
-          running.current = false; // 不再可观测：在途作业的结果作废
-          if (containmentInflight.get(slug) === running) containmentInflight.delete(slug);
-        }
+        invalidateContainmentJob(slug); // 不再可观测：在途作业的结果作废
         containmentIndex.delete(slug);
         continue;
       }
-      const { key, deliveries } = observed;
+      const { key, identity, deliveries } = observed;
       const inflight = containmentInflight.get(slug);
       if (inflight !== undefined) {
-        if (inflight.key === key) continue; // 同一个仓库：上一代还在算，不叠加
-        inflight.current = false; // 换了仓库：旧作业的结果作废，新仓库立刻开始
-        if (containmentInflight.get(slug) === inflight) containmentInflight.delete(slug);
+        // 同一个仓库才复用：路径相同、真实身份也相同，上一代还在算就不叠加；否则旧作业作废。
+        if (inflight.key === key && inflight.identity === identity) continue;
+        invalidateContainmentJob(slug);
       }
       if (deliveries.length === 0) {
-        containmentIndex.set(slug, { key, identity: null, observedAtMs: timeMs(nowFn()), facts: new Map() });
+        containmentIndex.set(slug, { key, identity, observedAtMs: timeMs(nowFn()), facts: new Map() });
         continue;
       }
-      const token = { key, identity: null, current: true };
+      // 身份读不出：这一代不查（结论无法归属到某个仓库）；下一轮重解析。
+      if (identity === null) continue;
+      const token = { key, identity, current: true };
       containmentInflight.set(slug, token);
+      /** 这次作业是否仍然有效：服务没关、也没有换仓库（换仓库由下一轮 startContainmentObservation 置灰）。 */
+      const valid = () => backgroundStopped !== true && token.current === true;
+      // 同一个作业里的全部查询都用这条已经解析好的仓库根。
+      const repoRoot = identity;
       // 刻意不 await：这一轮先出快照，结果下一轮带上。
       void (async () => {
         try {
-          let identity = null;
-          try {
-            identity = await realpath(key);
-          } catch {
-            identity = null; // 读不出真实路径：不命中也不写缓存（宁可重问）
-          }
-          token.identity = identity;
-          if (backgroundStopped || !token.current) return;
+          if (!valid()) return;
           const nowMs = timeMs(nowFn());
           const previous = containmentIndex.get(slug);
           // key 相同、真实路径不同 = 同一个路径换了仓库：旧结论立刻作废（快照先回到"没有结论"）。
-          if (previous !== undefined && (previous.key !== key || (identity !== null && previous.identity !== undefined && previous.identity !== identity))) {
+          if (previous !== undefined && (previous.key !== key || previous.identity !== identity)) {
             containmentIndex.delete(slug);
           }
           const kept = containmentIndex.get(slug);
@@ -2078,24 +2131,31 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
             && nowMs - kept.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
             return; // 窗口内：沿用上一次算完的结果
           }
-          const facts = await readBranchFacts(execGit, key);
-          if (backgroundStopped || !token.current) return; // 关停 / 旧仓库：不再起 merge-base，结果作废
+          const facts = await readBranchFacts(execGit, repoRoot);
+          if (!valid()) return; // 关停 / 旧仓库：不再起 merge-base，结果作废
           const byRun = new Map();
           if (facts !== null) {
             for (let start = 0; start < deliveries.length; start += OWNER_REPO_ANCESTRY_CONCURRENCY) {
-              if (backgroundStopped || !token.current) break; // 在途的那一批照常收尾，下一批不再起
+              if (!valid()) break; // 在途的那一批照常收尾，下一批不再起
               await Promise.all(deliveries.slice(start, start + OWNER_REPO_ANCESTRY_CONCURRENCY).map(async (delivery) => {
                 byRun.set(delivery.runId, await containmentOf({
-                  execGitFn: execGit, repoRoot: key, repoIdentity: identity, commit: delivery.commit, facts, cache: ancestryCache,
+                  execGitFn: execGit, repoRoot, repoIdentity: identity, commit: delivery.commit, facts, cache: ancestryCache,
+                  isCurrent: valid,
                 }));
               }));
             }
           }
-          if (!token.current) return;
+          if (!valid()) return;
+          // 第 240f 批：写回之前再核对一次身份——作业途中同一路径改指另一个仓库时，旧结论不写回。
+          const finalIdentity = await repoIdentityOf(key);
+          if (!valid() || finalIdentity === null || finalIdentity !== identity) return;
           containmentIndex.set(slug, { key, identity, observedAtMs: timeMs(nowFn()), facts: byRun });
         } catch {
-          // 读不出：不给结论（branches 全 null），30 秒窗口后再试。
-          if (token.current) containmentIndex.set(slug, { key, identity: token.identity, observedAtMs: timeMs(nowFn()), facts: new Map() });
+          // 读不出：不给结论（branches 全 null），30 秒窗口后再试；换过仓库的同样不写回。
+          const finalIdentity = await repoIdentityOf(key);
+          if (valid() && finalIdentity !== null && finalIdentity === identity) {
+            containmentIndex.set(slug, { key, identity, observedAtMs: timeMs(nowFn()), facts: new Map() });
+          }
         } finally {
           if (containmentInflight.get(slug) === token) containmentInflight.delete(slug);
         }
@@ -2185,9 +2245,13 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const observedBranches = slug === null ? undefined : branchIndex.get(slug);
     const branches = observedBranches?.branches;
     // 第 238b 批：祖先判定是后台算的，只读**已算完**的那一代；没算完 / 没问过的运行一律 null
-    // （项目换了仓库也一样：旧仓库的结果不能顶）。
+    // （项目换了仓库也一样：旧仓库的结果不能顶）。第 240f 批：同一个路径改指另一个仓库时 key 不变，
+    // 所以还要真实身份相同——否则旧仓库的结论会挂到新仓库的交付上。
     const containmentState = slug === null ? undefined : containmentIndex.get(slug);
-    const containment = containmentState !== undefined && observedBranches !== undefined && containmentState.key === observedBranches.key
+    const containment = containmentState !== undefined && observedBranches !== undefined
+      && containmentState.key === observedBranches.key
+      && containmentState.identity !== null && containmentState.identity !== undefined
+      && containmentState.identity === observedBranches.identity
       ? containmentState.facts.get(run.runId) ?? null
       : null;
     return {
@@ -2362,9 +2426,12 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   /**
    * 关停后台工作（服务 close() 调用；第 240b 批）：此后不再起新的 merge-base，已起的子进程照常
    * 收尾，结果不再写回。幂等；读模型本身仍可 snapshot（只读缓存）。
+   * 第 240f 批：在途作业一并标成不 current——分支循环里的下一次查询与写回都会看到它。
    */
   function close() {
     backgroundStopped = true;
+    for (const token of containmentInflight.values()) token.current = false;
+    containmentInflight.clear();
   }
 
   return { refresh, snapshot, resolveRun, readRunEvents, readRunTranscript, locateRunTranscript, projectRepoRoot, close };

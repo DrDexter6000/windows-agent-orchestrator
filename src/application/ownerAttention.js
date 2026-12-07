@@ -27,13 +27,13 @@
 //   since（证据事件自己的时间，不是"被观测到"的时间，所以服务重启后能从转录事实重建）、
 //   evidence（[{ runId, at, seq }]；seq 是该时间点所取事件的事件号，快照里读不到——旧转录
 //   没有 seq——就是 null，不编造）。
-//   交付类事项（consult_split、verification_failed / unavailable、delivery_ambiguous、
-//   awaiting_decision）另带 commit：当前绑定的交付提交（会审事项取被审运行的）；交付事实
-//   自相矛盾、读不出时是 null（"未知"）。consult_split 另带 seatRunIds：会审的全部席位运行
+//   交付类事项（consult_split、verification_failed / unavailable、verification_pending、
+//   delivery_ambiguous、awaiting_decision）另带 commit：当前绑定的交付提交（会审事项取被审运行的）；
+//   交付事实自相矛盾、读不出时是 null（"未知"）。consult_split 另带 seatRunIds：会审的全部席位运行
 //   （evidence 只列给了结论的席位；牵涉的 worker = runIds 的被审运行 + seatRunIds）。
 //   resolvedAt 与 resolution 只在 resolved 时有；此时 evidence 末尾多一条解除证据。
 //   第 238 批：未了结的主控事项（consult_split、verification_failed / unavailable、
-//   delivery_ambiguous、awaiting_decision、failed）另带 handling：null（真在等）或
+//   verification_pending、delivery_ambiguous、awaiting_decision、failed）另带 handling：null（真在等）或
 //   { kind: "newer_run" | "merged_elsewhere", evidence }（主控在处理：evidence 是更新的那个
 //   runId，或收进它的那条本地分支名）。见下"主控在处理"。
 //   个别种类带自己的字段：额度事项带 laneKey 与 capacityCode（quota_exhausted |
@@ -50,6 +50,10 @@
 //     Q1 为 null 的席位不参与判定，也不进证据。
 //   - verification_failed / verification_unavailable：有效验证状态是 failed / unavailable；
 //     since 与证据是 settledAt（收口时刻 = 终态与有效验证结果事件里较晚的那个）。
+//   - verification_pending（第 240f 批）：交付已打包（commit 读得到）、未裁决、未落地、分支还在，
+//     但有效验证状态一直是 pending，且运行终态已超过 2 小时（"长期没有结果"）。这类运行不失败也
+//     不收口，本来没有任何事项，终态一过 24 小时连默认列表都不在；这条事项让这一轮有一行可找。
+//     since 与证据是终态时刻（与"已等"同一个计时起点）。
 //   - delivery_ambiguous：收口判定为 undeterminable，或理由是 terminal_delivery_ambiguous，
 //     且**确有交付记录**（commit 读得到，或交付视图 ambiguous 为真——读模型对"创建与验证
 //     引用了不同提交"的交付故意不给 commit、只给 ambiguous）。没有交付记录的失败 / 中止
@@ -70,7 +74,8 @@
 // 第 238 批：主控在处理（handling）与已落地（不列）。三种事分开，不混在一个"等主控处理"里：
 //   - 真在等：未了结、handling 为 null 的主控事项；
 //   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since、并且**还挂着**的
-//     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项；或一场还没结束的会审
+//     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项（第 240f 批：已打包、未裁决、
+//     没落地的交付事实也算挂着——验证还在跑或验证失败都算，不等 2 小时的待裁决提醒生成）；或一场还没结束的会审
 //     （席位 / 审查续修还在跑；已经结束的席位与续修不算证据），或（2）交付提交是某个别的本地
 //     分支头的祖先（快照 delivery.branches.mergedBranch，不含本运行的 wao/<runId>、也不含任何
 //     wao/run_* 分支）。
@@ -111,7 +116,7 @@
 //   列入窗口（24 小时）按种类——不是所有种类都看年龄：
 //   - failed 与额度事项的未了结项（open / unknown）按证据时刻列：证据在 24 小时内才列；
 //   - 交付类与会审事项（consult_split、verification_failed / verification_unavailable、
-//     delivery_ambiguous、awaiting_decision）不设年龄窗口：只要分支还在
+//     verification_pending、delivery_ambiguous、awaiting_decision）不设年龄窗口：只要分支还在
 //     （delivery.branchPresent === true）就列，收口 / 会审多老都不影响；
 //   - silent / process_only 只看现时状态（活性不再是 silent / process_only 就消失）；
 //   - resolved 一律按 resolvedAt 的 24 小时窗口列，与证据多老无关（25 小时前失败、
@@ -121,7 +126,8 @@
 // 交付类事项的前提（consult_split、三个交付验证类、awaiting_decision）：只看
 // delivery.branchPresent === true 的运行。false 说明交付已回收，不再列（已了结的也不进
 // "已了结"栏）；null（仓库不可观测）不列，但计入 counts.deliveryUnobservable，不当作 0。
-// 验证还在跑（有效状态 pending）不是事项，计入 counts.verifying。
+// 验证还在跑（有效状态 pending）通常只计入 counts.verifying；超过 2 小时还没有结果的那批
+// 另列 verification_pending 事项（第 240f 批，见上），让这一轮有一行可找。
 //
 // 车道键：laneId，没有时回退 agentId（会审席没有 laneId）。两者都没有的额度证据成不了组，
 // 事项不成立。额度事项按车道键跨项目分组（额度是车道的事，与项目无关）；projectSlugs 含
@@ -171,6 +177,7 @@ export const OWNER_ATTENTION_DECIDE_KINDS = Object.freeze([
   "consult_split",
   "verification_failed",
   "verification_unavailable",
+  "verification_pending",
   "delivery_ambiguous",
   "awaiting_decision",
   "quota_exhausted",
@@ -187,18 +194,18 @@ export const OWNER_ATTENTION_FOLLOW_UPS = Object.freeze(["exists", "none", "unkn
 /** followUpRuns 至多带这么多个（最近开始的，按开始先后，最新的在最后）。 */
 export const OWNER_ATTENTION_FOLLOW_UP_RUNS_MAX = 5;
 /**
- * 第 238 批：参与"主控在处理"判定的主控事项——5 类交付 / 会审 decide 事项，加上 failed。
+ * 第 238 批：参与"主控在处理"判定的主控事项——6 类交付 / 会审 decide 事项，加上 failed。
  * 额度事项（quota_exhausted）不是"等主控拍板"的事，不参与。
  */
 export const OWNER_ATTENTION_HANDLING_KINDS = Object.freeze([
-  "consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision", "failed",
+  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "failed",
 ]);
 /** 主控在处理（handling.kind）的两种证据：更新的运行（evidence = runId）、别的本地分支（evidence = 分支名）。 */
 export const OWNER_ATTENTION_HANDLING_EVIDENCE = Object.freeze(["newer_run", "merged_elsewhere"]);
 
 /** 交付或会审事项：Workers 默认范围里，只有它们能把一个终态超过 24 小时的运行带进来。 */
 const DELIVERY_CONSULT_KINDS = new Set([
-  "consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision",
+  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision",
 ]);
 /** 额度码 → 事项种类（rate_limited 与 overloaded 同归 rate_limited）。 */
 const CAPACITY_KINDS = new Map([
@@ -312,6 +319,21 @@ function supersessionOf(run, runsById) {
 }
 
 const isDecided = (acceptance) => acceptance?.status === "accepted" || acceptance?.status === "rejected";
+
+/**
+ * 第 240f 批：一轮工作"自己还挂着"的交付事实——交付已经打包（有交付提交）、还没裁决、也没落地、分支还在，
+ * 不管验证是在跑、通过、失败还是收口了，都算挂着：这段交付已经在主控手上，旧事项不能先回到"真在等"。
+ * 没有交付提交、已被拒收（算已裁决）、已落地的都不算。
+ */
+function deliveryStillWithLead(run) {
+  const delivery = run?.delivery;
+  if (delivery === null || delivery === undefined) return false;
+  if (text(delivery.commit) === null) return false; // 没有可指认的交付提交：没有挂在主控手上的交付
+  if (delivery.branchPresent !== true) return false; // 分支不在（或仓库读不出）：没有可等的交付
+  if (isDecided(delivery.acceptance)) return false; // 已裁决（含被拒收）
+  if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，不挂在待裁决
+  return true;
+}
 
 /**
  * 候选运行里，在 afterMs 之后完成的最早一个（state 为 completed 且 terminalAt 更晚）。
@@ -541,6 +563,27 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
           }, resolution));
         }
       }
+
+      // —— 第 240f 批（sol 必改 4）：交付已打包、验证长期不出结果 ——
+      // 这种交付既不"失败"也不"收口"，本来没有任何事项；运行终态一过 24 小时，它连默认列表都不在——
+      // 新一轮会从看板上消失（旧一轮的事项却还在"主控在处理"）。超过主控宽限（与"等裁决"同一条
+      // 2 小时）还没有验证结果，就列成一条 decide 事项：这一轮因此有一行可找，带上它的等待时长与"验证中"。
+      const endedMs = msOf(run.terminalAt);
+      const verificationPendingTooLong = effective === "pending" && !decided
+        && text(delivery.commit) !== null
+        && delivery.branches?.landed !== true
+        && endedMs !== null
+        && now - endedMs > OWNER_ATTENTION_DECIDE_AFTER_MS;
+      if (verificationPendingTooLong) {
+        decide.push(makeItem({
+          ...base,
+          id: `verification_pending:${run.runId}`,
+          kind: "verification_pending",
+          state: unresolvedUnknown ? "unknown" : "open",
+          since: text(run.terminalAt),
+          evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
+        }, supersessionOf(run, runsById)));
+      }
     }
 
     // —— failed ——
@@ -714,6 +757,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
    * 这一代里"自己还挂着未了结的主控事项"的运行：它就是某条未了结事项的被挂运行，且这条事项不会
    * 因为"已落地"被拿掉（已落地的交付不是"在等主控"，它只是没记收下）。第 240b 批：
    * 更新的一轮工作只有自己还挂着事项，才算"主控在处理"的证据。
+   * 第 240f 批：交付事实本身也算"还挂着"——交付已打包（有交付提交）、还没裁决、也没落地，就有一件事
+   * 在主控手上（验证还在跑或验证失败都算）；待裁决提醒要满 2 小时才生成，不能让它生出来之前旧事项先变回
+   * "真在等"（满 2 小时再变回"在处理"）。
    */
   const pendingOwnerRuns = new Set();
   for (const item of [...decide, ...anomalies]) {
@@ -723,11 +769,13 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (item.kind !== "failed" && branches?.landed === true) continue;
     pendingOwnerRuns.add(item.runIds[0]);
   }
+  for (const run of runs) if (deliveryStillWithLead(run)) pendingOwnerRuns.add(run.runId);
   /**
    * 同一件事里在 since 之后才开始、并且**还挂着**的最晚一个"新动静"，没有就 null。排除事项
    * 自己的运行与证据（它们是这件事本身）。第 240b 批：只认三种证据——
    *   - 更新的一轮**工作**还在跑（非终态）；
-   *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；
+   *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；第 240f 批：它自己的
+   *     交付已打包、还没裁决、也没落地，也算挂着（验证在跑或失败都算；待裁决提醒要满 2 小时才生成）；
    *   - **还没结束**的会审席位（审查正在进行），以及它的续修（谱系根是席位：还在跑才算）。
    * 结束了、自己也没有未了结事项的一轮不算：被停 / 失败超过 24 小时 / 没有交付 / 交付被拒之后，
    * 旧事项要回到"等主控处理"，不能被一条早已结束的运行永远停在"主控在处理"。

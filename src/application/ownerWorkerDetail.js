@@ -571,8 +571,13 @@ async function lineageRounds({ run, runsById, events, readRunEvents }) {
     || (a.member.runId < b.member.runId ? -1 : a.member.runId > b.member.runId ? 1 : 0));
   if (ordered.length > OWNER_BRIEF_MAX_ROUNDS) {
     // 上限：只读最近这么多轮（最老的略去，与条数上限同向），complete 如实说还有轮次没读到。
+    // 第 240f 批：当前打开的这一轮始终留一个位置，其余位置仍给较新的轮次——从最老的那轮打开时，
+    // 它不会因为上限而整轮消失（页面至少能标出 current）。
     complete = false;
-    ordered = ordered.slice(-OWNER_BRIEF_MAX_ROUNDS);
+    const keep = new Set();
+    for (const item of ordered) if (item.member.runId === run.runId) keep.add(item);
+    for (let index = ordered.length - 1; index >= 0 && keep.size < OWNER_BRIEF_MAX_ROUNDS; index -= 1) keep.add(ordered[index]);
+    ordered = ordered.filter((item) => keep.has(item));
   }
   const rounds = [];
   for (const { member } of ordered) {
@@ -694,22 +699,32 @@ async function briefBlock({ run, runsById, events, redactor, consults, readRunEv
     || a.__order - b.__order);
   const total = entries.length;
   // 上限：从最新往回收整条；放不下的最老条目整条略去（不切半条），原因如实给。
-  const kept = [];
+  // 第 240f 批：当前打开的这一轮先占位（条数与正文总量都先算它），其余位置仍优先给较新的条目。
+  const chosen = new Set();
   let used = 0;
   let omittedReason = null;
+  const take = (entry) => {
+    if (chosen.size >= OWNER_BRIEF_MAX_ENTRIES) {
+      omittedReason ??= "count";
+      return false;
+    }
+    if (used + entry.keptChars > OWNER_BRIEF_TOTAL_MAX_CHARS) {
+      omittedReason ??= "bytes";
+      return false;
+    }
+    chosen.add(entry);
+    used += entry.keptChars;
+    return true;
+  };
   for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (kept.length >= OWNER_BRIEF_MAX_ENTRIES) {
-      omittedReason = "count";
-      break;
-    }
-    if (used + entries[index].keptChars > OWNER_BRIEF_TOTAL_MAX_CHARS) {
-      omittedReason = "bytes";
-      break;
-    }
-    kept.push(entries[index]);
-    used += entries[index].keptChars;
+    if (entries[index].current !== true) continue;
+    if (!take(entries[index])) break;
   }
-  kept.reverse();
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (entries[index].current === true) continue;
+    if (!take(entries[index])) break;
+  }
+  const kept = entries.filter((entry) => chosen.has(entry));
   const omitted = total - kept.length;
   return {
     state: kept.length > 0 ? "present" : "missing",
