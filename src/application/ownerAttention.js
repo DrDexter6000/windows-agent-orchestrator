@@ -723,27 +723,47 @@ function lineageKey(run) {
   return root !== null && root.length > 0 ? root : run.runId;
 }
 
+/** taskKey 递归追"被审运行"的层数上限：审查席位 → 被审运行 → 它若也是席位 → 它的被审运行 …… */
+const TASK_KEY_MAX_DEPTH = 4;
+
 /**
- * 一个运行属于哪件事（taskKey）与它审的是哪次运行（reviewOf）——Owner 看板"一件事一行"的分组事实。
- * taskKey 是不透明的非空串，页面只拿它做相等比较：
- *   - 交付审查会审的席位（会审组记录有 reviewedRunId）：被审那次运行的 taskKey；被审运行不在快照里
- *     就用 reviewedRunId 本身。被审运行本身若也是会审席位，不再往上追（只取它的谱系键）。
- *     reviewOf 是 reviewedRunId；
+ * 一个运行的 taskKey = 它的**谱系根运行**按下面三条规则算出的键（根不在快照里、读不到谱系根，就用这个运行自己），
+ * 所以续修各轮一律继承根的键，根是哪类席位就按哪条规则。键是不透明的非空串，页面只拿它做相等比较：
+ *   - 交付审查会审的席位（会审组记录有 reviewedRunId）：被审那次运行的 taskKey（递归用本函数）；被审运行不在
+ *     快照里就用 reviewedRunId 本身；
  *   - 方案会审的席位（没有 reviewedRunId）：consult:<groupId>，同一场会审的各席相同；
- *   - 其余（普通运行、续修轮）：谱系键，同一谱系的各轮相同。
- * 会审成员身份压过谱系；一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
+ *   - 其余（普通运行）：谱系键——谱系根的 runId，读不到就是自己的 runId。
+ * 递归有深度上限（TASK_KEY_MAX_DEPTH）并防环（chain 是递归路上已经算过的席位）：超限或成环时退回
+ * 被审运行的 runId，不挂死。一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
  * 只读快照里的运行与会审组，与 Workers 的项目筛选无关（筛选只决定哪些行出现，不改键）。
+ */
+function taskKeyOf(run, runsById, seatByRun, chain, depth) {
+  const rootId = text(run.lineageRootRunId);
+  const root = rootId !== null && rootId !== run.runId ? runsById.get(rootId) : undefined;
+  const base = root ?? run;
+  const seat = seatByRun.get(base.runId);
+  if (seat === undefined) return lineageKey(base);
+  if (seat.reviewedRunId === null) return `consult:${seat.consult.groupId}`;
+  const reviewed = runsById.get(seat.reviewedRunId);
+  const path = new Set(chain).add(base.runId);
+  if (reviewed === undefined || depth >= TASK_KEY_MAX_DEPTH || path.has(seat.reviewedRunId)) return seat.reviewedRunId;
+  return taskKeyOf(reviewed, runsById, seatByRun, path, depth + 1);
+}
+
+/**
+ * 一个运行属于哪件事（taskKey，见 taskKeyOf）与它审的是哪次运行（reviewOf）——Owner 看板"一件事一行"的分组事实。
+ * reviewOf 只给交付审查席位本身（会审记录里的席位）：直接被审的那次运行；其余（含席位的续修轮）null。
  *
  * @param {object} run — 快照里的运行行
  * @param {Map<string, object>} runsById — 快照里的运行（按 runId）
- * @param {{consult: {groupId: string}, reviewedRunId: string|null}|undefined} seat — consultBySeatRun 里这个运行的条目
+ * @param {Map<string, {consult: {groupId: string}, reviewedRunId: string|null}>} seatByRun — consultBySeatRun 的结果
  * @returns {{taskKey: string, reviewOf: string|null}}
  */
-function ownerTaskFacts(run, runsById, seat) {
-  if (seat === undefined) return { taskKey: lineageKey(run), reviewOf: null };
-  if (seat.reviewedRunId === null) return { taskKey: `consult:${seat.consult.groupId}`, reviewOf: null };
-  const reviewed = runsById.get(seat.reviewedRunId);
-  return { taskKey: reviewed === undefined ? seat.reviewedRunId : lineageKey(reviewed), reviewOf: seat.reviewedRunId };
+function ownerTaskFacts(run, runsById, seatByRun) {
+  return {
+    taskKey: taskKeyOf(run, runsById, seatByRun, new Set(), 0),
+    reviewOf: seatByRun.get(run.runId)?.reviewedRunId ?? null,
+  };
 }
 
 /**
@@ -754,7 +774,7 @@ function ownerTaskFacts(run, runsById, seat) {
  * @returns {string}
  */
 export function ownerTaskKey(run, runsById, snapshot) {
-  return ownerTaskFacts(run, runsById, consultBySeatRun(snapshot).get(run.runId)).taskKey;
+  return ownerTaskFacts(run, runsById, consultBySeatRun(snapshot)).taskKey;
 }
 
 /**
@@ -799,15 +819,14 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
   for (const run of runs) {
     if (project !== null && slugOf(run) !== project) continue;
     if (run.terminal !== false && !flagged.has(run.runId) && !withinWindow(msOf(run.terminalAt), now, OWNER_ATTENTION_WINDOW_MS)) continue;
-    const seatOf = consultOf.get(run.runId);
     rows.push({
       run,
       laneKey: ownerLaneKey(run),
       ...ownerRunTitles(run, runsById),
       attentionIds: [...(attached.get(run.runId) ?? [])],
-      consult: seatOf?.consult ?? null,
+      consult: consultOf.get(run.runId)?.consult ?? null,
       // 项目筛选只决定哪些行出现；键用整份快照算，不随筛选变。
-      ...ownerTaskFacts(run, runsById, seatOf),
+      ...ownerTaskFacts(run, runsById, consultOf),
     });
   }
   rows.sort((a, b) => {

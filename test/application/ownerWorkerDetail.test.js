@@ -1236,6 +1236,12 @@ test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行�
     runRow("run_t_seat_gone"),
     runRow("run_t_seat_plan_a"),
     runRow("run_t_seat_plan_b"),
+    // 第 236a 批续修：席位的续修轮继承席位的键；被审运行本身是席位时取它的 taskKey；互相审查（成环）不挂死。
+    runRow("run_t_seat_rev_retry", { parentRunId: "run_t_seat_rev", lineageRootRunId: "run_t_seat_rev" }),
+    runRow("run_t_seat_plan_a_round2", { parentRunId: "run_t_seat_plan_a", lineageRootRunId: "run_t_seat_plan_a" }),
+    runRow("run_t_rev_of_seat"),
+    runRow("run_t_loop_a"),
+    runRow("run_t_loop_b"),
   ];
   const snapshot = {
     generatedAt: iso(NOW),
@@ -1245,6 +1251,9 @@ test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行�
       consult("consult_rev", "run_t_child", [seatOf("run_t_seat_rev", "sol")]),
       consult("consult_gone", "run_t_deleted", [seatOf("run_t_seat_gone", "sol")]),
       consult("consult_plan", null, [seatOf("run_t_seat_plan_a", "sol"), seatOf("run_t_seat_plan_b", "astra")]),
+      consult("consult_rev_seat", "run_t_seat_plan_b", [seatOf("run_t_rev_of_seat", "sol")]),
+      consult("consult_loop_a", "run_t_loop_b", [seatOf("run_t_loop_a", "sol")]),
+      consult("consult_loop_b", "run_t_loop_a", [seatOf("run_t_loop_b", "sol")]),
     ],
   };
   const runsById = new Map(runs.map((r) => [r.runId, r]));
@@ -1257,6 +1266,11 @@ test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行�
     run_t_seat_gone: "run_t_deleted",
     run_t_seat_plan_a: "consult:alpha:consult_plan",
     run_t_seat_plan_b: "consult:alpha:consult_plan",
+    run_t_seat_rev_retry: "run_t_root", // 审查席位的续修轮：与席位同键
+    run_t_seat_plan_a_round2: "consult:alpha:consult_plan", // 方案会审席位的续修轮：与席位同键
+    run_t_rev_of_seat: "consult:alpha:consult_plan", // 被审运行本身是席位：取被审运行的 taskKey
+    run_t_loop_a: "run_t_loop_a", // 互相审查：成环时退回被审运行的 runId，不挂死
+    run_t_loop_b: "run_t_loop_b",
   };
   assert.deepEqual(listKeys, expected, "前提：Workers 行的键");
   for (const run of runs) {
