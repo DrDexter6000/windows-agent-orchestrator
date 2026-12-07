@@ -687,7 +687,7 @@ test("W7 the columns scroll, the page does not — and no native scrollbar shows
 
 test("W8 the three detail tabs render into the SAME container, and it is not its own scroll region (the detail column is the one scroll box)", async () => {
   const track = { cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, i) => ({ id, mark: i === 0 ? "done" : i === 1 ? "current" : "future" })), current: "work", dead: null };
-  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", ask: { kind: null, name: "Tabs", ref: "run_tabs" }, title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, rounds: [], problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
+  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", ask: { kind: null, name: "Tabs", ref: "run_tabs" }, title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, rounds: [], problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, entries: [], total: 0, omitted: 0, omittedReason: null, complete: true }, stale: false };
   const panels = [];
   for (const tab of ["activity", "deliverable", "brief"]) {
     const root = region();
@@ -972,8 +972,24 @@ test("X8 (236b) the white words: AI / reviewers / a newer round exists / Lead's 
   assert.deepEqual([zh["sb.d.decision.superseded"], en["sb.d.decision.superseded"]], ["有更新的一轮", "A newer round exists"]);
   assert.deepEqual([zh["seat.pass"], zh["seat.notes"], zh["seat.fix"], zh["seat.wait"]], ["通过", "通过·有意见", "建议先改", "还没答"]);
   assert.deepEqual([zh["at.d.ref"], en["at.d.ref"]], ["引用", "Reference"]);
-  for (const [key, value] of Object.entries(zh)) assert.doesNotMatch(value, /席|取代|续接|续修/, `zh ${key}: ${value}`);
-  for (const [key, value] of Object.entries(en)) assert.doesNotMatch(value, /\bseats?\b|superseded|continuation/i, `en ${key}: ${value}`);
+  // 第 239 批：任务书谱系的来源词就是 Owner 点名要的白话（原任务书 / 续修 / 先停再续 / 纠偏），
+  // 只有这四个来源键放行"续修 / Continuation"；其余界面词照旧不许用这些行话。
+  for (const [key, value] of Object.entries(zh)) {
+    if (key.startsWith("sb.brief.source.")) continue;
+    assert.doesNotMatch(value, /席|取代|续接|续修/, `zh ${key}: ${value}`);
+  }
+  for (const [key, value] of Object.entries(en)) {
+    if (key.startsWith("sb.brief.source.")) continue;
+    assert.doesNotMatch(value, /\bseats?\b|superseded|continuation/i, `en ${key}: ${value}`);
+  }
+  assert.deepEqual(
+    ["original", "continuation", "stop_then_continue", "correction"].map((source) => zh[`sb.brief.source.${source}`]),
+    ["原任务书", "续修", "先停再续", "纠偏"],
+  );
+  assert.deepEqual(
+    ["original", "continuation", "stop_then_continue", "correction"].map((source) => en[`sb.brief.source.${source}`]),
+    ["Original brief", "Continuation", "Stop then continue", "Correction"],
+  );
 });
 
 test("X9 (236b) no page title: below the top bar there is only a 12px gap; the page name stays for screen readers", async () => {

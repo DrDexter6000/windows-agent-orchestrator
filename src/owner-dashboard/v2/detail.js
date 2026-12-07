@@ -382,6 +382,48 @@ export function imagesWanted(sidebar, tab) {
     .map((image) => ({ id: `${sidebar.runId}|${d.commit.hash}|${image.index}`, runId: sidebar.runId, commit: d.commit.hash, fileIndex: image.index }));
 }
 
+// ===== the Brief tab =====
+
+const BRIEF_SOURCES = new Set(["original", "continuation", "stop_then_continue", "correction"]);
+
+/**
+ * The Brief tab's entries: the whole lineage the server sent, oldest first. Each entry is one prompt —
+ * the original brief, a continuation round, or an in-flight correction — with its source, round and time.
+ * A correction whose body was never stored stays an entry with no text (`present: false`): nothing is guessed.
+ */
+function briefOf(brief) {
+  if (!isObject(brief) || !Array.isArray(brief.entries)) {
+    return { present: false, entries: [], total: 0, omitted: 0, omittedReason: null, complete: true };
+  }
+  const entries = brief.entries.filter(isObject).map((entry, index) => ({
+    key: index,
+    source: BRIEF_SOURCES.has(entry.source) ? entry.source : null,
+    round: count(entry.round) ?? 1,
+    complete: entry.roundComplete !== false,
+    at: text(entry.at),
+    atMs: msOf(entry.at),
+    correctionId: text(entry.correctionId),
+    // The durable delivery state of a correction (pending | claimed | delivered | delivery_failed |
+    // rejected); a prompt entry carries none. The words are the view's, the state is the server's.
+    status: text(entry.correctionStatus),
+    present: entry.present === true && typeof entry.text === "string" && entry.text.length > 0,
+    text: typeof entry.text === "string" ? entry.text : "",
+    truncated: entry.truncated === true,
+    keptChars: count(entry.keptChars) ?? 0,
+    totalChars: count(entry.totalChars) ?? 0,
+  }));
+  const omitted = count(brief.omitted) ?? 0;
+  const omittedReason = brief.omittedReason === "count" || brief.omittedReason === "bytes" ? brief.omittedReason : null;
+  return {
+    present: entries.length > 0,
+    entries,
+    total: count(brief.total) ?? entries.length + omitted,
+    omitted,
+    omittedReason,
+    complete: brief.complete !== false,
+  };
+}
+
 // ===== the panel =====
 
 const TABS = Object.freeze(["activity", "deliverable", "brief"]);
@@ -460,15 +502,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     // Still running opens on Activity, ended on Deliverable (until the Owner picks a tab).
     defaultTab: health.terminal ? "deliverable" : "activity",
     deliverable: deliverableOf(body, decision),
-    brief: isObject(body.brief)
-      ? {
-        present: body.brief.state === "present",
-        text: typeof body.brief.text === "string" ? body.brief.text : "",
-        truncated: body.brief.truncated === true,
-        keptChars: count(body.brief.keptChars) ?? 0,
-        totalChars: count(body.brief.totalChars) ?? 0,
-      }
-      : { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 },
+    brief: briefOf(body.brief),
     // A failed refresh: the data on screen is the last good one.
     stale: feed.problem !== null,
   };

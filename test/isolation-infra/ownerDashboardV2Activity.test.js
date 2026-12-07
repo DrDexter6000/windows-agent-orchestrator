@@ -3412,7 +3412,7 @@ test("M6 the stage track's cells land their mark in 300 ms only when the mark ac
     consult: null,
     defaultTab: "activity",
     deliverable: { kind: "none" },
-    brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 },
+    brief: { present: false, entries: [], total: 0, omitted: 0, omittedReason: null, complete: true },
     stale: false,
   };
   const root = region("aside");

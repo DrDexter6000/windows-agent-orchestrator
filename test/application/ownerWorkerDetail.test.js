@@ -861,8 +861,10 @@ test("写代码·验证通过：身份、健康、Run 轴、交付轴、交付�
   assert.ok(Array.isArray(dv.reviews) && dv.reviews.length === 1, "被审运行上能看到对应的会审");
 
   assert.equal(d.brief.state, "present");
-  assert.ok(d.brief.text.startsWith("# Migrate orders"));
-  assert.ok(d.brief.text.includes("[REDACTED]"), "任务书里的秘密形状被脱敏");
+  assert.equal(d.brief.entries.length, 1, "根运行、没有续修：一条提示");
+  assert.deepEqual([d.brief.entries[0].source, d.brief.entries[0].round], ["original", 1]);
+  assert.ok(d.brief.entries[0].text.startsWith("# Migrate orders"));
+  assert.ok(d.brief.entries[0].text.includes("[REDACTED]"), "任务书里的秘密形状被脱敏");
   assert.equal(d.consult, null);
 });
 
@@ -877,7 +879,8 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   ]);
   assert.deepEqual(Object.keys(d.deliverable).sort(), ["commit", "files", "kind", "reason", "reviews", "state", "verification"]);
   assert.deepEqual(Object.keys(d.deliverable.verification).sort(), ["boundCommit", "commands", "failure", "setupCommands", "source", "status", "unavailableReason"]);
-  assert.deepEqual(Object.keys(d.brief).sort(), ["keptChars", "state", "text", "totalChars", "truncated"]);
+  assert.deepEqual(Object.keys(d.brief).sort(), ["complete", "entries", "omitted", "omittedReason", "state", "total"]);
+  assert.deepEqual(Object.keys(d.brief.entries[0]).sort(), ["at", "correctionId", "correctionStatus", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"]);
   assert.deepEqual(Object.keys(d.deliverable.files.items[0]).sort(), ["added", "binary", "deleted", "index", "path"]);
 });
 
@@ -1043,8 +1046,8 @@ test("会审：席位的会审轴（本席状态、几席已到、是否收齐�
   ], "缺席的席位如实 missing、结论留空、有没有答复说不清（null）");
   // 任务书：跳过会审席的固定合同包装，视角片段属于任务书。
   assert.equal(d.brief.state, "present");
-  assert.ok(d.brief.text.includes("会审任务书") && d.brief.text.includes("视角：看边界"));
-  assert.ok(!d.brief.text.includes("会审席边界") && !d.brief.text.includes("你只负责逐问"), "固定合同不进任务书");
+  assert.ok(d.brief.entries[0].text.includes("会审任务书") && d.brief.entries[0].text.includes("视角：看边界"));
+  assert.ok(!d.brief.entries[0].text.includes("会审席边界") && !d.brief.entries[0].text.includes("你只负责逐问"), "固定合同不进任务书");
 });
 
 test("会审：被审运行（写代码）的交付物里列出对应的交付会审各席结论", async () => {
@@ -1190,7 +1193,7 @@ test("对象已不可用：项目仓库不明、提交不在仓库、交付事�
 test("没有交付物：写 none（不按助手的自述补）；任务书缺失如实 missing；非交付非调研的运行 kind none", async () => {
   const d = await W.worker("run_wait_no_delivery");
   assert.deepEqual(d.deliverable, { kind: "none", state: "none" }, "只有交付意图、没有交付事实：none（照任务书）");
-  assert.deepEqual(d.brief, { state: "missing", text: null, truncated: false, keptChars: 0, totalChars: 0 });
+  assert.deepEqual(d.brief, { state: "missing", entries: [], total: 0, omitted: 0, omittedReason: null, complete: true });
   const untyped = await W.worker("run_untyped");
   assert.deepEqual(untyped.deliverable, { kind: "none", state: "none" });
 });
@@ -1205,7 +1208,7 @@ test("任务书：取最后一条绑定的 prompt.sent（TD-54 写两条时取�
     run: { runId: events[0].runId, availability: "ok", state: "completed", terminal: true, taskType: "untyped", deliveryRequested: false, liveness: "terminal", stage: "terminal", project: null, failure: null, delivery: null },
     snapshot: { consults: [], runs: [] }, runsById: new Map(), events, now: NOW,
   });
-  assert.equal((await detail(b.events)).brief.text, "# 第二条\n新");
+  assert.equal((await detail(b.events)).brief.entries.at(-1).text, "# 第二条\n新", "TD-54 的两条取后一条");
   // 会审席：prompt 只有实际追加的固定合同（没有任务书正文）也算缺失；普通运行同样的文字是正文，不剥。
   const onlyWrapper = builder("run_only_wrapper");
   head(onlyWrapper, W.ctx, { prompt: `${CONSULT_SEAT_CONTRACT_MARKER}${CONSULT_SEAT_CONTRACT_TEXT}` });
@@ -1807,7 +1810,7 @@ test("A1 动态文本的出口：诊断证据、任务书、调研答复、验�
   const brief = await W.get("/api/worker?runId=run_leak_brief");
   assertSafeBody(brief);
   assertNoAbsolutePath(brief);
-  const text = jsonOf(brief).brief.text;
+  const text = jsonOf(brief).brief.entries[0].text;
   assert.ok(text.startsWith("# 迁移说明") && text.includes("…/alpha-repo") && text.includes("…/out.json") && text.includes("…/spec.md") && text.includes("…/run.sh"), text);
   assert.ok(text.includes(`node "…/node.exe" --cwd=…/x --out=…/o.json`), `带引号的完整路径与参数值里的路径也折（实测 ${text}）`);
   assert.ok(!brief.body.includes("Program Files") && !brief.body.includes("/d/projects/x"));
@@ -2105,13 +2108,13 @@ test("A5 执行结果：只取绑定的验证结果事件——还在待验证�
 test("A5 任务书跳过固定合同：只对会审席、只剥实际追加的那段后缀；普通任务书正文里引用标记不截断", async () => {
   // 会审席：标记 + 固定句 + 声明字段段，整段后缀都不进任务书；视角片段属于任务书。
   const seat = jsonOf(await W.get("/api/worker?runId=run_seat_a")).brief;
-  assert.equal(seat.text, "# 会审任务书\n## Q1 是否可行\n视角：看边界");
+  assert.equal(seat.entries[0].text, "# 会审任务书\n## Q1 是否可行\n视角：看边界");
   // 反例：普通（非会审席）任务书正文里引用了标记、还有标记 + 固定句——一个字都不能少。
   const plain = jsonOf(await W.get("/api/worker?runId=run_quotes_marker")).brief;
-  assert.equal(plain.truncated, false);
-  assert.ok(plain.text.includes("后面的正文必须还在。"), "标记之前的正文在");
-  assert.ok(plain.text.includes("结尾说明"), "标记之后的正文也在");
-  assert.ok(plain.text.includes("会审席边界"), "引用的标记本身是正文");
+  assert.equal(plain.entries[0].truncated, false);
+  assert.ok(plain.entries[0].text.includes("后面的正文必须还在。"), "标记之前的正文在");
+  assert.ok(plain.entries[0].text.includes("结尾说明"), "标记之后的正文也在");
+  assert.ok(plain.entries[0].text.includes("会审席边界"), "引用的标记本身是正文");
   // 会审席的正文里也引用了标记：只剥最后那段实际追加的后缀。
   const detail = async (prompt) => {
     const events = builder("run_seat_quote");
@@ -2123,13 +2126,13 @@ test("A5 任务书跳过固定合同：只对会审席、只剥实际追加的�
     });
   };
   const quoted = `# 任务\n正文里引用 ${CONSULT_SEAT_CONTRACT_MARKER}${CONSULT_SEAT_CONTRACT_TEXT} 这一段，\n后面还有内容`;
-  assert.equal((await detail(`${quoted}${W.seatSuffix}`)).brief.text, quoted, "只剥实际追加的后缀");
+  assert.equal((await detail(`${quoted}${W.seatSuffix}`)).brief.entries[0].text, quoted, "只剥实际追加的后缀");
   // 标记之后不是固定合同（不是实际追加的后缀）：不剥。
   const notContract = `# 任务\n${CONSULT_SEAT_CONTRACT_MARKER}这不是固定合同，是正文\n更多`;
-  assert.equal((await detail(notContract)).brief.text, notContract);
+  assert.equal((await detail(notContract)).brief.entries[0].text, notContract);
   // 固定句之后追加了不属于声明字段段的内容：不剥。
   const tail = `# 任务\n正文${CONSULT_SEAT_CONTRACT_MARKER}${CONSULT_SEAT_CONTRACT_TEXT}\n额外的一段`;
-  assert.equal((await detail(tail)).brief.text, tail);
+  assert.equal((await detail(tail)).brief.entries[0].text, tail);
 });
 
 test("A5 交付物 kind：会审席 > 生图 > 有绑定的交付事实（写代码）> 调研角色 > none；deliveryRequested 只表示意图", async () => {
@@ -2202,10 +2205,10 @@ test("修正二·5 会审席任务书后缀：按组记录里实际声明的 fie
   // 端到端：记录声明了多行候选（MCP schema 接受任意非空字符串），写入端同一个构造函数追加后缀。
   const matched = await W.get("/api/worker?runId=run_seat_m");
   assertSafeBody(matched);
-  assert.equal(jsonOf(matched).brief.text, W.multiBody, "整段后缀（含多行候选的声明段）都剥掉");
-  assert.equal(jsonOf(matched).brief.truncated, false);
+  assert.equal(jsonOf(matched).brief.entries[0].text, W.multiBody, "整段后缀（含多行候选的声明段）都剥掉");
+  assert.equal(jsonOf(matched).brief.entries[0].truncated, false);
   // 同一组里另一席的 prompt 按别的声明生成，与记录对不上：不剥，全文保留（含固定合同）。
-  const other = jsonOf(await W.get("/api/worker?runId=run_seat_n")).brief.text;
+  const other = jsonOf(await W.get("/api/worker?runId=run_seat_n")).brief.entries[0].text;
   assert.ok(other.startsWith(W.multiBody) && other.includes("会审席边界") && other.includes("结论字段格式"), other);
 
   // 直接投影：多行候选、声明顺序、没有声明、声明段缺失，各给一例。
@@ -2216,7 +2219,7 @@ test("修正二·5 会审席任务书后缀：按组记录里实际声明的 fie
     runsById: new Map(),
     events: (() => { const b = builder("run_seat_dir"); head(b, W.ctx, { prompt }); return b.events; })(),
     now: NOW,
-  })).brief.text;
+  })).brief.entries[0].text;
   const multi = { Q1: ["PASS", "有\n换行的候选"], Q2: ["A\r\nB", "C"] };
   assert.equal(await detail(buildConsultSeatPrompt(body, multi), multi), body, "多行候选（\\n 与 \\r\\n）");
   assert.equal(await detail(buildConsultSeatPrompt(body, undefined), undefined), body, "没有声明：只剥固定合同");

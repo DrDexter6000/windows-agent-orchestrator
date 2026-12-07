@@ -923,6 +923,30 @@ button.row:hover { background: var(--accent-soft); }
 .sb-decision .sym { margin-right: 6px; }
 .sb-panel .muted { margin: 2px 0; font: 400 13px/19px var(--font); }
 
+/* The Brief tab's lineage: one row per prompt; the header is the only click target, the body is Markdown. */
+.brief-entry { border-top: 1px solid var(--line); }
+.brief-entry:first-of-type { border-top: 0; }
+.brief-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  color: var(--fg);
+  font: 600 13.5px/20px var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.brief-entry-head:hover { color: var(--accent); }
+.brief-entry-head .chev { flex: none; }
+.brief-entry-ttl { min-width: 0; overflow-wrap: anywhere; }
+.brief-entry-body { padding: 0 0 12px; }
+.brief-entry-meta { margin: 6px 0 2px; color: var(--mute); font: 400 12px/18px var(--mono); overflow-wrap: anywhere; }
+.brief-entry-status { margin: 6px 0 2px; color: var(--mute); font: 600 12px/18px var(--font); }
+.brief-omitted, .brief-incomplete { margin: 0 0 6px; }
+
 .files, .cmds, .images { list-style: none; margin: 4px 0; padding: 0; }
 .file-row, .cmd-row, .seat-row, .image-row { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .file-row, .cmd-row { display: flex; justify-content: space-between; gap: 16px; }

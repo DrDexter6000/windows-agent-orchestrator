@@ -767,6 +767,9 @@ async function serveWorker(ctx, req, res, sp) {
       ...(ctx.env !== undefined ? { env: ctx.env } : {}),
       repoRoot: repoRootOf(ctx, source.run),
       proveDelivery: ctx.proveDelivery,
+      // 第 239 批：谱系里祖先运行的提示只走同一个读模型入口（resolveRun + 请求当刻副本复核），
+      // 不另开读文件的路径；读模型不提供时就不读祖先，brief.complete 如实为 false。
+      readRunEvents: typeof ctx.readModel?.readRunEvents === "function" ? (runId) => ctx.readModel.readRunEvents(runId) : null,
     });
     return sendJson(res, 200, { ...ctx.status(), ...detail });
   } catch {
