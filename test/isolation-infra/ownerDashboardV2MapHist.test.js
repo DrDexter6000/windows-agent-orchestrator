@@ -440,7 +440,6 @@ test("B1 the panel's top-right dial: waiting counts from the delivery's settle m
   const oldBody = await bodyOf({ run: oldRow, events: deliveredEvents("run_waitB2", { t0: GEN_MS - 30 * HOUR }), runs: [oldRow] });
   const oldRoot = region();
   renderSidebar(oldRoot, panelOf(oldBody), "zh", SUI(), [], {}, recorder());
-  console.error("B2PROBE:", JSON.stringify({ dec: panelOf(oldBody).track.current, decAtt: workers.decideAttachedFor(oldBody.attention, "run_waitB2"), decideLen: (oldBody.attention?.decide ?? []).length, first: (oldBody.attention?.decide ?? [])[0] ?? null }));
   assert.match(byClass(oldRoot, "stat-dial")[0].textContent, /天/, "above a day the panel reads day words");
 });
 
@@ -850,12 +849,15 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     assert.equal(squareOf(h).getAttribute("aria-label"), squareOf(m).getAttribute("aria-label"), runId + ": the same aria words");
     const mw = rowOf(map, "rn:" + runId).textContent;
     assert.match(mw, want.word, runId + ": the map row says it (" + want.why + ")");
-    const nowRow = rowOf(now, "row:" + runId);
-    if (nowRow) {
-      const ns = squareOf(nowRow).className.split(" ").find((c) => c.startsWith("sym-"));
-      assert.equal(ns, hs, runId + ": the Now page's finished row agrees with the others");
-      assert.match(nowRow.textContent, want.word);
-    }
+    // The Now page draws every run of this fixture: a finished one as a "just finished" row, the going one as a
+    // card. The row MUST be there — a missing one is a failure, never a skipped comparison.
+    const going = runId === "run_sil";
+    const nowRow = rowOf(now, (going ? "card:" : "row:") + runId);
+    assert.ok(nowRow, runId + ": the Now page draws " + (going ? "its card" : "its just-finished row"));
+    const ns = squareOf(nowRow).className.split(" ").find((c) => c.startsWith("sym-"));
+    assert.equal(ns, hs, runId + ": the Now page agrees with the others on the colour");
+    assert.equal(squareOf(nowRow).getAttribute("aria-label"), squareOf(h).getAttribute("aria-label"), runId + ": and on the aria words");
+    assert.match(nowRow.textContent, want.word, runId + ": and says it");
   }
   // The unfinished review: one row per list, the going colour, the seats' count only — never the waiting words.
   for (const [where, row] of [["history", rowOf(hist, "row:run_s2")], ["map", rowOf(map, "rn:run_s2")]]) {
@@ -879,6 +881,252 @@ test("A-mark the map's open run's row carries the selected mark, like the histor
   const marked = find(root, (n) => n.getAttribute("aria-pressed") === "true").map((n) => n.getAttribute("data-fk"));
   assert.deepEqual(marked, ["rn:" + open], "exactly the open run's row is marked");
   assert.ok(find(root, (n) => n.className.split(" ").includes("rn-open")).length >= 1, "the accent outline class is on");
+});
+
+// =====================================================================
+// S) one run, one status (batch 235c): the square's colour, its aria words and the status words are the
+//    same on the Now page, the map, the History list and the open run's panel. Waiting for the Lead means
+//    ONE thing: a decide item of the attention names the run in its runIds (seatRunIds attach nothing).
+// =====================================================================
+
+const toneClass = (square) => square.className.split(" ").find((c) => c.startsWith("sym-"));
+const looksOf = (square, words) => ({ tone: toneClass(square), aria: square.getAttribute("aria-label"), words });
+const atFk = (root, ...fks) => fks.flatMap((fk) => find(root, (n) => n.getAttribute("data-fk") === fk))[0];
+
+/** The open run's panel top: the status square (colour + aria) and the status words beside it. */
+function panelLooks(body, lang) {
+  const root = region("aside");
+  renderSidebar(root, panelOf(body), lang, SUI(), [], {}, recorder());
+  const stat = byClass(byClass(root, "panel")[0], "stat")[0];
+  return looksOf(byClass(stat, "sym")[0], stat.children[1].textContent);
+}
+
+/** What the three list pages draw for one run (or the review whose first seat it is): History row, map row, Now card / just-finished row. */
+async function listLooks(bodies, runId, lang) {
+  const hist = region();
+  renderWorkersPage(hist, workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView(), startingOpen: true }), lang, recorder());
+  const map = region();
+  renderMain(map, workers.mapPage(await mainOf("map", bodies)), lang, UI0(), recorder());
+  const now = region();
+  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0(), recorder());
+  const node = { hist: atFk(hist, `row:${runId}`), map: atFk(map, `rn:${runId}`), now: atFk(now, `card:${runId}`, `row:${runId}`) };
+  const out = {};
+  for (const [page, row] of Object.entries(node)) {
+    assert.ok(row, `${runId}: drawn on the ${page} page`);
+    out[page] = looksOf(byClass(row, "sym")[0], row.textContent);
+  }
+  return out;
+}
+
+/** Any node of the Now page, by its focus key: the Need-you card (`need:…`), the anomaly row (`anom:…`), a card, a just-finished row. */
+function nowLooks(bodies, fk, lang) {
+  const now = region();
+  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0(), recorder());
+  const node = atFk(now, fk);
+  assert.ok(node, `the Now page draws ${fk}`);
+  return looksOf(byClass(node, "sym")[0], node.textContent);
+}
+
+test("S1 list and panel say the same about a finished delivery: nobody took it and no decide item hangs on it → the good colour 'Done · delivery not taken yet'; branch not visible → the empty square 'Done · delivery not visible'; branch taken back → plain Done", async () => {
+  const mk = (id, branchPresent) => snapRun(id, {
+    title: `Title ${id}`, deliveryRequested: true, startedAt: ago(50 * MIN), terminalAt: ago(40 * MIN), lastEffectAt: ago(41 * MIN), lastVitalAt: ago(40 * MIN),
+    delivery: snapDelivery({ settledAt: ago(30 * MIN), settledSeq: 9, branchPresent }),
+  });
+  const rows = { run_nt: mk("run_nt", true), run_hid: mk("run_hid", null), run_gone: mk("run_gone", false) };
+  const bodies = await chain(snapshotOf({ runs: Object.values(rows) }));
+  assert.deepEqual(bodies.attention.decide, [], "fixture: no decide item (settled 30 minutes ago: inside the attention window)");
+  // The EXPECTED words, literally: not only "all pages agree" (they could agree on a wrong word).
+  const want = {
+    run_nt: { tone: "sym-ok", en: "Done · delivery not taken yet", zh: "完成 · 交付还没收", aria: { en: "delivery not taken yet", zh: "交付还没收" } },
+    run_hid: { tone: "sym-idle", en: "Done · delivery not visible", zh: "完成 · 交付看不到", aria: { en: "delivery not visible", zh: "交付看不到" } },
+    run_gone: { tone: "sym-ok", en: "Done", zh: "完成", aria: { en: "Done", zh: "完成" } },
+  };
+  for (const lang of ["en", "zh"]) {
+    for (const [runId, w] of Object.entries(want)) {
+      const body = await bodyOf({ run: rows[runId], events: deliveredEvents(runId, { t0: GEN_MS - 50 * MIN }), runs: Object.values(rows) });
+      assert.deepEqual([body.delivery.awaitingDecision, body.delivery.branchPresent], [true, rows[runId].delivery.branchPresent], `${runId}: fixture — the delivery fact alone says 'settled, not decided'; the branch says where it can be had`);
+      const panel = panelLooks(body, lang);
+      assert.equal(panel.tone, w.tone, `${runId} ${lang}: the panel's colour`);
+      assert.equal(panel.aria, w.aria[lang], `${runId} ${lang}: the panel's aria words`);
+      assert.equal(panel.words, w[lang], `${runId} ${lang}: the panel's words`);
+      const lists = await listLooks(bodies, runId, lang);
+      for (const [page, looks] of Object.entries(lists)) {
+        assert.equal(looks.tone, panel.tone, `${runId} ${lang}: ${page} and the panel share the colour`);
+        assert.equal(looks.aria, w.aria[lang], `${runId} ${lang}: ${page}: the aria words, literally`);
+        assert.equal(looks.aria, panel.aria, `${runId} ${lang}: ${page} and the panel share the aria words`);
+        assert.ok(looks.words.includes(panel.words), `${runId} ${lang}: the ${page} row says '${panel.words}' (got ${JSON.stringify(looks.words)})`);
+      }
+    }
+  }
+});
+
+test("S2 a seat is never 'waiting for the Lead' because its review item names it in seatRunIds: the expanded map line and the panel both read the item's runIds only", async () => {
+  const reviewed = snapRun("run_rv", { title: "Reviewed", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ settledAt: ago(HOUR), settledSeq: 7 }) });
+  const seat = snapRun("run_sx", { title: "Seat X", laneId: "sol", agentId: "sol", taskType: "delivery_review", terminalAt: ago(40 * MIN), terminalSeq: 12 });
+  const consults = [snapConsult({ reviewedRunId: "run_rv", seats: [snapSeat("run_sx", "FIX_FIRST")] })];
+  const snapshot = snapshotOf({ runs: [reviewed, seat], consults });
+  const bodies = await chain(snapshot);
+  const item = bodies.attention.decide.find((entry) => entry.kind === "consult_split");
+  assert.deepEqual([item.runIds, item.seatRunIds], [["run_rv"], ["run_sx"]], "fixture: the item names the reviewed run in runIds and the seat only in seatRunIds");
+  const seatEvents = () => { const b = builder("run_sx"); head(b); working(b, T0 + 3000); terminal(b, T0 + 5000); return b.events; };
+  const seatBody = await bodyOf({ run: seat, events: seatEvents(), runs: [reviewed, seat], consults });
+  const reviewedBody = await bodyOf({ run: reviewed, events: deliveredEvents("run_rv", { t0: GEN_MS - 3 * HOUR }), runs: [reviewed, seat], consults });
+  for (const lang of ["en", "zh"]) {
+    const map = region();
+    renderMain(map, workers.mapPage(await mainOf("map", bodies)), lang, { ...UI0(), folds: { "map:shop-api:consult_order": true } }, recorder());
+    const seatLine = byClass(map, "rn-seat").find((n) => n.getAttribute("data-fk") === "rn:run_sx");
+    assert.ok(seatLine, "the expanded review shows its seat line");
+    const onMap = looksOf(byClass(seatLine, "sym")[0], seatLine.textContent);
+    const onPanel = panelLooks(seatBody, lang);
+    assert.equal(onMap.tone, "sym-ok", `${lang}: the seat on the map is a plain finished run`);
+    assert.equal(onPanel.tone, onMap.tone, `${lang}: the panel agrees on the colour`);
+    assert.equal(onPanel.aria, onMap.aria, `${lang}: and on the aria words`);
+    assert.doesNotMatch(`${onPanel.words} ${onMap.words}`, /awaiting your call|waiting for your call|等主控拍板|等拍板/, `${lang}: neither says the seat waits`);
+    // The reviewed run IS named in runIds: it waits, and list and panel say so in the same words.
+    const lists = await listLooks(bodies, "run_rv", lang);
+    const panel = panelLooks(reviewedBody, lang);
+    assert.equal(panel.tone, "sym-warn");
+    for (const [page, looks] of Object.entries(lists)) {
+      assert.equal(looks.tone, "sym-warn", `${lang}: ${page}: the reviewed run waits`);
+      assert.equal(looks.aria, panel.aria, `${lang}: ${page} and the panel share the aria words`);
+      assert.ok(looks.words.includes(panel.words), `${lang}: ${page} says '${panel.words}'`);
+    }
+  }
+});
+
+test("S3 a going run with a decide item (the lane's quota ran out) is 'awaiting your call' on the card, every list and the panel — the stage track may still stand at Work", async () => {
+  const run = snapLive("run_q", { title: "Quota hit", capacity: { code: "quota_exhausted", observedAt: ago(20 * MIN), observedSeq: 5 } });
+  const bodies = await chain(snapshotOf({ runs: [run] }));
+  assert.ok(bodies.attention.decide.some((item) => item.kind === "quota_exhausted" && item.runIds.includes("run_q")), "fixture: the server derives a quota_exhausted decide item naming the run");
+  const events = () => { const b = builder("run_q"); head(b); working(b, GEN_MS - 10 * MIN); return b.events; };
+  for (const [lang, words] of [["en", "awaiting your call"], ["zh", "等主控拍板"]]) {
+    const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
+    assert.equal(panel.tone, "sym-warn", `${lang}: the panel is the attention colour`);
+    assert.equal(panel.words, words, `${lang}: and says the waiting words`);
+    const lists = await listLooks(bodies, "run_q", lang);
+    for (const [page, looks] of Object.entries(lists)) {
+      assert.equal(looks.tone, "sym-warn", `${lang}: ${page}`);
+      assert.equal(looks.aria, panel.aria, `${lang}: ${page} and the panel share the aria words`);
+      assert.ok(looks.words.includes(words), `${lang}: ${page} says '${words}' (got ${JSON.stringify(looks.words)})`);
+    }
+  }
+});
+
+test("S4 a process-only run (40 minutes without real progress, no effect ever seen) says 'process only' on the Now card, the map, the History row and the panel — never 'no activity yet' beside a warning square", async () => {
+  const run = snapLive("run_po", { title: "Quiet one", liveness: "process_only", quietSince: ago(40 * MIN), lastEffectAt: null });
+  const bodies = await chain(snapshotOf({ runs: [run] }));
+  assert.ok(bodies.attention.anomalies.some((item) => item.kind === "process_only" && item.runIds.includes("run_po")), "fixture: the server derives the process_only anomaly");
+  const events = () => { const b = builder("run_po"); head(b); working(b, GEN_MS - 10 * MIN); return b.events; };
+  for (const [lang, words] of [["en", /process only/i], ["zh", /仅进程在动/]]) {
+    const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
+    assert.equal(panel.tone, "sym-warn");
+    assert.match(panel.words, words, `${lang}: the panel`);
+    const lists = await listLooks(bodies, "run_po", lang);
+    for (const [page, looks] of Object.entries(lists)) {
+      assert.equal(looks.tone, "sym-warn", `${lang}: ${page}`);
+      assert.equal(looks.aria, panel.aria, `${lang}: ${page} and the panel share the aria words`);
+      assert.match(looks.aria, words, `${lang}: ${page}: the aria words`);
+      assert.match(looks.words, words, `${lang}: ${page}: the words beside the square`);
+      assert.doesNotMatch(looks.words, /no activity yet|还没有动静|active \d|有动静/, `${lang}: ${page}: no activity sentence beside a process-only square`);
+    }
+  }
+});
+
+test("S5 a live review group: the square's colour, its aria words and the words beside it come from one place — '1 seat failed' while the other seat is still out, and one voice on all three pages after it answers", async () => {
+  const failedSeat = snapRun("run_ga", { title: "Seat A", laneId: "sol", agentId: "sol", taskType: "delivery_review", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 14, failure: { category: "provider_error", code: "backend_error" } });
+  const liveSeat = snapLive("run_gb", { title: "Seat B", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(6 * MIN), lastEffectAt: ago(5 * MIN) });
+  const doneSeat = snapRun("run_gb", { title: "Seat B", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", terminalAt: ago(5 * MIN), terminalSeq: 20 });
+  const failedRecord = snapSeat("run_ga", null, { runState: "failed", replied: false });
+  const states = {
+    live: snapshotOf({ runs: [failedSeat, liveSeat], consults: [snapConsult({ reviewedRunId: "run_none", seats: [failedRecord, snapSeat("run_gb", null)] })] }),
+    answered: snapshotOf({ runs: [failedSeat, doneSeat], consults: [snapConsult({ reviewedRunId: "run_none", seats: [failedRecord, snapSeat("run_gb", "PASS")] })] }),
+  };
+  for (const [stage, snapshot] of Object.entries(states)) {
+    const bodies = await chain(snapshot);
+    for (const [lang, failedWords] of [["en", "1 seat failed"], ["zh", "1 席失败"]]) {
+      const lists = await listLooks(bodies, "run_gb", lang);
+      const [first, ...rest] = Object.entries(lists);
+      for (const [page, looks] of rest) {
+        assert.equal(looks.tone, first[1].tone, `${stage} ${lang}: ${page} and ${first[0]} share the colour`);
+        assert.equal(looks.aria, first[1].aria, `${stage} ${lang}: ${page} and ${first[0]} share the aria words`);
+      }
+      for (const [page, looks] of Object.entries(lists)) {
+        assert.equal(looks.aria, failedWords, `${stage} ${lang}: ${page}: the aria words are the failed seat, the words beside the square say the same`);
+        assert.ok(looks.words.includes(failedWords), `${stage} ${lang}: ${page}: the words beside the square (got ${JSON.stringify(looks.words)})`);
+      }
+      if (stage === "live") for (const [page, looks] of Object.entries(lists)) assert.equal(looks.tone, "sym-bad", `${lang}: ${page}: a seat failed while the others are out: the failure colour`);
+    }
+  }
+});
+
+test("S6 the Now page's anomaly row is the run's status too: a run that failed 15 minutes ago (no delivery, the server's failed item) is the attention colour 'Failed' on the anomaly row, the just-finished row, the map, the History row and the panel", async () => {
+  const run = snapRun("run_af", { title: "Broke early", state: "failed", startedAt: ago(40 * MIN), terminalAt: ago(15 * MIN), terminalSeq: 30, lastEffectAt: ago(16 * MIN), failure: { category: "provider_error", code: "backend_error" } });
+  const bodies = await chain(snapshotOf({ runs: [run] }));
+  assert.ok(bodies.attention.anomalies.some((item) => item.kind === "failed" && item.runIds.includes("run_af")), "fixture: the server derives the failed item");
+  const events = () => { const b = builder("run_af"); head(b); working(b, T0 + 3000); terminal(b, T0 + 5000, "failed"); return b.events; };
+  for (const [lang, word] of [["en", "Failed"], ["zh", "失败"]]) {
+    const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
+    assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-warn", word, word], `${lang}: the panel`);
+    const lists = { ...(await listLooks(bodies, "run_af", lang)), anomaly: nowLooks(bodies, "anom:failed:run_af", lang) };
+    for (const [page, looks] of Object.entries(lists)) {
+      assert.equal(looks.tone, "sym-warn", `${lang}: ${page}: the attention colour (the failure's item names the run), not the failure colour of a bare square`);
+      assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
+      assert.ok(looks.words.includes(word), `${lang}: ${page}: the status words (got ${JSON.stringify(looks.words)})`);
+    }
+  }
+});
+
+test("S7 the Need-you card's square is the run's status too: a delivery that waited 3 hours is 'awaiting your call' on the card, the just-finished row, the map, the History row and the panel — never 'Needs you'", async () => {
+  const run = finishedRow("run_nc", { title: "Waited long", delivery: snapDelivery({ settledAt: iso(GEN_MS - 3 * HOUR - 7000), settledSeq: 9 }) });
+  const bodies = await chain(snapshotOf({ runs: [run] }));
+  assert.ok(bodies.attention.decide.some((item) => item.kind === "awaiting_decision" && item.runIds.includes("run_nc")), "fixture: the server derives the awaiting_decision item");
+  for (const [lang, word] of [["en", "awaiting your call"], ["zh", "等主控拍板"]]) {
+    const panel = panelLooks(await bodyOf({ run, events: deliveredEvents("run_nc", { t0: GEN_MS - 3 * HOUR }), runs: [run] }), lang);
+    assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-warn", word, word], `${lang}: the panel`);
+    const lists = { ...(await listLooks(bodies, "run_nc", lang)), card: nowLooks(bodies, "need:awaiting_decision:run_nc", lang) };
+    for (const [page, looks] of Object.entries(lists)) {
+      assert.equal(looks.tone, "sym-warn", `${lang}: ${page}`);
+      assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
+    }
+  }
+});
+
+test("S8 a plainly running run (progress a minute ago, nothing attached) says the same status word everywhere — 'Running' first — and the lists add what it did lately after it; the panel carries 'last active' in its sub line", async () => {
+  const run = snapLive("run_ok", { title: "Steady", lastEffectAt: ago(MIN) });
+  const bodies = await chain(snapshotOf({ runs: [run] }));
+  assert.deepEqual([bodies.attention.decide, bodies.attention.anomalies], [[], []], "fixture: nothing hangs on it");
+  const events = () => { const b = builder("run_ok"); head(b); working(b, GEN_MS - 10 * MIN); return b.events; };
+  for (const [lang, word, lately] of [["en", "Running", "active 1m ago"], ["zh", "运行中", "1 分钟前有动静"]]) {
+    const body = await bodyOf({ run, events: events(), runs: [run] });
+    const panel = panelLooks(body, lang);
+    assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-run", word, word], `${lang}: the panel's status word`);
+    const root = region("aside");
+    renderSidebar(root, panelOf(body), lang, SUI(), [], {}, recorder());
+    assert.match(byClass(root, "panel-sub")[0].textContent, lang === "en" ? /last active 1m ago/ : /最近动静 1 分钟前/, `${lang}: the supplement rides in the panel's sub line`);
+    for (const [page, looks] of Object.entries(await listLooks(bodies, "run_ok", lang))) {
+      assert.equal(looks.tone, "sym-run", `${lang}: ${page}`);
+      assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
+      assert.ok(looks.words.includes(`${word} · ${lately}`), `${lang}: ${page}: the status word first, then what it did lately (got ${JSON.stringify(looks.words)})`);
+    }
+  }
+});
+
+test("S9 a review group filtered down to one seat keeps the whole group's square: with the failed seat hidden by the lane filter, the group is still 'N seat failed' in the failure colour, its denominator the whole group's", async () => {
+  const failedSeat = snapRun("run_ha", { title: "Seat A", laneId: "sol", agentId: "sol", taskType: "delivery_review", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 14, failure: { category: "provider_error", code: "backend_error" } });
+  const liveSeat = snapLive("run_hb", { title: "Seat B", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(6 * MIN), lastEffectAt: ago(5 * MIN) });
+  const bodies = await chain(snapshotOf({ runs: [failedSeat, liveSeat], consults: [snapConsult({ reviewedRunId: "run_none", seats: [snapSeat("run_ha", null, { runState: "failed", replied: false }), snapSeat("run_hb", null)] })] }));
+  const rowOf = (view) => {
+    const root = region();
+    renderWorkersPage(root, workers.buildWorkers(bodies, { refMs: GEN_MS, view }), "en", recorder());
+    const row = atFk(root, "row:run_hb");
+    assert.ok(row, "the group is drawn (its first visible seat stands for it)");
+    return looksOf(byClass(row, "sym")[0], row.textContent);
+  };
+  const whole = rowOf(workers.emptyView());
+  const kimi = rowOf({ ...workers.emptyView(), lane: "kimi" });
+  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 seat failed"]);
+  assert.deepEqual([kimi.tone, kimi.aria], [whole.tone, whole.aria], "the lane filter hides a seat, not the group's failure");
+  assert.match(kimi.words, /0\/2 seats answered · 1 seat failed/, "and its words count the whole group");
 });
 
 test("A-quota every decide kind has its own human sentence (never the raw key), and the quota kind does not say 'done working'", () => {

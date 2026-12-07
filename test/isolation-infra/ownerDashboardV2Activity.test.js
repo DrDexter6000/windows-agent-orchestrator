@@ -3404,6 +3404,7 @@ test("M6 the stage track's cells land their mark in 300 ms only when the mark ac
     elapsedMs: 1000,
     refMs: GEN_MS,
     health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null },
+    status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }),
     track: trackOf(["done", "current", "future", "future", "future"], "work"),
     notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false },
     round: null,

@@ -16,8 +16,7 @@
 // never filled in from what the assistant said; a source (system observed / worker reported) comes
 // from the body, never from this code.
 
-import { TASK_TYPES, evidenceCode, msOf, shortCommit, trackFromBody } from "./model.js";
-import { decideAttachedFor } from "./workers.js";
+import { TASK_TYPES, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, runStatusOf, shortCommit, trackFromBody } from "./model.js";
 
 /** A file list longer than this is folded behind a disclosure. */
 export const FILES_FOLD_AFTER = 8;
@@ -186,18 +185,10 @@ function healthOf(body, refMs) {
     return ms === null ? null : Math.max(0, refMs - ms);
   };
   const failure = isObject(health.failure) ? health.failure : null;
-  const outcome = state === "completed" ? "completed" : state === "aborted" ? "stopped" : state === "timed_out" ? "timed_out" : state === "failed" ? "failed" : null;
-  const liveness = ["progress", "process_only", "silent", "unknown"].includes(health.liveness) ? health.liveness : "unknown";
-  // The square's color (the view draws it beside the words): completed ok, failed/timed out bad,
-  // stopped empty, silent / process-only warn, still going the running accent. Liveness unknown —
-  // nothing observed yet — is the dashed unknown square, never the running accent.
-  const tone = terminal
-    ? (outcome === "failed" || outcome === "timed_out" ? "bad" : outcome === "stopped" ? "idle" : "ok")
-    : liveness === "silent" || liveness === "process_only" ? "warn" : liveness === "unknown" ? "unknown" : "run";
+  // The square's colour and words are NOT decided here: the run's one status (vm.status, model.runStatusOf)
+  // carries them, the same for the list rows. This is the run's health facts: its times and its failure.
   return {
     terminal,
-    word: terminal ? outcome : liveness,
-    tone,
     progressAgoMs: ago(health.lastEffectAt),
     heartbeatAgoMs: ago(health.lastHeartbeatAt),
     failure: failure === null
@@ -382,7 +373,19 @@ export function buildSidebar({ feed, open, nowMs, attention = null }) {
   const body = feed.body;
   const refMs = msOf(body.generatedAt) ?? nowMs;
   const identity = isObject(body.identity) ? body.identity : {};
-  const decideAttached = decideAttachedFor(attention, open.runId);
+  // What hangs on the run (the items' runIds — the list asks the same question of the same attention), and
+  // the run's ONE status: the colour, the square's word and the status words the list rows carry too.
+  const attachment = attachmentOf(attention, open.runId);
+  const decideAttached = attachment.decide;
+  const run = isObject(body.run) ? body.run : {};
+  const status = runStatusOf({
+    state: text(run.state),
+    stage: text(run.stage),
+    liveness: isObject(body.health) ? text(body.health.liveness) : null,
+    decideAttached,
+    anomalyKind: attachment.anomalyKind,
+    delivery: deliveryFactsOfAxis(body.delivery),
+  });
   const health = healthOf(body, refMs);
   const decision = decisionOf(body.delivery, refMs);
   // The Copy ref follows the detail's own bound event number (the snapshot fact, which survives the
@@ -406,6 +409,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null }) {
     elapsedMs: count(identity.elapsedMs),
     refMs,
     health,
+    status,
     decideAttached,
     // The five-cell stage track (dispatch / work / deliver / verify / decide), the starting notes,
     // the continuation chain and the review seat's facts — the facts the old axes carried, one track.

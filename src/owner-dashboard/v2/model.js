@@ -748,11 +748,13 @@ export function inferTrack({ state, ran, delivery = null }) {
   return { cells, current, dead };
 }
 
-/** The track facts of a /api/workers row (the card's input). */
-export function trackFromRow(row) {
+/**
+ * The track facts of a /api/workers row (the card's input). The 拍板 cell is the run's status
+ * (runStatusOf): it stands there while — and only while — a decide item hangs on the run.
+ */
+export function trackFromRow(row, decideAttached = false) {
   const delivery = row?.delivery !== null && typeof row?.delivery === "object" ? row.delivery : null;
   const acceptance = delivery?.acceptance?.status;
-  const settled = delivery?.settlement?.status === "settled" && delivery?.settlement?.reason === "delivery_settled";
   const reason = delivery?.settlement?.reason;
   return inferTrack({
     state: typeof row?.state === "string" ? row.state : "",
@@ -762,7 +764,7 @@ export function trackFromRow(row) {
       hasCommit: shortCommit(delivery?.commit) !== null,
       verify: delivery?.verification?.status,
       decision: acceptance === "accepted" || acceptance === "rejected" ? acceptance : null,
-      awaiting: acceptance === "pending" && settled && delivery?.branchPresent === true,
+      awaiting: decideAttached,
       problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
     },
   });
@@ -801,6 +803,127 @@ export function trackFromBody(body, decideAttached = false) {
       problem: gitDelivery || unavailable ? problem : null,
     },
   });
+}
+
+// ===== one run, one status (batch 235c) =====
+//
+// The colour of a run's square, the word it carries for the screen reader and the status words beside
+// it come out of ONE function (runStatusOf; groupStatusOf for a merged review). The Now card, the Now
+// "just finished" row, the map row and its seat lines, the History row, the open run's panel, the
+// History "waiting" filter and the stage track's 拍板 cell read its result and decide nothing of their own.
+//
+// Waiting for the Lead means ONE thing: a decide item of the server's attention hangs on the run — the
+// item's runIds name it (ownerAttention.selectOwnerWorkers attaches by exactly that; a row's
+// attentionIds say the same). seatRunIds only name who took part in a split review: they attach
+// nothing. A settled delivery nobody has taken, with no decide item, is the good colour and says so
+// ("Done · delivery not taken yet"); only a branch that is still there (branchPresent === true) can be
+// waited on at all — false is taken back (plain Done), null cannot be seen (an empty square, said).
+
+export const NO_ATTACHMENT = Object.freeze({ decide: false, anomalyKind: null, any: false });
+
+/** runId -> { decide, anomalyKind, any }: the open items of the attention body that hang on each run (by runIds). */
+export function attachmentsOf(attention) {
+  const byRun = new Map();
+  for (const [section, list] of [["decide", attention?.decide], ["anomalies", attention?.anomalies]]) {
+    for (const item of Array.isArray(list) ? list : []) {
+      if (item === null || typeof item !== "object" || !Array.isArray(item.runIds)) continue;
+      for (const runId of item.runIds) {
+        if (typeof runId !== "string") continue;
+        const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true };
+        if (section === "decide") entry.decide = true;
+        else if (entry.anomalyKind === null) entry.anomalyKind = String(item.kind);
+        byRun.set(runId, entry);
+      }
+    }
+  }
+  return byRun;
+}
+
+/** What hangs on one run (nothing: the frozen empty attachment). */
+export const attachmentOf = (attention, runId) => attachmentsOf(attention).get(runId) ?? NO_ATTACHMENT;
+
+/** How a run stands, from its state and stage alone: completed | failed | stopped | starting | running | unknown. */
+export function phaseOf(state, stage) {
+  if (state === "completed") return "completed";
+  if (state === "failed" || state === "timed_out") return "failed";
+  if (state === "aborted") return "stopped";
+  if (stage === "starting") return "starting";
+  if (state === "running" || stage === "active") return "running";
+  return "unknown";
+}
+
+/** The delivery facts the status reads, from a /api/workers row's delivery (null: no delivery). */
+export function deliveryFactsOfRow(delivery) {
+  if (delivery === null || typeof delivery !== "object") return null;
+  const settledForLead = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
+  return { awaiting: delivery.acceptance?.status === "pending" && settledForLead, branchPresent: delivery.branchPresent };
+}
+
+/** The same facts from a /api/worker body's delivery axis (null: no delivery). */
+export function deliveryFactsOfAxis(axis) {
+  if (axis === null || typeof axis !== "object") return null;
+  return { awaiting: axis.awaitingDecision === true, branchPresent: axis.branchPresent };
+}
+
+/**
+ * The status of one run.
+ *
+ * @param {{state: string|null, stage: string|null, liveness: string|null, decideAttached?: boolean,
+ *   anomalyKind?: string|null, delivery?: {awaiting: boolean, branchPresent: boolean|null}|null}} facts
+ * @returns {{phase: string, tone: string, mark: string, voice: string[], ago: boolean, waiting: boolean}}
+ *   tone    the square's colour (run | warn | bad | ok | idle | unknown)
+ *   mark    the i18n key of the square's word (its aria label)
+ *   voice   i18n keys of the state's words, joined with " · " where a surface names the state (the panel, an
+ *           ended run's row); a going run's row says what it did lately instead (views.rowVoiceOf)
+ *   ago     an ended row may add how long ago it ended (a plain outcome only)
+ *   waiting a decide item hangs on the run — THE meaning of "waiting for the Lead"
+ */
+export function runStatusOf({ state, stage, liveness, decideAttached = false, anomalyKind = null, delivery = null }) {
+  const phase = phaseOf(state, stage);
+  const ended = phase === "completed" || phase === "failed" || phase === "stopped";
+  const outcome = `wk.out.${phase}`;
+  const notTaken = ended && delivery?.awaiting === true && delivery.branchPresent === true;
+  const hidden = ended && delivery?.awaiting === true && delivery.branchPresent === null;
+  let tone;
+  let mark;
+  if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
+  else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
+  else if (notTaken) [tone, mark] = ["ok", "wk.delivery.notTaken"];
+  else if (hidden) [tone, mark] = ["idle", "wk.delivery.hidden"];
+  else if (ended) [tone, mark] = [phase === "failed" ? "bad" : phase === "stopped" ? "idle" : "ok", outcome];
+  else if (phase === "starting") [tone, mark] = ["idle", "wk.status.starting"];
+  else if (phase === "unknown") [tone, mark] = ["unknown", "wk.status.unknown"];
+  else if (liveness === "silent") [tone, mark] = ["warn", "health.silent"];
+  else if (liveness === "process_only") [tone, mark] = ["warn", "health.process_only"];
+  // Nothing observed yet is the dashed unknown square, never the running accent.
+  else if (liveness === "unknown") [tone, mark] = ["unknown", "health.unknown"];
+  else [tone, mark] = ["run", "wk.status.running"];
+  let voice = [mark];
+  let ago = false;
+  if (ended && !decideAttached) {
+    if (notTaken) voice = [outcome, "wk.delivery.notTaken"];
+    else if (hidden) voice = [outcome, "wk.delivery.hidden"];
+    else {
+      voice = [outcome];
+      ago = true;
+    }
+  }
+  return { phase, tone, mark, voice, ago, waiting: decideAttached };
+}
+
+/**
+ * The status of a merged review (its seats are one entry). Going until every seat is in: a failed
+ * seat turns it the failure colour (and says "N seats failed"); then the seats' own facts — never the
+ * words "awaiting your call" for the whole group.
+ *
+ * @returns {{tone: string, mark: string, n?: number}} n: the count the word is plural over (i18n tn)
+ */
+export function groupStatusOf({ finished, seatFailedCount, seatDecideCount, anomalyKind }) {
+  if (finished !== true) return seatFailedCount > 0 ? { tone: "bad", mark: "wk.seatFailed", n: seatFailedCount } : { tone: "run", mark: "wk.status.running" };
+  if (seatDecideCount > 0) return { tone: "warn", mark: "wk.seatNeeds", n: seatDecideCount };
+  if (seatFailedCount > 0) return { tone: anomalyKind !== null ? "warn" : "bad", mark: "wk.seatFailed", n: seatFailedCount };
+  if (anomalyKind !== null) return { tone: "warn", mark: `kind.${anomalyKind}` };
+  return { tone: "ok", mark: "wk.out.completed" };
 }
 
 // ===== lanes =====

@@ -260,8 +260,10 @@ test("R3 each page reads its own routes: now = overview+attention+workers, map =
 const marksOf = (track) => Object.fromEntries(track.cells.map((cell) => [cell.id, cell.mark]));
 
 test("T1 the stage track from a ROW (real bodies): not started = dispatch, running = work, ended with a commit = deliver, verifying or verified = verify, waiting or decided = decide", async () => {
-  const { workers: body } = await getShop();
+  const { workers: body, attention } = await getShop();
   const row = (id) => body.workers.find((r) => r.runId === id);
+  // The 拍板 cell stands where the run's status says it waits: a decide item of the attention hangs on it.
+  const waits = (id) => model.attachmentOf(attention, id).decide;
   // Not started running: dispatch is the current cell, work is still ahead.
   assert.deepEqual(marksOf(model.trackFromRow(row("run_st"))), { dispatch: "current", work: "future", deliver: "future", verify: "future", decide: "future" });
   assert.equal(model.trackFromRow(row("run_st")).current, "dispatch");
@@ -270,12 +272,15 @@ test("T1 the stage track from a ROW (real bodies): not started = dispatch, runni
   assert.equal(model.trackFromRow(row("run_r2")).current, "work");
   // Ended with a delivery committed, verification passed, waiting for the Lead:
   // dispatch / work / deliver / verify done, decide current.
-  assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" });
-  assert.equal(model.trackFromRow(row("run_rev")).current, "decide");
+  assert.equal(waits("run_rev"), true, "fixture: the split review's decide item names it");
+  assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"), waits("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" });
+  assert.equal(model.trackFromRow(row("run_rev"), waits("run_rev")).current, "decide");
+  // Without a decide item the same row is a delivery nobody took yet — not a wait: 拍板 is not observed (the row says "Done · delivery not taken yet").
+  assert.deepEqual(marksOf(model.trackFromRow(row("run_rev"))), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "unknown" });
   // Verification failed: verify is the bad cell — and the delivery still waits for the Lead, so 拍板
   // is where it stands (the later stage wins, the bad cell keeps its colour).
-  assert.deepEqual(marksOf(model.trackFromRow(row("run_pay"))), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
-  assert.equal(model.trackFromRow(row("run_pay")).dead, null, "the run itself completed; the failure is the verification's");
+  assert.deepEqual(marksOf(model.trackFromRow(row("run_pay"), waits("run_pay"))), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
+  assert.equal(model.trackFromRow(row("run_pay"), waits("run_pay")).dead, null, "the run itself completed; the failure is the verification's");
   // A plain finished run with no delivery: ended, the delivery stages were never observed.
   const done = model.trackFromRow(row("run_done1"));
   assert.deepEqual(marksOf(done), { dispatch: "done", work: "done", deliver: "unknown", verify: "unknown", decide: "unknown" });
@@ -715,7 +720,7 @@ test("W7 the page scrolls as one — no inner column scrollbars; scrollbars are 
 test("W8 the three detail tabs render into the SAME container, and it is not its own scroll region", async () => {
   const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
   const track = { cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, i) => ({ id, mark: i === 0 ? "done" : i === 1 ? "current" : "future" })), current: "work", dead: null };
-  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
+  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
   const panels = [];
   for (const tab of ["activity", "deliverable", "brief"]) {
     const root = region();

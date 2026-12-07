@@ -415,7 +415,7 @@ function needCard(item, lang, ui, actions) {
     h(
       "button",
       { type: "button", class: "card-main", "data-fk": `need:${item.id}`, on: { click: () => { const runId = item.workers[0]?.runId; if (typeof runId === "string") actions.openRun(runId); } } },
-      h("span", { class: "card-r1" }, symbol("warn", t(lang, "at.needsYou")), h("span", { class: "card-title", title: item.headline ?? item.id, text: item.headline ?? kindLabel(item.kind, lang) }), dialNode("wait", sinceMs, lang)),
+      h("span", { class: "card-r1" }, symbol(item.face.tone, faceWord(item.face, lang)), h("span", { class: "card-title", title: item.headline ?? item.id, text: item.headline ?? kindLabel(item.kind, lang) }), dialNode("wait", sinceMs, lang)),
       h("span", { class: "card-r2" }, lines),
     ),
     h(
@@ -437,21 +437,11 @@ function runCardNode(entry, lang, ui, actions) {
   const open = ui.folds?.[foldKey] === true;
   const isGroup = entry.kind === "group";
   const title = card !== null ? card.title : entry.title;
-  const tone = isGroup ? groupToneOf(entry) : card.tone;
-  const markWord = isGroup ? (entry.finished !== true ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? "kind." + entry.anomalyKind : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed") : card.mark;
-  const square = symbol(tone, t(lang, markWord));
-  // Line 2: the lane and one plain sentence — activity while it works, the delivery's verdict while it waits.
-  let say;
-  if (isGroup) say = h("span", { class: "say", text: groupVoiceOf(entry, lang) });
-  else if (card.outcome === null) {
-    // A decide item on a going run says the waiting words (never "刚刚有动静" beside an orange square).
-    if (card.decideAttached) say = h("span", { class: "say tone-warn", text: t(lang, "wk.decision.awaiting") });
-    else if (card.health === "silent") say = h("span", { class: "say tone-warn", text: card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }) });
-    else if (card.progressAgoMs === null) say = h("span", { class: "say", text: t(lang, "say.none") });
-    else say = h("span", { class: "say", text: t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) }) });
-  } else {
-    say = h("span", { class: "say", text: [card.lane !== null ? card.lane : null, t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`), card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ") });
-  }
+  const face = faceOf(entry);
+  const square = symbol(face.tone, faceWord(face, lang));
+  // Line 2: the lane and one plain sentence — the row's own voice (the words the History and map rows say),
+  // so a warning square never sits beside "active just now".
+  const say = h("span", { class: face.tone === "warn" && !isGroup ? "say tone-warn" : "say", text: isGroup ? groupVoiceOf(entry, lang) : rowVoiceOf(card, lang) });
   const lane = card !== null ? card.lane : entry.kind === "group" && entry.cards.length > 0 ? entry.cards[0].lane : null;
   const line2 = h("span", { class: "meta" }, lane === null || lane === undefined || isGroup ? null : h("span", { class: "ln", text: lane }), say);
   const body = isGroup ? seatsNode(entry.cards.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang) : entry.track === null ? null : stageTrack(entry.track, lang);
@@ -484,8 +474,8 @@ function startingCardNode(card, lang, ui, actions) {
 /** An anomaly as a compact row: square + title + one reason + how long ago. Run-backed rows open it. */
 function anomalyRowNode(item, lang, actions) {
   const runId = item.workers[0]?.runId ?? null;
-  const failed = item.kind === "failed";
-  const square = failed ? symbol("bad", t(lang, "kind.failed")) : symbol("warn", t(lang, "at.alerts"));
+  // The square is the run's status, drawn by the same function as everywhere else (workers.decorateNeedItem).
+  const square = symbol(item.face.tone, faceWord(item.face, lang));
   const body = [
     square,
     h("span", { class: "row-title", text: item.headline ?? kindLabel(item.kind, lang) }),
@@ -500,15 +490,14 @@ function recentRowNode(entry, lang, actions) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
-  const tone = card !== null ? card.tone : groupToneOf(entry);
-  const mark = card !== null ? card.mark : "wk.out.completed";
+  const face = faceOf(entry);
   const word = card !== null ? endedWordsOf(card, lang) : groupVoiceOf(entry, lang);
   const lane = card?.lane ?? entry.cards[0].lane;
   const sub = [lane, word].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
   return h(
     "button",
     { type: "button", class: "row", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
-    symbol(tone, t(lang, mark)),
+    symbol(face.tone, faceWord(face, lang)),
     h("span", { class: "row-title", text: title }),
     h("span", { class: "row-sub", text: sub }),
   );
@@ -589,29 +578,41 @@ function nowNodes(vm, lang, ui, actions) {
 
 // ===== the Map page (batch 235b): projects → runs, after the Owner's prototype =====
 
-/** The one status voice for an ended run everywhere (map / history / now). Decided by the card's own
- * fields: a decide item says the waiting words; a delivery the Lead can still take says "Done · not
- * taken" in the good colour; one that is not visible says so; the rest say how they ended. */
+/** A status' words (i18n keys, model.runStatusOf.voice) in one language, joined with " · ". */
+const voiceWords = (voice, lang) => voice.map((key) => t(lang, key)).join(" · ");
+
+/**
+ * The square's word for the screen reader: a run's status mark, or — for a merged review — the word
+ * plural over its seats ("2 seats failed"). Both come from model.js (runStatusOf / groupStatusOf).
+ */
+export const faceWord = (face, lang) => (face.n === undefined ? t(lang, face.mark) : tn(lang, face.mark, face.n));
+
+/** The square (tone + word) of a list entry: a solo card carries its own, a merged review its group status. */
+export const faceOf = (entry) => (entry.kind === "group" ? entry.face : entry.card);
+
+/** The one status voice for an ended run everywhere (map / history / now): the status' own words, plus how long ago when it ended plainly. */
 export function endedWordsOf(card, lang) {
-  if (card.decideAttached) return t(lang, "wk.decision.awaiting");
-  const out = t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`);
-  const delivery = card.delivery;
-  if (delivery !== null && delivery !== undefined && delivery.decision === "awaiting") return `${out} · ${t(lang, "wk.delivery.notTaken")}`;
-  if (delivery !== null && delivery !== undefined && delivery.branch === "hidden") return `${out} · ${t(lang, "wk.delivery.hidden")}`;
-  return [out, card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ");
+  const words = voiceWords(card.voice, lang);
+  return card.ago && card.endedAgoMs !== null ? `${words} · ${formatAgo(lang, card.endedAgoMs)}` : words;
 }
 
-/** The one row voice for ANY run (going or ended), read by the map and the history rows alike. */
+/**
+ * The one row voice for ANY run (going or ended), read by the Now card, the map and the history rows alike:
+ * the words of the run's status first — always, the same ones the open panel's top says — then, as a supplement,
+ * what the run did lately (a running one: when it was last active; a quiet one: for how long). The panel keeps
+ * the same rule: the status words on top, "last active" in its sub line.
+ */
 export function rowVoiceOf(card, lang) {
-  if (card.decideAttached) return t(lang, "wk.decision.awaiting");
   if (card.outcome !== null) return endedWordsOf(card, lang);
-  if (card.anomalyKind !== null && card.anomalyKind !== undefined) return t(lang, `kind.${card.anomalyKind}`);
-  if (card.status === "starting") return t(lang, "wk.status.starting");
-  if (card.status === "unknown") return t(lang, "wk.status.unknown");
-  if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
-  if (card.health === "process_only") return t(lang, "health.process_only");
-  if (card.progressAgoMs === null) return t(lang, "say.none");
-  return t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+  const words = voiceWords(card.voice, lang);
+  const lately = latelyOf(card, lang);
+  return lately === null ? words : `${words} · ${lately}`;
+}
+
+function latelyOf(card, lang) {
+  if (card.tone === "run") return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+  if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
+  return null;
 }
 
 /** The review group's words: the seats' count, then — only when every seat is in — the group's outcome. */
@@ -625,21 +626,8 @@ export function groupVoiceOf(entry, lang) {
   return parts.join(" · ");
 }
 
-/** The review group's square: going until every seat is in (a failed seat speaks in the words), then the outcome. */
-export function groupToneOf(entry) {
-  if (entry.finished !== true) return entry.seatFailedCount > 0 ? "bad" : "run";
-  if (entry.decideAttached || entry.anomalyKind !== null) return "warn";
-  if (entry.seatFailedCount > 0) return "bad";
-  return "ok";
-}
-
 /** The one sentence a map row says beside the lane: going runs their activity, ended ones their outcome. */
-function mapWords(entry, lang) {
-  if (entry.kind === "group") return groupVoiceOf(entry, lang);
-  const card = entry.card;
-  if (card.status === "starting" && !card.decideAttached && card.anomalyKind === null) return t(lang, "wk.status.starting");
-  return rowVoiceOf(card, lang);
-}
+const mapWords = (entry, lang) => (entry.kind === "group" ? groupVoiceOf(entry, lang) : rowVoiceOf(entry.card, lang));
 
 /** One seat line under an expanded review row: its own square, title and verdict. */
 function mapSeatRow(card, lang, actions) {
@@ -647,7 +635,7 @@ function mapSeatRow(card, lang, actions) {
   return h(
     "button",
     { type: "button", class: "rn rn-seat", "data-fk": `rn:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
-    symbol(card.tone, t(lang, card.mark)),
+    symbol(card.tone, faceWord(card, lang)),
     h("span", { class: "ttl", title: card.title, text: card.title }),
     h("span", { class: "sub", text: [card.lane ?? "", word].filter((part) => part !== "").join(" · ") }),
   );
@@ -658,9 +646,8 @@ function mapRowNode(entry, lang, ui, actions) {
   const isGroup = entry.kind === "group";
   const runId = isGroup ? entry.cards[0].runId : entry.card.runId;
   const title = isGroup ? entry.title : entry.card.title;
-  const tone = isGroup ? groupToneOf(entry) : entry.card.tone;
-  const mark = isGroup ? (entry.finished !== true ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? `kind.${entry.anomalyKind}` : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed") : entry.card.mark;
-  const face = symbol(tone, t(lang, mark));
+  const status = faceOf(entry);
+  const face = symbol(status.tone, faceWord(status, lang));
   const lane = isGroup ? entry.cards[0].lane : entry.card.lane;
   const body = h("span", { class: "ttl", title, text: title });
   const sub = h("span", { class: "sub", text: [lane ?? "", mapWords(entry, lang)].filter((part) => part !== "").join(" · ") });

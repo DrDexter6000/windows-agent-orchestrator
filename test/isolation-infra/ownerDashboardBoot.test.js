@@ -13,7 +13,9 @@ process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
+import { LANG_STORAGE_KEY } from "../../src/owner-dashboard/v2/i18n.js";
 
 /**
  * app.js 的轮询定时器不会自己停：真实浏览器里随标签页消亡，测试进程不会。
@@ -49,7 +51,7 @@ class FakeNode {
   }
   append(...nodes) { for (const n of nodes) { if (n && n.parent) n.parent = null; n.parent = this; this.children.push(n); } }
   appendChild(node) { this.append(node); return node; }
-  replaceChildren(...nodes) { for (const old of this.children) old.parent = null; this.children = []; this.append(...nodes); }
+  replaceChildren(...nodes) { for (const old of this.children) old.parent = null; this.children = []; this.ownText = null; this.append(...nodes); }
   insertBefore(node, ref) { const at = ref === null || ref === undefined ? this.children.length : this.children.indexOf(ref); this.children.splice(at < 0 ? this.children.length : at, 0, node); node.parent = this; return node; }
   closest() { return null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -61,11 +63,31 @@ class FakeNode {
   contains(node) { for (let cur = node; cur; cur = cur.parent) if (cur === this) return true; return false; }
   getBoundingClientRect() { return { top: 0, bottom: 50, left: 0, right: 100 }; }
   focus() {}
-  querySelectorAll() { return []; }
-  get textContent() { return this.children.map((c) => c.textContent ?? "").join(""); }
-  set textContent(v) { this.children = []; this.ownText = String(v); }
+  /** The `[attr]` selectors the page's code uses; every other selector is a loud failure, never a silent empty list. */
+  querySelectorAll(selector) {
+    const attr = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    assert.ok(attr, `the fake DOM supports only [attr] selectors, got ${selector}`);
+    return elementsUnder(this).filter((node) => node.attrs.has(attr));
+  }
+  // What the page wrote with textContent reads back (as in a browser: the text, then anything appended after it).
+  get textContent() { return `${this.ownText ?? ""}${this.children.map((c) => c.textContent ?? "").join("")}`; }
+  set textContent(v) { for (const old of this.children) old.parent = null; this.children = []; this.ownText = String(v); }
 }
 class FakeText { constructor(text) { this.text = String(text); this.parent = null; } get textContent() { return this.text; } }
+
+/** Every element below a node, in document order. */
+function elementsUnder(root) {
+  const out = [];
+  const visit = (node) => {
+    for (const child of node.children ?? []) {
+      if (child instanceof FakeNode) { out.push(child); visit(child); }
+    }
+  };
+  visit(root);
+  return out;
+}
+const byClass = (root, cls) => elementsUnder(root).filter((n) => n.className.split(" ").includes(cls));
+const atFk = (root, fk) => elementsUnder(root).find((n) => n.getAttribute("data-fk") === fk);
 
 function makeStorage() {
   const map = new Map();
@@ -214,64 +236,184 @@ test("boot (real): pasting #workers?project=x&code=… into an OPEN page trigger
   assert.equal(browser.reloaded, 1, "the combined project+code fragment reloads the page");
 });
 
-test("boot (real): a page with Need-you items renders end to end — decide cards, the alert bar, the counts, nothing crashes", async (t) => {
-  trackPageTimers(t);
-  const GEN = "2026-11-26T10:42:18.000Z";
-  const genMs = Date.parse(GEN);
-  const iso = (ms) => new Date(ms).toISOString();
-  const run = (runId, over = {}) => ({
-    runId, project: { slug: "shop-api", name: "shop-api" }, availability: "ok", state: "completed", terminal: true,
-    liveness: "terminal", stage: "terminal", agentId: "glm-pro", laneKey: "glm-pro", roleId: "coder", readOnly: false,
-    deliveryRequested: true, title: over.title ?? runId, titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
-    startedAt: iso(genMs - 3600000), terminalAt: iso(genMs - 1800000), terminalSeq: 9, stageSince: iso(genMs - 3600000),
-    lastEffectAt: iso(genMs - 1800000), quietSince: iso(genMs - 3600000), quietSinceSeq: null, lastVitalAt: iso(genMs - 1800000),
-    lastHeartbeatAt: null, lastProcessActiveAt: null, retryOf: null, parentRunId: null, delivery: null, failure: null,
-    capacity: null, lineageRootRunId: runId, lineageRootConflict: false, supersessionUndeterminable: false,
-    legalDecision: null, supersededByRunId: null, attentionIds: [], consult: null, round: null, ...over,
+// ===== the page against the real server =====
+//
+// What the page fetches is the server's own answer: createOwnerDashboardServer driven without a socket, its
+// read model a fixture (rows, transcripts) — so the overview counts have the server's shape
+// ({ decide: { open, unknown }, anomalies: { open, unknown }, ... }), the attention items carry the server's
+// runIds, the panel body is projectWorkerDetail's output. What the page DREW is read back from the regions it
+// draws into (topbar / alert / main / sidebar): a text the page never wrote cannot pass.
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const COMMIT = (ch) => ch.repeat(40);
+
+function driveServer(handler, url, headers) {
+  const state = { statusCode: 200, body: "" };
+  const res = {
+    setHeader() {},
+    writeHead(status) { state.statusCode = status; },
+    write(c) { state.body += typeof c === "string" ? c : Buffer.from(c).toString("utf8"); },
+    end(c) { if (c !== undefined) this.write(c); },
+  };
+  const lowered = Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  return Promise.resolve(handler({ method: "GET", url, headers: lowered }, res)).then(() => state);
+}
+
+/** A transcript of a delivered, verified run (the shape the panel's delivery axis is read from). */
+function deliveredEvents(runId, t0) {
+  const events = [];
+  const add = (ms, type, payload = {}) => { events.push({ ...payload, seq: events.length + 1, ts: new Date(ms).toISOString(), type, runId, agentId: "glm-pro" }); };
+  const ref = (verification) => ({
+    schemaVersion: 1, kind: "git_commit", runId, baseCommit: COMMIT("0"), deliveryCommit: COMMIT("c"), branch: `wao/${runId}`,
+    worktreePath: `/fixture/repo/.wao-worktrees/${runId}`, changedFiles: ["src/a.js"], verification,
+    acceptance: { status: "pending", reviewerType: "lead_agent" }, integration: { status: "pending", targetCommit: null },
   });
-  const delivery = {
-    settlement: { status: "settled", reason: "delivery_settled" }, commit: "c".repeat(40), changedCount: 2,
-    verification: { status: "passed", reverify: { status: "none", reason: null } },
-    acceptance: { status: "pending", decidedAt: null, decidedSeq: null }, settledAt: iso(genMs - 1800000), settledSeq: 9,
-    ambiguous: false, packagingFailure: null, isolationFailure: null, branchPresent: true,
+  add(t0, "run.background_submitted", { background: true, cwd: "/fixture/repo", deliveryRequested: true });
+  add(t0, "run.state_change", { from: null, to: "pending", reason: "background_spawned" });
+  add(t0 + 1000, "run.started", { backend: "claude-code", cwd: "/fixture/repo", worktreePath: `/fixture/repo/.wao-worktrees/${runId}`, worktreeBranch: `wao/${runId}`, model: { id: "glm-5.3" }, laneId: "glm-pro", roleId: "coder", resolvedFrom: "explicit" });
+  add(t0 + 2000, "prompt.sent", { prompt: "# Task\nThe task text." });
+  add(t0 + 3000, "session.created", { backend: "claude-code", backendSessionId: "proc_4242", serveUrl: null });
+  add(t0 + 3000, "run.submitted", {});
+  add(t0 + 3000, "run.state_change", { from: "pending", to: "submitted", reason: "spawned" });
+  add(t0 + 3010, "run.state_change", { from: "submitted", to: "running", reason: "first_event" });
+  add(t0 + 4000, "run.event", { kind: "message", role: "assistant", parts: [{ type: "text", text: "Done." }] });
+  add(t0 + 5000, "run.completed", {});
+  add(t0 + 5000, "run.state_change", { from: "running", to: "completed", reason: "completed" });
+  add(t0 + 6000, "run.delivery_created", { delivery: ref({ status: "pending", commands: ["npm test"], verifiedCommit: COMMIT("c"), results: [] }) });
+  add(t0 + 7000, "run.delivery_verification_passed", { delivery: ref({ status: "passed", commands: ["npm test"], results: [{ index: 0, command: "npm test", exitCode: 0, timedOut: false, durationMs: 10, stdoutBytes: 0, stderrBytes: 0, stdoutTail: "", stderrTail: "" }], verifiedCommit: COMMIT("c") }) });
+  return events;
+}
+
+/** The fixture shop at `now`: a delivery waiting past the decide window, one nobody took yet (no decide item), a failure, a run going. */
+function worldAt(now) {
+  const ago = (ms) => new Date(now - ms).toISOString();
+  const run = (runId, over = {}) => ({
+    runId, project: { slug: "shop-api", name: "shop-api" }, availability: "ok", state: "completed", terminal: true, liveness: "terminal", stage: "terminal",
+    agentId: "glm-pro", laneId: "glm-pro", roleId: "coder", readOnly: false, deliveryRequested: false, title: `title of ${runId}`, titleBasis: "first_line",
+    taskType: "code", typeBasis: "persisted", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), terminalSeq: null, stageSince: ago(5 * HOUR),
+    lastEffectAt: ago(4 * HOUR), quietSince: ago(5 * HOUR), quietSinceSeq: null, lastVitalAt: ago(4 * HOUR), lastHeartbeatAt: null, lastProcessActiveAt: null,
+    retryOf: null, parentRunId: null, delivery: null, failure: null, capacity: null, lineageRootRunId: runId, lineageRootConflict: false,
+    supersessionUndeterminable: false, legalDecision: null, supersededByRunId: null, ...over,
+  });
+  const delivery = (settledMs) => ({
+    settlement: { status: "settled", reason: "delivery_settled" }, commit: COMMIT("c"), changedCount: 1,
+    verification: { status: "passed", reverify: { status: "none", reason: null } }, acceptance: { status: "pending", decidedAt: null, decidedSeq: null },
+    settledAt: ago(settledMs), settledSeq: 7, ambiguous: false, packagingFailure: null, isolationFailure: null, branchPresent: true,
+  });
+  const runs = [
+    run("run_boot_wait", { title: "Waiting for the Lead", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: delivery(3 * HOUR) }),
+    run("run_boot_nt", { title: "Not taken yet", deliveryRequested: true, startedAt: ago(50 * MIN), terminalAt: ago(40 * MIN), delivery: delivery(30 * MIN) }),
+    run("run_boot_fail", { title: "Broken", state: "failed", terminalAt: ago(15 * MIN), terminalSeq: 9, failure: { category: "provider_error", code: "backend_error" } }),
+    run("run_boot_go", { title: "Still going", state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null, startedAt: ago(10 * MIN), lastEffectAt: ago(MIN) }),
+  ];
+  return {
+    snapshot: { generatedAt: new Date(now).toISOString(), projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: new Date(now).toISOString(), consultRecords: "available" }], runs, consults: [] },
+    events: { run_boot_wait: deliveredEvents("run_boot_wait", now - 4 * HOUR), run_boot_nt: deliveredEvents("run_boot_nt", now - 50 * MIN) },
   };
-  const snapshot = {
-    generatedAt: GEN,
-    projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: GEN, consultRecords: "available" }],
-    runs: [
-      run("run_boot_wait", { title: "Waiting for the Lead", delivery, attentionIds: ["attention:run_boot_wait"] }),
-      run("run_boot_fail", { title: "Broken", state: "failed", terminalAt: iso(genMs - 900000), failure: { category: "provider_error", code: "backend_error" }, attentionIds: ["alert:run_boot_fail"] }),
-    ],
-    consults: [],
+}
+
+/** Boot the real page (app.js) in a fake browser whose every fetch is answered by the real server; the stored token logs it in. */
+async function openPage(t, { hash, lang = "zh" }) {
+  const now = Date.now();
+  const { snapshot, events } = worldAt(now);
+  const readModel = {
+    async refresh() {},
+    snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }),
+    readRunEvents: async (runId) => events[runId] ?? null,
+    projectRepoRoot: () => null,
   };
-  const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
+  const server = createOwnerDashboardServer({ runDir: "/server/owned/runs", env: {}, nowFn: () => now, createReadModelFn: () => readModel });
+  assert.equal(await server.refreshNow(), "ready");
   const browser = makeBrowser({
-    hash: "#token=" + "ee".repeat(32),
-    // A stored token: the page polls immediately (no #code exchange in the way).
-    fetchImpl: async (url) => {
-      const u = String(url).split("?")[0];
-      const bodies = {
-        "/api/overview": { status: "ready", generatedAt: GEN, counts: { decide: 2, alerts: 1, running: 0, starting: 0, workers: 2 }, projects: snapshot.projects, lanes: [] },
-        "/api/workers": { status: "ready", generatedAt: GEN, workers: snapshot.runs, truncated: false },
-        "/api/attention": {
-          status: "ready", generatedAt: GEN,
-          decide: [{ id: "attention:run_boot_wait", kind: "awaiting_decision", headline: "Waiting for the Lead", state: "open", since: iso(genMs - 1800000), durationMs: 1800000, workers: [{ runId: "run_boot_wait" }], runIds: ["run_boot_wait"], seatRunIds: [], evidence: [{ runId: "run_boot_wait", seq: 9 }] }],
-          anomalies: [{ id: "alert:run_boot_fail", kind: "failed", headline: "Broken", state: "open", since: iso(genMs - 900000), durationMs: 900000, workers: [{ runId: "run_boot_fail" }], runIds: ["run_boot_fail"], seatRunIds: [], evidence: [{ runId: "run_boot_fail", seq: 9 }] }],
-          resolved: [],
-        },
-        "/api/worker": { status: "ready", generatedAt: GEN },
-      };
-      return { status: 200, ok: true, json: async () => bodies[u] ?? { status: "ready", generatedAt: GEN } };
+    hash,
+    fetchImpl: async (url, init) => {
+      const answer = await driveServer(server.handler, String(url), init?.headers);
+      return { status: answer.statusCode, ok: answer.statusCode >= 200 && answer.statusCode < 300, json: async () => JSON.parse(answer.body) };
     },
   });
+  browser.sessionStorage.setItem("wao_v2_token", server.token);
+  browser.localStorage.setItem(LANG_STORAGE_KEY, lang);
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
-  await bootIn(browser);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.ok(browser.fetches.some((f) => f.url.includes("/api/attention")), "the page polls the attention items");
-  const text = browser.document.documentElement.textContent ?? "";
-  assert.ok(text.indexOf(String.fromCharCode(117,110,100,101,102,105,110,101,100)) === -1 && text.indexOf("NaN") === -1, "no placeholder leaks onto the page");
+  globalThis.document = browser.document;
+  globalThis.window = browser.window;
+  bootEpoch += 1;
+  await import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch); // a boot that throws fails the test (no swallowing)
+  return { browser, server };
+}
+
+async function until(predicate, what, ms = 4000) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+const textOf = (node) => node.textContent;
+const sectionTitle = (sec) => textOf(elementsUnder(sec).find((n) => n.tag === "b"));
+
+test("boot (real): the Now page drawn from the real server's bodies — page title, section titles and counts, the Need-you card, the anomaly row, the alert bar and its counts, read back from the drawn regions", async (t) => {
+  trackPageTimers(t);
+  const { browser, server } = await openPage(t, { hash: "#now" });
+  const { topbar, alert, main } = browser.elements;
+  await until(() => byClass(main, "sec").length >= 3 && byClass(alert, "alert-n").length > 0, "the Now page and the alert bar to be drawn");
+  // The page drew from the server's own bodies: the counts have the server's shape (open / unknown per kind).
+  const overview = JSON.parse((await driveServer(server.handler, "/api/overview", { authorization: `Bearer ${server.token}` })).body);
+  assert.deepEqual(Object.keys(overview.counts.decide).sort(), ["open", "unknown"], "counts.decide is { open, unknown }");
+  assert.deepEqual(Object.keys(overview.counts.anomalies).sort(), ["open", "unknown"], "counts.anomalies is { open, unknown }");
+  assert.deepEqual([overview.counts.decide.open, overview.counts.anomalies.open], [1, 1], "fixture: one delivery waits for the Lead, one run failed");
+  // Titles: the page's own, then the sections in order with their counts.
+  assert.equal(textOf(byClass(main, "sr-only")[0]), "现在", "the page title");
+  const secs = byClass(main, "sec");
+  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["需要你", "运行中", "已结束"], "the section titles, in order");
+  assert.deepEqual(secs.slice(0, 2).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["2", "1"], "the counts beside the titles: two for you, one going");
+  // The Need-you card: the delivery that waits, with its sentence ready to copy.
+  const card = atFk(main, "need:awaiting_decision:run_boot_wait");
+  assert.ok(card, "the waiting delivery is drawn as a Need-you card");
+  assert.match(textOf(card), /Waiting for the Lead/);
+  assert.equal(textOf(byClass(main, "copy-say")[0]), "处理一下「Waiting for the Lead」的交付");
+  // The anomaly row and the going card.
+  const failedRow = atFk(main, "anom:failed:run_boot_fail");
+  assert.ok(failedRow, "the failure is a compact row");
+  assert.match(textOf(failedRow), /Broken/);
+  assert.match(textOf(failedRow), /失败/);
+  assert.match(textOf(atFk(main, "card:run_boot_go")), /Still going/);
+  // The alert bar: the one solid block, its number and its two parts.
+  assert.equal(alert.getAttribute("hidden"), null, "the bar is shown");
+  assert.equal(textOf(byClass(alert, "alert-k")[0]), "需要你");
+  assert.equal(textOf(byClass(alert, "alert-n")[0]), "2");
+  assert.equal(textOf(byClass(alert, "alert-x")[0]), "1 件等主控拍板 · 1 件出了状况");
+  assert.equal(textOf(byClass(topbar, "fresh")[0]), "实时", "fresh data reads Live");
+  // Nothing placeholder-shaped reached any region.
+  for (const [name, region] of Object.entries(browser.elements)) assert.doesNotMatch(textOf(region), /undefined|NaN|\[object/, `${name}: no placeholder leaks onto the page`);
 });
+
+// The page wires the attention body into the panel: the list row and the open run's panel say one thing.
+for (const [runId, want] of [
+  ["run_boot_wait", { tone: "sym-warn", aria: "等主控拍板", words: "等主控拍板" }],
+  ["run_boot_nt", { tone: "sym-ok", aria: "交付还没收", words: "完成 · 交付还没收" }],
+]) {
+  test(`boot (real): ${runId} opened from the Now page — its list row and the detail panel agree on colour, aria words and status words`, async (t) => {
+    trackPageTimers(t);
+    const { browser } = await openPage(t, { hash: `#now?run=${runId}` });
+    const { main, sidebar } = browser.elements;
+    await until(() => atFk(main, `row:${runId}`) !== undefined && byClass(sidebar, "stat").length > 0, "the list row and the opened panel to be drawn");
+    const looks = (square, words) => ({ tone: square.className.split(" ").find((c) => c.startsWith("sym-")), aria: square.getAttribute("aria-label"), words });
+    const row = atFk(main, `row:${runId}`);
+    const stat = byClass(sidebar, "stat")[0];
+    const onList = looks(byClass(row, "sym")[0], textOf(row));
+    const onPanel = looks(byClass(stat, "sym")[0], textOf(stat.children[1]));
+    assert.equal(onList.tone, want.tone, "the list row's colour");
+    assert.equal(onPanel.tone, onList.tone, "the panel has the row's colour");
+    assert.equal(onList.aria, want.aria, "the list row's aria words");
+    assert.equal(onPanel.aria, onList.aria, "the panel has the row's aria words");
+    assert.equal(onPanel.words, want.words, "the panel's status words");
+    assert.ok(onList.words.includes(want.words), `the row says the same words (got ${JSON.stringify(onList.words)})`);
+  });
+}
 
 test("boot (real): a 401 from any data request clears the stored token (api.js single-fetch hook)", async (t) => {
   trackPageTimers(t);

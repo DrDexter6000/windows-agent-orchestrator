@@ -47,18 +47,19 @@ function arrivedCells(root, vm) {
 
 // ===== the top panel =====
 
-/** The one status sentence: how the run stands (its own health word), waiting named when it waits. */
+/**
+ * The one status sentence: the words of the run's status (detail.js vm.status — the same function the
+ * list rows read), so the panel says what the row beside it says.
+ */
 function statusWords(vm, lang) {
-  const health = vm.health;
-  const word = health.terminal ? t(lang, `sb.state.${health.word}`) : t(lang, `health.${health.word}`);
-  return vm.track.current === "decide" ? `${word} · ${t(lang, "st.now.decide")}` : word;
+  return vm.status.voice.map((key) => t(lang, key)).join(" · ");
 }
 
 /** The dial of the top panel (the cards' own words): waiting for the Lead counts from the
  * delivery's settle moment (the decision's own clock), still running from its start, ended does
  * not tick. A wait without a settle clock is not invented: it keeps the run dial. */
 function panelDial(vm, lang) {
-  const waitingMs = vm.track.current === "decide" && Number.isFinite(vm.deliverable?.decision?.awaitingForMs) ? vm.deliverable.decision.awaitingForMs : null;
+  const waitingMs = vm.status.waiting && Number.isFinite(vm.deliverable?.decision?.awaitingForMs) ? vm.deliverable.decision.awaitingForMs : null;
   if (waitingMs !== null) {
     const ref = typeof vm.refMs === "number" ? vm.refMs : Date.now();
     return dialNode("wait", ref - waitingMs, lang);
@@ -94,10 +95,6 @@ function failureNode(failure, lang) {
   return rows.length === 0 ? null : h("dl", { class: "detail-list sb-failure" }, rows);
 }
 
-function healthWord(health, lang) {
-  return health.terminal ? t(lang, `sb.state.${health.word}`) : t(lang, `health.${health.word}`);
-}
-
 /** The continuation chain: 第 1 轮 · 已退回 → 第 2 轮 · 进行中 (the previous round opens). */
 function roundChain(vm, lang, actions) {
   const round = vm.round;
@@ -112,7 +109,7 @@ function roundChain(vm, lang, actions) {
     );
   }
   const current = vm.health.terminal
-    ? `${t(lang, "wk.round", { n: round.number })} · ${healthWord(vm.health, lang)}`
+    ? `${t(lang, "wk.round", { n: round.number })} · ${statusWords(vm, lang)}`
     : `${t(lang, "wk.round", { n: round.number })} · ${t(lang, "wk.stage.active")}`;
   nodes.push(h("span", { class: "chain-node chain-cur", text: current }));
   return h("div", { class: "chain" }, nodes);
@@ -145,7 +142,7 @@ function topPanelNodes(vm, lang, actions, arrived) {
     h(
       "div",
       { class: "panel" },
-      h("div", { class: "stat" }, h("span", { class: `sym ${SYM_CLASS[vm.track.current === "decide" ? "warn" : health.tone] ?? "sym-unknown"}`, role: "img", "aria-label": statusWords(vm, lang) }), h("span", { text: statusWords(vm, lang) }), h("span", { class: "stat-dial" }, panelDial(vm, lang))),
+      h("div", { class: "stat" }, h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }), h("span", { text: statusWords(vm, lang) }), h("span", { class: "stat-dial" }, panelDial(vm, lang))),
       h("p", { class: "panel-sub", text: t(lang, "say.sub", { lane: vm.lane ?? "—", name: vm.projectName ?? "—", ago: health.progressAgoMs !== null ? formatAgo(lang, health.progressAgoMs) : t(lang, "ago.now") }) }),
       trackArrived(vm.track, arrived, lang),
       vm.consult === null ? null : consultLine(vm.consult, lang, actions),
@@ -449,7 +446,7 @@ function segNode(tab, lang, actions) {
 }
 
 const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, copy, lang]);
-const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, lang]);
+const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, lang]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])

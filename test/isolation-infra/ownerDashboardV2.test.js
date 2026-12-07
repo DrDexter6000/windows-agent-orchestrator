@@ -2261,6 +2261,73 @@ const PALETTE = {
   },
 };
 
+// Contrast math and the stylesheet scans live BEFORE the tests that use them: a test run on its own
+// (--test-name-pattern) must not meet a const that is not initialised yet.
+function luminance(hex) {
+  const channel = (i) => {
+    const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+}
+const contrast = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+/** The selector of the rule a position sits in: the text before the nearest unclosed "{" (comments blanked first, same length). */
+function selectorAt(css, index) {
+  const blank = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+  let depth = 0;
+  let open = -1;
+  for (let i = index - 1; i >= 0 && open < 0; i -= 1) {
+    if (blank[i] === "}") depth += 1;
+    else if (blank[i] === "{") {
+      if (depth === 0) open = i;
+      else depth -= 1;
+    }
+  }
+  if (open < 0) return "";
+  let start = open;
+  while (start > 0 && !"{};".includes(blank[start - 1])) start -= 1;
+  return blank.slice(start, open).trim();
+}
+/**
+ * EVERY `color:` declaration of the stylesheet (the baseline scan: each one, not the first of a rule;
+ * background-color / border-color / accent-color are other properties) that takes --faint. The one
+ * exemption is the rule whose selector is EXACTLY `.chain-ar` — the round chain's decorative arrow,
+ * aria-hidden; its meaning rides in the words beside it (235b review). A look-alike selector is not it.
+ */
+const faintTextOffenders = (css) => [...css.matchAll(/(?<![-\w])color:\s*([^;]+);/g)]
+  .filter((m) => m[1].includes("var(--faint)"))
+  .map((m) => ({ selector: selectorAt(css, m.index), declaration: m[0] }))
+  .filter((o) => o.selector !== ".chain-ar");
+/** A focus ring switched off anywhere: the baseline pattern (none / 0, any spacing), and a ring drawn in a transparent colour. */
+const OUTLINE_OFF = /(?<![-\w])outline(?:-color|-style)?:\s*(?:0\b|[^;}]*\b(?:none|transparent)\b)/;
+/** Every `selector { body }` leaf rule of the stylesheet, in order (comments blanked; an @media wrapper is not a rule). */
+const cssRules = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, " ").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim(), body: m[2] }));
+const ACCENT_RING = { outline: "2px solid var(--accent)", "outline-offset": "2px" };
+/**
+ * The focus ring wherever the stylesheet touches it. A later rule wins the cascade, so EVERY rule that names a
+ * :focus-visible is read (the baseline read the standalone button:focus-visible rule): it may only give the
+ * accent ring — outline 2px solid var(--accent), offset 2px, no other outline property — and the LAST rule that
+ * names button:focus-visible on its own or in a list is the one that applies to a button, so it must give both.
+ */
+function focusRingProblems(css) {
+  const problems = [];
+  const rules = cssRules(css).filter((rule) => rule.selector.split(",").some((s) => s.includes(":focus-visible")));
+  const declared = (body) => Object.fromEntries([...body.matchAll(/(?<![-\w])(outline[a-z-]*)\s*:\s*([^;]+?)\s*(?:;|$)/g)].map((m) => [m[1], m[2]]));
+  for (const { selector, body } of rules) {
+    for (const [name, value] of Object.entries(declared(body))) {
+      if (ACCENT_RING[name] !== value) problems.push(`${selector} { ${name}: ${value} } is not the accent ring`);
+    }
+  }
+  const forButton = rules.filter((rule) => rule.selector.split(",").some((s) => s.trim() === "button:focus-visible"));
+  const winner = forButton.at(-1);
+  if (winner === undefined) problems.push("no rule names button:focus-visible");
+  else for (const [name, value] of Object.entries(ACCENT_RING)) if (declared(winner.body)[name] !== value) problems.push(`the last button:focus-visible rule (${winner.selector}) does not set ${name}: ${value}`);
+  return problems;
+}
+
 test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors text; the focus ring is the accent", () => {
   const css = readV2("styles.css");
   for (const theme of ["light", "dark"]) {
@@ -2283,19 +2350,11 @@ test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors
     assert.ok(contrast(c("accent"), c("bg")) >= 3 && contrast(c("accent"), c("surf")) >= 3, `${theme}: focus ring`);
   }
   // --faint misses 3:1 in both themes: lines, empty squares and placeholders only, never text.
-  // The one exemption: .chain-ar — the round chain's decorative arrow, aria-hidden, its meaning
-  // rides in the words beside it (235b review).
-  // The one exemption: .chain-ar — the round chain's decorative arrow, aria-hidden; its meaning rides in the words beside it (235b review).
-  const faintExempt = (selector) => selector.includes("chain-ar");
-  for (const m of css.matchAll(/(?:^|\n)([^{}\n]*?)\s*\{[^{}]*?color:\s*([^;]+);/g)) {
-    const [, selector, color] = m;
-    if (color.includes("var(--faint)")) assert.ok(faintExempt(selector.trim()), `text must not take --faint: ${selector} { color: ${color} }`);
-  }
-  // Keyboard: a visible accent focus ring on every button, 2px, offset outward.
-  assert.match(css, /button:focus-visible[^\n]*\{[^}]*outline:\s*2px solid var\(--accent\)/s, "the focus ring is the accent, 2px");
-  assert.match(css, /button:focus-visible[^}]*outline-offset: 2px/s, "offset outward");
-  assert.match(cssRule("button:focus-visible, input:focus-visible, select:focus-visible"), /outline-offset: 2px/);
-  assert.doesNotMatch(css, /outline: ?(none|0)\b/);
+  // Every color declaration is scanned (the baseline's scan); the one exemption is the exact .chain-ar rule.
+  for (const offender of faintTextOffenders(css)) assert.fail(`text must not take --faint: ${offender.selector} { ${offender.declaration} }`);
+  // Keyboard: a visible accent focus ring on every button, 2px, offset outward — and no later rule takes it away.
+  assert.deepEqual(focusRingProblems(css), [], "the focus ring is the accent ring in every :focus-visible rule, the last one for buttons included");
+  assert.doesNotMatch(css, OUTLINE_OFF);
 });
 
 test("G12b the contrast helpers themselves: luminance/contrast are exercised (they are not dead code)", () => {
@@ -2304,17 +2363,36 @@ test("G12b the contrast helpers themselves: luminance/contrast are exercised (th
   assert.ok(contrast(white, black) > 20, "black on white is far past AA");
 });
 
-function luminance(hex) {
-  const channel = (i) => {
-    const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
-}
-const contrast = (a, b) => {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
-};
+test("G12c the G12 scans have teeth: every color declaration is read (a second one too), only the exact .chain-ar selector is exempt, and a removed focus ring is caught", () => {
+  // The probe styles the evidence run used: each of them must be caught, in the order written.
+  const probe = [
+    ".chain-ar { color: var(--faint); }",
+    ".chain-ar-extra { color: var(--faint); }",
+    ".probe { color: var(--fg); color: var(--faint); outline:  none; }",
+    "@media (width < 900px) {",
+    "  .nested .chain-ar { color: var(--faint); }",
+    "}",
+    ".ok { background-color: var(--faint); border-color: var(--faint); color: var(--mute); }",
+  ].join("\n");
+  assert.deepEqual(faintTextOffenders(probe).map((o) => o.selector), [".chain-ar-extra", ".probe", ".nested .chain-ar"]);
+  assert.deepEqual(faintTextOffenders(".chain-ar { color: var(--faint); }"), [], "the exact .chain-ar rule alone is the one exemption");
+  assert.ok(OUTLINE_OFF.test(probe), "outline:  none (any spacing) is caught");
+  assert.ok(OUTLINE_OFF.test(".x { outline: 0; }") && !OUTLINE_OFF.test(".x { outline: 2px solid var(--accent); outline-offset: 0; }"));
+  // The focus ring: the real rule is fine; a later rule that covers it (transparent, 0 offset, none) is caught — also one that
+  // names the button inside a list or a longer selector.
+  const ring = "button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }";
+  assert.deepEqual(focusRingProblems(ring), []);
+  assert.ok(OUTLINE_OFF.test("button:focus-visible { outline: 1px solid transparent; outline-offset: 0; }"), "a transparent ring is a removed ring");
+  for (const cover of [
+    "button:focus-visible { outline: 1px solid transparent; outline-offset: 0; }",
+    "button:focus-visible { outline: none; }",
+    ".row:focus-visible { outline: 0; }",
+    "button:focus-visible { outline-color: transparent; }",
+    "button:focus-visible, .x:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }",
+  ]) assert.notDeepEqual(focusRingProblems(`${ring}\n${cover}`), [], `a later cover is caught: ${cover}`);
+  assert.notDeepEqual(focusRingProblems("button:focus-visible { background: none; }"), [], "a stylesheet whose button rule gives no ring is caught");
+  assert.notDeepEqual(focusRingProblems(".x { color: red; }"), [], "no rule at all is caught");
+});
 
 test("G9 the palette is two theme blocks with the designed values; color literals live only in them", () => {
   const css = readV2("styles.css");

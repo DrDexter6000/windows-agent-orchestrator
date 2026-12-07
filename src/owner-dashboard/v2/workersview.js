@@ -15,7 +15,7 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, groupVoiceOf, endedWordsOf, h, mount, rowVoiceOf, symbol } from "./views.js";
+import { claim, chevron, faceWord, groupVoiceOf, h, mount, rowVoiceOf, symbol } from "./views.js";
 import { formatDuration, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
@@ -112,29 +112,19 @@ const filterSignature = (vm, lang) => JSON.stringify([vm.view, vm.chips, vm.opti
 
 // ===== the rows =====
 
-/** The one sentence a row says under its title (the map rows say the same things). */
-function rowWords(card, lang) {
-  if (card.outcome === null && (card.status === "starting" || card.status === "unknown") && !card.decideAttached && card.anomalyKind === null && card.health !== "silent" && card.health !== "process_only") {
-    return t(lang, card.status === "starting" ? "wk.status.starting" : "wk.status.unknown");
-  }
-  return rowVoiceOf(card, lang);
-}
-
+/** A solo row: the square and the words come from the run's status (the map and the Now page read the same). */
 function soloRow(card, openRunId, lang, actions) {
   return h(
     "button",
     { type: "button", class: openRunId === card.runId ? "row row-open" : "row", "aria-pressed": openRunId === card.runId ? "true" : "false", "data-fk": `row:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
-    symbol(card.tone, t(lang, card.mark)),
+    symbol(card.tone, faceWord(card, lang)),
     h("span", { class: "row-title", title: card.title, text: card.title }),
-    h("span", { class: "row-sub", text: [card.lane ?? "", rowWords(card, lang)].filter((part) => part !== "").join(" · ") }),
+    h("span", { class: "row-sub", text: [card.lane ?? "", rowVoiceOf(card, lang)].filter((part) => part !== "").join(" · ") }),
   );
 }
 
 function groupRow(entry, openRunId, lang, actions) {
-  const live = entry.finished !== true;
-  const tone = live ? (entry.seatFailedCount > 0 ? "bad" : "run") : entry.decideAttached || entry.anomalyKind !== null ? "warn" : entry.seatFailedCount > 0 ? "bad" : "ok";
-  const mark = live ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? "kind." + entry.anomalyKind : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed";
-  const square = symbol(tone, t(lang, mark));
+  const square = symbol(entry.face.tone, faceWord(entry.face, lang));
   const word = groupVoiceOf(entry, lang);
   const rep = entry.cards[0].runId;
   return h(

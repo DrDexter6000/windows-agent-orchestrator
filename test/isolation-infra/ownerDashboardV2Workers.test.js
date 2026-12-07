@@ -778,7 +778,8 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     events: (() => { const b = builder("run_hd"); head(b, { prompt: "# Migrate orders table\nbody" }); return b.events; })(),
   }));
   assert.deepEqual([quiet.kind, quiet.title, quiet.subtitle, quiet.type, quiet.lane, quiet.projectName, quiet.elapsedMs], ["detail", "Migrate orders table", null, "code", "glm-pro", "Shop API", 38 * MIN]);
-  assert.deepEqual([quiet.health.word, quiet.health.tone, quiet.health.terminal], ["silent", "warn", false]);
+  // The square's colour and word are the run's one status (model.runStatusOf): the server's silent item hangs on it (quiet for hours).
+  assert.deepEqual([quiet.status.tone, quiet.status.mark, quiet.health.terminal], ["warn", "kind.silent", false]);
   assert.equal(quiet.health.glyph, undefined, "the glyph is gone; the view draws the square");
   assert.deepEqual([quiet.health.progressAgoMs, quiet.health.heartbeatAgoMs], [11 * MIN, 4 * MIN], "two separate times, counted to the publication time");
   assert.equal(quiet.defaultTab, "activity", "still running opens on Activity");
@@ -786,12 +787,16 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
   assert.equal(detail.workerRef("run_hd", 137), "run_hd#0137", "and the event number when one is known");
   assert.equal(detail.workerRef("run_hd", 0), "run_hd");
   const calm = panelOf(await bodyOf({ run: snapLive("run_ok2"), events: (() => { const b = builder("run_ok2"); head(b); return b.events; })() }));
-  assert.deepEqual([calm.health.word, calm.health.tone], ["progress", "run"]);
+  assert.deepEqual([calm.status.mark, calm.status.tone], ["wk.status.running", "run"]);
   assert.equal(calm.health.heartbeatAgoMs, null, "no heartbeat on record: no time is made up");
   const noBeat = panelOf(await bodyOf({ run: snapLive("run_po", { liveness: "process_only" }), events: (() => { const b = builder("run_po"); head(b); return b.events; })() }));
-  assert.deepEqual([noBeat.health.word, noBeat.health.tone], ["process_only", "warn"]);
-  const done = panelOf(await bodyOf({ run: finishedRow("run_dn"), events: deliveredEvents("run_dn") }));
-  assert.deepEqual([done.health.word, done.health.terminal, done.health.tone, done.defaultTab], ["completed", true, "ok", "deliverable"], "ended opens on Deliverable");
+  assert.deepEqual([noBeat.status.mark, noBeat.status.tone], ["kind.process_only", "warn"], "process only for hours: the server's item hangs on it, and names it");
+  // A delivery the Lead has adopted (the row and the transcript agree): plainly done.
+  const done = panelOf(await bodyOf({
+    run: finishedRow("run_dn", { delivery: snapDelivery({ acceptance: { status: "accepted", decidedAt: iso(T0 + 8000), decidedSeq: 9 } }) }),
+    events: deliveredEvents("run_dn", { decision: "accepted" }),
+  }));
+  assert.deepEqual([done.status.mark, done.health.terminal, done.status.tone, done.defaultTab], ["wk.out.completed", true, "ok", "deliverable"], "ended opens on Deliverable");
   assert.equal(done.elapsedMs, 5000, "an ended run's duration is start to end, not up to now");
   // The title of a continuation is the lineage root's, with this round's first line as the subtitle.
   const root = finishedRow("run_root2", { title: "Search index" });
@@ -809,8 +814,9 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   const failed = panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events }));
-  assert.equal(failed.health.word, "failed");
-  assert.equal(failed.health.tone, "bad");
+  // The failure inside the 24-hour window has its server item (a failed one): the square speaks its word in the
+  // attention colour, as the list row of the same run does.
+  assert.deepEqual([failed.status.mark, failed.status.tone], ["kind.failed", "warn"]);
   assert.equal(failed.health.failure.category, "workdir_escape");
   assert.deepEqual(failed.health.failure.isolation, {
     reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
@@ -1488,8 +1494,10 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   // The top panel: the status square with its words, the dial at its right.
   const stat = byClass(root, "panel")[0].children[0];
   assert.equal(byClass(stat, "sym")[0].className, "sym sym-warn", "the square carries the tone");
-  assert.equal(byClass(stat, "sym")[0].getAttribute("aria-label"), "silent", "the square names the state in words");
-  assert.ok(stat.textContent.includes("silent"));
+  // The quiet spell is over 30 minutes, so the server's silent item hangs on the run: its own word, the
+  // same one the list row beside it says (one status for the run: model.runStatusOf).
+  assert.equal(byClass(stat, "sym")[0].getAttribute("aria-label"), "Silent", "the square names the state in words");
+  assert.ok(stat.textContent.includes("Silent"));
   assert.ok(byClass(stat, "stat-dial")[0].textContent.length > 0, "the dial sits at the panel's right");
   assert.match(byClass(root, "panel-sub")[0].textContent, /^glm-pro · Shop API · last active/);
   byClass(root, "btn")[0].click();
@@ -2521,21 +2529,25 @@ test("F12 the row's square is the run's own state, never a default: starting an 
   assert.equal(labelOf("run_q4"), "Running");
 });
 
-test("D6b the status square: liveness unknown is the dashed unknown square, not the running accent", async () => {
+test("D6b the status square: liveness unknown is the dashed unknown square, not the running accent — on the panel AND on the list row (one status function)", async () => {
+  const unkRow = snapLive("run_unk2", { liveness: "unknown", startedAt: ago(5 * MIN), lastEffectAt: null });
   const unk = panelOf(await bodyOf({
-    run: snapLive("run_unk2", { liveness: "unknown", startedAt: ago(5 * MIN), lastEffectAt: null }),
+    run: unkRow,
     events: (() => { const b = builder("run_unk2"); head(b); return b.events; })(),
   }));
-  assert.deepEqual([unk.health.word, unk.health.tone], ["unknown", "unknown"]);
+  assert.deepEqual([unk.status.mark, unk.status.tone], ["health.unknown", "unknown"]);
   const { root } = panelRoot(unk);
   const square = byClass(byClass(root, "panel")[0], "sym")[0];
   assert.equal(square.className, "sym sym-unknown", "the drawn square is the unknown one");
-  // A starting run has observed no life either: the same unknown square (never the running accent).
+  // The list row of the same run says the same (it reads the same status function).
+  const card = cardOf(workers.buildWorkers(await chain(snapshotOf({ runs: [unkRow] })), { refMs: GEN_MS, view: workers.emptyView() }), "run_unk2");
+  assert.deepEqual([card.tone, card.mark], ["unknown", "health.unknown"]);
+  // A starting run is the empty outline, on the panel as on the list: its stage is known, only its life is not.
   const st = panelOf(await bodyOf({
     run: snapLive("run_st9", { state: "pending", stage: "starting", liveness: "unknown", startedAt: ago(20_000), lastEffectAt: null }),
     events: (() => { const b = builder("run_st9"); head(b); return b.events; })(),
   }));
-  assert.deepEqual([st.health.word, st.health.tone], ["unknown", "unknown"]);
+  assert.deepEqual([st.status.mark, st.status.tone], ["wk.status.starting", "idle"]);
 });
 
 
