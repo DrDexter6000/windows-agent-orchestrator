@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDuration, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -260,6 +260,7 @@ const QUOTE_KEYS = Object.freeze({
   consult_split: "need.quote.consult_split",
   verification_failed: "need.quote.verification_failed",
   verification_unavailable: "need.quote.verification_unavailable",
+  verification_pending: "need.quote.verification_pending",
   delivery_ambiguous: "need.quote.delivery_ambiguous",
   awaiting_decision: "need.quote.awaiting_decision",
   quota_exhausted: "need.quote.quota_exhausted",
@@ -424,18 +425,34 @@ const STT_CLASS = Object.freeze({ run: "stt tone-accent", warn: "stt tone-warn",
 const sttNode = (word, tone) => h("span", { class: STT_CLASS[tone] ?? "stt", text: word });
 const sttToneOf = (tone) => (tone === "run" || tone === "warn" || tone === "bad" ? tone : "");
 
-/** A running card's status word (the prototype's sttOf): its stage, how long it has been quiet, how many reviewers answered. */
+/**
+ * A running card's status word. Batch 240f (sol's must-fix 1–3): the words come from the ONE fact derivation
+ * (entry.facts.status) — the representative member's own state, or the shown review's head count. Nothing here
+ * derives a member of its own.
+ */
 function entryStatus(entry, lang) {
   const face = faceOf(entry);
   const tone = sttToneOf(face.tone);
+  const facts = entry.facts ?? null;
+  if (facts !== null) {
+    const status = facts.status;
+    if (status.kind === "reviewing") return { word: t(lang, "wk.status.reviewing"), tone };
+    if (status.kind === "seats") {
+      const review = facts.review;
+      return { word: t(lang, "ov.seats", { in: review === null ? 0 : review.seatsIn, total: review === null ? 0 : review.seatsTotal }), tone };
+    }
+    if (status.kind === "stage") return { word: t(lang, `st.now.${status.stage}`), tone };
+    if (status.kind === "quiet") return { word: t(lang, "say.quiet", { d: formatDurationClock(lang, status.quietMs) }), tone };
+    if (status.kind === "mark") return { word: t(lang, status.mark), tone };
+    return { word: faceWord(face, lang), tone };
+  }
+  // Fallback for an entry drawn without the facts (never produced by the view models; kept so a bare entry still draws).
   if (entry.kind === "group") return { word: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }), tone };
   const card = entry.card;
-  // A running review seat speaks for the task while it runs (Owner 240b: running first): "in review".
   if (entry.live !== null && entry.live !== undefined && entry.live.consult !== null) return { word: t(lang, "wk.status.reviewing"), tone };
-  // Delivered, the reviewers still out: the card says how many have answered.
   if (card.outcome !== null && entry.review !== null && entry.review !== undefined) return { word: t(lang, "ov.seats", { in: entry.review.seatsIn, total: entry.review.seatsTotal }), tone };
   const quiet = card.mark === "health.silent" || card.mark === "kind.silent";
-  if (quiet && card.quietMs !== null) return { word: t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }), tone };
+  if (quiet && card.quietMs !== null) return { word: t(lang, "say.quiet", { d: formatDurationClock(lang, card.quietMs) }), tone };
   if (card.mark === "health.process_only" || card.mark === "kind.process_only") return { word: t(lang, card.mark), tone };
   const current = entry.track?.current ?? null;
   return { word: current === null ? faceWord(face, lang) : t(lang, `st.now.${current}`), tone };
@@ -468,27 +485,33 @@ const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.rev
 function runCardNode(entry, lang, ui, actions) {
   const card = entry.kind === "card" ? entry.card : null;
   const isGroup = entry.kind === "group";
+  const facts = entry.facts ?? null;
+  const representative = facts === null ? null : facts.representative;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const foldKey = `card:${runId}`;
   const open = ui.folds?.[foldKey] === true;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
-  // Running first (Owner 240b): while a member runs, its lane speaks for the task on the gold band.
-  const live = isGroup || entry.live === null || entry.live === undefined ? null : entry.live;
-  const laneCard = live ?? card;
-  const lane = isGroup ? tn(lang, "card.review", entry.seatsTotal) : laneCard?.lane ?? "";
-  const hatType = !isGroup && card !== null && LANE_HAT_TYPES.has(card.type) ? card.type : null;
+  // 240f (sol's must-fix 1–3): the gold band and the hat read the ONE fact derivation — no page-local member
+  // picking. A plan-review-only task keeps its "Review · N" words (it has no work round of its own); every other
+  // task names the representative's lane. The hat names the kind of WORK the representative is: a review seat is
+  // not writing code, so while it speaks the hat is left out.
+  const laneInfo = laneCellOf(entry, facts, lang);
+  const hatType = !isGroup && representative !== null && representative.consult === null && LANE_HAT_TYPES.has(representative.type)
+    ? representative.type
+    : null;
   const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
   const top = [
     h("div", { class: "r0" },
       h("div", { class: "r0-lane" },
-        h("span", { class: isGroup ? "lane" : "lane lane-name", title: lane, text: isGroup ? lane : formatLaneName(lane) }),
+        h("span", { class: laneInfo.className, title: laneInfo.title, text: laneInfo.text }),
         hat),
       dialNode("run", entry.sinceMs, lang, "tm")),
     h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
   ];
-  const detail = runDetailRows(card, isGroup ? null : card.lane, entry.sinceMs, runId, lang);
+  const detailLane = facts !== null ? facts.lane : isGroup ? null : card.lane;
+  const detail = runDetailRows(card, detailLane, entry.sinceMs, runId, lang);
   const seats = seatCardsOf(entry);
   return h(
     "article",
@@ -497,16 +520,40 @@ function runCardNode(entry, lang, ui, actions) {
       "button",
       { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
       top,
-      isGroup || entry.track === null ? null : stageTrack(entry.track, lang),
+      entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     ),
     seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions),
     foldNode(foldKey, open, t(lang, "card.detail"), detail, actions),
   );
 }
 
+/**
+ * The gold band's cell. A plan-review-only task (no work round of its own) names the review with its seat count,
+ * as before; every other task names the representative's lane — a review-only delivery task names its seat's
+ * lane (240f, sol's must-fix 2).
+ */
+function laneCellOf(entry, facts, lang) {
+  const review = facts === null ? null : facts.review;
+  if (entry.kind === "group" && (review === null || review.reviewOf === null)) {
+    const words = tn(lang, "card.review", review === null ? entry.seatsTotal : review.seatsTotal);
+    return { className: "lane", title: words, text: words };
+  }
+  const lane = facts !== null ? facts.lane : entry.kind === "group" ? entry.cards[0].lane : entry.card?.lane ?? null;
+  return { className: "lane lane-name", title: lane ?? "", text: formatLaneName(lane ?? "") };
+}
+
 /** A starting run: the same card at dispatch (its track's first cell is the current one). */
-function startingCardNode(card, lang, ui, actions) {
-  const entry = { kind: "card", card, rounds: 1, review: null, face: { tone: card.tone, mark: card.mark }, sinceMs: card.startedMs, track: card.track };
+function startingCardNode(card, lang, ui, actions, facts = null) {
+  const entry = {
+    kind: "card",
+    card,
+    rounds: 1,
+    review: null,
+    face: { tone: card.tone, mark: card.mark },
+    facts,
+    sinceMs: facts === null ? card.startedMs : facts.sinceMs,
+    track: facts === null ? card.track ?? null : facts.track,
+  };
   return runCardNode(entry, lang, ui, actions);
 }
 
@@ -580,27 +627,35 @@ export function taskRowNode(entry, lang, actions, open = null) {
 /** The status word of a waiting item (the prototype's sttOf for decide / split / failed). */
 const WAIT_STT = Object.freeze({
   consult_split: "stt.split", awaiting_decision: "stt.delivered", verification_failed: "stt.delivered",
-  verification_unavailable: "stt.delivered", delivery_ambiguous: "stt.delivered", failed: "stt.failed",
+  verification_unavailable: "stt.delivered", verification_pending: "stt.verifying", delivery_ambiguous: "stt.delivered",
+  failed: "stt.failed",
 });
 
-function waitStatus(item, lang) {
+/**
+ * The row's status word. Batch 240f (sol's must-fix 3): a split review's word is the SHOWN session's own fact —
+ * the old session's split item must not label the new session's head count. Every other item keeps its own word.
+ */
+function waitStatus(item, lang, facts) {
   const tone = sttToneOf(item.face.tone);
+  if (item.kind === "consult_split" && facts !== null && facts.review !== null) {
+    return { word: t(lang, facts.review.verdictsDiffer ? "stt.split" : "stt.delivered"), tone };
+  }
   if (Object.hasOwn(WAIT_STT, item.kind)) return { word: t(lang, WAIT_STT[item.kind]), tone };
   return { word: kindLabel(item.kind, lang), tone };
 }
 
 /**
- * The reviewers of a waiting task in words, the same as the finished rows' count: "N/M reviewers answered", then
- * the seats that did not finish ("K reviewers did not finish" — the reviewer chips' own rule, batch 237b; since
- * 240 a seat's RUN decides, so an answered seat with no Q1 is never counted here).
+ * The reviewers of a waiting task in words: "N/M reviewers answered", then the seats that did not finish.
+ * Batch 240f: the whole shown SESSION counts (its server head count and every listed seat), never one page's
+ * own pick of rows.
  */
 function answeredWordsOf(entry, lang) {
-  if (entry === null) return null;
-  const seats = seatCardsOf(entry);
-  if (seats.length === 0) return null;
-  const seatsIn = entry.kind === "group" ? entry.seatsIn : entry.review?.seatsIn ?? 0;
-  const seatsTotal = entry.kind === "group" ? entry.seatsTotal : entry.review?.seatsTotal ?? seats.length;
-  const unfinished = seats.filter((seat) => seatStandingOf({ runState: seat.outcome, replied: seat.replied }) === "unfinished").length;
+  const review = entry === null || entry === undefined ? null : entry.facts?.review ?? null;
+  const members = review !== null ? review.members : seatCardsOf(entry ?? {});
+  if (members.length === 0) return null;
+  const seatsIn = review !== null ? review.seatsIn : entry.kind === "group" ? entry.seatsIn : entry.review?.seatsIn ?? 0;
+  const seatsTotal = review !== null ? review.seatsTotal : entry.kind === "group" ? entry.seatsTotal : entry.review?.seatsTotal ?? members.length;
+  const unfinished = members.filter((seat) => seatStandingOf({ runState: seat.outcome, replied: seat.replied }) === "unfinished").length;
   const parts = [t(lang, "ov.seats", { in: seatsIn, total: seatsTotal })];
   if (unfinished > 0) parts.push(tn(lang, "wk.seatUnfinished", unfinished));
   return parts.join(" · ");
@@ -609,14 +664,16 @@ function answeredWordsOf(entry, lang) {
 /**
  * A waiting TASK as a compact row: the same component as "Just finished". Its square, status word and waiting
  * time are the item's that speaks (the server decide item — orange — or the unhandled failure — red); the title
- * and rounds are the task's; the second line names the lane, the state, the wait ("H:MM") and the reviewers.
+ * and rounds are the task's; the second line names the representative's lane (240f), the state, the wait ("H:MM")
+ * and the shown session's reviewers.
  */
 function waitingRowNode(item, lang, actions) {
   const parts = waitRowParts(item, lang);
-  const status = waitStatus(item, lang);
+  const facts = parts.entry?.facts ?? null;
+  const status = waitStatus(item, lang, facts);
   const sub = [];
   const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
-  if (parts.lane !== null && parts.lane !== "") add(parts.entry?.kind === "group" ? h("span", { text: parts.lane }) : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }));
+  if (parts.lane !== null && parts.lane !== "") add(parts.entry?.kind === "group" && parts.laneClass === "lane" ? h("span", { text: parts.lane }) : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }));
   add(sttNode(status.word, status.tone));
   const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
   if (dial !== null) add(dial);
@@ -625,14 +682,30 @@ function waitingRowNode(item, lang, actions) {
   return compactRowNode({ face: item.face, title: parts.title, rounds: parts.rounds, sub, fk: `need:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
 }
 
-/** What a waiting-family row names: the run it opens, the task's title, its rounds, the lane (all from the task). */
+/**
+ * What a waiting-family row names: the run it opens, the task's title, its rounds, the representative's lane —
+ * all from the one fact derivation (240f; no page-local member pick).
+ */
 function waitRowParts(item, lang) {
   const entry = item.entry ?? null;
   const runId = entry !== null ? entry.openId : item.workers[0]?.runId ?? null;
   const title = entry === null ? item.headline ?? kindLabel(item.kind, lang) : entry.kind === "group" ? entry.title : entry.card.title;
   const rounds = entry?.rounds ?? 1;
-  const lane = entry === null ? item.workers[0]?.lane ?? item.laneKey ?? null : entry.kind === "group" ? tn(lang, "card.review", entry.seatsTotal) : entry.card.lane ?? null;
-  return { entry, runId, title, rounds, lane };
+  const facts = entry?.facts ?? null;
+  let lane;
+  let laneClass = "lane-name";
+  if (entry !== null && facts !== null && facts.lane !== null) {
+    lane = facts.lane;
+  } else if (entry === null) {
+    lane = item.workers[0]?.lane ?? item.laneKey ?? null;
+  } else if (entry.kind === "group") {
+    // A review-only task with no representative lane: the review's own words (as before).
+    lane = tn(lang, "card.review", entry.seatsTotal);
+    laneClass = "lane";
+  } else {
+    lane = entry.card.lane ?? null;
+  }
+  return { entry, runId, title, rounds, lane, laneClass };
 }
 
 /**
@@ -648,7 +721,7 @@ function handlingRowNode(item, lang, actions) {
     : t(lang, "wk.handling.newerRun");
   const sub = [];
   if (parts.lane !== null && parts.lane !== "") {
-    sub.push(parts.entry?.kind === "group"
+    sub.push(parts.laneClass === "lane"
       ? h("span", { text: parts.lane })
       : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }), " · ");
   }
@@ -730,7 +803,7 @@ function nowNodes(vm, lang, ui, actions) {
     parts.push(secNode(nextNo(), t(lang, "wk.running"), vm.active.entries.length + vm.starting.count));
     parts.push(h("div", { class: "cards" }, [
       ...vm.active.entries.map((entry) => runCardNode(entry, lang, ui, actions)),
-      ...vm.starting.cards.map((card) => startingCardNode(card, lang, ui, actions)),
+      ...vm.starting.cards.map((card, index) => startingCardNode(card, lang, ui, actions, vm.starting.facts?.[index] ?? null)),
     ]));
     taskSections += 1;
   }
@@ -803,7 +876,7 @@ export function rowVoiceOf(card, lang) {
 
 function latelyOf(card, lang) {
   if (card.tone === "run") return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
-  if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
+  if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDurationClock(lang, card.quietMs) });
   return null;
 }
 
@@ -863,7 +936,7 @@ function panoWhen(task, lang) {
   const plain = (text) => h("span", { class: "pz-when", text });
   if (when.kind === "run") return dialNode("run", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "pz.fresh"));
   if (when.kind === "wait") return dialNode("wait", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "st.now.decide"));
-  if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDuration(lang, when.quietMs) }));
+  if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDurationClock(lang, when.quietMs) }));
   if (when.kind === "word") return plain(t(lang, when.mark));
   if (when.kind === "failed") return plain(when.why === null ? t(lang, "stt.failed") : `${t(lang, "stt.failed")} · ${when.why}`);
   if (when.kind === "delivered") return plain(when.agoMs === null ? t(lang, "stt.delivered") : t(lang, "pz.delivered", { ago: formatAgo(lang, when.agoMs) }));
@@ -980,7 +1053,7 @@ function mapNodes(vm, lang, ui, actions) {
 }
 
 const KIND_KEYS = new Set([
-  "consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision",
+  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision",
   "quota_exhausted", "failed", "silent", "process_only", "rate_limited",
 ]);
 

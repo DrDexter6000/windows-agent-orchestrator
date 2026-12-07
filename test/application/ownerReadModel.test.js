@@ -3106,3 +3106,226 @@ test("第 238b 批：本地分支头的 for-each-ref 挂住时 refresh 照样返
     rmrfRetry(repo);
   }
 });
+
+// ===== 14. 第 240f 批：关停 / 换仓库时在途的祖先判定与分支观测 =====
+
+/** 两个本地分支头（默认分支 main + 别的分支 integration）；wao/run_* 的枚举另行回答。 */
+const FLIP_HEADS = Object.freeze([
+  { name: "main", head: "a".repeat(40) },
+  { name: "integration", head: "b".repeat(40) },
+]);
+const headsRaw = () => FLIP_HEADS.map((head) => `refs/heads/${head.name}\u0000${head.head}\u0000`).join("\n") + "\n";
+
+test("第 240f 批：关看板时正卡在默认分支的 merge-base —— 放行后不再查别的分支，迟到的结果不写回 mergedBranch", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-close-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true }); // 仓库预检只看 <key>/.git 在不在；git 全部走注入缝
+    const P = { slug: "repo-66666666", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    let release = null;
+    const defaultGate = new Promise((resolve) => { release = resolve; });
+    let gated = false;
+    const calls = [];
+    const execGit = async (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_keep\n";
+      if (args[0] === "for-each-ref") return headsRaw();
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        if (args[3] === FLIP_HEADS[0].head && !gated) {
+          gated = true;
+          await defaultGate; // 卡在默认分支的判定上：close() 发生在这里
+          throw Object.assign(new Error("not an ancestor"), { code: 1 });
+        }
+        if (args[3] === FLIP_HEADS[1].head) return ""; // 别的分支：是祖先（若被写回就会成为 mergedBranch）
+        throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => NOW });
+    await model.refresh();
+    assert.ok(await waitUntil(() => calls.some((call) => call.args[0] === "merge-base" && call.args[3] === FLIP_HEADS[0].head)), "the default branch's merge-base is in flight");
+    model.close();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 150)); // 放行后让迟到的作业走完（它应立刻收手）
+    assert.ok(!calls.some((call) => call.args[0] === "merge-base" && call.args[3] === FLIP_HEADS[1].head), "after close no next branch is queried");
+    assert.equal(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches, null, "a late result is not written back (no mergedBranch)");
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 240f 批：同一个项目路径改指另一个仓库 —— 先比真实身份：不复用旧观测 / 在途作业，旧结论不写回，新仓库立刻查", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-flip-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const P = { slug: "repo-77777777", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    const repoA = `${repo}-repo-a`; // 真实身份 A（假执行器不真跑 git，路径不必存在）
+    const repoB = `${repo}-repo-b`; // 同一个 key 后来指向的真实身份 B
+    let real = repoA;
+    let release = null;
+    const defaultGate = new Promise((resolve) => { release = resolve; });
+    let gated = false;
+    const calls = [];
+    const execGit = async (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_keep\n";
+      if (args[0] === "for-each-ref") return headsRaw();
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        if (cwd === repoA) {
+          if (args[3] === FLIP_HEADS[0].head) {
+            if (!gated) {
+              gated = true;
+              await defaultGate; // 旧仓库的默认分支判定：卡住期间项目改指新仓库
+            }
+            throw Object.assign(new Error("not an ancestor"), { code: 1 });
+          }
+          if (args[3] === FLIP_HEADS[1].head) return ""; // 旧仓库里它是 integration 的祖先（旧结论）
+          throw Object.assign(new Error("not an ancestor"), { code: 1 });
+        }
+        if (cwd === repoB) throw Object.assign(new Error("not an ancestor"), { code: 1 }); // 新仓库：哪条都不是祖先
+        throw new Error(`unknown repo root: ${cwd}`);
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit, realpath: async () => real }, nowFn: () => NOW });
+    await model.refresh();
+    assert.ok(await waitUntil(() => calls.some((call) => call.args[0] === "merge-base" && call.cwd === repoA && call.args[3] === FLIP_HEADS[0].head)), "the old repo's default-branch merge-base is in flight");
+    // ① 换仓库但不刷新：旧作业放行后算出的旧结论不能写回（写回之前再核对一次身份）。
+    real = repoB;
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches, null, "the old repo's late conclusion is dropped");
+    // ② 下一次刷新：真实身份不同 → 分支观测与在途作业都不复用，新仓库立刻开始查。
+    const branchReads = () => calls.filter((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/")).length;
+    const readsBefore = branchReads();
+    await model.refresh();
+    assert.ok(await waitUntil(() => calls.some((call) => call.args[0] === "merge-base" && call.cwd === repoB), 3000), "the new repo's query starts at once");
+    assert.ok(branchReads() > readsBefore, "the branch observation is re-read, never reused across identities");
+    assert.ok(calls.every((call) => call.args[0] !== "merge-base" || call.cwd !== repo), "every job queries through its own resolved repo root");
+    assert.ok(await waitUntil(() => runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches !== null, 3000), "the new repo's answer arrives");
+    assert.deepEqual(
+      runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches,
+      { landed: false, landedBranch: null, mergedBranch: null },
+      "the new repo's own answer, never the old repo's mergedBranch",
+    );
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 240f 批（sol 必改 5a）：关看板时正卡在真实路径解析 —— 放行后不再枚举分支（for-each-ref）", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-close2-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const P = { slug: "repo-88888888", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    let release = null;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let gated = false;
+    const calls = [];
+    const execGit = async (args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_keep\n";
+      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${"a".repeat(40)}\u0000\n`;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const repoIdentity = async (path) => {
+      if (path === repo && !gated) {
+        gated = true;
+        await gate; // 卡在仓库身份解析上：close() 发生在这里
+      }
+      return path;
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit, realpath: repoIdentity }, nowFn: () => NOW });
+    const pending = model.refresh();
+    assert.ok(await waitUntil(() => gated, 3000), "the repo identity resolution is in flight");
+    model.close();
+    release();
+    await pending;
+    assert.deepEqual(calls.filter((call) => call.startsWith("for-each-ref")), [], "after close no branch enumeration is started");
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 240f 批（sol 必改 5b）：刷新途中换仓库 —— 解析出不同身份就立刻作废旧作业（不等新仓库的分支枚举）", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-flip2-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const P = { slug: "repo-99999999", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    const repoA = `${repo}-repo-a`;
+    const repoB = `${repo}-repo-b`;
+    let real = repoA;
+    let releaseA = null;
+    const gateA = new Promise((resolve) => { releaseA = resolve; });
+    let releaseB = null;
+    const gateB = new Promise((resolve) => { releaseB = resolve; });
+    let aGated = false;
+    let bGated = false;
+    const calls = [];
+    const heads = [{ name: "main", head: "a".repeat(40) }, { name: "integration", head: "b".repeat(40) }];
+    const headsRaw = () => heads.map((head) => `refs/heads/${head.name}\u0000${head.head}\u0000`).join("\n") + "\n";
+    const execGit = async (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) {
+        if (cwd === repoB && !bGated) {
+          bGated = true;
+          await gateB; // B 的分支枚举卡住：旧作业 A 的结论就在这段时间里放行
+        }
+        return "refs/heads/wao/run_keep\n";
+      }
+      if (args[0] === "for-each-ref") return headsRaw();
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        if (cwd === repoA) {
+          if (args[3] === heads[0].head) {
+            if (!aGated) {
+              aGated = true;
+              await gateA; // A 的默认分支判定卡住
+            }
+            throw Object.assign(new Error("not an ancestor"), { code: 1 });
+          }
+          if (args[3] === heads[1].head) return ""; // 旧作业若继续查，会得到旧仓库的 mergedBranch
+          throw Object.assign(new Error("not an ancestor"), { code: 1 });
+        }
+        if (cwd === repoB) throw Object.assign(new Error("not an ancestor"), { code: 1 });
+        throw new Error(`unknown repo root: ${cwd}`);
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit, realpath: async () => real }, nowFn: () => NOW });
+    await model.refresh();
+    assert.ok(await waitUntil(() => aGated, 3000), "job A is stuck on the default branch merge-base");
+    // 同一路径改指 B：下次刷新解析出不同身份，必须在 B 的分支枚举还没回来时就作废 A 的作业。
+    real = repoB;
+    const second = model.refresh();
+    assert.ok(await waitUntil(() => bGated, 3000), "B's branch enumeration is in flight");
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(
+      !calls.some((call) => call.cwd === repoA && call.args[0] === "merge-base" && call.args[3] === heads[1].head),
+      "after the identity changed job A does not query the next branch",
+    );
+    releaseB();
+    await second;
+    assert.ok(await waitUntil(() => calls.some((call) => call.cwd === repoB && call.args[0] === "merge-base"), 3000), "B's own job starts after its enumeration");
+    assert.ok(await waitUntil(() => runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches !== null, 3000), "B's answer arrives");
+    assert.deepEqual(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches, { landed: false, landedBranch: null, mergedBranch: null });
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
