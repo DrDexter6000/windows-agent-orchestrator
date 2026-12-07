@@ -204,6 +204,12 @@ function cardOf(row, refMs, attached) {
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
   const quietMs = msOf(row.quietSince);
+  // 240f (narrow review): a run CONFIRMED as a review seat (its consult record names the group) takes its own kind
+  // from that record. An old snapshot may carry no review type on the seat run — the server then derives one from
+  // the role (e.g. "code") — but the seat is a delivery review iff it reviewed a run, a plan review otherwise.
+  const seatType = isObject(row.consult) && typeof row.consult.groupId === "string"
+    ? (text(row.reviewOf) === null ? "plan_review" : "delivery_review")
+    : null;
   // 238: this delivery is already landed while nobody recorded the decision — the Now page does not
   // list that task in any section (History says "Landed · not recorded"), so the task carries the fact.
   const landed = delivery !== null && delivery.landed === true;
@@ -217,7 +223,7 @@ function cardOf(row, refMs, attached) {
     decideAttached,
     anomalyKind: attachment.anomalyKind,
     landed,
-    type: TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped",
+    type: seatType ?? (TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped"),
     lane: text(row.laneKey),
     projectSlug: rowProjectSlug(row),
     status,
@@ -820,34 +826,62 @@ function quietWhen(card) {
  * is not drawn at all.
  */
 function panoTask(entry, primary, refMs) {
-  // Batch 240f (sol's must-fix 1–3): the map draws ONLY entry.facts — the one representative derivation the
-  // Now card reads (lane, timer, cells, status, shown review, split). No page-local re-derivation here.
+  // Batch 240f (Owner's ruling, 3rd narrow review): the map draws ONLY entry.facts — the same representative and
+  // the same track the Now page's card reads. The STATION is that track's current cell and nothing else, so both
+  // pages stand at the same place by construction. A Lead item (decide / handling / failure / pending verification)
+  // decides the COLOUR and the WORDS only; it never moves the square.
   const facts = entry.facts;
   const card = facts.card;
   const rep = facts.representative;
   const track = facts.track;
-  const inFlight = track !== null && (track.current === "deliver" || track.current === "verify");
   const waitKind = primary === null ? null : primary.waitKind ?? waitKindOf(primary);
+  if (waitKind === "landed") return null; // 238: landed — Nothing to ask, nothing drawn.
+  const trackStation = track === null || track.current === null ? null : STATIONS.indexOf(track.current) + 1;
   let mode;
   let station;
   let failedAt = 0;
   let when;
-  if (waitKind === "landed") return null; // 238: landed — Nothing to ask, nothing drawn.
-  // 240f (narrow review): the pending-verification reminder keeps the map at 验证 ONLY while it speaks about the
-  // round the map itself shows and that round is still verifying. A reminder the server already handed to the
-  // Lead ("handling"), or one about an older round, follows the usual display logic (the Lead's station).
-  const pendingRound = primary !== null && primary.kind === "verification_pending" && Array.isArray(primary.runIds) && primary.runIds.length === 1
-    ? primary.runIds[0]
-    : null;
-  const reminderIsShownRound = pendingRound !== null && card !== null && card.runId === pendingRound
-    && track !== null && track.current === "verify" && waitKind !== "handling";
-  if (reminderIsShownRound) {
-    // The verification has no result yet: the map stays at 验证 (the reminder is not a stage).
-    mode = "run";
-    station = 4;
-    when = { kind: "stage", stage: "verify" };
+  if (trackStation !== null) {
+    station = trackStation;
+    if (primary !== null && waitKind === "handling") {
+      // The Lead is on it: the neutral colour and the item's own reason — at the track's own station.
+      mode = "handling";
+      when = { kind: "handling", handling: primary.handling };
+    } else if (primary !== null && primary.kind === "verification_pending") {
+      // The reminder speaks for the verification in progress ("verifying"); the square stays where the track is.
+      mode = "run";
+      when = { kind: "stage", stage: "verify" };
+    } else if (primary !== null) {
+      if (primary.face.tone === "bad") {
+        mode = "bad";
+        failedAt = card === null ? 0 : brokeAt(track);
+        when = { kind: "failed", why: card === null ? null : card.failure };
+      } else {
+        mode = "wait";
+        when = { kind: "wait", sinceMs: primary.sinceMs ?? entry.terminalMs };
+      }
+    } else if (rep.consult !== null) {
+      // A review seat speaks: the track is at 验证 (delivery review), the words are the review's own count.
+      mode = "run";
+      when = { kind: "review", in: facts.review === null ? 0 : facts.review.seatsIn, total: facts.review === null ? 0 : facts.review.seatsTotal };
+    } else if (card !== null && card.mark === "wk.delivery.notTaken" && rep.runId === card.runId) {
+      // Delivered, no decide item, the representative itself is that delivery, and the Now page says the Lead has
+      // not taken it: the Lead's station in the neutral colour. The words name when it was delivered.
+      mode = "fresh";
+      when = { kind: "delivered", agoMs: card.terminalMs === null ? null : Math.max(0, refMs - card.terminalMs) };
+    } else if (rep.outcome !== null) {
+      // A stopped run whose track still has a current cell (e.g. a verification with no result yet).
+      mode = "run";
+      when = { kind: "stage", stage: track.current };
+    } else if (rep.tone === "warn") {
+      mode = "quiet";
+      when = quietWhen(rep);
+    } else {
+      mode = "run";
+      when = station === 1 ? { kind: "fresh" } : { kind: "run", sinceMs: facts.sinceMs };
+    }
   } else if (entry.workDone && primary !== null && waitKind === "handling") {
-    // 238: the Lead is on it — the Lead's station, the neutral colour, the item's own reason, no wait.
+    // No current cell: the Lead's station is where a hanging item stands (the endpoint writing).
     mode = "handling";
     station = 5;
     when = { kind: "handling", handling: primary.handling };
@@ -864,19 +898,12 @@ function panoTask(entry, primary, refMs) {
     }
   } else if (entry.finished) {
     if (card !== null && card.mark === "wk.delivery.notTaken") {
-      // Delivered, no decide item, and the Now page says the Lead has not taken it: the Lead's station in the
-      // neutral colour. The words name when it was delivered, never how long it "waited" for a decision nobody asked.
       mode = "fresh";
       station = 5;
-      // The workers row carries no settled time; when the run ended is the delivery's own time on the wire.
       when = { kind: "delivered", agoMs: card.terminalMs === null ? null : Math.max(0, refMs - card.terminalMs) };
-    } else if (inFlight) {
-      mode = "run";
-      station = STATIONS.indexOf(track.current) + 1;
-      when = { kind: "stage", stage: track.current };
     } else return null;
   } else if (rep.consult !== null) {
-    // A review seat speaks: the map's review station — 4 for a delivery review, 2 for a plan review.
+    // A review with no work round of its own (plan review) has no track: the review's station.
     mode = "run";
     station = facts.review !== null && facts.review.reviewOf === null ? 2 : 4;
     when = { kind: "review", in: facts.review === null ? 0 : facts.review.seatsIn, total: facts.review === null ? 0 : facts.review.seatsTotal };
@@ -886,9 +913,7 @@ function panoTask(entry, primary, refMs) {
     station = 4;
     when = { kind: "review", in: facts.review?.seatsIn ?? 0, total: facts.review?.seatsTotal ?? 0 };
   } else {
-    station = track !== null && track.current !== null ? STATIONS.indexOf(track.current) + 1 : 1;
-    mode = rep.tone === "warn" ? "quiet" : "run";
-    when = mode === "quiet" ? quietWhen(rep) : station === 1 ? { kind: "fresh" } : { kind: "run", sinceMs: facts.sinceMs };
+    return null;
   }
   // The head count and the disagreement tag are the shown session's own facts (240f) — never another session's item.
   const reviewers = facts.review === null

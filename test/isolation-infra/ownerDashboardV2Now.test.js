@@ -904,6 +904,32 @@ test("X4m (240f, Owner) every going card says what kind of work it is: a speakin
   assert.equal(byClass(oneCard, "lane-hat")[0].textContent, "方案会审");
 });
 
+test("X4p (240f, narrow review) a confirmed review seat whose old run carried no review type wears the consult's own kind — delivery review / plan review", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_delivering", { title: "Delivery to review", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a") }) }),
+      // Old snapshots: the seat run has no review taskType — the server derived "code" from the coder role.
+      snapLive("run_seat_legacy", { title: "Legacy seat (delivery)", taskType: "code", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN) }),
+      snapLive("run_plan_legacy", { title: "Legacy seat (plan)", taskType: "code", laneId: "opus", agentId: "opus", startedAt: ago(9 * MIN) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "review_legacy", reviewedRunId: "run_delivering", createdAt: ago(15 * MIN), seats: [snapSeat("run_seat_legacy", null)] }),
+      snapConsult({ consultId: "review_plan_legacy", reviewedRunId: null, createdAt: ago(15 * MIN), seats: [snapSeat("run_plan_legacy", null)] }),
+    ],
+  }));
+  const now = viewsOf(bodies).now;
+  const drawn = await drawNow("zh", {}, now);
+  const hatsOf = (runId) => {
+    const entry = taskEntryOf(now, runId);
+    assert.ok(entry, `fixture: ${runId} has a task`);
+    const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === (entry.card?.title ?? entry.title));
+    assert.ok(card, `fixture: ${runId}'s card is drawn`);
+    return byClass(card, "lane-hat").map((node) => node.textContent);
+  };
+  assert.deepEqual(hatsOf("run_delivering"), ["交付会审"], "a seat of a delivery review is a delivery review, not the role's coding");
+  assert.deepEqual(hatsOf("run_plan_legacy"), ["方案会审"], "a seat with no reviewed run is a plan review");
+});
+
 /** The Owner's 240b report: round 1 waits for a decision, round 2 is delivered (its commit is in another
  * branch) and a review seat is still running. The whole task must be drawn in Running only. */
 function runningSeatSnapshot(seatRunning = true) {
@@ -1271,6 +1297,55 @@ test("X4n (240f, narrow review) an OLD round's pending-verification reminder nev
   assert.deepEqual(task.when, { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_passed" } });
   // The two pages agree: the tracked current cell is the same station the map draws.
   assert.equal(task.station, ["dispatch", "work", "deliver", "verify", "decide"].indexOf(entry.facts.track.current) + 1);
+});
+
+/** 240f (3rd narrow review, Owner's ruling): the old round still verifies (its reminder is already handled — a newer
+ *  round exists), and the NEW round delivered 30 minutes ago is ALSO still verifying. No item may move the square. */
+function oldPendingNewPendingSnapshot() {
+  const verifying = (commit) => snapDelivery({
+    commit,
+    settledAt: null,
+    settledSeq: null,
+    settlement: { status: "unsettled", reason: "verification_pending" },
+    verification: { status: "pending", reverify: NONE },
+  });
+  return snapshotOf({
+    runs: [
+      snapRun("run_old_pending", { title: "Two rounds", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: verifying(COMMIT("a")) }),
+      snapRun("run_new_pending", { title: "Two rounds, round 2", lineageRootRunId: "run_old_pending", parentRunId: "run_old_pending", startedAt: ago(HOUR), terminalAt: ago(30 * MIN), deliveryRequested: true, delivery: verifying(COMMIT("b")) }),
+    ],
+  });
+}
+
+test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is always the displayed track's current cell — Lead items only colour and word it", async () => {
+  const failedBodies = () => chain(snapshotOf({ runs: [
+    snapRun("run_verify_failed", { title: "Failed verification", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("d"), settledAt: ago(4 * HOUR), verification: { status: "failed", reverify: NONE } }) }),
+  ] }));
+  const runningPendingBodies = () => chain(snapshotOf({ runs: [snapLive("run_running_pending", {
+    title: "Running with a pending verification", taskType: "code", laneId: "sol", agentId: "sol", startedAt: ago(5 * MIN),
+    delivery: snapDelivery({ verification: { status: "pending", reverify: NONE }, settlement: { status: "unsettled", reason: "verification_pending" }, settledAt: null, settledSeq: null }),
+  })] }));
+  const cases = [
+    { name: "sol's fixture: old pending reminder (handled) + the displayed new round still verifying", runId: "run_old_pending", bodies: () => chain(oldPendingNewPendingSnapshot()), station: 4 },
+    { name: "X4n: old pending reminder (handled) + displayed new round already passed", runId: "run_old_pending", bodies: () => chain(oldPendingNewPassedSnapshot()), station: 5 },
+    { name: "X4j pending: the displayed round is verifying", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot()), station: 4 },
+    { name: "X4j passed: the displayed round waits for the Lead", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot({ status: "passed" })), station: 5 },
+    { name: "a review seat speaks", runId: "run_round1", bodies: () => chain(multiMemberSnapshot()), station: 4 },
+    { name: "a work round is running (pending verification does not light 验证)", runId: "run_running_pending", bodies: runningPendingBodies, station: 2 },
+    { name: "verification failed, waiting for the Lead", runId: "run_verify_failed", bodies: failedBodies, station: 5 },
+    { name: "accepted (no current cell: not drawn, same as the Now page's empty current cell)", runId: "run_accepted", bodies: () => chain(acceptedReviewSnapshot(false)), station: null },
+  ];
+  for (const item of cases) {
+    const { now, pano } = viewsOf(await item.bodies());
+    const entry = taskEntryOf(now, item.runId);
+    assert.ok(entry, `${item.name}: the task has a Now entry`);
+    const track = entry.facts.track;
+    const expected = track === null || track.current === null ? null : ["dispatch", "work", "deliver", "verify", "decide"].indexOf(track.current) + 1;
+    const task = panoTaskOf(pano, item.runId);
+    assert.equal(expected, item.station, `${item.name}: the table's own expectation`);
+    assert.equal(task === null ? null : task.station, expected, `${item.name}: the map's station = the Now track's current cell`);
+    if (expected === null) assert.equal(task, null, `${item.name}: no current cell ⇒ no map task, exactly like the Now track`);
+  }
 });
 
 /** 240f (sol's must-fix 3): two review sessions on one delivery — the older split (PASS / FIX_FIRST), the newer one
