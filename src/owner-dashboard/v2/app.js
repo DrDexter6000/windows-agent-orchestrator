@@ -39,7 +39,7 @@ import { createImageStore } from "./artifacts.js";
 import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
 import { addContentIn, askQuote, focusCard, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
-import { followZone, renderSidebar } from "./sidebarview.js";
+import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 /** After a cycle whose answers came from two publications: ask again soon. */
@@ -52,8 +52,8 @@ const COPIED_MS = 1600;
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
 
 const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false, recent: false }, dd: null });
-/** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
-const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
+/** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
+const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
 async function boot() {
   const topbarEl = document.getElementById("topbar");
@@ -518,11 +518,20 @@ async function boot() {
       writeState({ ...baseState(), run: null });
     },
     setTab(id) {
-      state.sui = { ...state.sui, tab: id };
-      render();
+      // The tab bar stays where the Owner had it: pinned (or further down) -> the pinned place;
+      // still higher up -> the scroll does not move (guard G7: a direct scrollTop, no smooth motion).
+      keepTabBarPlace(sidebarEl, () => {
+        state.sui = { ...state.sui, tab: id };
+        render();
+      });
     },
     toggleFiles() {
       state.sui = { ...state.sui, filesOpen: !state.sui.filesOpen };
+      render();
+    },
+    /** One Brief entry folds or opens; the latest entry's own default is decided by the view. */
+    toggleBrief(key, open) {
+      state.sui = { ...state.sui, briefOpen: { ...(state.sui.briefOpen ?? {}), [key]: open === true } };
       render();
     },
     toggleImage(id) {
@@ -546,7 +555,10 @@ async function boot() {
     // ----- Activity tab -----
     setActivityFilter(filter) {
       state.autoOlder = 0; // another filter is another list: it may need its own fill-up
-      if (activity.setFilter(filter)) render();
+      // A filter is another list, not another place: keep the tab bar where it was (same rule as setTab).
+      keepTabBarPlace(sidebarEl, () => {
+        if (activity.setFilter(filter)) render();
+      });
     },
     toggleActivityRow(key) {
       if (activity.toggleRow(key)) render();

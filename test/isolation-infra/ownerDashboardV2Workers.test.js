@@ -972,14 +972,17 @@ test("D11 Deliverable, images: the image files with their index in the delivery;
   assert.deepEqual([bare.deliverable.kind, detail.imagesWanted(bare, "deliverable")], ["none", []]);
 });
 
-test("D12 Brief: the bound brief text as sent; a missing brief is said to be missing; a long one says where it was cut", async () => {
+test("D12 Brief: the lineage as sent (one entry here: the source text and its own cut facts); a missing brief is said to be missing; a long one says where it was cut", async () => {
   const withPrompt = (id, prompt) => { const b = builder(id); head(b, { prompt }); return b.events; };
   const present = panelOf(await bodyOf({ run: snapLive("run_b1"), events: withPrompt("run_b1", "# Migrate orders table\nStep 1.\nStep 2.") })).brief;
-  assert.deepEqual(present, { present: true, text: "# Migrate orders table\nStep 1.\nStep 2.", truncated: false, keptChars: 38, totalChars: 38 });
+  assert.deepEqual([present.present, present.total, present.omitted, present.complete], [true, 1, 0, true]);
+  assert.deepEqual(present.entries.map((entry) => [entry.source, entry.round, entry.text, entry.truncated, entry.keptChars, entry.totalChars]), [
+    ["original", 1, "# Migrate orders table\nStep 1.\nStep 2.", false, 38, 38],
+  ]);
   const missing = panelOf(await bodyOf({ run: snapLive("run_b2"), events: withPrompt("run_b2", null) })).brief;
-  assert.deepEqual(missing, { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 });
+  assert.deepEqual(missing, { present: false, entries: [], total: 0, omitted: 0, omittedReason: null, complete: true });
   const long = panelOf(await bodyOf({ run: snapLive("run_b3"), events: withPrompt("run_b3", `# Long\n${"y".repeat(70_000)}`) })).brief;
-  assert.deepEqual([long.present, long.truncated, long.keptChars, long.totalChars], [true, true, 65536, 70_007]);
+  assert.deepEqual([long.present, long.entries[0].truncated, long.entries[0].keptChars, long.entries[0].totalChars], [true, true, 65536, 70_007]);
 });
 
 // =====================================================================
@@ -2234,8 +2237,8 @@ test("G1 CSP: the /v2 files get the base policy plus ONE source — blob: in img
 
 test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the bound brief the server sends — and still reads no session, path, cwd or raw-command field", () => {
   const v2Code = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js"].map(codeOf).join("\n");
-  assert.match(codeOf("detail.js"), /body\.brief\.text/, "the brief reaches the panel as the server's brief.text");
-  assert.match(codeOf("sidebarview.js"), /vm\.brief\.text/, "and is drawn as text");
+  assert.match(codeOf("detail.js"), /brief\.entries/, "the brief reaches the panel as the server's brief.entries");
+  assert.match(codeOf("sidebarview.js"), /brief\.entries/, "and is drawn as text");
   assert.doesNotMatch(v2Code, /\.(sessionId|serveUrl|worktreePath|cwd|rawCommand|argv|pid|transcriptPath)\b/, "no session, path or raw-command field is read in /v2");
   assert.doesNotMatch(v2Code, /\.prompt\b/, "the brief is read from the DTO's brief, never from a prompt field");
   // 145a: the legacy file this guard used to be paired with is gone; /v2 is now the only client under guard.

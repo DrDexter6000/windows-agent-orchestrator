@@ -16,7 +16,7 @@
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDuration, t, tn } from "./i18n.js";
+import { formatAgo, formatDuration, formatWhen, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -420,11 +420,98 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
 
 // ===== the panel =====
 
-function briefNodes(vm, lang) {
-  if (!vm.brief.present) return [h("p", { class: "empty", text: t(lang, "sb.brief.missing") })];
+const BRIEF_SOURCE_WORDS = new Set(["original", "continuation", "stop_then_continue", "correction"]);
+
+/** Pending / claimed: the worker has not got it yet. Failed / rejected: it never got it. */
+const correctionNotYet = (status) => status === "pending" || status === "claimed";
+const correctionNever = (status) => status === "delivery_failed" || status === "rejected";
+/** The status grouping the view speaks in: delivered | pending | failed (an unknown state invents nothing). */
+const correctionGroup = (status) => (correctionNotYet(status) ? "pending" : correctionNever(status) ? "failed" : status === "delivered" ? "delivered" : null);
+
+function briefSourceWord(entry, lang) {
+  if (entry.source === "correction") {
+    if (correctionNotYet(entry.status)) return t(lang, "sb.brief.source.correctionPending");
+    if (correctionNever(entry.status)) return t(lang, "sb.brief.source.correctionFailed");
+    return t(lang, "sb.brief.source.correction");
+  }
+  return t(lang, `sb.brief.source.${BRIEF_SOURCE_WORDS.has(entry.source) ? entry.source : "unknown"}`);
+}
+
+/** The one-word delivery state a lone correction shows (it has no title strip to carry it). */
+function briefDeliveryNode(entry, lang) {
+  if (entry.source !== "correction") return null;
+  const group = correctionGroup(entry.status);
+  if (group === null) return null;
+  const word = { delivered: "sb.brief.delivery.delivered", pending: "sb.brief.delivery.pending", failed: "sb.brief.delivery.failed" }[group];
+  return h(
+    "p",
+    { class: `brief-entry-status${group === "failed" ? " tone-bad" : ""}` },
+    h("span", { text: t(lang, "sb.brief.source.correction") }),
+    h("span", { text: ` · ${t(lang, word)}` }),
+  );
+}
+
+/** "第 2 轮 · 续修 · 12-07 09:01" — the same title for every entry of a multi-entry brief. */
+function briefEntryTitle(entry, refMs, lang) {
+  const round = t(lang, entry.complete ? "sb.round" : "sb.roundAtLeast", { n: entry.round });
+  return `${round} · ${briefSourceWord(entry, lang)} · ${formatWhen(entry.atMs, refMs)}`;
+}
+
+/** The bad colour rides on the title only when the correction was never delivered. */
+const briefTitleClass = (entry) => (entry.source === "correction" && correctionNever(entry.status) ? "brief-entry-ttl tone-bad" : "brief-entry-ttl");
+
+/** The correction id is data: a label from the table plus the id as its own text node, never a placeholder. */
+const correctionIdNode = (entry, lang) => (entry.correctionId === null
+  ? null
+  : h("p", { class: "brief-entry-meta" }, h("span", { text: t(lang, "sb.brief.correctionIdLabel") }), h("span", { class: "mono", text: ` ${entry.correctionId}` })));
+
+/** One prompt: its Markdown body, or the truthful "the text was not stored" for a bodyless correction. */
+function briefEntryBody(entry, lang) {
+  if (!entry.present) return [correctionIdNode(entry, lang), h("p", { class: "muted", text: t(lang, "sb.brief.noBody") })];
   return [
-    renderMarkdown(vm.brief.text, h),
-    vm.brief.truncated ? h("p", { class: "muted", text: t(lang, "sb.brief.cut", { n: vm.brief.keptChars, total: vm.brief.totalChars }) }) : null,
+    renderMarkdown(entry.text, h),
+    correctionIdNode(entry, lang),
+    entry.truncated ? h("p", { class: "muted", text: t(lang, "sb.brief.cut", { n: entry.keptChars, total: entry.totalChars }) }) : null,
+  ];
+}
+
+/** The entries left out by the server's caps (the oldest), said in words — never a silent cut. */
+function briefCutNodes(brief, lang) {
+  return [
+    brief.omitted > 0 ? h("p", { class: "muted brief-omitted", text: t(lang, "sb.brief.omitted", { n: brief.omitted, total: brief.total }) }) : null,
+    brief.complete === false ? h("p", { class: "muted brief-incomplete", text: t(lang, "sb.brief.incomplete") }) : null,
+  ];
+}
+
+/**
+ * The Brief tab: the task's whole lineage, oldest first.
+ *   - one entry: drawn exactly as the old brief was (Markdown directly, no title strip);
+ *   - several: one header per entry — "第 N 轮 · 原任务书 / 续修 / 先停再续 / 纠偏 · 时间" — latest
+ *     expanded, the earlier ones folded; a header click opens or folds its own body.
+ */
+function briefNodes(vm, lang, sui, actions) {
+  const brief = vm.brief;
+  if (!brief.present) return [h("p", { class: "empty", text: t(lang, "sb.brief.missing") })];
+  const entries = brief.entries;
+  if (entries.length === 1) return [...briefCutNodes(brief, lang), briefDeliveryNode(entries[0], lang), ...briefEntryBody(entries[0], lang)];
+  const opens = sui.briefOpen ?? {};
+  const latest = entries[entries.length - 1].key;
+  return [
+    ...briefCutNodes(brief, lang),
+    ...entries.map((entry) => {
+      const open = typeof opens[entry.key] === "boolean" ? opens[entry.key] : entry.key === latest;
+      return h(
+        "section",
+        { class: "brief-entry" },
+        h(
+          "button",
+          { type: "button", class: "brief-entry-head", "aria-expanded": open ? "true" : "false", "data-fk": `brief:${entry.key}`, on: { click: () => actions.toggleBrief(entry.key, !open) } },
+          chevron(open),
+          h("span", { class: briefTitleClass(entry), text: briefEntryTitle(entry, vm.refMs, lang) }),
+        ),
+        open ? h("div", { class: "brief-entry-body" }, briefEntryBody(entry, lang)) : null,
+      );
+    }),
   ];
 }
 
@@ -474,6 +561,22 @@ export function followZone(root) {
   return { pin: below === null ? 0 : Math.max(0, below - head), row: host === undefined ? 0 : newestRowHeight(host) };
 }
 
+/**
+ * A tab / Activity-filter click keeps the column where the Owner was:
+ *   - the tab bar was already at the top of the column, or higher (scrollTop >= pin): after the draw
+ *     the column sits exactly at the pinned place — the tab bar against the top, never the very top;
+ *   - it was not scrolled that far: the scroll is not touched.
+ * A direct assignment (guard G7: no scrollTo, no smooth motion); the same on narrow and wide columns.
+ */
+export function keepTabBarPlace(root, draw) {
+  const before = root.scrollTop;
+  const pin = followZone(root).pin;
+  draw();
+  // A direct assignment either way: at/after the pin the column lands on the pin; higher up it stays
+  // exactly where the reader was (a redraw that would reset it is put back).
+  root.scrollTop = pin > 0 && before >= pin ? pin : before;
+}
+
 /** The Activity tab's own stable host inside the panel; the Deliverable / Brief tabs replace the panel. */
 function ensureActivityHost(panel) {
   const host = activityHosts.get(panel);
@@ -506,7 +609,7 @@ const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])
-  : JSON.stringify(["brief", vm.brief, lang]));
+  : JSON.stringify(["brief", vm.brief, sui.briefOpen, lang]));
 
 /**
  * Draw the detail into `root` (an <aside>): hidden and empty while no run is open. `sui` is
@@ -554,7 +657,7 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
   } else {
     changed = mount(frame.panel, panelSignature(vm, tab, lang, sui, wanted, views), () => (tab === "deliverable"
       ? deliverableNodes(vm, lang, sui, wanted, views, actions)
-      : briefNodes(vm, lang))) || changed;
+      : briefNodes(vm, lang, sui, actions))) || changed;
   }
 
   return changed;

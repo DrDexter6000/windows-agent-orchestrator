@@ -8,7 +8,8 @@
 //   - 读模型快照里该运行的行（run）与整份快照（会审组）：身份、活性、阶段、交付摘要、
 //     失败、谱系、被取代。时间相关的结论（已运行时长、阶段年龄）用发布快照时的同一个 now。
 //   - 这一刻读到的转录事件（events）：交付物细节（validateDeliveryFacts 校验过的提交、
-//     changedFiles、验证命令与结果）、任务书（最后一条绑定的 prompt.sent）、调研答复
+//     changedFiles、验证命令与结果）、任务书（第 239 批：这件事谱系里每一轮的最后一条绑定
+//     prompt.sent 加上每一轮的在途纠偏，按时间排，见 briefBlock）、调研答复
 //     （最后一条助手消息，与会审席取 Q1 同一个 extractFinalAssistantText）、失败诊断
 //     （diagnoseFailure）与隔离违规事件。
 //   - 交付对象的证明与逐文件增删行：调用方注入的 proveDelivery（createDeliveryProver：提交类型、
@@ -53,7 +54,7 @@ import {
   isValidDiagnosisCode,
   isolationViolationDetail,
 } from "../diagnosis.js";
-import { findLatestBound, validateDeliveryFacts } from "../transcript.js";
+import { extractCanonicalAgentId, findLatestBound, projectCorrections, validateDeliveryFacts } from "../transcript.js";
 import { isCanonicalCommitId, isValidRepoRelativePath, isValidRunId } from "../delivery.js";
 import { extractFinalAssistantText, stripConsultSeatContract } from "./consultService.js";
 import {
@@ -72,6 +73,14 @@ import { headOfRedactedText } from "./runActivityProjection.js";
 export const OWNER_ANSWER_MAX_CHARS = 64 * 1024;
 /** 任务书正文的字符上限（同上）。 */
 export const OWNER_BRIEF_MAX_CHARS = 64 * 1024;
+/** 任务书谱系至多列多少条提示（超出时整条略去最老的几条，`omitted` 照实给数）。 */
+export const OWNER_BRIEF_MAX_ENTRIES = 20;
+/** 任务书谱系全部正文的字符总上限（超出时整条略去最老的几条，`omittedReason: "bytes"`）。 */
+export const OWNER_BRIEF_TOTAL_MAX_CHARS = 256 * 1024;
+/** 一次详情请求至多回溯多少轮亲属转录（有界读取；更早的轮次不再读，`complete: false`）。 */
+export const OWNER_BRIEF_MAX_ROUNDS = 20;
+/** 每条提示的来源闭集（原任务书 / 续修 / 先停再续 / 在途纠偏）。 */
+export const OWNER_BRIEF_SOURCES = Object.freeze(["original", "continuation", "stop_then_continue", "correction"]);
 /** 文件清单至多列多少项（total 照实给全量）。 */
 export const OWNER_FILES_MAX = 500;
 /** 生图文件至多列多少项。 */
@@ -481,18 +490,189 @@ function researchDeliverable(events, run, redactor, env) {
 // ===== 任务书 =====
 
 /**
- * 最后一条绑定的 prompt.sent；没有就如实 missing。会审席（seatConsult 是它所在的那场会审）的
- * prompt 末尾是控制面实际追加的固定合同后缀（唯一落盘的控制面包装）：按该场会审记录里声明的
- * fields 用写入端同一个构造重建这段后缀，精确匹配才剥（stripConsultSeatContract）；匹配不上
- * 就保留全文。普通任务书正文里引用了标记也原样保留。
+ * 读一个祖先运行的转录：只走调用方注入的读取入口（服务端 = 读模型的 readRunEvents，与当前运行的
+ * 转录同一个授权与副本复核），再按 runContinue 读父运行时的同一道信封核对
+ * （extractCanonicalAgentId(events, runId)：每条事件都带同一个合法 agentId 且 runId 精确相等）。
+ * 读不到、不是数组、信封对不上一律 null——不猜、不从文件名推断内容。
  */
-function briefBlock(events, runId, redactor, seatConsult) {
-  const prompt = findLatestBound(events, "prompt.sent", runId)?.prompt;
-  let body = typeof prompt === "string" ? prompt : "";
-  if (seatConsult !== null) body = stripConsultSeatContract(body, seatConsult.declaredFields);
-  if (body.trim().length === 0) return { state: "missing", text: null, truncated: false, keptChars: 0, totalChars: 0 };
-  const head = safeBody(body, redactor, OWNER_BRIEF_MAX_CHARS);
-  return { state: "present", text: head.text, truncated: head.truncated, keptChars: head.text.length, totalChars: head.totalChars };
+async function readBoundRunEvents(readRunEvents, runId) {
+  if (typeof readRunEvents !== "function") return null;
+  let events;
+  try {
+    events = await readRunEvents(runId);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(events) || events.length === 0) return null;
+  return extractCanonicalAgentId(events, runId) === "unknown" ? null : events;
+}
+
+/**
+ * 谱系：从当前运行沿已声明的父边（parentRunId）走到根，再掉头按时间从根排到当前。快照里找不到
+ * 父行、成环、或超过 OWNER_BRIEF_MAX_ROUNDS 时停下并 complete: false；父转录读不出来时仍沿
+ * 快照的父边继续往上（轮次号照给），只是那一轮没有可列出的提示。
+ */
+async function lineageRounds({ run, runsById, events, readRunEvents }) {
+  const rounds = [];
+  const seen = new Set();
+  let cursor = run;
+  let cursorEvents = events;
+  let complete = true;
+  for (;;) {
+    seen.add(cursor.runId);
+    rounds.push({ run: cursor, events: cursorEvents });
+    const parentRunId = typeof cursor.parentRunId === "string" ? cursor.parentRunId : null;
+    if (parentRunId === null) break;
+    if (rounds.length >= OWNER_BRIEF_MAX_ROUNDS) {
+      complete = false;
+      break;
+    }
+    const parent = runsById instanceof Map ? runsById.get(parentRunId) : undefined;
+    if (parent === undefined || seen.has(parent.runId)) {
+      complete = false;
+      break;
+    }
+    cursorEvents = await readBoundRunEvents(readRunEvents, parent.runId);
+    if (cursorEvents === null) complete = false;
+    cursor = parent;
+  }
+  rounds.reverse();
+  return { rounds, complete };
+}
+
+/** 这一轮是原任务书、续修、还是先停再续：父转录里以该子运行名为键的 run.correction_continued 才算先停再续。 */
+function briefSourceOf(roundRun, eventsByRun) {
+  const parentRunId = typeof roundRun.parentRunId === "string" ? roundRun.parentRunId : null;
+  if (parentRunId === null) return "original";
+  const parentEvents = eventsByRun.get(parentRunId);
+  const continued = Array.isArray(parentEvents) && parentEvents.some((event) => event !== null && typeof event === "object"
+    && event.type === "run.correction_continued" && event.runId === parentRunId && event.childRunId === roundRun.runId);
+  return continued ? "stop_then_continue" : "continuation";
+}
+
+/** 一条提示的正文出口：与旧 briefBlock 同一条链（safeBody），totalChars/truncated 照实给。 */
+function briefTextOf(raw, redactor) {
+  if (raw.trim().length === 0) {
+    return { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 };
+  }
+  const head = safeBody(raw, redactor, OWNER_BRIEF_MAX_CHARS);
+  return { present: true, text: head.text, truncated: head.truncated, keptChars: head.text.length, totalChars: head.totalChars };
+}
+
+/**
+ * 一轮里的在途纠偏：正文落在同一条转录的 run.correction_requested.prompt（runCorrection 排队时写入、
+ * 落盘前已脱敏）。projectCorrections 是这条纠偏链的唯一形状校验；只有在它认得的 correctionId 才
+ * 进谱系。有正文就给正文；只有 claimed / delivered 等事件、没有 request 正文时如实给一个没有正文的
+ * 条目（时间 + correctionId），绝不猜。
+ */
+function briefCorrectionsOf(roundRun, roundEvents, roundInfo, redactor) {
+  const records = projectCorrections(roundEvents, roundRun.runId);
+  if (records.size === 0) return [];
+  const facts = new Map();
+  for (const event of roundEvents) {
+    if (event === null || typeof event !== "object" || event.runId !== roundRun.runId) continue;
+    const correctionId = event.correctionId;
+    if (typeof correctionId !== "string" || !records.has(correctionId)) continue;
+    let fact = facts.get(correctionId);
+    if (fact === undefined) {
+      fact = { at: text(event.ts), seq: Number.isInteger(event.seq) ? event.seq : null, prompt: null };
+      facts.set(correctionId, fact);
+    }
+    if (event.type === "run.correction_requested" && typeof event.prompt === "string") fact.prompt = event.prompt;
+  }
+  return [...facts.entries()].map(([correctionId, fact]) => ({
+    source: "correction",
+    round: roundInfo.number,
+    roundComplete: roundInfo.complete,
+    at: fact.at,
+    correctionId,
+    // The durable state straight from projectCorrections (the chain's one shape authority):
+    // pending | claimed | delivered | delivery_failed | rejected. The UI words it; the DTO never guesses.
+    correctionStatus: records.get(correctionId)?.status ?? null,
+    ...briefTextOf(fact.prompt ?? "", redactor),
+    __ms: msOf(fact.at),
+    __seq: fact.seq,
+    __order: null,
+  }));
+}
+
+/**
+ * 这件事谱系里的全部提示，按时间从早到晚：
+ *   - 每一轮的最后一条绑定 prompt.sent（TD-54 的两条取后一条，与旧 briefBlock 同一读法）；
+ *     会审席的固定合同后缀按该轮所在会审记录声明的 fields 精确剥离（stripConsultSeatContract）；
+ *   - 每一轮的在途纠偏（见 briefCorrectionsOf）。
+ * 来源 / 轮次 / 时间随每条给出；纠偏另带它在纠偏链里的送达状态（correctionStatus：pending |
+ * claimed | delivered | delivery_failed | rejected），让看板能说"还没送达 / 没送达"，不让人误以为
+ * worker 收到了。条数与总字节有上限：超出时整条略去最老的几条，omitted 与
+ * omittedReason 说清楚略掉了几条、按哪条上限；单条正文仍在 OWNER_BRIEF_MAX_CHARS 处截断
+ * （truncated / keptChars / totalChars 照旧）。
+ */
+async function briefBlock({ run, runsById, events, redactor, consults, readRunEvents }) {
+  const { rounds, complete } = await lineageRounds({ run, runsById, events, readRunEvents });
+  const eventsByRun = new Map(rounds.map((round) => [round.run.runId, round.events]));
+  const entries = [];
+  let order = 0;
+  for (const round of rounds) {
+    const roundInfo = continuationRound(round.run, runsById);
+    const source = briefSourceOf(round.run, eventsByRun);
+    const roundEvents = Array.isArray(round.events) ? round.events : [];
+    const seatConsult = consults.find((consult) => hasSeat(consult, round.run.runId)) ?? null;
+    const promptEvent = findLatestBound(roundEvents, "prompt.sent", round.run.runId);
+    let body = typeof promptEvent?.prompt === "string" ? promptEvent.prompt : "";
+    if (seatConsult !== null) body = stripConsultSeatContract(body, seatConsult.declaredFields);
+    if (body.trim().length > 0) {
+      entries.push({
+        source,
+        round: roundInfo.number,
+        roundComplete: roundInfo.complete,
+        at: text(promptEvent?.ts),
+        correctionId: null,
+        correctionStatus: null,
+        ...briefTextOf(body, redactor),
+        __ms: msOf(promptEvent?.ts),
+        __seq: Number.isInteger(promptEvent?.seq) ? promptEvent.seq : null,
+        __order: order,
+      });
+      order += 1;
+    }
+    for (const correction of briefCorrectionsOf(round.run, roundEvents, roundInfo, redactor)) {
+      correction.__order = order;
+      entries.push(correction);
+      order += 1;
+    }
+  }
+  // 时间升序；同一时刻按轮次、事件号、谱系顺序（确定性，不靠数组顺序碰巧对）。
+  entries.sort((a, b) => (a.__ms ?? Infinity) - (b.__ms ?? Infinity)
+    || a.round - b.round
+    || (a.__seq ?? Infinity) - (b.__seq ?? Infinity)
+    || a.__order - b.__order);
+  const total = entries.length;
+  // 上限：从最新往回收整条；放不下的最老条目整条略去（不切半条），原因如实给。
+  const kept = [];
+  let used = 0;
+  let omittedReason = null;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (kept.length >= OWNER_BRIEF_MAX_ENTRIES) {
+      omittedReason = "count";
+      break;
+    }
+    if (used + entries[index].keptChars > OWNER_BRIEF_TOTAL_MAX_CHARS) {
+      omittedReason = "bytes";
+      break;
+    }
+    kept.push(entries[index]);
+    used += entries[index].keptChars;
+  }
+  kept.reverse();
+  const omitted = total - kept.length;
+  return {
+    state: kept.length > 0 ? "present" : "missing",
+    entries: kept.map(({ __ms, __seq, __order, ...entry }) => entry),
+    total,
+    omitted,
+    omittedReason: omitted > 0 ? (omittedReason ?? "count") : null,
+    complete,
+  };
 }
 
 // ===== 失败诊断 =====
@@ -584,10 +764,12 @@ function boundRefSeq(run) {
  * @param {string|null} [input.repoRoot] — 项目仓库根（服务端持有，不进 DTO）
  * @param {Function|null} [input.proveDelivery] — ({ runId, repoRoot, baseCommit, commit, changedFiles }) →
  *   Promise<{ok: true, stats: Map}|{ok: false, reason}>（createDeliveryProver 的结果）
+ * @param {Function|null} [input.readRunEvents] — (runId) => Promise<object[]|null>：读祖先运行转录的
+ *   唯一入口（服务端注入读模型的 readRunEvents）；缺省时只给当前运行的提示，谱系标 complete:false
  * @returns {Promise<object>}
  */
 export async function projectWorkerDetail({
-  run, snapshot, runsById, events, now, env, repoRoot = null, proveDelivery = null,
+  run, snapshot, runsById, events, now, env, repoRoot = null, proveDelivery = null, readRunEvents = null,
 }) {
   const redactor = createSecretRedactor(env ?? process.env);
   const consults = Array.isArray(snapshot?.consults) ? snapshot.consults : [];
@@ -647,6 +829,7 @@ export async function projectWorkerDetail({
     else elapsedMs = Math.max(0, now - startedMs);
   }
   const titles = ownerRunTitles(run, runsById);
+  const brief = await briefBlock({ run, runsById, events, redactor, consults, readRunEvents });
 
   return {
     runId: run.runId,
@@ -683,6 +866,6 @@ export async function projectWorkerDetail({
     delivery: deliveryAxis(axisRun, runsById),
     consult: seatOf === null ? null : consultAxis(seatOf, run.runId),
     deliverable,
-    brief: briefBlock(events, run.runId, redactor, seatOf),
+    brief,
   };
 }
