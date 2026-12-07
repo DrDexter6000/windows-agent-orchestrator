@@ -1540,10 +1540,9 @@ test("标题（第 236a 批）：第一行只是一句“去读某个任务书�
   // 规格里的两个例子。
   assert.deepEqual(facts(String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`), brief("E4-3-fb-weekly-cross"));
   assert.deepEqual(facts("请读 `docs/plan/b236-a.md` 并照做"), brief("b236-a"));
-  // 第三个例子：去掉路径后剩下的字超过 40 → 照旧。（规格里那句被 …… 省略了，这里写成完整的长句。）
-  const longSentence = "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题";
-  assert.ok(longSentence.replace("README.md", "").replace(/\s+/g, " ").trim().length > 40, "夹具前提：去掉路径后超过 40 字");
-  assert.deepEqual(facts(longSentence), { title: longSentence, titleBasis: "first_line" });
+  // 第三个例子：只有一个裸文件名（不带目录）→ 照旧。（原先靠"去掉路径后剩下的字超过 40"挡掉；现在判据变了，裸文件名本身就不算路径。）
+  const bareSentence = "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题";
+  assert.deepEqual(facts(bareSentence), { title: bareSentence, titleBasis: "first_line" });
 
   // 带引号的路径：双引号 / 单引号 / 反引号；引号里目录或文件名带空格也认。
   assert.deepEqual(facts(String.raw`请先读 "D:\My Docs\briefs\2026-12-07_task-fix-login.txt" 再动手`), brief("fix-login"));
@@ -1553,7 +1552,7 @@ test("标题（第 236a 批）：第一行只是一句“去读某个任务书�
   assert.deepEqual(facts("Read and follow /home/owner/briefs/b236-a.md"), brief("b236-a"));
   assert.deepEqual(facts("按 ./briefs/task-fix.md 做"), brief("fix"));
   assert.deepEqual(facts(String.raw`读 docs\plan\b236-a.md`), brief("b236-a"));
-  assert.deepEqual(facts("看 briefs/2026.12.07-登录修复.md"), brief("登录修复"), "日期段用点号分隔也认");
+  assert.deepEqual(facts("读 briefs/2026.12.07-登录修复.md"), brief("登录修复"), "日期段用点号分隔也认");
   // 日期段：2026-12-07-、20261207-、2026-12-07_；泛称词 brief- task- 任务书-（大小写不限、可叠加）。
   assert.deepEqual(facts("读 docs/2026_12_07_x.md"), brief("x"));
   assert.deepEqual(facts("读 docs/Brief-2026-12-07-Task_x.md"), brief("x"), "泛称词与日期段可交错叠加");
@@ -1567,17 +1566,19 @@ test("标题（第 236a 批）：第一行只是一句“去读某个任务书�
   assert.deepEqual(facts("---\n读 docs/b236-a.md"), brief("b236-a"));
   assert.deepEqual(facts("Read and follow D:\\p\\b.md\r\n\r\n正文"), brief("b"), "CRLF");
   assert.deepEqual(facts("修登录崩溃\n读 docs/b236-a.md"), { title: "修登录崩溃", titleBasis: "first_line" });
-  // 去掉路径后剩下的字恰 40 → 算；41 → 照旧。
-  assert.deepEqual(facts(`${"x".repeat(40)} docs/plan.md`), brief("plan"));
-  assert.deepEqual(facts(`${"x".repeat(41)} docs/plan.md`), { title: `${"x".repeat(41)} docs/plan.md`, titleBasis: "first_line" });
+  // 路径之前的文字（去掉首尾空白）恰 40 个字符 → 算；41 个 → 照旧。（原先是"去掉路径后剩下的字"，现在只数路径之前。）
+  assert.deepEqual(facts(`读${"x".repeat(39)} docs/plan.md`), brief("plan"));
+  assert.deepEqual(facts(`读${"x".repeat(40)} docs/plan.md`), { title: `读${"x".repeat(40)} docs/plan.md`, titleBasis: "first_line" });
+  // 路径后面再长都不影响。
+  assert.deepEqual(facts(`读 docs/plan.md ${"然后做很多别的事情。".repeat(60)}`), brief("plan"));
 
-  // 不算的：只有日期没有别的字（文件名去完日期段后为空）退回现有规则；别的扩展名；URL；一行里有两个路径。
+  // 不算的：只有日期没有别的字（文件名去完日期段后为空）退回现有规则；别的扩展名；URL；路径前没有"去读"的词。
   assert.deepEqual(facts(String.raw`Read and follow D:\p\briefs\2026-12-07.md`), { title: "Read and follow …/2026-12-07.md", titleBasis: "first_line" });
   assert.deepEqual(facts("读 docs/20261207.txt"), { title: "读 docs/20261207.txt", titleBasis: "first_line" });
   assert.deepEqual(facts("读 docs/2026-12-07-.md"), { title: "读 docs/2026-12-07-.md", titleBasis: "first_line" });
   assert.deepEqual(facts(String.raw`Read and follow D:\p\brief.json`), { title: "Read and follow …/brief.json", titleBasis: "first_line" });
   assert.deepEqual(facts("Read https://example.com/docs/guide.md"), { title: "Read https://example.com/docs/guide.md", titleBasis: "first_line" });
-  assert.deepEqual(facts("对比 docs/a.md 和 docs/b.md"), { title: "对比 docs/a.md 和 docs/b.md", titleBasis: "first_line" }, "两个路径：认不出读哪个，照旧");
+  assert.deepEqual(facts("对比 docs/a.md 和 docs/b.md"), { title: "对比 docs/a.md 和 docs/b.md", titleBasis: "first_line" }, "路径前没有\"去读\"的词：照旧（原先的理由是两个路径认不出读哪个）");
   assert.deepEqual(facts("读 docs/plan.mdx 和 docs/x"), { title: "读 docs/plan.mdx 和 docs/x", titleBasis: "first_line" });
   assert.deepEqual(facts("# 修登录崩溃\n读 docs/b.md"), { title: "修登录崩溃", titleBasis: "heading" });
 
@@ -1596,7 +1597,45 @@ test("标题（第 236a 批）：第一行只是一句“去读某个任务书�
     "先读 SKILL.md 再动手",
     "Read and follow SKILL.md",
     "读 `README.md`",
-    "读 docs/a.md 和 README.md", // 带目录的一个 + 裸文件名一个：仍是两处提到文件，认不出读哪个
+  ]) {
+    assert.deepEqual(facts(line), { title: line, titleBasis: "first_line" }, line);
+  }
+  // 只看第一个带目录的路径：它前面的裸文件名不算，它后面再出现别的文件（裸的或带目录的）都不影响。
+  // （原先"一行里有两处提到文件就认不出读哪个、照旧"，这条判据已删。）
+  assert.deepEqual(facts("读 docs/a.md 和 README.md"), brief("a"));
+  assert.deepEqual(facts("Read AGENTS.md then docs/plan/b236-a.md and src/a.ts"), brief("b236-a"));
+
+  // 第 236a 批续修三：判据 = 第一个带目录的 .md / .txt 路径，其之前的文字 ≤ 40 个字符且含"去读"的词
+  // （read / follow / brief 按整词、不分大小写；中文 读 / 按 / 照 / 任务书）。路径后面写多长的要求都不影响。
+  const dir = String.raw`D:\projects\app\.wao\briefs`;
+  const real = [
+    // 真实写法一：一整句长话（400–700 字），任务书路径在开头。
+    [`Read and follow ${dir}\\2026-12-07-E4-3-fb-weekly-cross.md exactly (our FB posts: official weekly count vs Metricool, …). Start by reading AGENTS.md, the header of src/runtime/warehouse/verification.ts and the new src/ru… ${"Do not touch anything outside src/runtime/warehouse and test/warehouse; report every changed file. ".repeat(5)}`, "E4-3-fb-weekly-cross"],
+    [`Read ${dir}\\2026-12-06-D2b-1b-sub-targets.md and implement it exactly, in this worktree. Read AGENTS.md "Real Customer Data Boundary" first: no data-local, no real customer rows in fixtures. ${"Keep the change inside the declared allowedPaths and list the verification commands you ran. ".repeat(5)}`, "D2b-1b-sub-targets"],
+    [`Lead 的修正（这一轮的范围就是下面四条；任务书 C:\\Users\\lead\\scratchpad\\brief-health-ssot.md 里的其余内容本轮不动）。${"第一条：把健康检查的口径写进 SSOT，不要改代码，也不要碰无关文件，改完逐条说明。".repeat(12)}`, "health-ssot"],
+    [`你是只读顾问。请先完整读这份任务书：C:\\Users\\lead\\scratchpad\\ssot-consult-brief.md ，严格按里面的问题逐条回答。${"不要修改任何文件，只给出结论和理由，结论用 PASS / FIX_FIRST 标明。".repeat(14)}`, "ssot-consult-brief"],
+    // 真实写法二：路径前写的是 "task brief"，路径常包在反引号里。
+    ["Your task brief is `D:/projects/app/.wao/briefs/2026-12-06-D2b-1a-ii-silent.md`. Read it in full, then implement exactly what it says and report back.", "D2b-1a-ii-silent"],
+    ["Your task brief is the file `.tmp/tasks/2026-12-06-x.md` — read it in full before touching anything.", "x"],
+    ["Read the task brief at D:/projects/app/.wao/briefs/2026-11-30-W1-calendar-funnel.md and implement it exactly, in this worktree.", "W1-calendar-funnel"],
+  ];
+  for (const [line, stem] of real) assert.deepEqual(facts(line), brief(stem), line.slice(0, 80));
+  for (const [line] of real.slice(0, 4)) assert.ok(line.length >= 400, `夹具前提：前四条是 400 字以上的长句（${line.length}）`);
+  // "去读"的词：整词、不分大小写；brief / 任务书 在路径之前才算。
+  for (const line of ["READ docs/plan/x.md", "follow docs/plan/x.md", "Brief at docs/plan/x.md", "see the brief: docs/plan/x.md", "照 docs/plan/x.md 做", "任务书见 docs/plan/x.md"]) {
+    assert.deepEqual(facts(line), brief("x"), line);
+  }
+  // 反例：路径前没有"去读"的词 / 词不是整词 / 路径之前超过 40 个字符 / 词在路径之后 / 第一个带目录的路径前没有词（后面的路径不救场）。
+  for (const line of [
+    "Fix docs/usage/lanes.md so that the table lists every lane, then run the tests.",
+    "Please update the section in docs/plan/x.md so that it matches the new behavior.",
+    "Reading docs/plan/x.md",
+    "Already merged docs/plan/x.md",
+    "followed docs/plan/x.md",
+    "Summary briefing in docs/plan/x.md",
+    "Read the following long preamble about several unrelated matters: docs/plan/x.md",
+    "Update docs/plan/x.md as described in the task brief",
+    "Fix docs/usage/lanes.md first, then read docs/plan/x.md",
   ]) {
     assert.deepEqual(facts(line), { title: line, titleBasis: "first_line" }, line);
   }
@@ -1617,15 +1656,23 @@ test("标题（第 236a 批）：第一行只是一句“去读某个任务书�
 
 test("标题（第 236a 批）：brief_file 标题照样走脱敏、清控制字符、限 80 字；路径前后的秘密形状仍被脱敏", () => {
   const facts = deriveOwnerTitleFacts;
-  // 路径前后有秘密形状、去掉路径后剩下的字 ≤ 40：标题只取文件名，秘密一个字都不在。
+  // 路径前后有秘密形状、路径之前的文字 ≤ 40 且含"读"：标题只取文件名，秘密一个字都不在。
   const around = facts("sk-placeholder0123456789 请读 docs/plan/b236-a.md ghp_abcdefghijklmnopqrstuvwxyz 照做");
   assert.deepEqual(around, { title: "b236-a", titleBasis: "brief_file" });
-  // 去掉路径后超过 40 字：照旧，现有的形状脱敏照样挡。
+  // 路径后面很长、还带秘密形状：照样只取文件名。
+  const longAfter = facts(`读 docs/plan/b236-a.md ${"然后做别的事情。".repeat(50)} ghp_abcdefghijklmnopqrstuvwxyz`);
+  assert.deepEqual(longAfter, { title: "b236-a", titleBasis: "brief_file" });
+  // 路径之前没有"去读"的词：照旧，现有的形状脱敏照样挡。（原先这条靠"去掉路径后超过 40 字"走第一行规则。）
   const longTail = "，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题和回滚办法";
-  const kept = facts(`sk-placeholder0123456789 请读 docs/plan/b236-a.md ${longTail}`);
+  const kept = facts(`sk-placeholder0123456789 对比 docs/plan/b236-a.md ${longTail}`);
   assert.equal(kept.titleBasis, "first_line");
-  assert.ok(kept.title.startsWith("[REDACTED] 请读 docs/plan/b236-a.md"), kept.title);
+  assert.ok(kept.title.startsWith("[REDACTED] 对比 docs/plan/b236-a.md"), kept.title);
   assert.ok(!kept.title.includes("sk-placeholder"));
+  // 路径之前超过 40 字、即使含"读"：照旧，路径之前的秘密形状照样被挡。
+  const longLead = facts(`sk-placeholder0123456789 ${"先把前情交代清楚，".repeat(5)}请读 docs/plan/b236-a.md`);
+  assert.equal(longLead.titleBasis, "first_line");
+  assert.ok(longLead.title.startsWith("[REDACTED] 先把前情交代清楚"), longLead.title);
+  assert.ok(!longLead.title.includes("sk-placeholder"));
   // 文件名自己带秘密形状：标题里是占位，不是原串。
   for (const line of ["请读 docs/plan/ghp_abcdefghijklmnopqrstuvwxyz.md", String.raw`Read and follow D:\p\sk-placeholder0123456789.txt`]) {
     const got = facts(line);
@@ -1652,7 +1699,8 @@ test("标题（第 236a 批）：brief_file 标题照样走脱敏、清控制字
 });
 
 test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截断点上的秘密形状不漏半截", () => {
-  // 第 236a 批：下面折路径的断言用 .json——整行只是 .md / .txt 路径的标题现在走 brief_file 规则（见上面两个用例）；长句与两个路径的行不受影响，仍用 .md。
+  // 第 236a 批：下面折路径的断言用 .json——路径前带"去读"的词的 .md / .txt 行现在走 brief_file 规则（见上面两个用例）；
+  // 路径前没有"去读"的词的行（以及 # 标题行）不受影响，仍用 .md。
   // 假令牌带 placeholder 字样（脱敏守卫认可的合法夹具写法）；sk- 后 20 位，够
   // redactSecretShapes 的 16 位下限。秘密形状前面要有词边界（紧贴字母的话规则不认）：
   // 69 个 x + 空格，秘密从第 70 字开始、到第 93 字结束。
@@ -1705,8 +1753,8 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
 
   // 真实被毁形状（140b 修正三）：不能越过文件名吞掉后面的句子。
   assert.equal(
-    deriveOwnerTitle(String.raw`Read the task brief at D:\p\docs\2026-11-18-G1-fix.md in full and do exactly what it says. Write only under src/a/ and src/b/ …`),
-    "Read the task brief at …/2026-11-18-G1-fix.md in full and do exactly what it sa…",
+    deriveOwnerTitle(String.raw`Read the task brief at D:\p\docs\2026-11-18-G1-fix.json in full and do exactly what it says. Write only under src/a/ and src/b/ …`),
+    "Read the task brief at …/2026-11-18-G1-fix.json in full and do exactly what it …",
     "长句子不再被当成目录段（80 字帽内保留文件名与后文）",
   );
   assert.equal(
@@ -1940,6 +1988,7 @@ test("标题（第 236a 批）：转录里的 prompt 只是一句读任务书文
       run_b1: String.raw`Read and follow D:\private-dir\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`,
       run_b2: String.raw`Read and follow D:\private-dir\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md` + "\n\n# 背景\n后面的内容不影响标题",
       run_b4: "# 会审：SKILL.md 补一句会审收口规则\n\n正文",
+      run_b5: String.raw`Read and follow D:\private-dir\.wao\briefs\2026-12-07-E4-3-fb-weekly-cross.md exactly (our FB posts: official weekly count vs Metricool). Start by reading AGENTS.md, the header of src/runtime/warehouse/verification.ts. ` + "Do not touch anything outside src/runtime/warehouse. ".repeat(10),
       run_b3: "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题",
     };
     for (const [runId, prompt] of Object.entries(prompts)) {
@@ -1954,7 +2003,8 @@ test("标题（第 236a 批）：转录里的 prompt 只是一句读任务书文
     for (const runId of ["run_b1", "run_b2"]) {
       assert.deepEqual([runOf(snap, runId).title, runOf(snap, runId).titleBasis], ["E4-3-fb-weekly-cross", "brief_file"], runId);
     }
-    assert.deepEqual([runOf(snap, "run_b3").title, runOf(snap, "run_b3").titleBasis], [prompts.run_b3, "first_line"], "去掉路径后超过 40 字：照旧");
+    assert.deepEqual([runOf(snap, "run_b3").title, runOf(snap, "run_b3").titleBasis], [prompts.run_b3, "first_line"], "只有裸文件名（不带目录）：照旧");
+    assert.deepEqual([runOf(snap, "run_b5").title, runOf(snap, "run_b5").titleBasis], ["E4-3-fb-weekly-cross", "brief_file"], "长句、路径在开头：取文件名");
     assert.deepEqual([runOf(snap, "run_b4").title, runOf(snap, "run_b4").titleBasis], ["会审：SKILL.md 补一句会审收口规则", "heading"], "标题行里顺带提到文档：照 heading 取");
     assert.ok(!JSON.stringify(snap).includes("private-dir"), "目录部分不进快照");
   } finally {
