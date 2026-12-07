@@ -150,6 +150,38 @@ function roundOf(delivery) {
     : null;
 }
 
+/**
+ * Every round of the open run's task, from the list's rows (rows with the same taskKey that are not reviewers): the
+ * chain the panel draws, one node per round, the open one marked. `word` is the i18n key of what is said about a round
+ * that is not the open one. Nothing when the task has one listed round, or the open run is not one of them (a reviewer).
+ */
+function roundsOf(rows, taskKey, currentRunId) {
+  if (taskKey === null || !Array.isArray(rows)) return [];
+  const mine = rows
+    .filter((row) => isObject(row) && text(row.taskKey) === taskKey && !isObject(row.consult))
+    .map((row) => ({
+      runId: row.runId,
+      number: Number.isInteger(row.round?.number) && row.round.number >= 1 ? row.round.number : 1,
+      complete: row.round?.complete !== false,
+      state: text(row.state),
+      decision: row.delivery?.acceptance?.status === "accepted" || row.delivery?.acceptance?.status === "rejected" ? row.delivery.acceptance.status : null,
+      startedMs: msOf(row.startedAt),
+    }))
+    .sort((a, b) => a.number - b.number || (a.startedMs ?? 0) - (b.startedMs ?? 0));
+  if (mine.length < 2 || !mine.some((round) => round.runId === currentRunId)) return [];
+  const last = mine.length - 1;
+  return mine.map((round, index) => {
+    const running = !TERMINAL.has(round.state);
+    const word = round.decision === "accepted" ? "sb.prev.accepted"
+      : round.decision === "rejected" ? "sb.prev.rejected"
+        : running ? "wk.stage.active"
+          : round.state === "failed" || round.state === "timed_out" ? "wk.out.failed"
+            : round.state === "aborted" ? "wk.out.stopped"
+              : index < last ? "sb.prev.superseded" : "sb.prev.pending";
+    return { runId: round.runId, number: round.number, complete: round.complete, current: round.runId === currentRunId, word };
+  });
+}
+
 /** A delivery problem, in one word, from the facts the body carries. */
 function deliveryProblemOf(delivery, deliverable) {
   if (!isObject(delivery)) return null;
@@ -362,7 +394,7 @@ const TABS = Object.freeze(["activity", "deliverable", "brief"]);
  *   names for it); nowMs is the client clock (only the fallback of the publication time)
  * @returns {object|null} null when no worker is open
  */
-export function buildSidebar({ feed, open, nowMs, attention = null }) {
+export function buildSidebar({ feed, open, nowMs, attention = null, rows = null }) {
   if (open === null || open === undefined) return null;
   const seq = Number.isInteger(open.seq) && open.seq > 0 ? open.seq : null;
   const base = { runId: open.runId, note: open.note ?? null, ref: workerRef(open.runId, seq) };
@@ -420,6 +452,8 @@ export function buildSidebar({ feed, open, nowMs, attention = null }) {
     track: trackFromBody(body, decideAttached),
     notes: runNotesOf(body.run),
     round: roundOf(body.delivery),
+    // All the rounds of this task that the list shows (the open one marked): a click opens that round.
+    rounds: roundsOf(rows, text(identity.taskKey), open.runId),
     problem: deliveryProblemOf(body.delivery, body.deliverable),
     consult: consultFacts(body.consult),
     // Still running opens on Activity, ended on Deliverable (until the Owner picks a tab).

@@ -20,7 +20,7 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, faceWord, groupVoiceOf, h, mount, rowVoiceOf, symbol } from "./views.js";
+import { claim, chevron, faceWord, h, mount, symbol, taskVoiceOf } from "./views.js";
 import { formatDuration, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
@@ -137,45 +137,48 @@ const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips
 
 // ===== the rows =====
 
-/** A solo row: the square and the words come from the run's status (the map and the Now page read the same). */
-function soloRow(card, openRunId, lang, actions) {
+/** A starting run (the Starting line's own card): one row, the run's own status. */
+function startingRow(card, openRunId, lang, actions) {
+  const open = openRunId === card.runId;
   return h(
     "button",
-    { type: "button", class: openRunId === card.runId ? "row row-open" : "row", "aria-pressed": openRunId === card.runId ? "true" : "false", "data-fk": `row:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
+    { type: "button", class: open ? "row row-open" : "row", "aria-pressed": open ? "true" : "false", "data-fk": `row:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
     symbol(card.tone, faceWord(card, lang)),
     h("span", { class: "row-title", title: card.title, text: card.title }),
-    h("span", { class: "row-sub", text: [card.lane ?? "", rowVoiceOf(card, lang)].filter((part) => part !== "").join(" · ") }),
+    h("span", { class: "row-sub", text: [card.lane ?? "", taskVoiceOf({ kind: "card", card, review: null }, lang)].filter((part) => part !== "").join(" · ") }),
   );
 }
 
-function groupRow(entry, openRunId, lang, actions) {
-  const square = symbol(entry.face.tone, faceWord(entry.face, lang));
-  const word = groupVoiceOf(entry, lang);
-  const rep = entry.cards[0].runId;
+/**
+ * One row per TASK: the square is the task's (its worst part's), the title the newest round's, the words the
+ * newest round's plus its reviewers'; "round N" when there were several. A click opens the newest round (a
+ * review's first reviewer); the row is the open one while ANY of the task's runs is open — the detail's own links
+ * walk to the earlier rounds and the reviewers.
+ */
+function taskRow(entry, openRunId, lang, actions) {
+  const runId = entry.openId;
+  const open = openRunId !== null && entry.runIds.includes(openRunId);
+  const title = entry.kind === "group" ? entry.title : entry.card.title;
+  const lane = entry.kind === "group" ? entry.cards[0].lane : entry.card.lane;
   return h(
     "button",
-    { type: "button", class: openRunId === rep ? "row row-open" : "row", "aria-pressed": openRunId === rep ? "true" : "false", "data-fk": `row:${rep}`, on: { click: () => actions.openRun(rep) } },
-    square,
-    h("span", { class: "row-title", title: entry.title, text: entry.title }),
-    h("span", { class: "row-sub", text: [entry.cards[0].lane ?? "", word].filter((part) => part !== "").join(" · ") }),
+    { type: "button", class: open ? "row row-open" : "row", "aria-pressed": open ? "true" : "false", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
+    symbol(entry.face.tone, faceWord(entry.face, lang)),
+    h("span", { class: "row-title", title, text: title }),
+    entry.rounds > 1 ? h("span", { class: "round-tag", text: t(lang, "wk.round", { n: entry.rounds }) }) : null,
+    h("span", { class: "row-sub", text: [lane ?? "", taskVoiceOf(entry, lang)].filter((part) => part !== "").join(" · ") }),
   );
 }
 
 /** The visible order is the list's own sequence (running, the open Starting line's cards, finished). */
 function rowNodes(vm, lang, actions) {
   const byId = new Map();
-  for (const entry of [...vm.running.entries, ...vm.finished.entries]) {
-    byId.set(entry.kind === "group" ? entry.cards[0].runId : entry.card.runId, entry);
-  }
+  for (const entry of [...vm.running.entries, ...vm.finished.entries]) byId.set(entry.openId, entry);
   const openRunId = vm.open?.runId ?? null;
   return vm.sequence.map((runId) => {
     const found = byId.get(runId);
-    if (found === undefined) {
-      // A Starting card of the open line: solo by construction (a seat stays in its group).
-      const card = vm.starting.cards.find((c) => c.runId === runId);
-      return soloRow(card, openRunId, lang, actions);
-    }
-    return found.kind === "group" ? groupRow(found, openRunId, lang, actions) : soloRow(found.card, openRunId, lang, actions);
+    // A Starting card of the open line: its own row.
+    return found === undefined ? startingRow(vm.starting.cards.find((card) => card.runId === runId), openRunId, lang, actions) : taskRow(found, openRunId, lang, actions);
   });
 }
 

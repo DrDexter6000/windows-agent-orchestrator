@@ -47,6 +47,8 @@
   --sk-band: rgba(255, 255, 255, 0.7);
   /* The one shadow: a floating filter menu (236c, the prototype's single tier). */
   --pop-shadow: rgba(0, 0, 0, 0.35);
+  /* The platform map's tint under the Lead's column. */
+  --zone: rgba(29, 28, 24, 0.05);
 
   /* One curve for every duration (the motion section at the end): cubic ease-out, no bounce. */
   --ease: cubic-bezier(0.215, 0.61, 0.355, 1);
@@ -61,6 +63,8 @@
   --rail-w: 88px;
   --tabbar-h: 52px;
   --pad: 16px;
+  /* The detail column's sticky head: its height, which the tab bar and the filter block stack under. */
+  --sb-head-h: 67px;
 }
 
 :root[data-theme="dark"] {
@@ -82,6 +86,7 @@
   --sk: #20201b;
   --sk-band: rgba(236, 230, 214, 0.08);
   --pop-shadow: rgba(0, 0, 0, 0.35);
+  --zone: rgba(236, 230, 214, 0.045);
 }
 
 /* color-scheme follows the theme (dark by default, light after a switch). */
@@ -159,9 +164,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* Stopped / unknown / not yet: an empty square, outline only; unobserved one is dashed. */
 .sym-idle { background: none; border: 1.5px solid var(--faint); }
 .sym-unknown { background: none; border: 1.5px dashed var(--faint); }
-/* A live / paused square: the good colour (with the pulse, motion section), or the warning colour as an outline. */
-.sym-live { background: var(--ok); }
-.sym-paused { background: none; border: 1.5px solid var(--warn); }
 
 /* ===== the shell: rail | list column | detail column, each column its own scroll box ===== */
 
@@ -174,6 +176,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 /* The list column owns the top bar (the prototype's geometry); both columns scroll inside the shell. */
 .listcol, .detailcol { min-width: 0; overflow-y: auto; overflow-x: hidden; height: 100%; }
+/* The detail column is the offset parent of its parts: followZone reads their offsets against it. */
+.detailcol { position: relative; }
 
 /* The list column's one horizontal gutter — the same variable on narrow and wide, set here once.
    The bottom tab bar stays full-width; the top bar sits inside this column. */
@@ -471,6 +475,16 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .card-main:hover .card-title { text-decoration: underline; }
 
+/* The whole card opens its run (237): the main button's hit area is stretched over the card by a pseudo-element
+   — no handler on a non-button, no button inside a button. The reviewers and the details fold sit above it and
+   stay buttons of their own; so does the details' text (it can be selected). */
+.card, .wcard { position: relative; }
+.card-main::after, .wcard .main::after { content: ""; position: absolute; inset: 0; }
+.card .seat, .wcard .seat, .card .acc, .wcard .acc { position: relative; z-index: 1; }
+
+/* "Round 2": the small label of a task that has been through more than one round. */
+.round-tag { flex: none; padding: 0 5px; border: 1px solid var(--line2); color: var(--mute); font: 600 10.5px/16px var(--font); letter-spacing: 0.04em; white-space: nowrap; }
+
 .card-title {
   font: 600 15.5px/24px var(--font);
   flex: 1;
@@ -712,65 +726,6 @@ button.row:hover { background: var(--accent-soft); }
 .tag-warn { color: var(--warn); border-color: var(--warn); }
 .tag-bad { color: var(--bad); border-color: var(--bad); }
 
-/* ===== the Map page (batch 235b): projects → runs, after the Owner's prototype ===== */
-
-/* The project block: one bordered face, its head naming the project and counting its runs. */
-.proj {
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-  margin: 16px 0 14px;
-}
-
-.proj > .ph {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.proj > .ph b { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.proj > .ph .lab { flex: none; color: var(--mute); font: 400 12px/17px var(--font); }
-
-/* The progress row: one square per run, colored by its state. */
-.prog { display: flex; flex-wrap: wrap; gap: 3px; padding: 10px 12px 0; }
-
-/* The run rows: square (or the live square) + title + lane · one sentence, one click each. */
-.runs { display: flex; flex-direction: column; margin: 4px 0 0; }
-
-.rn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 34px;
-  padding: 0 8px 0 12px;
-  border: 0;
-  background: none;
-  color: var(--fg);
-  font: 400 13px/19px var(--font);
-  text-align: left;
-}
-
-button.rn-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
-
-.rn .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rn .sub { flex: none; max-width: 55%; color: var(--mute); font-size: 11.5px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* A merged review's own expander: the chevron button beside the row, the seats under it when open. */
-.rn-x {
-  flex: none;
-  padding: 4px;
-  border: 0;
-  background: none;
-  color: var(--mute);
-  cursor: pointer;
-}
-
-.rn-seats { padding: 0 0 4px 28px; }
-.rn-seat { min-height: 30px; font-size: 12.5px; }
-
 /* ===== the History page (batch 235b): search + chip filters + one compact column ===== */
 
 .wk-page { max-width: none; }
@@ -883,7 +838,7 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
   flex: none;
 }
 
-.sb-top { padding: 14px var(--pad) 0; }
+.sb-top { padding: 14px var(--pad) 12px; }
 .sb-top > .seatsw { margin-bottom: 10px; }
 
 .panel {
@@ -927,7 +882,9 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 .evidence-fact { color: var(--mute); }
 
 /* the segmented control (the sliding block: CSS positions it from [data-tab]) */
-.sb-tabs { position: relative; margin: 12px var(--pad) 0; }
+/* The tab bar sticks under the head (its height is --sb-head-h); the app judges 动 / 静 from the place where it
+   sits against the top of the column (sidebarview.followZone). */
+.sb-tabs { position: sticky; top: var(--sb-head-h); z-index: 5; margin: 0; padding: 6px var(--pad); background: var(--bg); }
 
 .seg {
   position: relative;
@@ -1180,47 +1137,50 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 .act-page-btn:disabled { color: var(--mute); cursor: default; }
 .act-page { color: var(--mute); }
 
-/* The stream bar sticks below the detail's own head row while the page scrolls (newest first);
-   its own background keeps the rows scrolling under it from showing through. */
-.act-stream {
+/* The one sticky bar of the Activity tab (237): the filter buttons, what is worth saying about the feed (a stale or
+   ended one, the copy result) and the 动 / 静 mark share ONE row — they wrap when it is too narrow, never scroll
+   sideways. It sticks under the tab bar; its own face keeps the rows scrolling under it from showing through. */
+.act-sticky {
   position: sticky;
-  top: 61px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-bottom: 12px;
-  padding: 10px 0 10px 8px;
+  top: calc(var(--sb-head-h) + 52px);
+  z-index: 4;
+  margin: 0 calc(var(--pad) * -1) 12px;
+  padding: 6px var(--pad) 8px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
-  background: var(--surf);
-  font: 400 13px/19px var(--font);
 }
 
-/* The map's quiet line for the projects without runs. */
-.map-empty { margin: 4px 0 24px; color: var(--mute); font: 400 12.5px/18px var(--font); }
+.act-sticky .act-filter { margin: 0; }
 
-/* The "↑ N new events" hint floats under the sticky bar, over the list (nothing below moves); it rises
-   10px while it fades in (#151, 236c block). */
+/* What is worth saying about the feed, between the filters and the mark: absent while it is simply live. */
+.act-notes { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; margin-left: auto; min-width: 0; font: 400 13px/19px var(--font); }
+.act-notes + .act-mode { margin-left: 0; }
+
+/* The "↑ N new events" button floats under the sticky bar, over the list: out of the flow, so it takes no room and
+   nothing below it moves when it comes or goes; centred in the column, on the accent, lifted by the one shadow tier
+   (the filter menu's token). It rises 10px while it fades in (#151). */
+.act-pill-slot { display: contents; }
 .act-new-btn {
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
   right: 0;
   width: fit-content;
+  max-width: calc(100% - 2 * var(--pad));
   margin: 0 auto;
   min-height: 36px;
   padding: 0 14px;
-  background: var(--fg);
+  background: var(--accent);
   border: 0;
-  color: var(--bg);
+  box-shadow: 0 8px 24px var(--pop-shadow);
+  color: var(--on-accent);
   font: 600 12.5px/18px var(--font);
+  white-space: nowrap;
   cursor: pointer;
   animation: act-pill-in 250ms var(--ease);
 }
 
-.act-status { margin-left: auto; color: var(--mute); }
-.act-status-live { color: var(--fg); font-weight: 600; }
+.act-status { color: var(--mute); }
 .act-status-stale { color: var(--warn); font-weight: 600; }
 .act-older { margin: 8px 0 0; font: 400 13px/19px var(--font); }
 
@@ -1361,7 +1321,7 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 /* #163 Pulse: a running (accent) or live (ok) square breathes — a square ring grows from 1x to 2.5x
    while fading 0.75 -> 0, period 1.57s; two rings half a period apart (the negative delay is a phase
    offset, not a stagger). Only transform and opacity move; the square itself never changes size. */
-.sym-run, .sym-live { position: relative; }
+.sym-run { position: relative; }
 .sym-run::before,
 .sym-run::after {
   content: "";
@@ -1370,18 +1330,8 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
   border: 1px solid var(--accent);
   pointer-events: none;
 }
-.sym-live::before,
-.sym-live::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border: 1px solid var(--ok);
-  pointer-events: none;
-}
 .sym-run::before { animation: sym-pulse 1570ms var(--ease) infinite; }
 .sym-run::after { animation: sym-pulse 1570ms var(--ease) -785ms infinite; }
-.sym-live::before { animation: sym-pulse 1570ms var(--ease) infinite; }
-.sym-live::after { animation: sym-pulse 1570ms var(--ease) -785ms infinite; }
 
 @keyframes sym-pulse {
   from { opacity: 0.75; transform: scale(1); }
@@ -1587,8 +1537,7 @@ button.seat:hover { background: var(--accent-soft); }
 }
 /* The last two menus hang from their trigger's right edge, so a long value never runs off a narrow screen. */
 .wk-dd:nth-child(n + 3) .wk-ddm { left: auto; right: 0; }
-.wk-ddm button { overflow: hidden; text-overflow: ellipsis; }
-.wk-ddm button { height: 30px; padding: 0 12px; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
+.wk-ddm button { height: 30px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
 .wk-ddm button:hover { background: var(--accent-soft); color: var(--fg); }
 .wk-ddm button[aria-checked="true"] { color: var(--accent); }
 .wk-ddm button[aria-checked="true"]::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 8px 2px -4px; background: var(--accent); }
@@ -1596,4 +1545,170 @@ button.seat:hover { background: var(--accent-soft); }
 @keyframes wk-menu-in {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+
+/* ===== 237 — the platform map (全景): the past 24 hours, five stations, one track per live task ===== */
+/* After the Owner's prototype. Every live task is one track; its square sits at the station it has reached. The
+   line over the stations is the Lead: the Lead's turn either sends a task back (a new round is dispatched) or
+   takes it (it leaves for History). The drawing is a container: narrow it is a line of words over a track, from
+   860px wide each square grows into a labelled node standing in its own column. */
+
+.pano {
+  container-type: inline-size;
+  --gut: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* The past 24 hours: a card like the others with a gold band; the five counts under it, errors in the failure colour. */
+.pz-day { background: var(--surf); border: 1.5px solid var(--line2); }
+.pz-day .r0 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 11.5px/16px var(--font);
+  letter-spacing: 0.06em;
+}
+.pz-day .r0 small { font: 600 11px/16px var(--font); letter-spacing: 0; }
+.pz-day .tiles { display: grid; grid-template-columns: repeat(5, 1fr); }
+.pz-day .tiles > div { padding: 7px 2px 8px; text-align: center; min-width: 0; }
+.pz-day .tiles > div + div { border-left: 1px solid var(--line2); }
+.pz-day em { display: block; font: 600 20px/23px var(--font); font-style: normal; }
+.pz-day em.zero { color: var(--mute); font-weight: 400; }
+.pz-day em.bad { color: var(--bad); }
+.pz-day b { display: block; font: 600 11px/16px var(--font); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The station names with their counts; narrow, the head sticks under the top bar. The line over them runs from the
+   Lead's column back to the first one, the arrow landing on dispatch. */
+.pz-head { position: sticky; top: calc(var(--topbar-h) + 1px); z-index: 3; background: var(--bg); border-bottom: 1.5px solid var(--line2); }
+.pz-loop { position: relative; height: 22px; margin-left: var(--gut); }
+.pz-loop::before { content: ""; position: absolute; left: 10%; right: 10%; top: 10px; bottom: 0; border: 1.5px solid var(--accent-line); border-bottom: 0; }
+.pz-loop .ah { position: absolute; left: 10%; bottom: -1px; margin-left: -4.75px; border: 4.75px solid transparent; border-top: 6px solid var(--accent-line); border-bottom: 0; }
+.pz-st { display: grid; grid-template-columns: repeat(5, 1fr); margin-left: var(--gut); }
+.pz-sg { text-align: center; padding: 4px 0 6px; min-width: 0; }
+.pz-sg b { display: block; font: 600 11px/16px var(--font); letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pz-sg em { display: block; font: 600 18px/21px var(--font); font-style: normal; }
+.pz-sg em.zero { color: var(--mute); font-weight: 400; }
+.pz-sg.lead { background: var(--zone); }
+.pz-sg.lead b { color: var(--accent); }
+
+/* A project: a gold band (number, name, how many are moving, the fold arrow), then its tracks — or, folded, one
+   line with each square still in its own station's column. */
+.pz-proj { background: var(--surf); border: 1.5px solid var(--line2); }
+.pz-ph { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 12px; background: var(--accent); color: var(--on-accent); text-align: left; }
+.pz-ph .no { font: 700 11px/16px var(--font); letter-spacing: 0.1em; }
+.pz-ph b { flex: 1; min-width: 0; font: 700 14.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-ph .cnt { font: 600 12px/16px var(--font); white-space: nowrap; }
+.pz-dens { display: none; grid-template-columns: repeat(5, 1fr); margin-left: var(--gut); }
+.pz-proj:not(.open) .pz-dens { display: grid; }
+.pz-dens span { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3px; min-height: 28px; padding: 4px; }
+.pz-dens span + span { border-left: 1px solid var(--line2); }
+.pz-dens span:last-child { background: var(--zone); }
+.pz-dens i { width: 10px; height: 10px; background: var(--c); border: 2px solid var(--c); }
+.pz-dens i.st-quiet { background: none; }
+.pz-rows {
+  margin-left: var(--gut);
+  background-image: linear-gradient(var(--zone), var(--zone)), linear-gradient(90deg, var(--surf) calc(100% - 1px), var(--line2) 0);
+  background-size: 20% 100%, 20% 100%;
+  background-position: 100% 0, 0 0;
+  background-repeat: no-repeat, repeat-x;
+}
+.st-run { --c: var(--accent); }
+.st-wait, .st-quiet { --c: var(--warn); }
+.st-bad { --c: var(--bad); }
+
+/* Narrow: one line of words, then the track with the square standing at its station. */
+.pz-task { display: block; position: relative; width: 100%; padding: 8px 8px 7px 0; min-height: 54px; text-align: left; }
+.pz-task::before { content: ""; position: absolute; left: calc(var(--gut) / -2 - 1px); top: 0; bottom: 0; border-left: 2px solid var(--line2); }
+.pz-task:last-child::before { bottom: auto; height: 40px; }
+.pz-task:hover { background: var(--accent-soft); }
+.pz-node { display: flex; align-items: baseline; gap: 6px; padding-left: 6px; }
+.pz-node .sq { display: none; }
+.pz-node .ttl { flex: 1; min-width: 0; font: 600 13.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-tags { display: inline-flex; gap: 4px; }
+.pz-tags i { font: 600 10.5px/16px var(--font); font-style: normal; letter-spacing: 0.04em; color: var(--mute); border: 1px solid var(--line2); padding: 0 4px; white-space: nowrap; }
+.pz-when { font: 400 12px/18px var(--font); color: var(--mute); white-space: nowrap; }
+.pz-when.dur { font-family: var(--font); }
+.st-wait .pz-when, .st-bad .pz-when, .st-quiet .pz-when { color: var(--c); font-weight: 600; }
+.pz-track { display: block; position: relative; height: 20px; margin-top: 2px; }
+.pz-ln { position: absolute; top: 9px; height: 2px; left: calc(var(--gut) / -2); right: 10%; background: var(--line2); }
+.pz-ln.done { right: auto; width: calc(var(--gut) / 2 + 10% + (var(--to) - 1) * 20%); background: var(--accent); }
+.pz-ln.broke { left: calc(10% + (var(--f) - 1) * 20%); right: auto; width: calc((5 - var(--f)) * 20%); height: 0; background: none; border-top: 2px dashed var(--bad); }
+.pz-stop { position: absolute; top: 5px; left: calc(10% + (var(--i) - 1) * 20%); width: 10px; height: 10px; margin-left: -5px; border: 2px solid var(--line2); background: var(--surf); }
+.pz-stop.done { background: var(--accent); border-color: var(--accent); }
+.pz-stop.fail { background: var(--bad); border-color: var(--bad); }
+.pz-stop.cur { display: none; }
+.pz-mark { position: absolute; top: 2px; left: calc(10% + (var(--s) - 1) * 20%); width: 16px; height: 16px; margin-left: -8px; border: 2px solid var(--c); background: var(--c); }
+.st-run .pz-mark { background: linear-gradient(var(--c), var(--c)) center / 6px 6px no-repeat var(--surf); outline: 3px solid var(--accent-soft); }
+.st-quiet .pz-mark { background: var(--surf); }
+.st-run .pz-mark::after, .st-run .pz-node .sq::after { content: ""; position: absolute; inset: -2px; border: 2px solid var(--c); animation: sym-pulse 1570ms var(--ease) infinite; }
+
+/* The numbers a task's place on the track stands on (a style attribute would be refused by the page's policy). */
+.pz-task[data-s="1"] { --s: 1; } .pz-task[data-s="2"] { --s: 2; } .pz-task[data-s="3"] { --s: 3; } .pz-task[data-s="4"] { --s: 4; } .pz-task[data-s="5"] { --s: 5; }
+.pz-task[data-to="1"] { --to: 1; } .pz-task[data-to="2"] { --to: 2; } .pz-task[data-to="3"] { --to: 3; } .pz-task[data-to="4"] { --to: 4; } .pz-task[data-to="5"] { --to: 5; }
+.pz-task[data-f="1"] { --f: 1; } .pz-task[data-f="2"] { --f: 2; } .pz-task[data-f="3"] { --f: 3; } .pz-task[data-f="4"] { --f: 4; } .pz-task[data-f="5"] { --f: 5; }
+.pz-stop[data-i="1"] { --i: 1; } .pz-stop[data-i="2"] { --i: 2; } .pz-stop[data-i="3"] { --i: 3; } .pz-stop[data-i="4"] { --i: 4; } .pz-stop[data-i="5"] { --i: 5; }
+
+.pz-rest { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0 12px; min-height: 44px; border: 1.5px solid var(--line2); color: var(--mute); font: 400 12.5px/18px var(--font); background: var(--surf); }
+.pz-rest:hover { color: var(--accent); border-color: var(--accent-line); }
+.pz-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font: 400 12px/18px var(--font); color: var(--mute); }
+.pz-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.pz-legend i { width: 10px; height: 10px; border: 2px solid var(--c); background: var(--c); }
+.pz-legend i.h { background: none; }
+.pz-legend i.n { --c: var(--line2); background: none; }
+
+/* The selected task: an outline while drawn narrow (wide, its node itself is the selection, below). */
+@container (max-width: 859px) {
+  .pz-task.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+}
+
+/* Wide (the drawing itself is 860px or more): the square grows into a labelled node standing in its column. */
+@container (min-width: 860px) {
+  .pano { --gut: 20px; }
+  .pz-sg b { font-size: 12px; letter-spacing: 0.1em; }
+  .pz-task { padding: 0; min-height: 68px; }
+  .pz-task:hover { background: none; }
+  .pz-task:last-child::before { height: calc(50% + 1px); }
+  .pz-track { position: absolute; inset: 0; height: auto; margin: 0; }
+  .pz-ln { top: calc(50% - 1px); }
+  .pz-stop { top: calc(50% - 5px); }
+  .pz-mark { display: none; }
+  .pz-node {
+    position: absolute;
+    z-index: 1;
+    top: 7px;
+    bottom: 7px;
+    left: calc((var(--s) - 1) * 20% + 7px);
+    width: calc(20% - 14px);
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-rows: 1fr auto;
+    gap: 2px 6px;
+    align-items: start;
+    padding: 6px 8px;
+    background: var(--surf);
+    border: 1.5px solid var(--c);
+  }
+  .st-run .pz-node { border-color: var(--accent-line); }
+  .pz-task:hover .pz-node, .pz-task.sel .pz-node { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--surf); }
+  .pz-node .sq { display: block; position: relative; width: 8px; height: 8px; margin-top: 5px; background: var(--c); border: 2px solid var(--c); }
+  .st-quiet .pz-node .sq { background: none; }
+  .pz-node .ttl { grid-column: 2 / 4; font-size: 13px; line-height: 1.3; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .pz-tags { grid-column: 1 / 3; grid-row: 2; align-self: end; min-width: 0; overflow: hidden; }
+  .pz-when { grid-column: 3; grid-row: 2; align-self: end; }
+}
+
+/* Wide screens: the map takes the middle and the right column; once a task is opened it steps back to the narrow
+   drawing and the right column shows the detail. The map tab again brings it back. */
+@media (min-width: 900px) {
+  html[data-page="map"]:not([data-detail="open"]) .listcol { grid-column: 2 / 4; border-right: 0; }
+  html[data-page="map"]:not([data-detail="open"]) .detailcol,
+  html[data-page="map"]:not([data-detail="open"]) .detailcol[hidden] { display: none; }
+  html[data-page="map"]:not([data-detail="open"]) .pano { max-width: 1240px; }
 }

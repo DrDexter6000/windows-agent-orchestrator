@@ -8,9 +8,9 @@
 // output rows that follow it are shown as one block (command above, outputs below) and the BLOCKS are
 // what is reversed — grouping is adjacency only, no inference about what a row means.
 //
-// The tab lives in stable slots: the filter, the notes, the stream status, the list and the "older" note
-// are separate nodes. The stream status sits above the list and sticks to the panel's top while it
-// scrolls. The list is updated row by row by its key — a new row is inserted at its display place, a row
+// The tab lives in stable slots: the sticky bar (the filter row: buttons, what is worth saying about the feed,
+// the 动 / 静 mark), the floating "N new" button, the list and the "older" note are separate nodes. The bar
+// sticks under the tab bar while the panel scrolls. The list is updated row by row by its key — a new row is inserted at its display place, a row
 // whose content changed is replaced, everything else keeps its DOM node, so a poll that only changes the
 // count (or adds one event at the top) never destroys a text selection or the scroll position.
 //
@@ -31,7 +31,7 @@ import { ACTIVITY_FILTERS, activityRangeLabel, activityRef, activitySeqLabel } f
 
 const RT_WORDS = new Set(["initialized", "streaming", "provider_retry", "process_active", "files_changed", "serve_active"]);
 // The stream status's tone classes are a constant table (the literal-class guard reads it).
-const ACT_STATUS_CLASS = Object.freeze({ live: "act-status-live", stale: "act-status-stale" });
+const ACT_STATUS_CLASS = Object.freeze({ stale: "act-status-stale" });
 const rtWord = (status, lang) => t(lang, RT_WORDS.has(status) ? `sb.a.rt.${status}` : "sb.a.rt.unknown");
 
 /** The stable pieces of one Activity host: created once, updated independently afterwards. */
@@ -64,6 +64,12 @@ const overlapsPrevious = (row, ranges) => {
   if (range === null) return false;
   return ranges.some((old) => old.from <= range.to && range.from <= old.to);
 };
+
+/** How tall the newest row of the list is right now (0 when there is none, or the node cannot tell). */
+export function newestRowHeight(host) {
+  const height = frames.get(host)?.list.children[0]?.offsetHeight;
+  return Number.isFinite(height) ? height : 0;
+}
 
 /** The first descendant carrying this focus key (the same search works in a real DOM and a fake one). */
 function findByFocusKey(node, key) {
@@ -381,19 +387,20 @@ function ensureFrame(host) {
   const current = frames.get(host);
   if (current !== undefined && host.children.length === 1 && host.children[0] === current.root) return current;
   const filter = h("div", { class: "act-filter-slot" });
+  const pill = h("div", { class: "act-pill-slot" });
   const hidden = h("div", { class: "act-hidden-slot" });
   const problem = h("div", { class: "act-problem-slot" });
   const empty = h("div", { class: "act-empty-slot" });
   const list = h("ol", { class: "act-list", "data-act-list": "" });
   const older = h("div", { class: "act-older-slot" });
-  // The stream status is the sticky node ITSELF (no wrapper: a slot of its own would be exactly as
-  // tall as the bar, and sticky has no room to stick in). Its parent is the tab root, so it sticks
-  // to the panel's top while the whole tab scrolls; the "older" note stays below the list, where the
-  // older rows are.
-  const stream = h("div", { class: "act-stream" });
-  const root = h("div", { class: "act" }, filter, hidden, problem, stream, h("div", { class: "act-scroll" }, empty, list, older));
+  // The sticky bar is ONE node under the tab root (a wrapper as tall as the bar would leave sticky no room to stick
+  // in): the filter row, and beside it the slot of the floating "N new" button. The "older" note stays below the
+  // list, where the older rows are.
+  // The filter row (with the 动 / 静 mark and what is worth saying about the feed) is the sticky bar under the tab bar:
+  // it stays in view however far the list is read, and the floating "N new" button hangs from it.
+  const root = h("div", { class: "act" }, h("div", { class: "act-sticky" }, filter, pill), hidden, problem, h("div", { class: "act-scroll" }, empty, list, older));
   host.replaceChildren(root);
-  const frame = { root, filter, hidden, problem, empty, list, older, stream, nodes: new Map(), keys: new Set(), ranges: [], runId: null };
+  const frame = { root, filter, pill, hidden, problem, empty, list, older, nodes: new Map(), keys: new Set(), ranges: [], runId: null };
   frames.set(host, frame);
   return frame;
 }
@@ -490,43 +497,26 @@ function modeMark(vm, lang, actions) {
   });
 }
 
-function filterRow(vm, lang, actions) {
-  const buttons = [];
-  for (const filter of ACTIVITY_FILTERS) {
-    buttons.push(h("button", {
-      type: "button",
-      class: "act-filter-btn",
-      "aria-pressed": vm.filter === filter ? "true" : "false",
-      "data-fk": `act-filter:${filter}`,
-      on: { click: () => actions.setActivityFilter(filter) },
-      text: t(lang, `sb.a.filter.${filter}`),
-    }));
-  }
-  return h("div", { class: "act-filter" }, h("div", { class: "act-filter-group", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons), modeMark(vm, lang, actions));
+/**
+ * What is worth saying about the feed, in words: it went stale, it ended, it is only being polled, it is loading, the
+ * link is not valid. A feed that is simply live says nothing (the top bar already says Live, the mark says 动).
+ */
+function statusText(vm, lang) {
+  if (vm.freshness.kind === "live") return null;
+  if (vm.freshness.kind === "ended") return t(lang, "sb.a.ended", { n: vm.total });
+  if (vm.freshness.kind === "stale") return vm.freshness.sinceMs === null ? t(lang, "fresh.staleNoTime") : t(lang, "fresh.stale", { time: formatClock(vm.freshness.sinceMs) });
+  if (vm.freshness.kind === "polling") return t(lang, "fresh.polling");
+  return t(lang, vm.problem === "unauthorized" ? "state.unauthorized" : "fresh.loading");
 }
 
-/** The children of the sticky stream bar (the bar itself is the tab's stable slot). */
-function streamChildren(vm, lang, sui, actions) {
+/** The notes between the filters and the 动 / 静 mark: the feed's status (when it has something to say) and the copy result. */
+function notesNode(vm, lang, sui) {
   const copy = sui.eventCopy ?? null;
-  // Paused when a reset replaced the transcript: the new table waits aside — even with as many rows as the old one
-  // and a page that never scrolls, the way in is a click here (it is the same resume the "new events" button is).
-  const showWaiting = !vm.following && (vm.replaced === true || vm.newCount > 0 || vm.newCountExact === false);
-  return [
-    showWaiting
-      ? h("button", {
-        type: "button",
-        class: "act-new-btn",
-        "data-fk": "act-resume",
-        on: { click: () => actions.resumeActivity() },
-        text: vm.replaced === true
-          ? t(lang, "sb.a.replaced")
-          : t(lang, vm.newCountExact === false ? "sb.a.newEventsPlus" : "sb.a.newEvents", { n: vm.newCount }),
-      })
-      : null,
-    vm.newCountExact === false && !vm.following
-      ? h("span", { class: "muted act-new-note", text: t(lang, "sb.a.newEventsHole") })
-      : null,
-    h("span", { class: ["act-status mono", ACT_STATUS_CLASS[vm.freshness.kind] ?? null].filter(Boolean).join(" "), role: "status", text: statusText(vm, lang) }),
+  const status = statusText(vm, lang);
+  const notes = [
+    status === null ? null : h("span", { class: ["act-status mono", ACT_STATUS_CLASS[vm.freshness.kind] ?? null].filter(Boolean).join(" "), role: "status", text: status }),
+    // Some events between were not loaded: said beside the filters while the reader is held at a place.
+    vm.newCountExact === false && !vm.following ? h("span", { class: "muted act-new-note", text: t(lang, "sb.a.newEventsHole") }) : null,
     copy === null
       ? null
       : copy.result === "ok"
@@ -538,15 +528,44 @@ function streamChildren(vm, lang, sui, actions) {
           h("span", { text: `${t(lang, "at.copyFailed")} ` }),
           h("code", { class: "ref mono", "data-ref": `event-copy:${copy.key}`, text: copy.ref }),
         ),
-  ];
+  ].filter((node) => node !== null);
+  return notes.length === 0 ? null : h("div", { class: "act-notes" }, notes);
 }
 
-function statusText(vm, lang) {
-  if (vm.freshness.kind === "ended") return t(lang, "sb.a.ended", { n: vm.total });
-  if (vm.freshness.kind === "stale") return vm.freshness.sinceMs === null ? t(lang, "fresh.staleNoTime") : t(lang, "fresh.stale", { time: formatClock(vm.freshness.sinceMs) });
-  if (vm.freshness.kind === "live") return t(lang, "fresh.live");
-  if (vm.freshness.kind === "polling") return t(lang, "fresh.polling");
-  return t(lang, vm.problem === "unauthorized" ? "state.unauthorized" : "fresh.loading");
+/** The ONE row of the sticky bar: the filters, what is worth saying, and the 动 / 静 mark (always last). */
+function filterRow(vm, lang, sui, actions) {
+  const buttons = [];
+  for (const filter of ACTIVITY_FILTERS) {
+    buttons.push(h("button", {
+      type: "button",
+      class: "act-filter-btn",
+      "aria-pressed": vm.filter === filter ? "true" : "false",
+      "data-fk": `act-filter:${filter}`,
+      on: { click: () => actions.setActivityFilter(filter) },
+      text: t(lang, `sb.a.filter.${filter}`),
+    }));
+  }
+  return h("div", { class: "act-filter" }, h("div", { class: "act-filter-group", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons), notesNode(vm, lang, sui), modeMark(vm, lang, actions));
+}
+
+/**
+ * The floating "↑ N new events" button: only while 静 and something is waiting (or the transcript was replaced). It is
+ * out of the flow (CSS: absolute under the sticky bar), so it never takes room and nothing below it moves.
+ */
+function newEventsButton(vm, lang, actions) {
+  // Paused when a reset replaced the transcript: the new table waits aside — even with as many rows as the old one
+  // and a page that never scrolls, the way in is a click here (it is the same resume the 静 mark is).
+  const showWaiting = !vm.following && (vm.replaced === true || vm.newCount > 0 || vm.newCountExact === false);
+  if (!showWaiting) return null;
+  return h("button", {
+    type: "button",
+    class: "act-new-btn",
+    "data-fk": "act-resume",
+    on: { click: () => actions.resumeActivity() },
+    text: vm.replaced === true
+      ? t(lang, "sb.a.replaced")
+      : t(lang, vm.newCountExact === false ? "sb.a.newEventsPlus" : "sb.a.newEvents", { n: vm.newCount }),
+  });
 }
 
 function olderNote(vm, lang) {
@@ -577,7 +596,7 @@ function problemNode(vm, lang) {
 }
 
 /**
- * Draw / update the Activity tab inside `host`. The filter, notes, list and stream are separate slots:
+ * Draw / update the Activity tab inside `host`. The bar, the floating button, the notes, the list are separate slots:
  * only the slot whose content changed is redrawn, and the list keeps every unchanged row's DOM node.
  *
  * @returns {boolean} true when something visible changed
@@ -585,7 +604,13 @@ function problemNode(vm, lang) {
 export function renderActivity(host, vm, lang, sui, actions) {
   const frame = ensureFrame(host);
   let changed = false;
-  changed = mount(frame.filter, JSON.stringify(["filter", vm.filter, vm.following, lang]), () => [filterRow(vm, lang, actions)]) || changed;
+  // The bar's signature is what it says (not the live counters): a new event never rebuilds the filter buttons.
+  changed = mount(
+    frame.filter,
+    JSON.stringify(["bar", vm.filter, vm.following, statusText(vm, lang), vm.freshness.kind, vm.newCountExact === false, sui.eventCopy ?? null, lang]),
+    () => [filterRow(vm, lang, sui, actions)],
+  ) || changed;
+  changed = mount(frame.pill, JSON.stringify(["pill", vm.following, vm.newCount, vm.newCountExact, vm.replaced, lang]), () => [newEventsButton(vm, lang, actions)]) || changed;
   const hidden = vm.filter !== "all" && vm.hiddenFiltered > 0
     ? h("p", { class: "muted act-hidden", text: t(lang, "sb.a.filtered", { n: vm.hiddenFiltered }) })
     : null;
@@ -598,10 +623,5 @@ export function renderActivity(host, vm, lang, sui, actions) {
   const older = olderNote(vm, lang);
   const loadOlder = olderButton(vm, lang, actions);
   changed = mount(frame.older, JSON.stringify(["older", vm.older, lang]), () => [older, loadOlder]) || changed;
-  changed = mount(
-    frame.stream,
-    JSON.stringify(["stream", vm.following, vm.pausedBy, vm.newCount, vm.replaced, vm.freshness, vm.total, sui.eventCopy, lang]),
-    () => streamChildren(vm, lang, sui, actions),
-  ) || changed;
   return changed;
 }

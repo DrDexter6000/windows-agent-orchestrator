@@ -1604,7 +1604,7 @@ const noopActions = () => {
     toggleLegacy: rec("toggleLegacy"), toggleResolved: rec("toggleResolved"), copyRef: rec("copyRef"),
     openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
     setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"), toggleDropdown: rec("toggleDropdown"), closeDropdown: rec("closeDropdown"),
-    setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"),
+    setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"),
   };
 };
 const UI0 = () => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
@@ -1675,7 +1675,7 @@ test("V2 the Need-you bar is gone: nothing is drawn above the page, whatever is 
   assert.ok(byClass(page, "wcard").length > 0, "the items that used to be counted in the bar are cards on the page");
 });
 
-test("V3 the freshness words: Live while fresh, Polling while nothing is loaded, Offline · last [date] HH:MM when stale", () => {
+test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is loaded, Offline · last [date] HH:MM when stale", () => {
   const text = (freshness, lang = "en") => {
     const root = region();
     renderTopbar(root, { page: "now", freshness }, lang, noopActions(), "dark", false);
@@ -1684,8 +1684,8 @@ test("V3 the freshness words: Live while fresh, Polling while nothing is loaded,
   const at = new Date(2026, 10, 26, 10, 41).getTime();
   assert.equal(text({ kind: "polling", sinceMs: null }), "Live");
   assert.equal(text({ kind: "polling", sinceMs: null }, "zh"), "实时");
-  assert.equal(text({ kind: "loading", sinceMs: null }), "Polling");
-  assert.equal(text({ kind: "loading", sinceMs: null }, "zh"), "轮询");
+  assert.equal(text({ kind: "loading", sinceMs: null }), "Auto-refresh");
+  assert.equal(text({ kind: "loading", sinceMs: null }, "zh"), "自动刷新");
   assert.equal(text({ kind: "stale", sinceMs: at }), "Offline · last 11-26 10:41", "an earlier day carries its date");
   assert.equal(text({ kind: "stale", sinceMs: at }, "zh"), "已断开 · 最后 11-26 10:41");
   assert.equal(text({ kind: "stale", sinceMs: null }), "Offline");
@@ -1704,37 +1704,37 @@ test("V3b a snapshot that stops being renewed turns the words to Offline · last
   assert.equal(label(GEN_MS + 31_000), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`);
   assert.equal(label(GEN_MS + 10 * MIN), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
 });
-test("V4 the Map (real chain): project blocks with the run count, progress squares, run rows that open the detail; no summary line, no markers, never 'queued'", async () => {
+test("V4 the Map (real chain): the past-24-hours card, the five stations, a project card per project with live things, a track per task that opens the detail; never 'queued'", async () => {
   const root = region();
   const actions = noopActions();
   renderMain(root, await overviewVm(), "en", UI0(), actions);
   assert.equal(byClass(root, "headline").length, 0, "no headline line (the prototype's map has none)");
   assert.equal(byClass(root, "since").length, 0, "no since-your-visit line here");
-  assert.equal(byClass(root, "marker").length, 0, "no markers: the blocks are ORDERED by the same facts instead");
-  const blocks = byClass(root, "proj");
-  assert.deepEqual(blocks.map((b) => byClass(b, "ph")[0].children[0].textContent), ["shop-api", "docs-site", "mobile-app"], "the heads name the projects, the one with something for you first");
-  const rows = byClass(blocks[0], "rn");
-  assert.ok(rows.length > 0, "the runs are rows");
-  const solo = rows.find((r) => r.getAttribute("data-fk") === "rn:run_r1");
-  assert.ok(solo, "a row per run, addressable by run");
-  solo.click();
-  assert.deepEqual(actions.calls.pop(), ["openRun", "run_r1"]);
+  assert.equal(byClass(root, "pz-day").length, 1, "the past-24-hours card");
+  const head = byClass(root, "pz-head")[0];
+  assert.deepEqual(byClass(head, "pz-sg").map((cell) => byTag(cell, "b")[0].textContent), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"], "the five stations, in order");
+  const blocks = byClass(root, "pz-proj");
+  assert.deepEqual(blocks.map((block) => byTag(block, "b")[0].textContent), ["shop-api", "docs-site"], "the heads name the projects, the one with something waiting first; a project with nothing live is not drawn");
+  const task = find(root, (n) => n.getAttribute("data-fk") === "pz:run_r2")[0];
+  assert.ok(task && task.tag === "button", "a track per live task, addressable by run");
+  task.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_r2"]);
   assert.ok(!/queued/i.test(root.textContent), "never 'queued'");
 });
 
-test("V5 the Map: a merged review is one row with its own expander; the row opens a seat's detail", async () => {
+test("V5 the Map: a delivered task with its reviewers is ONE track; the project band folds and opens", async () => {
   const root = region();
   const actions = noopActions();
   renderMain(root, await overviewVm(), "en", UI0(), actions);
-  const groupRow = find(root, (n) => n.className.split(" ").includes("rn") && find(n, (c) => c.className.split(" ").includes("rn-x")).length > 0)[0];
-  assert.ok(groupRow, "the review is one row with an expander");
-  byClass(groupRow, "rn-main")[0].click();
-  assert.equal(actions.calls.at(-1)[0], "openRun", "the row itself opens a seat's detail");
-  const chev = byClass(groupRow, "rn-x")[0];
-  chev.click();
-  const [kind, key] = actions.calls.at(-1);
-  assert.equal(kind, "toggleCardFold", "the expander folds the seats");
-  assert.match(key, /^map:/, "the fold key is the map's own namespace");
+  const review = find(root, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
+  assert.ok(review, "the reviewed run stands for its task: one track, no track per reviewer");
+  assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"], "its reviewers, and that they disagree");
+  review.click();
+  assert.equal(actions.calls.at(-1)[0], "openRun", "the track opens the run");
+  const band = find(root, (n) => n.getAttribute("data-fk") === "pzp:shop-api")[0];
+  assert.equal(band.getAttribute("aria-expanded"), "true", "a small map is open");
+  band.click();
+  assert.deepEqual(actions.calls.at(-1), ["togglePano", "shop-api", true], "the band says what is drawn now, the app flips it");
 });
 
 test("V6 the Map in Chinese (real chain): interface words change, data does not; the same blocks", async () => {
@@ -1743,66 +1743,73 @@ test("V6 the Map in Chinese (real chain): interface words change, data does not;
   const zh = region();
   renderMain(en, vm, "en", UI0(), noopActions());
   renderMain(zh, vm, "zh", UI0(), noopActions());
-  assert.match(byClass(zh, "ph")[0].textContent, /个运行/, "the head's count reads in Chinese");
-  // Verbatim data: project names, lane names.
-  const names = (root) => byClass(root, "proj").map((b) => byClass(b, "ph")[0].children[0].textContent);
-  const lanes = (root) => find(root, (n) => n.className.split(" ").includes("sub")).map((n) => n.textContent.split(" · ")[0]);
+  assert.match(byClass(zh, "pz-ph")[0].textContent, /件在动/, "the band's count reads in Chinese");
+  assert.match(byClass(zh, "pz-day")[0].textContent, /过去 24 小时/);
+  // Verbatim data: project names, task titles.
+  const names = (root) => byClass(root, "pz-proj").map((b) => byTag(b, "b")[0].textContent);
+  const titles = (root) => find(root, (n) => n.className.split(" ").includes("ttl")).map((n) => n.textContent);
   assert.deepEqual(names(zh), names(en));
-  assert.deepEqual(lanes(zh), lanes(en));
-  const shape = (root) => JSON.stringify([byClass(root, "proj").length, byClass(root, "rn").length, byTag(root, "button").length]);
+  assert.deepEqual(titles(zh), titles(en));
+  const shape = (root) => JSON.stringify([byClass(root, "pz-proj").length, byClass(root, "pz-task").length, byTag(root, "button").length]);
   assert.equal(shape(zh), shape(en));
 });
 
-test("V7 the Map: a capped list says so; an empty directory says so", async () => {
+test("V7 the Map: a capped list says so (a note, and 'at least' on the card); an empty directory says so", async () => {
   const bodies = await getShop();
   const clean = region();
   renderMain(clean, workers.mapPage(mainOf(netOf(bodies, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
   assert.equal(byClass(clean, "note").length, 0, "no notice when the list is complete");
-  // The runs list was capped: the notice is shown (the blocks may be incomplete).
+  assert.doesNotMatch(byClass(clean, "pz-day")[0].textContent, /at least/);
+  // The runs list was capped: the notice is shown (the tracks may be incomplete) and the card's numbers are a lower bound.
   const capped = { ...bodies, workers: { ...bodies.workers, truncated: true } };
   const root = region();
   renderMain(root, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
   assert.equal(byClass(root, "note").length, 1, "the truncation notice");
+  assert.match(byClass(root, "pz-day")[0].textContent, /at least/);
   const zh = region();
   renderMain(zh, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "zh", UI0(), noopActions());
   assert.equal(byClass(zh, "note").length, 1, "same notice in Chinese");
+  assert.match(byClass(zh, "pz-day")[0].textContent, /至少/);
   // Empty directory.
   const nothing = await chain(snapshotOf({ projects: [], runs: [] }));
   const root2 = region();
   renderMain(root2, workers.mapPage(mainOf(netOf(nothing, ["map"]), "map")), "en", UI0(), noopActions());
   assert.equal(byClass(root2, "empty")[0].textContent, "No projects yet.");
-  assert.equal(byClass(root2, "proj").length, 0);
+  assert.equal(byClass(root2, "pz-proj").length, 0);
 });
 
-test("V8 the Now page (real chain): numbered sections — Running, Waiting for the Lead (the old Need-you items in one list, longest wait first, the older group folded at its head), Just finished, Lanes", async () => {
+test("V8 the Now page (real chain): numbered sections — Running, Waiting for the Lead (one card per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished, AIs", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), actions);
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["02", "Waiting for the Lead", "7"], ["03", "Just finished", null], ["04", "Lanes", null]]);
+    [["01", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["02", "Waiting for the Lead", "5"], ["03", "Just finished", null], ["04", "AIs", null]]);
+  assert.equal(vm.wait.total, 5, "tasks, not runs: four that have stopped (the split review's task included although a reviewer is still out), one folded away");
   // No section is a jump target any more.
   assert.equal(find(root, (n) => n.getAttribute("data-section-title") !== null || n.getAttribute("tabindex") !== null).length, 0);
   // Every waiting item is a card, in the view model's order (the longest wait first).
   const cards = byClass(root, "wcard");
-  assert.deepEqual(cards.map((card) => byClass(card, "card-title")[0].textContent), vm.wait.items.map((item) => item.headline), "one card per waiting item, in the list's order");
+  assert.deepEqual(cards.map((card) => byClass(card, "card-title")[0].textContent), vm.wait.items.map((item) => item.entry.card.title), "one card per waiting task, in the list's order");
   assert.equal(cards.length, vm.wait.items.length);
+  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["consult_split", "failed", "failed", "verification_failed"], "what has STOPPED waits: a delivered task asks as soon as the reviewers disagree, one reviewer still out or not");
   const split = cards.find((card) => find(card, (n) => n.getAttribute("data-fk") === `need:${vm.wait.items.find((i) => i.kind === "consult_split").id}`).length > 0);
-  assert.match(byClass(split, "lane")[0].textContent, /^Review · \d reviewers$/, "the split review's row 0 says it is a review");
+  assert.equal(byClass(split, "lane")[0].textContent, "glm-pro", "row 0 names the AI that did the work, the reviewers are the card's own buttons");
+  assert.equal(byClass(split, "seat").length, 3, "the three reviewers hang on the task they reviewed");
   assert.equal(byClass(split, "copybox").length, 1, "its copy box lives in the fold");
   assert.equal(byClass(root, "stages").length >= 1, true, "the running cards carry their track");
   assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:")).length, 0, "no compact anomaly rows: they are cards in the one list");
-  // The older-than-7-days group is ONE fold at the head of the list (the oldest waits come first).
+  // The older-than-7-days group is ONE fold at the END of the section (leftovers, not news).
   const legacy = byClass(root, "legacy");
   assert.equal(legacy.length, 1, "one older-than-7-days fold (decide and anomalies together)");
   assert.equal(byClass(legacy[0], "disclosure")[0].textContent, "Older than 7 days (1)");
   assert.equal(byClass(legacy[0], "wcard").length, 0, "folded by default");
-  assert.ok(root.children.indexOf(legacy[0]) < root.children.indexOf(byClass(root, "cards")[1]), "the fold sits before the cards");
-  assert.equal(vm.wait.sinceMs, Math.min(...[...vm.wait.items, ...vm.wait.legacy].map((item) => item.sinceMs)), "the oldest wait counts the folded ones too");
+  assert.equal(root.children.indexOf(legacy[0]), root.children.indexOf(byClass(root, "cards")[1]) + 1, "the fold sits right after the cards");
+  assert.equal(vm.wait.sinceMs, Math.min(...vm.wait.items.map((item) => item.sinceMs)), "'the longest wait' leaves the folded ones out");
 });
 
-test("V8b a failure, a silent run and a lane's alert are waiting cards too — the kind is the reason, a run-backed card opens that run, a lane item without a run stands as text", async () => {
+test("V8b a failure is a waiting card (the kind is the reason, the card opens its run); a silent run and a lane's alert are NOT — a silent run is a going card in Running, a throttled lane is the lane's own note", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
@@ -1815,15 +1822,15 @@ test("V8b a failure, a silent run and a lane's alert are waiting cards too — t
   assert.equal(byClass(failed, "why")[0].textContent, "Failed — waiting for the Lead");
   find(failed, (n) => n.getAttribute("data-fk") === "need:failed:run_rl")[0].click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rl"]);
-  const laneItem = cards["need:rate_limited:kimi"];
-  assert.ok(laneItem, "the lane's own alert is there");
-  assert.equal(byClass(laneItem, "stt")[0].textContent, "Throttled");
-  assert.equal(byClass(laneItem, "lane")[0].textContent, "kimi");
-  // A silent run's card: how long it has been quiet is its status word; no follow-up fact is invented.
-  const silent = cards["need:silent:run_r1"];
-  assert.equal(byClass(silent, "card-title")[0].textContent, "Migrate orders table");
-  assert.match(byClass(silent, "stt")[0].textContent, /^no activity for \d+m$/);
-  assert.equal(byClass(silent, "why")[0].textContent, "Silent — waiting for the Lead");
+  assert.equal(cards["need:rate_limited:kimi"], undefined, "a throttled lane is not a thing waiting for the Lead");
+  assert.equal(cards["need:silent:run_r1"], undefined, "neither is a run that is still going, only quiet");
+  // A silent run's card is in Running: how long it has been quiet is its status word, in the attention colour.
+  const silentCard = find(root, (n) => n.getAttribute("data-fk") === "card:run_r1")[0].parent;
+  assert.equal(byClass(silentCard, "card-title")[0].textContent, "Migrate orders table");
+  assert.match(byClass(silentCard, "stt")[0].textContent, /^no activity for \d+m$/);
+  assert.ok(byClass(silentCard, "stt")[0].className.split(" ").includes("tone-warn"));
+  // A failed run is the failure colour, not the attention colour.
+  assert.ok(byClass(failed, "sym")[0].className.split(" ").includes("sym-bad"), "failed is red");
 });
 
 test("V8c a failure whose retry has already started ranks last (the model's own order), still — never 'unknown'", async () => {
@@ -1972,30 +1979,29 @@ test("V14 messages: loading, no token, rejected token, unreachable — as text, 
   };
   assert.equal(msg("loading", "en"), "Loading…");
   assert.match(msg("noToken", "en"), /dashboard link/);
-  assert.match(msg("unauthorized", "en"), /access token was rejected/);
+  assert.match(msg("unauthorized", "en"), /dashboard link was not accepted/);
   assert.match(msg("network", "en"), /Cannot reach/);
-  assert.match(msg("unavailable", "en"), /No data yet/);
+  assert.match(msg("unavailable", "en"), /No data yet: the dashboard cannot read the run records/);
   assert.match(msg("server", "en"), /unusable/);
   assert.equal(msg("loading", "zh"), "载入中…");
-  assert.match(msg("unauthorized", "zh"), /令牌被拒绝/);
+  assert.match(msg("unauthorized", "zh"), /看板链接无效/);
 });
 
 test("V15 a quiet poll leaves the DOM alone; a real change redraws and keeps the focused button", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
-  const ui = { ...UI0(), folds: { [`need:${vm.need.decide.items[0].id}`]: true } };
+  const ui = { ...UI0(), folds: { [`need:${vm.wait.items[0].id}`]: true } };
   assert.equal(renderMain(root, vm, "en", ui, actions), true, "first draw");
   const before = root.children[0];
   const again = await nowVmOf();
   assert.equal(renderMain(root, again, "en", { ...ui }, actions), false, "same data, same language, same UI: untouched");
   assert.equal(root.children[0], before, "the very same nodes");
   // A change of UI state does redraw.
-  const foldKey = `need:${vm.need.decide.items[0].id}`;
   assert.equal(renderMain(root, vm, "en", { ...ui, folds: {} }, actions), true, "a fold toggle redraws");
   assert.equal(renderMain(root, vm, "en", { ...ui }, actions), true);
   // Focus a card's button, then change the language: it is redrawn and focused again.
-  const key = `need:${vm.need.decide.items[0].id}`;
+  const key = `need:${vm.wait.items[0].id}`;
   find(root, (n) => n.getAttribute("data-fk") === key)[0].focus();
   assert.equal(fakeDocument.activeElement.getAttribute("data-fk"), key);
   assert.equal(renderMain(root, vm, "zh", ui, actions), true);
@@ -2008,7 +2014,7 @@ test("V15b the copy fallback's selection survives the next poll's redraw: a chan
   const nowAt = (b, nowMs) => workers.nowPage(mainOf(netOf(b, ["now"], model.INITIAL_NET, nowMs), "now"), null);
   const later = async () => nowAt(await chain(shopSnapshot(), GEN_MS + MIN), GEN_MS + MIN);
   const vm = nowAt(bodies, GEN_MS);
-  const item = vm.need.decide.items.find((i) => i.ref === "silent:run_r1 [run_r1#0138]") ?? vm.need.decide.items[0];
+  const item = vm.wait.items.find((i) => i.kind === "failed") ?? vm.wait.items[0];
   const id = item.id;
   const root = region();
   const ui = { ...UI0(), copy: { id, result: "fail" } };
@@ -2430,35 +2436,38 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(cssRule(".btn"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".chip"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".wk-search"), /border:\s*1\.5px solid var\(--line2\)/);
-  assert.match(cssRule(".proj"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".pz-proj"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".pz-day"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".card"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".rows"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".panel"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".lanes"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".row"), /border-top:\s*1px solid var\(--line\)/);
-  assert.match(cssRule(".proj > .ph"), /border-bottom:\s*1px solid var\(--line\)/);
+  assert.match(cssRule(".pz-head"), /border-bottom:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".act-row"), /border-bottom:\s*1px solid var\(--line\)/);
   // The page base carries the 24px grid; card faces are solid and cover it.
   const body = cssRule("body");
   assert.match(body, /background-color:\s*var\(--bg\)/);
   assert.match(body, /background-image:\s*linear-gradient\((?:var\(--line\)[^)]*\)|90deg,\s*var\(--line\)[^)]*\)),\s*linear-gradient\(90deg,\s*var\(--line\)[^)]*\)/);
   assert.match(body, /background-size:\s*24px 24px/);
-  for (const selector of [".card", ".rows", ".panel", ".lanes", ".proj", ".ref", ".seg", ".icon-btn"]) {
+  for (const selector of [".card", ".rows", ".panel", ".lanes", ".pz-proj", ".pz-day", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
-  // The one exception: the floating filter menu (236c) — a single shadow tier, drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  // The exceptions: the floating filter menu (236c) and the floating "N new events" button (237) — one shadow tier, the
+  // same token, drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
-  assert.equal(css.match(/box-shadow/g).length, 1, "and it is the only box-shadow in the sheet");
+  assert.match(cssRule(".act-new-btn"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
+  assert.equal(css.match(/box-shadow/g).length, 2, "and those two are the only box-shadows in the sheet");
   // The only gradients are the grid lines and the skeleton's sweep band (both drawn with variables).
   const gradients = [...css.matchAll(/linear-gradient\(([^;)]*)/g)].map((m) => m[1]);
   assert.ok(gradients.every((g) => g.includes("var(--")), `every gradient draws with variables (${gradients.length})`);
   // Type scale of spec §3.
   assert.match(cssRule(".brand"), /font:\s*600 20px\/\d+px var\(--font\)/);
   assert.match(cssRule(".brand"), /letter-spacing:\s*-0\.02em/);
-  assert.match(cssRule(".proj > .ph b"), /font-size:\s*15\.5px/);
+  assert.match(cssRule(".pz-ph b"), /font:\s*700 14\.5px\/20px var\(--font\)/);
   assert.match(cssRule(".card-title"), /font:\s*600 15\.5px\/24px var\(--font\)/);
-  assert.match(cssRule(".rn .ttl"), /min-width:\s*0/, "the run row's title gives way (the map's rows are the cards' heir)");
+  assert.match(cssRule(".pz-node .ttl"), /min-width:\s*0/, "the track's title gives way (the platform map's lines are the cards' heir)");
   assert.match(cssRule("body"), /font:\s*400 14px\/21px var\(--font\)/);
   assert.match(cssRule(".mono"), /font-size:\s*13px/);
   assert.match(cssRule(".mono"), /line-height:\s*20px/);
@@ -2651,10 +2660,13 @@ test("V19 every status square is an 8px block with a readable text alternative; 
   const top = region();
   renderTopbar(top, topbarOf(netOf(await getShop())), "en", noopActions(), "dark", false);
   assert.equal(byClass(top, "sym").length, 0, "the bar's freshness is a drawn square in CSS, not a node");
-  // Map: markers, unhealthy flags, throttled lanes.
+  // Map: the platform map's squares are drawn in CSS (a track's own square), and every track carries its state in words.
   const overview = region();
   renderMain(overview, await overviewVm(), "en", UI0(), noopActions());
-  checkSquares(overview, "map");
+  assert.equal(byClass(overview, "sym").length, 0, "no status-square nodes on the map: its squares are CSS marks");
+  for (const task of byClass(overview, "pz-task")) assert.ok(task.getAttribute("aria-label").split(" · ").length >= 3, "title · station · state in words");
+  const silent = (node) => { for (let up = node; up; up = up.parent) if (up.getAttribute?.("aria-hidden") === "true" || up.className?.includes("pz-tags")) return true; return false; };
+  for (const mark of find(overview, (n) => n.tag === "i")) assert.ok(silent(mark), "a mark that is not a tag is silent (the words are on its track)");
   // Now: the Need-you cards, the anomaly rows, the stage tracks, the seats.
   const now = region();
   renderMain(now, await nowVmOf(), "en", UI0(), noopActions());
