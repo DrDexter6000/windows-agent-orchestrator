@@ -178,7 +178,7 @@ function consult(overrides = {}) {
     ...overrides,
   };
 }
-const seat = (runId, q1) => ({ agentId: "seat", runId, runState: q1 === null ? "running" : "completed", q1 });
+const seat = (runId, q1, over = {}) => ({ agentId: "seat", runId, runState: q1 === null ? "running" : "completed", q1, ...over });
 
 function snapshot(runs, consults = [], projects = [ALPHA]) {
   return { generatedAt: ago(0), projects, runs, consults };
@@ -1742,8 +1742,8 @@ test("A newer_run: 同一 taskKey 里有在事项证据时刻之后才开始的�
   const consultOut = derive(consultSnap);
   const splitItem = byId(consultOut.decide, "consult_split:alpha:consult_1");
   assert.equal(splitItem.handling, null, "席位是这件事自己的证据，不是新一轮");
-  // 但"给这次交付派的审查"对**交付**那件事算处理：那件交付的等裁决事项看得出有人在审它。
-  assert.deepEqual(byId(consultOut.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_s2" }, "取最晚开始的那一轮");
+
+  // 第 238b 批：交付审查席位（审查还在跑 / 已经结束）由下面那条专门的用例钉住。
 
   // 开始时刻不晚于 since 的（并发兄弟）不算。
   const sameTime = snapshot([
@@ -1753,6 +1753,32 @@ test("A newer_run: 同一 taskKey 里有在事项证据时刻之后才开始的�
   assert.equal(derive(sameTime).decide[0].handling, null, "同一时刻开始的不算更新");
 });
 
+test("A 审查跑完就不算证据（第 238b 批）：审查进行中 → 交付的等裁决是「主控在处理」；审查全部结束、未裁决 → 回到「等主控处理」（橙色、计件数）", () => {
+  const reviewSnap = (running) => snapshot(
+    [
+      run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+      running
+        ? live({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(2 * HOUR), terminalAt: null, lastEffectAt: ago(30 * MINUTE) })
+        : run({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(2 * HOUR), terminalAt: ago(30 * MINUTE) }),
+    ],
+    [consult({
+      consultId: "consult_review", createdAt: ago(3 * HOUR),
+      seats: [seat("run_s1", null, { runState: running ? "running" : "completed" })],
+    })],
+  );
+  const running = derive(reviewSnap(true));
+  assert.deepEqual(byId(running.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_s1" }, "审查还在跑：主控在处理");
+  assert.deepEqual(running.counts.decide, { open: 0, unknown: 0 });
+  const ended = derive(reviewSnap(false));
+  assert.equal(byId(ended.decide, "awaiting_decision:run_rev").handling, null, "席位已结束：不算证据，回到等主控处理");
+  assert.deepEqual(ended.counts.decide, { open: 1, unknown: 0 }, "重新计入等主控的件数（橙色）");
+  // 同一件事里有更新的一轮**工作**（非席位）：状态不限，结束了也算处理过。
+  const work = derive(snapshot([
+    run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
+  ]));
+  assert.deepEqual(byId(work.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" });
+});
 test("A merged_elsewhere: 交付提交已是别的本地分支头的祖先 → handling = merged_elsewhere，证据是分支名（比 newer_run 先说话）", () => {
   const out = derive(snapshot([
     run({ runId: "run_rev", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: "wao/integration" }) }),

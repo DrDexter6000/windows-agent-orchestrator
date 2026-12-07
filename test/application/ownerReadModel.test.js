@@ -2863,6 +2863,34 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
   }
 });
 
+/** 轮询到 predicate 成立（默认 5 秒预算）：后台祖先判定是异步的，测试等它落定。 */
+async function waitUntil(predicate, budgetMs = 5000) {
+  const end = Date.now() + budgetMs;
+  for (;;) {
+    if (predicate()) return true;
+    if (Date.now() > end) return predicate();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** 一个"收口未裁决"的交付运行，交付提交由用例指定（可注入 io.execGit 的测试用）。 */
+function settledDeliveryEvents(runId, commit, project) {
+  const ref = {
+    schemaVersion: 1, kind: "git_commit", runId,
+    baseCommit: "b".repeat(40), deliveryCommit: commit, branch: `wao/${runId}`,
+    worktreePath: join(project.key, ".wao-worktrees", runId), allowedPaths: ["keep.txt"], changedFiles: ["keep.txt"],
+    verification: { status: "passed", commands: [], verifiedCommit: commit, results: [] },
+    acceptance: { status: "pending", reviewerType: "lead_agent" },
+    integration: { status: "pending", targetCommit: null },
+  };
+  const b = builder(runId);
+  head(b, { at: T0, deliveryRequested: true, cwd: project.key, project: projectFact(project) });
+  working(b, { at: T0 + 3000 });
+  b.clock(T0 + 4000).add("run.delivery_created", { delivery: ref });
+  b.clock(T0 + 4500).add("run.delivery_verification_passed", { deliveryCommit: commit, delivery: ref });
+  terminal(b, { at: T0 + 5000 });
+  return b.events;
+}
 // ===== 13. 第 238 批：交付提交落在哪些本地分支上（真实临时仓库）+ 谱系关闭时间 =====
 
 test("第 238 批：delivery.branches —— 提交收进另一条本地分支 → mergedBranch；收进默认分支 → landed（wao/run_* 分支不参与）；读不出就是 null", async () => {
@@ -2898,6 +2926,9 @@ test("第 238 批：delivery.branches —— 提交收进另一条本地分支 �
     }
     const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
     await model.refresh();
+    // 第 238b 批：祖先判定在后台，首个快照先出（branches 全 null），算好后下一轮快照带上。
+    assert.deepEqual(["run_chain", "run_land"].map((runId) => runOf(model.snapshot({ now: NOW }), runId).delivery.branches), [null, null], "首个快照不等祖先判定");
+    assert.ok(await waitUntil(() => ["run_chain", "run_land"].every((runId) => runOf(model.snapshot({ now: NOW }), runId).delivery.branches !== null)), "后台算完后快照带上结果");
     const snap = model.snapshot({ now: NOW });
     assert.deepEqual(runOf(snap, "run_chain").delivery.acceptance.status, "pending", "夹具前提：还没裁决");
     assert.deepEqual(runOf(snap, "run_chain").delivery.branches, {
@@ -2937,5 +2968,95 @@ test("第 238 批：lineageClosedAt —— 根转录里的 run.lineage_closed �
     assert.equal(runOf(snap, "run_child").lineageClosedAt, iso(closedAt), "成员从根转录取（事件写在根里）");
   } finally {
     s.cleanup();
+  }
+});
+
+test("第 238b 批：祖先判定只问会形成主控事项的交付（分支还在、未裁决）——200 个分支已被回收的旧运行，一次 merge-base 都不问", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-scope-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true }); // 仓库预检只看 <key>/.git 在不在；git 全部走注入缝
+    const P = { slug: "repo-44444444", name: "repo", key: repo };
+    s.writeProject(P);
+    const KEEP = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
+    const GONE = "9".repeat(40);
+    const heads = [
+      { name: "main", head: "a".repeat(40) },
+      { name: "integration", head: "b".repeat(40) },
+      { name: "release", head: "c".repeat(40) },
+    ];
+    const calls = [];
+    const execGit = (args, cwd) => {
+      calls.push({ args, cwd });
+      // 只有那 3 个分支还在：wao/run_* 枚举只列它们，旧的 200 个分支早被回收。
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) {
+        return `${KEEP.map((_, i) => `refs/heads/wao/run_keep_${i}`).join("\n")}\n`;
+      }
+      if (args[0] === "for-each-ref") {
+        return `${heads.map((h) => `refs/heads/${h.name}\u0000${h.head}\u0000`).join("\n")}\n`;
+      }
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    for (let i = 0; i < 200; i += 1) {
+      const runId = `run_gone_${String(i).padStart(3, "0")}`;
+      s.write(s.bucket(P.slug), runId, settledDeliveryEvents(runId, GONE, P));
+    }
+    KEEP.forEach((commit, i) => s.write(s.bucket(P.slug), `run_keep_${i}`, settledDeliveryEvents(`run_keep_${i}`, commit, P)));
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => NOW });
+    await model.refresh();
+    assert.equal(runOf(model.snapshot({ now: NOW }), "run_keep_0").delivery.branches, null, "首个快照不等祖先判定");
+    assert.ok(await waitUntil(() => KEEP.every((_, i) => runOf(model.snapshot({ now: NOW }), `run_keep_${i}`).delivery.branches !== null)), "后台算完，下一轮快照带上");
+    const snap = model.snapshot({ now: NOW });
+    for (let i = 0; i < 3; i += 1) {
+      assert.deepEqual(runOf(snap, `run_keep_${i}`).delivery.branches, { landed: false, landedBranch: null, mergedBranch: null });
+    }
+    assert.equal(runOf(snap, "run_gone_000").delivery.branchPresent, false, "夹具前提：这 200 个的分支已被回收");
+    assert.equal(runOf(snap, "run_gone_199").delivery.branches, null, "分支不在：不问、不给结论");
+    const ancestors = calls.filter((call) => call.args[0] === "merge-base");
+    assert.equal(ancestors.length, 3 * 3, "只有 3 个交付被问，每个 × 3 条参与分支");
+    assert.deepEqual([...new Set(ancestors.map((call) => call.args[2]))].sort(), [...KEEP].sort(), "被问的提交只有那 3 个");
+    assert.ok(!ancestors.some((call) => call.args[2] === GONE), "分支已回收的旧运行一个都不问");
+    assert.ok(calls.every((call) => call.cwd === repo), "只问这个仓库");
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 238b 批：本地分支头的 for-each-ref 挂住时 refresh 照样返回（首个快照先出，branches 为 null），放行后下一轮快照带上", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-slow-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const P = { slug: "repo-55555555", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    let release = null;
+    const branchFacts = new Promise((resolve) => { release = resolve; });
+    const execGit = (args) => {
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_keep\n";
+      if (args[0] === "for-each-ref") return branchFacts; // 挂住：祖先判定永远等在这里
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => NOW });
+    const outcome = await Promise.race([
+      model.refresh().then(() => "done"),
+      new Promise((resolve) => setTimeout(() => resolve("timeout"), 1500)),
+    ]);
+    assert.equal(outcome, "done", "refresh 不等祖先判定（慢执行器挂住也返回）");
+    assert.equal(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches, null, "首个快照不带祖先结果");
+    assert.equal(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branchPresent, true, "分支在不在是同一轮的分支枚举给的，不等祖先判定");
+    release(`refs/heads/main\u0000${"a".repeat(40)}\u0000\n`);
+    assert.ok(await waitUntil(() => runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches !== null), "放行后算完：下一轮快照带上");
+    assert.deepEqual(runOf(model.snapshot({ now: NOW }), "run_keep").delivery.branches, { landed: false, landedBranch: null, mergedBranch: null });
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
   }
 });

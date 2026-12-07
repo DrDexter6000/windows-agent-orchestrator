@@ -1438,10 +1438,16 @@ test("第 238 批：交付提交已在默认分支上、还没裁决 → 单独�
       eventsByRun: {
         run_landed: settledDelivery("run_landed", root, LANDED),
         run_pending: settledDelivery("run_pending", root, PENDING),
+        // 不在"收口未裁决"这个分支集合里的运行：已裁决、验证还没结果的，都不该被问祖先。
+        run_decided: accepted("run_decided"),
+        run_unsettled: terminalVerificationPending("run_unsettled", root),
       },
       over: { execGitFn: git.fn },
     });
     assertLineShape(lines);
+    // 祖先判定只问"收口未裁决"的那两个运行（它们的提交）；已裁决 / 还没收口的一个都不问。
+    const asked = [...new Set(git.calls.filter((call) => call[0] === "merge-base").map((call) => call[2]))].sort();
+    assert.deepEqual(asked, ["1".repeat(40), "2".repeat(40)].sort(), "只对'收口未裁决'的运行做祖先判定");
     const landedLine = lines.find((line) => line.includes("landed delivery run(s) not recorded yet"));
     const awaitingLine = lines.find((line) => line.includes("settled delivery run(s) await a Lead decision"));
     assert.ok(landedLine, "有'已落地、还没裁决'一行");
