@@ -189,6 +189,11 @@ const EN = {
   "wk.decision.awaiting": "waiting for the Lead",
   "wk.delivery.notTaken": "not yet accepted by the Lead",
   "wk.delivery.hidden": "delivery not visible",
+  // 238: the delivery commit is already on the default branch, but nobody recorded the decision.
+  "wk.delivery.landed": "Landed · not recorded",
+  "wk.handling": "Being handled",
+  "wk.handling.newerRun": "Being handled: a newer round exists",
+  "wk.handling.mergedElsewhere": "Being handled: taken into {name}",
   "wk.seatFailed.one": "{n} reviewer could not finish",
   "wk.seatNeeds.one": "{n} reviewer waiting for the Lead",
   "wk.seatNeeds.other": "{n} reviewers waiting for the Lead",
@@ -455,6 +460,8 @@ const EN = {
   "dial.oldest": "longest wait {d}",
   "dial.dh": "{d}d {h}h",
   "now.wait": "Waiting for the Lead",
+  // 238: a task the Lead is already on (a newer round, or the commit is in another branch).
+  "now.handling": "Being handled",
   "card.copyDetail": "Copy for the Lead · Details",
   "card.review.one": "Review · {n} reviewer",
   "card.review.other": "Review · {n} reviewers",
@@ -710,6 +717,11 @@ const ZH = {
   "wk.decision.awaiting": "等主控处理",
   "wk.delivery.notTaken": "主控还没收下",
   "wk.delivery.hidden": "交付看不到",
+  // 238：交付提交已经在默认分支上，只是没人记裁决。
+  "wk.delivery.landed": "已落地 · 没记收下",
+  "wk.handling": "主控在处理",
+  "wk.handling.newerRun": "主控在处理：已有新一轮",
+  "wk.handling.mergedElsewhere": "主控在处理：已收进 {name}",
   "wk.seatFailed.one": "{n} 位审查人没完成",
   "wk.seatNeeds.one": "{n} 位审查人等主控处理",
   "wk.seatNeeds.other": "{n} 位审查人等主控处理",
@@ -976,6 +988,8 @@ const ZH = {
   "dial.oldest": "最久已等 {d}",
   "dial.dh": "{d} 天 {h} 小时",
   "now.wait": "等主控处理",
+  // 238：主控已经在处理的事（有更新的一轮，或提交已收进别的分支）。
+  "now.handling": "主控在处理",
   "card.copyDetail": "复制给主控 · 细节",
   "card.review.one": "会审 · {n} 人",
   "card.review.other": "会审 · {n} 人",

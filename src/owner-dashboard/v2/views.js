@@ -555,21 +555,45 @@ function answeredWordsOf(entry, lang) {
  * and rounds are the task's; the second line names the AI, the state, the wait ("H:MM") and the reviewers.
  */
 function waitingRowNode(item, lang, actions) {
+  const parts = waitRowParts(item, lang);
+  const status = waitStatus(item, lang);
+  const sub = [];
+  const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
+  if (parts.lane !== null && parts.lane !== "") add(h("span", { text: parts.lane }));
+  add(sttNode(status.word, status.tone));
+  const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
+  if (dial !== null) add(dial);
+  const reviewers = answeredWordsOf(parts.entry, lang);
+  if (reviewers !== null) add(h("span", { text: reviewers }));
+  return compactRowNode({ face: item.face, title: parts.title, rounds: parts.rounds, sub, fk: `need:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
+}
+
+/** What a waiting-family row names: the run it opens, the task's title, its rounds, the lane (all from the task). */
+function waitRowParts(item, lang) {
   const entry = item.entry ?? null;
   const runId = entry !== null ? entry.openId : item.workers[0]?.runId ?? null;
   const title = entry === null ? item.headline ?? kindLabel(item.kind, lang) : entry.kind === "group" ? entry.title : entry.card.title;
   const rounds = entry?.rounds ?? 1;
   const lane = entry === null ? item.workers[0]?.lane ?? item.laneKey ?? null : entry.kind === "group" ? tn(lang, "card.review", entry.seatsTotal) : entry.card.lane ?? null;
-  const status = waitStatus(item, lang);
+  return { entry, runId, title, rounds, lane };
+}
+
+/**
+ * Being handled (batch 238): the same compact component, the neutral square, and ONE line of words that says WHY
+ * the Lead counts as already on it — "Being handled: a newer round exists" / "Being handled: taken into <branch>".
+ * No wait time: nobody is waiting. The words come from the server's handling fact only.
+ */
+function handlingRowNode(item, lang, actions) {
+  const parts = waitRowParts(item, lang);
+  const handling = item.handling ?? null;
+  const word = handling !== null && handling.kind === "merged_elsewhere"
+    ? t(lang, "wk.handling.mergedElsewhere", { name: handling.evidence ?? "" })
+    : t(lang, "wk.handling.newerRun");
   const sub = [];
-  const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
-  if (lane !== null && lane !== "") add(h("span", { text: lane }));
-  add(sttNode(status.word, status.tone));
-  const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
-  if (dial !== null) add(dial);
-  const reviewers = answeredWordsOf(entry, lang);
-  if (reviewers !== null) add(h("span", { text: reviewers }));
-  return compactRowNode({ face: item.face, title, rounds, sub, fk: `need:${item.id}`, lang, onClick: runId === null ? null : () => actions.openRun(runId) });
+  if (parts.lane !== null && parts.lane !== "") sub.push(h("span", { text: parts.lane }), " · ");
+  sub.push(sttNode(word, ""));
+  const face = { tone: "idle", mark: "wk.handling" };
+  return compactRowNode({ face, title: parts.title, rounds: parts.rounds, sub, fk: `handling:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
 }
 
 /** A section's fold: "N more · Show" under the fifth row, "Show less" while open (null at five or fewer). */
@@ -634,6 +658,15 @@ function nowNodes(vm, lang, ui, actions) {
     parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions))));
     parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, open, lang, actions));
     parts.push(legacyFold(vm.wait.legacy, lang, ui, actions));
+  }
+  // 02b 主控在处理 (batch 238): the same compact rows, the neutral square, why it counts as handled, the first
+  // five, the rest behind "N more". No wait time and no "longest wait": nobody is waiting.
+  if (vm.handling.total > 0) {
+    parts.push(secNode(nextNo(), t(lang, "now.handling"), vm.handling.total));
+    const open = ui.moreOpen?.handling === true;
+    const shown = open ? vm.handling.items : vm.handling.items.slice(0, SECTION_MAX);
+    parts.push(h("div", { class: "rows" }, shown.map((item) => handlingRowNode(item, lang, actions))));
+    parts.push(moreNode("handling", vm.handling.items.length - SECTION_MAX, open, lang, actions));
   }
   // 03 刚结束: the same compact rows — the list's own order, the first five, the rest behind "N more".
   if (vm.recent.entries.length > 0) {
@@ -706,9 +739,9 @@ export function groupVoiceOf(entry, lang) {
 
 /** The look of a task's square and track, by its mode (a constant table: the views never build a class from data). */
 const STATION_IDS = TRACK_STAGES;
-const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", fresh: "st-fresh", quiet: "st-quiet", bad: "st-bad" });
+const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", fresh: "st-fresh", quiet: "st-quiet", bad: "st-bad", handling: "st-fresh" });
 /** The legend's words per look. */
-const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", fresh: "pz.lg.fresh", quiet: "pz.lg.quiet", bad: "pz.lg.bad" });
+const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", fresh: "pz.lg.fresh", quiet: "pz.lg.quiet", bad: "pz.lg.bad", handling: "wk.handling" });
 
 /** "Past 24 hours": a card with a gold band, five counts under it (the errors in the failure colour, a zero quiet). */
 function dayCard(day, lang) {
@@ -753,6 +786,12 @@ function panoWhen(task, lang) {
   if (when.kind === "delivered") return plain(when.agoMs === null ? t(lang, "stt.delivered") : t(lang, "pz.delivered", { ago: formatAgo(lang, when.agoMs) }));
   if (when.kind === "review") return plain(t(lang, "pz.reviewing", { in: when.in, total: when.total }));
   if (when.kind === "stage") return plain(t(lang, `st.now.${when.stage}`));
+  // 238: why the Lead's station is neutral — a newer round, or the branch the commit went into.
+  if (when.kind === "handling") {
+    return plain(when.handling.kind === "merged_elsewhere"
+      ? t(lang, "wk.handling.mergedElsewhere", { name: when.handling.evidence ?? "" })
+      : t(lang, "wk.handling.newerRun"));
+  }
   return plain(t(lang, "pz.fresh"));
 }
 

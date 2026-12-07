@@ -499,7 +499,10 @@ const ITEM_KEYS = Object.freeze([
   "commit", "seatRunIds",
   // 142 修正二：failed 事项的后续运行（只给 runId 与当前 state）。
   "followUpRuns",
+  // 238：主控是否已经在处理（null = 真在等），见 ownerAttention 的"主控在处理"。
+  "handling",
 ]);
+const HANDLING_KEYS = Object.freeze(["kind", "evidence"]);
 const FOLLOW_UP_RUN_KEYS = Object.freeze(["runId", "state"]);
 const CONSULT_KEYS = Object.freeze(["groupId", "seatsIn", "seatsTotal", "finished", "q1"]);
 const EVIDENCE_KEYS = Object.freeze(["runId", "at", "seq"]);
@@ -539,6 +542,9 @@ function itemDto(item) {
   if (out.evidence !== undefined) out.evidence = item.evidence.map((entry) => pick(entry, EVIDENCE_KEYS));
   if (out.seatRunIds !== undefined) out.seatRunIds = [...item.seatRunIds];
   if (out.followUpRuns !== undefined) out.followUpRuns = item.followUpRuns.map((entry) => pick(entry, FOLLOW_UP_RUN_KEYS));
+  if (out.handling !== undefined) {
+    out.handling = item.handling === null || item.handling === undefined ? null : pick(item.handling, HANDLING_KEYS);
+  }
   return out;
 }
 
@@ -573,7 +579,9 @@ function workerRowDto(row, round) {
     quietSince: run.quietSince,
     // Delivery summary only: the current delivery commit (the snapshot's bound fact, canonical id or
     // null; the page shortens it and searches it) and how many files it changed (a count, never a path),
-    // no settle time, no reverify chain.
+    // no settle time, no reverify chain. `landed` (batch 238) says the delivery commit is already on the
+    // default branch while nobody recorded the decision — the History row's "Landed · not recorded";
+    // null = not observable (no repo, no default branch, no commit), never read as "not landed".
     delivery: delivery === null || delivery === undefined ? null : {
       commit: typeof delivery.commit === "string" && isCanonicalCommitId(delivery.commit) ? delivery.commit : null,
       changedCount: Number.isInteger(delivery.changedCount) && delivery.changedCount >= 0 ? delivery.changedCount : null,
@@ -581,6 +589,7 @@ function workerRowDto(row, round) {
       verification: statusDto(delivery.verification),
       acceptance: statusDto(delivery.acceptance),
       branchPresent: delivery.branchPresent,
+      landed: delivery.branches === null || delivery.branches === undefined ? null : delivery.branches.landed === true,
     },
     round: { number: round.number, complete: round.complete },
     failure: failureDto(run.failure),
