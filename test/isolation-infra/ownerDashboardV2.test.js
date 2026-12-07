@@ -2303,8 +2303,18 @@ const faintTextOffenders = (css) => [...css.matchAll(/(?<![-\w])color:\s*([^;]+)
   .filter((o) => o.selector !== ".chain-ar");
 /** A focus ring switched off anywhere: the baseline pattern (none / 0, any spacing), and a ring drawn in a transparent colour. */
 const OUTLINE_OFF = /(?<![-\w])outline(?:-color|-style)?:\s*(?:0\b|[^;}]*\b(?:none|transparent)\b)/;
-/** Every `selector { body }` leaf rule of the stylesheet, in order (comments blanked; an @media wrapper is not a rule). */
-const cssRules = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, " ").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim(), body: m[2] }));
+/**
+ * Every `selector { body }` leaf rule of the stylesheet, in order (comments blanked; an @media wrapper is not a rule).
+ * `scoped` marks a rule inside an @-block (@media print, a width query…): it does not apply on every screen.
+ */
+const cssRules = (css) => {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, " ");
+  return [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => {
+    const before = text.slice(0, m.index);
+    const depth = (before.match(/\{/g) ?? []).length - (before.match(/\}/g) ?? []).length;
+    return { selector: m[1].trim(), body: m[2], scoped: depth > 0 };
+  });
+};
 const ACCENT_RING = { outline: "2px solid var(--accent)", "outline-offset": "2px" };
 /**
  * The focus ring wherever the stylesheet touches it. A later rule wins the cascade, so EVERY rule that names a
@@ -2321,9 +2331,10 @@ function focusRingProblems(css) {
       if (ACCENT_RING[name] !== value) problems.push(`${selector} { ${name}: ${value} } is not the accent ring`);
     }
   }
-  const forButton = rules.filter((rule) => rule.selector.split(",").some((s) => s.trim() === "button:focus-visible"));
+  // The ring every screen gets: only a top-level rule counts (one inside @media print or a width query does not).
+  const forButton = rules.filter((rule) => !rule.scoped && rule.selector.split(",").some((s) => s.trim() === "button:focus-visible"));
   const winner = forButton.at(-1);
-  if (winner === undefined) problems.push("no rule names button:focus-visible");
+  if (winner === undefined) problems.push("no top-level rule names button:focus-visible");
   else for (const [name, value] of Object.entries(ACCENT_RING)) if (declared(winner.body)[name] !== value) problems.push(`the last button:focus-visible rule (${winner.selector}) does not set ${name}: ${value}`);
   return problems;
 }
@@ -2392,6 +2403,8 @@ test("G12c the G12 scans have teeth: every color declaration is read (a second o
   ]) assert.notDeepEqual(focusRingProblems(`${ring}\n${cover}`), [], `a later cover is caught: ${cover}`);
   assert.notDeepEqual(focusRingProblems("button:focus-visible { background: none; }"), [], "a stylesheet whose button rule gives no ring is caught");
   assert.notDeepEqual(focusRingProblems(".x { color: red; }"), [], "no rule at all is caught");
+  // The 235 recheck-4 break: the whole ring rule moved into @media print — screens lose it.
+  assert.notDeepEqual(focusRingProblems(`@media print {\n${ring}\n}`), [], "a ring that only exists inside an @-block is caught");
 });
 
 test("G9 the palette is two theme blocks with the designed values; color literals live only in them", () => {
