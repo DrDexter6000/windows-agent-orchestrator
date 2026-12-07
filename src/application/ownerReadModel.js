@@ -180,7 +180,7 @@ export const OWNER_CONSULT_Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES",
 
 export const OWNER_LIVENESS_VALUES = Object.freeze(["terminal", "progress", "process_only", "silent", "unknown"]);
 export const OWNER_STAGE_VALUES = Object.freeze(["starting", "active", "terminal", "stage_unknown"]);
-export const OWNER_TITLE_BASES = Object.freeze(["heading", "first_line", "none"]);
+export const OWNER_TITLE_BASES = Object.freeze(["heading", "first_line", "brief_file", "none"]);
 export const OWNER_TASK_TYPE_BASES = Object.freeze(["persisted", "tag", "role", "none"]);
 
 // 绑定角色 → 任务类型（其余角色，含 auditor，推不出类型）。
@@ -293,16 +293,19 @@ function lastPathSegment(path) {
   return segments.length === 0 ? "" : segments[segments.length - 1];
 }
 
-function foldPlainText(text) {
+/** 默认的折法：一段绝对路径 → `…/最后一段`。 */
+const foldedPath = (path) => `…/${lastPathSegment(path)}`;
+
+function foldPlainText(text, render) {
   return text
-    .replace(FILE_URL_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
-    .replace(QUOTED_PATH_RE, (match, lead, quote, path) => `${lead}${quote}…/${lastPathSegment(path)}${quote}`)
-    .replace(MSYS_PARAM_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
-    .replace(DRIVE_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
-    .replace(UNC_PATH_RE, (match, path) => `…/${lastPathSegment(path)}`)
-    .replace(POSIX_EQ_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
-    .replace(POSIX_PATH_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`)
-    .replace(POSIX_JSON_ROOTED_RE, (match, prefix, path) => `${prefix}…/${lastPathSegment(path)}`);
+    .replace(FILE_URL_PATH_RE, (match, prefix, path) => `${prefix}${render(path)}`)
+    .replace(QUOTED_PATH_RE, (match, lead, quote, path) => `${lead}${quote}${render(path)}${quote}`)
+    .replace(MSYS_PARAM_PATH_RE, (match, prefix, path) => `${prefix}${render(path)}`)
+    .replace(DRIVE_PATH_RE, (match, prefix, path) => `${prefix}${render(path)}`)
+    .replace(UNC_PATH_RE, (match, path) => render(path))
+    .replace(POSIX_EQ_PATH_RE, (match, prefix, path) => `${prefix}${render(path)}`)
+    .replace(POSIX_PATH_RE, (match, prefix, path) => `${prefix}${render(path)}`)
+    .replace(POSIX_JSON_ROOTED_RE, (match, prefix, path) => `${prefix}${render(path)}`);
 }
 
 /**
@@ -310,15 +313,18 @@ function foldPlainText(text) {
  * 相对路径、普通斜杠词（wao/run_x、Q1/Q2）与完整 URL（https://…，到空白或引号为止，查询串里的
  * `next=/d/x` 也不折）不动；词字符后面的撇号不算路径前导；JSON 值与数组元素里的路由字符串
  * （`"/api/worker"`）不动，只有文件系统根形状的才折。先折路径再做控制字符清理与限长。
+ *
+ * render（可选，缺省 foldedPath）：一段认出的绝对路径换成什么。只有任务书文件标题的判断（briefFileStem）
+ * 传自己的，用来在目录被折掉之前留下"目录里有 brief"的线索；折给人看的文本一律用缺省。
  */
-export function foldAbsolutePaths(text) {
+export function foldAbsolutePaths(text, render = foldedPath) {
   let out = "";
   let last = 0;
   for (const match of text.matchAll(URL_SPAN_RE)) {
-    out += foldPlainText(text.slice(last, match.index)) + match[0];
+    out += foldPlainText(text.slice(last, match.index), render) + match[0];
     last = match.index + match[0].length;
   }
-  return last === 0 ? foldPlainText(text) : out + foldPlainText(text.slice(last));
+  return last === 0 ? foldPlainText(text, render) : out + foldPlainText(text.slice(last), render);
 }
 
 /**
@@ -357,12 +363,91 @@ function isStructuralLine(line) {
   return THEMATIC_BREAK_RE.test(body.replace(/\s+/g, ""));
 }
 
+// ===== 任务书文件标题（titleBasis = "brief_file"）=====
+//
+// 主控常把任务书写进文件、只发一句 "Read and follow D:\…\2026-12-05-brief-X.md"（后面常跟一长串要求）：路径折叠
+// 后一屏标题都是同一句。第一个非空行是"去读某个任务书文件"时，标题改取文件名。
+// 判据：取这一行里**第一个**带目录的 .md / .txt 路径（至少一个 \ 或 / 分隔；绝对路径折叠后的 …/x.md 也算；引号、反引号
+// 包着的也算，带引号与不带引号走同一套判断；光一个 README.md 这样的文件名不算；带协议的地址 xxx:// 一律不算路径），并且：
+//   1. 它**之前**的文字（去掉首尾空白）不超过 BRIEF_FILE_LEAD_MAX_CHARS 个字符，且含一个"去读"的词（BRIEF_READ_WORD_RE）；
+//   2. 它看起来是一份任务书，满足其一：路径（目录或文件名，不分大小写）里有 brief / 任务书；文件名以日期段开头；
+//      路径之前的文字里有 brief / 任务书。——只有"去读"的词不够：`Fix read permissions in docs/guide.md`、
+//      `按计划修改 docs/usage.md` 是正常任务，不是在读任务书。
+// 路径之后写什么、再出现别的文件，都不影响。
+// ATX 标题行（# 开头）不套这条规则：作者已经写了标题，标题里顺带提到某个文档不是"去读它"（见 deriveOwnerTitleFacts）。
+// 认路径前先脱敏、再把绝对路径折成 …/末段（与标题链同一顺序），所以目录部分不会进标题。
+
+/** 路径之前的文字不超过这么多字符，才算"一开头就是去读某个文件"。 */
+const BRIEF_FILE_LEAD_MAX_CHARS = 40;
+// "去读"的词：英文 read / follow / brief 按整词、不分大小写（task brief、brief is、brief at 都命中；reading、followed、
+// briefing 不命中）；中文 读 / 按 / 照 / 任务书。
+const BRIEF_READ_WORD_RE = /\b(?:read|follow|brief)\b|[读按照]|任务书/i;
+// "看起来是任务书"的三条依据：路径里（目录或文件名，子串、不分大小写）有 brief / 任务书；文件名以日期段开头
+// （同下面 BRIEF_STEM_NOISE_RE 里的日期段）；路径之前的文字里有整词 brief 或 任务书。
+const BRIEF_PATH_WORD_RE = /brief|任务书/i;
+const BRIEF_DATE_NAME_RE = /^\d{4}[-_.]?\d{2}[-_.]?\d{2}(?!\d)/;
+const BRIEF_LEAD_WORD_RE = /\bbrief\b|任务书/i;
+// 路径里的字符：不含空白、引号、括号、中文标点、冒号和路径分隔符。
+const BRIEF_NAME_CHAR = "[^\\s\"'`<>|()（）\\[\\]【】《》「」“”‘’，。；：、！？,;:\\\\/]";
+// 无引号的路径：可带目录（\ 或 / 分隔；绝对路径此前已折成 …/末段），以 .md / .txt 结尾，后面是边界。
+// 路径前面只能是行首或分隔符——ASCII 冒号与斜杠不算，所以 https://x/y.md 不是路径（URL 不动）。
+const BRIEF_BARE_PATH_RE = new RegExp(
+  `(?<![^\\s"'\`(（\\[【<《「“‘，。；：、！？,;])[\\\\/]*(?:${BRIEF_NAME_CHAR}+[\\\\/]+)*${BRIEF_NAME_CHAR}+\\.(?:md|txt)`
+    + `(?=$|[\\s"'\`)\\]>）】》」”’，。；：、！？,;:]|\\.(?:$|\\s))`,
+  "gi",
+);
+// 引号 / 反引号包着的一段（不含同种引号、不跨行）。里面是带目录的 .md / .txt 路径才算（文件名里可以有空格）。
+const BRIEF_QUOTED_SPAN_RE = /(["'`])((?:(?!\1)[^\r\n])*)\1/g;
+const BRIEF_QUOTED_PATH_TAIL_RE = /[\\/][^\\/]*\.(?:md|txt)$/i;
+// 文件名开头的噪声：日期段（2026-12-07- / 20261207- / 2026_12_07_ / 2026.12.07-，后面不能再紧跟数字）与泛称词
+// （brief- task- 任务书-，必须后跟分隔符才算整词），可交错叠加。
+const BRIEF_STEM_NOISE_RE = /^(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}(?!\d)[-_.\s]*|(?:brief|task|任务书)[-_.\s]+)+/i;
+
+/**
+ * 折叠绝对路径时用的折法：和缺省一样折成 …/末段，只多一件事——.md / .txt 路径的目录里若有 brief / 任务书，
+ * 折成 …/brief/末段，让"路径里有 brief"的判断在目录被折掉之后还看得到。标题只取末段，"brief/" 不会进标题；
+ * 非 .md / .txt 的路径不加（否则它们会被误当成"路径之前的文字里有 brief"）。
+ */
+function briefPathRender(path) {
+  const last = lastPathSegment(path);
+  const dirs = String(path).slice(0, String(path).lastIndexOf(last));
+  return /\.(?:md|txt)$/i.test(last) && BRIEF_PATH_WORD_RE.test(dirs) ? `…/brief/${last}` : `…/${last}`;
+}
+
+/**
+ * 这一行是"去读某个任务书文件"→ 文件名的主干（去目录、扩展名、开头的日期段与泛称词）；不是、或主干为空 → null。
+ * 只看第一个带目录的路径（判据见上面的总说明）：后面的文件不看。
+ */
+function briefFileStem(line) {
+  const text = foldAbsolutePaths(redactSecretShapes(line), briefPathRender);
+  // 第一个带目录的本地 .md / .txt 路径（按出现位置）。引号包着的从引号起算；它里面的同一路径位置更靠后，不会抢先。
+  // 带引号与不带引号的候选走同一个判断：要带目录、不能是带协议的地址（https://…、file://… 一律不算）。
+  let first = null;
+  const consider = (index, path) => {
+    if (/[\\/]/.test(path) && !path.includes("://") && (first === null || index < first.index)) first = { index, path };
+  };
+  for (const span of text.matchAll(BRIEF_QUOTED_SPAN_RE)) {
+    if (BRIEF_QUOTED_PATH_TAIL_RE.test(span[2])) consider(span.index, span[2]);
+  }
+  for (const bare of text.matchAll(BRIEF_BARE_PATH_RE)) consider(bare.index, bare[0]);
+  if (first === null) return null;
+  const lead = text.slice(0, first.index).replace(/\s+/g, " ").trim();
+  if (lead.length > BRIEF_FILE_LEAD_MAX_CHARS || !BRIEF_READ_WORD_RE.test(lead)) return null;
+  const name = first.path.split(/[\\/]+/).pop().replace(/\.(?:md|txt)$/i, "");
+  if (!BRIEF_PATH_WORD_RE.test(first.path) && !BRIEF_DATE_NAME_RE.test(name) && !BRIEF_LEAD_WORD_RE.test(lead)) return null;
+  const stem = name.replace(BRIEF_STEM_NOISE_RE, "").trim();
+  return stem.length > 0 ? stem : null;
+}
+
 /**
  * 标题与它的出处。来源是该运行最后一条绑定的 `prompt.sent` 的任务正文。
  *   - 按 \r\n、\r、\n 三种切行，取第一个非空行；跳过代码围栏行（按 CommonMark：
  *     反引号围栏的信息串里不能再有反引号）与分隔线（--- / *** / ___）；
- *   - 这一行是 ATX 标题 → 去掉 # 记号，titleBasis = "heading"；否则原样，
- *     titleBasis = "first_line"；
+ *   - 这一行是 ATX 标题 → 去掉 # 记号，titleBasis = "heading"（标题行里提到文档也照此取，不套下一条）；
+ *   - 不是标题行，且一开头就是"去读某个任务书文件"（见上面的总说明：路径带目录、路径之前有"去读"的词、路径看起来是
+ *     任务书；路径后面跟多长的要求都行）→ 标题取这个文件名的主干，titleBasis = "brief_file"；主干为空（比如文件名
+ *     只有日期）退回下一条；
+ *   - 否则原样，titleBasis = "first_line"；
  *   - 都没有（含不是字符串）→ title = null、titleBasis = "none"，页面显示 run 号。
  *
  * 为什么是"第一个非空行"而不是"全文第一个标题"：任务书正文里常有"Q1""背景"这类
@@ -386,6 +471,11 @@ export function deriveOwnerTitleFacts(promptText, redactString = IDENTITY) {
       const text = (heading[1] ?? "").replace(CLOSING_HASHES_RE, "").trim();
       if (text.length === 0) continue; // 只有 # 记号的空标题不出标题，继续往下取
       return finishTitle(text, "heading");
+    }
+    const stem = briefFileStem(line);
+    if (stem !== null) {
+      const brief = finishTitle(stem, "brief_file");
+      if (brief.title !== null) return brief;
     }
     return finishTitle(line, "first_line");
   }

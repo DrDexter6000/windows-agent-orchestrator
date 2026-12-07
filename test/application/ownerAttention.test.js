@@ -1498,3 +1498,187 @@ test("会审几席已到: 已到终态且收到答复才算；完成但没答复
   ]);
   assert.equal(selectOwnerWorkers(twice, derive(twice), { now: NOW })[0].consult.groupId, "alpha:consult_1");
 });
+
+// =====================================================================
+// 第 236a 批：taskKey（一件事一行的分组键）与 reviewOf
+// =====================================================================
+/** 行 → { runId: [taskKey, reviewOf] }。 */
+const taskFacts = (rows) => Object.fromEntries(rows.map((row) => [row.run.runId, [row.taskKey, row.reviewOf]]));
+
+test("selectOwnerWorkers: taskKey / reviewOf——普通运行取谱系根；续修轮与根同键；根读不到就是自己", () => {
+  const snap = snapshot([
+    run({ runId: "run_plain" }),
+    run({ runId: "run_root" }),
+    run({ runId: "run_round2", lineageRootRunId: "run_root" }),
+    run({ runId: "run_round3", lineageRootRunId: "run_root" }),
+    live({ runId: "run_null_root", lineageRootRunId: null }),
+    live({ runId: "run_empty_root", lineageRootRunId: "" }),
+    live({ runId: "run_conflict", lineageRootRunId: null, lineageRootConflict: true }),
+    run({ runId: "run_orphan", lineageRootRunId: "run_gone" }), // 根不在快照里：键仍是根的 id（同谱系的各轮照样同键）
+  ]);
+  const facts = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW }));
+  assert.deepEqual(facts, {
+    run_plain: ["run_plain", null],
+    run_root: ["run_root", null],
+    run_round2: ["run_root", null],
+    run_round3: ["run_root", null],
+    run_null_root: ["run_null_root", null],
+    run_empty_root: ["run_empty_root", null],
+    run_conflict: ["run_conflict", null],
+    run_orphan: ["run_gone", null],
+  });
+  for (const row of selectOwnerWorkers(snap, derive(snap), { now: NOW })) {
+    assert.equal(typeof row.taskKey, "string");
+    assert.ok(row.taskKey.length > 0, `${row.run.runId}: taskKey 非空`);
+  }
+});
+
+test("selectOwnerWorkers: taskKey / reviewOf——交付审查席位与被审运行同键（被审运行在谱系里就取它的谱系根；不在快照里用 reviewedRunId 本身）", () => {
+  const snap = snapshot(
+    [
+      run({ runId: "run_root" }),
+      run({ runId: "run_rev", lineageRootRunId: "run_root" }), // 被审的是第 2 轮
+      live({ runId: "run_s1", startedAt: ago(HOUR) }),
+      live({ runId: "run_s2", startedAt: ago(2 * HOUR) }),
+      live({ runId: "run_g1" }),
+    ],
+    [
+      consult({ consultId: "consult_rev", reviewedRunId: "run_rev", seats: [seat("run_s1", "PASS"), seat("run_s2", null)] }),
+      consult({ consultId: "consult_gone", reviewedRunId: "run_gone", seats: [seat("run_g1", null)] }),
+    ],
+  );
+  const facts = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW }));
+  assert.deepEqual(facts.run_s1, ["run_root", "run_rev"], "与被审运行（第 2 轮）同一件事：谱系根的键");
+  assert.deepEqual(facts.run_s2, ["run_root", "run_rev"], "同一场会审的各席相同");
+  assert.deepEqual(facts.run_rev, ["run_root", null], "被审运行自己不是审查席位");
+  assert.equal(facts.run_s1[0], facts.run_rev[0], "席位与被审运行同键");
+  assert.deepEqual(facts.run_g1, ["run_gone", "run_gone"], "被审运行不在快照里：用 reviewedRunId 本身");
+});
+
+test("selectOwnerWorkers: taskKey / reviewOf——方案会审（没有 reviewedRunId）各席同键 consult:<groupId>，与别的会审不同键", () => {
+  const snap = snapshot(
+    [live({ runId: "run_p1" }), live({ runId: "run_p2" }), live({ runId: "run_q1" }), live({ runId: "run_b1", project: { slug: "beta", name: "Beta" } })],
+    [
+      consult({ consultId: "consult_plan", reviewedRunId: null, seats: [seat("run_p1", "PASS"), seat("run_p2", null)] }),
+      consult({ consultId: "consult_other", reviewedRunId: null, seats: [seat("run_q1", null)] }),
+      consult({ consultId: "consult_plan", projectSlug: "beta", reviewedRunId: null, seats: [seat("run_b1", null)] }),
+    ],
+    [ALPHA, BETA],
+  );
+  const rows = selectOwnerWorkers(snap, derive(snap), { now: NOW });
+  const facts = taskFacts(rows);
+  assert.deepEqual(facts.run_p1, ["consult:alpha:consult_plan", null]);
+  assert.deepEqual(facts.run_p2, ["consult:alpha:consult_plan", null]);
+  assert.deepEqual(facts.run_q1, ["consult:alpha:consult_other", null]);
+  assert.deepEqual(facts.run_b1, ["consult:beta:consult_plan", null], "同名会审在别的项目里是另一场");
+  for (const row of rows) assert.equal(row.taskKey, `consult:${row.consult.groupId}`, `${row.run.runId}: 与行上 consult.groupId 同源`);
+});
+
+test("selectOwnerWorkers: taskKey / reviewOf——会审成员身份压过谱系；一个席位在两个组里取最早的组；给了 project 筛选时键不变", () => {
+  const snap = snapshot(
+    [
+      run({ runId: "run_beta_rev", project: { slug: "beta", name: "Beta" } }),
+      live({ runId: "run_seat", lineageRootRunId: "run_seat_root" }), // 自己有谱系，但在会审里：按会审算
+      live({ runId: "run_twice" }),
+      live({ runId: "run_plain" }),
+    ],
+    [
+      // 席位在 alpha、被审运行在 beta：筛 alpha 时被审运行不在行里，席位的键仍按它算。
+      consult({ consultId: "consult_x", reviewedRunId: "run_beta_rev", seats: [seat("run_seat", null), seat("run_twice", null)] }),
+      consult({ consultId: "consult_y", reviewedRunId: null, seats: [seat("run_twice", null)] }),
+    ],
+    [ALPHA, BETA],
+  );
+  const all = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW }));
+  assert.deepEqual(all.run_seat, ["run_beta_rev", "run_beta_rev"]);
+  assert.deepEqual(all.run_twice, ["run_beta_rev", "run_beta_rev"], "两个组里取 createdAt 更早（排在前面）的那个");
+  assert.deepEqual(all.run_beta_rev, ["run_beta_rev", null]);
+  const alpha = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW, project: "alpha" }));
+  assert.equal("run_beta_rev" in alpha, false, "前提：被审运行被项目筛选筛掉了");
+  assert.deepEqual(alpha, { run_seat: all.run_seat, run_twice: all.run_twice, run_plain: all.run_plain }, "筛选不改键");
+  const beta = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW, project: "beta" }));
+  assert.deepEqual(beta, { run_beta_rev: all.run_beta_rev });
+});
+
+test("selectOwnerWorkers: taskKey（交付审查续修）——一个运行的键 = 它的谱系根按三条规则算出的键：审查席位的续修与席位同键；方案会审席位的续修与席位同键", () => {
+  const snap = snapshot(
+    [
+      run({ runId: "run_base" }),
+      live({ runId: "run_seat" }), // 交付审查席位，审 run_base
+      live({ runId: "run_retry", lineageRootRunId: "run_seat", parentRunId: "run_seat" }), // run_seat 的续修轮
+      live({ runId: "run_retry2", lineageRootRunId: "run_seat", parentRunId: "run_retry" }),
+      live({ runId: "p1" }), // 方案会审席位
+      live({ runId: "p2" }),
+      live({ runId: "p1_round2", lineageRootRunId: "p1", parentRunId: "p1" }), // p1 的续修轮
+      live({ runId: "p1_orphan", lineageRootRunId: "p_gone", parentRunId: "p_gone" }), // 根不在快照里：按自己（普通运行）算
+    ],
+    [
+      consult({ consultId: "consult_rev", reviewedRunId: "run_base", seats: [seat("run_seat", null)] }),
+      consult({ consultId: "consult_plan", reviewedRunId: null, seats: [seat("p1", null), seat("p2", null)] }),
+    ],
+  );
+  const facts = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW }));
+  assert.deepEqual(facts, {
+    run_base: ["run_base", null],
+    run_seat: ["run_base", "run_base"],
+    run_retry: ["run_base", null], // 续修轮不是会审记录里的席位：reviewOf 仍是 null
+    run_retry2: ["run_base", null],
+    p1: ["consult:alpha:consult_plan", null],
+    p2: ["consult:alpha:consult_plan", null],
+    p1_round2: ["consult:alpha:consult_plan", null],
+    p1_orphan: ["p_gone", null],
+  });
+});
+
+test("selectOwnerWorkers: taskKey（被审运行本身是席位）——取被审运行的 taskKey（递归），不是它的谱系键", () => {
+  const snap = snapshot(
+    [
+      run({ runId: "run_base" }),
+      live({ runId: "plan_a" }), // 方案会审席位
+      live({ runId: "plan_b" }),
+      live({ runId: "rev_of_plan" }), // 交付审查席位，审的是方案会审席位 plan_a
+      live({ runId: "rev_of_rev" }), // 交付审查席位，审的是审查席位 rev_of_plan
+      live({ runId: "seat_base" }), // 交付审查席位，审 run_base
+      live({ runId: "seat_base_retry", lineageRootRunId: "seat_base", parentRunId: "seat_base" }),
+      live({ runId: "rev_of_retry" }), // 审的是 seat_base 的续修轮
+    ],
+    [
+      consult({ consultId: "consult_plan", reviewedRunId: null, seats: [seat("plan_a", null), seat("plan_b", null)] }),
+      consult({ consultId: "consult_r1", reviewedRunId: "plan_a", seats: [seat("rev_of_plan", null)] }),
+      consult({ consultId: "consult_r2", reviewedRunId: "rev_of_plan", seats: [seat("rev_of_rev", null)] }),
+      consult({ consultId: "consult_r3", reviewedRunId: "run_base", seats: [seat("seat_base", null)] }),
+      consult({ consultId: "consult_r4", reviewedRunId: "seat_base_retry", seats: [seat("rev_of_retry", null)] }),
+    ],
+  );
+  const facts = taskFacts(selectOwnerWorkers(snap, derive(snap), { now: NOW }));
+  assert.deepEqual(facts.rev_of_plan, ["consult:alpha:consult_plan", "plan_a"], "被审的是方案会审席位：取它的 consult 键，不是 plan_a 的谱系键");
+  assert.deepEqual(facts.rev_of_rev, ["consult:alpha:consult_plan", "rev_of_plan"], "两层：reviewOf 仍只指直接被审的那次运行");
+  assert.deepEqual(facts.rev_of_retry, ["run_base", "seat_base_retry"], "被审的是审查席位的续修轮：取它（= 席位 = 被审运行）的键");
+  assert.deepEqual(facts.seat_base_retry, ["run_base", null]);
+  assert.deepEqual(facts.plan_a, ["consult:alpha:consult_plan", null]);
+});
+
+test("selectOwnerWorkers: taskKey（成环与过深）——递归有深度上限（4 层）并防环，超限或成环时退回被审运行的 runId，不挂死", () => {
+  // 互相审查：A 审 B、B 审 A；自己审自己：C。
+  const loop = snapshot(
+    [live({ runId: "loop_a" }), live({ runId: "loop_b" }), live({ runId: "loop_c" })],
+    [
+      consult({ consultId: "consult_a", reviewedRunId: "loop_b", seats: [seat("loop_a", null)] }),
+      consult({ consultId: "consult_b", reviewedRunId: "loop_a", seats: [seat("loop_b", null)] }),
+      consult({ consultId: "consult_c", reviewedRunId: "loop_c", seats: [seat("loop_c", null)] }),
+    ],
+  );
+  const loopFacts = taskFacts(selectOwnerWorkers(loop, derive(loop), { now: NOW }));
+  assert.deepEqual(loopFacts, {
+    loop_a: ["loop_a", "loop_b"], // 走到 B 时发现它审的 A 已在链上：退回 A 的 runId
+    loop_b: ["loop_b", "loop_a"],
+    loop_c: ["loop_c", "loop_c"],
+  });
+  // 一条很长的审查链：r0 审 r1、r1 审 r2 …… r5 审 r6，r6 是普通运行。
+  const chainRuns = Array.from({ length: 7 }, (_, i) => live({ runId: `r${i}` }));
+  const chainConsults = Array.from({ length: 6 }, (_, i) => consult({ consultId: `consult_${i}`, reviewedRunId: `r${i + 1}`, seats: [seat(`r${i}`, null)] }));
+  const chain = snapshot(chainRuns, chainConsults);
+  const chainFacts = taskFacts(selectOwnerWorkers(chain, derive(chain), { now: NOW }));
+  assert.deepEqual(chainFacts.r0, ["r5", "r1"], "第 5 次往下追之前停：退回那一层被审运行的 runId");
+  for (const runId of ["r1", "r2", "r3", "r4", "r5", "r6"]) assert.equal(chainFacts[runId][0], "r6", `${runId}：4 层以内追到链尾`);
+});

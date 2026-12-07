@@ -543,8 +543,14 @@ function itemDto(item) {
 
 /**
  * One /api/workers row. `round` is the continuation round of the run (continuationRound, the same
- * count the detail's delivery axis shows): a list card marks a continuation by it. Numbers only;
- * no parent / root run ids and no paths.
+ * count the detail's delivery axis shows): a list card marks a continuation by it. Numbers only.
+ *
+ * No parent / root run ids and no paths, with one deliberate exception: `taskKey`, the row's
+ * "which task is this" grouping key (a lineage root run id, the reviewed run's key for a delivery-review
+ * seat, or `consult:<groupId>` for a plan-consult seat). The page needs it to fold continuation rounds
+ * and review seats into one row, so it has to cross the wire; it is an opaque string the page only
+ * compares for equality — it never shows or parses it. `reviewOf` is the run id a delivery-review seat
+ * reviewed (null otherwise), the same id the detail's consult axis already carries.
  */
 function workerRowDto(row, round) {
   const run = row.run;
@@ -580,6 +586,8 @@ function workerRowDto(row, round) {
     attentionIds: [...row.attentionIds],
     // 会审席位所在组的摘要（几席已到 / 总席数）与本席已给出的结论 q1（闭集，没答复为 null）；不是会审席位就是 null。
     consult: row.consult === null || row.consult === undefined ? null : pick(row.consult, CONSULT_KEYS),
+    taskKey: row.taskKey,
+    reviewOf: row.reviewOf,
   };
 }
 
