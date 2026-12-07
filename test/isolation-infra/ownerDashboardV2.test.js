@@ -581,7 +581,7 @@ test("P10 page fragment: three pages, default Now, old links land, project only 
     }
   }
   assert.deepEqual([...model.PAGES], ["now", "map", "hist"]);
-  assert.deepEqual([...model.endpointsFor("map")], ["/api/overview", "/api/workers"]);
+  assert.deepEqual([...model.endpointsFor("map")], ["/api/overview", "/api/attention", "/api/workers"], "the map's square words come from the attention items");
   assert.deepEqual([...model.endpointsFor("hist")], ["/api/overview", "/api/workers", "/api/attention"], "History reads the rows and the items they point at");
   assert.deepEqual([...model.endpointsFor("hist", "shop-api")], ["/api/overview", "/api/workers?project=shop-api", "/api/attention"], "the server narrows the rows to the project (its row cap then applies to that project alone)");
   assert.deepEqual([...model.endpointsFor("now", "shop-api")], ["/api/overview", "/api/attention", "/api/workers"], "Now reads the items and the rows beside them");
@@ -616,7 +616,7 @@ const OK = (body) => ({ ok: true, body });
 const OVERVIEW = "/api/overview";
 const WORKERS = "/api/workers";
 const ATTENTION = "/api/attention";
-const PAGE_PATHS = { now: [OVERVIEW, ATTENTION, WORKERS], map: [OVERVIEW, WORKERS], hist: [OVERVIEW, WORKERS, ATTENTION], overview: [OVERVIEW, WORKERS], workers: [OVERVIEW, WORKERS, ATTENTION], attention: [OVERVIEW, ATTENTION, WORKERS] };
+const PAGE_PATHS = { now: [OVERVIEW, ATTENTION, WORKERS], map: [OVERVIEW, ATTENTION, WORKERS], hist: [OVERVIEW, WORKERS, ATTENTION], overview: [OVERVIEW, ATTENTION, WORKERS], workers: [OVERVIEW, WORKERS, ATTENTION], attention: [OVERVIEW, ATTENTION, WORKERS] };
 
 const NONE = { status: "none", reason: null };
 const snapProject = (slug, name = slug) => ({ slug, name, repo: "available", branchesObservedAt: GEN, consultRecords: "available" });
@@ -703,7 +703,7 @@ async function chain(snapshot, now = GEN_MS) {
 }
 
 /** The page state after the page's own polling cycle(s), from bodies of one publication. */
-function netOf(bodies, pages = ["overview", "workers", "attention"], prev = model.INITIAL_NET, nowMs = GEN_MS, project = null) {
+function netOf(bodies, pages = ["overview", "attention", "workers"], prev = model.INITIAL_NET, nowMs = GEN_MS, project = null) {
   const byPath = { [OVERVIEW]: bodies.overview, [WORKERS]: bodies.workers, [ATTENTION]: bodies.attention };
   let net = prev;
   for (const page of pages) {
@@ -768,7 +768,7 @@ test("P12 applyCycle: a consistent cycle stores that page's data; freshness read
   const net = netOf(bodies, ["overview"], model.INITIAL_NET, GEN_MS + 5000);
   assert.deepEqual(Object.keys(net.pages), ["map"], "stored under the canonical page name");
   assert.equal(net.pages.map.generatedAt, GEN);
-  assert.deepEqual(Object.keys(net.pages.map.bodies).sort(), [OVERVIEW, WORKERS]);
+  assert.deepEqual(Object.keys(net.pages.map.bodies).sort(), [ATTENTION, OVERVIEW, WORKERS]);
   assert.equal(net.failingSinceMs, null);
   assert.equal(net.serverStale, null);
   assert.equal(net.problem, null);
@@ -789,7 +789,7 @@ test("P13 applyCycle: a failed cycle keeps every page's data and goes stale from
   assert.equal(second.failingSinceMs, GEN_MS + 1000, "the streak starts at the first failure");
   assert.equal(second.problem, "server");
   assert.deepEqual(model.freshnessOf(second, GEN_MS + 6000), { kind: "stale", sinceMs: GEN_MS + 1000 });
-  const recovered = model.applyCycle(second, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.workers)] }, GEN_MS + 11000);
+  const recovered = model.applyCycle(second, { page: "overview", paths: PAGE_PATHS.overview, results: PAGE_PATHS.overview.map((path) => OK(path === "/api/attention" ? bodies.attention : path === "/api/workers" ? bodies.workers : bodies.overview)) }, GEN_MS + 11000);
   assert.equal(recovered.failingSinceMs, null);
   assert.equal(recovered.problem, null);
   assert.deepEqual(model.freshnessOf(recovered, GEN_MS + 11000), { kind: "polling", sinceMs: null });
@@ -832,7 +832,7 @@ test("P15 applyCycle: loading / unavailable carry no data; answers from two publ
   // Two publications within one cycle: the previous state comes back as the SAME object.
   const prev = netOf(bodies, ["overview"]);
   const newer = new Date(GEN_MS + 5000).toISOString();
-  const cycle = { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK({ ...bodies.workers, generatedAt: newer })] };
+  const cycle = { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] };
   assert.equal(model.applyCycle(prev, cycle, GEN_MS + 9), prev, "no half-old, half-new screen");
   assert.equal(model.applyCycle(model.INITIAL_NET, cycle, GEN_MS + 9), model.INITIAL_NET);
 });
@@ -874,19 +874,20 @@ test("P36 freshness by age: a snapshot that stops being renewed reads Stale 30s 
   let mismatching = net;
   for (let i = 1; i <= 60; i += 1) {
     const newer = new Date(GEN_MS + i * 5000).toISOString();
-    mismatching = model.applyCycle(mismatching, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK({ ...bodies.workers, generatedAt: newer })] }, GEN_MS + i * 5000);
+    mismatching = model.applyCycle(mismatching, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] }, GEN_MS + i * 5000);
   }
   assert.equal(mismatching, net);
   assert.equal(model.freshnessOf(mismatching, GEN_MS + 60 * 5000).kind, "stale");
   // A fresh publication clears it.
-  const renewed = { ...bodies, overview: { ...bodies.overview, generatedAt: new Date(GEN_MS + 3 * MIN).toISOString() }, workers: { ...bodies.workers, generatedAt: new Date(GEN_MS + 3 * MIN).toISOString() } };
+  const renewedAt = new Date(GEN_MS + 3 * MIN).toISOString();
+  const renewed = { ...bodies, overview: { ...bodies.overview, generatedAt: renewedAt }, attention: { ...bodies.attention, generatedAt: renewedAt }, workers: { ...bodies.workers, generatedAt: renewedAt } };
   const next = netOf(renewed, ["overview"], again, GEN_MS + 3 * MIN);
   assert.deepEqual(model.freshnessOf(next, GEN_MS + 3 * MIN + 1000), { kind: "polling", sinceMs: null });
   // Failing requests and an old snapshot together: the EARLIEST moment is the "since".
   const failing = model.applyCycle(net, { page: "overview", paths: PAGE_PATHS.overview, results: [{ ok: false, reason: "network" }, { ok: false, reason: "network" }] }, GEN_MS + 20_000);
   assert.deepEqual(model.freshnessOf(failing, GEN_MS + 40_000), { kind: "stale", sinceMs: GEN_MS + 20_000 });
   // An unreadable publication time cannot be judged fresh.
-  const odd = netOf({ ...bodies, overview: { ...bodies.overview, generatedAt: "not a time" }, workers: { ...bodies.workers, generatedAt: "not a time" } }, ["overview"]);
+  const odd = netOf({ ...bodies, overview: { ...bodies.overview, generatedAt: "not a time" }, attention: { ...bodies.attention, generatedAt: "not a time" }, workers: { ...bodies.workers, generatedAt: "not a time" } }, ["overview"]);
   assert.deepEqual(model.freshnessOf(odd, GEN_MS), { kind: "stale", sinceMs: null });
 });
 
@@ -906,7 +907,7 @@ test("P37 each page keeps its last complete data: Attention → Workers → Atte
   // A page never loaded has nothing to show: the problem.
   assert.deepEqual(mainOf(net, "overview"), { page: "message", kind: "network" });
   // Recovery clears the mark (and refills the page just polled).
-  const back = model.applyCycle(net, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.workers)] }, GEN_MS + 10_000);
+  const back = model.applyCycle(net, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map((path) => OK(path.split("?")[0] === "/api/workers" ? bodies.workers : path === "/api/attention" ? bodies.attention : bodies.overview)) }, GEN_MS + 10_000);
   assert.deepEqual(model.freshnessOf(back, GEN_MS + 10_000), { kind: "polling", sinceMs: null });
   assert.equal(mainOf(back, "overview").page, "map");
   assert.equal(mainOf(back, "attention").page, "now", "the others are still there");
@@ -1497,7 +1498,7 @@ test("P35 buildMain: a page without its own retained data is a message (the prob
   assert.deepEqual([workers.page, workers.project, workers.projectName], ["hist", "shop-api", "shop-api"]);
   assert.deepEqual(Object.keys(workers.bodies).sort(), ["attention", "overview", "workers"], "the page body carries the three bodies of its publication");
   assert.deepEqual(mainOf(all, "workers", { project: "shop-api" }), { page: "message", kind: "loading" }, "data fetched for another filter is not this filter's data");
-  const stale = model.applyCycle(all, { page: "map", paths: PAGE_PATHS.map, results: [{ ok: false, reason: "network" }, { ok: false, reason: "network" }] }, GEN_MS + 5000);
+  const stale = model.applyCycle(all, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 5000);
   assert.equal(mainOf(stale, "map").page, "map", "stale data is still shown");
 });
 
@@ -2399,9 +2400,6 @@ test("G14 keyboard-first: only <button>s are clickable, whatever the page; no fa
       assert.ok(b.getAttribute("data-fk"), "focus key");
     }
     const keys = byTag(root, "button").map((b) => b.getAttribute("data-fk"));
-    const seen = new Map();
-    for (const k of keys) seen.set(k, (seen.get(k) ?? 0) + 1);
-    console.error("DUPES:", [...seen.entries()].filter(([, n]) => n > 1));
     assert.equal(new Set(keys).size, keys.length, "focus keys are unique within a region");
     // Nothing but the section headings carries a tabindex, and only the code-only -1.
     for (const node of find(root, (n) => n.attrs.has("tabindex"))) {

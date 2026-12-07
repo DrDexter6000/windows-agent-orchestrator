@@ -54,6 +54,7 @@ class FakeNode {
   closest() { return null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
   setAttribute(name, value) { this.attrs.set(String(name), String(value)); }
+  removeAttribute(name) { this.attrs.delete(String(name)); }
   getAttribute(name) { return this.attrs.has(String(name)) ? this.attrs.get(String(name)) : null; }
   addEventListener(name, fn) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]); }
   removeEventListener() {}
@@ -211,6 +212,65 @@ test("boot (real): pasting #workers?project=x&code=… into an OPEN page trigger
   browser.window.location.hash = `#workers?project=shop-api&code=${"ab".repeat(32)}`;
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(browser.reloaded, 1, "the combined project+code fragment reloads the page");
+});
+
+test("boot (real): a page with Need-you items renders end to end — decide cards, the alert bar, the counts, nothing crashes", async (t) => {
+  trackPageTimers(t);
+  const GEN = "2026-11-26T10:42:18.000Z";
+  const genMs = Date.parse(GEN);
+  const iso = (ms) => new Date(ms).toISOString();
+  const run = (runId, over = {}) => ({
+    runId, project: { slug: "shop-api", name: "shop-api" }, availability: "ok", state: "completed", terminal: true,
+    liveness: "terminal", stage: "terminal", agentId: "glm-pro", laneKey: "glm-pro", roleId: "coder", readOnly: false,
+    deliveryRequested: true, title: over.title ?? runId, titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
+    startedAt: iso(genMs - 3600000), terminalAt: iso(genMs - 1800000), terminalSeq: 9, stageSince: iso(genMs - 3600000),
+    lastEffectAt: iso(genMs - 1800000), quietSince: iso(genMs - 3600000), quietSinceSeq: null, lastVitalAt: iso(genMs - 1800000),
+    lastHeartbeatAt: null, lastProcessActiveAt: null, retryOf: null, parentRunId: null, delivery: null, failure: null,
+    capacity: null, lineageRootRunId: runId, lineageRootConflict: false, supersessionUndeterminable: false,
+    legalDecision: null, supersededByRunId: null, attentionIds: [], consult: null, round: null, ...over,
+  });
+  const delivery = {
+    settlement: { status: "settled", reason: "delivery_settled" }, commit: "c".repeat(40), changedCount: 2,
+    verification: { status: "passed", reverify: { status: "none", reason: null } },
+    acceptance: { status: "pending", decidedAt: null, decidedSeq: null }, settledAt: iso(genMs - 1800000), settledSeq: 9,
+    ambiguous: false, packagingFailure: null, isolationFailure: null, branchPresent: true,
+  };
+  const snapshot = {
+    generatedAt: GEN,
+    projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: GEN, consultRecords: "available" }],
+    runs: [
+      run("run_boot_wait", { title: "Waiting for the Lead", delivery, attentionIds: ["attention:run_boot_wait"] }),
+      run("run_boot_fail", { title: "Broken", state: "failed", terminalAt: iso(genMs - 900000), failure: { category: "provider_error", code: "backend_error" }, attentionIds: ["alert:run_boot_fail"] }),
+    ],
+    consults: [],
+  };
+  const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
+  const browser = makeBrowser({
+    hash: "#token=" + "ee".repeat(32),
+    // A stored token: the page polls immediately (no #code exchange in the way).
+    fetchImpl: async (url) => {
+      const u = String(url).split("?")[0];
+      const bodies = {
+        "/api/overview": { status: "ready", generatedAt: GEN, counts: { decide: 2, alerts: 1, running: 0, starting: 0, workers: 2 }, projects: snapshot.projects, lanes: [] },
+        "/api/workers": { status: "ready", generatedAt: GEN, workers: snapshot.runs, truncated: false },
+        "/api/attention": {
+          status: "ready", generatedAt: GEN,
+          decide: [{ id: "attention:run_boot_wait", kind: "awaiting_decision", headline: "Waiting for the Lead", state: "open", since: iso(genMs - 1800000), durationMs: 1800000, workers: [{ runId: "run_boot_wait" }], runIds: ["run_boot_wait"], seatRunIds: [], evidence: [{ runId: "run_boot_wait", seq: 9 }] }],
+          anomalies: [{ id: "alert:run_boot_fail", kind: "failed", headline: "Broken", state: "open", since: iso(genMs - 900000), durationMs: 900000, workers: [{ runId: "run_boot_fail" }], runIds: ["run_boot_fail"], seatRunIds: [], evidence: [{ runId: "run_boot_fail", seq: 9 }] }],
+          resolved: [],
+        },
+        "/api/worker": { status: "ready", generatedAt: GEN },
+      };
+      return { status: 200, ok: true, json: async () => bodies[u] ?? { status: "ready", generatedAt: GEN } };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  await bootIn(browser);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(browser.fetches.some((f) => f.url.includes("/api/attention")), "the page polls the attention items");
+  const text = browser.document.documentElement.textContent ?? "";
+  assert.ok(text.indexOf(String.fromCharCode(117,110,100,101,102,105,110,101,100)) === -1 && text.indexOf("NaN") === -1, "no placeholder leaks onto the page");
 });
 
 test("boot (real): a 401 from any data request clears the stored token (api.js single-fetch hook)", async (t) => {

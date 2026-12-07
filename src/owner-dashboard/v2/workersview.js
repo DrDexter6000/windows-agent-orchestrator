@@ -15,8 +15,8 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, endedWordsOf, h, mount, symbol } from "./views.js";
-import { formatAgo, formatDuration, t, tn } from "./i18n.js";
+import { claim, chevron, groupVoiceOf, endedWordsOf, h, mount, rowVoiceOf, symbol } from "./views.js";
+import { formatDuration, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
 const WORKERS_MARKER = "workers-page";
@@ -114,13 +114,10 @@ const filterSignature = (vm, lang) => JSON.stringify([vm.view, vm.chips, vm.opti
 
 /** The one sentence a row says under its title (the map rows say the same things). */
 function rowWords(card, lang) {
-  if (card.outcome === null) {
-    if (card.status === "unknown") return t(lang, "wk.status.unknown");
-    if (card.status === "starting") return t(lang, "wk.status.starting");
-    if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
-    return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+  if (card.outcome === null && (card.status === "starting" || card.status === "unknown") && !card.decideAttached && card.anomalyKind === null && card.health !== "silent" && card.health !== "process_only") {
+    return t(lang, card.status === "starting" ? "wk.status.starting" : "wk.status.unknown");
   }
-  return endedWordsOf(card, lang);
+  return rowVoiceOf(card, lang);
 }
 
 function soloRow(card, openRunId, lang, actions) {
@@ -135,12 +132,10 @@ function soloRow(card, openRunId, lang, actions) {
 
 function groupRow(entry, openRunId, lang, actions) {
   const live = entry.finished !== true;
-  const square = live
-    ? symbol("run", t(lang, "wk.status.running"))
-    : symbol(entry.unsettled ? "warn" : "ok", t(lang, entry.unsettled ? "wk.decision.awaiting" : "wk.out.completed"));
-  const word = live
-    ? t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal })
-    : [t(lang, entry.unsettled ? "wk.decision.awaiting" : "wk.out.completed"), t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal })].join(" · ");
+  const tone = live ? (entry.seatFailedCount > 0 ? "bad" : "run") : entry.decideAttached || entry.anomalyKind !== null ? "warn" : entry.seatFailedCount > 0 ? "bad" : "ok";
+  const mark = live ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? "kind." + entry.anomalyKind : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed";
+  const square = symbol(tone, t(lang, mark));
+  const word = groupVoiceOf(entry, lang);
   const rep = entry.cards[0].runId;
   return h(
     "button",

@@ -13,7 +13,7 @@
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the Need-you bar under it (the one solid accent block; while it is on screen the tab selection
 // goes quiet), the list column, the detail column (the whole screen on narrow, the right column on
-// wide), and the tab bar / rail whose sliding block the CSS positions from html[data-page].
+// wide), and the tab bar / rail whose selected cell carries the state (aria-current).
 //
 // Read-only: the page only reads the /api routes (the three list routes every 5 seconds, the open
 // run's detail with them, a delivered image when its tab is open, and the Activity tab's event
@@ -45,7 +45,7 @@ const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
 const AUTO_OLDER_MAX = 8;
 
-const freshUi = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+const freshUi = () => ({ legacyOpen: { decide: false, anomalies: false }, copy: null, startingOpen: false, folds: {} });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
 
@@ -214,7 +214,6 @@ async function boot() {
   function render() {
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
     document.documentElement.setAttribute("data-theme", state.theme);
-    document.documentElement.setAttribute("data-page", state.ps.page);
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
     renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu);
@@ -242,7 +241,7 @@ async function boot() {
       if (body.page === "now") {
         renderMain(mainEl, nowPage(body, state.ps.project), state.lang, { ...state.ui, run: state.ps.run }, actions);
       } else if (body.page === "map") {
-        renderMain(mainEl, mapPage(body), state.lang, state.ui, actions);
+        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run }, actions);
       } else {
         renderMain(mainEl, body, state.lang, state.ui, actions);
       }
@@ -395,16 +394,8 @@ async function boot() {
       state.menu = open === true;
       render();
     },
-    select(id) {
-      state.ui = { ...state.ui, selected: state.ui.selected === id ? null : id, copy: null };
-      render();
-    },
     toggleLegacy(kind) {
       state.ui = { ...state.ui, legacyOpen: { ...state.ui.legacyOpen, [kind]: !state.ui.legacyOpen[kind] } };
-      render();
-    },
-    toggleResolved() {
-      state.ui = { ...state.ui, resolvedOpen: !state.ui.resolvedOpen };
       render();
     },
     toggleCardFold(foldKey) {

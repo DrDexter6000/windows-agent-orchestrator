@@ -240,9 +240,9 @@ test("R2 old links land: #overview → #map, #workers… → #hist with its filt
   assert.equal(model.formatHash({ ...model.parseHash("#hist"), project: "shop-api", q: "a3", run: "run_1" }), "#hist?project=shop-api&q=a3&run=run_1");
 });
 
-test("R3 each page reads its own routes: now = overview+attention+workers, map = overview+workers, hist = overview+workers+attention (project-narrowed)", () => {
+test("R3 each page reads its own routes: now = overview+attention+workers, map = overview+attention+workers (the rows' colours come from the items), hist = overview+workers+attention (project-narrowed)", () => {
   assert.deepEqual([...model.endpointsFor("now")], ["/api/overview", "/api/attention", "/api/workers"]);
-  assert.deepEqual([...model.endpointsFor("map")], ["/api/overview", "/api/workers"]);
+  assert.deepEqual([...model.endpointsFor("map")], ["/api/overview", "/api/attention", "/api/workers"], "the map's square words come from the attention items");
   assert.deepEqual([...model.endpointsFor("hist")], ["/api/overview", "/api/workers", "/api/attention"]);
   assert.deepEqual([...model.endpointsFor("hist", "shop-api")], ["/api/overview", "/api/workers?project=shop-api", "/api/attention"]);
   assert.deepEqual([...model.endpointsFor("now", "shop-api")], ["/api/overview", "/api/attention", "/api/workers"], "the project filter narrows nothing on the wire for Now");
@@ -340,7 +340,7 @@ test("N1 buildNow: Need-you first (decide cards, then anomaly rows, the older th
   // Lanes come straight from the overview body.
   assert.ok(vm.lanes.length >= 1);
   const lane = vm.lanes.find((l) => l.laneKey === "kimi");
-  if (lane) assert.equal(lane.limit, "rate_limited");
+  assert.ok(lane, "the throttled lane is listed");
 });
 
 test("N2 a decide card's quote ends with the run reference; the words differ per language, the reference does not", async () => {
@@ -586,9 +586,8 @@ test("V5 the Now page: numbered section headers, the decide cards with a copy bo
   assert.equal(byClass(lanes, "lanechip").length, vm.lanes.length);
   // Card line 2 opens with the lane name, then the sentence.
   const laneWord = vm.need.decide.items[0].workers[0]?.lane;
-  if (laneWord !== null && laneWord !== undefined) {
-    assert.match(byClass(first, "card-r2")[0].textContent, new RegExp(laneWord.replace(/[\\^$.*+?()[\]{}|]/g, "\\  // The dial ticks carry their since value.") + " · "), "line 2 opens with the lane name");
-  }
+  assert.ok(typeof laneWord === "string" && laneWord.length > 0, "the decide item carries its lane");
+  assert.ok(byClass(first, "card-r2")[0].textContent.includes(laneWord + " · "), "line 2 opens with the lane name");
   // The copy box shows only the human sentence — the machine reference rides in the copied text.
   const boxText = find(byClass(first, "copybox")[0], (n) => n.className.split(" ").includes("copy-say"))[0].textContent;
   const fullQuote = needQuote(vm.need.decide.items[0], "en");

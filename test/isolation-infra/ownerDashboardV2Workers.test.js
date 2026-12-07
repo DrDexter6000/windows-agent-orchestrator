@@ -349,7 +349,7 @@ test("W5 the two groups (real rows): Running = associated item first, then the l
   assert.deepEqual(starting.sequence.sort(), ["run_s1", "run_s2"]);
   // Card facts as the rows carry them.
   assert.equal(cardOf(vm, "run_quiet").tone, "warn");
-  assert.equal(cardOf(vm, "run_quiet").mark, "health.silent", "the square's word is the state, never color alone");
+  assert.equal(cardOf(vm, "run_quiet").mark, "kind.silent", "the square's word is the state, never color alone (the anomaly's own word)");
   assert.equal(cardOf(vm, "run_quiet").associated, true);
   assert.equal(cardOf(vm, "run_fresh").tone, "run");
   assert.equal(cardOf(vm, "run_fresh").mark, "wk.status.running");
@@ -360,12 +360,12 @@ test("W5 the two groups (real rows): Running = associated item first, then the l
   assert.equal(cardOf(vm, "run_done").mark, "wk.out.completed");
   assert.equal(cardOf(vm, "run_stop").tone, "idle");
   assert.equal(cardOf(vm, "run_stop").mark, "wk.out.stopped");
-  assert.equal(cardOf(vm, "run_fail").tone, "bad");
-  assert.equal(cardOf(vm, "run_fail").mark, "wk.out.failed");
+  assert.equal(cardOf(vm, "run_fail").tone, "warn");
+  assert.equal(cardOf(vm, "run_fail").mark, "kind.failed", "the failed anomaly's own word (the same voice on every page)");
   assert.equal(cardOf(vm, "run_quiet").runningMs, 50 * MIN, "elapsed counts to the publication time");
   assert.equal(cardOf(vm, "run_quiet").progressAgoMs, 40 * MIN);
   assert.equal(cardOf(vm, "run_done").endedAgoMs, 3 * HOUR);
-  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", problem: null });
+  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", branch: "present", problem: null });
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1], ["PASS", "FIX_FIRST", null], "a seat card knows its own verdict");
   assert.equal(cardOf(vm, "run_fail").failure, "backend_error");
   // A run with no real work yet sorts by when it started.
@@ -1295,7 +1295,7 @@ test("V1 the History page (real rows): one compact column — square + title + l
   }
   const rowOf = (id, r = root) => find(r, (n) => n.getAttribute("data-fk") === ("row:" + id))[0];
   assert.match(rowOf("run_quiet").textContent, /glm-pro · /, "the sub opens with the lane");
-  assert.match(byClass(rowOf("run_quiet"), "sym")[0].getAttribute("aria-label"), /silent/);
+  assert.match(byClass(rowOf("run_quiet"), "sym")[0].getAttribute("aria-label"), /silent/i);
   assert.match(rowOf("run_rev").textContent, /awaiting your call/, "the orange square's words agree: a delivery waiting for the Lead is never 'Done'");
   assert.match(rowOf("run_fail").textContent, /Failed/);
   assert.match(rowOf("run_stop").textContent, /Stopped/);
@@ -2331,8 +2331,8 @@ test("F2 (143b fix 3, reshaped in 235b) the delivery facts stay with the run: th
     snap.consults[0].seats = [snapSeat("run_sol", "PASS_WITH_NOTES"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", "PASS"), snapSeat("run_mute", null, { runState: "completed", replied: false })];
   });
   const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
-  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 1, verification: "passed", decision: "awaiting", problem: null }, "the count is the transcript's claim, carried verbatim");
-  assert.deepEqual(cardOf(vm, "run_unres").delivery, { commit: "01234567", changedCount: null, verification: "passed", decision: "awaiting", problem: null }, "no count on record: none is shown, none invented");
+  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 1, verification: "passed", decision: "awaiting", branch: "present", problem: null }, "the count is the transcript's claim, carried verbatim");
+  assert.deepEqual(cardOf(vm, "run_unres").delivery, { commit: "01234567", changedCount: null, verification: "passed", decision: "awaiting", branch: "present", problem: null }, "no count on record: none is shown, none invented");
   assert.equal(cardOf(vm, "run_cont").delivery.changedCount, 0, "zero is a count too");
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1, cardOf(vm, "run_mute").q1], ["PASS_WITH_NOTES", "FIX_FIRST", "PASS", null], "a seat that answered knows its verdict; a silent one has none");
   // The rows name the outcome and when; the detail names the delivery.

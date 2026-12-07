@@ -161,22 +161,28 @@ function deliveryOf(row) {
   let decision = null;
   if (acceptance === "accepted") decision = "adopted";
   else if (acceptance === "rejected") decision = "rejected";
-  else if (acceptance === "pending" && settledForLead && delivery.branchPresent !== false) decision = "awaiting";
+  // Only a delivery whose branch is still there can wait for the Lead (the attention rule's own
+  // premise). branchPresent false: taken back. null: not visible — said, never invented.
+  else if (acceptance === "pending" && settledForLead && delivery.branchPresent === true) decision = "awaiting";
   const reason = delivery.settlement?.reason;
+  const branch = typeof delivery.branchPresent === "boolean" ? (delivery.branchPresent ? "present" : "taken") : delivery.branchPresent === null ? "hidden" : null;
   return {
     commit: shortCommit(delivery.commit),
     changedCount: Number.isInteger(delivery.changedCount) && delivery.changedCount >= 0 ? delivery.changedCount : null,
     verification: text(delivery.verification?.status),
     decision,
+    branch: acceptance === "pending" && settledForLead ? branch : null,
     problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
   };
 }
 
 function cardOf(row, refMs, index) {
   const attached = (Array.isArray(row.attentionIds) ? row.attentionIds : []).map((id) => index.get(id) ?? null);
+  const decideAttached = attached.some((entry) => entry !== null && entry.section === "decide");
+  const anomalyEntry = attached.find((entry) => entry !== null && entry.section === "anomalies") ?? null;
   const finished = isFinished(row);
   const delivery = finished ? deliveryOf(row) : null;
-  const unsettled = attached.some((entry) => entry !== null && UNSETTLED_KINDS.has(entry.kind)) || delivery?.decision === "awaiting";
+  const unsettled = decideAttached || delivery?.decision === "awaiting";
   const startedMs = msOf(row.startedAt);
   const effectMs = msOf(row.lastEffectAt);
   const terminalMs = msOf(row.terminalAt);
@@ -185,19 +191,21 @@ function cardOf(row, refMs, index) {
   // the word travels with the card (card.mark) so the meaning never rests on color alone. The
   // square comes from the card's OWN state: starting the empty outline, stage unknown the dashed
   // unknown; only a run that IS running carries the running accent. Nothing defaults to Running.
-  let tone = status === "starting" ? "idle" : status === "unknown" ? "unknown" : "run";
-  let mark = status === "starting" ? "wk.status.starting" : status === "unknown" ? "wk.status.unknown" : "wk.status.running";
-  if (finished) {
-    if (unsettled || attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
-    else if (status === "failed") [tone, mark] = ["bad", "wk.out.failed"];
-    else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
+  let tone;
+  let mark;
+  if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
+  else if (anomalyEntry !== null) [tone, mark] = ["warn", `kind.${String(anomalyEntry.kind)}`];
+  else if (finished && delivery !== null && delivery.decision === "awaiting") [tone, mark] = ["ok", "wk.delivery.notTaken"];
+  else if (finished && delivery !== null && delivery.branch === "hidden") [tone, mark] = ["idle", "wk.delivery.hidden"];
+  else if (finished) {
+    if (status === "failed") [tone, mark] = ["bad", "wk.out.failed"];
     else if (status === "stopped") [tone, mark] = ["idle", "wk.out.stopped"];
     else [tone, mark] = ["ok", "wk.out.completed"];
-  } else if (attached.some((entry) => entry?.section === "decide")) [tone, mark] = ["warn", "wk.decision.awaiting"];
-  else if (attached.some((entry) => entry?.kind === "failed")) [tone, mark] = ["bad", "wk.out.failed"];
+  } else if (status === "starting") [tone, mark] = ["idle", "wk.status.starting"];
+  else if (status === "unknown") [tone, mark] = ["unknown", "wk.status.unknown"];
   else if (row.liveness === "silent") [tone, mark] = ["warn", "health.silent"];
   else if (row.liveness === "process_only") [tone, mark] = ["warn", "health.process_only"];
-  else if (attached.length > 0) [tone, mark] = ["warn", "top.alerts"];
+  else [tone, mark] = ["run", "wk.status.running"];
   const round = isObject(row.round) && Number.isInteger(row.round.number) && row.round.number > 1
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
@@ -206,6 +214,9 @@ function cardOf(row, refMs, index) {
     runId: row.runId,
     title: text(row.title) ?? text(row.subtitle) ?? row.runId,
     subtitle: text(row.title) === null ? null : text(row.subtitle),
+    projectName: text(row.project?.name) ?? text(row.project?.slug),
+    decideAttached,
+    anomalyKind: anomalyEntry !== null ? String(anomalyEntry.kind) : null,
     type: TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped",
     lane: text(row.laneKey),
     projectSlug: rowProjectSlug(row),
@@ -288,7 +299,7 @@ function entriesOf(cards) {
   }
   for (const entry of entries) {
     if (entry.kind === "card") {
-      Object.assign(entry, { associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs });
+      Object.assign(entry, { associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs, decideAttached: entry.card.decideAttached, anomalyKind: entry.card.anomalyKind, seatFailedCount: entry.card.outcome === "failed" ? 1 : 0 });
       continue;
     }
     entry.cards.sort(compareSeats);
@@ -305,6 +316,9 @@ function entriesOf(cards) {
     entry.type = entry.cards[0].type;
     entry.title = entry.cards[0].title;
     entry.seatsTotal = Math.max(entry.seatsTotal, entry.cards.length);
+    entry.seatFailedCount = entry.cards.filter((card) => card.outcome === "failed").length;
+    entry.decideAttached = entry.cards.some((card) => card.decideAttached);
+    entry.anomalyKind = entry.cards.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null;
   }
   return entries;
 }
@@ -379,7 +393,7 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   let note = null;
   if (view.run !== null) {
     const row = rowOf(view.run);
-    if (row !== undefined) note = matches(row, view) ? null : "filtered";
+    if (row !== undefined) note = matches(row, view, index) ? null : "filtered";
     else if (hasFilters(view)) note = "unlisted";
     else note = truncated ? null : "outOfRange";
   }

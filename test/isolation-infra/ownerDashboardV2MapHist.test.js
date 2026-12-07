@@ -26,6 +26,7 @@ import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as detail from "../../src/owner-dashboard/v2/detail.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
+import { OWNER_ATTENTION_DECIDE_KINDS } from "../../src/application/ownerAttention.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -777,6 +778,118 @@ test("A-projfilter the project filter matches by slug, against the real row shap
   assert.equal(def.matched, 2, "a string project field matches by slug as well");
   const defNone = workers.buildWorkers(stringShaped, { refMs: GEN_MS, view: workers.emptyView("other-site") });
   assert.equal(defNone.matched, 1, "and the other project's own row is the one it keeps");
+});
+
+test("A-voice one run, one voice: the same square class, the same aria words and the same status words on the Now page, the map and the History list", async () => {
+  const HOUR = 3600000;
+  const runs = [
+    // 1. a decide item: the split review over run_rev (its seats answer it).
+    snapRun("run_rev", { title: "Order export", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: "a".repeat(40), settledAt: ago(HOUR), settledSeq: 7 }) }),
+    snapRun("run_s1", { title: "Seat one", laneId: "sol", agentId: "sol", taskType: "delivery_review", terminalAt: ago(40 * MIN), terminalSeq: 12 }),
+    snapRun("run_s2", { title: "Seat two", laneId: "astra", agentId: "astra", taskType: "delivery_review", terminalAt: ago(30 * MIN), terminalSeq: 14 }),
+    snapLive("run_s3", { title: "Seat three", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(6 * MIN), lastEffectAt: ago(5 * MIN) }),
+    // 2. the delivery is not taken, and no decide item hangs on it (the wait is past the attention window).
+    snapRun("run_ntk", { title: "Not taken", deliveryRequested: true, terminalAt: ago(70 * MIN), delivery: snapDelivery({ commit: "b".repeat(40), settledAt: ago(80 * MIN), settledSeq: 8 }) }),
+    // 3. an anomaly: a plain failure.
+    snapRun("run_failx", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
+    // 4. silent.
+    snapLive("run_sil", { title: "Quiet", liveness: "silent", quietSince: ago(40 * MIN), lastEffectAt: ago(40 * MIN) }),
+    // 5. branch taken back.
+    snapRun("run_bpf", { title: "Branch taken", deliveryRequested: true, terminalAt: ago(6 * HOUR), delivery: snapDelivery({ commit: "c".repeat(40), settledAt: ago(5 * HOUR), settledSeq: 10, branchPresent: false }) }),
+    // 6. branch not visible.
+    snapRun("run_bpn", { title: "Branch hidden", deliveryRequested: true, terminalAt: ago(7 * HOUR), delivery: snapDelivery({ commit: "d".repeat(40), settledAt: ago(6 * HOUR), settledSeq: 11, branchPresent: null }) }),
+  ];
+  const snapshot = snapshotOf({ runs, consults: [snapConsult({ seats: [snapSeat("run_s1", "PASS"), snapSeat("run_s2", "FIX_FIRST"), snapSeat("run_s3", null)] })] });
+  const bodies = await chain(snapshot);
+  const histVm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const mapVm = workers.mapPage(await mainOf("map", bodies));
+  const nowVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+
+  const rowOf = (root, fk) => find(root, (n) => n.getAttribute("data-fk") === fk)[0];
+  const renderHist = () => { const r = region(); renderWorkersPage(r, histVm, "en", recorder()); return r; };
+  const renderMap = () => { const r = region(); renderMain(r, mapVm, "en", UI0(), recorder()); return r; };
+  const renderNow = () => { const r = region(); renderMain(r, nowVm, "en", UI0(), recorder()); return r; };
+  const hist = renderHist();
+  const map = renderMap();
+  const now = renderNow();
+
+  const squareOf = (row) => byClass(row, "sym")[0];
+  const expect = {
+    run_rev: { tone: "warn", word: /awaiting your call/, why: "a decide item hangs on it" },
+    run_ntk: { tone: "ok", word: /delivery not taken yet/, why: "no decide item: the good colour, and the words say the delivery is waiting" },
+    run_failx: { tone: "warn", word: /Failed/, why: "its anomaly names it" },
+    run_sil: { tone: "warn", word: /Silent/, why: "silent is the warning everywhere: the anomaly word, the same on all pages" },
+    run_bpf: { tone: "ok", word: /Done · 6h ago/, why: "a taken-back branch is a settled run: plain Done" },
+    run_bpn: { tone: "idle", word: /delivery not visible/, why: "no branch: the delivery cannot be seen — said, not invented" },
+  };
+  for (const [runId, want] of Object.entries(expect)) {
+    const h = rowOf(hist, "row:" + runId);
+    const m = rowOf(map, "rn:" + runId);
+    assert.ok(h && m, runId + ": drawn on both the History list and the map");
+    const hs = squareOf(h).className.split(" ").find((c) => c.startsWith("sym-"));
+    const ms = squareOf(m).className.split(" ").find((c) => c.startsWith("sym-"));
+    assert.equal(hs, ms, runId + ": the same square tone class (" + hs + " vs " + ms + ") — " + want.why);
+    assert.equal(hs, "sym-" + want.tone, runId + ": the tone is the one the rules give");
+    assert.equal(squareOf(h).getAttribute("aria-label"), squareOf(m).getAttribute("aria-label"), runId + ": the same aria words");
+    const mw = rowOf(map, "rn:" + runId).textContent;
+    assert.match(mw, want.word, runId + ": the map row says it (" + want.why + ")");
+    const nowRow = rowOf(now, "row:" + runId);
+    if (nowRow) {
+      const ns = squareOf(nowRow).className.split(" ").find((c) => c.startsWith("sym-"));
+      assert.equal(ns, hs, runId + ": the Now page's finished row agrees with the others");
+      assert.match(nowRow.textContent, want.word);
+    }
+  }
+  // The unfinished review: one row per list, the going colour, the seats' count only — never the waiting words.
+  for (const [where, row] of [["history", rowOf(hist, "row:run_s2")], ["map", rowOf(map, "rn:run_s2")]]) {
+    assert.ok(row, "the review is one " + where + " row (its first seat stands for it)");
+    assert.equal(squareOf(row).className.split(" ").find((c) => c.startsWith("sym-")), "sym-run", where + ": seats still out is the going colour");
+    assert.match(row.textContent, /2\/3 seats answered/, where + ": the seats' count");
+    assert.doesNotMatch(row.textContent, /awaiting your call/, where + ": never the waiting words while seats are out");
+  }
+  // The waiting count agrees with the top bar.
+  const waitingRows = find(hist, (n) => n.getAttribute("aria-pressed") !== "true" && n.className.split(" ").includes("row")).filter((n) => byClass(n, "sym")[0]?.className.includes("sym-warn") && /awaiting your call/.test(n.textContent));
+  const bar = model.buildTopbar(netOf(bodies, "map"), "hist", GEN_MS);
+  assert.equal(waitingRows.length, bar.counts.needsYou, "the orange waiting rows on the list are exactly the top bar's count (" + bar.counts.needsYou + ")");
+});
+
+test("A-mark the map's open run's row carries the selected mark, like the history rows and the now cards", async () => {
+  const bodies = await getShop();
+  const mapVm = workers.mapPage(await mainOf("map", bodies));
+  const open = mapVm.projects[0].entries.find((entry) => entry.kind === "card").card.runId;
+  const withRun = { ...mapVm };
+  withRun.projects = mapVm.projects.map((p) => ({ ...p }));
+  const root = region();
+  renderMain(root, { ...mapVm }, "en", { ...UI0(), run: open }, recorder());
+  const marked = find(root, (n) => n.getAttribute("aria-pressed") === "true").map((n) => n.getAttribute("data-fk"));
+  assert.deepEqual(marked, ["rn:" + open], "exactly the open run's row is marked");
+  assert.ok(find(root, (n) => n.className.split(" ").includes("rn-open")).length >= 1, "the accent outline class is on");
+});
+
+test("A-quota every decide kind has its own human sentence (never the raw key), and the quota kind does not say 'done working'", () => {
+  const decideKinds = OWNER_ATTENTION_DECIDE_KINDS;
+  assert.ok(decideKinds.includes("quota_exhausted"), "fixture: the quota kind is a decide kind");
+  for (const lang of i18n.LANGS) {
+    for (const kind of decideKinds) {
+      const sentence = i18n.STRINGS[lang]["need.quote." + kind];
+      assert.ok(typeof sentence === "string" && sentence.length > 0 && !sentence.includes("need.quote."), lang + ".need.quote." + kind);
+    }
+  }
+  // The quota card's line is the quota's own line: no "done working", no verification words.
+  assert.equal(i18n.STRINGS.en["say.quota"], "The lane's quota ran out; waiting for the Lead to handle it");
+  assert.equal(i18n.STRINGS.zh["say.quota"], "车道的额度用完了，等主控处理");
+});
+
+test("A-layout no element of any page carries a fixed pixel width that could push a narrow screen sideways", () => {
+  for (const selector of [".wk-search", ".wk-select", ".row", ".row-title", ".row-sub", ".fchip", ".stages", ".copybox", ".lanes", ".proj", ".rn", ".tabbar", ".card", ".card-r1", ".card-r2"]) {
+    const rule = cssRule(selector);
+    assert.ok(rule !== "", selector + " has a rule");
+    assert.doesNotMatch(rule, /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");
+  }
+  // The detail's full-screen flag is driven by the open run, straight from the app's own wiring.
+  const app = readV2("app.js");
+  assert.match(app, /data-detail/, "the app sets html[data-detail]");
+  assert.match(app, /state\.ps\.run === null \? "closed" : "open"/, "the flag comes from the fragment's run (a detail on screen only while a run is open)");
 });
 
 test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on screen; English stays English, Chinese stays Chinese", () => {

@@ -172,7 +172,7 @@ export function formatHash(state) {
 
 const PATHS_BY_PAGE = Object.freeze({
   now: Object.freeze(["/api/overview", "/api/attention", "/api/workers"]),
-  map: Object.freeze(["/api/overview", "/api/workers"]),
+  map: Object.freeze(["/api/overview", "/api/attention", "/api/workers"]),
   hist: null, // the History page narrows its rows to the project on the wire (the path is the body's key)
 });
 

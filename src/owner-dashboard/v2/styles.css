@@ -16,7 +16,7 @@
  * follows the system. `color-scheme` follows the theme.
  *
  * Meaning never rests on color alone: every status square carries a text alternative (its
- * aria-label names the state), and the sliding selections are positioned by html[data-page] /
+ * aria-label names the state), and the selected rail cell is positioned by aria-current /
  * [data-tab] attributes — CSS only, never measured by script.
  *
  * No web fonts are bundled or linked: the two Windows system stacks only. No shadows, no
@@ -359,7 +359,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .tab em {
   font-style: normal;
   font-size: 10px;
-  color: var(--faint);
+  color: var(--mute);
 }
 
 .tab[aria-current="page"] {
@@ -634,7 +634,7 @@ button.row:hover { background: var(--accent-soft); }
 .st .sym { width: 12px; height: 12px; }
 .st-name {
   font: 400 10px/12px var(--font);
-  color: var(--faint);
+  color: var(--mute);
   white-space: nowrap;
 }
 
@@ -678,7 +678,7 @@ button.row:hover { background: var(--accent-soft); }
 
 .stages.big { padding: 6px 2px 2px; align-items: flex-start; }
 .stages.big .st { gap: 5px; }
-.stages.big .st-name { font: 600 10.5px/14px var(--font); letter-spacing: 0.1em; color: var(--faint); }
+.stages.big .st-name { font: 600 10.5px/14px var(--font); letter-spacing: 0.1em; color: var(--mute); }
 .stages.big .st-done .st-name { color: var(--mute); }
 .stages.big .st-current .st-name { color: var(--fg); }
 
@@ -741,7 +741,7 @@ button.row:hover { background: var(--accent-soft); }
 
 .copybox .q .copy-say { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.copybox .copy-hint { display: block; margin-top: 2px; color: var(--faint); font-size: 10.5px; line-height: 14px; letter-spacing: 0.06em; }
+.copybox .copy-hint { display: block; margin-top: 2px; color: var(--mute); font-size: 10.5px; line-height: 14px; letter-spacing: 0.06em; }
 
 /* the details accordion (#052) */
 /* The details fold and the copy box line up with the card's own text column. */
@@ -822,7 +822,7 @@ button.row:hover { background: var(--accent-soft); }
 }
 
 .proj > .ph b { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.proj > .ph .lab { flex: none; color: var(--faint); font: 400 12px/17px var(--font); }
+.proj > .ph .lab { flex: none; color: var(--mute); font: 400 12px/17px var(--font); }
 
 /* The progress row: one square per run, colored by its state. */
 .prog { display: flex; flex-wrap: wrap; gap: 3px; padding: 10px 12px 0; }
@@ -1306,7 +1306,7 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 .act-follow { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); }
 
 /* The map's quiet line for the projects without runs. */
-.map-empty { margin: 4px 0 24px; color: var(--faint); font: 400 12.5px/18px var(--font); }
+.map-empty { margin: 4px 0 24px; color: var(--mute); font: 400 12.5px/18px var(--font); }
 .act-paused { color: var(--mute); }
 
 .act-new-btn {

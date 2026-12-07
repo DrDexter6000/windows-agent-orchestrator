@@ -397,7 +397,9 @@ function needCard(item, lang, ui, actions) {
   } else {
     const verifyMark = track?.cells.find((cell) => cell.id === "verify")?.mark ?? "unknown";
     const verifyWord = verifyMark === "done" ? t(lang, "wk.verify.passed") : verifyMark === "bad" ? t(lang, "wk.verify.failed") : verifyMark === "current" ? t(lang, "wk.verify.pending") : t(lang, "at.unknown");
-    lines.push(h("span", { class: "meta" }, h("span", { class: "ln", text: lane ?? "" }), lane ? h("span", { class: "sep", text: " · " }) : null, h("span", { class: "say", text: t(lang, "say.wait", { state: verifyWord }) })));
+    // The quota kind is not a delivery: its own line, never "done working".
+    const say = item.kind === "quota_exhausted" ? t(lang, "say.quota") : t(lang, "say.wait", { state: verifyWord });
+    lines.push(h("span", { class: "meta" }, h("span", { class: "ln", text: lane ?? "" }), lane ? h("span", { class: "sep", text: " · " }) : null, h("span", { class: "say", text: say })));
     lines.push(track === null ? null : stageTrack(track, lang));
   }
   const copy = ui.copy !== null && ui.copy?.id === item.id ? ui.copy.result : null;
@@ -437,8 +439,7 @@ function runCardNode(entry, lang, ui, actions) {
   const title = card !== null ? card.title : entry.title;
   const tone = card !== null ? card.tone : "run";
   const markWord = card !== null ? card.mark : "wk.status.running";
-  const live = card === null || card.outcome === null && card.status !== "starting" && card.status !== "unknown";
-  const square = live ? symbol("run", t(lang, markWord)) : symbol(tone, t(lang, markWord));
+  const square = symbol(tone, t(lang, markWord));
   // Line 2: the lane and one plain sentence — activity while it works, the delivery's verdict while it waits.
   let say;
   if (isGroup) say = h("span", { class: "say", text: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }) });
@@ -451,7 +452,7 @@ function runCardNode(entry, lang, ui, actions) {
   } else {
     say = h("span", { class: "say", text: [card.lane !== null ? card.lane : null, t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`), card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ") });
   }
-  const lane = card?.lane ?? entry.cards[0].lane;
+  const lane = card !== null ? card.lane : entry.kind === "group" && entry.cards.length > 0 ? entry.cards[0].lane : null;
   const line2 = h("span", { class: "meta" }, lane === null || lane === undefined || isGroup ? null : h("span", { class: "ln", text: lane }), say);
   const body = isGroup ? seatsNode(entry.cards.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang) : entry.track === null ? null : stageTrack(entry.track, lang);
   const kv = [];
@@ -499,18 +500,15 @@ function recentRowNode(entry, lang, actions) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
-  const tone = entry.unsettled ? "warn" : card !== null && card.outcome === "completed" ? "ok" : card !== null && card.outcome === "stopped" ? "idle" : "bad";
-  const word = entry.unsettled
-    ? t(lang, "wk.decision.awaiting")
-    : card !== null
-      ? t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`)
-      : t(lang, "wk.out.completed");
+  const tone = card !== null ? card.tone : "ok";
+  const mark = card !== null ? card.mark : "wk.out.completed";
+  const word = card !== null ? endedWordsOf(card, lang) : t(lang, "wk.out.completed");
   const lane = card?.lane ?? entry.cards[0].lane;
-  const sub = [lane, word, card !== null && card.endedAgoMs !== null ? formatAgo(lang, card.endedAgoMs) : null].filter((part) => part !== null && part !== undefined).join(" · ");
+  const sub = [lane, word].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
   return h(
     "button",
     { type: "button", class: "row", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
-    symbol(tone, t(lang, entry.unsettled ? "wk.decision.awaiting" : card?.mark ?? "wk.out.completed")),
+    symbol(tone, t(lang, mark)),
     h("span", { class: "row-title", text: title }),
     h("span", { class: "row-sub", text: sub }),
   );
@@ -591,27 +589,56 @@ function nowNodes(vm, lang, ui, actions) {
 
 // ===== the Map page (batch 235b): projects → runs, after the Owner's prototype =====
 
-/** The one status voice for an ended run everywhere (map / history / now): a delivery waiting for the
- * Lead says so — the orange square and the words agree; only a settled run is Done. */
+/** The one status voice for an ended run everywhere (map / history / now). Decided by the card's own
+ * fields: a decide item says the waiting words; a delivery the Lead can still take says "Done · not
+ * taken" in the good colour; one that is not visible says so; the rest say how they ended. */
 export function endedWordsOf(card, lang) {
-  if (card.unsettled) return t(lang, "wk.decision.awaiting");
-  return [
-    t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`),
-    card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs),
-  ].filter((part) => part !== null).join(" · ");
+  if (card.decideAttached) return t(lang, "wk.decision.awaiting");
+  const out = t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`);
+  const delivery = card.delivery;
+  if (delivery !== null && delivery !== undefined && delivery.decision === "awaiting") return `${out} · ${t(lang, "wk.delivery.notTaken")}`;
+  if (delivery !== null && delivery !== undefined && delivery.branch === "hidden") return `${out} · ${t(lang, "wk.delivery.hidden")}`;
+  return [out, card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ");
+}
+
+/** The one row voice for ANY run (going or ended), read by the map and the history rows alike. */
+export function rowVoiceOf(card, lang) {
+  if (card.decideAttached) return t(lang, "wk.decision.awaiting");
+  if (card.outcome !== null) return endedWordsOf(card, lang);
+  if (card.anomalyKind !== null && card.anomalyKind !== undefined) return t(lang, `kind.${card.anomalyKind}`);
+  if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
+  if (card.health === "process_only") return t(lang, "health.process_only");
+  if (card.progressAgoMs === null) return t(lang, "say.none");
+  return t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+}
+
+/** The review group's words: the seats' count, then — only when every seat is in — the group's outcome. */
+export function groupVoiceOf(entry, lang) {
+  const seats = t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal });
+  if (entry.finished !== true) {
+    return entry.seatFailedCount > 0 ? `${seats} · ${tn(lang, "wk.seatFailed", entry.seatFailedCount)}` : seats;
+  }
+  const word = entry.decideAttached ? t(lang, "wk.decision.awaiting")
+    : entry.anomalyKind !== null ? t(lang, `kind.${entry.anomalyKind}`)
+    : entry.seatFailedCount > 0 ? tn(lang, "wk.seatFailed", entry.seatFailedCount)
+    : t(lang, "wk.out.completed");
+  return `${seats} · ${word}`;
+}
+
+/** The review group's square: going until every seat is in (a failed seat speaks in the words), then the outcome. */
+export function groupToneOf(entry) {
+  if (entry.finished !== true) return entry.seatFailedCount > 0 ? "bad" : "run";
+  if (entry.decideAttached || entry.anomalyKind !== null) return "warn";
+  if (entry.seatFailedCount > 0) return "bad";
+  return "ok";
 }
 
 /** The one sentence a map row says beside the lane: going runs their activity, ended ones their outcome. */
 function mapWords(entry, lang) {
-  if (entry.kind === "group") {
-    const word = entry.finished === true && !entry.unsettled ? t(lang, "wk.out.completed") : t(lang, "wk.decision.awaiting");
-    return [t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }), word].join(" · ");
-  }
+  if (entry.kind === "group") return groupVoiceOf(entry, lang);
   const card = entry.card;
-  if (card.outcome !== null) return endedWordsOf(card, lang);
-  if (card.status === "starting") return t(lang, "wk.status.starting");
-  if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
-  return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
+  if (card.status === "starting" && !card.decideAttached && card.anomalyKind === null) return t(lang, "wk.status.starting");
+  return rowVoiceOf(card, lang);
 }
 
 /** One seat line under an expanded review row: its own square, title and verdict. */
@@ -631,34 +658,34 @@ function mapRowNode(entry, lang, ui, actions) {
   const isGroup = entry.kind === "group";
   const runId = isGroup ? entry.cards[0].runId : entry.card.runId;
   const title = isGroup ? entry.title : entry.card.title;
-  const tone = isGroup ? (entry.finished === true && !entry.unsettled ? "ok" : entry.unsettled ? "warn" : "run") : entry.card.tone;
-  const mark = isGroup ? (entry.finished === true && !entry.unsettled ? "wk.out.completed" : entry.unsettled ? "wk.decision.awaiting" : "wk.status.running") : entry.card.mark;
-  const live = !isGroup && entry.card.outcome === null && entry.card.status !== "starting" && entry.card.status !== "unknown";
-  const face = symbol(live ? "run" : tone, t(lang, mark));
+  const tone = isGroup ? groupToneOf(entry) : entry.card.tone;
+  const mark = isGroup ? (entry.finished !== true ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? `kind.${entry.anomalyKind}` : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed") : entry.card.mark;
+  const face = symbol(tone, t(lang, mark));
   const lane = isGroup ? entry.cards[0].lane : entry.card.lane;
   const body = h("span", { class: "ttl", title, text: title });
   const sub = h("span", { class: "sub", text: [lane ?? "", mapWords(entry, lang)].filter((part) => part !== "").join(" · ") });
+  const open = ui.run === runId;
   if (!isGroup) {
-    return h("button", { type: "button", class: "rn", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub);
+    return h("button", { type: "button", class: open ? "rn rn-open" : "rn", "aria-pressed": open ? "true" : "false", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub);
   }
-  const open = ui.folds?.[`map:${entry.groupId}`] === true;
+  const seatsOpen = ui.folds?.[`map:${entry.groupId}`] === true;
   return h(
     "div",
     { class: "rn-group" },
     h(
       "div",
       { class: "rn" },
-      h("button", { type: "button", class: "rn-main", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub),
+      h("button", { type: "button", class: open ? "rn-main rn-open" : "rn-main", "aria-pressed": open ? "true" : "false", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub),
       h("button", {
         type: "button",
         class: "rn-x",
-        "aria-expanded": open ? "true" : "false",
+        "aria-expanded": seatsOpen ? "true" : "false",
         "aria-label": t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }),
         "data-fk": `rn-x:${entry.groupId}`,
         on: { click: () => actions.toggleCardFold(`map:${entry.groupId}`) },
-      }, chevron(open)),
+      }, chevron(seatsOpen)),
     ),
-    open ? h("div", { class: "rn-seats" }, entry.cards.map((seat) => mapSeatRow(seat, lang, actions))) : null,
+    seatsOpen ? h("div", { class: "rn-seats" }, entry.cards.map((seat) => mapSeatRow(seat, lang, actions))) : null,
   );
 }
 
