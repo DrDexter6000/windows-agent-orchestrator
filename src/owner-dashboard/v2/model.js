@@ -713,19 +713,24 @@ export function inferTrack({ state, ran, delivery = null }) {
   const hasCommit = d.hasCommit === true;
   const verifyStatus = TRACK_VERIFY_WORDS.has(d.verify) ? d.verify : null;
   const decided = d.decision === "accepted" || d.decision === "rejected" || d.decision === "superseded";
-  const waiting = !decided && d.awaiting === true;
+  // 240f (narrow review): a verification with no result yet keeps the track at 验证 — a verification_pending
+  // decide item exists to ask the Lead, but it is a reminder, not a stage: it must not move the run to the Lead's
+  // turn. Once the verification has a result the usual rules take over.
+  const verifying = verifyStatus === "pending";
+  const waiting = !decided && d.awaiting === true && !verifying;
   // The Lead's turn is also where a settled delivery nobody has taken yet stands — the same fact the row's
   // own status says ("done · delivery not taken yet"), and the station the platform map draws it at.
-  const notTaken = !decided && d.notTaken === true;
+  const notTaken = !decided && d.notTaken === true && !verifying;
   const marks = {};
 
   // 主控处理 (the Lead's turn): decided how it ended (adopted done; rejected / superseded ended on purpose); waiting —
   // a decide item, or a delivery nobody has taken — is now.
   marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting || notTaken ? "current" : "future";
-  // 验证: the verification's own result; without one, reaching the decision still does not make one up.
+  // 验证: the verification's own result; without one, reaching the decision still does not make one up. A run
+  // that is still running keeps 干活 as its one current cell — the verification is not reached yet.
   if (verifyStatus === "passed") marks.verify = "done";
   else if (verifyStatus === "failed" || verifyStatus === "unavailable") marks.verify = "bad";
-  else if (verifyStatus === "pending") marks.verify = waiting ? "unknown" : "current";
+  else if (verifyStatus === "pending") marks.verify = running ? "future" : "current";
   else marks.verify = decided || waiting ? "unknown" : "future";
   // 交付: a problem failed it, the commit made it, anything past it without a commit is unobserved.
   let deliver;

@@ -192,11 +192,15 @@ export function createAncestryCache({ limit = ANCESTRY_CACHE_MAX } = {}) {
  * @param {{check: Function}} input.cache
  * @param {string|null} [input.repoIdentity] — 缓存键里的仓库身份（仓库根 realpath；缺省用 repoRoot）
  * @param {boolean} [input.defaultOnly=false] — 只判"已落地"：不扫别的本地分支（lead_preflight 只要这一项）
+ * @param {() => boolean|null} [input.isCurrent=null] — 作业是否仍然有效（第 240f 批：关看板 / 换仓库后
+ *   为 false）。每次排下一条 git 查询前都问一次；false 时不再起查询，交回三项 null（迟到的结果作废）。
  * @returns {Promise<{landed: boolean|null, landedBranch: string|null, mergedBranch: string|null}>}
  */
-export async function containmentOf({ execGitFn, repoRoot, commit, facts, cache, repoIdentity = repoRoot, defaultOnly = false }) {
+export async function containmentOf({ execGitFn, repoRoot, commit, facts, cache, repoIdentity = repoRoot, defaultOnly = false, isCurrent = null }) {
   const none = { landed: null, landedBranch: null, mergedBranch: null };
+  const active = () => isCurrent === null || isCurrent() === true;
   if (typeof commit !== "string" || !COMMIT_RE.test(commit)) return none;
+  if (!active()) return none;
   let landed = null;
   if (facts.defaultHead !== null && facts.defaultHead !== undefined) {
     try {
@@ -204,17 +208,21 @@ export async function containmentOf({ execGitFn, repoRoot, commit, facts, cache,
     } catch {
       landed = null; // 查不出：不给结论
     }
+    if (!active()) return none; // 关停 / 换仓库：这一条迟到的答复不算
   }
   let mergedBranch = null;
   if (!defaultOnly) {
     for (const branch of facts.branches) {
       if (branch.name === facts.defaultBranch) continue;
+      // 第 240f 批：每排下一条 merge-base 之前先看作业是否仍然有效（关看板 / 换仓库后不再接着查）。
+      if (!active()) return none;
       let hit;
       try {
         hit = await cache.check(execGitFn, repoRoot, commit, branch.head, repoIdentity);
       } catch {
         continue; // 这一条查不出：再试下一条，结论仍是"没有证据"
       }
+      if (!active()) return none;
       if (hit) {
         mergedBranch = branch.name;
         break;
