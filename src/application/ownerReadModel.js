@@ -49,6 +49,14 @@
 //     同一口径。派生有没有得出**结论**由 forRun 的 derived 事实给出：只有结论才
 //     缓存；没能推导的下一轮重试、快照里标 supersessionUndeterminable。
 //   - 分支：runBranches.js 的枚举，与 lead_preflight 待办事项是同一份答案。
+//     第 238 批：另给"这个交付提交落在哪些本地分支上"（ownerRepoBranches.js）——
+//     delivery.branches = { landed, landedBranch, mergedBranch }，只问**会形成主控事项**的交付
+//     （分支还在且未裁决），其余运行一律 null。第 238b 批：祖先判定在**后台**做（一次
+//     for-each-ref + 有界并发的 merge-base --is-ancestor，按（分支头, 提交）缓存），不进
+//     refresh 的等待链——重启后的首个快照先出，结果算好后下一轮快照带上；wao/run_* 分支
+//     不参与，仓库读不出就是 null。
+//     谱系关闭（run.lineage_closed）另给 lineageClosedAt：根转录里的那条事件时间，
+//     成员运行从根的 facts 取（主控关掉一条谱系后，谱系里各运行的 failed 事项了结）。
 //   - 会审：组记录经 loadConsultRecord 校验；Q1 的取文与 observeSeatRun 同一个
 //     extractFinalAssistantText，归组与取值用 attributeReply / compareFields；缓存
 //     只存算出的 Q1 值（键 = 席位转录身份 + 记录声明的 Q1 候选），不存回答原文，
@@ -154,6 +162,8 @@ import { projectExecutionStage } from "./runStageProjection.js";
 import { lastActualEffectAtMs, lastEffectAtMs, lastEffectBaseEvent, lastVitalSignAtMs } from "./runQuietAdvisory.js";
 import { readOwnerLease } from "./ownerLiveness.js";
 import { execGitReadOnly, listRunBranchRunIds, runCreatedAtMs } from "./runBranches.js";
+// 第 238 批：交付提交落在哪些本地分支上（"主控在处理 / 已落地"两个事实的 git 那一半）。
+import { OWNER_REPO_ANCESTRY_CONCURRENCY, containmentOf, createAncestryCache, readBranchFacts } from "./ownerRepoBranches.js";
 import { listArchiveTranscriptFiles } from "./serveMaintenance.js";
 import {
   deliveryWasRequested,
@@ -868,6 +878,9 @@ function extractFacts(events, runId, redactString) {
     // 只有它会真正走到谱系派生（有谱系引用、已打包、自身未裁决、已收口）时才需要读别的成员。
     supersessionCandidate: safeFact(() => supersessionCandidateGate(events, runId).candidate === true, false),
     lineageRoots: safeFact(() => lineageRootsOf(events, runId), [runId]),
+    // 第 238 批：本转录里有绑定本 runId 的 run.lineage_closed 时，给出那条事件的时间
+    // （主控关掉这条谱系）。成员运行的这个事实在根转录里——projectRun 从根的 facts 取。
+    lineageClosedAtMs: safeFact(() => tsMs(findLatestBound(events, "run.lineage_closed", runId)?.ts), null),
   };
 }
 
@@ -1011,8 +1024,13 @@ const SEAT_RUN_STATES = Object.freeze([...RUN_STATES, "dispatch_failed", "missin
  * 运行行的交付事实（快照投影：逐字段取，不整包透传）。branches 是该项目最近一次
  * 观测到的分支集合；没有可用的观测（仓库 unknown、还没观测过、项目定不了）就是
  * undefined，branchPresent 如实给 null。
+ *
+ * containment（第 238 批）是这个交付提交落在哪些**本地**分支上的观测（见
+ * ownerRepoBranches.containmentOf）：`{ landed, landedBranch, mergedBranch }`；
+ * null = 没有可说的（没交付提交、交付已裁决、仓库读不出、祖先查不出）——不当作
+ * "没被收进去"。
  */
-export function projectDelivery(runId, delivery, branches) {
+export function projectDelivery(runId, delivery, branches, containment = null) {
   return {
     settlement: { status: delivery.settlement.status, reason: delivery.settlement.reason },
     commit: delivery.commit,
@@ -1034,6 +1052,15 @@ export function projectDelivery(runId, delivery, branches) {
       ? null
       : { code: delivery.isolationFailure.code, reason: delivery.isolationFailure.reason },
     branchPresent: branches === undefined || branches === null ? null : branches.has(runId),
+    // 第 238 批：交付提交落在哪些本地分支上的观测。只在"未裁决且有交付提交"的运行上现查
+    // （见 observeBranches）；其余一律 null。三态：landed null = 默认分支认不出 / 查不出。
+    branches: containment === null || containment === undefined
+      ? null
+      : {
+        landed: typeof containment.landed === "boolean" ? containment.landed : null,
+        landedBranch: typeof containment.landedBranch === "string" ? containment.landedBranch : null,
+        mergedBranch: typeof containment.mergedBranch === "string" ? containment.mergedBranch : null,
+      },
   };
 }
 
@@ -1136,10 +1163,17 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   let projectKeys = new Map();
   // slug → "available" | "unknown"：这一轮该项目会审目录有没有列出来。
   let consultProjectStatus = new Map();
-  // slug → { key, repo, observedAtMs, branches: Set<runId>|null }（分支观测，至多每
-  // OWNER_BRANCH_REFRESH_MS 一次；失败如实记 unknown，不沿用过期结果。key 是这一轮
+  // slug → { key, repo, observedAtMs, branches: Set<runId>|null, deliveries: [{runId, commit}] }
+  // （分支观测，至多每 OWNER_BRANCH_REFRESH_MS 一次；失败如实记 unknown，不沿用过期结果。key 是这一轮
   // 观测的仓库根：同一 slug 改指到另一个仓库时当作没观测过）
   let branchIndex = new Map();
+  // （分支头提交, 交付提交）→ 祖先判定（第 238 批）。分支头不动就不重算，跨轮沿用。
+  const ancestryCache = createAncestryCache();
+  // slug → { key, observedAtMs, facts: Map<runId, containment> }：最近一次**算完**的祖先判定。
+  // 第 238b 批：祖先判定在后台做（不阻塞 refresh / 首个快照），算完的落在这里，下一轮快照带上。
+  let containmentIndex = new Map();
+  // slug → true：这一代的后台祖先判定还在算（不叠加，也不让快照等它）。
+  const containmentInflight = new Set();
   let inflight = null;
 
   async function eachBatch(items, visit) {
@@ -1323,6 +1357,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     consultProjectStatus = consults.projectStatus;
     seatQ1 = consults.seatQ1;
     branchIndex = branches;
+    // 第 238b 批：祖先判定放到后台（不 await）：首个快照不被上百个交付的 merge-base 卡住，
+    // 结果算好后下一轮快照带上。
+    startContainmentObservation(branches);
     let derivedOnly = 0;
     for (const path of derivedReads) if (!scannedReads.has(path)) derivedOnly += 1;
     return {
@@ -1860,16 +1897,39 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
    * 观测。只认 key 自己的仓库：没有 `<key>/.git` 的目录（顶层 key、非仓库、仓库子目录、
    * 指向仓库子目录的 junction）按 unknown，不调 git；GIT_CEILING_DIRECTORIES 仍保留，
    * 防空的 .git 目录向上发现祖先仓库。
+   *
+   * 第 238 批：另给"这个交付提交落在哪些本地分支上"（ownerRepoBranches.js）。只问
+   * **会形成主控事项**的交付（分支还在、未裁决，见 deliveriesOf）：宿主仓库里上百个"未裁决、
+   * 分支早被回收"的旧运行一条也不问。规则见 startContainmentObservation。
    */
   async function observeBranches(runs, keys) {
     const next = new Map(branchIndex);
     const now = timeMs(nowFn());
     const wanted = new Set();
+    const runsBySlug = new Map();
     for (const run of runs.values()) {
       if (run.availability !== "ok" || run.facts.deliveryRequested !== true) continue;
       const slug = projectSlugOf(run);
-      if (slug !== null) wanted.add(slug);
+      if (slug === null) continue;
+      wanted.add(slug);
+      if (!runsBySlug.has(slug)) runsBySlug.set(slug, []);
+      runsBySlug.get(slug).push(run);
     }
+    /** 这一轮要问祖先判定的交付：（runId, 提交）。只收**会形成主控事项**的交付——
+     *  分支还在（branchPresent === true）且未裁决，正是 ownerAttention 为它列交付类事项的那批；
+     *  分支早被回收、或已经裁决过的旧运行不进这个集合（它们的 delivery.branches 给 null）。 */
+    const deliveriesOf = (slug, branches) => {
+      const out = [];
+      for (const run of runsBySlug.get(slug) ?? []) {
+        const delivery = run.facts.delivery;
+        if (delivery === null || typeof delivery.commit !== "string") continue;
+        if (!branches.has(run.runId)) continue; // 分支不在：不会形成交付类事项，不查
+        const status = delivery.acceptance?.status;
+        if (status === "accepted" || status === "rejected") continue; // 已裁决：不需要再看落在哪
+        out.push({ runId: run.runId, commit: delivery.commit });
+      }
+      return out;
+    };
     await Promise.all([...wanted].map(async (slug) => {
       const key = keys.get(slug);
       if (key === undefined || key === null) {
@@ -1885,7 +1945,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       // 仓库根不存在或不是目录、或不是它自己的仓库（没有 <key>/.git）：没有可观测的分支，
       // 不记观测时刻（下一轮再看——stat 很便宜，目录一出现就能观测到）。
       if (!(await isDirectory(key)) || !(await pathExists(join(key, ".git")))) {
-        next.set(slug, { key, repo: "unknown", observedAtMs: null, branches: null });
+        next.set(slug, { key, repo: "unknown", observedAtMs: null, branches: null, deliveries: [] });
         return;
       }
       let branches = null;
@@ -1894,7 +1954,15 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       } catch {
         branches = null;
       }
-      next.set(slug, { key, repo: branches === null ? "unknown" : "available", observedAtMs: now, branches });
+      next.set(slug, {
+        key,
+        repo: branches === null ? "unknown" : "available",
+        observedAtMs: now,
+        branches,
+        // 第 238b 批：这一代里要问祖先判定的交付（见 deliveriesOf）。真正的 git 问询在后台
+        // 进行（startContainmentObservation），不进这一轮——快照先出，下一轮带上结果。
+        deliveries: branches === null ? [] : deliveriesOf(slug, branches),
+      });
     }));
     // F4：不再有交付运行的项目——key 变了或 key 已没了/变成 null/key 目录或它自己的
     // 仓库不再存在时，旧观测属于别的仓库或已不可观测，必须丢掉；key 没变、仓库仍在
@@ -1909,6 +1977,62 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       if (!(await isDirectory(key)) || !(await pathExists(join(key, ".git")))) next.delete(slug);
     }
     return next;
+  }
+
+  /**
+   * 第 238b 批：祖先判定在**后台**做（不进 refresh 的等待链）——看板重启后的首个快照不被它卡住。
+   *
+   * 只问这一代里会形成主控事项的交付（`observeBranches` 交来的 `deliveries`：分支还在、未裁决）；
+   * 分支早被回收、或已裁决的旧运行一条也不问。一次后台作业 = 一次本地分支头 `for-each-ref`
+   * + 每个（交付提交, 参与分支头）的 `merge-base --is-ancestor`（命中别的分支即停），
+   * 并发不超过 OWNER_REPO_ANCESTRY_CONCURRENCY；结果按（分支头, 提交）缓存，分支头不动就不重算。
+   *
+   * 与分支观测同一个 30 秒窗口：窗口内的已完成结果直接沿用，起过的作业没算完就不叠加。
+   * 算完的落进 containmentIndex，**下一轮** snapshot 才带上（这一轮已经出快照了）；
+   * 读不出（仓库不是仓库、git 失败）时给空表：branches 全 null，不当作"没收进去"。
+   */
+  function startContainmentObservation(branchFactsPerSlug) {
+    const startedAt = timeMs(nowFn());
+    for (const [slug, observed] of branchFactsPerSlug) {
+      if (observed === null || observed === undefined || observed.branches === null || typeof observed.key !== "string") {
+        containmentIndex.delete(slug);
+        continue;
+      }
+      if (observed.deliveries.length === 0) {
+        containmentIndex.set(slug, { key: observed.key, observedAtMs: startedAt, facts: new Map() });
+        continue;
+      }
+      const previous = containmentIndex.get(slug);
+      if (previous !== undefined && previous.key === observed.key && startedAt !== null && previous.observedAtMs !== null
+        && previous.observedAtMs <= startedAt && startedAt - previous.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
+        continue; // 窗口内：沿用上一次算完的结果
+      }
+      if (containmentInflight.has(slug)) continue; // 上一代还在算：不叠加
+      containmentInflight.add(slug);
+      const { key, deliveries } = observed;
+      // 刻意不 await：这一轮先出快照，结果下一轮带上。
+      void (async () => {
+        try {
+          const facts = await readBranchFacts(execGit, key);
+          const byRun = new Map();
+          if (facts !== null) {
+            for (let start = 0; start < deliveries.length; start += OWNER_REPO_ANCESTRY_CONCURRENCY) {
+              await Promise.all(deliveries.slice(start, start + OWNER_REPO_ANCESTRY_CONCURRENCY).map(async (delivery) => {
+                byRun.set(delivery.runId, await containmentOf({
+                  execGitFn: execGit, repoRoot: key, commit: delivery.commit, facts, cache: ancestryCache,
+                }));
+              }));
+            }
+          }
+          containmentIndex.set(slug, { key, observedAtMs: timeMs(nowFn()), facts: byRun });
+        } catch {
+          // 读不出：不给结论（branches 全 null），30 秒窗口后再试。
+          containmentIndex.set(slug, { key, observedAtMs: timeMs(nowFn()), facts: new Map() });
+        } finally {
+          containmentInflight.delete(slug);
+        }
+      })();
+    }
   }
 
   /**
@@ -1985,7 +2109,19 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const derivedForRoot = ok && f.lineageRoot !== null ? lineageDerived.get(f.lineageRoot) : undefined;
     const supersessionUndeterminable = ok && f.supersessionCandidate === true && !f.lineageConflict
       && derivedForRoot?.superseded.has(run.runId) !== true;
-    const branches = slug === null ? undefined : branchIndex.get(slug)?.branches;
+    // 第 238 批：主控关掉这条谱系了吗——本运行自己的关闭事件，或谱系根转录里的那条
+    // （成员运行的事件写在根转录里）。根不在索引里、读不出就是 null（不下结论）。
+    const rootId = f?.lineageRoot ?? null;
+    const closedAtMs = f?.lineageClosedAtMs
+      ?? (rootId !== null && rootId !== run.runId ? runIndex.get(rootId)?.facts?.lineageClosedAtMs ?? null : null);
+    const observedBranches = slug === null ? undefined : branchIndex.get(slug);
+    const branches = observedBranches?.branches;
+    // 第 238b 批：祖先判定是后台算的，只读**已算完**的那一代；没算完 / 没问过的运行一律 null
+    // （项目换了仓库也一样：旧仓库的结果不能顶）。
+    const containmentState = slug === null ? undefined : containmentIndex.get(slug);
+    const containment = containmentState !== undefined && observedBranches !== undefined && containmentState.key === observedBranches.key
+      ? containmentState.facts.get(run.runId) ?? null
+      : null;
     return {
       runId: run.runId,
       project: slug === null ? null : { slug, name: projectNames.get(slug) ?? null },
@@ -2020,7 +2156,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       parentRunId: f?.parentRunId ?? null,
       // 交付：没请求交付就是 null。branchPresent = 该运行的 wao/<runId> 分支还在不在；
       // 仓库 unknown 或还没观测过就是 null（不当作"不在"）。
-      delivery: f === null || f.delivery === null ? null : projectDelivery(run.runId, f.delivery, branches),
+      delivery: f === null || f.delivery === null ? null : projectDelivery(run.runId, f.delivery, branches, containment),
       // 失败与额度：只在状态为 failed 时有。每次快照新建对象，不交出缓存里的那个。
       failure: f === null || f.failure === null ? null : { category: f.failure.category, code: f.failure.code },
       capacity: f === null || f.capacity === null
@@ -2028,6 +2164,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
         : { code: f.capacity.code, observedAt: iso(f.capacity.observedAtMs), observedSeq: f.capacity.observedSeq ?? null },
       lineageRootRunId: f?.lineageRoot ?? null,
       lineageRootConflict: f?.lineageConflict ?? null,
+      // 第 238 批：谱系根转录里 run.lineage_closed 的时间（主控关掉了这条谱系）；没有就是 null。
+      lineageClosedAt: iso(closedAtMs),
       supersessionUndeterminable: ok ? supersessionUndeterminable : null,
       legalDecision: f?.legalDecision ?? null,
       supersededByRunId: derivedForRoot?.superseded.get(run.runId) ?? null,

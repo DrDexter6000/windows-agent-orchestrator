@@ -12,7 +12,7 @@
 // panel has it.
 
 import {
-  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
+  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, lanesOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
   NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
 } from "./model.js";
@@ -139,13 +139,17 @@ function deliveryOf(row) {
   const acceptance = delivery.acceptance?.status ?? null;
   // Settled and not decided: the facts the status reads (model.deliveryFactsOfRow), so the words and
   // this summary cannot disagree about what is waiting.
-  const waiting = deliveryFactsOfRow(delivery).awaiting;
+  const facts = deliveryFactsOfRow(delivery);
+  const waiting = facts.awaiting;
+  // 238: a landed delivery is not "awaiting" any more (its status says "Landed · not recorded"); it is
+  // still undecided, so it is no decision either.
+  const landed = waiting && facts.landed;
   let decision = null;
   if (acceptance === "accepted") decision = "adopted";
   else if (acceptance === "rejected") decision = "rejected";
   // Only a delivery whose branch is still there can wait for the Lead (the attention rule's own
   // premise). branchPresent false: taken back. null: not visible — said, never invented.
-  else if (waiting && delivery.branchPresent === true) decision = "awaiting";
+  else if (waiting && !landed && delivery.branchPresent === true) decision = "awaiting";
   const reason = delivery.settlement?.reason;
   const branch = typeof delivery.branchPresent === "boolean" ? (delivery.branchPresent ? "present" : "taken") : delivery.branchPresent === null ? "hidden" : null;
   return {
@@ -153,6 +157,7 @@ function deliveryOf(row) {
     changedCount: Number.isInteger(delivery.changedCount) && delivery.changedCount >= 0 ? delivery.changedCount : null,
     verification: text(delivery.verification?.status),
     decision,
+    landed,
     branch: waiting ? branch : null,
     problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
   };
@@ -199,6 +204,9 @@ function cardOf(row, refMs, attached) {
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
   const quietMs = msOf(row.quietSince);
+  // 238: this delivery is already landed while nobody recorded the decision — the Now page does not
+  // list that task in any section (History says "Landed · not recorded"), so the task carries the fact.
+  const landed = delivery !== null && delivery.landed === true;
   return {
     runId: row.runId,
     taskKey: taskKeyOf(row),
@@ -208,6 +216,7 @@ function cardOf(row, refMs, attached) {
     projectName: text(row.project?.name) ?? text(row.project?.slug),
     decideAttached,
     anomalyKind: attachment.anomalyKind,
+    landed,
     type: TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped",
     lane: text(row.laneKey),
     projectSlug: rowProjectSlug(row),
@@ -378,6 +387,8 @@ function groupEntry(taskKey, review) {
     seatDecideCount: review.seatDecideCount,
     decideAttached: review.seatDecideCount > 0,
     anomalyKind: review.anomalyKind,
+    // 238: a review of seats has no delivery of its own — never a landed one.
+    landed: false,
     face: review.face,
   };
   return entry;
@@ -415,6 +426,8 @@ function taskEntry(taskKey, work, review, roundsOf) {
     terminalMs: latest(parts.map((card) => card.terminalMs)),
     decideAttached: rep.decideAttached,
     anomalyKind: rep.anomalyKind,
+    // 238: any part of the task landed while undecided (normally the newest round's delivery).
+    landed: parts.some((card) => card.landed === true),
     seatFailedCount: (rep.outcome === "failed" ? 1 : 0) + (review === null ? 0 : review.seatFailedCount),
     seatDecideCount: (rep.decideAttached ? 1 : 0) + (review === null ? 0 : review.seatDecideCount),
     face: worst,
@@ -575,7 +588,7 @@ export function buildDay(rows, { refMs, truncated = false }) {
 /** The five stations of a task, left to right (the stage track's own cells). */
 export const STATIONS = TRACK_STAGES;
 
-const MODE_RANK = Object.freeze({ bad: 0, wait: 1, quiet: 2, run: 3 });
+const MODE_RANK = Object.freeze({ bad: 0, wait: 1, handling: 2, quiet: 2, run: 3 });
 
 /** Where a failed task broke: the leftmost cell of its track marked as a problem (working when the facts say nothing). */
 function brokeAt(track) {
@@ -598,18 +611,27 @@ function quietWhen(card) {
  * item / unhandled failure hangs on it. The map reads the SAME item: its face decides whether the Lead's station is
  * orange (a decide item) or red (a failure), and its own since is the wait. A delivered task with no item is drawn
  * there in the neutral colour only while the Now page says the Lead has not taken it; a delivery the server already
- * handled is not drawn at all.
+ * handled is not drawn at all. Batch 238: an item the Lead is ALREADY on (primary.waitKind === "handling") is
+ * drawn at that station in the neutral colour with its own words, and a landed delivery (waitKind === "landed")
+ * is not drawn at all.
  */
 function panoTask(entry, primary, rowsById, refMs) {
   const rep = entry.kind === "group" ? entry.cards[0] : entry.card;
   const row = rowsById.get(rep.runId);
   const track = entry.kind === "card" && row !== undefined ? trackFromRow(row, rep.decideAttached) : null;
   const inFlight = track !== null && (track.current === "deliver" || track.current === "verify");
+  const waitKind = primary === null ? null : primary.waitKind ?? waitKindOf(primary);
   let mode;
   let station;
   let failedAt = 0;
   let when;
-  if (entry.workDone && primary !== null) {
+  if (waitKind === "landed") return null; // 238: landed — Nothing to ask, nothing drawn.
+  if (entry.workDone && primary !== null && waitKind === "handling") {
+    // 238: the Lead is on it — the Lead's station, the neutral colour, the item's own reason, no wait.
+    mode = "handling";
+    station = 5;
+    when = { kind: "handling", handling: primary.handling };
+  } else if (entry.workDone && primary !== null) {
     // The Lead's turn, exactly as the Now page's waiting list says it: the speaking item's face and its own wait.
     station = 5;
     if (primary.face.tone === "bad") {
@@ -769,6 +791,8 @@ export function askOfTask(attention, rows, runId, title = null) {
       if (!isObject(raw)) continue;
       // The waiting list's own filter: every decide item, and only a FAILURE from the anomalies.
       if (section === "anomalies" && raw.kind !== "failed") continue;
+      // 238: an item the Lead is already on is not an ask.
+      if (handlingOf(raw) !== null) continue;
       const ids = [...(Array.isArray(raw.runIds) ? raw.runIds : []), ...(Array.isArray(raw.seatRunIds) ? raw.seatRunIds : [])];
       if (ids.some((id) => involved.has(id))) candidates.push(raw);
     }
@@ -831,7 +855,13 @@ function waitingByTask(need, entries) {
  * own since is the wait (a decide item hanging on an older round is the one that asks, not the representative
  * round's colour or the task's other items' waits). The entry stays for the title, the rounds and the reviewers;
  * only when an item has no face of its own (no listed run) does the entry's status colour stand in.
+ *
+ * Batch 238: every primary also carries `waitKind`, the ONE classification both the Now page and the map read
+ * (model.handlingOf): "waiting" (nobody touched it), "handling" (the Lead is already on it), "landed" (the
+ * commit is on the default branch and nobody recorded the decision).
  */
+export const waitKindOf = (item) => (item.landed === true ? "landed" : handlingOf(item) !== null ? "handling" : "waiting");
+
 function primaryOf(bucket, refMs) {
   const rank = (item) => {
     const at = WAIT_KIND_ORDER.indexOf(item.kind);
@@ -842,6 +872,7 @@ function primaryOf(bucket, refMs) {
   const since = primary.sinceMs;
   primary.durationMs = since === null ? null : Math.max(0, refMs - since);
   primary.entry = bucket.entry;
+  primary.waitKind = waitKindOf(primary);
   if (primary.face === undefined && bucket.entry !== null) primary.face = { ...bucket.entry.face };
   return primary;
 }
@@ -858,7 +889,10 @@ function decorateNeedItem(item, rowsById, attached) {
   item.track = row === undefined ? null : trackFromRow(row, attachmentIn(attached, row.runId).decide);
   const own = primary === null ? NO_ATTACHMENT : attachmentIn(attached, primary.runId);
   const attachment = own.any ? own : { decide: item.section === "decide", anomalyKind: item.section === "anomalies" ? item.kind : null, any: true };
-  item.face = rowStatusOf(row ?? {}, attachment);
+  // 238: an item the Lead is already on never paints the attention colour — its square is the neutral one.
+  item.face = item.handling !== null && item.handling !== undefined
+    ? { tone: "idle", mark: "wk.handling" }
+    : rowStatusOf(row ?? {}, attachment);
   item.entry = null;
   return item;
 }
@@ -882,11 +916,13 @@ const dialAnchorOf = (entry) => {
 
 /**
  * The Now page's view model, from the three bodies of one publication. A TASK is one card or row everywhere
- * (batch 237): the rounds of a piece of work and its reviewers are one. Three sections, each task in exactly one:
+ * (batch 237): the rounds of a piece of work and its reviewers are one. Sections, each task in exactly one:
  * Running (any part of it is still going — a silent run too, in the attention colour), then Waiting for the
  * Lead (it has stopped and an item waits on it: the longest wait first, the ones older than 7 days folded at
- * the end and left out of "the longest wait"), then Just finished (unsettled deliveries first), then the
- * lanes grid. Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
+ * the end and left out of "the longest wait"), then Being handled (batch 238: the Lead is already on it — a
+ * newer round exists or the commit was taken into another branch; neutral, no wait time, no "longest wait"),
+ * then Just finished (unsettled deliveries first; a landed delivery is in no section at all), then the lanes
+ * grid. Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
  * entry carries its reviewers.
  */
 export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
@@ -909,19 +945,27 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   for (const entry of vm.finished.entries) withTrack(entry);
   for (const card of vm.starting.cards) card.track = trackOfCard(card);
   const waiting = [...waitingByTask(need, [...vm.running.entries, ...vm.finished.entries]).values()].map((bucket) => primaryOf(bucket, refMs));
+  // 238: three kinds, ONE judgement (primary.waitKind) — waiting (the section below), being handled (its own
+  // section, neutral, no wait time), landed (in no section at all; History and lead_preflight carry it).
+  const waitingNow = waiting.filter((item) => item.waitKind === "waiting");
+  const handling = waiting.filter((item) => item.waitKind === "handling").sort(compareWaiting);
+  for (const item of handling) item.durationMs = null; // being handled is not a wait: no dial, never "old"
   const isOld = (item) => item.durationMs !== null && item.durationMs > LEGACY_AFTER_MS;
-  const items = waiting.filter((item) => !isOld(item)).sort(compareWaiting);
-  const legacy = waiting.filter(isOld).sort(compareWaiting);
+  const items = waitingNow.filter((item) => !isOld(item)).sort(compareWaiting);
+  const legacy = waitingNow.filter(isOld).sort(compareWaiting);
+  // A task in any of the three kinds leaves Running / Just finished: it is drawn once, in its own section.
   const waitingEntries = new Set(waiting.map((item) => item.entry).filter((entry) => entry !== null));
   const starts = items.map((item) => item.sinceMs).filter((ms) => ms !== null);
   return {
     need,
-    wait: { items, legacy, total: waiting.length, sinceMs: starts.length === 0 ? null : Math.min(...starts) },
+    wait: { items, legacy, total: waitingNow.length, sinceMs: starts.length === 0 ? null : Math.min(...starts) },
+    handling: { items: handling, total: handling.length },
     // The unfinished tasks: the list's running entries first (associated items first, longest without
     // progress), then the Starting ones (the list's own order) — they have not ended either.
     active: { entries: vm.running.entries.filter((entry) => !waitingEntries.has(entry)) },
     starting: { count: vm.starting.count, cards: vm.starting.cards },
-    recent: { entries: vm.finished.entries.filter((entry) => !waitingEntries.has(entry)) },
+    // Landed deliveries are in no section of this page (238), even without an attention item.
+    recent: { entries: vm.finished.entries.filter((entry) => !waitingEntries.has(entry) && entry.landed !== true) },
     lanes: lanesOf(overview),
   };
 }

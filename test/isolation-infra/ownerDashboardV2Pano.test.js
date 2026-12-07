@@ -426,12 +426,16 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.ok(!byClass(root, "row").some((row) => byClass(row, "row-title")[0].textContent === "Slow job"));
 });
 
-/** Three rounds of one task; the decide item hangs on round 1, the newest round (3) is already accepted. */
+/**
+ * Three rounds of one task; the decide item hangs on round 1, the newest round (3) is already accepted.
+ * Every round started BEFORE round 1's delivery settled (3h ago): no round is newer than the item's own
+ * evidence time, so the item genuinely waits (batch 238 would otherwise call it "being handled").
+ */
 function roundsSnapshot() {
   return snapshotOf({ runs: [
     snapRun("run_x1", { title: "Same job", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(3 * HOUR), settledSeq: 5 }) }),
-    snapRun("run_x2", { title: "Same job", parentRunId: "run_x1", lineageRootRunId: "run_x1", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
-    snapRun("run_x3", { title: "Same job", parentRunId: "run_x2", lineageRootRunId: "run_x1", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("3"), acceptance: { status: "accepted", decidedAt: ago(30 * MIN), decidedSeq: 6 }, settledAt: ago(HOUR) }) }),
+    snapRun("run_x2", { title: "Same job", parentRunId: "run_x1", lineageRootRunId: "run_x1", startedAt: ago(5 * HOUR), terminalAt: ago(2 * HOUR) }),
+    snapRun("run_x3", { title: "Same job", parentRunId: "run_x2", lineageRootRunId: "run_x1", startedAt: ago(4 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("3"), acceptance: { status: "accepted", decidedAt: ago(30 * MIN), decidedSeq: 6 }, settledAt: ago(HOUR) }) }),
   ] });
 }
 

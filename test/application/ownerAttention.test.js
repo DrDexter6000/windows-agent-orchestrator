@@ -44,6 +44,8 @@ import {
   OWNER_ATTENTION_DECIDE_AFTER_MS,
   OWNER_ATTENTION_DECIDE_KINDS,
   OWNER_ATTENTION_FOLLOW_UPS,
+  OWNER_ATTENTION_HANDLING_EVIDENCE,
+  OWNER_ATTENTION_HANDLING_KINDS,
   OWNER_ATTENTION_KINDS,
   OWNER_ATTENTION_QUIET_AFTER_MS,
   OWNER_ATTENTION_RESOLUTIONS,
@@ -101,6 +103,8 @@ function run(overrides = {}) {
     capacity: null,
     lineageRootRunId: runId,
     lineageRootConflict: false,
+    // 第 238 批：谱系根转录里的 run.lineage_closed 时间（没有就是 null）。
+    lineageClosedAt: null,
     supersessionUndeterminable: false,
     legalDecision: null,
     supersededByRunId: null,
@@ -137,6 +141,8 @@ function delivered(overrides = {}) {
     packagingFailure: null,
     isolationFailure: null,
     branchPresent: true,
+    // 第 238 批：交付提交落在哪些本地分支上的观测（读模型的 delivery.branches）。
+    branches: null,
     ...overrides,
   };
 }
@@ -172,7 +178,7 @@ function consult(overrides = {}) {
     ...overrides,
   };
 }
-const seat = (runId, q1) => ({ agentId: "seat", runId, runState: q1 === null ? "running" : "completed", q1 });
+const seat = (runId, q1, over = {}) => ({ agentId: "seat", runId, runState: q1 === null ? "running" : "completed", q1, ...over });
 
 function snapshot(runs, consults = [], projects = [ALPHA]) {
   return { generatedAt: ago(0), projects, runs, consults };
@@ -230,6 +236,8 @@ test("consult_split: 各席 Q1 不一致 → 挂在被审运行上的 open 事�
     ],
     commit: "c".repeat(40),
     seatRunIds: ["run_s1", "run_s2"],
+    // 第 238 批：同一件事里没有更新的运行、交付提交也不在别的分支上 → 真在等。
+    handling: null,
   }]);
   assert.deepEqual(out.anomalies, []);
   assert.deepEqual(out.resolved, []);
@@ -370,6 +378,7 @@ test("verification_failed / verification_unavailable: 有效状态决定种类�
     since: ago(HOUR),
     evidence: [{ runId: "run_a", at: ago(HOUR), seq: null }],
     commit: "c".repeat(40),
+    handling: null, // 第 238 批
   }]);
   const unavailable = derive(snapshot([run({ delivery: fresh({ verification: { status: "unavailable", reverify: NONE } }) })]));
   assert.deepEqual(outcome(unavailable), { decide: [["verification_unavailable:run_a", "open"]], anomalies: [], resolved: [] });
@@ -497,6 +506,7 @@ test("awaiting_decision: 交付已收口、待裁决、超过 2 小时 → open�
     since: ago(3 * HOUR),
     evidence: [{ runId: "run_a", at: ago(3 * HOUR), seq: null }],
     commit: "c".repeat(40),
+    handling: null, // 第 238 批：没有更新的运行，交付提交也不在别的分支上
   }]);
   nowhere(derive(snapshot([run({ delivery: delivered({ settledAt: ago(HOUR) }) })])), "awaiting_decision:run_a");
   // 阈值两侧：恰好 2 小时不算"超过"，多一毫秒就算。
@@ -801,6 +811,7 @@ test("failed: 24 小时内失败的运行 → open 异常；快照读得全、�
     followUpRuns: [],
     failure: { category: "provider_error", code: "backend_error" },
     evidence: [{ runId: "run_a", at: ago(HOUR), seq: null }],
+    handling: null, // 第 238 批：同谱系没有更新的运行，也没有交付提交落在别的分支上
   }]);
   assert.deepEqual(out.decide, []);
   assert.deepEqual(out.resolved, []);
@@ -1065,6 +1076,11 @@ test("闭集: 每种事项、每种状态、每种解除都出现，且字段取
     run({ runId: "run_reverify", delivery: fresh({ verification: { status: "passed", reverify: { status: "complete", reason: "tooling_invalid" } } }) }),
     run({ runId: "run_sup", delivery: delivered({ settledAt: ago(5 * HOUR) }), supersededByRunId: "run_child" }),
     run({ runId: "run_child", lineageRootRunId: "run_sup", delivery: fresh({ acceptance: { status: "accepted", decidedAt: ago(HOUR) } }) }),
+    // 第 238 批：主控关掉了这条谱系 → failed 事项了结（lineage_closed）。
+    failedRun({ runId: "run_closed", terminalAt: ago(3 * HOUR), lineageClosedAt: ago(2 * HOUR) }),
+    // 第 238 批：同谱系里有一轮在失败之后才开始 → 主控在处理（handling = newer_run）。
+    failedRun({ runId: "run_handling", terminalAt: ago(2 * HOUR) }),
+    live({ runId: "run_handling_next", lineageRootRunId: "run_handling", deliveryRequested: false, startedAt: ago(HOUR) }),
     live({ runId: "run_po", liveness: "process_only", quietSince: ago(HOUR) }),
     live({ runId: "run_unk", liveness: "silent", quietSince: null }),
     live({ runId: "run_rl_child", lineageRootRunId: "run_rl", startedAt: ago(3 * HOUR) }), // run_rl 的后续还在跑（在失败之后开始）→ followUp: running
@@ -1081,6 +1097,14 @@ test("闭集: 每种事项、每种状态、每种解除都出现，且字段取
     if ("followUp" in item) {
       assert.equal(item.kind, "failed", item.id);
       assert.ok(OWNER_ATTENTION_FOLLOW_UPS.includes(item.followUp), item.id);
+    }
+    // 第 238 批：主控事项另带 handling（null 或两种证据之一）；其余种类没有这个字段。
+    if ("handling" in item) {
+      assert.ok(OWNER_ATTENTION_HANDLING_KINDS.includes(item.kind), `${item.id}: handling 只给主控事项`);
+      if (item.handling !== null) {
+        assert.ok(OWNER_ATTENTION_HANDLING_EVIDENCE.includes(item.handling.kind), item.id);
+        assert.equal(typeof item.handling.evidence, "string", item.id);
+      }
     }
     for (const entry of item.evidence) assert.deepEqual(entry, { runId: entry.runId, at: entry.at, seq: null }, `${item.id} 的证据只有 runId / at / seq`);
   }
@@ -1139,13 +1163,14 @@ test("counts: 全局与按项目，和 decide / anomalies 列表逐项一致", (
       },
     ],
   });
-  // 计数不是另算的：与列表逐项对得上。
+  // 计数不是另算的：与列表逐项对得上（第 238 批：已经有人在处理的主控事项不计入 decide）。
   for (const [counts, slug] of [[out.counts, null], [out.counts.projects[0], "alpha"], [out.counts.projects[1], "beta"]]) {
     const inProject = (item) => slug === null || item.projectSlugs.includes(slug);
     for (const [list, key] of [[out.decide, "decide"], [out.anomalies, "anomalies"]]) {
+      const counted = key === "decide" ? list.filter((item) => item.handling === null || item.handling === undefined) : list;
       assert.deepEqual(counts[key], {
-        open: list.filter((item) => item.state === "open" && inProject(item)).length,
-        unknown: list.filter((item) => item.state === "unknown" && inProject(item)).length,
+        open: counted.filter((item) => item.state === "open" && inProject(item)).length,
+        unknown: counted.filter((item) => item.state === "unknown" && inProject(item)).length,
       });
     }
   }
@@ -1681,4 +1706,185 @@ test("selectOwnerWorkers: taskKey（成环与过深）——递归有深度上�
   const chainFacts = taskFacts(selectOwnerWorkers(chain, derive(chain), { now: NOW }));
   assert.deepEqual(chainFacts.r0, ["r5", "r1"], "第 5 次往下追之前停：退回那一层被审运行的 runId");
   for (const runId of ["r1", "r2", "r3", "r4", "r5", "r6"]) assert.equal(chainFacts[runId][0], "r6", `${runId}：4 层以内追到链尾`);
+});
+
+// =====================================================================
+// 第 238 批：主控在处理（A）/ 已落地（B）/ 谱系关闭（C）/ 颜色与计数（D）
+// =====================================================================
+
+/** 一个交付事项（>2 小时未裁决）的交付事实；branches 是读模型给的"提交落在哪些本地分支上"。 */
+const undecided = (branches, overrides = {}) => delivered({ settledAt: ago(3 * HOUR), branches, ...overrides });
+
+test("A newer_run: 同一 taskKey 里有在事项证据时刻之后才开始的运行 → handling = newer_run，证据是那个 runId；同一件事自己的席位与证据不算", () => {
+  const snap = snapshot([
+    run({ runId: "run_rev", delivery: undecided(null) }),
+    run({
+      runId: "run_round2", lineageRootRunId: "run_rev", parentRunId: "run_rev",
+      startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE), delivery: fresh(),
+    }),
+  ]);
+  const out = derive(snap);
+  assert.deepEqual(out.decide.map((item) => [item.id, item.handling]), [
+    ["awaiting_decision:run_rev", { kind: "newer_run", evidence: "run_round2" }],
+  ]);
+  // 已经在处理的不算"等主控拍板"的件数（D）。
+  assert.deepEqual(out.counts.decide, { open: 0, unknown: 0 });
+
+  // 会审席位属于这件事本身：它们比会审的 createdAt 晚开始，但不算"更新的运行"。
+  const consultSnap = snapshot(
+    [
+      run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+      run({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(2 * HOUR), terminalAt: ago(90 * MINUTE) }),
+      run({ runId: "run_s2", delivery: null, deliveryRequested: false, startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
+    ],
+    [consult({ createdAt: ago(3 * HOUR), seats: [seat("run_s1", "PASS"), seat("run_s2", "FIX_FIRST")] })],
+  );
+  const consultOut = derive(consultSnap);
+  const splitItem = byId(consultOut.decide, "consult_split:alpha:consult_1");
+  assert.equal(splitItem.handling, null, "席位是这件事自己的证据，不是新一轮");
+
+  // 第 238b 批：交付审查席位（审查还在跑 / 已经结束）由下面那条专门的用例钉住。
+
+  // 开始时刻不晚于 since 的（并发兄弟）不算。
+  const sameTime = snapshot([
+    run({ runId: "run_rev", delivery: undecided(null) }),
+    run({ runId: "run_sibling", lineageRootRunId: "run_rev", startedAt: ago(3 * HOUR), terminalAt: ago(30 * MINUTE) }),
+  ]);
+  assert.equal(derive(sameTime).decide[0].handling, null, "同一时刻开始的不算更新");
+});
+
+test("A 审查跑完就不算证据（第 238b 批）：审查进行中 → 交付的等裁决是「主控在处理」；审查全部结束、未裁决 → 回到「等主控处理」（橙色、计件数）", () => {
+  const reviewSnap = (running) => snapshot(
+    [
+      run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+      running
+        ? live({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(2 * HOUR), terminalAt: null, lastEffectAt: ago(30 * MINUTE) })
+        : run({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(2 * HOUR), terminalAt: ago(30 * MINUTE) }),
+    ],
+    [consult({
+      consultId: "consult_review", createdAt: ago(3 * HOUR),
+      seats: [seat("run_s1", null, { runState: running ? "running" : "completed" })],
+    })],
+  );
+  const running = derive(reviewSnap(true));
+  assert.deepEqual(byId(running.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_s1" }, "审查还在跑：主控在处理");
+  assert.deepEqual(running.counts.decide, { open: 0, unknown: 0 });
+  const ended = derive(reviewSnap(false));
+  assert.equal(byId(ended.decide, "awaiting_decision:run_rev").handling, null, "席位已结束：不算证据，回到等主控处理");
+  assert.deepEqual(ended.counts.decide, { open: 1, unknown: 0 }, "重新计入等主控的件数（橙色）");
+  // 同一件事里有更新的一轮**工作**（非席位）：状态不限，结束了也算处理过。
+  const work = derive(snapshot([
+    run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
+  ]));
+  assert.deepEqual(byId(work.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" });
+});
+test("A merged_elsewhere: 交付提交已是别的本地分支头的祖先 → handling = merged_elsewhere，证据是分支名（比 newer_run 先说话）", () => {
+  const out = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: "wao/integration" }) }),
+  ]));
+  assert.deepEqual(out.decide[0].handling, { kind: "merged_elsewhere", evidence: "wao/integration" });
+  assert.deepEqual(out.counts.decide, { open: 0, unknown: 0 }, "在处理的不计入 decide 件数");
+  // 两种证据都在场：merged_elsewhere 先说话（它点名收进了哪条分支）。
+  const both = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: "integration" }) }),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(HOUR), delivery: fresh() }),
+  ]));
+  assert.deepEqual(both.decide[0].handling, { kind: "merged_elsewhere", evidence: "integration" });
+  // 落在默认分支上的不算"别的分支"（那是"已落地"：见 B）。
+  const landed = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided({ landed: true, landedBranch: "main", mergedBranch: null }) }),
+  ]));
+  nowhere(landed, "awaiting_decision:run_rev");
+});
+
+test("A 仓库读不了 → handling 为 null，并按 deliveryUnobservable 计数，不当作'没收进去'", () => {
+  // 仓库不可观测：branchPresent 为 null（读模型的同一次观测结果），delivery.branches 也为 null。
+  const out = derive(snapshot([
+    failedRun({ runId: "run_failed", terminalAt: ago(HOUR), delivery: delivered({ branchPresent: null, branches: null }) }),
+  ]));
+  const item = byId(out.anomalies, "failed:run_failed");
+  assert.equal(item.handling, null, "读不出就不下'有人在处理'的结论");
+  assert.equal(item.state, "open");
+  assert.equal(out.counts.deliveryUnobservable, 1, "读不出按现有的 deliveryUnobservable 计数");
+});
+
+test("B 已落地: 交付提交已是默认分支头的祖先、还没裁决 → 三栏都不列，也不计入 decide 件数；B 优先于 A", () => {
+  const snap = snapshot([
+    run({ runId: "run_landed", delivery: undecided({ landed: true, landedBranch: "main", mergedBranch: null }) }),
+    // 同时有"更新的运行"：按 B 处理（先看已落地）。
+    run({ runId: "run_landed2", delivery: undecided({ landed: true, landedBranch: "master", mergedBranch: "integration" }) }),
+    run({ runId: "run_next", lineageRootRunId: "run_landed2", startedAt: ago(HOUR), delivery: fresh() }),
+    // 没落地、没在处理的那件照旧在等（对照）。
+    run({ runId: "run_waiting", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: null }) }),
+  ]);
+  const out = derive(snap);
+  nowhere(out, "awaiting_decision:run_landed");
+  nowhere(out, "awaiting_decision:run_landed2");
+  assert.deepEqual(ids(out.decide), ["awaiting_decision:run_waiting"]);
+  assert.deepEqual(out.counts.decide, { open: 1, unknown: 0 });
+  assert.deepEqual(out.resolved, [], "已落地不是'已了结'：它只是还没记收下");
+});
+
+test("C lineage_closed: 根转录里有 run.lineage_closed → 谱系里各运行的 failed 事项了结，resolvedAt 取那条事件的时间；席位自己就是谱系根时同样适用", () => {
+  // 根失败、后代失败：两者都因谱系关闭了结（后代从根转录取到同一个时间）。
+  const out = derive(snapshot([
+    failedRun({ runId: "run_root", lineageRootRunId: "run_root", terminalAt: ago(3 * HOUR), lineageClosedAt: ago(HOUR) }),
+    failedRun({ runId: "run_child", lineageRootRunId: "run_root", terminalAt: ago(2 * HOUR), lineageClosedAt: ago(HOUR) }),
+  ]));
+  assert.deepEqual(out.anomalies, [], "了结的不留在异常栏");
+  assert.deepEqual(out.resolved.map((item) => [item.id, item.resolution, item.resolvedAt]), [
+    ["failed:run_child", "lineage_closed", ago(HOUR)],
+    ["failed:run_root", "lineage_closed", ago(HOUR)],
+  ]);
+  for (const item of out.resolved) {
+    assert.deepEqual(item.evidence.at(-1), { runId: "run_root", at: ago(HOUR), seq: null }, "证据是根转录里的那条事件");
+  }
+  // 会审席位失败、席位自己就是谱系根：同样适用。
+  const seatRoot = derive(snapshot(
+    [failedRun({ runId: "run_seat", taskType: "delivery_review", terminalAt: ago(2 * HOUR), lineageClosedAt: ago(30 * MINUTE) })],
+    [consult({ reviewedRunId: "run_rev", seats: [seat("run_seat", "PASS")] })],
+  ));
+  assert.deepEqual(seatRoot.resolved.map((item) => [item.id, item.resolution]), [["failed:run_seat", "lineage_closed"]]);
+  // 关闭时间在 24 小时窗口外 → 只从异常栏消失，不进"已了结"栏。
+  const old = derive(snapshot([
+    failedRun({ runId: "run_old", terminalAt: ago(40 * HOUR), lineageClosedAt: ago(OWNER_ATTENTION_WINDOW_MS + 1) }),
+  ]));
+  assert.deepEqual(old.anomalies, []);
+  assert.deepEqual(old.resolved, []);
+});
+
+test("C 交付类事项不受谱系关闭影响（第 120 批的规矩不变）: lineage_closed 只了结 failed", () => {
+  const out = derive(snapshot([
+    run({ runId: "run_rev", lineageClosedAt: ago(HOUR), delivery: undecided(null) }),
+  ]));
+  assert.deepEqual(ids(out.decide), ["awaiting_decision:run_rev"], "交付还等裁决：谱系关闭不替主控记收下");
+});
+
+test("D 颜色与件数: decide 列表里 handling 非空的不计入件数；额度事项与 failed 照旧；'现在'页与全景读同一份分类", () => {
+  const snap = snapshot([
+    // 真在等：交付待裁决、没人碰过。
+    run({ runId: "run_waiting", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: null }) }),
+    // 在处理：同一件事有更新的一轮。
+    run({ runId: "run_handled", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: null }) }),
+    run({ runId: "run_handled_next", lineageRootRunId: "run_handled", startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
+    // 在处理的失败：同谱系有一轮在失败之后开始。
+    failedRun({ runId: "run_failed", terminalAt: ago(2 * HOUR) }),
+    live({ runId: "run_failed_next", lineageRootRunId: "run_failed", startedAt: ago(HOUR) }), // 还在跑：不算后续成功
+  ]);
+  const out = derive(snap);
+  assert.deepEqual(out.decide.map((item) => [item.id, item.state, item.handling?.kind ?? null]), [
+    ["awaiting_decision:run_handled", "open", "newer_run"],
+    ["awaiting_decision:run_waiting", "open", null],
+  ], "在处理的事照旧列出来（页面把它放进另一节），只是不计件数");
+  assert.deepEqual(out.counts.decide, { open: 1, unknown: 0 }, "橙色只给真在等的");
+  // 异常栏照旧全数（失败本身仍是一条异常），但它的 handling 让全景用中性色。
+  assert.deepEqual(ids(out.anomalies), ["failed:run_failed"]);
+  assert.equal(byId(out.anomalies, "failed:run_failed").handling?.kind, "newer_run");
+  assert.equal(out.counts.anomalies.open, 1);
+  // 同一个判断也落在 Workers 行上：真在等的那件挂着 decide 事项，处理中的不挂。
+  const rows = selectOwnerWorkers(snap, out, { now: NOW });
+  const attached = (runId) => rows.find((row) => row.run.runId === runId).attentionIds;
+  assert.deepEqual(attached("run_waiting"), ["awaiting_decision:run_waiting"]);
+  assert.deepEqual(attached("run_handled"), ["awaiting_decision:run_handled"]);
 });

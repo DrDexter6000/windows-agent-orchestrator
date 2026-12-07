@@ -263,6 +263,8 @@ const EXPECTED_ATTENTION = {
       id: "awaiting_decision:run_wait", kind: "awaiting_decision", state: "open", runIds: ["run_wait"],
       projectSlugs: ["alpha"], since: ago(3 * HOUR), evidence: [{ runId: "run_wait", at: ago(3 * HOUR), seq: null }],
       commit: "c".repeat(40),
+      // 第 238 批：快照没有 delivery.branches 的观测 → 没有"主控在处理"的证据。
+      handling: null,
     },
     {
       id: "capacity:kimi", kind: "quota_exhausted", state: "open", runIds: ["run_fail"], projectSlugs: ["alpha"],
@@ -278,6 +280,7 @@ const EXPECTED_ATTENTION = {
       id: "failed:run_fail", kind: "failed", state: "open", runIds: ["run_fail"], projectSlugs: ["alpha"], since: ago(HOUR),
       followUp: "none", followUpRuns: [], failure: { category: "provider_capacity", code: "quota_exhausted" },
       evidence: [{ runId: "run_fail", at: ago(HOUR), seq: null }],
+      handling: null, // 第 238 批
     },
   ],
   resolved: [],
@@ -313,6 +316,7 @@ const EXPECTED_WORKERS = {
         verification: { status: "passed" },
         acceptance: { status: "pending" },
         branchPresent: true,
+        landed: null, // 第 238 批：祖先判定没有观测（快照没给 delivery.branches）
       },
       failure: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_wait", reviewOf: null,
@@ -751,17 +755,17 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
     "round", "runId", "stage", "startedAt", "state", "subtitle", "taskKey", "taskType", "terminalAt", "title",
   ]);
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
-  assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "branchPresent", "changedCount", "commit", "settlement", "verification"]);
+  assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）");
   assert.deepEqual(sortedKeys(workers.workers[2].round), ["complete", "number"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.settlement), ["reason", "status"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.verification), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.acceptance), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[1].failure), ["category", "code"]);
   assert.deepEqual(sortedKeys(attention), ["anomalies", "decide", "generatedAt", "resolved", "status"]);
-  assert.deepEqual(sortedKeys(attention.decide[0]), ["commit", "evidence", "id", "kind", "projectSlugs", "runIds", "since", "state"]);
+  assert.deepEqual(sortedKeys(attention.decide[0]), ["commit", "evidence", "handling", "id", "kind", "projectSlugs", "runIds", "since", "state"], "第 238 批：主控事项带 handling（null = 真在等）");
   assert.deepEqual(sortedKeys(attention.decide[1]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);
   assert.deepEqual(sortedKeys(attention.anomalies[0]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);
-  assert.deepEqual(sortedKeys(attention.anomalies[1]), ["evidence", "failure", "followUp", "followUpRuns", "id", "kind", "projectSlugs", "runIds", "since", "state"]);
+  assert.deepEqual(sortedKeys(attention.anomalies[1]), ["evidence", "failure", "followUp", "followUpRuns", "handling", "id", "kind", "projectSlugs", "runIds", "since", "state"], "第 238 批：failed 也是主控事项，带 handling");
   assert.deepEqual(sortedKeys(attention.anomalies[1].evidence[0]), ["at", "runId", "seq"]);
   for (const marker of ["PROMPT_MARKER", "SESSION_MARKER", "424242", "SECRET_MARKER", "transcriptPath", "worktreePath", "cwd", "prompt", "pid", "availability"]) {
     for (const body of [JSON.stringify(workers), JSON.stringify(attention), JSON.stringify(overview)]) {
@@ -841,6 +845,7 @@ test("WORKERS: 默认范围与非默认范围——读不出的运行、太旧�
   assert.equal(r.truncated, false);
   assert.deepEqual(r.workers[1].delivery, {
     commit: null, changedCount: null, settlement: { status: "settled", reason: "packaging_failed" }, verification: null, acceptance: null, branchPresent: true,
+    landed: null, // 第 238 批：快照没有 delivery.branches 的观测
   });
 });
 
@@ -1980,7 +1985,7 @@ test("WIRE COMMIT + SEATS: 交付类事项带当前提交（读不出是 null）
   assert.equal(rows.find((row) => row.runId === "run_nocommit").delivery.commit, null, "读不出：null");
   assert.equal(rows.find((row) => row.runId === "run_wait").delivery.changedCount, 11);
   assert.equal(rows.find((row) => row.runId === "run_nocommit").delivery.changedCount, null, "读不出：null");
-  assert.equal(rows.filter((row) => row.delivery !== null).every((row) => Object.keys(row.delivery).sort().join() === "acceptance,branchPresent,changedCount,commit,settlement,verification"), true);
+  assert.equal(rows.filter((row) => row.delivery !== null).every((row) => Object.keys(row.delivery).sort().join() === "acceptance,branchPresent,changedCount,commit,landed,settlement,verification"), true, "第 238 批：多一个 landed（祖先判定读不出时是 null）");
 });
 
 test("WIRE SEATS: /api/workers 的行给会审席位所在组的摘要 { groupId, seatsIn, seatsTotal } 与本席已答复的结论 q1；不是席位 / 没有组记录是 null", async () => {

@@ -543,6 +543,24 @@ export function refOf(item) {
 }
 
 /**
+ * The two facts of one attention item that decide WHERE it stands (batch 238): a task the Lead is
+ * already on (`handling`), a delivery nobody recorded although its commit is already on the default
+ * branch (`landed`), or plain waiting. The server states both; the page only reads them.
+ */
+export const HANDLING_KINDS = Object.freeze(["newer_run", "merged_elsewhere"]);
+
+/** The handling fact of one attention item (null: nobody is on it — it waits for the Lead). */
+export function handlingOf(raw) {
+  const handling = raw?.handling;
+  if (handling === null || handling === undefined || typeof handling !== "object") return null;
+  if (!HANDLING_KINDS.includes(handling.kind)) return null;
+  return { kind: handling.kind, evidence: text(handling.evidence) };
+}
+
+/** Is this item one the Lead is already on? (such an item never paints a run orange) */
+export const isHandledItem = (raw) => handlingOf(raw) !== null;
+
+/**
  * The workers an item involves: the runs it hangs on (runIds — for a split review the reviewed run)
  * plus, for a split review, ALL of its seat runs (seatRunIds). De-duplicated, runIds first.
  */
@@ -614,6 +632,8 @@ function itemOf(raw, section, rowsById, projectNames, refMs) {
     followUp: raw.followUp === "exists" || raw.followUp === "none" || raw.followUp === "unknown" ? raw.followUp : null,
     followUpRuns,
     followUpRunning: followUpRuns.some((entry) => RUNNING_STATES.has(entry.state)),
+    // 238: the Lead is already on it (a newer round, or the commit sits in another local branch).
+    handling: handlingOf(raw),
     failure: raw.failure !== null && typeof raw.failure === "object"
       ? { category: text(raw.failure.category), code: text(raw.failure.code) }
       : null,
@@ -633,6 +653,7 @@ export function askOfRun(attention, runId, title) {
   for (const section of ATTENTION_SECTIONS) {
     for (const raw of Array.isArray(attention?.[section]) ? attention[section] : []) {
       if (raw === null || typeof raw !== "object" || !Array.isArray(raw.runIds) || !raw.runIds.includes(runId)) continue;
+      if (isHandledItem(raw)) continue; // 238: being handled is not an ask
       return { kind: String(raw.kind), name: LANE_KINDS.has(raw.kind) ? text(raw.laneKey) ?? title : title, ref: refOf(raw) };
     }
   }
@@ -775,7 +796,7 @@ export function trackFromRow(row, decideAttached = false) {
       verify: delivery?.verification?.status,
       decision: acceptance === "accepted" || acceptance === "rejected" ? acceptance : null,
       awaiting: decideAttached,
-      notTaken: facts !== null && facts.awaiting === true && facts.branchPresent === true,
+      notTaken: facts !== null && facts.awaiting === true && facts.branchPresent === true && facts.landed !== true,
       problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
     },
   });
@@ -828,18 +849,25 @@ export function trackFromBody(body, decideAttached = false) {
 // Waiting for the Lead means ONE thing: a decide item of the server's attention hangs on the run — the
 // item's runIds name it (ownerAttention.selectOwnerWorkers attaches by exactly that; a row's
 // attentionIds say the same). seatRunIds only name who took part in a split review: they attach
-// nothing. A settled delivery nobody has taken, with no decide item, is the good colour and says so
-// ("Done · delivery not taken yet"); only a branch that is still there (branchPresent === true) can be
+// nothing. An item the Lead is already on (attachmentsOf skips it: a handling fact, batch 238) attaches
+// nothing either. A settled delivery nobody has taken, with no decide item, is the good colour and says so
+// ("Done · delivery not taken yet") unless its commit is already on the default branch ("Landed · not
+// recorded", the neutral colour); only a branch that is still there (branchPresent === true) can be
 // waited on at all — false is taken back (plain Done), null cannot be seen (an empty square, said).
 
 export const NO_ATTACHMENT = Object.freeze({ decide: false, anomalyKind: null, any: false });
 
-/** runId -> { decide, anomalyKind, any }: the open items of the attention body that hang on each run (by runIds). */
+/**
+ * runId -> { decide, anomalyKind, any }: the open items of the attention body that hang on each run (by runIds).
+ * Batch 238: an item the Lead is already on (an `handling` fact) hangs nothing — no square of that run is
+ * orange because of it, and its own status keeps saying what the run itself is.
+ */
 export function attachmentsOf(attention) {
   const byRun = new Map();
   for (const [section, list] of [["decide", attention?.decide], ["anomalies", attention?.anomalies]]) {
     for (const item of Array.isArray(list) ? list : []) {
       if (item === null || typeof item !== "object" || !Array.isArray(item.runIds)) continue;
+      if (isHandledItem(item)) continue;
       for (const runId of item.runIds) {
         if (typeof runId !== "string") continue;
         const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true };
@@ -869,7 +897,8 @@ export function phaseOf(state, stage) {
 export function deliveryFactsOfRow(delivery) {
   if (delivery === null || typeof delivery !== "object") return null;
   const settledForLead = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
-  return { awaiting: delivery.acceptance?.status === "pending" && settledForLead, branchPresent: delivery.branchPresent };
+  // landed (batch 238): the commit is already on the default branch while nobody recorded the decision.
+  return { awaiting: delivery.acceptance?.status === "pending" && settledForLead, branchPresent: delivery.branchPresent, landed: delivery.landed === true };
 }
 
 /** The same facts from a /api/worker body's delivery axis (null: no delivery). */
@@ -895,12 +924,16 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   const phase = phaseOf(state, stage);
   const ended = phase === "completed" || phase === "failed" || phase === "stopped";
   const outcome = `wk.out.${phase}`;
-  const notTaken = ended && delivery?.awaiting === true && delivery.branchPresent === true;
-  const hidden = ended && delivery?.awaiting === true && delivery.branchPresent === null;
+  // 238: the delivery commit is already on the default branch and nobody recorded the decision — the
+  // neutral "Landed · not recorded" instead of "delivered, not taken". "not taken" still needs its branch.
+  const landed = ended && delivery?.awaiting === true && delivery.landed === true;
+  const notTaken = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === true;
+  const hidden = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === null;
   let tone;
   let mark;
   if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
   else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
+  else if (landed) [tone, mark] = ["idle", "wk.delivery.landed"];
   else if (notTaken) [tone, mark] = ["ok", "wk.delivery.notTaken"];
   else if (hidden) [tone, mark] = ["idle", "wk.delivery.hidden"];
   else if (ended) [tone, mark] = [phase === "failed" ? "bad" : phase === "stopped" ? "idle" : "ok", outcome];
@@ -917,7 +950,8 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   let voice = [mark];
   let ago = false;
   if (ended && !decideAttached) {
-    if (notTaken) voice = [outcome, "wk.delivery.notTaken"];
+    if (landed) voice = [outcome, "wk.delivery.landed"];
+    else if (notTaken) voice = [outcome, "wk.delivery.notTaken"];
     else if (hidden) voice = [outcome, "wk.delivery.hidden"];
     else {
       voice = [outcome];

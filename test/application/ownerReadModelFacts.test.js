@@ -191,6 +191,9 @@ const consultOf = (snapshot, consultId) => {
 const projectOf = (snapshot, slug) => snapshot.projects.find((p) => p.slug === slug);
 
 /** 计数的读模型 IO：每个缝逐调用记账，其余走真实实现。 */
+/** 分支枚举（wao/run_* 那一次）的调用数：30 秒窗口只约束它；第 238b 批的祖先判定在后台另算。 */
+const waoEnumerations = (gits) => gits.filter((call) => call.args[0] === "for-each-ref" && call.args.includes("refs/heads/wao/")).length;
+
 function countingIo(extra = {}) {
   const reads = [];
   const lists = [];
@@ -400,6 +403,7 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       packagingFailure: "empty_diff",
       isolationFailure: null,
       branchPresent: null,
+      branches: null, // 第 238 批：仓库没观测 → 落点不给结论
     }, "打包失败：收口时刻 = 绑定终态事件的时间");
     assert.deepEqual(runOf(snap, "run_iso").delivery, {
       settlement: { status: "settled", reason: "isolation_failed" },
@@ -413,6 +417,7 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       packagingFailure: null,
       isolationFailure: { code: "workdir_escape", reason: "write_intent_lexical_outside" },
       branchPresent: null,
+      branches: null,
     }, "隔离失败：收口时刻 = 绑定终态事件的时间");
     assert.deepEqual(runOf(snap, "run_amb").delivery, {
       settlement: { status: "undeterminable", reason: "delivery_facts_malformed" },
@@ -426,6 +431,7 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       packagingFailure: null,
       isolationFailure: null,
       branchPresent: null,
+      branches: null,
     });
     const ambIsoRun = runOf(snap, "run_ambiso").delivery;
     assert.equal(ambIsoRun.ambiguous, true, "隔离证据自相矛盾 → 视图 ambiguous");
@@ -1710,8 +1716,10 @@ test("分支：真实临时仓库里 wao/run_* 分支还在 → branchPresent tr
     assert.deepEqual(projectOf(snap, BETA.slug), {
       slug: BETA.slug, name: BETA.name, repo: "unknown", branchesObservedAt: null, consultRecords: "available",
     });
-    assert.equal(gits.length, 1, "只枚举了 alpha 一个项目");
-    assert.equal(gits[0].cwd, repo);
+    // 第 238b 批：分支枚举一条（同步），祖先判定在后台另起（本地分支头 for-each-ref + merge-base）；
+    // 不论哪一段，都只问 alpha 这一个仓库。
+    assert.equal(waoEnumerations(gits), 1, "只枚举了 alpha 一个项目");
+    assert.ok(gits.every((call) => call.cwd === repo), "只问 alpha 这一个仓库");
     assert.ok(!JSON.stringify(snap).includes(repo), "仓库根不进快照");
   } finally {
     s.cleanup();
@@ -1767,15 +1775,17 @@ test("分支：仓库目录在但 git 失败 → 记 unknown、branchPresent 为
 
     // 窗口之内不重新观测：沿用窗口内的结果。
     fail = true;
+    const callsAfterFirst = waoEnumerations(gits);
     clock = NOW + 10_000;
     await model.refresh();
-    assert.equal(gits.length, 1, "30 秒内不再调 git");
+    assert.equal(waoEnumerations(gits), callsAfterFirst, "30 秒内不再枚举分支");
     assert.equal(runOf(model.snapshot({ now: clock }), "run_br_fail").delivery.branchPresent, true);
 
     // 窗口到了：重新观测失败 → 如实 unknown，不沿用上次成功的集合。
     clock = NOW + OWNER_BRANCH_REFRESH_MS;
     await model.refresh();
-    assert.equal(gits.length, 2);
+    assert.ok(waoEnumerations(gits) > callsAfterFirst, "窗口到了：重新观测");
+    const callsAfterSecond = waoEnumerations(gits);
     const snap = model.snapshot({ now: clock });
     assert.equal(runOf(snap, "run_br_fail").delivery.branchPresent, null, "git 失败 → unknown（不是 true，也不是 false）");
     assert.deepEqual(projectOf(snap, alpha.slug), {
@@ -1790,7 +1800,7 @@ test("分支：仓库目录在但 git 失败 → 记 unknown、branchPresent 为
     assert.deepEqual(projectOf(model.snapshot({ now: clock }), alpha.slug), {
       slug: alpha.slug, name: alpha.name, repo: "unknown", branchesObservedAt: null, consultRecords: "available",
     });
-    assert.equal(gits.length, 2);
+    assert.equal(waoEnumerations(gits), callsAfterSecond, "没有可观测的仓库：不枚举分支、不调 git");
   } finally {
     s.cleanup();
     rmrfRetry(repo);
@@ -1939,20 +1949,21 @@ test("分支：每个项目至多每 30 秒重新观测一次（注入时钟）�
       return model.snapshot({ now: clock });
     };
     let snap = await observe(NOW);
-    assert.equal(gits.length, 1);
+    const callsAfterFirst = waoEnumerations(gits);
+    assert.equal(callsAfterFirst, 1, "一轮一次分支枚举");
     assert.equal(projectOf(snap, alpha.slug).branchesObservedAt, iso(NOW));
     assert.equal(runOf(snap, "run_br_th").delivery.branchPresent, true);
 
     // 分支在仓库里被清掉了，但还在窗口内：不重新观测，沿用窗口内的结果。
     git(["branch", "-D", "wao/run_br_th"], repo);
     snap = await observe(NOW + OWNER_BRANCH_REFRESH_MS - 1);
-    assert.equal(gits.length, 1, "差 1ms 到窗口：不调 git");
+    assert.equal(waoEnumerations(gits), callsAfterFirst, "差 1ms 到窗口：不再枚举分支");
     assert.equal(runOf(snap, "run_br_th").delivery.branchPresent, true, "窗口内沿用上次的观测");
     assert.equal(projectOf(snap, alpha.slug).branchesObservedAt, iso(NOW), "观测时刻没变");
 
     // 恰好到窗口：重新观测，结果随之更新。
     snap = await observe(NOW + OWNER_BRANCH_REFRESH_MS);
-    assert.equal(gits.length, 2);
+    assert.ok(waoEnumerations(gits) > callsAfterFirst, "窗口到了：重新观测");
     assert.equal(runOf(snap, "run_br_th").delivery.branchPresent, false);
     assert.equal(projectOf(snap, alpha.slug).branchesObservedAt, iso(NOW + OWNER_BRANCH_REFRESH_MS));
   } finally {
@@ -2692,13 +2703,14 @@ test("快照无路径：遍历覆盖全部新增字段——项目 key、工作�
       "lastHeartbeatAt", "lastVitalAt", "laneId", "legalDecision", "lineageRootConflict", "lineageRootRunId", "supersessionUndeterminable", "liveness",
       "parentRunId", "project", "quietSince", "quietSinceSeq", "readOnly", "retryOf", "roleId", "runId", "stage", "stageSince", "startedAt",
       "state", "supersededByRunId", "taskType", "terminal", "terminalAt", "terminalSeq", "title", "titleBasis", "typeBasis",
+      "lineageClosedAt", // 第 238 批：根转录里的 run.lineage_closed 时间
     ].sort();
     for (const run of snap.runs) {
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, `${run.runId} 的运行行键集`);
       if (run.delivery !== null) {
         assert.deepEqual(Object.keys(run.delivery).sort(), [
-          "acceptance", "ambiguous", "branchPresent", "changedCount", "commit", "isolationFailure", "packagingFailure", "settledAt",
-          "settledSeq", "settlement", "verification",
+          "acceptance", "ambiguous", "branchPresent", "branches", "changedCount", "commit", "isolationFailure", "packagingFailure",
+          "settledAt", "settledSeq", "settlement", "verification",
         ], `${run.runId} 的 delivery 键集`);
         assert.deepEqual(Object.keys(run.delivery.settlement).sort(), ["reason", "status"]);
         assert.deepEqual(Object.keys(run.delivery.acceptance).sort(), ["decidedAt", "decidedSeq", "status"]);

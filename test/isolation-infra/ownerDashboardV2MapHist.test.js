@@ -1221,3 +1221,54 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
     }
   }
 });
+
+// =====================================================================
+// Y) 第 238 批 — 已落地、没记收下：历史页照常列出、状态写"已落地 · 没记收下"，中性色；
+//    不进"现在"页的任何一节。
+// =====================================================================
+
+test("Y4 (238) a landed delivery nobody recorded: the History row says so in the neutral colour, and the Now page lists it in no section", async () => {
+  const HOUR = 3_600_000;
+  const runs = [
+    // Already on the default branch, nodody recorded the decision: the server states landed=true.
+    snapRun("run_landed", {
+      title: "Landed work", deliveryRequested: true, terminalAt: ago(2 * HOUR),
+      delivery: snapDelivery({ commit: "a".repeat(40), settledAt: ago(90 * MIN), settledSeq: 7, branches: { landed: true, landedBranch: "main", mergedBranch: null } }),
+    }),
+    // A plain finished run: the page still has its usual "just finished" row.
+    snapRun("run_plain", { title: "Plain work", terminalAt: ago(HOUR) }),
+  ];
+  const bodies = await chain(snapshotOf({ runs }));
+  // The server's fact crosses the wire on the row (a boolean or null — never read as "not landed").
+  const rowOfBodies = bodies.workers.workers.find((row) => row.runId === "run_landed");
+  assert.equal(rowOfBodies.delivery.landed, true);
+  assert.equal(bodies.workers.workers.find((row) => row.runId === "run_plain").delivery, null);
+  assert.deepEqual(bodies.attention.decide, [], "landed is not a decision anybody waits on");
+
+  const histVm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const entry = histVm.finished.entries.find((candidate) => candidate.runIds.includes("run_landed"));
+  assert.ok(entry, "the History list still lists it (照常列出)");
+  assert.equal(entry.landed, true, "the task carries the server's landed fact");
+  const { root } = pageOf(histVm);
+  const row = find(root, (n) => n.getAttribute("data-fk") === "row:run_landed")[0];
+  assert.ok(row, "its row is drawn");
+  assert.equal(toneClass(byClass(row, "sym")[0]), "sym-idle", "中性色，不是橙色");
+  assert.match(row.textContent, /Landed · not recorded/, "the status word says why");
+  assert.equal(i18n.t("zh", "wk.delivery.landed"), "已落地 · 没记收下", "the Chinese words are the Owner's own");
+  const zh = region();
+  renderWorkersPage(zh, histVm, "zh", recorder());
+  assert.match(find(zh, (n) => n.getAttribute("data-fk") === "row:run_landed")[0].textContent, /已落地 · 没记收下/);
+
+  // The Now page draws it in NO section (not waiting, not being handled, not just finished).
+  const nowVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+  const titles = (entries) => entries.map((item) => (item.kind === "group" ? item.title : item.card.title));
+  assert.ok(!titles(nowVm.recent.entries).includes("Landed work"), "not in Just finished");
+  assert.equal(nowVm.wait.total, 0);
+  assert.equal(nowVm.handling.total, 0);
+  const nowRoot = region();
+  renderMain(nowRoot, nowVm, "en", UI0(), recorder());
+  assert.equal(find(nowRoot, (n) => String(n.getAttribute("data-fk") ?? "").endsWith("run_landed")).length, 0, "nothing to click on the Now page");
+  // The map draws it nowhere either.
+  const pano = workers.buildPano(bodies, { refMs: GEN_MS });
+  assert.equal(pano.projects.flatMap((project) => project.tasks).some((task) => task.runId === "run_landed"), false);
+});

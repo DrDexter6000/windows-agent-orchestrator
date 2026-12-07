@@ -22,7 +22,11 @@
 //      （determineRunSettlement SSOT）再看裁定（只认绑定本 runId 的
 //      run.delivery_accepted / run.delivery_rejected）：
 //        - 收口且原因 delivery_settled、未裁定 → 等 Lead 裁定（其中 0112 的
-//          deliveryContinuableHint 为 true 的另计数）；第 120 批例外：谱系已
+//          deliveryContinuableHint 为 true 的另计数）；第 238 批先看交付提交是不是已经在
+//          **默认分支**上（ownerRepoBranches.js 的四步认法 + merge-base --is-ancestor）：
+//          是 → 单列"已落地、还没裁决"一行（补记裁决的那条命令），不再进"等裁决"行——
+//          两行不重复计同一个运行；仓库读不出、默认分支认不出就不下这个结论，照旧等裁决。
+//          第 120 批例外：谱系已
 //          显式关闭（根转录有 run.lineage_closed）或已有被采纳的后代
 //          （lineageSupersession 的派生事实 supersededByRunId）→ 不再催裁决，
 //          计入留待回收（派生事实不写事件、不计入可续计数）；
@@ -87,7 +91,7 @@ import {
   identityOfFirstEvent,
   productionProjectIo,
 } from "../projectIdentity.js";
-import { readTranscript, findStateEvidence, TERMINAL_STATES } from "../transcript.js";
+import { readTranscript, findStateEvidence, validateDeliveryFacts, TERMINAL_STATES } from "../transcript.js";
 // 第 147 批：分支帽 SSOT 仍在 dispatchResourceAdvisory.js（不另写 60）。修正一：
 // 超帽按"全部 wao/run_* 分支名"判（与派发提示同一口径），并且单独一行。
 import { BRANCH_CAP } from "../dispatchResourceAdvisory.js";
@@ -104,6 +108,8 @@ import {
   runCreatedAtMs,
 } from "./runBranches.js";
 import { lineageClosedIn } from "./lineageClose.js";
+// 第 238 批：交付提交是否已在默认分支上（"已落地、还没裁决"一行的事实来源）。
+import { containmentOf, createAncestryCache, readBranchFacts } from "./ownerRepoBranches.js";
 import {
   FEEDBACK_FILE_RE,
   defaultPackageRoot,
@@ -331,6 +337,8 @@ async function collectRunBranchOpenItems({
 
   // 等裁决一行只存 {runId, terminalMs, order}——不在内存里留转录（第 147 批修正一）。
   const awaitingDecision = [];
+  // 第 238 批：交付提交已在默认分支上、还没裁决的运行（"已落地、还没裁决"一行）。
+  const landedNotRecorded = [];
   const terminalUnsettled = [];
   const undeterminable = [];
   // 第 120 批：一次请求内按根缓存的谱系派生（显式关闭 / 被取代）。只在
@@ -356,12 +364,48 @@ async function collectRunBranchOpenItems({
   const retainedLineage = [];
   const pendingRoots = new Set();
 
+  // 第 238 批：默认分支事实一次读（懒读；读不出 → null，"已落地"不下结论，这些运行照旧
+  // 留在"等裁决"行）。祖先判定按（分支头, 提交）缓存，一次调用里不重算。
+  const ancestryCache = createAncestryCache();
+  let branchFacts;
+  const landedCommitOnDefaultBranch = async (runId, events) => {
+    if (branchFacts === undefined) branchFacts = await readBranchFacts(execGitFn, authorizedWorkspaceRoot);
+    if (branchFacts === null || branchFacts.defaultHead === null) return false;
+    let commit = null;
+    try {
+      commit = validateDeliveryFacts(events, { expectedRunId: runId, allowVerificationPending: true }).deliveryCommit;
+    } catch {
+      commit = null;
+    }
+    if (typeof commit !== "string" || commit.length === 0) return false;
+    const containment = await containmentOf({
+      execGitFn, repoRoot: authorizedWorkspaceRoot, commit, facts: branchFacts, cache: ancestryCache,
+    }).catch(() => null);
+    return containment?.landed === true;
+  };
+
   const recordAwaiting = async (runId, events, fromAnotherWorktree) => {
     let terminalMs = null;
     try {
       terminalMs = boundTerminalEventMs(events, runId);
     } catch {
       terminalMs = null;
+    }
+    // 第 238 批：交付提交已在默认分支上、还没裁决 → 单独一行（"已落地、还没裁决"），不再
+    // 进"等裁决"行（两行不重复计同一个运行）。读不出按"没落地"处理：照旧等裁决。
+    let landed = false;
+    try {
+      landed = await landedCommitOnDefaultBranch(runId, events);
+    } catch {
+      landed = false;
+    }
+    if (landed) {
+      landedNotRecorded.push({
+        runId,
+        terminalMs,
+        order: enumerationOrder.get(runId) ?? Number.MAX_SAFE_INTEGER,
+      });
+      return;
     }
     awaitingDecision.push({
       runId,
@@ -550,6 +594,8 @@ async function collectRunBranchOpenItems({
   }
   terminalUnsettled.sort(byEnumerationOrder(enumerationOrder));
   undeterminable.sort(byEnumerationOrder(enumerationOrder));
+  // 第 238 批："已落地、还没裁决"按同一个时间序（runId 内的创建时刻，最旧的先点名）。
+  const orderedLanded = sortAwaitingOldestFirst(landedNotRecorded);
 
   const lines = [];
   if (awaitingDecision.length > 0) {
@@ -561,6 +607,15 @@ async function collectRunBranchOpenItems({
       + `${oldestWaitingDays != null ? `; oldest waited ${oldestWaitingDays} day(s) since its terminal state` : ""}`
       + `${continuable > 0 ? `; ${continuable} continuable (run_continue hint)` : ""}`
       + `${crossTree.awaiting ? `; ${CROSS_TREE_HINT}` : ""}`,
+    ));
+  }
+  if (orderedLanded.length > 0) {
+    // 交付提交已经在默认分支上，只是没记裁决：不是"等 Lead 拍板"，是补一条记录。
+    const ids = joinRunIdsBounded(orderedLanded.map((entry) => entry.runId), 150, OPEN_ITEM_RUNIDS_CAP);
+    lines.push(boundedLine(
+      `${OPEN_ITEM_PREFIX}${orderedLanded.length} landed delivery run(s) not recorded yet `
+      + `(the commit is already on the default branch; record the decision: run_delivery / run_delivery_review): `
+      + `${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`,
     ));
   }
   if (terminalUnsettled.length > 0) {
