@@ -559,11 +559,13 @@ html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
   display: flex;
   gap: 6px;
   align-items: baseline;
-  flex-wrap: wrap;
   min-width: 0;
 }
 
-.meta .ln { color: var(--fg); }
+/* The lane stays put on the left; the sentence wraps inside its own box beside it. */
+.meta .ln { color: var(--fg); flex: none; }
+.meta .sep { flex: none; }
+.meta .say { min-width: 0; }
 .say { font-size: 13.5px; line-height: 20px; }
 
 /* compact rows */
