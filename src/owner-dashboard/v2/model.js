@@ -726,10 +726,11 @@ export function inferTrack({ state, ran, delivery = null }) {
   // 主控处理 (the Lead's turn): decided how it ended (adopted done; rejected / superseded ended on purpose); waiting —
   // a decide item, or a delivery nobody has taken — is now.
   marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting || notTaken ? "current" : "future";
-  // 验证: the verification's own result; without one, reaching the decision still does not make one up.
+  // 验证: the verification's own result; without one, reaching the decision still does not make one up. A run
+  // that is still running keeps 干活 as its one current cell — the verification is not reached yet.
   if (verifyStatus === "passed") marks.verify = "done";
   else if (verifyStatus === "failed" || verifyStatus === "unavailable") marks.verify = "bad";
-  else if (verifyStatus === "pending") marks.verify = "current";
+  else if (verifyStatus === "pending") marks.verify = running ? "future" : "current";
   else marks.verify = decided || waiting ? "unknown" : "future";
   // 交付: a problem failed it, the commit made it, anything past it without a commit is unobserved.
   let deliver;

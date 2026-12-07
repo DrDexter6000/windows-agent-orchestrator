@@ -439,7 +439,9 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.equal(byFk(root, "card:run_l1"), undefined, "round 1 has no card");
   // A plan review: its reviewers are the card's own buttons; the card says how many answered.
   const plan = byClass(root, "card").find((card) => byClass(card, "seat").length > 0);
-  assert.equal(byClass(byClass(plan, "r0")[0], "lane")[0].textContent, "Review · 3 reviewers");
+  // A plan review with two or more reviewers: the band counts them ("3 reviewers"), the hat says which kind.
+  assert.equal(byClass(byClass(plan, "r0")[0], "lane")[0].textContent, "3 reviewers");
+  assert.equal(byClass(byClass(plan, "r0")[0], "lane-hat")[0].textContent, "Plan review");
   assert.equal(byClass(plan, "stt")[0].textContent, "2/3 reviewers answered");
   const seats = byClass(plan, "seat");
   assert.ok(seats.every((seat) => seat.tag === "button"));

@@ -14,7 +14,7 @@
 // survives. When it does change, the focused button is found again by its
 // data-fk key and focused again.
 
-import { PAGES, TRACK_STAGES } from "./model.js";
+import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
 import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
@@ -417,8 +417,11 @@ function foldNode(foldKey, open, label, content, actions) {
 
 const kvRow = (label, ...value) => [h("dt", { text: label }), h("dd", {}, ...value)];
 
-/** The task types that carry a type hat on a going card (Owner 240b). Reviews / untyped show no hat. */
-const LANE_HAT_TYPES = new Set(["code", "research", "test", "image"]);
+/**
+ * The task types that carry a type hat on a going card (Owner 240b, widened 240f): every known type — code,
+ * research, test, image, plan review, delivery review. Only "untyped" shows no hat.
+ */
+const HAT_TYPES = new Set(TASK_TYPES.filter((type) => type !== "untyped"));
 
 /** The status word at the right of a card's title row, in the tone the run's own status has. */
 const STT_CLASS = Object.freeze({ run: "stt tone-accent", warn: "stt tone-warn", bad: "stt tone-bad", "": "stt" });
@@ -484,22 +487,19 @@ const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.rev
  */
 function runCardNode(entry, lang, ui, actions) {
   const card = entry.kind === "card" ? entry.card : null;
-  const isGroup = entry.kind === "group";
   const facts = entry.facts ?? null;
-  const representative = facts === null ? null : facts.representative;
+  // A bare entry (no facts): the card itself is the representative, so the hat still says what it is.
+  const representative = facts === null ? card : facts.representative;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const foldKey = `card:${runId}`;
   const open = ui.folds?.[foldKey] === true;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
-  // 240f (sol's must-fix 1–3): the gold band and the hat read the ONE fact derivation — no page-local member
-  // picking. A plan-review-only task keeps its "Review · N" words (it has no work round of its own); every other
-  // task names the representative's lane. The hat names the kind of WORK the representative is: a review seat is
-  // not writing code, so while it speaks the hat is left out.
+  // 240f (narrow review): the gold band and the hat read the ONE fact derivation — no page-local member
+  // picking. The hat names the KIND the representative is doing: a work round its task type, a review seat its
+  // own review type (delivery review / plan review). Every known type is covered; only "untyped" stays bare.
   const laneInfo = laneCellOf(entry, facts, lang);
-  const hatType = !isGroup && representative !== null && representative.consult === null && LANE_HAT_TYPES.has(representative.type)
-    ? representative.type
-    : null;
+  const hatType = representative !== null && HAT_TYPES.has(representative.type) ? representative.type : null;
   const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
   const top = [
@@ -537,17 +537,22 @@ function runCardNode(entry, lang, ui, actions) {
 }
 
 /**
- * The gold band's cell. A plan-review-only task (no work round of its own) names the review with its seat count,
- * as before; every other task names the representative's lane — a review-only delivery task names its seat's
- * lane (240f, sol's must-fix 2).
+ * The gold band's cell. A REVIEW-ONLY task (a group: no work round of its own) with two or more reviewers names
+ * the review itself — "2 reviewers" — since the hat next to it already says which kind of review this is; with one
+ * reviewer it names that seat's lane (240f). Every other task names the representative's lane.
  */
 function laneCellOf(entry, facts, lang) {
-  const review = facts === null ? null : facts.review;
-  if (entry.kind === "group" && (review === null || review.reviewOf === null)) {
-    const words = tn(lang, "card.review", review === null ? entry.seatsTotal : review.seatsTotal);
-    return { className: "lane", title: words, text: words };
+  if (entry.kind === "group") {
+    const review = facts === null ? null : facts.review;
+    const total = review === null ? entry.seatsTotal : review.seatsTotal;
+    const lane = facts !== null ? facts.lane : entry.cards[0]?.lane ?? null;
+    if (total >= 2 || lane === null || lane === "") {
+      const words = tn(lang, "card.reviewers", Number.isInteger(total) ? total : 0);
+      return { className: "lane", title: words, text: words };
+    }
+    return { className: "lane lane-name", title: lane, text: formatLaneName(lane) };
   }
-  const lane = facts !== null ? facts.lane : entry.kind === "group" ? entry.cards[0].lane : entry.card?.lane ?? null;
+  const lane = facts !== null ? facts.lane : entry.card?.lane ?? null;
   return { className: "lane lane-name", title: lane ?? "", text: formatLaneName(lane ?? "") };
 }
 

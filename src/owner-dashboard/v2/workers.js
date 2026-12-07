@@ -833,9 +833,16 @@ function panoTask(entry, primary, refMs) {
   let failedAt = 0;
   let when;
   if (waitKind === "landed") return null; // 238: landed — Nothing to ask, nothing drawn.
-  if (primary !== null && primary.kind === "verification_pending") {
-    // 240f (narrow review): the pending-verification reminder does not advance the stage — the map stays at 验证
-    // until the verification has a result (then the usual rules take over).
+  // 240f (narrow review): the pending-verification reminder keeps the map at 验证 ONLY while it speaks about the
+  // round the map itself shows and that round is still verifying. A reminder the server already handed to the
+  // Lead ("handling"), or one about an older round, follows the usual display logic (the Lead's station).
+  const pendingRound = primary !== null && primary.kind === "verification_pending" && Array.isArray(primary.runIds) && primary.runIds.length === 1
+    ? primary.runIds[0]
+    : null;
+  const reminderIsShownRound = pendingRound !== null && card !== null && card.runId === pendingRound
+    && track !== null && track.current === "verify" && waitKind !== "handling";
+  if (reminderIsShownRound) {
+    // The verification has no result yet: the map stays at 验证 (the reminder is not a stage).
     mode = "run";
     station = 4;
     when = { kind: "stage", stage: "verify" };

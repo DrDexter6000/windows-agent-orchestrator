@@ -487,6 +487,9 @@ const EN = {
   "card.copyDetail": "Copy for the Lead · Details",
   "card.review.one": "Review · {n} reviewer",
   "card.review.other": "Review · {n} reviewers",
+  // 240f (Owner): a review-only card names its reviewers beside the hat that says which kind of review it is.
+  "card.reviewers.one": "{n} reviewer",
+  "card.reviewers.other": "{n} reviewers",
   "lane.idle": "idle",
   "stt.split": "Reviewers disagree",
   "stt.delivered": "Delivered",
@@ -1006,6 +1009,9 @@ const ZH = {
   "card.copyDetail": "复制给主控 · 细节",
   "card.review.one": "会审 · {n} 人",
   "card.review.other": "会审 · {n} 人",
+  // 240f（Owner）：只有会审的卡片，左边写审查人数，右边帽子说清是哪类会审。
+  "card.reviewers.one": "{n} 位审查人",
+  "card.reviewers.other": "{n} 位审查人",
   "lane.idle": "空闲",
   "stt.split": "审查意见不一",
   "stt.delivered": "交付了",
