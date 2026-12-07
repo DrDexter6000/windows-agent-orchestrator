@@ -37,6 +37,7 @@ import {
   buildConsultSeatPrompt,
 } from "../../src/application/consultService.js";
 import { OWNER_TITLE_MAX_CHARS, createOwnerReadModel } from "../../src/application/ownerReadModel.js";
+import { deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
 import {
   OWNER_ANSWER_MAX_CHARS,
   OWNER_CONSULT_SEATS_MAX,
@@ -823,6 +824,7 @@ test("写代码·验证通过：身份、健康、Run 轴、交付轴、交付�
     title: "Migrate orders", subtitle: null, taskType: "code", laneKey: "glm-pro", roleId: "coder",
     project: { slug: "alpha-11111111", name: "alpha 项目" },
     startedAt: iso(T0 + 1000), elapsedMs: 4000, // 终态运行：终态时刻 − 开始时刻
+    taskKey: "run_code_pass", // 第 236a 批：这一行属于哪件事（谱系根；没续修就是自己）
   });
   assert.equal(d.health.liveness, "terminal");
   assert.equal(d.health.failure, null);
@@ -867,7 +869,7 @@ test("写代码·验证通过：身份、健康、Run 轴、交付轴、交付�
 test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工作树 / 仓库路径", async () => {
   const d = await W.worker("run_code_pass");
   assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "refSeq", "run", "runId", "status"]);
-  assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskType", "title"]);
+  assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
   assert.deepEqual(Object.keys(d.delivery).sort(), [
@@ -943,6 +945,7 @@ test("续修轮次：第 N 轮、接续哪个 runId、上一轮的裁决；主�
   const second = await W.worker("run_round_2");
   assert.equal(second.identity.title, "订单迁移", "续修子运行的主标题取谱系根的标题");
   assert.equal(second.identity.subtitle, "会审判 FIX_FIRST，请据此修", "本轮任务书的第一行作副标题");
+  assert.equal(second.identity.taskKey, "run_round_1", "续修轮与根同键");
   assert.deepEqual(second.delivery.round, {
     number: 2, complete: true, rootRunId: "run_round_1", continuesRunId: "run_round_1", continuesDecision: "rejected",
   });
@@ -950,6 +953,7 @@ test("续修轮次：第 N 轮、接续哪个 runId、上一轮的裁决；主�
   assert.equal(second.delivery.awaitingDecision, false);
   const first = await W.worker("run_round_1");
   assert.equal(first.identity.subtitle, null);
+  assert.equal(first.identity.taskKey, "run_round_1");
   assert.equal(first.delivery.round.number, 1);
   assert.deepEqual(first.delivery.decision, { result: "rejected", decidedAt: iso(T0 + 8000), supersededByRunId: null });
   assert.equal(first.delivery.awaitingDecision, false);
@@ -1021,6 +1025,7 @@ test("会审：席位的会审轴（本席状态、几席已到、是否收齐�
   const d = await W.worker("run_seat_a");
   assert.equal(d.identity.taskType, "untyped", "会审席本批仍按读模型的类型（旧席位 untyped）");
   assert.equal(d.identity.laneKey, "sol");
+  assert.equal(d.identity.taskKey, "run_code_pass", "交付审查席位与被审运行同一件事");
   assert.deepEqual(d.consult, {
     consultId: W.consultId, createdAt: iso(NOW - 3000), reviewedRunId: "run_code_pass",
     thisSeat: { agentId: "sol", runState: "completed", replied: true }, seatsTotal: 3, seatsArrived: 2, complete: false,
@@ -1211,6 +1216,53 @@ test("任务书：取最后一条绑定的 prompt.sent（TD-54 写两条时取�
   });
   assert.equal((await asSeat(onlyWrapper.events)).brief.state, "missing", "会审席：只有固定合同 = 没有任务书");
   assert.equal((await detail(onlyWrapper.events)).brief.state, "present", "普通运行：同样的文字是正文，不剥");
+});
+
+test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行同一口径——普通、续修、交付审查席位、方案会审席位、被审运行不在快照里", async () => {
+  const alpha = { slug: "alpha", name: "Alpha" };
+  const runRow = (runId, over = {}) => ({
+    runId, availability: "ok", state: "running", terminal: false, liveness: "progress", stage: "active", laneId: "glm-pro", agentId: "glm-pro",
+    roleId: "coder", deliveryRequested: false, title: `T ${runId}`, taskType: "code", startedAt: iso(T0), terminalAt: null, stageSince: iso(T0),
+    lastEffectAt: null, lastVitalAt: null, lastProcessActiveAt: null, parentRunId: null, retryOf: null, lineageRootRunId: runId, lineageRootConflict: false,
+    supersededByRunId: null, supersessionUndeterminable: false, project: alpha, failure: null, capacity: null, delivery: null, ...over,
+  });
+  const seatOf = (runId, agentId) => ({ agentId, runId, runState: "running", q1: null, replied: false });
+  const consult = (consultId, reviewedRunId, seats) => ({ consultId, projectSlug: "alpha", createdAt: iso(T0), reviewedRunId, q1Declared: false, seats });
+  const runs = [
+    runRow("run_t_root"),
+    runRow("run_t_child", { parentRunId: "run_t_root", lineageRootRunId: "run_t_root" }),
+    runRow("run_t_nolineage", { lineageRootRunId: null }),
+    runRow("run_t_seat_rev"),
+    runRow("run_t_seat_gone"),
+    runRow("run_t_seat_plan_a"),
+    runRow("run_t_seat_plan_b"),
+  ];
+  const snapshot = {
+    generatedAt: iso(NOW),
+    projects: [alpha],
+    runs,
+    consults: [
+      consult("consult_rev", "run_t_child", [seatOf("run_t_seat_rev", "sol")]),
+      consult("consult_gone", "run_t_deleted", [seatOf("run_t_seat_gone", "sol")]),
+      consult("consult_plan", null, [seatOf("run_t_seat_plan_a", "sol"), seatOf("run_t_seat_plan_b", "astra")]),
+    ],
+  };
+  const runsById = new Map(runs.map((r) => [r.runId, r]));
+  const listKeys = Object.fromEntries(selectOwnerWorkers(snapshot, deriveOwnerAttention(snapshot, { now: NOW }), { now: NOW }).map((row) => [row.run.runId, row.taskKey]));
+  const expected = {
+    run_t_root: "run_t_root",
+    run_t_child: "run_t_root",
+    run_t_nolineage: "run_t_nolineage",
+    run_t_seat_rev: "run_t_root",
+    run_t_seat_gone: "run_t_deleted",
+    run_t_seat_plan_a: "consult:alpha:consult_plan",
+    run_t_seat_plan_b: "consult:alpha:consult_plan",
+  };
+  assert.deepEqual(listKeys, expected, "前提：Workers 行的键");
+  for (const run of runs) {
+    const detail = await projectWorkerDetail({ run, snapshot, runsById, events: [], now: NOW });
+    assert.equal(detail.identity.taskKey, expected[run.runId], run.runId);
+  }
 });
 
 // ===== 8. 隔离违规的新字段 =====
