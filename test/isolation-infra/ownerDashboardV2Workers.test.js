@@ -1797,7 +1797,7 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.deepEqual(textsOf(root, "file-path"), FILES);
   assert.deepEqual(textsOf(root, "file-stats"), ["+10 −0", "+11 −1", "+12 −2"]);
   assert.ok(text.includes("3 files · +33 −3"));
-  assert.ok(text.includes("Waiting for the Lead") && text.includes("7h 59m"), "the decision line, with how long it has waited");
+  assert.ok(text.includes("Waiting for the Lead") && text.includes("07:59"), "the decision line, with how long it has waited (240f: the one clock)");
   assert.ok(text.includes("Passed · cccccccc"), "the verification result is bound to the commit it ran on");
   assert.deepEqual(textsOf(root, "cmd"), ["npm test"]);
   assert.deepEqual(textsOf(root, "cmd-result"), ["exit 0 · 4s".replace("4s", "<1m")], "exit code and duration of the command");
@@ -1830,6 +1830,30 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.ok(byClass(zh, "sb-panel")[0].textContent.includes("WAO 核对过"));
   assert.deepEqual(textsOf(zh, "file-path"), FILES, "paths are data");
   assert.deepEqual(find(zh, (n) => n.className === "seg-btn").map((n) => n.textContent), ["动态", "交付", "任务书"]);
+});
+
+test("V8c (240f) every duration in the detail reads the one '时:分' clock: the wait for a decision, a command's duration and the starting age", async () => {
+  const settledAt = GEN_MS - 125 * MIN;
+  const runId = "run_wait_clock";
+  const b = builder(runId);
+  head(b, { deliveryRequested: true });
+  working(b, T0 + 3000);
+  terminal(b, T0 + 5000);
+  const ok = { index: 0, command: "npm test", exitCode: 0, timedOut: false, durationMs: 65 * MIN + 5_000, stdoutBytes: 0, stderrBytes: 0, stdoutTail: "", stderrTail: "" };
+  const verification = { status: "passed", commands: ["npm test"], results: [ok], verifiedCommit: COMMIT("c") };
+  b.clock(settledAt - 1000).add("run.delivery_created", { delivery: deliveryRef(runId) });
+  b.clock(settledAt).add("run.delivery_verification_passed", { delivery: deliveryRef(runId, { verification }), deliveryCommit: COMMIT("c") });
+  const { root } = panelRoot(panelOf(await bodyOf({ run: finishedRow(runId), events: b.events })));
+  const panel = byClass(root, "sb-panel")[0].textContent;
+  assert.ok(panel.includes("02:05"), `the decision line reads the same clock as the top's wait (got ${JSON.stringify(panel.slice(0, 120))})`);
+  assert.ok(!panel.includes("2h 5m"), "no old duration words are left in the detail");
+  assert.deepEqual(textsOf(root, "cmd-result"), ["exit 0 · 01:05"], "the command's duration reads the same clock");
+  // Starting: the same clock.
+  const st = panelOf(await bodyOf({
+    run: snapLive("run_st_clock", { state: "pending", stage: "starting", stageSince: ago(125 * MIN), lastEffectAt: null }),
+    events: (() => { const c = builder("run_st_clock"); head(c); return c.events; })(),
+  }));
+  assert.equal(byClass(panelRoot(st).root, "sb-note")[0].textContent, "starting for 02:05");
 });
 
 test("V9 the file list folds above 8: a count behind a disclosure (closed by default, opens on request), no fold at 8 or fewer; a cut list says so", async () => {

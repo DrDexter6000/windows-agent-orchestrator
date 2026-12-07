@@ -1783,11 +1783,19 @@ test("分支：仓库目录在但 git 失败 → 记 unknown、branchPresent 为
     let clock = NOW;
     const model = createOwnerReadModel({ runDir: s.runDir, io, nowFn: () => clock });
     await model.refresh();
+    // 第 240f 批续：后台祖先判定是刻意不等 refresh 的（refresh 先出快照）。先等这一次作业**出结果**
+    // （快照里的 delivery.branches 出现），再数调用。不能按"10 毫秒内调用数不变"这种采样口径数：
+    // 机器忙时旧作业的 merge-base 会晚到，落到下面的窗口刷新里，被误算成"窗口内又调了 git"。
+    assert.equal(
+      await waitUntilFacts(() => runOf(model.snapshot({ now: clock }), "run_br_fail").delivery.branches !== null),
+      true,
+      "夹具前提：后台祖先判定已落定（此前不做任何计数）",
+    );
     assert.equal(runOf(model.snapshot({ now: clock }), "run_br_fail").delivery.branchPresent, true, "夹具前提：先有一次成功的观测");
 
     // 窗口之内不重新观测：沿用窗口内的结果（数全部 git 调用：分支枚举与后台祖先判定都不重查）。
     fail = true;
-    const callsAfterFirst = await settleGitCalls(gits);
+    const callsAfterFirst = gits.length;
     clock = NOW + 10_000;
     await model.refresh();
     assert.equal(gits.length, callsAfterFirst, "30 秒内不再调 git");
