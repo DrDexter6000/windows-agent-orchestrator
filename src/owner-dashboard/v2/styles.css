@@ -65,6 +65,8 @@
   --pad: 16px;
   /* The detail column's sticky head: its height, which the tab bar and the filter block stack under. */
   --sb-head-h: 67px;
+  /* The segmented control's own height (the tab body keeps it clear when it fills the column, batch 240). */
+  --sb-tabs-h: 55px;
 }
 
 :root[data-theme="dark"] {
@@ -538,15 +540,25 @@ button.row:hover { background: var(--accent-soft); }
 .row-2 .round-tag { grid-column: 3; grid-row: 1; }
 .row-2 .row-sub { grid-column: 2 / 4; grid-row: 2; max-width: none; }
 
-/* lanes strip */
+/* lanes strip: one row of chips, wrapping when it must (Owner 240: it sits at the top of the Now page, so it
+   stays compact — nothing stretches over a mostly empty grid). */
 .lanes {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   border: 1.5px solid var(--line2);
   background: var(--surf);
 }
 
+/* Nothing is running: one plain line instead of a strip of idle chips' empty space. */
+.lanes-none {
+  margin: 8px 0 0;
+  color: var(--mute);
+  font: 400 13px/19px var(--font);
+}
+
 .lanechip {
+  flex: 0 1 auto;
+  min-width: 104px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
@@ -658,6 +670,9 @@ button.row:hover { background: var(--accent-soft); }
 .seat-fix { border-color: var(--bad); color: var(--bad); }
 .seat-wait { border-style: dashed; }
 .seat-unfinished { border-color: var(--bad); color: var(--bad); }
+/* Answered, no verdict asked (or none given): neutral — never the failure colour (Owner 240). */
+.seat-answered { border-color: var(--line2); color: var(--mute); }
+.seatsw .seat-answered { border-color: var(--line2); color: var(--mute); }
 
 /* the details accordion (#052) */
 .acc { margin: 0; }
@@ -771,6 +786,9 @@ button.row:hover { background: var(--accent-soft); }
 }
 
 .row-more:hover { color: var(--fg); background: var(--accent-soft); }
+
+/* The way to History under the finished rows (240): the same line, its words leading; the rest is History's. */
+.row-more-hist { justify-content: flex-start; }
 
 
 .rows-nested { margin-top: 0; padding-left: 24px; }
@@ -914,7 +932,10 @@ button.row:hover { background: var(--accent-soft); }
 
 .seg-btn[aria-pressed="true"] { color: var(--accent); }
 
-.sb-panel { flex: 1 0 auto; padding: 16px var(--pad); padding-bottom: 88px; }
+/* The tab body fills at least what the column has below the two sticky bars (Owner 240): a filtered Activity list
+   of two messages must still be scrollable to the tab bar's pinned place instead of clamping the column to 0.
+   Only a minimum height — nothing is drawn. */
+.sb-panel { flex: 1 0 auto; min-height: calc(100dvh - var(--sb-head-h) - var(--sb-tabs-h)); padding: 16px var(--pad); padding-bottom: 88px; }
 .sb-h { margin: 16px 0 4px; font: 600 11px/16px var(--font); letter-spacing: 0.1em; text-transform: uppercase; }
 .sb-panel > .sb-h:first-child { margin-top: 0; }
 .sb-h .mono { font-size: inherit; line-height: inherit; }
@@ -953,14 +974,14 @@ button.row:hover { background: var(--accent-soft); }
 .file-path, .cmd { overflow-wrap: anywhere; }
 .file-stats, .cmd-result { flex: none; color: var(--mute); white-space: nowrap; }
 
-/* Review seats (the Deliverable tab's list): the lane is an uppercase label; the verdict word carries its tone. */
+/* Review seats (the Deliverable tab's list): two lines each (Owner 240) — line 1 the name, the "this reviewer"
+   mark and the verdict; line 2 the run's own state and reply. The right-hand line keeps a minimum width, so a
+   narrow column wraps the two lines one under the other instead of squeezing the words to one character per row. */
 .seat-row { display: flex; align-items: baseline; gap: 16px; }
 .seat-row .seat-btn { padding: 0; }
 
 .seat-btn {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
+  display: block;
   width: 100%;
   min-height: 40px;
   padding: 6px 0;
@@ -971,6 +992,11 @@ button.row:hover { background: var(--accent-soft); }
   cursor: pointer;
 }
 
+.seat-cells { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; width: 100%; }
+.seat-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.seat-line-main { flex: 1 1 auto; }
+.seat-line-extra { flex: 0 0 auto; min-width: 136px; }
+
 .seat-btn:hover .seat-lane { text-decoration: underline; }
 .seat-lane {
   min-width: 112px;
@@ -979,6 +1005,12 @@ button.row:hover { background: var(--accent-soft); }
   text-transform: uppercase;
 }
 .seat-q1 { min-width: 120px; }
+.seat-row .tag { margin-left: 0; }
+
+@media (max-width: 520px) {
+  .seat-line-main { flex: 1 1 100%; }
+  .seat-line-extra { flex: 1 1 100%; min-width: 0; }
+}
 
 .sb-text {
   margin: 0;

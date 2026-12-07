@@ -327,24 +327,48 @@ const SEAT_TONE = { PASS: "seat-pass", PASS_WITH_NOTES: "seat-notes", FIX_FIRST:
 /** A reviewer's verdict in plain words (PASS → 通过, …). An ended seat with no verdict did not finish — it is not "waiting" any more (an AI that failed, stopped, or ran out of answers). */
 const SEAT_ENDED = new Set(["completed", "failed", "aborted", "timed_out"]);
 
+/** The run states in which a seat's run ended badly (failed or stopped) — never a normal completion. */
+const SEAT_BROKEN = new Set(["failed", "aborted", "timed_out", "stopped"]);
+
 /** Did the seat's run end? (a runState the server sent, or the card's own ended fact). */
 const seatEnded = ({ runState = null, ended = null } = {}) => ended === true || SEAT_ENDED.has(String(runState ?? ""));
 
 /**
- * A reviewer's word (PASS → 通过, …): a running seat without an answer is "no answer yet"; an ENDED seat without a
- * verdict did not finish (bad), never "still answering"; a verdict is its own word. The card's chips and the
- * detail's switch bar read this one function.
+ * What a reviewer's RUN says about the reviewer — the one fact every seat word starts from (batch 240):
+ *   "waiting"     not ended yet: no answer yet
+ *   "unfinished"  ended badly, or ended with no answer at all: did not finish
+ *   "answered"    ended with an answer (its verdict, if it gave one, is the caller's q1)
+ * A review that declared no Q1 has no verdicts at all; an empty q1 is never a failure. The seat's run
+ * facts are the only thing this classification reads.
+ */
+export function seatStandingOf(seat = {}) {
+  if (!seatEnded(seat)) return "waiting";
+  const state = String(seat.runState ?? seat.outcome ?? "");
+  if (SEAT_BROKEN.has(state) || seat.replied === false) return "unfinished";
+  return "answered";
+}
+
+/**
+ * A reviewer's word (PASS → 通过, …): a verdict is its own word; otherwise the seat's RUN decides — a running
+ * seat without an answer is "no answer yet", an ended seat that failed or gave no answer "did not finish", and
+ * an ended seat that answered but has no verdict is "answered" (or "answered, no verdict" when the review
+ * declared Q1). The card's chips, the detail's switch bar and its reviewer list read this one function.
  */
 export function seatWordOf(q1, lang, seat = {}) {
   if (q1 !== null && q1 !== undefined && Object.hasOwn(SEAT_WORD, q1)) return t(lang, SEAT_WORD[q1]);
-  if (seatEnded(seat)) return t(lang, "seat.unfinished");
-  return t(lang, seat.replied === true ? "sb.d.noVerdict" : "seat.wait");
+  const standing = seatStandingOf(seat);
+  if (standing === "unfinished") return t(lang, "seat.unfinished");
+  if (standing === "waiting") return t(lang, "seat.wait");
+  return t(lang, seat.q1Declared === true ? "seat.answeredNoVerdict" : "seat.answered");
 }
 
-/** The reviewer chip's look: the verdict's own colour, the dashed waiting look, or the failure colour when it ended without an answer. */
+/** The reviewer chip's look: the verdict's own colour, the dashed waiting look, the failure colour for a seat that did not finish, or the neutral answered look. */
 export function seatToneOf(q1, seat = {}) {
   if (q1 !== null && q1 !== undefined && Object.hasOwn(SEAT_WORD, q1)) return SEAT_TONE[q1];
-  return seatEnded(seat) ? "seat-unfinished" : "seat-wait";
+  const standing = seatStandingOf(seat);
+  if (standing === "unfinished") return "seat-unfinished";
+  if (standing === "waiting") return "seat-wait";
+  return "seat-answered";
 }
 
 /**
@@ -460,7 +484,7 @@ function runCardNode(entry, lang, ui, actions) {
       top,
       isGroup || entry.track === null ? null : stageTrack(entry.track, lang),
     ),
-    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, ended: seat.outcome !== null })), lang, actions),
+    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions),
     foldNode(foldKey, open, t(lang, "card.detail"), detail, actions),
   );
 }
@@ -493,30 +517,41 @@ export function taskVoiceOf(entry, lang) {
 }
 
 /**
- * One compact row — the SAME component for "Just finished" and "Waiting for the Lead": square, title, "round N"
- * when the task has several rounds, then one line of words under it. The row itself is the button that opens the
- * run; the square's colour and word come from its face, the words from the caller.
+ * One compact row — the SAME component for "Just finished", "Waiting for the Lead", "Being handled" and every
+ * History row: square, title, "round N" when the task has several rounds, then one line of words under it. The
+ * row itself is the button that opens the run; the square's colour and word come from its face, the words from
+ * the caller. `open` (null: not a selectable list) marks the row of the run whose detail is open.
  */
-function compactRowNode({ face, title, rounds, sub, fk, lang, onClick }) {
+function compactRowNode({ face, title, rounds, sub, fk, lang, open = null, onClick }) {
   const children = [
     symbol(face.tone, faceWord(face, lang)),
     h("span", { class: "row-title", title, text: title }),
     roundTag(rounds, lang),
     h("span", { class: "row-sub" }, sub),
   ];
+  const classes = open === true ? "row row-2 row-open" : "row row-2";
   // A task with no run to open (a lane's quota item whose runs are not listed) is a row, not a button.
-  if (typeof onClick !== "function") return h("div", { class: "row row-2" }, children);
-  return h("button", { type: "button", class: "row row-2", "data-fk": fk, on: { click: onClick } }, children);
+  if (typeof onClick !== "function") return h("div", { class: classes }, children);
+  return h("button", {
+    type: "button",
+    class: classes,
+    "aria-pressed": open === null ? null : open ? "true" : "false",
+    "data-fk": fk,
+    on: { click: onClick },
+  }, children);
 }
 
-/** A finished task as a compact row (the unsettled delivery first — the list's own order). */
-function recentRowNode(entry, lang, actions) {
+/**
+ * A finished task as the compact row, in the list's own order (created newest first, batch 240) — and, with the
+ * same component, every History row: line 1 the title and its round, line 2 AI · state · time · the reviewers' count.
+ */
+export function taskRowNode(entry, lang, actions, open = null) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
-  const lane = card?.lane ?? entry.cards[0].lane;
+  const lane = card !== null ? card.lane : entry.cards[0].lane;
   const sub = [lane, taskVoiceOf(entry, lang)].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
-  return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, onClick: () => actions.openRun(runId) });
+  return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, open, onClick: () => actions.openRun(runId) });
 }
 
 // ----- the waiting list ("等主控处理"): the finished rows' component, one row per task -----
@@ -535,7 +570,8 @@ function waitStatus(item, lang) {
 
 /**
  * The reviewers of a waiting task in words, the same as the finished rows' count: "N/M reviewers answered", then
- * the ended seats that gave no verdict ("K reviewers did not finish" — the reviewer chips' own rule, batch 237b).
+ * the seats that did not finish ("K reviewers did not finish" — the reviewer chips' own rule, batch 237b; since
+ * 240 a seat's RUN decides, so an answered seat with no Q1 is never counted here).
  */
 function answeredWordsOf(entry, lang) {
   if (entry === null) return null;
@@ -543,7 +579,7 @@ function answeredWordsOf(entry, lang) {
   if (seats.length === 0) return null;
   const seatsIn = entry.kind === "group" ? entry.seatsIn : entry.review?.seatsIn ?? 0;
   const seatsTotal = entry.kind === "group" ? entry.seatsTotal : entry.review?.seatsTotal ?? seats.length;
-  const unfinished = seats.filter((seat) => seat.outcome !== null && seat.q1 === null).length;
+  const unfinished = seats.filter((seat) => seatStandingOf({ runState: seat.outcome, replied: seat.replied }) === "unfinished").length;
   const parts = [t(lang, "ov.seats", { in: seatsIn, total: seatsTotal })];
   if (unfinished > 0) parts.push(tn(lang, "wk.seatUnfinished", unfinished));
   return parts.join(" · ");
@@ -607,6 +643,18 @@ function moreNode(section, hidden, open, lang, actions) {
   );
 }
 
+/**
+ * Under "Just finished"'s fifth row: "N more · History ›" — the rest of the section is History's, and History opens
+ * with its filters cleared (batch 240: the section never expands in place).
+ */
+function historyMoreNode(hidden, lang, actions) {
+  return h(
+    "button",
+    { type: "button", class: "row-more row-more-hist", "data-fk": "more:hist", on: { click: () => actions.navigate("hist", true) } },
+    h("span", { text: tn(lang, "row.moreHist", hidden) }),
+  );
+}
+
 /** One lane of the lanes strip: name, its running squares, one note (N running / idle / why it is limited). */
 function laneChipNode(lane, lang) {
   const occ = Array.from({ length: lane.running }, () => h("i", { "aria-hidden": "true" }));
@@ -633,23 +681,36 @@ function legacyFold(items, lang, ui, actions) {
   );
 }
 
-/** How many tasks each of the Now page's two task sections draws before its fold (Owner 237b). */
+/** How many tasks each of the Now page's task sections draws before its fold (Owner 237b). */
 const SECTION_MAX = 5;
+
+/** The AI lanes strip: one chip per listed lane, and one plain line when no lane is running (never an empty section). */
+function lanesNodes(lanes, lang) {
+  const parts = [];
+  if (lanes.length > 0) parts.push(h("div", { class: "lanes" }, lanes.map((lane) => laneChipNode(lane, lang))));
+  if (!lanes.some((lane) => lane.running > 0)) parts.push(h("p", { class: "lanes-none", text: t(lang, "lane.none") }));
+  return parts;
+}
 
 function nowNodes(vm, lang, ui, actions) {
   const parts = [pageTitle(lang, "now")];
   if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
   let no = 0;
   const nextNo = () => String(++no).padStart(2, "0");
-  // 01 正在干: the unfinished runs (a review's reviewers one card).
+  let taskSections = 0;
+  // 01 AI lanes (batch 240): the top of the page, compact — the lanes in use, or one line saying nothing runs.
+  parts.push(secNode(nextNo(), t(lang, "ov.lanes"), null));
+  parts.push(...lanesNodes(vm.lanes, lang));
+  // 02 正在干: the unfinished runs (a review's reviewers one card).
   if (vm.active.entries.length > 0 || vm.starting.count > 0) {
     parts.push(secNode(nextNo(), t(lang, "wk.running"), vm.active.entries.length + vm.starting.count));
     parts.push(h("div", { class: "cards" }, [
       ...vm.active.entries.map((entry) => runCardNode(entry, lang, ui, actions)),
       ...vm.starting.cards.map((card) => startingCardNode(card, lang, ui, actions)),
     ]));
+    taskSections += 1;
   }
-  // 02 等主控处理: the finished rows' compact component, the longest wait first, the oldest on the section line;
+  // 03 等主控处理: the finished rows' compact component, the longest wait first, the oldest on the section line;
   // the rest behind "N more", the seven-day-old leftovers behind their own fold at the very end.
   if (vm.wait.total > 0) {
     parts.push(secNode(nextNo(), t(lang, "now.wait"), vm.wait.total, dialNode("oldest", vm.wait.sinceMs, lang, "side")));
@@ -658,8 +719,9 @@ function nowNodes(vm, lang, ui, actions) {
     parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions))));
     parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, open, lang, actions));
     parts.push(legacyFold(vm.wait.legacy, lang, ui, actions));
+    taskSections += 1;
   }
-  // 02b 主控在处理 (batch 238): the same compact rows, the neutral square, why it counts as handled, the first
+  // 03b 主控在处理 (batch 238): the same compact rows, the neutral square, why it counts as handled, the first
   // five, the rest behind "N more". No wait time and no "longest wait": nobody is waiting.
   if (vm.handling.total > 0) {
     parts.push(secNode(nextNo(), t(lang, "now.handling"), vm.handling.total));
@@ -667,21 +729,18 @@ function nowNodes(vm, lang, ui, actions) {
     const shown = open ? vm.handling.items : vm.handling.items.slice(0, SECTION_MAX);
     parts.push(h("div", { class: "rows" }, shown.map((item) => handlingRowNode(item, lang, actions))));
     parts.push(moreNode("handling", vm.handling.items.length - SECTION_MAX, open, lang, actions));
+    taskSections += 1;
   }
-  // 03 刚结束: the same compact rows — the list's own order, the first five, the rest behind "N more".
+  // 04 刚结束 (batch 240): only what ended within the last two hours (the model's window), the list's own order,
+  // the first five; the rest is History's — one button under the fifth row, never an in-place fold.
   if (vm.recent.entries.length > 0) {
     parts.push(secNode(nextNo(), t(lang, "wk.finished"), null));
-    const open = ui.moreOpen?.recent === true;
-    const shown = open ? vm.recent.entries : vm.recent.entries.slice(0, SECTION_MAX);
-    parts.push(h("div", { class: "rows" }, shown.map((entry) => recentRowNode(entry, lang, actions))));
-    parts.push(moreNode("recent", vm.recent.entries.length - SECTION_MAX, open, lang, actions));
+    parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions))));
+    const hidden = vm.recent.entries.length - SECTION_MAX;
+    if (hidden > 0) parts.push(historyMoreNode(hidden, lang, actions));
+    taskSections += 1;
   }
-  // 04 车道.
-  if (vm.lanes.length > 0) {
-    parts.push(secNode(nextNo(), t(lang, "ov.lanes"), null));
-    parts.push(h("div", { class: "lanes" }, vm.lanes.map((lane) => laneChipNode(lane, lang))));
-  }
-  if (no === 0) parts.push(h("p", { class: "empty", text: t(lang, "wk.empty.none") }));
+  if (taskSections === 0) parts.push(h("p", { class: "empty", text: t(lang, "wk.empty.none") }));
   return parts;
 }
 
@@ -843,9 +902,9 @@ function panoTaskNode(task, lang, ui, actions) {
   );
 }
 
-/** One project: its gold band (number, name, how many are moving, the fold arrow), a density line when folded, the tasks. */
+/** One project: its gold band (number, name, how many are moving, the fold arrow), a density line when folded, the tasks. Folded unless the Owner opened it (batch 240). */
 function panoProjectNode(project, index, lang, ui, actions) {
-  const open = ui.pzOpen?.[project.key] ?? project.open;
+  const open = ui.pzOpen?.[project.key] === true;
   return h(
     "section",
     { class: open ? "pz-proj open" : "pz-proj" },

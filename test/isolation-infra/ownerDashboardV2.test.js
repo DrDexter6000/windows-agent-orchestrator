@@ -1607,7 +1607,7 @@ const noopActions = () => {
     setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"),
   };
 };
-const UI0 = () => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
+const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, ...over });
 /** The History page vm of a net: buildMain's body plus the view state (filters live in the fragment). */
 const workersVmOf = (net, view = workers.emptyView()) => workers.workersPage(mainOf(net, "hist", { project: view.project }), view);
 /** The Now page vm of a net (the Need-you section replaced the Attention page; batch 235a). */
@@ -1707,7 +1707,7 @@ test("V3b a snapshot that stops being renewed turns the words to Offline · last
 test("V4 the Map (real chain): the past-24-hours card, the five stations, a project card per project with live things, a track per task that opens the detail; never 'queued'", async () => {
   const root = region();
   const actions = noopActions();
-  renderMain(root, await overviewVm(), "en", UI0(), actions);
+  renderMain(root, await overviewVm(), "en", UI0({ pzOpen: { "shop-api": true, "docs-site": true } }), actions);
   assert.equal(byClass(root, "headline").length, 0, "no headline line (the prototype's map has none)");
   assert.equal(byClass(root, "since").length, 0, "no since-your-visit line here");
   assert.equal(byClass(root, "pz-day").length, 1, "the past-24-hours card");
@@ -1722,17 +1722,22 @@ test("V4 the Map (real chain): the past-24-hours card, the five stations, a proj
   assert.ok(!/queued/i.test(root.textContent), "never 'queued'");
 });
 
-test("V5 the Map: a delivered task with its reviewers is ONE track; the project band folds and opens", async () => {
+test("V5 the Map: a delivered task with its reviewers is ONE track; the project band is folded by default (240) and opens / folds by its own click", async () => {
+  const vm = await overviewVm();
+  const closed = region();
+  renderMain(closed, vm, "en", UI0(), noopActions());
+  assert.equal(find(closed, (n) => n.getAttribute("data-fk") === "pz:run_rev").length, 0, "folded by default: no track yet");
+  assert.equal(byClass(closed, "pz-dens").length >= 1, true, "the line of squares stands in");
   const root = region();
   const actions = noopActions();
-  renderMain(root, await overviewVm(), "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ pzOpen: { "shop-api": true, "docs-site": true } }), actions);
   const review = find(root, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
   assert.ok(review, "the reviewed run stands for its task: one track, no track per reviewer");
   assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"], "its reviewers, and that they disagree");
   review.click();
   assert.equal(actions.calls.at(-1)[0], "openRun", "the track opens the run");
   const band = find(root, (n) => n.getAttribute("data-fk") === "pzp:shop-api")[0];
-  assert.equal(band.getAttribute("aria-expanded"), "true", "a small map is open");
+  assert.equal(band.getAttribute("aria-expanded"), "true", "the Owner opened it");
   band.click();
   assert.deepEqual(actions.calls.at(-1), ["togglePano", "shop-api", true], "the band says what is drawn now, the app flips it");
 });
@@ -1778,14 +1783,14 @@ test("V7 the Map: a capped list says so (a note, and 'at least' on the card); an
   assert.equal(byClass(root2, "pz-proj").length, 0);
 });
 
-test("V8 the Now page (real chain): numbered sections — Running, Waiting for the Lead (one compact row per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished, AIs", async () => {
+test("V8 the Now page (real chain): numbered sections — AI lanes, Running, Waiting for the Lead (one compact row per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), actions);
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["02", "Waiting for the Lead", "5"], ["03", "Just finished", null], ["04", "AIs", null]]);
+    [["01", "AI lanes", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", "5"], ["04", "Just finished", null]]);
   assert.equal(vm.wait.total, 5, "tasks, not runs: four that have stopped (the split review's task included although a reviewer is still out), one folded away");
   // No section is a jump target any more.
   assert.equal(find(root, (n) => n.getAttribute("data-section-title") !== null || n.getAttribute("tabindex") !== null).length, 0);
@@ -1898,12 +1903,13 @@ test("V11 the older-than-7-days fold opens on request; an empty waiting list dra
   assert.equal(byClass(legacy, "row-title")[0].textContent, "Old delivery");
   byClass(legacy, "disclosure")[0].click();
   assert.deepEqual(actions.calls.pop(), ["toggleLegacy", "wait"]);
-  // Nothing waits: no waiting section; the numbering closes up (Just finished becomes 01).
-  const calm = await chain(snapshotOf({ runs: [snapRun("run_calm")] }));
+  // Nothing waits: no waiting section; the numbering follows what is drawn (AI lanes 01, Just finished 02).
+  const calm = await chain(snapshotOf({ runs: [snapRun("run_calm", { terminalAt: ago(30 * MIN) })] }));
   const quietRoot = region();
   renderMain(quietRoot, await nowVmOf(null, calm), "en", UI0(), actions);
-  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "Just finished"]]);
+  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "AI lanes"], ["02", "Just finished"]]);
   assert.equal(byClass(quietRoot, "lanes").length, 0, "no lanes strip without listed lanes");
+  assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No AI is running", "the section is never empty");
 });
 
 test("V12 the lanes strip (real chain): one chip per listed lane, its running squares, and the throttled lane says why — with its date when it is not from today", async () => {
@@ -2008,7 +2014,7 @@ test("V15b the waiting row carries no machine reference; a poll that changes it 
 
 test("V16 switching language keeps the page, the folds and every expansion", async () => {
   const vm = await nowVmOf("shop-api");
-  const ui = { ...UI0(), legacyOpen: { wait: true }, moreOpen: { wait: true, recent: true } };
+  const ui = { ...UI0(), legacyOpen: { wait: true }, moreOpen: { wait: true } };
   const en = region();
   const zh = region();
   renderMain(en, vm, "en", ui, noopActions());

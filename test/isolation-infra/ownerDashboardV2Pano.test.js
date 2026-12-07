@@ -183,38 +183,47 @@ test("S1 the station row: five names with their counts (tasks), the Lead's colum
 // J) THE PROJECT CARDS
 // =====================================================================
 
-test("J1 a project card: a gold band (number, name, how many are moving, the fold arrow); open it shows its tracks, folded it shows ONE line of squares, each in its own station's column; the band says what is drawn", async () => {
+test("J1 (240) a project card: a gold band (number, name, how many are moving, the fold arrow); FOLDED by default — every project, one with trouble too — showing ONE line of squares, each in its own station's column; a click opens it and the Owner's choice is remembered", async () => {
   const world = await getWorld();
   const vm = await mapVm(world);
   const { root, actions } = await drawMap("en");
   const cards = byClass(root, "pz-proj");
-  assert.deepEqual(cards.map((card) => byTag(card, "b")[0].textContent), ["shop-api", "docs-site"]);
-  const band = byClass(cards[0], "pz-ph")[0];
+  assert.deepEqual(cards.map((card) => byTag(card, "b")[0].textContent), ["docs-site", "shop-api"], "ordered by their newest-created task: docs-site 5m, shop-api 12m (240)");
+  // Default: everything folded, the one with something wrong included.
+  for (const card of cards) {
+    assert.ok(!card.className.split(" ").includes("open"), "no project opens by itself");
+    assert.equal(byClass(card, "pz-rows").length, 0, "no tracks while folded");
+    assert.equal(byClass(card, "pz-dens").length, 1, "the density line stands in");
+    assert.equal(byClass(card, "pz-ph")[0].getAttribute("aria-expanded"), "false");
+    assert.equal(byClass(byClass(card, "pz-ph")[0], "chev").length, 1);
+  }
+  const shop = cards.find((card) => byTag(card, "b")[0].textContent === "shop-api");
+  const band = byClass(shop, "pz-ph")[0];
   assert.deepEqual(band.children.map((child) => child.className.split(" ")[0]), ["no", "", "cnt", "chev"]);
-  assert.equal(byClass(band, "no")[0].textContent, "01");
+  assert.equal(byClass(band, "no")[0].textContent, "02", "the numbering follows the drawn order");
   assert.equal(byClass(band, "cnt")[0].textContent, "6 in motion");
-  assert.equal(band.getAttribute("aria-expanded"), "true");
   assert.equal(band.tag, "button");
-  assert.equal(byClass(cards[0], "pz-rows").length, 1);
-  assert.equal(byClass(cards[0], "pz-task").length, 6);
   band.click();
-  assert.deepEqual(actions.calls.pop(), ["togglePano", "shop-api", true]);
-  // Folded (by the Owner): the tracks go, the density line stays: five columns, one square per task in its column.
-  const folded = await drawMap("en", UI({ pzOpen: { "shop-api": false } }), vm);
-  const one = byClass(folded.root, "pz-proj")[0];
-  assert.ok(!one.className.split(" ").includes("open"));
-  assert.equal(byClass(one, "pz-rows").length, 0, "no tracks while folded");
-  assert.equal(byClass(byClass(one, "pz-ph")[0], "chev").length, 1);
-  assert.equal(byClass(one, "pz-ph")[0].getAttribute("aria-expanded"), "false");
-  const dens = byClass(one, "pz-dens")[0];
+  assert.deepEqual(actions.calls.pop(), ["togglePano", "shop-api", false], "a click on the folded band opens that project");
+  // The density line: five columns, one square per task in its column.
+  const dens = byClass(shop, "pz-dens")[0];
   assert.deepEqual(dens.children.map((column) => column.children.length), [0, 3, 0, 0, 3], "a square per task, in its own station's column");
   assert.match(cssRule(".pz-proj:not(.open) .pz-dens"), /display:\s*grid/);
-  // The default of a crowded map: calm projects fold, the one with trouble stays; the Owner's choice wins either way.
-  const crowded = { ...vm, crowded: true, projects: vm.projects.map((project) => ({ ...project, open: project.attention })) };
-  const defaults = await drawMap("en", UI(), crowded);
-  assert.deepEqual(byClass(defaults.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
-  const chosen = await drawMap("en", UI({ pzOpen: { "docs-site": true, "shop-api": false } }), crowded);
-  assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [false, true]);
+  // The Owner opened it: the tracks are drawn; a folded one keeps its density line.
+  const opened = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), vm);
+  const one = byClass(opened.root, "pz-proj").find((card) => byTag(card, "b")[0].textContent === "shop-api");
+  assert.ok(one.className.split(" ").includes("open"));
+  assert.equal(byClass(one, "pz-rows").length, 1);
+  assert.equal(byClass(one, "pz-task").length, 6);
+  assert.equal(byClass(one, "pz-ph")[0].getAttribute("aria-expanded"), "true");
+  const other = byClass(opened.root, "pz-proj").find((card) => byTag(card, "b")[0].textContent === "docs-site");
+  assert.equal(byClass(other, "pz-rows").length, 0, "the other one is still folded");
+  // No auto-open rule in the view model, and the view reads no width: wide and narrow draw the same fold.
+  assert.equal("open" in vm.projects[0], false, "the default is the drawing's, not a per-count / per-trouble rule");
+  assert.doesNotMatch(String(views.renderMain), /innerWidth|matchMedia|clientWidth/, "the fold does not depend on the screen's width");
+  // The Owner's choice wins either way.
+  const chosen = await drawMap("en", UI({ pzOpen: { "docs-site": true, "shop-api": false } }), vm);
+  assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
 });
 
 test("J2 the foot: 'N more projects have nothing moving right now · History ›' opens a clean History; the legend names the four looks and the station not reached", async () => {
@@ -238,7 +247,7 @@ test("J2 the foot: 'N more projects have nothing moving right now · History ›
 // =====================================================================
 
 test("T1 a track: its words on one line (square, title, small labels, time), the track under them with a stop per station — the ones passed solid, the failed one red with a dashed red line to the Lead's turn; the station and the place are data attributes (the page's policy refuses inline styles)", async () => {
-  const { root, actions } = await drawMap("en");
+  const { root, actions } = await drawMap("en", UI({ pzOpen: { "shop-api": true, "docs-site": true } }));
   const task = (id) => byFk(root, `pz:${id}`);
   // A going run: at the work station, the stops before it solid, the accent look.
   const going = task("run_l2");
@@ -284,7 +293,7 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
     assert.equal(byClass(node, "pz-track")[0].getAttribute("aria-hidden"), "true");
   }
   // Chinese.
-  const zh = await drawMap("zh");
+  const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true, "docs-site": true } }));
   assert.match(byClass(byFk(zh.root, "pz:run_l2"), "pz-when")[0].textContent, /^已运行 /);
   assert.equal(byClass(byFk(zh.root, "pz:run_bad"), "pz-when")[0].textContent, "失败 · backend_error");
   assert.deepEqual(byTag(byClass(byFk(zh.root, "pz:run_l2"), "pz-tags")[0], "i").map((tag) => tag.textContent), ["第 2 轮"]);
@@ -292,7 +301,7 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
 });
 
 test("T2 the open task is the marked track (any run of it opens it); only live tasks are tracks", async () => {
-  const { root } = await drawMap("en", UI({ run: "run_l1" }));
+  const { root } = await drawMap("en", UI({ run: "run_l1", pzOpen: { "shop-api": true, "docs-site": true } }));
   assert.deepEqual(byClass(root, "sel").map((n) => n.getAttribute("data-fk")), ["pz:run_l2"], "round 1 is open: the task's track is the marked one");
   assert.equal(byClass(root, "pz-task").length, 7);
   assert.ok(!byFk(root, "pz:run_done") && !byFk(root, "pz:run_acc"), "finished and taken: History's");
@@ -340,7 +349,7 @@ test("T4 the Lead's station is the Now page's own judgment: orange only where a 
   assert.equal(station5.filter((task) => task.mode === "bad").length, now.wait.items.filter((item) => item.face.tone === "bad").length, "red count = the Now page's red failures");
   // Drawn: the fresh delivery is neutral (never the attention colour) and says when it was delivered, not "waiting".
   assert.match(cssRule(".st-fresh"), /--c:\s*var\(--fg\)/, "the neutral look is the normal foreground, not gold and not orange");
-  const { root } = await drawMap("en", UI(), map);
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true, "docs-site": true } }), map);
   const fresh = byFk(root, "pz:run_fresh");
   assert.ok(fresh.className.split(" ").includes("st-fresh"));
   assert.match(byClass(fresh, "pz-when")[0].textContent, /^delivered · /);
@@ -353,7 +362,7 @@ test("T4 the Lead's station is the Now page's own judgment: orange only where a 
 test("T4b a long title stays whole in the accessible name while the drawing clips it to one line", async () => {
   const title = "G-D3a: the brief's collection line comes from the read diagnosis";
   const bodies = await chain(snapshotOf({ runs: [snapLive("run_long", { title })] }));
-  const { root } = await drawMap("en", UI(), await mapVm(bodies));
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), await mapVm(bodies));
   const task = byFk(root, "pz:run_long");
   assert.equal(byClass(task, "ttl")[0].textContent, title, "the whole title is in the node");
   assert.ok(task.getAttribute("aria-label").includes(title), "and the whole title is the accessible name");
@@ -397,7 +406,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   const { root, actions } = await drawNow("en");
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Running", "4"], ["02", "Waiting for the Lead", "2"], ["03", "Just finished", null], ["04", "AIs", null]], "tasks, not runs");
+    [["01", "AI lanes", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", null]], "tasks, not runs; the AI lanes come first");
   // Two rounds, one card.
   const login = byFk(root, "card:run_l2").parent;
   assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
@@ -566,7 +575,7 @@ test("L1 a waiting task older than 7 days is in the fold at the END of the list,
   assert.equal(folded.length, 1);
   assert.equal(byClass(folded[0], "row-title")[0].textContent, "Eight days ago");
   assert.equal(byClass(folded[0], "sym")[0].className.includes("sym-bad"), true, "a failure is red, in the fold too");
-  assert.equal(byClass(byClass(open.root, "sec")[1], "sec-n")[0].textContent, "3", "the fold counts");
+  assert.equal(byClass(byClass(open.root, "sec")[2], "sec-n")[0].textContent, "3", "the fold counts");
   // The silent one, 9 days old, is a going card and not in the list at all.
   assert.equal(vm.wait.items.some((item) => item.kind === "silent") || vm.wait.legacy.some((item) => item.kind === "silent"), false);
   void views;

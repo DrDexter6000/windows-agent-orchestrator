@@ -51,7 +51,7 @@ const COPIED_MS = 1600;
 /** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
 
-const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false, recent: false }, dd: null });
+const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
@@ -472,7 +472,7 @@ async function boot() {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
       render();
     },
-    /** A Now-page section shows its first five tasks; this opens / folds the rest (kept while the page stays). */
+    /** "Waiting for the Lead" / "Being handled" show their first five tasks; this opens / folds the rest (kept while the page stays). */
     toggleMore(section) {
       state.ui = { ...state.ui, moreOpen: { ...state.ui.moreOpen, [section]: !(state.ui.moreOpen?.[section] === true) } };
       render();

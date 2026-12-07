@@ -263,15 +263,18 @@ function cardOf(row, refMs, attached) {
 
 // ===== the two groups =====
 
-/** Running: rows with an associated item first, then the longest without real progress, then run id. */
-const compareRunning = (a, b) => (Number(b.associated) - Number(a.associated))
-  || ascNullLast(a.progressMs, b.progressMs)
-  || byText(a.key, b.key);
+/**
+ * When a TASK was created (Owner 240): the earliest start among its rounds — a review-only task's earliest
+ * seat. Its later rounds, its reviewers and its corrections never change it, so a task's place in a list is
+ * fixed once it exists. null when no start can be read.
+ */
+const createdMsOf = (cards) => earliest(cards.map((card) => card.startedMs));
 
-/** Finished: the unsettled first, then the most recently ended, then run id. */
-const compareFinished = (a, b) => (Number(b.unsettled) - Number(a.unsettled))
-  || descNullLast(a.terminalMs, b.terminalMs)
-  || byText(a.key, b.key);
+/**
+ * The ONE order of every task list (the Now page's sections, the History list, the platform map's tracks):
+ * the newest-created first; two created at the same moment by their taskKey, so a redraw never reorders them.
+ */
+const compareCreated = (a, b) => descNullLast(a.createdMs, b.createdMs) || byText(a.key, b.key);
 
 const compareSeats = (a, b) => byText(a.lane ?? "", b.lane ?? "") || byText(a.runId, b.runId);
 
@@ -377,6 +380,8 @@ function groupEntry(taskKey, review) {
     review: null,
     finished: review.finished,
     workDone: review.finished,
+    // 240: a review-only task was created with its earliest seat (its seats' later activity never moves it).
+    createdMs: createdMsOf(cards),
     associated: cards.some((card) => card.associated),
     unsettled: cards.some((card) => card.unsettled),
     progressMs: progress.length === 0 ? null : Math.min(...progress),
@@ -418,6 +423,8 @@ function taskEntry(taskKey, work, review, roundsOf) {
     review,
     runIds: parts.map((card) => card.runId),
     finished: !going,
+    // 240: the task was created with its FIRST round — a continuation, a reviewer or a correction never moves it.
+    createdMs: createdMsOf(work),
     // The work itself has stopped (every round ended): what hangs on the task can wait for the Lead even while a reviewer is still out.
     workDone: unfinished.length === 0,
     associated: parts.some((card) => card.associated),
@@ -485,20 +492,23 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const seatsOf = (groupId) => rows.filter((row) => consultOfRow(row)?.groupId === groupId).map((row) => cardOf(row, refMs, attached));
   const roundsOf = (taskKey) => rows.filter((row) => taskKeyOf(row) === taskKey && consultOfRow(row) === null).length;
   const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, attached)), seatsOf, roundsOf);
-  const running = entries.filter((entry) => !entry.finished).sort(compareRunning);
-  const finished = entries.filter((entry) => entry.finished).sort(compareFinished);
-  startingCards.sort((a, b) => ascNullLast(a.progressMs, b.progressMs) || byText(a.runId, b.runId));
+  // Owner 240: every task list is ordered by when the TASK was created, newest first — a task's place stops
+  // moving when its run does something.
+  const running = entries.filter((entry) => !entry.finished).sort(compareCreated);
+  const finished = entries.filter((entry) => entry.finished).sort(compareCreated);
+  // The Starting runs are tasks too: the newest-created first, the same moment by run id.
+  startingCards.sort((a, b) => descNullLast(a.startedMs, b.startedMs) || byText(a.runId, b.runId));
 
   const starting = { count: startingCards.length, cards: startingCards, open: startingOpen || view.status === "starting" };
-  // THE visible order: what the page draws, top to bottom, and so what the arrow keys walk. The page draws
-  // exactly these three parts in this order (Running, the Starting line's cards when it is open, Finished).
-  // One key per VISIBLE row (a merged review is one row: its first seat's id stands for it), so the
-  // arrow-key walk and the drawn rows stay the same list.
+  // THE visible order: what the page draws, top to bottom, and so what the arrow keys walk. One key per VISIBLE
+  // row (a merged review is one row: its first seat's id stands for it), so the arrow-key walk and the drawn rows
+  // stay the same list. Owner 240: the whole column is one created-newest-first order — a task does not jump to
+  // another place when it ends (its group changed, its creation did not).
   const sequence = [
-    ...running.map(openIdOf),
-    ...(starting.open ? startingCards.map((card) => card.runId) : []),
-    ...finished.map(openIdOf),
-  ];
+    ...running.map((entry) => ({ id: openIdOf(entry), createdMs: entry.createdMs, key: entry.key })),
+    ...(starting.open ? startingCards.map((card) => ({ id: card.runId, createdMs: card.startedMs, key: card.taskKey })) : []),
+    ...finished.map((entry) => ({ id: openIdOf(entry), createdMs: entry.createdMs, key: entry.key })),
+  ].sort(compareCreated).map((item) => item.id);
 
   // The open run: where it stands relative to the filters and the default range.
   //   listed but hidden by the filters        -> "filtered"
@@ -587,8 +597,6 @@ export function buildDay(rows, { refMs, truncated = false }) {
 
 /** The five stations of a task, left to right (the stage track's own cells). */
 export const STATIONS = TRACK_STAGES;
-
-const MODE_RANK = Object.freeze({ bad: 0, wait: 1, handling: 2, quiet: 2, run: 3 });
 
 /** Where a failed task broke: the leftmost cell of its track marked as a problem (working when the facts say nothing). */
 function brokeAt(track) {
@@ -685,7 +693,9 @@ function panoTask(entry, primary, rowsById, refMs) {
     when,
     rounds: entry.rounds,
     reviewers: review === null ? null : { ...review, split },
-    lastMs: latest([rep.progressMs, rep.startedMs, entry.terminalMs]) ?? 0,
+    // 240: the task's creation time and key travel with it — the map orders its tracks by them.
+    createdMs: entry.createdMs,
+    key: entry.key,
     projectSlug: rep.projectSlug,
     projectName: rep.projectName,
   };
@@ -694,8 +704,11 @@ function panoTask(entry, primary, rowsById, refMs) {
 /**
  * The platform map (照原型的站台图): five stations — dispatch, work, deliver, verify, the Lead's turn — and, per
  * project, one track for every LIVE task (going, waiting for the Lead, delivered and not taken yet). Finished
- * work nobody has to look at again is History's. Projects with something failed or waiting come first, the rest
- * by their latest activity; a crowded map (more than 12 tasks or more than 5 projects) folds the calm projects.
+ * work nobody has to look at again is History's. Every project card is FOLDED by default — whatever its count and
+ * whatever is wrong in it (Owner 240: the old "more than 12 tasks / more than 5 projects" rule and its exception
+ * are gone); the Owner's own open / closed choice is the page's (app.js's pzOpen), never this view model's.
+ * The tracks of a project and the projects themselves are ordered by creation, newest first (Owner 240): a
+ * project's place is its newest-created task, so nothing jumps when a run does something.
  */
 export function buildPano({ overview, workers, attention }, { refMs }) {
   const rows = (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
@@ -719,17 +732,17 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
     if (list === undefined) byProject.set(task.projectSlug, [task]);
     else list.push(task);
   }
-  const compareTasks = (a, b) => (b.station - a.station) || (MODE_RANK[a.mode] - MODE_RANK[b.mode]) || (b.lastMs - a.lastMs) || byText(a.runId, b.runId);
+  // Owner 240: one order for the tracks — the newest-created task first, the same moment by taskKey. A station,
+  // a colour or the latest activity never reorders them.
   const projects = [...byProject].map(([slug, tasks]) => ({
     key: slug,
     name: names.get(slug) ?? tasks[0].projectName ?? slug,
-    tasks: tasks.sort(compareTasks),
+    tasks: tasks.sort(compareCreated),
     attention: tasks.some((task) => task.mode === "bad" || task.mode === "wait"),
-    lastMs: Math.max(...tasks.map((task) => task.lastMs)),
-  })).sort((a, b) => (Number(b.attention) - Number(a.attention)) || (b.lastMs - a.lastMs) || byText(a.key, b.key));
+    // The project's own place: its newest-created task (Owner 240 — no "something is wrong first" rule any more).
+    createdMs: latest(tasks.map((task) => task.createdMs)),
+  })).sort(compareCreated);
   const taskCount = projects.reduce((sum, project) => sum + project.tasks.length, 0);
-  const crowded = taskCount > 12 || projects.length > 5;
-  for (const project of projects) project.open = !crowded || project.attention;
   const known = (Array.isArray(overview?.projects) ? overview.projects : []).filter((project) => typeof project?.slug === "string").length;
   const truncated = workers?.truncated === true;
   return {
@@ -737,7 +750,6 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
     stations: STATIONS.map((id, index) => ({ id, n: projects.reduce((sum, project) => sum + project.tasks.filter((task) => task.station === index + 1).length, 0) })),
     projects,
     taskCount,
-    crowded,
     projectCount: known,
     restCount: Math.max(0, known - projects.length),
     truncated,
@@ -908,11 +920,27 @@ function decorateNeed(need, rowsById, attached) {
 /** The waiting list's order: the longest wait first (the earliest start), an unknown start last, then the id. */
 const compareWaiting = (a, b) => ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id);
 
+/**
+ * "Being handled" is a task list like the others (Owner 240): the newest-created task first, its taskKey breaking a
+ * tie; an item with no listed task has no creation time and goes last, by its own id.
+ */
+const compareHandled = (a, b) => descNullLast(a.entry?.createdMs ?? null, b.entry?.createdMs ?? null)
+  || byText(a.entry?.key ?? a.id, b.entry?.key ?? b.id);
+
 const dialAnchorOf = (entry) => {
   if (entry.kind === "card") return entry.card.startedMs ?? null;
   const starts = entry.cards.map((card) => card.startedMs).filter((ms) => ms !== null && ms !== undefined);
   return starts.length === 0 ? null : Math.min(...starts);
 };
+
+/**
+ * How long a finished task stays in "Just finished" (Owner 240): two hours, counted from the end of the round
+ * that stands for the task. Anything older is History's.
+ */
+export const RECENT_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+/** The end of the round that stands for a finished task (its own; a review-only task: its latest seat). */
+const representativeEndMs = (entry) => (entry.kind === "card" ? entry.card.terminalMs : entry.terminalMs);
 
 /**
  * The Now page's view model, from the three bodies of one publication. A TASK is one card or row everywhere
@@ -921,9 +949,9 @@ const dialAnchorOf = (entry) => {
  * Lead (it has stopped and an item waits on it: the longest wait first, the ones older than 7 days folded at
  * the end and left out of "the longest wait"), then Being handled (batch 238: the Lead is already on it — a
  * newer round exists or the commit was taken into another branch; neutral, no wait time, no "longest wait"),
- * then Just finished (unsettled deliveries first; a landed delivery is in no section at all), then the lanes
- * grid. Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
- * entry carries its reviewers.
+ * then Just finished (the newest-created task first, only what ended within RECENT_WINDOW_MS; a landed delivery is
+ * in no section at all), then the lanes grid. Counts are tasks. A solo entry carries its stage track (inferred
+ * by model.trackFromRow); a review entry carries its reviewers.
  */
 export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
   const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
@@ -948,7 +976,9 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   // 238: three kinds, ONE judgement (primary.waitKind) — waiting (the section below), being handled (its own
   // section, neutral, no wait time), landed (in no section at all; History and lead_preflight carry it).
   const waitingNow = waiting.filter((item) => item.waitKind === "waiting");
-  const handling = waiting.filter((item) => item.waitKind === "handling").sort(compareWaiting);
+  // "Waiting for the Lead" keeps its own order: the longest wait first (that moment never moves, and the most
+  // urgent must not be folded away). "Being handled" is ordered like every other task list (Owner 240).
+  const handling = waiting.filter((item) => item.waitKind === "handling").sort(compareHandled);
   for (const item of handling) item.durationMs = null; // being handled is not a wait: no dial, never "old"
   const isOld = (item) => item.durationMs !== null && item.durationMs > LEGACY_AFTER_MS;
   const items = waitingNow.filter((item) => !isOld(item)).sort(compareWaiting);
@@ -964,8 +994,15 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
     // progress), then the Starting ones (the list's own order) — they have not ended either.
     active: { entries: vm.running.entries.filter((entry) => !waitingEntries.has(entry)) },
     starting: { count: vm.starting.count, cards: vm.starting.cards },
-    // Landed deliveries are in no section of this page (238), even without an attention item.
-    recent: { entries: vm.finished.entries.filter((entry) => !waitingEntries.has(entry) && entry.landed !== true) },
+    // Landed deliveries are in no section of this page (238), even without an attention item; "Just finished"
+    // holds only what ended within the last two hours (240) — an end time nobody can read is not inside it.
+    recent: {
+      entries: vm.finished.entries.filter((entry) => {
+        if (waitingEntries.has(entry) || entry.landed === true) return false;
+        const endedMs = representativeEndMs(entry);
+        return endedMs !== null && refMs - endedMs <= RECENT_WINDOW_MS;
+      }),
+    },
     lanes: lanesOf(overview),
   };
 }

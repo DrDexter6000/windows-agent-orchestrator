@@ -318,13 +318,12 @@ test("M5 small labels: rounds when there are several, reviewers when there are s
   assert.equal(taskOf(vm, "run_l2").reviewers, null);
 });
 
-test("M6 the projects: the ones with trouble or waiting first, the rest by the latest activity; the project line counts live things", async () => {
+test("M6 (240) the projects: ordered by their newest-created task, newest first; a project's trouble does not lift it; the project line counts live things", async () => {
   const vm = await mapVm();
-  assert.deepEqual(vm.projects.map((project) => project.key), ["shop-api", "docs-site"]);
-  assert.equal(vm.projects[0].attention, true);
-  assert.equal(vm.projects[1].attention, false);
-  assert.equal(vm.projects[0].tasks.length, 6);
-  assert.equal(vm.projects[0].name, "shop-api");
+  assert.deepEqual(vm.projects.map((project) => project.key), ["docs-site", "shop-api"], "docs-site's newest task was created 5m ago, shop-api's 12m ago");
+  assert.deepEqual(vm.projects.map((project) => project.attention), [false, true], "something wrong inside does not reorder the projects");
+  assert.equal(vm.projects[1].tasks.length, 6);
+  assert.equal(vm.projects[1].name, "shop-api");
   assert.equal(vm.restCount, 0, "every project is drawn");
 });
 
@@ -345,20 +344,42 @@ function crowdedSnapshot(projectCount, perProject, { trouble = [] } = {}) {
   return snapshotOf({ runs, projects });
 }
 
-test("M7 the fold rule: more than 12 tasks or more than 5 projects folds the calm projects (default); one with trouble or waiting always stays open; a calm crowd of a few does not fold", async () => {
+test("M7 (240) the map's default is FOLDED for every project: the old 'more than 12 tasks / more than 5 projects' rule and its 'a project with trouble stays open' exception are gone — a calm crowd of a few behaves the same", async () => {
   const calm = await mapVm(await chain(crowdedSnapshot(3, 2)));
-  assert.equal(calm.crowded, false);
-  assert.ok(calm.projects.every((project) => project.open), "6 tasks, 3 projects: everything open");
+  assert.equal(calm.crowded, undefined, "the crowd rule is gone from the view model");
+  assert.ok(calm.projects.every((project) => !("open" in project)), "6 tasks, 3 projects: still no project opens by itself");
   const manyProjects = await mapVm(await chain(crowdedSnapshot(6, 1, { trouble: [4] })));
-  assert.equal(manyProjects.crowded, true, "more than 5 projects");
-  assert.deepEqual(manyProjects.projects.map((project) => [project.key, project.open]), [["proj-4", true], ["proj-0", false], ["proj-1", false], ["proj-2", false], ["proj-3", false], ["proj-5", false]]);
+  assert.equal(manyProjects.projects.length, 6);
+  assert.ok(manyProjects.projects.every((project) => !("open" in project)), "more than 5 projects, one with a failure: still folded by default");
+  assert.equal(manyProjects.projects.at(-1).key, "proj-4", "the project in trouble sorts by its newest task (50m old), not by the trouble");
+  assert.equal(manyProjects.projects.at(-1).attention, true, "and it does not open itself either");
   const manyTasks = await mapVm(await chain(crowdedSnapshot(2, 7)));
-  assert.equal(manyTasks.crowded, true, "more than 12 tasks");
-  assert.ok(manyTasks.projects.every((project) => !project.open));
-  const twelve = await mapVm(await chain(crowdedSnapshot(2, 6)));
-  assert.equal(twelve.crowded, false, "12 tasks and 2 projects is not crowded (the rule is 'more than')");
-  const fiveProjects = await mapVm(await chain(crowdedSnapshot(5, 1)));
-  assert.equal(fiveProjects.crowded, false, "5 projects is not crowded");
+  assert.ok(manyTasks.projects.every((project) => !("open" in project)), "more than 12 tasks: folded just the same");
+});
+
+test("M11 (240) a project's tracks are ordered by when each TASK was created — newest first, the same moment by taskKey; a station or the latest activity never reorders them, and a redraw is identical", async () => {
+  const runsOf = () => [
+    snapLive("run_t_old", { title: "Old task", startedAt: ago(5 * HOUR) }),
+    snapLive("run_t_new", { title: "New task", startedAt: ago(2 * MIN) }),
+    snapLive("run_t_mid", { title: "Mid task", startedAt: ago(HOUR) }),
+    snapLive("run_tie_b", { title: "Tie B", startedAt: ago(3 * HOUR) }),
+    snapLive("run_tie_a", { title: "Tie A", startedAt: ago(3 * HOUR) }),
+    // A delivered task at the Lead's station, created 4h ago: its station does not lift it over the newer ones.
+    snapRun("run_t_delivered", { title: "Delivered task", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: snapDelivery({ commit: COMMIT("d"), settledAt: ago(3 * HOUR) }) }),
+  ];
+  const order = ["run_t_new", "run_t_mid", "run_tie_a", "run_tie_b", "run_t_delivered", "run_t_old"];
+  const vm = await mapVm(await chain(snapshotOf({ runs: runsOf() })));
+  assert.deepEqual(vm.projects[0].tasks.map((task) => task.runId), order, "2m, 1h, 3h (taskKey order), 3h, 4h, 5h");
+  assert.deepEqual(vm.projects[0].tasks.map((task) => task.createdMs), [2, 60, 180, 180, 240, 300].map((m) => GEN_MS - m * MIN));
+  assert.equal(vm.projects[0].createdMs, GEN_MS - 2 * MIN, "the newest task is what places the project");
+  // A redraw of the same bodies draws the same order (the same moment is broken by taskKey, never by luck).
+  const again = await mapVm(await chain(snapshotOf({ runs: runsOf() })));
+  assert.deepEqual(again.projects[0].tasks.map((task) => task.runId), order);
+  // New activity inside the oldest task does not move it.
+  const busyRuns = runsOf();
+  busyRuns.find((run) => run.runId === "run_t_old").lastEffectAt = ago(MIN);
+  const busyVm = await mapVm(await chain(snapshotOf({ runs: busyRuns })));
+  assert.deepEqual(busyVm.projects[0].tasks.map((task) => task.runId), order, "a minute-old effect on the 5h-old task changes nothing");
 });
 
 test("M8 projects with nothing live are not drawn: they are the 'N more projects' line", async () => {
