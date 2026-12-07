@@ -116,7 +116,9 @@ export function correctNextStep(surface, situation, detail = null) {
       : `Continuation eligibility was refused (${reason}); the run was NOT stopped. You can wait for it to reach a terminal state and then use run_continue, or stop it yourself with run_stop.`;
   }
   if (situation === "not_correctable") {
-    return "This lane or this run has no in-flight correction channel. To stop the run and continue it in one call, pass stopThenContinue: true together with observedSeq (your current transcript position); eligibility for the continuation is checked before anything is stopped.";
+    return surface === "cli"
+      ? "This lane or this run has no in-flight correction channel, so this is the way to correct it now: rerun with --stop-then-continue --observed-seq N (N = the observedSeq that wao status prints). The stop is verified and the continuation resumes the same conversation in the same worktree, so the worker's edits and context are kept; eligibility is checked before anything is stopped. Waiting for the run to end instead costs a whole round: it delivers without your correction."
+      : "This lane or this run has no in-flight correction channel, so this is the way to correct it now: call again with stopThenContinue: true and observedSeq (run_status activitySummary.observedSeq). The stop is verified and the continuation resumes the same conversation in the same worktree, so the worker's edits and context are kept; eligibility is checked before anything is stopped. Waiting for the run to end instead costs a whole round: it delivers without your correction.";
   }
   return null;
 }

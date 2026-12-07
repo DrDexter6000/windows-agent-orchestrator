@@ -335,6 +335,20 @@ test("B165-RC-6b: stop refused because the run is already terminal maps to termi
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 
+test("B165-RC-6b: not_correctable nextStep presents stop-then-continue as the way to correct now, per surface", () => {
+  const mcp = correctNextStep("mcp", "not_correctable");
+  const cli = correctNextStep("cli", "not_correctable");
+  for (const s of [mcp, cli]) {
+    assert.match(s, /this is the way to correct it now/);
+    assert.match(s, /edits and context are kept/);
+    assert.match(s, /costs a whole round/);
+  }
+  assert.match(mcp, /stopThenContinue: true/);
+  assert.match(mcp, /run_status activitySummary\.observedSeq/);
+  assert.match(cli, /--stop-then-continue --observed-seq N/);
+  assert.doesNotMatch(cli, /stopThenContinue: true/);
+});
+
 test("B165-RC-7: an UNVERIFIED stop never continues → stopped_not_continued", async () => {
   const repo = makeRepo();
   const dir = mkdtempSync(join(tmpdir(), "wao-b165-rc-unver-"));
