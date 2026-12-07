@@ -1236,3 +1236,88 @@ test("X17 (236b) the Now page's old Need-you landing is gone from the fragment t
   assert.ok(!("section" in model.parseHash("#now")), "the page state has no section");
   assert.equal(views236.focusSection, undefined);
 });
+
+// =====================================================================
+// Y) 第 238 批 — "等主控处理"拆成三类：真在等 / 主控在处理 / 已落地（服务端出事实）
+// =====================================================================
+
+/**
+ * The 238 shop: one delivery nobody touched, one the Lead is already on (a newer round), one whose commit
+ * was taken into another branch, and one already landed while nobody recorded the decision.
+ */
+function shop238() {
+  const runs = [
+    snapRun("run_wait", { title: "Waiting one", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 7 }) }),
+    snapRun("run_handled", { title: "Handled one", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 8 }) }),
+    // The newer round already ended: the task is finished, so the item it carries is listed (a task whose new
+    // round is still going is a Running card instead — one task is drawn in exactly one section).
+    snapRun("run_next", { title: "Handled one, round 2", lineageRootRunId: "run_handled", taskType: "code", startedAt: ago(HOUR), terminalAt: ago(30 * MIN) }),
+    snapLive("run_busy", { title: "Busy elsewhere", startedAt: ago(20 * MIN), lastEffectAt: ago(MIN) }),
+    snapRun("run_plain", { title: "Plain done", terminalAt: ago(90 * MIN) }), // one plain finished task: "Just finished" still exists
+    snapRun("run_merged", {
+      title: "Merged one", deliveryRequested: true, terminalAt: ago(2 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("c"), settledAt: ago(3 * HOUR), settledSeq: 9, branches: { landed: false, landedBranch: null, mergedBranch: "integration" } }),
+    }),
+    snapRun("run_landed", {
+      title: "Landed one", deliveryRequested: true, terminalAt: ago(2 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("d"), settledAt: ago(3 * HOUR), settledSeq: 10, branches: { landed: true, landedBranch: "main", mergedBranch: null } }),
+    }),
+  ];
+  return snapshotOf({ runs });
+}
+
+test("Y1 (238) 事项分类：真在等的 handling 为 null、主控在处理的两件各带自己的证据、已落地的三栏都不列；件数只数真在等的", async () => {
+  const { attention, overview } = await chain(shop238());
+  const byKind = (id) => attention.decide.find((item) => item.id === id) ?? null;
+  assert.deepEqual(byKind("awaiting_decision:run_wait")?.handling, null, "没人碰过：真在等");
+  assert.deepEqual(byKind("awaiting_decision:run_handled")?.handling, { kind: "newer_run", evidence: "run_next" }, "同一件事里有更新的一轮");
+  assert.deepEqual(byKind("awaiting_decision:run_merged")?.handling, { kind: "merged_elsewhere", evidence: "integration" }, "提交收进了别的本地分支");
+  assert.equal(byKind("awaiting_decision:run_landed"), null, "已落地的不进任何一栏");
+  assert.deepEqual(overview.counts.decide, { open: 1, unknown: 0 }, "橙色只给真在等的（D）");
+});
+
+test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'刚结束'前面；中性色、不计等待时间；已落地的不在任何一节", async () => {
+  const bodies = await chain(shop238());
+  const vm = await nowVmOf({ bodies });
+  assert.equal(vm.wait.total, 1, "等主控处理只剩真在等的那件");
+  assert.equal(vm.handling.total, 2, "主控在处理两件");
+  assert.equal(vm.wait.sinceMs, Date.parse(ago(3 * HOUR)), "最久已等只看真在等的");
+  for (const item of vm.handling.items) {
+    assert.equal(item.face.tone, "idle", "中性色");
+    assert.equal(item.durationMs, null, "不计等待时间");
+  }
+  const recentTitles = vm.recent.entries.map((entry) => (entry.kind === "group" ? entry.title : entry.card.title));
+  assert.ok(!recentTitles.includes("Landed one"), "已落地的不进'刚结束'");
+  assert.ok(!recentTitles.includes("Waiting one") && !recentTitles.includes("Handled one"), "等待 / 在处理的任务各在自己的节里，不重复出现");
+
+  const en = region();
+  renderMain(en, vm, "en", ui236(), recorder());
+  assert.deepEqual(secTitles(en), ["Running", "Waiting for the Lead", "Being handled", "Just finished", "AIs"], "节序：等主控处理 → 主控在处理 → 刚结束 → 车道");
+  assert.deepEqual(byClass(en, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04", "05"]);
+  const handlingSec = byClass(en, "sec").find((sec) => byTag(sec, "b")[0].textContent === "Being handled");
+  assert.equal(byTag(handlingSec, "span").length, 1, "这一节没有'最久已等'的表盘");
+  const subWords = byClass(en, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
+  assert.deepEqual(subWords, ["glm-pro · Being handled: a newer round exists", "glm-pro · Being handled: taken into integration"]);
+  const squares = byClass(en, "rows")[1].children.map((row) => byClass(row, "sym")[0].className);
+  assert.ok(squares.every((cls) => cls.includes("sym-idle")), "每行都是中性色方块");
+  // 语言：中文的节名与状态字。
+  const zh = region();
+  renderMain(zh, vm, "zh", ui236(), recorder());
+  assert.deepEqual(secTitles(zh), ["正在干", "等主控处理", "主控在处理", "刚结束", "AI"]);
+  const zhWords = byClass(zh, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
+  assert.deepEqual(zhWords, ["glm-pro · 主控在处理：已有新一轮", "glm-pro · 主控在处理：已收进 integration"]);
+});
+
+test("Y3 (238) 全景：主控处理这一站用同一份分类——真在等的橙/红、在处理的中性色、已落地的不画；'现在'页与全景件数一致", async () => {
+  const bodies = await chain(shop238());
+  const vm = await nowVmOf({ bodies });
+  const pano = workers.buildPano(bodies, { refMs: GEN_MS });
+  const tasks = pano.projects.flatMap((project) => project.tasks);
+  assert.equal(tasks.some((task) => task.title === "Landed one"), false, "已落地的不画");
+  assert.equal(pano.stations[4].n, vm.wait.total + vm.handling.total, "主控处理站 = 真在等 + 在处理");
+  const waitTask = tasks.find((task) => task.runId === "run_wait");
+  const handledTasks = tasks.filter((task) => task.station === 5 && task.mode !== "wait");
+  assert.deepEqual([waitTask?.station, waitTask?.mode], [5, "wait"], "真在等的照旧停在主控处理站、橙色");
+  assert.deepEqual(handledTasks.map((task) => task.mode).sort(), ["handling", "handling"], "在处理的两个都是中性色");
+  assert.ok(handledTasks.every((task) => task.when.kind === "handling"), "理由来自服务端的事实");
+});

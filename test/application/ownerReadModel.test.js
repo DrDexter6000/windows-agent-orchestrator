@@ -2798,6 +2798,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       // 第 140b 批：交付、失败、额度、谱系。
       "capacity", "delivery", "failure", "legalDecision", "lineageRootConflict", "lineageRootRunId",
       "supersessionUndeterminable", "supersededByRunId",
+      // 第 238 批：谱系根转录里的 run.lineage_closed 时间。
+      "lineageClosedAt",
     ].sort();
     assert.equal(snap.runs.length, 2, "夹具前提：一个可读运行 + 一个读不出的运行");
     for (const run of snap.runs) {
@@ -2806,8 +2808,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       // 交付对象也是白名单：deliveryRef 的其余字段（worktreePath 等）不整包透传。
       if (run.delivery !== null) {
         assert.deepEqual(Object.keys(run.delivery).sort(), [
-          "acceptance", "ambiguous", "branchPresent", "changedCount", "commit", "isolationFailure", "packagingFailure", "settledAt",
-          "settledSeq", "settlement", "verification",
+          "acceptance", "ambiguous", "branchPresent", "branches", "changedCount", "commit", "isolationFailure", "packagingFailure",
+          "settledAt", "settledSeq", "settlement", "verification",
         ], `${run.runId} 的 delivery 键集`);
         assert.deepEqual(Object.keys(run.delivery.settlement).sort(), ["reason", "status"]);
         assert.deepEqual(Object.keys(run.delivery.acceptance).sort(), ["decidedAt", "decidedSeq", "status"]);
@@ -2826,6 +2828,7 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       packagingFailure: null,
       isolationFailure: null,
       branchPresent: null, // 项目仓库不存在 → 没有分支观测
+      branches: null, // 第 238 批：仓库读不出 → 落点不给结论
     });
     assert.equal(runOf(snap, "run_leak").failure, null, "没失败就没有失败事实");
     assert.equal(runOf(snap, "run_leak").capacity, null);
@@ -2855,6 +2858,83 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       assert.ok(!ABSOLUTE_PATH_SHAPE.test(str), `快照字符串出现了绝对路径形状：${JSON.stringify(str)}`);
     }
     assert.ok(!JSON.stringify(snap).includes("repos"), "连转义后的形式也不得出现");
+  } finally {
+    s.cleanup();
+  }
+});
+
+// ===== 13. 第 238 批：交付提交落在哪些本地分支上（真实临时仓库）+ 谱系关闭时间 =====
+
+test("第 238 批：delivery.branches —— 提交收进另一条本地分支 → mergedBranch；收进默认分支 → landed（wao/run_* 分支不参与）；读不出就是 null", async () => {
+  const s = makeStore();
+  const repos = [];
+  try {
+    const repo = makeRepo("wao-owner-rm-branches-");
+    repos.push(repo);
+    // 两个运行各自一趟 wao/<runId> 分支；只有 run_chain 的提交被收进 integration。
+    const chain = buildCommittedParent(repo, "run_chain");
+    const land = buildCommittedParent(repo, "run_land");
+    git(`branch integration ${chain.deliveryCommit}`, repo);
+    git(`merge --ff-only ${land.deliveryCommit}`, repo); // 默认分支（main）收进 run_land 的提交
+    const P = { slug: "repo-33333333", name: "repo", key: repo };
+    s.writeProject(P);
+    const deliveryRef = (runId, commit, base) => ({
+      schemaVersion: 1, kind: "git_commit", runId,
+      baseCommit: base, deliveryCommit: commit, branch: `wao/${runId}`, worktreePath: join(repo, ".wao-worktrees", runId),
+      allowedPaths: ["keep.txt"], changedFiles: ["keep.txt"],
+      verification: { status: "passed", commands: ["node --test"], verifiedCommit: commit, results: [] },
+      acceptance: { status: "pending", reviewerType: "lead_agent" },
+      integration: { status: "pending", targetCommit: null },
+    });
+    for (const [runId, built] of [["run_chain", chain], ["run_land", land]]) {
+      const b = builder(runId);
+      head(b, { at: T0, deliveryRequested: true, cwd: repo, project: projectFact(P), worktreePath: built.wt });
+      working(b, { at: T0 + 3000 });
+      const ref = deliveryRef(runId, built.deliveryCommit, built.base);
+      b.clock(T0 + 4000).add("run.delivery_created", { delivery: ref });
+      b.clock(T0 + 4500).add("run.delivery_verification_passed", { deliveryCommit: ref.deliveryCommit, delivery: ref });
+      terminal(b, { at: T0 + 5000 });
+      s.write(s.bucket(P.slug), runId, b.events);
+    }
+    const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    assert.deepEqual(runOf(snap, "run_chain").delivery.acceptance.status, "pending", "夹具前提：还没裁决");
+    assert.deepEqual(runOf(snap, "run_chain").delivery.branches, {
+      landed: false, landedBranch: null, mergedBranch: "integration",
+    }, "提交是 integration 分支头的祖先；自己的 wao/<runId> 分支不算'别的分支'");
+    assert.deepEqual(runOf(snap, "run_land").delivery.branches, {
+      landed: true, landedBranch: "main", mergedBranch: null,
+    }, "默认分支（main）已收进它；integration 里没有它");
+    // 分支头 / 提交形状的读取结果不重复问 git：同一轮里再快照一次，事实不变。
+    assert.deepEqual(runOf(model.snapshot({ now: NOW + 1000 }), "run_chain").delivery.branches, runOf(snap, "run_chain").delivery.branches);
+  } finally {
+    s.cleanup();
+    for (const repo of repos) rmrfRetry(repo);
+  }
+});
+
+test("第 238 批：lineageClosedAt —— 根转录里的 run.lineage_closed 时间；谱系成员从根的转录取；没有就是 null", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const closedAt = T0 + 6000;
+    const root = builder("run_root");
+    head(root, { at: T0 });
+    working(root, { at: T0 + 3000 });
+    terminal(root, { at: T0 + 5000, state: "failed" });
+    root.clock(closedAt).add("run.lineage_closed", { rootRunId: "run_root", reason: "dead end", reasonSha256: "b".repeat(64) });
+    const child = builder("run_child");
+    head(child, { at: T0 + 1000, parentRunId: "run_root" });
+    working(child, { at: T0 + 4000 });
+    terminal(child, { at: T0 + 5000, state: "failed" });
+    s.write(s.bucket(ALPHA.slug), "run_root", root.events);
+    s.write(s.bucket(ALPHA.slug), "run_child", child.events);
+    const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_root").lineageClosedAt, iso(closedAt), "根自己转录里的那条事件");
+    assert.equal(runOf(snap, "run_child").lineageClosedAt, iso(closedAt), "成员从根转录取（事件写在根里）");
   } finally {
     s.cleanup();
   }

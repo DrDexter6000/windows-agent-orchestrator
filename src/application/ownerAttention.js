@@ -32,6 +32,10 @@
 //   自相矛盾、读不出时是 null（"未知"）。consult_split 另带 seatRunIds：会审的全部席位运行
 //   （evidence 只列给了结论的席位；牵涉的 worker = runIds 的被审运行 + seatRunIds）。
 //   resolvedAt 与 resolution 只在 resolved 时有；此时 evidence 末尾多一条解除证据。
+//   第 238 批：未了结的主控事项（consult_split、verification_failed / unavailable、
+//   delivery_ambiguous、awaiting_decision、failed）另带 handling：null（真在等）或
+//   { kind: "newer_run" | "merged_elsewhere", evidence }（主控在处理：evidence 是更新的那个
+//   runId，或收进它的那条本地分支名）。见下"主控在处理"。
 //   个别种类带自己的字段：额度事项带 laneKey 与 capacityCode（quota_exhausted |
 //   rate_limited | overloaded，最后一次观测的码）；failed 事项带 failure（快照里的
 //   failure.{category, code}），未了结时再带 followUp 与 followUpRuns（exists | none | unknown，见
@@ -63,6 +67,21 @@
 //   - failed：since 与证据是失败的终态时刻。
 //   - silent / process_only：since 与证据是 quietSince。
 //
+// 第 238 批：主控在处理（handling）与已落地（不列）。三种事分开，不混在一个"等主控处理"里：
+//   - 真在等：未了结、handling 为 null 的主控事项；
+//   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since 的运行
+//     （续修、新一轮、给这次交付派的审查都算；事项自己的运行 / 证据 / 席位不算），或
+//     （2）交付提交是某个别的本地分支头的祖先（快照 delivery.branches.mergedBranch，
+//     不含本运行的 wao/<runId>、也不含任何 wao/run_* 分支）。两种证据都在时
+//     merged_elsewhere 先说话。仓库读不出 → 两条 git 证据都无从谈起，handling 按
+//     newer_run 或 null 给，不当作"没收进去"（读模型给的 delivery.branches 是 null）。
+//   - 已落地：交付提交已是**默认分支**头的祖先（delivery.branches.landed）、这次交付还没
+//     裁决——不进 decide 任何一栏（历史页写"已落地 · 没记收下"，lead_preflight 单列一行）。
+//     B 优先于 A：同时算"已落地"与"在处理"的按已落地处理。
+//   上述两件事实都由快照给出（读模型现查 git），这里只做分组与比较。
+//   counts.decide 只数真在等的那批（handling 为 null）；counts.anomalies 照旧数全部未了结
+//   异常（失败本身仍是一条异常）。
+//
 // 解除与它的证据（evidence 里多出的那一条）：
 //   - decided：delivery.acceptance.status 是 accepted / rejected，resolvedAt = decidedAt。
 //   - superseded：supersededByRunId 非空，resolvedAt 取取代者的 decidedAt，取代者不在快照
@@ -74,8 +93,11 @@
 //     时刻之后完成；多个取最早的那个，resolvedAt = 它的 terminalAt。failed 的"后续"
 //     （解除用的后续成功，与未了结时的 followUp: exists）还要求后续运行在失败运行的
 //     terminalAt 之后才开始（startedAt >= terminalAt）：并发跑着的兄弟运行不算后续。
-//   同一事项多种解除并存时按上面的先后取第一种。awaiting_decision 只认 decided 与
-//   superseded；consult_split 不认 reverify_passed。
+//   - lineage_closed（第 238 批）：主控关掉了这条谱系——根转录里有 run.lineage_closed
+//     （`wao runs lineage-close`），谱系里各运行的 failed 事项了结，resolvedAt = 那条事件
+//     的时间（根的运行 id 作证据）。只用于 failed；席位自己就是谱系根时同样适用。
+//   同一事项多种解除并存时按上面的先后取第一种（lineage_closed 排最后）。
+//   awaiting_decision 只认 decided 与 superseded；consult_split 不认 reverify_passed。
 //
 // unknown 的来历（都不是"已了结"，也都不带 resolvedAt / resolution）：
 //   - 交付类事项（awaiting_decision 除外，它本来就要求待裁决）：delivery.acceptance.status
@@ -158,11 +180,20 @@ export const OWNER_ATTENTION_ANOMALY_KINDS = Object.freeze(["failed", "silent", 
 /** 事项种类的闭集 = decide 栏的 + anomalies 栏的（quota_exhausted 两栏都有，只算一种）。 */
 export const OWNER_ATTENTION_KINDS = Object.freeze([...new Set([...OWNER_ATTENTION_DECIDE_KINDS, ...OWNER_ATTENTION_ANOMALY_KINDS])]);
 export const OWNER_ATTENTION_STATES = Object.freeze(["open", "unknown", "resolved"]);
-export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze(["decided", "superseded", "reverify_passed", "later_success"]);
+export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze(["decided", "superseded", "reverify_passed", "later_success", "lineage_closed"]);
 /** failed 事项的后续：exists 有链到它的后续运行（followUpRuns 带各自当前状态）；none 有证据表明没有；unknown 证据不足。 */
 export const OWNER_ATTENTION_FOLLOW_UPS = Object.freeze(["exists", "none", "unknown"]);
 /** followUpRuns 至多带这么多个（最近开始的，按开始先后，最新的在最后）。 */
 export const OWNER_ATTENTION_FOLLOW_UP_RUNS_MAX = 5;
+/**
+ * 第 238 批：参与"主控在处理"判定的主控事项——5 类交付 / 会审 decide 事项，加上 failed。
+ * 额度事项（quota_exhausted）不是"等主控拍板"的事，不参与。
+ */
+export const OWNER_ATTENTION_HANDLING_KINDS = Object.freeze([
+  "consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision", "failed",
+]);
+/** 主控在处理（handling.kind）的两种证据：更新的运行（evidence = runId）、别的本地分支（evidence = 分支名）。 */
+export const OWNER_ATTENTION_HANDLING_EVIDENCE = Object.freeze(["newer_run", "merged_elsewhere"]);
 
 /** 交付或会审事项：Workers 默认范围里，只有它们能把一个终态超过 24 小时的运行带进来。 */
 const DELIVERY_CONSULT_KINDS = new Set([
@@ -395,8 +426,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   const runsById = new Map(runs.map((run) => [run.runId, run]));
   // 快照是否"读得全"：没有读不出的运行、没有谱系声明冲突的运行——"没有后续"的证据要以此为前提。
   const censusComplete = runs.every((run) => run.availability === "ok" && run.lineageRootConflict !== true);
-  const decide = [];
-  const anomalies = [];
+  // 第 238 批：这两栏在补"主控在处理"时整份重建（已落地的主控事项不留下），所以是 let。
+  let decide = [];
+  let anomalies = [];
   const counts = emptyCounts();
   // slug → { slug, …计数字段 }。快照的项目行先各建一份（没有运行的也如实是 0）。
   const projectCounts = new Map();
@@ -519,9 +551,19 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
         ? null
         : earliestSuccess(runs, (other) => isLaterFollowUp(other, run, failedAtMs), failedAtMs);
       const acceptance = delivery?.acceptance ?? null;
+      // 第 238 批：主控关掉了这条谱系（根转录里的 run.lineage_closed）→ failed 事项了结，
+      // resolvedAt 取那条事件的时间。已有解除方式（后续成功、裁决）先说话，它排最后。
+      const closedAt = text(run.lineageClosedAt);
+      const lineageClosed = closedAt === null
+        ? null
+        : {
+          resolution: "lineage_closed",
+          resolvedAt: closedAt,
+          evidence: evidenceOf(text(run.lineageRootRunId) ?? run.runId, closedAt),
+        };
       const resolution = success !== null
         ? success
-        : isDecided(acceptance) ? decisionOf(run.runId, acceptance) : null;
+        : isDecided(acceptance) ? decisionOf(run.runId, acceptance) : lineageClosed;
       const listed = resolution === null
         ? withinWindow(failedAtMs, now, OWNER_ATTENTION_WINDOW_MS)
         : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
@@ -643,6 +685,70 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     }
   }
 
+  // —— 第 238 批：主控在处理 / 已落地（只看未了结的主控事项）——
+  //
+  // 事实全在快照里，这里只做分组与比较：
+  //   - newer_run：同一个 taskKey 里，有一个在事项证据时刻（since）之后才开始的运行
+  //     （续修、新一轮、给这次交付派的审查都算）。事项自己挂着的运行、它自己的证据
+  //     运行与全部席位都不算"更新的"——它们是这件事本身；
+  //   - merged_elsewhere：交付提交已是某个**别的本地分支**头的祖先（快照的
+  //     delivery.branches.mergedBranch；wao/run_* 分支不参与，仓库读不出就是 null）；
+  //   - 已落地：交付提交已是默认分支头的祖先（delivery.branches.landed），且这次交付
+  //     还没有裁决——不进任何一栏（历史页与 lead_preflight 管），B 优先于 A。
+  // 两种证据同时在场时 merged_elsewhere 先说话（它点名收进了哪条分支）。仓库读不出时
+  // merged_elsewhere 无从谈起、handling 按 newer_run 或 null 给，不当作"没收进去"。
+  const seatByRun = consultBySeatRun(snapshot);
+  const taskKeyByRun = new Map();
+  const runsByTask = new Map();
+  for (const run of runs) {
+    const taskKey = taskKeyOf(run, runsById, seatByRun, new Set(), 0);
+    taskKeyByRun.set(run.runId, taskKey);
+    if (!runsByTask.has(taskKey)) runsByTask.set(taskKey, []);
+    runsByTask.get(taskKey).push(run);
+  }
+  /** 同一件事里在 since 之后才开始的最晚一个运行（排除事项自己的运行与证据）；没有就 null。 */
+  const newerRunOf = (item) => {
+    const sinceMs = msOf(item.since);
+    const taskKey = taskKeyByRun.get(item.runIds[0]);
+    if (sinceMs === null || taskKey === undefined) return null;
+    const own = new Set([
+      ...item.runIds,
+      ...(Array.isArray(item.seatRunIds) ? item.seatRunIds : []),
+      ...(Array.isArray(item.evidence) ? item.evidence.map((entry) => entry?.runId).filter((id) => typeof id === "string") : []),
+    ]);
+    let best = null;
+    for (const other of runsByTask.get(taskKey) ?? []) {
+      if (own.has(other.runId)) continue;
+      const startedMs = msOf(other.startedAt);
+      if (startedMs === null || startedMs <= sinceMs) continue;
+      if (best === null || startedMs > best.startedMs || (startedMs === best.startedMs && other.runId < best.runId)) {
+        best = { runId: other.runId, startedMs };
+      }
+    }
+    return best === null ? null : { kind: "newer_run", evidence: best.runId };
+  };
+  /** 给一栏事项补 handling；已落地的主控事项不留下。 */
+  const annotateHandling = (list) => {
+    const kept = [];
+    for (const item of list) {
+      if (item.state === "resolved" || !OWNER_ATTENTION_HANDLING_KINDS.includes(item.kind)) {
+        kept.push(item);
+        continue;
+      }
+      const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
+      // 已落地（B 优先于 A）：交付提交在默认分支上、还没裁决——看板不列它。
+      if (item.kind !== "failed" && branches?.landed === true) continue;
+      const mergedBranch = text(branches?.mergedBranch);
+      item.handling = mergedBranch !== null
+        ? { kind: "merged_elsewhere", evidence: mergedBranch }
+        : newerRunOf(item);
+      kept.push(item);
+    }
+    return kept;
+  };
+  decide = annotateHandling(decide);
+  anomalies = annotateHandling(anomalies);
+
   decide.sort(bySince);
   anomalies.sort(bySince);
 
@@ -662,13 +768,21 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   // —— decide / anomalies 的 open 数与 unknown 数：直接数上面两张表 ——
   // 每个项目一行：事项归属的每个项目都计（跨项目额度 / 会审事项在两边都算，与
   // /api/attention?project=X 能查到它一致）。
-  for (const [items, key] of [[pendingDecide, "decide"], [pendingAnomalies, "anomalies"]]) {
-    for (const item of items) {
-      counts[key][item.state] += 1;
-      for (const slug of item.projectSlugs) {
-        const project = countsFor(slug);
-        if (project !== null) project[key][item.state] += 1;
-      }
+  // 第 238 批：已经有主控在处理（handling 非空）的 decide 事项不算"等主控拍板"的件数——
+  // 橙色只给真在等的；异常栏照旧全数（失败本身仍然是一条异常）。
+  for (const item of pendingDecide) {
+    if (item.handling !== null && item.handling !== undefined) continue;
+    counts.decide[item.state] += 1;
+    for (const slug of item.projectSlugs) {
+      const project = countsFor(slug);
+      if (project !== null) project.decide[item.state] += 1;
+    }
+  }
+  for (const item of pendingAnomalies) {
+    counts.anomalies[item.state] += 1;
+    for (const slug of item.projectSlugs) {
+      const project = countsFor(slug);
+      if (project !== null) project.anomalies[item.state] += 1;
     }
   }
 

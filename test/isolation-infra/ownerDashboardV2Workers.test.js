@@ -270,7 +270,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   const { workers: body } = await getShop();
   const row = (id) => body.workers.find((r) => r.runId === id);
   assert.equal(row("run_rev").delivery.commit, COMMIT("a"));
-  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "branchPresent", "changedCount", "commit", "settlement", "verification"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain");
+  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain, and the 238 landed fact");
   assert.equal(row("run_rev").delivery.changedCount, 11);
   assert.deepEqual(row("run_sol").consult, { groupId: "shop-api:consult_order", seatsIn: 2, seatsTotal: 3, finished: false, q1: "PASS" }, "a seat that has answered carries its own verdict, and the group is not finished while kimi runs");
   assert.deepEqual(row("run_astra").consult.q1, "FIX_FIRST");
@@ -365,7 +365,7 @@ test("W5 the two groups (real rows): Running = associated item first, then the l
   assert.equal(cardOf(vm, "run_quiet").runningMs, 50 * MIN, "elapsed counts to the publication time");
   assert.equal(cardOf(vm, "run_quiet").progressAgoMs, 40 * MIN);
   assert.equal(cardOf(vm, "run_done").endedAgoMs, 3 * HOUR);
-  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", branch: "present", problem: null });
+  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", landed: false, branch: "present", problem: null });
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1], ["PASS", "FIX_FIRST", null], "a seat card knows its own verdict");
   assert.equal(cardOf(vm, "run_fail").failure, "backend_error");
   // A run with no real work yet sorts by when it started.
@@ -2401,8 +2401,8 @@ test("F2 (143b fix 3, reshaped in 235b) the delivery facts stay with the run: th
     snap.consults[0].seats = [snapSeat("run_sol", "PASS_WITH_NOTES"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", "PASS"), snapSeat("run_mute", null, { runState: "completed", replied: false })];
   });
   const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
-  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 1, verification: "passed", decision: "awaiting", branch: "present", problem: null }, "the count is the transcript's claim, carried verbatim");
-  assert.deepEqual(cardOf(vm, "run_unres").delivery, { commit: "01234567", changedCount: null, verification: "passed", decision: "awaiting", branch: "present", problem: null }, "no count on record: none is shown, none invented");
+  assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 1, verification: "passed", decision: "awaiting", landed: false, branch: "present", problem: null }, "the count is the transcript's claim, carried verbatim");
+  assert.deepEqual(cardOf(vm, "run_unres").delivery, { commit: "01234567", changedCount: null, verification: "passed", decision: "awaiting", landed: false, branch: "present", problem: null }, "no count on record: none is shown, none invented");
   assert.equal(cardOf(vm, "run_cont").delivery.changedCount, 0, "zero is a count too");
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1, cardOf(vm, "run_mute").q1], ["PASS_WITH_NOTES", "FIX_FIRST", "PASS", null], "a seat that answered knows its verdict; a silent one has none");
   // The rows name the outcome and when; the detail names the delivery.

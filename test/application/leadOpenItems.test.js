@@ -46,6 +46,7 @@ import {
 import { BRANCH_CAP, renderDispatchResourceAdvisory } from "../../src/dispatchResourceAdvisory.js";
 import { RECENT_BOUND_EVENT_MS } from "../../src/application/worktreeReclaim.js";
 import { determineRunSettlement } from "../../src/application/runSettlement.js";
+import { containmentOf, createAncestryCache, parseBranchFacts } from "../../src/application/ownerRepoBranches.js";
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
 import {
   deriveProjectBucketSlug,
@@ -1289,4 +1290,192 @@ test("OI-Z2: 读侧意外抛错全部沉降（子收集器内或顶层兜底）�
     });
     assert.deepEqual(badRunDir, []);
   } finally { cleanupDir(root); }
+});
+
+// =====================================================================
+// 第 238 批：默认分支四步认法 + "已落地、还没裁决"一行
+// =====================================================================
+
+const MAIN_HEAD = "a".repeat(40);
+const INTEGRATION_HEAD = "b".repeat(40);
+/** for-each-ref（本地分支 + origin/HEAD）的原始输出形状：`ref\0commit\0symref`。 */
+function headsOut({ heads = [], originHead = null }) {
+  const rows = heads.map((h) => `refs/heads/${h.name}\u0000${h.head}\u0000`);
+  if (originHead !== null) rows.push(`refs/remotes/origin/HEAD\u0000${originHead.head}\u0000refs/remotes/origin/${originHead.name}`);
+  return `${rows.join("\n")}\n`;
+}
+
+test("第 238 批：默认分支的四步认法——origin/HEAD 指向的分支 > 本地 main > 本地 master > 都不下结论；wao/run_* 不参与'别的分支'", () => {
+  const main = { name: "main", head: MAIN_HEAD };
+  const master = { name: "master", head: INTEGRATION_HEAD };
+  // 1) origin/HEAD 指向的分支说了算（哪怕本地同时有 main、master）。
+  assert.deepEqual(parseBranchFacts(headsOut({
+    heads: [main, master, { name: "trunk", head: "c".repeat(40) }],
+    originHead: { name: "trunk", head: "d".repeat(40) },
+  })), {
+    branches: [{ name: "main", head: MAIN_HEAD }, { name: "master", head: INTEGRATION_HEAD }, { name: "trunk", head: "c".repeat(40) }],
+    defaultBranch: "trunk",
+    defaultHead: "c".repeat(40), // 默认分支的**本地**分支头（主控在本机干活）
+  });
+  // 2) 没有 origin/HEAD → 本地 main。
+  assert.equal(parseBranchFacts(headsOut({ heads: [main, master] })).defaultBranch, "main");
+  // 3) 没有 main → 本地 master。
+  assert.equal(parseBranchFacts(headsOut({ heads: [master] })).defaultBranch, "master");
+  const onlyMaster = parseBranchFacts(headsOut({ heads: [master] }));
+  assert.equal(onlyMaster.defaultHead, INTEGRATION_HEAD);
+  // 4) 都没有 → null（不下"已落地"的结论）。
+  assert.deepEqual(parseBranchFacts(headsOut({ heads: [{ name: "feature", head: MAIN_HEAD }] })), {
+    branches: [{ name: "feature", head: MAIN_HEAD }], defaultBranch: null, defaultHead: null,
+  });
+  // origin/HEAD 指向 main、本地没有 main：默认分支仍是 main（名字是事实），但没有本地分支头可比 →
+  // defaultHead null（不拿远端跟踪分支冒充本地默认分支头，"已落地"也不下结论）。
+  const remoteOnly = parseBranchFacts(headsOut({ heads: [master], originHead: { name: "main", head: MAIN_HEAD } }));
+  assert.deepEqual([remoteOnly.defaultBranch, remoteOnly.defaultHead], ["main", null]);
+  // 三百条 wao/run_* 分支不进"别的分支"这个集合；wao/ 下别的分支（主控的集成分支）进。
+  const many = headsOut({ heads: [main, { name: "wao/integration", head: INTEGRATION_HEAD }] });
+  assert.deepEqual(parseBranchFacts(many).branches.map((branch) => branch.name), ["main", "wao/integration"]);
+  const runs = Array.from({ length: 300 }, (_, i) => ({ name: `wao/run_2026010100000${String(i).padStart(5, "0")}aa`, head: MAIN_HEAD }));
+  assert.deepEqual(parseBranchFacts(headsOut({ heads: [main, ...runs] })).branches.map((branch) => branch.name), ["main"]);
+});
+
+test("第 238 批：containmentOf —— landed / mergedBranch 两个事实；默认分支认不出、祖先查不出都给 null（不当作'没收进去'）", async () => {
+  const facts = {
+    branches: [{ name: "main", head: MAIN_HEAD }, { name: "integration", head: INTEGRATION_HEAD }],
+    defaultBranch: "main",
+    defaultHead: MAIN_HEAD,
+  };
+  const exec = (answers) => async (args) => {
+    if (args[0] !== "merge-base") throw new Error(`unexpected: ${args.join(" ")}`);
+    const key = `${args[2]} ${args[3]}`;
+    if (!(key in answers)) throw Object.assign(new Error("not an ancestor"), { code: 1 });
+    if (answers[key] === "boom") throw new Error("git died");
+    return "";
+  };
+  const commit = "1".repeat(40);
+  // 在 main 上 → landed，不是"别的分支"。
+  assert.deepEqual(await containmentOf({
+    execGitFn: exec({ [`${commit} ${MAIN_HEAD}`]: true }), repoRoot: "R", commit, facts, cache: createAncestryCache(),
+  }), { landed: true, landedBranch: "main", mergedBranch: null });
+  // 在 integration 上、不在 main 上 → mergedBranch（landed false）。
+  assert.deepEqual(await containmentOf({
+    execGitFn: exec({ [`${commit} ${INTEGRATION_HEAD}`]: true }), repoRoot: "R", commit, facts, cache: createAncestryCache(),
+  }), { landed: false, landedBranch: null, mergedBranch: "integration" });
+  // 默认分支查不出（git 其它错误）→ landed null；别的分支那条照查。
+  assert.deepEqual(await containmentOf({
+    execGitFn: exec({ [`${commit} ${MAIN_HEAD}`]: "boom", [`${commit} ${INTEGRATION_HEAD}`]: true }), repoRoot: "R", commit, facts, cache: createAncestryCache(),
+  }), { landed: null, landedBranch: null, mergedBranch: "integration" });
+  // 默认分支认不出 → landed null。
+  assert.deepEqual(await containmentOf({
+    execGitFn: exec({}), repoRoot: "R", commit, facts: { ...facts, defaultBranch: null, defaultHead: null }, cache: createAncestryCache(),
+  }), { landed: null, landedBranch: null, mergedBranch: null });
+  // 提交形状不合 → 不拿它去问 git。
+  assert.deepEqual(await containmentOf({ execGitFn: exec({}), repoRoot: "R", commit: "nope", facts, cache: createAncestryCache() }), {
+    landed: null, landedBranch: null, mergedBranch: null,
+  });
+  // 缓存：分支头不动时同一对（分支头, 提交）不重问 git。
+  const calls = [];
+  const counting = createAncestryCache();
+  const counted = async (args) => { calls.push(args); return ""; };
+  await containmentOf({ execGitFn: counted, repoRoot: "R", commit, facts, cache: counting });
+  await containmentOf({ execGitFn: counted, repoRoot: "R", commit, facts, cache: counting });
+  assert.equal(calls.length, 2, "只问一次 main、一次 integration（第二次命中缓存）");
+});
+
+/** 一个"收口未裁决"的运行，交付提交由用例指定。 */
+function settledDelivery(runId, cwd, commit) {
+  const ref = {
+    schemaVersion: 1, kind: "git_commit", runId, baseCommit: BASE, deliveryCommit: commit,
+    branch: `wao/${runId}`, worktreePath: "D:/fake/wt", changedFiles: ["src/a.js"],
+    verification: { status: "passed", commands: [], verifiedCommit: commit, results: [] },
+    acceptance: { status: "pending", reviewerType: "lead_agent" },
+    integration: { status: "pending", targetCommit: null },
+  };
+  return [
+    startedWithDelivery(runId, cwd), running(runId), terminal(runId),
+    { type: "run.delivery_created", runId, agentId: "coder_low", delivery: ref },
+    { type: "run.delivery_verification_passed", runId, agentId: "coder_low", delivery: ref },
+  ];
+}
+
+/** 注入 git：wao/run_* 枚举 + 本地分支头 + merge-base 祖先判定，其它调用一律报错。 */
+function landedGit({ refs, heads, originHead = null, ancestry = {}, branchFactsFail = false }) {
+  const calls = [];
+  return {
+    calls,
+    fn(args) {
+      calls.push(args);
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) {
+        return `${refs.map((ref) => `refs/heads/${ref}`).join("\n")}\n`;
+      }
+      if (args[0] === "for-each-ref") {
+        if (branchFactsFail) throw new Error("branch facts unreadable");
+        return headsOut({ heads, originHead });
+      }
+      if (args[0] === "worktree" && args[1] === "list" && args[2] === "--porcelain") return "";
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        const key = `${args[2]} ${args[3]}`;
+        if (ancestry[key] === true) return "";
+        throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    },
+  };
+}
+
+test("第 238 批：交付提交已在默认分支上、还没裁决 → 单独的'已落地'一行；'等裁决'一行不再重复计它", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-landed-"));
+  try {
+    makeGitRepo(root);
+    const LANDED = "1".repeat(40);
+    const PENDING = "2".repeat(40);
+    const git = landedGit({
+      refs: ["wao/run_landed", "wao/run_pending"],
+      heads: [{ name: "main", head: MAIN_HEAD }, { name: "integration", head: INTEGRATION_HEAD }],
+      ancestry: { [`${LANDED} ${MAIN_HEAD}`]: true },
+    });
+    const { lines } = await runCollect(root, {
+      refs: [],
+      eventsByRun: {
+        run_landed: settledDelivery("run_landed", root, LANDED),
+        run_pending: settledDelivery("run_pending", root, PENDING),
+      },
+      over: { execGitFn: git.fn },
+    });
+    assertLineShape(lines);
+    const landedLine = lines.find((line) => line.includes("landed delivery run(s) not recorded yet"));
+    const awaitingLine = lines.find((line) => line.includes("settled delivery run(s) await a Lead decision"));
+    assert.ok(landedLine, "有'已落地、还没裁决'一行");
+    assert.ok(awaitingLine, "其余照旧在'等裁决'一行");
+    assert.match(landedLine, /^open item: 1 landed delivery run\(s\) not recorded yet \(the commit is already on the default branch; record the decision: run_delivery \/ run_delivery_review\): run_landed$/);
+    assert.match(awaitingLine, /^open item: 1 settled delivery run\(s\) await a Lead decision .*: run_pending/);
+    // 两行不重复计同一个运行。
+    assert.ok(!awaitingLine.includes("run_landed"), "已落地的不再进'等裁决'行");
+    assert.ok(!landedLine.includes("run_pending"), "没落地的不进'已落地'行");
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test("第 238 批：仓库读不出（分支事实读不出）→ 不产生'已落地'一行，运行照旧等裁决（不当作'已落地'）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-landed-fail-"));
+  try {
+    makeGitRepo(root);
+    const LANDED = "1".repeat(40);
+    const git = landedGit({
+      refs: ["wao/run_landed"],
+      heads: [{ name: "main", head: MAIN_HEAD }],
+      ancestry: { [`${LANDED} ${MAIN_HEAD}`]: true },
+      branchFactsFail: true,
+    });
+    const { lines } = await runCollect(root, {
+      refs: [],
+      eventsByRun: { run_landed: settledDelivery("run_landed", root, LANDED) },
+      over: { execGitFn: git.fn },
+    });
+    assertLineShape(lines);
+    assert.equal(lines.find((line) => line.includes("landed delivery run(s) not recorded yet")), undefined);
+    assert.match(lines.find((line) => line.includes("await a Lead decision")), /: run_landed$/);
+  } finally {
+    cleanupDir(root);
+  }
 });
