@@ -409,7 +409,26 @@ function taskFactsOf(members) {
     status: statusOfRepresentative(representative, track, card, review),
     review,
     split: review !== null && review.verdictsDiffer === true,
+    // 240f (Owner's regression): how ROWS and the map's task line name the task — see rowLabelOf; one source.
+    rowLabel: rowLabelOf(card, representative, review),
   };
+}
+
+/**
+ * Batch 240f (Owner's regression): the label a task's ROW (waiting / being handled / just finished / History) and
+ * the map's task line stand for. A task with only reviews and NO work round, whose shown session has two or more
+ * reviewers, names the REVIEW itself ("Review · N reviewers") — one representative seat's lane would read as that
+ * seat's own business and lose "this is a two-reviewer review"; with one reviewer it names that seat's lane (the
+ * 240e lane rule). Every other task names the representative's lane. Language never enters here: the views pick
+ * the words from this descriptor.
+ */
+function rowLabelOf(card, representative, review) {
+  const lane = representative === null ? null : representative.lane;
+  if (card === null && review !== null && (review.seatsTotal >= 2 || lane === null || lane === "")) {
+    return { kind: "review", seatsTotal: review.seatsTotal };
+  }
+  if (lane === null || lane === undefined || lane === "") return { kind: "none" };
+  return { kind: "lane", lane };
 }
 
 /** A delivery review implies its delivery: a task listed only by its seats still draws the map's five cells. */
@@ -871,6 +890,8 @@ function panoTask(entry, primary, refMs) {
     // 240f: the same representative and timer the Now card reads — exposed so a test can prove the pages agree.
     representative: rep === null ? null : rep.runId,
     sinceMs: facts.sinceMs,
+    // The row label the Now page's rows use too (240f): ONE derivation, both pages.
+    label: facts.rowLabel,
     mode,
     station,
     failedAt,

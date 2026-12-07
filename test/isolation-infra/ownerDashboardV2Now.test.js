@@ -1906,24 +1906,76 @@ test("Z4 (240) each Now section is ordered by when its TASK was created (newest 
   assert.deepEqual(handledRows.map((row) => byClass(row, "row-title")[0].textContent), ["Newer handled", "Older handled"], "Being handled in created order (a continuation row carries its task's own title)");
 });
 
-test("Z5 (240e) a review group's row in 'Just finished' names its lane like a work run's row: a lane-name node, first letter upper case — not the raw id", async () => {
+test("Z5 (240e, 240f) a review group's row: two or more reviewers name the review itself ('Review · 2 reviewers'), one reviewer names that seat's lane", async () => {
   // A plan review with no work run: one task, two reviewers, both answered — it ends in "Just finished".
-  const bodies = await chain(snapshotOf({
+  const pair = await chain(snapshotOf({
     runs: [
       snapRun("run_grp_opus", { title: "Plan review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(90 * MIN), terminalAt: ago(40 * MIN) }),
       snapRun("run_grp_sol", { title: "Plan review", taskType: "plan_review", laneId: "sol", agentId: "sol", startedAt: ago(90 * MIN), terminalAt: ago(30 * MIN) }),
     ],
     consults: [snapConsult({ consultId: "consult_plan", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_opus", "PASS"), snapSeat("run_grp_sol", "PASS")] })],
   }));
-  const vm = await nowVmOf({ bodies });
+  const vm = await nowVmOf({ bodies: pair });
   const entry = vm.recent.entries.find((item) => item.kind === "group");
   assert.ok(entry, "fixture: the review-only task is a group in 'Just finished'");
   const { root } = await drawNow("en", {}, vm);
   const row = rowsAfter(root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Plan review");
   assert.ok(row, "the review group is a row");
-  const lanes = byClass(row, "lane-name");
-  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
-  assert.equal(lanes[0].textContent, "Opus", "the first letter is upper case; the id underneath is unchanged");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Opus · 2\/2 reviewers answered · Done$/, "the same second line a work run's row has: lane · words");
+  // 240f (Owner's regression): one representative seat's lane would read as that seat alone — the review's own
+  // words stand in for a two-reviewer review; the seat's lane is not drawn.
+  assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 reviewers answered · Done$/, "line 2: the review's own words, then its state");
   assert.ok(!byClass(row, "row-sub")[0].textContent.includes("opus"), "no lower-case raw id in the row");
+
+  // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
+  const single = await chain(snapshotOf({
+    runs: [snapRun("run_grp_one", { title: "Solo review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(90 * MIN), terminalAt: ago(40 * MIN) })],
+    consults: [snapConsult({ consultId: "consult_one", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_one", "PASS")] })],
+  }));
+  const singleVm = await nowVmOf({ bodies: single });
+  const singleRow = rowsAfter((await drawNow("en", {}, singleVm)).root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Solo review");
+  const lanes = byClass(singleRow, "lane-name");
+  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
+  assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
+  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 reviewers answered · Done$/, "line 2: the lane, then the words");
+});
+
+test("X4i (240f, Owner's regression) a review-only row with two or more reviewers names the review, with one names its seat's lane — rows and the map read the same derivation", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_pair_kimi", { title: "Pair review", taskType: "plan_review", laneId: "kimi", agentId: "kimi", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), terminalSeq: 5, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+      snapRun("run_pair_fable", { title: "Pair review", taskType: "plan_review", laneId: "fable", agentId: "fable", startedAt: ago(3 * HOUR), terminalAt: ago(110 * MIN), terminalSeq: 6, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+      snapRun("run_solo_fable", { title: "Solo review", taskType: "plan_review", laneId: "fable", agentId: "fable", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 7, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_pair", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_pair_kimi", null, { runState: "failed" }), snapSeat("run_pair_fable", null, { runState: "failed" })] }),
+      snapConsult({ consultId: "consult_solo", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_solo_fable", null, { runState: "failed" })] }),
+    ],
+  }));
+  const { now, pano } = viewsOf(bodies);
+  const drawn = await drawNow("zh", {}, now);
+  const rowOf = (title) => byClass(drawn.root, "row").find((node) => byClass(node, "row-title")[0].textContent === title);
+  // Two reviewers: "会审 · 2 人", never one seat's lane.
+  const pairRow = rowOf("Pair review");
+  assert.ok(pairRow, "the two-seat review group has a waiting row");
+  assert.equal(byClass(pairRow, "lane-name").length, 0, "no representative seat's lane on a two-reviewer row");
+  assert.match(byClass(pairRow, "row-sub")[0].textContent, /^会审 · 2 人 · 失败 · 已等 /, "line 2 opens with the review itself, then its state and wait");
+  assert.match(byClass(pairRow, "row-sub")[0].textContent, /0\/2 人已答/, "and its own head count");
+  // One reviewer: that seat's lane, in the gold lane-name node.
+  const soloRow = rowOf("Solo review");
+  assert.ok(soloRow, "the one-seat review group has a waiting row");
+  const lanes = byClass(soloRow, "lane-name");
+  assert.deepEqual(lanes.map((node) => node.textContent), ["Fable"], "a one-reviewer row names its seat's lane");
+  assert.match(byClass(soloRow, "row-sub")[0].textContent, /^Fable · 失败 · 已等 /, "line 2 opens with the lane");
+  // The map's task line reads the SAME derivation: the review's words for two, the lane for one.
+  const tasks = pano.projects.flatMap((project) => project.tasks);
+  const pairTask = tasks.find((task) => task.title === "Pair review");
+  const soloTask = tasks.find((task) => task.title === "Solo review");
+  assert.deepEqual(pairTask.label, { kind: "review", seatsTotal: 2 });
+  assert.deepEqual(soloTask.label, { kind: "lane", lane: "fable" });
+  const mapRoot = region();
+  views236.renderMain(mapRoot, pano, "zh", ui236({ pzOpen: { "shop-api": true } }), recorder());
+  const mapTitle = (runId) => find(mapRoot, (node) => node.getAttribute("data-fk") === `pz:${runId}`)[0].getAttribute("title");
+  assert.match(mapTitle(pairTask.runId), /会审 · 2 人/, "the map's two-reviewer line names the review");
+  assert.match(mapTitle(soloTask.runId), /Fable/, "the map's one-reviewer line names the lane");
 });

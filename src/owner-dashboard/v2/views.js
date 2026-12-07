@@ -604,6 +604,25 @@ function compactRowNode({ face, title, rounds, sub, fk, lang, open = null, onCli
 }
 
 /**
+ * A row label, as taskFactsOf derives it (240f, Owner's regression): the review's own words for a review-only task
+ * with two or more reviewers ("Review · N reviewers"), the representative's lane otherwise. Views only pick the
+ * words — no page-local member pick.
+ */
+function labelNodeOf(label, lang) {
+  if (label === null || label === undefined || label.kind === "none") return null;
+  if (label.kind === "review") return h("span", { text: tn(lang, "card.review", label.seatsTotal) });
+  if (label.lane === null || label.lane === undefined || label.lane === "") return null;
+  return h("span", { class: "lane-name", text: formatLaneName(label.lane) });
+}
+
+/** The same label as words (the map's task line carries it in its title). */
+function labelWordsOf(label, lang) {
+  if (label === null || label === undefined || label.kind === "none") return null;
+  if (label.kind === "review") return tn(lang, "card.review", label.seatsTotal);
+  return label.lane === null || label.lane === undefined || label.lane === "" ? null : formatLaneName(label.lane);
+}
+
+/**
  * A finished task as the compact row, in the list's own order (created newest first, batch 240) — and, with the
  * same component, every History row: line 1 the title and its round, line 2 lane · state · time · the reviewers' count.
  */
@@ -611,13 +630,18 @@ export function taskRowNode(entry, lang, actions, open = null) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
-  const lane = card !== null ? card.lane : entry.cards[0].lane;
+  const facts = entry.facts ?? null;
+  // 240f (Owner's regression): a REVIEW-ONLY task's row label comes from the one derivation — two or more
+  // reviewers name the review, a single reviewer names its seat's lane (240e). A task with work rounds keeps the
+  // 240e row: the newest work round's lane (History and "Just finished" show the run, not a running reviewer).
+  const label = facts !== null && facts.card === null
+    ? labelNodeOf(facts.rowLabel, lang)
+    : (() => {
+      const lane = card !== null ? card.lane : entry.cards[0].lane;
+      return lane === null || lane === undefined || lane === "" ? null : h("span", { class: "lane-name", text: formatLaneName(lane) });
+    })();
   const sub = [];
-  if (lane !== null && lane !== undefined && lane !== "") {
-    // Every row names its lane the same way (Owner 240e): formatLaneName in a lane-name node, told apart by the
-    // gold colour alone — no square (a square means a status). A review-only task names its first reviewer's lane.
-    sub.push(h("span", { class: "lane-name", text: formatLaneName(lane) }), " · ");
-  }
+  if (label !== null) sub.push(label, " · ");
   sub.push(taskVoiceOf(entry, lang));
   return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, open, onClick: () => actions.openRun(runId) });
 }
@@ -673,7 +697,8 @@ function waitingRowNode(item, lang, actions) {
   const status = waitStatus(item, lang, facts);
   const sub = [];
   const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
-  if (parts.lane !== null && parts.lane !== "") add(parts.entry?.kind === "group" && parts.laneClass === "lane" ? h("span", { text: parts.lane }) : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }));
+  const label = labelNodeOf(parts.label, lang);
+  if (label !== null) add(label);
   add(sttNode(status.word, status.tone));
   const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
   if (dial !== null) add(dial);
@@ -683,8 +708,8 @@ function waitingRowNode(item, lang, actions) {
 }
 
 /**
- * What a waiting-family row names: the run it opens, the task's title, its rounds, the representative's lane —
- * all from the one fact derivation (240f; no page-local member pick).
+ * What a waiting-family row names: the run it opens, the task's title, its rounds, and the row label — all from
+ * the task; the label is the ONE derivation's descriptor (240f, Owner's regression), never computed here.
  */
 function waitRowParts(item, lang) {
   const entry = item.entry ?? null;
@@ -692,20 +717,20 @@ function waitRowParts(item, lang) {
   const title = entry === null ? item.headline ?? kindLabel(item.kind, lang) : entry.kind === "group" ? entry.title : entry.card.title;
   const rounds = entry?.rounds ?? 1;
   const facts = entry?.facts ?? null;
-  let lane;
-  let laneClass = "lane-name";
-  if (entry !== null && facts !== null && facts.lane !== null) {
-    lane = facts.lane;
+  let label;
+  if (entry !== null && facts !== null) {
+    label = facts.rowLabel;
   } else if (entry === null) {
-    lane = item.workers[0]?.lane ?? item.laneKey ?? null;
+    const lane = item.workers[0]?.lane ?? item.laneKey ?? null;
+    label = lane === null || lane === undefined || lane === "" ? { kind: "none" } : { kind: "lane", lane };
   } else if (entry.kind === "group") {
-    // A review-only task with no representative lane: the review's own words (as before).
-    lane = tn(lang, "card.review", entry.seatsTotal);
-    laneClass = "lane";
+    // A bare group entry (no facts): the review's own words, as before.
+    label = { kind: "review", seatsTotal: entry.seatsTotal };
   } else {
-    lane = entry.card.lane ?? null;
+    const lane = entry.card.lane ?? null;
+    label = lane === null || lane === undefined || lane === "" ? { kind: "none" } : { kind: "lane", lane };
   }
-  return { entry, runId, title, rounds, lane, laneClass };
+  return { entry, runId, title, rounds, label };
 }
 
 /**
@@ -720,10 +745,9 @@ function handlingRowNode(item, lang, actions) {
     ? t(lang, "wk.handling.mergedElsewhere", { name: handling.evidence ?? "" })
     : t(lang, "wk.handling.newerRun");
   const sub = [];
-  if (parts.lane !== null && parts.lane !== "") {
-    sub.push(parts.laneClass === "lane"
-      ? h("span", { text: parts.lane })
-      : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }), " · ");
+  const label = labelNodeOf(parts.label, lang);
+  if (label !== null) {
+    sub.push(label, " · ");
   }
   sub.push(sttNode(word, ""));
   const face = { tone: "idle", mark: "wk.handling" };
@@ -966,6 +990,9 @@ function panoTaskNode(task, lang, ui, actions) {
   ].filter((tag) => tag !== null);
   const station = t(lang, `st.${STATION_IDS[task.station - 1]}`);
   const selected = ui.run !== null && ui.run !== undefined && task.runIds.includes(ui.run);
+  // 240f: the task line's label is the same derivation the Now page's rows read — a multi-seat review names the
+  // review itself, a single reviewer names its seat's lane.
+  const taskLabel = labelWordsOf(task.label ?? null, lang);
   return h(
     "button",
     {
@@ -975,7 +1002,7 @@ function panoTaskNode(task, lang, ui, actions) {
       "data-to": String(to),
       "data-f": task.failedAt > 0 ? String(task.failedAt) : null,
       "data-fk": `pz:${task.runId}`,
-      title: [task.title, station, task.lane === null ? null : formatLaneName(task.lane)].filter((part) => part !== null && part !== "").join(" | "),
+      title: [task.title, station, taskLabel].filter((part) => part !== null && part !== "").join(" | "),
       "aria-label": [task.title, station, t(lang, PANO_MODE_WORD[task.mode])].join(" · "),
       on: { click: () => actions.openRun(task.runId) },
     },
