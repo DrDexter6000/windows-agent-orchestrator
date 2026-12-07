@@ -1437,6 +1437,17 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   }
 
   /**
+   * 第 240f 批：作废某个项目的在途祖先判定（关停 / 换仓库的那一刻就停）：`current` 置灰后，作业的
+   * 下一次 merge-base、分支循环与写回都会看到它。幂等。
+   */
+  function invalidateContainmentJob(slug) {
+    const running = containmentInflight.get(slug);
+    if (running === undefined) return;
+    running.current = false;
+    containmentInflight.delete(slug);
+  }
+
+  /**
    * slug → 项目仓库的主工作树根（.project.json 的 key；null = 多个 key 指向同一个 slug）。
    * 绝对路径，只用来定位会审组记录目录和枚举分支，不进快照。每次都从各桶的
    * .project.json 重建（那是权威；中心索引只是缓存，写失败时会缺条目）。读不出就是
@@ -1986,8 +1997,15 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       // 第 240f 批：先解析仓库的真实身份（realpath）。决定复用观测之前要比较它——同一个路径改指另一个
       // 仓库时，旧的分支集合、观测时刻和结论都不属于这个仓库，必须重观测。
       const identity = await repoIdentityOf(key);
+      // 第 240f 批（sol 必改 5）：关停可能发生在真实路径解析在途时——关掉就不再枚举分支（for-each-ref）。
+      if (backgroundStopped) return;
       const previous = next.get(slug);
-      // key 或真实身份变了 = 换成另一个仓库：当作没观测过（旧集合与旧时刻都不能用）。
+      // key 或真实身份变了 = 换成另一个仓库：旧观测作废；旧作业也在解析出身份的这一课就作废——不等新
+      // 仓库的分支枚举完成（枚举可能很慢，旧作业会继续往下查）。
+      if (previous !== undefined && (previous.key !== key || (identity !== null && previous.identity !== identity))) {
+        invalidateContainmentJob(slug);
+      }
+      // 同一个仓库：窗口内直接复用旧观测。
       if (previous !== undefined && previous.key === key && previous.identity === identity && identity !== null
         && now !== null && previous.observedAtMs !== null
         && previous.observedAtMs <= now && now - previous.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
@@ -2007,6 +2025,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       } catch {
         branches = null;
       }
+      // 第 240f 批（sol 必改 5）：枚举在途时关停——迟到的分支集合不交接，也不起后台作业。
+      if (backgroundStopped) return;
       next.set(slug, {
         key,
         identity,
@@ -2029,9 +2049,10 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
         next.delete(slug);
         continue;
       }
-      // 第 240f 批：同一个路径改指另一个仓库（真实身份变了）时，旧观测同样作废。
+      // 第 240f 批：同一个路径改指另一个仓库（真实身份变了）时，旧观测与在途作业同样作废。
       const identity = await repoIdentityOf(key);
       if (kept.identity !== identity) {
+        invalidateContainmentJob(slug);
         next.delete(slug);
         continue;
       }
@@ -2068,11 +2089,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     if (backgroundStopped) return;
     for (const [slug, observed] of branchFactsPerSlug) {
       if (observed === null || observed === undefined || observed.branches === null || typeof observed.key !== "string") {
-        const running = containmentInflight.get(slug);
-        if (running !== undefined) {
-          running.current = false; // 不再可观测：在途作业的结果作废
-          if (containmentInflight.get(slug) === running) containmentInflight.delete(slug);
-        }
+        invalidateContainmentJob(slug); // 不再可观测：在途作业的结果作废
         containmentIndex.delete(slug);
         continue;
       }
@@ -2081,8 +2098,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       if (inflight !== undefined) {
         // 同一个仓库才复用：路径相同、真实身份也相同，上一代还在算就不叠加；否则旧作业作废。
         if (inflight.key === key && inflight.identity === identity) continue;
-        inflight.current = false;
-        if (containmentInflight.get(slug) === inflight) containmentInflight.delete(slug);
+        invalidateContainmentJob(slug);
       }
       if (deliveries.length === 0) {
         containmentIndex.set(slug, { key, identity, observedAtMs: timeMs(nowFn()), facts: new Map() });

@@ -585,7 +585,9 @@ test("M3 the map draws the prototype's cards: a gold band per project, a track p
   // running first), at the review stage, with its reviewers and the disagreement as small labels.
   const split = track("run_rev");
   assert.ok(split.className.split(" ").includes("st-run") && split.getAttribute("data-s") === "4", "running: it waits for no decision until its seat ends");
-  assert.deepEqual(byClass(split, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers"], "the parked disagreement is not a waiting tag while a seat still runs");
+  // 240f (sol's must-fix 3, Lead's ruling): the tag is the SHOWN session's own fact (its seats' Q1), never borrowed
+  // from an attention item — a session whose verdicts already disagree says so while it runs.
+  assert.deepEqual(byClass(split, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"]);
   // The old project rows and their expanders are gone with the page that drew them.
   assert.equal(byClass(root, "rn").length + byClass(root, "rn-x").length + byClass(root, "prog").length, 0);
   assert.equal(byClass(root, "task").length, 0, "no task boxes: the interface has no task layer");

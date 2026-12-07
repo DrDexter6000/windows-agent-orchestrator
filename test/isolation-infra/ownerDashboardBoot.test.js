@@ -199,12 +199,18 @@ const JSON_OK = (body) => ({ status: 200, ok: true, json: async () => body });
 test("boot (real): #code= clears the fragment AND the stored token in the SAME synchronous step, before the exchange settles", async (t) => {
   trackPageTimers(t);
   // 第 240f 批：兑换请求由用例手动放行。等假 fetch 真的进入 /api/session 再断言——不靠"模块加载多快"这种固定睡眠。
+  // 第 240f 批续：在请求刚发出的那一刻记下片段与令牌的状态，再用记下的值断言——把清理挪到请求之后会被测红。
   let releaseExchange = null;
   const exchangeGate = new Promise((resolve) => { releaseExchange = resolve; });
+  const atExchange = { checked: false, token: undefined, hash: undefined, replaceStates: [] };
   const browser = makeBrowser({
     hash: "#code=" + "ab".repeat(32),
     fetchImpl: async (url) => {
       if (url === "/api/session") {
+        atExchange.checked = true;
+        atExchange.token = browser.sessionStorage.getItem("wao_v2_token");
+        atExchange.hash = browser.hash;
+        atExchange.replaceStates = [...browser.replaceStates];
         await exchangeGate;
         return JSON_OK({ token: "cd".repeat(32), expiresAt: 1 });
       }
@@ -219,11 +225,13 @@ test("boot (real): #code= clears the fragment AND the stored token in the SAME s
   bootEpoch += 1;
   const importStarted = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
   // import 触发 boot()：清片段与清存储是它同步段的一部分。等兑换请求离开页面（进入 /api/session），
-  // 再断言那两步已经完成；随后才放行兑换（断言失败也放行并等 boot 落定，不留悬挂的模块加载）。
+  // 再断言那两步在请求发出的那一刻已经完成；随后才放行兑换（断言失败也放行并等 boot 落定）。
   try {
     await until(() => browser.fetches.some((fetch) => fetch.url === "/api/session"), "the code exchange to reach /api/session");
-    assert.ok(!browser.sessionStorage.getItem("wao_v2_token"), "the stored token is cleared BEFORE the exchange settles (empty or gone)");
-    assert.ok(browser.replaceStates.some((url) => !String(url).includes("#code=")), "the fragment was cleared synchronously");
+    assert.equal(atExchange.checked, true, "the exchange request was seen");
+    assert.ok(!atExchange.token, "at the moment the request left, the stored token was already cleared");
+    assert.ok(!String(atExchange.hash).includes("#code="), "at that moment the fragment was already cleared");
+    assert.ok(atExchange.replaceStates.some((url) => !String(url).includes("#code=")), "the clear happened before the request (same synchronous step)");
   } finally {
     releaseExchange();
     await importStarted.catch(() => {});
