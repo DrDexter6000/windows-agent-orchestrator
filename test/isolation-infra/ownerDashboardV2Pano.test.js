@@ -281,7 +281,7 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
   // No activity: the hollow attention square and its words.
   const quiet = task("run_quiet");
   assert.ok(quiet.className.split(" ").includes("st-quiet"));
-  assert.match(byClass(quiet, "pz-when")[0].textContent, /^no activity for 40m$/);
+  assert.equal(byClass(quiet, "pz-when")[0].textContent, "no activity 00:40", "240f: the one clock, no seconds");
   // A plan review: one track at the work station, its count of answers in the words.
   const plan = task("run_pc3");
   assert.equal(plan.getAttribute("data-s"), "2");
@@ -366,6 +366,31 @@ test("T4b a long title stays whole in the accessible name while the drawing clip
   const task = byFk(root, "pz:run_long");
   assert.equal(byClass(task, "ttl")[0].textContent, title, "the whole title is in the node");
   assert.ok(task.getAttribute("aria-label").includes(title), "and the whole title is the accessible name");
+});
+
+test("T4c (240f) the reviewers' head count and 'Reviewers disagree' come from the SAME review session — an older split session's item never lands on the newest session's count", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_twice", { title: "Reviewed twice", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 3 }) }),
+      snapRun("run_old_s1", { title: "Old seat one", taskType: "delivery_review", laneId: "sol", agentId: "sol", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 5 }),
+      snapRun("run_old_s2", { title: "Old seat two", taskType: "delivery_review", laneId: "astra", agentId: "astra", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 6 }),
+      snapRun("run_new_s1", { title: "New seat", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(2 * HOUR), terminalAt: ago(90 * MIN), terminalSeq: 7 }),
+    ],
+    consults: [
+      snapConsult({ consultId: "review_old", reviewedRunId: "run_twice", createdAt: ago(4 * HOUR), seats: [snapSeat("run_old_s1", "PASS"), snapSeat("run_old_s2", "FIX_FIRST")] }),
+      snapConsult({ consultId: "review_new", reviewedRunId: "run_twice", createdAt: ago(2 * HOUR), seats: [snapSeat("run_new_s1", "PASS")] }),
+    ],
+  }));
+  assert.ok(bodies.attention.decide.some((item) => item.kind === "consult_split"), "fixture: the OLDER session disagreed");
+  const vm = await mapVm(bodies);
+  const task = vm.projects.flatMap((project) => project.tasks).find((item) => item.runIds.includes("run_twice"));
+  assert.ok(task, "the task is on the map");
+  assert.deepEqual(task.reviewers, { total: 1, in: 1, split: false }, "the newest session's own head count and verdicts");
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), vm);
+  const drawn = byFk(root, `pz:${task.runId}`);
+  assert.deepEqual(byTag(byClass(drawn, "pz-tags")[0], "i").map((tag) => tag.textContent), ["1 reviewer"], "no 'Reviewers disagree' from the older session");
+  const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true } }), vm);
+  assert.deepEqual(byTag(byClass(byFk(zh.root, `pz:${task.runId}`), "pz-tags")[0], "i").map((tag) => tag.textContent), ["1 位审查人"]);
 });
 
 // =====================================================================

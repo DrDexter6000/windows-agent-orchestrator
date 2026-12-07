@@ -887,6 +887,422 @@ test("X4c (240b) a task with a running member is Running only — its waiting / 
   assert.ok(!ended.wait.items.some((item) => taskOf(item.entry)), "still not a plain waiting row");
 });
 
+/** 240f (sol's fixture): the same delivery reviewed twice — the older session still has a seat out, the newer
+ * session has ended. The whole task is Running: "running" is a fact of ALL its members. */
+function twoReviewSessionsSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_twice", { title: "Reviewed twice", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 3 }) }),
+      snapLive("run_old_seat", { title: "Older session seat", taskType: "delivery_review", laneId: "opus", agentId: "opus", startedAt: ago(20 * MIN) }),
+      snapRun("run_new_seat", { title: "Newer session seat", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN), terminalAt: ago(5 * MIN), terminalSeq: 9 }),
+    ],
+    consults: [
+      snapConsult({ consultId: "review_old", reviewedRunId: "run_twice", createdAt: ago(30 * MIN), seats: [snapSeat("run_old_seat", null)] }),
+      snapConsult({ consultId: "review_new", reviewedRunId: "run_twice", createdAt: ago(15 * MIN), seats: [snapSeat("run_new_seat", "PASS")] }),
+    ],
+  });
+}
+
+test("X4d (240f) 'running' counts EVERY member: an older review session with a live seat keeps the task in Running although the newest session has ended", async () => {
+  const bodies = await chain(twoReviewSessionsSnapshot());
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  const taskOf = (entry) => entry !== null && entry.runIds.includes("run_twice");
+  const entry = vm.active.entries.find(taskOf);
+  assert.ok(entry, "the task is in Running: the older session's seat is still out");
+  assert.equal(entry.kind, "card");
+  assert.equal(entry.card.runId, "run_twice");
+  assert.equal(vm.active.entries.length, 1, "one task, one card");
+  assert.ok(!vm.handling.items.some((item) => taskOf(item.entry)), "not parked in Being handled");
+  assert.ok(!vm.wait.items.some((item) => taskOf(item.entry)), "not a waiting row");
+  // Section 02's count is that one task; the lanes' own running count is the seat's one run.
+  const laneRunning = bodies.overview.lanes.reduce((sum, lane) => sum + lane.running, 0);
+  assert.equal(laneRunning, 1, "the fixture's one busy run");
+  // The card shows the newest session (display is another matter) but is timed by the ONE running member.
+  assert.equal(entry.review.groupId, "shop-api:review_new", "the newest session is what the card displays");
+  assert.equal(entry.live?.runId, "run_old_seat", "the live seat of the older session is the running representative");
+  assert.equal(entry.sinceMs, Date.parse(ago(20 * MIN)), "the timer counts from the representative's own start");
+  // The map draws the same task in review, in the same member's lane.
+  const pano = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies });
+  const task = pano.projects.flatMap((project) => project.tasks).find((item) => item.runIds.includes("run_twice"));
+  assert.ok(task, "the task is on the map");
+  assert.equal(task.station, 4);
+  assert.equal(task.when.kind, "review");
+  assert.equal(task.lane, "opus", "the map's lane is the same running representative's");
+  // Drawn: one Running card, in review, in that seat's lane; no work-type hat while the seat speaks.
+  const { root } = await drawNow("zh", {}, vm);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Reviewed twice");
+  assert.ok(card, "the card is drawn in Running");
+  assert.equal(byClass(card, "stt")[0].textContent, "会审中");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Opus");
+  assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(20 * MIN))), "the band's timer is the representative's");
+  assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), [], "a review seat speaks: no work-type hat");
+});
+
+test("X4e (240f) one representative for the card and the map: a running review seat times the card, leaves the task's own stage track and shows no hat; the map reads the same member", async () => {
+  const bodies = await chain(runningSeatSnapshot(true));
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  const entry = vm.active.entries.find((item) => item.kind === "card" && item.card.runId === "run_round2");
+  assert.ok(entry, "round 2's task is Running");
+  assert.equal(entry.live.runId, "run_seat_live", "the latest-started live member speaks");
+  assert.equal(entry.sinceMs, Date.parse(ago(10 * MIN)), "from the seat's start, not round 2's (4h ago)");
+  const row = (runId) => bodies.workers.workers.find((item) => item.runId === runId);
+  const seatTrack = model.trackFromRow(row("run_seat_live"), false);
+  const taskTrack = model.trackFromRow(row("run_round2"), false);
+  assert.equal(taskTrack.current, "decide", "fixture: the task's own delivered-not-taken track stands at the Lead's turn");
+  assert.notEqual(taskTrack.current, seatTrack.current, "fixture: the seat's own stage differs from the task's");
+  // 240f (Lead's ruling): while a review seat runs, the five cells stand at 验证 in progress — the platform
+  // map's 4th station ("in review"); 主控处理 waits until nothing of the task runs.
+  assert.deepEqual(entry.track.cells.map((cell) => [cell.id, cell.mark]), [
+    ["dispatch", "done"], ["work", "done"], ["deliver", "done"], ["verify", "current"], ["decide", "future"],
+  ], "the five cells stand at verify in progress, exactly where the map draws the task");
+  assert.equal(entry.track.current, "verify");
+  // The map: the same task, its reviews from the session, its lane from the same representative.
+  const pano = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies });
+  const task = pano.projects.flatMap((project) => project.tasks).find((item) => item.runIds.includes("run_round1"));
+  assert.ok(task);
+  assert.equal(task.station, 4, "in review, not at a work stage");
+  assert.equal(task.when.kind, "review");
+  assert.deepEqual(task.reviewers, { total: 1, in: 0, split: false });
+  assert.equal(task.lane, "sonnet", "the map's lane is the running seat's, like the card's");
+  // Drawn: the lane and the timer are the representative's; the hat is gone; the track's current cell is 验证.
+  const { root } = await drawNow("zh", {}, vm);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Sonnet");
+  assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(10 * MIN))));
+  assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), []);
+  const current = byClass(card, "st").find((cell) => cell.className.split(" ").includes("st-current"));
+  assert.equal(current?.getAttribute("data-st"), "verify", "the card's current stage is verify in progress, not the seat's 'work'");
+  // The seat ends: the same task goes back to the inference's own track — 主控处理 is current again.
+  const endedBodies = await chain(runningSeatSnapshot(false));
+  const ended = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: endedBodies }, null);
+  const stopped = ended.handling.items.find((item) => item.entry !== null && item.entry.runIds.includes("run_round1"))?.entry;
+  assert.ok(stopped, "with the seat ended the task waits for the Lead (being handled)");
+  assert.deepEqual(stopped.track.cells.map((cell) => [cell.id, cell.mark]), [
+    ["dispatch", "done"], ["work", "done"], ["deliver", "done"], ["verify", "done"], ["decide", "current"],
+  ], "back to the task's own track: the Lead's turn is current");
+  assert.equal(stopped.track.current, "decide");
+});
+
+// ===== 240f (sol review): ONE representative derivation, read by both pages =====
+
+/** 240f (sol's must-fix 1): a task with several members — a running continuation, and two review seats started at
+ *  the same moment (the larger runId must win the tie). */
+function multiMemberSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_round1", { title: "Many members", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(5 * HOUR), settledSeq: 3 }) }),
+      snapRun("run_round2", { title: "Many members, round 2", lineageRootRunId: "run_round1", parentRunId: "run_round1", startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 4 }) }),
+      snapLive("run_round3", { title: "Many members, round 3", lineageRootRunId: "run_round1", parentRunId: "run_round2", startedAt: ago(HOUR) }),
+      snapLive("run_seat_a", { title: "Seat A", taskType: "delivery_review", laneId: "sol", agentId: "sol", startedAt: ago(10 * MIN) }),
+      snapLive("run_seat_b", { title: "Seat B", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN) }),
+    ],
+    consults: [snapConsult({ consultId: "review_many", reviewedRunId: "run_round2", createdAt: ago(15 * MIN), seats: [snapSeat("run_seat_a", null), snapSeat("run_seat_b", null)] })],
+  });
+}
+
+/** 240f (sol's must-fix 2a): the API returns only the seats — the accepted work round is two days old and outside
+ *  the default range. The delivery-review card must still be drawn by its representative seat. */
+function seatsOnlySnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_accept", { title: "Accepted delivery", deliveryRequested: true, startedAt: ago(2 * DAY + HOUR), terminalAt: ago(2 * DAY), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(2 * DAY), acceptance: { status: "accepted", decidedAt: ago(2 * DAY), decidedSeq: 2 } }) }),
+      snapLive("run_only_seat", { title: "Review of accepted", taskType: "delivery_review", laneId: "sonnet", agentId: "sonnet", startedAt: ago(10 * MIN) }),
+    ],
+    consults: [snapConsult({ consultId: "review_only", reviewedRunId: "run_accept", createdAt: ago(15 * MIN), seats: [snapSeat("run_only_seat", null)] })],
+  });
+}
+
+/** 240f (sol's must-fix 2b): the oldest work round still runs; the newest work round and its review ended. */
+function oldWorkRunningSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapLive("run_old_live", { title: "Old round live", taskType: "code", laneId: "opus", agentId: "opus", startedAt: ago(6 * HOUR) }),
+      snapRun("run_new_done", { title: "New round done", lineageRootRunId: "run_old_live", parentRunId: "run_old_live", taskType: "code", laneId: "sonnet", agentId: "sonnet", startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("c"), settledAt: ago(2 * HOUR), settledSeq: 5 }) }),
+      snapRun("run_seat_done", { title: "Seat done", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(90 * MIN), terminalAt: ago(HOUR), terminalSeq: 6 }),
+    ],
+    consults: [snapConsult({ consultId: "review_old_new", reviewedRunId: "run_new_done", createdAt: ago(2 * HOUR), seats: [snapSeat("run_seat_done", "PASS")] })],
+  });
+}
+
+const viewsOf = (bodies, refMs = GEN_MS) => ({
+  now: workers.nowPage({ page: "now", project: null, projectName: null, refMs, bodies }, null),
+  pano: workers.mapPage({ page: "map", project: null, projectName: null, refMs, bodies }),
+});
+const taskEntryOf = (vm, runId) => [
+  ...vm.active.entries,
+  ...(vm.recent?.entries ?? []),
+  ...vm.wait.items.map((item) => item.entry),
+  ...vm.handling.items.map((item) => item.entry),
+].find((entry) => entry !== null && entry !== undefined && entry.runIds.includes(runId)) ?? null;
+const panoTaskOf = (pano, runId) => pano.projects.flatMap((project) => project.tasks).find((task) => task.runIds.includes(runId)) ?? null;
+/** The facts both pages must agree on, in one shape. */
+const agreementOf = (entry, task) => ({
+  representative: [entry.facts.representative?.runId ?? null, task.representative],
+  lane: [entry.facts.lane, task.lane],
+  sinceMs: [entry.facts.sinceMs, task.sinceMs],
+  reviewers: [entry.facts.review === null ? null : [entry.facts.review.seatsIn, entry.facts.review.seatsTotal], task.reviewers === null ? null : [task.reviewers.in, task.reviewers.total]],
+  split: [entry.facts.split, task.reviewers === null ? null : task.reviewers.split],
+});
+
+test("X4f (240f, sol's must-fix 1–2) one derivation for both pages: a review seat behind a running round, seats-only rows, and an old round still running — same representative / lane / stage / timer / counts, also with members reversed and after a poll", async () => {
+  const cases = [
+    {
+      name: "a review seat speaks (a newer work round behind it still runs)",
+      snapshot: multiMemberSnapshot, runId: "run_round1", rep: "run_seat_b", lane: "kimi", sinceAgo: 10 * MIN,
+      stt: "会审中", stage: "review", station: 4, review: [0, 2],
+    },
+    {
+      name: "only the seats are listed (the accepted work round left the default range)",
+      snapshot: seatsOnlySnapshot, runId: "run_only_seat", rep: "run_only_seat", lane: "sonnet", sinceAgo: 10 * MIN,
+      stt: "0/1 人已答", stage: "review", station: 4, review: [0, 1],
+    },
+    {
+      name: "the oldest work round runs, the newest work round and its review ended",
+      snapshot: oldWorkRunningSnapshot, runId: "run_old_live", rep: "run_old_live", lane: "opus", sinceAgo: 6 * HOUR,
+      stt: "干活中", stage: "work", station: 2, review: [1, 1],
+    },
+  ];
+  for (const item of cases) {
+    const bodies = await chain(item.snapshot());
+    const seen = [];
+    const builds = [
+      [bodies, GEN_MS, "as published"],
+      [{ ...bodies, workers: { ...bodies.workers, workers: [...bodies.workers.workers].reverse() } }, GEN_MS, "members reversed"],
+      [bodies, GEN_MS + 5 * MIN, "after a poll"],
+    ];
+    for (const [bodiesIn, refMs, how] of builds) {
+      const { now, pano } = viewsOf(bodiesIn, refMs);
+      const entry = taskEntryOf(now, item.runId);
+      const task = panoTaskOf(pano, item.runId);
+      assert.ok(entry, `${item.name} (${how}): the task has an entry`);
+      assert.ok(task, `${item.name} (${how}): the task is on the map`);
+      // Drawn first (the behaviour the Owner sees): the band, status, timer and the one current cell.
+      const drawn = await drawNow("zh", {}, now);
+      const cardTitle = entry.card?.title ?? entry.title;
+      const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === cardTitle);
+      assert.ok(card, `${item.name} (${how}): the card is drawn`);
+      assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, i18n.formatLaneName(item.lane), `${item.name} (${how}): the band's lane`);
+      assert.equal(byClass(card, "stt")[0].textContent, item.stt, `${item.name} (${how}): the status word`);
+      assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(item.sinceAgo))), `${item.name} (${how}): the timer's anchor`);
+      assert.deepEqual(byClass(card, "st").filter((cell) => cell.className.split(" ").includes("st-current")).map((cell) => cell.getAttribute("data-st")), [item.stage === "review" ? "verify" : "work"], `${item.name} (${how}): one current cell, the representative's`);
+      assert.equal(task.station, item.station, `${item.name} (${how}): the map's station`);
+      // Then the one derivation: both pages read the same facts object.
+      const facts = entry.facts;
+      assert.deepEqual(agreementOf(entry, task), {
+        representative: [item.rep, item.rep],
+        lane: [item.lane, item.lane],
+        sinceMs: [Date.parse(ago(item.sinceAgo)), Date.parse(ago(item.sinceAgo))],
+        reviewers: [item.review, item.review],
+        split: [false, false],
+      }, `${item.name} (${how}): both pages give the same representative, lane, timer, counts and tag`);
+      if (item.stage === "review") {
+        assert.equal(task.when.kind, "review", `${item.name} (${how}): the map says in review`);
+        assert.equal(facts.track.current, "verify", `${item.name} (${how}): the card stands at verify`);
+        assert.deepEqual(facts.track.cells.filter((cell) => cell.mark === "current").map((cell) => cell.id), ["verify"], `${item.name} (${how}): ONLY verify is in progress (主控处理 off)`);
+      } else {
+        assert.deepEqual(facts.status, { kind: "stage", stage: "work" }, `${item.name} (${how}): the status follows the running work round`);
+        assert.equal(task.when.kind, "run", `${item.name} (${how}): the map's running words`);
+        assert.deepEqual(facts.track.cells.filter((cell) => cell.mark === "current").map((cell) => cell.id), ["work"], `${item.name} (${how}): the running round's own cell`);
+      }
+      seen.push(JSON.stringify({ rep: facts.representative?.runId, lane: facts.lane, sinceMs: facts.sinceMs, track: facts.track.cells, status: facts.status, split: facts.split }));
+    }
+    assert.deepEqual(seen, [seen[0], seen[0], seen[0]], `${item.name}: reversed members and a later poll change nothing`);
+  }
+});
+
+test("X4k (240f, narrow review) the card's details fold names ONE run: the opened run's lane, start and reference — the gold band keeps the representative seat", async () => {
+  const bodies = await chain(multiMemberSnapshot());
+  const { now } = viewsOf(bodies);
+  const entry = taskEntryOf(now, "run_round1");
+  const drawn = await drawNow("zh", {}, now);
+  const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === entry.card.title);
+  assert.ok(card, "the multi-member card is drawn");
+  // The gold band still names the running review seat (the representative member).
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Kimi");
+  // The details fold belongs to the run the card opens (round 3, Glm-pro), never a mix of two members.
+  const kv = byClass(card, "kv")[0];
+  const valueOf = (label) => {
+    for (let index = 0; index + 1 < kv.children.length; index += 2) {
+      if (kv.children[index].textContent === label) return kv.children[index + 1].textContent;
+    }
+    return null;
+  };
+  assert.equal(entry.openId, "run_round3");
+  assert.equal(valueOf(i18n.t("zh", "at.d.lane")), "Glm-pro", "the lane is the opened run's own");
+  assert.equal(valueOf(i18n.t("zh", "card.started")), i18n.formatWhen(entry.card.startedMs), "the start is the opened run's own");
+  assert.equal(valueOf(i18n.t("zh", "at.d.ref")), "run_round3", "the reference is the opened run itself");
+});
+
+/** 240f (narrow review): a reviewed work round that was ACCEPTED, with one review seat still out (or ended). */
+function acceptedReviewSnapshot(seatRunning = true) {
+  return snapshotOf({
+    runs: [
+      snapRun("run_accepted", { title: "Done and reviewed", deliveryRequested: true, startedAt: ago(3 * HOUR), terminalAt: ago(HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(HOUR), acceptance: { status: "accepted", decidedAt: ago(50 * MIN), decidedSeq: 3 } }) }),
+      seatRunning
+        ? snapLive("run_review_seat", { title: "Review after accept", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN) })
+        : snapRun("run_review_seat", { title: "Review after accept", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN), terminalAt: ago(MIN), terminalSeq: 9 }),
+    ],
+    consults: [snapConsult({ consultId: "review_after_accept", reviewedRunId: "run_accepted", createdAt: ago(15 * MIN), seats: [snapSeat("run_review_seat", seatRunning ? null : "PASS", { runState: seatRunning ? "running" : "completed" })] })],
+  });
+}
+
+test("X4l (240f, narrow review) a running review seat keeps the Lead's turn OFF even when the reviewed work round was accepted; when the seat ends the work run's own track returns", async () => {
+  const liveBodies = await chain(acceptedReviewSnapshot(true));
+  const live = viewsOf(liveBodies);
+  const entry = live.now.active.entries.find((item) => item.runIds.includes("run_accepted"));
+  assert.ok(entry, "the task is Running while the seat is out");
+  assert.deepEqual(marksOf(entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "future",
+  }, "the seat speaks: 验证 in progress, 主控处理 off (accepted or not)");
+  assert.equal(panoTaskOf(live.pano, "run_accepted").station, 4);
+  // The seat ends: the work run's own inference returns — accepted ⇒ the Lead's turn is done again.
+  const ended = viewsOf(await chain(acceptedReviewSnapshot(false)));
+  const endedEntry = ended.now.recent.entries.find((item) => item.runIds.includes("run_accepted"));
+  assert.ok(endedEntry, "the task is in Just finished (its work run ended within two hours)");
+  assert.deepEqual(marksOf(endedEntry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "done",
+  });
+  assert.equal(endedEntry.facts.track.current, null);
+});
+
+/** 240f (sol's must-fix 3): two review sessions on one delivery — the older split (PASS / FIX_FIRST), the newer one
+ *  either unanimous or split too. Both pages must take the split tag and the head count from the SHOWN session. */
+function twoSessionsSnapshot({ newSplit = false } = {}) {
+  const runs = [
+    snapRun("run_twice", { title: "Reviewed twice", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 3 }) }),
+    snapRun("run_old_s1", { title: "Old seat one", taskType: "delivery_review", laneId: "sol", agentId: "sol", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 5 }),
+    snapRun("run_old_s2", { title: "Old seat two", taskType: "delivery_review", laneId: "astra", agentId: "astra", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 6 }),
+    snapRun("run_new_s1", { title: "New seat one", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(2 * HOUR), terminalAt: ago(90 * MIN), terminalSeq: 7 }),
+  ];
+  if (newSplit) runs.push(snapRun("run_new_s2", { title: "New seat two", taskType: "delivery_review", laneId: "opus", agentId: "opus", startedAt: ago(2 * HOUR), terminalAt: ago(85 * MIN), terminalSeq: 8 }));
+  return snapshotOf({
+    runs,
+    consults: [
+      snapConsult({ consultId: "review_old", reviewedRunId: "run_twice", createdAt: ago(4 * HOUR), seats: [snapSeat("run_old_s1", "PASS"), snapSeat("run_old_s2", "FIX_FIRST")] }),
+      snapConsult({
+        consultId: "review_new", reviewedRunId: "run_twice", createdAt: ago(2 * HOUR),
+        seats: newSplit ? [snapSeat("run_new_s1", "PASS"), snapSeat("run_new_s2", "FIX_FIRST")] : [snapSeat("run_new_s1", "PASS")],
+      }),
+    ],
+  });
+}
+
+test("X4g (240f, sol's must-fix 3) the split tag and the head count are the shown session's own — never the old session's item", async () => {
+  for (const newSplit of [false, true]) {
+    const bodies = await chain(twoSessionsSnapshot({ newSplit }));
+    const { now, pano } = viewsOf(bodies);
+    const entry = taskEntryOf(now, "run_twice");
+    const task = panoTaskOf(pano, "run_twice");
+    assert.ok(entry && task, "the task is drawn on both pages");
+    // The old session's split is still its OWN server item — it just must not label the new session.
+    assert.ok(bodies.attention.decide.some((item) => item.id === "consult_split:shop-api:review_old"), "the old session's item exists");
+    // Now page's waiting row: the status word is the shown session's split fact, its words the shown session's count.
+    const drawn = await drawNow("zh", {}, now);
+    const row = byClass(drawn.root, "row").find((node) => String(node.getAttribute("data-fk") ?? "").startsWith("need:consult_split:"));
+    assert.ok(row, "the task's waiting row");
+    assert.equal(byClass(row, "stt")[0].textContent, newSplit ? "审查意见不一" : "交付了", "the row's status word is the shown session's");
+    assert.match(byClass(row, "row-sub")[0].textContent, newSplit ? /2\/2 人已答/ : /1\/1 人已答/, "the row counts the shown session");
+    // The map: the same session's tag (drawn as a small label) and count.
+    const mapRoot = region();
+    views236.renderMain(mapRoot, pano, "en", ui236({ pzOpen: { "shop-api": true } }), recorder());
+    const drawnTask = find(mapRoot, (node) => node.getAttribute("data-fk") === `pz:${task.runId}`)[0];
+    assert.ok(drawnTask, "the map draws the task");
+    assert.deepEqual(byTag(byClass(drawnTask, "pz-tags")[0], "i").map((tag) => tag.textContent), newSplit ? ["2 reviewers", "Reviewers disagree"] : ["1 reviewer"], "the map tags the shown session");
+    // Both read the one derivation; the shown session is the newest one.
+    const shown = entry.facts.review;
+    assert.equal(shown.groupId, "shop-api:review_new", "the newest session is the one shown");
+    assert.equal(shown.verdictsDiffer, newSplit, "its own verdicts decide the split");
+    assert.deepEqual(agreementOf(entry, task), {
+      representative: [entry.facts.representative?.runId, entry.facts.representative?.runId],
+      lane: [entry.facts.lane, entry.facts.lane],
+      sinceMs: [entry.facts.sinceMs, entry.facts.sinceMs],
+      reviewers: [newSplit ? [2, 2] : [1, 1], newSplit ? [2, 2] : [1, 1]],
+      split: [newSplit, newSplit],
+    }, `both pages take the same session's head count and split (newSplit=${newSplit})`);
+  }
+});
+
+/** 240f (sol's must-fix 4): the older round waits for a decision; the newer round ended days ago with its
+ *  verification still pending — that round must still have a row of its own to find. */
+function stuckVerificationSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_old", { title: "Stuck delivery", deliveryRequested: true, startedAt: ago(5 * DAY + HOUR), terminalAt: ago(5 * DAY), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(5 * DAY) }) }),
+      snapRun("run_new", { title: "Stuck delivery, round 2", lineageRootRunId: "run_old", parentRunId: "run_old", deliveryRequested: true, startedAt: ago(4 * DAY + HOUR), terminalAt: ago(4 * DAY), delivery: snapDelivery({ commit: COMMIT("b"), settledAt: null, settlement: { status: "unsettled", reason: "verification_pending" }, verification: { status: "pending", reverify: NONE } }) }),
+    ],
+  });
+}
+
+test("X4h (240f, sol's must-fix 4) a newer round whose verification never settles keeps a findable row: round tag, '验证中' and its wait", async () => {
+  const bodies = await chain(stuckVerificationSnapshot());
+  const now = viewsOf(bodies).now;
+  const item = now.wait.items.find((entry) => entry.kind === "verification_pending");
+  assert.ok(item, "the stuck verification is a decide item, so the round stays listed");
+  assert.equal(item.entry?.rounds, 2, "the task's round count");
+  assert.equal(item.sinceMs, Date.parse(ago(4 * DAY)), "the wait counts from the round's end");
+  const drawn = await drawNow("zh", {}, now);
+  const row = byClass(drawn.root, "row").find((node) => node.getAttribute("data-fk") === "need:verification_pending:run_new");
+  assert.ok(row, "one row names the newer round");
+  assert.equal(byClass(row, "round-tag")[0].textContent, "第 2 轮");
+  assert.equal(byClass(row, "stt")[0].textContent, "验证中");
+  const dial = byClass(row, "dur")[0];
+  assert.equal(dial.getAttribute("data-dial"), String(Date.parse(ago(4 * DAY))), "the wait is anchored at the round's end");
+  assert.match(dial.textContent, /^已等 \S/, "the row carries the wait time (the app's ticker keeps it current)");
+  // The older round's handling fact is untouched (the newer round exists) — the task is drawn once, for the new round.
+  const older = bodies.attention.decide.find((entry) => entry.id === "awaiting_decision:run_old");
+  assert.equal(older?.handling?.kind, "newer_run");
+});
+
+/** 240f (narrow review): one delivered run, its verification either still pending or already passed. */
+function verificationOnlySnapshot({ status = "pending" } = {}) {
+  return snapshotOf({
+    runs: [snapRun("run_verify", {
+      title: "Verifying delivery",
+      deliveryRequested: true,
+      startedAt: ago(5 * HOUR),
+      terminalAt: ago(4 * HOUR),
+      delivery: snapDelivery({
+        commit: COMMIT("b"),
+        settledAt: status === "pending" ? null : ago(4 * HOUR),
+        settlement: status === "pending"
+          ? { status: "unsettled", reason: "verification_pending" }
+          : { status: "settled", reason: "delivery_settled" },
+        verification: { status, reverify: NONE },
+      }),
+    })],
+  });
+}
+
+test("X4j (240f, narrow review) a verification with no result never advances the stage: the reminder keeps both pages at 验证; with a result the Lead's turn comes back", async () => {
+  // Pending: the verification_pending item asks the Lead, but it is a reminder — the track and the map stay at 验证.
+  const pendingBodies = await chain(verificationOnlySnapshot());
+  const pending = viewsOf(pendingBodies);
+  const pendingItem = pending.now.wait.items.find((entry) => entry.kind === "verification_pending");
+  assert.ok(pendingItem, "the pending verification is a decide item (the reminder)");
+  assert.deepEqual(marksOf(pendingItem.entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "unknown",
+  }, "no result: 验证 in progress, 主控处理 off");
+  assert.equal(pendingItem.entry.facts.track.current, "verify");
+  const pendingTask = panoTaskOf(pending.pano, "run_verify");
+  assert.equal(pendingTask.station, 4, "the map stays at the verify station");
+  assert.deepEqual(pendingTask.when, { kind: "stage", stage: "verify" });
+  // The detail's track reads the same inference (the sidebar's trackFromBody uses the same function).
+  const pendingRow = pendingBodies.workers.workers.find((row) => row.runId === "run_verify");
+  assert.equal(model.trackFromRow(pendingRow, true).current, "verify", "the row's track with the attached reminder is still at verify");
+
+  // With a result (passed, settled, awaiting a decision): the usual rules take over — the Lead's turn.
+  const passedBodies = await chain(verificationOnlySnapshot({ status: "passed" }));
+  const passed = viewsOf(passedBodies);
+  const passedItem = passed.now.wait.items.find((entry) => entry.kind === "awaiting_decision");
+  assert.ok(passedItem, "the settled delivery waits for the Lead");
+  assert.deepEqual(marksOf(passedItem.entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current",
+  }, "a result: 验证 done, 主控处理 now");
+  const passedTask = panoTaskOf(passed.pano, "run_verify");
+  assert.equal(passedTask.station, 5);
+});
+
+
 test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
   const vm = await nowVmOf();
   const { root, actions } = await drawNow("zh");
@@ -914,14 +1330,15 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   assert.deepEqual(textOfAll(byClass(solo, "st-name")), ["派活", "干活", "交付", "验证", "主控处理"]);
   const enSolo = byClass((await drawNow("en")).root, "stages")[0];
   assert.deepEqual(textOfAll(byClass(enSolo, "st-name")), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"]);
-  // The status words (right side of row 1): working / N minutes quiet / in review (the running seat).
+  // The status words (right side of row 1): working / HH:MM quiet / in review (the running seat).
   const bySTitle = (title) => cards.find((card) => byClass(card, "card-title")[0].textContent === title);
   assert.equal(byClass(bySTitle("Refactor payment module"), "stt")[0].textContent, "干活中");
-  assert.match(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, /^\d+ 分钟没动静$/);
+  assert.equal(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, "没动静 00:40", "240f: the one clock, no seconds");
   assert.equal(byClass(bySTitle("Order export"), "stt")[0].textContent, "会审中", "a running review seat's stage is the status word");
-  // The type hat: the task is code, so it says 写代码; the running review seat does not change the task's type.
+  // The type hat names the kind of WORK the task is. A running review seat is not writing code: while it speaks
+  // for the card the hat is left out (240f, Owner's call). A running work round keeps the task's own type hat.
   assert.deepEqual(byClass(bySTitle("Refactor payment module"), "lane-hat").map((n) => n.textContent), ["写代码"]);
-  assert.deepEqual(byClass(bySTitle("Order export"), "lane-hat").map((n) => n.textContent), ["写代码"], "the task's own type, not the seat's");
+  assert.deepEqual(byClass(bySTitle("Order export"), "lane-hat").map((n) => n.textContent), [], "240f: a review seat speaks, so no work-type hat");
   // (A delivered task whose reviewers are still out, and a plan review, are drawn in ownerDashboardV2Pano.test.js.)
   void actions;
 });
@@ -1594,24 +2011,76 @@ test("Z4 (240) each Now section is ordered by when its TASK was created (newest 
   assert.deepEqual(handledRows.map((row) => byClass(row, "row-title")[0].textContent), ["Newer handled", "Older handled"], "Being handled in created order (a continuation row carries its task's own title)");
 });
 
-test("Z5 (240e) a review group's row in 'Just finished' names its lane like a work run's row: a lane-name node, first letter upper case — not the raw id", async () => {
+test("Z5 (240e, 240f) a review group's row: two or more reviewers name the review itself ('Review · 2 reviewers'), one reviewer names that seat's lane", async () => {
   // A plan review with no work run: one task, two reviewers, both answered — it ends in "Just finished".
-  const bodies = await chain(snapshotOf({
+  const pair = await chain(snapshotOf({
     runs: [
       snapRun("run_grp_opus", { title: "Plan review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(90 * MIN), terminalAt: ago(40 * MIN) }),
       snapRun("run_grp_sol", { title: "Plan review", taskType: "plan_review", laneId: "sol", agentId: "sol", startedAt: ago(90 * MIN), terminalAt: ago(30 * MIN) }),
     ],
     consults: [snapConsult({ consultId: "consult_plan", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_opus", "PASS"), snapSeat("run_grp_sol", "PASS")] })],
   }));
-  const vm = await nowVmOf({ bodies });
+  const vm = await nowVmOf({ bodies: pair });
   const entry = vm.recent.entries.find((item) => item.kind === "group");
   assert.ok(entry, "fixture: the review-only task is a group in 'Just finished'");
   const { root } = await drawNow("en", {}, vm);
   const row = rowsAfter(root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Plan review");
   assert.ok(row, "the review group is a row");
-  const lanes = byClass(row, "lane-name");
-  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
-  assert.equal(lanes[0].textContent, "Opus", "the first letter is upper case; the id underneath is unchanged");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Opus · 2\/2 reviewers answered · Done$/, "the same second line a work run's row has: lane · words");
+  // 240f (Owner's regression): one representative seat's lane would read as that seat alone — the review's own
+  // words stand in for a two-reviewer review; the seat's lane is not drawn.
+  assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 reviewers answered · Done$/, "line 2: the review's own words, then its state");
   assert.ok(!byClass(row, "row-sub")[0].textContent.includes("opus"), "no lower-case raw id in the row");
+
+  // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
+  const single = await chain(snapshotOf({
+    runs: [snapRun("run_grp_one", { title: "Solo review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(90 * MIN), terminalAt: ago(40 * MIN) })],
+    consults: [snapConsult({ consultId: "consult_one", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_one", "PASS")] })],
+  }));
+  const singleVm = await nowVmOf({ bodies: single });
+  const singleRow = rowsAfter((await drawNow("en", {}, singleVm)).root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Solo review");
+  const lanes = byClass(singleRow, "lane-name");
+  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
+  assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
+  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 reviewers answered · Done$/, "line 2: the lane, then the words");
+});
+
+test("X4i (240f, Owner's regression) a review-only row with two or more reviewers names the review, with one names its seat's lane — rows and the map read the same derivation", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_pair_kimi", { title: "Pair review", taskType: "plan_review", laneId: "kimi", agentId: "kimi", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), terminalSeq: 5, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+      snapRun("run_pair_fable", { title: "Pair review", taskType: "plan_review", laneId: "fable", agentId: "fable", startedAt: ago(3 * HOUR), terminalAt: ago(110 * MIN), terminalSeq: 6, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+      snapRun("run_solo_fable", { title: "Solo review", taskType: "plan_review", laneId: "fable", agentId: "fable", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), terminalSeq: 7, state: "failed", failure: { category: "backend_error", code: "backend_error" } }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_pair", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_pair_kimi", null, { runState: "failed" }), snapSeat("run_pair_fable", null, { runState: "failed" })] }),
+      snapConsult({ consultId: "consult_solo", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_solo_fable", null, { runState: "failed" })] }),
+    ],
+  }));
+  const { now, pano } = viewsOf(bodies);
+  const drawn = await drawNow("zh", {}, now);
+  const rowOf = (title) => byClass(drawn.root, "row").find((node) => byClass(node, "row-title")[0].textContent === title);
+  // Two reviewers: "会审 · 2 人", never one seat's lane.
+  const pairRow = rowOf("Pair review");
+  assert.ok(pairRow, "the two-seat review group has a waiting row");
+  assert.equal(byClass(pairRow, "lane-name").length, 0, "no representative seat's lane on a two-reviewer row");
+  assert.match(byClass(pairRow, "row-sub")[0].textContent, /^会审 · 2 人 · 失败 · 已等 /, "line 2 opens with the review itself, then its state and wait");
+  assert.match(byClass(pairRow, "row-sub")[0].textContent, /0\/2 人已答/, "and its own head count");
+  // One reviewer: that seat's lane, in the gold lane-name node.
+  const soloRow = rowOf("Solo review");
+  assert.ok(soloRow, "the one-seat review group has a waiting row");
+  const lanes = byClass(soloRow, "lane-name");
+  assert.deepEqual(lanes.map((node) => node.textContent), ["Fable"], "a one-reviewer row names its seat's lane");
+  assert.match(byClass(soloRow, "row-sub")[0].textContent, /^Fable · 失败 · 已等 /, "line 2 opens with the lane");
+  // The map's task line reads the SAME derivation: the review's words for two, the lane for one.
+  const tasks = pano.projects.flatMap((project) => project.tasks);
+  const pairTask = tasks.find((task) => task.title === "Pair review");
+  const soloTask = tasks.find((task) => task.title === "Solo review");
+  assert.deepEqual(pairTask.label, { kind: "review", seatsTotal: 2 });
+  assert.deepEqual(soloTask.label, { kind: "lane", lane: "fable" });
+  const mapRoot = region();
+  views236.renderMain(mapRoot, pano, "zh", ui236({ pzOpen: { "shop-api": true } }), recorder());
+  const mapTitle = (runId) => find(mapRoot, (node) => node.getAttribute("data-fk") === `pz:${runId}`)[0].getAttribute("title");
+  assert.match(mapTitle(pairTask.runId), /会审 · 2 人/, "the map's two-reviewer line names the review");
+  assert.match(mapTitle(soloTask.runId), /Fable/, "the map's one-reviewer line names the lane");
 });

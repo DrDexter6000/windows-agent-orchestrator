@@ -1733,7 +1733,8 @@ test("V5 the Map: a delivered task with its reviewers is ONE track; the project 
   renderMain(root, vm, "en", UI0({ pzOpen: { "shop-api": true, "docs-site": true } }), actions);
   const review = find(root, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
   assert.ok(review, "the reviewed run stands for its task: one track, no track per reviewer");
-  assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers"], "its reviewers; the parked disagreement is not a waiting tag while a seat still runs");
+  // 240f (sol's must-fix 3, Lead's ruling): the tag is the shown session's own verdict fact (its seats' Q1).
+  assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"], "its reviewers; their own disagreement is said while a seat still runs");
   review.click();
   assert.equal(actions.calls.at(-1)[0], "openRun", "the track opens the run");
   const band = find(root, (n) => n.getAttribute("data-fk") === "pzp:shop-api")[0];
@@ -1830,7 +1831,7 @@ test("V8b a failure is a waiting row (its square is red, the row opens its run);
   // A silent run's card is in Running: how long it has been quiet is its status word, in the attention colour.
   const silentCard = find(root, (n) => n.getAttribute("data-fk") === "card:run_r1")[0].parent;
   assert.equal(byClass(silentCard, "card-title")[0].textContent, "Migrate orders table");
-  assert.match(byClass(silentCard, "stt")[0].textContent, /^no activity for \d+m$/);
+  assert.equal(byClass(silentCard, "stt")[0].textContent, "no activity 00:40", "240f: the one clock (no seconds)");
   assert.ok(byClass(silentCard, "stt")[0].className.split(" ").includes("tone-warn"));
   // A failed run is the failure colour, not the attention colour.
   assert.ok(byClass(failed, "sym")[0].className.split(" ").includes("sym-bad"), "failed is red");

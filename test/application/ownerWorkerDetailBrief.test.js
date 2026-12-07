@@ -261,10 +261,11 @@ test("B239-1 root + two continuation rounds: three entries in time order, source
   assert.deepEqual(d.brief.entries.map((e) => e.current), [false, false, true], "the open round is the last one");
 });
 
-test("B239-1b (240b) more than 20 rounds: only the newest 20 are read, and complete says the lineage was cut by the cap", async () => {
+/** A 22-round parent chain (each round one readable prompt); returns the runs and each round's events. */
+function manyRounds(rounds = 22) {
   const runs = [];
   const events = new Map();
-  for (let i = 1; i <= 22; i += 1) {
+  for (let i = 1; i <= rounds; i += 1) {
     const runId = `run_many_${i}`;
     const b = builder(runId);
     head(b, {
@@ -279,6 +280,11 @@ test("B239-1b (240b) more than 20 rounds: only the newest 20 are read, and compl
       title: `第 ${i} 轮`, startedAt: iso(T0 + i * 60_000), terminalAt: iso(T0 + i * 60_000 + 5000),
     });
   }
+  return { runs, events };
+}
+
+test("B239-1b (240b) more than 20 rounds: only the newest 20 are read, and complete says the lineage was cut by the cap", async () => {
+  const { runs, events } = manyRounds();
   const d = await projectWorkerDetail({
     run: runs.at(-1), snapshot: { consults: [], runs }, runsById: new Map(runs.map((run) => [run.runId, run])),
     events: events.get("run_many_22"), now: NOW, env: {},
@@ -288,6 +294,22 @@ test("B239-1b (240b) more than 20 rounds: only the newest 20 are read, and compl
   assert.deepEqual(d.brief.entries.map((entry) => entry.round), Array.from({ length: 20 }, (_, i) => i + 3), "the oldest rounds are the ones left out");
   assert.equal(d.brief.complete, false, "the cap is said out loud: the lineage is not complete");
   assert.equal(d.brief.entries.at(-1).current, true, "the open round is still marked");
+});
+
+test("B239-1c (240f) opening the FIRST round of 22: the round cap keeps the open round (current) and gives the other slots to the newest rounds", async () => {
+  const { runs, events } = manyRounds();
+  const d = await projectWorkerDetail({
+    run: runs[0], snapshot: { consults: [], runs }, runsById: new Map(runs.map((run) => [run.runId, run])),
+    events: events.get("run_many_1"), now: NOW, env: {},
+    readRunEvents: async (runId) => events.get(runId) ?? null,
+  });
+  const current = d.brief.entries.filter((entry) => entry.current === true);
+  assert.equal(current.length, 1, "the open round is there, marked");
+  assert.equal(current[0].round, 1, "it is the first round the Owner opened");
+  assert.ok(d.brief.entries.length <= OWNER_BRIEF_MAX_ENTRIES, "the count cap still holds");
+  assert.equal(d.brief.entries.length, OWNER_BRIEF_MAX_ENTRIES, "the round cap fills the other 19 slots (one entry per round)");
+  assert.deepEqual(d.brief.entries.map((entry) => entry.round), [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], "round 1 plus the newest 19 rounds, in time order");
+  assert.equal(d.brief.complete, false, "the cap is still said out loud");
 });
 
 test("B239-2 in-flight corrections: the stored prompt is given; a delivered-only correction gives its id, time and no guessed text", async () => {
