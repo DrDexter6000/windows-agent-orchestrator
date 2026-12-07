@@ -327,14 +327,19 @@ function reviewOfSeats(seats, whole) {
  * on their own.
  *   kind "card"   the task has a work run: the NEWEST round stands for it (`card`), `rounds` counts them, and
  *                 the latest review hangs on it (`review`: the reviewers, null when there is none);
- *   kind "group"  only reviewers are listed (a plan review, or a delivery review whose reviewed run is not in
- *                 the list): the review is the task (`cards` are its seats).
+ *   kind "group"  only reviewers are shown (a plan review, a review whose reviewed run is out of the list, or
+ *                 a work task whose rounds the filters all hide): the review is the task (`cards` are its seats).
  * The task is finished when none of its parts is still going. Its square is its worst part's.
  *
- * `seatsOf(groupId)` is every listed seat of a review, `roundsOf(taskKey)` the number of listed work runs of
- * a task — both over ALL rows, whether or not the page's filters show them.
+ * Batch 240b: the task's IDENTITY and CREATION are computed over ALL listed rows, before any filter — the
+ * filters only decide whether the task shows and which rounds / reviewers it shows with. So a filter can
+ * never split one task into two rows, nor move it by hiding its first round.
+ *
+ * `isShown(card)` says whether the page's filters show that row (default: every row). `seatsOf(groupId)` is
+ * every listed seat of a review, `roundsOf(taskKey)` the number of listed work runs of a task — both over ALL
+ * rows, whether or not the page's filters show them.
  */
-function entriesOf(cards, seatsOf, roundsOf) {
+function entriesOf(cards, seatsOf, roundsOf, isShown = () => true) {
   const byTask = new Map();
   for (const card of cards) {
     const list = byTask.get(card.taskKey);
@@ -343,7 +348,7 @@ function entriesOf(cards, seatsOf, roundsOf) {
   }
   const entries = [];
   for (const [taskKey, members] of byTask) {
-    const work = members.filter((card) => card.consult === null).sort(newestFirst);
+    const workAll = members.filter((card) => card.consult === null).sort(newestFirst);
     const groups = new Map();
     for (const card of members) {
       if (card.consult === null) continue;
@@ -352,17 +357,31 @@ function entriesOf(cards, seatsOf, roundsOf) {
       else seats.push(card);
     }
     // The review a task shows is its newest one; the older ones are in the detail.
-    const reviews = [...groups.values()].map((seats) => reviewOfSeats(seats, seatsOf)).sort((a, b) => descNullLast(a.startedMs, b.startedMs) || byText(b.groupId, a.groupId));
+    const reviewsAll = [...groups.values()].map((seats) => reviewOfSeats(seats, seatsOf)).sort((a, b) => descNullLast(a.startedMs, b.startedMs) || byText(b.groupId, a.groupId));
+    // The filters decide what is DRAWN, never what the task is.
+    const work = workAll.filter(isShown);
+    const reviews = reviewsAll
+      .map((review) => ({ ...review, cards: review.cards.filter((card) => isShown(card)) }))
+      .filter((review) => review.cards.length > 0);
+    if (work.length === 0 && reviews.length === 0) continue;
+    const runIds = members.map((card) => card.runId);
     if (work.length === 0) {
-      for (const review of reviews) entries.push(groupEntry(taskKey, review));
+      // No visible work round: the newest visible review speaks for the task. Its creation is still the
+      // task's own (first work round, or earliest seat of a review-only task), computed before filtering.
+      entries.push(groupEntry(taskKey, reviews[0], {
+        key: taskKey,
+        createdMs: workAll.length > 0 ? createdMsOf(workAll) : createdMsOf(reviewsAll.flatMap((review) => review.cards)),
+        rounds: workAll.length > 0 ? Math.max(workAll.length, roundsOf(taskKey)) : 1,
+        runIds,
+      }));
       continue;
     }
-    entries.push(taskEntry(taskKey, work, reviews[0] ?? null, roundsOf));
+    entries.push(taskEntry(taskKey, work, reviews[0] ?? null, roundsOf, { workAll, runIds }));
   }
   return entries;
 }
 
-function groupEntry(taskKey, review) {
+function groupEntry(taskKey, review, over = {}) {
   const cards = review.cards;
   const live = cards.filter((card) => card.outcome === null);
   const progress = (live.length > 0 ? live : cards).map((card) => card.progressMs).filter((ms) => ms !== null);
@@ -396,10 +415,10 @@ function groupEntry(taskKey, review) {
     landed: false,
     face: review.face,
   };
-  return entry;
+  return { ...entry, ...over };
 }
 
-function taskEntry(taskKey, work, review, roundsOf) {
+function taskEntry(taskKey, work, review, roundsOf, { workAll = work, runIds = null } = {}) {
   const rep = work[0];
   const unfinished = work.filter((card) => card.outcome === null);
   const seats = review === null ? [] : review.cards;
@@ -412,19 +431,26 @@ function taskEntry(taskKey, work, review, roundsOf) {
   // the task's colour is its worst part's.
   const reviewing = review !== null && !review.finished && rep.outcome !== null && !rep.decideAttached;
   const worst = reviewing || (review !== null && SEVERITY[review.face.tone] > SEVERITY[base.tone]) ? review.face : base;
+  // The newest member still running (a work round or a review seat): while one runs, the task is Running
+  // (Owner 240b) and this member's lane / stage speaks for the card.
+  const live = parts.filter((card) => card.outcome === null).sort(newestFirst)[0] ?? null;
   return {
     kind: "card",
     key: taskKey,
     openId: rep.runId,
     taskKey,
     card: rep,
+    // The newest running member (null when the task has stopped): lane / stage of the card while it runs.
+    live,
     // The newest round's own number counts too: round 1 may be out of the list (it ended long ago).
-    rounds: Math.max(work.length, roundsOf(taskKey), rep.round?.number ?? 1),
+    rounds: Math.max(workAll.length, roundsOf(taskKey), rep.round?.number ?? 1),
     review,
-    runIds: parts.map((card) => card.runId),
+    // Every run of the task (hidden rounds / reviewers included), so attention items still find their task.
+    runIds: runIds ?? parts.map((card) => card.runId),
     finished: !going,
     // 240: the task was created with its FIRST round — a continuation, a reviewer or a correction never moves it.
-    createdMs: createdMsOf(work),
+    // 240b: computed over ALL work rounds, so a filter that hides the first one cannot move the task.
+    createdMs: createdMsOf(workAll),
     // The work itself has stopped (every round ended): what hangs on the task can wait for the Lead even while a reviewer is still out.
     workDone: unfinished.length === 0,
     associated: parts.some((card) => card.associated),
@@ -480,18 +506,27 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const nameOf = (key, value) => options[key]?.find((option) => option.value === value)?.name ?? null;
 
   const shown = rows.filter((row) => matches(row, view, attached));
+  const shownIds = new Set(shown.map((row) => row.runId));
+  const rowOf = (runId) => rows.find((row) => row.runId === runId);
+  const cardsOfRow = new Map(rows.map((row) => [row.runId, cardOf(row, refMs, attached)]));
   // Only a Starting run that is the first and only run of its task folds into the Starting line: a reviewer stays
   // in its review (the task lives in Running while any part has not ended, Starting or not), and a continuation
   // round stays with the rounds before it.
   const rowsOfTask = new Map();
   for (const row of rows) rowsOfTask.set(taskKeyOf(row), (rowsOfTask.get(taskKeyOf(row)) ?? 0) + 1);
   const folds = (row) => statusOf(row) === "starting" && consultOfRow(row) === null && rowsOfTask.get(taskKeyOf(row)) === 1;
-  const startingCards = shown.filter(folds).map((row) => cardOf(row, refMs, attached));
+  const startingCards = shown.filter(folds).map((row) => cardsOfRow.get(row.runId));
   // Entries are built over ALL other listed cards at once, so the rounds of one task and the seats of one review
-  // are one entry even when some have ended and some have not.
-  const seatsOf = (groupId) => rows.filter((row) => consultOfRow(row)?.groupId === groupId).map((row) => cardOf(row, refMs, attached));
+  // are one entry even when some have ended and some have not. Batch 240b: the task's identity and creation come
+  // from all rows; `shownIds` only hides the parts the filters leave out (never splits or re-orders a task).
+  const seatsOf = (groupId) => rows.filter((row) => consultOfRow(row)?.groupId === groupId).map((row) => cardsOfRow.get(row.runId));
   const roundsOf = (taskKey) => rows.filter((row) => taskKeyOf(row) === taskKey && consultOfRow(row) === null).length;
-  const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, attached)), seatsOf, roundsOf);
+  const entries = entriesOf(
+    rows.filter((row) => !folds(row)).map((row) => cardsOfRow.get(row.runId)),
+    seatsOf,
+    roundsOf,
+    (card) => shownIds.has(card.runId),
+  );
   // Owner 240: every task list is ordered by when the TASK was created, newest first — a task's place stops
   // moving when its run does something.
   const running = entries.filter((entry) => !entry.finished).sort(compareCreated);
@@ -516,7 +551,6 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   //                                               rows: absence says nothing about the default range; the panel
   //                                               upgrades it to "projectHidden" once the detail shows another project)
   //   not listed, no filter, list not cut      -> "outOfRange" (the only case that proves it is outside the default range)
-  const rowOf = (runId) => rows.find((row) => row.runId === runId);
   let note = null;
   if (view.run !== null) {
     const row = rowOf(view.run);
@@ -832,7 +866,7 @@ export function workersPage(main, view, startingOpen = false) {
 
 /**
  * What waits for the Lead is a thing that has STOPPED: every decide item (delivered and not taken, the reviewers
- * disagree, verification failed, the AI's quota ran out …) and a failed run. A silent, process-only or throttled
+ * disagree, verification failed, the lane's quota ran out …) and a failed run. A silent, process-only or throttled
  * run is still going: its own card in Running says so, in the attention colour, and that is its only place.
  */
 const isWaitingItem = (item) => item.section === "decide" || item.kind === "failed";
@@ -853,7 +887,9 @@ function waitingByTask(need, entries) {
   const buckets = new Map();
   for (const item of items) {
     const entry = [...item.runIds, ...item.seatRunIds].map((runId) => entryByRun.get(runId)).find((found) => found !== undefined) ?? null;
-    if (entry !== null && !entry.workDone) continue;
+    // Running first (Owner 240b): a task with ANY member still running (a work round or a review seat) is drawn
+    // in Running only; its open items wait until the task has stopped.
+    if (entry !== null && !entry.finished) continue;
     const key = entry === null ? `item:${item.id}` : entry.key;
     const bucket = buckets.get(key);
     if (bucket === undefined) buckets.set(key, { entry, items: [item] });
@@ -879,7 +915,14 @@ function primaryOf(bucket, refMs) {
     const at = WAIT_KIND_ORDER.indexOf(item.kind);
     return at < 0 ? WAIT_KIND_ORDER.length : at;
   };
-  const items = [...bucket.items].sort((a, b) => rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id));
+  // A task's own sections are decided by the item that speaks for it. "Waiting for the Lead" comes
+  // before "Being handled": an OLD round's handling must never hide a NEW round that truly waits
+  // (240b). Only when nothing waits does a handled item speak; a landed one (in no section) last.
+  const waitRank = (item) => {
+    const kind = waitKindOf(item);
+    return kind === "waiting" ? 0 : kind === "handling" ? 1 : 2;
+  };
+  const items = [...bucket.items].sort((a, b) => waitRank(a) - waitRank(b) || rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id));
   const primary = items[0];
   const since = primary.sinceMs;
   primary.durationMs = since === null ? null : Math.max(0, refMs - since);
@@ -966,7 +1009,8 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);
   const withTrack = (entry) => {
     entry.sinceMs = dialAnchorOf(entry);
-    entry.track = entry.kind === "card" ? trackOfCard(entry.card) : null;
+    // Running first (Owner 240b): a running review seat / round draws its own stage, not the newest round's.
+    entry.track = entry.kind === "card" ? trackOfCard(entry.live ?? entry.card) : null;
     return entry;
   };
   for (const entry of vm.running.entries) withTrack(entry);

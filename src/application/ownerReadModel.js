@@ -409,6 +409,10 @@ const BRIEF_BARE_PATH_RE = new RegExp(
 // 引号 / 反引号包着的一段（不含同种引号、不跨行）。里面是带目录的 .md / .txt 路径才算（文件名里可以有空格）。
 const BRIEF_QUOTED_SPAN_RE = /(["'`])((?:(?!\1)[^\r\n])*)\1/g;
 const BRIEF_QUOTED_PATH_TAIL_RE = /[\\/][^\\/]*\.(?:md|txt)$/i;
+// 第 240b 批：网址的整段范围——协议起头，到空白为止（括号、引号都算在网址里）。落在里面的
+// 候选一律跳过：`Read https://x.test/(brief/rotate.md)` 里的 brief/rotate.md 不是任务书路径。
+// file:// 与 foldAbsolutePaths 的口径一致，不当网址（它本来就是本地路径的写法）。
+const BRIEF_URL_RANGE_RE = /(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+:\/\/\S*/gi;
 // 文件名开头的噪声：日期段（2026-12-07- / 20261207- / 2026_12_07_ / 2026.12.07-，后面不能再紧跟数字）与泛称词
 // （brief- task- 任务书-，必须后跟分隔符才算整词），可交错叠加。
 const BRIEF_STEM_NOISE_RE = /^(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}(?!\d)[-_.\s]*|(?:brief|task|任务书)[-_.\s]+)+/i;
@@ -430,10 +434,14 @@ function briefPathRender(path) {
  */
 function briefFileStem(line) {
   const text = foldAbsolutePaths(redactSecretShapes(line), briefPathRender);
+  // 先量出整段网址的范围（到空白为止；括号、引号也算在网址里），落在里面的候选不算路径。
+  const urlRanges = [...text.matchAll(BRIEF_URL_RANGE_RE)].map((match) => [match.index, match.index + match[0].length]);
+  const insideUrl = (index) => urlRanges.some(([start, end]) => index >= start && index < end);
   // 第一个带目录的本地 .md / .txt 路径（按出现位置）。引号包着的从引号起算；它里面的同一路径位置更靠后，不会抢先。
   // 带引号与不带引号的候选走同一个判断：要带目录、不能是带协议的地址（https://…、file://… 一律不算）。
   let first = null;
   const consider = (index, path) => {
+    if (insideUrl(index)) return;
     if (/[\\/]/.test(path) && !path.includes("://") && (first === null || index < first.index)) first = { index, path };
   };
   for (const span of text.matchAll(BRIEF_QUOTED_SPAN_RE)) {
@@ -1113,7 +1121,8 @@ const STAGE_DISPLAY = Object.freeze({
  * @param {object} [input.env] — 精确脱敏用的环境（缺省 process.env）：标题与项目名进快照前先
  *   把环境里的秘密值整段替换（形状脱敏之前、截断之前）
  * @returns {{refresh: Function, snapshot: Function, resolveRun: Function,
- *   readRunEvents: Function, readRunTranscript: Function, locateRunTranscript: Function, projectRepoRoot: Function}}
+ *   readRunEvents: Function, readRunTranscript: Function, locateRunTranscript: Function, projectRepoRoot: Function,
+ *   close: Function}}
  *   readRunEvents / projectRepoRoot 是第 141 批给服务端的两个只读入口（单 worker 详情与产物接口）：
  *   前者按 resolveRun 的授权读一个运行当下的转录事件，后者给项目仓库根——都不进快照。
  *   readRunTranscript（第 141c 批）是 readRunEvents 的同一次读取外加转录身份（字节的 sha256），
@@ -1169,11 +1178,15 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   let branchIndex = new Map();
   // （分支头提交, 交付提交）→ 祖先判定（第 238 批）。分支头不动就不重算，跨轮沿用。
   const ancestryCache = createAncestryCache();
-  // slug → { key, observedAtMs, facts: Map<runId, containment> }：最近一次**算完**的祖先判定。
+  // slug → { key, identity, observedAtMs, facts: Map<runId, containment> }：最近一次**算完**的祖先判定。
   // 第 238b 批：祖先判定在后台做（不阻塞 refresh / 首个快照），算完的落在这里，下一轮快照带上。
+  // 第 240b 批：identity 是仓库根的 realpath——换仓库时旧结果不能沿用（浅克隆与完整仓库的答案可能相反）。
   let containmentIndex = new Map();
-  // slug → true：这一代的后台祖先判定还在算（不叠加，也不让快照等它）。
-  const containmentInflight = new Set();
+  // slug → { key, identity, current }：这一代的后台祖先判定还在算（不叠加，也不让快照等它）。
+  // 第 240b 批：项目换仓库时把旧作业标成不 current（结果作废），新仓库的作业立刻开始，不等旧作业结束。
+  const containmentInflight = new Map();
+  // 服务关掉后不再起新的 merge-base（在途的子进程照常收尾）；close() 置位。
+  let backgroundStopped = false;
   let inflight = null;
 
   async function eachBatch(items, visit) {
@@ -1985,51 +1998,85 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
    * 只问这一代里会形成主控事项的交付（`observeBranches` 交来的 `deliveries`：分支还在、未裁决）；
    * 分支早被回收、或已裁决的旧运行一条也不问。一次后台作业 = 一次本地分支头 `for-each-ref`
    * + 每个（交付提交, 参与分支头）的 `merge-base --is-ancestor`（命中别的分支即停），
-   * 并发不超过 OWNER_REPO_ANCESTRY_CONCURRENCY；结果按（分支头, 提交）缓存，分支头不动就不重算。
+   * 并发不超过 OWNER_REPO_ANCESTRY_CONCURRENCY；结果按（**仓库身份**, 分支头, 提交）缓存。
    *
-   * 与分支观测同一个 30 秒窗口：窗口内的已完成结果直接沿用，起过的作业没算完就不叠加。
+   * 第 240b 批：仓库身份 = 仓库根的 realpath（见 ownerRepoBranches.createAncestryCache）。
+   *   - 项目换了仓库（key 变了）时，旧作业标成不 current（结果作废），新仓库的作业立刻开始查，
+   *     不等旧作业结束；缓存的键也带上身份，浅克隆与完整仓库的同一对提交各算各的。
+   *   - 服务 close() 之后不再起新的 merge-base；在途的子进程照常收尾，结果不再写回。
+   *
+   * 与分支观测同一个 30 秒窗口：窗口内、同一个仓库的已完成结果直接沿用，起过的作业没算完就不叠加。
    * 算完的落进 containmentIndex，**下一轮** snapshot 才带上（这一轮已经出快照了）；
    * 读不出（仓库不是仓库、git 失败）时给空表：branches 全 null，不当作"没收进去"。
    */
   function startContainmentObservation(branchFactsPerSlug) {
-    const startedAt = timeMs(nowFn());
+    if (backgroundStopped) return;
     for (const [slug, observed] of branchFactsPerSlug) {
       if (observed === null || observed === undefined || observed.branches === null || typeof observed.key !== "string") {
+        const running = containmentInflight.get(slug);
+        if (running !== undefined) {
+          running.current = false; // 不再可观测：在途作业的结果作废
+          if (containmentInflight.get(slug) === running) containmentInflight.delete(slug);
+        }
         containmentIndex.delete(slug);
         continue;
       }
-      if (observed.deliveries.length === 0) {
-        containmentIndex.set(slug, { key: observed.key, observedAtMs: startedAt, facts: new Map() });
+      const { key, deliveries } = observed;
+      const inflight = containmentInflight.get(slug);
+      if (inflight !== undefined) {
+        if (inflight.key === key) continue; // 同一个仓库：上一代还在算，不叠加
+        inflight.current = false; // 换了仓库：旧作业的结果作废，新仓库立刻开始
+        if (containmentInflight.get(slug) === inflight) containmentInflight.delete(slug);
+      }
+      if (deliveries.length === 0) {
+        containmentIndex.set(slug, { key, identity: null, observedAtMs: timeMs(nowFn()), facts: new Map() });
         continue;
       }
-      const previous = containmentIndex.get(slug);
-      if (previous !== undefined && previous.key === observed.key && startedAt !== null && previous.observedAtMs !== null
-        && previous.observedAtMs <= startedAt && startedAt - previous.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
-        continue; // 窗口内：沿用上一次算完的结果
-      }
-      if (containmentInflight.has(slug)) continue; // 上一代还在算：不叠加
-      containmentInflight.add(slug);
-      const { key, deliveries } = observed;
+      const token = { key, identity: null, current: true };
+      containmentInflight.set(slug, token);
       // 刻意不 await：这一轮先出快照，结果下一轮带上。
       void (async () => {
         try {
+          let identity = null;
+          try {
+            identity = await realpath(key);
+          } catch {
+            identity = null; // 读不出真实路径：不命中也不写缓存（宁可重问）
+          }
+          token.identity = identity;
+          if (backgroundStopped || !token.current) return;
+          const nowMs = timeMs(nowFn());
+          const previous = containmentIndex.get(slug);
+          // key 相同、真实路径不同 = 同一个路径换了仓库：旧结论立刻作废（快照先回到"没有结论"）。
+          if (previous !== undefined && (previous.key !== key || (identity !== null && previous.identity !== undefined && previous.identity !== identity))) {
+            containmentIndex.delete(slug);
+          }
+          const kept = containmentIndex.get(slug);
+          if (kept !== undefined && kept.key === key && kept.identity === identity
+            && nowMs !== null && kept.observedAtMs !== null && kept.observedAtMs <= nowMs
+            && nowMs - kept.observedAtMs < OWNER_BRANCH_REFRESH_MS) {
+            return; // 窗口内：沿用上一次算完的结果
+          }
           const facts = await readBranchFacts(execGit, key);
+          if (backgroundStopped || !token.current) return; // 关停 / 旧仓库：不再起 merge-base，结果作废
           const byRun = new Map();
           if (facts !== null) {
             for (let start = 0; start < deliveries.length; start += OWNER_REPO_ANCESTRY_CONCURRENCY) {
+              if (backgroundStopped || !token.current) break; // 在途的那一批照常收尾，下一批不再起
               await Promise.all(deliveries.slice(start, start + OWNER_REPO_ANCESTRY_CONCURRENCY).map(async (delivery) => {
                 byRun.set(delivery.runId, await containmentOf({
-                  execGitFn: execGit, repoRoot: key, commit: delivery.commit, facts, cache: ancestryCache,
+                  execGitFn: execGit, repoRoot: key, repoIdentity: identity, commit: delivery.commit, facts, cache: ancestryCache,
                 }));
               }));
             }
           }
-          containmentIndex.set(slug, { key, observedAtMs: timeMs(nowFn()), facts: byRun });
+          if (!token.current) return;
+          containmentIndex.set(slug, { key, identity, observedAtMs: timeMs(nowFn()), facts: byRun });
         } catch {
           // 读不出：不给结论（branches 全 null），30 秒窗口后再试。
-          containmentIndex.set(slug, { key, observedAtMs: timeMs(nowFn()), facts: new Map() });
+          if (token.current) containmentIndex.set(slug, { key, identity: token.identity, observedAtMs: timeMs(nowFn()), facts: new Map() });
         } finally {
-          containmentInflight.delete(slug);
+          if (containmentInflight.get(slug) === token) containmentInflight.delete(slug);
         }
       })();
     }
@@ -2291,5 +2338,13 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     return { runId, availability: run.availability, transcriptPath: run.primaryPath, bucket: run.primaryBucket };
   }
 
-  return { refresh, snapshot, resolveRun, readRunEvents, readRunTranscript, locateRunTranscript, projectRepoRoot };
+  /**
+   * 关停后台工作（服务 close() 调用；第 240b 批）：此后不再起新的 merge-base，已起的子进程照常
+   * 收尾，结果不再写回。幂等；读模型本身仍可 snapshot（只读缓存）。
+   */
+  function close() {
+    backgroundStopped = true;
+  }
+
+  return { refresh, snapshot, resolveRun, readRunEvents, readRunTranscript, locateRunTranscript, projectRepoRoot, close };
 }

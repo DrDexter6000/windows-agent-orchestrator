@@ -75,7 +75,7 @@ function head(b, { at = T0, prompt = null, parentRunId = null, rootRunId = null,
 }
 
 /** The fields every brief entry must (and may only) carry. */
-const ENTRY_KEYS = ["at", "correctionId", "correctionStatus", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"];
+const ENTRY_KEYS = ["at", "correctionId", "correctionStatus", "current", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"];
 
 function makeWorld() {
   const base = mkdtempSync(join(tmpdir(), "wao-owner-brief-"));
@@ -247,10 +247,47 @@ test("B239-1 root + two continuation rounds: three entries in time order, source
     { total: d.brief.total, omitted: d.brief.omitted, omittedReason: d.brief.omittedReason, complete: d.brief.complete },
     { total: 3, omitted: 0, omittedReason: null, complete: true },
   );
-  // The first round (root) sees the same single entry, no parent read needed.
+  // The whole lineage from EVERY round: opening the first round shows the two later rounds too, and says
+  // which round the panel is on (第 240b 批).
   const root = await W.worker("run_b_root");
-  assert.deepEqual(root.brief.entries.map((e) => [e.source, e.round]), [["original", 1]]);
-  assert.equal(root.brief.complete, true);
+  assert.deepEqual(root.brief.entries.map((e) => [e.source, e.round, e.current]), [
+    ["original", 1, true],
+    ["continuation", 2, false],
+    ["stop_then_continue", 3, false],
+  ], "opening round 1 still lists the whole lineage (its later rounds included), the open one marked");
+  assert.equal(root.brief.complete, true, "all rounds were readable");
+  assert.equal(root.brief.total, 3);
+  // Opening the last round marks that one as current instead.
+  assert.deepEqual(d.brief.entries.map((e) => e.current), [false, false, true], "the open round is the last one");
+});
+
+test("B239-1b (240b) more than 20 rounds: only the newest 20 are read, and complete says the lineage was cut by the cap", async () => {
+  const runs = [];
+  const events = new Map();
+  for (let i = 1; i <= 22; i += 1) {
+    const runId = `run_many_${i}`;
+    const b = builder(runId);
+    head(b, {
+      at: T0 + i * 60_000, prompt: `# 第 ${i} 轮`, parentRunId: i === 1 ? null : `run_many_${i - 1}`, rootRunId: "run_many_1",
+      key: W.repo, project: W.project,
+    });
+    events.set(runId, b.events);
+    runs.push({
+      runId, availability: "ok", state: "completed", terminal: true, taskType: "untyped", deliveryRequested: false,
+      liveness: "terminal", stage: "terminal", project: null, failure: null, delivery: null,
+      parentRunId: i === 1 ? null : `run_many_${i - 1}`, lineageRootRunId: "run_many_1",
+      title: `第 ${i} 轮`, startedAt: iso(T0 + i * 60_000), terminalAt: iso(T0 + i * 60_000 + 5000),
+    });
+  }
+  const d = await projectWorkerDetail({
+    run: runs.at(-1), snapshot: { consults: [], runs }, runsById: new Map(runs.map((run) => [run.runId, run])),
+    events: events.get("run_many_22"), now: NOW, env: {},
+    readRunEvents: async (runId) => events.get(runId) ?? null,
+  });
+  assert.equal(d.brief.entries.length, OWNER_BRIEF_MAX_ENTRIES, "the newest 20 rounds' prompts are read");
+  assert.deepEqual(d.brief.entries.map((entry) => entry.round), Array.from({ length: 20 }, (_, i) => i + 3), "the oldest rounds are the ones left out");
+  assert.equal(d.brief.complete, false, "the cap is said out loud: the lineage is not complete");
+  assert.equal(d.brief.entries.at(-1).current, true, "the open round is still marked");
 });
 
 test("B239-2 in-flight corrections: the stored prompt is given; a delivered-only correction gives its id, time and no guessed text", async () => {

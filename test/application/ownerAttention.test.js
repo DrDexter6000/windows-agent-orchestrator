@@ -1715,13 +1715,10 @@ test("selectOwnerWorkers: taskKey（成环与过深）——递归有深度上�
 /** 一个交付事项（>2 小时未裁决）的交付事实；branches 是读模型给的"提交落在哪些本地分支上"。 */
 const undecided = (branches, overrides = {}) => delivered({ settledAt: ago(3 * HOUR), branches, ...overrides });
 
-test("A newer_run: 同一 taskKey 里有在事项证据时刻之后才开始的运行 → handling = newer_run，证据是那个 runId；同一件事自己的席位与证据不算", () => {
+test("A newer_run: 同一 taskKey 里有在事项证据时刻之后才开始、并且还在跑的一轮 → handling = newer_run，证据是那个 runId；同一件事自己的席位与证据不算", () => {
   const snap = snapshot([
     run({ runId: "run_rev", delivery: undecided(null) }),
-    run({
-      runId: "run_round2", lineageRootRunId: "run_rev", parentRunId: "run_rev",
-      startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE), delivery: fresh(),
-    }),
+    live({ runId: "run_round2", lineageRootRunId: "run_rev", parentRunId: "run_rev", startedAt: ago(HOUR) }),
   ]);
   const out = derive(snap);
   assert.deepEqual(out.decide.map((item) => [item.id, item.handling]), [
@@ -1772,12 +1769,78 @@ test("A 审查跑完就不算证据（第 238b 批）：审查进行中 → 交�
   const ended = derive(reviewSnap(false));
   assert.equal(byId(ended.decide, "awaiting_decision:run_rev").handling, null, "席位已结束：不算证据，回到等主控处理");
   assert.deepEqual(ended.counts.decide, { open: 1, unknown: 0 }, "重新计入等主控的件数（橙色）");
-  // 同一件事里有更新的一轮**工作**（非席位）：状态不限，结束了也算处理过。
+  // 同一件事里有更新的一轮**工作**（非席位）：它结束了、自己也没有未了结的主控事项 → 不算处理过
+  // （第 240b 批：被停 / 失败超过窗口 / 没有交付 / 交付被拒之后，旧事项回到"真在等"）。
   const work = derive(snapshot([
     run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
     run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
   ]));
-  assert.deepEqual(byId(work.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" });
+  assert.equal(byId(work.decide, "awaiting_decision:run_rev").handling, null, "结束的一轮没有未了结事项：回到真在等");
+  assert.deepEqual(work.counts.decide, { open: 1, unknown: 0 }, "重新计入等主控的件数（橙色）");
+});
+
+test("A 第 240b 批：更新的一轮被停 / 失败超过 24 小时 / 没有交付 → 旧事项回到真在等（橙色）", () => {
+  const older = (runId) => run({ runId, delivery: undecided(null) });
+  // 被停：终态 aborted，自己没有任何主控事项。
+  const stopped = derive(snapshot([
+    older("run_rev"),
+    run({ runId: "run_round2", state: "aborted", lineageRootRunId: "run_rev", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ]));
+  assert.equal(byId(stopped.decide, "awaiting_decision:run_rev").handling, null, "被停的一轮不算在处理");
+  assert.deepEqual(stopped.counts.decide, { open: 1, unknown: 0 });
+  // 失败已超过 24 小时：failed 事项自己也已出窗口，旧事项不能被它永远压住。
+  const failedOld = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided(null, { settledAt: ago(48 * HOUR) }) }),
+    failedRun({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(40 * HOUR), terminalAt: ago(30 * HOUR) }),
+  ]));
+  assert.equal(byId(failedOld.decide, "awaiting_decision:run_rev").handling, null, "失败超过 24 小时的一轮不算在处理");
+  assert.deepEqual(failedOld.counts.decide, { open: 1, unknown: 0 });
+  // 没有交付：正常完成，没有交付事实，也没有事项。
+  const noDelivery = derive(snapshot([
+    older("run_rev"),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ]));
+  assert.equal(byId(noDelivery.decide, "awaiting_decision:run_rev").handling, null, "没有交付的一轮不算在处理");
+  assert.deepEqual(noDelivery.counts.decide, { open: 1, unknown: 0 });
+});
+
+test("A 第 240b 批：更新的一轮还在跑，或它自己还挂着未了结的主控事项 → 旧事项算「主控在处理」", () => {
+  const running = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided(null) }),
+    live({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(HOUR) }),
+  ]));
+  assert.deepEqual(byId(running.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "还在跑：在处理");
+  assert.deepEqual(running.counts.decide, { open: 0, unknown: 0 });
+  // 它自己还挂着未了结的主控事项：新一轮的交付也到了待裁决（>2 小时）→ 旧事项仍算在处理。
+  const pending = derive(snapshot([
+    run({ runId: "run_rev", delivery: undecided(null, { settledAt: ago(5 * HOUR) }) }),
+    run({ runId: "run_round2", lineageRootRunId: "run_rev", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: delivered({ settledAt: ago(3 * HOUR) }) }),
+  ]));
+  assert.deepEqual(byId(pending.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_round2" }, "它自己的交付也等裁决：在处理");
+  assert.deepEqual(pending.counts.decide, { open: 1, unknown: 0 }, "只有旧事项被压住；新一轮自己的待裁决仍计件数");
+});
+
+test("A 第 240b 批：审查席位的续修（谱系根是席位）——续修还在跑算处理中，已结束不算，按谱系根识别而不是只认登记的席位", () => {
+  const reviewSnap = (terminalAt) => snapshot(
+    [
+      run({ runId: "run_rev", delivery: fresh({ settledAt: ago(4 * HOUR) }) }),
+      run({ runId: "run_s1", delivery: null, deliveryRequested: false, startedAt: ago(3 * HOUR), terminalAt: ago(90 * MINUTE) }),
+      terminalAt === null
+        ? live({ runId: "run_s1_retry", lineageRootRunId: "run_s1", parentRunId: "run_s1", startedAt: ago(2 * HOUR) })
+        : run({ runId: "run_s1_retry", lineageRootRunId: "run_s1", parentRunId: "run_s1", startedAt: ago(2 * HOUR), terminalAt }),
+    ],
+    [consult({
+      consultId: "consult_review", createdAt: ago(3 * HOUR),
+      seats: [seat("run_s1", null, { runState: "completed" })],
+    })],
+  );
+  // 续修的 runId 不在会审组里：以谱系根 run_s1 识别它属于这场审查。
+  const running = derive(reviewSnap(null));
+  assert.deepEqual(byId(running.decide, "awaiting_decision:run_rev").handling, { kind: "newer_run", evidence: "run_s1_retry" }, "审查续修还在跑：在处理");
+  assert.deepEqual(running.counts.decide, { open: 0, unknown: 0 });
+  const ended = derive(reviewSnap(ago(30 * MINUTE)));
+  assert.equal(byId(ended.decide, "awaiting_decision:run_rev").handling, null, "审查续修已结束：不算证据，回到真在等");
+  assert.deepEqual(ended.counts.decide, { open: 1, unknown: 0 });
 });
 test("A merged_elsewhere: 交付提交已是别的本地分支头的祖先 → handling = merged_elsewhere，证据是分支名（比 newer_run 先说话）", () => {
   const out = derive(snapshot([
@@ -1865,9 +1928,9 @@ test("D 颜色与件数: decide 列表里 handling 非空的不计入件数；�
   const snap = snapshot([
     // 真在等：交付待裁决、没人碰过。
     run({ runId: "run_waiting", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: null }) }),
-    // 在处理：同一件事有更新的一轮。
+    // 在处理：同一件事有更新的一轮（还在跑，第 240b 批：结束了就不算）。
     run({ runId: "run_handled", delivery: undecided({ landed: false, landedBranch: null, mergedBranch: null }) }),
-    run({ runId: "run_handled_next", lineageRootRunId: "run_handled", startedAt: ago(HOUR), terminalAt: ago(30 * MINUTE) }),
+    live({ runId: "run_handled_next", lineageRootRunId: "run_handled", startedAt: ago(HOUR) }),
     // 在处理的失败：同谱系有一轮在失败之后开始。
     failedRun({ runId: "run_failed", terminalAt: ago(2 * HOUR) }),
     live({ runId: "run_failed_next", lineageRootRunId: "run_failed", startedAt: ago(HOUR) }), // 还在跑：不算后续成功

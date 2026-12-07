@@ -406,7 +406,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   const { root, actions } = await drawNow("en");
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "AI lanes", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", null]], "tasks, not runs; the AI lanes come first");
+    [["01", "Worker lanes", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", null]], "tasks, not runs; the Worker lanes come first");
   // Two rounds, one card.
   const login = byFk(root, "card:run_l2").parent;
   assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
@@ -426,7 +426,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.ok(wait);
   assert.equal(byClass(wait, "stt")[0].textContent, "Reviewers disagree");
   assert.equal(byClass(wait, "seat").length, 0, "no reviewer chips on the waiting row");
-  assert.match(byClass(wait, "row-sub")[0].textContent, /^glm-pro · Reviewers disagree · waiting /);
+  assert.match(byClass(wait, "row-sub")[0].textContent, /^Glm-pro · Reviewers disagree · waiting /);
   assert.match(byClass(wait, "row-sub")[0].textContent, /3\/3 reviewers answered/);
   assert.equal(byClass(wait, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 2 * HOUR), "the speaking item's own wait: the split review was raised 2 hours ago");
   assert.equal(vm.wait.total, 2);
@@ -516,14 +516,14 @@ test("C4 a review that ended without answers: its waiting row counts the seats t
   const card = byClass(groupRoot, "card").find((node) => byClass(node, "seat").length > 0);
   assert.ok(card, "a running review's card carries its reviewer chips");
   const seats = byClass(card, "seat");
-  assert.deepEqual(seats.map((seat) => seat.textContent), ["fableDid not finish", "kimiDid not finish", "solno answer yet"], "an ended seat without a verdict did not finish; a running one has not answered yet");
+  assert.deepEqual(seats.map((seat) => seat.textContent), ["FableDid not finish", "KimiDid not finish", "Solno answer yet"], "an ended seat without a verdict did not finish; a running one has not answered yet");
   assert.ok(seats[0].className.split(" ").includes("seat-unfinished") && seats[1].className.split(" ").includes("seat-unfinished"), "the failure colour, not the dashed 'waiting' look");
   assert.ok(seats[2].className.split(" ").includes("seat-wait"));
   assert.match(cssRule(".seat-unfinished"), /color:\s*var\(--bad\)/);
   assert.match(cssRule(".seat-unfinished"), /border-color:\s*var\(--bad\)/);
   const zhGroup = (await drawNow("zh", UI(), await nowVm(group))).root;
   const zhCard = byClass(zhGroup, "card").find((node) => byClass(node, "seat").length > 0);
-  assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["fable没完成", "kimi没完成", "sol还没答"]);
+  assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["Fable没完成", "Kimi没完成", "Sol还没答"]);
 });
 
 test("C2 the whole card opens its run: the main button's hit area is stretched over the card in CSS; the reviewers and the details fold are buttons of their own above it; no button inside a button, and only buttons are clickable", async () => {
@@ -579,4 +579,15 @@ test("L1 a waiting task older than 7 days is in the fold at the END of the list,
   // The silent one, 9 days old, is a going card and not in the list at all.
   assert.equal(vm.wait.items.some((item) => item.kind === "silent") || vm.wait.legacy.some((item) => item.kind === "silent"), false);
   void views;
+});
+
+test("W1b (Owner 240b) the expanded project's spine is gold: the vertical line left of its tracks uses --accent (not --line / --line2), same width/position/length", () => {
+  const spine = cssRule(".pz-task::before");
+  assert.match(spine, /border-left:\s*2px solid var\(--accent\)/, "the line that ties a project's tracks is the accent");
+  assert.doesNotMatch(spine, /var\(--line2?\)/, "never the grey separator colours");
+  assert.match(spine, /left:\s*calc\(var\(--gut\) \/ -2 - 1px\)/, "position unchanged");
+  assert.match(spine, /top:\s*0/);
+  assert.match(spine, /bottom:\s*0/);
+  assert.match(cssRule(".pz-task:last-child::before"), /height:\s*40px/, "it still stops at the last track");
+  assert.doesNotMatch(CSS, /\.pz-dens\s+\.pz-task::before/, "the folded line has no spine at all");
 });

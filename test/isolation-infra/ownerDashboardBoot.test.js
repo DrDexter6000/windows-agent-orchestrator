@@ -390,10 +390,10 @@ test("boot (real): the Now page drawn from the real server's bodies — section 
   assert.deepEqual(Object.keys(overview.counts.decide).sort(), ["open", "unknown"], "counts.decide is { open, unknown }");
   assert.deepEqual(Object.keys(overview.counts.anomalies).sort(), ["open", "unknown"], "counts.anomalies is { open, unknown }");
   assert.deepEqual([overview.counts.decide.open, overview.counts.anomalies.open], [1, 1], "fixture: one delivery waits for the Lead, one run failed");
-  // Titles: the page's own, then the sections in order with their counts (one going, two waiting); the AI lanes come first.
+  // Titles: the page's own, then the sections in order with their counts (one going, two waiting); the Worker lanes come first.
   assert.equal(textOf(byClass(main, "sr-only")[0]), "现在", "the page name stays for screen readers");
   const secs = byClass(main, "sec");
-  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["AI 车道", "正在干", "等主控处理"], "the section titles, in order");
+  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["Worker 车道", "正在干", "等主控处理"], "the section titles, in order");
   assert.deepEqual(secs.slice(1, 3).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["1", "2"], "the counts beside the titles: one going, two waiting for the Lead");
   assert.match(textOf(byClass(secs[2], "side")[0]), /^最久已等 \d/, "the oldest wait on the section line");
   // The waiting rows: the delivery that has waited longest first, then the failure — the compact component.
@@ -454,7 +454,7 @@ test("boot (real): opened with no page in the fragment (what the launcher's URL 
   await until(() => byClass(main, "sec").length >= 3, "the Now page to be drawn");
   assert.equal(browser.hash, "#now", "no fragment is the Now page, written canonically");
   assert.ok(!browser.replaceStates.some((url) => /#(?:hist|workers|map)/.test(String(url))), "no page and no project filter in any written fragment");
-  assert.deepEqual(byClass(main, "sec").slice(0, 3).map(sectionTitle), ["AI 车道", "正在干", "等主控处理"]);
+  assert.deepEqual(byClass(main, "sec").slice(0, 3).map(sectionTitle), ["Worker 车道", "正在干", "等主控处理"]);
   // One thin thumb per scroll column, on the body; nothing shows until a column scrolls.
   const thumbs = byClass(browser.document.body, "sthumb");
   assert.equal(thumbs.length, 2, "one for the list column, one for the detail column");

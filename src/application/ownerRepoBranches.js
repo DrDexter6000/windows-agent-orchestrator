@@ -17,9 +17,10 @@
 // runBranches.execGitReadOnly 给读模型，leadOpenItems 自带同形状的同步执行缝）——本模块
 // 自己不起子进程，也不改任何 ref。
 //
-// 缓存：祖先判定按（分支头提交, 交付提交）缓存。分支头没动过的（提交, 头）对不再重算，
-// 所以一轮发布里只有"新出现的提交"或"动过的分支头"要查；分支头集合本身每轮仍读一次
-// for-each-ref（很便宜），读到才知道有没有动。
+// 缓存：祖先判定按（仓库身份, 分支头提交, 交付提交）缓存。仓库身份由调用方给（读模型用仓库根的
+// realpath；第 240b 批——同一对提交在浅克隆与完整仓库里可能答案不同，只按提交缓存会让换仓库后的
+// 观测沿用旧答案）。分支头没动过的（提交, 头）对不再重算，所以一轮发布里只有"新出现的提交"或
+// "动过的分支头"要查；分支头集合本身每轮仍读一次 for-each-ref（很便宜），读到才知道有没有动。
 //
 // 读不出就是 null，不当作"没有"：仓库读不了、默认分支认不出、祖先查不出，一律不给结论
 // （landed 为 null、mergedBranch 为 null），调用方按"无法观测"计数（见 ownerAttention 的
@@ -145,21 +146,30 @@ export async function isAncestor(execGitFn, repoRoot, commit, head) {
 }
 
 /**
- * 祖先判定的缓存（一次调用 / 一轮发布一个）：键是（分支头提交, 交付提交）。分支头没动过的
- * 那一对直接命中，不重算；查不出的（抛错）不缓存——下一轮重试。
+ * 祖先判定的缓存（一次调用 / 一轮发布一个）：键是（**仓库身份**, 分支头提交, 交付提交）。
+ * 分支头没动过的那一对直接命中，不重算；查不出的（抛错）不缓存——下一轮重试。
+ *
+ * 为什么带仓库身份（第 240b 批）：同一对（分支头, 交付提交）在不同仓库里可能给出不同答案——
+ * 浅克隆里 `merge-base --is-ancestor` 可能返回 1（历史被截断），完整仓库里返回 0。原来只按提交
+ * 缓存，项目换了仓库（或同一个 slug 改指另一个仓库）就会直接沿用旧答案。
+ *
+ * `repoIdentity` 由调用方给（读模型给仓库根的 realpath；不传时退回 repoRoot 字符串，保持旧调用
+ * 的缓存行为）。显式传 null 表示身份读不出：这条答案不进缓存、也不命中缓存，宁可重问。
  *
  * @param {{limit?: number}} [options]
- * @returns {{check: (execGitFn: Function, repoRoot: string, commit: string, head: string) => Promise<boolean>, size: () => number}}
+ * @returns {{check: (execGitFn: Function, repoRoot: string, commit: string, head: string, repoIdentity?: string|null) => Promise<boolean>, size: () => number}}
  */
 export function createAncestryCache({ limit = ANCESTRY_CACHE_MAX } = {}) {
   const cache = new Map();
   return {
-    async check(execGitFn, repoRoot, commit, head) {
-      const key = `${head}\u0000${commit}`;
-      if (cache.has(key)) return cache.get(key);
+    async check(execGitFn, repoRoot, commit, head, repoIdentity = repoRoot) {
+      const key = repoIdentity === null ? null : `${repoIdentity}\u0000${head}\u0000${commit}`;
+      if (key !== null && cache.has(key)) return cache.get(key);
       const answer = await isAncestor(execGitFn, repoRoot, commit, head);
-      if (cache.size >= limit) cache.clear();
-      cache.set(key, answer);
+      if (key !== null) {
+        if (cache.size >= limit) cache.clear();
+        cache.set(key, answer);
+      }
       return answer;
     },
     size: () => cache.size,
@@ -180,31 +190,35 @@ export function createAncestryCache({ limit = ANCESTRY_CACHE_MAX } = {}) {
  * @param {string|null} input.commit
  * @param {{branches: Array<{name: string, head: string}>, defaultBranch: string|null, defaultHead: string|null}} input.facts
  * @param {{check: Function}} input.cache
+ * @param {string|null} [input.repoIdentity] — 缓存键里的仓库身份（仓库根 realpath；缺省用 repoRoot）
+ * @param {boolean} [input.defaultOnly=false] — 只判"已落地"：不扫别的本地分支（lead_preflight 只要这一项）
  * @returns {Promise<{landed: boolean|null, landedBranch: string|null, mergedBranch: string|null}>}
  */
-export async function containmentOf({ execGitFn, repoRoot, commit, facts, cache }) {
+export async function containmentOf({ execGitFn, repoRoot, commit, facts, cache, repoIdentity = repoRoot, defaultOnly = false }) {
   const none = { landed: null, landedBranch: null, mergedBranch: null };
   if (typeof commit !== "string" || !COMMIT_RE.test(commit)) return none;
   let landed = null;
   if (facts.defaultHead !== null && facts.defaultHead !== undefined) {
     try {
-      landed = await cache.check(execGitFn, repoRoot, commit, facts.defaultHead);
+      landed = await cache.check(execGitFn, repoRoot, commit, facts.defaultHead, repoIdentity);
     } catch {
       landed = null; // 查不出：不给结论
     }
   }
   let mergedBranch = null;
-  for (const branch of facts.branches) {
-    if (branch.name === facts.defaultBranch) continue;
-    let hit;
-    try {
-      hit = await cache.check(execGitFn, repoRoot, commit, branch.head);
-    } catch {
-      continue; // 这一条查不出：再试下一条，结论仍是"没有证据"
-    }
-    if (hit) {
-      mergedBranch = branch.name;
-      break;
+  if (!defaultOnly) {
+    for (const branch of facts.branches) {
+      if (branch.name === facts.defaultBranch) continue;
+      let hit;
+      try {
+        hit = await cache.check(execGitFn, repoRoot, commit, branch.head, repoIdentity);
+      } catch {
+        continue; // 这一条查不出：再试下一条，结论仍是"没有证据"
+      }
+      if (hit) {
+        mergedBranch = branch.name;
+        break;
+      }
     }
   }
   return { landed, landedBranch: landed === true ? facts.defaultBranch : null, mergedBranch };

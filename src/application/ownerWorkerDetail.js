@@ -508,35 +508,78 @@ async function readBoundRunEvents(readRunEvents, runId) {
 }
 
 /**
- * 谱系：从当前运行沿已声明的父边（parentRunId）走到根，再掉头按时间从根排到当前。快照里找不到
- * 父行、成环、或超过 OWNER_BRIEF_MAX_ROUNDS 时停下并 complete: false；父转录读不出来时仍沿
- * 快照的父边继续往上（轮次号照给），只是那一轮没有可列出的提示。
+ * 谱系：先沿已声明的父边（parentRunId）走到根，再从快照里的父子关系（parentRunId）与谱系根
+ * 声明（lineageRootRunId）展开**整条谱系**——包括当前打开这一轮之后的子轮次。快照里找不到父行、
+ * 成环、某一轮的父链不完整、或超过 OWNER_BRIEF_MAX_ROUNDS 时 `complete: false`；父转录读不出来时
+ * 仍列出那一轮（轮次号照给），只是那一轮没有可列出的提示。不扫目录，只用快照。
+ *
+ * 返回的 rounds 按轮次号（父链深度）从早到晚，每项带 `current`（是不是打开的这一轮）。
  */
 async function lineageRounds({ run, runsById, events, readRunEvents }) {
-  const rounds = [];
-  const seen = new Set();
-  let cursor = run;
-  let cursorEvents = events;
+  const runs = runsById instanceof Map ? runsById : new Map();
   let complete = true;
+  // ① 根：沿父边往上走（断在快照外 / 成环 → complete: false）。
+  const seenUp = new Set();
+  let root = run;
   for (;;) {
-    seen.add(cursor.runId);
-    rounds.push({ run: cursor, events: cursorEvents });
-    const parentRunId = typeof cursor.parentRunId === "string" ? cursor.parentRunId : null;
+    seenUp.add(root.runId);
+    const parentRunId = typeof root.parentRunId === "string" ? root.parentRunId : null;
     if (parentRunId === null) break;
-    if (rounds.length >= OWNER_BRIEF_MAX_ROUNDS) {
+    const parent = runs.get(parentRunId);
+    if (parent === undefined || seenUp.has(parent.runId)) {
       complete = false;
       break;
     }
-    const parent = runsById instanceof Map ? runsById.get(parentRunId) : undefined;
-    if (parent === undefined || seen.has(parent.runId)) {
-      complete = false;
-      break;
-    }
-    cursorEvents = await readBoundRunEvents(readRunEvents, parent.runId);
-    if (cursorEvents === null) complete = false;
-    cursor = parent;
+    root = parent;
   }
-  rounds.reverse();
+  // ② 整条谱系：根 + 父边可达的后代 + 声明同一谱系根（lineageRootRunId = 根）的运行。一次建好
+  //    父子表与声明表，再从这里展开；不在快照里的行不认识，不猜。
+  const children = new Map();
+  const declared = new Map();
+  for (const other of runs.values()) {
+    if (typeof other.parentRunId === "string") {
+      if (!children.has(other.parentRunId)) children.set(other.parentRunId, []);
+      children.get(other.parentRunId).push(other);
+    }
+    const rootId = text(other.lineageRootRunId);
+    if (rootId !== null && rootId !== other.runId) {
+      if (!declared.has(rootId)) declared.set(rootId, []);
+      declared.get(rootId).push(other);
+    }
+  }
+  const members = new Map([[root.runId, root]]);
+  const queue = [root];
+  while (queue.length > 0) {
+    const node = queue.shift();
+    for (const child of [...(children.get(node.runId) ?? []), ...(declared.get(node.runId) ?? [])]) {
+      if (members.has(child.runId)) continue;
+      members.set(child.runId, child);
+      queue.push(child);
+    }
+  }
+  // 打开的这一轮一定在（父边断在快照外时，往上走过的行也留着）。
+  for (const runId of seenUp) if (runs.has(runId)) members.set(runId, runs.get(runId));
+  members.set(run.runId, run);
+  let ordered = [...members.values()].map((member) => {
+    const info = continuationRound(member, runs);
+    if (info.complete === false) complete = false;
+    return { member, info };
+  });
+  // ③ 轮次号从早到晚；同号（断链、兄弟）按开始时刻、runId，保证确定性。
+  ordered.sort((a, b) => a.info.number - b.info.number
+    || (msOf(a.member.startedAt) ?? Infinity) - (msOf(b.member.startedAt) ?? Infinity)
+    || (a.member.runId < b.member.runId ? -1 : a.member.runId > b.member.runId ? 1 : 0));
+  if (ordered.length > OWNER_BRIEF_MAX_ROUNDS) {
+    // 上限：只读最近这么多轮（最老的略去，与条数上限同向），complete 如实说还有轮次没读到。
+    complete = false;
+    ordered = ordered.slice(-OWNER_BRIEF_MAX_ROUNDS);
+  }
+  const rounds = [];
+  for (const { member } of ordered) {
+    const memberEvents = member.runId === run.runId ? events : await readBoundRunEvents(readRunEvents, member.runId);
+    if (memberEvents === null) complete = false;
+    rounds.push({ run: member, events: memberEvents, current: member.runId === run.runId });
+  }
   return { rounds, complete };
 }
 
@@ -625,6 +668,8 @@ async function briefBlock({ run, runsById, events, redactor, consults, readRunEv
         source,
         round: roundInfo.number,
         roundComplete: roundInfo.complete,
+        // 打开的是哪一轮：整条谱系都列出，当前这一轮单独标出来（第 240b 批）。
+        current: round.current === true,
         at: text(promptEvent?.ts),
         correctionId: null,
         correctionStatus: null,
@@ -636,6 +681,7 @@ async function briefBlock({ run, runsById, events, redactor, consults, readRunEv
       order += 1;
     }
     for (const correction of briefCorrectionsOf(round.run, roundEvents, roundInfo, redactor)) {
+      correction.current = round.current === true;
       correction.__order = order;
       entries.push(correction);
       order += 1;

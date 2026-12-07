@@ -387,6 +387,9 @@ test("W5 (240) the two groups (real rows): every task list is ordered by when th
   assert.deepEqual(idsOf(workers.buildWorkers(assoc, { refMs: GEN_MS, view: workers.emptyView() }).running.entries), ["run_flagged", "run_old_quiet"], "2h before 3h: creation decides, the open item does not");
 });
 
+/** A copy of the shop snapshot, mutated, through the real server (declared before the top-level awaits below). */
+const variantChain = (mutate) => { const snap = shopSnapshot(); mutate(snap); return chain(snap); };
+
 test("W5b (240) a task's place is fixed once it was created: new activity does not move it, a new round does not move it; a brand-new task goes to the front — the same moment by taskKey, the same on every redraw", async () => {
   const base = await listOf();
   // 1. New activity inside an old task (run_quiet: created 50m ago) — it stays behind the newer-created ones.
@@ -454,6 +457,77 @@ test("W6 reviews and rounds (real rows): the reviewers of a review hang on the t
   assert.equal(cardOf(vm, "run_cont").title, "Search index", "a continuation card carries the lineage root's title...");
   assert.equal(cardOf(vm, "run_cont").subtitle, "Please fix the review notes", "...and its own first line as the subtitle");
   assert.ok(bodies.attention.decide.some((item) => item.kind === "consult_split"), "the split review is a real Needs-you item behind these rows");
+});
+
+// =====================================================================
+// 240b) one task, one row and one creation time — never split or moved by a filter
+// =====================================================================
+
+test("W5c (240b) a task with two reviews stays ONE row when a lane filter hides its delivery row: same taskKey, same creation, same place", async () => {
+  // One delivery (created 5h ago) reviewed by two consultations, each with a seat on lane sol. A lane
+  // filter on sol hides the delivery row itself; the two reviews' shown seats must not become two rows.
+  const snap = snapshotOf({
+    runs: [
+      snapRun("run_two_reviews", { title: "Two reviews", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("f"), settledAt: ago(3 * HOUR) }) }),
+      snapRun("run_other", { title: "Newer task", laneId: "sol", agentId: "sol", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+      snapRun("run_r1_sol", { taskType: "delivery_review", laneId: "sol", agentId: "sol", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      snapRun("run_r1_astra", { taskType: "delivery_review", laneId: "astra", agentId: "astra", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      snapRun("run_r2_sol", { taskType: "delivery_review", laneId: "sol", agentId: "sol", startedAt: ago(HOUR), terminalAt: ago(30 * MIN) }),
+      snapRun("run_r2_kimi", { taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(HOUR), terminalAt: ago(30 * MIN) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "review_1", reviewedRunId: "run_two_reviews", seats: [snapSeat("run_r1_sol", "PASS"), snapSeat("run_r1_astra", "PASS")] }),
+      snapConsult({ consultId: "review_2", reviewedRunId: "run_two_reviews", seats: [snapSeat("run_r2_sol", "PASS"), snapSeat("run_r2_kimi", "PASS")] }),
+    ],
+  });
+  const bodies = await chain(snap);
+  const all = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const filtered = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), lane: "sol" } });
+  const rowsOfTask = (vm) => [...vm.running.entries, ...vm.finished.entries].filter((entry) => entry.taskKey === "run_two_reviews");
+  assert.equal(rowsOfTask(all).length, 1, "fixture: the delivery and its two reviews are one task");
+  assert.equal(rowsOfTask(filtered).length, 1, "the lane filter that hides the delivery row must not split it into one row per review");
+  assert.equal(rowsOfTask(filtered)[0].createdMs, Date.parse(ago(5 * HOUR)), "the task's creation is its delivery round, before filtering");
+  const orderOfTasks = (vm) => vm.finished.entries.map((entry) => entry.taskKey);
+  assert.deepEqual(orderOfTasks(filtered), ["run_other", "run_two_reviews"], "newest-created first: the hidden delivery row's task keeps its place");
+  assert.deepEqual(orderOfTasks(filtered), orderOfTasks(all).filter((key) => key === "run_other" || key === "run_two_reviews"), "the same relative order as without the filter");
+});
+
+test("W5d (240b) a continuation that starts after another task never moves its task forward when a filter hides the first round", async () => {
+  // Task A: round 1 created 6h ago (lane glm-pro), continuation created 1h ago (lane opus). Task B: 3h ago
+  // (lane opus). Filtering to opus hides A's first round: A keeps its 6h creation and stays behind B.
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_a_round1", { title: "Task A", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+      snapRun("run_a_round2", { title: "Task A, round 2", lineageRootRunId: "run_a_round1", parentRunId: "run_a_round1", laneId: "opus", agentId: "opus", startedAt: ago(HOUR), terminalAt: ago(30 * MIN) }),
+      snapRun("run_b", { title: "Task B", laneId: "opus", agentId: "opus", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    ],
+  }));
+  const filtered = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), lane: "opus" } });
+  const a = filtered.finished.entries.filter((entry) => entry.taskKey === "run_a_round1");
+  assert.equal(a.length, 1, "A's two rounds are still one task");
+  assert.equal(a[0].rounds, 2, "both rounds still count");
+  assert.equal(a[0].createdMs, Date.parse(ago(6 * HOUR)), "A's creation is its FIRST round, which the filter hid");
+  assert.deepEqual(idsOf(filtered.finished.entries), ["run_b", "run_a_round2"], "newest-created first: B (3h) before A (created 6h ago), although A's shown round is the newest");
+});
+
+test("W5e (240b) a newer round that truly waits speaks for the task over an older round the Lead is already handling (the Now page's sections follow)", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      // First round: verification failed (an anomaly item the Lead is handling — a newer round exists).
+      snapRun("run_failed_verify", {
+        title: "Delivery", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true,
+        delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(4 * HOUR), verification: { status: "failed", reverify: NONE } }),
+      }),
+      // Second round: verification passed, delivered 3h ago, still undecided: the task REALLY waits now.
+      snapRun("run_round2", {
+        title: "Delivery, round 2", lineageRootRunId: "run_failed_verify", parentRunId: "run_failed_verify", startedAt: ago(3 * HOUR), terminalAt: ago(3 * HOUR), deliveryRequested: true,
+        delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR) }),
+      }),
+    ],
+  }));
+  const now = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  assert.deepEqual(now.handling.items, [], "the older round's handling does not hide the newer round's wait");
+  assert.deepEqual(now.wait.items.map((item) => [item.kind, item.entry?.taskKey]), [["awaiting_decision", "run_failed_verify"]], "the waiting item speaks for the task");
 });
 
 // =====================================================================
@@ -1377,7 +1451,9 @@ test("V1 the History page (real rows): one compact column — square + title + l
     assert.equal(byClass(row, "sym").length, 1, "the square names the state in words");
   }
   const rowOf = (id, r = root) => find(r, (n) => n.getAttribute("data-fk") === ("row:" + id))[0];
-  assert.match(rowOf("run_quiet").textContent, /glm-pro · /, "the sub opens with the lane");
+  assert.match(rowOf("run_quiet").textContent, /Glm-pro · /, "the sub opens with the lane (capitalised on screen)");
+  assert.deepEqual(byClass(rowOf("run_quiet"), "lane-name").map((n) => n.textContent), ["Glm-pro"], "the lane name is a lane-name span (gold square via CSS), no AI label");
+  assert.ok(!byClass(rowOf("run_quiet"), "row-sub")[0].textContent.includes("AI"), "no 'AI ·' label in a row");
   assert.match(byClass(rowOf("run_quiet"), "sym")[0].getAttribute("aria-label"), /No activity/);
   assert.match(rowOf("run_rev").textContent, /waiting for the Lead/, "the orange square's words agree: a delivery waiting for the Lead is never 'Done'");
   assert.match(rowOf("run_fail").textContent, /Failed/);
@@ -1426,13 +1502,14 @@ test("V2 the open run's row is marked; the mark follows the fragment and a langu
 
 test("V3 the controls: one line of four dropdown triggers (type, result, project, AI), each with its thin menu — All … first; a chosen value shows on its trigger; health is the one chip left; both languages; the search is not a filter", async () => {
   const bare = pageOf(await listOf()).root;
-  assert.deepEqual(byClass(bare, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "AI"]);
+  assert.deepEqual(byClass(bare, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "Lane"]);
   assert.equal(byClass(bare, "chip").length, 0);
   assert.equal(byTag(bare, "select").length + byClass(bare, "fchip").length, 0, "no native selects, no chip rows");
   assert.equal(byClass(bare, "wk-ddm").length, 0, "menus are drawn only while open");
   // Each menu: All first, then the values; the lane menu lists the lanes that are listed, sorted.
   const menuWords = async (key, view = workers.emptyView()) => itemsOfMenu(pageOf(await listOf(view), "en", recorder(), key).root).map((n) => n.textContent);
-  assert.deepEqual(await menuWords("lane"), ["All AIs", "astra", "deepseek-flash", "glm-pro", "kimi", "opus", "sol"]);
+  assert.deepEqual(await menuWords("lane"), ["All lanes", "Astra", "Deepseek-flash", "Glm-pro", "Kimi", "Opus", "Sol"]);
+  assert.ok(byClass(bare, "wk-ddt").every((n) => n.textContent !== "AI"), "no 'AI' field label: the lane filter is 'Lane'");
   assert.deepEqual(await menuWords("project"), ["All projects", "docs-site", "shop-api"]);
   assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped"]);
   assert.equal((await menuWords("type")).length, model.TASK_TYPES.length + 1, "All + every type");
@@ -1449,7 +1526,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   const view = { ...workers.emptyView("shop-api"), lane: "opus", health: "silent" };
   const vm = await listOf(view);
   const { root, actions: a2 } = pageOf(vm);
-  assert.deepEqual(byClass(root, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "shop-api", "opus"]);
+  assert.deepEqual(byClass(root, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "shop-api", "Opus"]);
   assert.deepEqual(byClass(root, "wk-dd").map((n) => n.getAttribute("data-set")), [null, null, "true", "true"]);
   assert.deepEqual(byClass(root, "chip").map((n) => n.textContent), ["Health: No activity✕"]);
   const clears = byClass(root, "chip-x");
@@ -1457,7 +1534,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   clears[0].click();
   assert.deepEqual(a2.calls.splice(0), [["setFilter", "health", null]], "the chip clears only itself");
   const zh = pageOf(vm, "zh").root;
-  assert.deepEqual(byClass(zh, "wk-ddt").map((n) => n.textContent), ["类型", "状态", "shop-api", "opus"]);
+  assert.deepEqual(byClass(zh, "wk-ddt").map((n) => n.textContent), ["类型", "状态", "shop-api", "Opus"]);
   assert.deepEqual(byClass(zh, "chip").map((n) => n.textContent), ["健康：没动静✕"]);
   assert.equal(workers.hasFilters(view), true);
   // A filtered list says how much of it is shown, and an empty result says so.
@@ -1466,6 +1543,31 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   assert.ok(none.textContent.includes("No worker matches the filters."));
   assert.equal(byClass(none, "section").length, 0, "no empty groups under an empty result");
 });
+
+test("V3b (240b) the lane name on screen: first letter capitalised by one formatter, no 'AI' label, 8px gold square (pseudo-element), not bold; the gold band uses on-accent, secondary lines mute", () => {
+  assert.equal(i18n.formatLaneName("deepseek-flash"), "Deepseek-flash");
+  assert.equal(i18n.formatLaneName("sol"), "Sol");
+  assert.equal(i18n.formatLaneName(""), "");
+  assert.deepEqual([i18n.STRINGS.en["wk.filter.lane"], i18n.STRINGS.zh["wk.filter.lane"]], ["Lane", "车道"]);
+  assert.deepEqual([i18n.STRINGS.en["dd.all.lane"], i18n.STRINGS.zh["dd.all.lane"]], ["All lanes", "全部车道"]);
+  const css = readV2("styles.css");
+  const ruleOf = (selector) => new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const square = ruleOf(".lane-name::before");
+  assert.match(square, /width:\s*8px/, "8x8 square");
+  assert.match(square, /height:\s*8px/);
+  assert.match(square, /margin-right:\s*6px/, "6px between square and name");
+  assert.match(square, /background:\s*var\(--accent\)/, "gold square");
+  assert.match(ruleOf(".card .r0 .lane-name::before"), /background:\s*var\(--on-accent\)/, "the gold title band draws it dark");
+  assert.match(/\.row-sub \.lane-name::before[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? "", /background:\s*var\(--mute\)/, "a secondary line draws it mute (shared rule)");
+  const band = ruleOf(".card .r0 .lane");
+  assert.doesNotMatch(band, /text-transform:\s*uppercase/, "the gold band's lane name is not upper-cased");
+  assert.doesNotMatch(band, /font-weight:\s*(?:bold|[6-9]00)/, "and not bold");
+  const laneChip = ruleOf(".lanechip .lane-name");
+  assert.match(laneChip, /font:\s*400/, "lane chips are normal weight");
+  assert.doesNotMatch(css, /\.lanechip b\s*\{/, "the old upper-cased bold lane label is gone");
+  assert.doesNotMatch(css, /\.seat \.lab\s*\{[^}]*text-transform:\s*uppercase/s, "reviewer chips are not upper-cased any more");
+});
+
 
 test("V4 filters narrow the list for real: lane, type, status, health (rows from the server), and they combine", async () => {
   const ids = async (view) => { const vm = await listOf(view); return [...new Set([...vm.sequence, ...vm.starting.cards.map((c) => c.runId)])].sort(); };
@@ -1487,7 +1589,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   const actions = recorder();
   renderWorkersPage(root, vm, "en", actions);
   const input = byTag(root, "input")[0];
-  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, AI, commit, or reference", "Search title, AI, commit, or reference", "64"]);
+  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, lane, commit, or reference", "Search title, lane, commit, or reference", "64"]);
   assert.equal(input.value, "aaaa", "built with the search of the fragment");
   input.fire("input", { target: { value: "aaaab" } });
   assert.deepEqual(actions.calls.pop(), ["setQuery", "aaaab"], "each keystroke goes to the state");
@@ -1501,7 +1603,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   // Redrawing the rest (filters, list) does not rebuild it either.
   renderWorkersPage(root, await listOf({ ...workers.emptyView(), q: "aaaa", lane: "opus" }), "en", actions);
   assert.equal(byTag(root, "input")[0], input);
-  assert.equal(triggerOf(root, "lane").textContent, "opus", "the trigger changed, the box did not");
+  assert.equal(triggerOf(root, "lane").textContent, "Opus", "the trigger changed, the box did not");
   // Not focused (back / forward / a pasted link changed the fragment): the box follows.
   fakeDocument.activeElement = null;
   renderWorkersPage(root, await listOf({ ...workers.emptyView(), q: "" }), "en", actions);
@@ -1512,7 +1614,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   fakeDocument.activeElement = input;
   renderWorkersPage(root, await listOf({ ...workers.emptyView(), q: "cccc" }), "zh", actions);
   assert.equal(byTag(root, "input")[0], input);
-  assert.deepEqual([input.getAttribute("placeholder"), input.value], ["搜标题、AI、提交、引用", "cccc"]);
+  assert.deepEqual([input.getAttribute("placeholder"), input.value], ["搜标题、车道、提交、引用", "cccc"]);
   // Leaving the Workers page and coming back builds a fresh page (and a fresh box).
   const other = await getShop();
   renderMain(root, { page: "message", kind: "network" }, "en", { selected: null, legacyOpen: {}, resolvedOpen: false, copy: null }, actions);
@@ -1558,7 +1660,14 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   assert.equal(byClass(stat, "sym")[0].getAttribute("aria-label"), "No activity", "the square names the state in words");
   assert.ok(stat.textContent.includes("No activity"));
   assert.ok(byClass(stat, "stat-dial")[0].textContent.length > 0, "the dial sits at the panel's right");
-  assert.match(byClass(root, "panel-sub")[0].textContent, /^glm-pro · Shop API · last active/);
+  assert.match(byClass(root, "panel-sub")[0].textContent, /^Glm-pro · Shop API · last active/);
+  // Owner 240b: the detail's sub line is made of nodes too — the lane name is a formatted lane-name span
+  // (gold/mute square via CSS) and says no "AI" label.
+  const sub = byClass(root, "panel-sub")[0];
+  assert.equal(sub.children[0].className, "lane-name", "the lane name is the line's own span");
+  assert.equal(sub.children[0].textContent, "Glm-pro");
+  assert.ok(!sub.textContent.includes("AI"), "no AI label in the detail's sub line");
+  assert.match(/\.panel-sub \.lane-name::before[^{]*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "", /background:\s*var\(--mute\)/, "the secondary line draws the square mute");
   byClass(root, "btn")[0].click();
   assert.deepEqual(actions.calls.pop(), ["copyWorkerRef", vm]);
   assert.equal(byClass(root, "btn")[0].textContent, "Copy for the Lead");
@@ -1575,7 +1684,7 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
   assert.equal(byClass(zh, "back")[0].textContent, "‹ 返回");
   assert.equal(find(zh, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0].textContent, "复制给主控");
-  assert.match(byClass(zh, "panel-sub")[0].textContent, /^glm-pro · Shop API · 最近动静/);
+  assert.match(byClass(zh, "panel-sub")[0].textContent, /^Glm-pro · Shop API · 最近动静/);
   assert.equal(byClass(zh, "dhead-ttl")[0].textContent, "Migrate orders table", "the title is data");
   // Waiting for the Lead: the status square turns warn (never the good colour).
   const waitRow = finishedRow("run_wait2", { delivery: snapDelivery({ settledAt: iso(GEN_MS - 150 * MIN), settledSeq: 9 }) });
@@ -1675,7 +1784,7 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   // The review beside the delivery: one row per seat, the split marked, each seat opens its own panel.
   assert.deepEqual(textsOf(root, "tag").filter((t) => /disagree|fixing it first/.test(t)), ["Reviewers disagree", "A reviewer suggests fixing it first"]);
   const seatButtons = byClass(root, "seat-btn");
-  assert.deepEqual(seatButtons.map((n) => n.textContent), ["solpasscompleted · replied", "astrafix firstcompleted · replied"], "a verdict in plain words");
+  assert.deepEqual(seatButtons.map((n) => n.textContent), ["Solpasscompleted · replied", "Astrafix firstcompleted · replied"], "lane names capitalised, the verdict in plain words");
   seatButtons[1].click();
   assert.deepEqual(actions.calls.pop(), ["openWorker", "run_astra"]);
   // The tabs.
@@ -1734,7 +1843,7 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   const consult = snapConsult({ seats: [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", null)] });
   const seat = panelOf(await bodyOf({ run: seatRows[0], events: quick("run_sol"), runs: seatRows, consults: [consult] }));
   const seatView = panelRoot(seat);
-  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["solthis reviewerpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
+  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["Solthis reviewerpasscompleted · replied", "Astrafix firstcompleted · replied", "Kimino answer yetrunning · no reply yet"]);
   assert.deepEqual(byClass(seatView.root, "seat-btn").length, 2, "this seat is not a link to itself");
   assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first", "this reviewer"]);
   const reviewedBtn = find(seatView.root, (n) => n.className === "link-btn" && n.getAttribute("data-fk") === "reviewed-run")[0];
@@ -2026,7 +2135,7 @@ test("A1 a link with a worker opens its panel on load: list and panel are drawn 
   assert.equal(sidebarTitle(b), "Refactor payment module");
   assert.deepEqual(find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk")), ["row:run_fresh", "row:run_mid"], "lane=opus narrows the list (created newest first)");
   assert.equal(find(b.elements.main, (n) => n.getAttribute("aria-pressed") === "true" && String(n.getAttribute("data-fk") ?? "").startsWith("row:"))[0].getAttribute("data-fk"), "row:run_mid");
-  assert.equal(triggerOf(b.elements.main, "lane").textContent, "opus", "the lane filter shows on its trigger");
+  assert.equal(triggerOf(b.elements.main, "lane").textContent, "Opus", "the lane filter shows on its trigger");
   assert.equal(byClass(b.elements.main, "chip").length, 0);
   const asked = b.calls.map((c) => c.url);
   assert.ok(asked.includes("/api/overview") && asked.includes("/api/workers") && asked.includes("/api/attention") && asked.includes("/api/worker?runId=run_mid"));
@@ -2135,7 +2244,7 @@ test("A4 clicks: the empty page closes the panel; a card, a control, the panel i
   assert.equal(b.elements.sidebar.attrs.has("hidden"), false, "the panel stays open");
   assert.equal(byTag(byClass(b.elements.sidebar, "md")[0], "h1")[0].textContent, "Order export", "and so does its tab");
   assert.equal(byClass(b.elements.sidebar, "seg-btn")[2].textContent, "任务书");
-  assert.equal(triggerOf(b.elements.main, "lane").textContent, "glm-pro", "and the filter");
+  assert.equal(triggerOf(b.elements.main, "lane").textContent, "Glm-pro", "and the filter");
   // Inside the panel, on a card, on a chip button: no close.
   b.clickOn(byClass(b.elements.sidebar, "dhead-ttl")[0]);
   b.clickOn(byClass(b.elements.sidebar, "dhead-ttl")[0]);
@@ -2400,7 +2509,6 @@ test("G8 the new test file is registered in test/manifest.json exactly once", ()
 // F) BATCH 143a, FIX 1 — the review's findings, each with a test that failed before the change
 // =====================================================================
 
-const variantChain = (mutate) => { const snap = shopSnapshot(); mutate(snap); return chain(snap); };
 const rowOfRun = (snap, runId) => snap.runs.find((r) => r.runId === runId);
 const domOrder = (root) => find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk").slice("row:".length));
 
@@ -2754,7 +2862,7 @@ test("F7a2 (235b, 236c) a set health is a labelled chip that may shrink; a set p
   for (const lang of ["en", "zh"]) {
     const { root } = pageOf(vm, lang);
     assert.equal(byClass(root, "chip-x").length, 0, lang + ": no chip with a cross for a project / lane any more");
-    assert.equal(triggerOf(root, "lane").textContent, "deepseek-flash", lang + ": the trigger carries the value");
+    assert.equal(triggerOf(root, "lane").textContent, "Deepseek-flash", lang + ": the trigger carries the value");
   }
   assert.ok(long.length > 0, "fixture");
 });
@@ -3013,7 +3121,7 @@ test("N2 the History menus in the app: a trigger opens its thin menu over the li
   const menus = () => byClass(b.elements.main, "wk-ddm");
   const ids = () => find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk").slice(4));
   const all = ids();
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "AI"]);
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "Lane"]);
   assert.equal(menus().length, 0);
 
   // Open one; opening another closes the first; the same trigger again closes it.
@@ -3108,7 +3216,7 @@ test("N2 the History menus in the app: a trigger opens its thin menu over the li
   b.back("#hist?lane=opus");
   await b.tick();
   assert.equal(menus().length, 0);
-  assert.equal(ddTrigger(b, "lane").textContent, "opus");
+  assert.equal(ddTrigger(b, "lane").textContent, "Opus", "a lane value shows capitalised on screen");
 });
 
 test("N3 with a panel open: a click outside the menu only closes the menu, Esc closes the menu first and the panel second; a pick keeps the panel", async (t) => {
@@ -3169,7 +3277,7 @@ test("X21 (236b) the detail of one reviewer carries a switch bar over every revi
   assert.ok(bar, "the bar is at the top of the detail");
   assert.equal(byTag(bar, "span")[0].textContent, "审查人：");
   const buttons = byTag(bar, "button");
-  assert.deepEqual(buttons.map((n) => n.textContent), ["sol · 通过", "astra · 建议先改", "kimi · 还没答"]);
+  assert.deepEqual(buttons.map((n) => n.textContent), ["Sol · 通过", "Astra · 建议先改", "Kimi · 还没答"]);
   assert.deepEqual(buttons.map((n) => n.getAttribute("aria-pressed")), ["false", "true", "false"], "the reviewer on screen is highlighted");
   assert.ok(buttons.every((n) => n.getAttribute("type") === "button" && n.getAttribute("data-fk")), "real buttons with focus keys");
   buttons[0].click();
@@ -3178,7 +3286,7 @@ test("X21 (236b) the detail of one reviewer carries a switch bar over every revi
   assert.deepEqual(zh.actions.calls.pop(), ["openWorker", "run_kimi"]);
   // The bar sits above the status panel (the top of the detail), and speaks English too.
   const en = panelRoot(vm, "en");
-  assert.deepEqual(byTag(byClass(en.root, "seatsw")[0], "button").map((n) => n.textContent), ["sol · pass", "astra · fix first", "kimi · no answer yet"]);
+  assert.deepEqual(byTag(byClass(en.root, "seatsw")[0], "button").map((n) => n.textContent), ["Sol · pass", "Astra · fix first", "Kimi · no answer yet"]);
   assert.equal(byClass(en.root, "sb-top")[0].children[0].className.split(" ")[0], "seatsw", "first thing in the top of the detail");
   // A plain run: no bar.
   const plain = panelRoot(panelOf(await bodyOf({ run: finishedRow("run_plain"), events: deliveredEvents("run_plain") })), "en");
@@ -3197,7 +3305,7 @@ test("X21b a reviewer seat that ended without an answer says 'did not finish' in
   const en = panelRoot(vm, "en");
   const bar = byClass(en.root, "seatsw")[0];
   const buttons = byTag(bar, "button");
-  assert.deepEqual(buttons.map((n) => n.textContent), ["sol · pass", "astra · Did not finish", "kimi · no answer yet"], "an ended seat with no verdict did not finish; a running one has not answered yet");
+  assert.deepEqual(buttons.map((n) => n.textContent), ["Sol · pass", "Astra · Did not finish", "Kimi · no answer yet"], "an ended seat with no verdict did not finish; a running one has not answered yet");
   const failed = buttons[1];
   assert.ok(failed.className.split(" ").includes("seat-unfinished"));
   assert.match(cssRule(".seatsw .seat-unfinished"), /color:\s*var\(--bad\)/);
@@ -3208,7 +3316,7 @@ test("X21b a reviewer seat that ended without an answer says 'did not finish' in
   assert.ok(row, "the deliverable's seat list too");
   assert.ok(byClass(row, "seat-q1")[0].className.split(" ").includes("tone-bad"));
   const zh = panelRoot(vm, "zh");
-  assert.deepEqual(byTag(byClass(zh.root, "seatsw")[0], "button").map((n) => n.textContent), ["sol · 通过", "astra · 没完成", "kimi · 还没答"]);
+  assert.deepEqual(byTag(byClass(zh.root, "seatsw")[0], "button").map((n) => n.textContent), ["Sol · 通过", "Astra · 没完成", "Kimi · 还没答"]);
 });
 
 // ----- 240: a seat's words come from its RUN's facts, never from whether q1 has a value -----
@@ -3231,7 +3339,7 @@ test("X21c (240) a review that declares no Q1 is not 'unfinished': two seats com
     snapSeat("run_nq_astra", null, { runState: "completed", replied: true }),
   ], false);
   const en = panelRoot(vm, "en");
-  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered", "astra · Answered"]);
+  assert.deepEqual(seatWordsOf(en.root), ["Sol · Answered", "Astra · Answered"]);
   const chips = byTag(byClass(en.root, "seatsw")[0], "button");
   assert.ok(chips.every((node) => node.className.split(" ").includes("seat-answered")), "the neutral answered look");
   assert.ok(chips.every((node) => !node.className.split(" ").includes("seat-unfinished")), "never the failure colour");
@@ -3241,7 +3349,7 @@ test("X21c (240) a review that declares no Q1 is not 'unfinished': two seats com
   assert.deepEqual(textsOf(deliverable.root, "seat-q1"), ["Answered", "Answered"]);
   assert.doesNotMatch(deliverable.root.textContent, /Did not finish|No review verdicts were given/, "nothing claims a missing verdict");
   const zh = panelRoot(vm, "zh");
-  assert.deepEqual(seatWordsOf(zh.root), ["sol · 已答", "astra · 已答"]);
+  assert.deepEqual(seatWordsOf(zh.root), ["Sol · 已答", "Astra · 已答"]);
   const zhDeliverable = panelRoot(vm, "zh", SUI({ tab: "deliverable" }));
   assert.deepEqual(textsOf(zhDeliverable.root, "seat-q1"), ["已答", "已答"]);
   assert.doesNotMatch(zhDeliverable.root.textContent, /没完成|审查人没有给出结论/);
@@ -3253,12 +3361,12 @@ test("X21d (240) a review that DID declare Q1 and got answers without a verdict 
     snapSeat("run_nq_astra", null, { runState: "completed", replied: true }),
   ], true);
   const en = panelRoot(vm, "en");
-  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered, no verdict", "astra · Answered, no verdict"]);
+  assert.deepEqual(seatWordsOf(en.root), ["Sol · Answered, no verdict", "Astra · Answered, no verdict"]);
   assert.ok(byTag(byClass(en.root, "seatsw")[0], "button").every((node) => !node.className.split(" ").includes("seat-unfinished")), "not the failure colour");
   const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
   assert.equal(deliverable.root.textContent.split("No review verdicts were given").length - 1, 1, "the sentence appears once, and only because Q1 was declared");
   const zh = panelRoot(vm, "zh");
-  assert.deepEqual(seatWordsOf(zh.root), ["sol · 答了，没给结论", "astra · 答了，没给结论"]);
+  assert.deepEqual(seatWordsOf(zh.root), ["Sol · 答了，没给结论", "Astra · 答了，没给结论"]);
   assert.match(panelRoot(vm, "zh", SUI({ tab: "deliverable" })).root.textContent, /审查人没有给出结论/);
 });
 
@@ -3268,7 +3376,7 @@ test("X21e (240) a failed seat is 'Did not finish' in the failure colour even wh
     snapSeat("run_nq_astra", null, { runState: "failed", replied: false }),
   ], false);
   const en = panelRoot(vm, "en");
-  assert.deepEqual(seatWordsOf(en.root), ["sol · Answered", "astra · Did not finish"]);
+  assert.deepEqual(seatWordsOf(en.root), ["Sol · Answered", "Astra · Did not finish"]);
   const astra = byTag(byClass(en.root, "seatsw")[0], "button")[1];
   assert.ok(astra.className.split(" ").includes("seat-unfinished"));
   const deliverable = panelRoot(vm, "en", SUI({ tab: "deliverable" }));
@@ -3365,7 +3473,7 @@ test("X25 (236b) the History filters survive a trip to another tab: project, AI,
   await b.tick();
   assert.equal(b.location.hash, "#hist?project=shop-api&lane=opus&type=code&q=ab", "the filters are still there");
   // 236c's slim menus: a chosen value shows on its trigger.
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "shop-api", "opus"]);
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "shop-api", "Opus"]);
   assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "ab", "and the search text");
   // A filter cleared before leaving stays cleared.
   await pickIn(b, "lane", "all");
@@ -3382,7 +3490,7 @@ test("X25 (236b) the History filters survive a trip to another tab: project, AI,
   b.clickOn(tabButton(b, "hist"));
   await b.tick();
   assert.equal(b.location.hash, "#hist?project=shop-api&type=code&status=completed&q=ab", "the status came back");
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Completed", "shop-api", "AI"]);
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Coding", "Completed", "shop-api", "Lane"]);
 });
 
 test("X25b (237b, 240) the Now page's 'N more · History' goes to a CLEAN History (the filters the Owner left are cleared there) and never expands in place; History keeps the filters the Owner left when the Owner walks there itself", async (t) => {
@@ -3402,7 +3510,7 @@ test("X25b (237b, 240) the Now page's 'N more · History' goes to a CLEAN Histor
   await b.tick();
   assert.equal(b.location.hash, "#hist", "History, with the filters cleared");
   assert.equal(recentRows().length, 10, "all ten are listed there");
-  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "AI"], "no filter was kept");
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Status", "Project", "Lane"], "no filter was kept");
   assert.equal(find(b.elements.main, (n) => n.getAttribute("data-fk") === "search")[0].value, "", "and no search text");
   // Coming back to Now, the section is still five rows (nothing expanded in place).
   b.clickOn(tabButton(b, "now"));
@@ -3449,7 +3557,7 @@ test("X28 (236b, 237) a reviewed task's row opens the reviewed run; a reviewer's
   const bar = byClass(b.elements.sidebar, "seatsw")[0];
   assert.ok(bar, "the opened reviewer's detail has the bar");
   const names = byTag(bar, "button").map((n) => n.textContent);
-  assert.deepEqual(names, ["sol · pass", "astra · fix first", "kimi · no answer yet"]);
+  assert.deepEqual(names, ["Sol · pass", "Astra · fix first", "Kimi · no answer yet"]);
   b.clickOn(byTag(bar, "button")[2]);
   await b.tick();
   assert.equal(b.location.hash, "#hist?run=run_kimi", "the bar goes through the fragment, like every other way to a run");

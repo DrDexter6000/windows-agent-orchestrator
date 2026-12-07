@@ -25,6 +25,16 @@ export const THEME_STORAGE_KEY = "wao_v2_theme";
 export const isTheme = (value) => THEMES.includes(value);
 export const resolveTheme = (value) => (isTheme(value) ? value : DEFAULT_THEME);
 
+/**
+ * A lane id as it is written on screen (Owner 240b): its first letter upper case, the rest exactly
+ * as sent (`deepseek-flash` → `Deepseek-flash`). Data and wire ids never change; this is display only.
+ * Language-independent, but every view already imports this module, so the one format lives here.
+ */
+export function formatLaneName(value) {
+  const id = typeof value === "string" ? value : "";
+  return id.length === 0 ? id : id[0].toUpperCase() + id.slice(1);
+}
+
 const EN = {
   "nav.label": "Main navigation",
   "nav.now": "Now",
@@ -82,7 +92,7 @@ const EN = {
   "ov.idleNone": "idle · no run finished in the last 24h",
   "health.silent": "No activity",
   "health.process_only": "Process running, no new activity",
-  "ov.lanes": "AI lanes",
+  "ov.lanes": "Worker lanes",
   "ov.lanesInUse.one": "{n} in use",
   "ov.lanesInUse.other": "{n} in use",
   "ov.laneThrottled": "{lane} throttled, last seen {time}",
@@ -126,9 +136,10 @@ const EN = {
   "say.none": "no activity yet",
   "say.quiet": "no activity for {d}",
   "say.wait": "{state} — waiting for the Lead to accept it or send it back",
-  "say.quota": "The AI's quota ran out; waiting for the Lead to handle it",
+  "say.quota": "The lane's quota ran out; waiting for the Lead to handle it",
   "say.split": "the reviewers disagree — waiting for the Lead",
   "say.sub": "{lane} · {name} · last active {ago}",
+  "say.subAfterLane": "{name} · last active {ago}",
   "need.quote.consult_split": "Look into the split review of \"{name}\"",
   "need.quote.verification_failed": "Look into the failed verification of \"{name}\"",
   "need.quote.verification_unavailable": "Handle the delivery of \"{name}\"",
@@ -145,19 +156,19 @@ const EN = {
   // 240: "Just finished" hands everything older to History instead of expanding in place.
   "row.moreHist.one": "{n} more · History ›",
   "row.moreHist.other": "{n} more · History ›",
-  "lane.none": "No AI is running",
+  "lane.none": "No worker is running",
   "lane.busy": "{n} running",
   "lane.throttled": "throttled · last seen {time}",
   "lane.quota": "quota used up · last seen {time}",
 
-  "wk.search": "Search title, AI, commit, or reference",
+  "wk.search": "Search title, lane, commit, or reference",
   "wk.filters": "Filters",
   "wk.filter.project": "Project",
-  "wk.filter.lane": "AI",
+  "wk.filter.lane": "Lane",
   "wk.filter.type": "Type",
   "wk.filter.status": "Status",
   "wk.filter.health": "Health",
-  "wk.chip.lane": "AI: {name}",
+  "wk.chip.lane": "Lane: {name}",
   "wk.chip.type": "Type: {name}",
   "wk.chip.status": "Status: {name}",
   "wk.chip.health": "Health: {name}",
@@ -169,6 +180,7 @@ const EN = {
   "wk.status.failed": "Failed",
   "wk.status.stopped": "Stopped",
   "wk.status.unknown": "State unknown",
+  "wk.status.reviewing": "In review",
   "health.progress": "progressing",
   "health.unknown": "unknown",
   "wk.running": "Running",
@@ -390,6 +402,7 @@ const EN = {
   "sb.brief.noBody": "This correction's text was not stored in the run record; nothing is guessed.",
   "sb.brief.omitted": "The oldest {n} of {total} prompts are not shown.",
   "sb.brief.incomplete": "Earlier rounds could not be read; the list may be incomplete.",
+  "sb.brief.current": "this round",
 
   "at.alerts": "Alerts",
   "at.sort.decide": "involved workers › duration",
@@ -406,7 +419,7 @@ const EN = {
   "at.d.involved": "Involved workers",
   "at.d.evidence": "Observed from",
   "at.d.reason": "Reason",
-  "at.d.lane": "AI",
+  "at.d.lane": "Lane",
   "at.d.followUp": "Follow-up",
   "at.d.resolved": "Resolved",
   "at.d.ref": "Reference",
@@ -488,11 +501,11 @@ const EN = {
   "dd.type": "Type",
   "dd.status": "Status",
   "dd.project": "Project",
-  "dd.lane": "AI",
+  "dd.lane": "Lane",
   "dd.all.type": "All types",
   "dd.all.status": "All statuses",
   "dd.all.project": "All projects",
-  "dd.all.lane": "All AIs",
+  "dd.all.lane": "All lanes",
   // 237: the platform map
   "pz.day": "Past 24 hours",
   "pz.asOf": "as of {time}",
@@ -619,7 +632,7 @@ const ZH = {
   "ov.idleNone": "空闲 · 最近 24 小时没有运行结束",
   "health.silent": "没动静",
   "health.process_only": "程序在跑，没有新动态",
-  "ov.lanes": "AI 车道",
+  "ov.lanes": "Worker 车道",
   "ov.lanesInUse.one": "{n} 个在用",
   "ov.lanesInUse.other": "{n} 个在用",
   "ov.laneThrottled": "{lane} 限流，最近观测于 {time}",
@@ -664,6 +677,7 @@ const ZH = {
   "say.quota": "额度用完了，等主控处理",
   "say.split": "审查人意见不一致，等主控处理",
   "say.sub": "{lane} · {name} · 最近动静 {ago}",
+  "say.subAfterLane": "{name} · 最近动静 {ago}",
   "need.quote.consult_split": "看一下「{name}」的会审分歧",
   "need.quote.verification_failed": "看一下「{name}」没通过的验证",
   "need.quote.verification_unavailable": "处理一下「{name}」的交付",
@@ -679,19 +693,19 @@ const ZH = {
   "row.less": "收起",
   "row.moreHist.one": "还有 {n} 件 · 去历史 ›",
   "row.moreHist.other": "还有 {n} 件 · 去历史 ›",
-  "lane.none": "现在没有 AI 在跑",
+  "lane.none": "现在没有 Worker 在跑",
   "lane.busy": "{n} 个在跑",
   "lane.throttled": "限流 · 最近观测于 {time}",
   "lane.quota": "额度用尽 · 最近观测于 {time}",
 
-  "wk.search": "搜标题、AI、提交、引用",
+  "wk.search": "搜标题、车道、提交、引用",
   "wk.filters": "筛选",
   "wk.filter.project": "项目",
-  "wk.filter.lane": "AI",
+  "wk.filter.lane": "车道",
   "wk.filter.type": "类型",
   "wk.filter.status": "状态",
   "wk.filter.health": "健康",
-  "wk.chip.lane": "AI：{name}",
+  "wk.chip.lane": "车道：{name}",
   "wk.chip.type": "类型：{name}",
   "wk.chip.status": "状态：{name}",
   "wk.chip.health": "健康：{name}",
@@ -703,6 +717,7 @@ const ZH = {
   "wk.status.failed": "失败",
   "wk.status.stopped": "已停止",
   "wk.status.unknown": "状态未知",
+  "wk.status.reviewing": "会审中",
   "health.progress": "有进展",
   "health.unknown": "未知",
   "wk.running": "正在干",
@@ -924,6 +939,7 @@ const ZH = {
   "sb.brief.noBody": "这次纠偏的正文没有落盘，不猜内容。",
   "sb.brief.omitted": "更早的 {n} 条提示没有列出，共 {total} 条。",
   "sb.brief.incomplete": "更早的轮次没能全部读到，列表可能不全。",
+  "sb.brief.current": "当前打开的这一轮",
 
   "at.alerts": "异常",
   "at.sort.decide": "牵涉运行数 › 持续时长",
@@ -940,7 +956,7 @@ const ZH = {
   "at.d.involved": "牵涉运行",
   "at.d.evidence": "观测依据",
   "at.d.reason": "原因",
-  "at.d.lane": "AI",
+  "at.d.lane": "车道",
   "at.d.followUp": "后续",
   "at.d.resolved": "了结",
   "at.d.ref": "引用",
@@ -1022,11 +1038,11 @@ const ZH = {
   "dd.type": "类型",
   "dd.status": "状态",
   "dd.project": "项目",
-  "dd.lane": "AI",
+  "dd.lane": "车道",
   "dd.all.type": "全部类型",
   "dd.all.status": "全部状态",
   "dd.all.project": "全部项目",
-  "dd.all.lane": "全部 AI",
+  "dd.all.lane": "全部车道",
   // 237: the platform map
   "pz.day": "过去 24 小时",
   "pz.asOf": "截至 {time}",

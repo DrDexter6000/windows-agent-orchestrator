@@ -880,7 +880,7 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   assert.deepEqual(Object.keys(d.deliverable).sort(), ["commit", "files", "kind", "reason", "reviews", "state", "verification"]);
   assert.deepEqual(Object.keys(d.deliverable.verification).sort(), ["boundCommit", "commands", "failure", "setupCommands", "source", "status", "unavailableReason"]);
   assert.deepEqual(Object.keys(d.brief).sort(), ["complete", "entries", "omitted", "omittedReason", "state", "total"]);
-  assert.deepEqual(Object.keys(d.brief.entries[0]).sort(), ["at", "correctionId", "correctionStatus", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"]);
+  assert.deepEqual(Object.keys(d.brief.entries[0]).sort(), ["at", "correctionId", "correctionStatus", "current", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"]);
   assert.deepEqual(Object.keys(d.deliverable.files.items[0]).sort(), ["added", "binary", "deleted", "index", "path"]);
 });
 
@@ -1208,7 +1208,9 @@ test("任务书：取最后一条绑定的 prompt.sent（TD-54 写两条时取�
     run: { runId: events[0].runId, availability: "ok", state: "completed", terminal: true, taskType: "untyped", deliveryRequested: false, liveness: "terminal", stage: "terminal", project: null, failure: null, delivery: null },
     snapshot: { consults: [], runs: [] }, runsById: new Map(), events, now: NOW,
   });
-  assert.equal((await detail(b.events)).brief.entries.at(-1).text, "# 第二条\n新", "TD-54 的两条取后一条");
+  const twoPrompts = (await detail(b.events)).brief.entries;
+  assert.equal(twoPrompts.length, 1, "TD-54 写两条 prompt.sent 只输出一条（同一轮取后一条，绝不重复列出）");
+  assert.deepEqual([twoPrompts[0].text, twoPrompts[0].source, twoPrompts[0].round, twoPrompts[0].current], ["# 第二条\n新", "original", 1, true], "TD-54 的两条取后一条；这一轮就是打开的这一轮");
   // 会审席：prompt 只有实际追加的固定合同（没有任务书正文）也算缺失；普通运行同样的文字是正文，不剥。
   const onlyWrapper = builder("run_only_wrapper");
   head(onlyWrapper, W.ctx, { prompt: `${CONSULT_SEAT_CONTRACT_MARKER}${CONSULT_SEAT_CONTRACT_TEXT}` });

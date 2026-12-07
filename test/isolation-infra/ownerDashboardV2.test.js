@@ -1733,7 +1733,7 @@ test("V5 the Map: a delivered task with its reviewers is ONE track; the project 
   renderMain(root, vm, "en", UI0({ pzOpen: { "shop-api": true, "docs-site": true } }), actions);
   const review = find(root, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
   assert.ok(review, "the reviewed run stands for its task: one track, no track per reviewer");
-  assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"], "its reviewers, and that they disagree");
+  assert.deepEqual(byClass(review, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers"], "its reviewers; the parked disagreement is not a waiting tag while a seat still runs");
   review.click();
   assert.equal(actions.calls.at(-1)[0], "openRun", "the track opens the run");
   const band = find(root, (n) => n.getAttribute("data-fk") === "pzp:shop-api")[0];
@@ -1783,26 +1783,25 @@ test("V7 the Map: a capped list says so (a note, and 'at least' on the card); an
   assert.equal(byClass(root2, "pz-proj").length, 0);
 });
 
-test("V8 the Now page (real chain): numbered sections — AI lanes, Running, Waiting for the Lead (one compact row per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished", async () => {
+test("V8 the Now page (real chain): numbered sections — Worker lanes, Running, Waiting for the Lead (one compact row per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), actions);
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "AI lanes", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", "5"], ["04", "Just finished", null]]);
-  assert.equal(vm.wait.total, 5, "tasks, not runs: four that have stopped (the split review's task included although a reviewer is still out), one folded away");
+    [["01", "Worker lanes", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", "4"], ["04", "Just finished", null]]);
+  assert.equal(vm.wait.total, 4, "tasks, not runs: the stopped ones (the split review's task is Running while its seat is out), one folded away");
   // No section is a jump target any more.
   assert.equal(find(root, (n) => n.getAttribute("data-section-title") !== null || n.getAttribute("tabindex") !== null).length, 0);
   // Every waiting task is a compact row, in the view model's order (the longest wait first).
   const waitingRows = find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
   assert.deepEqual(waitingRows.map((row) => byClass(row, "row-title")[0].textContent), vm.wait.items.map((item) => item.entry.card.title), "one row per waiting task, in the list's order");
   assert.equal(waitingRows.length, vm.wait.items.length);
-  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["consult_split", "failed", "failed", "verification_failed"], "what has STOPPED waits: a delivered task asks as soon as the reviewers disagree, one reviewer still out or not");
-  const split = waitingRows.find((row) => row.getAttribute("data-fk") === `need:${vm.wait.items.find((i) => i.kind === "consult_split").id}`);
-  assert.match(byClass(split, "row-sub")[0].textContent, /^glm-pro · Reviewers disagree · waiting /, "the AI that did the work, then the item's status word");
-  assert.match(byClass(split, "row-sub")[0].textContent, /2\/3 reviewers answered/, "the reviewers are counted in words");
-  assert.equal(byClass(split, "seat").length + byClass(split, "copybox").length + byClass(split, "acc").length, 0, "no chips, no copy line, no details fold");
+  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["failed", "failed", "verification_failed"], "what has STOPPED waits: the split review's task is Running while its seat is still out");
+  const waiting = waitingRows.find((row) => row.getAttribute("data-fk") === `need:${vm.wait.items.find((i) => i.kind === "verification_failed").id}`);
+  assert.match(byClass(waiting, "row-sub")[0].textContent, /^Glm-pro · Delivered · waiting /, "the lane that did the work, then the item's status word");
+  assert.equal(byClass(waiting, "seat").length + byClass(waiting, "copybox").length + byClass(waiting, "acc").length, 0, "no chips, no copy line, no details fold");
   assert.equal(byClass(root, "stages").length >= 1, true, "the running cards carry their track");
   assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:")).length, 0, "no compact anomaly rows: they are rows in the one list");
   // The older-than-7-days group is ONE fold at the END of the section (leftovers, not news).
@@ -1855,7 +1854,7 @@ test("V9 a waiting row: the sentence it stands for ends with the reference, in b
   const vm = await nowVmOf();
   const root = region();
   const actions = noopActions();
-  const item = vm.wait.items.find((i) => i.kind === "consult_split");
+  const item = vm.wait.items.find((i) => i.kind === "verification_failed");
   renderMain(root, vm, "en", UI0(), actions);
   const row = find(root, (n) => n.getAttribute("data-fk") === `need:${item.id}`)[0];
   assert.ok(row, "the waiting row");
@@ -1903,13 +1902,13 @@ test("V11 the older-than-7-days fold opens on request; an empty waiting list dra
   assert.equal(byClass(legacy, "row-title")[0].textContent, "Old delivery");
   byClass(legacy, "disclosure")[0].click();
   assert.deepEqual(actions.calls.pop(), ["toggleLegacy", "wait"]);
-  // Nothing waits: no waiting section; the numbering follows what is drawn (AI lanes 01, Just finished 02).
+  // Nothing waits: no waiting section; the numbering follows what is drawn (Worker lanes 01, Just finished 02).
   const calm = await chain(snapshotOf({ runs: [snapRun("run_calm", { terminalAt: ago(30 * MIN) })] }));
   const quietRoot = region();
   renderMain(quietRoot, await nowVmOf(null, calm), "en", UI0(), actions);
-  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "AI lanes"], ["02", "Just finished"]]);
+  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "Worker lanes"], ["02", "Just finished"]]);
   assert.equal(byClass(quietRoot, "lanes").length, 0, "no lanes strip without listed lanes");
-  assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No AI is running", "the section is never empty");
+  assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No worker is running", "the section is never empty");
 });
 
 test("V12 the lanes strip (real chain): one chip per listed lane, its running squares, and the throttled lane says why — with its date when it is not from today", async () => {
@@ -1919,15 +1918,16 @@ test("V12 the lanes strip (real chain): one chip per listed lane, its running sq
   const lanes = byClass(root, "lanes")[0];
   const chips = byClass(lanes, "lanechip");
   assert.equal(chips.length, vm.lanes.length);
-  const kimi = chips.find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  const laneWordOf = (chip) => byClass(chip, "lane-name")[0].textContent;
+  const kimi = chips.find((chip) => laneWordOf(chip) === "Kimi");
   assert.ok(kimi, "the throttled lane is listed");
   assert.ok(kimi.className.split(" ").includes("lanechip-limit"));
   assert.match(byTag(kimi, "small")[0].textContent, /^throttled · last seen (\d+-\d\d )?\d\d:\d\d$/);
-  const busy = chips.find((chip) => vm.lanes.find((lane) => lane.laneKey === byTag(chip, "b")[0].textContent)?.running > 0);
-  assert.equal(byTag(busy, "small")[0].textContent, `${vm.lanes.find((lane) => lane.laneKey === byTag(busy, "b")[0].textContent).running} running`);
+  const busy = chips.find((chip) => vm.lanes.find((lane) => lane.laneKey.toLowerCase() === laneWordOf(chip).toLowerCase())?.running > 0);
+  assert.equal(byTag(busy, "small")[0].textContent, `${vm.lanes.find((lane) => lane.laneKey.toLowerCase() === laneWordOf(busy).toLowerCase()).running} running`);
   const zh = region();
   renderMain(zh, vm, "zh", UI0(), noopActions());
-  const zhKimi = byClass(byClass(zh, "lanes")[0], "lanechip").find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  const zhKimi = byClass(byClass(zh, "lanes")[0], "lanechip").find((chip) => laneWordOf(chip) === "Kimi");
   assert.match(byTag(zhKimi, "small")[0].textContent, /^限流 · 最近观测于 (\d+-\d\d )?\d\d:\d\d$/);
 });
 test("V13 Workers page: the project trigger shows the NAME in the accent, its menu clears it, and it survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
@@ -2434,11 +2434,15 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(cssRule("body"), /font:\s*400 14px\/21px var\(--font\)/);
   assert.match(cssRule(".mono"), /font-size:\s*13px/);
   assert.match(cssRule(".mono"), /line-height:\s*20px/);
-  // Small labels (section titles, seat chips, the Need-you bar, the details fold): uppercase with tracking.
-  for (const selector of [".sb-h", ".lanechip b", ".acc-h", ".seg-btn"]) {
+  // Small labels (section titles, the details fold): uppercase with tracking.
+  for (const selector of [".sb-h", ".acc-h", ".seg-btn"]) {
     assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
     assert.match(cssRule(selector), /letter-spacing:\s*0\.1(?:[0-9]+)?em/, `${selector} carries tracking`);
   }
+  // Lane names are the exception (Owner 240b): normal case, normal weight, gold square via a pseudo-element.
+  assert.doesNotMatch(cssRule(".lanechip .lane-name"), /text-transform:\s*uppercase/);
+  assert.doesNotMatch(cssRule(".seat .lab"), /text-transform:\s*uppercase/);
+  assert.match(cssRule(".lane-name::before"), /width:\s*8px/);
 });
 
 test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px tall, the list column about 440px, the selected tab the one solid accent block; Chinese stays left-aligned in the same layout", () => {

@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDialFor, formatDuration, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDialFor, formatDuration, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -379,7 +379,7 @@ export function seatToneOf(q1, seat = {}) {
 export function seatsNode(chips, lang, actions) {
   return h("div", { class: "seats" }, chips.map((chip) => {
     const tone = `seat ${seatToneOf(chip.q1, chip)}`;
-    const body = [h("span", { class: "lab", text: chip.lane ?? chip.runId ?? "" }), h("span", { text: seatWordOf(chip.q1, lang, chip) })];
+    const body = [h("span", { class: "lab lane-name", text: formatLaneName(chip.lane) || chip.runId || "" }), h("span", { text: seatWordOf(chip.q1, lang, chip) })];
     if (typeof chip.runId !== "string") return h("span", { class: tone }, body);
     return h("button", { type: "button", class: tone, "data-fk": `seat:${chip.runId}`, on: { click: () => actions.openRun(chip.runId) } }, body);
   }));
@@ -415,6 +415,9 @@ function foldNode(foldKey, open, label, content, actions) {
 
 const kvRow = (label, ...value) => [h("dt", { text: label }), h("dd", {}, ...value)];
 
+/** The task types that carry a type hat on a going card (Owner 240b). Reviews / untyped show no hat. */
+const LANE_HAT_TYPES = new Set(["code", "research", "test", "image"]);
+
 /** The status word at the right of a card's title row, in the tone the run's own status has. */
 const STT_CLASS = Object.freeze({ run: "stt tone-accent", warn: "stt tone-warn", bad: "stt tone-bad", "": "stt" });
 const sttNode = (word, tone) => h("span", { class: STT_CLASS[tone] ?? "stt", text: word });
@@ -426,6 +429,8 @@ function entryStatus(entry, lang) {
   const tone = sttToneOf(face.tone);
   if (entry.kind === "group") return { word: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }), tone };
   const card = entry.card;
+  // A running review seat speaks for the task while it runs (Owner 240b: running first): "in review".
+  if (entry.live !== null && entry.live !== undefined && entry.live.consult !== null) return { word: t(lang, "wk.status.reviewing"), tone };
   // Delivered, the reviewers still out: the card says how many have answered.
   if (card.outcome !== null && entry.review !== null && entry.review !== undefined) return { word: t(lang, "ov.seats", { in: entry.review.seatsIn, total: entry.review.seatsTotal }), tone };
   const quiet = card.mark === "health.silent" || card.mark === "kind.silent";
@@ -435,11 +440,11 @@ function entryStatus(entry, lang) {
   return { word: current === null ? faceWord(face, lang) : t(lang, `st.now.${current}`), tone };
 }
 
-/** The details fold of a run: AI / project / start / delivered commit / reference — only the facts that exist. */
+/** The details fold of a run: Lane / project / start / delivered commit / reference — only the facts that exist. */
 function runDetailRows(card, lane, startedMs, runId, lang) {
   const kv = [];
   if (card?.projectName !== null && card?.projectName !== undefined) kv.push(...kvRow(t(lang, "at.d.project"), card.projectName));
-  if (lane !== null && lane !== undefined && lane !== "") kv.push(...kvRow(t(lang, "wk.filter.lane"), h("span", { class: "mono", text: lane })));
+  if (lane !== null && lane !== undefined && lane !== "") kv.push(...kvRow(t(lang, "at.d.lane"), h("span", { class: "lane-name mono", text: formatLaneName(lane) })));
   if (startedMs !== null && startedMs !== undefined) kv.push(...kvRow(t(lang, "card.started"), formatWhen(startedMs)));
   if (card?.delivery?.commit !== null && card?.delivery?.commit !== undefined && card?.delivery?.commit !== false) kv.push(...kvRow(t(lang, "card.commit"), h("span", { class: "mono", text: card.delivery.commit })));
   kv.push(...kvRow(t(lang, "at.d.ref"), h("span", { class: "mono", text: runId })));
@@ -453,7 +458,7 @@ const roundTag = (rounds, lang) => (rounds > 1 ? h("span", { class: "round-tag",
 const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.review === null || entry.review === undefined ? [] : entry.review.cards);
 
 /**
- * A run card of the Now page, two rows: row 0 the gold band (the AI's name, the timer), row 1 the square,
+ * A run card of the Now page, two rows: row 0 the gold band (the lane name, the timer), row 1 the square,
  * the task name and the status word; then the track and the reviewers (each a button) and the details fold.
  * The card is ONE thing, a task: the newest round stands for it ("round N" when there are several) and the
  * reviewers of its delivery review sit under it. The main button's hit area is stretched over the whole card in
@@ -467,10 +472,19 @@ function runCardNode(entry, lang, ui, actions) {
   const open = ui.folds?.[foldKey] === true;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
-  const lane = isGroup ? tn(lang, "card.review", entry.seatsTotal) : card.lane ?? "";
+  // Running first (Owner 240b): while a member runs, its lane speaks for the task on the gold band.
+  const live = isGroup || entry.live === null || entry.live === undefined ? null : entry.live;
+  const laneCard = live ?? card;
+  const lane = isGroup ? tn(lang, "card.review", entry.seatsTotal) : laneCard?.lane ?? "";
+  const hatType = !isGroup && card !== null && LANE_HAT_TYPES.has(card.type) ? card.type : null;
+  const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
   const top = [
-    h("div", { class: "r0" }, h("span", { class: "lane", title: lane, text: lane }), dialNode("run", entry.sinceMs, lang, "tm")),
+    h("div", { class: "r0" },
+      h("div", { class: "r0-lane" },
+        h("span", { class: isGroup ? "lane" : "lane lane-name", title: lane, text: isGroup ? lane : formatLaneName(lane) }),
+        hat),
+      dialNode("run", entry.sinceMs, lang, "tm")),
     h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
   ];
   const detail = runDetailRows(card, isGroup ? null : card.lane, entry.sinceMs, runId, lang);
@@ -543,14 +557,21 @@ function compactRowNode({ face, title, rounds, sub, fk, lang, open = null, onCli
 
 /**
  * A finished task as the compact row, in the list's own order (created newest first, batch 240) — and, with the
- * same component, every History row: line 1 the title and its round, line 2 AI · state · time · the reviewers' count.
+ * same component, every History row: line 1 the title and its round, line 2 lane · state · time · the reviewers' count.
  */
 export function taskRowNode(entry, lang, actions, open = null) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
   const lane = card !== null ? card.lane : entry.cards[0].lane;
-  const sub = [lane, taskVoiceOf(entry, lang)].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
+  const sub = [];
+  if (lane !== null && lane !== undefined && lane !== "") {
+    // A review-only task's second line is "Review · N reviewers" in the lane's place, not a lane: no square on it.
+    sub.push(entry.kind === "group"
+      ? h("span", { text: lane })
+      : h("span", { class: "lane-name", text: formatLaneName(lane) }), " · ");
+  }
+  sub.push(taskVoiceOf(entry, lang));
   return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, open, onClick: () => actions.openRun(runId) });
 }
 
@@ -588,14 +609,14 @@ function answeredWordsOf(entry, lang) {
 /**
  * A waiting TASK as a compact row: the same component as "Just finished". Its square, status word and waiting
  * time are the item's that speaks (the server decide item — orange — or the unhandled failure — red); the title
- * and rounds are the task's; the second line names the AI, the state, the wait ("H:MM") and the reviewers.
+ * and rounds are the task's; the second line names the lane, the state, the wait ("H:MM") and the reviewers.
  */
 function waitingRowNode(item, lang, actions) {
   const parts = waitRowParts(item, lang);
   const status = waitStatus(item, lang);
   const sub = [];
   const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
-  if (parts.lane !== null && parts.lane !== "") add(h("span", { text: parts.lane }));
+  if (parts.lane !== null && parts.lane !== "") add(parts.entry?.kind === "group" ? h("span", { text: parts.lane }) : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }));
   add(sttNode(status.word, status.tone));
   const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
   if (dial !== null) add(dial);
@@ -626,7 +647,11 @@ function handlingRowNode(item, lang, actions) {
     ? t(lang, "wk.handling.mergedElsewhere", { name: handling.evidence ?? "" })
     : t(lang, "wk.handling.newerRun");
   const sub = [];
-  if (parts.lane !== null && parts.lane !== "") sub.push(h("span", { text: parts.lane }), " · ");
+  if (parts.lane !== null && parts.lane !== "") {
+    sub.push(parts.entry?.kind === "group"
+      ? h("span", { text: parts.lane })
+      : h("span", { class: "lane-name", text: formatLaneName(parts.lane) }), " · ");
+  }
   sub.push(sttNode(word, ""));
   const face = { tone: "idle", mark: "wk.handling" };
   return compactRowNode({ face, title: parts.title, rounds: parts.rounds, sub, fk: `handling:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
@@ -664,7 +689,7 @@ function laneChipNode(lane, lang) {
       ? { text: t(lang, "lane.busy", { n: lane.running }), warn: false }
       : { text: t(lang, "lane.idle"), warn: false };
   return h("div", { class: `lanechip${note.warn ? " lanechip-limit" : ""}` },
-    h("b", { text: lane.laneKey }),
+    h("span", { class: "lane-name", text: formatLaneName(lane.laneKey) }),
     h("span", { class: "occ", "aria-hidden": "true" }, occ),
     h("small", { class: note.warn ? "tone-warn" : null, text: note.text }));
 }
@@ -684,7 +709,7 @@ function legacyFold(items, lang, ui, actions) {
 /** How many tasks each of the Now page's task sections draws before its fold (Owner 237b). */
 const SECTION_MAX = 5;
 
-/** The AI lanes strip: one chip per listed lane, and one plain line when no lane is running (never an empty section). */
+/** The Worker lanes strip: one chip per listed lane, and one plain line when no lane is running (never an empty section). */
 function lanesNodes(lanes, lang) {
   const parts = [];
   if (lanes.length > 0) parts.push(h("div", { class: "lanes" }, lanes.map((lane) => laneChipNode(lane, lang))));
@@ -698,7 +723,7 @@ function nowNodes(vm, lang, ui, actions) {
   let no = 0;
   const nextNo = () => String(++no).padStart(2, "0");
   let taskSections = 0;
-  // 01 AI lanes (batch 240): the top of the page, compact — the lanes in use, or one line saying nothing runs.
+  // 01 Worker lanes (batch 240, renamed 240b): the top of the page, compact — the lanes in use, or one line saying nothing runs.
   parts.push(secNode(nextNo(), t(lang, "ov.lanes"), null));
   parts.push(...lanesNodes(vm.lanes, lang));
   // 02 正在干: the unfinished runs (a review's reviewers one card).
@@ -878,7 +903,7 @@ function panoTaskNode(task, lang, ui, actions) {
       "data-to": String(to),
       "data-f": task.failedAt > 0 ? String(task.failedAt) : null,
       "data-fk": `pz:${task.runId}`,
-      title: [task.title, station, task.lane].filter((part) => part !== null && part !== "").join(" | "),
+      title: [task.title, station, task.lane === null ? null : formatLaneName(task.lane)].filter((part) => part !== null && part !== "").join(" | "),
       "aria-label": [task.title, station, t(lang, PANO_MODE_WORD[task.mode])].join(" · "),
       on: { click: () => actions.openRun(task.runId) },
     },

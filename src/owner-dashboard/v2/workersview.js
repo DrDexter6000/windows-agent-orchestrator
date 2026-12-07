@@ -5,7 +5,7 @@
 // or reaches into worker text — titles, lanes and run numbers are drawn as plain text, verbatim.
 //
 // The page (batch 235b, after the Owner's prototype): a search box, ONE slim line of four dropdown
-// triggers (type, result, project, AI — batch 236c), and ONE compact column of rows (square + title +
+// triggers (type, result, project, lane — batch 236c), and ONE compact column of rows (square + title +
 // lane · words), a click opening the run's detail. No wide cards, no nested boxes.
 //
 // A trigger shows its word, or the chosen value in the accent colour. A click floats a thin menu under
@@ -21,7 +21,7 @@
 //   .wk-list    the column of rows               — redrawn when it changes
 
 import { claim, chevron, h, mount, taskRowNode } from "./views.js";
-import { t, tn } from "./i18n.js";
+import { formatLaneName, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
 const WORKERS_MARKER = "workers-page";
@@ -30,7 +30,7 @@ const WORKERS_MARKER = "workers-page";
 
 /** The word of a filter value: a data name (project name, lane) as sent, else the interface word. */
 function valueWord(chip, lang) {
-  if (chip.name !== null) return chip.name;
+  if (chip.name !== null) return chip.key === "lane" ? formatLaneName(chip.name) : chip.name;
   return t(lang, chip.key === "health" ? `health.${chip.value}` : chip.key === "type" ? `type.${chip.value}` : `wk.status.${chip.value}`);
 }
 
@@ -60,9 +60,9 @@ function entriesOf(key, vm, lang) {
     ? TYPE_CHIPS.map((value) => ({ value, word: t(lang, `type.${value}`) }))
     : key === "status"
       ? STATUS_CHIPS.map((value) => ({ value, word: t(lang, `wk.status.${value}`) }))
-      : vm.options[key].map((option) => ({ value: option.value, word: option.name ?? option.value }));
+      : vm.options[key].map((option) => ({ value: option.value, word: key === "lane" ? formatLaneName(option.name ?? option.value) : option.name ?? option.value }));
   const chosen = vm.view[key];
-  return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: chosen }];
+  return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: key === "lane" ? formatLaneName(chosen) : chosen }];
 }
 
 /** One dropdown: its trigger, and while it is the open one, the thin menu floating under it. */
@@ -139,7 +139,7 @@ const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips
 
 /**
  * One row per TASK — the Now page's own two-line component (batch 240): line 1 the title and "round N", line 2
- * AI · state · time · the reviewers' count. The one row of a task opens its newest round (a review's first
+ * lane · state · time · the reviewers' count. The one row of a task opens its newest round (a review's first
  * reviewer); the row is the open one while ANY of the task's runs is open — the detail's own links walk to the
  * earlier rounds and the reviewers.
  */

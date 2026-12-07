@@ -32,6 +32,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
+import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import {
   OWNER_BRANCH_REFRESH_MS,
   OWNER_CONSULT_Q1_VALUES,
@@ -193,6 +194,17 @@ const projectOf = (snapshot, slug) => snapshot.projects.find((p) => p.slug === s
 /** 计数的读模型 IO：每个缝逐调用记账，其余走真实实现。 */
 /** 分支枚举（wao/run_* 那一次）的调用数：30 秒窗口只约束它；第 238b 批的祖先判定在后台另算。 */
 const waoEnumerations = (gits) => gits.filter((call) => call.args[0] === "for-each-ref" && call.args.includes("refs/heads/wao/")).length;
+
+/** 等后台祖先判定落定：git 调用数连续两次取样不变就算停稳（同步执行器下只是一两个微任务）。 */
+async function settleGitCalls(gits) {
+  let last = -1;
+  for (let i = 0; i < 100; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (gits.length === last && i > 0) return gits.length;
+    last = gits.length;
+  }
+  return gits.length;
+}
 
 function countingIo(extra = {}) {
   const reads = [];
@@ -1773,19 +1785,20 @@ test("分支：仓库目录在但 git 失败 → 记 unknown、branchPresent 为
     await model.refresh();
     assert.equal(runOf(model.snapshot({ now: clock }), "run_br_fail").delivery.branchPresent, true, "夹具前提：先有一次成功的观测");
 
-    // 窗口之内不重新观测：沿用窗口内的结果。
+    // 窗口之内不重新观测：沿用窗口内的结果（数全部 git 调用：分支枚举与后台祖先判定都不重查）。
     fail = true;
-    const callsAfterFirst = waoEnumerations(gits);
+    const callsAfterFirst = await settleGitCalls(gits);
     clock = NOW + 10_000;
     await model.refresh();
-    assert.equal(waoEnumerations(gits), callsAfterFirst, "30 秒内不再枚举分支");
+    assert.equal(gits.length, callsAfterFirst, "30 秒内不再调 git");
     assert.equal(runOf(model.snapshot({ now: clock }), "run_br_fail").delivery.branchPresent, true);
 
     // 窗口到了：重新观测失败 → 如实 unknown，不沿用上次成功的集合。
     clock = NOW + OWNER_BRANCH_REFRESH_MS;
     await model.refresh();
-    assert.ok(waoEnumerations(gits) > callsAfterFirst, "窗口到了：重新观测");
-    const callsAfterSecond = waoEnumerations(gits);
+    await settleGitCalls(gits);
+    assert.ok(waoEnumerations(gits) > 0, "窗口到了：重新观测");
+    const callsAfterSecond = gits.length;
     const snap = model.snapshot({ now: clock });
     assert.equal(runOf(snap, "run_br_fail").delivery.branchPresent, null, "git 失败 → unknown（不是 true，也不是 false）");
     assert.deepEqual(projectOf(snap, alpha.slug), {
@@ -1797,10 +1810,11 @@ test("分支：仓库目录在但 git 失败 → 记 unknown、branchPresent 为
     clock = NOW + 2 * OWNER_BRANCH_REFRESH_MS;
     rmrfRetry(repo);
     await model.refresh();
+    await settleGitCalls(gits);
     assert.deepEqual(projectOf(model.snapshot({ now: clock }), alpha.slug), {
       slug: alpha.slug, name: alpha.name, repo: "unknown", branchesObservedAt: null, consultRecords: "available",
     });
-    assert.equal(waoEnumerations(gits), callsAfterSecond, "没有可观测的仓库：不枚举分支、不调 git");
+    assert.equal(gits.length, callsAfterSecond, "没有可观测的仓库：不枚举分支、不调 git");
   } finally {
     s.cleanup();
     rmrfRetry(repo);
@@ -1966,6 +1980,185 @@ test("分支：每个项目至多每 30 秒重新观测一次（注入时钟）�
     assert.ok(waoEnumerations(gits) > callsAfterFirst, "窗口到了：重新观测");
     assert.equal(runOf(snap, "run_br_th").delivery.branchPresent, false);
     assert.equal(projectOf(snap, alpha.slug).branchesObservedAt, iso(NOW + OWNER_BRANCH_REFRESH_MS));
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+// ===== 5b. 第 240b 批：后台祖先判定与仓库身份 =====
+
+/** 轮询到 predicate 成立（默认 3 秒预算）：后台祖先判定是异步的。 */
+async function waitUntilFacts(predicate, budgetMs = 3000) {
+  const end = Date.now() + budgetMs;
+  while (Date.now() < end) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return predicate();
+}
+
+test("第 240b 批：祖先判定按仓库身份缓存——浅仓库答 1、完整仓库答 0；换仓库后立刻拿到 0，在途旧作业的结果作废", async () => {
+  const s = makeStore();
+  const dirs = ["shallow", "full", "slow", "fast"].map((name) => mkdtempSync(join(tmpdir(), `wao-anc-${name}-`)));
+  const [shallow, full, slow, fast] = dirs;
+  try {
+    for (const dir of dirs) mkdirSync(join(dir, ".git"), { recursive: true });
+    s.writeProject({ ...ALPHA, key: shallow });
+    const b = deliveryRun("run_swap");
+    created(b, T0 + 6000, "run_swap");
+    outcome(b, T0 + 7000, "run_swap", "passed");
+    s.write(s.bucket(ALPHA.slug), "run_swap", b.events);
+
+    const MAIN = "a".repeat(40);
+    const heads = `refs/heads/main\u0000${MAIN}\u0000\n`;
+    let releaseSlow;
+    const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
+    const calls = [];
+    const execGit = (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_swap\n";
+      if (args[0] === "for-each-ref") return cwd === slow ? slowGate : heads;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        // 浅仓库：历史被截断，答"不是祖先"（退出码 1）；完整的三个仓库：答"是祖先"（退出码 0）。
+        if (cwd === shallow) throw Object.assign(new Error("not an ancestor"), { code: 1 });
+        return "";
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    let clock = NOW;
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => clock });
+    const branchesOf = () => runOf(model.snapshot({ now: clock }), "run_swap").delivery.branches;
+
+    await model.refresh();
+    assert.equal(await waitUntilFacts(() => branchesOf() !== null), true, "浅仓库：后台算完，下一轮快照带上");
+    assert.deepEqual(branchesOf(), { landed: false, landedBranch: null, mergedBranch: null }, "浅仓库答 1：不是祖先");
+
+    // 同一个 slug 在 30 秒窗口内改指完整仓库：同一对（分支头, 提交）必须重新问，不能沿用浅仓库的缓存。
+    s.writeProject({ ...ALPHA, key: full });
+    clock = NOW + 1000;
+    await model.refresh();
+    assert.equal(await waitUntilFacts(() => branchesOf()?.landed === true), true, "完整仓库答 0：换仓库后拿到 0，而不是旧缓存里的 false");
+    assert.deepEqual(branchesOf(), { landed: true, landedBranch: "main", mergedBranch: null });
+    assert.ok(calls.some((call) => call.args[0] === "merge-base" && call.cwd === full), "完整仓库真的被问过");
+
+    // 在途作业绑定仓库：slow 的分支头查询挂住时换到 fast，fast 的作业必须立刻开始，不能等 slow 结束。
+    s.writeProject({ ...ALPHA, key: slow });
+    clock = NOW + 2000;
+    await model.refresh();
+    assert.equal(await waitUntilFacts(() => calls.some((call) => call.cwd === slow && call.args[0] === "for-each-ref")), true, "slow 的作业已开始（挂在分支头查询上）");
+    assert.equal(branchesOf(), null, "换仓库后，旧仓库的结论立刻作废（快照先回到没有结论）");
+    s.writeProject({ ...ALPHA, key: fast });
+    clock = NOW + 3000;
+    await model.refresh();
+    assert.equal(await waitUntilFacts(() => branchesOf()?.landed === true), true, "新仓库的作业立刻开始并算出结果，不等旧作业");
+    assert.ok(calls.some((call) => call.args[0] === "merge-base" && call.cwd === fast), "fast 真的被问了");
+    // 放行旧作业：它的结果不能盖掉新仓库的答案，也不能再起 merge-base。
+    const slowMergeBases = calls.filter((call) => call.args[0] === "merge-base" && call.cwd === slow).length;
+    releaseSlow(heads);
+    await settleGitCalls(calls);
+    assert.deepEqual(branchesOf(), { landed: true, landedBranch: "main", mergedBranch: null }, "旧作业晚到的结果被作废");
+    assert.equal(calls.filter((call) => call.args[0] === "merge-base" && call.cwd === slow).length, slowMergeBases, "作废的旧作业不再起 merge-base");
+  } finally {
+    s.cleanup();
+    for (const dir of dirs) rmrfRetry(dir);
+  }
+});
+
+test("第 240b 批：查失败的祖先判定不进缓存——30 秒内不重查，窗口到了重试并按新答案落表", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-anc-fail-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    s.writeProject({ ...ALPHA, key: repo });
+    const b = deliveryRun("run_fail_anc");
+    created(b, T0 + 6000, "run_fail_anc");
+    outcome(b, T0 + 7000, "run_fail_anc", "passed");
+    s.write(s.bucket(ALPHA.slug), "run_fail_anc", b.events);
+
+    const MAIN = "a".repeat(40);
+    let failAncestry = true;
+    const calls = [];
+    const execGit = (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_fail_anc\n";
+      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${MAIN}\u0000\n`;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        if (failAncestry) throw new Error("git died");
+        return "";
+      }
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    let clock = NOW;
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => clock });
+    const branchesOf = () => runOf(model.snapshot({ now: clock }), "run_fail_anc").delivery.branches;
+    const mergeBases = () => calls.filter((call) => call.args[0] === "merge-base").length;
+
+    await model.refresh();
+    await settleGitCalls(calls);
+    assert.equal(await waitUntilFacts(() => calls.some((call) => call.args[0] === "merge-base")), true, "失败也真的问过 git");
+    assert.equal(branchesOf()?.landed ?? null, null, "查不出：landed 为 null（不是 false）");
+    const afterFailure = mergeBases();
+    assert.equal(afterFailure, 1);
+
+    // 30 秒内：不重查（失败的结果也不该在缓存里被当成答案）。
+    clock = NOW + 10_000;
+    await model.refresh();
+    await settleGitCalls(calls);
+    assert.equal(mergeBases(), afterFailure, "30 秒内不再调 git 重查祖先");
+
+    // 窗口到了：重试；这次答 0 → landed true（证明失败没有被缓存成 false）。
+    failAncestry = false;
+    clock = NOW + OWNER_BRANCH_REFRESH_MS;
+    await model.refresh();
+    assert.equal(await waitUntilFacts(() => branchesOf()?.landed === true), true, "窗口到了重试，按新答案落表");
+    assert.equal(mergeBases(), afterFailure + 1);
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 240b 批：关看板停掉后台祖先作业——分支头查询挂着时关闭服务，放行后不再起 merge-base", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-anc-stop-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    s.writeProject({ ...ALPHA, key: repo });
+    const b = deliveryRun("run_stop_anc");
+    created(b, T0 + 6000, "run_stop_anc");
+    outcome(b, T0 + 7000, "run_stop_anc", "passed");
+    s.write(s.bucket(ALPHA.slug), "run_stop_anc", b.events);
+
+    let releaseBranchFacts;
+    const branchFactsGate = new Promise((resolve) => { releaseBranchFacts = resolve; });
+    const calls = [];
+    const execGit = (args, cwd) => {
+      calls.push({ args, cwd });
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_stop_anc\n";
+      if (args[0] === "for-each-ref") return branchFactsGate;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") return "";
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => NOW });
+    const server = createOwnerDashboardServer({ runDir: s.runDir, env: {}, createReadModelFn: () => model, nowFn: () => NOW });
+    await server.refreshNow();
+    assert.equal(await waitUntilFacts(() => calls.some((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/"))), true, "后台作业已开始，挂在分支头查询上");
+    const branchReads = () => calls.filter((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/")).length;
+    const mergeBases = () => calls.filter((call) => call.args[0] === "merge-base").length;
+    const readsBefore = branchReads();
+    assert.equal(mergeBases(), 0);
+
+    await server.close(); // 关看板：读模型收到 close()
+    releaseBranchFacts(`refs/heads/main\u0000${"a".repeat(40)}\u0000\n`);
+    await settleGitCalls(calls);
+    assert.equal(branchReads(), readsBefore, "在途的只有那一次分支头查询，没有新的 git 调用");
+    assert.equal(mergeBases(), 0, "关闭后不再起 merge-base（在途的那次分支头查询照常收尾）");
+    // 关闭后的刷新不再碰读模型。
+    await server.refreshNow();
+    await settleGitCalls(calls);
+    assert.equal(mergeBases(), 0);
+    assert.equal(branchReads(), readsBefore);
   } finally {
     s.cleanup();
     rmrfRetry(repo);
