@@ -104,6 +104,19 @@ const isFinished = (row) => TERMINAL.has(row.state);
 /** The row's project slug, from either shape the server sends ({slug, name} or the bare slug). */
 const rowProjectSlug = (row) => (typeof row.project === "string" ? row.project : text(row.project?.slug));
 
+/**
+ * The row's task type — the card's and the filters' ONE value (240f, narrow review 5). A run confirmed as a review
+ * SEAT (its consult record names the group) takes its kind from that record: a delivery review reviewed a run, a
+ * plan review did not. An old snapshot may carry no review taskType on the seat run — the server then derives one
+ * from the role (e.g. "code") — and the card and the History / Workers type filter must still agree with it.
+ */
+function typeOfRow(row) {
+  if (isObject(row?.consult) && typeof row.consult.groupId === "string") {
+    return text(row.reviewOf) === null ? "plan_review" : "delivery_review";
+  }
+  return TASK_TYPES.includes(row?.taskType) ? row.taskType : "untyped";
+}
+
 /** `attached`: model.attachmentsOf of the page's attention (null: not known, so "waiting" matches nothing). */
 function matches(row, view, attached = null) {
   if (view.project !== null) {
@@ -111,7 +124,7 @@ function matches(row, view, attached = null) {
     if (slug !== null && slug !== view.project) return false; // no project on the row: the server already narrowed the list — keep it
   }
   if (view.lane !== null && row.laneKey !== view.lane) return false;
-  if (view.type !== null && (TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped") !== view.type) return false;
+  if (view.type !== null && typeOfRow(row) !== view.type) return false;
   if (view.status !== null) {
     const status = statusOf(row);
     if (view.status === "running") {
@@ -223,7 +236,7 @@ function cardOf(row, refMs, attached) {
     decideAttached,
     anomalyKind: attachment.anomalyKind,
     landed,
-    type: seatType ?? (TASK_TYPES.includes(row.taskType) ? row.taskType : "untyped"),
+    type: typeOfRow(row),
     lane: text(row.laneKey),
     projectSlug: rowProjectSlug(row),
     status,
@@ -847,11 +860,14 @@ function panoTask(entry, primary, refMs) {
       // The Lead is on it: the neutral colour and the item's own reason — at the track's own station.
       mode = "handling";
       when = { kind: "handling", handling: primary.handling };
-    } else if (primary !== null && primary.kind === "verification_pending") {
-      // The reminder speaks for the verification in progress ("verifying"); the square stays where the track is.
+    } else if (primary !== null && primary.kind === "verification_pending"
+      && card !== null && Array.isArray(primary.runIds) && primary.runIds.includes(card.runId) && track.current === "verify") {
+      // The reminder is THIS displayed round's own verification ("verifying"); the square stays where its track is.
       mode = "run";
       when = { kind: "stage", stage: "verify" };
     } else if (primary !== null) {
+      // An item of ANOTHER round of the same task: only its own kind's colour and its own wait/handling reason —
+      // never a description of the displayed round's state (240f, narrow review 5).
       if (primary.face.tone === "bad") {
         mode = "bad";
         failedAt = card === null ? 0 : brokeAt(track);

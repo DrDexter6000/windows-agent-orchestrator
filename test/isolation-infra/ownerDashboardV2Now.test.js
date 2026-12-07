@@ -904,11 +904,11 @@ test("X4m (240f, Owner) every going card says what kind of work it is: a speakin
   assert.equal(byClass(oneCard, "lane-hat")[0].textContent, "方案会审");
 });
 
-test("X4p (240f, narrow review) a confirmed review seat whose old run carried no review type wears the consult's own kind — delivery review / plan review", async () => {
-  const bodies = await chain(snapshotOf({
+/** 240f: old snapshots where the review seat run lost its taskType (the server derived "code" from the coder role). */
+function legacySeatTypeSnapshot() {
+  return snapshotOf({
     runs: [
       snapRun("run_delivering", { title: "Delivery to review", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a") }) }),
-      // Old snapshots: the seat run has no review taskType — the server derived "code" from the coder role.
       snapLive("run_seat_legacy", { title: "Legacy seat (delivery)", taskType: "code", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN) }),
       snapLive("run_plan_legacy", { title: "Legacy seat (plan)", taskType: "code", laneId: "opus", agentId: "opus", startedAt: ago(9 * MIN) }),
     ],
@@ -916,7 +916,11 @@ test("X4p (240f, narrow review) a confirmed review seat whose old run carried no
       snapConsult({ consultId: "review_legacy", reviewedRunId: "run_delivering", createdAt: ago(15 * MIN), seats: [snapSeat("run_seat_legacy", null)] }),
       snapConsult({ consultId: "review_plan_legacy", reviewedRunId: null, createdAt: ago(15 * MIN), seats: [snapSeat("run_plan_legacy", null)] }),
     ],
-  }));
+  });
+}
+
+test("X4p (240f, narrow review) a confirmed review seat whose old run carried no review type wears the consult's own kind — delivery review / plan review", async () => {
+  const bodies = await chain(legacySeatTypeSnapshot());
   const now = viewsOf(bodies).now;
   const drawn = await drawNow("zh", {}, now);
   const hatsOf = (runId) => {
@@ -928,6 +932,16 @@ test("X4p (240f, narrow review) a confirmed review seat whose old run carried no
   };
   assert.deepEqual(hatsOf("run_delivering"), ["交付会审"], "a seat of a delivery review is a delivery review, not the role's coding");
   assert.deepEqual(hatsOf("run_plan_legacy"), ["方案会审"], "a seat with no reviewed run is a plan review");
+});
+
+test("X4q (240f, narrow review) the History / Workers type filter uses the same derived type as the card: an old plan-review seat is found under Plan review, an old delivery-review seat under Delivery review — never only under Coding", async () => {
+  const bodies = await chain(legacySeatTypeSnapshot());
+  const ids = (type) => workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), type } }).sequence;
+  assert.ok(ids("plan_review").includes("run_plan_legacy"), "the legacy plan-review seat filters as a plan review");
+  assert.ok(ids("delivery_review").includes("run_seat_legacy"), "the legacy delivery-review seat filters as a delivery review");
+  assert.ok(!ids("code").includes("run_plan_legacy"), "not hidden under Coding (its role-derived type)");
+  assert.ok(!ids("code").includes("run_seat_legacy"), "not hidden under Coding (its role-derived type)");
+  assert.ok(ids("code").includes("run_delivering"), "the reviewed work run keeps its own work type");
 });
 
 /** The Owner's 240b report: round 1 waits for a decision, round 2 is delivered (its commit is in another
@@ -1317,7 +1331,24 @@ function oldPendingNewPendingSnapshot() {
   });
 }
 
-test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is always the displayed track's current cell — Lead items only colour and word it", async () => {
+/** 240f (4th narrow review): the old round is still waiting for the Lead (its pending-verification reminder has no
+ *  successor it can hand itself to — the newer round ended without an Owner item), and the NEW round ended 30 minutes
+ *  ago with a delivery record but no commit: its own track stands at 交付. */
+function oldPendingNewUnpackagedSnapshot() {
+  return snapshotOf({
+    runs: [
+      snapRun("run_old_wait", { title: "Two rounds", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: null, settledSeq: null, settlement: { status: "unsettled", reason: "verification_pending" }, verification: { status: "pending", reverify: NONE } }) }),
+      snapRun("run_new_unpackaged", { title: "Two rounds, round 2", lineageRootRunId: "run_old_wait", parentRunId: "run_old_wait", startedAt: ago(3 * HOUR), terminalAt: ago(30 * MIN), deliveryRequested: true, delivery: snapDelivery({ commit: null, changedCount: 0, settledAt: null, settledSeq: null, settlement: { status: "unsettled", reason: null }, verification: { status: "none", reverify: NONE } }) }),
+    ],
+  });
+}
+
+/** 240f: a delivery that passed and settled 15 minutes ago, nobody has taken it — no item is due before two hours. */
+function freshDeliverySnapshot() {
+  return snapshotOf({ runs: [snapRun("run_fresh", { title: "Not taken yet", deliveryRequested: true, startedAt: ago(2 * HOUR), terminalAt: ago(20 * MIN), delivery: snapDelivery({ commit: COMMIT("c"), settledAt: ago(15 * MIN), settledSeq: 3 }) })] });
+}
+
+test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is always the displayed track's current cell — a Lead item only colours and words it, for ITS OWN round's kind", async () => {
   const failedBodies = () => chain(snapshotOf({ runs: [
     snapRun("run_verify_failed", { title: "Failed verification", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("d"), settledAt: ago(4 * HOUR), verification: { status: "failed", reverify: NONE } }) }),
   ] }));
@@ -1325,26 +1356,65 @@ test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is alw
     title: "Running with a pending verification", taskType: "code", laneId: "sol", agentId: "sol", startedAt: ago(5 * MIN),
     delivery: snapDelivery({ verification: { status: "pending", reverify: NONE }, settlement: { status: "unsettled", reason: "verification_pending" }, settledAt: null, settledSeq: null }),
   })] }));
+  const planReviewBodies = () => chain(snapshotOf({
+    runs: [
+      snapLive("run_plan_a", { title: "Plan review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(20 * MIN) }),
+      snapRun("run_plan_b", { title: "Plan review", taskType: "plan_review", laneId: "sol", agentId: "sol", startedAt: ago(20 * MIN), terminalAt: ago(5 * MIN), terminalSeq: 3 }),
+    ],
+    consults: [snapConsult({ consultId: "review_plan", reviewedRunId: null, createdAt: ago(25 * MIN), seats: [snapSeat("run_plan_a", null), snapSeat("run_plan_b", "PASS")] })],
+  }));
+  const bareFailureBodies = () => chain(snapshotOf({ runs: [
+    snapRun("run_fail_item", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
+  ] }));
   const cases = [
-    { name: "sol's fixture: old pending reminder (handled) + the displayed new round still verifying", runId: "run_old_pending", bodies: () => chain(oldPendingNewPendingSnapshot()), station: 4 },
-    { name: "X4n: old pending reminder (handled) + displayed new round already passed", runId: "run_old_pending", bodies: () => chain(oldPendingNewPassedSnapshot()), station: 5 },
-    { name: "X4j pending: the displayed round is verifying", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot()), station: 4 },
-    { name: "X4j passed: the displayed round waits for the Lead", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot({ status: "passed" })), station: 5 },
-    { name: "a review seat speaks", runId: "run_round1", bodies: () => chain(multiMemberSnapshot()), station: 4 },
-    { name: "a work round is running (pending verification does not light 验证)", runId: "run_running_pending", bodies: runningPendingBodies, station: 2 },
-    { name: "verification failed, waiting for the Lead", runId: "run_verify_failed", bodies: failedBodies, station: 5 },
-    { name: "accepted (no current cell: not drawn, same as the Now page's empty current cell)", runId: "run_accepted", bodies: () => chain(acceptedReviewSnapshot(false)), station: null },
+    {
+      name: "sol's 4th-review fixture: the old round's reminder still waits (another round's item), the displayed new round stands at 交付",
+      runId: "run_old_wait",
+      bodies: () => chain(oldPendingNewUnpackagedSnapshot()),
+      station: 3,
+      mode: "wait",
+      when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) },
+    },
+    {
+      name: "old pending reminder (handled) + the displayed new round still verifying",
+      runId: "run_old_pending",
+      bodies: () => chain(oldPendingNewPendingSnapshot()),
+      station: 4,
+      mode: "handling",
+      when: { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_pending" } },
+    },
+    {
+      name: "X4n: old pending reminder (handled) + displayed new round already passed",
+      runId: "run_old_pending",
+      bodies: () => chain(oldPendingNewPassedSnapshot()),
+      station: 5,
+      mode: "handling",
+      when: { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_passed" } },
+    },
+    { name: "X4j pending: the displayed round is verifying (its own reminder)", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot()), station: 4, mode: "run", when: { kind: "stage", stage: "verify" } },
+    { name: "X4j passed: the displayed round waits for the Lead (its own item)", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot({ status: "passed" })), station: 5, mode: "wait", when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) } },
+    { name: "a review seat speaks", runId: "run_round1", bodies: () => chain(multiMemberSnapshot()), station: 4, mode: "run", when: { kind: "review", in: 0, total: 2 } },
+    { name: "a work round is running (pending verification does not light 验证)", runId: "run_running_pending", bodies: runningPendingBodies, station: 2, mode: "run", when: { kind: "run", sinceMs: Date.parse(ago(5 * MIN)) } },
+    { name: "verification failed, waiting for the Lead", runId: "run_verify_failed", bodies: failedBodies, station: 5, mode: "wait", when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) } },
+    { name: "a plan review with no work round still stands at the work station", runId: "run_plan_a", bodies: planReviewBodies, station: 2, mode: "run", when: { kind: "review", in: 1, total: 2 } },
+    { name: "a delivery nobody has taken stands neutral at the Lead's station", runId: "run_fresh", bodies: () => chain(freshDeliverySnapshot()), station: 5, mode: "fresh", when: { kind: "delivered", agoMs: 20 * MIN } },
+    { name: "no current cell but an item hangs on it: the endpoint writing (the Lead's station)", runId: "run_fail_item", bodies: bareFailureBodies, station: 5, mode: "bad", when: { kind: "failed", why: "backend_error" } },
+    { name: "accepted (no current cell: not drawn, same as the Now page's empty current cell)", runId: "run_accepted", bodies: () => chain(acceptedReviewSnapshot(false)), station: null, mode: null, when: null },
   ];
   for (const item of cases) {
     const { now, pano } = viewsOf(await item.bodies());
     const entry = taskEntryOf(now, item.runId);
     assert.ok(entry, `${item.name}: the task has a Now entry`);
     const track = entry.facts.track;
-    const expected = track === null || track.current === null ? null : ["dispatch", "work", "deliver", "verify", "decide"].indexOf(track.current) + 1;
+    const trackStation = track === null || track.current === null ? null : ["dispatch", "work", "deliver", "verify", "decide"].indexOf(track.current) + 1;
     const task = panoTaskOf(pano, item.runId);
-    assert.equal(expected, item.station, `${item.name}: the table's own expectation`);
-    assert.equal(task === null ? null : task.station, expected, `${item.name}: the map's station = the Now track's current cell`);
-    if (expected === null) assert.equal(task, null, `${item.name}: no current cell ⇒ no map task, exactly like the Now track`);
+    // With a current cell the station IS that cell; without one the map keeps its endpoint writing (the table's value).
+    const expected = trackStation ?? item.station;
+    if (trackStation !== null) assert.equal(trackStation, item.station, `${item.name}: the table records the track's current cell`);
+    assert.equal(task === null ? null : task.station, expected, `${item.name}: the map's station (track cell, or the endpoint writing)`);
+    assert.equal(task === null ? null : task.mode, item.mode, `${item.name}: the item only colours it`);
+    assert.deepEqual(task === null ? null : task.when, item.when, `${item.name}: and words it`);
+    if (expected === null) assert.equal(task, null, `${item.name}: no station ⇒ no map task, exactly like the Now track`);
   }
 });
 
