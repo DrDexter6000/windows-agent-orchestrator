@@ -2261,6 +2261,49 @@ const PALETTE = {
   },
 };
 
+test("G12 WCAG AA in BOTH themes: every text pair >= 4.5:1; --faint never colors text; the focus ring is the accent", () => {
+  const css = readV2("styles.css");
+  for (const theme of ["light", "dark"]) {
+    const vars = varsOf(themeBlock(css, theme === "dark"));
+    const c = (name) => {
+      const hex = vars[name];
+      assert.match(hex, /^#[0-9A-Fa-f]{6}$/, `${theme}.${name}`);
+      return hex;
+    };
+    const pairs = [
+      ["fg on bg", c("fg"), c("bg")], ["fg on surf", c("fg"), c("surf")],
+      ["mute on bg", c("mute"), c("bg")], ["mute on surf", c("mute"), c("surf")],
+      ["accent on bg", c("accent"), c("bg")], ["accent on surf", c("accent"), c("surf")],
+      ["warn on bg", c("warn"), c("bg")], ["warn on surf", c("warn"), c("surf")],
+      ["bad on bg", c("bad"), c("bg")], ["bad on surf", c("bad"), c("surf")],
+      ["ok on bg", c("ok"), c("bg")], ["ok on surf", c("ok"), c("surf")],
+      ["on-accent on accent", c("on-accent"), c("accent")],
+    ];
+    for (const [what, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${theme}: ${what}: ${contrast(fg, bg).toFixed(2)}:1`);
+    assert.ok(contrast(c("accent"), c("bg")) >= 3 && contrast(c("accent"), c("surf")) >= 3, `${theme}: focus ring`);
+  }
+  // --faint misses 3:1 in both themes: lines, empty squares and placeholders only, never text.
+  // The one exemption: .chain-ar — the round chain's decorative arrow, aria-hidden, its meaning
+  // rides in the words beside it (235b review).
+  // The one exemption: .chain-ar — the round chain's decorative arrow, aria-hidden; its meaning rides in the words beside it (235b review).
+  const faintExempt = (selector) => selector.includes("chain-ar");
+  for (const m of css.matchAll(/(?:^|\n)([^{}\n]*?)\s*\{[^{}]*?color:\s*([^;]+);/g)) {
+    const [, selector, color] = m;
+    if (color.includes("var(--faint)")) assert.ok(faintExempt(selector.trim()), `text must not take --faint: ${selector} { color: ${color} }`);
+  }
+  // Keyboard: a visible accent focus ring on every button, 2px, offset outward.
+  assert.match(css, /button:focus-visible[^\n]*\{[^}]*outline:\s*2px solid var\(--accent\)/s, "the focus ring is the accent, 2px");
+  assert.match(css, /button:focus-visible[^}]*outline-offset: 2px/s, "offset outward");
+  assert.match(cssRule("button:focus-visible, input:focus-visible, select:focus-visible"), /outline-offset: 2px/);
+  assert.doesNotMatch(css, /outline: ?(none|0)\b/);
+});
+
+test("G12b the contrast helpers themselves: luminance/contrast are exercised (they are not dead code)", () => {
+  const white = "#ffffff", black = "#000000";
+  assert.equal(contrast(white, white), 1);
+  assert.ok(contrast(white, black) > 20, "black on white is far past AA");
+});
+
 function luminance(hex) {
   const channel = (i) => {
     const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;

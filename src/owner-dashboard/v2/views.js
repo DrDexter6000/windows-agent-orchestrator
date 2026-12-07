@@ -437,18 +437,18 @@ function runCardNode(entry, lang, ui, actions) {
   const open = ui.folds?.[foldKey] === true;
   const isGroup = entry.kind === "group";
   const title = card !== null ? card.title : entry.title;
-  const tone = card !== null ? card.tone : "run";
-  const markWord = card !== null ? card.mark : "wk.status.running";
+  const tone = isGroup ? groupToneOf(entry) : card.tone;
+  const markWord = isGroup ? (entry.finished !== true ? "wk.status.running" : entry.decideAttached ? "wk.decision.awaiting" : entry.anomalyKind !== null ? "kind." + entry.anomalyKind : entry.seatFailedCount > 0 ? "wk.out.failed" : "wk.out.completed") : card.mark;
   const square = symbol(tone, t(lang, markWord));
   // Line 2: the lane and one plain sentence — activity while it works, the delivery's verdict while it waits.
   let say;
-  if (isGroup) say = h("span", { class: "say", text: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }) });
+  if (isGroup) say = h("span", { class: "say", text: groupVoiceOf(entry, lang) });
   else if (card.outcome === null) {
-    say = card.health === "silent"
-      ? h("span", { class: "say tone-warn", text: card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }) })
-      : card.progressAgoMs === null
-        ? h("span", { class: "say", text: t(lang, "say.none") })
-        : h("span", { class: "say", text: t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) }) });
+    // A decide item on a going run says the waiting words (never "刚刚有动静" beside an orange square).
+    if (card.decideAttached) say = h("span", { class: "say tone-warn", text: t(lang, "wk.decision.awaiting") });
+    else if (card.health === "silent") say = h("span", { class: "say tone-warn", text: card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }) });
+    else if (card.progressAgoMs === null) say = h("span", { class: "say", text: t(lang, "say.none") });
+    else say = h("span", { class: "say", text: t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) }) });
   } else {
     say = h("span", { class: "say", text: [card.lane !== null ? card.lane : null, t(lang, `wk.out.${card.outcome === "completed" ? "completed" : card.outcome === "stopped" ? "stopped" : "failed"}`), card.endedAgoMs === null ? null : formatAgo(lang, card.endedAgoMs)].filter((part) => part !== null).join(" · ") });
   }
@@ -500,9 +500,9 @@ function recentRowNode(entry, lang, actions) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
-  const tone = card !== null ? card.tone : "ok";
+  const tone = card !== null ? card.tone : groupToneOf(entry);
   const mark = card !== null ? card.mark : "wk.out.completed";
-  const word = card !== null ? endedWordsOf(card, lang) : t(lang, "wk.out.completed");
+  const word = card !== null ? endedWordsOf(card, lang) : groupVoiceOf(entry, lang);
   const lane = card?.lane ?? entry.cards[0].lane;
   const sub = [lane, word].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
   return h(
@@ -606,6 +606,8 @@ export function rowVoiceOf(card, lang) {
   if (card.decideAttached) return t(lang, "wk.decision.awaiting");
   if (card.outcome !== null) return endedWordsOf(card, lang);
   if (card.anomalyKind !== null && card.anomalyKind !== undefined) return t(lang, `kind.${card.anomalyKind}`);
+  if (card.status === "starting") return t(lang, "wk.status.starting");
+  if (card.status === "unknown") return t(lang, "wk.status.unknown");
   if (card.health === "silent") return card.quietMs === null ? t(lang, "health.silent") : t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) });
   if (card.health === "process_only") return t(lang, "health.process_only");
   if (card.progressAgoMs === null) return t(lang, "say.none");
@@ -615,14 +617,12 @@ export function rowVoiceOf(card, lang) {
 /** The review group's words: the seats' count, then — only when every seat is in — the group's outcome. */
 export function groupVoiceOf(entry, lang) {
   const seats = t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal });
-  if (entry.finished !== true) {
-    return entry.seatFailedCount > 0 ? `${seats} · ${tn(lang, "wk.seatFailed", entry.seatFailedCount)}` : seats;
-  }
-  const word = entry.decideAttached ? t(lang, "wk.decision.awaiting")
-    : entry.anomalyKind !== null ? t(lang, `kind.${entry.anomalyKind}`)
-    : entry.seatFailedCount > 0 ? tn(lang, "wk.seatFailed", entry.seatFailedCount)
-    : t(lang, "wk.out.completed");
-  return `${seats} · ${word}`;
+  const parts = [seats];
+  // 席位级别的事实一行说完：失败的席位数、要你处理的席位数，各自成词——整组从不替席位说"等拍板"。
+  if (entry.seatFailedCount > 0) parts.push(tn(lang, "wk.seatFailed", entry.seatFailedCount));
+  if (entry.seatDecideCount > 0) parts.push(tn(lang, "wk.seatNeeds", entry.seatDecideCount));
+  if (entry.finished === true && entry.seatFailedCount === 0 && entry.seatDecideCount === 0) parts.push(t(lang, "wk.out.completed"));
+  return parts.join(" · ");
 }
 
 /** The review group's square: going until every seat is in (a failed seat speaks in the words), then the outcome. */

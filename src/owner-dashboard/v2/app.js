@@ -253,7 +253,8 @@ async function boot() {
     if (state.focusRun !== null && focusCard(mainEl, state.focusRun)) state.focusRun = null;
     // The detail column shows itself when a run is open (html[data-detail]); narrow, it takes the screen.
     document.documentElement.setAttribute("data-detail", state.ps.run === null ? "closed" : "open");
-    const sidebar = buildSidebar({ feed: detail.get(), open, nowMs });
+    const attentionBody = state.net.pages[state.ps.page]?.bodies["/api/attention"] ?? null;
+    const sidebar = buildSidebar({ feed: detail.get(), open, nowMs, attention: attentionBody });
     if (sidebar === null) sidebarEl.setAttribute("data-hint", t(state.lang, "sb.empty"));
     else sidebarEl.removeAttribute("data-hint");
     // The default tab is decided ONCE, when this run first opens: a run that ends while its Activity

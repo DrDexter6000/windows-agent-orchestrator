@@ -560,7 +560,7 @@ export function refOf(item) {
  * The workers an item involves: the runs it hangs on (runIds — for a split review the reviewed run)
  * plus, for a split review, ALL of its seat runs (seatRunIds). De-duplicated, runIds first.
  */
-const involvedOf = (item) => new Set([
+export const involvedOf = (item) => new Set([
   ...(Array.isArray(item.runIds) ? item.runIds : []),
   ...(Array.isArray(item.seatRunIds) ? item.seatRunIds : []),
 ].filter((id) => typeof id === "string"));
@@ -762,14 +762,14 @@ export function trackFromRow(row) {
       hasCommit: shortCommit(delivery?.commit) !== null,
       verify: delivery?.verification?.status,
       decision: acceptance === "accepted" || acceptance === "rejected" ? acceptance : null,
-      awaiting: acceptance === "pending" && settled && delivery?.branchPresent !== false,
+      awaiting: acceptance === "pending" && settled && delivery?.branchPresent === true,
       problem: reason === "packaging_failed" || reason === "isolation_failed" ? reason : null,
     },
   });
 }
 
 /** The track facts of a /api/worker body (the detail's input). */
-export function trackFromBody(body) {
+export function trackFromBody(body, decideAttached = false) {
   const run = body?.run !== null && typeof body?.run === "object" ? body.run : {};
   const delivery = body?.delivery !== null && typeof body?.delivery === "object" ? body.delivery : {};
   // A git delivery is one the deliverable names so (the axis alone also rides on consult seats).
@@ -794,7 +794,10 @@ export function trackFromBody(body) {
       hasCommit: gitDelivery && (typeof delivery.commit === "string" ? delivery.commit !== "" : typeof delivery.commit?.hash === "string" && delivery.commit.hash !== ""),
       verify: gitDelivery ? delivery.verification?.status : null,
       decision: decisionResult,
-      awaiting: delivery.awaitingDecision === true,
+      // 等拍板只来自页面已有的事实：decide 事项挂在这个运行上。服务端的 awaitingDecision 标记
+      // 没有事项时不亮当前——列表会写"完成 · 交付还没收"，详情与它同一句话。分支已回收 /
+      // 看不到时同样不亮。
+      awaiting: decideAttached,
       problem: gitDelivery || unavailable ? problem : null,
     },
   });

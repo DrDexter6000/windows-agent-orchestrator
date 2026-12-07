@@ -17,6 +17,7 @@
 // from the body, never from this code.
 
 import { TASK_TYPES, evidenceCode, msOf, shortCommit, trackFromBody } from "./model.js";
+import { decideAttachedFor } from "./workers.js";
 
 /** A file list longer than this is folded behind a disclosure. */
 export const FILES_FOLD_AFTER = 8;
@@ -370,7 +371,7 @@ const TABS = Object.freeze(["activity", "deliverable", "brief"]);
  *   names for it); nowMs is the client clock (only the fallback of the publication time)
  * @returns {object|null} null when no worker is open
  */
-export function buildSidebar({ feed, open, nowMs }) {
+export function buildSidebar({ feed, open, nowMs, attention = null }) {
   if (open === null || open === undefined) return null;
   const seq = Number.isInteger(open.seq) && open.seq > 0 ? open.seq : null;
   const base = { runId: open.runId, note: open.note ?? null, ref: workerRef(open.runId, seq) };
@@ -381,6 +382,7 @@ export function buildSidebar({ feed, open, nowMs }) {
   const body = feed.body;
   const refMs = msOf(body.generatedAt) ?? nowMs;
   const identity = isObject(body.identity) ? body.identity : {};
+  const decideAttached = decideAttachedFor(attention, open.runId);
   const health = healthOf(body, refMs);
   const decision = decisionOf(body.delivery, refMs);
   // The Copy ref follows the detail's own bound event number (the snapshot fact, which survives the
@@ -404,9 +406,10 @@ export function buildSidebar({ feed, open, nowMs }) {
     elapsedMs: count(identity.elapsedMs),
     refMs,
     health,
+    decideAttached,
     // The five-cell stage track (dispatch / work / deliver / verify / decide), the starting notes,
     // the continuation chain and the review seat's facts — the facts the old axes carried, one track.
-    track: trackFromBody(body),
+    track: trackFromBody(body, decideAttached),
     notes: runNotesOf(body.run),
     round: roundOf(body.delivery),
     problem: deliveryProblemOf(body.delivery, body.deliverable),

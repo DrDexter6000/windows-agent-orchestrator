@@ -387,16 +387,31 @@ function deliveredEvents(runId, { status = "passed", decision = null, files = FI
 const proveOk = async ({ changedFiles }) => ({ ok: true, stats: new Map(changedFiles.map((file, i) => [file, { added: 10 + i, deleted: i, binary: false }])) });
 
 /** The /api/worker body the server answers: status fields + projectWorkerDetail's real DTO. */
+const attentionMemo = new Map();
+async function attentionBodyOf(snapshot) {
+  if (attentionMemo.has(snapshot)) return attentionMemo.get(snapshot);
+  const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
+  const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => GEN_MS });
+  assert.equal(await s.refreshNow(), "ready");
+  const r = await drive(s.handler, { url: "/api/attention", headers: { authorization: `Bearer ${s.token}` } });
+  assert.equal(r.status, 200, "/api/attention");
+  const body = JSON.parse(r.body);
+  attentionMemo.set(snapshot, body);
+  return body;
+}
+
 async function bodyOf({ run, events, runs = [run], consults = [], prove = proveOk, now = GEN_MS }) {
   const snapshot = snapshotOf({ runs, consults });
   const dto = await projectWorkerDetail({
     run, snapshot, runsById: new Map(runs.map((r) => [r.runId, r])), events, now, env: {}, repoRoot: "/fixture/repo", proveDelivery: prove,
   });
-  return { status: "ready", generatedAt: GEN, ...dto };
+  const attention = await attentionBodyOf(snapshot);
+  return { status: "ready", generatedAt: GEN, attention, ...dto };
 }
 
 const panelOf = (body, note = null) => detail.buildSidebar({
   feed: { runId: body.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: body.runId, note }, nowMs: GEN_MS,
+  attention: body.attention ?? null,
 });
 
 /** A finished coder run with a delivery, in the snapshot's shape. */
@@ -405,8 +420,9 @@ const finishedRow = (runId, over = {}) => snapRun(runId, {
 });
 
 test("B1 the panel's top-right dial: waiting counts from the delivery's settle moment in the cards' words (never empty), still running counts from the start", async () => {
-  const row = finishedRow("run_waitB");
-  const body = await bodyOf({ run: row, events: deliveredEvents("run_waitB"), runs: [row] });
+  // 等拍板的前提：交付已收口、分支还在、等待超过了 decide 窗口——服务端才会派生 awaiting_decision。
+  const row = finishedRow("run_waitB", { delivery: snapDelivery({ settledAt: iso(GEN_MS - 3 * HOUR - 7000), settledSeq: 9 }) });
+  const body = await bodyOf({ run: row, events: deliveredEvents("run_waitB", { t0: GEN_MS - 3 * HOUR }), runs: [row] });
   const vm = panelOf(body);
   assert.equal(vm.track.current, "decide", "fixture: the run waits for the Lead");
   const root = region();
@@ -420,10 +436,11 @@ test("B1 the panel's top-right dial: waiting counts from the delivery's settle m
   renderSidebar(zh, vm, "zh", SUI(), [], {}, recorder());
   assert.match(byClass(zh, "stat-dial")[0].textContent, /^等 \d/, "same in Chinese");
   // A day and more: the day words (never 36:10:00).
-  const oldRow = finishedRow("run_waitB2");
+  const oldRow = finishedRow("run_waitB2", { startedAt: iso(GEN_MS - 31 * HOUR), terminalAt: iso(GEN_MS - 30 * HOUR), lastEffectAt: iso(GEN_MS - 30 * HOUR - 1000), lastVitalAt: iso(GEN_MS - 30 * HOUR), delivery: snapDelivery({ settledAt: iso(GEN_MS - 30 * HOUR + 6000), settledSeq: 12 }) });
   const oldBody = await bodyOf({ run: oldRow, events: deliveredEvents("run_waitB2", { t0: GEN_MS - 30 * HOUR }), runs: [oldRow] });
   const oldRoot = region();
   renderSidebar(oldRoot, panelOf(oldBody), "zh", SUI(), [], {}, recorder());
+  console.error("B2PROBE:", JSON.stringify({ dec: panelOf(oldBody).track.current, decAtt: workers.decideAttachedFor(oldBody.attention, "run_waitB2"), decideLen: (oldBody.attention?.decide ?? []).length, first: (oldBody.attention?.decide ?? [])[0] ?? null }));
   assert.match(byClass(oldRoot, "stat-dial")[0].textContent, /天/, "above a day the panel reads day words");
 });
 
@@ -857,8 +874,6 @@ test("A-mark the map's open run's row carries the selected mark, like the histor
   const bodies = await getShop();
   const mapVm = workers.mapPage(await mainOf("map", bodies));
   const open = mapVm.projects[0].entries.find((entry) => entry.kind === "card").card.runId;
-  const withRun = { ...mapVm };
-  withRun.projects = mapVm.projects.map((p) => ({ ...p }));
   const root = region();
   renderMain(root, { ...mapVm }, "en", { ...UI0(), run: open }, recorder());
   const marked = find(root, (n) => n.getAttribute("aria-pressed") === "true").map((n) => n.getAttribute("data-fk"));

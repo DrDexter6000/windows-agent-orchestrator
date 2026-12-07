@@ -13,7 +13,7 @@
 
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
-  buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
+  buildAttention, isValidProject, involvedOf, projectNamesOf, parseHash, formatHash, emptyPageState,
 } from "./model.js";
 
 // The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
@@ -32,7 +32,6 @@ export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "fa
 /** A review seat's verdict: the closed set the server sends. */
 const Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
 /** Open attention kinds that mean "the delivery / review is not settled yet". */
-const UNSETTLED_KINDS = new Set(["consult_split", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision"]);
 
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null);
 const isObject = (value) => value !== null && typeof value === "object";
@@ -299,7 +298,7 @@ function entriesOf(cards) {
   }
   for (const entry of entries) {
     if (entry.kind === "card") {
-      Object.assign(entry, { associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs, decideAttached: entry.card.decideAttached, anomalyKind: entry.card.anomalyKind, seatFailedCount: entry.card.outcome === "failed" ? 1 : 0 });
+      Object.assign(entry, { associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs, decideAttached: entry.card.decideAttached, anomalyKind: entry.card.anomalyKind, seatFailedCount: entry.card.outcome === "failed" ? 1 : 0, seatDecideCount: entry.card.decideAttached ? 1 : 0 });
       continue;
     }
     entry.cards.sort(compareSeats);
@@ -317,6 +316,7 @@ function entriesOf(cards) {
     entry.title = entry.cards[0].title;
     entry.seatsTotal = Math.max(entry.seatsTotal, entry.cards.length);
     entry.seatFailedCount = entry.cards.filter((card) => card.outcome === "failed").length;
+    entry.seatDecideCount = entry.cards.filter((card) => card.decideAttached).length;
     entry.decideAttached = entry.cards.some((card) => card.decideAttached);
     entry.anomalyKind = entry.cards.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null;
   }
@@ -465,6 +465,16 @@ export function mapPage(main) {
  * delivery's settle event. Evidence without a number (an old transcript) counts for nothing; no evidence at
  * all is null and the reference stays the bare run number. Nothing is made up.
  */
+/** Does the page's attention hang a decide item on this run? The detail panel asks the same question
+ * the list answers, so the waiting words and colours cannot drift apart. */
+export function decideAttachedFor(attention, runId) {
+  for (const item of Array.isArray(attention?.decide) ? attention.decide : []) {
+    if (!isObject(item)) continue;
+    for (const involved of [...involvedOf(item)]) if (involved === runId) return true;
+  }
+  return false;
+}
+
 export function evidenceSeqFor(attention, runId) {
   let best = null;
   for (const section of ["decide", "anomalies", "resolved"]) {

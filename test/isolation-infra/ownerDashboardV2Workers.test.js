@@ -526,17 +526,34 @@ function deliveredEvents(runId, { status = "passed", decision = null, files = FI
 const proveOk = async ({ changedFiles }) => ({ ok: true, stats: new Map(changedFiles.map((file, i) => [file, { added: 10 + i, deleted: i, binary: false }])) });
 const proveGone = async () => ({ ok: false, reason: "git" });
 
-/** The /api/worker body the server answers: status fields + projectWorkerDetail's real DTO. */
+/** The /api/attention body the real server derives for one snapshot (memoized per snapshot object). */
+const attentionMemo = new Map();
+async function attentionBodyOf(snapshot) {
+  if (attentionMemo.has(snapshot)) return attentionMemo.get(snapshot);
+  const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
+  const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => GEN_MS });
+  assert.equal(await s.refreshNow(), "ready");
+  const r = await drive(s.handler, { url: "/api/attention", headers: { authorization: `Bearer ${s.token}` } });
+  assert.equal(r.status, 200, "/api/attention");
+  const body = JSON.parse(r.body);
+  attentionMemo.set(snapshot, body);
+  return body;
+}
+
+/** The /api/worker body the server answers: status fields + projectWorkerDetail's real DTO, plus the
+ * real /api/attention body of the same snapshot (the panel reads the decide attachment from it). */
 async function bodyOf({ run, events, runs = [run], consults = [], prove = proveOk, now = GEN_MS }) {
   const snapshot = snapshotOf({ runs, consults });
   const dto = await projectWorkerDetail({
     run, snapshot, runsById: new Map(runs.map((r) => [r.runId, r])), events, now, env: {}, repoRoot: "/fixture/repo", proveDelivery: prove,
   });
-  return { status: "ready", generatedAt: GEN, ...dto };
+  const attention = await attentionBodyOf(snapshot);
+  return { status: "ready", generatedAt: GEN, attention, ...dto };
 }
 
 const panelOf = (body, note = null) => detail.buildSidebar({
   feed: { runId: body.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: body.runId, note }, nowMs: GEN_MS,
+  attention: body.attention ?? null,
 });
 
 /** A finished coder run with a delivery, in the snapshot's shape. */
@@ -701,7 +718,13 @@ test("D3 the stage track (real bodies): dispatch -> work -> deliver -> verify ->
 
 test("D4 the track's delivery cells (real bodies): commit -> verify -> decide from the delivery's own facts; the continuation chain beside", async () => {
   const deliveryMarks = async (id, opts = {}, rowOver = {}) => {
-    const vm = panelOf(await bodyOf({ run: finishedRow(id, rowOver), events: deliveredEvents(id, opts), runs: [finishedRow(id, rowOver)] }));
+    // The snapshot rows carry the delivery too: /api/attention derives its decide items from them.
+    // A verification outcome on the wire means the server derives a decide/anomaly item for the run;
+    // without one (verification still running) the row keeps no delivery and no item is derived.
+    const row = opts.status === undefined && opts.decision === undefined
+      ? finishedRow(id, { deliveryRequested: true, ...rowOver })
+      : finishedRow(id, { deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR), settledSeq: 8, verification: { status: opts.status ?? "pending", reverify: { status: "none", reason: null } }, acceptance: opts.decision ? { status: opts.decision, decidedAt: ago(HOUR), decidedSeq: 9 } : { status: "pending", decidedAt: null, decidedSeq: null } }), ...rowOver });
+    const vm = panelOf(await bodyOf({ run: row, events: deliveredEvents(id, opts), runs: [row] }));
     return Object.fromEntries(vm.track.cells.map((cell) => [cell.id, cell.mark]));
   };
   // Requested, ended, nothing committed yet: the delivery is where it stands.
@@ -715,8 +738,8 @@ test("D4 the track's delivery cells (real bodies): commit -> verify -> decide fr
   assert.deepEqual(await deliveryMarks("run_pend", { verified: false }), { dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "unknown" }, "the run ended undecided: 拍板 has not been observed");
   // Passed: waiting for the Lead.
   const passed = panelOf(await bodyOf({ run: finishedRow("run_pass"), events: deliveredEvents("run_pass"), runs: [finishedRow("run_pass")] }));
-  assert.deepEqual(Object.fromEntries(passed.track.cells.map((c) => [c.id, c.mark])), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current" });
-  // Failed / unavailable verification: verify keeps the bad cell, decide still waits.
+  assert.deepEqual(Object.fromEntries(passed.track.cells.map((c) => [c.id, c.mark])), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "unknown" }, "no decide item yet (the wait is under the window): 拍板 not current, the list says 交付还没收");
+  // Failed / unavailable verification: verify keeps the bad cell — and a failed verification IS a decide item, so 拍板 stands current.
   assert.deepEqual(await deliveryMarks("run_vf", { status: "failed" }), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
   assert.deepEqual(await deliveryMarks("run_vu", { status: "unavailable" }), { dispatch: "done", work: "done", deliver: "done", verify: "bad", decide: "current" });
   // The Lead's decision: adopted done; rejected / superseded ended on purpose.
@@ -724,7 +747,7 @@ test("D4 the track's delivery cells (real bodies): commit -> verify -> decide fr
   assert.deepEqual(await deliveryMarks("run_no", { decision: "rejected" }), { dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "ended" });
   // The continuation chain: round 2 continues round 1, which the Lead rejected; a cut chain is "at least".
   const first = finishedRow("run_r1", { delivery: snapDelivery({ acceptance: { status: "rejected", decidedAt: ago(2 * HOUR), decidedSeq: 3 } }) });
-  const second = finishedRow("run_r2", { parentRunId: "run_r1", lineageRootRunId: "run_r1" });
+  const second = finishedRow("run_r2", { parentRunId: "run_r1", lineageRootRunId: "run_r1", delivery: snapDelivery({ settledAt: iso(GEN_MS - 150 * MIN), settledSeq: 9 }) });
   const cont = panelOf(await bodyOf({ run: second, events: deliveredEvents("run_r2", { continuation: { parentRunId: "run_r1", rootRunId: "run_r1" } }), runs: [first, second] }));
   assert.deepEqual(cont.round, { number: 2, complete: true, continues: "run_r1", continuesDecision: "rejected" });
   const cut = panelOf(await bodyOf({ run: finishedRow("run_r3", { parentRunId: "run_gone", lineageRootRunId: "run_gone" }), events: deliveredEvents("run_r3"), runs: [finishedRow("run_r3")] }));
@@ -1488,7 +1511,8 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   assert.match(byClass(zh, "panel-sub")[0].textContent, /^glm-pro · Shop API · 最近动静/);
   assert.equal(byClass(zh, "dhead-ttl")[0].textContent, "Migrate orders table", "the title is data");
   // Waiting for the Lead: the status square turns warn (never the good colour).
-  const waiting = panelOf(await bodyOf({ run: finishedRow("run_wait2"), events: deliveredEvents("run_wait2"), runs: [finishedRow("run_wait2")] }));
+  const waitRow = finishedRow("run_wait2", { delivery: snapDelivery({ settledAt: iso(GEN_MS - 150 * MIN), settledSeq: 9 }) });
+  const waiting = panelOf(await bodyOf({ run: waitRow, events: deliveredEvents("run_wait2", { t0: GEN_MS - 3 * HOUR }), runs: [waitRow] }));
   const waitingRoot = region("aside");
   renderSidebar(waitingRoot, waiting, "en", SUI(), [], {}, recorder());
   assert.equal(byClass(byClass(waitingRoot, "panel")[0], "sym")[0].className.includes("sym-warn"), true, "waiting: warn square");
@@ -1501,8 +1525,8 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
 
 test("V7 the top panel drawn (real bodies): the five-cell track with each square's own word, the round chain with a way back, the review seat's line, the starting and problem notes", async () => {
   const first = finishedRow("run_r1", { delivery: snapDelivery({ acceptance: { status: "rejected", decidedAt: ago(2 * HOUR), decidedSeq: 3 } }) });
-  const second = finishedRow("run_r2", { parentRunId: "run_r1", lineageRootRunId: "run_r1" });
-  const vm = panelOf(await bodyOf({ run: second, events: deliveredEvents("run_r2", { continuation: { parentRunId: "run_r1", rootRunId: "run_r1" } }), runs: [first, second] }));
+  const second = finishedRow("run_r2", { parentRunId: "run_r1", lineageRootRunId: "run_r1", delivery: snapDelivery({ settledAt: iso(GEN_MS - 150 * MIN), settledSeq: 9 }) });
+  const vm = panelOf(await bodyOf({ run: second, events: deliveredEvents("run_r2", { continuation: { parentRunId: "run_r1", rootRunId: "run_r1" }, t0: GEN_MS - 3 * HOUR }), runs: [first, second] }));
   const root = region("aside");
   const actions = recorder();
   renderSidebar(root, vm, "en", SUI(), [], {}, actions);
