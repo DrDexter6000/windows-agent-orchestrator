@@ -312,15 +312,27 @@ test("T2 the track invents nothing: a stopped run ends where it stopped; no obse
 // D) THE DIAL
 // =====================================================================
 
-test("D1 the dial format: mm:ss under an hour, h:mm:ss above, negative clamps to 0, unreadable is empty", () => {
-  assert.equal(i18n.formatDial(0), "00:00");
-  assert.equal(i18n.formatDial(4_000), "00:04");
-  assert.equal(i18n.formatDial(12 * 60_000 + 4_000), "12:04");
-  assert.equal(i18n.formatDial(59 * 60_000 + 59_000), "59:59");
-  assert.equal(i18n.formatDial((60 + 12) * 60_000 + 4_000), "1:12:04");
-  assert.equal(i18n.formatDial(24 * HOUR + 730_000), "24:12:10");
-  assert.equal(i18n.formatDial(-5), "00:00", "a clock behind the facts never runs backwards");
-  for (const bad of [null, undefined, NaN, Infinity, "5"]) assert.equal(i18n.formatDial(bad), "");
+test("D1 (240e) the one duration clock: 时:分, zero padded (12 分 08 秒 → 00:12, 1 小时 5 分 → 01:05), day words from a day on, the word form under a minute, unreadable empty", () => {
+  assert.equal(i18n.formatDurationClock("zh", 12 * MIN + 8_000), "00:12", "12 分 08 秒 writes 00:12");
+  assert.equal(i18n.formatDurationClock("zh", HOUR + 5 * MIN), "01:05", "1 小时 5 分 writes 01:05");
+  assert.equal(i18n.formatDurationClock("en", 12 * MIN + 8_000), "00:12", "the clock is the same in both languages");
+  // No seconds: the same minute one second later reads identically.
+  assert.equal(i18n.formatDurationClock("zh", 12 * MIN + 58_000), i18n.formatDurationClock("zh", 12 * MIN + 8_000));
+  assert.equal(i18n.formatDurationClock("zh", 0), "不到 1 分钟", "under a minute keeps the word form");
+  assert.equal(i18n.formatDurationClock("en", 59_000), "<1m");
+  assert.equal(i18n.formatDurationClock("zh", 23 * HOUR + 59 * MIN + 59_000), "23:59");
+  assert.equal(i18n.formatDurationClock("zh", 25 * HOUR), "1 天 1 小时", "a day on: the day words (the wait format)");
+  assert.equal(i18n.formatDurationClock("en", 25 * HOUR), "1d 1h");
+  assert.equal(i18n.formatDurationClock("zh", -5), "不到 1 分钟", "a clock behind the facts never runs backwards");
+  for (const bad of [null, undefined, NaN, Infinity, "5"]) assert.equal(i18n.formatDurationClock(bad), "");
+  // Every element that carries a duration or a clock keeps its digits equal width (Owner 240e).
+  const css = readV2("styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const covered = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter((rule) => /font-variant-numeric:\s*tabular-nums/.test(rule[2]))
+    .flatMap((rule) => rule[1].split(",").map((selector) => selector.trim()));
+  for (const selector of [".dur", ".tm", ".pz-when", ".sec .side", ".act-time", ".kv dd", ".panel-sub", ".row-sub", ".stat-dial", ".fresh", ".sb-note", ".lanechip small", ".brief-entry-ttl"]) {
+    assert.ok(covered.includes(selector), `${selector}: tabular-nums`);
+  }
 });
 
 // =====================================================================
@@ -631,15 +643,15 @@ test("W2 narrow: an open detail takes the whole screen — the list column (top 
   assert.match(css, /html\[data-detail="open"\] \.detailcol \{ display: block; \}/);
 });
 
-test("W3 dial durations: dial clock under 24h, '6 天 18 小时' above — never 151:17:37", () => {
+test("W3 (240e) the duration clock: 时:分 under 24h, '6 天 18 小时' above — never 151:17:37, never seconds", () => {
   const DAY = 86_400_000;
-  assert.equal(i18n.formatDialText("en", 12 * 60_000 + 4_000), "12:04");
-  assert.equal(i18n.formatDialText("zh", 12 * 60_000 + 4_000), "12:04");
-  assert.equal(i18n.formatDialText("en", DAY + 2 * 3_600_000), "1d 2h");
-  assert.equal(i18n.formatDialText("zh", DAY + 2 * 3_600_000), "1 天 2 小时");
-  assert.equal(i18n.formatDialText("en", 6 * DAY + 7 * 3_600_000), "6d 7h");
-  assert.equal(i18n.formatDialText("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 小时");
-  assert.equal(i18n.formatDialText("en", 151 * 3_600_000 + 17 * 60_000), "6d 7h", "151:17:37 never appears");
+  assert.equal(i18n.formatDurationClock("en", 12 * MIN + 4_000), "00:12");
+  assert.equal(i18n.formatDurationClock("zh", 12 * MIN + 4_000), "00:12");
+  assert.equal(i18n.formatDurationClock("en", DAY + 2 * 3_600_000), "1d 2h");
+  assert.equal(i18n.formatDurationClock("zh", DAY + 2 * 3_600_000), "1 天 2 小时");
+  assert.equal(i18n.formatDurationClock("en", 6 * DAY + 7 * 3_600_000), "6d 7h");
+  assert.equal(i18n.formatDurationClock("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 小时");
+  assert.equal(i18n.formatDurationClock("en", 151 * 3_600_000 + 17 * 60_000), "6d 7h", "151:17:37 never appears");
 });
 
 test("W4 a running card with no activity time still reads clean — its stage word, no dash, nothing undefined", async () => {
@@ -890,7 +902,7 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
     const laneRow = byClass(r0, "r0-lane")[0];
     assert.equal(byClass(laneRow, "lane").length, 1, "the lane name");
     assert.deepEqual(byClass(r0, "tm").length, 1);
-    assert.match(byClass(r0, "tm")[0].textContent, /^已运行 \d/);
+    assert.match(byClass(r0, "tm")[0].textContent, /^已运行 \S/, "the timer keeps its prefix (its format is D1's)");
     const r1 = byClass(card, "r1")[0];
     assert.deepEqual(r1.children.map((c) => c.className.split(" ")[0]), ["sym", "card-title", "stt"], "square, title, status word");
     assert.ok(r1.children[0].getAttribute("aria-label")?.length > 0, "the square still speaks");
@@ -1272,29 +1284,26 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.equal(i18n.formatWhen(at(12, 6, 23, 59), now), "12-06 23:59", "yesterday is not today");
   assert.equal(i18n.formatWhen(NaN, now), "--:--");
   const DAY6 = 6 * DAY + 18 * HOUR;
-  assert.equal(i18n.formatDialText("zh", DAY6), "6 天 18 小时");
-  assert.equal(i18n.formatDialText("en", DAY6), "6d 18h");
-  assert.equal(i18n.formatDialText("zh", 12 * MIN + 4_000), "12:04", "under an hour: the dial");
-  assert.equal(i18n.formatDialText("zh", 2 * HOUR + 10 * MIN + 5_000), "2:10:05", "a RUNNING dial keeps its seconds");
-  // The waiting clock (Owner 237b, 240): HH:MM only, the hour zero padded, floored; the day/hour words from a day on.
+  assert.equal(i18n.formatDurationClock("zh", DAY6), "6 天 18 小时");
+  assert.equal(i18n.formatDurationClock("en", DAY6), "6d 18h");
+  assert.equal(i18n.formatDurationClock("zh", 12 * MIN + 4_000), "00:12", "the run's clock reads like the wait's");
+  assert.equal(i18n.formatDurationClock("zh", 2 * HOUR + 10 * MIN + 5_000), "02:10", "no seconds: 2 小时 10 分 5 秒 reads 02:10");
+  // Owner 240e: ONE format for every duration — the waiting clock and the running clock are the same function.
   for (const lang of ["zh", "en"]) {
     assert.deepEqual(
-      [7 * MIN + 3_000, HOUR + 53 * MIN + 14_000, 8 * HOUR + 39 * MIN, 13 * HOUR + 28 * MIN, 23 * HOUR + 59 * MIN + 59_000].map((ms) => i18n.formatDialFor("wait", lang, ms)),
+      [7 * MIN + 3_000, HOUR + 53 * MIN + 14_000, 8 * HOUR + 39 * MIN, 13 * HOUR + 28 * MIN, 23 * HOUR + 59 * MIN + 59_000].map((ms) => i18n.formatDurationClock(lang, ms)),
       ["00:07", "01:53", "08:39", "13:28", "23:59"],
       `${lang}: HH:MM, no seconds, the hour padded`,
     );
-    assert.deepEqual([i18n.formatDialFor("oldest", lang, 25 * HOUR), i18n.formatDialFor("run", lang, 25 * HOUR)], [i18n.formatDialText(lang, 25 * HOUR), i18n.formatDialText(lang, 25 * HOUR)], `${lang}: 25h is the day/hour words`);
+    assert.equal(i18n.formatDurationClock(lang, 25 * HOUR), lang === "zh" ? "1 天 1 小时" : "1d 1h", `${lang}: 25h is the day/hour words`);
   }
   // The four boundaries the Owner named (240): 7m 3s, 8h 39m, 23h 59m 59s, 25h.
   assert.deepEqual(
-    [7 * MIN + 3_000, 8 * HOUR + 39 * MIN, 23 * HOUR + 59 * MIN + 59_000, 25 * HOUR].map((ms) => i18n.formatWaitText("en", ms)),
+    [7 * MIN + 3_000, 8 * HOUR + 39 * MIN, 23 * HOUR + 59 * MIN + 59_000, 25 * HOUR].map((ms) => i18n.formatDurationClock("en", ms)),
     ["00:07", "08:39", "23:59", "1d 1h"],
-    "the one wait format: HH:MM under a day, day words above",
+    "the one duration format: HH:MM under a day, day words above",
   );
-  assert.equal(i18n.formatWaitText("zh", 25 * HOUR), "1 天 1 小时");
-  assert.deepEqual([i18n.formatDialText("zh", 25 * HOUR), i18n.formatDialText("en", 25 * HOUR)], ["1 天 1 小时", "1d 1h"]);
-  assert.equal(i18n.formatDialFor("run", "en", HOUR + 53 * MIN + 14_000), "1:53:14", "the running timer is untouched");
-  assert.equal(i18n.t("zh", "dial.run", { d: "07:34" }), "已运行 07:34");
+  assert.equal(i18n.t("zh", "dial.run", { d: "00:12" }), "已运行 00:12");
   assert.equal(i18n.t("zh", "dial.wait", { d: "01:02" }), "已等 01:02");
   assert.equal(i18n.t("en", "dial.wait", { d: "00:07" }), "waiting 00:07");
   assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 小时" }), "最久已等 6 天 18 小时");
@@ -1312,7 +1321,7 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.ok(started.length > 0, "the cards' details name a start time");
 });
 
-test("X16 (236b) the lanes section: a lane with runs says 'N 个在跑', an idle one says 空闲, a limited one says why in the warning colour; no empty placeholder squares", async () => {
+test("X16 (236b, 240e) the lanes section: a lane with runs says 'N 个在跑', an idle one says 空闲, a limited one says why in the warning colour; the chip is the name and its words only — no square, no dot", async () => {
   const en = await drawNow("en");
   const chips = byClass(byClass(en.root, "lanes")[0], "lanechip");
   const small = (name) => byTag(chips.find((chip) => byClass(chip, "lane-name")[0].textContent === name), "small")[0].textContent;
@@ -1327,18 +1336,26 @@ test("X16 (236b) the lanes section: a lane with runs says 'N 个在跑', an idle
   const chip = byClass(byClass(idle.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Sol");
   assert.ok(chip, "the idle lane is drawn");
   assert.equal(byTag(chip, "small")[0].textContent, "空闲");
-  assert.equal(byClass(chip, "idle").length, 0, "no empty placeholder square");
-  assert.equal(byClass(chip, "occ")[0].children.length, 0);
+  // Owner 240e: a square means a status, and this section says the state in words. The chip is the lane name and
+  // its note only — the old per-run status dot is gone with every other lane-name square.
+  assert.equal(byClass(chip, "occ").length, 0, "no status-dot slot");
+  assert.equal(byTag(chip, "i").length + byClass(chip, "sym").length, 0, "no square element of any kind");
+  assert.deepEqual(chip.children.map((c) => c.tag), ["span", "small"], "idle: the name, then its words");
   const busy = await drawNow("zh");
   const busyChip = byClass(byClass(busy.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Glm-pro");
   assert.equal(byTag(busyChip, "small")[0].textContent, "2 个在跑");
-  assert.equal(byClass(busyChip, "occ")[0].children.length, 2, "one square per running run");
-  // Owner 240b: the lane name is not upper-cased and not bold; the 8px gold square is a pseudo-element.
+  assert.equal(byTag(busyChip, "i").length + byClass(busyChip, "sym").length, 0, "running: still no square — the count is words");
+  assert.deepEqual(busyChip.children.map((c) => c.tag), ["span", "small"], "the name, then its words");
+  // Owner 240e: a lane name is told apart by COLOUR, never a square; gold on the page, dark on the gold band,
+  // the normal foreground in this strip. Normal case and normal weight stay.
   const css = readV2("styles.css");
-  assert.match(css, /\.lane-name::before\s*\{[^}]*width:\s*8px[^}]*background:\s*var\(--accent\)/s);
-  assert.match(css, /\.lane-name::before\s*\{[^}]*margin-right:\s*6px/s);
-  assert.match(css, /\.lanechip \.lane-name\s*\{[^}]*font:\s*400/s, "the lane chip's name is normal weight");
+  assert.doesNotMatch(css, /\.lane-name::before/, "no ::before square on a lane name");
+  assert.match(css, /\.lane-name\s*\{[^}]*color:\s*var\(--accent\)/s, "the page's lane name is the accent colour");
+  assert.match(css, /\.lane-name\s*\{[^}]*font-weight:\s*400/s, "not bold");
+  assert.match(css, /\.card \.r0 \.lane-name\s*\{[^}]*color:\s*var\(--on-accent\)/s, "the gold band's lane name is dark");
+  assert.match(css, /\.lanechip \.lane-name\s*\{[^}]*font:\s*400[^}]*color:\s*var\(--fg\)/s, "the lanes strip uses the normal foreground");
   assert.doesNotMatch(css, /\.lanechip b\s*\{/, "no upper-cased bold lane label left");
+  assert.doesNotMatch(css, /\.lanechip \.occ/, "the old per-run status dot has no rule left");
 });
 
 test("X17 (236b) the Now page's old Need-you landing is gone from the fragment too: section= is no state, an old link lands on Now", () => {
@@ -1575,4 +1592,26 @@ test("Z4 (240) each Now section is ordered by when its TASK was created (newest 
   assert.deepEqual(rowsAfter(root, "Just finished").map((row) => byClass(row, "row-title")[0].textContent), ["Newer task", "Older task"]);
   const handledRows = rowsAfter(root, "Being handled");
   assert.deepEqual(handledRows.map((row) => byClass(row, "row-title")[0].textContent), ["Newer handled", "Older handled"], "Being handled in created order (a continuation row carries its task's own title)");
+});
+
+test("Z5 (240e) a review group's row in 'Just finished' names its lane like a work run's row: a lane-name node, first letter upper case — not the raw id", async () => {
+  // A plan review with no work run: one task, two reviewers, both answered — it ends in "Just finished".
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_grp_opus", { title: "Plan review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(90 * MIN), terminalAt: ago(40 * MIN) }),
+      snapRun("run_grp_sol", { title: "Plan review", taskType: "plan_review", laneId: "sol", agentId: "sol", startedAt: ago(90 * MIN), terminalAt: ago(30 * MIN) }),
+    ],
+    consults: [snapConsult({ consultId: "consult_plan", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_opus", "PASS"), snapSeat("run_grp_sol", "PASS")] })],
+  }));
+  const vm = await nowVmOf({ bodies });
+  const entry = vm.recent.entries.find((item) => item.kind === "group");
+  assert.ok(entry, "fixture: the review-only task is a group in 'Just finished'");
+  const { root } = await drawNow("en", {}, vm);
+  const row = rowsAfter(root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Plan review");
+  assert.ok(row, "the review group is a row");
+  const lanes = byClass(row, "lane-name");
+  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
+  assert.equal(lanes[0].textContent, "Opus", "the first letter is upper case; the id underneath is unchanged");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Opus · 2\/2 reviewers answered · Done$/, "the same second line a work run's row has: lane · words");
+  assert.ok(!byClass(row, "row-sub")[0].textContent.includes("opus"), "no lower-case raw id in the row");
 });

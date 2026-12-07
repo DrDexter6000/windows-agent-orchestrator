@@ -222,7 +222,9 @@ function healthOf(body, refMs) {
   // carries them, the same for the list rows. This is the run's health facts: its times and its failure.
   return {
     terminal,
-    progressAgoMs: ago(health.lastEffectAt),
+    // "Last active" is the server's event time (batch 240e: an ended run never reads later than its end; no
+    // reader clock, no file mtime, no "now"). Unreadable is null — the sub line then leaves the item out.
+    progressAgoMs: ago(health.lastActiveAt),
     heartbeatAgoMs: ago(health.lastHeartbeatAt),
     failure: failure === null
       ? null

@@ -220,6 +220,21 @@ const CLOSING_HASHES_RE = /(?:^|\s)#+$/;
 const FENCE_RE = /^(?:`{3,}[^`]*|~{3,}.*)$/;
 // 分隔线：去掉全部空白之后，恰好是三个以上的同一个字符（- * _）。
 const THEMATIC_BREAK_RE = /^([-*_])\1{2,}$/;
+// 第 240e 批：行首的 Markdown 块标记不是标题的一部分——引用符 >（可连续多个、可带空格）、
+// 列表符 - * + 与 1. / 1)（连同其后的空白，或只有标记本身的行）。只去行首，正文中间的不动。
+// 标题井号有它自己的含义（titleBasis = "heading"），在 deriveOwnerTitleFacts 的 heading 分支里处理。
+const BLOCK_QUOTE_RE = /^ {0,3}(?:>[ \t]*)+/;
+const LIST_MARK_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+
+/** 去掉一行开头的引用符与列表符（可叠加、可换用）；只动行首。 */
+function stripBlockMarks(line) {
+  let text = line;
+  for (;;) {
+    const next = text.replace(BLOCK_QUOTE_RE, "").replace(LIST_MARK_RE, "");
+    if (next === text) return next;
+    text = next;
+  }
+}
 
 function sanitizeControls(text) {
   return text.replace(UNSAFE_CONTROL_RE, "\uFFFD");
@@ -461,6 +476,9 @@ function briefFileStem(line) {
  * 标题与它的出处。来源是该运行最后一条绑定的 `prompt.sent` 的任务正文。
  *   - 按 \r\n、\r、\n 三种切行，取第一个非空行；跳过代码围栏行（按 CommonMark：
  *     反引号围栏的信息串里不能再有反引号）与分隔线（--- / *** / ___）；
+ *   - 行首的 Markdown 块标记（第 240e 批）先去干净再看这一行是什么：引用符 >（可连续多个、可带空格）、
+ *     列表符 - * + 与 1. / 1)（以及它们后面的空格），可叠加、可换用；只去行首，正文中间的不动。
+ *     去掉之后什么都不剩（例如单独一个 ">"）→ 这一行不算，按上面的规矩往下一行取；
  *   - 这一行是 ATX 标题 → 去掉 # 记号，titleBasis = "heading"（标题行里提到文档也照此取，不套下一条）；
  *   - 不是标题行，且一开头就是"去读某个任务书文件"（见上面的总说明：路径带目录、路径之前有"去读"的词、路径看起来是
  *     任务书；路径后面跟多长的要求都行）→ 标题取这个文件名的主干，titleBasis = "brief_file"；主干为空（比如文件名
@@ -484,24 +502,27 @@ export function deriveOwnerTitleFacts(promptText, redactString = IDENTITY) {
   if (typeof promptText !== "string" || promptText.length === 0) return { title: null, titleBasis: "none" };
   for (const line of redactString(promptText).split(LINE_BREAK_RE)) {
     if (line.trim().length === 0 || isStructuralLine(line)) continue;
-    const heading = HEADING_RE.exec(line);
+    // 第 240e 批：先去掉行首的引用符与列表符，再看这一行是什么（`> ## 文字` 仍是标题行）。
+    const bare = stripBlockMarks(line);
+    if (bare.trim().length === 0 || isStructuralLine(bare)) continue; // 只有标记的行不是标题行，往下取
+    const heading = HEADING_RE.exec(bare);
     if (heading !== null) {
       const text = (heading[1] ?? "").replace(CLOSING_HASHES_RE, "").trim();
       if (text.length === 0) continue; // 只有 # 记号的空标题不出标题，继续往下取
       return finishTitle(text, "heading");
     }
-    const stem = briefFileStem(line);
+    const stem = briefFileStem(bare);
     if (stem !== null) {
       const brief = finishTitle(stem, "brief_file");
       if (brief.title !== null) return brief;
     }
-    return finishTitle(line, "first_line");
+    return finishTitle(bare, "first_line");
   }
   return { title: null, titleBasis: "none" };
 }
 
 /**
- * 标题：任务正文的第一个非空行（是 ATX 标题则去掉 # 记号），经安全链加工。
+ * 标题：任务正文的第一个非空行（行首的 Markdown 块标记先去掉；是 ATX 标题则去掉 # 记号），经安全链加工。
  * 没有可取的行 → null。纯函数；规则见 deriveOwnerTitleFacts。
  * @param {unknown} promptText
  * @param {(text: string) => string} [redactString]

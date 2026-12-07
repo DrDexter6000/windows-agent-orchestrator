@@ -1452,7 +1452,7 @@ test("V1 the History page (real rows): one compact column — square + title + l
   }
   const rowOf = (id, r = root) => find(r, (n) => n.getAttribute("data-fk") === ("row:" + id))[0];
   assert.match(rowOf("run_quiet").textContent, /Glm-pro · /, "the sub opens with the lane (capitalised on screen)");
-  assert.deepEqual(byClass(rowOf("run_quiet"), "lane-name").map((n) => n.textContent), ["Glm-pro"], "the lane name is a lane-name span (gold square via CSS), no AI label");
+  assert.deepEqual(byClass(rowOf("run_quiet"), "lane-name").map((n) => n.textContent), ["Glm-pro"], "the lane name is a lane-name span (gold by CSS, no square), no AI label");
   assert.ok(!byClass(rowOf("run_quiet"), "row-sub")[0].textContent.includes("AI"), "no 'AI ·' label in a row");
   assert.match(byClass(rowOf("run_quiet"), "sym")[0].getAttribute("aria-label"), /No activity/);
   assert.match(rowOf("run_rev").textContent, /waiting for the Lead/, "the orange square's words agree: a delivery waiting for the Lead is never 'Done'");
@@ -1544,7 +1544,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   assert.equal(byClass(none, "section").length, 0, "no empty groups under an empty result");
 });
 
-test("V3b (240b) the lane name on screen: first letter capitalised by one formatter, no 'AI' label, 8px gold square (pseudo-element), not bold; the gold band uses on-accent, secondary lines mute", () => {
+test("V3b (240b, 240e) the lane name on screen: first letter capitalised by one formatter, no 'AI' label, no square — told apart by colour (accent on the page, on-accent on the gold band, fg in the lanes strip), not bold", () => {
   assert.equal(i18n.formatLaneName("deepseek-flash"), "Deepseek-flash");
   assert.equal(i18n.formatLaneName("sol"), "Sol");
   assert.equal(i18n.formatLaneName(""), "");
@@ -1552,19 +1552,21 @@ test("V3b (240b) the lane name on screen: first letter capitalised by one format
   assert.deepEqual([i18n.STRINGS.en["dd.all.lane"], i18n.STRINGS.zh["dd.all.lane"]], ["All lanes", "全部车道"]);
   const css = readV2("styles.css");
   const ruleOf = (selector) => new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-  const square = ruleOf(".lane-name::before");
-  assert.match(square, /width:\s*8px/, "8x8 square");
-  assert.match(square, /height:\s*8px/);
-  assert.match(square, /margin-right:\s*6px/, "6px between square and name");
-  assert.match(square, /background:\s*var\(--accent\)/, "gold square");
-  assert.match(ruleOf(".card .r0 .lane-name::before"), /background:\s*var\(--on-accent\)/, "the gold title band draws it dark");
-  assert.match(/\.row-sub \.lane-name::before[^{]*\{([^}]*)\}/.exec(css)?.[1] ?? "", /background:\s*var\(--mute\)/, "a secondary line draws it mute (shared rule)");
+  // Owner 240e: the square is gone — a lane name is told apart by colour alone (a square means a status).
+  assert.doesNotMatch(css, /\.lane-name::before/, "no square before a lane name");
+  const name = ruleOf(".lane-name");
+  assert.match(name, /color:\s*var\(--accent\)/, "the page's lane name is the accent colour");
+  assert.match(name, /font-weight:\s*400/, "not bold");
+  assert.doesNotMatch(name, /text-transform:\s*uppercase/);
+  assert.match(ruleOf(".card .r0 .lane-name"), /color:\s*var\(--on-accent\)/, "the gold title band draws the name dark");
+  assert.match(ruleOf(".lanechip .lane-name"), /color:\s*var\(--fg\)/, "the lanes strip uses the normal foreground");
   const band = ruleOf(".card .r0 .lane");
   assert.doesNotMatch(band, /text-transform:\s*uppercase/, "the gold band's lane name is not upper-cased");
   assert.doesNotMatch(band, /font-weight:\s*(?:bold|[6-9]00)/, "and not bold");
   const laneChip = ruleOf(".lanechip .lane-name");
   assert.match(laneChip, /font:\s*400/, "lane chips are normal weight");
   assert.doesNotMatch(css, /\.lanechip b\s*\{/, "the old upper-cased bold lane label is gone");
+  assert.doesNotMatch(css, /\.lanechip \.occ/, "the old per-run status dot is gone too");
   assert.doesNotMatch(css, /\.seat \.lab\s*\{[^}]*text-transform:\s*uppercase/s, "reviewer chips are not upper-cased any more");
 });
 
@@ -1661,13 +1663,14 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   assert.ok(stat.textContent.includes("No activity"));
   assert.ok(byClass(stat, "stat-dial")[0].textContent.length > 0, "the dial sits at the panel's right");
   assert.match(byClass(root, "panel-sub")[0].textContent, /^Glm-pro · Shop API · last active/);
-  // Owner 240b: the detail's sub line is made of nodes too — the lane name is a formatted lane-name span
-  // (gold/mute square via CSS) and says no "AI" label.
+  // Owner 240b/240e: the detail's sub line is made of nodes too — the lane name is a formatted lane-name span
+  // told apart by the gold colour (no square any more) and says no "AI" label.
   const sub = byClass(root, "panel-sub")[0];
   assert.equal(sub.children[0].className, "lane-name", "the lane name is the line's own span");
   assert.equal(sub.children[0].textContent, "Glm-pro");
   assert.ok(!sub.textContent.includes("AI"), "no AI label in the detail's sub line");
-  assert.match(/\.panel-sub \.lane-name::before[^{]*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "", /background:\s*var\(--mute\)/, "the secondary line draws the square mute");
+  assert.match(/\.panel-sub[^{]*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "", /color:\s*var\(--mute\)/, "the secondary line itself stays mute");
+  assert.match(/\.lane-name\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "", /color:\s*var\(--accent\)/, "its lane name is the accent colour, not a square");
   byClass(root, "btn")[0].click();
   assert.deepEqual(actions.calls.pop(), ["copyWorkerRef", vm]);
   assert.equal(byClass(root, "btn")[0].textContent, "Copy for the Lead");
@@ -1743,6 +1746,23 @@ test("V7 the top panel drawn (real bodies): the five-cell track with each square
   renderSidebar(flRoot, failedRun, "en", SUI(), [], {}, recorder());
   const flCells = byClass(byClass(flRoot, "stages")[0], "st");
   assert.deepEqual(flCells.map((n) => n.className.split(" ").find((c) => c.startsWith("st-"))), ["st-done", "st-bad", "st-unknown", "st-unknown", "st-unknown"]);
+  // Owner 240e: an ended run's "last active" is its last event's time — never the reader's clock ("just now").
+  // This one ended 8 hours before the publication.
+  const flSub = byClass(flRoot, "panel-sub")[0].textContent;
+  assert.doesNotMatch(flSub, /just now/, "an ended run never gets the now-fallback");
+  assert.match(flSub, /· last active 7h ago$/, "its last event (the failure) is 7h59m before the publication");
+  // No readable time at all: the item is not written (no time is made up).
+  const noTimeRun = panelOf(await bodyOf({ run: snapRun("run_nt", { state: "failed", terminalAt: null, lastEffectAt: null, lastVitalAt: null }), events: [] }));
+  const noTimeRoot = region("aside");
+  renderSidebar(noTimeRoot, noTimeRun, "en", SUI(), [], {}, recorder());
+  const noTimeSub = byClass(noTimeRoot, "panel-sub")[0].textContent;
+  assert.doesNotMatch(noTimeSub, /last active/, "unreadable: the item is left out");
+  assert.equal(noTimeSub, "Glm-pro · shop-api", "the lane and the project stand alone");
+  // A running run that has never done anything has no last-active time either: same rule, no "just now".
+  const liveNone = panelOf(await bodyOf({ run: snapLive("run_ln", { startedAt: ago(2 * MIN), lastEffectAt: null, lastVitalAt: null }), events: (() => { const b = builder("run_ln"); head(b); return b.events; })() }));
+  const liveNoneRoot = region("aside");
+  renderSidebar(liveNoneRoot, liveNone, "en", SUI(), [], {}, recorder());
+  assert.doesNotMatch(byClass(liveNoneRoot, "panel-sub")[0].textContent, /last active|just now/, "a fresh run with no activity: no time is invented");
   // Starting: how long, amber when over 30s; a run with no stage binding says so.
   const st = panelOf(await bodyOf({ run: snapLive("run_st", { state: "pending", stage: "starting", stageSince: ago(45_000), lastEffectAt: null }), events: (() => { const b = builder("run_st"); head(b); return b.events; })() }));
   const stRoot = region("aside");

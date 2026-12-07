@@ -534,45 +534,24 @@ const EN = {
   "pz.delivered": "delivered · {ago}",
 };
 
-/** The dial's clock format: mm:ss under an hour, h:mm:ss above; unreadable is empty. */
-export function formatDial(ms) {
-  if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const two = (n) => String(n).padStart(2, "0");
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const x = s % 60;
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`;
-}
-
-/** The dial words of a duration: the dial clock under a day, "6 天 18 时" above —
- *  never 151:17:37. Both languages say the same numbers. */
-export function formatDialText(lang, ms) {
-  if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
-  if (ms < 86_400_000) return formatDial(ms);
-  const seconds = Math.floor(ms / 1000);
-  return t(lang, "dial.dh", { d: Math.floor(seconds / 86_400), h: Math.floor((seconds % 86_400) / 3_600) });
-}
-
 /**
- * The WAITING clock (Owner 237b, 240): hours and minutes only, floored, the hour zero padded —
- * "00:07", "08:39", "23:59" — and the "N days H hours" words from a day on. One format for every
- * waiting duration (the card, the rows, the section's oldest wait); running timers keep their
- * seconds (formatDialText).
+ * THE one duration clock (Owner 237b, 240e): hours and minutes only, floored, the hour zero padded — "00:12",
+ * "01:05", "23:59" — and the "N days H hours" words from a day on. Every duration on the board reads this
+ * function: a run's elapsed time, a wait, the section's oldest wait. Nothing shows seconds, so no digit can
+ * jump between them ("12 分 08 秒" reads "00:12", "1 小时 5 分" reads "01:05"); a duration under a minute keeps
+ * the word form ("不到 1 分钟"). Unreadable → "".
  */
-export function formatWaitText(lang, ms) {
+export function formatDurationClock(lang, ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
-  if (ms < 86_400_000) {
-    const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  const clamped = Math.max(0, ms);
+  if (clamped < 60_000) return t(lang, "dur.lt1m");
+  if (clamped < 86_400_000) {
+    const minutes = Math.floor(clamped / 60_000);
     const two = (n) => String(n).padStart(2, "0");
     return `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
   }
-  return formatDialText(lang, ms);
-}
-
-/** The dial's text of one kind: waiting durations drop the seconds, running ones keep them. */
-export function formatDialFor(kind, lang, ms) {
-  return kind === "wait" || kind === "oldest" ? formatWaitText(lang, ms) : formatDialText(lang, ms);
+  const seconds = Math.floor(clamped / 1000);
+  return t(lang, "dial.dh", { d: Math.floor(seconds / 86_400), h: Math.floor((seconds % 86_400) / 3_600) });
 }
 
 const ZH = {

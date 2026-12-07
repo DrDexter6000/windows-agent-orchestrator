@@ -372,10 +372,10 @@ test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other",
   assert.equal(i18n.tn("en", "card.review", 1), "Review · 1 reviewer");
   assert.equal(i18n.tn("en", "card.review", 3), "Review · 3 reviewers");
   assert.equal(i18n.tn("zh", "card.review", 3), "会审 · 3 人");
-  // The dial's format: mm:ss, h:mm:ss above an hour, unreadable empty.
-  assert.equal(i18n.formatDial(12 * 60_000 + 4_000), "12:04");
-  assert.equal(i18n.formatDial((60 + 12) * 60_000 + 4_000), "1:12:04");
-  assert.equal(i18n.formatDial("x"), "");
+  // The one duration clock (Owner 240e): 时:分, zero padded, never seconds; unreadable empty.
+  assert.equal(i18n.formatDurationClock("zh", 12 * 60_000 + 4_000), "00:12");
+  assert.equal(i18n.formatDurationClock("en", 65 * 60_000), "01:05", "1 小时 5 分 reads 01:05");
+  assert.equal(i18n.formatDurationClock("zh", "x"), "");
   // The English fallback for a key missing from Chinese rests on every zh key existing in en.
   for (const key of Object.keys(i18n.STRINGS.zh)) assert.ok(key in i18n.STRINGS.en, key);
 });
@@ -1911,7 +1911,7 @@ test("V11 the older-than-7-days fold opens on request; an empty waiting list dra
   assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No worker is running", "the section is never empty");
 });
 
-test("V12 the lanes strip (real chain): one chip per listed lane, its running squares, and the throttled lane says why — with its date when it is not from today", async () => {
+test("V12 the lanes strip (real chain): one chip per listed lane, its name (capitalised, no square) and its words, and the throttled lane says why — with its date when it is not from today", async () => {
   const root = region();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), noopActions());
@@ -2439,10 +2439,14 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
     assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
     assert.match(cssRule(selector), /letter-spacing:\s*0\.1(?:[0-9]+)?em/, `${selector} carries tracking`);
   }
-  // Lane names are the exception (Owner 240b): normal case, normal weight, gold square via a pseudo-element.
+  // Lane names are the exception (Owner 240b/240e): normal case, normal weight, told apart by COLOUR — the
+  // square before the name is gone; a square means a status, and the row's leftmost square is that status.
   assert.doesNotMatch(cssRule(".lanechip .lane-name"), /text-transform:\s*uppercase/);
   assert.doesNotMatch(cssRule(".seat .lab"), /text-transform:\s*uppercase/);
-  assert.match(cssRule(".lane-name::before"), /width:\s*8px/);
+  assert.doesNotMatch(css, /\.lane-name::before/, "a lane name carries no square any more");
+  assert.match(cssRule(".lane-name"), /color:\s*var\(--accent\)/, "the page's lane name is gold");
+  assert.match(cssRule(".card .r0 .lane-name"), /color:\s*var\(--on-accent\)/, "the gold band's lane name is dark");
+  assert.match(cssRule(".lanechip .lane-name"), /color:\s*var\(--fg\)/, "the lanes strip uses the normal foreground");
 });
 
 test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px tall, the list column about 440px, the selected tab the one solid accent block; Chinese stays left-aligned in the same layout", () => {

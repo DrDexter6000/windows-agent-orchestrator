@@ -1484,6 +1484,29 @@ test("标题：取第一个非空行（跳过代码围栏与分隔线）；这�
   assert.equal(deriveOwnerTitle("# 纯函数入口"), "纯函数入口");
 });
 
+test("标题（第 240e 批）：行首的 Markdown 块标记（引用符 >、井号 #、列表符 - * 1.）不进入标题——连同其后的空格一起去掉，只去行首", () => {
+  const facts = deriveOwnerTitleFacts;
+  // 规格里的四个例子，一个都不能留标记。
+  for (const line of ["> 文字", ">> 文字", "## 文字", "- 文字"]) assert.equal(deriveOwnerTitle(line), "文字", line);
+  // 同一套标记连用、换用也一路去掉；顺序不影响。
+  for (const line of ["> > 文字", ">>> 文字", "* 文字", "1. 文字", "1) 文字", "> - 文字", "> ## 文字", "- > 文字"]) {
+    assert.equal(deriveOwnerTitle(line), "文字", line);
+  }
+  // 引用块里的 ATX 标题仍是标题（出处如实是 heading）。
+  assert.deepEqual(facts("> ## 文字\n正文"), { title: "文字", titleBasis: "heading" });
+  assert.deepEqual(facts("> 文字\n正文"), { title: "文字", titleBasis: "first_line" });
+  // 只去行首：正文中间（以及行内）的 > / # / * / - 不动。
+  assert.equal(deriveOwnerTitle("正文里的 > 引用与 * 星号"), "正文里的 > 引用与 * 星号");
+  assert.equal(deriveOwnerTitle("a > b"), "a > b");
+  // 去掉之后什么都不剩：往下取下一行；都没有就回落到现有的 none。
+  assert.deepEqual(facts("> \n>> \n##\n正文"), { title: "正文", titleBasis: "first_line" });
+  assert.deepEqual(facts(">\n>>\n-\n"), { title: null, titleBasis: "none" });
+  // 不是标记的行照旧（没有空白的 # 记号和形似列表的日期都不算标记）。
+  for (const line of ["####没有空格", "#5 螺栓松了", "####### 七个井号", "2026.12.07 的记录", "-5 度的修正"]) {
+    assert.equal(deriveOwnerTitle(line), line, line);
+  }
+});
+
 test("标题：会审席实际派发的 prompt（任务书 + 视角片段 + --- + 固定合同）→ 取任务书首行，不被视角里的标题或合同抢走", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-owner-rm-consult-title-"));
   try {

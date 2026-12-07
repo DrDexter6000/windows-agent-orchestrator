@@ -872,7 +872,7 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   const d = await W.worker("run_code_pass");
   assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "refSeq", "run", "runId", "status"]);
   assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
-  assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
+  assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
   assert.deepEqual(Object.keys(d.delivery).sort(), [
     "ambiguous", "awaitingDecision", "branchPresent", "commit", "decision", "isolationFailure", "packagingFailure", "round", "settledAt", "settlement", "verification",
@@ -888,6 +888,7 @@ test("健康：有进展 / 静默（活性四值取自读模型）；已运行�
   const live = await W.worker("run_wait_no_delivery");
   assert.equal(live.health.liveness, "progress");
   assert.equal(live.health.lastEffectAt, iso(NOW - 10_000));
+  assert.equal(live.health.lastActiveAt, iso(NOW - 10_000), "活着的运行：最近动静就是最后一次实质动作");
   assert.equal(live.identity.elapsedMs, NOW - (T0 + 1000), "非终态：发布时的 now − 开始时刻");
   const silent = await W.worker("run_silent");
   assert.equal(silent.health.liveness, "silent");
@@ -903,6 +904,35 @@ test("健康：有进展 / 静默（活性四值取自读模型）；已运行�
   } finally {
     W.setClock(NOW);
   }
+});
+
+test("最近动静（第 240e 批）：已结束的运行取它最后一条事件的时间（不是读取时刻、不用'现在'兜底），且不晚于结束时间；读不到就是 null", async () => {
+  const row = (over = {}) => ({
+    runId: "run_startup", availability: "ok", state: "failed", terminal: true, liveness: "terminal", stage: "terminal",
+    laneId: "sol", agentId: "sol", roleId: "coder", deliveryRequested: false,
+    title: "启动失败", titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
+    startedAt: iso(T0), terminalAt: iso(T0 + 5000), stageSince: iso(T0),
+    lastEffectAt: null, lastVitalAt: iso(T0 + 5000), lastHeartbeatAt: null, lastProcessActiveAt: null,
+    parentRunId: null, lineageRootRunId: "run_startup", supersededByRunId: null, supersessionUndeterminable: false,
+    project: null, failure: { category: "provider_error", code: "backend_error" }, delivery: null,
+    ...over,
+  });
+  const detail = async (events, over = {}) => projectWorkerDetail({
+    run: row(over), snapshot: { generatedAt: iso(NOW), consults: [], runs: [] }, runsById: new Map(), events, now: NOW, env: {},
+  });
+  // 启动就失败：转录里没有实质动作，最后一条事件就是那次失败（T0+5000）。响应时刻 NOW 比它晚两个小时。
+  const b = builder("run_startup");
+  head(b, W.ctx);
+  b.clock(T0 + 5000).add("run.error", { phase: "runner_start", error: "spawn failed" });
+  b.add("run.state_change", { from: "pending", to: "failed", reason: "startup_error" });
+  const d = await detail(b.events);
+  assert.equal(d.health.lastActiveAt, iso(T0 + 5000), "等于它最后一条事件的时间，不是读取时刻 NOW");
+  assert.equal(d.health.lastEffectAt, null, "没有实质动作：lastEffectAt 的老口径不变（列表的 ran 判定照旧）");
+  // 结束后才落盘的事件不算"更晚的动静"：仍停在终态那一刻。
+  const late = [...b.events, { ...b.events.at(-1), seq: 99, ts: iso(T0 + 7000), type: "run.state_change" }];
+  assert.equal((await detail(late)).health.lastActiveAt, iso(T0 + 5000), "不晚于结束时间");
+  // 事件时刻与实质动作都读不到：null（页面不写这一项；不拿读取时刻、文件 mtime 或现在兜底）。
+  assert.equal((await detail([], { terminalAt: null, lastVitalAt: null })).health.lastActiveAt, null);
 });
 
 test("Run 轴：启动阶段有依据给阶段与年龄；没有阶段依据写 stage_unknown，不编造起点", async () => {

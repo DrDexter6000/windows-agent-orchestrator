@@ -16,7 +16,7 @@
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDuration, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatDuration, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -59,14 +59,15 @@ function statusWords(vm, lang) {
 
 /** The dial of the top panel (the cards' own words): waiting for the Lead counts from the
  * delivery's settle moment (the decision's own clock), still running from its start, ended does
- * not tick. A wait without a settle clock is not invented: it keeps the run dial. */
+ * not tick. A wait without a settle clock is not invented: it keeps the run dial. Owner 240e: every
+ * duration here is the board's one clock format (时:分, no seconds; the words only under a minute). */
 function panelDial(vm, lang) {
   const waitingMs = vm.status.waiting && Number.isFinite(vm.deliverable?.decision?.awaitingForMs) ? vm.deliverable.decision.awaitingForMs : null;
   if (waitingMs !== null) {
     const ref = typeof vm.refMs === "number" ? vm.refMs : Date.now();
     return dialNode("wait", ref - waitingMs, lang);
   }
-  if (vm.health.terminal) return h("span", { class: "dur mono", text: t(lang, "sb.ranFor", { d: formatDuration(lang, vm.elapsedMs ?? 0) }) });
+  if (vm.health.terminal) return h("span", { class: "dur mono", text: t(lang, "sb.ranFor", { d: formatDurationClock(lang, vm.elapsedMs ?? 0) }) });
   if (typeof vm.elapsedMs !== "number") return null;
   const since = (typeof vm.refMs === "number" ? vm.refMs : Date.now()) - vm.elapsedMs;
   return dialNode("run", since, lang);
@@ -184,7 +185,10 @@ function topPanelNodes(vm, lang, actions, arrived) {
         vm.lane === null || vm.lane === undefined || vm.lane === ""
           ? h("span", { text: "—" })
           : h("span", { class: "lane-name", text: formatLaneName(vm.lane) }),
-        ` · ${t(lang, "say.subAfterLane", { name: vm.projectName ?? "—", ago: health.progressAgoMs !== null ? formatAgo(lang, health.progressAgoMs) : t(lang, "ago.now") })}`),
+        // 最近动静（第 240e 批）：只有服务端给出事件时刻时才写；读不到就只留车道与项目，不拿"现在"兜底。
+        ` · ${health.progressAgoMs === null
+          ? vm.projectName ?? "—"
+          : t(lang, "say.subAfterLane", { name: vm.projectName ?? "—", ago: formatAgo(lang, health.progressAgoMs) })}`),
       trackArrived(vm.track, arrived, lang),
       vm.consult === null ? null : consultLine(vm.consult, lang, actions),
       roundChain(vm, lang, actions),

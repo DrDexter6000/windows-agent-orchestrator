@@ -21,13 +21,13 @@
 // run's detail with them, a delivered image when its tab is open, and the Activity tab's event
 // stream while that tab is open — its rows arrive as they happen, with the page after the cursor
 // polled again whenever the stream is not up) and shows them. There is no control that changes
-// anything on the server. The dials tick once a second against the client clock; every other
-// duration counts to the publication's own generatedAt.
+// anything on the server. The dials recount once a minute against the client clock (Owner 240e: no seconds
+// on screen); every other duration counts to the publication's own generatedAt.
 
 import {
   INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
 } from "./model.js";
-import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDialFor, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
+import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
   TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
@@ -243,14 +243,15 @@ async function boot() {
     return { runId: state.ps.run, note: null, project: state.ps.project, seq: attention === null ? null : evidenceSeqFor(attention, state.ps.run) };
   }
 
-  /** The one-second dial tick: the [data-dial] spans recount against the client clock. Nothing else moves. */
+  /** The minute dial tick (Owner 240e: no seconds on screen): the [data-dial] spans recount against the client
+   *  clock. Nothing else moves. */
   function tickDials() {
     if (typeof document.querySelectorAll !== "function") return;
     for (const node of document.querySelectorAll("[data-dial]")) {
       const since = Number(node.getAttribute("data-dial"));
       if (!Number.isFinite(since)) continue;
       const kind = node.getAttribute("data-dialkind");
-      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : kind === "oldest" ? "dial.oldest" : "dial.run", { d: formatDialFor(kind, state.lang, Math.max(0, Date.now() - since)) });
+      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : kind === "oldest" ? "dial.oldest" : "dial.run", { d: formatDurationClock(state.lang, Math.max(0, Date.now() - since)) });
     }
   }
 
@@ -756,10 +757,10 @@ async function boot() {
   render();
   pollSoon();
 
-  // The dials tick once a second; the interval never holds the process open (a browser tab dies
-  // with the page, and a test process must be able to exit).
+  // The dials recount once a minute (Owner 240e: no seconds on screen, so no per-second redraw); the interval
+  // never holds the process open (a browser tab dies with the page, and a test process must be able to exit).
   if (typeof setInterval === "function") {
-    const ticker = setInterval(tickDials, 1000);
+    const ticker = setInterval(tickDials, 60_000);
     if (ticker !== null && typeof ticker === "object" && typeof ticker.unref === "function") ticker.unref();
   }
 }

@@ -713,6 +713,25 @@ test("H2 (240) the list is one compact column of TWO-LINE rows — the same comp
   assert.equal(roundRow.getAttribute("aria-pressed"), "false", "the open-run mark stays a pressed state");
 });
 
+test("H2b (240e) a review group's History row names its lane like a work run's row: a lane-name node with the first letter upper case", async () => {
+  const runs = [
+    snapRun("run_ph_opus", { title: "Plan review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    snapRun("run_ph_sol", { title: "Plan review", taskType: "plan_review", laneId: "sol", agentId: "sol", startedAt: ago(3 * HOUR), terminalAt: ago(90 * MIN) }),
+  ];
+  const bodies = await chain(snapshotOf({
+    runs,
+    consults: [snapConsult({ consultId: "consult_plan", reviewedRunId: null, seats: [snapSeat("run_ph_opus", "PASS"), snapSeat("run_ph_sol", "PASS")] })],
+  }));
+  const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const { root } = pageOf(vm);
+  const row = find(root, (n) => n.getAttribute("data-fk") === "row:run_ph_opus")[0];
+  assert.ok(row, "the review group's row answers to its first reviewer's run");
+  const lanes = byClass(row, "lane-name");
+  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
+  assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Opus · 2\/2 reviewers answered · Done$/, "line 2: the lane, then the words");
+});
+
 test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
   assert.match(cssRule(".wk-search"), /width:\s*100%/, "the search box takes its column, not a fixed width");
   assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "the chip line wraps instead of overflowing");

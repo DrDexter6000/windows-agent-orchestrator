@@ -766,6 +766,35 @@ function failureBlock(run, events, redactor, env) {
   };
 }
 
+// ===== 最近动静（第 240e 批） =====
+
+/** 转录里最后一条带可读 ts 的事件的时刻（epoch ms；按事件顺序取最后一条，读不到就是 null）。 */
+function lastEventMs(events) {
+  if (!Array.isArray(events)) return null;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const ms = msOf(events[index]?.ts);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+/**
+ * "最近动静"的时刻（epoch ms）：只认事件时刻——读取时刻、文件 mtime 与"现在"都不是依据。
+ *   - 活着的运行：最后一次实质动作（run.lastEffectAt；从没有过就是 null，页面不写这一项）；
+ *   - 已结束的运行：它最后一条事件的时间（转录里最后一条可读 ts 的事件；转录里读不到就用它的
+ *     终态时刻——那也是终态事件自己的时间），且绝不晚于终态时刻。
+ * 都读不到 → null。与 lastEffectAt 分开：后者仍是"实质动作"的老口径（列表的 ran 判定读它）。
+ */
+function lastActiveMs(run, events) {
+  const terminalMs = msOf(run?.terminalAt);
+  if (run?.terminal !== true) return msOf(run?.lastEffectAt);
+  const base = lastEventMs(events) ?? msOf(run?.lastEffectAt) ?? terminalMs;
+  if (base === null) return null;
+  return terminalMs === null ? base : Math.min(base, terminalMs);
+}
+
+const isoOf = (ms) => (ms === null ? null : new Date(ms).toISOString());
+
 // ===== 装配 =====
 
 /**
@@ -896,6 +925,9 @@ export async function projectWorkerDetail({
     },
     health: {
       liveness: memberOf(OWNER_LIVENESS_VALUES, run.liveness) ?? "unknown",
+      // 最近动静（第 240e 批）：事件的时刻（口径见 lastActiveMs）。已结束的运行不晚于终态；读不到是
+      // null——页面不写这一项，不拿读取时刻 / 文件 mtime / 现在兜底。
+      lastActiveAt: isoOf(lastActiveMs(run, events)),
       lastEffectAt: text(run.lastEffectAt),
       lastVitalAt: text(run.lastVitalAt),
       lastHeartbeatAt: text(run.lastHeartbeatAt),

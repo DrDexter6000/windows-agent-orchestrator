@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDialFor, formatDuration, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDuration, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -271,7 +271,8 @@ const QUOTE_KEYS = Object.freeze({
 
 /**
  * A timer span: the words (with their prefix) once, the epoch in data-dial — the app's ticker keeps the text
- * current. kind: run (已运行) | wait (已等) | oldest (最久已等); `extra` is one more class (the card's time cell).
+ * current (Owner 240e: minutes only, so it re-reads once a minute). kind: run (已运行) | wait (已等) |
+ * oldest (最久已等); `extra` is one more class (the card's time cell).
  */
 export function dialNode(kind, sinceMs, lang, extra = "") {
   if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs)) return null;
@@ -280,7 +281,7 @@ export function dialNode(kind, sinceMs, lang, extra = "") {
     class: extra === "" ? "dur mono" : `${extra} dur mono`,
     "data-dial": String(sinceMs),
     "data-dialkind": kind,
-  }, t(lang, `dial.${kind}`, { d: formatDialFor(kind, lang, elapsed) }));
+  }, t(lang, `dial.${kind}`, { d: formatDurationClock(lang, elapsed) }));
 }
 
 /** The stage track's own word: the current stage, or how the run died (also the track's aria-label). */
@@ -566,10 +567,9 @@ export function taskRowNode(entry, lang, actions, open = null) {
   const lane = card !== null ? card.lane : entry.cards[0].lane;
   const sub = [];
   if (lane !== null && lane !== undefined && lane !== "") {
-    // A review-only task's second line is "Review · N reviewers" in the lane's place, not a lane: no square on it.
-    sub.push(entry.kind === "group"
-      ? h("span", { text: lane })
-      : h("span", { class: "lane-name", text: formatLaneName(lane) }), " · ");
+    // Every row names its lane the same way (Owner 240e): formatLaneName in a lane-name node, told apart by the
+    // gold colour alone — no square (a square means a status). A review-only task names its first reviewer's lane.
+    sub.push(h("span", { class: "lane-name", text: formatLaneName(lane) }), " · ");
   }
   sub.push(taskVoiceOf(entry, lang));
   return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, open, onClick: () => actions.openRun(runId) });
@@ -680,9 +680,9 @@ function historyMoreNode(hidden, lang, actions) {
   );
 }
 
-/** One lane of the lanes strip: name, its running squares, one note (N running / idle / why it is limited). */
+/** One lane of the lanes strip: the name and one note (N running / idle / why it is limited) — no square, no dot
+ *  (Owner 240e: a square means a status, and the note already says it in words). */
 function laneChipNode(lane, lang) {
-  const occ = Array.from({ length: lane.running }, () => h("i", { "aria-hidden": "true" }));
   const note = lane.limit !== null
     ? { text: t(lang, lane.limit === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(lane.observedAtMs) }), warn: true }
     : lane.running > 0
@@ -690,7 +690,6 @@ function laneChipNode(lane, lang) {
       : { text: t(lang, "lane.idle"), warn: false };
   return h("div", { class: `lanechip${note.warn ? " lanechip-limit" : ""}` },
     h("span", { class: "lane-name", text: formatLaneName(lane.laneKey) }),
-    h("span", { class: "occ", "aria-hidden": "true" }, occ),
     h("small", { class: note.warn ? "tone-warn" : null, text: note.text }));
 }
 

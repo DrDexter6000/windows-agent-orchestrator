@@ -540,27 +540,16 @@ button.row:hover { background: var(--accent-soft); }
 .row-2 .round-tag { grid-column: 3; grid-row: 1; }
 .row-2 .row-sub { grid-column: 2 / 4; grid-row: 2; max-width: none; }
 
-/* A lane name on screen (Owner 240b, prototype's plan B): a small gold square, then the name in
-   normal weight and normal case. The square is a pseudo-element — no extra DOM node, no image, no emoji. */
+/* A lane name on screen (Owner 240b, 240e): normal weight and normal case, told apart by COLOUR alone — the
+   small square that used to stand before it is gone. A square means a status, and the one status square a
+   line carries is its leftmost one (views.symbol). Gold on the page; dark on the gold band; the lanes strip
+   uses the normal foreground (see each place below). */
 .lane-name {
   font-weight: 400;
   letter-spacing: normal;
   text-transform: none;
+  color: var(--accent);
 }
-.lane-name::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
-  background: var(--accent);
-  vertical-align: middle;
-}
-
-/* Secondary text lines (a row's second line, the reviewer switch bar, the detail's sub line): the square goes muted too. */
-.row-sub .lane-name::before,
-.panel-sub .lane-name::before,
-.seatsw .lane-name::before { background: var(--mute); }
 
 /* lanes strip: one row of chips, wrapping when it must (Owner 240: it sits at the top of the Now page, so it
    stays compact — nothing stretches over a mostly empty grid). */
@@ -590,13 +579,13 @@ button.row:hover { background: var(--accent-soft); }
   margin: 0 -1px -1px 0;
 }
 
+/* The lanes strip: the lane name in the normal foreground; the chip is the name and its words only —
+   no square, no dot (Owner 240e: a square means a status, and the lanes strip states one in words). */
 .lanechip .lane-name {
   font: 400 11.5px/16px var(--font);
+  color: var(--fg);
 }
 
-.lanechip .occ { display: flex; gap: 3px; align-items: center; min-height: 8px; }
-.lanechip .occ i { width: 7px; height: 7px; background: var(--accent); }
-.lanechip .occ i.idle { background: none; border: 1.5px solid var(--line2); }
 .lanechip small { color: var(--mute); font-size: 11px; line-height: 16px; }
 .lanechip-limit small { color: var(--warn); }
 
@@ -665,7 +654,7 @@ button.row:hover { background: var(--accent-soft); }
 .stages.big .st-done .st-name { color: var(--mute); }
 .stages.big .st-current .st-name { color: var(--fg); }
 
-/* review seats: outlined buttons, the lane name (gold square, normal weight) + the verdict in plain words */
+/* review seats: outlined buttons, the lane name in gold (normal weight, no square) + the verdict in plain words */
 .seats { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .seat {
@@ -1469,8 +1458,8 @@ button.row:hover { background: var(--accent-soft); }
   white-space: nowrap;
 }
 
-/* The gold band: the square and the name are --on-accent (dark on gold), not gold on gold. */
-.card .r0 .lane-name::before { background: var(--on-accent); }
+/* The gold band: the lane name is --on-accent (dark on gold), not gold on gold. */
+.card .r0 .lane-name { color: var(--on-accent); }
 
 .card .r0 .tm {
   flex: none;
@@ -1784,3 +1773,21 @@ button.seat:hover { background: var(--accent-soft); }
   html[data-page="map"]:not([data-detail="open"]) .detailcol[hidden] { display: none; }
   html[data-page="map"]:not([data-detail="open"]) .pano { max-width: 1240px; }
 }
+
+/* Durations and clock times (Owner 240e): every digit keeps the same width, so a carried minute never shifts the
+   text. Listed explicitly because a `font:` shorthand above resets the figures body inherits. */
+.dur,
+.tm,
+.pz-when,
+.sec .side,
+.act-time,
+.act-status,
+.fresh,
+.kv dd,
+.panel-sub,
+.row-sub,
+.stat-dial,
+.sb-note,
+.lanechip small,
+.brief-entry-ttl,
+.pz-day .r0 small { font-variant-numeric: tabular-nums; }

@@ -260,7 +260,7 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
   assert.deepEqual(byTag(byClass(going, "pz-tags")[0], "i").map((tag) => tag.textContent), ["Round 2"]);
   assert.equal(byClass(going, "ttl")[0].textContent, "Fix login timeout");
   assert.match(byClass(going, "pz-when")[0].textContent, /^running /);
-  assert.equal(byClass(going, "pz-when")[0].getAttribute("data-dial"), String(GEN_MS - 12 * MIN), "a dial: the app's one-second tick keeps it");
+  assert.equal(byClass(going, "pz-when")[0].getAttribute("data-dial"), String(GEN_MS - 12 * MIN), "a dial: the app's minute tick keeps it (no seconds on screen, Owner 240e)");
   going.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_l2"]);
   // A failed run: red, at the Lead's turn, the break on its station, the dashed line from there.
