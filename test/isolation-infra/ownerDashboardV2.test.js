@@ -2324,10 +2324,13 @@ const ACCENT_RING = { outline: "2px solid var(--accent)", "outline-offset": "2px
  */
 function focusRingProblems(css) {
   const problems = [];
-  const rules = cssRules(css).filter((rule) => rule.selector.split(",").some((s) => s.includes(":focus-visible")));
-  const declared = (body) => Object.fromEntries([...body.matchAll(/(?<![-\w])(outline[a-z-]*)\s*:\s*([^;]+?)\s*(?:;|$)/g)].map((m) => [m[1], m[2]]));
+  // :focus too — a keyboard-focused button matches it, so a later :focus rule covers the ring (235 recheck-5).
+  const rules = cssRules(css).filter((rule) => rule.selector.split(",").some((s) => /:focus(?:-visible)?(?![-\w])/.test(s)));
+  const outlines = (body) => [...body.matchAll(/(?<![-\w])(outline[a-z-]*)\s*:\s*([^;]+?)\s*(?:;|$)/g)].map((m) => [m[1], m[2]]);
+  const declared = (body) => Object.fromEntries(outlines(body));
   for (const { selector, body } of rules) {
-    for (const [name, value] of Object.entries(declared(body))) {
+    // Every declaration in order: an earlier `!important` one wins over a later plain one (235 recheck-5).
+    for (const [name, value] of outlines(body)) {
       if (ACCENT_RING[name] !== value) problems.push(`${selector} { ${name}: ${value} } is not the accent ring`);
     }
   }
@@ -2405,6 +2408,11 @@ test("G12c the G12 scans have teeth: every color declaration is read (a second o
   assert.notDeepEqual(focusRingProblems(".x { color: red; }"), [], "no rule at all is caught");
   // The 235 recheck-4 break: the whole ring rule moved into @media print — screens lose it.
   assert.notDeepEqual(focusRingProblems(`@media print {\n${ring}\n}`), [], "a ring that only exists inside an @-block is caught");
+  // The 235 recheck-5 breaks: a :focus cover in a width query, and an earlier !important outline in the same rule.
+  assert.notDeepEqual(focusRingProblems(`${ring}\n@media (max-width: 900px) { button:focus { outline: 1px solid var(--bg); outline-offset: 0; } }`), [], "a :focus cover is caught");
+  assert.notDeepEqual(focusRingProblems(`${ring}\n@media (max-width: 900px) { button:focus-visible { outline: 1px solid var(--bg) !important; outline: 2px solid var(--accent); outline-offset: 2px; } }`), [], "an earlier !important outline is caught");
+  // Known limit (threat model: accidental regressions, not crafted CSS): a `}` inside a CSS string upsets the
+  // nesting count, so `.p::before { content: "}"; }` ahead of an @media print ring is not caught.
 });
 
 test("G9 the palette is two theme blocks with the designed values; color literals live only in them", () => {
