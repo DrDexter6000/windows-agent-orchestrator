@@ -45,6 +45,7 @@ import {
   OWNER_PROCESS_WINDOW_SECONDS,
   OWNER_PROGRESS_WINDOW_SECONDS,
   OWNER_STAGE_VALUES,
+  OWNER_TITLE_BASES,
   OWNER_TITLE_MAX_CHARS,
   createOwnerReadModel,
   deriveOwnerTaskType,
@@ -1532,7 +1533,126 @@ test("标题：会审席实际派发的 prompt（任务书 + 视角片段 + --- 
   }
 });
 
+test("标题（第 236a 批）：第一行只是一句“去读某个任务书文件”→ 标题取文件名（去扩展名、开头日期段、泛称词），titleBasis = brief_file；目录不进标题", () => {
+  const facts = deriveOwnerTitleFacts;
+  const brief = (title) => ({ title, titleBasis: "brief_file" });
+  assert.deepEqual(OWNER_TITLE_BASES, ["heading", "first_line", "brief_file", "none"]);
+  // 规格里的两个例子。
+  assert.deepEqual(facts(String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`), brief("E4-3-fb-weekly-cross"));
+  assert.deepEqual(facts("请读 `docs/plan/b236-a.md` 并照做"), brief("b236-a"));
+  // 第三个例子：去掉路径后剩下的字超过 40 → 照旧。（规格里那句被 …… 省略了，这里写成完整的长句。）
+  const longSentence = "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题";
+  assert.ok(longSentence.replace("README.md", "").replace(/\s+/g, " ").trim().length > 40, "夹具前提：去掉路径后超过 40 字");
+  assert.deepEqual(facts(longSentence), { title: longSentence, titleBasis: "first_line" });
+
+  // 带引号的路径：双引号 / 单引号 / 反引号；引号里目录或文件名带空格也认。
+  assert.deepEqual(facts(String.raw`请先读 "D:\My Docs\briefs\2026-12-07_task-fix-login.txt" 再动手`), brief("fix-login"));
+  assert.deepEqual(facts("Follow '/home/owner/briefs/20261207-brief-api-cleanup.md'"), brief("api-cleanup"));
+  assert.deepEqual(facts("读 `docs/my brief 2.md`"), brief("my brief 2"), "文件名里的空格在引号里照认");
+  // POSIX 写法：绝对路径、相对路径、./ 开头；Windows 相对路径（反斜杠）。
+  assert.deepEqual(facts("Read and follow /home/owner/briefs/b236-a.md"), brief("b236-a"));
+  assert.deepEqual(facts("按 ./briefs/task-fix.md 做"), brief("fix"));
+  assert.deepEqual(facts(String.raw`读 docs\plan\b236-a.md`), brief("b236-a"));
+  assert.deepEqual(facts("看 briefs/2026.12.07-登录修复.md"), brief("登录修复"), "日期段用点号分隔也认");
+  // 日期段：2026-12-07-、20261207-、2026-12-07_；泛称词 brief- task- 任务书-（大小写不限、可叠加）。
+  assert.deepEqual(facts("读 docs/2026_12_07_x.md"), brief("x"));
+  assert.deepEqual(facts("读 docs/Brief-2026-12-07-Task_x.md"), brief("x"), "泛称词与日期段可交错叠加");
+  assert.deepEqual(facts("读 docs/任务书-登录修复.md"), brief("登录修复"));
+  assert.deepEqual(facts("读 docs/briefing-x.md"), brief("briefing-x"), "泛称词必须整词（后面跟分隔符）才去");
+  assert.deepEqual(facts("读 docs/task.md"), brief("task"), "整个文件名就是泛称词：没有分隔符，保留");
+  assert.deepEqual(facts("读 docs/20261207123456-x.md"), brief("20261207123456-x"), "不是日期段（数字更长）不去");
+  assert.deepEqual(facts("读 DOCS/PLAN.MD"), brief("PLAN"), "扩展名大小写不限");
+  // 位置：只看第一个非空行（跳过空行与结构行）；前面有别的第一行就不算。
+  assert.deepEqual(facts("\n\n读 docs/b236-a.md\n\n第二行"), brief("b236-a"));
+  assert.deepEqual(facts("---\n读 docs/b236-a.md"), brief("b236-a"));
+  assert.deepEqual(facts("Read and follow D:\\p\\b.md\r\n\r\n正文"), brief("b"), "CRLF");
+  assert.deepEqual(facts("修登录崩溃\n读 docs/b236-a.md"), { title: "修登录崩溃", titleBasis: "first_line" });
+  // 去掉路径后剩下的字恰 40 → 算；41 → 照旧。
+  assert.deepEqual(facts(`${"x".repeat(40)} docs/plan.md`), brief("plan"));
+  assert.deepEqual(facts(`${"x".repeat(41)} docs/plan.md`), { title: `${"x".repeat(41)} docs/plan.md`, titleBasis: "first_line" });
+
+  // 不算的：只有日期没有别的字（文件名去完日期段后为空）退回现有规则；别的扩展名；URL；一行里有两个路径。
+  assert.deepEqual(facts(String.raw`Read and follow D:\p\briefs\2026-12-07.md`), { title: "Read and follow …/2026-12-07.md", titleBasis: "first_line" });
+  assert.deepEqual(facts("读 docs/20261207.txt"), { title: "读 docs/20261207.txt", titleBasis: "first_line" });
+  assert.deepEqual(facts("读 docs/2026-12-07-.md"), { title: "读 docs/2026-12-07-.md", titleBasis: "first_line" });
+  assert.deepEqual(facts(String.raw`Read and follow D:\p\brief.json`), { title: "Read and follow …/brief.json", titleBasis: "first_line" });
+  assert.deepEqual(facts("Read https://example.com/docs/guide.md"), { title: "Read https://example.com/docs/guide.md", titleBasis: "first_line" });
+  assert.deepEqual(facts("对比 docs/a.md 和 docs/b.md"), { title: "对比 docs/a.md 和 docs/b.md", titleBasis: "first_line" }, "两个路径：认不出读哪个，照旧");
+  assert.deepEqual(facts("读 docs/plan.mdx 和 docs/x"), { title: "读 docs/plan.mdx 和 docs/x", titleBasis: "first_line" });
+  assert.deepEqual(facts("# 修登录崩溃\n读 docs/b.md"), { title: "修登录崩溃", titleBasis: "heading" });
+
+  // 第 236a 批续修一：ATX 标题行不套这条规则（作者已经写了标题，照 heading 规则取）——标题里顺带提到文档的不能被认成"读任务书"。
+  for (const [line, title] of [
+    ["# 会审：SKILL.md 补一句会审收口规则", "会审：SKILL.md 补一句会审收口规则"],
+    ["# 第 63c 批：`docs/02-architecture.md` §7 瘦身——手写目录树换成指针与准确的边界规则", "第 63c 批：`docs/02-architecture.md` §7 瘦身——手写目录树换成指针与准确的边界规则"],
+    ["# 续修：再加一条守卫（AGENTS.md 不变量 5）", "续修：再加一条守卫（AGENTS.md 不变量 5）"],
+    ["# 会审：v0.8.0 发版前的 SSOT 核查（docs/milestone-discipline.md §9 第 0 步）", "会审：v0.8.0 发版前的 SSOT 核查（docs/milestone-discipline.md §9 第 0 步）"],
+    ["## 读 docs/plan/b236-a.md\n正文", "读 docs/plan/b236-a.md"],
+  ]) {
+    assert.deepEqual(facts(line), { title, titleBasis: "heading" }, line);
+  }
+  // 第 236a 批续修二：路径必须带目录（至少一个反斜杠或斜杠）；光一个文件名不算"去读某个任务书文件"。
+  for (const line of [
+    "先读 SKILL.md 再动手",
+    "Read and follow SKILL.md",
+    "读 `README.md`",
+    "读 docs/a.md 和 README.md", // 带目录的一个 + 裸文件名一个：仍是两处提到文件，认不出读哪个
+  ]) {
+    assert.deepEqual(facts(line), { title: line, titleBasis: "first_line" }, line);
+  }
+
+  // 目录部分（含盘符 / UNC / 带空格的目录）一个字都不能进标题。
+  for (const [line, dir] of [
+    [String.raw`Read and follow D:\secret-proj\.wao\briefs\2026-12-05-brief-a.md`, "secret-proj"],
+    [String.raw`读 "E:\Acme Agent\Temp\x.md"`, "Acme"],
+    [String.raw`读 \\fileserver\share\briefs\x.md`, "fileserver"],
+    ["读 /home/ownername/briefs/x.md", "ownername"],
+    ["读 `private-dir/sub/x.md`", "private-dir"],
+  ]) {
+    const got = facts(line);
+    assert.equal(got.titleBasis, "brief_file", line);
+    assert.ok(!got.title.includes(dir) && !/[\\/:]/.test(got.title), `${line} → ${got.title}`);
+  }
+});
+
+test("标题（第 236a 批）：brief_file 标题照样走脱敏、清控制字符、限 80 字；路径前后的秘密形状仍被脱敏", () => {
+  const facts = deriveOwnerTitleFacts;
+  // 路径前后有秘密形状、去掉路径后剩下的字 ≤ 40：标题只取文件名，秘密一个字都不在。
+  const around = facts("sk-placeholder0123456789 请读 docs/plan/b236-a.md ghp_abcdefghijklmnopqrstuvwxyz 照做");
+  assert.deepEqual(around, { title: "b236-a", titleBasis: "brief_file" });
+  // 去掉路径后超过 40 字：照旧，现有的形状脱敏照样挡。
+  const longTail = "，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题和回滚办法";
+  const kept = facts(`sk-placeholder0123456789 请读 docs/plan/b236-a.md ${longTail}`);
+  assert.equal(kept.titleBasis, "first_line");
+  assert.ok(kept.title.startsWith("[REDACTED] 请读 docs/plan/b236-a.md"), kept.title);
+  assert.ok(!kept.title.includes("sk-placeholder"));
+  // 文件名自己带秘密形状：标题里是占位，不是原串。
+  for (const line of ["请读 docs/plan/ghp_abcdefghijklmnopqrstuvwxyz.md", String.raw`Read and follow D:\p\sk-placeholder0123456789.txt`]) {
+    const got = facts(line);
+    assert.ok(!got.title.includes("ghp_abcdefghijklmnopqrstuvwxyz") && !got.title.includes("sk-placeholder"), `${line} → ${got.title}`);
+    assert.ok(got.title.includes("[REDACTED]"), `${line} → ${got.title}`);
+  }
+  // 环境里的精确秘密值：作用在整份正文上，文件名里有它也被替换（占位里的方括号让这一行认不成路径，照旧）。
+  const exact = (text) => text.replaceAll("hunter22-secret-value", "[REDACTED:TEST_KEY]");
+  const exactTitle = facts("读 docs/plan/hunter22-secret-value-task.md", exact);
+  assert.ok(!exactTitle.title.includes("hunter22"), exactTitle.title);
+  assert.ok(exactTitle.title.includes("[REDACTED:TEST_KEY]"), exactTitle.title);
+  assert.deepEqual(
+    facts("先看 hunter22-secret-value 再读 docs/plan/b236-a.md", exact),
+    { title: "b236-a", titleBasis: "brief_file" },
+    "路径之外的精确秘密值：标题里没有它",
+  );
+  // 控制字符清成 U+FFFD；超过 80 字截断并加省略号。
+  assert.deepEqual(facts("读 docs/a\u0007b.md"), { title: "a\uFFFDb", titleBasis: "brief_file" });
+  const clipped = facts(`读 docs/${"a".repeat(100)}.md`);
+  assert.equal(clipped.titleBasis, "brief_file");
+  assert.equal(clipped.title, `${"a".repeat(79)}…`);
+  // 纯函数入口 deriveOwnerTitle 取同一个标题。
+  assert.equal(deriveOwnerTitle(String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`), "E4-3-fb-weekly-cross");
+});
+
 test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截断点上的秘密形状不漏半截", () => {
+  // 第 236a 批：下面折路径的断言用 .json——整行只是 .md / .txt 路径的标题现在走 brief_file 规则（见上面两个用例）；长句与两个路径的行不受影响，仍用 .md。
   // 假令牌带 placeholder 字样（脱敏守卫认可的合法夹具写法）；sk- 后 20 位，够
   // redactSecretShapes 的 16 位下限。秘密形状前面要有词边界（紧贴字母的话规则不认）：
   // 69 个 x + 空格，秘密从第 70 字开始、到第 93 字结束。
@@ -1553,11 +1673,11 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
   assert.equal(deriveOwnerTitle("Authorization: Bearer q9w8e7r6t5y4u3i2o1p0"), "Authorization: Bearer [REDACTED]");
   // 绝对路径折成 `…/最后一段`（盘符 / UNC / POSIX 三种形状）；相对路径与 URL 不动。
   assert.equal(
-    deriveOwnerTitle("请先完整读任务书：D:/projects/alpha/briefs/task-x.md"),
-    "请先完整读任务书：…/task-x.md",
+    deriveOwnerTitle("请先完整读任务书：D:/projects/alpha/briefs/task-x.json"),
+    "请先完整读任务书：…/task-x.json",
   );
-  assert.equal(deriveOwnerTitle(String.raw`读 \\server\share\nested\plan.md 再动手`), "读 …/plan.md 再动手");
-  assert.equal(deriveOwnerTitle("读 /home/owner/briefs/plan.md 再动手"), "读 …/plan.md 再动手");
+  assert.equal(deriveOwnerTitle(String.raw`读 \\server\share\nested\plan.json 再动手`), "读 …/plan.json 再动手");
+  assert.equal(deriveOwnerTitle("读 /home/owner/briefs/plan.json 再动手"), "读 …/plan.json 再动手");
   assert.equal(
     deriveOwnerTitle("# 看 docs/usage/host.md 与 https://example.com/x"),
     "看 docs/usage/host.md 与 https://example.com/x",
@@ -1566,22 +1686,22 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
   // 含空格的目录段（三种形状共用）：后面紧跟分隔符、至多 3 个以单个空格相连的词、
   // 且后面跟着空格的词不像文件名（不以 `.` + 1–8 个字母/数字结尾）。满足才折目录，
   // 否则回到旧读法：路径到第一个空白为止。
-  assert.equal(deriveOwnerTitle(String.raw`E:\Acme Agent\Temp\x.md`), "…/x.md", "示例：2 词目录段");
+  assert.equal(deriveOwnerTitle(String.raw`E:\Acme Agent\Temp\x.json`), "…/x.json", "示例：2 词目录段");
   assert.equal(
     deriveOwnerTitle(String.raw`看 E:\Acme Agent\Projects\2026-11-18_Deck-市场部\预览-S26.png（新版）`),
     "看 …/预览-S26.png（新版）",
     "示例：多段含空格/中文/破折号/下划线的目录都折掉",
   );
-  assert.equal(deriveOwnerTitle('"D:/My Docs/a b/c.md"'), '"…/c.md"');
+  assert.equal(deriveOwnerTitle('"D:/My Docs/a b/c.json"'), '"…/c.json"');
   // 段与段之间的重复分隔符（贴 JSON 的转义反斜杠 / 双斜杠）按同一个分隔符处理。
-  assert.equal(deriveOwnerTitle("/home//secret/project/notes.md"), "…/notes.md", "POSIX 重复斜杠");
-  assert.equal(deriveOwnerTitle(String.raw`D:\\projects\\foo\\x.md`), "…/x.md", "盘符 + 重复反斜杠");
-  assert.equal(deriveOwnerTitle(String.raw`E:\\Acme Agent\\Temp\\x.md`), "…/x.md", "盘符重复分隔符 + 含空格目录段");
-  assert.equal(deriveOwnerTitle(String.raw`D:\v1.2\Beta\x.md`), "…/x.md", "目录名带点但后面是分隔符，不受文件名规则影响");
-  assert.equal(deriveOwnerTitle(String.raw`D:\a b c\x.md`), "…/x.md", "3 个词的目录段仍算目录");
-  assert.equal(deriveOwnerTitle(String.raw`D:\a\my file.md`), "…/my file.md", "最后一段到空白为止：目录不泄漏");
-  assert.equal(deriveOwnerTitle("读 /My Docs/a b/c.md 再看"), "读 …/c.md 再看", "POSIX 用同一套段规则");
-  assert.equal(deriveOwnerTitle(String.raw`\\server\My Docs\x.md`), "…/x.md", "UNC 用同一套段规则");
+  assert.equal(deriveOwnerTitle("/home//secret/project/notes.json"), "…/notes.json", "POSIX 重复斜杠");
+  assert.equal(deriveOwnerTitle(String.raw`D:\\projects\\foo\\x.json`), "…/x.json", "盘符 + 重复反斜杠");
+  assert.equal(deriveOwnerTitle(String.raw`E:\\Acme Agent\\Temp\\x.json`), "…/x.json", "盘符重复分隔符 + 含空格目录段");
+  assert.equal(deriveOwnerTitle(String.raw`D:\v1.2\Beta\x.json`), "…/x.json", "目录名带点但后面是分隔符，不受文件名规则影响");
+  assert.equal(deriveOwnerTitle(String.raw`D:\a b c\x.json`), "…/x.json", "3 个词的目录段仍算目录");
+  assert.equal(deriveOwnerTitle(String.raw`D:\a\my file.json`), "…/my file.json", "最后一段到空白为止：目录不泄漏");
+  assert.equal(deriveOwnerTitle("读 /My Docs/a b/c.json 再看"), "读 …/c.json 再看", "POSIX 用同一套段规则");
+  assert.equal(deriveOwnerTitle(String.raw`\\server\My Docs\x.json`), "…/x.json", "UNC 用同一套段规则");
 
   // 真实被毁形状（140b 修正三）：不能越过文件名吞掉后面的句子。
   assert.equal(
@@ -1590,8 +1710,8 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
     "长句子不再被当成目录段（80 字帽内保留文件名与后文）",
   );
   assert.equal(
-    deriveOwnerTitle("Read brief at D:/p/docs/2026-11-18-G1-fix.md in full and then src/a/"),
-    "Read brief at …/2026-11-18-G1-fix.md in full and then src/a/",
+    deriveOwnerTitle("Read brief at D:/p/docs/2026-11-18-G1-fix.json in full and then src/a/"),
+    "Read brief at …/2026-11-18-G1-fix.json in full and then src/a/",
     "同一形状的短句完整保留（不吞后文）",
   );
   assert.equal(
@@ -1599,11 +1719,11 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
     "对比 …/foo 仓库中两个类别闭集的一致性——src/application/x.js 的 A 与 src/b/y.js",
     "破折号/中文长句不再被当成目录段",
   );
-  assert.equal(deriveOwnerTitle("先读 D:/a/x.md 再看 run_x/y"), "先读 …/x.md 再看 run_x/y", "文件名后面的相对路径不被吞进来");
-  // 规则边界：4 个词的目录段不算目录；后面跟空格的词像文件名（.md）也不算目录段。
+  assert.equal(deriveOwnerTitle("先读 D:/a/x.json 再看 run_x/y"), "先读 …/x.json 再看 run_x/y", "文件名后面的相对路径不被吞进来");
+  // 规则边界：4 个词的目录段不算目录；后面跟空格的词像文件名（.json）也不算目录段。
   assert.equal(
-    deriveOwnerTitle(String.raw`D:\projects\foo and then bar\baz.md`),
-    String.raw`…/foo and then bar\baz.md`,
+    deriveOwnerTitle(String.raw`D:\projects\foo and then bar\baz.json`),
+    String.raw`…/foo and then bar\baz.json`,
     "4 个词 → 不当作目录段",
   );
   assert.equal(
@@ -1613,9 +1733,9 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
   );
   // 修订版写法不是路径：词字符后面的撇号不算 POSIX 前导；行首/空白后的引号仍算。
   assert.equal(deriveOwnerTitle("R3'/R4' 已 PASS"), "R3'/R4' 已 PASS");
-  assert.equal(deriveOwnerTitle("见 '/home/u/x.md' 再说"), "见 '…/x.md' 再说");
+  assert.equal(deriveOwnerTitle("见 '/home/u/x.json' 再说"), "见 '…/x.json' 再说");
   // 以斜杠开头的多斜杠写法（//server/share）同样按 POSIX 绝对路径折。
-  assert.equal(deriveOwnerTitle("见 //server/share/x.md 再说"), "见 …/x.md 再说");
+  assert.equal(deriveOwnerTitle("见 //server/share/x.json 再说"), "见 …/x.json 再说");
 });
 
 test("路径折叠（共用的 foldAbsolutePaths，第 141 批修正二）：参数值里的路径、加引号的完整路径、带空格或点号的目录都折成 …/末段", () => {
@@ -1807,6 +1927,36 @@ test("标题：取最后一条绑定的 prompt.sent；外 run 的、非字符串
     assert.deepEqual([runOf(snap, "run_p2").title, runOf(snap, "run_p2").titleBasis], ["第二次投递", "heading"]);
     assert.deepEqual([runOf(snap, "run_p0").title, runOf(snap, "run_p0").titleBasis], [null, "none"]);
     assert.deepEqual([runOf(snap, "run_p1").title, runOf(snap, "run_p1").titleBasis], [null, "none"]);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("标题（第 236a 批）：转录里的 prompt 只是一句读任务书文件 → 快照标题取文件名、titleBasis = brief_file，快照里没有目录", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const prompts = {
+      run_b1: String.raw`Read and follow D:\private-dir\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`,
+      run_b2: String.raw`Read and follow D:\private-dir\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md` + "\n\n# 背景\n后面的内容不影响标题",
+      run_b4: "# 会审：SKILL.md 补一句会审收口规则\n\n正文",
+      run_b3: "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题",
+    };
+    for (const [runId, prompt] of Object.entries(prompts)) {
+      const b = builder(runId);
+      head(b, { prompt });
+      terminal(b, { at: T0 + 3000 });
+      s.write(s.bucket(ALPHA.slug), runId, b.events);
+    }
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    for (const runId of ["run_b1", "run_b2"]) {
+      assert.deepEqual([runOf(snap, runId).title, runOf(snap, runId).titleBasis], ["E4-3-fb-weekly-cross", "brief_file"], runId);
+    }
+    assert.deepEqual([runOf(snap, "run_b3").title, runOf(snap, "run_b3").titleBasis], [prompts.run_b3, "first_line"], "去掉路径后超过 40 字：照旧");
+    assert.deepEqual([runOf(snap, "run_b4").title, runOf(snap, "run_b4").titleBasis], ["会审：SKILL.md 补一句会审收口规则", "heading"], "标题行里顺带提到文档：照 heading 取");
+    assert.ok(!JSON.stringify(snap).includes("private-dir"), "目录部分不进快照");
   } finally {
     s.cleanup();
   }

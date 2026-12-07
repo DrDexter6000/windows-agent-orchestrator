@@ -292,7 +292,7 @@ const EXPECTED_WORKERS = {
       runId: "run_live", project: ALPHA, title: "任务 run_live", subtitle: null, taskType: "code", laneKey: "glm-pro",
       roleId: "coder", state: "running", liveness: "progress", stage: "active", startedAt: ago(HOUR), terminalAt: null,
       lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, attentionIds: [], consult: null,
-      round: { number: 1, complete: true },
+      round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
     },
     {
       runId: "run_fail", project: ALPHA, title: "任务 run_fail", subtitle: null, taskType: "code", laneKey: "kimi",
@@ -300,7 +300,7 @@ const EXPECTED_WORKERS = {
       terminalAt: ago(HOUR), lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null,
       failure: { category: "provider_capacity", code: "quota_exhausted" },
       attentionIds: ["capacity:kimi", "capacity_alert:kimi", "failed:run_fail"], consult: null,
-      round: { number: 1, complete: true },
+      round: { number: 1, complete: true }, taskKey: "run_fail", reviewOf: null,
     },
     {
       runId: "run_wait", project: ALPHA, title: "任务 run_wait", subtitle: null, taskType: "code", laneKey: "glm-pro",
@@ -315,7 +315,7 @@ const EXPECTED_WORKERS = {
         branchPresent: true,
       },
       failure: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
-      round: { number: 1, complete: true },
+      round: { number: 1, complete: true }, taskKey: "run_wait", reviewOf: null,
     },
   ],
 };
@@ -747,8 +747,8 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(overview.lanes[1].capacity), ["kind", "observedAt", "state"]);
   assert.deepEqual(sortedKeys(workers), ["generatedAt", "status", "truncated", "workers"]);
   assert.deepEqual(sortedKeys(workers.workers[0]), [
-    "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "roleId", "round",
-    "runId", "stage", "startedAt", "state", "subtitle", "taskType", "terminalAt", "title",
+    "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId",
+    "round", "runId", "stage", "startedAt", "state", "subtitle", "taskKey", "taskType", "terminalAt", "title",
   ]);
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "branchPresent", "changedCount", "commit", "settlement", "verification"]);
@@ -910,6 +910,61 @@ test("WORKERS + ATTENTION: 按项目筛选——workers 只留该项目的行，
   const overview = jsonOf(await drive(s.handler, { url: "/api/overview", headers: auth(s) }));
   assert.equal(overview.counts.decide.open, 3);
   assert.deepEqual(overview.projects.map((project) => [project.slug, project.counts.decide.open]), [["alpha", 2], ["beta", 1]]);
+});
+
+test("WORKERS（第 236a 批）: taskKey / reviewOf 经 DTO 带出——续修轮与根同键、交付审查席位与被审运行同键、方案会审各席同键；project 筛选不改键；不带谱系字段", async () => {
+  const running = (runId, over = {}) => runRow({
+    runId, state: "running", terminal: false, liveness: "progress", stage: "active", deliveryRequested: false, terminalAt: null,
+    startedAt: ago(HOUR), ...over,
+  });
+  const beta = { slug: "beta", name: "Beta" };
+  const seat = (runId, agentId) => ({ agentId, runId, runState: "running", q1: null, replied: false });
+  const snap = () => ({
+    generatedAt: NOW_ISO,
+    projects: [
+      { slug: "alpha", name: "Alpha", repo: "unknown", branchesObservedAt: null, consultRecords: "available" },
+      { slug: "beta", name: "Beta", repo: "unknown", branchesObservedAt: null, consultRecords: "available" },
+    ],
+    runs: [
+      runRow({ runId: "run_root", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+      runRow({ runId: "run_round2", lineageRootRunId: "run_root", parentRunId: "run_root", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      running("run_review_a"),
+      running("run_review_b"),
+      running("run_plan_a"),
+      running("run_plan_b"),
+      running("run_beta_review", { project: beta }),
+      running("run_gone_review"),
+    ],
+    consults: [
+      { consultId: "consult_rev", projectSlug: "alpha", createdAt: ago(2 * HOUR), reviewedRunId: "run_round2", q1Declared: false, seats: [seat("run_review_a", "sol"), seat("run_review_b", "astra")] },
+      { consultId: "consult_plan", projectSlug: "alpha", createdAt: ago(2 * HOUR), reviewedRunId: null, q1Declared: false, seats: [seat("run_plan_a", "sol"), seat("run_plan_b", "astra")] },
+      { consultId: "consult_cross", projectSlug: "beta", createdAt: ago(HOUR), reviewedRunId: "run_round2", q1Declared: false, seats: [seat("run_beta_review", "kimi")] },
+      { consultId: "consult_gone", projectSlug: "alpha", createdAt: ago(HOUR), reviewedRunId: "run_deleted", q1Declared: false, seats: [seat("run_gone_review", "kimi")] },
+    ],
+  });
+  const { model } = fakeReadModel({ snapshotFactory: snap });
+  const s = makeServer({ readModel: model });
+  await s.refreshNow();
+  const keysOf = (body) => Object.fromEntries(body.workers.map((row) => [row.runId, [row.taskKey, row.reviewOf]]));
+  const all = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
+  assert.deepEqual(keysOf(all), {
+    run_root: ["run_root", null],
+    run_round2: ["run_root", null],
+    run_review_a: ["run_root", "run_round2"],
+    run_review_b: ["run_root", "run_round2"],
+    run_plan_a: ["consult:alpha:consult_plan", null],
+    run_plan_b: ["consult:alpha:consult_plan", null],
+    run_beta_review: ["run_root", "run_round2"],
+    run_gone_review: ["run_deleted", "run_deleted"],
+  });
+  // 筛项目：被审运行（alpha）不在 beta 的列表里，beta 席位的键仍是被审运行所属那件事的键。
+  const betaOnly = jsonOf(await drive(s.handler, { url: "/api/workers?project=beta", headers: auth(s) }));
+  assert.deepEqual(keysOf(betaOnly), { run_beta_review: ["run_root", "run_round2"] });
+  const alphaOnly = jsonOf(await drive(s.handler, { url: "/api/workers?project=alpha", headers: auth(s) }));
+  for (const [runId, facts] of Object.entries(keysOf(alphaOnly))) assert.deepEqual(facts, keysOf(all)[runId], `${runId}: 筛选不改键`);
+  assert.ok(!JSON.stringify(all).includes("lineageRootRunId"));
+  assert.ok(!JSON.stringify(all).includes("parentRunId"));
+  assertNoPaths(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
 });
 
 test("PROJECT SLUGS: 跨项目额度事项在两边都能查到；Workers attentionIds 与 attention 同一筛选；项目计数与筛选一致", async () => {
