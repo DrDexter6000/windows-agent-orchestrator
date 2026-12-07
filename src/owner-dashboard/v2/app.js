@@ -36,7 +36,7 @@ import { activityRef, buildActivityView, createActivityFeed } from "./activity.j
 import { createImageStore } from "./artifacts.js";
 import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
 import { addContentIn, focusCard, focusSection, renderAlertBar, renderMain, renderTabbar, renderTopbar, selectRefText } from "./views.js";
-import { renderWorkersPage } from "./workersview.js";
+import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { renderSidebar } from "./sidebarview.js";
 
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
@@ -45,7 +45,7 @@ const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
 const AUTO_OLDER_MAX = 8;
 
-const freshUi = () => ({ legacyOpen: { decide: false, anomalies: false }, copy: null, startingOpen: false, folds: {} });
+const freshUi = () => ({ legacyOpen: { decide: false, anomalies: false }, copy: null, startingOpen: false, folds: {}, dd: null });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
 
@@ -234,7 +234,7 @@ async function boot() {
     if (body.page === "hist") {
       const vm = workersPage(body, state.ps, state.ui.startingOpen);
       state.sequence = vm.sequence;
-      renderWorkersPage(mainEl, vm, state.lang, actions);
+      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd);
       open = vm.open;
     } else {
       state.sequence = [];
@@ -419,7 +419,26 @@ async function boot() {
     },
     // ----- the History page and the detail column -----
     setFilter(key, value) {
+      const open = state.ui.dd;
+      state.ui = { ...state.ui, dd: null };
       writeState({ ...baseState(), [key]: value });
+      // A pick closes its menu at once (the fragment may not change when the same value is picked again).
+      if (open !== null) {
+        render();
+        focusDropdown(mainEl, open);
+      }
+    },
+    /** A filter trigger opens its menu (the one open menu closes); a second click closes it. */
+    toggleDropdown(key) {
+      state.ui = { ...state.ui, dd: state.ui.dd === key ? null : key };
+      render();
+    },
+    closeDropdown() {
+      const open = state.ui.dd;
+      if (open === null) return;
+      state.ui = { ...state.ui, dd: null };
+      render();
+      focusDropdown(mainEl, open);
     },
     setQuery(value) {
       writeState({ ...baseState(), q: value }, true);
@@ -487,8 +506,12 @@ async function boot() {
     loadOlderActivity() {
       if (activity.loadOlder()) render();
     },
+    /** 静 (and the "N new" hint): back to the newest — the held rows join and the panel is at the top. */
     resumeActivity() {
-      if (activity.follow()) render();
+      if (activity.follow()) {
+        scrollActivityToTop();
+        render();
+      }
     },
     /** The event code copies "runId#seq"; when the clipboard refuses, the full reference is selected. */
     async copyEventCode(runId, seq, key) {
@@ -519,6 +542,7 @@ async function boot() {
       // the same page keeps what is open.
       if (pageChanged || projectChanged) state.ui = freshUi();
       state.ps = next;
+      if (state.ui.dd !== null) state.ui = { ...state.ui, dd: null }; // a new location closes an open filter menu
       state.landing = next.section;
       state.menu = false;
       syncDetail();
@@ -541,6 +565,14 @@ async function boot() {
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence
   // it drew), a click on the empty History page closes it.
   document.addEventListener("keydown", (event) => {
+    if (state.ui.dd !== null) {
+      // A menu is open: Esc closes just the menu, and the arrow keys walk its items (workersview), not the list.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        actions.closeDropdown();
+      }
+      if (event.key === "Escape" || event.key === "ArrowUp" || event.key === "ArrowDown") return;
+    }
     if (state.ps.run === null) return;
     const target = event.target;
     const action = sidebarKeyAction({
@@ -576,7 +608,20 @@ async function boot() {
     }
   });
 
+  // An open filter menu closes on a click anywhere outside it (the click on a trigger is the trigger's own);
+  // that click only closes the menu — it does not also close the open run's panel.
+  let menuClosedBy = null;
   document.addEventListener("click", (event) => {
+    if (state.ui.dd === null) return;
+    const target = event.target;
+    if (typeof target?.closest === "function" && target.closest(".wk-dd") !== null) return;
+    menuClosedBy = event;
+    state.ui = { ...state.ui, dd: null };
+    render();
+  });
+
+  document.addEventListener("click", (event) => {
+    if (menuClosedBy === event) return;
     if (state.ps.page !== "hist" || state.ps.run === null) return;
     const target = event.target;
     const inside = (selector) => typeof target?.closest === "function" && target.closest(selector) !== null;

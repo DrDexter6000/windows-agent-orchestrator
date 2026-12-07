@@ -32,6 +32,8 @@ import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
 import * as activity from "../../src/owner-dashboard/v2/activity.js";
 import { formatClock, formatClockSeconds, STRINGS } from "../../src/owner-dashboard/v2/i18n.js";
+import * as i18nAll from "../../src/owner-dashboard/v2/i18n.js";
+import * as markdown from "../../src/owner-dashboard/v2/markdown.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -255,7 +257,7 @@ globalThis.window = { getSelection: () => fakeSelection };
 after(() => { delete globalThis.document; delete globalThis.window; });
 
 const { renderActivity: paintActivity } = await import("../../src/owner-dashboard/v2/activityview.js");
-const { renderAlertBar, renderMain, renderTopbar, selectRefText } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderAlertBar, renderMain, renderTopbar, selectRefText, h: nodeOf } = await import("../../src/owner-dashboard/v2/views.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -358,7 +360,7 @@ async function chain(snapshot) {
 // A) THE ACTIVITY TAB
 // =====================================================================
 
-test("A1 two-line rows and every type code's default display, from the server's real rows: meta line = seq / time / code, content on its own full-width lines; messages 6 lines, commands one line with an exit code, outputs folded with a line count, tools one line, writes a path and unknown counts, states a rule, RT folded, errors open", async () => {
+test("A1 two-line rows and every type code's default display, from the server's real rows: head line = time / seq / code, content on its own full-width lines; messages 6 lines, commands one line with an exit code, outputs folded with a line count, tools one line, writes a path and unknown counts, states a rule, RT folded, errors open", async () => {
   const events = everyType();
   const { feed } = await openedFeed("run_x", events);
   const vm = activity.buildActivityView(feed.get());
@@ -389,7 +391,7 @@ test("A1 two-line rows and every type code's default display, from the server's 
   assert.equal(err.text, "upstream 429, retrying in 60s");
   assert.deepEqual([gap.fromSeq, gap.toSeq, gap.count], [11, 12, 2], "the server's real gap");
 
-  // The drawn tab: two lines per row — the meta line (seq · time · code), then the content on its
+  // The drawn tab: two lines per row — the head line (time · seq · code), then the content on its
   // own full-width lines. The state change is the same two lines on a rule, the gap a line of its own.
   const { root } = renderActivity(vm);
   const rows = rowsOf(root);
@@ -413,8 +415,8 @@ test("A1 two-line rows and every type code's default display, from the server's 
   assert.match(bodyOf("event:10")[0], /upstream 429, retrying in 60s/, "the error text is on screen without opening anything");
   assert.equal(find(rowByKey(root, "event:10"), (node) => node.getAttribute("data-fk") === "act-open:event:10").length, 0, "an error has no collapse control");
   assert.match(byClass(root, "act-gap")[0].textContent, /#0011–0012 missing/);
-  // Message lines: exactly the server's head, full width in the body.
-  assert.deepEqual(byClass(rowByKey(root, "event:2"), "act-line").map((n) => n.textContent), ["Line one", "Line two", "Line three", "Line four", "Line five", "Line six"]);
+  // Message lines (a message is Markdown now): exactly the server's head, its line breaks kept, in one paragraph.
+  assert.equal(byTag(rowByKey(root, "event:2"), "p")[0].textContent, "Line one\nLine two\nLine three\nLine four\nLine five\nLine six");
   // Keyboard only: every control is a real button with its own focus key.
   const buttons = byTag(root, "button");
   assert.ok(buttons.length > 4);
@@ -444,7 +446,7 @@ test("A-filter the filters are a row of chips — 全部 / 说 / 动手 / 出错
   assert.equal(byClass(root, "act-filter-btn").filter((n) => n.getAttribute("aria-pressed") === "true").length, 1);
   // No separators between the chips: the gap is spacing, not dots (Owner 235b).
   assert.equal(byClass(root, "act-dot").length, 0, "the chips keep their distance by spacing, not dots");
-  // Rows are two lines: a meta line (seq · time · code) above a full-width body.
+  // Rows are two lines: a head line (time · seq · code) above a full-width body.
   const row = rowByKey(root, "event:2");
   assert.ok(row, "the first event's row is drawn");
   assert.equal(byClass(row, "act-meta").length, 1, "the meta line");
@@ -598,10 +600,10 @@ test("A5 following and pausing: at the top new events follow; scrolling away fro
   assert.equal(vm.rows.length, firstCount + 2, "resuming applies everything that waited");
   assert.equal(feed.takeScrollRequest(), true, "and asks the view to scroll to the top (newest first)");
   assert.ok(!/stop/i.test(readV2("activityview.js")), "the pause wording is not the stop-worker wording");
-  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "Paused · scroll to top to resume"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.paused": "已暂停 · 回到顶部继续"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.following": "Newest first · following"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.following": "最新在上 · 跟随中"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.still": "Still"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.still": "静"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.moving": "Moving"/);
+  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.moving": "动"/);
 
   // Every trigger, each starting from a following feed.
   const fresh = async () => { const made2 = await openedFeed("run_live", events); return made2.feed; };
@@ -2862,7 +2864,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused · scroll to top to resume/);
+  assert.equal(byClass(sidebar, "act-mode-still")[0].textContent, "Still", "paused: the mark reads Still");
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 7, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "third line" }] });
   await b.tick(5000);
   const waiting = byClass(sidebar, "act-new-btn")[0];
@@ -2878,10 +2880,10 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
 
   // Selecting a line pauses it too — and the next poll must not replace the selected node.
   const list = byClass(sidebar, "act-list")[0];
-  const selectedLine = byClass(list, "act-line")[0] ?? byClass(list, "act-c")[0];
+  const selectedLine = byTag(list, "p")[0]; // a message is Markdown: its words are in a paragraph
   b.selectIn(selectedLine);
   await settle();
-  assert.match(byClass(sidebar, "act-paused")[0].textContent, /Paused · scroll to top to resume/);
+  assert.equal(byClass(sidebar, "act-mode-still")[0].textContent, "Still", "paused: the mark reads Still");
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 8, ts: iso(T0 + 4500), kind: "message", role: "assistant", parts: [{ type: "text", text: "selection survives" }] });
   await b.tick(5000);
   assert.equal(fakeSelection.rangeCount, 1);
@@ -3006,7 +3008,7 @@ test("A28 paused at the bottom of the scroll: new rows stay out of the list whil
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.ok(byClass(sidebar, "act-paused").length > 0, "paused");
+  assert.ok(byClass(sidebar, "act-mode-still").length > 0, "paused: the mark reads Still");
   activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 5, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "held one" }] });
   activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 6, ts: iso(T0 + 4100), kind: "message", role: "assistant", parts: [{ type: "text", text: "held two" }] });
   await b.tick(5000);
@@ -3042,20 +3044,20 @@ test("A29 the stream bar sticks on a layer tall enough to stick in: the sticky n
   assert.doesNotMatch(CSS, /act-stream-slot/, "no extra layer is left around the bar");
 });
 
-test("A29b the last glyphs are squares and CSS arrows: following a pulsing ok square, paused a warn outline, the folded row the card's chevron", async () => {
+test("A29b no glyph characters in the stream: the mark is a word (Moving / Still), the folded row carries the card's chevron", async () => {
   const { feed } = await openedFeed("run_x", everyType());
   const root = region();
   paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
   assert.ok(!/[●❚▸]/.test(root.textContent), "no glyph characters anywhere in the stream");
-  assert.equal(byClass(root, "act-follow")[0].children[0].className, "sym sym-live", "following: the live square (the words beside it carry the meaning)");
-  assert.ok(byClass(root, "act-follow")[0].children[0].getAttribute("aria-hidden") === "true", "the square is silent next to its words");
+  assert.equal(byClass(root, "act-mode")[0].textContent, "Moving", "following: the mark is a word, no square beside it");
+  assert.equal(byClass(root, "act-follow").length, 0, "the old follow line (square + words) is gone");
   const fold = byClass(root, "act-fold")[0];
   assert.ok(fold, "a folded run is on screen");
   assert.equal(byClass(fold, "chev").length, 1, "the folded row carries the CSS chevron, like a card disclosure");
   feed.pause("scroll");
   const root2 = region();
   paintActivity(root2, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
-  assert.equal(byClass(root2, "act-follow")[0].children[0].className, "sym sym-paused", "paused: the warn outline square");
+  assert.equal(byClass(root2, "act-mode")[0].textContent, "Still", "paused: the mark reads Still");
 });
 
 test("A29c an explicit Load-older button sits at the list's end: the way down that does not depend on the panel scrolling at all", async () => {
@@ -3125,28 +3127,28 @@ test("A33 coming back to the Activity tab re-judges following from the panel's s
   const b = await bootActivityApp(t, { runId: "run_back", snapshot, listBodies, detail, activityEvents });
   const sidebar = b.elements.sidebar;
   const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
-  const followLine = () => byClass(sidebar, "act-follow")[0].textContent;
+  const followLine = () => byClass(sidebar, "act-mode")[0].textContent;
   // Scrolled to the middle: paused.
   sidebar.scrollTop = 40;
   sidebar.scrollHeight = 1000;
   sidebar.clientHeight = 100;
   b.scroll();
   await b.tick();
-  assert.match(followLine(), /Paused/);
+  assert.equal(followLine(), "Still");
   // To Brief and back: the panel is still mid-scroll, so paused is the truth — and the view is not pulled anywhere.
   b.clickOn(tab("Deliverable"));
   await b.tick();
   b.clickOn(tab("Activity"));
   await b.tick();
   assert.equal(sidebar.scrollTop, 40, "the view was not pulled to the top");
-  assert.match(followLine(), /Paused/, "mid-panel: paused stands");
+  assert.equal(followLine(), "Still", "mid-panel: paused stands");
   // Back at the top: coming back follows again.
   sidebar.scrollTop = 0;
   b.clickOn(tab("Deliverable"));
   await b.tick();
   b.clickOn(tab("Activity"));
   await b.tick();
-  assert.match(followLine(), /following/, "at the top: following");
+  assert.equal(followLine(), "Moving", "at the top: following");
   assert.equal(sidebar.scrollTop, 0);
 });
 
@@ -3489,7 +3491,9 @@ test("M2 only properties that do not trigger reflow move: transitions never name
   assert.match(MOTION, /\.sym-run::before \{ animation: sym-pulse 1570ms var\(--ease\) infinite; \}/);
   assert.match(MOTION, /\.sym-run::after \{ animation: sym-pulse 1570ms var\(--ease\) -785ms infinite; \}/, "two rings, half a period apart (a phase offset, not a stagger)");
   assert.doesNotMatch(MOTION, /\.wcard/, "the wide cards are gone (235b compact rows): no card motion left behind");
-  assert.doesNotMatch(CSS, /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing gets a shadow");
+  // The one shadow in the sheet is the floating filter menu's (236c), drawn with --pop-shadow.
+  assert.doesNotMatch(CSS.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
+  assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
 });
 
 test("M4 the sidebar's new events: only the rows new since the last draw carry the 120 ms fade (no stagger), and a following append asks to scroll to the top", async () => {
@@ -3516,4 +3520,314 @@ test("M4 the sidebar's new events: only the rows new since the last draw carry t
   // A redraw with no new rows: nothing carries the class again.
   renderActivity(second, "en", recorder(), SUI(), root);
   assert.equal(byClass(root, "act-in").length, 0, "only the draw that added the row animates it");
+});
+
+// =====================================================================
+// N) BATCH 236c — the row head, the 动 / 静 mark, Markdown in worker words
+// =====================================================================
+
+const localMs = (y, mo, d, hh = 11, mm = 51, ss = 29) => new Date(y, mo, d, hh, mm, ss).getTime();
+const mdOf = (src) => markdown.renderMarkdown(src, nodeOf);
+const firstClass = (node) => node.className.split(" ")[0];
+
+test("N1 the head line of a row reads time, event number, then the type at the right edge; the body is its own line below", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const vm = activity.buildActivityView(feed.get());
+  const { root } = renderActivity(vm);
+  const msg = rowByKey(root, "event:2");
+  assert.deepEqual(msg.children.map(firstClass), ["act-meta", "act-body"], "the head line, then the body line");
+  const head = byClass(msg, "act-meta")[0];
+  assert.deepEqual(head.children.map(firstClass), ["act-time", "act-seq", "act-code"], "time, then event number, then type");
+  assert.match(head.children[0].textContent, /^(\d\d-\d\d )?\d\d:\d\d:\d\d$/);
+  assert.equal(head.children[1].textContent, "#0002");
+  assert.equal(head.children[2].textContent, "MSG");
+  // The same order on a state row and on a folded run (its time is its first event's).
+  for (const key of ["event:7", "fold:ok:8"]) {
+    const meta = byClass(rowByKey(root, key), "act-meta")[0];
+    assert.deepEqual(meta.children.map(firstClass), ["act-time", "act-seq", "act-code"], key);
+  }
+  // A mark on the number (reused number) stays between the number and the type: the type is last on the line.
+  const marked = { ...vm, rows: vm.rows.map((row) => (row.key === "event:2" ? { ...row, seqState: "conflict" } : row)) };
+  const markedHead = byClass(rowByKey(renderActivity(marked).root, "event:2"), "act-meta")[0];
+  assert.deepEqual(markedHead.children.map(firstClass), ["act-time", "act-seq", "tag", "act-code"]);
+  // CSS: the type takes the free space to its left, so it ends on the right edge of the same line.
+  assert.match(cssRule(".act-meta .act-code"), /margin-left:\s*auto/);
+  assert.match(cssRule(".act-meta"), /display:\s*flex/);
+});
+
+test("N2 a clock time carries its date once it is not today; the rows use it", async (t) => {
+  const now = localMs(2026, 11, 7, 12, 0, 0);
+  const fmt = i18nAll.formatEventTime;
+  assert.equal(typeof fmt, "function", "the shared formatter exists");
+  assert.equal(fmt(localMs(2026, 11, 7), now), "11:51:29", "today: the bare clock");
+  assert.equal(fmt(localMs(2026, 11, 6), now), "12-06 11:51:29", "another day: month-day in front");
+  assert.equal(fmt(localMs(2026, 11, 6, 23, 59, 59), localMs(2026, 11, 7, 0, 0, 1)), "12-06 23:59:59", "two seconds across midnight is still another day");
+  assert.equal(fmt(localMs(2025, 11, 30), now), "2025-12-30 11:51:29", "another year: the year too");
+  assert.equal(fmt(Number.NaN, now), "--:--:--");
+  // The drawn rows: the clock of today, the date of an older event.
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const b = transcript("run_days");
+  say(b, localMs(2026, 11, 6), "yesterday");
+  say(b, localMs(2026, 11, 7), "today");
+  const { feed } = await openedFeed("run_days", b.events);
+  const { root } = renderActivity(activity.buildActivityView(feed.get()));
+  const timeOf = (key) => byClass(rowByKey(root, key), "act-time")[0].textContent;
+  assert.equal(timeOf("event:2"), "12-06 11:51:29");
+  assert.equal(timeOf("event:3"), "11:51:29");
+});
+
+test("N3 the 动 / 静 mark closes the filter row; it is a mark, not a switch: 静 returns to 动, 动 does nothing", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const actions = recorder();
+  const { root } = renderActivity(activity.buildActivityView(feed.get()), "zh", actions);
+  const row = byClass(root, "act-filter")[0];
+  const mark = row.children[row.children.length - 1];
+  assert.equal(mark.tag, "button");
+  assert.equal(firstClass(mark), "act-mode");
+  assert.equal(mark.textContent, "动");
+  assert.equal(mark.getAttribute("type"), "button");
+  assert.ok(mark.getAttribute("data-fk"), "a focus key");
+  assert.equal(mark.getAttribute("title"), STRINGS.zh["sb.a.mode.movingTip"], "hovering says what it means");
+  assert.ok(STRINGS.zh["sb.a.mode.movingTip"].length > 4);
+  assert.equal(byClass(root, "act-follow").length, 0, "the old 'following' line and its square are gone");
+  assert.ok(!/跟随中|已暂停/.test(root.textContent));
+  mark.click();
+  assert.deepEqual(actions.calls, [], "a click on 动 does nothing");
+
+  feed.pause("scroll");
+  const stillActions = recorder();
+  const still = renderActivity(activity.buildActivityView(feed.get()), "zh", stillActions).root;
+  const stillMark = byClass(still, "act-mode")[0];
+  assert.equal(stillMark.textContent, "静");
+  assert.ok(stillMark.className.split(" ").includes("act-mode-still"));
+  assert.equal(stillMark.getAttribute("title"), STRINGS.zh["sb.a.mode.stillTip"]);
+  assert.equal(byClass(still, "act-filter")[0].children.at(-1), stillMark, "still the last control of the row");
+  stillMark.click();
+  assert.deepEqual(stillActions.calls, [["resumeActivity"]], "a click on 静 does what the 'N new' button does");
+  // English words too, and the old follow words left the string table.
+  const en = renderActivity(activity.buildActivityView(feed.get()), "en").root;
+  assert.equal(byClass(en, "act-mode")[0].textContent, STRINGS.en["sb.a.mode.still"]);
+  for (const lang of ["en", "zh"]) {
+    assert.equal(STRINGS[lang]["sb.a.following"], undefined, `${lang}: the 'following' words are gone`);
+    assert.equal(STRINGS[lang]["sb.a.paused"], undefined, `${lang}: the 'paused' words are gone`);
+  }
+  // CSS: 动 is outlined in the good colour, 静 in the attention colour.
+  assert.match(cssRule(".act-mode"), /border:\s*1\.5px solid var\(--ok\)/);
+  assert.match(cssRule(".act-mode"), /color:\s*var\(--ok\)/);
+  assert.match(cssRule(".act-mode"), /margin-left:\s*auto/);
+  assert.match(cssRule(".act-mode-still"), /border-color:\s*var\(--warn\)/);
+  assert.match(cssRule(".act-mode-still"), /color:\s*var\(--warn\)/);
+});
+
+async function modeApp(t, runId, activityEvents) {
+  const run = snapRun(runId, {
+    state: "running", terminal: false, liveness: "progress", stage: "active",
+    startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
+  });
+  const snapshot = snapshotOf({ runs: [run] });
+  const bodies = await chain(snapshot);
+  const listBodies = new Map([["/api/overview", bodies.overview], ["/api/workers", bodies.workers], ["/api/attention", bodies.attention]]);
+  const detailEvents = liveTranscript(runId).events;
+  const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
+  return bootActivityApp(t, { runId, snapshot, listBodies, detail, activityEvents });
+}
+const pushSay = (events, seq, text) => events.push({ type: "run.event", runId: events[0].runId, agentId: "glm-pro", seq, ts: iso(T0 + 1000 * seq), kind: "message", role: "assistant", parts: [{ type: "text", text }] });
+
+test("N4 动 → 静 → 动 in the app: leaving the top is 静 at once and the list holds still; the floating hint, scrolling back and a click on 静 each bring 动 back; a click on 动 does nothing", async (t) => {
+  const events = liveTranscript("run_mode").events;
+  const b = await modeApp(t, "run_mode", events);
+  const sidebar = b.elements.sidebar;
+  const list = byClass(sidebar, "act-list")[0];
+  const mark = () => byClass(sidebar, "act-mode")[0];
+  const away = (top) => { sidebar.scrollTop = top; sidebar.scrollHeight = 1000; sidebar.clientHeight = 100; b.scroll(); };
+
+  // 动 is the default; a click on it changes nothing (no state, no scroll, no request).
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
+  const calls = b.calls.length;
+  b.clickOn(mark());
+  await b.tick();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
+  assert.equal(sidebar.scrollTop, 0);
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
+  assert.equal(b.calls.slice(calls).filter((c) => String(c.url).includes("activity")).length, 0, "no request came from the click");
+
+  // New events at the top while 动.
+  pushSay(events, 4, "first live");
+  await b.tick(5000);
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:4");
+
+  // Leaving the top: 静 at once (before any poll); new events wait and the hint floats.
+  away(40);
+  await settle();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
+  assert.ok(mark().className.split(" ").includes("act-mode-still"));
+  pushSay(events, 5, "held one");
+  await b.tick(5000);
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:4", "the list does not move");
+  const pill = byClass(sidebar, "act-new-btn")[0];
+  assert.equal(pill.textContent, "↑ 1 new events");
+  assert.ok(byClass(sidebar, "act-stream")[0].contains(pill), "the hint lives in the sticky bar at the top");
+  assert.ok(!byClass(sidebar, "act-scroll")[0].contains(pill), "and not among the rows");
+
+  // The hint brings 动 back and the held rows in.
+  b.clickOn(pill);
+  await b.tick();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:5");
+  assert.equal(sidebar.scrollTop, 0);
+
+  // Scrolling back to the top by hand does the same.
+  away(40);
+  await settle();
+  pushSay(events, 6, "held two");
+  await b.tick(5000);
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
+  sidebar.scrollTop = 0;
+  b.scroll();
+  await b.tick();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
+  assert.equal(list.children[0].getAttribute("data-act-key"), "event:6", "what was held joined the list");
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
+
+  // A click on 静 returns to the top and 动 — even with nothing held.
+  away(60);
+  await settle();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "nothing is waiting");
+  b.clickOn(mark());
+  await b.tick();
+  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
+  assert.equal(sidebar.scrollTop, 0, "the click brought the reader back to the newest");
+});
+
+test("N5 the 'N new events' hint floats over the list: absolute under the sticky bar, it pushes nothing; it rises 10px while fading in (#151) and the reduced-motion rule turns it off", () => {
+  const rule = cssRule(".act-new-btn");
+  assert.match(rule, /position:\s*absolute/, "it floats; the rows below do not move for it");
+  assert.match(cssRule(".act-stream"), /position:\s*sticky/, "its anchor sticks to the top while the panel scrolls");
+  assert.match(rule, /animation:\s*act-pill-in\s+250ms\s+var\(--ease\)/);
+  assert.match(CSS, /@keyframes act-pill-in\s*\{[^}]*from\s*\{[^}]*opacity:\s*0[^}]*transform:\s*translateY\(10px\)/);
+  const reducedAt = CSS.indexOf("@media (prefers-reduced-motion: reduce)");
+  assert.ok(reducedAt > 0 && /animation:\s*none\s*!important/.test(CSS.slice(reducedAt)), "reduced motion turns every animation off");
+});
+
+test("N6 Markdown: each structure the dashboard knows becomes its own element, built from text nodes only", () => {
+  const src = [
+    "# One", "## Two", "### Three", "#### Four stays text", "",
+    "plain line a", "plain line b", "",
+    "- x", "- y", "", "1. first", "2. second", "",
+    "> quoted words", "",
+    "```", "keep **this** <b>as is</b>", "  indented", "```", "",
+    "| name | n |", "|---|---|", "| a | **2** |", "| b | `c` |", "",
+    "A **bold** word, `inline` code and [a link](https://example.com/a?b=1).",
+  ].join("\n");
+  const root = mdOf(src);
+  assert.equal(firstClass(root), "md", "one container");
+  const text = (tag) => byTag(root, tag).map((n) => n.textContent);
+  assert.deepEqual(text("h1"), ["One"]);
+  assert.deepEqual(text("h2"), ["Two"]);
+  assert.deepEqual(text("h3"), ["Three"]);
+  assert.ok(root.textContent.includes("#### Four stays text"), "four hashes are not a heading: the words stay as written");
+  assert.deepEqual(text("ul"), ["xy"]);
+  assert.deepEqual(byTag(byTag(root, "ul")[0], "li").map((n) => n.textContent), ["x", "y"]);
+  assert.deepEqual(byTag(byTag(root, "ol")[0], "li").map((n) => n.textContent), ["first", "second"]);
+  assert.deepEqual(text("blockquote"), ["quoted words"]);
+  const pre = byTag(root, "pre")[0];
+  assert.equal(pre.textContent, "keep **this** <b>as is</b>\n  indented", "a code block is its text, untouched");
+  assert.equal(byTag(pre, "code").length, 1);
+  const table = byTag(root, "table")[0];
+  assert.deepEqual(byTag(table, "th").map((n) => n.textContent), ["name", "n"]);
+  assert.deepEqual(byTag(table, "td").map((n) => n.textContent), ["a", "2", "b", "c"]);
+  assert.equal(byTag(byTag(table, "td")[1], "b").length, 1, "bold works inside a cell");
+  assert.equal(byTag(byTag(table, "td")[3], "code").length, 1, "and so does inline code");
+  assert.equal(firstClass(table.parent), "md-scroll", "a table lives in its own horizontal scroller");
+  const para = byTag(root, "p").find((n) => n.textContent.startsWith("A "));
+  assert.deepEqual(byTag(para, "b").map((n) => n.textContent), ["bold"]);
+  assert.deepEqual(byTag(para, "code").map((n) => n.textContent), ["inline"]);
+  const link = byTag(para, "a")[0];
+  assert.deepEqual([link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")], ["a link", "https://example.com/a?b=1", "_blank", "noopener noreferrer"]);
+  assert.equal(byTag(root, "a").length, 1, "the only link is the one the words wrote");
+  assert.equal(byTag(root, "script").length + byTag(root, "img").length, 0);
+  // Empty words, one line, and a line that only looks like a heading all terminate and keep their words.
+  assert.equal(mdOf("").children.length, 0);
+  assert.equal(mdOf("#hashtag").textContent, "#hashtag");
+  assert.equal(mdOf("one line").children.length, 1);
+});
+
+test("N7 Markdown: what is inside backticks is never formatted; a javascript: link is no link; markup is text; an unclosed or unrecognised shape stays as written", () => {
+  const code = mdOf("`**not bold** [x](https://example.com)`");
+  assert.deepEqual(byTag(code, "code").map((n) => n.textContent), ["**not bold** [x](https://example.com)"]);
+  assert.equal(byTag(code, "b").length, 0, "no bold inside inline code");
+  assert.equal(byTag(code, "a").length, 0, "no link inside inline code");
+  const mixed = mdOf("**a** `b **c** d` **e**");
+  assert.deepEqual(byTag(mixed, "b").map((n) => n.textContent), ["a", "e"]);
+  assert.deepEqual(byTag(mixed, "code").map((n) => n.textContent), ["b **c** d"]);
+
+  const bad = "[click me](javascript:alert(1)) and [ftp](ftp://example.com/x) and [rel](/local/path) and [data](data:text/html,x)";
+  const links = mdOf(bad);
+  assert.equal(byTag(links, "a").length, 0, "only http(s):// makes a link");
+  assert.equal(links.textContent, bad, "the words are shown exactly as written");
+  const ok = mdOf("[plain](http://example.com/x) and [secure](https://example.com/y)");
+  assert.deepEqual(byTag(ok, "a").map((n) => n.getAttribute("href")), ["http://example.com/x", "https://example.com/y"]);
+  for (const a of byTag(ok, "a")) assert.deepEqual([a.getAttribute("target"), a.getAttribute("rel")], ["_blank", "noopener noreferrer"]);
+
+  const evil = "<script>alert(1)</script> <img src=x onerror=alert(2)> & <b>x</b>";
+  const evilRoot = mdOf(evil);
+  assert.equal(evilRoot.textContent, evil, "markup is drawn as the characters it is");
+  assert.equal(byTag(evilRoot, "script").length + byTag(evilRoot, "img").length + byTag(evilRoot, "b").length, 0);
+  const evilBlock = mdOf(`\`\`\`\n${evil}\n\`\`\``);
+  assert.equal(byTag(evilBlock, "pre")[0].textContent, evil);
+
+  // An unclosed fence is code to the end; a table needs its rule line; a lone pipe line is words.
+  assert.equal(byTag(mdOf("```\nopen\nstill code"), "pre")[0].textContent, "open\nstill code");
+  assert.equal(byTag(mdOf("| a | b |\n| c | d |"), "table").length, 0, "no rule line, no table");
+  assert.equal(mdOf("| a | b |\n| c | d |").textContent.replace(/\s+/g, " "), "| a | b | | c | d |");
+  assert.equal(byTag(mdOf("1) not a list"), "ol").length, 0);
+  // Lines of one paragraph keep their line breaks (a worker's plain lines are not run together).
+  assert.equal(byTag(mdOf("line a\nline b"), "p")[0].textContent, "line a\nline b");
+  assert.match(cssRule(".md p"), /white-space:\s*pre-line/);
+});
+
+test("N8 Markdown scrolls inside its own boxes: tables and code blocks never widen the page", () => {
+  assert.match(cssRule(".md-scroll"), /overflow-x:\s*auto/);
+  assert.match(cssRule(".md-scroll"), /max-width:\s*100%/);
+  assert.match(cssRule(".md pre"), /overflow-x:\s*auto/);
+  assert.match(cssRule(".md pre"), /max-width:\s*100%/);
+  assert.match(cssRule(".md"), /overflow-wrap:\s*anywhere/);
+  assert.match(cssRule(".md"), /min-width:\s*0/);
+  assert.match(cssRule(".md th, .md td"), /border:\s*1px solid var\(--line2\)/);
+  assert.match(cssRule(".md blockquote"), /border-left:\s*2px solid var\(--accent-line\)/);
+  assert.match(cssRule(".md h2"), /color:\s*var\(--accent\)/);
+});
+
+test("N9 a worker's message is drawn as Markdown: headings, lists, code and bold are elements; the excerpt's 'more' stays; other rows stay plain", async () => {
+  const b = transcript("run_md");
+  say(b, T0 + 1000, "# Plan\n- step **one**\n- step `two`\nsee [docs](https://example.com/d)\n```\nnpm test\n```\ntail 8\ntail 9");
+  b.clock(T0 + 2000).add("run.event", { kind: "command", command: "echo **x**", toolCallId: "c1", exitCode: 0 });
+  const { feed } = await openedFeed("run_md", b.events);
+  const vm = activity.buildActivityView(feed.get());
+  const { root } = renderActivity(vm);
+  const row = rowByKey(root, "event:2");
+  const md = byClass(row, "md")[0];
+  assert.ok(md, "the message body is a Markdown block");
+  assert.equal(byClass(row, "act-body")[0].children[0].children[0], md, "inside the message's own box");
+  assert.deepEqual(byTag(md, "h1").map((n) => n.textContent), ["Plan"]);
+  assert.deepEqual(byTag(byTag(md, "ul")[0], "li").map((n) => n.textContent), ["step one", "step two"]);
+  assert.equal(byTag(md, "b").length, 1);
+  assert.equal(byTag(md, "a").length, 1, "an external link is the one place an <a> may appear");
+  assert.equal(byTag(md, "pre")[0].textContent, "npm test");
+  assert.ok(byClass(row, "act-more").length === 1, "the excerpt still offers the rest");
+  assert.equal(byClass(row, "act-line").length, 0, "no plain line blocks for a message any more");
+  // A command's words are never Markdown.
+  const cmd = rowByKey(root, "event:3");
+  assert.equal(byClass(cmd, "md").length, 0);
+  assert.match(cmd.textContent, /echo \*\*x\*\*/);
+
+  // The opened full text of a message is Markdown too, with the pager still under it.
+  assert.equal(feed.openFull("event:2"), true);
+  await settle();
+  const full = renderActivity(activity.buildActivityView(feed.get())).root;
+  const block = byClass(rowByKey(full, "event:2"), "act-full-block")[0];
+  assert.ok(byClass(block, "md").length === 1 && byTag(block, "h1").length === 1, "the full text is drawn as Markdown");
+  assert.equal(byClass(block, "act-pager").length, 1);
+  assert.equal(byTag(block, "pre").length, 1, "the only <pre> is the Markdown code block");
 });

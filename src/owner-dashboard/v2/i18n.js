@@ -278,8 +278,6 @@ const EN = {
   "sb.a.filter.messages": "Messages",
   "sb.a.filter.commands": "Commands",
   "sb.a.filter.errors": "Errors",
-  "sb.a.following": "Newest first · following",
-  "sb.a.paused": "Paused · scroll to top to resume",
   "sb.a.newEvents": "↑ {n} new events",
   "sb.a.newEventsPlus": "↑ {n}+ new events",
   "sb.a.newEventsHole": "some events in between were not loaded",
@@ -439,6 +437,19 @@ const EN = {
   "ago.hour": "{n}h ago",
   "ago.day": "{n}d ago",
   "ago.now": "just now",
+  // 236c
+  "sb.a.mode.moving": "Moving",
+  "sb.a.mode.still": "Still",
+  "sb.a.mode.movingTip": "Moving: new events show up at the top by themselves.",
+  "sb.a.mode.stillTip": "Still: you are reading further down, so new events wait. Click to jump to the newest.",
+  "dd.type": "Type",
+  "dd.status": "Result",
+  "dd.project": "Project",
+  "dd.lane": "AI",
+  "dd.all.type": "All types",
+  "dd.all.status": "All results",
+  "dd.all.project": "All projects",
+  "dd.all.lane": "All AIs",
 };
 
 /** The dial's clock format: mm:ss under an hour, h:mm:ss above; unreadable is empty. */
@@ -712,8 +723,6 @@ const ZH = {
   "sb.a.filter.messages": "说",
   "sb.a.filter.commands": "动手",
   "sb.a.filter.errors": "出错",
-  "sb.a.following": "最新在上 · 跟随中",
-  "sb.a.paused": "已暂停 · 回到顶部继续",
   "sb.a.newEvents": "↑ {n} 条新动态",
   "sb.a.newEventsPlus": "↑ {n}+ 条新动态",
   "sb.a.newEventsHole": "中间有未载入的事件",
@@ -873,6 +882,19 @@ const ZH = {
   "ago.hour": "{n} 小时前",
   "ago.day": "{n} 天前",
   "ago.now": "刚刚",
+  // 236c
+  "sb.a.mode.moving": "动",
+  "sb.a.mode.still": "静",
+  "sb.a.mode.movingTip": "动：新动态会自动出现在最上面",
+  "sb.a.mode.stillTip": "静：你在往下看，新动态先攒着；点这里回到最新",
+  "dd.type": "类型",
+  "dd.status": "结果",
+  "dd.project": "项目",
+  "dd.lane": "AI",
+  "dd.all.type": "全部类型",
+  "dd.all.status": "全部结果",
+  "dd.all.project": "全部项目",
+  "dd.all.lane": "全部 AI",
 };
 
 export const STRINGS = Object.freeze({ en: Object.freeze(EN), zh: Object.freeze(ZH) });
@@ -944,4 +966,19 @@ export function formatClockSeconds(ms) {
   if (Number.isNaN(date.getTime())) return "--:--:--";
   const two = (n) => String(n).padStart(2, "0");
   return `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+}
+
+/**
+ * The clock of an event (HH:MM:SS), with its date in front once it is not today: "12-06 11:51:29", and the
+ * year too when it is not this year's. `nowMs` is the reader's clock. Unreadable -> "--:--:--".
+ */
+export function formatEventTime(ms, nowMs = Date.now()) {
+  const clock = formatClockSeconds(ms);
+  if (typeof ms !== "number" || !Number.isFinite(ms) || Number.isNaN(new Date(ms).getTime())) return clock;
+  const date = new Date(ms);
+  const now = new Date(nowMs);
+  if (date.toDateString() === now.toDateString()) return clock;
+  const two = (n) => String(n).padStart(2, "0");
+  const day = `${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return `${date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}-`}${day} ${clock}`;
 }

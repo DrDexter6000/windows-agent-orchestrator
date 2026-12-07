@@ -330,7 +330,7 @@ const V2_CSP = SAFE_HEADERS["content-security-policy"].replace("img-src 'self' d
 // "/v2/" (src/owner-dashboard/v2/index.html) plus one fixed route per module:
 // src/owner-dashboard/v2/app.js, api.js, i18n.js, model.js, store.js, views.js,
 // styles.css, activity.js, activityview.js, workers.js, detail.js, artifacts.js,
-// workersview.js and sidebarview.js. "/v2/index.html" is NOT a route.
+// workersview.js, sidebarview.js and markdown.js. "/v2/index.html" is NOT a route.
 // 145a: "/" and "/index.html" are redirects to "/v2/" (LEGACY_REDIRECTS) and
 // the legacy index.html / app.js / styles.css are no longer loaded or served.
 // A /v2 file is served only when the RAW request path is clean (equal to the parsed
@@ -357,6 +357,7 @@ const STATIC_ASSETS = Object.freeze([
   { route: "/v2/artifacts.js", file: "v2/artifacts.js", type: JS },
   { route: "/v2/detail.js", file: "v2/detail.js", type: JS },
   { route: "/v2/i18n.js", file: "v2/i18n.js", type: JS },
+  { route: "/v2/markdown.js", file: "v2/markdown.js", type: JS },
   { route: "/v2/model.js", file: "v2/model.js", type: JS },
   { route: "/v2/sidebarview.js", file: "v2/sidebarview.js", type: JS },
   { route: "/v2/store.js", file: "v2/store.js", type: JS },

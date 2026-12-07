@@ -1301,11 +1301,13 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["setFilter", "setQuery", "toggleStarting", "openRun", "openWorker", "closeRun", "closeWorker", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "navigate", "clearFilter", "toggleCardFold", "toggleMenu"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["setFilter", "setQuery", "toggleStarting", "openRun", "openWorker", "closeRun", "closeWorker", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "navigate", "clearFilter", "toggleCardFold", "toggleMenu", "toggleDropdown", "closeDropdown"].map((n) => [n, rec(n)])),
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
-const pageOf = (vm, lang = "en", actions = recorder()) => { const root = region(); renderWorkersPage(root, vm, lang, actions); return { root, actions }; };
+const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
+const triggerOf = (root, key) => byClass(root, "wk-ddt").find((n) => n.getAttribute("data-fk") === "dd:" + key);
+const itemsOfMenu = (root) => byClass(root, "wk-ddm")[0]?.children ?? [];
 const cardsIn = (root) => byClass(root, "wcard-btn");
 const cardByRun = (root, runId) => cardsIn(root).find((n) => n.getAttribute("data-fk") === `card:${runId}`);
 const line = (card, n) => byClass(card, n === 1 ? "wcard-l1" : "wcard-l2")[0].textContent;
@@ -1369,37 +1371,41 @@ test("V2 the open run's row is marked; the mark follows the fragment and a langu
   assert.equal(rowsIn(zh).length, rowsIn(root).length, "same rows in the same order");
 });
 
-test("V3 the controls: two chip rows (type, status) with All until picked, two dropdowns (project, lane); set extras are labelled chips that clear one by one; both languages; the search is not a filter", async () => {
+test("V3 the controls: one line of four dropdown triggers (type, result, project, AI), each with its thin menu — All … first; a chosen value shows on its trigger; health is the one chip left; both languages; the search is not a filter", async () => {
   const bare = pageOf(await listOf()).root;
-  assert.deepEqual(byTag(bare, "select").map((n) => n.getAttribute("aria-label")), ["Project", "Lane"]);
+  assert.deepEqual(byClass(bare, "wk-ddt").map((n) => n.textContent), ["Type", "Result", "Project", "AI"]);
   assert.equal(byClass(bare, "chip").length, 0);
-  assert.deepEqual(find(byTag(bare, "select")[1], (n) => n.tag === "option").map((n) => n.textContent), ["Lane", "astra", "deepseek-flash", "glm-pro", "kimi", "opus", "sol"], "the lanes that are listed, sorted");
-  assert.deepEqual(find(byTag(bare, "select")[0], (n) => n.tag === "option").map((n) => n.textContent), ["Project", "docs-site", "shop-api"]);
-  // The chip rows: All + the values; exactly one pressed per row until the Owner picks.
-  const chips = byClass(bare, "fchip");
-  const statuses = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("status:"));
-  const types = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("type:"));
-  assert.deepEqual(statuses.map((c) => c.textContent), ["All", "Running", "Awaiting decision", "Completed", "Failed", "Stopped"]);
-  assert.equal(types.length, model.TASK_TYPES.length + 1, "All + every type");
-  assert.equal(chips.filter((c) => c.getAttribute("aria-pressed") === "true").length, 2, "the two All chips");
-  // Clicking writes the filter; clicking All clears it.
+  assert.equal(byTag(bare, "select").length + byClass(bare, "fchip").length, 0, "no native selects, no chip rows");
+  assert.equal(byClass(bare, "wk-ddm").length, 0, "menus are drawn only while open");
+  // Each menu: All first, then the values; the lane menu lists the lanes that are listed, sorted.
+  const menuWords = async (key, view = workers.emptyView()) => itemsOfMenu(pageOf(await listOf(view), "en", recorder(), key).root).map((n) => n.textContent);
+  assert.deepEqual(await menuWords("lane"), ["All AIs", "astra", "deepseek-flash", "glm-pro", "kimi", "opus", "sol"]);
+  assert.deepEqual(await menuWords("project"), ["All projects", "docs-site", "shop-api"]);
+  assert.deepEqual(await menuWords("status"), ["All results", "Running", "Awaiting decision", "Completed", "Failed", "Stopped"]);
+  assert.equal((await menuWords("type")).length, model.TASK_TYPES.length + 1, "All + every type");
+  // Clicking writes the filter; All … clears it.
   const actions = recorder();
-  const withActions = region();
-  renderWorkersPage(withActions, await listOf(), "en", actions);
-  byClass(withActions, "fchip").find((c) => c.textContent === "Research").click();
-  byClass(withActions, "fchip").find((c) => c.getAttribute("data-hk") === "type:all").click();
+  const open = pageOf(await listOf(), "en", actions, "type");
+  assert.equal(itemsOfMenu(open.root)[0].textContent, "All types");
+  itemsOfMenu(open.root).find((c) => c.textContent === "Research").click();
+  itemsOfMenu(open.root)[0].click();
   assert.deepEqual(actions.calls.splice(0), [["setFilter", "type", "research"], ["setFilter", "type", null]]);
-  // Set project / lane / health are labelled chips (by NAME for a project), one clear button each.
+  triggerOf(open.root, "lane").click();
+  assert.deepEqual(actions.calls.splice(0), [["toggleDropdown", "lane"]]);
+  // A chosen project / lane shows on its trigger (by NAME for a project), outlined; health stays a chip with its cross.
   const view = { ...workers.emptyView("shop-api"), lane: "opus", health: "silent" };
   const vm = await listOf(view);
   const { root, actions: a2 } = pageOf(vm);
-  assert.deepEqual(byClass(root, "chip").map((n) => n.textContent), ["Project: shop-api✕", "Lane: opus✕", "Health: silent✕"]);
+  assert.deepEqual(byClass(root, "wk-ddt").map((n) => n.textContent), ["Type", "Result", "shop-api", "opus"]);
+  assert.deepEqual(byClass(root, "wk-dd").map((n) => n.getAttribute("data-set")), [null, null, "true", "true"]);
+  assert.deepEqual(byClass(root, "chip").map((n) => n.textContent), ["Health: silent✕"]);
   const clears = byClass(root, "chip-x");
-  assert.deepEqual(clears.map((n) => n.getAttribute("aria-label")), ["Clear this filter (Project)", "Clear this filter (Lane)", "Clear this filter (Health)"]);
-  clears[1].click();
-  assert.deepEqual(a2.calls.splice(0), [["setFilter", "lane", null]], "each chip clears only itself");
+  assert.deepEqual(clears.map((n) => n.getAttribute("aria-label")), ["Clear this filter (Health)"]);
+  clears[0].click();
+  assert.deepEqual(a2.calls.splice(0), [["setFilter", "health", null]], "the chip clears only itself");
   const zh = pageOf(vm, "zh").root;
-  assert.deepEqual(byClass(zh, "chip").map((n) => n.textContent), ["项目：shop-api✕", "车道：opus✕", "健康：静默✕"]);
+  assert.deepEqual(byClass(zh, "wk-ddt").map((n) => n.textContent), ["类型", "结果", "shop-api", "opus"]);
+  assert.deepEqual(byClass(zh, "chip").map((n) => n.textContent), ["健康：静默✕"]);
   assert.equal(workers.hasFilters(view), true);
   // A filtered list says how much of it is shown, and an empty result says so.
   assert.match(root.textContent, /\d+ of \d+ shown/);
@@ -1442,7 +1448,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   // Redrawing the rest (filters, list) does not rebuild it either.
   renderWorkersPage(root, await listOf({ ...workers.emptyView(), q: "aaaa", lane: "opus" }), "en", actions);
   assert.equal(byTag(root, "input")[0], input);
-  assert.equal(byClass(root, "chip").length, 1, "the chip changed, the box did not");
+  assert.equal(triggerOf(root, "lane").textContent, "opus", "the trigger changed, the box did not");
   // Not focused (back / forward / a pasted link changed the fragment): the box follows.
   fakeDocument.activeElement = null;
   renderWorkersPage(root, await listOf({ ...workers.emptyView(), q: "" }), "en", actions);
@@ -1623,7 +1629,9 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   find(root, (n) => n.tag === "button" && n.className === "seg-btn")[2].click();
   assert.deepEqual(actions.calls.pop(), ["setTab", "brief"]);
   const brief = panelRoot(vm, "en", SUI({ tab: "brief" })).root;
-  assert.equal(byClass(brief, "sb-text")[0].textContent, "# Migrate orders table\nThe task text.", "the brief, as the server bound it");
+  assert.deepEqual([byTag(byClass(brief, "md")[0], "h1")[0].textContent, byTag(byClass(brief, "md")[0], "p")[0].textContent], ["Migrate orders table", "The task text."], "the brief, as the server bound it — drawn as Markdown");
+  assert.equal(byClass(brief, "sb-text").length, 0, "no preformatted block any more");
+  assert.equal(byClass(brief, "md").length, 1);
   assert.equal(byClass(brief, "sb-panel")[0].textContent.includes("Commit"), false, "one tab at a time");
   const activity = panelRoot(vm, "en", SUI({ tab: "activity" })).root;
   assert.equal(byClass(activity, "empty")[0].textContent, "Loading…", "without a feed the tab says it is loading; the Activity test drives the real filter row and stream");
@@ -1782,7 +1790,10 @@ test("V12 text only, keyboard only: markup in a title / brief / answer is drawn 
   }
   const brief = panelRoot(vm, "en", SUI({ tab: "brief" })).root;
   assert.equal(byClass(brief, "dhead-ttl")[0].textContent, evil);
-  assert.equal(byClass(brief, "sb-text")[0].textContent, `# ${evil}\n${evil}`);
+  const briefMd = byClass(brief, "md")[0];
+  assert.equal(byTag(briefMd, "h1")[0].textContent, evil, "the heading's words are the characters they are");
+  assert.equal(byTag(briefMd, "p")[0].textContent, evil);
+  assert.equal(byTag(briefMd, "b").length + byTag(briefMd, "a").length, 0);
   // Every control, on every drawn thing.
   const drawn = [];
   const list = await listOf({ ...workers.emptyView(), run: "run_mid" });
@@ -1931,6 +1942,15 @@ async function bootApp(t, opts) {
   await tick();
   return { ...browser, tick };
 }
+const ddTrigger = (b, key) => triggerOf(b.elements.main, key);
+const ddItem = (b, key, value) => find(b.elements.main, (n) => n.getAttribute("data-fk") === `ddi:${key}:${value}`)[0];
+/** Open a trigger's menu and pick one value, through real clicks. */
+async function pickIn(b, key, value) {
+  b.clickOn(ddTrigger(b, key));
+  await b.tick();
+  b.clickOn(ddItem(b, key, value));
+  await b.tick();
+}
 const sidebarTitle = (b) => byClass(b.elements.sidebar, "dhead-ttl")[0]?.textContent ?? null;
 const detailsOf = async (ids) => new Map(await Promise.all(ids.map(async (id) => { const body = await shopDetail(id); return [id, async () => body]; })));
 const SHOP_IDS = ["run_quiet", "run_mid", "run_fresh", "run_astra", "run_kimi", "run_sol", "run_rev", "run_cont", "run_fail", "run_stop", "run_done", "run_unres", "run_docs"];
@@ -1942,7 +1962,8 @@ test("A1 a link with a worker opens its panel on load: list and panel are drawn 
   assert.equal(sidebarTitle(b), "Refactor payment module");
   assert.deepEqual(find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk")), ["row:run_mid", "row:run_fresh"], "lane=opus narrows the list");
   assert.equal(find(b.elements.main, (n) => n.getAttribute("aria-pressed") === "true" && String(n.getAttribute("data-fk") ?? "").startsWith("row:"))[0].getAttribute("data-fk"), "row:run_mid");
-  assert.deepEqual(byClass(b.elements.main, "chip").map((n) => n.textContent), ["Lane: opus✕"]);
+  assert.equal(triggerOf(b.elements.main, "lane").textContent, "opus", "the lane filter shows on its trigger");
+  assert.equal(byClass(b.elements.main, "chip").length, 0);
   const asked = b.calls.map((c) => c.url);
   assert.ok(asked.includes("/api/overview") && asked.includes("/api/workers") && asked.includes("/api/attention") && asked.includes("/api/worker?runId=run_mid"));
   assert.ok(b.calls.every((c) => c.init?.headers?.authorization === `Bearer ${TOKEN}` && !String(c.url).includes(TOKEN)), "every request carries the bearer in the header only");
@@ -2033,7 +2054,7 @@ test("A4 clicks: the empty page closes the panel; a card, a control, the panel i
   // Pick the Brief tab, then switch the language from the top bar: everything stays.
   find(b.elements.sidebar, (n) => n.className === "seg-btn")[2].click();
   await b.tick();
-  assert.equal(byClass(b.elements.sidebar, "sb-text")[0].textContent, "# Order export\nBrief of run_rev.");
+  assert.deepEqual([byTag(byClass(b.elements.sidebar, "md")[0], "h1")[0].textContent, byTag(byClass(b.elements.sidebar, "md")[0], "p")[0].textContent], ["Order export", "Brief of run_rev."]);
   b.clickOn(byClass(b.elements.topbar, "menu-btn")[0]);
   await b.tick();
   const zhButton = byClass(b.elements.topbar, "lang-btn")[1];
@@ -2042,9 +2063,9 @@ test("A4 clicks: the empty page closes the panel; a card, a control, the panel i
   await b.tick();
   assert.equal(b.location.hash, "#hist?lane=glm-pro&run=run_rev", "the language switch touches no fragment");
   assert.equal(b.elements.sidebar.attrs.has("hidden"), false, "the panel stays open");
-  assert.equal(byClass(b.elements.sidebar, "sb-text")[0].textContent, "# Order export\nBrief of run_rev.", "and so does its tab");
+  assert.equal(byTag(byClass(b.elements.sidebar, "md")[0], "h1")[0].textContent, "Order export", "and so does its tab");
   assert.equal(byClass(b.elements.sidebar, "seg-btn")[2].textContent, "任务书");
-  assert.equal(byClass(b.elements.main, "chip")[0].textContent, "车道：glm-pro✕", "and the filter");
+  assert.equal(triggerOf(b.elements.main, "lane").textContent, "glm-pro", "and the filter");
   // Inside the panel, on a card, on a chip button: no close.
   b.clickOn(byClass(b.elements.sidebar, "dhead-ttl")[0]);
   b.clickOn(byClass(b.elements.sidebar, "dhead-ttl")[0]);
@@ -2066,19 +2087,16 @@ test("A5 filters and search through the app: every change is a fragment (a histo
   const ids = () => find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk").slice(4));
   const all = ids().length;
   assert.ok(all >= 11, "the entries (a merged review once): got " + all);
-  // A select writes its filter.
-  byTag(b.elements.main, "select")[1].fire("change", { target: { value: "opus" } });
-  await b.tick();
+  // A menu pick writes its filter.
+  await pickIn(b, "lane", "opus");
   assert.equal(b.location.hash, "#hist?lane=opus");
   assert.deepEqual(ids(), ["run_mid", "run_fresh"]);
   assert.equal(b.history.pushed.at(-1), "#hist?lane=opus");
-  // A second filter (the status chip), then clearing the first chip only.
-  byClass(b.elements.main, "fchip").find((c) => c.getAttribute("data-hk") === "status:running").click();
-  await b.tick();
+  // A second filter (the result menu), then clearing the first one only (its menu's All …).
+  await pickIn(b, "status", "running");
   assert.equal(b.location.hash, "#hist?lane=opus&status=running");
-  byClass(b.elements.main, "chip-x")[0].click();
-  await b.tick();
-  assert.equal(b.location.hash, "#hist?status=running", "one chip clears itself only");
+  await pickIn(b, "lane", "all");
+  assert.equal(b.location.hash, "#hist?status=running", "one trigger clears itself only");
   // Typing: the fragment is REPLACED (no history entry per keystroke) and the list follows.
   const pushes = b.history.pushed.length;
   const input = byTag(b.elements.main, "input")[0];
@@ -2173,7 +2191,7 @@ test("G1 CSP: the /v2 files get the base policy plus ONE source — blob: in img
   const legacy = (await drive(s.handler, { url: "/health" })).headers["content-security-policy"];
   const base = directives(legacy);
   assert.deepEqual(base.get("img-src"), ["'self'", "data:"]);
-  const v2Urls = ["/v2", "/v2/", ...["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "styles.css"].map((f) => `/v2/${f}`)];
+  const v2Urls = ["/v2", "/v2/", ...["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "styles.css"].map((f) => `/v2/${f}`)];
   for (const url of v2Urls) {
     const csp = (await drive(s.handler, { url })).headers["content-security-policy"];
     const got = directives(csp);
@@ -2195,7 +2213,7 @@ test("G1 CSP: the /v2 files get the base policy plus ONE source — blob: in img
 });
 
 test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the bound brief the server sends — and still reads no session, path, cwd or raw-command field", () => {
-  const v2Code = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js"].map(codeOf).join("\n");
+  const v2Code = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js"].map(codeOf).join("\n");
   assert.match(codeOf("detail.js"), /body\.brief\.text/, "the brief reaches the panel as the server's brief.text");
   assert.match(codeOf("sidebarview.js"), /vm\.brief\.text/, "and is drawn as text");
   assert.doesNotMatch(v2Code, /\.(sessionId|serveUrl|worktreePath|cwd|rawCommand|argv|pid|transcriptPath)\b/, "no session, path or raw-command field is read in /v2");
@@ -2214,7 +2232,7 @@ test("G3 the closed request set and the single network call, with the panel's ro
   assert.match(app, /request\(path, token\)/, "the list routes come from endpointsFor");
   assert.deepEqual([...codeOf("api.js").matchAll(/(?<![A-Za-z0-9_$.])fetch\s*\(/g)].length, 1, "ONE direct network call in api.js, shared by the JSON, image, Activity and stream requests");
   assert.equal([...codeOf("api.js").matchAll(/await get\(/g)].length, 4, "...used by exactly those four request functions (145b adds the start-code exchange)");
-  const all = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "i18n.js"].map((n) => [n, codeOf(n)]);
+  const all = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "i18n.js"].map((n) => [n, codeOf(n)]);
   for (const [name, code] of all) {
     if (name !== "api.js") assert.doesNotMatch(code, /(?<![A-Za-z0-9_$.])fetch\s*\(/, `${name}: no network call`);
     assert.doesNotMatch(code, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser/, `${name}: no markup parsing`);
@@ -2223,7 +2241,7 @@ test("G3 the closed request set and the single network call, with the panel's ro
 });
 
 test("G4 blob URLs are made and revoked in one place (app.js, through the store); nothing else makes a URL, a Blob or sets a source", () => {
-  for (const name of ["activity.js", "activityview.js", "api.js", "artifacts.js", "detail.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js"]) {
+  for (const name of ["activity.js", "activityview.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js"]) {
     const code = codeOf(name);
     assert.doesNotMatch(code, /createObjectURL|revokeObjectURL|new Blob|FileReader|URL\.|window\.open|location\.href/, `${name}: no URL made here`);
     assert.doesNotMatch(code, /\.src\s*=|setAttribute\(\s*["']srcdoc/, `${name}: no assignment to a source`);
@@ -2277,7 +2295,7 @@ test("G5 the shell layout: the detail column beside the list on wide, the whole 
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, "the motion the design adds is switched off for reduced motion");
 });
 test("G6 the sources are clean: no control characters, UTF-8 only, and every backslash in a regular expression is a backslash", () => {
-  const files = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "styles.css", "index.html"];
+  const files = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "styles.css", "index.html"];
   for (const name of files) {
     const bytes = readFileSync(join(V2, name));
     const text = bytes.toString("utf8");
@@ -2645,17 +2663,18 @@ test("F7a the History controls wrap instead of overflowing: the search takes wha
   assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/, "a narrow window gives each control its own line");
   assert.match(cssRule(".wk-search"), /width:\s*100%/, "the search takes its column");
   assert.match(cssRule(".wk-search"), /min-width:\s*160px/, "and starts about 160px wide");
-  assert.match(cssRule(".wk-select"), /max-width:\s*100%/, "a dropdown never grows past its column");
-  assert.match(cssRule(".wk-select"), /min-width:\s*0/, "and may shrink below its content");
+  assert.match(cssRule(".wk-ddbar"), /flex-wrap:\s*wrap/, "the four triggers wrap");
+  assert.match(cssRule(".wk-ddm"), /position:\s*absolute/, "a menu floats: it never takes room from the list");
+  assert.match(cssRule(".wk-ddm"), /min-width:\s*100%/, "and is at least as wide as its trigger");
   // Nothing about the content can widen a control: no content-sized width, whatever the language.
-  assert.doesNotMatch(cssRule(".wk-select"), /width:\s*(auto|max-content|min-content|fit-content)/);
-  assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "the chip rows wrap");
+  assert.doesNotMatch(cssRule(".wk-ddt"), /[^-]width:\s*\d{3,}px/);
+  assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "the chip line wraps");
 });
 
-test("F7a2 (235b) a set project / lane / health is a labelled chip that may shrink; the chip's text gives way instead of pushing the row", async () => {
+test("F7a2 (235b, 236c) a set health is a labelled chip that may shrink; a set project / lane shows on its trigger; the chip's text gives way instead of pushing the row", async () => {
   const set = pageOf(await listOf({ ...workers.emptyView("shop-api"), lane: "deepseek-flash", health: "process_only" })).root;
-  assert.equal(byClass(set, "chip").length, 3, "three labelled chips");
-  assert.equal(byClass(set, "wk-select").length, 0, "no dropdown left for a set filter");
+  assert.equal(byClass(set, "chip").length, 1, "one labelled chip (health has no menu of its own)");
+  assert.equal(byClass(set, "wk-ddt").length, 4, "the four triggers stay; a set value shows on its trigger");
   const chip = cssRule(".chip");
   assert.match(chip, /min-width:\s*0/, "a chip may shrink");
   assert.match(cssSource.replace(/\/\*[\s\S]*?\*\//g, ""), /\.chip > span:first-child \{[^}]*text-overflow:\s*ellipsis/, "a long value gives way inside its chip");
@@ -2665,7 +2684,8 @@ test("F7a2 (235b) a set project / lane / health is a labelled chip that may shri
   const vm = await listOf(view);
   for (const lang of ["en", "zh"]) {
     const { root } = pageOf(vm, lang);
-    assert.equal(byClass(root, "chip-x").length, 2, lang + ": both chips clear themselves");
+    assert.equal(byClass(root, "chip-x").length, 0, lang + ": no chip with a cross for a project / lane any more");
+    assert.equal(triggerOf(root, "lane").textContent, "deepseek-flash", lang + ": the trigger carries the value");
   }
   assert.ok(long.length > 0, "fixture");
 });
@@ -2689,7 +2709,7 @@ test("F7b (235b) the row: the square, the title that gives way, and the lane's w
 });
 
 test("F7c (235b) narrow windows: the controls wrap to their own lines and no element of the list carries a fixed pixel width — the page cannot be pushed sideways", () => {
-  for (const selector of [".wk-search", ".wk-select", ".row", ".row-title", ".row-sub", ".fchip"]) {
+  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-title", ".row-sub"]) {
     assert.doesNotMatch(cssRule(selector), /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");
   }
   assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/);
@@ -2750,8 +2770,7 @@ test("F9a the app, a project filter and a worker of ANOTHER project that is stil
   assert.equal(note, "Hidden by the project filter: this worker belongs to another project.");
   assert.ok(!/default range|24 hours/.test(b.elements.sidebar.textContent));
   // Clear the project filter: now the run IS in the list (still running): no note, its card is marked.
-  byClass(b.elements.main, "chip-x")[0].click();
-  await b.tick();
+  await pickIn(b, "project", "all");
   assert.equal(b.location.hash, "#hist?run=run_docs_live");
   assert.equal(byClass(b.elements.sidebar, "sb-note").length, 0);
   assert.deepEqual(find(b.elements.main, (n) => n.getAttribute("aria-pressed") === "true" && String(n.getAttribute("data-fk") ?? "").startsWith("row:")).map((n) => n.getAttribute("data-fk")), ["row:run_docs_live"]);
@@ -2877,4 +2896,189 @@ test("F11 (143b fix 2) a failed run older than the 24h attention window still co
   // lane item's observation, exactly as the attention evidence of that run reports it.
   const capped = snapRun("run_cap_ref", { state: "failed", terminalSeq: 30, capacity: { code: "rate_limited", observedAt: ago(HOUR), observedSeq: 36 } });
   assert.equal((await bodyOf({ run: capped, events: (() => { const e = builder("run_cap_ref"); head(e); return e.events; })() })).refSeq, 36);
+});
+
+// =====================================================================
+// 236c — the brief as Markdown, and the History menus through the real app
+// =====================================================================
+
+test("N1 the Brief tab draws the bound brief as Markdown (headings, lists, a table, a code block, a link); the cut note stays; a missing brief says so", async () => {
+  const prompt = [
+    "# Fix the login timeout", "", "## Do", "- retry **three** times", "- show `a clear message`", "",
+    "| may change | must not |", "|---|---|", "| `src/auth/**` | the rest |", "", "```", "npm test -- auth", "```",
+    "> all tests must pass", "", "See [the ticket](https://example.com/t/1) and [bad](javascript:alert(1)).",
+  ].join("\n");
+  const b = builder("run_brief");
+  head(b, { prompt });
+  working(b, T0 + 3000);
+  const vm = panelOf(await bodyOf({ run: snapLive("run_brief"), events: b.events }));
+  const { root } = panelRoot(vm, "en", SUI({ tab: "brief" }));
+  const md = byClass(root, "md")[0];
+  assert.ok(md, "the brief is a Markdown block");
+  assert.deepEqual([byTag(md, "h1").length, byTag(md, "h2").length, byTag(md, "ul").length, byTag(md, "table").length, byTag(md, "pre").length, byTag(md, "blockquote").length], [1, 1, 1, 1, 1, 1]);
+  assert.equal(byTag(md, "h1")[0].textContent, "Fix the login timeout");
+  assert.deepEqual(byTag(byTag(md, "ul")[0], "li").map((n) => n.textContent), ["retry three times", "show a clear message"]);
+  assert.equal(byTag(md, "b")[0].textContent, "three");
+  assert.deepEqual(byTag(md, "th").map((n) => n.textContent), ["may change", "must not"]);
+  assert.equal(byTag(md, "pre")[0].textContent, "npm test -- auth");
+  assert.equal(byClass(md, "md-scroll")[0].children[0].tag, "table", "the table scrolls sideways inside its own box");
+  const links = byTag(md, "a");
+  assert.deepEqual(links.map((n) => [n.textContent, n.getAttribute("href"), n.getAttribute("target"), n.getAttribute("rel")]), [["the ticket", "https://example.com/t/1", "_blank", "noopener noreferrer"]]);
+  assert.ok(md.textContent.includes("[bad](javascript:alert(1))"), "a javascript: address stays as the words it is");
+  assert.equal(byTag(root, "pre").length, 1, "the only <pre> is the code block of the brief");
+  const clickable = find(root, (n) => n.listeners.has("click")).map((n) => n.tag);
+  assert.ok(clickable.every((tag) => tag === "button"), "links are plain <a href>, never click handlers");
+  // The cut note is the old one; a missing brief is the old line.
+  const cut = panelOf(await bodyOf({ run: snapLive("run_cut"), events: (() => { const e = builder("run_cut"); head(e, { prompt: "# Big\n" + "x".repeat(70000) }); working(e, T0 + 3000); return e.events; })() }));
+  const cutRoot = panelRoot(cut, "en", SUI({ tab: "brief" })).root;
+  assert.match(cutRoot.textContent, /Showing the first 65536 of \d+ characters\./);
+  assert.equal(byClass(cutRoot, "md").length, 1);
+  assert.ok(find(cutRoot, (n) => n.className === "muted").length >= 1, "the note keeps its place under the text");
+  // Chinese: only the words around it change.
+  assert.equal(byClass(panelRoot(vm, "zh", SUI({ tab: "brief" })).root, "md")[0].textContent, md.textContent);
+});
+
+test("N2 the History menus in the app: a trigger opens its thin menu over the list, a pick selects and closes (the fragment and the list follow), a click outside, Esc and a new location close it, the arrow keys walk the items", async (t) => {
+  const b = await bootApp(t, { hash: "#workers", details: await detailsOf(SHOP_IDS) });
+  const menus = () => byClass(b.elements.main, "wk-ddm");
+  const ids = () => find(b.elements.main, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:")).map((n) => n.getAttribute("data-fk").slice(4));
+  const all = ids();
+  assert.deepEqual(byClass(b.elements.main, "wk-ddt").map((n) => n.textContent), ["Type", "Result", "Project", "AI"]);
+  assert.equal(menus().length, 0);
+
+  // Open one; opening another closes the first; the same trigger again closes it.
+  b.clickOn(ddTrigger(b, "type"));
+  await b.tick();
+  assert.equal(menus().length, 1);
+  assert.equal(ddTrigger(b, "type").getAttribute("aria-expanded"), "true");
+  assert.equal(ddTrigger(b, "type").parent.getAttribute("data-open"), "true");
+  assert.deepEqual(ids(), all, "the menu floats: the list under it is the same list");
+  b.clickOn(ddTrigger(b, "lane"));
+  await b.tick();
+  assert.equal(menus().length, 1);
+  assert.equal(ddTrigger(b, "type").getAttribute("aria-expanded"), "false");
+  assert.equal(ddTrigger(b, "lane").getAttribute("aria-expanded"), "true");
+  b.clickOn(ddTrigger(b, "lane"));
+  await b.tick();
+  assert.equal(menus().length, 0);
+  assert.equal(ddTrigger(b, "lane").getAttribute("aria-expanded"), "false");
+
+  // A pick selects and closes; the fragment carries the filter and the list narrows.
+  b.clickOn(ddTrigger(b, "type"));
+  await b.tick();
+  const coding = ddItem(b, "type", "code");
+  assert.equal(coding.textContent, "Coding");
+  b.clickOn(coding);
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?type=code");
+  assert.equal(menus().length, 0, "the pick closed its menu");
+  assert.equal(ddTrigger(b, "type").textContent, "Coding", "the trigger now shows the value");
+  assert.equal(ddTrigger(b, "type").parent.getAttribute("data-set"), "true");
+  assert.ok(ids().length > 0 && ids().length < all.length, "the list follows the pick");
+  assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "dd:type", "the focus is back on the trigger");
+  // The reopened menu marks the current value, and a second pick of it still closes the menu.
+  b.clickOn(ddTrigger(b, "type"));
+  await b.tick();
+  assert.deepEqual(itemsOfMenu(b.elements.main).filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent), ["Coding"]);
+  b.clickOn(ddItem(b, "type", "code"));
+  await b.tick();
+  assert.equal(menus().length, 0);
+  assert.equal(b.location.hash, "#hist?type=code");
+  // "All types" clears it.
+  await pickIn(b, "type", "all");
+  assert.equal(b.location.hash, "#hist");
+  assert.equal(ddTrigger(b, "type").textContent, "Type");
+  assert.deepEqual(ids(), all);
+
+  // A poll while a menu is open leaves it open.
+  b.clickOn(ddTrigger(b, "status"));
+  await b.tick();
+  await b.tick(5000);
+  assert.equal(menus().length, 1, "a poll does not close a menu the reader is looking at");
+  // A click outside closes it (and nothing else happens).
+  const pushes = b.history.pushed.length;
+  b.clickOn(byTag(b.elements.main, "input")[0]);
+  await b.tick();
+  assert.equal(menus().length, 0);
+  assert.equal(b.history.pushed.length, pushes);
+  // Esc closes it, the page is left alone, and the focus returns to the trigger.
+  b.clickOn(ddTrigger(b, "project"));
+  await b.tick();
+  const esc = b.key("Escape", { tagName: "BUTTON" });
+  await b.tick();
+  assert.equal(menus().length, 0);
+  assert.equal(esc.prevented, true);
+  assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "dd:project");
+  // Arrow keys walk the items (wrapping); from the trigger they enter the menu; the list's own arrow-key walk stays out of it.
+  b.clickOn(ddTrigger(b, "status"));
+  await b.tick();
+  const items = itemsOfMenu(b.elements.main);
+  assert.ok(items.length >= 3);
+  const menu = menus()[0];
+  const press = (target, key) => { const seen = { prevented: false }; (target === ddTrigger(b, "status") ? ddTrigger(b, "status") : menu).fire("keydown", { key, target, preventDefault: () => { seen.prevented = true; } }); return seen; };
+  assert.equal(press(ddTrigger(b, "status"), "ArrowDown").prevented, true);
+  assert.equal(fakeDocument.activeElement, items[0], "from the trigger: the first item");
+  press(items[0], "ArrowDown");
+  assert.equal(fakeDocument.activeElement, items[1]);
+  press(items[1], "ArrowUp");
+  press(items[0], "ArrowUp");
+  assert.equal(fakeDocument.activeElement, items.at(-1), "up from the first wraps to the last");
+  press(items.at(-1), "ArrowDown");
+  assert.equal(fakeDocument.activeElement, items[0], "and down from the last wraps to the first");
+  press(items[0], "End");
+  assert.equal(fakeDocument.activeElement, items.at(-1));
+  press(items.at(-1), "Home");
+  assert.equal(fakeDocument.activeElement, items[0]);
+  const hashBefore = b.location.hash;
+  const down = b.key("ArrowDown", items[0]);
+  await b.tick();
+  assert.equal(down.prevented, false, "the document's list walk does not take the key while a menu is open");
+  assert.equal(b.location.hash, hashBefore);
+  // A new location (back) closes an open menu.
+  b.back("#hist?lane=opus");
+  await b.tick();
+  assert.equal(menus().length, 0);
+  assert.equal(ddTrigger(b, "lane").textContent, "opus");
+});
+
+test("N3 with a panel open: a click outside the menu only closes the menu, Esc closes the menu first and the panel second; a pick keeps the panel", async (t) => {
+  const b = await bootApp(t, { hash: "#hist?run=run_mid", details: await detailsOf(SHOP_IDS) });
+  const panelOpen = () => !b.elements.sidebar.attrs.has("hidden");
+  assert.equal(panelOpen(), true);
+  // Outside click on the empty page: the menu closes, the panel stays.
+  b.clickOn(ddTrigger(b, "lane"));
+  await b.tick();
+  assert.equal(byClass(b.elements.main, "wk-ddm").length, 1);
+  b.clickOn(byClass(b.elements.main, "wk-list")[0]);
+  await b.tick();
+  assert.equal(byClass(b.elements.main, "wk-ddm").length, 0);
+  assert.equal(panelOpen(), true, "that click closed only the menu");
+  // Esc: menu first, then the panel.
+  b.clickOn(ddTrigger(b, "lane"));
+  await b.tick();
+  b.key("Escape", { tagName: "BUTTON" });
+  await b.tick();
+  assert.equal(byClass(b.elements.main, "wk-ddm").length, 0);
+  assert.equal(panelOpen(), true, "the first Esc closed the menu");
+  b.key("Escape", { tagName: "BODY" });
+  await b.tick();
+  assert.equal(panelOpen(), false, "the second Esc closed the panel");
+  // A pick keeps an open panel (it is a button inside the page).
+  const c = await bootApp(t, { hash: "#hist?run=run_mid", details: await detailsOf(SHOP_IDS) });
+  await pickIn(c, "lane", "opus");
+  assert.equal(c.location.hash, "#hist?lane=opus&run=run_mid");
+  assert.equal(c.elements.sidebar.attrs.has("hidden"), false);
+});
+
+test("N4 the menus are attributes and CSS, not scripted: the open one is told by data-open / aria-expanded, drawn only while open, floated absolutely over the list", () => {
+  const view = readFileSync(join(V2, "workersview.js"), "utf8");
+  assert.doesNotMatch(view, /classList|requestAnimationFrame|\.animate\(|scrollTo\(/);
+  assert.match(view, /"aria-expanded": open \? "true" : "false"/);
+  assert.match(view, /"data-open": "true"/);
+  assert.match(cssRule(".wk-ddt"), /height:\s*28px/, "a slim trigger");
+  assert.match(cssRule(".wk-ddm"), /position:\s*absolute/);
+  assert.match(cssRule(".wk-ddm"), /top:\s*calc\(100% \+ 4px\)/);
+  assert.match(cssSource, /\.wk-dd\[data-set="true"\] \.wk-ddt\s*\{[^}]*border-color:\s*var\(--accent-line\)/);
+  assert.match(cssSource, /\.wk-ddm button\[aria-checked="true"\]\s*\{[^}]*color:\s*var\(--accent\)/, "the current value is marked");
+  assert.match(cssSource, /\.wk-ddm button:hover\s*\{/);
 });

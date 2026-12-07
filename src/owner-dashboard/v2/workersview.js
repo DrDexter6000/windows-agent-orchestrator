@@ -4,10 +4,15 @@
 // createElement + textContent / createTextNode through views.js's h(); nothing here parses markup
 // or reaches into worker text — titles, lanes and run numbers are drawn as plain text, verbatim.
 //
-// The page (batch 235b, after the Owner's prototype): a search box, two chip rows (type, status —
-// the picked chip solid), two dropdowns (project, lane — width-following, wrapping to their own
-// line when narrow), and ONE compact column of rows (square + title + lane · words), a click
-// opening the run's detail. No wide cards, no nested boxes.
+// The page (batch 235b, after the Owner's prototype): a search box, ONE slim line of four dropdown
+// triggers (type, result, project, AI — batch 236c), and ONE compact column of rows (square + title +
+// lane · words), a click opening the run's detail. No wide cards, no nested boxes.
+//
+// A trigger shows its word, or the chosen value in the accent colour. A click floats a thin menu under
+// it ("All …" first, then every value, the current one marked) OVER the list — nothing below moves. The
+// open / closed state is the app's (the key of the open menu, passed in); the menu is open while its
+// wrapper carries data-open and its trigger aria-expanded. A pick, a click outside, Esc close it
+// (app.js); the arrow keys walk the items (here).
 //
 // The regions redraw separately, so typing in the search box never rebuilds the box itself (a
 // rebuilt input would lose its caret and break an input method mid-word):
@@ -29,11 +34,6 @@ function valueWord(chip, lang) {
   return t(lang, chip.key === "health" ? `health.${chip.value}` : chip.key === "type" ? `type.${chip.value}` : `wk.status.${chip.value}`);
 }
 
-function optionWord(key, option, lang) {
-  if (option.name !== null) return option.name;
-  return t(lang, key === "health" ? `health.${option.value}` : key === "type" ? `type.${option.value}` : `wk.status.${option.value}`);
-}
-
 function chipNode(chip, lang, actions) {
   const label = t(lang, `wk.filter.${chip.key}`);
   return h(
@@ -51,64 +51,89 @@ function chipNode(chip, lang, actions) {
   );
 }
 
-function selectNode(key, options, lang, actions) {
-  const label = t(lang, `wk.filter.${key}`);
-  return h(
-    "select",
+/** The triggers' order on the line. */
+const DROPDOWNS = Object.freeze(["type", "status", "project", "lane"]);
+
+/** The values one dropdown offers, each with its word; a chosen value the data no longer lists stays on the menu. */
+function entriesOf(key, vm, lang) {
+  const listed = key === "type"
+    ? TYPE_CHIPS.map((value) => ({ value, word: t(lang, `type.${value}`) }))
+    : key === "status"
+      ? STATUS_CHIPS.map((value) => ({ value, word: t(lang, `wk.status.${value}`) }))
+      : vm.options[key].map((option) => ({ value: option.value, word: option.name ?? option.value }));
+  const chosen = vm.view[key];
+  return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: chosen }];
+}
+
+/** One dropdown: its trigger, and while it is the open one, the thin menu floating under it. */
+function dropdownNode(key, vm, lang, actions, openKey) {
+  const chosen = vm.view[key];
+  const label = t(lang, `dd.${key}`);
+  const entries = entriesOf(key, vm, lang);
+  const word = chosen === null ? label : entries.find((entry) => entry.value === chosen)?.word ?? chosen;
+  const open = openKey === key;
+  let items = [];
+  const walk = (event, from) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if ((step === 0 && event.key !== "Home" && event.key !== "End") || items.length === 0) return;
+    event.preventDefault();
+    const at = items.indexOf(from);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
+    items[next].focus();
+  };
+  const trigger = h(
+    "button",
     {
-      class: "wk-select",
-      "aria-label": label,
-      "data-fk": `sel:${key}`,
-      on: { change: (event) => actions.setFilter(key, event.target.value === "" ? null : event.target.value) },
-    },
-    h("option", { value: "", text: label }),
-    options.map((option) => h("option", { value: option.value, text: optionWord(key, option, lang) })),
-  );
-}
-
-/**
- * One chip row (type or status): "All" plus every value, the picked one solid. An unset filter is
- * the All chip; there is no separate control for it anywhere else.
- */
-function chipRow(key, values, view, lang, actions) {
-  const chosen = view[key];
-  return h(
-    "div",
-    { class: "chips", role: "group", "aria-label": t(lang, `wk.filter.${key}`) },
-    [null, ...values].map((value) => h("button", {
       type: "button",
-      class: "fchip",
-      "aria-pressed": (chosen ?? null) === value ? "true" : "false",
-      "data-hk": `${key}:${value ?? "all"}`,
-      "data-fk": `${key}:${value ?? "all"}`,
-      on: { click: () => actions.setFilter(key, value) },
-      text: value === null ? t(lang, "wk.all") : t(lang, key === "type" ? `type.${value}` : `wk.status.${value}`),
-    })),
+      class: "wk-ddt",
+      "aria-haspopup": "menu",
+      "aria-expanded": open ? "true" : "false",
+      "aria-label": chosen === null ? label : `${label}: ${word}`,
+      "data-fk": `dd:${key}`,
+      on: {
+        click: () => actions.toggleDropdown(key),
+        // From the trigger, arrow down / up go into the open menu (its first / last item).
+        keydown: (event) => { if (open) walk(event, null); },
+      },
+    },
+    h("span", { text: word }),
+    chevron(open),
   );
+  if (!open) return h("div", { class: "wk-dd", "data-set": chosen === null ? null : "true" }, trigger);
+  items = [{ value: null, word: t(lang, `dd.all.${key}`) }, ...entries].map((entry) => h("button", {
+    type: "button",
+    role: "menuitemradio",
+    "aria-checked": (chosen ?? null) === entry.value ? "true" : "false",
+    "data-fk": `ddi:${key}:${entry.value ?? "all"}`,
+    on: { click: () => actions.setFilter(key, entry.value) },
+    text: entry.word,
+  }));
+  const menu = h("div", { class: "wk-ddm", role: "menu", "aria-label": label, on: { keydown: (event) => walk(event, event.target) } }, items);
+  return h("div", { class: "wk-dd", "data-open": "true", "data-set": chosen === null ? null : "true" }, trigger, menu);
 }
 
-/** The control row: the two chip rows, the two dropdowns, and a chip for every filter with no control of its own. */
-function filterNodes(vm, lang, actions) {
-  const chipFor = (key) => vm.chips.find((chip) => chip.key === key) ?? null;
+/** The control line: the four dropdowns, then a chip for the one filter with no control of its own (health). */
+function filterNodes(vm, lang, actions, openKey) {
   const loose = vm.chips.filter((chip) => chip.key === "health"); // the search's own box carries q
   return [
-    chipRow("type", TYPE_CHIPS, vm.view, lang, actions),
-    chipRow("status", STATUS_CHIPS, vm.view, lang, actions),
-    h(
-      "div",
-      { class: "chips" },
-      [
-        // A set project / lane is a removable chip (its name on it); unset, the dropdown stands in.
-        chipFor("project") !== null ? chipNode(chipFor("project"), lang, actions) : vm.options.project.length > 0 ? selectNode("project", vm.options.project, lang, actions) : null,
-        chipFor("lane") !== null ? chipNode(chipFor("lane"), lang, actions) : vm.options.lane.length > 0 ? selectNode("lane", vm.options.lane, lang, actions) : null,
-        ...loose.map((chip) => chipNode(chip, lang, actions)),
-      ],
-    ),
+    h("div", { class: "wk-ddbar" }, DROPDOWNS.map((key) => dropdownNode(key, vm, lang, actions, openKey))),
+    loose.length === 0 ? null : h("div", { class: "chips" }, loose.map((chip) => chipNode(chip, lang, actions))),
   ];
 }
 
-/** The words of the control row: the chips and the controls, never the search text (it has its own box). */
-const filterSignature = (vm, lang) => JSON.stringify([vm.view, vm.chips, vm.options, lang]);
+/** Put the focus back on a dropdown's trigger (after a pick or Esc closed its menu); false when it is not drawn. */
+export function focusDropdown(root, key) {
+  for (const node of root.querySelectorAll("[data-fk]")) {
+    if (node.getAttribute("data-fk") === `dd:${key}`) {
+      node.focus();
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The words of the control line: the controls and the open menu, never the search text (it has its own box). */
+const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips, vm.options, openKey, lang]);
 
 // ===== the rows =====
 
@@ -202,7 +227,7 @@ function ensureFrame(root, lang, actions) {
     "div",
     { class: "wk-page" },
     h("h1", { class: "sr-only", text: t(lang, "nav.hist") }),
-    h("div", { class: "wk-top" }, filters, search),
+    h("div", { class: "wk-top" }, search, filters),
     list,
   );
   root.replaceChildren(fresh);
@@ -221,12 +246,12 @@ function syncSearch(input, q, lang) {
  * Draw the History page into `root`. Everything it shows is in the view model: the filters, the
  * search and the open run (they live in the URL fragment) and whether the Starting line is open.
  */
-export function renderWorkersPage(root, vm, lang, actions) {
+export function renderWorkersPage(root, vm, lang, actions, openKey = null) {
   const frame = ensureFrame(root, lang, actions);
   const [, top, list] = frame.children;
-  const [filters, search] = top.children;
+  const [search, filters] = top.children;
   filters.setAttribute("aria-label", t(lang, "wk.filters"));
-  mount(filters, filterSignature(vm, lang), () => filterNodes(vm, lang, actions));
+  mount(filters, filterSignature(vm, lang, openKey), () => filterNodes(vm, lang, actions, openKey));
   syncSearch(search, vm.q, lang);
   mount(list, JSON.stringify([vm, lang]), () => listNodes(vm, lang, actions));
 }

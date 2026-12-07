@@ -742,6 +742,7 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
   for (const tab of ["activity", "deliverable", "brief"]) {
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\][^{]*\\.hl`), `.seg[data-tab=${tab}] positions the block`);
   }
-  // No shadows anywhere (the quiet selection uses a border, not an inset shadow).
-  assert.doesNotMatch(css, /box-shadow|text-shadow|drop-shadow/);
+  // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the one floating
+  // filter menu (236c), whose single shadow tier is drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
 });

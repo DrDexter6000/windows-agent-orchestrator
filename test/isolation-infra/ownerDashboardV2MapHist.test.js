@@ -253,12 +253,12 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting", "toggleDropdown", "closeDropdown"].map((n) => [n, rec(n)])),
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
 const UI0 = () => ({ selected: null, legacyOpen: { decide: false, anomalies: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {} });
-const pageOf = (vm, lang = "en", actions = recorder()) => { const root = region(); renderWorkersPage(root, vm, lang, actions); return { root, actions }; };
+const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
 
 // =====================================================================
 // A) wide: an open detail never hides the list column
@@ -447,10 +447,8 @@ test("B1 the panel's top-right dial: waiting counts from the delivery's settle m
 // D) the stream bar: spacing, margins
 // =====================================================================
 
-test("D1 the stream bar's square keeps its distance from its words and the row stays inside the page margins", () => {
-  const follow = cssRule(".act-follow");
-  assert.match(follow, /display:\s*inline-flex/, "the square and its words are one flex row");
-  assert.match(follow, /gap:\s*6px/, "with a gap between them");
+test("D1 the stream bar keeps off the page margins (no follow line any more: the 动 / 静 mark lives in the filter row)", () => {
+  assert.equal(cssRule(".act-follow"), "", "the old follow line (square + words) has no rule left");
   const stream = cssRule(".act-stream");
   assert.match(stream, /(padding-left:\s*8px|padding:\s*10px 0 10px 8px)/, "the bar's content sits off the page margin, so the pulse rings stay inside it");
   assert.doesNotMatch(stream, /margin-left:\s*-/, "and the bar itself never bleeds past the margin");
@@ -600,27 +598,56 @@ const histVmOf = async (view = null) => {
   return workers.buildWorkers(bodies, { refMs: GEN_MS, view: view ?? workers.emptyView() });
 };
 
-test("H1 the controls: a search box, chip filters for type and status (the picked one solid), exactly two dropdowns (project, lane)", async () => {
+test("H1 the controls: a search box, then ONE line of four dropdown triggers (type, result, project, AI); each opens a thin menu with 'All …' first, the current value marked; no chip rows, no native selects", async () => {
   const vm = await histVmOf();
   const { root, actions } = pageOf(vm);
   assert.equal(byClass(root, "wk-search").length, 1, "the search box");
-  const chips = byClass(root, "fchip");
-  const statuses = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("status:"));
-  const types = chips.filter((c) => (c.getAttribute("data-hk") ?? "").startsWith("type:"));
-  assert.equal(statuses.length, 6, "status chips: All / running / waiting / done / failed / stopped");
-  assert.equal(types.length, 8, "type chips: All + every type the server sends");
-  assert.equal(statuses.filter((c) => c.getAttribute("aria-pressed") === "true").length, 1, "exactly one picked chip per row (All, until picked)");
-  const selects = byClass(root, "wk-select");
-  assert.equal(selects.length, 2, "project and lane stay dropdowns");
-  assert.equal(selects.filter((s) => s.getAttribute("aria-label") === "Health").length, 0, "no health dropdown");
-  const coding = types.find((c) => c.textContent === "Coding");
+  const top = byClass(root, "wk-top")[0];
+  assert.equal(top.children[0].className, "wk-search", "the search comes first");
+  assert.equal(byClass(top.children[1], "wk-ddbar").length, 1, "the line of triggers sits under it");
+  const triggers = byClass(root, "wk-ddt");
+  assert.deepEqual(triggers.map((n) => n.textContent), ["Type", "Result", "Project", "AI"], "one slim line, four triggers");
+  assert.deepEqual(triggers.map((n) => n.getAttribute("aria-expanded")), ["false", "false", "false", "false"]);
+  assert.equal(byClass(root, "fchip").length, 0, "no chip rows");
+  assert.equal(byTag(root, "select").length, 0, "no native selects");
+  assert.equal(byClass(root, "wk-ddm").length, 0, "no menu is drawn until one opens");
+  triggers[0].click();
+  assert.deepEqual(actions.calls.pop(), ["toggleDropdown", "type"], "a click on a trigger asks for its menu");
+  // The menus: "All …" first, then every value of the data; the current one marked.
+  const itemsOf = (key, view = null) => async () => {
+    const page = pageOf(await histVmOf(view), "en", recorder(), key);
+    const menu = byClass(page.root, "wk-ddm")[0];
+    assert.equal(menu.getAttribute("role"), "menu");
+    assert.deepEqual(byClass(page.root, "wk-ddt").map((n) => n.getAttribute("aria-expanded")), ["type", "status", "project", "lane"].map((k) => String(k === key)), "only the open trigger says it is expanded");
+    assert.equal(byClass(page.root, "wk-dd").filter((n) => n.getAttribute("data-open") === "true").length, 1);
+    return { menu, page };
+  };
+  const type = await itemsOf("type")();
+  assert.equal(type.menu.children.length, 8, "All + every type the server sends");
+  assert.equal(type.menu.children[0].textContent, "All types");
+  assert.deepEqual(type.menu.children.map((n) => n.getAttribute("aria-checked")), ["true", ...Array(7).fill("false")], "unset: the All item is the current one");
+  const status = await itemsOf("status")();
+  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All results", "Running", "Awaiting decision", "Completed", "Failed", "Stopped"]);
+  assert.deepEqual((await itemsOf("project")()).menu.children.map((n) => n.textContent), ["All projects", "shop-api"]);
+  const lane = await itemsOf("lane")();
+  assert.equal(lane.menu.children[0].textContent, "All AIs");
+  assert.ok(lane.menu.children.length > 3);
+  const coding = type.menu.children.find((c) => c.textContent === "Coding");
   coding.click();
-  assert.deepEqual(actions.calls.pop(), ["setFilter", "type", "code"], "a chip click sets that filter");
+  assert.deepEqual(type.page.actions.calls.pop(), ["setFilter", "type", "code"], "a menu item sets that filter");
+  type.menu.children[0].click();
+  assert.deepEqual(type.page.actions.calls.pop(), ["setFilter", "type", null], "All … clears it");
+  // A chosen value: the trigger shows it, outlined (data-set), and its menu marks it.
+  const chosen = pageOf(await histVmOf({ ...workers.emptyView(), type: "code", lane: "opus" }), "en", recorder(), "type");
+  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Result", "Project", "opus"]);
+  assert.deepEqual(byClass(chosen.root, "wk-dd").map((n) => n.getAttribute("data-set")), ["true", null, null, "true"]);
+  assert.deepEqual(byClass(chosen.root, "wk-ddm")[0].children.filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent), ["Coding"]);
+  assert.equal(byClass(chosen.root, "chip").length, 0, "no chip with a cross: the trigger itself shows what is chosen");
   // The old links' health filter still lands (as a removable chip, without a dropdown of its own).
   const healthVm = await histVmOf({ ...workers.emptyView(), health: "silent" });
   const healthPage = pageOf(healthVm);
-  assert.equal(healthPage.root ? byClass(healthPage.root, "chip").length >= 1 : false, true, "a set health shows as a removable chip");
-  assert.equal(byClass(healthPage.root, "wk-select").length, 2, "still exactly two dropdowns");
+  assert.equal(byClass(healthPage.root, "chip").length, 1, "a set health shows as a removable chip");
+  assert.equal(byClass(healthPage.root, "wk-ddt").length, 4, "still exactly four triggers");
 });
 
 test("H2 the list is one compact column of rows: square + title + lane · words, merged reviews, no cards, no nested boxes", async () => {
@@ -645,11 +672,13 @@ test("H2 the list is one compact column of rows: square + title + lane · words,
 
 test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
   assert.match(cssRule(".wk-search"), /width:\s*100%/, "the search box takes its column, not a fixed width");
-  assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "chip rows wrap instead of overflowing");
-  for (const [name, rule] of Object.entries({ select: cssRule(".wk-select"), row: cssRule(".row"), title: cssRule(".row-title") })) {
+  assert.match(cssRule(".chips"), /flex-wrap:\s*wrap/, "the chip line wraps instead of overflowing");
+  for (const [name, rule] of Object.entries({ trigger: cssRule(".wk-ddt"), menu: cssRule(".wk-ddm"), row: cssRule(".row"), title: cssRule(".row-title") })) {
     assert.doesNotMatch(rule, /width:\s*\d{3,}px/, `${name}: no fixed pixel width`);
   }
-  assert.match(cssRule(".wk-select"), /max-width:\s*100%/, "a dropdown never grows past its column; it wraps to its own row instead");
+  assert.match(cssRule(".wk-ddbar"), /flex-wrap:\s*wrap/, "the four triggers wrap on a narrow screen");
+  assert.match(cssRule(".wk-ddm"), /position:\s*absolute/, "a menu floats over the list: it can never widen the page or push the rows");
+  assert.match(cssRule(".wk-ddm"), /max-height:\s*260px/, "and a long list scrolls inside itself");
   assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/, "the control row wraps: narrow screens give each control its own line");
   // The row cells that could overflow give way: the title shrinks, the sub stays short.
   assert.match(cssRule(".row-title"), /min-width:\s*0/);
@@ -1144,7 +1173,7 @@ test("A-quota every decide kind has its own human sentence (never the raw key), 
 });
 
 test("A-layout no element of any page carries a fixed pixel width that could push a narrow screen sideways", () => {
-  for (const selector of [".wk-search", ".wk-select", ".row", ".row-title", ".row-sub", ".fchip", ".stages", ".copybox", ".lanes", ".proj", ".rn", ".tabbar", ".card", ".card-r1", ".card-r2"]) {
+  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-title", ".row-sub", ".stages", ".copybox", ".lanes", ".proj", ".rn", ".tabbar", ".card", ".card-r1", ".card-r2"]) {
     const rule = cssRule(selector);
     assert.ok(rule !== "", selector + " has a rule");
     assert.doesNotMatch(rule, /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");
@@ -1168,7 +1197,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl"]);
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "AI"]); // AI: the Owner's own word for the lane filter (236c)
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {
