@@ -1485,3 +1485,71 @@ test("第 238 批：仓库读不出（分支事实读不出）→ 不产生'已�
     cleanupDir(root);
   }
 });
+
+test("第 240b 批：lead_preflight 只判'已落地'——20 个待裁决交付只跑 20 次祖先判定（外加一次分支头枚举），不逐条扫别的本地分支", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-default-only-"));
+  try {
+    makeGitRepo(root);
+    const refs = [];
+    const eventsByRun = {};
+    const commits = [];
+    for (let i = 0; i < 20; i += 1) {
+      const runId = `run_do_${String(i).padStart(2, "0")}`;
+      refs.push(`wao/${runId}`);
+      const commit = i.toString(16).padStart(40, "0");
+      commits.push(commit);
+      eventsByRun[runId] = settledDelivery(runId, root, commit);
+    }
+    // 默认分支之外还有四条别的本地分支：旧实现会为每条待裁决交付各扫一遍（1 + 4 次）。
+    const git = landedGit({
+      refs,
+      heads: [
+        { name: "main", head: MAIN_HEAD },
+        { name: "integration", head: INTEGRATION_HEAD },
+        { name: "release", head: "c".repeat(40) },
+        { name: "feature", head: "d".repeat(40) },
+        { name: "docs", head: "e".repeat(40) },
+      ],
+    });
+    const { lines } = await runCollect(root, { refs: [], eventsByRun, over: { execGitFn: git.fn } });
+    assertLineShape(lines);
+    assert.ok(lines[0]?.includes("20 settled delivery run(s) await a Lead decision"), lines[0]);
+    const mergeBases = git.calls.filter((call) => call[0] === "merge-base");
+    assert.equal(mergeBases.length, 20, "每个待裁决交付只问默认分支一次");
+    assert.deepEqual([...new Set(mergeBases.map((call) => call[2]))].sort(), [...commits].sort(), "问的正是这 20 个提交");
+    assert.ok(mergeBases.every((call) => call[3] === MAIN_HEAD), "只跟默认分支头比");
+    const headEnumerations = git.calls.filter((call) => call[0] === "for-each-ref" && !call.includes("refs/heads/wao/"));
+    assert.equal(headEnumerations.length, 1, "分支头只枚举一次（外加 wao/run_* 枚举那一次）");
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test("第 240b 批：进'已落地'一行的运行也打上跨工作树标记（提示照常出现，且不重复计进'等裁决'）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-landed-x-"));
+  const other = mkdtempSync(join(tmpdir(), "wao-oi-landed-x-other-"));
+  try {
+    makeGitRepo(root);
+    const boundKey = identifyProjectFromCwd(root, TEST_PROJECT_IO).key;
+    const LANDED = "1".repeat(40);
+    const events = withRecordedFact(settledDelivery("run_landed_other", other, LANDED), projectFact(boundKey));
+    const git = landedGit({
+      refs: ["wao/run_landed_other"],
+      heads: [{ name: "main", head: MAIN_HEAD }],
+      ancestry: { [`${LANDED} ${MAIN_HEAD}`]: true },
+    });
+    const { lines } = await runCollect(root, {
+      refs: [],
+      eventsByRun: { run_landed_other: events },
+      over: { execGitFn: git.fn },
+    });
+    assertLineShape(lines);
+    const landedLine = lines.find((line) => line.includes("landed delivery run(s) not recorded yet"));
+    assert.ok(landedLine, `有'已落地'一行: ${JSON.stringify(lines)}`);
+    assert.ok(landedLine.includes(CROSS_TREE_HINT), "已落地一行也带跨工作树提示");
+    assert.ok(!lines.some((line) => line.includes("await a Lead decision")), "不重复计进等裁决行");
+  } finally {
+    cleanupDir(root);
+    cleanupDir(other);
+  }
+});

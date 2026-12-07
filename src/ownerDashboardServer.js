@@ -1500,6 +1500,13 @@ export function createOwnerDashboardServer(config) {
       // They are long-lived responses: left open they would hold server.close() below forever,
       // and their watchers and timers would keep working while the socket is still up.
       ctx.streams.closeAll();
+      // 第 240b 批：停掉读模型的后台祖先作业——关停后不再起新的 merge-base，在途的子进程照常收尾。
+      // 读模型没有 close（旧注入缝）时什么也不做；它自己抛错也不能挡住关停。
+      try {
+        readModel.close?.();
+      } catch {
+        // close() is final: a broken read model must never keep the dashboard open
+      }
       closePromise = (async () => {
         if (inflight !== null) await inflight; // never rejects; publishes nothing after close
         // Let a pending listen() settle first: on failure there is no socket and

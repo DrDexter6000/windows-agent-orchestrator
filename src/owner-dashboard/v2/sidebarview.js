@@ -8,7 +8,7 @@
 //
 // Batch 235a: the drawer is gone. Narrow, the column is the whole screen (‹ 返回 on top); wide,
 // it is the right column beside the list. The top panel is the status square + one sentence + the
-// dial, one line of AI · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
+// dial, one line of 车道 · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
 // the continuation chain, and the failure diagnosis. A reviewer's detail starts with the switch bar of
 // the review's reviewers (batch 236b). Below it the segmented control 动态 / 交付 /
 // 任务书 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
@@ -16,7 +16,7 @@
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDuration, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatDuration, formatLaneName, formatWhen, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -165,9 +165,9 @@ function seatSwitchNode(vm, lang, actions) {
     h("span", { text: t(lang, "sb.seatsw") }),
     d.seats.map((seat) => {
       const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared: d.q1Declared };
-      const label = `${seat.lane ?? "—"} · ${seatWordOf(seat.q1, lang, seatFacts)}`;
-      if (seat.runId === null) return h("span", { class: `seatsw-off ${seatToneOf(seat.q1, seatFacts)}`, text: label });
-      return h("button", { type: "button", class: seatToneOf(seat.q1, seatFacts), "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
+      const label = `${formatLaneName(seat.lane) || "—"} · ${seatWordOf(seat.q1, lang, seatFacts)}`;
+      if (seat.runId === null) return h("span", { class: `seatsw-off lane-name ${seatToneOf(seat.q1, seatFacts)}`, text: label });
+      return h("button", { type: "button", class: `lane-name ${seatToneOf(seat.q1, seatFacts)}`, "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
     }),
   );
 }
@@ -180,7 +180,11 @@ function topPanelNodes(vm, lang, actions, arrived) {
       "div",
       { class: "panel" },
       h("div", { class: "stat" }, h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }), h("span", { text: statusWords(vm, lang) }), h("span", { class: "stat-dial" }, panelDial(vm, lang))),
-      h("p", { class: "panel-sub", text: t(lang, "say.sub", { lane: vm.lane ?? "—", name: vm.projectName ?? "—", ago: health.progressAgoMs !== null ? formatAgo(lang, health.progressAgoMs) : t(lang, "ago.now") }) }),
+      h("p", { class: "panel-sub" },
+        vm.lane === null || vm.lane === undefined || vm.lane === ""
+          ? h("span", { text: "—" })
+          : h("span", { class: "lane-name", text: formatLaneName(vm.lane) }),
+        ` · ${t(lang, "say.subAfterLane", { name: vm.projectName ?? "—", ago: health.progressAgoMs !== null ? formatAgo(lang, health.progressAgoMs) : t(lang, "ago.now") })}`),
       trackArrived(vm.track, arrived, lang),
       vm.consult === null ? null : consultLine(vm.consult, lang, actions),
       roundChain(vm, lang, actions),
@@ -316,7 +320,7 @@ function seatRow(seat, scope, q1Declared, lang, actions) {
     h(
       "span",
       { class: "seat-line seat-line-main" },
-      h("span", { class: "seat-lane mono", text: seat.lane ?? "" }),
+      h("span", { class: "seat-lane lane-name mono", text: formatLaneName(seat.lane) }),
       seat.current ? h("span", { class: "tag", text: t(lang, "sb.d.thisSeat") }) : null,
       h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     ),
@@ -482,7 +486,8 @@ function briefDeliveryNode(entry, lang) {
 /** "第 2 轮 · 续修 · 12-07 09:01" — the same title for every entry of a multi-entry brief. */
 function briefEntryTitle(entry, refMs, lang) {
   const round = t(lang, entry.complete ? "sb.round" : "sb.roundAtLeast", { n: entry.round });
-  return `${round} · ${briefSourceWord(entry, lang)} · ${formatWhen(entry.atMs, refMs)}`;
+  // The whole lineage is listed; the round the panel is open on says so (Owner 240b).
+  return `${round} · ${briefSourceWord(entry, lang)} · ${formatWhen(entry.atMs, refMs)}${entry.current ? ` · ${t(lang, "sb.brief.current")}` : ""}`;
 }
 
 /** The bad colour rides on the title only when the correction was never delivered. */

@@ -366,11 +366,16 @@ async function collectRunBranchOpenItems({
 
   // 第 238 批：默认分支事实一次读（懒读；读不出 → null，"已落地"不下结论，这些运行照旧
   // 留在"等裁决"行）。祖先判定按（分支头, 提交）缓存，一次调用里不重算。
+  // 第 240b 批：缓存的是**那次读取本身**（Promise），并发的交付不会各读一遍分支头。
   const ancestryCache = createAncestryCache();
   let branchFacts;
+  const defaultBranchFacts = () => {
+    if (branchFacts === undefined) branchFacts = readBranchFacts(execGitFn, authorizedWorkspaceRoot);
+    return branchFacts;
+  };
   const landedCommitOnDefaultBranch = async (runId, events) => {
-    if (branchFacts === undefined) branchFacts = await readBranchFacts(execGitFn, authorizedWorkspaceRoot);
-    if (branchFacts === null || branchFacts.defaultHead === null) return false;
+    const facts = await defaultBranchFacts();
+    if (facts === null || facts.defaultHead === null) return false;
     let commit = null;
     try {
       commit = validateDeliveryFacts(events, { expectedRunId: runId, allowVerificationPending: true }).deliveryCommit;
@@ -379,7 +384,8 @@ async function collectRunBranchOpenItems({
     }
     if (typeof commit !== "string" || commit.length === 0) return false;
     const containment = await containmentOf({
-      execGitFn, repoRoot: authorizedWorkspaceRoot, commit, facts: branchFacts, cache: ancestryCache,
+      // 预检只要"已落地"：不扫别的本地分支（第 240b 批，别为每条交付多跑一轮 merge-base）。
+      execGitFn, repoRoot: authorizedWorkspaceRoot, commit, facts, cache: ancestryCache, defaultOnly: true,
     }).catch(() => null);
     return containment?.landed === true;
   };
@@ -405,6 +411,8 @@ async function collectRunBranchOpenItems({
         terminalMs,
         order: enumerationOrder.get(runId) ?? Number.MAX_SAFE_INTEGER,
       });
+      // 第 240b 批：进了"已落地"一行也要带跨工作树提示（第 238 批漏了这一行）。
+      if (fromAnotherWorktree) crossTree.awaiting = true;
       return;
     }
     awaitingDecision.push({
@@ -615,7 +623,8 @@ async function collectRunBranchOpenItems({
     lines.push(boundedLine(
       `${OPEN_ITEM_PREFIX}${orderedLanded.length} landed delivery run(s) not recorded yet `
       + `(the commit is already on the default branch; record the decision: run_delivery / run_delivery_review): `
-      + `${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`,
+      + `${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`
+      + `${crossTree.awaiting ? `; ${CROSS_TREE_HINT}` : ""}`,
     ));
   }
   if (terminalUnsettled.length > 0) {

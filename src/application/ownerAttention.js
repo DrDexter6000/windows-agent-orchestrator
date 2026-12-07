@@ -69,10 +69,11 @@
 //
 // 第 238 批：主控在处理（handling）与已落地（不列）。三种事分开，不混在一个"等主控处理"里：
 //   - 真在等：未了结、handling 为 null 的主控事项；
-//   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since 的"新动静"——
-//     更新的一轮工作（续修、新一轮，状态不限）或一场还没结束的会审（席位还在跑；已经结束
-//     的审查席位不算证据），或（2）交付提交是某个别的本地分支头的祖先（快照
-//     delivery.branches.mergedBranch，不含本运行的 wao/<runId>、也不含任何 wao/run_* 分支）。
+//   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since、并且**还挂着**的
+//     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项；或一场还没结束的会审
+//     （席位 / 审查续修还在跑；已经结束的席位与续修不算证据），或（2）交付提交是某个别的本地
+//     分支头的祖先（快照 delivery.branches.mergedBranch，不含本运行的 wao/<runId>、也不含任何
+//     wao/run_* 分支）。
 //     两种证据都在时 merged_elsewhere 先说话。仓库读不出 → 两条 git 证据都无从谈起，
 //     handling 按 newer_run 或 null 给，不当作"没收进去"（读模型给的 delivery.branches 是 null）。
 //   - 已落地：交付提交已是**默认分支**头的祖先（delivery.branches.landed）、这次交付还没
@@ -688,11 +689,12 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   // —— 第 238 批：主控在处理 / 已落地（只看未了结的主控事项）——
   //
   // 事实全在快照里，这里只做分组与比较：
-  //   - newer_run：同一个 taskKey 里，有一个在事项证据时刻（since）之后才开始的"新动静"——
-  //     更新的一轮**工作**（续修、新一轮，状态不限；给这次交付派的审查也算），或一场**还没
-  //     结束**的会审（席位还在跑）。事项自己挂着的运行、它自己的证据运行与全部席位都不算
-  //     "更新的"——它们是这件事本身；**已经结束的审查席位不算证据**（审查跑完、主控一直不
-  //     裁决时，这件事回到"等主控处理"）；
+  //   - newer_run：同一个 taskKey 里，有一个在事项证据时刻（since）之后才开始的"新动静"，且
+  //     它**还挂着**：更新的一轮**工作**还在跑，或它自己还挂着未了结的主控事项（它那件事还
+  //     在等主控）；一场**还没结束**的会审（席位还在跑）也算。事项自己挂着的运行、它自己的
+  //     证据运行与全部席位都不算"更新的"——它们是这件事本身。**已经结束、自己也没有未了结
+  //     事项的一轮不算证据**（被停、失败超过窗口、没有交付、交付被拒……之后，这件事回到
+  //     "等主控处理"）；已结束的审查席位 / 审查续修同样不算（第 240b 批：续修按谱系根识别）；
   //   - merged_elsewhere：交付提交已是某个**别的本地分支**头的祖先（快照的
   //     delivery.branches.mergedBranch；wao/run_* 分支不参与，仓库读不出就是 null）；
   //   - 已落地：交付提交已是默认分支头的祖先（delivery.branches.landed），且这次交付
@@ -709,12 +711,26 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     runsByTask.get(taskKey).push(run);
   }
   /**
-   * 同一件事里在 since 之后才开始的最晚一个"新动静"，没有就 null。排除事项自己的运行与证据
-   * （它们是这件事本身）。第 238b 批：只认两种证据——
-   *   - 更新的一轮**工作**（续修轮、新一轮；不是会审席位），状态不限；
-   *   - **还没结束**的会审席位（审查正在进行）。
-   * 已经结束的审查席位不算：审查跑完、主控一直不裁决时，这件事要回到"等主控处理"，
-   * 不能被一条早已结束的席位永远停在"主控在处理"。
+   * 这一代里"自己还挂着未了结的主控事项"的运行：它就是某条未了结事项的被挂运行，且这条事项不会
+   * 因为"已落地"被拿掉（已落地的交付不是"在等主控"，它只是没记收下）。第 240b 批：
+   * 更新的一轮工作只有自己还挂着事项，才算"主控在处理"的证据。
+   */
+  const pendingOwnerRuns = new Set();
+  for (const item of [...decide, ...anomalies]) {
+    if (item.state === "resolved") continue;
+    if (!OWNER_ATTENTION_HANDLING_KINDS.includes(item.kind)) continue;
+    const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
+    if (item.kind !== "failed" && branches?.landed === true) continue;
+    pendingOwnerRuns.add(item.runIds[0]);
+  }
+  /**
+   * 同一件事里在 since 之后才开始、并且**还挂着**的最晚一个"新动静"，没有就 null。排除事项
+   * 自己的运行与证据（它们是这件事本身）。第 240b 批：只认三种证据——
+   *   - 更新的一轮**工作**还在跑（非终态）；
+   *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；
+   *   - **还没结束**的会审席位（审查正在进行），以及它的续修（谱系根是席位：还在跑才算）。
+   * 结束了、自己也没有未了结事项的一轮不算：被停 / 失败超过 24 小时 / 没有交付 / 交付被拒之后，
+   * 旧事项要回到"等主控处理"，不能被一条早已结束的运行永远停在"主控在处理"。
    */
   const newerRunOf = (item) => {
     const sinceMs = msOf(item.since);
@@ -730,8 +746,14 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       if (own.has(other.runId)) continue;
       const startedMs = msOf(other.startedAt);
       if (startedMs === null || startedMs <= sinceMs) continue;
-      // 会审席位：只有还在跑的才算"审查在进行"；跑完的席位不算证据。
-      if (seatByRun.has(other.runId) && other.terminal !== false) continue;
+      // 会审席位与它的续修（谱系根是席位）：只有还在跑的才算"审查在进行"；结束的不算证据。
+      const reviewLineage = seatByRun.has(other.runId) || seatByRun.has(lineageKey(other));
+      if (reviewLineage) {
+        if (other.terminal !== false) continue;
+      } else if (other.terminal !== false && !pendingOwnerRuns.has(other.runId)) {
+        // 工作轮：结束了、自己也没有未了结的主控事项 → 旧事项回到"真在等"。
+        continue;
+      }
       if (best === null || startedMs > best.startedMs || (startedMs === best.startedMs && other.runId < best.runId)) {
         best = { runId: other.runId, startedMs };
       }

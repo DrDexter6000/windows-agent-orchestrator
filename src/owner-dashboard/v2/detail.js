@@ -400,6 +400,8 @@ function briefOf(brief) {
     source: BRIEF_SOURCES.has(entry.source) ? entry.source : null,
     round: count(entry.round) ?? 1,
     complete: entry.roundComplete !== false,
+    // The round the panel is open on: the whole lineage is listed, this entry says which one it is.
+    current: entry.current === true,
     at: text(entry.at),
     atMs: msOf(entry.at),
     correctionId: text(entry.correctionId),

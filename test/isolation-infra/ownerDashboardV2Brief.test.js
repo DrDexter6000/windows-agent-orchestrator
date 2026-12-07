@@ -160,7 +160,7 @@ const panelRoot = (vm, lang = "en", sui = SUI(), actions = recorder()) => {
 };
 
 /** A three-round task with one in-flight correction in round 2: four entries. */
-async function lineageBody() {
+async function lineageBody(open = "last") {
   const root = snapRun("run_f_root", { lineageRootRunId: "run_f_root" });
   const c1 = snapRun("run_f_c1", { parentRunId: "run_f_root", lineageRootRunId: "run_f_root" });
   const c2 = snapRun("run_f_c2", { parentRunId: "run_f_c1", lineageRootRunId: "run_f_root" });
@@ -174,7 +174,8 @@ async function lineageBody() {
   const c2Events = builder("run_f_c2");
   head(c2Events, { at: T0 + 100_000, prompt: "# 先停再续\n第三步", parentRunId: "run_f_c1", rootRunId: "run_f_root" });
   const events = new Map([["run_f_root", rootEvents.events], ["run_f_c1", c1Events.events], ["run_f_c2", c2Events.events]]);
-  return bodyOf({ run: c2, events: c2Events.events, runs: [root, c1, c2], readRunEvents: async (runId) => events.get(runId) ?? null });
+  const openRun = open === "root" ? root : c2;
+  return bodyOf({ run: openRun, events: openRun === root ? rootEvents.events : c2Events.events, runs: [root, c1, c2], readRunEvents: async (runId) => events.get(runId) ?? null });
 }
 
 const titleOf = (vm, index, lang = "en") => {
@@ -183,7 +184,9 @@ const titleOf = (vm, index, lang = "en") => {
   const sourceZh = { original: "原任务书", continuation: "续修", stop_then_continue: "先停再续", correction: "纠偏" }[entry.source];
   const round = `${lang === "zh" ? "第" : "Round"} ${entry.round}`;
   const time = formatWhen(entry.atMs, vm.refMs);
-  return lang === "zh" ? `${round} 轮 · ${sourceZh} · ${time}` : `${round} · ${source} · ${time}`;
+  const base = lang === "zh" ? `${round} 轮 · ${sourceZh} · ${time}` : `${round} · ${source} · ${time}`;
+  // The whole lineage is listed; the round the panel is open on says so (Owner 240b).
+  return entry.current ? `${base}${lang === "zh" ? " · 当前打开的这一轮" : " · this round"}` : base;
 };
 
 // =====================================================================
@@ -194,6 +197,7 @@ test("F1 (239) the brief lists the whole lineage: the latest is expanded, the ea
   const vm = panelOf(await lineageBody());
   assert.deepEqual(vm.brief.entries.map((e) => e.source), ["original", "continuation", "correction", "stop_then_continue"]);
   assert.deepEqual(vm.brief.entries.map((e) => e.round), [1, 2, 2, 3]);
+  assert.deepEqual(vm.brief.entries.map((e) => e.current), [false, false, false, true], "the open round is marked; the earlier ones are not");
 
   const { root, actions } = panelRoot(vm, "en", SUI({ tab: "brief" }));
   const heads = byClass(root, "brief-entry-head");
@@ -221,6 +225,20 @@ test("F1 (239) the brief lists the whole lineage: the latest is expanded, the ea
   const zh = panelRoot(vm, "zh", SUI({ tab: "brief" })).root;
   assert.deepEqual(byClass(zh, "brief-entry-head").map((n) => n.textContent.replace(/\s+/g, " ").trim()), [0, 1, 2, 3].map((i) => titleOf(vm, i, "zh")));
   assert.match(byClass(zh, "brief-entry-head")[2].textContent, /纠偏/);
+});
+
+test("F1b (240b) opening the FIRST round lists the whole lineage too — its later rounds and their corrections included — and marks the open one", async () => {
+  const vm = panelOf(await lineageBody("root"));
+  assert.deepEqual(vm.brief.entries.map((e) => [e.source, e.round]), [
+    ["original", 1], ["continuation", 2], ["correction", 2], ["stop_then_continue", 3],
+  ], "opening round 1 still lists rounds 2 and 3");
+  assert.deepEqual(vm.brief.entries.map((e) => e.current), [true, false, false, false], "round 1 is the open one");
+  assert.equal(vm.brief.complete, true, "every round was readable");
+  const { root } = panelRoot(vm, "en", SUI({ tab: "brief" }));
+  assert.equal(byClass(root, "brief-entry-head").length, 4, "four headers, as on the last round");
+  assert.match(byClass(root, "brief-entry-head")[0].textContent, /this round$/, "the open round says so");
+  const zh = panelRoot(vm, "zh", SUI({ tab: "brief" })).root;
+  assert.match(byClass(zh, "brief-entry-head")[0].textContent, /当前打开的这一轮$/);
 });
 
 test("F2 (239) one entry is drawn exactly as before: Markdown directly, no header; its cut note stays; a single correction with no stored body says so instead of guessing", async () => {

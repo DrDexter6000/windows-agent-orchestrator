@@ -47,12 +47,14 @@ import {
   OWNER_STAGE_VALUES,
   OWNER_TITLE_BASES,
   OWNER_TITLE_MAX_CHARS,
+  OWNER_BRANCH_REFRESH_MS,
   createOwnerReadModel,
   deriveOwnerTaskType,
   deriveOwnerTitle,
   foldAbsolutePaths,
   deriveOwnerTitleFacts,
 } from "../../src/application/ownerReadModel.js";
+import { execGitReadOnly } from "../../src/application/runBranches.js";
 import {
   findState,
   findStateEvidence,
@@ -1664,6 +1666,9 @@ test("标题（第 236a 批）：第一行一开头就是“去读某个任务�
     "Read https://example.invalid/a/guide.md",
     "Read \"https://example.invalid/briefs/2026-12-07-x.md\"",
     "Read the task brief at https://example.invalid/briefs/2026-12-07-x.md",
+    // 第 240b 批：网址里的括号片段也不能被当成任务书路径（URL 范围到空白为止，括号、引号都算在网址里）。
+    "Read https://x.test/(brief/rotate.md)",
+    "Read \"https://x.test/(brief/rotate.md)\"",
   ]) {
     assert.deepEqual(facts(line), plain(line), line);
   }
@@ -2924,12 +2929,20 @@ test("第 238 批：delivery.branches —— 提交收进另一条本地分支 �
       terminal(b, { at: T0 + 5000 });
       s.write(s.bucket(P.slug), runId, b.events);
     }
-    const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
+    const gits = [];
+    const io = {
+      execGit: (args, cwd) => {
+        gits.push({ args, cwd });
+        return execGitReadOnly(args, cwd);
+      },
+    };
+    let clock = NOW;
+    const model = createOwnerReadModel({ runDir: s.runDir, io, nowFn: () => clock });
     await model.refresh();
     // 第 238b 批：祖先判定在后台，首个快照先出（branches 全 null），算好后下一轮快照带上。
-    assert.deepEqual(["run_chain", "run_land"].map((runId) => runOf(model.snapshot({ now: NOW }), runId).delivery.branches), [null, null], "首个快照不等祖先判定");
-    assert.ok(await waitUntil(() => ["run_chain", "run_land"].every((runId) => runOf(model.snapshot({ now: NOW }), runId).delivery.branches !== null)), "后台算完后快照带上结果");
-    const snap = model.snapshot({ now: NOW });
+    assert.deepEqual(["run_chain", "run_land"].map((runId) => runOf(model.snapshot({ now: clock }), runId).delivery.branches), [null, null], "首个快照不等祖先判定");
+    assert.ok(await waitUntil(() => ["run_chain", "run_land"].every((runId) => runOf(model.snapshot({ now: clock }), runId).delivery.branches !== null)), "后台算完后快照带上结果");
+    const snap = model.snapshot({ now: clock });
     assert.deepEqual(runOf(snap, "run_chain").delivery.acceptance.status, "pending", "夹具前提：还没裁决");
     assert.deepEqual(runOf(snap, "run_chain").delivery.branches, {
       landed: false, landedBranch: null, mergedBranch: "integration",
@@ -2937,8 +2950,18 @@ test("第 238 批：delivery.branches —— 提交收进另一条本地分支 �
     assert.deepEqual(runOf(snap, "run_land").delivery.branches, {
       landed: true, landedBranch: "main", mergedBranch: null,
     }, "默认分支（main）已收进它；integration 里没有它");
-    // 分支头 / 提交形状的读取结果不重复问 git：同一轮里再快照一次，事实不变。
-    assert.deepEqual(runOf(model.snapshot({ now: NOW + 1000 }), "run_chain").delivery.branches, runOf(snap, "run_chain").delivery.branches);
+    // 第 240b 批（把旧断言收紧）：分支头没动 → 祖先判定命中缓存。跨一次 30 秒窗口的刷新来断言
+    // git 调用次数：后台会重新读分支头，但（分支头, 提交）的答案不该重问；删掉缓存这条就会红。
+    const mergeBases = () => gits.filter((call) => call.args[0] === "merge-base").length;
+    const branchFactReads = () => gits.filter((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/")).length;
+    const before = mergeBases();
+    const readsBefore = branchFactReads();
+    clock = NOW + OWNER_BRANCH_REFRESH_MS;
+    await model.refresh();
+    assert.ok(await waitUntil(() => branchFactReads() > readsBefore, 3000), "窗口到了：后台重新读一次分支头");
+    await new Promise((resolve) => setTimeout(resolve, 100)); // 让后台的祖先判定走完（命中的话不产生调用）
+    assert.equal(mergeBases(), before, "分支头没动：同一对（分支头, 提交）不重复问 git（缓存被删就会红）");
+    assert.deepEqual(runOf(model.snapshot({ now: clock }), "run_chain").delivery.branches, runOf(snap, "run_chain").delivery.branches);
   } finally {
     s.cleanup();
     for (const repo of repos) rmrfRetry(repo);

@@ -581,10 +581,11 @@ test("M3 the map draws the prototype's cards: a gold band per project, a track p
   assert.deepEqual([broke.getAttribute("data-s"), broke.getAttribute("data-f")], ["5", "2"]);
   assert.equal(byClass(broke, "broke").length, 1);
   assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · backend_error", "the reason is the interface's own word, joined to the plain one");
-  // The delivered task whose reviewers disagree: waiting at the Lead's turn, with its reviewers and the disagreement as small labels.
+  // The delivered task whose reviewers disagree but still have one seat running: it is a GOING task (Owner 240b:
+  // running first), at the review stage, with its reviewers and the disagreement as small labels.
   const split = track("run_rev");
-  assert.ok(split.className.split(" ").includes("st-wait") && split.getAttribute("data-s") === "5");
-  assert.deepEqual(byClass(split, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"]);
+  assert.ok(split.className.split(" ").includes("st-run") && split.getAttribute("data-s") === "4", "running: it waits for no decision until its seat ends");
+  assert.deepEqual(byClass(split, "pz-tags")[0].children.map((tag) => tag.textContent), ["3 reviewers"], "the parked disagreement is not a waiting tag while a seat still runs");
   // The old project rows and their expanders are gone with the page that drew them.
   assert.equal(byClass(root, "rn").length + byClass(root, "rn-x").length + byClass(root, "prog").length, 0);
   assert.equal(byClass(root, "task").length, 0, "no task boxes: the interface has no task layer");
@@ -621,7 +622,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(top.children[0].className, "wk-search", "the search comes first");
   assert.equal(byClass(top.children[1], "wk-ddbar").length, 1, "the line of triggers sits under it");
   const triggers = byClass(root, "wk-ddt");
-  assert.deepEqual(triggers.map((n) => n.textContent), ["Type", "Status", "Project", "AI"], "one slim line, four triggers");
+  assert.deepEqual(triggers.map((n) => n.textContent), ["Type", "Status", "Project", "Lane"], "one slim line, four triggers");
   assert.deepEqual(triggers.map((n) => n.getAttribute("aria-expanded")), ["false", "false", "false", "false"]);
   assert.equal(byClass(root, "fchip").length, 0, "no chip rows");
   assert.equal(byTag(root, "select").length, 0, "no native selects");
@@ -645,7 +646,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped"]);
   assert.deepEqual((await itemsOf("project")()).menu.children.map((n) => n.textContent), ["All projects", "shop-api"]);
   const lane = await itemsOf("lane")();
-  assert.equal(lane.menu.children[0].textContent, "All AIs");
+  assert.equal(lane.menu.children[0].textContent, "All lanes");
   assert.ok(lane.menu.children.length > 3);
   const coding = type.menu.children.find((c) => c.textContent === "Coding");
   coding.click();
@@ -654,7 +655,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.deepEqual(type.page.actions.calls.pop(), ["setFilter", "type", null], "All … clears it");
   // A chosen value: the trigger shows it, outlined (data-set), and its menu marks it.
   const chosen = pageOf(await histVmOf({ ...workers.emptyView(), type: "code", lane: "opus" }), "en", recorder(), "type");
-  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "Project", "opus"]);
+  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "Project", "Opus"]);
   assert.deepEqual(byClass(chosen.root, "wk-dd").map((n) => n.getAttribute("data-set")), ["true", null, null, "true"]);
   assert.deepEqual(byClass(chosen.root, "wk-ddm")[0].children.filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent), ["Coding"]);
   assert.equal(byClass(chosen.root, "chip").length, 0, "no chip with a cross: the trigger itself shows what is chosen");
@@ -686,18 +687,18 @@ test("H2 (240) the list is one compact column of TWO-LINE rows — the same comp
   const groupRow = rows.find((r) => r.getAttribute("data-fk") === "row:run_rev", "the reviewed task's row answers to the reviewed run");
   assert.ok(groupRow, "the review hangs on its task: one row");
   assert.ok(!rows.some((r) => r.getAttribute("data-fk") === "row:run_s2"), "a reviewer is not a row of its own");
-  assert.match(byClass(groupRow, "row-sub")[0].textContent, /^glm-pro · /, "line 2 opens with the AI");
+  assert.match(byClass(groupRow, "row-sub")[0].textContent, /^Glm-pro · /, "line 2 opens with the lane (no AI label)");
   assert.match(groupRow.textContent, /2\/3 reviewers answered/, "its sub says how many reviewers answered");
   groupRow.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "opening it opens the task's newest run");
   const solo = rows.find((r) => r.getAttribute("data-fk") === "row:run_fail");
   assert.ok(solo, "solo runs have their rows");
-  assert.match(solo.textContent, /glm-pro/, "the sub opens with the lane");
+  assert.match(solo.textContent, /Glm-pro/, "the sub opens with the lane");
   solo.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_fail"]);
   // AI · state · time: a plainly finished row's line 2 is the status words with when it ended.
   const plain = rows.find((r) => r.getAttribute("data-fk") === "row:run_done1");
-  assert.match(byClass(plain, "row-sub")[0].textContent, /^glm-pro · Done · 1h ago$/, "the AI, the state and the time on one line");
+  assert.match(byClass(plain, "row-sub")[0].textContent, /^Glm-pro · Done · 1h ago$/, "the lane, the state and the time on one line");
   // A task with several rounds shows 'Round 2' on the first line (the same tag the Now page draws).
   const two = await chain(snapshotOf({ runs: [
     snapRun("run_round1", { title: "Two rounds", terminalAt: ago(2 * HOUR) }),
@@ -784,8 +785,9 @@ test("A-await the map's track and the History rows speak the SAME waiting words 
   const mapRoot = region();
   renderMain(mapRoot, mapVm, "en", UI0({ pzOpen: { "shop-api": true } }), recorder());
   const mapRow = find(mapRoot, (n) => n.getAttribute("data-fk") === "pz:run_rev")[0];
-  assert.ok(mapRow, "the waiting run's track");
-  assert.match(mapRow.getAttribute("aria-label"), /Waiting for the Lead/, "the words match the orange look (never 'Done')");
+  assert.ok(mapRow, "the running review task's track");
+  assert.match(mapRow.getAttribute("aria-label"), /In progress/, "a running review seat is a going track (never 'Done')");
+  assert.doesNotMatch(mapRow.getAttribute("aria-label"), /Done/, "never 'Done' while a member still runs");
   // The History row.
   const histVm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
   const histRoot = region();
@@ -919,7 +921,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     // The Now page draws every run of this fixture: a finished one as a "just finished" row, the going one as a
     // card, one that waits for the Lead as its waiting card. The node MUST be there — a missing one is a failure,
     // never a skipped comparison.
-    const going = runId === "run_sil";
+    const going = runId === "run_sil" || runId === "run_rev"; // running first: run_rev's seat is still out
     const waitingItem = nowVm.wait.items.find((item) => item.entry?.runIds.includes(runId));
     const nowRow = rowOf(now, going ? "card:" + runId : waitingItem !== undefined ? "need:" + waitingItem.id : "row:" + runId);
     assert.ok(nowRow, runId + ": the Now page draws " + (going ? "its card" : waitingItem !== undefined ? "its waiting card" : "its just-finished row"));
@@ -1221,7 +1223,7 @@ test("A-quota every decide kind has its own human sentence (never the raw key), 
     }
   }
   // The quota card's line is the quota's own line: no "done working", no verification words.
-  assert.equal(i18n.STRINGS.en["say.quota"], "The AI's quota ran out; waiting for the Lead to handle it");
+  assert.equal(i18n.STRINGS.en["say.quota"], "The lane's quota ran out; waiting for the Lead to handle it");
   assert.equal(i18n.STRINGS.zh["say.quota"], "额度用完了，等主控处理");
 });
 
@@ -1250,7 +1252,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "AI"]); // AI: the Owner's own word for the lane filter (236c)
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "Worker"]); // Worker: the Owner's own title for the lanes section (240b)
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {

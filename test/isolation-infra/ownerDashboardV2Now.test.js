@@ -333,20 +333,24 @@ test("N1 buildNow: the going tasks, then everything that has STOPPED for the Lea
   assert.deepEqual(vm.need.decide.items.map((item) => item.section), ["decide", "decide"]);
   assert.deepEqual(vm.need.anomalies.items.every((item) => item.section === "anomalies"), true);
   assert.equal(vm.need.decide.legacy.length, 0);
-  // The waiting list holds what has stopped: the split review's task (its work is done; a reviewer still out does not
-  // hold it back), the failed verification and the two failed runs. A silent run is still going, a throttled lane is the lane's own note.
-  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["consult_split", "failed", "failed", "verification_failed"]);
+  // The waiting list holds what has STOPPED: the failed verification and the two failed runs. A silent run is
+  // still going; a task whose review seat is still running is Running (Owner 240b: running first), even though
+  // its split-review item exists; a throttled lane is the lane's own note.
+  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["failed", "failed", "verification_failed"]);
   const starts = vm.wait.items.map((item) => item.sinceMs);
   assert.deepEqual(starts, [...starts].sort((a, b) => a - b), "longest wait first");
   assert.equal(vm.wait.sinceMs, starts[0], "the section line's number is the oldest wait");
   assert.equal(vm.wait.total, vm.wait.items.length + vm.wait.legacy.length);
   // Running keeps the existing order rule; a task with a review is ONE entry: its newest run stands for it, the reviewers hang on it.
-  const reviewed = vm.wait.items.find((item) => item.kind === "consult_split").entry;
+  const reviewed = vm.active.entries.find((entry) => entry.runIds.includes("run_rev"));
+  assert.ok(reviewed, "the reviewed order export is Running: its review seat is still out");
   assert.equal(reviewed.kind, "card");
   assert.equal(reviewed.card.runId, "run_rev", "the reviewed order export is ONE entry: the reviewed run stands for it");
   assert.deepEqual(reviewed.review.cards.map((card) => card.runId), ["run_s2", "run_k", "run_s1"], "reviewers by lane, then run id");
+  assert.equal(reviewed.live.runId, "run_k", "the running seat speaks for the card");
   assert.ok(![...vm.active.entries, ...vm.recent.entries].some((entry) => entry.kind === "group"), "no review is a row of its own beside the task it reviewed");
-  assert.deepEqual(vm.active.entries.map((entry) => entry.openId).sort(), ["run_r1", "run_r2"], "Running: the silent run and the working one");
+  assert.deepEqual(vm.active.entries.map((entry) => entry.openId).sort(), ["run_r1", "run_r2", "run_rev"], "Running: the silent run, the working one and the reviewed delivery");
+  assert.ok(!vm.wait.items.some((item) => item.id === "consult_split:alpha:consult_1"), "the split-review item does not pull the running task into Waiting");
   // Finished: what is left once the waiting and the going are out.
   assert.deepEqual(vm.recent.entries.map((entry) => entry.openId), ["run_done1"]);
   // Lanes come straight from the overview body.
@@ -540,7 +544,7 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   const vm = await nowVmOf();
   renderMain(root, vm, "en", ui236(), actions);
   const secs = byClass(root, "sec");
-  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "AI lanes"], ["02", "Running"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Worker lanes"], ["02", "Running"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
   assert.deepEqual(secs.slice(1, 3).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total)], "the counts beside the titles");
   // Wide: the selected run's own card carries the accent outline (ui.run = the fragment's run).
   const runId = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
@@ -562,7 +566,8 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   // Running cards: a review's reviewers are buttons under its title rows; solo ones carry the track.
   const activeCards = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("card:"));
   assert.equal(activeCards.length, vm.active.entries.length + vm.starting.cards.length, "one card per unfinished entry");
-  assert.equal(byClass(root, "seats").length, 0, "the waiting rows count reviewers in words; no seat chips on this page");
+  assert.equal(byClass(root, "seats").length, 1, "the running review's card carries its reviewers as chips");
+  assert.ok(waiting.every((row) => byClass(row, "seat").length === 0), "the waiting rows count reviewers in words; no seat chips on them");
   // Finished rows and the lanes grid.
   assert.equal(byClass(byClass(root, "rows")[1], "row").length, Math.min(5, vm.recent.entries.length));
   const lanes = byClass(root, "lanes")[0];
@@ -582,8 +587,8 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   // no task section is drawn, only the one plain sentence.
   const empty = region();
   renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, lanes: [] }, "en", ui236(), actions);
-  assert.deepEqual(secTitles(empty), ["AI lanes"], "the lanes section is always drawn");
-  assert.equal(byClass(empty, "lanes-none")[0].textContent, "No AI is running");
+  assert.deepEqual(secTitles(empty), ["Worker lanes"], "the lanes section is always drawn");
+  assert.equal(byClass(empty, "lanes-none")[0].textContent, "No worker is running");
   assert.equal(byClass(empty, "empty").length, 1);
 });
 
@@ -733,19 +738,19 @@ const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
 const secTitles = (root) => byClass(root, "sec").map((sec) => byTag(sec, "b")[0]?.textContent);
 const textOfAll = (nodes) => nodes.map((n) => n.textContent);
 
-test("X1 (236b, 240) the Now page has four sections in this order — AI lanes, Running, Waiting for the Lead, Just finished; no Needs-you section, no jump target", async () => {
+test("X1 (236b, 240) the Now page has four sections in this order — Worker lanes, Running, Waiting for the Lead, Just finished; no Needs-you section, no jump target", async () => {
   const en = await drawNow("en");
-  assert.deepEqual(secTitles(en.root), ["AI lanes", "Running", "Waiting for the Lead", "Just finished"]);
+  assert.deepEqual(secTitles(en.root), ["Worker lanes", "Running", "Waiting for the Lead", "Just finished"]);
   assert.deepEqual(byClass(en.root, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
   const zh = await drawNow("zh");
-  assert.deepEqual(secTitles(zh.root), ["AI 车道", "正在干", "等主控处理", "刚结束"]);
+  assert.deepEqual(secTitles(zh.root), ["Worker 车道", "正在干", "等主控处理", "刚结束"]);
   assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
 });
 
-test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row per task, longest wait first; the oldest wait stands on the section line; a silent run and a split review that still has a reviewer out are not here", async () => {
+test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row per task, longest wait first; the oldest wait stands on the section line; a silent run and a task whose review seat is still running are not here", async () => {
   const vm = await nowVmOf();
   assert.ok(vm.wait, "the view model carries the waiting list");
-  assert.equal(vm.wait.items.length, 4, "the split review, the failed verification and the two failed runs — a task per row, not an item per row");
+  assert.equal(vm.wait.items.length, 3, "the failed verification and the two failed runs — a task per row, not an item per row");
   const { root } = await drawNow("zh");
   const rows = rowsAfter(root, "等主控处理");
   assert.equal(rows.length, vm.wait.items.length);
@@ -766,10 +771,12 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
     assert.equal(byClass(row, "seat").length + byClass(row, "copybox").length + byClass(row, "acc").length, 0, "no chips, no copy line, no details fold: the row opens the detail");
     assert.ok(!row.textContent.includes("需要你") && !row.textContent.includes("拍板"));
   }
-  // The split review: its row names the AI that did the work, says what is the matter, and counts the reviewers.
-  const split = rows.find((row) => byClass(row, "row-title")[0].textContent === "Order export");
-  assert.ok(split, "the split review's task is waiting for the Lead although a reviewer is still out");
-  assert.match(byClass(split, "row-sub")[0].textContent, /^glm-pro · 审查意见不一 · 已等 \d.* · 2\/3 人已答/);
+  // The split review's task is Running (its seat is still out); it is not a waiting row, but its card carries the reviewers.
+  assert.ok(!rows.some((row) => byClass(row, "row-title")[0].textContent === "Order export"), "a task with a running review seat is not a waiting row");
+  const reviewedCard = byClass(root, "card").find((card) => byClass(card, "card-title")[0]?.textContent === "Order export");
+  assert.ok(reviewedCard, "it is a Running card");
+  assert.equal(byClass(reviewedCard, "stt")[0].textContent, "会审中", "the running seat's stage is the card's status word");
+  assert.ok(byClass(reviewedCard, "seat").length >= 1, "its reviewers are chips on the running card");
   // The delivery waiting: orange (the server's decide item hangs on it), "delivered".
   const pay = rows.find((row) => byClass(row, "row-title")[0].textContent === "Refactor payment module");
   assert.equal(byClass(pay, "stt")[0].textContent, "交付了");
@@ -784,14 +791,88 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
 test("X3 (237b) the waiting row stands for one sentence; the detail's Copy for the Lead copies exactly that, reference at the end (the row itself has no copy control)", async () => {
   const vm = await nowVmOf();
   const bodies = await getShop();
-  const item = vm.wait.items.find((i) => i.kind === "consult_split");
-  const ask = workers.askOfTask(bodies.attention, bodies.workers.workers, "run_rev", "Order export");
+  const item = vm.wait.items.find((i) => i.kind === "verification_failed");
+  const ask = workers.askOfTask(bodies.attention, bodies.workers.workers, "run_pay", "Refactor payment module");
   assert.deepEqual([ask.kind, ask.name, ask.ref], [item.kind, item.headline, item.ref], "the speaking item of the task, not the first item on the run");
   const quote = views236.askQuote(ask, "zh");
   assert.equal(quote, needQuote(item, "zh"));
   assert.ok(quote.endsWith(item.ref) && quote.startsWith("看一下"), `a sentence, then the reference: ${quote}`);
   const { root } = await drawNow("zh");
   assert.equal(byClass(root, "copybox").length, 0, "the section copies nothing itself: the detail's head does");
+});
+
+test("X4b (240b) the type hat on a going card: code / research / test / image only; delivery_review and untyped carry none; outlined, never filled", async () => {
+  const bodies = await chain(snapshotOf({ runs: [
+    snapLive("run_hat_code", { title: "Code hat", taskType: "code", laneId: "sol", agentId: "sol", startedAt: ago(5 * MIN) }),
+    snapLive("run_hat_research", { title: "Research hat", taskType: "research", laneId: "astra", agentId: "astra", startedAt: ago(6 * MIN) }),
+    snapLive("run_hat_test", { title: "Test hat", taskType: "test", laneId: "opus", agentId: "opus", startedAt: ago(7 * MIN) }),
+    snapLive("run_hat_image", { title: "Image hat", taskType: "image", laneId: "kimi", agentId: "kimi", startedAt: ago(8 * MIN) }),
+    snapLive("run_hat_review", { title: "Review run", taskType: "delivery_review", laneId: "fable", agentId: "fable", startedAt: ago(9 * MIN) }),
+    snapLive("run_hat_untyped", { title: "Untyped run", taskType: "untyped", laneId: "glm-pro", agentId: "glm-pro", startedAt: ago(10 * MIN) }),
+  ] }));
+  const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies }, null);
+  const { root } = await drawNow("en", {}, vm);
+  const cardOf = (title) => byClass(root, "card").find((card) => byClass(card, "card-title")[0]?.textContent === title);
+  const hats = (title) => byClass(cardOf(title), "lane-hat").map((node) => node.textContent);
+  assert.deepEqual(hats("Code hat"), ["Coding"]);
+  assert.deepEqual(hats("Research hat"), ["Research"]);
+  assert.deepEqual(hats("Test hat"), ["Testing"]);
+  assert.deepEqual(hats("Image hat"), ["Image"]);
+  assert.deepEqual(hats("Review run"), [], "a delivery_review task has no hat");
+  assert.deepEqual(hats("Untyped run"), [], "an untyped task has no hat (never guessed)");
+  const zh = (await drawNow("zh", {}, vm)).root;
+  const zhCard = (title) => byClass(zh, "card").find((card) => byClass(card, "card-title")[0]?.textContent === title);
+  assert.deepEqual(byClass(zhCard("Code hat"), "lane-hat").map((node) => node.textContent), ["写代码"]);
+  const hatRow = byClass(zhCard("Code hat"), "r0-lane")[0];
+  assert.deepEqual(hatRow.children.map((node) => node.className.split(" ")[0]), ["lane", "lane-hat"], "the hat sits right after the lane name, before the timer");
+  // The hat is an outlined block, not a solid fill; it never wraps.
+  const cssHat = /\.card \.r0 \.lane-hat\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "";
+  assert.match(cssHat, /border:\s*1px solid var\(--on-accent\)/);
+  assert.match(cssHat, /background:\s*none/);
+  assert.match(cssHat, /padding:\s*0 7px/);
+  assert.match(cssHat, /font:\s*400 12px/);
+  assert.match(cssHat, /white-space:\s*nowrap/);
+  assert.doesNotMatch(cssHat, /background:\s*var\(--(?:accent|on-accent)\)/, "no solid background");
+});
+
+/** The Owner's 240b report: round 1 waits for a decision, round 2 is delivered (its commit is in another
+ * branch) and a review seat is still running. The whole task must be drawn in Running only. */
+function runningSeatSnapshot(seatRunning = true) {
+  return snapshotOf({
+    runs: [
+      snapRun("run_round1", { title: "Two rounds", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(5 * HOUR), settledSeq: 3 }) }),
+      snapRun("run_round2", { title: "Two rounds, round 2", lineageRootRunId: "run_round1", parentRunId: "run_round1", startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 4, branches: { landed: false, landedBranch: null, mergedBranch: "integration" } }) }),
+      seatRunning
+        ? snapLive("run_seat_live", { title: "Review: two rounds", taskType: "delivery_review", laneId: "sonnet", agentId: "sonnet", startedAt: ago(10 * MIN) })
+        : snapRun("run_seat_live", { title: "Review: two rounds", taskType: "delivery_review", laneId: "sonnet", agentId: "sonnet", startedAt: ago(10 * MIN), terminalAt: ago(MIN), terminalSeq: 9 }),
+    ],
+    consults: [snapConsult({ consultId: "review_two_rounds", reviewedRunId: "run_round2", createdAt: ago(15 * MIN), seats: [snapSeat("run_seat_live", seatRunning ? null : "PASS")] })],
+  });
+}
+
+test("X4c (240b) a task with a running member is Running only — its waiting / handling items stay parked; when the member ends it returns to Being handled", async () => {
+  const liveBodies = await chain(runningSeatSnapshot(true));
+  const live = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: liveBodies }, null);
+  const taskOf = (entry) => entry !== null && entry.runIds.includes("run_round1");
+  assert.ok(live.active.entries.some(taskOf), "the task is in Running: its review seat is still out");
+  assert.ok(!live.wait.items.some((item) => taskOf(item.entry)), "it is not a Waiting row");
+  assert.ok(!live.handling.items.some((item) => taskOf(item.entry)), "it is not a Being-handled row");
+  const { root } = await drawNow("en", {}, live);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds");
+  assert.ok(card, "one card for the task");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Sonnet", "the gold band names the running seat's lane");
+  assert.equal(byClass(card, "stt")[0].textContent, "In review", "the status word is the running seat's stage");
+  assert.equal(byClass(root, "card").filter((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds").length, 1, "one member, one card");
+  // The section count and the lane "running" sum agree in this fixture (one running member in the task).
+  const laneRunning = liveBodies.overview.lanes.reduce((sum, lane) => sum + lane.running, 0);
+  assert.equal(live.active.entries.length, laneRunning, "Running count = the lanes' running sum");
+
+  // The seat ends: no member is running any more → the parked handled item brings the task back to Being handled.
+  const endedBodies = await chain(runningSeatSnapshot(false));
+  const ended = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: endedBodies }, null);
+  assert.ok(!ended.active.entries.some(taskOf), "no longer in Running");
+  assert.ok(ended.handling.items.some((item) => taskOf(item.entry)), "back to Being handled");
+  assert.ok(!ended.wait.items.some((item) => taskOf(item.entry)), "still not a plain waiting row");
 });
 
 test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
@@ -805,7 +886,10 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
     assert.equal(main.children[0].className, "r0", "the gold band is the FIRST row");
     assert.equal(main.children[1].className, "r1", "title and status are the SECOND row");
     const r0 = byClass(card, "r0")[0];
-    assert.deepEqual(r0.children.map((c) => c.className.split(" ")[0]), ["lane", "tm"], "name left, timer right");
+    assert.deepEqual(r0.children.map((c) => c.className.split(" ")[0]), ["r0-lane", "tm"], "name (and its hat) left, timer right");
+    const laneRow = byClass(r0, "r0-lane")[0];
+    assert.equal(byClass(laneRow, "lane").length, 1, "the lane name");
+    assert.deepEqual(byClass(r0, "tm").length, 1);
     assert.match(byClass(r0, "tm")[0].textContent, /^已运行 \d/);
     const r1 = byClass(card, "r1")[0];
     assert.deepEqual(r1.children.map((c) => c.className.split(" ")[0]), ["sym", "card-title", "stt"], "square, title, status word");
@@ -818,27 +902,31 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   assert.deepEqual(textOfAll(byClass(solo, "st-name")), ["派活", "干活", "交付", "验证", "主控处理"]);
   const enSolo = byClass((await drawNow("en")).root, "stages")[0];
   assert.deepEqual(textOfAll(byClass(enSolo, "st-name")), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"]);
-  // The status words (right side of row 1): working / N minutes quiet / reviewers answered.
+  // The status words (right side of row 1): working / N minutes quiet / in review (the running seat).
   const bySTitle = (title) => cards.find((card) => byClass(card, "card-title")[0].textContent === title);
   assert.equal(byClass(bySTitle("Refactor payment module"), "stt")[0].textContent, "干活中");
   assert.match(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, /^\d+ 分钟没动静$/);
+  assert.equal(byClass(bySTitle("Order export"), "stt")[0].textContent, "会审中", "a running review seat's stage is the status word");
+  // The type hat: the task is code, so it says 写代码; the running review seat does not change the task's type.
+  assert.deepEqual(byClass(bySTitle("Refactor payment module"), "lane-hat").map((n) => n.textContent), ["写代码"]);
+  assert.deepEqual(byClass(bySTitle("Order export"), "lane-hat").map((n) => n.textContent), ["写代码"], "the task's own type, not the seat's");
   // (A delivered task whose reviewers are still out, and a plan review, are drawn in ownerDashboardV2Pano.test.js.)
   void actions;
 });
 
-test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run; the waiting row counts them in words (never chips); the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
+test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run; the running card draws them as chips (waiting rows count them in words); the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
   const vm = await nowVmOf();
-  const reviewed = vm.wait.items.find((item) => item.kind === "consult_split").entry;
+  const reviewed = vm.active.entries.find((entry) => entry.runIds.includes("run_rev"));
   const group = { cards: reviewed.review.cards };
   const { root, actions } = await drawNow("zh");
-  const row = rowsAfter(root, "等主控处理").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
-  assert.match(byClass(row, "row-sub")[0].textContent, /2\/3 人已答/, "the waiting row counts the reviewers, it does not draw them");
-  assert.equal(byClass(row, "seat").length, 0);
+  assert.ok(!rowsAfter(root, "等主控处理").some((node) => byClass(node, "row-title")[0].textContent === "Order export"), "the running review task is not a waiting row");
+  const runningCard = byClass(root, "card").find((card) => byClass(card, "card-title")[0]?.textContent === "Order export");
+  assert.ok(byClass(runningCard, "seat").length >= 1, "the running card draws the reviewers as buttons");
   // The reviewer component itself (the running review's row card uses it): a button per reviewer, its own run.
   const seats = byTag(views236.seatsNode(group.cards.map((card) => ({ runId: card.runId, lane: card.lane, q1: card.q1, ended: card.outcome !== null })), "zh", actions), "button");
   assert.equal(seats.length, group.cards.length);
   assert.ok(seats.every((seat) => seat.getAttribute("type") === "button"), "a seat is a real button");
-  assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${c.lane}${["建议先改", "还没答", "通过"][i]}`));
+  assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${i18n.formatLaneName(c.lane)}${["建议先改", "还没答", "通过"][i]}`));
   assert.equal(new Set(seats.map((s) => s.getAttribute("data-fk"))).size, seats.length, "each button has its own focus key");
   seats.forEach((seat, i) => {
     seat.click();
@@ -872,19 +960,18 @@ test("X34 (237b) 'Waiting for the Lead' is compact rows — the same component a
     assert.equal(row.children[1].className, "row-title", "the title");
     assert.equal(row.children.at(-1).className, "row-sub", "one line of words under it");
   }
-  const split = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Order export");
-  assert.ok(split, "the split review's task");
-  assert.match(split.textContent, /审查意见不一/, "the item that speaks says the disagreement");
-  assert.match(split.textContent, /已等 \d/, "the waiting time, with its prefix");
-  assert.match(split.textContent, /2\/3 人已答/, "the reviewers are counted in words, not chips");
-  assert.equal(byClass(split, "seat").length, 0);
-  assert.ok(byClass(split, "sym")[0].className.split(" ").includes("sym-warn"), "a decide item is orange");
-  assert.match(byClass(split, "stt")[0].className, /tone-warn/, "and the status word with it");
+  const waiting = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Refactor payment module");
+  assert.ok(waiting, "the failed verification's task");
+  assert.match(waiting.textContent, /交付了/, "the item that speaks is the delivered-but-failed verification");
+  assert.match(waiting.textContent, /已等 \d/, "the waiting time, with its prefix");
+  assert.equal(byClass(waiting, "seat").length, 0);
+  assert.ok(byClass(waiting, "sym")[0].className.split(" ").includes("sym-warn"), "a decide item is orange");
+  assert.match(byClass(waiting, "stt")[0].className, /tone-warn/, "and the status word with it");
   const broke = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Broke");
   assert.ok(byClass(broke, "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
   assert.equal(byClass(broke, "stt")[0].textContent, "失败");
-  split.click();
-  assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "the row opens the detail");
+  waiting.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_pay"], "the row opens the detail");
   // The same component: the class shape of a waiting row and a finished row is the same.
   const recentRows = rowsAfter(root, "刚结束");
   assert.ok(recentRows.length > 0);
@@ -958,8 +1045,8 @@ test("X7 (236b) no 'Needs you' / 拍板 / 'awaiting your decision' anywhere on t
 
 test("X8 (236b) the white words: AI / reviewers / a newer round exists / Lead's turn / waiting for the Lead — both languages, and no 席 left on the page", () => {
   const { en, zh } = i18n.STRINGS;
-  assert.deepEqual([zh["wk.filter.lane"], zh["at.d.lane"], zh["wk.chip.lane"]], ["AI", "AI", "AI：{name}"]);
-  assert.deepEqual([en["wk.filter.lane"], en["at.d.lane"], en["wk.chip.lane"]], ["AI", "AI", "AI: {name}"]);
+  assert.deepEqual([zh["wk.filter.lane"], zh["at.d.lane"], zh["wk.chip.lane"]], ["车道", "车道", "车道：{name}"]);
+  assert.deepEqual([en["wk.filter.lane"], en["at.d.lane"], en["wk.chip.lane"]], ["Lane", "Lane", "Lane: {name}"]);
   assert.deepEqual([zh["st.decide"], en["st.decide"]], ["主控处理", "Lead's turn"]);
   assert.deepEqual([zh["wk.decision.awaiting"], en["wk.decision.awaiting"]], ["等主控处理", "waiting for the Lead"]);
   assert.deepEqual([zh["wk.status.decide"], en["wk.status.decide"]], ["等主控处理", "Waiting for the Lead"]);
@@ -1228,24 +1315,30 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
 test("X16 (236b) the lanes section: a lane with runs says 'N 个在跑', an idle one says 空闲, a limited one says why in the warning colour; no empty placeholder squares", async () => {
   const en = await drawNow("en");
   const chips = byClass(byClass(en.root, "lanes")[0], "lanechip");
-  const small = (name) => byTag(chips.find((chip) => byTag(chip, "b")[0].textContent === name), "small")[0].textContent;
-  assert.equal(small("glm-pro"), "2 running");
-  assert.equal(small("opus"), "1 running");
-  assert.match(small("kimi"), /^throttled · last seen /, "a limited lane says why, whatever it is running");
-  const limited = chips.find((chip) => byTag(chip, "b")[0].textContent === "kimi");
+  const small = (name) => byTag(chips.find((chip) => byClass(chip, "lane-name")[0].textContent === name), "small")[0].textContent;
+  assert.equal(small("Glm-pro"), "2 running", "the lane name is capitalised on screen (id unchanged)");
+  assert.equal(small("Opus"), "1 running");
+  assert.match(small("Kimi"), /^throttled · last seen /, "a limited lane says why, whatever it is running");
+  const limited = chips.find((chip) => byClass(chip, "lane-name")[0].textContent === "Kimi");
   assert.ok(byTag(limited, "small")[0].className.split(" ").includes("tone-warn"));
   // The server lists a lane that has runs going or a capacity item; a listed lane with nothing going and no limit reads 空闲.
   const idleVm = { ...await nowVmOf(), lanes: [...(await nowVmOf()).lanes, { laneKey: "sol", running: 0, limit: null, observedAtMs: null }] };
   const idle = await drawNow("zh", {}, idleVm);
-  const chip = byClass(byClass(idle.root, "lanes")[0], "lanechip").find((c) => byTag(c, "b")[0].textContent === "sol");
+  const chip = byClass(byClass(idle.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Sol");
   assert.ok(chip, "the idle lane is drawn");
   assert.equal(byTag(chip, "small")[0].textContent, "空闲");
   assert.equal(byClass(chip, "idle").length, 0, "no empty placeholder square");
   assert.equal(byClass(chip, "occ")[0].children.length, 0);
   const busy = await drawNow("zh");
-  const busyChip = byClass(byClass(busy.root, "lanes")[0], "lanechip").find((c) => byTag(c, "b")[0].textContent === "glm-pro");
+  const busyChip = byClass(byClass(busy.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Glm-pro");
   assert.equal(byTag(busyChip, "small")[0].textContent, "2 个在跑");
   assert.equal(byClass(busyChip, "occ")[0].children.length, 2, "one square per running run");
+  // Owner 240b: the lane name is not upper-cased and not bold; the 8px gold square is a pseudo-element.
+  const css = readV2("styles.css");
+  assert.match(css, /\.lane-name::before\s*\{[^}]*width:\s*8px[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.lane-name::before\s*\{[^}]*margin-right:\s*6px/s);
+  assert.match(css, /\.lanechip \.lane-name\s*\{[^}]*font:\s*400/s, "the lane chip's name is normal weight");
+  assert.doesNotMatch(css, /\.lanechip b\s*\{/, "no upper-cased bold lane label left");
 });
 
 test("X17 (236b) the Now page's old Need-you landing is gone from the fragment too: section= is no state, an old link lands on Now", () => {
@@ -1268,9 +1361,13 @@ function shop238() {
   const runs = [
     snapRun("run_wait", { title: "Waiting one", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(3 * HOUR), settledSeq: 7 }) }),
     snapRun("run_handled", { title: "Handled one", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 8 }) }),
-    // The newer round already ended: the task is finished, so the item it carries is listed (a task whose new
-    // round is still going is a Running card instead — one task is drawn in exactly one section).
-    snapRun("run_next", { title: "Handled one, round 2", lineageRootRunId: "run_handled", taskType: "code", startedAt: ago(HOUR), terminalAt: ago(30 * MIN) }),
+    // The newer round already ended, but it carries its own undecided delivery (taken into integration):
+    // it counts as "the Lead is on it" for the older round, and its own item is handled too (240b).
+    snapRun("run_next", {
+      title: "Handled one, round 2", lineageRootRunId: "run_handled", taskType: "code",
+      startedAt: ago(150 * MIN), terminalAt: ago(HOUR), deliveryRequested: true,
+      delivery: snapDelivery({ commit: COMMIT("e"), settledAt: ago(121 * MIN), settledSeq: 11, branches: { landed: false, landedBranch: null, mergedBranch: "integration" } }),
+    }),
     snapLive("run_busy", { title: "Busy elsewhere", startedAt: ago(20 * MIN), lastEffectAt: ago(MIN) }),
     snapRun("run_plain", { title: "Plain done", terminalAt: ago(90 * MIN) }), // one plain finished task: "Just finished" still exists
     snapRun("run_merged", {
@@ -1311,20 +1408,20 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
 
   const en = region();
   renderMain(en, vm, "en", ui236(), recorder());
-  assert.deepEqual(secTitles(en), ["AI lanes", "Running", "Waiting for the Lead", "Being handled", "Just finished"], "节序：AI 车道 → 正在干 → 等主控处理 → 主控在处理 → 刚结束");
+  assert.deepEqual(secTitles(en), ["Worker lanes", "Running", "Waiting for the Lead", "Being handled", "Just finished"], "节序：Worker 车道 → 正在干 → 等主控处理 → 主控在处理 → 刚结束");
   assert.deepEqual(byClass(en, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04", "05"]);
   const handlingSec = byClass(en, "sec").find((sec) => byTag(sec, "b")[0].textContent === "Being handled");
   assert.equal(byTag(handlingSec, "span").length, 1, "这一节没有'最久已等'的表盘");
   const subWords = byClass(en, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
-  assert.deepEqual(subWords, ["glm-pro · Being handled: a newer round exists", "glm-pro · Being handled: taken into integration"]);
+  assert.deepEqual(subWords, ["Glm-pro · Being handled: a newer round exists", "Glm-pro · Being handled: taken into integration"]);
   const squares = byClass(en, "rows")[1].children.map((row) => byClass(row, "sym")[0].className);
   assert.ok(squares.every((cls) => cls.includes("sym-idle")), "每行都是中性色方块");
   // 语言：中文的节名与状态字。
   const zh = region();
   renderMain(zh, vm, "zh", ui236(), recorder());
-  assert.deepEqual(secTitles(zh), ["AI 车道", "正在干", "等主控处理", "主控在处理", "刚结束"]);
+  assert.deepEqual(secTitles(zh), ["Worker 车道", "正在干", "等主控处理", "主控在处理", "刚结束"]);
   const zhWords = byClass(zh, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
-  assert.deepEqual(zhWords, ["glm-pro · 主控在处理：已有新一轮", "glm-pro · 主控在处理：已收进 integration"]);
+  assert.deepEqual(zhWords, ["Glm-pro · 主控在处理：已有新一轮", "Glm-pro · 主控在处理：已收进 integration"]);
 });
 
 test("Y3 (238) 全景：主控处理这一站用同一份分类——真在等的橙/红、在处理的中性色、已落地的不画；'现在'页与全景件数一致", async () => {
@@ -1342,7 +1439,7 @@ test("Y3 (238) 全景：主控处理这一站用同一份分类——真在等�
 });
 
 // =====================================================================
-// Z) 第 240 批 — "刚结束"只看 2 小时、"AI 车道"在最上面
+// Z) 第 240 批 — "刚结束"只看 2 小时、"Worker 车道"在最上面
 // =====================================================================
 
 /** The ended rows of the section, by title (the section's own order). */
@@ -1379,11 +1476,11 @@ test("Z1 (240) 'Just finished' holds only what ended within 2 hours (one named c
   assert.equal(find(fiveRoot, (n) => n.getAttribute("data-fk") === "more:hist").length, 0, "five is not more");
 });
 
-test("Z2 (240) the AI lanes section sits on top (01), stays compact (one wrapping row of chips), and says 'No AI is running' in one line when nothing runs — never an empty section", async () => {
+test("Z2 (240) the Worker lanes section sits on top (01), stays compact (one wrapping row of chips), and says 'No worker is running' in one line when nothing runs — never an empty section", async () => {
   const vm = await nowVmOf();
   const { root } = await drawNow("en", {}, vm);
   const secs = byClass(root, "sec");
-  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "AI lanes"]);
+  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Worker lanes"]);
   const parts = root.children.map((child) => child.className.split(" ")[0]);
   assert.equal(parts[parts.indexOf("sec") + 1], "lanes", "the chips are right under the first section line");
   assert.equal(byClass(root, "lanes")[0].children.length, vm.lanes.length);
@@ -1391,13 +1488,13 @@ test("Z2 (240) the AI lanes section sits on top (01), stays compact (one wrappin
   // Nothing running: the chips stay (the content is unchanged) and one line says so.
   const idle = { ...vm, lanes: vm.lanes.map((lane) => ({ ...lane, running: 0 })) };
   const idleRoot = (await drawNow("en", {}, idle)).root;
-  assert.equal(byClass(idleRoot, "lanes-none")[0].textContent, "No AI is running");
-  assert.equal(byClass((await drawNow("zh", {}, idle)).root, "lanes-none")[0].textContent, "现在没有 AI 在跑");
+  assert.equal(byClass(idleRoot, "lanes-none")[0].textContent, "No worker is running");
+  assert.equal(byClass((await drawNow("zh", {}, idle)).root, "lanes-none")[0].textContent, "现在没有 Worker 在跑");
   assert.equal(byClass(byClass(idleRoot, "lanes")[0], "lanechip").length, vm.lanes.length, "the chips are still drawn (the section's content does not change)");
   // No listed lanes at all: the one line, not an empty section.
   const noneRoot = (await drawNow("en", {}, { ...vm, lanes: [] })).root;
   assert.equal(byClass(noneRoot, "lanes").length, 0);
-  assert.equal(byClass(noneRoot, "lanes-none")[0].textContent, "No AI is running");
+  assert.equal(byClass(noneRoot, "lanes-none")[0].textContent, "No worker is running");
   assert.equal(byClass(noneRoot, "sec")[0] !== undefined, true, "the section line stays");
   // Compact: a flex row that wraps, chips sized by content (no stretch over a mostly empty grid).
   const css = readV2("styles.css");
@@ -1421,7 +1518,7 @@ test("Z3 (240) an answered seat is never 'did not finish' on a card or a row: a 
   const groupRoot = (await drawNow("zh", {}, groupVm)).root;
   const card = byClass(groupRoot, "card").find((node) => byClass(node, "seat").length > 0);
   assert.ok(card, "the running review's card carries the reviewer chips");
-  assert.deepEqual(byClass(card, "seat").map((seat) => seat.textContent), ["astra已答", "sol还没答"], "the completed seat answered, the running one has not");
+  assert.deepEqual(byClass(card, "seat").map((seat) => seat.textContent), ["Astra已答", "Sol还没答"], "the completed seat answered, the running one has not; lane names are capitalised on screen");
   assert.ok(!byClass(card, "seat").some((seat) => seat.className.split(" ").includes("seat-unfinished")), "no failure colour");
   assert.doesNotMatch(card.textContent, /没完成/);
   // A delivered task whose review answered every seat: its waiting row counts the answers, no unfinished seat.
@@ -1453,10 +1550,10 @@ test("Z4 (240) each Now section is ordered by when its TASK was created (newest 
     // Running: the older task moved a minute ago, the newer one four minutes ago.
     snapLive("run_live_old", { title: "Older live", startedAt: ago(40 * MIN), lastEffectAt: ago(MIN) }),
     snapLive("run_live_new", { title: "Newer live", startedAt: ago(5 * MIN), lastEffectAt: ago(4 * MIN) }),
-    // Being handled: a newer round exists for both; the older task has waited for the Lead longer.
-    snapRun("run_h_old", { title: "Older handled", startedAt: ago(9 * HOUR), terminalAt: ago(6 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(5 * HOUR), settledSeq: 3 }) }),
+    // Being handled: their commits are already in another local branch; the older task was created first.
+    snapRun("run_h_old", { title: "Older handled", startedAt: ago(9 * HOUR), terminalAt: ago(6 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(5 * HOUR), settledSeq: 3, branches: { landed: false, landedBranch: null, mergedBranch: "integration" } }) }),
     snapRun("run_h_old2", { title: "Older handled, round 2", lineageRootRunId: "run_h_old", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
-    snapRun("run_h_new", { title: "Newer handled", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 4 }) }),
+    snapRun("run_h_new", { title: "Newer handled", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 4, branches: { landed: false, landedBranch: null, mergedBranch: "release" } }) }),
     snapRun("run_h_new2", { title: "Newer handled, round 2", lineageRootRunId: "run_h_new", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
     // Waiting: two failed runs; the older wait started earlier and must stay first.
     snapRun("run_wait_old", { title: "Older broke", state: "failed", startedAt: ago(7 * HOUR), terminalAt: ago(6 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
