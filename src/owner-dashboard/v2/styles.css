@@ -5,11 +5,12 @@
  * "this is a machine at work"; one champagne-gold accent on a warm near-black says restraint.
  *
  * Batch 235a rebuilt the shell after the Owner's prototype; the fix batch tuned it to the
- * prototype's real geometry: the top bar and the Need-you bar live INSIDE the list column
- * (rail | list column | detail column), the selected rail/tab cell is a full solid accent
- * block (quiet: soft block + outline), the detail's ‹ Back head row carries Copy for the
- * Lead, cards name their lane and stage squares, durations above a day read in day words,
- * the page scrolls as ONE (no inner column scrollbars), scrollbars are thin and quiet.
+ * prototype's real geometry: the top bar lives INSIDE the list column (rail | list column |
+ * detail column), the selected rail/tab cell is a full solid accent block, the detail's ‹ Back
+ * head row carries Copy for the Lead, cards name their lane and stage squares, durations above a
+ * day read in day words. Batch 236b (the v4 prototype): the list and the detail are their own
+ * scroll boxes inside a screen-high shell (the page itself never scrolls), no native scrollbar
+ * anywhere — a thin floating thumb instead — and every run card is two rows under a gold band.
  *
  * Dark is the default (<html data-theme="dark"> in index.html); light is only used after the
  * Owner switches, and the choice lives in localStorage under wao_v2_theme (app.js). Neither
@@ -81,20 +82,19 @@
 }
 
 /* color-scheme follows the theme (dark by default, light after a switch). */
-html { color-scheme: light; scrollbar-gutter: stable; }
+html { color-scheme: light; }
 html[data-theme="dark"] { color-scheme: dark; }
 
-/* The scrollbars: thin, square, quiet — the track transparent, the thumb the line colour,
-   brightening to --mute under the pointer. Colors ride the theme variables. */
-* { box-sizing: border-box; border-radius: 0; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
-*::-webkit-scrollbar { width: 4px; height: 4px; }
-*::-webkit-scrollbar-track { background: transparent; }
-*::-webkit-scrollbar-thumb { background: var(--line2); }
-*::-webkit-scrollbar-thumb:hover { background: var(--mute); }
-*::-webkit-scrollbar-corner { background: transparent; }
+/* No native scrollbar anywhere, and none of its width (the thin floating thumb at the end of the file
+   takes its place). */
+* { box-sizing: border-box; border-radius: 0; scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
 
-/* The page base carries the 24px grid; every card face below is solid --surf and covers it.
-   The page scrolls as ONE document (no nested scroll regions). */
+/* The page itself never scrolls: the columns do (the shell, below). The base carries the 24px grid,
+   centred on the page so its lines sit the same left and right; every card face is solid --surf and
+   covers it. */
+html, body { height: 100%; overflow: hidden; }
+
 body {
   margin: 0;
   background-color: var(--bg);
@@ -102,6 +102,7 @@ body {
     linear-gradient(var(--line) 1px, transparent 1px),
     linear-gradient(90deg, var(--line) 1px, transparent 1px);
   background-size: 24px 24px;
+  background-position: center top;
   color: var(--fg);
   font: 400 14px/21px var(--font);
   font-variant-numeric: tabular-nums;
@@ -160,15 +161,20 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .sym-live { background: var(--ok); }
 .sym-paused { background: none; border: 1.5px solid var(--warn); }
 
-/* ===== the shell: rail | list column | detail column; the page scrolls as one ===== */
+/* ===== the shell: rail | list column | detail column, each column its own scroll box ===== */
 
-#app { min-height: 100vh; }
+#app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
 
-/* The list column owns the top bar and the Need-you bar (the prototype's geometry). */
-.listcol { min-width: 0; }
+/* The list column owns the top bar (the prototype's geometry); both columns scroll inside the shell. */
+.listcol, .detailcol { min-width: 0; overflow-y: auto; overflow-x: hidden; height: 100%; }
 
 /* The list column's one horizontal gutter — the same variable on narrow and wide, set here once.
-   The bottom tab bar stays full-width; the top bar and the Need-you bar sit inside this column. */
+   The bottom tab bar stays full-width; the top bar sits inside this column. */
 .page { padding-left: var(--pad); padding-right: var(--pad); }
 
 .topbar {
@@ -263,63 +269,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .menu-item:hover { background: var(--accent-soft); }
 .menu-item[aria-pressed="true"] { color: var(--accent); }
 
-/* ===== the Need-you bar: the one solid accent block on the screen (inside the list column) ===== */
-
-.alertbar[hidden] { display: none; }
-
-.alert {
-  position: sticky;
-  top: var(--topbar-h);
-  z-index: 29;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: calc(100% - 2 * var(--pad));
-  min-height: 44px;
-  margin: 12px auto 0;
-  padding: 0 12px;
-  background: var(--accent);
-  color: var(--on-accent);
-  text-align: left;
-}
-
-.alert-k {
-  font: 700 11px/16px var(--font);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.alert-n {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  background: var(--on-accent);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 700;
-  display: inline-grid;
-  place-items: center;
-}
-
-.alert-x {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.alert-go { font-weight: 700; }
-
-/* ===== the columns and the page scroll ===== */
+/* ===== the columns ===== */
 
 .page { padding-bottom: calc(var(--tabbar-h) + 32px); }
 
 .detailcol { display: none; }
 
 /* Narrow only (width < 900px): an open detail takes the whole screen — the list column (top bar
-   and Need-you bar with it) is hidden, the detail's own ‹ Back head row is the top of the screen.
+   with it) is hidden, the detail's own ‹ Back head row is the top of the screen.
    Wide keeps all three columns beside each other; there the open card's accent border is the
    selection, never a hidden column. */
 @media (width < 900px) {
@@ -368,17 +325,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .tab[aria-current="page"] em { color: var(--on-accent); }
-
-/* While the Need-you bar is on screen it is the solid block; the selected cell quiets to a
-   soft block with the accent words and an accent outline. */
-html[data-quiet="true"] .tab[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
 
 /* ===== page pieces ===== */
 
@@ -440,7 +386,7 @@ html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
 .link-btn.mono { font: 400 13px/20px var(--mono); }
 
 /* Buttons: the 1.5px outline, fg words (spec §5's secondary button — the one accent block of a
-   screen stays the Need-you bar). */
+   screen is the selected tab). */
 .btn {
   min-height: 36px;
   padding: 0 14px;
@@ -483,7 +429,7 @@ html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
 
 /* ===== the Now page: numbered sections, cards, compact rows, lanes ===== */
 
-.page-title, .sec {
+.sec {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -516,18 +462,12 @@ html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
   display: flex;
   flex-direction: column;
   gap: 7px;
+  width: 100%;
   text-align: left;
   min-height: 40px;
 }
 
 .card-main:hover .card-title { text-decoration: underline; }
-
-.card-r1 {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
 
 .card-title {
   font: 600 15.5px/24px var(--font);
@@ -544,29 +484,6 @@ html[data-quiet="true"] .tab[aria-current="page"] em { color: var(--accent); }
   line-height: 18px;
   flex: none;
 }
-
-.card-r2 {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.meta {
-  color: var(--mute);
-  font-size: 12.5px;
-  line-height: 19px;
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  min-width: 0;
-}
-
-/* The lane stays put on the left; the sentence wraps inside its own box beside it. */
-.meta .ln { color: var(--fg); flex: none; }
-.meta .sep { flex: none; }
-.meta .say { min-width: 0; }
-.say { font-size: 13.5px; line-height: 20px; }
 
 /* compact rows */
 .rows { display: flex; flex-direction: column; background: var(--surf); border: 1.5px solid var(--line2); }
@@ -684,20 +601,7 @@ button.row:hover { background: var(--accent-soft); }
 .stages.big .st-done .st-name { color: var(--mute); }
 .stages.big .st-current .st-name { color: var(--fg); }
 
-/* The right-hand stage word: ALWAYS present on a card's mini track. */
-.stlab {
-  margin-left: 12px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--mute);
-  white-space: nowrap;
-  flex: none;
-}
-
-.stlab-w { color: var(--warn); }
-.stlab-b { color: var(--bad); }
-
-/* review seats: outlined chips, the lane in caps + the verdict */
+/* review seats: outlined buttons, the AI in caps + the verdict in plain words */
 .seats { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .seat {
@@ -722,10 +626,10 @@ button.row:hover { background: var(--accent-soft); }
 .seat-fix { border-color: var(--bad); color: var(--bad); }
 .seat-wait { border-style: dashed; }
 
-/* the copy box of a Need-you card: the sentence in its own column (min-width 0, single line
+/* the copy box of a waiting card: the sentence in its own column (min-width 0, single line
    with an ellipsis) — it can never flow under the button */
 .copybox {
-  margin: 0 12px;
+  margin: 8px 0 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -747,7 +651,7 @@ button.row:hover { background: var(--accent-soft); }
 
 /* the details accordion (#052) */
 /* The details fold and the copy box line up with the card's own text column. */
-.acc { margin: 0 12px; }
+.acc { margin: 0; }
 
 .acc-h {
   display: flex;
@@ -874,7 +778,7 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
-  margin: 16px 0 12px;
+  margin: 12px 0 12px;
 }
 
 .wk-select, .wk-search {
@@ -992,6 +896,7 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 }
 
 .sb-top { padding: 14px var(--pad) 0; }
+.sb-top > .seatsw { margin-bottom: 10px; }
 
 .panel {
   background: var(--surf);
@@ -1218,7 +1123,6 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
   overflow-wrap: anywhere;
   max-height: 360px;
   overflow: auto;
-  scrollbar-gutter: stable;
 }
 
 .act-full-text { margin-top: 2px; }
@@ -1334,22 +1238,20 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 
 @media (min-width: 900px) {
   #app {
-    display: grid;
     grid-template-columns: var(--rail-w) minmax(440px, 760px) minmax(0, 1fr);
-    align-items: start;
   }
 
   .listcol {
     grid-column: 2;
     border-right: 1.5px solid var(--line2);
-    min-height: 100vh;
   }
+
+  .page { padding-bottom: 32px; }
 
   .detailcol {
     grid-column: 3;
     display: block;
     padding-bottom: 24px;
-    min-height: 100vh;
   }
 
   .detailcol[hidden] {
@@ -1381,11 +1283,6 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 
   .tab { flex: none; height: 64px; flex-direction: column; gap: 2px; font-size: 12.5px; }
 
-  html[data-quiet="true"] .tab[aria-current="page"] {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
   .back { display: none; }
   .sb-top { max-width: 780px; }
 }
@@ -1404,21 +1301,6 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
 @keyframes step-mark {
   from { opacity: 0; transform: scale(0.8); }
   to { opacity: 1; transform: none; }
-}
-
-/* #071 Badge: the Need-you bar's count — first 200 ms; +1 300 ms from 1.30x. */
-.alert-n { font-variant-numeric: tabular-nums; }
-.alert-n.badge-first { animation: badge-first 200ms var(--ease); }
-.alert-n.badge-bump { animation: badge-bump 300ms var(--ease); }
-
-@keyframes badge-first {
-  from { opacity: 0; transform: scale(0.8); }
-  to { opacity: 1; transform: none; }
-}
-
-@keyframes badge-bump {
-  from { transform: scale(1.3); }
-  to { transform: none; }
 }
 
 /* #052 Accordion (the cards' details fold): open 350 ms, close 320 ms; the chevron turns 180deg. */
@@ -1519,3 +1401,108 @@ button.rn:hover, button.rn-main:hover { background: var(--accent-soft); }
     transition: none !important;
   }
 }
+
+/* 236b — the v4 prototype: two-row run cards under a gold band, the waiting list, reviewers as buttons,
+   the switch bar, the thin floating scroll thumb. */
+
+/* No page title: only 12px of air under the top bar. */
+.page-gap { height: 12px; }
+.page-gap + .sec { margin-top: 4px; }
+
+/* A section line may carry a note on its right (the oldest wait); the rule runs between. */
+.sec .side { margin-left: auto; order: 3; color: var(--mute); font: 400 11.5px/16px var(--font); letter-spacing: 0.04em; }
+
+/* Row 0 of a card: a gold band, edge to edge — the AI's name on the left, the timer on the right.
+   Its words are --on-accent on --accent (the pair the contrast guard measures). */
+.card .r0, .wcard .r0 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  width: calc(100% + 24px);
+  min-height: 30px;
+  margin: -11px -12px 2px;
+  padding: 0 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+}
+
+.wcard .r0 { margin-top: -10px; }
+
+.card .r0 .lane, .wcard .r0 .lane {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .r0 .tm, .wcard .r0 .tm {
+  flex: none;
+  color: var(--on-accent);
+  font: 600 12px/18px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row 1: the square, the task name, the status word at the far right. */
+.r1 { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.stt { flex: none; color: var(--mute); font-size: 12.5px; line-height: 18px; }
+.stt.tone-accent { color: var(--accent); }
+.stt.tone-warn { color: var(--warn); }
+.stt.tone-bad { color: var(--bad); }
+
+/* A waiting item: the same two rows, one sentence of reason, the copy line folded away with the details. */
+.wcard {
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wcard .main { display: flex; flex-direction: column; gap: 5px; width: 100%; text-align: left; }
+.wcard .card-title { font-size: 14.5px; line-height: 22px; }
+.wcard .why { color: var(--mute); font-size: 12.5px; line-height: 19px; }
+button.main:hover .card-title { text-decoration: underline; }
+
+/* Reviewers are buttons. */
+button.seat { cursor: pointer; }
+button.seat:hover { background: var(--accent-soft); }
+
+/* The switch bar at the top of a reviewer's detail: every reviewer of the review, the one on screen pressed. */
+.seatsw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--mute); font-size: 12px; line-height: 18px; }
+
+.seatsw button, .seatsw-off {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1.5px solid var(--line2);
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.seatsw-off { display: inline-flex; align-items: center; border-style: dashed; }
+.seatsw button:hover { color: var(--fg); }
+.seatsw button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+/* The floating scroll thumb (one per scroll column; views.thinThumb). Shown by an attribute while the column
+   scrolls, faded by a CSS transition; near the column's right edge it widens (scaleX: no reflow) and can be dragged. */
+.sthumb {
+  position: fixed;
+  z-index: 40;
+  width: 3px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: right center;
+  transition: opacity 350ms var(--ease), transform 150ms var(--ease);
+}
+
+.sthumb[data-show] { opacity: 0.75; }
+.sthumb[data-hot] { opacity: 1; transform: scaleX(2); pointer-events: auto; cursor: grab; }
+.sthumb[data-drag] { cursor: grabbing; }

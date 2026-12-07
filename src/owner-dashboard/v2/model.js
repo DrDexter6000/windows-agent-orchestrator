@@ -26,8 +26,6 @@ const LEGACY_PAGES = Object.freeze({ overview: "map", workers: "hist", attention
 export function canonicalPage(page) {
   return PAGES.includes(page) ? page : (LEGACY_PAGES[page] ?? DEFAULT_PAGE);
 }
-/** The one landing section of the Now page (both old Attention sections live under it). */
-const SECTIONS = Object.freeze(["need"]);
 export const DAY_MS = 86_400_000;
 /** Attention items older than this fold into one "older" group per section. */
 export const LEGACY_AFTER_MS = 7 * DAY_MS;
@@ -109,7 +107,7 @@ export function cleanQuery(value) {
 }
 
 /** The state of one page, as the fragment carries it: the page, its filter and its open run. */
-export const emptyPageState = (page = DEFAULT_PAGE) => ({ page, project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+export const emptyPageState = (page = DEFAULT_PAGE) => ({ page, project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
 
 const FILTER_SHAPES = {
   lane: (value) => LANE_RE.test(value),
@@ -121,13 +119,12 @@ const FILTER_SHAPES = {
 /**
  * The fragment of the shell (batch 235a):
  *   "#now", "#map", "#hist" with `run=<runId>` on every page (the open run's detail),
- *   `project=<slug>` on Now and History, `section=need` on Now (the landing), and — on History
- *   only — the list filters lane / type / status / health / q. The query starts at the first "?"
- *   or "&" ("#hist&project=x" reads like "#hist?project=x"); a repeated key is decided once
- *   (the first counts); a value outside its closed set is not state.
+ *   `project=<slug>` on Now and History, and — on History only — the list filters
+ *   lane / type / status / health / q. The query starts at the first "?" or "&" ("#hist&project=x"
+ *   reads like "#hist?project=x"); a repeated key is decided once (the first counts); a key or a
+ *   value outside the grammar is not state (an old section= link just lands on its page).
  * Old links land: "#overview" → the Map, "#workers…" → History with its filters, "#attention…"
- * → Now landing on the Need-you section (section=decide and section=anomalies both mean need:
- * the anomalies are listed under that section too).
+ * → Now.
  */
 export function parseHash(hash) {
   let raw = typeof hash === "string" ? hash : "";
@@ -143,7 +140,6 @@ export function parseHash(hash) {
     seen.add(key);
     if (key === "run") { if (RUN_ID_RE.test(value)) state.run = value; }
     else if (key === "project") { if (state.page !== "map" && isValidProject(value)) state.project = value; }
-    else if (key === "section") { if (state.page === "now" && (SECTIONS.includes(value) || value === "decide" || value === "anomalies")) state.section = "need"; }
     else if (state.page === "hist" && Object.hasOwn(FILTER_SHAPES, key)) { if (FILTER_SHAPES[key](value)) state[key] = value; }
     else if (state.page === "hist" && key === "q") state.q = cleanQuery(value);
   }
@@ -156,7 +152,6 @@ export function formatHash(state) {
   const page = PAGES.includes(next?.page) ? next.page : DEFAULT_PAGE;
   const parts = [];
   if (page !== "map" && isValidProject(next?.project)) parts.push(`project=${encodeURIComponent(next.project)}`);
-  if (page === "now" && SECTIONS.includes(next?.section)) parts.push(`section=${next.section}`);
   if (page === "hist") {
     for (const key of Object.keys(FILTER_SHAPES)) {
       const value = next?.[key];
@@ -177,7 +172,7 @@ const PATHS_BY_PAGE = Object.freeze({
 });
 
 /**
- * The read routes a page polls. Every page includes /api/overview: the Need-you bar and the
+ * The read routes a page polls. Every page includes /api/overview: the project names, the lanes and the
  * freshness come from it. Now adds the attention items and the rows (the cards and compact rows
  * are drawn from them); History reads the rows (narrowed to one project by the server when the
  * project filter is set, so the row cap applies to that project alone) and the attention items
@@ -188,15 +183,6 @@ export function endpointsFor(rawPage, project = null) {
   const page = canonicalPage(rawPage);
   if (page === "hist") return ["/api/overview", workersPath(isValidProject(project) ? project : null), "/api/attention"];
   return PATHS_BY_PAGE[PAGES.includes(page) ? page : DEFAULT_PAGE];
-}
-
-// ===== counts =====
-
-/** Needs you / Alerts: open + unknown items of the whole run directory (never filtered). */
-export function topbarCounts(overview) {
-  const counts = overview?.counts;
-  if (counts === null || typeof counts !== "object") return null;
-  return { needsYou: openAndUnknown(counts.decide), alerts: openAndUnknown(counts.anomalies) };
 }
 
 // ===== one polling cycle -> what the page may show =====
@@ -285,7 +271,7 @@ export function applyCycle(prev, { page: rawPage, paths, results }, nowMs) {
   };
 }
 
-/** The newest retained publication across all pages (what the top bar counts come from), or null. */
+/** The newest retained publication across all pages (what the freshness words fall back to), or null. */
 export function latestGeneration(net) {
   let best = null;
   let bestMs = -Infinity;
@@ -465,7 +451,7 @@ function blockOf(project, rows, refMs) {
 }
 
 /**
- * PRD §2: projects with something that needs you first, then those with alerts, then by the most
+ * PRD §2: projects with something waiting for the Lead first, then those with alerts, then by the most
  * recent real progress, newest first. Projects with the same marks are never separated by being idle:
  * an idle project with items is ordered by its progress like a running one. Only projects with NEITHER
  * mark sink — the idle ones as one line at the bottom.
@@ -565,7 +551,7 @@ export const involvedOf = (item) => new Set([
   ...(Array.isArray(item.seatRunIds) ? item.seatRunIds : []),
 ].filter((id) => typeof id === "string"));
 
-/** Needs you: more involved workers first, then the longer lasting (earlier since), then id. */
+/** Waiting for the Lead (decide items): more involved workers first, then the longer lasting (earlier since), then id. */
 export function compareDecide(a, b) {
   return (b.involved - a.involved) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id);
 }
@@ -636,6 +622,21 @@ function itemOf(raw, section, rowsById, projectNames, refMs) {
   };
 }
 
+/**
+ * What a "copy for the Lead" asks about one run: the attention item that hangs on it — its kind, the name its
+ * card shows and its own reference, the same three facts the item's card copies — or null when nothing hangs
+ * on the run. A decide item wins over an anomaly, like everywhere else (attachmentsOf).
+ */
+export function askOfRun(attention, runId, title) {
+  for (const section of ATTENTION_SECTIONS) {
+    for (const raw of Array.isArray(attention?.[section]) ? attention[section] : []) {
+      if (raw === null || typeof raw !== "object" || !Array.isArray(raw.runIds) || !raw.runIds.includes(runId)) continue;
+      return { kind: String(raw.kind), name: LANE_KINDS.has(raw.kind) ? text(raw.laneKey) ?? title : title, ref: refOf(raw) };
+    }
+  }
+  return null;
+}
+
 /** The first COMMIT_SHORT_LENGTH hex digits of a commit id; anything else is unknown (null). */
 export const shortCommit = (value) => (typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value) ? value.slice(0, COMMIT_SHORT_LENGTH) : null);
 
@@ -649,7 +650,7 @@ function foldLegacy(items) {
 
 /**
  * The Attention view model. `project` (or null) filters what is listed; it never
- * touches the top-bar counts (those come from the Overview body). `projectNames` maps slug -> name.
+ * touches the Overview's own counts. `projectNames` maps slug -> name.
  */
 export function buildAttention({ attention, workers, projectNames = new Map() }, { refMs, project }) {
   const rows = Array.isArray(workers?.workers) ? workers.workers : [];
@@ -672,7 +673,7 @@ export function buildAttention({ attention, workers, projectNames = new Map() },
 
 // ===== the five-cell stage track (batch 235a) =====
 //
-// 派活 → 干活 → 交付 → 验证 → 拍板, inferred from the fields the interface already carries —
+// 派活 → 干活 → 交付 → 验证 → 主控处理, inferred from the fields the interface already carries —
 // and only from them: a cell the facts do not reach is "not observed" (the dashed square), never
 // guessed. Marks: done | current | future | unknown | bad | ended (the same set the detail's
 // squares have always had).
@@ -692,7 +693,7 @@ export function inferTrack({ state, ran, delivery = null }) {
   const waiting = !decided && d.awaiting === true;
   const marks = {};
 
-  // 拍板: decided how it ended (adopted done; rejected / superseded ended on purpose); waiting is now.
+  // 主控处理 (the Lead's turn): decided how it ended (adopted done; rejected / superseded ended on purpose); waiting is now.
   marks.decide = decided ? (d.decision === "accepted" ? "done" : "ended") : waiting ? "current" : "future";
   // 验证: the verification's own result; without one, reaching the decision still does not make one up.
   if (verifyStatus === "passed") marks.verify = "done";
@@ -749,7 +750,7 @@ export function inferTrack({ state, ran, delivery = null }) {
 }
 
 /**
- * The track facts of a /api/workers row (the card's input). The 拍板 cell is the run's status
+ * The track facts of a /api/workers row (the card's input). The Lead's-turn cell is the run's status
  * (runStatusOf): it stands there while — and only while — a decide item hangs on the run.
  */
 export function trackFromRow(row, decideAttached = false) {
@@ -796,7 +797,7 @@ export function trackFromBody(body, decideAttached = false) {
       hasCommit: gitDelivery && (typeof delivery.commit === "string" ? delivery.commit !== "" : typeof delivery.commit?.hash === "string" && delivery.commit.hash !== ""),
       verify: gitDelivery ? delivery.verification?.status : null,
       decision: decisionResult,
-      // 等拍板只来自页面已有的事实：decide 事项挂在这个运行上。服务端的 awaitingDecision 标记
+      // 等主控处理只来自页面已有的事实：decide 事项挂在这个运行上。服务端的 awaitingDecision 标记
       // 没有事项时不亮当前——列表会写"完成 · 交付还没收"，详情与它同一句话。分支已回收 /
       // 看不到时同样不亮。
       awaiting: decideAttached,
@@ -810,7 +811,7 @@ export function trackFromBody(body, decideAttached = false) {
 // The colour of a run's square, the word it carries for the screen reader and the status words beside
 // it come out of ONE function (runStatusOf; groupStatusOf for a merged review). The Now card, the Now
 // "just finished" row, the map row and its seat lines, the History row, the open run's panel, the
-// History "waiting" filter and the stage track's 拍板 cell read its result and decide nothing of their own.
+// History "waiting" filter and the stage track's Lead's-turn cell read its result and decide nothing of their own.
 //
 // Waiting for the Lead means ONE thing: a decide item of the server's attention hangs on the run — the
 // item's runIds name it (ownerAttention.selectOwnerWorkers attaches by exactly that; a row's
@@ -959,19 +960,14 @@ export function projectNamesOf(overview) {
 }
 
 /**
- * The top bar: page, counts (null while there is no data), tones and freshness. The bar and the body
- * come from ONE publication: the counts are the Overview body of the data the page shows (its own
- * retained cycle), and freshness judges that same data against `nowMs` — a cached page older than a
- * newer publication elsewhere reads Stale until it has its own new cycle. A page with nothing cached
- * has no body to disagree with: the newest publication is used.
+ * The top bar: the page and the freshness. The bar and the body come from ONE publication: freshness
+ * judges the data the page shows (its own retained cycle) against `nowMs` — a cached page older than a
+ * newer publication elsewhere reads Stale until it has its own new cycle.
  */
 export function buildTopbar(net, rawPage, nowMs) {
   const page = canonicalPage(rawPage);
-  const overview = (net.pages[page] ?? latestGeneration(net))?.bodies["/api/overview"];
-  const counts = overview === undefined ? null : topbarCounts(overview);
   return {
     page,
-    counts,
     freshness: freshnessOf(net, nowMs, page),
   };
 }

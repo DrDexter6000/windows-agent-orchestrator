@@ -7,13 +7,15 @@
 //
 // Boot order: token fragment first (stored, fragment cleared), then the page fragment
 // (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening
-// the detail on every page, section=need landing on the Need-you section, and on History the
-// filters), then language and the "last visit" cut-off from localStorage, then polling.
+// the detail on every page, and on History the filters), then language and the "last visit"
+// cut-off from localStorage, then polling.
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
-// the Need-you bar under it (the one solid accent block; while it is on screen the tab selection
-// goes quiet), the list column, the detail column (the whole screen on narrow, the right column on
-// wide), and the tab bar / rail whose selected cell carries the state (aria-current).
+// the list column, the detail column (the whole screen on narrow, the right column on wide) —
+// each its own scroll box with a thin floating thumb, the page itself never scrolls — and the tab
+// bar / rail whose selected cell (always the one solid accent block) carries the state (aria-current).
+// Each column remembers where the Owner was: back from a run restores the list's scroll, a page
+// switch starts at the top, a page's filters come back when the Owner returns to it.
 //
 // Read-only: the page only reads the /api routes (the three list routes every 5 seconds, the open
 // run's detail with them, a delivered image when its tab is open, and the Activity tab's event
@@ -23,7 +25,7 @@
 // duration counts to the publication's own generatedAt.
 
 import {
-  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
+  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
 } from "./model.js";
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDialText, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
@@ -35,7 +37,7 @@ import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detai
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
 import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, focusCard, focusSection, renderAlertBar, renderMain, renderTabbar, renderTopbar, selectRefText } from "./views.js";
+import { addContentIn, askQuote, focusCard, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { renderWorkersPage } from "./workersview.js";
 import { renderSidebar } from "./sidebarview.js";
 
@@ -44,14 +46,18 @@ const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
 const AUTO_OLDER_MAX = 8;
+/** How long a copy button says "Copied" before it goes back to its own word. */
+const COPIED_MS = 1600;
+/** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
+const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
 
-const freshUi = () => ({ legacyOpen: { decide: false, anomalies: false }, copy: null, startingOpen: false, folds: {} });
+const freshUi = () => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, folds: {} });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds, the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, eventCopy: null });
 
 async function boot() {
   const topbarEl = document.getElementById("topbar");
-  const alertEl = document.getElementById("alert");
+  const listcolEl = document.getElementById("listcol");
   const mainEl = document.getElementById("main");
   const sidebarEl = document.getElementById("sidebar");
   const tabbarEl = document.getElementById("tabbar");
@@ -108,12 +114,13 @@ async function boot() {
     lang: resolveLang(readStored(local, LANG_STORAGE_KEY)),
     // The visual theme: dark unless the Owner switched (an unreadable record falls back to dark).
     theme: resolveTheme(readStored(local, THEME_STORAGE_KEY)),
-    // The page state (parseHash): the page, its filters, its open run, its landing section.
+    // The page state (parseHash): the page, its filters, its open run.
     ps: fromState,
     // The ⋯ menu of the top bar.
     menu: false,
-    // The part of the Now page to land on once it is drawn (the Need-you bar was clicked); applied once.
-    landing: fromState.section,
+    // Where the list column was scrolled to when a run was opened over it (narrow screens hide the list while a
+    // run is open, and a hidden column forgets its scroll); null when nothing is waiting to be restored.
+    listRestore: null,
     // The card to put the focus on once it is drawn (the arrow keys moved to it); applied once.
     focusRun: null,
     // The visible cards in order, from the last draw (what the arrow keys walk through).
@@ -164,8 +171,31 @@ async function boot() {
     if (wanted === detail.get().runId) return;
     state.sui = freshSui();
     activity.close();
-    if (wanted === null) detail.close();
-    else detail.open(wanted);
+    if (wanted === null) {
+      detail.close();
+      return;
+    }
+    detail.open(wanted);
+    // Every run opens at the top of its own column, whatever the last one was scrolled to.
+    sidebarEl.scrollTop = 0;
+  }
+
+  /** Is the list column hidden right now (a narrow screen with a run open)? Then it forgets its scroll. */
+  const listHidden = () => typeof window.getComputedStyle === "function" && window.getComputedStyle(listcolEl).display === "none";
+
+  /** Each page's own state, kept while the Owner is elsewhere (its project, and on History the filters). */
+  const pageMemo = new Map();
+  const remember = (ps) => pageMemo.set(ps.page, Object.fromEntries(PAGE_MEMO_KEYS.map((key) => [key, ps[key]])));
+
+  /** Show "Copied" for a moment, then put every copy button back to its own word. */
+  let copiedTimer = null;
+  function copiedForAWhile() {
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      state.ui = { ...state.ui, copy: state.ui.copy?.result === "ok" ? null : state.ui.copy };
+      state.sui = { ...state.sui, copy: state.sui.copy === "ok" ? null : state.sui.copy, eventCopy: state.sui.eventCopy?.result === "ok" ? null : state.sui.eventCopy };
+      render();
+    }, COPIED_MS);
   }
 
   /** True while the Activity tab is the one on screen (set by render; the poll reads it). */
@@ -206,8 +236,8 @@ async function boot() {
     for (const node of document.querySelectorAll("[data-dial]")) {
       const since = Number(node.getAttribute("data-dial"));
       if (!Number.isFinite(since)) continue;
-      const kind = node.getAttribute("data-dialkind") === "wait" ? "wait" : "run";
-      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : "dial.run", { d: formatDialText(state.lang, Math.max(0, Date.now() - since)) });
+      const kind = node.getAttribute("data-dialkind");
+      node.textContent = t(state.lang, kind === "wait" ? "dial.wait" : kind === "oldest" ? "dial.oldest" : "dial.run", { d: formatDialText(state.lang, Math.max(0, Date.now() - since)) });
     }
   }
 
@@ -217,15 +247,6 @@ async function boot() {
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
     renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu);
-    // The Need-you bar: on when there is something to act on; while it is the one solid block of
-    // the screen, the tab selection goes quiet.
-    const alertOn = topbar.counts !== null && (topbar.counts.needsYou > 0 || topbar.counts.alerts > 0);
-    if (alertEl !== null) {
-      renderAlertBar(alertEl, topbar, state.lang, actions);
-      if (alertOn) alertEl.removeAttribute("hidden");
-      else alertEl.setAttribute("hidden", "");
-    }
-    document.documentElement.setAttribute("data-quiet", alertOn ? "true" : "false");
     if (tabbarEl !== null) renderTabbar(tabbarEl, state.ps.page, state.lang, actions);
     const body = buildMain({ net: state.net, page: state.ps.page, project: state.ps.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
@@ -249,7 +270,6 @@ async function boot() {
     }
     if (wasLoading && body.page !== "message") addContentIn(mainEl);
     state.mainLoading = loadingNow;
-    if (state.landing !== null && state.ps.page === "now" && focusSection(mainEl, state.landing)) state.landing = null;
     if (state.focusRun !== null && focusCard(mainEl, state.focusRun)) state.focusRun = null;
     // The detail column shows itself when a run is open (html[data-detail]); narrow, it takes the screen.
     document.documentElement.setAttribute("data-detail", state.ps.run === null ? "closed" : "open");
@@ -371,8 +391,14 @@ async function boot() {
   const baseState = () => parseHash(window.location.hash);
 
   const actions = {
-    navigate(page, project, section = null) {
-      window.location.hash = formatHash({ ...baseState(), page, project, section, run: null });
+    /**
+     * Go to a page. It comes back as the Owner left it (its project, its History filters and search) — unless
+     * `fresh`, which starts it clean (the "more on History" link of the Now page).
+     */
+    navigate(page, fresh = false) {
+      remember(baseState());
+      const memo = fresh ? {} : pageMemo.get(page) ?? {};
+      window.location.hash = formatHash({ ...emptyPageState(page), ...memo, page, run: null });
     },
     clearFilter() {
       writeState({ ...baseState(), project: null });
@@ -413,8 +439,10 @@ async function boot() {
       } catch {
         copied = false;
       }
-      state.ui = { ...state.ui, copy: { id: item.id, result: copied ? "ok" : "fail" } };
+      // A failed copy opens the item's fold: the reference it selects for Ctrl+C has to be on screen.
+      state.ui = { ...state.ui, copy: { id: item.id, result: copied ? "ok" : "fail" }, folds: copied ? state.ui.folds : { ...state.ui.folds, [`need:${item.id}`]: true } };
       render();
+      if (copied) copiedForAWhile();
       if (!copied) selectRefText(mainEl, item.id);
     },
     // ----- the History page and the detail column -----
@@ -451,15 +479,17 @@ async function boot() {
       render();
     },
     async copyWorkerRef(sidebar) {
+      // The same one-sentence ask the run's waiting card copies (a plain sentence, then the reference).
       let copied = false;
       try {
-        await navigator.clipboard.writeText(sidebar.ref);
+        await navigator.clipboard.writeText(askQuote(sidebar.ask, state.lang));
         copied = true;
       } catch {
         copied = false;
       }
       state.sui = { ...state.sui, copy: copied ? "ok" : "fail" };
       render();
+      if (copied) copiedForAWhile();
       if (!copied) selectRefText(sidebarEl, `worker:${sidebar.runId}`);
     },
     // ----- Activity tab -----
@@ -503,6 +533,7 @@ async function boot() {
       }
       state.sui = { ...state.sui, eventCopy: { key, result: copied ? "ok" : "fail", ref } };
       render();
+      if (copied) copiedForAWhile();
       if (!copied) selectRefText(sidebarEl, `event-copy:${key}`);
     },
   };
@@ -510,19 +541,36 @@ async function boot() {
   /** The fragment changed (a link, back / forward, a control that wrote it): take it over and draw. */
   function applyLocation() {
     const next = parseHash(window.location.hash);
-    const keys = ["page", "project", "section", "run", "lane", "type", "status", "health", "q"];
+    const keys = ["page", "project", "run", "lane", "type", "status", "health", "q"];
     const changed = keys.some((key) => next[key] !== state.ps[key]);
     if (changed) {
       const pageChanged = next.page !== state.ps.page;
       const projectChanged = next.project !== state.ps.project;
+      const opening = state.ps.run === null && next.run !== null;
+      const closing = state.ps.run !== null && next.run === null;
+      // Where the list is scrolled to, read before the run opens over it (a narrow screen hides the list then).
+      const listAt = listcolEl === null ? 0 : listcolEl.scrollTop;
+      if (pageChanged) remember(state.ps);
       // Another page or another project filter starts a fresh selection; only landing elsewhere on
       // the same page keeps what is open.
       if (pageChanged || projectChanged) state.ui = freshUi();
       state.ps = next;
-      state.landing = next.section;
       state.menu = false;
       syncDetail();
       render();
+      if (listcolEl !== null) {
+        if (pageChanged || projectChanged) {
+          // A new page (or another project's list) starts at the top.
+          state.listRestore = null;
+          listcolEl.scrollTop = 0;
+        } else if (opening) {
+          state.listRestore = listHidden() ? listAt : null;
+        } else if (closing && state.listRestore !== null) {
+          // Back from a run the list was hidden behind: it is where the Owner left it.
+          listcolEl.scrollTop = state.listRestore;
+          state.listRestore = null;
+        }
+      }
       if (pageChanged || projectChanged) pollSoon();
     }
   }
@@ -608,6 +656,12 @@ async function boot() {
 
   // A blob URL lives only while its image is on screen; leaving the page ends them all.
   window.addEventListener("pagehide", () => images.release());
+
+  // The two scroll columns each float a thin thumb (the native scrollbar is hidden everywhere).
+  if (listcolEl !== null) {
+    thinThumb(listcolEl);
+    thinThumb(sidebarEl);
+  }
 
   syncDetail();
   render();

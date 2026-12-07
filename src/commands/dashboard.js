@@ -7,8 +7,8 @@
 //     找本运行目录已在跑的实例（协议/pid+创建时间/端口归属/health+nonce/runDir 全对
 //     才复用）；没有或确定已失效就经 WMI 拉起（dashboardControl 的状态机）。无论复用
 //     还是拉起，都签发一个 60 秒一次性启动码，把
-//     http://127.0.0.1:<port>/v2/#code=<码>（--cwd 命中已知项目时带上项目筛选）交给
-//     浏览器；--no-open 或打开失败时把 URL 打印到终端一次（只进 stdout，不进实例日志）。
+//     http://127.0.0.1:<port>/v2/#code=<码> 交给浏览器（片段里只有启动码：不带页名、
+//     不带项目筛选，打开后落在默认的"现在"页）；--no-open 或打开失败时把 URL 打印到终端一次（只进 stdout，不进实例日志）。
 //     命令随即退出——实例常驻，属于这个运行目录。
 //   wao dashboard serve …   内部入口：实例进程本身（dashboardServe.js）
 //   wao dashboard status    pid/端口/启动时间/协议/build（相同|不同|无法确认）/健康
@@ -16,9 +16,8 @@
 //                           形状不对的记录（写不出停机请求）如实报"pid N 的看板实例无响应，请先关掉它"
 //   wao dashboard restart   先 stop，确认旧代退出才拉起；stop 失败就中止
 //
-// --cwd 只定初始项目筛选（决定 0131 第 1 条）：目录属于运行目录里某个已知项目时，
-// 打开的 URL 带上这个项目的筛选（/v2 现有的 hash 格式）；否则打开不带筛选的总览。
-// 不再要求目录在 Git 仓库里；常驻实例本身与 --cwd 无关。
+// --cwd 不再决定打开哪一页：打开的网址不带项目筛选（第 236b 批），选项仍被接受、被忽略，
+// 旧脚本照常能跑。常驻实例本身与 --cwd 无关。
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
@@ -48,8 +47,6 @@ import {
   stateDirFor,
   defaultDashboardStateRoot,
 } from "../application/dashboardPaths.js";
-import { identifyProjectFromCwd } from "../projectIdentity.js";
-import { loadBucketIndex, SAFE_BUCKET_SLUG_RE } from "../projectBuckets.js";
 
 /**
  * Production Windows default-browser opener: `rundll32 url.dll,FileProtocolHandler`
@@ -126,7 +123,6 @@ function rethrowControlError(error) {
  * @param {Function} [injections.openUrlFn] — browser opener (tests)
  * @param {Function} [injections.spawnFn] — spawn factory for the production opener (tests)
  * @param {object} [injections.controlIo] — dashboardControl io seam (tests)
- * @param {object} [injections.filterIo] — { identifyFn, bucketIndexFn } for the --cwd filter (tests)
  * @param {Function} [injections.log] — stdout sink
  */
 export async function dashboardCommand(args, config, injections = {}) {
@@ -158,10 +154,8 @@ async function launchCommand(args, config, injections = {}) {
     rethrowControlError(error);
   }
 
-  // 启动码进 URL 片段（绝不进查询串）；--cwd 命中已知项目时片段带筛选。
-  const filter = filterFragmentOf(targets.runDir, options, injections);
-  const fragment = filter === "" ? `#code=${outcome.code}` : `${filter}&code=${outcome.code}`;
-  const url = `http://127.0.0.1:${outcome.port}/v2/${fragment}`;
+  // 启动码进 URL 片段（绝不进查询串）；片段里只有启动码，页面落在默认的"现在"。
+  const url = `http://127.0.0.1:${outcome.port}/v2/#code=${outcome.code}`;
 
   log(outcome.outcome === "reused" ? "看板已在运行，复用本运行目录的实例。" : "看板实例已启动。");
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
@@ -250,9 +244,7 @@ async function restartCommand(args, config, injections = {}) {
   } catch (error) {
     rethrowControlError(error);
   }
-  const filter = filterFragmentOf(runDir, options, injections);
-  const fragment = filter === "" ? `#code=${outcome.code}` : `${filter}&code=${outcome.code}`;
-  const url = `http://127.0.0.1:${outcome.port}/v2/${fragment}`;
+  const url = `http://127.0.0.1:${outcome.port}/v2/#code=${outcome.code}`;
   log("看板实例已重启。");
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
   if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
@@ -268,21 +260,4 @@ async function restartCommand(args, config, injections = {}) {
     log(`⚠ 无法自动打开浏览器——请手动打开：${url}`);
   }
   return { ...outcome, url };
-}
-
-/** --cwd 筛选片段（可注入 identify/bucketIndex 的读法）。 */
-function filterFragmentOf(runDir, options, injections) {
-  const identifyFn = injections.filterIo?.identifyFn ?? identifyProjectFromCwd;
-  const bucketIndexFn = injections.filterIo?.bucketIndexFn ?? loadBucketIndex;
-  const cwd = typeof options.cwd === "string" && options.cwd.length > 0 ? resolve(options.cwd) : process.cwd();
-  try {
-    const identity = identifyFn(cwd);
-    if (identity === null || typeof identity !== "object" || identity.kind !== "project") return "";
-    const { entries } = bucketIndexFn(runDir);
-    const slug = entries?.[identity.key];
-    if (typeof slug !== "string" || !SAFE_BUCKET_SLUG_RE.test(slug)) return "";
-    return `#workers?project=${encodeURIComponent(slug)}`;
-  } catch {
-    return "";
-  }
 }
