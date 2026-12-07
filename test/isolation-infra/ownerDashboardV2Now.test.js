@@ -1110,6 +1110,61 @@ test("X4f (240f, sol's must-fix 1–2) one derivation for both pages: a review s
   }
 });
 
+test("X4k (240f, narrow review) the card's details fold names ONE run: the opened run's lane, start and reference — the gold band keeps the representative seat", async () => {
+  const bodies = await chain(multiMemberSnapshot());
+  const { now } = viewsOf(bodies);
+  const entry = taskEntryOf(now, "run_round1");
+  const drawn = await drawNow("zh", {}, now);
+  const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === entry.card.title);
+  assert.ok(card, "the multi-member card is drawn");
+  // The gold band still names the running review seat (the representative member).
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Kimi");
+  // The details fold belongs to the run the card opens (round 3, Glm-pro), never a mix of two members.
+  const kv = byClass(card, "kv")[0];
+  const valueOf = (label) => {
+    for (let index = 0; index + 1 < kv.children.length; index += 2) {
+      if (kv.children[index].textContent === label) return kv.children[index + 1].textContent;
+    }
+    return null;
+  };
+  assert.equal(entry.openId, "run_round3");
+  assert.equal(valueOf(i18n.t("zh", "at.d.lane")), "Glm-pro", "the lane is the opened run's own");
+  assert.equal(valueOf(i18n.t("zh", "card.started")), i18n.formatWhen(entry.card.startedMs), "the start is the opened run's own");
+  assert.equal(valueOf(i18n.t("zh", "at.d.ref")), "run_round3", "the reference is the opened run itself");
+});
+
+/** 240f (narrow review): a reviewed work round that was ACCEPTED, with one review seat still out (or ended). */
+function acceptedReviewSnapshot(seatRunning = true) {
+  return snapshotOf({
+    runs: [
+      snapRun("run_accepted", { title: "Done and reviewed", deliveryRequested: true, startedAt: ago(3 * HOUR), terminalAt: ago(HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(HOUR), acceptance: { status: "accepted", decidedAt: ago(50 * MIN), decidedSeq: 3 } }) }),
+      seatRunning
+        ? snapLive("run_review_seat", { title: "Review after accept", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN) })
+        : snapRun("run_review_seat", { title: "Review after accept", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(10 * MIN), terminalAt: ago(MIN), terminalSeq: 9 }),
+    ],
+    consults: [snapConsult({ consultId: "review_after_accept", reviewedRunId: "run_accepted", createdAt: ago(15 * MIN), seats: [snapSeat("run_review_seat", seatRunning ? null : "PASS", { runState: seatRunning ? "running" : "completed" })] })],
+  });
+}
+
+test("X4l (240f, narrow review) a running review seat keeps the Lead's turn OFF even when the reviewed work round was accepted; when the seat ends the work run's own track returns", async () => {
+  const liveBodies = await chain(acceptedReviewSnapshot(true));
+  const live = viewsOf(liveBodies);
+  const entry = live.now.active.entries.find((item) => item.runIds.includes("run_accepted"));
+  assert.ok(entry, "the task is Running while the seat is out");
+  assert.deepEqual(marksOf(entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "future",
+  }, "the seat speaks: 验证 in progress, 主控处理 off (accepted or not)");
+  assert.equal(panoTaskOf(live.pano, "run_accepted").station, 4);
+  // The seat ends: the work run's own inference returns — accepted ⇒ the Lead's turn is done again.
+  const ended = viewsOf(await chain(acceptedReviewSnapshot(false)));
+  const endedEntry = ended.now.recent.entries.find((item) => item.runIds.includes("run_accepted"));
+  assert.ok(endedEntry, "the task is in Just finished (its work run ended within two hours)");
+  assert.deepEqual(marksOf(endedEntry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "done",
+  });
+  assert.equal(endedEntry.facts.track.current, null);
+});
+
 /** 240f (sol's must-fix 3): two review sessions on one delivery — the older split (PASS / FIX_FIRST), the newer one
  *  either unanimous or split too. Both pages must take the split tag and the head count from the SHOWN session. */
 function twoSessionsSnapshot({ newSplit = false } = {}) {
@@ -1197,6 +1252,56 @@ test("X4h (240f, sol's must-fix 4) a newer round whose verification never settle
   const older = bodies.attention.decide.find((entry) => entry.id === "awaiting_decision:run_old");
   assert.equal(older?.handling?.kind, "newer_run");
 });
+
+/** 240f (narrow review): one delivered run, its verification either still pending or already passed. */
+function verificationOnlySnapshot({ status = "pending" } = {}) {
+  return snapshotOf({
+    runs: [snapRun("run_verify", {
+      title: "Verifying delivery",
+      deliveryRequested: true,
+      startedAt: ago(5 * HOUR),
+      terminalAt: ago(4 * HOUR),
+      delivery: snapDelivery({
+        commit: COMMIT("b"),
+        settledAt: status === "pending" ? null : ago(4 * HOUR),
+        settlement: status === "pending"
+          ? { status: "unsettled", reason: "verification_pending" }
+          : { status: "settled", reason: "delivery_settled" },
+        verification: { status, reverify: NONE },
+      }),
+    })],
+  });
+}
+
+test("X4j (240f, narrow review) a verification with no result never advances the stage: the reminder keeps both pages at 验证; with a result the Lead's turn comes back", async () => {
+  // Pending: the verification_pending item asks the Lead, but it is a reminder — the track and the map stay at 验证.
+  const pendingBodies = await chain(verificationOnlySnapshot());
+  const pending = viewsOf(pendingBodies);
+  const pendingItem = pending.now.wait.items.find((entry) => entry.kind === "verification_pending");
+  assert.ok(pendingItem, "the pending verification is a decide item (the reminder)");
+  assert.deepEqual(marksOf(pendingItem.entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "current", decide: "unknown",
+  }, "no result: 验证 in progress, 主控处理 off");
+  assert.equal(pendingItem.entry.facts.track.current, "verify");
+  const pendingTask = panoTaskOf(pending.pano, "run_verify");
+  assert.equal(pendingTask.station, 4, "the map stays at the verify station");
+  assert.deepEqual(pendingTask.when, { kind: "stage", stage: "verify" });
+  // The detail's track reads the same inference (the sidebar's trackFromBody uses the same function).
+  const pendingRow = pendingBodies.workers.workers.find((row) => row.runId === "run_verify");
+  assert.equal(model.trackFromRow(pendingRow, true).current, "verify", "the row's track with the attached reminder is still at verify");
+
+  // With a result (passed, settled, awaiting a decision): the usual rules take over — the Lead's turn.
+  const passedBodies = await chain(verificationOnlySnapshot({ status: "passed" }));
+  const passed = viewsOf(passedBodies);
+  const passedItem = passed.now.wait.items.find((entry) => entry.kind === "awaiting_decision");
+  assert.ok(passedItem, "the settled delivery waits for the Lead");
+  assert.deepEqual(marksOf(passedItem.entry.facts.track), {
+    dispatch: "done", work: "done", deliver: "done", verify: "done", decide: "current",
+  }, "a result: 验证 done, 主控处理 now");
+  const passedTask = panoTaskOf(passed.pano, "run_verify");
+  assert.equal(passedTask.station, 5);
+});
+
 
 test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and the timer, row 1 square + task name + status word; then the track (stages named, the last one 'Lead's turn') or the reviewers", async () => {
   const vm = await nowVmOf();

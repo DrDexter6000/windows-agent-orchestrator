@@ -833,7 +833,13 @@ function panoTask(entry, primary, refMs) {
   let failedAt = 0;
   let when;
   if (waitKind === "landed") return null; // 238: landed — Nothing to ask, nothing drawn.
-  if (entry.workDone && primary !== null && waitKind === "handling") {
+  if (primary !== null && primary.kind === "verification_pending") {
+    // 240f (narrow review): the pending-verification reminder does not advance the stage — the map stays at 验证
+    // until the verification has a result (then the usual rules take over).
+    mode = "run";
+    station = 4;
+    when = { kind: "stage", stage: "verify" };
+  } else if (entry.workDone && primary !== null && waitKind === "handling") {
     // 238: the Lead is on it — the Lead's station, the neutral colour, the item's own reason, no wait.
     mode = "handling";
     station = 5;
@@ -1152,9 +1158,12 @@ function trackWhileReviewRuns(track) {
   if (track === null) return null;
   const cells = track.cells.map((cell) => {
     if (cell.id === "verify") return { ...cell, mark: "current" };
+    // The Lead's turn is off while a review seat speaks — a decided work round behind it does not light it
+    // (an "ended on purpose" mark stays: it was never lit and still says how that work was closed).
+    if (cell.id === "decide") return { ...cell, mark: cell.mark === "ended" ? "ended" : "future" };
     if (cell.mark !== "current") return cell;
     // A work cell that is still running cannot be drawn as done; it is not observed behind the review either.
-    return { ...cell, mark: cell.id === "decide" ? "future" : "unknown" };
+    return { ...cell, mark: "unknown" };
   });
   return { cells, current: "verify", dead: track.dead };
 }

@@ -2017,6 +2017,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
         next.set(slug, { key, identity, repo: "unknown", observedAtMs: null, branches: null, deliveries: [] });
         return;
       }
+      // 第 240f 批（窄复核）：关停可能恰好撞在 `.git` 的存在检查上（两个 stat 在途）。检查放在发起枚举的
+      // 前一行——关掉就不再起 for-each-ref。
+      if (backgroundStopped) return;
       let branches = null;
       try {
         // 第 240f 批：同一个观测里的 git 查询都用已经解析好的仓库根（链接在解析后改指也仍查这个仓库）；

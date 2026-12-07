@@ -34,7 +34,7 @@ import { execSync } from "node:child_process";
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, stat as fsStat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -3249,6 +3249,47 @@ test("第 240f 批（sol 必改 5a）：关看板时正卡在真实路径解析 
     const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit, realpath: repoIdentity }, nowFn: () => NOW });
     const pending = model.refresh();
     assert.ok(await waitUntil(() => gated, 3000), "the repo identity resolution is in flight");
+    model.close();
+    release();
+    await pending;
+    assert.deepEqual(calls.filter((call) => call.startsWith("for-each-ref")), [], "after close no branch enumeration is started");
+  } finally {
+    s.cleanup();
+    rmrfRetry(repo);
+  }
+});
+
+test("第 240f 批（窄复核）：关停撞上 .git 的存在检查 —— 放行后不再起分支枚举", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-close4-"));
+  try {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const P = { slug: "repo-bbbbbbbb", name: "repo", key: repo };
+    s.writeProject(P);
+    s.write(s.bucket(P.slug), "run_keep", settledDeliveryEvents("run_keep", "1".repeat(40), P));
+    const gitDir = join(repo, ".git");
+    let release = null;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let gated = false;
+    const calls = [];
+    const execGit = async (args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return "refs/heads/wao/run_keep\n";
+      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${"a".repeat(40)}\u0000\n`;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    // 卡住 `<key>/.git` 的存在检查：close() 恰好落在“真实路径已解析、分支枚举还没发起”的窗口里。
+    const stat = async (path) => {
+      if (path === gitDir && !gated) {
+        gated = true;
+        await gate;
+      }
+      return fsStat(path, { bigint: true });
+    };
+    const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit, stat }, nowFn: () => NOW });
+    const pending = model.refresh();
+    assert.ok(await waitUntil(() => gated, 3000), "the .git existence check is in flight");
     model.close();
     release();
     await pending;

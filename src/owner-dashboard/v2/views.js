@@ -510,8 +510,17 @@ function runCardNode(entry, lang, ui, actions) {
       dialNode("run", entry.sinceMs, lang, "tm")),
     h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
   ];
-  const detailLane = facts !== null ? facts.lane : isGroup ? null : card.lane;
-  const detail = runDetailRows(card, detailLane, entry.sinceMs, runId, lang);
+  // 240f (narrow review): the details fold names ONE run — the one the card opens. The gold band keeps the
+  // representative (a running review seat's lane), but the lane / start / commit / reference in the fold are
+  // that opened run's own facts, never a mix of two members.
+  const detailRun = card ?? entry.cards.find((member) => member.runId === runId) ?? entry.cards[0];
+  const detail = runDetailRows(
+    detailRun,
+    detailRun === null || detailRun === undefined ? null : detailRun.lane,
+    detailRun === null || detailRun === undefined ? null : detailRun.startedMs,
+    runId,
+    lang,
+  );
   const seats = seatCardsOf(entry);
   return h(
     "article",
