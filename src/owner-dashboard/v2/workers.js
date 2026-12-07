@@ -217,12 +217,6 @@ function cardOf(row, refMs, attached) {
     ? { number: row.round.number, complete: row.round.complete !== false }
     : null;
   const quietMs = msOf(row.quietSince);
-  // 240f (narrow review): a run CONFIRMED as a review seat (its consult record names the group) takes its own kind
-  // from that record. An old snapshot may carry no review type on the seat run — the server then derives one from
-  // the role (e.g. "code") — but the seat is a delivery review iff it reviewed a run, a plan review otherwise.
-  const seatType = isObject(row.consult) && typeof row.consult.groupId === "string"
-    ? (text(row.reviewOf) === null ? "plan_review" : "delivery_review")
-    : null;
   // 238: this delivery is already landed while nobody recorded the decision — the Now page does not
   // list that task in any section (History says "Landed · not recorded"), so the task carries the fact.
   const landed = delivery !== null && delivery.landed === true;
