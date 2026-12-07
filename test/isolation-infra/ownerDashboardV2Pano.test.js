@@ -1,0 +1,425 @@
+// test/isolation-infra/ownerDashboardV2Pano.test.js
+//
+// 第 237 批·画出来的这一半：全景的站台图、"一件事一行"的卡片、整张卡可点、旧版里留下的几处（折叠里的失败项）。
+// 模型（分组、五格口径、站的推法、项目排序与收起）在 ownerDashboardV2Tasks.test.js；这里看节点和样式表。
+//
+//   Y  day       "过去 24 小时"卡：金底标题条、五格的顺序、出错用坏色、0 淡色、截断标"至少"
+//   S  stations  站名行与回路线（只画线、不写字）、各站件数、最后一列的底色
+//   J  projects  项目卡：编号 / 名 / 件数 / 折叠箭头；收起只剩一行方块；点标题条切换并记住
+//   T  tracks    每件事一条轨道：站、停靠点、失败的红虚线、小标、时间字、脉冲只用 CSS
+//   W  wide      宽屏：占满中间和右边两列；按容器宽度切带字节点；点一件事退回窄画法
+//   C  cards     现在页：续修两轮一张卡带"第 2 轮"、审查人小块、整张卡可点（不嵌套按钮）
+//   L  legacy    7 天以上的折叠里有一条"出了状况"的事项，点开不抛错
+//
+// 夹具：真实服务端链（ownerDashboardV2PanoWorld.js）。DOM 是内存假 DOM；只有 <button> 带点击处理。
+
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import * as workers from "../../src/owner-dashboard/v2/workers.js";
+import * as views from "../../src/owner-dashboard/v2/views.js";
+import { GEN_MS, DAY, HOUR, MIN, ago, chain, snapRun, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
+const cssRule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*+?^$\\/>]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(CSS)?.[1] ?? "";
+
+// ===== a tiny in-memory DOM =====
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.textContent = text; this.parent = null; }
+  get parentNode() { return this.parent; }
+}
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
+    this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
+    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.style = {};
+  }
+  get parentNode() { return this.parent; }
+  get textContent() { return this.ownText !== null ? this.ownText : this.children.map((child) => child.textContent).join(""); }
+  set textContent(value) { this.ownText = String(value); this.children = []; }
+  append(...nodes) {
+    for (const node of nodes) {
+      assert.ok(node instanceof FakeNode || node instanceof FakeText, `only nodes can be appended, got ${String(node)}`);
+      node.parent = this;
+      this.children.push(node);
+    }
+  }
+  replaceChildren(...nodes) {
+    if (fakeDocument.activeElement !== null && this.contains(fakeDocument.activeElement)) fakeDocument.activeElement = null;
+    for (const old of this.children) old.parent = null;
+    this.children = [];
+    this.ownText = null;
+    this.append(...nodes);
+  }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  hasAttribute(name) { return this.attrs.has(name); }
+  addEventListener(event, fn) { this.listeners.set(event, [...(this.listeners.get(event) ?? []), fn]); }
+  click() { for (const fn of this.listeners.get("click") ?? []) fn({ type: "click" }); }
+  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+  focus() { fakeDocument.activeElement = this; }
+  walk(visit) { for (const child of this.children) { if (child instanceof FakeNode) { visit(child); child.walk(visit); } } }
+  querySelectorAll(selector) {
+    const attr = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    assert.ok(attr, `fake DOM supports only [attr] selectors, got ${selector}`);
+    const out = [];
+    this.walk((node) => { if (node.attrs.has(attr)) out.push(node); });
+    return out;
+  }
+}
+const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
+before(() => {
+  globalThis.document = fakeDocument;
+  globalThis.window = { getSelection: () => ({ rangeCount: 0, isCollapsed: true, anchorNode: null }) };
+});
+after(() => { delete globalThis.document; delete globalThis.window; });
+
+const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
+const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
+const byTag = (root, tag) => find(root, (n) => n.tag === tag);
+const byFk = (root, fk) => find(root, (n) => n.getAttribute("data-fk") === fk)[0];
+const region = () => { const node = new FakeNode("div"); fakeDocument.activeElement = null; return node; };
+const recorder = () => {
+  const calls = [];
+  return new Proxy({ calls }, { get: (target, name) => (name in target ? target[name] : (...args) => { calls.push([name, ...args]); }) });
+};
+const UI = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, ...over });
+
+let worldOnce = null;
+const getWorld = () => (worldOnce ??= chain(taskSnapshot()));
+const mainOf = (bodies, page) => ({ page, project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+const mapVm = async (bodies = null) => workers.mapPage(mainOf(bodies ?? await getWorld(), "map"));
+const nowVm = async (bodies = null) => workers.nowPage(mainOf(bodies ?? await getWorld(), "now"), null);
+const drawMap = async (lang = "en", ui = UI(), vm = null) => {
+  const root = region();
+  const actions = recorder();
+  views.renderMain(root, vm ?? await mapVm(), lang, ui, actions);
+  return { root, actions };
+};
+const drawNow = async (lang = "en", ui = UI(), vm = null) => {
+  const root = region();
+  const actions = recorder();
+  views.renderMain(root, vm ?? await nowVm(), lang, ui, actions);
+  return { root, actions };
+};
+const words = (node) => node.textContent.replace(/\s+/g, " ").trim();
+
+// =====================================================================
+// Y) THE PAST 24 HOURS
+// =====================================================================
+
+test("Y1 the card: a gold band ('Past 24 hours · as of hh:mm'), then five counts in the fixed order; errors above zero in the failure colour, a zero quiet", async () => {
+  const bodies = await chain(snapshotOf({ runs: [
+    snapRun("run_ok", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+    snapRun("run_bad", { state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), failure: { category: "provider_error", code: "backend_error" } }),
+  ] }));
+  const { root } = await drawMap("en", UI(), await mapVm(bodies));
+  const card = byClass(root, "pz-day")[0];
+  assert.ok(card, "the card");
+  const band = byClass(card, "r0")[0];
+  assert.equal(byTag(band, "span")[0].textContent, "Past 24 hours");
+  assert.match(byTag(band, "small")[0].textContent, /^as of \d\d:\d\d$/);
+  assert.match(cssRule(".pz-day .r0"), /background:\s*var\(--accent\)[^}]*color:\s*var\(--on-accent\)/, "the gold band, like the other cards'");
+  const tiles = byTag(byClass(card, "tiles")[0], "div");
+  assert.deepEqual(tiles.map((tile) => byTag(tile, "b")[0].textContent), ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  assert.deepEqual(tiles.map((tile) => byTag(tile, "em")[0].textContent), ["2", "0", "1", "0", "1"]);
+  assert.deepEqual(tiles.map((tile) => byTag(tile, "em")[0].className), ["", "zero", "", "zero", "bad"], "zero: quiet; errors above zero: the failure colour");
+  assert.match(cssRule(".pz-day em.bad"), /color:\s*var\(--bad\)/);
+  assert.match(cssRule(".pz-day em.zero"), /color:\s*var\(--mute\)/, "quiet is --mute: --faint is never a text colour");
+  // Errors at zero are quiet too.
+  const calm = await drawMap("en", UI(), await mapVm(await chain(snapshotOf({ runs: [snapRun("run_fine", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) })] }))));
+  assert.equal(byTag(byClass(calm.root, "tiles")[0], "em").at(-1).className, "zero");
+  // Chinese: the same card, the words of the Owner's table.
+  const zh = await drawMap("zh", UI(), await mapVm(bodies));
+  assert.equal(byTag(byClass(zh.root, "pz-day")[0], "span")[0].textContent, "过去 24 小时");
+  assert.match(byTag(byClass(zh.root, "pz-day")[0], "small")[0].textContent, /^截至 \d\d:\d\d$/);
+  assert.deepEqual(byTag(byClass(zh.root, "tiles")[0], "b").map((n) => n.textContent), ["派发", "方案会审", "方案执行", "交付会审", "出错"]);
+});
+
+test("Y2 a cut list says 'at least' on the card (and the page's own note says the tracks may be incomplete)", async () => {
+  const bodies = await getWorld();
+  const cut = { ...bodies, workers: { ...bodies.workers, truncated: true } };
+  const en = await drawMap("en", UI(), await mapVm(cut));
+  assert.match(byTag(byClass(en.root, "pz-day")[0], "small")[0].textContent, /^at least · as of \d\d:\d\d$/);
+  assert.equal(byClass(en.root, "note").length, 1);
+  const zh = await drawMap("zh", UI(), await mapVm(cut));
+  assert.match(byTag(byClass(zh.root, "pz-day")[0], "small")[0].textContent, /^至少 · 截至 \d\d:\d\d$/);
+  assert.doesNotMatch(byClass((await drawMap("en")).root, "pz-day")[0].textContent, /at least/);
+});
+
+// =====================================================================
+// S) THE STATIONS
+// =====================================================================
+
+test("S1 the station row: five names with their counts (tasks), the Lead's column tinted, and the loop line over them — a line and an arrow, NO words", async () => {
+  const { root } = await drawMap("en");
+  const head = byClass(root, "pz-head")[0];
+  const stations = byClass(head, "pz-sg");
+  assert.deepEqual(stations.map((cell) => byTag(cell, "b")[0].textContent), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"]);
+  assert.deepEqual(stations.map((cell) => byTag(cell, "em")[0].textContent), ["0", "4", "0", "0", "3"], "counted in tasks");
+  assert.deepEqual(stations.map((cell) => byTag(cell, "em")[0].className), ["zero", "", "zero", "zero", ""]);
+  assert.deepEqual(stations.map((cell) => cell.className.split(" ").includes("lead")), [false, false, false, false, true], "the last column is the Lead's");
+  const loop = byClass(head, "pz-loop")[0];
+  assert.ok(loop && byClass(loop, "ah").length === 1, "the arrow lands on the first station (CSS draws the line)");
+  assert.equal(loop.textContent, "", "no words on the line (the Lead sessions are counted by another batch)");
+  assert.equal(loop.getAttribute("aria-hidden"), "true");
+  assert.ok(!/session|主控会话|在 \d 个项目/.test(root.textContent), "nothing about live Lead sessions");
+  // CSS: the loop starts above the last column's centre and lands on the first; the head sticks narrow.
+  assert.match(cssRule(".pz-head"), /position:\s*sticky/);
+  assert.match(cssRule(".pz-loop::before"), /left:\s*10%[^}]*right:\s*10%/);
+  assert.match(cssRule(".pz-sg.lead"), /background:\s*var\(--zone\)/);
+});
+
+// =====================================================================
+// J) THE PROJECT CARDS
+// =====================================================================
+
+test("J1 a project card: a gold band (number, name, how many are moving, the fold arrow); open it shows its tracks, folded it shows ONE line of squares, each in its own station's column; the band says what is drawn", async () => {
+  const world = await getWorld();
+  const vm = await mapVm(world);
+  const { root, actions } = await drawMap("en");
+  const cards = byClass(root, "pz-proj");
+  assert.deepEqual(cards.map((card) => byTag(card, "b")[0].textContent), ["shop-api", "docs-site"]);
+  const band = byClass(cards[0], "pz-ph")[0];
+  assert.deepEqual(band.children.map((child) => child.className.split(" ")[0]), ["no", "", "cnt", "chev"]);
+  assert.equal(byClass(band, "no")[0].textContent, "01");
+  assert.equal(byClass(band, "cnt")[0].textContent, "6 in motion");
+  assert.equal(band.getAttribute("aria-expanded"), "true");
+  assert.equal(band.tag, "button");
+  assert.equal(byClass(cards[0], "pz-rows").length, 1);
+  assert.equal(byClass(cards[0], "pz-task").length, 6);
+  band.click();
+  assert.deepEqual(actions.calls.pop(), ["togglePano", "shop-api", true]);
+  // Folded (by the Owner): the tracks go, the density line stays: five columns, one square per task in its column.
+  const folded = await drawMap("en", UI({ pzOpen: { "shop-api": false } }), vm);
+  const one = byClass(folded.root, "pz-proj")[0];
+  assert.ok(!one.className.split(" ").includes("open"));
+  assert.equal(byClass(one, "pz-rows").length, 0, "no tracks while folded");
+  assert.equal(byClass(byClass(one, "pz-ph")[0], "chev").length, 1);
+  assert.equal(byClass(one, "pz-ph")[0].getAttribute("aria-expanded"), "false");
+  const dens = byClass(one, "pz-dens")[0];
+  assert.deepEqual(dens.children.map((column) => column.children.length), [0, 3, 0, 0, 3], "a square per task, in its own station's column");
+  assert.match(cssRule(".pz-proj:not(.open) .pz-dens"), /display:\s*grid/);
+  // The default of a crowded map: calm projects fold, the one with trouble stays; the Owner's choice wins either way.
+  const crowded = { ...vm, crowded: true, projects: vm.projects.map((project) => ({ ...project, open: project.attention })) };
+  const defaults = await drawMap("en", UI(), crowded);
+  assert.deepEqual(byClass(defaults.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
+  const chosen = await drawMap("en", UI({ pzOpen: { "docs-site": true, "shop-api": false } }), crowded);
+  assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [false, true]);
+});
+
+test("J2 the foot: 'N more projects have nothing moving right now · History ›' opens a clean History; the legend names the four looks and the station not reached", async () => {
+  const bodies = await chain(snapshotOf({ runs: [snapRun("run_x", { startedAt: ago(HOUR), terminalAt: ago(30 * MIN) })], projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: null, consultRecords: "available" }, { slug: "idle-a", name: "idle-a", repo: "available", branchesObservedAt: null, consultRecords: "available" }] }));
+  const { root, actions } = await drawMap("en", UI(), await mapVm(bodies));
+  assert.equal(byClass(root, "pz-proj").length, 0);
+  assert.equal(byClass(root, "empty")[0].textContent, "Nothing is moving right now.");
+  const rest = byClass(root, "pz-rest")[0];
+  assert.deepEqual(rest.children.map((child) => child.textContent), ["2 more projects have nothing moving right now", "History ›"]);
+  rest.click();
+  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true]);
+  const legend = byClass(root, "pz-legend")[0];
+  assert.deepEqual(byTag(legend, "span").map((span) => span.textContent), ["In progress", "Waiting for the Lead", "No activity", "Went wrong", "Station not reached"]);
+  const zh = await drawMap("zh");
+  assert.deepEqual(byTag(byClass(zh.root, "pz-legend")[0], "span").map((span) => span.textContent), ["正在办", "等主控处理", "没动静", "出了状况", "还没到的站"]);
+  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(bodies))).root, "pz-rest")[0].children.map((child) => child.textContent), ["另有 2 个项目这会儿没有在动的事", "去历史 ›"]);
+});
+
+// =====================================================================
+// T) THE TRACKS
+// =====================================================================
+
+test("T1 a track: its words on one line (square, title, small labels, time), the track under them with a stop per station — the ones passed solid, the failed one red with a dashed red line to the Lead's turn; the station and the place are data attributes (the page's policy refuses inline styles)", async () => {
+  const { root, actions } = await drawMap("en");
+  const task = (id) => byFk(root, `pz:${id}`);
+  // A going run: at the work station, the stops before it solid, the accent look.
+  const going = task("run_l2");
+  assert.deepEqual([going.getAttribute("data-s"), going.getAttribute("data-to"), going.getAttribute("data-f")], ["2", "2", null]);
+  assert.ok(going.className.split(" ").includes("st-run"));
+  assert.deepEqual(byClass(going, "pz-stop").map((stop) => stop.className.split(" ").slice(1).join(" ")), ["done", "cur", "", "", ""], "dispatch passed, work is the square itself, the rest not reached");
+  assert.deepEqual(byClass(going, "pz-stop").map((stop) => stop.getAttribute("data-i")), ["1", "2", "3", "4", "5"]);
+  assert.equal(byClass(going, "pz-mark").length, 1);
+  assert.deepEqual(byClass(byClass(going, "pz-tags")[0], "pz-tags").length, 0);
+  assert.deepEqual(byTag(byClass(going, "pz-tags")[0], "i").map((tag) => tag.textContent), ["Round 2"]);
+  assert.equal(byClass(going, "ttl")[0].textContent, "Fix login timeout");
+  assert.match(byClass(going, "pz-when")[0].textContent, /^running /);
+  assert.equal(byClass(going, "pz-when")[0].getAttribute("data-dial"), String(GEN_MS - 12 * MIN), "a dial: the app's one-second tick keeps it");
+  going.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_l2"]);
+  // A failed run: red, at the Lead's turn, the break on its station, the dashed line from there.
+  const broke = task("run_bad");
+  assert.deepEqual([broke.getAttribute("data-s"), broke.getAttribute("data-to"), broke.getAttribute("data-f")], ["5", "2", "2"]);
+  assert.ok(broke.className.split(" ").includes("st-bad"));
+  assert.deepEqual(byClass(broke, "pz-stop").map((stop) => stop.className.split(" ").slice(1).join(" ")), ["done", "fail", "", "", "cur"], "passed, broke here, ..., the Lead's turn is where it stands");
+  assert.equal(byClass(broke, "broke").length, 1, "the dashed red line");
+  assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · backend_error");
+  assert.match(cssRule(".pz-ln.broke"), /border-top:\s*2px dashed var\(--bad\)/);
+  assert.match(cssRule(".pz-stop.fail"), /background:\s*var\(--bad\)/);
+  // A delivery waiting for the Lead, its reviewers disagreeing: the attention look, the Lead's turn, the labels.
+  const split = task("run_ex");
+  assert.ok(split.className.split(" ").includes("st-wait"));
+  assert.equal(split.getAttribute("data-s"), "5");
+  assert.deepEqual(byTag(byClass(split, "pz-tags")[0], "i").map((tag) => tag.textContent), ["3 reviewers", "Reviewers disagree"]);
+  assert.match(byClass(split, "pz-when")[0].textContent, /^waiting /);
+  // No activity: the hollow attention square and its words.
+  const quiet = task("run_quiet");
+  assert.ok(quiet.className.split(" ").includes("st-quiet"));
+  assert.match(byClass(quiet, "pz-when")[0].textContent, /^no activity for 40m$/);
+  // A plan review: one track at the work station, its count of answers in the words.
+  const plan = task("run_pc3");
+  assert.equal(plan.getAttribute("data-s"), "2");
+  assert.equal(byClass(plan, "pz-when")[0].textContent, "in review · 2/3");
+  // Every drawn thing says its state in words for a screen reader, and nothing is decoration but the marks.
+  for (const node of byClass(root, "pz-task")) {
+    assert.equal(node.tag, "button");
+    assert.equal(node.getAttribute("aria-label").split(" · ").length, 3, "title · station · look");
+    assert.equal(byClass(node, "pz-track")[0].getAttribute("aria-hidden"), "true");
+  }
+  // Chinese.
+  const zh = await drawMap("zh");
+  assert.match(byClass(byFk(zh.root, "pz:run_l2"), "pz-when")[0].textContent, /^已运行 /);
+  assert.equal(byClass(byFk(zh.root, "pz:run_bad"), "pz-when")[0].textContent, "失败 · backend_error");
+  assert.deepEqual(byTag(byClass(byFk(zh.root, "pz:run_l2"), "pz-tags")[0], "i").map((tag) => tag.textContent), ["第 2 轮"]);
+  assert.deepEqual(byTag(byClass(byFk(zh.root, "pz:run_ex"), "pz-tags")[0], "i").map((tag) => tag.textContent), ["3 位审查人", "审查意见不一"]);
+});
+
+test("T2 the open task is the marked track (any run of it opens it); only live tasks are tracks", async () => {
+  const { root } = await drawMap("en", UI({ run: "run_l1" }));
+  assert.deepEqual(byClass(root, "sel").map((n) => n.getAttribute("data-fk")), ["pz:run_l2"], "round 1 is open: the task's track is the marked one");
+  assert.equal(byClass(root, "pz-task").length, 7);
+  assert.ok(!byFk(root, "pz:run_done") && !byFk(root, "pz:run_acc"), "finished and taken: History's");
+});
+
+test("T3 the drawing needs no inline style and no script: places are CSS attribute rules for 1..5, squares pulse in CSS with the one curve, reduced motion switches the pulse off", () => {
+  for (let i = 1; i <= 5; i += 1) {
+    for (const [selector, variable] of [["pz-task", "s"], ["pz-task", "to"], ["pz-task", "f"], ["pz-stop", "i"]]) {
+      const attribute = variable === "i" ? "i" : variable;
+      assert.match(CSS, new RegExp(`\\.${selector}\\[data-${attribute}="${i}"\\]\\s*\\{\\s*--${variable}:\\s*${i};`), `${selector}[data-${attribute}="${i}"]`);
+    }
+  }
+  const source = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "views.js"), "utf8");
+  assert.doesNotMatch(source.split("// ----- the platform map")[1].split("function mapNodes")[0], /\.style\b|setAttribute\(\s*["']style|style:/, "the map writes no style");
+  assert.match(CSS, /\.st-run \.pz-mark::after, \.st-run \.pz-node \.sq::after \{[^}]*animation:\s*sym-pulse 1570ms var\(--ease\) infinite/);
+  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\) \{[^}]*animation:\s*none !important/s);
+  assert.doesNotMatch(CSS.slice(CSS.indexOf("237 — the platform map")), /(?<![-\w])color:\s*var\(--faint\)/, "no text in --faint");
+});
+
+// =====================================================================
+// W) WIDE
+// =====================================================================
+
+test("W1 wide: the list column takes the middle AND the right column while the map is on and nothing is open; the drawing becomes labelled nodes from 860px of its own width; opening a task gives the right column back", () => {
+  assert.match(cssRule(".pano"), /container-type:\s*inline-size/, "the drawing measures itself");
+  const wide = /@media \(min-width: 900px\) \{\s*html\[data-page="map"\]:not\(\[data-detail="open"\]\) \.listcol \{ grid-column: 2 \/ 4; border-right: 0; \}[\s\S]*?\n\}/.exec(CSS)?.[0] ?? "";
+  assert.ok(wide, "the wide rule for the map page");
+  assert.match(wide, /\.detailcol,\s*html\[data-page="map"\]:not\(\[data-detail="open"\]\) \.detailcol\[hidden\] \{ display: none; \}/);
+  assert.match(wide, /\.pano \{ max-width: 1240px; \}/);
+  const container = /@container \(min-width: 860px\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? "";
+  assert.ok(container, "the container query");
+  assert.match(container, /\.pz-node \{[^}]*position:\s*absolute[^}]*width:\s*calc\(20% - 14px\)/s, "a node as wide as its column, standing in it");
+  assert.match(container, /\.pz-mark \{ display: none; \}/, "the small square gives way to the node");
+  assert.match(container, /\.pz-node \.ttl \{[^}]*-webkit-line-clamp:\s*2/s);
+  // Narrow drawing: the selected track has its outline only while drawn narrow.
+  assert.match(CSS, /@container \(max-width: 859px\) \{\s*\.pz-task\.sel \{ outline: 2px solid var\(--accent\); outline-offset: -2px; \}/);
+  // The app tells the stylesheet which page is on (html[data-page]) and whether a run is open (html[data-detail]).
+  const app = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "app.js"), "utf8");
+  assert.match(app, /setAttribute\("data-page", state\.ps\.page\)/);
+  assert.match(app, /setAttribute\("data-detail", state\.ps\.run === null \? "closed" : "open"\)/);
+});
+
+// =====================================================================
+// C) THE CARDS OF THE NOW PAGE: ONE THING, ONE CARD
+// =====================================================================
+
+test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review is one card with its reviewers as buttons, the delivered task whose reviewers disagree is one waiting card with its three reviewers; the counts are tasks", async () => {
+  const vm = await nowVm();
+  const { root, actions } = await drawNow("en");
+  const secs = byClass(root, "sec");
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
+    [["01", "Running", "4"], ["02", "Waiting for the Lead", "2"], ["03", "Just finished", null], ["04", "AIs", null]], "tasks, not runs");
+  // Two rounds, one card.
+  const login = byFk(root, "card:run_l2").parent;
+  assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
+  assert.equal(byClass(login, "card-title")[0].textContent, "Fix login timeout");
+  assert.equal(byFk(root, "card:run_l1"), undefined, "round 1 has no card");
+  // A plan review: its reviewers are the card's own buttons; the card says how many answered.
+  const plan = byClass(root, "card").find((card) => byClass(card, "seat").length > 0);
+  assert.equal(byClass(byClass(plan, "r0")[0], "lane")[0].textContent, "Review · 3 reviewers");
+  assert.equal(byClass(plan, "stt")[0].textContent, "2/3 reviewers answered");
+  const seats = byClass(plan, "seat");
+  assert.ok(seats.every((seat) => seat.tag === "button"));
+  seats[0].click();
+  assert.equal(actions.calls.pop()[0], "openRun");
+  // The waiting task: one card, its reviewers under it, the disagreement is its word; the delivery wait is the same task.
+  const wait = byClass(root, "wcard").find((card) => byClass(card, "card-title")[0].textContent === "Order export");
+  assert.ok(wait);
+  assert.equal(byClass(wait, "stt")[0].textContent, "Reviewers disagree");
+  assert.equal(byClass(wait, "seat").length, 3);
+  assert.equal(byClass(wait, "lane")[0].textContent, "glm-pro");
+  assert.match(byClass(wait, "tm")[0].textContent, /^waiting /);
+  assert.equal(byClass(wait, "tm")[0].getAttribute("data-dial"), String(GEN_MS - 3 * HOUR), "the task's longest wait: the delivery's 3 hours");
+  assert.equal(vm.wait.total, 2);
+  // The silent run is a going card in the attention colour, not a waiting one.
+  assert.ok(byFk(root, "card:run_quiet"));
+  assert.ok(!byClass(root, "wcard").some((card) => byClass(card, "card-title")[0].textContent === "Slow job"));
+});
+
+test("C2 the whole card opens its run: the main button's hit area is stretched over the card in CSS; the reviewers and the details fold are buttons of their own above it; no button inside a button, and only buttons are clickable", async () => {
+  // CSS: the pseudo-element covers the card (the card is the positioned box); the parts that must stay separate sit above.
+  assert.match(cssRule(".card, .wcard"), /position:\s*relative/);
+  assert.match(cssRule(".card-main::after, .wcard .main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
+  assert.match(cssRule(".card .seat, .wcard .seat, .card .acc, .wcard .acc"), /position:\s*relative[^}]*z-index:\s*1/);
+  // DOM: seats and the fold are SIBLINGS of the main button, never inside it.
+  const { root } = await drawNow("en", UI({ legacyOpen: { wait: true } }));
+  const cards = [...byClass(root, "card"), ...byClass(root, "wcard")];
+  assert.ok(cards.length >= 6);
+  for (const card of cards) {
+    const mains = card.children.filter((child) => child.tag === "button" && (child.className.split(" ").includes("card-main") || child.className.split(" ").includes("main")));
+    assert.ok(mains.length <= 1);
+    for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
+    for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
+    for (const fold of byClass(card, "acc")) assert.ok(!mains.some((main) => main.contains(fold)));
+  }
+  for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button", "only a <button> has a click handler");
+});
+
+// =====================================================================
+// L) THE FOLD OF THE OLD, AND A DRAWING THAT MUST NOT FAIL
+// =====================================================================
+
+test("L1 a waiting task older than 7 days is in the fold at the END of the list, not in 'the longest wait'; opened, every card in it is drawn — the item with an 'unhealthy' kind used to take the whole page down", async () => {
+  const bodies = await getWorld();
+  const oldRow = { ...bodies.workers.workers.find((row) => row.runId === "run_bad"), runId: "run_old", taskKey: "run_old", title: "Eight days ago", startedAt: ago(8 * DAY + HOUR), terminalAt: ago(8 * DAY), attentionIds: [] };
+  const oldFailed = { id: "failed:run_old", kind: "failed", state: "open", runIds: ["run_old"], projectSlugs: ["shop-api"], since: ago(8 * DAY), evidence: [], failure: { category: "provider_error", code: "backend_error" }, followUp: "none", followUpRuns: [] };
+  const oldSilent = { id: "silent:run_quiet", kind: "silent", state: "open", runIds: ["run_quiet"], projectSlugs: ["shop-api"], since: ago(9 * DAY), evidence: [] };
+  const withOld = {
+    ...bodies,
+    workers: { ...bodies.workers, workers: [...bodies.workers.workers, oldRow] },
+    attention: { ...bodies.attention, anomalies: [...bodies.attention.anomalies.filter((item) => item.kind !== "silent"), oldFailed, oldSilent] },
+  };
+  const vm = await nowVm(withOld);
+  assert.equal(vm.wait.legacy.length, 1);
+  const closed = await drawNow("en", UI(), vm);
+  assert.equal(byClass(closed.root, "legacy").length, 1);
+  assert.equal(byClass(byClass(closed.root, "legacy")[0], "wcard").length, 0, "folded");
+  // The fold is the LAST thing of the waiting section: right after the waiting cards, before "Just finished".
+  const kids = closed.root.children.map((child) => child.className.split(" ")[0]);
+  assert.equal(kids[kids.indexOf("legacy") - 1], "cards");
+  assert.equal(kids[kids.indexOf("legacy") + 1], "sec");
+  const open = await drawNow("zh", UI({ legacyOpen: { wait: true } }), vm);
+  const folded = byClass(byClass(open.root, "legacy")[0], "wcard");
+  assert.equal(folded.length, 1);
+  assert.equal(byClass(folded[0], "card-title")[0].textContent, "Eight days ago");
+  assert.equal(byClass(folded[0], "r1")[0].children[0].className.includes("sym-bad"), true, "a failure is red, in the fold too");
+  assert.equal(byClass(byClass(open.root, "sec")[1], "sec-n")[0].textContent, "3", "the fold counts");
+  // The silent one, 9 days old, is a going card and not in the list at all.
+  assert.equal(vm.wait.items.some((item) => item.kind === "silent") || vm.wait.legacy.some((item) => item.kind === "silent"), false);
+  void views;
+});

@@ -18,7 +18,7 @@ import { chevron, h, invalidateRegion, mount, seatWordOf, silentSquare, skeleton
 import { dialNode, stageTrack } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
-import { renderActivity } from "./activityview.js";
+import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
 
 /**
@@ -99,6 +99,21 @@ function failureNode(failure, lang) {
 
 /** The continuation chain: 第 1 轮 · 已退回 → 第 2 轮 · 进行中 (the previous round opens). */
 function roundChain(vm, lang, actions) {
+  // The task's rounds as the list knows them: every one a node (the open one marked, the others buttons that open that round).
+  if (vm.rounds.length > 1) {
+    const nodes = [];
+    vm.rounds.forEach((round, index) => {
+      if (index > 0) nodes.push(h("span", { class: "chain-ar", "aria-hidden": "true", text: "→" }));
+      const name = t(lang, round.complete ? "wk.round" : "wk.roundAtLeast", { n: round.number });
+      if (round.current) {
+        const words = vm.health.terminal ? statusWords(vm, lang) : t(lang, "wk.stage.active");
+        nodes.push(h("span", { class: "chain-node chain-cur", text: `${name} · ${words}` }));
+      } else {
+        nodes.push(h("span", { class: "chain-node" }, h("button", { type: "button", class: "link-btn", "data-fk": `round:${round.runId}`, on: { click: () => actions.openWorker(round.runId) }, text: `${name} · ${t(lang, round.word)}` })));
+      }
+    });
+    return h("div", { class: "chain" }, nodes);
+  }
   const round = vm.round;
   if (round === null) return null;
   const nodes = [];
@@ -438,6 +453,24 @@ function ensureFrame(root) {
   return next;
 }
 
+/**
+ * Where the Activity list begins, in the column's own scroll units — the one place 动 and 静 are judged from:
+ *   pin  the scroll position at which the tab bar sits against the top of the column, just under the sticky head
+ *        (the newest event is then right under it); 0 when the column cannot tell;
+ *   row  how tall the newest event is, so that "the newest is still showing" is a position, not a guess.
+ * Nothing is read from the sticky bars themselves (their offsets move while they stick): the panel above the
+ * tab bar is not sticky, and the tab bar starts where it ends.
+ */
+export function followZone(root) {
+  const frame = frames.get(root);
+  if (frame === undefined) return { pin: 0, row: 0 };
+  const known = (value) => Number.isFinite(value);
+  const below = known(frame.top.offsetTop) && known(frame.top.offsetHeight) ? frame.top.offsetTop + frame.top.offsetHeight : null;
+  const head = known(frame.head.offsetHeight) ? frame.head.offsetHeight : 0;
+  const host = activityHosts.get(frame.panel);
+  return { pin: below === null ? 0 : Math.max(0, below - head), row: host === undefined ? 0 : newestRowHeight(host) };
+}
+
 /** The Activity tab's own stable host inside the panel; the Deliverable / Brief tabs replace the panel. */
 function ensureActivityHost(panel) {
   const host = activityHosts.get(panel);
@@ -466,7 +499,7 @@ function segNode(tab, lang, actions) {
 }
 
 const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.ask, copy, lang]);
-const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang]);
+const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])

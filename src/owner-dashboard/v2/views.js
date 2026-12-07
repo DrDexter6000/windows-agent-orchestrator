@@ -14,8 +14,8 @@
 // survives. When it does change, the focused button is found again by its
 // data-fk key and focused again.
 
-import { PAGES } from "./model.js";
-import { formatAgo, formatDialText, formatDuration, formatWhen, t, tn } from "./i18n.js";
+import { PAGES, TRACK_STAGES } from "./model.js";
+import { formatAgo, formatClock, formatDialText, formatDuration, formatWhen, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -87,14 +87,22 @@ function focusedKey(root) {
   return active.getAttribute("data-fk");
 }
 
+/**
+ * Put the focus back on the node that had it (by its data-fk key). A redraw may take that node away (a menu item whose
+ * value is gone from the list): the focus then goes to the nearest thing that is still there — a menu item to its
+ * menu's trigger button — instead of being dropped on the page.
+ */
 function restoreFocus(root, key) {
   if (key === null) return;
-  for (const node of root.querySelectorAll("[data-fk]")) {
-    if (node.getAttribute("data-fk") === key) {
-      node.focus({ preventScroll: true });
-      return;
-    }
+  const nodes = [...root.querySelectorAll("[data-fk]")];
+  const found = nodes.find((node) => node.getAttribute("data-fk") === key);
+  if (found !== undefined) {
+    found.focus({ preventScroll: true });
+    return;
   }
+  const item = /^ddi:([^:]+):/.exec(key);
+  const trigger = item === null ? undefined : nodes.find((node) => node.getAttribute("data-fk") === `dd:${item[1]}`);
+  if (trigger !== undefined) trigger.focus({ preventScroll: true });
 }
 
 /**
@@ -384,6 +392,8 @@ function entryStatus(entry, lang) {
   const tone = sttToneOf(face.tone);
   if (entry.kind === "group") return { word: t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }), tone };
   const card = entry.card;
+  // Delivered, the reviewers still out: the card says how many have answered.
+  if (card.outcome !== null && entry.review !== null && entry.review !== undefined) return { word: t(lang, "ov.seats", { in: entry.review.seatsIn, total: entry.review.seatsTotal }), tone };
   const quiet = card.mark === "health.silent" || card.mark === "kind.silent";
   if (quiet && card.quietMs !== null) return { word: t(lang, "say.quiet", { d: formatDuration(lang, card.quietMs) }), tone };
   if (card.mark === "health.process_only" || card.mark === "kind.process_only") return { word: t(lang, card.mark), tone };
@@ -402,9 +412,18 @@ function runDetailRows(card, lane, startedMs, runId, lang) {
   return h("dl", { class: "kv" }, kv);
 }
 
+/** "Round 2": the small label of a task that has been through more than one round (null: just one). */
+const roundTag = (rounds, lang) => (rounds > 1 ? h("span", { class: "round-tag", text: t(lang, "wk.round", { n: rounds }) }) : null);
+
+/** The reviewers a task shows as buttons under its two rows: a review's seats, or the review hanging on a work run. */
+const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.review === null || entry.review === undefined ? [] : entry.review.cards);
+
 /**
  * A run card of the Now page, two rows: row 0 the gold band (the AI's name, the timer), row 1 the square,
- * the task name and the status word; then the track (or the reviewers, each a button) and the details fold.
+ * the task name and the status word; then the track and the reviewers (each a button) and the details fold.
+ * The card is ONE thing, a task: the newest round stands for it ("round N" when there are several) and the
+ * reviewers of its delivery review sit under it. The main button's hit area is stretched over the whole card in
+ * CSS (a pseudo-element, never a handler on a non-button), with the reviewers and the fold above it.
  */
 function runCardNode(entry, lang, ui, actions) {
   const card = entry.kind === "card" ? entry.card : null;
@@ -418,43 +437,65 @@ function runCardNode(entry, lang, ui, actions) {
   const status = entryStatus(entry, lang);
   const top = [
     h("div", { class: "r0" }, h("span", { class: "lane", title: lane, text: lane }), dialNode("run", entry.sinceMs, lang, "tm")),
-    h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), sttNode(status.word, status.tone)),
+    h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
   ];
   const detail = runDetailRows(card, isGroup ? null : card.lane, entry.sinceMs, runId, lang);
+  const seats = seatCardsOf(entry);
   return h(
     "article",
-    { class: `card${ui.run === runId ? " card-open" : ""}` },
+    { class: `card${entry.runIds?.includes(ui.run) || ui.run === runId ? " card-open" : ""}` },
     h(
       "button",
       { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
       top,
       isGroup || entry.track === null ? null : stageTrack(entry.track, lang),
     ),
-    isGroup ? seatsNode(entry.cards.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang, actions) : null,
+    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang, actions),
     foldNode(foldKey, open, t(lang, "card.detail"), detail, actions),
   );
 }
 
 /** A starting run: the same card at dispatch (its track's first cell is the current one). */
 function startingCardNode(card, lang, ui, actions) {
-  const entry = { kind: "card", card, sinceMs: card.startedMs, track: card.track };
+  const entry = { kind: "card", card, rounds: 1, review: null, face: { tone: card.tone, mark: card.mark }, sinceMs: card.startedMs, track: card.track };
   return runCardNode(entry, lang, ui, actions);
 }
 
-/** A finished run as a compact row (the unsettled delivery first — the list's own order). */
+/** The reviewers' words of a task that has a review: how many answered, then who failed / waits. */
+function reviewWords(review, lang) {
+  const parts = [t(lang, "ov.seats", { in: review.seatsIn, total: review.seatsTotal })];
+  if (review.seatFailedCount > 0) parts.push(tn(lang, "wk.seatFailed", review.seatFailedCount));
+  if (review.seatDecideCount > 0) parts.push(tn(lang, "wk.seatNeeds", review.seatDecideCount));
+  return parts.join(" · ");
+}
+
+/**
+ * The one voice of a task in a row (Now's finished rows, the History list): the representative's words — going or
+ * ended, exactly the run's own — and, when a review hangs on the task, the reviewers' words after them.
+ */
+export function taskVoiceOf(entry, lang) {
+  if (entry.kind === "group") return groupVoiceOf(entry, lang);
+  const review = entry.review ?? null;
+  if (review === null) return rowVoiceOf(entry.card, lang);
+  // Delivered, the reviewers still out: the review's progress is the task's news.
+  if (!review.finished && entry.card.outcome !== null && !entry.card.decideAttached) return reviewWords(review, lang);
+  return `${rowVoiceOf(entry.card, lang)} · ${reviewWords(review, lang)}`;
+}
+
+/** A finished task as a compact row (the unsettled delivery first — the list's own order). */
 function recentRowNode(entry, lang, actions) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
-  const word = card !== null ? endedWordsOf(card, lang) : groupVoiceOf(entry, lang);
   const lane = card?.lane ?? entry.cards[0].lane;
-  const sub = [lane, word].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
+  const sub = [lane, taskVoiceOf(entry, lang)].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
   return h(
     "button",
     { type: "button", class: "row", "data-fk": `row:${runId}`, on: { click: () => actions.openRun(runId) } },
     symbol(face.tone, faceWord(face, lang)),
     h("span", { class: "row-title", text: title }),
+    roundTag(entry.rounds, lang),
     h("span", { class: "row-sub", text: sub }),
   );
 }
@@ -486,20 +527,25 @@ function waitWhy(item, lang) {
   return t(lang, "say.anomaly", { kind: kindLabel(item.kind, lang) });
 }
 
-/** A waiting item as a card: two rows and a reason; the copy line and the details are ONE fold, closed. */
+/**
+ * A waiting TASK as a card: two rows and a reason; the copy line and the details are ONE fold, closed. The item is the
+ * task's primary one (it speaks: the status word, the sentence, the copy line); the task is its newest round and the
+ * reviewers of its review (buttons under the rows). The main button's hit area is stretched over the card in CSS.
+ */
 function waitCardNode(item, lang, ui, actions) {
+  const entry = item.entry ?? null;
   const foldKey = `need:${item.id}`;
   const open = ui.folds?.[foldKey] === true;
   const quote = needQuote(item, lang);
-  const runId = item.workers[0]?.runId ?? null;
-  const lane = item.kind === "consult_split" ? tn(lang, "card.review", item.seatChips.length) : item.workers[0]?.lane ?? item.laneKey ?? "";
-  const title = item.headline ?? kindLabel(item.kind, lang);
+  const runId = entry !== null ? entry.openId : item.workers[0]?.runId ?? null;
+  const lane = entry === null ? item.workers[0]?.lane ?? item.laneKey ?? "" : entry.kind === "group" ? tn(lang, "card.review", entry.seatsTotal) : entry.card.lane ?? "";
+  const title = entry === null ? item.headline ?? kindLabel(item.kind, lang) : entry.kind === "group" ? entry.title : entry.card.title;
   const status = waitStatus(item, lang);
   const copy = ui.copy !== null && ui.copy?.id === item.id ? ui.copy.result : null;
   const face = item.face;
   const rows = [
     h("div", { class: "r0" }, h("span", { class: "lane", title: lane, text: lane }), dialNode("wait", item.sinceMs, lang, "tm")),
-    h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), sttNode(status.word, status.tone)),
+    h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry?.rounds ?? 1, lang), sttNode(status.word, status.tone)),
     h("div", { class: "why", text: waitWhy(item, lang) }),
   ];
   const kv = [];
@@ -515,12 +561,15 @@ function waitCardNode(item, lang, ui, actions) {
     h("button", { type: "button", class: "btn", "data-fk": `copy:${item.id}`, on: { click: () => actions.copyRef(item, quote) }, text: t(lang, copy === "ok" ? "at.copied" : "at.copy") }),
     copy === "fail" ? h("span", { class: "copy-status", role: "status", text: t(lang, "at.copyFailed") }) : null,
   );
+  const seats = entry === null ? [] : seatCardsOf(entry);
+  const selected = runId !== null && (ui.run === runId || (entry?.runIds ?? []).includes(ui.run));
   return h(
     "article",
-    { class: `wcard${runId !== null && ui.run === runId ? " card-open" : ""}` },
+    { class: `wcard${selected ? " card-open" : ""}` },
     runId === null
       ? h("div", { class: "main" }, rows)
       : h("button", { type: "button", class: "main", "data-fk": `need:${item.id}`, on: { click: () => actions.openRun(runId) } }, rows),
+    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1 })), lang, actions),
     foldNode(foldKey, open, t(lang, "card.copyDetail"), [copybox, h("dl", { class: "kv" }, kv)], actions),
   );
 }
@@ -539,7 +588,7 @@ function laneChipNode(lane, lang) {
     h("small", { class: note.warn ? "tone-warn" : null, text: note.text }));
 }
 
-/** The waiting items older than 7 days: one fold at the head of the list (they are the longest waits). */
+/** The waiting tasks older than 7 days: one fold at the END of the list (they are leftovers, not news). */
 function legacyFold(items, lang, ui, actions) {
   if (items.length === 0) return null;
   const open = ui.legacyOpen?.wait === true;
@@ -567,8 +616,8 @@ function nowNodes(vm, lang, ui, actions) {
   // 02 等主控处理: what the old Need-you section held — the longest wait first, the oldest on the section line.
   if (vm.wait.total > 0) {
     parts.push(secNode(nextNo(), t(lang, "now.wait"), vm.wait.total, dialNode("oldest", vm.wait.sinceMs, lang, "side")));
-    parts.push(legacyFold(vm.wait.legacy, lang, ui, actions));
     parts.push(h("div", { class: "cards" }, vm.wait.items.map((item) => waitCardNode(item, lang, ui, actions))));
+    parts.push(legacyFold(vm.wait.legacy, lang, ui, actions));
   }
   // 03 刚结束: compact rows — the list's own order, the first eight, the rest on the History page.
   const RECENT_MAX = 8;
@@ -605,8 +654,8 @@ const voiceWords = (voice, lang) => voice.map((key) => t(lang, key)).join(" · "
  */
 export const faceWord = (face, lang) => (face.n === undefined ? t(lang, face.mark) : tn(lang, face.mark, face.n));
 
-/** The square (tone + word) of a list entry: a solo card carries its own, a merged review its group status. */
-export const faceOf = (entry) => (entry.kind === "group" ? entry.face : entry.card);
+/** The square (tone + word) of a list entry (a task): its worst part's — the newest round's, a review's failed reviewer's. */
+export const faceOf = (entry) => entry.face;
 
 /** The one status voice for an ended run everywhere (map / history / now): the status' own words, plus how long ago when it ended plainly. */
 export function endedWordsOf(card, lang) {
@@ -644,76 +693,157 @@ export function groupVoiceOf(entry, lang) {
   return parts.join(" · ");
 }
 
-/** The one sentence a map row says beside the lane: going runs their activity, ended ones their outcome. */
-const mapWords = (entry, lang) => (entry.kind === "group" ? groupVoiceOf(entry, lang) : rowVoiceOf(entry.card, lang));
+// ----- the platform map (batch 237, after the Owner's prototype) -----
 
-/** One seat line under an expanded review row: its own square, title and verdict. */
-function mapSeatRow(card, lang, actions) {
-  const word = seatWordOf(card.q1, lang);
-  return h(
-    "button",
-    { type: "button", class: "rn rn-seat", "data-fk": `rn:${card.runId}`, on: { click: () => actions.openRun(card.runId) } },
-    symbol(card.tone, faceWord(card, lang)),
-    h("span", { class: "ttl", title: card.title, text: card.title }),
-    h("span", { class: "sub", text: [card.lane ?? "", word].filter((part) => part !== "").join(" · ") }),
-  );
-}
+/** The look of a task's square and track, by its mode (a constant table: the views never build a class from data). */
+const STATION_IDS = TRACK_STAGES;
+const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", quiet: "st-quiet", bad: "st-bad" });
+/** The legend's words per look. */
+const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", quiet: "pz.lg.quiet", bad: "pz.lg.bad" });
 
-/** One run row (or a merged review with its own expander). A click opens the run's detail. */
-function mapRowNode(entry, lang, ui, actions) {
-  const isGroup = entry.kind === "group";
-  const runId = isGroup ? entry.cards[0].runId : entry.card.runId;
-  const title = isGroup ? entry.title : entry.card.title;
-  const status = faceOf(entry);
-  const face = symbol(status.tone, faceWord(status, lang));
-  const lane = isGroup ? entry.cards[0].lane : entry.card.lane;
-  const body = h("span", { class: "ttl", title, text: title });
-  const sub = h("span", { class: "sub", text: [lane ?? "", mapWords(entry, lang)].filter((part) => part !== "").join(" · ") });
-  const open = ui.run === runId;
-  if (!isGroup) {
-    return h("button", { type: "button", class: open ? "rn rn-open" : "rn", "aria-pressed": open ? "true" : "false", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub);
-  }
-  const seatsOpen = ui.folds?.[`map:${entry.groupId}`] === true;
-  return h(
-    "div",
-    { class: "rn-group" },
-    h(
-      "div",
-      { class: "rn" },
-      h("button", { type: "button", class: open ? "rn-main rn-open" : "rn-main", "aria-pressed": open ? "true" : "false", "data-fk": `rn:${runId}`, on: { click: () => actions.openRun(runId) } }, face, body, sub),
-      h("button", {
-        type: "button",
-        class: "rn-x",
-        "aria-expanded": seatsOpen ? "true" : "false",
-        "aria-label": t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal }),
-        "data-fk": `rn-x:${entry.groupId}`,
-        on: { click: () => actions.toggleCardFold(`map:${entry.groupId}`) },
-      }, chevron(seatsOpen)),
-    ),
-    seatsOpen ? h("div", { class: "rn-seats" }, entry.cards.map((seat) => mapSeatRow(seat, lang, actions))) : null,
-  );
-}
-
-/** One project block: the head (name · N runs), the progress squares, then the run rows. */
-function mapProjectNode(project, lang, ui, actions) {
+/** "Past 24 hours": a card with a gold band, five counts under it (the errors in the failure colour, a zero quiet). */
+function dayCard(day, lang) {
+  const stamp = [day.truncated ? t(lang, "pz.atLeast") : null, t(lang, "pz.asOf", { time: formatClock(day.refMs) })].filter((part) => part !== null).join(" · ");
   return h(
     "section",
-    { class: "proj" },
-    h("div", { class: "ph" }, h("b", { text: project.name }), h("span", { class: "lab", text: tn(lang, "map.runs", project.runCount) })),
-    project.prog.length > 0 ? h("div", { class: "prog" }, project.prog.map((square) => silentSquare(square.tone))) : null,
-    project.entries.length > 0 ? h("div", { class: "runs" }, project.entries.map((entry) => mapRowNode(entry, lang, ui, actions))) : null,
-    project.entries.length === 0 ? h("p", { class: "idle-note", text: t(lang, "map.none") }) : null,
+    { class: "pz-day", "aria-label": t(lang, "pz.day") },
+    h("div", { class: "r0" }, h("span", { text: t(lang, "pz.day") }), h("small", { text: stamp })),
+    h("div", { class: "tiles" }, day.cells.map((cell) => h(
+      "div",
+      {},
+      h("em", { class: cell.n === 0 ? "zero" : cell.id === "errors" ? "bad" : null, text: String(cell.n) }),
+      h("b", { text: t(lang, `pz.day.${cell.id}`) }),
+    ))),
+  );
+}
+
+/** The station names with their counts, and the line that runs back from the Lead's turn to dispatch (no words on it). */
+function stationHead(stations, lang) {
+  return h(
+    "div",
+    { class: "pz-head" },
+    h("div", { class: "pz-loop", "aria-hidden": "true" }, h("i", { class: "ah" })),
+    h("div", { class: "pz-st" }, stations.map((station, index) => h(
+      "div",
+      { class: index === stations.length - 1 ? "pz-sg lead" : "pz-sg" },
+      h("b", { text: t(lang, `st.${station.id}`) }),
+      h("em", { class: station.n === 0 ? "zero" : null, text: String(station.n) }),
+    ))),
+  );
+}
+
+/** The time words at the right of a task's line ("running 12:04", "waiting 2:10:05", "38m no activity", "failed · why"). */
+function panoWhen(task, lang) {
+  const when = task.when;
+  const plain = (text) => h("span", { class: "pz-when", text });
+  if (when.kind === "run") return dialNode("run", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "pz.fresh"));
+  if (when.kind === "wait") return dialNode("wait", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "st.now.decide"));
+  if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDuration(lang, when.quietMs) }));
+  if (when.kind === "word") return plain(t(lang, when.mark));
+  if (when.kind === "failed") return plain(when.why === null ? t(lang, "stt.failed") : `${t(lang, "stt.failed")} · ${when.why}`);
+  if (when.kind === "review") return plain(t(lang, "pz.reviewing", { in: when.in, total: when.total }));
+  if (when.kind === "stage") return plain(t(lang, `st.now.${when.stage}`));
+  return plain(t(lang, "pz.fresh"));
+}
+
+/** One task: the words on one line, its track under them with the square standing at its station. */
+function panoTaskNode(task, lang, ui, actions) {
+  const stops = [];
+  const to = task.failedAt > 0 ? task.failedAt : task.station;
+  for (let i = 1; i <= 5; i += 1) {
+    const state = i < to ? " done" : task.failedAt > 0 && i === task.failedAt ? " fail" : i === task.station ? " cur" : "";
+    stops.push(h("i", { class: `pz-stop${state}`, "data-i": String(i), "aria-hidden": "true" }));
+  }
+  const tags = [
+    task.rounds > 1 ? t(lang, "wk.round", { n: task.rounds }) : null,
+    task.reviewers === null ? null : tn(lang, "pz.reviewers", task.reviewers.total),
+    task.reviewers !== null && task.reviewers.split ? t(lang, "stt.split") : null,
+  ].filter((tag) => tag !== null);
+  const station = t(lang, `st.${STATION_IDS[task.station - 1]}`);
+  const selected = ui.run !== null && ui.run !== undefined && task.runIds.includes(ui.run);
+  return h(
+    "button",
+    {
+      type: "button",
+      class: `pz-task ${PANO_MODE_CLASS[task.mode]}${selected ? " sel" : ""}`,
+      "data-s": String(task.station),
+      "data-to": String(to),
+      "data-f": task.failedAt > 0 ? String(task.failedAt) : null,
+      "data-fk": `pz:${task.runId}`,
+      title: [task.title, station, task.lane].filter((part) => part !== null && part !== "").join(" | "),
+      "aria-label": [task.title, station, t(lang, PANO_MODE_WORD[task.mode])].join(" · "),
+      on: { click: () => actions.openRun(task.runId) },
+    },
+    h(
+      "span",
+      { class: "pz-node" },
+      h("i", { class: "sq", "aria-hidden": "true" }),
+      h("span", { class: "ttl", text: task.title }),
+      h("span", { class: "pz-tags" }, tags.map((tag) => h("i", { text: tag }))),
+      panoWhen(task, lang),
+    ),
+    h(
+      "span",
+      { class: "pz-track", "aria-hidden": "true" },
+      h("i", { class: "pz-ln" }),
+      h("i", { class: "pz-ln done" }),
+      task.failedAt > 0 ? h("i", { class: "pz-ln broke" }) : null,
+      stops,
+      h("i", { class: "pz-mark" }),
+    ),
+  );
+}
+
+/** One project: its gold band (number, name, how many are moving, the fold arrow), a density line when folded, the tasks. */
+function panoProjectNode(project, index, lang, ui, actions) {
+  const open = ui.pzOpen?.[project.key] ?? project.open;
+  return h(
+    "section",
+    { class: open ? "pz-proj open" : "pz-proj" },
+    h(
+      "button",
+      { type: "button", class: "pz-ph", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
+      h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
+      h("b", { text: project.name }),
+      h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
+      chevron(open),
+    ),
+    h("div", { class: "pz-dens", "aria-hidden": "true" }, STATION_IDS.map((_, at) => h("span", {}, project.tasks.filter((task) => task.station === at + 1).map((task) => h("i", { class: PANO_MODE_CLASS[task.mode] }))))),
+    open ? h("div", { class: "pz-rows" }, project.tasks.map((task) => panoTaskNode(task, lang, ui, actions))) : null,
+  );
+}
+
+function legendNode(lang) {
+  return h(
+    "div",
+    { class: "pz-legend" },
+    ["run", "wait", "quiet", "bad"].map((mode) => h("span", {}, h("i", { class: `${PANO_MODE_CLASS[mode]}${mode === "run" || mode === "quiet" ? " h" : ""}`, "aria-hidden": "true" }), t(lang, PANO_MODE_WORD[mode]))),
+    h("span", {}, h("i", { class: "n", "aria-hidden": "true" }), t(lang, "pz.lg.future")),
   );
 }
 
 function mapNodes(vm, lang, ui, actions) {
   return [
     pageTitle(lang, "map"),
-    vm.staleMsg !== null && vm.staleMsg !== undefined ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
-    vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
-    vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, "ov.empty") }) : null,
-    vm.projects.map((project) => mapProjectNode(project, lang, ui, actions)),
-    vm.emptyProjects > 0 ? h("p", { class: "map-empty", text: t(lang, "map.emptyProjects", { n: vm.emptyProjects }) }) : null,
+    h(
+      "div",
+      { class: "pano" },
+      vm.staleMsg !== null && vm.staleMsg !== undefined ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
+      vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
+      dayCard(vm.day, lang),
+      stationHead(vm.stations, lang),
+      vm.projects.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
+      vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
+      vm.restCount > 0
+        ? h(
+          "button",
+          { type: "button", class: "pz-rest", "data-fk": "pz-rest", on: { click: () => actions.navigate("hist", true) } },
+          h("span", { text: tn(lang, "pz.rest", vm.restCount) }),
+          h("span", { "aria-hidden": "true", text: t(lang, "pz.restGo") }),
+        )
+        : null,
+      legendNode(lang),
+    ),
   ];
 }
 
@@ -799,15 +929,27 @@ const THUMB_HIDE_MS = 1000;
 /** Within this many pixels of a scroll box's right edge the thumb wakes up (wider, draggable). */
 const THUMB_EDGE_PX = 14;
 
+/** Every thumb made, so one call can place them all again when the page changed under them. */
+const thumbs = new Set();
+
+/** Place every thumb once more (the page switched, a list was swapped, the detail opened or closed): a thumb follows its box. */
+export function placeThumbs() {
+  for (const place of thumbs) place();
+}
+
 /**
  * A thin floating scroll thumb for one scroll box — the native scrollbar is hidden everywhere and takes no
  * room. The thumb sits on the page body at the box's right edge: shown (data-show) while the box scrolls and
  * faded 1 s after the last scroll; within 14px of the right edge it widens (data-hot: the CSS scales it from its
  * right edge, so it grows toward the page and nothing reflows) and can be dragged (data-drag). State is data-* attributes, the fade and the width are CSS transitions, the place is written
  * straight from the scroll event, and a drag sets scrollTop directly: no scripted motion.
+ *
+ * The thumb is not "the empty page": a click that ends a drag lands on it and must not close the open run
+ * (data-keep). A drag the system takes away (pointercancel, the capture lost) ends like a release, and a
+ * pointer that leaves the box hides the thumb again after the same second.
  */
 export function thinThumb(box) {
-  const thumb = h("div", { class: "sthumb", "aria-hidden": "true" });
+  const thumb = h("div", { class: "sthumb", "aria-hidden": "true", "data-keep": true });
   document.body.append(thumb);
   let hideTimer = null;
   let drag = null;
@@ -831,13 +973,17 @@ export function thinThumb(box) {
     thumb.style.left = `${rect.right - 5}px`;
     return true;
   };
-  const flash = () => {
-    if (!place()) return;
-    flag("data-show", true);
+  // One second after the last sign of life the thumb fades — unless it is held (dragged, or the pointer is on it).
+  const fadeLater = () => {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       if (drag === null && !thumb.hasAttribute("data-hot")) flag("data-show", false);
     }, THUMB_HIDE_MS);
+  };
+  const flash = () => {
+    if (!place()) return;
+    flag("data-show", true);
+    fadeLater();
   };
   box.addEventListener("scroll", flash, { passive: true });
   box.addEventListener("mousemove", (event) => {
@@ -846,7 +992,9 @@ export function thinThumb(box) {
     if (near) flash();
   });
   const calm = () => {
-    if (drag === null) flag("data-hot", false);
+    if (drag !== null) return;
+    flag("data-hot", false);
+    fadeLater();
   };
   box.addEventListener("mouseleave", calm);
   thumb.addEventListener("mouseleave", calm);
@@ -860,12 +1008,18 @@ export function thinThumb(box) {
     const ratio = (box.scrollHeight - box.clientHeight) / (box.clientHeight - length);
     box.scrollTop = drag.top + (event.clientY - drag.y) * ratio;
   });
-  thumb.addEventListener("pointerup", () => {
+  const release = () => {
+    if (drag === null) return;
     drag = null;
     flag("data-drag", false);
     flag("data-hot", false);
     flash();
-  });
+  };
+  thumb.addEventListener("pointerup", release);
+  thumb.addEventListener("pointercancel", release);
+  thumb.addEventListener("lostpointercapture", release);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("resize", place);
+  thumbs.add(place);
+  place();
   return thumb;
 }

@@ -599,6 +599,8 @@ function itemOf(raw, section, rowsById, projectNames, refMs) {
     // Delivery items only: the short commit; null = unknown; undefined (key absent) = not a delivery item.
     commit: raw.commit === undefined ? undefined : shortCommit(raw.commit),
     involved: runIds.length,
+    runIds: Array.isArray(raw.runIds) ? raw.runIds.filter((id) => typeof id === "string") : [],
+    seatRunIds: Array.isArray(raw.seatRunIds) ? raw.seatRunIds.filter((id) => typeof id === "string") : [],
     workers,
     moreWorkers: Math.max(0, runIds.length - workers.length),
     sinceMs,
@@ -899,6 +901,9 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   // Nothing observed yet is the dashed unknown square, never the running accent.
   else if (liveness === "unknown") [tone, mark] = ["unknown", "health.unknown"];
   else [tone, mark] = ["run", "wk.status.running"];
+  // A failed run is the failure colour, whatever else is said about it: only a decide item (the Lead has to
+  // rule) makes it the attention colour. The one place this is decided.
+  if (phase === "failed" && !decideAttached) tone = "bad";
   let voice = [mark];
   let ago = false;
   if (ended && !decideAttached) {
@@ -922,7 +927,7 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
 export function groupStatusOf({ finished, seatFailedCount, seatDecideCount, anomalyKind }) {
   if (finished !== true) return seatFailedCount > 0 ? { tone: "bad", mark: "wk.seatFailed", n: seatFailedCount } : { tone: "run", mark: "wk.status.running" };
   if (seatDecideCount > 0) return { tone: "warn", mark: "wk.seatNeeds", n: seatDecideCount };
-  if (seatFailedCount > 0) return { tone: anomalyKind !== null ? "warn" : "bad", mark: "wk.seatFailed", n: seatFailedCount };
+  if (seatFailedCount > 0) return { tone: "bad", mark: "wk.seatFailed", n: seatFailedCount };
   if (anomalyKind !== null) return { tone: "warn", mark: `kind.${anomalyKind}` };
   return { tone: "ok", mark: "wk.out.completed" };
 }

@@ -18,7 +18,7 @@
 
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
-import { test, after } from "node:test";
+import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -28,6 +28,8 @@ import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
+import * as views236 from "../../src/owner-dashboard/v2/views.js";
+import { renderSidebar } from "../../src/owner-dashboard/v2/sidebarview.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -324,28 +326,28 @@ test("D1 the dial format: mm:ss under an hour, h:mm:ss above, negative clamps to
 // N) THE NOW PAGE MODEL
 // =====================================================================
 
-test("N1 buildNow: the running runs, then everything waiting for the Lead in ONE list (decide cards and anomalies, longest wait first, older than 7 days folded apart), then Finished, then Lanes", async () => {
+test("N1 buildNow: the going tasks, then everything that has STOPPED for the Lead in ONE list (a card per task, longest wait first, older than 7 days folded apart), then Finished, then Lanes", async () => {
   const vm = await nowVmOf();
-  assert.equal(vm.need.decide.total >= 2, true, "the split review and the failed verification are waiting");
+  assert.equal(vm.need.decide.total >= 2, true, "the split review and the failed verification are raised by the server");
   assert.deepEqual(vm.need.decide.items.map((item) => item.section), ["decide", "decide"]);
   assert.deepEqual(vm.need.anomalies.items.every((item) => item.section === "anomalies"), true);
   assert.equal(vm.need.decide.legacy.length, 0);
-  // The waiting list is the union, in one order: the earliest start (the longest wait) first.
-  assert.deepEqual(vm.wait.items.map((item) => item.id).sort(), [...vm.need.decide.items, ...vm.need.anomalies.items].map((item) => item.id).sort());
+  // The waiting list holds what has stopped: the split review's task (its work is done; a reviewer still out does not
+  // hold it back), the failed verification and the two failed runs. A silent run is still going, a throttled lane is the lane's own note.
+  assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["consult_split", "failed", "failed", "verification_failed"]);
   const starts = vm.wait.items.map((item) => item.sinceMs);
   assert.deepEqual(starts, [...starts].sort((a, b) => a - b), "longest wait first");
   assert.equal(vm.wait.sinceMs, starts[0], "the section line's number is the oldest wait");
   assert.equal(vm.wait.total, vm.wait.items.length + vm.wait.legacy.length);
-  // Running keeps the existing order rule and merges a review's seats into ONE entry.
-  const kinds = vm.active.entries.map((entry) => entry.kind);
-  assert.ok(kinds.includes("group"), "the review's seats are one entry");
-  const group = vm.active.entries.find((entry) => entry.kind === "group");
-  assert.deepEqual(group.cards.map((card) => card.runId), ["run_s2", "run_k", "run_s1"], "seats by lane, then run id");
-  // Finished: the unsettled deliveries first (newest end within them), then the settled ones by the newest end.
-  assert.equal(vm.recent.entries[0].unsettled, true, "a waiting delivery is first");
-  assert.equal(vm.recent.entries[1].unsettled, true, "both waiting deliveries lead");
-  const settledEnds = vm.recent.entries.slice(2).map((entry) => (entry.kind === "card" ? entry.card.terminalMs : entry.terminalMs));
-  assert.deepEqual(settledEnds, [...settledEnds].sort((a, b) => b - a), "newest end first within the settled rest");
+  // Running keeps the existing order rule; a task with a review is ONE entry: its newest run stands for it, the reviewers hang on it.
+  const reviewed = vm.wait.items.find((item) => item.kind === "consult_split").entry;
+  assert.equal(reviewed.kind, "card");
+  assert.equal(reviewed.card.runId, "run_rev", "the reviewed order export is ONE entry: the reviewed run stands for it");
+  assert.deepEqual(reviewed.review.cards.map((card) => card.runId), ["run_s2", "run_k", "run_s1"], "reviewers by lane, then run id");
+  assert.ok(![...vm.active.entries, ...vm.recent.entries].some((entry) => entry.kind === "group"), "no review is a row of its own beside the task it reviewed");
+  assert.deepEqual(vm.active.entries.map((entry) => entry.openId).sort(), ["run_r1", "run_r2"], "Running: the silent run and the working one");
+  // Finished: what is left once the waiting and the going are out.
+  assert.deepEqual(vm.recent.entries.map((entry) => entry.openId), ["run_done1"]);
   // Lanes come straight from the overview body.
   assert.ok(vm.lanes.length >= 1);
   const lane = vm.lanes.find((l) => l.laneKey === "kimi");
@@ -416,11 +418,15 @@ class FakeNode {
 }
 const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
 const fakeSelection = { rangeCount: 0, isCollapsed: true, anchorNode: null };
-globalThis.document = fakeDocument;
-globalThis.window = { getSelection: () => fakeSelection };
+// The fake page goes in BEFORE the tests run and out after them (a hook, not a statement of the module body: the views are
+// plain static imports, they touch `document` only when a test calls them).
+before(() => {
+  globalThis.document = fakeDocument;
+  globalThis.window = { getSelection: () => fakeSelection };
+});
 after(() => { delete globalThis.document; delete globalThis.window; });
 
-const { renderTopbar, renderAlertBar, renderTabbar, renderMain, needQuote } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderTopbar, renderAlertBar, renderTabbar, renderMain, needQuote } = views236;
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -475,7 +481,7 @@ test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / O
   assert.equal(byClass(root, "badge").length, 0);
 });
 
-test("V2 the freshness words: Live while fresh, Polling while nothing is loaded yet, Offline · last [date] HH:MM when stale (a time not from today carries its date)", () => {
+test("V2 the freshness words: Live while fresh, Auto-refresh while nothing is loaded yet, Offline · last [date] HH:MM when stale (a time not from today carries its date)", () => {
   const words = (freshness, lang = "en") => {
     const root = region();
     renderTopbar(root, { page: "now", freshness }, lang, recorder(), "dark", false);
@@ -483,7 +489,7 @@ test("V2 the freshness words: Live while fresh, Polling while nothing is loaded 
   };
   const at = new Date(2026, 11, 6, 12, 4).getTime();
   assert.match(words({ kind: "polling", sinceMs: null }), /Live/);
-  assert.match(words({ kind: "loading", sinceMs: null }), /Polling/);
+  assert.match(words({ kind: "loading", sinceMs: null }), /Auto-refresh/);
   assert.equal(words({ kind: "stale", sinceMs: at }), `Offline · last ${i18n.formatWhen(at)}`);
   assert.equal(words({ kind: "stale", sinceMs: at }, "zh"), `已断开 · 最后 ${i18n.formatWhen(at)}`);
   const today = Date.now();
@@ -491,7 +497,7 @@ test("V2 the freshness words: Live while fresh, Polling while nothing is loaded 
   assert.match(words({ kind: "stale", sinceMs: today - 3 * DAY }), /^Offline · last \d+-\d\d \d\d:\d\d$/, "an earlier day: date and clock");
   assert.equal(words({ kind: "stale", sinceMs: null }), "Offline");
   assert.equal(words({ kind: "polling", sinceMs: null }, "zh"), "实时");
-  assert.equal(words({ kind: "loading", sinceMs: null }, "zh"), "轮询");
+  assert.equal(words({ kind: "loading", sinceMs: null }, "zh"), "自动刷新");
   assert.equal(words({ kind: "idle", sinceMs: null }), "");
 });
 
@@ -533,7 +539,7 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   const vm = await nowVmOf();
   renderMain(root, vm, "en", ui236(), actions);
   const secs = byClass(root, "sec");
-  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Running"], ["02", "Waiting for the Lead"], ["03", "Just finished"], ["04", "Lanes"]]);
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Running"], ["02", "Waiting for the Lead"], ["03", "Just finished"], ["04", "AIs"]]);
   assert.deepEqual(secs.slice(0, 2).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total)], "the counts beside the titles");
   // Wide: the selected run's own card carries the accent outline (ui.run = the fragment's run).
   const runId = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
@@ -623,14 +629,14 @@ test("W2 narrow: an open detail takes the whole screen — the list column (top 
   assert.match(css, /html\[data-detail="open"\] \.detailcol \{ display: block; \}/);
 });
 
-test("W3 dial durations: dial clock under 24h, '6 天 18 时' above — never 151:17:37", () => {
+test("W3 dial durations: dial clock under 24h, '6 天 18 小时' above — never 151:17:37", () => {
   const DAY = 86_400_000;
   assert.equal(i18n.formatDialText("en", 12 * 60_000 + 4_000), "12:04");
   assert.equal(i18n.formatDialText("zh", 12 * 60_000 + 4_000), "12:04");
   assert.equal(i18n.formatDialText("en", DAY + 2 * 3_600_000), "1d 2h");
-  assert.equal(i18n.formatDialText("zh", DAY + 2 * 3_600_000), "1 天 2 时");
+  assert.equal(i18n.formatDialText("zh", DAY + 2 * 3_600_000), "1 天 2 小时");
   assert.equal(i18n.formatDialText("en", 6 * DAY + 7 * 3_600_000), "6d 7h");
-  assert.equal(i18n.formatDialText("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 时");
+  assert.equal(i18n.formatDialText("zh", 6 * DAY + 7 * 3_600_000), "6 天 7 小时");
   assert.equal(i18n.formatDialText("en", 151 * 3_600_000 + 17 * 60_000), "6d 7h", "151:17:37 never appears");
 });
 
@@ -684,9 +690,8 @@ test("W7 the columns scroll, the page does not — and no native scrollbar shows
 });
 
 test("W8 the three detail tabs render into the SAME container, and it is not its own scroll region (the detail column is the one scroll box)", async () => {
-  const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
   const track = { cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, i) => ({ id, mark: i === 0 ? "done" : i === 1 ? "current" : "future" })), current: "work", dead: null };
-  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", ask: { kind: null, name: "Tabs", ref: "run_tabs" }, title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
+  const dvm = { kind: "detail", runId: "run_tabs", note: null, ref: "run_tabs", ask: { kind: null, name: "Tabs", ref: "run_tabs" }, title: "Tabs", subtitle: null, type: "code", lane: "glm-pro", projectName: "shop-api", elapsedMs: 1000, refMs: GEN_MS, health: { terminal: false, word: "progress", tone: "run", progressAgoMs: 1000, heartbeatAgoMs: null, failure: null }, status: model.runStatusOf({ state: "running", stage: "active", liveness: "progress" }), track, notes: { startingAgeMs: null, startingSlow: false, stageUnknown: false }, round: null, rounds: [], problem: null, consult: null, defaultTab: "activity", deliverable: { kind: "none" }, brief: { present: false, text: "", truncated: false, keptChars: 0, totalChars: 0 }, stale: false };
   const panels = [];
   for (const tab of ["activity", "deliverable", "brief"]) {
     const root = region();
@@ -708,8 +713,8 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\][^{]*\\.hl`), `.seg[data-tab=${tab}] positions the block`);
   }
   // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the one floating
-  // filter menu (236c), whose single shadow tier is drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  // filter menu (236c) and the floating "N new events" button (237), whose single shadow tier is drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
 });
 
 // =====================================================================
@@ -720,7 +725,6 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
 // the Now page is Running / Waiting for the Lead / Just finished / Lanes; every run card is the same two rows
 // (AI name · time / title · status); every reviewer of a review is a button; no native scrollbar anywhere.
 
-const views236 = await import("../../src/owner-dashboard/v2/views.js");
 const ui236 = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, ...over });
 const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
   const root = region();
@@ -731,19 +735,19 @@ const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
 const secTitles = (root) => byClass(root, "sec").map((sec) => byTag(sec, "b")[0]?.textContent);
 const textOfAll = (nodes) => nodes.map((n) => n.textContent);
 
-test("X1 (236b) the Now page has four sections in this order — Running, Waiting for the Lead, Just finished, Lanes; no Needs-you section, no jump target", async () => {
+test("X1 (236b) the Now page has four sections in this order — Running, Waiting for the Lead, Just finished, AIs; no Needs-you section, no jump target", async () => {
   const en = await drawNow("en");
-  assert.deepEqual(secTitles(en.root), ["Running", "Waiting for the Lead", "Just finished", "Lanes"]);
+  assert.deepEqual(secTitles(en.root), ["Running", "Waiting for the Lead", "Just finished", "AIs"]);
   assert.deepEqual(byClass(en.root, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
   const zh = await drawNow("zh");
-  assert.deepEqual(secTitles(zh.root), ["正在干", "等主控处理", "刚结束", "车道"]);
+  assert.deepEqual(secTitles(zh.root), ["正在干", "等主控处理", "刚结束", "AI"]);
   assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
 });
 
-test("X2 (236b) 'Waiting for the Lead': the old Need-you items (delivery waiting, split review, failure, silent run), longest wait first, a card each; the oldest wait stands on the section line", async () => {
+test("X2 (236b, 237) 'Waiting for the Lead': what has STOPPED (a delivery not taken, a failure), a card per task, longest wait first; the oldest wait stands on the section line; a silent run and a split review that still has a reviewer out are not here", async () => {
   const vm = await nowVmOf();
   assert.ok(vm.wait, "the view model carries the waiting list");
-  assert.equal(vm.wait.items.length, vm.need.decide.items.length + vm.need.anomalies.items.length, "every old Need-you item, decide cards and anomaly rows alike");
+  assert.equal(vm.wait.items.length, 4, "the split review, the failed verification and the two failed runs — a task per card, not an item per card");
   const { root } = await drawNow("zh");
   const cards = byClass(root, "wcard");
   assert.equal(cards.length, vm.wait.items.length);
@@ -772,21 +776,23 @@ test("X2 (236b) 'Waiting for the Lead': the old Need-you items (delivery waiting
     assert.ok(byClass(card, "kv").length === 1 && byClass(card, "ref").length === 1, "the reference lives in the details only");
     assert.ok(!card.textContent.includes("需要你") && !card.textContent.includes("拍板"));
   }
-  // The split review: a review's lane word, its status word and its reason.
-  const split = cards.find((card) => byClass(card, "lane")[0].textContent === "会审 · 3 人");
-  assert.ok(split, "the split review's row 0 says 会审 · 3 人");
+  // The split review: its card names the AI that did the work, says what is the matter, and carries the three reviewers.
+  const split = cards.find((card) => byClass(card, "card-title")[0].textContent === "Order export");
+  assert.ok(split, "the split review's task is waiting for the Lead although a reviewer is still out");
+  assert.equal(byClass(split, "lane")[0].textContent, "glm-pro");
   assert.equal(byClass(split, "stt")[0].textContent, "审查意见不一");
-  assert.equal(byClass(split, "why")[0].textContent, "审查人意见不一致，等主控裁定");
+  assert.equal(byClass(split, "why")[0].textContent, "审查人意见不一致，等主控处理");
+  assert.equal(byClass(split, "seat").length, 3);
   // The delivery waiting: orange (the server's decide item hangs on it), "delivered", checks and the Lead's call.
   const pay = cards.find((card) => byClass(card, "card-title")[0].textContent === "Refactor payment module");
   assert.equal(byClass(pay, "stt")[0].textContent, "交付了");
   assert.equal(byClass(byClass(pay, "r1")[0], "sym")[0].getAttribute("aria-label"), "等主控处理", "orange stays the decide item's: the same word as everywhere");
-  assert.match(byClass(pay, "why")[0].textContent, /等主控收或退$/);
-  // A failure and a silent run are waiting too, in the status words of the prototype.
+  assert.match(byClass(pay, "why")[0].textContent, /等主控收下或退回修改$/);
+  // A failure waits too, in the failure colour; a silent run does not wait (it is going, its card says how long it has been quiet).
   const broke = cards.find((card) => byClass(card, "card-title")[0].textContent === "Broke");
   assert.equal(byClass(broke, "stt")[0].textContent, "失败");
-  const silent = cards.find((card) => byClass(card, "card-title")[0].textContent === "Migrate orders table");
-  assert.match(byClass(silent, "stt")[0].textContent, /^\d+ 分钟没动静$/);
+  assert.ok(byClass(byClass(broke, "r1")[0], "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
+  assert.ok(!cards.some((card) => byClass(card, "card-title")[0].textContent === "Migrate orders table"), "a silent run is not a waiting card");
 });
 
 test("X3 (236b) the waiting list's copy: one plain sentence with the reference at the end — the card's copy button copies exactly that", async () => {
@@ -829,18 +835,16 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   const bySTitle = (title) => cards.find((card) => byClass(card, "card-title")[0].textContent === title);
   assert.equal(byClass(bySTitle("Refactor payment module"), "stt")[0].textContent, "干活中");
   assert.match(byClass(bySTitle("Migrate orders table"), "stt")[0].textContent, /^\d+ 分钟没动静$/);
-  const group = cards.find((card) => byClass(card, "seat").length > 0);
-  assert.equal(byClass(byClass(group, "r0")[0], "lane")[0].textContent, "会审 · 3 人");
-  assert.equal(byClass(group, "stt")[0].textContent, "已答 2/3");
-  assert.equal(byClass(group, "stages").length, 0, "a review draws its reviewers, not a track");
+  // (A delivered task whose reviewers are still out, and a plan review, are drawn in ownerDashboardV2Pano.test.js.)
   void actions;
 });
 
-test("X5 (236b) every reviewer is a button that opens THAT reviewer's run; the card's own click still opens the first; the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
+test("X5 (236b, 237) every reviewer is a button that opens THAT reviewer's run; the card's own click opens the task's newest run; the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
   const vm = await nowVmOf();
-  const group = vm.active.entries.find((entry) => entry.kind === "group");
+  const reviewed = vm.wait.items.find((item) => item.kind === "consult_split").entry;
+  const group = { cards: reviewed.review.cards };
   const { root, actions } = await drawNow("zh");
-  const card = byClass(root, "card").find((c) => byClass(c, "seat").length > 0);
+  const card = byClass(root, "wcard").find((c) => byClass(c, "seat").length > 0);
   const seats = byClass(card, "seat");
   assert.equal(seats.length, group.cards.length);
   assert.ok(seats.every((seat) => seat.tag === "button" && seat.getAttribute("type") === "button"), "a seat is a real button");
@@ -850,8 +854,8 @@ test("X5 (236b) every reviewer is a button that opens THAT reviewer's run; the c
     seat.click();
     assert.deepEqual(actions.calls.pop(), ["openRun", group.cards[i].runId], `seat ${i} opens its own run`);
   });
-  byTag(card, "button").find((b) => b.className.split(" ").includes("card-main")).click();
-  assert.deepEqual(actions.calls.pop(), ["openRun", group.cards[0].runId], "the whole card still opens the first reviewer");
+  byTag(card, "button").find((b) => b.className.split(" ").includes("main")).click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "the card's own click opens the task's newest run");
   assert.deepEqual(textOfAll(byClass((await drawNow("en")).root, "seat")).sort(), ["astrafix first", "kimino answer yet", "solpass"].sort());
   for (const [q1, word] of [["PASS", "通过"], ["PASS_WITH_NOTES", "通过·有意见"], ["FIX_FIRST", "建议先改"], [null, "还没答"]]) {
     const node = views236.seatsNode([{ runId: "run_x", lane: "opus", q1 }], "zh", actions);
@@ -958,6 +962,100 @@ test("X11 (236b) the thin thumb: it shows while the box scrolls and fades after 
   }
 });
 
+/** A thumb on a box that can scroll, with the timers under the test's hand (every setTimeout is recorded, none runs by itself). */
+function thumbWorld() {
+  const timers = [];
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms, dead: false }); return timers.length; };
+  globalThis.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].dead = true; };
+  const box = new FakeNode("div");
+  box.scrollHeight = 1000; box.clientHeight = 500; box.scrollTop = 250;
+  const thumb = views236.thinThumb(box);
+  return {
+    box, thumb, timers,
+    pending: () => timers.filter((x) => !x.dead),
+    restore() { globalThis.setTimeout = real.setTimeout; globalThis.clearTimeout = real.clearTimeout; },
+  };
+}
+
+test("X11b (237) a drag the system takes away (pointercancel, the capture lost) ends like a release: data-drag, data-hot and data-show do not hang on for good", () => {
+  for (const ending of ["pointercancel", "lostpointercapture"]) {
+    const w = thumbWorld();
+    try {
+      w.box.fire("mousemove", { clientX: 95 });
+      w.thumb.fire("pointerdown", { clientY: 100, pointerId: 1 });
+      assert.notEqual(w.thumb.getAttribute("data-drag"), null);
+      assert.notEqual(w.thumb.getAttribute("data-hot"), null);
+      w.thumb.fire(ending, {});
+      assert.equal(w.thumb.getAttribute("data-drag"), null, `${ending}: the drag is over`);
+      assert.equal(w.thumb.getAttribute("data-hot"), null, `${ending}: it goes back to sleep`);
+      // And it fades like after any scroll: the timer is there and, run, takes data-show away.
+      const hide = w.pending().at(-1);
+      assert.equal(hide.ms, 1000);
+      hide.fn();
+      assert.equal(w.thumb.getAttribute("data-show"), null, `${ending}: faded out`);
+      // A release that follows the cancel (the capture is let go after pointerup too) changes nothing more.
+      w.thumb.fire("lostpointercapture", {});
+      assert.equal(w.thumb.getAttribute("data-drag"), null);
+    } finally {
+      w.restore();
+    }
+  }
+});
+
+test("X11c (237) the pointer that rests at the right edge and then leaves the whole column: the thumb fades one second later, it does not stay shown", () => {
+  const w = thumbWorld();
+  try {
+    w.box.fire("mousemove", { clientX: 95 });
+    assert.notEqual(w.thumb.getAttribute("data-hot"), null);
+    assert.notEqual(w.thumb.getAttribute("data-show"), null);
+    // The fade timer that was running while the pointer rested on it does not take a hot thumb away.
+    w.pending().at(-1).fn();
+    assert.notEqual(w.thumb.getAttribute("data-show"), null, "held while the pointer is on it");
+    // The pointer leaves the column: asleep at once, and a new fade is armed.
+    const armedBefore = w.timers.length;
+    w.box.fire("mouseleave", {});
+    assert.equal(w.thumb.getAttribute("data-hot"), null);
+    assert.equal(w.timers.length, armedBefore + 1, "a NEW fade timer is armed by the leaving");
+    const hide = w.timers.at(-1);
+    assert.equal(hide.ms, 1000, "a fade is armed again");
+    hide.fn();
+    assert.equal(w.thumb.getAttribute("data-show"), null, "and it fades");
+    // Leaving through the thumb itself is the same.
+    w.box.fire("mousemove", { clientX: 95 });
+    const armedThumb = w.timers.length;
+    w.thumb.fire("mouseleave", {});
+    assert.equal(w.timers.length, armedThumb + 1, "the same through the thumb itself");
+    w.timers.at(-1).fn();
+    assert.equal(w.thumb.getAttribute("data-show"), null);
+    // While it is being dragged the pointer may leave the column: the drag holds it.
+    w.thumb.fire("pointerdown", { clientY: 100, pointerId: 1 });
+    w.box.fire("mouseleave", {});
+    assert.notEqual(w.thumb.getAttribute("data-drag"), null);
+  } finally {
+    w.restore();
+  }
+});
+
+test("X11d (237) the thumb is 'not the empty page' and follows the content: it carries data-keep, and placeThumbs() puts every thumb where its box says (the app calls it after every drawing)", () => {
+  const w = thumbWorld();
+  try {
+    assert.notEqual(w.thumb.getAttribute("data-keep"), null, "a click on it never closes the open run");
+    assert.equal(typeof views236.placeThumbs, "function");
+    assert.equal(w.thumb.style.height, "250px", "placed when it is made (nothing needs a scroll first)");
+    w.box.scrollHeight = 2000;
+    views236.placeThumbs();
+    assert.equal(w.thumb.style.height, "125px", "the box grew: the thumb is re-placed");
+    assert.equal(w.thumb.getAttribute("data-show"), null, "placing does not show it");
+    w.box.scrollHeight = 400;
+    views236.placeThumbs();
+    assert.equal(w.thumb.style.display, "none", "nothing to scroll: nothing shown");
+    assert.match(readV2("app.js"), /placeThumbs\(\);/, "the app re-places the thumbs at the end of every drawing");
+  } finally {
+    w.restore();
+  }
+});
+
 test("X12 (236b) the background grid is centred on the page (it was drawn from the left edge, so the right side looked wider)", () => {
   assert.match(readV2("styles.css"), /(?:^|\n)body\s*\{[^}]*background-position:\s*center top/s);
 });
@@ -989,7 +1087,7 @@ test("X14 (236b) the theme menu says what the click does: Switch to light / 切�
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
-test("X15 (236b) clock times carry their date once they are not today (12-01 11:01); durations above a day read 6 天 18 时; every timer has its prefix", async () => {
+test("X15 (236b) clock times carry their date once they are not today (12-01 11:01); durations above a day read 6 天 18 小时; every timer has its prefix", async () => {
   const at = (month, day, h, m) => new Date(2026, month - 1, day, h, m).getTime();
   const now = at(12, 7, 12, 0);
   assert.equal(i18n.formatWhen(at(12, 7, 8, 53), now), "08:53");
@@ -998,13 +1096,13 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.equal(i18n.formatWhen(at(12, 6, 23, 59), now), "12-06 23:59", "yesterday is not today");
   assert.equal(i18n.formatWhen(NaN, now), "--:--");
   const DAY6 = 6 * DAY + 18 * HOUR;
-  assert.equal(i18n.formatDialText("zh", DAY6), "6 天 18 时");
+  assert.equal(i18n.formatDialText("zh", DAY6), "6 天 18 小时");
   assert.equal(i18n.formatDialText("en", DAY6), "6d 18h");
   assert.equal(i18n.formatDialText("zh", 12 * MIN + 4_000), "12:04", "under an hour: the dial");
   assert.equal(i18n.formatDialText("zh", 2 * HOUR + 10 * MIN + 5_000), "2:10:05", "under a day: the dial with hours");
   assert.equal(i18n.t("zh", "dial.run", { d: "07:34" }), "已运行 07:34");
   assert.equal(i18n.t("zh", "dial.wait", { d: "1:02:03" }), "已等 1:02:03");
-  assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 时" }), "最久已等 6 天 18 时");
+  assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 小时" }), "最久已等 6 天 18 小时");
   assert.equal(i18n.t("en", "dial.oldest", { d: "6d 18h" }), "longest wait 6d 18h");
   for (const lang of ["zh", "en"]) {
     const { root } = await drawNow(lang);

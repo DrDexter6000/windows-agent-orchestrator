@@ -1,0 +1,368 @@
+// test/isolation-infra/ownerDashboardV2Tasks.test.js
+//
+// 第 237 批·模型这一半：一件事一行、"过去 24 小时"、全景的站台图、上一批留下的几处（第 3 节）。
+//
+//   P  tasks   按 taskKey 合成一件事：续修的两轮一行带"第 2 轮"、交付审查的席位挂到被审的那件事上、
+//              方案会审自成一组、代表取最新一轮、只有会审行时就是那场会审
+//   S  sections "现在"页三节按件算：正在干 / 等主控处理（只放已经停下来等主控的事）/ 刚结束；
+//              没动静 / 只有进程在动不进等待列表；失败是坏色；7 天以上的折叠放最后、不算进"最久已等"
+//   D  day     "过去 24 小时"五格的口径（每格一个计入、一个不计入），截断标"至少"
+//   M  pano    全景只画活跃的事、站的推法、失败标红虚线、项目排序、收起规则
+//
+// 夹具纪律同其余看板测试：接口形状的值一律走真实服务端链。画出来的节点在 ownerDashboardV2Pano.test.js。
+
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import * as model from "../../src/owner-dashboard/v2/model.js";
+import * as workers from "../../src/owner-dashboard/v2/workers.js";
+
+import {
+  COMMIT, DAY, GEN_MS, HOUR, MIN, ago, chain, snapConsult, snapDelivery, snapLive, snapProject, snapRun, snapSeat, snapshotOf, taskSnapshot,
+} from "./ownerDashboardV2PanoWorld.js";
+
+let worldOnce = null;
+const getWorld = () => (worldOnce ??= chain(taskSnapshot()));
+const mainOf = (bodies) => ({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
+const nowVm = async () => workers.nowPage(mainOf(await getWorld()), null);
+const mapVm = async (bodies = null) => workers.mapPage({ ...mainOf(bodies ?? await getWorld()), page: "map" });
+const entryOfRun = (vm, runId) => [...vm.active.entries, ...vm.recent.entries].find((entry) => (entry.kind === "card" ? entry.card.runId === runId : entry.cards.some((card) => card.runId === runId)));
+
+// =====================================================================
+// P) ONE THING, ONE ROW
+// =====================================================================
+
+test("P0 the server's rows carry what the grouping needs: taskKey on every row, reviewOf on the delivery reviewers only", async () => {
+  const { workers: body } = await getWorld();
+  assert.ok(body.workers.every((row) => typeof row.taskKey === "string" && row.taskKey !== ""));
+  const byId = new Map(body.workers.map((row) => [row.runId, row]));
+  assert.equal(byId.get("run_l1").taskKey, byId.get("run_l2").taskKey, "both rounds of one task share a key");
+  assert.equal(byId.get("run_ex_s1").taskKey, byId.get("run_ex").taskKey, "a delivery reviewer shares the key of the run it reviewed");
+  assert.equal(byId.get("run_ex_s1").reviewOf, "run_ex");
+  assert.ok(byId.get("run_pc1").taskKey.startsWith("consult:"), "a plan review is a task of its own");
+  assert.equal(byId.get("run_pc1").reviewOf, null);
+});
+
+test("P1 two rounds of one task are ONE entry: the newest round stands for it, 'round 2' is its count, the title is the root's", async () => {
+  const vm = await nowVm();
+  const entry = entryOfRun(vm, "run_l2");
+  assert.ok(entry, "the task is listed");
+  assert.equal(entry.kind, "card");
+  assert.equal(entry.card.runId, "run_l2", "the representative is the latest round");
+  assert.equal(entry.rounds, 2);
+  assert.equal(entry.card.title, "Fix login timeout", "the continuation already carries the root's title");
+  assert.equal(entry.card.status, "running");
+  assert.equal([...vm.active.entries, ...vm.recent.entries].filter((e) => e.kind === "card" && (e.card.runId === "run_l1" || e.card.runId === "run_l2")).length, 1, "round 1 has no entry of its own");
+  assert.ok(vm.active.entries.includes(entry), "a task whose newest round is running is going");
+});
+
+test("P2 the reviewers of a delivery review hang on the task they reviewed: one entry, the reviewed run stands for it, the reviewers are its block", async () => {
+  const vm = await nowVm();
+  const waiting = vm.wait.items.map((item) => item.entry).filter(Boolean);
+  const entry = waiting.find((e) => e.kind === "card" && e.card.runId === "run_ex");
+  assert.ok(entry, "the reviewed run's task is waiting for the Lead");
+  assert.deepEqual(entry.review.cards.map((card) => card.runId).sort(), ["run_ex_s1", "run_ex_s2", "run_ex_s3"]);
+  assert.equal(entry.review.finished, true);
+  assert.equal(entry.review.seatsTotal, 3);
+  assert.deepEqual(entry.review.cards.map((card) => card.q1).sort(), ["FIX_FIRST", "PASS", "PASS_WITH_NOTES"]);
+  for (const id of ["run_ex_s1", "run_ex_s2", "run_ex_s3"]) assert.equal(entryOfRun(vm, id), undefined, `${id} is not a row of its own`);
+  assert.ok(![...vm.active.entries, ...vm.recent.entries].some((e) => e.kind === "group" && e.cards.some((card) => card.runId === "run_ex_s1")), "and no merged-review row either");
+  assert.equal(entry.finished, true);
+});
+
+test("P3 a plan review is a task of its own: its seats are one group entry, the reviewed-run grouping does not touch it", async () => {
+  const vm = await nowVm();
+  const group = vm.active.entries.find((entry) => entry.kind === "group");
+  assert.ok(group, "the plan review is going (one reviewer is still out)");
+  assert.deepEqual(group.cards.map((card) => card.runId).sort(), ["run_pc1", "run_pc2", "run_pc3"]);
+  assert.equal(group.seatsIn, 2);
+  assert.equal(group.seatsTotal, 3);
+  assert.equal(group.finished, false);
+  assert.ok(group.key.length > 0);
+});
+
+test("P4 the representative is the latest non-review round; with only review rows the review itself stands for the task", () => {
+  const rows = [
+    { runId: "run_a", taskKey: "t1", reviewOf: null, state: "completed", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), title: "Old title", laneKey: "sol", taskType: "code", round: { number: 1, complete: true }, consult: null, project: { slug: "p", name: "p" } },
+    { runId: "run_b", taskKey: "t1", reviewOf: null, state: "completed", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), title: "Old title", laneKey: "sol", taskType: "code", round: { number: 2, complete: true }, consult: null, project: { slug: "p", name: "p" } },
+    { runId: "run_c", taskKey: "t1", reviewOf: "run_a", state: "completed", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), title: "Review", laneKey: "kimi", taskType: "delivery_review", round: { number: 1, complete: true }, consult: { groupId: "p:g1", seatsIn: 1, seatsTotal: 1, finished: true, q1: "PASS" }, project: { slug: "p", name: "p" } },
+    { runId: "run_d", taskKey: "t9", reviewOf: "run_gone", state: "completed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), title: "Review of a run out of the list", laneKey: "opus", taskType: "delivery_review", round: { number: 1, complete: true }, consult: { groupId: "p:g2", seatsIn: 1, seatsTotal: 1, finished: true, q1: "PASS" }, project: { slug: "p", name: "p" } },
+  ];
+  const vm = workers.buildWorkers({ overview: { projects: [], lanes: [], counts: {} }, workers: { workers: rows }, attention: { decide: [], anomalies: [], resolved: [] } }, { refMs: GEN_MS, view: workers.emptyView() });
+  const entries = [...vm.running.entries, ...vm.finished.entries];
+  assert.equal(entries.length, 2, "two tasks, four rows");
+  const work = entries.find((entry) => entry.kind === "card");
+  assert.equal(work.card.runId, "run_b", "the newest round (by start) stands for it, whatever order the rows came in");
+  assert.equal(work.rounds, 2);
+  assert.deepEqual(work.review.cards.map((card) => card.runId), ["run_c"], "the review hangs on the task although it reviewed round 1");
+  const review = entries.find((entry) => entry.kind === "group");
+  assert.deepEqual(review.cards.map((card) => card.runId), ["run_d"], "only review rows: the review is the task");
+});
+
+test("P5 the History list is one row per task, in the list's own order (sequence = the entries' first runs)", async () => {
+  const bodies = await getWorld();
+  const vm = workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView());
+  const tasks = new Set(bodies.workers.workers.map((row) => row.taskKey));
+  assert.equal(vm.sequence.length, tasks.size, "one row per task");
+  assert.equal(new Set(vm.sequence).size, vm.sequence.length);
+  assert.ok(vm.sequence.includes("run_l2") && !vm.sequence.includes("run_l1"));
+  assert.ok(!vm.sequence.includes("run_ex_s1"), "a reviewer is not a row of its own");
+});
+
+// =====================================================================
+// S) THE NOW PAGE'S THREE SECTIONS, COUNTED BY TASK
+// =====================================================================
+
+test("S1 the three sections hold each task once: going / waiting for the Lead / just finished; the counts are tasks, not runs", async () => {
+  const vm = await nowVm();
+  const tasks = (list) => list.map((entry) => entry.key);
+  const waiting = vm.wait.items.map((item) => item.entry?.key ?? item.id);
+  assert.equal(new Set([...tasks(vm.active.entries), ...waiting, ...tasks(vm.recent.entries)]).size, vm.active.entries.length + vm.wait.items.length + vm.recent.entries.length, "no task is in two sections");
+  assert.equal(vm.active.entries.length + vm.starting.count, 4, "login (two rounds), the plan review, the silent run, the docs run");
+  assert.equal(vm.wait.total, 2, "the reviewed order export (two items, one task) and the failed run");
+  assert.equal(vm.recent.entries.length, 3, "the plain finished run, the fresh delivery nobody took, the taken one");
+});
+
+test("S2 'waiting for the Lead' holds only what has stopped for the Lead: delivered / reviewers disagree / failed — never a run that is still going (silent, process only, throttled)", async () => {
+  const vm = await nowVm();
+  const kinds = vm.wait.items.map((item) => item.kind).sort();
+  assert.deepEqual(kinds, ["consult_split", "failed"], "one item per task: the reviewers' disagreement stands for the order export (its delivery item is the same task)");
+  assert.ok(!vm.wait.items.some((item) => ["silent", "process_only", "rate_limited"].includes(item.kind)));
+  assert.ok(vm.need.anomalies.items.some((item) => item.kind === "silent"), "the server still raises the silent item");
+  const quiet = vm.active.entries.find((entry) => entry.kind === "card" && entry.card.runId === "run_quiet");
+  assert.ok(quiet, "the silent run is in Running");
+  assert.equal(quiet.card.tone, "warn", "in the attention colour");
+  assert.ok(quiet.card.quietMs >= 39 * MIN, "which says how long it has been quiet");
+});
+
+test("S3 a failed run is the failure colour in the waiting list; only a decide item hanging on a run makes it the attention colour (runStatusOf decides, once)", async () => {
+  const vm = await nowVm();
+  const failed = vm.wait.items.find((item) => item.kind === "failed");
+  assert.equal(failed.face.tone, "bad");
+  assert.equal(failed.entry.card.tone, "bad");
+  const split = vm.wait.items.find((item) => item.kind === "consult_split");
+  assert.equal(split.face.tone, "warn", "a decide item (the delivery waits / the reviewers disagree) is the attention colour");
+  // The one function, directly.
+  const failedFacts = { state: "failed", stage: "terminal", liveness: "terminal", anomalyKind: "failed" };
+  assert.equal(model.runStatusOf(failedFacts).tone, "bad", "a failed run with the server's failed item");
+  assert.equal(model.runStatusOf({ ...failedFacts, anomalyKind: "rate_limited" }).tone, "bad", "failed stays failed whatever the other item says");
+  assert.equal(model.runStatusOf({ ...failedFacts, decideAttached: true }).tone, "warn", "a decide item on it: the attention colour");
+  assert.equal(model.runStatusOf({ state: "running", stage: "active", liveness: "silent", anomalyKind: "silent" }).tone, "warn", "a silent running run keeps the attention colour");
+  assert.equal(model.groupStatusOf({ finished: true, seatFailedCount: 1, seatDecideCount: 0, anomalyKind: "failed" }).tone, "bad", "a failed reviewer is the failure colour too");
+});
+
+test("S4 one waiting entry per task: the primary item is the reviewers' disagreement, its time is the task's longest wait, and the entry knows its task", async () => {
+  const vm = await nowVm();
+  const split = vm.wait.items.find((item) => item.kind === "consult_split");
+  assert.equal(split.entry.card.runId, "run_ex");
+  assert.equal(split.sinceMs, GEN_MS - 3 * HOUR, "the delivery has waited 3 hours: that is the task's wait");
+  assert.equal(split.durationMs, 3 * HOUR);
+  assert.deepEqual(vm.wait.items.map((item) => item.sinceMs), [GEN_MS - 3 * HOUR, GEN_MS - 30 * MIN], "the longest wait first");
+  assert.equal(vm.wait.sinceMs, GEN_MS - 3 * HOUR, "the section's oldest wait counts tasks");
+});
+
+test("S5 older than 7 days: folded behind the last of the waiting list, not part of 'the longest wait', but part of the count; every folded item has the face the view reads", async () => {
+  const bodies = await getWorld();
+  const oldRow = { ...bodies.workers.workers.find((row) => row.runId === "run_bad"), runId: "run_old", taskKey: "run_old", title: "Eight days ago", startedAt: ago(8 * DAY + HOUR), terminalAt: ago(8 * DAY), attentionIds: [] };
+  const oldItem = {
+    id: "failed:run_old", kind: "failed", state: "open", runIds: ["run_old"], projectSlugs: ["shop-api"], since: ago(8 * DAY),
+    evidence: [{ runId: "run_old", at: ago(8 * DAY), seq: null }], failure: { category: "provider_error", code: "backend_error" }, followUp: "none", followUpRuns: [],
+  };
+  const withOld = {
+    ...bodies,
+    workers: { ...bodies.workers, workers: [...bodies.workers.workers, oldRow] },
+    attention: { ...bodies.attention, anomalies: [...bodies.attention.anomalies, oldItem] },
+  };
+  const vm = workers.nowPage(mainOf(withOld), null);
+  assert.equal(vm.wait.legacy.length, 1);
+  assert.equal(vm.wait.legacy[0].id, "failed:run_old");
+  assert.equal(vm.wait.items.length, 2, "the fold is not among the plain items");
+  assert.equal(vm.wait.total, 3, "it still counts");
+  assert.equal(vm.wait.sinceMs, GEN_MS - 3 * HOUR, "'the longest wait' does not look at the fold");
+  for (const item of [...vm.wait.items, ...vm.wait.legacy]) assert.ok(item.face && typeof item.face.tone === "string" && typeof item.face.mark === "string", `${item.id} has the face the card reads`);
+});
+
+test("S6 a silent item older than 7 days is not a waiting item at all (it is a going run), so it can neither fold nor crash", async () => {
+  const bodies = await getWorld();
+  const oldSilent = { id: "silent:run_quiet", kind: "silent", state: "open", runIds: ["run_quiet"], projectSlugs: ["shop-api"], since: ago(9 * DAY), evidence: [] };
+  const vm = workers.nowPage(mainOf({ ...bodies, attention: { ...bodies.attention, anomalies: [...bodies.attention.anomalies.filter((item) => item.kind !== "silent"), oldSilent] } }), null);
+  assert.equal(vm.wait.legacy.length, 0);
+  assert.ok(vm.active.entries.some((entry) => entry.kind === "card" && entry.card.runId === "run_quiet"));
+});
+
+// =====================================================================
+// D) THE PAST 24 HOURS
+// =====================================================================
+
+/** Each count has one run that is in it and one that is out (the boundary and the kind decide). */
+function daySnapshot() {
+  const seat = (runId, over = {}) => snapRun(runId, { taskType: "plan_review", laneId: "opus", agentId: "opus", title: "Review", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), ...over });
+  const runs = [
+    snapRun("run_d1", { title: "Code in", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR) }), // dispatched, executed
+    snapRun("run_d2", { title: "Research in, started long ago", taskType: "research", startedAt: ago(30 * HOUR), terminalAt: ago(20 * HOUR) }), // executed only
+    snapRun("run_d3", { title: "Old but listed", startedAt: ago(30 * HOUR), terminalAt: ago(25 * HOUR), deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(25 * HOUR) }) }), // neither
+    snapRun("run_d4", { title: "Image", taskType: "image", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), // dispatched, executed
+    snapRun("run_d5", { title: "Failed", state: "failed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), failure: { category: "provider_error", code: "backend_error" } }), // dispatched, error
+    snapLive("run_d6", { title: "Going", startedAt: ago(10 * MIN) }), // dispatched
+    snapRun("run_d7", { title: "Stopped", state: "aborted", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), // dispatched only
+    seat("run_c1a"), seat("run_c1b", { laneId: "sol", agentId: "sol" }), // a finished plan review: one session
+    seat("run_c2a"), snapLive("run_c2b", { taskType: "plan_review", laneId: "sol", agentId: "sol", title: "Review", startedAt: ago(3 * HOUR) }), // a plan review with a reviewer still out
+    seat("run_r1a", { taskType: "delivery_review" }), seat("run_r1b", { taskType: "delivery_review", laneId: "sol", agentId: "sol" }), // a finished delivery review
+    seat("run_r2a", { taskType: "delivery_review" }), seat("run_r2b", { taskType: "delivery_review", laneId: "sol", agentId: "sol", state: "failed", failure: { category: "provider_error", code: "backend_error" } }), // one reviewer failed
+  ];
+  const consults = [
+    snapConsult({ consultId: "c1", reviewedRunId: null, seats: [snapSeat("run_c1a", "PASS"), snapSeat("run_c1b", "PASS")] }),
+    snapConsult({ consultId: "c2", reviewedRunId: null, seats: [snapSeat("run_c2a", "PASS"), snapSeat("run_c2b", null)] }),
+    snapConsult({ consultId: "r1", reviewedRunId: "run_d1", seats: [snapSeat("run_r1a", "PASS"), snapSeat("run_r1b", "PASS")] }),
+    snapConsult({ consultId: "r2", reviewedRunId: "run_d4", seats: [snapSeat("run_r2a", "PASS"), snapSeat("run_r2b", null, { runState: "failed", replied: false })] }),
+  ];
+  return snapshotOf({ runs, consults });
+}
+
+const dayCells = (day) => Object.fromEntries(day.cells.map((cell) => [cell.id, cell.n]));
+
+test("D1 the card's five cells, in the fixed order, with the counts each rule gives (one run in, one run out for every cell)", async () => {
+  const bodies = await chain(daySnapshot());
+  const vm = await mapVm(bodies);
+  assert.deepEqual(vm.day.cells.map((cell) => cell.id), ["dispatched", "planReview", "planDone", "deliveryReview", "errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  // dispatched: the non-reviewer runs started within 24h (d1 d4 d5 d6 d7; d2 and d3 started earlier) + one per review session (c1 c2 r1 r2).
+  assert.equal(dayCells(vm.day).dispatched, 9);
+  // plan reviews that ended: c1 (c2 still has a reviewer out).
+  assert.equal(dayCells(vm.day).planReview, 1);
+  // plans carried out: completed non-review runs that ended within 24h: d1 d2 d4 (d3 ended 25 h ago; d5 failed; d7 was stopped).
+  assert.equal(dayCells(vm.day).planDone, 3);
+  // delivery reviews that ended: r1 r2.
+  assert.equal(dayCells(vm.day).deliveryReview, 2);
+  // errors: runs that ended in failure — d5 and the failed reviewer.
+  assert.equal(dayCells(vm.day).errors, 2);
+  assert.equal(vm.day.truncated, false);
+  assert.equal(vm.day.refMs, GEN_MS, "as of the publication");
+});
+
+test("D2 a cut list says 'at least': the card carries the server's truncated flag", async () => {
+  const bodies = await chain(daySnapshot());
+  const cut = await mapVm({ ...bodies, workers: { ...bodies.workers, truncated: true } });
+  assert.equal(cut.day.truncated, true);
+  assert.deepEqual(dayCells(cut.day), dayCells((await mapVm(bodies)).day), "the numbers themselves are the rows' own");
+});
+
+test("D3 the card counts the rows the server listed — nothing is invented for what it did not send: an empty list is five zeros", async () => {
+  const bodies = await chain(snapshotOf({}));
+  const vm = await mapVm(bodies);
+  assert.deepEqual(vm.day.cells.map((cell) => cell.n), [0, 0, 0, 0, 0]);
+});
+
+// =====================================================================
+// M) THE PLATFORM MAP
+// =====================================================================
+
+const taskOf = (vm, runId) => vm.projects.flatMap((project) => project.tasks).find((task) => task.runId === runId);
+
+test("M1 only live things are drawn: going, waiting for the Lead, delivered and not taken — not a finished run, not a delivery the Lead took", async () => {
+  const vm = await mapVm();
+  const ids = vm.projects.flatMap((project) => project.tasks.map((task) => task.runId)).sort();
+  assert.ok(ids.includes("run_l2") && ids.includes("run_ex") && ids.includes("run_bad") && ids.includes("run_quiet") && ids.includes("run_docs"));
+  assert.ok(ids.includes("run_fresh"), "a delivery nobody has taken is not done yet");
+  assert.ok(!ids.includes("run_done") && !ids.includes("run_acc"), "a plain finished run and a taken delivery belong to History");
+  assert.ok(!ids.includes("run_l1") && !ids.includes("run_ex_s1"), "one task, one track");
+  assert.equal(ids.length, new Set(ids).size);
+});
+
+test("M2 the station of a task comes from the stage track: dispatching 1, working 2, delivering 3, verifying 4, the Lead's turn 5; the stations are counted in tasks", async () => {
+  const vm = await mapVm();
+  assert.equal(taskOf(vm, "run_l2").station, 2, "a running run works");
+  assert.equal(taskOf(vm, "run_ex").station, 5, "delivered and reviewed, waiting for the Lead");
+  assert.equal(taskOf(vm, "run_fresh").station, 5, "delivered, not taken");
+  assert.equal(taskOf(vm, "run_pc3").station, 2, "a plan review is at work (its first listed reviewer opens it)");
+  assert.deepEqual(vm.stations.map((station) => station.id), ["dispatch", "work", "deliver", "verify", "decide"]);
+  assert.deepEqual(vm.stations.map((station) => station.n), [0, 4, 0, 0, 3]);
+  const verify = workers.buildPano({ overview: { projects: [], lanes: [], counts: {} }, workers: { workers: [{ runId: "run_v", taskKey: "run_v", reviewOf: null, state: "completed", stage: "terminal", liveness: "terminal", startedAt: ago(HOUR), terminalAt: ago(10 * MIN), lastEffectAt: ago(10 * MIN), title: "Verifying", laneKey: "sol", taskType: "code", round: { number: 1, complete: true }, consult: null, project: { slug: "p", name: "p" }, delivery: { commit: COMMIT("v"), changedCount: 1, settlement: { status: "pending", reason: null }, verification: { status: "pending" }, acceptance: { status: "pending" }, branchPresent: true } }] }, attention: { decide: [], anomalies: [], resolved: [] } }, { refMs: GEN_MS });
+  assert.equal(verify.projects[0].tasks[0].station, 4, "a verification still running is at the verify station");
+});
+
+test("M3 a failed task stops at the Lead's turn, red; the station where it broke is marked and a dashed red line runs from there", async () => {
+  const vm = await mapVm();
+  const bad = taskOf(vm, "run_bad");
+  assert.equal(bad.mode, "bad");
+  assert.equal(bad.station, 5);
+  assert.equal(bad.failedAt, 2, "it died while working");
+  assert.equal(bad.when.kind, "failed");
+  assert.equal(bad.when.why, "backend_error", "the interface's own word for the reason");
+  assert.equal(taskOf(vm, "run_l2").failedAt, 0);
+});
+
+test("M4 the four looks: going, waiting, no activity, failed — and the time words each carries", async () => {
+  const vm = await mapVm();
+  assert.equal(taskOf(vm, "run_l2").mode, "run");
+  assert.equal(taskOf(vm, "run_l2").when.kind, "run");
+  assert.equal(taskOf(vm, "run_l2").when.sinceMs, GEN_MS - 12 * MIN);
+  assert.equal(taskOf(vm, "run_ex").mode, "wait");
+  assert.equal(taskOf(vm, "run_ex").when.kind, "wait");
+  assert.equal(taskOf(vm, "run_ex").when.sinceMs, GEN_MS - 3 * HOUR, "the task's longest wait");
+  assert.equal(taskOf(vm, "run_fresh").when.sinceMs, GEN_MS - 35 * MIN, "no item yet: since the run ended");
+  assert.equal(taskOf(vm, "run_quiet").mode, "quiet");
+  assert.equal(taskOf(vm, "run_quiet").when.kind, "quiet");
+  assert.equal(taskOf(vm, "run_quiet").when.quietMs, 40 * MIN);
+});
+
+test("M5 small labels: rounds when there are several, reviewers when there are some", async () => {
+  const vm = await mapVm();
+  assert.equal(taskOf(vm, "run_l2").rounds, 2);
+  assert.equal(taskOf(vm, "run_quiet").rounds, 1);
+  assert.deepEqual(taskOf(vm, "run_ex").reviewers, { total: 3, in: 3, split: true });
+  assert.deepEqual(taskOf(vm, "run_pc3").reviewers, { total: 3, in: 2, split: false });
+  assert.equal(taskOf(vm, "run_l2").reviewers, null);
+});
+
+test("M6 the projects: the ones with trouble or waiting first, the rest by the latest activity; the project line counts live things", async () => {
+  const vm = await mapVm();
+  assert.deepEqual(vm.projects.map((project) => project.key), ["shop-api", "docs-site"]);
+  assert.equal(vm.projects[0].attention, true);
+  assert.equal(vm.projects[1].attention, false);
+  assert.equal(vm.projects[0].tasks.length, 6);
+  assert.equal(vm.projects[0].name, "shop-api");
+  assert.equal(vm.restCount, 0, "every project is drawn");
+});
+
+function crowdedSnapshot(projectCount, perProject, { trouble = [] } = {}) {
+  const runs = [];
+  const projects = [];
+  for (let i = 0; i < projectCount; i += 1) {
+    const slug = `proj-${i}`;
+    projects.push(snapProject(slug));
+    for (let j = 0; j < perProject; j += 1) {
+      const id = `run_p${i}_${j}`;
+      const bad = trouble.includes(i) && j === 0;
+      runs.push(bad
+        ? snapRun(id, { project: { slug, name: slug }, title: `Broke ${i}`, state: "failed", startedAt: ago(50 * MIN), terminalAt: ago(30 * MIN), failure: { category: "provider_error", code: "backend_error" } })
+        : snapLive(id, { project: { slug, name: slug }, title: `Job ${i}.${j}`, startedAt: ago((i + 1) * MIN) }));
+    }
+  }
+  return snapshotOf({ runs, projects });
+}
+
+test("M7 the fold rule: more than 12 tasks or more than 5 projects folds the calm projects (default); one with trouble or waiting always stays open; a calm crowd of a few does not fold", async () => {
+  const calm = await mapVm(await chain(crowdedSnapshot(3, 2)));
+  assert.equal(calm.crowded, false);
+  assert.ok(calm.projects.every((project) => project.open), "6 tasks, 3 projects: everything open");
+  const manyProjects = await mapVm(await chain(crowdedSnapshot(6, 1, { trouble: [4] })));
+  assert.equal(manyProjects.crowded, true, "more than 5 projects");
+  assert.deepEqual(manyProjects.projects.map((project) => [project.key, project.open]), [["proj-4", true], ["proj-0", false], ["proj-1", false], ["proj-2", false], ["proj-3", false], ["proj-5", false]]);
+  const manyTasks = await mapVm(await chain(crowdedSnapshot(2, 7)));
+  assert.equal(manyTasks.crowded, true, "more than 12 tasks");
+  assert.ok(manyTasks.projects.every((project) => !project.open));
+  const twelve = await mapVm(await chain(crowdedSnapshot(2, 6)));
+  assert.equal(twelve.crowded, false, "12 tasks and 2 projects is not crowded (the rule is 'more than')");
+  const fiveProjects = await mapVm(await chain(crowdedSnapshot(5, 1)));
+  assert.equal(fiveProjects.crowded, false, "5 projects is not crowded");
+});
+
+test("M8 projects with nothing live are not drawn: they are the 'N more projects' line", async () => {
+  const snapshot = crowdedSnapshot(2, 1);
+  snapshot.projects.push(snapProject("idle-1"), snapProject("idle-2"));
+  const vm = await mapVm(await chain(snapshot));
+  assert.equal(vm.projects.length, 2);
+  assert.equal(vm.restCount, 2);
+});

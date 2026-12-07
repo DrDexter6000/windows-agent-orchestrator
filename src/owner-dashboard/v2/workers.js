@@ -14,7 +14,7 @@
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, lanesOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
-  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, runStatusOf,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
 } from "./model.js";
 
 // The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
@@ -160,6 +160,15 @@ function deliveryOf(row) {
 
 const attachmentIn = (attached, runId) => attached.get(runId) ?? NO_ATTACHMENT;
 
+/** The row's consult group (null: not a reviewer). */
+const consultOfRow = (row) => (isObject(row.consult) && typeof row.consult.groupId === "string" ? row.consult : null);
+
+/**
+ * Which task the row belongs to: the server's own key, compared for equality only (never shown, never parsed).
+ * A body without it (an older server) still groups reviewers by their review and leaves every other run alone.
+ */
+const taskKeyOf = (row) => text(row.taskKey) ?? (consultOfRow(row) !== null ? `consult:${row.consult.groupId}` : row.runId);
+
 /**
  * The ONE status of a /api/workers row (model.runStatusOf) with what hangs on it. A row the page does not
  * list (`{}`) is a run about which only the attachment is known: the item's own word, in the attention colour.
@@ -192,6 +201,8 @@ function cardOf(row, refMs, attached) {
   const quietMs = msOf(row.quietSince);
   return {
     runId: row.runId,
+    taskKey: taskKeyOf(row),
+    reviewOf: text(row.reviewOf),
     title: text(row.title) ?? text(row.subtitle) ?? row.runId,
     subtitle: text(row.title) === null ? null : text(row.subtitle),
     projectName: text(row.project?.name) ?? text(row.project?.slug),
@@ -255,70 +266,163 @@ const compareFinished = (a, b) => (Number(b.unsettled) - Number(a.unsettled))
 
 const compareSeats = (a, b) => byText(a.lane ?? "", b.lane ?? "") || byText(a.runId, b.runId);
 
+/** The newest round first: the latest start, a start nobody can read last, then the later run id. */
+const newestFirst = (a, b) => descNullLast(a.startedMs, b.startedMs) || byText(b.runId, a.runId);
+
+/** How bad a status colour is: the colour of a task is its worst part's (a failed reviewer shows on a done run). */
+const SEVERITY = Object.freeze({ bad: 5, warn: 4, run: 3, unknown: 2, idle: 1, ok: 0 });
+
+const latest = (values) => {
+  const known = values.filter((ms) => ms !== null && ms !== undefined);
+  return known.length === 0 ? null : Math.max(...known);
+};
+const earliest = (values) => {
+  const known = values.filter((ms) => ms !== null && ms !== undefined);
+  return known.length === 0 ? null : Math.min(...known);
+};
+
 /**
- * One entry per solo card and per review group. Seats of one review (same consult groupId) sit together in
- * ONE entry that lives in Running while any seat has not ended, else in Finished; its sort keys are those
- * of its members (any associated / unsettled one; the quietest running seat; the latest end).
- *
- * Whether the group has ended is the SERVER's fact (consult.finished over ALL seats): filtering a
- * still-starting seat out of the page must not move the remaining, ended seats to Finished. Only when the
- * server does not state it (an older body) does the old "no visible live seat" rule apply.
- *
- * The group's square and the seat counts in its words are the WHOLE group's facts too: `seatsOf(groupId)` gives
- * every listed seat of it, whether or not the page's filters show it — the square stands for the group, so a
- * lane filter that hides the failed seat does not turn the group's failure into "Running".
+ * One review (the seats of one consult group) as the page reads it. Whether the group has ended is the SERVER's
+ * fact (consult.finished over ALL seats): filtering a still-starting seat out of the page must not make the
+ * remaining, ended seats look finished. Only when the server does not state it (an older body) does the
+ * "no visible live seat" rule apply. The seat counts and the group's colour are the WHOLE group's facts too:
+ * `whole` gives every listed seat of it, whether or not the page's filters show it.
  */
-function entriesOf(cards, seatsOf) {
-  const groups = new Map();
-  const entries = [];
+function reviewOfSeats(seats, whole) {
+  const cards = [...seats].sort(compareSeats);
+  const groupId = cards[0].consult.groupId;
+  const all = whole(groupId);
+  const declared = cards.map((card) => card.consult?.finished).find((value) => typeof value === "boolean");
+  const review = {
+    groupId,
+    cards,
+    seatsIn: cards[0].consult.seatsIn,
+    seatsTotal: Math.max(cards[0].consult.seatsTotal, all.length),
+    finished: declared === undefined ? cards.every((card) => card.outcome !== null) : declared,
+    seatFailedCount: all.filter((card) => card.outcome === "failed").length,
+    seatDecideCount: all.filter((card) => card.decideAttached).length,
+    anomalyKind: all.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null,
+    reviewOf: cards.map((card) => card.reviewOf).find((id) => id !== null) ?? null,
+    startedMs: latest(cards.map((card) => card.startedMs)),
+  };
+  review.face = groupStatusOf(review);
+  return review;
+}
+
+/**
+ * One entry per TASK (batch 237): a task is the rows that share a taskKey — the rounds of one piece of work
+ * (a continuation is the same task) and the reviewers of its delivery review, or one plan review's reviewers
+ * on their own.
+ *   kind "card"   the task has a work run: the NEWEST round stands for it (`card`), `rounds` counts them, and
+ *                 the latest review hangs on it (`review`: the reviewers, null when there is none);
+ *   kind "group"  only reviewers are listed (a plan review, or a delivery review whose reviewed run is not in
+ *                 the list): the review is the task (`cards` are its seats).
+ * The task is finished when none of its parts is still going. Its square is its worst part's.
+ *
+ * `seatsOf(groupId)` is every listed seat of a review, `roundsOf(taskKey)` the number of listed work runs of
+ * a task — both over ALL rows, whether or not the page's filters show them.
+ */
+function entriesOf(cards, seatsOf, roundsOf) {
+  const byTask = new Map();
   for (const card of cards) {
-    if (card.consult === null) {
-      entries.push({ kind: "card", key: card.runId, finished: card.outcome !== null, card });
-      continue;
-    }
-    let group = groups.get(card.consult.groupId);
-    if (group === undefined) {
-      group = { kind: "group", key: card.consult.groupId, groupId: card.consult.groupId, seatsIn: card.consult.seatsIn, seatsTotal: card.consult.seatsTotal, cards: [] };
-      groups.set(group.key, group);
-      entries.push(group);
-    }
-    group.cards.push(card);
+    const list = byTask.get(card.taskKey);
+    if (list === undefined) byTask.set(card.taskKey, [card]);
+    else list.push(card);
   }
-  for (const entry of entries) {
-    if (entry.kind === "card") {
-      Object.assign(entry, {
-        associated: entry.card.associated, unsettled: entry.card.unsettled, progressMs: entry.card.progressMs, terminalMs: entry.card.terminalMs,
-        decideAttached: entry.card.decideAttached, anomalyKind: entry.card.anomalyKind, seatFailedCount: entry.card.outcome === "failed" ? 1 : 0, seatDecideCount: entry.card.decideAttached ? 1 : 0,
-        face: { tone: entry.card.tone, mark: entry.card.mark },
-      });
+  const entries = [];
+  for (const [taskKey, members] of byTask) {
+    const work = members.filter((card) => card.consult === null).sort(newestFirst);
+    const groups = new Map();
+    for (const card of members) {
+      if (card.consult === null) continue;
+      const seats = groups.get(card.consult.groupId);
+      if (seats === undefined) groups.set(card.consult.groupId, [card]);
+      else seats.push(card);
+    }
+    // The review a task shows is its newest one; the older ones are in the detail.
+    const reviews = [...groups.values()].map((seats) => reviewOfSeats(seats, seatsOf)).sort((a, b) => descNullLast(a.startedMs, b.startedMs) || byText(b.groupId, a.groupId));
+    if (work.length === 0) {
+      for (const review of reviews) entries.push(groupEntry(taskKey, review));
       continue;
     }
-    entry.cards.sort(compareSeats);
-    const live = entry.cards.filter((card) => card.outcome === null);
-    // The server's whole-group fact first; the visible seats only decide when it is absent.
-    const declared = entry.cards.map((card) => card.consult?.finished).find((value) => typeof value === "boolean");
-    entry.finished = declared === undefined ? live.length === 0 : declared;
-    entry.associated = entry.cards.some((card) => card.associated);
-    entry.unsettled = entry.cards.some((card) => card.unsettled);
-    const progress = (live.length > 0 ? live : entry.cards).map((card) => card.progressMs).filter((ms) => ms !== null);
-    entry.progressMs = progress.length === 0 ? null : Math.min(...progress);
-    const ended = entry.cards.map((card) => card.terminalMs).filter((ms) => ms !== null);
-    entry.terminalMs = ended.length === 0 ? null : Math.max(...ended);
-    entry.type = entry.cards[0].type;
-    entry.title = entry.cards[0].title;
-    const whole = seatsOf(entry.groupId);
-    entry.seatsTotal = Math.max(entry.seatsTotal, whole.length);
-    entry.seatFailedCount = whole.filter((card) => card.outcome === "failed").length;
-    entry.seatDecideCount = whole.filter((card) => card.decideAttached).length;
-    entry.decideAttached = entry.seatDecideCount > 0;
-    entry.anomalyKind = whole.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null;
-    // The merged review's square: colour and word from the one group status (model.groupStatusOf).
-    entry.face = groupStatusOf(entry);
+    entries.push(taskEntry(taskKey, work, reviews[0] ?? null, roundsOf));
   }
   return entries;
 }
 
-const cardsOf = (entries) => entries.flatMap((entry) => (entry.kind === "card" ? [entry.card] : entry.cards));
+function groupEntry(taskKey, review) {
+  const cards = review.cards;
+  const live = cards.filter((card) => card.outcome === null);
+  const progress = (live.length > 0 ? live : cards).map((card) => card.progressMs).filter((ms) => ms !== null);
+  const entry = {
+    kind: "group",
+    key: review.groupId,
+    openId: cards[0].runId,
+    taskKey,
+    groupId: review.groupId,
+    seatsIn: review.seatsIn,
+    seatsTotal: review.seatsTotal,
+    cards,
+    runIds: cards.map((card) => card.runId),
+    rounds: 1,
+    review: null,
+    finished: review.finished,
+    workDone: review.finished,
+    associated: cards.some((card) => card.associated),
+    unsettled: cards.some((card) => card.unsettled),
+    progressMs: progress.length === 0 ? null : Math.min(...progress),
+    terminalMs: latest(cards.map((card) => card.terminalMs)),
+    type: cards[0].type,
+    title: cards[0].title,
+    seatFailedCount: review.seatFailedCount,
+    seatDecideCount: review.seatDecideCount,
+    decideAttached: review.seatDecideCount > 0,
+    anomalyKind: review.anomalyKind,
+    face: review.face,
+  };
+  return entry;
+}
+
+function taskEntry(taskKey, work, review, roundsOf) {
+  const rep = work[0];
+  const unfinished = work.filter((card) => card.outcome === null);
+  const seats = review === null ? [] : review.cards;
+  const liveSeats = seats.filter((card) => card.outcome === null);
+  const parts = [...work, ...seats];
+  const going = unfinished.length > 0 || (review !== null && !review.finished);
+  const progress = [...unfinished, ...liveSeats].map((card) => card.progressMs).filter((ms) => ms !== null);
+  const base = { tone: rep.tone, mark: rep.mark };
+  // Delivered with the reviewers still out: the task is going, and the square says how the review stands. Otherwise
+  // the task's colour is its worst part's.
+  const reviewing = review !== null && !review.finished && rep.outcome !== null && !rep.decideAttached;
+  const worst = reviewing || (review !== null && SEVERITY[review.face.tone] > SEVERITY[base.tone]) ? review.face : base;
+  return {
+    kind: "card",
+    key: taskKey,
+    openId: rep.runId,
+    taskKey,
+    card: rep,
+    // The newest round's own number counts too: round 1 may be out of the list (it ended long ago).
+    rounds: Math.max(work.length, roundsOf(taskKey), rep.round?.number ?? 1),
+    review,
+    runIds: parts.map((card) => card.runId),
+    finished: !going,
+    // The work itself has stopped (every round ended): what hangs on the task can wait for the Lead even while a reviewer is still out.
+    workDone: unfinished.length === 0,
+    associated: parts.some((card) => card.associated),
+    unsettled: parts.some((card) => card.unsettled),
+    progressMs: progress.length === 0 ? rep.progressMs : Math.min(...progress),
+    terminalMs: latest(parts.map((card) => card.terminalMs)),
+    decideAttached: rep.decideAttached,
+    anomalyKind: rep.anomalyKind,
+    seatFailedCount: (rep.outcome === "failed" ? 1 : 0) + (review === null ? 0 : review.seatFailedCount),
+    seatDecideCount: (rep.decideAttached ? 1 : 0) + (review === null ? 0 : review.seatDecideCount),
+    face: worst,
+  };
+}
+
+/** The run a click on the entry opens: the representative round, or a review's first seat. */
+const openIdOf = (entry) => entry.openId;
 
 // ===== the page =====
 
@@ -356,14 +460,18 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const nameOf = (key, value) => options[key]?.find((option) => option.value === value)?.name ?? null;
 
   const shown = rows.filter((row) => matches(row, view, attached));
-  // Only a Starting run that belongs to no review folds into the Starting line; a seat stays in its group
-  // (the group lives in Running while any seat has not ended, Starting or not).
-  const folds = (row) => statusOf(row) === "starting" && !(isObject(row.consult) && typeof row.consult.groupId === "string");
+  // Only a Starting run that is the first and only run of its task folds into the Starting line: a reviewer stays
+  // in its review (the task lives in Running while any part has not ended, Starting or not), and a continuation
+  // round stays with the rounds before it.
+  const rowsOfTask = new Map();
+  for (const row of rows) rowsOfTask.set(taskKeyOf(row), (rowsOfTask.get(taskKeyOf(row)) ?? 0) + 1);
+  const folds = (row) => statusOf(row) === "starting" && consultOfRow(row) === null && rowsOfTask.get(taskKeyOf(row)) === 1;
   const startingCards = shown.filter(folds).map((row) => cardOf(row, refMs, attached));
-  // Entries are built over ALL other listed cards at once, so the seats of one review are one entry even when
-  // some have ended and some have not.
-  const seatsOf = (groupId) => rows.filter((row) => isObject(row.consult) && row.consult.groupId === groupId).map((row) => cardOf(row, refMs, attached));
-  const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, attached)), seatsOf);
+  // Entries are built over ALL other listed cards at once, so the rounds of one task and the seats of one review
+  // are one entry even when some have ended and some have not.
+  const seatsOf = (groupId) => rows.filter((row) => consultOfRow(row)?.groupId === groupId).map((row) => cardOf(row, refMs, attached));
+  const roundsOf = (taskKey) => rows.filter((row) => taskKeyOf(row) === taskKey && consultOfRow(row) === null).length;
+  const entries = entriesOf(shown.filter((row) => !folds(row)).map((row) => cardOf(row, refMs, attached)), seatsOf, roundsOf);
   const running = entries.filter((entry) => !entry.finished).sort(compareRunning);
   const finished = entries.filter((entry) => entry.finished).sort(compareFinished);
   startingCards.sort((a, b) => ascNullLast(a.progressMs, b.progressMs) || byText(a.runId, b.runId));
@@ -374,9 +482,9 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   // One key per VISIBLE row (a merged review is one row: its first seat's id stands for it), so the
   // arrow-key walk and the drawn rows stay the same list.
   const sequence = [
-    ...running.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
+    ...running.map(openIdOf),
     ...(starting.open ? startingCards.map((card) => card.runId) : []),
-    ...finished.map((entry) => (entry.kind === "group" ? entry.cards[0].runId : entry.card.runId)),
+    ...finished.map(openIdOf),
   ];
 
   // The open run: where it stands relative to the filters and the default range.
@@ -407,9 +515,9 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
     truncated,
     total: rows.length,
     matched: shown.length,
-    running: { count: cardsOf(running).length, entries: running },
+    running: { count: running.length, entries: running },
     starting,
-    finished: { count: cardsOf(finished).length, entries: finished },
+    finished: { count: finished.length, entries: finished },
     sequence,
     empty: rows.length === 0 ? "none" : shown.length === 0 ? "filtered" : null,
     // project: the project filter in force (the panel compares it with the worker's own project); seq: the
@@ -418,41 +526,186 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   };
 }
 
-// ===== the Map page (projects → runs) =====
+// ===== the Map page: the platform map (batch 237) =====
 
 /**
- * The runs of the map, grouped by project over the SAME list the History page draws: entries per
- * review-merged group and solo card, ordered going first (the list's own compare), then the
- * dispatching ones, then the finished ones (unsettled first). A project's progress row is one
- * square per listed run. Ordering of the PROJECTS is the overview's own (compareBlocks): ones with
- * something for you first, then those with runs going, the rest by their latest activity.
+ * "The past 24 hours" (the card on top of the Map): five counts out of the /api/workers rows alone, by thing
+ * rather than by run — the reviewers of one review session are ONE thing. The list holds the runs that ended in
+ * the last 24 hours plus the ones not settled, which is what these counts need; when the server cut it
+ * (`truncated`) the numbers are a lower bound and the card says so.
+ *   dispatched     things that started within 24 h (a run, or a whole review session)
+ *   planReview     plan review sessions that ended within 24 h (every reviewer in)
+ *   planDone       runs that ended COMPLETED within 24 h (writing code, research, images …; not reviewers)
+ *   deliveryReview delivery review sessions that ended within 24 h
+ *   errors         runs that ended in failure within 24 h (a failed reviewer counts too)
  */
-export function buildMap({ overview, workers, attention }, { refMs, blocks = [] }) {
-  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
-  const runningEntries = [...vm.running.entries].sort(compareRunning);
-  const finishedEntries = [...vm.finished.entries].sort(compareFinished);
-  const startingEntries = vm.starting.cards.map((card) => ({ kind: "card", card, finished: false }));
-  const entries = [...runningEntries, ...startingEntries, ...finishedEntries];
-  const bySlug = new Map(blocks.map((block) => [block.slug, { slug: block.slug, name: block.name, runCount: 0, prog: [], entries: [] }]));
-  for (const entry of entries) {
-    const slug = (entry.kind === "card" ? entry.card.projectSlug : entry.cards[0].projectSlug) ?? "";
-    const project = bySlug.get(slug);
-    if (project === undefined) continue;
-    const cards = entry.kind === "card" ? [entry.card] : entry.cards;
-    project.entries.push(entry);
-    project.runCount += cards.length;
-    for (const card of cards) project.prog.push({ tone: card.tone, mark: card.mark });
+export const DAY_CELLS = Object.freeze(["dispatched", "planReview", "planDone", "deliveryReview", "errors"]);
+
+export function buildDay(rows, { refMs, truncated = false }) {
+  const from = refMs - DAY_MS;
+  const within = (ms) => ms !== null && ms >= from;
+  const counts = { dispatched: 0, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 };
+  const sessions = new Map();
+  for (const row of rows) {
+    const consult = consultOfRow(row);
+    const endedMs = msOf(row.terminalAt);
+    const failed = row.state === "failed" || row.state === "timed_out";
+    if (failed && within(endedMs)) counts.errors += 1;
+    if (consult === null) {
+      if (within(msOf(row.startedAt))) counts.dispatched += 1;
+      if (row.state === "completed" && within(endedMs)) counts.planDone += 1;
+      continue;
+    }
+    const session = sessions.get(consult.groupId);
+    if (session === undefined) sessions.set(consult.groupId, { seats: [row], finished: consult.finished });
+    else session.seats.push(row);
   }
-  const all = [...bySlug.values()];
-  const withRuns = all.filter((project) => project.runCount > 0);
-  // Projects with no listed run share one quiet line under the blocks; they are not drawn as blocks.
-  return { projects: withRuns, emptyProjects: all.length - withRuns.length };
+  for (const { seats, finished } of sessions.values()) {
+    const started = earliest(seats.map((seat) => msOf(seat.startedAt)));
+    if (within(started)) counts.dispatched += 1;
+    const ended = latest(seats.map((seat) => msOf(seat.terminalAt)));
+    // Whether the session is over is the server's fact about the whole group; the listed seats only decide when it is absent.
+    const over = typeof finished === "boolean" ? finished : seats.every((seat) => TERMINAL.has(seat.state));
+    if (!over || !within(ended)) continue;
+    counts[seats.some((seat) => seat.taskType === "delivery_review") ? "deliveryReview" : "planReview"] += 1;
+  }
+  return { cells: DAY_CELLS.map((id) => ({ id, n: counts[id] })), truncated, refMs };
 }
 
-/** The page vm of buildMain's map result plus the runs per project. */
+/** The five stations of a task, left to right (the stage track's own cells). */
+export const STATIONS = TRACK_STAGES;
+
+const MODE_RANK = Object.freeze({ bad: 0, wait: 1, quiet: 2, run: 3 });
+
+/** Where a failed task broke: the leftmost cell of its track marked as a problem (working when the facts say nothing). */
+function brokeAt(track) {
+  const at = track === null ? -1 : track.cells.findIndex((cell) => cell.mark === "bad");
+  return at >= 0 ? at + 1 : 2;
+}
+
+/** How long a going task without activity has been quiet — or the word of why it is marked. */
+function quietWhen(card) {
+  const silent = card.mark === "health.silent" || card.mark === "kind.silent";
+  return silent && card.quietMs !== null ? { kind: "quiet", quietMs: card.quietMs } : { kind: "word", mark: card.mark };
+}
+
+/**
+ * One live task as the platform map draws it: the station its square stands at (1–5), its look (`mode`: run | wait |
+ * quiet | bad), where it broke when it failed, the time words (`when`) and the small labels. null: nothing live
+ * about it (a finished task nobody has to look at again).
+ */
+function panoTask(entry, items, rowsById) {
+  const rep = entry.kind === "group" ? entry.cards[0] : entry.card;
+  const row = rowsById.get(rep.runId);
+  const track = entry.kind === "card" && row !== undefined ? trackFromRow(row, rep.decideAttached) : null;
+  const inFlight = track !== null && (track.current === "deliver" || track.current === "verify");
+  let mode;
+  let station;
+  let failedAt = 0;
+  let when;
+  if (entry.workDone && entry.kind === "card" && rep.status === "failed" && items.length > 0) {
+    mode = "bad";
+    station = 5;
+    failedAt = brokeAt(track);
+    when = { kind: "failed", why: rep.failure };
+  } else if (entry.workDone && (items.length > 0 || (entry.finished && entry.unsettled))) {
+    mode = "wait";
+    station = 5;
+    when = { kind: "wait", sinceMs: earliest(items.map((item) => item.sinceMs)) ?? entry.terminalMs };
+  } else if (entry.finished) {
+    if (inFlight) {
+      mode = "run";
+      station = STATIONS.indexOf(track.current) + 1;
+      when = { kind: "stage", stage: track.current };
+    } else return null;
+  } else if (entry.kind === "group") {
+    mode = "run";
+    station = entry.type === "plan_review" ? 2 : 4;
+    when = { kind: "review", in: entry.seatsIn, total: entry.seatsTotal };
+  } else if (rep.outcome !== null) {
+    // Delivered; the reviewers are still out.
+    mode = "run";
+    station = 4;
+    when = { kind: "review", in: entry.review?.seatsIn ?? 0, total: entry.review?.seatsTotal ?? 0 };
+  } else {
+    station = track !== null && track.current !== null ? STATIONS.indexOf(track.current) + 1 : 1;
+    mode = rep.tone === "warn" ? "quiet" : "run";
+    when = mode === "quiet" ? quietWhen(rep) : station === 1 ? { kind: "fresh" } : { kind: "run", sinceMs: rep.startedMs };
+  }
+  const split = items.some((item) => item.kind === "consult_split");
+  const review = entry.kind === "group" ? { total: entry.seatsTotal, in: entry.seatsIn } : entry.review === null ? null : { total: entry.review.seatsTotal, in: entry.review.seatsIn };
+  return {
+    key: entry.key,
+    runId: openIdOf(entry),
+    runIds: entry.runIds,
+    title: entry.kind === "group" ? entry.title : rep.title,
+    lane: entry.kind === "group" ? null : rep.lane,
+    mode,
+    station,
+    failedAt,
+    when,
+    rounds: entry.rounds,
+    reviewers: review === null ? null : { ...review, split },
+    lastMs: latest([rep.progressMs, rep.startedMs, entry.terminalMs]) ?? 0,
+    projectSlug: rep.projectSlug,
+    projectName: rep.projectName,
+  };
+}
+
+/**
+ * The platform map (照原型的站台图): five stations — dispatch, work, deliver, verify, the Lead's turn — and, per
+ * project, one track for every LIVE task (going, waiting for the Lead, delivered and not taken yet). Finished
+ * work nobody has to look at again is History's. Projects with something failed or waiting come first, the rest
+ * by their latest activity; a crowded map (more than 12 tasks or more than 5 projects) folds the calm projects.
+ */
+export function buildPano({ overview, workers, attention }, { refMs }) {
+  const rows = (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
+  const names = projectNamesOf(overview);
+  const attached = attachmentsOf(attention);
+  const rowsById = new Map(rows.map((row) => [row.runId, row]));
+  const need = buildAttention({ attention, workers, projectNames: names }, { refMs, project: null });
+  const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
+  // A run that is only dispatching is a task of its own, one card.
+  const starting = vm.starting.cards.map((card) => entriesOf([card], () => [], () => 1)[0]);
+  const entries = [...vm.running.entries, ...starting, ...vm.finished.entries];
+  const buckets = waitingByTask(need, entries);
+  const byProject = new Map();
+  for (const entry of entries) {
+    const task = panoTask(entry, buckets.get(entry.key)?.items ?? [], rowsById);
+    if (task === null || task.projectSlug === null) continue;
+    const list = byProject.get(task.projectSlug);
+    if (list === undefined) byProject.set(task.projectSlug, [task]);
+    else list.push(task);
+  }
+  const compareTasks = (a, b) => (b.station - a.station) || (MODE_RANK[a.mode] - MODE_RANK[b.mode]) || (b.lastMs - a.lastMs) || byText(a.runId, b.runId);
+  const projects = [...byProject].map(([slug, tasks]) => ({
+    key: slug,
+    name: names.get(slug) ?? tasks[0].projectName ?? slug,
+    tasks: tasks.sort(compareTasks),
+    attention: tasks.some((task) => task.mode === "bad" || task.mode === "wait"),
+    lastMs: Math.max(...tasks.map((task) => task.lastMs)),
+  })).sort((a, b) => (Number(b.attention) - Number(a.attention)) || (b.lastMs - a.lastMs) || byText(a.key, b.key));
+  const taskCount = projects.reduce((sum, project) => sum + project.tasks.length, 0);
+  const crowded = taskCount > 12 || projects.length > 5;
+  for (const project of projects) project.open = !crowded || project.attention;
+  const known = (Array.isArray(overview?.projects) ? overview.projects : []).filter((project) => typeof project?.slug === "string").length;
+  const truncated = workers?.truncated === true;
+  return {
+    day: buildDay(rows, { refMs, truncated }),
+    stations: STATIONS.map((id, index) => ({ id, n: projects.reduce((sum, project) => sum + project.tasks.filter((task) => task.station === index + 1).length, 0) })),
+    projects,
+    taskCount,
+    crowded,
+    projectCount: known,
+    restCount: Math.max(0, known - projects.length),
+    truncated,
+  };
+}
+
+/** The page vm of buildMain's map result plus the platform map. */
 export function mapPage(main) {
   const { bodies, refMs, ...rest } = main;
-  return { ...rest, ...buildMap(bodies, { refMs, blocks: rest.blocks ?? [] }) };
+  return { ...rest, ...buildPano(bodies, { refMs }) };
 }
 
 /**
@@ -482,27 +735,73 @@ export function workersPage(main, view, startingOpen = false) {
   return { ...rest, ...buildWorkers(bodies, { refMs, view, startingOpen }) };
 }
 
-// ===== the Now page (batch 235a) =====
+// ===== the Now page (batch 235a; one task one card, batch 237) =====
 
 /**
- * What one waiting item needs for its card, read straight from the rows the item names:
- * the primary run's stage track, and — for a split review — its seats' lanes and verdicts.
- * Nothing is invented: without a listed row there is no track, and a chip without a verdict says so.
+ * What waits for the Lead is a thing that has STOPPED: every decide item (delivered and not taken, the reviewers
+ * disagree, verification failed, the AI's quota ran out …) and a failed run. A silent, process-only or throttled
+ * run is still going: its own card in Running says so, in the attention colour, and that is its only place.
+ */
+const isWaitingItem = (item) => item.section === "decide" || item.kind === "failed";
+
+/** Which item speaks for a task that has several: the reviewers' disagreement first, the plain failure last. */
+const WAIT_KIND_ORDER = Object.freeze(["consult_split", "quota_exhausted", "verification_failed", "verification_unavailable", "delivery_ambiguous", "awaiting_decision", "failed"]);
+
+/**
+ * The waiting items, bucketed by the task they hang on (an item names its runs; a split review names the
+ * reviewed run, then its reviewers). An item whose task is still WORKING is not waiting — the task is in Running (a
+ * reviewer still out does not hold a delivered task back: the Lead is asked as soon as the server asks).
+ * An item no listed run answers to (a lane's quota, say) is a bucket of its own, with no task.
+ */
+function waitingByTask(need, entries) {
+  const entryByRun = new Map();
+  for (const entry of entries) for (const runId of entry.runIds) entryByRun.set(runId, entry);
+  const items = [...need.decide.items, ...need.decide.legacy, ...need.anomalies.items, ...need.anomalies.legacy].filter(isWaitingItem);
+  const buckets = new Map();
+  for (const item of items) {
+    const entry = [...item.runIds, ...item.seatRunIds].map((runId) => entryByRun.get(runId)).find((found) => found !== undefined) ?? null;
+    if (entry !== null && !entry.workDone) continue;
+    const key = entry === null ? `item:${item.id}` : entry.key;
+    const bucket = buckets.get(key);
+    if (bucket === undefined) buckets.set(key, { entry, items: [item] });
+    else bucket.items.push(item);
+  }
+  return buckets;
+}
+
+/**
+ * One waiting card per task: the primary item speaks (the card's words and copy line), the task's longest wait
+ * is its time, and the task's own square is its colour.
+ */
+function primaryOf(bucket, refMs) {
+  const rank = (item) => {
+    const at = WAIT_KIND_ORDER.indexOf(item.kind);
+    return at < 0 ? WAIT_KIND_ORDER.length : at;
+  };
+  const items = [...bucket.items].sort((a, b) => rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id));
+  const primary = items[0];
+  const since = earliest(items.map((item) => item.sinceMs));
+  primary.sinceMs = since;
+  primary.durationMs = since === null ? null : Math.max(0, refMs - since);
+  primary.entry = bucket.entry;
+  if (bucket.entry !== null) primary.face = { ...bucket.entry.face };
+  return primary;
+}
+
+/**
+ * What one waiting item needs for its card, read straight from the rows the item names: the primary run's
+ * stage track (the verification word of its sentence). Nothing is invented: without a listed row there is no
+ * track and the item itself is all there is — its own section's attachment, so the square is still the attention
+ * colour with the item's own word.
  */
 function decorateNeedItem(item, rowsById, attached) {
   const primary = item.workers[0] ?? null;
   const row = primary === null ? undefined : rowsById.get(primary.runId);
   item.track = row === undefined ? null : trackFromRow(row, attachmentIn(attached, row.runId).decide);
-  // The card's / row's square is the primary run's status — the very one its list rows and panel draw. Where
-  // nothing hangs on the run in the attention (it cannot be told), the item itself is all there is: its own
-  // section's attachment, so the square is still the attention colour with the item's own word.
   const own = primary === null ? NO_ATTACHMENT : attachmentIn(attached, primary.runId);
   const attachment = own.any ? own : { decide: item.section === "decide", anomalyKind: item.section === "anomalies" ? item.kind : null, any: true };
   item.face = rowStatusOf(row ?? {}, attachment);
-  // A split review's seats: every involved run except the reviewed one, in the item's order.
-  item.seatChips = item.kind === "consult_split"
-    ? item.workers.slice(1).map((worker) => ({ runId: worker.runId, lane: worker.lane, q1: worker.q1 }))
-    : [];
+  item.entry = null;
   return item;
 }
 
@@ -516,12 +815,13 @@ const dialAnchorOf = (entry) => {
 };
 
 /**
- * The Now page's view model, from the three bodies of one publication. Every ordering and grouping
- * rule is the list's own (buildAttention / buildWorkers): the unfinished runs (a review's seats one
- * card), then everything that waits for the Lead — the decide items and the anomalies in ONE list,
- * the longest wait first, the ones older than 7 days folded apart — then the finished runs (unsettled
- * first), then the lanes grid. A solo entry carries its stage track (inferred by model.trackFromRow);
- * a review entry carries its seats and no track.
+ * The Now page's view model, from the three bodies of one publication. A TASK is one card or row everywhere
+ * (batch 237): the rounds of a piece of work and its reviewers are one. Three sections, each task in exactly one:
+ * Running (any part of it is still going — a silent run too, in the attention colour), then Waiting for the
+ * Lead (it has stopped and an item waits on it: the longest wait first, the ones older than 7 days folded at
+ * the end and left out of "the longest wait"), then Just finished (unsettled deliveries first), then the
+ * lanes grid. Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
+ * entry carries its reviewers.
  */
 export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
   const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
@@ -529,9 +829,10 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
     .filter((row) => isObject(row) && typeof row.runId === "string")
     .map((row) => [row.runId, row]));
   const attached = attachmentsOf(attention);
-  for (const item of need.decide.items) decorateNeedItem(item, rowsById, attached);
-  for (const item of need.decide.legacy) decorateNeedItem(item, rowsById, attached);
-  for (const item of need.anomalies.items) decorateNeedItem(item, rowsById, attached);
+  // Every item gets its face — the ones that end up folded away too: a card draws whatever the list hands it.
+  for (const list of [need.decide.items, need.decide.legacy, need.anomalies.items, need.anomalies.legacy]) {
+    for (const item of list) decorateNeedItem(item, rowsById, attached);
+  }
   const vm = buildWorkers({ overview, workers, attention }, { refMs, view: emptyView() });
   // The track's last cell (the Lead's turn) is the card's own status: it stands there while a decide item hangs on the run.
   const trackOfCard = (card) => (rowsById.has(card.runId) ? trackFromRow(rowsById.get(card.runId), card.decideAttached) : null);
@@ -543,18 +844,20 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
   for (const entry of vm.running.entries) withTrack(entry);
   for (const entry of vm.finished.entries) withTrack(entry);
   for (const card of vm.starting.cards) card.track = trackOfCard(card);
-  // What waits for the Lead: the old Need-you items (decide + anomalies), one list, the longest wait first.
-  const waitItems = [...need.decide.items, ...need.anomalies.items].sort(compareWaiting);
-  const waitLegacy = [...need.decide.legacy, ...need.anomalies.legacy].sort(compareWaiting);
-  const starts = [...waitItems, ...waitLegacy].map((item) => item.sinceMs).filter((ms) => ms !== null);
+  const waiting = [...waitingByTask(need, [...vm.running.entries, ...vm.finished.entries]).values()].map((bucket) => primaryOf(bucket, refMs));
+  const isOld = (item) => item.durationMs !== null && item.durationMs > LEGACY_AFTER_MS;
+  const items = waiting.filter((item) => !isOld(item)).sort(compareWaiting);
+  const legacy = waiting.filter(isOld).sort(compareWaiting);
+  const waitingEntries = new Set(waiting.map((item) => item.entry).filter((entry) => entry !== null));
+  const starts = items.map((item) => item.sinceMs).filter((ms) => ms !== null);
   return {
     need,
-    wait: { items: waitItems, legacy: waitLegacy, total: waitItems.length + waitLegacy.length, sinceMs: starts.length === 0 ? null : Math.min(...starts) },
-    // The unfinished runs: the list's running entries first (associated items first, longest without
+    wait: { items, legacy, total: waiting.length, sinceMs: starts.length === 0 ? null : Math.min(...starts) },
+    // The unfinished tasks: the list's running entries first (associated items first, longest without
     // progress), then the Starting ones (the list's own order) — they have not ended either.
-    active: { entries: vm.running.entries },
+    active: { entries: vm.running.entries.filter((entry) => !waitingEntries.has(entry)) },
     starting: { count: vm.starting.count, cards: vm.starting.cards },
-    recent: { entries: vm.finished.entries },
+    recent: { entries: vm.finished.entries.filter((entry) => !waitingEntries.has(entry)) },
     lanes: lanesOf(overview),
   };
 }

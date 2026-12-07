@@ -401,7 +401,7 @@ test("boot (real): the Now page drawn from the real server's bodies — section 
   const delivery = atFk(main, "need:awaiting_decision:run_boot_wait");
   assert.ok(delivery, "the waiting delivery is a card with its own main button");
   assert.equal(textOf(byClass(delivery, "stt")[0]), "交付了");
-  assert.equal(textOf(byClass(delivery, "why")[0]), "验证通过，等主控收或退");
+  assert.equal(textOf(byClass(delivery, "why")[0]), "验证通过，等主控收下或退回修改");
   assert.equal(textOf(byClass(main, "copy-say")[0]), "处理一下「Waiting for the Lead」的交付", "the sentence is ready to copy");
   const failed = atFk(main, "need:failed:run_boot_fail");
   assert.ok(failed, "the failure is a waiting card too (no compact row any more)");
@@ -421,17 +421,19 @@ test("boot (real): the Now page drawn from the real server's bodies — section 
 });
 
 // The page wires the attention body into the panel: the list row and the open run's panel say one thing.
+// (A delivery that has waited long is a WAITING card on the Now page — its words are the card's own: "交付了" — and a delivery
+// nobody took yet, with no item, is a just-finished row.)
 for (const [runId, want] of [
-  ["run_boot_wait", { tone: "sym-warn", aria: "等主控处理", words: "等主控处理" }],
-  ["run_boot_nt", { tone: "sym-ok", aria: "交付还没收", words: "完成 · 交付还没收" }],
+  ["run_boot_wait", { tone: "sym-warn", aria: "等主控处理", words: "等主控处理", node: "need:awaiting_decision:run_boot_wait", listWords: "交付了" }],
+  ["run_boot_nt", { tone: "sym-ok", aria: "主控还没收下", words: "完成 · 主控还没收下", node: "row:run_boot_nt", listWords: "完成 · 主控还没收下" }],
 ]) {
   test(`boot (real): ${runId} opened from the Now page — its list row and the detail panel agree on colour, aria words and status words`, async (t) => {
     trackPageTimers(t);
     const { browser } = await openPage(t, { hash: `#now?run=${runId}` });
     const { main, sidebar } = browser.elements;
-    await until(() => atFk(main, `row:${runId}`) !== undefined && byClass(sidebar, "stat").length > 0, "the list row and the opened panel to be drawn");
+    await until(() => atFk(main, want.node) !== undefined && byClass(sidebar, "stat").length > 0, "the list row and the opened panel to be drawn");
     const looks = (square, words) => ({ tone: square.className.split(" ").find((c) => c.startsWith("sym-")), aria: square.getAttribute("aria-label"), words });
-    const row = atFk(main, `row:${runId}`);
+    const row = atFk(main, want.node);
     const stat = byClass(sidebar, "stat")[0];
     const onList = looks(byClass(row, "sym")[0], textOf(row));
     const onPanel = looks(byClass(stat, "sym")[0], textOf(stat.children[1]));
@@ -440,7 +442,7 @@ for (const [runId, want] of [
     assert.equal(onList.aria, want.aria, "the list row's aria words");
     assert.equal(onPanel.aria, onList.aria, "the panel has the row's aria words");
     assert.equal(onPanel.words, want.words, "the panel's status words");
-    assert.ok(onList.words.includes(want.words), `the row says the same words (got ${JSON.stringify(onList.words)})`);
+    assert.ok(onList.words.includes(want.listWords), `the row says its words (got ${JSON.stringify(onList.words)})`);
   });
 }
 

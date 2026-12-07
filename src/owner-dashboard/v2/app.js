@@ -37,9 +37,9 @@ import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detai
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
 import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, askQuote, focusCard, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
+import { addContentIn, askQuote, focusCard, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
-import { renderSidebar } from "./sidebarview.js";
+import { followZone, renderSidebar } from "./sidebarview.js";
 
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 /** After a cycle whose answers came from two publications: ask again soon. */
@@ -128,6 +128,8 @@ async function boot() {
     net: token === null ? { ...INITIAL_NET, problem: codeProblem ?? "noToken" } : INITIAL_NET,
     ui: freshUi(),
     sui: freshSui(),
+    // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
+    pzOpen: {},
     // The unscrollable panel's auto-fetch budget for older pages (reset when the panel scrolls or the tab is re-entered).
     autoOlder: 0,
     // Armed when the Owner leaves the Activity TAB (a tab switch): coming back re-judges follow from
@@ -201,9 +203,20 @@ async function boot() {
   /** True while the Activity tab is the one on screen (set by render; the poll reads it). */
   const activityShowing = () => state.activityShowing === true;
 
-  /** Put the column's scroll at the top (following, newest first) — a direct assignment, no scripted motion. */
+  /**
+   * The Activity list's beginning is where 动 and 静 are judged — not the top of the whole column: while the status
+   * panel above it is scrolled away the Owner is already reading the newest events. 动 from the tab bar sitting at
+   * the top of the column (the newest event right under it) and from anywhere higher; it stays 动 while the newest
+   * event is still showing, and turns 静 once the reader has scrolled past it.
+   */
+  function followingAt(scrollTop) {
+    const zone = followZone(sidebarEl);
+    return scrollTop <= zone.pin + 2 || scrollTop < zone.pin + zone.row;
+  }
+
+  /** Back to the newest: the tab bar against the top of the column (never down from above it) — a direct assignment, no scripted motion. */
   function scrollActivityToTop() {
-    sidebarEl.scrollTop = 0;
+    sidebarEl.scrollTop = Math.min(sidebarEl.scrollTop, followZone(sidebarEl).pin);
   }
 
   /** Is `node` inside the Activity list (the only place a selection pauses following)? */
@@ -241,9 +254,28 @@ async function boot() {
     }
   }
 
+  /**
+   * Draw the page. A drawing that throws must never freeze the page on its old picture: it is caught and recorded
+   * (html[data-render-error] carries the message) and the next round — a poll, a click — draws again; a good
+   * drawing clears the record. (A region only remembers what it drew once it has drawn it.)
+   */
   function render() {
+    try {
+      draw();
+      if (state.renderError === true) {
+        state.renderError = false;
+        document.documentElement.removeAttribute("data-render-error");
+      }
+    } catch (error) {
+      state.renderError = true;
+      document.documentElement.setAttribute("data-render-error", String(error?.message ?? error).slice(0, 160));
+    }
+  }
+
+  function draw() {
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
     document.documentElement.setAttribute("data-theme", state.theme);
+    document.documentElement.setAttribute("data-page", state.ps.page);
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
     renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu);
@@ -262,7 +294,7 @@ async function boot() {
       if (body.page === "now") {
         renderMain(mainEl, nowPage(body, state.ps.project), state.lang, { ...state.ui, run: state.ps.run }, actions);
       } else if (body.page === "map") {
-        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run }, actions);
+        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run, pzOpen: state.pzOpen }, actions);
       } else {
         renderMain(mainEl, body, state.lang, state.ui, actions);
       }
@@ -274,7 +306,10 @@ async function boot() {
     // The detail column shows itself when a run is open (html[data-detail]); narrow, it takes the screen.
     document.documentElement.setAttribute("data-detail", state.ps.run === null ? "closed" : "open");
     const attentionBody = state.net.pages[state.ps.page]?.bodies["/api/attention"] ?? null;
-    const sidebar = buildSidebar({ feed: detail.get(), open, nowMs, attention: attentionBody });
+    // The rows of the list the open run belongs to: its task's other rounds are found among them.
+    const pageBodies = state.net.pages[state.ps.page]?.bodies ?? {};
+    const rows = pageBodies[Object.keys(pageBodies).find((path) => path.startsWith("/api/workers"))]?.workers ?? null;
+    const sidebar = buildSidebar({ feed: detail.get(), open, nowMs, attention: attentionBody, rows });
     if (sidebar === null) sidebarEl.setAttribute("data-hint", t(state.lang, "sb.empty"));
     else sidebarEl.removeAttribute("data-hint");
     // The default tab is decided ONCE, when this run first opens: a run that ends while its Activity
@@ -301,8 +336,9 @@ async function boot() {
     if (showing && state.activityLeftByTab && activity.get().runId === sidebar.runId && activity.get().phase === "ready") {
       state.activityLeftByTab = false;
       state.autoOlder = 0;
-      if (sidebarEl.scrollTop <= 2) activity.follow();
-      else activity.pause("scroll");
+      // The mark follows the scroll position at once, not one poll later.
+      const moved = followingAt(sidebarEl.scrollTop) ? activity.follow() : activity.pause("scroll");
+      if (moved) renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, buildActivityView(activity.get()));
     }
     // The tab's event stream is held only while the tab is on screen: leaving the tab cancels it
     // right after this draw (a hidden tab shows no status, so nothing stale is ever drawn), and
@@ -327,6 +363,8 @@ async function boot() {
     } else {
       activity.takeScrollRequest();
     }
+    // The scroll thumbs follow the content (a page switch, a swapped list, the detail opening or closing).
+    placeThumbs();
   }
 
   // ----- polling: one round at a time, every POLL_MS -----
@@ -423,6 +461,11 @@ async function boot() {
     },
     toggleLegacy(kind) {
       state.ui = { ...state.ui, legacyOpen: { ...state.ui.legacyOpen, [kind]: !state.ui.legacyOpen[kind] } };
+      render();
+    },
+    /** A project of the platform map folds or opens (what is drawn flips); the choice is remembered per project. */
+    togglePano(slug, drawnOpen) {
+      state.pzOpen = { ...state.pzOpen, [slug]: !drawnOpen };
       render();
     },
     toggleCardFold(foldKey) {
@@ -681,7 +724,7 @@ async function boot() {
   // container; older rows join at the list's end, so nothing on screen moves).
   sidebarEl.addEventListener("scroll", () => {
     if (!state.activityShowing) return;
-    if (sidebarEl.scrollTop <= 2) {
+    if (followingAt(sidebarEl.scrollTop)) {
       if (activity.follow()) render();
       return;
     }
