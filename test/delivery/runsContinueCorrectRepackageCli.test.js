@@ -717,7 +717,7 @@ test("137a-K02: runs correct 拒绝 → outcome rejected + 闭集 reason；退�
   ));
   assert.equal(text.exitCode, 1);
   assert.deepEqual(text.out.split("\n").slice(0, 3), [`Run: ${RUN}`, "Correction: fix-1", "Outcome: rejected (not_correctable)"]);
-  assert.match(text.out.split("\n")[3], /^Next step: .*stopThenContinue: true.*observedSeq/);
+  assert.match(text.out.split("\n")[3], /^Next step: .*--stop-then-continue --observed-seq N/);
 });
 
 test("137a-K03: 纠正 id 与提示词长度按 MCP schema 的同一组常量在服务调用前校验", async () => {
