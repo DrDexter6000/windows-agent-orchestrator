@@ -14,12 +14,18 @@
 // whose content changed is replaced, everything else keeps its DOM node, so a poll that only changes the
 // count (or adds one event at the top) never destroys a text selection or the scroll position.
 //
-// The rows are drawn in four columns — #seq / time / type code / summary — aligned like the design; a
-// state change is the same four cells on a rule across the whole row; a gap / an unloaded hole is a line
-// of its own. Only rows that are new since the previous draw carry the 120 ms fade (`act-in`).
+// A row is two lines: the head (time, then the event number, then the type code at the right edge) and
+// the body below it. A state change is the same two lines on a rule across the whole row; a gap / an
+// unloaded hole is a line of its own. Only rows that are new since the previous draw carry the 120 ms
+// fade (`act-in`). A worker's message (MSG) is drawn as Markdown (markdown.js, nodes only).
+//
+// The 动 / 静 mark ends the filter row: 动 while following the newest rows at the top, 静 while the reader
+// is further down (new rows wait; the floating "N new" hint and the mark itself bring 动 back). It is a
+// mark, not a switch: clicking 动 does nothing.
 
 import { chevron, h, mount } from "./views.js";
-import { formatClock, formatClockSeconds, t, tn } from "./i18n.js";
+import { formatClock, formatEventTime, t, tn } from "./i18n.js";
+import { renderMarkdown } from "./markdown.js";
 import { msOf } from "./model.js";
 import { ACTIVITY_FILTERS, activityRangeLabel, activityRef, activitySeqLabel } from "./activity.js";
 
@@ -33,7 +39,7 @@ const frames = new WeakMap();
 /** The signature of a row's rendered content, and the list's rows, so unchanged rows are kept. */
 const rowSignatures = new WeakMap();
 
-const timeText = (iso) => formatClockSeconds(msOf(iso));
+const timeText = (iso) => formatEventTime(msOf(iso));
 
 const classOf = (node, name) => typeof node.className === "string" && node.className.split(" ").includes(name);
 const removeClass = (node, name) => {
@@ -91,6 +97,16 @@ function seqCell(row, runId, actions) {
   });
 }
 
+/** The head line of a row: the time, the event number, its marks, and the type code at the right edge (CSS). */
+const headLine = (row, runId, lang, actions, ts) => h(
+  "div",
+  { class: "act-meta" },
+  h("span", { class: "act-time", text: timeText(ts) }),
+  seqCell(row, runId, actions),
+  tagNodes(row, lang),
+  h("span", { class: "act-code", text: row.code }),
+);
+
 const tagNodes = (row, lang) => [
   row.seqState === "missing" ? h("span", { class: "tag", text: t(lang, "at.noSeq") }) : null,
   row.seqState === "conflict" ? h("span", { class: "tag tag-warn", text: t(lang, "sb.a.seqConflict") }) : null,
@@ -104,7 +120,7 @@ function messageBody(row, lang, actions) {
   return h(
     "div",
     { class: "act-msg" },
-    lines.map((line) => h("div", { class: "act-line", text: line })),
+    renderMarkdown(lines.join("\n"), h),
     row.truncated || total > lines.length
       ? h(
         "button",
@@ -229,7 +245,7 @@ function fullBlock(row, lang, actions) {
   return h(
     "div",
     { class: "act-full-block" },
-    h("pre", { class: "act-pre mono act-full-text", text: full.text }),
+    row.code === "MSG" ? renderMarkdown(full.text, h) : h("pre", { class: "act-pre mono act-full-text", text: full.text }),
     fullPager(row, lang, actions),
   );
 }
@@ -283,14 +299,14 @@ function displayOrder(rows) {
 // ===== rows =====
 
 function rowSignature(row, lang) {
-  return JSON.stringify([row, lang]);
+  return JSON.stringify([row, lang, new Date().toDateString()]); // the day: a time shows its date once it is not today
 }
 
 function eventRow(row, runId, lang, actions, fresh) {
   return h(
     "li",
     { class: `act-row${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-meta" }, seqCell(row, runId, actions), h("span", { class: "act-time", text: timeText(row.ts) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    headLine(row, runId, lang, actions, row.ts),
     h("div", { class: "act-body" }, eventBody(row, lang, actions)),
   );
 }
@@ -300,7 +316,7 @@ function stateRow(row, runId, lang, actions, fresh) {
   return h(
     "li",
     { class: `act-row act-state${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-meta" }, seqCell(row, runId, actions), h("span", { class: "act-time", text: timeText(row.ts) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    headLine(row, runId, lang, actions, row.ts),
     h("div", { class: "act-body" }, h("span", { text: label }), row.reason === null ? null : h("span", { class: "muted", text: ` · ${row.reason}` })),
   );
 }
@@ -309,7 +325,14 @@ function foldRow(row, lang, fresh) {
   return h(
     "li",
     { class: `act-row act-fold${fresh ? " act-in" : ""}`, "data-act-key": row.key, ...rangeAttrs(row) },
-    h("div", { class: "act-meta" }, h("span", { class: "act-seq mono", text: activityRangeLabel(row.fromSeq, row.toSeq) ?? "#?" }), h("span", { class: "act-time", text: timeText(row.fromTs) }), h("span", { class: "act-code", text: row.code }), tagNodes(row, lang)),
+    h(
+      "div",
+      { class: "act-meta" },
+      h("span", { class: "act-time", text: timeText(row.fromTs) }),
+      h("span", { class: "act-seq mono", text: activityRangeLabel(row.fromSeq, row.toSeq) ?? "#?" }),
+      tagNodes(row, lang),
+      h("span", { class: "act-code", text: row.code }),
+    ),
     h("div", { class: "act-body" }, h("span", { class: "act-fold-sum mono" }, chevron(false), h("span", { text: tn(lang, "sb.a.rtEvents", row.count) })), h("span", { class: "muted", text: ` · ${rtWord(row.status, lang)}` })),
   );
 }
@@ -452,6 +475,21 @@ function syncRows(frame, vm, lang, actions) {
   return changed;
 }
 
+/** 动 / 静: a mark of the list's state, not a switch. 动 does nothing when clicked; 静 does what the "N new" hint does. */
+function modeMark(vm, lang, actions) {
+  const moving = vm.following;
+  const tip = t(lang, moving ? "sb.a.mode.movingTip" : "sb.a.mode.stillTip");
+  return h("button", {
+    type: "button",
+    class: moving ? "act-mode" : "act-mode act-mode-still",
+    title: tip,
+    "aria-label": tip,
+    "data-fk": "act-mode",
+    on: { click: () => { if (!moving) actions.resumeActivity(); } },
+    text: t(lang, moving ? "sb.a.mode.moving" : "sb.a.mode.still"),
+  });
+}
+
 function filterRow(vm, lang, actions) {
   const buttons = [];
   for (const filter of ACTIVITY_FILTERS) {
@@ -464,7 +502,7 @@ function filterRow(vm, lang, actions) {
       text: t(lang, `sb.a.filter.${filter}`),
     }));
   }
-  return h("div", { class: "act-filter", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons);
+  return h("div", { class: "act-filter" }, h("div", { class: "act-filter-group", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons), modeMark(vm, lang, actions));
 }
 
 /** The children of the sticky stream bar (the bar itself is the tab's stable slot). */
@@ -474,8 +512,6 @@ function streamChildren(vm, lang, sui, actions) {
   // and a page that never scrolls, the way in is a click here (it is the same resume the "new events" button is).
   const showWaiting = !vm.following && (vm.replaced === true || vm.newCount > 0 || vm.newCountExact === false);
   return [
-    // The square repeats no words: the state word stands right beside it (aria-hidden).
-    h("span", { class: `act-follow${vm.following ? "" : " act-paused"}` }, h("span", { class: vm.following ? "sym sym-live" : "sym sym-paused", "aria-hidden": "true" }), h("span", { text: t(lang, vm.following ? "sb.a.following" : "sb.a.paused") })),
     showWaiting
       ? h("button", {
         type: "button",
@@ -549,7 +585,7 @@ function problemNode(vm, lang) {
 export function renderActivity(host, vm, lang, sui, actions) {
   const frame = ensureFrame(host);
   let changed = false;
-  changed = mount(frame.filter, JSON.stringify(["filter", vm.filter, lang]), () => [filterRow(vm, lang, actions)]) || changed;
+  changed = mount(frame.filter, JSON.stringify(["filter", vm.filter, vm.following, lang]), () => [filterRow(vm, lang, actions)]) || changed;
   const hidden = vm.filter !== "all" && vm.hiddenFiltered > 0
     ? h("p", { class: "muted act-hidden", text: t(lang, "sb.a.filtered", { n: vm.hiddenFiltered }) })
     : null;

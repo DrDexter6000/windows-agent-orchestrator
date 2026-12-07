@@ -39,7 +39,7 @@ const read = (...parts) => readFileSync(join(SRC, ...parts), "utf8");
 const readV2 = (name) => read("v2", name);
 
 const V2_JS = [
-  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
+  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
 ];
 const V2_FILES = ["index.html", "styles.css", ...V2_JS];
 const JS_TYPE = "text/javascript; charset=utf-8";
@@ -115,7 +115,7 @@ test("S3 the static table is a closed set: source routes, loaded names and the v
   const table = server.slice(server.indexOf("const STATIC_ASSETS"), server.indexOf("// Preload the fixed assets"));
   const routes = [...table.matchAll(/route: "([^"]+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(routes, [
-    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/detail.js", "/v2/i18n.js", "/v2/model.js", "/v2/sidebarview.js",
+    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/sidebarview.js",
     "/v2/store.js", "/v2/styles.css", "/v2/views.js", "/v2/workers.js", "/v2/workersview.js",
   ].sort(), "exactly the v2 routes; /v2/index.html is not a route and no legacy asset is served");
   // The loader is asked for exactly these file names (once each, however many routes share one).
@@ -1613,7 +1613,7 @@ const noopActions = () => {
     navigate: rec("navigate"), clearFilter: rec("clearFilter"), setLang: rec("setLang"), setTheme: rec("setTheme"), select: rec("select"),
     toggleLegacy: rec("toggleLegacy"), toggleResolved: rec("toggleResolved"), copyRef: rec("copyRef"),
     openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
-    setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"),
+    setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"), toggleDropdown: rec("toggleDropdown"), closeDropdown: rec("closeDropdown"),
     setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"),
   };
 };
@@ -1959,7 +1959,7 @@ test("V12 the lanes strip (real chain): one chip per listed lane, its running sq
   const zhKimi = byClass(byClass(zh, "lanes")[0], "lanechip").find((chip) => byTag(chip, "b")[0].textContent === "kimi");
   assert.match(byTag(zhKimi, "small")[0].textContent, /^限流 · 最近观测于 \d\d:\d\d$/);
 });
-test("V13 Workers page: the project filter chip shows the NAME, clears itself and survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
+test("V13 Workers page: the project trigger shows the NAME in the accent, its menu clears it, and it survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
   const slug = "acme-8629bc9a";
   const bodies = await chain(snapshotOf({ projects: [snapProject(slug, "Acme Agent")], runs: [snapRun("run_c", { project: { slug, name: "Acme Agent" } })] }));
   const net = netOf(bodies, ["workers"], model.INITIAL_NET, GEN_MS, slug);
@@ -1968,15 +1968,24 @@ test("V13 Workers page: the project filter chip shows the NAME, clears itself an
   const actions = noopActions();
   renderWorkersPage(root, vm, "en", actions);
   assert.equal(byClass(root, "placeholder").length, 0, "no placeholder line any more");
-  assert.equal(byClass(root, "chip")[0].textContent, "Project: Acme Agent✕");
-  byClass(root, "chip-x")[0].click();
+  const triggerOf = (r, key) => byClass(r, "wk-ddt").find((n) => n.getAttribute("data-fk") === "dd:" + key);
+  assert.equal(triggerOf(root, "project").textContent, "Acme Agent", "the NAME, not the slug");
+  assert.equal(triggerOf(root, "project").parent.getAttribute("data-set"), "true", "a chosen value outlines its trigger");
+  assert.equal(byClass(root, "chip").length, 0, "no chip with a cross any more");
+  const open = region();
+  renderWorkersPage(open, vm, "en", actions, "project");
+  const items = byClass(open, "wk-ddm")[0].children;
+  assert.deepEqual(items.map((n) => n.textContent), ["All projects", "Acme Agent"]);
+  assert.deepEqual(items.map((n) => n.getAttribute("aria-checked")), ["false", "true"], "the current value is marked");
+  items[0].click();
   assert.deepEqual(actions.calls.pop(), ["setFilter", "project", null]);
   const zh = region();
   renderWorkersPage(zh, vm, "zh", noopActions());
-  assert.equal(byClass(zh, "chip")[0].textContent, "项目：Acme Agent✕", "the filter survives the language switch");
+  assert.equal(triggerOf(zh, "project").textContent, "Acme Agent", "the filter survives the language switch");
   const bare = region();
   renderWorkersPage(bare, workersVmOf(netOf(bodies, ["workers"])), "en", noopActions());
-  assert.equal(byClass(bare, "chip").length, 0);
+  assert.equal(triggerOf(bare, "project").textContent, "Project");
+  assert.equal(triggerOf(bare, "project").parent.getAttribute("data-set"), null);
 });
 
 test("V14 messages: loading, no token, rejected token, unreachable — as text, in both languages", () => {
@@ -2205,7 +2214,7 @@ test("G5 the token never reaches the page, a URL, a log, a message or storage ot
 });
 
 test("G6 DOM-free modules never touch the DOM or browser globals", () => {
-  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js"]) {
+  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js", "markdown.js"]) {
     assert.doesNotMatch(codeOf(name), /\b(document|window|navigator|localStorage|sessionStorage|location|history|fetch|setTimeout)\b/, name);
   }
   assert.doesNotMatch(codeOf("api.js"), /\b(document|window|navigator|localStorage|sessionStorage|location)\b/, "api.js talks through injected getters");
@@ -2446,7 +2455,7 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   // Cards, buttons, inputs: 1.5px borders; separators: 1px.
   assert.match(cssRule(".btn"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".chip"), /border:\s*1\.5px solid var\(--line2\)/);
-  assert.match(cssRule(".wk-select, .wk-search"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".wk-search"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".proj"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".card"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".rows"), /border:\s*1\.5px solid var\(--line2\)/);
@@ -2463,7 +2472,10 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   for (const selector of [".card", ".rows", ".panel", ".lanes", ".proj", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
-  assert.doesNotMatch(css, /box-shadow|text-shadow|drop-shadow/);
+  // The one exception: the floating filter menu (236c) — a single shadow tier, drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
+  assert.equal(css.match(/box-shadow/g).length, 1, "and it is the only box-shadow in the sheet");
   // The only gradients are the grid lines and the skeleton's sweep band (both drawn with variables).
   const gradients = [...css.matchAll(/linear-gradient\(([^;)]*)/g)].map((m) => m[1]);
   assert.ok(gradients.every((g) => g.includes("var(--")), `every gradient draws with variables (${gradients.length})`);
@@ -2500,7 +2512,7 @@ test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px t
   for (const tab of ["activity", "deliverable", "brief"]) {
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\] \\.hl`));
   }
-  assert.match(css, /\.fchip\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--accent\)/s, "the History chips carry the picked state in CSS");
+  assert.match(css, /\.wk-dd\[data-set="true"\] \.wk-ddt\s*\{[^}]*border-color:\s*var\(--accent-line\)/s, "a History trigger with a value carries the accent outline in CSS");
   assert.doesNotMatch(css, /text-align:\s*justify/, "no justified text");
   assert.doesNotMatch(css, /:lang\(|\[lang/, "one layout for both languages: no per-language rules");
 });
@@ -2647,7 +2659,7 @@ test("G20 the theme: dark is the default and every failure's fallback; the choic
   assert.match(app, /document\.documentElement\.setAttribute\("data-theme", state\.theme\)/);
   assert.match(app, /renderTopbar\([^;]*state\.theme[^;]*\);/, "the bar is drawn for the current theme (the call carries state.theme)");
   // The DOM-free modules stay DOM-free (i18n gained the theme helpers; G6 re-runs over all of them).
-  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js"]) {
+  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js", "markdown.js"]) {
     assert.doesNotMatch(codeOf(name), /\b(document|window|navigator|localStorage|sessionStorage|location|history|fetch|setTimeout)\b/, name);
   }
 });

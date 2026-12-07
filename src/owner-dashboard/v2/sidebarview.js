@@ -18,6 +18,7 @@ import { dialNode, stageTrack } from "./views.js";
 import { formatAgo, formatDuration, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { renderActivity } from "./activityview.js";
+import { renderMarkdown } from "./markdown.js";
 
 /**
  * The stage track's cells whose mark changed since the last draw (done / current / bad / ended):
@@ -385,7 +386,7 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
 function briefNodes(vm, lang) {
   if (!vm.brief.present) return [h("p", { class: "empty", text: t(lang, "sb.brief.missing") })];
   return [
-    h("pre", { class: "sb-text" }, vm.brief.text),
+    renderMarkdown(vm.brief.text, h),
     vm.brief.truncated ? h("p", { class: "muted", text: t(lang, "sb.brief.cut", { n: vm.brief.keptChars, total: vm.brief.totalChars }) }) : null,
   ];
 }
