@@ -91,16 +91,16 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 
 - 每个运行目录一个常驻实例。`wao dashboard` 先核对已在跑的实例：协议、pid 与创建时间、端口归属、`/health` 的 nonce、运行目录，全对就复用；没有或确定已失效才经 WMI 拉起。命令随即退出，实例留在后台；不开机自启，不闲置退出。看板覆盖运行目录里的全部项目，打开落在"现在"页；`--cwd` 保留兼容，不再起作用；运行目录要已存在。
 - 经全局 `wao` 调用时，看板读取的 run 目录从受信安装根解析（见[安装与配置](install.md)「安装本工具」一节的受信安装根段），不会静默落到当前目录的 `runs/`；显式 `--run-dir` 照原样使用。
-- 打开的链接是 `http://127.0.0.1:<port>/v2/#code=<一次性码>`（URL 只作为结构化 argv 交给系统默认处理器，不经 shell）。码 60 秒内有效、只能用一次；页面先清掉片段，再凭码换会话令牌（24 小时，实例重启即失效）。过期就再运行一次 `wao dashboard`。`--no-open` 或打开失败时把链接打印一次。
-- `status` 打印 pid、端口、启动时间、协议、build 与健康，不打印码与令牌。`stop` 请实例自己退出，10 秒没退出就如实报错，不强杀、不删记录。`restart` 确认旧实例退出后才拉起。实例运行的代码与当前不同时，`wao dashboard` 提示 restart。
+- 打开的链接是 `http://127.0.0.1:<port>/v2/#key=<口令>`（URL 只作为结构化 argv 交给系统默认处理器，不经 shell）。每个运行目录一个长期口令；页面先清掉片段，再把口令存进 `localStorage`，本机浏览器、书签都能用，重启不失效。端口或口令变了就提示旧书签作废；`--rotate-link` 换口令，旧的立刻失效。`--no-open` 或打开失败时把链接打印一次。
+- `status` 打印 pid、端口、启动时间、协议、build 与健康，不打印口令。`stop` 请实例自己退出，10 秒没退出就如实报错，不强杀、不删记录。`restart` 确认旧实例退出后才拉起。实例运行的代码与当前不同时，`wao dashboard` 提示 restart。
 - 状态放在 `%LOCALAPPDATA%\wao\dashboard\` 下每个运行目录一个子目录，目录只许当前用户访问，核对不过就拒绝使用。
-- 已接受的瞬时本机暴露：一次性码会出现在 `rundll32` 打开器的命令行和浏览器的这一条历史里。同一 Windows 账户下的程序不防。
+- 已接受的本机暴露：口令会出现在 `rundll32` 打开器的命令行、浏览器历史和书签里，换口令之前都能反复使用。同一 Windows 账户下的程序不防。
 - 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
 - `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
-看板三页：现在、全景、历史，中英文。看板不催人："等主控处理"只列交付了或出了状况、等主控收尾的事，橙色只给服务端的待拍板事项。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面经 `/api/session` 兑换启动码，此外只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
+看板三页：现在、全景、历史，中英文。看板不催人："等主控处理"只列交付了或出了状况、等主控收尾的事，橙色只给服务端的待拍板事项。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
 
-安全边界：loopback + 会话令牌 + GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；启动码只走 URL 片段与兑换请求的 `Authorization` 头，会话令牌只存 `sessionStorage`，都不进 query/server log/localStorage。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
+安全边界：loopback + Host + bearer 口令 + `Sec-Fetch-Site` + GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；口令只走 URL 片段、`Authorization` 头与 `localStorage`，不进 query 与 server log。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
 
 ## worktree 清理失败（Permission denied）
 
