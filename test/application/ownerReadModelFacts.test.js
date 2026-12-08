@@ -44,6 +44,8 @@ import {
   OWNER_CONSULT_Q1_VALUES,
   createOwnerReadModel,
 } from "../../src/application/ownerReadModel.js";
+// 第 244 批：关线之后旧轮次不能又冒出"等主控"——从转录事件出发断言事项推导。
+import { deriveOwnerAttention } from "../../src/application/ownerAttention.js";
 import { diagnoseFailure, diagnoseFailureWithBasis } from "../../src/diagnosis.js";
 import { validateDeliveryFacts } from "../../src/transcript.js";
 import { execGitReadOnly, listRunBranchRunIds, RUN_BRANCH_GIT_TIMEOUT_MS } from "../../src/application/runBranches.js";
@@ -1608,6 +1610,191 @@ test("谱系：同一转录里声明了互相矛盾的谱系根 → 根为 null 
       "supersededByRunId",
     ]) {
       assert.equal(bad[key], null, `读不到的运行：${key} 为 null（不当作"没有"）`);
+    }
+  } finally {
+    s.cleanup();
+  }
+});
+
+// ===== 4b. 第 244 批：关线之后旧轮次不再冒出"等主控"（从转录事件出发） =====
+
+/**
+ * 现场里的一轮：派发头（续修时带根与父）→ 起跑 → 终态；交付轮次补 created / passed，
+ * 被收下的那一轮补 accepted。事件形状与上面的 lineageRun 一致（session_reuse
+ * turn:first / resume），只是收口与裁决的时刻由调用方定。
+ */
+function lineageRound(runId, { project = ALPHA, root = null, parent = null, at, decideAt = null }) {
+  const b = builder(runId);
+  head(b, {
+    at,
+    deliveryRequested: true,
+    project,
+    continuation: root === null ? null : { parentRunId: parent, rootRunId: root },
+  });
+  working(b, { at: at + 3000 });
+  b.clock(at + 3500).add("run.session_reuse", { mode: "run_lineage", turn: root === null ? "first" : "resume", rootRunId: root ?? runId });
+  terminal(b, { at: at + 5000 });
+  created(b, at + 6000, runId);
+  outcome(b, at + 7000, runId, "passed");
+  if (decideAt !== null) decide(b, decideAt, runId, "accepted", "passed");
+  return b;
+}
+
+/** 现场里的空 diff 那一轮：续修头 + 失败终态 + 绑定本 runId 的打包失败（没有交付提交）。 */
+function emptyDiffRound(runId, { project = ALPHA, root, parent, at }) {
+  const b = builder(runId);
+  head(b, { at, deliveryRequested: true, project, continuation: { parentRunId: parent, rootRunId: root } });
+  working(b, { at: at + 3000 });
+  b.clock(at + 3500).add("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: root });
+  terminal(b, { at: at + 5000, state: "failed", error: "no changes" });
+  b.clock(at + 6000).add("run.delivery_failed", { deliveryCode: "empty_diff" });
+  return b;
+}
+
+test("第 244 批（从转录事件出发）：根 → 续修各轮 → 一轮被收下 → 下一轮 empty_diff 失败 → 根转录 run.lineage_closed 后，旧轮次的 awaiting_decision 与那一轮的 failed 全部按 lineage_closed 了结；谱系没关的对照仍按 superseded", async () => {
+  const s = makeStore();
+  try {
+    const HOUR_MS = 60 * 60 * 1000;
+    // 仓库预检只看 <key>/.git；分支集合与祖先判定走注入缝（那不是本用例的对象）。
+    const repo = join(s.base, "repo-lineage-close");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const alpha = { ...ALPHA, key: repo };
+    s.writeProject(alpha);
+    const put = (runId, events) => s.write(s.bucket(alpha.slug), runId, events);
+
+    const ROOT = "run_lc_root";
+    const OLD = ["run_lc_r2", "run_lc_r3"];
+    const ACC = "run_lc_acc";
+    const BAD = "run_lc_bad";
+    const ROOT_OPEN = "run_lo_root";
+    const CHILD_OPEN = "run_lo_child";
+    const CLOSED_AT = T0 + 30 * 60 * 1000; // NOW 前 1.5 小时：在 24 小时窗口内
+    const DECIDED_AT = T0 - HOUR_MS; // 被收下的那一轮：NOW 前 2 小时
+
+    // 现场那条线：根 → 两轮续修（都还在等裁决）→ 一轮被收下 → 下一轮空 diff 失败。
+    const root = lineageRound(ROOT, { project: alpha, at: T0 - 6 * HOUR_MS });
+    root.clock(CLOSED_AT).add("run.lineage_closed", { rootRunId: ROOT, reason: "lead closed", reasonSha256: "b".repeat(64) });
+    put(ROOT, root.events);
+    put(OLD[0], lineageRound(OLD[0], { project: alpha, root: ROOT, parent: ROOT, at: T0 - 5 * HOUR_MS }).events);
+    put(OLD[1], lineageRound(OLD[1], { project: alpha, root: ROOT, parent: OLD[0], at: T0 - 4.5 * HOUR_MS }).events);
+    put(ACC, lineageRound(ACC, { project: alpha, root: ROOT, parent: OLD[1], at: T0 - 4 * HOUR_MS, decideAt: DECIDED_AT }).events);
+    put(BAD, emptyDiffRound(BAD, { project: alpha, root: ROOT, parent: ACC, at: T0 - HOUR_MS }).events);
+    // 对照：同形一条线，但没关线——被收下的后代照旧把祖先标成被取代。
+    put(ROOT_OPEN, lineageRound(ROOT_OPEN, { project: alpha, at: T0 - 6 * HOUR_MS }).events);
+    put(CHILD_OPEN, lineageRound(CHILD_OPEN, { project: alpha, root: ROOT_OPEN, parent: ROOT_OPEN, at: T0 - 4 * HOUR_MS, decideAt: T0 - 2 * HOUR_MS }).events);
+
+    // 分支观测走注入缝：这几轮的 wao/<runId> 都在（交付类事项的前提），祖先判定一律"不是祖先"。
+    const waoRefs = [ROOT, ...OLD, ACC, ROOT_OPEN, CHILD_OPEN].map((id) => `refs/heads/wao/${id}`).join("\n");
+    const MAIN = "a".repeat(40);
+    const execGit = (args) => {
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return waoRefs;
+      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${MAIN}\u0000\n`;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const { io } = countingIo({ execGit });
+    const model = createOwnerReadModel({ runDir: s.runDir, io, nowFn: () => NOW });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+
+    // —— 夹具前提（谱系关闭本身的事实）——
+    const isoClosed = iso(CLOSED_AT);
+    assert.equal(runOf(snap, ROOT).lineageClosedAt, isoClosed, "根自己的转录里有那条关线事件");
+    for (const runId of [...OLD, ACC, BAD]) {
+      assert.equal(runOf(snap, runId).lineageClosedAt, isoClosed, `${runId} 从根转录取到关线时刻`);
+    }
+    assert.equal(runOf(snap, ROOT).supersededByRunId, null, "关线后不再派生'被取代'（lineageSupersession 条件 4，未动）");
+    assert.equal(runOf(snap, ROOT_OPEN).supersededByRunId, CHILD_OPEN, "对照：谱系没关时照旧派生'被取代'");
+    assert.deepEqual(runOf(snap, BAD).failure, { category: "delivery_packaging_failed", code: "empty_diff" }, "夹具前提：现场里的 empty_diff 失败");
+
+    // —— 事项推导：关线后这条线不再有任何未了结事项；旧轮次按 lineage_closed 了结 ——
+    const attention = deriveOwnerAttention(snap, { now: NOW });
+    const lineageRunIds = new Set([ROOT, ...OLD, ACC, BAD]);
+    const pending = [...attention.decide, ...attention.anomalies]
+      .filter((item) => item.runIds.some((runId) => lineageRunIds.has(runId)));
+    assert.deepEqual(pending, [], "关线后这条线没有任何未了结事项（第 244 批的现场：旧轮次全变回 open）");
+    assert.deepEqual(attention.counts.decide, { open: 0, unknown: 0 }, "等主控件数为 0");
+
+    const resolved = new Map(attention.resolved.map((item) => [item.id, item]));
+    for (const runId of [ROOT, ...OLD]) {
+      const item = resolved.get(`awaiting_decision:${runId}`);
+      assert.ok(item, `${runId} 的 awaiting_decision 应已了结`);
+      assert.equal(item.state, "resolved");
+      assert.equal(item.resolution, "lineage_closed");
+      assert.equal(item.resolvedAt, isoClosed);
+      assert.deepEqual(item.evidence.at(-1), { runId: ROOT, at: isoClosed, seq: null }, "证据是根转录里的那条关线事件");
+    }
+    const failed = resolved.get(`failed:${BAD}`);
+    assert.ok(failed, "empty_diff 那一轮的 failed 也应了结");
+    assert.equal(failed.state, "resolved");
+    assert.equal(failed.resolution, "lineage_closed");
+    assert.equal(failed.resolvedAt, isoClosed);
+    // 已有的了结方式照旧优先：被收下的那一轮仍然是 decided。
+    assert.equal(resolved.get(`awaiting_decision:${ACC}`)?.resolution, "decided", "已有的了结方式（裁决）照旧优先");
+
+    // —— 对照：谱系没关时行为不变（旧轮次照旧按 superseded 了结）——
+    const openRoot = resolved.get(`awaiting_decision:${ROOT_OPEN}`);
+    assert.ok(openRoot, "对照：谱系没关时旧轮次的等待事项照旧出现在已了结栏");
+    assert.equal(openRoot.resolution, "superseded");
+    assert.equal(openRoot.resolvedAt, iso(T0 - 2 * HOUR_MS), "superseded 取取代者的裁决时间");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("第 244 批续修（从转录事件出发）：关线之后才开的一轮不按 lineage_closed 了结——快照仍贴着根上的关线时间，但它的等待事项照常待主控；关线前的轮次照旧了结", async () => {
+  const s = makeStore();
+  try {
+    const HOUR_MS = 60 * 60 * 1000;
+    const repo = join(s.base, "repo-lineage-close-after");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const alpha = { ...ALPHA, key: repo };
+    s.writeProject(alpha);
+    const put = (runId, events) => s.write(s.bucket(alpha.slug), runId, events);
+
+    const ROOT = "run_ca_root";
+    const OLD = "run_ca_old";
+    const LATE = "run_ca_late";
+    // 关线在 NOW 前 14 小时；关线 10 小时后才开的一轮（NOW 前 4 小时，极短窗口里挤进来的那种）。
+    const CLOSED_AT = T0 - 12 * HOUR_MS;
+    const LATE_AT = CLOSED_AT + 10 * HOUR_MS;
+    const root = lineageRound(ROOT, { project: alpha, at: T0 - 18 * HOUR_MS });
+    root.clock(CLOSED_AT).add("run.lineage_closed", { rootRunId: ROOT, reason: "lead closed", reasonSha256: "b".repeat(64) });
+    put(ROOT, root.events);
+    // 关线前就开的一轮：交付在关线前近 3 小时就收口。
+    put(OLD, lineageRound(OLD, { project: alpha, root: ROOT, parent: ROOT, at: T0 - 15 * HOUR_MS }).events);
+    // 关线之后才开的一轮：读模型仍把根上的关线时间原样贴给它。
+    put(LATE, lineageRound(LATE, { project: alpha, root: ROOT, parent: OLD, at: LATE_AT }).events);
+
+    const waoRefs = [ROOT, OLD, LATE].map((id) => `refs/heads/wao/${id}`).join("\n");
+    const MAIN = "a".repeat(40);
+    const execGit = (args) => {
+      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return waoRefs;
+      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${MAIN}\u0000\n`;
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw Object.assign(new Error("not an ancestor"), { code: 1 });
+      throw new Error(`unexpected git call: ${args.join(" ")}`);
+    };
+    const { io } = countingIo({ execGit });
+    const model = createOwnerReadModel({ runDir: s.runDir, io, nowFn: () => NOW });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+
+    // 夹具前提：快照确实把根上的关线时间贴给了关线之后才开的那一轮，且它的开始时间在关线之后。
+    const isoClosed = iso(CLOSED_AT);
+    assert.equal(runOf(snap, LATE).lineageClosedAt, isoClosed, "读模型不区分开线先后，照贴关线时间");
+    assert.equal(runOf(snap, LATE).startedAt, iso(LATE_AT + 1000), "这一轮是关线之后才开始的（run.started 在派发头后 1 秒）");
+
+    const attention = deriveOwnerAttention(snap, { now: NOW });
+    const pending = [...attention.decide, ...attention.anomalies];
+    assert.deepEqual(pending.map((item) => [item.id, item.state]), [["awaiting_decision:run_ca_late", "open"]],
+      "关线之后才开的一轮：等待事项照常在待处理栏，不被当成已关线了结");
+    const resolved = new Map(attention.resolved.map((item) => [item.id, item]));
+    assert.equal(resolved.get(`awaiting_decision:${LATE}`), undefined, "不了结，也不进已了结栏");
+    for (const runId of [ROOT, OLD]) {
+      const item = resolved.get(`awaiting_decision:${runId}`);
+      assert.ok(item, `${runId} 是关线前就有的轮次：照旧了结`);
+      assert.equal(item.resolution, "lineage_closed");
+      assert.equal(item.resolvedAt, isoClosed);
     }
   } finally {
     s.cleanup();

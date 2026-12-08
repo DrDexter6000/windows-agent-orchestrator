@@ -31,6 +31,8 @@ import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import * as views236 from "../../src/owner-dashboard/v2/views.js";
 import { renderSidebar } from "../../src/owner-dashboard/v2/sidebarview.js";
+// 第 244 批：关线之后的现场快照（全景测试共用同一份夹具）。
+import { closedLineageSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -2347,4 +2349,27 @@ test("X4i (240f, Owner's regression) a review-only row with two or more reviewer
   const mapTitle = (runId) => find(mapRoot, (node) => node.getAttribute("data-fk") === `pz:${runId}`)[0].getAttribute("title");
   assert.match(mapTitle(pairTask.runId), /会审 · 2 人/, "the map's two-reviewer line names the review");
   assert.match(mapTitle(soloTask.runId), /Fable/, "the map's one-reviewer line names the lane");
+});
+
+// =====================================================================
+// 第 244 批 — 关线之后，旧轮次不能又在"此刻"页"等主控"
+// =====================================================================
+
+test("第 244 批（242b 现场）：谱系已关、没有未了结事项 → 此刻页不再算'在动'，不进等待 / 处理中 / 刚结束；历史页仍有这几轮", async () => {
+  const bodies = await chain(closedLineageSnapshot());
+  const vm = await nowVmOf({ bodies });
+  assert.equal(vm.active.entries.length, 0, "不再算'在动'");
+  assert.equal(vm.wait.total, 0, "不再'等主控'");
+  assert.equal(vm.handling.total, 0, "也没有'主控在处理'");
+  assert.equal(vm.recent.entries.length, 0, "都结束超过 2 小时：不在'刚结束'");
+  assert.equal(vm.starting.count, 0);
+  // 画出来也没有这件事的卡。
+  const root = region();
+  renderMain(root, vm, "zh", ui236(), recorder());
+  assert.deepEqual(secTitles(root), ["Worker 车道"], "只剩车道一节，没有任务节");
+  // 历史页（同一份 rows）仍有这条线的各轮。
+  const history = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  const entry = history.finished.entries.find((row) => row.runIds.includes("run_ln1"));
+  assert.ok(entry, "历史页仍列着这件事");
+  assert.deepEqual(entry.runIds.slice().sort(), ["run_ln1", "run_ln2", "run_ln3", "run_ln4"]);
 });

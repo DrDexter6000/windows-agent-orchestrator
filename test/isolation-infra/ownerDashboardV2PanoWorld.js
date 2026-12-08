@@ -155,3 +155,46 @@ export function taskSnapshot() {
   return snapshotOf({ runs, consults, projects: [snapProject("shop-api"), snapProject("docs-site")] });
 }
 
+/**
+ * 第 244 批的现场（第 242b 那条线）：根 → 两轮续修（都还在等裁决）→ 一轮被收下 → 下一轮空 diff
+ * 失败；根转录已关线（各运行的 lineageClosedAt 都是那条事件的时间）。关线后旧轮次的 awaiting_decision
+ * 与空 diff 那一轮的 failed 都按 lineage_closed 了结：全景 / 此刻都不该再画它。
+ */
+export function closedLineageSnapshot() {
+  const closedAt = ago(HOUR);
+  const round = (runId, over) => snapRun(runId, { deliveryRequested: true, lineageClosedAt: closedAt, ...over });
+  const runs = [
+    round("run_ln1", {
+      title: "Fix login timeout", startedAt: ago(7 * HOUR), terminalAt: ago(6 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(5 * HOUR), settledSeq: 21 }),
+    }),
+    round("run_ln2", {
+      title: "Fix login timeout, round 2", lineageRootRunId: "run_ln1", parentRunId: "run_ln1",
+      startedAt: ago(5 * HOUR), terminalAt: ago(4.5 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("2"), settledAt: ago(4 * HOUR), settledSeq: 22 }),
+    }),
+    round("run_ln3", {
+      title: "Fix login timeout, round 3", lineageRootRunId: "run_ln1", parentRunId: "run_ln2",
+      startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("3"), settledAt: ago(3 * HOUR), acceptance: { status: "accepted", decidedAt: ago(2.5 * HOUR), decidedSeq: 23 } }),
+    }),
+    round("run_ln4", {
+      title: "Fix login timeout, smoke", lineageRootRunId: "run_ln1", parentRunId: "run_ln3",
+      startedAt: ago(3 * HOUR), terminalAt: ago(2.5 * HOUR), state: "failed",
+      failure: { category: "delivery_packaging_failed", code: "empty_diff" },
+      // 空 diff 打包失败：收口判定 settled / packaging_failed，没有提交、没有验证、没有分支。
+      delivery: snapDelivery({
+        settlement: { status: "settled", reason: "packaging_failed" },
+        commit: null,
+        changedCount: null,
+        verification: null,
+        acceptance: { status: null, decidedAt: null, decidedSeq: null },
+        settledAt: ago(2.5 * HOUR),
+        packagingFailure: "empty_diff",
+        branchPresent: false,
+      }),
+    }),
+  ];
+  return snapshotOf({ runs });
+}
+

@@ -28,7 +28,7 @@ import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import { DIAGNOSIS_CATEGORIES } from "../../src/diagnosis.js";
-import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, closedLineageSnapshot, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
@@ -1186,4 +1186,28 @@ test("W1b (Owner 240b, moved 242b) the expanded project's spine is gold, and it 
   assert.doesNotMatch(CSS, /\.pz-dens\s+\.pz-task::before/, "the folded line has no spine at all");
   // The gutter the old margins had to leave room for is gone from the whole drawing.
   assert.doesNotMatch(CSS.slice(CSS.indexOf("237 — the platform map")), /--gut/, "no gutter variable is left in the map's rules");
+});
+
+// =====================================================================
+// 第 244 批 — 关线之后，旧轮次不能又在全景上"等主控"（第 242b 的现场）
+// =====================================================================
+
+test("第 244 批（242b 现场）：一条线关掉以后——旧轮次的待裁决与空 diff 失败都了结，全景不画它，历史页仍列着", async () => {
+  const bodies = await chain(closedLineageSnapshot());
+  // 服务端：谱系已关，这条线没有任何未了结事项；旧的待裁决与 failed 都按 lineage_closed 了结。
+  assert.deepEqual(bodies.attention.decide, []);
+  assert.deepEqual(bodies.attention.anomalies, []);
+  const resolutions = new Map(bodies.attention.resolved.map((item) => [item.id, item.resolution]));
+  for (const id of ["awaiting_decision:run_ln1", "awaiting_decision:run_ln2", "failed:run_ln4"]) {
+    assert.equal(resolutions.get(id), "lineage_closed", id);
+  }
+  // 全景：这件事不再算"在动"，一张轨道都不画（不是橙色"等主控"）。
+  const vm = await mapVm(bodies);
+  assert.equal(vm.taskCount, 0, "没有在动的事");
+  assert.deepEqual(vm.projects, [], "项目卡里没有这条线的轨道");
+  // 历史页的同一份 rows 里还有这几轮（交给历史页显示）。
+  const historyRunIds = new Set((bodies.workers.workers ?? []).map((row) => row.runId));
+  for (const runId of ["run_ln1", "run_ln2", "run_ln3", "run_ln4"]) {
+    assert.ok(historyRunIds.has(runId), `${runId} 在历史页`);
+  }
 });

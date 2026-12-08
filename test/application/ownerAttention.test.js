@@ -2034,11 +2034,154 @@ test("C lineage_closed: 根转录里有 run.lineage_closed → 谱系里各运�
   assert.deepEqual(old.resolved, []);
 });
 
-test("C 交付类事项不受谱系关闭影响（第 120 批的规矩不变）: lineage_closed 只了结 failed", () => {
+test("C 第 244 批：谱系已关 → 谱系里各运行的 awaiting_decision 按 lineage_closed 了结，resolvedAt 取关线事件的时间", () => {
+  const closedAt = ago(HOUR);
   const out = derive(snapshot([
-    run({ runId: "run_rev", lineageClosedAt: ago(HOUR), delivery: undecided(null) }),
+    run({ runId: "run_root", lineageRootRunId: "run_root", lineageClosedAt: closedAt, delivery: delivered({ settledAt: ago(4 * HOUR) }) }),
+    run({ runId: "run_child", lineageRootRunId: "run_root", lineageClosedAt: closedAt, delivery: delivered({ settledAt: ago(4 * HOUR) }) }),
   ]));
-  assert.deepEqual(ids(out.decide), ["awaiting_decision:run_rev"], "交付还等裁决：谱系关闭不替主控记收下");
+  assert.deepEqual(ids(out.decide), [], "关线后旧轮次不再等主控（第 244 批的现场：1–11 轮全变回 open）");
+  assert.deepEqual(out.resolved.map((item) => [item.id, item.state, item.resolution, item.resolvedAt]), [
+    ["awaiting_decision:run_child", "resolved", "lineage_closed", closedAt],
+    ["awaiting_decision:run_root", "resolved", "lineage_closed", closedAt],
+  ]);
+  for (const item of out.resolved) {
+    assert.deepEqual(item.evidence.at(-1), { runId: "run_root", at: closedAt, seq: null }, "证据是根转录里的那条关线事件");
+  }
+  assert.deepEqual(out.counts.decide, { open: 0, unknown: 0 });
+});
+
+test("C 第 244 批：谱系已关 → 交付验证失败 / 验证长期没结果 / 收口不清 / 会审分裂同样按 lineage_closed 了结", () => {
+  const closedAt = ago(HOUR);
+  const closedRun = (over) => run({ lineageRootRunId: "run_root", lineageClosedAt: closedAt, ...over });
+  const out = derive(snapshot(
+    [
+      closedRun({ runId: "run_vf", delivery: fresh({ verification: FAILED_VERIFICATION }) }),
+      closedRun({
+        runId: "run_pending",
+        terminalAt: ago(3 * 24 * HOUR),
+        delivery: delivered({
+          verification: { status: "pending", reverify: NONE },
+          settlement: { status: "unsettled", reason: "verification_pending" },
+          settledAt: null,
+        }),
+      }),
+      closedRun({ runId: "run_amb", delivery: delivered({ settlement: { status: "undeterminable", reason: "delivery_facts_malformed" } }) }),
+      closedRun({ runId: "run_rev", delivery: fresh() }),
+    ],
+    [consult({ seats: [seat("run_s1", "PASS"), seat("run_s2", "FIX_FIRST")] })],
+  ));
+  assert.deepEqual(ids(out.decide), []);
+  assert.deepEqual(out.anomalies, []);
+  assert.deepEqual(out.resolved.map((item) => [item.id, item.resolution, item.resolvedAt]), [
+    ["consult_split:alpha:consult_1", "lineage_closed", closedAt],
+    ["delivery_ambiguous:run_amb", "lineage_closed", closedAt],
+    ["verification_failed:run_vf", "lineage_closed", closedAt],
+    ["verification_pending:run_pending", "lineage_closed", closedAt],
+  ]);
+  for (const item of out.resolved) {
+    assert.deepEqual(item.evidence.at(-1), { runId: "run_root", at: closedAt, seq: null }, "证据是根转录里的那条关线事件");
+  }
+});
+
+test("C 第 244 批：已有的了结方式优先，lineage_closed 排最后", () => {
+  const closedAt = ago(HOUR);
+  const closedRun = (runId, over) => run({ runId, lineageRootRunId: "run_root", lineageClosedAt: closedAt, ...over });
+  // 已裁决：decided 先说话（交付等了 3 小时才裁决，够格进"已了结"）。
+  const decided = derive(snapshot([closedRun("run_dec", {
+    delivery: delivered({ settledAt: ago(4 * HOUR), acceptance: { status: "accepted", decidedAt: closedAt } }),
+  })]));
+  assert.deepEqual(outcome(decided).resolved, [["awaiting_decision:run_dec", "decided", closedAt]]);
+  // 已被取代：superseded 先说话。
+  const superseded = derive(snapshot([
+    closedRun("run_sup", { delivery: delivered({ settledAt: ago(5 * HOUR) }), supersededByRunId: "run_next" }),
+    run({ runId: "run_next", lineageRootRunId: "run_root", delivery: delivered({ settledAt: ago(2 * HOUR), acceptance: { status: "accepted", decidedAt: closedAt } }) }),
+  ]));
+  assert.deepEqual(outcome(superseded).resolved, [["awaiting_decision:run_sup", "superseded", closedAt]]);
+  // 复验通过：reverify_passed 先说话。
+  const reverified = derive(snapshot([closedRun("run_rev", {
+    delivery: delivered({
+      verification: { status: "passed", reverify: { status: "complete", reason: "tooling_invalid" } },
+      settledAt: closedAt,
+    }),
+  })]));
+  assert.deepEqual(outcome(reverified).resolved, [["verification_failed:run_rev", "reverify_passed", closedAt]]);
+});
+
+test("C 第 244 批对照：谱系没关、有一轮已被收下 → 旧轮次照旧按 superseded 了结，行为不变", () => {
+  const out = derive(snapshot([
+    run({ runId: "run_root", delivery: delivered({ settledAt: ago(4 * HOUR) }), supersededByRunId: "run_child" }),
+    run({ runId: "run_child", lineageRootRunId: "run_root", delivery: delivered({ settledAt: ago(2 * HOUR), acceptance: { status: "accepted", decidedAt: ago(HOUR) } }) }),
+  ]));
+  assert.deepEqual(out.decide, []);
+  assert.deepEqual(out.resolved.map((item) => [item.id, item.resolution, item.resolvedAt]), [
+    ["awaiting_decision:run_root", "superseded", ago(HOUR)],
+  ], "被后代取代的旧轮次：解除方式仍是 superseded，不是 lineage_closed");
+});
+
+test("C 第 244 批续修：关线之后才开始的一轮不了结——awaiting_decision 照常等主控；关线前就有的轮次照旧按 lineage_closed 了结", () => {
+  // 关线 13 小时前。快照把根上的关线时间原样贴给这一谱系的每一轮（读模型不区分开线先后）。
+  const closedAt = ago(13 * HOUR);
+  const out = derive(snapshot([
+    // 关线前就开的一轮：交付在关线前 3 小时就收口（等过关线前的那 3 小时）。
+    run({
+      runId: "run_old", lineageRootRunId: "run_root", lineageClosedAt: closedAt,
+      startedAt: ago(17 * HOUR), terminalAt: ago(16.5 * HOUR),
+      delivery: delivered({ settledAt: ago(16 * HOUR) }),
+    }),
+    // 关线 10 小时后才开的一轮：它不是关线要结束的那件事，事项不能被当成已了结。
+    run({
+      runId: "run_after", lineageRootRunId: "run_root", lineageClosedAt: closedAt,
+      startedAt: ago(3 * HOUR), terminalAt: ago(2.9 * HOUR),
+      delivery: delivered({ settledAt: ago(2.5 * HOUR) }),
+    }),
+  ]));
+  assert.deepEqual(out.decide.map((item) => [item.id, item.state]), [["awaiting_decision:run_after", "open"]], "关线之后才开的一轮照常在待处理栏");
+  assert.deepEqual(out.resolved.map((item) => [item.id, item.resolution, item.resolvedAt]), [
+    ["awaiting_decision:run_old", "lineage_closed", closedAt],
+  ], "关线前就有的轮次照旧了结");
+});
+
+test("C 第 244 批续修：验证类 / failed / consult_split 走同一道防护；开始时间读不到时用事项开始的时间，都读不到就不了结", () => {
+  const closedAt = ago(13 * HOUR);
+  // 关线 10 小时之后才开始的一轮：快照仍带着根上的关线时间。
+  const afterClose = { lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) };
+  // 验证失败：关线之后才开始 → 事项照常等主控（不能了结在它开始之前）。
+  const vf = derive(snapshot([run({ runId: "run_vf", ...afterClose, delivery: delivered({ settledAt: ago(HOUR), verification: FAILED_VERIFICATION }) })]));
+  assert.deepEqual(outcome(vf).decide, [["verification_failed:run_vf", "open"]]);
+  assert.deepEqual(vf.resolved, []);
+  // failed：同一道防护。
+  const failed = derive(snapshot([failedRun({ runId: "run_bad", ...afterClose })]));
+  assert.deepEqual(outcome(failed).anomalies, [["failed:run_bad", "open"]]);
+  assert.deepEqual(failed.resolved, []);
+  // consult_split：被审运行在关线之后才开始 → 照常等主控。
+  const split = derive(snapshot(
+    [run({ runId: "run_rev", ...afterClose, delivery: fresh() })],
+    [consult({ seats: [seat("run_s1", "PASS"), seat("run_s2", "FIX_FIRST")] })],
+  ));
+  assert.deepEqual(outcome(split).decide, [["consult_split:alpha:consult_1", "open"]]);
+  assert.deepEqual(split.resolved, []);
+  // 这一轮开始的时间读不到：退回事项自己的开始时间（awaiting_decision 是 settledAt），晚于关线 → 不了结。
+  const fallback = derive(snapshot([run({
+    runId: "run_fb", lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: null,
+    delivery: delivered({ settledAt: ago(2.5 * HOUR) }),
+  })]));
+  assert.deepEqual(outcome(fallback).decide, [["awaiting_decision:run_fb", "open"]], "开始时间读不到时用事项开始的时间：晚于关线 → 不了结");
+  assert.deepEqual(fallback.resolved, []);
+  // 两个时间都读不到：说不清先后，按未了结显示（而不是悄悄了结）。
+  const unknown = derive(snapshot([run({
+    runId: "run_unk", lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: null,
+    delivery: delivered({ settledAt: null }),
+  })]));
+  assert.deepEqual(outcome(unknown).decide, [["awaiting_decision:run_unk", "unknown"]], "说不清先后就不了结");
+  assert.deepEqual(unknown.resolved, []);
+  // 关线时间本身读不出：同样不了结——不拿一个读不出的时刻去结束事项。
+  const badClose = derive(snapshot([run({
+    runId: "run_bc", lineageRootRunId: "run_root", lineageClosedAt: "not-a-time",
+    delivery: delivered({ settledAt: ago(2.5 * HOUR) }),
+  })]));
+  assert.deepEqual(outcome(badClose).decide, [["awaiting_decision:run_bc", "open"]]);
+  assert.deepEqual(badClose.resolved, []);
 });
 
 test("D 颜色与件数: decide 列表里 handling 非空的不计入件数；额度事项与 failed 照旧；'现在'页与全景读同一份分类", () => {
