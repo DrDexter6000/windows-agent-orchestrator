@@ -9,11 +9,15 @@
 // every later paste; the hashchange listener is installed before the first await, the key component is
 // cleared synchronously as the earliest step and the remaining page state is applied, then ONE data
 // request proves the key and only an accepted key is written into the browser's local storage. Each
-// handshake is sequenced: a late answer from an older one is discarded whole. A retired #code= /
-// #token= link is cleared without any exchange — a stored key is used silently, and only "no key at
-// all" shows the prompt. Then the page fragment (#now | #map | #hist — old links land on their new
-// page, batch 235a — with run=<runId> opening the detail on every page, and on History the filters),
-// then language and the "last visit" cut-off from the browser's local storage, then polling.
+// handshake is sequenced AND remembers the shared value it started with: an answer (200 or 401) is
+// committed only when it is still the latest handshake and the store still holds that same value —
+// otherwise it is discarded whole, so a late answer can never overwrite a newer key saved by another
+// tab. The handshake's own 401 never goes through the shared 401 callback; a pasted invalid link
+// leaves a working stored key alone (no clear, no prompt). A retired #code= / #token= link is cleared
+// without any exchange — a stored key is used silently, and only "no key at all" shows the prompt.
+// Then the page fragment (#now | #map | #hist — old links land on their new page, batch 235a — with
+// run=<runId> opening the detail on every page, and on History the filters), then language and the
+// "last visit" cut-off from the browser's local storage, then polling.
 //
 // The key lives in the browser's local storage: that is what makes ONE link work in any browser, any
 // tab and any bookmark. Every request reads the shared key at send time (never a cached copy), so a new
@@ -96,15 +100,18 @@ async function boot() {
    * remaining page state is applied; then:
    *   - a retired #code= / #token= link is NOT exchanged: a stored key is used silently (requests read
    *     it at send time), and only "no key at all" shows the prompt;
-   *   - a #key= link is proven with ONE data request. Only the latest handshake may commit; only a
-   *     real 401 (with the stored value still equal to the one this request carried) clears the store;
-   *     network / timeout / 5xx never clear anything and never claim the link is invalid.
+   *   - a #key= link is proven with ONE data request. The handshake remembers its sequence number AND
+   *     the shared stored value it started with; when the answer comes back it is committed ONLY when
+   *     it is still the latest handshake AND the store still holds that same value (another tab may
+   *     have stored a newer key meanwhile). Otherwise the answer is discarded whole — 200 or 401.
+   *     The handshake's own 401 never goes through the shared 401 callback.
    * @returns {Promise<boolean>} true when the fragment carried a link component
    */
   async function handleLinkFragment() {
     const info = splitKeyFromHash(window.location.hash);
     if (info === null) return false;
     const seq = ++handshakeSeq;
+    const storedAtStart = readStored(local, LINK_KEY_STORAGE_KEY);
     window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
     if (booted) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
     if (info.legacy) {
@@ -115,8 +122,10 @@ async function boot() {
       if (currentKey() === null) noKeyProblem();
       return true;
     }
-    const verified = await request("/api/overview", info.key);
+    // notifyUnauthorized:false —— 握手的 401 由下面这段在核对之后自己处理。
+    const verified = await request("/api/overview", info.key, null, { notifyUnauthorized: false });
     if (seq !== handshakeSeq) return true; // superseded by a newer handshake: discard the late answer whole
+    if (readStored(local, LINK_KEY_STORAGE_KEY) !== storedAtStart) return true; // another tab changed the shared key: discard
     if (verified.ok) {
       writeStored(local, LINK_KEY_STORAGE_KEY, info.key);
       if (!booted) return true; // the boot sequence decides the initial state from the store
@@ -126,9 +135,14 @@ async function boot() {
       return true;
     }
     if (verified.reason === "unauthorized") {
-      // 只有真的 401、并且存着的仍是这次带的值，才清。
-      if (readStored(local, LINK_KEY_STORAGE_KEY) === info.key) writeStored(local, LINK_KEY_STORAGE_KEY, "");
-      noKeyProblem();
+      // 只有真的 401、并且存着的仍是这次带的值，才清（并显示提示）。
+      if (storedAtStart === info.key) {
+        writeStored(local, LINK_KEY_STORAGE_KEY, "");
+        noKeyProblem();
+        return true;
+      }
+      // 粘贴的链接失效、但存储里还有别的可用口令：保持现状，继续用存储口令请求，不清屏、不出提示。
+      if (currentKey() === null) noKeyProblem();
       return true;
     }
     // 断线（网络/超时/5xx/404）：不删存储、不说链接无效——保持现状，照常显示断线。

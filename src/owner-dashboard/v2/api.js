@@ -284,8 +284,11 @@ export const authorizationHeader = (key) => `Bearer ${key}`;
  * { ok: true, response } or { ok: false, reason } with reason one of "unauthorized" | "notFound" |
  * "network" | "server". The signal is the caller's: a selection / filter change, the request
  * timeout, or — for the stream — the read timeout below. This is the one network call of the v2 code.
+ *
+ * `notify` (batch 241 rev): the shared 401 callback is NOT run for the link handshake — the handshake
+ * decides for itself, after it proved it is still the latest one and the shared store did not change.
  */
-async function get(path, token, accept, signal = null) {
+async function get(path, token, accept, signal = null, notify = true) {
   let response;
   try {
     response = await fetch(path, {
@@ -303,7 +306,9 @@ async function get(path, token, accept, signal = null) {
     // 241: the list polls, the detail, Activity, the full text, the image and the stream handshake
     // all share this one 401 branch. app.js decides whether to drop the stored key (only when the
     // value this request carried is still the stored one) and shows the fixed prompt.
-    try { onUnauthorized?.(token); } catch { /* 存储不可用就只当作没有 */ }
+    if (notify) {
+      try { onUnauthorized?.(token); } catch { /* 存储不可用就只当作没有 */ }
+    }
     return { ok: false, reason: "unauthorized" };
   }
   if (response.status === 404) return { ok: false, reason: "notFound" };
@@ -315,10 +320,11 @@ async function get(path, token, accept, signal = null) {
  * GET one of the JSON read routes. The result is { ok: true, body } or { ok: false, reason } with reason
  * one of "unauthorized" | "notFound" | "network" | "server". A route outside the closed set, the
  * image route and the stream route are refused before anything leaves the page.
+ * `options.notifyUnauthorized: false` is used by the link handshake only.
  */
-export async function request(path, token, signal = null) {
+export async function request(path, token, signal = null, options = {}) {
   if (!isDataPath(path) || path.startsWith("/api/artifact") || path.startsWith(STREAM_PATH)) throw new Error("request: path is not one of the dashboard routes");
-  const got = await get(path, token, "application/json", timedSignal(signal));
+  const got = await get(path, token, "application/json", timedSignal(signal), options.notifyUnauthorized !== false);
   if (!got.ok) return got;
   try {
     return { ok: true, body: await got.response.json() };

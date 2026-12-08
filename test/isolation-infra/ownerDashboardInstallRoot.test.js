@@ -190,8 +190,9 @@ function recordingControlIo(seen, instanceRunDir) {
     rotateLinkKey: async () => ({ key: "1e".repeat(32) }),
     inspectLinkKey: async () => ({ status: "ok", key: "0f".repeat(32) }),
     readLinkKey: async () => "0f".repeat(32),
-    readLastPort: async () => null,
-    writeLastPort: async () => {},
+    lockGeneration: () => "0123456789abcdef",
+    readLastPortRecord: async () => null,
+    writeLastPortRecord: async () => {},
     buildSnapshot: async () => instance.build,
   };
 }

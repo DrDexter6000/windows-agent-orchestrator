@@ -3,17 +3,21 @@
 // 第 145b 批（决定 0131 第 2 条；修正一、修正二改定）：`wao dashboard` 的拉起/复用/停机状态机。
 //
 // 第 241 批：认证从一次性启动码换成"每个运行目录一个长期链接口令"（dashboardLink.js）。
+// 第 241 批续修：换口令只在一条规则下发生（见下），并且只在启动锁内做。
 //   - 本状态机不再签发启动码，而是保证口令文件存在，并把当前口令交给命令层打印/打开；
-//   - 记住"最后一次成功发布的端口"（last-port.json，与 instance.json 分开）：不给 --port 时
-//     优先绑它；它监听失败（EADDRINUSE、EACCES/系统保留端口、别的 listen 错误）就退回随机端口；
-//   - 口令与端口（续修规则 3/4/8）：**起候选之前**（启动锁内）先决定端口，端口变了、上次端口
-//     读不出、或这次是随机端口，都先换口令再起候选——候选出生的那一刻起只认新口令；绑定记住的
-//     端口失败、改用随机端口重试之前同样先换口令；复用已在运行的实例不换口令；并发启动由启动锁
-//     串行化，一次端口变化只换一次；
-//   - 口令文件损坏（口径 2）：拉起/复用/重启时用换口令的同一条路径换成新的再发布链接（命令层
-//     明说"口令文件损坏，已换新口令"）；服务端读到损坏文件仍一律拒绝、绝不自己改文件；
-//   - 换口令（--rotate-link）在实例没运行时也能做；只有核验到有效实例和端口才打印完整链接，
-//     旧协议实例提示 restart。
+//   - 发布记录 last-port.json = 最近一次成功发布的端口 + 当时口令的指纹（sha256 前 16 位，不存口令）；
+//   - **起候选之前**（启动锁内；显式 --port 也读记录）：目标端口 == 记录端口、并且记录指纹 == 当前
+//     口令指纹 → 沿用；其余所有情况（记录缺失/读不出、端口不同、指纹对不上）都先换口令再起候选。
+//     文件缺失 → 原子创建；文件内容坏了 → 换口令修好；读取出错 → 固定 link_key_invalid（不换口令）；
+//   - **发布之后**：写入（端口 + 当前口令指纹）；发布用的（端口, 指纹）和发布前记录不一致时，命令层
+//     打印"旧书签作废，请用新链接"并说明原因（端口变了 / 口令换过了 / 口令文件损坏已换新）；
+//     记录写失败照旧说出来，下一次启动因记录缺失或指纹对不上而先换口令；
+//   - 换口令的提交（原子 rename）之前复核自己仍持有启动锁：失锁不提交，报 lock_taken_over；复用
+//     路径的损坏修复也拿同一把锁（两个并发复用者只修一次）；`--rotate-link` 同样走这把锁；
+//   - 复用已在运行的实例不因端口换口令；
+//   - 记住的端口监听失败（EADDRINUSE、EACCES/系统保留端口、别的 listen 错误）退回随机端口重试，
+//     换端口先换口令；显式 --port 不回退，错误文案给出 --port 0 的出口；
+//   - 其他启动失败按原因如实上报（首次启动 / --port 0 也不例外）。
 //
 // 流程（先读决策 0131 第 2 条与本批任务书）：
 //   1. 复用检查（不取锁）：instance.json 三态读取（不存在/读不出/在），在的话先取
@@ -83,12 +87,13 @@ import {
   removeLaunchLockIfGeneration,
   sweepStateDirLeftovers,
   writeStopRequest,
-  readLastPort,
-  writeLastPort,
+  readLastPortRecord,
+  writeLastPortRecord,
+  readLaunchLockGenerationSync,
   stateDirPresent,
 } from "./dashboardFiles.js";
 import { ensureDashboardStateDir, verifyDashboardStateDir } from "../application/dashboardAcl.js";
-import { ensureLinkKey, inspectLinkKey, readLinkKey, rotateLinkKey } from "./dashboardLink.js";
+import { ensureLinkKey, inspectLinkKey, keyFingerprint, readLinkKey, rotateLinkKey } from "./dashboardLink.js";
 import { probeProcessIdentity, listenerPidsOfPort } from "./dashboardWinFacts.js";
 import { buildSnapshotFromFacts, compareDashboardBuild } from "./dashboardBuild.js";
 import { readServerBuildFacts } from "./serverBuildFacts.js";
@@ -100,7 +105,8 @@ export const DASHBOARD_CONTROL_ERRORS = Object.freeze([
   "protocol_incompatible",    // 活实例协议不一致：不签发、不打开，提示 restart
   "port_conflict",            // 显式 --port 与实例端口不同
   "instance_unresponsive",    // 活实例核对不过（读不出/身份/端口查询/健康/nonce/形状/运行目录）
-  "lock_wait_failed",         // 有界等待结束仍无实例可用
+  "lock_wait_failed",         // 有界等待结束仍无实例可用 / 拿不到启动锁
+  "lock_taken_over",          // 提交口令变更前发现启动锁已被别人接管：不提交，重试
   "wmi_create_failed",        // WMI 建不了 serve 子进程
   "port_in_use",              // serve 子进程报固定端口被占（EADDRINUSE）
   "listen_failed",            // 显式端口无法监听（EACCES/保留端口范围等）：提示用 --port 0 重试
@@ -122,6 +128,7 @@ export function dashboardControlErrorText(code) {
     port_conflict: "正在运行的看板实例不在指定的端口上；请用实例自己的端口，或运行 wao dashboard restart。",
     instance_unresponsive: "看板实例无响应（健康检查超时或身份对不上）；请运行 wao dashboard restart。",
     lock_wait_failed: "另一个看板启动正在进行的等待没有结果；请稍后重试，或运行 wao dashboard status 查看。",
+    lock_taken_over: "启动锁已被另一个启动者接管，本次没有提交口令变更；请重试。",
     wmi_create_failed: "WMI 起不了看板实例进程；请检查 PowerShell/WMI 可用性后重试。",
     port_in_use: "指定端口已被占用，看板实例没有启动（WAO 不会动占用端口的进程）；也可以加 --port 0 用随机端口重试。",
     listen_failed: "看板实例无法在指定端口监听（可能已被占用或被系统保留）；可以加 --port 0 用随机端口重试。",
@@ -249,16 +256,6 @@ async function settleReusable(io, stateDir, probe) {
 }
 
 /** 换口令 / 创建口令的 io 失败一律是固定的 link_key_invalid（不把底层错误原文放出去）。 */
-async function rotateKeyOrFail(dep, stateDir) {
-  try {
-    const rotated = await dep.rotateLinkKey(stateDir);
-    if (rotated === null || typeof rotated?.key !== "string") throw new Error("no key");
-    return rotated.key;
-  } catch {
-    throw controlError("link_key_invalid");
-  }
-}
-
 async function ensureKeyOrFail(dep, stateDir) {
   let ensured;
   try {
@@ -272,65 +269,148 @@ async function ensureKeyOrFail(dep, stateDir) {
   return ensured.key;
 }
 
-/**
- * 起候选之前的链接准备（第 241 批续修，规则 2/3/4）：
- *   - 文件缺失 → 创建（原子发布，不覆盖并发产生的那份）；
- *   - 文件损坏 → 用换口令的同一条路径换成新的（口径 2）；
- *   - 文件正常 → 只有"这次要绑的端口"能证明与上次相同（上次端口记录有效且相等）才保留口令；
- *     端口变了、上次端口读不出、或这次是随机端口 → 先换口令。候选还没开始监听，旧口令在新端口上
- *     没有任何应答窗口。
- * 全部在状态目录核对通过、启动锁持有之内进行（并发启动由锁串行化，一次端口变化只换一次）。
- *
- * @returns {{portChanged: boolean, keyRepaired: boolean}}
- */
-async function prepareKeyForLaunch(dep, stateDir, targetPort, rememberedPort) {
+/** 口令文件"读到了但格式不对"才是损坏（要修）；读取出错是 I/O 错误——报固定错误让用户重试，绝不换口令。 */
+async function inspectOrFail(dep, stateDir) {
   const state = await dep.inspectLinkKey(stateDir);
-  if (state.status === "corrupt") {
-    await rotateKeyOrFail(dep, stateDir);
-    return { portChanged: false, keyRepaired: true };
-  }
-  if (state.status === "absent") {
-    await ensureKeyOrFail(dep, stateDir);
-    return { portChanged: false, keyRepaired: false };
-  }
-  const sameKnownPort = Number.isInteger(targetPort) && Number.isInteger(rememberedPort) && targetPort === rememberedPort;
-  if (sameKnownPort) return { portChanged: false, keyRepaired: false };
-  await rotateKeyOrFail(dep, stateDir);
-  return { portChanged: true, keyRepaired: false };
+  if (state.status === "unreadable") throw controlError("link_key_invalid");
+  return state;
 }
 
-/** 复用已在运行的实例：不因端口换口令，只保证文件可用（缺失创建、损坏换新）。 */
-async function prepareKeyForReuse(dep, stateDir) {
-  const state = await dep.inspectLinkKey(stateDir);
-  if (state.status === "corrupt") {
-    await rotateKeyOrFail(dep, stateDir);
-    return { portChanged: false, keyRepaired: true };
+/**
+ * 在启动锁内换口令：提交（原子 rename）之前复核锁仍是我这一代；已经失去锁的启动者不提交，
+ * 直接报"锁已被接管"。换口令失败（写不进去）→ 固定 link_key_invalid。
+ */
+async function rotateInLock(dep, stateDir, lockGeneration) {
+  let rotated;
+  try {
+    rotated = await dep.rotateLinkKey(stateDir, {
+      assertCommit: () => {
+        if (dep.lockGeneration(stateDir) !== lockGeneration) {
+          throw Object.assign(new Error("launch lock lost"), { code: "LOCK_LOST" });
+        }
+      },
+    });
+  } catch (error) {
+    if (error?.code === "LOCK_LOST") throw controlError("lock_taken_over");
+    throw controlError("link_key_invalid");
   }
+  if (rotated === null || typeof rotated?.key !== "string") throw controlError("link_key_invalid");
+  return rotated.key;
+}
+
+/** 有界地拿启动锁（修复口令 / --rotate-link 用）：等、接坏锁、接过期锁，超预算报 lock_wait_failed。 */
+async function acquireChangeLock(dep, stateDir) {
+  const generation = randomBytes(8).toString("hex");
+  const started = dep.now();
+  for (;;) {
+    const until = dep.now() + DASHBOARD_LAUNCH_DEADLINE_MS;
+    const acquired = await dep.createLock(stateDir, generation, until);
+    if (acquired.ok === true) {
+      return { generation, release: () => dep.releaseLock(stateDir, generation) };
+    }
+    if (dep.now() - started > LOCK_WAIT_TOTAL_MS) throw controlError("lock_wait_failed");
+    const existing = acquired.lock;
+    if (existing === null) {
+      await dep.takeOverStale(stateDir, null); // 坏锁：只接管坏锁
+    } else if (lockExpired(existing, dep.now())) {
+      await dep.takeOverStale(stateDir, existing.generation);
+    }
+    await dep.sleep(DASHBOARD_LOCK_POLL_MS);
+  }
+}
+
+/**
+ * 起候选之前的链接决定（第 241 批续修：**一条规则**）：
+ *   - 文件缺失 → 原子创建（新口令本来就没有旧书签）；
+ *   - 文件内容坏了 → 换口令修好（记 repaired）；
+ *   - 文件正常 → 只有"上次发布记录里的端口 == 这次要绑的端口，且记录里的指纹 == 当前口令指纹"
+ *     才沿用；其余所有情况（记录缺失/读不出、端口不同、指纹对不上）都先换口令。
+ * 只在启动锁内调用：并发启动由锁串行化，一次端口变化只换一次，失去锁的启动者不会提交。
+ *
+ * @returns {Promise<"kept"|"created"|"repaired"|"rotated">}
+ */
+async function decideKeyForLaunch(dep, stateDir, { targetPort, record, lockGeneration }) {
+  const state = await inspectOrFail(dep, stateDir);
   if (state.status === "absent") {
     await ensureKeyOrFail(dep, stateDir);
+    return "created";
   }
-  return { portChanged: false, keyRepaired: false };
+  if (state.status === "corrupt") {
+    await rotateInLock(dep, stateDir, lockGeneration);
+    return "repaired";
+  }
+  const proven = record !== null
+    && Number.isInteger(targetPort) && targetPort === record.port
+    && record.keyFingerprint === keyFingerprint(state.key);
+  if (proven) return "kept";
+  await rotateInLock(dep, stateDir, lockGeneration);
+  return "rotated";
+}
+
+/**
+ * 复用已在运行的实例：不因端口换口令。文件缺失 → 原子创建；文件损坏 → **拿启动锁**、锁内复核后
+ * 再修（两个并发复用者只修一次）；读取出错 → link_key_invalid。
+ *
+ * @returns {Promise<"kept"|"created"|"repaired">}
+ */
+async function prepareKeyForReuse(dep, stateDir) {
+  const state = await inspectOrFail(dep, stateDir);
+  if (state.status === "absent") {
+    await ensureKeyOrFail(dep, stateDir);
+    return "created";
+  }
+  if (state.status !== "corrupt") return "kept";
+  const lock = await acquireChangeLock(dep, stateDir);
+  try {
+    const again = await inspectOrFail(dep, stateDir); // 锁内复核：可能别人已经修好
+    if (again.status === "corrupt") {
+      await rotateInLock(dep, stateDir, lock.generation);
+      return "repaired";
+    }
+    if (again.status === "absent") {
+      await ensureKeyOrFail(dep, stateDir);
+      return "created";
+    }
+    return "kept";
+  } finally {
+    await lock.release();
+  }
 }
 
 /**
  * 链接收尾：读当前文件里的口令（并发换口令时以文件为准，绝不交出一条当场就失效的链接），
- * 把这次端口记为"上次端口"，返回命令层要打印的 { key, portChanged, keyRepaired }。
+ * 把（这次端口 + 当前口令指纹）写成新的发布记录，返回命令层要用的结果。
  *
- * 写 last-port 是尽力而为：写失败链接照发；下一次启动读到缺失记录会按"端口变了"先换口令
- * （宁可多换一次，也不沿用旧口令）。
+ * 提示（notice）就一条规则：拿发布用的（端口, 指纹）和发布前读到的记录比——
+ *   repaired（这次修过损坏文件，优先）→ 说口令文件损坏已换新；
+ *   记录在、端口不同 → 说端口变了；
+ *   记录在、端口同、指纹不同 → 说口令换过了；
+ *   记录不在、但这次换过口令（rotated）→ 说口令换过了；
+ *   其余（首次发布、复用未改动）→ 不提示。
+ * 记录写失败照旧说出来；下次启动因记录缺失/指纹对不上而先换口令。
  */
-async function finishLink(dep, stateDir, port, { portChanged, keyRepaired }) {
+async function finishLink(dep, stateDir, port, { repaired, rotated, recordBefore }) {
   const key = await dep.readLinkKey(stateDir);
   if (typeof key !== "string") throw controlError("link_key_invalid");
+  const fingerprint = keyFingerprint(key);
+  let notice = "none";
+  if (repaired === true) notice = "repaired";
+  else if (recordBefore !== null && recordBefore.port !== port) notice = "port";
+  else if (recordBefore !== null && recordBefore.keyFingerprint !== fingerprint) notice = "key";
+  else if (recordBefore === null && rotated === true) notice = "key";
   let portRecorded = true;
   try {
-    await dep.writeLastPort(stateDir, port);
+    await dep.writeLastPortRecord(stateDir, { port, keyFingerprint: fingerprint });
   } catch {
-    // 规则 3：端口记录写不进去不吞掉——命令层会说出来，且下一次启动读到缺失记录会按
-    // "端口变了"先换口令（宁可多换一次，也不沿用旧口令）。
     portRecorded = false;
   }
-  return { key, portChanged, keyRepaired, portRecorded };
+  return {
+    key,
+    notice,
+    keyRepaired: notice === "repaired",
+    portChanged: notice === "port",
+    portRecorded,
+  };
 }
 
 /**
@@ -368,13 +448,24 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
   // （报 port_in_use，而端口其实被自己人占着）。等待发生在回到起点之后：期间照常复用检查，
   // 并且受总预算约束。
   let retryNotBefore = 0;
-  // 这次要绑哪个端口：undefined = 每轮在锁内读"上次端口"（没有就随机）；0 = 这次随机
+  // 这次要绑哪个端口：undefined = 每轮在锁内读发布记录（没有就随机）；0 = 这次随机
   // （--port 0，或记住的端口监听失败后的重试）；N = 显式 --port。
   let spawnPortOverride = port;
-  // 复用分支的收口：只保证口令可用（损坏换新、缺失创建），不因端口换口令。
+  // 本次命令里做过的口令变更（跨重试轮次保留，供最终提示用）。
+  let repairedThisCommand = false;
+  let rotatedThisCommand = false;
+  // 复用分支的收口：不因端口换口令；只保证口令可用（损坏换新要拿启动锁、缺失创建）。
   const reuseWithLink = async (found) => {
-    const prepared = await prepareKeyForReuse(dep, stateDir);
-    return { ...found, ...(await finishLink(dep, stateDir, found.port, prepared)) };
+    const recordBefore = await dep.readLastPortRecord(stateDir);
+    const action = await prepareKeyForReuse(dep, stateDir);
+    return {
+      ...found,
+      ...(await finishLink(dep, stateDir, found.port, {
+        repaired: action === "repaired",
+        rotated: false,
+        recordBefore,
+      })),
+    };
   };
   for (;;) {
     // 1. 复用检查（不取锁）。
@@ -454,17 +545,15 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
         // 清不了不影响拉起
       }
 
-      // 4. 端口与口令（规则 3/4）：在**锁内**决定这次绑哪个端口，端口记录也在这里读
-      //    （并发启动由锁串行化）。端口变了、上次端口读不出、或这次是随机端口，都先换口令，
-      //    再起候选——候选出生的那一刻起的应答只认新口令。
-      let rememberedPort = null;
+      // 4. 端口与口令（第 241 批续修：一条规则）：在**锁内**读发布记录（显式 --port 也读），
+      //    目标端口 = 记录端口且记录指纹 = 当前口令指纹才沿用；其余情况都先换口令再起候选。
+      const recordBefore = await dep.readLastPortRecord(stateDir);
       let spawnPort = spawnPortOverride;
-      if (spawnPort === undefined) {
-        rememberedPort = await dep.readLastPort(stateDir);
-        spawnPort = Number.isInteger(rememberedPort) ? rememberedPort : 0;
-      }
+      if (spawnPort === undefined) spawnPort = recordBefore !== null ? recordBefore.port : 0;
       const targetPort = Number.isInteger(spawnPort) && spawnPort > 0 ? spawnPort : undefined;
-      const prepared = await prepareKeyForLaunch(dep, stateDir, targetPort, rememberedPort);
+      const keyAction = await decideKeyForLaunch(dep, stateDir, { targetPort, record: recordBefore, lockGeneration: generation });
+      if (keyAction === "repaired") repairedThisCommand = true;
+      if (keyAction === "rotated") rotatedThisCommand = true;
 
       // 5. 一个截止时间贯穿等候选、核对与发布：就是这一代锁的截止（修正一 #5）。
       // spawn 前复核：仍在期限之内、并且锁仍是自己这一代；任一不满足就不拉起——
@@ -521,7 +610,16 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
             // 同上
           }
           const buildNote = compareDashboardBuild(candidate.build, await dep.buildSnapshot());
-          return { outcome: "launched", port: candidate.port, ...(await finishLink(dep, stateDir, candidate.port, prepared)), buildNote };
+          return {
+            outcome: "launched",
+            port: candidate.port,
+            ...(await finishLink(dep, stateDir, candidate.port, {
+              repaired: repairedThisCommand,
+              rotated: rotatedThisCommand,
+              recordBefore,
+            })),
+            buildNote,
+          };
         }
         const result = await dep.readResult(stateDir, generation);
         if (result !== null) {
@@ -540,7 +638,9 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
           if (port !== undefined && port !== 0 && (result.reason === "port_in_use" || result.reason === "listen_failed")) {
             throw controlError(result.reason === "port_in_use" ? "port_in_use" : "listen_failed");
           }
-          throw controlError(spawnPort === 0 ? "launch_failed" : (RESULT_TO_ERROR[result.reason] ?? "launch_failed"));
+          // 4：其他失败一律按原因如实上报（首次启动 / --port 0 的随机端口也不例外），
+          // 不能吞成笼统的"启动失败"。
+          throw controlError(RESULT_TO_ERROR[result.reason] ?? "launch_failed");
         }
         await dep.sleep(DASHBOARD_CHILD_POLL_MS);
       }
@@ -681,25 +781,37 @@ export async function rotateDashboardLink({ runDir, stateRoot, io }) {
   const stateDir = stateDirFor(runDir, stateRoot);
   const dir = await dep.ensureStateDir(stateRoot, stateDir);
   if (dir.ok !== true) throw controlError("state_dir_rejected");
-  let rotated;
+  // 第 241 批续修：换口令也走启动锁——和拉起/复用串行化；提交前复核锁仍是自己的。
+  const lock = await acquireChangeLock(dep, stateDir);
   try {
-    rotated = await dep.rotateLinkKey(stateDir);
-  } catch {
-    throw controlError("link_key_invalid");
+    const recordBefore = await dep.readLastPortRecord(stateDir);
+    const key = await rotateInLock(dep, stateDir, lock.generation);
+    const fingerprint = keyFingerprint(key);
+    const probe = await probeReusable(dep, stateDir, runDir, undefined);
+    if (probe.kind === "ok") {
+      const buildNote = compareDashboardBuild(probe.instance.build, await dep.buildSnapshot());
+      // 实例已经在这个端口上：把（端口 + 新指纹）记为发布记录——下次启动不会再多换一次口令。
+      try {
+        await dep.writeLastPortRecord(stateDir, { port: probe.instance.port, keyFingerprint: fingerprint });
+      } catch {
+        // 记录写不进去不影响这次的新口令
+      }
+      return { outcome: "running", key, port: probe.instance.port, buildNote };
+    }
+    // 没在运行（或旧协议）：把新指纹记到记录还认得的端口上，下次启动就沿用这次的新口令。
+    if (recordBefore !== null) {
+      try {
+        await dep.writeLastPortRecord(stateDir, { port: recordBefore.port, keyFingerprint: fingerprint });
+      } catch {
+        // 同上
+      }
+    }
+    // 10：旧协议的实例还活着，只是不认新链接——提示 restart，而不是说"没在运行"。
+    if (probe.kind === "protocol_incompatible") return { outcome: "incompatible", key };
+    return { outcome: "not_running", key };
+  } finally {
+    await lock.release();
   }
-  if (rotated === null || typeof rotated.key !== "string") throw controlError("link_key_invalid");
-  const probe = await probeReusable(dep, stateDir, runDir, undefined);
-  // 10：旧协议的实例还活着，只是不认新链接——提示 restart，而不是说"没在运行"。
-  if (probe.kind === "protocol_incompatible") return { outcome: "incompatible", key: rotated.key };
-  if (probe.kind !== "ok") return { outcome: "not_running", key: rotated.key };
-  const buildNote = compareDashboardBuild(probe.instance.build, await dep.buildSnapshot());
-  // 实例已经在这个端口上：把端口记为"上次端口"（换口令不动端口）。
-  try {
-    await dep.writeLastPort(stateDir, probe.instance.port);
-  } catch {
-    // 端口偏好写不进去不影响这次的新口令
-  }
-  return { outcome: "running", key: rotated.key, port: probe.instance.port, buildNote };
 }
 
 // ── 缺省 io：真实文件/PowerShell/WMI/fetch ──────────────────────────────────
@@ -778,8 +890,8 @@ export function defaultControlIo(overrides = {}) {
     async ensureLinkKey(stateDir) {
       return ensureLinkKey(linkKeyFileOf(stateDir));
     },
-    async rotateLinkKey(stateDir) {
-      return rotateLinkKey(linkKeyFileOf(stateDir));
+    async rotateLinkKey(stateDir, opts) {
+      return rotateLinkKey(linkKeyFileOf(stateDir), opts);
     },
     async inspectLinkKey(stateDir) {
       return inspectLinkKey(linkKeyFileOf(stateDir));
@@ -787,11 +899,15 @@ export function defaultControlIo(overrides = {}) {
     async readLinkKey(stateDir) {
       return readLinkKey(linkKeyFileOf(stateDir));
     },
-    async readLastPort(stateDir) {
-      return readLastPort(stateDir);
+    // 提交口令变更之前复核锁仍是我这一代（同步读，rotateLinkKey 的提交钩子用）。
+    lockGeneration(stateDir) {
+      return readLaunchLockGenerationSync(stateDir);
     },
-    async writeLastPort(stateDir, port) {
-      return writeLastPort(stateDir, port);
+    async readLastPortRecord(stateDir) {
+      return readLastPortRecord(stateDir);
+    },
+    async writeLastPortRecord(stateDir, record) {
+      return writeLastPortRecord(stateDir, record);
     },
     async buildSnapshot() {
       return buildSnapshotFromFacts(readServerBuildFacts());

@@ -34,7 +34,7 @@
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；node:crypto/node:fs/node:path
 // only。写文件只发生在调用方已核验过 ACL 的目录里（临时文件与目标同目录）。
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync, unlinkSync, linkSync } from "node:fs";
 
 /** 口令形状：32 字节 → 恰 64 位小写十六进制。 */
@@ -64,22 +64,38 @@ export function readLinkKey(file) {
 }
 
 /**
- * 三态检查（第 241 批续修）：absent / ok / corrupt。拉起实例的一方用它在**起子进程之前**决定
- * 要不要换口令；服务端的鉴权不用它（服务只认 readLinkKey 的结果，损坏一律拒绝，绝不自己改文件）。
+ * 三态检查（第 241 批续修）：absent / ok / corrupt / unreadable。拉起实例的一方用它在**起子进程
+ * 之前**决定要不要换口令；服务端的鉴权不用它（服务只认 readLinkKey 的结果，损坏一律拒绝，绝不
+ * 自己改文件）。
+ *
+ * **"损坏"只指读到了内容但格式不对**：读取出错（权限、是目录……）报 unreadable——不能因为一次
+ * 一次性读取失败就把所有书签作废。
  *
  * @param {string} file
- * @returns {{status: "absent"}|{status: "ok", key: string}|{status: "corrupt"}}
+ * @returns {{status: "absent"}|{status: "ok", key: string}|{status: "corrupt"}|{status: "unreadable"}}
  */
 export function inspectLinkKey(file) {
   let text;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    // 不存在 = 还没生成；读不出（权限、是目录……）= 和损坏一样不可用（fail closed）。
-    return error?.code === "ENOENT" ? { status: "absent" } : { status: "corrupt" };
+    // 不存在 = 还没生成；读不出（权限、是目录……）= 不是损坏，是要用户重试的 I/O 错误。
+    return error?.code === "ENOENT" ? { status: "absent" } : { status: "unreadable" };
   }
   const key = normalizeKey(text);
   return key === null ? { status: "corrupt" } : { status: "ok", key };
+}
+
+/**
+ * 口令指纹：sha256(口令) 前 16 位十六进制。只用来证明某条端口记录确实对应当前口令，
+ * 不存口令本身、也不可反推。
+ *
+ * @param {string} key
+ * @returns {string}
+ */
+export function keyFingerprint(key) {
+  if (typeof key !== "string" || !LINK_KEY_RE.test(key)) throw new Error("dashboardLink: keyFingerprint needs a link key");
+  return createHash("sha256").update(key, "utf8").digest("hex").slice(0, 16);
 }
 
 /**
@@ -128,13 +144,14 @@ export function newLinkKey(randomBytesFn = randomBytes) {
  *
  * @param {string} file
  * @param {{randomBytesFn?: Function, io?: object}} [opts] — io 是测试缝（writeFileSync/linkSync/unlinkSync/readFileSync）
- * @returns {{ok: true, key: string, created: boolean}|{ok: false, reason: "corrupt"|"io_error"}}
+ * @returns {{ok: true, key: string, created: boolean}|{ok: false, reason: "corrupt"|"unreadable"|"io_error"}}
  */
 export function ensureLinkKey(file, { randomBytesFn = randomBytes, io = {} } = {}) {
   const fs = { writeFileSync, linkSync, unlinkSync, readFileSync, ...io };
   const existing = inspectLinkKeyWith(fs, file);
   if (existing.status === "ok") return { ok: true, key: existing.key, created: false };
   if (existing.status === "corrupt") return { ok: false, reason: "corrupt" };
+  if (existing.status === "unreadable") return { ok: false, reason: "unreadable" };
   let candidate;
   try {
     candidate = newLinkKey(randomBytesFn);
@@ -153,7 +170,8 @@ export function ensureLinkKey(file, { randomBytesFn = randomBytes, io = {} } = {
     }
     if (error?.code === "EEXIST") {
       const raced = inspectLinkKeyWith(fs, file);
-      return raced.status === "ok" ? { ok: true, key: raced.key, created: false } : { ok: false, reason: "corrupt" };
+      if (raced.status === "ok") return { ok: true, key: raced.key, created: false };
+      return { ok: false, reason: raced.status === "absent" ? "io_error" : raced.status };
     }
     return { ok: false, reason: "io_error" };
   }
@@ -171,7 +189,7 @@ function inspectLinkKeyWith(fs, file) {
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (error) {
-    return error?.code === "ENOENT" ? { status: "absent" } : { status: "corrupt" };
+    return error?.code === "ENOENT" ? { status: "absent" } : { status: "unreadable" };
   }
   const key = normalizeKey(text);
   return key === null ? { status: "corrupt" } : { status: "ok", key };
@@ -181,22 +199,31 @@ function inspectLinkKeyWith(fs, file) {
  * 换口令：新口令先写进同目录的唯一临时文件（wx），再原子改名到 link.key。
  * 改名的瞬间就是生效点：此后开始鉴权的请求只认新值；已经发出或在途的响应不追回。
  *
+ * 第 241 批续修：提交（rename）之前调用一次 `assertCommit()`——拉起实例的一方用它复核自己还
+ * 持有启动锁；不持有就**不提交**（删掉临时文件、旧口令原样保留），并把这个错误抛给调用方。
+ *
  * @param {string} file
- * @param {{randomBytesFn?: Function}} [opts]
+ * @param {{randomBytesFn?: Function, assertCommit?: Function}} [opts]
  * @returns {{key: string}}
  */
-export function rotateLinkKey(file, { randomBytesFn = randomBytes } = {}) {
+export function rotateLinkKey(file, { randomBytesFn = randomBytes, assertCommit } = {}) {
   const key = newLinkKey(randomBytesFn);
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     writeFileSync(tmp, key, { flag: "wx" });
-    renameSync(tmp, file); // 原子替换：读者要么看到旧值，要么看到新值
   } catch {
+    throw new Error("dashboardLink: cannot write the link key file");
+  }
+  try {
+    if (typeof assertCommit === "function") assertCommit(); // 失去锁：抛出，不提交
+    renameSync(tmp, file); // 原子替换：读者要么看到旧值，要么看到新值
+  } catch (error) {
     try {
       unlinkSync(tmp);
     } catch {
-      // 临时文件可能根本没建出来：删不掉也不改变失败结局
+      // 临时文件可能没建出来或已被别的收尾拿走
     }
+    if (error?.code === "LOCK_LOST") throw error; // 锁错误的原文留给控制面识别
     throw new Error("dashboardLink: cannot write the link key file");
   }
   return { key };

@@ -16,12 +16,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync, linkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 import {
   LINK_KEY_BYTES,
   LINK_KEY_RE,
   ensureLinkKey,
   inspectLinkKey,
+  keyFingerprint,
   newLinkKey,
   readLinkKey,
   rotateLinkKey,
@@ -124,27 +126,60 @@ test("ensure: creates on first use, keeps an existing key, and NEVER overwrites 
     assert.deepEqual(rival, { ok: true, key: KEY_B, created: false }, "the rival's key wins; the loser adopts it");
     assert.equal(readFileSync(rivalFile, "utf8"), KEY_B, "the concurrent key was not overwritten");
 
-    // 已存在但损坏：不覆盖，如实报出来（只有显式换口令才能修）。
+    // 已存在但损坏：不覆盖，如实报出来（要修只能显式换口令）。
     writeFileSync(file, "half-writt");
     const corrupt = ensureLinkKey(file);
     assert.deepEqual(corrupt, { ok: false, reason: "corrupt" });
     assert.equal(readFileSync(file, "utf8"), "half-writt", "a corrupt key file is never silently replaced");
+
+    // 读取出错（不是"读到了坏内容"）：报 unreadable，让调用方重试，绝不换口令。
+    const asDir = join(tmpDir()[0], "as-dir");
+    mkdirSync(asDir);
+    assert.deepEqual(ensureLinkKey(asDir), { ok: false, reason: "unreadable" });
   } finally {
     done();
   }
 });
 
-test("inspect: absent / ok / corrupt are three different answers (the launcher repairs on corrupt)", () => {
+test("inspect: absent / ok / corrupt / unreadable are four different answers (only a READ succeeded but bad content is corrupt)", () => {
   const [dir, file, done] = tmpDir();
   try {
-    assert.deepEqual(inspectLinkKey(file), { status: "absent" }, "no file yet");
+    assert.deepEqual(inspectLinkKey(file), { status: "absent" }, "no file yet (ENOENT)");
     writeFileSync(file, KEY_A);
     assert.deepEqual(inspectLinkKey(file), { status: "ok", key: KEY_A });
     writeFileSync(file, "half-writt");
-    assert.deepEqual(inspectLinkKey(file), { status: "corrupt" });
+    assert.deepEqual(inspectLinkKey(file), { status: "corrupt" }, "read OK, content bad = corrupt (repairable)");
     const asDir = join(dir, "as-dir");
     mkdirSync(asDir);
-    assert.deepEqual(inspectLinkKey(asDir), { status: "corrupt" }, "unreadable counts as corrupt (fail closed)");
+    assert.deepEqual(inspectLinkKey(asDir), { status: "unreadable" }, "a READ ERROR is NOT corruption (no key rotation)");
+  } finally {
+    done();
+  }
+});
+
+test("fingerprint: sha256(key) first 16 hex — proves a record belongs to the current key without storing it", () => {
+  const fp = keyFingerprint(KEY_A);
+  assert.match(fp, /^[0-9a-f]{16}$/);
+  assert.equal(keyFingerprint(KEY_A), fp, "stable");
+  assert.notEqual(keyFingerprint(KEY_B), fp, "different keys, different fingerprints");
+  assert.equal(fp, createHash("sha256").update(KEY_A).digest("hex").slice(0, 16));
+  assert.throws(() => keyFingerprint("not-a-key"), /key/);
+});
+
+test("rotate: the commit is aborted when the launcher no longer holds the launch lock (old key stays, no temp)", () => {
+  const [dir, file, done] = tmpDir();
+  try {
+    writeFileSync(file, KEY_A);
+    assert.throws(
+      () => rotateLinkKey(file, { randomBytesFn: () => Buffer.alloc(32, 0xb2), assertCommit: () => { throw Object.assign(new Error("lock lost"), { code: "LOCK_LOST" }); } }),
+      (error) => error.code === "LOCK_LOST",
+    );
+    assert.equal(readLinkKey(file), KEY_A, "the old key is still in place");
+    assert.deepEqual(readdirSync(dir), ["link.key"], "no temporary residue");
+    // 锁还在自己手里：照常提交。
+    const { key } = rotateLinkKey(file, { randomBytesFn: () => Buffer.alloc(32, 0xb2), assertCommit: () => true });
+    assert.equal(key, KEY_B);
+    assert.equal(readLinkKey(file), KEY_B);
   } finally {
     done();
   }

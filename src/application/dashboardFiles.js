@@ -5,7 +5,7 @@
 //   - instance.json：{ protocol, runDir, pid, processCreatedAt, port, nonce, generation,
 //     build }，先写临时文件再原子改名发布；读取按闭集形状校验，坏形状读作 null
 //     （不猜）。candidate-<g>.json / result-<g>.json / stop-<g>.request 同一纪律。
-//   - last-port.json：{ port }，最后一次成功发布的端口——单独存一份，正常 stop 删
+//   - last-port.json：{ port, keyFingerprint }，最后一次成功发布的端口 + 当时口令的指纹——单独存一份，正常 stop 删
 //     instance.json 也不会丢掉"上次用的端口"（第 241 批：不给 --port 时优先复用它）。
 //   - launch.lock：wx 独占创建（内容先写临时文件再 linkSync 发布，读者永远看不到半写的锁），
 //     内容 { generation, deadline }；过期接管 = 按内容核对的原子移除（removeFileWhen：
@@ -107,27 +107,47 @@ function readJsonSync(file) {
 }
 
 /**
- * 读 last-port.json（最后一次成功发布的端口）；缺失/坏形状 null。
+ * 读 last-port.json（第 241 批续修：最近一次**成功发布**的端口 + 当时口令的指纹）。
+ * 缺失/坏形状 null。指纹 = sha256(口令) 前 16 位十六进制，不存口令本身。
  *
  * @param {string} stateDir
- * @returns {Promise<number|null>}
+ * @returns {Promise<{port: number, keyFingerprint: string}|null>}
  */
-export async function readLastPort(stateDir) {
+export async function readLastPortRecord(stateDir) {
   const value = readJsonSync(join(stateDir, LAST_PORT_FILE));
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  if (Object.keys(value).length !== 1) return null;
-  return isPort(value.port) ? value.port : null;
+  if (Object.keys(value).length !== 2) return null;
+  if (!isPort(value.port)) return null;
+  if (typeof value.keyFingerprint !== "string" || !/^[0-9a-f]{16}$/.test(value.keyFingerprint)) return null;
+  return { port: value.port, keyFingerprint: value.keyFingerprint };
 }
 
 /**
- * 写 last-port.json（先临时文件再原子改名）。
+ * 写 last-port.json（端口 + 当前口令指纹；先临时文件再原子改名）。
  *
  * @param {string} stateDir
- * @param {number} port
+ * @param {{port: number, keyFingerprint: string}} record
  */
-export async function writeLastPort(stateDir, port) {
+export async function writeLastPortRecord(stateDir, { port, keyFingerprint } = {}) {
   if (!isPort(port)) throw new Error("dashboardFiles: last port must be 1..65535");
-  writeJsonAtomicSync(join(stateDir, LAST_PORT_FILE), { port });
+  if (typeof keyFingerprint !== "string" || !/^[0-9a-f]{16}$/.test(keyFingerprint)) {
+    throw new Error("dashboardFiles: keyFingerprint must be 16 lowercase hex chars");
+  }
+  writeJsonAtomicSync(join(stateDir, LAST_PORT_FILE), { port, keyFingerprint });
+}
+
+/**
+ * 同步读启动锁的代际（只为"提交口令变更之前复核锁仍是我的"这一条）：形状不对/读不出 → null。
+ * 异步的锁读取（readLaunchLock）留给启动/等待路径。
+ */
+export function readLaunchLockGenerationSync(stateDir) {
+  const value = readJsonSync(join(stateDir, LOCK_FILE));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  if (Object.keys(value).length !== 2) return null;
+  if (!Object.hasOwn(value, "generation") || !Object.hasOwn(value, "deadline")) return null;
+  if (typeof value.generation !== "string" || !HEX16_RE.test(value.generation)) return null;
+  if (typeof value.deadline !== "number" || !Number.isFinite(value.deadline)) return null;
+  return value.generation;
 }
 
 // —— 同步实现 + async 皮：控制面与 serve 都在启动/轮询路径上用，错误处理简单 ——

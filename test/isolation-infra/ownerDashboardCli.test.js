@@ -19,6 +19,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { dashboardCommand } from "../../src/commands/dashboard.js";
+import { keyFingerprint } from "../../src/application/dashboardLink.js";
 import { runsDashboardCommand } from "../../src/commands/runs.js";
 import { RUNS_DASHBOARD_WEB_RETIRED_MESSAGE } from "../../src/cliHelp.js";
 import { normalizeRunDir } from "../../src/application/dashboardPaths.js";
@@ -46,7 +47,10 @@ function makeIo(world) {
     },
     readLock: async () => world.lock ?? null,
     takeOverStale: async () => false,
-    releaseLock: async () => true,
+    releaseLock: async (dir, generation) => {
+      if (world.lock !== null && world.lock !== undefined && world.lock.generation === generation) world.lock = null;
+      return true;
+    },
     sweepLeftovers: async () => 0,
     removeCandidate: async () => {},
     writeStopRequest: async (dir, generation, nonce) => { (world.stopRequests ??= []).push({ generation, nonce }); },
@@ -75,11 +79,13 @@ function makeIo(world) {
     ensureLinkKey: async () => {
       const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
       if (state === "corrupt") return { ok: false, reason: "corrupt" };
+      if (state === "unreadable") return { ok: false, reason: "unreadable" };
       world.linkKey ??= "0f".repeat(32);
       world.linkKeyState = "ok";
       return { ok: true, key: world.linkKey, created: state === "absent" };
     },
-    rotateLinkKey: async () => {
+    rotateLinkKey: async (dir, opts = {}) => {
+      if (typeof opts.assertCommit === "function") opts.assertCommit(); // 提交前复核启动锁
       world.rotations = (world.rotations ?? 0) + 1;
       world.linkKey = "1e".repeat(32);
       world.linkKeyState = "ok";
@@ -89,8 +95,19 @@ function makeIo(world) {
       const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
       return state === "ok" ? (world.linkKey ?? "0f".repeat(32)) : null;
     },
-    readLastPort: async () => world.lastPort ?? null,
-    writeLastPort: async (dir, port) => { world.lastPort = port; },
+    lockGeneration: () => world.lock?.generation ?? null,
+    readLastPortRecord: async () => {
+      if (world.record !== undefined) return world.record === null ? null : { ...world.record };
+      if (Number.isInteger(world.lastPort)) {
+        return { port: world.lastPort, keyFingerprint: keyFingerprint(world.linkKey ?? "0f".repeat(32)) };
+      }
+      return null;
+    },
+    writeLastPortRecord: async (dir, record) => {
+      if (world.failWriteLastPort) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      world.record = { ...record };
+      world.lastPort = record.port;
+    },
     buildSnapshot: async () => world.buildNow ?? { readable: true, srcTree: "f".repeat(40), dirty: false },
   };
 }
@@ -343,10 +360,24 @@ test("LAUNCH (3): a failed port record is reported (the link still works; the ne
     const logs = [];
     const world = { linkKeyState: "ok", lastPort: 9001, failWriteLastPort: true };
     const io = makeIo(world);
-    io.writeLastPort = async () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); };
+    io.writeLastPortRecord = async () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); };
     await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
     assert.ok(logs.some((l) => l.includes("端口记录没写进去")), "the failed record is said out loud");
     assert.ok(logs.some((l) => l.includes("#key=")), "the link is still printed");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (1): the one rule reports WHY old bookmarks are void — 'the key changed' vs 'the port changed'", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    // 端口没变、记录指纹对不上（上次失败的启动换过口令）→ 换口令并说"口令换过了"。
+    const logs = [];
+    const world = { linkKeyState: "ok", record: { port: 9001, keyFingerprint: "00".repeat(8) } };
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: makeIo(world), log: (s) => logs.push(s) });
+    assert.ok(logs.some((l) => l.includes("口令换过了，旧书签作废，请用新链接。")), "the key reason");
+    assert.ok(!logs.some((l) => l.includes("端口变了")), "the port did not change");
   } finally {
     done();
   }

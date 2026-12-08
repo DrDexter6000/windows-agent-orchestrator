@@ -5,7 +5,7 @@
 // 并删掉 codes\ 相关的一切（一次性启动码已退役）。
 //
 //   - instance.json 先写临时文件再原子改名；读取按闭集形状校验，坏形状读作 null；
-//   - last-port.json 只收 { port: 1..65535 }，坏形状读作 null（下次按"没有偏好"处理）；
+//   - last-port.json 记 { port: 1..65535, keyFingerprint: 16 位十六进制 }：上次发布的端口 + 当时口令的指纹（不是口令本身）；坏形状读作 null；
 //   - launch.lock：wx 独占创建；他人持有时读回 {generation, deadline}；
 //     过期接管 = 内容核对的移除（先读、对不上不碰文件；对得上才改名-读回-再核对），任何不符合
 //     闭集形状的内容都是坏锁；启动器用完按自己的代际删自己的锁；真双进程用例钉"读到的
@@ -38,8 +38,9 @@ import {
   removeOwnGenerationFiles,
   writeStopRequest,
   readStopRequest,
-  readLastPort,
-  writeLastPort,
+  readLastPortRecord,
+  writeLastPortRecord,
+  readLaunchLockGenerationSync,
   createLaunchLock,
   readLaunchLock,
   takeOverStaleLock,
@@ -131,20 +132,48 @@ test("instance.json read: absent / unreadable / present are three different answ
   }
 });
 
-test("last-port.json: atomic round-trip; a missing or malformed record reads as 'no preference'", async () => {
+test("last-port.json: port + key fingerprint, atomic round-trip; a missing or malformed record reads as null", async () => {
+  const [dir, done] = tmpState();
+  const FP = "ab".repeat(8);
+  try {
+    assert.equal(await readLastPortRecord(dir), null, "no file yet");
+    await writeLastPortRecord(dir, { port: 9471, keyFingerprint: FP });
+    assert.deepEqual(await readLastPortRecord(dir), { port: 9471, keyFingerprint: FP });
+    for (const bad of [
+      "{not json", "null", "[]", "{}",
+      JSON.stringify({ port: 0, keyFingerprint: FP }),
+      JSON.stringify({ port: 70000, keyFingerprint: FP }),
+      JSON.stringify({ port: 9471 }),
+      JSON.stringify({ keyFingerprint: FP }),
+      JSON.stringify({ port: 9471, keyFingerprint: "AB".repeat(8) }),
+      JSON.stringify({ port: 9471, keyFingerprint: "abc" }),
+      JSON.stringify({ port: 9471, keyFingerprint: FP, extra: 1 }),
+      JSON.stringify({ port: "9471", keyFingerprint: FP }),
+    ]) {
+      writeFileSync(join(dir, "last-port.json"), bad);
+      assert.equal(await readLastPortRecord(dir), null, `malformed reads as null: ${bad.slice(0, 48)}`);
+    }
+    await assert.rejects(() => writeLastPortRecord(dir, { port: 0, keyFingerprint: FP }), /port/, "the closed range is enforced on write");
+    await assert.rejects(() => writeLastPortRecord(dir, { port: 9471, keyFingerprint: "nope" }), /fingerprint/i, "the fingerprint shape is enforced");
+    await writeLastPortRecord(dir, { port: 65535, keyFingerprint: "0123456789abcdef" });
+    assert.deepEqual(await readLastPortRecord(dir), { port: 65535, keyFingerprint: "0123456789abcdef" });
+    assert.equal(readdirSync(dir).filter((n) => n.startsWith("last-port.json.tmp")).length, 0, "no tmp residue");
+  } finally {
+    done();
+  }
+});
+
+test("launch lock: the sync generation read (used right before a key rotation commits) sees only a closed-shape lock", async () => {
   const [dir, done] = tmpState();
   try {
-    assert.equal(await readLastPort(dir), null, "no file yet");
-    await writeLastPort(dir, 9471);
-    assert.equal(await readLastPort(dir), 9471);
-    for (const bad of ["{not json", "null", "[]", "{}", JSON.stringify({ port: 0 }), JSON.stringify({ port: 70000 }), JSON.stringify({ port: 9471, extra: 1 }), JSON.stringify({ port: "9471" })]) {
-      writeFileSync(join(dir, "last-port.json"), bad);
-      assert.equal(await readLastPort(dir), null, `malformed reads as null: ${bad.slice(0, 40)}`);
+    assert.equal(readLaunchLockGenerationSync(dir), null, "no lock yet");
+    await createLaunchLock(dir, GEN, 1234);
+    assert.equal(readLaunchLockGenerationSync(dir), GEN);
+    for (const bad of ["{not json", "null", "[]", "{}", JSON.stringify({ generation: GEN }), JSON.stringify({ generation: "XYZ", deadline: 1 }), JSON.stringify({ generation: GEN, deadline: "soon" }), JSON.stringify({ generation: GEN, deadline: 1, extra: 1 })]) {
+      writeFileSync(join(dir, "launch.lock"), bad);
+      assert.equal(readLaunchLockGenerationSync(dir), null, `malformed reads as null: ${bad.slice(0, 40)}`);
     }
-    await assert.rejects(() => writeLastPort(dir, 0), /port/, "the closed range is enforced on write");
-    await writeLastPort(dir, 65535);
-    assert.equal(await readLastPort(dir), 65535);
-    assert.equal(readdirSync(dir).filter((n) => n.startsWith("last-port.json.tmp")).length, 0, "no tmp residue");
+    await createLaunchLock(dir, GEN, 1234).catch(() => {});
   } finally {
     done();
   }

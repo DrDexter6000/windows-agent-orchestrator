@@ -362,6 +362,64 @@ test("boot (handshake 6): a late first verification is DISCARDED — it never wr
   assert.ok(!String(browser.hash).includes("key="), "both fragments were cleared");
 });
 
+test("boot (handshake 6/3): a late 200 must NOT write the old key back over a NEWER key saved by another tab", async (t) => {
+  trackPageTimers(t);
+  const OLD = "a1".repeat(32);
+  const FRESH = "b2".repeat(32);
+  let releaseOld = null;
+  const oldGate = new Promise((resolveGate) => { releaseOld = resolveGate; });
+  const browser = makeBrowser({
+    hash: `#now?key=${OLD}`,
+    fetchImpl: async (url, init) => {
+      if (url === "/api/overview" && init?.headers?.authorization === `Bearer ${OLD}`) await oldGate;
+      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, OLD);
+  globalThis.document = browser.document;
+  globalThis.window = browser.window;
+  bootEpoch += 1;
+  const started = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${OLD}`), "the verification left the page");
+  // 另一个标签页存下了新口令（发验证请求之后、响应回来之前）。
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH);
+  browser.window.dispatch("storage", { key: api.LINK_KEY_STORAGE_KEY });
+  releaseOld();
+  await started;
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "the late 200 did NOT overwrite the newer key");
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${FRESH}`), "the next request uses the newer key");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "and it is still there (no 401 clear)");
+});
+
+test("boot (handshake 3): a pasted INVALID link with a usable stored key keeps the page — no clear, no prompt, data keeps coming", async (t) => {
+  trackPageTimers(t);
+  const BAD = "c3".repeat(32);
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (auth === `Bearer ${BAD}`) return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  const before = browser.fetches.filter((f) => f.init?.headers?.authorization === `Bearer ${KEY}`).length;
+  browser.window.location.hash = `#now?key=${BAD}`;
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${BAD}`), "the invalid link was verified");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the stored key is untouched");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "no prompt: the page keeps working");
+  // 页面照常用存储口令取数（切页会触发一轮请求）。
+  browser.window.location.hash = "#hist";
+  await until(() => browser.fetches.filter((f) => f.init?.headers?.authorization === `Bearer ${KEY}`).length > before, "the stored key keeps polling");
+});
+
 test("boot (handshake 6): a network failure while verifying does NOT clear a stored key (only a real 401 may)", async (t) => {
   trackPageTimers(t);
   const browser = makeBrowser({

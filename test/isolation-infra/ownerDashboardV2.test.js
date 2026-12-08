@@ -485,7 +485,8 @@ test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and th
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf('request("/api/overview"'), "the fragment is split (and cleared) before the verifying request");
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("parseHash("), "the link is handled before the page fragment");
   assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "only after a successful verify is the key stored");
-  assert.ok(appCode.indexOf('request("/api/overview", info.key)') < appCode.indexOf("writeStored(local, LINK_KEY_STORAGE_KEY, info.key)"), "…and the store comes after the request");
+  assert.ok(appCode.indexOf('request("/api/overview", info.key, null, { notifyUnauthorized: false })') > 0, "the verifying request opts out of the shared 401 callback");
+  assert.ok(appCode.indexOf('request("/api/overview", info.key, null, { notifyUnauthorized: false })') < appCode.indexOf("writeStored(local, LINK_KEY_STORAGE_KEY, info.key)"), "…and the store comes after the request");
   assert.ok(appCode.includes("info.legacy"), "the retired #code=/#token= link is recognised");
   assert.match(appCode, /const verified = await request\(/, "the verify is awaited before any poll");
   assert.doesNotMatch(appCode, /exchangeSession|splitCodeFromHash|resolveToken|codeExpired|TOKEN_STORAGE_KEY|sessionStorage/, "the start code, the exchange and the session storage are gone");
@@ -495,6 +496,13 @@ test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and th
   assert.ok(bootBody.indexOf('addEventListener("hashchange"') < bootBody.indexOf("await handleLinkFragment()"), "the hashchange listener is installed before the first await");
   assert.match(appCode, /const seq = \+\+handshakeSeq;/, "each handshake takes a sequence number");
   assert.match(appCode, /if \(seq !== handshakeSeq\) return true;/, "a late answer from an older handshake is discarded");
+  // 6/3：提交前核对序号 + 握手开始时看到的共享存储值；握手的 401 不经过全局回调。
+  assert.match(appCode, /const storedAtStart = readStored\(local, LINK_KEY_STORAGE_KEY\);/, "the handshake remembers the shared value it started with");
+  assert.match(appCode, /if \(readStored\(local, LINK_KEY_STORAGE_KEY\) !== storedAtStart\) return true;/, "a changed shared value discards the whole answer");
+  assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "…and only then may a new key be stored");
+  assert.match(appCode, /notifyUnauthorized: false/, "the handshake opts out of the shared 401 callback");
+  assert.match(apiCode, /if \(notify\) \{[\s\S]{0,120}onUnauthorized\?\.\(token\)/, "the shared callback is skipped for the handshake");
+  assert.match(appCode, /if \(storedAtStart === info\.key\) \{[\s\S]{0,200}writeStored\(local, LINK_KEY_STORAGE_KEY, ""\)/, "only a verified 401 for the stored key clears it");
   // 6：请求时现读共享口令（不缓存）。
   assert.match(appCode, /const currentKey = \(\) => resolveStoredKey\(\{ getStorage: local \}\)/, "the key is read from storage, not cached");
   assert.doesNotMatch(appCode, /\btoken = |\btoken\b\s*===/, "no closure-cached key is left");
