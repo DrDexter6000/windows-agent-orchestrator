@@ -67,8 +67,28 @@ function makeIo(world) {
       world.candidate ??= { port: 9001, pid: 777, nonce: "ab".repeat(16), processCreatedAt: 1_700_000_000_000 };
       return { ok: true, pid: world.candidate.pid };
     },
-    ensureLinkKey: async () => ({ ok: true, key: "0f".repeat(32), created: false }),
-    rotateLinkKey: async () => ({ key: "1e".repeat(32) }),
+    inspectLinkKey: async () => {
+      // 真实现：有实例时口令文件必然在；全新状态目录第一次拉起时还没有。
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      return state === "ok" ? { status: "ok", key: world.linkKey ?? "0f".repeat(32) } : { status: state };
+    },
+    ensureLinkKey: async () => {
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      if (state === "corrupt") return { ok: false, reason: "corrupt" };
+      world.linkKey ??= "0f".repeat(32);
+      world.linkKeyState = "ok";
+      return { ok: true, key: world.linkKey, created: state === "absent" };
+    },
+    rotateLinkKey: async () => {
+      world.rotations = (world.rotations ?? 0) + 1;
+      world.linkKey = "1e".repeat(32);
+      world.linkKeyState = "ok";
+      return { key: world.linkKey };
+    },
+    readLinkKey: async () => {
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      return state === "ok" ? (world.linkKey ?? "0f".repeat(32)) : null;
+    },
     readLastPort: async () => world.lastPort ?? null,
     writeLastPort: async (dir, port) => { world.lastPort = port; },
     buildSnapshot: async () => world.buildNow ?? { readable: true, srcTree: "f".repeat(40), dirty: false },
@@ -251,13 +271,82 @@ test("ROTATE-LINK (241): with no instance running the key still rotates — 'nex
 test("LAUNCH (241): a port change is reported as 'port changed, old bookmarks are void'", async () => {
   const [dir, done] = tempRunDir();
   try {
-    const world = {};
     const logs = [];
-    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, {
-      controlIo: makeIo({ ...world, lastPort: 9471 }), // 上次端口 9471，候选落在 9001
+    await dashboardCommand(["--run-dir", dir, "--port", "9001", "--no-open"], baseConfig, {
+      controlIo: makeIo({ lastPort: 9471, linkKeyState: "ok" }), // 上次端口 9471，这次显式 9001：先换口令
       log: (s) => logs.push(s),
     });
     assert.ok(logs.some((l) => l.includes("端口变了，旧书签作废，请用新链接")), "the fixed port-change line");
+    assert.ok(logs.some((l) => l.includes("#key=1e")), "the link carries the rotated key");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (2): a corrupt key file is repaired by wao dashboard — new key, the fixed line, a working link", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const out = await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, {
+      controlIo: makeIo({ linkKeyState: "corrupt" }),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.keyRepaired, true);
+    assert.ok(logs.some((l) => l.includes("看板口令文件损坏，已换新口令，旧书签作废，请用新链接。")), "the fixed corruption line");
+    assert.ok(logs.some((l) => l.includes(`#key=${"1e".repeat(32)}`)), "the link carries the new key");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (8): an explicit --port that cannot listen prints the --port 0 escape", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const world = { linkKeyState: "ok", lastPort: 9471 };
+    const io = makeIo(world);
+    io.spawnServe = async () => { world.result = { reason: "listen_failed" }; return { ok: true, pid: 777 }; };
+    await assert.rejects(
+      dashboardCommand(["--run-dir", dir, "--port", "9001", "--no-open"], baseConfig, { controlIo: io, log: () => {} }),
+      /--port 0/,
+    );
+  } finally {
+    done();
+  }
+});
+
+test("ROTATE-LINK (10): an old-protocol instance gets the restart hint, not 'not running'", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const world = {
+      instance: {
+        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+    };
+    const out = await dashboardCommand(["--run-dir", dir, "--rotate-link"], baseConfig, {
+      controlIo: makeIo(world),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.outcome, "incompatible");
+    assert.ok(logs.some((l) => l.includes("旧协议") && l.includes("restart")), "the restart hint");
+    assert.ok(!logs.some((l) => l.includes("看板没在运行")), "the instance IS running");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (3): a failed port record is reported (the link still works; the next start rotates)", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const world = { linkKeyState: "ok", lastPort: 9001, failWriteLastPort: true };
+    const io = makeIo(world);
+    io.writeLastPort = async () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); };
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
+    assert.ok(logs.some((l) => l.includes("端口记录没写进去")), "the failed record is said out loud");
+    assert.ok(logs.some((l) => l.includes("#key=")), "the link is still printed");
   } finally {
     done();
   }

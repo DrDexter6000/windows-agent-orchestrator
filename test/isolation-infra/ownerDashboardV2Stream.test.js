@@ -1546,6 +1546,29 @@ test("E12 开流后副本分叉（另一个桶里出现同一个运行的相同�
   assert.equal(hubInput.authorizeKey("0".repeat(64)), false, "another key is refused");
 });
 
+test("U14 (241 可选): after a rotation the OLD stream's FIRST output is reset(revoked) — even an error/reset frame never goes out under the old key", async () => {
+  const io = memoryIo(commandHead("run_x").events);
+  let current = "aa".repeat(32);
+  const res = fakeRes();
+  const hub = stream.createWorkerStreams({
+    readModel: memoryModel(io), env: {}, io, generation: "0123456789abcdef", limits: { pollMs: 10 },
+    authorizeKey: (token) => token === current,
+  });
+  const opened = await hub.open({ runId: "run_x", res, token: current });
+  await ioSleep();
+  assert.ok(res.writes.length > 0, "the stream produced its first frames with the old key");
+  current = "bb".repeat(32); // 换口令
+  // 转录里追加一行坏 JSON：旧流本来会据此发 reset(unreadable)。换口令之后它必须先被 revoked 收走。
+  io.file.bytes = Buffer.concat([io.file.bytes, Buffer.from("{not json}\n")]);
+  await opened.connection.check();
+  await ioSleep();
+  const frames = framesWritten(res);
+  const last = frames[frames.length - 1];
+  assert.deepEqual([last.event, last.data.reason], ["reset", "revoked"], "the output after the rotation is reset(revoked)");
+  assert.equal(frames.some((frame) => frame.data?.reason === "unreadable"), false, "the unreadable reset never goes out under the old key");
+  assert.equal(res.ended, true, "and the stream is closed");
+});
+
 test("E13 (241) 用旧口令开的流：换口令之后的下一批数据不再送出——那一刻发 reset（revoked）并关流；已经发出的不追回", async (t) => {
   const b = liveHead("run_key");
   b.add("run.event", message("before the rotation"));

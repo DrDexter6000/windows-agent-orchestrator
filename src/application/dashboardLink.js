@@ -24,16 +24,18 @@
 //       在那时打开带口令的书签，之后端口又回到看板手里——普通 HTTP 书签无法证明当时是谁在
 //       应答。
 //
-// 本模块只管文件事实：读、初次生成（独占创建，不覆盖并发产生的那份）、换口令（同目录临
-// 时文件 + 原子改名）、逐次校验。**每次鉴权都读当前文件**（不缓存、不看 mtime）：先过请求
-// 头与 bearer 形状，再读当前内容、验证格式，最后 timingSafeEqual 比较；文件缺失、损坏或
-// 读取失败一律拒绝访问。
+// 本模块只管文件事实：读、三态检查（缺失/正常/损坏）、初次生成（同目录完整临时文件 + 不覆盖的
+// 原子发布，绝不覆盖并发产生的那份、也绝不让人读到半写）、换口令（同目录临时文件 + 原子改名）、
+// 逐次校验。**每次鉴权都读当前文件**（不缓存、不看 mtime）：先过请求头与 bearer 形状，再读当前
+// 内容、验证格式，最后 timingSafeEqual 比较；文件缺失、损坏或读取失败一律拒绝访问。服务端永远
+// 不自己改文件；只有拉起实例的一方（wao dashboard / --rotate-link）会在核对过的目录里创建或换新
+// （损坏的文件由它用同一条换口令路径修好）。
 //
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；node:crypto/node:fs/node:path
 // only。写文件只发生在调用方已核验过 ACL 的目录里（临时文件与目标同目录）。
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, linkSync } from "node:fs";
 
 /** 口令形状：32 字节 → 恰 64 位小写十六进制。 */
 export const LINK_KEY_RE = /^[0-9a-f]{64}$/;
@@ -59,6 +61,25 @@ export function readLinkKey(file) {
   } catch {
     return null;
   }
+}
+
+/**
+ * 三态检查（第 241 批续修）：absent / ok / corrupt。拉起实例的一方用它在**起子进程之前**决定
+ * 要不要换口令；服务端的鉴权不用它（服务只认 readLinkKey 的结果，损坏一律拒绝，绝不自己改文件）。
+ *
+ * @param {string} file
+ * @returns {{status: "absent"}|{status: "ok", key: string}|{status: "corrupt"}}
+ */
+export function inspectLinkKey(file) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    // 不存在 = 还没生成；读不出（权限、是目录……）= 和损坏一样不可用（fail closed）。
+    return error?.code === "ENOENT" ? { status: "absent" } : { status: "corrupt" };
+  }
+  const key = normalizeKey(text);
+  return key === null ? { status: "corrupt" } : { status: "ok", key };
 }
 
 /**
@@ -99,33 +120,61 @@ export function newLinkKey(randomBytesFn = randomBytes) {
 }
 
 /**
- * 首次生成：已有合法口令就用它；没有就独占创建（flag wx）一个。
- * 并发创建（别人先写下了）时改用对方那一份，**绝不覆盖**；已有文件却内容是坏的同样不覆盖，
- * 如实返回 { ok: false, reason: "corrupt" }（要修只能显式换口令）。
+ * 首次生成：已有合法口令就用它；没有就**原子发布**一个——先在同目录写一个内容完整的唯一临时
+ * 文件（wx），再用 `linkSync` 不覆盖地发布（与 launch.lock 同一写法）。所以目标文件要么不存在，
+ * 要么内容已经是完整的 64 位十六进制，读者永远看不到半写。
+ * 并发创建时输的一方读对方那份完整文件采用之，**绝不覆盖**；已有文件却内容是坏的同样不覆盖，
+ * 如实返回 { ok: false, reason: "corrupt" }（拉起的一方用换口令修它）。
  *
  * @param {string} file
- * @param {{randomBytesFn?: Function}} [opts]
+ * @param {{randomBytesFn?: Function, io?: object}} [opts] — io 是测试缝（writeFileSync/linkSync/unlinkSync/readFileSync）
  * @returns {{ok: true, key: string, created: boolean}|{ok: false, reason: "corrupt"|"io_error"}}
  */
-export function ensureLinkKey(file, { randomBytesFn = randomBytes } = {}) {
-  const existing = readLinkKey(file);
-  if (existing !== null) return { ok: true, key: existing, created: false };
+export function ensureLinkKey(file, { randomBytesFn = randomBytes, io = {} } = {}) {
+  const fs = { writeFileSync, linkSync, unlinkSync, readFileSync, ...io };
+  const existing = inspectLinkKeyWith(fs, file);
+  if (existing.status === "ok") return { ok: true, key: existing.key, created: false };
+  if (existing.status === "corrupt") return { ok: false, reason: "corrupt" };
   let candidate;
   try {
     candidate = newLinkKey(randomBytesFn);
   } catch {
     return { ok: false, reason: "io_error" };
   }
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    writeFileSync(file, candidate, { flag: "wx" }); // 独占创建：并发的一方赢，输的一方不覆盖
-    return { ok: true, key: candidate, created: true };
+    fs.writeFileSync(tmp, candidate, { flag: "wx" }); // 临时文件：内容一次写全
+    fs.linkSync(tmp, file); // 不覆盖地发布（目标已存在 → EEXIST）；发布即完整
   } catch (error) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // 临时文件可能根本没建出来
+    }
     if (error?.code === "EEXIST") {
-      const raced = readLinkKey(file);
-      return raced === null ? { ok: false, reason: "corrupt" } : { ok: true, key: raced, created: false };
+      const raced = inspectLinkKeyWith(fs, file);
+      return raced.status === "ok" ? { ok: true, key: raced.key, created: false } : { ok: false, reason: "corrupt" };
     }
     return { ok: false, reason: "io_error" };
   }
+  try {
+    fs.unlinkSync(tmp); // 发布成功后 tmp 是同一 inode 的另一个名字
+  } catch {
+    // 删不掉无害
+  }
+  return { ok: true, key: candidate, created: true };
+}
+
+/** inspectLinkKey 的 io 可注入版本（ensureLinkKey 的测试缝）。 */
+function inspectLinkKeyWith(fs, file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    return error?.code === "ENOENT" ? { status: "absent" } : { status: "corrupt" };
+  }
+  const key = normalizeKey(text);
+  return key === null ? { status: "corrupt" } : { status: "ok", key };
 }
 
 /**

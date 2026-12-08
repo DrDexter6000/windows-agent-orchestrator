@@ -45,9 +45,10 @@
 // （增量读、终态收尾的整读）读转录之前都问同一个 authorizedNow：收尾接手时复核已经到期，也先复核。
 //
 // 第 241 批：链接口令是长期口令，换口令后旧口令必须马上失效。授权复核里"口令还对不对"不跟着 5 秒的
-// 复核缓存走——**每一批数据发出之前**（emitBatch 的第一步）都按当前口令查一次（authorizeKey）；
-// 不过就发 reset（revoked）并关流。边界：那一刻之前已经写进响应的字节与还在缓冲里的字节不追回——
-// 换口令不重写历史，只保证下一批数据不再从旧口令的流里出去。
+// 复核缓存走——**任何一帧写出之前**（write / finish，包括错误帧与 reset 收尾帧）与**每一批数据发出之前**
+// （emitBatch 的第一步）都按当前口令查一次（authorizeKey）；不过就发 reset（revoked）并关流。边界：那一刻
+// 之前已经写进响应的字节与还在缓冲里的字节不追回——换口令不重写历史，只保证之后的任何输出都不再从旧口令
+// 的流里出去。
 //
 // 背压：每条连接只看客户端有没有在读。write() 答 false（缓冲没排空）就记下起点，客户端读走了
 // （'drain'）起点作废；起点超过 OWNER_STREAM_STALL_MS 的下一轮检查才断开这条连接——页面带着最后一帧的
@@ -332,12 +333,29 @@ export function createWorkerStreams({
 
   // ===== 写 =====
 
+  /** 这条流开流时出示的口令此刻还对吗（第 241 批；缺省不查这一层）。 */
+  function keyStillValid(conn) {
+    if (authorizeKey === undefined) return true;
+    try {
+      return authorizeKey(conn.token) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * 写一帧。write() 答 false = 缓冲没排空（客户端还没读走）：记下从什么时候起，'drain' 才作废它。这里从不
    * 断开连接——一轮里同步写出的帧再多，缓冲也只是暂时满着；断不断由下一轮检查按停滞时间定（check）。
+   *
+   * 第 241 批（修正）：换口令之后，这条流在**任何输出之前**都先复核一次当前口令——包括错误帧与重置帧。
+   * 口令不对就把本该写出的东西换成 reset(revoked)（不追回已经写出/在途的字节）。
    */
   function write(conn, text) {
     if (conn.closed || conn.done) return; // 最后一帧已经写出：之后不再往这条响应里写任何东西
+    if (!keyStillValid(conn)) {
+      finish(conn, "reset", { runId: conn.runId, reason: "revoked" });
+      return;
+    }
     let drained;
     try {
       drained = conn.res.write(text);
@@ -374,6 +392,12 @@ export function createWorkerStreams({
    */
   function finish(conn, event, data) {
     if (conn.done || conn.closed) return;
+    // 241：最后这一帧也是输出——口令已经不对时，错误/收尾帧一律换成 reset(revoked)
+    // （revoked 本身就是"口令不对"的收尾，放行，避免自我递归）。
+    if (!(event === "reset" && data?.reason === "revoked") && !keyStillValid(conn)) {
+      finish(conn, "reset", { runId: conn.runId, reason: "revoked" });
+      return;
+    }
     conn.done = true;
     try {
       conn.res.end(encodeStreamFrame(event, data, event === "reset" ? null : cursorOf(conn)));
@@ -411,17 +435,9 @@ export function createWorkerStreams({
   function emitBatch(conn) {
     // 241：每一批数据之前按当前链接口令复核一次（不跟 5 秒复核缓存走）。旧口令开的流在
     // 这一刻被 reset(revoked) 关掉；已经发出或还在缓冲里的那些字节不追回。
-    if (authorizeKey !== undefined) {
-      let keyOk = false;
-      try {
-        keyOk = authorizeKey(conn.token) === true;
-      } catch {
-        keyOk = false;
-      }
-      if (!keyOk) {
-        reset(conn, "revoked");
-        return false;
-      }
+    if (!keyStillValid(conn)) {
+      reset(conn, "revoked");
+      return false;
     }
     const project = (extra) => projectWorkerActivity({
       runId: conn.runId, events: conn.events, limit, ...projectionEnv, ...(conn.filter === undefined ? {} : { filter: conn.filter }), ...extra,

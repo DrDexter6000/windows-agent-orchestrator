@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, mkdirSync, linkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +21,7 @@ import {
   LINK_KEY_BYTES,
   LINK_KEY_RE,
   ensureLinkKey,
+  inspectLinkKey,
   newLinkKey,
   readLinkKey,
   rotateLinkKey,
@@ -128,6 +129,66 @@ test("ensure: creates on first use, keeps an existing key, and NEVER overwrites 
     const corrupt = ensureLinkKey(file);
     assert.deepEqual(corrupt, { ok: false, reason: "corrupt" });
     assert.equal(readFileSync(file, "utf8"), "half-writt", "a corrupt key file is never silently replaced");
+  } finally {
+    done();
+  }
+});
+
+test("inspect: absent / ok / corrupt are three different answers (the launcher repairs on corrupt)", () => {
+  const [dir, file, done] = tmpDir();
+  try {
+    assert.deepEqual(inspectLinkKey(file), { status: "absent" }, "no file yet");
+    writeFileSync(file, KEY_A);
+    assert.deepEqual(inspectLinkKey(file), { status: "ok", key: KEY_A });
+    writeFileSync(file, "half-writt");
+    assert.deepEqual(inspectLinkKey(file), { status: "corrupt" });
+    const asDir = join(dir, "as-dir");
+    mkdirSync(asDir);
+    assert.deepEqual(inspectLinkKey(asDir), { status: "corrupt" }, "unreadable counts as corrupt (fail closed)");
+  } finally {
+    done();
+  }
+});
+
+test("first creation publishes an ALREADY COMPLETE file (temp + non-overwriting link, like the launch lock)", () => {
+  const [dir, file, done] = tmpDir();
+  try {
+    const seen = [];
+    const result = ensureLinkKey(file, {
+      io: {
+        linkSync: (from, to) => {
+          seen.push({ targetExists: existsSync(to), tmpContent: readFileSync(from, "utf8") });
+          return linkSync(from, to);
+        },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(seen.length, 1, "the publish step ran once");
+    assert.equal(seen[0].targetExists, false, "the target is invisible until the complete content is ready");
+    assert.match(seen[0].tmpContent, LINK_KEY_RE, "the temp file holds the complete key");
+    assert.equal(readLinkKey(file), result.key);
+    assert.deepEqual(readdirSync(dir), ["link.key"], "no temp residue");
+  } finally {
+    done();
+  }
+});
+
+test("concurrent creation: a rival who published first is adopted complete — never overwritten, never half-read", () => {
+  const [dir, file, done] = tmpDir();
+  try {
+    const RIVAL = "22".repeat(32);
+    const mine = ensureLinkKey(file, {
+      randomBytesFn: (size) => {
+        // 在"我"开始发布之前，对方已经完整发布了自己的口令（发布原子可见，不存在半写）。
+        const rival = ensureLinkKey(file, { randomBytesFn: () => Buffer.alloc(32, 0x22) });
+        assert.equal(rival.ok, true);
+        assert.equal(rival.key, RIVAL);
+        return Buffer.alloc(size, 0x33);
+      },
+    });
+    assert.deepEqual(mine, { ok: true, key: RIVAL, created: false }, "the loser adopts the winner's complete key");
+    assert.equal(readFileSync(file, "utf8"), RIVAL);
+    assert.deepEqual(readdirSync(dir), ["link.key"], "no temp residue from either creator");
   } finally {
     done();
   }

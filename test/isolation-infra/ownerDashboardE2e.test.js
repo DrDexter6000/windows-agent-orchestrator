@@ -286,7 +286,7 @@ test("E2E-6 restart 换新的 pid 与 nonce；口令不变", async (t) => {
   assert.equal(stop.code, 0);
 });
 
-test("E2E-7 (145b-fix) 活实例的记录协议是旧协议：拒绝发链接、非零退出、restart 提示；status/stop 照常可用；恢复后正常", async () => {
+test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝发链接；status 照常；协议仍是 1 时直接 restart 能迁过来", async () => {
   // 起一个真实例，把它的记录协议字段改成 1（pid/创建时间/端口/nonce 都是真的——活的）。
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0, "instance up");
@@ -298,17 +298,54 @@ test("E2E-7 (145b-fix) 活实例的记录协议是旧协议：拒绝发链接、
   assert.notEqual(refused.code, 0, "non-zero exit for a LIVE incompatible instance");
   assert.ok(refused.stdout.includes("restart") || refused.stderr.includes("restart"), "the fixed restart hint");
   assert.ok(!refused.stdout.includes("#key="), "NO link is handed out for the old protocol");
-  // 迁移出口：旧实例的 status 与 stop 照常可用（stop 不看协议，只核对身份与记录形状）。
+  // 迁移出口：旧实例的 status 照常可用（stop 不看协议，只核对身份与记录形状）。
   const status = await runDashboard(["status", ...DASH]);
   assert.equal(status.code, 0, `status works on the old-protocol instance (stdout: ${status.stdout})`);
   assert.ok(status.stdout.includes("协议版本 1"), "status reports the old protocol");
-  // 恢复协议字段后照常复用。
-  writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify(live));
-  const okRun = await runDashboard(["--no-open", ...DASH]);
-  assert.equal(okRun.code, 0, "restored protocol reuses the live instance");
-  assert.ok(okRun.stdout.includes("#key="), "a link IS issued after restore");
+
+  // 记录仍是协议 1 时直接 restart：stop 认得旧记录，新代以新协议拉起并发布链接。
+  const restarted = await runDashboard(["restart", "--no-open", ...DASH], { timeoutMs: 90_000 });
+  assert.equal(restarted.code, 0, `restart migrates the old instance (stdout: ${restarted.stdout}\nstderr: ${restarted.stderr})`);
+  const fresh = readInstance(STATE_DIR);
+  assert.notEqual(fresh, null, "a new record exists");
+  startedPids.add(fresh.pid);
+  assert.equal(fresh.protocol, 2, "the new generation speaks the current protocol");
+  assert.notEqual(fresh.pid, live.pid, "a new process");
+  assert.equal(pidAlive(live.pid), false, "the old protocol's process is gone");
+  const restartedUrl = urlOf(restarted);
+  assert.notEqual(restartedUrl, null, "a working link is printed after the restart");
+  assert.equal((await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`, { authorization: `Bearer ${restartedUrl.key}` })).status, 200, "the new link works");
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0);
+});
+
+test("E2E-10 (口径 2 + opus 必改 2): a CORRUPT key file is repaired before the child starts — real path, no fake child", async () => {
+  // 先正常起一次拿到状态目录与口令，再停掉。
+  await stopEverything(STATE_DIR, STATE_ROOT);
+  const up = await runDashboard(["--no-open", ...DASH]);
+  assert.equal(up.code, 0);
+  const firstUrl = urlOf(up);
+  const record = readInstance(STATE_DIR);
+  startedPids.add(record.pid);
+  const stop = await runDashboard(["stop", ...DASH]);
+  assert.equal(stop.code, 0);
+  // 把口令文件写坏（子进程会因此起不来；修复必须发生在起子进程之前）。
+  const keyFile = join(STATE_DIR, "link.key");
+  writeFileSync(keyFile, "half-writt");
+  const repaired = await runDashboard(["--no-open", ...DASH], { timeoutMs: 90_000 });
+  assert.equal(repaired.code, 0, `wao dashboard repairs the corrupt key and starts (stdout: ${repaired.stdout}\nstderr: ${repaired.stderr})`);
+  assert.ok(repaired.stdout.includes("看板口令文件损坏，已换新口令，旧书签作废，请用新链接。"), "the fixed corruption line");
+  const newUrl = urlOf(repaired);
+  assert.notEqual(newUrl, null, "a link with the new key is printed");
+  assert.notEqual(newUrl.key, firstUrl.key, "the old key is gone");
+  assert.match(readFileSync(keyFile, "utf8"), /^[0-9a-f]{64}$/, "the file on disk is a valid key again");
+  assert.equal(readFileSync(keyFile, "utf8"), newUrl.key, "…and it is the key the link carries");
+  const fresh = readInstance(STATE_DIR);
+  startedPids.add(fresh.pid);
+  assert.equal((await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`, { authorization: `Bearer ${firstUrl.key}` })).status, 401, "the old bookmarked key is refused");
+  assert.equal((await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`, { authorization: `Bearer ${newUrl.key}` })).status, 200, "the new link works");
+  const finalStop = await runDashboard(["stop", ...DASH]);
+  assert.equal(finalStop.code, 0);
 });
 
 test("E2E-8 (241) --rotate-link：旧口令当场失效、新口令当场生效，打印新链接", async () => {

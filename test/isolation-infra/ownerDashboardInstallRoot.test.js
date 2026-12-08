@@ -188,6 +188,8 @@ function recordingControlIo(seen, instanceRunDir) {
     spawnServe: async () => ({ ok: true, pid: 777 }),
     ensureLinkKey: async () => ({ ok: true, key: "0f".repeat(32), created: false }),
     rotateLinkKey: async () => ({ key: "1e".repeat(32) }),
+    inspectLinkKey: async () => ({ status: "ok", key: "0f".repeat(32) }),
+    readLinkKey: async () => "0f".repeat(32),
     readLastPort: async () => null,
     writeLastPort: async () => {},
     buildSnapshot: async () => instance.build,

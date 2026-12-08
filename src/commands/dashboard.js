@@ -11,13 +11,15 @@
 //   wao dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]
 //     找本运行目录已在跑的实例（协议/pid+创建时间/端口归属/health+nonce/runDir 全对
 //     才复用）；没有或确定已失效就经 WMI 拉起（dashboardControl 的状态机）。不给 --port 时
-//     优先绑上次成功发布的端口，只有实际绑定报 EADDRINUSE 才退回随机端口。无论复用还是拉起，
+//     优先绑上次成功发布的端口；它监听失败（被占、系统保留范围、别的监听错误）就退回随机端口，
+//     换端口先换口令。口令文件损坏时自动换成新口令再发布链接（输出明说）。无论复用还是拉起，
 //     都把 http://127.0.0.1:<port>/v2/#key=<口令> 交给浏览器（片段里只有口令：不带页名、
 //     不带项目筛选，打开后落在默认的"现在"页）；--no-open 或打开失败时把 URL 打印到终端一次
 //     （只进 stdout，不进实例日志）。命令随即退出——实例常驻，属于这个运行目录。
 //   wao dashboard --rotate-link
 //     换一个新口令（实例没在运行也可以）：原子替换口令文件，旧口令立刻失效。核验到有效实例
-//     和端口才打印完整链接；否则提示"看板没在运行，下次 wao dashboard 会用新口令"。
+//     和端口才打印完整链接；旧协议实例提示 restart；否则提示"看板没在运行，下次 wao dashboard
+//     会用新口令"。
 //   wao dashboard serve …   内部入口：实例进程本身（dashboardServe.js）
 //   wao dashboard status    pid/端口/启动时间/协议/build（相同|不同|无法确认）/健康
 //   wao dashboard stop      写停机请求，等实例自己退出；超时如实报错，不强杀不删记录；活进程配
@@ -175,7 +177,9 @@ async function launchCommand(args, config, injections = {}) {
   const url = dashboardUrl(outcome.port, outcome.key);
 
   log(outcome.outcome === "reused" ? "看板已在运行，复用本运行目录的实例。" : "看板实例已启动。");
-  if (outcome.portChanged === true) log("端口变了，旧书签作废，请用新链接。");
+  if (outcome.keyRepaired === true) log("看板口令文件损坏，已换新口令，旧书签作废，请用新链接。");
+  else if (outcome.portChanged === true) log("端口变了，旧书签作废，请用新链接。");
+  if (outcome.portRecorded === false) log("端口记录没写进去；下次启动会先换一个新口令。");
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
   if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
   if (options.noOpen) {
@@ -207,7 +211,9 @@ async function rotateLinkCommand(args, config, injections, targets) {
     rethrowControlError(error);
   }
   if (outcome.outcome !== "running") {
-    log("看板没在运行，下次 wao dashboard 会用新口令。");
+    // 10：旧协议的实例还活着，只是不认新链接——提示 restart，别说"没在运行"。
+    if (outcome.outcome === "incompatible") log("正在运行的看板实例用的是旧协议，请运行 wao dashboard restart。");
+    else log("看板没在运行，下次 wao dashboard 会用新口令。");
     return outcome;
   }
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
@@ -288,7 +294,9 @@ async function restartCommand(args, config, injections = {}) {
   }
   const url = dashboardUrl(outcome.port, outcome.key);
   log("看板实例已重启。");
-  if (outcome.portChanged === true) log("端口变了，旧书签作废，请用新链接。");
+  if (outcome.keyRepaired === true) log("看板口令文件损坏，已换新口令，旧书签作废，请用新链接。");
+  else if (outcome.portChanged === true) log("端口变了，旧书签作废，请用新链接。");
+  if (outcome.portRecorded === false) log("端口记录没写进去；下次启动会先换一个新口令。");
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
   if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
   if (options.noOpen) {

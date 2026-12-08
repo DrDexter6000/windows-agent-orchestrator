@@ -476,7 +476,7 @@ test("P8 key (241): only #key=<64 lowercase hex> is a key; legacy #code=/#token=
   assert.equal(api.resolveStoredKey({ getStorage: () => { throw new Error("blocked"); } }), null, "a blocked storage is just 'none'");
 });
 
-test("P8b link adoption (241): the boot order and the 401 rule", () => {
+test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and the 401 rule", () => {
   // boot 顺序：先同步清 #key= 片段，再发一次数据请求验证，验证成功后才写 localStorage；
   // 旧格式只清片段、不兑换；页面片段在 key 之后处理。
   const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
@@ -484,17 +484,26 @@ test("P8b link adoption (241): the boot order and the 401 rule", () => {
   const apiCode = strip(readV2("api.js"));
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf('request("/api/overview"'), "the fragment is split (and cleared) before the verifying request");
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("parseHash("), "the link is handled before the page fragment");
-  assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, linkInfo\.key\)/, "only after a successful verify is the key stored");
-  assert.ok(appCode.indexOf('request("/api/overview", linkInfo.key)') < appCode.indexOf("writeStored(local, LINK_KEY_STORAGE_KEY, linkInfo.key)"), "…and the store comes after the request");
-  assert.ok(appCode.includes("linkInfo.legacy") && appCode.includes("if (info.legacy)"), "the retired #code=/#token= link is recognised (boot and in-place adoption)");
+  assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "only after a successful verify is the key stored");
+  assert.ok(appCode.indexOf('request("/api/overview", info.key)') < appCode.indexOf("writeStored(local, LINK_KEY_STORAGE_KEY, info.key)"), "…and the store comes after the request");
+  assert.ok(appCode.includes("info.legacy"), "the retired #code=/#token= link is recognised");
   assert.match(appCode, /const verified = await request\(/, "the verify is awaited before any poll");
   assert.doesNotMatch(appCode, /exchangeSession|splitCodeFromHash|resolveToken|codeExpired|TOKEN_STORAGE_KEY|sessionStorage/, "the start code, the exchange and the session storage are gone");
-  // 401：只有"本次带的还是存着的那个值"才清（旧标签页迟到的 401 不删新标签页刚存的值）。
+  // 6：首次打开与后续粘贴走同一条握手流程；监听在第一次 await 之前装好；每次握手带序号，迟到的答案整份丢弃。
+  assert.match(appCode, /async function handleLinkFragment\(\)/, "ONE handshake function");
+  const bootBody = appCode.slice(appCode.indexOf("async function boot()"), appCode.indexOf("boot();"));
+  assert.ok(bootBody.indexOf('addEventListener("hashchange"') < bootBody.indexOf("await handleLinkFragment()"), "the hashchange listener is installed before the first await");
+  assert.match(appCode, /const seq = \+\+handshakeSeq;/, "each handshake takes a sequence number");
+  assert.match(appCode, /if \(seq !== handshakeSeq\) return true;/, "a late answer from an older handshake is discarded");
+  // 6：请求时现读共享口令（不缓存）。
+  assert.match(appCode, /const currentKey = \(\) => resolveStoredKey\(\{ getStorage: local \}\)/, "the key is read from storage, not cached");
+  assert.doesNotMatch(appCode, /\btoken = |\btoken\b\s*===/, "no closure-cached key is left");
+  // 5：只有真 401（且存着的仍是本次带的值）才清；断线不删。
   assert.match(apiCode, /response\.status === 401[\s\S]{0,400}onUnauthorized\?\.\(token\)/, "the single fetch 401 branch hands the presented value over");
   assert.match(apiCode, /export const bindUnauthorized/, "api.js exposes the binding");
-  assert.match(appCode, /bindUnauthorized\(\(presented\) => \{[\s\S]{0,120}readStored\(local, LINK_KEY_STORAGE_KEY\) !== presented\) return;/, "app.js clears only when the presented key is still the stored one");
-  assert.match(appCode, /hashchange[\s\S]{0,300}splitKeyFromHash\(window\.location\.hash\)/, "a pasted #key= link is handled on hashchange (no reload)");
-  assert.match(appCode, /async function adoptLinkFragment/, "the adopt step exists");
+  assert.match(appCode, /bindUnauthorized\(\(presented\) => \{\s*const stored = readStored\(local, LINK_KEY_STORAGE_KEY\);\s*if \(stored === presented\)/, "app.js clears only when the presented key is still the stored one");
+  assert.match(appCode, /verified\.reason === "unauthorized"[\s\S]{0,120}writeStored\(local, LINK_KEY_STORAGE_KEY, ""\)/, "only a real 401 clears during the handshake");
+  assert.match(appCode, /addEventListener\("storage"/, "another tab's key change redraws this one");
 });
 
 test("P9 request(): closed route set, bearer header only, outcomes without any server text", async (t) => {
@@ -2137,7 +2146,8 @@ test("G5 the key never reaches the page, a URL or a log; it lives in localStorag
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("parseHash("), "link fragment first, page fragment after");
   assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("canonical"), "the fragment is cleared before the page fragment is canonicalized");
   // A link pasted into a tab that already shows the page is adopted in place (no reload, no fragment left behind).
-  assert.match(appCode, /hashchange[\s\S]{0,400}splitKeyFromHash\(window\.location\.hash\)/);
+  // A pasted link goes through the SAME handshake on hashchange (no reload, no fragment left behind).
+  assert.match(appCode, /addEventListener\("hashchange"[\s\S]{0,200}handleLinkFragment\(\)/);
   assert.doesNotMatch(appCode, /location\.reload\(\)/, "241: a pasted link is adopted, not reloaded");
   // Only the Authorization header carries it: one use, in api.js.
   assert.equal([...codeOf("api.js").matchAll(/authorizationHeader\(/g)].length, 1, "used once, in the request");
@@ -2511,7 +2521,7 @@ test("G15 app.js: the clipboard failure falls back to selecting the text; the de
   assert.doesNotMatch(sourceOf("api.js"), /method:\s*["'](?!GET)/);
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
-  assert.match(app, /if \(token === null \|\| polling\) return/);
+  assert.match(app, /if \(currentKey\(\) === null \|\| polling\) return/, "a cycle starts only when the profile has a key (read at send time)");
 });
 
 test("G16 (145a) the legacy UI is gone from the tree: src/owner-dashboard holds only v2/, so the v2 guard reads the only client there is", () => {

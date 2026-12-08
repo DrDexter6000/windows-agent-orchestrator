@@ -287,7 +287,34 @@ test("boot (real): a stale #key= never overwrites the stored one — the page fa
   assert.equal(overviews.at(-1).init.headers.authorization, `Bearer ${KEY}`, "the page reads data with the stored (working) key");
 });
 
-test("boot (real): a retired #code= / #token= link is cleared with NO exchange and shows the fixed prompt", async (t) => {
+test("boot (real): a retired #code= / #token= link is cleared with NO exchange; with a stored key it is used SILENTLY (口径 1)", async (t) => {
+  trackPageTimers(t);
+  for (const hash of ["#code=" + KEY, "#token=" + KEY]) {
+    // 第一帧数据先挂住：页面在数据到达之前的渲染才说明"有没有把链接当成没钥匙"。
+    let releaseData = null;
+    const dataGate = new Promise((resolveGate) => { releaseData = resolveGate; });
+    const browser = makeBrowser({
+      hash,
+      fetchImpl: async (url, init) => {
+        if (url === "/api/overview" && init?.headers?.authorization === `Bearer ${KEY}`) await dataGate;
+        return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      },
+    });
+    t.after(browser.restore);
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY); // 这个浏览器里存着口令
+    await bootIn(browser);
+    assert.equal(browser.fetches.some((f) => f.url.includes("/api/session")), false, `${hash}: no exchange is attempted`);
+    assert.ok(!String(browser.hash).includes("code=") && !String(browser.hash).includes("token="), `${hash}: the retired fragment was cleared`);
+    assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, `${hash}: the stored key is untouched`);
+    assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, `${hash}: NO prompt is drawn (before any data arrived)`);
+    assert.ok(browser.fetches.some((f) => f.url === "/api/overview" && f.init?.headers?.authorization === `Bearer ${KEY}`), `${hash}: the page reads data with the stored key`);
+    releaseData();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  }
+});
+
+test("boot (real): a retired #code= / #token= link with NO stored key shows the fixed prompt", async (t) => {
   trackPageTimers(t);
   for (const hash of ["#code=" + KEY, "#token=" + KEY]) {
     const browser = makeBrowser({ hash, fetchImpl: async () => JSON_OK({ status: "ready" }) });
@@ -299,6 +326,123 @@ test("boot (real): a retired #code= / #token= link is cleared with NO exchange a
     assert.ok(!browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), `${hash}: nothing was stored`);
     assert.match(browser.elements.main.textContent, /This page must be opened from the dashboard link/, `${hash}: the prompt is drawn (default language is English)`);
   }
+});
+
+test("boot (handshake 6): a late first verification is DISCARDED — it never writes the old key back over a newer paste", async (t) => {
+  trackPageTimers(t);
+  const A = "aa".repeat(32);
+  const B = "bb".repeat(32);
+  let releaseFirst = null;
+  const firstGate = new Promise((resolveFirst) => { releaseFirst = resolveFirst; });
+  const browser = makeBrowser({
+    hash: `#now?key=${A}`,
+    fetchImpl: async (url, init) => {
+      if (init?.headers?.authorization === `Bearer ${A}` && url === "/api/overview") {
+        await firstGate; // 首次验证被挂起
+      }
+      return JSON_OK({ status: "loading" });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  globalThis.document = browser.document;
+  globalThis.window = browser.window;
+  bootEpoch += 1;
+  const started = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${A}`), "the first verification left the page");
+  // 首次验证还在路上时粘贴第二条链接（只改片段）：hashchange 走同一条握手流程。
+  browser.window.location.hash = `#now?key=${B}`;
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${B}`), "the second verification left the page");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), B, "the newer link stored its key");
+  releaseFirst();
+  await started;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), B, "the late first response did NOT write the old key back");
+  assert.ok(!String(browser.hash).includes("key="), "both fragments were cleared");
+});
+
+test("boot (handshake 6): a network failure while verifying does NOT clear a stored key (only a real 401 may)", async (t) => {
+  trackPageTimers(t);
+  const browser = makeBrowser({
+    hash: "#key=" + KEY,
+    fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "a network failure is not an auth failure");
+  assert.match(browser.elements.main.textContent, /Cannot reach the dashboard server/, "the disconnect is shown");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "not the link prompt");
+});
+
+test("boot (handshake 6): another tab's new key is used by THIS tab's next request (no cached key) and the page keeps reading", async (t) => {
+  trackPageTimers(t);
+  const FRESH = "cc".repeat(32);
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (auth === `Bearer ${FRESH}`) return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${KEY}`), "the first poll uses the stored key");
+  // 另一个标签页存了新口令：storage 事件 + 本标签页下一次请求就必须用它。
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH);
+  browser.window.dispatch("storage", { key: api.LINK_KEY_STORAGE_KEY });
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${FRESH}`), "the next request reads the shared key");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "and it was not cleared");
+});
+
+test("boot (handshake 6 + opus 3): an OLD tab's late 401 keeps working with the newer stored key instead of going dead", async (t) => {
+  trackPageTimers(t);
+  const STALE = "ee".repeat(32);
+  const FRESH = "dd".repeat(32);
+  let freshStored = false;
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (!freshStored) {
+        freshStored = true;
+        browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH); // 新标签页刚存下新口令
+        return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+      }
+      return auth === `Bearer ${FRESH}`
+        ? JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] })
+        : { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, STALE);
+  await bootIn(browser);
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "the old tab's late 401 did not delete the new key");
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${FRESH}`), "the old tab keeps asking with the new key");
+  assert.ok(!browser.elements.main.textContent.includes("This dashboard link was not accepted"), "the old tab does not stay on the error");
+});
+
+test("boot (handshake 6, sol 可选 2): clearing a pasted link applies the REMAINING page state (#hist?... really draws History)", async (t) => {
+  trackPageTimers(t);
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async () => JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] }),
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  await bootIn(browser);
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "now");
+  browser.window.location.hash = `#hist?project=shop-api&key=${KEY}`;
+  await until(() => browser.document.documentElement.getAttribute("data-page") === "hist", "the remaining page state is applied");
+  assert.equal(String(browser.hash), "#hist?project=shop-api", "the key component is gone and the page state stays");
+  await until(() => browser.fetches.some((f) => String(f.url).startsWith("/api/workers?project=shop-api")), "the History page's own request went out");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the key was stored after the verify");
 });
 
 test("boot (real): pasting a #key= link into an OPEN page adopts it in place (no reload) once the server accepts it", async (t) => {
