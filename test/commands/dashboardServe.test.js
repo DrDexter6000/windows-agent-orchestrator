@@ -2,17 +2,18 @@
 //
 // 第 145b 批（修正一 #8/#11 改定）：`dashboard serve` 实例进程的启动期与生命周期
 // （注入缝；无真实监听、无 PowerShell、无 WMI——真实链路在 ownerDashboardE2e.test.js）。
+// 第 241 批：一次性启动码与低频清理退役；启动时确认长期链接口令就绪（已有就沿用，没有就
+// 独占创建），并把**口令文件路径**交给服务（服务每次鉴权按请求读它）。
 //   - 状态目录核对不过 → result(state_dir_rejected)，退出码 1；
 //   - 监听 EADDRINUSE → result(port_in_use)；
-//   - 监听后每条失败路径统一收尾（读不出创建时间 / 写候选失败 / codes 清空失败）：
+//   - 监听后每条失败路径统一收尾（读不出创建时间 / 写候选失败 / 日志写失败）：
 //     写 result、有界关服务、退出码 1，不抛错不挂住；
 //   - close() 一直不完成 → 停机预算硬出口，退出码 1；
 //   - 截止时间过了还没被发布（迟到的失败者）→ 关服务退出，不删别人的记录；
 //   - 收到对得上的停机请求 → 优雅退出 + 删自己这一代的 candidate 与 stop 请求，
 //     只在记录仍是自己代际时按内容核对地删它；错 nonce 的请求被无视；
 //   - 发布后被换成别的代际（被替换的旧代）→ 退出，新记录保留；
-//   - 候选携带自己加载的 build；实例启动**不碰 codes\**（没有换代清空）：没被发布的候选不会
-//     误伤当前实例已发出的码，过期/别代的码只由已发布实例的低频清理收走；
+//   - 候选携带自己加载的 build；口令文件损坏时按启动失败收口（绝不覆盖）；
 //   - 实例轮询只在"读到别的代际"或"连续两次确实不存在"时判定被替换，读出错下一轮再看；
 //     到截止时刻没看到发布，要再读一次记录确实不是自己才退出（修正二第 4、5 条）。
 
@@ -24,9 +25,9 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 
 import { dashboardServeCommand } from "../../src/commands/dashboardServe.js";
-import { normalizeRunDir, stateDirFor, DASHBOARD_LAUNCH_DEADLINE_MS } from "../../src/application/dashboardPaths.js";
-import { issueStartCode, redeemStartCode } from "../../src/application/dashboardCodes.js";
-import { codesDirOf } from "../../src/application/dashboardFiles.js";
+import { normalizeRunDir, stateDirFor, linkKeyFileOf, DASHBOARD_LAUNCH_DEADLINE_MS } from "../../src/application/dashboardPaths.js";
+import { readLinkKey, LINK_KEY_RE } from "../../src/application/dashboardLink.js";
+import { readInstanceRecordEx } from "../../src/application/dashboardFiles.js";
 
 const GEN = "0123456789abcdef";
 
@@ -172,7 +173,7 @@ const OTHER_GEN = "fedcba9876543210";
 const NONCE = "ab".repeat(16);
 
 const ownRecord = (setup, extra = {}) => ({
-  protocol: 1, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
+  protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
   port: setup.w.port, nonce: NONCE, generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, ...extra,
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -188,47 +189,43 @@ async function waitFor(predicate, ms = 15_000) {
 const candidateUp = (setup) => existsSync(join(setup.stateDir, `candidate-${GEN}.json`));
 const writeStop = (setup) => writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: NONCE }));
 
-test("serve (145b-fix2): an UNPUBLISHED candidate never touches codes\\ — the live instance's codes stay redeemable (no startup purge), and the server is handed its generation", async (t) => {
+test("serve (241): the long-term link key is created on first start (64 hex), an existing one is never replaced, and the server is handed its PATH", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 25;
-  const codesDir = codesDirOf(setup.stateDir);
-  // 当前实例（另一代）刚发出去的码，以及一张已过期的别代码：一个没被发布的候选两样都不该碰。
-  const live = issueStartCode(codesDir, OTHER_GEN);
-  const expired = issueStartCode(codesDir, OTHER_GEN, { now: () => Date.now() - 10 * 60_000 });
   const created = [];
   const original = setup.injections.createServerFn;
   setup.injections.createServerFn = (input) => { created.push(input); return original(input); };
-  let sweeps = 0;
-  setup.injections.sweepFn = async () => { sweeps += 1; return 0; };
+  const keyFile = linkKeyFileOf(setup.stateDir);
+  assert.equal(existsSync(keyFile), false, "no key before the instance starts");
   const hold = holdLoop();
   await dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 600)], {}, setup.injections);
   clearInterval(hold);
   assert.deepEqual(setup.w.exits, [0], "the unpublished candidate exited as a late loser");
-  assert.equal(created[0].generation, GEN, "the server is told which generation's codes it may redeem");
-  assert.equal(created[0].codesDir, codesDir);
-  assert.equal(sweeps, 0, "an unpublished candidate never sweeps");
-  assert.ok(existsSync(live.file) && existsSync(expired.file), "codes\\ is exactly as it was: nothing purged, nothing swept");
-  assert.equal(await redeemStartCode(codesDir, live.code, { generation: OTHER_GEN }), true, "the live instance's code still redeems");
-});
+  const first = readLinkKey(keyFile);
+  assert.match(first, LINK_KEY_RE, "a 64-hex link key exists after the start");
+  assert.equal(created[0].linkKeyFile, keyFile, "the server gets the PATH — it re-reads the file on every request");
+  assert.equal("linkKey" in created[0], false, "the key value itself never reaches the server object");
 
-test("serve (145b-fix2): the low-frequency code sweep starts only once the instance SEES its own record published", async (t) => {
-  const setup = world({});
-  t.after(setup.cleanup);
-  setup.injections.pollMs = 20;
-  let sweeps = 0;
-  setup.injections.sweepFn = async () => { sweeps += 1; return 0; };
-  const hold = holdLoop();
-  const command = dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 60_000)], {}, setup.injections);
-  assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up and polling");
-  await sleep(100); // 反向断言：给它几个轮询周期的机会去（错误地）清理
-  assert.equal(sweeps, 0, "before publication: no sweep");
-  writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(ownRecord(setup)));
-  assert.equal(await waitFor(() => sweeps >= 1), true, "after publication the sweep runs");
-  writeStop(setup);
-  await command;
-  clearInterval(hold);
-  assert.deepEqual(setup.w.exits, [0]);
+  // 再来一次：已有的口令原样保留（重启不换口令），损坏的口令按启动失败收口、绝不覆盖。
+  const setup2 = world({});
+  t.after(setup2.cleanup);
+  writeFileSync(linkKeyFileOf(setup2.stateDir), first);
+  setup2.injections.pollMs = 25;
+  const hold2 = holdLoop();
+  await dashboardServeCommand([...setup2.args, "--deadline", String(Date.now() + 600)], {}, setup2.injections);
+  clearInterval(hold2);
+  assert.equal(readLinkKey(linkKeyFileOf(setup2.stateDir)), first, "the existing key survives a restart");
+
+  const setup3 = world({});
+  t.after(setup3.cleanup);
+  const broken = linkKeyFileOf(setup3.stateDir);
+  writeFileSync(broken, "half-writt");
+  setup3.injections.pollMs = 25;
+  await dashboardServeCommand([...setup3.args, "--deadline", String(Date.now() + 600)], {}, setup3.injections);
+  assert.deepEqual(readResult(setup3.stateDir), { reason: "serve_error" }, "a corrupt key file fails the start closed");
+  assert.deepEqual(setup3.w.exits, [1]);
+  assert.equal(readFileSync(broken, "utf8"), "half-writt", "and it is never silently replaced");
 });
 
 /** 按脚本回放 instance.json 的读取结果（脚本读完后一律回"自己的记录"）。 */
@@ -345,13 +342,18 @@ test("serve (145b-fix2) REAL TWO PROCESSES: an old generation hammering its own 
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 10;
-  let sweeps = 0; // 低频清理只在实例看到自己的发布之后才开始——借它观察"轮询已经看到发布"
-  setup.injections.sweepFn = async () => { sweeps += 1; return 0; };
+  // 借实例自己的记录读取观察"轮询已经看到发布"（看到自己那一代就算数）。
+  let seenOwn = 0;
+  setup.injections.readInstanceFn = async (dir) => {
+    const read = await readInstanceRecordEx(dir);
+    if (read.status === "present" && read.record?.generation === GEN) seenOwn += 1;
+    return read;
+  };
   const hold = holdLoop();
   const command = dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 60_000)], {}, setup.injections);
   assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(ownRecord(setup)));
-  assert.equal(await waitFor(() => sweeps >= 1), true, "the poll has SEEN its own publication");
+  assert.equal(await waitFor(() => seenOwn >= 1), true, "the poll has SEEN its own publication");
   // 另一个真进程：旧代反复收尾（删"自己的"记录——代际对不上，它什么都不该碰）。
   const old = hammer(setup.stateDir, "removeInstanceRecordIfGeneration", OTHER_GEN, 1800);
   try {
@@ -393,7 +395,7 @@ test("serve (145b-fix3): an unpublished candidate whose reads keep failing past 
 test("serve: an unpublished generation past its deadline is a late loser — it closes and exits, touching no record", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
-  const others = { protocol: 1, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null } };
+  const others = { protocol: 2, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(others));
   const args = [...setup.args, "--deadline", String(Date.now() + 1200)];
   const hold = holdLoop();
@@ -412,7 +414,7 @@ test("serve: a matching stop request stops it gracefully; its OWN record, candid
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   await new Promise((r) => setTimeout(r, 300));
-  const mine = { protocol: 1, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
   // 先来一个错 nonce 的请求：必须被无视。
   writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: "ff".repeat(16) }));
@@ -433,15 +435,19 @@ test("serve: once published, being superseded by another generation exits the ol
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 20;
-  let sweeps = 0; // 低频清理只在实例看到自己的发布之后才开始——借它观察"轮询已经看到发布"
-  setup.injections.sweepFn = async () => { sweeps += 1; return 0; };
+  let seenOwn = 0; // 借实例自己的记录读取观察"轮询已经看到发布"
+  setup.injections.readInstanceFn = async (dir) => {
+    const read = await readInstanceRecordEx(dir);
+    if (read.status === "present" && read.record?.generation === GEN) seenOwn += 1;
+    return read;
+  };
   const args = [...setup.args, "--deadline", String(Date.now() + 60_000)];
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
-  const mine = { protocol: 1, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
-  assert.equal(await waitFor(() => sweeps >= 1), true, "the poll has SEEN its own publication before it is replaced");
+  assert.equal(await waitFor(() => seenOwn >= 1), true, "the poll has SEEN its own publication before it is replaced");
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify({ ...mine, generation: "9999888877776666", nonce: "cd".repeat(16) }));
   await command;
   clearInterval(hold);

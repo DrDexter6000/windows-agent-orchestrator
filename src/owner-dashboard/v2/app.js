@@ -3,12 +3,19 @@
 // Entry point of the v2 Owner dashboard (served at /v2). Wires the pieces and owns
 // the page state; every decision lives in model.js / workers.js / detail.js / activity.js, every
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
-// the token and the network in api.js, the blob URLs of delivered images in artifacts.js.
+// the link key and the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order: token fragment first (stored, fragment cleared), then the page fragment
-// (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening
-// the detail on every page, and on History the filters), then language and the "last visit"
-// cut-off from localStorage, then polling.
+// Boot order (batch 241): the #key= fragment first — the key component is cleared SYNCHRONOUSLY
+// as the earliest step, then one data request proves the key, and only a key the server accepted
+// is written to localStorage (a stale bookmarked key never overwrites a working stored one). A
+// retired #code= / #token= link is cleared and shown the fixed prompt — no exchange. Then the page
+// fragment (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId>
+// opening the detail on every page, and on History the filters), then language and the "last
+// visit" cut-off from localStorage, then polling.
+//
+// The key lives in localStorage: that is what makes ONE link work in any local browser, any tab
+// and any bookmark. Pasting a link with another #key= into an open tab is handled at once
+// (hashchange → the same adopt step) instead of reloading the page.
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the list column, the detail column (the whole screen on narrow, the right column on wide) —
@@ -30,8 +37,8 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
-  resolveToken, splitCodeFromHash, streamPath, workerPath,
+  LINK_KEY_STORAGE_KEY, activityPath, artifactPath, bindUnauthorized, eventPath, readStream, request, requestImage,
+  resolveStoredKey, splitKeyFromHash, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
@@ -62,39 +69,29 @@ async function boot() {
   const sidebarEl = document.getElementById("sidebar");
   const tabbarEl = document.getElementById("tabbar");
   const local = () => window.localStorage;
-  const session = () => window.sessionStorage;
 
-  // 145b 修正一 #14：任一接口 401 的清理统一绑在 api.js 那唯一一处 fetch 上（包括
-  // 详情、Activity、全文、图片与流的握手——它们都从那里走）。
-  bindTokenClear(() => { writeStored(session, TOKEN_STORAGE_KEY, ""); });
-
-  // 1. A start code in the fragment comes FIRST: the code component is cleared synchronously
-  //    (a project filter sharing the fragment survives) AND the stored token is cleared at the
-  //    same moment — a refresh mid-exchange must not fall back to the previous token on the
-  //    next load. The exchange is awaited, and only then does the page build any request. A
-  //    dead code shows the fixed "run wao dashboard again" message.
-  const codeInfo = splitCodeFromHash(window.location.hash);
-  if (codeInfo !== null) {
-    writeStored(session, TOKEN_STORAGE_KEY, "");
-    window.history.replaceState(null, "", window.location.pathname + window.location.search + codeInfo.remaining);
+  // 1. The #key= fragment comes FIRST. The key component is cleared synchronously, before anything
+  //    else reads it (a page state sharing the fragment survives), and the page state fragment is
+  //    handled after. Only a key the server ACCEPTED is stored — a stale bookmarked key never
+  //    overwrites a working stored key. A retired #code= / #token= link is cleared without any
+  //    exchange and the page shows the fixed prompt.
+  const linkInfo = splitKeyFromHash(window.location.hash);
+  if (linkInfo !== null) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search + linkInfo.remaining);
   }
   let token = null;
-  let codeProblem = null;
-  if (codeInfo !== null) {
-    const exchanged = codeInfo.code === null ? null : await exchangeSession(codeInfo.code);
-    if (exchanged !== null && exchanged.ok) {
-      token = exchanged.token;
-      writeStored(session, TOKEN_STORAGE_KEY, token);
-    } else {
-      codeProblem = "codeExpired";
+  if (linkInfo !== null && !linkInfo.legacy && linkInfo.key !== null) {
+    const verified = await request("/api/overview", linkInfo.key);
+    if (verified.ok) {
+      writeStored(local, LINK_KEY_STORAGE_KEY, linkInfo.key);
+      token = linkInfo.key;
+    } else if (readStored(local, LINK_KEY_STORAGE_KEY) === linkInfo.key) {
+      // 这一条书签里的口令就是存着的那个、而且服务端已经不认了：清掉（别的值一概不动）。
+      writeStored(local, LINK_KEY_STORAGE_KEY, "");
     }
-  } else {
-    // Token next: stored, then the fragment is cleared before anything else reads it.
-    token = resolveToken({
-      hash: window.location.hash,
-      getStorage: session,
-      clearFragment: () => window.history.replaceState(null, "", window.location.pathname + window.location.search),
-    });
+  }
+  if (token === null && (linkInfo === null || !linkInfo.legacy)) {
+    token = resolveStoredKey({ getStorage: local });
   }
 
   // 2. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
@@ -125,7 +122,7 @@ async function boot() {
     focusRun: null,
     // The visible cards in order, from the last draw (what the arrow keys walk through).
     sequence: [],
-    net: token === null ? { ...INITIAL_NET, problem: codeProblem ?? "noToken" } : INITIAL_NET,
+    net: token === null ? { ...INITIAL_NET, problem: "noToken" } : INITIAL_NET,
     ui: freshUi(),
     sui: freshSui(),
     // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
@@ -137,6 +134,20 @@ async function boot() {
     // brief "loading" keeps the follow state the tab left with.
     activityLeftByTab: false,
   };
+
+  // 241: a later 401 asks the page to drop its stored key — but only when the value the failing
+  // request carried is still the stored one (a late 401 from an old tab never deletes the key a
+  // new tab just stored). Dropping it means no data request can be made any more: the page shows
+  // the fixed "open this page from the dashboard link" prompt.
+  bindUnauthorized((presented) => {
+    if (readStored(local, LINK_KEY_STORAGE_KEY) !== presented) return;
+    writeStored(local, LINK_KEY_STORAGE_KEY, "");
+    if (token === null) return;
+    token = null;
+    // 没有能用的口令之后不再有任何数据可读：丢掉保留的页面数据，显示"从看板链接打开"的提示。
+    state.net = { ...INITIAL_NET, problem: "noToken" };
+    render();
+  });
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
   const detail = createDetailFeed({
@@ -399,7 +410,13 @@ async function boot() {
       pollActivity();
       const results = await Promise.all(paths.map((path) => request(path, token)));
       // 401 的清理在 api.js 的 get() 里统一发生（列表、详情、Activity、全文、图片、流
-      // 握手都从那里走），这里不再各写一份。
+      // 握手都从那里走），这里不再各写一份。若这一轮里口令被清掉（token 变 null），
+      // 保留的页面数据也一起丢掉、改为显示"从看板链接打开"的提示——不能再画一份读不到的数据。
+      if (token === null) {
+        state.net = { ...INITIAL_NET, problem: "noToken" };
+        render();
+        return;
+      }
       const before = state.net;
       state.net = applyCycle(before, { page, paths, results }, Date.now());
       if (state.net === before && results.every((result) => result.ok)) delayMs = SKIPPED_RETRY_MS;
@@ -644,15 +661,42 @@ async function boot() {
     }
   }
 
-  window.addEventListener("hashchange", () => {
-    // A new token or start-code link pasted into this tab changes only the fragment, which the
-    // browser does not reload for: reload so the boot sequence takes it and clears the fragment.
-    // 145b 修正一 #14：带项目筛选的 #hist?project=…&code=… 形态也认（splitCodeFromHash 与页名无关）。
-    if (window.location.hash.startsWith("#token=") || splitCodeFromHash(window.location.hash) !== null) {
-      window.location.reload();
+  /**
+   * 241: a link with a #key= (or a retired #code= / #token=) pasted into an OPEN tab changes only
+   * the fragment, which the browser does not reload for. The fragment is cleared synchronously
+   * (the same earliest step as boot) and the key is adopted in place: one data request proves it,
+   * and only then does it replace the stored one. A retired link is cleared and shows the prompt.
+   */
+  async function adoptLinkFragment(info) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
+    if (info.legacy) {
+      token = null;
+      // 退役格式的链接：清掉片段、不兑换；没有能用的口令，显示"从看板链接打开"的提示（不再画一份读不到的数据）。
+      state.net = { ...INITIAL_NET, problem: "noToken" };
+      render();
       return;
     }
-    applyLocation();
+    if (info.key === null) return;
+    const verified = await request("/api/overview", info.key);
+    if (!verified.ok) {
+      if (readStored(local, LINK_KEY_STORAGE_KEY) === info.key) writeStored(local, LINK_KEY_STORAGE_KEY, "");
+      return;
+    }
+    const wasEmpty = token === null;
+    writeStored(local, LINK_KEY_STORAGE_KEY, info.key); // 服务端验证成功后才覆盖旧值
+    token = info.key;
+    if (wasEmpty) state.net = INITIAL_NET;
+    render();
+    pollSoon();
+  }
+
+  window.addEventListener("hashchange", () => {
+    const info = splitKeyFromHash(window.location.hash);
+    if (info === null) {
+      applyLocation();
+      return;
+    }
+    adoptLinkFragment(info).catch(() => {});
   });
 
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence

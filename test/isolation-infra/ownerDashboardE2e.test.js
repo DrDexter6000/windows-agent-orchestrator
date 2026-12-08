@@ -3,17 +3,20 @@
 // 第 145b 批（决定 0131 第 2 条）：常驻看板的本机端到端——真实 WMI 子进程、
 // 临时状态根（--state-root 显式传给子进程链，绝不碰真实 %LOCALAPPDATA%）、临时
 // 运行目录。WMI 用例不跳过；跳过不算通过。
+// 第 241 批：链接是 `http://127.0.0.1:<port>/v2/#key=<长期口令>`。
 //
 //   1. `wao dashboard --no-open` 经 WMI 拉起实例；启动它的命令进程退出后实例仍在服务；
-//   2. 再运行一次复用同一实例（同 pid、同端口），新的启动码兑换后能读 /api/overview；
+//   2. 再运行一次复用同一实例（同 pid、同端口、同口令），口令直接能读 /api/overview；
 //   3. 两个 `wao dashboard` 同时运行，只有一个实例；
 //   4. 固定端口被占，立即报 port_in_use（不把占用者当看板、不动它）；
 //   5. status 如实；stop 优雅退出，instance.json 被删；
-//   6. restart 换新的 nonce 与 pid，旧会话令牌失效；
-//   7. 记录里的协议版本不一致时拒绝发码（非零退出、restart 提示）。
+//   6. restart 换新的 nonce 与 pid，口令不变（重启不换口令）；
+//   7. 记录里的协议版本是旧协议时拒绝发链接（非零退出、restart 提示）；
+//   8. `--rotate-link`：新口令立刻生效、旧口令立刻失效，打印新链接；
+//   9. 端口变了（上次端口被占）：自动换口令，并明说旧书签作废。
 //
 // 测试结束前一定把起过的实例 stop；stop 不掉就按记录里的 pid 结束这个测试自己
-// 起的进程，并让测试失败。启动器输出里的 URL/启动码只进测试进程内存，不落盘。
+// 起的进程，并让测试失败。启动器输出里的 URL/口令只进测试进程内存，不落盘。
 
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
@@ -144,53 +147,50 @@ const STATE_ROOT = join(STATE_BASE, "wao dashboard root");
 const STATE_DIR = stateDirFor(normalizeRunDir(resolve(RUN_DIR)), STATE_ROOT);
 const DASH = ["--state-root", STATE_ROOT, "--run-dir", RUN_DIR];
 
-const URL_LINE = /http:\/\/127\.0\.0\.1:(\d+)\/v2\/#(?:workers\?project=[A-Za-z0-9._-]+&)?code=([0-9a-f]{64})/;
+const URL_LINE = /http:\/\/127\.0\.0\.1:(\d+)\/v2\/#key=([0-9a-f]{64})/;
 
 /** 从一次启动器输出里拿 URL 行。 */
 function urlOf(run) {
   const m = URL_LINE.exec(run.stdout);
-  return m === null ? null : { port: Number(m[1]), code: m[2] };
+  return m === null ? null : { port: Number(m[1]), key: m[2] };
 }
 
-test("E2E-1 WMI 拉起 + 命令进程退出后仍在服务；E2E-2 复用与兑换", async (t) => {
+test("E2E-1 WMI 拉起 + 命令进程退出后仍在服务；E2E-2 复用同一口令", async (t) => {
   const first = await runDashboard(["--no-open", ...DASH]);
   assert.equal(first.code, 0, `launcher exits 0 (stdout: ${first.stdout}\nstderr: ${first.stderr})`);
   const firstUrl = urlOf(first);
-  assert.notEqual(firstUrl, null, "the start-code URL is printed once for --no-open");
-  assert.ok(first.stdout.includes("#code=") && !first.stdout.includes("?code="), "the code rides the fragment only");
+  assert.notEqual(firstUrl, null, "the key URL is printed once for --no-open");
+  assert.ok(first.stdout.includes("#key=") && !first.stdout.includes("?key="), "the key rides the fragment only");
 
   const record = readInstance(STATE_DIR);
   assert.notEqual(record, null, "instance.json published");
-  assert.equal(record.protocol, 1);
+  assert.equal(record.protocol, 2);
   startedPids.add(record.pid);
   assert.ok(pidAlive(record.pid), "the serve process is alive after the launcher exited");
   // 修正二 #3/#8：启动器用完就删自己的锁、发布后删掉消费过的候选——运行中的状态目录里只有
-  // 实例记录、实例日志与 codes\。
-  assert.deepEqual(readdirSync(STATE_DIR).sort(), ["codes", "instance.json", "instance.log"], "no lock, no candidate, no residue while the instance runs");
+  // 实例记录、实例日志、长期口令与上次端口。
+  assert.deepEqual(
+    readdirSync(STATE_DIR).sort(),
+    ["instance.json", "instance.log", "last-port.json", "link.key"],
+    "no lock, no candidate, no residue while the instance runs",
+  );
   const health = await fetchJson(`http://127.0.0.1:${record.port}/health`);
   assert.deepEqual([health.status, health.body.nonce], [200, record.nonce], "health answers with the recorded nonce");
+  // E2E-2：链接里的口令直接能读数据。
+  const overview = await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, {
+    authorization: `Bearer ${firstUrl.key}`,
+  });
+  assert.equal(overview.status, 200, "the link key reads /api/overview");
 
-  // E2E-2：再跑一次复用同一实例；新的启动码兑换成会话令牌，能读 /api/overview。
+  // 再跑一次复用同一实例；口令不变（重启/复用都不换口令）。
   const second = await runDashboard(["--no-open", ...DASH]);
   assert.equal(second.code, 0);
   const secondUrl = urlOf(second);
   assert.notEqual(secondUrl, null);
   assert.equal(secondUrl.port, record.port, "same port");
-  assert.notEqual(secondUrl.code, firstUrl.code, "a fresh code is issued for the reuse");
+  assert.equal(secondUrl.key, firstUrl.key, "the SAME long-term key (reuse keeps it)");
   const after = readInstance(STATE_DIR);
   assert.equal(after.pid, record.pid, "same pid — reused, not restarted");
-
-  const exchanged = await fetchJson(`http://127.0.0.1:${record.port}/api/session`, {
-    host: `127.0.0.1:${record.port}`,
-    authorization: `Bearer ${secondUrl.code}`,
-  });
-  assert.equal(exchanged.status, 200, `the fresh code redeems (body: ${JSON.stringify(exchanged.body)})`);
-  assert.match(exchanged.body.token, /^[0-9a-f]{64}$/);
-  const overview = await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, {
-    authorization: `Bearer ${exchanged.body.token}`,
-  });
-  assert.equal(overview.status, 200, "the session token reads /api/overview");
-  assert.equal(exchanged.body.token === firstUrl.code, false, "session token is not the start code");
 });
 
 test("E2E-3 (145b-fix) 冷启动争锁：空状态目录并行两个 wao dashboard，最后只有一个实例", async () => {
@@ -210,7 +210,7 @@ test("E2E-3 (145b-fix) 冷启动争锁：空状态目录并行两个 wao dashboa
   assert.notEqual(record, null, "exactly one instance.json");
   startedPids.add(record.pid);
   const urls = both.map((r) => URL_LINE.exec(r.stdout)).filter((m) => m !== null).map((m) => Number(m[1]));
-  assert.equal(urls.length, 2, "both printed a start-code URL");
+  assert.equal(urls.length, 2, "both printed a key URL");
   assert.deepEqual([...new Set(urls)], [record.port], "both URLs point at the ONE instance port");
   const candidatePids = collectCandidatePids(stateDir2);
   for (const pid of candidatePids) startedPids.add(pid);
@@ -229,36 +229,40 @@ test("E2E-3 (145b-fix) 冷启动争锁：空状态目录并行两个 wao dashboa
   rmSync(stateBase2, { recursive: true, force: true });
 });
 
-test("E2E-5 status 如实；stop 优雅退出且 instance.json 被删", async () => {
+test("E2E-5 status 如实；stop 优雅退出且 instance.json 被删，口令文件留着（下次还用）", async () => {
   const record = readInstance(STATE_DIR);
   assert.notEqual(record, null);
+  const keyBefore = readFileSync(join(STATE_DIR, "link.key"), "utf8");
   const status = await runDashboard(["status", ...DASH]);
   assert.equal(status.code, 0);
   assert.ok(status.stdout.includes(`pid ${record.pid}`) && status.stdout.includes(`端口 ${record.port}`), `status prints facts (got: ${status.stdout})`);
-  assert.ok(!/[0-9a-f]{64}/.test(status.stdout), "no code or token in status output");
+  assert.ok(!/[0-9a-f]{64}/.test(status.stdout), "no link key in status output");
 
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0, `stop exits 0 (stdout: ${stop.stdout}\nstderr: ${stop.stderr})`);
   assert.ok(!existsSync(join(STATE_DIR, "instance.json")), "instance.json removed by the instance itself");
   assert.equal(pidAlive(record.pid), false, "the serve process exited gracefully");
-  // 修正一 #8 / 修正二 #3：一次拉起加 stop 之后，状态目录只剩 instance.log 与 codes\（锁不再常驻）。
-  assert.deepEqual(readdirSync(STATE_DIR).sort(), ["codes", "instance.log"], "no lock/candidate/result/stop/stale residue");
+  // 一次拉起加 stop 之后，状态目录只剩实例日志、长期口令与上次端口（锁不再常驻）。
+  assert.deepEqual(readdirSync(STATE_DIR).sort(), ["instance.log", "last-port.json", "link.key"], "no lock/candidate/result/stop/stale residue");
+  assert.equal(readFileSync(join(STATE_DIR, "link.key"), "utf8"), keyBefore, "the key file survives a stop");
 });
 
-test("E2E-6 restart 换新的 pid 与 nonce；旧会话令牌失效", async (t) => {
-  // 先起一个实例并兑换一张会话令牌。
+test("E2E-6 restart 换新的 pid 与 nonce；口令不变", async (t) => {
+  // 先起一个实例（正常 stop 之后 last-port.json 还在：这次拉起应该把它拿回来）。
+  const remembered = (() => {
+    try {
+      return JSON.parse(readFileSync(join(STATE_DIR, "last-port.json"), "utf8")).port;
+    } catch {
+      return null;
+    }
+  })();
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0);
   const upUrl = urlOf(up);
   assert.notEqual(upUrl, null);
+  if (remembered !== null) assert.equal(upUrl.port, remembered, "a normal stop does not lose the port: the next start takes it back");
   const old = readInstance(STATE_DIR);
   startedPids.add(old.pid);
-  const exchanged = await fetchJson(`http://127.0.0.1:${old.port}/api/session`, {
-    host: `127.0.0.1:${old.port}`,
-    authorization: `Bearer ${upUrl.code}`,
-  });
-  assert.equal(exchanged.status, 200);
-  const oldToken = exchanged.body.token;
 
   const restarted = await runDashboard(["restart", "--no-open", ...DASH], { timeoutMs: 90_000 });
   assert.equal(restarted.code, 0, `restart exits 0 (stdout: ${restarted.stdout}\nstderr: ${restarted.stderr})`);
@@ -269,41 +273,103 @@ test("E2E-6 restart 换新的 pid 与 nonce；旧会话令牌失效", async (t) 
   assert.notEqual(fresh.nonce, old.nonce, "a fresh nonce");
   assert.equal(pidAlive(old.pid), false, "the old generation exited before the new one started");
 
-  // 旧会话令牌在新实例上无效（会话只在实例内存里）。
-  const refused = await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`, {
-    authorization: `Bearer ${oldToken}`,
-  });
-  assert.equal(refused.status, 401, "the old session token died with the old instance");
-  // 修正二 #7：码绑定签发时核对过的实例代际——上一代签发、没用掉的码，换代后按未知码拒收。
-  const staleExchange = await fetchJson(`http://127.0.0.1:${fresh.port}/api/session`, {
-    host: `127.0.0.1:${fresh.port}`,
-    authorization: `Bearer ${upUrl.code}`,
-  });
-  assert.equal(staleExchange.status, 401, "the PREVIOUS generation's unused code is dead after restart");
+  // 口令不变（重启、代码升级都不换口令）：旧链接在新实例上照常能读。
+  const restartedUrl = urlOf(restarted);
+  assert.equal(restartedUrl.key, upUrl.key, `restart keeps the long-term key (ports ${upUrl.port} -> ${restartedUrl.port})`);
+  const overview = await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`, { authorization: `Bearer ${upUrl.key}` });
+  assert.equal(overview.status, 200, "the key from before the restart still works");
+  // 旧格式的交换路由不再存在。
+  const retired = await fetchJson(`http://127.0.0.1:${fresh.port}/api/session`, { authorization: `Bearer ${upUrl.key}` });
+  assert.equal(retired.status, 404, "the retired exchange route is the fixed 404");
   // 收尾：停掉新代。
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0);
 });
 
-test("E2E-7 (145b-fix) 活实例的记录协议改成 2：拒绝发码、非零退出、restart 提示；恢复后正常", async () => {
-  // 起一个真实例，把它的记录协议字段改成 2（pid/创建时间/端口/nonce 都是真的——活的）。
+test("E2E-7 (145b-fix) 活实例的记录协议是旧协议：拒绝发链接、非零退出、restart 提示；status/stop 照常可用；恢复后正常", async () => {
+  // 起一个真实例，把它的记录协议字段改成 1（pid/创建时间/端口/nonce 都是真的——活的）。
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0, "instance up");
   const live = readInstance(STATE_DIR);
   assert.notEqual(live, null);
   startedPids.add(live.pid);
-  writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify({ ...live, protocol: 2 }));
+  writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify({ ...live, protocol: 1 }));
   const refused = await runDashboard(["--no-open", ...DASH]);
   assert.notEqual(refused.code, 0, "non-zero exit for a LIVE incompatible instance");
   assert.ok(refused.stdout.includes("restart") || refused.stderr.includes("restart"), "the fixed restart hint");
-  assert.ok(!refused.stdout.includes("#code="), "NO start code is issued");
+  assert.ok(!refused.stdout.includes("#key="), "NO link is handed out for the old protocol");
+  // 迁移出口：旧实例的 status 与 stop 照常可用（stop 不看协议，只核对身份与记录形状）。
+  const status = await runDashboard(["status", ...DASH]);
+  assert.equal(status.code, 0, `status works on the old-protocol instance (stdout: ${status.stdout})`);
+  assert.ok(status.stdout.includes("协议版本 1"), "status reports the old protocol");
   // 恢复协议字段后照常复用。
   writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify(live));
   const okRun = await runDashboard(["--no-open", ...DASH]);
   assert.equal(okRun.code, 0, "restored protocol reuses the live instance");
-  assert.ok(okRun.stdout.includes("#code="), "a code IS issued after restore");
+  assert.ok(okRun.stdout.includes("#key="), "a link IS issued after restore");
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0);
+});
+
+test("E2E-8 (241) --rotate-link：旧口令当场失效、新口令当场生效，打印新链接", async () => {
+  const up = await runDashboard(["--no-open", ...DASH]);
+  assert.equal(up.code, 0);
+  const old = urlOf(up);
+  assert.notEqual(old, null);
+  const record = readInstance(STATE_DIR);
+  startedPids.add(record.pid);
+  assert.equal((await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, { authorization: `Bearer ${old.key}` })).status, 200, "the old link works before the rotation");
+
+  const rotated = await runDashboard(["--rotate-link", ...DASH]);
+  assert.equal(rotated.code, 0, `rotate exits 0 (stdout: ${rotated.stdout}\nstderr: ${rotated.stderr})`);
+  assert.ok(rotated.stdout.includes("口令已更换"), "the rotation is reported");
+  const fresh = urlOf(rotated);
+  assert.notEqual(fresh, null, "the new link is printed");
+  assert.equal(fresh.port, record.port, "the port does not change");
+  assert.notEqual(fresh.key, old.key, "a new key");
+
+  assert.equal((await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, { authorization: `Bearer ${old.key}` })).status, 401,
+    "the OLD key is refused immediately (no restart)");
+  assert.equal((await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, { authorization: `Bearer ${fresh.key}` })).status, 200,
+    "the NEW key works immediately");
+  const stop = await runDashboard(["stop", ...DASH]);
+  assert.equal(stop.code, 0);
+});
+
+test("E2E-9 (241) 端口变了（上次端口被占）：自动换口令，并明说旧书签作废", async (t) => {
+  // 先正常起一次，让"上次端口"被记住，然后停掉。
+  await stopEverything(STATE_DIR, STATE_ROOT);
+  const first = await runDashboard(["--no-open", ...DASH]);
+  assert.equal(first.code, 0);
+  const firstUrl = urlOf(first);
+  assert.notEqual(firstUrl, null, "the first launch printed its link");
+  const firstRecord = readInstance(STATE_DIR);
+  startedPids.add(firstRecord.pid);
+  const stop = await runDashboard(["stop", ...DASH]);
+  assert.equal(stop.code, 0);
+  const remembered = JSON.parse(readFileSync(join(STATE_DIR, "last-port.json"), "utf8")).port;
+  assert.equal(remembered, firstRecord.port, "the published port was remembered");
+
+  // 把"上次端口"占住（改用 127.0.0.1 上的一个真监听；占用者是本测试进程）。
+  const squatter = createServer();
+  await new Promise((r) => squatter.listen(remembered, "127.0.0.1", r));
+  t.after(() => new Promise((r) => squatter.close(r)));
+
+  const again = await runDashboard(["--no-open", ...DASH], { timeoutMs: 90_000 });
+  assert.equal(again.code, 0, `the launcher falls back to a random port (stdout: ${again.stdout}\nstderr: ${again.stderr})`);
+  assert.ok(again.stdout.includes("端口变了，旧书签作废，请用新链接"), "the port-change line is printed");
+  const nextUrl = urlOf(again);
+  assert.notEqual(nextUrl, null);
+  assert.notEqual(nextUrl.port, remembered, "a different port");
+  assert.notEqual(nextUrl.key, firstUrl.key, "the key rotated with the port");
+  const record = readInstance(STATE_DIR);
+  startedPids.add(record.pid);
+  assert.equal((await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, { authorization: `Bearer ${firstUrl.key}` })).status, 401,
+    "the old bookmark's key is dead on the new port");
+  assert.equal((await fetchJson(`http://127.0.0.1:${record.port}/api/overview`, { authorization: `Bearer ${nextUrl.key}` })).status, 200,
+    "the new link works");
+  const finalStop = await runDashboard(["stop", ...DASH]);
+  assert.equal(finalStop.code, 0);
 });
 
 test("E2E-4 固定端口被占：立即报 port_in_use，不动占用者", async (t) => {

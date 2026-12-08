@@ -164,7 +164,7 @@ function recordingControlIo(seen, instanceRunDir) {
   // 走完复用分支即收口：不建目录、不取锁、不起实例。
   let clock = 1_000_000;
   const instance = {
-    protocol: 1, runDir: instanceRunDir, pid: 777, processCreatedAt: 1, port: 9001,
+    protocol: 2, runDir: instanceRunDir, pid: 777, processCreatedAt: 1, port: 9001,
     nonce: "ab".repeat(16), generation: "0".repeat(16), build: { readable: true, srcTree: "f".repeat(40), dirty: false },
   };
   return {
@@ -186,7 +186,10 @@ function recordingControlIo(seen, instanceRunDir) {
     listenerPids: async (port) => (port === 9001 ? [777] : []),
     health: async (port) => (port === 9001 ? { ok: true, nonce: "ab".repeat(16) } : { ok: false }),
     spawnServe: async () => ({ ok: true, pid: 777 }),
-    issueCode: async () => ({ code: "0f".repeat(32) }),
+    ensureLinkKey: async () => ({ ok: true, key: "0f".repeat(32), created: false }),
+    rotateLinkKey: async () => ({ key: "1e".repeat(32) }),
+    readLastPort: async () => null,
+    writeLastPort: async () => {},
     buildSnapshot: async () => instance.build,
   };
 }

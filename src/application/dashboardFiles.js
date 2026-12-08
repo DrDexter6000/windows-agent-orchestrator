@@ -5,13 +5,15 @@
 //   - instance.json：{ protocol, runDir, pid, processCreatedAt, port, nonce, generation,
 //     build }，先写临时文件再原子改名发布；读取按闭集形状校验，坏形状读作 null
 //     （不猜）。candidate-<g>.json / result-<g>.json / stop-<g>.request 同一纪律。
+//   - last-port.json：{ port }，最后一次成功发布的端口——单独存一份，正常 stop 删
+//     instance.json 也不会丢掉"上次用的端口"（第 241 批：不给 --port 时优先复用它）。
 //   - launch.lock：wx 独占创建（内容先写临时文件再 linkSync 发布，读者永远看不到半写的锁），
 //     内容 { generation, deadline }；过期接管 = 按内容核对的原子移除（removeFileWhen：
 //     先读一次，对不上就不碰文件；对得上才改名到唯一 staging、读回再核对、对不上还原），
 //     双过期接管只有一个赢家；任何不符合闭集形状的内容都是坏锁、都可接管；启动器发布成功、
 //     失败或放弃之后按自己的代际删掉自己的锁（removeLaunchLockIfGeneration）。
 //   - 残余文件：启动器拿到锁之后清理认得出名字形状的残余（sweepStateDirLeftovers，有条数
-//     上限、不递归、不碰 instance.log 与 codes\）。
+//     上限、不递归、不碰 instance.log、link.key、last-port.json 与旧的 codes\）。
 //   - instance.log：每代重写（构造即截断），上限 DASHBOARD_INSTANCE_LOG_MAX_BYTES，
 //     到顶写一行固定“日志已截断”后停止追加。绝不记录 URL、请求头、启动码、会话
 //     令牌——调用方（dashboardServe）只喂固定的事件词与数字。
@@ -33,7 +35,7 @@ import {
 export const INSTANCE_FILE = "instance.json";
 export const LOCK_FILE = "launch.lock";
 export const INSTANCE_LOG_FILE = "instance.log";
-export const CODES_DIR = "codes";
+export const LAST_PORT_FILE = "last-port.json";
 
 /** 子进程起不来时的闭集原因。 */
 export const DASHBOARD_RESULT_REASONS = Object.freeze([
@@ -102,6 +104,30 @@ function readJsonSync(file) {
   } catch {
     return null;
   }
+}
+
+/**
+ * 读 last-port.json（最后一次成功发布的端口）；缺失/坏形状 null。
+ *
+ * @param {string} stateDir
+ * @returns {Promise<number|null>}
+ */
+export async function readLastPort(stateDir) {
+  const value = readJsonSync(join(stateDir, LAST_PORT_FILE));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  if (Object.keys(value).length !== 1) return null;
+  return isPort(value.port) ? value.port : null;
+}
+
+/**
+ * 写 last-port.json（先临时文件再原子改名）。
+ *
+ * @param {string} stateDir
+ * @param {number} port
+ */
+export async function writeLastPort(stateDir, port) {
+  if (!isPort(port)) throw new Error("dashboardFiles: last port must be 1..65535");
+  writeJsonAtomicSync(join(stateDir, LAST_PORT_FILE), { port });
 }
 
 // —— 同步实现 + async 皮：控制面与 serve 都在启动/轮询路径上用，错误处理简单 ——
@@ -413,7 +439,6 @@ export function createInstanceLogger(file, { maxBytes = DASHBOARD_INSTANCE_LOG_M
 
 export const instanceFileName = (stateDir) => join(stateDir, INSTANCE_FILE);
 export const lockFileName = (stateDir) => join(stateDir, LOCK_FILE);
-export const codesDirOf = (stateDir) => join(stateDir, CODES_DIR);
 export const instanceLogFileOf = (stateDir) => join(stateDir, INSTANCE_LOG_FILE);
 
 /**
@@ -461,8 +486,9 @@ const LEFTOVER_SHAPES = Object.freeze([
   { re: /^result-([0-9a-f]{16})\.json$/, transient: false },
   { re: /^candidate-([0-9a-f]{16})\.json$/, transient: false },
   { re: /^stop-([0-9a-f]{16})\.request$/, transient: false },
-  { re: new RegExp(`^(?:instance\\.json|(?:result|candidate)-([0-9a-f]{16})\\.json|stop-([0-9a-f]{16})\\.request)\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true },
+  { re: new RegExp(`^(?:instance\\.json|last-port\\.json|(?:result|candidate)-([0-9a-f]{16})\\.json|stop-([0-9a-f]{16})\\.request)\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true },
   { re: new RegExp(`^(?:instance\\.json|launch\\.lock)\\.rm-${TRANSIENT_SUFFIX}$`), transient: true },
+  { re: new RegExp(`^link\\.key\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true },
   { re: new RegExp(`^launch\\.lock\\.new-${TRANSIENT_SUFFIX}$`), transient: true },
 ]);
 
@@ -470,7 +496,7 @@ const LEFTOVER_SHAPES = Object.freeze([
  * 启动器拿到锁之后清理状态目录里的残余文件（启动器已离开时失败路径留下的
  * result-<g>.json，以及原子写失败留下的 *.tmp-*、*.rm-*、launch.lock.new-*）：
  *   - 只删认得出名字形状的普通文件；不递归、不碰目录，也不碰 instance.json、
- *     launch.lock、instance.log 与 codes\；
+ *     launch.lock、instance.log、link.key、last-port.json 与旧的 codes\；
  *   - 带代际的名字，代际在 keepGenerations（当前实例、自己这一代）里的不删；
  *   - 瞬态名字（*.tmp-*、*.rm-*、launch.lock.new-*）要比 minAgeMs 老才删——很新的那个
  *     可能是别的启动器正在原子建锁/写文件、或别的进程正处在"改名→读回"之间的中间态；年龄按

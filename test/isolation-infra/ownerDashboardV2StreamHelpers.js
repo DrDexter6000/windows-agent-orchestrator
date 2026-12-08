@@ -67,15 +67,20 @@ export function openStreamWorld({ prefix = "wao-owner-stream-", nowMs, config = 
   const repo = join(base, "repo");
   const runDir = join(base, "runs");
   mkdirSync(runDir, { recursive: true });
+  // 第 241 批：长期链接口令文件（服务每次鉴权都读它）。
+  const linkKeyFile = join(base, "link.key");
+  const linkKey = "ab".repeat(32);
+  writeFileSync(linkKeyFile, linkKey);
   const server = createOwnerDashboardServer({
     runDir, env: {},
+    linkKeyFile,
     ...(nowMs === undefined ? {} : { nowFn: () => nowMs }),
     ...config,
   });
   let address = null;
   const fileOf = (runId) => join(runDir, `${runId}.jsonl`);
   return {
-    base, repo, runDir, server, token: server.token, fileOf,
+    base, repo, runDir, server, token: server.token, linkKeyFile, linkKey, fileOf,
     write: (runId, content) => writeFileSync(fileOf(runId), toBytes(content)),
     append: (runId, content) => appendFileSync(fileOf(runId), toBytes(content)),
     sizeOf: (runId) => statSync(fileOf(runId)).size,
