@@ -44,6 +44,12 @@
 // 的读同一份代价，不解析也不投影）。不过就发 reset（revoked）并关流，那一轮的新行不再送。送行的每一条路
 // （增量读、终态收尾的整读）读转录之前都问同一个 authorizedNow：收尾接手时复核已经到期，也先复核。
 //
+// 第 241 批：链接口令是长期口令，换口令后旧口令必须马上失效。授权复核里"口令还对不对"不跟着 5 秒的
+// 复核缓存走——**任何一帧写出之前**（write / finish，包括错误帧与 reset 收尾帧）与**每一批数据发出之前**
+// （emitBatch 的第一步）都按当前口令查一次（authorizeKey）；不过就发 reset（revoked）并关流。边界：那一刻
+// 之前已经写进响应的字节与还在缓冲里的字节不追回——换口令不重写历史，只保证之后的任何输出都不再从旧口令
+// 的流里出去。
+//
 // 背压：每条连接只看客户端有没有在读。write() 答 false（缓冲没排空）就记下起点，客户端读走了
 // （'drain'）起点作废；起点超过 OWNER_STREAM_STALL_MS 的下一轮检查才断开这条连接——页面带着最后一帧的
 // id 重连，或退回轮询。写帧本身从不断开连接，所以一轮里同步写出再多的帧（最多 8 页加 update）也
@@ -234,9 +240,10 @@ const DEFAULT_IO = Object.freeze({
  *
  * @param {object} input
  * @param {object} input.readModel — Owner 读模型（locateRunTranscript：授权 + 请求当刻的副本复核）
- * @param {Function} [input.authorize] — `(runId, token?) => boolean`：运行此刻在服务已发布的快照里且是 ok
- *   （服务给；缺省不查这一层，只剩 locateRunTranscript 的复核）。145b 起第二参是这条流开流时的
- *   bearer 值（服务端用来复核会话令牌是否仍有效）。开流后每 OWNER_STREAM_AUTH_MS 问一次
+ * @param {Function} [input.authorize] — `(runId) => boolean`：运行此刻在服务已发布的快照里且是 ok
+ *   （服务给；缺省不查这一层，只剩 locateRunTranscript 的复核）。开流后每 OWNER_STREAM_AUTH_MS 问一次
+ * @param {Function} [input.authorizeKey] — `(token) => boolean`（第 241 批）：这条流开流时出示的
+ *   bearer 现在还是不是当前链接口令。**每一批数据发出之前**都问一次；缺省不查这一层
  * @param {object} [input.env] — 脱敏用的环境（缺省 process.env）
  * @param {string} [input.generation] — 流代际（服务实例的 nonce，16 位十六进制）；缺省随机
  * @param {object} [input.io] — 注入缝（测试用）：`now()`、`watch(path, onEvent, onError)`、`stat(path)` → bigint stat、
@@ -248,10 +255,11 @@ const DEFAULT_IO = Object.freeze({
  *   （游标对不上时：200 + 一帧 reset，已结束）；connection 是给路由与测试的把手：close()、check()（立刻查一轮）。
  */
 export function createWorkerStreams({
-  readModel, env, authorize, generation = randomBytes(8).toString("hex"), io = {}, limits = {},
+  readModel, env, authorize, authorizeKey, generation = randomBytes(8).toString("hex"), io = {}, limits = {},
 } = {}) {
   if (typeof generation !== "string" || !HEX16_RE.test(generation)) throw new TypeError("createWorkerStreams: invalid generation");
   if (authorize !== undefined && typeof authorize !== "function") throw new TypeError("createWorkerStreams: authorize must be a function when given");
+  if (authorizeKey !== undefined && typeof authorizeKey !== "function") throw new TypeError("createWorkerStreams: authorizeKey must be a function when given");
   const limit = limits.limit ?? OWNER_STREAM_LIMIT;
   const pagesMax = limits.pagesMax ?? OWNER_STREAM_PAGES_MAX;
   const connectionsMax = limits.connectionsMax ?? OWNER_STREAM_CONNECTIONS_MAX;
@@ -325,12 +333,29 @@ export function createWorkerStreams({
 
   // ===== 写 =====
 
+  /** 这条流开流时出示的口令此刻还对吗（第 241 批；缺省不查这一层）。 */
+  function keyStillValid(conn) {
+    if (authorizeKey === undefined) return true;
+    try {
+      return authorizeKey(conn.token) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * 写一帧。write() 答 false = 缓冲没排空（客户端还没读走）：记下从什么时候起，'drain' 才作废它。这里从不
    * 断开连接——一轮里同步写出的帧再多，缓冲也只是暂时满着；断不断由下一轮检查按停滞时间定（check）。
+   *
+   * 第 241 批（修正）：换口令之后，这条流在**任何输出之前**都先复核一次当前口令——包括错误帧与重置帧。
+   * 口令不对就把本该写出的东西换成 reset(revoked)（不追回已经写出/在途的字节）。
    */
   function write(conn, text) {
     if (conn.closed || conn.done) return; // 最后一帧已经写出：之后不再往这条响应里写任何东西
+    if (!keyStillValid(conn)) {
+      finish(conn, "reset", { runId: conn.runId, reason: "revoked" });
+      return;
+    }
     let drained;
     try {
       drained = conn.res.write(text);
@@ -367,6 +392,12 @@ export function createWorkerStreams({
    */
   function finish(conn, event, data) {
     if (conn.done || conn.closed) return;
+    // 241：最后这一帧也是输出——口令已经不对时，错误/收尾帧一律换成 reset(revoked)
+    // （revoked 本身就是"口令不对"的收尾，放行，避免自我递归）。
+    if (!(event === "reset" && data?.reason === "revoked") && !keyStillValid(conn)) {
+      finish(conn, "reset", { runId: conn.runId, reason: "revoked" });
+      return;
+    }
     conn.done = true;
     try {
       conn.res.end(encodeStreamFrame(event, data, event === "reset" ? null : cursorOf(conn)));
@@ -402,6 +433,12 @@ export function createWorkerStreams({
    * 返回这一轮之后运行是否终态。
    */
   function emitBatch(conn) {
+    // 241：每一批数据之前按当前链接口令复核一次（不跟 5 秒复核缓存走）。旧口令开的流在
+    // 这一刻被 reset(revoked) 关掉；已经发出或还在缓冲里的那些字节不追回。
+    if (!keyStillValid(conn)) {
+      reset(conn, "revoked");
+      return false;
+    }
     const project = (extra) => projectWorkerActivity({
       runId: conn.runId, events: conn.events, limit, ...projectionEnv, ...(conn.filter === undefined ? {} : { filter: conn.filter }), ...extra,
     });
@@ -529,11 +566,11 @@ export function createWorkerStreams({
   }
 
   /** 开流之后的授权复核：运行还在已发布的快照里且是 ok，副本复核（读模型的定位）也过得去。读不出也算不过。
-   * 145b：开流时的 bearer 一并复核（authorize 的第二参）——会话令牌过期就不过。 */
+   * 241：口令那一层不在这里（它在每一批数据之前由 emitBatch 单独查，见 authorizeKey）。 */
   async function reauthorize(conn) {
     conn.authAt = now();
     try {
-      if (authorize !== undefined && authorize(conn.runId, conn.token) !== true) return false;
+      if (authorize !== undefined && authorize(conn.runId) !== true) return false;
     } catch {
       return false;
     }

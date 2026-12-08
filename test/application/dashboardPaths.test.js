@@ -1,11 +1,13 @@
 // test/application/dashboardPaths.test.js
 //
 // 第 145b 批（决定 0131 第 2 条）：常驻看板的运行目录身份与状态目录定位。
+// 第 241 批：协议版本加一（长期链接口令）；状态目录里的 link.key / last-port.json 由这里算路径。
 //
 //   - normalizeRunDir：绝对化 + realpath（解开 junction）+ 分隔符统一 + 去尾分隔符
 //     + Windows 大小写统一——同一目录的四种写法必须折成同一个身份串；
 //     不存在的目录固定报错（不猜、不创建）。
 //   - stateDirFor：身份串 sha256 前 16 位的十六进制目录名，同一身份稳定、不同身份不同。
+//   - linkKeyFileOf / lastPortFileOf：状态目录里两个文件的固定名字（纯路径算术）。
 //   - defaultDashboardStateRoot：LOCALAPPDATA 缺失/非绝对时固定报错（fail-closed）。
 //
 // 纯确定性：真实临时目录（mkdir/junction），无网络、无子进程、无注册表。
@@ -19,31 +21,36 @@ import { createHash } from "node:crypto";
 
 import {
   DASHBOARD_PROTOCOL_VERSION,
-  DASHBOARD_CODE_TTL_MS,
-  DASHBOARD_SESSION_TTL_MS,
-  DASHBOARD_SESSION_MAX,
   DASHBOARD_LAUNCH_DEADLINE_MS,
   DASHBOARD_STOP_BUDGET_MS,
   DASHBOARD_STOP_WAIT_MS,
   DASHBOARD_INSTANCE_LOG_MAX_BYTES,
   DASHBOARD_LOCK_FUTURE_TOLERANCE_MS,
+  LINK_KEY_FILE,
+  LAST_PORT_FILE,
   normalizeRunDir,
   stateDirFor,
+  linkKeyFileOf,
+  lastPortFileOf,
   defaultDashboardStateRoot,
 } from "../../src/application/dashboardPaths.js";
 
 const IS_WIN = process.platform === "win32";
 
-test("constants: the batch-145b protocol and lifetime values are pinned", () => {
-  assert.equal(DASHBOARD_PROTOCOL_VERSION, 1);
-  assert.equal(DASHBOARD_CODE_TTL_MS, 60_000);
-  assert.equal(DASHBOARD_SESSION_TTL_MS, 24 * 60 * 60_000);
-  assert.equal(DASHBOARD_SESSION_MAX, 32);
+test("constants: the batch-241 protocol and lifetime values are pinned", () => {
+  assert.equal(DASHBOARD_PROTOCOL_VERSION, 2, "the auth protocol changed (long-term link key)");
   assert.equal(DASHBOARD_LAUNCH_DEADLINE_MS, 20_000);
   assert.equal(DASHBOARD_STOP_BUDGET_MS, 5_000);
   assert.equal(DASHBOARD_STOP_WAIT_MS, 10_000);
   assert.equal(DASHBOARD_INSTANCE_LOG_MAX_BYTES, 256 * 1024);
   assert.equal(DASHBOARD_LOCK_FUTURE_TOLERANCE_MS, 1_000);
+});
+
+test("state-dir files: link.key and last-port.json are fixed names under the instance dir", () => {
+  assert.equal(LINK_KEY_FILE, "link.key");
+  assert.equal(LAST_PORT_FILE, "last-port.json");
+  assert.equal(linkKeyFileOf("c:/state/abcdef0123456789"), "c:/state/abcdef0123456789/link.key");
+  assert.equal(lastPortFileOf("c:/state/abcdef0123456789/"), "c:/state/abcdef0123456789/last-port.json", "trailing separators do not double up");
 });
 
 test("normalizeRunDir: the same directory under four spellings folds to one identity", () => {

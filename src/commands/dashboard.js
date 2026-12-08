@@ -3,13 +3,25 @@
 // 第 145b 批（决定 0131 第 2 条）：顶层 `wao dashboard` —— Owner 看板的常驻实例
 // 启动器与运维出口。
 //
+// 第 241 批：链接从"60 秒一次性启动码"换成"每个运行目录一个长期口令"（dashboardLink.js）。
+//   - 链接是 http://127.0.0.1:<port>/v2/#key=<口令>：本机任何浏览器、任何标签页都能用，
+//     可以存书签；看板重启、代码升级都不换口令。不要的链接用 --rotate-link 作废；
+//   - 端口变了（新端口 ≠ 上次端口）自动换口令，并明说"端口变了，旧书签作废，请用新链接"。
+//
 //   wao dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]
 //     找本运行目录已在跑的实例（协议/pid+创建时间/端口归属/health+nonce/runDir 全对
-//     才复用）；没有或确定已失效就经 WMI 拉起（dashboardControl 的状态机）。无论复用
-//     还是拉起，都签发一个 60 秒一次性启动码，把
-//     http://127.0.0.1:<port>/v2/#code=<码> 交给浏览器（片段里只有启动码：不带页名、
-//     不带项目筛选，打开后落在默认的"现在"页）；--no-open 或打开失败时把 URL 打印到终端一次（只进 stdout，不进实例日志）。
+//     才复用）；没有或确定已失效就经 WMI 拉起（dashboardControl 的状态机）。起候选之前按一条规则
+//     决定口令：上次发布记录（端口 + 口令指纹）与本次目标端口对得上才沿用，其余情况都先换口令。
+//     没给 --port 时优先绑上次发布的端口；它监听失败就退回随机端口（换端口先换口令）。
+//     无论复用还是拉起，都把 http://127.0.0.1:<port>/v2/#key=<口令> 交给浏览器（片段里只有口令：
+//     不带页名、不带项目筛选，打开后落在默认的"现在"页）；--no-open 或打开失败时把 URL 打印到
+//     终端一次（只进 stdout，不进实例日志）。发布之后，只要端口或口令和上次发布记录不一致，就
+//     打印"旧书签作废，请用新链接"并说明原因（端口变了 / 口令换过了 / 口令文件损坏已换新）。
 //     命令随即退出——实例常驻，属于这个运行目录。
+//   wao dashboard --rotate-link
+//     换一个新口令（实例没在运行也可以；与拉起/复用共用启动锁，提交前复核锁仍归自己）：原子替换
+//     口令文件，旧口令立刻失效。核验到有效实例和端口才打印完整链接；旧协议实例提示 restart；
+//     否则提示"看板没在运行，下次 wao dashboard 会用新口令"。
 //   wao dashboard serve …   内部入口：实例进程本身（dashboardServe.js）
 //   wao dashboard status    pid/端口/启动时间/协议/build（相同|不同|无法确认）/健康
 //   wao dashboard stop      写停机请求，等实例自己退出；超时如实报错，不强杀不删记录；活进程配
@@ -21,7 +33,8 @@
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
-//   - 一次性启动码会短暂出现在浏览器打开器的命令行与浏览器的这一条历史里。
+//   - 长期口令会作为进程参数出现在自动打开浏览器的命令行与浏览器历史里（威胁模型已接受）；
+//     链接进了历史、同步书签、截图或聊天，在换口令之前都能反复使用。
 //
 // The opener is shell-free by construction: the URL is passed as ONE structured argv
 // element to a real executable (rundll32 url.dll,FileProtocolHandler) — no shell
@@ -35,6 +48,7 @@ import { linesError } from "../safeText.js";
 import { dashboardServeCommand } from "./dashboardServe.js";
 import {
   launchDashboard,
+  rotateDashboardLink,
   dashboardStatus,
   dashboardStop,
   dashboardRestart,
@@ -98,9 +112,12 @@ function resolveTargets(options, config) {
   return { runDir, stateRoot };
 }
 
-/** --port 的 CLI 强制转换（0 = 随机；服务端再验全范围）。 */
+/**
+ * --port 的 CLI 强制转换：没给 = undefined（优先上次端口，占用才退回随机）；
+ * 显式 0 = 这次用随机端口。服务端再验全范围。
+ */
 function coercePort(options) {
-  if (options.port === undefined || options.port === null || options.port === true) return 0;
+  if (options.port === undefined || options.port === null || options.port === true) return undefined;
   const n = Number(options.port);
   if (!Number.isInteger(n)) throw new Error("--port must be an integer");
   return n;
@@ -134,6 +151,28 @@ export async function dashboardCommand(args, config, injections = {}) {
   return launchCommand(args, config, injections);
 }
 
+/** 看板链接的纯拼装：口令只进片段（绝不进查询串，也不带页名/项目筛选）。 */
+const dashboardUrl = (port, key) => `http://127.0.0.1:${port}/v2/#key=${key}`;
+
+/**
+ * 第 241 批续修：发布链接之后"旧书签作废"的三种原因（控制面给 notice；同一条规则决定）。
+ *   repaired — 口令文件损坏，已换新口令；port — 端口变了；key — 口令换过了。
+ */
+const LINK_NOTICES = Object.freeze({
+  repaired: "看板口令文件损坏，已换新口令，旧书签作废，请用新链接。",
+  port: "端口变了，旧书签作废，请用新链接。",
+  key: "口令换过了，旧书签作废，请用新链接。",
+});
+
+/** 打印发布结果里需要说出来的那几行（提示 + 端口记录 + build 三态）。 */
+function logPublishOutcome(log, outcome) {
+  const notice = LINK_NOTICES[outcome.notice];
+  if (notice !== undefined) log(notice);
+  if (outcome.portRecorded === false) log("端口记录没写进去；下次启动会先换一个新口令。");
+  if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
+  if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
+}
+
 /** `wao dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]`：复用或拉起。 */
 async function launchCommand(args, config, injections = {}) {
   const options = parseOptions(args);
@@ -144,6 +183,7 @@ async function launchCommand(args, config, injections = {}) {
   } catch (error) {
     throw linesError([error.message]);
   }
+  if (options.rotateLink) return rotateLinkCommand(args, config, injections, targets);
   const port = coercePort(options);
   const io = injections.controlIo ?? defaultControlIo();
 
@@ -154,12 +194,11 @@ async function launchCommand(args, config, injections = {}) {
     rethrowControlError(error);
   }
 
-  // 启动码进 URL 片段（绝不进查询串）；片段里只有启动码，页面落在默认的"现在"。
-  const url = `http://127.0.0.1:${outcome.port}/v2/#code=${outcome.code}`;
+  // 口令进 URL 片段（绝不进查询串）；片段里只有口令，页面落在默认的"现在"。
+  const url = dashboardUrl(outcome.port, outcome.key);
 
   log(outcome.outcome === "reused" ? "看板已在运行，复用本运行目录的实例。" : "看板实例已启动。");
-  if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
-  if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
+  logPublishOutcome(log, outcome);
   if (options.noOpen) {
     log(url);
     return { ...outcome, url };
@@ -175,7 +214,33 @@ async function launchCommand(args, config, injections = {}) {
   return { ...outcome, url };
 }
 
-/** `wao dashboard status [--run-dir DIR]`：如实打印实例事实（不含启动码与令牌）。 */
+/**
+ * `wao dashboard --rotate-link`：换一个新口令。实例没在运行也可以换；只有核验到有效实例和
+ * 端口才打印完整链接。
+ */
+async function rotateLinkCommand(args, config, injections, targets) {
+  const log = injections.log ?? ((s) => console.log(s));
+  const io = injections.controlIo ?? defaultControlIo();
+  let outcome;
+  try {
+    outcome = await rotateDashboardLink({ runDir: targets.runDir, stateRoot: targets.stateRoot, io });
+  } catch (error) {
+    rethrowControlError(error);
+  }
+  if (outcome.outcome !== "running") {
+    // 10：旧协议的实例还活着，只是不认新链接——提示 restart，别说"没在运行"。
+    if (outcome.outcome === "incompatible") log("正在运行的看板实例用的是旧协议，请运行 wao dashboard restart。");
+    else log("看板没在运行，下次 wao dashboard 会用新口令。");
+    return outcome;
+  }
+  if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
+  if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
+  log("看板口令已更换，旧口令立刻失效。新的看板链接：");
+  log(dashboardUrl(outcome.port, outcome.key));
+  return outcome;
+}
+
+/** `wao dashboard status [--run-dir DIR]`：如实打印实例事实（不含链接口令）。 */
 async function statusCommand(args, config, injections = {}) {
   const options = parseOptions(args);
   const log = injections.log ?? ((s) => console.log(s));
@@ -244,9 +309,9 @@ async function restartCommand(args, config, injections = {}) {
   } catch (error) {
     rethrowControlError(error);
   }
-  const url = `http://127.0.0.1:${outcome.port}/v2/#code=${outcome.code}`;
+  const url = dashboardUrl(outcome.port, outcome.key);
   log("看板实例已重启。");
-  if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
+  logPublishOutcome(log, outcome);
   if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
   if (options.noOpen) {
     log(url);

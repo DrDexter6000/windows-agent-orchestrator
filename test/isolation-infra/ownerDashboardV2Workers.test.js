@@ -25,7 +25,8 @@
 
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,8 +47,16 @@ const codeOf = (name) => readV2(name).replace(/\/\*[\s\S]*?\*\//g, "").replace(/
 
 // ===== the real server, driven without a socket =====
 
+// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
+const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
+const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
+const LINK_KEY = "ab".repeat(32);
+const TEST_PORT = 18093;
+const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
+writeFileSync(LINK_KEY_FILE, LINK_KEY);
+after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { ...headers } };
+  const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -60,6 +69,8 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 
 const makeServer = (extra = {}) => createOwnerDashboardServer({
   runDir: "/server/owned/runs",
+  port: TEST_PORT,
+  linkKeyFile: LINK_KEY_FILE,
   env: {},
   nowFn: () => 1_000_000,
   ...extra,
@@ -259,10 +270,10 @@ test("W1 the view state and the fragment restore each other: filters, search and
   assert.equal(workers.hasFilters(workers.emptyView()), false);
   assert.equal(workers.hasFilters({ ...workers.emptyView(), run: "run_1" }), false, "the open run is not a filter");
   assert.equal(workers.hasFilters({ ...workers.emptyView(), q: "x" }), true);
-  // app.js takes the token fragment BEFORE it reads this state.
+  // app.js takes the #key= fragment BEFORE it reads this state.
   const app = codeOf("app.js");
-  assert.ok(app.indexOf("resolveToken(") < app.indexOf("parseHash("), "token fragment first, then the page state");
-  assert.ok(app.indexOf("resolveToken(") < app.indexOf("canonical"), "the fragment is cleared before it is canonicalized");
+  assert.ok(app.indexOf("splitKeyFromHash(") < app.indexOf("parseHash("), "the link fragment first, then the page state");
+  assert.ok(app.indexOf("splitKeyFromHash(") < app.indexOf("canonical"), "the fragment is cleared before it is canonicalized");
 });
 
 
@@ -2106,8 +2117,8 @@ function installBrowser({ hash, details, artifacts = new Map(), lang = null, sho
     getComputedStyle: (node) => ({ display: node === listcol && listHidden ? "none" : "block" }),
     location,
     history: { replaceState: (_s, _t, url) => { const i = String(url).indexOf("#"); location._hash = i < 0 ? "" : String(url).slice(i); history.replaced.push(location._hash); } },
-    sessionStorage: store({ wao_v2_token: TOKEN }),
-    localStorage: store(lang === null ? {} : { wao_v2_lang: lang }),
+    sessionStorage: store({}),
+    localStorage: store({ ...(lang === null ? {} : { wao_v2_lang: lang }), [api.LINK_KEY_STORAGE_KEY]: TOKEN }),
     addEventListener: on(listeners.window),
   };
   Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (text) => { copied.push(text); } } }, configurable: true });
@@ -2447,14 +2458,16 @@ test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the b
 
 test("G3 the closed request set and the single network call, with the panel's routes: detail, image, Activity page, full text and the event stream", () => {
   const app = codeOf("app.js");
-  assert.match(app, /request\(workerPath\(runId\), token\)/, "the detail goes through the closed builder");
-  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\), token\)/, "an image is bound to commit and index");
-  assert.match(app, /request\(activityPath\(query\), token, activitySignal\(\)\)/, "the Activity page goes through the closed builder");
-  assert.match(app, /request\(eventPath\(query\), token, activitySignal\(\)\)/, "the full text goes through the closed builder");
-  assert.match(app, /readStream\(streamPath\(query\), token, \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
-  assert.match(app, /request\(path, token\)/, "the list routes come from endpointsFor");
+  // 241 rev：请求时现读共享口令（authed / currentKey），不缓存 key 的副本。
+  assert.match(app, /const authed = \(path, signal = null\) => \{[\s\S]{0,140}request\(path, key, signal\)/, "the detail goes through the closed builder with the current key");
+  assert.match(app, /fetchDetail: \(runId\) => authed\(workerPath\(runId\)\)/, "the detail uses the closed builder");
+  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\), key\)/, "an image is bound to commit and index");
+  assert.match(app, /authed\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
+  assert.match(app, /authed\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
+  assert.match(app, /readStream\(streamPath\(query\), key, \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
+  assert.match(app, /authed\(path\)/, "the list routes come from endpointsFor");
   assert.deepEqual([...codeOf("api.js").matchAll(/(?<![A-Za-z0-9_$.])fetch\s*\(/g)].length, 1, "ONE direct network call in api.js, shared by the JSON, image, Activity and stream requests");
-  assert.equal([...codeOf("api.js").matchAll(/await get\(/g)].length, 4, "...used by exactly those four request functions (145b adds the start-code exchange)");
+  assert.equal([...codeOf("api.js").matchAll(/await get\(/g)].length, 3, "...used by exactly those three request functions (241: the start-code exchange is gone)");
   const all = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "i18n.js"].map((n) => [n, codeOf(n)]);
   for (const [name, code] of all) {
     if (name !== "api.js") assert.doesNotMatch(code, /(?<![A-Za-z0-9_$.])fetch\s*\(/, `${name}: no network call`);
