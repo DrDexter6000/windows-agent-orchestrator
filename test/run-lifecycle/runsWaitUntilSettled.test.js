@@ -4309,6 +4309,55 @@ test("ATT-08: omitted --check-in-minutes uses the 30-minute default; re-arm copi
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 第 243 批：打包失败码是 empty_diff（这一轮没有改动可交付）时，收口终行给出两条路——
+// 本来就不需要改：关掉谱系（lineage-close，先空跑看计划再加 --apply）；本该改却没
+// 改：诊断（runs diagnose）后重派或续修。谱系根取等待器手上同一份快照事件
+//（declaredLineageRoot 纯判定），不另读转录。其他打包失败码的文字逐字不变。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("U-26 (b243): 空 diff 打包失败的收口终行——两条路 + 正确的谱系根；其他打包失败码文字不变", async () => {
+  const dir = makeRunDir();
+  try {
+    const ROOT = "run_u26root";
+    const CHILD = "run_u26child";
+    writeLines(dir, CHILD, [
+      started(CHILD),
+      lineageResume(CHILD, ROOT),
+      { type: "run.delivery_failed", runId: CHILD, agentId: "coder_low", deliveryCode: "empty_diff", message: "no changes" },
+      stateChange(CHILD, "failed"),
+    ]);
+    const empty = await runWaitSettled({ dir, runId: CHILD });
+    assert.equal(empty.exitCode, undefined, "空 diff 仍是收口（终态不变），退出 0");
+    assert.equal(empty.outLines[1], "Settlement: settled (packaging_failed)");
+    const next = empty.outLines[2];
+    assert.ok(next.startsWith("Next step: "), next);
+    assert.ok(next.includes(`wao runs lineage-close --run-id ${ROOT} --reason-file <reason file>`),
+      `关谱系的命令带谱系根（声明根，不是子运行自己的 id）: ${next}`);
+    assert.ok(next.includes("--apply"), "先空跑看计划，再加 --apply");
+    assert.ok(next.includes(`wao runs diagnose ${CHILD}`), "本该改却没改：诊断");
+    assert.match(next, /dispatch again|continue the fix/, "诊断后重派或续修");
+    assert.ok(next.endsWith("Verification passed is not acceptance."), next);
+    // JSON 面同一句（同一个 nextStep 字段）。
+    const j = await runWaitSettled({ dir, runId: CHILD, asJson: true });
+    assert.equal(j.exitCode, undefined);
+    assert.equal(JSON.parse(j.out).nextStep, next.slice("Next step: ".length));
+    // 其他打包失败码：文字逐字不变（仍只指向 diagnose）。
+    const OTHER = "run_u26other";
+    writeLines(dir, OTHER, [
+      started(OTHER),
+      lineageResume(OTHER, ROOT),
+      { type: "run.delivery_failed", runId: OTHER, agentId: "coder_low", deliveryCode: "disallowed_path" },
+      stateChange(OTHER, "failed"),
+    ]);
+    const other = await runWaitSettled({ dir, runId: OTHER });
+    assert.equal(other.outLines[2],
+      `Next step: Settled: packaging failed. Diagnose with wao runs diagnose ${OTHER}. Verification passed is not acceptance.`);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("M-19: 多目标里有交付的收口目标 → 终行带 Delivery、results 项带 delivery（同一渲染器）", async () => {
   const dir = makeRunDir();
   try {

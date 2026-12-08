@@ -218,6 +218,10 @@ function healthOf(body, refMs) {
     return ms === null ? null : Math.max(0, refMs - ms);
   };
   const failure = isObject(health.failure) ? health.failure : null;
+  // 243: the packaging code comes from the DELIVERY axis — this body's failure.code is the diagnosis code only
+  // (ownerWorkerDetail.failureBlock; a packaging failure's diagnosis carries no code), the delivery axis projects it
+  // through the closed set (ownerWorkerDetail → run.delivery.packagingFailure). The panel's reason prefers it.
+  const delivery = isObject(body.delivery) ? body.delivery : {};
   // The square's colour and words are NOT decided here: the run's one status (vm.status, model.runStatusOf)
   // carries them, the same for the list rows. This is the run's health facts: its times and its failure.
   return {
@@ -231,6 +235,7 @@ function healthOf(body, refMs) {
       : {
         category: text(failure.category),
         code: text(failure.code),
+        packagingFailure: text(delivery.packagingFailure),
         evidence: (Array.isArray(failure.evidence) ? failure.evidence : [])
           .filter(isObject)
           .map((entry) => ({ eventType: text(entry.eventType), fact: text(entry.fact) }))

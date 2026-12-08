@@ -16,7 +16,7 @@
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatDurationClock, formatLaneName, formatWhen, failureWords, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -83,8 +83,16 @@ function trackArrived(track, arrived, lang) {
 
 function failureNode(failure, lang) {
   const rows = [];
-  const reason = [failure.category, failure.code].filter((part) => part !== null).join(" · ");
-  if (reason !== "") rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, "sb.diag") }), h("dd", { class: "mono", text: reason })));
+  // 243: the reason in the interface's own words — the same lookup the map reads (i18n.failureWords). The packaging
+  // code comes from the DELIVERY axis here: this body's failure.code is the diagnosis code only (the diagnosis of a
+  // packaging failure carries none — see ownerWorkerDetail.failureBlock), while the delivery axis projects it
+  // through the closed set. A value outside the closed set says only that something went wrong and keeps its raw
+  // value in the title.
+  const words = failureWords(lang, { category: failure.category, code: failure.packagingFailure ?? failure.code });
+  if (words !== null) {
+    // The reason is prose now, not a code: no mono face.
+    rows.push(h("div", { class: "detail-row" }, h("dt", { text: t(lang, "sb.diag") }), h("dd", { title: words.title ?? undefined, text: words.text })));
+  }
   const iso = failure.isolation;
   if (iso !== null) {
     for (const [key, label] of [["reason", "sb.iso.reason"], ["destination", "sb.iso.destination"], ["reportedPath", "sb.iso.reported"], ["resolvedPath", "sb.iso.resolved"], ["physicalLanding", "sb.iso.physicalLanding"], ["escapedAt", "sb.iso.escapedAt"]]) {

@@ -15,7 +15,7 @@
 // data-fk key and focused again.
 
 import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, failureWords, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -989,12 +989,19 @@ function stationHead(stations, lang) {
 function panoWhen(task, lang) {
   const when = task.when;
   // 242b round 8: the status can be cut on the narrow drawing (the full words stay in its title, read on hover).
-  const plain = (text) => h("span", { class: "pz-when", title: text, text });
+  const plain = (text, title = text) => h("span", { class: "pz-when", title, text });
   if (when.kind === "run") return dialNode("run", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "pz.fresh"));
   if (when.kind === "wait") return dialNode("wait", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "st.now.decide"));
   if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDurationClock(lang, when.quietMs) }));
   if (when.kind === "word") return plain(t(lang, when.mark));
-  if (when.kind === "failed") return plain(when.why === null ? t(lang, "stt.failed") : `${t(lang, "stt.failed")} · ${when.why}`);
+  if (when.kind === "failed") {
+    // 243: the reason in the interface's own words (ONE lookup, shared with the detail panel); a value outside the
+    // closed set says only that something went wrong and keeps its raw value in the title.
+    const words = failureWords(lang, when.why);
+    return words === null
+      ? plain(t(lang, "stt.failed"))
+      : plain(`${t(lang, "stt.failed")} · ${words.text}`, words.title ?? undefined);
+  }
   if (when.kind === "delivered") return plain(when.agoMs === null ? t(lang, "stt.delivered") : t(lang, "pz.delivered", { ago: formatAgo(lang, when.agoMs) }));
   if (when.kind === "review") return plain(t(lang, "pz.reviewing", { in: when.in, total: when.total }));
   if (when.kind === "stage") return plain(t(lang, `st.now.${when.stage}`));

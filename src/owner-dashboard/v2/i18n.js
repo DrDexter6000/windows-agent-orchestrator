@@ -496,6 +496,29 @@ const EN = {
   "stt.delivered": "Delivered",
   "stt.verifying": "Verifying",
   "stt.failed": "Failed",
+  // 243 — a failed run's reason in plain words (failureWords, below). The codes are members of
+  // src/deliveryFailureCodes.js's PACKAGING_FAILURE_CODES (what the delivery axis projects); the categories are
+  // src/diagnosis.js's DIAGNOSIS_CATEGORIES, their meanings taken from src/application/runSemanticsNotes.js.
+  // Never the raw code: "unrecognized" is the fallback outside the closed set, and its raw value travels in the
+  // element's title only.
+  "wk.fail.emptyDiff": "Nothing to deliver: no changes this round",
+  "wk.fail.disallowedPath": "Changed files outside the allowed paths",
+  "wk.fail.preStagedChanges": "Changes were staged in the worktree before packaging",
+  "wk.fail.deliveryPackagingFailed": "Delivery packaging failed",
+  "wk.fail.providerAuth": "The model service denied the login",
+  "wk.fail.providerCapacity": "The model service is rate-limited, out of quota or overloaded",
+  "wk.fail.configConflict": "Conflicting configuration",
+  "wk.fail.timeout": "It timed out",
+  "wk.fail.budget": "It went over the budget",
+  "wk.fail.scorecardFail": "The scorecard check failed",
+  "wk.fail.evidencePassedBackendFailed": "The backend failed after the evidence passed",
+  "wk.fail.providerDisconnect": "The model service connection dropped",
+  "wk.fail.noEffect": "It produced no result",
+  "wk.fail.crash": "The backend crashed",
+  "wk.fail.abortedManual": "It was aborted by hand",
+  "wk.fail.workdirEscape": "Failed the worktree isolation check",
+  "wk.fail.causeUnknown": "The cause is unknown",
+  "wk.fail.unrecognized": "Something went wrong",
   "say.anomaly": "{kind} — waiting for the Lead",
   "sb.seatsw": "Reviewers:",
   "sb.openReviewed": "Open the reviewed run",
@@ -1016,6 +1039,25 @@ const ZH = {
   "stt.delivered": "交付了",
   "stt.verifying": "验证中",
   "stt.failed": "失败",
+  // 243 —— 失败原因的白话（failureWords，见文件末尾）。词条与英文表一一对应。
+  "wk.fail.emptyDiff": "这一轮没有改动可交付",
+  "wk.fail.disallowedPath": "改到了不许改的路径",
+  "wk.fail.preStagedChanges": "工作树里有预先暂存的改动",
+  "wk.fail.deliveryPackagingFailed": "交付打包失败",
+  "wk.fail.providerAuth": "模型服务认证被拒",
+  "wk.fail.providerCapacity": "模型方限流、额度用尽或满载",
+  "wk.fail.configConflict": "配置冲突",
+  "wk.fail.timeout": "超时了",
+  "wk.fail.budget": "超出预算",
+  "wk.fail.scorecardFail": "评分卡没通过",
+  "wk.fail.evidencePassedBackendFailed": "证据已通过，但后端失败",
+  "wk.fail.providerDisconnect": "模型服务连接断了",
+  "wk.fail.noEffect": "没有产出",
+  "wk.fail.crash": "后端崩了",
+  "wk.fail.abortedManual": "被手动中止了",
+  "wk.fail.workdirEscape": "没通过工作树隔离检查",
+  "wk.fail.causeUnknown": "查不出失败原因",
+  "wk.fail.unrecognized": "出错",
   "say.anomaly": "{kind}，等主控处理",
   "sb.seatsw": "审查人：",
   "sb.openReviewed": "看被审的运行",
@@ -1083,6 +1125,68 @@ export function t(lang, key, params) {
 /** A counted text: key.one for exactly 1, key.other for everything else; {n} is filled. */
 export function tn(lang, base, n, params) {
   return t(lang, n === 1 ? `${base}.one` : `${base}.other`, { n, ...params });
+}
+
+// 243 — the ONE failure-reason lookup of the board. The two closed sets are kept here (the views hold no copy):
+//   - the delivery PACKAGING codes the board gives its own words to — a strict subset of
+//     src/deliveryFailureCodes.js's PACKAGING_FAILURE_CODES (the code the delivery axis projects); another member
+//     reads by the category, and a value outside the set falls through to the category, then to the fallback,
+//   - every diagnosis CATEGORY (src/diagnosis.js's DIAGNOSIS_CATEGORIES; a category that carries a label code —
+//     provider_auth's unauthorized etc. — still reads by its category: the code is a label, not the reason).
+// A value outside both sets is never echoed as the reason: it reads "something went wrong" and only its raw value
+// (code first, category otherwise) travels in the returned `title` (the element's title attribute, read on hover).
+const FAILURE_CODE_KEYS = Object.freeze({
+  empty_diff: "wk.fail.emptyDiff",
+  disallowed_path: "wk.fail.disallowedPath",
+  pre_staged_changes: "wk.fail.preStagedChanges",
+});
+
+const FAILURE_CATEGORY_KEYS = Object.freeze({
+  provider_auth: "wk.fail.providerAuth",
+  provider_capacity: "wk.fail.providerCapacity",
+  config_conflict: "wk.fail.configConflict",
+  timeout: "wk.fail.timeout",
+  budget: "wk.fail.budget",
+  scorecard_fail: "wk.fail.scorecardFail",
+  evidence_passed_backend_failed: "wk.fail.evidencePassedBackendFailed",
+  provider_disconnect: "wk.fail.providerDisconnect",
+  no_effect: "wk.fail.noEffect",
+  crash: "wk.fail.crash",
+  aborted_manual: "wk.fail.abortedManual",
+  workdir_escape: "wk.fail.workdirEscape",
+  delivery_packaging_failed: "wk.fail.deliveryPackagingFailed",
+  unknown: "wk.fail.causeUnknown",
+  // `none` is the closed-set word for "no failure": on a run that DID fail it is contradictory data, so it has no
+  // reason to tell — failureWords answers null and the caller's own "failed" word stands.
+  none: null,
+});
+
+const failureText = (value) => (typeof value === "string" && value.length > 0 ? value : null);
+
+/**
+ * A failed run's reason in the interface's own words, for every page that shows it (the map's track line, the
+ * detail panel's diagnosis row): `{text, title}`. `text` is the plain sentence; `title` is null when the reason is
+ * a closed-set member (the text itself is the hover text) and the RAW value when it is not — the raw code is never
+ * the reason. A failure that carries neither a code nor a category, or whose category says "no failure", has
+ * nothing to say: null.
+ * @param {string} lang
+ * @param {{category?: string|null, code?: string|null}|null|undefined} failure
+ * @returns {{text: string, title: string|null}|null}
+ */
+export function failureWords(lang, failure) {
+  const facts = failure !== null && typeof failure === "object" ? failure : {};
+  const code = failureText(facts.code);
+  const category = failureText(facts.category);
+  if (code !== null && Object.hasOwn(FAILURE_CODE_KEYS, code)) {
+    return { text: t(lang, FAILURE_CODE_KEYS[code]), title: null };
+  }
+  if (category !== null && Object.hasOwn(FAILURE_CATEGORY_KEYS, category)) {
+    const key = FAILURE_CATEGORY_KEYS[category];
+    return key === null ? null : { text: t(lang, key), title: null };
+  }
+  const raw = code ?? category;
+  if (raw === null) return null;
+  return { text: t(lang, "wk.fail.unrecognized"), title: raw };
 }
 
 /** A span of time in whole minutes ("38m", "2h 5m", "3d"); an unreadable span is a dash. */

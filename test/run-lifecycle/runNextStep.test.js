@@ -1089,6 +1089,47 @@ test("NEXT-27 (b223): consult CLI 的 consultId——列席回退照旧先顶上
   assert.ok(kept.length <= NEXT_STEP_MAX_LEN);
 });
 
+test("NEXT-29 (b243): 打包失败 + empty_diff——两条路（关谱系 / 诊断后重派），谱系根正确、超长 id 照旧降级；其他失败码逐字不变", () => {
+  const ROOT = "run_20261029210000000root01";
+  const line = (over = {}) => buildNextStep({
+    surface: "cli", situation: "settled_line", runId: RUN_ID, settlementReason: "packaging_failed", ...over,
+  });
+  // 1) 这一轮本来就不需要改 → 照抄 lineage-close（先空跑看计划，再加 --apply），
+  //    命令里的 --run-id 是调用方给的谱系根（不是当前运行）。
+  // 2) 本该改却没改 → runs diagnose 查原因，再重派或续修。
+  const empty = line({ deliveryCode: "empty_diff", lineageRootRunId: ROOT });
+  assert.ok(empty.includes(`wao runs lineage-close --run-id ${ROOT} --reason-file <reason file>`),
+    `关谱系的命令带谱系根: ${empty}`);
+  assert.match(empty, /dry run|--apply/, "先空跑看计划");
+  assert.ok(empty.includes("--apply"), "再加 --apply");
+  assert.ok(empty.includes(`wao runs diagnose ${RUN_ID}`), "本该改却没改：诊断");
+  assert.match(empty, /dispatch again|continue the fix/, "诊断后重派或续修");
+  assert.ok(empty.includes("nothing to deliver"), "空 diff 用白话点明（不把码当原因）");
+  assert.ok(empty.endsWith("Verification passed is not acceptance."), empty);
+  assert.ok(empty.length <= NEXT_STEP_MAX_LEN, `${empty.length} > ${NEXT_STEP_MAX_LEN}`);
+  // 调用方拿不到谱系根时退回本运行自己的 id（lineage-close 自己会沿声明根解析）。
+  const noRoot = line({ deliveryCode: "empty_diff" });
+  assert.ok(noRoot.includes(`wao runs lineage-close --run-id ${RUN_ID} `), noRoot);
+  assert.ok(noRoot.length <= NEXT_STEP_MAX_LEN);
+  // 其他失败码（含未给 deliveryCode 的旧调用方）：字面逐字不变。
+  const oldText = `Settled: packaging failed. Diagnose with wao runs diagnose ${RUN_ID}. Verification passed is not acceptance.`;
+  assert.equal(line(), oldText);
+  assert.equal(line({ deliveryCode: "disallowed_path", lineageRootRunId: ROOT }), oldText);
+  assert.equal(line({ deliveryCode: "pre_staged_changes", lineageRootRunId: ROOT }), oldText);
+  // 超长 id 照旧降级（不抛错、≤480、句首说明、占位、不含原 id）；b243 续修：关线命令降级后
+  // 写成员占位 `<runId>`（lineage-close 接受成员 id），不再出现没解释过的 `<rootRunId>`。
+  const longRun = "run_" + "x".repeat(196);
+  const longRoot = "run_" + "y".repeat(196);
+  const degraded = line({ runId: longRun, deliveryCode: "empty_diff", lineageRootRunId: longRoot });
+  assert.ok(degraded.length <= NEXT_STEP_MAX_LEN, `降级后 ${degraded.length}`);
+  assert.ok(degraded.startsWith(LONG_ID_NOTICE), "句首带固定说明");
+  assert.ok(degraded.includes("<runId>"), "id 换占位");
+  assert.ok(degraded.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"),
+    `关线命令降级后仍可照抄（成员 id 即可）: ${degraded}`);
+  assert.ok(!degraded.includes("<rootRunId>"), "不出现没有解释的谱系根占位");
+  assert.ok(!degraded.includes(longRun) && !degraded.includes(longRoot), "不含原 id");
+});
+
 test("NEXT-28 (b223): MCP 会审 128 字符 consultId——先丢 CLI 半句、不走降级、不抛错", () => {
   // MCP 面 consultId 只出现在末尾 CLI 半句里（第 136 批起放不下就不加）——128 字符
   // （入参合法上限）时半句被丢，MCP 写法整句在限内，根本不进超长降级路径。

@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
+import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
+import { DIAGNOSIS_CATEGORIES } from "../../src/diagnosis.js";
 import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -519,7 +521,10 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
   assert.ok(broke.className.split(" ").includes("st-bad"));
   assert.deepEqual(byClass(broke, "pz-stop").map((stop) => stop.className.split(" ").slice(1).join(" ")), ["done", "fail", "", "", "cur"], "passed, broke here, ..., the Lead's turn is where it stands");
   assert.equal(byClass(broke, "broke").length, 1, "the dashed red line");
-  assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · backend_error");
+  assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · Something went wrong",
+    "batch 243: a code outside the closed set is never the reason (it travels in the title)");
+  // batch 243: the raw code is not the reason either — the title carries it.
+  assert.equal(byClass(broke, "pz-when")[0].getAttribute("title"), "backend_error");
   assert.match(cssRule(".pz-ln.broke"), /border-top:\s*2px dashed var\(--bad\)/);
   assert.match(cssRule(".pz-stop.fail"), /background:\s*var\(--bad\)/);
   // A delivery waiting for the Lead, its reviewers disagreeing: the attention look, the Lead's turn, the labels.
@@ -545,9 +550,71 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
   // Chinese.
   const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true, "docs-site": true } }));
   assert.match(byClass(byFk(zh.root, "pz:run_l2"), "pz-when")[0].textContent, /^已运行 /);
-  assert.equal(byClass(byFk(zh.root, "pz:run_bad"), "pz-when")[0].textContent, "失败 · backend_error");
+  assert.equal(byClass(byFk(zh.root, "pz:run_bad"), "pz-when")[0].textContent, "失败 · 出错",
+    "batch 243: the fallback says only that something went wrong");
   assert.deepEqual(byTag(byClass(byFk(zh.root, "pz:run_l2"), "pz-tags")[0], "i").map((tag) => tag.textContent), ["第 2 轮"]);
   assert.deepEqual(byTag(byClass(byFk(zh.root, "pz:run_ex"), "pz-tags")[0], "i").map((tag) => tag.textContent), ["3 位审查人", "审查意见不一"]);
+});
+
+// =====================================================================
+// F) A FAILURE'S REASON IN PLAIN WORDS (batch 243; round 2: the real data path)
+// =====================================================================
+
+test("F1 (b243) the map writes a failed run's reason in the interface's own words, never the raw code — a packaging failure without a code reads by its category, a coded diagnosis by its category, and a value outside the closed set only says something went wrong (raw value in the title)", async () => {
+  const bodies = await chain(snapshotOf({ runs: [
+    snapRun("run_f_pack", { title: "Packaging broke", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(30 * MIN), failure: { category: "delivery_packaging_failed", code: null } }),
+    snapRun("run_f_known", { title: "Login broke", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(35 * MIN), failure: { category: "provider_auth", code: "unauthorized" } }),
+    snapRun("run_f_odd", { title: "Odd broke", state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(40 * MIN), failure: { category: "provider_error", code: "backend_error" } }),
+  ] }));
+  const vm = await mapVm(bodies);
+  const open = UI({ pzOpen: { "shop-api": true } });
+  const whenOf = (root, runId) => byClass(byFk(root, `pz:${runId}`), "pz-when")[0];
+  const en = await drawMap("en", open, vm);
+  // A delivery packaging failure whose row cannot show a code: the category's words (never the code itself).
+  assert.equal(whenOf(en.root, "run_f_pack").textContent, "Failed · Delivery packaging failed");
+  // A diagnosis category that DOES carry a label code still reads by the category — the code is not the reason.
+  assert.equal(whenOf(en.root, "run_f_known").textContent, "Failed · The model service denied the login");
+  // Outside the closed set: the plain fallback, and the raw value only in the title (on hover).
+  assert.equal(whenOf(en.root, "run_f_odd").textContent, "Failed · Something went wrong");
+  assert.equal(whenOf(en.root, "run_f_odd").getAttribute("title"), "backend_error");
+  const zh = await drawMap("zh", open, vm);
+  assert.equal(whenOf(zh.root, "run_f_pack").textContent, "失败 · 交付打包失败");
+  assert.equal(whenOf(zh.root, "run_f_known").textContent, "失败 · 模型服务认证被拒");
+  assert.equal(whenOf(zh.root, "run_f_odd").textContent, "失败 · 出错");
+  assert.equal(whenOf(zh.root, "run_f_odd").getAttribute("title"), "backend_error");
+  // The empty-diff words themselves: the run that reached this page from a real transcript is proven end-to-end in
+  // ownerDashboardV2Workers (V11c), so here the lookup is checked directly (the page input above stays what the read
+  // model really emits — a category with no code).
+  assert.equal(i18n.failureWords("en", { category: "delivery_packaging_failed", code: "empty_diff" }).text,
+    "Nothing to deliver: no changes this round");
+  assert.equal(i18n.failureWords("zh", { category: "delivery_packaging_failed", code: "empty_diff" }).text,
+    "这一轮没有改动可交付");
+  // The lookup itself: every diagnosis category (the closed set in src/diagnosis.js) has its own words in both
+  // languages — a category can never fall through to the "unrecognized" fallback unnoticed. `none` on a failed run
+  // has no reason to tell (the caller's own "failed" word stands; "no failure" would contradict it).
+  const fallback = { en: i18n.t("en", "wk.fail.unrecognized"), zh: i18n.t("zh", "wk.fail.unrecognized") };
+  for (const category of DIAGNOSIS_CATEGORIES) {
+    for (const lang of ["en", "zh"]) {
+      const words = i18n.failureWords(lang, { category, code: null });
+      if (category === "none") {
+        assert.equal(words, null, `${category}/${lang}: 失败运行上的 none 没有可说的原因`);
+        continue;
+      }
+      assert.ok(words !== null && words.text.length > 0, `${category}/${lang}`);
+      assert.notEqual(words.text, fallback[lang], `${category}/${lang}: 闭集成员不得落进兜底`);
+      assert.equal(words.title, null, `${category}/${lang}: 闭集内不带 title`);
+    }
+  }
+  // The worktree-isolation category says only that the check did not pass — it never claims a write went outside.
+  assert.equal(i18n.failureWords("en", { category: "workdir_escape", code: null }).text, "Failed the worktree isolation check");
+  assert.equal(i18n.failureWords("zh", { category: "workdir_escape", code: null }).text, "没通过工作树隔离检查");
+  // Capacity covers the upstream "overloaded" case too.
+  assert.equal(i18n.failureWords("en", { category: "provider_capacity", code: "overloaded" }).text,
+    "The model service is rate-limited, out of quota or overloaded");
+  // `delivery_error` is not a member of the packaging closed set (src/deliveryFailureCodes.js): such a code can
+  // never reach the board, so the table gives it no words of its own — it is not the reason, only a label.
+  assert.equal(i18n.failureWords("en", { category: "delivery_packaging_failed", code: "delivery_error" }).text,
+    "Delivery packaging failed");
 });
 
 test("T2 the open task is the marked track (any run of it opens it); only live tasks are tracks", async () => {

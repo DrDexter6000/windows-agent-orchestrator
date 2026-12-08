@@ -41,7 +41,9 @@
 //     较晚的时间；packaging_failed / isolation_failed 取绑定终态事件的时间；
 //     unsettled / undeterminable 为 null。
 //   - 失败与额度：diagnoseFailureWithBasis（src/diagnosis.js）——闭集 category 与
-//     code，以及额度结论所依据的那条 run.error 的时间。
+//     code，以及额度结论所依据的那条 run.error 的时间。第 243 批（续修）：交付打包
+//     失败在诊断里没有码，code 改用唯一一条绑定本 runId 的 run.delivery_failed 的
+//     deliveryCode（闭集投影；多条/未知码不给）。
 //   - 谱系：声明根与合法裁决是 lineageSupersession.js 的纯判定；"被取代"复用
 //     createLineageSupersession，把本模型的文件索引经 files / memberFilesForRoot
 //     注入——不另起全量枚举，也不做字节预筛。文件集 = 活库 + 归档面（见
@@ -135,7 +137,7 @@ import {
   isValidDiagnosisCode,
   PROVIDER_CAPACITY_DIAGNOSIS_CODES,
 } from "../diagnosis.js";
-import { PACKAGING_FAILURE_CODES } from "../deliveryFailureCodes.js";
+import { PACKAGING_FAILURE_CODES, UNKNOWN_PACKAGING_CODE, safeProjectPackagingCode } from "../deliveryFailureCodes.js";
 import { boundReportScope } from "../metrics.js";
 import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js";
 import { ID_RE, isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -737,9 +739,26 @@ function deliveryFacts(events, runId, state, terminalEvent) {
 }
 
 /**
+ * 第 243 批（续修）：打包失败的**码**——诊断类别 delivery_packaging_failed 在
+ * CATEGORY_CODE_SETS 里没有合法 code 对（src/diagnosis.js），真正的失败码落在唯一的
+ * 绑定 run.delivery_failed 的 deliveryCode 上。看板要说"为什么失败"，所以这里把它带进
+ * 失败事实：恰好一条绑定本 runId 的事件才取，经交付失败码闭集投影（safeProjectPackagingCode；
+ * 未知/畸形码折成 unknown → 这里给 null，原始值绝不透传）。零条或多条都不猜（多条时
+ * 收口判定本身已判 packaging_conflict）。
+ */
+function boundPackagingFailureCode(events, runId) {
+  if (!Array.isArray(events)) return null;
+  const failed = events.filter((e) => e && e.type === "run.delivery_failed" && e.runId === runId);
+  if (failed.length !== 1) return null;
+  const code = safeProjectPackagingCode(failed[0].deliveryCode);
+  return code === UNKNOWN_PACKAGING_CODE ? null : code;
+}
+
+/**
  * 失败与额度事实：只在状态为 failed 时给，其余一律 null（不是失败就没有这两项）。
- *   - failure：diagnoseFailureWithBasis 的 category（闭集）与 code（成对校验通过才给）；
- *     证据文本一律不给；
+ *   - failure：diagnoseFailureWithBasis 的 category（闭集）与 code；code 先是成对校验
+ *     通过的诊断码，交付打包失败（该类别没有诊断码）时改用唯一一条绑定本 runId 的
+ *     run.delivery_failed 的 deliveryCode（闭集投影，第 243 批续修）。证据文本一律不给；
  *   - capacity：category 是 provider_capacity 且 code 属于额度码时给 { code, observedAtMs }；
  *     observedAtMs 是判定所依据的那条 run.error 自己的时间，取不到为 null。
  */
@@ -748,7 +767,11 @@ function failureFacts(events, runId, state) {
   return safeFact(() => {
     const diagnosis = diagnoseFailureWithBasis(events, runId);
     const category = memberOf(DIAGNOSIS_CATEGORIES, diagnosis.category);
-    const code = isValidDiagnosisCode(diagnosis.category, diagnosis.code) ? diagnosis.code : null;
+    const diagnosisCode = isValidDiagnosisCode(diagnosis.category, diagnosis.code) ? diagnosis.code : null;
+    const packagingCode = category === "delivery_packaging_failed" && diagnosisCode === null
+      ? boundPackagingFailureCode(events, runId)
+      : null;
+    const code = diagnosisCode ?? packagingCode;
     const capacityCode = category === "provider_capacity" ? memberOf(PROVIDER_CAPACITY_DIAGNOSIS_CODES, code) : null;
     return {
       failure: { category, code },

@@ -1159,7 +1159,9 @@ function diagnoseFailureInner(events, expectedRunId) {
   // M11-8C closeout (Gap B + final gate): a durable run.delivery_failed means
   // the WAO control plane could not package the delivery. This is checked
   // BEFORE the completed-state short circuit (a delivery run may
-  // terminal=completed then fail packaging). FAIL-CLOSED BINDING: a delivery
+  // terminal=completed then fail packaging). 第 243 批（续修）：empty_diff（这一轮
+  // 没有改动可交付）不是"提交建不出来"——事实文案跟着闭集码分开说（见下）。
+  // FAIL-CLOSED BINDING: a delivery
   // failure is consumed ONLY when a valid expectedRunId is provided AND the
   // event's runId matches it. When expectedRunId is missing/invalid, NO
   // run.delivery_failed is consumed — an unbound caller must never attribute a
@@ -1174,6 +1176,12 @@ function diagnoseFailureInner(events, expectedRunId) {
     // 停手时写入）：追加一条静态事实——"明确拒绝并说明了原因"≠"什么都没做"。
     // 只认闭集值、只出固定文案（路径与理由仍不回显，Lead 经 collect 读原文）。
     const declaredStop = deliveryFailed.workerDeclared === "scope_expansion_required";
+    // 第 243 批（续修）：事实文案跟着**打包失败的码**说。empty_diff（空 diff，这一轮没有改动
+    // 可交付）不是"控制面建不出提交"，两者分开说；其他码（含缺失/未知）照旧那一句。码只与
+    // 闭集成员比较，不回显原始值。
+    const packagingFact = deliveryFailed.deliveryCode === "empty_diff"
+      ? "delivery packaging failed (empty_diff): this round had no changes to deliver"
+      : "delivery packaging failed (control-plane-owned commit could not be created)";
     // 打包环境类别同理：闭集 errorClass → 固定文案事实（键集与
     // src/deliveryErrorClass.js 对账）；未知/缺失值不出附加事实。只认自有键：
     // transcript 里的 "constructor"、"__proto__" 之类不得取到继承属性。
@@ -1185,7 +1193,7 @@ function diagnoseFailureInner(events, expectedRunId) {
     return {
       category: "delivery_packaging_failed",
       evidence: [
-        { eventType: "run.delivery_failed", fact: "delivery packaging failed (control-plane-owned commit could not be created)" },
+        { eventType: "run.delivery_failed", fact: packagingFact },
         ...(declaredStop
           ? [{ eventType: "run.delivery_failed", fact: "worker stopped on purpose and reported SCOPE_EXPANSION_REQUIRED (role-contract stop, not an idle run) — read its final message for the path and reason" }]
           : []),

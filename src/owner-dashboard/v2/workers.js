@@ -270,9 +270,14 @@ function cardOf(row, refMs, attached) {
     // Running: how long it has run and how long ago it last did real work (null: none seen yet).
     runningMs: startedMs === null || finished ? null : Math.max(0, refMs - startedMs),
     progressAgoMs: effectMs === null ? null : Math.max(0, refMs - effectMs),
-    // Finished: how it ended, how long ago, and the delivery it left.
+    // Finished: how it ended, how long ago, and the delivery it left. 243: the failure's BOTH facts (code and
+    // category) travel — the views pick the words (i18n.failureWords), the card never picks one for them. The
+    // packaging code reaches the row through the read model's failure.code (one source; see ownerReadModel's
+    // failureFacts) — the list DTO carries no delivery.packagingFailure.
     outcome: finished ? status : null,
-    failure: finished && isObject(row.failure) ? text(row.failure.code) ?? text(row.failure.category) : null,
+    failure: finished && isObject(row.failure)
+      ? { category: text(row.failure.category), code: text(row.failure.code) }
+      : null,
     endedAgoMs: terminalMs === null ? null : Math.max(0, refMs - terminalMs),
     delivery,
     // 240f (sol's must-fix 1–3): the runner's own five cells, computed once here so the shared representative

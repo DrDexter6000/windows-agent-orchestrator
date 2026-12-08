@@ -25,12 +25,13 @@
 
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
 import { projectWorkerDetail } from "../../src/application/ownerWorkerDetail.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
@@ -383,7 +384,8 @@ test("W5 (240) the two groups (real rows): every task list is ordered by when th
   assert.equal(cardOf(vm, "run_done").endedAgoMs, 3 * HOUR);
   assert.deepEqual(cardOf(vm, "run_rev").delivery, { commit: "aaaaaaaa", changedCount: 11, verification: "passed", decision: "awaiting", landed: false, branch: "present", problem: null });
   assert.deepEqual([cardOf(vm, "run_sol").q1, cardOf(vm, "run_astra").q1, cardOf(vm, "run_kimi").q1], ["PASS", "FIX_FIRST", null], "a seat card knows its own verdict");
-  assert.equal(cardOf(vm, "run_fail").failure, "backend_error");
+  assert.deepEqual(cardOf(vm, "run_fail").failure, { category: "provider_error", code: "backend_error" },
+    "batch 243: the card keeps BOTH facts (the views pick the words)");
   // A task created later goes to the front, even if it has done no work yet (240: creation, never activity).
   const lone = await chain(snapshotOf({ runs: [snapLive("run_a", { lastEffectAt: null, startedAt: ago(30 * MIN) }), snapLive("run_b", { lastEffectAt: ago(10 * MIN), startedAt: ago(40 * MIN) })] }));
   const loneVm = workers.buildWorkers(lone, { refMs: GEN_MS, view: workers.emptyView() });
@@ -1994,11 +1996,175 @@ test("V11 messages and notes: loading / not found / rejected token as text with 
   failB.clock(T0 + 6000).add("run.isolation_violation", { code: "workdir_escape", reason: "file_written_physical_outside", destination: "main_checkout", reportedPath: "..\\escape\\a.txt", resolvedPath: "D:\\outside\\main\\a.txt", physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link" });
   const failed = panelRoot(panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events })));
   const rows = byClass(failed.root, "detail-row").map((n) => n.textContent);
-  for (const expected of ["Diagnosisworkdir_escape", "Violationfile_written_physical_outside", "Went tomain_checkout", "Reported path..\\escape\\a.txt", "Resolved pathD:\\outside\\main\\a.txt", "Physical landingD:\\outside\\landing.txt", "Escaped atD:\\outside\\link"]) {
+  for (const expected of [`Diagnosis${i18n.t("en", "wk.fail.workdirEscape")}`, "Violationfile_written_physical_outside", "Went tomain_checkout", "Reported path..\\escape\\a.txt", "Resolved pathD:\\outside\\main\\a.txt", "Physical landingD:\\outside\\landing.txt", "Escaped atD:\\outside\\link"]) {
     assert.ok(rows.includes(expected), `${expected} in ${JSON.stringify(rows)}`);
   }
   assert.equal(byClass(byClass(failed.root, "panel")[0], "stat")[0].textContent.startsWith("Failed"), true, "the top panel names the failure");
   assert.ok(byClass(panelRoot(panelOf(await bodyOf({ run: finishedRow("run_bad2", { state: "failed", failure: { category: "workdir_escape", code: "x" } }), events: failB.events.map((e) => ({ ...e, runId: "run_bad2" })) })), "zh").root, "detail-row").map((n) => n.textContent).some((t) => t.startsWith("诊断")));
+});
+
+/** A packaging failure as the read model really emits it: the diagnosis carries no code, the delivery axis does. */
+const packagingFailureDelivery = (code, over = {}) => snapDelivery({
+  settlement: { status: "settled", reason: "packaging_failed" },
+  commit: null,
+  changedCount: null,
+  verification: null,
+  acceptance: { status: null, decidedAt: null, decidedSeq: null },
+  settledAt: ago(30 * MIN),
+  settledSeq: null,
+  packagingFailure: code,
+  branchPresent: null,
+  ...over,
+});
+
+test("V11b (b243) the detail's diagnosis row reads the one plain-words lookup the map reads — the packaging code comes from the delivery facts (the diagnosis has none), never the raw code; the empty-diff packaging failure says what happened in both languages and the delivery explanation stops claiming a commit could not be created", async () => {
+  const b = builder("run_b243");
+  head(b, { deliveryRequested: true });
+  working(b, T0 + 3000);
+  b.clock(T0 + 4000).add("run.delivery_failed", { deliveryCode: "empty_diff", message: "no changes" });
+  terminal(b, T0 + 5000, "failed");
+  const panel = async (runId, lang = "en") => panelRoot(panelOf(await bodyOf({
+    run: finishedRow(runId, {
+      state: "failed",
+      failure: { category: "delivery_packaging_failed", code: null },
+      delivery: packagingFailureDelivery("empty_diff"),
+    }),
+    events: b.events.map((e) => ({ ...e, runId })),
+  })), lang);
+  const rows = (root) => byClass(root, "detail-row").map((n) => n.textContent);
+  const en = await panel("run_b243");
+  assert.ok(rows(en.root).includes(`Diagnosis${i18n.t("en", "wk.fail.emptyDiff")}`),
+    `诊断行说"这一轮没有改动可交付": ${JSON.stringify(rows(en.root))}`);
+  assert.ok(!rows(en.root).some((row) => row.includes("delivery_packaging_failed")), "码不再当原因显示");
+  // The delivery explanation is no longer the "commit could not be created" sentence for an empty diff.
+  assert.ok(rows(en.root).some((row) => row.includes("no changes to deliver")),
+    `说明改说没有改动可交付: ${JSON.stringify(rows(en.root))}`);
+  assert.ok(!rows(en.root).some((row) => row.includes("control-plane-owned commit")),
+    "不再说提交建不出来");
+  // The reason's words are prose now, not a code: the diagnosis dd is no longer set in mono.
+  const diag = byClass(en.root, "detail-row").find((node) => node.children[0]?.textContent === "Diagnosis");
+  assert.ok(diag, "诊断行在场");
+  assert.ok(!String(diag.children[1]?.className ?? "").split(" ").includes("mono"), "白话不再用等宽字体");
+  const zh = await panel("run_b243z", "zh");
+  assert.ok(rows(zh.root).includes(`诊断${i18n.t("zh", "wk.fail.emptyDiff")}`), JSON.stringify(rows(zh.root)));
+  // ONE lookup for every page that shows the reason: the map view and the panel view both call it, and neither
+  // keeps its own copy of the closed sets.
+  assert.match(readV2("views.js"), /failureWords\(/, "the map reads the shared lookup");
+  assert.match(readV2("sidebarview.js"), /failureWords\(/, "the detail panel reads the shared lookup");
+  for (const name of ["views.js", "sidebarview.js"]) {
+    assert.doesNotMatch(readV2(name), /empty_diff|delivery_packaging_failed|pre_staged_changes/,
+      `${name}: no page-local code table`);
+  }
+  assert.deepEqual(i18n.failureWords("en", { category: "provider_error", code: "backend_error" }),
+    { text: i18n.t("en", "wk.fail.unrecognized"), title: "backend_error" },
+    "outside the closed set: the fallback words, the raw value only in the title");
+});
+
+// =====================================================================
+// V11c — the real data path (batch 243 round 2): a transcript whose durable
+// run.delivery_failed says empty_diff, through the READ MODEL and the real
+// server, to the Map row and the detail panel.
+// =====================================================================
+
+test("V11c (b243-2) from the transcript up: a run whose run.delivery_failed says empty_diff reads 'nothing to deliver' on the Map row and in the panel, and its delivery explanation says no changes to deliver — not a commit that could not be created", async () => {
+  const RUN_ID = "run_20261126090000000emptydf";
+  const SLUG = "alpha-11111111";
+  const PROJECT_KEY = "D:/fixture/repos/alpha";
+  const base = mkdtempSync(join(tmpdir(), "wao-dash-b243-e2e-"));
+  const runDir = join(base, "runs");
+  const at = GEN_MS - HOUR;
+  const iso = (ms) => new Date(ms).toISOString();
+  try {
+    // 1) A real transcript on disk: one delivery run, failed because there was nothing to deliver.
+    mkdirSync(join(runDir, "projects", SLUG), { recursive: true });
+    writeFileSync(join(runDir, "projects", SLUG, ".project.json"), JSON.stringify({
+      key: PROJECT_KEY, slug: SLUG, displayName: "alpha", rulesVersion: "td190-r3", createdAt: iso(at), aliases: [],
+    }), "utf8");
+    const events = [];
+    let seq = 0;
+    const add = (ms, type, payload = {}) => {
+      seq += 1;
+      events.push({ ...payload, seq, ts: iso(ms), type, runId: RUN_ID, agentId: "glm-pro" });
+    };
+    add(at, "run.background_submitted", {
+      background: true, cwd: PROJECT_KEY, deliveryRequested: true,
+      project: { kind: "project", rulesVersion: "td190-r3", key: PROJECT_KEY, bucket: SLUG },
+    });
+    add(at + 100, "run.state_change", { from: null, to: "pending", reason: "background_spawned" });
+    add(at + 1000, "run.started", {
+      backend: "claude-code", cwd: PROJECT_KEY, worktreePath: `${PROJECT_KEY}/.wao-worktrees/${RUN_ID}`,
+      worktreeBranch: `wao/${RUN_ID}`, model: { id: "glm-5.3" }, providerKey: null, laneId: "glm-pro", roleId: "coder", resolvedFrom: "explicit",
+    });
+    add(at + 2000, "prompt.sent", { prompt: "# 空 diff 的一轮\n只做核对，不改文件。" });
+    add(at + 3000, "session.created", { backend: "claude-code", backendSessionId: "proc_243", serveUrl: null });
+    add(at + 3010, "run.submitted", {});
+    add(at + 3020, "run.state_change", { from: "pending", to: "submitted", reason: "spawned" });
+    add(at + 3030, "run.state_change", { from: "submitted", to: "running", reason: "first_event" });
+    add(at + 30_000, "run.delivery_failed", { deliveryCode: "empty_diff", message: "no changes to deliver" });
+    add(at + 30_000, "run.state_change", { from: "running", to: "failed", reason: "delivery_failed" });
+    const transcriptPath = join(runDir, "projects", SLUG, `${RUN_ID}.jsonl`);
+    writeFileSync(transcriptPath, `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+
+    // 2) The read model: the packaging code reaches failure.code (the diagnosis category has none).
+    const readModel = createOwnerReadModel({ runDir });
+    await readModel.refresh();
+    const snap = readModel.snapshot({ now: GEN_MS });
+    const runRow = snap.runs.find((run) => run.runId === RUN_ID);
+    assert.ok(runRow, "读模型收进了这条运行");
+    assert.equal(runRow.state, "failed", "夹具前提：failed 收口");
+    assert.deepEqual(runRow.failure, { category: "delivery_packaging_failed", code: "empty_diff" },
+      "打包码经读模型带出来（诊断类别本身没有码）");
+    assert.equal(runRow.delivery.packagingFailure, "empty_diff", "交付轴也带着同一个码");
+
+    // 3) The real server over that read model: the three list faces and the detail face.
+    const server = makeServer({ runDir, nowFn: () => GEN_MS, createReadModelFn: () => readModel });
+    assert.equal(await server.refreshNow(), "ready");
+    const get = async (url) => {
+      const r = await drive(server.handler, { url, headers: { authorization: `Bearer ${server.token}` } });
+      assert.equal(r.status, 200, `${url}: ${r.body}`);
+      return JSON.parse(r.body);
+    };
+    const listBodies = {
+      overview: await get("/api/overview"),
+      workers: await get("/api/workers"),
+      attention: await get("/api/attention"),
+    };
+    const ui = { folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: { [SLUG]: true } };
+
+    // 4) The Map page's own row.
+    const mapVm = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies: listBodies });
+    const mapRoot = region();
+    renderMain(mapRoot, mapVm, "en", ui, recorder());
+    const whenOf = (root) => byClass(find(root, (n) => n.getAttribute("data-fk") === `pz:${RUN_ID}`)[0], "pz-when")[0];
+    assert.equal(whenOf(mapRoot).textContent, "Failed · Nothing to deliver: no changes this round",
+      "全景页的轨道行说白话，不显示码");
+    const zhMap = region();
+    renderMain(zhMap, mapVm, "zh", ui, recorder());
+    assert.equal(whenOf(zhMap).textContent, "失败 · 这一轮没有改动可交付");
+
+    // 5) The detail: the real /api/worker body, then the panel the browser draws.
+    const detailBody = await get(`/api/worker?runId=${RUN_ID}`);
+    assert.equal(detailBody.delivery.packagingFailure, "empty_diff", "详情数据也带着这个打包码");
+    const panelOfBody = (lang) => panelRoot(detail.buildSidebar({
+      feed: { runId: RUN_ID, epoch: 1, phase: "ready", body: detailBody, problem: null },
+      open: { runId: RUN_ID, note: null },
+      nowMs: GEN_MS,
+      attention: listBodies.attention,
+    }), lang);
+    const rowsOf = (root) => byClass(root, "detail-row").map((node) => node.textContent);
+    const enPanel = panelOfBody("en");
+    assert.ok(rowsOf(enPanel.root).includes(`Diagnosis${i18n.t("en", "wk.fail.emptyDiff")}`),
+      JSON.stringify(rowsOf(enPanel.root)));
+    assert.ok(rowsOf(enPanel.root).some((row) => row.includes("no changes to deliver")),
+      `交付说明改说没有改动可交付: ${JSON.stringify(rowsOf(enPanel.root))}`);
+    assert.ok(!rowsOf(enPanel.root).some((row) => row.includes("control-plane-owned commit")),
+      "说明不再说提交建不出来");
+    const zhPanel = panelOfBody("zh");
+    assert.ok(rowsOf(zhPanel.root).includes(`诊断${i18n.t("zh", "wk.fail.emptyDiff")}`),
+      JSON.stringify(rowsOf(zhPanel.root)));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("V12 text only, keyboard only: markup in a title / brief / answer is drawn as text; every click handler is on a <button>; every button is type=button with a unique focus key; no tabindex", async () => {

@@ -289,7 +289,8 @@ test("M3 a failed task stops at the Lead's turn, red; the station where it broke
   assert.equal(bad.station, 5);
   assert.equal(bad.failedAt, 2, "it died while working");
   assert.equal(bad.when.kind, "failed");
-  assert.equal(bad.when.why, "backend_error", "the interface's own word for the reason");
+  assert.deepEqual(bad.when.why, { category: "provider_error", code: "backend_error" },
+    "batch 243: both failure facts travel; the views pick the plain words");
   assert.equal(taskOf(vm, "run_l2").failedAt, 0);
 });
 

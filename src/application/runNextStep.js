@@ -34,7 +34,9 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 情形闭集。等待类五支（wait_*）由 runWaitNextStep 按终态与体征年龄自动选；
 // delivery_unsettled 是 run_delivery 带 waitMs 到期未收口；dispatch_accepted
 // 是派发/续跑受理了后台运行；settled_line 是 CLI --until-settled 的收口终行
-//（按 settlementReason 再分四支）；verifier_gone 是等待器证明终态等验证的运行
+//（按 settlementReason 再分四支；b243：packaging_failed 的失败码是 empty_diff 时
+// 那一支改成两条路——不需要改就关谱系，本该改却没改就诊断后重派/续修）；
+// verifier_gone 是等待器证明终态等验证的运行
 // 已无验证进程（只有 CLI 面）；runner_gone（第 83 批 B）是等待器证明非终态
 // 运行已无 runner 进程——出口是 settle/stop、只在 Lead 决定时用（只有 CLI 面）；
 // runner_unproven（第 107 批）是等待器证明不了 runner 已不在、以退出码 5 报警
@@ -252,7 +254,14 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
             : `Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. Verification passed is not acceptance.`;
           break;
         case "packaging_failed":
-          text = `Settled: packaging failed. Diagnose with wao runs diagnose ${runId}. Verification passed is not acceptance.`;
+          // b243：打包失败的码是 empty_diff（这一轮没有改动可交付）时给两条路——本来就不需要
+          // 改：关掉谱系（lineage-close，先空跑看计划再加 --apply）；本该改却没改：诊断后
+          // 重派或续修。两个事实（deliveryCode、谱系根 runId）都由调用方从手上同一份快照传
+          // 进来，这里不读转录；拿不到谱系根时退回本运行自己的 id（lineage-close 自己沿声明
+          // 根解析，TD-338）。其他失败码逐字不变。
+          text = extras.deliveryCode === "empty_diff"
+            ? `Settled: packaging failed (empty_diff): nothing to deliver. If this round needed no change, close the lineage: wao runs lineage-close --run-id ${extras.lineageRootRunId ?? runId} --reason-file <reason file> (the dry run shows the plan first; add --apply). If it should have changed something, find the cause with wao runs diagnose ${runId}, then dispatch again or continue the fix. Verification passed is not acceptance.`
+            : `Settled: packaging failed. Diagnose with wao runs diagnose ${runId}. Verification passed is not acceptance.`;
           break;
         case "isolation_failed":
           text = `Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${runId}. Verification passed is not acceptance.`;
@@ -385,7 +394,13 @@ function render(surface, situation, runId, extras) {
       surface,
       situation,
       typeof runId === "string" ? "<runId>" : runId,
-      { ...extras, consultId: typeof extras.consultId === "string" ? "<consultId>" : extras.consultId },
+      {
+        ...extras,
+        consultId: typeof extras.consultId === "string" ? "<consultId>" : extras.consultId,
+        // b243：empty_diff 收口终行的关谱系命令——降级时退回占位 runId（lineage-close 接受成员 id，
+        // 命令照抄得动；不再多一个没解释过的 <rootRunId> 占位）。
+        lineageRootRunId: null,
+      },
       // 降级句前面还要装下句首说明：内部"放不下就回退"的判断按扣掉说明后的
       // 预算算，"说明 + 降级句"整体才保证不超上限。
       NEXT_STEP_MAX_LEN - LONG_ID_NOTICE.length,
@@ -475,6 +490,13 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  * @param {boolean} [input.cliJson] — CLI consult 回退说法用 JSON 面措辞
  * @param {number} [input.seatCount] — MCP consult：席位总数
  * @param {number} [input.nonTerminalSeatCount] — MCP consult：未终态席位数
+ * @param {string|null} [input.deliveryCode] — b243：settled_line 的 packaging_failed 用。
+ *   调用方从同一份快照读到的打包失败码（经闭集投影）；只有 "empty_diff" 改变文案（给
+ *   出关谱系与诊断后重派两条路），其余值/未给时照旧。非字符串一律按未给处理。
+ * @param {string|null} [input.lineageRootRunId] — b243：settled_line 的 empty_diff 用。
+ *   调用方从同一份快照派生的谱系根 runId（declaredLineageRoot；不另读转录）——关谱系的
+ *   命令用它；读不出（含声明冲突）时留空，文案退回本运行自己的 id（lineage-close 自己
+ *   沿声明根解析）。非空字符串之外的值一律按未给处理。
  * @returns {string}
  */
 export function buildNextStep({
@@ -494,6 +516,8 @@ export function buildNextStep({
   cliJson = false,
   seatCount = null,
   nonTerminalSeatCount = null,
+  deliveryCode = null,
+  lineageRootRunId = null,
 }) {
   if (!NEXT_STEP_SURFACES.includes(surface)) {
     throw new Error(`buildNextStep: surface must be "mcp" or "cli", got: ${JSON.stringify(surface)}`);
@@ -552,6 +576,10 @@ export function buildNextStep({
   if (vitalSignAgeMs !== null && !Number.isFinite(vitalSignAgeMs)) {
     vitalSignAgeMs = null;
   }
+  // b243：两个都是调用方从同一份快照带来的事实（不在这里读转录）；形状不对按未给处理，
+  // 不抛错——收口结果不能因为一个附加事实而丢失（同 b223 的理由）。
+  if (typeof deliveryCode !== "string") deliveryCode = null;
+  if (typeof lineageRootRunId !== "string" || lineageRootRunId.length === 0) lineageRootRunId = null;
   return render(surface, situation, runId, {
     runDirFlag,
     suffix,
@@ -566,6 +594,8 @@ export function buildNextStep({
     cliJson: cliJson === true,
     seatCount,
     nonTerminalSeatCount,
+    deliveryCode,
+    lineageRootRunId,
   });
 }
 

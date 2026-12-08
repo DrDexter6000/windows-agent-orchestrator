@@ -602,7 +602,8 @@ test("M3 the map draws the prototype's cards: a gold band per project, a track p
   assert.ok(broke.className.split(" ").includes("st-bad"));
   assert.deepEqual([broke.getAttribute("data-s"), broke.getAttribute("data-f")], ["5", "2"]);
   assert.equal(byClass(broke, "broke").length, 1);
-  assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · backend_error", "the reason is the interface's own word, joined to the plain one");
+  assert.equal(byClass(broke, "pz-when")[0].textContent, "Failed · Something went wrong", "the reason is the interface's own word, joined to the plain one (batch 243)");
+  assert.equal(byClass(broke, "pz-when")[0].getAttribute("title"), "backend_error", "the raw value sits in the title, not in the words");
   // The delivered task whose reviewers disagree but still have one seat running: it is a GOING task (Owner 240b:
   // running first), at the review stage, with its reviewers and the disagreement as small labels.
   const split = track("run_rev");

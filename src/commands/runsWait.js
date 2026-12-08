@@ -53,6 +53,8 @@ import { readRunIgnoredPaths } from "../application/runIgnoredPaths.js";
 import { deliveryContinuableHint } from "../application/runContinue.js";
 // 第 120 批：谱系派生"被取代"（与 lead_preflight / 交付读面 / 回收同一份实现）。
 import { createLineageSupersession, declaredLineageRoot, supersessionCandidateGate } from "../application/lineageSupersession.js";
+// b243：打包失败码的闭集投影（与交付读面/MCP 同一份 allowlist——终行不回显原始码）。
+import { safeProjectPackagingCode } from "../deliveryFailureCodes.js";
 import { deriveSupersededByRunId } from "./runsShared.js";
 
 // TD-109: strict flag set for `runs wait`. Unknown flags are rejected so a
@@ -659,6 +661,24 @@ async function continuationLandNote(ref, { events, runId, runDir, readTranscript
 }
 
 /**
+ * b243：收口终行的两个打包事实——失败码与谱系根，都从等待器手上的同一份快照事件读，
+ * 不另读转录（调用方传进 buildNextStep 的 extras，渲染面不重新读）。
+ *   - deliveryCode：唯一一条绑定本 runId 的 run.delivery_failed 的 deliveryCode，经
+ *     deliveryFailureCodes 的闭集投影（未知/畸形折成 "unknown"，不把原始值带进文案）；
+ *   - lineageRootRunId：declaredLineageRoot 的纯判定（与 lead_preflight 同一函数）；声明
+ *     冲突时留 null——终行退回本运行自己的 id（lineage-close 自己沿声明根解析）。
+ */
+function packagingFactsOf(events, runId) {
+  const list = Array.isArray(events) ? events : [];
+  const failed = list.find((e) => e && e.type === "run.delivery_failed" && e.runId === runId);
+  const declared = declaredLineageRoot(list, runId);
+  return {
+    deliveryCode: failed === undefined ? null : safeProjectPackagingCode(failed.deliveryCode),
+    lineageRootRunId: declared.conflict ? null : declared.rootRunId,
+  };
+}
+
+/**
  * 闭集 outcome（非 interrupted）的终行渲染：settled / verifier_gone /
  * runner_gone / runner_unproven / conflict / untrusted 每支的文本行、JSON
  * 对象与退出码（0 = 调用面不设 process.exitCode）。settled 支的可续提示判定
@@ -714,6 +734,9 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
     // 收口输出多一行事实；可续提示也不再建议续接同一会话（buildNextStep 的
     // completedEmpty 入参），其余情形逐字不变。
     const completedEmpty = runCompletedEmpty(outcome.events, runId);
+    // b243：打包失败（尤其 empty_diff）的收口终行要两个事实——失败码与谱系根，
+    // 从同一份快照读（见 packagingFactsOf），不另读转录。
+    const packaging = s.reason === "packaging_failed" ? packagingFactsOf(outcome.events, runId) : null;
     const nextStep = buildNextStep({
       surface: "cli",
       situation,
@@ -722,6 +745,7 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
       acceptanceStatus,
       ...(completedEmpty ? { completedEmpty } : {}),
       ...(supersededByRunId ? { supersededByRunId } : {}),
+      ...(packaging !== null ? packaging : {}),
     });
     const reverify = s.facts.reverifyStatus === "complete" ? `; reverify ${s.facts.effectiveVerificationStatus}` : "";
     const verification = s.facts.verificationStatus ? `; verification ${s.facts.verificationStatus}${reverify}` : "";

@@ -278,7 +278,7 @@ async function readItemsBounded(items, readFn) {
 // ── A. 运行分支 ──────────────────────────────────────────────────────────────
 
 /**
- * 枚举绑定仓库的 wao/run_* 分支并按收口/裁定归类，返回 0–6 行。
+ * 枚举绑定仓库的 wao/run_* 分支并按收口/裁定归类，返回 0–8 行（另有收件箱一行）。
  * 全部分支参与归类；枚举失败 → 一行固定文案（"分支账读不出"，不再静默省略）。
  */
 async function collectRunBranchOpenItems({
@@ -324,6 +324,64 @@ async function collectRunBranchOpenItems({
     ? resolveTranscriptFn
     : (dir, runId) => resolveTranscriptPathDetailed(dir, runId);
 
+  // 第 243 批：这条运行是 empty_diff 打包失败（空 diff——没有改动可交付）、谱系还没关吗？
+  //   失败码取唯一一条绑定本 runId 的 run.delivery_failed（determineRunSettlement 判
+  //   packaging_failed 的同一条事实；多条时它判 undeterminable，到不了这里）；
+  //   谱系闭态用 lineageClose 的同一判定：根是本运行看本转录，根是别的运行时读根转录
+  //   （读不出就不下"还没关"的结论——不催一条关不掉的线）。
+  const EMPTY_DIFF_DELIVERY_CODE = "empty_diff";
+  const emptyDiffLineageStillOpen = async (runId, events) => {
+    const failed = events.filter((e) => e && e.type === "run.delivery_failed" && e.runId === runId);
+    if (failed.length !== 1 || failed[0].deliveryCode !== EMPTY_DIFF_DELIVERY_CODE) return false;
+    const declared = declaredLineageRoot(events, runId);
+    if (declared.conflict || typeof declared.rootRunId !== "string") return false;
+    if (declared.rootRunId === runId) return !lineageClosedIn(events, runId);
+    try {
+      const detail = resolveTranscript(resolvedRunDir, declared.rootRunId);
+      const d = typeof detail === "string" ? { path: detail, found: true } : detail;
+      if (!d || d.found !== true || typeof d.path !== "string" || d.path.length === 0) return false;
+      const rootEvents = await readTranscriptFn(d.path);
+      return Array.isArray(rootEvents) ? !lineageClosedIn(rootEvents, declared.rootRunId) : false;
+    } catch {
+      return false;
+    }
+  };
+
+  // 第 243 批（续修）：一条 empty_diff 运行是不是它谱系的**最新一轮**——只有最新一轮才
+  // 提示关线。谱系后面已经有续修（或新一轮的交付在等裁决）时，照提示关线会把后一轮的
+  // 待裁决交付从"等裁决"里抹掉。
+  //   - 成员关系：每条归类过的运行都记下 declaredLineageRoot 的根（声明冲突 = 判不出）与
+  //     runId 内的创建时刻（与等待行年龄、看板共用 runBranches.runCreatedAtMs）；
+  //     非终态成员也记（续修在跑时 lineage-close 本来就关不掉）。
+  //   - 判法：谱系里只有它这一轮 → 最新；多于一轮时，所有成员的时刻都读得出、且它就是
+  //     最晚那一刻（并列也算最新）才算最新。比不出先后（时刻读不出/根判不出）就不提示。
+  const lineageMembers = new Map(); // rootRunId → { count, maxCreatedMs, unreadable }
+  const lineageRootOfRun = new Map(); // runId → rootRunId | null（null = 声明冲突）
+  const recordLineageMember = (runId, events) => {
+    const declared = declaredLineageRoot(events, runId);
+    if (declared.conflict || typeof declared.rootRunId !== "string") {
+      lineageRootOfRun.set(runId, null);
+      return;
+    }
+    lineageRootOfRun.set(runId, declared.rootRunId);
+    const createdMs = runCreatedAtMs(runId);
+    const entry = lineageMembers.get(declared.rootRunId) ?? { count: 0, maxCreatedMs: null, unreadable: false };
+    entry.count += 1;
+    if (createdMs === null) entry.unreadable = true;
+    else entry.maxCreatedMs = entry.maxCreatedMs === null ? createdMs : Math.max(entry.maxCreatedMs, createdMs);
+    lineageMembers.set(declared.rootRunId, entry);
+  };
+  const isNewestRound = (runId) => {
+    const root = lineageRootOfRun.get(runId);
+    if (root === undefined || root === null) return false;
+    const entry = lineageMembers.get(root);
+    if (entry === undefined) return false;
+    if (entry.count <= 1) return true; // 谱系里只有它这一轮：没有更后的一轮
+    const createdMs = runCreatedAtMs(runId);
+    if (entry.unreadable || entry.maxCreatedMs === null || createdMs === null) return false; // 比不出先后
+    return createdMs === entry.maxCreatedMs;
+  };
+
   // 3) 归属基准（0113 修订）：绑定工作区的项目身份，一次算好（生产 io 含
   //    realpath/tmpdir/R8）。判不出（非项目或异常）→ 全跳过（核不了归属就
   //    不归任何类，宁缺勿错）。
@@ -341,6 +399,9 @@ async function collectRunBranchOpenItems({
   const landedNotRecorded = [];
   const terminalUnsettled = [];
   const undeterminable = [];
+  // 第 243 批：empty_diff 打包失败、谱系还没关的运行（留待回收之外单独一行，给出关闭命令）。
+  // 续修：这里只收候选，全部转录归类完之后再按"谱系最新一轮"筛（见 isNewestRound）。
+  const emptyDiffCandidates = [];
   // 第 120 批：一次请求内按根缓存的谱系派生（显式关闭 / 被取代）。只在
   // "收口且未裁决"的运行上求值；非续修谱系成员不会派生（没有已证明的后代），
   // 且只有会走到 forRoot 的运行才被收根做全库预筛（第 120 批续修 E1）。
@@ -454,6 +515,9 @@ async function collectRunBranchOpenItems({
     }
     const fromAnotherWorktree = typeof runCwd === "string" && runCwd.length > 0
       && !sameNormalizedPath(runCwd, authorizedWorkspaceRoot);
+    // 第 243 批（续修）：谱系成员关系先记下（非终态成员也算——续修在跑时这条线关不掉），
+    // 全部归类完之后才能判"是不是最新一轮"。
+    recordLineageMember(runId, events);
     // 3c) 先收口判定，再裁定。
     const settlement = determineRunSettlement(events, runId);
     if (!settlement.facts.terminal) return; // 未终态 → 活跃运行一节管，不报
@@ -484,8 +548,13 @@ async function collectRunBranchOpenItems({
           return;
         }
         await recordAwaiting(runId, events, fromAnotherWorktree);
+      } else if (settlement.reason === "packaging_failed") {
+        // 第 243 批：空 diff 打包失败、谱系还没关 → 候选（全部归类完再按"谱系最新一轮"筛）；
+        // 其余打包失败（该跑却空转过、越界、预暂存等）照旧留待回收。
+        if (await emptyDiffLineageStillOpen(runId, events)) emptyDiffCandidates.push(runId);
+        else reclaimBranches += 1;
       } else {
-        // no_delivery_requested / packaging_failed / isolation_failed → 留待回收
+        // no_delivery_requested / isolation_failed → 留待回收
         reclaimBranches += 1;
       }
       return;
@@ -569,6 +638,17 @@ async function collectRunBranchOpenItems({
   }
   retainedLineage.length = 0;
 
+  // 第 243 批（第 3 轮）：这些谱系里已经有交付在等 Lead 裁决（"等裁决"与"已落地、还没裁决"
+  // 两行）——它后面的空 diff 那一轮不能提示关线：lineageClose 不会因为有未裁决的交付而拒绝，
+  // 照提示关线会让那份待裁决的交付从"等裁决"里消失（delivery_settled 分支把谱系已关当成
+  // 留待回收）。按谱系根收成集合，空 diff 候选按自己的根比对；根判不出（声明冲突/读不出）
+  // 的运行不进集合（这类候选本来也判不出"最新一轮"，不会提示）。
+  const awaitingLineageRoots = new Set();
+  for (const entry of [...awaitingDecision, ...landedNotRecorded]) {
+    const root = lineageRootOfRun.get(entry.runId);
+    if (typeof root === "string") awaitingLineageRoots.add(root);
+  }
+
   // 4) 运行树棵数（全仓 .wao-worktrees/<runId> 结尾的条目，#1；读不出 →
   //    null = 该数省略）。
   let worktreeCount = null;
@@ -602,6 +682,19 @@ async function collectRunBranchOpenItems({
   }
   terminalUnsettled.sort(byEnumerationOrder(enumerationOrder));
   undeterminable.sort(byEnumerationOrder(enumerationOrder));
+  // 第 243 批（续修）：空 diff 候选里只有谱系**最新一轮**才提示关线（后面已有更新的一轮时，
+  // 照提示关线会把后一轮待裁决的交付从"等裁决"里抹掉）；更早的一轮计入留待回收。
+  // 第 3 轮：谱系里已经有交付在等裁决时也不提示（更早一轮的交付待裁决、最新一轮是空 diff 的
+  // 常见流程——该收下那份交付，不是关线），同样计入留待回收。输出按枚举顺序稳定排列
+  //（并发归类会打乱完成顺序）。
+  const emptyDiffOpen = [];
+  for (const runId of emptyDiffCandidates) {
+    const root = lineageRootOfRun.get(runId);
+    const awaitingInLineage = typeof root === "string" && awaitingLineageRoots.has(root);
+    if (awaitingInLineage || !isNewestRound(runId)) reclaimBranches += 1;
+    else emptyDiffOpen.push(runId);
+  }
+  emptyDiffOpen.sort(byEnumerationOrder(enumerationOrder));
   // 第 238 批："已落地、还没裁决"按同一个时间序（runId 内的创建时刻，最旧的先点名）。
   const orderedLanded = sortAwaitingOldestFirst(landedNotRecorded);
 
@@ -642,6 +735,17 @@ async function collectRunBranchOpenItems({
       `${OPEN_ITEM_PREFIX}${undeterminable.length} run(s) with undeterminable settlement facts `
       + `(wao runs diagnose <runId>): ${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`
       + `${crossTree.undeterminable ? `; ${CROSS_TREE_HINT}` : ""}`,
+    ));
+  }
+  if (emptyDiffOpen.length > 0) {
+    // 第 243 批：这一轮本来就不需要改时，Lead 当场就能收尾——关掉谱系（lineage-close，先
+    // 空跑看计划再加 --apply）；本该改却没改时先读诊断。命令里的 --run-id 取本行列出的
+    // runId（lineage-close 从成员 id 沿声明根解析，TD-338），原因文件按其他行的占位写法。
+    const ids = joinRunIdsBounded(emptyDiffOpen, 150, OPEN_ITEM_RUNIDS_CAP);
+    lines.push(boundedLine(
+      `${OPEN_ITEM_PREFIX}${emptyDiffOpen.length} run(s) failed with an empty diff (nothing to deliver) and their lineage is still open `
+      + `(if this round needed no change, close it: \`wao runs lineage-close --run-id <runId> --reason-file <reason file>\` — dry run first, then --apply; `
+      + `if it should have changed something: \`wao runs diagnose <runId>\`): ${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`,
     ));
   }
   if (reclaimBranches > 0 || (worktreeCount ?? 0) > 0) {

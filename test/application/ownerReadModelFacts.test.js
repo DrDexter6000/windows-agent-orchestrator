@@ -462,6 +462,48 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
     assert.equal(ambCommitRun.verification, null);
     assert.equal(ambCommitRun.settlement.status, "undeterminable");
     assert.equal(ambCommitRun.settlement.reason, "delivery_facts_malformed");
+    // 第 243 批（续修）：打包失败的看板要说"为什么"——诊断类别 delivery_packaging_failed 本身没有码，
+    // 读模型把唯一一条绑定本 runId 的 run.delivery_failed 的 deliveryCode（闭集投影）带进 failure.code。
+    assert.deepEqual(runOf(snap, "run_pack").failure, { category: "delivery_packaging_failed", code: "empty_diff" },
+      "打包码带出来了（诊断那一路没有码）");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("第 243 批（续修）：failure.code 的打包码来自唯一的绑定 run.delivery_failed——闭集投影，未知码/多条/无码都不猜", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    /** 一个以 failed 收口的交付运行；failureCodes 依次落成绑定本 runId 的 run.delivery_failed（null = 无 deliveryCode）。 */
+    const put = (runId, failureCodes) => {
+      const b = deliveryRun(runId, { state: "failed" });
+      failureCodes.forEach((code, index) => b.clock(T0 + 6000 + index).add(
+        "run.delivery_failed",
+        code === null ? { message: "delivery packaging error" } : { deliveryCode: code },
+      ));
+      s.write(s.bucket(ALPHA.slug), runId, b.events);
+    };
+    put("run_pk_empty", ["empty_diff"]);
+    put("run_pk_disallowed", ["disallowed_path"]);
+    put("run_pk_odd", ["worktree_dirty"]); // 不在 PACKAGING_FAILURE_CODES 闭集里
+    put("run_pk_two", ["empty_diff", "disallowed_path"]);
+    put("run_pk_nocode", [null]);
+
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+
+    assert.deepEqual(runOf(snap, "run_pk_empty").failure, { category: "delivery_packaging_failed", code: "empty_diff" });
+    assert.deepEqual(runOf(snap, "run_pk_disallowed").failure, { category: "delivery_packaging_failed", code: "disallowed_path" });
+    assert.deepEqual(runOf(snap, "run_pk_odd").failure, { category: "delivery_packaging_failed", code: null },
+      "闭集外的码不透传（原始值不进快照）");
+    assert.deepEqual(runOf(snap, "run_pk_two").failure, { category: "delivery_packaging_failed", code: null },
+      "多条绑定事件不猜哪一条是原因");
+    assert.deepEqual(runOf(snap, "run_pk_nocode").failure, { category: "delivery_packaging_failed", code: null },
+      "没有 deliveryCode 的事件不带码");
+    assert.equal(runOf(snap, "run_pk_empty").delivery.packagingFailure, "empty_diff", "交付轴本来就有这个码");
+    assert.ok(!JSON.stringify(snap).includes("worktree_dirty"), "闭集外的原始码不进快照");
   } finally {
     s.cleanup();
   }

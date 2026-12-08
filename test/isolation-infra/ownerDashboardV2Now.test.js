@@ -1407,7 +1407,7 @@ test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is alw
     { name: "verification failed, waiting for the Lead", runId: "run_verify_failed", bodies: failedBodies, station: 5, mode: "wait", when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) } },
     { name: "a plan review with no work round still stands at the work station", runId: "run_plan_a", bodies: planReviewBodies, station: 2, mode: "run", when: { kind: "review", in: 1, total: 2 } },
     { name: "a delivery nobody has taken stands neutral at the Lead's station", runId: "run_fresh", bodies: () => chain(freshDeliverySnapshot()), station: 5, mode: "fresh", when: { kind: "delivered", agoMs: 20 * MIN } },
-    { name: "no current cell but an item hangs on it: the endpoint writing (the Lead's station)", runId: "run_fail_item", bodies: bareFailureBodies, station: 5, mode: "bad", when: { kind: "failed", why: "backend_error" } },
+    { name: "no current cell but an item hangs on it: the endpoint writing (the Lead's station)", runId: "run_fail_item", bodies: bareFailureBodies, station: 5, mode: "bad", when: { kind: "failed", why: { category: "provider_error", code: "backend_error" } } },
     { name: "accepted (no current cell: not drawn, same as the Now page's empty current cell)", runId: "run_accepted", bodies: () => chain(acceptedReviewSnapshot(false)), station: null, mode: null, when: null },
   ];
   for (const item of cases) {
