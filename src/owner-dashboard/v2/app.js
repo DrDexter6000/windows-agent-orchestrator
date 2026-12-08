@@ -3,12 +3,22 @@
 // Entry point of the v2 Owner dashboard (served at /v2). Wires the pieces and owns
 // the page state; every decision lives in model.js / workers.js / detail.js / activity.js, every
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
-// the token and the network in api.js, the blob URLs of delivered images in artifacts.js.
+// the link key and the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order: token fragment first (stored, fragment cleared), then the page fragment
-// (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening
-// the detail on every page, and on History the filters), then language and the "last visit"
-// cut-off from localStorage, then polling.
+// Boot order (batch 241 rev): the link fragment handshake FIRST — ONE flow for the initial open and for
+// every later paste; the hashchange listener is installed before the first await, the key component is
+// cleared synchronously as the earliest step and the remaining page state is applied, then ONE data
+// request proves the key and only an accepted key is written into the browser's local storage. Each
+// handshake is sequenced: a late answer from an older one is discarded whole. A retired #code= /
+// #token= link is cleared without any exchange — a stored key is used silently, and only "no key at
+// all" shows the prompt. Then the page fragment (#now | #map | #hist — old links land on their new
+// page, batch 235a — with run=<runId> opening the detail on every page, and on History the filters),
+// then language and the "last visit" cut-off from the browser's local storage, then polling.
+//
+// The key lives in the browser's local storage: that is what makes ONE link work in any browser, any
+// tab and any bookmark. Every request reads the shared key at send time (never a cached copy), so a new
+// key stored by another tab is picked up by the next request; a 401 clears the store only when the
+// value that request carried is still the stored one, and network/timeout/5xx failures never clear it.
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the list column, the detail column (the whole screen on narrow, the right column on wide) —
@@ -30,8 +40,8 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  TOKEN_STORAGE_KEY, activityPath, artifactPath, bindTokenClear, eventPath, exchangeSession, readStream, request, requestImage,
-  resolveToken, splitCodeFromHash, streamPath, workerPath,
+  LINK_KEY_STORAGE_KEY, activityPath, artifactPath, bindUnauthorized, eventPath, readStream, request, requestImage,
+  resolveStoredKey, splitKeyFromHash, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
@@ -62,40 +72,88 @@ async function boot() {
   const sidebarEl = document.getElementById("sidebar");
   const tabbarEl = document.getElementById("tabbar");
   const local = () => window.localStorage;
-  const session = () => window.sessionStorage;
+  /** The key this browser profile has RIGHT NOW — read at send time, never cached in a closure. */
+  const currentKey = () => resolveStoredKey({ getStorage: local });
+  /** One data route with whatever key the profile has at this moment (no copy is ever remembered). */
+  const authed = (path, signal = null) => {
+    const key = currentKey();
+    return key === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(path, key, signal);
+  };
 
-  // 145b 修正一 #14：任一接口 401 的清理统一绑在 api.js 那唯一一处 fetch 上（包括
-  // 详情、Activity、全文、图片与流的握手——它们都从那里走）。
-  bindTokenClear(() => { writeStored(session, TOKEN_STORAGE_KEY, ""); });
+  // The handshake state (batch 241 rev): ONE flow for the initial open and every later paste, an
+  // increasing sequence so a late answer from an older handshake is discarded whole, and no cached key.
+  let booted = false;
+  let handshakeSeq = 0;
+  let initialProblem = null; // the boot handshake hit a connection problem: shown once the page exists
+  const noKeyProblem = () => {
+    if (!booted) return;
+    state.net = { ...INITIAL_NET, problem: "noToken" };
+    render();
+  };
 
-  // 1. A start code in the fragment comes FIRST: the code component is cleared synchronously
-  //    (a project filter sharing the fragment survives) AND the stored token is cleared at the
-  //    same moment — a refresh mid-exchange must not fall back to the previous token on the
-  //    next load. The exchange is awaited, and only then does the page build any request. A
-  //    dead code shows the fixed "run wao dashboard again" message.
-  const codeInfo = splitCodeFromHash(window.location.hash);
-  if (codeInfo !== null) {
-    writeStored(session, TOKEN_STORAGE_KEY, "");
-    window.history.replaceState(null, "", window.location.pathname + window.location.search + codeInfo.remaining);
-  }
-  let token = null;
-  let codeProblem = null;
-  if (codeInfo !== null) {
-    const exchanged = codeInfo.code === null ? null : await exchangeSession(codeInfo.code);
-    if (exchanged !== null && exchanged.ok) {
-      token = exchanged.token;
-      writeStored(session, TOKEN_STORAGE_KEY, token);
-    } else {
-      codeProblem = "codeExpired";
+  /**
+   * The link fragment. It is cleared SYNCHRONOUSLY (the earliest step, before any await) and the
+   * remaining page state is applied; then:
+   *   - a retired #code= / #token= link is NOT exchanged: a stored key is used silently (requests read
+   *     it at send time), and only "no key at all" shows the prompt;
+   *   - a #key= link is proven with ONE data request. Only the latest handshake may commit; only a
+   *     real 401 (with the stored value still equal to the one this request carried) clears the store;
+   *     network / timeout / 5xx never clear anything and never claim the link is invalid.
+   * @returns {Promise<boolean>} true when the fragment carried a link component
+   */
+  async function handleLinkFragment() {
+    const info = splitKeyFromHash(window.location.hash);
+    if (info === null) return false;
+    const seq = ++handshakeSeq;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
+    if (booted) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
+    if (info.legacy) {
+      if (currentKey() === null) noKeyProblem();
+      return true;
     }
-  } else {
-    // Token next: stored, then the fragment is cleared before anything else reads it.
-    token = resolveToken({
-      hash: window.location.hash,
-      getStorage: session,
-      clearFragment: () => window.history.replaceState(null, "", window.location.pathname + window.location.search),
-    });
+    if (info.key === null) {
+      if (currentKey() === null) noKeyProblem();
+      return true;
+    }
+    const verified = await request("/api/overview", info.key);
+    if (seq !== handshakeSeq) return true; // superseded by a newer handshake: discard the late answer whole
+    if (verified.ok) {
+      writeStored(local, LINK_KEY_STORAGE_KEY, info.key);
+      if (!booted) return true; // the boot sequence decides the initial state from the store
+      state.net = INITIAL_NET;
+      render();
+      pollSoon();
+      return true;
+    }
+    if (verified.reason === "unauthorized") {
+      // 只有真的 401、并且存着的仍是这次带的值，才清。
+      if (readStored(local, LINK_KEY_STORAGE_KEY) === info.key) writeStored(local, LINK_KEY_STORAGE_KEY, "");
+      noKeyProblem();
+      return true;
+    }
+    // 断线（网络/超时/5xx/404）：不删存储、不说链接无效——保持现状，照常显示断线。
+    if (!booted) {
+      initialProblem = verified.reason;
+      return true;
+    }
+    state.net = { ...state.net, problem: verified.reason };
+    render();
+    return true;
   }
+
+  // The listener is installed BEFORE the first await, so a link pasted while the initial
+  // verification is in flight goes through the very same handshake (and supersedes it).
+  window.addEventListener("hashchange", () => {
+    handleLinkFragment().then(
+      (handled) => { if (!handled && booted) applyLocation(); },
+      () => {},
+    );
+  });
+
+  // 1. The initial link fragment, first of all. A later 401 (api.js's single fetch branch) clears the
+  // stored key only when the value that request carried is still the stored one — a late 401 from an
+  // old tab can neither delete a newer key nor leave the tab dead: it just re-reads the shared store.
+  await handleLinkFragment();
 
   // 2. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
   //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now).
@@ -125,7 +183,9 @@ async function boot() {
     focusRun: null,
     // The visible cards in order, from the last draw (what the arrow keys walk through).
     sequence: [],
-    net: token === null ? { ...INITIAL_NET, problem: codeProblem ?? "noToken" } : INITIAL_NET,
+    net: initialProblem !== null
+      ? { ...INITIAL_NET, problem: initialProblem }
+      : (currentKey() === null ? { ...INITIAL_NET, problem: "noToken" } : INITIAL_NET),
     ui: freshUi(),
     sui: freshSui(),
     // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
@@ -137,10 +197,39 @@ async function boot() {
     // brief "loading" keeps the follow state the tab left with.
     activityLeftByTab: false,
   };
+  booted = true;
+
+  // 6: a 401 clears the stored key only when the value the failing request carried is STILL the stored
+  // one. Otherwise a newer key exists (another tab): keep it, and retry with it right away — the next
+  // request reads the shared store, so the old tab keeps working instead of dying on its stale key.
+  bindUnauthorized((presented) => {
+    const stored = readStored(local, LINK_KEY_STORAGE_KEY);
+    if (stored === presented) {
+      writeStored(local, LINK_KEY_STORAGE_KEY, "");
+      state.net = { ...INITIAL_NET, problem: "noToken" };
+      render();
+      return;
+    }
+    if (currentKey() !== null) pollSoon();
+    else noKeyProblem();
+  });
+
+  // 6/opus 3: another tab stored a new key — redraw and poll with it (nothing is cached, so the next
+  // request already carries it). Storage events for other keys (language, theme, last visit) are ignored.
+  window.addEventListener("storage", (event) => {
+    if (event !== null && typeof event === "object" && typeof event.key === "string" && event.key !== LINK_KEY_STORAGE_KEY) return;
+    if (currentKey() === null) {
+      noKeyProblem();
+      return;
+    }
+    if (state.net.problem !== null) state.net = { ...state.net, problem: null };
+    render();
+    pollSoon();
+  });
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
   const detail = createDetailFeed({
-    fetchDetail: (runId) => (token === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(workerPath(runId), token)),
+    fetchDetail: (runId) => authed(workerPath(runId)),
     onChange: () => render(),
   });
   // One controller per Activity epoch (a selection or filter change): the previous epoch's requests are
@@ -148,12 +237,15 @@ async function boot() {
   let activityController = new AbortController();
   const activitySignal = () => activityController.signal;
   const activity = createActivityFeed({
-    fetchPage: (query) => (token === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(activityPath(query), token, activitySignal())),
-    fetchFull: (query) => (token === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(eventPath(query), token, activitySignal())),
+    fetchPage: (query) => authed(activityPath(query), activitySignal()),
+    fetchFull: (query) => authed(eventPath(query), activitySignal()),
     // The event stream goes through the same reader with the bearer; the feed owns the signal that ends it.
-    fetchStream: (query) => (token === null
-      ? Promise.resolve({ ok: false, reason: "unauthorized" })
-      : readStream(streamPath(query), token, { signal: query.signal, onFrame: query.onFrame })),
+    fetchStream: (query) => {
+      const key = currentKey();
+      return key === null
+        ? Promise.resolve({ ok: false, reason: "unauthorized" })
+        : readStream(streamPath(query), key, { signal: query.signal, onFrame: query.onFrame });
+    },
     onEpoch: () => {
       activityController.abort();
       activityController = new AbortController();
@@ -161,7 +253,12 @@ async function boot() {
     onChange: () => render(),
   });
   const images = createImageStore({
-    load: (spec) => requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex }), token),
+    load: (spec) => {
+      const key = currentKey();
+      return key === null
+        ? Promise.resolve({ ok: false, reason: "unauthorized" })
+        : requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex }), key);
+    },
     createUrl: (blob) => URL.createObjectURL(blob),
     revokeUrl: (url) => URL.revokeObjectURL(url),
     onChange: () => render(),
@@ -379,13 +476,13 @@ async function boot() {
   }
 
   function pollSoon() {
-    if (token === null) return;
+    if (currentKey() === null) return;
     if (polling) pollAgain = true;
     else schedule(0);
   }
 
   async function poll() {
-    if (token === null || polling) return;
+    if (currentKey() === null || polling) return;
     polling = true;
     let delayMs = POLL_MS;
     try {
@@ -397,9 +494,15 @@ async function boot() {
       // that poll reads nothing (once a minute it re-reads the newest page).
       detail.refresh();
       pollActivity();
-      const results = await Promise.all(paths.map((path) => request(path, token)));
-      // 401 的清理在 api.js 的 get() 里统一发生（列表、详情、Activity、全文、图片、流
-      // 握手都从那里走），这里不再各写一份。
+      // 6: every request reads the shared key at send time (another tab may have replaced it since the
+      // last cycle). A null key mid-cycle means a 401 cleared it: drop the retained data and show the
+      // "open this page from the dashboard link" prompt — never draw data that can no longer be read.
+      const results = await Promise.all(paths.map((path) => authed(path)));
+      if (currentKey() === null) {
+        state.net = { ...INITIAL_NET, problem: "noToken" };
+        render();
+        return;
+      }
       const before = state.net;
       state.net = applyCycle(before, { page, paths, results }, Date.now());
       if (state.net === before && results.every((result) => result.ok)) delayMs = SKIPPED_RETRY_MS;
@@ -643,17 +746,6 @@ async function boot() {
       if (pageChanged || projectChanged) pollSoon();
     }
   }
-
-  window.addEventListener("hashchange", () => {
-    // A new token or start-code link pasted into this tab changes only the fragment, which the
-    // browser does not reload for: reload so the boot sequence takes it and clears the fragment.
-    // 145b 修正一 #14：带项目筛选的 #hist?project=…&code=… 形态也认（splitCodeFromHash 与页名无关）。
-    if (window.location.hash.startsWith("#token=") || splitCodeFromHash(window.location.hash) !== null) {
-      window.location.reload();
-      return;
-    }
-    applyLocation();
-  });
 
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence
   // it drew), a click on the empty History page closes it.

@@ -11,10 +11,18 @@
 //   - Bind EXACTLY to 127.0.0.1 — any other host is rejected BEFORE listen.
 //   - Port 0 (ephemeral) or an integer in 1024..65535 — anything else rejected
 //     BEFORE listen.
-//   - A bearer is required for EVERY /api/* request except /api/session, which
-//     exchanges the one-time start code for a session token (resident instance);
-//     a random per-process token is also issued at construction. Compared in
-//     constant time; never echoed in any body or header.
+//   - EVERY request — data, static page, /health — must carry a Host of exactly
+//     127.0.0.1:<the port this server answers on>; anything else (a DNS-rebinding
+//     request carries the attacker's domain) is the fixed 401.
+//   - EVERY /api/* data route additionally requires: when the browser sent
+//     Sec-Fetch-Site it must be same-origin (a cross-site <img>/<script>/form, or
+//     cross-origin script, is refused), and a bearer equal to the run directory's
+//     LONG-TERM LINK KEY (batch 241). The key file is read on EVERY request — never
+//     cached — and compared in constant time; missing/corrupt/unreadable file means
+//     no request is authorized. The static /v2 page and its assets need no bearer
+//     (a bookmark or an address-bar navigation carries Sec-Fetch-Site: none), but
+//     still check the Host. GET /api/session is the fixed 404: the one-time start
+//     code and the in-memory session tokens are gone.
 //   - GET only — every other method → 405 (Allow: GET). No CORS opt-in: OPTIONS
 //     is NOT preflight-handled and never sets Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at
@@ -156,7 +164,7 @@
 //     and the routes "/styles.css" / "/app.js" are gone.
 //   - "/" and "/index.html" answer 302 with Location: /v2/, the same safe headers, an empty
 //     body and no token. The browser keeps the URL fragment across a redirect, so an old
-//     bookmarked /#token=… still lands on /v2/#token=… (the token never enters a query string
+//     bookmarked /#token=… still lands on /v2/#token=… (a credential never enters a query string
 //     or the server log).
 //   - The legacy-only data routes GET /api/runs and GET /api/activity (and their query
 //     parsers, injectable services and run-summary cache) are deleted; the old paths are the
@@ -164,25 +172,37 @@
 //   - V2_CSP is still the ONE relaxation (img-src blob:) for /v2 files only; every other
 //     response keeps the base policy.
 //
+// Batch 241 (decision 0131 §2 rev): the one-time start code and the in-memory session tokens are
+// retired; a run directory has ONE long-term link key (dashboardLink.js), so any local browser or
+// tab can open the same bookmarked link and a restart keeps it working.
+//   - GET /api/session is the fixed 404 (no exchange route at all).
+//   - Every data route checks, in this order: Host (the whole request, see the trust boundary),
+//     Sec-Fetch-Site when present (same-origin only), then the bearer — the link key read from
+//     the file on THIS request. A page entry (/v2 and its files) allows Sec-Fetch-Site: none and
+//     needs no bearer, but still requires the right Host.
+//   - The Activity event stream calls the same key check before EVERY batch it sends: a stream
+//     opened with an old key is reset (revoked) at that moment — data already written or in flight
+//     is not recalled.
+//   - Everything else (CSP, no-store, nosniff, no embedding, fixed errors, closed queries) is
+//     unchanged.
+//
 // Imports (the import-contract test in ownerDashboardServer.test.js pins it):
 // node:http / node:crypto / node:url / node:fs / node:path, the Owner read model
-// (createOwnerReadModel + OWNER_LIVENESS_VALUES), the Owner attention derivation
-// (ownerAttention), the Owner worker detail (ownerWorkerDetail), activity projection
-// (ownerWorkerActivity), the Activity event stream (ownerWorkerStream), artifact
-// reader (ownerArtifact), the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE)
-// and the runId validator (delivery.isValidRunId). No second copy of any closed set
-// lives here.
+// (createOwnerReadModel + OWNER_LIVENESS_VALUES), the long-term link key (dashboardLink), the Owner
+// attention derivation (ownerAttention), the Owner worker detail (ownerWorkerDetail), activity
+// projection (ownerWorkerActivity), the Activity event stream (ownerWorkerStream), artifact reader
+// (ownerArtifact), the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE) and the runId
+// validator (delivery.isValidRunId). No second copy of any closed set lives here.
 
 import http from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { URL, fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isValidRunId } from "./delivery.js";
 import { createOwnerReadModel, OWNER_LIVENESS_VALUES } from "./application/ownerReadModel.js";
-import { createSessionStore } from "./application/dashboardSession.js";
-import { redeemStartCode, CODE_HEX_RE } from "./application/dashboardCodes.js";
+import { readLinkKey, verifyLinkKey } from "./application/dashboardLink.js";
 import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
 import {
   createDeliveryProver,
@@ -206,61 +226,26 @@ import { SAFE_BUCKET_SLUG_RE } from "./projectBuckets.js";
 const LOOPBACK_HOST = "127.0.0.1";
 const PORT_MIN = 1024;
 const PORT_MAX = 65535;
-const TOKEN_BYTES = 32; // 256-bit bearer → exactly 64 lowercase hex chars
-// Issued token contract: derived from exactly 32 bytes → 64 lowercase hex.
-const TOKEN_HEX_RE = /^[0-9a-f]{64}$/;
 // Batch 140c: how often the Owner read model is refreshed (default), and the
 // row cap of /api/workers (the response says truncated:true when exceeded).
 const DEFAULT_REFRESH_INTERVAL_MS = 5000;
 const WORKERS_ROWS_MAX = 500;
 
-// The complete configuration surface (145a + 145b): the legacy-only knobs are gone. An unknown key
-// must fail closed — a test or caller that still passes workspaceRoot / knownAgentIds / getOwnerRunsFn /
-// getOwnerActivityFn / summaryCache / token would otherwise be silently ignored.
+// The complete configuration surface (145a + 145b + 241): the legacy-only knobs are gone. An unknown
+// key must fail closed — a test or caller that still passes workspaceRoot / knownAgentIds /
+// getOwnerRunsFn / getOwnerActivityFn / summaryCache / token / codesDir / generation would otherwise
+// be silently ignored.
 const CONFIG_KEYS = Object.freeze(new Set([
   "runDir", "env", "host", "port", "randomBytesFn", "nowFn", "loadAssetFn",
   "createReadModelFn", "createWorkerStreamsFn", "refreshIntervalMs",
-  // 145b: the one-time start-code directory (persistent mode), the instance generation its codes
-  // are bound to, and the session-store knobs.
-  "codesDir", "generation", "sessionTtlMs", "sessionMax",
+  // 241: the run directory's long-term link key file (the only bearer source).
+  "linkKeyFile",
 ]));
 
 /**
- * Issue the per-process bearer token. In production this is ALWAYS 32 bytes
- * from node:crypto's cryptographically secure randomBytes → exactly 64 lowercase
- * hex chars. The public arbitrary config.token knob was REMOVED; tests instead
- * inject a `randomBytesFn(size)` entropy source (same shape as crypto.randomBytes)
- * so they can both assert the deterministic bytes→hex contract and probe fail-closed
- * rejection of a malformed generator. The generator output is validated BEFORE any
- * server object or side effect: it must be a Buffer/Uint8Array of exactly 32 bytes,
- * and the derived token must match TOKEN_HEX_RE. Anything else throws fail-closed.
- */
-function issueToken(randomBytesFn) {
-  const rand = typeof randomBytesFn === "function" ? randomBytesFn : randomBytes;
-  let raw;
-  try {
-    raw = rand(TOKEN_BYTES);
-  } catch {
-    throw new Error("invalid random source");
-  }
-  if (!Buffer.isBuffer(raw) && !(raw instanceof Uint8Array)) {
-    throw new Error("invalid random source");
-  }
-  const bytes = Buffer.from(raw);
-  if (bytes.length !== TOKEN_BYTES) {
-    throw new Error("invalid random source");
-  }
-  const token = bytes.toString("hex");
-  if (!TOKEN_HEX_RE.test(token)) {
-    throw new Error("invalid token");
-  }
-  return token;
-}
-
-/**
  * 145b：签发一个 N 字节的十六进制随机串（nonce 一类身份值；不承载凭据语义）。
- * 与 issueToken 同一注入熵源、同一 fail-closed 纪律：不是 Buffer 或不足 N 字节抛错；
- * 注入源一次给多过 N 字节（测试的 32 字节定源）取前 N 字节。
+ * fail-closed 纪律：不是 Buffer 或不足 N 字节抛错；注入源一次给多过 N 字节
+ * （测试的 32 字节定源）取前 N 字节。
  */
 function issueHex(randomBytesFn, bytes) {
   const rand = typeof randomBytesFn === "function" ? randomBytesFn : randomBytes;
@@ -369,7 +354,7 @@ const STATIC_ASSETS = Object.freeze([
 // Batch 145a: the retired legacy entry. Both paths answer 302 to the one page.
 // The body is empty and no token is ever written: the browser keeps the URL
 // fragment across a redirect, so a bookmarked /#token=… still reaches
-// /v2/#token=… and the token stays out of every query string and log line.
+// /v2/#token=… and the credential stays out of every query string and log line.
 const LEGACY_REDIRECTS = Object.freeze(new Map([["/", "/v2/"], ["/index.html", "/v2/"]]));
 
 // Preload the fixed assets into an immutable route→{body,type} map. The
@@ -430,42 +415,36 @@ function sendRedirect(res, location) {
   res.end();
 }
 
-// Constant-time bearer comparison. Accepts ONLY the exact "Bearer <token>"
-// form (single space, case-sensitive scheme). Length mismatch is rejected
-// before timingSafeEqual (which requires equal-length buffers). The token is
-// NEVER written to the response under any path.
-function bearerOk(authHeader, expected) {
-  if (typeof authHeader !== "string") return false;
-  const sp = authHeader.indexOf(" ");
-  if (sp < 0) return false;
-  const scheme = authHeader.slice(0, sp);
-  const rest = authHeader.slice(sp + 1);
-  if (scheme !== "Bearer") return false; // case-sensitive, exact scheme
-  if (rest.length === 0 || rest.includes(" ")) return false; // single value, no spaces
-  const got = Buffer.from(rest);
-  const want = Buffer.from(expected);
-  if (got.length !== want.length) return false;
-  return timingSafeEqual(got, want);
-}
-
-/** The value of a well-formed "Bearer <value>" header, else null (145b: /api/session 与流的复核取值)。 */
+// The value of a well-formed "Bearer <value>" header, else null.
 function bearerValue(authHeader) {
   if (typeof authHeader !== "string") return null;
   const sp = authHeader.indexOf(" ");
   if (sp < 0) return null;
-  if (authHeader.slice(0, sp) !== "Bearer") return null;
+  if (authHeader.slice(0, sp) !== "Bearer") return null; // case-sensitive, exact scheme
   const rest = authHeader.slice(sp + 1);
   return rest.length === 0 || rest.includes(" ") ? null : rest;
 }
 
 /**
- * 145b：请求级 bearer 判定——进程令牌（前台/测试）或一个未过期的会话令牌
- * （常驻模式；timingSafeEqual 逐条扫描，见 dashboardSession）。
+ * 241：一个数据接口的请求级守卫（Host 已在 handler 里先查过）。顺序：
+ *   1. 带了 Sec-Fetch-Site 就只认 same-origin（其他网站发起的 <img>/<script>/跨源脚本/表单
+ *      一律拒；不发 Fetch Metadata 的客户端照旧放行）；
+ *   2. bearer 必须是本运行目录当前的链接口令——形状先验，再读文件（每次鉴权都读，见
+ *      dashboardLink），timingSafeEqual 比较。
+ * 不过就回固定 401（不透露哪一项没过）。返回 true 表示可以继续。
  */
-function ctxAuth(ctx, authHeader) {
-  if (bearerOk(authHeader, ctx.token)) return true;
-  const value = bearerValue(authHeader);
-  return value !== null && ctx.sessions.valid(value);
+function authorizeData(ctx, req, res) {
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin") {
+    sendJson(res, 401, ERR.unauthorized);
+    return false;
+  }
+  const value = bearerValue(req.headers.authorization);
+  if (value === null || !ctx.verifyKey(value)) {
+    sendJson(res, 401, ERR.unauthorized);
+    return false;
+  }
+  return true;
 }
 
 // Reject unknown keys AND repeated keys (strict, no reflection).
@@ -661,13 +640,11 @@ const READ_MODEL_ROUTES = new Map([
   }],
 ]);
 
-// Serve one read-model route: bearer → strict query keys (+ slug shape) →
-// loading → the current publication. The bearer is checked FIRST, so an
+// Serve one read-model route: the data guard (Sec-Fetch-Site + link key) → strict query keys
+// (+ slug shape) → loading → the current publication. The guard runs FIRST, so an
 // unauthenticated caller learns nothing (not even the loading state).
 function serveReadModelRoute(ctx, req, res, sp, route) {
-  if (!ctxAuth(ctx, req.headers.authorization)) {
-    return sendJson(res, 401, ERR.unauthorized);
-  }
+  if (!authorizeData(ctx, req, res)) return undefined;
   let project = null;
   try {
     assertStrictKeys(sp, new Set(route.keys));
@@ -744,12 +721,9 @@ function repoRootOf(ctx, run) {
     : null;
 }
 
-/** Shared prologue of both routes: bearer → closed query. Returns the query, or null once it has answered. */
+/** Shared prologue of the worker routes: data guard → closed query. Returns the query, or null once it has answered. */
 function authorizeAndParse(ctx, req, res, sp, parse) {
-  if (!ctxAuth(ctx, req.headers.authorization)) {
-    sendJson(res, 401, ERR.unauthorized);
-    return null;
-  }
+  if (!authorizeData(ctx, req, res)) return null;
   try {
     return parse(sp);
   } catch (e) {
@@ -890,47 +864,6 @@ async function serveWorkerEvent(ctx, req, res, sp) {
   }
 }
 
-// ===== Batch 145b: /api/session — the one-time start code exchange =====
-//
-// GET /api/session with the start code in the Authorization header (never a query string):
-//   - strict loopback Host (127.0.0.1:<the port this server actually answers on>) and, when the
-//     browser sends Sec-Fetch-Site, same-origin only;
-//   - a missing/malformed header answers the fixed 401 WITHOUT touching the file system;
-//   - exactly ONE file is probed per request (codes\<sha256(code)>): exists, fresh (60 s) and
-//     unlinked atomically → a session token is issued { token, expiresAt }; anything else is
-//     the fixed 401 (concurrent redemptions have exactly one winner);
-//   - any query key at all is the fixed 400 (the closed-parameter rule of every data route).
-// No codesDir configured (foreground / tests): always the fixed 401.
-async function serveSession(ctx, req, res, sp) {
-  const port = ctx.effectivePort();
-  const host = req.headers.host;
-  if (port === null || typeof host !== "string" || host !== `127.0.0.1:${port}`) {
-    return sendJson(res, 401, ERR.unauthorized);
-  }
-  const secFetchSite = req.headers["sec-fetch-site"];
-  if (secFetchSite !== undefined && secFetchSite !== "same-origin") {
-    return sendJson(res, 401, ERR.unauthorized);
-  }
-  const code = bearerValue(req.headers.authorization);
-  if (code === null || !CODE_HEX_RE.test(code)) {
-    return sendJson(res, 401, ERR.unauthorized);
-  }
-  // 有查询串就 400：连一个裸的 “?” 也算（参数闭集是“完全没有查询”）。
-  if (sp.size > 0 || String(req.url ?? "").split("#", 1)[0].includes("?")) {
-    return sendJson(res, 400, ERR.bad_request);
-  }
-  if (ctx.redeem === null) return sendJson(res, 401, ERR.unauthorized);
-  let redeemed = false;
-  try {
-    redeemed = await ctx.redeem(code) === true;
-  } catch {
-    redeemed = false;
-  }
-  if (!redeemed) return sendJson(res, 401, ERR.unauthorized);
-  const session = ctx.sessions.issue();
-  return sendJson(res, 200, { token: session.token, expiresAt: session.expiresAt });
-}
-
 // ===== Batch 144: /api/worker/stream =====
 
 /**
@@ -978,8 +911,8 @@ async function serveWorkerStream(ctx, req, res, sp) {
       runId: query.runId,
       res,
       headers: STREAM_HEADERS,
-      // 145b：这条流开流时的 bearer（进程令牌或某个会话令牌）——开流后的复核除了
-      // 运行与副本，还要核对会话令牌是否仍然有效（过期就 reset(revoked)）。
+      // 241：这条流开流时出示的 bearer（链接口令）。流自己在每一批数据发出之前按当前口令
+      // 复核（authorizeKey）——换过口令之后，旧口令开的流在那一刻被 reset(revoked) 关掉。
       token: bearerValue(req.headers.authorization),
       ...(query.afterSeq !== undefined ? { afterSeq: query.afterSeq } : {}),
       ...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
@@ -1075,9 +1008,18 @@ function createHandler(ctx) {
     }
     const sp = u.searchParams;
 
-    // Package D: the fixed dashboard assets. NO auth — the bearer lives
-    // only in the URL fragment (client-side, never sent to the server), so a
-    // browser navigation cannot carry it. The pathname is matched against a
+    // 241: strict Host for EVERY route (static page, /health, data and the retired redirect). The
+    // one value that counts is exactly 127.0.0.1:<the port this server answers on>; a DNS-rebinding
+    // request carries the attacker's domain here and is refused. Unknown port (not listening yet,
+    // or no explicit port) means nothing can be authorized — fail closed.
+    const port = ctx.effectivePort();
+    if (port === null || req.headers.host !== `127.0.0.1:${port}`) {
+      return sendJson(res, 401, ERR.unauthorized);
+    }
+
+    // Package D: the fixed dashboard assets. NO bearer — a bookmark or an address-bar navigation
+    // (Sec-Fetch-Site: none) carries no credential in a header, so the link key lives only in the
+    // URL fragment (client-side) and in the page's localStorage. The pathname is matched against a
     // fixed preloaded map; any other path (incl. traversal forms) → 404 below.
     const asset = ctx.assets.get(u.pathname);
     // Batch 142 fix 1 / 145a fix 1: the /v2 files are only served for a RAW request path that is
@@ -1097,8 +1039,9 @@ function createHandler(ctx) {
       return sendJson(res, 200, { status: "ok", nonce: ctx.nonce });
     }
 
-    // Batch 145b: the one-time start-code exchange (see serveSession).
-    if (u.pathname === "/api/session") return serveSession(ctx, req, res, sp);
+    // 241: the retired exchange route is the fixed 404 — no start code, no session token, and no
+    // hint of which routes exist.
+    if (u.pathname === "/api/session") return sendJson(res, 404, ERR.not_found);
 
     // Batch 145a: the retired legacy entry redirects to the one page. No auth (the
     // bearer lives only in the URL fragment, which the browser carries across).
@@ -1147,7 +1090,10 @@ function createHandler(ctx) {
  * @param {number} [config.port=0] — 0 (ephemeral) or integer 1024..65535
  * @param {Function} [config.randomBytesFn] — injectable entropy source
  *   `(size:number) => Buffer|Uint8Array` for tests; default crypto.randomBytes.
- *   Output is validated fail-closed (exactly 32 bytes → 64 lowercase hex).
+ *   Used for the instance nonce (16 bytes → 32 lowercase hex); output is validated fail-closed.
+ * @param {string} config.linkKeyFile — the run directory's long-term link key file
+ *   (dashboardLink.js). The ONLY bearer source: read on every request, never cached, so a
+ *   rotation (`wao dashboard --rotate-link`) takes effect at the atomic rename.
  * @param {Function} [config.nowFn] — clock (ms) for liveness (testing)
  * @param {Function} [config.loadAssetFn] — injectable fixed-asset loader
  *   `(name:string) => Buffer|Uint8Array|string` for tests; default reads the
@@ -1157,12 +1103,13 @@ function createHandler(ctx) {
  *   read-model factory `() => {refresh, snapshot}`; default
  *   `createOwnerReadModel({ runDir, nowFn })` (same runDir, same clock).
  * @param {Function} [config.createWorkerStreamsFn] — injectable (testing) factory of
- *   the Activity event-stream hub `({ readModel, env, authorize }) => hub`; default
+ *   the Activity event-stream hub `({ readModel, env, authorize, authorizeKey }) => hub`; default
  *   `createWorkerStreams({ readModel, env })`.
  * @param {number} [config.refreshIntervalMs=5000] — interval of the read-model
  *   refresh chain; must be a positive integer (rejected BEFORE listen).
- * @returns {{token: string, handler: Function, server: http.Server,
+ * @returns {{token: string|null, nonce: string, handler: Function, server: http.Server,
  *   listen: Function, close: Function, address: Function, refreshNow: Function}}
+ *   token — the link key currently accepted, read now (diagnostics / tests; never on the wire).
  *   refreshNow() — run ONE refresh round and resolve to the status afterwards
  *   (tests drive rounds with it instead of real timing; it never rejects).
  *   A closed server returns its current status without touching the read model.
@@ -1190,7 +1137,7 @@ export function createOwnerDashboardServer(config) {
     host = LOOPBACK_HOST, port,
     randomBytesFn, nowFn, loadAssetFn,
     createReadModelFn, createWorkerStreamsFn, refreshIntervalMs,
-    codesDir, generation, sessionTtlMs, sessionMax,
+    linkKeyFile,
   } = config;
 
   // Reject any non-loopback host BEFORE listen.
@@ -1223,52 +1170,27 @@ export function createOwnerDashboardServer(config) {
     throw new Error(`invalid refreshIntervalMs: must be a positive integer (default ${DEFAULT_REFRESH_INTERVAL_MS})`);
   }
 
-  // Batch 145b: the start-code directory (persistent mode) and the session knobs are validated here
-  // too — BEFORE any asset load or token issuance.
-  if (codesDir !== undefined && (typeof codesDir !== "string" || codesDir.length === 0)) {
-    throw new TypeError("invalid codesDir: must be a non-empty string when given");
-  }
-  // 145b fix 2: a start code is bound to the instance generation it was issued against; a code
-  // directory without a valid generation could redeem nothing safely, so it fails closed here.
-  if ((codesDir !== undefined || generation !== undefined)
-    && (typeof generation !== "string" || !/^[0-9a-f]{16}$/.test(generation))) {
-    throw new TypeError("invalid generation: 16 lowercase hex chars, required together with codesDir");
-  }
-  for (const [name, value] of Object.entries({ sessionTtlMs, sessionMax })) {
-    if (value === undefined) continue;
-    if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new TypeError(`invalid ${name}: must be a positive integer`);
-    }
+  // 241: the link key file is the ONLY bearer source. Validate the knob here — BEFORE any asset
+  // load or socket — but never read it eagerly: every request re-reads the current file (rotation
+  // takes effect at the rename, not at the next restart).
+  if (typeof linkKeyFile !== "string" || linkKeyFile.length === 0) {
+    throw new TypeError("invalid linkKeyFile: a non-empty path string is required");
   }
 
   // Package D: preload the fixed dashboard assets EAGER and FAIL-CLOSED
-  // BEFORE the token is issued or any socket opened. A dashboard that cannot
-  // serve its own UI never starts. The map is immutable for the server lifetime.
+  // BEFORE any socket is opened. A dashboard that cannot serve its own UI never starts. The map
+  // is immutable for the server lifetime.
   const assets = loadStaticAssets(loadAssetFn);
-
-  // Issue + fail-closed-validate the bearer BEFORE constructing the server
-  // object (no side effect, no listen). Public arbitrary config.token was
-  // removed; only the injectable randomBytesFn entropy source is accepted.
-  const issuedToken = issueToken(randomBytesFn);
 
   const ctxNow = typeof nowFn === "function" ? nowFn : () => Date.now();
   const ctx = {
     env,
-    token: issuedToken,
     assets,
     now: ctxNow,
-    // Batch 145b: the instance nonce (health identity) and the in-memory session store. The nonce
-    // rides the same injectable entropy source as the token (validated fail-closed, 32 hex).
+    // 145b：实例身份 nonce（/health 回显；复用检查核对）。不承载凭据语义。
     nonce: issueHex(randomBytesFn, 16),
-    sessions: createSessionStore({
-      now: ctxNow,
-      ...(sessionTtlMs !== undefined ? { ttlMs: sessionTtlMs } : {}),
-      ...(sessionMax !== undefined ? { max: sessionMax } : {}),
-      ...(typeof randomBytesFn === "function" ? { randomBytesFn } : {}),
-    }),
-    // One start-code redemption probe per request; null when no codesDir is configured
-    // (foreground / tests — the route then always answers the fixed 401).
-    redeem: codesDir === undefined ? null : (code) => redeemStartCode(codesDir, code, { generation, now: ctxNow }),
+    // 241: the one bearer check every data route (and every stream batch) makes.
+    verifyKey: (presented) => verifyLinkKey(linkKeyFile, presented),
     // Batch 141a: proves a run's delivery objects against its repository (commit type,
     // parent = base, actual changed files = changedFiles, message + author/committer identity)
     // and hands back the per-file line
@@ -1293,8 +1215,8 @@ export function createOwnerDashboardServer(config) {
 
   const handler = createHandler(ctx);
   const server = http.createServer(handler);
-  // 145b：/api/session 的严格 Host 核对要“本服务实际应答的端口”：显式端口直接用，
-  // 随机端口（0）在 listening 之后从 address() 读。
+  // 241：Host 核对要“本服务实际应答的端口”：显式端口直接用，随机端口（0）在 listening
+  // 之后从 address() 读；还没开始监听时是 null（任何请求都过不了 Host 检查）。
   ctx.effectivePort = () => {
     if (resolvedPort !== 0) return resolvedPort;
     const a = server.address();
@@ -1339,16 +1261,15 @@ export function createOwnerDashboardServer(config) {
     io: { now: ctx.now },
     // The stream's re-authorization (every refresh while it is open): the run is still in the published
     // snapshot and still "ok", exactly the check serveWorkerStream makes at the head. The copy check is
-    // the stream's own (readModel.locateRunTranscript). 145b 修正一 #13: the bearer this stream opened
-    // with is re-checked STRICTLY — the process token passes (timingSafeEqual), a live session passes,
-    // EVERYTHING else (null/absent/unknown) is refused; an expired session resets the stream (revoked).
-    authorize: (runId, token) => {
+    // the stream's own (readModel.locateRunTranscript).
+    authorize: (runId) => {
       const pub = ctx.published();
-      if (pub === null || ctx.runsById(pub).get(runId)?.availability !== "ok") return false;
-      if (typeof token === "string" && bearerOk(`Bearer ${token}`, ctx.token)) return true;
-      if (typeof token === "string" && ctx.sessions.valid(token)) return true;
-      return false;
+      return pub !== null && ctx.runsById(pub).get(runId)?.availability === "ok";
     },
+    // 241: the key check BEFORE every batch of data the stream sends (not on the refresh clock).
+    // A stream opened with an old key is reset(revoked) at that moment; bytes already written or in
+    // flight are not recalled (the stream module documents this boundary).
+    authorizeKey: (token) => ctx.verifyKey(token),
   });
 
   let published = null;
@@ -1462,7 +1383,14 @@ export function createOwnerDashboardServer(config) {
   server.on("listening", startRefresh);
 
   return {
-    token: issuedToken,
+    /**
+     * 241: the link key this server accepts RIGHT NOW — read through the same per-request read the
+     * auth path uses (a rotation is reflected immediately; a missing/broken file reads as null).
+     * Diagnostics / test convenience only: it never crosses the HTTP boundary.
+     */
+    get token() {
+      return readLinkKey(linkKeyFile);
+    },
     nonce: ctx.nonce, // 145b：实例身份（/health 回显；复用检查核对）
     handler,
     server,

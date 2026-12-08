@@ -3,7 +3,7 @@
 // 第 145b 批：`wao dashboard` 命令层（常驻实例启动器与运维出口的 CLI 适配）。
 //
 // 经注入 controlIo（假的世界）驱动 launch/status/stop/restart 的对外行为：
-//   - 启动/复用都签发启动码，URL 只进片段（只有 #code=…，不带页名、不带项目筛选，
+//   - 启动/复用都保证长期链接口令就绪，URL 只进片段（只有 #key=…，不带页名、不带项目筛选，
 //     打开后落在默认的"现在"页），绝不进查询串；
 //   - --no-open 或打开失败时 URL 打印一次（只进 stdout）；
 //   - build 三态的提示行；运行目录缺失的固定报错；
@@ -67,7 +67,30 @@ function makeIo(world) {
       world.candidate ??= { port: 9001, pid: 777, nonce: "ab".repeat(16), processCreatedAt: 1_700_000_000_000 };
       return { ok: true, pid: world.candidate.pid };
     },
-    issueCode: async () => ({ code: "0f".repeat(32) }),
+    inspectLinkKey: async () => {
+      // 真实现：有实例时口令文件必然在；全新状态目录第一次拉起时还没有。
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      return state === "ok" ? { status: "ok", key: world.linkKey ?? "0f".repeat(32) } : { status: state };
+    },
+    ensureLinkKey: async () => {
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      if (state === "corrupt") return { ok: false, reason: "corrupt" };
+      world.linkKey ??= "0f".repeat(32);
+      world.linkKeyState = "ok";
+      return { ok: true, key: world.linkKey, created: state === "absent" };
+    },
+    rotateLinkKey: async () => {
+      world.rotations = (world.rotations ?? 0) + 1;
+      world.linkKey = "1e".repeat(32);
+      world.linkKeyState = "ok";
+      return { key: world.linkKey };
+    },
+    readLinkKey: async () => {
+      const state = world.linkKeyState ?? (world.instance != null ? "ok" : "absent");
+      return state === "ok" ? (world.linkKey ?? "0f".repeat(32)) : null;
+    },
+    readLastPort: async () => world.lastPort ?? null,
+    writeLastPort: async (dir, port) => { world.lastPort = port; },
     buildSnapshot: async () => world.buildNow ?? { readable: true, srcTree: "f".repeat(40), dirty: false },
   };
 }
@@ -87,7 +110,7 @@ const baseConfig = { runDir: "/runs", registry: "config/agents.json" };
 // LAUNCH — the start-code URL, the open, the print discipline
 // =====================================================================
 
-test("LAUNCH: fresh instance — URL is /v2/#code=<64hex> (fragment only), opener called once, nothing printed", async () => {
+test("LAUNCH: fresh instance — URL is /v2/#key=<64hex> (fragment only), opener called once, nothing printed", async () => {
   const [dir, done] = tempRunDir();
   try {
     const world = {};
@@ -99,9 +122,9 @@ test("LAUNCH: fresh instance — URL is /v2/#code=<64hex> (fragment only), opene
       log: (s) => logs.push(s),
     });
     assert.equal(out.outcome, "launched");
-    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#code=${"0f".repeat(32)}`]);
-    assert.ok(!opened[0].includes("?"), "no query string — the code only rides the fragment");
-    assert.ok(!logs.some((l) => l.includes("#code=")), "the URL is NOT printed when the opener worked");
+    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#key=${"0f".repeat(32)}`]);
+    assert.ok(!opened[0].includes("?"), "no query string — the key only rides the fragment");
+    assert.ok(!logs.some((l) => l.includes("#key=")), "the URL is NOT printed when the opener worked");
     assert.ok(logs.some((l) => l.includes("已启动")));
   } finally {
     done();
@@ -123,7 +146,7 @@ test("LAUNCH: the opened URL never carries a page fragment — --cwd inside a kn
       openUrlFn: async (url) => { opened.push(url); },
       log: () => {},
     });
-    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#code=${"0f".repeat(32)}`], "only the start code rides the fragment: no page, no project filter");
+    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#key=${"0f".repeat(32)}`], "only the link key rides the fragment: no page, no project filter");
     assert.ok(!/#(?:workers|hist|now|map)/.test(opened[0]), "no page name in the fragment — the default page (Now) opens");
     assert.ok(!opened[0].includes("project="), "no project filter");
   } finally {
@@ -144,7 +167,7 @@ test("LAUNCH: restart opens the same fragment-free URL; the old filter injection
       openUrlFn: async (url) => { opened.push(url); },
       log: () => {},
     });
-    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#code=${"0f".repeat(32)}`], "even with an injected project lookup the URL has no filter");
+    assert.deepEqual(opened, [`http://127.0.0.1:9001/v2/#key=${"0f".repeat(32)}`], "even with an injected project lookup the URL has no filter");
     const source = readFileSync(join(HERE, "..", "..", "src", "commands", "dashboard.js"), "utf8");
     assert.doesNotMatch(source, /filterFragmentOf|identifyProjectFromCwd|loadBucketIndex|#workers/, "the --cwd project filter code is removed, not left dead");
   } finally {
@@ -157,7 +180,7 @@ test("LAUNCH: --no-open prints the URL exactly once to stdout; reuse prints the 
   try {
     const world = {
       instance: {
-        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -169,9 +192,9 @@ test("LAUNCH: --no-open prints the URL exactly once to stdout; reuse prints the 
       log: (s) => logs.push(s),
     });
     assert.equal(out.outcome, "reused");
-    const urlLines = logs.filter((l) => l.includes("#code="));
+    const urlLines = logs.filter((l) => l.includes("#key="));
     assert.equal(urlLines.length, 1, "the URL is printed exactly once");
-    assert.match(urlLines[0], /^http:\/\/127\.0\.0\.1:8123\/v2\/#code=[0-9a-f]{64}$/);
+    assert.match(urlLines[0], /^http:\/\/127\.0\.0\.1:8123\/v2\/#key=[0-9a-f]{64}$/);
     assert.ok(logs.some((l) => l.includes("旧版本代码")));
     const world2 = { ...world, buildNow: { readable: true, srcTree: "f".repeat(40), dirty: true } };
     const logs2 = [];
@@ -196,8 +219,134 @@ test("LAUNCH: a failing opener prints the URL once (stdout) and still completes"
       log: (s) => logs.push(s),
     });
     assert.equal(out.outcome, "launched");
-    assert.equal(logs.filter((l) => l.includes("#code=")).length, 1, "printed once");
+    assert.equal(logs.filter((l) => l.includes("#key=")).length, 1, "printed once");
     assert.ok(logs.some((l) => l.includes("无法自动打开浏览器")));
+  } finally {
+    done();
+  }
+});
+
+test("ROTATE-LINK (241): with a verified instance the new key's full link is printed; the port-change line is absent", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const world = {
+      instance: {
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+    };
+    const logs = [];
+    const out = await dashboardCommand(["--run-dir", dir, "--rotate-link"], baseConfig, {
+      controlIo: makeIo(world),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.outcome, "running");
+    assert.ok(logs.some((l) => l.includes("口令已更换")), "the rotation is reported");
+    const urlLines = logs.filter((l) => l.includes("#key="));
+    assert.equal(urlLines.length, 1, "exactly one new link");
+    assert.equal(urlLines[0], `http://127.0.0.1:8123/v2/#key=${"1e".repeat(32)}`, "the link carries the NEW key");
+    assert.ok(!logs.some((l) => l.includes("端口变了")), "a rotation does not change the port");
+  } finally {
+    done();
+  }
+});
+
+test("ROTATE-LINK (241): with no instance running the key still rotates — 'next wao dashboard will use it', no link printed", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const out = await dashboardCommand(["--run-dir", dir, "--rotate-link"], baseConfig, {
+      controlIo: makeIo({}),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.outcome, "not_running");
+    assert.ok(logs.some((l) => l.includes("看板没在运行，下次 wao dashboard 会用新口令")), "the fixed message");
+    assert.ok(!logs.some((l) => l.includes("#key=")), "no link is printed for a non-running dashboard");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (241): a port change is reported as 'port changed, old bookmarks are void'", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--port", "9001", "--no-open"], baseConfig, {
+      controlIo: makeIo({ lastPort: 9471, linkKeyState: "ok" }), // 上次端口 9471，这次显式 9001：先换口令
+      log: (s) => logs.push(s),
+    });
+    assert.ok(logs.some((l) => l.includes("端口变了，旧书签作废，请用新链接")), "the fixed port-change line");
+    assert.ok(logs.some((l) => l.includes("#key=1e")), "the link carries the rotated key");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (2): a corrupt key file is repaired by wao dashboard — new key, the fixed line, a working link", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const out = await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, {
+      controlIo: makeIo({ linkKeyState: "corrupt" }),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.keyRepaired, true);
+    assert.ok(logs.some((l) => l.includes("看板口令文件损坏，已换新口令，旧书签作废，请用新链接。")), "the fixed corruption line");
+    assert.ok(logs.some((l) => l.includes(`#key=${"1e".repeat(32)}`)), "the link carries the new key");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (8): an explicit --port that cannot listen prints the --port 0 escape", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const world = { linkKeyState: "ok", lastPort: 9471 };
+    const io = makeIo(world);
+    io.spawnServe = async () => { world.result = { reason: "listen_failed" }; return { ok: true, pid: 777 }; };
+    await assert.rejects(
+      dashboardCommand(["--run-dir", dir, "--port", "9001", "--no-open"], baseConfig, { controlIo: io, log: () => {} }),
+      /--port 0/,
+    );
+  } finally {
+    done();
+  }
+});
+
+test("ROTATE-LINK (10): an old-protocol instance gets the restart hint, not 'not running'", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const world = {
+      instance: {
+        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+    };
+    const out = await dashboardCommand(["--run-dir", dir, "--rotate-link"], baseConfig, {
+      controlIo: makeIo(world),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.outcome, "incompatible");
+    assert.ok(logs.some((l) => l.includes("旧协议") && l.includes("restart")), "the restart hint");
+    assert.ok(!logs.some((l) => l.includes("看板没在运行")), "the instance IS running");
+  } finally {
+    done();
+  }
+});
+
+test("LAUNCH (3): a failed port record is reported (the link still works; the next start rotates)", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    const world = { linkKeyState: "ok", lastPort: 9001, failWriteLastPort: true };
+    const io = makeIo(world);
+    io.writeLastPort = async () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); };
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
+    assert.ok(logs.some((l) => l.includes("端口记录没写进去")), "the failed record is said out loud");
+    assert.ok(logs.some((l) => l.includes("#key=")), "the link is still printed");
   } finally {
     done();
   }
@@ -216,12 +365,12 @@ test("LAUNCH: a missing run directory is a fixed error before anything starts", 
   assert.equal(spawned, 0);
 });
 
-test("LAUNCH: a protocol-incompatible record refuses to issue a code (restart hint)", async () => {
+test("LAUNCH: a protocol-incompatible (old) record refuses to hand out a link (restart hint)", async () => {
   const [dir, done] = tempRunDir();
   try {
     const world = {
       instance: {
-        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -239,12 +388,12 @@ test("LAUNCH: a protocol-incompatible record refuses to issue a code (restart hi
 // STATUS / STOP / RESTART
 // =====================================================================
 
-test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check failed; never a code or token", async () => {
+test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check failed; never a link key", async () => {
   const [dir, done] = tempRunDir();
   try {
     const world = {
       instance: {
-        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -255,7 +404,7 @@ test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check fa
       log: (s) => logs.push(s),
     });
     const text = logs.join("\n");
-    assert.ok(text.includes("pid 42") && text.includes("端口 8123") && text.includes("协议版本 1"));
+    assert.ok(text.includes("pid 42") && text.includes("端口 8123") && text.includes("协议版本 2"));
     assert.ok(!/[0-9a-f]{64}/.test(text), "no start code or token in status output");
     const empty = [];
     await dashboardCommand(["status", "--run-dir", dir], baseConfig, {
@@ -272,7 +421,7 @@ test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check fa
 
 const badShapeWorld = (dir) => ({
   badShape: true,
-  instance: { protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123, extra: true },
+  instance: { protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123, extra: true },
 });
 const closeItFirst = (error) => {
   assert.match(error.message, /pid 42 的看板实例无响应，请先关掉它/);
@@ -319,7 +468,7 @@ test("STOP: timeout reports honestly (no kill, no record deletion) with the fixe
   try {
     const world = {
       instance: {
-        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -341,7 +490,7 @@ test("RESTART: aborted when stop fails — no spawn, the fixed stop-failed text"
   try {
     const world = {
       instance: {
-        protocol: 1, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },

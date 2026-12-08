@@ -1,21 +1,34 @@
 // test/isolation-infra/ownerDashboardBoot.test.js
 //
 // 第 145b 批（修正一 #14）：用假 DOM 驱动真实的 boot()。
-//   - #code= 片段：清片段与清存储【同一同步步骤】发生（兑换还在途时刷新，下一次
-//     加载读不到旧令牌）；
-//   - 兑换失败显示 codeExpired，不退回旧令牌；
-//   - 带项目筛选的 #workers?project=…&code=… 粘进已打开页面 → hashchange 重载；
-//   - 任一数据请求 401（含详情）→ 存储令牌被清（api.js 那唯一一处 fetch 的钩子）。
+// 第 241 批：启动码与 sessionStorage 退役，链接口令换成"片段里 #key= → 同步清片段 → 一次数据
+// 请求验证 → 成功才写 localStorage"。
+//   - #key= 片段：清片段是【最早的同步步骤】（验证请求还在途时刷新，下一次加载读不到它）；
+//   - 失效的 #key= 不覆盖存着的有效口令（并回落到存着的那一个）；旧 #code=/#token= 只清片段、显示提示；
+//   - 已打开的页面粘进带 #key= 的链接：就地换口令（不重载），验证成功后才覆盖存储；
+//   - 任一数据请求 401：只有"本次带的还是存着的那个值"才清（旧标签页迟到的 401 不删新值）。
 // boot() 是模块加载即执行的入口：import 前装好 globals，import 后驱动。
 
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
 import { LANG_STORAGE_KEY } from "../../src/owner-dashboard/v2/i18n.js";
+
+// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
+const KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-boot-key-"));
+const KEY_FILE = join(KEY_DIR, "link.key");
+const KEY = "ab".repeat(32);
+const TEST_PORT = 18095;
+const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
+writeFileSync(KEY_FILE, KEY);
+after(() => rmSync(KEY_DIR, { recursive: true, force: true }));
 
 /**
  * app.js 的轮询定时器不会自己停：真实浏览器里随标签页消亡，测试进程不会。
@@ -196,82 +209,267 @@ async function bootIn(browser) {
 
 const JSON_OK = (body) => ({ status: 200, ok: true, json: async () => body });
 
-test("boot (real): #code= clears the fragment AND the stored token in the SAME synchronous step, before the exchange settles", async (t) => {
+test("boot (real): #key= clears the fragment in the SAME synchronous step, then verifies it — and only then stores it", async (t) => {
   trackPageTimers(t);
-  // 第 240f 批：兑换请求由用例手动放行。等假 fetch 真的进入 /api/session 再断言——不靠"模块加载多快"这种固定睡眠。
-  // 第 240f 批续：在请求刚发出的那一刻记下片段与令牌的状态，再用记下的值断言——把清理挪到请求之后会被测红。
-  let releaseExchange = null;
-  const exchangeGate = new Promise((resolve) => { releaseExchange = resolve; });
-  const atExchange = { checked: false, token: undefined, hash: undefined, replaceStates: [] };
+  // 验证请求由用例手动放行。等假 fetch 真的进入 /api/overview 再断言——不靠"模块加载多快"这种固定睡眠。
+  // 在请求刚发出的那一刻记下片段与存储的状态，再用记下的值断言——把清理挪到请求之后会被测红。
+  let releaseVerify = null;
+  const verifyGate = new Promise((resolve) => { releaseVerify = resolve; });
+  const atVerify = { checked: false, stored: undefined, hash: undefined, replaceStates: [] };
+  // 服务端认可这个口令（真服务端 + 假浏览器）。
+  const server = createOwnerDashboardServer({
+    runDir: "/server/owned/runs", env: {}, port: TEST_PORT, linkKeyFile: KEY_FILE, nowFn: () => 1_000_000,
+    createReadModelFn: () => ({ refresh: async () => {}, snapshot: () => ({ generatedAt: "", projects: [], runs: [], consults: [] }) }),
+  });
+  await server.refreshNow();
   const browser = makeBrowser({
-    hash: "#code=" + "ab".repeat(32),
-    fetchImpl: async (url) => {
-      if (url === "/api/session") {
-        atExchange.checked = true;
-        atExchange.token = browser.sessionStorage.getItem("wao_v2_token");
-        atExchange.hash = browser.hash;
-        atExchange.replaceStates = [...browser.replaceStates];
-        await exchangeGate;
-        return JSON_OK({ token: "cd".repeat(32), expiresAt: 1 });
+    hash: "#key=" + KEY,
+    fetchImpl: async (url, init) => {
+      if (url === "/api/overview") {
+        atVerify.checked = true;
+        atVerify.stored = browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY);
+        atVerify.hash = browser.hash;
+        atVerify.replaceStates = [...browser.replaceStates];
+        await verifyGate;
+        const answer = await driveServer(server.handler, String(url), init?.headers);
+        return { status: answer.statusCode, ok: answer.statusCode >= 200 && answer.statusCode < 300, json: async () => JSON.parse(answer.body) };
       }
-      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      return JSON_OK({ status: "loading" });
     },
   });
-  browser.sessionStorage.setItem("wao_v2_token", "ee".repeat(32)); // 上一代的旧令牌
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, "ee".repeat(32)); // 上一代的口令
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
+  t.after(() => server.close());
   globalThis.document = browser.document;
   globalThis.window = browser.window;
   bootEpoch += 1;
   const importStarted = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
-  // import 触发 boot()：清片段与清存储是它同步段的一部分。等兑换请求离开页面（进入 /api/session），
-  // 再断言那两步在请求发出的那一刻已经完成；随后才放行兑换（断言失败也放行并等 boot 落定）。
   try {
-    await until(() => browser.fetches.some((fetch) => fetch.url === "/api/session"), "the code exchange to reach /api/session");
-    assert.equal(atExchange.checked, true, "the exchange request was seen");
-    assert.ok(!atExchange.token, "at the moment the request left, the stored token was already cleared");
-    assert.ok(!String(atExchange.hash).includes("#code="), "at that moment the fragment was already cleared");
-    assert.ok(atExchange.replaceStates.some((url) => !String(url).includes("#code=")), "the clear happened before the request (same synchronous step)");
+    await until(() => browser.fetches.some((fetch) => fetch.url === "/api/overview"), "the verifying request to reach /api/overview");
+    assert.equal(atVerify.checked, true, "the verifying request was seen");
+    assert.ok(!String(atVerify.hash).includes("#key="), "at that moment the fragment was already cleared");
+    assert.ok(atVerify.replaceStates.some((url) => !String(url).includes("#key=")), "the clear happened before the request (same synchronous step)");
+    assert.equal(atVerify.stored, "ee".repeat(32), "the OLD stored key is still there while the new one is unproven");
   } finally {
-    releaseExchange();
+    releaseVerify();
     await importStarted.catch(() => {});
   }
   const settle = () => new Promise((r) => setTimeout(r, 25));
   await settle();
   await settle();
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "after the server accepted it, the key was stored (overwriting the old value)");
 });
 
-test("boot (real): a dead code does not fall back to the old token; the exchange was attempted", async (t) => {
+test("boot (real): a stale #key= never overwrites the stored one — the page falls back to what already works", async (t) => {
   trackPageTimers(t);
   const browser = makeBrowser({
-    hash: "#code=" + "ab".repeat(32),
-    fetchImpl: async (url) => {
-      if (url === "/api/session") return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
-      return JSON_OK({ status: "ready" });
+    hash: "#key=" + "ee".repeat(32), // 一条失效的旧书签
+    fetchImpl: async (url, init) => {
+      const answer = await driveServer(server.handler, String(url), init?.headers);
+      return { status: answer.statusCode, ok: answer.statusCode >= 200 && answer.statusCode < 300, json: async () => JSON.parse(answer.body) };
     },
   });
-  browser.sessionStorage.setItem("wao_v2_token", "ee".repeat(32));
+  const server = createOwnerDashboardServer({
+    runDir: "/server/owned/runs", env: {}, port: TEST_PORT, linkKeyFile: KEY_FILE, nowFn: () => 1_000_000,
+    createReadModelFn: () => ({ refresh: async () => {}, snapshot: () => ({ generatedAt: "", projects: [], runs: [], consults: [] }) }),
+  });
+  await server.refreshNow();
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
+  t.after(() => server.close());
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY); // 存着的好口令
   await bootIn(browser);
-  assert.ok(!browser.sessionStorage.getItem("wao_v2_token"), "the dead code did not fall back to the old token");
-  assert.equal(browser.fetches.some((f) => f.url.includes("/api/session")), true, "the exchange was attempted");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the stale bookmark did not overwrite the working key");
+  assert.ok(!String(browser.hash).includes("#key="), "the stale fragment was still cleared");
+  await until(() => browser.fetches.filter((fetch) => fetch.url === "/api/overview").length >= 2, "the poll falls back to the stored key");
+  const overviews = browser.fetches.filter((fetch) => fetch.url === "/api/overview");
+  assert.equal(overviews.at(-1).init.headers.authorization, `Bearer ${KEY}`, "the page reads data with the stored (working) key");
 });
 
-test("boot (real): pasting #workers?project=x&code=… into an OPEN page triggers a reload on hashchange", async (t) => {
+test("boot (real): a retired #code= / #token= link is cleared with NO exchange; with a stored key it is used SILENTLY (口径 1)", async (t) => {
+  trackPageTimers(t);
+  for (const hash of ["#code=" + KEY, "#token=" + KEY]) {
+    // 第一帧数据先挂住：页面在数据到达之前的渲染才说明"有没有把链接当成没钥匙"。
+    let releaseData = null;
+    const dataGate = new Promise((resolveGate) => { releaseData = resolveGate; });
+    const browser = makeBrowser({
+      hash,
+      fetchImpl: async (url, init) => {
+        if (url === "/api/overview" && init?.headers?.authorization === `Bearer ${KEY}`) await dataGate;
+        return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      },
+    });
+    t.after(browser.restore);
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY); // 这个浏览器里存着口令
+    await bootIn(browser);
+    assert.equal(browser.fetches.some((f) => f.url.includes("/api/session")), false, `${hash}: no exchange is attempted`);
+    assert.ok(!String(browser.hash).includes("code=") && !String(browser.hash).includes("token="), `${hash}: the retired fragment was cleared`);
+    assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, `${hash}: the stored key is untouched`);
+    assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, `${hash}: NO prompt is drawn (before any data arrived)`);
+    assert.ok(browser.fetches.some((f) => f.url === "/api/overview" && f.init?.headers?.authorization === `Bearer ${KEY}`), `${hash}: the page reads data with the stored key`);
+    releaseData();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  }
+});
+
+test("boot (real): a retired #code= / #token= link with NO stored key shows the fixed prompt", async (t) => {
+  trackPageTimers(t);
+  for (const hash of ["#code=" + KEY, "#token=" + KEY]) {
+    const browser = makeBrowser({ hash, fetchImpl: async () => JSON_OK({ status: "ready" }) });
+    t.after(browser.restore);
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    await bootIn(browser);
+    assert.equal(browser.fetches.some((f) => f.url.includes("/api/session")), false, `${hash}: no exchange is attempted`);
+    assert.ok(!String(browser.hash).includes("code=") && !String(browser.hash).includes("token="), `${hash}: the retired fragment was cleared`);
+    assert.ok(!browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), `${hash}: nothing was stored`);
+    assert.match(browser.elements.main.textContent, /This page must be opened from the dashboard link/, `${hash}: the prompt is drawn (default language is English)`);
+  }
+});
+
+test("boot (handshake 6): a late first verification is DISCARDED — it never writes the old key back over a newer paste", async (t) => {
+  trackPageTimers(t);
+  const A = "aa".repeat(32);
+  const B = "bb".repeat(32);
+  let releaseFirst = null;
+  const firstGate = new Promise((resolveFirst) => { releaseFirst = resolveFirst; });
+  const browser = makeBrowser({
+    hash: `#now?key=${A}`,
+    fetchImpl: async (url, init) => {
+      if (init?.headers?.authorization === `Bearer ${A}` && url === "/api/overview") {
+        await firstGate; // 首次验证被挂起
+      }
+      return JSON_OK({ status: "loading" });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  globalThis.document = browser.document;
+  globalThis.window = browser.window;
+  bootEpoch += 1;
+  const started = import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${A}`), "the first verification left the page");
+  // 首次验证还在路上时粘贴第二条链接（只改片段）：hashchange 走同一条握手流程。
+  browser.window.location.hash = `#now?key=${B}`;
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${B}`), "the second verification left the page");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), B, "the newer link stored its key");
+  releaseFirst();
+  await started;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), B, "the late first response did NOT write the old key back");
+  assert.ok(!String(browser.hash).includes("key="), "both fragments were cleared");
+});
+
+test("boot (handshake 6): a network failure while verifying does NOT clear a stored key (only a real 401 may)", async (t) => {
   trackPageTimers(t);
   const browser = makeBrowser({
-    hash: "#overview",
+    hash: "#key=" + KEY,
+    fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "a network failure is not an auth failure");
+  assert.match(browser.elements.main.textContent, /Cannot reach the dashboard server/, "the disconnect is shown");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "not the link prompt");
+});
+
+test("boot (handshake 6): another tab's new key is used by THIS tab's next request (no cached key) and the page keeps reading", async (t) => {
+  trackPageTimers(t);
+  const FRESH = "cc".repeat(32);
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (auth === `Bearer ${FRESH}`) return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${KEY}`), "the first poll uses the stored key");
+  // 另一个标签页存了新口令：storage 事件 + 本标签页下一次请求就必须用它。
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH);
+  browser.window.dispatch("storage", { key: api.LINK_KEY_STORAGE_KEY });
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${FRESH}`), "the next request reads the shared key");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "and it was not cleared");
+});
+
+test("boot (handshake 6 + opus 3): an OLD tab's late 401 keeps working with the newer stored key instead of going dead", async (t) => {
+  trackPageTimers(t);
+  const STALE = "ee".repeat(32);
+  const FRESH = "dd".repeat(32);
+  let freshStored = false;
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (!freshStored) {
+        freshStored = true;
+        browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH); // 新标签页刚存下新口令
+        return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+      }
+      return auth === `Bearer ${FRESH}`
+        ? JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] })
+        : { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, STALE);
+  await bootIn(browser);
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "the old tab's late 401 did not delete the new key");
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${FRESH}`), "the old tab keeps asking with the new key");
+  assert.ok(!browser.elements.main.textContent.includes("This dashboard link was not accepted"), "the old tab does not stay on the error");
+});
+
+test("boot (handshake 6, sol 可选 2): clearing a pasted link applies the REMAINING page state (#hist?... really draws History)", async (t) => {
+  trackPageTimers(t);
+  const browser = makeBrowser({
+    hash: "#now",
     fetchImpl: async () => JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] }),
   });
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
   await bootIn(browser);
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "now");
+  browser.window.location.hash = `#hist?project=shop-api&key=${KEY}`;
+  await until(() => browser.document.documentElement.getAttribute("data-page") === "hist", "the remaining page state is applied");
+  assert.equal(String(browser.hash), "#hist?project=shop-api", "the key component is gone and the page state stays");
+  await until(() => browser.fetches.some((f) => String(f.url).startsWith("/api/workers?project=shop-api")), "the History page's own request went out");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the key was stored after the verify");
+});
+
+test("boot (real): pasting a #key= link into an OPEN page adopts it in place (no reload) once the server accepts it", async (t) => {
+  trackPageTimers(t);
+  let accepted = false;
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      if (url !== "/api/overview") return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      const authorized = init?.headers?.authorization === `Bearer ${KEY}`;
+      if (accepted && authorized) return JSON_OK({ status: "loading" });
+      return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  await bootIn(browser);
   assert.equal(browser.reloaded, 0);
-  // 带 project 筛选的 code 形态（本批自己生成的 URL）粘进来：splitCodeFromHash 判定 → 重载。
-  browser.window.location.hash = `#workers?project=shop-api&code=${"ab".repeat(32)}`;
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(browser.reloaded, 1, "the combined project+code fragment reloads the page");
+  accepted = true;
+  // 同一个页面换一个口令：只改片段的链接，不重载。
+  browser.window.location.hash = `#hist?project=shop-api&key=${KEY}`;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(browser.reloaded, 0, "the link is adopted in place (241: no reload)");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the new key was stored after the server accepted it");
+  assert.ok(!String(browser.hash).includes("key="), "the fragment component is cleared");
+  assert.equal(String(browser.hash), "#hist?project=shop-api", "…and the page state sharing the fragment survives");
+  assert.ok(browser.fetches.some((f) => f.url === "/api/overview" && f.init?.headers?.authorization === `Bearer ${KEY}`), "the page polls with the new key");
 });
 
 // ===== the page against the real server =====
@@ -295,7 +493,7 @@ function driveServer(handler, url, headers) {
     end(c) { if (c !== undefined) this.write(c); },
   };
   const lowered = Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
-  return Promise.resolve(handler({ method: "GET", url, headers: lowered }, res)).then(() => state);
+  return Promise.resolve(handler({ method: "GET", url, headers: { host: TEST_HOST, ...lowered } }, res)).then(() => state);
 }
 
 /** A transcript of a delivered, verified run (the shape the panel's delivery axis is read from). */
@@ -361,7 +559,9 @@ async function openPage(t, { hash, lang = "zh", shell = false }) {
     readRunEvents: async (runId) => events[runId] ?? null,
     projectRepoRoot: () => null,
   };
-  const server = createOwnerDashboardServer({ runDir: "/server/owned/runs", env: {}, nowFn: () => now, createReadModelFn: () => readModel });
+  const server = createOwnerDashboardServer({
+    runDir: "/server/owned/runs", env: {}, nowFn: () => now, port: TEST_PORT, linkKeyFile: KEY_FILE, createReadModelFn: () => readModel,
+  });
   assert.equal(await server.refreshNow(), "ready");
   const browser = makeBrowser({
     shell,
@@ -371,7 +571,7 @@ async function openPage(t, { hash, lang = "zh", shell = false }) {
       return { status: answer.statusCode, ok: answer.statusCode >= 200 && answer.statusCode < 300, json: async () => JSON.parse(answer.body) };
     },
   });
-  browser.sessionStorage.setItem("wao_v2_token", server.token);
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, server.token); // 这个浏览器配置里已经存过有效口令
   browser.localStorage.setItem(LANG_STORAGE_KEY, lang);
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
@@ -481,37 +681,69 @@ test("boot (real): opened with no page in the fragment (what the launcher's URL 
   assert.equal(sidebar.scrollTop, 0);
 });
 
-test("boot (real): a 401 from any data request clears the stored token (api.js single-fetch hook)", async (t) => {
+test("boot (real): a 401 on a request that carried the STORED key clears it and shows the prompt", async (t) => {
   trackPageTimers(t);
   const browser = makeBrowser({
-    hash: "#token=" + "ee".repeat(32),
+    hash: "#now",
     fetchImpl: async () => ({ status: 401, ok: false, json: async () => ({ error: "unauthorized" }) }),
   });
   t.after(browser.restore);
   t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, "ee".repeat(32));
   await bootIn(browser);
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 80));
   assert.ok(browser.fetches.length >= 1, "data requests left through the single fetch");
-  assert.ok(!browser.sessionStorage.getItem("wao_v2_token"), "the 401 answers cleared the stored token");
+  assert.ok(!browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), "the 401 answers cleared the stored key");
+  assert.match(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "the fixed prompt is drawn (default language is English)");
 });
 
-test("api (145b-fix): a 401 from the detail / Activity / full text / image / stream handshake all clear the stored token", async (t) => {
+test("boot (real): an OLD tab's late 401 (it carried the old key) never deletes the key a NEW tab just stored", async (t) => {
+  trackPageTimers(t);
+  const STALE = "ee".repeat(32);
+  const FRESH = "cd".repeat(32);
+  let freshStored = false;
+  const browser = makeBrowser({
+    hash: "#now",
+    fetchImpl: async (url, init) => {
+      const carrying = init?.headers?.authorization;
+      if (!freshStored) {
+        // 旧标签页：它的请求带着旧口令；就在回答之前，新标签页把新口令存好了。
+        freshStored = true;
+        browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, FRESH);
+        return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+      }
+      // 之后的请求（如果还有）按新口令回答。
+      return carrying === `Bearer ${FRESH}`
+        ? JSON_OK({ status: "loading" })
+        : { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, STALE);
+  await bootIn(browser);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(browser.fetches.length >= 1, "the old tab's request left");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), FRESH, "the new tab's value survived the old tab's late 401");
+});
+
+test("api (241): a 401 hands the presented value to the page — the page decides whether to clear", async (t) => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => ({ status: 401, ok: false, json: async () => ({ error: "unauthorized" }) });
   t.after(() => { globalThis.fetch = realFetch; });
-  const cleared = [];
-  api.bindTokenClear(() => cleared.push("cleared"));
-  t.after(() => api.bindTokenClear(null));
-  const token = "ee".repeat(32);
+  const seen = [];
+  api.bindUnauthorized((presented) => seen.push(presented));
+  t.after(() => api.bindUnauthorized(null));
+  const key = "ee".repeat(32);
   const commit = "f".repeat(40);
-  // 这些出口全都从 api.js 那唯一一处 fetch 走；401 的清理只写在那里。
+  // 这些出口全都从 api.js 那唯一一处 fetch 走；401 的处理只写在那里。
   const results = [
-    await api.request(api.workerPath("run_1"), token),
-    await api.request(api.activityPath({ runId: "run_1" }), token),
-    await api.request(api.eventPath({ runId: "run_1", seq: 1, part: "output" }), token),
-    await api.requestImage(api.artifactPath({ runId: "run_1", commit, fileIndex: 0 }), token),
-    await api.readStream(api.streamPath({ runId: "run_1" }), token, { onFrame() {} }),
+    await api.request(api.workerPath("run_1"), key),
+    await api.request(api.activityPath({ runId: "run_1" }), key),
+    await api.request(api.eventPath({ runId: "run_1", seq: 1, part: "output" }), key),
+    await api.requestImage(api.artifactPath({ runId: "run_1", commit, fileIndex: 0 }), key),
+    await api.readStream(api.streamPath({ runId: "run_1" }), key, { onFrame() {} }),
   ];
   for (const result of results) assert.deepEqual(result, { ok: false, reason: "unauthorized" }, "every route reports the fixed 401 outcome");
-  assert.equal(cleared.length, results.length, `every 401 cleared the stored token (cleared ${cleared.length} of ${results.length})`);
+  assert.deepEqual(seen, Array(results.length).fill(key), "every 401 hands the exact value the request carried");
 });

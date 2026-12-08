@@ -40,19 +40,28 @@
 //     （runId 必填 + afterSeq / cursor / filter）、判定顺序、不可用 404、连接总数到上限 503、内部失败固定
 //     500；流本身（帧、游标、读转录、断流）在 test/isolation-infra/ownerDashboardV2Stream.test.js
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 
+// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
+const KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-api-key-"));
+const KEY_FILE = join(KEY_DIR, "link.key");
+const KEY = "ab".repeat(32);
+const PORT = 18091;
+const HOST = `127.0.0.1:${PORT}`;
+writeFileSync(KEY_FILE, KEY);
+after(() => rmSync(KEY_DIR, { recursive: true, force: true }));
+
 // ===== 假 req/res =====
 
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { ...headers } };
+  const req = { method, url, headers: { host: HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "", ended: false };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -351,9 +360,10 @@ function makeServer({ readModel, refreshIntervalMs, nowFn, port } = {}) {
   return createOwnerDashboardServer({
     runDir: RUN_DIR, env: {},
     nowFn: clock,
+    port: port === undefined ? PORT : port,
+    linkKeyFile: KEY_FILE,
     ...(readModel !== undefined ? { createReadModelFn: () => readModel } : {}),
     ...(refreshIntervalMs !== undefined ? { refreshIntervalMs } : {}),
-    ...(port !== undefined ? { port } : {}),
   });
 }
 const auth = (s) => ({ authorization: "Bearer " + s.token });
@@ -1198,7 +1208,7 @@ test("REFRESH LOOP: 缺省刷新间隔是 5000（不显式传 refreshIntervalMs�
 
 test("LISTEN (real): 127.0.0.1:0 真起服务、等首轮发布后 close()——之后读模型不再被调用", async () => {
   const { model, calls } = fakeReadModel();
-  const s = makeServer({ readModel: model, refreshIntervalMs: 20 });
+  const s = makeServer({ readModel: model, refreshIntervalMs: 20, port: 0 });
   const address = await s.listen();
   assert.equal(address.host, "127.0.0.1");
   assert.ok(Number.isInteger(address.port) && address.port > 0, "真实端口");
@@ -1222,7 +1232,7 @@ test("LISTEN (real): 127.0.0.1:0 真起服务、等首轮发布后 close()——
 
 test("LISTEN (real): listen() 后立刻 close()（listening 还没发出）——迟到的 listening 不启动链，socket 关掉", async () => {
   const { model, calls } = fakeReadModel();
-  const s = makeServer({ readModel: model, refreshIntervalMs: 20 });
+  const s = makeServer({ readModel: model, refreshIntervalMs: 20, port: 0 });
   const listening = s.listen();
   const closing = s.close(); // 不等 listening
   await Promise.all([listening, closing]);
@@ -1271,7 +1281,7 @@ test("LIFECYCLE: close() 幂等——两次调用返回同一个 Promise，都�
     await withTimeout(s.close(), 2000, "cleanup close");
   }
   // ② 真监听后 close()：并发两次拿到同一个 Promise，都完成、端口关掉。
-  const listening = makeServer({ readModel: fakeReadModel().model, refreshIntervalMs: 20 });
+  const listening = makeServer({ readModel: fakeReadModel().model, refreshIntervalMs: 20, port: 0 });
   try {
     await withTimeout(listening.listen(), 3000, "listen");
     const a = listening.close();
@@ -1312,6 +1322,8 @@ test("DEFAULT WIRING: 不注入 createReadModelFn 时用 createOwnerReadModel({ 
     const s = createOwnerDashboardServer({
       runDir, env: {},
       nowFn: () => NOW,
+      port: PORT,
+      linkKeyFile: KEY_FILE,
     });
     assert.equal(await s.refreshNow(), "ready");
     const r = await drive(s.handler, { url: "/api/overview", headers: auth(s) });
@@ -1376,6 +1388,8 @@ async function guardServer(options = {}) {
   const s = createOwnerDashboardServer({
     runDir: RUN_DIR, env: GUARD_ENV,
     nowFn: () => NOW,
+    port: PORT,
+    linkKeyFile: KEY_FILE,
     createReadModelFn: () => guardModel(options),
   });
   if (options.refresh !== false) assert.equal(await s.refreshNow(), "ready");
@@ -1495,7 +1509,7 @@ test("AW 不可用 → 固定 404，不回显 runId：未知运行、不在快�
   await s.close();
   // 读模型没有 readRunEvents：两个接口都是固定 404。
   const bare = createOwnerDashboardServer({
-    runDir: RUN_DIR, env: GUARD_ENV, nowFn: () => NOW,
+    runDir: RUN_DIR, env: GUARD_ENV, nowFn: () => NOW, port: PORT, linkKeyFile: KEY_FILE,
     createReadModelFn: () => guardModel({ withReader: false }),
   });
   assert.equal(await bare.refreshNow(), "ready");
@@ -1632,6 +1646,8 @@ async function streamServer(t, { model, stub, refresh = true } = {}) {
   const s = createOwnerDashboardServer({
     runDir: RUN_DIR, env: GUARD_ENV,
     nowFn: () => NOW,
+    port: PORT,
+    linkKeyFile: KEY_FILE,
     createReadModelFn: () => model,
     ...(stub === undefined ? {} : { createWorkerStreamsFn: () => stub.hub }),
   });
@@ -1834,7 +1850,7 @@ test("SW close() 先断流：关服务时路由交出去的流被全断开；cre
   assert.equal(stub.closed, 1, "close() 断开全部流连接（先于关 server）");
   // 不注入工厂：用真的流（真实连接下的断流见 ownerDashboardV2Stream.test.js E6）。
   assert.throws(() => createOwnerDashboardServer({
-    runDir: RUN_DIR, env: {}, nowFn: () => NOW,
+    runDir: RUN_DIR, env: {}, nowFn: () => NOW, port: PORT, linkKeyFile: KEY_FILE,
     createReadModelFn: () => fakeReadModel().model, createWorkerStreamsFn: "not a function",
   }), TypeError);
 });

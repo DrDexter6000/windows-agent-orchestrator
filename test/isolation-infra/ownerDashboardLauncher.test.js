@@ -91,6 +91,7 @@ test("HELP: the dashboard family is listed with its launcher and ops subcommands
   assert.equal(r.status, 0);
   assert.match(r.stdout, /dashboard \[--cwd DIR\] \[--port N\] \[--run-dir DIR\] \[--no-open\]/,
     "the primary launcher line");
+  assert.match(r.stdout, /--rotate-link/, "the key rotation command is documented");
   for (const sub of ["dashboard status", "dashboard stop", "dashboard restart"]) {
     assert.ok(r.stdout.includes(sub), `${sub} is documented`);
   }
@@ -126,7 +127,7 @@ function assertOpenerSeamPresent() {
 
 test("OPENER: a child that emits spawn but never exits → opener resolves and unref()es it", async () => {
   assertOpenerSeamPresent();
-  const url = `http://127.0.0.1:7654/v2/#code=${"ab".repeat(32)}`;
+  const url = `http://127.0.0.1:7654/v2/#key=${"ab".repeat(32)}`;
   let spawnCb = null;
   let unrefCalled = false;
   let got = null;
@@ -162,7 +163,7 @@ test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", asyn
     unref() { throw new Error("must not unref a child that failed to spawn"); },
   };
   await assert.rejects(
-    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/#code=${"ab".repeat(32)}`, { spawnFn: () => fakeChild }),
+    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/#key=${"ab".repeat(32)}`, { spawnFn: () => fakeChild }),
     /ENOENT/,
     "pre-spawn error rejects so the launcher prints the URL",
   );
@@ -171,7 +172,7 @@ test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", asyn
 test("OPENER: a spawnFn that throws synchronously also rejects", async () => {
   assertOpenerSeamPresent();
   await assert.rejects(
-    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/#code=${"ab".repeat(32)}`, {
+    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/#key=${"ab".repeat(32)}`, {
       spawnFn: () => { throw new Error("invalid argv"); },
     }),
     /invalid argv/,
@@ -190,7 +191,7 @@ test("LAUNCHER: the command completes though the fake browser child never exits"
   mkdirSync(dir, { recursive: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const instance = {
-    protocol: 1, runDir: normalizeRunDir(resolve(dir)), pid: 42, processCreatedAt: 1, port: 8123,
+    protocol: 2, runDir: normalizeRunDir(resolve(dir)), pid: 42, processCreatedAt: 1, port: 8123,
     nonce: "ab".repeat(16), generation: "a".repeat(16),
     build: { readable: true, srcTree: "f".repeat(40), dirty: false },
   };
@@ -209,7 +210,12 @@ test("LAUNCHER: the command completes though the fake browser child never exits"
       listenerPids: async (port) => (port === 8123 ? [42] : []),
       health: async (port) => (port === 8123 ? { ok: true, nonce: instance.nonce } : { ok: false }),
       spawnServe: async () => ({ ok: true, pid: 1 }),
-      issueCode: async () => ({ code: "0f".repeat(32) }),
+      ensureLinkKey: async () => ({ ok: true, key: "0f".repeat(32), created: false }),
+      rotateLinkKey: async () => ({ key: "1e".repeat(32) }),
+      inspectLinkKey: async () => ({ status: "ok", key: "0f".repeat(32) }),
+      readLinkKey: async () => "0f".repeat(32),
+      readLastPort: async () => null,
+      writeLastPort: async () => {},
       buildSnapshot: async () => instance.build,
     },
     spawnFn: () => fakeChild,
