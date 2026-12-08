@@ -108,7 +108,10 @@ import {
   planLeadWorkspaceCloneReclaim,
 } from "./leadWorkspaceClone.js";
 import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
-import { readTranscript, TERMINAL_STATES } from "../transcript.js";
+// 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——释放挪到回收这里（真正
+// 被回收的运行才释放；能力门与事件合同仍在 upstreamSessionRelease.js）。
+import { releaseUpstreamSessionForRun, sessionIdFromEvents } from "./upstreamSessionRelease.js";
+import { extractCanonicalAgentId, findLastEventSeq, JsonlTranscript, readTranscript, TERMINAL_STATES } from "../transcript.js";
 import { checkOwnerLiveness } from "./ownerLiveness.js";
 // sol 会审 1：交付收口判定与读取面（runWait / runDelivery / leadOpenItems）同一
 // 份实现，只导入不改——计划分类 7b 与执行门 stillActiveFromDisk 共用。
@@ -1813,13 +1816,54 @@ export async function planWorktreeReclaim({
     // 7 tree_protection：头指针漂移。只对树的属主（目录名 = runId）求值——
     // 共享树的成员不在此门（整树去重时按属主的分类裁决，成员经共享分组
     // 保留或连带回收）。判定与 runs lineage-close 同一份（isTreeHeadDrifted，
-    // TD-375）：树在 wao/<runId> 上且 HEAD 等于这条分支此刻的 tip 才放——此时树
+    // TD-375）：树在该运行自己的分支上且 HEAD 等于这条分支此刻的 tip 才放——此时树
     // 上的每个提交都被分支引用，而分支删前进 bundle，删树不丢提交；detached HEAD、
     // 别的分支、HEAD 不在 tip 上的提交可能没有任何分支引用，bundle 只收分支，
     // 删树即丢，留树。
+    // 第 242a 批第 3 轮（opus 必改 1）：续接过的线系共用同一棵树——真实续接把树切到
+    // wao/<子轮>，所以对属主也要接受"树停在本线系任一成员的分支上、且在该分支的 tip"。
+    // 判定仍是 isTreeHeadDrifted（lineage-close 的同一份实现），只是把该线系成员的分支
+    // 一起交给它；成员不在本线系（或读不出 tip）照旧判漂移、留树。
     if (f.treePath && !f.isHusk && !f.isLooseSymlink && basename(f.treePath) === runId) {
+      const normalizeBranch = (value) => (typeof value === "string" && value.startsWith("refs/heads/")
+        ? value.slice("refs/heads/".length)
+        : value);
+      const treeBranchName = normalizeBranch(f.treeBranch);
+      const branchOwner = typeof treeBranchName === "string" && treeBranchName.startsWith("wao/")
+        ? treeBranchName.slice("wao/".length)
+        : null;
+      let branchTip = f.branch?.tip ?? null;
+      let allowedBranches = null;
+      if (branchOwner !== null && branchOwner !== runId) {
+        const { enumerated } = await lineageOf(runId);
+        const members = Array.isArray(enumerated.members) ? enumerated.members : [];
+        if (!members.some((m) => m?.runId === branchOwner)) {
+          keep("tree_protection", "head_drift");
+          return;
+        }
+        const ref = `refs/heads/${treeBranchName}`;
+        let live = branchTipLive.get(ref);
+        if (!live) {
+          try {
+            live = { ok: true, tip: (await gitReadOnlyAsync(["rev-parse", ref], repo.mainWorktreePath)).trim() };
+          } catch {
+            live = { ok: false };
+          }
+          branchTipLive.set(ref, live);
+        }
+        if (!live.ok || typeof live.tip !== "string" || live.tip.length === 0) {
+          keep("undeterminable", "git_fact_failed", "tree_branch_tip_unreadable");
+          return;
+        }
+        branchTip = live.tip;
+        allowedBranches = members
+          .map((m) => m?.runId)
+          .filter((id) => typeof id === "string" && id.length > 0)
+          .map((id) => `wao/${id}`);
+      }
       if (isTreeHeadDrifted({
-        runId, treeBranch: f.treeBranch, treeHead: f.treeHead, branchTip: f.branch?.tip ?? null,
+        runId, treeBranch: f.treeBranch, treeHead: f.treeHead, branchTip,
+        ...(allowedBranches !== null ? { allowedBranches } : {}),
       })) { keep("tree_protection", "head_drift"); return; }
     }
 
@@ -2502,7 +2546,28 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
     const branch = gitReadOnly(["rev-parse", "--abbrev-ref", "HEAD"], p).trim();
     const head = gitReadOnly(["rev-parse", "HEAD"], p).trim();
     if (branch !== item.treeBranch) return { skip: "head_changed", detail: branch };
-    if (item.branchTip && !samePath(head, item.branchTip)) return { skip: "head_changed", detail: head };
+    // 第 242a 批第 3 轮（opus 必改 1）：续接过的线系树停在 wao/<子轮> 上——执行前要证的
+    // 是"HEAD 仍等于树所在那条分支此刻的 tip"（lineage-close 的同一口径），不是属主
+    // 自己的分支 tip。分支 tip 现读；读不出按漂移处理（证明不了就不删）。树就在属主
+    // 自己分支上的（普通形状）走原判定，行字节不变。
+    const treeBranch = typeof item.treeBranch === "string" && item.treeBranch.length > 0
+      ? item.treeBranch.replace(/^refs\/heads\//, "")
+      : null;
+    const ownBranch = typeof item.branch === "string" && item.branch.length > 0
+      ? item.branch.replace(/^refs\/heads\//, "")
+      : null;
+    if (treeBranch !== null && treeBranch !== ownBranch) {
+      let tip = null;
+      try {
+        tip = gitReadOnly(["rev-parse", `refs/heads/${treeBranch}`], p).trim();
+      } catch {
+        tip = null;
+      }
+      if (typeof tip !== "string" || tip.length === 0) return { skip: "head_changed", detail: "tree_branch_tip_unreadable" };
+      if (!samePath(head, tip)) return { skip: "head_changed", detail: head };
+    } else if (item.branchTip && !samePath(head, item.branchTip)) {
+      return { skip: "head_changed", detail: head };
+    }
   } catch {
     return { skip: "head_changed" };
   }
@@ -2828,6 +2893,15 @@ export async function applyWorktreeReclaim({
   supersessionEnumerateFn = null,
   dirtyBackupMaxBytes = DIRTY_BACKUP_MAX_BYTES,
   backupGitExec = null,
+  // 第 242a 批第 2 轮（TD-422）：回收期上游会话释放的接线面——注册表路径与生效车道表
+  // 由 CLI apply 传入（没传 = 这一轮不做会话释放，回收本身照旧）。readRegistryFn /
+  // backendForFn / sessionReleaseForRunFn / transcriptFactoryFn 是测试注入缝。
+  registryPath = null,
+  lanesMergeDoc,
+  readRegistryFn = null,
+  backendForFn = null,
+  sessionReleaseForRunFn = null,
+  transcriptFactoryFn = null,
 }) {
   let planBytes;
   try {
@@ -3101,6 +3175,7 @@ export async function applyWorktreeReclaim({
   const dirtySnapshots = [];
   const dirtyBackups = []; // TD-374：已备份内容的树（逐棵的备份文件位置）
   const removedTrees = [];
+  const sessionReleases = []; // 第 242a 批第 2 轮：回收期上游会话释放结果
   const missingTreePaths = new Map(); // runId → treePath（tree_missing 跳过的）
   let aborted = null;
   let recordsWriteFailed = false;
@@ -3302,6 +3377,76 @@ export async function applyWorktreeReclaim({
       }
     }
 
+    // ── 第 242a 批第 2 轮（TD-422）：回收期释放上游会话 ──
+    // 收下时不再当场删会话（续接需要它），统一挪到这里：只对本次**真正回收成功**的
+    // 运行（树删了或分支删了）释放；能力门 / 事件合同在 releaseUpstreamSessionForRun。
+    // best-effort：单个失败只如实记进 sessionReleases，绝不逆转已完成的删除。
+    const reclaimedRunIds = [...new Set(results
+      .filter((r) => (r.action === "remove_tree" && r.outcome === "removed")
+        || (r.action === "delete_branch" && r.outcome === "deleted"))
+      .map((r) => r.runId))];
+    // 第 242a 批第 3 轮（opus 可选 4）：同一上游会话在同一轮只释放一次——续接的线系
+    // 成员往往共用同一个 provider 会话 id；按会话 id 去重，避免对同一条会话打两次删除。
+    const releasedSessionIds = new Set();
+    for (const runId of reclaimedRunIds) {
+      const record = (outcome, reason = null) => sessionReleases.push({
+        runId, outcome, ...(reason ? { reason } : {}),
+      });
+      try {
+        const entry = transcripts.byRun.get(runId);
+        const files = Array.isArray(entry?.files) ? entry.files : [];
+        if (files.length === 0) {
+          record("skipped", "transcript_missing");
+          continue;
+        }
+        if (files.length > 1) {
+          record("skipped", "twin_transcripts");
+          continue;
+        }
+        const transcriptPath = files[0].path;
+        const events = await readTranscript(transcriptPath);
+        // 已经释放过（良性结果）就不再打一次上游：分支/树的重试不应重复删会话。
+        if (events.some((e) => e && e.runId === runId
+          && (e.type === "run.upstream_session_deleted" || e.type === "run.upstream_session_already_gone"))) {
+          record("skipped", "already_released");
+          continue;
+        }
+        const sessionId = sessionIdFromEvents(events);
+        if (typeof sessionId === "string" && sessionId.length > 0) {
+          if (releasedSessionIds.has(sessionId)) {
+            record("skipped", "duplicate_session");
+            continue;
+          }
+          releasedSessionIds.add(sessionId);
+        }
+        const agentId = extractCanonicalAgentId(events, runId);
+        if (typeof sessionReleaseForRunFn === "function") {
+          // 测试缝：返回 outcome 字符串（deleted / already_gone / skipped_busy / failed）。
+          record(await sessionReleaseForRunFn({ runId, agentId, events, transcriptPath }));
+          continue;
+        }
+        if (typeof registryPath !== "string" || registryPath.length === 0) {
+          record("skipped", "registry_not_configured");
+          continue;
+        }
+        const transcript = typeof transcriptFactoryFn === "function"
+          ? await transcriptFactoryFn(transcriptPath, { runId, agentId, initialSeq: findLastEventSeq(events) })
+          : new JsonlTranscript(transcriptPath, { runId, agentId, initialSeq: findLastEventSeq(events) });
+        const released = await releaseUpstreamSessionForRun({
+          runId,
+          agentId,
+          events,
+          transcript,
+          registryPath,
+          ...(readRegistryFn ? { readRegistryFn } : {}),
+          ...(backendForFn ? { backendForFn } : {}),
+          lanesMergeDoc,
+        });
+        record(released.released ? released.outcome : "no_release", released.released ? null : "capability_or_session_absent");
+      } catch {
+        record("failed");
+      }
+    }
     // ── 删空壳目录（非递归 rmdir；非空即拒）。嵌套空壳同样先重证范围。──
     for (const item of huskItems) {
       if (nestedShape(item)) {
@@ -3480,6 +3625,7 @@ export async function applyWorktreeReclaim({
         executionCounts,
         dirtySnapshots,
         dirtyBackups,
+        sessionReleases,
         ...(staleRegistrations.size > 0 ? { staleRegistrations: [...staleRegistrations].sort() } : {}),
         ...(liveRegistrationUnreadable ? { liveRegistrationUnreadable: true } : {}),
         aborted: aborted ? { message: aborted.message } : null,
@@ -3492,7 +3638,7 @@ export async function applyWorktreeReclaim({
 
   return {
     countsBefore, countsAfter, preserveDir, bundlePath, bundleSha256, results,
-    dirtyBackups, byCategory, executionCounts, recordsWriteFailed,
+    dirtyBackups, sessionReleases, byCategory, executionCounts, recordsWriteFailed,
     ...(liveRegistrationUnreadable ? { liveRegistrationUnreadable: true } : {}),
     ...(aborted ? { aborted: { message: aborted.message } } : {}),
     ...(staleRegistrations.size > 0 ? { staleRegistrations: [...staleRegistrations].sort() } : {}),

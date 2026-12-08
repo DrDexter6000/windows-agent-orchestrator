@@ -23,6 +23,7 @@ import { join, dirname } from "node:path";
 
 import { readTranscript, findState, findLatest, JsonlTranscript } from "../../src/transcript.js";
 import { continueRun, continuableLineageFact } from "../../src/application/runContinue.js";
+import { createLineageSupersession } from "../../src/application/lineageSupersession.js";
 
 // ----- git + registry + spawn helpers -----
 
@@ -445,10 +446,11 @@ test("M12-7-RC-10: busy lineage slot refused as busy (concurrent continuation), 
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("M12-7-RC-11: accepted parent is immutable and refused as parent_accepted", async () => {
+test("M12-7-RC-11（242a/TD-422）: accepted parent can continue once — child baseline is the accepted delivery commit, parent decision untouched and never superseded", async () => {
   const repo = makeRepo();
   const parent = buildCommittedParent(repo, "run_parent_accepted");
   const dir = mkdtempSync(join(tmpdir(), "wao-m127-rc-accepted-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
   try {
     await seedParent({
       runDir: dir, runId: "run_parent_accepted", agentId: "coder_hq", cwd: repo,
@@ -456,15 +458,42 @@ test("M12-7-RC-11: accepted parent is immutable and refused as parent_accepted",
       deliveryCommit: parent.deliveryCommit, decision: "accepted",
     });
     const r = await continueRun({
-      parentRunId: "run_parent_accepted", prompt: "change it again",
+      parentRunId: "run_parent_accepted", prompt: "small follow-up fix",
       delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
       runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
       authorizedWorkspaceRoot: repo, leadSession: "lead-session-1",
+      spawnFn: fakeSpawn,
       backendFor: () => ({ supportsSessionReuse: true }),
     });
-    assert.equal(r.accepted, false);
-    assert.equal(r.rejectionReason, "parent_accepted");
-    assert.equal(git("symbolic-ref --short HEAD", parent.wt), parent.branch);
+    assert.equal(r.accepted, true, "已收下的交付可以再续一轮");
+    assert.equal(r.parentRunId, "run_parent_accepted");
+    assert.equal(calls.length, 1, "子运行照常派发一次");
+
+    // 子轮基线 = 已收下的那个交付提交（不是谱系基线），工作树干净地停在它上面。
+    assert.equal(git("rev-parse HEAD", parent.wt), parent.deliveryCommit, "子轮从已收下的交付提交起");
+    assert.equal(git("symbolic-ref --short HEAD", parent.wt), `wao/${r.runId}`);
+    assert.equal(git("status --porcelain", parent.wt), "", "已收下的改动都在提交里，不再当候选重打包");
+    assert.equal(JSON.parse(argVal(calls, "--reuse-worktree-json")).path, parent.wt);
+
+    // 父轮裁决不变：仍是一条 accepted，没有写成被取代、也没有被改写。
+    const parentEvents = await readTranscript(join(dir, "run_parent_accepted.jsonl"));
+    assert.equal(parentEvents.filter((e) => e.type === "run.delivery_accepted" && e.runId === "run_parent_accepted").length, 1);
+    assert.equal(parentEvents.some((e) => e.type === "run.delivery_rejected" && e.runId === "run_parent_accepted"), false);
+    assert.equal(findState(parentEvents), "completed");
+    const supersession = createLineageSupersession({ runDir: dir });
+    const parentFacts = await supersession.forRunId("run_parent_accepted");
+    assert.equal(parentFacts.decided, true);
+    assert.equal(parentFacts.supersededByRunId, null, "已收下的父轮不会被当成'被取代'");
+
+    // 子轮的交付是自己的一轮：自己的 run.started 会以已收下提交为 base（runner 读 HEAD），
+    // 交付合同独立（argv 里带自己的 delivery），裁决由 Lead 对这一轮单独做。
+    const childEvents = await readTranscript(r.transcriptPath);
+    const submitted = childEvents.find((e) => e.type === "run.background_submitted");
+    assert.equal(submitted.continuation, true);
+    assert.equal(submitted.parentRunId, "run_parent_accepted");
+    assert.equal(submitted.deliveryRequested, true);
+    const deliveryArg = JSON.parse(argVal(calls, "--delivery-json"));
+    assert.deepEqual(deliveryArg.allowedPaths, ["keep.txt"]);
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 
@@ -1343,6 +1372,259 @@ test("0112-ORD-2: 根已闭合 + 无 session.created → lineage_closed（拒绝
     });
     assert.equal(r.accepted, false);
     assert.equal(r.rejectionReason, "lineage_closed", "线系闭合门先于 no_provider_session 门");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== 242a 第 2 轮（TD-422）：真实收下入口 → 续接 → reclaim 释放会话 → 续接被拒 =====
+
+test("R2-2（242a/TD-422）: 真实 decide accepted → 不收树不删会话 → 续接成功；另一个已收下的运行被 reclaim 后：会话释放、续接 missing_worktree 并说明已被回收", async () => {
+  const { decideRunDelivery } = await import("../../src/application/runDelivery.js");
+  const { projectContinueOutcome } = await import("../../src/application/runContinue.js");
+  const { planWorktreeReclaim, applyWorktreeReclaim } = await import("../../src/application/worktreeReclaim.js");
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_parent_realaccept");
+  const reclaimed = buildCommittedParent(repo, "run_parent_reclaimed");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-realaccept-"));
+  const seedAccepted = async ({ runId, wt, deliveryCommit, base }) => {
+    await seedParent({
+      runDir: dir, runId, agentId: "coder_hq", cwd: repo,
+      worktreePath: wt, worktreeBranch: `wao/${runId}`, baseCommit: base, deliveryCommit,
+    });
+    // 给真实裁决补上验证通过事实（accept 门要求有效验证 passed）。
+    const before = await readTranscript(join(dir, `${runId}.jsonl`));
+    const created = before.find((e) => e.type === "run.delivery_created" && e.runId === runId);
+    const writer = new JsonlTranscript(join(dir, `${runId}.jsonl`), {
+      runId, agentId: "coder_hq", initialSeq: before.at(-1)?.seq ?? 0,
+    });
+    await writer.append("run.delivery_verification_passed", {
+      delivery: {
+        ...created.delivery,
+        verification: { ...created.delivery.verification, status: "passed", verifiedCommit: deliveryCommit, results: [] },
+      },
+    });
+    const decision = await decideRunDelivery({ runId, runDir: dir, decision: "accepted", reason: "LGTM" });
+    assert.equal(decision.accepted, true, `${runId} 真实裁决受理`);
+  };
+  try {
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+
+    // ── A) 真实收下（不当场回收）→ 仍能续接同一 worker，子轮从已收下提交起 ──
+    await seedAccepted({ runId: "run_parent_realaccept", wt: parent.wt, deliveryCommit: parent.deliveryCommit, base: parent.base });
+    assert.ok(existsSync(parent.wt), "收下时不再当场回收工作树");
+    const afterAccept = await readTranscript(join(dir, "run_parent_realaccept.jsonl"));
+    assert.equal(afterAccept.some((e) => e.type === "run.worktree_released"), false, "不再写 run.worktree_released");
+    assert.equal(afterAccept.some((e) => e.type?.startsWith("run.upstream_session_")), false, "收下时不释放上游会话");
+    assert.equal(git("rev-parse HEAD", parent.wt), parent.deliveryCommit, "工作树仍停在已收下的提交");
+    const child = await continueRun({
+      parentRunId: "run_parent_realaccept", prompt: "small follow-up",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath,
+      authorizedWorkspaceRoot: repo, leadSession: "s", spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(child.accepted, true, "收下之后仍可续接同一 worker");
+    assert.equal(git("rev-parse HEAD", parent.wt), parent.deliveryCommit, "子轮基线 = 已收下的那个交付提交");
+    assert.equal(calls.length, 1);
+    const afterChild = await readTranscript(join(dir, "run_parent_realaccept.jsonl"));
+    assert.equal(afterChild.filter((e) => e.type === "run.delivery_accepted" && e.runId === "run_parent_realaccept").length, 1,
+      "父轮裁决不被改写");
+
+    // ── B) 另一个已收下的运行被 reclaim：删树 + 回收期释放上游会话 ──
+    await seedAccepted({ runId: "run_parent_reclaimed", wt: reclaimed.wt, deliveryCommit: reclaimed.deliveryCommit, base: reclaimed.base });
+    const planPath = join(dir, "reclaim-plan.json");
+    // 计划/执行都用"20 分钟后"的时钟：15 分钟 recent_event 窗已过（真实回收发生在收下之后）。
+    const reclaimNow = Date.now() + 20 * 60_000;
+    const plan = await planWorktreeReclaim({ repoCwd: repo, runDir: dir, outPath: planPath, now: () => reclaimNow });
+    assert.ok(plan.plan.items.some((item) => item.runId === "run_parent_reclaimed" && item.action === "remove_tree"),
+      "计划里有已收下运行的树的删除项：" + JSON.stringify(plan.plan.items.filter((item) => item.runId === "run_parent_reclaimed")));
+    const released = [];
+    const applied = await applyWorktreeReclaim({
+      planPath, expectSha256: plan.planSha256, runDir: dir, now: () => reclaimNow,
+      registryPath: "/fake/agents.json",
+      readRegistryFn: async () => ({ getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) }),
+      backendForFn: () => ({
+        supportsSessionRelease: true,
+        async releaseSession(agent, sessionId) { released.push(sessionId); return { outcome: "deleted" }; },
+      }),
+    });
+    assert.equal(applied.refused, undefined, JSON.stringify(applied.refused ?? null));
+    assert.equal(existsSync(reclaimed.wt), false, "reclaim 回收了工作树");
+    assert.deepEqual(released, ["provider-session-1"], "reclaim 对声明能力车道释放了上游会话");
+    assert.deepEqual(applied.sessionReleases, [{ runId: "run_parent_reclaimed", outcome: "deleted" }]);
+    const afterReclaim = await readTranscript(join(dir, "run_parent_reclaimed.jsonl"));
+    assert.ok(afterReclaim.some((e) => e.type === "run.upstream_session_deleted"), "释放结果写进该运行转录");
+    assert.equal(afterReclaim.filter((e) => e.type === "run.delivery_accepted").length, 1, "回收不改写裁决");
+
+    // ── C) 被回收之后再续接：照旧 missing_worktree，提示说明已被回收、请另派 ──
+    const refused = await continueRun({
+      parentRunId: "run_parent_reclaimed", prompt: "again",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath,
+      authorizedWorkspaceRoot: repo, leadSession: "s", spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(refused.accepted, false);
+    assert.equal(refused.rejectionReason, "missing_worktree");
+    const wire = projectContinueOutcome(refused, { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] });
+    assert.match(wire.guidance, /already reclaimed/, "提示说明已被回收，请另派");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== 242a 第 3 轮（opus 必改 1）：续接过的线系 reclaim =====
+
+/** 已收下父运行：seed + 验证通过事实 + 真实 decide accepted。 */
+async function seedAcceptedParent({ dir, repo, runId, wt, base, deliveryCommit, registryPath }) {
+  const { decideRunDelivery } = await import("../../src/application/runDelivery.js");
+  await seedParent({
+    runDir: dir, runId, agentId: "coder_hq", cwd: repo,
+    worktreePath: wt, worktreeBranch: `wao/${runId}`, baseCommit: base, deliveryCommit,
+  });
+  const before = await readTranscript(join(dir, `${runId}.jsonl`));
+  const created = before.find((e) => e.type === "run.delivery_created" && e.runId === runId);
+  const writer = new JsonlTranscript(join(dir, `${runId}.jsonl`), {
+    runId, agentId: "coder_hq", initialSeq: before.at(-1)?.seq ?? 0,
+  });
+  await writer.append("run.delivery_verification_passed", {
+    delivery: {
+      ...created.delivery,
+      verification: { ...created.delivery.verification, status: "passed", verifiedCommit: deliveryCommit, results: [] },
+    },
+  });
+  const decision = await decideRunDelivery({ runId, runDir: dir, decision: "accepted", reason: "LGTM" });
+  assert.equal(decision.accepted, true, `${runId} 真实裁决受理`);
+  return registryPath;
+}
+
+test("R3-1（242a 第 3 轮）: 续接过的线系（同一棵树切到 wao/<子轮>）从 plan 到 apply：整树与两轮分支一起回收，同一上游会话只释放一次", async () => {
+  const { packagedDeliveryEvents, acceptedDecisionEvent } = await import("../_worktreeReclaimHarness.mjs");
+  const { planWorktreeReclaim, applyWorktreeReclaim } = await import("../../src/application/worktreeReclaim.js");
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_lp");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-lineage-reclaim-"));
+  try {
+    const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+    await seedAcceptedParent({
+      dir, repo, runId: "run_lp", wt: parent.wt, base: parent.base, deliveryCommit: parent.deliveryCommit, registryPath,
+    });
+    const { fakeSpawn } = makeFakeSpawn();
+    const child = await continueRun({
+      parentRunId: "run_lp", prompt: "fix the narrow issue",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath,
+      authorizedWorkspaceRoot: repo, leadSession: "s", spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(child.accepted, true);
+    // 真实续接已把树切到 wao/<子轮>：在同一棵树里提交子轮交付（模拟子轮跑完收下的形状）。
+    assert.equal(git("symbolic-ref --short HEAD", parent.wt), `wao/${child.runId}`);
+    writeFileSync(join(parent.wt, "keep.txt"), "keep-child\n", "utf8");
+    git("add -A", parent.wt);
+    git('-c user.name="WAO Delivery" -c user.email="wao-delivery@local" commit -m "child delivery"', parent.wt);
+    const childCommit = git("rev-parse HEAD", parent.wt);
+    // 子轮转录补全生产形状：run.started（共用同一棵树）、session.created（同一 provider 会话）、
+    // 合法交付链 + 已收下、终态。
+    const childEvents = await readTranscript(child.transcriptPath);
+    const childWriter = new JsonlTranscript(child.transcriptPath, {
+      runId: child.runId, agentId: "coder_hq", initialSeq: childEvents.at(-1)?.seq ?? 0,
+    });
+    await childWriter.append("session.created", { backend: "claude-code", backendSessionId: "provider-session-1", serveUrl: null });
+    await childWriter.append("run.started", {
+      backend: "claude-code", cwd: repo, worktreePath: parent.wt, worktreeBranch: `wao/${child.runId}`,
+      delivery: { mode: "git_commit_v1", baseCommit: parent.deliveryCommit, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+    });
+    for (const event of packagedDeliveryEvents(child.runId, { baseCommit: parent.deliveryCommit })) {
+      await childWriter.append(event.type, event.delivery === undefined ? {} : { delivery: event.delivery });
+    }
+    const accepted = acceptedDecisionEvent(child.runId, { baseCommit: parent.deliveryCommit });
+    await childWriter.append(accepted.type, { delivery: accepted.delivery, deliveryCommit: accepted.deliveryCommit, reason: accepted.reason });
+    await childWriter.append("run.state_change", { from: "running", to: "completed", reason: "done" });
+
+    // 计划：树在 wao/<子轮> 上，按 lineage-close 的同一判定不算漂移；整条线系都已裁决 → 回收。
+    const planPath = join(dir, "reclaim-plan.json");
+    const reclaimNow = Date.now() + 20 * 60_000;
+    const plan = await planWorktreeReclaim({ repoCwd: repo, runDir: dir, outPath: planPath, now: () => reclaimNow });
+    const treeItem = plan.plan.items.find((item) => item.runId === "run_lp" && item.action === "remove_tree");
+    assert.ok(treeItem !== undefined,
+      "续接过的线系应能回收整树：" + JSON.stringify(plan.plan.items.filter((i) => ["run_lp", child.runId].includes(i.runId))));
+    assert.equal(treeItem.category, "reclaim");
+    assert.ok(plan.plan.items.some((item) => item.runId === child.runId && item.action === "delete_branch"),
+      "子轮分支也要回收");
+
+    // 执行：树与两轮分支一起去掉；同一会话只释放一次（子轮沿用父轮的会话 id）。
+    const released = [];
+    const applied = await applyWorktreeReclaim({
+      planPath, expectSha256: plan.planSha256, runDir: dir, now: () => reclaimNow,
+      registryPath: "/fake/agents.json",
+      readRegistryFn: async () => ({ getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) }),
+      backendForFn: () => ({
+        supportsSessionRelease: true,
+        async releaseSession(agent, sessionId) { released.push(sessionId); return { outcome: "deleted" }; },
+      }),
+    });
+    assert.equal(applied.refused, undefined, JSON.stringify(applied.refused ?? null));
+    assert.equal(existsSync(parent.wt), false, "续接过的线系树被回收：" + JSON.stringify(applied.results));
+    assert.equal(git(`branch --list wao/run_lp`, repo), "", "父轮分支回收");
+    assert.equal(git(`branch --list wao/${child.runId}`, repo), "", "子轮分支回收");
+    assert.deepEqual(released, ["provider-session-1"], "同一上游会话只释放一次");
+    assert.deepEqual(applied.sessionReleases.map((r) => r.outcome).sort(), ["deleted", "skipped"]);
+    assert.ok(applied.sessionReleases.some((r) => r.reason === "duplicate_session"));
+    const parentAfter = await readTranscript(join(dir, "run_lp.jsonl"));
+    assert.ok(parentAfter.some((e) => e.type === "run.upstream_session_deleted"), "释放结果写进父转录");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("R3-1b（242a 第 3 轮）: 线系里还有没裁决的子轮 → 整棵树照旧保留（shared_tree_kept）", async () => {
+  const { packagedDeliveryEvents } = await import("../_worktreeReclaimHarness.mjs");
+  const { planWorktreeReclaim } = await import("../../src/application/worktreeReclaim.js");
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_lk");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-lineage-keep-"));
+  try {
+    const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+    await seedAcceptedParent({
+      dir, repo, runId: "run_lk", wt: parent.wt, base: parent.base, deliveryCommit: parent.deliveryCommit, registryPath,
+    });
+    const { fakeSpawn } = makeFakeSpawn();
+    const child = await continueRun({
+      parentRunId: "run_lk", prompt: "still under review",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath,
+      authorizedWorkspaceRoot: repo, leadSession: "s", spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(child.accepted, true);
+    // 子轮已打包交付、但还没裁决（线系在等主控）。
+    const childEvents = await readTranscript(child.transcriptPath);
+    const childWriter = new JsonlTranscript(child.transcriptPath, {
+      runId: child.runId, agentId: "coder_hq", initialSeq: childEvents.at(-1)?.seq ?? 0,
+    });
+    await childWriter.append("run.started", {
+      backend: "claude-code", cwd: repo, worktreePath: parent.wt, worktreeBranch: `wao/${child.runId}`,
+      delivery: { mode: "git_commit_v1", baseCommit: parent.deliveryCommit, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
+    });
+    for (const event of packagedDeliveryEvents(child.runId, { baseCommit: parent.deliveryCommit })) {
+      await childWriter.append(event.type, event.delivery === undefined ? {} : { delivery: event.delivery });
+    }
+    await childWriter.append("run.state_change", { from: "running", to: "completed", reason: "done" });
+
+    const plan = await planWorktreeReclaim({ repoCwd: repo, runDir: dir, now: () => Date.now() + 20 * 60_000 });
+    const treeItems = plan.plan.items.filter((item) => item.runId === "run_lk" && item.action === "remove_tree");
+    assert.deepEqual(treeItems, [], "线系里还有没裁决的子轮：树保留");
+    const parentItem = plan.plan.items.find((item) => item.runId === "run_lk");
+    assert.equal(parentItem.category, "tree_shared");
+    assert.equal(parentItem.reason, "shared_tree_kept");
+    const childItem = plan.plan.items.find((item) => item.runId === child.runId);
+    assert.equal(childItem.reason, "delivery_packaged_undecided", "子轮自己待裁决");
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

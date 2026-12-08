@@ -734,17 +734,34 @@ const QUOTA_EXHAUSTED_SIGNAL = /quota.{0,40}(exhausted|exceeded|depleted|reached
 const LOCAL_RESOURCE_LIMIT_SIGNAL = /\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b.{0,40}\b(?:quota|usage|limit)\b|\b(?:quota|usage|limit)\b.{0,40}\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b/i;
 const RATE_LIMIT_SIGNAL = /too many requests|rate[\s_-]*limit(?:ed|ing)?|\b(?:provider|http|status|response|api|request)\b[^\r\n]{0,32}\b429\b|\b429\b[^\r\n]{0,32}too many requests/i;
 // TD-329: 上游模型满载（2026-11-02 真实转录："Selected model is at capacity."）。
-// 窄匹配：只认 "model is at capacity" 这一说法——"model cache: disk at
-// capacity"、"model context window at capacity" 这类本地或上下文容量措辞
-// 落不进来；没见过的措辞不扩。
-const OVERLOADED_SIGNAL = /\bmodel is (?:currently )?at capacity\b/i;
+// 窄匹配：只认这几类服务端过载说法——"model cache: disk at capacity"、"model
+// context window at capacity" 这类本地或上下文容量措辞落不进来；没见过的措辞不扩。
+// 第 242a 批：Anthropic 的过载报文（claude-code 真实形状 `API Error: 529
+// {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`）
+// 也是上游过载，不是"答了"——三种写法都认：状态码 + 标签、`529 Overloaded`、
+// 报文里的 overloaded_error。
+const OVERLOADED_SIGNAL =
+  /\bmodel is (?:currently )?at capacity\b|\bAPI Error:\s*529\b|\b529[ \t]+Overloaded\b|\boverloaded_error\b/i;
+/**
+ * 一段错误 / 消息文本里的上游容量码（闭集：quota_exhausted | rate_limited |
+ * overloaded）；不是容量类文本 → null。与 diagnoseFailure 的终态容量判定、
+ * 以及"席位的最后一条消息是不是服务端报错"共用同一份信号表（不复制第二份）。
+ * 本地资源额度措辞（磁盘/cgroup/内存）一律不算 provider 容量。
+ *
+ * @param {unknown} value
+ * @returns {"quota_exhausted"|"rate_limited"|"overloaded"|null}
+ */
+export function providerCapacityCodeOfText(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  if (LOCAL_RESOURCE_LIMIT_SIGNAL.test(value)) return null;
+  if (QUOTA_EXHAUSTED_SIGNAL.test(value)) return "quota_exhausted";
+  if (RATE_LIMIT_SIGNAL.test(value)) return "rate_limited";
+  if (OVERLOADED_SIGNAL.test(value)) return "overloaded";
+  return null;
+}
 
 function classifyProviderCapacityCode(error) {
-  if (LOCAL_RESOURCE_LIMIT_SIGNAL.test(error)) return null;
-  if (QUOTA_EXHAUSTED_SIGNAL.test(error)) return "quota_exhausted";
-  if (RATE_LIMIT_SIGNAL.test(error)) return "rate_limited";
-  if (OVERLOADED_SIGNAL.test(error)) return "overloaded";
-  return null;
+  return providerCapacityCodeOfText(error);
 }
 
 function findTerminalProviderError(events, expectedRunId) {

@@ -324,7 +324,7 @@ test("NEXT-10: delivery_continuable——两面 × 未决定/已拒收四句；a
   // MCP 未决定：不含 runId，说"未采纳 + 已采纳不可续"（谱系措辞：子运行自己
   // 不是带 continuable 派发的，它所在的谱系才是）。
   const mcpUndecided = buildNextStep({ surface: "mcp", situation: "delivery_continuable", acceptanceStatus: null });
-  assert.match(mcpUndecided, /^Delivery settled\. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything\. An accepted delivery can no longer be continued\. Verification passed is not acceptance\.$/);
+  assert.match(mcpUndecided, /^Delivery settled\. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything\. Verification passed is not acceptance\.$/);
   assert.ok(!mcpUndecided.includes(RUN_ID), "MCP 面不含 runId");
 
   // MCP 已拒收：拒收版，不再说"未采纳"。
@@ -336,20 +336,23 @@ test("NEXT-10: delivery_continuable——两面 × 未决定/已拒收四句；a
   // 第 137a 批：续修写 CLI 命令 wao runs continue（CLI 有入口了，不再点名 MCP 工具）。
   const cliUndecided = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: RUN_ID, acceptanceStatus: null });
   assert.equal(cliUndecided,
-    `Settled. Delivery awaits the Lead's review: wao runs delivery review ${RUN_ID} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${RUN_ID} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.`);
+    `Settled. Delivery awaits the Lead's review: wao runs delivery review ${RUN_ID} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${RUN_ID} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.`);
   // 76 字符的可续 runId（会审 sol 用 65 字符复现了触顶：改动前 469、改审查命令后
   // 482）——现在整句仍在限内；再长仍照旧抛错（不改上限、不截断 id）。
   const id76 = "run_" + "y".repeat(72);
   const fits76 = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id76, acceptanceStatus: null });
   assert.ok(fits76.length <= NEXT_STEP_MAX_LEN, `${fits76.length} > ${NEXT_STEP_MAX_LEN}`);
   assert.ok(fits76.includes(`wao runs delivery review ${id76} --all.`));
-  // 第 137a 批：runId 触顶长度不短于改前——77 字符仍放得下；b223 起 78 字符
-  // 不再抛错、改走占位 id 降级（边界详钉见 NEXT-26）。
+  // 第 242a 批起这句话短了 43 字符（"已收下的交付不能续接"不再是事实，见 TD-422）：
+  // 77/78 字符的 runId 现在整句仍放得下，不再触顶；更长的仍走占位 id 降级（边界详钉见 NEXT-26）。
   const id77 = "run_" + "y".repeat(73);
   assert.ok(buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: id77, acceptanceStatus: null }).length <= NEXT_STEP_MAX_LEN);
   const id78 = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: "run_" + "y".repeat(74), acceptanceStatus: null });
-  assert.ok(id78.length <= NEXT_STEP_MAX_LEN, `78 字符 runId 降级后仍超限：${id78.length}`);
-  assert.ok(id78.startsWith(LONG_ID_NOTICE) && id78.includes("<runId>"));
+  assert.ok(id78.length <= NEXT_STEP_MAX_LEN, `78 字符 runId 放不下：${id78.length}`);
+  assert.ok(!id78.startsWith(LONG_ID_NOTICE), "78 字符不再触顶");
+  const idLong = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: "run_" + "y".repeat(196), acceptanceStatus: null });
+  assert.ok(idLong.length <= NEXT_STEP_MAX_LEN, `超长 runId 降级后仍超限：${idLong.length}`);
+  assert.ok(idLong.startsWith(LONG_ID_NOTICE) && idLong.includes("<runId>"));
 
   // CLI 已拒收（第 137a 批：续修同样写 CLI 命令）。
   const cliRejected = buildNextStep({ surface: "cli", situation: "delivery_continuable", runId: RUN_ID, acceptanceStatus: "rejected" });
@@ -896,10 +899,10 @@ const GOLDEN = Object.freeze({
   "settled_packaging_failed": "Settled: packaging failed. Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
   "settled_isolation_failed": "Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
   "settled_no_delivery": "Settled. No delivery was requested; collect the result with wao collect run_20261029210000000nextstp. Verification passed is not acceptance.",
-  "continuable_mcp_undecided": "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. An accepted delivery can no longer be continued. Verification passed is not acceptance.",
+  "continuable_mcp_undecided": "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.",
   "continuable_mcp_rejected": "Delivery settled; the Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.",
   "continuable_mcp_empty": "Delivery settled. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.",
-  "continuable_cli_undecided": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue run_20261029210000000nextstp --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.",
+  "continuable_cli_undecided": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue run_20261029210000000nextstp --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.",
   "continuable_cli_rejected": "Settled. The Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, wao runs continue run_20261029210000000nextstp --prompt-file <FILE> can resume the same worker conversation; it checks eligibility before changing anything. Verification passed is not acceptance.",
   "continuable_cli_empty": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. The run's completion was empty (completed_empty): the worker produced no model output, so any delivery from this run carries no new work. If more work is needed, dispatch a new run from the parent delivery commit. Verification passed is not acceptance.",
   "superseded": "Settled. A descendant of this run was already accepted (run_20261029210000000child01); no Lead decision is needed here.",

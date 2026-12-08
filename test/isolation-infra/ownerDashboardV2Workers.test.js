@@ -1522,7 +1522,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   assert.deepEqual(await menuWords("lane"), ["All lanes", "Astra", "Deepseek-flash", "Glm-pro", "Kimi", "Opus", "Sol"]);
   assert.ok(byClass(bare, "wk-ddt").every((n) => n.textContent !== "AI"), "no 'AI' field label: the lane filter is 'Lane'");
   assert.deepEqual(await menuWords("project"), ["All projects", "docs-site", "shop-api"]);
-  assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped"]);
+  assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Expired, never handled"]);
   assert.equal((await menuWords("type")).length, model.TASK_TYPES.length + 1, "All + every type");
   // Clicking writes the filter; All … clears it.
   const actions = recorder();
@@ -3109,9 +3109,11 @@ test("F11 (143b fix 2) a failed run older than the 24h attention window still co
     failure: { category: "provider_error", code: "backend_error" },
   });
   const bodies = await chain(snapshotOf({ runs: [oldFail] }));
-  assert.ok(!JSON.stringify(bodies.attention).includes("run_old_fail"), "fixture: the failure has left the 24-hour attention window, so no item names its event");
+  // 第 242a 批：过了 24 小时窗口的未了结失败进 expired（历史页"过期未处理"），
+  // 它带着自己的终态事件证据——历史页的 Copy ref 仍能指到那个事件号。
+  assert.deepEqual(bodies.attention.expired.map((item) => item.id), ["failed:run_old_fail"], "fixture: the failure is expired, not in the 24-hour wait");
   const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), run: "run_old_fail" } });
-  assert.equal(vm.open.seq, null, "no attention evidence is left to name an event number");
+  assert.equal(vm.open.seq, 90, "the expired item names the terminal event number");
 
   const b = builder("run_old_fail");
   head(b);
@@ -3124,9 +3126,9 @@ test("F11 (143b fix 2) a failed run older than the 24h attention window still co
   assert.equal(panel.ref, "run_old_fail#0090");
   assert.equal(panel.ref, "run_old_fail#0090", "the same reference in both languages (the copied text; it is not drawn any more)");
 
-  // While the detail is still on its way there is no bound fact: the reference stays the bare run number.
+  // While the detail is still on its way, the expired item's evidence already names the event.
   const pending = detail.buildSidebar({ feed: { runId: "run_old_fail", epoch: 1, phase: "loading", body: null, problem: null }, open: vm.open, nowMs: GEN_MS });
-  assert.equal(pending.ref, "run_old_fail");
+  assert.equal(pending.ref, "run_old_fail#0090");
   // A run whose snapshot has no event number at all never invents one.
   const noSeq = await bodyOf({ run: snapRun("run_no_seq"), events: (() => { const e = builder("run_no_seq"); head(e); return e.events; })() });
   assert.equal(noSeq.refSeq, null);

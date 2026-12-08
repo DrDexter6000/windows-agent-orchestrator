@@ -298,7 +298,8 @@ test("M12-1S2-S3: decideRunDelivery recovery-accept admits a failed run only via
 });
 
 // 决定 0101：合格"声明无可跑验证"的 accept 照旧触发上游会话释放。
-test("决定 0101-SVC: accept of a declared-unverifiable delivery still fires sessionRelease once", async () => {
+test("决定 0101-SVC（242a 第 2 轮）: accept of a declared-unverifiable delivery succeeds and no longer fires sessionRelease (reclaim does it)", async () => {
+
   const { dir, runId, transcript } = makeDeliveryTranscript("d0101svc");
   try {
     const ref = {
@@ -321,9 +322,7 @@ test("决定 0101-SVC: accept of a declared-unverifiable delivery still fires se
     });
     assert.equal(result.accepted, true);
     assert.equal(result.event.delivery.verification.status, "unavailable");
-    assert.equal(calls.length, 1, "sessionRelease fired exactly once");
-    assert.equal(calls[0].runId, runId);
-    assert.equal(Array.isArray(calls[0].events), true);
+    assert.equal(calls.length, 0, "收下不再当场释放：工作树与会话留给续接 / worktree reclaim");
   } finally { cleanupDir(dir); }
 });
 

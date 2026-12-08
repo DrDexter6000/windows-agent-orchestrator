@@ -144,6 +144,7 @@ import {
   attributeReply,
   compareFields,
   extractFinalAssistantText,
+  isProviderErrorMessageShape,
   isValidConsultId,
   loadConsultRecord,
 } from "./consultService.js";
@@ -1839,6 +1840,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       consultId,
       createdAt: iso(tsMs(record.createdAt)),
       reviewedRunId: isValidRunId(record.reviewedRunId) ? record.reviewedRunId : null,
+      // 第 242a 批：这一场跟进的是哪一场（--follows；没有就不带这个键）。
+      // 只给失败席位的"已重发"了结用，页面不展示。形状不合的串不当谱系边。
+      ...(typeof record.follows === "string" && isValidConsultId(record.follows) ? { follows: record.follows } : {}),
       // 记录的 Q1 候选原样保留（compareFields 用它们取值）；是不是"结论题"由闭集判。
       q1Candidates: Array.isArray(declared?.Q1)
         ? declared.Q1.filter((value) => typeof value === "string")
@@ -1881,8 +1885,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     for (const seat of seats) {
       let runState = seat.claimsRun ? "missing" : seat.recordedState;
       let q1Value = null;
-      // 有没有收到答复（最终助手文本非空）：与席位运行状态、Q1 各自独立的一项事实；读不到
-      // 席位转录就说不清（null）。"几席已到"= 已到终态且收到答复，由看板详情按这三项算。
+      // 有没有收到答复（第 242a 批第 2 轮）：席位运行 completed，且最终助手文本非空、
+      // 不是整条服务端报错的形状。读不到席位转录就说不清（null）。"几席已到" = 已到终态
+      // 且收到答复，由看板详情按这三项算。正文本身不在这里参与任何判断以外的加工。
       let replied = null;
       if (seat.located !== null && seat.located.availability === "ok") {
         const run = runs.get(seat.runId);
@@ -1894,7 +1899,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
           if (!answer.readable) runState = "missing";
           else {
             q1Value = answer.q1;
-            replied = answer.replied;
+            replied = runState === "completed" && answer.answeredText === true;
           }
         }
       }
@@ -1905,6 +1910,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       projectSlug,
       createdAt: spec.createdAt,
       reviewedRunId: spec.reviewedRunId,
+      // 第 242a 批：跟进关系（只在记录里有 --follows 时出现；旧记录键缺省）。
+      ...(typeof spec.follows === "string" ? { follows: spec.follows } : {}),
       q1Declared,
       declaredFields: spec.declaredFields,
       seats: rows,
@@ -1912,7 +1919,10 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   }
 
   /**
-   * 席位的答复事实（取文与 observeSeatRun 同一个函数）：replied = 最终助手文本非空；
+   * 席位的答复事实（取文与 observeSeatRun 同一个函数）：answeredText = 最终助手文本非空
+   * 且整条不是服务端报错形状（第 242a 批第 2 轮：正文引用报错字样照旧算答复；只有
+   * "整条就是 API Error: … 短报文 / {type:error} JSON" 不算）。运行是否 completed 由
+   * 调用方乘上——缓存只记与转录内容有关的部分；
    * q1 = 记录声明了 Q1 时算出的结论（没声明 → null）。只缓存算出来的值：键是席位转录的
    * 文件身份（签名）+ 记录声明的 Q1 候选；读失败不缓存，下一轮重读。回答原文不留在内存里。
    */
@@ -1925,22 +1935,24 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const cached = nextSeatQ1.get(path) ?? seatQ1.get(path);
     if (cached !== undefined && cached.signature === signature && (q1 === null || cached.q1Key === q1Key)) {
       nextSeatQ1.set(path, cached);
-      return { readable: true, q1: q1 === null ? null : cached.q1, replied: cached.replied };
+      return { readable: true, q1: q1 === null ? null : cached.q1, answeredText: cached.answeredText };
     }
     let text;
     try {
       text = await extractFinalAssistantText(eventsOf(toBytes(await read(path))), { runId: seat.runId, env: {} });
     } catch {
-      return { readable: false, q1: null, replied: null };
+      return { readable: false, q1: null, answeredText: null };
     }
     let value = null;
     if (q1 !== null) {
       const { fieldValues } = compareFields({ seat: attributeReply(text) }, { Q1: q1.candidates });
       value = memberOf(OWNER_CONSULT_Q1_VALUES, fieldValues.Q1?.seat);
     }
-    const replied = text.trim().length > 0;
-    nextSeatQ1.set(path, { signature, q1Key, q1: value, replied });
-    return { readable: true, q1: value, replied };
+    // 第 242a 批第 2 轮：只判"文本还在、并且整条不是服务端报错形状"；正文引用报错字样
+    // 不算没答（审查这类改动的答复几乎必然提到它们）。运行是否 completed 由调用方乘上。
+    const answeredText = text.trim().length > 0 && !isProviderErrorMessageShape(text);
+    nextSeatQ1.set(path, { signature, q1Key, q1: value, answeredText });
+    return { readable: true, q1: value, answeredText };
   }
 
   /**

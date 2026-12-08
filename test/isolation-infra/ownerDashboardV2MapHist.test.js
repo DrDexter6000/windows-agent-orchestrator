@@ -25,6 +25,7 @@ import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import { projectWorkerDetail } from "../../src/application/ownerWorkerDetail.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
+import * as views from "../../src/owner-dashboard/v2/views.js";
 import * as detail from "../../src/owner-dashboard/v2/detail.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import { OWNER_ATTENTION_DECIDE_KINDS } from "../../src/application/ownerAttention.js";
@@ -666,7 +667,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(type.menu.children[0].textContent, "All types");
   assert.deepEqual(type.menu.children.map((n) => n.getAttribute("aria-checked")), ["true", ...Array(7).fill("false")], "unset: the All item is the current one");
   const status = await itemsOf("status")();
-  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped"]);
+  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Expired, never handled"]);
   assert.deepEqual((await itemsOf("project")()).menu.children.map((n) => n.textContent), ["All projects", "shop-api"]);
   const lane = await itemsOf("lane")();
   assert.equal(lane.menu.children[0].textContent, "All lanes");
@@ -1810,4 +1811,51 @@ test("Y4 (238) a landed delivery nobody recorded: the History row says so in the
   // The map draws it nowhere either.
   const pano = workers.buildPano(bodies, { refMs: GEN_MS });
   assert.equal(pano.projects.flatMap((project) => project.tasks).some((task) => task.runId === "run_landed"), false);
+});
+
+// ===== 第 242a 批：过期未处理的失败留在历史页 =====
+
+test("Z1 (242a) an unresolved failure older than 24h stays in History: the row says Expired, never handled in the failure colour, and the status filter finds it", async () => {
+  const HOUR_MS = 3600000;
+  const expiredFail = snapRun("run_expired_fail", {
+    state: "failed", terminal: true, startedAt: ago(30 * HOUR_MS), terminalAt: ago(26 * HOUR_MS),
+    deliveryRequested: false, failure: { category: "provider_capacity", code: "overloaded" },
+  });
+  const freshFail = snapRun("run_fresh_fail", {
+    state: "failed", terminal: true, startedAt: ago(2 * HOUR_MS), terminalAt: ago(HOUR_MS),
+    deliveryRequested: false, failure: { category: "provider_error", code: "backend_error" },
+  });
+  const bodies = await chain(snapshotOf({ runs: [expiredFail, freshFail] }));
+  assert.deepEqual(bodies.attention.expired.map((item) => [item.id, item.kind, item.state]), [
+    ["failed:run_expired_fail", "failed", "open"],
+  ]);
+  assert.deepEqual(bodies.attention.anomalies.map((item) => item.id), ["failed:run_fresh_fail"], "等主控处理照旧只列 24 小时内的");
+  assert.ok(bodies.workers.workers.some((row) => row.runId === "run_expired_fail"), "过期未处理的运行仍在 /api/workers 默认范围里");
+
+  const all = workers.buildWorkers(
+    { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
+    { refMs: GEN_MS, view: workers.emptyView() },
+  );
+  const entry = all.finished.entries.find((item) => item.card !== null && item.card.runId === "run_expired_fail");
+  assert.ok(entry !== undefined, "历史列表里有一行");
+  const card = entry.card;
+  assert.deepEqual([card.tone, card.mark], ["bad", "wk.status.expired"], "失败色 + 过期未处理的标记");
+  assert.deepEqual(card.voice, ["wk.out.failed", "wk.status.expired"]);
+  // 中英两套措辞（同一份 state 词表）。
+  assert.match(i18n.t("en", card.mark), /Expired, never handled/);
+  assert.equal(i18n.t("zh", card.mark), "过期未处理");
+  const words = views.taskVoiceOf(entry, "en");
+  assert.match(words, /Failed · Expired, never handled/, "历史行的字面标记");
+
+  // 筛选按这个标记（与现有 status 筛选同一做法）：expired 只找它，failed 只找 24 小时内的那次失败。
+  const filteredExpired = workers.buildWorkers(
+    { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
+    { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } },
+  );
+  assert.deepEqual(filteredExpired.sequence, ["run_expired_fail"]);
+  const filteredFailed = workers.buildWorkers(
+    { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
+    { refMs: GEN_MS, view: { ...workers.emptyView(), status: "failed" } },
+  );
+  assert.deepEqual(filteredFailed.sequence, ["run_fresh_fail", "run_expired_fail"], "failed 照旧找所有失败；expired 再加一层「没人处理过」");
 });

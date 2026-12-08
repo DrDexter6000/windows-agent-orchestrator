@@ -1510,7 +1510,7 @@ test("U-12: 可续未决定交付收口 → 终行与 JSON 的 nextStep 用 deli
     assert.equal(
       r.outLines[3],
       // 第 137a 批：CLI 面的续修提示写 CLI 命令 wao runs continue（不再点名 MCP 工具）。
-      `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.`,
+      `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.`,
     );
     // JSON 面：键序 {settled,runId,state,settlement,delivery,nextStep}，nextStep 同款。
     const j = await runWaitSettled({ dir, runId, asJson: true });
@@ -1522,7 +1522,7 @@ test("U-12: 可续未决定交付收口 → 终行与 JSON 的 nextStep 用 deli
     });
     assert.equal(parsed.settlement.reason, "delivery_settled");
     assert.match(parsed.nextStep, new RegExp(`wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation`));
-    assert.match(parsed.nextStep, /An accepted delivery cannot be continued\. Verification passed is not acceptance\.$/);
+    assert.match(parsed.nextStep, /it checks eligibility first\. Verification passed is not acceptance\.$/);
   } finally {
     cleanupDir(dir);
   }
@@ -2229,7 +2229,7 @@ test("U-23: 真正的续修子交付带一个坏路径 → 路径投影不成立
       `Run: ${CHILD} (completed)`,
       "Settlement: settled (delivery_settled; verification passed)",
       LAND_LINE,
-      `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${CHILD} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${CHILD} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.`,
+      `Next step: Settled. Delivery awaits the Lead's review: wao runs delivery review ${CHILD} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${CHILD} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.`,
     ]);
     const parsed = JSON.parse((await runWaitSettled({ dir, runId: CHILD, asJson: true })).out);
     assert.deepEqual(Object.keys(parsed), ["settled", "runId", "state", "settlement", "land", "nextStep"], "没有 delivery 键，land 照给");

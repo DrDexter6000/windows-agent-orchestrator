@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   sessionIdFromEvents,
   releaseOutcomeEvent,
+  releaseUpstreamSessionForRun,
   makeAcceptedSessionRelease,
 } from "../../src/application/upstreamSessionRelease.js";
 import { decideRunDelivery } from "../../src/application/runDelivery.js";
@@ -139,9 +140,9 @@ test("TD-250 A1b: 能力缺席/无会话/未知 agent/注册表故障 → 零事
   assert.equal(appended.length, 0);
 });
 
-// ===== decideRunDelivery 触发合同 =====
+// ===== 第 242a 批第 2 轮（TD-422）：验收不再触发释放；释放挪到回收 =====
 
-test("TD-250 A1b: decide accepted → sessionRelease 恰触发一次并拿到 events/transcript；rejected → 零触发", async () => {
+test("第 242a 批第 2 轮: decide accepted / rejected 都不触发任何释放——收下只落裁决事实，工作树与会话留给续接和 reclaim", async () => {
   const mkTranscript = (decisionResult) => {
     const appended = [];
     return {
@@ -163,34 +164,39 @@ test("TD-250 A1b: decide accepted → sessionRelease 恰触发一次并拿到 ev
       reason: "ok",
       readTranscriptFn: async () => events,
       transcriptFactory: async () => transcript,
-      sessionRelease: async (input) => { calls.push({ decision, hasEvents: Array.isArray(input.events), sameTranscript: input.transcript === transcript }); return true; },
+      // 旧装配面即使还传这个键，也不得被调用（函数签名已不再接受）。
+      sessionRelease: async () => { calls.push(decision); return true; },
     });
     return { res, appended };
   };
   const ok = await run("accepted", { accepted: true, event: { type: "run.delivery_accepted" } });
   assert.equal(ok.res.accepted, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].decision, "accepted");
-  assert.equal(calls[0].hasEvents, true);
-  assert.equal(calls[0].sameTranscript, true);
   const rej = await run("rejected", { accepted: true, event: { type: "run.delivery_rejected" } });
   assert.equal(rej.res.accepted, true);
-  assert.equal(calls.length, 1, "rejected 永不触发释放");
+  assert.deepEqual(calls, [], "验收路径零释放调用");
+  assert.deepEqual([...ok.appended, ...rej.appended], [], "验收路径零释放事件");
 });
 
-test("TD-250 A1b: 释放抛错被吞——验收结果原样返回、不污染返回值", async () => {
-  const transcript = {
-    async tryAppendDecision() { return { accepted: true, event: { type: "run.delivery_accepted" } }; },
-    async append() { throw new Error("must not reach append on throw path"); },
-  };
-  const res = await decideRunDelivery({
-    runId: "run_td250_a1b2",
-    runDir: "/runs",
-    decision: "accepted",
-    reason: "ok",
-    readTranscriptFn: async () => [{ type: "session.created", backendSessionId: "s", agentId: "kimi", seq: 1 }],
-    transcriptFactory: async () => transcript,
-    sessionRelease: async () => { throw new Error("network down"); },
+test("第 242a 批第 2 轮: releaseUpstreamSessionForRun——回收期能力在场+有会话 → 恰一事件；无会话/无能力/没注册表 → 零事件", async () => {
+  const appended = [];
+  const transcript = { async append(type, payload) { appended.push({ type, payload }); } };
+  const events = [{ type: "session.created", backend: "kimi-web", backendSessionId: "session_reclaim", agentId: "kimi", seq: 1 }];
+  const registryFn = async () => ({ getAgent: (id) => (id === "kimi" ? { id: "kimi", backend: "kimi-web" } : (() => { throw new Error("Unknown agent"); })()) });
+  const capable = { supportsSessionRelease: true, async releaseSession() { return { outcome: "deleted" }; } };
+  const out = await releaseUpstreamSessionForRun({
+    runId: "run_reclaim", agentId: "kimi", events, transcript,
+    registryPath: "/r.json", readRegistryFn: registryFn, backendForFn: () => capable,
   });
-  assert.equal(res.accepted, true, "best-effort：释放失败绝不改写验收事实");
+  assert.deepEqual([out.released, out.outcome], [true, "deleted"]);
+  assert.deepEqual(appended, [{ type: "run.upstream_session_deleted", payload: { backendSessionId: "session_reclaim" } }]);
+
+  const noEvent = async (input) => {
+    const got = await releaseUpstreamSessionForRun({ runId: "r", agentId: "kimi", events, transcript, registryPath: "/r.json", readRegistryFn: registryFn, backendForFn: () => capable, ...input });
+    return got.released;
+  };
+  assert.equal(await noEvent({ agentId: "unknown" }), false, "信封 agentId 不可用：不猜");
+  assert.equal(await noEvent({ events: [] }), false, "没有 session.created：零事件");
+  assert.equal(await noEvent({ backendForFn: () => ({ supportsSessionRelease: false }) }), false, "后端没有能力：零事件");
+  assert.equal(await noEvent({ registryPath: "" }), false, "没配置注册表：零事件");
+  assert.equal(appended.length, 1, "失败/跳过都不写事件");
 });

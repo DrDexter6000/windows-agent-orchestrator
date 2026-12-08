@@ -1,23 +1,18 @@
 // src/application/upstreamSessionRelease.js
 //
 // TD-250（A1b，决定 0056，2026-10-10）+ TD-251（W1b，决定 0057，2026-10-11）：
-// delivery 验收（run.delivery_accepted）后的线系卫生——**两件独立释放**：
-//   Part A 上游会话（0056）：accepted=线系不可变（runContinue parent_accepted
-//     拒项）⇒ 会话可证不可续 ⇒ best-effort :delete（能力位门控）。
-//   Part B 线系 worktree（0057，会审 consult_202610110709306023ro7zi 修正案）：
-//     accepted 后放树。**四道门**（双席反例全收口）：
-//     ①归属/tip 门——git 当前分支 === wao/<runId> 且 HEAD === deliveryCommit
-//       （父候选 undecided 被续接出子轮时树已切 wao/<childRunId> ⇒ not_tip 跳过，
-//       绝不删掉子轮正使用的树——opus/sol 同款反例）；
-//     ②路径证明——目标路径唯一来自本 run 绑定的 run.started.worktreePath，
-//       且 lstat 非符号链接/junction（根是链接时证明不了归属——sol），
-//       且父目录名 === .wao-worktrees（段级、大小写折叠）；
-//     ③独立释放——Part B 不被 Part A 的任何提前返回挡住（无会话/无能力/注册表
-//       故障都只影响 A；两段各自独立 try，一段失败不影响另一段——sol）；
-//     ④事后验证——removeWorktree 恒 resolve 自吞错，成功判定 = existsSync 为假
-//       （"不抛错≠已删除"——opus）；失败记 still_present。
-//     分支保留：git worktree remove 不删 wao/<runId> 分支（accepted commit 可达
-//     性靠它维持——opus）；测试钉住"删树后分支仍在"。
+// delivery 验收后的线系卫生。第 242a 批第 2 轮（TD-422 核心）改了时机：
+//   收下（accept）时**不再当场**回收工作树、也不再释放上游会话——两者统一推迟到
+//   `wao worktree reclaim`（applyWorktreeReclaim 删树，并对真正回收的运行调
+//   releaseUpstreamSessionForRun 释放会话）。这样"收下以后发现小问题可以直接续接
+//   同一 worker"才成立；被 reclaim 过的运行再续接，照旧以 missing_worktree /
+//   no_provider_session 拒绝。
+//   Part A 上游会话（0056）：releaseUpstreamSessionForRun——能力位门控的 best-effort
+//     :delete，结果按下面的事件族写进该运行自己的转录（回收期不再有 transcript 写入
+//     冲突：运行早已终态）。
+//   Part B 线系 worktree（0057）：由 reclaim 的删树阶段承担（其自身仍保留分支，accepted
+//     提交可达性靠 wao/<runId> 分支维持）。makeAcceptedSessionRelease 保留为旧实现
+//     （事件合同可复用），生产路径不再接线。
 //
 // 事件族（一果一名，两 Part 共用命名空间；信封只投影标签）：
 //   会话：run.upstream_session_deleted / _already_gone / _delete_skipped{reason} /
@@ -160,11 +155,67 @@ export function worktreeReleaseVerdict({
 }
 
 /**
- * 构造验收路径的线系释放函数（decideRunDelivery 的可选依赖；两件独立）。
- * 返回 async ({ runId, agentId, events, transcript, deliveryCommit }) =>
- *   { session: boolean, worktree: string }——session=true 写了恰一条会话事件；
- *   worktree ∈ {"none","released","already_gone","skipped_not_tip",
- *   "skipped_unproven_path","failed"}（各对应恰一条树事件；"none"=零事件）。
+ * 一次上游会话释放（TD-250 A1b 的 Part A，第 242a 批第 2 轮起**只由回收调用**）：
+ * 读注册表条目 → 后端能力门（supportsSessionRelease）→ releaseSession → 把闭集结果
+ * 以恰一条事件写进该运行自己的转录。
+ *
+ * 收下（accept）路径不再调用它：收下时不放树、不删会话，统一推迟到
+ * `wao worktree reclaim`（applyWorktreeReclaim 对每个真正回收的 runId 调本函数）。
+ *
+ * @param {object} input
+ * @param {string} input.runId
+ * @param {string|null} input.agentId — 转录信封里的 canonical agentId（unknown/空 → 零事件）
+ * @param {Array<object>} input.events — 该运行的转录快照（取 session.created）
+ * @param {{append: Function}} input.transcript — 该运行转录的写入器（JsonlTranscript）
+ * @param {string} input.registryPath
+ * @param {Function} [input.readRegistryFn]
+ * @param {Function} [input.backendForFn]
+ * @param {object|null} [input.lanesMergeDoc] — 生效车道表（覆盖里的 backend 身份）
+ * @returns {Promise<{released: boolean, outcome: string|null}>}
+ *   released=true 表示恰写了一条会话事件；outcome 是事件语义（deleted / already_gone /
+ *   skipped_busy / failed）；没有会话 / 无能力 / 未配置注册表 → released:false, outcome:null。
+ */
+export async function releaseUpstreamSessionForRun({
+  runId, agentId, events, transcript, registryPath,
+  readRegistryFn = readRegistry, backendForFn = backendFor, lanesMergeDoc,
+}) {
+  const _readRegistry = readRegistryFn ?? readRegistry;
+  const _backendFor = backendForFn ?? backendFor;
+  const sessionId = sessionIdFromEvents(events);
+  if (!sessionId || typeof agentId !== "string" || agentId.length === 0 || agentId === "unknown") {
+    return { released: false, outcome: null };
+  }
+  if (typeof registryPath !== "string" || registryPath.length === 0) return { released: false, outcome: null };
+  let registry = null;
+  try {
+    registry = await _readRegistry(registryPath, lanesMergeDoc);
+  } catch {
+    registry = null;
+  }
+  let agent = null;
+  try {
+    agent = registry?.getAgent?.(agentId) ?? null;
+  } catch {
+    agent = null;
+  }
+  const backend = agent ? _backendFor(agent) : null;
+  if (backend?.supportsSessionRelease !== true || typeof backend?.releaseSession !== "function") {
+    return { released: false, outcome: null };
+  }
+  const res = await backend.releaseSession(agent, sessionId);
+  const { type, payload } = releaseOutcomeEvent(sessionId, res);
+  await transcript.append(type, payload);
+  const outcome = res?.outcome === "deleted" ? "deleted"
+    : res?.outcome === "already_gone" ? "already_gone"
+      : res?.outcome === "skipped_busy" ? "skipped_busy" : "failed";
+  return { released: true, outcome };
+}
+
+/**
+ * 旧的验收期释放工厂（Part A + Part B）。第 242a 批第 2 轮起**生产路径不再接线**：
+ * accept 时不再当场放树/删会话（续接需要它们），释放统一推迟到 `wao worktree reclaim`；
+ * reclaim 用上面的 releaseUpstreamSessionForRun 做会话释放、自己负责删树。本工厂保留
+ * 为同一组事件合同的可复用实现（测试直接钉它），不要在新代码里接线。
  *
  * @param {object} p
  * @param {string} p.registryPath
@@ -179,8 +230,6 @@ export function makeAcceptedSessionRelease({
   registryPath, readRegistryFn, backendForFn, removeWorktreeFn = removeWorktree, gitRev,
   lanesMergeDoc,
 }) {
-  const _readRegistry = readRegistryFn ?? readRegistry;
-  const _backendFor = backendForFn ?? backendFor;
   return async function acceptedSessionRelease({
     runId, agentId, events, transcript, deliveryCommit,
   }) {
@@ -188,28 +237,10 @@ export function makeAcceptedSessionRelease({
 
     // ===== Part A：上游会话（0056 语义，独立 try）=====
     try {
-      const sessionId = sessionIdFromEvents(events);
-      if (sessionId && typeof agentId === "string" && agentId.length > 0 && agentId !== "unknown") {
-        let registry = null;
-        try {
-          registry = await _readRegistry(registryPath, lanesMergeDoc);
-        } catch {
-          registry = null;
-        }
-        let agent = null;
-        try {
-          agent = registry?.getAgent?.(agentId) ?? null;
-        } catch {
-          agent = null;
-        }
-        const backend = agent ? _backendFor(agent) : null;
-        if (backend?.supportsSessionRelease === true && typeof backend?.releaseSession === "function") {
-          const res = await backend.releaseSession(agent, sessionId);
-          const { type, payload } = releaseOutcomeEvent(sessionId, res);
-          await transcript.append(type, payload);
-          out.session = true;
-        }
-      }
+      const released = await releaseUpstreamSessionForRun({
+        runId, agentId, events, transcript, registryPath, readRegistryFn, backendForFn, lanesMergeDoc,
+      });
+      out.session = released.released;
     } catch {
       // Part A 失败不阻断 Part B（sol：独立释放）。
     }

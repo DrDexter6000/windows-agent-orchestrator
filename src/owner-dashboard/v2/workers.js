@@ -28,8 +28,9 @@ const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
 
 /** The type chips: every type the interface knows (All is the unset chip). */
 export const TYPE_CHIPS = Object.freeze([...TASK_TYPES]);
-/** The status chips: going (running or dispatching), waiting for the Lead, done, failed, stopped. */
-export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "failed", "stopped"]);
+/** The status chips: going (running or dispatching), waiting for the Lead, done, failed, stopped, and
+ *  (batch 242a) expired — an unresolved failure older than the 24h window, kept in History. */
+export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "failed", "stopped", "expired"]);
 /** A review seat's verdict: the closed set the server sends. */
 const Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
 /** Open attention kinds that mean "the delivery / review is not settled yet". */
@@ -132,6 +133,9 @@ function matches(row, view, attached = null) {
     } else if (view.status === "decide") {
       // The same question every square asks (runStatusOf.waiting): a decide item hangs on the run.
       if (attached === null || attached.get(row.runId)?.decide !== true) return false;
+    } else if (view.status === "expired") {
+      // Batch 242a: the run carries an unresolved failure older than the 24h window (the expired section).
+      if (attached === null || attached.get(row.runId)?.expired !== true) return false;
     } else if (status !== view.status) return false;
   }
   if (view.health !== null && row.liveness !== view.health) return false;
@@ -193,7 +197,10 @@ const taskKeyOf = (row) => text(row.taskKey) ?? (consultOfRow(row) !== null ? `c
  */
 const rowStatusOf = (row, attachment) => runStatusOf({
   state: row.state, stage: row.stage, liveness: row.liveness,
-  decideAttached: attachment.decide, anomalyKind: attachment.anomalyKind, delivery: deliveryFactsOfRow(row.delivery),
+  decideAttached: attachment.decide, anomalyKind: attachment.anomalyKind,
+  // 242a: a failure older than the window that nobody handled still says so in History.
+  expiredAttached: attachment.expired === true,
+  delivery: deliveryFactsOfRow(row.delivery),
 });
 
 /** `attached`: model.attachmentsOf of the page's attention (the decide / anomaly items hanging on each run). */
@@ -1026,7 +1033,9 @@ export function mapPage(main) {
  */
 export function evidenceSeqFor(attention, runId) {
   let best = null;
-  for (const section of ["decide", "anomalies", "resolved"]) {
+  // 第 242a 批：过期未处理的 failed 事项也带自己的证据事件号——历史页的 Copy ref 照旧
+  // 指向那次失败的终态事件（不是因为没有窗口内事项就退回裸 runId）。
+  for (const section of ["decide", "anomalies", "resolved", "expired"]) {
     for (const item of Array.isArray(attention?.[section]) ? attention[section] : []) {
       for (const entry of isObject(item) && Array.isArray(item.evidence) ? item.evidence : []) {
         if (isObject(entry) && entry.runId === runId && Number.isInteger(entry.seq) && entry.seq > 0 && (best === null || entry.seq > best)) best = entry.seq;

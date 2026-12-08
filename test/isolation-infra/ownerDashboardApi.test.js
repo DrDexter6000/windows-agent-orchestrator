@@ -293,6 +293,7 @@ const EXPECTED_ATTENTION = {
     },
   ],
   resolved: [],
+  expired: [],
 };
 const ALPHA = { slug: "alpha", name: "Alpha" };
 const EXPECTED_WORKERS = {
@@ -478,7 +479,7 @@ test("QUERY: 形状合辙但不存在的项目 → 200 空结果（形状错才 
   const w = await drive(s.handler, { url: "/api/workers?project=nowhere-9", headers: auth(s) });
   assert.deepEqual(jsonOf(w), { status: "ready", generatedAt: NOW_ISO, truncated: false, workers: [] });
   const a = await drive(s.handler, { url: "/api/attention?project=nowhere-9", headers: auth(s) });
-  assert.deepEqual(jsonOf(a), { status: "ready", generatedAt: NOW_ISO, decide: [], anomalies: [], resolved: [] });
+  assert.deepEqual(jsonOf(a), { status: "ready", generatedAt: NOW_ISO, decide: [], anomalies: [], resolved: [], expired: [] });
 });
 
 // =====================================================================
@@ -771,7 +772,7 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.verification), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.acceptance), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[1].failure), ["category", "code"]);
-  assert.deepEqual(sortedKeys(attention), ["anomalies", "decide", "generatedAt", "resolved", "status"]);
+  assert.deepEqual(sortedKeys(attention), ["anomalies", "decide", "expired", "generatedAt", "resolved", "status"]);
   assert.deepEqual(sortedKeys(attention.decide[0]), ["commit", "evidence", "handling", "id", "kind", "projectSlugs", "runIds", "since", "state"], "第 238 批：主控事项带 handling（null = 真在等）");
   assert.deepEqual(sortedKeys(attention.decide[1]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);
   assert.deepEqual(sortedKeys(attention.anomalies[0]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);
@@ -2073,4 +2074,28 @@ test("WIRE FOLLOW-UP: a failure whose retry already started and failed again say
   const body = await getJson(s, "/api/attention");
   assert.deepEqual(sortedKeys(body.anomalies.find((entry) => entry.id === "failed:run_first").followUpRuns[0]), ["runId", "state"]);
   assert.ok(!JSON.stringify(body).includes("SECRET_MARKER"));
+});
+
+test("R2-5b（242a）: /api/workers 先留住过期未处理的行再应用 500 行上限——过期失败不会被截掉", async () => {
+  const PROJECT = { slug: "alpha", name: "Alpha", repo: "available", branchesObservedAt: NOW_ISO, consultRecords: "available", key: WORKSPACE_ROOT };
+  const stale = runRow({
+    runId: "run_stale", state: "failed", startedAt: ago(50 * HOUR), terminalAt: ago(26 * HOUR),
+    deliveryRequested: false, failure: { category: "provider_error", code: "backend_error" },
+  });
+  const many = Array.from({ length: 501 }, (_, i) => runRow({
+    runId: `run_recent_${String(i).padStart(3, "0")}`,
+    startedAt: ago(2 * HOUR + i * 1000),
+    terminalAt: ago(HOUR + i * 1000),
+  }));
+  const snapshot = { generatedAt: NOW_ISO, projects: [PROJECT], runs: [stale, ...many] };
+  const model = { async refresh() {}, snapshot: () => snapshot };
+  const s = makeServer({ readModel: model, nowFn: () => NOW });
+  assert.equal(await s.refreshNow(), "ready");
+  const attention = jsonOf(await drive(s.handler, { url: "/api/attention", headers: auth(s) }));
+  assert.deepEqual(attention.expired.map((item) => item.id), ["failed:run_stale"], "前提：过期失败在事项里");
+  const workers = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
+  assert.equal(workers.truncated, true, "501+ 行确实超帽");
+  assert.equal(workers.workers.length, 500, "行数上限照旧 500");
+  assert.ok(workers.workers.some((row) => row.runId === "run_stale"), "过期未处理的行被先留住，不会被 500 行上限截掉");
+  assert.ok(workers.workers.some((row) => row.attentionIds.includes("failed:run_stale")), "它挂着过期事项的 id");
 });

@@ -336,7 +336,7 @@ test("NS-M9: run_delivery waitMs 收口提前返回——可续未决定 → 可
       assert.equal(parsed.waitReturnedEarly, true, "已收口 → 提前返回");
       assert.equal(parsed.acceptanceStatus, "pending");
       assert.equal(parsed.nextStep,
-        "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. An accepted delivery can no longer be continued. Verification passed is not acceptance.");
+        "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.");
       assert.ok(!parsed.nextStep.includes("run_ns_m9_ok"), "MCP 面不含 runId");
     } finally {
       await client.close(); await server.close();

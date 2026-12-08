@@ -99,11 +99,20 @@
 //     时刻之后完成；多个取最早的那个，resolvedAt = 它的 terminalAt。failed 的"后续"
 //     （解除用的后续成功，与未了结时的 followUp: exists）还要求后续运行在失败运行的
 //     terminalAt 之后才开始（startedAt >= terminalAt）：并发跑着的兄弟运行不算后续。
+//   - redispatched（第 242a 批）：会审失败席位所在的那场会审，有一条 follows 链（传递闭包）
+//     指向它的后续会审，其中同名 agentId 的席位已答复（replied）且其运行 completed、结束在
+//     这次失败之后。按"已经重发过并且答上了"了结（看板显示"已重发"）；第一个成功的后续
+//     取最早完成的那个作证据。还在跑 / 又失败了 / 换了席位的跟进轮都不算。
 //   - lineage_closed（第 238 批）：主控关掉了这条谱系——根转录里有 run.lineage_closed
 //     （`wao runs lineage-close`），谱系里各运行的 failed 事项了结，resolvedAt = 那条事件
 //     的时间（根的运行 id 作证据）。只用于 failed；席位自己就是谱系根时同样适用。
 //   同一事项多种解除并存时按上面的先后取第一种（lineage_closed 排最后）。
 //   awaiting_decision 只认 decided 与 superseded；consult_split 不认 reverify_passed。
+//
+// 第 242a 批：过期未处理（expired）——未了结、又过了 24 小时窗口的 failed 事项不再凭空
+// 消失：它们进返回值的 expired 栏（不进 decide / anomalies，也不计入 counts），历史页据此
+// 在对应运行行上标"过期未处理"（并可筛出）。"等主控处理"一栏照旧只列 24 小时内的；
+// 窗口内已了结的照旧只进 resolved。终态时刻读不出的既不成立、也不当作过期（说不清年龄）。
 //
 // unknown 的来历（都不是"已了结"，也都不带 resolvedAt / resolution）：
 //   - 交付类事项（awaiting_decision 除外，它本来就要求待裁决）：delivery.acceptance.status
@@ -142,9 +151,11 @@
 //
 // 同源的两个选择函数（接口的 DTO 白名单在服务层，这里只管范围与排序）：
 //   - selectOwnerWorkers：Workers 页的默认范围 = 非终态 ∪ 挂着 open / unknown 交付或会审
-//     事项的运行 ∪ 终态时刻在 24 小时内的；按 startedAt 倒序（读不到的排最后）。
+//     事项的运行 ∪ 挂着过期未处理 failed 事项的运行（第 242a 批）∪ 终态时刻在 24 小时内的；
+//     按 startedAt 倒序（读不到的排最后）。
 //     "挂着的事项"只算未了结的（额度、失败事项也算挂着）；"把运行带进范围"只算交付或会审
-//     事项。给了 project 时，attentionIds 只列 projectSlugs 含该项目的未了结事项——与
+//     事项与过期的失败事项（历史页要能标"过期未处理"）。给了 project 时，attentionIds 只列
+//     projectSlugs 含该项目的未了结事项——与
 //     /api/attention?project=X 同一筛选，不会"有 id 查不到"。卡片标题：续修运行
 //     （lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作副标题；根不在快照里
 //     （或根没有标题）就只用本轮标题。每行另带 taskKey（这一行属于哪件事，页面据此"一件事
@@ -160,6 +171,9 @@
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { OWNER_CONSULT_Q1_VALUES, OWNER_LIVENESS_VALUES } from "./ownerReadModel.js";
+// 第 242a 批：会审失败席位被"跟进的一轮成功作答"了结（已重发）——follows 链的传递
+// 闭包与 lead_preflight 的失败会审一行共用 consultFailures.js 的同一份派生。
+import { consultFailureVerdict, consultFollowsDescendants } from "./consultFailures.js";
 import { TERMINAL_STATES } from "../transcript.js";
 
 /** 等裁决：交付收口后待裁决超过这么久才列（待校准）。 */
@@ -188,7 +202,11 @@ export const OWNER_ATTENTION_ANOMALY_KINDS = Object.freeze(["failed", "silent", 
 /** 事项种类的闭集 = decide 栏的 + anomalies 栏的（quota_exhausted 两栏都有，只算一种）。 */
 export const OWNER_ATTENTION_KINDS = Object.freeze([...new Set([...OWNER_ATTENTION_DECIDE_KINDS, ...OWNER_ATTENTION_ANOMALY_KINDS])]);
 export const OWNER_ATTENTION_STATES = Object.freeze(["open", "unknown", "resolved"]);
-export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze(["decided", "superseded", "reverify_passed", "later_success", "lineage_closed"]);
+export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze([
+  "decided", "superseded", "reverify_passed", "later_success", "lineage_closed",
+  // 第 242a 批：会审失败席位被跟进的一轮成功作答（看板原因写"已重发"）。
+  "redispatched",
+]);
 /** failed 事项的后续：exists 有链到它的后续运行（followUpRuns 带各自当前状态）；none 有证据表明没有；unknown 证据不足。 */
 export const OWNER_ATTENTION_FOLLOW_UPS = Object.freeze(["exists", "none", "unknown"]);
 /** followUpRuns 至多带这么多个（最近开始的，按开始先后，最新的在最后）。 */
@@ -437,10 +455,11 @@ function emptyCounts() {
  *
  * @param {object} snapshot — ownerReadModel.snapshot({ now }) 的返回值
  * @param {{now: number}} options — 与出那份快照同一个 now（epoch ms）
- * @returns {{decide: object[], anomalies: object[], resolved: object[], counts: object}}
+ * @returns {{decide: object[], anomalies: object[], resolved: object[], expired: object[], counts: object}}
  *   decide / anomalies 只含未了结的（open 与 unknown），各按 since 从早到晚；resolved 是
- *   各类里 state === resolved 且 resolvedAt 在 24 小时内的，按 resolvedAt 倒序。
- *   counts 另有 projects：按 slug 码元序的数组，每项 { slug, …与全局相同的计数字段 }。
+ *   各类里 state === resolved 且 resolvedAt 在 24 小时内的，按 resolvedAt 倒序；
+ *   expired（第 242a 批）是过了 24 小时窗口仍未了结的 failed 事项（不进前两栏与计数），
+ *   按 since 从早到晚。counts 另有 projects：按 slug 码元序的数组，每项 { slug, …与全局相同的计数字段 }。
  */
 export function deriveOwnerAttention(snapshot, { now } = {}) {
   requireNow(now);
@@ -452,6 +471,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   // 第 238 批：这两栏在补"主控在处理"时整份重建（已落地的主控事项不留下），所以是 let。
   let decide = [];
   let anomalies = [];
+  /** 第 242a 批：过了 24 小时窗口、仍未了结的 failed 事项（只有历史页列它们）。 */
+  let expired = [];
   const counts = emptyCounts();
   // slug → { slug, …计数字段 }。快照的项目行先各建一份（没有运行的也如实是 0）。
   const projectCounts = new Map();
@@ -480,6 +501,63 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
 
   /** 额度观测分组：kind + 车道键 → { kind, laneKey, observations: [{ run, atMs }] }。 */
   const capacityGroups = new Map();
+  // 第 242a 批：失败席位 → 它所在的那场会审；follows 链的传递闭包（"已重发"了结用）。
+  const consultById = new Map();
+  const consultOfSeatRun = new Map();
+  for (const consult of consults) {
+    const consultId = text(consult?.consultId);
+    if (consultId !== null && !consultById.has(consultId)) consultById.set(consultId, consult);
+    for (const seat of Array.isArray(consult?.seats) ? consult.seats : []) {
+      if (typeof seat?.runId === "string" && !consultOfSeatRun.has(seat.runId)) {
+        consultOfSeatRun.set(seat.runId, { consult, seat });
+      }
+    }
+  }
+  const consultDescendants = consultFollowsDescendants(consults);
+  /**
+   * 第 242a 批：失败席位所在会审的**成功跟进轮**——follows 链（传递闭包，环已排除）里
+   * 有一场后发会审，其中同名 agentId 的席位已答复（replied），其绑定运行 completed 且
+   * 在这次失败之后才结束；多个取最早。判定本体是 consultFailures.consultFailureVerdict
+   * （与 lead_preflight 共用同一份时间先后 + 谱系关闭条件）。成立时按 redispatched
+   * （"已重发"）了结；谱系关闭那一支照旧由下面自己的 lineageClosed 表示。
+   */
+  const redispatchSuccessOf = (run, failedAtMs) => {
+    const origin = consultOfSeatRun.get(run.runId);
+    if (origin === undefined) return null;
+    const originId = text(origin.consult?.consultId);
+    const seatAgent = text(origin.seat?.agentId);
+    const later = originId === null ? undefined : consultDescendants.get(originId);
+    if (seatAgent === null || later === undefined) return null;
+    const followUps = [];
+    for (const laterId of later) {
+      const consult = consultById.get(laterId);
+      if (consult === undefined) continue;
+      for (const seat of Array.isArray(consult.seats) ? consult.seats : []) {
+        if (text(seat?.agentId) !== seatAgent) continue;
+        const seatRun = runsById.get(text(seat?.runId));
+        if (seatRun === undefined) continue;
+        followUps.push({
+          runId: seatRun.runId,
+          completed: seatRun.state === "completed",
+          answered: seat.replied === true,
+          terminalAtMs: msOf(seatRun.terminalAt),
+          terminalAt: text(seatRun.terminalAt),
+          terminalSeq: seatRun.terminalSeq,
+        });
+      }
+    }
+    const verdict = consultFailureVerdict({
+      failedAtMs,
+      followUps,
+      lineageClosedAt: text(run.lineageClosedAt),
+    });
+    if (verdict === null || verdict.resolution !== "redispatched") return null;
+    return {
+      resolution: "redispatched",
+      resolvedAt: verdict.resolvedAt,
+      evidence: evidenceOf(verdict.runId, verdict.resolvedAt, verdict.seq),
+    };
+  };
   // 额度事项落栏：quota_exhausted 值得拿主意（decide）；限流 / 上游过载是异常（anomalies）。
   const capacityListFor = (kind) => (kind === "quota_exhausted" ? decide : anomalies);
   /** quota_exhausted 在异常栏里的镜像件（不进 resolved，不重复列已了结）。 */
@@ -594,6 +672,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       const success = failedAtMs === null
         ? null
         : earliestSuccess(runs, (other) => isLaterFollowUp(other, run, failedAtMs), failedAtMs);
+      // 第 242a 批：失败席位被跟进的一轮成功作答 → "已重发"（redispatched）。
+      const redispatch = redispatchSuccessOf(run, failedAtMs);
       const acceptance = delivery?.acceptance ?? null;
       // 第 238 批：主控关掉了这条谱系（根转录里的 run.lineage_closed）→ failed 事项了结，
       // resolvedAt 取那条事件的时间。已有解除方式（后续成功、裁决）先说话，它排最后。
@@ -607,20 +687,23 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
         };
       const resolution = success !== null
         ? success
-        : isDecided(acceptance) ? decisionOf(run.runId, acceptance) : lineageClosed;
-      const listed = resolution === null
-        ? withinWindow(failedAtMs, now, OWNER_ATTENTION_WINDOW_MS)
-        : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
-      if (listed) {
+        : redispatch !== null ? redispatch : isDecided(acceptance) ? decisionOf(run.runId, acceptance) : lineageClosed;
+      // 第 242a 批：未了结、又过了 24 小时窗口的 failed 事项不再悄悄消失——进历史页
+      // 的"过期未处理"（expired），"等主控处理"一栏照旧只列窗口内的。终态时刻读不出
+      // 的既不成立也不当过期的（说不清年龄）。
+      const insideWindow = withinWindow(failedAtMs, now, OWNER_ATTENTION_WINDOW_MS);
+      const outsideWindow = failedAtMs !== null && !insideWindow;
+      const listed = resolution === null ? insideWindow : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
+      const extra = {
         // 失败原因只给闭集码；快照里没有这一项（读不出的运行）就是 null。
-        const extra = {
-          failure: run.failure === null || run.failure === undefined ? null : { category: text(run.failure.category), code: text(run.failure.code) },
-        };
+        failure: run.failure === null || run.failure === undefined ? null : { category: text(run.failure.category), code: text(run.failure.code) },
+      };
+      const item = () => {
         if (resolution === null) {
           // followUp 只对未了结的失败有意义：见 followUpsOf（有后续 / 有证据没有后续 / 证据不足）。
           Object.assign(extra, followUpsOf(runs, run, failedAtMs, censusComplete));
         }
-        anomalies.push(makeItem({
+        return makeItem({
           id: `failed:${run.runId}`,
           kind: "failed",
           state: "open",
@@ -628,7 +711,12 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
           projectSlugs: projectSlugsOf(slugOf(run)),
           since: text(run.terminalAt),
           evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
-        }, resolution, extra));
+        }, resolution, extra);
+      };
+      if (listed) {
+        anomalies.push(item());
+      } else if (resolution === null && outsideWindow) {
+        expired.push(item());
       }
     }
 
@@ -868,7 +956,10 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   }
 
   counts.projects = [...projectCounts.values()].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  return { decide: pendingDecide, anomalies: pendingAnomalies, resolved, counts };
+  // 第 242a 批：过期未处理的 failed 事项——不进 decide / anomalies（"等主控处理"只列
+  // 24 小时内的），也不进 counts；只看它在不在历史页（标"过期未处理"）。
+  expired = expired.slice().sort(bySince);
+  return { decide: pendingDecide, anomalies: pendingAnomalies, resolved, expired, counts };
 }
 
 // ===== Workers 默认范围与车道汇总 =====
@@ -983,7 +1074,7 @@ export function ownerTaskKey(run, runsById, snapshot) {
  * @returns {Array<{run: object, laneKey: string|null, title: string|null, subtitle: string|null,
  *   attentionIds: string[], consult: {groupId: string, seatsIn: number, seatsTotal: number,
  *   finished: boolean, q1: string|null}|null, taskKey: string, reviewOf: string|null}>}
- *   attentionIds 是该运行挂着的未了结事项的 id（先 decide 后 anomalies，各按列表顺序；给了
+ *   attentionIds 是该运行挂着的未了结事项的 id（先 decide 后 anomalies、最后 expired，各按列表顺序；给了
  *   project 时只列 projectSlugs 含该项目的事项，与 /api/attention?project=X 一致）；
  *   consult 是这个运行（当会审席位时）所在会审组的摘要：groupId 是 <项目 slug>:<consultId>，
  *   seatsIn 是几席已到（consultSeatsArrived 口径：已到终态且收到答复），seatsTotal 是总席数，
@@ -1007,6 +1098,17 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
       if (list === undefined) attached.set(runId, [item.id]);
       else list.push(item.id);
       if (DELIVERY_CONSULT_KINDS.has(item.kind)) flagged.add(runId);
+    }
+  }
+  // 第 242a 批：过期未处理的 failed 事项也把它的运行带进列表（历史页要有一行可标
+  // "过期未处理"）；同样的项目筛选。
+  for (const item of Array.isArray(attention.expired) ? attention.expired : []) {
+    if (project !== null && !item.projectSlugs.includes(project)) continue;
+    for (const runId of item.runIds) {
+      const list = attached.get(runId);
+      if (list === undefined) attached.set(runId, [item.id]);
+      else list.push(item.id);
+      flagged.add(runId);
     }
   }
   const consultOf = consultBySeatRun(snapshot);

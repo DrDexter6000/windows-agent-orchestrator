@@ -2313,7 +2313,7 @@ test("会审：Q1 两席一致、分裂、一席缺结论、一席转录读不�
       { agentId: "seat_a4", runId: "run_seat_a4", runState: "completed", q1: "PASS", replied: true },
       { agentId: "seat_b4", runId: "run_seat_b4", runState: "missing", q1: null, replied: null }, // 转录读不出：有没有答复说不清
       { agentId: "seat_c4", runId: "run_seat_c9", runState: "missing", q1: null, replied: null }, // 本运行目录里没有
-      { agentId: "seat_d4", runId: "run_seat_d4", runState: "running", q1: "FIX_FIRST", replied: true }, // 还在跑：给当下的观察
+      { agentId: "seat_d4", runId: "run_seat_d4", runState: "running", q1: "FIX_FIRST", replied: false }, // 还在跑：Q1 照给当下的观察；没正常完成 → 不算已答
     ]);
     assert.deepEqual(consultOf(snap, "consult_20261124120000000eeeeee"), {
       consultId: "consult_20261124120000000eeeeee", projectSlug: s.alpha.slug, createdAt: null, reviewedRunId: null,

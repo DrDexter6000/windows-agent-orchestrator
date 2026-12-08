@@ -78,6 +78,10 @@ import { loadLanesConfig } from "../dispatchResolution.js";
 // 状态、.wao-worktrees/ 运行树、同项目时的收件箱未处理条数。只读收集器在
 // leadOpenItems.js；这里只消费行（advisory，不动 checkStatus/complete）。
 import { collectLeadOpenItems } from "./leadOpenItems.js";
+// 第 242a 批：最近 24 小时里有失败席位、又没有成功跟进的会审——每场一行 open item
+// （consultId、失败席位与原因码、重发/关掉两条命令）。同一份失败派生也给看板的
+// "已重发"了结用（consultFailures.js）。
+import { collectConsultFailureOpenItems } from "./consultFailures.js";
 // TD-341（第 89 批 C2）：疑似死掉的运行的 runner 缺席证明——候选来自 listRuns
 // 的同一次扫描（unresolved 候选），逐个串行做前置筛选 + 证明；成立的汇成一条
 // `open item: ` 观察行（与决定 0113 同口径）。证明 deps 由调用面注入（非 null 即开）。
@@ -349,6 +353,13 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   (same discipline as the lanes profiles section); returned `open item: `
  *   lines are pushed into observations under the 64-line cap. Facts only —
  *   never checkStatus/warnings/complete; a throw omits the whole section.
+ * @param {Function} [input.consultFailuresFn] — 第 242a 批：injectable failed-consult
+ *   collector (defaults to collectConsultFailureOpenItems — reads the workspace's
+ *   .wao/runs/consults records and seat transcripts read-only). Same discipline as
+ *   openItemsFn: bound + non-worker context only; each line is one consult with failed
+ *   seats and no successful follow-up round (consultId, failed seats + reason code,
+ *   and the resend / lineage-close commands). Facts only — never
+ *   checkStatus/warnings/complete; a throw omits the whole section.
  * @param {object} [input.runnerGoneDeps] — TD-341: runner-absence proof deps
  *   (a non-null object opts the section IN — readers default to the settle
  *   implementations; the MCP adapter passes an object, tests inject stub
@@ -382,6 +393,10 @@ export async function aggregateLeadPreflight({
   workerContextFn,
   countProjectBucketsFn,
   openItemsFn,
+  // 第 242a 批：会审失败项收集器注入缝（缺省 collectConsultFailureOpenItems）。
+  // 与 open items 同一纪律：只在工作区已绑定且不在 worker 上下文时调用；
+  // 读不出整段省略，绝不把"读不出"说成"没有失败会审"。
+  consultFailuresFn,
   runnerGoneDeps,
   runnerGoneCache,
   runnerGoneProbeFn,
@@ -850,6 +865,25 @@ export async function aggregateLeadPreflight({
         runDir,
       });
       for (const line of (Array.isArray(openItemLines) ? openItemLines : [])) {
+        if (observations.length >= 64) break;
+        if (typeof line === "string" && line.length > 0) observations.push(line);
+      }
+    }
+  } catch {
+    // 读不出 → 整段省略（advisory 纪律；绝不影响 preflight 其余部分）。
+  }
+
+  // --- Section 5d（第 242a 批）：failed-panel consults（advisory, read-only, independent）---
+  // 最近 24 小时里有失败席位、又没有成功跟进的会审：每场一行（consultId、失败席位与
+  // 原因码、只重发失败席位 / 关掉席位谱系两条命令）。与 open items 同一纪律——只在
+  // 工作区已绑定且不在 worker 上下文时调用；读不出整段省略。facts only：不进
+  // checkStatus、不影响 complete。
+  try {
+    const consultContextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
+    if (workspace && workspace.bound && consultContextFn() == null) {
+      const fn = typeof consultFailuresFn === "function" ? consultFailuresFn : collectConsultFailureOpenItems;
+      const lines = await fn({ authorizedWorkspaceRoot: workspaceBinding.root, runDir });
+      for (const line of (Array.isArray(lines) ? lines : [])) {
         if (observations.length >= 64) break;
         if (typeof line === "string" && line.length > 0) observations.push(line);
       }

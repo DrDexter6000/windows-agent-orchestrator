@@ -15,7 +15,7 @@ import { isValidRunId } from "../delivery.js";
 import { renderErrorText } from "../safeText.js";
 import { createSecretRedactor } from "../secretRedaction.js";
 // TD-250（A1b，决定 0056）：验收后线系上游会话卫生（kimi-web 能力位门控）。
-import { makeAcceptedSessionRelease } from "../application/upstreamSessionRelease.js";
+
 // M9-6A: delivery query/decision delegated to shared application services.
 // M11-10: readiness/wait delegated to the SAME shared service the MCP tool uses.
 import {
@@ -937,8 +937,8 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
   }
 
   // Delegate to shared service — tryAppendDecision does in-lock validation.
-  // TD-250（A1b，决定 0056）：accepted 后 best-effort 释放线系上游会话——注册表
-  // 路径与同文件其它读点同源（config.registry ?? config/agents.json）。
+  // 第 242a 批第 2 轮（TD-422）：accepted 不再当场放树/删上游会话——续接需要保留它们，
+  // 释放与回收统一推迟到 `wao worktree reclaim`。
   // B92：accept 被 verification_failed 拒时，在既有报错输出（顶层 catch 的
   // renderErrorText，这里逐字复刻）之后多打一行固定提示——指向验证失败采纳
   // 协议（已带自己的修正合入其内容的登记出口）。续修 3：只在**有效**验证状态
@@ -947,17 +947,7 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
   // 不把 Lead 引去手工采纳。别的拒因照旧原样上抛。
   let result;
   try {
-    result = await decideRunDelivery({
-      runId,
-      runDir,
-      decision,
-      reason,
-      sessionRelease: makeAcceptedSessionRelease({
-        registryPath: resolve(config.registry ?? "config/agents.json"),
-        // b158a 修复一：交付采纳后的会话释放取生效条目（一次恰一份表）。
-        lanesMergeDoc: lanesDocForCall({}, config, config?.loadLanesConfigFn),
-      }),
-    });
+    result = await decideRunDelivery({ runId, runDir, decision, reason });
   } catch (err) {
     if (decision === "accepted"
       && classifyDeliveryDecisionRejection(err) === "verification_failed"

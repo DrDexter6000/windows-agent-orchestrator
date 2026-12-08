@@ -618,10 +618,32 @@ const READ_MODEL_ROUTES = new Map([
     keys: ["project"],
     payload: ({ pub, project, status, runsById }) => {
       const rows = selectOwnerWorkers(pub.snapshot, pub.attention, { now: pub.now, project });
+      // 第 242a 批第 2 轮（sol 可选 2）：过期未处理的运行在行数上限之前先留住——它们本来
+      // 在默认顺序里（按 startedAt 倒序）最老，500 行帽会先把它们截掉，历史页的
+      // "过期未处理"筛选就永远找不到。先挑出这些行占位，再用其余行按原顺序补满，最后
+      // 恢复原顺序（未超帽时零变化）。
+      const expiredRunIds = new Set();
+      for (const item of Array.isArray(pub.attention.expired) ? pub.attention.expired : []) {
+        if (project !== null && !item.projectSlugs.includes(project)) continue;
+        for (const runId of item.runIds) expiredRunIds.add(runId);
+      }
+      let listed = rows;
+      if (rows.length > WORKERS_ROWS_MAX && expiredRunIds.size > 0) {
+        const preserved = rows.filter((row) => expiredRunIds.has(row.run.runId))
+          .slice(0, WORKERS_ROWS_MAX);
+        const keep = new Set(preserved);
+        for (const row of rows) {
+          if (preserved.length >= WORKERS_ROWS_MAX) break;
+          if (keep.has(row)) continue;
+          preserved.push(row);
+          keep.add(row);
+        }
+        listed = rows.filter((row) => keep.has(row));
+      }
       return {
         ...status,
         truncated: rows.length > WORKERS_ROWS_MAX,
-        workers: rows.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(row, continuationRound(row.run, runsById))),
+        workers: listed.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(row, continuationRound(row.run, runsById))),
       };
     },
   }],
@@ -635,6 +657,9 @@ const READ_MODEL_ROUTES = new Map([
         decide: pub.attention.decide.filter(inProject).map(itemDto),
         anomalies: pub.attention.anomalies.filter(inProject).map(itemDto),
         resolved: pub.attention.resolved.filter(inProject).map(itemDto),
+        // 第 242a 批：过了 24 小时窗口、仍未了结的 failed 事项——只在历史页标"过期未处理"，
+        // 不进上面两栏（"等主控处理"照旧只列窗口内的）。
+        expired: (Array.isArray(pub.attention.expired) ? pub.attention.expired : []).filter(inProject).map(itemDto),
       };
     },
   }],

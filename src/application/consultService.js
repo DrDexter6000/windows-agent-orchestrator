@@ -501,6 +501,34 @@ export function extractFinalAssistantText(events, { runId, env } = {}) {
   return sanitizeControls(createSecretRedactor(env ?? process.env).redactString(last));
 }
 
+/**
+ * 席位回答的"是不是整条服务端报错"形状（第 242a 批第 2 轮）：只有整条消息**就是**
+ * 一句 provider 报错时才不算"已答"——答复正文里引用 `API Error: 529`、`rate limit`
+ * 之类的字样不算（审查这类改动的答复几乎必然提到它们）。两种形状成立：
+ *   - 去掉首尾空白后以 `API Error:` 开头，并且很短（≤ PROVIDER_ERROR_MESSAGE_MAX_CHARS，
+ *     一条错误行，不是一段答复）；
+ *   - 整条能解析成 `{"type":"error",...}` 的 JSON。
+ * "算不算已答"还要加上运行本身 completed（见 ownerReadModel 的席位答复事实）；
+ * consult 面的正文任何时候都原样保留。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export const PROVIDER_ERROR_MESSAGE_MAX_CHARS = 500;
+
+export function isProviderErrorMessageShape(value) {
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  if (text.length === 0) return false;
+  if (/^API Error:/i.test(text)) return text.length <= PROVIDER_ERROR_MESSAGE_MAX_CHARS;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed.type === "error";
+  } catch {
+    return false;
+  }
+}
+
 // ===== 第 163 批（TD-371）：会审席 provider 会话谱系的回执事实 =====
 
 const SESSION_INDEPENDENCE_PREFIX = "各席互相看不到（每席独立 WAO run）；";
@@ -643,6 +671,8 @@ export async function observeSeatRun({ runId, runDir, readTranscriptFn = readTra
   return {
     runState: typeof state === "string" ? state : "unknown",
     terminal: TERMINAL_STATES.includes(state),
+    // 第 242a 批第 2 轮：正文任何时候都照原样给出（引用报错字样的答复也是答复）；
+    // "算不算已答"在 ownerReadModel 的席位答复事实里按"运行 completed + 不是整条报错形状"判。
     finalText: extractFinalAssistantText(events, { runId, env }),
     fileWrittenCount,
   };
@@ -1871,6 +1901,19 @@ export function selectNonTerminalSeats(seats) {
     seat && typeof seat.runId === "string" && seat.runId.length > 0
     && seat.runState !== "missing"
     && !TERMINAL_STATES.includes(seat.runState));
+}
+
+/**
+ * 第 242a 批：会审里**失败了**的席位（有 runId、runState 恰为 "failed"）。
+ * 只用于"只重发失败席位"的提示与 lead_preflight 的没结失败会审一行——不参与
+ * "还在跑"的判定（那是 selectNonTerminalSeats）。
+ * @param {Array<object>} seats
+ * @returns {Array<{agentId: string, runId: string}>}
+ */
+export function selectFailedSeats(seats) {
+  return (Array.isArray(seats) ? seats : [])
+    .filter((seat) => seat && typeof seat.runId === "string" && seat.runId.length > 0 && seat.runState === "failed")
+    .map((seat) => ({ agentId: seat.agentId, runId: seat.runId }));
 }
 
 /**

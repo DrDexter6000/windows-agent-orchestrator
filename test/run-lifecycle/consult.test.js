@@ -2538,7 +2538,10 @@ test("SETTLE-2: 真实等待器 + 真实终态转录——全部收口才返回�
     assert.ok(!captured.err.includes("window expired"), "无界等待不说窗口到期");
     assert.ok(captured.out.includes("Q1: A 可行。"), "正常渲染在场（council-diff 文本）");
     assert.ok(captured.out.includes("run_settle_a") && captured.out.includes("run_settle_b"), "runId 回链在场");
-    assert.ok(!captured.outLines.some((l) => l.startsWith("Next step: ")), "全部收口没有 nextStep 行");
+    // 第 242a 批：全部席位收口后才没有"还在跑"的下一步；seat_b 终态是 failed，
+    // 所以下一步变成"只重发失败席位"（同一行，不再提示未终态）。
+    assert.ok(!captured.outLines.some((l) => l.startsWith("Next step: ") && /Seats not terminal yet/.test(l)), "全部收口不再提示未终态");
+    assert.ok(captured.outLines.some((l) => l.startsWith("Next step: ") && /resend only them with: wao consult run/.test(l) && /--follows consult_20261002120000000abc123/.test(l)), "有失败席位 → 下一步是只重发它");
     // --format json：wait 块形状与有界路径一致，windowMs=null 表示无界等待。
     const json = await captureConsult(() => consultCommand(
       ["wait", consultId, "--until-settled", "--format", "json", "--cwd", dir, "--run-dir", runDir], {}, {},
@@ -3521,4 +3524,162 @@ test("LIN-16: 是否开了新会话以启动事实为准：新开原因在、但
     }
     assert.equal(/全部已按新会话模式启动/.test(result.bricks.sessionIndependence), false);
   });
+});
+
+// ===== 第 242a 批：失败席位的重发命令；漏 --reviewed-run 的后果 =====
+
+const RESEND_FAILED_ERROR = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+
+test("CLI-11（242a）: 有失败席位时 consult show 的下一步给出只重发失败席位的完整命令（--follows / 被审 run / 字段原样回放）", async () => {
+  const consultId = "consult_20261207095500000resnd1";
+  const record = {
+    consultId,
+    createdAt: "2026-12-07T09:50:00.000Z",
+    brief: { path: "C:/tmp/briefs/review-brief.md", sha256: "ab".repeat(32) },
+    budgetMs: 600000,
+    elapsedMs: 100,
+    reviewedRunId: "run_under_review",
+    declaredFields: { Q1: ["PASS", "FIX_FIRST"] },
+    questions: parseBriefQuestions("## Q1 方案可行吗\n"),
+    seats: [
+      { agentId: "seat_a", runId: "run_seat_failed", runState: "completed", formatState: "empty" },
+      { agentId: "seat_b", runId: "run_seat_ok", runState: "completed", formatState: "structured" },
+    ],
+    fieldDiff: [],
+  };
+  const readTranscript = async (path) => {
+    const runId = basename(path, ".jsonl");
+    if (runId === "run_seat_failed") return makeTranscript("run_seat_failed", { state: "failed", finalText: RESEND_FAILED_ERROR });
+    if (runId === "run_seat_ok") return makeTranscript("run_seat_ok", { state: "completed", finalText: "Q1: PASS\n理由充分。\n" });
+    throw new Error(`ENOENT stub: ${path}`);
+  };
+  const deps = { loadConsultRecord: async () => record, readTranscript };
+  const text = await captureConsult(() => consultCommand(["show", consultId, "--cwd", "C:/tmp/x"], {}, deps));
+  const next = text.outLines.filter((line) => line.startsWith("Next step: ")).join("\n");
+  assert.match(next, /1 seat\(s\) failed \(seat_a=run_seat_failed\)/, "点名失败席位");
+  assert.match(next, /wao consult run C:\/tmp\/briefs\/review-brief\.md --seats seat_a --follows consult_20261207095500000resnd1 --reviewed-run run_under_review --fields Q1=PASS,FIX_FIRST/);
+  assert.doesNotMatch(next, /--seats seat_a,seat_b/, "只重发失败的席位");
+  assert.match(next, /the old failed items close by themselves once the follow-up round answers/);
+
+  const json = await captureConsult(() => consultCommand(["show", consultId, "--format", "json", "--cwd", "C:/tmp/x"], {}, deps));
+  assert.match(JSON.parse(json.out).nextStep, /--follows consult_20261207095500000resnd1/);
+});
+
+test("CLI-12（242a）: 有失败席位时 consult wait 的下一步同样给出重发命令", async () => {
+  const consultId = "consult_20261207095500000resnd2";
+  const record = {
+    consultId,
+    createdAt: "2026-12-07T09:50:00.000Z",
+    brief: { path: null, sha256: "ab".repeat(32) },
+    budgetMs: 600000,
+    elapsedMs: 100,
+    questions: parseBriefQuestions("## Q1 方案可行吗\n"),
+    seats: [{ agentId: "seat_a", runId: "run_seat_failed", runState: "completed", formatState: "empty" }],
+    fieldDiff: [],
+  };
+  const deps = {
+    waitForConsult: async () => ({ record, allTerminal: true, waitedMs: 270000, windowMs: 270000 }),
+    readTranscript: async (path) => (basename(path, ".jsonl") === "run_seat_failed"
+      ? makeTranscript("run_seat_failed", { state: "failed", finalText: RESEND_FAILED_ERROR })
+      : (() => { throw new Error("ENOENT stub"); })()),
+  };
+  const text = await captureConsult(() => consultCommand(["wait", consultId, "--cwd", "C:/tmp/x"], {}, deps));
+  const next = text.outLines.filter((line) => line.startsWith("Next step: ")).join("\n");
+  assert.match(next, /resend only them with: wao consult run <brief file> --seats seat_a --follows consult_20261207095500000resnd2/, "没有任务书路径时写占位，其余照带");
+});
+
+test("CLI-13（242a）: 未提供 --reviewed-run 时说明后果；任务书像审查/复核时直接给出补参数的写法", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-consult-review-hint-"));
+  try {
+    const briefPath = join(dir, "brief-for-review.md");
+    writeFileSync(briefPath, "# 任务书\n请复核这份交付的验证证据。\n", "utf8");
+    const base = craftedResult();
+    const withoutReview = { ...base, bricks: { ...base.bricks, reviewedRunId: undefined, authorInSeats: null } };
+    const plain = renderCouncilDiffText(withoutReview);
+    assert.ok(plain.includes("被审作者：未提供 --reviewed-run（跳过非作者核查；这场审查在看板上会单独成一件事，不挂在被审的交付下面，轮次也不累计）"), "说清后果");
+    assert.ok(!plain.includes("wao consult run"), "任务书不像审查时不堆命令");
+
+    // 内容命中（文件名不含审查字样）：读出内容判断，并给出补参数的完整写法。
+    const reviewish = renderCouncilDiffText({ ...withoutReview, brief: { ...base.brief, path: briefPath } });
+    assert.ok(reviewish.includes("这份任务书看起来是审查/复核"), "内容里有复核字样 → 提示");
+    assert.ok(reviewish.includes("--reviewed-run <runId>"), "直接给出这个参数的写法");
+    assert.ok(reviewish.includes(`wao consult run ${briefPath} --seats seat_a,seat_b --reviewed-run <runId>`), "命令带当前席位与任务书路径");
+    assert.ok(reviewish.includes("本次不拒绝派发"), "只是提示");
+
+    // 文件名命中（内容读不出）：只看文件名也给提示。
+    const missing = renderCouncilDiffText({ ...withoutReview, brief: { ...base.brief, path: join(dir, "review-round2.md") } });
+    assert.ok(missing.includes("这份任务书看起来是审查/复核"), "文件名里有 review");
+
+    // 有被审 run 时走原路（不出现这段提示）。
+    const reviewed = renderCouncilDiffText(craftedResult());
+    assert.ok(!reviewed.includes("这份任务书看起来是审查/复核"));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ===== 242a 第 2 轮：正常答复提到报错字样也保留全文 =====
+
+test("R2-1（242a）: completed 席位答复里引用 API Error: 529 / rate limit / 429 也保留全文并算已答", async () => {
+  const consultId = "consult_20261207095500000quoted";
+  const answer = "Q1: PASS\n\nReviewed the retry path; it now covers the `API Error: 529` message and the rate limit / 429 Too Many Requests branch.";
+  const record = {
+    consultId,
+    createdAt: "2026-12-07T09:50:00.000Z",
+    brief: { path: null, sha256: "ab".repeat(32) },
+    budgetMs: 600000,
+    elapsedMs: 100,
+    questions: parseBriefQuestions("## Q1 方案可行吗\n"),
+    seats: [
+      { agentId: "seat_a", runId: "run_quoted_ok", runState: "completed", formatState: "structured" },
+      { agentId: "seat_b", runId: "run_quoted_failed", runState: "completed", formatState: "structured" },
+    ],
+    fieldDiff: [],
+  };
+  const readTranscript = async (path) => {
+    const runId = basename(path, ".jsonl");
+    if (runId === "run_quoted_ok") return makeTranscript("run_quoted_ok", { state: "completed", finalText: answer });
+    // 失败席位但正文是正常答复：正文同样保留（"答没答"另算，正文不丢）。
+    return makeTranscript("run_quoted_failed", { state: "failed", finalText: "Q1: PASS\noverloaded_error 只是被修复覆盖的旧报文。" });
+  };
+  const deps = { loadConsultRecord: async () => record, readTranscript };
+  const json = await captureConsult(() => consultCommand(["show", consultId, "--format", "json", "--cwd", "C:/tmp/x"], {}, deps));
+  const parsed = JSON.parse(json.out);
+  assert.equal(parsed.seats.find((seat) => seat.agentId === "seat_a").finalText, answer, "引用了报错字样的正常答复原样保留");
+  assert.equal(parsed.seats.find((seat) => seat.agentId === "seat_b").finalText, "Q1: PASS\noverloaded_error 只是被修复覆盖的旧报文。", "失败席位的正文也不清空");
+  const text = await captureConsult(() => consultCommand(["show", consultId, "--cwd", "C:/tmp/x"], {}, deps));
+  assert.ok(text.out.includes("API Error: 529"), "文本面照原样给出全文");
+  assert.ok(text.out.includes("429 Too Many Requests"), "文本面照原样给出全文");
+});
+test("R2-3（242a）: 重发命令对含空格 / $ / 单引号的路径按 POSIX 规则单引号引用，bash 与 PowerShell 照抄都按字面传入", async () => {
+  const consultId = "consult_20261207095500000quoted2";
+  const recordFor = (briefPath) => ({
+    consultId,
+    createdAt: "2026-12-07T09:50:00.000Z",
+    brief: { path: briefPath, sha256: "ab".repeat(32) },
+    budgetMs: 600000,
+    elapsedMs: 100,
+    questions: parseBriefQuestions("## Q1 方案可行吗\n"),
+    seats: [{ agentId: "seat_a", runId: "run_seat_failed", runState: "completed", formatState: "empty" }],
+    fieldDiff: [],
+  });
+  const readTranscript = async (path) => (basename(path, ".jsonl") === "run_seat_failed"
+    ? makeTranscript("run_seat_failed", { state: "failed", finalText: RESEND_FAILED_ERROR })
+    : (() => { throw new Error("ENOENT stub"); })());
+  const nextOf = async (briefPath) => {
+    const out = await captureConsult(() => consultCommand(["show", consultId, "--format", "json", "--cwd", "C:/tmp/x"], {}, {
+      loadConsultRecord: async () => recordFor(briefPath),
+      readTranscript,
+    }));
+    return JSON.parse(out.out).nextStep;
+  };
+  // sol 的复现路径：空格 + `$`。双引号会被 PowerShell 展开，必须单引号。
+  const spaced = await nextOf("C:/Team Plans/cost-$draft/review.md");
+  assert.match(spaced, /wao consult run 'C:\/Team Plans\/cost-\$draft\/review\.md' --seats seat_a --follows consult_20261207095500000quoted2/);
+  // 内部单引号按 POSIX 规则转义：' → '\''
+  const quoted = await nextOf("C:/Team Plans/it's/review.md");
+  assert.match(quoted, /wao consult run 'C:\/Team Plans\/it'\\''s\/review\.md' --seats seat_a/);
+  // 普通路径不加引号（照旧可照抄）。
+  const plain = await nextOf("C:/tmp/briefs/review-brief.md");
+  assert.match(plain, /wao consult run C:\/tmp\/briefs\/review-brief\.md --seats seat_a/);
 });
