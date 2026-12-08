@@ -11,6 +11,10 @@
 // 状态目录：%LOCALAPPDATA%\wao\dashboard\<sha256(身份串) 前 16 位>\；测试与内部
 // 调用可用 --state-root <绝对路径> 换根（dashboardAcl.js 负责目录的建立与核对）。
 //
+// 状态目录里的两个路径由本模块给出（文件 I/O 在 dashboardFiles / dashboardLink）：
+//   - link.key        每个运行目录一个长期链接口令（dashboardLink.js）；
+//   - last-port.json  最后一次成功发布的端口（正常 stop 会删 instance.json，端口不能跟着丢）。
+//
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
 //   - 同一账户的其他登录会话、管理员与 SYSTEM 不防（威胁模型只防别的 Windows 账户）。
@@ -22,15 +26,13 @@ import { realpathSync, statSync } from "node:fs";
 import { resolve, isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 
-/** 启动与认证协议的版本号；instance.json 的 protocol 与复用检查都以它为准。 */
-export const DASHBOARD_PROTOCOL_VERSION = 1;
+/**
+ * 启动与认证协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
+ * 第 241 批加一：认证从"一次性启动码换会话令牌"改成"每个运行目录一个长期链接口令"，
+ * 旧实例的链接新 CLI 发不出来——遇到旧协议如实提示 `wao dashboard restart`。
+ */
+export const DASHBOARD_PROTOCOL_VERSION = 2;
 
-/** 一次性启动码的有效期（毫秒）。 */
-export const DASHBOARD_CODE_TTL_MS = 60_000;
-/** 会话令牌的绝对有效期：24 小时（实例重启即全部失效是另一层）。 */
-export const DASHBOARD_SESSION_TTL_MS = 24 * 60 * 60_000;
-/** 服务端内存里最多同时有效的会话数，超出按签发先后淘汰。 */
-export const DASHBOARD_SESSION_MAX = 32;
 /** 拉起一个实例的总期限（父进程等 candidate/result、子进程等发布）。 */
 export const DASHBOARD_LAUNCH_DEADLINE_MS = 20_000;
 /** 实例优雅停机的整体预算（server.close + closeAllConnections + 在途刷新）。 */
@@ -39,10 +41,6 @@ export const DASHBOARD_STOP_BUDGET_MS = 5_000;
 export const DASHBOARD_STOP_WAIT_MS = 10_000;
 /** instance.log 的字节上限；到顶写一行固定“日志已截断”后停止追加。 */
 export const DASHBOARD_INSTANCE_LOG_MAX_BYTES = 256 * 1024;
-/** 实例低频清理过期启动码的周期。 */
-export const DASHBOARD_CODE_SWEEP_INTERVAL_MS = 60_000;
-/** 一次清理至多删除的启动码文件数（有界）。 */
-export const DASHBOARD_CODE_SWEEP_MAX = 64;
 /** 等启动锁时的轮询周期。 */
 export const DASHBOARD_LOCK_POLL_MS = 250;
 /** 拉起后等 candidate/result 文件的轮询周期。 */
@@ -109,6 +107,21 @@ export function normalizeRunDir(raw, { platform = process.platform } = {}) {
 export function stateDirFor(normalizedRunDir, stateRoot) {
   const digest = createHash("sha256").update(String(normalizedRunDir)).digest("hex").slice(0, 16);
   return `${String(stateRoot).replace(/\/+$/, "")}/${digest}`;
+}
+
+/** 链接口令文件名（状态目录里的长期口令；内容是 64 位小写十六进制）。 */
+export const LINK_KEY_FILE = "link.key";
+/** 最后一次成功发布的端口记录名（与 instance.json 分开：正常 stop 会删后者）。 */
+export const LAST_PORT_FILE = "last-port.json";
+
+/** 状态目录里的链接口令文件路径。 */
+export function linkKeyFileOf(stateDir) {
+  return `${String(stateDir).replace(/\/+$/, "")}/${LINK_KEY_FILE}`;
+}
+
+/** 状态目录里的"上次端口"文件路径。 */
+export function lastPortFileOf(stateDir) {
+  return `${String(stateDir).replace(/\/+$/, "")}/${LAST_PORT_FILE}`;
 }
 
 /**

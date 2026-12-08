@@ -3,11 +3,14 @@
 // 第 145b 批（决定 0131 第 2 条；修正一 #8/#11、修正二 #4/#5/#7 改定）：常驻看板实例进程
 // （`wao dashboard serve`——内部入口，由 `wao dashboard` 经 WMI 创建层拉起）。
 //
+// 第 241 批：认证改成"每个运行目录一个长期链接口令"（dashboardLink.js）。状态目录两层核对
+// （根/实例目录）通过后，确认口令文件就绪（正常情况下 CLI 已在拉起之前创建/修好它；这里是最后
+// 一道防线：缺失就在已核验 ACL 的目录里原子发布一份，已有就沿用，损坏就按启动失败收口、绝不覆盖），
+// 然后才监听；服务每次鉴权都读当前文件，所以 `--rotate-link` 换完立刻生效。一次性启动码与
+// 会话令牌的整套东西（codes\、低频清理、流里的会话复核）都已删除。
+//
 // 生命周期：
-//   - 三层状态目录（根/实例/codes）核对通过后监听；会话存储（内存）与 codes\ 就绪后
-//     /health 回本实例 nonce。启动码绑定代际（码文件内容是签发时核对过的实例代际，服务
-//     只兑换自己代际的码），所以**启动时不碰 codes\**：没被发布的候选不会误伤当前实例
-//     刚发出去的码，上一代没用掉的码换代后自然兑换不了；
+//   - 两层状态目录（根/实例）核对通过后确认链接口令就绪，再监听；/health 回本实例 nonce。
 //   - 候选记录端口、pid、nonce、OS 创建时间与**自己加载的 build**（instance.json 记
 //     录的是它，不是父进程的快照）；
 //   - 每秒轮询：
@@ -23,15 +26,14 @@
 //     整体预算 DASHBOARD_STOP_BUDGET_MS 赛跑，**到点无论 close() 是否完成都退出**
 //     （退出码 1；正常停机退出码 0）；最后只在 instance.json 仍是自己代际时按内容
 //     核对地删掉它，并删掉自己这一代的 candidate-<g>.json 与 stop-<g>.request；
-//   - 过期启动码的低频清理（有条数上限）只在**已发布**之后才开始（发布后一次 + 每分钟
-//     一次）：没被发布的子进程不碰 codes\；
+//   - 重启、代码升级都不换口令（口令文件在状态目录里，实例只是按请求读它）；
 //   - 不开机自启、不设闲置退出。
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
 //   - 拉起中、尚未发布时运行 `wao dashboard stop`，会报"没有实例"（还没有记录可停）。
 //   - 同一账户、管理员、SYSTEM 不防（威胁模型）。
-//   - 一次性启动码会短暂出现在浏览器打开器的命令行与浏览器的这一条历史里。
+//   - 长期口令会作为进程参数出现在自动打开浏览器的命令行与浏览器历史里（威胁模型已接受）。
 
 import { resolve } from "node:path";
 
@@ -40,8 +42,8 @@ import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
 import {
   normalizeRunDir,
   stateDirFor,
+  linkKeyFileOf,
   DASHBOARD_INSTANCE_POLL_MS,
-  DASHBOARD_CODE_SWEEP_INTERVAL_MS,
   DASHBOARD_LAUNCH_DEADLINE_MS,
   DASHBOARD_STOP_BUDGET_MS,
 } from "../application/dashboardPaths.js";
@@ -54,10 +56,9 @@ import {
   removeInstanceRecordIfGeneration,
   removeOwnGenerationFiles,
   createInstanceLogger,
-  codesDirOf,
   instanceLogFileOf,
 } from "../application/dashboardFiles.js";
-import { sweepExpiredStartCodes } from "../application/dashboardCodes.js";
+import { ensureLinkKey } from "../application/dashboardLink.js";
 import { readProcessCreatedAt } from "../application/dashboardWinFacts.js";
 import { buildSnapshotFromFacts } from "../application/dashboardBuild.js";
 import { readServerBuildFacts } from "../application/serverBuildFacts.js";
@@ -71,7 +72,7 @@ const GENERATION_RE = /^[0-9a-f]{16}$/;
  * @param {string[]} args — serve 之后的参数
  * @param {object} config — 进程配置（serve 只用显式参数，不读 config 的路径）
  * @param {object} [injections] — { createServerFn, verifyStateDirFn, readCreatedAtFn, exitFn, log,
- *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn, sweepFn,
+ *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn, ensureLinkKeyFn,
  *   nowFn, pollMs }（测试缝；exitFn 缺省是 process.exit）
  */
 export async function dashboardServeCommand(args, config, injections = {}) {
@@ -86,7 +87,7 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   const createLoggerFn = injections.createLoggerFn ?? createInstanceLogger;
   const buildSnapshotFn = injections.buildSnapshotFn ?? (() => buildSnapshotFromFacts(readServerBuildFacts()));
   const readInstanceFn = injections.readInstanceFn ?? readInstanceRecordEx;
-  const sweepFn = injections.sweepFn ?? sweepExpiredStartCodes;
+  const ensureLinkKeyFn = injections.ensureLinkKeyFn ?? ensureLinkKey;
   const nowFn = injections.nowFn ?? Date.now;
   const pollMs = injections.pollMs ?? DASHBOARD_INSTANCE_POLL_MS;
 
@@ -109,12 +110,11 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   const runDir = normalizeRunDir(resolve(runDirArg));
   const stateRoot = resolve(stateRootArg);
   const stateDir = stateDirFor(runDir, stateRoot);
-  const codesDir = codesDirOf(stateDir);
+  const linkKeyFile = linkKeyFileOf(stateDir);
 
   let server = null; // 监听成功后非空；fail() 需要在声明前引用它，所以提前声明
   let serveExitCode = 0; // 本命令自己的退出码（process.exitCode 是进程级全局，测试同进程复用会串味）
   let logger = null;
-  let sweepTimer = null;
 
   /**
    * 写一行实例日志；写失败返回 false（绝不把一次日志故障变成未捕获异常）。
@@ -177,14 +177,24 @@ export async function dashboardServeCommand(args, config, injections = {}) {
     }
   };
 
-  // 1. 三层状态目录核对（只核对不修改；不过即拒绝）。
-  const verified = await verifyStateDirFn(stateRoot, stateDir, codesDir);
+  // 1. 两层状态目录核对（只核对不修改；不过即拒绝）。
+  const verified = await verifyStateDirFn(stateRoot, stateDir);
   if (verified.ok !== true) {
     await fail("state_dir_rejected", verified.reason);
     return;
   }
 
-  // 2. 日志（每代重写；绝不记录 URL、请求头、启动码、会话令牌——只喂事件词与数字）。
+  // 1b. 链接口令就绪：已有就沿用（并发产生的绝不覆盖），没有就独占创建。目录刚核对过，
+  //     临时文件与口令文件都只落在这一层里。口令文件损坏时不覆盖、按启动失败收口（要换只能
+  //     显式 wao dashboard --rotate-link）。
+  const keyState = ensureLinkKeyFn(linkKeyFile);
+  if (keyState.ok !== true) {
+    say(`link key unusable: ${keyState.reason}`);
+    await fail("serve_error", "link key");
+    return;
+  }
+
+  // 2. 日志（每代重写；绝不记录 URL、请求头、链接口令——只喂事件词与数字）。
   try {
     logger = createLoggerFn(instanceLogFileOf(stateDir));
   } catch {
@@ -194,10 +204,10 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   // 修正一 #8：实例日志写不进去也是启动失败——同一条收尾，不抛错、不挂住。
   if (!await logOrFail(`serve start generation ${generation} port ${port}`)) return;
 
-  // 3. 服务（构造即校验固定静态资源，缺了起不来）。码绑定这一代：服务只兑换内容是
-  //    本代际的启动码。
+  // 3. 服务（构造即校验固定静态资源与链接口令文件参数，缺了起不来）。鉴权时按请求读
+  //    当前口令文件，所以这里给的是路径，不是口令值。
   try {
-    server = createServerFn({ runDir, port, codesDir, generation });
+    server = createServerFn({ runDir, port, linkKeyFile });
   } catch {
     say("server construction failed");
     await fail("assets_missing");
@@ -216,7 +226,6 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   if (!await logOrFail(`listening port ${address.port}`)) return;
 
   // 5. 候选：创建时间读得出、build 快照读得出才写得出（父进程按候选核对身份）。
-  //    这里不碰 codes\：清理过期启动码是已发布实例的事（见 markPublished）。
   const processCreatedAt = await readCreatedAtFn(process.pid);
   if (typeof processCreatedAt !== "number" || !Number.isFinite(processCreatedAt)) {
     say("own creation time unreadable");
@@ -250,15 +259,10 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   let settleStopped;
   const stopped = new Promise((resolveStopped) => { settleStopped = resolveStopped; });
 
-  /** 看到自己的发布：此后才开始过期启动码的低频清理（发布后一次 + 每分钟一次）。 */
+  /** 看到自己的发布（只清"连续不存在"的计数；没有别的清理要启动）。 */
   function markPublished() {
     absentStreak = 0;
-    if (published) return;
     published = true;
-    const sweep = () => { Promise.resolve().then(() => sweepFn(codesDir)).catch(() => {}); };
-    sweep();
-    sweepTimer = setInterval(sweep, DASHBOARD_CODE_SWEEP_INTERVAL_MS);
-    sweepTimer.unref?.();
   }
 
   const isOwn = (read) => read.status === "present" && read.record !== null && read.record.generation === generation;
@@ -324,7 +328,6 @@ export async function dashboardServeCommand(args, config, injections = {}) {
     if (stopping) return;
     stopping = true;
     if (pollTimer !== null) clearInterval(pollTimer);
-    if (sweepTimer !== null) clearInterval(sweepTimer);
     say(`stopping: ${reason}`);
     const outcome = await boundedClose();
     if (outcome === "budget") {

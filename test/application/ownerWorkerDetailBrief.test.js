@@ -19,12 +19,20 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+// 第 241 批：长期链接口令（服务每次鉴权都读这个文件）与 Host 核对的固定端口。
+const DASH_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-brief-key-"));
+const DASH_KEY_FILE = join(DASH_KEY_DIR, "link.key");
+writeFileSync(DASH_KEY_FILE, "ab".repeat(32));
+process.on("exit", () => { try { rmSync(DASH_KEY_DIR, { recursive: true, force: true }); } catch { /* 已不在 */ } });
+const DASH_PORT = 18098;
+const DASH_HOST = `127.0.0.1:${DASH_PORT}`;
+
 import {
   OWNER_BRIEF_MAX_CHARS,
   OWNER_BRIEF_MAX_ENTRIES,
@@ -193,12 +201,12 @@ before(async () => {
 
   // The real HTTP route (handler only, no socket): the proof that /api/worker itself hands the read
   // model's ownership-checked reader to the projection, so a continuation shows its ancestors.
-  const server = createOwnerDashboardServer({ runDir: world.runDir, env: {}, nowFn: () => clock });
+  const server = createOwnerDashboardServer({ runDir: world.runDir, env: {}, nowFn: () => clock, port: DASH_PORT, linkKeyFile: DASH_KEY_FILE });
   world.server = server;
   world.auth = { authorization: `Bearer ${server.token}` };
   assert.equal(await server.refreshNow(), "ready");
   const get = async (url) => {
-    const req = { method: "GET", url, headers: world.auth };
+    const req = { method: "GET", url, headers: { host: DASH_HOST, ...world.auth } };
     const state = { statusCode: 200, chunks: [] };
     const res = {
       setHeader() {},

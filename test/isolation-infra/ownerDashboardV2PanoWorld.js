@@ -5,13 +5,25 @@
 // *.test.js）：ownerDashboardV2Tasks.test.js（模型）与 ownerDashboardV2Pano.test.js（画出来的节点）共用它。
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 
 export const GEN = "2026-11-26T10:42:18.000Z";
 
+// 第 241 批：长期链接口令（服务每次鉴权都读这个文件），以及 Host 核对要用的固定端口。
+const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-pano-key-"));
+const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
+const LINK_KEY = "ab".repeat(32);
+export const TEST_PORT = 18094;
+export const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
+writeFileSync(LINK_KEY_FILE, LINK_KEY);
+process.on("exit", () => { try { rmSync(LINK_KEY_DIR, { recursive: true, force: true }); } catch { /* 已不在 */ } });
+
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { ...headers } };
+  const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -98,7 +110,7 @@ export const other = (over = {}) => ({ project: { slug: "docs-site", name: "docs
 
 export async function chain(snapshot, now = GEN_MS) {
   const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
-  const s = createOwnerDashboardServer({ runDir: "/server/owned/runs", env: {}, nowFn: () => now, createReadModelFn: () => readModel });
+  const s = createOwnerDashboardServer({ runDir: "/server/owned/runs", env: {}, nowFn: () => now, port: TEST_PORT, linkKeyFile: LINK_KEY_FILE, createReadModelFn: () => readModel });
   assert.equal(await s.refreshNow(), "ready");
   const get = async (url) => {
     const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });

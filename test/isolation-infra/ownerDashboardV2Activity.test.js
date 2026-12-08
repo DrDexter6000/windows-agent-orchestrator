@@ -20,7 +20,8 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -282,8 +283,16 @@ const rowByKey = (root, key) => rowsOf(root).find((node) => node.getAttribute("d
 
 // ===== the real server chain (for the Attention motion test) =====
 
+// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
+const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
+const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
+const LINK_KEY = "ab".repeat(32);
+const TEST_PORT = 18093;
+const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
+writeFileSync(LINK_KEY_FILE, LINK_KEY);
+after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { ...headers } };
+  const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -296,6 +305,8 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 
 const makeServer = (extra = {}) => createOwnerDashboardServer({
   runDir: "/server/owned/runs",
+  port: TEST_PORT,
+  linkKeyFile: LINK_KEY_FILE,
   env: {},
   nowFn: () => GEN_MS,
   ...extra,
@@ -2724,8 +2735,8 @@ function installAppBrowser({ hash, listBodies, detail, activityEvents, holdOlder
     getSelection: () => fakeSelection,
     location,
     history: { replaceState: (_state, _title, url) => { const i = String(url).indexOf("#"); location._hash = i < 0 ? "" : String(url).slice(i); } },
-    sessionStorage: store({ wao_v2_token: APP_TOKEN }),
-    localStorage: store({}),
+    sessionStorage: store({}),
+    localStorage: store({ [api.LINK_KEY_STORAGE_KEY]: APP_TOKEN }),
     addEventListener: on(listeners.window),
   };
   Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (text) => { copied.push(text); } } }, configurable: true });
