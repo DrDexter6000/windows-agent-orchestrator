@@ -1,14 +1,14 @@
 // test/application/dashboardAcl.test.js
 //
 // 第 145b 批（修正一 #10 改定）：状态目录 ACL 的建立与核对。
+// 第 241 批：认证凭据改成长期链接口令（状态目录里的 link.key），所以只需两层——根与实例目录。
 //   - 判定是结构化的（RawSecurityDescriptor 的 JSON 投影）：多一条 ACE、条件 ACE、
 //     继承未关、属主不是自己、掩码不全、SID 不是自己，逐项用构造的投影钉死；
-//   - ensure 建出的三层（根/实例/codes）通过 verify（关继承、属主=当前用户、唯一
+//   - ensure 建出的两层（根/实例）通过 verify（关继承、属主=当前用户、唯一
 //     ACE=允许+OICI+非继承+完全控制+me）；已存在的目录只核对不修复；
 //   - 读回走 .NET（无 Get-Acl cmdlet），且每个 powershell 子进程都去掉 PSModulePath
 //     ——在"父进程带 PS7 模块路径"的条件下整条链照样绿；
-//   - 先核对后使用：根目录是 junction 时，拒绝之前没有创建任何子项、没有改过 ACL；
-//     codes\ 与实例目录同一套建立与核对。
+//   - 先核对后使用：根目录是 junction 时，拒绝之前没有创建任何子项、没有改过 ACL。
 // 真 PowerShell 子进程（进程组）+ 注入 execFileFn 的纯判定用例。
 
 import { test } from "node:test";
@@ -41,8 +41,7 @@ function freshLayers(prefix) {
   const base = mkdtempSync(join(tmpdir(), prefix));
   const root = join(base, "dashboard");
   const inst = join(root, "0123456789abcdef");
-  const codes = join(inst, "codes");
-  return [root, inst, codes, () => rmSync(base, { recursive: true, force: true })];
+  return [root, inst, () => rmSync(base, { recursive: true, force: true })];
 }
 
 // ===== 判定（纯函数，注入构造的 JSON 投影） =====
@@ -79,15 +78,15 @@ test("verdict: a CONDITIONAL ace is just another ace record — extra rights for
 
 // ===== 真实目录（Windows） =====
 
-test("ensure -> verify: all three layers (root / instance / codes) are built and verified alike", async () => {
+test("ensure -> verify: both layers (root / instance) are built and verified alike", async () => {
   if (!IS_WIN) return;
-  const [root, inst, codes, done] = freshLayers("wao-dash-acl3-");
+  const [root, inst, done] = freshLayers("wao-dash-acl3-");
   try {
-    assert.deepEqual(await ensureDashboardStateDir(root, inst, codes), { ok: true });
-    assert.deepEqual(await verifyDashboardStateDir(root, inst, codes), { ok: true }, "verify-only agrees");
-    for (const dir of [root, inst, codes]) assert.ok(!readdirSync(dir === root ? root : dir).includes("dummy"), "no stray entries");
+    assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
+    assert.deepEqual(await verifyDashboardStateDir(root, inst), { ok: true }, "verify-only agrees");
+    for (const dir of [root, inst]) assert.ok(!readdirSync(dir).includes("dummy"), "no stray entries");
     // 再 ensure 一遍（目录已存在）也通过——只核对，不改写。
-    assert.deepEqual(await ensureDashboardStateDir(root, inst, codes), { ok: true });
+    assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
   } finally {
     done();
   }
@@ -95,21 +94,21 @@ test("ensure -> verify: all three layers (root / instance / codes) are built and
 
 test(`the child env drops PSModulePath — the chain works under a pwsh-7-style parent environment (${PS7_MODE})`, async () => {
   if (!IS_WIN) return;
-  const [root, inst, codes, done] = freshLayers("wao-dash-acl-ps7-");
+  const [root, inst, done] = freshLayers("wao-dash-acl-ps7-");
   try {
     // 父进程带 PS7 的模块路径（真实故障形态；环境里有真的就用真的），ensure/verify 仍要绿。
     const prev = process.env.PSModulePath;
     process.env.PSModulePath = `${ps7ModuleDir()};${prev ?? ""}`;
     try {
-      assert.deepEqual(await ensureDashboardStateDir(root, inst, codes), { ok: true }, "the .NET read path does not need Get-Acl");
-      assert.deepEqual(await verifyDashboardStateDir(root, inst, codes), { ok: true });
+      assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true }, "the .NET read path does not need Get-Acl");
+      assert.deepEqual(await verifyDashboardStateDir(root, inst), { ok: true });
     } finally {
       if (prev === undefined) delete process.env.PSModulePath;
       else process.env.PSModulePath = prev;
     }
     // 且发给 powershell.exe 的环境里确实没有 PSModulePath。
     const seen = [];
-    await verifyDashboardStateDir(root, inst, codes, {
+    await verifyDashboardStateDir(root, inst, {
       execFileFn: (cmd, args, opts, cb) => {
         seen.push(opts?.env ?? null);
         cb(null, "");
@@ -126,7 +125,7 @@ test("every powershell child env drops PSModulePath (unit, injected execFileFn)"
     seen.push(opts?.env ?? null);
     cb(null, "");
   };
-  await verifyDashboardStateDir("C:/r", "C:/r/i", "C:/r/i/codes", { execFileFn });
+  await verifyDashboardStateDir("C:/r", "C:/r/i", { execFileFn });
   assert.ok(seen.length >= 1);
   for (const env of seen) {
     assert.ok(env !== null, "env is constructed explicitly");
@@ -142,37 +141,36 @@ test("a junction as the ROOT is refused with zero side effects: no children crea
     const root = join(base, "dashboard");
     symlinkSync(target, root, "junction"); // 根本身就是 junction
     const inst = join(root, "0123456789abcdef");
-    const codes = join(inst, "codes");
     // 真实 PowerShell 判 reason；同时断言拒绝前零副作用（不建子项、不改 ACL）。
     const before = readdirSync(base);
-    const verdict = await ensureDashboardStateDir(root, inst, codes);
+    const verdict = await ensureDashboardStateDir(root, inst);
     assert.equal(verdict.ok, false);
     assert.equal(verdict.reason, "reparse_point");
     assert.deepEqual(readdirSync(base), before, "nothing was created under the base");
-    assert.ok(!existsSync(inst) && !existsSync(codes), "neither the instance dir nor codes was created");
+    assert.ok(!existsSync(inst), "the instance dir was not created");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("an existing violated dir is refused, never auto-repaired; codes uses the same discipline", async () => {
+test("an existing violated dir is refused, never auto-repaired (the instance layer holds the key)", async () => {
   if (!IS_WIN) return;
-  const [root, inst, codes, done] = freshLayers("wao-dash-acl-tamper-");
+  const [root, inst, done] = freshLayers("wao-dash-acl-tamper-");
   try {
-    assert.deepEqual(await ensureDashboardStateDir(root, inst, codes), { ok: true });
-    // 动 codes 目录（多一条 Everyone 只读 ACE）——同一闭集核对。
+    assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
+    // 动实例目录（多一条 Everyone 只读 ACE）——同一闭集核对。
     await new Promise((resolveTamper) => {
       execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        `$p='${codes.replace(/'/g, "''")}'; $a=[IO.DirectoryInfo]::new($p).GetAccessControl(); `
+        `$p='${inst.replace(/'/g, "''")}'; $a=[IO.DirectoryInfo]::new($p).GetAccessControl(); `
         + `$r=New-Object Security.AccessControl.FileSystemAccessRule('Everyone','Read','ContainerInherit,ObjectInherit','None','Allow'); `
         + `$a.AddAccessRule($r); [IO.DirectoryInfo]::new($p).SetAccessControl($a)`],
         { windowsHide: true }, () => resolveTamper());
     });
-    const verdict = await verifyDashboardStateDir(root, inst, codes);
+    const verdict = await verifyDashboardStateDir(root, inst);
     assert.equal(verdict.ok, false);
     assert.equal(verdict.reason, "acl_rejected");
     // ensure 也不修复。
-    assert.equal((await ensureDashboardStateDir(root, inst, codes)).ok, false);
+    assert.equal((await ensureDashboardStateDir(root, inst)).ok, false);
   } finally {
     done();
   }

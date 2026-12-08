@@ -33,6 +33,12 @@ import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+// 第 241 批：服务要求一个链接口令文件（这些用例只驱动读模型，不发 HTTP）。
+const DASH_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-facts-key-"));
+const DASH_KEY_FILE = join(DASH_KEY_DIR, "link.key");
+writeFileSync(DASH_KEY_FILE, "ab".repeat(32));
+process.on("exit", () => { try { rmSync(DASH_KEY_DIR, { recursive: true, force: true }); } catch { /* 已不在 */ } });
+
 import {
   OWNER_BRANCH_REFRESH_MS,
   OWNER_CONSULT_Q1_VALUES,
@@ -2149,7 +2155,7 @@ test("第 240b 批：关看板停掉后台祖先作业——分支头查询挂�
       throw new Error(`unexpected git call: ${args.join(" ")}`);
     };
     const model = createOwnerReadModel({ runDir: s.runDir, io: { execGit }, nowFn: () => NOW });
-    const server = createOwnerDashboardServer({ runDir: s.runDir, env: {}, createReadModelFn: () => model, nowFn: () => NOW });
+    const server = createOwnerDashboardServer({ runDir: s.runDir, env: {}, createReadModelFn: () => model, nowFn: () => NOW, linkKeyFile: DASH_KEY_FILE });
     await server.refreshNow();
     assert.equal(await waitUntilFacts(() => calls.some((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/"))), true, "后台作业已开始，挂在分支头查询上");
     const branchReads = () => calls.filter((call) => call.args[0] === "for-each-ref" && !call.args.includes("refs/heads/wao/")).length;

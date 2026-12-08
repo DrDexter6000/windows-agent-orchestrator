@@ -2,9 +2,10 @@
 //
 // 第 145b 批（决定 0131 第 2 条；修正一 #10 改定）：看板状态目录的建立与核对。
 //
-// 威胁模型：防别的 Windows 账户读到能进看板的凭据（状态目录里有一次性的启动码）。
-// 手段：dashboard 根、实例目录、codes 目录三层的继承都关闭，属主与唯一的 ACE 都是
-// 当前用户 SID、完全控制。同一账户的其他进程/登录会话、管理员与 SYSTEM 不防。
+// 威胁模型：防别的 Windows 账户读到能进看板的凭据（状态目录里的长期链接口令 link.key）。
+// 手段：dashboard 根与实例目录两层的继承都关闭，属主与唯一的 ACE 都是当前用户 SID、
+// 完全控制（口令文件在实例目录里，继承随目录的 ACL）。同一账户的其他进程/登录会话、
+// 管理员与 SYSTEM 不防。
 //
 // 修正一的三个硬点：
 //   - 读回用 .NET 访问器（[IO.DirectoryInfo]::GetAccessControl()），不用 Get-Acl 这个
@@ -15,7 +16,7 @@
 //     类型、继承标志、掩码与 SID；S: 段根本不进解析），不用正则解析 SDDL——条件 ACE、
 //     SACL 段、嵌套括号都数不准。
 //   - 先核对、后使用：ensure 逐层进行（根核对通过之前不在它下面建任何子项、不改
-//     ACL）；codes\ 与实例目录同一套建立与核对（不是重解析点、ACL 闭集相同）。
+//     ACL）；实例目录与根同一套建立与核对（不是重解析点、ACL 闭集相同）。
 //
 // 输出是结构化哨兵（JSON 经 base64 单行），不解析任何本地化文本：
 //   wao-me:<当前用户 SID>
@@ -151,32 +152,31 @@ async function evaluateReports(combined, paths) {
 }
 
 /**
- * 逐层建立并核对（修正一 #10：先核对、后使用）。顺序固定为 stateRoot → instanceDir →
- * codesDir；每一层：已存在 → 只核对（不过即拒绝，绝不改写、不自动修复）；不存在 →
+ * 逐层建立并核对（修正一 #10：先核对、后使用）。顺序固定为 stateRoot → instanceDir；
+ * 每一层：已存在 → 只核对（不过即拒绝，绝不改写、不自动修复）；不存在 →
  * 创建 + 设 ACL（关继承、属主与唯一 ACE 都是当前用户、完全控制）再读回报对。任何
  * 一层拒绝时，后面的层不动。
  *
  * @param {string} stateRoot — 状态根（绝对路径）
  * @param {string} instanceDir — 实例目录（绝对路径）
- * @param {string} codesDir — codes 目录（绝对路径）
  * @param {object} [deps] — { execFileFn, platform }
  * @returns {Promise<{ok: true}|{ok: false, reason: "reparse_point"|"acl_rejected"|"create_failed"}>}
  */
-export async function ensureDashboardStateDir(stateRoot, instanceDir, codesDir, deps = {}) {
-  return layeredEnsureOrVerify({ stateRoot, instanceDir, codesDir, create: true, deps });
+export async function ensureDashboardStateDir(stateRoot, instanceDir, deps = {}) {
+  return layeredEnsureOrVerify({ stateRoot, instanceDir, create: true, deps });
 }
 
 /**
- * 只核对不建立（serve / status / stop 用；status 与 stop 在读写状态目录之前先核对，
- * stop 核对不过就不写停机请求）。
+ * 只核对不建立（serve / status / stop / --rotate-link 用；status 与 stop 在读写状态
+ * 目录之前先核对，stop 核对不过就不写停机请求）。
  */
-export async function verifyDashboardStateDir(stateRoot, instanceDir, codesDir, deps = {}) {
-  return layeredEnsureOrVerify({ stateRoot, instanceDir, codesDir, create: false, deps });
+export async function verifyDashboardStateDir(stateRoot, instanceDir, deps = {}) {
+  return layeredEnsureOrVerify({ stateRoot, instanceDir, create: false, deps });
 }
 
-async function layeredEnsureOrVerify({ stateRoot, instanceDir, codesDir, create, deps = {} }) {
+async function layeredEnsureOrVerify({ stateRoot, instanceDir, create, deps = {} }) {
   const platform = deps.platform ?? process.platform;
-  const paths = [stateRoot, instanceDir, codesDir];
+  const paths = [stateRoot, instanceDir];
   if (platform !== "win32") {
     // 非 Windows：只保证目录存在且不是符号链接（ACL 是 Windows 概念）。
     try {

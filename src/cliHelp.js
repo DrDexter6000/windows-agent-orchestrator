@@ -46,10 +46,11 @@ Commands:
   runs metrics <runId>|--summary [--lineage] [--run-dir DIR] [--format json]   # --lineage 列整条续修谱系各轮与自身用量合计；--summary 按自身用量相加（会话累计不重复计）
   runs scorecard <runId> [--run-dir DIR] [--format json]
   runs dashboard [--watch N] [--agent ID] [--latest N] [--format json] [--run-dir DIR]
-  dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]  # Owner 看板：找/拉起本运行目录的常驻实例（自动开浏览器，落在"现在"页；--cwd 保留兼容，不再起作用）
-  dashboard status [--run-dir DIR]   # 看板实例状态（pid/端口/启动时间/协议/build/健康；不出启动码与令牌）
+  dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open] [--rotate-link]  # Owner 看板：找/拉起本运行目录的常驻实例（自动开浏览器，落在"现在"页；链接是 /v2/#key=<长期口令>，本机任何浏览器都能用、可存书签、看板重启不失效；--cwd 保留兼容，不再起作用）
+  dashboard status [--run-dir DIR]   # 看板实例状态（pid/端口/启动时间/协议/build/健康；不出链接口令）
   dashboard stop [--run-dir DIR]   # 优雅停掉本运行目录的看板实例（超时不强杀、不删记录，如实报错）
   dashboard restart [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]   # 先 stop，确认旧实例退出后才拉起；stop 失败即中止
+  dashboard --rotate-link [--run-dir DIR]   # 换一个新的长期口令（实例没在运行也可以）；旧口令立刻失效；核验到有效实例才打印新链接
   runs diagnose <runId> [--run-dir DIR] [--format json]
   runs delivery <runId> [--run-dir DIR] [--cwd DIR] [--format json] [--wait-ms N]   # 交付状态查询（只读，--wait-ms 为有界等待）；--cwd 指定仓库根（缺省 WAO_TARGET_CWD，再当前目录）供主分支 WAO-Adopted-From 采纳查询
   runs delivery <runId> --accept|--reject --reason-file FILE [--run-dir DIR] [--format json]

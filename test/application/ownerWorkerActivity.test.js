@@ -24,12 +24,20 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+// 第 241 批：长期链接口令（服务每次鉴权都读这个文件）与 Host 核对的固定端口。
+const DASH_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-act-key-"));
+const DASH_KEY_FILE = join(DASH_KEY_DIR, "link.key");
+writeFileSync(DASH_KEY_FILE, "ab".repeat(32));
+process.on("exit", () => { try { rmSync(DASH_KEY_DIR, { recursive: true, force: true }); } catch { /* 已不在 */ } });
+const DASH_PORT = 18097;
+const DASH_HOST = `127.0.0.1:${DASH_PORT}`;
+
 import { isolationViolationDetail } from "../../src/diagnosis.js";
 import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
 import * as Activity from "../../src/application/ownerWorkerActivity.js";
@@ -172,7 +180,7 @@ const rangeOf = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => fr
 // ===== 假 req/res =====
 
 async function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { ...headers } };
+  const req = { method, url, headers: { host: DASH_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, chunks: [] };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -467,6 +475,8 @@ async function buildWorld() {
     runDir: s.runDir,
     env: SERVER_ENV,
     nowFn: () => clock,
+    port: DASH_PORT,
+    linkKeyFile: DASH_KEY_FILE,
   });
   world.server = server;
   world.auth = { authorization: `Bearer ${server.token}` };

@@ -1,32 +1,21 @@
 // src/owner-dashboard/v2/api.js
 //
-// The one place the v2 dashboard handles the access token and talks to the
-// server.
+// The one place the v2 dashboard handles the access key and talks to the server.
 //
-// TOKEN DISCIPLINE (hard contract, same as the legacy UI):
-//   - The bearer arrives ONLY in the URL fragment (#token=<64 lowercase hex>).
-//   - resolveToken stores it in sessionStorage and clears the fragment at once.
-//     A fragment that starts with #token= is cleared even when it is malformed.
-//   - It is NEVER written to the page, a log or an error. It leaves this module
-//     only as the Authorization header of a request to /api/*.
+// KEY DISCIPLINE (hard contract, batch 241):
+//   - The long-term link key arrives in the URL fragment (#key=<64 lowercase hex>).
+//   - The fragment component is cleared SYNCHRONOUSLY as the first boot step (a project
+//     filter sharing the fragment survives); only a key the server ACCEPTED is written to
+//     localStorage — a stale bookmarked key never overwrites a working stored one.
+//   - It is NEVER written to the page, a log or an error. It leaves this module only as the
+//     Authorization header of a request to /api/*.
+//   - Every later /api/* request takes the key from localStorage; there is no exchange and no
+//     session token (the old start code / session pair is retired).
 //
-// START CODE (batch 145b, decision 0131 section 2): a persistent instance hands the page a
-// ONE-TIME start code in the fragment instead of a long-lived token:
-//   - #code=<64 lowercase hex> alone, or as one component of a page fragment
-//     (#workers?project=<slug>&code=<64 hex>) — the page clears the code component FIRST
-//     and synchronously (a project filter sharing the fragment survives), then exchanges
-//     it asynchronously; only a successful exchange leads to any data request.
-//   - The exchange is GET /api/session with the code in the Authorization header (never a
-//     query string), through the same single fetch call; the answer is a session token
-//     stored in sessionStorage under the same key as #token=.
-//   - A failed exchange means the code is dead: the stored token is cleared and the page
-//     shows the fixed "run wao dashboard again" message — it never falls back to an old token.
-//
-// DATA PLANE: the page may read exactly these nine read-only routes; the request
+// DATA PLANE: the page may read exactly these eight read-only routes; the request
 // functions refuse any other path (and any query that is not the route's own closed,
 // shape-checked key set), and this module holds the only direct network call in the v2
 // code. Every request is a GET with the bearer, never cached, no referrer.
-//   /api/session                                            the one-time start-code exchange
 //   /api/overview /api/workers[?project=] /api/attention   the three list pages
 //   /api/worker?runId=                                     one worker's detail (JSON)
 //   /api/artifact?runId=&commit=&fileIndex=                one delivered image (a blob)
@@ -49,9 +38,10 @@
 
 import { readStored, writeStored } from "./store.js";
 
-export const TOKEN_STORAGE_KEY = "wao_v2_token";
+/** Where the accepted link key lives in this browser profile (shared by every tab). */
+export const LINK_KEY_STORAGE_KEY = "wao_v2_link_key";
 export const API_PATHS = Object.freeze([
-  "/api/session", "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
+  "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
   "/api/worker/activity", "/api/worker/event", "/api/worker/stream",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
@@ -60,77 +50,63 @@ export const STREAM_IDLE_TIMEOUT_MS = 45_000;
 /** The frame names the stream may send (the server's closed set). */
 export const STREAM_EVENTS = Object.freeze(["rows", "update", "reset", "end"]);
 
-const TOKEN_RE = /^[0-9a-f]{64}$/;
+const KEY_RE = /^[0-9a-f]{64}$/;
 
 /**
- * 145b 修正一 #14：任一接口 401 都要清掉存储的令牌——处理放进这唯一一处 fetch 的
- * 401 分支（app.js 在启动时绑定具体怎么清）。清除函数只经 app 注入，本模块不碰
- * window/storage。
+ * 241: a 401 on any route asks the page to drop its stored key — but ONLY when the value this
+ * request carried is still the stored one (a late 401 from an old tab must not delete the key a
+ * new tab just stored). The decision and the reaction live in app.js; this module only hands the
+ * presented value over. The handler is bound once via bindUnauthorized.
  */
-let clearStoredToken = null;
-export const bindTokenClear = (fn) => { clearStoredToken = typeof fn === "function" ? fn : null; };
-const TOKEN_FRAGMENT_PREFIX = "#token=";
+let onUnauthorized = null;
+export const bindUnauthorized = (fn) => { onUnauthorized = typeof fn === "function" ? fn : null; };
 /** The stream route: the one data route whose answer is not a single JSON body. */
 const STREAM_PATH = "/api/worker/stream";
 
-export const isValidToken = (value) => typeof value === "string" && TOKEN_RE.test(value);
-
-/** The token of a fragment that is exactly #token=<64 lowercase hex>, else null. */
-export function parseTokenFromHash(hash) {
-  if (typeof hash !== "string" || !hash.startsWith(TOKEN_FRAGMENT_PREFIX)) return null;
-  const candidate = hash.slice(TOKEN_FRAGMENT_PREFIX.length);
-  return isValidToken(candidate) ? candidate : null;
-}
-
-export const authorizationHeader = (token) => `Bearer ${token}`;
-
-const CODE_FRAGMENT_PREFIX = "#code=";
+export const isValidKey = (value) => typeof value === "string" && KEY_RE.test(value);
 
 /**
- * 145b：片段里的启动码。三种形态：
- *   #code=<64hex>                    —— 独占片段（无筛选）
- *   #<page>?[…&]code=<64hex>[&…]     —— 与页面筛选共处（旧链接带筛选时）
- *   其它                              —— null（没有码，不动片段）
- * 返回 { code, remaining }：code 是合法形状的码或 null（形状不对也返回，让调用方清片段）；
- * remaining 是清掉码之后应保留的片段（独占形态为 ""，共处形态去掉 code 组件）。
+ * The link fragment. Three shapes:
+ *   #key=<64hex>                   — the whole fragment is the key
+ *   #<page>?[…&]key=<64hex>[&…]    — the key next to a page state (with `code=` / `token=` too)
+ *   #code=… / #token=…             — a RETIRED link format (legacy: true)
+ *   anything else                  — null (no key and no legacy component: the fragment is untouched)
+ * Returns { key, remaining, legacy }: key is a well-shaped key or null (a malformed key is still
+ * reported so the page clears it), remaining is the fragment to keep, legacy says the link uses
+ * the retired one-time code / token format (clear it, do NOT exchange, show the prompt).
  *
  * @param {string} hash
- * @returns {{code: string|null, remaining: string}|null}
+ * @returns {{key: string|null, remaining: string, legacy: boolean}|null}
  */
-export function splitCodeFromHash(hash) {
+export function splitKeyFromHash(hash) {
   if (typeof hash !== "string" || !hash.startsWith("#")) return null;
-  if (hash.startsWith(CODE_FRAGMENT_PREFIX)) {
-    const candidate = hash.slice(CODE_FRAGMENT_PREFIX.length);
-    return { code: isValidToken(candidate) ? candidate : null, remaining: "" };
+  if (hash.startsWith("#key=")) {
+    const candidate = hash.slice("#key=".length);
+    return { key: isValidKey(candidate) ? candidate : null, remaining: "", legacy: false };
+  }
+  if (hash.startsWith("#code=") || hash.startsWith("#token=")) {
+    return { key: null, remaining: "", legacy: true };
   }
   const cut = hash.indexOf("?");
   if (cut < 0) return null;
   const params = new URLSearchParams(hash.slice(cut + 1));
-  if (!params.has("code")) return null;
-  const value = params.get("code");
-  params.delete("code");
+  const usesKey = params.has("key");
+  const legacy = !usesKey && (params.has("code") || params.has("token"));
+  if (!usesKey && !legacy) return null;
+  const value = usesKey ? params.get("key") : null;
+  for (const name of ["key", "code", "token"]) params.delete(name);
   const rest = params.toString();
   return {
-    code: isValidToken(value) ? value : null,
+    key: isValidKey(value) ? value : null,
+    legacy,
     remaining: rest.length === 0 ? hash.slice(0, cut) : `${hash.slice(0, cut)}?${rest}`,
   };
 }
 
-/**
- * The token for this page load: from the fragment (stored, fragment cleared), else
- * from sessionStorage, else null. Page-fragment handling happens AFTER this.
- *
- * @param {{hash: string, getStorage: () => Storage, clearFragment: () => void}} io
- */
-export function resolveToken({ hash, getStorage, clearFragment }) {
-  if (typeof hash === "string" && hash.startsWith(TOKEN_FRAGMENT_PREFIX)) {
-    const fromHash = parseTokenFromHash(hash);
-    if (fromHash !== null) writeStored(getStorage, TOKEN_STORAGE_KEY, fromHash);
-    clearFragment();
-    if (fromHash !== null) return fromHash;
-  }
-  const stored = readStored(getStorage, TOKEN_STORAGE_KEY);
-  return isValidToken(stored) ? stored : null;
+/** The stored key for this browser profile (a stored value that is not a key reads as null). */
+export function resolveStoredKey({ getStorage }) {
+  const stored = readStored(getStorage, LINK_KEY_STORAGE_KEY);
+  return isValidKey(stored) ? stored : null;
 }
 
 // ===== the closed route table =====
@@ -156,7 +132,6 @@ const STREAM_CURSOR_RE = /^1\.[0-9a-f]{16}\.[0-9a-f]{16}\.[0-9a-z]{1,11}\.[0-9a-
 
 /** Per route: the closed query keys, each with its shape and whether it is required. */
 const QUERY_SHAPES = Object.freeze({
-  "/api/session": {},
   "/api/overview": {},
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
@@ -302,13 +277,18 @@ function timedSignal(signal, ms = REQUEST_TIMEOUT_MS) {
   return signal !== null && typeof AbortSignal.any === "function" ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
+export const authorizationHeader = (key) => `Bearer ${key}`;
+
 /**
  * GET one route with the bearer. Never throws on a network problem and never reflects the server's text:
  * { ok: true, response } or { ok: false, reason } with reason one of "unauthorized" | "notFound" |
  * "network" | "server". The signal is the caller's: a selection / filter change, the request
  * timeout, or — for the stream — the read timeout below. This is the one network call of the v2 code.
+ *
+ * `notify` (batch 241 rev): the shared 401 callback is NOT run for the link handshake — the handshake
+ * decides for itself, after it proved it is still the latest one and the shared store did not change.
  */
-async function get(path, token, accept, signal = null) {
+async function get(path, token, accept, signal = null, notify = true) {
   let response;
   try {
     response = await fetch(path, {
@@ -323,9 +303,12 @@ async function get(path, token, accept, signal = null) {
     return { ok: false, reason: "network" };
   }
   if (response.status === 401) {
-    // 详情、Activity、全文、图片、流的握手与列表轮询共用这一个 401 分支：存储的令牌
-    // 已死，清掉，让重载去要新的启动码。
-    try { clearStoredToken?.(); } catch { /* 存储不可用就只当作没有 */ }
+    // 241: the list polls, the detail, Activity, the full text, the image and the stream handshake
+    // all share this one 401 branch. app.js decides whether to drop the stored key (only when the
+    // value this request carried is still the stored one) and shows the fixed prompt.
+    if (notify) {
+      try { onUnauthorized?.(token); } catch { /* 存储不可用就只当作没有 */ }
+    }
     return { ok: false, reason: "unauthorized" };
   }
   if (response.status === 404) return { ok: false, reason: "notFound" };
@@ -334,32 +317,14 @@ async function get(path, token, accept, signal = null) {
 }
 
 /**
- * 145b：把一次性启动码换成会话令牌（GET /api/session，码走 Authorization 头，绝不进查询串；
- * 也走这唯一一处 fetch）。成功 { ok: true, token, expiresAt }；失败 { ok: false, reason }
- *（reason 同 request 的闭集；形状不对的码在出发前就拒）。
- */
-export async function exchangeSession(code, signal = null) {
-  if (!isValidToken(code)) return { ok: false, reason: "unauthorized" };
-  const got = await get("/api/session", code, "application/json", timedSignal(signal));
-  if (!got.ok) return got;
-  try {
-    const body = await got.response.json();
-    if (body === null || typeof body !== "object" || !isValidToken(body.token)) {
-      return { ok: false, reason: "server" };
-    }
-    return { ok: true, token: body.token, expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null };
-  } catch {
-    return { ok: false, reason: "server" };
-  }
-}
-/**
  * GET one of the JSON read routes. The result is { ok: true, body } or { ok: false, reason } with reason
  * one of "unauthorized" | "notFound" | "network" | "server". A route outside the closed set, the
  * image route and the stream route are refused before anything leaves the page.
+ * `options.notifyUnauthorized: false` is used by the link handshake only.
  */
-export async function request(path, token, signal = null) {
-  if (!isDataPath(path) || path.startsWith("/api/artifact") || path.startsWith(STREAM_PATH) || path.startsWith("/api/session")) throw new Error("request: path is not one of the dashboard routes");
-  const got = await get(path, token, "application/json", timedSignal(signal));
+export async function request(path, token, signal = null, options = {}) {
+  if (!isDataPath(path) || path.startsWith("/api/artifact") || path.startsWith(STREAM_PATH)) throw new Error("request: path is not one of the dashboard routes");
+  const got = await get(path, token, "application/json", timedSignal(signal), options.notifyUnauthorized !== false);
   if (!got.ok) return got;
   try {
     return { ok: true, body: await got.response.json() };
