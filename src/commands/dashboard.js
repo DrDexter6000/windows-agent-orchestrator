@@ -21,8 +21,8 @@
 //   wao dashboard --rotate-link
 //     换一个新口令（实例没在运行也可以；与拉起/复用共用启动锁，提交前复核锁仍归自己；锁内先检查
 //     口令文件，读取出错报错不换）：原子替换口令文件，旧口令立刻失效。核验到有效实例和端口才打印
-//     完整链接（并写发布记录；写失败照常提示）；旧协议实例提示 restart；否则提示"看板没在运行，
-//     下次 wao dashboard 会用新口令"——没有发链接就不动发布记录，下一次启动会因指纹对不上先换口令
+//     完整链接（并写发布记录；写失败照常提示）；旧协议实例提示 restart；否则提示"看板没在运行。下次
+//     启动后，请用当时给出的链接。"——没有发链接就不动发布记录，下一次启动会因指纹对不上先换口令
 //     并提示旧书签作废。
 //   wao dashboard serve …   内部入口：实例进程本身（dashboardServe.js）
 //   wao dashboard status    pid/端口/启动时间/协议/build（相同|不同|无法确认）/健康
@@ -232,7 +232,7 @@ async function rotateLinkCommand(args, config, injections, targets) {
   if (outcome.outcome !== "running") {
     // 10：旧协议的实例还活着，只是不认新链接——提示 restart，别说"没在运行"。
     if (outcome.outcome === "incompatible") log("正在运行的看板实例用的是旧协议，请运行 wao dashboard restart。");
-    else log("看板没在运行，下次 wao dashboard 会用新口令。");
+    else log("看板没在运行。下次启动后，请用当时给出的链接。");
     return outcome;
   }
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");

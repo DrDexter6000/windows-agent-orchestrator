@@ -497,6 +497,87 @@ test("boot (round 4 / sol 可选 3): a FAILING bare #key= link keeps the current
   await until(() => browser.document.documentElement.getAttribute("data-page") === "map", "an explicit page fragment is applied even when the key is bad");
 });
 
+test("boot (round 5 / sol 必改): a rejected bare link keeps the page AND the address bar (filters included) — refresh lands on the same page", async (t) => {
+  trackPageTimers(t);
+  const STAMP = "2026-01-01T00:00:00.000Z";
+  const ready = () => JSON_OK({
+    status: "ready", generatedAt: STAMP, counts: {}, projects: [], lanes: [], workers: [],
+    decide: [], anomalies: [], resolved: [],
+  });
+  let acceptOld = true;
+  const browser = makeBrowser({
+    hash: "#hist?q=old",
+    fetchImpl: async (url, init) => {
+      if (init?.headers?.authorization === `Bearer ${KEY}` && acceptOld) return ready();
+      return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist");
+  acceptOld = false; // 服务端换过口令：同一个旧口令现在被拒
+  browser.window.location.hash = `#key=${KEY}`; // 粘贴含同一个旧口令的裸链接
+  await until(() => browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY) === "", "the rejected key was cleared");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.match(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "the prompt is shown");
+  assert.equal(String(browser.hash), "#hist?q=old", "the address bar keeps the current page AND its filters");
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist", "the drawing did not jump to Now");
+
+  // "刷新"：地址栏片段完整编码了页面状态；带着可用口令重新打开 → 仍在历史页，筛选条件还在。
+  const again = makeBrowser({ hash: browser.hash, fetchImpl: async () => ready() });
+  t.after(again.restore);
+  again.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  globalThis.document = again.document;
+  globalThis.window = again.window;
+  bootEpoch += 1;
+  await import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpoch);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  assert.equal(again.document.documentElement.getAttribute("data-page"), "hist", "a refresh lands on History");
+  assert.equal(byClass(again.elements.main, "wk-search")[0]?.value, "old", "…with the search filter still there");
+});
+
+test("boot (round 5 / sol 必改): a malformed bare #key=short also keeps the page AND the address bar", async (t) => {
+  trackPageTimers(t);
+  const STAMP = "2026-01-01T00:00:00.000Z";
+  const browser = makeBrowser({
+    hash: "#hist?q=old",
+    fetchImpl: async () => JSON_OK({
+      status: "ready", generatedAt: STAMP, counts: {}, projects: [], lanes: [], workers: [],
+      decide: [], anomalies: [], resolved: [],
+    }),
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  browser.window.location.hash = "#key=short";
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.equal(String(browser.hash), "#hist?q=old", "the address bar keeps the current page AND its filters");
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist");
+  assert.equal(byClass(browser.elements.main, "wk-search")[0]?.value, "old", "the filter is still there");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the working key is untouched");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "no prompt");
+});
+
+test("boot (round 5 / sol 可选 1): retired #token= / #code= links do NOT use the keep-page branch (round-2 behaviour)", async (t) => {
+  trackPageTimers(t);
+  for (const hash of ["#token=" + KEY, "#code=" + KEY]) {
+    const browser = makeBrowser({ hash: "#hist?q=old", fetchImpl: async () => JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] }) });
+    t.after(browser.restore);
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+    await bootIn(browser);
+    browser.window.location.hash = hash;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+    assert.equal(String(browser.hash), "", `${hash}: the retired fragment is cleared and NOT restored`);
+    assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist", `${hash}: the drawing stays where it was`);
+    assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, `${hash}: the stored key is untouched`);
+  }
+});
+
 test("boot (handshake 6): another tab's new key is used by THIS tab's next request (no cached key) and the page keeps reading", async (t) => {
   trackPageTimers(t);
   const FRESH = "cc".repeat(32);

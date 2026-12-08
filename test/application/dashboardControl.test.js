@@ -1112,7 +1112,7 @@ test("rotate-link (241): a new key is written whether or not an instance runs; o
   assert.equal(running.w.rotations, 1, "the key really rotated");
   assert.equal(running.w.lastPort, 8123, "the port is remembered as the last published one");
 
-  // 实例没在运行：照样换（下次 wao dashboard 会用新口令），但不带回端口。
+  // 实例没在运行：照样换（下次启动后请用当时给出的链接），但不带回端口。
   const idle = makeWorld();
   idle.w.instance = undefined;
   const idleOut = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: idle.io });

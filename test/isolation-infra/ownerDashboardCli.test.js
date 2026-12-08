@@ -269,7 +269,7 @@ test("ROTATE-LINK (241): with a verified instance the new key's full link is pri
   }
 });
 
-test("ROTATE-LINK (241): with no instance running the key still rotates — 'next wao dashboard will use it', no link printed", async () => {
+test("ROTATE-LINK (241): with no instance running the key still rotates — 'use the link given then', no link printed", async () => {
   const [dir, done] = tempRunDir();
   try {
     const logs = [];
@@ -278,7 +278,7 @@ test("ROTATE-LINK (241): with no instance running the key still rotates — 'nex
       log: (s) => logs.push(s),
     });
     assert.equal(out.outcome, "not_running");
-    assert.ok(logs.some((l) => l.includes("看板没在运行，下次 wao dashboard 会用新口令")), "the fixed message");
+    assert.ok(logs.some((l) => l.includes("看板没在运行。下次启动后，请用当时给出的链接。")), "the fixed message");
     assert.ok(!logs.some((l) => l.includes("#key=")), "no link is printed for a non-running dashboard");
   } finally {
     done();

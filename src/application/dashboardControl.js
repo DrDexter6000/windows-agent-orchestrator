@@ -770,7 +770,7 @@ export async function dashboardRestart({ runDir, stateRoot, port, io }) {
  * 可以换），然后**原子替换**口令文件——替换成功的那一刻就是生效点。
  *
  * 换完之后做一次复用检查：只有核验到有效实例和端口才带回 port（命令层据此打印完整链接）；
- * 否则 outcome = "not_running"，命令层提示"下次 wao dashboard 会用新口令"。
+ * 否则 outcome = "not_running"，命令层提示"看板没在运行。下次启动后，请用当时给出的链接。"。
  *
  * @param {object} input
  * @param {string} input.runDir — normalizeRunDir 的身份串

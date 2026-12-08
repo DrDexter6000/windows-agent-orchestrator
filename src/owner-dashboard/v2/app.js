@@ -12,14 +12,15 @@
 // handshake is sequenced AND remembers the shared value it started with: an answer (200 or 401) is
 // committed only when it is still the latest handshake and no OTHER VALID key was stored meanwhile —
 // another tab's newer key wins, while a store cleared/invalidated by this tab's own 401 does not
-// (the new link is still good and must be accepted). A failing bare #key= link leaves the current
-// page alone; a link with an explicit page state applies it at once. The handshake's own 401 never
-// goes through the shared 401 callback; a pasted invalid link leaves a working stored key alone.
-// A retired #code= / #token= link is cleared without any exchange — a stored key is used silently,
-// and only "no key at all" shows the prompt. Then the page fragment (#now | #map | #hist — old links
-// land on their new page, batch 235a — with run=<runId> opening the detail on every page, and on
-// History the filters), then language and the "last visit" cut-off from the browser's local storage,
-// then polling.
+// (the new link is still good and must be accepted). A failing bare #key= link keeps the current page
+// AND its whole fragment (filters included) so a refresh lands on the same page; a link with an
+// explicit page state applies it at once. Retired #code= / #token= links keep the round-2 behaviour
+// (fragment cleared, no page restore). The handshake's own 401 never goes through the shared 401
+// callback; a pasted invalid link leaves a working stored key alone. A retired link is cleared
+// without any exchange — a stored key is used silently, and only "no key at all" shows the prompt.
+// Then the page fragment (#now | #map | #hist — old links land on their new page, batch 235a — with
+// run=<runId> opening the detail on every page, and on History the filters), then language and the
+// "last visit" cut-off from the browser's local storage, then polling.
 //
 // The key lives in the browser's local storage: that is what makes ONE link work in any browser, any
 // tab and any bookmark. Every request reads the shared key at send time (never a cached copy), so a new
@@ -118,6 +119,8 @@ async function boot() {
     const seq = ++handshakeSeq;
     const storedAtStart = readStored(local, LINK_KEY_STORAGE_KEY);
     const bareKeyLink = info.remaining === "";
+    // 失败时"保留当前页"只用于 #key= 链接：退役的 #code= / #token= 照第 2 轮口径（清掉片段即可）。
+    const keepPageOnFailure = !info.legacy && bareKeyLink;
     window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
     if (booted && !bareKeyLink) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
     if (info.legacy) {
@@ -126,6 +129,7 @@ async function boot() {
     }
     if (info.key === null) {
       if (currentKey() === null) noKeyProblem();
+      restorePage(keepPageOnFailure);
       return true;
     }
     // notifyUnauthorized:false —— 握手的 401 由下面这段在核对之后自己处理。
@@ -148,15 +152,16 @@ async function boot() {
       if (storedAtStart === info.key) {
         writeStored(local, LINK_KEY_STORAGE_KEY, "");
         noKeyProblem();
+        restorePage(keepPageOnFailure);
         return true;
       }
       // 粘贴的链接失效、但存储里还有别的可用口令：保持现状，继续用存储口令请求，不清屏、不出提示。
       if (currentKey() === null) noKeyProblem();
-      restorePageIfBare(bareKeyLink);
+      restorePage(keepPageOnFailure);
       return true;
     }
     // 断线（网络/超时/5xx/404）：不删存储、不说链接无效——保持现状，照常显示断线。
-    restorePageIfBare(bareKeyLink);
+    restorePage(keepPageOnFailure);
     if (!booted) {
       initialProblem = verified.reason;
       return true;
@@ -166,9 +171,12 @@ async function boot() {
     return true;
   }
 
-  /** 失败的裸 #key= 链接不改页面：把地址栏恢复成当前页面（key 片段已经清掉）。 */
-  function restorePageIfBare(bareKeyLink) {
-    if (!booted || !bareKeyLink) return;
+  /**
+   * 失败的裸 #key= 链接不改页面：把地址栏恢复成当前页面的完整片段（含 #hist?q=… 这样的筛选），
+   * 刷新后仍落在同一页、筛选还在。退役格式（#code= / #token=）不走这里。
+   */
+  function restorePage(keep) {
+    if (!booted || keep !== true) return;
     const canonical = formatHash(state.ps);
     if (window.location.hash !== canonical) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search + canonical);
