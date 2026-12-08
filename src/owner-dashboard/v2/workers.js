@@ -674,7 +674,7 @@ function optionsOf(overview, rows, view) {
  *   (asking for status "starting" opens it too)
  */
 export function buildWorkers({ overview, workers, attention }, { refMs, view, startingOpen = false }) {
-  const rows = (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
+  const rows = listedRows(workers);
   const truncated = workers?.truncated === true;
   const attached = attachmentsOf(attention);
   const options = optionsOf(overview, rows, view);
@@ -758,13 +758,17 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   };
 }
 
-// ===== the Map page: the platform map (batch 237) =====
+// ===== the past 24 hours, and the Map page: the platform map (batch 237) =====
+
+/** The publication's worker rows, malformed entries dropped — the same set for every page. */
+const listedRows = (workers) => (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
 
 /**
- * "The past 24 hours" (the card on top of the Map): five counts out of the /api/workers rows alone, by thing
- * rather than by run — the reviewers of one review session are ONE thing. The list holds the runs that ended in
- * the last 24 hours plus the ones not settled, which is what these counts need; when the server cut it
- * (`truncated`) the numbers are a lower bound and the card says so.
+ * "The past 24 hours" (the card at the top of History, after 242b round 4): five counts out of the /api/workers
+ * rows alone, by thing rather than by run — the reviewers of one review session are ONE thing. The list holds the
+ * runs that ended in the last 24 hours plus the ones not settled, which is what these counts need; when the server
+ * cut it (`truncated`) the numbers are a lower bound and the card says so. It is the publication's whole day: the
+ * page's filters and search never reach it.
  *   dispatched     things that started within 24 h (a run, or a whole review session)
  *   planReview     plan review sessions that ended within 24 h (every reviewer in)
  *   planDone       runs that ended COMPLETED within 24 h (writing code, research, images …; not reviewers)
@@ -964,7 +968,7 @@ function panoTask(entry, primary, refMs) {
  * project's place is its newest-created task, so nothing jumps when a run does something.
  */
 export function buildPano({ overview, workers, attention }, { refMs }) {
-  const rows = (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
+  const rows = listedRows(workers);
   const names = projectNamesOf(overview);
   const attached = attachmentsOf(attention);
   const rowsById = new Map(rows.map((row) => [row.runId, row]));
@@ -999,7 +1003,6 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
   const known = (Array.isArray(overview?.projects) ? overview.projects : []).filter((project) => typeof project?.slug === "string").length;
   const truncated = workers?.truncated === true;
   return {
-    day: buildDay(rows, { refMs, truncated }),
     stations: STATIONS.map((id, index) => ({ id, n: projects.reduce((sum, project) => sum + project.tasks.filter((task) => task.station === index + 1).length, 0) })),
     projects,
     taskCount,
@@ -1073,12 +1076,17 @@ export function askOfTask(attention, rows, runId, title = null) {
 }
 
 /**
- * The page vm of buildMain's Workers result plus the view state. The publication time stays out of the
- * result: what is drawn is the durations, so a poll that changes nothing visible redraws nothing.
+ * The page vm of buildMain's Workers result plus the view state, and the publication's own past-24-hours card
+ * (242b round 4: it sits at the top of History, the History data it always was). The day is computed from ALL of
+ * the publication's rows, never the filtered view: a project filter or a search leaves the card alone.
  */
 export function workersPage(main, view, startingOpen = false) {
   const { bodies, refMs, ...rest } = main;
-  return { ...rest, ...buildWorkers(bodies, { refMs, view, startingOpen }) };
+  return {
+    ...rest,
+    ...buildWorkers(bodies, { refMs, view, startingOpen }),
+    day: buildDay(listedRows(bodies?.workers), { refMs, truncated: bodies?.workers?.truncated === true }),
+  };
 }
 
 // ===== the Now page (batch 235a; one task one card, batch 237) =====
@@ -1142,7 +1150,39 @@ function primaryOf(bucket, refMs) {
     const kind = waitKindOf(item);
     return kind === "waiting" ? 0 : kind === "handling" ? 1 : 2;
   };
-  const items = [...bucket.items].sort((a, b) => waitRank(a) - waitRank(b) || rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id));
+  // 242b rounds 8 and 10: among several "being handled" items the task's NEWEST round speaks — first the item
+  // hanging on the representative round (the entry's card), else the latest handled one. And an item whose
+  // "a newer round exists" names the representative itself (or an older round of the same task) does not speak at
+  // all: the newest round has no item of its own yet (its delivery is too fresh for the 2-hour reminder), and an
+  // old round's claim would tell the Owner that a newer round exists behind the row that IS that round. When every
+  // item is silenced that way the task simply has no item — both pages draw the representative's own status.
+  // "Waiting for the Lead" still comes first and keeps its own order (the longest wait first).
+  const representative = bucket.entry?.card ?? null;
+  const round = representative === null ? null : representative.runId;
+  const membersByRun = new Map((bucket.entry?.members ?? []).map((member) => [member.runId, member]));
+  const namesTheRow = (item) => {
+    const handling = item.handling;
+    if (handling === null || handling === undefined || handling.kind !== "newer_run") return false;
+    const evidence = handling.evidence;
+    if (typeof evidence !== "string" || evidence === "") return false;
+    if (round !== null && evidence === round) return true;
+    const member = membersByRun.get(evidence);
+    // Only a work round of this task can be "an older round" of the representative; a seat is not a round.
+    if (member === undefined || member.consult !== null) return false;
+    const started = member.startedMs ?? null;
+    const repStarted = representative === null ? null : representative.startedMs ?? null;
+    return started !== null && repStarted !== null && started <= repStarted;
+  };
+  const candidates = bucket.items.filter((item) => !namesTheRow(item));
+  if (candidates.length === 0) return null;
+  const onRound = (item) => (round !== null && item.runIds.includes(round) ? 1 : 0);
+  const compare = (a, b) => {
+    const byWait = waitRank(a) - waitRank(b);
+    if (byWait !== 0) return byWait;
+    if (waitRank(a) === 1) return onRound(b) - onRound(a) || descNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id);
+    return rank(a) - rank(b) || ascNullLast(a.sinceMs, b.sinceMs) || byText(a.id, b.id);
+  };
+  const items = [...candidates].sort(compare);
   const primary = items[0];
   const since = primary.sinceMs;
   primary.durationMs = since === null ? null : Math.max(0, refMs - since);
@@ -1249,7 +1289,11 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
     card.track = facts.track;
     return facts;
   });
-  const waiting = [...waitingByTask(need, [...vm.running.entries, ...vm.finished.entries]).values()].map((bucket) => primaryOf(bucket, refMs));
+  const waiting = [...waitingByTask(need, [...vm.running.entries, ...vm.finished.entries]).values()]
+    .map((bucket) => primaryOf(bucket, refMs))
+    // 242b round 10: a task whose every item was silenced (an old round calling the representative "newer") has no
+    // item at all — it is drawn by its own representative, in Running / Just finished, never as a waiting row.
+    .filter((item) => item !== null);
   // 238: three kinds, ONE judgement (primary.waitKind) — waiting (the section below), being handled (its own
   // section, neutral, no wait time), landed (in no section at all; History and lead_preflight carry it).
   const waitingNow = waiting.filter((item) => item.waitKind === "waiting");

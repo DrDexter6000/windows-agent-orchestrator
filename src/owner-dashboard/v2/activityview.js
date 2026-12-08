@@ -8,8 +8,8 @@
 // output rows that follow it are shown as one block (command above, outputs below) and the BLOCKS are
 // what is reversed — grouping is adjacency only, no inference about what a row means.
 //
-// The tab lives in stable slots: the sticky bar (the filter row: buttons, what is worth saying about the feed,
-// the 动 / 静 mark), the floating "N new" button, the list and the "older" note are separate nodes. The bar
+// The tab lives in stable slots: the sticky bar (the filter row: buttons and what is worth saying about the feed),
+// the floating "N new" button, the list and the "older" note are separate nodes. The bar
 // sticks under the tab bar while the panel scrolls. The list is updated row by row by its key — a new row is inserted at its display place, a row
 // whose content changed is replaced, everything else keeps its DOM node, so a poll that only changes the
 // count (or adds one event at the top) never destroys a text selection or the scroll position.
@@ -19,9 +19,9 @@
 // unloaded hole is a line of its own. Only rows that are new since the previous draw carry the 120 ms
 // fade (`act-in`). A worker's message (MSG) is drawn as Markdown (markdown.js, nodes only).
 //
-// The 动 / 静 mark ends the filter row: 动 while following the newest rows at the top, 静 while the reader
-// is further down (new rows wait; the floating "N new" hint and the mark itself bring 动 back). It is a
-// mark, not a switch: clicking 动 does nothing.
+// Following the newest rows is the default; further down new rows wait, and the floating "↑ N" button is the
+// way back to the top (242b round 7 removed the old 动 / 静 mark: the count says the state, and on an ended run
+// there is nothing that could move at all).
 
 import { chevron, h, mount } from "./views.js";
 import { formatClock, formatEventTime, t, tn } from "./i18n.js";
@@ -396,7 +396,7 @@ function ensureFrame(host) {
   // The sticky bar is ONE node under the tab root (a wrapper as tall as the bar would leave sticky no room to stick
   // in): the filter row, and beside it the slot of the floating "N new" button. The "older" note stays below the
   // list, where the older rows are.
-  // The filter row (with the 动 / 静 mark and what is worth saying about the feed) is the sticky bar under the tab bar:
+  // The filter row (with what is worth saying about the feed) is the sticky bar under the tab bar:
   // it stays in view however far the list is read, and the floating "N new" button hangs from it.
   const root = h("div", { class: "act" }, h("div", { class: "act-sticky" }, filter, pill), hidden, problem, h("div", { class: "act-scroll" }, empty, list, older));
   host.replaceChildren(root);
@@ -482,24 +482,9 @@ function syncRows(frame, vm, lang, actions) {
   return changed;
 }
 
-/** 动 / 静: a mark of the list's state, not a switch. 动 does nothing when clicked; 静 does what the "N new" hint does. */
-function modeMark(vm, lang, actions) {
-  const moving = vm.following;
-  const tip = t(lang, moving ? "sb.a.mode.movingTip" : "sb.a.mode.stillTip");
-  return h("button", {
-    type: "button",
-    class: moving ? "act-mode" : "act-mode act-mode-still",
-    title: tip,
-    "aria-label": tip,
-    "data-fk": "act-mode",
-    on: { click: () => { if (!moving) actions.resumeActivity(); } },
-    text: t(lang, moving ? "sb.a.mode.moving" : "sb.a.mode.still"),
-  });
-}
-
 /**
  * What is worth saying about the feed, in words: it went stale, it ended, it is only being polled, it is loading, the
- * link is not valid. A feed that is simply live says nothing (the top bar already says Live, the mark says 动).
+ * link is not valid. A feed that is simply live says nothing (the top bar already says Live).
  */
 function statusText(vm, lang) {
   if (vm.freshness.kind === "live") return null;
@@ -509,7 +494,7 @@ function statusText(vm, lang) {
   return t(lang, vm.problem === "unauthorized" ? "state.unauthorized" : "fresh.loading");
 }
 
-/** The notes between the filters and the 动 / 静 mark: the feed's status (when it has something to say) and the copy result. */
+/** The notes between the filters and the edge of the row: the feed's status (when it has something to say) and the copy result. */
 function notesNode(vm, lang, sui) {
   const copy = sui.eventCopy ?? null;
   const status = statusText(vm, lang);
@@ -532,7 +517,7 @@ function notesNode(vm, lang, sui) {
   return notes.length === 0 ? null : h("div", { class: "act-notes" }, notes);
 }
 
-/** The ONE row of the sticky bar: the filters, what is worth saying, and the 动 / 静 mark (always last). */
+/** The ONE row of the sticky bar: the filters and what is worth saying about the feed. */
 function filterRow(vm, lang, sui, actions) {
   const buttons = [];
   for (const filter of ACTIVITY_FILTERS) {
@@ -545,16 +530,16 @@ function filterRow(vm, lang, sui, actions) {
       text: t(lang, `sb.a.filter.${filter}`),
     }));
   }
-  return h("div", { class: "act-filter" }, h("div", { class: "act-filter-group", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons), notesNode(vm, lang, sui), modeMark(vm, lang, actions));
+  return h("div", { class: "act-filter" }, h("div", { class: "act-filter-group", role: "group", "aria-label": t(lang, "sb.a.filters") }, buttons), notesNode(vm, lang, sui));
 }
 
 /**
- * The floating "↑ N new events" button: only while 静 and something is waiting (or the transcript was replaced). It is
+ * The floating "↑ N new events" button: only while paused and something is waiting (or the transcript was replaced). It is
  * out of the flow (CSS: absolute under the sticky bar), so it never takes room and nothing below it moves.
  */
 function newEventsButton(vm, lang, actions) {
   // Paused when a reset replaced the transcript: the new table waits aside — even with as many rows as the old one
-  // and a page that never scrolls, the way in is a click here (it is the same resume the 静 mark is).
+  // and a page that never scrolls, the way in is a click here: the one resume control since 242b round 7.
   const showWaiting = !vm.following && (vm.replaced === true || vm.newCount > 0 || vm.newCountExact === false);
   if (!showWaiting) return null;
   return h("button", {

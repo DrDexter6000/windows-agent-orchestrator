@@ -10,8 +10,8 @@
 // it is the right column beside the list. The top panel is the status square + one sentence + the
 // dial, one line of 车道 · 项目 · 最近动静, the five-cell stage track (a review's facts beside it),
 // the continuation chain, and the failure diagnosis. A reviewer's detail starts with the switch bar of
-// the review's reviewers (batch 236b). Below it the segmented control 动态 / 交付 /
-// 任务书 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
+// the review's reviewers (batch 236b). Below it the segmented control 01 任务书 / 02 动态 /
+// 03 交付 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
 // stable frame.
 
 import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
@@ -624,19 +624,20 @@ function ensureActivityHost(panel) {
   return next;
 }
 
-/** The segmented control: the sliding block is positioned by the [data-tab] attribute, CSS only. */
+/** The segmented control: the three numbered sections in the Owner's order; the sliding block is positioned by [data-tab], CSS only. */
 function segNode(tab, lang, actions) {
   return h(
     "nav",
     { class: "seg", "data-tab": tab, "aria-label": t(lang, "sb.tabs") },
     h("span", { class: "hl", "aria-hidden": "true" }),
-    TABS.map((id) => h("button", {
+    TABS.map((id, index) => h("button", {
       type: "button",
       class: "seg-btn",
       "aria-pressed": tab === id ? "true" : "false",
       "data-fk": `tab:${id}`,
       on: { click: () => actions.setTab(id) },
-      text: t(lang, `sb.tab.${id}`),
+      // The two-digit number of the sections elsewhere on the board (01 / 02 / 03), then the section's name.
+      text: `${String(index + 1).padStart(2, "0")} ${t(lang, `sb.tab.${id}`)}`,
     })),
   );
 }

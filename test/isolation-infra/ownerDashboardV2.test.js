@@ -1713,13 +1713,13 @@ test("V3b a snapshot that stops being renewed turns the words to Offline · last
   assert.equal(label(GEN_MS + 31_000), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`);
   assert.equal(label(GEN_MS + 10 * MIN), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
 });
-test("V4 the Map (real chain): the past-24-hours card, the five stations, a project card per project with live things, a track per task that opens the detail; never 'queued'", async () => {
+test("V4 the Map (real chain): the five stations (no past-24-hours card: 242b round 4 moved it to History), a project card per project with live things, a track per task that opens the detail; never 'queued'", async () => {
   const root = region();
   const actions = noopActions();
   renderMain(root, await overviewVm(), "en", UI0({ pzOpen: { "shop-api": true, "docs-site": true } }), actions);
   assert.equal(byClass(root, "headline").length, 0, "no headline line (the prototype's map has none)");
   assert.equal(byClass(root, "since").length, 0, "no since-your-visit line here");
-  assert.equal(byClass(root, "pz-day").length, 1, "the past-24-hours card");
+  assert.equal(byClass(root, "pz-day").length, 0, "the past-24-hours card is History's now");
   const head = byClass(root, "pz-head")[0];
   assert.deepEqual(byClass(head, "pz-sg").map((cell) => byTag(cell, "b")[0].textContent), ["Dispatch", "Work", "Deliver", "Verify", "Lead's turn"], "the five stations, in order");
   const blocks = byClass(root, "pz-proj");
@@ -1759,7 +1759,7 @@ test("V6 the Map in Chinese (real chain): interface words change, data does not;
   renderMain(en, vm, "en", UI0(), noopActions());
   renderMain(zh, vm, "zh", UI0(), noopActions());
   assert.match(byClass(zh, "pz-ph")[0].textContent, /件在动/, "the band's count reads in Chinese");
-  assert.match(byClass(zh, "pz-day")[0].textContent, /过去 24 小时/);
+  assert.match(byClass(zh, "pz-cap")[0].textContent, /此刻 · 每件事走到哪一站/, "the loop's title in Chinese");
   // Verbatim data: project names, task titles.
   const names = (root) => byClass(root, "pz-proj").map((b) => byTag(b, "b")[0].textContent);
   const titles = (root) => find(root, (n) => n.className.split(" ").includes("ttl")).map((n) => n.textContent);
@@ -1769,22 +1769,22 @@ test("V6 the Map in Chinese (real chain): interface words change, data does not;
   assert.equal(shape(zh), shape(en));
 });
 
-test("V7 the Map: a capped list says so (a note, and 'at least' on the card); an empty directory says so", async () => {
+test("V7 the Map: a capped list says so in a note; an empty directory says so (the 'at least' card lives in History now, tested in the Map/History file)", async () => {
   const bodies = await getShop();
   const clean = region();
   renderMain(clean, workers.mapPage(mainOf(netOf(bodies, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
   assert.equal(byClass(clean, "note").length, 0, "no notice when the list is complete");
-  assert.doesNotMatch(byClass(clean, "pz-day")[0].textContent, /at least/);
-  // The runs list was capped: the notice is shown (the tracks may be incomplete) and the card's numbers are a lower bound.
+  assert.equal(byClass(clean, "pz-day").length, 0, "no card to say 'at least' on");
+  // The runs list was capped: the notice is shown (the tracks may be incomplete).
   const capped = { ...bodies, workers: { ...bodies.workers, truncated: true } };
   const root = region();
   renderMain(root, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "en", UI0(), noopActions());
   assert.equal(byClass(root, "note").length, 1, "the truncation notice");
-  assert.match(byClass(root, "pz-day")[0].textContent, /at least/);
+  assert.doesNotMatch(root.textContent, /at least/, "the Map never carries the card's lower-bound words");
   const zh = region();
   renderMain(zh, workers.mapPage(mainOf(netOf(capped, ["map"]), "map", { visit: visitFirst() })), "zh", UI0(), noopActions());
   assert.equal(byClass(zh, "note").length, 1, "same notice in Chinese");
-  assert.match(byClass(zh, "pz-day")[0].textContent, /至少/);
+  assert.doesNotMatch(zh.textContent, /至少/, "nor in Chinese");
   // Empty directory.
   const nothing = await chain(snapshotOf({ projects: [], runs: [] }));
   const root2 = region();

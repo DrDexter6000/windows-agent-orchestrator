@@ -223,9 +223,9 @@ function daySnapshot() {
 
 const dayCells = (day) => Object.fromEntries(day.cells.map((cell) => [cell.id, cell.n]));
 
-test("D1 the card's five cells, in the fixed order, with the counts each rule gives (one run in, one run out for every cell)", async () => {
+test("D1 the card's five cells, in the fixed order, with the counts each rule gives (one run in, one run out for every cell); the card is the History page's now (242b round 4)", async () => {
   const bodies = await chain(daySnapshot());
-  const vm = await mapVm(bodies);
+  const vm = workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView());
   assert.deepEqual(vm.day.cells.map((cell) => cell.id), ["dispatched", "planReview", "planDone", "deliveryReview", "errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
   // dispatched: the non-reviewer runs started within 24h (d1 d4 d5 d6 d7; d2 and d3 started earlier) + one per review session (c1 c2 r1 r2).
   assert.equal(dayCells(vm.day).dispatched, 9);
@@ -243,14 +243,14 @@ test("D1 the card's five cells, in the fixed order, with the counts each rule gi
 
 test("D2 a cut list says 'at least': the card carries the server's truncated flag", async () => {
   const bodies = await chain(daySnapshot());
-  const cut = await mapVm({ ...bodies, workers: { ...bodies.workers, truncated: true } });
+  const cut = workers.workersPage({ ...mainOf({ ...bodies, workers: { ...bodies.workers, truncated: true } }), page: "hist" }, workers.emptyView());
   assert.equal(cut.day.truncated, true);
-  assert.deepEqual(dayCells(cut.day), dayCells((await mapVm(bodies)).day), "the numbers themselves are the rows' own");
+  assert.deepEqual(dayCells(cut.day), dayCells(workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView()).day), "the numbers themselves are the rows' own");
 });
 
 test("D3 the card counts the rows the server listed — nothing is invented for what it did not send: an empty list is five zeros", async () => {
   const bodies = await chain(snapshotOf({}));
-  const vm = await mapVm(bodies);
+  const vm = workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView());
   assert.deepEqual(vm.day.cells.map((cell) => cell.n), [0, 0, 0, 0, 0]);
 });
 

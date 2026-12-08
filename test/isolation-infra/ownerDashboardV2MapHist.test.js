@@ -209,6 +209,16 @@ class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
     this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
+    this.rect = null; this.rects = null;
+  }
+  // Measured only where the P6/P7 tests lay a box out (the fake DOM has no layout engine).
+  getBoundingClientRect() {
+    assert.ok(this.rect !== null, `measured before it was laid out: ${this.className || this.tag}`);
+    return this.rect;
+  }
+  getClientRects() {
+    assert.ok(this.rects !== null, `measured before it was laid out: ${this.className || this.tag}`);
+    return this.rects;
   }
   get parentNode() { return this.parent; }
   get textContent() { return this.ownText !== null ? this.ownText : this.children.map((c) => c.textContent).join(""); }
@@ -797,6 +807,450 @@ test("H4 the waiting filter: 等拍板 finds the runs whose delivery waits for t
 });
 
 // =====================================================================
+// P) the past 24 hours — at the TOP of the History page (242b round 4)
+// =====================================================================
+
+/** The card's fixture: two dispatched runs, one completed, one failed → 2 · 0 · 1 · 0 · 1. */
+const dayBodies = () => chain(snapshotOf({ runs: [
+  snapRun("run_ok", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  snapRun("run_bad", { state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), failure: { category: "provider_error", code: "backend_error" } }),
+] }));
+
+/** The History page's vm the app builds (workersPage carries the publication's day card), and its drawn page. */
+const histDayVmOf = async (view = null, bodies = null) => workers.workersPage(await mainOf("hist", bodies ?? await dayBodies()), view ?? workers.emptyView());
+const histDayOf = async (lang = "en", view = null, bodies = null) => pageOf(await histDayVmOf(view, bodies), lang);
+const cardOf = (root) => byClass(root, "pz-day")[0];
+
+/** The card's own `@container (max-width: 859px)` block: the narrow drawing (the map's selected-task query uses the same width, later in the sheet). */
+const narrowBlock = () => {
+  for (const match of cssSource.matchAll(/@container \(max-width: 859px\) \{([\s\S]*?)\n\}/g)) {
+    if (match[1].includes(".day-chips")) return match[1];
+  }
+  return "";
+};
+const narrowRule = (selector) => {
+  const escaped = selector.replace(/[.[\]()|*+?^$\\/>]/g, "\\$&");
+  return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(narrowBlock())?.[1] ?? "";
+};
+
+test("P1 (242b round 4) the card is the History page's own top: under the page title, above the search and the filters — appearance unchanged (content width left, the title in the gold text, one cell per count, errors last)", async () => {
+  const { root } = await histDayOf("en");
+  const frame = byClass(root, "wk-page")[0];
+  assert.equal(frame.children[0].tag, "h1", "the page title");
+  assert.ok(frame.children[1].className.split(" ").includes("wk-day"), "the card's slot right under it");
+  assert.ok(frame.children[2].className.split(" ").includes("wk-top"), "the search and the filters follow the card");
+  // The slot is the card's own layout context: a column with the card a stretchable item, and the container its
+  // narrow drawing measures.
+  assert.match(cssRule(".wk-day"), /display:\s*flex/);
+  assert.match(cssRule(".wk-day"), /flex-direction:\s*column/);
+  assert.match(cssRule(".wk-day"), /container-type:\s*inline-size/);
+  assert.match(cssRule(".wk-day"), /margin-top:\s*12px/, "the card starts the page's 12px under the top bar");
+  const card = cardOf(frame.children[1]);
+  assert.ok(card && card.className.split(" ").includes("day-chips"), "the prototype's chip card");
+  // Appearance unchanged: title + clock, five cells, the errors last (the narrow copy lives in the title's cell).
+  const cells = card.children;
+  assert.equal(cells.length, 6, "the title's cell, then the five counts");
+  const label = cells[0];
+  assert.match(byTag(label, "small")[0].textContent, /^as of \d\d:\d\d$/, "the clock beside the title");
+  assert.equal(label.children[0].textContent.trim(), "Past 24 hours", "the title's own words");
+  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"]);
+  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  assert.deepEqual(cells.slice(1).map((cell) => cell.className), ["", "", "", "", "day-err-cell"], "the errors' cell is marked only for the narrow row (no failure class)");
+  // CSS: content width and left (wide); the title is the gold TEXT; no gold band, no five-column grid, no failure colour.
+  assert.match(cssRule(".day-chips"), /display:\s*inline-flex/);
+  assert.match(cssRule(".day-chips"), /align-self:\s*flex-start/, "left, as wide as its content");
+  assert.match(cssRule(".day-chips"), /max-width:\s*100%/);
+  assert.match(cssRule(".day-chips .lbl"), /color:\s*var\(--accent\)/);
+  assert.doesNotMatch(cssRule(".day-chips .lbl"), /background/, "no gold band");
+  assert.doesNotMatch(cssSource, /\.day-chips \.bad\b/, "no rule paints the errors in the failure colour");
+  assert.doesNotMatch(cssSource, /\.day-chips[^{]*\.zero\b/, "a zero gets no treatment of its own");
+  // Chinese.
+  const zh = await histDayOf("zh");
+  const zhCard = cardOf(zh.root);
+  assert.match(byTag(zhCard, "small")[0].textContent, /^截至 \d\d:\d\d$/);
+  assert.deepEqual(zhCard.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["派发", "方案会审", "方案执行", "交付会审", "出错"]);
+});
+
+test("P2 (242b round 4) the card carries the publication's GLOBAL day, never the filtered list: a project filter, a search or a lane filter that hide rows leave its counts and clock alone", async () => {
+  const bodies = await dayBodies();
+  const all = await histDayOf("en", null, bodies);
+  const text = (root) => cardOf(root).textContent;
+  assert.deepEqual(cardOf(all.root).children.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"], "the whole publication's day");
+  // A project filter and a search that hide every row.
+  const filtered = await histDayOf("en", { ...workers.emptyView("other-site"), q: "no-such-run" }, bodies);
+  assert.equal(byClass(filtered.root, "row").length, 0, "fixture: the filter hides every row");
+  assert.equal(text(filtered.root), text(all.root), "the same counts and clock under the filter");
+  // A lane filter too.
+  const lane = await histDayOf("en", { ...workers.emptyView(), lane: "opus" }, bodies);
+  assert.equal(text(lane.root), text(all.root));
+  // Capped list: the card says the numbers are a lower bound (its own words, unchanged).
+  const cut = { ...bodies, workers: { ...bodies.workers, truncated: true } };
+  const capped = await histDayOf("en", null, cut);
+  assert.match(byTag(cardOf(capped.root), "small")[0].textContent, /^at least · as of \d\d:\d\d$/);
+  const cappedZh = await histDayOf("zh", null, cut);
+  assert.match(byTag(cardOf(cappedZh.root), "small")[0].textContent, /^至少 · 截至 \d\d:\d\d$/);
+});
+
+// ----- the card's colours, by the sheet's own cascade (moved from the Map's test with the card) -----
+
+/**
+ * The colour the stylesheet gives an element of the drawn card, in one of the card's two drawings (wide / narrow):
+ * every `color:` declaration is read with its selector, matched against the element's tag/class chain by the
+ * cascade (class count, then elements, then source order), and inherited down where nothing sets it. A rule inside
+ * the narrow `@container` block only counts in the narrow drawing; var() tokens are compared as written.
+ */
+const cardColour = (() => {
+  const rules = [];
+  // Comments become spaces, so a rule's offset still matches the sheet's own text.
+  const text = cssSource.replace(/\/\*[\s\S]*?\*\//g, (comment) => " ".repeat(comment.length));
+  // The narrow drawing's block is the one holding the card's stacked-counts rule (the map's 859 query is another).
+  const stacked = text.indexOf(".day-chips > div:not(.lbl)");
+  const narrowStart = stacked < 0 ? -1 : text.lastIndexOf("@container (max-width: 859px)", stacked);
+  const narrowEnd = narrowStart < 0 ? -1 : text.indexOf("\n}", narrowStart);
+  for (const match of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const color = /(?:^|;)\s*color\s*:\s*([^;]+)/.exec(match[2])?.[1]?.trim();
+    if (color === undefined) continue;
+    const narrowOnly = narrowStart >= 0 && match.index > narrowStart && match.index < narrowEnd;
+    for (const selector of match[1].split(",").map((part) => part.trim())) {
+      // Skip what these chains never need: ids, attributes, pseudo-classes, the child/sibling combinators, `*`.
+      if (selector.length === 0 || /[>+~:[\]*]/.test(selector)) continue;
+      const parts = selector.split(/\s+/);
+      const specificity = parts.reduce(([classes, tags], part) => [classes + (part.match(/\./g)?.length ?? 0), tags + (part.startsWith(".") ? 0 : 1)], [0, 0]);
+      rules.push({ parts, color, specificity, narrowOnly, order: rules.length });
+    }
+  }
+  const compoundMatches = (part, element) => {
+    const tag = /^[a-z][a-z0-9-]*/.exec(part)?.[0] ?? null;
+    if (tag !== null && element.tag !== tag) return false;
+    return (part.match(/\.[A-Za-z0-9_-]+/g) ?? []).every((name) => element.classes.includes(name.slice(1)));
+  };
+  const matches = (parts, chain) => {
+    // The rule's last part styles the element itself (not some ancestor); the rest walk up the chain.
+    if (!compoundMatches(parts[parts.length - 1], chain[chain.length - 1])) return false;
+    let at = chain.length - 2;
+    for (let index = parts.length - 2; index >= 0; index -= 1) {
+      while (at >= 0 && !compoundMatches(parts[index], chain[at])) at -= 1;
+      if (at < 0) return false;
+      at -= 1;
+    }
+    return true;
+  };
+  return (node, drawing = "wide") => {
+    const up = [];
+    for (let current = node; current !== null && current.parent !== null; current = current.parent) {
+      up.unshift({ tag: current.tag, classes: current.className.split(" ").filter((name) => name.length > 0) });
+    }
+    const chain = [{ tag: "body", classes: [] }, ...up];
+    const inForce = rules.filter((rule) => !rule.narrowOnly || drawing === "narrow");
+    let colour = "inherit";
+    for (let end = 0; end < chain.length; end += 1) {
+      const prefix = chain.slice(0, end + 1);
+      const best = inForce.filter((rule) => matches(rule.parts, prefix))
+        .sort((a, b) => b.specificity[0] - a.specificity[0] || b.specificity[1] - a.specificity[1] || b.order - a.order)[0];
+      if (best !== undefined) colour = best.color;
+    }
+    return colour;
+  };
+})();
+
+test("P3 (242b round 4) the errors count is painted like the dispatch count — the number in the foreground, the word in --mute — in the wide row AND in the narrow title copy; the failure colour is gone", async () => {
+  const { root } = await histDayOf("en");
+  const card = cardOf(root);
+  const cells = card.children;
+  const number = (cell) => byTag(cell, "b")[0];
+  const word = (cell) => byTag(cell, "span")[0];
+  const dispatch = cells[1];
+  const rowErrors = cells.at(-1);
+  const titleErrors = byClass(cells[0], "day-err")[0];
+  const colour = (node, drawing) => cardColour(node, drawing);
+  for (const drawing of ["wide", "narrow"]) {
+    assert.equal(colour(number(dispatch), drawing), "var(--fg)");
+    assert.equal(colour(word(dispatch), drawing), "var(--mute)");
+  }
+  // Wide: the row's last cell is the one drawn — the same two colours.
+  assert.equal(colour(number(rowErrors), "wide"), colour(number(dispatch), "wide"), "the wide errors number wears the dispatch number's colour");
+  assert.equal(colour(word(rowErrors), "wide"), colour(word(dispatch), "wide"), "and the wide errors word the dispatch word's");
+  // Narrow: the copy in the title's cell is the one drawn — the same two colours again.
+  assert.ok(titleErrors, "the narrow copy exists");
+  assert.equal(colour(number(titleErrors), "narrow"), colour(number(dispatch), "narrow"), "the title's copy: the number again in the foreground");
+  assert.equal(colour(word(titleErrors), "narrow"), colour(word(dispatch), "narrow"), "the title's copy: the word again quiet");
+  // It is inside the gold label, but borrows neither the label's colour nor its face; its type is the cells' own.
+  assert.equal(colour(number(titleErrors), "narrow"), "var(--fg)");
+  assert.match(narrowRule(".day-chips .day-err"), /text-transform:\s*none/);
+  assert.match(narrowRule(".day-chips .day-err"), /letter-spacing:\s*0/);
+  assert.doesNotMatch(`${cssRule(".day-chips .day-err")} ${narrowRule(".day-chips .day-err")}`, /font-size|font:/, "the errors count keeps the counts' own type");
+  for (const [node, drawing] of [[number(rowErrors), "wide"], [word(rowErrors), "wide"], [number(titleErrors), "narrow"], [word(titleErrors), "narrow"]]) assert.doesNotMatch(colour(node, drawing), /--bad/);
+  // A zero is painted by the same rules.
+  const calm = await histDayOf("en", null, await chain(snapshotOf({ runs: [snapRun("run_fine", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) })] })));
+  const calmCard = cardOf(calm.root);
+  assert.equal(colour(byTag(calmCard.children.at(-1), "b")[0], "wide"), "var(--fg)");
+  assert.equal(colour(byTag(byClass(calmCard.children[0], "day-err")[0], "b")[0], "narrow"), "var(--fg)");
+});
+
+/** The card's grid rows in the narrow drawing: the title spans the four columns, then the counts fill one row. */
+function narrowRows(card) {
+  const columns = Number(/repeat\((\d+),/.exec(/\.day-chips \{([^}]*)\}/.exec(narrowBlock())?.[1] ?? "")?.[1] ?? NaN);
+  assert.ok(Number.isFinite(columns), "the narrow grid's column count is readable");
+  const rows = [];
+  let row = [];
+  let used = 0;
+  for (const child of card.children) {
+    if (child.className.split(" ").includes("day-err-cell")) continue; // display:none in the narrow block
+    const span = child.className.split(" ").includes("lbl") ? columns : 1; // grid-column: 1 / -1
+    if (used + span > columns) { rows.push(row); row = []; used = 0; }
+    row.push(child);
+    used += span;
+    if (used === columns) { rows.push(row); row = []; used = 0; }
+  }
+  if (row.length > 0) rows.push(row);
+  return rows;
+}
+
+test("P4 (242b round 4, round 5) narrow: the errors count stands at the right of the title's row (same line, margin-left: auto) and the four other counts split the row under it — each with its number above its word, centred, and no word wrapping; in Chinese the card is exactly two rows, wide the errors stays the last of the five", async () => {
+  const narrow = narrowBlock();
+  const grid = narrowRule(".day-chips");
+  assert.match(grid, /display:\s*grid/);
+  assert.match(grid, /grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/, "four equal columns under the title");
+  assert.match(grid, /align-self:\s*stretch/, "the card fills the row");
+  assert.match(narrow, /\.day-chips > \* \{[^}]*min-width:\s*0;[^}]*white-space:\s*nowrap/, "a word never wraps in its quarter");
+  const stacked = narrowRule(".day-chips > div:not(.lbl)");
+  assert.match(stacked, /flex-direction:\s*column/, "the four counts stack the number above its word");
+  assert.match(stacked, /align-items:\s*center/, "each cell centred");
+  assert.match(narrowRule(".day-chips .lbl"), /grid-column:\s*1 \/ -1/, "the title's cell takes the whole first row");
+  assert.match(narrowRule(".day-chips .lbl"), /display:\s*flex/, "the title's cell is a row of its own");
+  assert.match(narrowRule(".day-chips .day-err"), /display:\s*flex/);
+  assert.match(narrowRule(".day-chips .day-err"), /margin-left:\s*auto/, "pushed to the right of the title's row");
+  assert.match(narrow, /\.day-chips > \.day-err-cell \{ display: none; \}/, "the row's own copy gives way");
+  // Chinese: the words of the Owner's table, two rows.
+  const zh = await histDayOf("zh");
+  const card = cardOf(zh.root);
+  const labelCell = card.children[0];
+  const errCopy = byClass(labelCell, "day-err")[0];
+  assert.ok(errCopy && labelCell.children.at(-1) === errCopy, "the errors copy is the title cell's last part — on the title's line");
+  assert.deepEqual([byTag(errCopy, "b")[0].textContent, byTag(errCopy, "span")[0].textContent], ["1", "出错"]);
+  assert.equal(byTag(labelCell, "b").length, 1, "one number in the title's cell: the errors count");
+  const counts = card.children.slice(1, -1);
+  assert.equal(counts.length, 4, "four counts left for the row under it");
+  assert.deepEqual(counts.map((cell) => byTag(cell, "span")[0].textContent), ["派发", "方案会审", "方案执行", "交付会审"]);
+  const rows = narrowRows(card);
+  assert.equal(rows.length, 2, "the Chinese card is exactly two rows");
+  assert.deepEqual(rows[0], [labelCell], "the title (with the errors at its right) on the first row");
+  assert.deepEqual(rows[1], counts, "the four counts sharing the second row");
+  // Wide is unchanged: five cells in a row, the errors last, the title's copy out of the way.
+  const wide = cardOf((await histDayOf("en")).root);
+  assert.equal(wide.children.length, 6, "title + five cells");
+  assert.equal(wide.children.at(-1).className, "day-err-cell", "the errors is still the last of the five");
+  assert.ok(!wide.children.slice(1, -1).some((cell) => byTag(cell, "span")[0].textContent === "Errors"), "the errors is not among the four before it");
+});
+
+test("P5 (242b round 4) the errors count is drawn once and read once: the title's copy is display:none wide, the row's last cell display:none narrow — so exactly one copy is in the accessibility tree in each drawing", async () => {
+  const { root } = await histDayOf("zh");
+  const card = cardOf(root);
+  const titleCopy = byClass(card.children[0], "day-err")[0];
+  const rowCopy = card.children.at(-1);
+  assert.ok(titleCopy && rowCopy.className.split(" ").includes("day-err-cell"));
+  const pair = (node) => [byTag(node, "b")[0].textContent, byTag(node, "span")[0].textContent];
+  assert.deepEqual(pair(titleCopy), pair(rowCopy), "the two copies carry the same count");
+  assert.deepEqual(pair(titleCopy), ["1", "出错"]);
+  // The displays as the sheet declares them: display:none is what takes a copy out of the accessibility tree.
+  const rowBaseDisplay = /display:\s*([^;]+)/.exec(cssRule(".day-chips > *"))?.[1]?.trim() ?? "block";
+  const displayOf = (mode, copy) => {
+    const rule = copy === "title"
+      ? (mode === "wide" ? cssRule(".day-chips .day-err") : narrowRule(".day-chips .day-err"))
+      : (mode === "wide" ? "" : narrowRule(".day-chips > .day-err-cell"));
+    return /display:\s*([^;]+)/.exec(rule)?.[1]?.trim() ?? rowBaseDisplay;
+  };
+  assert.deepEqual([displayOf("wide", "title"), displayOf("wide", "row")], ["none", "flex"], "wide: only the row's last cell is drawn");
+  assert.deepEqual([displayOf("narrow", "title"), displayOf("narrow", "row")], ["flex", "none"], "narrow: only the title's copy is drawn");
+  for (const mode of ["wide", "narrow"]) {
+    const shown = ["title", "row"].filter((copy) => displayOf(mode, copy) !== "none");
+    assert.equal(shown.length, 1, `${mode}: one copy in the accessibility tree, read once`);
+  }
+});
+
+// ----- the card's own width beside the History list (242b round 4) -----
+
+/** An estimated text width: CJK (and the middot) one em, a space 0.3 em, anything else 0.62 em. No text layout here. */
+const estimatedText = (text, px) => [...text].reduce((sum, char) => sum + (/[\u4e00-\u9fff·]/.test(char) ? 1 : /\s/.test(char) ? 0.3 : 0.62) * px, 0);
+
+/**
+ * The card's width as its content takes it up: wide, the title's cell plus the five count cells; narrow, a grid
+ * whose four equal columns and whose spanning title row settle at the wider of the two. The side padding is the
+ * sheet's (12px wide, 8px narrow), the hairlines and the card's own 1.5px border are counted. The fake DOM has no
+ * text layout, so the words are measured with `estimatedText` — a model, not a browser; the wide comparison below
+ * has hundreds of pixels of room, and the narrow stretch does not depend on it.
+ */
+function dayCardContentWidth(card, drawing) {
+  const narrow = drawing === "narrow";
+  const cellWidth = (cell) => {
+    const padding = narrow ? 8 : 12;
+    if (cell.className.split(" ").includes("lbl")) {
+      const title = cell.children[0].textContent.trim();
+      const small = byTag(cell, "small")[0].textContent;
+      const err = narrow ? byClass(cell, "day-err")[0] : null;
+      const errWidth = err === null ? 0 : 12 + estimatedText(byTag(err, "b")[0].textContent, 15) + 6 + estimatedText(byTag(err, "span")[0].textContent, 12);
+      return padding * 2 + estimatedText(title, 11) + 10 + estimatedText(small, 11) + errWidth;
+    }
+    const numberWidth = estimatedText(byTag(cell, "b")[0].textContent, 15);
+    const wordWidth = estimatedText(byTag(cell, "span")[0].textContent, 12);
+    // Narrow the counts stack (round 5): the wider of the number and its word sets the cell, not their sum.
+    return padding * 2 + (narrow ? Math.max(numberWidth, wordWidth) : numberWidth + 6 + wordWidth);
+  };
+  if (!narrow) {
+    const cells = card.children.map(cellWidth);
+    return cells.reduce((sum, width) => sum + width, 0) + (cells.length - 1) + 3;
+  }
+  const counts = card.children.slice(1, -1); // the last cell is display:none in the narrow drawing
+  const columns = counts.map(cellWidth).reduce((sum, width) => sum + width, 0) + (counts.length - 1);
+  return Math.max(columns, cellWidth(card.children[0])) + 3;
+}
+
+/**
+ * The card's box and the History list's box at one page content width. Both are blocks of the page, so the list
+ * takes the whole width; the card is a stretchable item of its `.wk-day` column — stretched in the narrow drawing
+ * (below 860, the sheet's `align-self: stretch`), as wide as its content (left) in the wide one. The rects are read
+ * back through getBoundingClientRect.
+ */
+const NARROW_MAX = 859; // 242b round 6: the card's narrow drawing is the map's own 860 boundary (≤859 / ≥860)
+function histDayBoxes(root, width) {
+  const card = cardOf(root);
+  const list = byClass(root, "wk-list")[0];
+  const row = { left: 0, right: width, width };
+  const stretches = (rule) => /align-self:\s*stretch/.test(rule) || /(?:^|;)\s*width:\s*100%/.test(rule);
+  const narrow = width <= NARROW_MAX;
+  const stretched = narrow ? stretches(narrowRule(".day-chips")) : stretches(cssRule(".day-chips"));
+  const content = Math.min(dayCardContentWidth(card, narrow ? "narrow" : "wide"), width);
+  card.rect = stretched ? { ...row } : { left: 0, right: content, width: content };
+  list.rect = { ...row };
+  return { card, list };
+}
+
+test("P6 (242b round 4, round 6) the card's own width beside the History list: narrow (320 … 859) it fills the row and its left and right edges are the list's (within 1px); wide (860, 1280) it is as wide as its content, narrower than the list", async () => {
+  const en = await histDayOf("en");
+  const zh = await histDayOf("zh");
+  for (const width of [320, 360, 400, 420, 520, 600, 859]) {
+    for (const [lang, root] of [["zh", zh.root], ["en", en.root]]) {
+      const { card, list } = histDayBoxes(root, width);
+      const cardRect = card.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      assert.ok(Math.abs(cardRect.left - listRect.left) <= 1, `${lang} ${width}px: the left edges meet (${cardRect.left} vs ${listRect.left})`);
+      assert.ok(Math.abs(cardRect.right - listRect.right) <= 1, `${lang} ${width}px: the right edges meet (${cardRect.right} vs ${listRect.right})`);
+    }
+  }
+  assert.match(cssRule(".day-chips"), /align-self:\s*flex-start/, "wide: as wide as its content, left");
+  assert.match(narrowRule(".day-chips"), /align-self:\s*stretch/, "narrow: the whole row");
+  // The model can tell the two apart: the card's content alone would sit inside the row.
+  assert.ok(dayCardContentWidth(cardOf(zh.root), "narrow") < 860, "narrow: the content alone would sit inside the row");
+  // Wide (860, 1280): the card is content-width and narrower than the list, in both languages.
+  for (const width of [860, 1280]) {
+    for (const [lang, root] of [["zh", zh.root], ["en", en.root]]) {
+      const { card, list } = histDayBoxes(root, width);
+      const cardRect = card.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      assert.ok(cardRect.width < listRect.width, `${lang} ${width}px: the card (${cardRect.width}) is narrower than the list (${listRect.width})`);
+    }
+  }
+});
+
+// ----- the narrow counts at the widths the Owner measured (242b round 5) -----
+
+/**
+ * The narrow drawing's four counts at one container width, from the sheet's declarations (the fake DOM has no
+ * layout engine): the card's 1.5px border, the four equal grid columns, each cell's side padding and hairline, and
+ * the cell's own layout — the number above the word (a column) or beside it (a row) — decide how much width the
+ * word gets. A word wider than that wraps when `white-space` allows it (two lines, two client rects) and spills
+ * when it does not; the test asks for one line that fits.
+ */
+function narrowDayLayout(card, width) {
+  const content = width - 2 * 1.5;
+  const columns = Number(/repeat\((\d+),/.exec(narrowRule(".day-chips"))?.[1] ?? NaN);
+  assert.ok(Number.isFinite(columns), "the narrow grid's column count");
+  const cellRule = narrowRule(".day-chips > *");
+  const pad = Number(/padding-left:\s*(\d+)px/.exec(cellRule)?.[1] ?? NaN);
+  assert.ok(Number.isFinite(pad), "the narrow cell's side padding");
+  const nowrap = /white-space:\s*nowrap/.test(cellRule);
+  const stacked = /flex-direction:\s*column/.test(narrowRule(".day-chips > div:not(.lbl)"));
+  const gap = Number(/(?:^|;)\s*gap:\s*(\d+)px/.exec(cellRule)?.[1] ?? 6);
+  const cellWidth = content / columns;
+  const cells = [...card.children].slice(1, -1).map((node, index) => {
+    const numberNode = byTag(node, "b")[0];
+    const wordNode = byTag(node, "span")[0];
+    const numberWidth = estimatedText(numberNode.textContent, 15);
+    const wordWidth = estimatedText(wordNode.textContent, 12);
+    const inner = cellWidth - 2 * pad - (index === 0 ? 0 : 1); // the hairline before every count but the first
+    const available = stacked ? inner : inner - numberWidth - gap;
+    const lines = nowrap ? 1 : Math.max(1, Math.ceil(wordWidth / Math.max(available, 1)));
+    wordNode.rect = { left: 0, right: wordWidth, width: wordWidth, top: 0, bottom: lines * 18, height: lines * 18 };
+    wordNode.rects = Array.from({ length: lines }, (_, line) => ({ left: 0, right: Math.min(wordWidth, available), width: Math.min(wordWidth, available), top: line * 18, bottom: line * 18 + 18, height: 18 }));
+    return { node, text: wordNode.textContent, cellWidth, available, wordWidth, lines, overflow: lines === 1 && wordWidth > available, word: wordNode };
+  });
+  // The title's row: the title, its clock and the errors count on the one line.
+  const label = card.children[0];
+  const small = byTag(label, "small")[0].textContent;
+  const err = byClass(label, "day-err")[0];
+  const titleWidth = estimatedText(label.children[0].textContent.trim(), 11) + 10 + estimatedText(small, 11)
+    + 12 + estimatedText(byTag(err, "b")[0].textContent, 15) + 6 + estimatedText(byTag(err, "span")[0].textContent, 12);
+  return { cellWidth, cells, nowrap, stacked, titleFits: titleWidth <= content - 2 * pad, titleWidth };
+}
+
+test("P7 (242b rounds 5–6) narrow at 320/360/420/520/600/859: the four counts share one row, every word is one line inside its quarter, nothing overflows the page, and the card's edges are the list's", async () => {
+  const { root } = await histDayOf("zh");
+  const card = cardOf(root);
+  for (const width of [320, 360, 420, 520, 600, 859]) {
+    histDayBoxes(root, width); // the card's and the list's boxes (both the page's row)
+    const { cells, titleFits } = narrowDayLayout(card, width);
+    // Four counts, one row: the narrow grid's four equal columns; the title spans the row above.
+    const rows = narrowRows(card);
+    assert.deepEqual(rows.map((row) => row.length), [1, 4], `${width}px: title row + four counts`);
+    assert.deepEqual(rows[1].map((node) => byTag(node, "span")[0].textContent), ["派发", "方案会审", "方案执行", "交付会审"]);
+    for (const cell of cells) {
+      // One line per word: the height, the client rects and the room it was given all agree.
+      assert.equal(cell.word.getClientRects().length, 1, `${width}px: ${cell.text} on one line`);
+      assert.equal(cell.word.getBoundingClientRect().height, 18, `${width}px: ${cell.text} one 18px line`);
+      assert.ok(!cell.overflow, `${width}px: ${cell.text} fits its quarter (${cell.wordWidth.toFixed(1)} <= ${cell.available.toFixed(1)})`);
+    }
+    assert.ok(titleFits, `${width}px: the title's row fits the card`);
+    // The page cannot scroll sideways: the card is exactly the list's row (edges within 1px) and every piece of its
+    // content fits inside it, so nothing sticks out past the page.
+    const cardRect = card.getBoundingClientRect();
+    const listRect = byClass(root, "wk-list")[0].getBoundingClientRect();
+    assert.ok(Math.abs(cardRect.left - listRect.left) <= 1, `${width}px: left edges (${cardRect.left} vs ${listRect.left})`);
+    assert.ok(Math.abs(cardRect.right - listRect.right) <= 1, `${width}px: right edges (${cardRect.right} vs ${listRect.right})`);
+  }
+  // Structural guard for the same rule: the list column clips horizontal overflow and can shrink, so even a word
+  // that did not fit could never widen the page.
+  assert.match(cssSource, /\.listcol, \.detailcol \{[^}]*min-width:\s*0/s, "the list column may shrink");
+  assert.match(cssSource, /\.listcol, \.detailcol \{[^}]*overflow-x:\s*hidden/s, "and it clips horizontal overflow");
+});
+
+test("P8 (242b round 6) from 860px of container the wide drawing is back: the five counts on ONE row (the card as wide as its content and narrower than the list) — in both languages; the boundary is the map's own 860", async () => {
+  const en = await histDayOf("en");
+  const zh = await histDayOf("zh");
+  for (const [lang, root] of [["zh", zh.root], ["en", en.root]]) {
+    const card = cardOf(root);
+    for (const width of [860, 1280]) {
+      const { card: boxed, list } = histDayBoxes(root, width);
+      assert.equal(boxed, card);
+      const content = dayCardContentWidth(card, "wide");
+      // Everything the card draws (the title's cell and the five counts) fits one flex line of that width.
+      assert.ok(content <= width, `${lang} ${width}px: the five counts stay on one row (${content.toFixed(1)} <= ${width})`);
+      const cardRect = card.getBoundingClientRect();
+      assert.ok(cardRect.width < list.getBoundingClientRect().width, `${lang} ${width}px: content-wide, narrower than the list (${cardRect.width} vs ${list.getBoundingClientRect().width})`);
+      // The wide row is the title's cell and the five counts, the errors the last of them; nothing is stacked.
+      assert.deepEqual(card.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent),
+        lang === "zh" ? ["派发", "方案会审", "方案执行", "交付会审", "出错"] : ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"]);
+      assert.equal(card.children.at(-1).className, "day-err-cell", "the errors stays the last of the five");
+      assert.match(cssRule(".day-chips"), /display:\s*inline-flex/, "a row of chips, not the narrow grid");
+      assert.doesNotMatch(cssRule(".day-chips > div:not(.lbl)"), /flex-direction:\s*column/, "the counts are not stacked in the wide drawing");
+    }
+  }
+  // The same boundary as the platform map's wide drawing (the Lead's rule): narrow up to 859, wide from 860.
+  assert.match(cssSource, /@container \(min-width: 860px\)/, "the map's wide drawing");
+  assert.match(cssSource, /@container \(max-width: 859px\)/, "the card's narrow drawing: the same 860 boundary");
+  assert.doesNotMatch(cssSource, /@container \(max-width: 520px\)/, "the old 520 boundary is gone");
+});
+
+// =====================================================================
 // W) the wording sweep
 // =====================================================================
 
@@ -846,11 +1300,14 @@ test("A-gutter the list column's content sits one gutter in, on narrow exactly l
   assert.match(global, /\.page \{[^}]*padding-left: var\(--pad\)/s, "the page's gutter is set once, outside the media blocks");
   assert.match(global, /\.page \{[^}]*padding-right: var\(--pad\)/s);
   assert.doesNotMatch(mediaBlock("(min-width: 900px)"), /\.page \{[^}]*padding-left/, "the wide block does not re-declare it (one place)");
-  // The History's controls start the 12px under the top bar that every page leaves (no page title any more); the platform map
-  // starts there too, with no margin of its own.
+  // The History's top: the day card's slot starts the 12px under the top bar that every page leaves, and the control
+  // row keeps its 12px below the card; the platform map starts there too, with no margin of its own.
+  const wkDay = cssRule(".wk-day").match(/margin-top:\s*(\d+)px/);
+  assert.ok(wkDay, "the History's day-card slot declares a top margin");
+  assert.equal(wkDay[1], "12", "the card starts 12px under the top bar, like the page gap");
   const wkTop = cssRule(".wk-top").match(/margin:\s*(\d+)px/);
   assert.ok(wkTop, "the History's control row declares a top margin");
-  assert.equal(wkTop[1], "12", "the History's control row starts 12px under the top bar, like the page gap");
+  assert.equal(wkTop[1], "12", "the controls start 12px under the card");
   assert.doesNotMatch(cssRule(".pano"), /margin/, "the platform map takes the page gap and adds none");
   assert.match(cssSource, /\.page-gap\s*\{[^}]*height:\s*12px/s, "the same 12px of air the other pages carry");
 });

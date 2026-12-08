@@ -1800,7 +1800,14 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   const vm = panelOf(await bodyOf({ run, events: deliveredEvents("run_code"), runs: [run, ...seatRows], consults: [snapConsult({ reviewedRunId: "run_code", seats: reviewedSeats })] }));
   assert.equal(vm.defaultTab, "deliverable");
   const { root, actions } = panelRoot(vm);
-  assert.deepEqual(find(root, (n) => n.tag === "button" && n.className === "seg-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]), [["Activity", "false"], ["Deliverable", "true"], ["Brief", "false"]], "an ended worker opens on Deliverable");
+  // 242b: the three sections in the Owner's order (01 Brief › 02 Activity › 03 Deliverable), numbered like
+  // every other numbered block of the board; an ended worker still opens on Deliverable.
+  assert.deepEqual(find(root, (n) => n.tag === "button" && n.className === "seg-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]),
+    [["01 Brief", "false"], ["02 Activity", "false"], ["03 Deliverable", "true"]], "the numbered sections, the ended worker's own tab pressed");
+  // The sliding block follows the same order, in CSS only (no measured style).
+  for (const [id, at] of [["brief", "0"], ["activity", "100%"], ["deliverable", "200%"]]) {
+    assert.match(readV2("styles.css"), new RegExp(`\\.seg\\[data-tab="${id}"\\] \\.hl \\{ transform: translateX\\(${at}\\); \\}`), `the ${id} block's place`);
+  }
   assert.deepEqual(textsOf(root, "sb-h"), ["Commit cccccccc", "Verification", "Delivery review consult_order"]);
   const panel = byClass(root, "sb-panel")[0];
   const text = panel.textContent;
@@ -1818,8 +1825,8 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.deepEqual(seatButtons.map((n) => n.textContent), ["Solpasscompleted · replied", "Astrafix firstcompleted · replied"], "lane names capitalised, the verdict in plain words");
   seatButtons[1].click();
   assert.deepEqual(actions.calls.pop(), ["openWorker", "run_astra"]);
-  // The tabs.
-  find(root, (n) => n.tag === "button" && n.className === "seg-btn")[2].click();
+  // The tabs (242b: brief first, then activity, then deliverable).
+  find(root, (n) => n.tag === "button" && n.className === "seg-btn" && n.getAttribute("data-fk") === "tab:brief")[0].click();
   assert.deepEqual(actions.calls.pop(), ["setTab", "brief"]);
   const brief = panelRoot(vm, "en", SUI({ tab: "brief" })).root;
   assert.deepEqual([byTag(byClass(brief, "md")[0], "h1")[0].textContent, byTag(byClass(brief, "md")[0], "p")[0].textContent], ["Migrate orders table", "The task text."], "the brief, as the server bound it — drawn as Markdown");
@@ -1831,8 +1838,8 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   // A running worker opens on Activity; the Owner's pick sticks over the default.
   const running = panelOf(await bodyOf({ run: snapLive("run_live"), events: (() => { const b = builder("run_live"); head(b); working(b, T0 + 3000); return b.events; })() }));
   assert.equal(running.defaultTab, "activity");
-  assert.equal(find(panelRoot(running).root, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity");
-  assert.equal(find(panelRoot(running, "en", SUI({ tab: "deliverable" })).root, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Deliverable");
+  assert.equal(find(panelRoot(running).root, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "02 Activity");
+  assert.equal(find(panelRoot(running, "en", SUI({ tab: "deliverable" })).root, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "03 Deliverable");
   assert.equal(detail.activeTab("nonsense", "activity"), "activity");
   assert.equal(detail.activeTab(null, "deliverable"), "deliverable");
   // Chinese: same panel, interface words only.
@@ -1840,7 +1847,7 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.deepEqual(textsOf(zh, "sb-h"), ["提交 cccccccc", "验证", "交付会审 consult_order"]);
   assert.ok(byClass(zh, "sb-panel")[0].textContent.includes("WAO 核对过"));
   assert.deepEqual(textsOf(zh, "file-path"), FILES, "paths are data");
-  assert.deepEqual(find(zh, (n) => n.className === "seg-btn").map((n) => n.textContent), ["动态", "交付", "任务书"]);
+  assert.deepEqual(find(zh, (n) => n.className === "seg-btn").map((n) => n.textContent), ["01 任务书", "02 动态", "03 交付"]);
 });
 
 test("V8c (240f) every duration in the detail reads the one '时:分' clock: the wait for a decision, a command's duration and the starting age", async () => {
@@ -2286,7 +2293,7 @@ test("A4 clicks: the empty page closes the panel; a card, a control, the panel i
   const b = await bootApp(t, { hash: "#hist?run=run_rev&lane=glm-pro", details: await detailsOf(SHOP_IDS) });
   assert.equal(sidebarTitle(b), "Order export");
   // Pick the Brief tab, then switch the language from the top bar: everything stays.
-  find(b.elements.sidebar, (n) => n.className === "seg-btn")[2].click();
+  find(b.elements.sidebar, (n) => n.className === "seg-btn" && n.getAttribute("data-fk") === "tab:brief")[0].click();
   await b.tick();
   assert.deepEqual([byTag(byClass(b.elements.sidebar, "md")[0], "h1")[0].textContent, byTag(byClass(b.elements.sidebar, "md")[0], "p")[0].textContent], ["Order export", "Brief of run_rev."]);
   b.clickOn(byClass(b.elements.topbar, "menu-btn")[0]);
@@ -2298,7 +2305,7 @@ test("A4 clicks: the empty page closes the panel; a card, a control, the panel i
   assert.equal(b.location.hash, "#hist?lane=glm-pro&run=run_rev", "the language switch touches no fragment");
   assert.equal(b.elements.sidebar.attrs.has("hidden"), false, "the panel stays open");
   assert.equal(byTag(byClass(b.elements.sidebar, "md")[0], "h1")[0].textContent, "Order export", "and so does its tab");
-  assert.equal(byClass(b.elements.sidebar, "seg-btn")[2].textContent, "任务书");
+  assert.equal(byClass(b.elements.sidebar, "seg-btn")[0].textContent, "01 任务书");
   assert.equal(triggerOf(b.elements.main, "lane").textContent, "Glm-pro", "and the filter");
   // Inside the panel, on a card, on a chip button: no close.
   b.clickOn(byClass(b.elements.sidebar, "dhead-ttl")[0]);
@@ -2381,12 +2388,12 @@ test("A6 a delivered image: fetched with the bearer when its tab is shown, drawn
   assert.deepEqual(imgs.map((n) => n.getAttribute("src")).sort(), [...created].sort(), "drawn from the blob URLs");
   assert.deepEqual(imgs.map((n) => n.getAttribute("alt")).sort(), ["assets/logo.png", "assets/photo.jpg"]);
   // Another tab: no image on screen, every URL revoked.
-  find(b.elements.sidebar, (n) => n.className === "seg-btn")[2].click();
+  find(b.elements.sidebar, (n) => n.className === "seg-btn" && n.getAttribute("data-fk") === "tab:brief")[0].click();
   await b.tick();
   assert.equal(byTag(b.elements.sidebar, "img").length, 0);
   assert.deepEqual([...revoked].sort(), [...created].sort(), "leaving the tab revokes them");
   // Back to the tab: fetched again, new URLs; closing the panel revokes those too.
-  find(b.elements.sidebar, (n) => n.className === "seg-btn")[1].click();
+  find(b.elements.sidebar, (n) => n.className === "seg-btn" && n.getAttribute("data-fk") === "tab:deliverable")[0].click();
   await b.tick();
   assert.equal(created.length, 4);
   b.key("Escape");

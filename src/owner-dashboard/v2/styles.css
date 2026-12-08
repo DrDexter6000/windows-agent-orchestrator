@@ -900,8 +900,8 @@ button.row:hover { background: var(--accent-soft); }
 .evidence-fact { color: var(--mute); }
 
 /* the segmented control (the sliding block: CSS positions it from [data-tab]) */
-/* The tab bar sticks under the head (its height is --sb-head-h); the app judges 动 / 静 from the place where it
-   sits against the top of the column (sidebarview.followZone). */
+/* The tab bar sticks under the head (its height is --sb-head-h); the app judges following (the "↑ N" count) from
+   the place where it sits against the top of the column (sidebarview.followZone). */
 .sb-tabs { position: sticky; top: var(--sb-head-h); z-index: 5; margin: 0; padding: 6px var(--pad); background: var(--bg); }
 
 .seg {
@@ -922,9 +922,10 @@ button.row:hover { background: var(--accent-soft); }
   border-bottom: 2px solid var(--accent);
 }
 
-.seg[data-tab="activity"] .hl { transform: translateX(0); }
-.seg[data-tab="deliverable"] .hl { transform: translateX(100%); }
-.seg[data-tab="brief"] .hl { transform: translateX(200%); }
+/* The block's place follows the sections' own order (242b): 01 brief, 02 activity, 03 deliverable. */
+.seg[data-tab="brief"] .hl { transform: translateX(0); }
+.seg[data-tab="activity"] .hl { transform: translateX(100%); }
+.seg[data-tab="deliverable"] .hl { transform: translateX(200%); }
 
 .seg-btn {
   position: relative;
@@ -1191,9 +1192,9 @@ button.row:hover { background: var(--accent-soft); }
 .act-page-btn:disabled { color: var(--mute); cursor: default; }
 .act-page { color: var(--mute); }
 
-/* The one sticky bar of the Activity tab (237): the filter buttons, what is worth saying about the feed (a stale or
-   ended one, the copy result) and the 动 / 静 mark share ONE row — they wrap when it is too narrow, never scroll
-   sideways. It sticks under the tab bar; its own face keeps the rows scrolling under it from showing through. */
+/* The one sticky bar of the Activity tab (237): the filter buttons and what is worth saying about the feed (a
+   stale or ended one, the copy result) share ONE row — they wrap when it is too narrow, never scroll sideways. It
+   sticks under the tab bar; its own face keeps the rows scrolling under it from showing through. */
 .act-sticky {
   position: sticky;
   top: calc(var(--sb-head-h) + 52px);
@@ -1206,9 +1207,9 @@ button.row:hover { background: var(--accent-soft); }
 
 .act-sticky .act-filter { margin: 0; }
 
-/* What is worth saying about the feed, between the filters and the mark: absent while it is simply live. */
+/* What is worth saying about the feed, at the row's right: absent while it is simply live. When it does not fit
+   beside the four buttons (320px) it takes the line under them, still at the right. */
 .act-notes { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; margin-left: auto; min-width: 0; font: 400 13px/19px var(--font); }
-.act-notes + .act-mode { margin-left: 0; }
 
 /* The "↑ N new events" button floats under the sticky bar, over the list: out of the flow, so it takes no room and
    nothing below it moves when it comes or goes; centred in the column, on the accent, lifted by the one shadow tier
@@ -1513,25 +1514,9 @@ button.seat:hover { background: var(--accent-soft); }
 .sthumb[data-drag] { cursor: grabbing; }
 
 /* 236c */
-/* The activity feed's 动 / 静 mark, Markdown, the History filter menus. */
+/* The activity feed's filter chips and the float-in of its "↑ N" button; Markdown; the History filter menus. */
 
 .act-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-
-/* 动 / 静: a mark of the list's state. Outlined in the good colour while moving, in the attention colour
-   while still; clicking 静 goes back to the newest, clicking 动 does nothing. */
-.act-mode {
-  flex: none;
-  min-width: 34px;
-  height: 30px;
-  margin-left: auto;
-  padding: 0 6px;
-  background: var(--surf);
-  border: 1.5px solid var(--ok);
-  color: var(--ok);
-  font: 700 13px/18px var(--font);
-  cursor: pointer;
-}
-.act-mode-still { border-color: var(--warn); color: var(--warn); }
 
 @keyframes act-pill-in {
   from { opacity: 0; transform: translateY(10px); }
@@ -1606,50 +1591,87 @@ button.seat:hover { background: var(--accent-soft); }
   to { opacity: 1; }
 }
 
-/* ===== 237 — the platform map (全景): the past 24 hours, five stations, one track per live task ===== */
+/* ===== 242b — "the past 24 hours": the card at the top of History ===== */
+/* The day is the publication's own (workers.js buildDay), drawn by workersview.js in the `.wk-day` slot after the
+   page title and above the search and the filters. It is the prototype C's small chip card and keeps its tricks:
+   wide it is as wide as its content, narrow it fills the row; narrow, the errors count sits at the right of the
+   title's line and the other four split the row under it. */
+
+/* The past 24 hours (242b, prototype C): a small card as wide as its content — the title in the gold TEXT, then
+   one cell per count (a number and a word), split by hairlines. */
+.pz-day { background: var(--surf); border: 1.5px solid var(--line2); }
+.day-chips { display: inline-flex; flex-wrap: wrap; align-self: flex-start; max-width: 100%; }
+.day-chips > * { display: flex; align-items: baseline; gap: 6px; padding: 5px 12px; white-space: nowrap; }
+.day-chips > * + * { border-left: 1px solid var(--line2); }
+.day-chips .lbl { font: 600 11px/18px var(--font); letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+.day-chips .lbl small { font: 400 11px/18px var(--font); letter-spacing: 0; color: var(--mute); text-transform: none; margin-left: 4px; }
+.day-chips b { font: 600 15px/18px var(--font); }
+.day-chips span { font: 400 12px/18px var(--font); color: var(--mute); }
+/* 242b round 2: the errors count is a plain tally — no failure colour (the station columns and the Now page carry
+   the red). The copy inside the title's cell is the narrow drawing's; wide, the row's last cell is the one drawn. */
+.day-chips .day-err { display: none; }
+@container (max-width: 859px) {
+  /* Two rows: the title with the errors count at its right (same line, pushed over by auto margin), then the four
+     other counts splitting one row. The row's own errors cell is display:none here — the count is drawn once and
+     read once; at wide it is the title's copy that is display:none instead.
+     Each count stacks its number over its word, centred (242b round 5: side by side, a four-character word broke in
+     two below 420px). Neither wraps — `nowrap` — so the word keeps its one line in its quarter.
+     The card fills the page's row (242b rounds 3–4), its edges the History list's. The side padding is tighter than
+     wide so a four-character count stays inside its quarter, down to the narrowest drawing it is made for.
+     242b round 6: the boundary is the map's own 860, not 520 — between 521 and 859 the wide row of five does not
+     fit and its last cell (the errors) fell to a second line, which is exactly the look the Owner ruled out. */
+  .day-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-self: stretch; }
+  .day-chips > * { min-width: 0; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
+  .day-chips > div:not(.lbl) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  .day-chips .lbl { grid-column: 1 / -1; display: flex; align-items: baseline; border-bottom: 1px solid var(--line2); }
+  .day-chips .day-err { display: flex; align-items: baseline; gap: 6px; margin-left: auto; padding-left: 12px; text-transform: none; letter-spacing: 0; }
+  .day-chips .day-err b { color: var(--fg); }
+  .day-chips > .day-err-cell { display: none; }
+  .day-chips > .lbl + * { border-left: 0; }
+}
+
+/* The card's slot at the top of History: the page's 12px under the top bar, the card a stretchable item of it, and
+   the container its narrow drawing measures. */
+.wk-day { display: flex; flex-direction: column; margin-top: 12px; container-type: inline-size; }
+
+/* ===== 237 — the platform map (全景): five stations, one track per live task ===== */
 /* After the Owner's prototype. Every live task is one track; its square sits at the station it has reached. The
    line over the stations is the Lead: the Lead's turn either sends a task back (a new round is dispatched) or
    takes it (it leaves for History). The drawing is a container: narrow it is a line of words over a track, from
-   860px wide each square grows into a labelled node standing in its own column. */
+   860px wide each square grows into a labelled node standing in its own column. The past-24-hours card left for
+   the top of History (242b round 4): this page is the present only. */
 
 .pano {
   container-type: inline-size;
-  --gut: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-/* The past 24 hours: a card like the others with a gold band; the five counts under it, errors in the failure colour. */
-.pz-day { background: var(--surf); border: 1.5px solid var(--line2); }
-.pz-day .r0 {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 30px;
-  padding: 0 12px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font: 700 11.5px/16px var(--font);
-  letter-spacing: 0.06em;
-}
-.pz-day .r0 small { font: 600 11px/16px var(--font); letter-spacing: 0; }
-.pz-day .tiles { display: grid; grid-template-columns: repeat(5, 1fr); }
-.pz-day .tiles > div { padding: 7px 2px 8px; text-align: center; min-width: 0; }
-.pz-day .tiles > div + div { border-left: 1px solid var(--line2); }
-.pz-day em { display: block; font: 600 20px/23px var(--font); font-style: normal; }
-.pz-day em.zero { color: var(--mute); font-weight: 400; }
-.pz-day em.bad { color: var(--bad); }
-.pz-day b { display: block; font: 600 11px/16px var(--font); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
 /* The station names with their counts; narrow, the head sticks under the top bar. The line over them runs from the
-   Lead's column back to the first one, the arrow landing on dispatch. */
+   Lead's column back to the first one, the arrow landing on dispatch; its title cuts a gap in the middle of it. */
 .pz-head { position: sticky; top: calc(var(--topbar-h) + 1px); z-index: 3; background: var(--bg); border-bottom: 1.5px solid var(--line2); }
-.pz-loop { position: relative; height: 22px; margin-left: var(--gut); }
-.pz-loop::before { content: ""; position: absolute; left: 10%; right: 10%; top: 10px; bottom: 0; border: 1.5px solid var(--accent-line); border-bottom: 0; }
+.pz-loop { position: relative; height: 26px; }
+.pz-loop::before { content: ""; position: absolute; left: 10%; right: 10%; top: 14px; bottom: 0; border: 1.5px solid var(--accent-line); border-bottom: 0; }
 .pz-loop .ah { position: absolute; left: 10%; bottom: -1px; margin-left: -4.75px; border: 4.75px solid transparent; border-top: 6px solid var(--accent-line); border-bottom: 0; }
-.pz-st { display: grid; grid-template-columns: repeat(5, 1fr); margin-left: var(--gut); }
+.pz-cap {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translate(-50%, -50%);
+  padding: 0 10px;
+  background: var(--bg);
+  font: 600 11px/16px var(--font);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  white-space: nowrap;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Gold small caps in both languages (Chinese has no case); a per-language rule would split the one layout. */
+  text-transform: uppercase;
+}
+.pz-st { display: grid; grid-template-columns: repeat(5, 1fr); }
 .pz-sg { text-align: center; padding: 4px 0 6px; min-width: 0; }
 .pz-sg b { display: block; font: 600 11px/16px var(--font); letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pz-sg em { display: block; font: 600 18px/21px var(--font); font-style: normal; }
@@ -1664,15 +1686,15 @@ button.seat:hover { background: var(--accent-soft); }
 .pz-ph .no { font: 700 11px/16px var(--font); letter-spacing: 0.1em; }
 .pz-ph b { flex: 1; min-width: 0; font: 700 14.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pz-ph .cnt { font: 600 12px/16px var(--font); white-space: nowrap; }
-.pz-dens { display: none; grid-template-columns: repeat(5, 1fr); margin-left: var(--gut); }
+.pz-dens { display: none; grid-template-columns: repeat(5, 1fr); }
 .pz-proj:not(.open) .pz-dens { display: grid; }
 .pz-dens span { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3px; min-height: 28px; padding: 4px; }
 .pz-dens span + span { border-left: 1px solid var(--line2); }
 .pz-dens span:last-child { background: var(--zone); }
 .pz-dens i { width: 10px; height: 10px; background: var(--c); border: 2px solid var(--c); }
 .pz-dens i.st-quiet { background: none; }
+/* The open card's rows: the same five columns, drawn full width behind them, and the accent spine inside the first one. */
 .pz-rows {
-  margin-left: var(--gut);
   background-image: linear-gradient(var(--zone), var(--zone)), linear-gradient(90deg, var(--surf) calc(100% - 1px), var(--line2) 0);
   background-size: 20% 100%, 20% 100%;
   background-position: 100% 0, 0 0;
@@ -1684,22 +1706,32 @@ button.seat:hover { background: var(--accent-soft); }
 /* A delivered task nobody has taken yet: the Lead's station, in the neutral foreground — never the attention colour. */
 .st-fresh { --c: var(--fg); }
 
-/* Narrow: one line of words, then the track with the square standing at its station. */
-.pz-task { display: block; position: relative; width: 100%; padding: 8px 8px 7px 0; min-height: 54px; text-align: left; }
-.pz-task::before { content: ""; position: absolute; left: calc(var(--gut) / -2 - 1px); top: 0; bottom: 0; border-left: 2px solid var(--accent); }
-.pz-task:last-child::before { bottom: auto; height: 40px; }
+/* Narrow: the title alone on one row, the round tags and the status on the next, then the track with the square
+   standing at its station. (242b round 8: one row for all of it squeezed the title away under a long status.)
+   242b round 9: the row carries NO side padding — the track is as wide as the row, so the squares at 10…90% of it
+   stand under the station headers' centres (the text's 8px right inset lives on the node, below). */
+.pz-task { display: block; position: relative; width: 100%; padding: 8px 0 7px 0; min-height: 66px; text-align: left; }
+/* The spine sits INSIDE the drawing's first fifth (242b: there is no left gutter any more), at its left edge. */
+.pz-task::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 2px solid var(--accent); }
+/* 242b round 11: the LAST row's spine stops on its track line. Measured up from the row's bottom — the 7px padding
+   plus half the 20px track — not a fixed height (the row grew to two lines, and a fixed 40px fell short). */
+.pz-task:last-child::before { bottom: 17px; height: auto; }
 .pz-task:hover { background: var(--accent-soft); }
-.pz-node { display: flex; align-items: baseline; gap: 6px; padding-left: 6px; }
+/* Two rows: the title owns the first, the tags and the status share the second (the status at its right). The title
+   and the status are each cut with an ellipsis when they do not fit — the whole of both stays in the button's name /
+   the status's title. Wide, the node is a labelled column of its own and overrides all of this. */
+.pz-node { display: grid; grid-template-columns: auto 1fr; gap: 2px 6px; align-items: baseline; padding-left: 6px; padding-right: 8px; }
 .pz-node .sq { display: none; }
-.pz-node .ttl { flex: 1; min-width: 0; font: 600 13.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pz-tags { display: inline-flex; gap: 4px; }
+.pz-node .ttl { grid-column: 1 / 3; grid-row: 1; min-width: 0; font: 600 13.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-tags { grid-column: 1; grid-row: 2; display: inline-flex; gap: 4px; min-width: 0; }
 .pz-tags i { font: 600 10.5px/16px var(--font); font-style: normal; letter-spacing: 0.04em; color: var(--mute); border: 1px solid var(--line2); padding: 0 4px; white-space: nowrap; }
-.pz-when { font: 400 12px/18px var(--font); color: var(--mute); white-space: nowrap; }
+.pz-when { grid-column: 2; grid-row: 2; justify-self: end; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: 400 12px/18px var(--font); color: var(--mute); white-space: nowrap; }
 .pz-when.dur { font-family: var(--font); }
 .st-wait .pz-when, .st-bad .pz-when, .st-quiet .pz-when { color: var(--c); font-weight: 600; }
 .pz-track { display: block; position: relative; height: 20px; margin-top: 2px; }
-.pz-ln { position: absolute; top: 9px; height: 2px; left: calc(var(--gut) / -2); right: 10%; background: var(--line2); }
-.pz-ln.done { right: auto; width: calc(var(--gut) / 2 + 10% + (var(--to) - 1) * 20%); background: var(--accent); }
+/* The track's line starts at the spine (the row's left edge, inside the first fifth) and ends at the Lead's station's centre. */
+.pz-ln { position: absolute; top: 9px; height: 2px; left: 0; right: 10%; background: var(--line2); }
+.pz-ln.done { right: auto; width: calc(10% + (var(--to) - 1) * 20%); background: var(--accent); }
 .pz-ln.broke { left: calc(10% + (var(--f) - 1) * 20%); right: auto; width: calc((5 - var(--f)) * 20%); height: 0; background: none; border-top: 2px dashed var(--bad); }
 .pz-stop { position: absolute; top: 5px; left: calc(10% + (var(--i) - 1) * 20%); width: 10px; height: 10px; margin-left: -5px; border: 2px solid var(--line2); background: var(--surf); }
 .pz-stop.done { background: var(--accent); border-color: var(--accent); }
@@ -1731,11 +1763,10 @@ button.seat:hover { background: var(--accent-soft); }
 
 /* Wide (the drawing itself is 860px or more): the square grows into a labelled node standing in its column. */
 @container (min-width: 860px) {
-  .pano { --gut: 20px; }
   .pz-sg b { font-size: 12px; letter-spacing: 0.1em; }
   .pz-task { padding: 0; min-height: 68px; }
   .pz-task:hover { background: none; }
-  .pz-task:last-child::before { height: calc(50% + 1px); }
+  .pz-task:last-child::before { bottom: auto; height: calc(50% + 1px); }
   .pz-track { position: absolute; inset: 0; height: auto; margin: 0; }
   .pz-ln { top: calc(50% - 1px); }
   .pz-stop { top: calc(50% - 5px); }
@@ -1762,7 +1793,8 @@ button.seat:hover { background: var(--accent-soft); }
   .st-quiet .pz-node .sq { background: none; }
   .pz-node .ttl { grid-column: 2 / 4; font-size: 13px; line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pz-tags { grid-column: 1 / 3; grid-row: 2; align-self: end; min-width: 0; overflow: hidden; }
-  .pz-when { grid-column: 3; grid-row: 2; align-self: end; }
+  /* The status keeps its own third column and its whole words (the narrow drawing's cut is undone here). */
+  .pz-when { grid-column: 3; grid-row: 2; align-self: end; justify-self: stretch; min-width: auto; max-width: none; overflow: visible; text-overflow: clip; }
 }
 
 /* Wide screens: the map takes the middle and the right column; once a task is opened it steps back to the narrow
@@ -1790,4 +1822,4 @@ button.seat:hover { background: var(--accent-soft); }
 .sb-note,
 .lanechip small,
 .brief-entry-ttl,
-.pz-day .r0 small { font-variant-numeric: tabular-nums; }
+.day-chips .lbl small { font-variant-numeric: tabular-nums; }

@@ -16,11 +16,12 @@
 //
 // The regions redraw separately, so typing in the search box never rebuilds the box itself (a
 // rebuilt input would lose its caret and break an input method mid-word):
+//   .wk-day     the publication's past-24-hours card — redrawn when the day changes
 //   .wk-top     the filter controls / labels     — redrawn when they change
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, h, mount, taskRowNode } from "./views.js";
+import { claim, chevron, dayCard, h, mount, taskRowNode } from "./views.js";
 import { formatLaneName, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
@@ -210,10 +211,13 @@ function ensureFrame(root, lang, actions) {
     on: { input: (event) => actions.setQuery(event.target.value) },
   });
   const list = h("div", { class: "wk-list" });
+  // The past-24-hours card's own slot: under the page title, above the search and the filters (242b round 4).
+  const day = h("div", { class: "wk-day" });
   const fresh = h(
     "div",
     { class: "wk-page" },
     h("h1", { class: "sr-only", text: t(lang, "nav.hist") }),
+    day,
     h("div", { class: "wk-top" }, search, filters),
     list,
   );
@@ -235,9 +239,10 @@ function syncSearch(input, q, lang) {
  */
 export function renderWorkersPage(root, vm, lang, actions, openKey = null) {
   const frame = ensureFrame(root, lang, actions);
-  const [, top, list] = frame.children;
+  const [, day, top, list] = frame.children;
   const [search, filters] = top.children;
   filters.setAttribute("aria-label", t(lang, "wk.filters"));
+  mount(day, JSON.stringify(["day", vm.day ?? null, lang]), () => (vm.day === null || vm.day === undefined ? [] : [dayCard(vm.day, lang)]));
   mount(filters, filterSignature(vm, lang, openKey), () => filterNodes(vm, lang, actions, openKey));
   syncSearch(search, vm.q, lang);
   mount(list, JSON.stringify([vm, lang]), () => listNodes(vm, lang, actions));

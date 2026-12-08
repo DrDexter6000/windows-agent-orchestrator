@@ -937,28 +937,45 @@ const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", fresh: "
 /** The legend's words per look. */
 const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", fresh: "pz.lg.fresh", quiet: "pz.lg.quiet", bad: "pz.lg.bad", handling: "wk.handling" });
 
-/** "Past 24 hours": a card with a gold band, five counts under it (the errors in the failure colour, a zero quiet). */
-function dayCard(day, lang) {
+/**
+ * "Past 24 hours" (242b): a small card of its own width — the title in the gold text, one cell per count. It sits
+ * at the top of the History page, drawn by workersview.js from the publication's whole day (242b round 4).
+ */
+export function dayCard(day, lang) {
   const stamp = [day.truncated ? t(lang, "pz.atLeast") : null, t(lang, "pz.asOf", { time: formatClock(day.refMs) })].filter((part) => part !== null).join(" · ");
+  // One count's two words (its number, its name) — the same pair wherever the count is drawn.
+  const countWords = (cell) => [h("b", { text: String(cell.n) }), h("span", { text: t(lang, `pz.day.${cell.id}`) })];
+  // 242b round 2: the errors count is a day's tally, not a thing to handle now — it wears the counts' own colours.
+  // Narrow, it moves to the right of the title's cell and the row's last cell gives way, so the count is drawn
+  // once and read once (the other copy is display:none — see the day card's rules in styles.css).
+  const errors = day.cells.find((cell) => cell.id === "errors") ?? null;
   return h(
     "section",
-    { class: "pz-day", "aria-label": t(lang, "pz.day") },
-    h("div", { class: "r0" }, h("span", { text: t(lang, "pz.day") }), h("small", { text: stamp })),
-    h("div", { class: "tiles" }, day.cells.map((cell) => h(
+    { class: "pz-day day-chips", "aria-label": t(lang, "pz.day") },
+    h(
       "div",
-      {},
-      h("em", { class: cell.n === 0 ? "zero" : cell.id === "errors" ? "bad" : null, text: String(cell.n) }),
-      h("b", { text: t(lang, `pz.day.${cell.id}`) }),
-    ))),
+      { class: "lbl" },
+      `${t(lang, "pz.day")} `,
+      h("small", { text: stamp }),
+      errors === null ? null : h("span", { class: "day-err" }, countWords(errors)),
+    ),
+    day.cells.map((cell) => h(
+      "div",
+      { class: cell.id === "errors" ? "day-err-cell" : null },
+      countWords(cell),
+    )),
   );
 }
 
-/** The station names with their counts, and the line that runs back from the Lead's turn to dispatch (no words on it). */
+/** The station names with their counts, and the line that runs back from the Lead's turn to dispatch, its title in the middle. */
 function stationHead(stations, lang) {
   return h(
     "div",
     { class: "pz-head" },
+    // The line and its arrow are the drawing: silent to a screen reader. The title written in the middle of the
+    // line is words, a sibling of the drawing, and is read (242b).
     h("div", { class: "pz-loop", "aria-hidden": "true" }, h("i", { class: "ah" })),
+    h("span", { class: "pz-cap", text: t(lang, "pz.cap") }),
     h("div", { class: "pz-st" }, stations.map((station, index) => h(
       "div",
       { class: index === stations.length - 1 ? "pz-sg lead" : "pz-sg" },
@@ -971,7 +988,8 @@ function stationHead(stations, lang) {
 /** The time words at the right of a task's line ("running 12:04", "waiting 2:10:05", "38m no activity", "failed · why"). */
 function panoWhen(task, lang) {
   const when = task.when;
-  const plain = (text) => h("span", { class: "pz-when", text });
+  // 242b round 8: the status can be cut on the narrow drawing (the full words stay in its title, read on hover).
+  const plain = (text) => h("span", { class: "pz-when", title: text, text });
   if (when.kind === "run") return dialNode("run", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "pz.fresh"));
   if (when.kind === "wait") return dialNode("wait", when.sinceMs, lang, "pz-when") ?? plain(t(lang, "st.now.decide"));
   if (when.kind === "quiet") return plain(t(lang, "say.quiet", { d: formatDurationClock(lang, when.quietMs) }));
@@ -1076,7 +1094,7 @@ function mapNodes(vm, lang, ui, actions) {
       { class: "pano" },
       vm.staleMsg !== null && vm.staleMsg !== undefined ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
       vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
-      dayCard(vm.day, lang),
+      // The past-24-hours card left for the top of History (242b round 4): this page is the present only.
       stationHead(vm.stations, lang),
       vm.projects.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
       vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,

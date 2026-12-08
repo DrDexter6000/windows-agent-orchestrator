@@ -3,11 +3,13 @@
 // 第 237 批·画出来的这一半：全景的站台图、"一件事一行"的卡片、整张卡可点、旧版里留下的几处（折叠里的失败项）。
 // 模型（分组、五格口径、站的推法、项目排序与收起）在 ownerDashboardV2Tasks.test.js；这里看节点和样式表。
 //
-//   Y  day       "过去 24 小时"卡：金底标题条、五格的顺序、出错用坏色、0 淡色、截断标"至少"
-//   S  stations  站名行与回路线（只画线、不写字）、各站件数、最后一列的底色
+//   N  no card   (242b round 4) "过去 24 小时"搬到历史页顶部：全景页不再有这张卡，从五站开始
+//   S  stations  站名行与回路线：五格整宽等分；线中间写标题（屏幕阅读器可读），箭头仍静默
+//   M  measure   按样式表量 getBoundingClientRect：五格、箭头尖、项目卡各格的中线都在各自格的中央（≤1px）
 //   J  projects  项目卡：编号 / 名 / 件数 / 折叠箭头；收起只剩一行方块；点标题条切换并记住
 //   T  tracks    每件事一条轨道：站、停靠点、失败的红虚线、小标、时间字、脉冲只用 CSS
 //   W  wide      宽屏：占满中间和右边两列；按容器宽度切带字节点；点一件事退回窄画法
+//   R  row       242b round 8：多轮"处理中"由最新一轮说话；375 宽标题留最小宽度、状态省略号 + title
 //   C  cards     现在页：续修两轮一张卡带"第 2 轮"、审查人小块、整张卡可点（不嵌套按钮）
 //   L  legacy    7 天以上的折叠里有一条"出了状况"的事项，点开不抛错
 //
@@ -24,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
-import { GEN_MS, DAY, HOUR, MIN, COMMIT, ago, chain, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
@@ -40,7 +42,12 @@ class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
     this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
-    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.style = {};
+    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.style = {}; this.rect = null;
+  }
+  // Measured only where the M test lays the drawing out (the fake DOM has no layout engine).
+  getBoundingClientRect() {
+    assert.ok(this.rect !== null, `measured before it was laid out: ${this.className || this.tag}`);
+    return this.rect;
   }
   get parentNode() { return this.parent; }
   get textContent() { return this.ownText !== null ? this.ownText : this.children.map((child) => child.textContent).join(""); }
@@ -111,56 +118,25 @@ const drawNow = async (lang = "en", ui = UI(), vm = null) => {
   views.renderMain(root, vm ?? await nowVm(), lang, ui, actions);
   return { root, actions };
 };
-const words = (node) => node.textContent.replace(/\s+/g, " ").trim();
 
 // =====================================================================
-// Y) THE PAST 24 HOURS
+// N) NO PAST-24-HOURS CARD ON THE MAP (242b round 4: it moved to History)
 // =====================================================================
 
-test("Y1 the card: a gold band ('Past 24 hours · as of hh:mm'), then five counts in the fixed order; errors above zero in the failure colour, a zero quiet", async () => {
-  const bodies = await chain(snapshotOf({ runs: [
-    snapRun("run_ok", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
-    snapRun("run_bad", { state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), failure: { category: "provider_error", code: "backend_error" } }),
-  ] }));
-  const { root } = await drawMap("en", UI(), await mapVm(bodies));
-  const card = byClass(root, "pz-day")[0];
-  assert.ok(card, "the card");
-  const band = byClass(card, "r0")[0];
-  assert.equal(byTag(band, "span")[0].textContent, "Past 24 hours");
-  assert.match(byTag(band, "small")[0].textContent, /^as of \d\d:\d\d$/);
-  assert.match(cssRule(".pz-day .r0"), /background:\s*var\(--accent\)[^}]*color:\s*var\(--on-accent\)/, "the gold band, like the other cards'");
-  const tiles = byTag(byClass(card, "tiles")[0], "div");
-  assert.deepEqual(tiles.map((tile) => byTag(tile, "b")[0].textContent), ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
-  assert.deepEqual(tiles.map((tile) => byTag(tile, "em")[0].textContent), ["2", "0", "1", "0", "1"]);
-  assert.deepEqual(tiles.map((tile) => byTag(tile, "em")[0].className), ["", "zero", "", "zero", "bad"], "zero: quiet; errors above zero: the failure colour");
-  assert.match(cssRule(".pz-day em.bad"), /color:\s*var\(--bad\)/);
-  assert.match(cssRule(".pz-day em.zero"), /color:\s*var\(--mute\)/, "quiet is --mute: --faint is never a text colour");
-  // Errors at zero are quiet too.
-  const calm = await drawMap("en", UI(), await mapVm(await chain(snapshotOf({ runs: [snapRun("run_fine", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) })] }))));
-  assert.equal(byTag(byClass(calm.root, "tiles")[0], "em").at(-1).className, "zero");
-  // Chinese: the same card, the words of the Owner's table.
-  const zh = await drawMap("zh", UI(), await mapVm(bodies));
-  assert.equal(byTag(byClass(zh.root, "pz-day")[0], "span")[0].textContent, "过去 24 小时");
-  assert.match(byTag(byClass(zh.root, "pz-day")[0], "small")[0].textContent, /^截至 \d\d:\d\d$/);
-  assert.deepEqual(byTag(byClass(zh.root, "tiles")[0], "b").map((n) => n.textContent), ["派发", "方案会审", "方案执行", "交付会审", "出错"]);
-});
-
-test("Y2 a cut list says 'at least' on the card (and the page's own note says the tracks may be incomplete)", async () => {
-  const bodies = await getWorld();
-  const cut = { ...bodies, workers: { ...bodies.workers, truncated: true } };
-  const en = await drawMap("en", UI(), await mapVm(cut));
-  assert.match(byTag(byClass(en.root, "pz-day")[0], "small")[0].textContent, /^at least · as of \d\d:\d\d$/);
-  assert.equal(byClass(en.root, "note").length, 1);
-  const zh = await drawMap("zh", UI(), await mapVm(cut));
-  assert.match(byTag(byClass(zh.root, "pz-day")[0], "small")[0].textContent, /^至少 · 截至 \d\d:\d\d$/);
-  assert.doesNotMatch(byClass((await drawMap("en")).root, "pz-day")[0].textContent, /at least/);
+test("N1 (242b round 4) the Map page no longer carries the past-24-hours card: the drawing opens on the station head, above the five stations", async () => {
+  const { root } = await drawMap("en");
+  assert.equal(byClass(root, "pz-day").length, 0, "the card lives at the top of History now");
+  assert.equal(byClass(root, "day-chips").length, 0, "no chip card here either");
+  const pano = byClass(root, "pano")[0];
+  assert.equal(pano.children[0].className.split(" ")[0], "pz-head", "the Map opens on the five stations");
+  assert.equal(byClass(pano.children[0], "pz-cap").length, 1, "with the loop line title");
 });
 
 // =====================================================================
 // S) THE STATIONS
 // =====================================================================
 
-test("S1 the station row: five names with their counts (tasks), the Lead's column tinted, and the loop line over them — a line and an arrow, NO words", async () => {
+test("S1 the station row: five names with their counts (tasks), the Lead's column tinted; over them the loop line, its arrow landing on the first station — the five columns split the drawing's full width", async () => {
   const { root } = await drawMap("en");
   const head = byClass(root, "pz-head")[0];
   const stations = byClass(head, "pz-sg");
@@ -170,13 +146,287 @@ test("S1 the station row: five names with their counts (tasks), the Lead's colum
   assert.deepEqual(stations.map((cell) => cell.className.split(" ").includes("lead")), [false, false, false, false, true], "the last column is the Lead's");
   const loop = byClass(head, "pz-loop")[0];
   assert.ok(loop && byClass(loop, "ah").length === 1, "the arrow lands on the first station (CSS draws the line)");
-  assert.equal(loop.textContent, "", "no words on the line (the Lead sessions are counted by another batch)");
-  assert.equal(loop.getAttribute("aria-hidden"), "true");
+  assert.equal(loop.getAttribute("aria-hidden"), "true", "the line and its arrow are decoration");
   assert.ok(!/session|主控会话|在 \d 个项目/.test(root.textContent), "nothing about live Lead sessions");
-  // CSS: the loop starts above the last column's centre and lands on the first; the head sticks narrow.
+  // CSS: the head sticks narrow; the line runs above the columns' centres, from the last one back to the first.
   assert.match(cssRule(".pz-head"), /position:\s*sticky/);
   assert.match(cssRule(".pz-loop::before"), /left:\s*10%[^}]*right:\s*10%/);
+  assert.doesNotMatch(cssRule(".pz-loop"), /margin-left/, "the line spans the whole drawing");
+  assert.doesNotMatch(cssRule(".pz-st"), /margin-left/, "the five columns split the whole width");
+  assert.doesNotMatch(cssRule(".pz-dens"), /margin-left/, "the folded card's columns too");
+  assert.doesNotMatch(cssRule(".pz-rows"), /margin-left/, "and the open card's");
   assert.match(cssRule(".pz-sg.lead"), /background:\s*var\(--zone\)/);
+});
+
+test("S2 (242b) the loop line carries its title: the words cut a gap in the line in the day card's gold small caps; a screen reader reads them while the line and its arrow stay silent; both languages fit at 400px", async () => {
+  for (const [lang, text] of [["en", "Right now · where each task is"], ["zh", "此刻 · 每件事走到哪一站"]]) {
+    const { root } = await drawMap(lang);
+    const head = byClass(root, "pz-head")[0];
+    const loop = byClass(head, "pz-loop")[0];
+    const caption = byClass(head, "pz-cap")[0];
+    assert.ok(caption, `${lang}: the words on the line`);
+    assert.equal(caption.textContent, text);
+    // The words are visible text, not decoration: nothing above them is hidden from a screen reader.
+    for (let node = caption; node; node = node.parentNode) assert.notEqual(node.getAttribute?.("aria-hidden"), "true", `${lang}: the title is read aloud`);
+    assert.equal(loop.getAttribute("aria-hidden"), "true", `${lang}: the line stays silent`);
+    assert.ok(loop.contains(byClass(loop, "ah")[0]), `${lang}: the arrow is part of the silent drawing`);
+    assert.ok(!loop.contains(caption), `${lang}: the words live beside the silent drawing, not inside it`);
+  }
+  const cap = cssRule(".pz-cap");
+  assert.match(cap, /position:\s*absolute/);
+  assert.match(cap, /left:\s*50%/);
+  assert.match(cap, /transform:\s*translate\(-50%,\s*-50%\)/);
+  assert.match(cap, /padding:\s*0 10px/);
+  assert.match(cap, /background:\s*var\(--bg\)/, "its background cuts the gap in the line");
+  assert.match(cap, /font:\s*600 11px\/16px var\(--font\)/);
+  assert.match(cap, /letter-spacing:\s*0\.08em/);
+  assert.match(cap, /color:\s*var\(--accent\)/, "the same gold as the day card's title");
+  assert.match(cap, /text-transform:\s*uppercase/, "small caps, both languages (Chinese has no case)");
+  assert.match(cap, /white-space:\s*nowrap/);
+  assert.match(cap, /max-width:\s*70%/);
+  // The words sit ON the line: the same top as the line the head draws (the line moved down to make room), and the
+  // head itself is the anchored box they are placed in.
+  assert.match(cssRule(".pz-head"), /position:\s*(?:sticky|relative)/, "the head anchors the words");
+  assert.equal(declOf(cssRule(".pz-cap"), "top"), declOf(cssRule(".pz-loop::before"), "top"));
+  assert.match(cssRule(".pz-loop"), /height:\s*26px/);
+  // At 400px of drawing width the longest string fits in what the cap may take: 70% less its 10px sides.
+  // (An estimate — CJK one em a glyph, Latin 0.68em a character, both plus the rule's .08em tracking; the real
+  // type is the browser's to set, and this suite has no browser.)
+  const room = 0.7 * 400 - 20;
+  const estimate = (text) => [...text].reduce((sum, char) => sum + (/[\u4e00-\u9fff·]/.test(char) ? 1 : 0.68) * 11 + 0.08 * 11, 0);
+  for (const text of ["Right now · where each task is", "此刻 · 每件事走到哪一站"]) {
+    assert.ok(estimate(text) <= room, `${text}: ${estimate(text).toFixed(1)}px of the ${room}px the cap may use`);
+  }
+});
+
+// ----- how the drawing's columns are measured (242b) -----
+
+/** One declaration of a rule body (`null` when the rule does not set it). */
+const declOf = (rule, prop) => new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`).exec(rule)?.[1]?.trim() ?? null;
+const pxDecl = (rule, prop, fallback = 0) => {
+  const value = declOf(rule, prop);
+  if (value === null) return fallback;
+  const px = /^(-?\d+(?:\.\d+)?)px$/.exec(value);
+  assert.ok(px, `${prop}: a pixel value, got ${value}`);
+  return Number(px[1]);
+};
+const pctDecl = (rule, prop) => {
+  const value = declOf(rule, prop);
+  const pct = /^(-?\d+(?:\.\d+)?)%$/.exec(value ?? "");
+  assert.ok(pct, `${prop}: a percentage, got ${value}`);
+  return Number(pct[1]) / 100;
+};
+/** The drawing's old gutter (16px, 20px from 860px of drawing width): the left margin the grids carried. */
+const gutOf = (width) => {
+  const wide = /@container \(min-width: 860px\) \{[\s\S]*?\.pano \{ --gut: (\d+)px/.exec(CSS)?.[1];
+  return width >= 860 && wide !== undefined ? Number(wide) : pxDecl(cssRule(".pano"), "--gut", 16);
+};
+/** A length declaration in px, or the drawing's gutter (the margins the grids carried before 242b). */
+const lengthOf = (rule, prop, width, fallback = 0) => {
+  const value = declOf(rule, prop);
+  if (value === null) return fallback;
+  if (value === "var(--gut)") return gutOf(width);
+  const px = /^(-?\d+(?:\.\d+)?)px$/.exec(value);
+  assert.ok(px, `${prop}: a pixel length or var(--gut), got ${value}`);
+  return Number(px[1]);
+};
+const centreOf = (node) => {
+  const rect = node.getBoundingClientRect();
+  return (rect.left + rect.right) / 2;
+};
+const isOpen = (card) => card.className.split(" ").includes("open");
+
+/**
+ * Give the drawing's boxes the rects the stylesheet declares, at one drawing width: the grids' left margins,
+ * the loop's 10%…90% line, the arrow's offset, the card's border and its fifth columns. The fake DOM has no
+ * layout engine, so this pass stands in for one; the test reads the boxes back through getBoundingClientRect.
+ * A gutter left on any grid moves these numbers with it — which is exactly the regression being measured.
+ */
+function layOutPano(root, width) {
+  const loop = byClass(root, "pz-loop")[0];
+  const loopMargin = lengthOf(cssRule(".pz-loop"), "margin-left", width);
+  const loopBox = { left: loopMargin, width: width - loopMargin };
+  loop.rect = { left: loopBox.left, right: loopBox.left + loopBox.width, width: loopBox.width };
+  const lineRule = cssRule(".pz-loop::before");
+  const line = {
+    left: loopBox.left + pctDecl(lineRule, "left") * loopBox.width,
+    right: loopBox.left + loopBox.width - pctDecl(lineRule, "right") * loopBox.width,
+  };
+  const arrowRule = cssRule(".pz-loop .ah");
+  const arrow = byClass(loop, "ah")[0];
+  const arrowWidth = 2 * Number(/border:\s*([\d.]+)px solid transparent/.exec(arrowRule)?.[1] ?? NaN);
+  assert.ok(Number.isFinite(arrowWidth), "the arrow's border is readable");
+  const arrowLeft = loopBox.left + pctDecl(arrowRule, "left") * loopBox.width + lengthOf(arrowRule, "margin-left", width);
+  arrow.rect = { left: arrowLeft, right: arrowLeft + arrowWidth, width: arrowWidth };
+  // The five station columns, each a fifth of the drawing's full width; the name is a block as wide as its column.
+  const stations = byClass(root, "pz-st")[0];
+  const stMargin = lengthOf(cssRule(".pz-st"), "margin-left", width);
+  const cell = (width - stMargin) / 5;
+  byClass(stations, "pz-sg").forEach((column, index) => {
+    const left = stMargin + index * cell;
+    column.rect = { left, right: left + cell, width: cell };
+    byTag(column, "b")[0].rect = { ...column.rect };
+  });
+  // The project cards: their columns lie inside the card's border.
+  const border = Number(/^(-?[\d.]+)px/.exec(declOf(cssRule(".pz-proj"), "border") ?? "")?.[1] ?? NaN);
+  assert.ok(Number.isFinite(border), "the card's border is readable");
+  const densMargin = lengthOf(cssRule(".pz-dens"), "margin-left", width);
+  const rowsMargin = lengthOf(cssRule(".pz-rows"), "margin-left", width);
+  const content = width - 2 * border;
+  for (const card of byClass(root, "pz-proj")) {
+    if (!isOpen(card)) {
+      const dcell = (content - densMargin) / 5;
+      byTag(byClass(card, "pz-dens")[0], "span").forEach((column, index) => {
+        const left = border + densMargin + index * dcell;
+        column.rect = { left, right: left + dcell, width: dcell };
+        for (const square of byTag(column, "i")) square.rect = { left: left + (dcell - 10) / 2, right: left + (dcell + 10) / 2, width: 10 };
+      });
+    } else {
+      const rowWidth = content - rowsMargin;
+      // 242b round 9: the track spans the task's CONTENT box — the row's own left/right padding (which a narrow
+      // row carries; the wide block zeroes it) is where the squares would be measured from.
+      const rowPadding = width >= 860 ? [] : declOf(cssRule(".pz-task"), "padding")?.split(/\s+/) ?? [];
+      const padLeft = Number(/(-?[\d.]+)px/.exec(rowPadding[3] ?? "")?.[1] ?? 0);
+      const padRight = Number(/(-?[\d.]+)px/.exec(rowPadding[1] ?? "")?.[1] ?? 0);
+      const trackWidth = rowWidth - padLeft - padRight;
+      const trackLeft = border + rowsMargin + padLeft;
+      for (const task of byClass(byClass(card, "pz-rows")[0], "pz-task")) {
+        task.rect = { left: border + rowsMargin, width: rowWidth };
+        for (const stop of byClass(task, "pz-stop")) {
+          const at = Number(stop.getAttribute("data-i"));
+          const centre = trackLeft + (0.1 + (at - 1) * 0.2) * trackWidth;
+          stop.rect = { left: centre - 5, right: centre + 5, width: 10 };
+        }
+        const mark = byClass(task, "pz-mark")[0];
+        if (mark !== undefined) {
+          const station = Number(task.getAttribute("data-s"));
+          const centre = trackLeft + (0.1 + (station - 1) * 0.2) * trackWidth;
+          mark.rect = { left: centre - 8, right: centre + 8, width: 16 };
+        }
+      }
+    }
+  }
+  return { line, border };
+}
+
+test("M1 (242b) the drawing's five columns split the FULL width: at 1240px and at 400px, every station's name, the loop's down-arrow tip and each project card's column (its folded squares, its open track's stops) sit at that column's centre — within 1px, with no left gutter shifting them", async () => {
+  // One card open (its tracks) and one folded (its line of squares): both halves of a card are measured.
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }));
+  const cards = byClass(root, "pz-proj");
+  assert.ok(cards.some((card) => isOpen(card)) && cards.some((card) => !isOpen(card)), "fixture: one card open, one folded");
+  for (const width of [1240, 400]) {
+    const { line, border } = layOutPano(root, width);
+    const fifth = (index) => (index + 0.5) * width / 5;
+    // 1. The five station names, each at the centre of its own full-width fifth.
+    const columns = byClass(root, "pz-sg");
+    assert.equal(columns.length, 5);
+    columns.forEach((column, index) => {
+      const off = Math.abs(centreOf(byTag(column, "b")[0]) - fifth(index));
+      assert.ok(off <= 1, `${width}px: station ${index + 1}'s name is ${off.toFixed(2)}px off its column's centre`);
+    });
+    // 2. The loop's line runs from the first column's centre to the last one's; the down arrow's tip lands on the first.
+    assert.ok(Math.abs(line.left - fifth(0)) <= 1, `${width}px: the line starts ${(line.left - fifth(0)).toFixed(2)}px off the first column's centre`);
+    assert.ok(Math.abs(line.right - fifth(4)) <= 1, `${width}px: the line ends ${(line.right - fifth(4)).toFixed(2)}px off the last column's centre`);
+    const tip = centreOf(byClass(byClass(root, "pz-loop")[0], "ah")[0]);
+    assert.ok(Math.abs(tip - fifth(0)) <= 1, `${width}px: the arrow's tip is ${(tip - fifth(0)).toFixed(2)}px off the first column's centre`);
+    // 3. Each card's columns: its own fifth of the card's full width (the 1.5px border is the card's, not a gutter).
+    const cardFifth = (index) => border + (index + 0.5) * (width - 2 * border) / 5;
+    for (const card of cards) {
+      if (!isOpen(card)) {
+        const cells = byTag(byClass(card, "pz-dens")[0], "span");
+        assert.equal(cells.length, 5);
+        cells.forEach((cell, index) => {
+          const off = Math.abs(centreOf(cell) - cardFifth(index));
+          assert.ok(off <= 1, `${width}px: a folded card's cell ${index + 1} is ${off.toFixed(2)}px off its column's centre`);
+          for (const square of byTag(cell, "i")) assert.ok(Math.abs(centreOf(square) - centreOf(cell)) <= 1, "a square sits at its cell's centre");
+        });
+      } else {
+        const stops = byClass(card, "pz-stop");
+        assert.ok(stops.length > 0, "the open card's tracks");
+        for (const stop of stops) {
+          const at = Number(stop.getAttribute("data-i"));
+          const off = Math.abs(centreOf(stop) - cardFifth(at - 1));
+          assert.ok(off <= 1, `${width}px: a stop at station ${at} is ${off.toFixed(2)}px off its column's centre`);
+        }
+      }
+    }
+  }
+});
+
+test("M2 (242b round 9) narrow, at 375px and at 320px, every stop and every task square stands under its header's centre (within 2px): the track spans the whole task row — the row's 8px right inset moved onto the node, so the words still end where they did", async () => {
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }));
+  for (const width of [375, 320]) {
+    layOutPano(root, width);
+    const heads = byClass(root, "pz-sg").map((column) => centreOf(byTag(column, "b")[0]));
+    assert.equal(heads.length, 5);
+    let checked = 0;
+    for (const task of byClass(root, "pz-task")) {
+      for (const stop of byClass(task, "pz-stop")) {
+        if (stop.className.split(" ").includes("cur")) continue; // the current station is the mark, not a stop
+        const at = Number(stop.getAttribute("data-i"));
+        const off = centreOf(stop) - heads[at - 1];
+        assert.ok(Math.abs(off) <= 2, `${width}px: a stop at station ${at} is ${off.toFixed(1)}px off its header's centre`);
+        checked += 1;
+      }
+      const mark = byClass(task, "pz-mark")[0];
+      const station = Number(task.getAttribute("data-s"));
+      const off = centreOf(mark) - heads[station - 1];
+      assert.ok(Math.abs(off) <= 2, `${width}px: the square at station ${station} is ${off.toFixed(1)}px off its header's centre`);
+    }
+    assert.ok(checked > 5, "fixture: stops at several stations");
+  }
+  // The sheet: the narrow row carries no side padding; the node carries the 8px right inset (the words' edge did not
+  // move), so the track is as wide as the row. Wide, the row has no padding at all and the node keeps its own.
+  const rowPadding = declOf(cssRule(".pz-task"), "padding")?.split(/\s+/) ?? [];
+  assert.equal(Number(/(-?[\d.]+)px/.exec(rowPadding[1] ?? "")?.[1] ?? 0), 0, "narrow: no right inset on the row");
+  assert.equal(Number(/(-?[\d.]+)px/.exec(rowPadding[3] ?? "")?.[1] ?? 0), 0, "narrow: no left inset on the row");
+  assert.match(cssRule(".pz-node"), /padding-right:\s*8px/, "the 8px inset sits on the node");
+  assert.match(cssRule(".pz-node"), /padding-left:\s*6px/);
+  const wide = /@container \(min-width: 860px\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? "";
+  assert.match(wide, /\.pz-task \{[^}]*padding:\s*0;/, "wide: the row keeps its zero padding");
+  assert.match(wide, /\.pz-node \{[^}]*padding:\s*6px 8px/, "wide: the node keeps its own padding");
+});
+
+test("M3 (242b round 11) narrow, at 375px and 320px, each project's LAST row's spine stops on its track line (within 2px) — measured from the row's bottom, not a fixed height — and the other rows' spines run the whole row", async () => {
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true, "docs-site": true } }));
+  const lineHeightOf = (rule) => {
+    const m = /\/\s*([\d.]+)px/.exec(declOf(rule, "font") ?? "");
+    return m === null ? NaN : Number(m[1]);
+  };
+  // The row's own stack, from the sheet's numbers: its paddings, the node's two lines and their gap, then the track
+  // and its margin. The track's centre is what the spine has to stop on.
+  const rowPad = declOf(cssRule(".pz-task"), "padding")?.split(/\s+/).map((value) => Number(/(-?[\d.]+)px/.exec(value)?.[1] ?? NaN)) ?? [];
+  const nodeGap = Number(/(-?[\d.]+)px/.exec(declOf(cssRule(".pz-node"), "gap")?.split(/\s+/)[0] ?? "")?.[1] ?? NaN);
+  const titleLine = lineHeightOf(cssRule(".pz-node .ttl"));
+  const secondLine = Math.max(lineHeightOf(cssRule(".pz-tags i")), lineHeightOf(cssRule(".pz-when")));
+  const trackHeight = pxOf(cssRule(".pz-track"), "height");
+  const trackMargin = pxOf(cssRule(".pz-track"), "margin-top");
+  const numbers = [rowPad[0], rowPad[2], nodeGap, titleLine, secondLine, trackHeight, trackMargin];
+  assert.ok(numbers.every(Number.isFinite), "the row's numbers are readable from the sheet");
+  const nodeHeight = titleLine + nodeGap + secondLine;
+  const rowHeight = rowPad[0] + nodeHeight + trackMargin + trackHeight + rowPad[2];
+  const trackCentre = rowPad[0] + nodeHeight + trackMargin + trackHeight / 2;
+  /** The last-child rule's bottom offset — where the spine ends, measured up from the row's bottom. */
+  const spineEnd = Number(/(-?[\d.]+)px/.exec(declOf(cssRule(".pz-task:last-child::before"), "bottom") ?? "")?.[1] ?? NaN);
+  assert.ok(Number.isFinite(spineEnd), "the last row's spine is anchored to the row's bottom");
+  for (const width of [375, 320]) {
+    layOutPano(root, width);
+    for (const card of byClass(root, "pz-proj")) {
+      const tasks = byClass(byClass(card, "pz-rows")[0], "pz-task");
+      tasks.forEach((task, index) => {
+        const isLast = index === tasks.length - 1;
+        const end = isLast ? rowHeight - spineEnd : rowHeight;
+        if (isLast) {
+          assert.ok(Math.abs(end - trackCentre) <= 2, `${width}px: project ${byTag(card, "b")[0].textContent}'s last row spine ends ${(end - trackCentre).toFixed(1)}px from its track's centre`);
+        } else {
+          assert.ok(Math.abs(end - rowHeight) <= 0.5, `${width}px: project ${byTag(card, "b")[0].textContent}'s row ${index + 1} spine runs the whole row`);
+        }
+      });
+    }
+  }
+  // Non-last rows still span the whole row: the plain rule has no bottom offset and no height of its own.
+  assert.match(cssRule(".pz-task::before"), /bottom:\s*0/);
+  assert.equal(declOf(cssRule(".pz-task::before"), "height"), null, "the other rows' spines are not measured at all");
 });
 
 // =====================================================================
@@ -575,6 +825,249 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
 });
 
 // =====================================================================
+// R) 242b ROUND 8 — THE TASK LINE: THE NEWEST ROUND SPEAKS, THE TITLE KEEPS ITS MINIMUM
+// =====================================================================
+
+/**
+ * One task, seven rounds (the Owner's 242b): every round's delivery is still undecided, so every round has its own
+ * item. Rounds 1–6 are "being handled" because round 7 is newer and still hangs; round 7's own delivery was taken
+ * into the local branch dev/b242 (merged_elsewhere). Before round 8 the OLDEST handled item spoke — "a newer round
+ * exists" — although round 7 is the newest round of the task.
+ */
+function sevenRounds() {
+  const runs = [];
+  for (let i = 1; i <= 7; i += 1) {
+    // Round 7 settles more than the 2 hours an undecided delivery must wait before its item is raised.
+    const back = (9 - i) * HOUR;
+    runs.push(snapRun(`run_r${i}`, {
+      title: "第 242b 批：看板",
+      ...(i === 1 ? {} : { parentRunId: `run_r${i - 1}`, lineageRootRunId: "run_r1" }),
+      startedAt: ago(back + 20 * MIN),
+      terminalAt: ago(back + 10 * MIN),
+      deliveryRequested: true,
+      delivery: snapDelivery({
+        commit: COMMIT(String(i)),
+        settledAt: ago(back + 5 * MIN),
+        settledSeq: i,
+        ...(i === 7 ? { branches: { landed: false, landedBranch: null, mergedBranch: "dev/b242" } } : {}),
+      }),
+    }));
+  }
+  return snapshotOf({ runs });
+}
+
+const taskOfMap = (vm, runId) => vm.projects.flatMap((project) => project.tasks).find((task) => task.runIds.includes(runId));
+
+test("R1 (242b round 8) a task with several 'being handled' items speaks through its NEWEST round: six older rounds name a newer run, round 7's own commit went into dev/b242 — the map and the Now page both say 'taken into dev/b242'", async () => {
+  const bodies = await chain(sevenRounds());
+  const items = bodies.attention.decide.filter((item) => item.kind === "awaiting_decision");
+  assert.equal(items.length, 7, "fixture: one undecided delivery per round");
+  assert.deepEqual(items.filter((item) => item.runIds[0] !== "run_r7").map((item) => item.handling?.kind), Array(6).fill("newer_run"), "the server: rounds 1–6 are handled by a newer round");
+  assert.deepEqual(items.find((item) => item.runIds[0] === "run_r7")?.handling, { kind: "merged_elsewhere", evidence: "dev/b242" }, "the server: round 7's commit is in dev/b242");
+  // The map: ONE task, its representative the newest round, its status the newest round's OWN fact.
+  const map = await mapVm(bodies);
+  const task = taskOfMap(map, "run_r7");
+  assert.ok(task, "the seven rounds are one task");
+  assert.equal(task.runId, "run_r7", "the representative round is the newest");
+  assert.equal(task.mode, "handling");
+  assert.deepEqual(task.when, { kind: "handling", handling: { kind: "merged_elsewhere", evidence: "dev/b242" } }, "the newest round's fact speaks, not round 1's newer_run");
+  const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true } }), map);
+  assert.equal(byClass(byFk(zh.root, "pz:run_r7"), "pz-when")[0].textContent, "主控在处理：已收进 dev/b242", "文案是「已收进 <分支>」");
+  const en = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
+  assert.equal(byClass(byFk(en.root, "pz:run_r7"), "pz-when")[0].textContent, "Being handled: taken into dev/b242");
+  // The Now page reads the same representative.
+  const now = await nowVm(bodies);
+  assert.deepEqual(now.wait.items, [], "nothing truly waits");
+  assert.equal(now.handling.total, 1, "one task, one Being-handled row");
+  const spoken = now.handling.items[0];
+  assert.equal(spoken.entry?.card.runId, "run_r7", "the row's representative is the newest round too");
+  assert.deepEqual(spoken.handling, { kind: "merged_elsewhere", evidence: "dev/b242" }, "and its words are the newest round's fact");
+});
+
+test("R2 (242b round 8) a task with ONE waiting item and several 'being handled' ones still speaks through the waiting item (the old rounds' handling never hides the newest round's wait)", async () => {
+  const bodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_f0", { title: "Same job", startedAt: ago(8 * HOUR), terminalAt: ago(7 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("0"), settledAt: ago(7 * HOUR), verification: { status: "failed", reverify: NONE } }) }),
+      snapRun("run_f1", { title: "Same job", lineageRootRunId: "run_f0", parentRunId: "run_f0", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(5 * HOUR), verification: { status: "failed", reverify: NONE } }) }),
+      snapRun("run_f2", { title: "Same job", lineageRootRunId: "run_f0", parentRunId: "run_f1", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("2"), settledAt: ago(3 * HOUR) }) }),
+    ],
+  }));
+  const allItems = [...bodies.attention.decide, ...bodies.attention.anomalies];
+  const older = allItems.filter((item) => item.runIds[0] !== "run_f2");
+  assert.deepEqual([...new Set(older.map((item) => `${item.runIds[0]}:${item.handling?.kind}`))], ["run_f0:newer_run", "run_f1:newer_run"], "fixture: the older rounds' items are handled by a newer round");
+  assert.ok(older.length >= 2, "fixture: several being-handled items hang on the task");
+  assert.deepEqual(allItems.filter((item) => item.runIds[0] === "run_f2").map((item) => item.handling), [null], "fixture: the newest round truly waits");
+  const now = await nowVm(bodies);
+  assert.deepEqual(now.handling.items, [], "the older rounds' handling does not hide the newer round's wait");
+  assert.deepEqual(now.wait.items.map((item) => [item.waitKind, item.entry?.card.runId]), [["waiting", "run_f2"]], "the waiting item speaks for the task");
+  const map = await mapVm(bodies);
+  const task = taskOfMap(map, "run_f2");
+  assert.equal(task.mode, "wait", "the map draws the task as waiting, not as being handled");
+  assert.equal(task.when.kind, "wait");
+});
+
+// ----- the narrow task line at the Owner's phone widths (242b round 8) -----
+
+/** A text width estimate: CJK (and the middot) one em, a space 0.3 em, anything else 0.62 em. No text layout here. */
+const textWidth = (text, px) => [...text].reduce((sum, char) => sum + (/[\u4e00-\u9fff·]/.test(char) ? 1 : /\s/.test(char) ? 0.3 : 0.62) * px, 0);
+/** The px length of one declaration (NaN when the rule does not set it). */
+const pxOf = (rule, prop) => {
+  const value = declOf(rule, prop);
+  const px = /^(-?[\d.]+)px$/.exec(value ?? "");
+  return px === null ? NaN : Number(px[1]);
+};
+const fontPx = (rule) => {
+  const value = declOf(rule, "font");
+  const px = /(?:^|\s)([\d.]+)px(?:\/|$)/.exec(value ?? "");
+  return px === null ? NaN : Number(px[1]);
+};
+
+/**
+ * The narrow task line at one viewport width, from the sheet's own numbers (the fake DOM has no layout engine): the
+ * page's 16px gutters, the project card's 1.5px border, the row's 8px right padding and the node's 6px left padding
+ * leave `line`. Row 1 is the title alone, as wide as the line; row 2 is the round tags (their own width) and the
+ * status, which gets what is left. Text widths are estimates.
+ */
+function narrowTaskLine(row, viewport) {
+  const pad = Number(/--pad:\s*(\d+)px/.exec(CSS)?.[1] ?? NaN);
+  const border = Number(/^([\d.]+)px/.exec(declOf(cssRule(".pz-proj"), "border") ?? "")?.[1] ?? NaN);
+  const rowPadding = declOf(cssRule(".pz-task"), "padding")?.split(/\s+/) ?? [];
+  const rowRight = Number(/(-?[\d.]+)px/.exec(rowPadding[1] ?? "")?.[1] ?? 0);
+  const nodePad = pxOf(cssRule(".pz-node"), "padding-left");
+  const nodeRight = pxOf(cssRule(".pz-node"), "padding-right");
+  const gap = Number(/(-?[\d.]+)px/.exec(declOf(cssRule(".pz-node"), "gap")?.split(/\s+/).at(-1) ?? "")?.[1] ?? NaN);
+  assert.ok([pad, border, rowRight, nodePad, nodeRight, gap].every(Number.isFinite), "the line's numbers are readable from the sheet");
+  const line = viewport - 2 * pad - 2 * border - rowRight - nodePad - nodeRight;
+  const title = byClass(row, "ttl")[0];
+  const tags = byClass(row, "pz-tags")[0];
+  const when = byClass(row, "pz-when")[0];
+  const tagRule = cssRule(".pz-tags i");
+  const tagPad = Number(/(?:^|\s)([\d.]+)px(?:\s|$)/.exec(declOf(tagRule, "padding")?.split(/\s+/)[1] ?? "")?.[1] ?? NaN);
+  const tagBorder = Number(/^-?([\d.]+)px/.exec(declOf(tagRule, "border") ?? "")?.[1] ?? NaN);
+  const tagsWidth = tags === undefined || tags.children.length === 0
+    ? 0
+    : byTag(tags, "i").reduce((sum, tag) => sum + textWidth(tag.textContent, fontPx(tagRule)) + 2 * tagPad + 2 * tagBorder, 0)
+      + (tags.children.length - 1) * 4;
+  const titleWidth = line; // row 1: the title owns the row
+  const statusMax = line - tagsWidth - gap; // row 2: what the tags leave the status
+  return {
+    line,
+    titleWidth,
+    tagsWidth,
+    statusMax,
+    titleText: textWidth(title.textContent, fontPx(cssRule(".pz-node .ttl"))),
+    statusText: textWidth(when.textContent, fontPx(cssRule(".pz-when"))),
+  };
+}
+
+test("R3 (242b round 8) at 375px the narrow task line is TWO rows: the title alone on the first (the whole line, ≥280px), the round tags and the right-aligned status on the second — the status's whole words in its title; the wide node is untouched", async () => {
+  const bodies = await chain(sevenRounds());
+  const map = await mapVm(bodies);
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
+  const row = byFk(root, "pz:run_r7");
+  const when = byClass(row, "pz-when")[0];
+  assert.equal(when.textContent, "Being handled: taken into dev/b242");
+  assert.equal(when.getAttribute("title"), when.textContent, "the whole status is in the element's title");
+  const line = narrowTaskLine(row, 375);
+  assert.equal(line.titleWidth, line.line, "the title owns the whole first row");
+  assert.ok(line.titleWidth >= 280, `375px: the title's row is ${line.titleWidth.toFixed(1)}px (≥280)`);
+  assert.ok(line.titleText <= line.titleWidth, "the title's words fit its row");
+  assert.ok(line.statusMax >= line.statusText, "375px: the status is complete (the tags leave it enough)");
+  // The CSS: the two-row grid is the narrow drawing's (the base rules), the wide block keeps its own node grid.
+  assert.match(cssRule(".pz-node"), /display:\s*grid/);
+  assert.match(cssRule(".pz-node"), /grid-template-columns:\s*auto\s+1fr/);
+  assert.match(cssRule(".pz-node .ttl"), /grid-column:\s*1\s*\/\s*3/, "the title spans the row");
+  assert.match(cssRule(".pz-node .ttl"), /grid-row:\s*1/);
+  assert.match(cssRule(".pz-tags"), /grid-column:\s*1/);
+  assert.match(cssRule(".pz-tags"), /grid-row:\s*2/);
+  const status = cssRule(".pz-when");
+  assert.match(status, /grid-column:\s*2/);
+  assert.match(status, /grid-row:\s*2/);
+  assert.match(status, /justify-self:\s*end/, "right-aligned on the second row");
+  assert.match(status, /min-width:\s*0/, "free to shrink when the words do not fit");
+  assert.match(status, /text-overflow:\s*ellipsis/, "cut with an ellipsis when they do not");
+  assert.match(status, /max-width:\s*100%/);
+  // At 320 the line is the same two rows, just narrower: the title still owns its row, and the status keeps the
+  // room the tags leave it (its own cut is the fallback the sheet declares for words longer than this one).
+  const narrow = narrowTaskLine(row, 320);
+  assert.equal(narrow.titleWidth, narrow.line, "320px: the title still owns the whole row");
+  assert.ok(narrow.titleWidth <= line.titleWidth, "320px: the same row, narrower");
+  assert.ok(narrow.statusMax > 0, "320px: the status still has room");
+  assert.ok(pxOf(cssRule(".pz-task"), "min-height") >= 66, "the row grew by about 20px for the second row");
+  // Wide: the node's own grid (a node standing in its column, the status on its own bottom row) is unchanged.
+  const wide = /@container \(min-width: 860px\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? "";
+  assert.match(wide, /\.pz-node \{[^}]*grid-template-columns:\s*auto\s+1fr\s+auto/, "wide: three columns");
+  assert.match(wide, /\.pz-when \{[^}]*grid-column:\s*3/, "wide: the status in its own third column");
+  assert.match(wide, /\.pz-when \{[^}]*overflow:\s*visible/, "wide: not cut");
+  assert.match(wide, /\.pz-task \{[^}]*min-height:\s*68px/, "wide: its own height");
+  assert.match(cssRule(".pz-node .ttl"), /white-space:\s*nowrap/, "the title never wraps: one line with an ellipsis");
+});
+
+// =====================================================================
+// S) 242b ROUND 10 — A NEWER ROUND WITH NO ITEM OF ITS OWN MUST NOT BE CALLED "A NEWER ROUND"
+// =====================================================================
+
+/**
+ * One task, two rounds: round 1's delivery has waited 3 hours (its "waiting for the Lead" reminder exists), round 2
+ * was delivered 30 minutes ago — too fresh for that 2-hour reminder, so round 2 has NO item of its own. The only item
+ * says `newer_run` with round 2 as its evidence: the newest round of the task is that very round.
+ */
+function freshNewestRound() {
+  return snapshotOf({ runs: [
+    snapRun("run_s1", { title: "Same job", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(3 * HOUR), settledSeq: 5 }) }),
+    snapRun("run_s2", { title: "Same job", lineageRootRunId: "run_s1", parentRunId: "run_s1", startedAt: ago(2 * HOUR), terminalAt: ago(40 * MIN), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("2"), settledAt: ago(30 * MIN), settledSeq: 9 }) }),
+  ] });
+}
+
+test("S1 (242b round 10) the newest round has no item of its own and an older round's item calls it 'a newer round': that old item does not speak for the task — the map and the Now page show the representative's own delivery, never 'a newer round exists'", async () => {
+  const bodies = await chain(freshNewestRound());
+  const items = [...bodies.attention.decide, ...bodies.attention.anomalies];
+  assert.deepEqual(items.map((item) => [item.runIds[0], item.kind, item.handling]), [["run_s1", "awaiting_decision", { kind: "newer_run", evidence: "run_s2" }]], "fixture: the only item hangs on round 1 and names round 2 as newer");
+  assert.equal(items.some((item) => item.runIds[0] === "run_s2"), false, "fixture: round 2 has no item of its own (delivered 30 min ago, the reminder needs 2 hours)");
+  const map = await mapVm(bodies);
+  const task = taskOfMap(map, "run_s2");
+  assert.equal(task.runId, "run_s2", "the representative round is the newest");
+  assert.notEqual(task.when.kind, "handling", "the old item does not speak: the row is not 'being handled'");
+  assert.equal(task.when.kind, "delivered", "it shows the representative's own delivery instead");
+  assert.equal(task.when.agoMs, 40 * MIN, "and when it was delivered");
+  const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true } }), map);
+  const zhWords = byClass(byFk(zh.root, "pz:run_s2"), "pz-when")[0].textContent;
+  assert.match(zhWords, /^交付了 · /, "中文：交付了 · N 分钟前");
+  assert.doesNotMatch(zhWords, /已有新一轮|在处理/);
+  const en = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
+  const enWords = byClass(byFk(en.root, "pz:run_s2"), "pz-when")[0].textContent;
+  assert.match(enWords, /^delivered · /);
+  assert.doesNotMatch(enWords, /newer round|Being handled/);
+  // The Now page reads the same: no waiting row, no Being-handled row — the task is its own delivery again.
+  const now = await nowVm(bodies);
+  assert.deepEqual([now.wait.items, now.handling.items], [[], []], "nothing speaks for the task");
+  assert.ok(now.recent.entries.some((entry) => entry.runIds.includes("run_s2")), "it stands in Just finished, with its own status");
+  const nowRoot = (await drawNow("zh", UI(), now)).root;
+  const row = byClass(nowRoot, "row").find((node) => byClass(node, "row-title")[0].textContent === "Same job");
+  assert.ok(row, "the task has its Just-finished row");
+  assert.match(byClass(row, "row-sub")[0].textContent, /主控还没收下/, "and the row says the Lead has not taken the delivery");
+});
+
+test("S2 (242b round 10) the newest round still running: an older round's item naming it as 'a newer round' does not speak either — the row keeps the running state and its clock", async () => {
+  const bodies = await chain(snapshotOf({ runs: [
+    snapRun("run_l1", { title: "Same job", startedAt: ago(6 * HOUR), terminalAt: ago(4 * HOUR), deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("1"), settledAt: ago(3 * HOUR), settledSeq: 5 }) }),
+    snapLive("run_l2", { title: "Same job", lineageRootRunId: "run_l1", parentRunId: "run_l1", startedAt: ago(10 * MIN), lastEffectAt: ago(MIN) }),
+  ] }));
+  const items = [...bodies.attention.decide, ...bodies.attention.anomalies];
+  assert.deepEqual(items.map((item) => [item.runIds[0], item.handling]), [["run_l1", { kind: "newer_run", evidence: "run_l2" }]], "fixture: the old round's item names the running round");
+  const map = await mapVm(bodies);
+  const task = taskOfMap(map, "run_l2");
+  assert.equal(task.runId, "run_l2", "the running round is the representative");
+  assert.equal(task.mode, "run");
+  assert.equal(task.when.kind, "run", "the running state, with its clock");
+  assert.equal(task.when.sinceMs, GEN_MS - 10 * MIN);
+  const en = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
+  const when = byClass(byFk(en.root, "pz:run_l2"), "pz-when")[0];
+  assert.match(when.textContent, /^running /);
+  assert.equal(when.getAttribute("data-dial"), String(GEN_MS - 10 * MIN), "the dial keeps counting from the running round's start");
+});
+
+// =====================================================================
 // L) THE FOLD OF THE OLD, AND A DRAWING THAT MUST NOT FAIL
 // =====================================================================
 
@@ -608,13 +1101,22 @@ test("L1 a waiting task older than 7 days is in the fold at the END of the list,
   void views;
 });
 
-test("W1b (Owner 240b) the expanded project's spine is gold: the vertical line left of its tracks uses --accent (not --line / --line2), same width/position/length", () => {
+test("W1b (Owner 240b, moved 242b) the expanded project's spine is gold, and it is now drawn INSIDE the drawing's first column — there is no left gutter left for it to sit in", () => {
   const spine = cssRule(".pz-task::before");
   assert.match(spine, /border-left:\s*2px solid var\(--accent\)/, "the line that ties a project's tracks is the accent");
   assert.doesNotMatch(spine, /var\(--line2?\)/, "never the grey separator colours");
-  assert.match(spine, /left:\s*calc\(var\(--gut\) \/ -2 - 1px\)/, "position unchanged");
+  assert.match(spine, /left:\s*0/, "at the drawing's left edge — inside the first fifth (0..20%), not in a gutter");
   assert.match(spine, /top:\s*0/);
   assert.match(spine, /bottom:\s*0/);
-  assert.match(cssRule(".pz-task:last-child::before"), /height:\s*40px/, "it still stops at the last track");
+  // 242b round 11: the last row's spine is measured from the row's bottom (bottom: 17px = the 7px padding + half the
+  // 20px track), so it stops on the track line however tall the row grew; the wide drawing keeps its own.
+  const lastSpine = cssRule(".pz-task:last-child::before");
+  assert.match(lastSpine, /bottom:\s*17px/, "it stops where the row's track line runs");
+  assert.equal(declOf(lastSpine, "height"), "auto", "no fixed height to fall short with");
+  const wideLast = /@container \(min-width: 860px\) \{[\s\S]*?\.pz-task:last-child::before \{([^}]*)\}/.exec(CSS)?.[1] ?? "";
+  assert.match(wideLast, /height:\s*calc\(50% \+ 1px\)/, "wide: its own half-row rule");
+  assert.match(wideLast, /bottom:\s*auto/, "wide: measured from the top there");
   assert.doesNotMatch(CSS, /\.pz-dens\s+\.pz-task::before/, "the folded line has no spine at all");
+  // The gutter the old margins had to leave room for is gone from the whole drawing.
+  assert.doesNotMatch(CSS.slice(CSS.indexOf("237 — the platform map")), /--gut/, "no gutter variable is left in the map's rules");
 });

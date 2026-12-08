@@ -612,10 +612,9 @@ test("A5 following and pausing: at the top new events follow; scrolling away fro
   assert.equal(vm.rows.length, firstCount + 2, "resuming applies everything that waited");
   assert.equal(feed.takeScrollRequest(), true, "and asks the view to scroll to the top (newest first)");
   assert.ok(!/stop/i.test(readV2("activityview.js")), "the pause wording is not the stop-worker wording");
-  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.still": "Still"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.still": "静"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.moving": "Moving"/);
-  assert.match(readV2("i18n.js"), /"sb\.a\.mode\.moving": "动"/);
+  // 242b round 7: the 动 / 静 mark is gone with its words — the pause state is the "↑ N" button alone.
+  assert.doesNotMatch(readV2("i18n.js"), /"sb\.a\.mode\./);
+  assert.doesNotMatch(readV2("activityview.js"), /act-mode|modeMark/);
 
   // Every trigger, each starting from a following feed.
   const fresh = async () => { const made2 = await openedFeed("run_live", events); return made2.feed; };
@@ -1260,7 +1259,7 @@ test("S1 the stream goes Live on its first frame: the first page starts it with 
   hub.frame(0, "rows", pageOf("run_live", events, { afterSeq: lastSeq }));
   vm = activity.buildActivityView(feed.get());
   assert.deepEqual(vm.freshness, { kind: "live", sinceMs: null });
-  // A feed that is simply live says NOTHING in the detail (the top bar says Live, the mark says 动): no status word, no row for it.
+  // A feed that is simply live says NOTHING in the detail (the top bar says Live): no status word, no row for it.
   assert.equal(statusText(vm), null);
   assert.equal(statusText(vm, "zh"), null);
   const liveBar = renderActivity(vm).root;
@@ -2880,7 +2879,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.equal(byClass(sidebar, "act-mode-still")[0].textContent, "Still", "paused: the mark reads Still");
+  assert.equal(byClass(sidebar, "act-mode").length, 0, "no 动 / 静 mark any more (242b round 7)");
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 7, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "third line" }] });
   await b.tick(5000);
   const waiting = byClass(sidebar, "act-new-btn")[0];
@@ -2899,7 +2898,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   const selectedLine = byTag(list, "p")[0]; // a message is Markdown: its words are in a paragraph
   b.selectIn(selectedLine);
   await settle();
-  assert.equal(byClass(sidebar, "act-mode-still")[0].textContent, "Still", "paused: the mark reads Still");
+  assert.equal(byClass(sidebar, "act-mode-still").length, 0, "the mark is gone; the pause shows as the waiting count below");
   activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq: 8, ts: iso(T0 + 4500), kind: "message", role: "assistant", parts: [{ type: "text", text: "selection survives" }] });
   await b.tick(5000);
   assert.equal(fakeSelection.rangeCount, 1);
@@ -2944,7 +2943,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   // decided when the worker opened, so it stays on Activity (it must not jump to Deliverable).
   detail.run.state = "completed";
   await b.tick(5000);
-  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity");
+  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "02 Activity");
   assert.doesNotMatch(byClass(sidebar, "act-status")[0].textContent, /^Ended/);
 
   // Then the stream's last batch arrives: it is taken and the status says the run has ended.
@@ -2952,7 +2951,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   activityEvents.push({ type: "run.state_change", runId: "run_live", agentId: "glm-pro", seq: 11, ts: iso(T0 + 5001), from: "running", to: "completed", reason: "completed" });
   await b.tick(5000);
   assert.match(byClass(sidebar, "act-status")[0].textContent, /^Ended · \d+ events$/);
-  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "Activity", "the ended run finishes on Activity");
+  assert.equal(find(sidebar, (n) => n.className === "seg-btn" && n.getAttribute("aria-pressed") === "true")[0].textContent, "02 Activity", "the ended run finishes on Activity");
   const asked = b.calls.filter((call) => String(call.url).startsWith("/api/worker/activity")).length;
   await b.tick(5000);
   assert.equal(b.calls.filter((call) => String(call.url).startsWith("/api/worker/activity")).length, asked, "a terminal run stops the Activity poll");
@@ -3024,7 +3023,7 @@ test("A28 paused at the bottom of the scroll: new rows stay out of the list whil
   sidebar.clientHeight = 100;
   b.scroll();
   await settle();
-  assert.ok(byClass(sidebar, "act-mode-still").length > 0, "paused: the mark reads Still");
+  assert.equal(byClass(sidebar, "act-mode").length, 0, "paused: no mark any more (242b round 7); the count below says it");
   activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 5, ts: iso(T0 + 4000), kind: "message", role: "assistant", parts: [{ type: "text", text: "held one" }] });
   activityEvents.push({ type: "run.event", runId: "run_pause", agentId: "glm-pro", seq: 6, ts: iso(T0 + 4100), kind: "message", role: "assistant", parts: [{ type: "text", text: "held two" }] });
   await b.tick(5000);
@@ -3041,7 +3040,7 @@ test("A28 paused at the bottom of the scroll: new rows stay out of the list whil
   assert.equal(sidebar.scrollTop, 0, "resume puts the panel at scrollTop 0 (direct assignment, newest in view)");
 });
 
-test("A29 the filter row (with its notes and the mark) is the ONE sticky bar, on a layer tall enough to stick in: the sticky node is a direct child of the tab root, ahead of the list", async () => {
+test("A29 the filter row (with its notes, and no 动 / 静 mark since 242b round 7) is the ONE sticky bar, on a layer tall enough to stick in: the sticky node is a direct child of the tab root, ahead of the list", async () => {
   const { feed } = await openedFeed("run_x", everyType());
   const root = region();
   paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
@@ -3049,7 +3048,7 @@ test("A29 the filter row (with its notes and the mark) is the ONE sticky bar, on
   assert.equal(byClass(root, "act")[0], tab, "one tab root under the host");
   const sticky = byClass(root, "act-sticky")[0];
   assert.equal(sticky.parentNode, tab, "the sticky block's parent is the tab root, not a wrapper as tall as the block itself");
-  assert.deepEqual(sticky.children.map((node) => node.className.split(" ")[0]), ["act-filter-slot", "act-pill-slot"], "the bar is the filter row (buttons, notes, the Moving / Still mark) and the slot of the floating 'N new' button — no row of its own for the stream status");
+  assert.deepEqual(sticky.children.map((node) => node.className.split(" ")[0]), ["act-filter-slot", "act-pill-slot"], "the bar is the filter row (buttons and notes) and the slot of the floating 'N new' button — no row of its own for the stream status");
   assert.equal(byClass(root, "act-stream").length, 0, "the old stream-status row is gone");
   const scroll = byClass(root, "act-scroll")[0];
   const list = byClass(root, "act-list")[0];
@@ -3062,20 +3061,24 @@ test("A29 the filter row (with its notes and the mark) is the ONE sticky bar, on
   assert.doesNotMatch(CSS, /act-stream-slot/, "no extra layer is left around the bar");
 });
 
-test("A29b no glyph characters in the stream: the mark is a word (Moving / Still), the folded row carries the card's chevron", async () => {
+test("A29b no glyph characters in the stream, and no 动 / 静 mark any more (242b round 7): the pause state is the '↑ N' button's alone; the folded row carries the card's chevron", async () => {
   const { feed } = await openedFeed("run_x", everyType());
   const root = region();
-  paintActivity(root, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
+  const vm = activity.buildActivityView(feed.get());
+  paintActivity(root, vm, "en", SUI(), recorder());
   assert.ok(!/[●❚▸]/.test(root.textContent), "no glyph characters anywhere in the stream");
-  assert.equal(byClass(root, "act-mode")[0].textContent, "Moving", "following: the mark is a word, no square beside it");
+  assert.equal(byClass(root, "act-mode").length, 0, "following: no mark is drawn");
+  assert.doesNotMatch(readV2("activityview.js"), /modeMark|act-mode/);
   assert.equal(byClass(root, "act-follow").length, 0, "the old follow line (square + words) is gone");
   const fold = byClass(root, "act-fold")[0];
   assert.ok(fold, "a folded run is on screen");
   assert.equal(byClass(fold, "chev").length, 1, "the folded row carries the CSS chevron, like a card disclosure");
   feed.pause("scroll");
+  const paused = activity.buildActivityView(feed.get());
+  assert.equal(paused.following, false, "paused in the view model (the follow behaviour is unchanged)");
   const root2 = region();
-  paintActivity(root2, activity.buildActivityView(feed.get()), "en", SUI(), recorder());
-  assert.equal(byClass(root2, "act-mode")[0].textContent, "Still", "paused: the mark reads Still");
+  paintActivity(root2, paused, "en", SUI(), recorder());
+  assert.equal(byClass(root2, "act-mode").length, 0, "paused: still no mark; the waiting count is the state");
 });
 
 test("A29c an explicit Load-older button sits at the list's end: the way down that does not depend on the panel scrolling at all", async () => {
@@ -3131,7 +3134,7 @@ test("A32 a panel the list cannot fill still reaches the older pages: fetched on
   assert.ok(rowsOf(sidebar).length > rows, "the button loads the next older page past the auto cap");
 });
 
-test("A33 coming back to the Activity tab re-judges following from the panel's scroll position, not from the state the tab left with", async (t) => {
+test("A33 (242b round 7) coming back to the Activity tab re-judges following from the panel's scroll position, not from the state the tab left with — the waiting '↑ N' count is the state (no mark any more)", async (t) => {
   const run = snapRun("run_back", {
     state: "running", terminal: false, liveness: "progress", stage: "active",
     startedAt: ago(10 * MIN), terminalAt: null, lastEffectAt: ago(MIN),
@@ -3144,29 +3147,41 @@ test("A33 coming back to the Activity tab re-judges following from the panel's s
   const activityEvents = liveTranscript("run_back").events;
   const b = await bootActivityApp(t, { runId: "run_back", snapshot, listBodies, detail, activityEvents });
   const sidebar = b.elements.sidebar;
-  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
-  const followLine = () => byClass(sidebar, "act-mode")[0].textContent;
-  // Scrolled to the middle: paused.
+  const tab = (id) => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("data-fk") === `tab:${id}`)[0];
+  const pill = () => byClass(sidebar, "act-new-btn")[0] ?? null;
+  const push = (seq, text) => activityEvents.push({ type: "run.event", runId: "run_back", agentId: "glm-pro", seq, ts: iso(T0 + seq * 1000), kind: "message", role: "assistant", parts: [{ type: "text", text }] });
+  // Scrolled to the middle: paused — a new event waits behind the count, in the view that keeps the node.
   sidebar.scrollTop = 40;
   sidebar.scrollHeight = 1000;
   sidebar.clientHeight = 100;
   b.scroll();
   await b.tick();
-  assert.equal(followLine(), "Still");
-  // To Brief and back: the panel is still mid-scroll, so paused is the truth — and the view is not pulled anywhere.
-  b.clickOn(tab("Deliverable"));
+  assert.equal(byClass(sidebar, "act-mode").length, 0, "no 动 / 静 mark any more");
+  push(9, "waits while paused");
+  await b.tick(5000);
+  assert.equal(pill()?.textContent, "↑ 1 new events", "paused: the count waits");
+  assert.ok(!sidebar.textContent.includes("waits while paused"), "and is not applied");
+  // To Brief and back: the panel is still mid-scroll, so paused is the truth — the view is not pulled and a new
+  // event still waits.
+  b.clickOn(tab("deliverable"));
   await b.tick();
-  b.clickOn(tab("Activity"));
+  b.clickOn(tab("activity"));
   await b.tick();
   assert.equal(sidebar.scrollTop, 40, "the view was not pulled to the top");
-  assert.equal(followLine(), "Still", "mid-panel: paused stands");
-  // Back at the top: coming back follows again.
+  push(10, "still waits");
+  await b.tick(5000);
+  assert.ok(!sidebar.textContent.includes("still waits"), "mid-panel: paused stands");
+  assert.ok(pill(), "the count is still the way back");
+  // Back at the top: coming back follows again, so a new event is applied at once with no count.
   sidebar.scrollTop = 0;
-  b.clickOn(tab("Deliverable"));
+  b.clickOn(tab("deliverable"));
   await b.tick();
-  b.clickOn(tab("Activity"));
+  b.clickOn(tab("activity"));
   await b.tick();
-  assert.equal(followLine(), "Moving", "at the top: following");
+  push(11, "comes right in");
+  await b.tick(5000);
+  assert.match(sidebar.textContent, /comes right in/, "at the top: following");
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "and no count to click");
   assert.equal(sidebar.scrollTop, 0);
 });
 
@@ -3284,37 +3299,37 @@ test("A20 tab switching in any order always shows the selected tab's body: Brief
   const detail = { status: "ready", generatedAt: GEN, ...(await projectWorkerDetail({ run, snapshot, runsById: new Map([[run.runId, run]]), events: detailEvents, now: GEN_MS, env: {} })) };
   const b = await bootActivityApp(t, { runId: "run_tabs", snapshot, listBodies, detail, activityEvents: liveTranscript("run_tabs").events });
   const sidebar = b.elements.sidebar;
-  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
-  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].textContent;
+  const tab = (id) => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("data-fk") === `tab:${id}`)[0];
+  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].getAttribute("data-fk").slice("tab:".length);
   const briefShown = () => byClass(sidebar, "act-list").length === 0 && sidebar.textContent.includes("Brief body.");
 
-  b.clickOn(tab("Brief"));
+  b.clickOn(tab("brief"));
   await b.tick();
-  assert.equal(pressed(), "Brief");
+  assert.equal(pressed(), "brief");
   assert.equal(briefShown(), true);
 
-  b.clickOn(tab("Activity"));
+  b.clickOn(tab("activity"));
   await b.tick();
-  assert.equal(pressed(), "Activity");
+  assert.equal(pressed(), "activity");
   assert.ok(byClass(sidebar, "act-list").length > 0);
 
-  b.clickOn(tab("Brief"));
+  b.clickOn(tab("brief"));
   await b.tick();
-  assert.equal(pressed(), "Brief");
+  assert.equal(pressed(), "brief");
   assert.equal(briefShown(), true, "Brief -> Activity -> Brief shows the Brief body again");
 
-  b.clickOn(tab("Deliverable"));
+  b.clickOn(tab("deliverable"));
   await b.tick();
-  assert.equal(pressed(), "Deliverable");
+  assert.equal(pressed(), "deliverable");
   assert.equal(byClass(sidebar, "act-list").length, 0);
 
-  b.clickOn(tab("Activity"));
+  b.clickOn(tab("activity"));
   await b.tick();
   assert.ok(byClass(sidebar, "act-list").length > 0);
 
-  b.clickOn(tab("Brief"));
+  b.clickOn(tab("brief"));
   await b.tick();
-  assert.equal(pressed(), "Brief");
+  assert.equal(pressed(), "brief");
   assert.equal(briefShown(), true, "Deliverable -> Activity -> Brief shows the Brief body again");
 });
 
@@ -3336,8 +3351,8 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   const sidebar = b.elements.sidebar;
   // Live says nothing (no status node); only what is worth saying shows.
   const status = () => byClass(sidebar, "act-status")[0]?.textContent ?? null;
-  const tab = (name) => find(sidebar, (node) => node.className === "seg-btn" && node.textContent === name)[0];
-  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].textContent;
+  const tab = (id) => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("data-fk") === `tab:${id}`)[0];
+  const pressed = () => find(sidebar, (node) => node.className === "seg-btn" && node.getAttribute("aria-pressed") === "true")[0].getAttribute("data-fk").slice("tab:".length);
   const push = (entry, seq, text) => {
     activityEvents.push({ type: "run.event", runId: "run_live", agentId: "glm-pro", seq, ts: iso(T0 + seq * 1000), kind: "message", role: "assistant", parts: [{ type: "text", text }] });
     b.pushFrames(entry, [{ id: cursorFor(seq), event: "rows", data: { ...pageOf("run_live", activityEvents, { afterSeq: seq - 1 }), updates: [] } }]);
@@ -3363,13 +3378,13 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   assert.equal(b.calls.filter((c) => String(c.url).startsWith("/api/worker/activity")).length, polls, "while Live the 5 s tick does not poll the timeline");
 
   // Leaving the tab cancels the stream; coming back reconnects from the last frame's cursor.
-  b.clickOn(tab("Deliverable"));
+  b.clickOn(tab("deliverable"));
   await b.tick();
-  assert.equal(pressed(), "Deliverable");
+  assert.equal(pressed(), "deliverable");
   assert.equal(first.aborted, true, "the old stream was cancelled");
-  b.clickOn(tab("Activity"));
+  b.clickOn(tab("activity"));
   await b.tick();
-  assert.equal(pressed(), "Activity");
+  assert.equal(pressed(), "activity");
   assert.equal(b.streams.length, 2, "a new stream");
   assert.ok(b.streams[1].url.includes(`&cursor=${cursorFor(4)}&`), `from the cursor of the last frame it received: ${b.streams[1].url}`);
   assert.equal(status(), "Refreshing every 5s", "not Live until the new stream's first frame");
@@ -3382,7 +3397,7 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   b.pushFrames(second, [{ id: cursorFor(6), event: "end", data: { runId: "run_live", state: "completed", terminal: true, total: 7 } }]);
   await settle();
   assert.equal(status(), "Ended · 7 events");
-  assert.equal(pressed(), "Activity", "the ended run finishes on Activity");
+  assert.equal(pressed(), "activity", "the ended run finishes on Activity");
   await b.tick(5000);
   await b.tick(5000);
   assert.equal(b.streams.length, 2, "no reconnect after end");
@@ -3534,7 +3549,7 @@ test("M4 the sidebar's new events: only the rows new since the last draw carry t
 });
 
 // =====================================================================
-// N) BATCH 236c — the row head, the 动 / 静 mark, Markdown in worker words
+// N) BATCH 236c — the row head, the follow behaviour (the "↑ N" count, no 动 / 静 mark since 242b round 7), Markdown in worker words
 // =====================================================================
 
 const localMs = (y, mo, d, hh = 11, mm = 51, ss = 29) => new Date(y, mo, d, hh, mm, ss).getTime();
@@ -3587,47 +3602,79 @@ test("N2 a clock time carries its date once it is not today; the rows use it", a
   assert.equal(timeOf("event:3"), "11:51:29");
 });
 
-test("N3 the 动 / 静 mark closes the filter row; it is a mark, not a switch: 静 returns to 动, 动 does nothing", async () => {
+test("N3 (242b round 7) the 动 / 静 mark is gone: no node, no words, no rules — the pause state is the '↑ N' button's alone", async () => {
   const { feed } = await openedFeed("run_x", everyType());
   const actions = recorder();
   const { root } = renderActivity(activity.buildActivityView(feed.get()), "zh", actions);
   const row = byClass(root, "act-filter")[0];
-  const mark = row.children[row.children.length - 1];
-  assert.equal(mark.tag, "button");
-  assert.equal(firstClass(mark), "act-mode");
-  assert.equal(mark.textContent, "动");
-  assert.equal(mark.getAttribute("type"), "button");
-  assert.ok(mark.getAttribute("data-fk"), "a focus key");
-  assert.equal(mark.getAttribute("title"), STRINGS.zh["sb.a.mode.movingTip"], "hovering says what it means");
-  assert.ok(STRINGS.zh["sb.a.mode.movingTip"].length > 4);
+  assert.equal(byClass(row, "act-mode").length, 0, "no mark closes the filter row any more");
+  assert.deepEqual(row.children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes"], "filters, then the notes");
   assert.equal(byClass(root, "act-follow").length, 0, "the old 'following' line and its square are gone");
   assert.ok(!/跟随中|已暂停/.test(root.textContent));
-  mark.click();
-  assert.deepEqual(actions.calls, [], "a click on 动 does nothing");
-
+  assert.equal(find(row, (node) => node.textContent === "动" || node.textContent === "静").length, 0, "no 动 / 静 word in the row");
+  // Paused: still no mark — the waiting count is the state (and the click on it resumes, N4).
   feed.pause("scroll");
-  const stillActions = recorder();
-  const still = renderActivity(activity.buildActivityView(feed.get()), "zh", stillActions).root;
-  const stillMark = byClass(still, "act-mode")[0];
-  assert.equal(stillMark.textContent, "静");
-  assert.ok(stillMark.className.split(" ").includes("act-mode-still"));
-  assert.equal(stillMark.getAttribute("title"), STRINGS.zh["sb.a.mode.stillTip"]);
-  assert.equal(byClass(still, "act-filter")[0].children.at(-1), stillMark, "still the last control of the row");
-  stillMark.click();
-  assert.deepEqual(stillActions.calls, [["resumeActivity"]], "a click on 静 does what the 'N new' button does");
-  // English words too, and the old follow words left the string table.
-  const en = renderActivity(activity.buildActivityView(feed.get()), "en").root;
-  assert.equal(byClass(en, "act-mode")[0].textContent, STRINGS.en["sb.a.mode.still"]);
+  const still = renderActivity(activity.buildActivityView(feed.get()), "zh", recorder()).root;
+  assert.equal(byClass(still, "act-mode").length, 0, "paused: no mark either");
   for (const lang of ["en", "zh"]) {
-    assert.equal(STRINGS[lang]["sb.a.following"], undefined, `${lang}: the 'following' words are gone`);
-    assert.equal(STRINGS[lang]["sb.a.paused"], undefined, `${lang}: the 'paused' words are gone`);
+    for (const key of Object.keys(STRINGS[lang])) assert.doesNotMatch(key, /^sb\.a\.mode\./, `${lang}: no 动 / 静 words are left`);
   }
-  // CSS: 动 is outlined in the good colour, 静 in the attention colour.
-  assert.match(cssRule(".act-mode"), /border:\s*1\.5px solid var\(--ok\)/);
-  assert.match(cssRule(".act-mode"), /color:\s*var\(--ok\)/);
-  assert.match(cssRule(".act-mode"), /margin-left:\s*auto/);
-  assert.match(cssRule(".act-mode-still"), /border-color:\s*var\(--warn\)/);
-  assert.match(cssRule(".act-mode-still"), /color:\s*var\(--warn\)/);
+  // CSS: the mark's rules went with it.
+  assert.equal(cssRule(".act-mode"), "", "no .act-mode rule");
+  assert.equal(cssRule(".act-mode-still"), "", "no .act-mode-still rule");
+  assert.doesNotMatch(readV2("styles.css"), /act-mode/);
+  assert.doesNotMatch(readV2("activityview.js"), /modeMark|act-mode/);
+});
+
+// ----- the filter row's line at the Owner's phone widths (242b round 7) -----
+
+/** An estimated text width: CJK (and the middot) one em, a space 0.3 em, anything else 0.62 em. No text layout here. */
+const estimatedText = (text, px) => [...text].reduce((sum, char) => sum + (/[\u4e00-\u9fff·]/.test(char) ? 1 : /\s/.test(char) ? 0.3 : 0.62) * px, 0);
+
+/**
+ * The filter row's line(s) at one column width, from the sheet's own numbers: the four chips (their labels, padding,
+ * border and gaps) and the count note beside them, against the row's width (the column less the page's 16px gutters).
+ * The fake DOM has no text layout, so the words are measured with `estimatedText`; the real browser check of the same
+ * row is in the batch's report.
+ */
+function filterLineLayout(bar, columnWidth) {
+  const pad = Number(/--pad:\s*(\d+)px/.exec(CSS)?.[1] ?? 16);
+  const rowGap = Number(/\.act-filter \{[^}]*gap:\s*(\d+)px/.exec(CSS)?.[1] ?? 6);
+  const btn = cssRule(".act-filter-btn");
+  const btnPad = Number(/padding:\s*\d+px\s+(\d+)px/.exec(btn)?.[1] ?? NaN);
+  const btnBorder = Number(/border:\s*([\d.]+)px/.exec(btn)?.[1] ?? NaN);
+  const btnFont = Number(/font:\s*\d+\s+([\d.]+)px/.exec(btn)?.[1] ?? NaN);
+  const groupGap = Number(/\.act-filter-group \{[^}]*gap:\s*(\d+)px/.exec(CSS)?.[1] ?? 6);
+  const notesFont = Number(/font:\s*\d+\s+([\d.]+)px/.exec(cssRule(".act-notes"))?.[1] ?? NaN);
+  assert.ok([btnPad, btnBorder, btnFont, notesFont, pad].every(Number.isFinite), "the row's numbers are readable from the sheet");
+  const buttons = byClass(bar, "act-filter-btn").map((node) => estimatedText(node.textContent, btnFont) + 2 * btnPad + 2 * btnBorder);
+  const group = buttons.reduce((sum, width) => sum + width, 0) + (buttons.length - 1) * groupGap;
+  const notes = byClass(bar, "act-notes")[0];
+  const notesWidth = notes === undefined ? 0 : estimatedText(notes.textContent, notesFont);
+  const available = columnWidth - 2 * pad;
+  const needed = group + (notesWidth === 0 ? 0 : rowGap + notesWidth);
+  return { available, group, notes: notesWidth, needed, groupFits: group <= available, rowFits: needed <= available };
+}
+
+test("A-filter-line (242b round 7) the filter row without the mark: one line at 360/375/420; at 320 the four buttons stay on one line and the count may drop to a second line at the right", async () => {
+  const { feed } = await openedFeed("run_x", everyType());
+  const vm = { ...activity.buildActivityView(feed.get()), freshness: { kind: "ended", sinceMs: null }, total: 149 };
+  const root = renderActivity(vm, "zh", recorder(), SUI(), region()).root;
+  const bar = byClass(root, "act-filter")[0];
+  assert.deepEqual(bar.children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes"], "filters, then the count — no mark");
+  assert.equal(byClass(bar, "act-notes")[0].textContent, "已结束，共 149 条", "the Owner's ended run, 149 events");
+  assert.equal(byClass(bar, "act-filter-btn").length, 4);
+  for (const width of [360, 375, 420]) {
+    const line = filterLineLayout(bar, width);
+    assert.ok(line.rowFits, `${width}px: the whole row on one line (${line.needed.toFixed(1)} <= ${line.available})`);
+  }
+  const narrow = filterLineLayout(bar, 320);
+  assert.ok(narrow.groupFits, `320px: the four buttons on one line (${narrow.group.toFixed(1)} <= ${narrow.available})`);
+  // The count may take the second line there; when it does, the auto margin puts it at the right and the row wraps
+  // instead of scrolling sideways.
+  assert.ok(!narrow.rowFits, "320px: the count does not fit beside the four buttons");
+  assert.match(cssRule(".act-notes"), /margin-left:\s*auto/);
+  assert.match(cssRule(".act-filter"), /flex-wrap:\s*wrap/);
 });
 
 async function modeApp(t, runId, activityEvents) {
@@ -3644,81 +3691,62 @@ async function modeApp(t, runId, activityEvents) {
 }
 const pushSay = (events, seq, text) => events.push({ type: "run.event", runId: events[0].runId, agentId: "glm-pro", seq, ts: iso(T0 + 1000 * seq), kind: "message", role: "assistant", parts: [{ type: "text", text }] });
 
-test("N4 动 → 静 → 动 in the app: leaving the top is 静 at once and the list holds still; the floating hint, scrolling back and a click on 静 each bring 动 back; a click on 动 does nothing", async (t) => {
+test("N4 (242b round 7) the follow behaviour without the mark: the default follows (a new event enters at the top, no button); leaving the top holds the list and the floating '↑ N' count; the count, or scrolling back to the top, resumes", async (t) => {
   const events = liveTranscript("run_mode").events;
   const b = await modeApp(t, "run_mode", events);
   const sidebar = b.elements.sidebar;
   const list = byClass(sidebar, "act-list")[0];
-  const mark = () => byClass(sidebar, "act-mode")[0];
+  const pill = () => byClass(sidebar, "act-new-btn")[0] ?? null;
   const away = (top) => { sidebar.scrollTop = top; sidebar.scrollHeight = 1000; sidebar.clientHeight = 100; b.scroll(); };
 
-  // 动 is the default; a click on it changes nothing (no state, no scroll, no request).
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
-  const calls = b.calls.length;
-  b.clickOn(mark());
-  await b.tick();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
-  assert.equal(sidebar.scrollTop, 0);
-  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
-  assert.equal(b.calls.slice(calls).filter((c) => String(c.url).includes("activity")).length, 0, "no request came from the click");
-
-  // New events at the top while 动.
+  // Following is the default: no mark, no button, and the newest event enters at the top by itself.
+  assert.equal(byClass(sidebar, "act-mode").length, 0);
+  assert.equal(pill(), null, "following: nothing to click");
   pushSay(events, 4, "first live");
   await b.tick(5000);
   assert.equal(list.children[0].getAttribute("data-act-key"), "event:4");
 
-  // Leaving the top: 静 at once (before any poll); new events wait and the hint floats.
+  // Leaving the top pauses — the next event waits behind the count and the list does not move.
   away(40);
   await settle();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
-  assert.ok(mark().className.split(" ").includes("act-mode-still"));
   pushSay(events, 5, "held one");
   await b.tick(5000);
   assert.equal(list.children[0].getAttribute("data-act-key"), "event:4", "the list does not move");
-  const pill = byClass(sidebar, "act-new-btn")[0];
-  assert.equal(pill.textContent, "↑ 1 new events");
-  assert.ok(byClass(sidebar, "act-sticky")[0].contains(pill), "the button hangs from the sticky bar at the top");
-  assert.ok(!byClass(byClass(sidebar, "act-sticky")[0], "act-filter")[0].contains(pill), "but is not a part of its row: the row is not made taller by it");
-  assert.ok(!byClass(sidebar, "act-scroll")[0].contains(pill), "and not among the rows");
+  const waiting = pill();
+  assert.ok(waiting, "paused: the floating count");
+  assert.equal(waiting.textContent, "↑ 1 new events");
+  assert.ok(byClass(sidebar, "act-sticky")[0].contains(waiting), "the button hangs from the sticky bar at the top");
+  assert.ok(!byClass(byClass(sidebar, "act-sticky")[0], "act-filter")[0].contains(waiting), "but is not a part of its row: the row is not made taller by it");
+  assert.ok(!byClass(sidebar, "act-scroll")[0].contains(waiting), "and not among the rows");
+  assert.equal(byClass(sidebar, "act-mode").length, 0, "and still no mark");
 
-  // The hint brings 动 back and the held rows in.
-  b.clickOn(pill);
+  // The count brings the held rows in and puts the reader at the top.
+  b.clickOn(waiting);
   await b.tick();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
   assert.equal(list.children[0].getAttribute("data-act-key"), "event:5");
   assert.equal(sidebar.scrollTop, 0);
+  assert.equal(pill(), null, "following again: the count is gone");
 
   // Scrolling back to the top by hand does the same.
   away(40);
   await settle();
   pushSay(events, 6, "held two");
   await b.tick(5000);
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
+  assert.ok(pill(), "paused: the count");
   sidebar.scrollTop = 0;
   b.scroll();
   await b.tick();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
   assert.equal(list.children[0].getAttribute("data-act-key"), "event:6", "what was held joined the list");
-  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
-
-  // A click on 静 returns to the top and 动 — even with nothing held.
-  away(60);
-  await settle();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"]);
-  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "nothing is waiting");
-  b.clickOn(mark());
-  await b.tick();
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
-  assert.equal(sidebar.scrollTop, 0, "the click brought the reader back to the newest");
+  assert.equal(pill(), null);
 });
 
-test("N6 (237) 动 / 静 are judged from the BEGINNING OF THE ACTIVITY LIST: the tab bar against the top of the column is 动 (and anything higher), one newest event further down is 静; the hint and the 静 mark bring the reader back to that place, not to the top of the column", async (t) => {
+test("N6 (242b round 7) following is judged from the BEGINNING OF THE ACTIVITY LIST: the tab bar against the top of the column is following (and anything higher), one newest event further down pauses; the count brings the reader back to that place, not to the top of the column", async (t) => {
   const events = liveTranscript("run_zone").events;
   const b = await modeApp(t, "run_zone", events);
   const sidebar = b.elements.sidebar;
   const [head, top] = sidebar.children;
   const list = byClass(sidebar, "act-list")[0];
-  const mark = () => byClass(sidebar, "act-mode")[0];
+  const pill = () => byClass(sidebar, "act-new-btn")[0] ?? null;
   // The column as a browser lays it out: a 60px sticky head, the status panel 200px down and 160px tall, the tab bar right
   // under it — so the tab bar sits against the top of the column (under the head) at scrollTop 300; the newest event is 50px tall.
   const shape = () => {
@@ -3733,69 +3761,60 @@ test("N6 (237) 动 / 静 are judged from the BEGINNING OF THE ACTIVITY LIST: the
     sidebar.scrollTop = y;
     sidebar.scrollHeight = 2000;
     sidebar.clientHeight = 500;
+    shape(); // the browser knows the rows' heights before the scroll happens
     b.scroll();
     await settle();
     shape();
   };
-  const moving = STRINGS.en["sb.a.mode.moving"];
-  const still = STRINGS.en["sb.a.mode.still"];
+  // A fresh event while the panel sits at `y`: applied at the top (following) or held behind the count (paused).
+  let seq = 4;
+  const arrives = async (y, text) => {
+    await at(y);
+    const mine = seq;
+    seq += 1;
+    pushSay(events, mine, text);
+    await b.tick(5000);
+    return { key: `event:${mine}`, applied: list.children[0].getAttribute("data-act-key") === `event:${mine}`, pill: pill() };
+  };
 
-  // Higher than the tab bar's place: the status panel is still on screen — moving. At the place itself — moving.
-  await at(0);
-  assert.equal(mark().textContent, moving, "the top of the column");
-  await at(PIN - 120);
-  assert.equal(mark().textContent, moving, "higher than the tab bar's place: the same");
-  await at(PIN);
-  assert.equal(mark().textContent, moving, "the tab bar against the top of the column, the newest event right under it: moving");
-  await at(PIN + 49);
-  assert.equal(mark().textContent, moving, "the newest event is still showing (1px of it): still moving");
-  // One newest event further down: it has scrolled out of sight — still.
-  await at(PIN + 50);
-  assert.equal(mark().textContent, still, "scrolled past the newest event: 静");
-  assert.ok(mark().className.split(" ").includes("act-mode-still"));
+  for (const [y, why] of [[0, "the top of the column"], [PIN - 120, "higher than the tab bar's place"], [PIN, "the tab bar against the top of the column, the newest event right under it"], [PIN + 49, "1px of the newest event still showing"]]) {
+    const got = await arrives(y, `live at ${y}`);
+    assert.ok(got.applied, `${why}: following — the new event enters at the top`);
+    assert.equal(got.pill, null, `${why}: nothing waits`);
+  }
+  // One newest event further down: it has scrolled out of sight — paused.
+  const held = await arrives(PIN + 50, "held while reading");
+  assert.ok(!held.applied, "scrolled past the newest event: the new one waits");
+  assert.equal(held.pill.textContent, "↑ 1 new events");
 
-  // While 静 the list holds still and counts what arrives.
-  const firstKey = list.children[0].getAttribute("data-act-key");
-  pushSay(events, 4, "arrives while reading");
-  await b.tick(5000);
-  assert.equal(list.children[0].getAttribute("data-act-key"), firstKey, "the list does not move");
-  const pill = byClass(sidebar, "act-new-btn")[0];
-  assert.equal(pill.textContent, "↑ 1 new events");
-
-  // The hint brings the reader to the tab bar's place (the newest event right under it) — not to the top of the column.
-  b.clickOn(pill);
+  // The count brings the reader to the tab bar's place (the newest event right under it) — not to the top of the column.
+  b.clickOn(held.pill);
   await b.tick();
   assert.equal(sidebar.scrollTop, PIN, "the tab bar is against the top of the column");
-  assert.equal(mark().textContent, moving);
-  assert.equal(list.children[0].getAttribute("data-act-key"), "event:4", "and the held event joined the list at the top");
+  assert.equal(list.children[0].getAttribute("data-act-key"), held.key, "the held event joined the list at the top");
+  assert.equal(pill(), null);
 
-  // The 静 mark does the same, with nothing held.
-  await at(PIN + 400);
-  assert.equal(mark().textContent, still);
-  b.clickOn(mark());
-  await b.tick();
-  assert.equal(sidebar.scrollTop, PIN, "the mark brought the reader back to the same place");
-  assert.equal(mark().textContent, moving);
-
-  // Reading by hand: back at the tab bar's place the list moves again, what was held joins.
+  // Reading by hand back to the tab bar's place: following again, what waited joins.
   await at(PIN + 200);
-  pushSay(events, 5, "held while reading");
+  const waiting = seq;
+  seq += 1;
+  pushSay(events, waiting, "held while reading by hand");
   await b.tick(5000);
-  assert.equal(mark().textContent, still);
+  assert.equal(pill()?.textContent, "↑ 1 new events");
   await at(PIN);
   await b.tick();
-  assert.equal(mark().textContent, moving);
-  assert.equal(list.children[0].getAttribute("data-act-key"), "event:5", "what was held joined the list");
-  assert.equal(byClass(sidebar, "act-new-btn").length, 0);
+  assert.equal(list.children[0].getAttribute("data-act-key"), `event:${waiting}`, "what was held joined the list");
+  assert.equal(pill(), null);
 });
 
-test("N6b (237) coming back to the Activity tab from the brief re-judges 动 / 静 from the scroll position AT ONCE: the mark is drawn right, not one poll later", async (t) => {
+test("N6b (242b round 7) coming back to the Activity tab from the brief re-judges following from the scroll position AT ONCE: the next event waits behind the count instead of entering at the top", async (t) => {
   const events = liveTranscript("run_back").events;
   const b = await modeApp(t, "run_back", events);
   const sidebar = b.elements.sidebar;
-  const mark = () => byClass(sidebar, "act-mode")[0];
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.moving"]);
-  // Leave for the brief, read it far down, come back: the column is scrolled — the first draw back already says 静.
+  const list = byClass(sidebar, "act-list")[0];
+  const pill = () => byClass(sidebar, "act-new-btn")[0] ?? null;
+  assert.equal(pill(), null, "following to begin with: nothing waits");
+  // Leave for the brief, read it far down, come back: the column is scrolled — the return draw already pauses.
   const tabs = byClass(sidebar, "seg-btn");
   b.clickOn(tabs.find((button) => button.getAttribute("data-fk") === "tab:brief"));
   await b.tick();
@@ -3803,11 +3822,16 @@ test("N6b (237) coming back to the Activity tab from the brief re-judges 动 / �
   sidebar.scrollHeight = 2000;
   sidebar.clientHeight = 500;
   b.clickOn(byClass(sidebar, "seg-btn").find((button) => button.getAttribute("data-fk") === "tab:activity"));
-  // No await: the very drawing the click causes already says 静 (nothing — no poll, no request — had time to redraw it).
-  assert.equal(mark().textContent, STRINGS.en["sb.a.mode.still"], "drawn 静 at once (no poll needed)");
+  // The very drawing the click causes has paused (the follow zone): the next event waits, it does not enter at the top.
+  const before = list.children[0].getAttribute("data-act-key");
+  pushSay(events, 9, "waits after the return");
+  await b.tick(5000);
+  assert.ok(!sidebar.textContent.includes("waits after the return"), "paused at once: the event waits");
+  assert.equal(list.children[0].getAttribute("data-act-key"), before, "the list did not move");
+  assert.equal(pill()?.textContent, "↑ 1 new events");
 });
 
-test("N8 (237) the Activity tab's bar is ONE row: live and moving says nothing (no row of its own, no 'Live'); a stale, ended, polled feed says so in the bar; the 'N new events' button floats out of the flow, only while 静 with something waiting", async (t) => {
+test("N8 (237) the Activity tab's bar is ONE row: live and moving says nothing (no row of its own, no 'Live'); a stale, ended, polled feed says so in the bar; the 'N new events' button floats out of the flow, only while paused with something waiting", async (t) => {
   const events = liveTranscript("run_bar").events;
   const b = await modeApp(t, "run_bar", events);
   const sidebar = b.elements.sidebar;
@@ -3816,33 +3840,33 @@ test("N8 (237) the Activity tab's bar is ONE row: live and moving says nothing (
   // Live (polled here: the harness has no stream) and moving.
   assert.equal(byClass(sidebar, "act-stream").length, 0, "no stream-status row any more");
   assert.deepEqual(sticky().children.map((node) => node.className.split(" ")[0]), ["act-filter-slot", "act-pill-slot"]);
-  assert.deepEqual(bar().children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes", "act-mode"], "filters, the notes (this harness has no stream: the feed is polled, and says so), the mark — the mark last");
+  assert.deepEqual(bar().children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes"], "filters, then the notes (this harness has no stream: the feed is polled, and says so) — no 动 / 静 mark since 242b round 7");
   assert.equal(byClass(bar(), "act-status")[0].textContent, "Refreshing every 5s");
   assert.equal(byClass(sidebar, "act-new-btn").length, 0, "moving: no button");
   assert.ok(!bar().textContent.includes("Live"));
 
-  // 静 with something waiting: the button exists, in the bar's node but outside its row; the bar's row is not made taller by it.
+  // Paused with something waiting: the button exists, in the bar's node but outside its row; the bar's row is not made taller by it.
   sidebar.scrollTop = 500;
   sidebar.scrollHeight = 2000;
   sidebar.clientHeight = 500;
   b.scroll();
   await settle();
-  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "静 with nothing waiting: no button");
+  assert.equal(byClass(sidebar, "act-new-btn").length, 0, "paused with nothing waiting: no button");
   pushSay(events, 4, "waiting for the reader");
   await b.tick(5000);
   const pill = byClass(sidebar, "act-new-btn")[0];
-  assert.ok(pill, "静 and a new event: the button");
+  assert.ok(pill, "paused and a new event: the button");
   assert.equal(pill.tag, "button");
   assert.ok(sticky().contains(pill) && !bar().contains(pill), "it hangs from the sticky bar and is not part of the bar's row");
   assert.deepEqual(bar().children.map((node) => node.className.split(" ")[0]).includes("act-new-btn"), false);
   assert.match(cssRule(".act-new-btn"), /position:\s*absolute/, "out of the flow: it takes no room, nothing below it moves");
   assert.match(cssRule(".act-pill-slot"), /display:\s*contents/);
   assert.equal(pill.getAttribute("data-fk"), "act-resume", "reachable by keyboard like any button");
-  // Back to moving: the button goes.
+  // Back to following: the button goes, and no mark takes its place.
   b.clickOn(pill);
   await b.tick();
   assert.equal(byClass(sidebar, "act-new-btn").length, 0);
-  assert.equal(byClass(sidebar, "act-mode")[0].textContent, STRINGS.en["sb.a.mode.moving"]);
+  assert.equal(byClass(sidebar, "act-mode").length, 0, "following: still no mark");
 });
 
 test("N8b (237) what the bar says when there is something to say: stale (attention colour, in the bar), ended, polled, loading, link rejected — and never the word Live", async () => {
@@ -3863,17 +3887,17 @@ test("N8b (237) what the bar says when there is something to say: stale (attenti
   assert.equal(said({ ...base, freshness: { kind: "polling", sinceMs: null } }, "zh").textContent, "每 5 秒刷新");
   assert.equal(said({ ...base, freshness: { kind: "loading", sinceMs: null }, problem: null }).textContent, "Loading…");
   assert.equal(said({ ...base, freshness: { kind: "loading", sinceMs: null }, problem: "unauthorized" }).textContent, "This dashboard link was not accepted. Get a fresh dashboard link.");
-  // Live: nothing — no status word, no notes block, no 'Live', in either language.
+  // Live: nothing — no status word, no notes block, no 'Live', and no mark (242b round 7), in either language.
   for (const lang of ["en", "zh"]) {
     const live = bar({ ...base, freshness: { kind: "live", sinceMs: null } }, lang);
     assert.equal(byClass(live, "act-status").length, 0);
     assert.equal(byClass(live, "act-notes").length, 0);
     assert.ok(!live.textContent.includes("Live") && !live.textContent.includes("实时"));
-    assert.equal(live.children.at(-1).className.split(" ")[0], "act-mode", "the mark is still the last control of the row");
+    assert.deepEqual(live.children.map((node) => node.className.split(" ")[0]), ["act-filter-group"], "only the four filters in the row");
   }
-  // The copy result joins the same bar (no row of its own), before the mark.
+  // The copy result joins the same bar (no row of its own, and no mark after it).
   const copied = bar({ ...base, freshness: { kind: "live", sinceMs: null } }, "en", SUI({ eventCopy: { key: "event:2", result: "ok", ref: "run_x#0002" } }));
-  assert.deepEqual(copied.children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes", "act-mode"]);
+  assert.deepEqual(copied.children.map((node) => node.className.split(" ")[0]), ["act-filter-group", "act-notes"]);
   assert.equal(byClass(copied, "copy-status")[0].textContent, "Copied");
   const refused = bar({ ...base, freshness: { kind: "live", sinceMs: null } }, "en", SUI({ eventCopy: { key: "event:2", result: "fail", ref: "run_x#0002" } }));
   assert.equal(byClass(refused, "ref")[0].getAttribute("data-ref"), "event-copy:event:2", "the full reference is there to be selected");

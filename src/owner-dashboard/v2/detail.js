@@ -430,7 +430,9 @@ function briefOf(brief) {
 
 // ===== the panel =====
 
-const TABS = Object.freeze(["activity", "deliverable", "brief"]);
+// The three tabs in the Owner's order (242b): the task's brief, what it is doing, what it delivered. The
+// panel opens on the run's state's tab (defaultTab below), never on the order's first one.
+const TABS = Object.freeze(["brief", "activity", "deliverable"]);
 
 /**
  * The side panel view model.

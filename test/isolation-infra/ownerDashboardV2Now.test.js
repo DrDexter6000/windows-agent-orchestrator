@@ -1305,23 +1305,21 @@ function oldPendingNewPassedSnapshot() {
   });
 }
 
-test("X4n (240f, narrow review) an OLD round's pending-verification reminder never pulls the displayed NEW round back to the verify station — both pages follow the shown round's stage", async () => {
+test("X4n (240f, narrow review; 242b round 10) an OLD round's pending-verification reminder never pulls the displayed NEW round back to the verify station — the reminder names the displayed round as its 'newer round', so it does not speak at all: both pages follow the shown round's own status", async () => {
   const bodies = await chain(oldPendingNewPassedSnapshot());
   const { now, pano } = viewsOf(bodies);
   const reminder = bodies.attention.decide.find((item) => item.id === "verification_pending:run_old_pending");
   assert.ok(reminder, "the old round's pending verification is a decide item");
   assert.equal(reminder.handling?.kind, "newer_run", "the server already handed it to the Lead (a newer round exists)");
-  const handled = now.handling.items.find((item) => item.kind === "verification_pending");
-  assert.ok(handled, "the task is a Being-handled row (the reminder is not a stage)");
-  const entry = handled.entry;
-  assert.equal(entry.facts.card.runId, "run_new_passed", "the displayed round is the newer one");
-  assert.equal(entry.facts.track.current, "decide", "the track stands at the Lead's turn");
-  // The map reads the same: the Lead's station (handling), never 验证 and never "verifying".
+  // 242b round 10: its "newer round" IS the displayed round, so it is silenced — no Being-handled row; the task is
+  // its own finished delivery again.
+  assert.equal(now.handling.items.some((item) => item.kind === "verification_pending"), false, "the reminder does not make the task a Being-handled row");
+  assert.ok(now.recent.entries.some((entry) => entry.runIds.includes("run_new_passed")), "the task stands in Just finished");
+  // The map follows the displayed round's own track: the Lead's station, its delivery words — never the verify
+  // station the old reminder would have named.
   const task = panoTaskOf(pano, "run_old_pending");
-  assert.equal(task.station, 5, "the map stays at the Lead's station");
-  assert.deepEqual(task.when, { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_passed" } });
-  // The two pages agree: the tracked current cell is the same station the map draws.
-  assert.equal(task.station, ["dispatch", "work", "deliver", "verify", "decide"].indexOf(entry.facts.track.current) + 1);
+  assert.equal(task.station, 5, "the map follows the displayed track");
+  assert.deepEqual(task.when, { kind: "delivered", agoMs: 30 * MIN }, "and its own delivery");
 });
 
 /** 240f (3rd narrow review, Owner's ruling): the old round still verifies (its reminder is already handled — a newer
@@ -1387,20 +1385,20 @@ test("X4o (240f, Owner) ONE station rule, table-driven: the map's station is alw
       when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) },
     },
     {
-      name: "old pending reminder (handled) + the displayed new round still verifying",
+      name: "old pending reminder (handled by the displayed round, so silenced — 242b round 10) + the displayed new round still verifying",
       runId: "run_old_pending",
       bodies: () => chain(oldPendingNewPendingSnapshot()),
       station: 4,
-      mode: "handling",
-      when: { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_pending" } },
+      mode: "run",
+      when: { kind: "stage", stage: "verify" },
     },
     {
-      name: "X4n: old pending reminder (handled) + displayed new round already passed",
+      name: "X4n: old pending reminder (silenced — 242b round 10) + displayed new round already passed",
       runId: "run_old_pending",
       bodies: () => chain(oldPendingNewPassedSnapshot()),
       station: 5,
-      mode: "handling",
-      when: { kind: "handling", handling: { kind: "newer_run", evidence: "run_new_passed" } },
+      mode: "fresh",
+      when: { kind: "delivered", agoMs: 30 * MIN },
     },
     { name: "X4j pending: the displayed round is verifying (its own reminder)", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot()), station: 4, mode: "run", when: { kind: "stage", stage: "verify" } },
     { name: "X4j passed: the displayed round waits for the Lead (its own item)", runId: "run_verify", bodies: () => chain(verificationOnlySnapshot({ status: "passed" })), station: 5, mode: "wait", when: { kind: "wait", sinceMs: Date.parse(ago(4 * HOUR)) } },
@@ -2111,7 +2109,9 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
   const handlingSec = byClass(en, "sec").find((sec) => byTag(sec, "b")[0].textContent === "Being handled");
   assert.equal(byTag(handlingSec, "span").length, 1, "这一节没有'最久已等'的表盘");
   const subWords = byClass(en, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
-  assert.deepEqual(subWords, ["Glm-pro · Being handled: a newer round exists", "Glm-pro · Being handled: taken into integration"]);
+  // 242b round 8: a task speaks through its NEWEST round — "Handled one" is its round 2 (taken into integration), so its
+  // own fact speaks, not round 1's "a newer round exists".
+  assert.deepEqual(subWords, ["Glm-pro · Being handled: taken into integration", "Glm-pro · Being handled: taken into integration"]);
   const squares = byClass(en, "rows")[1].children.map((row) => byClass(row, "sym")[0].className);
   assert.ok(squares.every((cls) => cls.includes("sym-idle")), "每行都是中性色方块");
   // 语言：中文的节名与状态字。
@@ -2119,7 +2119,7 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
   renderMain(zh, vm, "zh", ui236(), recorder());
   assert.deepEqual(secTitles(zh), ["Worker 车道", "正在干", "等主控处理", "主控在处理", "刚结束"]);
   const zhWords = byClass(zh, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
-  assert.deepEqual(zhWords, ["Glm-pro · 主控在处理：已有新一轮", "Glm-pro · 主控在处理：已收进 integration"]);
+  assert.deepEqual(zhWords, ["Glm-pro · 主控在处理：已收进 integration", "Glm-pro · 主控在处理：已收进 integration"]);
 });
 
 test("Y3 (238) 全景：主控处理这一站用同一份分类——真在等的橙/红、在处理的中性色、已落地的不画；'现在'页与全景件数一致", async () => {
