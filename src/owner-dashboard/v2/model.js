@@ -91,7 +91,7 @@ export function isValidProject(value) {
 
 // The History page's filter values (the closed sets the list matches against). They live here
 // because they are part of the page fragment's grammar; the list code (workers.js) re-exports them.
-export const STATUS_VALUES = Object.freeze(["starting", "running", "decide", "completed", "failed", "stopped"]);
+export const STATUS_VALUES = Object.freeze(["starting", "running", "decide", "completed", "failed", "stopped", "expired"]);
 export const HEALTH_VALUES = Object.freeze(["progress", "process_only", "silent", "unknown"]);
 const LANE_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const RUN_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
@@ -860,23 +860,26 @@ export function trackFromBody(body, decideAttached = false) {
 // recorded", the neutral colour); only a branch that is still there (branchPresent === true) can be
 // waited on at all — false is taken back (plain Done), null cannot be seen (an empty square, said).
 
-export const NO_ATTACHMENT = Object.freeze({ decide: false, anomalyKind: null, any: false });
+export const NO_ATTACHMENT = Object.freeze({ decide: false, anomalyKind: null, any: false, expired: false });
 
 /**
- * runId -> { decide, anomalyKind, any }: the open items of the attention body that hang on each run (by runIds).
- * Batch 238: an item the Lead is already on (an `handling` fact) hangs nothing — no square of that run is
- * orange because of it, and its own status keeps saying what the run itself is.
+ * runId -> { decide, anomalyKind, any, expired }: the open items of the attention body that hang on
+ * each run (by runIds). Batch 238: an item the Lead is already on (an `handling` fact) hangs nothing —
+ * no square of that run is orange because of it, and its own status keeps saying what the run itself
+ * is. Batch 242a: an item in the `expired` section hangs `expired: true` — the run is listed in
+ * History and marked "Expired, never handled"; it never becomes an alert or a wait.
  */
 export function attachmentsOf(attention) {
   const byRun = new Map();
-  for (const [section, list] of [["decide", attention?.decide], ["anomalies", attention?.anomalies]]) {
+  for (const [section, list] of [["decide", attention?.decide], ["anomalies", attention?.anomalies], ["expired", attention?.expired]]) {
     for (const item of Array.isArray(list) ? list : []) {
       if (item === null || typeof item !== "object" || !Array.isArray(item.runIds)) continue;
       if (isHandledItem(item)) continue;
       for (const runId of item.runIds) {
         if (typeof runId !== "string") continue;
-        const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true };
+        const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true, expired: false };
         if (section === "decide") entry.decide = true;
+        else if (section === "expired") entry.expired = true;
         else if (entry.anomalyKind === null) entry.anomalyKind = String(item.kind);
         byRun.set(runId, entry);
       }
@@ -916,7 +919,10 @@ export function deliveryFactsOfAxis(axis) {
  * The status of one run.
  *
  * @param {{state: string|null, stage: string|null, liveness: string|null, decideAttached?: boolean,
- *   anomalyKind?: string|null, delivery?: {awaiting: boolean, branchPresent: boolean|null}|null}} facts
+ *   anomalyKind?: string|null, expiredAttached?: boolean,
+ *   delivery?: {awaiting: boolean, branchPresent: boolean|null}|null}} facts
+ *   expiredAttached (batch 242a): an unresolved failure older than the 24h window — the History row
+ *   says "Expired, never handled" (the failure colour; no wait timer, nobody is on it).
  * @returns {{phase: string, tone: string, mark: string, voice: string[], ago: boolean, waiting: boolean}}
  *   tone    the square's colour (run | warn | bad | ok | idle | unknown)
  *   mark    the i18n key of the square's word (its aria label)
@@ -925,7 +931,7 @@ export function deliveryFactsOfAxis(axis) {
  *   ago     an ended row may add how long ago it ended (a plain outcome only)
  *   waiting a decide item hangs on the run — THE meaning of "waiting for the Lead"
  */
-export function runStatusOf({ state, stage, liveness, decideAttached = false, anomalyKind = null, delivery = null }) {
+export function runStatusOf({ state, stage, liveness, decideAttached = false, anomalyKind = null, expiredAttached = false, delivery = null }) {
   const phase = phaseOf(state, stage);
   const ended = phase === "completed" || phase === "failed" || phase === "stopped";
   const outcome = `wk.out.${phase}`;
@@ -934,9 +940,12 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   const landed = ended && delivery?.awaiting === true && delivery.landed === true;
   const notTaken = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === true;
   const hidden = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === null;
+  // 242a: an expired, never-handled failure keeps the failure colour and says so; it is not "waiting".
+  const expired = ended && expiredAttached === true && !decideAttached;
   let tone;
   let mark;
   if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
+  else if (expired) [tone, mark] = ["bad", "wk.status.expired"];
   else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
   else if (landed) [tone, mark] = ["idle", "wk.delivery.landed"];
   else if (notTaken) [tone, mark] = ["ok", "wk.delivery.notTaken"];
@@ -959,7 +968,7 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
     else if (notTaken) voice = [outcome, "wk.delivery.notTaken"];
     else if (hidden) voice = [outcome, "wk.delivery.hidden"];
     else {
-      voice = [outcome];
+      voice = expired ? [outcome, "wk.status.expired"] : [outcome];
       ago = true;
     }
   }

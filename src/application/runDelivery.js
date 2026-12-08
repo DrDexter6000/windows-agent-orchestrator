@@ -1262,12 +1262,12 @@ export async function getRunDeliveryReadiness({
  *        same as runStop/collect).
  * @param {Function} [input.readTranscriptFn] — for lock-external context init only
  * @param {Function} [input.transcriptFactory] — injectable for testing (async (filePath, context) => transcript)
- * @param {Function} [input.sessionRelease] — TD-250 A1b（决定 0056）：accepted 落盘后的
- *   best-effort 线系上游会话释放（makeAcceptedSessionRelease 构造；缺省 null=禁用——
- *   MCP/CLI 装配层各自注入）。rejected 永不触发。任何抛错在此吞掉。
+ * 线系卫生（第 242a 批第 2 轮 / TD-422）：accepted **不再**当场释放上游会话或回收工作树
+ * ——收下后要能继续续接同一 worker；释放与回收统一推迟到 `wao worktree reclaim`
+ * （applyWorktreeReclaim 对真正回收的运行释放会话）。
  * @returns {Promise<{accepted:true, event} | {accepted:false, existing}>}
  */
-export async function decideRunDelivery({ runId, runDir, decision, reason, authorizedWorkspaceRoot, readTranscriptFn, transcriptFactory, sessionRelease }) {
+export async function decideRunDelivery({ runId, runDir, decision, reason, authorizedWorkspaceRoot, readTranscriptFn, transcriptFactory }) {
   if (!runId || typeof runId !== "string") throw new Error("decideRunDelivery: runId is required");
   if (!runDir || typeof runDir !== "string") throw new Error("decideRunDelivery: runDir is required");
   if (!isValidRunId(runId)) throw new Error(`Invalid runId: ${JSON.stringify(runId)}`);
@@ -1306,25 +1306,10 @@ export async function decideRunDelivery({ runId, runDir, decision, reason, autho
     transcript = new JsonlTranscript(filePath, context);
   }
 
-  const decisionResult = await transcript.tryAppendDecision({ decision, reason: trimmedReason });
-  // TD-250（A1b，决定 0056）+ TD-251（W1b，决定 0057）：accepted = 线系不可变的
-  // 持久事实（parent_accepted 拒续）→ 此刻线系会话可证不可续、线系树可按 tip 门
-  // 释放（makeAcceptedSessionRelease 两件独立）。能力门/事件合同在那边；此处只
-  // 做触发与吞错——绝不影响验收结果。
-  if (decisionResult?.accepted === true && decision === "accepted" && typeof sessionRelease === "function") {
-    try {
-      await sessionRelease({
-        runId,
-        agentId: context.agentId,
-        events,
-        transcript,
-        deliveryCommit: decisionResult?.event?.deliveryCommit ?? null,
-      });
-    } catch {
-      // best-effort：释放失败（网络/事件追加）不改写已落盘的验收事实。
-    }
-  }
-  return decisionResult;
+  // 第 242a 批第 2 轮（TD-422）：accepted 只落裁决事实——不在这里放树、不删上游会话。
+  // 两件线系卫生都推迟到 `wao worktree reclaim`（收下后仍能续接同一 worker；回收之后
+  // 续接才以 missing_worktree 拒绝）。
+  return transcript.tryAppendDecision({ decision, reason: trimmedReason });
 }
 
 // ===== M12-6 Package 3B2a + M12-9: decision-rejection classification (single authority) =====

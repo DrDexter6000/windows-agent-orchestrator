@@ -174,19 +174,27 @@ export function lineageClosedIn(events, fileRunId) {
  * 上"一段）里还有一份：core 层不能反向引用 application 层，所以各写一份。
  * test/run-lifecycle/terminalWorktreeRelease.test.js 的同表测试用同一组
  * (树的分支, HEAD, tip) 喂两个函数、要求结论一致——任何一边单独改规则，那里红。
- * 验收后释放（upstreamSessionRelease）的门槛不在此列：它要求 HEAD 等于本次验收的交付
- * 提交，是"归属证明"，比这里更严，刻意不改。
+ * （历史）旧验收期释放工厂（upstreamSessionRelease，第 242a 批第 2 轮起不再由验收接线）
+ * 的门槛不在此列：它要求 HEAD 等于本次验收的交付提交，是"归属证明"，比这里更严，刻意不改。
  *
  * @param {object} p
  * @param {string} p.runId 这棵树对应的运行（分支应是 wao/<runId>）
  * @param {string} p.treeBranch 树的 `rev-parse --abbrev-ref HEAD`（detached 时是 "HEAD"）
  * @param {string} p.treeHead 树的 `rev-parse HEAD`
- * @param {string|null} p.branchTip 分支 wao/<runId> 当前的 tip（读不出传 null）
+ * @param {string|null} p.branchTip 分支 wao/<runId>（或 allowedBranches 里树所在的那条分支）当前的 tip（读不出传 null）
+ * @param {string[]} [p.allowedBranches] 第 242a 批第 3 轮：线系共用的树——树可以停在本线系任一成员的
+ *   `wao/<member>` 上。给了就用这份闭集（缺省只认 wao/<runId>，既有调用方零变化）；
+ *   branchTip 必须是树实际所在那条分支的 tip。
  * @returns {boolean} true = 漂移，留树
  */
-export function isTreeHeadDrifted({ runId, treeBranch, treeHead, branchTip }) {
-  const own = `wao/${runId}`;
-  if (treeBranch !== own && treeBranch !== `refs/heads/${own}`) return true;
+export function isTreeHeadDrifted({ runId, treeBranch, treeHead, branchTip, allowedBranches = null }) {
+  const normalize = (value) => (typeof value === "string" && value.startsWith("refs/heads/")
+    ? value.slice("refs/heads/".length)
+    : value);
+  const allowed = Array.isArray(allowedBranches) && allowedBranches.length > 0
+    ? new Set(allowedBranches.map(normalize))
+    : new Set([`wao/${runId}`]);
+  if (!allowed.has(normalize(treeBranch))) return true;
   if (typeof branchTip !== "string" || branchTip.length === 0) return true;
   if (typeof treeHead !== "string" || treeHead.length === 0) return true;
   return treeHead.toLowerCase() !== branchTip.toLowerCase();

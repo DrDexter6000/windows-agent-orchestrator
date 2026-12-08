@@ -272,6 +272,47 @@ test("codex 自报额度原话进终态 run.error → provider_capacity / quota_
   assert.equal(diagnoseFailure(withoutReason, runId).category, "crash");
 });
 
+// 第 242a 批：claude-code 撞上 Anthropic 服务端过载（12-07 实测原话
+// `API Error: 529 {"type":"error","error":{"type":"overloaded_error",
+// "message":"Overloaded"}}`）时，诊断要归 provider_capacity / overloaded——不能
+// 落到 evidence_passed_backend_failed（"任务可能做对了"，把上游过载说成服务真相）。
+test("第 242a 批：API Error: 529 + overloaded_error 的真实转录片段 → provider_capacity / overloaded", () => {
+  const runId = "run_20261207095552999overl";
+  const apiError = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+  const events = [
+    { type: "run.submitted", runId, agentId: "sol", ts: "2026-12-07T09:54:00.000Z" },
+    { type: "run.state_change", from: "pending", to: "running", runId, agentId: "sol", ts: "2026-12-07T09:54:01.000Z" },
+    {
+      type: "run.event", kind: "message", role: "assistant", runId, agentId: "sol",
+      parts: [{ type: "text", text: "我先读一下任务书并核对交付提交。" }], ts: "2026-12-07T09:54:40.000Z",
+    },
+    {
+      type: "run.event", kind: "message", role: "assistant", runId, agentId: "sol",
+      parts: [{ type: "text", text: apiError }], ts: "2026-12-07T09:55:52.000Z",
+    },
+    { type: "run.error", phase: "wait", error: apiError, runId, agentId: "sol", ts: "2026-12-07T09:55:53.000Z" },
+    { type: "run.state_change", from: "running", to: "failed", reason: "backend_error", runId, agentId: "sol", ts: "2026-12-07T09:55:53.000Z" },
+  ];
+  const d = diagnoseFailure(events, runId);
+  assert.equal(d.category, "provider_capacity", "服务端过载是 provider_capacity，不是 evidence_passed_backend_failed");
+  assert.equal(d.code, "overloaded");
+  assert.ok(d.evidence.some((e) => /overloaded/.test(e.fact)), "证据点名 overloaded（闭集码），不回显原文");
+  // 三种过载写法都认（Anthropic 状态码 + 标签 / 529 Overloaded / overloaded_error）。
+  for (const error of [
+    "API Error: 529",
+    'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
+    "request failed: 529 Overloaded",
+    "upstream said overloaded_error",
+    "Selected model is at capacity.",
+  ]) {
+    const variant = events.map((e) => (e.type === "run.error" ? { ...e, error } : e));
+    assert.equal(diagnoseFailure(variant, runId).code, "overloaded", error);
+  }
+  // 本地磁盘额度不是上游过载（沿用本地资源额度守卫）。
+  const local = events.map((e) => (e.type === "run.error" ? { ...e, error: "model cache: disk quota exceeded" } : e));
+  assert.notEqual(diagnoseFailure(local, runId).category, "provider_capacity");
+});
+
 test("C1: 进程 exit code 1（通用非 0）→ 仍 crash（不归 unknown）", () => {
   // 非 0 退出码都算 crash 候选（OOM/被杀/异常退出），但纯 401 仍优先 provider_auth
   const events = [

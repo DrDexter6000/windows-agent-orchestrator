@@ -483,7 +483,8 @@ async function buildWorld() {
   world.consultId = consultId;
 
   // 第二场：早于它所审交付的创建事件（afterCurrentDelivery:false）；席位里"完成但没有答复"
-  // 与"失败但有答复"并存（几席已到只数"已到终态且收到答复"的）。
+  // 与"失败但有答复"并存。第 242a 批的规则：席位运行没有正常完成就不算已答（几席已到只数
+  // "正常完成且收到答复"的）；答复原文照旧，Q1 照旧单列。
   s.write("run_code_stale_review", deliveredRun("run_code_stale_review", world, ctx, { title: "过期会审的被审运行" }).events);
   seatRun("run_seat_c", "sol", null, "completed");
   seatRun("run_seat_d", "astra", "## Q1: PASS\n\n理由。", "failed");
@@ -2100,16 +2101,16 @@ test("A5 几席已到：按「已到终态且收到了答复」计数；席位�
   assert.deepEqual(c.consult, {
     consultId: W.staleConsultId, createdAt: iso(T0 + 5000), reviewedRunId: "run_code_stale_review",
     thisSeat: { agentId: "sol", runState: "completed", replied: false },
-    seatsTotal: 3, seatsArrived: 1, complete: false,
-  }, "只有 d（失败但有答复）算已到；c（完成但没有答复）与 e（还在跑）都不算");
+    seatsTotal: 3, seatsArrived: 0, complete: false,
+  }, "d（失败但有答复）不算已到；c（完成但没有答复）与 e（还在跑）也都不算");
   assert.deepEqual(c.deliverable.rows.map((r) => [r.laneKey, r.runState, r.q1, r.replied]), [
     ["sol", "completed", null, false],
-    ["astra", "failed", "PASS", true],
+    ["astra", "failed", "PASS", false],
     ["kimi", "running", null, false],
-  ], "运行状态、Q1、有没有答复各自单列");
+  ], "运行状态、Q1、有没有答复各自单列（d 的 Q1 照旧给出，只是不算已答）");
   const d = await W.worker("run_seat_d");
-  assert.equal(d.consult.thisSeat.replied, true);
-  assert.equal(d.consult.seatsArrived, 1);
+  assert.equal(d.consult.thisSeat.replied, false);
+  assert.equal(d.consult.seatsArrived, 0);
   const first = await W.worker("run_seat_a");
   assert.equal(first.consult.seatsArrived, 2, "两席完成且有答复；缺席的 kimi 不算");
   assert.equal(first.consult.complete, false);

@@ -269,7 +269,7 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
       // 决定 0112：收口且未采纳的可续交付（MCP 面；CLI --until-settled 收口终
       // 行同款）。只陈述谱系事实，不断言 run_continue 一定受理（资格检查在那
       // 边，拒绝零副作用、闭集）；不建议采纳或拒收。acceptanceStatus 只有
-      // null（未决定）与 "rejected" 两支（accepted 的交付不可续，提示判定已排除）。
+      // null（未决定）与 "rejected" 两支（第 242a 批起已收下的交付也能续接，但收下的那一轮不再需要这句提示）。
       // 第 137a 批：CLI 面写 CLI 命令（wao runs continue），不再点名 MCP 工具；
       // 未决定那句的 runId 触顶长度不短于改前（77 字符）。
       // b197：运行以 completed_empty 收口（worker 没产出任何模型输出）时不建议
@@ -285,12 +285,12 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
       text = surface === "mcp"
         ? (extras.acceptanceStatus === "rejected"
           ? "Delivery settled; the Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance."
-          : "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. An accepted delivery can no longer be continued. Verification passed is not acceptance.")
+          : "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.")
         : (extras.acceptanceStatus === "rejected"
           ? `Settled. The Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility before changing anything. Verification passed is not acceptance.`
           // 第 136 批续修：审查命令让这一句长了 13 字符——别处改短 28 字符，runId
           // 触顶长度从 70 提到 78，同一长度的 runId 不比改动前更早触顶。
-          : `Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. An accepted delivery cannot be continued. Verification passed is not acceptance.`);
+          : `Settled. Delivery awaits the Lead's review: wao runs delivery review ${runId} --all. Its lineage was dispatched continuable: for a narrow fix, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.`);
       break;
     case "delivery_superseded":
       // 第 120 批：收口的交付已有被采纳的后代（派生事实）。只说这一件事——

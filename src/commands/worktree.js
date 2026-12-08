@@ -29,7 +29,7 @@ import { readInstallRoot, resolveConfigPath } from "../installRoot.js";
 // TD-319：本命令自己往 stderr 打的报错与提示也走统一渲染（拼进的路径、
 // 拒绝明细、异常消息里的控制字符显示为转义写法，不能伪造一行）。
 import { renderErrorText } from "../safeText.js";
-import { parseOptions } from "./shared.js";
+import { lanesDocForCall, parseOptions } from "./shared.js";
 
 /** --include 可重复给出：手收全部值（parseOptions 只对 --tag 做重复收集）。
  * `--include <id>` 与 `--include=<id>` 两种写法都收；等号写法静默忽略会让
@@ -119,6 +119,10 @@ async function worktreeReclaimCommand(rest, config) {
       planPath: resolve(options.apply),
       expectSha256: String(options.expectSha256),
       runDir,
+      // 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——回收时按注册表
+      // 生效条目释放（与交付裁决读同一份 registry / 车道表）。
+      registryPath: resolve(config.registry ?? "config/agents.json"),
+      lanesMergeDoc: lanesDocForCall({}, config, config?.loadLanesConfigFn),
     });
     if (result.refused) {
       if (!RECLAIM_REFUSAL_CODES.includes(result.refused)) {
@@ -146,6 +150,11 @@ async function worktreeReclaimCommand(rest, config) {
     if (cats) console.log(`  分类计数（按 runId，沿用计划，含无独立条目的共享成员）：${cats}`);
     const exec = Object.entries(result.executionCounts ?? {}).filter(([, v]) => v > 0).map(([k, v]) => `${k}=${v}`).join(" ");
     if (exec) console.log(`  执行结果（按条目计，一个 runId 的树/分支条目各计一次）：${exec}`);
+    // 第 242a 批第 2 轮（TD-422）：回收期上游会话释放摘要（逐项写进记录 results.json）。
+    if (result.sessionReleases?.length) {
+      const deleted = result.sessionReleases.filter((r) => r.outcome === "deleted").length;
+      console.log(`  上游会话释放（回收期）：${result.sessionReleases.length} 个运行处理，${deleted} 个已删除；逐项见记录`);
+    }
     if (result.bundlePath) console.log(`  bundle：${result.bundlePath}（sha256 ${result.bundleSha256}）`);
     // 有异常面（stale 登记 / 删分支阶段实时登记读不出 / 中途异常 / 记录写失败）
     // 时不打印"完成"，以非零退出码结束；已删除的部分已在上面照实列出。

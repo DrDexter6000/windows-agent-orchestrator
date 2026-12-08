@@ -345,7 +345,7 @@ test("ROUTE (140c): /api/overview, /api/workers, /api/attention → 200; loading
   assert.deepEqual(jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth })),
     { status: "ready", generatedAt, truncated: false, workers: [] });
   assert.deepEqual(jsonOf(await drive(s.handler, { url: "/api/attention", headers: auth })),
-    { status: "ready", generatedAt, decide: [], anomalies: [], resolved: [] });
+    { status: "ready", generatedAt, decide: [], anomalies: [], resolved: [], expired: [] });
 });
 
 // =====================================================================

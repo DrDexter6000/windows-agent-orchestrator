@@ -55,6 +55,8 @@ import {
   deriveOwnerTitleFacts,
 } from "../../src/application/ownerReadModel.js";
 import { execGitReadOnly } from "../../src/application/runBranches.js";
+import { consultSeatsArrived, deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
+import { diagnoseFailure } from "../../src/diagnosis.js";
 import {
   findState,
   findStateEvidence,
@@ -3368,5 +3370,134 @@ test("第 240f 批（sol 必改 5b）：刷新途中换仓库 —— 解析出�
   } finally {
     s.cleanup();
     rmrfRetry(repo);
+  }
+});
+
+// ===== 第 242a 批：席位"已答"与"服务端报错"分开 =====
+
+test("第 242a 批：席位最后一条消息就是服务端过载报错（API Error: 529）→ 不算已答；会审进度不计入它，诊断照旧是 overloaded", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-seat-answer-"));
+  const PROJECT = { slug: "seat-repo-99999999", name: "seat repo", key: repo };
+  const API_ERROR = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+  try {
+    mkdirSync(repo, { recursive: true });
+    const consultsDir = join(repo, ".wao", "runs", "consults");
+    mkdirSync(consultsDir, { recursive: true });
+    s.writeProject(PROJECT);
+    const seatRun = (runId, { answered }) => {
+      const b = builder(runId, { agentId: "sol" });
+      head(b, { at: T0, project: projectFact(PROJECT), role: null });
+      working(b, { at: T0 + 3000 });
+      b.clock(T0 + 4000).add("run.event", {
+        kind: "message", role: "assistant",
+        parts: [{ type: "text", text: answered ? "Q1: PASS\n理由充分。" : API_ERROR }],
+      });
+      if (answered) {
+        terminal(b, { at: T0 + 5000, state: "completed" });
+      } else {
+        b.clock(T0 + 5000).add("run.error", { phase: "wait", error: API_ERROR });
+        b.add("run.state_change", { from: "running", to: "failed", reason: "backend_error" });
+      }
+      s.write(s.bucket(PROJECT.slug), runId, b.events);
+    };
+    seatRun("run_seat_overloaded", { answered: false });
+    seatRun("run_seat_answered", { answered: true });
+    const consultId = "consult_20261207100000000answer";
+    writeFileSync(join(consultsDir, `${consultId}.json`), JSON.stringify({
+      consultId, createdAt: iso(T0 + 6000), budgetMs: 1000, questions: [],
+      declaredFields: { Q1: ["PASS", "FIX_FIRST"] },
+      seats: [
+        { agentId: "sol", runId: "run_seat_overloaded", runState: "completed" },
+        { agentId: "kimi", runId: "run_seat_answered", runState: "completed" },
+      ],
+    }), "utf8");
+
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    const consult = snap.consults.find((c) => c.consultId === consultId);
+    const seatOf = (agentId) => consult.seats.find((seat) => seat.agentId === agentId);
+    assert.equal(seatOf("sol").replied, false, "最后一条消息就是 529 过载报错：不算已答");
+    assert.equal(seatOf("sol").q1, null, "报错原文不是结论");
+    assert.equal(seatOf("kimi").replied, true, "真答了的席位照旧算已答");
+    assert.equal(consultSeatsArrived(consult.seats), 1, "几席已到 = 已到终态且收到答复：只数真答的");
+
+    // 看板会审进度（Workers 行 consult.seatsIn，pz.reviewing 的"已答 x/y"同源）不计入它。
+    const attention = deriveOwnerAttention(snap, { now: NOW });
+    const row = selectOwnerWorkers(snap, attention, { now: NOW }).find((entry) => entry.run.runId === "run_seat_overloaded");
+    assert.equal(row.consult.seatsIn, 1);
+    assert.equal(row.consult.seatsTotal, 2);
+
+    // 诊断面：同一份转录照旧读出 overloaded（"答没答"与"为什么失败"是两件事）。
+    const events = await readTranscript(join(s.bucket(PROJECT.slug), "run_seat_overloaded.jsonl"));
+    const d = diagnoseFailure(events, "run_seat_overloaded");
+    assert.deepEqual([d.category, d.code], ["provider_capacity", "overloaded"]);
+  } finally {
+    rmrfRetry(repo);
+    s.cleanup();
+  }
+});
+
+test("R2-1（242a）: completed 席位答复里引用报错字样算已答、看板计入；整条就是报错形状（短 API Error:/error JSON）才不算", async () => {
+  const s = makeStore();
+  const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-answer-shape-"));
+  const PROJECT = { slug: "answer-shape-99999999", name: "answer shape", key: repo };
+  const QUOTED = "Q1: PASS\n\nReviewed the retry path; it covers the `API Error: 529` message and the rate limit / 429 Too Many Requests branch.";
+  const SHORT_ERROR = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+  const JSON_ERROR = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+  const LONG_ERROR_PREFIX = `API Error: 529 ${"detail ".repeat(90)}`;
+  try {
+    mkdirSync(repo, { recursive: true });
+    const consultsDir = join(repo, ".wao", "runs", "consults");
+    mkdirSync(consultsDir, { recursive: true });
+    s.writeProject(PROJECT);
+    const seatRun = (runId, text, state = "completed") => {
+      const b = builder(runId, { agentId: "sol" });
+      head(b, { at: T0, project: projectFact(PROJECT), role: null });
+      working(b, { at: T0 + 3000 });
+      b.clock(T0 + 4000).add("run.event", { kind: "message", role: "assistant", parts: [{ type: "text", text }] });
+      if (state === "completed") terminal(b, { at: T0 + 5000, state: "completed" });
+      else {
+        b.clock(T0 + 5000).add("run.error", { phase: "wait", error: SHORT_ERROR });
+        b.add("run.state_change", { from: "running", to: "failed", reason: "backend_error" });
+      }
+      s.write(s.bucket(PROJECT.slug), runId, b.events);
+    };
+    seatRun("run_quoted_answer", QUOTED);
+    seatRun("run_short_error", SHORT_ERROR);
+    seatRun("run_json_error", JSON_ERROR);
+    seatRun("run_long_error_prefix", LONG_ERROR_PREFIX);
+    seatRun("run_failed_answer", "Q1: PASS\noverloaded_error 只是引用。", "failed");
+    const consultId = "consult_20261207110000000shape1";
+    writeFileSync(join(consultsDir, `${consultId}.json`), JSON.stringify({
+      consultId, createdAt: iso(T0 + 6000), budgetMs: 1000, questions: [],
+      declaredFields: { Q1: ["PASS", "FIX_FIRST"] },
+      seats: [
+        { agentId: "quoted", runId: "run_quoted_answer", runState: "completed" },
+        { agentId: "short_error", runId: "run_short_error", runState: "completed" },
+        { agentId: "json_error", runId: "run_json_error", runState: "completed" },
+        { agentId: "long_prefix", runId: "run_long_error_prefix", runState: "completed" },
+        { agentId: "failed_answer", runId: "run_failed_answer", runState: "failed" },
+      ],
+    }), "utf8");
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    const consult = snap.consults.find((c) => c.consultId === consultId);
+    const seatOf = (agentId) => consult.seats.find((seat) => seat.agentId === agentId);
+    assert.equal(seatOf("quoted").replied, true, "正文引用报错字样不影响已答");
+    assert.equal(seatOf("quoted").q1, "PASS");
+    assert.equal(seatOf("short_error").replied, false, "整条就是短 API Error 报错形状：不算已答");
+    assert.equal(seatOf("json_error").replied, false, "整条是 {type:error} JSON：不算已答");
+    assert.equal(seatOf("long_prefix").replied, true, "只是以 API Error: 开头但很长：不是'就是报错'，算已答");
+    assert.equal(seatOf("failed_answer").replied, false, "席位运行没有正常完成：不算已答（正文仍保留）");
+    assert.equal(consultSeatsArrived(consult.seats), 2, "两席已答（引用措辞的 + 长前缀的）");
+    const attention = deriveOwnerAttention(snap, { now: NOW });
+    const row = selectOwnerWorkers(snap, attention, { now: NOW }).find((entry) => entry.run.runId === "run_quoted_answer");
+    assert.equal(row.consult.seatsIn, 2, "看板会审进度计入这两席");
+  } finally {
+    rmrfRetry(repo);
+    s.cleanup();
   }
 });

@@ -12,7 +12,7 @@ import {
   decideRunDelivery,
 } from "../../application/runDelivery.js";
 import { COMMIT_HASH_SCHEMA, proveCallWorkspaceRoot } from "./shared.js";
-import { makeAcceptedSessionRelease } from "../../application/upstreamSessionRelease.js";
+
 
 // ===== run_delivery_decide (durable decision) constants =====
 
@@ -102,15 +102,14 @@ export function registerRunDeliveryDecide(ctx) {
         return { isError: true, content: [{ type: "text", text: target.error }] };
       }
       try {
-        // TD-250（A1b，决定 0056）：accepted 落盘后 best-effort 释放线系上游会话
-        //（kimi-web 首个能力声明者；能力门/事件合同在 makeAcceptedSessionRelease）。
+        // 第 242a 批第 2 轮（TD-422）：accepted 只落裁决事实——收下后仍要能续接同一
+        // worker，工作树与上游会话的释放统一推迟到 `wao worktree reclaim`。
         const result = await deliveryDecideService({
           runId,
           runDir,
           decision,
           reason,
           authorizedWorkspaceRoot: target.proof.root,
-          sessionRelease: makeAcceptedSessionRelease({ registryPath, lanesMergeDoc: serverLanesDoc() }),
         });
         // Strict validation: every scalar must pass closed-set checks.
         // Malformed service result → throw → fixed safe error.

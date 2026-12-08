@@ -172,7 +172,7 @@ export const CONTINUE_REJECTION_REASONS = Object.freeze([
   "parent_not_terminal", // parent is not in a terminal state
   "parent_resumed", // 第 165 批：父运行被崩溃重放过（run.rerun），会话归属无法确定
   "parent_stop_unverified", // 第 165 批：aborted 父没有停止核实为 true 的事实
-  "parent_accepted", // accepted delivery is immutable; Lead starts a new run instead
+  "parent_accepted", // 第 242a 批：保留闭集成员（零 wire 变更），但不再产生——已收下的交付可以再续一轮（TD-422）
   "lineage_closed", // TD-254（决定 0058）：根转录 run.lineage_closed 在场——Lead 已显式放弃该线系
   "not_continuable", // parent has no run_lineage session_reuse root (legacy)
   "no_provider_session", // parent never established a provider conversation to resume
@@ -288,6 +288,11 @@ export const CONTINUE_INHERITED_DELIVERY_NOTE = " Delivery contract inherited fr
 export const CONTINUE_INHERITED_DELIVERY_GUIDANCE =
   "the inherited delivery contract failed revalidation; pass an explicit delivery to override it.";
 
+// 第 242a 批第 2 轮（TD-422）：父运行的工作树已被回收（或已不存在）时的固定提示——
+// 拒绝原因仍是闭集里的 missing_worktree，这句话只说明"已被回收，请另派"。
+export const CONTINUE_WORKTREE_RECLAIMED_GUIDANCE =
+  "the parent\x27s worktree is gone (already reclaimed by wao worktree reclaim, or removed) — this lineage cannot be continued; dispatch a new run instead.";
+
 // 畸形服务结果的固定收口文案（不带任何动态内容）。
 const CONTINUE_OUTCOME_INVALID_TEXT = "run_continue outcome failed closed projection";
 
@@ -390,7 +395,9 @@ export function projectContinueOutcome(result, delivery = undefined) {
     rejectionReason: accepted ? null : result.rejectionReason,
     ...(rejected && result.rejectionReason === "invalid_delivery" && delivery === undefined
       ? { guidance: CONTINUE_INHERITED_DELIVERY_GUIDANCE }
-      : {}),
+      : rejected && result.rejectionReason === "missing_worktree"
+        ? { guidance: CONTINUE_WORKTREE_RECLAIMED_GUIDANCE }
+        : {}),
     ...(scope ? scope : {}),
   };
 }
@@ -431,7 +438,7 @@ export function continuableLineageFact(events, runId) {
  *
  * 三个条件全部成立才返回 true：
  *   1. continuableLineageFact(events, runId) 非 null；
- *   2. 没有绑定本 run 的 run.delivery_accepted（已采纳不可续）；
+ *   2. 没有绑定本 run 的 run.delivery_accepted（这条提示只给还没收下的一轮；第 242a 批起已收下的交付也可以续接——那由 run_continue 自己的资格检查受理）；
  *   3. 线系未被证明已闭合：根就是本 run 时用 lineageClosedIn(events, runId)；
  *      根是别的 run 时按 resolveTranscriptPath 读根转录再判，读不出当未闭合
  *      （与 continueRun 的 lineage_closed 增强门同口径）。
@@ -867,12 +874,11 @@ export async function preflightContinue({
     return refuse("parent_stop_unverified", { parentState });
   }
 
-  // An accepted delivery is immutable. Correction continues a rejected or
-  // undecided terminal candidate; accepted work requires a new Lead-authored run.
-  if (parentEvents.some((e) => e.type === "run.delivery_accepted" && e.runId === parentRunId)) {
-    return refuse("parent_accepted");
-  }
-
+  // 第 242a 批（TD-422）：已收下的交付可以再续一轮——父轮裁决不可改写（accepted
+  // 事实原样保留），但"再续一轮"是新的授权：子轮从**已收下的那个交付提交**起
+  // （不是谱系基线），并单独裁决自己的交付。原来这里用 parent_accepted 拒绝；
+  // 拒绝理由仍留在闭集里（零 wire 变更），只是不再产生。
+  //
   // 0045 R4 洞①关门（P1 只关了 resume 臂）：父 run 钉住的角色正文 sha 与当前
   // 角色文件不一致 → 拒绝续接——否则子 run 会在同一 provider 谱系会话上静默
   // 换帽。父事实一眼可知，故置于 lineage/delivery 门之前（防
@@ -1016,7 +1022,6 @@ export async function preflightContinue({
     return refuse("no_delivery");
   }
   const worktreePath = started.worktreePath;
-  const baseCommit = started.delivery.baseCommit;
 
   // 7b. 第 135 批（决定 0130）+ 续修 5：delivery 省略时继承父运行**已生效**的
   //     交付合同——只取父转录 run.started 已落盘的合同事实（mode/allowedPaths/
@@ -1070,6 +1075,23 @@ export async function preflightContinue({
       break;
     }
   }
+
+  // 8b. 第 242a 批（TD-422）：子轮的基线。
+  //   未收下（待裁决 / 被拒 / 后端失败）的父：照旧从谱系基线起（父的候选改动以
+  //   unstaged 形式留在工作树里，子交付重新打包累计候选——M12-22 口径不变）。
+  //   已收下（run.delivery_accepted）的父：子轮从**那个已收下的交付提交**起，
+  //   工作树干净地停在它上面（父的改动已经在提交里，不再作为候选重打包）；子轮
+  //   自己的交付提交以它为父，单独裁决。父转录的 run.delivery_created /
+  //   run.delivery_accepted 一律不碰（accepted 不可改写；已裁决的父不会被派生
+  //   成"被取代"，见 lineageSupersession 的"自身有裁决事件不推导"）。
+  const acceptedDelivery = parentEvents.some(
+    (e) => e && e.type === "run.delivery_accepted" && e.runId === parentRunId,
+  );
+  const acceptedBaseCommit = acceptedDelivery && deliveryCommit !== null ? deliveryCommit : null;
+  const baseCommit = acceptedBaseCommit ?? started.delivery.baseCommit;
+  // 工作树过渡/证明用的 deliveryCommit：已收下时基线就是交付提交本身，证明按
+  // "HEAD 停在基线"那一支走（不再是"提交的父 = 基线"）；回滚也回到它。
+  const worktreeDeliveryCommit = acceptedBaseCommit === null ? deliveryCommit : null;
 
   // 9. Backend must support provider session reuse (capability gate, mirror
   //    RunManager.start). No runtime-name branching — the injected backendFor
@@ -1206,7 +1228,7 @@ export async function preflightContinue({
   //     claim — so a drifted or gone worktree refuses with no stale slot left.
   let worktreeProof;
   try {
-    worktreeProof = proveContinuationWorktree(worktreePath, { baseCommit, deliveryCommit });
+    worktreeProof = proveContinuationWorktree(worktreePath, { baseCommit, deliveryCommit: worktreeDeliveryCommit });
   } catch {
     return refuse(existsSync(worktreePath) ? "worktree_drift" : "missing_worktree");
   }
@@ -1366,7 +1388,8 @@ export async function preflightContinue({
       workspaceRoot: authorizedWorkspaceRoot,
       worktreePath,
       baseCommit,
-      deliveryCommit,
+      // 工作树过渡/回滚用的交付提交：已收下的父在这里是 null（基线就是那个交付提交）。
+      deliveryCommit: worktreeDeliveryCommit,
       publicDelivery,
       requestLanesDoc,
       lineageLaneRole,

@@ -18,7 +18,7 @@
 // 渲染零截断：text 视图逐行缩进展示每席全部归组文本；--format json 输出
 // 结构化全量（含每席完整原文）。
 
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -37,7 +37,11 @@ import {
   rerenderConsultFromRecord,
   waitForConsult,
   selectNonTerminalSeats,
+  // 第 242a 批：失败席位（服务层判定）。
+  selectFailedSeats,
 } from "../application/consultService.js";
+// 第 242a 批第 2 轮：重发命令的唯一生成处（与 lead_preflight 共用；带 shell 安全的引用）。
+import { buildConsultResendCommand } from "../application/consultCommands.js";
 // 决定 0096：有未终态席位时，consult 的三条命令在输出末尾附 CLI 面 nextStep
 //（模板与长度上限的家在 runNextStep.js）。
 import { buildNextStep, runnerUnprovenReport } from "../application/runNextStep.js";
@@ -124,23 +128,53 @@ function legacyConsultsDir(options, config) {
 }
 
 /**
+ * 第 242a 批：会审里有席位失败时的"下一步"——只重发失败席位（`--follows` 链到
+ * 这一场，回放被审 run / 声明字段 / 任务书）。没有失败席位 → null。
+ * 旧失败席位的 failed 事项不必手工处理：跟进那一场有同名席位成功作答后，看板会按
+ * "已重发"把它们了结。
+ */
+function consultFailureNextStep(result) {
+  const failed = selectFailedSeats(result?.seats);
+  if (failed.length === 0) return null;
+  const consulted = typeof result?.consultId === "string" && result.consultId.length > 0 ? result.consultId : null;
+  const record = result?.record !== null && typeof result?.record === "object" ? result.record : null;
+  const command = consulted === null ? null : buildConsultResendCommand({
+    consultId: consulted,
+    seats: failed,
+    briefPath: result?.brief?.path ?? null,
+    reviewedRunId: record?.reviewedRunId ?? null,
+    declaredFields: record?.declaredFields ?? null,
+  });
+  const seats = failed.map((seat) => `${seat.agentId}=${seat.runId}`).join(", ");
+  return command === null
+    ? `${failed.length} seat(s) failed (${seats}); their failed items stay open until a follow-up round answers.`
+    : `${failed.length} seat(s) failed (${seats}); resend only them with: ${command} — the old failed items close by themselves once the follow-up round answers.`;
+}
+
+/**
  * 决定 0096：还有未终态席位时给 CLI 面 nextStep（未终态席位的判定与 MCP 回执
- * 共用 selectNonTerminalSeats）；全部终态返回 null（输出不带该行/字段）。
+ * 共用 selectNonTerminalSeats）；全部终态并且没有失败席位返回 null（输出不带该行/
+ * 字段）。第 242a 批：有失败席位时同一行补"只重发失败席位"的完整命令。
  * `json` 只影响超过 480 字符时不列 runId 的回退说法。
  * @param {object} result — runConsult / rerenderConsultFromRecord 的结果
  * @param {{json: boolean}} options
  * @returns {string|null}
  */
 function consultNextStep(result, { json }) {
+  const parts = [];
   const running = selectNonTerminalSeats(result?.seats);
-  if (running.length === 0) return null;
-  return buildNextStep({
-    surface: "cli",
-    situation: "consult_seats_running",
-    seatRunIds: running.map((seat) => seat.runId),
-    consultId: result.consultId,
-    cliJson: json,
-  });
+  if (running.length > 0) {
+    parts.push(buildNextStep({
+      surface: "cli",
+      situation: "consult_seats_running",
+      seatRunIds: running.map((seat) => seat.runId),
+      consultId: result.consultId,
+      cliJson: json,
+    }));
+  }
+  const failure = consultFailureNextStep(result);
+  if (failure !== null) parts.push(failure);
+  return parts.length === 0 ? null : parts.join(" ");
 }
 
 /** 决定 0096：文本模式在 stdout 末尾补 nextStep 行（没有就什么都不加）。 */
@@ -149,6 +183,29 @@ function printConsultNextStep(nextStep) {
 }
 
 // ===== council-diff 文本渲染（只呈现事实；每席归组文本逐行缩进、零截断）=====
+
+// 第 242a 批：任务书像不像"审查/复核"（文件名或内容）。只用于把 --reviewed-run 的
+// 写法提示到位——不拦派发、不改判定；读不出内容就只看文件名。
+const REVIEW_BRIEF_RE = /审查|复核|review/i;
+const REVIEW_BRIEF_READ_MAX_BYTES = 64 * 1024;
+
+function briefLooksLikeReview(result) {
+  const briefPath = result?.brief?.path;
+  if (typeof briefPath !== "string" || briefPath.length === 0) return false;
+  if (REVIEW_BRIEF_RE.test(briefPath)) return true;
+  try {
+    const head = readFileSync(briefPath).subarray(0, REVIEW_BRIEF_READ_MAX_BYTES).toString("utf8");
+    return REVIEW_BRIEF_RE.test(head);
+  } catch {
+    return false; // 文件不在/读不出：只按文件名判，不猜内容
+  }
+}
+
+/** 任务书路径写进可照抄命令（含空白或双引号时用双引号包住；没有路径写占位）。 */
+function briefPathForCommand(briefPath) {
+  if (typeof briefPath !== "string" || briefPath.length === 0) return "<brief file>";
+  return /[\s"]/.test(briefPath) ? `"${briefPath.replace(/"/g, "\"\"")}"` : briefPath;
+}
 
 function indentBlock(text) {
   return String(text ?? "")
@@ -291,7 +348,12 @@ export function renderCouncilDiffText(result) {
       lines.push(`被审作者：run ${result.bricks.reviewedRunId} transcript 不可读——无法判定（不猜）`);
     }
   } else {
-    lines.push("被审作者：未提供 --reviewed-run（跳过非作者核查）");
+    // 第 242a 批：说清后果 + 审查类任务书直接给出补参数的写法（只是提示，不拒绝派发）。
+    lines.push("被审作者：未提供 --reviewed-run（跳过非作者核查；这场审查在看板上会单独成一件事，不挂在被审的交付下面，轮次也不累计）");
+    if (briefLooksLikeReview(result)) {
+      const seatIds = (result.seats ?? []).map((seat) => seat.agentId).filter((id) => typeof id === "string" && id.length > 0);
+      lines.push(`这份任务书看起来是审查/复核：派发时补上 --reviewed-run，例如：wao consult run ${briefPathForCommand(result.brief?.path)} --seats ${seatIds.join(",")} --reviewed-run <runId>（本次不拒绝派发；补上后这场审查会挂在被审交付下面，轮次也累计）`);
+    }
   }
   // 第 163 批：有谱系路由时 sessionIndependence 已按席位写明（含 providerSessionRelation
   // 的事实），不再追加"会话号不在投影面"的旧注记。
