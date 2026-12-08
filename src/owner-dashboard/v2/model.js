@@ -226,6 +226,18 @@ function failedCycle(prev, reason, nowMs) {
 }
 
 /**
+ * A cycle the server ANSWERED but whose answers cannot be committed (two publications, or no readable
+ * publication time): every page keeps its last data, and the disconnect is over — the requests all came
+ * back. Only a failed-request reason is cleared; a link / server-status reason stays. With nothing to
+ * clear, the SAME object comes back (the caller sees it and retries soon).
+ */
+function answeredCycle(prev) {
+  const disconnected = prev.problem !== null && FAILURE_ORDER.includes(prev.problem);
+  if (prev.failingSinceMs === null && !disconnected) return prev;
+  return { ...prev, failingSinceMs: null, problem: disconnected ? null : prev.problem };
+}
+
+/**
  * Fold one polling cycle of `page` into the state.
  *
  * A cycle is the answers of every route the page reads, taken together: the page's data is
@@ -235,9 +247,10 @@ function failedCycle(prev, reason, nowMs) {
  *     (or continue) the failure streak;
  *   - the server is "loading" / "unavailable": nothing new to show (the streak ends: the
  *     server answered);
- *   - the answers came from two different publications: return `prev` unchanged (the caller
- *     sees the identical object and retries soon). Staleness is still judged by the age of
- *     the data (freshnessOf), so a loop of mismatches cannot look healthy forever.
+ *   - the answers came from two different publications (or carried no readable publication time):
+ *     nothing is committed and the last data stays, but the failure streak ends — the server answered;
+ *     with no streak to clear the caller gets `prev` itself back and retries soon. Staleness is still
+ *     judged by the age of the data (freshnessOf), so a loop of mismatches cannot look healthy forever.
  *
  * @param {object} prev — the state (see INITIAL_NET)
  * @param {{page: string, paths: string[], results: Array<{ok: boolean, body?: object, reason?: string}>}} cycle
@@ -261,7 +274,7 @@ export function applyCycle(prev, { page: rawPage, paths, results }, nowMs) {
   }
   if (bodies.some((body) => body.status === "loading")) return { ...prev, failingSinceMs: null, problem: null };
   const generatedAt = bodies[0].generatedAt;
-  if (typeof generatedAt !== "string" || bodies.some((body) => body.generatedAt !== generatedAt)) return prev;
+  if (typeof generatedAt !== "string" || bodies.some((body) => body.generatedAt !== generatedAt)) return answeredCycle(prev);
   const stale = bodies.find((body) => body.status === "stale");
   return {
     pages: { ...prev.pages, [page]: { generatedAt, bodies: Object.fromEntries(paths.map((path, i) => [path, bodies[i]])) } },
@@ -290,6 +303,10 @@ export function latestGeneration(net) {
  * that page SHOWS (its own retained publication), not the newest one anywhere:
  *   loading  nothing shown yet            idle  no token, nothing will load
  *   stale    the first moment it went stale (sinceMs; null when it cannot be told)
+ *            and WHY it went stale (cause): "offline" while a request is failing — the page really is
+ *            disconnected — else "lagging": the server answered, its data is just old (its own stale /
+ *            unavailable status, a publication older than STALE_AFTER_MS, a page older than another
+ *            page's publication, or an unreadable publication time). Both at once: offline wins.
  *   polling  fresh
  * Stale when ANY of: requests are failing (since the first failure); the server says stale /
  * unavailable (since its staleSince); the newest publication is older than STALE_AFTER_MS by its
@@ -325,7 +342,9 @@ export function freshnessOf(net, nowMs, rawPage = null) {
     stale = true;
     marks.push(latestMs);
   }
-  return stale ? { kind: "stale", sinceMs: marks.length === 0 ? null : Math.min(...marks) } : { kind: "polling", sinceMs: null };
+  return stale
+    ? { kind: "stale", cause: net.failingSinceMs !== null ? "offline" : "lagging", sinceMs: marks.length === 0 ? null : Math.min(...marks) }
+    : { kind: "polling", sinceMs: null };
 }
 
 // ===== "since your last visit" =====

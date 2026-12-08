@@ -139,12 +139,20 @@ export function mount(root, signature, build) {
 
 // ===== top bar (thin — brand, freshness, the ⋯ menu) =====
 
-/** The freshness words of the thin bar: Live while fresh, Polling while nothing is loaded, Offline when stale. */
+/**
+ * The freshness words of the thin bar: Live while fresh, Auto-refresh while nothing is loaded.
+ * Stale splits in two (batch 245): "Offline · last …" only while a request is failing — the server really
+ * is unreachable; "Not updating since …" when the server answered but its data lags (the time is when the
+ * data STARTED being old, not when it was made). A slow refresh is not a disconnect, so the page must not
+ * send the Owner after a restart that cannot help.
+ */
 function freshnessLabel(freshness, lang) {
   if (freshness.kind === "polling") return t(lang, "top.live");
   if (freshness.kind === "loading") return t(lang, "top.polling");
   if (freshness.kind === "stale") {
-    return freshness.sinceMs === null ? t(lang, "top.offNoTime") : t(lang, "top.off", { time: formatWhen(freshness.sinceMs) });
+    const lagging = freshness.cause === "lagging";
+    if (freshness.sinceMs === null) return t(lang, lagging ? "top.lagNoTime" : "top.offNoTime");
+    return t(lang, lagging ? "top.lag" : "top.off", { time: formatWhen(freshness.sinceMs) });
   }
   return "";
 }

@@ -791,11 +791,11 @@ test("P13 applyCycle: a failed cycle keeps every page's data and goes stale from
   assert.deepEqual(first.pages, good.pages, "every page's numbers and content are kept");
   assert.equal(first.failingSinceMs, GEN_MS + 1000);
   assert.equal(first.problem, "network");
-  assert.deepEqual(model.freshnessOf(first, GEN_MS + 1000), { kind: "stale", sinceMs: GEN_MS + 1000 });
+  assert.deepEqual(model.freshnessOf(first, GEN_MS + 1000), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 1000 });
   const second = model.applyCycle(first, fail("server"), GEN_MS + 6000);
   assert.equal(second.failingSinceMs, GEN_MS + 1000, "the streak starts at the first failure");
   assert.equal(second.problem, "server");
-  assert.deepEqual(model.freshnessOf(second, GEN_MS + 6000), { kind: "stale", sinceMs: GEN_MS + 1000 });
+  assert.deepEqual(model.freshnessOf(second, GEN_MS + 6000), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 1000 });
   const recovered = model.applyCycle(second, { page: "overview", paths: PAGE_PATHS.overview, results: PAGE_PATHS.overview.map((path) => OK(path === "/api/attention" ? bodies.attention : path === "/api/workers" ? bodies.workers : bodies.overview)) }, GEN_MS + 11000);
   assert.equal(recovered.failingSinceMs, null);
   assert.equal(recovered.problem, null);
@@ -818,9 +818,9 @@ test("P14 applyCycle: the server's own stale status keeps the data, stale since 
   const net = model.applyCycle(model.INITIAL_NET, { page: "workers", paths: PAGE_PATHS.workers, results: [OK(stale(at))] }, GEN_MS + 100);
   assert.deepEqual(net.serverStale, { sinceMs: GEN_MS - 2000 });
   assert.ok(net.pages.hist, "the last publication is still shown");
-  assert.deepEqual(model.freshnessOf(net, GEN_MS + 100), { kind: "stale", sinceMs: GEN_MS - 2000 });
+  assert.deepEqual(model.freshnessOf(net, GEN_MS + 100), { kind: "stale", cause: "lagging", sinceMs: GEN_MS - 2000 }, "the server answered: it lags, it is not disconnected");
   const noTime = model.applyCycle(model.INITIAL_NET, { page: "workers", paths: PAGE_PATHS.workers, results: [OK(stale(null))] }, GEN_MS + 100);
-  assert.deepEqual(model.freshnessOf(noTime, GEN_MS + 100), { kind: "stale", sinceMs: GEN_MS });
+  assert.deepEqual(model.freshnessOf(noTime, GEN_MS + 100), { kind: "stale", cause: "lagging", sinceMs: GEN_MS });
   // The server recovers (ready again): the mark goes away.
   const ready = model.applyCycle(net, { page: "workers", paths: PAGE_PATHS.workers, results: [OK(bodies.overview)] }, GEN_MS + 200);
   assert.equal(ready.serverStale, null);
@@ -869,13 +869,13 @@ test("P36 freshness by age: a snapshot that stops being renewed reads Stale 30s 
   const bodies = await shopChain();
   const net = netOf(bodies, ["overview"], model.INITIAL_NET, GEN_MS);
   assert.deepEqual(model.freshnessOf(net, GEN_MS + 30_000), { kind: "polling", sinceMs: null }, "exactly the limit is still fresh");
-  assert.deepEqual(model.freshnessOf(net, GEN_MS + 30_001), { kind: "stale", sinceMs: GEN_MS + 30_000 }, "since the moment it crossed the limit");
-  assert.deepEqual(model.freshnessOf(net, GEN_MS + 2 * MIN), { kind: "stale", sinceMs: GEN_MS + 30_000 }, "two minutes later: still since the first moment");
+  assert.deepEqual(model.freshnessOf(net, GEN_MS + 30_001), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 }, "since the moment it crossed the limit");
+  assert.deepEqual(model.freshnessOf(net, GEN_MS + 2 * MIN), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 }, "two minutes later: still since the first moment");
   // The same "ready" publication answered again and again (the server's refresh chain is stuck): every
   // poll commits an identical cycle, and the age still runs.
   let again = net;
   for (let i = 1; i <= 60; i += 1) again = netOf(bodies, ["overview"], again, GEN_MS + i * 5000);
-  assert.deepEqual(model.freshnessOf(again, GEN_MS + 60 * 5000), { kind: "stale", sinceMs: GEN_MS + 30_000 });
+  assert.deepEqual(model.freshnessOf(again, GEN_MS + 60 * 5000), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 });
   // Answers that keep coming from two different publications (nothing is ever committed): the state is
   // the identical object each time, and the age still makes it stale — 60 cycles of that never look healthy.
   let mismatching = net;
@@ -884,7 +884,7 @@ test("P36 freshness by age: a snapshot that stops being renewed reads Stale 30s 
     mismatching = model.applyCycle(mismatching, { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] }, GEN_MS + i * 5000);
   }
   assert.equal(mismatching, net);
-  assert.equal(model.freshnessOf(mismatching, GEN_MS + 60 * 5000).kind, "stale");
+  assert.deepEqual(model.freshnessOf(mismatching, GEN_MS + 60 * 5000), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 });
   // A fresh publication clears it.
   const renewedAt = new Date(GEN_MS + 3 * MIN).toISOString();
   const renewed = { ...bodies, overview: { ...bodies.overview, generatedAt: renewedAt }, attention: { ...bodies.attention, generatedAt: renewedAt }, workers: { ...bodies.workers, generatedAt: renewedAt } };
@@ -892,10 +892,67 @@ test("P36 freshness by age: a snapshot that stops being renewed reads Stale 30s 
   assert.deepEqual(model.freshnessOf(next, GEN_MS + 3 * MIN + 1000), { kind: "polling", sinceMs: null });
   // Failing requests and an old snapshot together: the EARLIEST moment is the "since".
   const failing = model.applyCycle(net, { page: "overview", paths: PAGE_PATHS.overview, results: [{ ok: false, reason: "network" }, { ok: false, reason: "network" }] }, GEN_MS + 20_000);
-  assert.deepEqual(model.freshnessOf(failing, GEN_MS + 40_000), { kind: "stale", sinceMs: GEN_MS + 20_000 });
-  // An unreadable publication time cannot be judged fresh.
+  assert.deepEqual(model.freshnessOf(failing, GEN_MS + 40_000), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 20_000 });
+  // An unreadable publication time cannot be judged fresh — and it is not a disconnect (the server answered).
   const odd = netOf({ ...bodies, overview: { ...bodies.overview, generatedAt: "not a time" }, attention: { ...bodies.attention, generatedAt: "not a time" }, workers: { ...bodies.workers, generatedAt: "not a time" } }, ["overview"]);
-  assert.deepEqual(model.freshnessOf(odd, GEN_MS), { kind: "stale", sinceMs: null });
+  assert.deepEqual(model.freshnessOf(odd, GEN_MS), { kind: "stale", cause: "lagging", sinceMs: null });
+});
+
+test("P39 the stale CAUSE (batch 245): offline only while a request fails; lagging whenever the server keeps answering", async () => {
+  const bodies = await shopChain();
+  const net = netOf(bodies, ["overview"], model.INITIAL_NET, GEN_MS);
+  const failAll = (state, nowMs) => model.applyCycle(state, { page: "overview", paths: PAGE_PATHS.overview, results: PAGE_PATHS.overview.map(() => ({ ok: false, reason: "network" })) }, nowMs);
+  // 1) The request fails: the page really is disconnected — offline, since the first failure (unchanged).
+  const offline = failAll(net, GEN_MS + 1000);
+  assert.deepEqual(model.freshnessOf(offline, GEN_MS + 2000), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 1000 });
+  // 2) The server ANSWERS "stale": it is up, its refresh lags — not offline.
+  const staleAt = new Date(GEN_MS - 2000).toISOString();
+  const serverStale = model.applyCycle(model.INITIAL_NET, { page: "workers", paths: [WORKERS], results: [OK({ ...bodies.workers, status: "stale", staleSince: staleAt })] }, GEN_MS + 100);
+  assert.deepEqual(model.freshnessOf(serverStale, GEN_MS + 200), { kind: "stale", cause: "lagging", sinceMs: GEN_MS - 2000 });
+  // 3) A normal answer whose data is 31s old (a slow refresh, every round answers): lagging.
+  assert.deepEqual(model.freshnessOf(net, GEN_MS + 31_000), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 });
+  assert.deepEqual(model.freshnessOf(net, GEN_MS + 30_000), { kind: "polling", sinceMs: null }, "exactly the limit is fresh, and a fresh state carries no cause");
+  // 4) Failing AND old at once: offline wins; the "since" is still the earliest moment (the crossing).
+  const both = failAll(net, GEN_MS + 40_000);
+  assert.deepEqual(model.freshnessOf(both, GEN_MS + 40_001), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 30_000 }, "offline wins; since unchanged");
+  // The shown page is older than another page's publication: the server answers, so lagging (not offline).
+  const shownNow = netOf(bodies, ["attention"], model.INITIAL_NET, GEN_MS);
+  const newerAt = new Date(GEN_MS + 10_000).toISOString();
+  const newerBodies = { overview: { ...bodies.overview, generatedAt: newerAt }, workers: { ...bodies.workers, generatedAt: newerAt }, attention: { ...bodies.attention, generatedAt: newerAt } };
+  const newer = netOf(newerBodies, ["workers"], shownNow, GEN_MS + 10_000);
+  assert.deepEqual(model.buildTopbar(newer, "attention", GEN_MS + 10_500).freshness, { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 10_000 });
+  // The bar reads the cause too; the loading / idle / polling states never carry one.
+  assert.equal("cause" in model.freshnessOf(net, GEN_MS + 1000), false);
+  assert.equal("cause" in model.freshnessOf(model.INITIAL_NET, GEN_MS), false);
+});
+
+test("P40 (batch 245 round 2) a cycle the server ANSWERED but could not commit ends the disconnect: lagging, never offline", async () => {
+  const bodies = await shopChain();
+  const net = netOf(bodies, ["overview"], model.INITIAL_NET, GEN_MS);
+  const failAll = (state, nowMs) => model.applyCycle(state, { page: "overview", paths: PAGE_PATHS.overview, results: PAGE_PATHS.overview.map(() => ({ ok: false, reason: "network" })) }, nowMs);
+  const down = failAll(net, GEN_MS + 1000);
+  // While the requests fail, an old snapshot is still "offline" (the failure is the earliest mark).
+  assert.deepEqual(model.freshnessOf(down, GEN_MS + 40_000), { kind: "stale", cause: "offline", sinceMs: GEN_MS + 1000 });
+  // The first round after the recovery answers on every route, but from two publications: nothing is committed.
+  const newer = new Date(GEN_MS + 2000).toISOString();
+  const mixed = { page: "overview", paths: PAGE_PATHS.overview, results: [OK(bodies.overview), OK(bodies.attention), OK({ ...bodies.workers, generatedAt: newer })] };
+  const answered = model.applyCycle(down, mixed, GEN_MS + 40_000);
+  assert.deepEqual(answered.pages, down.pages, "nothing is committed: the same data still shows");
+  assert.equal(answered.failingSinceMs, null, "the server answered, so the failure streak is over");
+  assert.equal(answered.problem, null, "and the 'cannot reach the server' reason is gone with it");
+  assert.deepEqual(model.buildTopbar(answered, "overview", GEN_MS + 41_000).freshness, { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 }, "the data is old — the page is not disconnected");
+  // A body without a readable publication time is the same case (a real server never sends one).
+  const noTimeBody = { page: "overview", paths: PAGE_PATHS.overview, results: [OK({ ...bodies.overview, generatedAt: 42 }), OK(bodies.attention), OK(bodies.workers)] };
+  const unreadable = model.applyCycle(down, noTimeBody, GEN_MS + 45_000);
+  assert.deepEqual(unreadable.pages, down.pages);
+  assert.equal(unreadable.failingSinceMs, null);
+  assert.equal(unreadable.problem, null);
+  assert.deepEqual(model.freshnessOf(unreadable, GEN_MS + 46_000), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 });
+  // Only the failed-request reasons go: a link / server-status reason stays.
+  assert.equal(model.applyCycle({ ...down, problem: "unauthorized" }, mixed, GEN_MS + 50_000).problem, null);
+  assert.equal(model.applyCycle({ ...down, problem: "noToken" }, mixed, GEN_MS + 50_000).problem, "noToken");
+  // Nothing to clear: the identical object comes back, as before.
+  assert.equal(model.applyCycle(net, mixed, GEN_MS + 50_000), net);
 });
 
 test("P37 each page keeps its last complete data: Attention → Workers → Attention, then the server goes away — both still show, marked stale", async () => {
@@ -909,7 +966,7 @@ test("P37 each page keeps its last complete data: Attention → Workers → Atte
   assert.equal(now.page, "now", "the Now page still shows what it showed before");
   assert.ok(now.need.decide.total > 0);
   assert.equal(mainOf(net, "workers").page, "hist", "so does the page visited in between");
-  assert.deepEqual(model.buildTopbar(net, "attention", GEN_MS + 5000).freshness, { kind: "stale", sinceMs: GEN_MS + 5000 });
+  assert.deepEqual(model.buildTopbar(net, "attention", GEN_MS + 5000).freshness, { kind: "stale", cause: "offline", sinceMs: GEN_MS + 5000 });
   assert.deepEqual(Object.keys(model.buildTopbar(net, "attention", GEN_MS + 5000)).sort(), ["freshness", "page"], "the bar is the page and its freshness — the counts left with the Need-you bar");
   // A page never loaded has nothing to show: the problem.
   assert.deepEqual(mainOf(net, "overview"), { page: "message", kind: "network" });
@@ -963,7 +1020,7 @@ test("P38 top bar and body are one publication: a cached page shows ITS OWN data
   assert.equal(body.need.decide.total, 3);
   // … and so is the top bar: it says Stale (A is older than B) from the moment B existed — not "Polling".
   const bar = model.buildTopbar(net, "attention", GEN_MS + 10_500);
-  assert.deepEqual(bar.freshness, { kind: "stale", sinceMs: GEN_MS + 10_000 });
+  assert.deepEqual(bar.freshness, { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 10_000 }, "the server answered: the words say Not updating, not Offline");
   assert.deepEqual(Object.keys(bar).sort(), ["freshness", "page"], "page and freshness only: no counts any more");
   // The page whose data IS the newest is fresh.
   const workersBar = model.buildTopbar(net, "workers", GEN_MS + 10_500);
@@ -978,7 +1035,7 @@ test("P38 top bar and body are one publication: a cached page shows ITS OWN data
   assert.deepEqual(model.buildTopbar(model.INITIAL_NET, "overview", GEN_MS).freshness, { kind: "loading", sinceMs: null });
   // A failure on top of an outdated page: the EARLIEST moment is the "since".
   const failing = model.applyCycle(net, { page: "attention", paths: PAGE_PATHS.attention, results: PAGE_PATHS.attention.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 10_700);
-  assert.deepEqual(model.buildTopbar(failing, "attention", GEN_MS + 10_800).freshness, { kind: "stale", sinceMs: GEN_MS + 10_000 });
+  assert.deepEqual(model.buildTopbar(failing, "attention", GEN_MS + 10_800).freshness, { kind: "stale", cause: "offline", sinceMs: GEN_MS + 10_000 });
   // freshnessOf without a page keeps judging the newest publication (the old behavior is still available).
   assert.deepEqual(model.freshnessOf(net, GEN_MS + 10_500), { kind: "polling", sinceMs: null });
   assert.equal(model.buildTopbar.length, 3);
@@ -1684,7 +1741,7 @@ test("V2 the Need-you bar is gone: nothing is drawn above the page, whatever is 
   assert.ok(find(page, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length > 0, "the items that used to be counted in the bar are rows of the page's own section");
 });
 
-test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is loaded, Offline · last [date] HH:MM when stale", () => {
+test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is loaded; Offline · last [date] HH:MM only while a request fails, Not updating since [date] HH:MM when the server answers but the data lags", () => {
   const text = (freshness, lang = "en") => {
     const root = region();
     renderTopbar(root, { page: "now", freshness }, lang, noopActions(), "dark", false);
@@ -1695,23 +1752,36 @@ test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is lo
   assert.equal(text({ kind: "polling", sinceMs: null }, "zh"), "实时");
   assert.equal(text({ kind: "loading", sinceMs: null }), "Auto-refresh");
   assert.equal(text({ kind: "loading", sinceMs: null }, "zh"), "自动刷新");
-  assert.equal(text({ kind: "stale", sinceMs: at }), "Offline · last 11-26 10:41", "an earlier day carries its date");
-  assert.equal(text({ kind: "stale", sinceMs: at }, "zh"), "已断开 · 最后 11-26 10:41");
-  assert.equal(text({ kind: "stale", sinceMs: null }), "Offline");
+  // A request is failing: the server really is unreachable — the old words stand.
+  assert.equal(text({ kind: "stale", cause: "offline", sinceMs: at }), "Offline · last 11-26 10:41", "an earlier day carries its date");
+  assert.equal(text({ kind: "stale", cause: "offline", sinceMs: at }, "zh"), "已断开 · 最后 11-26 10:41");
+  assert.equal(text({ kind: "stale", cause: "offline", sinceMs: null }), "Offline");
+  // The server answers, its refresh lags: the page says the DATA is old, never that it is disconnected.
+  // {time} is WHEN it started being old (generatedAt + 30s, or the server's first failed refresh),
+  // not when the data was made: "since", never "as of".
+  assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: at }), "Not updating since 11-26 10:41");
+  assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: at }, "zh"), "数据未更新 · 自 11-26 10:41 起");
+  assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: null }), "Not updating");
+  assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: null }, "zh"), "数据未更新");
   assert.equal(text({ kind: "idle", sinceMs: null }), "");
 });
 
-test("V3b a snapshot that stops being renewed turns the words to Offline · last the moment it crossed 30s (from the real state)", async () => {
+test("V3b a snapshot that stops being renewed says Not updating since the moment it crossed 30s; a failing request says Offline (from the real state)", async () => {
   const net = netOf(await getShop(), ["map"], model.INITIAL_NET, GEN_MS);
-  const label = (nowMs) => {
+  const label = (state, nowMs) => {
     const root = region();
-    renderTopbar(root, topbarOf(net, "map", nowMs), "en", noopActions(), "dark", false);
+    renderTopbar(root, topbarOf(state, "map", nowMs), "en", noopActions(), "dark", false);
     return byClass(root, "fresh")[0].textContent;
   };
-  assert.equal(label(GEN_MS + 5000), "Live");
-  assert.equal(label(GEN_MS + 30_000), "Live");
-  assert.equal(label(GEN_MS + 31_000), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`);
-  assert.equal(label(GEN_MS + 10 * MIN), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
+  assert.equal(label(net, GEN_MS + 5000), "Live");
+  assert.equal(label(net, GEN_MS + 30_000), "Live");
+  assert.equal(label(net, GEN_MS + 31_000), `Not updating since ${i18n.formatWhen(GEN_MS + 30_000)}`);
+  assert.equal(label(net, GEN_MS + 10 * MIN), `Not updating since ${i18n.formatWhen(GEN_MS + 30_000)}`, "the first moment, however long it lasts");
+  // The server goes away: the same bar switches to the disconnect words, since the first failure.
+  const failing = model.applyCycle(net, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 60_000);
+  assert.equal(label(failing, GEN_MS + 61_000), `Offline · last ${i18n.formatWhen(GEN_MS + 30_000)}`, "the since is unchanged (the crossing), the cause says offline");
+  const coldFail = model.applyCycle(net, { page: "map", paths: PAGE_PATHS.map, results: PAGE_PATHS.map.map(() => ({ ok: false, reason: "network" })) }, GEN_MS + 5000);
+  assert.equal(label(coldFail, GEN_MS + 6000), `Offline · last ${i18n.formatWhen(GEN_MS + 5000)}`, "a request failing while the data is still young: since the failure");
 });
 test("V4 the Map (real chain): the five stations (no past-24-hours card: 242b round 4 moved it to History), a project card per project with live things, a track per task that opens the detail; never 'queued'", async () => {
   const root = region();

@@ -494,7 +494,7 @@ const recorder = () => {
 
 const psOf = (over = {}) => ({ page: "now", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "", ...over });
 
-test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / Offline · last HH:MM), and the ⋯ menu with the language switch and the theme switch that says what it does", () => {
+test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / Offline · last / Not updating · as of), and the ⋯ menu with the language switch and the theme switch that says what it does", () => {
   const topbarOf = (over = {}) => ({
     page: "now",
     freshness: { kind: "polling", sinceMs: null },
@@ -532,7 +532,7 @@ test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / O
   assert.equal(byClass(root, "badge").length, 0);
 });
 
-test("V2 the freshness words: Live while fresh, Auto-refresh while nothing is loaded yet, Offline · last [date] HH:MM when stale (a time not from today carries its date)", () => {
+test("V2 the freshness words: Live while fresh, Auto-refresh while nothing is loaded yet; Offline · last [date] HH:MM only while a request fails, Not updating since [date] HH:MM when the server answers but the data lags (a time not from today carries its date)", () => {
   const words = (freshness, lang = "en") => {
     const root = region();
     renderTopbar(root, { page: "now", freshness }, lang, recorder(), "dark", false);
@@ -541,12 +541,21 @@ test("V2 the freshness words: Live while fresh, Auto-refresh while nothing is lo
   const at = new Date(2026, 11, 6, 12, 4).getTime();
   assert.match(words({ kind: "polling", sinceMs: null }), /Live/);
   assert.match(words({ kind: "loading", sinceMs: null }), /Auto-refresh/);
-  assert.equal(words({ kind: "stale", sinceMs: at }), `Offline · last ${i18n.formatWhen(at)}`);
-  assert.equal(words({ kind: "stale", sinceMs: at }, "zh"), `已断开 · 最后 ${i18n.formatWhen(at)}`);
+  // The request fails: the server is unreachable — "Offline · last …", as before.
+  assert.equal(words({ kind: "stale", cause: "offline", sinceMs: at }), `Offline · last ${i18n.formatWhen(at)}`);
+  assert.equal(words({ kind: "stale", cause: "offline", sinceMs: at }, "zh"), `已断开 · 最后 ${i18n.formatWhen(at)}`);
   const today = Date.now();
-  assert.equal(words({ kind: "stale", sinceMs: today }), `Offline · last ${i18n.formatClock(today)}`, "today: the bare clock");
-  assert.match(words({ kind: "stale", sinceMs: today - 3 * DAY }), /^Offline · last \d+-\d\d \d\d:\d\d$/, "an earlier day: date and clock");
-  assert.equal(words({ kind: "stale", sinceMs: null }), "Offline");
+  assert.equal(words({ kind: "stale", cause: "offline", sinceMs: today }), `Offline · last ${i18n.formatClock(today)}`, "today: the bare clock");
+  assert.match(words({ kind: "stale", cause: "offline", sinceMs: today - 3 * DAY }), /^Offline · last \d+-\d\d \d\d:\d\d$/, "an earlier day: date and clock");
+  assert.equal(words({ kind: "stale", cause: "offline", sinceMs: null }), "Offline");
+  // The server answers, its refresh lags: the data is old, the page is NOT disconnected.
+  // {time} is WHEN the data started being old (generatedAt + 30s, or the server's first failed refresh),
+  // not when the data itself was made: "since", never "as of".
+  assert.equal(words({ kind: "stale", cause: "lagging", sinceMs: at }), `Not updating since ${i18n.formatWhen(at)}`);
+  assert.equal(words({ kind: "stale", cause: "lagging", sinceMs: at }, "zh"), `数据未更新 · 自 ${i18n.formatWhen(at)} 起`);
+  assert.equal(words({ kind: "stale", cause: "lagging", sinceMs: today }), `Not updating since ${i18n.formatClock(today)}`);
+  assert.equal(words({ kind: "stale", cause: "lagging", sinceMs: null }), "Not updating");
+  assert.equal(words({ kind: "stale", cause: "lagging", sinceMs: null }, "zh"), "数据未更新");
   assert.equal(words({ kind: "polling", sinceMs: null }, "zh"), "实时");
   assert.equal(words({ kind: "loading", sinceMs: null }, "zh"), "自动刷新");
   assert.equal(words({ kind: "idle", sinceMs: null }), "");
