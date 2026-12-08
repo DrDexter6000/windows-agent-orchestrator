@@ -176,7 +176,11 @@ import { OWNER_CONSULT_Q1_VALUES, OWNER_LIVENESS_VALUES } from "./ownerReadModel
 import { consultFailureVerdict, consultFollowsDescendants } from "./consultFailures.js";
 import { TERMINAL_STATES } from "../transcript.js";
 
-/** 等裁决：交付收口后待裁决超过这么久才列（待校准）。 */
+/**
+ * 等裁决：交付收口后待裁决超过这么久才列。这是给 Owner 的催办线，不是"交付在等裁决"的事实：
+ * 12-08 实测（11 月起 642 次裁决）验证通过到裁决中位 22 分钟、87% 在 2 小时内，所以只催最慢的约一成。
+ * 要判断"这份交付是否还在等主控"，读交付本身（见 deliveryStillWithLead），不要读这条事项在不在。
+ */
 export const OWNER_ATTENTION_DECIDE_AFTER_MS = 2 * 60 * 60 * 1000;
 /** 额度证据：最后一次观测之后这么久没有后续成功，就说不清现在是否仍然耗尽（待校准）。 */
 export const OWNER_ATTENTION_CAPACITY_FRESH_MS = 6 * 60 * 60 * 1000;
