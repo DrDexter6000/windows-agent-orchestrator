@@ -498,7 +498,9 @@ test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and th
   assert.match(appCode, /if \(seq !== handshakeSeq\) return true;/, "a late answer from an older handshake is discarded");
   // 6/3：提交前核对序号 + 握手开始时看到的共享存储值；握手的 401 不经过全局回调。
   assert.match(appCode, /const storedAtStart = readStored\(local, LINK_KEY_STORAGE_KEY\);/, "the handshake remembers the shared value it started with");
-  assert.match(appCode, /if \(readStored\(local, LINK_KEY_STORAGE_KEY\) !== storedAtStart\) return true;/, "a changed shared value discards the whole answer");
+  assert.match(appCode, /if \(isValidKey\(storedNow\) && storedNow !== storedAtStart\) return true;/, "ONLY another VALID key discards the whole answer (a store cleared by our own 401 does not)");
+  assert.match(appCode, /const bareKeyLink = info\.remaining === "";/, "a bare #key= link is recognised (it must not move the page before the key is proven)");
+  assert.match(appCode, /function restorePageIfBare\(bareKeyLink\)/, "a failing bare link restores the current page");
   assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "…and only then may a new key be stored");
   assert.match(appCode, /notifyUnauthorized: false/, "the handshake opts out of the shared 401 callback");
   assert.match(apiCode, /if \(notify\) \{[\s\S]{0,120}onUnauthorized\?\.\(token\)/, "the shared callback is skipped for the handshake");

@@ -10,14 +10,16 @@
 // cleared synchronously as the earliest step and the remaining page state is applied, then ONE data
 // request proves the key and only an accepted key is written into the browser's local storage. Each
 // handshake is sequenced AND remembers the shared value it started with: an answer (200 or 401) is
-// committed only when it is still the latest handshake and the store still holds that same value —
-// otherwise it is discarded whole, so a late answer can never overwrite a newer key saved by another
-// tab. The handshake's own 401 never goes through the shared 401 callback; a pasted invalid link
-// leaves a working stored key alone (no clear, no prompt). A retired #code= / #token= link is cleared
-// without any exchange — a stored key is used silently, and only "no key at all" shows the prompt.
-// Then the page fragment (#now | #map | #hist — old links land on their new page, batch 235a — with
-// run=<runId> opening the detail on every page, and on History the filters), then language and the
-// "last visit" cut-off from the browser's local storage, then polling.
+// committed only when it is still the latest handshake and no OTHER VALID key was stored meanwhile —
+// another tab's newer key wins, while a store cleared/invalidated by this tab's own 401 does not
+// (the new link is still good and must be accepted). A failing bare #key= link leaves the current
+// page alone; a link with an explicit page state applies it at once. The handshake's own 401 never
+// goes through the shared 401 callback; a pasted invalid link leaves a working stored key alone.
+// A retired #code= / #token= link is cleared without any exchange — a stored key is used silently,
+// and only "no key at all" shows the prompt. Then the page fragment (#now | #map | #hist — old links
+// land on their new page, batch 235a — with run=<runId> opening the detail on every page, and on
+// History the filters), then language and the "last visit" cut-off from the browser's local storage,
+// then polling.
 //
 // The key lives in the browser's local storage: that is what makes ONE link work in any browser, any
 // tab and any bookmark. Every request reads the shared key at send time (never a cached copy), so a new
@@ -44,7 +46,7 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  LINK_KEY_STORAGE_KEY, activityPath, artifactPath, bindUnauthorized, eventPath, readStream, request, requestImage,
+  LINK_KEY_STORAGE_KEY, activityPath, artifactPath, bindUnauthorized, eventPath, isValidKey, readStream, request, requestImage,
   resolveStoredKey, splitKeyFromHash, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
@@ -97,14 +99,17 @@ async function boot() {
 
   /**
    * The link fragment. It is cleared SYNCHRONOUSLY (the earliest step, before any await) and the
-   * remaining page state is applied; then:
+   * remaining page state is applied (a link with an EXPLICIT page state applies it at once; a bare
+   * #key= link leaves the page where it is until the key is proven). Then:
    *   - a retired #code= / #token= link is NOT exchanged: a stored key is used silently (requests read
    *     it at send time), and only "no key at all" shows the prompt;
    *   - a #key= link is proven with ONE data request. The handshake remembers its sequence number AND
    *     the shared stored value it started with; when the answer comes back it is committed ONLY when
-   *     it is still the latest handshake AND the store still holds that same value (another tab may
-   *     have stored a newer key meanwhile). Otherwise the answer is discarded whole — 200 or 401.
-   *     The handshake's own 401 never goes through the shared 401 callback.
+   *     it is still the latest handshake AND no OTHER valid key was stored meanwhile (another tab's
+   *     newer key wins; a store cleared by this tab's own 401 does not). Otherwise the answer is
+   *     discarded whole — 200 or 401. A failing bare #key= link leaves the current page alone; an
+   *     explicit page fragment was applied already. The handshake's own 401 never goes through the
+   *     shared 401 callback.
    * @returns {Promise<boolean>} true when the fragment carried a link component
    */
   async function handleLinkFragment() {
@@ -112,8 +117,9 @@ async function boot() {
     if (info === null) return false;
     const seq = ++handshakeSeq;
     const storedAtStart = readStored(local, LINK_KEY_STORAGE_KEY);
+    const bareKeyLink = info.remaining === "";
     window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
-    if (booted) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
+    if (booted && !bareKeyLink) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
     if (info.legacy) {
       if (currentKey() === null) noKeyProblem();
       return true;
@@ -125,10 +131,13 @@ async function boot() {
     // notifyUnauthorized:false —— 握手的 401 由下面这段在核对之后自己处理。
     const verified = await request("/api/overview", info.key, null, { notifyUnauthorized: false });
     if (seq !== handshakeSeq) return true; // superseded by a newer handshake: discard the late answer whole
-    if (readStored(local, LINK_KEY_STORAGE_KEY) !== storedAtStart) return true; // another tab changed the shared key: discard
+    const storedNow = readStored(local, LINK_KEY_STORAGE_KEY);
+    // 只有"别的标签页存了另一个有效口令"才丢弃；存储被本页 401 清空/变坏不算（新链接仍然有效）。
+    if (isValidKey(storedNow) && storedNow !== storedAtStart) return true;
     if (verified.ok) {
       writeStored(local, LINK_KEY_STORAGE_KEY, info.key);
       if (!booted) return true; // the boot sequence decides the initial state from the store
+      if (bareKeyLink) applyLocation(); // 裸链接成功后才落到默认页（"现在"）
       state.net = INITIAL_NET;
       render();
       pollSoon();
@@ -143,9 +152,11 @@ async function boot() {
       }
       // 粘贴的链接失效、但存储里还有别的可用口令：保持现状，继续用存储口令请求，不清屏、不出提示。
       if (currentKey() === null) noKeyProblem();
+      restorePageIfBare(bareKeyLink);
       return true;
     }
     // 断线（网络/超时/5xx/404）：不删存储、不说链接无效——保持现状，照常显示断线。
+    restorePageIfBare(bareKeyLink);
     if (!booted) {
       initialProblem = verified.reason;
       return true;
@@ -153,6 +164,15 @@ async function boot() {
     state.net = { ...state.net, problem: verified.reason };
     render();
     return true;
+  }
+
+  /** 失败的裸 #key= 链接不改页面：把地址栏恢复成当前页面（key 片段已经清掉）。 */
+  function restorePageIfBare(bareKeyLink) {
+    if (!booted || !bareKeyLink) return;
+    const canonical = formatHash(state.ps);
+    if (window.location.hash !== canonical) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search + canonical);
+    }
   }
 
   // The listener is installed BEFORE the first await, so a link pasted while the initial

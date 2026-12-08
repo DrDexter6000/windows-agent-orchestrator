@@ -285,6 +285,44 @@ test("ROTATE-LINK (241): with no instance running the key still rotates — 'nex
   }
 });
 
+test("ROTATE-LINK (round 4 / sol 必改 2): a record write failure while running is said out loud (the link is still printed)", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const world = {
+      instance: {
+        protocol: 2, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+      failWriteLastPort: true,
+    };
+    const logs = [];
+    const out = await dashboardCommand(["--run-dir", dir, "--rotate-link"], baseConfig, {
+      controlIo: makeIo(world),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(out.outcome, "running");
+    assert.ok(logs.some((l) => l.includes("端口记录没写进去")), "the failed record is surfaced");
+    assert.ok(logs.some((l) => l.includes("#key=")), "the new link is still printed");
+  } finally {
+    done();
+  }
+});
+
+test("RESTART (round 4 / opus 可选 2): an unknown build says the restart hint exactly once", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const logs = [];
+    await dashboardCommand(["restart", "--run-dir", dir, "--no-open"], baseConfig, {
+      controlIo: makeIo({ buildNow: { readable: true, srcTree: "f".repeat(40), dirty: true } }),
+      log: (s) => logs.push(s),
+    });
+    assert.equal(logs.filter((l) => l.includes("无法确认实例版本")).length, 1, "no duplicated line");
+  } finally {
+    done();
+  }
+});
+
 test("LAUNCH (241): a port change is reported as 'port changed, old bookmarks are void'", async () => {
   const [dir, done] = tempRunDir();
   try {

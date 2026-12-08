@@ -19,9 +19,11 @@
 //     打印"旧书签作废，请用新链接"并说明原因（端口变了 / 口令换过了 / 口令文件损坏已换新）。
 //     命令随即退出——实例常驻，属于这个运行目录。
 //   wao dashboard --rotate-link
-//     换一个新口令（实例没在运行也可以；与拉起/复用共用启动锁，提交前复核锁仍归自己）：原子替换
-//     口令文件，旧口令立刻失效。核验到有效实例和端口才打印完整链接；旧协议实例提示 restart；
-//     否则提示"看板没在运行，下次 wao dashboard 会用新口令"。
+//     换一个新口令（实例没在运行也可以；与拉起/复用共用启动锁，提交前复核锁仍归自己；锁内先检查
+//     口令文件，读取出错报错不换）：原子替换口令文件，旧口令立刻失效。核验到有效实例和端口才打印
+//     完整链接（并写发布记录；写失败照常提示）；旧协议实例提示 restart；否则提示"看板没在运行，
+//     下次 wao dashboard 会用新口令"——没有发链接就不动发布记录，下一次启动会因指纹对不上先换口令
+//     并提示旧书签作废。
 //   wao dashboard serve …   内部入口：实例进程本身（dashboardServe.js）
 //   wao dashboard status    pid/端口/启动时间/协议/build（相同|不同|无法确认）/健康
 //   wao dashboard stop      写停机请求，等实例自己退出；超时如实报错，不强杀不删记录；活进程配
@@ -235,6 +237,8 @@ async function rotateLinkCommand(args, config, injections, targets) {
   }
   if (outcome.buildNote === "different") log("实例运行的是旧版本代码，请运行 wao dashboard restart。");
   if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
+  // 2：记录写失败和普通发布一样要提示（链接照发；下一次启动靠指纹对不上自愈）。
+  if (outcome.portRecorded === false) log("端口记录没写进去；下次启动会先换一个新口令。");
   log("看板口令已更换，旧口令立刻失效。新的看板链接：");
   log(dashboardUrl(outcome.port, outcome.key));
   return outcome;
@@ -311,8 +315,7 @@ async function restartCommand(args, config, injections = {}) {
   }
   const url = dashboardUrl(outcome.port, outcome.key);
   log("看板实例已重启。");
-  logPublishOutcome(log, outcome);
-  if (outcome.buildNote === "unknown") log("无法确认实例版本，建议 restart。");
+  logPublishOutcome(log, outcome); // 包含 build 三态；restart 不再另打一遍
   if (options.noOpen) {
     log(url);
     return { ...outcome, url };

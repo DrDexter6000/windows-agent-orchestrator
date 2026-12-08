@@ -1380,6 +1380,37 @@ test("error mapping (4): a first launch / --port 0 keeps the specific failure re
   );
 });
 
+test("rotate-link (round 4 / sol 必改 1): while STOPPED it never writes the publish record — the next start notices and says the key changed", async () => {
+  const { w, io } = makeWorld({ linkKeyState: "ok", linkKey: K1, record: { port: 9001, keyFingerprint: fpOf(K1) } });
+  const rot = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(rot.outcome, "not_running");
+  assert.deepEqual(w.record, { port: 9001, keyFingerprint: fpOf(K1) }, "no link was published, so the record must NOT move");
+  // 下一次默认启动：目标端口还是 9001，但指纹是旧口令 → 先换口令并提示旧书签作废。
+  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(out.notice, "key", "the next start cannot vouch for the rotated key");
+  assert.equal(w.rotations, 2, "the unused rotation is not adopted: the launch rotates again");
+  assert.equal(w.record.keyFingerprint, fpOf(out.key));
+});
+
+test("rotate-link (round 4 / sol 必改 2): a record write failure while RUNNING is reported — the link still goes out and the next start self-heals", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "ok", linkKey: K1, record: { port: 8123, keyFingerprint: fpOf(K1) }, failWriteLastPort: true });
+  const out = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(out.outcome, "running");
+  assert.equal(out.portRecorded, false, "the failed record is surfaced like any other publish");
+  assert.equal(typeof out.key, "string");
+  assert.deepEqual(w.record, { port: 8123, keyFingerprint: fpOf(K1) }, "the old record is untouched");
+  assert.equal(w.rotations, 1);
+});
+
+test("rotate-link (round 4 / sol 可选 2): an unreadable key file is link_key_invalid — no rotation", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "unreadable" });
+  await assert.rejects(
+    () => rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
+    (error) => error.code === "link_key_invalid",
+  );
+  assert.equal(w.rotations, 0, "a read error never voids every bookmark");
+});
+
 test("rotate-link (3): --rotate-link also takes the launch lock — it waits for a held lock and only then rotates", async () => {
   const { w, io } = makeWorld({ instance: instanceRecord() });
   let attempts = 0;

@@ -348,6 +348,38 @@ test("E2E-10 (口径 2 + opus 必改 2): a CORRUPT key file is repaired before t
   assert.equal(finalStop.code, 0);
 });
 
+test("E2E-11 (round 4 / sol 必改 1): --rotate-link while STOPPED publishes nothing — the next launch says the old bookmarks are void", async () => {
+  await stopEverything(STATE_DIR, STATE_ROOT);
+  const up = await runDashboard(["--no-open", ...DASH]);
+  assert.equal(up.code, 0);
+  const firstUrl = urlOf(up);
+  const record = readInstance(STATE_DIR);
+  startedPids.add(record.pid);
+  const stop = await runDashboard(["stop", ...DASH]);
+  assert.equal(stop.code, 0);
+  const recordFile = join(STATE_DIR, "last-port.json");
+  const recordBefore = readFileSync(recordFile, "utf8");
+
+  const rotated = await runDashboard(["--rotate-link", ...DASH]);
+  assert.equal(rotated.code, 0, `rotate-link exits 0 (stdout: ${rotated.stdout}\nstderr: ${rotated.stderr})`);
+  assert.ok(rotated.stdout.includes("看板没在运行"), "no link was published");
+  assert.equal(readFileSync(recordFile, "utf8"), recordBefore, "the publish record did NOT move (no link was issued)");
+
+  const next = await runDashboard(["--no-open", ...DASH], { timeoutMs: 90_000 });
+  assert.equal(next.code, 0, `the next launch starts (stdout: ${next.stdout}\nstderr: ${next.stderr})`);
+  assert.ok(next.stdout.includes("口令换过了，旧书签作废，请用新链接。"), "the stale fingerprint makes the next publish say the key changed");
+  const fresh = urlOf(next);
+  assert.notEqual(fresh, null);
+  assert.equal(fresh.port, record.port, "back on the published port");
+  assert.notEqual(fresh.key, firstUrl.key, "the stopped rotation was not adopted; the launch rotated again");
+  const live = readInstance(STATE_DIR);
+  startedPids.add(live.pid);
+  assert.equal((await fetchJson(`http://127.0.0.1:${live.port}/api/overview`, { authorization: `Bearer ${firstUrl.key}` })).status, 401, "the old bookmark is refused");
+  assert.equal((await fetchJson(`http://127.0.0.1:${live.port}/api/overview`, { authorization: `Bearer ${fresh.key}` })).status, 200, "the new link works");
+  const finalStop = await runDashboard(["stop", ...DASH]);
+  assert.equal(finalStop.code, 0);
+});
+
 test("E2E-8 (241) --rotate-link：旧口令当场失效、新口令当场生效，打印新链接", async () => {
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0);

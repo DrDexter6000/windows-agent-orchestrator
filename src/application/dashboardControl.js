@@ -13,7 +13,10 @@
 //     打印"旧书签作废，请用新链接"并说明原因（端口变了 / 口令换过了 / 口令文件损坏已换新）；
 //     记录写失败照旧说出来，下一次启动因记录缺失或指纹对不上而先换口令；
 //   - 换口令的提交（原子 rename）之前复核自己仍持有启动锁：失锁不提交，报 lock_taken_over；复用
-//     路径的损坏修复也拿同一把锁（两个并发复用者只修一次）；`--rotate-link` 同样走这把锁；
+//     路径的损坏修复也拿同一把锁（两个并发复用者只修一次）；`--rotate-link` 同样走这把锁，锁内先
+//     检查口令文件（读取出错报 link_key_invalid，不换），运行中换口令才写发布记录（写失败照常
+//     提示）、停机换口令**不动发布记录**——发布记录只记真正发出去的链接；已知局限（接受）：提交前
+//     核对锁与改名之间仍有极小的接管窗口；
 //   - 复用已在运行的实例不因端口换口令；
 //   - 记住的端口监听失败（EADDRINUSE、EACCES/系统保留端口、别的 listen 错误）退回随机端口重试，
 //     换端口先换口令；显式 --port 不回退，错误文案给出 --port 0 的出口；
@@ -784,28 +787,25 @@ export async function rotateDashboardLink({ runDir, stateRoot, io }) {
   // 第 241 批续修：换口令也走启动锁——和拉起/复用串行化；提交前复核锁仍是自己的。
   const lock = await acquireChangeLock(dep, stateDir);
   try {
-    const recordBefore = await dep.readLastPortRecord(stateDir);
+    // 4：先看口令文件——读取出错（非 ENOENT）是 link_key_invalid，不换口令（与普通启动一致）。
+    await inspectOrFail(dep, stateDir);
     const key = await rotateInLock(dep, stateDir, lock.generation);
     const fingerprint = keyFingerprint(key);
     const probe = await probeReusable(dep, stateDir, runDir, undefined);
     if (probe.kind === "ok") {
       const buildNote = compareDashboardBuild(probe.instance.build, await dep.buildSnapshot());
-      // 实例已经在这个端口上：把（端口 + 新指纹）记为发布记录——下次启动不会再多换一次口令。
+      // 实例正在运行：这条链接真的发出去了 → 把（端口 + 新指纹）记为发布记录（下次启动不再多换一次）。
+      // 写失败和普通发布一样：链接照发，并告诉用户记录没写进去（下一次启动靠指纹对不上自愈）。
+      let portRecorded = true;
       try {
         await dep.writeLastPortRecord(stateDir, { port: probe.instance.port, keyFingerprint: fingerprint });
       } catch {
-        // 记录写不进去不影响这次的新口令
+        portRecorded = false;
       }
-      return { outcome: "running", key, port: probe.instance.port, buildNote };
+      return { outcome: "running", key, port: probe.instance.port, buildNote, portRecorded };
     }
-    // 没在运行（或旧协议）：把新指纹记到记录还认得的端口上，下次启动就沿用这次的新口令。
-    if (recordBefore !== null) {
-      try {
-        await dep.writeLastPortRecord(stateDir, { port: recordBefore.port, keyFingerprint: fingerprint });
-      } catch {
-        // 同上
-      }
-    }
+    // 没在运行（或旧协议）：没有发出任何链接，**不动发布记录**。下一次启动会因指纹对不上而先换
+    // 口令，并提示"口令换过了，旧书签作废"——这正是发布记录的含义（只记真正发出去的链接）。
     // 10：旧协议的实例还活着，只是不认新链接——提示 restart，而不是说"没在运行"。
     if (probe.kind === "protocol_incompatible") return { outcome: "incompatible", key };
     return { outcome: "not_running", key };

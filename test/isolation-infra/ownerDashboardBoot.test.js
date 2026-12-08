@@ -435,6 +435,68 @@ test("boot (handshake 6): a network failure while verifying does NOT clear a sto
   assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "not the link prompt");
 });
 
+test("boot (round 4 / opus 必改 1): the tab's own old-key 401 clears the store, but a VALID pasted link still wins — the 200 must not be thrown away", async (t) => {
+  trackPageTimers(t);
+  const NEW = "d4".repeat(32);
+  let acceptOld = true;
+  let releaseNew = null;
+  const newGate = new Promise((resolveGate) => { releaseNew = resolveGate; });
+  const browser = makeBrowser({
+    hash: "#map",
+    fetchImpl: async (url, init) => {
+      const auth = init?.headers?.authorization;
+      if (auth === `Bearer ${NEW}`) {
+        await newGate; // 新链接的 200 晚于旧口令的 401
+        return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      }
+      if (auth === `Bearer ${KEY}` && acceptOld) return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+      return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "map", "the tab sits on Map with the old key");
+  acceptOld = false; // 服务端只认 NEW 了
+  browser.window.location.hash = `#key=${NEW}`;
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${NEW}`), "the new link is being verified");
+  // 这期间这个标签页自己的轮询带着旧口令收到 401（切一次页就会立刻发起一轮）：全局回调把存储清空。
+  browser.window.location.hash = "#hist";
+  await until(() => browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY) === "", "the old key was cleared by the 401");
+  releaseNew();
+  await until(() => browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY) === NEW, "the verified new key is written even though the store had been cleared");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "no prompt: the new link wins");
+  await until(() => browser.fetches.filter((f) => f.url === "/api/overview" && f.init?.headers?.authorization === `Bearer ${NEW}`).length >= 2, "polling continues with the new key");
+});
+
+test("boot (round 4 / sol 可选 3): a FAILING bare #key= link keeps the current page (no jump to Now); an explicit page fragment is still applied", async (t) => {
+  trackPageTimers(t);
+  const BAD = "e5".repeat(32);
+  const browser = makeBrowser({
+    hash: "#hist",
+    fetchImpl: async (url, init) => {
+      if (init?.headers?.authorization === `Bearer ${BAD}`) return { status: 401, ok: false, json: async () => ({ error: "unauthorized" }) };
+      return JSON_OK({ status: "ready", counts: {}, projects: [], lanes: [] });
+    },
+  });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  browser.localStorage.setItem(api.LINK_KEY_STORAGE_KEY, KEY);
+  await bootIn(browser);
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist");
+  browser.window.location.hash = `#key=${BAD}`;
+  await until(() => browser.fetches.some((f) => f.init?.headers?.authorization === `Bearer ${BAD}`), "the bare link was verified");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+  assert.equal(browser.document.documentElement.getAttribute("data-page"), "hist", "the page stays where it was");
+  assert.equal(String(browser.hash), "#hist", "…and the URL keeps the current page (the key component is gone)");
+  assert.equal(browser.localStorage.getItem(api.LINK_KEY_STORAGE_KEY), KEY, "the working key is untouched");
+  assert.doesNotMatch(browser.elements.main.textContent, /This page must be opened from the dashboard link/, "no prompt");
+  // 带明确页名的片段照旧：失效也应用它自己的页面状态。
+  browser.window.location.hash = `#map?key=${BAD}`;
+  await until(() => browser.document.documentElement.getAttribute("data-page") === "map", "an explicit page fragment is applied even when the key is bad");
+});
+
 test("boot (handshake 6): another tab's new key is used by THIS tab's next request (no cached key) and the page keeps reading", async (t) => {
   trackPageTimers(t);
   const FRESH = "cc".repeat(32);
