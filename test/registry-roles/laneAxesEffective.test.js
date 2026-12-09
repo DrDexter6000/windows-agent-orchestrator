@@ -392,8 +392,8 @@ test("TD-388：续修一——控制面键 isolation/silentTimeout/tokenBudget/t
 test("TD-388：LANE_WIRING_KEYS 读者普查——五键有后端读者；sessionReuse 只有控制面读者（如实钉）", () => {
   const extrasMembers = (key) => KNOWN_BACKENDS
     .filter((backend) => Object.keys(BACKEND_EXTRA_ENTRY_KEYS[backend]).includes(key));
-  assert.deepEqual(extrasMembers("args"), ["claude-code", "deepseek-acp", "zcode", "minimax-code"], "args 的后端读者");
-  assert.deepEqual(extrasMembers("env"), ["claude-code", "codex", "deepseek-acp", "zcode", "minimax-code"], "env 的后端读者");
+  assert.deepEqual(extrasMembers("args"), ["claude-code", "deepseek-acp", "zcode", "minimax-code", "antigravity-cli"], "args 的后端读者");
+  assert.deepEqual(extrasMembers("env"), ["claude-code", "codex", "deepseek-acp", "zcode", "minimax-code", "antigravity-cli"], "env 的后端读者");
   assert.deepEqual(extrasMembers("credentialEnv"), ["deepseek-acp", "minimax-code"]);
   assert.deepEqual(extrasMembers("tokenEnv"), ["kimi-web"]);
   assert.equal(extrasMembers("cwd").length, 0, "cwd 在公共键段（进程式 spawn cwd / kimi 会话 cwd，全部后端消费）");

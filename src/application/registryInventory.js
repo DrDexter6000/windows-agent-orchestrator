@@ -133,7 +133,7 @@ export function displayModel(agent) {
   // （缺席即派发前拒绝），故永不落入本回退——列表值今日正确，轴向以本注释+census
   // 登记钉住（扩员时审视：新后端 model 可选则入列）。
   return agent.model?.id
-    ?? (["claude-code", "codex", "deepseek-acp", "minimax-code"].includes(agent.backend) ? "(default)" : "-");
+    ?? (["claude-code", "codex", "deepseek-acp", "minimax-code", "antigravity-cli"].includes(agent.backend) ? "(default)" : "-");
 }
 
 /**

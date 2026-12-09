@@ -214,6 +214,7 @@ test("D0106: 每个 backend 的任何非 null provider 值 → 同一固定文�
     "kimi-web": { model: { id: "k" }, serveUrl: "http://127.0.0.1:1", tokenEnv: "KIMI_WEB_TOKEN" },
     zcode: { model: { id: "a/b" }, binary: "D:/zcode/zcode.cjs" },
     "minimax-code": { credentialEnv: "MINIMAX_API_KEY" },
+    "antigravity-cli": {},
   };
   for (const backend of KNOWN_BACKENDS) {
     const base = { backend, cwd: "D:/proj", ...bases[backend] };

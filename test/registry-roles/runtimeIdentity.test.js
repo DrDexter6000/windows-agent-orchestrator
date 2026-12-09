@@ -119,7 +119,7 @@ test("probe【证伪】: 未知 backend 名 → unknown（无描述符，不猜�
 });
 
 test("HARNESS_VERSION_PROBES F5: 闭集全覆盖，所有 process backend honor agent.binary", () => {
-  const knownBackends = ["claude-code", "codex", "kimi-web", "deepseek-acp", "zcode", "minimax-code"];
+  const knownBackends = ["claude-code", "codex", "kimi-web", "deepseek-acp", "zcode", "minimax-code", "antigravity-cli"];
   assert.deepEqual([...Object.keys(HARNESS_VERSION_PROBES)].sort(), [...knownBackends].sort());
   assert.equal(HARNESS_VERSION_PROBES["deepseek-acp"].binary({}), "dsh");
   assert.equal(HARNESS_VERSION_PROBES["deepseek-acp"].binary({ binary: "C:/custom/dsh.exe" }), "C:/custom/dsh.exe");
@@ -132,6 +132,9 @@ test("HARNESS_VERSION_PROBES F5: 闭集全覆盖，所有 process backend honor 
   // 解析出的 node + 包内 cli.js（harness-inventory 经 resolvedInvocation 喂进来）。
   assert.equal(HARNESS_VERSION_PROBES["minimax-code"].binary({}), "mcode");
   assert.equal(HARNESS_VERSION_PROBES["minimax-code"].binary({ binary: "C:/custom/node.exe" }), "C:/custom/node.exe");
+  // antigravity-cli：单个 exe，binary 就是运行时本身（缺省 PATH 上的 agy）。
+  assert.equal(HARNESS_VERSION_PROBES["antigravity-cli"].binary({}), "agy");
+  assert.equal(HARNESS_VERSION_PROBES["antigravity-cli"].binary({ binary: "C:/custom/agy.exe" }), "C:/custom/agy.exe");
 });
 
 test("probe F5: configured prependArgs are part of the executed version invocation and fingerprint", () => {

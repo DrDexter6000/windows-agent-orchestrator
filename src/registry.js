@@ -54,6 +54,8 @@ export const KNOWN_BACKENDS = Object.freeze([
   // minimax-code：MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`，
   // npm bin `mcode`；WAO 用 node 起包内 cli.js）——闭集扩员经 Owner 批准。
   "minimax-code",
+  // antigravity-cli：Google Antigravity 官方命令行（`agy`，单个 exe；闭集扩员经 Owner 批准）。
+  "antigravity-cli",
 ]);
 
 // TD-161（auditor F3 修复）：unknown-backend 指路文案的单一真相——
@@ -106,6 +108,32 @@ function findMinimaxManagedFlag(agent) {
     ...(Array.isArray(agent?.prependArgs) ? agent.prependArgs : []),
   ];
   return MINIMAX_MANAGED_FLAGS.find((flag) => candidates.some(
+    (arg) => typeof arg === "string" && (arg === flag || arg.startsWith(`${flag}=`)),
+  )) ?? null;
+}
+
+// antigravity-cli backend 自己拼的旗标（同款"托管旗标"纪律，按后端收窄）：沙箱、每轮
+// settings、输入/输出格式、模型/effort、会话续接与 print 模式的提示词入口都由控制面给。
+// 写进车道 args/prependArgs 会静默改变接线——尤其 `--dangerously-skip-permissions`
+// 会绕过 harness 的权限策略、`--add-dir` 会扩大可写工作区、`--settings` 会压过固定的
+// fail-closed 策略，`-c`/`--continue` 会换掉续接目标；`--remote-agent`/`--remote-control`
+// 把这一轮搬到远端、`--agent`/`--project`/`--new-project` 换执行主体或项目。被拒是固定
+// 文案，绝不回显值。
+const ANTIGRAVITY_MANAGED_FLAGS = Object.freeze([
+  "--model", "--effort", "--sandbox", "--dangerously-skip-permissions", "--settings",
+  "--input-format", "--output-format", "--json-schema", "--print", "--prompt",
+  "--prompt-interactive", "-p", "-i", "--conversation", "--resume", "-r", "-c",
+  "--continue", "--add-dir", "--mode", "--print-timeout", "--log-file",
+  "--remote-agent", "--remote-control", "--agent", "--project", "--new-project",
+]);
+
+/** 车道 args/prependArgs 里出现的第一个 antigravity-cli 托管旗标（无则 null；`--flag=value` 同拦）。 */
+function findAntigravityManagedFlag(agent) {
+  const candidates = [
+    ...(Array.isArray(agent?.args) ? agent.args : []),
+    ...(Array.isArray(agent?.prependArgs) ? agent.prependArgs : []),
+  ];
+  return ANTIGRAVITY_MANAGED_FLAGS.find((flag) => candidates.some(
     (arg) => typeof arg === "string" && (arg === flag || arg.startsWith(`${flag}=`)),
   )) ?? null;
 }
@@ -502,6 +530,20 @@ export function normalizeAgent(id, agent) {
         + "would silently change them, e.g. --permission full allows writes outside the worktree)",
       );
     }
+  } else if (agent.backend === "antigravity-cli") {
+    // antigravity-cli：进程式官方 CLI（一个 `agy` 进程 = 一轮运行）。binary 可选（缺省
+    // PATH 上的 `agy`，本机可写绝对路径）；认证在系统凭据库、与 Antigravity 桌面 App 共用
+    // 登录——没有 credentialEnv/tokenEnv（不读、也不要求任何 API key env）；model.id /
+    // reasoning 可选（不配时用运行时自带模型与默认档位）。
+    const managedFlag = findAntigravityManagedFlag(agent);
+    if (managedFlag !== null) {
+      throw new Error(
+        `Agent ${id}: ${managedFlag} is managed by the antigravity-cli backend and must not appear in args/prependArgs `
+        + "(the backend composes the sandbox flag, the per-run settings, the model/effort, the stream-json wire, "
+        + "the session and the print-mode prompt entry — a lane-level override would silently change them, "
+        + "e.g. --dangerously-skip-permissions bypasses the harness permission policy)",
+      );
+    }
   }
   // M10-pre: validate agent.waitTimeout if present (production range).
   if (agent.waitTimeout !== undefined && agent.waitTimeout !== null) {
@@ -756,6 +798,15 @@ export const BACKEND_EXTRA_ENTRY_KEYS = Object.freeze({
     binary: "backends/minimaxCode.js resolveInvocationPrefix（node 可执行文件：装包时用的那个 node；缺省 PATH 上的 node，绝不用 WAO 的 process.execPath）",
     env: "backends/minimaxCode.js probeMachineWiring + 子进程 env",
     credentialEnv: "envPolicy.js requiredCredentialNames（registry.js normalizeAgent 必填；值不传给子进程）",
+  }),
+  // antigravity-cli：args 是 ad-hoc CLI 旗标透传（托管旗标在 normalizeAgent 被拒）；
+  // binary 是 agy 可执行文件（缺省 PATH；本机常写绝对路径）；env 是车道可加的子进程
+  // 变量（AGY_CLI_DISABLE_AUTO_UPDATE 由控制面固定注入，车道覆盖不了）。
+  "antigravity-cli": Object.freeze({
+    args: "backends/antigravityCli.js buildArgs（CLI flag 透传；托管旗标由 registry.js 拒绝）",
+    prependArgs: "backends/processBackend.js resolveInvocationPrefix",
+    binary: "backends/processBackend.js resolveInvocationPrefix（agy 可执行文件；缺省 PATH 上的 agy）",
+    env: "backends/processBackend.js 子进程 env",
   }),
 });
 

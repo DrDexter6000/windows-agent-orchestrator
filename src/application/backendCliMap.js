@@ -23,6 +23,9 @@ export const BACKEND_CLI = {
   // minimax-code：npm 全局装 `@minimax-ai/code` 后 PATH 上有 `mcode`（WAO 实际派发
   // 不用 .cmd 包装层，走 node + 包内 cli.js——两者同包同装，CLI 在不在即包装没装）。
   "minimax-code": "mcode",
+  // antigravity-cli：官方安装器把 `agy` 装上（`agy install` 另行配置 PATH）；注册表可用
+  // binary 写绝对路径。就绪检查只看这个可执行文件在不在，不运行 agy、不读凭据。
+  "antigravity-cli": "agy",
 };
 
 /**

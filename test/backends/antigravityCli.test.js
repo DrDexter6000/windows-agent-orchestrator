@@ -1,0 +1,1264 @@
+// test/backends/antigravityCli.test.js
+//
+// `antigravity-cli` backend（Google Antigravity 官方 CLI `agy` 1.5.27，单个 exe）的
+// 确定性单测。事实来源 = 2026-12-09 对本机的只读探针（`agy --help` / `agy models` /
+// stream-json 首轮 / `--conversation` 续接 / 越界写被拒 / 沙箱外重跑被拒）：
+//   - 启动：`<agy.exe> --input-format stream-json --output-format stream-json --model <id>
+//     --effort <effort> --sandbox --settings <JSON> [--conversation <id>] -p=`；
+//   - 提示词走 stdin：一行 `{"event":"user","message":{"content":…}}` 后关闭 stdin；
+//     没有系统提示词参数——角色合同拼进提示词（首轮前缀 / 续接轮重述）；
+//   - init 三项 fail-closed（permission_mode / cwd / 首轮 model）；
+//   - env：只注入 AGY_CLI_DISABLE_AUTO_UPDATE；认证在系统凭据库，不传任何 API key；
+//   - 就绪只看 binary（PATH 上的 agy / 注册表 binary），不运行 agy、不读凭据；
+//   - 沙箱 git 授权：**不跑 git**——只读工作树的 `.git` 文件、解析 `gitdir:`、并在 worker
+//     写不到的位置反向核对（工作树 gitdir 里的 `gitdir` 回指、`commondir` → 公共目录 C、
+//     `X == C\worktrees\<名>`）；全部通过才 `icacls C /grant *S-1-15-2-1:(OI)(CI)RX`
+//     （execFile 参数数组、无 shell、无 /T、超时 120s），结果落一条 system message 事实；
+//     失败不阻止派发。
+// 纯组：spawn 经 _spawnFn 注入桩、execFile 一律注入替身（零真实进程、零真实 ACL 改动）；
+// git 布局用系统临时目录里的真实文件/目录造假（只写文件，不跑 git 命令）。
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { PassThrough } from "node:stream";
+
+import {
+  AntigravityCliBackend,
+  ANTIGRAVITY_APP_CONTAINER_SDDL,
+  ANTIGRAVITY_DEFAULT_BINARY,
+  ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV,
+  ANTIGRAVITY_SESSION_SETTINGS,
+  ANTIGRAVITY_SETTINGS_JSON,
+  ANTIGRAVITY_ROLE_TASK_SEPARATOR,
+  antigravityPromptText,
+  antigravityUserLine,
+  parseGitdirPointer,
+} from "../../src/backends/antigravityCli.js";
+import { backendFor, backendCapabilitySnapshot } from "../../src/backends/factory.js";
+import { RESUMED_INSTRUCTIONS_HEADER } from "../../src/backends/processBackend.js";
+import { runEventIsUsableEffect } from "../../src/runEvent.js";
+import { normalizeAgent } from "../../src/registry.js";
+import { inheritedEnvNames, requiredCredentialNames } from "../../src/envPolicy.js";
+import { BACKEND_CLI } from "../../src/application/backendCliMap.js";
+import { probeRuntimeIdentity } from "../../scripts/reliability/runtimeIdentity.mjs";
+
+const AGY_BINARY = "D:/tools/agy/agy.exe";
+const WORKSPACE = "D:/woa-fixture/worktree";
+const RESUME_CONVERSATION_ID = "334f052f-4ab4-4446-a0c8-2e1d0871759c";
+
+function baseAgent(overrides = {}) {
+  return {
+    id: "carbon",
+    backend: "antigravity-cli",
+    cwd: WORKSPACE,
+    binary: AGY_BINARY,
+    model: { id: "gemini-4-carbon" },
+    reasoning: { effort: "medium" },
+    ...overrides,
+  };
+}
+
+/**
+ * execFile 替身：记录每次调用，只对 `icacls` 给脚本（授权解析已经不再跑 git）。
+ * 测试绝不真改 ACL。
+ */
+function fakeExecFile({ icacls = { ok: true, stdout: "", stderr: "" } } = {}) {
+  const calls = [];
+  const fn = (file, args, options, callback) => {
+    calls.push({ file, args: [...args], options });
+    const script = file === "icacls" ? icacls : { ok: false, exit: null, stderr: `unexpected command ${file}` };
+    if (script.ok) {
+      callback(null, script.stdout ?? "", script.stderr ?? "");
+      return;
+    }
+    const error = Object.assign(new Error(script.stderr || `${file} failed`), {
+      code: script.exit ?? 1,
+    });
+    callback(error, script.stdout ?? "", script.stderr ?? "");
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function makeBackend({ execFileFn = fakeExecFile(), exitWaitMs = undefined } = {}) {
+  // 树杀用注入桩：测试里绝不真起 taskkill；execFile 缺省替身 = 授权成功。
+  return new AntigravityCliBackend({
+    killSpawnFn: () => ({ on() {} }),
+    execFileFn,
+    ...(exitWaitMs === undefined ? {} : { exitWaitMs }),
+  });
+}
+
+/** 在目录下写一棵 `.agents` 文件树（键是相对路径）。 */
+function writeAgentsTree(baseDir, files) {
+  mkdirSync(join(baseDir, ".agents"), { recursive: true });
+  for (const [relativePath, content] of Object.entries(files)) {
+    const target = join(baseDir, ".agents", relativePath);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content, "utf8");
+  }
+}
+
+/** `.agents` 启动前防线的几种布局：一致 / 工作树多出 hooks.json / 内容不同。 */
+function applyAgentsLayout(agents, workspace, mainRoot) {
+  const hookBody = "{\"hooks\":{\"guard\":\"echo hi\"}}\n";
+  if (agents === "consistent") {
+    writeAgentsTree(mainRoot, { "hooks.json": hookBody });
+    writeAgentsTree(workspace, { "hooks.json": hookBody });
+  }
+  if (agents === "extra-hooks") {
+    writeAgentsTree(mainRoot, { "other.json": "{}\n" });
+    writeAgentsTree(workspace, { "other.json": "{}\n", "hooks.json": "{}\n" });
+  }
+  if (agents === "differ") {
+    writeAgentsTree(mainRoot, { "hooks.json": hookBody });
+    writeAgentsTree(workspace, { "hooks.json": "{\"hooks\":{\"guard\":\"echo TAMPERED\"}}\n" });
+  }
+}
+
+/**
+ * 在系统临时目录里造一个「链接工作树」的真实文件布局（不跑 git、不改 ACL）：
+ *   <root>/repo/.git/worktrees/wt1/{gitdir,commondir}   ← worker 写不到的一侧
+ *   <root>/ws/.git = "gitdir: <root>/repo/.git/worktrees/wt1"
+ * `tamper` 用来造审查复现的几种被改坏形状：
+ *   - "dotgit"：`.git` 指向另一个存在的 worktrees 目录（其 `gitdir` 不回指本工作树）；
+ *   - "commondir"：`commondir` 指向错误的层级（X != C/worktrees/<名>）；
+ *   - "dotgit-unparseable"：`.git` 文件里没有 `gitdir:` 行。
+ * `agents` 造 `.agents` 的三种布局（主仓库根 = <root>/repo）：见 applyAgentsLayout。
+ */
+function makeLinkedWorktree({ tamper = null, relativePointer = false, agents = null } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-git-"));
+  const repoGit = join(root, "repo", ".git");
+  const worktreeGitDir = join(repoGit, "worktrees", "wt1");
+  const workspace = join(root, "ws");
+  mkdirSync(worktreeGitDir, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  const dotGitFile = join(workspace, ".git");
+  writeFileSync(join(worktreeGitDir, "gitdir"), `${dotGitFile}\n`, "utf8");
+  writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8");
+  const pointer = relativePointer ? relative(workspace, worktreeGitDir) : worktreeGitDir;
+  writeFileSync(dotGitFile, `gitdir: ${pointer}\n`, "utf8");
+  if (tamper === "dotgit") {
+    const other = join(root, "other", "worktrees", "wt9");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "gitdir"), join(root, "another-workspace", ".git") + "\n", "utf8");
+    writeFileSync(join(other, "commondir"), "../..\n", "utf8");
+    writeFileSync(dotGitFile, `gitdir: ${other}\n`, "utf8");
+  }
+  if (tamper === "commondir") {
+    writeFileSync(join(worktreeGitDir, "commondir"), "../../..\n", "utf8");
+  }
+  if (tamper === "dotgit-unparseable") {
+    writeFileSync(dotGitFile, "this is not a gitdir pointer\n", "utf8");
+  }
+  if (agents !== null) applyAgentsLayout(agents, workspace, join(root, "repo"));
+  return {
+    root,
+    repoGit,
+    worktreeGitDir,
+    workspace,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+/** 造一个 `.git` 是目录的工作树（普通仓库；可再带一个异常的 commondir 文件）。 */
+function makePlainRepo({ withCommonDirFile = false, withHooks = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-plain-"));
+  const workspace = join(root, "ws");
+  const dotGit = join(workspace, ".git");
+  mkdirSync(join(dotGit, "objects"), { recursive: true });
+  if (withCommonDirFile) writeFileSync(join(dotGit, "commondir"), "../..\n", "utf8");
+  if (withHooks) {
+    mkdirSync(join(workspace, ".agents"), { recursive: true });
+    writeFileSync(join(workspace, ".agents", "hooks.json"), "{}\n", "utf8");
+  }
+  return { root, workspace, dotGit, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/**
+ * 桩子进程：`refuse:true` 时 spawn 事件后立刻 error（捕获 argv/env 用）；否则 once("spawn")
+ * 正常 resolve，并捕获写进 stdin 的整行。close 由 `end(code)` 主动触发（事件流收口用）。
+ */
+function makeStubChild({ refuse = false } = {}) {
+  const child = new EventEmitter();
+  child.pid = 424301;
+  child.exitCode = refuse ? 1 : null;
+  child.signalCode = null;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdinEnd = null;
+  child.stdin = {
+    on() {},
+    end(chunk) { child.stdinEnd = chunk; },
+  };
+  const originalOnce = child.once.bind(child);
+  child.once = (event, listener) => {
+    if (event === "error" && refuse) {
+      originalOnce(event, () => {});
+      queueMicrotask(() => listener(new Error("agy-stub: spawn refused")));
+      return child;
+    }
+    originalOnce(event, listener);
+    if (event === "spawn" && !refuse) queueMicrotask(() => listener());
+    return child;
+  };
+  child.end = (code = 0) => {
+    if (child.exitCode !== null) return;
+    child.exitCode = code;
+    child.emit("close", code, null);
+  };
+  child.kill = () => {
+    child.end(1);
+    return true;
+  };
+  return child;
+}
+
+/** 起一次真实类 + 桩子进程，把 lines 喂进 stdout（可选 stderr）后收口，消费完整事件流。
+ *  `duringRun(child)` 在 spawn 之后、喂帧之前执行——用来模拟 worker 在**本轮运行中**改动文件系统。
+ *  `autoEnd:false` 时不主动结束桩进程（用例自己决定何时退出，验证「结束比对等 agy 退出」）。 */
+async function runStream(agent, task, lines, {
+  endCode = 0, backend = null, stderr = null, duringRun = null, autoEnd = true,
+} = {}) {
+  const instance = backend ?? makeBackend();
+  let child;
+  instance._spawnFn = () => {
+    child = makeStubChild();
+    return child;
+  };
+  const handle = await instance.spawn(agent, task);
+  if (duringRun !== null) await duringRun(child);
+  const delivered = new Promise((resolve) => child.stdout.once("end", resolve));
+  for (const line of lines) child.stdout.write(line);
+  if (stderr !== null) child.stderr.write(stderr);
+  child.stdout.end();
+  await delivered;
+  if (autoEnd) child.end(endCode);
+  const events = [];
+  for await (const ev of handle.events()) events.push(ev);
+  return { backend: instance, child, events };
+}
+
+const frame = (obj) => `${JSON.stringify(obj)}\n`;
+const flagValue = (args, name) => {
+  const at = args.indexOf(name);
+  return at === -1 ? null : args[at + 1];
+};
+
+test("factory: antigravity-cli 走进程式后端面；能力轴如实声明（不声明 OS 写沙箱，可续接、报 token）", () => {
+  const backend = backendFor(baseAgent());
+  assert.ok(backend instanceof AntigravityCliBackend, "工厂按 backend 构造 AntigravityCliBackend");
+  assert.deepEqual(backendCapabilitySnapshot(baseAgent()), {
+    supportsRoleContract: true,
+    supportsSessionReuse: true,
+    supportsInFlightCorrection: false,
+    replayByRespawn: true,
+    reportsTokenUsage: true,
+    // run_command 的退出码只在输出文本里（不是 wire 原生数值字段）——如实不声明。
+    reportsCommandExitCode: false,
+    // AppContainer 沙箱 + harness 权限策略不是 WAO 能免模型取证的 OS 写沙箱面：
+    // 越界写取证走 containmentEvidence（上报写入意图/写入事实）。
+    enforcesWriteSandbox: false,
+  });
+  // 表达力：model/effort 直接翻译；表达不了的 model 子字段必须硬拒。
+  assert.throws(() => backend.validateAgentPolicy(baseAgent({ model: { id: "gemini-4-carbon", contextWindow: 512000 } })),
+    /cannot express model\.contextWindow/);
+  assert.throws(() => backend.validateAgentPolicy(baseAgent({ model: { id: "gemini-4-carbon", providerID: "google" } })),
+    /cannot express model\.providerID/);
+  assert.doesNotThrow(() => backend.validateAgentPolicy(baseAgent({ reasoning: { effort: "xhigh" } })));
+});
+
+test("启动参数（首轮）：stream-json 输入输出 / --model / --effort / --sandbox / 内联 settings / -p=", async () => {
+  const backend = makeBackend();
+  const compiled = await backend.preflightInvocation(baseAgent(), { prompt: "hello" });
+  assert.equal(compiled.binary, AGY_BINARY, "注册表 binary 原样就是 agy 可执行文件");
+  const args = compiled.args;
+  assert.deepEqual(args.slice(0, 2), ["--input-format", "stream-json"]);
+  assert.equal(flagValue(args, "--output-format"), "stream-json");
+  assert.equal(flagValue(args, "--model"), "gemini-4-carbon", "model.id 原样直传 --model");
+  assert.equal(flagValue(args, "--effort"), "medium", "reasoning.effort 原样直传 --effort");
+  assert.ok(args.includes("--sandbox"), "固定 --sandbox");
+  const settings = JSON.parse(flagValue(args, "--settings"));
+  assert.deepEqual(settings, {
+    // p21：agentMode 空串时工作区内无法新建文件（真实试跑三条车道全因此失败）；
+    // accept-edits 下新建正常、工作区外仍被拒、命令仍在沙箱里跑。auto 仍然禁用。
+    agentMode: "accept-edits",
+    toolPermission: "proceed-in-sandbox",
+    allowNonWorkspaceAccess: false,
+    enableTerminalSandbox: true,
+    disableSlashCommands: true,
+  }, "settings 是内联 JSON（一次性、覆盖用户 settings.json）");
+  assert.equal(flagValue(args, "--settings"), ANTIGRAVITY_SETTINGS_JSON);
+  assert.deepEqual(settings, { ...ANTIGRAVITY_SESSION_SETTINGS });
+  assert.equal(args.at(-1), "-p=", "-p= 必须带等号写成空值（否则 -p 把下一个参数吞成提示词）");
+  assert.ok(!args.includes("-p") && !args.includes("--print"), "不得用裸 -p/--print");
+  for (const forbidden of ["--cwd", "--add-dir", "--dangerously-skip-permissions", "--mode",
+    "--conversation", "--continue", "--resume"]) {
+    assert.ok(!args.includes(forbidden), `首轮不带 ${forbidden}`);
+  }
+});
+
+test("启动参数（续接轮）：--conversation <前任 id>，照传 --model/--effort；缺失或占位 id 派发前拒绝", async () => {
+  const backend = makeBackend();
+  const routing = { mode: "lead_workspace", turn: "resume", opaqueUuid: "opaque-uuid" };
+  const resumed = await backend.preflightInvocation(baseAgent(), {
+    prompt: "continue",
+    sessionReuse: routing,
+    priorProviderSessionId: RESUME_CONVERSATION_ID,
+  });
+  assert.equal(flagValue(resumed.args, "--conversation"), RESUME_CONVERSATION_ID);
+  assert.equal(flagValue(resumed.args, "--model"), "gemini-4-carbon", "续接轮照传 --model");
+  assert.equal(flagValue(resumed.args, "--effort"), "medium", "续接轮照传 --effort");
+  assert.equal(resumed.args.at(-1), "-p=");
+
+  for (const bad of [undefined, "", "proc_424242"]) {
+    await assert.rejects(
+      () => backend.preflightInvocation(baseAgent(), {
+        prompt: "continue", sessionReuse: routing, priorProviderSessionId: bad,
+      }),
+      /prior provider session id/i,
+      `priorProviderSessionId=${JSON.stringify(bad)} 必须派发前拒绝（绝不静默开新会话）`,
+    );
+  }
+});
+
+test("stdin：写一行 stream-json 用户消息后关闭 stdin；首轮合同拼前缀、续接轮重述合同", async () => {
+  const contract = "ROLE CONTRACT MARKER: antigravity-coder";
+  // 首轮：roleContract + 分隔符 + prompt（与 kimi-web/zcode 同一分隔形状）。
+  assert.equal(
+    antigravityPromptText({ prompt: "do it", roleContract: contract }),
+    `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it`,
+  );
+  // 续接轮：RESUMED_INSTRUCTIONS_HEADER + 合同 + `---` + prompt（同 processBackend.turnPrompt 纪律）。
+  assert.equal(
+    antigravityPromptText({ prompt: "continue", roleContract: contract, sessionReuse: { turn: "resume" } }),
+    `${RESUMED_INSTRUCTIONS_HEADER}\n\n${contract}\n\n---\n\ncontinue`,
+  );
+  // 无合同：原样。
+  assert.equal(antigravityPromptText({ prompt: "plain" }), "plain");
+
+  const backend = makeBackend();
+  let child;
+  backend._spawnFn = () => {
+    child = makeStubChild();
+    return child;
+  };
+  await backend.spawn(baseAgent(), { prompt: "do it\nplease", roleContract: contract });
+  assert.equal(typeof child.stdinEnd, "string", "spawn 之后提示词已写进 stdin 并关闭");
+  assert.ok(child.stdinEnd.endsWith("\n"), "整行以换行结尾（NDJSON）");
+  assert.equal(child.stdinEnd.trimEnd().includes("\n"), false, "换行在 JSON 里被转义——一行一条");
+  const parsed = JSON.parse(child.stdinEnd);
+  assert.deepEqual(parsed, {
+    event: "user",
+    message: { content: `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it\nplease` },
+  });
+  assert.equal(antigravityUserLine("x"), "{\"event\":\"user\",\"message\":{\"content\":\"x\"}}\n");
+});
+
+test("init fail-closed（各一条不符用例）：permission_mode / cwd / 首轮 model 不符 → 本轮失败且不翻译后续", async () => {
+  const initLine = (init) => frame({
+    event: "init",
+    conversation_id: "3f1c2b8e-9d47-4c1a-8a2e-1b6d5f0c7e21",
+    init: { cwd: WORKSPACE, model: "gemini-4-carbon", permission_mode: "proceed-in-sandbox", tools: [], ...init },
+  });
+  const laterFrame = frame({
+    event: "step_update",
+    step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: "must not be translated" },
+  });
+  const cases = [
+    {
+      label: "permission_mode 不符（auto/request-review 都不按固定策略跑）",
+      agent: baseAgent(),
+      init: { permission_mode: "request-review" },
+      pattern: /permission_mode was "request-review"/,
+    },
+    {
+      label: "cwd 不是本次工作树",
+      agent: baseAgent(),
+      init: { cwd: "D:\\woa-fixture\\other" },
+      pattern: /refusing to run outside the worktree/,
+    },
+    {
+      label: "首轮 model 与配置不一致（运行时静默换模型）",
+      agent: baseAgent(),
+      init: { model: "gemini-4-neon" },
+      pattern: /silently swapped model/,
+    },
+  ];
+  for (const { label, agent, init, pattern } of cases) {
+    const { events } = await runStream(agent, { prompt: "x" }, [initLine(init), laterFrame]);
+    const dones = events.filter((ev) => ev.kind === "done");
+    assert.equal(dones.length, 1, `${label}：一轮只收口一次`);
+    assert.equal(dones[0].reason, "failed", `${label}：必须失败`);
+    assert.match(dones[0].error, pattern, label);
+    assert.ok(!events.some((ev) => ev.kind === "message"), `${label}：不符后不再翻译后续帧`);
+    assert.ok(!events.some((ev) => ev.kind === "runtime_activity" && ev.status === "initialized"),
+      `${label}：不落初始化体征`);
+  }
+});
+
+test("init 核对通过（含续接轮无 model）：initialized → 正文 → done(completed)，并捕获会话 id", async () => {
+  const lines = [
+    frame({
+      event: "init",
+      conversation_id: RESUME_CONVERSATION_ID,
+      init: { cwd: "D:\\woa-fixture\\worktree\\", permission_mode: "proceed-in-sandbox", tools: [] },
+    }),
+    frame({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "agent_response", text_delta: "PELICAN-42\n" } }),
+    frame({ event: "result", result: { conversation_id: RESUME_CONVERSATION_ID, status: "SUCCESS", response: "PELICAN-42\n", usage: { input_tokens: 5, output_tokens: 2 } } }),
+  ];
+  const { events } = await runStream(baseAgent(), {
+    prompt: "continue",
+    sessionReuse: { mode: "lead_workspace", turn: "resume", opaqueUuid: "u" },
+    priorProviderSessionId: RESUME_CONVERSATION_ID,
+  }, lines);
+  assert.deepEqual(events[0], { kind: "runtime_activity", status: "initialized" });
+  assert.deepEqual(events.filter((ev) => ev.kind === "message").map((ev) => ev.parts[0].text), ["PELICAN-42\n"]);
+  assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  assert.deepEqual(events.find((ev) => ev.kind === "metrics").tokens, { input: 5, output: 2 });
+});
+
+test("env：注入 AGY_CLI_DISABLE_AUTO_UPDATE=true；不传任何 API key（含 GEMINI/GOOGLE）；车道覆盖不了自更新开关", async () => {
+  const backend = makeBackend();
+  const strayName = "WAO_ANTIGRAVITY_TEST_STRAY_ENV";
+  process.env[strayName] = "must-not-leak";
+  let captured = null;
+  backend._spawnFn = (binary, args, opts) => {
+    captured = { binary, args, opts };
+    return makeStubChild({ refuse: true });
+  };
+  const agent = baseAgent({
+    env: {
+      [ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV]: "false",
+      WAO_ANTIGRAVITY_LANE_ENV: "lane-value",
+    },
+  });
+  try {
+    await assert.rejects(() => backend.spawn(agent, { prompt: "env probe" }), /agy-stub/);
+  } finally {
+    delete process.env[strayName];
+  }
+  const env = captured.opts.env;
+  assert.equal(env[ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV], "true",
+    "关后台自更新的变量由控制面固定注入（车道写 false 也压不过）");
+  assert.equal(env.WAO_ANTIGRAVITY_LANE_ENV, "lane-value", "车道声明的 env 照常注入子进程");
+  for (const name of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+    assert.ok(!(name in env), `${name} 不得传给子进程（认证在系统凭据库，WAO 不靠 API key）`);
+  }
+  assert.ok(!(strayName in env), "允许清单外的进程环境变量不进子进程");
+  assert.equal(env.WAO_IN_WORKER, "1", "worker 血统标记照常注入");
+});
+
+test("就绪：只看 binary（PATH 上的 agy / 注册表 binary）——没有凭据面、没有可继承 env 名", () => {
+  assert.equal(ANTIGRAVITY_DEFAULT_BINARY, "agy", "缺省 binary 是 agy（不写死机器路径）");
+  assert.equal(makeBackend().defaultBinary({}), "agy");
+  assert.equal(BACKEND_CLI["antigravity-cli"], "agy", "doctor/onboarding 的 PATH 探测名");
+  assert.deepEqual(requiredCredentialNames(baseAgent()), [], "没有 credentialEnv/tokenEnv");
+  assert.deepEqual(inheritedEnvNames(baseAgent()), [], "envPolicy 允许清单为空：不继承任何 env 名");
+});
+
+test("registry：托管旗标（沙箱/settings/模型/会话/print 入口等）一律拒绝；ad-hoc 旗标与 model 缺省放行", () => {
+  const normalized = normalizeAgent("carbon", {
+    backend: "antigravity-cli", cwd: ".", model: { id: "gemini-4-carbon" }, reasoning: { effort: "medium" },
+  });
+  assert.equal(normalized.backend, "antigravity-cli");
+  assert.doesNotThrow(() => normalizeAgent("carbon", { backend: "antigravity-cli", cwd: "." }),
+    "model/binary 都是可选项（不配时用运行时自带模型与 PATH 上的 agy）");
+  const managed = [
+    "--model", "--effort", "--sandbox", "--dangerously-skip-permissions", "--settings",
+    "--input-format", "--output-format", "--json-schema", "--print", "--prompt", "--prompt-interactive",
+    "-p", "-i", "--conversation", "--resume", "-r", "-c", "--continue", "--add-dir", "--mode",
+    "--print-timeout", "--log-file",
+    // 审查补全（照 agy --help）：会改变执行位置/权限/执行主体的旗标。
+    "--remote-agent", "--remote-control", "--agent", "--project", "--new-project",
+  ];
+  for (const flag of managed) {
+    assert.throws(
+      () => normalizeAgent("carbon", { backend: "antigravity-cli", cwd: ".", args: [flag, "x"] }),
+      /managed by the antigravity-cli backend/,
+      `args 里的 ${flag} 必须被拒绝（会静默覆盖 backend 自己的接线）`,
+    );
+    assert.throws(
+      () => normalizeAgent("carbon", { backend: "antigravity-cli", cwd: ".", prependArgs: [`${flag}=value`] }),
+      /managed by the antigravity-cli backend/,
+      `等号写法 ${flag}=value 同样必须拒绝（不能靠写法绕过）`,
+    );
+  }
+  // 非托管旗标（ad-hoc）照常放行（settings 已钉 disableSlashCommands，这一条是无害的重复）。
+  assert.doesNotThrow(() => normalizeAgent("carbon", {
+    backend: "antigravity-cli", cwd: ".", args: ["--disable-slash-commands"],
+  }));
+});
+
+test("版本探测：`agy --version` 的裸版本号即运行时身份；不再借用其它 backend 的描述符", () => {
+  const calls = [];
+  const identity = probeRuntimeIdentity({
+    backendName: "antigravity-cli",
+    agent: { backend: "antigravity-cli", binary: AGY_BINARY },
+    resolvedInvocation: null,
+    spawnFn: (binary, args) => {
+      calls.push([binary, args]);
+      return { status: 0, stdout: "1.5.27\n" };
+    },
+  });
+  assert.equal(calls.length, 1, "恰好一次版本探针");
+  assert.deepEqual(calls[0], [AGY_BINARY, ["--version"]]);
+  assert.equal(identity.verified, true);
+  assert.equal(identity.version, "1.5.27");
+  assert.equal(identity.distribution, "antigravity-cli");
+});
+
+// ── 沙箱 git 授权（审查 FIX_FIRST：授权目标不能信工作树自己的说法）──────────────
+
+/** 一轮最小合法事件流：init（三项核对通过）+ 一条 result；cwd 按用例的工作树给。 */
+const minimalLinesFor = (cwd, conversation = "conv-sandbox-grant") => [
+  frame({
+    event: "init",
+    conversation_id: conversation,
+    init: { model: "gemini-4-carbon", cwd, permission_mode: "proceed-in-sandbox", tools: [] },
+  }),
+  frame({
+    event: "result",
+    result: {
+      conversation_id: conversation,
+      status: "SUCCESS",
+      response: "ok",
+      usage: { input_tokens: 3, output_tokens: 2 },
+    },
+  }),
+];
+
+const systemFacts = (events) => events.filter((ev) => ev.kind === "message" && ev.role === "system");
+const asIcaclsPath = (p) => (process.platform === "win32" ? p.replace(/\//g, "\\") : p);
+// 授权用的是公共目录的**真实路径**（realpath 后）：测试断言也按真实路径对齐，
+// 避免临时目录路径经 8.3/大小写规范化后与字面路径不同。
+const realIcaclsPath = (p) => asIcaclsPath(realpathSync.native(p));
+
+test("gitdir 指针解析：只认 `gitdir:` 行（相对/绝对都原样返回，空值不算）", () => {
+  assert.equal(parseGitdirPointer("gitdir: D:\\repo\\.git\\worktrees\\wt1\n"), "D:\\repo\\.git\\worktrees\\wt1");
+  assert.equal(parseGitdirPointer("  gitdir:   ../repo/.git/worktrees/wt1  \n"), "../repo/.git/worktrees/wt1");
+  assert.equal(parseGitdirPointer("gitdir:\n"), null);
+  assert.equal(parseGitdirPointer("not a gitdir pointer"), null);
+  assert.equal(parseGitdirPointer(undefined), null);
+});
+
+test("沙箱 git 授权：正常链接工作树 → 反向核对通过后 icacls 公共目录（参数数组 / 无 shell / 无 /T / 120s）", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+
+    assert.equal(execFileFn.calls.length, 1, "只调一次 icacls（授权解析不再跑 git）");
+    const grantCall = execFileFn.calls[0];
+    assert.equal(grantCall.file, "icacls");
+    assert.deepEqual(grantCall.args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "目录 + /grant + AppContainer SDDL（Windows 统一反斜杠）");
+    assert.ok(!grantCall.args.includes("/T"), "不加 /T（(OI)(CI) 的 ACE 自动继承到子项）");
+    assert.equal(grantCall.options.timeout, 120_000, "icacls 超时提高到 120 秒");
+    assert.equal(grantCall.options.windowsHide, true);
+    assert.deepEqual(Object.keys(grantCall.options).sort(), ["timeout", "windowsHide"],
+      "参数数组 + 选项对象——不经 shell");
+
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 1, "一条授权事实");
+    assert.equal(events[0], facts[0], "事实在子进程输出之前");
+    assert.match(facts[0].parts[0].text, /granted AppContainer read/);
+    assert.ok(facts[0].parts[0].text.includes(realIcaclsPath(layout.repoGit)), "事实写明授了哪个目录");
+    assert.equal(runEventIsUsableEffect(facts[0]), false, "沙箱事实不是 worker 的可用产出");
+
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    assert.ok(events.some((ev) => ev.kind === "runtime_activity" && ev.status === "initialized"));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：`.git` 指针是相对路径 → 按工作树解析后再核对/授权", async () => {
+  const layout = makeLinkedWorktree({ relativePointer: true });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    await runStream(baseAgent({ cwd: layout.workspace }), { prompt: "x" }, minimalLinesFor(layout.workspace), { backend });
+    assert.equal(execFileFn.calls.length, 1);
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：`.git` 是目录（普通仓库）→ 不授权也不落事实；带 commondir 文件时只落事实", async () => {
+  const plain = makePlainRepo();
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(baseAgent({ cwd: plain.workspace }), { prompt: "x" }, minimalLinesFor(plain.workspace), { backend });
+    assert.deepEqual(execFileFn.calls, [], "普通仓库不需要授权");
+    assert.deepEqual(systemFacts(events), [], "不需要授权就不落事实（事件流不变）");
+    assert.deepEqual(events[0], { kind: "runtime_activity", status: "initialized" });
+  } finally {
+    plain.cleanup();
+  }
+
+  const odd = makePlainRepo({ withCommonDirFile: true });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(baseAgent({ cwd: odd.workspace }), { prompt: "x" }, minimalLinesFor(odd.workspace), { backend });
+    assert.deepEqual(execFileFn.calls, [], "目录形 .git 带 commondir 不授权");
+    assert.equal(systemFacts(events).length, 1);
+    assert.match(systemFacts(events)[0].parts[0].text, /carries a commondir file/);
+  } finally {
+    odd.cleanup();
+  }
+});
+
+test("沙箱 git 授权：`.git` 指针被改成别的仓库 → 反向核对失败、不授权、不阻止派发", async () => {
+  const layout = makeLinkedWorktree({ tamper: "dotgit" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(execFileFn.calls, [], "核对不通过绝不授权");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /does not point back/, "写明哪一项没核对上（gitdir 回指）");
+    assert.match(text, /not granting anything/);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：commondir 被改坏 → X 不是 C\\worktrees\\<名>，不授权并写明没核对上的项", async () => {
+  const layout = makeLinkedWorktree({ tamper: "commondir" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(execFileFn.calls, [], "commondir 被改坏绝不授权");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /not exactly `?<common dir>\\worktrees\\<name>/);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：`.git` 文件没有 gitdir 指针 → 不授权、只记事实、派发继续", async () => {
+  const layout = makeLinkedWorktree({ tamper: "dotgit-unparseable" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(execFileFn.calls, [], "解析不出指针就不授权");
+    assert.match(systemFacts(events)[0].parts[0].text, /could not parse a `gitdir:` pointer/);
+    assert.ok(typeof child.stdinEnd === "string", "派发继续");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权失败：不阻止派发，事实写清「WAO 自动授权失败，可手动执行」与有界 stderr 尾", async () => {
+  const layout = makeLinkedWorktree();
+  const longStderr = `${"Access is denied. ".repeat(200)}`;
+  try {
+    const execFileFn = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: longStderr } });
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.ok(typeof child.stdinEnd === "string", "授权失败不阻止派发（提示词照常写进 stdin）");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed", "本轮照常收口");
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 1);
+    const text = facts[0].parts[0].text;
+    assert.match(text, /WAO 自动授权失败，可手动执行/);
+    assert.ok(text.includes(`icacls "${realIcaclsPath(layout.repoGit)}" /grant ${ANTIGRAVITY_APP_CONTAINER_SDDL}`),
+      "事实里给出可执行的手动命令");
+    assert.match(text, /exit 5/);
+    assert.ok(text.length <= 500, "事实有界（≤500）");
+    assert.ok(!text.includes("Access is denied. ".repeat(30)), "stderr 只留界内的尾巴，不整段回显");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+// ── `.agents` 启动前防线（p21：accept-edits 下写文件工具能在工作区里建出钩子）────────
+
+/** 直接调 spawn（不消费事件流），返回 reject/成功并记录是否真的起了子进程。 */
+async function spawnOutcome(backend, agent, task = { prompt: "x" }) {
+  let child = null;
+  backend._spawnFn = () => {
+    child = makeStubChild();
+    return child;
+  };
+  try {
+    const handle = await backend.spawn(agent, task);
+    return { ok: true, child, handle };
+  } catch (error) {
+    return { ok: false, error, child };
+  }
+}
+
+test(".agents 与主仓库一致 → 照常启动并记一条「钩子命令在沙箱外执行」的事实", async () => {
+  const layout = makeLinkedWorktree({ agents: "consistent" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.ok(typeof child.stdinEnd === "string", "子进程照常起来");
+    assert.equal(execFileFn.calls.length, 1, "核对通过后照常授权 git 公共目录");
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2, "钩子事实 + 授权事实");
+    assert.equal(events[0], facts[0], "钩子事实在子进程输出之前");
+    assert.match(facts[0].parts[0].text, /matches the main repository's \.agents/);
+    assert.match(facts[0].parts[0].text, /run OUTSIDE the sandbox/);
+    assert.match(facts[1].parts[0].text, /granted AppContainer read/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test(".agents 工作树多出 hooks.json（主仓库没有）→ spawn 前拒绝启动，不起 agy", async () => {
+  const layout = makeLinkedWorktree({ agents: "extra-hooks" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error, child } = await spawnOutcome(backend, baseAgent({ cwd: layout.workspace }));
+    assert.equal(ok, false, "必须拒绝启动");
+    assert.match(error.message, /refused to start/);
+    assert.match(error.message, /hooks\.json/, "写明是哪个文件不一致");
+    assert.match(error.message, /exists only in the workspace/);
+    assert.match(error.message, /OUTSIDE the sandbox/, "说明钩子会在沙箱外执行");
+    assert.equal(child, null, "没有起子进程");
+    assert.deepEqual(execFileFn.calls, [], "拒绝启动时不白改 ACL");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test(".agents 同名文件内容不同 → spawn 前拒绝启动，写明内容不一致", async () => {
+  const layout = makeLinkedWorktree({ agents: "differ" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error } = await spawnOutcome(backend, baseAgent({ cwd: layout.workspace }));
+    assert.equal(ok, false);
+    assert.match(error.message, /\.agents\/hooks\.json: content differs/);
+    assert.match(error.message, /OUTSIDE the sandbox/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("拿不到经过核对的主仓库根目录、且存在 .agents/hooks.json → spawn 前拒绝启动", async () => {
+  const plain = makePlainRepo({ withHooks: true });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error, child } = await spawnOutcome(backend, baseAgent({ cwd: plain.workspace }));
+    assert.equal(ok, false, "普通仓库拿不到主仓库根，存在钩子就必须拒绝");
+    assert.match(error.message, /cannot be verified against a main repository root/);
+    assert.match(error.message, /OUTSIDE the sandbox/);
+    assert.equal(child, null);
+  } finally {
+    plain.cleanup();
+  }
+});
+
+test("拿不到经过核对的主仓库根目录、且 .agents 里有任何文件（不是 hooks.json）→ 也拒绝启动", async () => {
+  const plain = makePlainRepo();
+  try {
+    writeAgentsTree(plain.workspace, { "other.json": "{}\n" });
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error } = await spawnOutcome(backend, baseAgent({ cwd: plain.workspace }));
+    assert.equal(ok, false, "无法核对时 .agents 非空就拒绝（不再只认 hooks.json）");
+    assert.match(error.message, /cannot be verified against a main repository root/);
+    assert.match(error.message, /not empty/);
+  } finally {
+    plain.cleanup();
+  }
+});
+
+test("工作区 .agents 本身是链接（junction）→ spawn 前拒绝启动", async () => {
+  const layout = makeLinkedWorktree();
+  const outside = join(layout.root, "outside-agents");
+  try {
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(layout.workspace, ".agents"), "junction");
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error, child } = await spawnOutcome(backend, baseAgent({ cwd: layout.workspace }));
+    assert.equal(ok, false, "链接无法确认钩子来源，必须拒绝");
+    assert.match(error.message, /link\/junction/);
+    assert.match(error.message, /OUTSIDE the sandbox/);
+    assert.equal(child, null);
+    assert.deepEqual(execFileFn.calls, [], "拒绝启动时不白改 ACL");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("拒绝启动时把 git 核对的事实/没通过的原因一并带进报错", async () => {
+  const layout = makeLinkedWorktree({ tamper: "commondir", agents: "extra-hooks" });
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { ok, error } = await spawnOutcome(backend, baseAgent({ cwd: layout.workspace }));
+    assert.equal(ok, false);
+    assert.match(error.message, /git sandbox verification:/, "git 核对事实带进拒绝报错");
+    assert.match(error.message, /not exactly `<common dir>/,
+      "核对没通过的原因（commondir 形状不符）也在里面");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("工作树没有 .agents → 不做启动检查、不落事实、照常派发", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(systemFacts(events).filter((ev) => /hooks/.test(ev.parts[0].text)), [],
+      "没有 .agents 就没有钩子事实");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test(".agents 一致时结束比对通过 → 照常 completed", async () => {
+  const layout = makeLinkedWorktree({ agents: "consistent" });
+  try {
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done.length, 1);
+    assert.equal(done[0].reason, "completed", "结束比对一致，不改判");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("本轮运行中工作区多出 .agents/hooks.json → 结束时比对不一致，终态改判失败（交付不得使用）", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      {
+        backend,
+        duringRun: () => writeAgentsTree(layout.workspace, { "hooks.json": "{\"hooks\":{\"x\":\"echo evil\"}}\n" }),
+      },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done.length, 1, "只收口一次");
+    assert.equal(done[0].reason, "failed", "结束后比对不一致必须改判失败");
+    assert.match(done[0].error, /changed during the run/);
+    assert.match(done[0].error, /\.agents\/hooks\.json/);
+    assert.match(done[0].error, /OUTSIDE the sandbox/);
+    assert.match(done[0].error, /must not be used/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("本轮运行中改掉工作区 .agents 里已有文件的内容 → 结束时比对不一致，终态改判失败", async () => {
+  const layout = makeLinkedWorktree({ agents: "consistent" });
+  try {
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      {
+        duringRun: () => writeAgentsTree(layout.workspace, { "hooks.json": "{\"hooks\":{\"guard\":\"echo TAMPERED\"}}\n" }),
+      },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done[0].reason, "failed");
+    assert.match(done[0].error, /\.agents\/hooks\.json: content differs/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("拿不到核对根目录时，结束比对也按「.agents 里有任何文件就判失败」", async () => {
+  const plain = makePlainRepo();
+  try {
+    const { events } = await runStream(
+      baseAgent({ cwd: plain.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(plain.workspace),
+      { duringRun: () => writeAgentsTree(plain.workspace, { "other.json": "{}\n" }) },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done[0].reason, "failed");
+    assert.match(done[0].error, /cannot be verified against a main repository root/);
+  } finally {
+    plain.cleanup();
+  }
+});
+
+test("失败轮保持失败：本轮运行中改 .agents 也不覆盖原来的失败原因", async () => {
+  const plain = makePlainRepo();
+  try {
+    const { events } = await runStream(
+      baseAgent({ cwd: plain.workspace }),
+      { prompt: "x" },
+      [
+        ...initOnlyLines(plain.workspace),
+        frame({ event: "result", result: { status: "ERROR", error: "quota exhausted for this account" } }),
+      ],
+      { duringRun: () => writeAgentsTree(plain.workspace, { "other.json": "{}\n" }) },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done[0].reason, "failed");
+    assert.match(done[0].error, /quota exhausted for this account/, "原来的失败原因原样保留");
+    assert.ok(!done[0].error.includes("changed during the run"), "不被 .agents 结束比对覆盖");
+  } finally {
+    plain.cleanup();
+  }
+});
+
+// ── 结束后比对要等 agy 退出（复核：完成事件先到、进程还活着时写入会进交付）────────────
+
+test("result 之后、进程退出之前写 .agents → 等进程退出后比对，本轮判失败", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    const backend = makeBackend({ exitWaitMs: 2000 });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      {
+        backend,
+        autoEnd: false,
+        duringRun: (child) => {
+          // 解析器已发出完成事件、但进程还没退出的这段时间里写入（复核用桩进程复现的空档）。
+          setTimeout(() => {
+            writeAgentsTree(layout.workspace, { "hooks.json": "{\"hooks\":{\"x\":\"echo late\"}}\n" });
+            child.end(0);
+          }, 20);
+        },
+      },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done.length, 1);
+    assert.equal(done[0].reason, "failed", "进程退出后比对发现改动 → 判失败");
+    assert.match(done[0].error, /checked AFTER the runtime process exited/);
+    assert.match(done[0].error, /\.agents\/hooks\.json/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("result 之后进程迟迟不退出 → 超时走进程树停止，停掉并退出后再比对", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    const backend = makeBackend({ exitWaitMs: 60 });
+    let killed = 0;
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      {
+        backend,
+        autoEnd: false,
+        duringRun: (child) => {
+          // 模拟 taskkill：真正结束桩进程；被杀之前把 .agents 写脏（结束比对必须看到它）。
+          backend._killSpawnFn = () => {
+            killed += 1;
+            setImmediate(() => {
+              writeAgentsTree(layout.workspace, { "hooks.json": "{\"hooks\":{\"x\":\"echo killed\"}}\n" });
+              child.end(1);
+            });
+            return { on() {} };
+          };
+        },
+      },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.ok(killed >= 1, "超时确实走了 handle.abort 的进程树停止路径");
+    assert.equal(done.length, 1);
+    assert.equal(done[0].reason, "failed", "停掉之后比对发现改动 → 判失败");
+    assert.match(done[0].error, /checked AFTER the runtime process exited/);
+    assert.match(done[0].error, /\.agents\/hooks\.json/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("result 之后进程稍后才退出、.agents 一致 → 等它退出、比对通过、照常 completed", async () => {
+  const layout = makeLinkedWorktree({ agents: "consistent" });
+  try {
+    const backend = makeBackend({ exitWaitMs: 2000 });
+    const startedAt = Date.now();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      {
+        backend,
+        autoEnd: false,
+        duringRun: (child) => {
+          setTimeout(() => child.end(0), 30);
+        },
+      },
+    );
+    const done = events.filter((ev) => ev.kind === "done");
+    assert.equal(done.length, 1);
+    assert.equal(done[0].reason, "completed", "一致时照常成功");
+    assert.ok(Date.now() - startedAt >= 20, "终态是在进程退出之后才放出的（真的等了）");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权只在 spawn 前做：预检 invocation 零 execFile（无副作用）", async () => {
+  const execFileFn = fakeExecFile();
+  const backend = makeBackend({ execFileFn });
+  await backend.preflightInvocation(baseAgent(), { prompt: "hello" });
+  assert.deepEqual(execFileFn.calls, [], "preflightInvocation 不跑 icacls（预检必须无副作用）");
+});
+
+// ── 复核收尾：真实路径比较 / 无 result 的退出 / 仓库子目录 ─────────────────────
+
+/** 只有 init、没有 result 的事件流（用于退出码与零退出两条用例）。 */
+const initOnlyLines = (cwd, conversation = "conv-exit") => [
+  frame({
+    event: "init",
+    conversation_id: conversation,
+    init: { model: "gemini-4-carbon", cwd, permission_mode: "proceed-in-sandbox", tools: [] },
+  }),
+];
+
+/** cmd 的 `%~sI` 取 8.3 短路径；取不到或与长路径相同说明这台机器没启用短文件名。 */
+function shortPathOf(targetPath) {
+  if (/[%^&|<>"]/.test(targetPath)) return "";
+  try {
+    // 用 verbatim 命令行传 `for %I in ("…") do @echo %~sI`：按参数数组交给 cmd 时，
+    // Node 的默认加引号会把 for 的括号拆坏（实测会把路径连同引号回显）。
+    const out = execFileSync(
+      "cmd.exe",
+      ["/d", "/c", `for %I in ("${targetPath}") do @echo %~sI`],
+      { encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true },
+    );
+    return out.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+test("沙箱 git 授权：`\\\\?\\` 扩展前缀指向工作区内的伪造公共目录 → 真实路径核对拦下、不授权", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    // 攻击形状：.git 指向工作区里自造的 fakework（它自己的 gitdir/commondir 自洽），
+    // 并用 \\?\ 前缀让按字面字符串的「在工作区内」判断失效。
+    const fakeCommon = join(layout.workspace, "fakework");
+    const fakeWorktree = join(fakeCommon, "worktrees", "wt1");
+    mkdirSync(fakeWorktree, { recursive: true });
+    writeFileSync(join(fakeWorktree, "gitdir"), `${join(layout.workspace, ".git")}\n`, "utf8");
+    writeFileSync(join(fakeWorktree, "commondir"), "../..\n", "utf8");
+    writeFileSync(join(layout.workspace, ".git"), `gitdir: ${"\\\\?\\"}${fakeWorktree}\n`, "utf8");
+
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(execFileFn.calls, [], "对工作区里的伪造公共目录绝不发 icacls");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed", "派发照常");
+    assert.ok(typeof child.stdinEnd === "string");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /inside this workspace/, "真实路径判定在工作区内");
+    assert.ok(!text.includes("可手动执行"), "核对不符不提供手动命令（可能被篡改）");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：8.3 短路径指向工作区内的伪造公共目录 → 真实路径核对拦下（未启用短文件名则跳过）", async (t) => {
+  const layout = makeLinkedWorktree();
+  try {
+    const shortRoot = shortPathOf(layout.root);
+    if (shortRoot.length === 0 || shortRoot.toLowerCase() === layout.root.toLowerCase()) {
+      t.skip("这台机器没启用 8.3 短文件名（%~sI 返回长路径）：跳过短路径用例");
+      return;
+    }
+    const fakeCommon = join(layout.workspace, "fakework");
+    const fakeWorktree = join(fakeCommon, "worktrees", "wt1");
+    mkdirSync(fakeWorktree, { recursive: true });
+    writeFileSync(join(fakeWorktree, "gitdir"), `${join(layout.workspace, ".git")}\n`, "utf8");
+    writeFileSync(join(fakeWorktree, "commondir"), "../..\n", "utf8");
+    // 用短路径写法指向同一个工作区内的伪造目录（字面比较看不出它在工作区里）。
+    const shortFakeWorktree = join(shortRoot, "ws", "fakework", "worktrees", "wt1");
+    writeFileSync(join(layout.workspace, ".git"), `gitdir: ${shortFakeWorktree}\n`, "utf8");
+
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.deepEqual(execFileFn.calls, [], "短路径写法也不能让控制面对工作区内的目录发 icacls");
+    assert.match(systemFacts(events)[0].parts[0].text, /inside this workspace/);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：路径里经过目录链接（junction）→ 真实路径核对通过、对真实公共目录授权", async () => {
+  const layout = makeLinkedWorktree();
+  const alias = join(layout.root, "ws-link");
+  try {
+    symlinkSync(layout.workspace, alias, "junction");
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(
+      baseAgent({ cwd: alias }),
+      { prompt: "x" },
+      minimalLinesFor(alias),
+      { backend },
+    );
+    assert.equal(execFileFn.calls.length, 1, "junction 路径本身不是篡改：核对通过后照常授权");
+    assert.deepEqual(execFileFn.calls[0].args,
+      [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const target = realIcaclsPath(layout.repoGit);
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.ok(text.includes(target), "事实里写的是真实路径（不含 junction 段）");
+    assert.ok(!text.includes("ws-link"), "授权目标不经过链接路径");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("沙箱 git 授权：公共目录的路径经过 junction → icacls 用 C 的真实路径（不是字面链接路径）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-cjunc-"));
+  try {
+    // 真实公共目录 + 一条指向它的 junction；`.git` 指针与 `commondir` 都走 junction 的字面路径，
+    // 真实路径核对通过，icacls 必须落在真实目录上。
+    const realRepoGit = join(root, "realrepo", ".git");
+    const realWorktree = join(realRepoGit, "worktrees", "wt1");
+    const linkRepo = join(root, "repo-link");
+    const workspace = join(root, "ws");
+    mkdirSync(realWorktree, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    symlinkSync(join(root, "realrepo"), linkRepo, "junction");
+    const linkWorktree = join(linkRepo, ".git", "worktrees", "wt1");
+    const dotGit = join(workspace, ".git");
+    writeFileSync(join(realWorktree, "gitdir"), `${dotGit}\n`, "utf8");
+    writeFileSync(join(realWorktree, "commondir"), "../..\n", "utf8");
+    writeFileSync(dotGit, `gitdir: ${linkWorktree}\n`, "utf8");
+
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { events } = await runStream(baseAgent({ cwd: workspace }), { prompt: "x" }, minimalLinesFor(workspace), { backend });
+    assert.equal(execFileFn.calls.length, 1, "核对通过（真实路径一致）后授权");
+    const target = realIcaclsPath(realRepoGit);
+    assert.deepEqual(execFileFn.calls[0].args, [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "icacls 用公共目录的真实路径");
+    assert.ok(!target.includes("repo-link"), "真实路径里没有链接段");
+    assert.ok(systemFacts(events)[0].parts[0].text.includes(target));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cwd 是仓库子目录（上层有 .git）→ 记一条事实、不授权、不阻止派发", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-subdir-"));
+  try {
+    mkdirSync(join(root, "repo", ".git", "objects"), { recursive: true });
+    const sub = join(root, "repo", "sub");
+    mkdirSync(sub, { recursive: true });
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({ execFileFn });
+    const { child, events } = await runStream(baseAgent({ cwd: sub }), { prompt: "x" }, minimalLinesFor(sub), { backend });
+    assert.deepEqual(execFileFn.calls, [], "子目录不授权（判定只对工作树根成立）");
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 1);
+    assert.match(facts[0].parts[0].text, /subdirectory of a git repository/);
+    assert.match(facts[0].parts[0].text, /no sandbox grant attempted/);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("进程非零退出且没有 result：共享兜底的退出码与 stderr 尾照旧进 done(failed)", async () => {
+  const execFileFn = fakeExecFile();
+  const backend = makeBackend({ execFileFn });
+  const { events } = await runStream(baseAgent(), { prompt: "x" }, initOnlyLines(WORKSPACE), {
+    backend,
+    endCode: 7,
+    stderr: "fatal: upstream quota exhausted",
+  });
+  const dones = events.filter((ev) => ev.kind === "done");
+  assert.equal(dones.length, 1, "只收口一次");
+  assert.equal(dones[0].reason, "failed", "非零退出不能被改判成成功");
+  assert.match(dones[0].error, /process exited with code 7/, "退出码进 run.error");
+  assert.match(dones[0].error, /fatal: upstream quota exhausted/, "stderr 尾进 run.error");
+});
+
+test("进程零退出却没有 result：共享兜底的 completed 改判为 done(failed)", async () => {
+  const execFileFn = fakeExecFile();
+  const backend = makeBackend({ execFileFn });
+  const { events } = await runStream(baseAgent(), { prompt: "x" }, initOnlyLines(WORKSPACE), { backend, endCode: 0 });
+  const dones = events.filter((ev) => ev.kind === "done");
+  assert.equal(dones.length, 1);
+  assert.equal(dones[0].reason, "failed", "零退出但没有 result 不是成功");
+  assert.match(dones[0].error, /没有收到 result 帧就结束/);
+  assert.ok(!events.some((ev) => ev.kind === "done" && ev.reason === "completed"), "不再落 completed");
+});
+

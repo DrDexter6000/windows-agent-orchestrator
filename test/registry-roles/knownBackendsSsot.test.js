@@ -3,7 +3,7 @@
 // TD-161 钉住测试：backend 闭集 SSOT 常量 + unknown-backend 报错文案。
 //
 // 三根钉：
-//   1. 常量内容钉：KNOWN_BACKENDS 恰为五成员且冻结（成员增减只能经 Owner
+//   1. 常量内容钉：KNOWN_BACKENDS 恰为七成员且冻结（成员增减只能经 Owner
 //      决定进入，且进入时本文件与文案钉会一起被审视——kimi-code 与
 //      deepseek-harness 已按决定 0123 退役出闭集）。
 //   2. 报错文案钉：unknown-backend 错误逐名列出闭集全部成员 + "Owner decision"
@@ -20,7 +20,7 @@ import { normalizeAgent, KNOWN_BACKENDS } from "../../src/registry.js";
 
 const COMMANDS_REGISTRY_URL = new URL("../../src/commands/registry.js", import.meta.url);
 
-test("TD-161: KNOWN_BACKENDS SSOT 恰为六成员且冻结", () => {
+test("TD-161: KNOWN_BACKENDS SSOT 恰为七成员且冻结", () => {
   assert.deepEqual(KNOWN_BACKENDS, [
     "claude-code", "codex",
     // DSH ACP 集成面——ADR-0031。
@@ -34,6 +34,9 @@ test("TD-161: KNOWN_BACKENDS SSOT 恰为六成员且冻结", () => {
     // minimax-code（进程式 CLI，MiniMax 官方「MiniMax Code」）
     // ——闭集扩员经 Owner 批准（第 251 批）。
     "minimax-code",
+    // antigravity-cli（进程式 CLI，Google Antigravity 官方命令行 `agy`，单个 exe）
+    // ——闭集扩员经 Owner 批准（第 252 批）。
+    "antigravity-cli",
   ]);
   assert.ok(Object.isFrozen(KNOWN_BACKENDS), "闭集必须冻结（防运行期漂移）");
 });

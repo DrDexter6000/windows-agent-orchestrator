@@ -462,6 +462,7 @@ test("152 真实数据：Owner 规则在条数与总字数预算内；四条车�
     "DeepSeek API 余额": ["deepseek-pro", "deepseek-flash"],
     "Claude 订阅": ["opus", "fable", "sonnet"],
     "MiniMax 国内站 M Plan 每周额度": ["minimax"],
+    "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）": ["carbon", "neon", "hydrogen"],
   }, "额度池分组（池内=声明序）");
   // 真实投影零 notices；此刻计算可用（用真实当前时钟跑一次，只验形状）。
   const proj = projectLaneProfiles({ lanesDoc, traitsResult: r });

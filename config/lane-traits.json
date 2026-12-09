@@ -695,6 +695,156 @@
         "source": "package（mcode 0.8.7 自带模型配置：输入支持 text、image、video）"
       },
       "effortNote": "effort 经 --effort 下发（档位由上游按模型广告的档位校验；mcode 0.8.7 自带模型配置的 effortOptions 是 low/medium/high/xhigh/max/default，最高档 max）；按 Owner 12-09 定用最高档 max"
+    },
+    "carbon": {
+      "ratings": {
+        "research": {
+          "stars": null,
+          "basis": null
+        },
+        "code": {
+          "stars": null,
+          "basis": null
+        },
+        "review": {
+          "stars": null,
+          "basis": null
+        },
+        "design": {
+          "stars": null,
+          "basis": null
+        },
+        "longHorizon": {
+          "stars": null,
+          "basis": null
+        },
+        "writing": {
+          "stars": null,
+          "basis": null
+        },
+        "visual": {
+          "stars": null,
+          "basis": null
+        }
+      },
+      "ratedAgainst": null,
+      "costTier": 5,
+      "cost": "成本档由 Owner 定（相对档 5）；计费口径待补",
+      "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
+      "caveats": [
+        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+      ],
+      "contextWindow": {
+        "tokens": 512000,
+        "source": "official（Gemini 4 系官方上下文 512000；该型号未单独核实）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": false,
+        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+      },
+      "effortNote": "effort 经 --effort 下发（medium）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；本型号的广告档位只有 low/medium/high"
+    },
+    "neon": {
+      "ratings": {
+        "research": {
+          "stars": null,
+          "basis": null
+        },
+        "code": {
+          "stars": null,
+          "basis": null
+        },
+        "review": {
+          "stars": null,
+          "basis": null
+        },
+        "design": {
+          "stars": null,
+          "basis": null
+        },
+        "longHorizon": {
+          "stars": null,
+          "basis": null
+        },
+        "writing": {
+          "stars": null,
+          "basis": null
+        },
+        "visual": {
+          "stars": null,
+          "basis": null
+        }
+      },
+      "ratedAgainst": null,
+      "costTier": 4,
+      "cost": "成本档由 Owner 定（相对档 4）；计费口径待补",
+      "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
+      "caveats": [
+        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+      ],
+      "contextWindow": {
+        "tokens": 512000,
+        "source": "official（Gemini 4 Neon 上下文 512000）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": false,
+        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+      },
+      "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
+    },
+    "hydrogen": {
+      "ratings": {
+        "research": {
+          "stars": null,
+          "basis": null
+        },
+        "code": {
+          "stars": null,
+          "basis": null
+        },
+        "review": {
+          "stars": null,
+          "basis": null
+        },
+        "design": {
+          "stars": null,
+          "basis": null
+        },
+        "longHorizon": {
+          "stars": null,
+          "basis": null
+        },
+        "writing": {
+          "stars": null,
+          "basis": null
+        },
+        "visual": {
+          "stars": null,
+          "basis": null
+        }
+      },
+      "ratedAgainst": null,
+      "costTier": 2.5,
+      "cost": "成本档由 Owner 定（相对档 2.5）；计费口径待补",
+      "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
+      "caveats": [
+        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+      ],
+      "contextWindow": {
+        "tokens": 512000,
+        "source": "official（Gemini 4 系官方上下文 512000；该型号未单独核实）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": false,
+        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+      },
+      "effortNote": "effort 经 --effort 下发（xhigh）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     }
   }
 }

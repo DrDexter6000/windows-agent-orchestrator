@@ -1,0 +1,607 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, resolve, sep } from "node:path";
+
+import { LineStreamParser } from "./lineStream.js";
+import {
+  messageEvent,
+  doneEvent,
+  metricsEvent,
+  commandEvent,
+  fileWrittenEvent,
+  writeIntentEvent,
+  toolResultEvent,
+  runtimeActivityEvent,
+  WRITE_INTENT_CORRELATION_STATUS,
+} from "../../runEvent.js";
+
+// Google Antigravity 官方 CLI（`agy` 1.5.27，单个 exe）`--output-format stream-json`
+// 的解析器。每行一个 JSON，顶层字段 `event` ∈ init | step_update | result，负载在
+// 同名字段下（fixture = 2026-12-09 本机只读探针的精简件，写在
+// test/fixtures/antigravity-cli/，绝对路径换成占位路径）：
+//   - init：首行。`init.permission_mode` / `init.cwd` / `init.model`（续接轮无 model）。
+//     本解析器按后端注入的期望值 fail-closed 核对（见构造参数），不符即 done(failed)
+//     并停止继续翻译——控制面在终态清理时杀掉仍在跑的进程。
+//   - step_update：`step_index` + `state`(ACTIVE|DONE|ERROR) + `step_type`
+//     (user_input|system_message|agent_response|tool|checkpoint|…)。
+//   - result：本轮终态。status SUCCESS 且没有 denied_actions 才是成功；有
+//     denied_actions 一律失败（headless 模式下被拒后整轮立即结束——那是 harness
+//     拦截，不是 worker 把活干完了）。
+//
+// 翻译规则：
+//   init                                     → runtime_activity("initialized")（核对通过时）
+//   step_update step_type=agent_response    → text_delta 按步累积；步 DONE 落一条 assistant
+//                                               message；result.response 是权威正文，若与最后
+//                                               一条消息不同再补一条（增量不完整时以它为准）
+//   step_update tool_name=<写类工具>         → ACTIVE 发 write_intent（路径取
+//                                             tool_info.parameters 的 Path / TargetFile /
+//                                             AbsolutePath，原样下发——工作树解析由控制面做，
+//                                             解析器不拼路径）；**DONE 先缓存**，等 result 再决定：
+//                                             result 没有 denied_actions 才发 file_written
+//                                             （同一 toolCallId）；被拒轮（denied_actions 非空）
+//                                             发 isError 的 tool_result 收口意图——p16 实测
+//                                             被拒的写入步骤 state 仍是 DONE，DONE 不代表写成。
+//                                             ERROR 立即发 isError 的 tool_result 收口
+//                                             **任何写类工具的目标落在 `<cwd>\.agents` 下 →
+//                                             立即 done(failed)**（p21：accept-edits 下能建出
+//                                             工作区钩子，钩子下一轮在沙箱外执行）。这只是
+//                                             **尽早停下**，不承担兜底——权威判定是后端每轮
+//                                             启动前/结束后的 `.agents` 与主仓库比对（见
+//                                             src/backends/antigravityCli.js 文件头第 9 条）。
+//   step_update tool_name=run_command       → DONE 发 command（退出码从 output 文本
+//                                             `Command exited with code N.` 取；ERROR 发
+//                                             isError 的 tool_result）；命令文本取
+//                                             tool_info.parameters.CommandLine
+//   result                                  → (缓存的写入事实) + metrics(usage) + done(completed|failed)
+//   未知 event / step_type / 工具名 / 非 JSON 行 → 安全跳过（只作有界 streaming 采样）
+//
+// fail-closed 收口（审查补全；无 result 的退出由后端在 handle.events 包装里改判，见
+// src/backends/antigravityCli.js 文件头第 10 条——不能在这里先发终态，否则共享进程兜底
+// 的退出码/stderr 尾永远进不了 run.error）：
+//   - init 核对通过之前收到 step_update → 立即失败；
+//   - init 核对通过之前收到 result：status 非 SUCCESS 的照旧按原话失败（p5 的配置错误形态），
+//     status SUCCESS 的直接按「没有 init 就报成功」失败。
+//
+// 工具调用没有 wire 侧 id：`step_index` 在同一轮内唯一且 ACTIVE/DONE/ERROR 三态相同
+// （探针实证），故以 `antigravity-step-<step_index>` 作同一工具步的关联键（不是伪造的
+// provider id，只是本运行内的机械关联；缺 index 时如实标缺 id，由隔离门 fail-closed）。
+//
+// 已知缺口（如实登记在 factory.js CAPABILITY_NOTES 的 antigravity-cli enforcesWriteSandbox
+// 项）：`write_to_file` / `replace_file_content` / `multi_replace_file_content` / `sed_file` /
+// `notebook_edit` 只在 init.tools 清单里见过，没有调用样本——按 Path/TargetFile/AbsolutePath
+// 三个键兜底映射，参数形状未经实测；这三个键都没有的工具步拿不到路径，隔离门看不到它。
+const WRITE_TOOLS = new Set([
+  "write_file",
+  "edit_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "sed_file",
+  "notebook_edit",
+]);
+// 写类工具的路径键（按序取第一个非空值；Path 是探针实证的形状，另两个是兜底）。
+const WRITE_PATH_KEYS = Object.freeze(["Path", "TargetFile", "AbsolutePath"]);
+const COMMAND_TOOL = "run_command";
+// agy 的工作区配置目录：其中的钩子命令在**沙箱外**执行（p14/p21）。worker 写这里等于在
+// 下一轮制造沙箱外执行路径——任何写类工具的目标落在这下面，本轮立即失败。
+const WORKSPACE_AGENTS_DIR = ".agents";
+const DOT_AGENTS_VIOLATION_PREFIX =
+  "antigravity-cli: worker wrote the agy workspace config under .agents "
+  + "(其中的钩子会在沙箱外执行) — refusing the turn";
+const MAX_PENDING_WRITE_INTENTS = 256;
+const STREAM_ACTIVITY_SAMPLE_INTERVAL = 32;
+const UNKNOWN_TOOL_CALL_ID = "unknown";
+// denied_actions / 失败原话的回显上界（provider 文本不可信，只留一段可辨片段）。
+const MAX_ECHO_CHARS = 200;
+// 失败原话给得更宽：诊断的容量信号（额度/限流原文）可能靠后，截太早会把它切掉。
+const MAX_FAILURE_TEXT_CHARS = 1000;
+const MAX_DENIED_ACTION_LABELS = 5;
+const FAILED_TURN_FALLBACK = "antigravity-cli turn failed";
+const WRITE_FAILED_TEXT = "write tool call did not complete";
+const WRITE_DENIED_TEXT = "write step ended DONE but the harness auto-denied it (写入步骤的 DONE 不代表写成)";
+const COMMAND_FAILED_TEXT = "command tool call did not complete";
+const RESULT_STATUS_UNKNOWN = "UNKNOWN";
+const PREMATURE_STEP_FAILURE = "antigravity-cli received a step_update before the init event was verified (fail-closed)";
+const PREMATURE_RESULT_FAILURE = "antigravity-cli reported SUCCESS before the init event was verified (fail-closed)";
+
+// 后端固定 settings 的 toolPermission 值；init.permission_mode 必须回显它，否则本轮
+// 不按约定的沙箱/权限策略在跑（fail-closed，不继续）。
+export const ANTIGRAVITY_PERMISSION_MODE = "proceed-in-sandbox";
+
+function isNonBlankString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function echoed(value, max = MAX_ECHO_CHARS) {
+  if (!isNonBlankString(value)) return null;
+  const text = value.replace(/\r\n/g, "\n").trim();
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function numberOrUndefined(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * 归一化给 `.agents` 判断用的路径（见文件头「尽早停下」）：
+ *   - 先把正斜杠写成反斜杠，再剥 DOS 设备前缀（`\\?\` / `\\.\`；`//?/`、`//./` 也因此覆盖）；
+ *   - 逐段去掉末尾的点与空格（Windows 会忽略它们：`.agents.\`、`.agents ` 都指向 `.agents`）。
+ * 只覆盖这几种写法；其余写法由后端启动前/结束后的 `.agents` 比对兜底。
+ */
+function stripDosDevicePrefix(value) {
+  if (typeof value !== "string") return value;
+  const withBackslashes = process.platform === "win32" ? value.replace(/\//g, "\\") : value;
+  return withBackslashes.replace(/^(?:\\\\\?\\|\\\\.\\)/, "");
+}
+
+/** 逐段去掉末尾的点与空格（`.` 和 `..` 段保持原样）。 */
+function stripTrailingDotsPerSegment(value) {
+  if (typeof value !== "string") return value;
+  return value
+    .split(/[\\/]/)
+    .map((segment) => {
+      const trimmed = segment.replace(/[. ]+$/g, "");
+      return trimmed.length === 0 ? segment : trimmed;
+    })
+    .join("\\");
+}
+
+/**
+ * 真实路径优先、取不到就按归一化路径（大小写不敏感）：给 `.agents` 判断用。目标文件可能
+ * 还不存在（正要被写），所以 realpath 失败是常态，退回归一化比较。
+ */
+function normalizedRealOrPlain(candidate) {
+  const stripped = stripTrailingDotsPerSegment(stripDosDevicePrefix(candidate));
+  if (typeof stripped !== "string" || stripped.trim().length === 0) return null;
+  try {
+    return normalizeWorkspacePath(stripTrailingDotsPerSegment(stripDosDevicePrefix(realpathSync.native(stripped))));
+  } catch {
+    return normalizeWorkspacePath(stripped);
+  }
+}
+
+
+/**
+ * 工作树路径归一（Windows 大小写不敏感、分隔符两种写法同指）：正斜杠换反斜杠、
+ * 解析成绝对路径、去尾部反斜杠、小写。非 win32 只做 resolve（POSIX 路径不受影响）。
+ */
+export function normalizeWorkspacePath(value) {
+  if (!isNonBlankString(value)) return null;
+  let text = value.trim();
+  if (process.platform === "win32") text = text.replace(/\//g, "\\");
+  let resolved;
+  try {
+    resolved = resolve(text);
+  } catch {
+    resolved = text;
+  }
+  if (process.platform === "win32") {
+    resolved = resolved.replace(/\\+$/, "");
+    if (/^[A-Za-z]:$/.test(resolved)) resolved += "\\";
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
+/**
+ * 写类工具的目标路径是否落在 `<workspace>\.agents` 下（真实路径优先、退回归一化；
+ * 大小写不敏感，`\\?\` 前缀归一掉）。落在下面就整轮失败——见文件头。
+ */
+function isWorkspaceAgentsPath(rawPath, workspace) {
+  if (!isNonBlankString(rawPath) || !isNonBlankString(workspace)) return false;
+  const absolute = isAbsolute(rawPath) ? rawPath : resolve(workspace, rawPath);
+  const target = normalizedRealOrPlain(absolute);
+  const workspaceRoot = normalizedRealOrPlain(workspace);
+  if (target === null || workspaceRoot === null) return false;
+  const agentsRoot = join(workspaceRoot, WORKSPACE_AGENTS_DIR);
+  return target === agentsRoot || target.startsWith(`${agentsRoot}${sep}`);
+}
+
+/**
+ * init 事件的 fail-closed 核对（纯函数；返回第一处不符的固定原因，全部相符返回 null）。
+ *   - permission_mode 必须等于后端固定 settings 的 toolPermission；
+ *   - cwd 必须是本次工作树（归一后比较）；
+ *   - 首轮 model 必须回显配置的 model.id（续接轮的 init 不带 model，调用方传 null 跳过）。
+ */
+export function checkAntigravityInit(init, { permissionMode, workspace, modelId } = {}) {
+  const fact = init && typeof init === "object" ? init : {};
+  const expectedMode = typeof permissionMode === "string" ? permissionMode : ANTIGRAVITY_PERMISSION_MODE;
+  if (fact.permission_mode !== expectedMode) {
+    return `antigravity-cli init guard: permission_mode was ${JSON.stringify(fact.permission_mode ?? null)} `
+      + `but the backend's fixed settings require ${JSON.stringify(expectedMode)} — refusing to run without the `
+      + "fail-closed sandbox policy";
+  }
+  const expectedWorkspace = normalizeWorkspacePath(workspace);
+  if (expectedWorkspace !== null) {
+    const actual = normalizeWorkspacePath(fact.cwd);
+    if (actual === null || actual !== expectedWorkspace) {
+      return "antigravity-cli init guard: the runtime reported cwd "
+        + `${JSON.stringify(echoed(fact.cwd) ?? null)} but this run's workspace is `
+        + `${JSON.stringify(String(workspace).trim())} — refusing to run outside the worktree`;
+    }
+  }
+  if (isNonBlankString(modelId)) {
+    const expectedModel = modelId.trim();
+    if (fact.model !== expectedModel) {
+      return "antigravity-cli init guard: the runtime reported model "
+        + `${JSON.stringify(echoed(fact.model) ?? null)} but this run requested `
+        + `${JSON.stringify(echoed(expectedModel))} — refusing to run on a silently swapped model`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 写类工具的路径：`tool_info.parameters` 的 `Path`（探针实证的形状）/ `TargetFile` /
+ * `AbsolutePath`，按序取第一个非空值，原样下发（工作树解析由控制面做）。
+ */
+function writePathOf(toolInfo) {
+  const parameters = toolInfo && typeof toolInfo === "object" ? toolInfo.parameters : null;
+  if (!parameters || typeof parameters !== "object") return null;
+  for (const key of WRITE_PATH_KEYS) {
+    if (isNonBlankString(parameters[key])) return parameters[key];
+  }
+  return null;
+}
+
+/** 命令文本：`tool_info.parameters.CommandLine`。 */
+function commandLineOf(toolInfo) {
+  const parameters = toolInfo && typeof toolInfo === "object" ? toolInfo.parameters : null;
+  if (isNonBlankString(parameters?.CommandLine)) return parameters.CommandLine;
+  return null;
+}
+
+/**
+ * `run_command` 的退出码：结果文本形如
+ * `Command exited with code 0.\n\nCommand output:\n…`（探针实证）；取不到就不写该键。
+ */
+export function antigravityCommandExitCode(output) {
+  if (typeof output !== "string") return undefined;
+  const match = /Command exited with code (-?\d+)/.exec(output);
+  if (match === null) return undefined;
+  const code = Number(match[1]);
+  return Number.isFinite(code) ? code : undefined;
+}
+
+/** 失败工具步的原话：tool_info.error.message → 没有就用固定文案。 */
+function toolErrorText(toolInfo, fallback) {
+  const message = toolInfo && typeof toolInfo === "object" ? toolInfo.error?.message : null;
+  return echoed(message) ?? fallback;
+}
+
+/** result.denied_actions 的短标签（只回显动作名与显示名，不回显目标）。 */
+function deniedActionLabels(deniedActions) {
+  const list = Array.isArray(deniedActions) ? deniedActions : [];
+  const labels = [];
+  for (const entry of list.slice(0, MAX_DENIED_ACTION_LABELS)) {
+    const action = isNonBlankString(entry?.action) ? entry.action.trim() : "unknown";
+    const display = isNonBlankString(entry?.display_name) ? ` (${echoed(entry.display_name, 40)})` : "";
+    labels.push(`${echoed(action, 40)}${display}`);
+  }
+  if (list.length > MAX_DENIED_ACTION_LABELS) labels.push(`+${list.length - MAX_DENIED_ACTION_LABELS}`);
+  return labels.join(", ");
+}
+
+/** 工具步的关联键：step_index 有整数就用它（ACTIVE/DONE/ERROR 三态相同），否则如实缺 id。 */
+function stepIdentity(step) {
+  const index = Number.isInteger(step?.step_index) ? step.step_index : null;
+  if (index === null) return { toolCallId: UNKNOWN_TOOL_CALL_ID, stable: false };
+  return { toolCallId: `antigravity-step-${index}`, stable: true };
+}
+
+export class AntigravityCliParser extends LineStreamParser {
+  /**
+   * @param {object} [opts]
+   * @param {string} [opts.expectedWorkspace] 本次工作树（init.cwd 的核对期望）
+   * @param {string|null} [opts.expectedModelId] 首轮配置的 model.id；续接轮传 null 跳过
+   * @param {string} [opts.expectedPermissionMode] 固定 settings 的 toolPermission
+   */
+  constructor(opts = {}) {
+    super();
+    this._expectedWorkspace = typeof opts?.expectedWorkspace === "string" ? opts.expectedWorkspace : null;
+    this._expectedModelId = typeof opts?.expectedModelId === "string" && opts.expectedModelId.length > 0
+      ? opts.expectedModelId
+      : null;
+    this._expectedPermissionMode = typeof opts?.expectedPermissionMode === "string"
+      ? opts.expectedPermissionMode
+      : ANTIGRAVITY_PERMISSION_MODE;
+    // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
+    this._pendingWrites = new Map();
+    // 已发布过写入意图的工具步（重复帧不重发意图）。
+    this._announcedSteps = new Set();
+    // 已产出终态事实的工具步（ACTIVE 之后的 DONE/ERROR 只收口一次）。
+    this._settledSteps = new Set();
+    // agent_response 增量按步累积（步 DONE 落一条消息）。
+    this._textByStep = new Map();
+    // 已 DONE、等 result 才结算的写入步（p16：被拒轮的写入步骤也是 DONE）。
+    this._writtenSteps = [];
+    // 已产出的最后一条 assistant 正文（result.response 的权威性对账用）。
+    this._lastAssistantText = null;
+    // 失败原话（result.error / 工具错误），只在共享退出兜底路径读。
+    this._failure = null;
+    this._done = false;
+    this._initChecked = false;
+    // result 已经到过（后端在事件流包装里用它区分「零退出但没有 result」；本解析器自己
+    // 不为缺 result 发终态——那会把共享兜底的退出码/stderr 尾挡掉）。
+    this._resultReceived = false;
+    this._onResult = typeof opts?.onResult === "function" ? opts.onResult : null;
+    this._activityCount = 0;
+  }
+
+  /** 可选接口（见 LineStreamParser#failureReason）：运行时自报的失败原话。 */
+  failureReason() {
+    return this._failure;
+  }
+
+  /** 有界体征采样：第一条与每 N 条增量帧各一条 payload-free streaming。 */
+  _sampleActivity() {
+    this._activityCount += 1;
+    if (this._activityCount === 1
+      || this._activityCount % STREAM_ACTIVITY_SAMPLE_INTERVAL === 0) {
+      return [runtimeActivityEvent("streaming")];
+    }
+    return [];
+  }
+
+  _failWith(message) {
+    if (this._done) return [];
+    this._done = true;
+    return [doneEvent("failed", message)];
+  }
+
+  _complete() {
+    if (this._done) return [];
+    this._done = true;
+    return [doneEvent("completed")];
+  }
+
+  _conversationIdOf(obj) {
+    const payload = obj?.[obj?.event];
+    return [obj?.conversation_id, payload?.conversation_id, obj?.init?.conversation_id]
+      .find((value) => isNonBlankString(value)) ?? null;
+  }
+
+  /** init：先核对期望值，通过才落 initialized 体征；不符 → 本轮失败并停止翻译。 */
+  _handleInit(obj) {
+    if (this._initChecked) return [];
+    this._initChecked = true;
+    const violation = checkAntigravityInit(obj.init, {
+      permissionMode: this._expectedPermissionMode,
+      workspace: this._expectedWorkspace,
+      modelId: this._expectedModelId,
+    });
+    if (violation !== null) {
+      this._failure = { runtime: "antigravity-cli", message: violation };
+      return this._failWith(violation);
+    }
+    return [runtimeActivityEvent("initialized")];
+  }
+
+  _writeIntent(path, identity) {
+    let correlationStatus;
+    if (!identity.stable) {
+      correlationStatus = WRITE_INTENT_CORRELATION_STATUS.MISSING_TOOL_CALL_ID;
+    } else if (this._pendingWrites.size >= MAX_PENDING_WRITE_INTENTS) {
+      correlationStatus = WRITE_INTENT_CORRELATION_STATUS.PENDING_LIMIT;
+    } else {
+      this._pendingWrites.set(identity.toolCallId, path);
+      correlationStatus = WRITE_INTENT_CORRELATION_STATUS.TRACKED;
+    }
+    this._announcedSteps.add(identity.toolCallId);
+    return writeIntentEvent(path, identity.toolCallId, correlationStatus);
+  }
+
+  /**
+   * 写文件工具步：先过 `.agents` 逃逸面（任何写类工具的目标落在 `<cwd>\.agents` 下就整轮
+   * 失败——那里的钩子会在沙箱外执行）；否则 ACTIVE 意图 → DONE **缓存**写入事实 / ERROR
+   * 立即失败收口。DONE 不立刻发 file_written：p16 实测被拒的写入步骤 state 仍是 DONE，
+   * 只有 result 的 denied_actions 才能区分「写成」与「被 harness 拒掉」，所以等 result 再落。
+   */
+  _handleWriteStep(step, state, identity) {
+    const events = [];
+    const path = writePathOf(step.tool_info);
+    if (path !== null && isWorkspaceAgentsPath(path, this._expectedWorkspace)) {
+      const reason = `${DOT_AGENTS_VIOLATION_PREFIX} (path: ${echoed(path) ?? "(unknown)"})`;
+      this._failure = { runtime: "antigravity-cli", message: reason };
+      return this._failWith(reason);
+    }
+    if (state === "ACTIVE") {
+      if (path === null || this._announcedSteps.has(identity.toolCallId)) return this._sampleActivity();
+      return [this._writeIntent(path, identity)];
+    }
+    if (this._settledSteps.has(identity.toolCallId)) return [];
+    this._settledSteps.add(identity.toolCallId);
+    if (state === "DONE") {
+      const intentPath = this._pendingWrites.get(identity.toolCallId) ?? path;
+      if (!this._announcedSteps.has(identity.toolCallId)) {
+        // 只看到终态帧（ACTIVE 没到）：先补意图——隔离门照样按同一 id 判定。
+        if (intentPath !== null) events.push(this._writeIntent(intentPath, identity));
+      }
+      this._pendingWrites.delete(identity.toolCallId);
+      if (intentPath !== null) {
+        this._writtenSteps.push({
+          toolCallId: identity.toolCallId,
+          stable: identity.stable,
+          path: intentPath,
+        });
+      }
+      return events.length > 0 ? events : this._sampleActivity();
+    }
+    if (state === "ERROR") {
+      this._pendingWrites.delete(identity.toolCallId);
+      // 失败：用既有形状的 tool_result 收口同 id 的写意图（绝不发 file_written）。
+      events.push(toolResultEvent(identity.toolCallId, toolErrorText(step.tool_info, WRITE_FAILED_TEXT), true));
+      return events;
+    }
+    return this._sampleActivity();
+  }
+
+  /**
+   * result 时结算缓存下来的写入步：没有 denied_actions 才落 file_written；被拒轮一律落
+   * isError 的 tool_result（同 id 收口意图）——被拒的写入步骤即使 state=DONE 也不算写成。
+   */
+  _settleBufferedWrites(denied) {
+    const events = [];
+    for (const entry of this._writtenSteps) {
+      if (denied) {
+        events.push(toolResultEvent(entry.toolCallId, WRITE_DENIED_TEXT, true));
+        continue;
+      }
+      events.push(entry.stable
+        ? fileWrittenEvent(entry.path, { toolCallId: entry.toolCallId })
+        : fileWrittenEvent(entry.path));
+    }
+    this._writtenSteps = [];
+    return events;
+  }
+
+  /** run_command 工具步：DONE 一条 command（带 wire 文本里的退出码）；ERROR 失败收口。 */
+  _handleCommandStep(step, state, identity) {
+    if (state === "ACTIVE") return this._sampleActivity();
+    if (this._settledSteps.has(identity.toolCallId)) return [];
+    this._settledSteps.add(identity.toolCallId);
+    if (state === "DONE") {
+      const command = commandLineOf(step.tool_info);
+      if (command === null) return this._sampleActivity();
+      const exitCode = antigravityCommandExitCode(step.tool_info?.output);
+      return [commandEvent(
+        command,
+        exitCode,
+        identity.stable ? { toolCallId: identity.toolCallId } : {},
+      )];
+    }
+    if (state === "ERROR") {
+      return [toolResultEvent(
+        identity.stable ? identity.toolCallId : COMMAND_TOOL,
+        toolErrorText(step.tool_info, COMMAND_FAILED_TEXT),
+        true,
+      )];
+    }
+    return this._sampleActivity();
+  }
+
+  _handleStep(step) {
+    const state = typeof step.state === "string" ? step.state : "";
+    if (step.step_type === "agent_response") {
+      const identity = stepIdentity(step);
+      if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
+        // 收口帧常常只带一个换行（探针实证）——按字节累积，正文里保留它。
+        const text = (this._textByStep.get(identity.toolCallId) ?? "") + step.text_delta;
+        this._textByStep.set(identity.toolCallId, text);
+      }
+      if (state === "DONE") {
+        // 步的收口帧不一定带正文：正文靠本步累积，不能只看这一帧的 delta。
+        const textOfStep = this._textByStep.get(identity.toolCallId) ?? "";
+        this._textByStep.delete(identity.toolCallId);
+        if (!isNonBlankString(textOfStep)) return [];
+        this._lastAssistantText = textOfStep;
+        return [messageEvent("assistant", [{ type: "text", text: textOfStep }])];
+      }
+      if (state === "ERROR") this._textByStep.delete(identity.toolCallId);
+      return this._sampleActivity();
+    }
+    if (step.step_type === "tool") {
+      const identity = stepIdentity(step);
+      if (WRITE_TOOLS.has(step.tool_name)) return this._handleWriteStep(step, state, identity);
+      if (step.tool_name === COMMAND_TOOL) return this._handleCommandStep(step, state, identity);
+      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）。
+      return state === "ACTIVE" ? this._sampleActivity() : [];
+    }
+    // user_input / system_message / checkpoint / 未知 step_type：安全跳过（只作体征）。
+    return state === "ACTIVE" ? this._sampleActivity() : [];
+  }
+
+  _handleResult(result) {
+    const events = [];
+    const status = typeof result?.status === "string" && result.status.length > 0
+      ? result.status.slice(0, 40)
+      : RESULT_STATUS_UNKNOWN;
+    // init 核对通过之前报 SUCCESS：没有核对过沙箱策略/工作树/模型的一轮不能算成功
+    // （非 SUCCESS 的照旧走下面的原话失败路径——p5 的配置错误形态需要保留原文）。
+    if (!this._initChecked && status === "SUCCESS") {
+      this._failure = { runtime: "antigravity-cli", message: PREMATURE_RESULT_FAILURE };
+      events.push(...this._failWith(PREMATURE_RESULT_FAILURE));
+      return events;
+    }
+    const denied = Array.isArray(result?.denied_actions) ? result.denied_actions : [];
+    // 缓存的写入事实先结算（被拒轮落 isError 的 tool_result，绝不落 file_written）。
+    events.push(...this._settleBufferedWrites(denied.length > 0));
+    const usage = result?.usage && typeof result.usage === "object" ? result.usage : null;
+    if (usage !== null) {
+      const metrics = metricsEvent({
+        input: numberOrUndefined(usage.input_tokens),
+        output: numberOrUndefined(usage.output_tokens),
+        // `thinking_tokens` 是推理 token 的独立计量（metrics 的 reasoning 槽）。
+        reasoning: numberOrUndefined(usage.thinking_tokens),
+        cacheRead: numberOrUndefined(usage.cache_read_tokens),
+      });
+      if (Object.keys(metrics.tokens).length > 0) events.push(metrics);
+    }
+    const response = typeof result?.response === "string" && result.response.trim().length > 0
+      ? result.response
+      : null;
+    if (status === "SUCCESS") {
+      if (denied.length > 0) {
+        const reason = "antigravity-cli: headless mode auto-denied the action and ended the turn "
+          + `(denied_actions: ${deniedActionLabels(denied)}) — this is a harness interception, not work the `
+          + "worker finished; a write step's DONE does not mean the write landed（写入步骤的 DONE 不代表写成）";
+        this._failure = { runtime: "antigravity-cli", message: reason };
+        events.push(...this._failWith(reason));
+        return events;
+      }
+      // 助手正文以 result.response 为准：与最后一条消息不同才补一条（增量帧不完整时以它为准；
+      // 只差首尾空白不算不同，避免同文重复落盘）。
+      if (response !== null && response.trim() !== (this._lastAssistantText ?? "").trim()) {
+        this._lastAssistantText = response;
+        events.push(messageEvent("assistant", [{ type: "text", text: response }]));
+      }
+      events.push(...this._complete());
+      return events;
+    }
+    const failureText = echoed(result?.error, MAX_FAILURE_TEXT_CHARS)
+      ?? `${FAILED_TURN_FALLBACK} (status ${status})`;
+    this._failure = { runtime: "antigravity-cli", message: failureText };
+    events.push(...this._failWith(failureText));
+    return events;
+  }
+
+  handleLine(obj) {
+    // 已收口（result 终态 / init 核对失败）之后到达的帧一律不再翻译：fail-closed 时
+    // "不要在不符时继续"——控制面随即在终态清理里杀掉进程。
+    if (this._done) return [];
+    // provider 会话复用：运行时自产的 conversation id 在 init/step_update/result 上都带；
+    // 只捕获第一份，绝不 emit（事件流保持无载荷）。resume 轮由控制面用
+    // `--conversation <该 id>` 续接。
+    if (this.providerSessionId === null) {
+      const conversationId = this._conversationIdOf(obj);
+      if (conversationId !== null) this.providerSessionId = conversationId;
+    }
+    switch (obj.event) {
+      case "init":
+        return this._handleInit(obj);
+      case "step_update": {
+        // init 核对通过之前的任何 step：本轮没有可核对的沙箱/工作树/模型前提，立即失败。
+        if (!this._initChecked) {
+          this._failure = { runtime: "antigravity-cli", message: PREMATURE_STEP_FAILURE };
+          return this._failWith(PREMATURE_STEP_FAILURE);
+        }
+        const step = obj.step_update;
+        if (!step || typeof step !== "object") return [];
+        return this._handleStep(step);
+      }
+      case "result":
+        this._resultReceived = true;
+        if (this._onResult !== null) {
+          try { this._onResult(); } catch { /* 观测回调失败不影响翻译 */ }
+        }
+        return this._handleResult(obj.result);
+      default:
+        // 未知事件类型：安全跳过（契约要求，不能报错）。
+        return [];
+    }
+  }
+
+  /** 是否已收到 result（后端事件流包装用它区分「零退出但没有 result」）。 */
+  resultReceived() {
+    return this._resultReceived;
+  }
+}

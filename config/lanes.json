@@ -197,6 +197,51 @@
         "profile": "delta"
       },
       "aliases": {}
+    },
+    {
+      "id": "carbon",
+      "backend": "antigravity-cli",
+      "model": {
+        "id": "gemini-4-carbon"
+      },
+      "reasoning": {
+        "effort": "medium"
+      },
+      "wiring": {},
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
+    },
+    {
+      "id": "neon",
+      "backend": "antigravity-cli",
+      "model": {
+        "id": "gemini-4-neon"
+      },
+      "reasoning": {
+        "effort": "high"
+      },
+      "wiring": {},
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
+    },
+    {
+      "id": "hydrogen",
+      "backend": "antigravity-cli",
+      "model": {
+        "id": "gemini-4-hydrogen"
+      },
+      "reasoning": {
+        "effort": "xhigh"
+      },
+      "wiring": {},
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
     }
   ]
 }

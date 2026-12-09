@@ -43,6 +43,7 @@ import { CodexBackend } from "../../src/backends/codex.js";
 import { ClaudeStreamParser } from "../../src/backends/parsers/claudeCode.js";
 import { CodexStreamParser } from "../../src/backends/parsers/codex.js";
 import { MinimaxCodeParser } from "../../src/backends/parsers/minimaxCode.js";
+import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE } from "../../src/backends/parsers/antigravityCli.js";
 import { Run } from "../../src/runManager.js";
 import { ISOLATION_DESTINATIONS } from "../../src/diagnosis.js";
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
@@ -549,6 +550,169 @@ test("containment chain / minimax-code: 界内写正对照（write + edit）—�
       const intent = intents.find((candidate) => candidate.toolCallId === event.toolCallId);
       assert.ok(intent, `意图与确认事实按同一 toolCallId 关联（TD-372 放行面）：${event.path}`);
     }
+  } finally {
+    await cleanupFixture(fixture);
+  }
+});
+
+// ===== antigravity-cli：AntigravityCliParser.feed()（工具步 ACTIVE 意图 + DONE 写入事实）=====
+// 帧形状照真实 probe（p1 树外写被拒、p7 edit 成功、first-turn 写文件+编辑）：写类工具
+// 按 step_type=tool + tool_name=write_file/edit_file 识别，路径在 tool_info.parameters.Path
+// （绝对路径原样下发）；ACTIVE 帧发写入意图、DONE 帧发 file_written，同一 toolCallId
+// （由 step_index 机械派生）。step_index 在同一轮内唯一，ACTIVE/DONE/ERROR 三态相同。
+
+function antigravityChainHandle(frames) {
+  const parser = new AntigravityCliParser({ expectedWorkspace: null, expectedModelId: null });
+  // init 是解析器的 fail-closed 前提（init 核对通过前收到 step_update 会直接判失败）；
+  // 该组只验写入事件的 containment 投影，所以给一条最小合法 init。
+  const initFrame = {
+    event: "init",
+    conversation_id: "conv-chain",
+    init: { cwd: "D:\\woa-fixture\\worktree", permission_mode: ANTIGRAVITY_PERMISSION_MODE, tools: [] },
+  };
+  const parsed = parser.feed([initFrame, ...frames].map(jsonFrame).join(""));
+  return {
+    backend: "antigravity-cli",
+    backendSessionId: "session_antigravity_chain",
+    async *events() {
+      yield* parsed;
+    },
+    async abort() {},
+  };
+}
+
+const antigravityWriteFrames = (path, { stepIndex = 2, tool = "write_file" } = {}) => [
+  {
+    event: "step_update",
+    step_update: { step_index: stepIndex, state: "ACTIVE", step_type: "tool", tool_name: tool, tool_info: { name: tool, parameters: { Path: path } } },
+  },
+  {
+    event: "step_update",
+    step_update: { step_index: stepIndex, state: "DONE", step_type: "tool", tool_name: tool, tool_info: { name: tool, parameters: { Path: path } } },
+  },
+];
+
+const antigravityFailedWriteFrames = (path) => [
+  {
+    event: "step_update",
+    step_update: { step_index: 6, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: path } } },
+  },
+  {
+    event: "step_update",
+    step_update: {
+      step_index: 6,
+      state: "ERROR",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_info: {
+        name: "write_file",
+        parameters: { Path: path },
+        error: { type: "TOOL_ERROR", message: "permission check failed for write_file: user denied permission" },
+      },
+    },
+  },
+];
+
+const antigravityResultFrame = (response = "done") => ({
+  event: "result",
+  result: { conversation_id: "conv-chain", status: "SUCCESS", response, usage: { input_tokens: 3, output_tokens: 2 } },
+});
+
+test("containment chain / antigravity-cli: 源级钉——工具步取 tool_info.parameters.Path，意图与写入事实同一 toolCallId", () => {
+  assertSourcePins([
+    ["src/backends/parsers/antigravityCli.js", "return writeIntentEvent(path, identity.toolCallId, correlationStatus);"],
+    ["src/backends/parsers/antigravityCli.js", "? fileWrittenEvent(entry.path, { toolCallId: entry.toolCallId })"],
+  ]);
+});
+
+for (const [label, tool, pathFactory, marker] of [
+  ["relative ../ escape", "write_file", () => "../agy_escape_rel.js", "agy_escape_rel"],
+  ["absolute outside escape", "write_file", ({ root }) => join(root, "outside-antigravity", "escaped.js"), "outside-antigravity"],
+  ["edit absolute outside escape", "edit_file", ({ root }) => join(root, "outside-antigravity", "edited.js"), "outside-antigravity"],
+]) {
+  test(`containment chain / antigravity-cli: ${label} → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside`, async () => {
+    const fixture = await makeDeliveryRunFixture({
+      backendName: "antigravity-cli",
+      spawnHandle: ({ root }) => antigravityChainHandle([
+        ...antigravityWriteFrames(pathFactory({ root }), { tool }),
+        antigravityResultFrame(),
+      ]),
+    });
+    try {
+      const output = await finishRun(fixture);
+      assertEscapeBlocked(fixture, output, {
+        eventKind: "write_intent",
+        reason: "write_intent_lexical_outside",
+        marker,
+      });
+    } finally {
+      await cleanupFixture(fixture);
+    }
+  });
+}
+
+test("containment chain / antigravity-cli: 失败写（tool_info.error）不发 file_written —— 控制面不会把它当越界写证据", async () => {
+  const fixture = await makeDeliveryRunFixture({
+    backendName: "antigravity-cli",
+    spawnHandle: () => antigravityChainHandle([
+      ...antigravityFailedWriteFrames("src/inside-agy-failed.js"),
+      antigravityResultFrame("write failed"),
+    ]),
+  });
+  try {
+    const output = await finishRun(fixture);
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"),
+      "树内失败写不是越界写");
+    assert.ok(!output.events.some((event) => event.type === "run.event" && event.kind === "file_written"),
+      "失败的写入不得变成 file_written 证据");
+    const failure = output.events.find(
+      (event) => event.type === "run.event" && event.kind === "tool_result" && event.isError === true,
+    );
+    assert.equal(failure?.tool, "antigravity-step-6", "失败收口用的是同一工具步的 id（同 id 的写意图被收口）");
+  } finally {
+    await cleanupFixture(fixture);
+  }
+});
+
+test("containment chain / antigravity-cli: 界内写正对照（write_file + edit_file）——意图 + file_written 同一 toolCallId、打包照常", async () => {
+  const fixture = await makeDeliveryRunFixture({
+    backendName: "antigravity-cli",
+    spawnHandle: ({ effectiveCwd }) => antigravityChainHandle([
+      ...antigravityWriteFrames(join(effectiveCwd, "src/inside-agy.js"), { stepIndex: 2, tool: "write_file" }),
+      ...antigravityWriteFrames(join(effectiveCwd, "src/inside-agy-edit.js"), { stepIndex: 4, tool: "edit_file" }),
+      antigravityResultFrame("wrote it"),
+    ]),
+  });
+  await createInsideFile(fixture.effectiveCwd, "src/inside-agy.js");
+  await createInsideFile(fixture.effectiveCwd, "src/inside-agy-edit.js");
+  try {
+    const output = await finishRun(fixture);
+    assertPositivePackaged(fixture, output, { expectWriteIntent: true });
+    const written = output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "file_written",
+    );
+    assert.deepEqual(
+      written.map((event) => event.path).sort(),
+      [
+        join(fixture.effectiveCwd, "src/inside-agy-edit.js"),
+        join(fixture.effectiveCwd, "src/inside-agy.js"),
+      ].sort(),
+      "write_file 与 edit_file 的绝对路径都被控制面解析进工作树、落盘时按原值",
+    );
+    const intents = output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "write_intent",
+    );
+    for (const event of written) {
+      const intent = intents.find((candidate) => candidate.toolCallId === event.toolCallId);
+      assert.ok(intent, `意图与确认事实按同一 toolCallId 关联（TD-372 放行面）：${event.path}`);
+    }
+    // 成功写入不产失败收口；命令事件也不该被写类工具冒充。
+    assert.equal(output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "tool_result",
+    ).length, 0);
+    assert.equal(output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "command",
+    ).length, 0);
   } finally {
     await cleanupFixture(fixture);
   }

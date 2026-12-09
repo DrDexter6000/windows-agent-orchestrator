@@ -42,8 +42,8 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 - **Node.js v22 或 v24（≥24.23.0）**（其余版本被版本守卫拒绝；见 `docs/usage/install.md`「Node 版本」）——WAO 是 Node ESM，生产依赖仅 `@modelcontextprotocol/sdk` + `zod`（限 `src/mcp/**`），用 `npm ci` 安装（`npm install` 作放宽回退）
 - **git**：WAO 以 git clone 分发，且 worktree 隔离/交付封装都依赖 git（缺失时装 WAO 的第一步 clone 就会失败；可用 `winget install Git.Git` 或官网安装器补装）
-- **worker 可执行面**：**一条你能认证的车道就够**，不需要装齐。按车道形态分三类：进程 CLI 需在 PATH（claude-code 车道要 `claude`、codex 车道要 `codex`、deepseek-acp 车道要 `dsh`、minimax 车道要 npm 包 `@minimax-ai/code`——WAO 用 node 起包内 `cli.js`，不走 `mcode.cmd`）；zcode 车道用桌面捆绑的 `zcode.cjs` **绝对路径**（registry `binary` 字段，不依赖 PATH）；kimi-web 车道要 kimi 2.6 或更新、本地 serve 已启动（启动/端口见 `docs/usage/lanes.md`「kimi 车道的 worker serve」）；各 runtime 怎么装见 `docs/usage/install.md`「可选的 agent runtime」
-- **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）、或 MiniMax key `MINIMAX_API_KEY`（minimax 车道；一次性启用见 `docs/usage/lanes.md`「minimax 车道的一次性启用」）
+- **worker 可执行面**：**一条你能认证的车道就够**，不需要装齐。按车道形态分三类：进程 CLI 需在 PATH（claude-code 车道要 `claude`、codex 车道要 `codex`、deepseek-acp 车道要 `dsh`、minimax 车道要 npm 包 `@minimax-ai/code`——WAO 用 node 起包内 `cli.js`，不走 `mcode.cmd`、antigravity 车道要官方 CLI `agy`——也可在注册表写它的绝对路径）；zcode 车道用桌面捆绑的 `zcode.cjs` **绝对路径**（registry `binary` 字段，不依赖 PATH）；kimi-web 车道要 kimi 2.6 或更新、本地 serve 已启动（启动/端口见 `docs/usage/lanes.md`「kimi 车道的 worker serve」）；各 runtime 怎么装见 `docs/usage/install.md`「可选的 agent runtime」
+- **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）、MiniMax key `MINIMAX_API_KEY`（minimax 车道；一次性启用见 `docs/usage/lanes.md`「minimax 车道的一次性启用」）、或 Antigravity 登录态（carbon / neon / hydrogen 车道：与 Antigravity 桌面 App 共用系统凭据库，**不需要设任何 API key**；一次性启用见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」）
 - **WAO 项目目录**：owner 会告诉你 WAO 装在哪。**这个目录是 WAO 的源码 + 配置所在，不是被开发项目。**
 - **Claude OAuth 隔离**：claude-code worker 用独立 `CLAUDE_CONFIG_DIR`，用户 `~/.claude` 不进 worker；机制见 `docs/certification-runbook.md`，现象与处置见 `docs/troubleshooting.md` §7.12。
 
@@ -146,6 +146,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
 | DeepSeek key | deepseek-flash / deepseek-pro | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
+| Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。仓库 `.git` 的沙箱读权限由 WAO 派发时自动处理（授权失败时转录里有事实与手动命令） |
 
 选之前看一眼 `wao lanes`：挂着暂停说明（`dispatchHold`）的车道是 Owner 暂停派发的，先别选。
 
@@ -153,13 +154,14 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 > - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
 > - kimi 车道：没有可信的本地回环端点（`serveUrl`）时显示为未启用；onboarding 不会替你编端口。
 > - minimax 车道：私有数据目录（`MINIMAX_DATA_DIR`）、区域（`MCODE_REGION`）与可选 `binary` 都是本机值，onboarding 不造假——缺了就拒绝并点名键，做法见 `docs/usage/lanes.md`「minimax 车道的一次性启用」。
+> - antigravity 车道：没有凭据 env，onboarding 只按 PATH 探测 `agy`；要把绝对路径写进注册表时手工在覆盖里写 `binary`（见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」）。
 > - 承重环境变量（zcode 的 `ZCODE_*_PROVIDER_CONFIG_FILE`）：能解析到真实文件就不写 `env`，解析不到也不写占位；`wao doctor` 如实报缺哪个。配置与解析顺序见 `docs/usage/lanes.md`。
 >
 > 不带 `--agent` 裸跑 `npm run cli -- wao onboarding` 会按你当前环境打印车道矩阵与适配推荐（探测 PATH 里的 CLI 与已设置的 key；advisory 输出，不会自动选择或写配置）。已在 `laneOverrides` 里的车道不会重复写；旧格式注册表会被拒绝并给出迁移命令。探测结果只作建议——onboarding 不捏造就绪。
 
 > **矩阵只有一面**：已生成可读的 `config/agents.json` 后，裸跑 `npm run cli -- wao onboarding` 的矩阵按"车道表 × 本机注册表"显示——本机已启用的车道在前、未启用的行尾标 `·未启用`。没有"模板候选"和 drift 两套来源。
 
-> **本机接线**（车道表中的仓库默认值不必抄）：`cwd` 缺省 `"."`——CLI 通道解析为发起派发的进程的当前工作目录（`--cwd` 可显式覆盖），MCP 通道的派发目标与它无关（是本次调用必传的 `expectedWorkspaceRoot`）；改成本机路径后，进程式 backend 在 CLI 派发时 cwd 不存在会被 typed 早拒绝（`wao doctor` 预先 WARN）。`args` / `env` 覆盖是整键替换（`"args": []` 清空默认参数）。其余本机值（zcode `binary`/承重 env、kimi `serveUrl`/`kimiHome`/`serveWorkspaceDir`、deepseek 与 minimax 的 `env`）见 `docs/usage/lanes.md`。
+> **本机接线**（车道表中的仓库默认值不必抄）：`cwd` 缺省 `"."`——CLI 通道解析为发起派发的进程的当前工作目录（`--cwd` 可显式覆盖），MCP 通道的派发目标与它无关（是本次调用必传的 `expectedWorkspaceRoot`）；改成本机路径后，进程式 backend 在 CLI 派发时 cwd 不存在会被 typed 早拒绝（`wao doctor` 预先 WARN）。`args` / `env` 覆盖是整键替换（`"args": []` 清空默认参数）。其余本机值（zcode `binary`/承重 env、kimi `serveUrl`/`kimiHome`/`serveWorkspaceDir`、deepseek 与 minimax 的 `env`、antigravity 的 `binary`）见 `docs/usage/lanes.md`。
 
 > 接入新模型 / 新运行时（改 model 字段 vs 换 backend 的分叉）见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 
@@ -198,7 +200,7 @@ npm run cli -- mcp bind --host <host> --cwd <目标项目>
 
 ### 4f. 首次只读 canary
 
-用一个**进程式 worker**（车道表里 zcode / codex / claude-code / deepseek-acp / minimax 车道都是进程式——deepseek 需 `dsh` 与 containment 资产，见 §4c；minimax 车道的前提见 §4c；kimi-web 车道需先起 serve，见 §4c）跑一个最小只读任务，验证端到端。`<agentId>` 填你在 §4c 保留的那个 worker——从 `registry list` 的输出里挑它的 id 复制过来：
+用一个**进程式 worker**（车道表里 zcode / codex / claude-code / deepseek-acp / minimax / antigravity 车道都是进程式——deepseek 需 `dsh` 与 containment 资产，见 §4c；minimax 与 antigravity 车道的前提见 §4c；kimi-web 车道需先起 serve，见 §4c）跑一个最小只读任务，验证端到端。`<agentId>` 填你在 §4c 保留的那个 worker——从 `registry list` 的输出里挑它的 id 复制过来：
 
 ```
 npm run cli -- run <agentId> --prompt "Read package.json and report the package name. One sentence." --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json --read-only
@@ -236,7 +238,7 @@ npm run cli -- wao handoff write --cwd <目标项目> --from lead --to coder --s
 
 无人值守或对停止敏感的工作开始前先读本节。worker 看不到这些约束，由 Lead 负责：
 
-1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp / minimax）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
+1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp / minimax / antigravity）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
 2. **`stop` 之后看 `stop_verified`，不只看命令返回。** abort 请求成功 ≠ 后台停了。任何模型在某些任务上都可能一直跑下去，别假设它会自己停。
 3. **任务结束后检查残余进程**（按所用 backend）：kimi-web 车道的会话进程群（kimi.exe 及子进程）用 `wao serve status` 检查、必要时按 `docs/usage/lanes.md` 的 serve 维护配方处置——进程名在场本身不等于泄漏；进程式车道用 `tasklist` 查残留。
 4. **无人值守时盯 `ALERTS.log`**（在该运行转录旁边）：停止没核实、超预算（运行随即失败并清理）、交付运行空完成被拦下时，WAO 写到这里并尝试弹窗。

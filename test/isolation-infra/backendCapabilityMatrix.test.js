@@ -119,6 +119,19 @@ function factoryCases(dir) {
         model: { id: "MiniMax-M4" },
       },
     },
+    {
+      // 第十成员 antigravity-cli（Owner 批准，第 252 批）：进程式官方 CLI（单个 `agy` exe）。
+      // binary 写绝对路径（跳过 where 探测）；model/effort 走结构化字段。spawn 腿同样在
+      // `await spawned` 处被 stub 拒绝。
+      key: "antigravity-cli",
+      agent: {
+        backend: "antigravity-cli",
+        cwd: "D:/matrix/antigravity",
+        binary: "D:/matrix/tools/agy.exe",
+        model: { id: "gemini-4-carbon" },
+        reasoning: { effort: "medium" },
+      },
+    },
   ];
 }
 
@@ -177,6 +190,10 @@ test("R7-C-7 matrix: preflightInvocation ⇔ LOCAL spawn with cwd: agent.cwd, ac
         },
       });
       if (agent.backend === "deepseek-acp") backend._containmentPatchPathOverride = containmentFixture;
+      // antigravity-cli 的 spawn 前会做沙箱 git 授权（只读工作树的 .git 文件，通过才
+      // icacls）——矩阵腿的 cwd 不存在 git 元数据，用替身兜住，保证这条腿绝不真改 ACL。
+      // 其余后端不读该缝。
+      backend._execFileFn = (file, args, options, callback) => callback(null, "", "");
       const hasPreflight = typeof backend.preflightInvocation === "function";
       if (hasPreflight) {
         const spawnCalls = [];
@@ -212,7 +229,7 @@ test("R7-C-7 matrix: preflightInvocation ⇔ LOCAL spawn with cwd: agent.cwd, ac
     // becoming a local spawner — moves a key between these lists and goes red.
     assert.deepEqual(
       [...localSpawnKeys].sort(),
-      ["claude-code", "codex", "deepseek-acp", "minimax-code", "zcode"],
+      ["antigravity-cli", "claude-code", "codex", "deepseek-acp", "minimax-code", "zcode"],
       "the local-spawn family is exactly the preflightInvocation-declaring family",
     );
     assert.deepEqual(

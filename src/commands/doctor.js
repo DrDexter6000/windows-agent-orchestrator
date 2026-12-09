@@ -154,6 +154,7 @@ const CLI_INSTALL_HINT = {
   claude: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
   dsh: "安装 dsh CLI（deepseek-acp 线驱动上游 dsh --profile acp；见 docs/certification-runbook.md §DSH 通道）",
+  agy: "安装 Google Antigravity 官方 CLI（官方安装器一次，再用 App 或 agy 登录一次；见 docs/usage/lanes.md「antigravity 车道的一次性启用」）",
 };
 
 // 0065（口径一致收口）：CLI 探测清单从 BACKEND_CLI 值域派生（去 null + 排序

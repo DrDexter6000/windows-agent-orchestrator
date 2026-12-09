@@ -6,10 +6,12 @@
 //
 // 读什么（环境读取面纪律，docs/milestone-discipline.md §7）：本地侧读
 // --registry 指定的注册表文件，【缺省 config/agents.json】——这是 Lead 的盘点
-// 命令，缺省就读 live 注册表。官方最新侧：npm 发行的四个 backend 各一次对 npm 公共注册表 dist-tags
+// 命令，缺省就读 live 注册表。官方最新侧：npm 发行的 backend 各一次对 npm 公共注册表 dist-tags
 // 端点的 GET（Node 内置 fetch，不经 npm 进程——`npm view` 会读用户 .npmrc（可能
 // 指向私有源并带凭据）、写 npm 缓存与日志，违背本命令"不读凭据、不写文件"的
-// 只读边界）；zcode 不查网络，读本机 ZCode 更新器日志的最近一条结论。
+// 只读边界）；zcode 不查网络，读本机 ZCode 更新器日志的最近一条结论；
+// antigravity-cli 读产品自己的官方更新清单 JSON 的 version 字段（同样内置 fetch，
+// 只读字段，绝不下载清单里 url 指向的程序）。
 //
 // 只读边界：不升级、不写任何文件、不读凭据、不打印环境变量。本命令自建的
 // 子进程（powershell 版本资源读取、版本探针）环境经 src/backends/processBackend.js
@@ -57,13 +59,21 @@ const NPM_LATEST_SOURCES = Object.freeze({
 // 本地安装渠道声明（按 backend 闭集；新 backend 入册时补）。"npm" = 本地安装就是
 // npm 发行（codex、deepseek-acp、minimax-code）——与官方 latest 同渠道，锚 latest 直接
 // 对照；"native" = 本地是 native 安装（claude-code 的 ~/.local/bin/claude.exe、kimi-web
-// 的 ~/.kimi-code/bin/kimi.exe）——npm 只是参照渠道，可比性见下一张映射。
+// 的 ~/.kimi-code/bin/kimi.exe）——npm 只是参照渠道，可比性见下一张映射；
+// "manifest" = 本地是官方安装器装的单 exe，官方最新取产品自己的更新清单（antigravity-cli）。
 const LOCAL_INSTALL_CHANNELS = Object.freeze({
   "claude-code": "native",
   "codex": "npm",
   "deepseek-acp": "npm",
   "kimi-web": "native",
   "minimax-code": "npm",
+  "antigravity-cli": "manifest",
+});
+
+// 非 npm 的官方最新渠道：产品自己的更新清单（只读 version 字段，**绝不**下载 url 指向
+// 的程序；升级永远由操作员决定）。
+export const MANIFEST_LATEST_SOURCES = Object.freeze({
+  "antigravity-cli": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json",
 });
 
 // 已确认可比的跨渠道对照映射（runbook「证据纪律·参照渠道」条）：同一产品、同一
@@ -87,6 +97,13 @@ export function crossChannelVerdict(backend) {
   if (localChannel === "npm") {
     return { followTag: "latest", note: null, conclusive: true };
   }
+  if (localChannel === "manifest") {
+    return {
+      followTag: null,
+      note: "本地安装与官方最新同源于产品自己的更新清单（同一产品、同一版本序列、同一发布通道与平台）——可直接对照",
+      conclusive: true,
+    };
+  }
   if (comparable) {
     return {
       followTag: comparable.followTag,
@@ -109,7 +126,8 @@ function usage(stream) {
     + "              本机核实过的 binary 才写；系统临时目录，用完删除）。\n"
     + "  --format    text（缺省，人读表）或 json（同样的事实，机读）。\n"
     + "只读命令：本地按实际目标（backend × binary）去重探版本，官方最新查 npm\n"
-    + "dist-tag latest（zcode 读本机更新器日志，不查网络）。结论三档 latest/behind/unknown。\n",
+    + "dist-tag latest（zcode 读本机更新器日志、antigravity-cli 读官方更新清单的\n"
+    + "version 字段——两者都不查 npm、不下载程序）。结论三档 latest/behind/unknown。\n",
   );
 }
 
@@ -356,6 +374,32 @@ export async function npmDistTags(pkg, { fetchFn = fetch } = {}) {
   }
 }
 
+/**
+ * 官方更新清单取值：Node 内置 fetch 直接 GET 产品更新清单 JSON，15s 超时，只读
+ * `version` 字段——**绝不**下载或执行 `url` 指向的程序。失败/离线是事实记录
+ * （unknown + 原因），不是命令失败。
+ */
+export async function manifestVersion(url, { fetchFn = fetch } = {}) {
+  let response;
+  try {
+    response = await fetchFn(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    return { version: null, reason: `官方更新清单查询失败: ${error?.message ?? error}` };
+  }
+  if (!response?.ok) {
+    return { version: null, reason: `官方更新清单 HTTP ${response?.status ?? "?"}` };
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    return { version: null, reason: "更新清单响应不是合法 JSON" };
+  }
+  const version = typeof body?.version === "string" && body.version.length > 0 ? body.version : null;
+  if (version === null) return { version: null, reason: "更新清单缺 version 字段" };
+  return { version, reason: null };
+}
+
 /** Windows exe 的 VS VersionInfo.ProductVersion（zcode 产品版本锚，runbook：以主 exe 为准）。 */
 export function readExeProductVersion(exePath, { spawnFn = spawnSync } = {}) {
   if (typeof exePath !== "string" || exePath.length === 0 || !existsSync(exePath)) {
@@ -466,6 +510,7 @@ export async function collectRows({
   readRegistryFn = readRegistry,
   probeFn = probeRuntimeIdentity,
   npmViewFn = npmDistTags,
+  manifestFn = manifestVersion,
   readUpdaterFn = readZcodeUpdaterConclusion,
   productVersionFn = readExeProductVersion,
   hashFn = sha256First12,
@@ -491,7 +536,7 @@ export async function collectRows({
       anchorAgentId: group.anchor.id,
       seats: group.seats,
       members: group.members,
-      probeFn, npmViewFn, readUpdaterFn, productVersionFn, hashFn, crossChannelFn,
+      probeFn, npmViewFn, manifestFn, readUpdaterFn, productVersionFn, hashFn, crossChannelFn,
     }));
   }
 
@@ -542,7 +587,7 @@ export function builtinConfigDriftNotes(members, productVersion) {
   return notes;
 }
 
-async function buildRow({ backend, agent, resolvedInvocation, anchorAgentId, seats, members = [], probeFn, npmViewFn, readUpdaterFn, productVersionFn, hashFn, crossChannelFn }) {
+async function buildRow({ backend, agent, resolvedInvocation, anchorAgentId, seats, members = [], probeFn, npmViewFn, manifestFn, readUpdaterFn, productVersionFn, hashFn, crossChannelFn }) {
   const notes = [`席位: ${seats.join(", ")}`];
 
   // 版本探针也不需要凭据：借 probeRuntimeIdentity 既有的 spawnFn 注入缝把剥离
@@ -584,6 +629,18 @@ async function buildRow({ backend, agent, resolvedInvocation, anchorAgentId, sea
       row.latestSource = `ZCode 更新器日志 ${updater.conclusion.logFile} @ ${updater.conclusion.timestamp ?? "?"}`;
     } else {
       notes.push(`官方最新不可探: ${updater.reason ?? "日志缺失"}`);
+    }
+  } else if (Object.hasOwn(MANIFEST_LATEST_SOURCES, backend)) {
+    // 非 npm 的官方更新清单（antigravity-cli）：只读 version 字段，绝不下载程序。
+    const url = MANIFEST_LATEST_SOURCES[backend];
+    const { version, reason } = await manifestFn(url);
+    if (version === null) {
+      notes.push(`官方最新不可探: ${reason ?? "更新清单查询失败"}`);
+    } else {
+      row.latestVersion = version;
+      row.latestSource = `官方更新清单 version（${url}）`;
+      const verdict = crossChannelFn(backend);
+      if (verdict.note) notes.push(verdict.note);
     }
   } else {
     const pkg = NPM_LATEST_SOURCES[backend];

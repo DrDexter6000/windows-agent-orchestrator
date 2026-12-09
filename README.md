@@ -28,9 +28,10 @@ release was dispatched, reviewed and tested through itself
 
 A vendor tunes its harness for its own model: prompts, tools, caching, permissions. WAO
 drives that harness directly and re-implements nobody's protocol: Claude Code, Codex CLI,
-ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code. Tokens are
-billed to the worker's own subscription or API quota instead of being burned in your Lead's
-context. 6 backend adapters are supported, and 11 lanes ship preconfigured.
+ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google
+Antigravity CLI. Tokens are billed to the worker's own subscription or API quota instead of
+being burned in your Lead's context. 7 backend adapters are supported, and 14 lanes ship
+preconfigured.
 
 ### Cheap hands, sharp eyes, a council on call
 

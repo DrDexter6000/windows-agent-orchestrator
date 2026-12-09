@@ -215,6 +215,12 @@ test("ADR25-B2-MATRIX: backendCapabilitySnapshot 与全部工厂 backend 类的�
     // exec --session（运行时自产 mvs_ id）；exec 单轮无在途注入原语（如实 false）；
     // turn.completed.usage 非零；bash 子调用 wire 原生 exitCode；smart 权限不是 OS 沙箱。
     "minimax-code": { supportsRoleContract: true, supportsSessionReuse: true, supportsInFlightCorrection: false, replayByRespawn: true, reportsTokenUsage: true, reportsCommandExitCode: true, enforcesWriteSandbox: false },
+    // 第十成员 antigravity-cli（Owner 批准，第 252 批；上游事实 = 2026-12-09 对本机
+    // `agy` 1.5.27 的只读探针）：角色合同拼进提示词（无系统提示词参数）；会话复用走
+    // `--conversation`（运行时自产 conversation_id）；stream-json 单轮无在途注入原语
+    // （如实 false）；result.usage 非零；run_command 退出码只在输出文本里（不声明）；
+    // AppContainer 沙箱 + harness 权限策略不是 WAO 能免模型取证的 OS 写沙箱。
+    "antigravity-cli": { supportsRoleContract: true, supportsSessionReuse: true, supportsInFlightCorrection: false, replayByRespawn: true, reportsTokenUsage: true, reportsCommandExitCode: false, enforcesWriteSandbox: false },
   };
   for (const [backend, caps] of Object.entries(expected)) {
     assert.deepEqual(

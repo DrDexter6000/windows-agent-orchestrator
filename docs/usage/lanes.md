@@ -1,5 +1,5 @@
 ---
-read_when: 配置一条车道、kimi / deepseek / minimax 车道的前提与一次性启用、维护 kimi 车道的 serve、认证入口
+read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道的前提与一次性启用、维护 kimi 车道的 serve、认证入口
 ---
 # 车道配置与维护
 
@@ -17,6 +17,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax 车道的前提与一�
 | kimi serve 的日常维护 | `wao serve status` 看规模与会话数；`wao serve sweep` 先干跑再 `--apply`，只清 WAO 认领且工作树已不在的会话；`wao serve recycle` 闲置时重启（车道没写 `serveWorkspaceDir` 时要带 `--workspace-dir <工作区>`） | 「进程荚与维护命令」 |
 | 认证一条车道、接入新模型 | 认证操作都在认证 runbook | 「认证正文总落点（certification runbook）」「接入新模型 / 新运行时」 |
 | minimax 车道报 key / 数据目录未就绪 | 按「minimax 车道的一次性启用」做完那几步（同一个 PowerShell 窗口里设好数据目录、区域与 key，再用装包时的 node 记 key） | 「minimax 车道的一次性启用」 |
+| antigravity 车道里 worker 的 git 命令报 `not a git repository` | WAO 在派发时自动给主仓库 `.git` 授 AppContainer 读权限；先看转录里那条授权事实，报失败时按它给出的手动命令执行（`icacls …`），否则 worker 想重跑会撞上沙箱外拒绝、整轮结束 | 「antigravity 车道的一次性启用」 |
 
 ## registry 配置详解
 
@@ -55,6 +56,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax 车道的前提与一�
 - **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.kimi` 写 `serveUrl`，再跑 `npm run cli -- registry validate`。
 - **deepseek-acp**：凭据名 `DEEPSEEK_API_KEY` 在车道表，值设在 Windows User 环境变量，不写进覆盖。覆盖里写 `env` 会整键替换默认的 `DSH_PERMISSION_MODE`，要保留就一并写上。
 - **minimax**：`env` 里写 `MINIMAX_DATA_DIR`（私有数据目录的绝对路径）与 `MCODE_REGION`（如 `cn`）；`binary` 可选，写"装包时用的那个 node"的绝对路径（没写用 PATH 上的 `node`）。一次性启用（装包、建目录、`set-minimax-key`）见下文「minimax 车道的一次性启用」。
+- **antigravity**：`binary` 可选，写 `agy.exe` 的绝对路径（没写用 PATH 上的 `agy`）；认证与 Antigravity 桌面 App 共用登录态，没有凭据 env，覆盖里不需要写 `env`。一次性启用（装 CLI、登录）见下文「antigravity 车道的一次性启用」；仓库 `.git` 的沙箱读权限由 WAO 派发时自动处理。
 - **`sessionReuse`**：按角色派发时以 `config/roles.json` 的角色政策为准；车道上的值（`null` 即每次开新会话）只管不按角色派发的情形。
 
 遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
@@ -121,6 +123,16 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
 6. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看两件事：`MINIMAX_API_KEY` 在不在、数据目录在不在。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
+
+## antigravity 车道的一次性启用
+
+antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器装的单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。
+
+1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
+2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（本机在 `%LOCALAPPDATA%\agy\bin\agy.exe`）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
+3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
+
+**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant *S-1-15-2-1:(OI)(CI)RX`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳。
 
 ## kimi 车道的 worker serve
 

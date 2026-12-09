@@ -333,6 +333,19 @@ export class ProcessBackend {
     return { binary, args };
   }
 
+  /**
+   * 解析器构造选项（可选钩子）。缺省语义 = 只有会审谱系续接（consult_lineage）把
+   * 派发给 CLI 的 UUID 交给解析器核对后端确认，其余路由/非复用 run 传 undefined
+   * （解析器行为逐字节不变）。后端可覆写本方法，注入自己需要在解析阶段 fail-closed
+   * 核对的期望值（例如运行时 init 帧回显的工作树与模型身份）；共享层只调用、不认识
+   * 任何运行时（不变量 3）。
+   */
+  parserOptions(_agent, task) {
+    return task?.sessionReuse?.mode === "consult_lineage"
+      ? { expectedSessionId: task.sessionReuse.opaqueUuid }
+      : undefined;
+  }
+
   async spawn(agent, task) {
     const built = await this._resolveAndBuildArgs(agent, task);
     // compileInvocation 是纯 kernel：保守检查 Windows 命令行预算（.cmd/.bat 含
@@ -417,9 +430,10 @@ export class ProcessBackend {
 
     // 会审谱系续接（consult_lineage）把派发给 CLI 的 UUID 交给解析器核对后端确认；
     // 其余路由与非复用 run 不传（解析器行为逐字节不变）。
-    const parser = new this.parserClass(task.sessionReuse?.mode === "consult_lineage"
-      ? { expectedSessionId: task.sessionReuse.opaqueUuid }
-      : undefined);
+    // 解析器构造选项经 parserOptions 取得：缺省语义逐字节同上；后端可覆写它注入自己
+    // 需要在解析阶段 fail-closed 核对的期望值（如运行时回显的工作树/模型身份）。
+    // 共享层只调用这个钩子，不认识任何运行时（不变量 3）。
+    const parser = new this.parserClass(this.parserOptions(agent, task));
     const pid = child.pid;
     const sessionId = `proc_${pid}`;
     const queue = new EventQueue();

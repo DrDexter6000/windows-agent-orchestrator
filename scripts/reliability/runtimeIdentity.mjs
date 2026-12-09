@@ -51,6 +51,12 @@ export const HARNESS_VERSION_PROBES = Object.freeze({
     binary: configuredBinary("mcode"),
     requiresResolvedInvocation: true,
   }),
+  // antigravity-cli：Google Antigravity 官方 CLI（`agy`，单个 exe；`agy --version` 输出
+  // 裸版本号如 1.5.27）。binary 缺省 PATH 上的 agy，注册表可写绝对路径。
+  "antigravity-cli": Object.freeze({
+    distribution: "antigravity-cli",
+    binary: configuredBinary("agy"),
+  }),
 });
 
 function identityHash(parts) {

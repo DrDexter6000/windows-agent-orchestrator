@@ -26,6 +26,7 @@ import { CodexBackend } from "./codex.js";
 import { DeepSeekAcpBackend } from "./deepSeekAcp.js";
 import { KimiWebBackend } from "./kimiWeb.js";
 import { MinimaxCodeBackend } from "./minimaxCode.js";
+import { AntigravityCliBackend } from "./antigravityCli.js";
 import { ZcodeBackend } from "./zcode.js";
 import { getWaoCliPath } from "../waoCliPath.js";
 // 承重运行时 env 的声明与解析（application 是 core 的下层：本工厂向下 import 合法）。
@@ -54,6 +55,9 @@ export function backendFor(agent, { fetchImpl, waoCliPath } = {}) {
   // minimax-code：MiniMax 官方 CLI（`@minimax-ai/code`，npm bin `mcode`）。与 codex
   // 同款进程族接线：node 起包内 cli.js、提示词走 stdin、角色合同走临时文件；构造零副作用。
   if (agent.backend === "minimax-code") return new MinimaxCodeBackend({ waoCliPath: cliPath });
+  // antigravity-cli：Google Antigravity 官方 CLI（`agy`，单个 exe）。进程族接线：提示词走
+  // stdin 的 stream-json 一行、沙箱 + 每轮内联 settings、`--conversation` 续接；构造零副作用。
+  if (agent.backend === "antigravity-cli") return new AntigravityCliBackend({ waoCliPath: cliPath });
   // ADR-0031（B-2）：DSH ACP 集成面（dsh --profile acp）。构造零副作用——
   // containment 资产 detect / resume fail-closed / argv 预算都在
   // preflightInvocation（spawn 前、transcript 前）执行。
@@ -291,6 +295,17 @@ export const CAPABILITY_NOTES = Object.freeze({
     enforcesWriteSandbox: "无 OS 写沙箱——`--permission smart` 是 mcode 自己的权限策略（实测工作目录外写入被运行时权限门拒绝），不是 OS 级沙箱；WAO 不做 OS 级写入拦截，交付运行中检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败；越界写取证走 reliability `containmentEvidence`（不能用 `sandboxEnforcement` 免模型取证）。已知缺口（如实登记）：模型自报的文件改动工具里，`save_run_code_script`（写 `.minimax/ptc/` 脚本）与 deferred `space_*`（`space_download` 等，需 space skill）的写入路径在事件流里拿不到——不映射成写入意图，隔离门看不到；`task`/`task_append` 子 agent 的工具调用是否进本 run 事件流未证实",
     vitalSigns: "可读体征：stdout stream-json 事件（`item.started` / `item.updated` 的 reasoning 与 tool_call 增量——落 `streaming` 采样、reasoning 完成落 `thinking`、工具证据落 `command`/`file_written`）；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内\"等不到进展\"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口",
   }),
+  // antigravity-cli。上游事实 = 2026-12-09 对本机 `agy` 1.5.27 的只读探针（详见
+  // src/backends/antigravityCli.js 文件头与 docs/certification-runbook.md 原语表）。
+  "antigravity-cli": Object.freeze({
+    model: "`--model` 原样直传裸 model id（`model.providerID`/`model.variant` 配了即拒——CLI 只认一个 model 值，静默丢弃会让认证台账记下不存在的路由）；`model.contextWindow` 无 CLI 参数可表达，配了即拒；不配 model 时用运行时自带模型。首轮 `init.model` 必须回显该值，不符即 fail-closed 停轮（不让运行时静默换模型）",
+    reasoning: "`--effort` 直传（值闭集由 registry 校验；档位是否受支持由上游按模型广告的档位在开轮前校验——不支持的组合以 `result.status=ERROR` + `invalid model selection …` 失败、退 1，不静默降级；这是配置错误不是运行时故障）。`--effort` 每次派发都传，续接轮同样带",
+    supportsRoleContract: "上游没有系统提示词参数——角色合同拼进提示词正文前缀（首轮 `roleContract + \\n\\n---\\n\\n + prompt`，与 kimi-web/zcode 同一分隔形状；prompt 级引导，非系统级隔离）；续接轮把本轮合同重述在提示词前面（RESUMED_INSTRUCTIONS_HEADER，同 claude/codex 的续修纪律）",
+    supportsSessionReuse: "`--conversation <id>` 跨进程续接（2026-12-09 实测会话记得上一轮暗号）；id 由运行时自产（init/result 的 `conversation_id`）、runner 运行期补记入 `session.created`；续接轮的 init 不带 model（模型核对只在首轮）；resume 轮 id 缺失或为 `proc_<pid>` 占位即派发前拒绝（绝不静默开新会话）",
+    reportsTokenUsage: "result 帧 usage（input_tokens/output_tokens/thinking_tokens/cache_read_tokens；total_tokens = input + output，input 不含缓存）",
+    enforcesWriteSandbox: "不声明（保守口径）：命令跑在 Windows AppContainer 里、文件工具受 harness 权限策略约束，但 WAO 没有免模型的取证面（没有类似 `codex sandbox` 的子命令）——越界写取证走 reliability `containmentEvidence`（上报写入意图 + 写入事实），不能用 `sandboxEnforcement`。固定 `--sandbox` + 每轮内联 settings（agentMode=accept-edits、toolPermission=proceed-in-sandbox；agentMode 空串时工作区内无法新建文件——内联 `permissions.allow` 也不起作用，auto 模式会把沙箱内失败的命令静默挪到沙箱外重跑，两者都禁用；accept-edits 下工作区外写入仍被拒、命令仍在沙箱里跑、「沙箱内失败后重试」不会被挪出去）；被拒的动作以 `denied_actions` 让整轮失败。派发前自动给主仓库的 git 公共目录授 AppContainer 读权限（链接工作树时它在工作区外）：**不跑 git、比较前取真实路径**（`realpathSync.native`，`\\\\?\\`/8.3 短路径/junction 都归一到真实路径），只读工作树的 `.git` 指针并在 worker 写不到的位置反向核对（工作树 gitdir 的 `gitdir` 回指本工作树、`commondir` 解析出的公共目录 C 满足 `X == C\\worktrees\\<名>`、C 在真实路径上不在工作树内）——全部通过才 `icacls <C 的真实路径> /grant *S-1-15-2-1:(OI)(CI)RX`；取不到真实路径或核对不符不授权，失败只记一条 system 事实、不阻止派发（核对不符不给手动命令：可能被篡改，不要手动补授）；cwd 是仓库子目录（自身没有 `.git`、上层有）时也记一条事实、不授权。无 `result` 的零退出在事件流包装里改判失败；非零退出保留共享兜底的退出码与 stderr 尾（诊断据此认额度/登录失败）。`.agents` 的钩子在沙箱外运行（只认工作树 cwd 这一层；上层目录的同名文件不生效）。威胁模型：要防的是 worker 在本轮里改动工作区 `.agents`，由下一次 agy 启动（续接轮，或之后任何人在这棵树里启动 agy）拿到沙箱外执行——手段不限（写文件工具、沙箱命令、其他工具，各种路径写法）；不防主仓库里本来就有的 `.agents`（Owner 自己的内容，照记事实）与 Owner 自己在树外启动 agy。权威判定是「工作区 `.agents` 与主仓库 `.agents` 逐文件比对」：每轮启动前比一次，不一致就拒绝启动；每轮结束后再比一次（**必须等 agy 进程真正退出之后再做**——完成事件先于进程退出，超时按现有进程树停止路径停掉、再等一轮），不一致把本轮判失败（交付里不得带上）；`.agents` 本身是链接（junction/符号链接）一律拒绝；拿不到经过核对的主仓库根目录时，`.agents` 里有任何文件就拒绝。运行中按路径拦截（写类工具目标落在 `<cwd>\\.agents` 下立即失败）只为尽早停下，不承担兜底，写法覆盖不全属已知局限。已知局限：脱离进程树的孤儿进程（中间一层已经退出）不会被停掉，它在比对之后、交付打包之前写进 `.agents`，仍可能进入交付——不做兜底的理由：沙箱里新建 `.agents` 会被拒（p15）；交付本来就要经 Lead 审查，交付 diff 里出现 `.agents` 应当拒收。写类工具（`write_file`/`edit_file`/`write_to_file`/`replace_file_content`/`multi_replace_file_content`/`sed_file`/`notebook_edit`）按参数里的 `Path`/`TargetFile`/`AbsolutePath` 兜底映射写入意图（后五个只有工具清单元数据、参数形状未经实测）；被拒轮的写入步骤 `state` 仍可能是 `DONE`，所以写入事实等 `result` 才结算，`denied_actions` 非空的轮一律不记 `file_written`（改发 isError 的 tool_result 并在失败原因里写明 DONE 不代表写成）；`run_command` 的退出码只出现在输出文本（`Command exited with code N.`），不是 wire 原生数值字段，故 `reportsCommandExitCode=false`",
+    vitalSigns: "可读体征：stdout stream-json 事件（`init` 核对通过落 `initialized`；`step_update` 的模型增量与工具步落有界 `streaming` 采样；写入/命令证据落 `write_intent`/`file_written`/`command`）；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内\"等不到进展\"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口",
+  }),
   "deepseek-acp": Object.freeze({
     model: "只接受 `{ id, providerID }`（ACP 的模型选项值是 provider/model 二元组 JSON，裸 id 表达不了，配了即拒）；经 `session/set_config_option` 下发，值不在 session/new 广告的选项里或响应未确认即 fail-closed 拒绝派发；resume 轮不发 set，改用 session/resume 响应 configOptions 只读核对，不符即拒；不配时新会话用 profile 缺省、resume 沿用恢复会话的模型",
     reasoning: "经 `session/set_config_option` 下发（六值闭集 ∩ ACP 广告 off/low/high/max 的交集，不发明映射）；响应未确认即 fail-closed 拒绝派发；resume 轮不发 set，改用 session/resume 响应 configOptions 只读核对，不符即拒",
@@ -348,6 +363,9 @@ export const POLICY_PROBE_BASES = Object.freeze({
   // minimax-code：model/reasoning 都可选，validateAgentPolicy 对空底稿全通过（底稿必须
   // 最小——credentialEnv 是 registry normalize 的必填面，不在这里的必填面里）。
   "minimax-code": Object.freeze({}),
+  // antigravity-cli：model/reasoning 都可选（不配时用运行时自带模型与默认档位），
+  // validateAgentPolicy 对空底稿全通过。
+  "antigravity-cli": Object.freeze({}),
   "zcode": Object.freeze({
     model: Object.freeze({ id: "gen-certification-probe/gen-certification-probe-model" }),
   }),

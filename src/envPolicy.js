@@ -84,6 +84,12 @@ const INHERITED_ENV_NAMES = {
   // 私有数据目录与区域（值来自注册表本机覆盖的 env，代码不写死路径/区域）。
   // key env 名由车道表 credentialEnv 声明，经 requiredCredentialNames 进同一继承集合。
   "minimax-code": ["MINIMAX_DATA_DIR", "MCODE_REGION"],
+  // antigravity-cli（Google Antigravity 官方 CLI `agy`）：**空**——认证在系统凭据库、
+  // 与 Antigravity 桌面 App 共用登录，没有任何承重 env 名。API key 型变量
+  // （GEMINI_API_KEY / GOOGLE_API_KEY）不在 SAFE_INHERITED_ENV，也不在此清单：它们
+  // 不会传给子进程（WAO 的派发也不该靠它们登录）。关后台自更新的
+  // AGY_CLI_DISABLE_AUTO_UPDATE 由 backend 的 runtimeEnv 固定注入，不从环境继承。
+  "antigravity-cli": [],
 };
 
 /**

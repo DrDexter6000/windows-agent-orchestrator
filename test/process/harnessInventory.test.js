@@ -24,6 +24,7 @@ import {
   builtinConfigDriftNotes,
   crossChannelVerdict,
   npmDistTags,
+  manifestVersion,
   collectRows,
   renderText,
   renderJson,
@@ -112,7 +113,6 @@ test("selectDistTags: 声明 followTag 时只比该 tag（映射内锚取实际�
 });
 
 // ---- npm dist-tags 查询（fetch 注入；不经 npm 进程）----
-
 test("npmDistTags: fetch 注入直击公共注册表 dist-tags 端点（包名 / 按 URL 编码）；非 2xx 与网络错误记原因", async () => {
   let seenUrl = null;
   const ok = await npmDistTags("@openai/codex", {
@@ -131,6 +131,98 @@ test("npmDistTags: fetch 注入直击公共注册表 dist-tags 端点（包名 /
   const offline = await npmDistTags("@x/y", { fetchFn: async () => { throw new Error("fetch timeout"); } });
   assert.equal(offline.tags, null);
   assert.match(offline.reason, /fetch timeout/);
+});
+
+// ---- 非 npm 官方渠道：产品自己的更新清单（只读 version 字段）----
+
+test("manifestVersion: 只读清单 JSON 的 version；非 2xx / 网络错误 / 缺字段都记原因（不下载程序）", async () => {
+  let seenUrl = null;
+  let seenOptions = null;
+  const ok = await manifestVersion("https://example.invalid/manifest.json", {
+    fetchFn: async (url, options) => {
+      seenUrl = url;
+      seenOptions = options;
+      return { ok: true, status: 200, json: async () => ({ version: "1.5.27", url: "https://example.invalid/agy.exe" }) };
+    },
+  });
+  assert.deepEqual(ok, { version: "1.5.27", reason: null });
+  assert.equal(seenUrl, "https://example.invalid/manifest.json");
+  assert.equal(typeof seenOptions?.signal, "object", "带超时中止信号（离线不吊死盘点命令）");
+
+  const http500 = await manifestVersion("https://example.invalid/manifest.json", {
+    fetchFn: async () => ({ ok: false, status: 500 }),
+  });
+  assert.equal(http500.version, null);
+  assert.match(http500.reason, /HTTP 500/);
+
+  const offline = await manifestVersion("https://example.invalid/manifest.json", {
+    fetchFn: async () => { throw new Error("fetch timeout"); },
+  });
+  assert.match(offline.reason, /fetch timeout/);
+
+  const noVersion = await manifestVersion("https://example.invalid/manifest.json", {
+    fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ url: "https://example.invalid/agy.exe" }) }),
+  });
+  assert.equal(noVersion.version, null);
+  assert.match(noVersion.reason, /缺 version/);
+
+  const notJson = await manifestVersion("https://example.invalid/manifest.json", {
+    fetchFn: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("bad json"); } }),
+  });
+  assert.match(notJson.reason, /不是合法 JSON/);
+});
+
+test("collectRows: antigravity-cli 行用官方更新清单判三档（不比 npm、不写「参照渠道」注记）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-hinv-"));
+  try {
+    const regPath = join(dir, "agents.json");
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { carbon: {} } }));
+    const rows = await collectRows({
+      registryPath: regPath,
+      readRegistryFn: readRegistry,
+      ...fakeDeps({
+        probeResults: {
+          "antigravity-cli@default": { distribution: "antigravity-cli", version: "1.5.27", binaryPath: "agy.exe", fingerprint: "v1-x", verified: true, reason: null },
+        },
+      }),
+      manifestFn: () => ({ version: "1.5.27", reason: null }),
+    });
+    const row = rows.find((r) => r.backend === "antigravity-cli");
+    assert.equal(row.localVersion, "1.5.27");
+    assert.equal(row.latestVersion, "1.5.27");
+    assert.match(row.latestSource, /官方更新清单 version（https:\/\/antigravity-cli-auto-updater-/);
+    assert.equal(row.conclusion, "latest");
+    assert.ok(row.notes.some((n) => n.includes("更新清单")), "备注写明同源可比");
+    assert.ok(!row.notes.some((n) => n.includes("参照渠道")), "同渠道直接对照，不写参照渠道注记");
+
+    const behindRows = await collectRows({
+      registryPath: regPath,
+      readRegistryFn: readRegistry,
+      ...fakeDeps({
+        probeResults: {
+          "antigravity-cli@default": { distribution: "antigravity-cli", version: "1.5.20", binaryPath: "agy.exe", fingerprint: "v1-x", verified: true, reason: null },
+        },
+      }),
+      manifestFn: () => ({ version: "1.5.27", reason: null }),
+    });
+    assert.equal(behindRows.find((r) => r.backend === "antigravity-cli").conclusion, "behind");
+
+    const unprobeable = await collectRows({
+      registryPath: regPath,
+      readRegistryFn: readRegistry,
+      ...fakeDeps({
+        probeResults: {
+          "antigravity-cli@default": { distribution: "antigravity-cli", version: "1.5.27", binaryPath: "agy.exe", fingerprint: "v1-x", verified: true, reason: null },
+        },
+      }),
+      manifestFn: () => ({ version: null, reason: "官方更新清单 HTTP 503" }),
+    });
+    const unknown = unprobeable.find((r) => r.backend === "antigravity-cli");
+    assert.equal(unknown.conclusion, "unknown", "最新不可探是 unknown，不是 latest");
+    assert.ok(unknown.notes.some((n) => n.includes("HTTP 503")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- 跨渠道判定（参照渠道映射内/外）----
@@ -154,6 +246,11 @@ test("crossChannelVerdict: 映射内（claude-code/kimi-web）可比已确认且
   const unknownForm = crossChannelVerdict("hypothetical-native");
   assert.equal(unknownForm.conclusive, false);
   assert.equal(unknownForm.followTag, null);
+
+  const antigravity = crossChannelVerdict("antigravity-cli");
+  assert.equal(antigravity.conclusive, true, "本地安装与官方最新同源于产品自己的更新清单");
+  assert.equal(antigravity.followTag, null, "更新清单没有 dist-tag");
+  assert.match(antigravity.note, /更新清单/);
 });
 
 // ---- ZCode 更新器日志解析 ----
