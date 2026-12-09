@@ -992,6 +992,54 @@ test("R2 (242b round 8) a task with ONE waiting item and several 'being handled'
   assert.equal(task.when.kind, "wait");
 });
 
+/**
+ * 第 248 批的现场：kimi 车道 10 月有两条额度用尽失败（其中一条在别的项目），之后同车道跑成过一次，
+ * 今天又失败一次。10 月那几条只在历史里，不能因为额度事项的 runIds 被画成"在动"。
+ */
+function quotaRoundSnapshot() {
+  const lane = { laneId: "kimi", agentId: "kimi" };
+  const failed = (runId, observedAgoMs, over = {}) => snapRun(runId, {
+    title: `Reply with exactly: ${runId}`,
+    ...lane,
+    state: "failed",
+    startedAt: ago(observedAgoMs + 10 * MIN),
+    terminalAt: ago(observedAgoMs),
+    failure: { category: "provider_capacity", code: "quota_exhausted" },
+    capacity: { code: "quota_exhausted", observedAt: ago(observedAgoMs), observedSeq: null },
+    ...over,
+  });
+  return snapshotOf({
+    runs: [
+      failed("run_oct_1", 40 * DAY),
+      failed("run_oct_2", 39 * DAY, { project: { slug: "docs-site", name: "docs-site" } }),
+      snapRun("run_ok_oct", { ...lane, title: "October retry", startedAt: ago(38 * DAY + 10 * MIN), terminalAt: ago(38 * DAY) }),
+      failed("run_today", HOUR, { title: "Reply with exactly: ok", startedAt: ago(2 * HOUR) }),
+    ],
+    projects: [snapProject("shop-api"), snapProject("docs-site")],
+  });
+}
+
+test("Q1 (248) the map keeps only THIS round of a quota failure: October's runs do not come back as 'in motion'", async () => {
+  const bodies = await chain(quotaRoundSnapshot());
+  const quota = [...bodies.attention.decide, ...bodies.attention.anomalies].filter((item) => item.kind === "quota_exhausted");
+  assert.equal(quota.length, 2, "fixture: the decide item and its Alerts mirror");
+  assert.deepEqual(quota.map((item) => item.runIds), [["run_today"], ["run_today"]], "the server names today's failure only");
+  const map = await mapVm(bodies);
+  const tasks = map.projects.flatMap((project) => project.tasks);
+  assert.equal(map.taskCount, 1, "one thing is in motion: today's failure");
+  const today = tasks.find((task) => task.runIds.includes("run_today"));
+  assert.ok(today !== undefined, "the task failing today is drawn");
+  assert.equal(today.mode, "wait", "it waits for the Lead (the quota decide item)");
+  assert.equal(today.station, 5);
+  for (const oldId of ["run_oct_1", "run_oct_2", "run_ok_oct"]) {
+    assert.ok(tasks.every((task) => !task.runIds.includes(oldId)), `${oldId} is not in motion`);
+  }
+  // The drawing itself: no task row for the old runs, today's row there.
+  const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true, "docs-site": true } }), map);
+  for (const oldId of ["run_oct_1", "run_oct_2", "run_ok_oct"]) assert.equal(byFk(root, `pz:${oldId}`), undefined, oldId);
+  assert.ok(byFk(root, "pz:run_today") !== undefined, "today's row is drawn");
+});
+
 // ----- the narrow task line at the Owner's phone widths (242b round 8) -----
 
 /** A text width estimate: CJK (and the middot) one em, a space 0.3 em, anything else 0.62 em. No text layout here. */

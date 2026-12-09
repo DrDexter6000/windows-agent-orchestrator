@@ -67,7 +67,11 @@
 //     一件镜像（id 为 capacity_alert:<车道键>，其余字段相同；已了结的镜像不进 resolved，
 //     避免同一件事列两遍）。rate_limited / overloaded 归 rate_limited，只进 anomalies（同一
 //     运行另有 failed 异常照留）。都按车道键分组，since 是最后一次观测的 observedAt，证据是
-//     最新的 10 次观测（按观测时刻升序；解除证据附在末尾）。
+//     最新的 10 次观测（按观测时刻升序；解除证据附在末尾）。第 248 批：runIds 与 projectSlugs
+//     只列本轮的观测——同车道最近一次成功（state 为 completed，口径同 earliestSuccess）之后
+//     的那些；已了结的取解除之前那一轮；算不出本轮起点（这一轮之前没有成功可指）时退回证据
+//     里距最后一条观测 24 小时以内的那几条（最后一条观测本身一定保留），不把几个月前的老运行
+//     拉回看板。
 //   - failed：since 与证据是失败的终态时刻。
 //   - silent / process_only：since 与证据是 quietSince。
 //
@@ -144,7 +148,7 @@
 //
 // 车道键：laneId，没有时回退 agentId（会审席没有 laneId）。两者都没有的额度证据成不了组，
 // 事项不成立。额度事项按车道键跨项目分组（额度是车道的事，与项目无关）；projectSlugs 含
-// 全部观测所在的项目（会审所在项目与被审运行项目同理，见上）。
+// 本轮观测所在的项目（会审所在项目与被审运行项目同理，见上）。
 //
 // silent / process_only 只有现时状态：活性一旦不是 silent / process_only，事项就从列表消失，
 // 不进 resolved（快照里没有能重建"它曾经静默"的事实）。
@@ -402,6 +406,23 @@ function earliestSuccess(runs, isCandidate, afterMs) {
   return best === null
     ? null
     : { resolution: "later_success", resolvedAt: text(best.run.terminalAt), evidence: evidenceOf(best.run.runId, best.run.terminalAt, best.run.terminalSeq) };
+}
+
+/**
+ * 第 248 批：额度事项本轮观测的起点——同一车道上最近一次成功完成（state 为 completed、
+ * terminalAt 读得出）的时刻，"成功"与 earliestSuccess 同一套口径。只认在最后一条观测之前
+ * 完成的：完成在观测之后的那一次就是解除证据，不属于这一轮（已了结的事项因此取解除之前那一轮）。
+ * 没有这样的成功（这一轮之前没有成功可指），或成功时刻都读不出时返回 null。
+ */
+function lastLaneSuccessMs(runs, laneKey, beforeMs) {
+  let bestMs = null;
+  for (const other of runs) {
+    if (other.state !== "completed" || ownerLaneKey(other) !== laneKey) continue;
+    const atMs = msOf(other.terminalAt);
+    if (atMs === null || atMs >= beforeMs) continue;
+    if (bestMs === null || atMs > bestMs) bestMs = atMs;
+  }
+  return bestMs;
 }
 
 /** failed 事项的后续：同一谱系（lineageRootRunId 相同）或 retryOf 指向它。 */
@@ -825,18 +846,31 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       ? withinWindow(latest.atMs, now, OWNER_ATTENTION_WINDOW_MS)
       : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
     if (!listed) continue;
+    // 证据只留最近的若干次观测（按观测时刻升序）；已了结时解除证据由 makeItem 追加在末尾。
+    const evidenceObservations = observations
+      .slice()
+      .sort(byEvidenceAt)
+      .slice(-OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX);
+    const evidenceSet = new Set(evidenceObservations);
+    // 第 248 批：runIds / projectSlugs 只列本轮的观测——同一车道上最近一次成功之后的那批。
+    // 已了结的事项里，解除那次成功在最后一条观测之后，不在本轮起点里（见 lastLaneSuccessMs）。
+    // 算不出本轮从哪里开始（没有成功可作起点）时退回证据里距最后一条观测 24 小时以内的那几条
+    // （第 248b 批：最后一条观测本身差 0，一定保留，所以退路不会为空）；runIds 不超出证据，
+    // 更不把几个月前的老运行拉回看板。since、window、证据与解除方式都不动。
+    const roundStartMs = lastLaneSuccessMs(runs, laneKey, latest.atMs);
+    const roundObservations = roundStartMs === null
+      ? observations.filter((observation) =>
+        withinWindow(observation.atMs, latest.atMs, OWNER_ATTENTION_WINDOW_MS)
+        && (observation === latest || evidenceSet.has(observation)))
+      : observations.filter((observation) => observation.atMs > roundStartMs);
     const item = makeItem({
       id: `${kind === "quota_exhausted" ? "capacity" : "rate_limited"}:${laneKey}`,
       kind,
       state: resolution === null && now - latest.atMs > OWNER_ATTENTION_CAPACITY_FRESH_MS ? "unknown" : "open",
-      runIds: observations.map((observation) => observation.run.runId),
-      projectSlugs: projectSlugsOf(...observations.map((observation) => slugOf(observation.run))),
+      runIds: roundObservations.map((observation) => observation.run.runId),
+      projectSlugs: projectSlugsOf(...roundObservations.map((observation) => slugOf(observation.run))),
       since: text(latest.run.capacity.observedAt),
-      // 证据只留最近的若干次观测（按观测时刻升序）；已了结时解除证据由 makeItem 追加在末尾。
-      evidence: observations
-        .slice()
-        .sort(byEvidenceAt)
-        .slice(-OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX)
+      evidence: evidenceObservations
         .map((observation) => evidenceOf(observation.run.runId, observation.run.capacity.observedAt, observation.run.capacity.observedSeq)),
     }, resolution, { laneKey, capacityCode: text(latest.run.capacity.code) });
     capacityListFor(kind).push(item);

@@ -430,6 +430,50 @@ test("N2b (b246) a failed item's sentence adds the close-the-line exit — both 
   assert.equal(i18n.STRINGS.zh["need.quote.look"], "看一下「{name}」");
 });
 
+/**
+ * 第 248 批的现场：kimi 车道 10 月有两条额度用尽失败，之后同车道跑成过一次，今天又失败一次。
+ * 只有今天那条在等主控；10 月那几条老运行只在历史里。
+ */
+function quotaRoundSnapshot() {
+  const lane = { laneId: "kimi", agentId: "kimi" };
+  const failed = (runId, observedAgoMs, over = {}) => snapRun(runId, {
+    title: `Reply with exactly: ${runId}`,
+    ...lane,
+    state: "failed",
+    startedAt: ago(observedAgoMs + 10 * MIN),
+    terminalAt: ago(observedAgoMs),
+    failure: { category: "provider_capacity", code: "quota_exhausted" },
+    capacity: { code: "quota_exhausted", observedAt: ago(observedAgoMs), observedSeq: null },
+    ...over,
+  });
+  return snapshotOf({
+    runs: [
+      failed("run_oct_1", 40 * DAY),
+      failed("run_oct_2", 39 * DAY, { project: { slug: "docs-site", name: "docs-site" } }),
+      snapRun("run_ok_oct", { ...lane, title: "October retry", startedAt: ago(38 * DAY + 10 * MIN), terminalAt: ago(38 * DAY) }),
+      failed("run_today", HOUR, { title: "Reply with exactly: ok", startedAt: ago(2 * HOUR) }),
+    ],
+    projects: [snapProject("shop-api"), snapProject("docs-site")],
+  });
+}
+
+test("N3 (248) the Now page waits on TODAY's quota failure only — October's runs are not pulled back", async () => {
+  const bodies = await chain(quotaRoundSnapshot());
+  const vm = await nowVmOf({ bodies });
+  assert.equal(vm.wait.total, 1, "one thing waits for the Lead");
+  assert.deepEqual(vm.wait.items.map((item) => [item.id, item.runIds]), [["capacity:kimi", ["run_today"]]], "the item names today's run only");
+  assert.equal(vm.wait.items[0].entry?.card.runId, "run_today", "the waiting card is today's task");
+  assert.deepEqual(vm.need.decide.items.map((item) => item.runIds), [["run_today"]], "the decide item carries this round only");
+  const shown = [
+    ...vm.active.entries.flatMap((entry) => entry.runIds),
+    ...vm.wait.items.flatMap((item) => [...item.runIds, ...item.seatRunIds]),
+    ...vm.wait.legacy.flatMap((item) => [...item.runIds, ...item.seatRunIds]),
+    ...vm.handling.items.flatMap((item) => [...item.runIds, ...item.seatRunIds]),
+    ...vm.recent.entries.flatMap((entry) => entry.runIds),
+  ];
+  for (const oldId of ["run_oct_1", "run_oct_2", "run_ok_oct"]) assert.equal(shown.includes(oldId), false, `${oldId} is not on the Now page`);
+});
+
 // =====================================================================
 // V) THE SHELL AND THE NOW PAGE VIEWS
 // =====================================================================
