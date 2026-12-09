@@ -40,6 +40,17 @@ export const HARNESS_VERSION_PROBES = Object.freeze({
   // 更新漂移）；无席位 fallback 裸名不在 PATH → honest unknown。真实探测依赖
   // backend resolveInvocationPrefix 提供 node 入口前缀（component-check 已接线）。
   "zcode": Object.freeze({ distribution: "zcode", binary: configuredBinary("zcode") }),
+  // minimax-code：npm 全局包 `@minimax-ai/code` 的包内 cli.js（node 脚本，`node cli.js
+  // --version`）。真实探测依赖 backend resolveInvocationPrefix 提供 node 入口前缀；
+  // 未装/无席位时退回裸名 mcode（npm 包装层）→ honest unknown。
+  // requiresResolvedInvocation：本 backend 的 `binary` 只是**跑 cli.js 的 node**，不是运行时
+  // 本身——入口前缀没解析出来时不能退到 `<binary> --version`（那会把 node 的版本记成
+  // minimax 的版本还标"已核实"），如实记未知。
+  "minimax-code": Object.freeze({
+    distribution: "minimax-code",
+    binary: configuredBinary("mcode"),
+    requiresResolvedInvocation: true,
+  }),
 });
 
 function identityHash(parts) {
@@ -97,10 +108,23 @@ export function probeRuntimeIdentity({ backendName, agent = null, resolvedInvoca
   if (probe === undefined) {
     return unknownIdentity(null, `no harness probe descriptor for backend ${JSON.stringify(backendName)} — runtime identity unprobed`, ["backend", String(backendName)]);
   }
-  const bare = resolvedInvocation?.binary ?? probe.binary(agent);
+  const resolvedPrefix = resolvedInvocation && typeof resolvedInvocation.binary === "string"
+    ? resolvedInvocation
+    : null;
+  // 描述符声明 requiresResolvedInvocation 的 backend，其 binary **不是**运行时本身
+  // （例如 minimax-code 的 binary 只是跑包内 cli.js 的 node）：入口前缀没解析出来时如实记
+  // 未知，绝不退到 `<binary> --version` 把 node 的版本当成运行时版本。
+  if (probe.requiresResolvedInvocation === true && resolvedPrefix === null) {
+    return unknownIdentity(
+      probe.distribution,
+      "runtime entrypoint prefix was not resolved (the configured binary is not the runtime itself) — refusing to report `<binary> --version` as the runtime version",
+      ["backend", String(backendName), "unresolved-entrypoint"],
+    );
+  }
+  const bare = resolvedPrefix?.binary ?? probe.binary(agent);
   const binaryPath = resolveBareBinary(bare, process.platform);
-  const rawPrependArgs = Array.isArray(resolvedInvocation?.args)
-    ? resolvedInvocation.args
+  const rawPrependArgs = Array.isArray(resolvedPrefix?.args)
+    ? resolvedPrefix.args
     : agent?.prependArgs;
   const prependArgs = Array.isArray(rawPrependArgs) ? rawPrependArgs.map(String) : [];
   const versionArgs = [...prependArgs, "--version"];

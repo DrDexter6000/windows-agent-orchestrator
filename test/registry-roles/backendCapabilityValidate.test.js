@@ -210,6 +210,11 @@ test("ADR25-B2-MATRIX: backendCapabilitySnapshot 与全部工厂 backend 类的�
     // 在途注入原语未见（如实 false）；session/usage 全量计量非零 → true；
     // 命令退出码通道未证实 → false。
     "zcode": { supportsRoleContract: true, supportsSessionReuse: true, supportsInFlightCorrection: false, replayByRespawn: true, reportsTokenUsage: true, reportsCommandExitCode: false, enforcesWriteSandbox: false },
+    // 第九成员 minimax-code（Owner 批准，第 251 批；上游事实 = 2026-12-09 对本机
+    // 0.8.7 的只读实测）：角色合同走 --append-system-prompt-file；会话复用走
+    // exec --session（运行时自产 mvs_ id）；exec 单轮无在途注入原语（如实 false）；
+    // turn.completed.usage 非零；bash 子调用 wire 原生 exitCode；smart 权限不是 OS 沙箱。
+    "minimax-code": { supportsRoleContract: true, supportsSessionReuse: true, supportsInFlightCorrection: false, replayByRespawn: true, reportsTokenUsage: true, reportsCommandExitCode: true, enforcesWriteSandbox: false },
   };
   for (const [backend, caps] of Object.entries(expected)) {
     assert.deepEqual(

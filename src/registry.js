@@ -51,6 +51,9 @@ export const KNOWN_BACKENDS = Object.freeze([
   // zcode：进程式 stdio app-server，驱动智谱 ZCode 桌面版捆绑 CLI 的 ZCode
   // Protocol v1（ADR-0028）。
   "zcode",
+  // minimax-code：MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`，
+  // npm bin `mcode`；WAO 用 node 起包内 cli.js）——闭集扩员经 Owner 批准。
+  "minimax-code",
 ]);
 
 // TD-161（auditor F3 修复）：unknown-backend 指路文案的单一真相——
@@ -86,6 +89,26 @@ function isZcodeModelRef(id) {
 const MANAGED_FLAGS = Object.freeze([
   "--model", "--default-model", "--effort", "--context-window",
 ]);
+
+// minimax-code backend 自己拼的旗标（同款"托管旗标"纪律，按后端收窄）：权限档位固定
+// `smart`、工作目录/会话/输出格式/输入源由控制面给。写在车道 args/prependArgs 里会
+// 静默压过它们（例如 `--permission full` 放行工作目录外写入、`--cwd` 换掉工作树、
+// `--session` 换掉续接目标）。被拒是固定文案，绝不回显值。
+const MINIMAX_MANAGED_FLAGS = Object.freeze([
+  "--permission", "--cwd", "--config", "--profile", "--session", "--continue",
+  "--output-format", "--input", "--model", "--effort",
+]);
+
+/** 车道 args/prependArgs 里出现的第一个 minimax-code 托管旗标（无则 null；`--flag=value` 同拦）。 */
+function findMinimaxManagedFlag(agent) {
+  const candidates = [
+    ...(Array.isArray(agent?.args) ? agent.args : []),
+    ...(Array.isArray(agent?.prependArgs) ? agent.prependArgs : []),
+  ];
+  return MINIMAX_MANAGED_FLAGS.find((flag) => candidates.some(
+    (arg) => typeof arg === "string" && (arg === flag || arg.startsWith(`${flag}=`)),
+  )) ?? null;
+}
 
 /**
  * Check whether an args array contains any managed flag.
@@ -463,6 +486,22 @@ export function normalizeAgent(id, agent) {
         `Agent ${id}: zcode model.id must be the upstream native ref shape <providerId>/<modelId> (exactly one slash, both segments non-empty, e.g. bigmodel-api/GLM-5.3)`,
       );
     }
+  } else if (agent.backend === "minimax-code") {
+    // minimax-code：进程式 CLI（node 起包内 cli.js；binary = 装包时用的那个 node，
+    // prependArgs 可整段覆盖入口）。credentialEnv 必填——就绪检查的凭据名面
+    // （WAO 只查该 env 名在不在，不读值，也不把它传给子进程）。
+    // model.id / reasoning 可选（不配时用运行时自带模型与默认档位）。
+    if (typeof agent.credentialEnv !== "string" || agent.credentialEnv.trim().length === 0) {
+      throw new Error(`Agent ${id}: credentialEnv is required and must be a non-blank string`);
+    }
+    const managedFlag = findMinimaxManagedFlag(agent);
+    if (managedFlag !== null) {
+      throw new Error(
+        `Agent ${id}: ${managedFlag} is managed by the minimax-code backend and must not appear in args/prependArgs `
+        + "(the backend composes the permission mode, workspace, session and output format — a lane-level override "
+        + "would silently change them, e.g. --permission full allows writes outside the worktree)",
+      );
+    }
   }
   // M10-pre: validate agent.waitTimeout if present (production range).
   if (agent.waitTimeout !== undefined && agent.waitTimeout !== null) {
@@ -706,6 +745,17 @@ export const BACKEND_EXTRA_ENTRY_KEYS = Object.freeze({
     prependArgs: "backends/zcode.js validateAgentPolicy（非空即拒）",
     binary: "backends/zcode.js requireZcodeBinary（app-server 入口）",
     env: "backends/zcode.js probeZcodeMachineWiring + 子进程 env",
+  }),
+  // minimax-code：args 是 ad-hoc CLI 旗标透传（如 --no-ptc；托管旗标在下面被拒）；
+  // binary = 起包内 cli.js 的 node 可执行文件（必须是装包时用的那个 node），
+  // prependArgs 可整段覆盖入口（装包位置不在 npm 全局前缀时用；缺省由 backend 发现
+  // 包内 cli.js）；env 是本机私有数据目录/区域；credentialEnv 是 key env 名（normalize 必填）。
+  "minimax-code": Object.freeze({
+    args: "backends/minimaxCode.js buildArgs（CLI flag 透传；托管旗标由 registry.js 拒绝）",
+    prependArgs: "backends/minimaxCode.js resolveInvocationPrefix（整段覆盖入口）",
+    binary: "backends/minimaxCode.js resolveInvocationPrefix（node 可执行文件：装包时用的那个 node；缺省 PATH 上的 node，绝不用 WAO 的 process.execPath）",
+    env: "backends/minimaxCode.js probeMachineWiring + 子进程 env",
+    credentialEnv: "envPolicy.js requiredCredentialNames（registry.js normalizeAgent 必填；值不传给子进程）",
   }),
 });
 

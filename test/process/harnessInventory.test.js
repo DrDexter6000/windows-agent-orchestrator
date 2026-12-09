@@ -11,7 +11,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { readRegistry } from "../../src/registry.js";
+import { KNOWN_BACKENDS, readRegistry } from "../../src/registry.js";
 import {
   parseArgs,
   extractVersion,
@@ -260,7 +260,8 @@ test("collectRows: npm backend 按 latest 判三档；behind 行结论正确且 
       readRegistryFn: readRegistry,
       ...fakeDeps({ distTags: { "@openai/codex": { tags: { latest: "0.171.0" } } }, probeResults: { "codex@default": { distribution: "codex", version: "0.170.0", binaryPath: "codex.exe", fingerprint: "v1-x", verified: true, reason: null } } }),
     });
-    assert.equal(rows.length, 5, "1 行有席位（codex）+ 4 行无席位闭集成员（覆盖面不缩水）");
+    assert.equal(rows.length, KNOWN_BACKENDS.length,
+      "1 行有席位（codex）+ 其余闭集成员各出无席位行（覆盖面不缩水，名单从 registry SSOT 派生）");
     const row = rows[0];
     assert.equal(row.backend, "codex");
     assert.equal(row.seats[0], "sol");
@@ -295,7 +296,7 @@ test("collectRows: zcode 本地版本列显示产品版本（四段式对三段�
         productVersions: { [resolve(dirname(bundle), "..", "..", "ZCode.exe")]: { version: "4.0.0.10870", reason: null } },
       }),
     });
-    assert.equal(rows.length, 5, "1 行 zcode + 4 行无席位闭集成员");
+    assert.equal(rows.length, KNOWN_BACKENDS.length, "1 行 zcode + 其余闭集成员的无席位行");
     const row = rows[0];
     assert.equal(row.latestVersion, "4.0.0");
     assert.match(row.latestSource, /2026-11-23\.log @ 2026-11-23 07:03:05/);

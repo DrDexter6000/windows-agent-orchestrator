@@ -730,7 +730,10 @@ const CONFIG_CONFLICT_SIGNAL = /takes precedence|connectors.{0,30}disabled|auth 
 // M12-24: capacity matching is intentionally narrow and terminal-only at the
 // call site. Local filesystem/cgroup/memory limits are not provider capacity,
 // and a bare 429 may be a source line/count rather than an HTTP status.
-const QUOTA_EXHAUSTED_SIGNAL = /quota.{0,40}(exhausted|exceeded|depleted|reached)|(?:usage|spending).{0,40}(?:upper\s+)?limit.{0,30}(exceeded|reached|hit)|hit.{0,40}(?:\d+[- ]?hour|usage|message|token).{0,30}limit|(?:\d+[- ]?hour|usage|message|token).{0,40}limit.{0,30}(?:reached|resets?)/i;
+// MiniMax Code（`@minimax-ai/code`）余额不足的形状是 `upstream error: 402
+// insufficient balance (1008)`——HTTP 402 的报文措辞，本机探针实测（2026-12-09）；
+// 只认 "insufficient balance" 这个短语（付款/余额语义，不会命中磁盘/配额叙述）。
+const QUOTA_EXHAUSTED_SIGNAL = /quota.{0,40}(exhausted|exceeded|depleted|reached)|(?:usage|spending).{0,40}(?:upper\s+)?limit.{0,30}(exceeded|reached|hit)|hit.{0,40}(?:\d+[- ]?hour|usage|message|token).{0,30}limit|(?:\d+[- ]?hour|usage|message|token).{0,40}limit.{0,30}(?:reached|resets?)|insufficient[ _-]?balance/i;
 const LOCAL_RESOURCE_LIMIT_SIGNAL = /\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b.{0,40}\b(?:quota|usage|limit)\b|\b(?:quota|usage|limit)\b.{0,40}\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b/i;
 const RATE_LIMIT_SIGNAL = /too many requests|rate[\s_-]*limit(?:ed|ing)?|\b(?:provider|http|status|response|api|request)\b[^\r\n]{0,32}\b429\b|\b429\b[^\r\n]{0,32}too many requests/i;
 // TD-329: 上游模型满载（2026-11-02 真实转录："Selected model is at capacity."）。

@@ -647,6 +647,54 @@
         "source": "official（deepseek-flash 接受图像输入，api-docs 实证）"
       },
       "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
+    },
+    "minimax": {
+      "ratings": {
+        "research": {
+          "stars": null,
+          "basis": null
+        },
+        "code": {
+          "stars": null,
+          "basis": null
+        },
+        "review": {
+          "stars": null,
+          "basis": null
+        },
+        "design": {
+          "stars": null,
+          "basis": null
+        },
+        "longHorizon": {
+          "stars": null,
+          "basis": null
+        },
+        "writing": {
+          "stars": null,
+          "basis": null
+        },
+        "visual": {
+          "stars": null,
+          "basis": null
+        }
+      },
+      "ratedAgainst": null,
+      "costTier": null,
+      "cost": "成本档与计费口径待 Owner 定（新车道，尚无实测）",
+      "quotaPool": "MiniMax 国内站 M Plan 每周额度",
+      "caveats": [],
+      "contextWindow": {
+        "tokens": 400000,
+        "shape": "400000（可选 1M，上游标注 higher_usage）；输出上限 128000",
+        "source": "package（mcode 0.8.7 自带模型配置：本车道型号 context 400000、可选 1M 标注 higher_usage、max output 128000）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": true,
+        "source": "package（mcode 0.8.7 自带模型配置：输入支持 text、image、video）"
+      },
+      "effortNote": "effort 经 --effort 下发（档位由上游按模型广告的档位校验；mcode 0.8.7 自带模型配置的 effortOptions 是 low/medium/high/xhigh/max/default，最高档 max）；按 Owner 12-09 定用最高档 max"
     }
   }
 }

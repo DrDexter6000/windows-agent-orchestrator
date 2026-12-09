@@ -20,6 +20,7 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
 | deepseek-acp | ✅ | ✅ | — | — | — | — | — |
 | kimi-web | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | zcode | ✅ | ✅ | — | ✅ | ✅ | — | — |
+| minimax-code | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
 
 ✅ = 类声明 `=== true`；— = **未声明或非严格 true**（strict `=== true` 读取为 false——两者同格，例如 deepseek-acp 多轴是显式声明 `false`）。带条件/限制的轴见 §二条件与限制说明。
 
@@ -34,6 +35,7 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
 | deepseek-acp | 可选：`{providerID, id}` | 条件：effort ∈ {low, high, max} | 不支持 |
 | kimi-web | 必填：裸 `{id}` | 条件：effort ∈ {low, high, max} | 不支持 |
 | zcode | 必填：`<provider>/<model>` 引用 | 支持 | 不支持 |
+| minimax-code | 可选：裸 `{id}` | 支持 | 不支持 |
 
 衔接：per-dispatch `--model` 只替换 `model.id`、兄弟字段保留——需要路由字段的 backend（deepseek-acp）必须先带 `providerID`；`--reasoning` 的六值闭集（minimal/low/medium/high/xhigh/max）由 `registry.js` `REASONING_EFFORTS` 在 registry 层校验，backend 层再按上表条件格收窄。
 
@@ -81,6 +83,15 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
   - supportsInFlightCorrection（在途纠偏）：app-server 协议不开放在途注入：活动轮里再发 `session/send` 返回 -32010 "A prompt is already running for this session"（live 实测；bundle 运行时虽有 steer 队列，协议方法表里没有注入活动轮的方法）——如实声明 false；翻转条件 = 协议出现注入活动轮的方法并有 live 证据
   - reportsTokenUsage（token usage）：`session/usage` 全量计量 live 非零实测（2026-10-01，inputTokens/outputTokens/reasoningTokens/cacheReadTokens/cacheCreationTokens 分量 + totalTokens/modelRequestCount——字段名按上游实现形状，cache 系带 `Tokens` 后缀；0.17.0 实跑仍非零，2026-10-29）——completed 轮取一次 → metrics 事件（分量 1:1 映射，totalTokens 合计不重复计）；会话级累计（非增量），tokenBudget 闸门按累计值比对；abort 双层：RunManager signal 先杀进程树，handle.abort() 在进程仍活时先试 `session/stop`（形状未经 live 验证，失败/未知如实上抛固定错误）再启动 taskkill 树杀（启动 ≠ 树杀成功，结果不核实）；abort 幂等（共享 Promise，二次调用复用首次结果）
   - enforcesWriteSandbox（OS 写沙箱）：无 OS 写沙箱——app-server 协议无沙箱参数面，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败
+- **minimax-code**
+  - model override：裸 model id 按上游 `<provider>/<model>` 语法下发 `--model`（`minimax/<model.id>`；已带 `/` 的原样用，允许显式 provider 前缀，如网关模型）；`model.providerID`/`model.variant` 配了即拒（路由在 model 语法里，静默丢弃会让认证台账记下不存在的 provider 区分）；`model.contextWindow` 无 CLI 参数可表达，配了即拒；不配 model 时用运行时自带模型。已知缺口：运行时把显式 model 换掉时 stream-json 发 `model.replaced`，WAO 未投影（现有事件类型没有模型身份事实——不发明形状），转录里的模型身份因此可能与实际执行的模型不一致
+  - reasoning effort：`--effort` 直传（值闭集由 registry 校验，档位是否受支持由上游按模型广告的档位在开轮前校验——不支持的档位以非零退出失败，不静默降级）；本车道固定 `max`（Owner 12-09 定；mcode 0.8.7 自带模型配置的 effortOptions 是 low/medium/high/xhigh/max/default，最高档 max）。`--effort` 只作用于本次运行，不写回会话（`--session` 续接恢复会话自己的档位）
+  - 生命体征与收口：可读体征：stdout stream-json 事件（`item.started` / `item.updated` 的 reasoning 与 tool_call 增量——落 `streaming` 采样、reasoning 完成落 `thinking`、工具证据落 `command`/`file_written`）；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内"等不到进展"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口
+  - supportsRoleContract（角色合同）：`--append-system-prompt-file <路径>`（本次运行实例的临时目录里的文件，内容直传；合同可能很长，不占 Windows 命令行预算；启动时读一次，终态删除）
+  - supportsSessionReuse（会话复用）：`exec --session <id>`；id 由运行时自产（`mvs_…`，session.started / exec.completed 的 sessionId 字段）、runner 运行期补记入 `session.created`；resume 轮 id 缺失或为 `proc_<pid>` 占位即派发前拒绝（绝不静默开新会话）
+  - reportsTokenUsage（token usage）：turn.completed 帧 usage（inputTokens/outputTokens/cacheReadTokens；totalTokens = input + output + cacheRead，input 不含缓存）
+  - reportsCommandExitCode（命令退出码）：bash 子调用的 `output.details.execution.exitCode`（回退 `output.details.processOutput.exitCode`）是 wire 原生数值退出码
+  - enforcesWriteSandbox（OS 写沙箱）：无 OS 写沙箱——`--permission smart` 是 mcode 自己的权限策略（实测工作目录外写入被运行时权限门拒绝），不是 OS 级沙箱；WAO 不做 OS 级写入拦截，交付运行中检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败；越界写取证走 reliability `containmentEvidence`（不能用 `sandboxEnforcement` 免模型取证）。已知缺口（如实登记）：模型自报的文件改动工具里，`save_run_code_script`（写 `.minimax/ptc/` 脚本）与 deferred `space_*`（`space_download` 等，需 space skill）的写入路径在事件流里拿不到——不映射成写入意图，隔离门看不到；`task`/`task_append` 子 agent 的工具调用是否进本 run 事件流未证实
 
 ## 三、认证台账（指针；严禁嵌入 live 值）
 

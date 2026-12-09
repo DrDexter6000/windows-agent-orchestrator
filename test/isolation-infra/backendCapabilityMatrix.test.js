@@ -21,7 +21,7 @@
 //
 // Maintenance boundary: a backend type newly added to the factory MUST get a
 // case below (the hardcoded expected partitions enumerate the current factory
-// branches; `registry.js` normalizeAgent's known-backend set is the same five).
+// branches; `registry.js` normalizeAgent's known-backend set is the same closed set).
 //
 // Pure group: object construction + injectable seams only. The process-family
 // spawn is recorded through the established `_spawnFn` injection point and
@@ -102,6 +102,21 @@ function factoryCases(dir) {
         cwd: "D:/matrix/zcode",
         binary: "D:/matrix/tools/zcode.cjs",
         model: { id: "bigmodel-api/GLM-5.3" },
+      },
+    },
+    {
+      // 第九成员 minimax-code（Owner 批准，第 251 批）：进程式 CLI（node + 包内 cli.js）。
+      // binary = node（"node" 跳过 where 探测）；prependArgs 显式给出入口，测试不依赖本机
+      // npm 全局是否装了 `@minimax-ai/code`（backend 的包内 cli.js 发现只走显式注入）。
+      // credentialEnv 是 registry 必填面。spawn 腿同样在 `await spawned` 处被 stub 拒绝。
+      key: "minimax-code",
+      agent: {
+        backend: "minimax-code",
+        cwd: "D:/matrix/minimax",
+        binary: "node",
+        prependArgs: ["D:/matrix/tools/minimax-cli.js"],
+        credentialEnv: "MINIMAX_MATRIX_KEY",
+        model: { id: "MiniMax-M4" },
       },
     },
   ];
@@ -197,7 +212,7 @@ test("R7-C-7 matrix: preflightInvocation ⇔ LOCAL spawn with cwd: agent.cwd, ac
     // becoming a local spawner — moves a key between these lists and goes red.
     assert.deepEqual(
       [...localSpawnKeys].sort(),
-      ["claude-code", "codex", "deepseek-acp", "zcode"],
+      ["claude-code", "codex", "deepseek-acp", "minimax-code", "zcode"],
       "the local-spawn family is exactly the preflightInvocation-declaring family",
     );
     assert.deepEqual(
@@ -212,7 +227,7 @@ test("R7-C-7 matrix: preflightInvocation ⇔ LOCAL spawn with cwd: agent.cwd, ac
   }
 });
 
-test("R7-C-7 guard: the factory rejects an unknown backend (the matrix's five cases are the closed factory surface)", () => {
+test("R7-C-7 guard: the factory rejects an unknown backend (the matrix cases are the closed factory surface)", () => {
   assert.throws(
     () => backendFor({ backend: "bogus-runtime", cwd: "D:/matrix/bogus" }),
     /Unsupported backend/,

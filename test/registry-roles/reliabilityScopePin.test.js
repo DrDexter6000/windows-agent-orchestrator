@@ -84,21 +84,21 @@ test("0046 ⑨ 行为：指纹 scope——旧 agentId+在册指纹=保住认证�
 
 // ── 第 160 批：发布范围取**完整生效矩阵**（不受 --agent 缩表） ────────────────
 
-test("160 发布范围：新格式注册表（laneOverrides 启用 10 条车道）→ scope 覆盖 10 条，不受 --agent 过滤影响", () => {
+test("160 发布范围：新格式注册表（laneOverrides 启用 11 条车道）→ scope 覆盖 11 条，不受 --agent 过滤影响", () => {
   const lanesDoc = loadLanesConfig();
   const overrides = Object.fromEntries(lanesDoc.lanes.map((lane) => [lane.id, {}]));
   const handle = registryFromDoc({ laneOverrides: overrides, agents: {} }, lanesDoc);
-  // --agent sol 只跑一条：MATRIX 缩到 1 行，但 scope 必须仍是完整生效矩阵（10 条）。
+  // --agent sol 只跑一条：MATRIX 缩到 1 行，但 scope 必须仍是完整生效矩阵（11 条）。
   const matrix = buildCertificationMatrix({ registry: handle, onlyAgent: "sol" });
   assert.equal(matrix.length, 1, "本轮矩阵只跑 sol");
   const scope = matrixScopeFromRegistry(handle);
-  assert.equal(scope.matrixAgentIds.size, 10, "scope 覆盖 10 条启用车道的 agentId");
-  assert.equal(scope.matrixLaneKeys.size, 10, "scope 覆盖 10 条车道指纹");
+  assert.equal(scope.matrixAgentIds.size, 11, "scope 覆盖 11 条启用车道的 agentId");
+  assert.equal(scope.matrixLaneKeys.size, 11, "scope 覆盖 11 条车道指纹");
   assert.ok(scope.matrixAgentIds.has("sol") && scope.matrixAgentIds.has("opus"));
   // 全量矩阵行：每条车道一个 case，drills 由车道表 certification.profile 推出，
   // identity 取生效条目。
   const full = buildCertificationMatrix({ registry: handle });
-  assert.equal(full.length, 10);
+  assert.equal(full.length, 11);
   for (const row of full) {
     const entry = Object.fromEntries(handle.effectiveEntries())[row.agentId];
     assert.equal(row.backend, entry.backend, `${row.agentId} 的 backend 取生效条目`);

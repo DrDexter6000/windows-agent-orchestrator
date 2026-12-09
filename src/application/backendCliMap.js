@@ -20,6 +20,9 @@ export const BACKEND_CLI = {
   // ADR-0031：ACP 线直接驱动上游 `dsh` CLI（--profile acp）——CLI 可探；
   // 注意 CLI 在场 ≠ 就绪：还需操作员安装 containment 覆盖层（docs/certification-runbook.md）。
   "deepseek-acp": "dsh",
+  // minimax-code：npm 全局装 `@minimax-ai/code` 后 PATH 上有 `mcode`（WAO 实际派发
+  // 不用 .cmd 包装层，走 node + 包内 cli.js——两者同包同装，CLI 在不在即包装没装）。
+  "minimax-code": "mcode",
 };
 
 /**

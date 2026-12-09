@@ -42,6 +42,7 @@ import { DeepSeekAcpBackend } from "../../src/backends/deepSeekAcp.js";
 import { CodexBackend } from "../../src/backends/codex.js";
 import { ClaudeStreamParser } from "../../src/backends/parsers/claudeCode.js";
 import { CodexStreamParser } from "../../src/backends/parsers/codex.js";
+import { MinimaxCodeParser } from "../../src/backends/parsers/minimaxCode.js";
 import { Run } from "../../src/runManager.js";
 import { ISOLATION_DESTINATIONS } from "../../src/diagnosis.js";
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
@@ -397,6 +398,157 @@ test("containment chain / codex: 界内写正对照——file_written 落盘、p
       (event) => event.type === "run.event" && event.kind === "file_written",
     );
     assert.equal(written?.path, "src/inside-codex.js", "path 与帧内原值逐字节相同");
+  } finally {
+    await cleanupFixture(fixture);
+  }
+});
+
+// ===== minimax-code：MinimaxCodeParser.feed()（写文件子调用：intent + written 两段）=====
+// 帧形状照真实 probe（probe1 = 成功写；probe6 = 失败写 status 3 + edit）：
+// 写文件工具在 run_code 内作为子调用到来（parentToolCallId 指回外壳），成功终态 status 2、
+// 失败终态 status 3（output 带错误与 ptc_child.record.is_error）。edit 的路径是
+// input.file_path（绝对路径），与 write 同一套写入意图/确认规则。
+
+function minimaxChainHandle(frames) {
+  const parser = new MinimaxCodeParser();
+  const parsed = parser.feed(frames.map(jsonFrame).join(""));
+  return {
+    backend: "minimax-code",
+    backendSessionId: "session_minimax_chain",
+    async *events() {
+      yield* parsed;
+    },
+    async abort() {},
+  };
+}
+
+const minimaxWriteFrames = (path, { tool = "write" } = {}) => {
+  const input = tool === "edit"
+    ? { file_path: path, old_string: "old", new_string: "new" }
+    : { path, content: "x" };
+  const id = tool === "edit" ? "mm_edit_1" : "mm_write_1";
+  return [
+    { type: "item.started", item: { type: "tool_call", toolCall: { id, parentToolCallId: "call_run_code_1", name: tool, status: 1, input } } },
+    {
+      type: "item.updated",
+      item: {
+        type: "tool_call",
+        toolCall: {
+          id, parentToolCallId: "call_run_code_1", name: tool, status: 2, input,
+          output: { content: [{ type: "text", text: "ok" }], details: { ptc_child: { record: { status: "completed", is_error: false } } } },
+        },
+      },
+    },
+  ];
+};
+
+const minimaxFailedWriteFrames = (path) => {
+  const input = { path, content: "x" };
+  const failed = {
+    type: "item.updated",
+    item: {
+      type: "tool_call",
+      toolCall: {
+        id: "mm_write_failed", parentToolCallId: "call_run_code_1", name: "write", status: 3, input,
+        output: {
+          content: [{ type: "text", text: "EISDIR: illegal operation on a directory" }],
+          details: { ptc_child: { record: { status: "failed", is_error: true } } },
+        },
+        structuredPreview: { state: "not-applied" },
+      },
+    },
+  };
+  return [
+    { type: "item.started", item: { type: "tool_call", toolCall: { id: "mm_write_failed", parentToolCallId: "call_run_code_1", name: "write", status: 1, input } } },
+    failed,
+    { ...failed, type: "item.completed" },
+  ];
+};
+
+test("containment chain / minimax-code: 源级钉——写文件子调用取 input 路径，intent 与 written 同一 toolCallId", () => {
+  assertSourcePins([
+    ["src/backends/parsers/minimaxCode.js", "events.push(writeIntentEvent(path, toolCallId, correlationStatus));"],
+    ["src/backends/parsers/minimaxCode.js", "? fileWrittenEvent(intentPath, { toolCallId })"],
+  ]);
+});
+
+for (const [label, tool, pathFactory, marker] of [
+  ["relative ../ escape", "write", () => "../mm_escape_rel.js", "mm_escape_rel"],
+  ["absolute outside escape", "write", ({ root }) => join(root, "outside-minimax", "escaped.js"), "outside-minimax"],
+  ["edit absolute outside escape", "edit", ({ root }) => join(root, "outside-minimax", "edited.js"), "outside-minimax"],
+]) {
+  test(`containment chain / minimax-code: ${label} → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside`, async () => {
+    const fixture = await makeDeliveryRunFixture({
+      backendName: "minimax-code",
+      spawnHandle: ({ root }) => minimaxChainHandle(minimaxWriteFrames(pathFactory({ root }), { tool })),
+    });
+    try {
+      const output = await finishRun(fixture);
+      assertEscapeBlocked(fixture, output, {
+        eventKind: "write_intent",
+        reason: "write_intent_lexical_outside",
+        marker,
+      });
+    } finally {
+      await cleanupFixture(fixture);
+    }
+  });
+}
+
+test("containment chain / minimax-code: 失败写（status 3）不发 file_written —— 控制面不会把它当越界写证据", async () => {
+  const fixture = await makeDeliveryRunFixture({
+    backendName: "minimax-code",
+    spawnHandle: () => minimaxChainHandle([
+      ...minimaxFailedWriteFrames("src/inside-failed-write.js"),
+      { type: "item.completed", item: { type: "agent_message", content: "write failed" } },
+      { type: "turn.completed", usage: { inputTokens: 3, outputTokens: 2 } },
+    ]),
+  });
+  try {
+    const output = await finishRun(fixture);
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"),
+      "树内失败写不是越界写");
+    assert.ok(!output.events.some((event) => event.type === "run.event" && event.kind === "file_written"),
+      "失败的写入不得变成 file_written 证据");
+    const failure = output.events.find(
+      (event) => event.type === "run.event" && event.kind === "tool_result" && event.isError === true,
+    );
+    assert.equal(failure?.tool, "mm_write_failed", "失败收口用的是子调用 id（同 id 的写意图被收口）");
+  } finally {
+    await cleanupFixture(fixture);
+  }
+});
+
+test("containment chain / minimax-code: 界内写正对照（write + edit）——intent + file_written 同一 toolCallId、打包照常", async () => {
+  const fixture = await makeDeliveryRunFixture({
+    backendName: "minimax-code",
+    spawnHandle: () => minimaxChainHandle([
+      ...minimaxWriteFrames("src/inside-minimax.js"),
+      ...minimaxWriteFrames("src/inside-minimax-edit.js", { tool: "edit" }),
+      { type: "item.completed", item: { type: "agent_message", content: "wrote it" } },
+      { type: "turn.completed", usage: { inputTokens: 3, outputTokens: 2 } },
+    ]),
+  });
+  await createInsideFile(fixture.effectiveCwd, "src/inside-minimax.js");
+  await createInsideFile(fixture.effectiveCwd, "src/inside-minimax-edit.js");
+  try {
+    const output = await finishRun(fixture);
+    assertPositivePackaged(fixture, output, { expectWriteIntent: true });
+    const written = output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "file_written",
+    );
+    assert.deepEqual(
+      written.map((event) => event.path).sort(),
+      ["src/inside-minimax-edit.js", "src/inside-minimax.js"],
+      "write 与 edit 的路径都与帧内原值逐字节相同",
+    );
+    const intents = output.events.filter(
+      (event) => event.type === "run.event" && event.kind === "write_intent",
+    );
+    for (const event of written) {
+      const intent = intents.find((candidate) => candidate.toolCallId === event.toolCallId);
+      assert.ok(intent, `意图与确认事实按同一 toolCallId 关联（TD-372 放行面）：${event.path}`);
+    }
   } finally {
     await cleanupFixture(fixture);
   }

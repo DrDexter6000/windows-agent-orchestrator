@@ -30,7 +30,10 @@ const laneIds = new Set(lanes.lanes.map((l) => l.id));
 
 const DIMENSIONS = ["research", "code", "review", "design", "longHorizon", "writing", "visual"];
 const BASES = ["measured", "official", "owner"];
-const SOURCE_TOKENS = ["official", "owner", "wire"];
+// contextWindow / multimodal 的来源标注词。official=官方文档/官方渠道；owner=Owner 口述；
+// wire=运行时事件流实测；package=随包资产（安装包自带的模型配置/README——不是官方文档，
+// 也不是本机实测）。
+const SOURCE_TOKENS = ["official", "owner", "wire", "package"];
 const LANE_KEYS = new Set([
   "ratings", "ratedAgainst", "cost", "costTier",
   "quotaPool", // 153 批：额度池名（可选；同名车道共用一份额度）

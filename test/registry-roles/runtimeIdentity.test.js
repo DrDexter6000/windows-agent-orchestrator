@@ -118,8 +118,8 @@ test("probe【证伪】: 未知 backend 名 → unknown（无描述符，不猜�
   assert.match(id.reason, /no harness probe descriptor/);
 });
 
-test("HARNESS_VERSION_PROBES F5: 五 backend 全覆盖，所有 process backend honor agent.binary", () => {
-  const knownBackends = ["claude-code", "codex", "kimi-web", "deepseek-acp", "zcode"];
+test("HARNESS_VERSION_PROBES F5: 闭集全覆盖，所有 process backend honor agent.binary", () => {
+  const knownBackends = ["claude-code", "codex", "kimi-web", "deepseek-acp", "zcode", "minimax-code"];
   assert.deepEqual([...Object.keys(HARNESS_VERSION_PROBES)].sort(), [...knownBackends].sort());
   assert.equal(HARNESS_VERSION_PROBES["deepseek-acp"].binary({}), "dsh");
   assert.equal(HARNESS_VERSION_PROBES["deepseek-acp"].binary({ binary: "C:/custom/dsh.exe" }), "C:/custom/dsh.exe");
@@ -128,6 +128,10 @@ test("HARNESS_VERSION_PROBES F5: 五 backend 全覆盖，所有 process backend 
   // kimi-web：HTTP 服务但宿主 kimi 二进制承载。
   assert.equal(HARNESS_VERSION_PROBES["kimi-web"].binary({}), "kimi");
   assert.equal(HARNESS_VERSION_PROBES["kimi-web"].binary({ binary: "C:/custom/kimi-wrapper.exe" }), "C:/custom/kimi-wrapper.exe");
+  // minimax-code：npm 包装层裸名兜底；真实探测走 backend resolveInvocationPrefix
+  // 解析出的 node + 包内 cli.js（harness-inventory 经 resolvedInvocation 喂进来）。
+  assert.equal(HARNESS_VERSION_PROBES["minimax-code"].binary({}), "mcode");
+  assert.equal(HARNESS_VERSION_PROBES["minimax-code"].binary({ binary: "C:/custom/node.exe" }), "C:/custom/node.exe");
 });
 
 test("probe F5: configured prependArgs are part of the executed version invocation and fingerprint", () => {

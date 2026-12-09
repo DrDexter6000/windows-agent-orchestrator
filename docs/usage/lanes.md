@@ -1,5 +1,5 @@
 ---
-read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 车道的 serve、认证入口
+read_when: 配置一条车道、kimi / deepseek / minimax 车道的前提与一次性启用、维护 kimi 车道的 serve、认证入口
 ---
 # 车道配置与维护
 
@@ -16,6 +16,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 | kimi 车道要的 serve 没在跑 | 车道写了 `serveWorkspaceDir` 时，派发在本机端点明确拒绝连接时会自动拉起（超时或端口上已有别的 HTTP 应答都不会）；手动用 `pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port <车道 serveUrl 的端口> -WorkspaceDir <工作区>` | 「拉起 worker serve」 |
 | kimi serve 的日常维护 | `wao serve status` 看规模与会话数；`wao serve sweep` 先干跑再 `--apply`，只清 WAO 认领且工作树已不在的会话；`wao serve recycle` 闲置时重启（车道没写 `serveWorkspaceDir` 时要带 `--workspace-dir <工作区>`） | 「进程荚与维护命令」 |
 | 认证一条车道、接入新模型 | 认证操作都在认证 runbook | 「认证正文总落点（certification runbook）」「接入新模型 / 新运行时」 |
+| minimax 车道报 key / 数据目录未就绪 | 按「minimax 车道的一次性启用」做完那几步（同一个 PowerShell 窗口里设好数据目录、区域与 key，再用装包时的 node 记 key） | 「minimax 车道的一次性启用」 |
 
 ## registry 配置详解
 
@@ -53,6 +54,7 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
   - 承重环境桥 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 须解析到真实文件，顺序与子进程一致：覆盖的 `env` → 进程环境 → Windows User 作用域。能解析到就别在覆盖里写（会盖掉有效值）；解析不到也别写占位，就绪面会点名缺哪个。文件在 `%USERPROFILE%\.zcode\v2\`（`provider_config.json`；`runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`）。
 - **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.kimi` 写 `serveUrl`，再跑 `npm run cli -- registry validate`。
 - **deepseek-acp**：凭据名 `DEEPSEEK_API_KEY` 在车道表，值设在 Windows User 环境变量，不写进覆盖。覆盖里写 `env` 会整键替换默认的 `DSH_PERMISSION_MODE`，要保留就一并写上。
+- **minimax**：`env` 里写 `MINIMAX_DATA_DIR`（私有数据目录的绝对路径）与 `MCODE_REGION`（如 `cn`）；`binary` 可选，写"装包时用的那个 node"的绝对路径（没写用 PATH 上的 `node`）。一次性启用（装包、建目录、`set-minimax-key`）见下文「minimax 车道的一次性启用」。
 - **`sessionReuse`**：按角色派发时以 `config/roles.json` 的角色政策为准；车道上的值（`null` 即每次开新会话）只管不按角色派发的情形。
 
 遗留的 `seatRole` 字段归一化直接忽略（`registry validate` 给弃用提示）。会审席位怎么判定见[会审](consult.md)。
@@ -90,6 +92,35 @@ read_when: 配置一条车道、kimi 与 deepseek 车道的前提、维护 kimi 
 > **deepseek 车道的目录权限前提（deepseek lane prerequisites）**：DeepSeek Harness 缺省给命令套一层 Windows 沙箱（`workspace-write`），它要求工作目录**由当前用户拥有并且有完全控制**。只有"修改"权限的目录上（非系统盘的项目目录常见），沙箱内的命令在执行之前就以 `SetNamedSecurityInfoW failed (Win32 5): grantWrite(...)` 失败。车道表的默认接线已绕开它：`env` 带 `DSH_PERMISSION_MODE=danger-full-access`（取值只能是 `read-only` / `workspace-write` / `danger-full-access`，拼错即拒）。代价是少了 harness 的写入沙箱（命令可以写到工作目录之外）和审批请求；WAO 的工作树隔离与交付范围审计还在，但它们是事后检测，拦不住 shell 的副作用。
 >
 > 要保留沙箱，就在 `laneOverrides.<车道>` 写 `"env": {}`，再由操作者对每个项目目录执行 harness 自带的修复脚本。它会改权限：给目录链上缺权限的目录补上当前用户的完全控制项，并扫描项目目录的子树、**移除其中应用包（AppContainer）的显式允许项**（那些应用会失去对这些对象的访问）；文件内容与所有者不变，每处改动先备份并打印恢复命令。`pwsh -NoProfile -File "<npm 全局目录>\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\assets\diagnose-windows-sandbox-acl\scripts\diagnose-windows-sandbox-acl.ps1" -Path "<项目目录>" -AllowRoot "<项目目录>" -Out "<存放恢复文件的目录>"`；不要用管理员身份运行。结果以末尾的 `nextAction` 为准：`verify_original_confined_operation` 才算修好，`stop` / `restore_pending_then_stop` 就停下按它打印的恢复命令处理。
+
+## minimax 车道的一次性启用
+
+minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。key 不由 WAO 从环境变量读，也不由 WAO 写进车道数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`setx` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
+
+1. 用**以后派发时用的那个 node** 装包：`npm i -g @minimax-ai/code`（Node 22.19+ 或 24–26）。包里的原生模块按这个 node 的 ABI 编译——换一个 node 起 `cli.js` 会报 `NODE_MODULE_VERSION` 不匹配。
+2. 在同一个窗口设好数据目录与区域（值与写进注册表覆盖的完全一致），并建目录：
+   ```powershell
+   $env:MINIMAX_DATA_DIR = "C:/Users/<you>/.wao/minimax-data"
+   $env:MCODE_REGION = "cn"
+   New-Item -ItemType Directory -Force $env:MINIMAX_DATA_DIR | Out-Null
+   ```
+3. 先把 key 存进**用户级**环境变量：`setx MINIMAX_API_KEY "<key>"`（或用系统设置的「环境变量」界面）。这一步对已经打开的窗口不生效，所以下一步是从用户级环境变量读 key，不是从当前窗口读。
+4. 把 key 从用户级环境变量读进当前窗口（不回显），再用同一个 node 记进车道数据目录：
+   ```powershell
+   $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
+   & (Get-Command node).Source "$env:APPDATA\npm\node_modules\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
+   ```
+   之后 WAO 只查 `MINIMAX_API_KEY` 这个名字在不在（`wao doctor` 的 `key_*` 检查），不读、不打印、不复制它的值，也不读数据目录里的 `config.yaml`。
+5. 在 `laneOverrides.minimax` 写本机值（`env` 是整键替换）；派发时 PATH 上的 `node` 与第 1 步不是同一个版本时，再写 `binary` = 那个 node 的绝对路径：
+   ```jsonc
+   "minimax": {
+     "env": { "MINIMAX_DATA_DIR": "C:/Users/<you>/.wao/minimax-data", "MCODE_REGION": "cn" },
+     "binary": "C:/Program Files/nodejs/node.exe"
+   }
+   ```
+6. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看两件事：`MINIMAX_API_KEY` 在不在、数据目录在不在。
+
+权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
 ## kimi 车道的 worker serve
 

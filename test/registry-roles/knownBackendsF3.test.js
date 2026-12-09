@@ -40,7 +40,7 @@ test("TD-161 F3: 组合错误（坏 backend + 缺 cwd）下支持集与接入指
   // 2026-10-01 起 zcode 是闭集成员——unknown 例值换用一个真正不在册的名字。
   const issues = await validateIssuesWith({ bad: { backend: "qwen-cli" } });
   const joined = issues.join("\n");
-  for (const b of ["claude-code", "codex", "deepseek-acp", "kimi-web", "zcode"]) {
+  for (const b of ["claude-code", "codex", "deepseek-acp", "kimi-web", "zcode", "minimax-code"]) {
     assert.ok(joined.includes(b), `组合错误 issues 必须仍含支持集成员：${b}`);
   }
   assert.ok(joined.includes("docs/certification-runbook.md"), "组合错误 issues 必须仍含接入新运行时的指路");
@@ -63,9 +63,9 @@ test("TD-161 N1 回归钉: 坏值回显含 'has unknown backend' 的其他错误
   assert.ok(joined.length > 0, "issues 不得为空（否则为假通过）");
 });
 
-test("TD-161 F3 单元钉: unknownBackendGuidance 含五成员 + Owner 批准 + 接入步骤指路", () => {
+test("TD-161 F3 单元钉: unknownBackendGuidance 含闭集全部成员 + Owner 批准 + 接入步骤指路", () => {
   const g = unknownBackendGuidance("qwen-cli");
-  for (const b of ["claude-code", "codex", "deepseek-acp", "kimi-web", "zcode"]) {
+  for (const b of ["claude-code", "codex", "deepseek-acp", "kimi-web", "zcode", "minimax-code"]) {
     assert.ok(g.includes(b));
   }
   assert.ok(g.includes("ask the Owner for approval"));

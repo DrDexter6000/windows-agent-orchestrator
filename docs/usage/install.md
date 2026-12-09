@@ -43,6 +43,7 @@ WAO 支持 Node 22 与 Node 24（≥24.23.0），`.nvmrc` 钉的默认是 22。�
 | codex | `npm i -g @openai/codex` | 进程式 backend（需登录：`codex login`） |
 | kimi code | 见 [kimi-cli 官方](https://platform.moonshot.cn/) | kimi-web 车道的宿主程序（要 2.6 或更新）：车道连它的 `kimi web` 本地服务（私有主目录先 `kimi login` 一次，再用 `scripts/kimi-serve.ps1` 拉起一次，首次拉起生成 `server.token`；脚本参数与 serve 何时自动拉起见[车道](lanes.md)）；也可作 MCP 宿主（[接入宿主与绑定项目](host.md)） |
 | DeepSeek Harness（ACP 面） | `dsh` CLI ≥ 0.1.5-rc（见 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)） | `deepseek-acp` backend：`dsh --profile acp` + 操作员安装的 containment 覆盖层 + `DEEPSEEK_API_KEY`；WAO 只 detect / invoke / report。安装步骤与限制见 `docs/certification-runbook.md`「DSH 通道适用限制与能力交叉警告」 |
+| MiniMax Code（`mcode`） | `npm i -g @minimax-ai/code`（用以后派发时的同一个 node 装） | `minimax-code` backend：WAO 用 node 起包内 `cli.js exec`，不走 `mcode.cmd`。一次性启用见[车道](lanes.md)「minimax 车道的一次性启用」 |
 
 
 你不需要全装，装一个就能用。不同 agent 可以用不同 backend。
@@ -51,7 +52,7 @@ claude-code 车道（native OAuth）的 worker 用临时隔离配置目录：用
 
 ### 凭据 env（credentialEnv / tokenEnv 车道需要）
 
-deepseek-acp 车道从 `credentialEnv` 声明的 env 读 key（`DEEPSEEK_API_KEY`）。kimi-web 车道配了 `kimiHome` 时只读该主目录的 `server.token`、不回退 env；没配才按 `tokenEnv` 读 env（`KIMI_WEB_TOKEN`；见 `wao manual lanes "KIMI_WEB_TOKEN"`）。key 的验证与排错见 `docs/troubleshooting.md` §1.1/§1.5。`npm run cli -- wao doctor` 按 registry 里 worker 声明的 env 名查 key：进程 env 命中为 OK；仅在 Windows User 作用域命中为 INFO（派发时由凭据桥从 User 作用域注入，不必为 WAO 重启终端）；都没有为 FAIL（附 setx 修复提示）。各车道该设哪个 env 名见 `AGENT_ONBOARDING.md` §4c 的认证选择表。
+deepseek-acp 车道从 `credentialEnv` 声明的 env 读 key（`DEEPSEEK_API_KEY`）。minimax 车道的 `credentialEnv` 声明 `MINIMAX_API_KEY`，WAO 只查这个名字在不在（值由 `mcode provider set-minimax-key` 存进车道数据目录，见[车道](lanes.md)「minimax 车道的一次性启用」）。kimi-web 车道配了 `kimiHome` 时只读该主目录的 `server.token`、不回退 env；没配才按 `tokenEnv` 读 env（`KIMI_WEB_TOKEN`；见 `wao manual lanes "KIMI_WEB_TOKEN"`）。key 的验证与排错见 `docs/troubleshooting.md` §1.1/§1.5。`npm run cli -- wao doctor` 按 registry 里 worker 声明的 env 名查 key：进程 env 命中为 OK；仅在 Windows User 作用域命中为 INFO（派发时由凭据桥从 User 作用域注入，不必为 WAO 重启终端）；都没有为 FAIL（附 setx 修复提示）。各车道该设哪个 env 名见 `AGENT_ONBOARDING.md` §4c 的认证选择表。
 
 ## 安装本工具
 

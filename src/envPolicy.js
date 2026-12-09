@@ -11,7 +11,8 @@
 //      inheritance + the secret redactor.
 //
 //   2. requiredCredentialNames(agent) — env names the REGISTRY explicitly
-//      declares as REQUIRED (deepseek-acp credentialEnv, kimi-web tokenEnv).
+//      declares as REQUIRED (deepseek-acp / minimax-code credentialEnv,
+//      kimi-web tokenEnv).
 //      Only these participate in the credential-missing gate.
 //
 // This is the single source: backend inheritance (src/backends/*) and
@@ -79,6 +80,10 @@ const INHERITED_ENV_NAMES = {
   // 进程继承名单必须同步放行（TD-330）：registry 未声明 env 块时，它靠这行才能
   // 到达 worker；个人配置不在默认位置时缺了它就丢失。
   "zcode": ["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"],
+  // minimax-code（MiniMax 官方 CLI「MiniMax Code」）：只放运行时必需的变量名——
+  // 私有数据目录与区域（值来自注册表本机覆盖的 env，代码不写死路径/区域）。
+  // key env 名由车道表 credentialEnv 声明，经 requiredCredentialNames 进同一继承集合。
+  "minimax-code": ["MINIMAX_DATA_DIR", "MCODE_REGION"],
 };
 
 /**
@@ -92,7 +97,7 @@ const INHERITED_ENV_NAMES = {
 export function requiredCredentialNames(agent) {
   if (!agent || typeof agent !== "object") return [];
   const names = [];
-  const configured = agent.backend === "deepseek-acp"
+  const configured = agent.backend === "deepseek-acp" || agent.backend === "minimax-code"
     ? agent.credentialEnv
     : agent.backend === "kimi-web"
       // 决定 0074：声明了 kimiHome 的车道，token 来自文件——不是环境凭据，不进这张表。

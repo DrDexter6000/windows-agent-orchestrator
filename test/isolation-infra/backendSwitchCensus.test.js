@@ -75,7 +75,9 @@ function walkJs(dir, out) {
 //                               提供绝对 binary）不走 PATH CLI 探测，在 BACKEND_CLI
 //                               缺席=缺省 null，合法；二者各一次=
 //                               BACKEND_OWN_READINESS 冻结表（doctor 自有就绪
-//                               检查轴，键带引号以便本普查可见）。
+//                               检查轴，键带引号以便本普查可见）。minimax-code 有
+//                               npm 包装层 CLI `mcode`（同包装即同安装），走 CLI
+//                               探测轴一次。
 //   application/modelFamily.js  — 族系回退轴：modelId 不可解析时的展示缺省。
 //                               kimi-web→kimi（K 血统）；codex→gpt（决定
 //                               0090：与写了 gpt 型号的 codex 车道同族，不再自成
@@ -110,9 +112,9 @@ function walkJs(dir, out) {
 //                               kimi-web/zcode 不入最小面）。
 //   owner-dashboard/*          — （当前零身份串；如未来出现按登记）。
 const REGISTERED_CENSUS = {
-  "application/backendCliMap.js": { "claude-code": 1, codex: 1, "deepseek-acp": 1, zcode: 1, "kimi-web": 1 },
+  "application/backendCliMap.js": { "claude-code": 1, codex: 1, "deepseek-acp": 1, zcode: 1, "kimi-web": 1, "minimax-code": 1 },
   "application/modelFamily.js": { codex: 2, "claude-code": 1, "deepseek-acp": 1, "kimi-web": 1 },
-  "application/registryInventory.js": { "claude-code": 1, codex: 1, "deepseek-acp": 1 },
+  "application/registryInventory.js": { "claude-code": 1, codex: 1, "deepseek-acp": 1, "minimax-code": 1 },
   // 0056（TD-250，2026-10-11）：serveMaintenance 的清扫认领门——只认领
   // session.created 里 backend==="kimi-web" 的会话（轴向=会话归属声明消费，
   // 不选 backend、不分叉运行时行为；能力面由 supportsSessionRelease 承载）。
@@ -129,8 +131,9 @@ const REGISTERED_CENSUS = {
   "backends/kimiWeb.js": { "kimi-web": 1 },
   "backends/zcode.js": { zcode: 1 },
   // codex 解析器给自报失败原话打的运行时标签（ProcessBackend 拼进 run.error，
-  // 不据此分支——仓库不变量第 3 条）。
+  // 不据此分支——仓库不变量第 3 条）。minimax-code 同款：解析器 failureReason().runtime。
   "backends/parsers/codex.js": { codex: 1 },
+  "backends/parsers/minimaxCode.js": { "minimax-code": 1 },
   // TD-218 承重 env 声明表（2026-10-06 批漏登，2026-10-07 全量 census 补登）：
   // zcode 车道 file 类承重变量声明的键——轴向=backend 承重配置面。
   "application/loadBearingEnv.js": { zcode: 1 },
@@ -154,7 +157,7 @@ const REGISTERED_CENSUS = {
   // provider 分支随通道退役删除（2 处身份串离开本文件）。
   // 决定 0074（2026-10-13）：kimiServerTokenFile 按 backend==="kimi-web" 认领 kimiHome
   // 字段（凭据来源声明——同一文件既有的 per-backend 凭据名表的延伸，非运行时分叉）。
-  "envPolicy.js": { "claude-code": 2, "deepseek-acp": 2, zcode: 1, "kimi-web": 2 },
+  "envPolicy.js": { "claude-code": 2, "deepseek-acp": 2, zcode: 1, "kimi-web": 2, "minimax-code": 2 },
   "hostAdapters/codexMcpConfig.js": { codex: 3 },
   "hostAdapters/hostDescriptors.js": { "claude-code": 1, codex: 1, zcode: 1 },
   "hostAdapters/hostRegistrationProbe.js": { "claude-code": 1 },

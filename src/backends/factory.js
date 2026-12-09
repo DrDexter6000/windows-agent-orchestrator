@@ -25,6 +25,7 @@ import { ClaudeCodeBackend } from "./claudeCode.js";
 import { CodexBackend } from "./codex.js";
 import { DeepSeekAcpBackend } from "./deepSeekAcp.js";
 import { KimiWebBackend } from "./kimiWeb.js";
+import { MinimaxCodeBackend } from "./minimaxCode.js";
 import { ZcodeBackend } from "./zcode.js";
 import { getWaoCliPath } from "../waoCliPath.js";
 // 承重运行时 env 的声明与解析（application 是 core 的下层：本工厂向下 import 合法）。
@@ -50,6 +51,9 @@ export function backendFor(agent, { fetchImpl, waoCliPath } = {}) {
   const cliPath = waoCliPath ?? getWaoCliPath();
   if (agent.backend === "claude-code") return new ClaudeCodeBackend({ waoCliPath: cliPath });
   if (agent.backend === "codex") return new CodexBackend({ waoCliPath: cliPath });
+  // minimax-code：MiniMax 官方 CLI（`@minimax-ai/code`，npm bin `mcode`）。与 codex
+  // 同款进程族接线：node 起包内 cli.js、提示词走 stdin、角色合同走临时文件；构造零副作用。
+  if (agent.backend === "minimax-code") return new MinimaxCodeBackend({ waoCliPath: cliPath });
   // ADR-0031（B-2）：DSH ACP 集成面（dsh --profile acp）。构造零副作用——
   // containment 资产 detect / resume fail-closed / argv 预算都在
   // preflightInvocation（spawn 前、transcript 前）执行。
@@ -275,6 +279,18 @@ export const CAPABILITY_NOTES = Object.freeze({
     enforcesWriteSandbox: "每次 `exec` / `exec resume` 显式传 `-c sandbox_mode=\"workspace-write\"` 等三项（压过用户 config.toml）；可写面 = 运行的工作目录 + 系统临时目录（`%TEMP%` 可写是已知边界），关联工作树的 git 元数据在树外不可写；活体证据 = reliability `sandboxEnforcement`（`codex sandbox -P :workspace` 探测，不经模型）",
     vitalSigns: "可读体征：stdout 事件；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内\"等不到进展\"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口；长思考期间读不到体征",
   }),
+  // minimax-code。上游事实 = 2026-12-09 对本机 MiniMax Code 0.8.7 的只读实测
+  // （详见 src/backends/minimaxCode.js 文件头与 docs/certification-runbook.md 原语表）。
+  "minimax-code": Object.freeze({
+    model: "裸 model id 按上游 `<provider>/<model>` 语法下发 `--model`（`minimax/<model.id>`；已带 `/` 的原样用，允许显式 provider 前缀，如网关模型）；`model.providerID`/`model.variant` 配了即拒（路由在 model 语法里，静默丢弃会让认证台账记下不存在的 provider 区分）；`model.contextWindow` 无 CLI 参数可表达，配了即拒；不配 model 时用运行时自带模型。已知缺口：运行时把显式 model 换掉时 stream-json 发 `model.replaced`，WAO 未投影（现有事件类型没有模型身份事实——不发明形状），转录里的模型身份因此可能与实际执行的模型不一致",
+    reasoning: "`--effort` 直传（值闭集由 registry 校验，档位是否受支持由上游按模型广告的档位在开轮前校验——不支持的档位以非零退出失败，不静默降级）；本车道固定 `max`（Owner 12-09 定；mcode 0.8.7 自带模型配置的 effortOptions 是 low/medium/high/xhigh/max/default，最高档 max）。`--effort` 只作用于本次运行，不写回会话（`--session` 续接恢复会话自己的档位）",
+    supportsRoleContract: "`--append-system-prompt-file <路径>`（本次运行实例的临时目录里的文件，内容直传；合同可能很长，不占 Windows 命令行预算；启动时读一次，终态删除）",
+    supportsSessionReuse: "`exec --session <id>`；id 由运行时自产（`mvs_…`，session.started / exec.completed 的 sessionId 字段）、runner 运行期补记入 `session.created`；resume 轮 id 缺失或为 `proc_<pid>` 占位即派发前拒绝（绝不静默开新会话）",
+    reportsTokenUsage: "turn.completed 帧 usage（inputTokens/outputTokens/cacheReadTokens；totalTokens = input + output + cacheRead，input 不含缓存）",
+    reportsCommandExitCode: "bash 子调用的 `output.details.execution.exitCode`（回退 `output.details.processOutput.exitCode`）是 wire 原生数值退出码",
+    enforcesWriteSandbox: "无 OS 写沙箱——`--permission smart` 是 mcode 自己的权限策略（实测工作目录外写入被运行时权限门拒绝），不是 OS 级沙箱；WAO 不做 OS 级写入拦截，交付运行中检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败；越界写取证走 reliability `containmentEvidence`（不能用 `sandboxEnforcement` 免模型取证）。已知缺口（如实登记）：模型自报的文件改动工具里，`save_run_code_script`（写 `.minimax/ptc/` 脚本）与 deferred `space_*`（`space_download` 等，需 space skill）的写入路径在事件流里拿不到——不映射成写入意图，隔离门看不到；`task`/`task_append` 子 agent 的工具调用是否进本 run 事件流未证实",
+    vitalSigns: "可读体征：stdout stream-json 事件（`item.started` / `item.updated` 的 reasoning 与 tool_call 增量——落 `streaming` 采样、reasoning 完成落 `thinking`、工具证据落 `command`/`file_written`）；转录静默满 5 分钟起取样——后代进程在干活落 `process_active`、工作目录文件变化落 `files_changed`（只供观察）。没有轮内\"等不到进展\"的收口门（可选 `silentTimeout` 只管启动后零事件，默认关）：取样读到什么都不收口",
+  }),
   "deepseek-acp": Object.freeze({
     model: "只接受 `{ id, providerID }`（ACP 的模型选项值是 provider/model 二元组 JSON，裸 id 表达不了，配了即拒）；经 `session/set_config_option` 下发，值不在 session/new 广告的选项里或响应未确认即 fail-closed 拒绝派发；resume 轮不发 set，改用 session/resume 响应 configOptions 只读核对，不符即拒；不配时新会话用 profile 缺省、resume 沿用恢复会话的模型",
     reasoning: "经 `session/set_config_option` 下发（六值闭集 ∩ ACP 广告 off/low/high/max 的交集，不发明映射）；响应未确认即 fail-closed 拒绝派发；resume 轮不发 set，改用 session/resume 响应 configOptions 只读核对，不符即拒",
@@ -329,6 +345,9 @@ export const POLICY_PROBE_BASES = Object.freeze({
     serveUrl: "http://127.0.0.1:9",
     tokenEnv: "GEN_CERTIFICATION_PROBE_TOKEN",
   }),
+  // minimax-code：model/reasoning 都可选，validateAgentPolicy 对空底稿全通过（底稿必须
+  // 最小——credentialEnv 是 registry normalize 的必填面，不在这里的必填面里）。
+  "minimax-code": Object.freeze({}),
   "zcode": Object.freeze({
     model: Object.freeze({ id: "gen-certification-probe/gen-certification-probe-model" }),
   }),

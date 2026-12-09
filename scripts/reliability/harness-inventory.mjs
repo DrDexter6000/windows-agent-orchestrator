@@ -44,24 +44,26 @@ import { createTempLaneRegistry } from "../lib/laneTempRegistry.mjs";
 // b158a：默认注册表（车道表所配对）时盘点消费生效条目——私有去四轴后按合并
 // 形状找 backend 席位/锚点；外来 registry 照旧自包含。
 
-// npm 发行的四个 backend 的官方包名（kimi 系官方包名以官方 docs 记载为准，
+// npm 发行的 backend 的官方包名（kimi 系官方包名以官方 docs 记载为准，
 // repo 名 ≠ npm 包名——runbook「证据纪律·未发现≠未安装」条在册教训）。
 const NPM_LATEST_SOURCES = Object.freeze({
   "claude-code": "@anthropic-ai/claude-code",
   "codex": "@openai/codex",
   "deepseek-acp": "@deepseek-ai/dsh",
   "kimi-web": "@moonshot-ai/kimi-code",
+  "minimax-code": "@minimax-ai/code",
 });
 
 // 本地安装渠道声明（按 backend 闭集；新 backend 入册时补）。"npm" = 本地安装就是
-// npm 发行（codex、deepseek-acp）——与官方 latest 同渠道，锚 latest 直接对照；
-// "native" = 本地是 native 安装（claude-code 的 ~/.local/bin/claude.exe、kimi-web 的
-// ~/.kimi-code/bin/kimi.exe）——npm 只是参照渠道，可比性见下一张映射。
+// npm 发行（codex、deepseek-acp、minimax-code）——与官方 latest 同渠道，锚 latest 直接
+// 对照；"native" = 本地是 native 安装（claude-code 的 ~/.local/bin/claude.exe、kimi-web
+// 的 ~/.kimi-code/bin/kimi.exe）——npm 只是参照渠道，可比性见下一张映射。
 const LOCAL_INSTALL_CHANNELS = Object.freeze({
   "claude-code": "native",
   "codex": "npm",
   "deepseek-acp": "npm",
   "kimi-web": "native",
+  "minimax-code": "npm",
 });
 
 // 已确认可比的跨渠道对照映射（runbook「证据纪律·参照渠道」条）：同一产品、同一

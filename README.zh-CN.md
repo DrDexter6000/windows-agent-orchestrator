@@ -28,8 +28,8 @@ Windows 原生，不要 Docker 也不要 WSL · 只有两个生产依赖 · WAO 
 
 每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。WAO 直接驱动这些原厂
 harness，不重写任何一家的协议：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、
-DeepSeek 走 ACP。token 记在 worker 自己的订阅或 API 额度上，不在主控的上下文里烧钱。
-共支持 5 个 backend 适配器，预置 10 条车道。
+DeepSeek 走 ACP、MiniMax Code。token 记在 worker 自己的订阅或 API 额度上，不在主控的上下文里烧钱。
+共支持 6 个 backend 适配器，预置 11 条车道。
 
 ### 三个臭皮匠，随叫随到
 

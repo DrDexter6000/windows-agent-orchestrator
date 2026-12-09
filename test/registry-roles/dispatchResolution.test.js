@@ -41,9 +41,9 @@ const REG = Object.fromEntries(
 
 // ── 活体基线钉（G7 冻结快照：改 lanes.json 必须同 diff 看到这里） ────────────
 
-test("W1 活体：config/lanes.json 10 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet）", () => {
+test("W1 活体：config/lanes.json 11 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet；第 251 批 +minimax）", () => {
   assert.ok(LIVE.ok, `结构 issues 必须为空，实际：${JSON.stringify(LIVE.issues)}`);
-  assert.equal(LIVE.lanes.length, 10);
+  assert.equal(LIVE.lanes.length, 11);
   const aliases = LIVE.lanes.flatMap((l) => Object.keys(l.aliases ?? {}));
   assert.equal(aliases.length, 0, "0046 步⑥：旧席位名别名表全数清空（机制保留=空表合法）");
   assert.deepEqual(ROLES.sort(), ["auditor", "coder", "researcher", "tester"],
@@ -91,6 +91,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
     { id: "glm-flash", backend: "zcode", modelId: "bigmodel-api/GLM-5.3-Flash", effort: "max", aliases: {} },
     { id: "glm-pro", backend: "zcode", modelId: "bigmodel-api/GLM-5.4", effort: "max", aliases: {} },
     { id: "kimi", backend: "kimi-web", modelId: "kimi-code/k3.1-pro", effort: null, aliases: {} },
+    { id: "minimax", backend: "minimax-code", modelId: "MiniMax-M4", effort: "max", aliases: {} },
     { id: "opus", backend: "claude-code", modelId: "claude-opus-5-5", effort: "high", aliases: {} },
     { id: "sol", backend: "codex", modelId: "gpt-6.2-sol", effort: "high", aliases: {} },
     { id: "sonnet", backend: "claude-code", modelId: "claude-sonnet-5-5", effort: "xhigh", aliases: {} },
@@ -105,6 +106,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
   // 0046 §5 步⑧：gpt-sol-56 车道删除（sol 全量认证绿后执行）。
   // 2026-10-10 Owner 裁定：astra effort high→medium（medium 档认证取证待重跑；
   // 派发门禁不受影响——TD-186：effort 不进门禁身份，仅认证证据适用性视图暂 mismatched）。
+  // 第 251 批：+minimax 车道（minimax-code 后端/MiniMax-M4/effort=max——Owner 12-09 定最高档）。
 });
 
 test("W3a 守卫消费（R4）：结构 issues——explicit 整表拒 lanes_config_invalid；alias 降级", () => {

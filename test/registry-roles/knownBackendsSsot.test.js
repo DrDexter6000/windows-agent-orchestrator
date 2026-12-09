@@ -20,7 +20,7 @@ import { normalizeAgent, KNOWN_BACKENDS } from "../../src/registry.js";
 
 const COMMANDS_REGISTRY_URL = new URL("../../src/commands/registry.js", import.meta.url);
 
-test("TD-161: KNOWN_BACKENDS SSOT 恰为五成员且冻结", () => {
+test("TD-161: KNOWN_BACKENDS SSOT 恰为六成员且冻结", () => {
   assert.deepEqual(KNOWN_BACKENDS, [
     "claude-code", "codex",
     // DSH ACP 集成面——ADR-0031。
@@ -31,6 +31,9 @@ test("TD-161: KNOWN_BACKENDS SSOT 恰为五成员且冻结", () => {
     // zcode（进程式 stdio app-server，智谱 ZCode 桌面捆绑 CLI 的
     // ZCode Protocol v1）——闭集扩员经 Owner 2026-10-01 批准。
     "zcode",
+    // minimax-code（进程式 CLI，MiniMax 官方「MiniMax Code」）
+    // ——闭集扩员经 Owner 批准（第 251 批）。
+    "minimax-code",
   ]);
   assert.ok(Object.isFrozen(KNOWN_BACKENDS), "闭集必须冻结（防运行期漂移）");
 });

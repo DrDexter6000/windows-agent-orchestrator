@@ -180,6 +180,23 @@
         "profile": "delta"
       },
       "aliases": {}
+    },
+    {
+      "id": "minimax",
+      "backend": "minimax-code",
+      "model": {
+        "id": "MiniMax-M4"
+      },
+      "reasoning": {
+        "effort": "max"
+      },
+      "wiring": {
+        "credentialEnv": "MINIMAX_API_KEY"
+      },
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
     }
   ]
 }
