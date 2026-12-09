@@ -444,16 +444,18 @@ test("A1 two-line rows and every type code's default display, from the server's 
   assert.match(byClass(rowByKey(zh, "fold:ok:8"), "act-body")[0].textContent, /2 条 · 程序在跑/);
 });
 
-test("A-filter-zh the chips read 全部 / 说 / 动手 / 出错 in Chinese", () => {
-  assert.deepEqual(["all", "messages", "commands", "errors"].map((f) => STRINGS.zh[`sb.a.filter.${f}`]), ["全部", "说", "动手", "出错"]);
+test("A-filter-zh the chips read 全部 / 说 / 操作 / 出错 in Chinese and All / Messages / Actions / Errors in English (the internal values stay all / messages / commands / errors)", () => {
+  const filters = ["all", "messages", "commands", "errors"];
+  assert.deepEqual(filters.map((f) => STRINGS.zh[`sb.a.filter.${f}`]), ["全部", "说", "操作", "出错"]);
+  assert.deepEqual(filters.map((f) => STRINGS.en[`sb.a.filter.${f}`]), ["All", "Messages", "Actions", "Errors"]);
 });
 
-test("A-filter the filters are a row of chips — 全部 / 说 / 动手 / 出错 — the picked one solid; rows are two lines (meta above, content full width)", async () => {
+test("A-filter the filters are a row of chips — 全部 / 说 / 操作 / 出错 — the picked one solid; rows are two lines (meta above, content full width)", async () => {
   const { feed } = await openedFeed("run_x", everyType());
   const vm = activity.buildActivityView(feed.get());
   const { root } = renderActivity(vm);
   const picks = byClass(root, "act-filter-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]);
-  assert.deepEqual(picks.map((pair) => pair[0]), ["All", "Messages", "Commands", "Errors"]);
+  assert.deepEqual(picks.map((pair) => pair[0]), ["All", "Messages", "Actions", "Errors"]);
   // The picked filter is the solid chip; the others stay outlined.
   assert.equal(byClass(root, "act-filter-btn").filter((n) => n.getAttribute("aria-pressed") === "true").length, 1);
   // No separators between the chips: the gap is spacing, not dots (Owner 235b).
@@ -473,7 +475,7 @@ test("A-filter the filters are a row of chips — 全部 / 说 / 动手 / 出错
 });
 
 
-test("A2 filters are the server's own: All / Messages / Commands / Errors, each page re-read from the latest cursor and the hidden count shown", async () => {
+test("A2 filters are the server's own: All / Messages / Actions / Errors, each page re-read from the latest cursor and the hidden count shown", async () => {
   const events = everyType();
   events.push({ type: "run.event", runId: "run_x", agentId: "glm-pro", seq: 14, ts: iso(T0 + 9500), kind: "tool_result", tool: "other", isError: true, output: "bad tool output" });
   const { feed, pages } = await openedFeed("run_x", events);
@@ -483,17 +485,18 @@ test("A2 filters are the server's own: All / Messages / Commands / Errors, each 
   await settle();
   let vm = activity.buildActivityView(feed.get());
   assert.equal(vm.filter, "messages");
-  assert.deepEqual(vm.rows.map((row) => (row.row === "gap" ? "gap" : row.code)), ["MSG", "gap"], "only messages — and the real gap line, which is never filtered out");
+  assert.deepEqual(vm.rows.map((row) => (row.row === "gap" ? "gap" : row.code)), ["MSG", "RT", "gap"], "messages = written text AND the runtime activity (a reply still being produced) — and the real gap line, which is never filtered out");
   assert.equal(pages.at(-1).filter, "messages", "the route gets the filter, not a client-side slice");
   assert.ok(vm.hiddenFiltered > 0);
   const { root } = renderActivity(vm);
   assert.equal(byClass(root, "act-hidden")[0].textContent, `${vm.hiddenFiltered} events hidden by this filter.`);
-  assert.deepEqual(byClass(root, "act-filter-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]), [["All", "false"], ["Messages", "true"], ["Commands", "false"], ["Errors", "false"]]);
+  assert.deepEqual(byClass(root, "act-filter-btn").map((n) => [n.textContent, n.getAttribute("aria-pressed")]), [["All", "false"], ["Messages", "true"], ["Actions", "false"], ["Errors", "false"]]);
 
   feed.setFilter("commands");
   await settle();
   vm = activity.buildActivityView(feed.get());
-  assert.deepEqual(vm.rows.map((row) => (row.row === "gap" ? "gap" : row.code)), ["CMD", "OUT", "gap"], "commands = the command and its own output, as the route defines them");
+  assert.deepEqual(vm.rows.map((row) => (row.row === "gap" ? "gap" : row.code)), ["CMD", "OUT", "TOOL", "WRITE", "gap", "OUT"], "commands = every action (command, tool call, written file) and all their outputs, as the route defines them");
+  assert.equal(byClass(renderActivity(vm).root, "act-hidden")[0].textContent, `${vm.hiddenFiltered} events hidden by this filter.`, "the hidden-by-filter note is drawn under the renamed chip too");
   feed.setFilter("errors");
   await settle();
   vm = activity.buildActivityView(feed.get());
@@ -1007,17 +1010,17 @@ test("A22 hidden count is for the whole loaded range: an unchanged poll keeps it
   const b = transcript("run_hiddencount");
   b.clock(T0 + 1000);
   say(b, T0 + 1000, "only message");
-  b.add("run.event", { kind: "runtime_activity", status: "process_active" });
+  b.add("run.event", { kind: "tool_use", tool: "Read", input: { file_path: `${WORKTREE}/src/a.js` } });
   const { feed } = await openedFeed("run_hiddencount", b.events);
   assert.equal(feed.setFilter("messages"), true);
   await settle();
   const hidden = () => activity.buildActivityView(feed.get()).hiddenFiltered;
-  assert.equal(hidden(), 1, "the RT event is hidden by the Messages filter");
+  assert.equal(hidden(), 1, "the tool call is hidden by the Messages filter");
   await feed.poll();
   assert.equal(hidden(), 1, "an unchanged poll must not clear the hidden count");
   await feed.poll();
   assert.equal(hidden(), 1);
-  b.clock(T0 + 2000).add("run.event", { kind: "runtime_activity", status: "streaming" });
+  b.clock(T0 + 2000).add("run.event", { kind: "tool_use", tool: "Grep", input: { pattern: "x" } });
   await feed.poll();
   assert.equal(hidden(), 2, "a newly loaded hidden event adds to the loaded range");
   await feed.poll();
@@ -1161,7 +1164,7 @@ test("A18 Open full on a long command replaces the summary with the fetched text
   assert.deepEqual(singleRender.actions.calls.pop(), ["closeActivityFull", shortRow.key]);
 });
 
-test("A21 hidden events are covered by the page range, not by the displayed rows: 1,600 messages interleaved with hidden RT events at the catch-up limit leave no false not-loaded row and count exactly 1,600", async () => {
+test("A21 hidden events are covered by the page range, not by the displayed rows: 1,600 messages interleaved with hidden command events at the catch-up limit leave no false not-loaded row and count exactly 1,600", async () => {
   const b = transcript("run_hidden");
   b.clock(T0 + 1000);
   say(b, T0 + 1000, "start");
@@ -1171,7 +1174,7 @@ test("A21 hidden events are covered by the page range, not by the displayed rows
   await settle();
   assert.equal(feed.pause("scroll"), true);
   for (let i = 0; i < 1600; i += 1) {
-    b.clock(T0 + 2000 + i * 2).add("run.event", { kind: "runtime_activity", status: "process_active" });
+    b.clock(T0 + 2000 + i * 2).add("run.event", { kind: "command", command: `echo ${i}`, toolCallId: `c${i}` });
     b.clock(T0 + 2001 + i * 2);
     say(b, T0 + 2001 + i * 2, `msg ${i + 1}`);
   }
@@ -2863,7 +2866,7 @@ test("A11 the app wiring: the Activity tab polls every 5 s while the run is live
   const sidebar = b.elements.sidebar;
 
   assert.equal(sidebar.getAttribute("hidden"), null, "a running worker opens its panel");
-  assert.deepEqual(byClass(sidebar, "act-filter-btn").map((n) => n.textContent), ["All", "Messages", "Commands", "Errors"]);
+  assert.deepEqual(byClass(sidebar, "act-filter-btn").map((n) => n.textContent), ["All", "Messages", "Actions", "Errors"]);
   assert.ok(rowsOf(sidebar).length > 0, "the Activity tab is the default for a running worker and its first page is drawn");
   assert.ok(b.calls.some((call) => String(call.url).startsWith("/api/worker/activity?runId=run_live")), "the first page went through the closed builder");
 

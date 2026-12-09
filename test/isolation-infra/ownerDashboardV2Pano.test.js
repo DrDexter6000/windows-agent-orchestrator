@@ -28,7 +28,7 @@ import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import { DIAGNOSIS_CATEGORIES } from "../../src/diagnosis.js";
-import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, closedLineageSnapshot, snapConsult, snapDelivery, snapLive, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, closedLineageSnapshot, snapConsult, snapDelivery, snapLive, snapProject, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
@@ -478,20 +478,39 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
   assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
 });
 
-test("J2 the foot: 'N more projects have nothing moving right now · History ›' opens a clean History; the legend names the four looks and the station not reached", async () => {
+test("J2 the foot: 'No runs going in the other N projects · History ›' opens a clean History; the sentence wraps left-aligned while the link never breaks; the legend names the four looks and the station not reached", async () => {
   const bodies = await chain(snapshotOf({ runs: [snapRun("run_x", { startedAt: ago(HOUR), terminalAt: ago(30 * MIN) })], projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: null, consultRecords: "available" }, { slug: "idle-a", name: "idle-a", repo: "available", branchesObservedAt: null, consultRecords: "available" }] }));
   const { root, actions } = await drawMap("en", UI(), await mapVm(bodies));
   assert.equal(byClass(root, "pz-proj").length, 0);
   assert.equal(byClass(root, "empty")[0].textContent, "Nothing is moving right now.");
   const rest = byClass(root, "pz-rest")[0];
-  assert.deepEqual(rest.children.map((child) => child.textContent), ["2 more projects have nothing moving right now", "History ›"]);
+  assert.deepEqual(rest.children.map((child) => child.textContent), ["No runs going in the other 2 projects", "History ›"]);
   rest.click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true]);
   const legend = byClass(root, "pz-legend")[0];
   assert.deepEqual(byTag(legend, "span").map((span) => span.textContent), ["In progress", "Waiting for the Lead", "Delivered, not taken yet", "No activity", "Went wrong", "Station not reached"]);
   const zh = await drawMap("zh");
   assert.deepEqual(byTag(byClass(zh.root, "pz-legend")[0], "span").map((span) => span.textContent), ["正在办", "等主控处理", "交付了，还没收下", "没动静", "出了状况", "还没到的站"]);
-  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(bodies))).root, "pz-rest")[0].children.map((child) => child.textContent), ["另有 2 个项目这会儿没有在动的事", "去历史 ›"]);
+  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(bodies))).root, "pz-rest")[0].children.map((child) => child.textContent), ["其余 2 个项目眼下没有任务在跑", "看历史 ›"]);
+  // One project left over says "project" (and the Chinese sentence is the same in both numbers).
+  const oneBody = await chain(snapshotOf({
+    runs: [snapLive("run_only")],
+    projects: [snapProject("shop-api"), snapProject("idle-a")],
+  }));
+  const one = await drawMap("en", UI(), await mapVm(oneBody));
+  assert.equal(byClass(one.root, "pz-proj").length, 1, "one project has a going run");
+  assert.deepEqual(byClass(one.root, "pz-rest")[0].children.map((child) => child.textContent), ["No runs going in the other 1 project", "History ›"]);
+  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(oneBody))).root, "pz-rest")[0].children.map((child) => child.textContent), ["其余 1 个项目眼下没有任务在跑", "看历史 ›"]);
+  // The foot's line: the sentence takes the room and wraps left-aligned; the link keeps one line.
+  const foot = cssRule(".pz-rest");
+  assert.match(foot, /gap:\s*12px/, "a gap between the sentence and the link");
+  const txt = cssRule(".pz-rest-txt");
+  assert.match(txt, /flex:\s*1/, "the sentence takes the room");
+  assert.match(txt, /min-width:\s*0/, "and may shrink so it wraps instead of pushing the link out");
+  assert.match(txt, /text-align:\s*left/, "wrapped lines start on the left (they were centred)");
+  const go = cssRule(".pz-rest-go");
+  assert.match(go, /white-space:\s*nowrap/, "the link never breaks into two lines");
+  assert.match(go, /flex:\s*none/, "and is not shrunk by a long sentence");
 });
 
 // =====================================================================

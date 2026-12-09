@@ -15,6 +15,8 @@
 //   - 长输出头 20 + 尾 20 + 总行数；中等长度不丢行；助手消息前 6 行；CRLF 不留替换符
 //   - 连续运行时活动折叠（seq 区间、条数、最后一种状态）；中间的非时间线事件不打断，别的事件与缺口打断
 //   - 三种"看不到"：被筛掉（filter）、被折叠、真的缺失（缺口记录）；筛掉的与时间线之外的不算缺失
+//   - 筛选口径（第 247 批）：说 = MSG 与 RT（正在生成回复）；操作（内部值仍叫 commands，标签是
+//     Actions / 操作）= CMD / TOOL / WRITE 与它们的所有输出；出错 = ERR 与出错的输出
 //   - seq 的真实性：旧档没有事件号、事件号重复、倒退都明确标出，缺口不把已存在的号当缺失
 //   - 写文件路径：工作树内给相对路径（大小写、段边界），树外 / 判不清 [path_withheld]；增删行未知
 //   - 命令退出码（线上给的、可信后端推断的、还没有）；输出归属（命令输出 / 工具结果）
@@ -298,6 +300,37 @@ async function buildWorld() {
     runtime(b, "streaming"); mark("f14");
     say(b, "f15"); mark("f15");
     s.write("run_filter", b.events);
+  }
+
+  // —— 第 247 批：只读席位（读文件 + 正在生成回复）与写代码席位的筛选口径 ——
+  {
+    const runId = "run_readonly";
+    const wt = wtOf(ctx, runId);
+    const b = builder(runId);
+    const mark = (name) => { S[name] = b.last(); };
+    head(b, ctx); // seq 1–4
+    b.add("run.event", { kind: "tool_use", tool: "Read", input: { file_path: `${wt}\\src\\a.js` } }); mark("roTool1");
+    output(b, "ro1", "a.js\n"); mark("roOut1"); // 工具结果：没有对应的命令，outputOf 是 tool
+    b.add("run.event", { kind: "tool_use", tool: "Read", input: { file_path: `${wt}\\src\\b.js` } }); mark("roTool2");
+    output(b, "ro2", "b.js\n"); mark("roOut2");
+    for (let i = 0; i < 10; i += 1) runtime(b, i % 2 === 0 ? "streaming" : "process_active"); // 正在生成回复
+    mark("roRtLast");
+    S.roRtFirst = S.roRtLast - 9;
+    say(b, "review done"); mark("roMsg");
+    s.write(runId, b.events);
+  }
+  {
+    const runId = "run_coding";
+    const wt = wtOf(ctx, runId);
+    const b = builder(runId);
+    const mark = (name) => { S[name] = b.last(); };
+    head(b, ctx);
+    command(b, "npm test -- orders", "cd1", { exitCode: 0 }); mark("cdCmd");
+    output(b, "cd1", "ok\n"); mark("cdCmdOut"); // 命令输出
+    b.add("run.event", { kind: "tool_use", tool: "Read", input: { file_path: `${wt}\\src\\a.js` } }); mark("cdTool");
+    output(b, "cd2", "a.js\n"); mark("cdToolOut"); // 工具结果
+    written(b, `${wt}\\src\\a.js`); mark("cdWrite");
+    s.write(runId, b.events);
   }
 
   // —— 旧档：事件号缺失 / 重复 / 倒退 ——
@@ -1004,30 +1037,78 @@ test("seq 缺口如实标出；缺口打断折叠；筛选掉的与时间线之�
   ]);
   assert.equal(all.hidden.filtered, 0);
 
-  // 只看消息：命令、状态、运行时活动都被筛掉——它们不是缺失；真缺口照样在。
+  // 只看消息（含正在生成回复）：命令、状态被筛掉——它们不是缺失；真缺口照样在；运行时活动仍然折叠。
   const messages = await W.activity("run_gap", "filter=messages");
   assert.deepEqual(seqsOf(messages), [S.g5, S.g7, S.g15, S.g22]);
   assert.deepEqual(gapsOf(messages), gapsOf(all), "筛选不改变哪些 seq 真的缺失");
-  assert.equal(messages.hidden.filtered, 6, "STATE + 两条命令 + 三条运行时活动");
+  assert.equal(messages.hidden.filtered, 3, "STATE + 两条命令（运行时活动现在在说下面）");
   assert.equal(messages.hidden.unlisted, 3);
-  assert.equal(foldsOf(messages).length, 0);
+  assert.deepEqual(foldsOf(messages).map((r) => [r.fromSeq, r.toSeq, r.count]), [[S.g17, S.g18, 2], [S.g21, S.g21, 1]], "运行时活动在说下面照旧折叠");
   assert.equal(messages.filter, "messages");
   assert.equal(messages.total, all.total, "事件总数不随筛选变化");
 });
 
-test("filter 闭集：messages / commands（含命令输出）/ errors（含出错的输出）；其余值由路由拒绝", async () => {
-  assert.deepEqual([...OWNER_ACTIVITY_FILTERS], ["all", "messages", "commands", "errors"]);
+test("filter 闭集：messages（含 RT）/ commands（CMD、TOOL、WRITE 与它们的全部输出）/ errors（含出错的输出）；其余值由路由拒绝", async () => {
+  assert.deepEqual([...OWNER_ACTIVITY_FILTERS], ["all", "messages", "commands", "errors"], "内部值不变（只改标签为 操作 / Actions）：路由、URL 与存下来的筛选值都不用动");
   const seqsFor = async (filter) => seqsOf(await W.activity("run_filter", `filter=${filter}`));
   assert.deepEqual(await seqsFor("messages"), [S.f5, S.f8, S.f15]);
-  assert.deepEqual(await seqsFor("commands"), [S.f6, S.f7, S.f9, S.f10], "命令与命令的输出；不含没有对应命令的工具结果");
+  assert.deepEqual(await seqsFor("commands"), [S.f6, S.f7, S.f9, S.f10, S.f11, S.f12], "命令、工具与它们的所有输出（含工具的、出错的输出）；不含状态与运行时活动");
   assert.deepEqual(await seqsFor("errors"), [S.f10, S.f12, S.f13], "出错的输出（命令的与工具的）与错误事件");
   const all = await W.activity("run_filter", "filter=all");
   assert.deepEqual(seqsOf(all), [2, S.f5, S.f6, S.f7, S.f8, S.f9, S.f10, S.f11, S.f12, S.f13, S.f15]);
   assert.equal(foldsOf(all).length, 1);
   const messages = await W.activity("run_filter", "filter=messages");
-  assert.equal(messages.hidden.filtered, 9, "消息之外的 8 条事件 + 1 条状态变化");
+  assert.deepEqual(foldsOf(messages).map((r) => [r.fromSeq, r.toSeq, r.count]), [[S.f14, S.f14, 1]], "正在生成回复也在说下面");
+  assert.equal(messages.hidden.filtered, 8, "消息与运行时活动之外的 7 条事件 + 1 条状态变化");
   assert.equal(gapsOf(messages).length, 0, "筛掉的不是缺失：没有缺口记录");
   assert.equal((await W.activity("run_filter")).filter, "all", "缺省 all");
+});
+
+test("第 247 批：只读席位——操作收读文件的 tool_use 与它们的输出；说收 RT 与最后那条消息；出错为空", async () => {
+  // 操作 = CMD / TOOL / WRITE 与它们的所有输出（工具结果不再只算"命令输出"）。
+  const commands = await W.activity("run_readonly", "filter=commands");
+  assert.deepEqual(eventRows(commands).map((r) => [r.code, r.seq]), [
+    ["TOOL", S.roTool1], ["OUT", S.roOut1], ["TOOL", S.roTool2], ["OUT", S.roOut2],
+  ], "读文件（tool_use）与对应的 tool_result 都落在操作下");
+  assert.deepEqual(eventRows(commands).filter((r) => r.code === "OUT").map((r) => r.outputOf), ["tool", "tool"], "工具结果的 outputOf 是 tool，不是命令");
+  assert.equal(eventRows(commands)[0].tool, "Read");
+  assert.ok(eventRows(commands)[0].summary.startsWith("Read ") && eventRows(commands)[0].summary.endsWith("a.js"), "操作行说清楚在对什么动手");
+  assert.equal(foldsOf(commands).length, 0, "正在生成回复不在操作下");
+  assert.equal(commands.hidden.filtered, 12, "状态变化 + 10 条运行时活动 + 最后那条消息");
+  assert.equal(commands.hidden.folded, 0);
+
+  // 说 = MSG 与 RT：回复还没成形时，也能看到"正在生成回复"。
+  const messages = await W.activity("run_readonly", "filter=messages");
+  assert.deepEqual(eventRows(messages).map((r) => [r.code, r.seq, r.summary]), [["MSG", S.roMsg, "review done"]]);
+  const [fold] = foldsOf(messages);
+  assert.deepEqual(
+    [fold.code, fold.fromSeq, fold.toSeq, fold.count],
+    ["RT", S.roRtFirst, S.roRtLast, 10],
+    "10 条连续的运行时活动折成一行，并且在说下面",
+  );
+  assert.equal(messages.hidden.folded, 10);
+  assert.equal(messages.hidden.filtered, 5, "状态变化 + 两条 tool_use + 两条工具输出");
+
+  // 出错不变：这份转录里没有错误事件。
+  const errors = await W.activity("run_readonly", "filter=errors");
+  assert.deepEqual(errors.rows, [], "没有错误事件，也没有缺口");
+  assert.equal(errors.hidden.filtered, 16);
+});
+
+test("第 247 批：写代码席位——command / tool_use / file_written / tool_result 各项都落在操作下", async () => {
+  const page = await W.activity("run_coding", "filter=commands");
+  assert.deepEqual(eventRows(page).map((r) => [r.code, r.seq]), [
+    ["CMD", S.cdCmd], ["OUT", S.cdCmdOut], ["TOOL", S.cdTool], ["OUT", S.cdToolOut], ["WRITE", S.cdWrite],
+  ], "命令、工具、写文件与工具结果都在操作下");
+  assert.deepEqual(eventRows(page).filter((r) => r.code === "OUT").map((r) => r.outputOf), ["command", "tool"], "输出不分命令的还是工具的");
+  assert.equal(eventRows(page)[0].exitCode, 0, "命令的退出码照旧");
+  assert.equal(eventRows(page).find((r) => r.code === "WRITE").path, "src/a.js", "写文件的相对路径照旧");
+  assert.equal(page.hidden.filtered, 1, "只有那条状态变化被筛掉");
+  // 说与出错：这份转录里都没有。
+  const messages = await W.activity("run_coding", "filter=messages");
+  assert.deepEqual(messages.rows, []);
+  assert.equal(messages.hidden.filtered, 6, "状态变化 + 5 条操作事件");
+  assert.deepEqual((await W.activity("run_coding", "filter=errors")).rows, []);
 });
 
 // ===== 4. seq 的真实性 =====

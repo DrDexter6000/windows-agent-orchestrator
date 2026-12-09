@@ -1748,7 +1748,9 @@ button.seat:hover { background: var(--accent-soft); }
 .pz-task[data-f="1"] { --f: 1; } .pz-task[data-f="2"] { --f: 2; } .pz-task[data-f="3"] { --f: 3; } .pz-task[data-f="4"] { --f: 4; } .pz-task[data-f="5"] { --f: 5; }
 .pz-stop[data-i="1"] { --i: 1; } .pz-stop[data-i="2"] { --i: 2; } .pz-stop[data-i="3"] { --i: 3; } .pz-stop[data-i="4"] { --i: 4; } .pz-stop[data-i="5"] { --i: 5; }
 
-.pz-rest { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0 12px; min-height: 44px; border: 1.5px solid var(--line2); color: var(--mute); font: 400 12.5px/18px var(--font); background: var(--surf); }
+.pz-rest { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 0 12px; min-height: 44px; border: 1.5px solid var(--line2); color: var(--mute); font: 400 12.5px/18px var(--font); background: var(--surf); }
+.pz-rest-txt { flex: 1; min-width: 0; text-align: left; }
+.pz-rest-go { flex: none; white-space: nowrap; }
 .pz-rest:hover { color: var(--accent); border-color: var(--accent-line); }
 .pz-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font: 400 12px/18px var(--font); color: var(--mute); }
 .pz-legend span { display: inline-flex; align-items: center; gap: 6px; }

@@ -1268,13 +1268,14 @@ test("A-empty the map folds every run-less project into one quiet line instead o
   assert.equal(byClass(root, "pz-proj").length, 1);
   const emptyLine = byClass(root, "pz-rest")[0];
   assert.ok(emptyLine, "the projects with nothing live share one quiet line");
+  assert.deepEqual(emptyLine.children.map((child) => child.textContent), ["No runs going in the other 2 projects", "History ›"]);
   assert.match(emptyLine.textContent, /\b2\b/);
   emptyLine.click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true], "and it leads to a clean History");
   const zh = region();
   renderMain(zh, vm, "zh", UI0(), recorder());
-  assert.match(byClass(zh, "pz-rest")[0].textContent, /另有 2 个项目这会儿没有在动的事/);
-  assert.match(byClass(zh, "pz-rest")[0].textContent, /去历史/);
+  assert.match(byClass(zh, "pz-rest")[0].textContent, /其余 2 个项目眼下没有任务在跑/);
+  assert.match(byClass(zh, "pz-rest")[0].textContent, /看历史/);
 });
 
 test("A-await the map's track and the History rows speak the SAME waiting words as the Now page: a delivery awaiting the Lead is never 'Done'", async () => {

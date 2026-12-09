@@ -78,7 +78,11 @@
 
 import { evidenceCode } from "./model.js";
 
-/** The interface's filter set, in the order the row is drawn. */
+/**
+ * The interface's filter set, in the order the row is drawn. These are the route's own values, sent as-is: the
+ * labels live in i18n (`sb.a.filter.<value>`) — `commands` is the "Actions / 操作" chip, and what it contains
+ * is the server projection's call, never a second predicate here.
+ */
 export const ACTIVITY_FILTERS = Object.freeze(["all", "messages", "commands", "errors"]);
 /** The first page (and each page) asks for at most this many units: the route's own maximum. */
 export const ACTIVITY_PAGE_LIMIT = 200;

@@ -48,6 +48,11 @@
 // 全部合法事件号（不论状态）排序去重，相邻两个号之间空着的区间就是缺口（`1,3,3,5,5` 报 #2、#4）；
 // 冲突不挡缺口，冲突状态另行保留在事件行上。缺口行排在上界号第一次出现的那条事件之前。
 //
+// 筛选口径（第 247 批）：messages = MSG 与 RT——已经写成的文字，加上"正在生成回复"，所以回复还没成形时
+// 也能看到；commands（界面上的"操作 / Actions"）= CMD / TOOL / WRITE 与它们的所有输出（OUT，不分是命令的
+// 还是工具的），所以只读席位（读文件）也在"操作"下；errors = ERR 与出错的输出。内部值 commands 不变——
+// 路由、URL 与客户端存下来的筛选值都不用改，只换标签。
+//
 // seq 的真实性：seq 是转录里写的真实事件号，合法范围 1 … OWNER_SEQ_MAX（与路由的九位十进制同一个界），
 // 范围外的按没有处理。seqState = ok（唯一、按数组顺序递增）/ missing（旧档没有事件号，seq 为 null）/
 // conflict（重复或倒退，seq 照写入值给）。只有 ok 的事件能被 afterSeq、beforeSeq 与 /api/worker/event 寻址。
@@ -96,7 +101,10 @@ const READABLE_STATE_CHANGE_REASONS = Object.freeze([
 
 /** 类型码（闭集）。 */
 export const OWNER_ACTIVITY_CODES = Object.freeze(["MSG", "CMD", "OUT", "TOOL", "WRITE", "STATE", "RT", "ERR"]);
-/** filter 取值（闭集）。 */
+/**
+ * filter 取值（闭集；第 247 批只换标签：`commands` 在界面上是"操作 / Actions"，内部值不变——
+ * 路由、URL 与客户端存下来的筛选值都不用动）。
+ */
 export const OWNER_ACTIVITY_FILTERS = Object.freeze(["all", "messages", "commands", "errors"]);
 /** 事件号状态（闭集）。 */
 export const OWNER_SEQ_STATES = Object.freeze(["ok", "missing", "conflict"]);
@@ -482,11 +490,17 @@ function classify(event, commandIds) {
   return null;
 }
 
-/** filter 的口径：messages = MSG；commands = CMD 与命令的输出；errors = ERR 与出错的输出。 */
+/**
+ * filter 的口径（第 247 批）：
+ *   messages = MSG（已经写成的文字）与 RT（正在生成回复）：回复还没成形时也能看到；
+ *   commands = CMD / TOOL / WRITE 与它们的所有输出（OUT，不分命令的还是工具的）——界面上的"操作 / Actions"；
+ *   errors   = ERR 与出错的输出。
+ * 内部值 commands 保留（见 OWNER_ACTIVITY_FILTERS）：只换标签，路由与客户端不用改。
+ */
 function accepts(filter, cls) {
   switch (filter) {
-    case "messages": return cls.code === "MSG";
-    case "commands": return cls.code === "CMD" || (cls.code === "OUT" && cls.outputOf === "command");
+    case "messages": return cls.code === "MSG" || cls.code === "RT";
+    case "commands": return cls.code === "CMD" || cls.code === "TOOL" || cls.code === "WRITE" || cls.code === "OUT";
     case "errors": return cls.code === "ERR" || (cls.code === "OUT" && cls.isError);
     default: return true;
   }

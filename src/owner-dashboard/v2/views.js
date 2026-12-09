@@ -1117,8 +1117,8 @@ function mapNodes(vm, lang, ui, actions) {
         ? h(
           "button",
           { type: "button", class: "pz-rest", "data-fk": "pz-rest", on: { click: () => actions.navigate("hist", true) } },
-          h("span", { text: tn(lang, "pz.rest", vm.restCount) }),
-          h("span", { "aria-hidden": "true", text: t(lang, "pz.restGo") }),
+          h("span", { class: "pz-rest-txt", text: tn(lang, "pz.rest", vm.restCount) }),
+          h("span", { class: "pz-rest-go", "aria-hidden": "true", text: t(lang, "pz.restGo") }),
         )
         : null,
       legendNode(lang),
