@@ -19,11 +19,12 @@
 //   - branchPresent 三值：true 才列；false 不列（已裁决的也不进 resolved）；null 不列、
 //     计入 deliveryUnobservable
 //   - 额度：按车道键分组取最后一次观测；quota_exhausted 进 decide、rate_limited / overloaded
-//     进 anomalies，都带 capacityCode；同一运行的 failed 异常照留；后续成功解除；证据最多
-//     带最新 10 次观测（按观测时刻升序，解除证据附在末尾）；第 248 批：runIds / projectSlugs
-//     只列本轮的观测（同车道最近一次成功之后的那些；已了结取解除之前那一轮；算不出起点时
-//     退回证据里距最后一条观测 24 小时以内的那几条），不把几个月前的老运行拉回看板；6 小时
-//     与 24 小时两侧；车道键回退 agentId；没有车道键、观测时刻读不到不成立
+//     进 anomalies，都带 capacityCode；同一运行的 failed 异常照留；后续成功解除；第 248 批：
+//     runIds / projectSlugs 只列本轮的观测（同车道最近一次成功之后的那些；已了结取解除之前
+//     那一轮；算不出起点时只留距最后一条观测 24 小时以内的那几条），第 250 批：证据也只取
+//     本轮（按观测时刻升序的最多 10 条，解除证据附在末尾），不把几个月前的老运行拉回看板、
+//     也不让它们回到 Copy for the Lead 的引用里；6 小时与 24 小时两侧；车道键回退 agentId；
+//     没有车道键、观测时刻读不到不成立
 //   - 24 小时窗口按种类：failed 与额度未了结项按证据时刻；交付类与会审事项不设年龄窗口；
 //     已了结一律按 resolvedAt（失败 / 额度证据多老都不影响已了结栏）
 //   - failed：后续成功（同谱系 / retryOf，且 startedAt >= 失败 terminalAt；并发兄弟不算）、
@@ -872,9 +873,10 @@ test("第 248 批: 额度事项的 runIds / projectSlugs 只取本轮观测—�
     { runIds: ["run_today"], projectSlugs: ["alpha"], since: ago(HOUR) },
     "runIds / projectSlugs 只列本轮（38 天前那次成功之后）的观测；since 不变",
   );
-  assert.deepEqual(item.evidence.map((entry) => entry.runId), ["run_oct_1", "run_oct_beta", "run_today"],
-    "证据照旧列观测（最近的若干条），不受 runIds 收窄影响");
+  // 第 250 批：证据也只取本轮——10 月的老运行不再进证据，Copy for the Lead 的引用里因此只剩今天那条。
+  assert.deepEqual(item.evidence.map((entry) => entry.runId), ["run_today"], "证据只列本轮的观测");
   assert.deepEqual(byId(out.anomalies, "capacity_alert:kimi").runIds, ["run_today"], "异常栏的镜像同样只带本轮");
+  assert.deepEqual(byId(out.anomalies, "capacity_alert:kimi").evidence.map((entry) => entry.runId), ["run_today"], "镜像的证据同样只带本轮");
 
   // 各运行行：几个月前那几条老运行不再挂这件事（它们自己的"过期未处理"失败照旧）。
   const rows = new Map(selectOwnerWorkers(snap, out, { now: NOW }).map((row) => [row.run.runId, row.attentionIds]));
@@ -924,7 +926,8 @@ test("第 248 批: 已了结的额度事项取解除之前的那一轮——解�
   assert.ok(item !== null, "前提：30 分钟前同车道跑成 → 已了结");
   assert.deepEqual([item.resolution, item.resolvedAt], ["later_success", ago(30 * MINUTE)]);
   assert.deepEqual(item.runIds, ["run_b"], "解除之前那一轮（39 天前那次成功之后）的观测");
-  assert.deepEqual(item.evidence.map((entry) => entry.runId), ["run_a", "run_b", "run_ok_now"], "证据照旧：观测 + 解除证据");
+  assert.deepEqual(item.evidence.map((entry) => entry.runId), ["run_b", "run_ok_now"],
+    "第 250 批：证据只取本轮（解除之前那一轮）的观测，解除证据照旧追加在末尾；10 月的老观测不进引用");
 });
 
 test("第 248b 批: 算不出本轮起点时，退路也只留距最后一条观测 24 小时以内的观测——老运行不因退路回到看板", () => {
@@ -937,7 +940,8 @@ test("第 248b 批: 算不出本轮起点时，退路也只留距最后一条观
   const item = byId(derive(snapshot(observations)).decide, "capacity:glm-pro");
   assert.ok(item !== null, "前提：今天这条观测让额度事项成立");
   assert.deepEqual(item.runIds, ["run_10", "run_11"], "退路只有 24 小时以内的两条（23 小时前、1 小时前）");
-  assert.equal(item.evidence.length, OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX, "证据照旧是最新 10 条（不受退路收窄影响）");
+  // 第 250 批：证据也只取本轮（退路那两条）；老观测不因为"最新 10 条"回到引用里。
+  assert.deepEqual(item.evidence.map((entry) => entry.runId), ["run_10", "run_11"], "证据只有退路那两条");
 
   // 以最后一条观测为基准的 24 小时边界：恰好 24 小时仍在，多一毫秒就不在；最后一条观测本身保留。
   const boundary = (olderAgoMs) => byId(derive(snapshot([
@@ -946,6 +950,33 @@ test("第 248b 批: 算不出本轮起点时，退路也只留距最后一条观
   ])).decide, "capacity:glm-pro");
   assert.deepEqual(boundary(HOUR + OWNER_ATTENTION_WINDOW_MS).runIds, ["run_older", "run_latest"], "恰好 24 小时仍在退路里");
   assert.deepEqual(boundary(HOUR + OWNER_ATTENTION_WINDOW_MS + 1).runIds, ["run_latest"], "多一毫秒就不在；最后一条观测本身保留");
+  assert.deepEqual(boundary(HOUR + OWNER_ATTENTION_WINDOW_MS).evidence.map((entry) => entry.runId), ["run_older", "run_latest"],
+    "证据同样只取退路里的那两条");
+  assert.deepEqual(boundary(HOUR + OWNER_ATTENTION_WINDOW_MS + 1).evidence.map((entry) => entry.runId), ["run_latest"],
+    "多一毫秒的观测既不进 runIds 也不进证据");
+});
+
+test("第 250 批: 有本轮起点时，证据取本轮观测按时刻升序的最后 10 条——起点之前的观测一条都不进", () => {
+  const DAY = 24 * HOUR;
+  // 同一车道：40 天前跑成过一次（本轮起点）；之后 12 次额度失败（12 小时前到 1 小时前，数组顺序故意打乱）。
+  const observations = [];
+  for (const observedAgoMs of [3, 11, 5, 12, 1, 8, 6, 2, 10, 4, 9, 7]) {
+    observations.push(exhausted(LANE, observedAgoMs * HOUR, {
+      runId: `run_${observedAgoMs}`, startedAt: ago(observedAgoMs * HOUR + 10 * MINUTE), terminalAt: ago(observedAgoMs * HOUR),
+    }));
+  }
+  const snap = snapshot([
+    exhausted(LANE, 40 * DAY, { runId: "run_old", startedAt: ago(41 * DAY), terminalAt: ago(40 * DAY) }),
+    run({ runId: "run_ok", laneId: LANE.laneId, agentId: LANE.agentId, startedAt: ago(39 * DAY + 10 * MINUTE), terminalAt: ago(39 * DAY), deliveryRequested: false }),
+    ...observations,
+  ]);
+  const item = byId(derive(snap).decide, "capacity:glm-pro");
+  assert.ok(item !== null, "前提：今天的观测让额度事项成立");
+  assert.equal(item.runIds.length, 12, "runIds 照旧列本轮全部 12 条观测（起点之后）");
+  assert.ok(!item.runIds.includes("run_old"), "起点之前的老观测不在 runIds");
+  assert.equal(item.evidence.length, OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX, "证据只留本轮最新的 10 条（起点之前的先被排掉）");
+  assert.deepEqual(item.evidence.map((entry) => entry.runId), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((h) => `run_${h}`),
+    "按观测时刻升序：11 / 12 小时前的两条最早，被截掉；10 月那条不在里面");
 });
 
 // =====================================================================

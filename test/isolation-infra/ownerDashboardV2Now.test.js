@@ -464,6 +464,15 @@ test("N3 (248) the Now page waits on TODAY's quota failure only — October's ru
   assert.deepEqual(vm.wait.items.map((item) => [item.id, item.runIds]), [["capacity:kimi", ["run_today"]]], "the item names today's run only");
   assert.equal(vm.wait.items[0].entry?.card.runId, "run_today", "the waiting card is today's task");
   assert.deepEqual(vm.need.decide.items.map((item) => item.runIds), [["run_today"]], "the decide item carries this round only");
+  // 第 250 批：Copy for the Lead 复制出的整句也只引用今天那条——10 月的老运行不进引用。
+  const copy = views236.needQuote(vm.wait.items[0], "en");
+  assert.equal(copy, 'Look into "kimi": its quota is used up capacity:kimi [run_today]', "the copied sentence references today's run only");
+  assert.equal(vm.wait.items[0].ref, "capacity:kimi [run_today]", "the reference is built from this round's evidence only");
+  const ask = workers.askOfTask(bodies.attention, bodies.workers.workers, "run_today", "Reply with exactly: ok");
+  assert.deepEqual([ask.kind, ask.name], ["quota_exhausted", "kimi"], "the detail's ask is the lane's quota item");
+  assert.equal(ask.ref, "capacity:kimi [run_today]", "the detail's Copy for the Lead carries the same today-only reference");
+  assert.equal(views236.askQuote(ask, "en"), copy, "the waiting row and the detail copy the same sentence");
+  for (const oldId of ["run_oct_1", "run_oct_2"]) assert.equal(copy.includes(oldId), false, `${oldId} is not in the copy`);
   const shown = [
     ...vm.active.entries.flatMap((entry) => entry.runIds),
     ...vm.wait.items.flatMap((item) => [...item.runIds, ...item.seatRunIds]),
