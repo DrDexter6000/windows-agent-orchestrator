@@ -416,6 +416,20 @@ test("N2 a decide card's quote ends with the run reference; the words differ per
   assert.ok(!en.includes("undefined") && !zh.includes("undefined"));
 });
 
+test("N2b (b246) a failed item's sentence adds the close-the-line exit — both languages, no command in it", () => {
+  assert.equal(i18n.STRINGS.en["need.quote.failed"],
+    'Look into why "{name}" failed; if you won\'t pursue it, close its lineage');
+  assert.equal(i18n.STRINGS.zh["need.quote.failed"],
+    "看一下「{name}」失败的原因；如果不再追，就关掉这条线");
+  for (const lang of i18n.LANGS) {
+    assert.doesNotMatch(i18n.STRINGS[lang]["need.quote.failed"], /lineage-close|--run-id|--reason-file/,
+      `${lang}: the Lead gets the run number alongside, not a command in the sentence`);
+  }
+  // The other kinds' words are untouched.
+  assert.equal(i18n.STRINGS.en["need.quote.look"], 'Look at "{name}"');
+  assert.equal(i18n.STRINGS.zh["need.quote.look"], "看一下「{name}」");
+});
+
 // =====================================================================
 // V) THE SHELL AND THE NOW PAGE VIEWS
 // =====================================================================

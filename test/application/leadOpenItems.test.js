@@ -346,7 +346,7 @@ test("OI-A1: 等裁定 / 终态未收口 / 留待回收（已采纳+已拒收+�
       "open item: 1 terminal run(s) not settled (verification/reverify without a result; "
       + "run_delivery or `wao runs wait <runId> --until-settled`): run_a2");
     assert.equal(lines[2],
-      "open item: 3 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)" + RECLAIM_TAIL);
+      "open item: 3 decided / superseded / lineage-closed / no-delivery / failed wao/run_* branch(es)" + RECLAIM_TAIL);
     for (const line of lines) {
       assert.ok(!line.includes(CROSS_TREE_HINT), `同根派发不出跨工作树提示: ${line}`);
     }
@@ -434,7 +434,7 @@ test("OI-A1d: 终态 failed + 重打包 + 验证 pending——已拒收的不进
       + "run_delivery or `wao runs wait <runId> --until-settled`): run_d1",
       "未裁定的仍在终态未收口行；已拒收的不在（run_d2 未被点名）");
     assert.equal(lines[1],
-      "open item: 1 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)" + RECLAIM_TAIL,
+      "open item: 1 decided / superseded / lineage-closed / no-delivery / failed wao/run_* branch(es)" + RECLAIM_TAIL,
       "已拒收的计入留待回收");
   } finally { cleanupDir(root); }
 });
@@ -476,7 +476,7 @@ test("OI-A3: 线系已显式关闭（第 120 批）——不再进等裁定行�
       eventsByRun: { run_c3: closedLineage },
     });
     assert.equal(lines.length, 1, `关闭的线系只出回收一行: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"),
+    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery / failed"),
       `计入留待回收: ${lines[0]}`);
     assert.ok(!lines[0].includes("await a Lead decision"), "关闭的谱系不再催裁决（第 120 批修的旧行为）");
     assert.ok(!lines[0].includes("continuable"), "无 continuable 计数");
@@ -521,7 +521,7 @@ test("OI-A3b: 链 A→B→C 采纳 C（第 120 批派生）——A、B 被取代
     });
     assertLineShape(lines);
     assert.equal(lines.length, 1, `三运行一行（无等裁决行）: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0].startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery"),
+    assert.ok(lines[0].startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery / failed"),
       `A、B 被取代，C 已裁决 → 三条都留待回收: ${lines[0]}`);
     assert.ok(!lines[0].includes("await a Lead decision"), "被取代的祖先不再催裁决");
     assert.ok(!lines[0].includes("continuable"), "被取代的运行不计入可续计数");
@@ -649,7 +649,7 @@ test("OI-A12: 派发自已删除工作树的运行——首事件记着与绑定
     assert.ok(lines[0].includes("): run_g1"), "runId 点名");
     assert.ok(lines[0].includes(CROSS_TREE_HINT),
       "cwd 指向另一棵（已删的）工作树 → 提示按 cwd 与绑定根比较、照常给出");
-    assert.ok(lines[1].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"), `回收行计入: ${lines[1]}`);
+    assert.ok(lines[1].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery / failed"), `回收行计入: ${lines[1]}`);
     assertLineShape(lines);
   } finally { cleanupDir(root); }
 });
@@ -717,7 +717,7 @@ test("OI-A6 (147): 超过旧查看帽——全部 55 条都读、都参与归类
       assert.ok(awaiting.includes(`run_b${String(i).padStart(2, "0")}`), `旧 50 帽之外的 run_b0${i} 被点名: ${awaiting}`);
     }
     assert.ok(reclaim, "其余 50 条落留待回收");
-    assert.ok(reclaim.includes("50 decided / superseded / lineage-closed / no-delivery"), `回收计数是全量: ${reclaim}`);
+    assert.ok(reclaim.includes("50 decided / superseded / lineage-closed / no-delivery / failed"), `回收计数是全量: ${reclaim}`);
     assert.ok(!reclaim.includes("exceed the cap of"), `55 ≤ 帽（${BRANCH_CAP}）→ 不写帽注记: ${reclaim}`);
     assert.ok(!lines.some((l) => l.includes("counts cover the")), `旧截断后缀已删: ${JSON.stringify(lines)}`);
   } finally { cleanupDir(root); }
@@ -821,7 +821,7 @@ test("OI-A17 (147): 全量读转录有界并发——最多 8 份同时在途（
     assert.equal(readPaths.length, total, "全部分支都读");
     assert.ok(maxInFlight <= 8, `有界并发：同时在途 ${maxInFlight} ≤ 8`);
     assert.ok(maxInFlight > 1, `确实并发（不是串行）: ${maxInFlight}`);
-    assert.ok(lines[0].startsWith(`open item: ${total} decided / superseded / lineage-closed / no-delivery`), lines[0]);
+    assert.ok(lines[0].startsWith(`open item: ${total} decided / superseded / lineage-closed / no-delivery / failed`), lines[0]);
   } finally { cleanupDir(root); }
 });
 
@@ -1007,7 +1007,7 @@ test("OI-A8: 运行树按全仓口径数——路径以 .wao-worktrees/<合法 r
     });
     assert.equal(lines.length, 1);
     assert.equal(lines[0],
-      "open item: 1 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es) + 2 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
+      "open item: 1 decided / superseded / lineage-closed / no-delivery / failed wao/run_* branch(es) + 2 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
   } finally { cleanupDir(root); }
 });
 
@@ -1022,7 +1022,7 @@ test("OI-A9: 0 分支但残留运行树 → 仍出留待回收行；worktree lis
     });
     assert.equal(withTrees.lines.length, 1, "0 分支 + 1 棵运行树 → 仍一行");
     assert.equal(withTrees.lines[0],
-      "open item: 0 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es) + 1 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
+      "open item: 0 decided / superseded / lineage-closed / no-delivery / failed wao/run_* branch(es) + 1 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
     // worktree list 失败 → 只有分支数，无运行树数。
     const git = fakeGit({ refs: ["wao/run_w2"] });
     const baseFn = git.fn;
@@ -1243,7 +1243,7 @@ test("OI-B4: 复数条目用 entries；A 的行在前、收件箱行在后", asy
       ]),
     });
     assert.equal(lines.length, 2);
-    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"), "A 行在前");
+    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery / failed"), "A 行在前");
     assert.equal(lines[1], "open item: 2 unprocessed feedback entries in the WAO inbox (`wao feedback list`)");
     assertLineShape(lines);
   } finally { cleanupDir(root); }
@@ -1555,52 +1555,122 @@ test("第 240b 批：进'已落地'一行的运行也打上跨工作树标记（
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 第 243 批：empty_diff（空 diff，没有改动可交付）打包失败、谱系还没关的运行——待收口
-// 清单里单独一行，带上关闭命令（lineage-close，先空跑看计划再加 --apply）与诊断
-//（runs diagnose）；谱系已关（根转录有 run.lineage_closed）的不出这一行。
+// 第 243–246 批：失败了、谱系还开着的运行——待收口清单里一行，带两条路：诊断后
+// 重派/续修；不再追就关线（lineage-close，先空跑看计划再加 --apply）。第 246 批把
+// 第 243 批的 empty_diff 单独一行推广到 isolation_failed、各种 packaging_failed
+//（含 empty_diff）与其他终态 failed 的收口；empty_diff 的说明（这一轮没有改动可
+// 交付）用行内计数保留。筛选（第 243、244 批定下，照旧）：只看谱系最新一轮；谱系里
+// 还有交付在等裁决时不提示；谱系已关的不提示。第 246 批加一条：只看终态时刻在 24
+// 小时内的失败——与看板"等主控"同一个窗口（ownerAttention 的
+// OWNER_ATTENTION_WINDOW_MS 派生）；更早的照旧计入留待回收。
 // ═══════════════════════════════════════════════════════════════════════════
 
+const FAILED_OPEN_MARKER = "failed run(s) whose lineage is still open";
+// 窗口用例的"现在"与两个终态时刻（1 小时前 = 窗口内；25 小时前 = 窗口外）。
+const WINDOW_NOW_MS = Date.UTC(2026, 11, 9, 12, 0, 0);
+const RECENT_TS = new Date(WINDOW_NOW_MS - 3_600_000).toISOString();
+const STALE_TS = new Date(WINDOW_NOW_MS - 25 * 3_600_000).toISOString();
+
+// 失败收口的终态事件带 ts（年龄/窗口从它算，与看板的 terminalAt 同一条事件）。
+function withFailedTs(events, iso) {
+  return events.map((e) => (e.type === "run.state_change" && e.to === "failed" ? { ...e, ts: iso } : e));
+}
+function packagingFailed(runId, cwd, code) {
+  return [startedWithDelivery(runId, cwd), running(runId), deliveryFailed(runId, code), terminal(runId, "failed")];
+}
 function emptyDiffFailed(runId, cwd) {
-  return [startedWithDelivery(runId, cwd), running(runId), deliveryFailed(runId, "empty_diff"), terminal(runId, "failed")];
+  return packagingFailed(runId, cwd, "empty_diff");
+}
+function isolationFailed(runId, cwd) {
+  return [
+    startedWithDelivery(runId, cwd),
+    running(runId),
+    { type: "run.isolation_violation", runId, agentId: "coder_low", code: "workdir_escape", reason: "file_written_physical_outside" },
+    terminal(runId, "failed"),
+  ];
 }
 
-test("第 243 批：empty_diff 失败、谱系未关 → 单独一行带关闭命令（≤512、无绝对路径）；其他打包失败码照旧留待回收", async () => {
-  const root = mkdtempSync(join(tmpdir(), "wao-oi-b243a-"));
+test("第 246 批：24 小时内的 isolation_failed 出现在'失败了、谱系还开着'一行（诊断 + 关线两条路）；谱系已关、超 24 小时都不提示、计入留待回收", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246a-"));
   try {
     makeGitRepo(root);
-    const empty = emptyDiffFailed("run_b243a", root);
-    assert.equal(determineRunSettlement(empty, "run_b243a").reason, "packaging_failed", "夹具前提：打包失败收口");
-    const other = [
-      startedWithDelivery("run_b243b", root),
-      running("run_b243b"),
-      deliveryFailed("run_b243b", "disallowed_path"),
-      terminal("run_b243b", "failed"),
-    ];
+    const OPEN = "run_b246iso_open";
+    const CLOSED = "run_b246iso_closed";
+    const STALE = "run_b246iso_stale";
+    assert.equal(determineRunSettlement(isolationFailed(OPEN, root), OPEN).reason, "isolation_failed",
+      "夹具前提：隔离失败是收口");
+    const eventsByRun = {
+      [OPEN]: withFailedTs(isolationFailed(OPEN, root), RECENT_TS),
+      [CLOSED]: withFailedTs([
+        ...isolationFailed(CLOSED, root),
+        { type: "run.lineage_closed", runId: CLOSED, rootRunId: CLOSED, reason: "dropped" },
+      ], RECENT_TS),
+      [STALE]: withFailedTs(isolationFailed(STALE, root), STALE_TS),
+    };
     const { lines } = await runCollect(root, {
-      refs: ["wao/run_b243a", "wao/run_b243b"],
+      refs: [OPEN, CLOSED, STALE].map((id) => `wao/${id}`),
       worktrees: [],
-      eventsByRun: { run_b243a: empty, run_b243b: other },
+      eventsByRun,
+      over: { nowFn: () => WINDOW_NOW_MS },
     });
     assertLineShape(lines);
-    assert.equal(lines.length, 2, `空 diff 一行 + 留待回收一行: ${JSON.stringify(lines)}`);
-    const emptyLine = lines[0];
-    assert.ok(emptyLine.startsWith(OPEN_ITEM_PREFIX), emptyLine);
-    assert.ok(emptyLine.includes("run_b243a"), `点名那条运行: ${emptyLine}`);
-    assert.ok(!emptyLine.includes("run_b243b"), `其他失败码不进这一行: ${emptyLine}`);
-    assert.ok(emptyLine.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"),
-      `关闭命令（原因文件用 <reason file> 占位）: ${emptyLine}`);
-    assert.ok(emptyLine.includes("--apply"), "先空跑看计划，再加 --apply");
-    assert.ok(emptyLine.includes("wao runs diagnose <runId>"), `本该改却没改的出口: ${emptyLine}`);
-    assert.ok(emptyLine.length <= OPEN_ITEM_MAX_CHARS, `${emptyLine.length}`);
-    assert.ok(!/[A-Za-z]:[\\/]/.test(emptyLine), `行内无绝对路径: ${emptyLine}`);
-    assert.ok(lines[1].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)"),
-      `其他打包失败码照旧留待回收: ${lines[1]}`);
-    // 行宽兜底：合法的最长 runId（128 字符）也在行内、命令完整、整行 ≤512（不靠 boundedLine 截断）。
+    const failedLines = lines.filter((line) => line.includes(FAILED_OPEN_MARKER));
+    assert.equal(failedLines.length, 1, `只有 24 小时内、谱系还开着的那条出行: ${JSON.stringify(lines)}`);
+    const line = failedLines[0];
+    assert.ok(line.startsWith(OPEN_ITEM_PREFIX), line);
+    assert.ok(line.includes("1 failed run(s)"), `计数: ${line}`);
+    assert.ok(line.includes(OPEN), `点名: ${line}`);
+    assert.ok(!line.includes(CLOSED), `谱系已关的不提示: ${line}`);
+    assert.ok(!line.includes(STALE), `超 24 小时的不提示: ${line}`);
+    assert.ok(line.includes("wao runs diagnose <runId>"), `先诊断: ${line}`);
+    assert.ok(line.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"),
+      `不再追就关线: ${line}`);
+    assert.ok(line.includes("--apply"), `先空跑看计划，再加 --apply: ${line}`);
+    assert.ok(!line.includes("empty diff"), `没有空 diff 时不写那半句: ${line}`);
+    assert.ok(!/[A-Za-z]:[\\/]/.test(line), `行内无绝对路径: ${line}`);
+    assert.ok(lines.some((l) => l.startsWith("open item: 2 decided / superseded / lineage-closed / no-delivery / failed")),
+      `谱系已关 + 超窗口的都计入留待回收: ${JSON.stringify(lines)}`);
+  } finally { cleanupDir(root); }
+});
+
+test("第 246 批（b243a 改写）：空 diff、其他打包失败与隔离失败都在同一行；空 diff 用计数说明；≤512、命令完整", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246b-"));
+  try {
+    makeGitRepo(root);
+    const EMPTY = "run_b246empty";
+    const OTHER = "run_b246other";
+    const ISO = "run_b246iso";
+    const eventsByRun = {
+      [EMPTY]: withFailedTs(emptyDiffFailed(EMPTY, root), RECENT_TS),
+      [OTHER]: withFailedTs(packagingFailed(OTHER, root, "disallowed_path"), RECENT_TS),
+      [ISO]: withFailedTs(isolationFailed(ISO, root), RECENT_TS),
+    };
+    const { lines } = await runCollect(root, {
+      refs: Object.keys(eventsByRun).map((id) => `wao/${id}`),
+      worktrees: [],
+      eventsByRun,
+      over: { nowFn: () => WINDOW_NOW_MS },
+    });
+    assertLineShape(lines);
+    assert.equal(lines.length, 1, `一条待收口行（没有留待回收）: ${JSON.stringify(lines)}`);
+    const line = lines[0];
+    assert.ok(line.includes(FAILED_OPEN_MARKER), line);
+    assert.ok(line.includes("3 failed run(s)"), `计数是全量: ${line}`);
+    for (const id of [EMPTY, OTHER, ISO]) assert.ok(line.includes(id), `${id} 点名: ${line}`);
+    assert.ok(line.includes("1 with an empty diff (nothing to deliver)"),
+      `空 diff 的说明用计数保留: ${line}`);
+    assert.ok(line.includes("wao runs diagnose <runId>"), `本该改却没改：诊断: ${line}`);
+    assert.ok(line.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"),
+      `不再追就关线: ${line}`);
+    assert.ok(line.includes("--apply"), `先空跑看计划，再加 --apply: ${line}`);
+    assert.ok(!/[A-Za-z]:[\\/]/.test(line), `行内无绝对路径: ${line}`);
+    // 行宽兜底：合法的最长 runId（128 字符）在行内、命令完整、整行 ≤512（不靠 boundedLine 截断）。
     const LONG = "run_" + "z".repeat(124);
     const long = await runCollect(root, {
       refs: [`wao/${LONG}`],
       worktrees: [],
-      eventsByRun: { [LONG]: emptyDiffFailed(LONG, root) },
+      eventsByRun: { [LONG]: withFailedTs(isolationFailed(LONG, root), RECENT_TS) },
+      over: { nowFn: () => WINDOW_NOW_MS },
     });
     assertLineShape(long.lines);
     assert.equal(long.lines.length, 1, JSON.stringify(long.lines));
@@ -1611,120 +1681,286 @@ test("第 243 批：empty_diff 失败、谱系未关 → 单独一行带关闭�
   } finally { cleanupDir(root); }
 });
 
-test("第 243 批：谱系已关的不出这一行——根是自己的转录、根是别人且根转录已关都算；根读不出不催", async () => {
-  const root = mkdtempSync(join(tmpdir(), "wao-oi-b243b-"));
+test("第 246 批（b243b 改写）：谱系已关的不出这一行——根是自己、根是别人且根转录已关都算；根读不出不催", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246c-"));
   const runDir = join(root, "runs");
   try {
     makeGitRepo(root);
     mkdirSync(runDir, { recursive: true });
     const fact = projectFact(identifyProjectFromCwd(root, TEST_PROJECT_IO).key);
     // 1) 根就是自己、且已关。
-    const selfClosed = withRecordedFact([
-      ...emptyDiffFailed("run_b243c", root),
-      { type: "run.lineage_closed", runId: "run_b243c", rootRunId: "run_b243c", reason: "dropped" },
-    ], fact);
+    const selfClosed = withRecordedFact(withFailedTs([
+      ...emptyDiffFailed("run_b246c1", root),
+      { type: "run.lineage_closed", runId: "run_b246c1", rootRunId: "run_b246c1", reason: "dropped" },
+    ], RECENT_TS), fact);
     // 2) 根是另一条运行、根转录已关（子只是续修成员）。
-    const closedRoot = "run_b243root1";
-    const closedChild = withRecordedFact([
-      { type: "run.session_reuse", runId: "run_b243d", mode: "run_lineage", turn: "resume", rootRunId: closedRoot },
-      ...emptyDiffFailed("run_b243d", root),
-    ], fact);
+    const closedRoot = "run_b246root1";
+    const closedChild = withRecordedFact(withFailedTs([
+      { type: "run.session_reuse", runId: "run_b246c2", mode: "run_lineage", turn: "resume", rootRunId: closedRoot },
+      ...emptyDiffFailed("run_b246c2", root),
+    ], RECENT_TS), fact);
     // 3) 对照：根是另一条运行、根转录**没有**关闭事实 → 这一行出现。
-    const openRoot = "run_b243root2";
-    const openChild = withRecordedFact([
-      { type: "run.session_reuse", runId: "run_b243e", mode: "run_lineage", turn: "resume", rootRunId: openRoot },
-      ...emptyDiffFailed("run_b243e", root),
-    ], fact);
+    const openRoot = "run_b246root2";
+    const openChild = withRecordedFact(withFailedTs([
+      { type: "run.session_reuse", runId: "run_b246c3", mode: "run_lineage", turn: "resume", rootRunId: openRoot },
+      ...emptyDiffFailed("run_b246c3", root),
+    ], RECENT_TS), fact);
     // 4) 根转录读不出 → 不下"已关/未关"的结论，不催。
-    const unreadableChild = withRecordedFact([
-      { type: "run.session_reuse", runId: "run_b243f", mode: "run_lineage", turn: "resume", rootRunId: "run_b243root3" },
-      ...emptyDiffFailed("run_b243f", root),
-    ], fact);
+    const unreadableChild = withRecordedFact(withFailedTs([
+      { type: "run.session_reuse", runId: "run_b246c4", mode: "run_lineage", turn: "resume", rootRunId: "run_b246root3" },
+      ...emptyDiffFailed("run_b246c4", root),
+    ], RECENT_TS), fact);
     const eventsByRun = {
-      run_b243c: selfClosed,
-      run_b243d: closedChild,
-      run_b243e: openChild,
-      run_b243f: unreadableChild,
+      run_b246c1: selfClosed,
+      run_b246c2: closedChild,
+      run_b246c3: openChild,
+      run_b246c4: unreadableChild,
       [closedRoot]: [{ type: "run.lineage_closed", runId: closedRoot, rootRunId: closedRoot, reason: "dropped" }],
       [openRoot]: [started(openRoot, root)],
-      // run_b243root3 故意缺席：读失败。
+      // run_b246root3 故意缺席：读失败。
     };
     // 根转录真实在场（解析按 runId 找文件；关闭事实的读取经注入读器）。
     for (const runId of [closedRoot, openRoot]) {
       writeFileSync(join(runDir, `${runId}.jsonl`), eventsByRun[runId].map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
     }
     const { lines } = await runCollect(root, {
-      refs: ["wao/run_b243c", "wao/run_b243d", "wao/run_b243e", "wao/run_b243f"],
+      refs: ["wao/run_b246c1", "wao/run_b246c2", "wao/run_b246c3", "wao/run_b246c4"],
       worktrees: [],
       eventsByRun,
-      over: { runDir },
+      over: { runDir, nowFn: () => WINDOW_NOW_MS },
     });
     assertLineShape(lines);
-    const emptyRows = lines.filter((line) => line.includes("empty diff"));
-    assert.equal(emptyRows.length, 1, `只有谱系未关的那条出行: ${JSON.stringify(lines)}`);
-    assert.ok(emptyRows[0].includes("run_b243e"), `没关的谱系点名: ${emptyRows[0]}`);
-    for (const hidden of ["run_b243c", "run_b243d", "run_b243f"]) {
-      assert.ok(!emptyRows[0].includes(hidden), `${hidden} 不出这一行: ${emptyRows[0]}`);
+    const failedRows = lines.filter((line) => line.includes(FAILED_OPEN_MARKER));
+    assert.equal(failedRows.length, 1, `只有谱系未关的那条出行: ${JSON.stringify(lines)}`);
+    assert.ok(failedRows[0].includes("run_b246c3"), `没关的谱系点名: ${failedRows[0]}`);
+    for (const hidden of ["run_b246c1", "run_b246c2", "run_b246c4"]) {
+      assert.ok(!failedRows[0].includes(hidden), `${hidden} 不出这一行: ${failedRows[0]}`);
     }
-    // 两条已关 + 一条根读不出 = 3 条都进留待回收（原文口径不变：打包失败留待回收）。
-    assert.ok(lines.some((line) => line.startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery")),
+    // 两条已关 + 一条根读不出 = 3 条都进留待回收（关不掉的线 / 已关的线不催）。
+    assert.ok(lines.some((line) => line.startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery / failed")),
       `其余照旧留待回收: ${JSON.stringify(lines)}`);
   } finally { cleanupDir(root); }
 });
 
-test("第 243 批（第 3 轮）：谱系里已有交付在等裁决时不出关线提示（照提示关线会把那份交付从等裁决里抹掉）；只有谱系里没有待裁决交付的最新一轮才提示", async () => {
-  const root = mkdtempSync(join(tmpdir(), "wao-oi-b243c-"));
+test("第 246 批（b243c 改写）：谱系里已有交付在等裁决时不提示；只有谱系里没有待裁决交付的最新一轮才提示", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246d-"));
   try {
     makeGitRepo(root);
     const fact = projectFact(identifyProjectFromCwd(root, TEST_PROJECT_IO).key);
     const lineageResume = (runId, rootRunId) => [
       { type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId },
     ];
-    // 谱系一：旧一轮空 diff 失败，后一轮（有交付、待裁决）更新 → 旧一轮不催关线（不是最新一轮）。
+    // 谱系一：旧一轮空 diff 失败（窗口内），后一轮（有交付、待裁决）更新 → 旧一轮不提示（不是最新一轮）。
     const OLD_ROOT = runIdAt(Date.UTC(2026, 10, 20, 1, 0, 0), "rt");
     const NEW_CHILD = runIdAt(Date.UTC(2026, 10, 20, 2, 0, 0), "ch");
-    // 谱系二（第 3 轮必改）：旧一轮有交付待裁决，后一轮（最新）才是空 diff 失败 → 不催关线；
+    // 谱系二：旧一轮有交付待裁决，后一轮（最新）才是空 diff 失败 → 不提示；
     // 该收下的是那份待裁决的交付，不是关线。
     const OLD_ROOT2 = runIdAt(Date.UTC(2026, 10, 21, 1, 0, 0), "r2");
     const NEW_CHILD2 = runIdAt(Date.UTC(2026, 10, 21, 2, 0, 0), "c2");
     // 谱系三对照：没有待裁决交付的独立空 diff 运行 → 照旧提示关线（判定按谱系根，不是全局关掉）。
     const SOLO = runIdAt(Date.UTC(2026, 10, 22, 1, 0, 0), "so");
     const eventsByRun = {
-      [OLD_ROOT]: withRecordedFact([
+      [OLD_ROOT]: withRecordedFact(withFailedTs([
         ...lineageResume(OLD_ROOT, OLD_ROOT),
         ...emptyDiffFailed(OLD_ROOT, root),
-      ], fact),
-      [NEW_CHILD]: withRecordedFact([
+      ], RECENT_TS), fact),
+      [NEW_CHILD]: withRecordedFact(withTerminalTs([
         ...lineageResume(NEW_CHILD, OLD_ROOT),
         ...settledUndecided(NEW_CHILD, root),
-      ], fact),
-      [OLD_ROOT2]: withRecordedFact([
+      ], RECENT_TS), fact),
+      [OLD_ROOT2]: withRecordedFact(withTerminalTs([
         ...lineageResume(OLD_ROOT2, OLD_ROOT2),
         ...settledUndecided(OLD_ROOT2, root),
-      ], fact),
-      [NEW_CHILD2]: withRecordedFact([
+      ], RECENT_TS), fact),
+      [NEW_CHILD2]: withRecordedFact(withFailedTs([
         ...lineageResume(NEW_CHILD2, OLD_ROOT2),
         ...emptyDiffFailed(NEW_CHILD2, root),
-      ], fact),
-      [SOLO]: withRecordedFact(emptyDiffFailed(SOLO, root), fact),
+      ], RECENT_TS), fact),
+      [SOLO]: withRecordedFact(withFailedTs(emptyDiffFailed(SOLO, root), RECENT_TS), fact),
     };
     const { lines } = await runCollect(root, {
       refs: [`wao/${OLD_ROOT}`, `wao/${NEW_CHILD}`, `wao/${OLD_ROOT2}`, `wao/${NEW_CHILD2}`, `wao/${SOLO}`],
       worktrees: [],
       eventsByRun,
+      over: { nowFn: () => WINDOW_NOW_MS },
     });
     assertLineShape(lines);
-    const emptyRows = lines.filter((line) => line.includes("empty diff"));
-    assert.equal(emptyRows.length, 1, `只有没有待裁决交付那条出行: ${JSON.stringify(lines)}`);
-    assert.ok(emptyRows[0].includes(SOLO), `提示指向独立那条: ${emptyRows[0]}`);
+    const failedRows = lines.filter((line) => line.includes(FAILED_OPEN_MARKER));
+    assert.equal(failedRows.length, 1, `只有没有待裁决交付那条出行: ${JSON.stringify(lines)}`);
+    assert.ok(failedRows[0].includes(SOLO), `提示指向独立那条: ${failedRows[0]}`);
     for (const hidden of [OLD_ROOT, NEW_CHILD, OLD_ROOT2, NEW_CHILD2]) {
-      assert.ok(!emptyRows[0].includes(hidden), `${hidden} 不出这一行: ${emptyRows[0]}`);
+      assert.ok(!failedRows[0].includes(hidden), `${hidden} 不出这一行: ${failedRows[0]}`);
     }
     // 两轮空 diff（谱系一的旧一轮、谱系二的最新一轮）都计入留待回收（不再催）。
-    assert.ok(lines.some((line) => line.startsWith("open item: 2 decided / superseded / lineage-closed / no-delivery")),
+    assert.ok(lines.some((line) => line.startsWith("open item: 2 decided / superseded / lineage-closed / no-delivery / failed")),
       `不催的空 diff 进留待回收: ${JSON.stringify(lines)}`);
     // 两份待裁决交付仍在"等裁决"里——关线提示不能把它们抹掉。
     assert.ok(lines.some((line) => line.startsWith("open item: 2 settled delivery run(s) await a Lead decision")
       && line.includes(OLD_ROOT2) && line.includes(NEW_CHILD)), `待裁决交付仍在等裁决行: ${JSON.stringify(lines)}`);
+  } finally { cleanupDir(root); }
+});
+
+test("第 246 批：其他终态 failed 的收口也进这一行；已有交付在等裁决的失败不进（留在等裁决行）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246e-"));
+  try {
+    makeGitRepo(root);
+    // 没请求交付、终态 failed：no_delivery_requested 也是"WAO 看得到的失败收口"。
+    const NO_DELIVERY_FAILED = "run_b246ndf";
+    // 交付已创建、验证有结果，但运行终态 failed：delivery_settled，待 Lead 裁决——
+    // 关线会把这份待裁决交付抹掉，所以不进这一行。
+    const DELIVERED_FAILED = "run_b246dvf";
+    const verified = makeVerifiedRef(DELIVERED_FAILED);
+    const deliveredFailed = withFailedTs([
+      startedWithDelivery(DELIVERED_FAILED, root),
+      running(DELIVERED_FAILED),
+      terminal(DELIVERED_FAILED, "failed"),
+      { type: "run.delivery_created", runId: DELIVERED_FAILED, agentId: "coder_low", delivery: verified },
+      { type: "run.delivery_verification_passed", runId: DELIVERED_FAILED, agentId: "coder_low", delivery: verified },
+    ], RECENT_TS);
+    assert.equal(determineRunSettlement(deliveredFailed, DELIVERED_FAILED).reason, "delivery_settled",
+      "夹具前提：交付待裁决（状态 failed）");
+    const { lines } = await runCollect(root, {
+      refs: [`wao/${NO_DELIVERY_FAILED}`, `wao/${DELIVERED_FAILED}`],
+      worktrees: [],
+      eventsByRun: {
+        [NO_DELIVERY_FAILED]: withFailedTs([
+          started(NO_DELIVERY_FAILED, root), running(NO_DELIVERY_FAILED), terminal(NO_DELIVERY_FAILED, "failed"),
+        ], RECENT_TS),
+        [DELIVERED_FAILED]: deliveredFailed,
+      },
+      over: { nowFn: () => WINDOW_NOW_MS },
+    });
+    assertLineShape(lines);
+    const failedRows = lines.filter((line) => line.includes(FAILED_OPEN_MARKER));
+    assert.equal(failedRows.length, 1, JSON.stringify(lines));
+    assert.ok(failedRows[0].includes(NO_DELIVERY_FAILED), `终态 failed 的无交付收口进这一行: ${failedRows[0]}`);
+    assert.ok(!failedRows[0].includes(DELIVERED_FAILED), `待裁决交付的失败不进这一行: ${failedRows[0]}`);
+    assert.ok(lines.some((line) => line.includes("await a Lead decision") && line.includes(DELIVERED_FAILED)),
+      `待裁决交付照旧在等裁决行: ${JSON.stringify(lines)}`);
+  } finally { cleanupDir(root); }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 第 246 批第 2 轮（opus FIX_FIRST）：
+//   - 重派（wao retry）不声明谱系根，只在新运行的 run.started.retryOf 里记原 runId——
+//     被重派过的失败在旧谱系里仍像"最新一轮"，但不该再提示关线（看板把 retryOf 指向
+//     它的运行算跟进：ownerAttention 的 isFollowUp）。重派那条还在跑、已经收下都算。
+//   - 续修并收下（同一谱系更晚一轮且已裁决）→ 不提示（最新一轮规则）。
+//   - 终态事件读不到时间、nowFn 抛错 → 说不清 24 小时窗口，不提示，计入留待回收。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("第 246 批第 2 轮：失败后重派（重派还在跑 / 已收下）→ 不提示关线，计入留待回收", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246r1-"));
+  try {
+    makeGitRepo(root);
+    const F1 = "run_b246retry_running";
+    const R1 = "run_b246retry_running_again";
+    const F2 = "run_b246retry_done";
+    const R2 = "run_b246retry_done_again";
+    // 重派那条还在跑：只记 retryOf（不声明谱系根，所以是另一条谱系）。
+    const retryRunning = [
+      { ...startedWithDelivery(R1, root), retryOf: F1 },
+      running(R1),
+    ];
+    // 重派那条已经收下：交付验证通过并已采纳。
+    const verified = makeVerifiedRef(R2);
+    const retryAccepted = [
+      { ...startedWithDelivery(R2, root), retryOf: F2 },
+      running(R2),
+      terminal(R2),
+      { type: "run.delivery_created", runId: R2, agentId: "coder_low", delivery: verified },
+      { type: "run.delivery_verification_passed", runId: R2, agentId: "coder_low", delivery: verified },
+      accepted(R2),
+    ];
+    const eventsByRun = {
+      [F1]: withFailedTs(isolationFailed(F1, root), RECENT_TS),
+      [F2]: withFailedTs(emptyDiffFailed(F2, root), RECENT_TS),
+      [R1]: retryRunning,
+      [R2]: retryAccepted,
+    };
+    assert.equal(determineRunSettlement(eventsByRun[F1], F1).reason, "isolation_failed", "夹具前提：失败收口");
+    assert.equal(determineRunSettlement(eventsByRun[F2], F2).reason, "packaging_failed", "夹具前提：打包失败收口");
+    assert.equal(determineRunSettlement(eventsByRun[R2], R2).facts.acceptanceStatus, "accepted",
+      "夹具前提：重派那条已收下");
+    const { lines } = await runCollect(root, {
+      refs: Object.keys(eventsByRun).map((id) => `wao/${id}`),
+      worktrees: [],
+      eventsByRun,
+      over: { nowFn: () => WINDOW_NOW_MS },
+    });
+    assertLineShape(lines);
+    assert.ok(!lines.some((line) => line.includes(FAILED_OPEN_MARKER)),
+      `重派过的不提示关线: ${JSON.stringify(lines)}`);
+    // 两条旧失败与已收下的重派都计入留待回收；还在跑的重派不算。
+    assert.ok(lines.some((line) => line.startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery / failed")),
+      `被重派的失败在回收行: ${JSON.stringify(lines)}`);
+  } finally { cleanupDir(root); }
+});
+
+test("第 246 批第 2 轮：失败后续修并收下（同一谱系更晚一轮、已裁决）→ 不提示关线", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246r2-"));
+  try {
+    makeGitRepo(root);
+    const fact = projectFact(identifyProjectFromCwd(root, TEST_PROJECT_IO).key);
+    const FAILED = runIdAt(Date.UTC(2026, 10, 20, 1, 0, 0), "fa");
+    const CONTINUED = runIdAt(Date.UTC(2026, 10, 20, 2, 0, 0), "fc");
+    const eventsByRun = {
+      [FAILED]: withRecordedFact(withFailedTs([
+        { type: "run.session_reuse", runId: FAILED, mode: "run_lineage", turn: "first", rootRunId: FAILED },
+        ...emptyDiffFailed(FAILED, root),
+      ], RECENT_TS), fact),
+      [CONTINUED]: withRecordedFact(withTerminalTs([
+        { type: "run.session_reuse", runId: CONTINUED, mode: "run_lineage", turn: "resume", rootRunId: FAILED },
+        ...settledUndecided(CONTINUED, root),
+        accepted(CONTINUED),
+      ], RECENT_TS), fact),
+    };
+    assert.equal(determineRunSettlement(eventsByRun[CONTINUED], CONTINUED).facts.acceptanceStatus, "accepted",
+      "夹具前提：续修那条已收下");
+    const { lines } = await runCollect(root, {
+      refs: [`wao/${FAILED}`, `wao/${CONTINUED}`],
+      worktrees: [],
+      eventsByRun,
+      over: { nowFn: () => WINDOW_NOW_MS },
+    });
+    assertLineShape(lines);
+    assert.ok(!lines.some((line) => line.includes(FAILED_OPEN_MARKER)),
+      `续修并收下的旧失败不提示关线: ${JSON.stringify(lines)}`);
+    assert.ok(lines.some((line) => line.startsWith("open item: 2 decided / superseded / lineage-closed / no-delivery / failed")),
+      `旧失败与已收下的续修都计入留待回收: ${JSON.stringify(lines)}`);
+  } finally { cleanupDir(root); }
+});
+
+test("第 246 批第 2 轮：终态时刻读不到、nowFn 抛错 → 都不提示关线，计入留待回收", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-b246r3-"));
+  try {
+    makeGitRepo(root);
+    // 1) 终态事件没有 ts → 年龄/窗口说不清。
+    const NO_TS = "run_b246nots";
+    const noTs = await runCollect(root, {
+      refs: [`wao/${NO_TS}`],
+      worktrees: [],
+      eventsByRun: { [NO_TS]: isolationFailed(NO_TS, root) },
+      over: { nowFn: () => WINDOW_NOW_MS },
+    });
+    assertLineShape(noTs.lines);
+    assert.ok(!noTs.lines.some((line) => line.includes(FAILED_OPEN_MARKER)),
+      `读不到时间不提示: ${JSON.stringify(noTs.lines)}`);
+    assert.ok(noTs.lines.some((line) => line.startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery / failed")),
+      `计入留待回收: ${JSON.stringify(noTs.lines)}`);
+
+    // 2) nowFn 抛错 → 24 小时窗口说不清（不能因此让整份 preflight 失败）。
+    const CLOCK = "run_b246clock";
+    const clock = await runCollect(root, {
+      refs: [`wao/${CLOCK}`],
+      worktrees: [],
+      eventsByRun: { [CLOCK]: withFailedTs(isolationFailed(CLOCK, root), RECENT_TS) },
+      over: { nowFn: () => { throw new Error("clock unreadable"); } },
+    });
+    assertLineShape(clock.lines);
+    assert.ok(!clock.lines.some((line) => line.includes(FAILED_OPEN_MARKER)),
+      `nowFn 抛错不提示: ${JSON.stringify(clock.lines)}`);
+    assert.ok(clock.lines.some((line) => line.startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery / failed")),
+      `计入留待回收: ${JSON.stringify(clock.lines)}`);
   } finally { cleanupDir(root); }
 });

@@ -35,7 +35,17 @@
 //        - 终态但交付事实判不出收口（undeterminable）→ 单独一行，与"还没
 //          结果"分开（事实是"无法判定"，不是"仍在等"）；
 //        - 未终态 → 不报（lead_preflight 的活跃运行一节管）；
-//        - 已裁定，或收口原因是没有交付/打包失败/隔离失败 → 留待回收。
+//        - 第 246 批：失败收口（打包失败 / 隔离失败 / 其他终态 failed）且谱系还开着、
+//          是谱系最新一轮、谱系里没有交付在等裁决、终态时刻在 24 小时内（与看板"等主控"
+//          同一窗口）→ 单列"失败了、谱系还开着"一行，给两条路：诊断后重派/续修；不再追
+//          就关线（lineage-close）。empty_diff 的那一轮用行内计数保留"这一轮没有改动
+//          可交付"的说明，不再单独一行（第 243 批的单独行并入这一行）；
+//        - 第 246 批第 2 轮：被重派过的失败（某条 run.started.retryOf 指向它）也不提示
+//          ——wao retry 起的是一条新谱系，旧失败在自己的谱系里仍像"最新一轮"，但看板把
+//          retryOf 指向它的运行算跟进（ownerAttention 的 isFollowUp），两边同一口径；
+//        - 已裁定，或收口原因是没有交付（且终态不是 failed），或失败但不在上面那一行
+//          的条件里（更早的、谱系已关的、后面已有更新一轮的、谱系里还有待裁决交付的、
+//          已被重派的）→ 留待回收。
 //      归属口径是**记录的项目身份**（2026-11-05 修订）：转录首事件在档的
 //      project 事实优先（identityOfFirstEvent，与 `runs list --project` 同一
 //      语义——派发时算好落档，开发树 .dev/wt/<批> 合入后删掉也认得出），
@@ -97,6 +107,9 @@ import { readTranscript, findStateEvidence, validateDeliveryFacts, TERMINAL_STAT
 import { BRANCH_CAP } from "../dispatchResourceAdvisory.js";
 import { determineRunSettlement } from "./runSettlement.js";
 import { deliveryContinuableHint } from "./runContinue.js";
+// 第 246 批：失败收口的 24 小时窗口与看板"等主控"共用 ownerAttention 的同一常量
+//（不在这里另写数字）。
+import { OWNER_ATTENTION_WINDOW_MS } from "./ownerAttention.js";
 // 第 120 批：谱系派生事实（显式关闭 / 被取代）与交付读面、回收共用同一份实现。
 import { createLineageSupersession, declaredLineageRoot, supersessionCandidateGate } from "./lineageSupersession.js";
 import { findRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
@@ -227,6 +240,33 @@ function boundTerminalEventMs(events, runId) {
 }
 
 /**
+ * 第 246 批：唯一一条绑定本 runId 的打包失败码（determineRunSettlement 判
+ * packaging_failed 的同一条事实；多条时它判 undeterminable，到不了这里）。只用于
+ * 行内说明"这一轮没有改动可交付"（empty_diff）的计数——不把码写进行里。
+ */
+function boundDeliveryFailureCode(events, runId) {
+  const failed = events.filter((e) => e && e.type === "run.delivery_failed" && e.runId === runId);
+  return failed.length === 1 && typeof failed[0].deliveryCode === "string" ? failed[0].deliveryCode : null;
+}
+
+/** 失败收口的 settlement reason（见 isFailedSettlement）。 */
+const FAILED_SETTLEMENT_REASONS = new Set(["packaging_failed", "isolation_failed"]);
+
+/**
+ * 第 246 批：这次收口算不算"失败收口"（WAO 看得到的失败）：
+ *   - 打包失败 / 隔离失败（settled 的 reason 闭集）；
+ *   - 其他 settled 收口但运行终态是 failed（如没请求交付却崩了）；
+ *   - 排除 delivery_settled：交付在场、只是验证没过/待裁决的运行在"等裁决"行，
+ *     照提示关线会把那份待裁决交付抹掉。
+ * undeterminable 的失败另有"判不出收口"一行，不在这里重复。
+ */
+function isFailedSettlement(settlement) {
+  if (!settlement || settlement.status !== "settled") return false;
+  if (settlement.reason === "delivery_settled") return false;
+  return FAILED_SETTLEMENT_REASONS.has(settlement.reason) || settlement.facts?.state === "failed";
+}
+
+/**
  * 按 runId 内的创建时刻从旧到新（第 147 批修正：创建时刻的解析与 Owner 读模型
  * 共用 runBranches.runCreatedAtMs，形状/越界字段对不上就是"时间序不可比"）。
  * 取不到时刻的排在后面，按枚举顺序（新到旧的原顺序）稳定排列。
@@ -324,15 +364,11 @@ async function collectRunBranchOpenItems({
     ? resolveTranscriptFn
     : (dir, runId) => resolveTranscriptPathDetailed(dir, runId);
 
-  // 第 243 批：这条运行是 empty_diff 打包失败（空 diff——没有改动可交付）、谱系还没关吗？
-  //   失败码取唯一一条绑定本 runId 的 run.delivery_failed（determineRunSettlement 判
-  //   packaging_failed 的同一条事实；多条时它判 undeterminable，到不了这里）；
-  //   谱系闭态用 lineageClose 的同一判定：根是本运行看本转录，根是别的运行时读根转录
-  //   （读不出就不下"还没关"的结论——不催一条关不掉的线）。
-  const EMPTY_DIFF_DELIVERY_CODE = "empty_diff";
-  const emptyDiffLineageStillOpen = async (runId, events) => {
-    const failed = events.filter((e) => e && e.type === "run.delivery_failed" && e.runId === runId);
-    if (failed.length !== 1 || failed[0].deliveryCode !== EMPTY_DIFF_DELIVERY_CODE) return false;
+  // 第 243/246 批：这条运行失败了、谱系还没关吗？
+  //   失败收口由 isFailedSettlement 从 determineRunSettlement 的同一份事实认（打包失败、
+  //   隔离失败、其他终态 failed）；谱系闭态用 lineageClose 的同一判定：根是本运行看本
+  //   转录，根是别的运行时读根转录（读不出就不下"还没关"的结论——不催一条关不掉的线）。
+  const failedLineageStillOpen = async (runId, events) => {
     const declared = declaredLineageRoot(events, runId);
     if (declared.conflict || typeof declared.rootRunId !== "string") return false;
     if (declared.rootRunId === runId) return !lineageClosedIn(events, runId);
@@ -347,7 +383,7 @@ async function collectRunBranchOpenItems({
     }
   };
 
-  // 第 243 批（续修）：一条 empty_diff 运行是不是它谱系的**最新一轮**——只有最新一轮才
+  // 第 243 批（续修）：一条失败收口的运行是不是它谱系的**最新一轮**——只有最新一轮才
   // 提示关线。谱系后面已经有续修（或新一轮的交付在等裁决）时，照提示关线会把后一轮的
   // 待裁决交付从"等裁决"里抹掉。
   //   - 成员关系：每条归类过的运行都记下 declaredLineageRoot 的根（声明冲突 = 判不出）与
@@ -399,9 +435,15 @@ async function collectRunBranchOpenItems({
   const landedNotRecorded = [];
   const terminalUnsettled = [];
   const undeterminable = [];
-  // 第 243 批：empty_diff 打包失败、谱系还没关的运行（留待回收之外单独一行，给出关闭命令）。
-  // 续修：这里只收候选，全部转录归类完之后再按"谱系最新一轮"筛（见 isNewestRound）。
-  const emptyDiffCandidates = [];
+  // 第 243/246 批：失败收口、谱系还没关的运行（留待回收之外单独一行，给出诊断与关闭
+  // 命令）。续修：这里只收候选，全部转录归类完之后再按"谱系最新一轮 / 谱系里有没有交付
+  // 在等裁决 / 24 小时窗口 / 是否已被重派"筛（见下面 failedSettlementOpen）。
+  const failedSettlementCandidates = [];
+  // 第 246 批第 2 轮：被重派过的 runId（某条 run.started.retryOf 指向它）。wao retry 起的
+  // 是新谱系（不声明谱系根），旧失败在自己的谱系里仍像"最新一轮"；看板把 retryOf 指向
+  // 它的运行算跟进（ownerAttention 的 isFollowUp），这里同一口径——不再提示关线。
+  // 归类时按转录读到的全部运行收集（与看板快照同口径），与候选的归类顺序无关。
+  const retriedRunIds = new Set();
   // 第 120 批：一次请求内按根缓存的谱系派生（显式关闭 / 被取代）。只在
   // "收口且未裁决"的运行上求值；非续修谱系成员不会派生（没有已证明的后代），
   // 且只有会走到 forRoot 的运行才被收根做全库预筛（第 120 批续修 E1）。
@@ -493,6 +535,15 @@ async function collectRunBranchOpenItems({
 
   // 3a) 归属 + 收口判定 + 归类，一条流水做完（3b/3c 合并；不再先攒全量事件）。
   const classifyRead = async (runId, events) => {
+    // 第 246 批第 2 轮：先收重派关系（wao retry 的新运行在 run.started 记 retryOf，不声明
+    // 谱系根）。形状口径与读模型一致（isValidRunId、不自指）；由于后续的候选要在全部归类
+    // 完之后才筛，这里与归属/收口判定谁先谁后都不影响结论。
+    for (const e of events) {
+      if (e && e.type === "run.started" && e.runId === runId
+        && typeof e.retryOf === "string" && e.retryOf !== runId && isValidRunId(e.retryOf)) {
+        retriedRunIds.add(e.retryOf);
+      }
+    }
     // 3b) 归属（记录的项目身份，0113 修订）：首事件在档的 project 事实优先
     //     （identityOfFirstEvent，与 `runs list --project` 同语义——派发时算
     //     好落档，开发树删了也认得出），没有记录的旧运行由它退回按 cwd 推导
@@ -548,13 +599,24 @@ async function collectRunBranchOpenItems({
           return;
         }
         await recordAwaiting(runId, events, fromAnotherWorktree);
-      } else if (settlement.reason === "packaging_failed") {
-        // 第 243 批：空 diff 打包失败、谱系还没关 → 候选（全部归类完再按"谱系最新一轮"筛）；
-        // 其余打包失败（该跑却空转过、越界、预暂存等）照旧留待回收。
-        if (await emptyDiffLineageStillOpen(runId, events)) emptyDiffCandidates.push(runId);
-        else reclaimBranches += 1;
+      } else if (isFailedSettlement(settlement)) {
+        // 第 246 批：失败收口（打包失败 / 隔离失败 / 其他终态 failed）且谱系还没关 → 候选
+        // （全部归类完再按最新一轮、谱系里的待裁决交付与 24 小时窗口筛）。终态时刻与失败码
+        // 都从这份事件里取：前者算窗口（与看板"等主控"同一判法），后者只用于行内保留
+        // empty_diff 的说明（这一轮没有改动可交付）。
+        if (await failedLineageStillOpen(runId, events)) {
+          let terminalMs = null;
+          try { terminalMs = boundTerminalEventMs(events, runId); } catch { terminalMs = null; }
+          failedSettlementCandidates.push({
+            runId,
+            terminalMs,
+            deliveryCode: boundDeliveryFailureCode(events, runId),
+          });
+        } else {
+          reclaimBranches += 1;
+        }
       } else {
-        // no_delivery_requested / isolation_failed → 留待回收
+        // no_delivery_requested（终态不是 failed）→ 留待回收
         reclaimBranches += 1;
       }
       return;
@@ -639,9 +701,9 @@ async function collectRunBranchOpenItems({
   retainedLineage.length = 0;
 
   // 第 243 批（第 3 轮）：这些谱系里已经有交付在等 Lead 裁决（"等裁决"与"已落地、还没裁决"
-  // 两行）——它后面的空 diff 那一轮不能提示关线：lineageClose 不会因为有未裁决的交付而拒绝，
+  // 两行）——它后面的失败那一轮不能提示关线：lineageClose 不会因为有未裁决的交付而拒绝，
   // 照提示关线会让那份待裁决的交付从"等裁决"里消失（delivery_settled 分支把谱系已关当成
-  // 留待回收）。按谱系根收成集合，空 diff 候选按自己的根比对；根判不出（声明冲突/读不出）
+  // 留待回收）。按谱系根收成集合，失败候选按自己的根比对；根判不出（声明冲突/读不出）
   // 的运行不进集合（这类候选本来也判不出"最新一轮"，不会提示）。
   const awaitingLineageRoots = new Set();
   for (const entry of [...awaitingDecision, ...landedNotRecorded]) {
@@ -668,33 +730,48 @@ async function collectRunBranchOpenItems({
   // 第 147 批：等裁决行按 runId 内的创建时刻从旧到新（最旧的先点名），并写明
   // 最老一条已等几天——年龄从它绑定的终态事件时间算；取不到就不写年龄。
   // 修正一：创建时刻与读模型共用 runBranches.runCreatedAtMs（越界字段=取不到）。
+  // 第 246 批：窗口与年龄共用的"现在"只读一次（读不出 → NaN：票龄与 24 小时窗口都
+  // 当"说不清"，不猜）。
+  let nowMs = NaN;
+  try {
+    nowMs = nowFn();
+  } catch {
+    nowMs = NaN;
+  }
   const orderedAwaiting = sortAwaitingOldestFirst(awaitingDecision);
   const orderedAwaitingIds = orderedAwaiting.map((entry) => entry.runId);
-  let oldestWaitingDays = null;
-  if (orderedAwaiting.length > 0) {
-    let nowMs = NaN;
-    try {
-      nowMs = nowFn();
-    } catch {
-      nowMs = NaN;
-    }
-    oldestWaitingDays = waitedDays(nowMs, orderedAwaiting[0].terminalMs);
-  }
+  const oldestWaitingDays = orderedAwaiting.length > 0
+    ? waitedDays(nowMs, orderedAwaiting[0].terminalMs)
+    : null;
   terminalUnsettled.sort(byEnumerationOrder(enumerationOrder));
   undeterminable.sort(byEnumerationOrder(enumerationOrder));
-  // 第 243 批（续修）：空 diff 候选里只有谱系**最新一轮**才提示关线（后面已有更新的一轮时，
-  // 照提示关线会把后一轮待裁决的交付从"等裁决"里抹掉）；更早的一轮计入留待回收。
-  // 第 3 轮：谱系里已经有交付在等裁决时也不提示（更早一轮的交付待裁决、最新一轮是空 diff 的
-  // 常见流程——该收下那份交付，不是关线），同样计入留待回收。输出按枚举顺序稳定排列
-  //（并发归类会打乱完成顺序）。
-  const emptyDiffOpen = [];
-  for (const runId of emptyDiffCandidates) {
-    const root = lineageRootOfRun.get(runId);
+  // 第 246 批：失败收口候选的筛法（第 243、244 批定下的前三条照旧，后两条是本批与
+  // 本批第 2 轮加的）：
+  //   ① 只有谱系**最新一轮**才提示——后面已有更新的一轮时，照提示关线会把后一轮待裁决的
+  //      交付从"等裁决"里抹掉；更早的一轮计入留待回收；
+  //   ② 谱系里已经有交付在等裁决时不提示（更早一轮的交付待裁决、最新一轮失败是常见流程
+  //      ——该收下那份交付，不是关线），同样计入留待回收；
+  //   ③ 谱系已经关的不提示（候选本来就只在"还开着"时收——已关的在线成候选之前就算留待
+  //      回收了）；
+  //   ④ 只有 24 小时内结束的失败才提示：终态事件时刻与看板"等主控"同一个窗口
+  //      （OWNER_ATTENTION_WINDOW_MS）；终态时刻读不出也当说不清，计入留待回收；
+  //   ⑤ 已被重派过的不提示（retryOf 指向它；重派还在跑或已经收下都算——看板同一口径），
+  //      计入留待回收（旧失败在新谱系之外，关它没有意义）。
+  // 输出按枚举顺序稳定排列（并发归类会打乱完成顺序）。
+  const failedSettlementOpen = [];
+  for (const candidate of failedSettlementCandidates) {
+    const root = lineageRootOfRun.get(candidate.runId);
     const awaitingInLineage = typeof root === "string" && awaitingLineageRoots.has(root);
-    if (awaitingInLineage || !isNewestRound(runId)) reclaimBranches += 1;
-    else emptyDiffOpen.push(runId);
+    const withinWindow = Number.isFinite(nowMs) && candidate.terminalMs != null
+      && Math.max(0, nowMs - candidate.terminalMs) <= OWNER_ATTENTION_WINDOW_MS;
+    const retried = retriedRunIds.has(candidate.runId);
+    if (awaitingInLineage || retried || !isNewestRound(candidate.runId) || !withinWindow) {
+      reclaimBranches += 1;
+    } else {
+      failedSettlementOpen.push(candidate);
+    }
   }
-  emptyDiffOpen.sort(byEnumerationOrder(enumerationOrder));
+  failedSettlementOpen.sort(byEnumerationOrder(enumerationOrder));
   // 第 238 批："已落地、还没裁决"按同一个时间序（runId 内的创建时刻，最旧的先点名）。
   const orderedLanded = sortAwaitingOldestFirst(landedNotRecorded);
 
@@ -737,15 +814,22 @@ async function collectRunBranchOpenItems({
       + `${crossTree.undeterminable ? `; ${CROSS_TREE_HINT}` : ""}`,
     ));
   }
-  if (emptyDiffOpen.length > 0) {
-    // 第 243 批：这一轮本来就不需要改时，Lead 当场就能收尾——关掉谱系（lineage-close，先
-    // 空跑看计划再加 --apply）；本该改却没改时先读诊断。命令里的 --run-id 取本行列出的
+  if (failedSettlementOpen.length > 0) {
+    // 第 246 批：失败了、谱系还开着的一行（第 243 批的 empty_diff 单独行并入这里）——
+    // 两条路：本该是窄缺陷：先读诊断（runs diagnose），再重派或续修；不再追这条线：
+    // 关掉它（lineage-close，先空跑看计划再加 --apply）。命令里的 --run-id 取本行列出的
     // runId（lineage-close 从成员 id 沿声明根解析，TD-338），原因文件按其他行的占位写法。
-    const ids = joinRunIdsBounded(emptyDiffOpen, 150, OPEN_ITEM_RUNIDS_CAP);
+    // empty_diff 的那一轮用行内计数保留说明（这一轮没有改动可交付），不再另起一行。
+    const ids = joinRunIdsBounded(
+      failedSettlementOpen.map((entry) => entry.runId), 140, OPEN_ITEM_RUNIDS_CAP,
+    );
+    const emptyDiffCount = failedSettlementOpen.filter((entry) => entry.deliveryCode === "empty_diff").length;
     lines.push(boundedLine(
-      `${OPEN_ITEM_PREFIX}${emptyDiffOpen.length} run(s) failed with an empty diff (nothing to deliver) and their lineage is still open `
-      + `(if this round needed no change, close it: \`wao runs lineage-close --run-id <runId> --reason-file <reason file>\` — dry run first, then --apply; `
-      + `if it should have changed something: \`wao runs diagnose <runId>\`): ${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`,
+      `${OPEN_ITEM_PREFIX}${failedSettlementOpen.length} failed run(s) whose lineage is still open `
+      + `(diagnose with \`wao runs diagnose <runId>\`, then dispatch again or continue the fix; `
+      + `if you will not pursue this line, close it: \`wao runs lineage-close --run-id <runId> --reason-file <reason file>\` — dry run first, then --apply): `
+      + `${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`
+      + `${emptyDiffCount > 0 ? `; ${emptyDiffCount} with an empty diff (nothing to deliver)` : ""}`,
     ));
   }
   if (reclaimBranches > 0 || (worktreeCount ?? 0) > 0) {
@@ -757,10 +841,12 @@ async function collectRunBranchOpenItems({
     // 内有计入活动的运行，Lead 做出空计划不是出错；分钟数由常量派生，不另写
     // 数字。第 133 批：计入活动不含 Lead 的记账事件（裁决、谱系关闭、收集），
     // 文案如实写明。第 120 批：这一行如实覆盖"已裁决、被取代、谱系已关闭、
-    // 无交付"四种来源（后两种不写事件，也不再催裁决）。
+    // 无交付"四种来源（后两种不写事件，也不再催裁决）。第 246 批：更早的失败收口
+    //（超出 24 小时窗口）、不该催关线的失败（谱系已关/后面还有更新一轮/谱系里还有
+    // 待裁决交付/已被重派）也计入这一行——标签因此补上 failed。
     const keptRecentMinutes = Math.round(RECENT_BOUND_EVENT_MS / 60_000);
     lines.push(boundedLine(
-      `${OPEN_ITEM_PREFIX}${reclaimBranches} decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)${wt} `
+      `${OPEN_ITEM_PREFIX}${reclaimBranches} decided / superseded / lineage-closed / no-delivery / failed wao/run_* branch(es)${wt} `
       + `left for reclaim (\`wao worktree reclaim --out <plan.json>\` plans it; read-only; `
       + `the plan decides what is reclaimable — an empty plan can be normal, `
       + `runs with worker or WAO activity in the last ${keptRecentMinutes} minutes are kept; `
@@ -846,8 +932,8 @@ async function collectInboxOpenItem({
  *   unreadable 不静默择一）；注入返回 detailed 形状或路径字符串（=found）
  * @param {Function} [input.readTranscriptFn] — (path) => Promise<events[]>；
  *   读取有界并发（一次最多 8 份）
- * @param {Function} [input.nowFn] — () => epoch ms；等裁决行年龄的当前时刻
- *   （缺省 Date.now；测试注入）
+ * @param {Function} [input.nowFn] — () => epoch ms；等裁决行年龄与失败收口的 24 小时
+ *   窗口（与看板"等主控"同一窗口）用的当前时刻（缺省 Date.now；测试注入）
  * @param {Function} [input.onBranchEventsRetainedFn] — 测试缝：为延迟谱系派生
  *   保留一条转录时调用（runId）——生产不注入
  * @param {object} [input.projectIo] — projectIdentity 的 io（realpath/tmpdir/

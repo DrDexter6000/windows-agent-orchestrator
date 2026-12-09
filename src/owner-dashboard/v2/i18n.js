@@ -475,7 +475,7 @@ const EN = {
   "ago.day": "{n}d ago",
   "ago.now": "just now",
   // 236b
-  "need.quote.failed": "Look into why \"{name}\" failed",
+  "need.quote.failed": "Look into why \"{name}\" failed; if you won't pursue it, close its lineage",
   "need.quote.silent": "Look into \"{name}\": it has gone quiet",
   "need.quote.process_only": "Look into \"{name}\": the process is running, but there is no new activity",
   "need.quote.rate_limited": "Handle the throttling of \"{name}\"",
@@ -1020,7 +1020,7 @@ const ZH = {
   "ago.day": "{n} 天前",
   "ago.now": "刚刚",
   // 236b
-  "need.quote.failed": "看一下「{name}」失败的原因",
+  "need.quote.failed": "看一下「{name}」失败的原因；如果不再追，就关掉这条线",
   "need.quote.silent": "看一下「{name}」，它没动静了",
   "need.quote.process_only": "看一下「{name}」：程序在跑，但没有新动态",
   "need.quote.rate_limited": "处理一下「{name}」的限流",

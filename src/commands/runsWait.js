@@ -736,6 +736,8 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
     const completedEmpty = runCompletedEmpty(outcome.events, runId);
     // b243：打包失败（尤其 empty_diff）的收口终行要两个事实——失败码与谱系根，
     // 从同一份快照读（见 packagingFactsOf），不另读转录。
+    // b246 续修：no_delivery_requested 的终行要按终态分流（failed 说明失败并补诊断/
+    // 关线出口，completed 不变）——终态也来自同一份收口事实。
     const packaging = s.reason === "packaging_failed" ? packagingFactsOf(outcome.events, runId) : null;
     const nextStep = buildNextStep({
       surface: "cli",
@@ -743,6 +745,7 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
       runId,
       settlementReason: s.reason,
       acceptanceStatus,
+      terminalState: s.facts.state,
       ...(completedEmpty ? { completedEmpty } : {}),
       ...(supersededByRunId ? { supersededByRunId } : {}),
       ...(packaging !== null ? packaging : {}),

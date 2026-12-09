@@ -4314,9 +4314,11 @@ test("ATT-08: omitted --check-in-minutes uses the 30-minute default; re-arm copi
 // 本来就不需要改：关掉谱系（lineage-close，先空跑看计划再加 --apply）；本该改却没
 // 改：诊断（runs diagnose）后重派或续修。谱系根取等待器手上同一份快照事件
 //（declaredLineageRoot 纯判定），不另读转录。其他打包失败码的文字逐字不变。
+// 第 246 批：其他失败收口（非 empty_diff 的打包失败、隔离失败）在"先诊断"后面补
+// 上同样的关线出口（谱系根取不到时用本运行自己的 id）。
 // ═══════════════════════════════════════════════════════════════════════════
 
-test("U-26 (b243): 空 diff 打包失败的收口终行——两条路 + 正确的谱系根；其他打包失败码文字不变", async () => {
+test("U-26 (b243/b246): 空 diff 打包失败的收口终行——两条路 + 正确的谱系根；其他失败收口补关线出口", async () => {
   const dir = makeRunDir();
   try {
     const ROOT = "run_u26root";
@@ -4342,7 +4344,7 @@ test("U-26 (b243): 空 diff 打包失败的收口终行——两条路 + 正确�
     const j = await runWaitSettled({ dir, runId: CHILD, asJson: true });
     assert.equal(j.exitCode, undefined);
     assert.equal(JSON.parse(j.out).nextStep, next.slice("Next step: ".length));
-    // 其他打包失败码：文字逐字不变（仍只指向 diagnose）。
+    // 其他打包失败码（b246）：先诊断，再给关线出口；谱系根同样来自同一份快照。
     const OTHER = "run_u26other";
     writeLines(dir, OTHER, [
       started(OTHER),
@@ -4352,7 +4354,36 @@ test("U-26 (b243): 空 diff 打包失败的收口终行——两条路 + 正确�
     ]);
     const other = await runWaitSettled({ dir, runId: OTHER });
     assert.equal(other.outLines[2],
-      `Next step: Settled: packaging failed. Diagnose with wao runs diagnose ${OTHER}. Verification passed is not acceptance.`);
+      `Next step: Settled: packaging failed. Diagnose with wao runs diagnose ${OTHER}. `
+      + `If you will not pursue this line, close it: wao runs lineage-close --run-id ${ROOT} --reason-file <reason file> `
+      + "(the dry run shows the plan first; add --apply). Verification passed is not acceptance.");
+    // 隔离失败（b246）：同一支出口；调用方没给谱系根时用本运行自己的 id（lineage-close
+    // 自己沿声明根解析）。
+    const ISO = "run_u26iso";
+    writeLines(dir, ISO, [
+      started(ISO),
+      stateChange(ISO, "failed"),
+      { type: "run.isolation_violation", runId: ISO, agentId: "coder_low", code: "workdir_escape", reason: "file_written_physical_outside" },
+    ]);
+    const iso = await runWaitSettled({ dir, runId: ISO });
+    assert.equal(iso.exitCode, undefined);
+    assert.equal(iso.outLines[1], "Settlement: settled (isolation_failed)");
+    assert.equal(iso.outLines[2],
+      `Next step: Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${ISO}. `
+      + `If you will not pursue this line, close it: wao runs lineage-close --run-id ${ISO} --reason-file <reason file> `
+      + "(the dry run shows the plan first; add --apply). Verification passed is not acceptance.");
+    // 没请求交付、终态 failed（b246 续修）：收口终行不能只说"Settled. No delivery was requested…"——
+    // 说明失败，并补同样的诊断与关线出口；completed 的形状由 U-12c 钉住一字不变。
+    const ND = "run_u26nodlv";
+    writeLines(dir, ND, [started(ND, { delivery: false }), stateChange(ND, "failed")]);
+    const nd = await runWaitSettled({ dir, runId: ND });
+    assert.equal(nd.exitCode, undefined);
+    assert.equal(nd.outLines[1], "Settlement: settled (no_delivery_requested)");
+    assert.equal(nd.outLines[2],
+      `Next step: Settled: no delivery was requested and the run failed. Diagnose with wao runs diagnose ${ND}. `
+      + `If you will not pursue this line, close it: wao runs lineage-close --run-id ${ND} --reason-file <reason file> `
+      + `(the dry run shows the plan first; add --apply). Collect the result with wao collect ${ND}. `
+      + "Verification passed is not acceptance.");
   } finally {
     cleanupDir(dir);
   }

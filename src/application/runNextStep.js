@@ -35,7 +35,10 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // delivery_unsettled 是 run_delivery 带 waitMs 到期未收口；dispatch_accepted
 // 是派发/续跑受理了后台运行；settled_line 是 CLI --until-settled 的收口终行
 //（按 settlementReason 再分四支；b243：packaging_failed 的失败码是 empty_diff 时
-// 那一支改成两条路——不需要改就关谱系，本该改却没改就诊断后重派/续修）；
+// 那一支给两条路——不需要改就关谱系，本该改却没改就诊断后重派/续修；b246：其余
+// 失败收口（isolation_failed、非 empty_diff 的 packaging_failed）在"先诊断"后面
+// 同样补上关谱系的出口——不再追这条线就关掉它；b246 续修：no_delivery_requested
+// 的终态是 failed 时也说明失败并补同一出口，completed 一字不改）；
 // verifier_gone 是等待器证明终态等验证的运行
 // 已无验证进程（只有 CLI 面）；runner_gone（第 83 批 B）是等待器证明非终态
 // 运行已无 runner 进程——出口是 settle/stop、只在 Lead 决定时用（只有 CLI 面）；
@@ -111,6 +114,16 @@ function minutesFromMs(ageMs) {
 /** 第 136 批：MCP 面模板末尾的 CLI 写法半句（派发/续修与会审回执共用同一句式）。 */
 function backgroundShellClause(command, effect) {
   return ` If your host has a background shell, you can instead run ${command} there; one command ${effect}.`;
+}
+
+/**
+ * b246：失败收口的第二条路——不再追这条线就关线。命令写法与 b243 的 empty_diff
+ * 那一句同款（先空跑看计划，再加 --apply）；谱系根由调用方从同一份快照带来（不在这里
+ * 读转录），取不到时退回本运行自己的 id——lineage-close 接受成员 id，自己沿声明根
+ * 解析（TD-338）。
+ */
+function closeLineageClause(lineageRootRunId, runId) {
+  return `If you will not pursue this line, close it: wao runs lineage-close --run-id ${lineageRootRunId ?? runId} --reason-file <reason file> (the dry run shows the plan first; add --apply).`;
 }
 
 /**
@@ -258,16 +271,28 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
           // 改：关掉谱系（lineage-close，先空跑看计划再加 --apply）；本该改却没改：诊断后
           // 重派或续修。两个事实（deliveryCode、谱系根 runId）都由调用方从手上同一份快照传
           // 进来，这里不读转录；拿不到谱系根时退回本运行自己的 id（lineage-close 自己沿声明
-          // 根解析，TD-338）。其他失败码逐字不变。
+          // 根解析，TD-338）。
+          // b246：其他失败码同样是"失败了、只给诊断"——在诊断后面补上同一条关线出口
+          //（不再追这条线就关掉它）。empty_diff 那句逐字不变。
           text = extras.deliveryCode === "empty_diff"
             ? `Settled: packaging failed (empty_diff): nothing to deliver. If this round needed no change, close the lineage: wao runs lineage-close --run-id ${extras.lineageRootRunId ?? runId} --reason-file <reason file> (the dry run shows the plan first; add --apply). If it should have changed something, find the cause with wao runs diagnose ${runId}, then dispatch again or continue the fix. Verification passed is not acceptance.`
-            : `Settled: packaging failed. Diagnose with wao runs diagnose ${runId}. Verification passed is not acceptance.`;
+            : `Settled: packaging failed. Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Verification passed is not acceptance.`;
           break;
         case "isolation_failed":
-          text = `Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${runId}. Verification passed is not acceptance.`;
+          // b246：隔离失败也是"失败了、只给诊断"的收口——在诊断后面补关线出口。
+          // 本文件只在调用方给得出谱系根时用它；生产侧 runsWait 只为 packaging_failed
+          // 派生谱系根，隔离失败按约定退回本运行自己的 id（lineage-close 接受成员 id，
+          // 自己沿声明根解析）。
+          text = `Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Verification passed is not acceptance.`;
           break;
         case "no_delivery_requested":
-          text = `Settled. No delivery was requested; collect the result with wao collect ${runId}. Verification passed is not acceptance.`;
+          // b246 续修（opus 审查）：没请求交付但终态是 failed 的运行，preflight 已把它列进
+          // 失败行——终行不能只说"Settled. No delivery was requested…"，要说明失败并补上
+          // 同样的诊断与关线出口。completed（或拿不到终态）时一字不改（terminalState 由
+          // 调用方从收口事实的终态传入；未知按原样）。
+          text = extras.terminalState === "failed"
+            ? `Settled: no delivery was requested and the run failed. Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Collect the result with wao collect ${runId}. Verification passed is not acceptance.`
+            : `Settled. No delivery was requested; collect the result with wao collect ${runId}. Verification passed is not acceptance.`;
           break;
         default:
           throw new Error(`buildNextStep: settled_line needs a settled settlementReason, got: ${JSON.stringify(extras.settlementReason)}`);
@@ -397,8 +422,9 @@ function render(surface, situation, runId, extras) {
       {
         ...extras,
         consultId: typeof extras.consultId === "string" ? "<consultId>" : extras.consultId,
-        // b243：empty_diff 收口终行的关谱系命令——降级时退回占位 runId（lineage-close 接受成员 id，
-        // 命令照抄得动；不再多一个没解释过的 <rootRunId> 占位）。
+        // b243/b246：失败收口（empty_diff 与其他失败码、隔离失败）的关谱系命令——降级时
+        // 退回占位 runId（lineage-close 接受成员 id，命令照抄得动；不再多一个没解释过的
+        // <rootRunId> 占位）。
         lineageRootRunId: null,
       },
       // 降级句前面还要装下句首说明：内部"放不下就回退"的判断按扣掉说明后的
@@ -476,8 +502,10 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  * @param {number|null} [input.vitalSignAgeMs] — 毫秒（vitalSignAgeMs 共享函数的输出）
  * @param {string|null} [input.settlementReason]
  * @param {string|null} [input.acceptanceStatus]
- * @param {string|null} [input.terminalState] — verifier_gone 用：收口事实里的
- *   运行终态（"failed" → 重新打包形状的续验文案；其余/completed → 既有文案）
+ * @param {string|null} [input.terminalState] — verifier_gone 与 settled_line 的
+ *   no_delivery_requested 用：收口事实里的运行终态（verifier_gone："failed" →
+ *   重新打包形状的续验文案，其余/completed → 既有文案；settled_line："failed" →
+ *   说明失败并补诊断与关线出口，其余/completed/未给 → 既有文案）
  * @param {boolean} [input.completedEmpty] — delivery_continuable 用（b197）：运行
  *   的绑定 run.completed 带闭集 completionMarker=completed_empty（worker 零产出）
  *   时置 true——那一支不说"续接同一会话"，改为陈述空完成事实并指出可另起派发。
@@ -491,12 +519,14 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  * @param {number} [input.seatCount] — MCP consult：席位总数
  * @param {number} [input.nonTerminalSeatCount] — MCP consult：未终态席位数
  * @param {string|null} [input.deliveryCode] — b243：settled_line 的 packaging_failed 用。
- *   调用方从同一份快照读到的打包失败码（经闭集投影）；只有 "empty_diff" 改变文案（给
- *   出关谱系与诊断后重派两条路），其余值/未给时照旧。非字符串一律按未给处理。
- * @param {string|null} [input.lineageRootRunId] — b243：settled_line 的 empty_diff 用。
- *   调用方从同一份快照派生的谱系根 runId（declaredLineageRoot；不另读转录）——关谱系的
- *   命令用它；读不出（含声明冲突）时留空，文案退回本运行自己的 id（lineage-close 自己
- *   沿声明根解析）。非空字符串之外的值一律按未给处理。
+ *   调用方从同一份快照读到的打包失败码（经闭集投影）；"empty_diff" 那一支给
+ *   出关谱系与诊断后重派两条路；b246 起其余失败码在诊断后面补上关线出口（不再追就
+ *   关掉这条线）。非字符串一律按未给处理。
+ * @param {string|null} [input.lineageRootRunId] — b243/b246：settled_line 的失败收口
+ *  （empty_diff 与其他打包失败码、隔离失败）用。调用方从同一份快照派生的谱系根
+ *   runId（declaredLineageRoot；不另读转录）——关谱系的命令用它；读不出（含声明
+ *   冲突）时留空，文案退回本运行自己的 id（lineage-close 自己沿声明根解析）。非空
+ *   字符串之外的值一律按未给处理。
  * @returns {string}
  */
 export function buildNextStep({

@@ -867,7 +867,9 @@ test("NEXT-23: quoteRunDirFlag 生成的值交给真实 pwsh 解析后回显等�
 // b223（TD-366）：nextStep 超长不再抛错。模板本身是静态的，但 CLI 面模板插了
 // 调用方自定义的 id（--run-id、consultId 入参）——合法的长 id 曾让渲染抛错，
 // `runs wait <id> --until-settled` 收口时随之退出 1、丢收口结果。改动前先把全部
-// 情形 × 可用面的输出存成下面的 GOLDEN（期望值逐字节取自改动前）：
+// 情形 × 可用面的输出存成下面的 GOLDEN（期望值逐字节取自改动前；b246 之后
+// settled_packaging_failed / settled_isolation_failed 两条按该批合同更新，其余
+// 仍逐字节沿用改动前的捕获）：
 //   - 正常长度 id：所有情形 × 可用面输出逐字节不变（NEXT-24）；
 //   - 每个 id 出口用 600 字符 id 强制走降级：不抛错、≤480、句首带固定说明、
 //     含占位、不含原 id（NEXT-25）；delivery_superseded 单独换省略句；
@@ -896,8 +898,9 @@ const GOLDEN = Object.freeze({
   "settled_delivery_undecided": "Settled. Delivery awaits the Lead's review: wao runs delivery review run_20261029210000000nextstp --all. Verification passed is not acceptance.",
   "settled_delivery_accepted": "Settled. The Lead decision is recorded: accepted. Verification passed is not acceptance.",
   "settled_delivery_rejected": "Settled. The Lead decision is recorded: rejected. Verification passed is not acceptance.",
-  "settled_packaging_failed": "Settled: packaging failed. Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
-  "settled_isolation_failed": "Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose run_20261029210000000nextstp. Verification passed is not acceptance.",
+  // b246：两条失败收口在"先诊断"后面补了第二条路（不再追就关线），其余分支逐字不变。
+  "settled_packaging_failed": "Settled: packaging failed. Diagnose with wao runs diagnose run_20261029210000000nextstp. If you will not pursue this line, close it: wao runs lineage-close --run-id run_20261029210000000nextstp --reason-file <reason file> (the dry run shows the plan first; add --apply). Verification passed is not acceptance.",
+  "settled_isolation_failed": "Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose run_20261029210000000nextstp. If you will not pursue this line, close it: wao runs lineage-close --run-id run_20261029210000000nextstp --reason-file <reason file> (the dry run shows the plan first; add --apply). Verification passed is not acceptance.",
   "settled_no_delivery": "Settled. No delivery was requested; collect the result with wao collect run_20261029210000000nextstp. Verification passed is not acceptance.",
   "continuable_mcp_undecided": "Delivery settled. Its lineage was dispatched continuable and it is not accepted: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.",
   "continuable_mcp_rejected": "Delivery settled; the Lead decision is recorded: rejected. Its lineage was dispatched continuable: for a narrow fix, run_continue can resume the same worker conversation with its context loaded; it checks eligibility before changing anything. Verification passed is not acceptance.",
@@ -1089,7 +1092,7 @@ test("NEXT-27 (b223): consult CLI 的 consultId——列席回退照旧先顶上
   assert.ok(kept.length <= NEXT_STEP_MAX_LEN);
 });
 
-test("NEXT-29 (b243): 打包失败 + empty_diff——两条路（关谱系 / 诊断后重派），谱系根正确、超长 id 照旧降级；其他失败码逐字不变", () => {
+test("NEXT-29 (b243/b246): 打包失败 + empty_diff——两条路（关谱系 / 诊断后重派），谱系根正确、超长 id 照旧降级；其他失败码保留诊断并补关线出口", () => {
   const ROOT = "run_20261029210000000root01";
   const line = (over = {}) => buildNextStep({
     surface: "cli", situation: "settled_line", runId: RUN_ID, settlementReason: "packaging_failed", ...over,
@@ -1111,11 +1114,17 @@ test("NEXT-29 (b243): 打包失败 + empty_diff——两条路（关谱系 / 诊
   const noRoot = line({ deliveryCode: "empty_diff" });
   assert.ok(noRoot.includes(`wao runs lineage-close --run-id ${RUN_ID} `), noRoot);
   assert.ok(noRoot.length <= NEXT_STEP_MAX_LEN);
-  // 其他失败码（含未给 deliveryCode 的旧调用方）：字面逐字不变。
-  const oldText = `Settled: packaging failed. Diagnose with wao runs diagnose ${RUN_ID}. Verification passed is not acceptance.`;
-  assert.equal(line(), oldText);
-  assert.equal(line({ deliveryCode: "disallowed_path", lineageRootRunId: ROOT }), oldText);
-  assert.equal(line({ deliveryCode: "pre_staged_changes", lineageRootRunId: ROOT }), oldText);
+  // 其他失败码（含未给 deliveryCode 的旧调用方）：b246 起先保留原来那句诊断，再补关线
+  // 出口（谱系根给了就用，取不到退回本运行自己的 id）。
+  const diagnoseOnly = `Settled: packaging failed. Diagnose with wao runs diagnose ${RUN_ID}.`;
+  for (const over of [{}, { deliveryCode: "disallowed_path", lineageRootRunId: ROOT }, { deliveryCode: "pre_staged_changes", lineageRootRunId: ROOT }]) {
+    const text = line(over);
+    assert.ok(text.startsWith(diagnoseOnly), `先诊断: ${text}`);
+    assert.ok(text.includes(
+      `wao runs lineage-close --run-id ${over.lineageRootRunId ?? RUN_ID} --reason-file <reason file>`,
+    ), `不再追就关线（谱系根可用则用它）: ${text}`);
+    assert.ok(text.endsWith("Verification passed is not acceptance."), text);
+  }
   // 超长 id 照旧降级（不抛错、≤480、句首说明、占位、不含原 id）；b243 续修：关线命令降级后
   // 写成员占位 `<runId>`（lineage-close 接受成员 id），不再出现没解释过的 `<rootRunId>`。
   const longRun = "run_" + "x".repeat(196);
@@ -1128,6 +1137,87 @@ test("NEXT-29 (b243): 打包失败 + empty_diff——两条路（关谱系 / 诊
     `关线命令降级后仍可照抄（成员 id 即可）: ${degraded}`);
   assert.ok(!degraded.includes("<rootRunId>"), "不出现没有解释的谱系根占位");
   assert.ok(!degraded.includes(longRun) && !degraded.includes(longRoot), "不含原 id");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// b246：失败收口（isolation_failed、非 empty_diff 的 packaging_failed）在"先诊断"
+// 后面补上第二条路——不再追这条线就关线（lineage-close，先空跑看计划再加 --apply）。
+// 谱系根取不到时用本运行自己的 id（lineage-close 自己沿声明根解析）。empty_diff 那句
+// 与其余收口分支逐字不变；长度上限沿用现有检查（超长 id 照旧降级，不抛错）。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("NEXT-30 (b246): 失败收口都带关线出口——isolation_failed 与非 empty_diff 的 packaging_failed；最长 runId 不超长；empty_diff 那句不变", () => {
+  const ROOT = "run_20261029210000000root01";
+  const line = (over = {}) => buildNextStep({
+    surface: "cli", situation: "settled_line", runId: RUN_ID, ...over,
+  });
+  const cases = [
+    line({ settlementReason: "isolation_failed" }),
+    line({ settlementReason: "packaging_failed", deliveryCode: "disallowed_path" }),
+    line({ settlementReason: "packaging_failed" }), // 未给失败码的旧调用方也走这一支
+  ];
+  for (const text of cases) {
+    assert.ok(text.includes(`wao runs diagnose ${RUN_ID}`), `先诊断: ${text}`);
+    assert.ok(text.includes("If you will not pursue this line, close it:"), `第二条路: ${text}`);
+    assert.ok(text.includes(`wao runs lineage-close --run-id ${RUN_ID} --reason-file <reason file>`),
+      `谱系根取不到时退回本运行的 id: ${text}`);
+    assert.ok(text.includes("(the dry run shows the plan first; add --apply)"), `先空跑看计划，再加 --apply: ${text}`);
+    assert.ok(text.endsWith("Verification passed is not acceptance."), text);
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${text.length} > ${NEXT_STEP_MAX_LEN}`);
+  }
+  // 调用方给得出谱系根时，关线命令用谱系根（不是本运行自己的 id）。
+  const withRoot = line({ settlementReason: "isolation_failed", lineageRootRunId: ROOT });
+  assert.ok(withRoot.includes(`wao runs lineage-close --run-id ${ROOT} --reason-file <reason file>`), withRoot);
+  // empty_diff 那句照旧（b243），不掺进这一支的新说法。
+  const empty = line({ settlementReason: "packaging_failed", deliveryCode: "empty_diff", lineageRootRunId: ROOT });
+  assert.ok(!empty.includes("If you will not pursue this line"), "empty_diff 文案不变");
+  assert.ok(empty.includes("If this round needed no change, close the lineage:"), empty);
+  // 最长 runId（入参合法上限 128）不超长：照旧结构化降级（句首说明 + 占位，命令可照抄）。
+  const longest = "run_" + "z".repeat(124);
+  assert.equal(longest.length, 128);
+  for (const reason of ["isolation_failed", "packaging_failed"]) {
+    const text = buildNextStep({
+      surface: "cli", situation: "settled_line", runId: longest, settlementReason: reason,
+      ...(reason === "packaging_failed" ? { deliveryCode: "disallowed_path" } : {}),
+    });
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${reason}: ${text.length} > ${NEXT_STEP_MAX_LEN}`);
+    assert.ok(text.startsWith(LONG_ID_NOTICE), `${reason}: 超长 id 照旧降级（句首固定说明）`);
+    assert.ok(text.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"),
+      `${reason}: 降级后关线命令仍可照抄: ${text}`);
+    assert.ok(!text.includes(longest), `${reason}: 降级后不含原 id`);
+  }
+});
+
+// b246 续修（opus 审查）：没请求交付、但终态是 failed 的收口——终行要说明失败了，并补上
+// 与其它失败收口同样的诊断与关线出口；completed（或拿不到终态）时一字不改。
+test("NEXT-31 (b246 续修): no_delivery_requested 终态 failed——说明失败 + 诊断 + 关线出口；completed/未知终态一字不改", () => {
+  const line = (over = {}) => buildNextStep({
+    surface: "cli", situation: "settled_line", runId: RUN_ID, settlementReason: "no_delivery_requested", ...over,
+  });
+  // completed 与拿不到终态：与改动前逐字节相同（GOLDEN 已钉）。
+  assert.equal(line({ terminalState: "completed" }), GOLDEN.settled_no_delivery, "completed 一字不变");
+  assert.equal(line(), GOLDEN.settled_no_delivery, "拿不到终态保持原样");
+  assert.equal(line({ terminalState: "stopped" }), GOLDEN.settled_no_delivery, "其它终态也保持原样");
+  const failed = line({ terminalState: "failed" });
+  assert.match(failed, /no delivery was requested and the run failed/, `说明失败: ${failed}`);
+  assert.ok(failed.includes(`wao runs diagnose ${RUN_ID}`), `诊断: ${failed}`);
+  assert.ok(failed.includes(`wao runs lineage-close --run-id ${RUN_ID} --reason-file <reason file>`),
+    `关线（谱系根取不到退回本运行 id）: ${failed}`);
+  assert.ok(failed.includes("(the dry run shows the plan first; add --apply)"), `先空跑看计划: ${failed}`);
+  assert.ok(failed.includes(`wao collect ${RUN_ID}`), `仍给取结果的命令: ${failed}`);
+  assert.ok(failed.endsWith("Verification passed is not acceptance."), failed);
+  assert.ok(failed.length <= NEXT_STEP_MAX_LEN, `${failed.length}`);
+  // 调用方给得出谱系根时用谱系根。
+  const ROOT = "run_20261029210000000root01";
+  assert.ok(line({ terminalState: "failed", lineageRootRunId: ROOT })
+    .includes(`wao runs lineage-close --run-id ${ROOT} --reason-file <reason file>`));
+  // 最长 runId（入参合法上限 128）照旧降级、不超长、关线命令可照抄。
+  const longest = "run_" + "z".repeat(124);
+  const long = line({ runId: longest, terminalState: "failed" });
+  assert.ok(long.length <= NEXT_STEP_MAX_LEN, `${long.length} > ${NEXT_STEP_MAX_LEN}`);
+  assert.ok(long.startsWith(LONG_ID_NOTICE), "超长 id 照旧降级（句首固定说明）");
+  assert.ok(long.includes("wao runs lineage-close --run-id <runId> --reason-file <reason file>"), long);
+  assert.ok(!long.includes(longest), "降级后不含原 id");
 });
 
 test("NEXT-28 (b223): MCP 会审 128 字符 consultId——先丢 CLI 半句、不走降级、不抛错", () => {

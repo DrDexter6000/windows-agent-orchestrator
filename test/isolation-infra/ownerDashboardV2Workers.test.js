@@ -3215,7 +3215,7 @@ test("F9c the app, Copy for the Lead: a plain sentence, then the reference — r
   const b = await bootApp(t, { hash: "#hist?run=run_fail", details: await detailsOf(SHOP_IDS) });
   b.clickOn(find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0]);
   await b.tick();
-  assert.deepEqual(b.copied, ['Look into why "Broke" failed failed:run_fail [run_fail#0090]'], "the failed item hangs on the run: its own ask and its own reference, the event number inside it");
+  assert.deepEqual(b.copied, ['Look into why "Broke" failed; if you won\'t pursue it, close its lineage failed:run_fail [run_fail#0090]'], "the failed item hangs on the run: its own ask (with the close-the-lineage exit) and its own reference, the event number inside it");
   assert.equal(find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0].textContent, "Copied");
   b.back("#hist?run=run_mid");
   await b.tick();
