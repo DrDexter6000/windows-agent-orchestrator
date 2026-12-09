@@ -846,23 +846,30 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       ? withinWindow(latest.atMs, now, OWNER_ATTENTION_WINDOW_MS)
       : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
     if (!listed) continue;
-    // 证据只留最近的若干次观测（按观测时刻升序）；已了结时解除证据由 makeItem 追加在末尾。
-    const evidenceObservations = observations
+    // 第 248 批：runIds / projectSlugs 只列本轮的观测——同一车道上最近一次成功之后的那批。
+    // 已了结的事项里，解除那次成功在最后一条观测之后，不在本轮起点里（见 lastLaneSuccessMs）。
+    // 算不出本轮从哪里开始（没有成功可作起点）时，只取距最后一条观测 24 小时以内的观测（第 248b 批：
+    // 最后一条观测本身差 0，一定保留，所以本轮不会为空），再按观测时刻只留最近的
+    // OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX 条——与第 248 批"退回证据那几条"逐条一致，
+    // 更不把几个月前的老运行拉回看板。since、window、解除方式都不动。
+    const roundStartMs = lastLaneSuccessMs(runs, laneKey, latest.atMs);
+    let roundObservations;
+    if (roundStartMs === null) {
+      const windowed = observations.filter((observation) => withinWindow(observation.atMs, latest.atMs, OWNER_ATTENTION_WINDOW_MS));
+      const kept = new Set(windowed.slice().sort(byEvidenceAt).slice(-OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX));
+      // 第 248b 批：最后一条观测永远在本轮里（本轮不会为空；同一毫秒的观测再多也一样）。
+      kept.add(latest);
+      // 保持观测在快照里的原有顺序（runIds 的次序不因收窄而变）。
+      roundObservations = observations.filter((observation) => kept.has(observation));
+    } else {
+      roundObservations = observations.filter((observation) => observation.atMs > roundStartMs);
+    }
+    // 第 250 批：证据也只取本轮（按观测时刻升序，最多 OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX 条）——
+    // 几个月前的老观测不再进 Copy for the Lead 的引用；已了结时解除证据由 makeItem 追加在末尾。
+    const evidenceObservations = roundObservations
       .slice()
       .sort(byEvidenceAt)
       .slice(-OWNER_ATTENTION_CAPACITY_EVIDENCE_MAX);
-    const evidenceSet = new Set(evidenceObservations);
-    // 第 248 批：runIds / projectSlugs 只列本轮的观测——同一车道上最近一次成功之后的那批。
-    // 已了结的事项里，解除那次成功在最后一条观测之后，不在本轮起点里（见 lastLaneSuccessMs）。
-    // 算不出本轮从哪里开始（没有成功可作起点）时退回证据里距最后一条观测 24 小时以内的那几条
-    // （第 248b 批：最后一条观测本身差 0，一定保留，所以退路不会为空）；runIds 不超出证据，
-    // 更不把几个月前的老运行拉回看板。since、window、证据与解除方式都不动。
-    const roundStartMs = lastLaneSuccessMs(runs, laneKey, latest.atMs);
-    const roundObservations = roundStartMs === null
-      ? observations.filter((observation) =>
-        withinWindow(observation.atMs, latest.atMs, OWNER_ATTENTION_WINDOW_MS)
-        && (observation === latest || evidenceSet.has(observation)))
-      : observations.filter((observation) => observation.atMs > roundStartMs);
     const item = makeItem({
       id: `${kind === "quota_exhausted" ? "capacity" : "rate_limited"}:${laneKey}`,
       kind,
