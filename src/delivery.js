@@ -31,6 +31,28 @@ export class DeliveryError extends Error {
   }
 }
 
+/**
+ * 第 249 批：交付证明里"读不出"（read failure）与"读出来不一样"的区分。
+ *
+ * DeliveryError（尤其 artifact_mismatch）只表示【确定不一致】：git 读取成功，
+ * 但结果与交付不符——HEAD 不是交付提交、分支不对、工作树脏、toplevel 不符、
+ * 确实是 detached。git 进程本身失败（无法启动、被信号终止、超时、非零退出等
+ * execFileSync 异常）不是 DeliveryError，而是本错误；交付验证的事后核对据此
+ * 先重试，重试仍读不出时判执行/环境错误，绝不判不可复验的 artifact_mutated
+ * （12-08 第 242a 批第 3 轮复验：一次临时 git 读失败被误判成"被改动"）。
+ *
+ * readStep 标出失败发生在哪个核对步骤：topology / branch / commit / head /
+ * clean（调用方用于写有界的 failureDetail）。
+ */
+export class DeliveryReadError extends Error {
+  constructor(readStep, message, cause) {
+    super(message);
+    this.name = "DeliveryReadError";
+    this.readStep = readStep;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
 // ===== Constants =====
 
 // M12-13: the shared per-command execution timeout/budget bounds (integer ms)
@@ -106,16 +128,123 @@ function git(args, opts = {}) {
 }
 
 /**
+ * Run git, returning a discriminated result instead of throwing.
+ * @param {string[]} args
+ * @param {{cwd?: string, encoding?: string|null, input?: string|Buffer, env?: object}} [opts]
+ * @returns {{ok: true, value: string|Buffer}|{ok: false, error: unknown}}
+ */
+function gitTry(args, opts = {}) {
+  try {
+    return { ok: true, value: git(args, opts) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/**
  * Run git, return null on failure (instead of throwing).
  * @param {string[]} args
  * @param {{cwd?: string, encoding?: string|null}} [opts]
  * @returns {string|Buffer|null}
  */
 function gitSafe(args, opts = {}) {
+  const probe = gitTry(args, opts);
+  return probe.ok ? probe.value : null;
+}
+
+/**
+ * 第 249 批：git 是否"运行过并给出了确定回答"（非零退出），而不是根本没跑/
+ * 被杀/超时。execFileSync 对非零退出设置数字 status；spawn 失败/信号终止时
+ * status 为空。
+ *
+ * 注意（第 2 轮，opus FIX_FIRST）：这个判据只在打包拓扑读取的回落路径里用于
+ * 区分"没有退出码"；它【不能】用来证明"非零退出就是确定回答"——Windows 上
+ * 文件被占用、对象暂时打不开、.git 读不了时 git 同样以 128 退出，码与"真的
+ * 不是仓库/对象真的不存在"完全一样。交付证明的 commit 步骤不再用它。
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function gitAnswered(error) {
+  return Boolean(error) && typeof error.status === "number" && Number.isFinite(error.status);
+}
+
+/**
+ * 一个"确定不一致"的交付证明失败：带核对步骤标记（topology / branch / commit /
+ * head / clean），供交付验证写有界的 failureDetail。
+ * @param {string} step
+ * @param {string} message
+ * @returns {DeliveryError}
+ */
+function artifactMismatch(step, message) {
+  const error = new DeliveryError("artifact_mismatch", message);
+  error.failureStep = step;
+  return error;
+}
+
+/**
+ * 第 249 批第 2 轮（opus FIX_FIRST）：commit 内核里三次 rev-parse（toplevel /
+ * base / delivery）的读取失败。为不改变 review 等既有调用方的行为，这里仍抛
+ * `DeliveryError("artifact_mismatch")`（消息与原来逐字相同），只加
+ * `readFailureStep` 标记；只有 assertCommittedDeliveryRef 把这个标记解释成
+ * "读不出"并转成 DeliveryReadError。理由：Windows 上文件被占用/对象暂时打不开
+ * 时 git 也用 128 退出，与"真不是仓库/真不存在"同码，不能据此判确定不一致。
+ * @param {string} step
+ * @param {string} message
+ * @param {unknown} cause
+ * @returns {DeliveryError}
+ */
+function artifactMismatchFromRead(step, message, cause) {
+  const error = new DeliveryError("artifact_mismatch", message);
+  error.readFailureStep = step;
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+/**
+ * 单行、有界的错误摘要，只用于诊断（交给 failureDetail 再整体截断）。有数字
+ * 退出码时把它放在最前面——stderr 被丢弃时这是唯一能说清"为什么读不出"的
+ * 线索，且不会被后续截断吃掉。
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorSummary(error) {
+  const raw = error && typeof error.message === "string" ? error.message : String(error);
+  const statusText = error && typeof error.status === "number" && Number.isFinite(error.status)
+    ? `(exit ${error.status}) `
+    : "";
+  const room = Math.max(0, 180 - statusText.length);
+  return `${statusText}${raw.replace(/\s+/g, " ").trim().slice(0, room)}`.trim();
+}
+
+/**
+ * 第 249 批第 2 轮：worktree 的 git 链接（linked worktree 的 `.git` 文件）还
+ * 在不在。git 以 128 回答"not a repository"时用它区分临时读失败与工作树真的
+ * 没了/不是仓库。
+ * @param {unknown} worktreePath
+ * @returns {boolean}
+ */
+function worktreeGitLinkExists(worktreePath) {
+  if (typeof worktreePath !== "string" || worktreePath.length === 0) return false;
   try {
-    return git(args, opts);
+    return existsSync(join(worktreePath, ".git"));
   } catch {
-    return null;
+    return false;
+  }
+}
+
+/**
+ * 第 249 批第 3 轮（opus 备注 1）：worktree 目录本身还在不在。目录被删时 git
+ * 以 ENOENT 起不来（"读不出"形状），但这是确定不一致——不能判成可复验的
+ * execution_error 白占复验次数。
+ * @param {unknown} worktreePath
+ * @returns {boolean}
+ */
+function worktreeDirectoryExists(worktreePath) {
+  if (typeof worktreePath !== "string" || worktreePath.length === 0) return false;
+  try {
+    return existsSync(worktreePath);
+  } catch {
+    return false;
   }
 }
 
@@ -444,11 +573,13 @@ const TOPOLOGY_REV_PARSE_ARGS = Object.freeze([
  *     （最后一个换行是行终止符的产物，不是一行；中间空行仍算一行，不得
  *     filter、不得"取前三行"）。少行、多行、空字段一律失败关闭。
  *   - 非零退出：部分 stdout 一律不用。按原先后顺序逐条单问，只为判断
- *     失败点：gitSafe 问 toplevel，为 null → 返回 {toplevel: null}（调用方
- *     抛它自己的"不是仓库"类别）；toplevel 不等于 normAbs(cwd) → 返回
- *     {toplevel}，不再问后两项（调用方抛它自己的路径不符类别）；toplevel
- *     相符 → 依次 git() 问 `--absolute-git-dir`、`--git-common-dir`，失败
- *     照旧抛 git() 原始错误；两问都成功也绝不放行，抛合并调用的原始错误。
+ *     失败点：问 toplevel，git 以非零退出答复（确定回答）→ 返回
+ *     {toplevel: null}（调用方抛它自己的"不是仓库"类别）；读不出（spawn 失败/
+ *     信号终止，第 249 批）→ 抛 DeliveryReadError（step topology）；
+ *     toplevel 不等于 normAbs(cwd) → 返回 {toplevel}，不再问后两项（调用方抛
+ *     它自己的路径不符类别）；toplevel 相符 → 依次 git() 问 `--absolute-git-dir`、
+ *     `--git-common-dir`，失败照旧抛 git() 原始错误；两问都成功也绝不放行，
+ *     抛合并调用的原始错误。
  *
  * 三个字段沿用 trim、normAbs 与相对 commonDir 的 resolve(cwd, …) 处理，不用
  * realpath 或另一套身份算法。
@@ -461,6 +592,7 @@ const TOPOLOGY_REV_PARSE_ARGS = Object.freeze([
  *   toplevel 已 normAbs；gitDir/commonDir 仅在合并读取成功时在场
  * @throws {DeliveryError} 退出 0 但形状不对；非零退出后逐条单问全成时抛
  *   合并调用的原始错误（非 DeliveryError）；后两问失败时抛 git() 原始错误
+ * @throws {DeliveryReadError} toplevel 单问读不出（git 进程本身失败）
  */
 function readWorktreeTopology(cwd, shapeErrorCode) {
   let out = null;
@@ -491,9 +623,21 @@ function readWorktreeTopology(cwd, shapeErrorCode) {
     );
   }
   // 非零退出：部分 stdout 一律不用；逐条单问只为判断失败点，后两问的产出不用。
-  const toplevelRaw = gitSafe(["rev-parse", "--show-toplevel"], { cwd });
-  if (toplevelRaw === null) return { toplevel: null };
-  const toplevel = normAbs(String(toplevelRaw).trim());
+  // 第 249 批：单问失败时先分清"git 给了确定回答（非零退出）"还是"读不出"
+  // （spawn 失败/被信号终止）——前者才是"不是仓库"，后者抛 DeliveryReadError，
+  // 让交付验证的事后核对重试而不是误判被改动。
+  const toplevelProbe = gitTry(["rev-parse", "--show-toplevel"], { cwd });
+  if (!toplevelProbe.ok) {
+    if (!gitAnswered(toplevelProbe.error)) {
+      throw new DeliveryReadError(
+        "topology",
+        `git could not read the worktree topology: ${errorSummary(toplevelProbe.error)}`,
+        toplevelProbe.error,
+      );
+    }
+    return { toplevel: null };
+  }
+  const toplevel = normAbs(String(toplevelProbe.value).trim());
   if (toplevel !== normAbs(cwd)) return { toplevel };
   git(["rev-parse", "--absolute-git-dir"], { cwd }); // 失败照旧抛 git() 原始错误
   git(["rev-parse", "--git-common-dir"], { cwd }); // 同上
@@ -629,7 +773,11 @@ export function isCanonicalCommitId(v) {
  * @param {string} input.repoRoot — authorized source repository root
  * @param {object} input.deliveryRef — committed DeliveryRef v1
  * @returns {{ deliveryCommit, baseCommit, changedFiles }}
- * @throws {DeliveryError} deliveryCode="artifact_mismatch" on any proof failure
+ * @throws {DeliveryError} deliveryCode="artifact_mismatch" on any proof failure.
+ *   The three rev-parse read failures (repoRoot topology / base / delivery) carry
+ *   a `readFailureStep` marker (第 249 批第 2 轮): review and other callers keep
+ *   the original behavior; only assertCommittedDeliveryRef treats them as
+ *   unreadable (Windows 上 128 也可能是临时读失败).
  */
 export function assertDeliveryCommitInRepository({ repoRoot, deliveryRef }) {
   if (!deliveryRef || typeof deliveryRef !== "object") {
@@ -659,30 +807,34 @@ export function assertDeliveryCommitInRepository({ repoRoot, deliveryRef }) {
   const delivery = deliveryRef.deliveryCommit;
   const expectedMessage = deliveryCommitMessage(deliveryRef.runId);
 
-  // 1. repoRoot must be a git repository.
-  const toplevelRaw = gitSafe(["rev-parse", "--show-toplevel"], { cwd });
-  if (toplevelRaw === null) {
-    throw new DeliveryError("artifact_mismatch", "repoRoot is not a git repository");
+  // 1. repoRoot must be a git repository. 第 249 批第 2 轮（opus FIX_FIRST）：
+  //    rev-parse 的读取失败不再用退出码区分——Windows 上文件被占用时 git 也
+  //    用 128 回答，与"真不是仓库"同码，一律先记成"读不出"标记；由
+  //    assertCommittedDeliveryRef 转成 DeliveryReadError（review 等既有调用方
+  //    仍看到原来的 DeliveryError/artifact_mismatch）。
+  const toplevelProbe = gitTry(["rev-parse", "--show-toplevel"], { cwd });
+  if (!toplevelProbe.ok) {
+    throw artifactMismatchFromRead("commit", "repoRoot is not a git repository", toplevelProbe.error);
   }
 
   // 2. Canonicalize base and delivery commits against EXACT objects (not HEAD).
   //    --end-of-options prevents option-like values; ^{commit} requires a commit.
-  const canonicalBaseRaw = gitSafe(
+  const canonicalBaseProbe = gitTry(
     ["rev-parse", "--verify", "--end-of-options", `${deliveryRef.baseCommit}^{commit}`],
     { cwd },
   );
-  if (canonicalBaseRaw === null) {
-    throw new DeliveryError("artifact_mismatch", "baseCommit does not resolve to a commit");
+  if (!canonicalBaseProbe.ok) {
+    throw artifactMismatchFromRead("commit", "baseCommit does not resolve to a commit", canonicalBaseProbe.error);
   }
-  const canonicalBase = String(canonicalBaseRaw).trim();
-  const canonicalDeliveryRaw = gitSafe(
+  const canonicalBase = String(canonicalBaseProbe.value).trim();
+  const canonicalDeliveryProbe = gitTry(
     ["rev-parse", "--verify", "--end-of-options", `${delivery}^{commit}`],
     { cwd },
   );
-  if (canonicalDeliveryRaw === null) {
-    throw new DeliveryError("artifact_mismatch", "deliveryCommit does not resolve to a commit");
+  if (!canonicalDeliveryProbe.ok) {
+    throw artifactMismatchFromRead("commit", "deliveryCommit does not resolve to a commit", canonicalDeliveryProbe.error);
   }
-  const canonicalDelivery = String(canonicalDeliveryRaw).trim();
+  const canonicalDelivery = String(canonicalDeliveryProbe.value).trim();
 
   // 2b. M11-3A closeout: the resolved canonical commit must equal the persisted
   //     literal exactly. A complete hex id resolves to itself; if it ever does
@@ -759,61 +911,178 @@ export function assertDeliveryCommitInRepository({ repoRoot, deliveryRef }) {
  *
  * Used by deliveryVerification.js before and after running verification commands.
  *
+ * 第 249 批（12-08 第 242a 批第 3 轮复验）：错误分两类，调用方据此区分
+ * "确定不一致"与"读不出"——
+ *   · DeliveryError(deliveryCode="artifact_mismatch"，带 failureStep)：git 读取
+ *     成功但结果与交付不符（HEAD/分支/工作树/toplevel/确实 detached）。照旧不
+ *     可复验的 artifact_mutated。
+ *   · DeliveryReadError（name="DeliveryReadError"，带 readStep）：git 进程本身
+ *     失败（spawn 失败/信号终止/超时/非零退出等无法解释为确定回答的读取答案）。
+ *     交付验证的事后核对先重试，三次都读不出时判执行/环境错误。
+ *
  * @param {object} deliveryRef — committed DeliveryRef v1
  * @returns {{ deliveryCommit, baseCommit, branch, worktreePath, changedFiles }}
- * @throws {DeliveryError} with deliveryCode="artifact_mismatch" on any proof failure
+ * @throws {DeliveryError} with deliveryCode="artifact_mismatch" on a definite
+ *   inconsistency (failureStep = topology / branch / commit / head / clean)
+ * @throws {DeliveryReadError} when a git read could not produce an answer
  */
 export function assertCommittedDeliveryRef(deliveryRef) {
   if (!deliveryRef || typeof deliveryRef !== "object") {
-    throw new DeliveryError("artifact_mismatch", "deliveryRef must be an object");
+    throw artifactMismatch("commit", "deliveryRef must be an object");
   }
   if (deliveryRef.schemaVersion !== 1 || deliveryRef.kind !== "git_commit") {
-    throw new DeliveryError("artifact_mismatch", "deliveryRef must be schemaVersion 1, kind git_commit");
+    throw artifactMismatch("commit", "deliveryRef must be schemaVersion 1, kind git_commit");
   }
   if (!isValidRunId(deliveryRef.runId)) {
-    throw new DeliveryError("artifact_mismatch", `invalid runId in deliveryRef: ${JSON.stringify(deliveryRef.runId)}`);
+    throw artifactMismatch("commit", `invalid runId in deliveryRef: ${JSON.stringify(deliveryRef.runId)}`);
   }
 
   const cwd = deliveryRef.worktreePath;
   const expectedBranch = `wao/${deliveryRef.runId}`;
+  const expectedFullBranch = `refs/heads/${expectedBranch}`;
 
   // 1+2. One merged topology read. Must be a git repository whose toplevel is
-  //    exactly worktreePath, and a linked worktree (not primary).
-  const topology = readWorktreeTopology(cwd, "artifact_mismatch");
+  //    exactly worktreePath, and a linked worktree (not primary). 读不出（git
+  //    进程本身失败）不得解释成"不是仓库"：统一转成带步骤的读不出错误。
+  let topology;
+  try {
+    topology = readWorktreeTopology(cwd, "artifact_mismatch");
+  } catch (err) {
+    if (err instanceof DeliveryError) {
+      err.failureStep ??= "topology";
+      throw err;
+    }
+    // 第 249 批第 3 轮（opus 备注 1）：拓扑读不出时先看工作树目录还在不在。
+    // 目录被删时 git 是 ENOENT 起不来（读不出形状），但这是确定不一致——
+    // 不该判成可复验的 execution_error 白占复验次数。
+    if (!worktreeDirectoryExists(cwd)) {
+      throw artifactMismatch("topology", "worktree directory no longer exists");
+    }
+    if (err instanceof DeliveryReadError) {
+      err.readStep ??= "topology";
+      throw err;
+    }
+    throw new DeliveryReadError(
+      "topology",
+      `git could not read the worktree topology: ${errorSummary(err)}`,
+      err,
+    );
+  }
   if (topology.toplevel === null) {
-    throw new DeliveryError("artifact_mismatch", `worktreePath is not a git repository: ${cwd}`);
+    if (!worktreeDirectoryExists(cwd)) {
+      throw artifactMismatch("topology", "worktree directory no longer exists");
+    }
+    // 第 249 批第 2 轮（opus FIX_FIRST）：Windows 上 .git 被占用/读不了时 git
+    // 同样以 128 回答"not a repository"，与工作树真的没了同码。`.git` 链接还在
+    // → 读不出（交给验证层重试）；真的不在了 → 确定不一致。readWorktreeTopology
+    // 本身不动，打包路径不受影响。
+    // 第 3 轮（opus 备注 2）：说明不下定论——也可能仓库真的坏了。
+    if (worktreeGitLinkExists(cwd)) {
+      throw new DeliveryReadError(
+        "topology",
+        "git could not read the worktree topology: not a repository, but <worktree>/.git exists; may be a transient lock or a damaged repository",
+      );
+    }
+    throw artifactMismatch("topology", "worktreePath is not a git repository");
   }
   if (topology.toplevel !== normAbs(cwd)) {
-    throw new DeliveryError("artifact_mismatch", "git toplevel does not match worktreePath");
+    throw artifactMismatch("topology", "git toplevel does not match worktreePath");
   }
   if (topology.gitDir === topology.commonDir) {
-    throw new DeliveryError("artifact_mismatch", "worktree is primary checkout, not linked");
+    throw artifactMismatch("topology", "worktree is primary checkout, not linked");
   }
 
-  // 3. Branch must be exactly wao/<runId>
-  const branchRaw = gitSafe(["symbolic-ref", "--short", "HEAD"], { cwd });
-  if (branchRaw === null) {
-    throw new DeliveryError("artifact_mismatch", "HEAD is detached");
-  }
-  if (branchRaw.trim() !== expectedBranch) {
-    throw new DeliveryError("artifact_mismatch", `HEAD on wrong branch: ${branchRaw.trim()} != ${expectedBranch}`);
+  // 3. Branch must be exactly wao/<runId>. 第 249 批第 3 轮（opus 备注 3）：
+  //    主路径与确认读取同一口径——用完整 ref 名比较，避开同名 tag 让
+  //    `symbolic-ref --short` 输出 heads/wao/<runId> 的歧义形状。
+  const branchProbe = gitTry(["symbolic-ref", "HEAD"], { cwd });
+  if (branchProbe.ok) {
+    const fullName = String(branchProbe.value).trim();
+    if (fullName !== expectedFullBranch) {
+      throw artifactMismatch("branch", `HEAD on wrong branch: ${fullName} != ${expectedFullBranch}`);
+    }
+  } else {
+    // symbolic-ref 读失败不等于 detached：用 rev-parse --symbolic-full-name HEAD
+    // 确认（输出 HEAD 才是真 detached），与主路径同一口径。
+    const confirmProbe = gitTry(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd });
+    if (!confirmProbe.ok) {
+      throw new DeliveryReadError(
+        "branch",
+        `git could not read the HEAD branch (symbolic-ref: ${errorSummary(branchProbe.error)}; rev-parse --symbolic-full-name: ${errorSummary(confirmProbe.error)})`,
+        confirmProbe.error ?? branchProbe.error,
+      );
+    }
+    const fullName = String(confirmProbe.value).trim();
+    if (fullName === "HEAD") {
+      throw artifactMismatch("branch", "HEAD is detached");
+    }
+    if (fullName !== expectedFullBranch) {
+      throw artifactMismatch("branch", `HEAD on wrong branch: ${fullName} != ${expectedFullBranch}`);
+    }
   }
 
   // 4. Exact commit proof via the shared kernel (runs against this worktree's
-  //    shared object database; uses explicit commit args, not HEAD).
-  const kernel = assertDeliveryCommitInRepository({ repoRoot: cwd, deliveryRef });
+  //    shared object database; uses explicit commit args, not HEAD). 内核的读
+  //    失败（非 DeliveryError，或带 readFailureStep 标记的三次 rev-parse 失败）
+  //    在这里统一转成带 commit 步骤的读不出错误。
+  let kernel;
+  try {
+    kernel = assertDeliveryCommitInRepository({ repoRoot: cwd, deliveryRef });
+  } catch (err) {
+    if (err instanceof DeliveryError) {
+      if (typeof err.readFailureStep === "string") {
+        // 第 249 批第 2 轮：Windows 上 128 也可能只是读不出。内核为 review 等
+        // 调用方保留原来的 DeliveryError 行为，验证这里把标记转成读不出。
+        throw new DeliveryReadError(
+          err.readFailureStep,
+          `${err.message}: ${errorSummary(err.cause)}`,
+          err,
+        );
+      }
+      err.failureStep ??= "commit";
+      throw err;
+    }
+    if (err instanceof DeliveryReadError) {
+      err.readStep ??= "commit";
+      throw err;
+    }
+    throw new DeliveryReadError(
+      "commit",
+      `git could not prove the delivery commit: ${errorSummary(err)}`,
+      err,
+    );
+  }
 
   // 5. HEAD must be exactly deliveryCommit (linked-worktree-specific: the
   //    kernel proved the commit object; here we prove the worktree IS at it).
-  const head = String(git(["rev-parse", "HEAD"], { cwd })).trim();
+  const headProbe = gitTry(["rev-parse", "HEAD"], { cwd });
+  if (!headProbe.ok) {
+    throw new DeliveryReadError(
+      "head",
+      `git could not read HEAD: ${errorSummary(headProbe.error)}`,
+      headProbe.error,
+    );
+  }
+  const head = String(headProbe.value).trim();
   if (head !== kernel.deliveryCommit) {
-    throw new DeliveryError("artifact_mismatch", `HEAD (${head}) != deliveryCommit (${kernel.deliveryCommit})`);
+    throw artifactMismatch("head", `HEAD (${head}) != deliveryCommit (${kernel.deliveryCommit})`);
   }
 
   // 6. Worktree must be clean (no non-ignored changes) — verification requirement.
-  const porcelain = String(git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd }));
+  const statusProbe = gitTry(
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    { cwd },
+  );
+  if (!statusProbe.ok) {
+    throw new DeliveryReadError(
+      "clean",
+      `git could not read the worktree status: ${errorSummary(statusProbe.error)}`,
+      statusProbe.error,
+    );
+  }
+  const porcelain = String(statusProbe.value);
   if (porcelain.trim().length > 0) {
-    throw new DeliveryError("artifact_mismatch", `worktree is dirty: ${parseNul(porcelain).join(", ")}`);
+    throw artifactMismatch("clean", `worktree is dirty: ${parseNul(porcelain).join(", ")}`);
   }
 
   return {

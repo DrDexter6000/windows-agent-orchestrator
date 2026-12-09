@@ -3,7 +3,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { NESTED_DISPATCH_ENV_MARKER as NESTED_WORKER_MARKER_ENV } from "./nestedDispatchGuard.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { assertCommittedDeliveryRef, DeliveryError } from "./delivery.js";
 // 安装根提示的 env 名（bin/wao.js → CLI 子进程）；验证环境剥离它时不另抄字符串。
 import { INSTALL_ROOT_ENV } from "./installRoot.js";
@@ -427,6 +427,7 @@ export async function verifyDelivery(deliveryRef, opts = {}) {
         return _failDelivery(deliveryRef, {
           setupCommands, commands, setupResults, results: [],
           failureCode: "artifact_mutated", failedPhase: "setup", failedCommandIndex: i,
+          failureDetail: r.failureDetail,
           verifiedCommit: deliveryRef.deliveryCommit, timeoutMs, isolation,
         });
       }
@@ -434,6 +435,7 @@ export async function verifyDelivery(deliveryRef, opts = {}) {
         return _failDelivery(deliveryRef, {
           setupCommands, commands, setupResults, results: [],
           failureCode: r.failureCode, failedPhase: "setup", failedCommandIndex: i,
+          failureDetail: r.failureDetail,
           verifiedCommit: deliveryRef.deliveryCommit, timeoutMs, isolation,
         });
       }
@@ -451,6 +453,7 @@ export async function verifyDelivery(deliveryRef, opts = {}) {
         return _failDelivery(deliveryRef, {
           setupCommands, commands, setupResults, results,
           failureCode: "artifact_mutated", failedPhase: "assertion", failedCommandIndex: i,
+          failureDetail: r.failureDetail,
           verifiedCommit: deliveryRef.deliveryCommit, timeoutMs, isolation,
         });
       }
@@ -458,6 +461,7 @@ export async function verifyDelivery(deliveryRef, opts = {}) {
         return _failDelivery(deliveryRef, {
           setupCommands, commands, setupResults, results,
           failureCode: r.failureCode, failedPhase: "assertion", failedCommandIndex: i,
+          failureDetail: r.failureDetail,
           verifiedCommit: deliveryRef.deliveryCommit, timeoutMs, isolation,
         });
       }
@@ -534,6 +538,106 @@ export function createCallerGate({ usesDefaultVerifier, identity = {}, env = pro
 const SETUP_CODES = { launch: "setup_environment_error", timeout: "setup_timeout", nonzero: "setup_failed" };
 const ASSERT_CODES = { launch: "execution_error", timeout: "command_timeout", nonzero: "command_failed" };
 
+// 第 249 批（12-08 第 242a 批第 3 轮复验）：事后核对遇到"读不出"（git 进程本身
+// 失败，而不是读出来与交付不一致）时的有界重试。Windows 上文件被占用/对象暂时
+// 打不开时 git 以 128 退出，和"真不是仓库/真不存在"同码，所以读失败比最初估计
+// 的常见；间隔放宽到 500ms / 1500ms（总等待约 2 秒），仍然不改变验证语义。
+const ARTIFACT_RECHECK_RETRY_DELAYS_MS = Object.freeze([500, 1500]);
+// verification.failureDetail 的持久化上限（字符）：简短、单行、可诊断。
+const FAILURE_DETAIL_MAX_CHARS = 200;
+
+/**
+ * 第 249 批：一次事后核对的结果分类，严格区分两类失败。
+ *   - ok：核对通过；
+ *   - mismatch：git 读取成功但结果与交付不一致（确定不一致）→ 仍判
+ *     artifact_mutated；
+ *   - unreadable：git 进程本身失败（读不出；异常不是比较抛出的 DeliveryError）
+ *     → 先重试，三次都读不出判执行/环境错误（命令自己已失败时保留命令码）。
+ * @param {object} deliveryRef
+ * @returns {{kind:"ok"}|{kind:"mismatch",step:string,detail:string}|{kind:"unreadable",step:string,detail:string}}
+ */
+function _probeCommittedDeliveryRef(deliveryRef) {
+  try {
+    assertCommittedDeliveryRef(deliveryRef);
+    return { kind: "ok" };
+  } catch (err) {
+    if (err instanceof DeliveryError) {
+      return {
+        kind: "mismatch",
+        step: typeof err.failureStep === "string" ? err.failureStep : "commit",
+        detail: _sanitizeFailureDetail(_errorSummary(err), deliveryRef?.worktreePath),
+      };
+    }
+    return {
+      kind: "unreadable",
+      step: typeof err?.readStep === "string" ? err.readStep : "git",
+      detail: _sanitizeFailureDetail(_errorSummary(err), deliveryRef?.worktreePath),
+    };
+  }
+}
+
+/**
+ * 第 249 批：带重试的事后核对。读不出时按固定小间隔重试（最多 2 次）；只要
+ * 有一次读成功，就按读到的结果（ok / mismatch）判定；三次都读不出返回
+ * unreadable 及其尝试次数。
+ * @param {object} deliveryRef
+ */
+async function _recheckCommittedDeliveryRef(deliveryRef) {
+  const maxAttempts = ARTIFACT_RECHECK_RETRY_DELAYS_MS.length + 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const probe = _probeCommittedDeliveryRef(deliveryRef);
+    if (probe.kind !== "unreadable" || attempt === maxAttempts) {
+      return { ...probe, attempts: attempt };
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, ARTIFACT_RECHECK_RETRY_DELAYS_MS[attempt - 1]);
+    });
+  }
+  // 不可达（循环必返回）；保持返回形状完整。
+  return { kind: "unreadable", step: "git", detail: "artifact check unreadable", attempts: maxAttempts };
+}
+
+/** 单行错误摘要。只用于诊断；不写环境变量、不写凭据。 */
+function _errorSummary(error) {
+  const raw = error && typeof error.message === "string" ? error.message : String(error);
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * 第 249 批第 2 轮：failureDetail 不带绝对路径。把 worktree 路径的各种形态
+ * （原样 / 正斜杠 / 反斜杠 / resolve 后）替换成 `<worktree>` 占位。
+ * @param {string} text
+ * @param {unknown} worktreePath
+ * @returns {string}
+ */
+function _sanitizeFailureDetail(text, worktreePath) {
+  if (typeof worktreePath !== "string" || worktreePath.length === 0) return text;
+  const resolved = resolve(worktreePath);
+  const variants = [...new Set([
+    worktreePath,
+    worktreePath.replace(/\\/g, "/"),
+    worktreePath.replace(/\//g, "\\"),
+    resolved,
+    resolved.replace(/\\/g, "/"),
+  ])].filter((variant) => variant.length > 0).sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const variant of variants) {
+    out = out.split(variant).join("<worktree>");
+  }
+  return out;
+}
+
+/** 写进 verification.failureDetail 的有界单行说明：哪一步 + 具体不一致或读失败摘要。 */
+function _failureDetailOf(probe) {
+  const text = (probe.kind === "mismatch"
+    ? `artifact mismatch at ${probe.step}: ${probe.detail}`
+    : `artifact check unreadable at ${probe.step} after ${probe.attempts} attempts: ${probe.detail}`)
+    .replace(/\s+/g, " ").trim();
+  return text.length <= FAILURE_DETAIL_MAX_CHARS
+    ? text
+    : `${text.slice(0, FAILURE_DETAIL_MAX_CHARS - 1)}…`;
+}
+
 /**
  * Run one verification command (setup or assertion) with per-attempt temp
  * isolation, then re-prove the exact delivery commit / tracked artifacts.
@@ -546,7 +650,8 @@ const ASSERT_CODES = { launch: "execution_error", timeout: "command_timeout", no
  * @param {{fullyHeld: boolean}} isolation — shared flag flipped false on degradation
  * @param {{launch:string,timeout:string,nonzero:string}} codes — phase failure codes
  * @param {boolean} [gateHeld=false] — 持闸标记，透传给 attempt env 注入（env 第一跳）
- * @returns {Promise<{outcome:"ok"|"mutated"|"failed", failureCode?:string, result:object}>}
+ * @returns {Promise<{outcome:"ok"|"mutated"|"failed", failureCode?:string,
+ *   failureDetail?:string, result:object}>}
  */
 async function _runOneCommand(runCommand, command, cwd, timeoutMs, deliveryRef, isolation, codes, gateHeld = false) {
   const attempt = await prepareAttemptEnv(gateHeld);
@@ -559,15 +664,33 @@ async function _runOneCommand(runCommand, command, cwd, timeoutMs, deliveryRef, 
   }
 
   // CTO RED #2 fix: re-run exact proof after EVERY command outcome (exit 0,
-  // non-zero, timeout, launch-error). If the proof fails, the artifact was
-  // mutated — artifact_mutated takes priority over the command's own code.
-  let mutated = false;
-  try {
-    assertCommittedDeliveryRef(deliveryRef);
-  } catch {
-    mutated = true;
+  // non-zero, timeout, launch-error). 第 249 批：确定不一致照旧 artifact_mutated
+  // （优先于命令自己的码）；"读不出"先重试，三次都读不出时——
+  //   · 命令自己成功（exit 0）→ 环境类码（assertion=execution_error /
+  //     setup=setup_environment_error，都在可复验闭集里）；
+  //   · 命令自己已失败（非零/超时/起不来）→ 保留它自己的码，别让"执行错误"
+  //     盖掉 command_failed/command_timeout（MCP 摘要里 exitCode=1 + 执行错误
+  //     会把主控误导向环境问题）；failureDetail 仍写明核对读不出。
+  // 两种都不判不可复验的 artifact_mutated。
+  const proof = await _recheckCommittedDeliveryRef(deliveryRef);
+  if (proof.kind === "mismatch") {
+    return { outcome: "mutated", failureDetail: _failureDetailOf(proof), result };
   }
-  if (mutated) return { outcome: "mutated", result };
+  if (proof.kind === "unreadable") {
+    const commandFailureCode = result.launchError
+      ? codes.launch
+      : result.timedOut
+        ? codes.timeout
+        : result.exitCode !== 0
+          ? codes.nonzero
+          : codes.launch;
+    return {
+      outcome: "failed",
+      failureCode: commandFailureCode,
+      failureDetail: _failureDetailOf(proof),
+      result,
+    };
+  }
 
   // Artifact intact — classify the command's own outcome into the phase codes.
   if (result.launchError) return { outcome: "failed", failureCode: codes.launch, result };
@@ -594,6 +717,11 @@ function _failDelivery(originalRef, f) {
     failureCode: f.failureCode,
     failedPhase: f.failedPhase,
     failedCommandIndex: f.failedCommandIndex,
+    // 第 249 批：事后核对失败的有界单行原因（哪一步 + 确定不一致内容或 git
+    // 读失败摘要）。只在 artifact 核对失败时出现；命令自身的失败不带该字段。
+    ...(typeof f.failureDetail === "string" && f.failureDetail.length > 0
+      ? { failureDetail: f.failureDetail }
+      : {}),
     environment: _envFacts(f.isolation.fullyHeld),
   });
   return { delivery, outcome: "failed", failureCode: f.failureCode };

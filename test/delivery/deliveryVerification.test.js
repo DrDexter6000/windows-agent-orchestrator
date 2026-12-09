@@ -410,14 +410,17 @@ test("3B-11: wrong branch/detached/primary checkout -> artifact_mismatch, zero c
   }
 });
 
-test("3B-12: forged parent/baseCommit -> artifact_mismatch", async () => {
+test("3B-12: forged parent/baseCommit -> refuses before commands (mismatch or read-unconfirmed)", async () => {
   const { ref } = await sharedOkRef();
   let commandCount = 0;
-  // Forge baseCommit
+  // Forge baseCommit. 第 249 批第 2 轮（opus FIX_FIRST）：commit 内核的
+  // rev-parse 失败一律先当"读不出"（Windows 上临时占用同样是 128，与"对象真
+  // 不存在"同码），所以执行前核对抛 DeliveryReadError（不保证是 artifact_mismatch）；
+  // 本测试钉住的原始意图不变：伪造的 base 绝不能通过核验、且零命令执行。
   const forged = { ...ref, baseCommit: "0".repeat(40) };
   await assert.rejects(
     () => verifyDelivery(forged, { runCommand: async () => { commandCount++; return { exitCode: 0, stdoutBytes: 0, stderrBytes: 0, durationMs: 0, timedOut: false, signal: null }; } }),
-    (err) => err.deliveryCode === "artifact_mismatch",
+    (err) => err.deliveryCode === "artifact_mismatch" || err.name === "DeliveryReadError",
   );
   assert.equal(commandCount, 0, "zero commands on forged base");
 });
@@ -1411,6 +1414,434 @@ test("ID-B5: legal identity fields with boundary whitespace remain accepted (Str
   }
 });
 
+
+// =====================================================================
+// 第 249 批：事后核对要分清"读不出"与"被改动"（12-08 第 242a 批第 3 轮复验）
+//
+// 现场：第 14 条命令退出 0，事后核对时 git 读临时失败了一次（机器被卡在 4 个
+// 小核上），旧实现用 `catch {}` 把任何异常一律记成 artifact_mutated——按规矩该
+// 结果之后不许再复验。合同分两类：
+//   · 确定不一致（git 读成功，但 HEAD/分支/工作树/toplevel/确实 detached 与交付
+//     不符）→ 照旧 artifact_mutated；
+//   · 读不出（git 进程本身失败）→ 先重试（≤2 次，间隔一小段），任何一次读成功
+//     就按读到的结果判定；三次都读不出 → execution_error（assertion）/
+//     setup_environment_error（setup）。不新增失败码。
+// 第 2 轮（opus 审查 FIX_FIRST）：Windows 上"退出码 128"不等于确定回答——
+// 文件被占用、对象暂时打不开、.git 读不了时 git 同样以 128 退出。因此读失败
+// 注入必须同时覆盖"无退出码"（git 起不来）和"status: 128"（真实 Windows 形态）。
+// =====================================================================
+
+const OK_COMMAND_RESULT = Object.freeze({
+  exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdoutBytes: 0, stderrBytes: 0,
+});
+
+/** 注入 git 读失败的窄 mock。只在 runCommand 里 arm() 之后生效——执行前核对仍走
+ *  真实 Git；未命中的调用一律委托真实 execFileSync。调用方 finally 必须 restore()。
+ *
+ *  target（命中哪些 git 读取）：
+ *    "topology-merged" —— 合并拓扑查询（每次核对尝试的第一次读取；一次注入 =
+ *                         一次尝试读不出）
+ *    "topology"        —— 所有 rev-parse --show-toplevel（合并查询与单问都失败，
+ *                         模拟 Windows 上单问 toplevel 也返回 128 的形态）
+ *    "symbolic-ref"    —— symbolic-ref --short HEAD
+ *    "commit-resolve"  —— 指定 commit 的 rev-parse --verify <commit>^{commit}
+ *  shape（"读不出"的错误形状）：
+ *    "spawn"    —— 无 status（git 根本起不来：ENOENT/EAGAIN）
+ *    "exit128"  —— status: 128（Windows 文件被占用/对象暂时打不开时 git 的真实
+ *                  退出码，与"真不是仓库/对象真不存在"完全相同——也必须当读不出）
+ */
+function installInjectedGitReadFailure() {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const state = {
+    armed: false, failuresLeft: 0, hits: 0, target: "topology-merged", shape: "spawn", commit: null,
+  };
+  const matchesTarget = (args) => {
+    if (!Array.isArray(args)) return false;
+    switch (state.target) {
+      case "topology-merged":
+        return args[0] === "rev-parse" && args.includes("--show-toplevel") && args.includes("--git-common-dir");
+      case "topology":
+        return args[0] === "rev-parse" && args.includes("--show-toplevel");
+      case "symbolic-ref":
+        return args[0] === "symbolic-ref";
+      case "commit-resolve":
+        return args[0] === "rev-parse" && args.includes("--verify")
+          && typeof state.commit === "string" && args.includes(`${state.commit}^{commit}`);
+      default:
+        return false;
+    }
+  };
+  const makeReadFailure = (args) => {
+    if (state.shape === "exit128") {
+      const err = new Error(`Command failed: git ${args.join(" ")}`);
+      err.status = 128;
+      err.signal = null;
+      return err;
+    }
+    const err = new Error("spawn git EAGAIN (injected read failure)");
+    err.code = "EAGAIN";
+    err.syscall = "spawn git";
+    return err;
+  };
+  childProcess.execFileSync = (cmd, args, opts) => {
+    if (cmd === "git" && state.armed && state.failuresLeft > 0 && matchesTarget(args)) {
+      state.failuresLeft -= 1;
+      state.hits += 1;
+      throw makeReadFailure(args);
+    }
+    return realExecFileSync(cmd, args, opts);
+  };
+  syncBuiltinESMExports();
+  return {
+    state,
+    arm({ target = "topology-merged", failures = 0, shape = "spawn", commit = null } = {}) {
+      state.armed = true;
+      state.target = target;
+      state.failuresLeft = failures;
+      state.shape = shape;
+      state.commit = commit;
+    },
+    restore() {
+      childProcess.execFileSync = realExecFileSync;
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+test("B249-01: post-check git read fails once then succeeds -> command stays ok (retry, not mutation)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-01-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ failures: 1 });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 1, "注入的读失败必须真的发生（否则本测试什么都没证明）");
+    assert.equal(result.outcome, "passed", "第一次读失败、第二次读成功且一致 → 该命令 ok");
+    assert.equal(result.delivery.verification.status, "passed");
+    assert.equal(result.delivery.verification.results[0].exitCode, 0);
+    assert.equal(result.delivery.verification.failureDetail, undefined,
+      "读成功后不得留下失败说明");
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-02: three unreadable post-checks -> execution_error with failureDetail (NOT artifact_mutated)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-02-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ failures: 3 });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 3, "三次事后核对都必须真的读失败（含两次重试）");
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "execution_error",
+      "三次都读不出是执行错误，不是被改动（artifact_mutated 不可复验）");
+    assert.notEqual(result.failureCode, "artifact_mutated");
+    const verification = result.delivery.verification;
+    assert.equal(verification.status, "failed");
+    assert.equal(typeof verification.failureDetail, "string", "失败原因必须落在结果里");
+    assert.ok(verification.failureDetail.length <= 200, "failureDetail 截断到 200 字符以内");
+    assert.match(verification.failureDetail, /unreadable/i);
+    assert.match(verification.failureDetail, /topology|branch|commit|head|clean/,
+      "必须说明失败在哪一步");
+    assert.match(verification.failureDetail, /EAGAIN|read failure/i,
+      "必须带 git 报错摘要");
+    assert.doesNotMatch(verification.failureDetail, /artifact_mutated/i);
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-03: read succeeds but HEAD moved -> artifact_mutated with failureDetail", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-03-");
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async (cmd, cwd) => {
+        execFileSync("git", ["reset", "--hard", baseCommit], { cwd, stdio: "ignore" });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "artifact_mutated",
+      "读成功但 HEAD 不是交付提交 → 确定不一致，照旧 artifact_mutated");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string", "确定不一致也要写原因");
+    assert.ok(detail.length <= 200);
+    assert.match(detail, /head/i, "说明失败在 head 这一步");
+    assert.match(detail, /mismatch/i);
+    assert.match(detail, /HEAD \(/i, "带具体不一致内容");
+  } finally {
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-04: symbolic-ref read fails but confirmation shows attached -> not mutated", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-04-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ target: "symbolic-ref", failures: 1 });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 1, "symbolic-ref 读失败必须真的发生");
+    assert.equal(result.outcome, "passed",
+      "symbolic-ref 读失败但确认读取显示已附着分支 → 不判 mutated");
+    assert.equal(result.delivery.verification.status, "passed");
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-05: topology exit-128 read fails twice then succeeds -> passed (not mutated)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-05-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        // 一次失败尝试消耗两次读取（合并查询 + 单问 toplevel 都返回 128），
+        // 两次失败尝试 = 4 次读取；第三次尝试走真实 git。
+        mock.arm({ target: "topology", shape: "exit128", failures: 4 });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 4, "两次失败尝试各消耗合并查询 + 单问（共 4 次读取）");
+    assert.equal(result.outcome, "passed",
+      "退出码 128 的临时读失败两次后成功 → 该命令 ok（不是 artifact_mutated）");
+    assert.equal(result.delivery.verification.status, "passed");
+    assert.equal(result.delivery.verification.failureDetail, undefined);
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-06: topology exit-128 always unreadable -> execution_error with path-free failureDetail", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-06-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ target: "topology", shape: "exit128", failures: 100 });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 6, "三次尝试各消耗合并查询 + 单问（共 6 次读取）");
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "execution_error",
+      "退出码 128 也可能是读不出：三次都读不出 → 可复验的执行错误");
+    assert.notEqual(result.failureCode, "artifact_mutated");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string");
+    assert.ok(detail.length <= 200);
+    assert.match(detail, /unreadable/i);
+    assert.match(detail, /topology/i, "说明失败在 topology 这一步");
+    assert.match(detail, /<worktree>/, "路径替换为 <worktree> 占位");
+    assert.match(detail, /may be a transient lock or a damaged repository/i,
+      "读不出的原因不下定论（也可能是仓库真坏了）");
+    assert.doesNotMatch(detail, /transient read failure/i);
+    assert.ok(!detail.includes(wtPath), "failureDetail 不得带出绝对 worktree 路径");
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-07: worktree .git really deleted -> still artifact_mutated (definite mismatch)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-07-");
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async (cmd, cwd) => {
+        await rm(join(cwd, ".git"), { force: true });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "artifact_mutated",
+      ".git 真的没了是确定不一致，不是读不出");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string");
+    assert.doesNotMatch(detail, /unreadable/i);
+    assert.match(detail, /mismatch/i);
+    assert.match(detail, /toplevel|not a git repository/i, "说明哪一步确定不一致");
+    assert.ok(!detail.includes(wtPath), "failureDetail 不得带出绝对 worktree 路径");
+  } finally {
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-08: commit rev-parse exit-128 fails twice then succeeds -> passed (not mutated)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-08-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ target: "commit-resolve", shape: "exit128", failures: 2, commit: baseCommit });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 2, "两次失败尝试各打一次 baseCommit 解析");
+    assert.equal(result.outcome, "passed",
+      "commit 内核 rev-parse 的 128 也是读不出：重试成功 → 该命令 ok");
+    assert.equal(result.delivery.verification.failureDetail, undefined);
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-09: commit rev-parse exit-128 always unreadable -> execution_error (NOT artifact_mutated)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-09-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ target: "commit-resolve", shape: "exit128", failures: 3, commit: ref.deliveryCommit });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(mock.state.hits, 3, "三次尝试各打一次 deliveryCommit 解析");
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "execution_error",
+      "commit 内核读不出的 128 不得记 artifact_mutated");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string");
+    assert.match(detail, /unreadable/i);
+    assert.match(detail, /commit/i);
+    assert.match(detail, /exit 128/i, "读失败摘要带退出码");
+    assert.ok(!detail.includes(wtPath));
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-10: command itself failed + post-check unreadable -> keeps command_failed (not execution_error)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-10-");
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo fail"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => {
+        mock.arm({ failures: 3 });
+        return { ...OK_COMMAND_RESULT, exitCode: 1 };
+      },
+    });
+    assert.equal(mock.state.hits, 3, "三次事后核对都读不出");
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "command_failed",
+      "命令自己已失败时保留它自己的码，不被 execution_error 盖掉");
+    assert.equal(result.delivery.verification.failedPhase, "assertion");
+    assert.equal(result.delivery.verification.results[0].exitCode, 1);
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string");
+    assert.match(detail, /unreadable/i, "failureDetail 仍写明核对读不出");
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-11: symbolic-ref fails with a same-name tag present -> symbolic-full-name confirmation, not mutated", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-11-");
+  const tagName = BRANCH; // 与分支同名：--abbrev-ref / symbolic-ref --short 都会给出歧义形状 heads/wao/<runId>
+  const mock = installInjectedGitReadFailure();
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    try { gitRun(["tag", "-d", tagName], repo); } catch { /* 不存在即可 */ }
+    gitRun(["tag", tagName], wtPath);
+    // 执行前核对与事后核对各读一次 symbolic-ref，两次都注入读失败；
+    // 确认读取改用 rev-parse --symbolic-full-name HEAD（输出 refs/heads/...）。
+    mock.arm({ target: "symbolic-ref", failures: 2 });
+    const result = await verifyDelivery(ref, { runCommand: async () => ({ ...OK_COMMAND_RESULT }) });
+    assert.equal(mock.state.hits, 2, "执行前 + 事后两次 symbolic-ref 读失败都必须发生");
+    assert.equal(result.outcome, "passed",
+      "同名 tag 不得把已附着分支误判成分支不对（确认读取用 symbolic-full-name）");
+  } finally {
+    mock.restore();
+    try { gitRun(["tag", "-d", tagName], repo); } catch { /* best effort */ }
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-12: command deletes the whole worktree directory -> artifact_mutated (not unreadable)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-12-");
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo rm"] });
+    const result = await verifyDelivery(ref, {
+      runCommand: async (cmd, cwd) => {
+        await rm(cwd, { recursive: true, force: true });
+        return { ...OK_COMMAND_RESULT };
+      },
+    });
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "artifact_mutated",
+      "工作树目录没了是确定不一致，不该判成可复验的 execution_error");
+    assert.notEqual(result.failureCode, "execution_error");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string");
+    assert.match(detail, /directory/i, "说明工作树目录已不存在");
+    assert.ok(!detail.includes(wtPath), "failureDetail 不得带出绝对 worktree 路径");
+  } finally {
+    await cleanupDir(repo);
+  }
+});
+
+test("B249-13: same-name tag present, normal delivery -> passed (main branch read uses full ref)", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-ver-b249-13-");
+  const tagName = BRANCH; // 与分支同名：symbolic-ref --short 会输出 heads/wao/<runId>
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, { verificationCommands: ["echo ok"] });
+    try { gitRun(["tag", "-d", tagName], repo); } catch { /* 不存在即可 */ }
+    gitRun(["tag", tagName], wtPath);
+    // 不注入任何读失败：主路径的 symbolic-ref（不带 --short）必须直接和
+    // refs/heads/wao/<runId> 比较，同名 tag 不得让正常交付被判成"分支不对"。
+    const result = await verifyDelivery(ref, {
+      runCommand: async () => ({ ...OK_COMMAND_RESULT }),
+    });
+    assert.equal(result.outcome, "passed",
+      "同名 tag 不得让主路径的分支读取产生歧义并误判正常交付");
+    assert.equal(result.delivery.verification.status, "passed");
+  } finally {
+    try { gitRun(["tag", "-d", tagName], repo); } catch { /* best effort */ }
+    await cleanupDir(repo);
+  }
+});
 
 // =====================================================================
 // TD-230（2026-10-08）：verifier 环境确定性钉——部署级认证门禁与 worker 血统

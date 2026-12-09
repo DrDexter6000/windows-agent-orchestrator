@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { packageDelivery, prepareDeliveryRequest } from "../../src/delivery.js";
@@ -523,6 +524,118 @@ test("M126-20: input DeliveryRef is not mutated by verifyDelivery (setup path)",
     await verifyDelivery(ref);
     assert.deepEqual(ref, snap, "input ref must not be mutated");
   } finally {
+    await cleanupDir(repo);
+  }
+});
+
+// =====================================================================
+// 第 249 批：setup 阶段事后核对"读不出"（12-08 第 242a 批第 3 轮复验）
+//
+// setup 阶段的事后核对读不出（git 进程本身失败，非确定不一致）时，重试 2 次
+// 仍读不出 → setup_environment_error（可复验闭集里的码），不是不可复验的
+// artifact_mutated；assertions 不执行；原因进 verification.failureDetail。
+// =====================================================================
+
+/** 注入"git 进程本身失败"的窄 mock（spawn 失败形状：无 status）。runCommand
+ *  里 arm() 之后生效；只打每次事后核对的第一次读取（合并拓扑查询），一次
+ *  注入 = 一次核对尝试读不出；未命中的调用走真实 git。finally 必须 restore()。 */
+function installInjectedGitReadFailure() {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const realExecFileSync = childProcess.execFileSync;
+  const state = { armed: false, failuresLeft: 0, hits: 0 };
+  const isMergedTopologyRead = (args) => Array.isArray(args)
+    && args[0] === "rev-parse"
+    && args.includes("--show-toplevel")
+    && args.includes("--git-common-dir");
+  childProcess.execFileSync = (cmd, args, opts) => {
+    if (cmd === "git" && state.armed && state.failuresLeft > 0 && isMergedTopologyRead(args)) {
+      state.failuresLeft -= 1;
+      state.hits += 1;
+      const err = new Error("spawn git EAGAIN (injected read failure)");
+      err.code = "EAGAIN";
+      err.syscall = "spawn git";
+      throw err;
+    }
+    return realExecFileSync(cmd, args, opts);
+  };
+  syncBuiltinESMExports();
+  return {
+    state,
+    arm(failures) {
+      state.armed = true;
+      state.failuresLeft = failures;
+    },
+    restore() {
+      childProcess.execFileSync = realExecFileSync;
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+test("M126-B249: three unreadable post-setup checks → setup_environment_error, assertions never run", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-m126-b249-");
+  const mock = installInjectedGitReadFailure();
+  const calls = [];
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, {
+      verificationSetupCommands: ["setup-one"],
+      verificationCommands: ["assert-one"],
+    });
+    const result = await verifyDelivery(ref, {
+      runCommand: async (command) => {
+        if (command === "setup-one") mock.arm(3);
+        calls.push(command);
+        return { exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdoutBytes: 0, stderrBytes: 0 };
+      },
+    });
+    assert.deepEqual(calls, ["setup-one"], "setup 事后核对读不出 → assertions 不执行");
+    assert.equal(mock.state.hits, 3, "三次事后核对都必须真的读失败（含两次重试）");
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "setup_environment_error",
+      "setup 阶段读不出属环境错误，不是 artifact_mutated");
+    assert.equal(result.delivery.verification.failedPhase, "setup");
+    const detail = result.delivery.verification.failureDetail;
+    assert.equal(typeof detail, "string", "失败原因必须落在结果里");
+    assert.ok(detail.length <= 200);
+    assert.match(detail, /unreadable/i);
+    assert.match(detail, /topology|branch|commit|head|clean/);
+  } finally {
+    mock.restore();
+    await cleanupDir(repo);
+  }
+});
+
+test("M126-B249-2: setup command itself failed + unreadable post-check → keeps setup_failed", async () => {
+  const { repo, baseCommit, wtPath } = await makeRepoWithWorktree("wao-m126-b249b-");
+  const mock = installInjectedGitReadFailure();
+  const calls = [];
+  try {
+    await writeFile(join(wtPath, "src", "a.js"), "modified\n");
+    const ref = makeDeliveryRef(wtPath, baseCommit, {
+      verificationSetupCommands: ["setup-one"],
+      verificationCommands: ["assert-one"],
+    });
+    const result = await verifyDelivery(ref, {
+      runCommand: async (command) => {
+        if (command === "setup-one") mock.arm(3);
+        calls.push(command);
+        return { exitCode: 7, signal: null, timedOut: false, durationMs: 1, stdoutBytes: 0, stderrBytes: 0 };
+      },
+    });
+    assert.deepEqual(calls, ["setup-one"], "assertions 不执行");
+    assert.equal(mock.state.hits, 3);
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.failureCode, "setup_failed",
+      "setup 命令自己已失败时保留它自己的码，不被 setup_environment_error 盖掉");
+    assert.equal(result.delivery.verification.failedPhase, "setup");
+    assert.equal(result.delivery.verification.results.length, 0, "setup 失败时 results 为空");
+    assert.equal(result.delivery.verification.setupResults[0].exitCode, 7);
+    assert.match(result.delivery.verification.failureDetail, /unreadable/i,
+      "failureDetail 仍写明核对读不出");
+  } finally {
+    mock.restore();
     await cleanupDir(repo);
   }
 });

@@ -176,7 +176,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.delivery_verification_failed",
-    description: "delivery 验证失败，含 failureCode。事件内 DeliveryRef 的 `verification.results`（与 `setupResults`）每个命令结果带 `stdoutTail`/`stderrTail` 字段：仅非成功结果（非零退出/超时/launch error）携带内容，各保留尾部 ≤8192 字节原始输出加截断标记 `…[truncated N bytes]`（N 为丢弃字节数）；成功结果恒为空串（绿输出只计数不落体）。内容是仓内生成的子进程测试输出，随整包走 transcript append 的 exact-secret 脱敏（字面凭据值改写为 `[REDACTED:NAME]`）；MCP `run_delivery` 的 `verificationFailureSummary` 只含纯标量键，不带尾内容，要看尾内容就读 transcript。",
+    description: "delivery 验证失败，含 failureCode。事后核对（每条命令后的交付证明）失败时另携 `verification.failureDetail`：≤200 字符单行说明，写明失败步骤（topology/branch/commit/head/clean）与确定不一致的具体内容或 git 读失败摘要（有退出码则带 `(exit N)`）；读不出（git 进程本身失败，Windows 上 128 也可能是文件占用）先重试，三次仍读不出时命令自身成功记 execution_error/setup_environment_error、命令自身已失败则保留其 failureCode，绝不记 artifact_mutated；说明不写环境变量与凭据，worktree 绝对路径写成 `<worktree>`。事件内 DeliveryRef 的 `verification.results`（与 `setupResults`）每个命令结果带 `stdoutTail`/`stderrTail` 字段：仅非成功结果（非零退出/超时/launch error）携带内容，各保留尾部 ≤8192 字节原始输出加截断标记 `…[truncated N bytes]`（N 为丢弃字节数）；成功结果恒为空串（绿输出只计数不落体）。内容是仓内生成的子进程测试输出，随整包走 transcript append 的 exact-secret 脱敏（字面凭据值改写为 `[REDACTED:NAME]`）；MCP `run_delivery` 的 `verificationFailureSummary` 只含纯标量键，不带尾内容，要看尾内容就读 transcript。",
   },
   {
     type: "run.delivery_verification_unavailable",
@@ -208,7 +208,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.delivery_reverification_failed",
-    description: "reverify 链 outcome：failed（每链恰一条，按 transcript 顺序绑定其所属请求；failureCode ∈ REVERIFY_FAILURE_CODES 闭集：command_failed/command_timeout/execution_error/setup_failed/setup_timeout/setup_environment_error/artifact_mutated。除 artifact_mutated 外的六个码使失败的第一条链具备开第二条链（attempt 2）的资格）。",
+    description: "reverify 链 outcome：failed（每链恰一条，按 transcript 顺序绑定其所属请求；failureCode ∈ REVERIFY_FAILURE_CODES 闭集：command_failed/command_timeout/execution_error/setup_failed/setup_timeout/setup_environment_error/artifact_mutated。除 artifact_mutated 外的六个码使失败的第一条链具备开第二条链（attempt 2）的资格；载荷内 DeliveryRef 的验证结果可携 `verification.failureDetail`，语义同 run.delivery_verification_failed 的有界单行说明）。",
   },
   {
     type: "run.delivery_reverification_unavailable",
