@@ -259,3 +259,114 @@ test("M12-21: completed-empty transcript via real getRunDiagnosis → no_effect/
     cleanupDir(dir);
   }
 });
+
+// ---------------------------------------------------------------------
+// 第 254 批：只读运行建不出隔离工作树是具名拒绝——真实转录过一遍共享只读服务，
+// 结论是 category=unknown + code=read_only_worktree_required + 一句说明与出路，
+// 不再落到没有证据的空 unknown；调用仍严格只读（字节不变）。
+// ---------------------------------------------------------------------
+
+test("b254: read_only_worktree_required transcript via real getRunDiagnosis → named code + next step, bytes unchanged", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-diag-ro-"));
+  try {
+    const runId = "run_b254_ro";
+    const runDir = join(dir, "runs");
+    writeTranscript(runDir, runId, [
+      jl({ type: "run.started", runId, agentId: "coder_hq", backend: "backgroundRunner", ts: "2026-12-10T00:00:00.000Z" }),
+      jl({ type: "run.state_change", runId, agentId: "coder_hq", from: null, to: "pending", reason: "created", ts: "2026-12-10T00:00:00.100Z" }),
+      jl({
+        type: "run.error", runId, agentId: "coder_hq", phase: "start",
+        error: "readOnly mode requires an isolated worktree, but worktree creation failed (read_only_worktree_required); refusing the source-checkout fallback",
+        reasonCode: "read_only_worktree_required",
+        ts: "2026-12-10T00:00:00.200Z",
+      }),
+      jl({ type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "startup_error", ts: "2026-12-10T00:00:00.300Z" }),
+    ].join(""));
+    const path = join(runDir, `${runId}.jsonl`);
+    const before = readFileSync(path, "utf8");
+
+    const result = await getRunDiagnosis({ runId, runDir });
+
+    assert.equal(result.state, "failed");
+    assert.equal(result.terminal, true);
+    assert.equal(result.category, "unknown", "类别沿用既有闭集");
+    assert.equal(result.code, "read_only_worktree_required", "具名结论经共享服务透出");
+    assert.equal(result.evidence.length, 1);
+    assert.match(result.evidence[0].fact, /隔离工作树建不出来/);
+    assert.match(result.evidence[0].fact, /--cwd/);
+
+    const after = readFileSync(path, "utf8");
+    assert.equal(after, before, "transcript bytes unchanged by getRunDiagnosis");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------
+// 第 254 批续修 1：改版前的 runner 只有固定报错文本（没有 reasonCode）——
+// 共享只读服务按 WAO 自己写死的整句报错照样给出具名结论（旧转录不再报 unknown）。
+// ---------------------------------------------------------------------
+
+test("b254 续修 1: legacy read_only_worktree_required text via real getRunDiagnosis → named code (no reasonCode field)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-diag-ro-legacy-"));
+  try {
+    const runId = "run_b254_ro_legacy";
+    const runDir = join(dir, "runs");
+    writeTranscript(runDir, runId, [
+      jl({ type: "run.started", runId, agentId: "coder_hq", backend: "backgroundRunner", ts: "2026-12-10T00:00:00.000Z" }),
+      jl({ type: "run.state_change", runId, agentId: "coder_hq", from: null, to: "pending", reason: "created", ts: "2026-12-10T00:00:00.100Z" }),
+      jl({
+        type: "run.error", runId, agentId: "coder_hq", phase: "start",
+        error: "readOnly mode requires an isolated worktree, but worktree creation failed (read_only_worktree_required); refusing the source-checkout fallback",
+        ts: "2026-12-10T00:00:00.200Z",
+      }),
+      jl({ type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "startup_error", ts: "2026-12-10T00:00:00.300Z" }),
+    ].join(""));
+    const result = await getRunDiagnosis({ runId, runDir });
+    assert.equal(result.category, "unknown");
+    assert.equal(result.code, "read_only_worktree_required", "旧转录的固定文本照样给具名结论");
+    assert.match(result.evidence[0].fact, /隔离工作树建不出来/);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------
+// 第 254 批：spawn ENOENT + 可执行文件在 %LOCALAPPDATA% 下——共享服务把
+// "MSIX 打包宿主会把文件重定向进应用包、后台 runner 看不见"这句可能原因带出来；
+// 可执行文件不在其下时不带（同一条判据的负对照）。
+// ---------------------------------------------------------------------
+
+test("b254: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hint present; outside → absent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-diag-enoent-"));
+  const savedLocalAppData = process.env.LOCALAPPDATA;
+  try {
+    const localAppData = join(dir, "AppData", "Local");
+    process.env.LOCALAPPDATA = localAppData;
+    const runDir = join(dir, "runs");
+    const seed = (runId, execPath) => {
+      writeTranscript(runDir, runId, [
+        jl({ type: "run.started", runId, agentId: "agy_hq", backend: "antigravity-cli", ts: "2026-12-10T00:00:00.000Z" }),
+        jl({ type: "prompt.sent", runId, agentId: "agy_hq", prompt: "do it", ts: "2026-12-10T00:00:00.100Z" }),
+        jl({ type: "run.error", runId, agentId: "agy_hq", phase: "spawn", error: `spawn ${execPath} ENOENT`, ts: "2026-12-10T00:00:00.200Z" }),
+        jl({ type: "run.state_change", runId, agentId: "agy_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z" }),
+      ].join(""));
+    };
+    seed("run_b254_enoent_under", join(localAppData, "agy", "bin", "agy.exe"));
+    seed("run_b254_enoent_outside", join(dir, "ordinary", "bin", "agy.exe"));
+
+    const under = await getRunDiagnosis({ runId: "run_b254_enoent_under", runDir });
+    assert.equal(under.category, "crash");
+    assert.equal(under.evidence.length, 2, "原有启动失败事实 + 一条可能原因");
+    assert.match(under.evidence[1].fact, /MSIX/);
+
+    const outside = await getRunDiagnosis({ runId: "run_b254_enoent_outside", runDir });
+    assert.equal(outside.category, "crash");
+    assert.equal(outside.evidence.length, 1, "普通目录不带这条可能原因");
+    assert.ok(!outside.evidence.some((e) => /MSIX/.test(e.fact)));
+  } finally {
+    if (savedLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = savedLocalAppData;
+    cleanupDir(dir);
+  }
+});

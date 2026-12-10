@@ -423,6 +423,47 @@ test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、仅 p
   assert.ok(!text.out.includes("SECRET-PROMPT-MARKER"));
 });
 
+// 第 254 批：会审席位父运行——拒绝原因仍是 not_continuable（不扩闭集），CLI 面
+// 与 MCP 面同一句（按面渲染）：重开这一席走 consult 的 follows。普通 not_continuable
+// 不带这句（下面 C07 的闭集循环已钉住）。路径哨兵放服务详情里，对**解析后**的
+// 字符串断言（反斜杠经 JSON 转义后原文断言会空过）。
+test("b254: 会审席位父运行 → not_continuable + nextStep（CLI 写法 wao consult run --follows）；文本面同句；哨兵不回显", async () => {
+  const repo = makeRepo();
+  const promptFile = writePromptFile(repo);
+  const PATH_SENTINEL = "C:\\sentinel-dir\\secret\\run.jsonl";
+  const seatRefusal = refused("not_continuable", {
+    consultSeat: true,
+    detail: `consult seat lineage; transcript: ${PATH_SENTINEL}; prompt: SECRET-PROMPT-MARKER`,
+  });
+  const json = await runCli(() => runsCommand(
+    ["continue", ...continueArgs(promptFile, repo, ["--format", "json"])], makeConfig(repo), { continueRunFn: stub(seatRefusal) },
+  ));
+  assert.equal(json.error, null);
+  assert.equal(json.exitCode, 1, "拒绝非零退出");
+  const wire = JSON.parse(json.out);
+  assert.equal(wire.rejectionReason, "not_continuable", "拒绝原因不扩闭集");
+  assert.match(wire.nextStep, /wao consult run <briefFile> --seats <lane> --follows <consultId>/,
+    "CLI 写法（任务书文件与会审 id 用占位）");
+  assert.match(wire.nextStep, /run_consult with follows/, "同时给出 MCP 写法");
+  assert.match(wire.nextStep, /receipt/, "会审 id 从那一场的回执里取");
+  assert.ok(!/consult show/.test(wire.nextStep), "不再让人用 consult show 找会审 id");
+  // 解析后的字符串逐个断言不回显。
+  for (const [i, value] of Object.values(wire).filter((v) => typeof v === "string").entries()) {
+    assert.ok(!value.includes("sentinel-dir"), `字段 ${i} 不回显绝对路径`);
+    assert.ok(!value.includes("run.jsonl"), `字段 ${i} 不回显转录文件名`);
+    assert.ok(!value.includes("SECRET-PROMPT-MARKER"), `字段 ${i} 不回显提示词`);
+  }
+  assert.ok(!json.out.includes("consultSeat"), "内部标记不出输出");
+  // 文本面：同样一句（拒绝行 + Next step）。
+  const text = await runCli(() => runsCommand(
+    ["continue", ...continueArgs(promptFile, repo)], makeConfig(repo), { continueRunFn: stub(seatRefusal) },
+  ));
+  assert.equal(text.exitCode, 1);
+  assert.match(text.out, new RegExp(`^Next step: .*wao consult run <briefFile> --seats <lane> --follows <consultId>`, "m"));
+  assert.ok(!text.out.includes("sentinel-dir"), "文本面不回显绝对路径");
+  assert.ok(!text.out.includes("SECRET-PROMPT-MARKER"), "文本面不回显提示词");
+});
+
 test("137a-C08: continuation_scope_incomplete → 带有界路径事实，且与 MCP 走同一个安全投影（合法路径透出；不安全路径整体省略）", async () => {
   const repo = makeRepo();
   const promptFile = writePromptFile(repo);

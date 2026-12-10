@@ -172,7 +172,7 @@ compact 输出在 full 全部安全 base 字段之外，仅 compact 额外返回
 - `provider_auth` → `subscription_access_disabled` / `organization_policy_denied` / `api_key_missing` / `unauthorized` / `invalid_credential`
 - `provider_capacity` → `rate_limited` / `quota_exhausted` / `overloaded`
 - `no_effect` → `completed_empty`
-- `unknown` → `lanes_merge_spec_missing` / `lanes_changed_since_dispatch` / `lanes_merge_unavailable`（运行起跑前被拒，处理见排障手册 §4.7）
+- `unknown` → `lanes_merge_spec_missing` / `lanes_changed_since_dispatch` / `lanes_merge_unavailable`（运行起跑前被拒，处理见排障手册 §4.7）；`read_only_worktree_required`（只读运行的隔离工作树建不出来：先确认工作目录在 Git 仓库内，再把 `--cwd` 指到仓库内重派；排障同见 §4.7）
 - 其余类别恒为 `null`；非法、越集或错配的（类别, 码）组合折叠为 `null`。
 
 `overloaded` 是上游模型满载的瞬时容量事实（如 codex 的 "Selected model is at capacity."）：等一会儿按原任务重派，或换一条车道；WAO 不自动重试、不自动换车道。

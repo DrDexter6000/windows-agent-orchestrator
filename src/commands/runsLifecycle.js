@@ -274,7 +274,11 @@ export async function runsContinueCommand(args, config, hostDeps = {}) {
         }
       : wire.rejectionReason === "parent_resumed"
         ? { nextStep: buildNextStep({ surface: "cli", situation: "parent_resumed", runId: wire.parentRunId }) }
-        : {}),
+        // 第 254 批：会审席位父运行（拒绝原因仍是 not_continuable）——下一步是重开
+        // 这一席走 consult 的 follows（与 MCP run_continue 同一句、按面渲染）。
+        : raw.consultSeat === true
+          ? { nextStep: buildNextStep({ surface: "cli", situation: "consult_seat", runId: wire.parentRunId }) }
+          : {}),
   };
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));

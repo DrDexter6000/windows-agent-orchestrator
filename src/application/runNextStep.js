@@ -51,7 +51,9 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 该情形在运行以 completed_empty 收口（completedEmpty 入参，b197）时不提示
 // 续接同一会话，改说空完成事实与另起派发；
 // delivery_superseded（第 120 批）是收口的交付已有被采纳的后代——谱系只裁决
-// 最终候选，这里无需再裁决（不再提示 run_delivery review / run_continue）。
+// 最终候选，这里无需再裁决（不再提示 run_delivery review / run_continue）；
+// consult_seat（第 254 批）是会审席位父运行被 run_continue 拒绝（not_continuable）
+// 时的出口——重开这一席走 consult 的 follows，不是续修。
 export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_recent",
   "wait_vital_ageing",
@@ -69,6 +71,7 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "delivery_continuable",
   "delivery_superseded",
   "parent_resumed",
+  "consult_seat",
 ]);
 
 // 119 续修 3：等待族五支（wait_*）只有 CLI 面渲染——原 MCP run_wait 工具删除后，
@@ -217,6 +220,16 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
       text = surface === "cli"
         ? "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run with wao run instead."
         : "This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run instead.";
+      break;
+    case "consult_seat":
+      // 第 254 批：会审席位（consult 谱系，或本席任务类型证明的会审归属）的父运行——
+      // run_continue 不适用（它不是 run 谱系；拒绝原因仍是 not_continuable）。下一步
+      // 只有一个出口：以同一场会审的 follows 重开这一席。会审 id 不在席转录里 →
+      // 占位，并说明从那场会审的回执里取（consult show 自己就要 consultId，不能当
+      // 反查手段）；不给绝对路径、提示词或会话 id。
+      text = surface === "mcp"
+        ? "This run is a consult seat, not a delivery lineage, so run_continue cannot resume it. To reopen this seat, call run_consult with follows set to that consult's id (take consultId from that consult's receipt; the <consultId> here is a placeholder). The CLI form is wao consult run <briefFile> --seats <lane> --follows <consultId>."
+        : "This run is a consult seat, not a delivery lineage, so runs continue cannot resume it. To reopen this seat: wao consult run <briefFile> --seats <lane> --follows <consultId> (the MCP form is run_consult with follows; take consultId from that consult's receipt).";
       break;
     case "wait_vital_recent":
       text = `Signs of life were last observed ${m} min ago. Before ending the turn, attach: wao runs wait ${runId} --until-settled (in the background if your host notifies you when background commands finish, otherwise in the foreground).`;

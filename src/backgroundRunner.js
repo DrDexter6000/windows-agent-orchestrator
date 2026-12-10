@@ -21,7 +21,7 @@
 // 以 detached 形状持有续跑 worker（修复 TD-148 姊妹脸 (a)：CLI 进程被 ref'd 子管道
 // 吊住静默挂起），runner 驱动续跑到自然终态。
 
-import { RunManager, ResumeClaimConflictError } from "./runManager.js";
+import { RunManager, ResumeClaimConflictError, ReadOnlyWorktreeRequiredError } from "./runManager.js";
 import { backendFor } from "./backends/factory.js";
 import { getWaoCliPath } from "./waoCliPath.js";
 import { readRegistry } from "./registry.js";
@@ -698,7 +698,15 @@ async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, e
   if (TERMINAL_STATES.includes(findState(events.filter((event) => event && event.runId === runId)))) {
     return;
   }
-  await transcript.append("run.error", { phase: "start", error: error.message ?? String(error) });
+  // 第 254 批：只读运行建不出隔离工作树是具名拒绝（typed error 带闭集 reasonCode）——
+  // 落进 run.error 让诊断面给出具名结论与出路（此前只有一句原始消息，诊断归 unknown）。
+  // 只认那个闭集类型，其余启动失败照旧只写消息；phase:"start" 表示没有任何进程起过。
+  const startupReasonCode = error instanceof ReadOnlyWorktreeRequiredError ? error.reasonCode : null;
+  await transcript.append("run.error", {
+    phase: "start",
+    error: error.message ?? String(error),
+    ...(typeof startupReasonCode === "string" && startupReasonCode.length > 0 ? { reasonCode: startupReasonCode } : {}),
+  });
   // TD-99：failed 终态走 transitionState——若已被外部 abort（竞态），此处 rejected，不覆盖。
   await transcript.transitionState("pending", "failed", STATE_CHANGE_REASON.startup_error);
 }

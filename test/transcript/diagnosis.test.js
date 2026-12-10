@@ -27,6 +27,8 @@ import {
   PROVIDER_CAPACITY_DIAGNOSIS_CODES,
   NO_EFFECT_DIAGNOSIS_CODES,
   DISPATCH_RESOLUTION_DIAGNOSIS_CODES,
+  READ_ONLY_WORKTREE_DIAGNOSIS_CODES,
+  READ_ONLY_WORKTREE_REQUIRED_MESSAGE,
   ISOLATION_DESTINATIONS,
   ISOLATION_DISPLAY_PATH_MAX_CHARS,
   ISOLATION_VIOLATION_REASONS,
@@ -1785,10 +1787,10 @@ test("M12-21C: valid completion (assistant text) bound → none, no marker proje
 // enum; completed_empty is NOT folded into PROVIDER_DIAGNOSIS_CODES.
 // ---------------------------------------------------------------------------
 
-test("M12-24: DIAGNOSIS_CODES is the single general SSOT (auth ∪ capacity ∪ no-effect ∪ dispatch-resolution)", () => {
+test("M12-24: DIAGNOSIS_CODES is the single general SSOT (auth ∪ capacity ∪ no-effect ∪ dispatch-resolution ∪ read-only-worktree)", () => {
   assert.deepEqual(
     [...DIAGNOSIS_CODES],
-    [...PROVIDER_DIAGNOSIS_CODES, ...PROVIDER_CAPACITY_DIAGNOSIS_CODES, ...NO_EFFECT_DIAGNOSIS_CODES, ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES],
+    [...PROVIDER_DIAGNOSIS_CODES, ...PROVIDER_CAPACITY_DIAGNOSIS_CODES, ...NO_EFFECT_DIAGNOSIS_CODES, ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES, ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES],
   );
   // completed_empty is present and is the only no-effect code.
   assert.ok(DIAGNOSIS_CODES.includes("completed_empty"));
@@ -1799,6 +1801,7 @@ test("M12-24: DIAGNOSIS_CODES is the single general SSOT (auth ∪ capacity ∪ 
   for (const c of PROVIDER_DIAGNOSIS_CODES) assert.ok(DIAGNOSIS_CODES.includes(c));
   for (const c of PROVIDER_CAPACITY_DIAGNOSIS_CODES) assert.ok(DIAGNOSIS_CODES.includes(c));
   for (const c of DISPATCH_RESOLUTION_DIAGNOSIS_CODES) assert.ok(DIAGNOSIS_CODES.includes(c));
+  for (const c of READ_ONLY_WORKTREE_DIAGNOSIS_CODES) assert.ok(DIAGNOSIS_CODES.includes(c));
 });
 
 test("M12-21: isValidDiagnosisCode enforces exact category-code pairs (fail closed)", () => {
@@ -1811,6 +1814,9 @@ test("M12-21: isValidDiagnosisCode enforces exact category-code pairs (fail clos
   }
   assert.equal(isValidDiagnosisCode("no_effect", "completed_empty"), true, "no_effect × completed_empty is valid");
   for (const c of DISPATCH_RESOLUTION_DIAGNOSIS_CODES) {
+    assert.equal(isValidDiagnosisCode("unknown", c), true, `unknown × ${c} is valid`);
+  }
+  for (const c of READ_ONLY_WORKTREE_DIAGNOSIS_CODES) {
     assert.equal(isValidDiagnosisCode("unknown", c), true, `unknown × ${c} is valid`);
   }
   // Invalid pairings: a provider code under no_effect, or completed_empty under provider_auth.
@@ -3086,4 +3092,224 @@ test("b158a 修复二: dispatch_resolution 三种具名拒绝 → unknown 类别
   ];
   const dForeign = diagnoseFailure(foreign, runId);
   assert.equal(dForeign.code, null, "非本 run 的拒绝事件不采信");
+});
+
+// ---------------------------------------------------------------------------
+// 第 254 批：只读运行建不出隔离工作树（read_only_worktree_required）——
+// runner 启动阶段具名拒绝，诊断面给具名结论与出路，不再落到空的 unknown。
+// ---------------------------------------------------------------------------
+
+test("b254: run.error phase=start + reasonCode=read_only_worktree_required → unknown 类别 + 闭集 code + 固定说明文案", () => {
+  const runId = "run_b254_read_only_worktree";
+  const event = (over = {}) => ({
+    type: "run.error", runId, agentId: "coder_hq", phase: "start",
+    error: "readOnly mode requires an isolated worktree, but worktree creation failed (read_only_worktree_required); refusing the source-checkout fallback",
+    reasonCode: "read_only_worktree_required",
+    ts: "2026-12-10T00:00:00.300Z", seq: 3, ...over,
+  });
+  const events = [
+    { type: "run.started", runId, agentId: "coder_hq", backend: "backgroundRunner", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: null, to: "pending", reason: "created", ts: "2026-12-10T00:00:00.100Z", seq: 2 },
+    event(),
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "startup_error", ts: "2026-12-10T00:00:00.400Z", seq: 4 },
+  ];
+  const d = diagnoseFailure(events, runId);
+  assert.equal(d.category, "unknown", "类别沿用既有 unknown（不扩类别闭集）");
+  assert.equal(d.code, "read_only_worktree_required", "具名结论：闭集 code 暴露在诊断结果");
+  assert.ok(DIAGNOSIS_CODES.includes("read_only_worktree_required"), "码在 DIAGNOSIS_CODES 闭集");
+  assert.ok(isValidDiagnosisCode("unknown", "read_only_worktree_required"), "(unknown, code) 成对有效");
+  assert.equal(d.evidence.length, 1, "一条固定事实");
+  assert.match(d.evidence[0].fact, /read_only_worktree_required/, "文案点名原因");
+  assert.match(d.evidence[0].fact, /隔离工作树建不出来/, "说明是建不出隔离工作树（不止 cwd 不在仓库里这一种触发）");
+  assert.match(d.evidence[0].fact, /Git 仓库/, "给出先确认工作目录的要求");
+  assert.match(d.evidence[0].fact, /--cwd/, "下一步：把 --cwd 指到仓库内");
+  // 不外 run 采信（绑定纪律）。
+  const foreign = [
+    event({ runId: "run_other" }),
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "startup_error" },
+  ];
+  assert.equal(diagnoseFailure(foreign, runId).code, null, "非本 run 的拒绝事件不采信");
+});
+
+// 旧转录（改版前的 runner）：只有 WAO 自己写死的整句报错、没有结构化 reasonCode。
+// 这句子是确定的（逐字比对 WAO 自己的常量），按它兜底不算猜。
+test("b254 续修 1: 旧转录只有固定报错文本（无 reasonCode）→ 同样给具名结论；别的启动失败文本不猜", () => {
+  const runId = "run_b254_legacy_ro";
+  const legacyEvents = (errorText) => [
+    { type: "run.started", runId, agentId: "coder_hq", backend: "backgroundRunner", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: null, to: "pending", reason: "created", ts: "2026-12-10T00:00:00.100Z", seq: 2 },
+    { type: "run.error", runId, agentId: "coder_hq", phase: "start", error: errorText, ts: "2026-12-10T00:00:00.200Z", seq: 3 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "startup_error", ts: "2026-12-10T00:00:00.300Z", seq: 4 },
+  ];
+  const legacy = diagnoseFailure(legacyEvents(READ_ONLY_WORKTREE_REQUIRED_MESSAGE), runId);
+  assert.equal(legacy.category, "unknown");
+  assert.equal(legacy.code, "read_only_worktree_required", "旧转录的固定文本照旧给具名结论");
+  assert.match(legacy.evidence[0].fact, /隔离工作树建不出来/);
+  // 不逐字相等（前缀/后缀/别的句子）就不认——不扫关键词、不猜。
+  for (const other of [
+    `prefix: ${READ_ONLY_WORKTREE_REQUIRED_MESSAGE}`,
+    `readOnly mode requires an isolated worktree, but worktree creation failed (read_only_worktree_required)`,
+    "registry not found at config/agents.json",
+  ]) {
+    const d = diagnoseFailure(legacyEvents(other), runId);
+    assert.equal(d.code, null, `不认非完整固定文本: ${other.slice(0, 40)}`);
+    assert.deepEqual(d.evidence, [], "不虚构证据");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 第 254 批续修 1：spawn ENOENT 的两种原因必须分开说——
+//   · MSIX 重定向只是"可能原因之一"（不断言不是 cwd 问题），并给出按 §3.2 判读一
+//     核对工作目录的指引；
+//   · 可执行文件就是 WAO 自己跑的 node（== process.execPath，不分大小写）时，
+//     后台 runner 自己就跑在它上面，不加 MSIX 那句，只给 cwd 判读；
+//   · 只认结构化 errorCode/errorPath，或旧转录里完整的 `spawn <path> ENOENT` 文本；
+//     路径里碰巧含 ENOENT/Unauthorized 的其它失败不误判。
+// ---------------------------------------------------------------------------
+
+test("b254: spawn ENOENT 且可执行文件在 LOCALAPPDATA 下 → MSIX 只作可能原因之一（同时给 cwd 核对指引，不断言排除 cwd）", () => {
+  const runId = "run_b254_spawn_enoent";
+  const localAppData = "C:\\Users\\tester\\AppData\\Local";
+  const env = { LOCALAPPDATA: localAppData };
+  const eventsWithSpawnError = (execPath) => [
+    { type: "run.started", runId, agentId: "agy_hq", backend: "antigravity-cli", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "prompt.sent", runId, agentId: "agy_hq", prompt: "do it", ts: "2026-12-10T00:00:00.100Z", seq: 2 },
+    { type: "run.error", runId, agentId: "agy_hq", phase: "spawn", error: `spawn ${execPath} ENOENT`, ts: "2026-12-10T00:00:00.200Z", seq: 3 },
+    { type: "run.state_change", runId, agentId: "agy_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z", seq: 4 },
+  ];
+  const MSIX_FACT = /MSIX/;
+
+  // 1) 绝对路径落在 LOCALAPPDATA 下 → 崩溃事实 + 一句"可能原因之一"。
+  const under = diagnoseFailure(
+    eventsWithSpawnError("C:\\Users\\tester\\AppData\\Local\\agy\\bin\\agy.exe"), runId, { env },
+  );
+  assert.equal(under.category, "crash", "spawn 失败仍是 crash 类别（不扩类别闭集）");
+  assert.equal(under.evidence.length, 2, "原有启动失败事实 + 一条可能原因");
+  const fact = under.evidence[1].fact;
+  assert.match(fact, MSIX_FACT, "点名 MSIX 打包宿主");
+  assert.match(fact, /可能原因之一/, "只说可能原因之一，不断言别的都排除");
+  assert.match(fact, /%LOCALAPPDATA%/, "点名 LOCALAPPDATA");
+  assert.match(fact, /\\.local\\bin/, "给出普通目录的落点");
+  assert.match(fact, /binary/, "指向注册表 binary 的绝对路径");
+  assert.match(fact, /§3\.2/, "同时指向排障手册 §3.2 的判读一");
+  assert.match(fact, /cwd/, "提示先核对工作目录是否还在");
+  assert.ok(!/不是 cwd/.test(fact), "不再断言'这不是 cwd 问题'");
+  // 2) 大小写不敏感（Windows 路径比较）。
+  const upper = diagnoseFailure(
+    eventsWithSpawnError("c:\\users\\TESTER\\appdata\\local\\Agy\\bin\\agy.exe"), runId, { env },
+  );
+  assert.equal(upper.evidence.length, 2, "大小写不同仍判在 LOCALAPPDATA 下");
+  // 3) 不在 LOCALAPPDATA 下（普通目录）→ 不加这句。
+  const outside = diagnoseFailure(
+    eventsWithSpawnError("C:\\Users\\tester\\.local\\bin\\agy.exe"), runId, { env },
+  );
+  assert.equal(outside.category, "crash");
+  assert.equal(outside.evidence.length, 1, "普通目录不附 MSIX 判读");
+  assert.ok(!outside.evidence.some((e) => MSIX_FACT.test(e.fact)), "不虚构 MSIX 原因");
+  // 4) 前缀相邻但不在同一路径段（Local2 ≠ Local/）→ 不加。
+  const sibling = diagnoseFailure(
+    eventsWithSpawnError("C:\\Users\\tester\\AppData\\Local2\\agy\\bin\\agy.exe"), runId, { env },
+  );
+  assert.equal(sibling.evidence.length, 1, "路径段边界不匹配");
+  // 5) 环境里拿不到 LOCALAPPDATA → 不加这句（不猜）。
+  assert.equal(diagnoseFailure(eventsWithSpawnError("C:\\Users\\tester\\AppData\\Local\\agy\\bin\\agy.exe"), runId, { env: {} }).evidence.length, 1);
+  // 6) 相对/裸可执行名（PATH 上的名字）证明不了位置 → 不加。
+  const bare = diagnoseFailure(eventsWithSpawnError("agy"), runId, { env });
+  assert.equal(bare.evidence.length, 1, "裸名字不判 LOCALAPPDATA");
+});
+
+test("b254 续修 1: 可执行文件就是 WAO 自己的 node（== process.execPath，大小写不敏感）→ 不加 MSIX，只给 cwd 判读", () => {
+  const runId = "run_b254_own_node";
+  const eventsWithSpawnError = (execPath) => [
+    { type: "run.started", runId, agentId: "coder_hq", backend: "codex", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.error", runId, agentId: "coder_hq", phase: "spawn", error: `spawn ${execPath} ENOENT`, ts: "2026-12-10T00:00:00.200Z", seq: 3 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z", seq: 4 },
+  ];
+  // 模拟实测形态：WAO 自己的 node 在 %LOCALAPPDATA%\Programs\nodejs-v22\node.exe，
+  // cwd 目录没了时 Node 把 ENOENT 归咎到它身上。本机 process.execPath 就是这么跑的，
+  // 大小写不敏感比较必须认出来，不能反过来说成 MSIX 重定向。
+  const execPath = process.execPath;
+  const env = { LOCALAPPDATA: process.execPath.replace(/[\\/][^\\/]+$/, "") };
+  for (const [label, path] of [["原样", execPath], ["大写", execPath.toUpperCase()]]) {
+    const d = diagnoseFailure(eventsWithSpawnError(path), runId, { env });
+    assert.equal(d.category, "crash", label);
+    assert.ok(!d.evidence.some((e) => /MSIX/.test(e.fact)), `${label}: 不加 MSIX 那句`);
+    assert.equal(d.evidence.length, 2, `${label}: 给一条 cwd 判读`);
+    assert.match(d.evidence[1].fact, /cwd/, `${label}: 指向工作目录`);
+    assert.match(d.evidence[1].fact, /§3\.2/, `${label}: 指向排障手册 §3.2 判读一`);
+  }
+});
+
+test("b254 续修 1: 只认完整的 spawn ENOENT 文本（路径里碰巧含 ENOENT/Unauthorized 的失败不误判）", () => {
+  const runId = "run_b254_spawn_shapes";
+  const env = { LOCALAPPDATA: "C:\\Fixture\\AppData\\Local" };
+  const eventsWith = (error) => [
+    { type: "run.started", runId, agentId: "coder_hq", backend: "codex", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.error", runId, agentId: "coder_hq", phase: "spawn", error, ts: "2026-12-10T00:00:00.200Z", seq: 2 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z", seq: 3 },
+  ];
+  // (a) 真实 ENOENT 落在 Unauthorized 子目录下：归类必须是 crash，不是 provider_auth。
+  const unauthorizedDir = diagnoseFailure(
+    eventsWith("spawn C:\\Fixture\\AppData\\Local\\Unauthorized\\bin\\helper.exe ENOENT"), runId, { env },
+  );
+  assert.equal(unauthorizedDir.category, "crash", "路径里的 Unauthorized 不当作上游认证失败");
+  assert.equal(unauthorizedDir.code, null, "不给认证码");
+  assert.ok(unauthorizedDir.evidence.some((e) => /MSIX/.test(e.fact)), "真实 ENOENT 形状照常判 LOCALAPPDATA");
+  // (b) EACCES 报文、路径里碰巧有 "ENOENT"：不是完整 spawn ENOENT 文本 → 不加 MSIX。
+  const eacces = diagnoseFailure(
+    eventsWith("spawn C:\\Fixture\\AppData\\Local\\helper ENOENT.exe EACCES"), runId, { env },
+  );
+  assert.equal(eacces.category, "crash");
+  assert.ok(!eacces.evidence.some((e) => /MSIX/.test(e.fact)), "非完整 spawn ENOENT 文本不判 MSIX");
+  // (c) 文本带前后缀（不是整条 Node 报文）→ 不加。
+  const suffixed = diagnoseFailure(
+    eventsWith("spawn C:\\Fixture\\AppData\\Local\\helper.exe ENOENT (retried twice)"), runId, { env },
+  );
+  assert.ok(!suffixed.evidence.some((e) => /MSIX/.test(e.fact)), "带后缀的文本不算完整报文");
+});
+
+test("b254 续修 1: 结构化 errorCode/errorPath 优先——旧文本不可解析时也能判，非 ENOENT 码不加", () => {
+  const runId = "run_b254_structured_spawn";
+  const env = { LOCALAPPDATA: "C:\\Fixture\\AppData\\Local" };
+  const eventsWith = (error, extra = {}) => [
+    { type: "run.started", runId, agentId: "coder_hq", backend: "codex", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.error", runId, agentId: "coder_hq", phase: "spawn", error, ts: "2026-12-10T00:00:00.200Z", seq: 2, ...extra },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z", seq: 3 },
+  ];
+  // 结构化事实在：即使文本不是 Node 原样报文，也能判（路径来自 errorPath，不解析文本）。
+  const structured = diagnoseFailure(
+    eventsWith("failed to start helper", { errorCode: "ENOENT", errorPath: "C:\\Fixture\\AppData\\Local\\bin\\helper.exe" }),
+    runId, { env },
+  );
+  assert.ok(structured.evidence.some((e) => /MSIX/.test(e.fact)), "结构化 ENOENT + 路径照常判");
+  // 结构化码不是 ENOENT（如 EACCES）→ 不加 MSIX。
+  const eacces = diagnoseFailure(
+    eventsWith("failed to start helper", { errorCode: "EACCES", errorPath: "C:\\Fixture\\AppData\\Local\\bin\\helper.exe" }),
+    runId, { env },
+  );
+  assert.ok(!eacces.evidence.some((e) => /MSIX/.test(e.fact)), "非 ENOENT 码不加");
+  // 结构化 ENOENT 但路径就是本机 node → 不加 MSIX（与文本路径同一判据）。
+  const own = diagnoseFailure(
+    eventsWith("failed to start", { errorCode: "ENOENT", errorPath: process.execPath }),
+    runId, { env },
+  );
+  assert.ok(!own.evidence.some((e) => /MSIX/.test(e.fact)), "本机 node 不加");
+  // 结构化 ENOENT 文本里含 unauthorized 字样（路径/报文）：不当作上游认证失败。
+  const noAuth = diagnoseFailure(
+    eventsWith("spawn Unauthorized helper.exe ENOENT", { errorCode: "ENOENT", errorPath: "C:\\Fixture\\AppData\\Local\\x.exe" }),
+    runId, { env },
+  );
+  assert.equal(noAuth.category, "crash", "结构化 spawn 失败文本不参与认证判读");
+});
+
+test("b254: spawn ENOENT 的判读只在 spawn 阶段——phase=wait 的同一文本不附 MSIX 判读", () => {
+  const runId = "run_b254_wait_enoent";
+  const env = { LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local" };
+  const waitExit = [
+    { type: "run.started", runId, agentId: "agy_hq", backend: "antigravity-cli", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.error", runId, agentId: "agy_hq", phase: "wait", error: "spawn C:\\Users\\tester\\AppData\\Local\\agy\\bin\\agy.exe ENOENT", ts: "2026-12-10T00:00:00.200Z", seq: 2 },
+    { type: "run.state_change", runId, agentId: "agy_hq", from: "pending", to: "failed", reason: "backend_error", ts: "2026-12-10T00:00:00.300Z", seq: 3 },
+  ];
+  assert.ok(!diagnoseFailure(waitExit, runId, { env }).evidence.some((e) => /MSIX/.test(e.fact)),
+    "MSIX 判读只挂在 spawn 阶段的启动失败上");
 });

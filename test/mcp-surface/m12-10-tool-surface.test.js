@@ -576,7 +576,12 @@ const RED_23_WIRE = 75492;
 // 88707→89041（实测；scripts/measure-mcp-surface.mjs 同口径 fullWire=89075，差 34B 为
 // JSON-RPC 响应整行 vs JSON.stringify({tools}) 的封套差；Owner 硬顶 94532 内）。
 // 描述合计与 description-stripped SHA 均未动（说明在嵌套 schema 里，剥描述后清零）。
-const FROZEN_17_WIRE_CEILING = 89041;
+// 第 254 批（本批任务书授权按实测重冻；additive）：run_diagnose 与 run_await_result
+// 出参 code enum 增 read_only_worktree_required（READ_ONLY_WORKTREE_DIAGNOSIS_CODES
+// SSOT 扩员——只读运行建不出隔离工作树的启动阶段具名拒绝）：+60（实测；
+// 描述与 inputSchema 零改动，desc/hostVisible 冻结线未动；Owner 硬顶 94532 内）。
+// 两批合并：88707 + 334 + 60 = 89101。
+const FROZEN_17_WIRE_CEILING = 89101;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -931,8 +936,14 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // （历史值：83636b4ae071688848fceca6145ff7d9b523ea930a3ab9105b1dceac8dd5356d
 // 为第 167 批后的冻结值；addead8b269ab2c7c452a515bd005ae4dee1d6434136f705ed72f1cad17082cd
 // 为本批 rulesHint 上限未收窄前的中间值。）
+// 第 254 批（本批任务书授权重冻；additive）：run_diagnose 与 run_await_result 出参
+// code enum 增 read_only_worktree_required（READ_ONLY_WORKTREE_DIAGNOSIS_CODES SSOT
+// 扩员，同上一条）——outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与
+// inputSchema 零改动。
+// （历史值：43917ed2c50439d8562f6480667927ac933b738ac869a16ce61b2bf86888ab29
+// 为第 222 批后的冻结值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "43917ed2c50439d8562f6480667927ac933b738ac869a16ce61b2bf86888ab29";
+  "7476224ae652359dfaf2d0ca6fcf76a387b9bebae7f40603343c32415c311e01";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

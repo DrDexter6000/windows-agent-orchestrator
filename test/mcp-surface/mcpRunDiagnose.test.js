@@ -525,6 +525,39 @@ test("M12-21: run_diagnose exposes no_effect category AND completed_empty code o
 });
 
 // =====================================================================
+// 第 254 批：只读运行建不出隔离工作树（read_only_worktree_required）——runner
+// 启动阶段的具名拒绝经 run_diagnose 的闭集 code 字段透出（category=unknown，
+// 沿用既有类别；不加新类别），evidence 的原文仍被剥掉。
+// =====================================================================
+
+test("b254: run_diagnose exposes the read_only_worktree_required code on the wire", async () => {
+  const server = createWaoMcpServer({
+    registryPath: "/server/r.json", runDir: "/server/runs",
+    getRunDiagnosisFn: async () => ({
+      runId: "run_b254_ro", state: "failed", terminal: true,
+      category: "unknown", code: "read_only_worktree_required",
+      evidence: [{
+        eventType: "run.error",
+        fact: "只读运行的工作目录必须在一个 git 仓库里（RAW_PATH C:\\Users\\leak\\proj 不回显）",
+      }],
+    }),
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    const res = await client.callTool({ name: "run_diagnose", arguments: { runId: "run_b254_ro" } });
+    assert.equal(res.isError, undefined, "具名拒绝是正常诊断结果，不是错误");
+    const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+    assert.equal(parsed.category, "unknown");
+    assert.equal(parsed.code, "read_only_worktree_required", "闭集 code 在 wire 上可见");
+    const dumped = JSON.stringify(parsed);
+    assert.ok(!dumped.includes("C:\\\\Users\\\\leak"), "证据原文不回显（只投影 eventType）");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+// =====================================================================
 // 第 141b 批（TD-373 的 MCP 面）：隔离违规的结构化事实进 run_diagnose。
 //
 // run.isolation_violation 事件对越界原因多记了闭集 destination、脱敏后的

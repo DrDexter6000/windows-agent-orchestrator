@@ -63,7 +63,9 @@
 //   no_effect                   — worker 有活动但无产出（无 file_written + 无 command exit0）
 //   crash                       — run.error phase:spawn/spawn_fail / 进程异常退出
 //   aborted_manual              — run.aborted 事件
-//   unknown                     — 有失败终态但无明确信号
+//   unknown                     — 有失败终态但无明确信号；runner 起跑前的具名拒绝
+//                                 （dispatch-resolution 与只读运行建不出隔离工作树）
+//                                 也归这里，靠闭集 code 说出原因
 //   none                        — 成功 run（无失败终态，无需诊断）
 //
 // 只读：本函数不接收也不返回可变状态，不改 transcript。
@@ -150,11 +152,29 @@ export const DISPATCH_RESOLUTION_DIAGNOSIS_CODES = Object.freeze([
   "lanes_merge_unavailable",
 ]);
 
+// 第 254 批：只读运行建不出隔离工作树（runner 启动阶段的具名拒绝）。错误对象上的
+// 闭集 reasonCode 由 backgroundRunner 落进 run.error（phase:"start"）——阶段不是
+// spawn（没有任何进程起过），所以此前落到空的 unknown。类别沿用既有 unknown。
+// 同一码在仓库内建隔离树失败（克隆/链接树建不出来）时也会抛，所以文案说的是
+// "隔离工作树建不出来"、先确认工作目录在 Git 仓库内，不直接断言 cwd 不在仓库里。
+export const READ_ONLY_WORKTREE_DIAGNOSIS_CODES = Object.freeze([
+  "read_only_worktree_required",
+]);
+
+// 这个拒绝的固定报错整句（WAO 自己写死、无动态内容）：RunManager 的
+// ReadOnlyWorktreeRequiredError 直接用它，诊断侧按**整句逐字相等**兼容改版前的
+// 旧转录（那时 run.error 还没有结构化 reasonCode）。两处共用这一个常量——
+// 改文案必须同时改两侧，测试钉住它们不分叉。
+export const READ_ONLY_WORKTREE_REQUIRED_MESSAGE =
+  "readOnly mode requires an isolated worktree, but worktree creation failed "
+  + "(read_only_worktree_required); refusing the source-checkout fallback";
+
 export const DIAGNOSIS_CODES = Object.freeze([
   ...PROVIDER_DIAGNOSIS_CODES,
   ...PROVIDER_CAPACITY_DIAGNOSIS_CODES,
   ...NO_EFFECT_DIAGNOSIS_CODES,
   ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES,
+  ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES,
 ]);
 
 // Valid (category → code) pairs. Each coded category owns its exact code set;
@@ -165,7 +185,7 @@ const CATEGORY_CODE_SETS = Object.freeze({
   provider_auth: PROVIDER_DIAGNOSIS_CODES,
   provider_capacity: PROVIDER_CAPACITY_DIAGNOSIS_CODES,
   no_effect: NO_EFFECT_DIAGNOSIS_CODES,
-  unknown: DISPATCH_RESOLUTION_DIAGNOSIS_CODES,
+  unknown: Object.freeze([...DISPATCH_RESOLUTION_DIAGNOSIS_CODES, ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES]),
 });
 
 // 打包环境类别 → 固定文案事实（runManager 从错误对象结构化属性分出闭集
@@ -207,6 +227,37 @@ function findBoundDispatchResolutionRefusal(evs) {
   for (const e of evs) {
     if (e?.type !== "run.error" || e.phase !== "dispatch_resolution") continue;
     if (DISPATCH_RESOLUTION_DIAGNOSIS_CODES.includes(e.error)) return { event: e, code: e.error };
+  }
+  return null;
+}
+
+// 第 254 批：runner 启动阶段的具名拒绝文案（闭集 code → 固定事实）。只认 run.error
+// 上过闭集校验的 reasonCode（或改版前旧转录里 WAO 自己写死的整句报错）；文案给一句
+// 说明与一条出路，不回显路径/argv/异常原文。这个码不止"cwd 不是 git 仓库"一种触发，
+// 所以只说"隔离工作树建不出来"并请先确认工作目录在 Git 仓库内。
+export const READ_ONLY_WORKTREE_DIAGNOSIS_FACTS = Object.freeze({
+  read_only_worktree_required:
+    "只读运行的隔离工作树建不出来，运行在启动阶段被拒绝（read_only_worktree_required），"
+    + "没有任何进程起过；请先确认工作目录在 Git 仓库内，再把 --cwd 指到仓库内重派",
+});
+
+/**
+ * 第 254 批：本 run 绑定的"只读运行建不出隔离工作树"具名拒绝（状态 failed 时）。
+ * 只认相位 phase:"start"，且要么是闭集内的结构化 reasonCode，要么是改版前旧转录里
+ * WAO 自己写死的整句报错（逐字相等——确定的，不算猜）。这不是 spawn 失败（没有
+ * 进程起过），不能读成进程崩溃；前缀/后缀/别的报错文本一律不认。
+ * @param {object[]} evs 绑定后的转录事件
+ * @returns {{event: object, code: string}|null}
+ */
+function findBoundStartupRefusal(evs) {
+  for (const e of evs) {
+    if (e?.type !== "run.error" || e.phase !== "start") continue;
+    if (READ_ONLY_WORKTREE_DIAGNOSIS_CODES.includes(e.reasonCode)) {
+      return { event: e, code: e.reasonCode };
+    }
+    if (e.error === READ_ONLY_WORKTREE_REQUIRED_MESSAGE) {
+      return { event: e, code: "read_only_worktree_required" };
+    }
   }
   return null;
 }
@@ -788,6 +839,110 @@ function findTerminalProviderError(events, expectedRunId) {
 const CRASH_EXIT_SIGNAL = /exited with code\s+(\d+)/i;
 const SIGNAL_NAMES = { 143: "SIGTERM", 137: "SIGKILL", 130: "SIGINT" };
 
+// 第 254 批续修 1：进程型 backend 的 spawn ENOENT。优先用启动错误的结构化事实
+// （RunManager 落盘的 errorCode/errorPath）；旧转录只有文本时，只认**整条** Node
+// spawn 报文 `spawn <path> ENOENT`（锚定首尾）——路径里碰巧含 ENOENT 的其它失败
+// （如 `... helper ENOENT.exe EACCES`）或带前后缀的文本都不算。路径比较用操作系统
+// 给的 LOCALAPPDATA（Windows 路径语义、大小写不敏感；取不到就不判）。
+const SPAWN_ENOENT_TEXT_RE = /^(?:spawn|spawnSync)[ \t]+([^\r\n]+?)[ \t]+ENOENT$/;
+// 两种原因都要说，且谁都不能被断言排除：
+//   - MSIX 重定向：WAO 自己的实测环境，只是"可能原因之一"；
+//   - cwd 缺失：Node 把 cwd 缺失也报成可执行文件 ENOENT（排障手册 §3.2 判读一）。
+const MSIX_LOCALAPPDATA_REDIRECT_FACT =
+  "可能原因之一：在 MSIX 打包的宿主（如 Claude 桌面应用）里安装到 %LOCALAPPDATA% 的程序会被"
+  + "重定向进应用包——派发进程看得见它，后台 runner（在应用进程树之外启动）看不见；"
+  + "用普通安装器装、宿主不是 MSIX 打包应用时可以忽略。把它放到普通目录（如 ~\\.local\\bin），"
+  + "并在注册表 binary 写绝对路径。另一种常见原因见排障手册 §3.2 判读一：工作目录已不在"
+  + "（旧转录或派发后被删）时，Node 也会把 cwd 缺失报成可执行文件 ENOENT——先核对 cwd 是否还在";
+const OWN_NODE_ENOENT_FACT =
+  "可执行文件就是 WAO 自己用的那个 node：后台 runner 自己跑在它上面，不会看不见它——"
+  + "这类 ENOENT 的常见原因是工作目录已不在（旧转录，或派发后被删）；"
+  + "先按排障手册 §3.2 判读一核对 cwd 是否还在";
+
+/**
+ * 一条 run.error 上的 spawn 失败机读事实：优先取结构化 errorCode/errorPath（本次起
+ * RunManager 落盘），旧转录退到**完整** `spawn <path> ENOENT` 文本。判不出来 → null。
+ * @param {unknown} event
+ * @returns {{code: string, execPath: string|null}|null}
+ */
+function spawnFailureFacts(event) {
+  if (!event || event.type !== "run.error") return null;
+  if (typeof event.errorCode === "string" && event.errorCode.length > 0) {
+    const execPath = typeof event.errorPath === "string" && event.errorPath.length > 0
+      ? event.errorPath
+      : null;
+    return { code: event.errorCode, execPath };
+  }
+  if (typeof event.error !== "string") return null;
+  const match = SPAWN_ENOENT_TEXT_RE.exec(event.error);
+  return match ? { code: "ENOENT", execPath: match[1].trim() } : null;
+}
+
+/**
+ * 供上游文本判读（认证/配置冲突）用的报错文本：spawn 失败的报文不是 provider 报文，
+ * 里面的路径可能碰巧含 `Unauthorized`、`invalid key` 一类字样——一律不当上游信号。
+ * 其余 run.error 原样返回（provider 上游错误照旧判）。
+ * @param {unknown} event
+ * @returns {string}
+ */
+function providerSignalTextOf(event) {
+  if (spawnFailureFacts(event) !== null) return "";
+  return typeof event?.error === "string" ? event.error : "";
+}
+
+/**
+ * 两个可执行文件路径是否同一个（Windows 路径语义、大小写不敏感）。
+ * @param {unknown} candidatePath
+ * @param {unknown} ownExecPath
+ * @returns {boolean}
+ */
+function isSameExecutable(candidatePath, ownExecPath) {
+  if (typeof candidatePath !== "string" || candidatePath.trim().length === 0) return false;
+  if (typeof ownExecPath !== "string" || ownExecPath.trim().length === 0) return false;
+  const a = _comparisonAbsolutePath(candidatePath.trim(), null);
+  const b = _comparisonAbsolutePath(ownExecPath.trim(), null);
+  if (a === null || b === null) return false;
+  try {
+    return win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 路径是否落在环境给的 %LOCALAPPDATA% 之下（Windows 路径语义、大小写不敏感）。
+ * 拿不到值、空值、或任一侧不是可比较的绝对路径（裸名字、相对路径、不带盘符的根路径）
+ * → false（证明不了就不判）。spawn ENOENT 的判读与 `wao doctor` 的 INFO 共用这一份
+ * （不写第二份路径比较）。
+ *
+ * @param {unknown} candidatePath
+ * @param {object} [env] — 默认 process.env
+ * @returns {boolean}
+ */
+export function isPathUnderLocalAppData(candidatePath, env = process.env) {
+  if (typeof candidatePath !== "string" || candidatePath.trim().length === 0) return false;
+  const rawLocalAppData = env?.LOCALAPPDATA;
+  if (typeof rawLocalAppData !== "string" || rawLocalAppData.trim().length === 0) return false;
+  const localAppDataPath = _comparisonAbsolutePath(rawLocalAppData.trim(), null);
+  const candidate = _comparisonAbsolutePath(candidatePath.trim(), null);
+  if (localAppDataPath === null || candidate === null) return false;
+  return _isPathAtOrUnder(localAppDataPath, candidate);
+}
+
+/**
+ * spawn ENOENT 可能原因的可选事实（0 或 1 条）：可执行文件是 WAO 自己的 node →
+ * 只给 cwd 判读（后台 runner 自己就跑在它上面，不可能看不见它）；在
+ * %LOCALAPPDATA% 下 → MSIX 重定向作"可能原因之一"（两种原因一起说）；其余不加。
+ * @param {{code: string, execPath: string|null}|null} facts — spawnFailureFacts 的结果
+ * @param {{env?: object, ownExecPath?: string}} options
+ * @returns {string|null}
+ */
+function spawnEnoentPossibleCauseFact(facts, { env = process.env, ownExecPath = process.execPath } = {}) {
+  if (facts === null || facts.code !== "ENOENT" || facts.execPath === null) return null;
+  if (isSameExecutable(facts.execPath, ownExecPath)) return OWN_NODE_ENOENT_FACT;
+  return isPathUnderLocalAppData(facts.execPath, env) ? MSIX_LOCALAPPDATA_REDIRECT_FACT : null;
+}
+
 // TD-74 provider 流式中断判据（Lead 定的保守阈值）。
 // 死前≥3 条 run.event（排除启动即崩）+ 末段静默≥120s（排除活动密集的真崩）。
 const PROVIDER_DISCONNECT_MIN_EVENTS = 3;
@@ -1047,13 +1202,15 @@ function upstreamNeutralFact(u) {
  * @param {string} [expectedRunId] - the runId the caller requested. Binds
  *   control-plane failure classifications so cross-run events cannot pollute
  *   this run's diagnosis.
+ * @param {{env?: object}} [options] - 第 254 批：环境事实来源（不传 = process.env）。
+ *   只读用来判 spawn ENOENT 的可执行文件是否在 %LOCALAPPDATA% 下；不回显任何值。
  * @returns {{category: string, code: string|null, evidence: Array<{eventType: string, fact: string}>}}
  *   category 必属 DIAGNOSIS_CATEGORIES 闭集。
  *   code 仅 coded category 非 null，且必须通过 category-code pair 校验。
  *   evidence 是事实证据（eventType 指向源事件，fact 陈述具体事实）。
  */
-export function diagnoseFailure(events, expectedRunId) {
-  const { basisEvent, ...diagnosis } = diagnoseFailureDetailed(events, expectedRunId);
+export function diagnoseFailure(events, expectedRunId, options) {
+  const { basisEvent, ...diagnosis } = diagnoseFailureDetailed(events, expectedRunId, options);
   return diagnosis;
 }
 
@@ -1067,10 +1224,11 @@ export function diagnoseFailure(events, expectedRunId) {
  *
  * @param {Array} events
  * @param {string} [expectedRunId]
+ * @param {{env?: object}} [options] — 同 diagnoseFailure
  * @returns {{category: string, code: string|null, basisEvent: object|null}}
  */
-export function diagnoseFailureWithBasis(events, expectedRunId) {
-  const { category, code, basisEvent } = diagnoseFailureDetailed(events, expectedRunId);
+export function diagnoseFailureWithBasis(events, expectedRunId, options) {
+  const { category, code, basisEvent } = diagnoseFailureDetailed(events, expectedRunId, options);
   return { category, code, basisEvent };
 }
 
@@ -1089,8 +1247,8 @@ export function diagnoseFailureWithBasis(events, expectedRunId) {
  *
  * @returns {{category: string, code: string|null, evidence: object[], basisEvent: object|null}}
  */
-function diagnoseFailureDetailed(events, expectedRunId) {
-  const { basisEvent = null, ...raw } = diagnoseFailureInner(events, expectedRunId);
+function diagnoseFailureDetailed(events, expectedRunId, options) {
+  const { basisEvent = null, ...raw } = diagnoseFailureInner(events, expectedRunId, options);
   return { ...raw, code: kernelDiagnosisCode(raw.category, raw.code), basisEvent };
 }
 
@@ -1106,7 +1264,8 @@ function kernelDiagnosisCode(category, code) {
   return isValidDiagnosisCode(category, code) ? code : null;
 }
 
-function diagnoseFailureInner(events, expectedRunId) {
+function diagnoseFailureInner(events, expectedRunId, options = {}) {
+  const env = options?.env ?? process.env;
   const raw = Array.isArray(events) ? events : [];
   const hasValidExpectedRunId = typeof expectedRunId === "string" && expectedRunId.length > 0;
   // R20 (TD-128 M4)：提供了合法 expectedRunId 时，全部失败分类事实（state/
@@ -1312,8 +1471,10 @@ function diagnoseFailureInner(events, expectedRunId) {
   // 1) config_conflict（C2）：配置层冲突（API key 与登录打架等）。
   //    必须在 provider_auth 之前判——配置冲突的 error 也常含 "auth"/"API_KEY" 字样，
   //    但本质是配置问题不是认证失败。真实例：ANTHROPIC_API_KEY takes precedence。
+  //    第 254 批续修 1：spawn 失败的报文不参与这里与下面两条上游文本判读——
+  //    报文里的路径可能碰巧含关键词（如目录名 Unauthorized），那不是 provider 报文。
   const configError = evs.find(
-    (e) => e.type === "run.error" && typeof e.error === "string" && CONFIG_CONFLICT_SIGNAL.test(e.error),
+    (e) => e.type === "run.error" && CONFIG_CONFLICT_SIGNAL.test(providerSignalTextOf(e)),
   );
   if (configError) {
     evidence.push({ eventType: "run.error", fact: `配置冲突：${configError.error}` });
@@ -1361,22 +1522,22 @@ function diagnoseFailureInner(events, expectedRunId) {
   // 文本匹配对 stripUpstreamSummary 之后的文本做（zcode 收口文案末尾的上游摘要
   // 不是上游错误文本——摘要里的 "statusCode 401" 不得触发认证规则）。
   const denialError = evs.find(
-    (e) => e.type === "run.error" && typeof e.error === "string"
-      && PROVIDER_DENIAL_SIGNALS.some((s) => s.re.test(stripUpstreamSummary(e.error))),
+    (e) => e.type === "run.error"
+      && PROVIDER_DENIAL_SIGNALS.some((s) => s.re.test(stripUpstreamSummary(providerSignalTextOf(e)))),
   );
   if (denialError) {
-    const code = classifyProviderAuthCode(stripUpstreamSummary(denialError.error));
+    const code = classifyProviderAuthCode(stripUpstreamSummary(providerSignalTextOf(denialError)));
     evidence.push({ eventType: "run.error", fact: `provider access denied（${code}）` });
     return { category: "provider_auth", code, evidence };
   }
 
   const authError = evs.find(
-    (e) => e.type === "run.error" && typeof e.error === "string"
-      && AUTH_SIGNAL.test(stripUpstreamSummary(e.error)),
+    (e) => e.type === "run.error"
+      && AUTH_SIGNAL.test(stripUpstreamSummary(providerSignalTextOf(e))),
   );
   if (authError) {
     evidence.push({ eventType: "run.error", fact: `认证/身份验证类错误：${authError.error}` });
-    return { category: "provider_auth", code: classifyProviderAuthCode(stripUpstreamSummary(authError.error)), evidence };
+    return { category: "provider_auth", code: classifyProviderAuthCode(stripUpstreamSummary(providerSignalTextOf(authError))), evidence };
   }
 
   // A capacity limit is a bound terminal execution fact, not static registry
@@ -1794,6 +1955,15 @@ function diagnoseFailureInner(events, expectedRunId) {
       eventType: "run.error",
       fact: `启动阶段失败（phase=${spawnCrash.phase}）：${spawnDetail}`,
     });
+    // 第 254 批续修 1：spawn ENOENT 的可能原因——结构化 errorCode/errorPath 优先，
+    // 旧转录按完整 `spawn <path> ENOENT` 文本；可执行文件是 WAO 自己的 node 时只给
+    // cwd 判读（不反过来说成 MSIX），在 %LOCALAPPDATA% 下时把 MSIX 作为可能原因之一
+    // 并同时让人核对 cwd。两种原因都不排除对方；判不出来就不加。
+    const enoentFact = spawnEnoentPossibleCauseFact(spawnFailureFacts(spawnCrash), {
+      env,
+      ownExecPath: options?.ownExecPath ?? process.execPath,
+    });
+    if (enoentFact !== null) evidence.push({ eventType: "run.error", fact: enoentFact });
     return { category: "crash", evidence };
   }
   if (exitCrash) {
@@ -1834,6 +2004,22 @@ function diagnoseFailureInner(events, expectedRunId) {
         category: "unknown",
         code: refusal.code,
         evidence: [{ eventType: "run.error", fact: DISPATCH_RESOLUTION_DIAGNOSIS_FACTS[refusal.code] }],
+      };
+    }
+  }
+
+  // 6.6) 第 254 批：runner 启动阶段的具名拒绝（只读运行建不出隔离工作树）。
+  //    失败终态 + 绑定本 run 的 phase:"start" run.error + reasonCode 在
+  //    READ_ONLY_WORKTREE_DIAGNOSIS_CODES 闭集里 → 沿用既有 unknown 类别（不扩类别
+  //    闭集），给出闭集 code 与固定说明+出路（不猜别的原因、不回显原文/路径）。
+  //    与 6.5 同槽：排在兜底 unknown 之前，否则只剩 failed + 空的 unknown。
+  if (state === "failed") {
+    const startupRefusal = findBoundStartupRefusal(evs);
+    if (startupRefusal !== null) {
+      return {
+        category: "unknown",
+        code: startupRefusal.code,
+        evidence: [{ eventType: "run.error", fact: READ_ONLY_WORKTREE_DIAGNOSIS_FACTS[startupRefusal.code] }],
       };
     }
   }

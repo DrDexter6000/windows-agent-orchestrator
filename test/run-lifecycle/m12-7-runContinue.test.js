@@ -85,14 +85,26 @@ async function seedParent({
   // 决定 0112 顺序测试用：run.started 可携带 0045 §1.3 的角色钉（{systemPrompt,
   // sha256}），供 continueRun 的 role_contract_drift 门核对。
   rolePin = null,
+  // 第 254 批：谱系路由事实的模式——run_lineage（缺省）或会审席位的 consult_lineage。
+  lineageMode = "run_lineage",
+  // 第 254 批续修 1：无复用事件的会审席位靠本席自己的 run.started 事实判定——
+  // 会审扇出写死的任务类型、以及要排除的继承来源（retry / 续修）。
+  taskType = null,
+  retryOf = null,
+  continuation = false,
 }) {
   mkdirSync(runDir, { recursive: true });
   const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId });
-  await t.append("run.background_submitted", { background: true, cwd, deliveryRequested: true });
+  await t.append("run.background_submitted", {
+    background: true, cwd, deliveryRequested: true,
+    ...(continuation ? { continuation: true, parentRunId: "run_parent_before" } : {}),
+  });
   await t.transitionState(null, "pending", "background_spawned");
   await t.append("run.started", {
     backend,
     cwd,
+    ...(taskType ? { taskType } : {}),
+    ...(retryOf ? { retryOf } : {}),
     ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
     ...(rolePin ? { rolePin } : {}),
     ...(withDeliveryContext ? {
@@ -105,7 +117,12 @@ async function seedParent({
     } : {}),
   });
   if (withLineage) {
-    await t.append("run.session_reuse", { mode: "run_lineage", turn: "first", rootRunId: rootRunId ?? runId });
+    await t.append("run.session_reuse", {
+      mode: lineageMode,
+      turn: "first",
+      // 会审席位谱系不带 rootRunId（谱系键在 consultLineage 的槽里）。
+      ...(lineageMode === "run_lineage" ? { rootRunId: rootRunId ?? runId } : {}),
+    });
   }
   if (withProviderSession) {
     await t.append("session.created", { backend, backendSessionId: providerSessionId, serveUrl: null });
@@ -245,6 +262,84 @@ test("M12-7-RC-05: parent without lineage event refused as not_continuable (lega
     });
     assert.equal(r.accepted, false);
     assert.equal(r.rejectionReason, "not_continuable");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+// 第 254 批：会审席位父运行（consult_lineage 谱系）。它属于某场会审、不是 run
+// 谱系，所以续派仍按 not_continuable 拒绝（不扩闭集），但服务层把"这是会审席位"
+// 这个内部事实交给适配层渲染一句下一步（重开这一席走 consult 的 follows）。
+test("b254: consult-seat parent refused as not_continuable with the consult-seat exit fact (no new rejection reason)", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-rc-seat-"));
+  try {
+    await seedParent({
+      runDir: dir, runId: "run_parent_seat", agentId: "coder_hq", cwd: repo,
+      baseCommit: git("rev-parse HEAD", repo), worktreePath: repo, worktreeBranch: "main",
+      lineageMode: "consult_lineage",
+    });
+    const r = await continueRun({
+      parentRunId: "run_parent_seat", prompt: "fix it",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(r.accepted, false);
+    assert.equal(r.rejectionReason, "not_continuable", "拒绝原因仍在原闭集里");
+    assert.equal(r.consultSeat, true, "服务层给出会审席位事实（不进 wire 投影）");
+    // 负对照：普通谱系没有这个标记（它是 run 谱系，走到后面的资格门）。
+    await seedParent({
+      runDir: dir, runId: "run_parent_lineage", agentId: "coder_hq", cwd: repo,
+      baseCommit: git("rev-parse HEAD", repo), worktreePath: repo, worktreeBranch: "main",
+      withProviderSession: false,
+    });
+    const r2 = await continueRun({
+      parentRunId: "run_parent_lineage", prompt: "fix it",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(r2.accepted, false);
+    assert.notEqual(r2.consultSeat, true, "普通谱系不带会审席位标记");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+// 第 254 批续修 1：后端不支持会话复用（或没开令牌模式）的席位转录里没有
+// consult_lineage，但会审扇出在本席 run.started 写死了任务类型（plan_review /
+// delivery_review）——这是本席自己的转录事实，覆盖无复用席位；继承了任务类型的
+// 普通 retry / 续修要排除（它们不是这一场会审的席位）。
+test("b254 续修 1: 无复用事件的会审席位按本席 run.started 任务类型判定；继承任务类型的 retry/续修排除", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-rc-seat2-"));
+  const baseCommit = git("rev-parse HEAD", repo);
+  const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+  const ask = (runId) => continueRun({
+    parentRunId: runId, prompt: "fix it",
+    delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
+    runDir: dir, registryPath, authorizedWorkspaceRoot: repo, leadSession: "s",
+    backendFor: () => ({ supportsSessionReuse: true }),
+  });
+  try {
+    const seeds = [
+      { runId: "run_seat_plan", taskType: "plan_review", seat: true, why: "方案会审席（无复用事件）" },
+      { runId: "run_seat_delivery", taskType: "delivery_review", seat: true, why: "交付会审席（无复用事件）" },
+      { runId: "run_seat_retry", taskType: "plan_review", retryOf: "run_seat_plan_original", seat: false, why: "继承了会审任务类型的普通 retry" },
+      { runId: "run_seat_continuation", taskType: "delivery_review", continuation: true, seat: false, why: "继承了会审任务类型的续修子运行" },
+      { runId: "run_plain_code", taskType: "code", seat: false, why: "普通 code 运行" },
+      { runId: "run_untyped", seat: false, why: "没有任务类型的旧运行" },
+    ];
+    for (const seed of seeds) {
+      await seedParent({
+        runDir: dir, runId: seed.runId, agentId: "coder_hq", cwd: repo,
+        baseCommit, worktreePath: repo, worktreeBranch: "main",
+        withLineage: false, taskType: seed.taskType, retryOf: seed.retryOf, continuation: seed.continuation,
+      });
+      const r = await ask(seed.runId);
+      assert.equal(r.accepted, false, `${seed.runId}: 一律拒绝续派`);
+      assert.equal(r.rejectionReason, "not_continuable", `${seed.runId}: 拒绝原因不扩闭集`);
+      assert.equal(r.consultSeat === true, seed.seat, `${seed.runId}: ${seed.why}`);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 

@@ -22,7 +22,7 @@
 | 进程起来不久就退出，worker 一件事都没做（启动期退出） | [§7.14](#714-启动期退出进程起来不久就退出worker-一件事都没做) |
 | 多行 prompt 被截断（只传第一行） | [§2 CLI 与 shell](#2-cli-与-shell) |
 | worker 在错误的仓库目录干活 | [§3 工作目录](#3-工作目录cwd) |
-| 终态 spawn_error：报 node.exe ENOENT 但 node.exe 存在 | [§3.2 cwd 目录不存在](#32-run-终态-spawn_error报错说-nodeexe-enoent-但-nodeexe-明明存在) |
+| 终态 spawn_error：报 node.exe ENOENT 但 node.exe 存在 | [§3.2 ENOENT 的两种原因](#32-run-终态-spawn_error报错说-nodeexe-enoent-但-nodeexe-明明存在) |
 | runs 状态池有大量 running 噪音 | [§4 运行数据运维](#4-运行数据运维) |
 | worker 完成判定不可靠（过早 completed 或该完成没完成） | [§6 完成判定](#6-完成判定) |
 | worker 在错误项目目录干活 | [§7.4](#74-worker-在错误目录干活) |
@@ -169,10 +169,9 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 
 ### 3.2 run 终态 spawn_error，报错说 node.exe ENOENT 但 node.exe 明明存在
 
-- **症状**：派发/执行终态 `spawn_error`，`run.error` 写着 `spawn C:\...\node.exe ENOENT`，但该 node.exe 实际存在
-- **判读**：**报错归咎 node.exe 但 node.exe 存在时，真因几乎总是 cwd 目录不存在**——Node spawn 的经典陷阱：`cwd` 选项指向不存在的目录时，ENOENT 会归咎到可执行文件名上。工作目录来自显式 `--cwd`，否则来自 registry 条目的 `cwd`。
-- **现状**：本地进程式后端遇到不存在的 cwd，已在任何副作用之前双层早拒绝（typed error `DispatchCwdNotFoundError`，reasonCode `dispatch_cwd_not_found`，message 含解析后绝对路径与来源）；机制、两层通道与 HTTP serve 豁免见[派发](usage/dispatch.md)场景 2 的工作目录段。本判读保留给**旧 transcript** 与目录后被删的情形（§3.1）。
-- **修复**：`--cwd` 指向已存在的目标目录，或在 `laneOverrides.<车道>` 写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。agy 车道（carbon/neon/hydrogen）报 `agy.exe` ENOENT 而就绪检查通过：多半是装进了 MSIX 打包宿主的重定向目录，见[车道](usage/lanes.md)「antigravity 车道的一次性启用」第 2 步。
+- **症状**：终态 `spawn_error`，`run.error` 写着 `spawn C:\...\node.exe ENOENT`，但该 node.exe 实际存在
+- **判读一（cwd 不存在）**：可执行文件明明存在却报 ENOENT，可能是 cwd 目录不存在——Node spawn 的经典陷阱（`cwd` 指向不存在的目录时，ENOENT 归咎到可执行文件名上）。这条现在**派发前就被挡**（typed `dispatch_cwd_not_found`，见[派发](usage/dispatch.md)场景 2），本判读留给**旧 transcript** 与目录后被删的情形（§3.1）。做法：`--cwd` 指向已存在的目标目录，或在 `laneOverrides.<车道>` 写真实项目路径的 `cwd`；`wao doctor` 预先给 WARN。
+- **判读二（程序在 `%LOCALAPPDATA%` 下）**：就绪检查都过、spawn 仍报 ENOENT，且可执行文件在 `%LOCALAPPDATA%` 下——MSIX 打包的宿主（如 Claude 桌面应用）可能把写进那里的程序重定向进应用包，后台 runner（在应用进程树之外启动）看不见；诊断与 `wao doctor` 都会点出。做法：放到普通目录（如 `~\.local\bin`），注册表 `binary` 写绝对路径（agy 同形）。
 
 ---
 
@@ -253,6 +252,7 @@ git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
 - **`lanes_merge_spec_missing`**：派发它的 WAO 进程比现在的代码旧，多半是宿主会话里没重启的 WAO MCP 服务。重启该宿主的 WAO MCP 服务后重派
 - **`lanes_changed_since_dispatch`**：派发之后 `config/lanes.json` 改过。直接重派
 - **`lanes_merge_unavailable`**：车道表缺失、读不出或不合法。修好 `config/lanes.json` 再派
+- **`read_only_worktree_required`**：只读的隔离工作树建不出来。先确认 cwd 在 Git 仓库内，再把 `--cwd` 指到仓库内重派
 
 ---
 

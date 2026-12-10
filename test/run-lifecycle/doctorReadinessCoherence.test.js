@@ -233,6 +233,51 @@ test("zcode binary 不带盘符的根路径 → WARN（pass: true）：落在哪
   }
 });
 
+// 第 254 批：注册表 binary 落在 %LOCALAPPDATA% 下时给一条 INFO（MSIX 打包宿主会
+// 把写进那里的程序重定向进应用包，后台 runner 看不见）——只是提示，不判失败、
+// 不影响 verdict；不在其下或拿不到该环境值时不给。
+test("b254: LOCALAPPDATA 下的 binary → INFO 提示 MSIX 重定向可能（不影响 verdict）；不在其下/拿不到值不给", async () => {
+  const savedLocalAppData = process.env.LOCALAPPDATA;
+  let root;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-doctor-b254-lad-"));
+    const localAppData = join(root, "AppData", "Local");
+    mkdirSync(join(localAppData, "Programs"), { recursive: true });
+    writeFileSync(join(localAppData, "Programs", "zcode.cjs"), "/* dummy */", "utf8");
+    writeZcodeRegistry(root, { binary: join(localAppData, "Programs", "zcode.cjs") });
+
+    // 1) 值命中该安装目录 → 一条 INFO，文件在（zcode 自有检查照旧零噪音）。
+    process.env.LOCALAPPDATA = localAppData;
+    const hit = await doctorRun(root);
+    const check = hit.checks.find((c) => c.name === "binary_localappdata_zc");
+    assert.ok(check, "binary 在 LOCALAPPDATA 下 → 一条提示");
+    assert.equal(check.pass, true, "只是提示，不判失败");
+    assert.equal(check.level, "info");
+    assert.equal(check.status, "info");
+    assert.match(check.detail, /可能/, "只说可能是 MSIX 重定向（不是必然）");
+    assert.match(check.detail, /MSIX/, "点名 MSIX 打包宿主");
+    assert.match(check.detail, /spawn ENOENT 或找不到文件/, "失败形态写全（ZCode 这类经 node 加载的文件不会报 spawn ENOENT）");
+    assert.match(check.detail, /可以忽略/, "普通安装器装的可忽略（避免每次都当真问题读）");
+    assert.match(check.detail, /binary/, "指向注册表 binary 的写法");
+    assert.equal(checkNamed(hit, "zcode_binary_"), undefined, "binary 文件在 → zcode 自有检查不产生条目");
+
+    // 2) 值指向别处（binary 不在其下）→ 不给条目；3) 拿不到值 → 不给条目。
+    //    三次 verdict 相同：INFO 不计入 verdict。
+    process.env.LOCALAPPDATA = join(root, "not-the-install-root");
+    const miss = await doctorRun(root);
+    assert.equal(checkNamed(miss, "binary_localappdata_"), undefined, "不在 LOCALAPPDATA 下不给条目");
+    delete process.env.LOCALAPPDATA;
+    const noEnv = await doctorRun(root);
+    assert.equal(checkNamed(noEnv, "binary_localappdata_"), undefined, "拿不到 LOCALAPPDATA 不给条目");
+    assert.equal(miss.verdict, hit.verdict, "INFO 不改变 verdict");
+    assert.equal(noEnv.verdict, hit.verdict, "INFO 不改变 verdict");
+  } finally {
+    if (savedLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = savedLocalAppData;
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("kimi-web worker → 无 backend_map；声明的 tokenEnv 仍在 key_* 检查面", async () => {
   const TOKEN_ENV = "WAO_DOCTOR_COHERENCE_KIMI_TOKEN";
   let root;
