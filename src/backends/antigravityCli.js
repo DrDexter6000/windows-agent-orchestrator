@@ -202,8 +202,9 @@ export const ANTIGRAVITY_ROLE_TASK_SEPARATOR = "\n\n---\n\n";
 export const ANTIGRAVITY_SANDBOX_GUIDANCE =
   "SANDBOX (WAO control plane): your commands run inside a sandbox. When a command fails in the sandbox, do NOT ask to "
   + "re-run it outside the sandbox and do not set any option that bypasses the sandbox — read the output, report the "
-  + "failure reason, and continue with everything else you can do. If the tests cannot run in the sandbox, deliver "
-  + "anyway: WAO runs the delivery verification outside the sandbox after your turn.";
+  + "failure reason, and continue with everything else you can do. If tests cannot run in the sandbox, say which ones "
+  + "did not run and finish the rest; when this message lists DELIVERY VERIFICATION commands, WAO runs them outside the "
+  + "sandbox after your turn.";
 
 export const ANTIGRAVITY_SESSION_REUSE_INVALID_ROUTING_ERROR =
   "antigravity-cli sessionReuse resume turn requires the prior provider session id "

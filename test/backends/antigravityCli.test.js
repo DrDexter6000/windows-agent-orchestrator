@@ -429,13 +429,14 @@ test("沙箱说明：首轮 / 续接轮 / 无角色合同三种情形都带它�
   const separator = ANTIGRAVITY_ROLE_TASK_SEPARATOR;
   const guidance = ANTIGRAVITY_SANDBOX_GUIDANCE;
   // 说明的要点（实测依据见文件头）：命令跑在沙箱里、沙箱内失败不申请到沙箱外重跑也不设越界选项、
-  // 读输出报告原因继续、测试跑不起来照常交付（交付验证在沙箱外再跑）。
+  // 读输出报告原因继续、测试跑不起来说明哪些没跑并做完其余（有交付验证命令时由 WAO 在沙箱外再跑）。
   assert.match(guidance, /commands run inside a sandbox/);
   assert.match(guidance, /do NOT ask to re-run it outside the sandbox/);
   assert.match(guidance, /do not set any option that bypasses the sandbox/);
   assert.match(guidance, /report the failure reason/);
-  assert.match(guidance, /deliver anyway/);
-  assert.match(guidance, /delivery verification outside the sandbox/);
+  assert.match(guidance, /did not run/);
+  assert.match(guidance, /when this message lists DELIVERY VERIFICATION commands/);
+  assert.match(guidance, /WAO runs them outside the sandbox/);
 
   const cases = [
     ["首轮", { prompt: "TASK-MARKER first", roleContract: contract }, contract, "TASK-MARKER first"],
