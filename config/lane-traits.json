@@ -717,16 +717,24 @@
     "carbon": {
       "ratings": {
         "research": {
-          "stars": null,
-          "basis": null
+          "stars": 3,
+          "basis": "measured",
+          "n": 99,
+          "score": { "hits": 69, "total": 99, "label": "与 Lead 终裁一致" },
+          "evidence": "同题横评（2026-12-10，gemini-4-carbon medium，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
+          "note": "引文全部逐字，无超长；中位用时 4.9 分钟；同题 deepseek-flash 70/99"
         },
         "code": {
           "stars": null,
           "basis": null
         },
         "review": {
-          "stars": null,
-          "basis": null
+          "stars": 3,
+          "basis": "measured",
+          "n": 5,
+          "score": { "hits": 6, "total": 8, "label": "关键缺陷找到" },
+          "evidence": "同题横评（2026-12-10，gemini-4-carbon medium，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
+          "note": "判先修 4/5（V4 找到描述不符却判通过）；关键缺陷数与 deepseek-flash 单轮持平，仅一轮样本，暂不上 4 星；中位 13 分钟"
         },
         "design": {
           "stars": null,
@@ -745,13 +753,19 @@
           "basis": null
         }
       },
-      "ratedAgainst": null,
+      "ratedAgainst": {
+        "backend": "antigravity-cli",
+        "modelId": "gemini-4-carbon",
+        "providerID": null,
+        "effort": "medium"
+      },
       "costTier": 5,
       "cost": "成本档由 Owner 定（相对档 5）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
         "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
-        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
+        "暂不派写代码：沙箱里非零退出的命令（如先红的测试）会被 agy 自动转到沙箱外重跑，WAO 隔离拒绝后整轮结束；12-10 横评写代码 6 轮 5 轮因此中止"
       ],
       "contextWindow": {
         "tokens": 512000,
@@ -767,16 +781,24 @@
     "neon": {
       "ratings": {
         "research": {
-          "stars": null,
-          "basis": null
+          "stars": 3,
+          "basis": "measured",
+          "n": 99,
+          "score": { "hits": 71, "total": 99, "label": "与 Lead 终裁一致" },
+          "evidence": "同题横评（2026-12-10，gemini-4-neon high，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
+          "note": "引文全部逐字，超长 5 处；中位用时 2.7 分钟，同题最快；同题 deepseek-flash 70/99"
         },
         "code": {
           "stars": null,
           "basis": null
         },
         "review": {
-          "stars": null,
-          "basis": null
+          "stars": 3,
+          "basis": "measured",
+          "n": 5,
+          "score": { "hits": 5, "total": 8, "label": "关键缺陷找到" },
+          "evidence": "同题横评（2026-12-10，gemini-4-neon high，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
+          "note": "判先修 3/5：V1 找到凭据前缀泄漏却判通过，V4 判通过；中位 8 分钟"
         },
         "design": {
           "stars": null,
@@ -795,13 +817,19 @@
           "basis": null
         }
       },
-      "ratedAgainst": null,
+      "ratedAgainst": {
+        "backend": "antigravity-cli",
+        "modelId": "gemini-4-neon",
+        "providerID": null,
+        "effort": "high"
+      },
       "costTier": 4,
       "cost": "成本档由 Owner 定（相对档 4）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
         "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
-        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
+        "暂不派写代码：沙箱里非零退出的命令（如先红的测试）会被 agy 自动转到沙箱外重跑，WAO 隔离拒绝后整轮结束；12-10 横评写代码 6 轮 5 轮因此中止"
       ],
       "contextWindow": {
         "tokens": 512000,
@@ -817,16 +845,24 @@
     "hydrogen": {
       "ratings": {
         "research": {
-          "stars": null,
-          "basis": null
+          "stars": 3,
+          "basis": "measured",
+          "n": 99,
+          "score": { "hits": 71, "total": 99, "label": "与 Lead 终裁一致" },
+          "evidence": "同题横评（2026-12-10，gemini-4-hydrogen xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
+          "note": "引文全部逐字，超长 5 处；中位用时 4.1 分钟；同题 deepseek-flash 70/99"
         },
         "code": {
           "stars": null,
           "basis": null
         },
         "review": {
-          "stars": null,
-          "basis": null
+          "stars": 2,
+          "basis": "measured",
+          "n": 4,
+          "score": { "hits": 3, "total": 6, "label": "关键缺陷找到" },
+          "evidence": "同题横评（2026-12-10，gemini-4-hydrogen xhigh，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
+          "note": "V3 被沙箱拒读中止、不计；其余 4 题判先修 3/4（V4 判通过），V4、V5 没找到关键缺陷；中位 11 分钟"
         },
         "design": {
           "stars": null,
@@ -845,13 +881,19 @@
           "basis": null
         }
       },
-      "ratedAgainst": null,
+      "ratedAgainst": {
+        "backend": "antigravity-cli",
+        "modelId": "gemini-4-hydrogen",
+        "providerID": null,
+        "effort": "xhigh"
+      },
       "costTier": 2.5,
       "cost": "成本档由 Owner 定（相对档 2.5）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
         "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
-        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成"
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
+        "暂不派写代码：沙箱里非零退出的命令（如先红的测试）会被 agy 自动转到沙箱外重跑，WAO 隔离拒绝后整轮结束；12-10 横评写代码 6 轮 5 轮因此中止"
       ],
       "contextWindow": {
         "tokens": 512000,
