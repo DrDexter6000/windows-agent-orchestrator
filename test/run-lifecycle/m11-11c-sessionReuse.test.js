@@ -53,9 +53,13 @@ import {
   deriveOpaqueUuid,
   deriveReuseKeyHash,
   resolveReuseTurn,
+  resolveLineageFirstTurn,
+  resolveLineageContinuationTurn,
+  deriveLineageReuseKeyHash,
   reuseSlotLockName,
   validateSessionReuseRouting,
   createReuseStore,
+  createLineageStore,
 } from "../../src/application/sessionReuse.js";
 import { ClaudeCodeBackend } from "../../src/backends/claudeCode.js";
 import { RunManager } from "../../src/runManager.js";
@@ -862,6 +866,10 @@ test("253 DISP-FRESH-BUSY: 同身份一单在跑时，fresh:true 的后台派发
     assert.equal(after.length, 2, "fresh 那单有自己的槽，共享槽没被覆写");
     const r1Slot = after.find((f) => f.content.includes(r1.runId));
     assert.equal(r1Slot.content, slotBefore[0].content, "在跑那单的槽记录一个字不动");
+    // 第 256 批：独立槽在条目里留标记——槽键是身份哈希，回收面只凭它区分独立槽与共享槽。
+    const standaloneSlot = after.find((f) => f !== r1Slot);
+    assert.equal(JSON.parse(standaloneSlot.content).standalone, true, "独立槽带回收面认得的标记");
+    assert.equal(JSON.parse(r1Slot.content).standalone, undefined, "共享槽永远不带这个标记");
 
     // 不带 fresh：同一情形照旧拒绝，且零 fork。
     await assert.rejects(
@@ -2091,6 +2099,109 @@ test("253 CLOCK-1: 时钟在拿锁之后取——近同时认领写下的 update
   } finally { cleanupDir(dir); }
 });
 
+// ===== 第 256 批：谱系槽认领也在拿锁之后取时间（沿用 253 CLOCK-1 的受控交错手法）=====
+//
+// 复用槽与独立槽在上一批已改成"拿到槽锁之后才取时间"；谱系槽的认领还在拿锁前取时间，
+// 于是同一谱系键两单在 1 秒内抢锁时，等锁那一单手里的时间比对手刚写下的 updatedAt 早出
+// 未来容差（1000ms），自己看到的记录被当成"槽损坏"：首轮的槽存储故障会被派发静默吞掉
+// （continuable 悄悄降级成不可续），续接轮直接被拒。
+
+const LINEAGE_MATERIAL_256 = Object.freeze({
+  workspace: "D:/proj",
+  agentId: "coder_hq",
+  laneFingerprint: "lane:" + "ab".repeat(8),
+  roleSha256: "none",
+});
+
+/** 把一单调到"已开始、还没拿到锁"：withKeyLock 拿锁前最后一个 await 是 io.stat（同 CLOCK-1）。 */
+function gatedLineageStore(dir) {
+  const store = createLineageStore(dir);
+  let armed = true;
+  let releaseGate;
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  let reachedGate;
+  const parked = new Promise((resolve) => { reachedGate = resolve; });
+  return {
+    store: {
+      ...store,
+      io: {
+        ...store.io,
+        stat: async (p) => {
+          if (armed) { armed = false; reachedGate(); await gate; }
+          return store.io.stat(p);
+        },
+      },
+    },
+    parked,
+    release: () => releaseGate(),
+  };
+}
+
+test("256 CLOCK-LIN-1: 谱系首轮认领的时钟在拿锁之后取——等锁期间别人认领的槽不得被判损坏（受控交错）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-256-lin1-"));
+  try {
+    const lineage = { ...LINEAGE_MATERIAL_256, rootRunId: "run_lin_root_256" };
+    const key = deriveLineageReuseKeyHash(lineage);
+    const slotPath = join(dir, ".lineage-reuse", `${key}.json`);
+    const gated = gatedLineageStore(dir);
+    const parkedCall = resolveLineageFirstTurn({
+      runDir: dir, runId: "run_lin_a_256", ...lineage, reuseStore: gated.store,
+    });
+    await gated.parked;
+    // 让等锁这一单手里的时间比随后那次认领写下的 updatedAt 早出未来容差（1000ms）之外。
+    await lockSleep(1_400);
+    const b = await resolveLineageFirstTurn({ runDir: dir, runId: "run_lin_b_256", ...lineage });
+    assert.equal(b.kind, "first", "另一单先认领谱系槽");
+    const bEntry = JSON.parse(readFileSync(slotPath, "utf8"));
+    // 让等锁那一单看到"前任终态"（写不写都不影响它是 first；这里让它真去认领槽位）。
+    await seedTerminalTranscript(dir, "run_lin_b_256", "coder_hq", "completed");
+
+    gated.release();
+    const a = await parkedCall;
+    assert.equal(a.kind, "first", "等锁那一单照常认领（旧实现把它判成槽损坏，派发静默降级成不可续）");
+    const entry = JSON.parse(readFileSync(slotPath, "utf8"));
+    assert.equal(entry.runId, "run_lin_a_256", "槽归等锁那一单");
+    assert.ok(entry.updatedAt >= bEntry.updatedAt,
+      "写槽用的是拿锁之后取的时间（不早于等锁期间对手写下的 updatedAt）");
+
+    // 真正的未来时间戳照旧拒绝（容差仍生效，不因移动到锁内而放松）。
+    await assert.rejects(
+      () => resolveLineageFirstTurn({
+        runDir: dir, runId: "run_lin_future_256", ...lineage, now: Date.now() - 60_000,
+      }),
+      /routing entry.*damaged/s,
+      "远在未来的 updatedAt 仍是 damage",
+    );
+  } finally { cleanupDir(dir); }
+});
+
+test("256 CLOCK-LIN-2: 谱系续接的时钟在拿锁之后取——等锁期间别人认领的槽不得被当损坏拒绝（受控交错）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-256-lin2-"));
+  try {
+    const lineage = { ...LINEAGE_MATERIAL_256, rootRunId: "run_lin_root_256b" };
+    // 根先认领谱系槽，根运行终态（父可续接）。
+    await resolveLineageFirstTurn({ runDir: dir, runId: "run_lin_root_256b", ...lineage });
+    await seedTerminalTranscript(dir, "run_lin_root_256b", "coder_hq", "completed");
+
+    const gated = gatedLineageStore(dir);
+    const parkedCall = resolveLineageContinuationTurn({
+      runDir: dir, runId: "run_lin_child_1_256", parentRunId: "run_lin_root_256b", ...lineage,
+      reuseStore: gated.store,
+    });
+    await gated.parked;
+    await lockSleep(1_400);
+    const c2 = await resolveLineageContinuationTurn({
+      runDir: dir, runId: "run_lin_child_2_256", parentRunId: "run_lin_root_256b", ...lineage,
+    });
+    assert.equal(c2.kind, "resume", "另一单先续接并占住槽");
+
+    gated.release();
+    const c1 = await parkedCall;
+    assert.equal(c1.kind, "busy", "等锁那一单看到刚认领的槽按在跑处理（旧实现判成槽损坏、直接拒掉）");
+    assert.equal(c1.activeRunId, "run_lin_child_2_256");
+  } finally { cleanupDir(dir); }
+});
+
 test("0052 EPOCH-1: uuid generation compatibility—epoch 0/absent same as legacy school, ≥1 differs and is monotonic; keyHash ignores epoch entirely (slots don't drift across generations)", () => {
   const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
   const legacy = deriveOpaqueUuid(id);
@@ -2120,6 +2231,27 @@ test("0052 EPOCH-2: 槽内 epoch 在场但非法（负/小数/字符串/null）�
         /damaged.*refusing instead of silently starting a fresh provider conversation/s,
         `epoch=${JSON.stringify(bad)} must be treated as damage`,
       );
+    }
+  } finally { cleanupDir(dir); }
+});
+
+test("256 MARKER-1: 槽条目里的 standalone 字段在场但不是 true（false/null/字符串/1）⇒ damage 拒绝（形状纪律不放宽）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-256-marker-"));
+  try {
+    const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
+    const key = deriveReuseKeyHash(id);
+    mkdirSync(join(dir, ".session-reuse"), { recursive: true });
+    for (const bad of [false, null, "true", 1]) {
+      writeFileSync(join(dir, ".session-reuse", `${key}.json`),
+        JSON.stringify({ runId: "run_marker_1", updatedAt: Date.now() - 60_000, standalone: bad }), "utf8");
+      await assert.rejects(
+        () => resolveReuseTurn({ ...id, runDir: dir, runId: "run_next_1" }),
+        /damaged.*refusing instead of silently starting a fresh provider conversation/s,
+        `standalone=${JSON.stringify(bad)} must be treated as damage（绝不静默读成共享槽）`,
+      );
+      // 回收面的同一次读也判为"认领面看不全"（不是"没有这个槽"）。
+      const listed = await createReuseStore(dir).listEntries();
+      assert.equal(listed.complete, false, `standalone=${JSON.stringify(bad)} 让槽清单不完整`);
     }
   } finally { cleanupDir(dir); }
 });

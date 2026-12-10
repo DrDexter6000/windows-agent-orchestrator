@@ -104,8 +104,10 @@ import {
 // 第 204 批（TD-310）：lead_workspace 只读复用克隆的回收面（与 lineageClones 平行）。
 import {
   applyLeadWorkspaceCloneReclaim,
+  applyStandaloneSlotReclaim,
   isLeadWorkspaceCloneName,
   planLeadWorkspaceCloneReclaim,
+  planStandaloneSlotReclaim,
 } from "./leadWorkspaceClone.js";
 import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
 // 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——释放挪到回收这里（真正
@@ -1387,6 +1389,11 @@ export async function planWorktreeReclaim({
   // 槽：宿主重启后 Lead 会话身份变了，老槽再没人用，靠换代永远清不到）。条件：用过它的
   // 运行都已终态且停止已核验、最后一次使用结束 > 24h、无占用、干净、无独有提交。
   const leadWorkspacePlan = await planLeadWorkspaceCloneReclaim({ runDir: runDirAbs, now });
+  // 第 256 批：独立复用槽文件面。槽跟着它的克隆走——把克隆面这一轮的判定交给它，只有
+  // 克隆这一轮被判回收（或克隆早已不在）时槽才可回收。
+  const standaloneSlotPlan = await planStandaloneSlotReclaim({
+    runDir: runDirAbs, now, cloneItems: leadWorkspacePlan.items,
+  });
 
   // 普查：登记 worktree（登记路径的目录名即 runId 面）∪ 每个允许根下的空壳
   // 目录与未登记链接 ∪ wao/* 分支。raw 路径经 resolve 归一为原生分隔符——git
@@ -2170,6 +2177,13 @@ export async function planWorktreeReclaim({
     keep: leadWorkspaceClones.filter((i) => i.action === "keep").length,
     reclaim: leadWorkspaceClones.filter((i) => i.action === "reclaim").length,
   };
+  // 第 256 批：独立复用槽文件面（与上面两面并列）。只收带独立标记的条目；共享槽不在计划里，
+  // 也就不在 apply 的删除清单里。
+  const standaloneSlots = standaloneSlotPlan.items;
+  const standaloneSlotCounts = {
+    keep: standaloneSlots.filter((i) => i.action === "keep").length,
+    reclaim: standaloneSlots.filter((i) => i.action === "reclaim").length,
+  };
 
   const plan = {
     version: 1,
@@ -2190,10 +2204,12 @@ export async function planWorktreeReclaim({
       byCategory,
       lineageClones: lineageCounts,
       leadWorkspaceClones: leadWorkspaceCounts,
+      standaloneSlots: standaloneSlotCounts,
     },
     items,
     lineageClones,
     leadWorkspaceClones,
+    standaloneSlots,
   };
   const bytes = Buffer.from(JSON.stringify(plan, null, 2) + "\n", "utf8");
   if (outPath) writeFileSync(outPath, bytes);
@@ -2963,6 +2979,13 @@ export async function applyWorktreeReclaim({
   const leadWorkspaceTargetOf = (i) => (isLeadWorkspaceCloneName(i.cloneName)
     ? join(leadWorkspaceCloneRootPath(planRunDir), i.cloneName)
     : null);
+  // 第 256 批：独立复用槽文件面（旧计划没有这个键 = 不处置）。槽文件在计划里的 runDir 下，
+  // 只按条目里的槽键拼路径——不取计划里的路径字段。
+  const standaloneSlotItems = Array.isArray(plan.standaloneSlots)
+    ? plan.standaloneSlots.filter((i) => i && typeof i === "object")
+    : [];
+  const standaloneSlotReclaimItems = standaloneSlotItems.filter((i) => i.action === "reclaim");
+  const standaloneSlotKeepItems = standaloneSlotItems.filter((i) => i.action !== "reclaim");
   const targets = [
     ...treeItems.map((i) => i.treePath),
     ...huskItems.map((i) => i.treePath),
@@ -3587,6 +3610,26 @@ export async function applyWorktreeReclaim({
         runId: item.runId ?? null, action: "keep_lead_workspace_clone", outcome: "kept",
         reason: item.reason ?? "kept", cloneName: item.cloneName ?? null,
         ...(item.clonePath ? { clonePath: item.clonePath } : {}),
+      });
+    }
+
+    // ── 第 256 批：独立复用槽文件（在认领同一把槽锁内重读条目、核对认领没变、按磁盘现状
+    // 重核同一组条件再删；共享槽没有独立标记，一律不碰）。──
+    for (const item of standaloneSlotReclaimItems) {
+      const r = await applyStandaloneSlotReclaim({ runDir: planRunDir, item, now });
+      results.push({
+        runId: item.runId ?? null,
+        action: "remove_standalone_slot",
+        outcome: r.outcome === "deleted" ? "removed" : r.outcome,
+        ...(r.reason ? { reason: r.reason } : {}),
+        ...(r.detail ? { detail: r.detail } : {}),
+        keyHash: typeof item.keyHash === "string" ? item.keyHash : null,
+      });
+    }
+    for (const item of standaloneSlotKeepItems) {
+      results.push({
+        runId: item.runId ?? null, action: "keep_standalone_slot", outcome: "kept",
+        reason: item.reason ?? "kept", keyHash: typeof item.keyHash === "string" ? item.keyHash : null,
       });
     }
 

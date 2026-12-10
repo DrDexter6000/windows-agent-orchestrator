@@ -2598,3 +2598,127 @@ test("第 204 批（TD-310）：apply 删空闲只读复用克隆；当前代 cl
   assert.ok(result.results.some((r) => r.action === "keep_lead_workspace_clone"), "24h 内的进 keep 项");
   assert.equal(existsSync(recent.clonePath), true, "24h 内的克隆不删");
 });
+
+// ============================================================================
+// 第 256 批：独立复用槽文件（`.session-reuse/` 里按自己 runId 认领的独立槽）
+//   - 计划单列 `standaloneSlots`：运行终态、停止已核验、最后一次使用结束 > 24h 才进回收项；
+//   - apply 在认领同一把槽锁内重核后删那个槽文件；共享槽（没有标记）一个都不碰。
+// ============================================================================
+
+import { deriveReuseKeyHash } from "../../src/application/sessionReuse.js";
+
+/**
+ * 种一个独立槽（standalone 标记）或共享槽（无标记）文件 + 它的运行转录。
+ * endedAt 缺省 = OLD_TS（远旧于 24h 回收门槛）。
+ */
+function seedStandaloneSlot(s, { runId, updatedAt, standalone = true, endedAt = OLD_TS }) {
+  const keyHash = deriveReuseKeyHash({
+    leadSession: "lead-b256",
+    workspace: s.repo,
+    agentId: "researcher",
+    ...(standalone ? { standaloneRunId: runId } : {}),
+  });
+  mkdirSync(join(s.runDir, ".session-reuse"), { recursive: true });
+  const slotPath = join(s.runDir, ".session-reuse", `${keyHash}.json`);
+  writeFileSync(slotPath, JSON.stringify({
+    runId, updatedAt, ...(standalone ? { standalone: true } : {}),
+  }), "utf8");
+  s.seed(runId, [
+    { type: "run.started", backend: "test", cwd: s.repo, ts: endedAt },
+    { type: "run.state_change", from: null, to: "completed", reason: "done", ts: endedAt },
+    { type: "run.stop_verified", outcome: "verified", ts: endedAt },
+  ]);
+  return { keyHash, slotPath, before: readFileSync(slotPath, "utf8") };
+}
+
+test("第 256 批：apply 删空闲独立复用槽文件；共享槽与 24h 内的独立槽原样保留", async () => {
+  const s = await scenario();
+  const now = fixedNow();
+  const old = seedStandaloneSlot(s, { runId: "run_lws_apply_old", updatedAt: now - 2 * LW_APPLY_DAY });
+  const recent = seedStandaloneSlot(s, { runId: "run_lws_apply_recent", updatedAt: now - 1000 });
+  const shared = seedStandaloneSlot(s, {
+    runId: "run_lws_apply_shared", updatedAt: now - 2 * LW_APPLY_DAY, standalone: false,
+  });
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  assert.deepEqual(plan.counts.standaloneSlots, { keep: 1, reclaim: 1 }, "计划单列这一面的计数");
+  const reclaimItems = plan.standaloneSlots.filter((i) => i.action === "reclaim");
+  assert.deepEqual(reclaimItems.map((i) => i.runId), ["run_lws_apply_old"],
+    "只有空闲的独立槽进回收项；共享槽没有标记，判不清一律不进");
+  assert.equal(reclaimItems[0].keyHash, old.keyHash);
+  const recentItem = plan.standaloneSlots.find((i) => i.runId === "run_lws_apply_recent");
+  assert.deepEqual([recentItem.action, recentItem.reason], ["keep", "recently_used"]);
+
+  const removed = result.results.find((r) => r.action === "remove_standalone_slot");
+  assert.ok(removed, `apply 结果应含独立槽项：${JSON.stringify(result.results)}`);
+  assert.deepEqual([removed.outcome, removed.runId], ["removed", "run_lws_apply_old"]);
+  assert.equal(existsSync(old.slotPath), false, "独立槽文件删掉");
+  assert.equal(existsSync(recent.slotPath), true, "24h 内的独立槽不删");
+  assert.equal(readFileSync(shared.slotPath, "utf8"), shared.before, "共享槽一个字不动");
+  assert.ok(result.results.some((r) => r.action === "keep_standalone_slot"), "保留项进 keep 面");
+});
+
+// ===== 第 256 批续修 1：槽跟着它的克隆走（克隆被保留 = 槽保留；同一轮删掉克隆才删槽） =====
+
+/** 独立槽 + 它自己的按代克隆（名字由槽键前 16 位推导，和派发同构）。 */
+async function seedStandaloneSlotWithClone(s, { runId, updatedAt, dirty = false }) {
+  const keyHash = deriveReuseKeyHash({
+    leadSession: "lead-b256", workspace: s.repo, agentId: "researcher", standaloneRunId: runId,
+  });
+  const key16 = keyHash.slice(0, 16);
+  const name = `lw-${key16}-e0`;
+  const clonesRoot = join(s.runDir, ".lead-workspace", "clones");
+  mkdirSync(clonesRoot, { recursive: true });
+  const clonePath = join(clonesRoot, name);
+  await createReadOnlyClone(s.repo, name, { destPath: clonePath, branchName: `wao/${name}` });
+  const head = git(["rev-parse", "HEAD"], clonePath);
+  mkdirSync(join(s.runDir, ".session-reuse"), { recursive: true });
+  const slotPath = join(s.runDir, ".session-reuse", `${keyHash}.json`);
+  writeFileSync(slotPath, JSON.stringify({ runId, updatedAt, standalone: true, clone: { head } }), "utf8");
+  s.seed(runId, [
+    { type: "run.started", backend: "test", cwd: s.repo, worktreePath: clonePath, ts: OLD_TS },
+    { type: "run.state_change", from: null, to: "completed", reason: "done", ts: OLD_TS },
+    { type: "run.stop_verified", outcome: "verified", ts: OLD_TS },
+  ]);
+  if (dirty) writeFileSync(join(clonePath, "scratch.txt"), "x\n");
+  return { keyHash, key16, name, clonePath, slotPath, head };
+}
+
+test("第 256 批续修 1：克隆因变脏被保留时，它的独立槽也保留（同一份计划里克隆=keep ⇒ 槽=keep）", async () => {
+  const s = await scenario();
+  const now = fixedNow();
+  const seeded = await seedStandaloneSlotWithClone(s, {
+    runId: "run_lws_pair_dirty", updatedAt: now - 2 * LW_APPLY_DAY, dirty: true,
+  });
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const cloneItem = plan.leadWorkspaceClones.find((i) => i.cloneName === seeded.name);
+  assert.deepEqual([cloneItem.action, cloneItem.reason], ["keep", "clone_dirty"], "克隆脏 ⇒ 保留");
+  const slotItem = plan.standaloneSlots.find((i) => i.runId === "run_lws_pair_dirty");
+  assert.deepEqual([slotItem.action, slotItem.reason], ["keep", "clone_kept"],
+    "它的克隆这一轮没被回收 ⇒ 槽也保留");
+  assert.equal(existsSync(seeded.slotPath), true, "槽文件原样在盘");
+  assert.equal(existsSync(seeded.clonePath), true, "克隆原样在盘");
+});
+
+test("第 256 批续修 1：克隆干净可回收 ⇒ 同一轮先删克隆再删槽；克隆没删成时槽留下", async () => {
+  const s = await scenario();
+  const now = fixedNow();
+  const seeded = await seedStandaloneSlotWithClone(s, {
+    runId: "run_lws_pair_clean", updatedAt: now - 2 * LW_APPLY_DAY,
+  });
+  const { result, outPath } = await s.planAndApply();
+  const plan = JSON.parse(readFileSync(outPath, "utf8"));
+  const cloneItem = plan.leadWorkspaceClones.find((i) => i.cloneName === seeded.name);
+  assert.deepEqual([cloneItem.action, cloneItem.reason], ["reclaim", "idle"]);
+  const slotItem = plan.standaloneSlots.find((i) => i.runId === "run_lws_pair_clean");
+  assert.deepEqual([slotItem.action, slotItem.reason], ["reclaim", "idle"], "克隆这一轮回收 ⇒ 槽可回收");
+
+  const order = result.results
+    .filter((r) => r.cloneName === seeded.name || r.runId === "run_lws_pair_clean")
+    .map((r) => r.action);
+  assert.deepEqual(order, ["remove_lead_workspace_clone", "remove_standalone_slot"],
+    "先删克隆、再删槽（槽的删除门看的是克隆此刻还在不在）");
+  assert.equal(existsSync(seeded.clonePath), false);
+  assert.equal(existsSync(seeded.slotPath), false);
+});

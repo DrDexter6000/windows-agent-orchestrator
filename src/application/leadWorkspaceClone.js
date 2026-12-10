@@ -73,7 +73,11 @@ import {
   splitIndexInventory,
 } from "../isolation.js";
 import { readTranscript } from "../transcript.js";
-import { collectRunPathUsages, consultCloneOccupancy, pathInsideClone } from "./consultLineage.js";
+// 第 256 批续修 2：独立槽的判定不另写"读转录、比终态"的一套——解析走常规转录读取的同一入口
+//（resolveTranscriptPathDetailed：路径/桶扫描/大小写/多副本内容冲突都由它统一判），事实投影
+// 走会审/回收面同一份 consultRunFactsFromEvents。
+import { resolveTranscriptPathDetailed } from "../projectBuckets.js";
+import { collectRunPathUsages, consultCloneOccupancy, consultRunFactsFromEvents, pathInsideClone } from "./consultLineage.js";
 import { ExclusiveLockTimeoutError } from "./exclusiveLock.js";
 import {
   alignPrivateClone,
@@ -552,6 +556,11 @@ export async function prepareLeadWorkspaceClone({
       //   - 同代对齐已改过 HEAD → checkout 回槽里记的旧 SHA，让撤回认领恢复的槽与磁盘
       //     保持一致（下一轮照旧同代续接，不被迫换代）。回滚失败时槽仍是旧值、克隆在新
       //     SHA：下一轮证明 HEAD 不符，按换代处理（安全方向）。
+      //
+      // 第 256 批：独立槽（共享槽忙时 fresh 派发按自己 runId 认领的槽）的标记随认领记录
+      // 一起保留——prepare 重写条目时丢掉它，那个槽文件就失去"是独立槽"的唯一证据，
+      // 回收面从此不敢删（槽文件只增不减的根因）。
+      if (current.standalone === true) slotEntry.standalone = true;
       try {
         await store.writeEntry(keyHash, slotEntry);
       } catch {
@@ -952,6 +961,247 @@ export async function applyLeadWorkspaceCloneReclaim({
           }
         }
       }
+      return { outcome: "deleted" };
+    }, { reuseStore });
+  } catch (error) {
+    return skip(error instanceof ExclusiveLockTimeoutError ? "slot_lock_failed" : "apply_failed");
+  }
+}
+
+// ===== 第 256 批：独立复用槽文件的回收面（`wao worktree reclaim` 的 standaloneSlots）=====
+//
+// 共享槽忙时带 fresh 的派发会在 `.session-reuse/` 下认领一个键里带自己 runId 的独立槽
+// （sessionReuse 的 claimStandaloneTurn），这个文件以前只增不减。槽键是身份哈希，从记录本身
+// 推不出它是不是独立槽——所以独立槽在条目里留 standalone 标记；回收面**只**处置带标记的
+// 条目，没有标记的一律当共享槽，绝不删。
+//
+// 回收条件（续修 1 起）：
+//   1. 槽只能跟着它的克隆走——克隆目录还在、且这一轮克隆面没有把它判成回收，就保留槽
+//      （克隆因脏/独有提交/身份不明被留下时，槽必须一起留下）；克隆不存在、或这一轮已经
+//      删掉，才轮到下面两步。克隆在不在按 Windows 不分大小写判（只改大小写仍是同一棵）。
+//   2. 槽主运行的事实**一律取常规转录读取的结论**（续修 2：解析走
+//      resolveTranscriptPathDetailed 的路径/桶扫描/多副本内容冲突判定，事实投影走
+//      consultRunFactsFromEvents）——常规读取判冲突、读不全、或转录缺开头事件
+//      （绑定的 run.started）都算判不清，保留并写明原因；不另写逐份比较。
+//   3. 运行终态、停止已核验，且最后一次使用结束（运行最后事件时刻与槽 updatedAt 的较大者）
+//      超过 24 小时。
+// 转录找不到、克隆面读不出同样一律保留。apply 在认领同一把槽锁内重读条目、比对计划时的
+// 认领（runId + updatedAt），再按磁盘现状重核同一组条件，然后才删那个文件。
+
+/** 独立槽文件的保留原因（闭集）。全部是"这个槽现在不能删"，不是失败。 */
+export const STANDALONE_SLOT_KEEP_REASONS = Object.freeze([
+  "slot_listing_incomplete", // 槽目录/某个槽读不出，认领面看不全：不判
+  "clone_unreadable", // 克隆目录读不出：判不出它的克隆还在不在
+  "clone_kept", // 它的克隆还在（这一轮没被回收/被保留）
+  "transcripts_unlistable", // 运行存储枚举报错（常规读取看不全）
+  "transcript_unreadable", // 常规读取判读不全（某份副本哈希读不出/读失败）
+  "twin_conflict", // 常规读取判多副本内容冲突（终态/cwd/停止核验等任何差异）
+  "transcript_incomplete", // 转录缺开头事件（绑定的 run.started）
+  "last_use_unknown", // 转录找不到 / 没有可证明的最后使用时刻
+  "non_terminal", // 运行还没终态
+  "stop_unverified", // 终态已落盘、停止未核验
+  "recently_used", // 最后一次使用结束不到 24 小时
+]);
+
+/** apply 的跳过原因完整闭集（保留原因 + 执行面的具名状态）。 */
+export const STANDALONE_SLOT_SKIP_REASONS = Object.freeze([
+  ...STANDALONE_SLOT_KEEP_REASONS,
+  "bad_item",
+  "already_gone",
+  "not_standalone", // 条目没有独立槽标记（共享槽）：绝不碰
+  "ownership_changed", // 计划之后槽被重新认领/换了槽主
+  "slot_unusable", // 条目此刻读不出
+  "slot_lock_failed",
+  "apply_failed",
+]);
+
+/** 该槽键可能对应的克隆代目录名（克隆名 = `lw-<槽键前 16 位>-e<代数>`）。
+ *  **不分大小写**比较（Windows 上只改大小写仍是同一棵克隆；按字面拼写会漏看它）；读不出 = null（判不清）。 */
+function cloneNamesForSlot(runDir, keyHash) {
+  const root = leadWorkspaceCloneRootPath(runDir);
+  if (!pathPresent(root)) return [];
+  try {
+    const prefix = `lw-${keyHash.slice(0, 16)}-`.toLowerCase();
+    return readdirSync(root).filter((name) => name.toLowerCase().startsWith(prefix)).sort();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 槽主运行的事实：一律取常规转录读取的结论，不另写逐份比较。
+ *   - 解析走 `resolveTranscriptPathDetailed`（派发/状态查询同一入口）：多副本内容不同 = 冲突，
+ *     副本哈希读不出 = 读不全，路径与桶扫描、Windows 大小写也由它统一处理；
+ *   - 事实投影走 `consultRunFactsFromEvents`（会审/回收面同一份 state、停止核验、最后事件）；
+ *   - 缺开头事件（绑定的 `run.started`）= 转录不完整，同样判不清。
+ * @returns {Promise<{ok:true, lastTs:number|null}|{ok:false, reason:string}>}
+ */
+async function standaloneRunVerdict({ runDir, runId, readTranscriptFn, io }) {
+  let resolved;
+  try {
+    resolved = resolveTranscriptPathDetailed(resolve(runDir), runId, io ? { io } : {});
+  } catch {
+    return { ok: false, reason: "transcripts_unlistable" };
+  }
+  if (resolved.conflict) return { ok: false, reason: "twin_conflict" };
+  if (resolved.unreadable) return { ok: false, reason: "transcript_unreadable" };
+  if (!resolved.found) return { ok: false, reason: "last_use_unknown" };
+  let events;
+  try {
+    events = await readTranscriptFn(resolved.path);
+  } catch {
+    return { ok: false, reason: "transcript_unreadable" };
+  }
+  if (!Array.isArray(events)) return { ok: false, reason: "transcript_unreadable" };
+  if (!events.some((e) => e && e.type === "run.started" && e.runId === runId)) {
+    return { ok: false, reason: "transcript_incomplete" };
+  }
+  const facts = consultRunFactsFromEvents(events, runId);
+  if (facts.status !== "ok") return { ok: false, reason: "last_use_unknown" };
+  if (!facts.terminal) return { ok: false, reason: "non_terminal" };
+  if (!facts.stopVerified) return { ok: false, reason: "stop_unverified" };
+  return { ok: true, lastTs: Number.isFinite(facts.lastTs) ? facts.lastTs : null };
+}
+
+/** 最后使用时刻 = 运行最后事件与槽认领时刻的较大者；再过 24h 空闲门。 */
+function lastUseVerdict({ entry, runLastTs, clock }) {
+  let lastUsedAt = Number.isFinite(runLastTs) ? runLastTs : null;
+  if (Number.isFinite(entry.updatedAt)) {
+    lastUsedAt = lastUsedAt === null ? entry.updatedAt : Math.max(lastUsedAt, entry.updatedAt);
+  }
+  if (lastUsedAt === null) return { ok: false, reason: "last_use_unknown" };
+  if (clock - lastUsedAt < LEAD_WORKSPACE_CLONE_REUSE_MAX_AGE_MS) {
+    return { ok: false, reason: "recently_used", lastUsedAt };
+  }
+  return { ok: true, lastUsedAt };
+}
+
+/**
+ * 独立复用槽文件的回收计划：枚举 `<runDir>/.session-reuse/`，只挑条目带 `standalone: true`
+ * 的（共享槽不进计划——计划里的回收项就是 apply 的删除清单）。
+ *
+ * @param {object} input
+ * @param {string} input.runDir
+ * @param {Function} [input.now=Date.now]
+ * @param {Function} [input.readTranscriptFn=readTranscript]
+ * @param {object} [input.store] 槽存储注入缝
+ * @param {object[]} [input.cloneItems] 克隆面这一轮的计划项（`leadWorkspaceClones`）：槽只有在
+ *   它的克隆这一轮被判回收、或克隆早已不在时才可回收。缺省 = 有克隆就判不清（保留）
+ * @param {object} [input.io] 常规转录解析的读缝（测试模拟桶枚举报错；缺省 node:fs）
+ * @returns {Promise<{items:object[], keep:number, reclaim:number}>}
+ */
+export async function planStandaloneSlotReclaim({
+  runDir, now = Date.now, readTranscriptFn = readTranscript, store, cloneItems = null, io,
+}) {
+  const reuseStore = store ?? createReuseStore(runDir);
+  let listed;
+  try {
+    listed = await reuseStore.listEntries();
+  } catch {
+    listed = { entries: [], complete: false };
+  }
+  const slots = listed.entries
+    .filter((slot) => slot.entry?.standalone === true)
+    .sort((a, b) => (a.keyHash < b.keyHash ? -1 : a.keyHash > b.keyHash ? 1 : 0));
+  if (slots.length === 0) return { items: [], keep: 0, reclaim: 0 };
+  const clock = now();
+  const baseOf = (slot) => ({
+    keyHash: slot.keyHash,
+    runId: slot.entry.runId,
+    updatedAt: slot.entry.updatedAt,
+    lastUsedAt: null,
+  });
+  // 认领面看不全（槽目录/某个槽读不出）：判不清它中间有没有被重新认领，一律保留。
+  if (listed.complete !== true) {
+    const items = slots.map((slot) => ({ action: "keep", ...baseOf(slot), reason: "slot_listing_incomplete" }));
+    return { items, keep: items.length, reclaim: 0 };
+  }
+  // 克隆面这一轮的判定（按克隆名查，不分大小写）。缺省或查不到 = 不知道它能不能删 → 有克隆就保留。
+  const cloneActions = new Map();
+  if (Array.isArray(cloneItems)) {
+    for (const cloneItem of cloneItems) {
+      if (typeof cloneItem?.cloneName !== "string") continue;
+      const key = cloneItem.cloneName.toLowerCase();
+      if (!cloneActions.has(key)) cloneActions.set(key, cloneItem.action ?? null);
+    }
+  }
+  const items = [];
+  for (const slot of slots) {
+    const base = baseOf(slot);
+    const keep = (reason, extra) => items.push({ action: "keep", ...base, reason, ...extra });
+    // 1) 槽跟着它的克隆走。
+    const clones = cloneNamesForSlot(runDir, slot.keyHash);
+    if (clones === null) { keep("clone_unreadable"); continue; }
+    if (clones.some((name) => !Array.isArray(cloneItems) || cloneActions.get(name.toLowerCase()) !== "reclaim")) {
+      keep("clone_kept");
+      continue;
+    }
+    // 2) 槽主的运行事实（常规转录读取的结论：冲突/读不全/缺开头事件一律判不清）。
+    const run = await standaloneRunVerdict({
+      runDir, runId: slot.entry.runId, readTranscriptFn, io,
+    });
+    if (!run.ok) { keep(run.reason); continue; }
+    // 3) 空闲门。
+    const last = lastUseVerdict({ entry: slot.entry, runLastTs: run.lastTs, clock });
+    if (!last.ok) { keep(last.reason, { lastUsedAt: last.lastUsedAt ?? null }); continue; }
+    items.push({ action: "reclaim", ...base, reason: "idle", lastUsedAt: last.lastUsedAt });
+  }
+  return {
+    items,
+    keep: items.filter((i) => i.action === "keep").length,
+    reclaim: items.filter((i) => i.action === "reclaim").length,
+  };
+}
+
+/**
+ * apply 一条独立槽回收项：按槽键加认领同一把锁，锁内重读条目、核对仍是同一份认领
+ * （独立槽标记 + 槽主 + 认领时刻），再按磁盘现状重核：它的克隆还在（这一轮没删掉）就保留，
+ * 克隆不在了才看运行事实与 24h 空闲门，最后删那个槽文件。只删独立槽：标记缺席 = 共享槽，
+ * 一律跳过。
+ *
+ * @param {object} input
+ * @param {{keyHash:string, runId:string, updatedAt?:number}} input.item
+ * @param {object} [input.io] 常规转录解析的读缝（缺省 node:fs）
+ * @returns {Promise<{outcome:"deleted"|"skipped"|"delete_failed", reason?:string}>}
+ */
+export async function applyStandaloneSlotReclaim({
+  runDir, item, now = Date.now, readTranscriptFn = readTranscript, store, io,
+}) {
+  const keyHash = typeof item?.keyHash === "string" && /^[0-9a-f]{64}$/.test(item.keyHash)
+    ? item.keyHash : null;
+  const plannedRunId = typeof item?.runId === "string" && item.runId.length > 0 ? item.runId : null;
+  if (keyHash === null || plannedRunId === null) return skip("bad_item");
+  const plannedUpdatedAt = Number.isFinite(item.updatedAt) ? item.updatedAt : null;
+  const reuseStore = store ?? createReuseStore(runDir);
+  const clock = now();
+  const slotPath = typeof reuseStore.dir === "string" ? join(reuseStore.dir, `${keyHash}.json`) : null;
+
+  try {
+    return await withReuseSlotLock(runDir, keyHash, async () => {
+      let entry;
+      try {
+        entry = await reuseStore.readEntry(keyHash);
+      } catch {
+        return skip("slot_unusable");
+      }
+      if (entry === null) return skip("already_gone");
+      if (entry.standalone !== true) return skip("not_standalone");
+      if (entry.runId !== plannedRunId) return skip("ownership_changed");
+      if (plannedUpdatedAt !== null && entry.updatedAt !== plannedUpdatedAt) return skip("ownership_changed");
+      // 槽跟着它的克隆走：克隆还在盘上（这一轮没删成/被判保留）就保留槽；读不出克隆面也不判。
+      const clones = cloneNamesForSlot(runDir, keyHash);
+      if (clones === null) return skip("clone_unreadable");
+      if (clones.length > 0) return skip("clone_kept");
+      const run = await standaloneRunVerdict({ runDir, runId: entry.runId, readTranscriptFn, io });
+      if (!run.ok) return skip(run.reason);
+      const last = lastUseVerdict({ entry, runLastTs: run.lastTs, clock });
+      if (!last.ok) return skip(last.reason);
+      try {
+        await reuseStore.deleteEntry(keyHash);
+      } catch {
+        return { outcome: "delete_failed" };
+      }
+      if (slotPath !== null && pathPresent(slotPath)) return { outcome: "delete_failed" };
       return { outcome: "deleted" };
     }, { reuseStore });
   } catch (error) {

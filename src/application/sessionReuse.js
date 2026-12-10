@@ -458,6 +458,12 @@ async function readRoutingEntryFile(filePath, io = NODE_IO) {
   //   priors = 换代前各代的待回收记录 [{epoch, head}]（有上限、只追加不覆盖——旧克隆
   //            的回收要拿它做身份/独有提交的证明，删成或确认不在才由 prepare 移除）。
   // 在场就必须是上面这个有界形状；坏形状 = damage（present-but-invalid 同纪律）。
+  // 第 256 批：standalone = 独立槽标记（共享槽忙时 fresh 派发按自己的 runId 认领的槽）。
+  // 槽键是身份哈希，从记录本身推不出它是不是独立槽——回收面要靠这个标记才敢删文件；
+  // 在场必须是 true，其余（false/字符串/null）= damage，绝不静默读成共享槽。
+  if (parsed.standalone !== undefined && parsed.standalone !== true) {
+    throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
+  }
   if (parsed.clone !== undefined
     && (!parsed.clone || typeof parsed.clone !== "object" || Array.isArray(parsed.clone)
       || typeof parsed.clone.head !== "string" || !HEAD_SHA_RE.test(parsed.clone.head))) {
@@ -481,8 +487,9 @@ async function readRoutingEntryFile(filePath, io = NODE_IO) {
 /**
  * Default filesystem routing store: one JSON file per reuse key under
  * `<runDir>/.session-reuse/`. Each entry is a bounded routing fact:
- * `{ runId, updatedAt }`（lead_workspace 只读复用轮另带可选的 epoch 与克隆记录，
- * 见 readRoutingEntryFile）。The opaque uuid / Lead id / workspace are never
+ * `{ runId, updatedAt }`（lead_workspace 只读复用轮另带可选的 epoch 与克隆记录；
+ * 共享槽忙时 fresh 派发认领的独立槽另带 `standalone: true`，见 readRoutingEntryFile）。
+ * The opaque uuid / Lead id / workspace are never
  * persisted here — they are recomputed deterministically each turn.
  * 槽锁不在本目录（TD-398：按键命名的命名管道独占锁，见 withKeyLock）。
  *
@@ -993,7 +1000,9 @@ function busyOrStandalone(fresh, activeRunId) {
  * 为什么不是"复用共享槽 + 换代数"：那会覆写正在跑那单的记录（下一单就续不上它了）。独立
  * 槽按 runId 派生，所以两单并行的 fresh 各有各的槽、克隆与 uuid——绝不会拿同一个 provider
  * 会话 id 并发驱动。共享槽从头到尾不读不写；那一单收口后，下一次不带 fresh 的派发照旧按
- * 共享槽续接它。槽键从不被第二次派生（runId 唯一），所以这条记录之后只服务于克隆回收面。
+ * 共享槽续接它。槽键从不被第二次派生（runId 唯一），所以这条记录之后只服务于它派生出的
+ * 按代克隆与这个槽文件自己的回收面（worktree reclaim 的 leadWorkspaceClones / standaloneSlots；
+ * 第 256 批：条目带 `standalone: true` 就是回收面敢删它的唯一证据）。
  *
  * @param {{clockNow:() => number}} input clockNow — 时钟在锁内取（第 253 批续修，同
  *   resolveReuseTurn：锁前取的时间会把等锁期间写入的 updatedAt 看成未来）。
@@ -1011,6 +1020,9 @@ async function claimStandaloneTurn({ store, runDir, baseIdentity, runId, clockNo
     const epoch = Number.isInteger(entry?.epoch) ? entry.epoch : 0;
     const next = { runId, updatedAt: clock };
     if (epoch >= 1) next.epoch = epoch;
+    // 第 256 批：独立槽在条目里留标记——槽键是身份哈希，回收面只凭它区分独立槽与共享槽
+    //（没有标记的一律当共享槽，绝不删）。
+    next.standalone = true;
     // 同一 runId 的重试/接管：克隆记录与待回收列表原样带过去（不再二次判定，槽是我的）。
     if (entry?.clone) next.clone = entry.clone;
     if (Array.isArray(entry?.priors) && entry.priors.length > 0) next.priors = entry.priors;
@@ -1309,7 +1321,10 @@ const defaultLineageStore = (runDir) => createLineageStore(runDir);
  */
 export async function resolveLineageFirstTurn({ runDir, runId, workspace, agentId, rootRunId, laneFingerprint, roleSha256, reuseStore, now }) {
   const store = reuseStore ?? defaultLineageStore(runDir);
-  const clock = typeof now === "number" ? now : Date.now();
+  // 第 256 批：时钟在锁内取（同 resolveReuseTurn 的 253 续修）。进锁前取的时间会把"等锁
+  // 期间别的单刚写下的 updatedAt"看成未来时间（present-but-invalid = damage）：首轮被包成
+  // LineageSlotStorageError 后由派发静默吞掉（continuable 悄悄降级成不可续）。
+  const clockNow = () => (typeof now === "number" ? now : Date.now());
   const keyHash = deriveLineageReuseKeyHash({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
   const opaqueUuid = deriveLineageOpaqueUuid({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
   const routing = { mode: "run_lineage", opaqueUuid };
@@ -1319,6 +1334,7 @@ export async function resolveLineageFirstTurn({ runDir, runId, workspace, agentI
   // 忙不是错误（kind:"busy"），编程/校验错误原样上抛。
   try {
     return await withKeyLock(store, keyHash, async () => {
+      const clock = clockNow();
       const entry = await store.readEntry(keyHash);
       // Re-check-3 finding (coder_mm substitute, 2026-09-21) [高]: the same
       // unconditional temporal validation as resolveReuseTurn — the lineage
@@ -1447,12 +1463,14 @@ export async function releaseLineageFirstTurn({ runDir, claim, reuseStore }) {
  */
 export async function resolveLineageContinuationTurn({ runDir, runId, parentRunId, rootRunId, workspace, agentId, laneFingerprint, roleSha256, reuseStore, now, validatePriorRunId = null }) {
   const store = reuseStore ?? defaultLineageStore(runDir);
-  const clock = typeof now === "number" ? now : Date.now();
+  // 第 256 批：时钟在锁内取（同 resolveLineageFirstTurn）。
+  const clockNow = () => (typeof now === "number" ? now : Date.now());
   const keyHash = deriveLineageReuseKeyHash({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
   const opaqueUuid = deriveLineageOpaqueUuid({ workspace, agentId, rootRunId, laneFingerprint, roleSha256 });
   const routing = { mode: "run_lineage", opaqueUuid };
 
   return withKeyLock(store, keyHash, async () => {
+    const clock = clockNow();
     const entry = await store.readEntry(keyHash);
     // Re-check-3 finding (coder_mm substitute, 2026-09-21) [高]: see the twin
     // note in resolveLineageFirstTurn — unconditional temporal validation.

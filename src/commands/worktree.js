@@ -244,6 +244,20 @@ async function worktreeReclaimCommand(rest, config) {
       );
     }
   }
+  // 第 256 批：独立复用槽文件（共享槽忙时 fresh 派发认领的那些）在 run-dir 的 .session-reuse/
+  // 下，同样单列一面——计划里的回收项就是 apply 的删除清单。
+  const standaloneSlots = plan.standaloneSlots ?? [];
+  if (standaloneSlots.length > 0) {
+    const counts = plan.counts.standaloneSlots ?? { keep: 0, reclaim: 0 };
+    console.log(`  独立复用槽（run-dir 下 .session-reuse，只列带独立标记的条目）：回收 ${counts.reclaim}，保留 ${counts.keep}`);
+    for (const c of standaloneSlots.filter((i) => i.action === "reclaim")) {
+      const last = Number.isFinite(c.lastUsedAt) ? new Date(c.lastUsedAt).toISOString() : "无";
+      console.log(
+        `  回收独立槽 ${c.keyHash ? `${c.keyHash.slice(0, 16)}…` : "?"}  运行=${c.runId ?? "?"}`
+        + `  原因=${c.reason}  最后使用=${last}`,
+      );
+    }
+  }
   // B92（第 133 批修订）：分类计数只显示 running=N，看不出里面有多少是"近期有
   // 计入活动"的保留项——它们不是回收不了，只是要等静默窗过去。近期活动不含
   // Lead 的记账事件（裁决、谱系关闭、收集等，见 worktreeReclaim 的

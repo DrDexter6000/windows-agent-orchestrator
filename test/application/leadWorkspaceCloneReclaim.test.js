@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -29,9 +29,11 @@ import { PassThrough } from "node:stream";
 import { dispatchRun } from "../../src/application/runDispatch.js";
 import {
   applyLeadWorkspaceCloneReclaim,
+  applyStandaloneSlotReclaim,
   leadWorkspaceClonePath,
   LEAD_WORKSPACE_CLONE_REUSE_MAX_AGE_MS,
   planLeadWorkspaceCloneReclaim,
+  planStandaloneSlotReclaim,
   prepareLeadWorkspaceClone,
 } from "../../src/application/leadWorkspaceClone.js";
 import { createReuseStore, deriveReuseKeyHash, resolveReuseTurn } from "../../src/application/sessionReuse.js";
@@ -505,5 +507,394 @@ test("LWC-R9: 克隆 HEAD 在出计划前就与槽记录不同（对齐后、写
   } finally {
     rm(runDir);
     rm(repo);
+  }
+});
+
+// ============================================================================
+// 第 256 批：独立复用槽文件（`.session-reuse/` 里按自己 runId 认领的那些）
+//
+// 共享槽忙时带 fresh 的派发认领一个键里带自己 runId 的独立槽，这个文件以前永远不删。
+// 回收面只收「独立槽（条目带 standalone 标记）+ 运行终态 + 停止已核验 + 最后一次使用
+// 结束 > 24h」；共享槽（没有标记 = 判不清）一个都不碰，仍在跑或判不清的保留。
+// ============================================================================
+
+const LWS_DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * 写一条 `.session-reuse` 条目：standalone=true = 独立槽（键材料带 standaloneRunId），
+ * false = 共享槽（键与条目都与本批之前逐字节同形，没有标记）。
+ */
+async function writeSlotEntry(runDir, { runId, updatedAt, standalone = true }) {
+  const keyHash = deriveReuseKeyHash({
+    leadSession: "lead-lws",
+    workspace: "D:/proj",
+    agentId: "researcher",
+    ...(standalone ? { standaloneRunId: runId } : {}),
+  });
+  await createReuseStore(runDir).writeEntry(keyHash, {
+    runId, updatedAt, ...(standalone ? { standalone: true } : {}),
+  });
+  return keyHash;
+}
+
+const slotPathOf = (runDir, keyHash) => join(runDir, ".session-reuse", `${keyHash}.json`);
+
+test("LWS-256-1: 计划把独立槽（运行终态、停止已核验、空闲 > 24h）列进回收项；共享槽不进任何一项；apply 只删独立槽文件", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-plan-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const standaloneKey = await writeSlotEntry(runDir, { runId: "run_lws_256_a", updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId: "run_lws_256_a", cwd: "D:/proj", ts: oldTs });
+    // 共享槽：形状与独立槽一模一样，只是键与条目都没有独立标记。
+    const sharedKey = await writeSlotEntry(runDir, {
+      runId: "run_lws_256_shared", updatedAt: now - 2 * LWS_DAY, standalone: false,
+    });
+    writeRunTranscript(runDir, { runId: "run_lws_256_shared", cwd: "D:/proj", ts: oldTs });
+    const sharedBefore = readFileSync(slotPathOf(runDir, sharedKey), "utf8");
+
+    const plan = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(plan.items.map((i) => [i.action, i.reason, i.runId]), [["reclaim", "idle", "run_lws_256_a"]],
+      "只有独立槽进计划，共享槽不在任何一项里");
+    assert.equal(plan.reclaim, 1);
+    assert.equal(plan.keep, 0);
+    assert.equal(plan.items[0].keyHash, standaloneKey, "带完整槽键（apply 按同一把锁复核）");
+    assert.equal(plan.items[0].lastUsedAt, Date.parse(oldTs), "记最后的可证明使用时刻");
+    assert.equal(plan.items[0].updatedAt, now - 2 * LWS_DAY, "记计划时的认领时刻（apply 比对认领有没有变）");
+
+    const applied = await applyStandaloneSlotReclaim({ runDir, item: plan.items[0], now: () => now });
+    assert.deepEqual(applied, { outcome: "deleted" });
+    assert.equal(existsSync(slotPathOf(runDir, standaloneKey)), false, "独立槽文件删掉");
+    assert.equal(readFileSync(slotPathOf(runDir, sharedKey), "utf8"), sharedBefore, "共享槽一个字不动");
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("LWS-256-2: 在跑 / 停止未核验 / 最近使用 / 转录缺失 → 都保留并给闭集原因；keep 项误 apply 也不删", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-keep-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const aliveKey = await writeSlotEntry(runDir, { runId: "run_lws_256_alive", updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId: "run_lws_256_alive", cwd: "D:/proj", ts: oldTs, terminal: null });
+    const unverifiedKey = await writeSlotEntry(runDir, { runId: "run_lws_256_unverified", updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, {
+      runId: "run_lws_256_unverified", cwd: "D:/proj", ts: oldTs, terminal: "completed", stopVerified: false,
+    });
+    const recentKey = await writeSlotEntry(runDir, { runId: "run_lws_256_recent", updatedAt: now - 1_000 });
+    writeRunTranscript(runDir, { runId: "run_lws_256_recent", cwd: "D:/proj", ts: oldTs });
+    const ghostKey = await writeSlotEntry(runDir, { runId: "run_lws_256_ghost", updatedAt: now - 2 * LWS_DAY });
+
+    const plan = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    const byRun = new Map(plan.items.map((i) => [i.runId, i]));
+    assert.deepEqual([byRun.get("run_lws_256_alive").action, byRun.get("run_lws_256_alive").reason], ["keep", "non_terminal"]);
+    assert.deepEqual([byRun.get("run_lws_256_unverified").action, byRun.get("run_lws_256_unverified").reason], ["keep", "stop_unverified"]);
+    assert.deepEqual([byRun.get("run_lws_256_recent").action, byRun.get("run_lws_256_recent").reason], ["keep", "recently_used"]);
+    assert.deepEqual([byRun.get("run_lws_256_ghost").action, byRun.get("run_lws_256_ghost").reason], ["keep", "last_use_unknown"]);
+    assert.equal(plan.reclaim, 0);
+    assert.equal(plan.keep, 4);
+
+    const nope = await applyStandaloneSlotReclaim({ runDir, item: byRun.get("run_lws_256_alive"), now: () => now });
+    assert.deepEqual(nope, { outcome: "skipped", reason: "non_terminal" }, "apply 按磁盘现状重核同一组条件");
+    for (const keyHash of [aliveKey, unverifiedKey, recentKey, ghostKey]) {
+      assert.equal(existsSync(slotPathOf(runDir, keyHash)), true, "保留项的文件都在");
+    }
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("LWS-256-3: apply 锁内重核——计划后被重新认领 → ownership_changed；标记没了 → not_standalone；槽不在 → already_gone；恢复条件后才删", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-apply-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_recheck";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    const transcriptPath = writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    const later = now + 2 * LWS_DAY;
+    const store = createReuseStore(runDir);
+    const plan = await planStandaloneSlotReclaim({ runDir, now: () => later });
+    const item = plan.items.find((i) => i.action === "reclaim");
+    assert.ok(item, JSON.stringify(plan.items));
+
+    // 计划之后同一单又认领了一次（重试）→ 认领记录变了，跳过。
+    await store.writeEntry(keyHash, { runId, updatedAt: later - 1_000, standalone: true });
+    const reclaimed = await applyStandaloneSlotReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(reclaimed, { outcome: "skipped", reason: "ownership_changed" });
+
+    // 标记消失（条目成了共享槽形态）→ 绝不删。
+    await store.writeEntry(keyHash, { runId, updatedAt: item.updatedAt });
+    const shared = await applyStandaloneSlotReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(shared, { outcome: "skipped", reason: "not_standalone" });
+
+    // 转录缺失 → 判不出终态，保留。
+    rm(transcriptPath);
+    await store.writeEntry(keyHash, { runId, updatedAt: item.updatedAt, standalone: true });
+    const ghost = await applyStandaloneSlotReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(ghost, { outcome: "skipped", reason: "last_use_unknown" });
+
+    // 条件恢复（转录还在、认领未变、空闲）→ 删掉；再 apply 就是 already_gone。
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    const deleted = await applyStandaloneSlotReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(deleted, { outcome: "deleted" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), false);
+    const again = await applyStandaloneSlotReclaim({ runDir, item, now: () => later });
+    assert.deepEqual(again, { outcome: "skipped", reason: "already_gone" });
+    // 形状不对的计划项（没有键）具名跳过。
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item: { runId } }), { outcome: "skipped", reason: "bad_item" });
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("LWS-256-4: 判不清一律保留——邻槽损坏（认领面看不全）/ 转录读不出，都不删", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-unclear-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_unclear";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+
+    // 另一条槽坏了：认领面看不全，这时不判任何独立槽（present-but-invalid = damage）。
+    const damagedPath = join(runDir, ".session-reuse", `${"f".repeat(64)}.json`);
+    writeFileSync(damagedPath, JSON.stringify({ runId: "bad/id", updatedAt: now }), "utf8");
+    const garbled = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(garbled.items.map((i) => [i.action, i.reason, i.runId]), [["keep", "slot_listing_incomplete", runId]]);
+    assert.equal(garbled.reclaim, 0);
+    rm(damagedPath);
+
+    // 转录读不出：终态不可证（运行事实扫描报 transcript_unreadable）→ 保留。
+    const boom = async () => { throw new Error("transcript unreadable"); };
+    const unreadable = await planStandaloneSlotReclaim({ runDir, now: () => now, readTranscriptFn: boom });
+    assert.deepEqual(unreadable.items.map((i) => [i.action, i.reason]), [["keep", "transcript_unreadable"]]);
+    const item = unreadable.items[0];
+    const applied = await applyStandaloneSlotReclaim({ runDir, item, now: () => now, readTranscriptFn: boom });
+    assert.deepEqual(applied, { outcome: "skipped", reason: "transcript_unreadable" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true, "读不出就保留");
+  } finally {
+    rm(runDir);
+  }
+});
+
+// ===== 第 256 批续修 1：槽跟着它的克隆走；孪生转录互相矛盾 = 判不清 = 保留 =====
+
+/** 给独立槽造一棵"它的克隆"（按槽键前 16 位 + 代数推导的名字，和派发同构）。
+ *  upper=true：只用大写拼写落到盘上（Windows 上与小写推导路径仍是同一棵克隆）。 */
+async function makeSlotClone(runDir, repo, { keyHash, epoch = 0, dirty = false, upper = false }) {
+  const key16 = keyHash.slice(0, 16);
+  const name = `lw-${key16}-e${epoch}`;
+  const clonesRoot = join(runDir, ".lead-workspace", "clones");
+  mkdirSync(clonesRoot, { recursive: true });
+  const dirName = upper ? name.toUpperCase() : name;
+  const clonePath = join(clonesRoot, dirName);
+  await createReadOnlyClone(repo, name, { destPath: clonePath, branchName: `wao/${name}` });
+  if (dirty) writeFileSync(join(clonePath, "scratch.txt"), "x\n", "utf8");
+  return { name, dirName, clonePath };
+}
+
+test("LWS-256-5: 槽跟着克隆走——克隆被保留（脏/计划说不回收/apply 没删掉）时槽也保留；克隆不存在或这一轮删掉了才删槽", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-clone-"));
+  const repo = makeRepo();
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_cloned";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    const clone = await makeSlotClone(runDir, repo, { keyHash, dirty: true });
+
+    // 没有克隆决策可参考（直接调用）⇒ 克隆还在就判不清，保留。
+    const unknown = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(unknown.items.map((i) => [i.action, i.reason]), [["keep", "clone_kept"]]);
+
+    // 克隆面这一轮判"保留"（脏）⇒ 槽保留，理由如实记。
+    const keptCloneItem = { cloneName: clone.name, action: "keep", reason: "clone_dirty" };
+    const kept = await planStandaloneSlotReclaim({ runDir, now: () => now, cloneItems: [keptCloneItem] });
+    assert.deepEqual(kept.items.map((i) => [i.action, i.reason]), [["keep", "clone_kept"]]);
+    assert.equal(kept.reclaim, 0);
+
+    // 克隆面这一轮判回收 ⇒ 槽可以进回收项；但 apply 时克隆还在（这一轮没删成）⇒ 槽仍保留。
+    const reclaimCloneItem = { cloneName: clone.name, action: "reclaim", reason: "idle" };
+    const planned = await planStandaloneSlotReclaim({ runDir, now: () => now, cloneItems: [reclaimCloneItem] });
+    assert.deepEqual(planned.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]]);
+    const item = planned.items[0];
+    const whileClonePresent = await applyStandaloneSlotReclaim({ runDir, item, now: () => now });
+    assert.deepEqual(whileClonePresent, { outcome: "skipped", reason: "clone_kept" }, "克隆还在就不删槽");
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+
+    // 克隆这一轮真的删掉了（或早就没了）⇒ 槽照常删。
+    rmSync(clone.clonePath, { recursive: true, force: true });
+    const deleted = await applyStandaloneSlotReclaim({ runDir, item, now: () => now });
+    assert.deepEqual(deleted, { outcome: "deleted" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), false);
+  } finally {
+    rm(runDir);
+    rm(repo);
+  }
+});
+
+test("LWS-256-6: 同一运行的孪生转录互相矛盾（一份终态一份非终态 / 终态不一致）⇒ 保留并记 twin_conflict；一致时照常回收", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-twin-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_twin";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    const flat = writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    const bucketDir = join(runDir, "projects", "wao");
+    mkdirSync(bucketDir, { recursive: true });
+    const bucketPath = join(bucketDir, `${runId}.jsonl`);
+
+    // 一份终态、一份还在跑 ⇒ 判不清。
+    writeFileSync(bucketPath, readFileSync(flat, "utf8").replace('"to":"completed"', '"to":"running"'), "utf8");
+    const mixed = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(mixed.items.map((i) => [i.action, i.reason]), [["keep", "twin_conflict"]]);
+    const mixedApply = await applyStandaloneSlotReclaim({ runDir, item: mixed.items[0], now: () => now });
+    assert.deepEqual(mixedApply, { outcome: "skipped", reason: "twin_conflict" });
+
+    // 两份都是终态但终态不一致（completed / failed）⇒ 同样判不清。
+    writeFileSync(bucketPath, readFileSync(flat, "utf8").replace('"to":"completed"', '"to":"failed"'), "utf8");
+    const different = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(different.items.map((i) => [i.action, i.reason]), [["keep", "twin_conflict"]]);
+
+    // 两份一致（孪生副本）⇒ 不是矛盾，照常按空闲回收。
+    writeFileSync(bucketPath, readFileSync(flat, "utf8"), "utf8");
+    const same = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(same.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]]);
+  } finally {
+    rm(runDir);
+  }
+});
+
+// ===== 第 256 批续修 2：判定一律取常规转录读取的结论（路径/大小写、冲突、残缺） =====
+
+test("LWS-256-7: 只改大小写的克隆目录/转录文件名不被漏看——克隆还在槽就保留；常规读取判冲突就保留（win32）", async (t) => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-case-"));
+  const repo = makeRepo();
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_case";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    // 克隆目录只用大写拼写建出来：Windows 上按推导出的小写路径仍然访问得到它（同一棵克隆），
+    // 而按字面拼写去 readdir 会漏看——漏看的后果是删掉槽、却把克隆留成永远清不掉的垃圾。
+    const clone = await makeSlotClone(runDir, repo, { keyHash, upper: true });
+    assert.equal(existsSync(join(runDir, ".lead-workspace", "clones", `lw-${keyHash.slice(0, 16)}-e0`)), true,
+      "小写推导路径在 Windows 上仍命中大写目录（同一棵克隆）");
+
+    const planned = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(planned.items.map((i) => [i.action, i.reason]), [["keep", "clone_kept"]],
+      "大小写变体的克隆目录也算它的克隆");
+    const item = { keyHash, runId, updatedAt: now - 2 * LWS_DAY };
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item, now: () => now }),
+      { outcome: "skipped", reason: "clone_kept" }, "apply 按同一判据");
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+
+    // 转录文件名只改大小写（孪生副本之一）：常规读取按 Windows 不分大小写仍看到两份并判冲突。
+    if (process.platform !== "win32") {
+      t.diagnostic("非 Windows：文件名大小写是不同文件，跳过孪生那条断言");
+      return;
+    }
+    rmSync(join(runDir, ".lead-workspace"), { recursive: true, force: true });
+    const flat = join(runDir, `${runId}.jsonl`);
+    const bucketDir = join(runDir, "projects", "wao");
+    mkdirSync(bucketDir, { recursive: true });
+    const upperTwin = join(bucketDir, `${runId.toUpperCase()}.JSONL`);
+    writeFileSync(upperTwin, readFileSync(flat, "utf8").replace('"to":"completed"', '"to":"running"'), "utf8");
+    const twins = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(twins.items.map((i) => [i.action, i.reason]), [["keep", "twin_conflict"]],
+      "常规读取看得到大小写不同的孪生副本且内容冲突 ⇒ 保留");
+  } finally {
+    rm(runDir);
+    rm(repo);
+  }
+});
+
+test("LWS-256-8: 常规读取判冲突的两类——工作目录不一致、停止核验不一致——都保留（不是只比终态）", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-conflict2-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_conflict2";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    const flat = writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    const bucketDir = join(runDir, "projects", "wao");
+    mkdirSync(bucketDir, { recursive: true });
+    const bucketPath = join(bucketDir, `${runId}.jsonl`);
+    const flatText = readFileSync(flat, "utf8");
+
+    // 两份都是 completed + 停止已核验，只有 run.started.cwd 不同 ⇒ 常规读取判冲突。
+    writeFileSync(bucketPath, flatText.replace("D:/proj", "D:/other"), "utf8");
+    const cwdConflict = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(cwdConflict.items.map((i) => [i.action, i.reason]), [["keep", "twin_conflict"]],
+      "cwd 不一致也是冲突（旧逻辑只比终态/停止核验，会误删）");
+
+    // 停止核验不一致：一份有 run.stop_verified、一份没有 ⇒ 常规读取同样判冲突。
+    const withoutStop = flatText.split("\n").filter((line) => line.length > 0 && !line.includes("run.stop_verified")).join("\n") + "\n";
+    writeFileSync(bucketPath, withoutStop, "utf8");
+    const stopConflict = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(stopConflict.items.map((i) => [i.action, i.reason]), [["keep", "twin_conflict"]]);
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("LWS-256-9: 残缺转录（缺开头事件 run.started）⇒ 保留并记 transcript_incomplete，不当成可回收", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-started-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_nostart";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    const flat = writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    // 去掉 run.started：只剩终态 + 停止核验（转录开头丢失、尾部仍是合法 JSONL）。
+    const text = readFileSync(flat, "utf8").split("\n")
+      .filter((line) => line.length > 0 && !line.includes("run.started")).join("\n") + "\n";
+    writeFileSync(flat, text, "utf8");
+
+    const planned = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(planned.items.map((i) => [i.action, i.reason]), [["keep", "transcript_incomplete"]]);
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item: planned.items[0], now: () => now }),
+      { outcome: "skipped", reason: "transcript_incomplete" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("LWS-256-10: 克隆目录读不出（clone_unreadable）与运行存储枚举报错（transcripts_unlistable）都保留", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-256-unread-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_256_unread";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+
+    // 克隆根位置被换成一个文件：枚举克隆面读不出 ⇒ 判不清。
+    mkdirSync(join(runDir, ".lead-workspace"), { recursive: true });
+    writeFileSync(join(runDir, ".lead-workspace", "clones"), "not a directory\n", "utf8");
+    const cloneUnreadable = await planStandaloneSlotReclaim({ runDir, now: () => now });
+    assert.deepEqual(cloneUnreadable.items.map((i) => [i.action, i.reason]), [["keep", "clone_unreadable"]]);
+    const item = { keyHash, runId, updatedAt: now - 2 * LWS_DAY };
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item, now: () => now }),
+      { outcome: "skipped", reason: "clone_unreadable" });
+    rmSync(join(runDir, ".lead-workspace"), { recursive: true, force: true });
+
+    // 运行存储枚举报错（projects/ 读不出）⇒ 常规读取的结论是"看不全"，不据此删槽。
+    mkdirSync(join(runDir, "projects"), { recursive: true });
+    const badIo = { readdirSync: () => { throw new Error("readdir boom"); } };
+    const unlistable = await planStandaloneSlotReclaim({ runDir, now: () => now, io: badIo });
+    assert.deepEqual(unlistable.items.map((i) => [i.action, i.reason]), [["keep", "transcripts_unlistable"]]);
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item, now: () => now, io: badIo }),
+      { outcome: "skipped", reason: "transcripts_unlistable" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+  } finally {
+    rm(runDir);
   }
 });

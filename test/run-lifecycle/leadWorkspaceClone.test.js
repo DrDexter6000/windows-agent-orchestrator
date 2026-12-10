@@ -1353,6 +1353,12 @@ test("LWC-29: 只读复用轮在跑时同身份 fresh:true 照常派发——独
       assert.notEqual(routing2.opaqueUuid, routing1.opaqueUuid, "独立的新 provider 会话");
       assert.equal(JSON.parse(ctx.argVal(1, "--reuse-worktree-json")).path, e0b.path,
         "runner 采用 fresh 那单自己的克隆");
+      // 第 256 批：克隆准备会重写独立槽条目——独立标记必须随认领记录一起保留，否则回收面
+      // 再也认不出这个槽（只能永远留着，槽文件只增不减）。
+      const standaloneSlot = JSON.parse(readFileSync(join(ctx.runDir, ".session-reuse", `${standaloneKey}.json`), "utf8"));
+      assert.equal(standaloneSlot.standalone, true, "克隆准备重写条目时保留独立槽标记");
+      assert.equal(standaloneSlot.runId, r2.runId);
+      assert.equal(typeof standaloneSlot.clone?.head, "string", "同一份认领记录里仍带克隆头");
     } finally {
       releaseGate(); // 断言失败也不把第一单挂在 gate 上（否则收尾等不到它）
     }
