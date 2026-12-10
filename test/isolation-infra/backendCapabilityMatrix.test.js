@@ -190,6 +190,9 @@ test("R7-C-7 matrix: preflightInvocation ⇔ LOCAL spawn with cwd: agent.cwd, ac
         },
       });
       if (agent.backend === "deepseek-acp") backend._containmentPatchPathOverride = containmentFixture;
+      // antigravity-cli 的 runtimeEnv 会建 WAO 自己的 agy 主目录（生产是
+      // ~/.wao/runtimes/antigravity-cli/home）：指向临时主目录，真实位置不碰。
+      if (agent.backend === "antigravity-cli") backend._homeDirFn = () => dir;
       // antigravity-cli 的 spawn 前会做沙箱 git 授权（只读工作树的 .git 文件，通过才
       // icacls）——矩阵腿的 cwd 不存在 git 元数据，用替身兜住，保证这条腿绝不真改 ACL。
       // 其余后端不读该缝。

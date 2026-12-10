@@ -957,7 +957,15 @@ export async function dispatchRun({
           + `but it could not be prepared (${prepared.reason}); the run was not dispatched.`,
         );
       }
-      reuseWorktree = { path: prepared.path, branch: prepared.branch };
+      reuseWorktree = {
+        path: prepared.path,
+        branch: prepared.branch,
+        // TD-441：建克隆实际用的源仓根（Git 顶层）随描述符交给 runner → RunManager →
+        // backend（沙箱 git 授权的核对锚点；派发 cwd 是子目录时仍是根）。
+        ...(typeof prepared.sourceRoot === "string" && prepared.sourceRoot.length > 0
+          ? { sourceRoot: prepared.sourceRoot }
+          : {}),
+      };
       snapshotGitHead = prepared.targetSha;
       // 冻结已由克隆结构性钉住（采用的克隆 HEAD 必须等于 snapshotGitHead），不再作为第二个
       // pin 传给 runner（两者互斥）；--frozen-git-head 因此对这一轮缺席。
@@ -1152,7 +1160,12 @@ export async function dispatchRun({
     // consult_lineage 路由下出现（上方形状门已保证）。
     if (reuseWorktree) {
       runnerArgs.push("--reuse-worktree-json", JSON.stringify({
-        path: reuseWorktree.path, branch: reuseWorktree.branch,
+        path: reuseWorktree.path,
+        branch: reuseWorktree.branch,
+        // TD-441：私有克隆的源仓根（可选；链接工作树没有这个键，也不需要）。
+        ...(typeof reuseWorktree.sourceRoot === "string" && reuseWorktree.sourceRoot.length > 0
+          ? { sourceRoot: reuseWorktree.sourceRoot }
+          : {}),
       }));
     }
     // 第 165 批（TD-394）：correctable 由后端能力推导（上方）——所有建立了在途

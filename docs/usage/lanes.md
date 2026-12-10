@@ -126,13 +126,13 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
 
 ## antigravity 车道的一次性启用
 
-antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器装的单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。
+antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器装的单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。worker 用 WAO 自己的主目录（`~/.wao/runtimes/antigravity-cli/home`），看不到你在 Antigravity 里装的 MCP 与插件；这次改动之前开始的会话不能续接，要重新派发。
 
 1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`（也可先下载、读过再执行）；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
 2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里装，可能落进应用包、后台 runner 看不见——判读与做法见[排障](../troubleshooting.md) §3.2 判读二）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
 3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
 
-**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。曾见从 Antigravity 桌面应用的内置终端里起认证时，agy 的沙箱子进程以 0xC0000142 起不来（车道被认证成 draft-only）；认证与派发请从普通终端或别的宿主起。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<公共目录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了 git，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
+**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读运行的私有克隆则授它借用的那个对象库 `<公共目录>\objects`；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（事实里写明对不上的是哪一项；不要手动补授）；两种情况都不阻止派发。曾见从 Antigravity 桌面应用的内置终端里起认证时，agy 的沙箱子进程以 0xC0000142 起不来（车道被认证成 draft-only）；认证与派发请从普通终端或别的宿主起。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<公共目录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了 git，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
 
 ## kimi 车道的 worker serve
 

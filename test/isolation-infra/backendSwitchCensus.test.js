@@ -134,6 +134,10 @@ const REGISTERED_CENSUS = {
   "backends/deepSeekAcp.js": { "deepseek-acp": 1 },
   "backends/kimiWeb.js": { "kimi-web": 1 },
   "backends/zcode.js": { zcode: 1 },
+  // WAO 自己的 agy 主目录路径段（`.wao/runtimes/antigravity-cli/home`，见
+  // ANTIGRAVITY_RUNTIME_HOME_RELATIVE）：轴向=backend 自身标识，单名自身标识，不选
+  // backend、不分叉运行时行为。
+  "backends/antigravityCli.js": { "antigravity-cli": 1 },
   // codex 解析器给自报失败原话打的运行时标签（ProcessBackend 拼进 run.error，
   // 不据此分支——仓库不变量第 3 条）。minimax-code / antigravity-cli 同款：
   // 解析器 failureReason().runtime（antigravity 六处：init 核对失败、init 前 step_update、

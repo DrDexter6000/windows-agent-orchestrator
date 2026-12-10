@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import {
-  closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import { messageEvent, doneEvent } from "../runEvent.js";
@@ -38,10 +39,12 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    RESUMED_INSTRUCTIONS_HEADER 重述本轮合同。因此提示词在 spawn 时整体编成一行
 //    stream-json 用户消息（promptViaStdin，stdin 关闭即开跑）。
 // 5. 环境：固定注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`（官方关后台自更新开关——WAO 不能
-//    让 harness 在派发中途自己换版本）。认证在系统凭据库里、与 Antigravity 桌面 App 共用
-//    登录：不传任何 API key，也没有 credentialEnv；envPolicy 的允许清单对该 backend 为空
-//    （GEMINI_API_KEY / GOOGLE_API_KEY 不在 SAFE_INHERITED_ENV，不会传给子进程）。就绪检查
-//    只看 binary 在不在（BACKEND_CLI 的 `agy`），不运行 agy、不读凭据。
+//    让 harness 在派发中途自己换版本）与 `USERPROFILE`/`HOME`（都指向 WAO 自己的 agy 主
+//    目录 `<用户主目录>/.wao/runtimes/antigravity-cli/home`，三条 antigravity 车道共用；
+//    见 ANTIGRAVITY_RUNTIME_HOME_RELATIVE）。认证在系统凭据库里、与 Antigravity 桌面 App
+//    共用登录：不传任何 API key，也没有 credentialEnv；envPolicy 的允许清单对该 backend
+//    为空（GEMINI_API_KEY / GOOGLE_API_KEY 不在 SAFE_INHERITED_ENV，不会传给子进程）。就绪
+//    检查只看 binary 在不在（BACKEND_CLI 的 `agy`），不运行 agy、不读凭据。
 // 6. 终态与诊断：result.status SUCCESS 且无 denied_actions 才算成功；denied_actions 一律
 //    失败（headless 模式下被拒后整轮立即结束——是 harness 拦截，不是 worker 把活干完了）；
 //    其它 status 按 result.error 原话失败（额度/限流走 diagnosis 的通用容量判定；模型、
@@ -62,8 +65,23 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    无 /T、新角色自动继承、重复执行无害；超时 120s）。**所有比较前先 realpathSync.native**
 //    （`\\?\` 扩展前缀、8.3 短路径、junction 都能绕开按字面字符串的「在工作区内」判断）；
 //    取不到真实路径 → 不授权。任何一项不符或读取失败：不授权、不阻止派发、记一条 system
-//    事实写明哪一项没核对上（**核对不符不提供手动命令**——可能有人篡改，不要手动补授）；
-//    只有 icacls 执行失败才附界内 stderr 尾 + 手动执行命令。
+//    事实写明哪一项没核对上（**核对不符不提供手动命令**——不要手动补授；事实只写核对项，
+//    不猜动机：布局与预期不符不等于有人动手脚）；只有 icacls 执行失败才附界内 stderr 尾 +
+//    手动执行命令。授权事实整条裁到上限（`MAX_FACT_TEXT_CHARS`）：超长路径截断并以
+//    `…<truncated>` 标出，手动命令与退出码不被切掉。
+//    只读运行的私有克隆是另一种形状（`.git` 是**目录**，对象库借自源仓）：`git clone
+//    --shared` 把源仓的对象目录写进 `.git/objects/info/alternates`，那个目录同样在沙箱读
+//    不到，worker 的 git 一律报 `bad object HEAD`。所以对它走同一条授权路径，但源仓**只认
+//    控制面交下来的那个**（task 的中性字段 `cloneSourceRoot`，RunManager 在采用/新建私有克隆
+//    时给）：会审谱系克隆（`<runDir>/.consult-lineage/clones/…`）与 lead_workspace 按代克隆
+//    （`<runDir>/.lead-workspace/clones/…`）都不在源仓里，从工作区往上找只会找到无关仓库或
+//    什么都找不到。**这个源目录必须自己就是仓库根**（自己的 `.git` 在；缺失时不往上改选
+//    父仓，直接不授）。核对 alternates 的每一行（真实路径）都等于那个源仓对象库的真实路径；
+//    源仓自己是链接工作树时按同一套 `gitdir` 回指 + 公共目录形状核对。通过才 icacls 那个
+//    对象库，事实文案与链接工作树一致；没有这个字段（旧调用方）或没有 alternates 文件的
+//    普通仓库不授。
+//    事实版面原则：**写「可手动执行」的命令必须完整可用**——目标路径原样出现；放不下时先丢
+//    stderr 尾、再丢说明，命令本身放不下就不给命令（改说路径过长、指向 docs/usage/lanes.md）。
 // 10. 无 result 的退出（复核收尾）：解析器**不为缺 result 发终态**（那会挡掉共享进程兜底的
 //    退出码/stderr 尾，诊断就认不出额度用尽或登录失效）。后端在 handle.events 包装里处理：
 //    收到共享兜底的 `done(completed)` 而本轮从未收到 result（说明是「退出码 0 却没有
@@ -119,6 +137,12 @@ const MAX_REFUSAL_DETAIL_CHARS = 700;
 // 事实文本与 stderr 尾巴的界（进转录的 provider/工具文本不可信，不能整段回显）。
 const MAX_FACT_TEXT_CHARS = 500;
 const MAX_FACT_STDERR_CHARS = 240;
+// 授权事实里路径可以很长（验证环境的 TEMP 路径就是这样）：超预算一律截断路径并以这个标记
+// 标出截断（事实尾部的手动命令、退出码与 `; not granting anything` 原样保留）。
+const FACT_TRUNCATION_MARKER = "…<truncated>";
+// 授权失败事实里 stderr 尾值得留的最小长度（够判读"拒绝访问"这类原因）。
+// 版面不够时先截/丢 stderr 尾——**写了「可手动执行」的命令必须完整可用**（见 grantFailureFact）。
+const MIN_GRANT_STDERR_CHARS = 60;
 // 「进程零退出、却从没收到 result」的固定失败文案（非零退出走共享兜底，带退出码/stderr）。
 const RESULT_MISSING_ERROR = "antigravity-cli exited without a result event (没有收到 result 帧就结束——按进程失败处理)";
 // 结束后比对必须等 agy 真正退出：给出上限，超时走既有进程树停止路径（handle.abort）再等一轮。
@@ -143,6 +167,25 @@ export const ANTIGRAVITY_SETTINGS_JSON = JSON.stringify(ANTIGRAVITY_SESSION_SETT
 
 // 关后台自更新（官方文档开关）。固定在 runtimeEnv 注入——车道 env 覆盖不了它。
 export const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
+// WAO 自己的 agy 主目录（相对 WAO 进程的用户主目录）。不指着它时 agy 用 Owner 自己的
+// `~/.gemini/config`：他在 Antigravity 里装的 MCP 服务与插件会出现在 worker 的工具清单里，
+// 无头模式下模型第一步去调 MCP 就被拒，整轮失败（`denied_actions: mcp (McpTool)`）。
+// 认证在系统凭据库、与主目录无关：agy 1.5.27 实测，指向一个空目录照常登录，并在该目录下
+// 自建 `.gemini/antigravity-cli/…`，工具清单里不再有任何 MCP 工具（`init.tools` 列出的就是
+// 本轮可用工具）。会话存储也落在这里——所以三条 antigravity 车道共用这一个主目录，续接才
+// 找得到前任会话；WAO 不复制、不读、不写 Owner 的 `~/.gemini`。
+export const ANTIGRAVITY_RUNTIME_HOME_RELATIVE = join(".wao", "runtimes", "antigravity-cli", "home");
+
+// agy 认的两个主目录变量（值相同）。固定在 runtimeEnv 注入——车道 env 覆盖不了它们。
+export const ANTIGRAVITY_HOME_ENV_NAMES = Object.freeze(["USERPROFILE", "HOME"]);
+
+// 本 backend 自持的 env 名：权威值只由 runtimeEnv 给，车道 env 的同名/大小写变体在 spawn
+// 前剥离（Windows 的 env 名不分大小写，变体写法会与权威值并存进子进程 env block）。
+const ANTIGRAVITY_OWNED_ENV_NAMES = new Set([
+  ...ANTIGRAVITY_HOME_ENV_NAMES,
+  ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV,
+]);
 
 // prompt 级角色合同分隔符（与 kimi-web / zcode 同一形状，不另立一套）。
 export const ANTIGRAVITY_ROLE_TASK_SEPARATOR = "\n\n---\n\n";
@@ -180,13 +223,183 @@ export function antigravityUserLine(text) {
 function collapseForFact(value, max) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   if (text.length === 0) return null;
-  return text.length > max ? `${text.slice(0, max)}…` : text;
+  if (text.length <= max) return text;
+  return max <= 1 ? text.slice(0, max) : `${text.slice(0, max - 1)}…`;
 }
 
 /** 一条后端事实（system message：进转录供审计，但不是 usable effect——同 deepseek-acp 先例）。 */
 function backendFact(text) {
   const bounded = collapseForFact(text, MAX_FACT_TEXT_CHARS) ?? "antigravity-cli fact";
   return messageEvent("system", [{ type: "text", text: bounded }]);
+}
+
+/**
+ * 一条后端事实，**原样**（不做空白归一化）：事实里可能有一条给 Owner 复制执行的手动命令，
+ * 路径里的连续空格必须原样保留（压成一个空格会指到别的路径）。描述部分（如 stderr 尾）
+ * 由调用方自己先归一化。只兜上限，别的字节不动。
+ */
+function rawFact(text) {
+  const value = String(text ?? "");
+  if (value.length === 0) return backendFact("antigravity-cli fact");
+  const bounded = value.length > MAX_FACT_TEXT_CHARS
+    ? `${value.slice(0, MAX_FACT_TEXT_CHARS - 1)}…`
+    : value;
+  return messageEvent("system", [{ type: "text", text: bounded }]);
+}
+
+/** 按预算截断（保留头部 + 截断标记；标记也算预算，结果不超过 budget）。 */
+function truncateForFact(text, budget) {
+  if (budget <= 0) return "";
+  if (text.length <= budget) return text;
+  if (budget <= FACT_TRUNCATION_MARKER.length) return text.slice(0, budget);
+  return `${text.slice(0, budget - FACT_TRUNCATION_MARKER.length)}${FACT_TRUNCATION_MARKER}`;
+}
+
+/**
+ * 一条带路径的授权事实：`before + <variable> + tail`，整条不超过上限。variable 通常是路径
+ * （验证环境的 TEMP 路径可以很长）：按剩余预算截断并以 `…<truncated>` 标出；tail 原样保留，
+ * 所以 `; not granting anything` 不会被切掉。路径原样写（不归一化空白）。
+ */
+function grantPathFact(before, variable, tail) {
+  const room = MAX_FACT_TEXT_CHARS - before.length - tail.length;
+  return rawFact(`${before}${truncateForFact(String(variable ?? ""), room)}${tail}`);
+}
+
+/**
+ * 授权失败事实。两条硬纪律：
+ *   1. **一旦写「可手动执行」，那条命令必须完整可用**——`icacls "<目标路径>" /grant "<SDDL>"`
+ *      与退出码作为一个整体原样拼进事实（不截断、不归一化空白：路径里的连续空格要保留）。
+ *   2. **预算按实算**：每个候选都是拼好的整条事实，长度就是它的 `.length`，不做固定前缀估算。
+ * 版面不够时按「描述从全到简」让位：先截/丢 stderr 尾 → 丢「派发继续」说明 → 缩短标题/提示
+ * （必要时连 `antigravity-cli git sandbox grant: ` 标题都让掉，保留命令）→ 命令本体都放不下
+ * 才不给命令：不写「可手动执行」，改说路径过长、按 `docs/usage/lanes.md`「git 与沙箱」手动授权。
+ */
+function grantFailureFact(target, grant) {
+  const exit = grant.exit ?? "?";
+  const command = `icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`;
+  const exitNote = `（icacls exit ${exit}）`;
+  const continuation = " — 派发继续，git 命令可能报 not a git repository";
+  const stderrSeparator = "；stderr: ";
+  // stderr 尾是描述：先归一化空白（受它自己的上限管），再按剩余预算截。
+  const stderrDetail = collapseForFact(grant.stderr, MAX_FACT_STDERR_CHARS);
+  const heads = [
+    "antigravity-cli git sandbox grant: WAO 自动授权失败，可手动执行 ",
+    "antigravity-cli git sandbox grant: 可手动执行 ",
+    "antigravity-cli git sandbox grant: ",
+    "WAO 自动授权失败，可手动执行 ",
+    "可手动执行 ",
+  ];
+  for (const head of heads) {
+    const core = `${head}${command}${exitNote}`;
+    const stderrRoom = MAX_FACT_TEXT_CHARS - core.length - stderrSeparator.length - continuation.length;
+    if (stderrDetail !== null && stderrRoom >= MIN_GRANT_STDERR_CHARS) {
+      const detail = truncateForFact(stderrDetail, Math.min(MAX_FACT_STDERR_CHARS, stderrRoom));
+      return rawFact(`${core}${stderrSeparator}${detail}${continuation}`);
+    }
+    if (core.length + continuation.length <= MAX_FACT_TEXT_CHARS) return rawFact(`${core}${continuation}`);
+    if (core.length <= MAX_FACT_TEXT_CHARS) return rawFact(core);
+  }
+  // 命令本体放不下：不给命令、不写「可手动执行」——说清路径过长 + 指向手册。
+  const fallback = "antigravity-cli git sandbox grant: WAO 自动授权失败"
+    + `（icacls exit ${exit}）；目标路径过长（${target.length} 字符），事实里放不下完整的手动命令——`
+    + "请按 docs/usage/lanes.md「git 与沙箱」的做法手动授权";
+  const room = MAX_FACT_TEXT_CHARS - fallback.length - stderrSeparator.length - continuation.length;
+  const detail = stderrDetail !== null && room >= MIN_GRANT_STDERR_CHARS
+    ? truncateForFact(stderrDetail, Math.min(MAX_FACT_STDERR_CHARS, room))
+    : null;
+  if (detail !== null) return rawFact(`${fallback}${stderrSeparator}${detail}${continuation}`);
+  return rawFact(fallback.length + continuation.length <= MAX_FACT_TEXT_CHARS
+    ? `${fallback}${continuation}`
+    : fallback);
+}
+
+/**
+ * 公共目录核对不通过的原因（事实正文）。`code` 闭集来自 `_verifiedLinkedCommonDir` /
+ * `_sourceCommonDir`；`who` 区分工作区自己（"workspace"）与私有克隆的源仓（"source"），
+ * 同一个 code 两种措辞。只写核对项与值——布局与预期不符不等于有人动了手脚，事实里不写
+ * 篡改推测（不给手动命令这条纪律独立存在）。
+ */
+function gitRefusalReason(code, detail, who = "workspace") {
+  const source = who === "source";
+  const subject = source ? "the source repository's" : "the workspace's";
+  switch (code) {
+    case "pointer_unparseable":
+      return `could not parse a \`gitdir:\` pointer in ${subject} .git file (${detail})`;
+    case "worktree_unresolvable":
+      return `the ${source ? "source repository's " : ""}\`gitdir:\` target has no resolvable real path (${detail})`;
+    case "worktree_not_dir":
+      return `the ${source ? "source repository's " : ""}\`gitdir:\` target is not a readable directory (${detail})`;
+    case "back_pointer_unreadable":
+      return source
+        ? `could not read the source repository's worktree \`gitdir\` file (${detail})`
+        : `could not read the worktree's \`gitdir\` file (${detail})`;
+    case "dotgit_unresolvable":
+      return source
+        ? "could not resolve the source repository's .git real path"
+        : "could not resolve this workspace's .git real path";
+    case "back_pointer_mismatch":
+      return source
+        ? "the source repository's worktree `gitdir` file does not point back at its .git"
+        : "the worktree's `gitdir` file does not point back at this workspace's .git";
+    case "common_unresolvable":
+      return source
+        ? "could not resolve the source repository's common dir from its `commondir` file"
+        : "could not resolve the common dir's real path from the worktree's `commondir` file";
+    case "worktree_shape":
+      return `${source ? "the source repository's " : "the "}worktree gitdir is not exactly `
+        + "`<common dir>\\worktrees\\<name>`";
+    case "dotgit_unreadable":
+      return `could not read the source repository's .git (${detail})`;
+    case "dotgit_odd":
+      return `the source repository's .git is not a normal repository git dir (${detail})`;
+    default:
+      return `git metadata of ${source ? "the source repository" : "the workspace"} could not be verified (${detail})`;
+  }
+}
+
+/** 主目录变量的固定值表（values 相同：agy 两个变量都认）。 */
+function antigravityHomeEnv(dir) {
+  const env = {};
+  for (const name of ANTIGRAVITY_HOME_ENV_NAMES) env[name] = dir;
+  return env;
+}
+
+/**
+ * WAO 自己的 agy 主目录（`<WAO 进程的用户主目录>/.wao/runtimes/antigravity-cli/home`），
+ * 不存在就建，返回绝对路径。建不出来直接失败——绝不把 Owner 的主目录交给 agy（那会让他
+ * 装的 MCP 与插件进 worker 的工具清单）。homeDirFn 是测试注入缝（缺省 os.homedir）。
+ */
+function ensureAntigravityRuntimeHome(homeDirFn) {
+  const dir = join(homeDirFn(), ANTIGRAVITY_RUNTIME_HOME_RELATIVE);
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    throw new Error(
+      `antigravity-cli could not create WAO's own agy home directory (${dir}): `
+      + `${String(error?.message ?? error)} — refusing to start agy with the Owner's home directory `
+      + "(that would expose the Owner's MCP servers and plugins to the headless worker)",
+    );
+  }
+  return dir;
+}
+
+/**
+ * 剥离车道 env 里的 backend 自持名（见 ANTIGRAVITY_OWNED_ENV_NAMES）——大小写不敏感，
+ * 让 runtimeEnv 成为这些名字的唯一权威来源（与 claude-code 的 backend-owned env 同款）。
+ */
+function withoutBackendOwnedEnv(agent) {
+  const env = agent?.env;
+  if (env === null || typeof env !== "object") return agent;
+  const kept = {};
+  let stripped = false;
+  for (const [name, value] of Object.entries(env)) {
+    if (ANTIGRAVITY_OWNED_ENV_NAMES.has(name.toUpperCase())) {
+      stripped = true;
+      continue;
+    }
+    kept[name] = value;
+  }
+  return stripped ? { ...agent, env: kept } : agent;
 }
 
 /**
@@ -469,7 +682,9 @@ export class AntigravityCliBackend extends ProcessBackend {
   }
 
   constructor(opts = {}) {
-    const { execFileFn = execFile, exitWaitMs = AGY_EXIT_WAIT_MS, ...superOpts } = opts;
+    const {
+      execFileFn = execFile, exitWaitMs = AGY_EXIT_WAIT_MS, homeDirFn = homedir, ...superOpts
+    } = opts;
     super({
       parserClass: AntigravityCliParser,
       buildArgs: (agent, task) => {
@@ -497,12 +712,18 @@ export class AntigravityCliBackend extends ProcessBackend {
       },
       // 认证在系统凭据库（与 Antigravity App 共用登录）：子进程不继承任何凭据 env 名。
       credentialEnvNames: () => [],
-      // 关后台自更新：控制面自持段（车道 env 覆盖不了）。
-      runtimeEnv: () => ({ [ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV]: "true" }),
+      // 控制面自持段（车道 env 覆盖不了）：关后台自更新 + WAO 自己的 agy 主目录。
+      runtimeEnv: () => ({
+        [ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV]: "true",
+        ...antigravityHomeEnv(ensureAntigravityRuntimeHome(this._homeDirFn)),
+      }),
       ...superOpts,
     });
     // 沙箱 git 授权用的 execFile 注入缝（测试一律注入替身，绝不真改 ACL）。
     this._execFileFn = execFileFn;
+    // 用户主目录注入缝（同 deepSeekAcp 的 _containmentPatchPathOverride）：测试指向临时主目录，
+    // 绝不在这台机器真实的 ~/.wao 下建目录。runtimeEnv 在 spawn 时读它。
+    this._homeDirFn = homeDirFn;
     // 结束后比对等 agy 退出的上限（生产 30s；测试用小值，不拖慢套件）。
     this._exitWaitMs = Number.isFinite(exitWaitMs) && exitWaitMs > 0 ? exitWaitMs : AGY_EXIT_WAIT_MS;
     // 本轮解析器是否已收到 result（每次 spawn 换一个新对象，避免旧事件流读到新一轮状态）。
@@ -538,14 +759,17 @@ export class AntigravityCliBackend extends ProcessBackend {
    * 沙箱 git 核对（见文件头第 8 条）。**不跑 git、也不按字面路径比较**：先对 cwd、X（工作树
    * gitdir）、C（公共目录）与回指目标取真实路径（`realpathSync.native`），再做反向核对
    * （`.git` 指针 → 工作树 gitdir 的 `gitdir` 回指 → `commondir` → `X == C\worktrees\<名>`
-   * → C 在工作树外）。全部通过时把 C 的真实路径写进 `out.commonDir`（授权由调用方在 `.agents`
-   * 检查之后执行，这样拒绝启动时不会白改 ACL）。
+   * → C 在工作树外）。只读运行的私有克隆（`.git` 是目录）走 `_verifyBorrowedObjects`：
+   * 它借用的源仓对象库按控制面交下来的源工作区（中性字段 `cloneSourceRoot`）核对后授权。
+   * 全部通过时把要授权的目录写进 `out.grantTargets`（授权由调用方在 `.agents` 检查之后执行，
+   * 这样拒绝启动时不会白改 ACL），链接工作树另把主仓库根目录写进 `out.mainRoot`
+   *（`.agents` 比对用）。
    *
    * 返回要进转录的事实（system message）。任何一项不符/读取失败/真实路径取不到：不授权、
-   * 只记事实、绝不抛错——授权失败不阻止派发。核对不符时**不给手动命令**（可能有人篡改，
-   * 不要手动补授）。
+   * 只记事实、绝不抛错——授权失败不阻止派发。事实只写核对项与值（对不上的是哪一项），
+   * 不猜动机：布局与预期不符不等于有人动了手脚。
    */
-  _verifyGitSandbox(agent, out) {
+  _verifyGitSandbox(agent, { cloneSourceRoot = null } = {}, out) {
     const cwd = typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : null;
     if (cwd === null) return [];
     const workspace = realPathInfo(cwd);
@@ -555,9 +779,10 @@ export class AntigravityCliBackend extends ProcessBackend {
       let cwdIsDirectory = false;
       try { cwdIsDirectory = statSync(cwd).isDirectory(); } catch { cwdIsDirectory = false; }
       if (!cwdIsDirectory) return this._ancestorRepoFacts(cwd);
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — could not resolve the workspace's real path "
-        + `(${cwd}); not granting anything`,
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — could not resolve the workspace's real path (",
+        cwd,
+        "); not granting anything",
       )];
     }
     const dotGit = join(cwd, ".git");
@@ -577,7 +802,8 @@ export class AntigravityCliBackend extends ProcessBackend {
           + "commondir file (unexpected for a normal repository); not granting anything",
         )];
       }
-      return [];
+      // 只读运行的私有克隆也是目录形 `.git`：对象库借自源仓，另按下面那条路径授权。
+      return this._verifyBorrowedObjects(cwd, workspace, cloneSourceRoot, out);
     }
     if (!dotGitStat.isFile()) {
       return [backendFact(
@@ -586,22 +812,95 @@ export class AntigravityCliBackend extends ProcessBackend {
       )];
     }
 
-    // 1) 工作树里的 `.git` 文件 → `gitdir: X`（不可信输入，只当线索）。
-    const dotGitFile = readSmallTextFile(dotGit);
-    const pointer = dotGitFile.ok ? parseGitdirPointer(dotGitFile.text) : null;
-    if (pointer === null) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — could not parse a `gitdir:` pointer in the workspace's "
-        + `.git file (${dotGitFile.ok ? "no gitdir line" : dotGitFile.reason}); not granting anything`,
+    const resolved = this._verifiedLinkedCommonDir(cwd);
+    if (!resolved.ok) {
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — ",
+        gitRefusalReason(resolved.code, resolved.detail, "workspace"),
+        "; not granting anything",
       )];
     }
-    const worktreeGitDir = resolveFrom(cwd, pointer);
+    // 公共目录的真实路径必须在本工作树之外（工作区里自造的 commondir 形状在这里被挡下；
+    // `\\?\` 前缀与 8.3 短路径在真实路径上不再有歧义）。
+    if (pathWithinWorkspace(resolved.common.normalized, workspace.normalized)) {
+      return [backendFact(
+        "antigravity-cli git sandbox grant: skipped — the resolved common dir is inside this workspace; "
+        + "no grant needed",
+      )];
+    }
+    // 全部核对通过：把公共目录的真实路径交回调用方（授权在 `.agents` 检查之后执行，
+    // 拒绝启动时不白改 ACL；且回指文件/commondir 都按 X 的真实路径读取）。
+    out.grantTargets.push(resolved.common.real);
+    out.mainRoot = dirname(resolved.common.real);
+    return [];
+  }
+
+  /**
+   * 一棵链接工作树（`rootPath/.git` 是**文件**）的公共目录（真实路径）：只读文件、绝不跑
+   * git，比较一律用真实路径（`\\?\`/8.3/链接段失去歧义）。
+   *   1) `.git` 文件 → `gitdir: X`（不可信输入，只当线索）；
+   *   2) X\gitdir 的内容（取真实路径）必须回指本树的 `.git`；
+   *   3) X\commondir → 公共目录 C（按 X 的真实路径读文件与解析相对路径）；
+   *   4) X 必须恰好是 C\worktrees\<名>（链接工作树的固定形状）。
+   * 工作区自己与私有克隆的源仓共用这一份（源仓自己是链接工作树时按同一套拒绝条件核对）。
+   * 返回 `{ ok:true, common }` 或 `{ ok:false, code, detail }`（code 闭集，调用方写事实）。
+   */
+  _verifiedLinkedCommonDir(rootPath) {
+    const dotGit = join(rootPath, ".git");
+    const parsed = this._worktreeGitDirFromDotGitFile(dotGit, rootPath);
+    if (!parsed.ok) return parsed;
+    const worktree = parsed.worktree;
+
+    // 反向核对 A：X\gitdir 的内容（取真实路径）必须回指本树的 `.git`。
+    // 文件按 X 的**真实路径**读（`gitdir:` 里原样写的路径可能带 `\\?\`/8.3/链接段）。
+    const backPointerPath = join(worktree.real, "gitdir");
+    const backPointer = readSmallTextFile(backPointerPath);
+    if (!backPointer.ok) {
+      return { ok: false, code: "back_pointer_unreadable", detail: `${backPointerPath}: ${backPointer.reason}` };
+    }
+    const backTarget = realPathInfo(resolveFrom(worktree.real, backPointer.text.trim()));
+    const expectedDotGit = realPathInfo(dotGit);
+    if (expectedDotGit === null) {
+      return { ok: false, code: "dotgit_unresolvable", detail: dotGit };
+    }
+    if (backTarget === null || backTarget.normalized !== expectedDotGit.normalized) {
+      // 回指目标取不到真实路径 = 它不可能是本树的 `.git`（后者刚刚解析成功）→ 按不符处理。
+      return { ok: false, code: "back_pointer_mismatch", detail: backPointerPath };
+    }
+
+    // X\commondir → 公共目录 C（同样按 X 的真实路径读文件与解析相对路径）。
+    const commonResult = this._commonDirFromWorktreeGitDir(worktree.real);
+    if (!commonResult.ok) {
+      return { ok: false, code: "common_unresolvable", detail: join(worktree.real, "commondir") };
+    }
+    const worktreesParent = realPathInfo(join(commonResult.path, "worktrees"));
+    const worktreeName = basename(worktree.normalized);
+    if (worktreesParent === null
+      || dirname(worktree.normalized) !== worktreesParent.normalized
+      || worktreeName === "" || worktreeName === "." || worktreeName === "..") {
+      return { ok: false, code: "worktree_shape", detail: worktree.real };
+    }
+    return { ok: true, common: commonResult.common };
+  }
+
+  /**
+   * `.git` 文件（`gitdir: X`）→ 工作树 gitdir X 的真实路径。只读文件、不跑 git；返回
+   * `{ ok:true, worktree }` 或 `{ ok:false, code, detail }`（code 闭集，调用方据此写事实）。
+   */
+  _worktreeGitDirFromDotGitFile(dotGitPath, baseDir) {
+    const dotGitFile = readSmallTextFile(dotGitPath);
+    const pointer = dotGitFile.ok ? parseGitdirPointer(dotGitFile.text) : null;
+    if (pointer === null) {
+      return {
+        ok: false,
+        code: "pointer_unparseable",
+        detail: dotGitFile.ok ? "no gitdir line" : dotGitFile.reason,
+      };
+    }
+    const worktreeGitDir = resolveFrom(baseDir, pointer);
     const worktree = realPathInfo(worktreeGitDir);
     if (worktree === null) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — the `gitdir:` target has no resolvable real path "
-        + `(${worktreeGitDir}); not granting anything`,
-      )];
+      return { ok: false, code: "worktree_unresolvable", detail: worktreeGitDir };
     }
     let worktreeStat;
     try {
@@ -610,95 +909,208 @@ export class AntigravityCliBackend extends ProcessBackend {
       worktreeStat = null;
     }
     if (worktreeStat === null || !worktreeStat.isDirectory()) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — the `gitdir:` target is not a readable directory "
-        + `(${worktreeGitDir}); not granting anything`,
-      )];
+      return { ok: false, code: "worktree_not_dir", detail: worktreeGitDir };
     }
+    return { ok: true, worktree };
+  }
 
-    // 2) 反向核对 A：X\gitdir 的内容（取真实路径）必须回指本工作树的 `.git`。
-    //    文件按 X 的**真实路径**读（`gitdir:` 里原样写的路径可能带 `\\?\`/8.3/链接段）。
-    const backPointer = readSmallTextFile(join(worktree.real, "gitdir"));
-    if (!backPointer.ok) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — could not read the worktree's `gitdir` file "
-        + `(${join(worktree.real, "gitdir")}: ${backPointer.reason}); not granting anything`,
-      )];
-    }
-    const backTarget = realPathInfo(resolveFrom(worktree.real, backPointer.text.trim()));
-    const expectedDotGit = realPathInfo(dotGit);
-    if (expectedDotGit === null) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — could not resolve this workspace's .git real path; "
-        + "not granting anything",
-      )];
-    }
-    if (backTarget === null || backTarget.normalized !== expectedDotGit.normalized) {
-      // 回指目标取不到真实路径 = 它不可能是本工作树的 `.git`（后者刚刚解析成功）→ 按不符处理。
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — the worktree's `gitdir` file does not point back at "
-        + "this workspace's .git (the .git pointer may have been tampered with); not granting anything",
-      )];
-    }
-
-    // 3) X\commondir → 公共目录 C（同样按 X 的真实路径读文件与解析相对路径）。
-    const commonPointer = readSmallTextFile(join(worktree.real, "commondir"));
+  /**
+   * 工作树 gitdir X 的 `commondir` → 公共目录 C（按 X 的真实路径读文件、解析相对路径）。
+   * 返回 `{ ok:true, path, common }`（path = 解析后未取真实路径的 C，形状核对要用它拼
+   * `worktrees`）或 `{ ok:false }`。
+   */
+  _commonDirFromWorktreeGitDir(worktreeRealPath) {
+    const commonPointer = readSmallTextFile(join(worktreeRealPath, "commondir"));
     const commonRaw = commonPointer.ok ? commonPointer.text.trim() : "";
-    const commonDir = commonRaw.length > 0 ? resolveFrom(worktree.real, commonRaw) : null;
+    const commonDir = commonRaw.length > 0 ? resolveFrom(worktreeRealPath, commonRaw) : null;
     const common = commonDir === null ? null : realPathInfo(commonDir);
-    if (common === null) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — could not resolve the common dir's real path from the "
-        + "worktree's `commondir` file; not granting anything",
+    if (common === null) return { ok: false };
+    return { ok: true, path: commonDir, common };
+  }
+
+  /**
+   * 私有克隆源仓的公共目录（真实路径；借用的对象库就在它下面）。源仓的 `.git` 是目录 →
+   * 它自己（带 commondir 文件的目录形 `.git` 不是正常仓库形状，按拒绝处理）；是文件 →
+   * 按链接工作树那一套完整核对（gitdir 回指 + 公共目录形状）——源仓这一侧被改过时同样不授。
+   * 返回 `{ ok:true, common }` 或 `{ ok:false, code, detail }`。
+   */
+  _sourceCommonDir(sourceRoot) {
+    const dotGit = join(sourceRoot, ".git");
+    let dotGitStat;
+    try {
+      dotGitStat = statSync(dotGit);
+    } catch {
+      return { ok: false, code: "dotgit_unreadable", detail: dotGit };
+    }
+    if (dotGitStat.isDirectory()) {
+      if (existsSync(join(dotGit, "commondir"))) {
+        return { ok: false, code: "dotgit_odd", detail: dotGit };
+      }
+      const common = realPathInfo(dotGit);
+      if (common === null) return { ok: false, code: "dotgit_unresolvable", detail: dotGit };
+      return { ok: true, common };
+    }
+    if (!dotGitStat.isFile()) {
+      return { ok: false, code: "dotgit_odd", detail: dotGit };
+    }
+    return this._verifiedLinkedCommonDir(sourceRoot);
+  }
+
+  /**
+   * 控制面给的克隆源目录 → 源仓根（真实路径）。它**必须自己就是仓库根**：自己的 `.git`
+   * 存在（目录形/文件形随后都交给 `_sourceCommonDir` 核对）——绝不往上改选父仓：父目录
+   * 可能是另一个仓库，那会把别的仓库的对象库授出去。返回 `{ ok:true, path }` 或
+   * `{ ok:false, reason }`（reason 写明对不上的是哪一项）。
+   */
+  _cloneSourceRepoRoot(sourceRoot) {
+    const source = realPathInfo(sourceRoot);
+    if (source === null) {
+      return { ok: false, reason: `could not resolve the clone source's real path (${sourceRoot})` };
+    }
+    if (!existsSync(join(source.real, ".git"))) {
+      return { ok: false, reason: `the clone source is not a repository root (no .git in ${source.real})` };
+    }
+    return { ok: true, path: source.real };
+  }
+
+  /**
+   * 目录链上最近的仓库根（带 `.git` 的目录，从 candidatePath 自己开始）；没有 → null。
+   * 只给工作区子目录那条事实用——私有克隆的源仓不走这里（见 `_cloneSourceRepoRoot`：
+   * 源目录必须自己就是仓库根，不往上改选）。
+   */
+  _repoRootAtOrAbove(candidatePath) {
+    if (typeof candidatePath !== "string" || candidatePath.length === 0) return null;
+    let current = candidatePath;
+    for (let depth = 0; depth < 64; depth += 1) {
+      if (existsSync(join(current, ".git"))) return current;
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    return null;
+  }
+
+  /**
+   * 私有克隆借用的对象库（只读运行的树形态，见 `src/isolation.js` 的 createReadOnlyClone）：
+   * 工作区的 `.git` 是**目录**，对象库借自源仓——`git clone --shared` 把源仓的对象目录写进
+   * `.git/objects/info/alternates`（相对项按 git 自己的语义相对于 objects 目录解析）。沙箱
+   * 同样读不到那个目录，worker 的 git 一律报 `bad object HEAD`，所以按与链接工作树同一条
+   * 授权路径处理：icacls 它借用的那个对象库、同样的转录事实。
+   *
+   * 源仓**只认控制面给的那个**（中性字段 `cloneSourceRoot`，RunManager 在采用/新建私有克隆
+   * 时给）：会审谱系克隆与 lead_workspace 按代克隆都在 WAO 运行目录下，不在源仓里——从工作区
+   * 往上找只会找到无关仓库或什么都找不到。**控制面给的源目录必须自己就是仓库根**（自己的
+   * `.git` 存在；缺失时不往上改选父仓，直接不授权）。核对：alternates 的每一行（取真实
+   * 路径）都必须等于源仓对象库的真实路径；源仓自己的 git 元数据按链接工作树那一套核对
+   *（`.git` 目录，或 `.git` 文件 → gitdir 回指 + 公共目录形状）。没有这个字段（旧调用方）
+   * 或任何一项不符：不授权、只记事实（写明对不上的是哪一项）。
+   *
+   * 没有 alternates 文件（普通仓库）时与改动前完全同形——不授权也不落事实。
+   *
+   * 已知局限：源仓 `.git` 的核对是「自洽 + 形状」，不跑 git；授出的只是只读权限，且不越出
+   * 那条 `.git`/`commondir` 指到的对象库。
+   */
+  _verifyBorrowedObjects(cwd, workspace, cloneSourceRoot, out) {
+    const objectsPath = join(cwd, ".git", "objects");
+    const alternatesPath = join(objectsPath, "info", "alternates");
+    if (!existsSync(alternatesPath)) return [];
+    const alternates = readSmallTextFile(alternatesPath);
+    if (!alternates.ok) {
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — could not read this private clone's "
+        + `.git/objects/info/alternates (`,
+        `${alternatesPath}: ${alternates.reason}`,
+        "); not granting anything",
       )];
     }
+    const entries = alternates.text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"));
+    // 文件在但没有借用项：没有要授的目录，与普通仓库同形。
+    if (entries.length === 0) return [];
 
-    // 4) X 必须恰好是 C\worktrees\<名>（链接工作树的固定形状；比较真实路径）。
-    const worktreesParent = realPathInfo(join(commonDir, "worktrees"));
-    const worktreeName = basename(worktree.normalized);
-    if (worktreesParent === null
-      || dirname(worktree.normalized) !== worktreesParent.normalized
-      || worktreeName === "" || worktreeName === "." || worktreeName === "..") {
+    const sourceRoot = typeof cloneSourceRoot === "string" ? cloneSourceRoot.trim() : "";
+    if (sourceRoot.length === 0) {
       return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — the worktree gitdir is not exactly "
-        + "`<common dir>\\worktrees\\<name>`; not granting anything",
+        "antigravity-cli git sandbox grant: skipped — this workspace's .git borrows an object database "
+        + "(.git/objects/info/alternates) and the control plane supplied no clone source repository to check "
+        + "that borrow against; not granting anything",
       )];
     }
-
-    // 5) 公共目录的真实路径必须在本工作树之外（工作区里自造的 commondir 形状在这里被挡下；
-    //    `\\?\` 前缀与 8.3 短路径在真实路径上不再有歧义）。
-    if (pathWithinWorkspace(common.normalized, workspace.normalized)) {
-      return [backendFact(
-        "antigravity-cli git sandbox grant: skipped — the resolved common dir is inside this workspace; "
-        + "no grant needed",
+    const sourceRepoRoot = this._cloneSourceRepoRoot(sourceRoot);
+    if (!sourceRepoRoot.ok) {
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — ",
+        sourceRepoRoot.reason,
+        "; not granting anything",
       )];
     }
-
-    // 全部核对通过：把公共目录的真实路径交回调用方（授权在 `.agents` 检查之后执行，
-    // 拒绝启动时不白改 ACL；且回指文件/commondir 都按 X 的真实路径读取）。
-    out.commonDir = common.real;
+    const source = this._sourceCommonDir(sourceRepoRoot.path);
+    if (!source.ok) {
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — ",
+        gitRefusalReason(source.code, source.detail, "source"),
+        "; not granting anything",
+      )];
+    }
+    if (pathWithinWorkspace(source.common.normalized, workspace.normalized)) {
+      return [backendFact(
+        "antigravity-cli git sandbox grant: skipped — the source repository's common dir is inside this "
+        + "workspace; not granting anything",
+      )];
+    }
+    const sourceObjectsPath = join(source.common.real, "objects");
+    const sourceObjects = realPathInfo(sourceObjectsPath);
+    if (sourceObjects === null) {
+      return [grantPathFact(
+        "antigravity-cli git sandbox grant: skipped — the source repository's object database has no "
+        + "resolvable real path (",
+        sourceObjectsPath,
+        "); not granting anything",
+      )];
+    }
+    for (const entry of entries) {
+      const target = resolveFrom(objectsPath, entry);
+      const targetReal = realPathInfo(target);
+      if (targetReal === null) {
+        return [grantPathFact(
+          "antigravity-cli git sandbox grant: skipped — a borrowed object directory has no resolvable real "
+          + "path (",
+          target,
+          "); not granting anything",
+        )];
+      }
+      if (targetReal.normalized !== sourceObjects.normalized) {
+        return [grantPathFact(
+          "antigravity-cli git sandbox grant: skipped — a borrowed object directory does not match the source "
+          + "repository's object database (",
+          target,
+          "); not granting anything",
+        )];
+      }
+    }
+    // 全部核对通过：只授对象库（最小面；公共目录里的其余内容不需要）。
+    out.grantTargets.push(sourceObjects.real);
     return [];
   }
 
-  /** 对经过核对的公共目录执行 icacls 授权（拒绝启动时根本不会被调用）。 */
-  async _grantSandboxRead(commonDir) {
-    const target = icaclsTargetPath(commonDir);
+  /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。 */
+  async _grantSandboxRead(targetDir) {
+    const target = icaclsTargetPath(targetDir);
     const grant = await execFileOutcome(this._execFileFn, "icacls", [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL], {
       windowsHide: true,
       timeout: ICACLS_TIMEOUT_MS,
     });
     if (grant.ok) {
-      return [backendFact(
+      return [grantPathFact(
         "antigravity-cli git sandbox grant: granted AppContainer read "
-        + `(${ANTIGRAVITY_APP_CONTAINER_SDDL}) to ${target}`,
+        + `(${ANTIGRAVITY_APP_CONTAINER_SDDL}) to `,
+        target,
+        "",
       )];
     }
-    const detail = collapseForFact(grant.stderr, MAX_FACT_STDERR_CHARS) ?? "(no stderr)";
-    return [backendFact(
-      `antigravity-cli git sandbox grant: WAO 自动授权失败，可手动执行 `
-      + `icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`
-      + `（icacls exit ${grant.exit ?? "?"}）；stderr: ${detail} — 派发继续，git 命令可能报 not a git repository`,
-    )];
+    return [grantFailureFact(target, grant)];
   }
 
   /**
@@ -706,20 +1118,12 @@ export class AntigravityCliBackend extends ProcessBackend {
    * 用不了；不授权（公共目录的判定只对工作树根成立）。
    */
   _ancestorRepoFacts(cwd) {
-    let dir = dirname(cwd);
-    for (let depth = 0; depth < 64; depth += 1) {
-      if (existsSync(join(dir, ".git"))) {
-        return [backendFact(
-          "antigravity-cli git sandbox: the workspace is a subdirectory of a git repository (no .git in the "
-          + "workspace itself, but an ancestor has one) — the sandboxed worker's git commands may not work "
-          + "here; no sandbox grant attempted",
-        )];
-      }
-      const parent = dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-    return [];
+    if (this._repoRootAtOrAbove(dirname(cwd)) === null) return [];
+    return [backendFact(
+      "antigravity-cli git sandbox: the workspace is a subdirectory of a git repository (no .git in the "
+      + "workspace itself, but an ancestor has one) — the sandboxed worker's git commands may not work "
+      + "here; no sandbox grant attempted",
+    )];
   }
 
   /**
@@ -860,22 +1264,29 @@ export class AntigravityCliBackend extends ProcessBackend {
   async spawn(agent, task) {
     const resultState = { seen: false };
     this._runResultState = resultState;
+    // 车道 env 里 backend 自持名的变体先剥离（主目录与自更新开关只认 runtimeEnv 的值）。
+    const effectiveAgent = withoutBackendOwnedEnv(agent);
     // 先只读核对 git 公共目录（不改 ACL）；`.agents` 防线可能在这里拒绝启动。
-    const verified = { commonDir: null };
-    const gitFacts = this._verifyGitSandbox(agent, verified);
-    const mainRoot = verified.commonDir === null ? null : dirname(verified.commonDir);
+    // 私有克隆的源仓由控制面给（中性字段 `cloneSourceRoot`；没有它就不授，只记事实）。
+    const verified = { grantTargets: [], mainRoot: null };
+    const gitFacts = this._verifyGitSandbox(
+      effectiveAgent,
+      { cloneSourceRoot: typeof task?.cloneSourceRoot === "string" ? task.cloneSourceRoot : null },
+      verified,
+    );
+    const mainRoot = verified.mainRoot;
     let agentsFacts;
     try {
-      agentsFacts = this._checkWorkspaceAgents(agent, mainRoot);
+      agentsFacts = this._checkWorkspaceAgents(effectiveAgent, mainRoot);
     } catch (error) {
       const details = summarizeFactTexts(gitFacts);
       throw new Error(details.length === 0 ? error.message : `${error.message} — git sandbox verification: ${details}`);
     }
     const facts = [...agentsFacts, ...gitFacts];
-    if (verified.commonDir !== null) facts.push(...(await this._grantSandboxRead(verified.commonDir)));
+    for (const target of verified.grantTargets) facts.push(...(await this._grantSandboxRead(target)));
     const prepared = { ...task, prompt: antigravityUserLine(antigravityPromptText(task)) };
     delete prepared.roleContract;
-    const handle = await super.spawn(agent, prepared);
-    return this._wrapEvents(handle, facts, resultState, { agent, mainRoot });
+    const handle = await super.spawn(effectiveAgent, prepared);
+    return this._wrapEvents(handle, facts, resultState, { agent: effectiveAgent, mainRoot });
   }
 }

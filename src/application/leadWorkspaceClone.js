@@ -395,7 +395,7 @@ const SWITCH_REASON_BY_UPDATE_FAILURE = Object.freeze({
  *   转录枚举失败 → 占用未知 → 忙/保留）
  * @returns {Promise<
  *   {ok:true, path:string, branch:string, targetSha:string, epoch:number, turn:"first"|"resume",
- *    generationSwitch:null|{reason:string, fromEpoch:number, toEpoch:number, priorClone:"deleted"|"kept"|"absent",
+ *    sourceRoot:string, generationSwitch:null|{reason:string, fromEpoch:number, toEpoch:number, priorClone:"deleted"|"kept"|"absent",
  *      pendingClones:number},
  *    pendingClones:number}
  *   | {ok:false, reason:"key_invalid"|"run_id_invalid"|"epoch_invalid"|"turn_invalid"|"target_invalid"
@@ -602,6 +602,9 @@ export async function prepareLeadWorkspaceClone({
         epoch: resultEpoch,
         turn: resultTurn,
         pendingClones: keptPriors.length,
+        // TD-441：建克隆实际用的源仓根（Git 顶层）。派发方把它原样交给 backend 做沙箱
+        // git 授权核对——派发 cwd 是仓库子目录时，这里仍是根。
+        sourceRoot: sourceTop,
       };
       if (generationSwitch === null) return { ...base, generationSwitch: null };
       return {

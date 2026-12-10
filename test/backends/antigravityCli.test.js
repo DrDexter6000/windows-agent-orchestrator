@@ -8,21 +8,28 @@
 //   - 提示词走 stdin：一行 `{"event":"user","message":{"content":…}}` 后关闭 stdin；
 //     没有系统提示词参数——角色合同拼进提示词（首轮前缀 / 续接轮重述）；
 //   - init 三项 fail-closed（permission_mode / cwd / 首轮 model）；
-//   - env：只注入 AGY_CLI_DISABLE_AUTO_UPDATE；认证在系统凭据库，不传任何 API key；
+//   - env：只注入 AGY_CLI_DISABLE_AUTO_UPDATE 与 WAO 自己的 agy 主目录（USERPROFILE/HOME
+//     都指向它，不存在就建；车道 env 覆盖不了）；认证在系统凭据库，不传任何 API key；
 //   - 就绪只看 binary（PATH 上的 agy / 注册表 binary），不运行 agy、不读凭据；
 //   - 沙箱 git 授权：**不跑 git**——只读工作树的 `.git` 文件、解析 `gitdir:`、并在 worker
 //     写不到的位置反向核对（工作树 gitdir 里的 `gitdir` 回指、`commondir` → 公共目录 C、
 //     `X == C\worktrees\<名>`）；全部通过才 `icacls C /grant *S-1-15-2-1:(OI)(CI)RX`
 //     （execFile 参数数组、无 shell、无 /T、超时 120s），结果落一条 system message 事实；
-//     失败不阻止派发。
+//     失败不阻止派发。只读运行的私有克隆（`.git` 是目录）另按它 `.git/objects/info/
+//     alternates` 借用的源仓对象库授权：源仓由控制面作为中性字段 `cloneSourceRoot` 交下来
+//     （会审谱系克隆、lead_workspace 按代克隆都不在源仓里，往上找不算数），backend 只拿
+//     alternates 的真实路径和源仓对象库的真实路径比；源仓自己也按同一套 gitdir 回指/公共
+//     目录形状核对。核对不符只记中性事实（写明哪一项），不说篡改；所有授权事实整条裁到
+//     上限（超长路径截断并标出）。
 // 纯组：spawn 经 _spawnFn 注入桩、execFile 一律注入替身（零真实进程、零真实 ACL 改动）；
-// git 布局用系统临时目录里的真实文件/目录造假（只写文件，不跑 git 命令）。
+// git 布局与 main 目录用系统临时目录里的真实文件/目录造假（只写文件，不跑 git 命令），
+// 绝不碰这台机器真实的 ~/.wao 或 ~/.gemini。
 
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -32,6 +39,7 @@ import {
   ANTIGRAVITY_APP_CONTAINER_SDDL,
   ANTIGRAVITY_DEFAULT_BINARY,
   ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV,
+  ANTIGRAVITY_RUNTIME_HOME_RELATIVE,
   ANTIGRAVITY_SESSION_SETTINGS,
   ANTIGRAVITY_SETTINGS_JSON,
   ANTIGRAVITY_ROLE_TASK_SEPARATOR,
@@ -50,6 +58,12 @@ import { probeRuntimeIdentity } from "../../scripts/reliability/runtimeIdentity.
 const AGY_BINARY = "D:/tools/agy/agy.exe";
 const WORKSPACE = "D:/woa-fixture/worktree";
 const RESUME_CONVERSATION_ID = "334f052f-4ab4-4446-a0c8-2e1d0871759c";
+
+// WAO 自己的 agy 主目录：生产是 `<WAO 进程的用户主目录>/.wao/runtimes/antigravity-cli/home`。
+// 测试一律注入临时主目录——绝不在真实 ~/.wao 下建目录，也绝不读/写 Owner 的 ~/.gemini。
+const TEST_HOME_ROOT = mkdtempSync(join(tmpdir(), "wao-agy-home-"));
+const TEST_AGY_HOME = join(TEST_HOME_ROOT, ANTIGRAVITY_RUNTIME_HOME_RELATIVE);
+after(() => rmSync(TEST_HOME_ROOT, { recursive: true, force: true }));
 
 function baseAgent(overrides = {}) {
   return {
@@ -85,11 +99,12 @@ function fakeExecFile({ icacls = { ok: true, stdout: "", stderr: "" } } = {}) {
   return fn;
 }
 
-function makeBackend({ execFileFn = fakeExecFile(), exitWaitMs = undefined } = {}) {
+function makeBackend({ execFileFn = fakeExecFile(), exitWaitMs = undefined, homeDirFn = () => TEST_HOME_ROOT } = {}) {
   // 树杀用注入桩：测试里绝不真起 taskkill；execFile 缺省替身 = 授权成功。
   return new AntigravityCliBackend({
     killSpawnFn: () => ({ on() {} }),
     execFileFn,
+    homeDirFn,
     ...(exitWaitMs === undefined ? {} : { exitWaitMs }),
   });
 }
@@ -130,9 +145,11 @@ function applyAgentsLayout(agents, workspace, mainRoot) {
  *   - "commondir"：`commondir` 指向错误的层级（X != C/worktrees/<名>）；
  *   - "dotgit-unparseable"：`.git` 文件里没有 `gitdir:` 行。
  * `agents` 造 `.agents` 的三种布局（主仓库根 = <root>/repo）：见 applyAgentsLayout。
+ * `parentDir` 给了就建在它下面（超长路径用例用；`mkdtempSync` 在超长父目录下不可用）。
  */
-function makeLinkedWorktree({ tamper = null, relativePointer = false, agents = null } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "wao-agy-git-"));
+function makeLinkedWorktree({ tamper = null, relativePointer = false, agents = null, parentDir = null } = {}) {
+  const root = parentDir === null ? mkdtempSync(join(tmpdir(), "wao-agy-git-")) : join(parentDir, "layout");
+  mkdirSync(root, { recursive: true });
   const repoGit = join(root, "repo", ".git");
   const worktreeGitDir = join(repoGit, "worktrees", "wt1");
   const workspace = join(root, "ws");
@@ -178,6 +195,41 @@ function makePlainRepo({ withCommonDirFile = false, withHooks = false } = {}) {
     writeFileSync(join(workspace, ".agents", "hooks.json"), "{}\n", "utf8");
   }
   return { root, workspace, dotGit, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/**
+ * 造一条长度约 targetLength 的临时目录路径（授权事实的上限 500 就在这个量级）：逐段建
+ * （单段 ≤255，用相对路径建——`mkdtempSync` 在超长父目录下不可用），最后一段按需补足。
+ * 系统不支持超长路径时返回 null，调用方跳过该用例。路径不带 `\\?\` 前缀（生产代码看到的
+ * 也是普通路径）。
+ */
+function makeLongDirPath(targetLength) {
+  let root = null;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-agy-long-"));
+    let dir = root;
+    let i = 0;
+    while (dir.length + 62 <= targetLength && i < 12) {
+      dir = join(dir, `${i}`.padEnd(60, "x"));
+      mkdirSync(dir, { recursive: true });
+      i += 1;
+    }
+    const gap = targetLength - dir.length - 1;
+    if (gap > 0) {
+      dir = join(dir, "y".repeat(Math.min(200, gap)));
+      mkdirSync(dir, { recursive: true });
+    }
+    if (dir.length < targetLength - 20) {
+      rmSync(root, { recursive: true, force: true });
+      return null;
+    }
+    return { root, dir, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  } catch {
+    if (root !== null) {
+      try { rmSync(root, { recursive: true, force: true }); } catch { /* 清理失败不影响跳过 */ }
+    }
+    return null;
+  }
 }
 
 /**
@@ -454,6 +506,62 @@ test("env：注入 AGY_CLI_DISABLE_AUTO_UPDATE=true；不传任何 API key（含
   assert.equal(env.WAO_IN_WORKER, "1", "worker 血统标记照常注入");
 });
 
+test("env：USERPROFILE 与 HOME 固定指向 WAO 自己的 agy 主目录（不存在就建；车道 env 覆盖不了）", async () => {
+  const backend = makeBackend();
+  const captured = [];
+  backend._spawnFn = (binary, args, opts) => {
+    captured.push(opts);
+    return makeStubChild({ refuse: true });
+  };
+  // 车道 env 反设三种写法：完全同名，以及 Windows env 名不分大小写的变体写法。
+  const laneEnv = {
+    USERPROFILE: "C:/Users/<you>/owner-profile",
+    HOME: "C:/Users/<you>/owner-profile",
+    Userprofile: "C:/Users/<you>/owner-profile-lower",
+    Home: "C:/Users/<you>/owner-profile-lower",
+    WAO_ANTIGRAVITY_LANE_ENV: "lane-value",
+  };
+  await assert.rejects(() => backend.spawn(baseAgent({ env: { ...laneEnv } }), { prompt: "home probe" }), /agy-stub/);
+  await assert.rejects(
+    () => backend.spawn(baseAgent({ id: "hydrogen", model: { id: "gemini-4-hydrogen" }, env: {} }), { prompt: "second lane" }),
+    /agy-stub/,
+  );
+
+  const env = captured[0].env;
+  assert.equal(env.USERPROFILE, TEST_AGY_HOME, "USERPROFILE 指向 WAO 自己的车道主目录");
+  assert.equal(env.HOME, TEST_AGY_HOME, "HOME 同值（agy 两个变量都认）");
+  const homeNames = Object.keys(env)
+    .filter((name) => name.toUpperCase() === "USERPROFILE" || name.toUpperCase() === "HOME")
+    .sort();
+  assert.deepEqual(homeNames, ["HOME", "USERPROFILE"],
+    "车道 env 的同名/大小写变体一律剥离——子进程里这两个名字只有一个权威值");
+  assert.equal(statSync(TEST_AGY_HOME).isDirectory(), true, "主目录不存在就建出来");
+  assert.ok(!TEST_AGY_HOME.includes(".gemini"), "指向 WAO 自己的目录，不是 Owner 的 ~/.gemini");
+  assert.equal(env.WAO_ANTIGRAVITY_LANE_ENV, "lane-value", "车道声明的其它 env 照常注入子进程");
+  assert.equal(captured[1].env.HOME, env.HOME, "不同 antigravity 车道共用同一个主目录（续接要在这里找到会话存储）");
+});
+
+test("env：建不出 WAO 自己的 agy 主目录 → 起 agy 之前拒绝（绝不回落到 Owner 的主目录）", async () => {
+  const blockedRoot = mkdtempSync(join(tmpdir(), "wao-agy-home-blocked-"));
+  try {
+    // `<主目录>/.wao` 被一个普通文件占住 → mkdir 失败。
+    writeFileSync(join(blockedRoot, ".wao"), "not a directory\n", "utf8");
+    const backend = makeBackend({ homeDirFn: () => blockedRoot });
+    let spawned = false;
+    backend._spawnFn = () => {
+      spawned = true;
+      return makeStubChild();
+    };
+    await assert.rejects(
+      () => backend.spawn(baseAgent(), { prompt: "x" }),
+      /could not create WAO's own agy home directory/,
+    );
+    assert.equal(spawned, false, "目录建不出来就不起 agy（否则它会读 Owner 的 ~/.gemini）");
+  } finally {
+    rmSync(blockedRoot, { recursive: true, force: true });
+  }
+});
+
 test("就绪：只看 binary（PATH 上的 agy / 注册表 binary）——没有凭据面、没有可继承 env 名", () => {
   assert.equal(ANTIGRAVITY_DEFAULT_BINARY, "agy", "缺省 binary 是 agy（不写死机器路径）");
   assert.equal(makeBackend().defaultBinary({}), "agy");
@@ -702,13 +810,147 @@ test("沙箱 git 授权失败：不阻止派发，事实写清「WAO 自动授�
     assert.equal(facts.length, 1);
     const text = facts[0].parts[0].text;
     assert.match(text, /WAO 自动授权失败，可手动执行/);
-    assert.ok(text.includes(`icacls "${realIcaclsPath(layout.repoGit)}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
-      "事实里给出可执行的手动命令");
-    assert.match(text, /exit 5/);
-    assert.ok(text.length <= 500, "事实有界（≤500）");
+    assert.ok(text.includes(`/grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`), "手动命令的 /grant 部分保留");
+    assert.match(text, /exit 5/, "退出码保留");
+    assert.ok(text.length <= 500, `事实有界（≤500，实际 ${text.length}）`);
+    // 验证环境的 TEMP 路径很长：路径要么完整出现，要么被截断并标出（`…<truncated>`）——
+    // 但手动命令与退出码不能因此被切掉（上面两条断言）。截断细节见超长路径用例。
+    assert.ok(text.includes(realIcaclsPath(layout.repoGit)) || text.includes("…<truncated>"),
+      "路径要么完整、要么明确标出截断");
     assert.ok(!text.includes("Access is denied. ".repeat(30)), "stderr 只留界内的尾巴，不整段回显");
   } finally {
     layout.cleanup();
+  }
+});
+
+test("授权失败事实（路径约 320 字符）：命令必须完整可用——目标路径原样出现，先丢 stderr 尾", async (t) => {
+  const long = makeLongDirPath(300);
+  if (long === null) {
+    t.skip("这台机器不支持超长（>260 字符）路径：跳过超长路径用例");
+    return;
+  }
+  try {
+    const layout = makeLinkedWorktree({ parentDir: long.dir });
+    const target = realIcaclsPath(layout.repoGit);
+    assert.ok(target.length >= 290 && target.length <= 380, `夹具：目标路径约 320 字符（实际 ${target.length}）`);
+    const execFileFn = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. ".repeat(200) } });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.ok(text.length <= 500, `整条 ≤500（实际 ${text.length}）`);
+    assert.ok(text.includes(`可手动执行 icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
+      "写了「可手动执行」就必须给完整命令：目标路径原样出现、可直接复制执行");
+    assert.match(text, /exit 5/, "退出码保留");
+    assert.ok(!text.includes("…<truncated>"), "命令里的路径不截断（要截也是先丢 stderr 尾）");
+  } finally {
+    long.cleanup();
+  }
+});
+
+test("授权失败事实（路径约 425 字符的边界）：命令能完整放下就照给——预算按整条事实实算", async (t) => {
+  // 布局会在临时目录下再加 "\layout\repo\.git"，所以临时目录取 408 → 目标路径约 425。
+  const long = makeLongDirPath(408);
+  if (long === null) {
+    t.skip("这台机器不支持超长（>260 字符）路径：跳过超长路径用例");
+    return;
+  }
+  try {
+    const layout = makeLinkedWorktree({ parentDir: long.dir });
+    const target = realIcaclsPath(layout.repoGit);
+    assert.ok(target.length >= 415 && target.length <= 445, `夹具：目标路径在边界带（实际 ${target.length}）`);
+    const execFileFn = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. " } });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.ok(text.length <= 500, `整条 ≤500（实际 ${text.length}）`);
+    assert.ok(text.includes(`可手动执行 icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
+      "命令完整放下时照给（标题/提示先让位，命令本身不拆）");
+    assert.match(text, /exit 5/, "退出码保留");
+    assert.ok(!text.includes("…<truncated>"), "命令里的路径不截断");
+    assert.ok(!text.includes("路径过长"), "不报路径过长（命令确实放下了）");
+  } finally {
+    long.cleanup();
+  }
+});
+
+test("授权命令原样写进事实：路径里的连续空格不被归一化（复制后指对路径）", async () => {
+  // 路径里带连续两个空格：任何空白归一化都会把它压成一个，命令就指到别的路径上。
+  const parent = mkdtempSync(join(tmpdir(), "wao-agy  spaced-"));
+  try {
+    const layout = makeLinkedWorktree({ parentDir: parent });
+    const target = realIcaclsPath(layout.repoGit);
+    const collapsed = target.replace(/ {2,}/g, " ");
+    assert.ok(target.includes("  "), "夹具：授权目标路径里有连续两个空格");
+    assert.notEqual(collapsed, target, "夹具：空白归一化会改变这条路径");
+    const execFileFn = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. " } });
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.ok(text.length <= 500, `整条 ≤500（实际 ${text.length}）`);
+    assert.ok(text.includes(`可手动执行 icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
+      "手动命令整条原样（含连续空格），可直接复制执行");
+    assert.ok(!text.includes(collapsed), "路径没有被压成单空格");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("授权失败事实（路径约 583 字符，命令放不下）：不给残缺命令、不写「可手动执行」，说清路径过长并指向手册", async (t) => {
+  const long = makeLongDirPath(560);
+  if (long === null) {
+    t.skip("这台机器不支持超长（>260 字符）路径：跳过超长路径用例");
+    return;
+  }
+  try {
+    const layout = makeLinkedWorktree({ parentDir: long.dir });
+    const target = realIcaclsPath(layout.repoGit);
+    assert.ok(target.length > 500, `夹具：目标路径超过事实上限（实际 ${target.length}）`);
+
+    // 成功事实：没有命令，路径过长时截断并标出（不算截坏命令）
+    const okExec = fakeExecFile();
+    const okRun = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn: okExec }) },
+    );
+    assert.deepEqual(okExec.calls[0].args, [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "授权命令本身用完整路径（截断只影响事实文本）");
+    const okText = systemFacts(okRun.events)[0].parts[0].text;
+    assert.ok(okText.length <= 500, `成功事实整条裁到上限（实际 ${okText.length}）`);
+    assert.ok(okText.includes("…<truncated>"), "超长路径截断并标出");
+    assert.ok(!okText.includes(target), "截断时不假装是完整路径");
+
+    // 失败事实：命令放不下 → 不给命令，改说路径过长 + 指向手册
+    const failExec = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. ".repeat(200) } });
+    const failRun = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn: failExec }) },
+    );
+    const failText = systemFacts(failRun.events)[0].parts[0].text;
+    assert.ok(failText.length <= 500, `失败事实整条裁到上限（实际 ${failText.length}）`);
+    assert.ok(!failText.includes("可手动执行"), "命令放不下就不写「可手动执行」");
+    assert.ok(!failText.includes('icacls "'), "不给残缺的命令");
+    assert.ok(!failText.includes(target), "也不拿残缺路径冒充完整目标");
+    assert.match(failText, /路径过长/, "说清为什么没给命令");
+    assert.ok(failText.includes("docs/usage/lanes.md"), "指向手册里的手动授权做法");
+    assert.match(failText, /exit 5/, "退出码保留（判读要用）");
+  } finally {
+    long.cleanup();
   }
 });
 
@@ -1233,6 +1475,392 @@ test("cwd 是仓库子目录（上层有 .git）→ 记一条事实、不授权�
     assert.ok(typeof child.stdinEnd === "string", "派发照常");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── 私有克隆（只读运行）：源仓对象库按控制面给的源仓核对后授权 ───────────────────
+
+/**
+ * 造一个私有克隆布局（只写文件、不跑 git、不改 ACL）。`layout` 决定克隆放在哪——三种都是
+ * `git clone --shared` 的产物（克隆的 `.git` 是**目录**，对象库借自源仓）：
+ *   - "ephemeral"（缺省）：`<源仓>/.wao-worktrees/run1`（RunManager 的私有克隆）；
+ *   - "consult"：`<runDir>/.consult-lineage/clones/consult-<16hex>-b1`（会审谱系克隆）；
+ *   - "lead-workspace"：`<runDir>/.lead-workspace/clones/lw-<16hex>-e1`（lead_workspace 按代克隆）。
+ * 源仓都在别处（`<root>/project`），runDir 在 `<root>/wao-runs`（不在源仓里）：从工作区往上
+ * 找只会找到无关仓库或什么都找不到——审查复现的 B/B2。`enclosingRepo:true` 把 runDir 放进
+ * `<root>/other-repo`（另一个仓库）里，模拟「往上找会找到 WAO 仓库」的形状。
+ *
+ * 源仓本身：`sourceShape:"dir"`（缺省，普通仓库）或 `"worktree"`（源仓是链接工作树：
+ * `.git` 是文件 → gitdir + commondir，对象库在主仓库公共目录下）。
+ * `alternates` 决定借用形状：absolute（缺省，源仓对象库）/ relative / other（别的仓库对象库）/
+ * enclosing（runDir 所在仓库的对象库）/ empty（空文件）/ directory（读不出）/ null（普通仓库）。
+ * `tamperSource:true` 把源仓 `.git` 改成指向 worker 自造的 gitdir、commondir 指向任意目录
+ * （审查的场景 D），并把 alternates 指向那个目录的对象库。
+ *
+ * 返回控制面该交给 backend 的源工作区 `sourceRoot` 与授权目标 `sourceObjects`。
+ */
+function makePrivateClone({
+  layout = "ephemeral", alternates = "absolute", sourceShape = "dir", enclosingRepo = false, tamperSource = false,
+} = {}) {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-clone-"));
+  const runDir = join(root, enclosingRepo ? "other-repo" : "wao-runs");
+  if (enclosingRepo) mkdirSync(join(runDir, ".git", "objects"), { recursive: true });
+  else mkdirSync(runDir, { recursive: true });
+
+  let sourceRoot;
+  let sourceGitDir;
+  if (sourceShape === "worktree") {
+    // 源仓是链接工作树：主仓库在 <root>/main，工作树在 <root>/main/.wao-worktrees/wt1。
+    const mainGit = join(root, "main", ".git");
+    const worktreeGitDir = join(mainGit, "worktrees", "wt1");
+    sourceRoot = join(root, "main", ".wao-worktrees", "wt1");
+    mkdirSync(join(mainGit, "objects", "info"), { recursive: true });
+    mkdirSync(worktreeGitDir, { recursive: true });
+    mkdirSync(sourceRoot, { recursive: true });
+    writeFileSync(join(worktreeGitDir, "gitdir"), `${join(sourceRoot, ".git")}\n`, "utf8");
+    writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8");
+    writeFileSync(join(sourceRoot, ".git"), `gitdir: ${worktreeGitDir}\n`, "utf8");
+    sourceGitDir = mainGit;
+  } else {
+    sourceRoot = join(root, "project");
+    sourceGitDir = join(sourceRoot, ".git");
+    mkdirSync(join(sourceGitDir, "objects", "info"), { recursive: true });
+  }
+  const sourceObjects = join(sourceGitDir, "objects");
+
+  let workspace;
+  if (layout === "consult") {
+    workspace = join(runDir, ".consult-lineage", "clones", "consult-0123456789abcdef-b1");
+  } else if (layout === "lead-workspace") {
+    workspace = join(runDir, ".lead-workspace", "clones", "lw-0123456789abcdef-e1");
+  } else {
+    workspace = join(sourceRoot, ".wao-worktrees", "run1");
+  }
+  const cloneObjects = join(workspace, ".git", "objects");
+  mkdirSync(join(cloneObjects, "info"), { recursive: true });
+  const alternatesPath = join(cloneObjects, "info", "alternates");
+  if (alternates === "directory") {
+    mkdirSync(alternatesPath, { recursive: true });
+  } else if (alternates === "empty") {
+    writeFileSync(alternatesPath, "\n", "utf8");
+  } else if (alternates === "other") {
+    const otherObjects = join(root, "other", ".git", "objects");
+    mkdirSync(otherObjects, { recursive: true });
+    writeFileSync(alternatesPath, `${otherObjects}\n`, "utf8");
+  } else if (alternates === "enclosing") {
+    writeFileSync(alternatesPath, `${join(runDir, ".git", "objects")}\n`, "utf8");
+  } else if (alternates === "relative") {
+    writeFileSync(alternatesPath, `${relative(cloneObjects, sourceObjects)}\n`, "utf8");
+  } else if (alternates !== null) {
+    writeFileSync(alternatesPath, `${sourceObjects}\n`, "utf8");
+  }
+  if (tamperSource) {
+    // 场景 D：源仓 `.git` 被改成指向 worker 自造的 gitdir，commondir 指向任意目录 T；
+    // 克隆的 alternates 也跟着指向 T 的对象库——源仓这一侧的核对必须拒。
+    // `"no-back-pointer"` 时自造的 gitdir 里没有 `gitdir` 回指文件（回指核对拒绝）；
+    // 其余情况写了回指但公共目录形状不符（形状核对拒绝）。
+    const forgedGitDir = join(root, "forged-gitdir");
+    const forgedOwner = join(root, "forged-owner");
+    mkdirSync(forgedGitDir, { recursive: true });
+    mkdirSync(join(forgedOwner, "objects"), { recursive: true });
+    if (tamperSource !== "no-back-pointer") {
+      writeFileSync(join(forgedGitDir, "gitdir"), `${join(sourceRoot, ".git")}\n`, "utf8");
+    }
+    writeFileSync(join(forgedGitDir, "commondir"), `${forgedOwner}\n`, "utf8");
+    writeFileSync(join(sourceRoot, ".git"), `gitdir: ${forgedGitDir}\n`, "utf8");
+    writeFileSync(alternatesPath, `${join(forgedOwner, "objects")}\n`, "utf8");
+  }
+  return {
+    root,
+    runDir,
+    workspace,
+    sourceRoot,
+    sourceObjects,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+/** 控制面交给 backend 的 task：源工作区是中性字段 `cloneSourceRoot`。 */
+const cloneTask = (layout) => ({ prompt: "x", cloneSourceRoot: layout.sourceRoot });
+
+test("私有克隆（ephemeral）：控制面给的源仓对象库与 alternates 一致 → icacls 那个对象库（同一条授权路径）", async () => {
+  const layout = makePrivateClone();
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      cloneTask(layout),
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "只调一次 icacls");
+    const grantCall = execFileFn.calls[0];
+    assert.equal(grantCall.file, "icacls");
+    assert.deepEqual(grantCall.args, [realIcaclsPath(layout.sourceObjects), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "授权的就是克隆借用的那个对象库（真实路径；参数数组）");
+    assert.ok(!grantCall.args.includes("/T"), "不加 /T（(OI)(CI) 的 ACE 自动继承到子项）");
+    assert.equal(grantCall.options.timeout, 120_000, "与链接工作树同一条授权路径");
+    assert.deepEqual(Object.keys(grantCall.options).sort(), ["timeout", "windowsHide"], "参数数组 + 选项对象——不经 shell");
+
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 1, "一条授权事实（与链接工作树同样的转录事实）");
+    assert.equal(events[0], facts[0], "事实在子进程输出之前");
+    assert.match(facts[0].parts[0].text, /granted AppContainer read/);
+    assert.ok(facts[0].parts[0].text.includes(realIcaclsPath(layout.sourceObjects)), "事实写明授的是哪个目录");
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("私有克隆：alternates 是相对路径 → 按 git 的语义相对 objects 目录解析后同样授权", async () => {
+  const layout = makePrivateClone({ alternates: "relative" });
+  try {
+    const execFileFn = fakeExecFile();
+    await runStream(baseAgent({ cwd: layout.workspace }), cloneTask(layout), minimalLinesFor(layout.workspace), {
+      backend: makeBackend({ execFileFn }),
+    });
+    assert.equal(execFileFn.calls.length, 1);
+    assert.deepEqual(execFileFn.calls[0].args,
+      [realIcaclsPath(layout.sourceObjects), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("私有克隆：源仓自己是链接工作树 → 按 gitdir 回指/公共目录形状核对后授权主仓库对象库", async () => {
+  const layout = makePrivateClone({ sourceShape: "worktree" });
+  try {
+    assert.ok(layout.sourceObjects.includes(join("main", ".git", "objects")), "夹具：对象库在主仓库公共目录下");
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      cloneTask(layout),
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "源仓是链接工作树时也要授权");
+    const target = realIcaclsPath(layout.sourceObjects);
+    assert.deepEqual(execFileFn.calls[0].args, [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    assert.ok(systemFacts(events)[0].parts[0].text.includes(target));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("会审谱系克隆（<runDir>/.consult-lineage/clones/…）：源仓不在 runDir 里也照常授权", async () => {
+  const layout = makePrivateClone({ layout: "consult" });
+  try {
+    assert.ok(layout.workspace.includes(join(".consult-lineage", "clones")), "夹具：会审谱系克隆形状");
+    assert.ok(!layout.workspace.startsWith(layout.sourceRoot), "夹具：克隆不在源仓里（往上找找不到源仓）");
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      cloneTask(layout),
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "会审克隆也按控制面给的源仓授权");
+    const target = realIcaclsPath(layout.sourceObjects);
+    assert.deepEqual(execFileFn.calls[0].args, [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    assert.ok(systemFacts(events)[0].parts[0].text.includes(target));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("lead_workspace 按代克隆（<runDir>/.lead-workspace/clones/…）：照常授权", async () => {
+  const layout = makePrivateClone({ layout: "lead-workspace" });
+  try {
+    assert.ok(layout.workspace.includes(join(".lead-workspace", "clones")), "夹具：lead_workspace 按代克隆形状");
+    assert.ok(!layout.workspace.startsWith(layout.sourceRoot), "夹具：克隆不在源仓里");
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      cloneTask(layout),
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1);
+    const target = realIcaclsPath(layout.sourceObjects);
+    assert.deepEqual(execFileFn.calls[0].args, [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    assert.ok(systemFacts(events)[0].parts[0].text.includes(target));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("运行目录在别的仓库里（往上找会找到无关仓库）→ 授权仍落在控制面给的源仓上", async () => {
+  const layout = makePrivateClone({ layout: "consult", enclosingRepo: true });
+  try {
+    assert.ok(layout.workspace.startsWith(join(layout.runDir, ".consult-lineage")), "夹具：克隆在 runDir 下");
+    const execFileFn = fakeExecFile();
+    await runStream(baseAgent({ cwd: layout.workspace }), cloneTask(layout), minimalLinesFor(layout.workspace), {
+      backend: makeBackend({ execFileFn }),
+    });
+    assert.equal(execFileFn.calls.length, 1);
+    assert.deepEqual(execFileFn.calls[0].args,
+      [realIcaclsPath(layout.sourceObjects), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "授权目标是控制面给的源仓，不是从工作区往上找到的那个仓库");
+    assert.notEqual(realIcaclsPath(layout.sourceObjects), realIcaclsPath(join(layout.runDir, ".git", "objects")));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("控制面没给源仓（旧调用方 / 工作区被写了 alternates）：不授权、只记事实", async () => {
+  // 审查场景 C：工作区不是 WAO 建的克隆、alternates 指向外层仓库对象库 → 没有源仓可核对。
+  const layout = makePrivateClone({ layout: "consult", enclosingRepo: true, alternates: "enclosing" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "没有源仓可核对就不授权");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /supplied no clone source repository/, "事实写明对不上的是哪一项");
+    assert.match(text, /not granting anything/);
+    assert.ok(!/tamper/i.test(text), "布局不符不等于篡改：事实里不出现篡改说法");
+    assert.ok(!text.includes("可手动执行"), "没有核对过的目标不给手动命令");
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("alternates 指向别的对象库 → 不授权、只记事实（中性措辞，不说篡改）", async () => {
+  const layout = makePrivateClone({ alternates: "other" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      cloneTask(layout),
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "不是源仓的对象库 → 绝不授权");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /does not match the source repository's object database/, "写明对不上的是哪一项");
+    assert.match(text, /not granting anything/);
+    assert.ok(!/tamper/i.test(text), "布局不符不等于篡改");
+    assert.ok(!text.includes("可手动执行"), "核对不符不提供手动命令");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("源仓路径不存在 → 不授权、只记事实", async () => {
+  const layout = makePrivateClone();
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x", cloneSourceRoot: join(layout.root, "no-repository-here") },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "源仓解析不出来就不授权");
+    assert.match(systemFacts(events)[0].parts[0].text, /could not resolve the clone source's real path/);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("源仓目录在、但它自己不是仓库根（父目录恰好是仓库）→ 不授权、不往上改选父仓", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-src-"));
+  try {
+    // 父目录是仓库；控制面给的源目录只是它里面的普通子目录（没有自己的 .git）。
+    const parentGit = join(root, ".git");
+    mkdirSync(join(parentGit, "objects"), { recursive: true });
+    const sourceDir = join(root, "project");
+    const workspace = join(sourceDir, ".wao-worktrees", "run1");
+    const cloneObjects = join(workspace, ".git", "objects");
+    mkdirSync(join(cloneObjects, "info"), { recursive: true });
+    // alternates 指向父仓对象库——旧实现会把父仓当成源仓并授权它。
+    writeFileSync(join(cloneObjects, "info", "alternates"), `${join(parentGit, "objects")}\n`, "utf8");
+
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: workspace }),
+      { prompt: "x", cloneSourceRoot: sourceDir },
+      minimalLinesFor(workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "源目录自己不是仓库根 → 不授权，也绝不改选父仓");
+    const text = systemFacts(events)[0].parts[0].text;
+    assert.match(text, /clone source is not a repository root/, "写明对不上的是哪一项");
+    assert.match(text, /no \.git/, "写明缺的是源目录自己的 .git");
+    assert.match(text, /not granting anything/);
+    assert.ok(!text.includes("可手动执行"), "没有核对过的目标不给手动命令");
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("源仓是链接工作树但 .git 被改坏（场景 D）→ 不授权、只记事实", async () => {
+  // 两种改坏形状都拒：公共目录形状不符 / 自造的 gitdir 没有回指文件。
+  const shapes = [
+    [true, /source repository's worktree gitdir is not exactly/],
+    ["no-back-pointer", /could not read the source repository's worktree/],
+  ];
+  for (const [tamper, expected] of shapes) {
+    const layout = makePrivateClone({ sourceShape: "worktree", tamperSource: tamper });
+    try {
+      const execFileFn = fakeExecFile();
+      const { child, events } = await runStream(
+        baseAgent({ cwd: layout.workspace }),
+        cloneTask(layout),
+        minimalLinesFor(layout.workspace),
+        { backend: makeBackend({ execFileFn }) },
+      );
+      assert.deepEqual(execFileFn.calls, [], "源仓这一侧的核对不过就不授权");
+      const text = systemFacts(events)[0].parts[0].text;
+      assert.match(text, expected, "源仓侧按同一条核对拒绝，并写明对不上的是哪一项");
+      assert.match(text, /not granting anything/);
+      assert.ok(!/tamper/i.test(text), "布局不符不等于篡改");
+      assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    } finally {
+      layout.cleanup();
+    }
+  }
+});
+
+test("私有克隆：alternates 读不出 / 没有借用项 / 没有 alternates → 不授权（前者记事实）", async () => {
+  const unreadable = makePrivateClone({ alternates: "directory" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: unreadable.workspace }),
+      cloneTask(unreadable),
+      minimalLinesFor(unreadable.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "读不出 alternates 就不授权");
+    assert.match(systemFacts(events)[0].parts[0].text, /could not read this private clone's/);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+  } finally {
+    unreadable.cleanup();
+  }
+
+  for (const shape of ["empty", null]) {
+    const layout = makePrivateClone({ alternates: shape });
+    try {
+      const execFileFn = fakeExecFile();
+      const { events } = await runStream(baseAgent({ cwd: layout.workspace }), cloneTask(layout), minimalLinesFor(layout.workspace), {
+        backend: makeBackend({ execFileFn }),
+      });
+      assert.deepEqual(execFileFn.calls, [], `${shape}：没有借用项就没有要授的目录`);
+      assert.deepEqual(systemFacts(events), [], `${shape}：与普通仓库同形，不落事实`);
+    } finally {
+      layout.cleanup();
+    }
   }
 });
 

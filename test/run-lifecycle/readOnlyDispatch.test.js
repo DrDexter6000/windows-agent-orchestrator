@@ -341,6 +341,57 @@ test("RO-R1: readOnly forces worktree isolation over an explicit isolate:false a
   }
 });
 
+test("RO-W1: 私有克隆的源仓根（建克隆时实际用的那个）作为 task.cloneSourceRoot 交给 backend；普通运行不带这个键", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-ro-r3-"));
+  try {
+    // 从仓库子目录派发：克隆来自 Git 根，交给 backend 的必须是根（不是 agent.cwd 那个子目录）。
+    const subdir = join(dir, "nested", "sub");
+    mkdirSync(subdir, { recursive: true });
+    makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: subdir } });
+    const cloned = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const subdirManager = makeManager({
+      dir,
+      backend: cloned.backend,
+      agentCwd: subdir,
+      createReadOnlyCloneFn: async () => ({
+        path: FAKE_WORKTREE,
+        branch: "wao/run_ro_w1",
+        baseCommit: "a".repeat(40),
+        form: "private_clone",
+        // 建克隆的代码解析出的源仓根（子目录入口也一样）
+        sourceRoot: dir,
+      }),
+    });
+    await subdirManager.start("coder_low", { prompt: "survey", readOnly: true });
+    assert.equal(cloned.spawns.length, 1);
+    assert.equal(cloned.spawns[0].task.cloneSourceRoot, dir,
+      "cloneSourceRoot 是建克隆实际用的源仓根，不是 agent.cwd（子目录）");
+    assert.notEqual(cloned.spawns[0].task.cloneSourceRoot, subdir, "不是子目录");
+
+    // 克隆代码没给源仓根 → 不带这个键（backend 不授权、只记事实；绝不拿 agent.cwd 顶上）。
+    const anonymous = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const anonymousManager = makeManager({
+      dir,
+      backend: anonymous.backend,
+      agentCwd: subdir,
+      createReadOnlyCloneFn: async () => ({
+        path: FAKE_WORKTREE, branch: "wao/run_ro_w1b", baseCommit: "b".repeat(40), form: "private_clone",
+      }),
+    });
+    await anonymousManager.start("coder_low", { prompt: "survey", readOnly: true });
+    assert.equal("cloneSourceRoot" in anonymous.spawns[0].task, false,
+      "没有源仓根就不带这个键（不回落到 agent.cwd）");
+
+    // 对照：普通运行没有隔离树，也不带这个键（旧行为逐字节不变）。
+    const plain = recordingBackend([{ kind: "done", reason: "completed" }]);
+    const plainManager = makeManager({ dir, backend: plain.backend });
+    await plainManager.start("coder_low", { prompt: "work" });
+    assert.equal("cloneSourceRoot" in plain.spawns[0].task, false, "普通运行不带 cloneSourceRoot");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("RO-R2: worktree creation failure × readOnly → typed fail-closed refusal with ZERO side effects", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro-r2-"));
   try {

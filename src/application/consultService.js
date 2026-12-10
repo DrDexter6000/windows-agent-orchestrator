@@ -1099,7 +1099,19 @@ export async function runConsult({
         // 席位自己的 lead_workspace 策略（普通 run_dispatch 不受影响）。
         ...(lineageRequested && !prepared?.routing ? { sessionReuseDisabled: true } : {}),
         ...(prepared?.routing ? { consultLineageRouting: prepared.routing } : {}),
-        ...(prepared?.clone ? { reuseWorktree: { path: prepared.clone.path, branch: prepared.clone.branch } } : {}),
+        ...(prepared?.clone
+          ? {
+            reuseWorktree: {
+              path: prepared.clone.path,
+              branch: prepared.clone.branch,
+              // TD-441：会审谱系克隆的源仓根（证明过的会审目标根；克隆就建在它的对象库上）。
+              // 随描述符交给 runner → RunManager → backend 做沙箱 git 授权核对。
+              ...(typeof sourceRoot === "string" && sourceRoot.length > 0
+                ? { sourceRoot }
+                : {}),
+            },
+          }
+          : {}),
         ...(targetSha ? { snapshotGitHead: targetSha } : {}),
         // 决定 0131 §5：会审席的任务类型在派发时固化进 run.started.taskType——有被审
         // run 是交付会审，否则是方案会审。条件与组记录写 reviewedRunId 的那一条同一。

@@ -1050,7 +1050,8 @@ export function proveCloneLeafIdentity({ segmentDirs, clonePath, derivedPath }) 
  *   `.wao-worktrees` 下，也就不碰源仓的 `.git/info/exclude`），路径与分支由调用方推导；
  *   不给 = 原行为（`<源仓>/.wao-worktrees/<runId>` + `wao/<runId>` + 写 exclude 规则）。
  *   execFn 是起 git 的测试缝（缺省 execFileSync）。
- * @returns {Promise<{path: string, branch: string, baseCommit: string, form: "private_clone"}>}
+ * @returns {Promise<{path: string, branch: string, baseCommit: string, form: "private_clone", sourceRoot: string}>}
+ *   sourceRoot = 源仓根（Git 顶层；入口是仓库子目录时也是根）——TD-441 的沙箱 git 授权按它核对
  */
 export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPath, branchName, execFn = execFileSync } = {}) {
   if (!isValidRunId(runId)) {
@@ -1087,6 +1088,16 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
     if (!isCanonicalCommitId(baseCommit)) {
       throw new Error(`base commit resolution returned a non-SHA: ${JSON.stringify(baseCommit)}`);
     }
+    // TD-441：克隆借用的对象库 = 源仓公共目录的 objects。把源仓根（Git 顶层）一并交回
+    // 调用方——控制面据此告诉 antigravity backend 核对哪个源仓的对象库；入口是仓库子目录
+    // 时这里是根（沙箱授权的「源目录必须自己是仓库根」核对才对得上）。
+    const sourceRoot = resolve(execFn("git", ["rev-parse", "--show-toplevel"], {
+      cwd,
+      env: gitChildEnv(),
+      encoding: "utf8",
+      stdio: "pipe",
+      windowsHide: true,
+    }).toString().trim());
     if (ordinaryPath) {
       // TD-397：叶子目录逐段校验/建立，然后才写 exclude、起 git clone。
       const leaf = ensureIsolationRoot(cwd, runId);
@@ -1119,7 +1130,7 @@ export async function createReadOnlyClone(sourceCwd, runId, { commitish, destPat
       stdio: "pipe",
       windowsHide: true,
     });
-    return { path: clonePath, branch, baseCommit, form: "private_clone" };
+    return { path: clonePath, branch, baseCommit, form: "private_clone", sourceRoot };
   } catch (error) {
     // clone 成功之后的步骤失败：半建的克隆不留给普查。clone 之前或 clone 本身
     // 失败（含目标已被别人占用）不删——那不是本次建的。
