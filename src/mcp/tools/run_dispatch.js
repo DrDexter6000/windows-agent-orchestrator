@@ -63,13 +63,13 @@ export const DISPATCH_REUSE_BUSY_TEXT =
   "(keep waiting with run_await_result; run_status is a point-in-time read), then re-dispatch the follow-up to resume the conversation. " +
   "To dispatch an independent run in parallel instead (its own new provider session), pass fresh: true.";
 
-// 第 253 批续修：上一单已报完成、停止还没核验（它的执行树仍被占着）——这时不能给上面那句
+// 第 253 批续修：执行树还不能确认可复用（上一单停止没核验，或树仍被别的运行占着）——这时不能给上面那句
 // 文案：带 fresh 在这一格走的是共享槽换代（把会话重置掉），不是并行开新会话。固定文案只
 // 说出路（等它收口），不提 fresh；同样不回显 runId、会话 id、Lead id 或工作区路径。
 export const DISPATCH_REUSE_CLONE_BUSY_TEXT =
-  "run_dispatch refused: the prior run for this expert has reported finished but has not been confirmed " +
-  "stopped yet, so its execution tree cannot be reused. Wait for it to settle " +
-  "(keep waiting with run_await_result; run_status is a point-in-time read), then re-dispatch.";
+  "run_dispatch refused: this expert's execution tree cannot be confirmed reusable yet " +
+  "(the prior run may not be confirmed stopped, or the tree is still in use). " +
+  "Check again in a moment with run_status, then re-dispatch.";
 
 // M12-6 (FR-04 / P1-B): fixed, actionable text for an invalid_verification_path
 // DeliveryError. Unlike the generic dispatch failure, this surfaces the closed-
