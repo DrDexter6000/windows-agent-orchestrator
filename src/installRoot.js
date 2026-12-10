@@ -13,7 +13,7 @@
 // (WAO_INSTALL_ROOT) — never argv, never a shell string. Only that opt-in env
 // redirects resolution; the legacy `npm run cli -- ...` path (no env) keeps
 // process.cwd() resolution byte-for-byte. `wao dashboard` needs no Git worktree:
-// --cwd (default: the caller cwd) only picks the board's initial project filter;
+// --cwd is accepted for compatibility and has no effect;
 // explicit --run-dir is still an explicit override that is never rebased.
 //
 // This module is intentionally pure (no process.env / process.cwd reads except

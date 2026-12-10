@@ -97,7 +97,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 
 ## minimax 车道的一次性启用
 
-minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。key 不由 WAO 从环境变量读，也不由 WAO 写进车道数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`setx` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
+minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。MiniMax CLI 从车道数据目录认证，WAO 不把 key 传给它、也不写进数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`setx` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
 
 1. 用**以后派发时用的那个 node** 装包：`npm i -g @minimax-ai/code`（Node 22.19+ 或 24–26）。包里的原生模块按这个 node 的 ABI 编译——换一个 node 起 `cli.js` 会报 `NODE_MODULE_VERSION` 不匹配。
 2. 在同一个窗口设好数据目录与区域（值与写进注册表覆盖的完全一致），并建目录：
@@ -112,7 +112,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
    $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
    & (Get-Command node).Source "$(npm root -g)\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
    ```
-   之后 WAO 只查 `MINIMAX_API_KEY` 这个名字在不在（`wao doctor` 的 `key_*` 检查），不读、不打印、不复制它的值，也不读数据目录里的 `config.yaml`。
+   之后 WAO 只查 `MINIMAX_API_KEY` 有没有值（`wao doctor` 的 `key_*` 检查），不打印、不复制、不传给子进程，也不读数据目录里的 `config.yaml`。派发只在 npm 的标准全局目录里找 `cli.js`；自定义了 npm 前缀时，在 `laneOverrides.minimax` 写 `prependArgs` = `["<cli.js 的绝对路径>"]`，否则就绪检查通过也可能派发失败。
 5. 在 `laneOverrides.minimax` 写本机值（`env` 是整键替换）；派发时 PATH 上的 `node` 与第 1 步不是同一个版本时，再写 `binary` = 那个 node 的绝对路径：
    ```jsonc
    "minimax": {
@@ -132,7 +132,7 @@ antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器�
 2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里安装时，写进 `%LOCALAPPDATA%` 的文件会被重定向进应用包，WAO 的后台 runner 看不见、派发报 spawn ENOENT——请把 `agy.exe` 放到 `~\.local\bin` 这类普通目录再写 `binary`）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
 3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
 
-**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回；要撤回就 `icacls "<公共目录>" /remove *S-1-15-2-1`（之后 agy 车道在链接工作树里读不了 git）。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
+**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<公共目录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了 git，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
 
 ## kimi 车道的 worker serve
 
@@ -162,7 +162,7 @@ pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDi
 
 serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyzer/officecli/mcp.json 条目）且**永不拆除**：没有空闲 GC，会话或工作区删除都不触发，上游也没有停荚端点。唯一的全量拆除原语是优雅 `POST /api/v1/shutdown`。治理分三层：
 
-1. **终态会话卫生（自动）**：kimi-web run 以 completed 收口后，WAO 自动调 serve 的会话删除 API（门 = routing 缺席 + completed-only + 删前 busy 预探针；失败仅记事件，不影响 run 结果）。failed/aborted 的会话**故意保留**，作为迟到收取的取证源。已裁决交付的线系会话在 `wao worktree reclaim` 回收其树时释放。转录事件族：`run.upstream_session_deleted` / `_already_gone` / `_delete_skipped` / `_delete_failed`。这只治会话仓/events 文件堆积，**不拆进程**。
+1. **终态会话卫生（自动）**：kimi-web run 以 completed 收口后，WAO 自动调 serve 的会话删除 API（门 = routing 缺席 + completed-only + 删前 busy 预探针；失败仅记事件，不影响 run 结果）。failed/aborted 的会话**故意保留**，作为迟到收取的取证源。已裁决交付的线系树被 `wao worktree reclaim` 实际删掉后，才尝试释放支持删除的上游会话（转录追加会话释放事件）。转录事件族：`run.upstream_session_deleted` / `_already_gone` / `_delete_skipped` / `_delete_failed`。这只治会话仓/events 文件堆积，**不拆进程**。
 
 2. **手动维护命令**（`npm run cli -- serve …`，或全局 shim `wao serve …`）：
 
