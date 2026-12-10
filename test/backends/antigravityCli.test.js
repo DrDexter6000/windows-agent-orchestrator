@@ -7,6 +7,11 @@
 //     --effort <effort> --sandbox --settings <JSON> [--conversation <id>] -p=`；
 //   - 提示词走 stdin：一行 `{"event":"user","message":{"content":…}}` 后关闭 stdin；
 //     没有系统提示词参数——角色合同拼进提示词（首轮前缀 / 续接轮重述）；
+//   - 沙箱说明：每轮用户消息在角色合同之后、任务之前都带一段固定说明——命令跑在沙箱里，沙箱内
+//     失败不要申请到沙箱外重跑、不设任何越过沙箱的选项，读输出、报告原因、继续把能做的做完，
+//     测试跑不起来时照常交付（交付验证在沙箱外再跑）。实测依据：agy 拒绝「沙箱外重跑」后整轮
+//     立即结束（横评写代码多轮如此），而命令正常的非零退出不会结束整轮；提示里补这句后同一道
+//     写代码题完整跑完、隐藏测试全过——agy 没有系统提示词参数，只能放进每轮用户消息；
 //   - init 三项 fail-closed（permission_mode / cwd / 首轮 model）；
 //   - env：只注入 AGY_CLI_DISABLE_AUTO_UPDATE 与 WAO 自己的 agy 主目录（USERPROFILE/HOME
 //     都指向它，不存在就建；车道 env 覆盖不了）；认证在系统凭据库，不传任何 API key；
@@ -43,6 +48,7 @@ import {
   ANTIGRAVITY_SESSION_SETTINGS,
   ANTIGRAVITY_SETTINGS_JSON,
   ANTIGRAVITY_ROLE_TASK_SEPARATOR,
+  ANTIGRAVITY_SANDBOX_GUIDANCE,
   antigravityPromptText,
   antigravityUserLine,
   parseGitdirPointer,
@@ -381,18 +387,22 @@ test("启动参数（续接轮）：--conversation <前任 id>，照传 --model/
 
 test("stdin：写一行 stream-json 用户消息后关闭 stdin；首轮合同拼前缀、续接轮重述合同", async () => {
   const contract = "ROLE CONTRACT MARKER: antigravity-coder";
-  // 首轮：roleContract + 分隔符 + prompt（与 kimi-web/zcode 同一分隔形状）。
+  const sandbox = ANTIGRAVITY_SANDBOX_GUIDANCE;
+  // 首轮：roleContract + 分隔符 + 沙箱说明 + 分隔符 + prompt（与 kimi-web/zcode 同一分隔形状）。
   assert.equal(
     antigravityPromptText({ prompt: "do it", roleContract: contract }),
-    `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it`,
+    `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${sandbox}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it`,
   );
-  // 续接轮：RESUMED_INSTRUCTIONS_HEADER + 合同 + `---` + prompt（同 processBackend.turnPrompt 纪律）。
+  // 续接轮：RESUMED_INSTRUCTIONS_HEADER + 合同 + `---` + 沙箱说明 + `---` + prompt（同 processBackend.turnPrompt 纪律）。
   assert.equal(
     antigravityPromptText({ prompt: "continue", roleContract: contract, sessionReuse: { turn: "resume" } }),
-    `${RESUMED_INSTRUCTIONS_HEADER}\n\n${contract}\n\n---\n\ncontinue`,
+    `${RESUMED_INSTRUCTIONS_HEADER}\n\n${contract}\n\n---\n\n${sandbox}\n\n---\n\ncontinue`,
   );
-  // 无合同：原样。
-  assert.equal(antigravityPromptText({ prompt: "plain" }), "plain");
+  // 无合同：沙箱说明在任务之前。
+  assert.equal(
+    antigravityPromptText({ prompt: "plain" }),
+    `${sandbox}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}plain`,
+  );
 
   const backend = makeBackend();
   let child;
@@ -407,9 +417,69 @@ test("stdin：写一行 stream-json 用户消息后关闭 stdin；首轮合同�
   const parsed = JSON.parse(child.stdinEnd);
   assert.deepEqual(parsed, {
     event: "user",
-    message: { content: `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it\nplease` },
+    message: {
+      content: `${contract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${sandbox}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}do it\nplease`,
+    },
   });
   assert.equal(antigravityUserLine("x"), "{\"event\":\"user\",\"message\":{\"content\":\"x\"}}\n");
+});
+
+test("沙箱说明：首轮 / 续接轮 / 无角色合同三种情形都带它（合同之后、任务之前，恰一次）", async () => {
+  const contract = "ROLE CONTRACT MARKER: antigravity-coder";
+  const separator = ANTIGRAVITY_ROLE_TASK_SEPARATOR;
+  const guidance = ANTIGRAVITY_SANDBOX_GUIDANCE;
+  // 说明的要点（实测依据见文件头）：命令跑在沙箱里、沙箱内失败不申请到沙箱外重跑也不设越界选项、
+  // 读输出报告原因继续、测试跑不起来照常交付（交付验证在沙箱外再跑）。
+  assert.match(guidance, /commands run inside a sandbox/);
+  assert.match(guidance, /do NOT ask to re-run it outside the sandbox/);
+  assert.match(guidance, /do not set any option that bypasses the sandbox/);
+  assert.match(guidance, /report the failure reason/);
+  assert.match(guidance, /deliver anyway/);
+  assert.match(guidance, /delivery verification outside the sandbox/);
+
+  const cases = [
+    ["首轮", { prompt: "TASK-MARKER first", roleContract: contract }, contract, "TASK-MARKER first"],
+    ["续接轮", {
+      prompt: "TASK-MARKER resume", roleContract: contract, sessionReuse: { turn: "resume" },
+    }, contract, "TASK-MARKER resume"],
+    ["无角色合同时", { prompt: "TASK-MARKER plain" }, null, "TASK-MARKER plain"],
+  ];
+  for (const [label, task, contractText, taskText] of cases) {
+    const text = antigravityPromptText(task);
+    assert.equal(text.split(guidance).length - 1, 1, `${label}：沙箱说明恰好一次`);
+    const guidanceAt = text.indexOf(guidance);
+    if (contractText !== null) {
+      assert.ok(text.indexOf(contractText) < guidanceAt, `${label}：说明在角色合同之后`);
+    }
+    assert.ok(guidanceAt + guidance.length <= text.indexOf(taskText), `${label}：说明在任务之前`);
+  }
+
+  // 真正到 wire 的那份文本（spawn 写进 stdin 的一行）在三种情形下都带着它。
+  const backend = makeBackend();
+  const spawnContent = async (task) => {
+    let child;
+    backend._spawnFn = () => {
+      child = makeStubChild();
+      return child;
+    };
+    await backend.spawn(baseAgent(), task);
+    assert.equal(typeof child.stdinEnd, "string", "提示词已写进 stdin 并关闭");
+    return JSON.parse(child.stdinEnd).message.content;
+  };
+  assert.equal(
+    await spawnContent({ prompt: "first", roleContract: contract }),
+    `${contract}${separator}${guidance}${separator}first`,
+  );
+  assert.equal(
+    await spawnContent({
+      prompt: "resume",
+      roleContract: contract,
+      sessionReuse: { turn: "resume" },
+      priorProviderSessionId: RESUME_CONVERSATION_ID,
+    }),
+    `${RESUMED_INSTRUCTIONS_HEADER}\n\n${contract}\n\n---\n\n${guidance}\n\n---\n\nresume`,
+  );
+  assert.equal(await spawnContent({ prompt: "plain" }), `${guidance}${separator}plain`);
 });
 
 test("init fail-closed（各一条不符用例）：permission_mode / cwd / 首轮 model 不符 → 本轮失败且不翻译后续", async () => {

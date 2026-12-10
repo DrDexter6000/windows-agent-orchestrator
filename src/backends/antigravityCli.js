@@ -35,9 +35,10 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    id 取 init/result 的 conversation_id，runner 运行期补记进 session.created。续接轮的
 //    init 不带 model（所以模型核对只在首轮）；续接轮照传 --model/--effort。
 // 4. 角色合同：**没有系统提示词参数**。首轮按 kimi-web / zcode 的 prompt 级做法拼
-//    `roleContract + "\n\n---\n\n" + prompt`；续接轮按 processBackend 的续修纪律用
-//    RESUMED_INSTRUCTIONS_HEADER 重述本轮合同。因此提示词在 spawn 时整体编成一行
-//    stream-json 用户消息（promptViaStdin，stdin 关闭即开跑）。
+//    `roleContract + "\n\n---\n\n" + <沙箱说明> + "\n\n---\n\n" + prompt`；续接轮按 processBackend
+//    的续修纪律用 RESUMED_INSTRUCTIONS_HEADER 重述本轮合同，沙箱说明同样夹在合同之后、任务之前。
+//    因此提示词在 spawn 时整体编成一行 stream-json 用户消息（promptViaStdin，stdin 关闭即开跑）；
+//    沙箱说明只由 antigravityPromptText 注入这一处（见第 11 条）。
 // 5. 环境：固定注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`（官方关后台自更新开关——WAO 不能
 //    让 harness 在派发中途自己换版本）与 `USERPROFILE`/`HOME`（都指向 WAO 自己的 agy 主
 //    目录 `<用户主目录>/.wao/runtimes/antigravity-cli/home`，三条 antigravity 车道共用；
@@ -109,6 +110,12 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //      `.agents` 会被拒（p15）；交付本来就要经 Lead 审查，交付 diff 里出现 `.agents`
 //      应当拒收。
 //    主仓库根目录 = 第 8 条反向核对通过的公共目录 C 的父目录。
+// 11. 沙箱内失败不越界（每轮用户消息里的固定说明）：命令在沙箱里因权限失败后，Gemini 有时会申请到
+//    沙箱外重跑；WAO 的隔离设置拒绝这一步，agy 随即结束整轮（真实写代码试跑中多轮如此）。实测：
+//    命令正常的非零退出不会结束整轮；提示里加一句「沙箱里失败时不要申请到沙箱外重跑，报告原因
+//    继续」后，同一道写代码题完整跑完、隐藏测试全过。agy 没有系统提示词参数，所以这段说明由
+//    antigravityPromptText 放进**每一轮**用户消息（角色合同之后、任务之前；没有角色合同时就在
+//    任务之前），固定文本是 ANTIGRAVITY_SANDBOX_GUIDANCE——注入点只此一处。
 
 // 注册表 binary 缺省（本机实际路径是 %LOCALAPPDATA%\agy\bin\agy.exe；代码不写死机器路径，
 // 需要固定绝对路径时由注册表 binary 字段给）。
@@ -190,6 +197,14 @@ const ANTIGRAVITY_OWNED_ENV_NAMES = new Set([
 // prompt 级角色合同分隔符（与 kimi-web / zcode 同一形状，不另立一套）。
 export const ANTIGRAVITY_ROLE_TASK_SEPARATOR = "\n\n---\n\n";
 
+// 每轮用户消息里附的沙箱说明（见文件头第 11 条）：agy 没有系统提示词参数，指令只能走提示词。
+// 固定文本由控制面持有，worker/模型不可改；措辞与交付合同同一族（英文、控制面口吻、固定一遍）。
+export const ANTIGRAVITY_SANDBOX_GUIDANCE =
+  "SANDBOX (WAO control plane): your commands run inside a sandbox. When a command fails in the sandbox, do NOT ask to "
+  + "re-run it outside the sandbox and do not set any option that bypasses the sandbox — read the output, report the "
+  + "failure reason, and continue with everything else you can do. If the tests cannot run in the sandbox, deliver "
+  + "anyway: WAO runs the delivery verification outside the sandbox after your turn.";
+
 export const ANTIGRAVITY_SESSION_REUSE_INVALID_ROUTING_ERROR =
   "antigravity-cli sessionReuse resume turn requires the prior provider session id "
   + "(the runtime's conversation_id recovered from the transcript — a proc_<pid> process placeholder "
@@ -199,19 +214,22 @@ export const ANTIGRAVITY_SESSION_REUSE_INVALID_ROUTING_ERROR =
  * 首轮 / 续接轮的提示词正文（在编码成 stream-json 行之前）。
  *   - 首轮：角色合同拼前缀（prompt 级通道，role 在前、task 在后，恰好一次）；
  *   - 续接轮：先重述本轮合同（RESUMED_INSTRUCTIONS_HEADER + 合同 + `---`），再是提示词——
- *     与 processBackend.turnPrompt 的续修纪律同形（agy 没有系统提示词参数，合同只能走提示词）。
+ *     与 processBackend.turnPrompt 的续修纪律同形（agy 没有系统提示词参数，合同只能走提示词）；
+ *   - 沙箱说明（ANTIGRAVITY_SANDBOX_GUIDANCE）每一轮都带：放在角色合同之后、任务之前；没有
+ *     角色合同时就在任务之前。只此一处，别处不再注入。
  */
 export function antigravityPromptText(task) {
   const prompt = typeof task?.prompt === "string" ? task.prompt : "";
   const roleContract = typeof task?.roleContract === "string" && task.roleContract.length > 0
     ? task.roleContract
     : null;
+  const guidance = ANTIGRAVITY_SANDBOX_GUIDANCE;
   if (task?.sessionReuse?.turn === "resume") {
-    if (roleContract === null) return prompt;
-    return `${RESUMED_INSTRUCTIONS_HEADER}\n\n${roleContract}\n\n---\n\n${prompt}`;
+    if (roleContract === null) return `${guidance}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${prompt}`;
+    return `${RESUMED_INSTRUCTIONS_HEADER}\n\n${roleContract}\n\n---\n\n${guidance}\n\n---\n\n${prompt}`;
   }
-  if (roleContract === null) return prompt;
-  return `${roleContract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${prompt}`;
+  if (roleContract === null) return `${guidance}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${prompt}`;
+  return `${roleContract}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${guidance}${ANTIGRAVITY_ROLE_TASK_SEPARATOR}${prompt}`;
 }
 
 /** stdin 的 stream-json 用户消息行（一行 NDJSON；内容里的换行由 JSON 转义）。 */
