@@ -1115,6 +1115,17 @@ export class RunManager {
 
     // worktree 路径（若有）作为 backend 的 cwd
     const effectiveAgent = { ...agent, cwd: effectiveCwd };
+    // TD-441：只读运行的私有克隆（`git clone --shared`）借用源仓的对象库（克隆里
+    // `.git/objects/info/alternates`），沙箱读不到那个目录，worker 的 git 一律
+    // `bad object HEAD`。**源仓根只取建克隆时实际用的那个**（`createReadOnlyClone` 的返回值
+    // / lead_workspace、会审谱系克隆描述符里的 `sourceRoot`，都是 Git 顶层）——绝不拿
+    // `agent.cwd` 顶：派发 cwd 是仓库子目录时那不是仓库根，backend 的「源目录必须自己是
+    // 仓库根」核对会拒掉。作为**不分运行时的中性字段** `cloneSourceRoot` 交给 backend
+    //（由 backend 核对 alternates 指向的就是它 `.git/objects` 的真实路径，一致才授权）。
+    // 只对采用/新建私有克隆的运行给；其余运行（含没带源仓根的旧调用方）不带这个键。
+    const cloneSourceRoot = adoptedCloneWorktree
+      ? nonEmptyStringOrNull(reuseWorktree?.sourceRoot)
+      : (worktreeInfo?.form === "private_clone" ? nonEmptyStringOrNull(worktreeInfo.sourceRoot) : null);
 
     const tagsPayload = tags ? parseTags(tags) : undefined;
     const scorecardRules = resolveScorecardRules(scorecard, agent.scorecard, scorecardMode);
@@ -1404,6 +1415,8 @@ export class RunManager {
         // M12-16: correctable → backend spawns with a piped stdin + stream-json
         // input and attaches sendCorrection to the handle. Absent = byte-compatible.
         ...(correctable ? { correctable: true } : {}),
+        // TD-441：私有克隆的源工作区（中性字段；见上方 cloneSourceRoot 的说明）。
+        ...(cloneSourceRoot !== null ? { cloneSourceRoot } : {}),
       });
     } catch (error) {
       // 第 254 批续修 1：Node 的 spawn 失败自带机读事实（code/path）——一并落盘，
@@ -2002,6 +2015,10 @@ export class RunManager {
       // 只读 persistent 树（复用轮）同款：执行 cwd=run.started 记下的那棵树。
       const resumeCwdOverride = ephemeralWorktree ?? readOnlyWorktree;
       const spawnAgent = resumeCwdOverride ? { ...agent, cwd: resumeCwdOverride } : agent;
+      // TD-441：只读轮的执行树是隔离树时，源仓根按 run.started 记下的源工作区（agent.cwd
+      // 已按 run.started 归一）重新解析成 Git 顶层——派发 cwd 是子目录时这里也得到根。
+      // 链接工作树不带这个键也没有影响——backend 只在目录形 `.git`（私有克隆）上用它。
+      const resumeCloneSourceRoot = resumeCwdOverride ? resolveSourceTopOrNull(agent.cwd) : null;
       let newResult;
       try {
         newResult = await backend.spawn(spawnAgent, {
@@ -2012,6 +2029,7 @@ export class RunManager {
           // 第 165 批（TD-394）：从首事件恢复的在途纠偏通道——spawn 带同一事实，
           // 重建的 Run 继续消费纠偏队列。
           ...(resumeCorrectable ? { correctable: true } : {}),
+          ...(resumeCloneSourceRoot !== null ? { cloneSourceRoot: resumeCloneSourceRoot } : {}),
         });
       } catch (error) {
         try { await backend.dispose?.(); } catch { /* best-effort：不掩盖原错误 */ }
@@ -2213,6 +2231,33 @@ function composeBackendDispose(cleanupFn, backend) {
       if (typeof backend?.dispose === "function") await backend.dispose();
     }
   };
+}
+
+/** TD-441：源仓根字段只在非空字符串时算数（其余一律当缺席）。 */
+function nonEmptyStringOrNull(value) {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * TD-441：源工作区 → 它的 Git 顶层（`rev-parse --show-toplevel`）。续接轮不落盘克隆的
+ * 源仓根，这里按 run.started 记下的源工作区重新解析（派发 cwd 是仓库子目录时返回根）。
+ * 解析不出（git 不可用 / 不是仓库）→ null：不带字段，backend 不授权、只记事实。
+ */
+function resolveSourceTopOrNull(cwd) {
+  const dir = nonEmptyStringOrNull(cwd);
+  if (dir === null) return null;
+  try {
+    const top = String(execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: gitChildEnv(),
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    })).trim();
+    return top.length > 0 ? resolve(top) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

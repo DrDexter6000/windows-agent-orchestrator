@@ -857,7 +857,14 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
         || typeof parsed.branch !== "string" || parsed.branch.length === 0) {
         throw new Error("shape");
       }
-      parsedReuseWorktree = { path: parsed.path, branch: parsed.branch };
+      parsedReuseWorktree = {
+        path: parsed.path,
+        branch: parsed.branch,
+        // TD-441：私有克隆的源仓根（可选；缺席就不带这个键，backend 不授权、只记事实）。
+        ...(typeof parsed.sourceRoot === "string" && parsed.sourceRoot.length > 0
+          ? { sourceRoot: parsed.sourceRoot }
+          : {}),
+      };
     } catch {
       const runDir = opts["run-dir"];
       const runId = opts["run-id"];

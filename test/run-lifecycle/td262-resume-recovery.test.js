@@ -11,7 +11,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -33,7 +33,10 @@ function makeManager(dir, registryPath, spawnAgentCapture) {
   const fakeBackend = {
     supportsRoleContract: true, sessionOutlivesProcess: false, replayByRespawn: true,
     async spawn(agent, task) {
-      if (spawnAgentCapture) spawnAgentCapture.agent = agent;
+      if (spawnAgentCapture) {
+        spawnAgentCapture.agent = agent;
+        spawnAgentCapture.task = task;
+      }
       return {
         backend: "claude-code", backendSessionId: "s9", messageId: "m1", admittedSeq: 9,
         async *events() { yield { kind: "done", reason: "completed" }; },
@@ -83,6 +86,8 @@ test("TD-262b: resume 恢复 ephemeral——deferred 释放在场+执行位置=�
     assert.equal(resumed.effectiveCwd, wt, "执行位置=隔离树（修源仓续跑缺陷）");
     assert.equal(resumed.agent.cwd, dir, "Run.agent 保持源仓解析（分支回收 git 落源仓）");
     assert.equal(capture.agent.cwd, wt, "replay spawn 的执行 cwd=隔离树");
+    assert.equal(realpathSync.native(capture.task.cloneSourceRoot), realpathSync.native(dir),
+      "resume 也把源仓根（run.started.cwd 解析出的 Git 顶层）作为 task.cloneSourceRoot 交给 backend（沙箱 git 授权）");
     await resumed.waitForCompletion({ pollInterval: 1 });
     const events = readFileSync(join(dir, "runs", `${runId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.ok(!existsSync(wt), "resume 终态后树已释放");

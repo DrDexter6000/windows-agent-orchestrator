@@ -34,7 +34,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,6 +112,8 @@ class FakeBackend {
     const gate = this.state.gate ?? null;
     this.state.spawns.push({
       n, cwd: agent.cwd, head: git(agent.cwd, "rev-parse", "HEAD"), routing,
+      // TD-441：私有克隆的源工作区（不分运行时的中性字段）——沙箱 git 授权按它核对。
+      cloneSourceRoot: task.cloneSourceRoot ?? null,
     });
     return {
       backend: "process",
@@ -236,6 +239,8 @@ test("LWC-1: 只读复用两轮跑在同一按代克隆里（不是每轮一棵�
     const spawn1 = ctx.state.spawns[0];
     assert.equal(spawn1.cwd, derived0.path, "第一轮 worker 跑在推导出的克隆路径里");
     assert.equal(spawn1.head, sha1);
+    assert.equal(realpathSync.native(spawn1.cloneSourceRoot), realpathSync.native(ctx.repo),
+      "采用按代私有克隆时，源工作区作为 task.cloneSourceRoot 交给 backend（沙箱 git 授权按它核对）");
     assert.equal(existsSync(derived0.path), true);
     assert.equal(existsSync(join(ctx.repo, ".wao-worktrees")), false, "被审仓里不多出任何东西");
     assert.equal(git(ctx.repo, "status", "--porcelain"), "", "源仓干净");
@@ -270,6 +275,33 @@ test("LWC-1: 只读复用两轮跑在同一按代克隆里（不是每轮一棵�
 });
 
 // ===== 2. 身份不过：换代、旧目录原样保留、运行事实记原因 =====
+
+test("LWC-SUB: 从仓库子目录派发只读 lead_workspace → 克隆来自 Git 根，cloneSourceRoot 传的也是 Git 根", async () => {
+  await withLw({}, async (ctx) => {
+    // 派发 cwd 是仓库里的一个子目录：克隆从 Git 根建，交给 backend 的源仓根必须是 Git 根
+    // （否则沙箱 git 授权的「源目录必须是仓库根」核对会把它拒掉）。
+    const sub = join(ctx.repo, "nested", "sub");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "note.txt"), "sub\n", "utf8");
+    const r1 = await ctx.dispatch({ agentId: "researcher", readOnly: true, cwd: sub });
+    await ctx.settle();
+    assert.equal(r1.accepted, true);
+    const spawn1 = ctx.state.spawns[0];
+    assert.equal(spawn1.cwd, leadWorkspaceClonePath({ runDir: ctx.runDir, keyHash: ctx.slot().keyHash, epoch: 0 }).path,
+      "执行树仍是按代私有克隆");
+    const sourceRoot = spawn1.cloneSourceRoot;
+    assert.equal(typeof sourceRoot, "string", "task.cloneSourceRoot 在场");
+    assert.equal(realpathSync.native(sourceRoot), realpathSync.native(ctx.repo),
+      "cloneSourceRoot = 建克隆实际用的 Git 根（源目录是子目录也一样）");
+    assert.notEqual(realpathSync.native(sourceRoot), realpathSync.native(sub), "不是派发子目录");
+    // 第二轮（续接）同样给 Git 根。
+    const r2 = await ctx.dispatch({ agentId: "researcher", readOnly: true, cwd: sub });
+    await ctx.settle();
+    assert.equal(r2.accepted, true);
+    assert.equal(realpathSync.native(ctx.state.spawns[1].cloneSourceRoot), realpathSync.native(ctx.repo),
+      "续接轮也传 Git 根");
+  });
+});
 
 test("LWC-2: 克隆 HEAD 被动过（身份不过）→ 本轮不续接、换代到新路径首轮；旧目录原样保留；run.session_reuse 如实记原因", async () => {
   await withLw({}, async (ctx) => {
