@@ -250,12 +250,21 @@ export const RUN_DISPATCH_INPUT = z.object({
   // 0052 P0-3: optional Lead session-reset escape hatch for provider-session
   // reuse (lead_workspace). true forces a FRESH provider conversation (first
   // turn + generation bump) instead of resuming — the Lead's discretionary
-  // poison-pill reset. Never bypasses busy (one active run per reuse identity
-  // is Contract 6); no-op for delivery dispatches (always fresh by contract)
-  // and continuable lineages (generation is lineage-scoped). Wire-surface
-  // addition is deliberate (0052): the reuse turn decision changed shape, so
-  // the Lead must be able to force a reset without waiting for a failed run.
-  fresh: z.boolean().optional(),
+  // poison-pill reset. 第 253 批: it also lifts the reuse-busy refusal — an
+  // in-flight prior run is never driven by a fresh dispatch; the dispatch claims
+  // its own slot/uuid and leaves the running run's slot record untouched (the
+  // next non-fresh dispatch still resumes that run). Without fresh, one active
+  // run per reuse identity stays Contract 6. no-op for delivery dispatches
+  // (always fresh by contract) and continuable lineages (generation is
+  // lineage-scoped). Wire-surface addition is deliberate (0052): the reuse turn
+  // decision changed shape, so the Lead must be able to force a reset without
+  // waiting for a failed run.
+  // 第 253 批续修：这一句随 tools/list 下发（上面是源码注释，宿主看不到），只讲用法；
+  // 规则本体在 docs/02-architecture.md §4.10。
+  fresh: z.boolean().optional().describe(
+    "Force a fresh provider session instead of resuming; also accepted while this expert's "
+    + "prior run is still active (its session and slot stay untouched).",
+  ),
   // M12-9 Package B: optional Lead-selected execution profile id. When set, the
   // delivery's verification (setup + assertion commands) comes from the frozen
   // trusted catalog (src/application/executionProfiles.js) instead of the inline

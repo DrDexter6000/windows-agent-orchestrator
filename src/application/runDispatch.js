@@ -25,7 +25,7 @@ import { readRegistry } from "../registry.js";
 import { loadLanesConfig } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
-import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, releaseReuseTurn, deriveLineageOpaqueUuid, deriveOpaqueUuid, deriveReuseKeyHash, validateSessionReuseRouting } from "./sessionReuse.js";
+import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, releaseReuseTurn, deriveLineageOpaqueUuid, deriveOpaqueUuid, validateSessionReuseRouting } from "./sessionReuse.js";
 import { LEAD_WORKSPACE_CLONE_TREE, prepareLeadWorkspaceClone } from "./leadWorkspaceClone.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { identifyProjectFromCwd, productionProjectIo, projectFactFromCwd } from "../projectIdentity.js";
@@ -90,11 +90,15 @@ export class CredentialMissingError extends Error {
 // run for the same Lead session + workspace + agent. Carries the active runId
 // for server-side routing only — it is NEVER surfaced via MCP. Callers (MCP)
 // collapse this to a fixed actionable busy text (contract 6).
+// 第 253 批续修：`hold` 区分两种"忙"——"slot"（同一 provider 会话正在被跑，
+// 带 fresh 可并行开新会话）与 "clone"（上一单已报完成、停止还没核验，此时带 fresh
+// 走的是换代重置）。MCP 按它选不同的固定文案，绝不回显这里的任何值。
 export class ReuseBusyError extends Error {
-  constructor(activeRunId) {
+  constructor(activeRunId, hold = "slot") {
     super("sessionReuse: prior run still active");
     this.name = "ReuseBusyError";
     this.activeRunId = activeRunId;
+    this.hold = hold;
   }
 }
 
@@ -542,8 +546,10 @@ export async function dispatchRun({
   // alias（身份注记不退化成 explicit）；缺席=不传、字节兼容。
   resolvedFrom = null,
   // 0052 P0-3：fresh 逃生口——Lead 裁量的会话重置（强制 first + epoch+1）。
-  // 只作用于 lead_workspace 复用决策；delivery 本就永远 fresh（无操作语义）；
-  // 不旁路 busy（Contract 6）。对 continuable 谱系无操作（谱系代数=谱系自辖）。
+  // 只作用于 lead_workspace 复用决策；delivery 本就永远 fresh（无操作语义）。
+  // 第 253 批：共享槽忙时不再拒绝——fresh 不驱动槽里那条会话，它认领自己的独立槽
+  // 与新 uuid（共享槽记录不动）；不带 fresh 时 busy 照旧（Contract 6）。
+  // 对 continuable 谱系无操作（谱系代数=谱系自辖）。
   fresh = false,
   // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝（缺省 openRunnerStderrFd；
   // 测试注入"打开失败"形状）。返回值作为 spawn stdio[2] 的 fd。
@@ -861,9 +867,11 @@ export async function dispatchRun({
   // M11-11C: expert session reuse — strictly NON-DELIVERY (delivery dispatch
   // always starts a fresh backend conversation). Resolve the reuse turn
   // (first/resume/busy) BEFORE the transcript write or fork. On busy, throw
-  // ReuseBusyError (zero transcript, zero fork — contract 6). The opaque
-  // routing {mode, opaqueUuid, turn[, priorRunId]} is threaded to the detached
-  // runner via argv; the opaque uuid is the ONLY identifier handed to the
+  // ReuseBusyError (zero transcript, zero fork — contract 6). 第 253 批：busy 只在
+  // 不带 fresh 时出现；fresh 的派发照常拿到 first（它认领自己的独立槽，见
+  // sessionReuse.claimStandaloneTurn），共享槽与在跑那单的记录都不受影响。The
+  // opaque routing {mode, opaqueUuid, turn[, priorRunId]} is threaded to the
+  // detached runner via argv; the opaque uuid is the ONLY identifier handed to the
   // provider (--session-id/--resume). ADR-0031 §3.6/R2: the RESUME envelope
   // additionally carries the prior WAO runId (internal identifier, never a
   // credential) so the runner can recover the provider session id from the
@@ -914,9 +922,10 @@ export async function dispatchRun({
     // 证明不过就换代（新路径、首轮）并把原因如实交给下面的 run.session_reuse 事实。
     // 非只读复用轮、带交付的派发、run_lineage / consult_lineage 都不走这里。
     if (readOnly) {
-      const reuseKeyHash = deriveReuseKeyHash({
-        leadSession, workspace: cwd, agentId, tree: reuseTree, ...reuseIdentityMaterial,
-      });
+      // 第 253 批：槽键取本轮认领的键（claim.keyHash），不再按身份重算——共享槽忙时的
+      // fresh 派发认领的是它**自己的**槽（键带 runId），按代克隆必须落在同一把键上，
+      // 否则 prepareLeadWorkspaceClone 会在共享槽上看到 slot_lost。
+      const reuseKeyHash = reuseDecision.claim.keyHash;
       // MCP 派发会冻结调用目标的 HEAD（frozenGitHead，已证明的"当前 HEAD"）。用它当检出
       // 目标：克隆的 HEAD 随结构被复核（runner 侧 snapshotGitHead），不需要第二个 pin；
       // 不传的话两者同时在场会撞既有互斥门（frozenGitHead × snapshotGitHead）。
@@ -939,7 +948,9 @@ export async function dispatchRun({
         // 链接工作树——那正是本批要去掉的错位。
         await releaseReuseTurn({ runDir: resolvedRunDir, claim: reuseDecision.claim }).catch(() => {});
         if (prepared.reason === "clone_busy") {
-          throw new ReuseBusyError(prepared.activeRunId ?? reuseDecision.claim.runId);
+          // 第 253 批续修：这一格不能沿用带 fresh 提示的那句——那时带 fresh 走的是共享槽
+          // 换代（把会话重置掉），不是并行开新会话。MCP 按 hold="clone" 选另一句固定文案。
+          throw new ReuseBusyError(prepared.activeRunId ?? reuseDecision.claim.runId, "clone");
         }
         throw new Error(
           "dispatchRun: lead_workspace read-only reuse requires a per-generation private clone, "
@@ -954,11 +965,12 @@ export async function dispatchRun({
       leadWorkspaceCloneSwitch = prepared.generationSwitch;
       if (prepared.generationSwitch) {
         // 本轮不续接：新一代 = 新 opaque uuid + 首轮（provider 会话换了，cwd 也跟着换了）。
+        // 第 253 批续修：身份材料取本轮认领时那一份（claim.identity）——独立槽的
+        // standaloneRunId 若在这里丢掉，fresh 那单就会拿到共享槽同代的会话 id，两单将
+        // 并发驱动同一条 provider 会话。
         sessionReuseRouting = {
           mode: "lead_workspace",
-          opaqueUuid: deriveOpaqueUuid({
-            leadSession, workspace: cwd, agentId, tree: reuseTree, ...reuseIdentityMaterial, epoch: prepared.epoch,
-          }),
+          opaqueUuid: deriveOpaqueUuid({ ...reuseDecision.claim.identity, epoch: prepared.epoch }),
           turn: "first",
         };
       }

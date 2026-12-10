@@ -48,14 +48,28 @@ export const DISPATCH_CREDENTIAL_MISSING_TEXT =
   "then set them in the current process or Windows User environment and retry.";
 
 // M11-11C: fixed, actionable error when a reusable expert already has an
-// active run for the current Lead session + workspace (contract 6). The prior
-// run must reach a terminal state before a follow-up can resume the provider
-// conversation. Actionable (tells the Lead how to proceed) but never echoes the
-// active runId, the opaque session id, the Lead id, or the workspace path.
+// active run for the current Lead session + workspace (contract 6) AND the
+// dispatch did not ask for a fresh provider session. The prior run must reach a
+// terminal state before a follow-up can resume the provider conversation;
+// 第 253 批: a dispatch that wants an independent conversation says so with
+// fresh:true and is served (the busy slot is left untouched) — the text names
+// that escape hatch, without narrowing it to read-only work (the code serves any
+// non-delivery reusable dispatch). Actionable (tells the Lead how to proceed) but
+// never echoes the active runId, the opaque session id, the Lead id, or the
+// workspace path.
 export const DISPATCH_REUSE_BUSY_TEXT =
   "run_dispatch refused: this expert still has an active run for the current Lead session and workspace. " +
   "A provider session cannot be driven concurrently. Wait for the prior run to reach a terminal state " +
-  "(keep waiting with run_await_result; run_status is a point-in-time read), then re-dispatch the follow-up to resume the conversation.";
+  "(keep waiting with run_await_result; run_status is a point-in-time read), then re-dispatch the follow-up to resume the conversation. " +
+  "To dispatch an independent run in parallel instead (its own new provider session), pass fresh: true.";
+
+// 第 253 批续修：上一单已报完成、停止还没核验（它的执行树仍被占着）——这时不能给上面那句
+// 文案：带 fresh 在这一格走的是共享槽换代（把会话重置掉），不是并行开新会话。固定文案只
+// 说出路（等它收口），不提 fresh；同样不回显 runId、会话 id、Lead id 或工作区路径。
+export const DISPATCH_REUSE_CLONE_BUSY_TEXT =
+  "run_dispatch refused: the prior run for this expert has reported finished but has not been confirmed " +
+  "stopped yet, so its execution tree cannot be reused. Wait for it to settle " +
+  "(keep waiting with run_await_result; run_status is a point-in-time read), then re-dispatch.";
 
 // M12-6 (FR-04 / P1-B): fixed, actionable text for an invalid_verification_path
 // DeliveryError. Unlike the generic dispatch failure, this surfaces the closed-
@@ -832,10 +846,11 @@ export function registerRunDispatch(ctx) {
         // 按能力推导）；旧类型只可能来自过期的注入调用方，折成通用固定文案。
         // M11-11C: reusable-expert busy — fixed actionable text. The active
         // runId / opaque session id are NEVER surfaced (contract 8).
+        // 第 253 批续修：clone 忙（上一单停止未核验）用另一句不含 fresh 提示的文案。
         if (e && e.name === "ReuseBusyError") {
           return {
             isError: true,
-            content: [{ type: "text", text: DISPATCH_REUSE_BUSY_TEXT }],
+            content: [{ type: "text", text: e.hold === "clone" ? DISPATCH_REUSE_CLONE_BUSY_TEXT : DISPATCH_REUSE_BUSY_TEXT }],
           };
         }
         // M12-6 (FR-04 / P1-B): invalid_verification_path — surface the closed-set

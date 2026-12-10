@@ -256,7 +256,7 @@ function canonicalWorkspaceAndAgent({ workspace, agentId }) {
   return { workspace: canonicalizeWorkspacePath(workspace), agentId };
 }
 
-function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree }) {
+function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree, standaloneRunId }) {
   if (typeof leadSession !== "string" || leadSession.length === 0) {
     throw new Error("sessionReuse: leadSession is required (server-owned Lead session identity)");
   }
@@ -296,6 +296,15 @@ function canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint,
     }
     out.tree = tree;
   }
+  // 第 253 批：独立会话标记——共享槽忙时的 fresh 派发不驱动槽里那条会话，也不读写它，
+  // 而是按自己的 runId 派生一套独立的槽键与 uuid（并发两单 fresh 绝不撞同一 provider
+  // 会话）。只进键材料与 uuid 派生；缺席 = 本批之前逐字节相同的材料。
+  if (standaloneRunId !== undefined) {
+    if (typeof standaloneRunId !== "string" || !RUN_ID_RE.test(standaloneRunId) || /^[.-]/.test(standaloneRunId)) {
+      throw new Error("sessionReuse: standaloneRunId must be a valid run id component");
+    }
+    out.standaloneRunId = standaloneRunId;
+  }
   if (epoch !== undefined && epoch >= 1) out.epoch = epoch;
   return out;
 }
@@ -306,6 +315,7 @@ function identityMaterialLines(c) {
   if (c.laneFingerprint !== undefined) lines += `\nlaneFp=${c.laneFingerprint}`;
   if (c.roleSha256 !== undefined) lines += `\nroleSha=${c.roleSha256}`;
   if (c.tree !== undefined) lines += `\ntree=${c.tree}`;
+  if (c.standaloneRunId !== undefined) lines += `\nstandalone=${c.standaloneRunId}`;
   if (c.epoch !== undefined) lines += `\nepoch=${c.epoch}`;
   return lines;
 }
@@ -325,11 +335,12 @@ function identityMaterialLines(c) {
  * provider session id (claude-code --session-id), an abandoned (failed/
  * poisoned) conversation is thereby structurally unrecoverable.
  *
- * @param {{leadSession:string, workspace:string, agentId:string, epoch?:number, tree?:string}} input
+ * @param {{leadSession:string, workspace:string, agentId:string, epoch?:number, tree?:string,
+ *          standaloneRunId?:string}} input
  * @returns {string} a well-formed RFC 4122 v4 UUID
  */
-export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree }) {
-  const c = canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree });
+export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree, standaloneRunId }) {
+  const c = canonicalReuseInput({ leadSession, workspace, agentId, laneFingerprint, roleSha256, epoch, tree, standaloneRunId });
   // Delimiter-tagged material prevents cross-field collision ambiguity.
   const material = `lead=${c.leadSession}\nworkspace=${c.workspace}\nagent=${c.agentId}` + identityMaterialLines(c);
   const digest = createHash("sha256").update(material, "utf8").digest();
@@ -345,13 +356,15 @@ export function deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerpr
  * routing-store filename so the provider session id never appears in a
  * discoverable filesystem path.
  *
- * @param {{leadSession:string, workspace:string, agentId:string}} input
+ * @param {{leadSession:string, workspace:string, agentId:string, laneFingerprint?:string,
+ *          roleSha256?:string, tree?:string, standaloneRunId?:string}} input
  * @returns {string} 64-char hex
  */
-export function deriveReuseKeyHash({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree }) {
+export function deriveReuseKeyHash({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree, standaloneRunId }) {
   // 0052：keyHash 绝不携带 epoch——epoch 属于 uuid 派生（换会话），路由槽必须
   // 跨代数稳定（否则失败弃档后槽位漂移，busy 门与代数记忆全部失效）。
-  const opaque = deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree });
+  // 第 253 批：standaloneRunId 属于身份材料（独立会话有自己的槽键），透传。
+  const opaque = deriveOpaqueUuid({ leadSession, workspace, agentId, laneFingerprint, roleSha256, tree, standaloneRunId });
   return createHash("sha256").update(opaque, "utf8").digest("hex");
 }
 
@@ -697,6 +710,9 @@ function isRoutingStorageFailure(error) {
   return message === ROUTING_ENTRY_DAMAGED_TEXT || message.startsWith(LOCK_TIMEOUT_TEXT);
 }
 
+// 第 253 批内部标记（不跨本模块边界）：共享槽忙 + fresh ⇒ 改认领独立槽。
+const STANDALONE_PENDING = "standalone_pending";
+
 /**
  * Decide a reuse turn for (Lead session, workspace, agent): first / resume /
  * busy. Provider-neutral; reads only the transcript SSOT for prior state.
@@ -705,8 +721,9 @@ function isRoutingStorageFailure(error) {
  *   - no prior routing entry                                    ⇒ first
  *   - routing entry PRESENT but damaged (unparseable/malformed) ⇒ REFUSE (§3.6)
  *   - prior run non-terminal (in-flight)                        ⇒ busy
- *     (fresh does NOT bypass busy — Contract 6 forbids concurrently
- *     driving one reuse identity, escape hatch included)
+ *     (Contract 6 forbids concurrently driving one provider session;
+ *     第 253 批: WITHOUT fresh this stays a refusal. WITH fresh the
+ *     dispatch is served — see the standalone branch below)
  *   - prior run terminal === "completed" + bound session.created
  *     with a non-empty string backendSessionId                  ⇒ resume
  *     (0052: completed-ONLY. failed/aborted/timed_out/unknown
@@ -726,6 +743,14 @@ function isRoutingStorageFailure(error) {
  *     abandon discipline as a known-bad terminal state)
  *   - fresh:true (0052 escape hatch) + terminal prior / stale    ⇒ first +
  *     epoch+1 (Lead-declared session reset); fresh with no entry  ⇒ first
+ *   - fresh:true + prior run in flight (either busy cell above)  ⇒ first of an
+ *     INDEPENDENT session: 第 253 批 — fresh never drives the in-flight
+ *     conversation, so a busy slot is no reason to refuse it. The shared slot
+ *     is NOT read for routing and NOT written: the run claims its own slot
+ *     keyed by `standaloneRunId = runId` (epoch 0), so two parallel fresh
+ *     dispatches get two distinct uuids and can never drive one provider
+ *     session concurrently. The in-flight run's slot entry stays byte-identical
+ *     and the next non-fresh dispatch still resumes it after it settles.
  *
  * On first/resume, the routing slot is CLAIMED under the lock for the new
  * `runId` (updatedAt = now, epoch preserved/bumped per the matrix above), so a
@@ -742,18 +767,23 @@ function isRoutingStorageFailure(error) {
  * @param {string} input.workspace
  * @param {string} input.agentId
  * @param {boolean} [input.fresh=false] — 0052 escape hatch: force a fresh
- *   conversation (first + epoch+1) instead of resuming; never bypasses busy.
+ *   conversation (first + epoch+1) instead of resuming; 第 253 批: an in-flight
+ *   prior no longer refuses it (independent slot + uuid, shared slot untouched).
  * @param {object} [input.reuseStore] — injectable for tests
  * @param {number} [input.now=Date.now()] — injectable clock for tests
  * @returns {Promise<{kind:"first", epoch:number, routing:{mode, opaqueUuid, turn:"first"}, claim:object}
  *   | {kind:"resume", epoch:number, routing:{mode, opaqueUuid, turn:"resume", priorRunId:string}, claim:object}
  *   | {kind:"busy", activeRunId:string}>}
  *   epoch = 本轮的会话代数（0 = 旧形状）；claim = 认领凭据（releaseReuseTurn 的撤回输入，
- *   内部标识，绝不跨 application 边界）。
+ *   内部标识，绝不跨 application 边界）；claim.keyHash = 本轮认领的槽键（readOnly 复用轮的
+ *   按代克隆必须用同一把键，绝不重算）；claim.identity = 本轮派生 uuid 用的完整身份材料
+ *   （第 253 批续修：换代重算 uuid 时沿用同一份身份，独立槽的 standaloneRunId 不会丢）。
  */
 export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, agentId, laneFingerprint, roleSha256, tree, fresh = false, reuseStore, now }) {
   const store = reuseStore ?? defaultReuseStore(runDir);
-  const clock = typeof now === "number" ? now : Date.now();
+  // 第 253 批续修：时钟在锁内取（见下面 withKeyLock 回调的第一句）；注入的固定 `now`
+  // 原样沿用，测试的确定性不受影响。
+  const clockNow = () => (typeof now === "number" ? now : Date.now());
   // TD-310：tree = 执行树形态标记。只读复用轮传 lead_workspace_clone（与按代私有克隆
   // 绑定）；非只读复用轮不传 —— 键材料与 uuid 逐字节保持本批之前的样子。
   const baseIdentity = { leadSession, workspace, agentId, laneFingerprint, roleSha256 };
@@ -761,7 +791,11 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
   const keyHash = deriveReuseKeyHash(baseIdentity);
   const uuidFor = (epoch) => deriveOpaqueUuid(epoch >= 1 ? { ...baseIdentity, epoch } : baseIdentity);
 
-  return withKeyLock(store, keyHash, async () => {
+  const decision = await withKeyLock(store, keyHash, async () => {
+    // 第 253 批续修：时钟必须在拿到这把槽锁之后取。进锁前取的时间会把"等锁期间别的单刚
+    // 写下的 updatedAt"看成未来时间（present-but-invalid = damage），把正常槽误判为损坏
+    // 而拒绝一次本可续接/并行的派发。
+    const clock = clockNow();
     const entry = await store.readEntry(keyHash);
 
     // Re-check-2 finding R1' [高] (2026-09-21): the temporal validation used to
@@ -798,7 +832,7 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
       }
       return next;
     };
-    const claim = { keyHash, runId, previousEntry: entry ?? null };
+    const claim = { keyHash, runId, previousEntry: entry ?? null, identity: baseIdentity };
 
     // A prior/other run claims this slot.
     if (entry && entry.runId && entry.runId !== runId) {
@@ -832,7 +866,8 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
         const state = findState(events.filter((e) => e && e.runId === entry.runId));
         if (state && !TERMINAL_STATES.includes(state)) {
           // Contract 6: never concurrently drive the same provider session.
-          return { kind: "busy", activeRunId: entry.runId };
+          // 第 253 批：不带 fresh ⇒ 拒绝；带 fresh ⇒ 独立会话（共享槽不读不写）。
+          return busyOrStandalone(fresh, entry.runId);
         }
         let poisoned = false;
         // 0052 失败即弃：resume 的唯一入场券是 prior 终态严格 === "completed"。
@@ -920,7 +955,8 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
           throw new Error(ROUTING_ENTRY_DAMAGED_TEXT);
         }
         if (age < STALE_MS) {
-          return { kind: "busy", activeRunId: entry.runId };
+          // 第 253 批：同上——不带 fresh 才拒。
+          return busyOrStandalone(fresh, entry.runId);
         }
         // stale + missing → first (0052: 状态不可知 = 可能已中毒，换代数).
         epoch += 1;
@@ -934,6 +970,61 @@ export async function resolveReuseTurn({ runDir, runId, leadSession, workspace, 
     // Claim the slot for this new first turn.
     await store.writeEntry(keyHash, entryFor(epoch));
     return { kind: "first", epoch, routing: { mode: "lead_workspace", opaqueUuid: uuidFor(epoch), turn: "first" }, claim };
+  }, {
+    runDir,
+    purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE,
+    // 共享槽忙 + fresh 的决定不写共享槽：这次锁内什么都没写，槽目录若是本次建的空目录就回收。
+    noWrite: (decision) => decision?.kind === STANDALONE_PENDING,
+  });
+  if (decision?.kind === STANDALONE_PENDING) {
+    return claimStandaloneTurn({ store, runDir, baseIdentity, runId, clockNow });
+  }
+  return decision;
+}
+
+/** 共享槽忙时的两种结局：不带 fresh 照旧 busy；带 fresh 改认领独立槽（内部标记）。 */
+function busyOrStandalone(fresh, activeRunId) {
+  return fresh ? { kind: STANDALONE_PENDING } : { kind: "busy", activeRunId };
+}
+
+/**
+ * 第 253 批：认领这一单**自己的**复用槽（键带 `standaloneRunId = runId`）并给出首轮路由。
+ *
+ * 为什么不是"复用共享槽 + 换代数"：那会覆写正在跑那单的记录（下一单就续不上它了）。独立
+ * 槽按 runId 派生，所以两单并行的 fresh 各有各的槽、克隆与 uuid——绝不会拿同一个 provider
+ * 会话 id 并发驱动。共享槽从头到尾不读不写；那一单收口后，下一次不带 fresh 的派发照旧按
+ * 共享槽续接它。槽键从不被第二次派生（runId 唯一），所以这条记录之后只服务于克隆回收面。
+ *
+ * @param {{clockNow:() => number}} input clockNow — 时钟在锁内取（第 253 批续修，同
+ *   resolveReuseTurn：锁前取的时间会把等锁期间写入的 updatedAt 看成未来）。
+ * @returns {Promise<{kind:"first", epoch:number, routing:{mode, opaqueUuid, turn:"first"}, claim:object}>}
+ */
+async function claimStandaloneTurn({ store, runDir, baseIdentity, runId, clockNow }) {
+  const identity = { ...baseIdentity, standaloneRunId: runId };
+  const keyHash = deriveReuseKeyHash(identity);
+  return withKeyLock(store, keyHash, async () => {
+    const clock = clockNow();
+    const entry = await store.readEntry(keyHash);
+    if (entry) assertRoutingEntryUsable(entry, clock);
+    // 键里有 runId，别人不可能合法地占着它；真出现就按 busy 拒绝（绝不并发驱动）。
+    if (entry && entry.runId !== runId) return { kind: "busy", activeRunId: entry.runId };
+    const epoch = Number.isInteger(entry?.epoch) ? entry.epoch : 0;
+    const next = { runId, updatedAt: clock };
+    if (epoch >= 1) next.epoch = epoch;
+    // 同一 runId 的重试/接管：克隆记录与待回收列表原样带过去（不再二次判定，槽是我的）。
+    if (entry?.clone) next.clone = entry.clone;
+    if (Array.isArray(entry?.priors) && entry.priors.length > 0) next.priors = entry.priors;
+    await store.writeEntry(keyHash, next);
+    return {
+      kind: "first",
+      epoch,
+      routing: {
+        mode: "lead_workspace",
+        opaqueUuid: deriveOpaqueUuid(epoch >= 1 ? { ...identity, epoch } : identity),
+        turn: "first",
+      },
+      claim: { keyHash, runId, previousEntry: entry ?? null, identity },
+    };
   }, { runDir, purpose: SESSION_REUSE_SLOT_LOCK_PURPOSE });
 }
 

@@ -55,12 +55,20 @@ import {
   resolveReuseTurn,
   reuseSlotLockName,
   validateSessionReuseRouting,
+  createReuseStore,
 } from "../../src/application/sessionReuse.js";
 import { ClaudeCodeBackend } from "../../src/backends/claudeCode.js";
 import { RunManager } from "../../src/runManager.js";
 import { runBackground, runMain } from "../../src/backgroundRunner.js";
 import { createWaoMcpServer } from "../../src/mcp/server.js";
 import { CLAUDE_OAUTH_TOKEN_ENV } from "../../src/envPolicy.js";
+
+// 本测试进程可能运行在 WAO worker 上下文里：nested-dispatch 守卫（决定 0047）按
+// WAO_IN_WORKER 血统标记拒绝向下派发，真 RunManager.start / dispatchRun 走不到。删掉
+// 血统标记并启用守卫自带的 Lead 豁免（WAO_ALLOW_NESTED_DISPATCH=1），模拟普通
+// Lead/Host 侧调用环境——只影响本测试进程（同 leadWorkspaceClone.test.js 的写法）。
+delete process.env.WAO_IN_WORKER;
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
 // 决定 0114：claude-code 的 sessionReuse 稳定配置目录只在长期令牌模式下建立。
 // 本文件所有 claude 复用用例都走真实 backend，测试期给一个假令牌（宿主是否已
@@ -813,6 +821,59 @@ test("M11-11C DISP-6: busy — second dispatch while first non-terminal fails BE
     const transcripts = listTranscriptsDeep(runDir);
     assert.equal(transcripts.length, 1, "only the first turn's transcript exists");
     assert.ok(transcripts[0].name.startsWith(r1.runId), "the surviving transcript is turn-1's");
+  } finally { cleanupDir(dir); }
+});
+
+// ===== 第 253 批：槽里有一单在跑时，fresh 的后台派发照常受理 =====
+
+/** 槽目录里的有界事实快照（只读，用于证明"共享槽一个字没动"）。 */
+function reuseSlotFiles(runDir) {
+  const dir = join(runDir, ".session-reuse");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((n) => n.endsWith(".json"))
+    .map((n) => ({ name: n, content: readFileSync(join(dir, n), "utf8") }));
+}
+
+test("253 DISP-FRESH-BUSY: 同身份一单在跑时，fresh:true 的后台派发照常受理（首轮路由、独立会话、共享槽不动）；不带 fresh 的仍 busy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-disp-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    const registryPath = makeRegistry(dir, { researcher: reusableClaudeAgent(dir) });
+    const runDir = join(dir, "runs");
+    const r1 = await dispatchRun({
+      agentId: "researcher", prompt: "q1", registryPath, runDir, cwd: dir, leadSession: "lead-A", spawnFn: fakeSpawn,
+    });
+    assert.equal(r1.accepted, true);
+    const slotBefore = reuseSlotFiles(runDir);
+    assert.equal(slotBefore.length, 1, "第一单认领了共享槽");
+
+    const r2 = await dispatchRun({
+      agentId: "researcher", prompt: "q2", fresh: true,
+      registryPath, runDir, cwd: dir, leadSession: "lead-A", spawnFn: fakeSpawn,
+    });
+    assert.equal(r2.accepted, true, "槽忙不再拒绝 fresh 派发");
+    assert.equal(r2.providerSessionRouting, "first_turn_requested", "回执如实说首轮");
+    assert.equal(calls.length, 2, "新的一单照常被 fork");
+    const routingOf = (i) => JSON.parse(calls[i].args[calls[i].args.indexOf("--session-reuse-json") + 1]);
+    assert.equal(routingOf(0).turn, "first");
+    assert.equal(routingOf(1).turn, "first");
+    assert.notEqual(routingOf(1).opaqueUuid, routingOf(0).opaqueUuid, "开的是独立的新会话（不驱动在跑那单的会话）");
+    const after = reuseSlotFiles(runDir);
+    assert.equal(after.length, 2, "fresh 那单有自己的槽，共享槽没被覆写");
+    const r1Slot = after.find((f) => f.content.includes(r1.runId));
+    assert.equal(r1Slot.content, slotBefore[0].content, "在跑那单的槽记录一个字不动");
+
+    // 不带 fresh：同一情形照旧拒绝，且零 fork。
+    await assert.rejects(
+      () => dispatchRun({
+        agentId: "researcher", prompt: "q3", registryPath, runDir, cwd: dir, leadSession: "lead-A", spawnFn: fakeSpawn,
+      }),
+      (error) => {
+        assert.equal(error.name, "ReuseBusyError", "同一 provider 会话不并发驱动的契约不变");
+        return true;
+      },
+    );
+    assert.equal(calls.length, 2, "busy 拒绝零 fork");
   } finally { cleanupDir(dir); }
 });
 
@@ -1574,7 +1635,7 @@ test("M11-11C MCP-3: run_dispatch output never leaks leadSession/opaqueUuid/work
   } finally { cleanupDir(dir); }
 });
 
-test("M11-11C MCP-4: busy dispatch → fixed actionable text, no runId/opaqueUuid/workspace leak", async () => {
+test("M11-11C MCP-4: busy dispatch → fixed actionable text, no runId/sessionId/LeadId/workspace leak", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m11c-mcp4-"));
   try {
     const { execSync } = await import("node:child_process");
@@ -1586,8 +1647,21 @@ test("M11-11C MCP-4: busy dispatch → fixed actionable text, no runId/opaqueUui
     execSync("git commit -m init", { cwd: dir, stdio: "pipe" });
 
     const registryPath = makeRegistry(dir, { researcher: reusableClaudeAgent(dir) });
+    // 四类标识互不相同：任何一类出现在回执里都能被单独抓到。
     const ACTIVE_RUN = "run_still_active_mcp4";
-    const fakeDispatch = async () => { const e = new ReuseBusyError(ACTIVE_RUN); throw e; };
+    const SESSION_ID = "9c1f0d2e-4a55-4b8c-9d21-7f6e5a4b3c2d";
+    const LEAD_ID = "lead-mcp4-omega-7f31";
+    const WORKSPACE = "D:/ws-mcp4-zeta-4a19";
+    // 抛一个带全部诱饵的 busy：适配层只准回固定文案，绝不插值错误对象里的任何值。
+    const fakeDispatch = async () => {
+      throw Object.assign(new Error("busy"), {
+        name: "ReuseBusyError",
+        activeRunId: ACTIVE_RUN,
+        sessionId: SESSION_ID,
+        leadSession: LEAD_ID,
+        workspace: WORKSPACE,
+      });
+    };
     const server = createWaoMcpServer({ registryPath, runDir: "/srv/runs", workspaceRoot: dir, dispatchRunFn: fakeDispatch, certGateOverride: false });
     const client = await buildInMemoryClient(server);
     try {
@@ -1596,8 +1670,12 @@ test("M11-11C MCP-4: busy dispatch → fixed actionable text, no runId/opaqueUui
       const dumped = JSON.stringify(res);
       const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
       assert.ok(/active|busy|in-flight|in progress/i.test(text), "fixed actionable busy text present");
-      assert.ok(!dumped.includes(ACTIVE_RUN), "active runId never leaked");
-      assert.ok(!dumped.includes("opaqueUuid"), "no opaque uuid leaked");
+      // 第 253 批：拒绝文案补半句——要并行跑一单独立的活，可以带 fresh: true。
+      assert.ok(/fresh: true/.test(text), "busy 文案指明 fresh: true 这条并行出路");
+      for (const [label, bait] of [["runId", ACTIVE_RUN], ["session id", SESSION_ID], ["Lead id", LEAD_ID], ["workspace path", WORKSPACE]]) {
+        assert.ok(!dumped.includes(bait), `${label} never leaked`);
+      }
+      assert.ok(!dumped.includes("opaqueUuid"), "no opaque uuid field leaked");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
@@ -1652,12 +1730,111 @@ test("M11-11C MCP-6: run_dispatch input schema does NOT accept leadSession/works
   }
 });
 
+// ===================== 第 253 批续修：MCP 层的受理、文案与工具说明 =====================
+
+test("253 MCP-7: 槽忙时带 fresh 的派发在 MCP 层被受理；不带 fresh 的拒绝回执不泄漏会话 id/Lead id/工作区", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-mcp7-"));
+  const { fakeSpawn } = makeFakeSpawn();
+  try {
+    const { execSync } = await import("node:child_process");
+    execSync("git init", { cwd: dir, stdio: "pipe" });
+    execSync('git config user.email t@t.com', { cwd: dir, stdio: "pipe" });
+    execSync('git config user.name t', { cwd: dir, stdio: "pipe" });
+    writeFileSync(join(dir, "README.md"), "# x\n", "utf8");
+    execSync("git add README.md", { cwd: dir, stdio: "pipe" });
+    execSync("git commit -m init", { cwd: dir, stdio: "pipe" });
+
+    const registryPath = makeRegistry(dir, { researcher: reusableClaudeAgent(dir) });
+    const runDir = join(dir, "runs");
+    const seen = [];
+    // 真实 dispatchRun + 假 spawn：证明 MCP 适配层（schema → handler → 服务）整条路上受理。
+    const dispatcher = (input) => {
+      seen.push(input);
+      return dispatchRun({ ...input, spawnFn: fakeSpawn, skipCredentialCheck: true });
+    };
+    const server = createWaoMcpServer({ registryPath, runDir, workspaceRoot: dir, dispatchRunFn: dispatcher, certGateOverride: false });
+    const client = await buildInMemoryClient(server);
+    const UUID_V4_ANY = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/;
+    try {
+      const first = await client.callTool({ name: "run_dispatch", arguments: { agentId: "researcher", prompt: "q1", expectedWorkspaceRoot: dir, readOnly: true } });
+      assert.equal(first.isError, undefined, "第一单被受理");
+      const firstRunId = JSON.parse(first.content.find((b) => b.type === "text").text).runId;
+
+      // 第一单还在跑（假 spawn 不跑 runner，转录停在 pending）：带 fresh 照常受理。
+      const second = await client.callTool({ name: "run_dispatch", arguments: { agentId: "researcher", prompt: "q2", expectedWorkspaceRoot: dir, readOnly: true, fresh: true } });
+      assert.equal(second.isError, undefined, "槽忙不再把 fresh 派发折成错误");
+      const secondText = second.content.find((b) => b.type === "text").text;
+      const secondParsed = JSON.parse(secondText);
+      assert.equal(secondParsed.accepted, true);
+      assert.equal(secondParsed.providerSessionRouting, "first_turn_requested", "回执如实说首轮");
+      assert.ok(!UUID_V4_ANY.test(JSON.stringify(second)), "受理回执不带任何会话 id");
+
+      // 不带 fresh：拒绝，且回执里找不到 runId / 会话 id / Lead id / 工作区路径。
+      const third = await client.callTool({ name: "run_dispatch", arguments: { agentId: "researcher", prompt: "q3", expectedWorkspaceRoot: dir, readOnly: true } });
+      assert.equal(third.isError, true, "不带 fresh 仍是拒绝");
+      const dumped = JSON.stringify(third);
+      const text = third.content?.map((b) => b.text ?? "").join(" ") ?? "";
+      assert.ok(/fresh: true/.test(text), "拒绝文案仍指明 fresh: true 这条出路");
+      assert.ok(!dumped.includes(firstRunId), "回执不含在跑那单的 runId");
+      assert.ok(!dumped.includes(seen[0].leadSession), "回执不含 Lead 会话 id");
+      assert.ok(!dumped.includes(dir), "回执不含工作区路径");
+      assert.ok(!UUID_V4_ANY.test(dumped), "回执不含任何会话 id");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+test("253 MCP-8: 克隆还被占着（clone_busy）用不含 fresh 提示的固定文案——那时带 fresh 会重置会话", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-mcp8-"));
+  try {
+    const { execSync } = await import("node:child_process");
+    execSync("git init", { cwd: dir, stdio: "pipe" });
+    execSync('git config user.email t@t.com', { cwd: dir, stdio: "pipe" });
+    execSync('git config user.name t', { cwd: dir, stdio: "pipe" });
+    writeFileSync(join(dir, "README.md"), "# x\n", "utf8");
+    execSync("git add README.md", { cwd: dir, stdio: "pipe" });
+    execSync("git commit -m init", { cwd: dir, stdio: "pipe" });
+
+    const registryPath = makeRegistry(dir, { researcher: reusableClaudeAgent(dir) });
+    const HOLDER_RUN = "run_clone_holder_253";
+    const fakeDispatch = async () => { throw new ReuseBusyError(HOLDER_RUN, "clone"); };
+    const server = createWaoMcpServer({ registryPath, runDir: "/srv/runs", workspaceRoot: dir, dispatchRunFn: fakeDispatch, certGateOverride: false });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "researcher", prompt: "again", expectedWorkspaceRoot: dir, readOnly: true } });
+      assert.equal(res.isError, true);
+      const dumped = JSON.stringify(res);
+      const text = res.content?.map((b) => b.text ?? "").join(" ") ?? "";
+      assert.ok(/wait|settle|stop/i.test(text), "仍是可执行文案（等它收口）");
+      assert.ok(!/fresh/.test(text), "克隆忙时不提示 fresh（那时带 fresh 会换代重置会话）");
+      assert.ok(!dumped.includes(HOLDER_RUN), "占用者 runId 不回显");
+      assert.ok(!dumped.includes("opaqueUuid"), "不泄漏会话 id 字段");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+test("253 MCP-9: tools/list 的 fresh 参数带使用说明（宿主看得到，不只是源码注释）", async () => {
+  const server = createWaoMcpServer({ registryPath: "/r.json", runDir: "/runs" });
+  const client = await buildInMemoryClient(server);
+  try {
+    const tools = (await client.listTools()).tools;
+    const dispatchTool = tools.find((t) => t.name === "run_dispatch");
+    const fresh = dispatchTool?.inputSchema?.properties?.fresh;
+    assert.ok(fresh, "run_dispatch 的 fresh 参数在 wire 上");
+    assert.equal(typeof fresh.description, "string", "fresh 带 description（tools/list 可见）");
+    assert.ok(fresh.description.length > 0 && fresh.description.length <= 400, "简短（≤400 字符）");
+    assert.match(fresh.description, /fresh provider session/i, "说明 fresh 的语义");
+    assert.match(fresh.description, /active|in flight|busy/i, "说明槽忙时也受理");
+  } finally { await client.close(); await server.close(); }
+});
+
 // =====================================================================
 // 0052 Hole ② revision: fail-and-drop + epoch + fresh escape hatch (2026-10-10)
 // Red team = consult_20261010102629908o3cfxj (opus + kimi): resume doesn't ask whether the
 // predecessor succeeded, uuid deterministic derivation makes "dropping a session" structurally impossible,
 // no escape hatch. This batch's re-pins: only completed gets resume; abandoning swaps the generation;
-// fresh is a Lead discretionary reset; busy is never bypassed.
+// fresh is a Lead discretionary reset.
+// 第 253 批修订：fresh 不再被"槽里那一单还在跑"挡住——它本来就不驱动槽里那条会话；它按自己的
+// runId 认领独立槽与独立 uuid 开新会话，共享槽的记录一个字不动（不带 fresh 时仍 busy）。
 // =====================================================================
 
 async function seedTerminalTranscript(runDir, runId, agentId, terminalState, { sessionCreated = true } = {}) {
@@ -1741,15 +1918,79 @@ test("0052 FRESH-1: fresh=true × completed predecessor ⇒ abandon per Lead's o
   } finally { cleanupDir(dir); }
 });
 
-test("0052 FRESH-2: fresh=true does not bypass busy (Contract 6 is not exempted by the escape hatch)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-0052-f2-"));
+// ===== 第 253 批：fresh 不被"同一专家还在跑"挡住 =====
+
+/** 共享槽里种一单在跑（非终态），返回它与槽的事实。 */
+async function seedBusySharedSlot(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
+  const keyHash = deriveReuseKeyHash(id);
+  await resolveReuseTurn({ ...id, runDir: dir, runId: "run_active_253" });
+  await seedTerminalTranscript(dir, "run_active_253", "researcher", "submitted");
+  return { dir, id, keyHash, slotPath: join(dir, ".session-reuse", `${keyHash}.json`) };
+}
+
+/** 收口种下的那单（同一转录追加终态；from 只是信息性）。 */
+async function settleSeededRun(runDir, runId) {
+  const { JsonlTranscript } = await import("../../src/transcript.js");
+  const t = new JsonlTranscript(resolveTranscriptPath(runDir, runId), { runId, agentId: "researcher" });
+  const result = await t.transitionState("submitted", "completed", "seed_done");
+  assert.equal(result.accepted, true, "种下的那单可以收口");
+}
+
+test("253 FRESH-BUSY-1: 共享槽里有一单在跑 + 同身份 fresh:true ⇒ 照常受理（首轮、独立槽与独立会话），在跑那单的槽记录逐字节不变", async () => {
+  const { dir, id, slotPath } = await seedBusySharedSlot("wao-253-fb1-");
   try {
-    const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
-    await resolveReuseTurn({ ...id, runDir: dir, runId: "run_active_1" });
-    await seedTerminalTranscript(dir, "run_active_1", "researcher", "submitted");
-    const d = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_next_1", fresh: true });
-    assert.equal(d.kind, "busy", "in-flight predecessor + fresh ⇒ still busy");
-    assert.equal(d.activeRunId, "run_active_1");
+    const sharedUuid = deriveOpaqueUuid(id);
+    const before = readFileSync(slotPath, "utf8");
+    const d = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253", fresh: true });
+    assert.equal(d.kind, "first", "fresh 不再因槽忙被拒");
+    assert.equal(d.routing.turn, "first", "路由是首轮");
+    assert.equal(d.epoch, 0, "独立槽没有前任，代数从头开始");
+    assert.notEqual(d.routing.opaqueUuid, sharedUuid, "开的是独立的新会话，不重用在跑那单的 uuid");
+    assert.equal(d.claim.keyHash, deriveReuseKeyHash({ ...id, standaloneRunId: "run_par_253" }),
+      "按自己的 runId 认领独立槽（共享槽不参与）");
+    assert.equal(readFileSync(slotPath, "utf8"), before, "在跑那单的槽记录一个字不动");
+    assert.ok(readFileSync(join(dir, ".session-reuse", `${d.claim.keyHash}.json`), "utf8").includes("run_par_253"),
+      "独立槽记在它自己的键下");
+
+    // 两单并行的 fresh 各开各的会话：绝不能拿同一个 uuid 并发驱动一条 provider 会话。
+    const d2 = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253b", fresh: true });
+    assert.equal(d2.kind, "first");
+    assert.notEqual(d2.routing.opaqueUuid, d.routing.opaqueUuid, "并发两单 fresh 各有各的会话");
+    assert.equal(readFileSync(slotPath, "utf8"), before, "共享槽仍未被碰");
+    assert.equal(reuseSlotFiles(dir).length, 3, "共享槽 + 两单各自的独立槽");
+  } finally { cleanupDir(dir); }
+});
+
+test("253 FRESH-BUSY-2: 同一情形不带 fresh ⇒ 仍是 busy（同一 provider 会话不并发驱动），槽不动、零新槽", async () => {
+  const { dir, id, slotPath } = await seedBusySharedSlot("wao-253-fb2-");
+  try {
+    const before = readFileSync(slotPath, "utf8");
+    const d = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_next_253" });
+    assert.equal(d.kind, "busy", "不带 fresh 时照旧拒绝");
+    assert.equal(d.activeRunId, "run_active_253", "报出占用者");
+    assert.equal(readFileSync(slotPath, "utf8"), before, "被拒的派发不改槽");
+    assert.equal(reuseSlotFiles(dir).length, 1, "拒了就不认领任何槽");
+  } finally { cleanupDir(dir); }
+});
+
+test("253 FRESH-BUSY-3: 在跑那单收口后，不带 fresh 的下一单照旧续接它（并行的 fresh 那单不影响）", async () => {
+  const { dir, id, keyHash, slotPath } = await seedBusySharedSlot("wao-253-fb3-");
+  try {
+    const parallel = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253", fresh: true });
+    assert.equal(parallel.kind, "first");
+    await settleSeededRun(dir, "run_active_253");
+    const next = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_next_253" });
+    assert.equal(next.kind, "resume", "续接的是在跑收口那单");
+    assert.equal(next.routing.priorRunId, "run_active_253");
+    assert.equal(next.routing.opaqueUuid, deriveOpaqueUuid(id),
+      "续接用的仍是共享槽这一代的 uuid（fresh 那单没动它）");
+    const entry = JSON.parse(readFileSync(slotPath, "utf8"));
+    assert.equal(entry.runId, "run_next_253", "共享槽此时才被本单认领");
+    assert.equal(entry.epoch, undefined, "代数没被并行 fresh 那单抬高");
+    assert.notEqual(deriveReuseKeyHash({ ...id, standaloneRunId: "run_par_253" }), keyHash,
+      "独立槽与共享槽是两个键");
   } finally { cleanupDir(dir); }
 });
 
@@ -1763,6 +2004,90 @@ test("0052 FRESH-3: fresh=true with no entry ⇒ plain first (epoch 0, nothing t
     const key = deriveReuseKeyHash(id);
     const entry = JSON.parse(readFileSync(join(dir, ".session-reuse", `${key}.json`), "utf8"));
     assert.equal(entry.epoch, undefined, "no epoch field (old shape)");
+  } finally { cleanupDir(dir); }
+});
+
+test("253 FRESH-BUSY-4: 「转录还没出现 + 条目新鲜」（在飞判定的另一格）带 fresh 同样照常受理；不带 fresh 仍 busy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-fb4-"));
+  try {
+    const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
+    const key = deriveReuseKeyHash(id);
+    const clock = Date.now();
+    // 认领了槽位但转录尚未落盘（runner 还在起步）：age 新鲜 = 在飞。
+    await resolveReuseTurn({ ...id, runDir: dir, runId: "run_active_253", now: clock });
+    const slotPath = join(dir, ".session-reuse", `${key}.json`);
+    const before = readFileSync(slotPath, "utf8");
+    const busy = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_next_253", now: clock });
+    assert.equal(busy.kind, "busy");
+    assert.equal(busy.activeRunId, "run_active_253");
+    const d = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253", fresh: true, now: clock });
+    assert.equal(d.kind, "first");
+    assert.equal(d.routing.turn, "first");
+    assert.equal(readFileSync(slotPath, "utf8"), before, "共享槽（在飞那单的认领）不动");
+  } finally { cleanupDir(dir); }
+});
+
+test("253 FRESH-BUSY-5: 槽记录损坏（present-but-invalid）时 fresh 也不静默开新会话——fail-closed 不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-fb5-"));
+  try {
+    const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
+    const key = deriveReuseKeyHash(id);
+    mkdirSync(join(dir, ".session-reuse"), { recursive: true });
+    writeFileSync(join(dir, ".session-reuse", `${key}.json`),
+      JSON.stringify({ runId: "bad/id", updatedAt: Date.now() }), "utf8");
+    await assert.rejects(
+      () => resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253", fresh: true }),
+      /damaged.*refusing instead of silently starting a fresh provider conversation/s,
+      "损坏的槽不被 fresh 当成'没有前任'",
+    );
+  } finally { cleanupDir(dir); }
+});
+
+test("253 CLOCK-1: 时钟在拿锁之后取——近同时认领写下的 updatedAt 不得把正常槽误判为损坏（受控交错）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-253-clock-"));
+  try {
+    const id = { leadSession: "lead-A", workspace: "D:/proj", agentId: "researcher" };
+    const key = deriveReuseKeyHash(id);
+    const store = createReuseStore(dir);
+    // io.stat 是 withKeyLock 在拿锁之前的最后一个 await：卡住它 = 把这一单停在"已取过时间、
+    // 还没拿到锁"的窗口里（旧实现正是在进锁前取时钟，于是这段等待会让它手里的时间过期）。
+    let armed = true;
+    let reachedStat;
+    const parked = new Promise((resolve) => { reachedStat = resolve; });
+    let releaseStat;
+    const gate = new Promise((resolve) => { releaseStat = resolve; });
+    const gatedStore = {
+      ...store,
+      io: {
+        ...store.io,
+        stat: async (p) => {
+          if (armed) { armed = false; reachedStat(); await gate; }
+          return store.io.stat(p);
+        },
+      },
+    };
+
+    const freshCall = resolveReuseTurn({ ...id, runDir: dir, runId: "run_par_253", fresh: true, reuseStore: gatedStore });
+    await parked;
+    // 让它手里的时间比随后那次认领写下的 updatedAt 早出未来容差（1000ms）之外。
+    await lockSleep(1_400);
+    const plain = await resolveReuseTurn({ ...id, runDir: dir, runId: "run_plain_253", reuseStore: store });
+    assert.equal(plain.kind, "first", "常规单先认领共享槽");
+    const claimed = await store.readEntry(key);
+    assert.equal(claimed.runId, "run_plain_253");
+
+    releaseStat();
+    const d = await freshCall;
+    assert.equal(d.kind, "first", "刚认领的槽不是损坏：fresh 照常走独立槽");
+    assert.notEqual(d.routing.opaqueUuid, plain.routing.opaqueUuid, "仍是两条会话");
+    assert.deepEqual(await store.readEntry(key), claimed, "共享槽保持常规单那一条，没被改写");
+    // 真正的未来时间戳照旧拒绝（容差仍生效）。
+    const futureClock = Date.now() - 60_000;
+    await assert.rejects(
+      () => resolveReuseTurn({ ...id, runDir: dir, runId: "run_future_253", now: futureClock, reuseStore: store }),
+      /damaged.*refusing instead of silently starting a fresh provider conversation/s,
+      "远在未来的 updatedAt 仍是 damage（不因移动到锁内而放松）",
+    );
   } finally { cleanupDir(dir); }
 });
 

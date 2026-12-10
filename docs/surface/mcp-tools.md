@@ -60,7 +60,7 @@ Input:
 | expectedDirty | boolean | no |  |
 | expectedWorkspaceRoot | string | yes |  |
 | readOnly | boolean | no |  |
-| fresh | boolean | no |  |
+| fresh | boolean | no | Force a fresh provider session instead of resuming; also accepted while this expert's prior run is still active (its session and slot stay untouched). |
 | executionProfileId | string | no |  |
 | model | string | no |  |
 | reasoning | string | no | enum: minimal \| low \| medium \| high \| xhigh \| max |
@@ -103,7 +103,7 @@ Input:
 | expectedDirty | boolean | no |  |
 | expectedWorkspaceRoot | string | no |  |
 | readOnly | boolean | no |  |
-| fresh | boolean | no |  |
+| fresh | boolean | no | Force a fresh provider session instead of resuming; also accepted while this expert's prior run is still active (its session and slot stay untouched). |
 | executionProfileId | string | no |  |
 | model | string | no |  |
 | reasoning | string | no | enum: minimal \| low \| medium \| high \| xhigh \| max |

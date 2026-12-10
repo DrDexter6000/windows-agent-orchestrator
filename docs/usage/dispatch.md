@@ -254,6 +254,8 @@ CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，
 
 reuse 路由对前任 run 只做 runId 绑定读取：状态与 `session.created` 都只按前任自身事件计算，尾部追加的外 run 伪造行翻不动结果（crashed 不变 resumable、在飞不变 resume、终态不被伪装成在飞而阻断派发）。前任全无信封（零绑定事件）时状态不可归属，按 busy 处理（永不并发驱动同一会话）；能从绑定事件证明 completed、却找不到绑定的 `session.created` 时走 first（认领槽位开新回合，不接无法归属的会话）。
 
+同一身份的另一单还在跑（或状态不可归属）时，不带 `fresh` 的派发一律拒；带 `fresh: true` 的照常受理，它另开一条自己的会话，在跑那单的记录不动（规则与边界见[架构](../02-architecture.md) §4.10）。想重置一条会话，等那单收口后再带 `fresh`：它还在跑时带 `fresh` 只会换来一条一次性会话。
+
 ## MCP `run_continue`（Lead 授权修正续跑）
 
 `run_continue` 对一个终态、可续的 delivery 续一个修正回合：Lead 审阅时发现窄缺陷（如漏改一个边界条件），显式授权一次修正，WAO 建新 run/转录，复用父 run 的 retained worktree，以 `turn:resume` 续同一 provider-native 对话，打包新的 child delivery。CLI 等价 `wao runs continue <parentRunId> --prompt-file FILE [--delivery-spec-file FILE]`：同一 `continueRun()`、同一份回执（另带 `nextStep`），拒绝给闭集 `rejectionReason`、退出码 1；规格文件同 `run`，省略即继承。

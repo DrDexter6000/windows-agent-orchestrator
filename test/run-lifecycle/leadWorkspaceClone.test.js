@@ -23,7 +23,10 @@
 //   13. 写槽失败的两条恢复路径（fresh 换代先落槽后删旧代；同代对齐失败回滚旧 SHA）；
 //   14. 复用槽锁只取键前 16 位（派发/准备与无槽孤儿回收同一把锁）；
 //   15. 认领中断不丢 priors（当前代没有 clone 也原样带过去）；转录枚举失败 = 占用未知；
-//   16. runner 采用前复核叶目录（联接点被拒）。
+//   16. runner 采用前复核叶目录（联接点被拒）；
+// 第 253 批：槽里那一单还在跑时，fresh 的下一单照常派发——独立的槽、按代克隆与 provider 会话，
+//   共享槽记录一个字不动；两单收口后不带 fresh 的下一单仍续接原来那条会话（17）；独立槽换代
+//   仍用独立身份算会话 id；克隆准备失败只撤回独立槽（18）。
 //
 // 注入写法照 consultLineageE2e（真实 Git + 进程内 runner + 只替身 provider 的假后端）。
 
@@ -105,6 +108,7 @@ class FakeBackend {
   async spawn(agent, task) {
     const n = this.state.spawns.length + 1;
     const routing = task.sessionReuse ?? null;
+    const gate = this.state.gate ?? null;
     this.state.spawns.push({
       n, cwd: agent.cwd, head: git(agent.cwd, "rev-parse", "HEAD"), routing,
     });
@@ -115,6 +119,8 @@ class FakeBackend {
       admittedSeq: n,
       ...(routing?.opaqueUuid ? { providerSessionId: () => routing.opaqueUuid } : {}),
       async *events() {
+        // 第 253 批：gate 让运行停在非终态（用于"槽里有一单还在跑"的场景）。
+        if (gate) await gate;
         yield { kind: "message", role: "assistant", parts: [{ type: "text", text: "done\n" }] };
         yield { kind: "done", reason: "completed" };
       },
@@ -128,7 +134,7 @@ class FakeBackend {
  * 一场「派发 → runner（进程内）→ RunManager.start → 假后端」的夹具。
  * dispatch(extra) 走真实 dispatchRun（假 spawn 接住 runner argv 后交给真实 runMain）。
  */
-async function withLw({ unavailable = null } = {}, fn) {
+async function withLw({ unavailable = null, gate = null } = {}, fn) {
   const repo = makeRepo();
   const base = mkdtempSync(join(tmpdir(), "wao-lwc-"));
   const runDir = join(base, "runs");
@@ -143,7 +149,7 @@ async function withLw({ unavailable = null } = {}, fn) {
       coder_low: { backend: "claude-code", binary: "fake-claude", cwd: repo, model: { id: "model-lw" } },
     },
   }), "utf8");
-  const state = { spawns: [] };
+  const state = { spawns: [], gate };
   const backend = new FakeBackend(state, { unavailable });
   const runners = [];
   const launches = [];
@@ -1311,4 +1317,133 @@ test("LWC-28: 合规命名的克隆目录换成指向源仓的 junction（分支
     rm(dir);
     rm(fakeSource);
   }
+});
+
+// ===== 17. 槽里那一单还在跑时，fresh 的下一单照常派发（第 253 批） =====
+
+test("LWC-29: 只读复用轮在跑时同身份 fresh:true 照常派发——独立槽/按代克隆/会话，共享槽不动；两单收口后不带 fresh 的仍续接在跑那单", async () => {
+  let releaseGate = () => {};
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  await withLw({ gate }, async (ctx) => {
+    const sha1 = git(ctx.repo, "rev-parse", "HEAD");
+    const r1 = await ctx.dispatch({ agentId: "researcher", readOnly: true });
+    assert.equal(r1.accepted, true);
+    const { keyHash } = ctx.slot(); // 此刻只有共享槽
+    const e0 = leadWorkspaceClonePath({ runDir: ctx.runDir, keyHash, epoch: 0 });
+    const sharedSlotPath = join(ctx.runDir, ".session-reuse", `${keyHash}.json`);
+    const sharedBefore = readFileSync(sharedSlotPath, "utf8");
+    const routing1 = JSON.parse(ctx.argVal(0, "--session-reuse-json"));
+
+    let r2;
+    try {
+      // 第一单还停在非终态（gate 未放行）：fresh 的下一单必须照常受理。
+      r2 = await ctx.dispatch({ agentId: "researcher", readOnly: true, fresh: true });
+      assert.equal(r2.accepted, true, "槽忙不再拒绝 fresh 的只读复用派发");
+      assert.equal(r2.providerSessionRouting, "first_turn_requested", "回执如实说首轮");
+      assert.equal(readFileSync(sharedSlotPath, "utf8"), sharedBefore, "在跑那单的槽记录一个字不动");
+      const slots = readdirSync(join(ctx.runDir, ".session-reuse")).filter((n) => n.endsWith(".json"));
+      assert.equal(slots.length, 2, "fresh 那单认领自己的独立槽，共享槽仍在");
+      const standaloneKey = slots.map((n) => n.replace(/\.json$/, "")).find((k) => k !== keyHash);
+      assert.ok(standaloneKey, "独立槽键与共享槽不同");
+      const e0b = leadWorkspaceClonePath({ runDir: ctx.runDir, keyHash: standaloneKey, epoch: 0 });
+      assert.equal(existsSync(e0b.path), true, "fresh 那单拿到自己的按代克隆");
+      assert.notEqual(e0b.path, e0.path, "两单各有各的执行树");
+      const routing2 = JSON.parse(ctx.argVal(1, "--session-reuse-json"));
+      assert.equal(routing2.turn, "first");
+      assert.notEqual(routing2.opaqueUuid, routing1.opaqueUuid, "独立的新 provider 会话");
+      assert.equal(JSON.parse(ctx.argVal(1, "--reuse-worktree-json")).path, e0b.path,
+        "runner 采用 fresh 那单自己的克隆");
+    } finally {
+      releaseGate(); // 断言失败也不把第一单挂在 gate 上（否则收尾等不到它）
+    }
+
+    await ctx.settle();
+    assert.equal((await ctx.reuseEventOf(r2.runId)).turn, "first", "fresh 那单的审计事实是首轮");
+    assert.equal(JSON.parse(readFileSync(sharedSlotPath, "utf8")).runId, r1.runId, "两单收口后共享槽仍指向原来那单");
+
+    // 不带 fresh 的下一单照旧续接原来那单（fresh 那单没改共享槽这一代）。
+    const r3 = await ctx.dispatch({ agentId: "researcher", readOnly: true });
+    await ctx.settle();
+    const spawn3 = ctx.state.spawns[2];
+    assert.equal(r3.accepted, true);
+    assert.equal(spawn3.routing.turn, "resume", "续接的仍是在跑收口那单");
+    assert.equal(spawn3.routing.priorRunId, r1.runId);
+    assert.equal(spawn3.routing.opaqueUuid, routing1.opaqueUuid, "续接同一代 uuid");
+    assert.equal(spawn3.cwd, e0.path, "续接跑在共享槽这一代的克隆里");
+    assert.equal(spawn3.head, sha1);
+    assert.equal(JSON.parse(readFileSync(sharedSlotPath, "utf8")).runId, r3.runId, "此时共享槽才换成本单");
+  });
+});
+
+// ===== 18. 独立槽换代仍用独立身份；克隆准备失败只撤回独立槽（第 253 批续修） =====
+
+test("LWC-30: 独立槽在克隆准备时换代（generationSwitch）仍用独立身份算会话 id——不与共享槽同代撞同一条会话", async () => {
+  await withLw({}, async (ctx) => {
+    // 只读复用轮的完整身份（与 runDispatch 的键材料逐项一致）。
+    const readOnlyIdentity = {
+      leadSession: "lead-lwc",
+      workspace: ctx.repo,
+      agentId: "researcher",
+      laneFingerprint: laneFingerprint({
+        backend: "claude-code", modelId: "model-lw", providerID: null, providerKey: null,
+      }),
+      roleSha256: "none",
+      tree: LEAD_WORKSPACE_CLONE_TREE,
+    };
+    const sharedKey = deriveReuseKeyHash(readOnlyIdentity);
+    const sharedSlotPath = join(ctx.runDir, ".session-reuse", `${sharedKey}.json`);
+    // 共享槽停在第 1 代、且那一单还在跑（非终态转录）：同代会话 id 就是下面这条。
+    const holderRun = "run_shared_gen1";
+    const holder = new JsonlTranscript(join(ctx.runDir, `${holderRun}.jsonl`), { runId: holderRun, agentId: "researcher" });
+    await holder.transitionState(null, "pending", "seed");
+    await holder.append("run.started", { backend: "claude-code", cwd: ctx.repo });
+    await holder.transitionState("pending", "submitted", "seed");
+    mkdirSync(join(ctx.runDir, ".session-reuse"), { recursive: true });
+    writeFileSync(sharedSlotPath, JSON.stringify({ runId: holderRun, updatedAt: Date.now(), epoch: 1 }), "utf8");
+    const sharedBefore = readFileSync(sharedSlotPath, "utf8");
+
+    // 独立槽的第 0 代克隆目录预先存在但槽里没有记录 → 克隆准备会换代到第 1 代。
+    const standaloneKey = deriveReuseKeyHash({ ...readOnlyIdentity, standaloneRunId: "run_par_253" });
+    mkdirSync(leadWorkspaceClonePath({ runDir: ctx.runDir, keyHash: standaloneKey, epoch: 0 }).path, { recursive: true });
+
+    const r = await ctx.dispatch({ agentId: "researcher", readOnly: true, fresh: true, runId: "run_par_253" });
+    await ctx.settle();
+    assert.equal(r.accepted, true);
+    const routing = JSON.parse(ctx.argVal(0, "--session-reuse-json"));
+    assert.equal(routing.turn, "first", "换代后仍是首轮");
+    const sharedGen1Uuid = deriveOpaqueUuid({ ...readOnlyIdentity, epoch: 1 });
+    assert.notEqual(routing.opaqueUuid, sharedGen1Uuid,
+      "不能拿共享槽同代的会话 id（否则两单会并发驱动同一条 provider 会话）");
+    assert.notEqual(routing.opaqueUuid, deriveOpaqueUuid(readOnlyIdentity), "也不是共享槽第 0 代");
+    assert.equal(routing.opaqueUuid,
+      deriveOpaqueUuid({ ...readOnlyIdentity, standaloneRunId: "run_par_253", epoch: 1 }),
+      "换代沿用认领时的完整身份（含 standaloneRunId）");
+    assert.equal(readFileSync(sharedSlotPath, "utf8"), sharedBefore, "共享槽一个字不动");
+  });
+});
+
+test("LWC-31: 槽忙时带 fresh、克隆准备失败 → 撤回只删独立槽，共享槽原样", async () => {
+  let releaseGate = () => {};
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  await withLw({ gate }, async (ctx) => {
+    const r1 = await ctx.dispatch({ agentId: "researcher", readOnly: true });
+    assert.equal(r1.accepted, true);
+    const { keyHash } = ctx.slot();
+    const sharedSlotPath = join(ctx.runDir, ".session-reuse", `${keyHash}.json`);
+    const sharedBefore = readFileSync(sharedSlotPath, "utf8");
+    // 让独立槽那单在认领之后、建克隆时失败：源仓不再是 Git 顶层（source_unavailable）。
+    rmSync(join(ctx.repo, ".git"), { recursive: true, force: true });
+    try {
+      await assert.rejects(
+        () => ctx.dispatch({ agentId: "researcher", readOnly: true, fresh: true }),
+        /could not be prepared \(source_unavailable\)/,
+        "克隆建不出来就零派发（不降级）",
+      );
+      const slots = readdirSync(join(ctx.runDir, ".session-reuse")).filter((n) => n.endsWith(".json"));
+      assert.deepEqual(slots, [`${keyHash}.json`], "独立槽已撤回，只剩共享槽");
+      assert.equal(readFileSync(sharedSlotPath, "utf8"), sharedBefore, "共享槽原样（撤回没碰它）");
+    } finally {
+      releaseGate();
+    }
+  });
 });

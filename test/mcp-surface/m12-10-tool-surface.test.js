@@ -570,7 +570,13 @@ const RED_23_WIRE = 75492;
 // 增固定说明 quotaPoolNote（上界=laneProfile QUOTA_POOL_NOTE 常量长度）：
 // 88628→88707（实测；描述与 inputSchema 零改动，desc/hostVisible 冻结线未动；
 // scripts/measure-mcp-surface.mjs 同口径 fullWire 88741；Owner 硬顶 94532 内）。
-const FROZEN_17_WIRE_CEILING = 88707;
+// 第 253 批续修（本批任务书授权按实测重冻；仅新增一条参数说明）：run_dispatch 共享的
+// 派发输入基座（RUN_DISPATCH_INPUT，run_dispatch 与 run_dispatch_contract_check 两份
+// inputSchema 都导出它）给 `fresh` 补一句使用说明，让 tools/list 看得到"槽忙时也受理"：
+// 88707→89041（实测；scripts/measure-mcp-surface.mjs 同口径 fullWire=89075，差 34B 为
+// JSON-RPC 响应整行 vs JSON.stringify({tools}) 的封套差；Owner 硬顶 94532 内）。
+// 描述合计与 description-stripped SHA 均未动（说明在嵌套 schema 里，剥描述后清零）。
+const FROZEN_17_WIRE_CEILING = 89041;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -1117,7 +1123,9 @@ const FROZEN_17_DESC_CEILING = 11371;
 // 21877→22592（实测；wire 硬顶内）。第 165 批再修：stop.refusal 闭集 enum
 // 与 run_stop.reason 说明使 inputSchema +154：22592→22746（实测；硬顶内）。
 // 第 208 批：只改 outputSchema（hostVisible 不统计），按同口径实测 22742 重冻。
-const FROZEN_17_HOSTVISIBLE_CEILING = 22742;
+// 第 253 批续修（同上，按实测重冻）：`fresh` 的嵌套 inputSchema description 进
+// hostVisible，两份派发 inputSchema 各算一次：22742→23076（实测；硬顶内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 23076;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句
