@@ -925,13 +925,26 @@ export function deliveryFactsOfRow(delivery) {
   if (delivery === null || typeof delivery !== "object") return null;
   const settledForLead = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
   // landed (batch 238): the commit is already on the default branch while nobody recorded the decision.
-  return { awaiting: delivery.acceptance?.status === "pending" && settledForLead, branchPresent: delivery.branchPresent, landed: delivery.landed === true };
+  // 255: verificationQueued — the delivery's verification waits behind the machine test gate.
+  return {
+    awaiting: delivery.acceptance?.status === "pending" && settledForLead,
+    branchPresent: delivery.branchPresent,
+    landed: delivery.landed === true,
+    verificationQueued: delivery.verificationQueued === true,
+    // 255r2: the transcript fact — the delivery's verification (or reverify) has no result yet.
+    verificationPending: delivery.verificationPending === true,
+  };
 }
 
 /** The same facts from a /api/worker body's delivery axis (null: no delivery). */
 export function deliveryFactsOfAxis(axis) {
   if (axis === null || typeof axis !== "object") return null;
-  return { awaiting: axis.awaitingDecision === true, branchPresent: axis.branchPresent };
+  return {
+    awaiting: axis.awaitingDecision === true,
+    branchPresent: axis.branchPresent,
+    verificationQueued: axis.verificationQueued === true,
+    verificationPending: axis.verificationPending === true,
+  };
 }
 
 /**
@@ -939,9 +952,15 @@ export function deliveryFactsOfAxis(axis) {
  *
  * @param {{state: string|null, stage: string|null, liveness: string|null, decideAttached?: boolean,
  *   anomalyKind?: string|null, expiredAttached?: boolean,
- *   delivery?: {awaiting: boolean, branchPresent: boolean|null}|null}} facts
+ *   superseded?: boolean, relationUnknown?: boolean,
+ *   delivery?: {awaiting: boolean, branchPresent: boolean|null, verificationQueued?: boolean}|null}} facts
  *   expiredAttached (batch 242a): an unresolved failure older than the 24h window — the History row
  *   says "Expired, never handled" (the failure colour; no wait timer, nobody is on it).
+ *   superseded / relationUnknown (batch 255): the run's delivery was replaced by a later round, or
+ *   whether it was cannot be told — the same sentence the list and the panel say. `delivery.verificationQueued`
+ *   (255): the delivery's verification waits behind the machine test gate (with evidence). `delivery.
+ *   verificationPending` (255r2): the verification/reverification result is still missing — without queue
+ *   evidence the status says "awaiting a verification result", never the queued word.
  * @returns {{phase: string, tone: string, mark: string, voice: string[], ago: boolean, waiting: boolean}}
  *   tone    the square's colour (run | warn | bad | ok | idle | unknown)
  *   mark    the i18n key of the square's word (its aria label)
@@ -950,7 +969,10 @@ export function deliveryFactsOfAxis(axis) {
  *   ago     an ended row may add how long ago it ended (a plain outcome only)
  *   waiting a decide item hangs on the run — THE meaning of "waiting for the Lead"
  */
-export function runStatusOf({ state, stage, liveness, decideAttached = false, anomalyKind = null, expiredAttached = false, delivery = null }) {
+export function runStatusOf({
+  state, stage, liveness, decideAttached = false, anomalyKind = null, expiredAttached = false,
+  superseded = false, relationUnknown = false, delivery = null,
+}) {
   const phase = phaseOf(state, stage);
   const ended = phase === "completed" || phase === "failed" || phase === "stopped";
   const outcome = `wk.out.${phase}`;
@@ -961,14 +983,29 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   const hidden = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === null;
   // 242a: an expired, never-handled failure keeps the failure colour and says so; it is not "waiting".
   const expired = ended && expiredAttached === true && !decideAttached;
+  // 255: the delivery's relation to later rounds is settled by a successor (or cannot be told), and the
+  // delivery's verification is queued behind the machine test gate. Both are the delivery's own facts and
+  // say so instead of a bare outcome — the list and the panel read this one function. 255 fix round: a
+  // pending Lead item keeps its colour and entry, and the SAME sentence still carries the delivery fact.
+  const deliveryFactEligible = ended && !expired && (decideAttached || anomalyKind === null);
+  const supersededFact = deliveryFactEligible && superseded === true;
+  const relationFact = deliveryFactEligible && !supersededFact && relationUnknown === true;
+  const verifyQueued = deliveryFactEligible && !supersededFact && !relationFact && delivery?.verificationQueued === true;
+  // 255r2: no queue evidence — the delivery's own transcript fact says the result is still missing.
+  const verifyPending = deliveryFactEligible && !supersededFact && !relationFact
+    && !verifyQueued && delivery?.verificationPending === true;
   let tone;
   let mark;
   if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
   else if (expired) [tone, mark] = ["bad", "wk.status.expired"];
   else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
+  else if (supersededFact) [tone, mark] = ["idle", "wk.delivery.superseded"];
+  else if (relationFact) [tone, mark] = ["unknown", "wk.delivery.relationUnknown"];
   else if (landed) [tone, mark] = ["idle", "wk.delivery.landed"];
   else if (notTaken) [tone, mark] = ["ok", "wk.delivery.notTaken"];
   else if (hidden) [tone, mark] = ["idle", "wk.delivery.hidden"];
+  else if (verifyQueued) [tone, mark] = ["ok", "wk.delivery.verifyQueued"];
+  else if (verifyPending) [tone, mark] = ["ok", "wk.delivery.verifyPending"];
   else if (ended) [tone, mark] = [phase === "failed" ? "bad" : phase === "stopped" ? "idle" : "ok", outcome];
   else if (phase === "starting") [tone, mark] = ["idle", "wk.status.starting"];
   else if (phase === "unknown") [tone, mark] = ["unknown", "wk.status.unknown"];
@@ -982,10 +1019,23 @@ export function runStatusOf({ state, stage, liveness, decideAttached = false, an
   if (phase === "failed" && !decideAttached) tone = "bad";
   let voice = [mark];
   let ago = false;
-  if (ended && !decideAttached) {
-    if (landed) voice = [outcome, "wk.delivery.landed"];
+  if (ended && decideAttached) {
+    // 255 fix round: the Lead's-turn word and colour stay; the delivery's own fact stays in the same
+    // sentence next to it ("waiting for the Lead · delivery relationship unclear"). 255r2 adds the
+    // awaiting-a-result fact (no queue evidence).
+    const factKey = supersededFact ? "wk.delivery.superseded"
+      : relationFact ? "wk.delivery.relationUnknown"
+        : verifyQueued ? "wk.delivery.verifyQueued"
+          : verifyPending ? "wk.delivery.verifyPending" : null;
+    voice = factKey === null ? [mark] : [mark, factKey];
+  } else if (ended) {
+    if (supersededFact) voice = [outcome, "wk.delivery.superseded"];
+    else if (relationFact) voice = [outcome, "wk.delivery.relationUnknown"];
+    else if (landed) voice = [outcome, "wk.delivery.landed"];
     else if (notTaken) voice = [outcome, "wk.delivery.notTaken"];
     else if (hidden) voice = [outcome, "wk.delivery.hidden"];
+    else if (verifyQueued) voice = [outcome, "wk.delivery.verifyQueued"];
+    else if (verifyPending) voice = [outcome, "wk.delivery.verifyPending"];
     else {
       voice = expired ? [outcome, "wk.status.expired"] : [outcome];
       ago = true;

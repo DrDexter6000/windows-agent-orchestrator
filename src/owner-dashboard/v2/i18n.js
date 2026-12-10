@@ -214,6 +214,13 @@ const EN = {
   "wk.delivery.hidden": "delivery not visible",
   // 238: the delivery commit is already on the default branch, but nobody recorded the decision.
   "wk.delivery.landed": "Landed · not recorded",
+  // 255: a later round took the delivery over / whether it did cannot be told; the verification waits
+  // behind the machine test gate.
+  "wk.delivery.superseded": "superseded by a later round",
+  "wk.delivery.relationUnknown": "delivery relationship unclear",
+  "wk.delivery.verifyQueued": "verification queued",
+  // 255r2: the verification/reverification result is still missing and there is no evidence it queues.
+  "wk.delivery.verifyPending": "awaiting a verification result",
   "wk.handling": "Being handled",
   "wk.handling.newerRun": "Being handled: a newer round exists",
   "wk.handling.mergedElsewhere": "Being handled: taken into {name}",
@@ -759,6 +766,12 @@ const ZH = {
   "wk.delivery.hidden": "交付看不到",
   // 238：交付提交已经在默认分支上，只是没人记裁决。
   "wk.delivery.landed": "已落地 · 没记收下",
+  // 255：后续轮已取代这份交付 / 判不出是否被取代；验证在测试闸后排队。
+  "wk.delivery.superseded": "已被后续轮取代",
+  "wk.delivery.relationUnknown": "交付关系看不清",
+  "wk.delivery.verifyQueued": "验证排队中",
+  // 255r2：验证/复验还没有结果，且没有"在等闸"的证据。
+  "wk.delivery.verifyPending": "验证待结果",
   "wk.handling": "主控在处理",
   "wk.handling.newerRun": "主控在处理：已有新一轮",
   "wk.handling.mergedElsewhere": "主控在处理：已收进 {name}",

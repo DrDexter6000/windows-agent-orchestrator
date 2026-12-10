@@ -2827,7 +2827,7 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       "startedAt", "state", "taskType", "terminal", "terminalAt", "terminalSeq", "title", "titleBasis", "typeBasis",
       // 第 140b 批：交付、失败、额度、谱系。
       "capacity", "delivery", "failure", "legalDecision", "lineageRootConflict", "lineageRootRunId",
-      "supersessionUndeterminable", "supersededByRunId",
+      "supersessionUndeterminable", "superseded", "supersededByRunId",
       // 第 238 批：谱系根转录里的 run.lineage_closed 时间。
       "lineageClosedAt",
     ].sort();
@@ -2839,7 +2839,7 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       if (run.delivery !== null) {
         assert.deepEqual(Object.keys(run.delivery).sort(), [
           "acceptance", "ambiguous", "branchPresent", "branches", "changedCount", "commit", "isolationFailure", "packagingFailure",
-          "settledAt", "settledSeq", "settlement", "verification",
+          "settledAt", "settledSeq", "settlement", "verification", "verificationPending", "verificationQueued",
         ], `${run.runId} 的 delivery 键集`);
         assert.deepEqual(Object.keys(run.delivery.settlement).sort(), ["reason", "status"]);
         assert.deepEqual(Object.keys(run.delivery.acceptance).sort(), ["decidedAt", "decidedSeq", "status"]);
@@ -2859,6 +2859,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       isolationFailure: null,
       branchPresent: null, // 项目仓库不存在 → 没有分支观测
       branches: null, // 第 238 批：仓库读不出 → 落点不给结论
+      verificationQueued: false, // 第 255 批：这里没有验证在等，本来就不排队
+      verificationPending: false, // 第 255 批续修 2：交付验证待结果的转录事实
     });
     assert.equal(runOf(snap, "run_leak").failure, null, "没失败就没有失败事实");
     assert.equal(runOf(snap, "run_leak").capacity, null);

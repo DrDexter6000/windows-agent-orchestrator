@@ -200,6 +200,9 @@ const rowStatusOf = (row, attachment) => runStatusOf({
   decideAttached: attachment.decide, anomalyKind: attachment.anomalyKind,
   // 242a: a failure older than the window that nobody handled still says so in History.
   expiredAttached: attachment.expired === true,
+  // 255: the row's own relation facts (a later round took the delivery over, or that cannot be told).
+  superseded: row.superseded === true,
+  relationUnknown: row.supersessionUndeterminable === true,
   delivery: deliveryFactsOfRow(row.delivery),
 });
 

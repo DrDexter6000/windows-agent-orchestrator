@@ -1825,14 +1825,17 @@ test("X8 (236b) the white words: AI / reviewers / a newer round exists / Lead's 
   assert.deepEqual([zh["at.d.ref"], en["at.d.ref"]], ["引用", "Reference"]);
   // 第 239 批：任务书谱系的来源词就是 Owner 点名要的白话（原任务书 / 续修 / 先停再续 / 纠偏），
   // 只有这四个来源键放行"续修 / Continuation"；其余界面词照旧不许用这些行话。
+  // 第 255 批：交付与后续轮的关系由 Owner 点名的两句话说出来——"已被后续轮取代"承认"取代"一词。
+  const GATE_AND_RELATION_WORDS = new Set(["wk.delivery.superseded"]);
   for (const [key, value] of Object.entries(zh)) {
-    if (key.startsWith("sb.brief.source.")) continue;
+    if (key.startsWith("sb.brief.source.") || GATE_AND_RELATION_WORDS.has(key)) continue;
     assert.doesNotMatch(value, /席|取代|续接|续修/, `zh ${key}: ${value}`);
   }
   for (const [key, value] of Object.entries(en)) {
-    if (key.startsWith("sb.brief.source.")) continue;
+    if (key.startsWith("sb.brief.source.") || GATE_AND_RELATION_WORDS.has(key)) continue;
     assert.doesNotMatch(value, /\bseats?\b|superseded|continuation/i, `en ${key}: ${value}`);
   }
+  assert.deepEqual([zh["wk.delivery.superseded"], en["wk.delivery.superseded"]], ["已被后续轮取代", "superseded by a later round"], "Owner 点名的两句话之一");
   assert.deepEqual(
     ["original", "continuation", "stop_then_continue", "correction"].map((source) => zh[`sb.brief.source.${source}`]),
     ["原任务书", "续修", "先停再续", "纠偏"],

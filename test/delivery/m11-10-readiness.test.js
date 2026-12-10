@@ -29,7 +29,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, appendFileSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -43,6 +43,11 @@ import {
   DELIVERY_WAIT_MS_MAX,
 } from "../../src/application/runDelivery.js";
 import { createWaoMcpServer } from "../../src/mcp/server.js";
+// 第 255 批续修：查询路径不建目录；"有效持有"判定与 CLI/看板共用（闸自己的阈值）。
+// 续修 2：排队还需要"本轮在等闸"的证据（等待者标记）；kill switch 绕闸时没有闸、也就没有标记。
+import { describePendingVerificationGate, readVerificationGateFact, readVerificationWaiterFact } from "../../src/application/verificationGateView.js";
+import { createVerificationGate, MAX_HOLD_MS, STALE_MS, VERIFICATION_GATE_OFF_ENV, gateLogPath } from "../../src/verificationGate.js";
+import { createCallerGate } from "../../src/deliveryVerification.js";
 // TD-168: run_delivery 输出键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
 import { RUN_DELIVERY_OUTPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1180,20 +1185,43 @@ test("runs delivery: verification pending → 输出带验证闸租约事实（�
       } finally { console.log = orig; }
       return { text: lines.join("\n"), statusCalls };
     };
-    // 真实租约的 startedAt 是数值（毫秒时间戳），ageMs 是心跳年龄
-    const heldByOther = { free: false, holder: { owner: "canonical-test", runId: "run_someone_else", startedAt: 1791802020000, ageMs: 12000, pid: 4242 } };
+    // 真实租约的 startedAt 是数值（毫秒时间戳），ageMs 是心跳年龄。
+    // 第 255 批续修：持有者身份只给已知类别或合法运行 id——owner 原串不外泄。
+    const heldByOther = { free: false, holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: 1791802020000, ageMs: 12000, pid: 4242 } };
 
     const other = JSON.parse((await run(["--format", "json"], heldByOther)).text);
     assert.equal(other.verification.status, "pending", "夹具前提：验证尚未有结果");
     assert.equal(other.verificationGate.lease, "held_by_other");
-    assert.deepEqual(other.verificationGate.holder, { owner: "canonical-test", runId: "run_someone_else", startedAt: 1791802020000, heartbeatAgeMs: 12000 },
-      "持有者只带身份字段、开始时间与心跳年龄（不带 pid 等）");
+    assert.deepEqual(other.verificationGate.holder, { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: 1791802020000, heartbeatAgeMs: 12000 },
+      "持有者只带已知类别、合法运行 id、开始时间与心跳年龄（不带 pid 等）");
 
     const text = (await run([], heldByOther)).text;
     assert.match(text, /Verification: pending/);
-    assert.ok(text.includes(`Verification gate: lease held by canonical-test / run_someone_else, started ${new Date(1791802020000).toISOString()}, heartbeat age 12000 ms`),
+    assert.ok(text.includes(`Verification gate: lease held by scripts/canonical-test.mjs / run_someone_else, started ${new Date(1791802020000).toISOString()}, heartbeat age 12000 ms`),
       "文本行把毫秒时间戳写成 ISO 时间（JSON 保留原值）");
     assert.ok(!/queued|in progress|not started/.test(text), "只报租约事实，不断言排队/在跑/未开始");
+
+    // 外部写入/手改的租约：任意 owner/agentId/runId 串不得回显，折成通用称呼或丢掉。
+    const junk = JSON.parse((await run(["--format", "json"], {
+      free: false,
+      holder: { owner: "C:\\\\tmp\\\\evil.exe --flag", runId: "../../etc", agentId: "a/b c", ageMs: 10 },
+    })).text);
+    assert.deepEqual(junk.verificationGate.holder, { owner: "other", heartbeatAgeMs: 10 }, "异常身份折成通用称呼、不给非法运行 id");
+    assert.ok(!/evil|etc|a\/b/.test(JSON.stringify(junk)), "异常字符串一个字符都不回显");
+
+    // 第 255 批续修 2（建议）：agentId 这类自填值只在它是合法运行 id 时才带；
+    // 形状合法但自填的 "fixture.customer.private" 同样省略（保持响应结构）。
+    const selfFilled = JSON.parse((await run(["--format", "json"], {
+      free: false,
+      holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", agentId: "fixture.customer.private", ageMs: 5 },
+    })).text);
+    assert.deepEqual(selfFilled.verificationGate.holder, { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", heartbeatAgeMs: 5 }, "非合法运行 id 的 agentId 省略");
+    assert.ok(!/fixture/.test(JSON.stringify(selfFilled)), "自填值不回显");
+    const runIdShapedAgent = JSON.parse((await run(["--format", "json"], {
+      free: false,
+      holder: { owner: "scripts/canonical-test.mjs", agentId: "coder_low", ageMs: 5 },
+    })).text);
+    assert.equal(runIdShapedAgent.verificationGate.holder.agentId, "coder_low", "合法运行 id 形状的 agentId 照带");
 
     const mine = JSON.parse((await run(["--format", "json"], { free: false, holder: { owner: "runner", runId, ageMs: 400000 } })).text);
     assert.equal(mine.verificationGate.lease, "held_by_this_run");
@@ -1224,7 +1252,7 @@ test("run_delivery (MCP): verification pending → 带验证闸租约事实（�
       runId: "run_gate", terminalState: "completed", deliveryAvailable: true,
       deliveryRef: makeRef("run_gate"), verification: { status }, acceptance: { status: "pending" }, deliveryFailure: null,
     });
-    const heldByOther = { free: false, holder: { owner: "canonical-test", runId: "run_someone_else", startedAt: 1791802020000, ageMs: 12000, pid: 4242 } };
+    const heldByOther = { free: false, holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: 1791802020000, ageMs: 12000, pid: 4242 } };
     const call = async ({ status, lease, waitMs }) => {
       let statusCalls = 0;
       const server = createWaoMcpServer({
@@ -1251,10 +1279,17 @@ test("run_delivery (MCP): verification pending → 带验证闸租约事实（�
       const { parsed } = await call({ status: "pending", lease: heldByOther, waitMs });
       assert.deepEqual(parsed.verificationGate, {
         lease: "held_by_other",
-        holder: { owner: "canonical-test", runId: "run_someone_else", startedAt: 1791802020000, heartbeatAgeMs: 12000 },
-      }, `waitMs=${waitMs}：持有者只带身份字段、开始时间与心跳年龄`);
+        holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: 1791802020000, heartbeatAgeMs: 12000 },
+      }, `waitMs=${waitMs}：持有者只带已知类别、合法运行 id、开始时间与心跳年龄`);
     }
     assert.equal((await call({ status: "pending", lease: { free: true } })).parsed.verificationGate.lease, "free");
+
+    // 第 255 批续修：租约可被任何本机进程写——异常身份不回显，折成通用称呼或丢掉。
+    const junk = await call({ status: "pending", lease: { free: false, holder: { owner: "C:\\\\tmp\\\\x --flag", runId: "../etc", agentId: "fixture.customer.private", ageMs: 5 } } });
+    assert.deepEqual(junk.parsed.verificationGate.holder, { owner: "other", heartbeatAgeMs: 5 }, "异常身份折成通用称呼、自填 agentId 省略");
+    assert.ok(!/x --flag|\.\.\/etc|fixture/.test(JSON.stringify(junk.parsed)), "异常字符串一个字符都不回显");
+    const runIdShapedAgent = await call({ status: "pending", lease: { free: false, holder: { agentId: "coder_low", ageMs: 5 } } });
+    assert.equal(runIdShapedAgent.parsed.verificationGate.holder.agentId, "coder_low", "合法运行 id 形状的 agentId 照带（结构不变）");
 
     const settled = await call({ status: "passed", lease: heldByOther });
     assert.equal("verificationGate" in settled.parsed, false);
@@ -1262,11 +1297,204 @@ test("run_delivery (MCP): verification pending → 带验证闸租约事实（�
 
     const broken = await call({ status: "pending", lease: new Error("lease unreadable") });
     assert.equal("verificationGate" in broken.parsed, false, "查闸失败只省略这一段");
+    // 第 255 批续修：异常 owner 折成通用称呼，字段形状不再超界——这一段照常返回（已脱敏）。
     const odd = await call({ status: "pending", lease: { free: false, holder: { owner: "x".repeat(500) } } });
-    assert.equal("verificationGate" in odd.parsed, false, "形状超界只省略这一段");
+    assert.deepEqual(odd.parsed.verificationGate.holder, { owner: "other" }, "超长/未知身份折成通用称呼");
     assert.equal(odd.parsed.verificationStatus, "pending");
   } finally { cleanupDir(dir); }
 });
+
+// ===== 第 255 批续修：查闸只读、不建目录；"有效持有"与 CLI/看板共用闸自己的判定 =====
+
+test("gate query purity: reading the gate with a fresh LOCALAPPDATA creates nothing on disk", async () => {
+  const machineBase = mkdtempSync(join(tmpdir(), "m1110-gate-pure-"));
+  const saved = process.env.LOCALAPPDATA;
+  try {
+    process.env.LOCALAPPDATA = machineBase;
+    if (process.platform !== "win32" || !saved) {
+      // win32 语义 + 本机原本就有 LOCALAPPDATA 才落在这个基座下；否则这条用例不适用。
+      assert.ok(true);
+      return;
+    }
+    const fact = await readVerificationGateFact();
+    assert.deepEqual(fact, { held: false, holderRunId: null }, "没有租约 = 没人持有");
+    const lease = await createVerificationGate().status();
+    assert.equal(lease.free, true);
+    assert.equal(readdirSync(machineBase).length, 0, "查闸不得创建机器状态目录或任何文件");
+    // 写路径才建目录：解析 gate.log 的路径同样不落盘。
+    assert.equal(gateLogPath(), join(machineBase, "wao", "gate.log"));
+    assert.equal(readdirSync(machineBase).length, 0);
+  } finally {
+    if (saved === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = saved;
+    rmSync(machineBase, { recursive: true, force: true });
+  }
+});
+
+test("gate liveness: only a live lease counts as a hold for the queue fact (the gate's own reclaim thresholds)", async () => {
+  const at = 1_800_000_000_000;
+  const fact = (lease) => readVerificationGateFact({ createGate: () => ({ status: async () => lease }), now: at });
+  const holder = (over = {}) => ({ runId: "run_other", startedAt: at - 60_000, heartbeatAt: at - 5_000, ageMs: 5_000, ...over });
+
+  assert.deepEqual(await fact({ free: false, holder: holder() }), { held: true, holderRunId: "run_other" }, "心跳新鲜、未到持闸上限：有效持有");
+  assert.deepEqual(
+    await fact({ free: false, holder: holder({ heartbeatAt: at - STALE_MS - 1, ageMs: STALE_MS + 1 }) }),
+    { held: false, holderRunId: null },
+    "心跳超过闸自己的回收阈值（STALE_MS）：不算有效持有",
+  );
+  assert.deepEqual(
+    await fact({ free: false, holder: holder({ startedAt: at - MAX_HOLD_MS - 1, heartbeatAt: at - 1_000, ageMs: 1_000 }) }),
+    { held: false, holderRunId: null },
+    "超过单次持闸上限（MAX_HOLD_MS）：即使心跳新鲜也按弃置处理",
+  );
+  assert.deepEqual(await fact({ free: true }), { held: false, holderRunId: null });
+  // 第 255 批续修 2：损坏内容与读文件失败都是"这一轮没读到"——没有可判定的持有结论。
+  assert.equal(await fact({ free: false, corrupt: true, holder: null }), null, "损坏内容 = 没观测（不是'没排队'）");
+  assert.equal(await fact({ free: false, unreadable: true, holder: null }), null, "读文件失败 = 没观测");
+  assert.equal(await readVerificationGateFact({ createGate: () => ({ status: async () => { throw new Error("unreadable"); } }) }), null, "查不了才有 null（没观测）");
+  assert.equal(await readVerificationGateFact({ createGate: () => ({ status: async () => null }) }), null, "畸形状态 = 没观测");
+
+  // 租约报告面（runs delivery / MCP）不变：过期租约照旧报持有事实 + 心跳年龄，交 Lead 判断；
+  // 损坏内容仍报 corrupt；读文件失败整段省略。
+  const staleView = await describePendingVerificationGate(
+    { deliveryAvailable: true, verification: { status: "pending" }, acceptance: { status: "pending" } },
+    "run_me",
+    { createGate: () => ({ status: async () => ({ free: false, holder: holder({ heartbeatAt: at - STALE_MS - 1, ageMs: STALE_MS + 1 }) }) }) },
+  );
+  assert.equal(staleView.lease, "held_by_other");
+  assert.equal(staleView.holder.heartbeatAgeMs, STALE_MS + 1, "陈旧与否如实暴露");
+  assert.equal(
+    await describePendingVerificationGate(
+      { deliveryAvailable: true, verification: { status: "pending" }, acceptance: { status: "pending" } },
+      "run_me",
+      { createGate: () => ({ status: async () => ({ free: false, corrupt: true, holder: null }) }) },
+    ).then((v) => v.lease),
+    "corrupt",
+  );
+  assert.equal(
+    await describePendingVerificationGate(
+      { deliveryAvailable: true, verification: { status: "pending" }, acceptance: { status: "pending" } },
+      "run_me",
+      { createGate: () => ({ status: async () => ({ free: false, unreadable: true, holder: null }) }) },
+    ),
+    null,
+    "读文件失败：整段省略（与原来'查闸失败只省略'一致）",
+  );
+});
+
+// ===== 第 255 批续修 2：没有"本轮在等闸"的证据就不说在排队 =====
+
+test("wait evidence: only a fresh waiter marker counts; the kill-switch bypass leaves none", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m1110-waiter-"));
+  try {
+    const markerPath = join(dir, "verification-waiter-run_me.json");
+    const at = 1_800_000_000_000;
+    const marker = (over = {}) => JSON.stringify({ schemaVersion: 1, runId: "run_me", owner: "RunManager._verifyDeliveryResult", startedAt: at - 60_000, heartbeatAt: at - 5_000, ...over });
+    const write = (text) => writeFileSync(markerPath, text, "utf8");
+
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at }), false, "没有标记：没有证据");
+    write(marker());
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at }), true, "新鲜标记 = 本轮在等闸");
+    assert.equal(await readVerificationWaiterFact("run_other", { markerPath, now: at }), false, "别的运行的标记不算证据");
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at + STALE_MS + 1 }), false, "过期标记（等待进程已死）= 没有证据");
+    write("}} torn {{");
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at }), false, "坏内容 = 没有证据");
+    write(marker({ schemaVersion: 2 }));
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at }), false, "未知 schema = 没有证据");
+    assert.equal(await readVerificationWaiterFact("../etc", { markerPath, now: at }), false, "非法 runId：直接 false（不拼路径）");
+
+    // 验证器按 kill switch 绕过闸：根本没有闸对象 ⇒ 不会有"在等闸"的标记。
+    const bypassed = createCallerGate({
+      usesDefaultVerifier: true,
+      identity: { owner: "RunManager._verifyDeliveryResult", runId: "run_me" },
+      env: { [VERIFICATION_GATE_OFF_ENV]: "off" },
+    });
+    assert.equal(bypassed, null, "kill switch 关闸：不认领、不等待");
+    assert.equal(await readVerificationWaiterFact("run_me", { markerPath, now: at }), false);
+
+    // 第 255 批续修 3：同一运行的**独立提交检查**在等闸 ≠ 本运行的交付验证在排队。
+    // 只有交付验证 / 复验的 owner 写的标记才被采信。
+    const waitingMarker = (owner) => JSON.stringify({ schemaVersion: 1, runId: "run_me", owner, startedAt: at - 60_000, heartbeatAt: at - 5_000 });
+    for (const otherOwner of ["runVerifyCommit", "cli/runs-gate", "scripts/canonical-test.mjs", undefined]) {
+      write(waitingMarker(otherOwner));
+      assert.equal(
+        await readVerificationWaiterFact("run_me", { markerPath, now: at }),
+        false,
+        `${String(otherOwner)} 在等闸不算本运行交付验证在排队`,
+      );
+    }
+    for (const deliveryOwner of ["RunManager._verifyDeliveryResult", "runDeliveryReverify", "runDeliveryRepackage"]) {
+      write(waitingMarker(deliveryOwner));
+      assert.equal(
+        await readVerificationWaiterFact("run_me", { markerPath, now: at }),
+        true,
+        `${deliveryOwner} 的等待算交付验证排队`,
+      );
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// 第 255 批续修 3：MCP 持有者字段的可选长串在投影时省略，不能因为一个超长自填值
+// 把整段 verificationGate 丢掉。
+test("gate holder projection: an over-long optional value is omitted, the rest of the gate facts stay", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m1110-gate-long-"));
+  const runDir = mkdtempSync(join(tmpdir(), "m1110-gate-long-runs-"));
+  try {
+    makeGitRepo(dir);
+    const { runsDeliveryCommand } = await import("../../src/commands/runs.js");
+    const runId = "run_longgate";
+    writeTranscript(runDir, runId, [
+      startedWithDelivery(runId),
+      { type: "run.delivery_created", runId, delivery: makeRef(runId) },
+      ...terminal(runId),
+    ]);
+    const longId = `run_${"a".repeat(201)}`;
+    const lease = {
+      free: false,
+      holder: { owner: "scripts/canonical-test.mjs", runId: longId, agentId: longId, startedAt: 1791802020000, ageMs: 12000 },
+    };
+    const cli = await (async () => {
+      const lines = [];
+      const orig = console.log;
+      console.log = (...a) => { lines.push(a.map(String).join(" ")); };
+      try {
+        await runsDeliveryCommand([runId, "--format", "json", "--run-dir", runDir], { runDir },
+          { createGate: () => ({ status: async () => lease }) });
+      } finally { console.log = orig; }
+      return JSON.parse(lines.join("\n"));
+    })();
+    assert.deepEqual(cli.verificationGate.holder, { owner: "scripts/canonical-test.mjs", startedAt: 1791802020000, heartbeatAgeMs: 12000 },
+      "超长可选值（runId/agentId）省略，其余持闸事实保留");
+
+    // 200 字符以内才带；MCP 的同一投影也照常返回整段。
+    const atLimit = "run_" + "b".repeat(196); // 恰好 200
+    const okLease = { free: false, holder: { owner: "scripts/canonical-test.mjs", runId: atLimit, agentId: atLimit, ageMs: 5 } };
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      getRunDeliveryFn: async () => ({
+        runId: runId, terminalState: "completed", deliveryAvailable: true,
+        deliveryRef: makeRef(runId), verification: { status: "pending" }, acceptance: { status: "pending" }, deliveryFailure: null,
+      }),
+      getRunDeliveryReadinessFn: async () => null,
+      createVerificationGateFn: () => ({ status: async () => okLease }),
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "run_delivery", arguments: { runId: runId } });
+      assert.equal(res.isError, undefined);
+      assert.equal(res.structuredContent.verificationGate.holder.agentId, atLimit, "上限内的可选值照带");
+      assert.equal(res.structuredContent.verificationGate.holder.runId, atLimit);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+    cleanupDir(runDir);
+  }
+});
+
 
 test("M11-10-CLI-03: invalid --wait-ms is rejected before the service is called", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m1110-cli-03-"));

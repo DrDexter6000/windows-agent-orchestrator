@@ -27,6 +27,10 @@ import { runsCommand } from "../../src/commands/runs.js";
 import { judgeRunSettlementOnce } from "../../src/application/runSettlementWait.js";
 import { readTranscript } from "../../src/transcript.js";
 import { projectRunAttention } from "../../src/application/runAttention.js";
+// 第 255 批续修 2：真实 status() 路径的回归（读文件失败 ≠ 内容损坏）。
+import { createVerificationGate } from "../../src/verificationGate.js";
+// 第 255 批续修 3：等待者标记要分清是哪项检查在等闸（交付验证/复验 vs 独立提交检查）。
+import { readVerificationWaiterFact } from "../../src/application/verificationGateView.js";
 
 const BASE = "b".repeat(40);
 const DELIVERED = "d".repeat(40);
@@ -131,6 +135,12 @@ async function captureBoth(fn) {
   return { out: out.join("\n"), err: err.join("\n"), outLines: out, errLines: err };
 }
 
+// 第 255 批：等待线会读同机验证闸（"验证排队中"）。本文件的用例都不测那份机器状态，
+// 缺省注入一把空闸——否则这些用例的结果取决于本机此刻有没有别的东西占着闸。
+// 测排队事实的用例（Q-*）自带 createGate 覆盖。
+const freeGate = { free: true };
+const quietGateDeps = { createGate: () => ({ status: async () => freeGate }) };
+
 async function runWaitSettled({ dir, runId, asJson = false, deps = {}, extraArgs = [] }) {
   const prev = process.exitCode;
   let result;
@@ -139,7 +149,7 @@ async function runWaitSettled({ dir, runId, asJson = false, deps = {}, extraArgs
     result = await captureBoth(() => runsCommand(
       ["wait", runId, "--until-settled", ...extraArgs, ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
       { runDir: dir },
-      { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...deps },
+      { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...quietGateDeps, ...deps },
     ));
     return { ...result, exitCode: process.exitCode };
   } finally {
@@ -2933,7 +2943,7 @@ async function runWaitSettledMulti({ dir, runIds, asJson = false, deps = {}, ext
     result = await captureBoth(() => runsCommand(
       ["wait", ...runIds, "--until-settled", ...extraArgs, ...(asJson ? ["--format", "json"] : []), "--run-dir", dir],
       { runDir: dir },
-      { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...deps },
+      { pollIntervalMs: 0, resolveDetailedFn: realResolver(dir), ...quietGateDeps, ...deps },
     ));
     return { ...result, exitCode: process.exitCode };
   } finally {
@@ -4417,6 +4427,504 @@ test("M-19: 多目标里有交付的收口目标 → 终行带 Delivery、result
       deliveryCommit: U16_COMMIT, baseCommit: U16_BASE, changedFileCount: 5, changedPaths: U16_FILES.slice(0, 3),
     });
   } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 第 255 批：交付验证被同机测试闸挡住时，等待线说出排队事实（谁占着、占多久）；
+// 状态不变每 10 分钟至多一行。闸与钟都注入——零真实等待、零机器状态读取。
+// ═══════════════════════════════════════════════════════════════════════════
+
+const QUEUE_START = Date.parse("2026-11-30T09:00:00.000Z");
+
+/**
+ * 注入的闸：`getLease(now)` 按等待器的注入时钟给出租约（闸的心跳判定与等待器同一个钟）；
+ * 返回 Error 时 status 抛错（"这一轮读不到"）。
+ */
+function gateStub(getLease) {
+  return (nowAtCall) => ({
+    status: async () => {
+      const lease = getLease(nowAtCall);
+      if (lease instanceof Error) throw lease;
+      return lease;
+    },
+  });
+}
+
+/** 一份**有效**租约：心跳 5 秒前、持闸从 20 分钟前开始；换持有者/过期/挂死时逐项覆盖。 */
+function liveLease(now, over = {}) {
+  const { startedAt = QUEUE_START - 20 * 60_000, heartbeatAgeMs = 5_000, ...holderOver } = over;
+  return {
+    free: false,
+    holder: {
+      owner: "scripts/canonical-test.mjs",
+      startedAt,
+      heartbeatAt: now - heartbeatAgeMs,
+      ageMs: heartbeatAgeMs,
+      ...holderOver,
+    },
+  };
+}
+
+/** 一条"终态、验证还没有结果"的等待（收口判定的 verification_pending）。 */
+function queuedVerificationWait({ dir, runId, asJson = false, getLease, eventsFor, readWaiter = async () => true }) {
+  let clock = QUEUE_START;
+  let reads = 0;
+  return runWaitSettled({
+    dir,
+    runId,
+    asJson,
+    deps: {
+      nowFn: () => clock,
+      sleepFn: async () => { clock += 15_000; },
+      readTranscriptFn: async () => {
+        reads += 1;
+        return eventsFor(reads);
+      },
+      // 证明桩：本用例不测缺席证明（缺省的证明会真扫进程）。
+      verifierGoneFn: async () => ({ gone: false, refusal: "not_pending" }),
+      runnerGoneFn: async () => ({ gone: false, refusal: "foreground_no_session" }),
+      createGate: () => gateStub(getLease)(clock),
+      readWaiter,
+    },
+  });
+}
+
+/** 同 queuedVerificationWait，但记录每行输出的实际时刻（注入时钟），给边界用例用。 */
+async function queuedWaitTimed({ dir, runId, getLease, eventsFor, createGate, readWaiter = async () => true }) {
+  const prevExit = process.exitCode;
+  let clock = QUEUE_START;
+  let reads = 0;
+  const lines = [];
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = (...a) => { lines.push({ text: a.map(String).join(" "), at: clock }); };
+  console.error = (...a) => { lines.push({ text: a.map(String).join(" "), at: clock }); };
+  try {
+    process.exitCode = undefined;
+    await runsCommand(["wait", runId, "--until-settled", "--run-dir", dir], { runDir: dir }, {
+      pollIntervalMs: 0,
+      resolveDetailedFn: realResolver(dir),
+      nowFn: () => clock,
+      sleepFn: async () => { clock += 15_000; },
+      readTranscriptFn: async () => {
+        reads += 1;
+        return eventsFor(reads);
+      },
+      verifierGoneFn: async () => ({ gone: false, refusal: "not_pending" }),
+      runnerGoneFn: async () => ({ gone: false, refusal: "foreground_no_session" }),
+      createGate: typeof createGate === "function" ? () => createGate(clock) : () => gateStub(getLease)(clock),
+      readWaiter,
+    });
+    return {
+      lines,
+      queued: lines.filter((l) => l.text.startsWith("[runs wait] verification queued:")),
+      gateHeld: lines.filter((l) => l.text.startsWith("[runs wait] verification gate held:")),
+      exitCode: process.exitCode,
+    };
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+    process.exitCode = prevExit;
+  }
+}
+
+test("Q-01 (255): verification queued behind the machine gate says so after 2 minutes, then at most every 10 minutes", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255a";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    // 闸被另一个项目的全量测试占着：从等待开始前 20 分钟就占着（心跳随等待器时钟续约）。
+    // 轮 1..60 都在等验证；第 61 轮结果落地 → 收口退出 0。
+    const r = await queuedVerificationWait({
+      dir,
+      runId,
+      getLease: (now) => liveLease(now),
+      eventsFor: (reads) => (reads <= 60 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+    assert.equal(r.exitCode, undefined, `第 61 轮收口：${JSON.stringify(r.outLines)}`);
+    const queued = r.outLines.filter((l) => l.startsWith("[runs wait] verification queued:"));
+    assert.equal(queued.length, 2, `排队超过 2 分钟后打一行；首行后 10 分钟才再打一行（实际：${JSON.stringify(queued)}）`);
+    const first = queued[0];
+    assert.match(first, new RegExp(`^\\[runs wait\\] verification queued: ${runId} verification is waiting behind the machine verification gate, held by a full test run on this machine for 22 min`),
+      `第一行在观察满 2 分钟时打（不早于），并说出持有者与已占时长：${first}`);
+    assert.match(queued[1], /for 3[0-9] min/, `第二行是 10 分钟后的状态事实（已占时长随钟走）：${queued[1]}`);
+    // 只陈述事实：没有路径、没有命令行。
+    for (const line of queued) {
+      assert.ok(!/[A-Za-z]:\\|\.wao-worktrees|\/|npm |node |pwsh|powershell/i.test(line), `排队行不得带路径或命令行：${line}`);
+    }
+    // 常规进度行照旧（排队行是附加事实，不取代它）。
+    assert.ok(r.outLines.some((l) => l.includes("not settled (verification_pending)")), "常规进度行照旧");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-02 (255): a free gate / an early stop — no queued line when there is nothing to say", async () => {
+  const dir = makeRunDir();
+  try {
+    const freeRun = "run_q255b";
+    const free = verifierEvents(freeRun);
+    writeLines(dir, freeRun, free.events);
+    const freeResult = await queuedVerificationWait({
+      dir,
+      runId: freeRun,
+      getLease: () => ({ free: true }),
+      eventsFor: (reads) => (reads <= 30 ? free.events : [...free.events, outcome(freeRun, "passed", free.ref)]),
+    });
+    assert.equal(freeResult.exitCode, undefined);
+    assert.ok(!freeResult.outLines.some((l) => l.includes("verification queued")), "闸空着：不编排队事实");
+
+    const earlyRun = "run_q255c";
+    const early = verifierEvents(earlyRun);
+    writeLines(dir, earlyRun, early.events);
+    const held = (now) => liveLease(now, { owner: "runDeliveryReverify", runId: "run_someone", startedAt: QUEUE_START - 30 * 60_000 });
+    const earlyResult = await queuedVerificationWait({
+      dir,
+      runId: earlyRun,
+      getLease: held,
+      eventsFor: (reads) => (reads <= 4 ? early.events : [...early.events, outcome(earlyRun, "passed", early.ref)]),
+    });
+    assert.equal(earlyResult.exitCode, undefined, "第 5 轮收口");
+    assert.ok(!earlyResult.outLines.some((l) => l.includes("verification queued")), "排队不到 2 分钟就收口：不提前打");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-03 (255): in JSON mode the queued fact goes to stderr like every progress line; stdout stays the final JSON", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255e";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    const r = await queuedVerificationWait({
+      dir,
+      runId,
+      asJson: true,
+      getLease: (now) => liveLease(now, { startedAt: QUEUE_START - 8 * 60_000 }),
+      eventsFor: (reads) => (reads <= 12 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+    assert.equal(r.exitCode, undefined);
+    assert.ok(r.errLines.some((l) => l.startsWith("[runs wait] verification queued:")), `排队事实走 stderr：${JSON.stringify(r.errLines)}`);
+    assert.ok(!r.out.includes("verification queued"), "stdout 只有最终 JSON");
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.settled, true);
+    assert.equal(parsed.runId, runId);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-04 (255): the holder changes → the line says the new holder at once (the state is not the same one)", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255d";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    let reads = 0;
+    const r = await queuedVerificationWait({
+      dir,
+      runId,
+      getLease: (now) => (reads >= 20
+        ? liveLease(now, { owner: "runDeliveryReverify", runId: "run_other", startedAt: QUEUE_START - 60_000 })
+        : liveLease(now, { startedAt: QUEUE_START - 5 * 60_000 })),
+      eventsFor: (next) => {
+        reads = next;
+        // 第 20 轮（观察 4.75 分钟）换成另一个运行占着闸。
+        return reads <= 40 ? events : [...events, outcome(runId, "passed", ref)];
+      },
+    });
+    assert.equal(r.exitCode, undefined);
+    const queued = r.outLines.filter((l) => l.startsWith("[runs wait] verification queued:"));
+    assert.equal(queued.length, 2, `换了持有者就要再说一次（实际 ${JSON.stringify(queued)}）`);
+    assert.match(queued[0], /held by a full test run on this machine for 7 min/);
+    assert.match(queued[1], /held by run run_other for 5 min/, "持有者只给运行 id 这类既有事实");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-05 (255): the exact clock boundaries — first line at minute 2, the next at minute 12", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255f";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      getLease: (now) => liveLease(now, { startedAt: QUEUE_START - 6 * 60_000 }),
+      eventsFor: (reads) => (reads <= 70 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+    assert.equal(r.exitCode, undefined);
+    assert.deepEqual(
+      r.queued.map((line) => line.at - QUEUE_START),
+      [2 * 60_000, 12 * 60_000],
+      `首报在第 2 分钟、下一行在第 12 分钟（实际：${JSON.stringify(r.queued.map((line) => [line.text, line.at - QUEUE_START]))}）`,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-06 (255): one unreadable gate round does NOT reset the repeat throttle (same lease keeps its last-printed time)", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255g";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    let calls = 0;
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      // 第 20 轮（观察 4.75 分钟，首报之后）读闸失败一次，其余照常读到原封不动的租约。
+      getLease: (now) => {
+        calls += 1;
+        return calls === 20 ? new Error("gate unreadable") : liveLease(now, { runId: "run_other", startedAt: QUEUE_START - 3 * 60_000 });
+      },
+      eventsFor: (reads) => (reads <= 70 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+    assert.equal(r.exitCode, undefined, "读闸失败不影响等待收口");
+    assert.deepEqual(
+      r.queued.map((line) => line.at - QUEUE_START),
+      [2 * 60_000, 12 * 60_000],
+      `读失败这一轮不清限频：下一行仍应在第 12 分钟（实际：${JSON.stringify(r.queued.map((line) => [line.text, line.at - QUEUE_START]))}）`,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-07 (255): a reverify waiting behind the gate says the same fact (reverify_pending)", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255h";
+    const ref = makeRef(runId);
+    const events = [
+      started(runId),
+      created(runId, ref),
+      stateChange(runId, "completed"),
+      outcome(runId, "passed", ref),
+      reverifyRequested(runId, ref),
+    ];
+    writeLines(dir, runId, events);
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      getLease: (now) => liveLease(now, { startedAt: QUEUE_START - 9 * 60_000 }),
+      eventsFor: (reads) => (reads <= 20 ? events : [...events, reverifyOutcome(runId, ref, "passed")]),
+    });
+    assert.equal(r.exitCode, undefined, `重新验证落结果后收口：${JSON.stringify(r.lines.map((l) => l.text))}`);
+    assert.ok(r.lines.some((l) => l.text.includes("not settled (reverify_pending)")), "夹具前提：等的是重新验证");
+    assert.equal(r.queued.length, 1, `重新验证同样排队：${JSON.stringify(r.queued.map((l) => l.text))}`);
+    assert.equal(r.queued[0].at - QUEUE_START, 2 * 60_000, "同样排满 2 分钟才说");
+    assert.match(r.queued[0].text, /held by a full test run on this machine for 11 min/);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-08 (255): a stale lease, a corrupt lease and this run's own hold are not a queue", async () => {
+  const dir = makeRunDir();
+  try {
+    const scenarios = [
+      // 心跳超过闸自己的回收阈值：过期租约不算有效持有。
+      ["run_q255i", (now) => liveLease(now, { heartbeatAgeMs: 5 * 60_000 })],
+      // 损坏租约：没有可确认的持有者。
+      ["run_q255j", () => ({ free: false, corrupt: true, holder: null })],
+      // 闸被这一轮自己占着：在跑，不是排队。
+      ["run_q255k", (now, runId) => liveLease(now, { owner: "RunManager._verifyDeliveryResult", runId })],
+    ];
+    for (const [runId, leaseAt] of scenarios) {
+      const { ref, events } = verifierEvents(runId);
+      writeLines(dir, runId, events);
+      const r = await queuedWaitTimed({
+        dir,
+        runId,
+        getLease: (now) => leaseAt(now, runId),
+        eventsFor: (reads) => (reads <= 20 ? events : [...events, outcome(runId, "passed", ref)]),
+      });
+      assert.equal(r.exitCode, undefined, `${runId}: 等待照常收口`);
+      assert.equal(r.queued.length, 0, `${runId}: 不是有效排队就不说（实际：${JSON.stringify(r.queued.map((l) => l.text))}）`);
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-10 (255r2): without evidence that THIS round waits on the gate, the line states the held-gate fact and never claims a queue", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255n";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    // 闸被别人有效持着；前 4 分钟没有"本轮在等闸"的证据（验证器按开关绕过了闸），第 5 分钟起有。
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      getLease: (now) => liveLease(now, { owner: "scripts/canonical-test.mjs", startedAt: QUEUE_START - 6 * 60_000 }),
+      readWaiter: async (_id, now) => now - QUEUE_START >= 285_000,
+      eventsFor: (reads) => (reads <= 70 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+    assert.equal(r.exitCode, undefined);
+    assert.equal(r.lines.filter((l) => l.text.startsWith("[runs wait] verification") || l.text.startsWith("[runs wait] verification gate held")).length >= 2, true);
+    assert.equal(r.gateHeld.length + r.queued.length, 2, `两行事实（实际：${JSON.stringify(r.lines.filter((l) => l.text.startsWith("[runs wait] verification"))) }）`);
+    // 首行在第 2 分钟：只有持闸事实，没有"排队"这个词。
+    assert.equal(r.gateHeld[0]?.at - QUEUE_START, 2 * 60_000, "首行仍在第 2 分钟");
+    assert.match(r.gateHeld[0].text, /^\[runs wait\] verification gate held: .* has no result yet; .* held by a full test run on this machine for 8 min$/);
+    assert.ok(!/queued|waiting/i.test(r.gateHeld[0].text), `证据不足时不说在排队：${r.gateHeld[0].text}`);
+    // 证据出现后，同一持有者的下一行仍按 10 分钟节流，在第 12 分钟说"排队中"。
+    assert.equal(r.queued.length, 1);
+    assert.equal(r.queued[0].at - QUEUE_START, 12 * 60_000);
+    assert.match(r.queued[0].text, /verification queued: .* held by a full test run on this machine for 18 min/);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-11 (255r2): a real lease READ failure (real status() path) keeps the repeat throttle — second line still at minute 12", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255o";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    const leasePath = join(dir, "verification.lease");
+    const startedAt = QUEUE_START - 10 * 60_000;
+    const writeLease = (heartbeatAt) => writeFileSync(leasePath, JSON.stringify({
+      schemaVersion: 1, token: "tok-holder", owner: "scripts/canonical-test.mjs", runId: "run_other", startedAt, heartbeatAt,
+    }), "utf8");
+    writeLease(QUEUE_START);
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      createGate: (clockNow) => createVerificationGate({ leasePath, sink: () => {}, now: () => clockNow }),
+      eventsFor: (reads) => {
+        const at = QUEUE_START + (reads - 1) * 15_000;
+        if (reads === 20) {
+          // 真实的读失败：把租约路径这一轮换成同名目录（readFileSync 抛 EISDIR）。
+          rmSync(leasePath, { force: true });
+          mkdirSync(leasePath);
+        } else if (reads === 21) {
+          rmSync(leasePath, { recursive: true, force: true });
+          writeLease(at);
+        } else if (reads !== 20) {
+          writeLease(at); // 真实持闸方心跳续约
+        }
+        return reads <= 70 ? events : [...events, outcome(runId, "passed", ref)];
+      },
+    });
+    assert.equal(r.exitCode, undefined, `等待照常收口：${JSON.stringify(r.lines.map((l) => l.text))}`);
+    assert.deepEqual(
+      r.queued.map((line) => line.at - QUEUE_START),
+      [2 * 60_000, 12 * 60_000],
+      `读失败这一轮不当成"确认排队结束"：下一行仍应在第 12 分钟（实际：${JSON.stringify(r.lines.filter((l) => l.text.startsWith("[runs wait] verification")).map((l) => [l.text, l.at - QUEUE_START]))}）`,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-12 (255r2): a lease whose CONTENT is momentarily corrupt keeps the repeat throttle too (same 12-minute boundary)", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255p";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    const leasePath = join(dir, "verification.lease");
+    const startedAt = QUEUE_START - 6 * 60_000;
+    const writeLease = (heartbeatAt) => writeFileSync(leasePath, JSON.stringify({
+      schemaVersion: 1, token: "tok-holder", owner: "scripts/canonical-test.mjs", runId: "run_other", startedAt, heartbeatAt,
+    }), "utf8");
+    writeLease(QUEUE_START);
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      createGate: (clockNow) => createVerificationGate({ leasePath, sink: () => {}, now: () => clockNow }),
+      eventsFor: (reads) => {
+        const at = QUEUE_START + (reads - 1) * 15_000;
+        if (reads === 20) writeFileSync(leasePath, "}} torn write {{", "utf8"); // 心跳覆写撞上的半截内容
+        else writeLease(at);
+        return reads <= 70 ? events : [...events, outcome(runId, "passed", ref)];
+      },
+    });
+    assert.equal(r.exitCode, undefined);
+    assert.deepEqual(
+      r.queued.map((line) => line.at - QUEUE_START),
+      [2 * 60_000, 12 * 60_000],
+      `损坏内容也按"这一轮没读到"处理（与闸对损坏租约 15 秒宽限一致）：${JSON.stringify(r.queued.map((l) => [l.text, l.at - QUEUE_START]))}`,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-09 (255): released-then-queued again → the 2-minute clock restarts from the new queue", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_q255m";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    let reads = 0;
+    const r = await queuedWaitTimed({
+      dir,
+      runId,
+      getLease: (now) => ((reads <= 20 || reads > 30)
+        ? liveLease(now, { runId: "run_other", startedAt: QUEUE_START - 4 * 60_000 })
+        : { free: true }),
+      eventsFor: (next) => {
+        reads = next;
+        return next <= 70 ? events : [...events, outcome(runId, "passed", ref)];
+      },
+    });
+    assert.equal(r.exitCode, undefined);
+    assert.deepEqual(
+      r.queued.map((line) => line.at - QUEUE_START),
+      [2 * 60_000, 570_000],
+      `闸空着期间不发；重新排队后从第 31 轮（450s）起再等 2 分钟（实际：${JSON.stringify(r.queued.map((line) => [line.text, line.at - QUEUE_START]))}）`,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("Q-13 (255r3): the same run's independent commit check waiting on the gate is NOT a delivery-verification queue", async () => {
+  const dir = makeRunDir();
+  const markerDir = mkdtempSync(join(tmpdir(), "wao-waiter-"));
+  try {
+    const runId = "run_q255q";
+    const { ref, events } = verifierEvents(runId);
+    writeLines(dir, runId, events);
+    const markerPath = join(markerDir, "verification-waiter.json");
+    const waitWithOwner = async (owner) => queuedWaitTimed({
+      dir,
+      runId,
+      getLease: (now) => liveLease(now, { runId: "run_other", startedAt: QUEUE_START - 6 * 60_000 }),
+      // 真实的证据读取器 + 真实文件：每轮写一份新鲜的等待者标记，归属不同的检查。
+      readWaiter: async (id, now) => {
+        writeFileSync(markerPath, JSON.stringify({ schemaVersion: 1, runId: id, owner, startedAt: QUEUE_START - 60_000, heartbeatAt: now }), "utf8");
+        return readVerificationWaiterFact(id, { markerPath, now });
+      },
+      eventsFor: (reads) => (reads <= 25 ? events : [...events, outcome(runId, "passed", ref)]),
+    });
+
+    // 同一 run 的独立提交检查（runVerifyCommit）在等闸：不报排队，只陈述持闸事实。
+    const independent = await waitWithOwner("runVerifyCommit");
+    assert.equal(independent.exitCode, undefined);
+    assert.equal(independent.queued.length, 0, `独立提交检查等闸：不报排队（实际：${JSON.stringify(independent.queued.map((l) => l.text))}）`);
+    assert.equal(independent.gateHeld.length, 1, "只陈述持闸事实");
+    assert.equal(independent.gateHeld[0].at - QUEUE_START, 2 * 60_000);
+    assert.ok(!/queued|waiting/i.test(independent.gateHeld[0].text), independent.gateHeld[0].text);
+
+    // 同一 run 的交付验证在等闸：报排队。
+    const delivered = await waitWithOwner("RunManager._verifyDeliveryResult");
+    assert.equal(delivered.exitCode, undefined);
+    assert.equal(delivered.queued.length, 1, `交付验证等闸：说排队（实际：${JSON.stringify(delivered.lines.map((l) => l.text))}）`);
+    assert.equal(delivered.queued[0].at - QUEUE_START, 2 * 60_000);
+  } finally {
+    cleanupDir(markerDir);
     cleanupDir(dir);
   }
 });

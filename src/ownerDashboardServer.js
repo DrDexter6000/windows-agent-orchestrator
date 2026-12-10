@@ -221,6 +221,7 @@ import {
   projectWorkerEvent,
 } from "./application/ownerWorkerActivity.js";
 import { OWNER_STREAM_CURSOR_RE, createWorkerStreams } from "./application/ownerWorkerStream.js";
+import { readVerificationGateFact, readVerificationWaiterFact } from "./application/verificationGateView.js";
 import { SAFE_BUCKET_SLUG_RE } from "./projectBuckets.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
@@ -569,10 +570,19 @@ function workerRowDto(row, round) {
       acceptance: statusDto(delivery.acceptance),
       branchPresent: delivery.branchPresent,
       landed: delivery.branches === null || delivery.branches === undefined ? null : delivery.branches.landed === true,
+      // 第 255 批：交付验证正卡在同机测试闸后面（读模型的机器观测；没观测到就是 false，
+      // 页面只在 true 时说"验证排队中"）。续修 2：verificationPending 是纯转录事实
+      // （验证/复验还没有结果、没裁决），证据不足时页面说"验证待结果"。
+      verificationQueued: delivery.verificationQueued === true,
+      verificationPending: delivery.verificationPending === true,
     },
     round: { number: round.number, complete: round.complete },
     failure: failureDto(run.failure),
     attentionIds: [...row.attentionIds],
+    // 第 255 批：被后续轮取代 / 判不出是否被取代——只给布尔（行上不带取代者的运行 id）。
+    // 两件事详情页早就有；列表要能说同一句话，所以它们得过白名单。
+    superseded: run.superseded === true,
+    supersessionUndeterminable: run.supersessionUndeterminable === true,
     // 会审席位所在组的摘要（几席已到 / 总席数）与本席已给出的结论 q1（闭集，没答复为 null）；不是会审席位就是 null。
     consult: row.consult === null || row.consult === undefined ? null : pick(row.consult, CONSULT_KEYS),
     taskKey: row.taskKey,
@@ -1275,7 +1285,16 @@ export function createOwnerDashboardServer(config) {
   // and for a pending listen() to settle (a failed listen resolves it; a
   // successful one is then shut). listen() after close() rejects without
   // opening a socket.
-  const readModel = (createReadModelFn ?? ((input) => createOwnerReadModel(input)))({
+  // 第 255 批：缺省接线给读模型一份同机验证闸的只读读者——交付验证在测试闸后排队时，
+  // 行与详情才说得出"验证排队中"。注入 createReadModelFn 的调用方自带事实（测试不读机器状态）。
+  const readModel = (createReadModelFn ?? ((input) => createOwnerReadModel({
+    ...input,
+    io: {
+      ...(input.io ?? {}),
+      verificationGate: () => readVerificationGateFact(),
+      verificationWaiter: (runId) => readVerificationWaiterFact(runId),
+    },
+  })))({
     runDir, nowFn: ctx.now, ...(env !== undefined ? { env } : {}),
   });
   ctx.readModel = readModel; // 141a: /api/worker and /api/artifact read through it

@@ -192,6 +192,7 @@ function runRow(overrides = {}) {
     lineageRootRunId: runId,
     lineageRootConflict: false,
     supersessionUndeterminable: false,
+    superseded: false,
     legalDecision: null,
     supersededByRunId: null,
     // 敌意附加字段：不在快照合同里，任何一个出现在响应里都算整包透传。
@@ -306,6 +307,7 @@ const EXPECTED_WORKERS = {
       roleId: "coder", state: "running", liveness: "progress", stage: "active", startedAt: ago(HOUR), terminalAt: null,
       lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, attentionIds: [], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
+      superseded: false, supersessionUndeterminable: false,
     },
     {
       runId: "run_fail", project: ALPHA, title: "任务 run_fail", subtitle: null, taskType: "code", laneKey: "kimi",
@@ -314,6 +316,7 @@ const EXPECTED_WORKERS = {
       failure: { category: "provider_capacity", code: "quota_exhausted" },
       attentionIds: ["capacity:kimi", "capacity_alert:kimi", "failed:run_fail"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_fail", reviewOf: null,
+      superseded: false, supersessionUndeterminable: false,
     },
     {
       runId: "run_wait", project: ALPHA, title: "任务 run_wait", subtitle: null, taskType: "code", laneKey: "glm-pro",
@@ -327,9 +330,12 @@ const EXPECTED_WORKERS = {
         acceptance: { status: "pending" },
         branchPresent: true,
         landed: null, // 第 238 批：祖先判定没有观测（快照没给 delivery.branches）
+        verificationQueued: false, // 第 255 批
+        verificationPending: false, // 第 255 批续修 2：交付验证待结果
       },
       failure: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_wait", reviewOf: null,
+      superseded: false, supersessionUndeterminable: false,
     },
   ],
 };
@@ -763,10 +769,10 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(workers), ["generatedAt", "status", "truncated", "workers"]);
   assert.deepEqual(sortedKeys(workers.workers[0]), [
     "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId",
-    "round", "runId", "stage", "startedAt", "state", "subtitle", "taskKey", "taskType", "terminalAt", "title",
+    "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title",
   ]);
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
-  assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）");
+  assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）；第 255 批：多一个 verificationQueued（验证在测试闸后排队）");
   assert.deepEqual(sortedKeys(workers.workers[2].round), ["complete", "number"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.settlement), ["reason", "status"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.verification), ["status"]);
@@ -857,6 +863,8 @@ test("WORKERS: 默认范围与非默认范围——读不出的运行、太旧�
   assert.deepEqual(r.workers[1].delivery, {
     commit: null, changedCount: null, settlement: { status: "settled", reason: "packaging_failed" }, verification: null, acceptance: null, branchPresent: true,
     landed: null, // 第 238 批：快照没有 delivery.branches 的观测
+    verificationQueued: false, // 第 255 批：没有验证在等，就不排队
+    verificationPending: false, // 第 255 批续修 2：交付验证待结果
   });
 });
 
@@ -2002,7 +2010,7 @@ test("WIRE COMMIT + SEATS: 交付类事项带当前提交（读不出是 null）
   assert.equal(rows.find((row) => row.runId === "run_nocommit").delivery.commit, null, "读不出：null");
   assert.equal(rows.find((row) => row.runId === "run_wait").delivery.changedCount, 11);
   assert.equal(rows.find((row) => row.runId === "run_nocommit").delivery.changedCount, null, "读不出：null");
-  assert.equal(rows.filter((row) => row.delivery !== null).every((row) => Object.keys(row.delivery).sort().join() === "acceptance,branchPresent,changedCount,commit,landed,settlement,verification"), true, "第 238 批：多一个 landed（祖先判定读不出时是 null）");
+  assert.equal(rows.filter((row) => row.delivery !== null).every((row) => Object.keys(row.delivery).sort().join() === "acceptance,branchPresent,changedCount,commit,landed,settlement,verification,verificationPending,verificationQueued"), true, "第 238 批：多一个 landed（祖先判定读不出时是 null）；第 255 批：多一个 verificationQueued");
 });
 
 test("WIRE SEATS: /api/workers 的行给会审席位所在组的摘要 { groupId, seatsIn, seatsTotal } 与本席已答复的结论 q1；不是席位 / 没有组记录是 null", async () => {

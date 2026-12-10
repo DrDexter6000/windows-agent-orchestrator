@@ -39,6 +39,7 @@ import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as detail from "../../src/owner-dashboard/v2/detail.js";
 import * as artifacts from "../../src/owner-dashboard/v2/artifacts.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
+import * as views from "../../src/owner-dashboard/v2/views.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -128,6 +129,7 @@ function snapRun(runId, over = {}) {
     lineageRootRunId: runId,
     lineageRootConflict: false,
     supersessionUndeterminable: false,
+    superseded: false,
     legalDecision: null,
     supersededByRunId: null,
     ...over,
@@ -148,6 +150,8 @@ const snapDelivery = (over = {}) => ({
   packagingFailure: null,
   isolationFailure: null,
   branchPresent: true,
+  // 第 255 批续修 2：转录事实——交付验证/复验还没有结果、也没裁决。
+  verificationPending: false,
   ...over,
 });
 const snapSeat = (runId, q1, over = {}) => ({ agentId: `seat_${runId}`, runId, runState: q1 === null ? "running" : "completed", q1, replied: q1 !== null, ...over });
@@ -282,7 +286,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   const { workers: body } = await getShop();
   const row = (id) => body.workers.find((r) => r.runId === id);
   assert.equal(row("run_rev").delivery.commit, COMMIT("a"));
-  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain, and the 238 landed fact");
+  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain, the 238 landed fact and the 255 verification-queued fact");
   assert.equal(row("run_rev").delivery.changedCount, 11);
   assert.deepEqual(row("run_sol").consult, { groupId: "shop-api:consult_order", seatsIn: 2, seatsTotal: 3, finished: false, q1: "PASS" }, "a seat that has answered carries its own verdict, and the group is not finished while kimi runs");
   assert.deepEqual(row("run_astra").consult.q1, "FIX_FIRST");
@@ -292,7 +296,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   assert.deepEqual(row("run_rev").round, { number: 1, complete: true });
   assert.deepEqual(row("run_cont").round, { number: 2, complete: true }, "a continuation counts its rounds the way the detail does");
   const keys = Object.keys(row("run_rev")).sort();
-  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "taskKey", "taskType", "terminalAt", "title"].sort()); // 236a: the task key and the reviewed run
+  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told
   // A commit that is not a canonical id never reaches the wire.
   const odd = await chain(snapshotOf({ runs: [snapRun("run_odd", { deliveryRequested: true, delivery: snapDelivery({ commit: "not-a-commit" }) })] }));
   assert.equal(odd.workers.workers[0].delivery.commit, null);
@@ -300,6 +304,140 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   const gone = await chain(snapshotOf({ runs: [snapRun("run_orphan", { parentRunId: "run_gone", lineageRootRunId: "run_gone" })] }));
   assert.deepEqual(gone.workers.workers[0].round, { number: 2, complete: false });
   assert.ok(!/\\|worktree|\.wao-worktrees|repoRoot/i.test(JSON.stringify(body)), "no path of any kind in the rows");
+});
+
+// 第 255 批：交付关系的两句话（被后续轮取代 / 判不出）与"验证排队中"——列表的行与详情
+// 侧栏说的是同一句，且正是页面给的那句中文/英文。
+test("W2b (255) the delivery relation and the queued verification read the same in the list and the panel", async () => {
+  const queuedDelivery = snapDelivery({
+    commit: COMMIT("c"),
+    settlement: { status: "unsettled", reason: "verification_pending" },
+    settledAt: null,
+    settledSeq: null,
+    verification: { status: "pending", reverify: NONE },
+    verificationQueued: true,
+    verificationPending: true,
+  });
+  const runs = [
+    snapRun("run_sup", { title: "Old round", deliveryRequested: true, superseded: true, supersededByRunId: "run_next", delivery: snapDelivery({ commit: COMMIT("a") }) }),
+    snapRun("run_unsure", { title: "Relation unknown", deliveryRequested: true, supersessionUndeterminable: true, delivery: snapDelivery({ commit: COMMIT("b") }) }),
+    snapRun("run_queue", { title: "Verification queued", deliveryRequested: true, startedAt: ago(HOUR), terminalAt: ago(30 * MIN), delivery: queuedDelivery }),
+  ];
+  const bodies = await chain(snapshotOf({ runs }));
+  const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
+  const expected = new Map([
+    ["run_sup", { voice: ["wk.out.completed", "wk.delivery.superseded"], zh: "完成 · 已被后续轮取代", en: "Done · superseded by a later round" }],
+    ["run_unsure", { voice: ["wk.out.completed", "wk.delivery.relationUnknown"], zh: "完成 · 交付关系看不清", en: "Done · delivery relationship unclear" }],
+    ["run_queue", { voice: ["wk.out.completed", "wk.delivery.verifyQueued"], zh: "完成 · 验证排队中", en: "Done · verification queued" }],
+  ]);
+  for (const [runId, want] of expected) {
+    assert.deepEqual(cardOf(vm, runId).voice, want.voice, `${runId}: the list's status words`);
+    assert.equal(views.rowVoiceOf(cardOf(vm, runId), "zh"), want.zh, `${runId}: the list's sentence`);
+    assert.equal(views.rowVoiceOf(cardOf(vm, runId), "en"), want.en, `${runId}: the English sentence`);
+  }
+  // The panel: the real projectWorkerDetail DTO of the same run, through the same status function.
+  const panelOfRun = async (run, events) => {
+    const body = await bodyOf({ run, events });
+    return detail.buildSidebar({ feed: { runId: run.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: run.runId, note: null }, nowMs: GEN_MS, attention: body.attention ?? null });
+  };
+  const supRun = runs.find((run) => run.runId === "run_sup");
+  const supPanel = await panelOfRun(supRun, deliveredEvents("run_sup", { decision: null }));
+  assert.deepEqual(supPanel.status.voice, expected.get("run_sup").voice, "the panel says the same sentence as the list");
+  const unsureRun = runs.find((run) => run.runId === "run_unsure");
+  const unsurePanel = await panelOfRun(unsureRun, deliveredEvents("run_unsure"));
+  assert.deepEqual(unsurePanel.status.voice, expected.get("run_unsure").voice, "the panel says the same sentence as the list");
+  const queueRun = runs.find((run) => run.runId === "run_queue");
+  const queuePanel = await panelOfRun(queueRun, deliveredEvents("run_queue", { verified: false }));
+  assert.deepEqual(queuePanel.status.voice, expected.get("run_queue").voice, "the panel says the same sentence as the list");
+  // A delivery that is merely verifying (nobody else holds the gate) keeps the plain "Done".
+  const stillVerifying = snapRun("run_verify", { title: "Verifying", deliveryRequested: true, startedAt: ago(HOUR), terminalAt: ago(30 * MIN), delivery: snapDelivery({ settlement: { status: "unsettled", reason: "verification_pending" }, settledAt: null, settledSeq: null, verification: { status: "pending", reverify: NONE }, verificationPending: true }) });
+  const verifyBodies = await chain(snapshotOf({ runs: [stillVerifying] }));
+  const verifyVm = workers.buildWorkers({ overview: verifyBodies.overview, workers: verifyBodies.workers, attention: verifyBodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
+  assert.deepEqual(cardOf(verifyVm, "run_verify").voice, ["wk.out.completed", "wk.delivery.verifyPending"], "not queued: says awaiting a result, never the queued word");
+});
+
+
+// 第 255 批续修：挂上"等主控处理"事项后，列表与详情仍在同一句里保留交付关系 / 排队事实
+// （待处理的颜色与入口不动）。
+test("W2c (255) a pending Lead item keeps the delivery's own fact in the same sentence, list and panel alike", async () => {
+  const runs = [
+    snapRun("run_old_unsure", {
+      title: "Relation unknown, long ago", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(3 * HOUR),
+      supersessionUndeterminable: true, delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(3 * HOUR), settledSeq: 7 }),
+    }),
+    snapRun("run_old_queue", {
+      title: "Queued for a while", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR),
+      delivery: snapDelivery({
+        commit: COMMIT("c"),
+        settlement: { status: "unsettled", reason: "verification_pending" },
+        settledAt: null,
+        settledSeq: null,
+        verification: { status: "pending", reverify: NONE },
+        verificationQueued: true,
+        verificationPending: true,
+      }),
+    }),
+  ];
+  const bodies = await chain(snapshotOf({ runs }));
+  const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
+  const expected = new Map([
+    ["run_old_unsure", { voice: ["wk.decision.awaiting", "wk.delivery.relationUnknown"], zh: "等主控处理 · 交付关系看不清" }],
+    ["run_old_queue", { voice: ["wk.decision.awaiting", "wk.delivery.verifyQueued"], zh: "等主控处理 · 验证排队中" }],
+  ]);
+  for (const [runId, want] of expected) {
+    const card = cardOf(vm, runId);
+    assert.equal(card.decideAttached, true, `${runId}: the decide item is attached (the entry stays)`);
+    assert.equal(card.tone, "warn", `${runId}: the attention colour stays`);
+    assert.equal(card.mark, "wk.decision.awaiting", `${runId}: the Lead's-turn word stays the square's word`);
+    assert.deepEqual(card.voice, want.voice, `${runId}: the list keeps the delivery fact in the same sentence`);
+    assert.equal(views.rowVoiceOf(card, "zh"), want.zh, `${runId}: the list's sentence`);
+  }
+  const panelOfRun = async (run, events) => {
+    const body = await bodyOf({ run, events, runs });
+    return detail.buildSidebar({ feed: { runId: run.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: run.runId, note: null }, nowMs: GEN_MS, attention: body.attention ?? null });
+  };
+  for (const [runId, want] of expected) {
+    const run = runs.find((entry) => entry.runId === runId);
+    const panel = await panelOfRun(run, runId === "run_old_queue" ? deliveredEvents(runId, { verified: false }) : deliveredEvents(runId));
+    assert.equal(panel.decideAttached, true, `${runId}: the panel sees the same item`);
+    assert.deepEqual(panel.status.voice, want.voice, `${runId}: the panel says the same sentence as the list`);
+  }
+});
+
+// 第 255 批续修 2：没有"本轮在等闸"的证据时，看板说"验证待结果"，不编"验证排队中"；
+// 挂上待处理事项时同一句里也保留这句。
+test("W2d (255r2) a pending verification without queue evidence says awaiting a result, never queued", async () => {
+  const pendingDelivery = (over = {}) => snapDelivery({
+    commit: COMMIT("c"),
+    settlement: { status: "unsettled", reason: "verification_pending" },
+    settledAt: null,
+    settledSeq: null,
+    verification: { status: "pending", reverify: NONE },
+    verificationPending: true,
+    ...over,
+  });
+  const runs = [
+    snapRun("run_pending", { title: "Pending result", deliveryRequested: true, startedAt: ago(HOUR), terminalAt: ago(30 * MIN), delivery: pendingDelivery() }),
+    snapRun("run_pending_old", { title: "Pending for hours", deliveryRequested: true, startedAt: ago(5 * HOUR), terminalAt: ago(3 * HOUR), delivery: pendingDelivery() }),
+  ];
+  const bodies = await chain(snapshotOf({ runs }));
+  const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
+  assert.deepEqual(cardOf(vm, "run_pending").voice, ["wk.out.completed", "wk.delivery.verifyPending"], "no evidence: the list says awaiting a result");
+  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "zh"), "完成 · 验证待结果");
+  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "en"), "Done · awaiting a verification result");
+  // 终态超过 2 小时：挂上"验证长期没结果"的待处理事项后，句子保留这句（颜色仍是待处理）。
+  const oldCard = cardOf(vm, "run_pending_old");
+  assert.equal(oldCard.decideAttached, true, "fixture: the verification-pending reminder is attached");
+  assert.equal(oldCard.tone, "warn");
+  assert.deepEqual(oldCard.voice, ["wk.decision.awaiting", "wk.delivery.verifyPending"]);
+  assert.equal(views.rowVoiceOf(oldCard, "zh"), "等主控处理 · 验证待结果");
+  // The panel reads the same status function.
+  const panelOfRun = async (run) => {
+    const body = await bodyOf({ run, events: deliveredEvents(run.runId, { verified: false }), runs });
+    return detail.buildSidebar({ feed: { runId: run.runId, epoch: 1, phase: "ready", body, problem: null }, open: { runId: run.runId, note: null }, nowMs: GEN_MS, attention: body.attention ?? null });
+  };
+  assert.deepEqual((await panelOfRun(runs[0])).status.voice, ["wk.out.completed", "wk.delivery.verifyPending"]);
+  assert.deepEqual((await panelOfRun(runs[1])).status.voice, ["wk.decision.awaiting", "wk.delivery.verifyPending"]);
 });
 
 test("W3 search by run number or commit hash: prefix of the hash (any length, any case), part of the run number; nothing else", async () => {
@@ -2719,9 +2857,20 @@ test("G6 the sources are clean: no control characters, UTF-8 only, and every bac
 
 test("G7 the batch's own words: no placeholder left, no 'queued', and the new text exists in both languages (the same keys, the same placeholders)", () => {
   assert.ok(!("workers.soon" in i18n.STRINGS.en) && !("workers.soon" in i18n.STRINGS.zh));
+  // The word "queued" stays out of the dashboard's vocabulary (queued ≠ delivered ≠ executed) with ONE
+  // exception, added in 255 for the machine test gate: that queue is an observed fact, not a run state.
+  const QUEUE_WORD_ALLOWED = new Set(["wk.delivery.verifyQueued"]);
   for (const lang of i18n.LANGS) {
-    for (const [key, value] of Object.entries(i18n.STRINGS[lang])) assert.doesNotMatch(value, /queued|排队/i, `${lang}.${key}`);
+    for (const [key, value] of Object.entries(i18n.STRINGS[lang])) {
+      if (QUEUE_WORD_ALLOWED.has(key)) continue;
+      assert.doesNotMatch(value, /queued|排队/i, `${lang}.${key}`);
+    }
   }
+  assert.deepEqual(
+    [i18n.t("en", "wk.delivery.verifyQueued"), i18n.t("zh", "wk.delivery.verifyQueued")],
+    ["verification queued", "验证排队中"],
+    "the one allowed queue word says exactly what the machine gate is doing",
+  );
   for (const prefix of ["wk.", "sb."]) {
     const en = Object.keys(i18n.STRINGS.en).filter((k) => k.startsWith(prefix)).sort();
     const zh = Object.keys(i18n.STRINGS.zh).filter((k) => k.startsWith(prefix)).sort();

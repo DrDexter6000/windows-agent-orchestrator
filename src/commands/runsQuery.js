@@ -124,6 +124,8 @@ export async function runsGateCommand(args, config, deps = {}) {
     console.log("Verification gate: free (no lease)");
   } else if (lease.corrupt) {
     console.log(`Verification gate: LEASE CORRUPT (unparseable record at ${verificationLeasePath()})`);
+  } else if (lease.unreadable) {
+    console.log("Verification gate: LEASE UNREADABLE (the lease file could not be read; see: runs gate --release)");
   } else {
     console.log("Verification gate: held");
     const h = lease.holder ?? {};

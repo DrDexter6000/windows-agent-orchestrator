@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -102,32 +103,62 @@ test("F2③: LOCALAPPDATA 缺失时回落 ~/.wao-machine", () => {
 });
 
 // =====================================================================
-// F2②(续)：目录按需幂等创建
+// F2②(续)：路径解析是纯的；建目录只留在认领 / 写日志的路径上
 // =====================================================================
 
-test("F2④: 目录按需幂等创建——覆写 LOCALAPPDATA 后连续两次调用不抛错且目录存在", () => {
+test("F2④: 闸的路径解析是纯的——base 与租约路径不建目录；标记路径保留原'解析即准备'", async () => {
   const fakeAppData = mkdtempSync(join(tmpdir(), "wao-f2-mkdir-"));
   try {
-    withEnv({ LOCALAPPDATA: fakeAppData }, () => {
+    await withEnv({ LOCALAPPDATA: fakeAppData }, async () => {
       if (process.platform !== "win32") return; // 该分支仅 win32 语义
       const first = waoMachineStateDir();
-      const second = waoMachineStateDir(); // 幂等：重复创建不得抛错
+      const second = waoMachineStateDir(); // 纯解析：重复调用同一个路径
       assert.equal(first, second);
-      assert.ok(existsSync(first), "调用后机器状态目录必须存在");
-      assert.ok(existsSync(join(fakeAppData, "wao")));
+      assert.ok(!existsSync(first), "解析路径不得创建机器状态目录");
+      assert.equal(verificationLeasePath(), join(fakeAppData, "wao", VERIFICATION_LEASE_FILENAME));
+      assert.ok(!existsSync(join(fakeAppData, "wao")), "租约 / base 的解析不建目录（读闸路径）");
+      // 标记路径不在查闸路径上：脚本侧认领直接写文件，所以它保留"解析即准备"（已文档化）。
+      assert.equal(inflightMarkerPath(), join(fakeAppData, "wao", INFLIGHT_MARKER_FILENAME));
+      assert.ok(existsSync(join(fakeAppData, "wao")), "标记路径解析仍然准备目录（脚本认领直接写）");
     });
   } finally {
     rmSync(fakeAppData, { recursive: true, force: true });
   }
 });
 
-test("F2④b: 目录已存在时重复调用同样不抛错（mkdirSync recursive 幂等）", () => {
+test("F2④b: 查闸（status）不建目录；认领（acquire）才建租约父目录", async () => {
   const fakeAppData = mkdtempSync(join(tmpdir(), "wao-f2-mkdir2-"));
   try {
-    withEnv({ LOCALAPPDATA: fakeAppData }, () => {
+    await withEnv({ LOCALAPPDATA: fakeAppData }, async () => {
       if (process.platform !== "win32") return;
-      mkdirSync(join(fakeAppData, "wao"), { recursive: true });
-      assert.doesNotThrow(() => waoMachineStateDir());
+      const gate = createVerificationGate({ sink: () => {} });
+      const lease = await gate.status();
+      assert.equal(lease.free, true);
+      assert.equal(readdirSync(fakeAppData).length, 0, "查闸不得创建目录或文件");
+      const handle = await gate.acquire();
+      assert.ok(handle, "认领成功");
+      assert.ok(existsSync(join(fakeAppData, "wao", VERIFICATION_LEASE_FILENAME)), "认领路径才建目录与租约");
+      await handle.release();
+    });
+  } finally {
+    rmSync(fakeAppData, { recursive: true, force: true });
+  }
+});
+
+test("F2④c: 写日志路径自己建父目录（不依赖解析器的副作用）", async () => {
+  const fakeAppData = mkdtempSync(join(tmpdir(), "wao-f2-log-"));
+  try {
+    await withEnv({ LOCALAPPDATA: fakeAppData }, async () => {
+      if (process.platform !== "win32") return;
+      const logDir = join(fakeAppData, "logs");
+      const gate = createVerificationGate({
+        leasePath: join(fakeAppData, "wao", VERIFICATION_LEASE_FILENAME),
+        logPath: join(logDir, "gate.log"),
+      });
+      const handle = await gate.acquire();
+      assert.ok(handle);
+      await handle.release();
+      assert.ok(existsSync(join(logDir, "gate.log")), "默认日志写入前自己建父目录");
     });
   } finally {
     rmSync(fakeAppData, { recursive: true, force: true });
@@ -386,6 +417,35 @@ test("R23-F/B 审计 N1-stale: stale 分支回收失败同样有 fail-open 上�
   }
 });
 
+test("B1-14b: status() 区分'读文件失败'（unreadable）与'读到损坏内容'（corrupt）——读错误不得折成损坏", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b1-14b-"));
+  try {
+    const clock = makeClock();
+    const leasePath = join(dir, VERIFICATION_LEASE_FILENAME);
+    const gate = createVerificationGate({ leasePath, now: clock.now, sink: () => {} });
+
+    assert.deepEqual(await gate.status(), { free: true });
+    seedLease(leasePath, extRecord({ startedAt: clock.time - 120_000, heartbeatAt: clock.time - 5_000 }));
+    const held = await gate.status();
+    assert.equal(held.free, false);
+    assert.equal(held.holder.startedAt, clock.time - 120_000);
+
+    // 真实的读失败：把租约文件换成同名目录 ⇒ readFileSync 抛 EISDIR。
+    rmSync(leasePath, { force: true });
+    mkdirSync(leasePath);
+    const unreadable = await gate.status();
+    assert.deepEqual(unreadable, { free: false, unreadable: true, holder: null });
+    assert.equal(unreadable.corrupt, undefined, "读失败不能折成'损坏'");
+
+    // 读得到、内容是坏的 ⇒ 仍是 corrupt（闸自己的 15 秒宽限口径）。
+    rmSync(leasePath, { recursive: true, force: true });
+    seedLease(leasePath, "}} garbage {{");
+    assert.deepEqual(await gate.status(), { free: false, corrupt: true, holder: null });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("B1-13: 设计常量与 env 名钉死；gateDisabled 只认 off（trim/大小写不敏感）", async () => {
   // 规格 fixed 值：心跳 ~30s、陈旧 ~90s、硬上限 130min。
   assert.equal(HEARTBEAT_INTERVAL_MS, 30_000);
@@ -613,6 +673,51 @@ test("B1-07: 等待日志携带持有者身份且按 ~30s 节律重复（首条�
       assert.match(line, /sess_Q/, "等待日志须含 sessionId");
       assert.match(line, /heartbeat|age/i, "等待日志须含持有者心跳/年龄信息");
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B1-07b: 等待者标记——等闸时按 runId 落一份心跳标记，认领后删除（第 255 批续修 2 的排队证据）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b1-07b-"));
+  try {
+    const clock = makeClock();
+    const lines = [];
+    const holder = makeGate(dir, "holder", { clock, lines, identity: { runId: "run_holder" } });
+    // 第 255 批续修 3：只有交付验证 / 复验的等待才写标记——这里用交付验证的 owner。
+    const waiter = makeGate(dir, "waiter", { clock, lines, identity: { runId: "run_waiter", owner: "RunManager._verifyDeliveryResult" } });
+    const markerPath = join(dir, "verification-waiter-run_waiter.json");
+
+    const h = await holder.gate.acquire();
+    assert.equal(existsSync(join(dir, "verification-waiter-run_holder.json")), false, "持闸者不写等待标记");
+
+    const p = waiter.gate.acquire();
+    await new Promise((r) => setImmediate(r));
+    assert.ok(existsSync(markerPath), "等待中：按 runId 写入等待标记");
+    const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+    assert.equal(marker.schemaVersion, 1);
+    assert.equal(marker.runId, "run_waiter");
+    // 第 255 批续修 3：标记带上是哪项检查在等（读者只采信交付验证/复验的 owner）。
+    assert.equal(marker.owner, "RunManager._verifyDeliveryResult");
+    assert.ok(Number.isFinite(marker.startedAt) && Number.isFinite(marker.heartbeatAt));
+    assert.ok(marker.heartbeatAt >= marker.startedAt);
+    assert.equal(marker.heartbeatAt, clock.time, "标记带心跳时间（与租约同一套老化口径）");
+
+    assert.equal(await h.release(), true);
+    await waiter.ctl.tick(3);
+    const hw = await p;
+    assert.ok(hw, "锁释放后等待者拿到闸");
+    assert.equal(existsSync(markerPath), false, "认领成功即删标记（等待结束）");
+    await hw.release();
+
+    // 写侧过滤（第 255 批续修 3）：同一运行的独立提交检查等闸不落标记。
+    const h2 = await holder.gate.acquire();
+    const checker = makeGate(dir, "checker", { clock, lines, identity: { runId: "run_check", owner: "runVerifyCommit" } });
+    const pCheck = checker.gate.acquire();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(existsSync(join(dir, "verification-waiter-run_check.json")), false, "非交付验证的检查等闸不写等待标记");
+    assert.equal(await isSettled(pCheck), false, "查者仍在等闸（标记只是不写，等待照常）");
+    await h2.release();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
