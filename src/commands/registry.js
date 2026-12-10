@@ -20,6 +20,8 @@ import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 // 值里的换行不能再伪造一行。--format json 不变（JSON.stringify 自带转义）。
 import { safeJsonParse, escapeControlChars } from "../safeText.js";
 import { backendCapabilitySnapshot } from "../backends/factory.js";
+// 决定 0072：requireCommands × backend 能力判定与派发面共用同一处（scorecard.js）。
+import { requireCommandsExitCodeWarning } from "../scorecard.js";
 // TD-98 阶段 2a：parseOptions 从 cli.js 抽到 ./shared.js，消除 ESM 循环 import。
 import { parseOptions, lanesDocForCall } from "./shared.js";
 // M9-0: registry list data logic delegated to shared application service.
@@ -145,13 +147,10 @@ export function capabilityCrossCheckWarnings(agent, capabilities) {
   }
   // 决定 0072：scorecard.rules.requireCommands × backend 类未声明能产出命令退出码
   // 证据（reportsCommandExitCode 非 true）→ 命令事件不带数值退出码时评分不推断，这条
-  // 规则通不过。validate 在静态阶段先给出提示（⚠，不改变 ok 与退出码）。
-  const requireCommands = agent?.scorecard?.rules?.requireCommands;
-  if (Array.isArray(requireCommands) && requireCommands.length > 0 && capabilities.reportsCommandExitCode !== true) {
-    warnings.push(
-      `${agent.backend} 配了 scorecard.rules.requireCommands，但该 backend 类不产出命令退出码证据（reportsCommandExitCode 非 true）——命令事件不带数值退出码时评分不再推断，这条规则通不过（命令跑没跑看得到，过没过看不到）；改用 requireAcceptance 由独立脚本验收，或把 mode 设为 "warn"`,
-    );
-  }
+  // 规则通不过。判定与文案由 scorecard.js 的同一函数给出（派发面的提示同源），validate
+  // 在静态阶段先提示（⚠，不改变 ok 与退出码）。
+  const requireCommandsWarning = requireCommandsExitCodeWarning(agent, capabilities);
+  if (requireCommandsWarning !== null) warnings.push(requireCommandsWarning);
   return warnings;
 }
 

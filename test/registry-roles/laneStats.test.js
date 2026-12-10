@@ -1176,6 +1176,32 @@ test("谱系关系读不全：没有父边证据时不猜父轮，该谱系排�
   assert.equal(summary.unsettledLineages, 0, "关系读不全与未收口分开计");
 });
 
+test("第 260 批: 转录读不全 + 没有父边证据的谱系 → 先计入未收口，再单列关系读不全", () => {
+  // 会话绑定行写了半截（transcriptIncomplete）又没有父边证据（parentEdge unresolved）：
+  // 以前被关系面直接跳过，两边都不算；现在转录读不全一律先计入未收口，关系面另单列。
+  const runs = runsOf(
+    runFact("run_half", {
+      parentRunId: null,
+      parentEdge: "unresolved",
+      transcriptIncomplete: true,
+      decision: null,
+      terminal: true,
+    }),
+  );
+  const { lineages, relationIncomplete, transcriptIncomplete } = buildLineages({ runs, consults: [] });
+  assert.equal(relationIncomplete, 1);
+  assert.equal(transcriptIncomplete, 1);
+  const [lineage] = lineages;
+  assert.deepEqual(
+    [lineage.relationIncomplete, lineage.transcriptIncomplete, lineage.settled],
+    [true, true, false],
+    "两个事实同时成立：关系读不全且转录读不全，未收口",
+  );
+  const summary = summarizeCodeLineages(lineages);
+  assert.equal(summary.settledLineages, 0);
+  assert.equal(summary.unsettledLineages, 1, "转录读不全先计入未收口（不再两边都不算）");
+});
+
 // ── 会审对错代理与两类会审候选 ──
 
 test("会审对错代理：漏判与未被采纳（按席位车道、按每席自己的作答时间）", () => {
@@ -1620,6 +1646,7 @@ function makeGitFixtureRepo(dir) {
   git("config", "user.email", "lane-stats@example.invalid");
   git("config", "user.name", "lane stats");
   // 本机配置与判定无关：转义、rename 检测都开着，命令自己的参数必须覆盖它们。
+  // （个别用例另外把 diff.renameLimit 设成 1，钉住精确改名配对不受本机上限影响。）
   git("config", "core.quotePath", "true");
   git("config", "diff.renames", "true");
   git("commit", "-q", "--allow-empty", "-m", "base");
@@ -1694,6 +1721,86 @@ test("新增测试文件判定与本机 git 配置无关：非 ASCII 路径照�
     ];
     const { lineages } = buildLineages({ runs, consults });
     assert.deepEqual(lineages[0].forcedRounds.map((r) => r.newTestFiles), [["test/新增.test.js"]]);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 260 批: 同一轮改名 + 新增一个内容相同的测试 → 改名不算新增，新增的照算", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-git-rename-add-"));
+  try {
+    const { repo, git } = makeGitFixtureRepo(dir);
+    mkdirSync(join(repo, "test"), { recursive: true });
+    writeFileSync(join(repo, "test", "aaa-old.test.js"), "same content\n");
+    writeFileSync(join(repo, "src-root.js"), "root\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "parent delivery");
+    const parentCommit = git("rev-parse", "HEAD");
+    // 子轮：把旧测试改名（内容不动），同时新增一个与旧测试内容完全相同的新测试。
+    // 两条新路径的 blob 都与被删的旧路径相同——旧实现按 blob 集合排除，删掉的
+    // 旧路径会把两条都抵消（新增的测试数不出来）。
+    git("mv", "test/aaa-old.test.js", "test/bbb-renamed.test.js");
+    writeFileSync(join(repo, "test", "zzz-new.test.js"), "same content\n");
+    writeFileSync(join(repo, "src-child.js"), "child\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "child delivery");
+    const childCommit = git("rev-parse", "HEAD");
+    // 本机 rename 上限压到 1：只认内容完全相同的改名走 git 的精确配对，不受它影响。
+    git("config", "diff.renameLimit", "1");
+
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo, rootRunId: "run_ra_root", childRunId: "run_ra_child", parentCommit, childCommit,
+    });
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_ra_child.addedFiles, ["src-child.js", "test/zzz-new.test.js"],
+      "git 的逐条状态：改名（R）不算新增，新增（A）照算——旧 blob 只抵消改名那一条");
+    assert.deepEqual(runs.run_ra_child.addedFiles.includes("test/bbb-renamed.test.js"), false,
+      "改名后的新路径不是新增");
+    const consults = [
+      consultOf("c_ra", "run_ra_root", [seat("sol", "FIX_FIRST", "2026-11-01T12:00:00.000Z"), seat("kimi", "PASS", "2026-11-01T12:00:00.000Z")]),
+    ];
+    const { lineages } = buildLineages({ runs, consults });
+    assert.deepEqual(lineages[0].forcedRounds.map((r) => r.newTestFiles), [["test/zzz-new.test.js"]],
+      "续修新增测试文件不因同轮改名被抵消");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 260 批续修 1: 只认内容完全相同的改名——删旧测试 + 加一个开头相同的新测试算新增", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-git-similar-"));
+  try {
+    const { repo, git } = makeGitFixtureRepo(dir);
+    mkdirSync(join(repo, "test"), { recursive: true });
+    // 旧测试：开头 import 相同，正文不同——默认相似度改名会把这一对判成 R0xx。
+    writeFileSync(join(repo, "test", "aaa-original.test.js"),
+      "import { test } from 'node:test';\ntest('one', () => {});\n");
+    writeFileSync(join(repo, "src-root.js"), "root\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "parent delivery");
+    const parentCommit = git("rev-parse", "HEAD");
+    git("rm", "-q", "test/aaa-original.test.js");
+    mkdirSync(join(repo, "test"), { recursive: true });
+    writeFileSync(join(repo, "test", "bbb-replacement.test.js"),
+      "import { test } from 'node:test';\ntest('two', () => {});\n");
+    writeFileSync(join(repo, "src-child.js"), "child\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "child delivery");
+    const childCommit = git("rev-parse", "HEAD");
+
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo, rootRunId: "run_sim_root", childRunId: "run_sim_child", parentCommit, childCommit,
+    });
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_sim_child.addedFiles,
+      ["src-child.js", "test/bbb-replacement.test.js"],
+      "开头相同但内容不同的新测试是 A（新增），不是改名");
+    const consults = [
+      consultOf("c_sim", "run_sim_root", [seat("sol", "FIX_FIRST", "2026-11-01T12:00:00.000Z"), seat("kimi", "PASS", "2026-11-01T12:00:00.000Z")]),
+    ];
+    const { lineages } = buildLineages({ runs, consults });
+    assert.deepEqual(lineages[0].forcedRounds.map((r) => r.newTestFiles), [["test/bbb-replacement.test.js"]],
+      "相似改名不算少算一条新增测试");
   } finally { cleanupDir(dir); }
 });
 

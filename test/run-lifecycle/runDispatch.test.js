@@ -1226,3 +1226,35 @@ test("第 163 批：sessionReuseDisabled 显式关掉席位自己的 lead_worksp
     assert.equal(existsSync(join(runDir, ".session-reuse")), false);
   } finally { cleanupDir(dir); }
 });
+
+test("第 260 批：受理结果带 scorecard.rules.requireCommands × backend 的提示（与 registry validate 同一条判定）；声明产出退出码的车道没有提示", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dispatch-260-advisory-"));
+  try {
+    const registryPath = makeRegistry(dir, {
+      // antigravity-cli 如实声明 reportsCommandExitCode=false（按类能力判定，不按名字分支）。
+      warn_lane: { id: "warn_lane", backend: "antigravity-cli", cwd: dir, scorecard: { rules: { requireCommands: ["npm test"] } } },
+      // claude-code 声明 true：同一条规则能通过，不该出提示。
+      clean_lane: { id: "clean_lane", backend: "claude-code", cwd: dir, scorecard: { rules: { requireCommands: ["npm test"] } } },
+    });
+    const runDir = join(dir, "runs");
+    const { fakeSpawn } = makeFakeSpawn();
+    const warned = await dispatchRun({
+      agentId: "warn_lane", prompt: "x", registryPath, runDir, spawnFn: fakeSpawn,
+    });
+    assert.equal(warned.accepted, true, "只提示、不拒绝：派发照常受理");
+    assert.equal(typeof warned.scorecardAdvisory, "string");
+    assert.match(warned.scorecardAdvisory, /antigravity-cli.*requireCommands/);
+    assert.match(warned.scorecardAdvisory, /reportsCommandExitCode/);
+    // 第 260 批续修 1：MCP 回执放不下全文，另带一句短版（同一判定、同一事实）。
+    assert.equal(typeof warned.scorecardAdvisoryShort, "string", "短版随受理结果返回（MCP 回执用）");
+    assert.ok(warned.scorecardAdvisoryShort.length < warned.scorecardAdvisory.length, "短版确实更短");
+    assert.match(warned.scorecardAdvisoryShort, /requireCommands/);
+    assert.match(warned.scorecardAdvisoryShort, /registry validate/);
+    const clean = await dispatchRun({
+      agentId: "clean_lane", prompt: "x", registryPath, runDir, spawnFn: fakeSpawn,
+    });
+    assert.equal(clean.accepted, true);
+    assert.equal(clean.scorecardAdvisory, null, "backend 声明产出退出码 → 无提示");
+    assert.equal(clean.scorecardAdvisoryShort, null);
+  } finally { cleanupDir(dir); }
+});

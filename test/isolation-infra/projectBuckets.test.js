@@ -15,7 +15,7 @@
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -300,16 +300,16 @@ test("决定 0095: 详细解析面——哈希读失败是 unreadable 不是 con
     write(bucketFile, "{\"same\":1}\n");
     write(flatFile, "{\"same\":1}\n");
     assert.deepEqual(resolveTranscriptPathDetailed(root, "run_dt"),
-      { path: bucketFile, found: true, conflict: false, unreadable: false }, "同哈希孪生 → 桶内优先");
+      { path: bucketFile, found: true, conflict: false, unreadable: false, incomplete: false }, "同哈希孪生 → 桶内优先");
     const badIo = { sha256: (p) => { if (p === flatFile) throw new Error("EBUSY"); return "x"; } };
     assert.deepEqual(resolveTranscriptPathDetailed(root, "run_dt", { io: badIo }),
-      { path: null, found: false, conflict: false, unreadable: true },
+      { path: null, found: false, conflict: false, unreadable: true, incomplete: false },
       "一份哈希读失败：没有内容不同的证据（可能瞬时），不报冲突");
     writeFileSync(flatFile, "{\"CHANGED\":true}\n", "utf8");
     assert.deepEqual(resolveTranscriptPathDetailed(root, "run_dt"),
-      { path: null, found: false, conflict: true, unreadable: false }, "内容不同 → 持久冲突");
+      { path: null, found: false, conflict: true, unreadable: false, incomplete: false }, "内容不同 → 持久冲突");
     assert.deepEqual(resolveTranscriptPathDetailed(root, "run_none"),
-      { path: join(root, "run_none.jsonl"), found: false, conflict: false, unreadable: false },
+      { path: join(root, "run_none.jsonl"), found: false, conflict: false, unreadable: false, incomplete: false },
       "未找到 → 兼容形状的平铺路径，其余信号皆 false");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -673,5 +673,39 @@ test("listTranscriptsDeep strict: 存储根读不出时抛出，不把根层平�
     assert.throws(() => listTranscriptsDeep(root, { io: deniedRoot, strict: true }), /EACCES/, "strict：根层读不出就抛出");
     // 默认模式如旧：existsSync 把关，它返回 false 就当没有根层（只枚举到桶里的）。
     assert.deepEqual(listTranscriptsDeep(root, { io: deniedRoot }).map((e) => e.name), ["run_bucket.jsonl"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// 第 260 批：桶 stat 读不出（如 EACCES）不再被静默当成"桶不存在"——读法把
+// "有桶读不了"作为事实返回（详细面 incomplete），读到的内容与普通解析面不变；
+// 依赖"读全了"才动手的调用方（独立复用槽回收）据此保留。
+test("第 260 批: 有桶 stat 读不出 → 详细解析面返回 incomplete 事实；读到的内容不变", () => {
+  const root = makeRoot("wao-pb-bucket-eacces-");
+  try {
+    write(join(root, "projects", "visible-1", "run_scan.jsonl"), "{\"a\":1}\n");
+    const lockedDir = join(root, "projects", "locked-2");
+    mkdirSync(lockedDir, { recursive: true });
+    const realStat = statSync;
+    const badIo = {
+      statSync: (p, ...rest) => {
+        if (String(p) === lockedDir) {
+          const e = new Error("EACCES: operation not permitted");
+          e.code = "EACCES";
+          throw e;
+        }
+        return realStat(p, ...rest);
+      },
+    };
+    const hit = join(root, "projects", "visible-1", "run_scan.jsonl");
+    assert.deepEqual(resolveTranscriptPathDetailed(root, "run_scan", { io: badIo }), {
+      path: hit, found: true, conflict: false, unreadable: false, incomplete: true,
+    }, "命中内容照旧，另带「有桶读不了」事实");
+    assert.equal(resolveTranscriptPath(root, "run_scan", { io: badIo }), hit, "普通解析面行为不变");
+    assert.equal(resolveTranscriptPathDetailed(root, "run_scan").incomplete, false,
+      "没有桶读不了时不出该事实");
+    // 未命中同样带事实：调用方不能把"没找到"当成全集结论。
+    assert.deepEqual(resolveTranscriptPathDetailed(root, "run_missing", { io: badIo }), {
+      path: join(root, "run_missing.jsonl"), found: false, conflict: false, unreadable: false, incomplete: true,
+    });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

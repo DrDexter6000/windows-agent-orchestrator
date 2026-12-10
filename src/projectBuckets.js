@@ -143,22 +143,35 @@ function existsOrThrow(io, p) {
   }
 }
 
-function listBucketDirs(runDir, io, { strict = false } = {}) {
+/**
+ * 桶目录枚举（内部；两个读法共用的唯一实现）。除看到的桶外，还把**stat 读不出**
+ * 的桶作为事实返回：ENOENT 是竞态删除（如实跳过），其余错误（如 EACCES）说明
+ * 这个桶可能在、只是这次看不到——读侧解析链据此把"看不全"告诉调用方（内容不变，
+ * 只是多一个事实），依赖"读全了"才动手的调用方（独立复用槽回收）据此保留。
+ * strict 保持既有 fail-closed：非 ENOENT 的 stat 失败直接抛出。
+ * @returns {{dirs: Array<{name: string, dir: string}>, unreadableBuckets: string[]}}
+ */
+function listBucketDirsDetailed(runDir, io, { strict = false } = {}) {
   const root = projectsDirFor(runDir);
-  if (!(strict ? existsOrThrow(io, root) : io.existsSync(root))) return [];
-  const out = [];
+  const dirs = [];
+  const unreadableBuckets = [];
+  if (!(strict ? existsOrThrow(io, root) : io.existsSync(root))) return { dirs, unreadableBuckets };
   for (const name of io.readdirSync(root)) {
     if (name === PROJECT_INDEX_NAME) continue;
     const p = join(root, name);
     try {
-      if (io.statSync(p).isDirectory()) out.push({ name, dir: p });
+      if (io.statSync(p).isDirectory()) dirs.push({ name, dir: p });
     } catch (error) {
-      // 竞态删除（ENOENT）如实跳过；strict 下其余 stat 失败（权限等）抛出——
-      // fail-closed 的调用方不能把读不出的桶当作不存在。
-      if (strict && error?.code !== "ENOENT") throw error;
+      if (error?.code === "ENOENT") continue; // 竞态删除：如实跳过
+      if (strict) throw error; // fail-closed 的调用方不能把读不出的桶当作不存在
+      unreadableBuckets.push(p);
     }
   }
-  return out;
+  return { dirs, unreadableBuckets };
+}
+
+function listBucketDirs(runDir, io, options) {
+  return listBucketDirsDetailed(runDir, io, options).dirs;
 }
 
 /**
@@ -629,11 +642,14 @@ function resolveTranscriptChain(runDir, runId, { cwdHint = null, io } = {}) {
     : null;
 
   // ②③ 扫描层（含平铺/hint 未命中时的兜底定位 + 全层孪生检测；决定 0100：
-  // 扫描全部桶，不因桶数截断或拒绝——查重总是完整的）。
-  const bucketHits = scanBucketHits(runDir, runId, i);
-  const all = [...new Set([hintedPath, ...bucketHits, flatExists ? flat : null].filter((p) => p !== null))];
+  // 扫描全部桶，不因桶数截断或拒绝——查重总是完整的）。有桶 stat 读不出时扫描
+  // 面不完整：命中内容照旧返回，另带 bucketScanIncomplete 事实给详细面（依赖
+  // "读全了"才动手的调用方自己决定保留）。
+  const scan = scanBucketHits(runDir, runId, i);
+  const bucketScanIncomplete = scan.unreadableBuckets.length > 0;
+  const all = [...new Set([hintedPath, ...scan.hits, flatExists ? flat : null].filter((p) => p !== null))];
   if (all.length === 1) {
-    return { path: all[0], found: true, conflict: false };
+    return { path: all[0], found: true, conflict: false, bucketScanIncomplete };
   }
   if (all.length > 1) {
     const hashes = all.map((p) => shaOfIfExists(p, i));
@@ -645,10 +661,11 @@ function resolveTranscriptChain(runDir, runId, { cwdHint = null, io } = {}) {
         conflict: false,
         unreadable: true,
         hashFailedPath: all[badIdx],
+        bucketScanIncomplete,
       };
     }
     if (new Set(hashes).size > 1) {
-      return { path: null, found: false, conflict: true, conflictPaths: all };
+      return { path: null, found: false, conflict: true, conflictPaths: all, bucketScanIncomplete };
     }
     // 全同：hint 桶 > 字典序最小桶 > 平铺。
     let picked;
@@ -659,11 +676,11 @@ function resolveTranscriptChain(runDir, runId, { cwdHint = null, io } = {}) {
       const bucketOnly = all.filter((p) => p !== flat).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       picked = bucketOnly[0] ?? flat;
     }
-    return { path: picked, found: true, conflict: false };
+    return { path: picked, found: true, conflict: false, bucketScanIncomplete };
   }
 
   // 全未命中：非 forAppend 语义里返回旧平铺路径（调用方的 ENOENT 语义兼容）。
-  return { path: flat, found: false, conflict: false };
+  return { path: flat, found: false, conflict: false, bucketScanIncomplete };
 }
 
 /**
@@ -704,12 +721,15 @@ export function resolveTranscriptPath(runDir, runId, { cwdHint = null, forAppend
 
 /**
  * 决定 0095：详细解析面——给 `runs wait --until-settled` 等待器的明确信号。
- * 返回 `{ path, found, conflict, unreadable }`（不抛具名硬错；解析层自身的
- * 意外 I/O 错误仍上抛，由调用方按不可信轮处理）：
+ * 返回 `{ path, found, conflict, unreadable, incomplete }`（不抛具名硬错；解析层
+ * 自身的意外 I/O 错误仍上抛，由调用方按不可信轮处理）：
  *   - found:false 且其余皆 false —— 未找到（path 为兼容形状的旧平铺路径，
  *     该文件不存在，读取会 ENOENT）；
  *   - unreadable:true —— 多副本里有一份哈希读失败（只当不可信轮，不当冲突）；
- *   - conflict:true —— 多副本内容不同（持久冲突，立即处理）。
+ *   - conflict:true —— 多副本内容不同（持久冲突，立即处理）；
+ *   - incomplete:true —— 枚举时有桶 stat 读不出（ENOENT 之外的错误），看到的桶
+ *     集合不完整：命中照旧返回，但"找到/没找到"都不能当作全集结论，依赖"读全了"
+ *     才动手的调用方（独立复用槽回收）据此保留、不删。
  * 既有 resolveTranscriptPath 的行为与调用方不变。
  */
 export function resolveTranscriptPathDetailed(runDir, runId, { cwdHint = null, io } = {}) {
@@ -721,6 +741,7 @@ export function resolveTranscriptPathDetailed(runDir, runId, { cwdHint = null, i
     found: d.found,
     conflict: d.conflict,
     unreadable: d.unreadable === true,
+    incomplete: d.bucketScanIncomplete === true,
   };
 }
 
@@ -730,21 +751,22 @@ function multiBucketConflict(runId, paths) {
 }
 
 // 决定 0100：扫描看全部桶（无上限）——查重必须建立在完整可见的命中集上。
+// 返回命中路径 + 这次 stat 读不出的桶（枚举不完整的事实，见 listBucketDirsDetailed）。
 function scanBucketHits(runDir, runId, io) {
-  const buckets = listBucketDirs(runDir, io);
+  const { dirs: buckets, unreadableBuckets } = listBucketDirsDetailed(runDir, io);
   const hits = [];
   for (const { dir } of buckets) {
     const p = transcriptPathFor(dir, runId);
     if (io.existsSync(p)) hits.push(p);
   }
-  return hits;
+  return { hits, unreadableBuckets };
 }
 
 /** 孪生观测（诊断/测试用；解析链自身已内建同规则）。 */
 export function findTranscriptTwin(runDir, runId, { io } = {}) {
   const i = defaultIo(io);
   const flat = transcriptPathFor(runDir, runId);
-  const bucketPaths = scanBucketHits(runDir, runId, i);
+  const bucketPaths = scanBucketHits(runDir, runId, i).hits;
   if (bucketPaths.length === 0) return null;
   const flatExists = i.existsSync(flat);
   return {

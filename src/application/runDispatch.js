@@ -44,7 +44,9 @@ import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoni
 // L4 layering SSOT (backends sits deeper than application). Used only to read
 // the declared preflightInvocation capability for the cwd gate below — the
 // same SSOT factory every dispatch-adjacent construction point shares.
-import { backendFor as defaultBackendFor } from "../backends/factory.js";
+import { backendFor as defaultBackendFor, readBackendCapabilities } from "../backends/factory.js";
+// 决定 0072：requireCommands × backend 能力判定（registry validate 与派发面同一处）。
+import { requireCommandsExitCodeWarning } from "../scorecard.js";
 
 // R7-AB: the working-directory existence early-refusal SSOT (the typed
 // DispatchCwdNotFoundError + the shared assert) lives in src/run/dispatchInputs.js
@@ -822,6 +824,14 @@ export async function dispatchRun({
   // 是已构造好的后端（与 cwd 门、谱系能力同一个实例）。
   const correctable = cwdGateBackend?.supportsInFlightCorrection === true;
 
+  // 决定 0072：受理面提示——配了 scorecard.rules.requireCommands 而 backend 类不产出
+  // 命令退出码证据（读的就是同一个 backend 实例的类声明）。与 registry validate 同一
+  // 判定、同一事实；只提示、不拒绝（null = 无提示，CLI/MCP 都按缺省处理）。
+  // 全文给 CLI stderr；短版给 MCP 受理回执（nextStep 放不下全文）。
+  const capabilitySnapshot = readBackendCapabilities(cwdGateBackend);
+  const scorecardAdvisory = requireCommandsExitCodeWarning(agent, capabilitySnapshot);
+  const scorecardAdvisoryShort = requireCommandsExitCodeWarning(agent, capabilitySnapshot, { short: true });
+
   if (!skipCredentialCheck) {
     const resolver = createEnvResolver(userEnvReader);
     const readiness = await assessWorkerReadiness({
@@ -1566,5 +1576,10 @@ export async function dispatchRun({
     // 没开成时再带闭集原因 continuableOff（非交付派发不带）。
     continuable: lineageRoot,
     ...(continuableOff !== null ? { continuableOff } : {}),
+    // 决定 0072（第 260 批）：派发面的 requireCommands × backend 提示。只提示不拒绝；
+    // null = 配置不冲突。CLI 打 stderr 用全文，MCP 回执挂既有 nextStep 用短版
+    // （都不新增回执字段）。
+    scorecardAdvisory,
+    scorecardAdvisoryShort,
   };
 }

@@ -282,22 +282,32 @@ export const RUN_DISPATCH_OUTPUT = z.object({
 // 资源提示共用既有 suffix 通道）。修正一（opus 实测 27 字符 runId：整句被压到
 // 480 以内时丢掉的是 CLI 等待半句）：**先按原样生成不带资源提示的 nextStep**
 // （合同提醒 + CLI 半句该在都在），只有整句追加资源提示后仍 ≤ 480 才追加；否则
-// 只丢资源提示。返回 advisoryIncluded 让调用方只在提示真正带出时记账。
-export function buildDispatchAcceptedNextStep({ runId, contractAdvisories, resourceAdvisory }) {
+// 只丢资源提示。第 260 批：派发面的 requireCommands × backend 提示走同一条 suffix
+// 通道（顺序：合同提醒 → 该提示 → 资源提示），放不下同样只丢提示。
+// 返回 advisoryIncluded 让调用方只在资源提示真正带出时记账。
+export function buildDispatchAcceptedNextStep({
+  runId, contractAdvisories, capabilityAdvisory = null, resourceAdvisory,
+}) {
   const contractSuffix = contractAdvisories != null
     ? " Review contractAdvisories in this receipt first; stop and re-dispatch if needed."
     : "";
-  const nextStep = buildNextStep({
+  let current = buildNextStep({
     surface: "mcp",
     situation: "dispatch_accepted",
     runId,
     suffix: contractSuffix,
   });
-  if (resourceAdvisory == null) return { nextStep, advisoryIncluded: false };
-  const withAdvisory = `${nextStep} ${resourceAdvisory}`;
+  const capability = typeof capabilityAdvisory === "string" && capabilityAdvisory.length > 0
+    ? `[wao] advisory: ${capabilityAdvisory}`
+    : null;
+  if (capability !== null && `${current} ${capability}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+    current = `${current} ${capability}`;
+  }
+  if (resourceAdvisory == null) return { nextStep: current, advisoryIncluded: false };
+  const withAdvisory = `${current} ${resourceAdvisory}`;
   return withAdvisory.length <= LEAD_ADVISORY_WIRE_MAX_LEN
     ? { nextStep: withAdvisory, advisoryIncluded: true }
-    : { nextStep, advisoryIncluded: false };
+    : { nextStep: current, advisoryIncluded: false };
 }
 
 // Dispatch spawns a worker that executes commands, modifies files, and may
@@ -922,6 +932,12 @@ export function registerRunDispatch(ctx) {
           ? buildDispatchAcceptedNextStep({
               runId: result.runId,
               contractAdvisories,
+              // 决定 0072（第 260 批续修 1）：dispatchRun 按与 registry validate 同一判定
+              // 算出的 requireCommands × backend 提示。回执用短版（同一事实，措辞更短）：
+              // 全文在真实 runId + 合同提醒下放不进 480 的 nextStep。只提示、不新增字段。
+              capabilityAdvisory: typeof result.scorecardAdvisoryShort === "string"
+                ? result.scorecardAdvisoryShort
+                : null,
               resourceAdvisory,
             })
           : null;

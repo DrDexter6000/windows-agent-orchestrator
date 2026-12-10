@@ -25,6 +25,10 @@ import { execSync } from "node:child_process";
 
 import { createWaoMcpServer } from "../../src/mcp/server.js";
 import { dispatchRun as realDispatchRun } from "../../src/application/runDispatch.js";
+// 第 260 批续修 1：MCP 回执用短版 requireCommands 提示——测试用真实判定/文案，
+// 不手写提示串。
+import { requireCommandsExitCodeWarning } from "../../src/scorecard.js";
+import { buildDispatchAcceptedNextStep } from "../../src/mcp/tools/run_dispatch.js";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
 // 第 147 批：分支帽提示的 SSOT 与采样/记账拆分（MCP 回执用例注入同一对函数）。
 import {
@@ -1744,6 +1748,73 @@ test("147-MCP-0: 直接构造的工厂缺省不采样分支帽提示（测试/�
       assert.equal(res.isError, undefined, "受理成功");
       assert.doesNotMatch(res.structuredContent.nextStep, /\[wao\] advisory/,
         "缺省采样器为 null → 回执不带提示（不向真实 %LOCALAPPDATA% 写状态）");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("第 260 批续修 1: MCP 回执带短版 requireCommands 提示——真实文案 + 27 字符 runId + 合同提醒仍放得下", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-260r1-mcp-advisory-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    // 真实判定与真实文案（registry 形状 + 该类能力声明），不手写提示串。
+    const agentShape = {
+      backend: "antigravity-cli",
+      scorecard: { rules: { requireCommands: ["npm test"] } },
+    };
+    const capabilities = { reportsCommandExitCode: false };
+    const full = requireCommandsExitCodeWarning(agentShape, capabilities);
+    const short = requireCommandsExitCodeWarning(agentShape, capabilities, { short: true });
+    assert.equal(typeof full, "string", "全文提示存在");
+    assert.equal(typeof short, "string", "短版生成函数给出真实文案");
+    assert.ok(short.length < full.length, "短版确实更短");
+    const runId = "run_20261210222441826srpmn0"; // 27 字符的真实形状
+    assert.equal(runId.length, 27);
+    const contractAdvisories = [{ code: "referenced_path_probe_miss", note: "fixture note" }];
+    const withShort = buildDispatchAcceptedNextStep({
+      runId, contractAdvisories, capabilityAdvisory: short, resourceAdvisory: null,
+    });
+    assert.ok(withShort.nextStep.includes(short), `27 字符 runId + 合同提醒下短版放得下（${withShort.nextStep.length}）`);
+    assert.ok(withShort.nextStep.length <= 480);
+    const withFull = buildDispatchAcceptedNextStep({
+      runId, contractAdvisories, capabilityAdvisory: full, resourceAdvisory: null,
+    });
+    assert.equal(withFull.nextStep.includes(full), false, "全文放不下——回执必须用短版");
+
+    // 生产里 dispatchRun 同时返回全文（CLI stderr）与短版（MCP 回执）；这里按该形状注入。
+    const server = createWaoMcpServer({
+      registryPath, runDir: join(dir, "runs"), workspaceRoot: dir,
+      dispatchRunFn: async () => ({
+        accepted: true, runId, agentId: "coder_low", state: "pending",
+        providerSessionRouting: "not_used", transcriptPath: "/x.jsonl",
+        scorecardAdvisory: full, scorecardAdvisoryShort: short,
+      }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({
+        name: "run_dispatch",
+        arguments: {
+          agentId: "coder_low",
+          prompt: "x",
+          expectedWorkspaceRoot: dir,
+          // verification 用目录形式实参 → 回执带合同提醒后缀（占掉预算的真实场景）。
+          delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test test/definitely-missing-dir/"] },
+        },
+      });
+      assert.equal(res.isError, undefined, "只提示、不拒绝：受理照常");
+      const sc = res.structuredContent;
+      assert.ok(Array.isArray(sc.contractAdvisories), "前提：本回执带合同提醒（预算被占）");
+      assert.ok(sc.nextStep.includes(short), `回执带真实短版提示: ${sc.nextStep}`);
+      assert.ok(!sc.nextStep.includes("配了 scorecard.rules.requireCommands"), "全文不进回执（放不下）");
+      assert.ok(sc.nextStep.length <= 480, `整句 ${sc.nextStep.length} ≤ 480`);
+      assert.equal("scorecardAdvisory" in sc, false, "不新增回执字段（不走 schema 变更）");
+      assert.equal("scorecardAdvisoryShort" in sc, false, "短版同样只走 nextStep");
     } finally {
       await client.close();
       await server.close();

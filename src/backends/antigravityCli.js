@@ -271,8 +271,10 @@ function grantPathFact(before, variable, tail) {
  *      与退出码作为一个整体原样拼进事实（不截断、不归一化空白：路径里的连续空格要保留）。
  *   2. **预算按实算**：每个候选都是拼好的整条事实，长度就是它的 `.length`，不做固定前缀估算。
  * 版面不够时按「描述从全到简」让位：先截/丢 stderr 尾 → 丢「派发继续」说明 → 缩短标题/提示
- * （必要时连 `antigravity-cli git sandbox grant: ` 标题都让掉，保留命令）→ 命令本体都放不下
- * 才不给命令：不写「可手动执行」，改说路径过长、按 `docs/usage/lanes.md`「git 与沙箱」手动授权。
+ * （必要时连 `antigravity-cli git sandbox grant: ` 标题都让掉）→ 退出码 → 提示 → 最后
+ * **命令本体是压轴的交付物**：它自己 ≤500 就一定给（450–459 字符的路径下命令放得下、
+ * 提示与退出码放不下）。命令本体都放不下才不给命令：不写「可手动执行」，改说路径过长、
+ * 按 `docs/usage/lanes.md`「git 与沙箱」手动授权。
  */
 function grantFailureFact(target, grant) {
   const exit = grant.exit ?? "?";
@@ -289,15 +291,23 @@ function grantFailureFact(target, grant) {
     "WAO 自动授权失败，可手动执行 ",
     "可手动执行 ",
   ];
-  for (const head of heads) {
-    const core = `${head}${command}${exitNote}`;
+  // 候选 = 拼好的整条事实（从全到简）。命令本体永远排最后且只在它自己放得下时
+  // 才成为事实——「提示」与「退出码」各自只在整条仍放得下时才留。
+  const cores = [
+    ...heads.map((head) => `${head}${command}${exitNote}`),
+    `${command}${exitNote}`, // 提示让位，退出码留住（判读要用）
+    `${heads[heads.length - 1]}${command}`, // 退出码让位，最短提示留住
+    command, // 只剩命令本身：放得下就给，绝不改说「路径过长」
+  ];
+  for (const core of cores) {
+    if (core.length > MAX_FACT_TEXT_CHARS) continue;
     const stderrRoom = MAX_FACT_TEXT_CHARS - core.length - stderrSeparator.length - continuation.length;
     if (stderrDetail !== null && stderrRoom >= MIN_GRANT_STDERR_CHARS) {
       const detail = truncateForFact(stderrDetail, Math.min(MAX_FACT_STDERR_CHARS, stderrRoom));
       return rawFact(`${core}${stderrSeparator}${detail}${continuation}`);
     }
     if (core.length + continuation.length <= MAX_FACT_TEXT_CHARS) return rawFact(`${core}${continuation}`);
-    if (core.length <= MAX_FACT_TEXT_CHARS) return rawFact(core);
+    return rawFact(core);
   }
   // 命令本体放不下：不给命令、不写「可手动执行」——说清路径过长 + 指向手册。
   const fallback = "antigravity-cli git sandbox grant: WAO 自动授权失败"

@@ -1034,7 +1034,8 @@ function cloneNamesForSlot(runDir, keyHash) {
 /**
  * 槽主运行的事实：一律取常规转录读取的结论，不另写逐份比较。
  *   - 解析走 `resolveTranscriptPathDetailed`（派发/状态查询同一入口）：多副本内容不同 = 冲突，
- *     副本哈希读不出 = 读不全，路径与桶扫描、Windows 大小写也由它统一处理；
+ *     副本哈希读不出 = 读不全，桶 stat 读不出（`incomplete`）= 枚举面看不全，
+ *     路径与桶扫描、Windows 大小写也由它统一处理；
  *   - 事实投影走 `consultRunFactsFromEvents`（会审/回收面同一份 state、停止核验、最后事件）；
  *   - 缺开头事件（绑定的 `run.started`）= 转录不完整，同样判不清。
  * @returns {Promise<{ok:true, lastTs:number|null}|{ok:false, reason:string}>}
@@ -1048,6 +1049,9 @@ async function standaloneRunVerdict({ runDir, runId, readTranscriptFn, io }) {
   }
   if (resolved.conflict) return { ok: false, reason: "twin_conflict" };
   if (resolved.unreadable) return { ok: false, reason: "transcript_unreadable" };
+  // 有桶 stat 读不出：看到的转录集合不是全集——命中可能只是一份旧副本（如旧平铺档），
+  // 仍在跑的那份可能在读不出的桶里。读不全就不判运行结束，保留槽。
+  if (resolved.incomplete) return { ok: false, reason: "transcripts_unlistable" };
   if (!resolved.found) return { ok: false, reason: "last_use_unknown" };
   let events;
   try {

@@ -57,6 +57,31 @@ export const CHECK_NAME = Object.freeze({
 export const SCORECARD_CHECK_NAMES = Object.freeze(Object.values(CHECK_NAME));
 
 /**
+ * 决定 0072 的唯一判定：配了 scorecard.rules.requireCommands、而 backend 类不产出
+ * 命令退出码证据（reportsCommandExitCode 非 true）→ 这条规则通不过。registry
+ * validate 的警告与派发面（CLI 与 MCP 回执）的提示共用这一处判定，不另写第二份。
+ *
+ * `options.short` 给 MCP 受理回执用的短版：同一判定、同一事实，只是措辞更短——
+ * 回执的 nextStep 上限 480 字符，真实 runId + 合同提醒之后只放得下这句短版；
+ * CLI 的 stderr 仍用全文。
+ *
+ * @param {object} agent — registry 条目（只读 backend/scorecard）
+ * @param {{reportsCommandExitCode?: boolean}|null} capabilities — backendCapabilitySnapshot
+ *   的产物（null = 未知 backend，按"不产出"读——与能力轴的严格 === true 纪律一致）
+ * @param {{short?: boolean}} [options] — short=true 返回回执用短版
+ * @returns {string|null} 提示文本；配置不冲突/没配 requireCommands 时 null
+ */
+export function requireCommandsExitCodeWarning(agent, capabilities, { short = false } = {}) {
+  const requireCommands = agent?.scorecard?.rules?.requireCommands;
+  if (!Array.isArray(requireCommands) || requireCommands.length === 0) return null;
+  if (capabilities?.reportsCommandExitCode === true) return null;
+  if (short) {
+    return "该车道不报命令退出码，requireCommands 规则过不了（见 wao registry validate）";
+  }
+  return `${agent.backend} 配了 scorecard.rules.requireCommands，但该 backend 类不产出命令退出码证据（reportsCommandExitCode 非 true）——命令事件不带数值退出码时评分不再推断，这条规则通不过（命令跑没跑看得到，过没过看不到）；改用 requireAcceptance 由独立脚本验收，或把 mode 设为 "warn"`;
+}
+
+/**
  * TD-153 构造端不变式：每个 emitted check.name 必须 ∈ SCORECARD_CHECK_NAMES 且不重复。
  * checkScorecard 唯一 return 前调用；导出仅供测试直接钉 throw 语义。
  * @param {ScorecardCheck[]} checks

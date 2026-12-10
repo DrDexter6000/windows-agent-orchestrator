@@ -881,6 +881,50 @@ test("授权失败事实（路径约 425 字符的边界）：命令能完整放
   }
 });
 
+test("授权失败事实（路径约 450 / 459 字符）：命令放得下就给命令，提示与退出码只在放得下时附", async (t) => {
+  // 命令本体 = `icacls "<target>" /grant "<SDDL>"`：目标路径 + 41 字符。450–459 字符的
+  // 路径下命令本体仍 ≤500（450→491、459→500），但「可手动执行」提示 + 退出码不再放得下。
+  // 旧实现的首个候选强制带提示与退出码，整条超限后直接报「路径过长」、连命令都不给。
+  for (const { dirLen, targetLen } of [{ dirLen: 433, targetLen: 450 }, { dirLen: 442, targetLen: 459 }]) {
+    const long = makeLongDirPath(dirLen);
+    if (long === null) {
+      t.skip("这台机器不支持超长（>260 字符）路径：跳过超长路径用例");
+      return;
+    }
+    try {
+      const layout = makeLinkedWorktree({ parentDir: long.dir });
+      const target = realIcaclsPath(layout.repoGit);
+      assert.equal(target.length, targetLen, `夹具：目标路径 ${targetLen} 字符`);
+      const command = `icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`;
+      assert.ok(command.length <= 500, `夹具：命令本体 ${command.length} ≤ 500`);
+      const execFileFn = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. " } });
+      const { events } = await runStream(
+        baseAgent({ cwd: layout.workspace }),
+        { prompt: "x" },
+        minimalLinesFor(layout.workspace),
+        { backend: makeBackend({ execFileFn }) },
+      );
+      const text = systemFacts(events)[0].parts[0].text;
+      assert.ok(text.length <= 500, `整条 ≤500（实际 ${text.length}）`);
+      assert.ok(text.includes(command), "放得下完整命令就给命令（路径原样、可直接复制执行）");
+      assert.ok(!text.includes("路径过长"), "不报路径过长（命令确实放下了）");
+      assert.ok(!text.includes("…<truncated>"), "命令里的路径不截断");
+      if (command.length + "（icacls exit 5）".length <= 500) {
+        assert.match(text, /exit 5/, "退出码放得下才附");
+      } else {
+        assert.ok(!text.includes("exit 5"), `退出码放不下就不附（命令 ${command.length}）`);
+      }
+      if (command.length + "可手动执行 ".length <= 500) {
+        assert.ok(text.startsWith("可手动执行 "), "提示放得下就留");
+      } else {
+        assert.equal(text, command, "提示也放不下：事实里只剩命令本身");
+      }
+    } finally {
+      long.cleanup();
+    }
+  }
+});
+
 test("授权命令原样写进事实：路径里的连续空格不被归一化（复制后指对路径）", async () => {
   // 路径里带连续两个空格：任何空白归一化都会把它压成一个，命令就指到别的路径上。
   const parent = mkdtempSync(join(tmpdir(), "wao-agy  spaced-"));

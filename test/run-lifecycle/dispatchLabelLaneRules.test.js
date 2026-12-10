@@ -193,6 +193,50 @@ test("156 修正一 CLI stderr：取 laneRules 那一跳抛错 → 共享降级�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("第 260 批: CLI 派发面给出 requireCommands × backend 提示（前台/后台同一句），只提示不拒绝", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-260-cli-advisory-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      agents: {
+        // antigravity-cli 如实声明 reportsCommandExitCode=false：这条规则通不过。
+        warn_lane: {
+          backend: "antigravity-cli", cwd: dir,
+          scorecard: { rules: { requireCommands: ["npm test"] } },
+        },
+      },
+    }), "utf8");
+
+    // 前台：stderr 一行同形 advisory（[wao] 前缀），派发照常完成。
+    const capture = { spawned: 0 };
+    const cfg = baseConfig(dir, registryPath, { backendFor: () => fakeBackendFactory(capture) });
+    const { stderr } = await withCapturedConsole(async () => {
+      await runCommand(["warn_lane", "--prompt", "t"], cfg);
+    });
+    const lines = stderr.filter((l) => l.includes("requireCommands"));
+    assert.equal(lines.length, 1, "恰一行提示（只提示、不拒绝）");
+    assert.ok(lines[0].startsWith("[wao] advisory: "), "形制同其它派发 advisory");
+    assert.match(lines[0], /reportsCommandExitCode/);
+    assert.equal(capture.spawned, 1, "派发照常进行");
+
+    // 后台：dispatchRun 结果里的同一句进 stderr；JSON 回执键集不变。
+    const bgCfg = baseConfig(dir, registryPath, {
+      dispatchRunFn: async () => ({
+        accepted: true, runId: "run_260_cli_bg", agentId: "warn_lane", transcriptPath: "/x.jsonl",
+        scorecardAdvisory: "warn_lane 配了 scorecard.rules.requireCommands（backends 无退出码证据）",
+      }),
+    });
+    const bg = await withCapturedConsole(async () => {
+      await runCommand(["warn_lane", "--background", "--prompt", "t"], bgCfg);
+    });
+    assert.ok(bg.stderr.some((l) => l.startsWith("[wao] advisory: ") && l.includes("requireCommands")),
+      "后台派发的回执同样带这句提示");
+    const parsed = JSON.parse(bg.stdout.join("\n"));
+    assert.equal("scorecardAdvisory" in parsed, false, "CLI JSON 回执键集不变（提示只走 stderr）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("156 CLI --background JSON：label + laneRules 进结果；note 末尾带命名短提示", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-bg-"));
   try {

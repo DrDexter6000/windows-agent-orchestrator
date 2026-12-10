@@ -74,6 +74,8 @@ import {
   isCanonicalCommitId,
   isPathAllowed,
   resolveDeliveryCommit,
+  validateAllowedPaths,
+  validateNewAllowedPaths,
   DeliveryError,
   VERIFICATION_TIMEOUT_MS_MIN,
   VERIFICATION_TIMEOUT_MS_MAX,
@@ -83,7 +85,7 @@ import {
   computeCandidateInventory,
   INVENTORY_PATHS_LIMIT,
 } from "./candidateInventory.js";
-import { validateProjectedPath, MAX_PATH_LENGTH } from "./deliveryReview.js";
+import { MAX_PATH_LENGTH } from "./deliveryReview.js";
 import { verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { proveProcessMissing } from "./processRecovery.js";
@@ -170,19 +172,27 @@ const REPACKAGE_VERIFICATION_OUTCOME_TYPES = new Set([
 ]);
 
 export const REPACKAGE_ALLOWED_PATHS_LIMIT = INVENTORY_PATHS_LIMIT;
-// 第 137a 批：单条 allowedPath 的长度上限。服务经 validateProjectedPath 用的
-// 就是这个数（MAX_PATH_LENGTH）；MCP schema 与 CLI `--allowed-path` 都从这里取，
+// 第 137a 批：单条 allowedPath 的长度上限。服务在共用 allowedPaths 校验之后按
+// 这个数复验（MAX_PATH_LENGTH）；MCP schema 与 CLI `--allowed-path` 都从这里取，
 // 三处同源。
 export const REPACKAGE_ALLOWED_PATH_MAX_LEN = MAX_PATH_LENGTH;
 
 /**
  * Normalize + validate a Lead-supplied allowedPaths array to a sorted, deduped,
  * forward-slash repo-relative list. Throws on any malformed entry — never
- * silently rewrites. Reuses the SSOT path validator (isValidRepoRelativePath).
+ * silently rewrites. Reuses the SAME complete validator the dispatch entry uses
+ * (`validateNewAllowedPaths`, src/delivery.js): directory entries and one
+ * trailing slash are accepted and normalized, control characters and globs
+ * (`*`/`?`) are refused; the persisted contract stays slash-free.
+ * 复验 run.started 里【持久化的】旧合同时（persisted）只用 normalize 那一半：
+ * 旧 glob 合同当时被接受，照旧可读（与 resume 同一条纪律），控制字符仍一律拒绝。
+ * 单条长度上限仍按 MCP/CLI 边界同一个 MAX_PATH_LENGTH 在服务层复验（与派发的
+ * schema 上限同数），不另写一份形状校验。
  * @param {string[]} allowedPaths
+ * @param {{persisted?: boolean}} [options]
  * @returns {string[]}
  */
-function _normalizeAllowedPaths(allowedPaths) {
+function _normalizeAllowedPaths(allowedPaths, { persisted = false } = {}) {
   if (!Array.isArray(allowedPaths) || allowedPaths.length === 0) {
     throw new RepackageRejectionError("malformed_input", "runDeliveryRepackage: allowedPaths must be a non-empty array");
   }
@@ -191,11 +201,15 @@ function _normalizeAllowedPaths(allowedPaths) {
   }
   let validated;
   try {
-    validated = allowedPaths.map((p) => validateProjectedPath(p));
+    validated = persisted ? validateAllowedPaths(allowedPaths) : validateNewAllowedPaths(allowedPaths);
   } catch (err) {
     throw new RepackageRejectionError("malformed_input", `runDeliveryRepackage: allowedPaths entry rejected (${err?.message ?? "invalid path"})`);
   }
-  return [...new Set(validated)].sort();
+  const tooLong = validated.find((p) => p.length > MAX_PATH_LENGTH);
+  if (tooLong !== undefined) {
+    throw new RepackageRejectionError("malformed_input", `runDeliveryRepackage: allowedPaths entry rejected (length ${tooLong.length} exceeds ${MAX_PATH_LENGTH})`);
+  }
+  return validated;
 }
 
 /**
@@ -206,7 +220,7 @@ function _normalizeAllowedPaths(allowedPaths) {
  */
 function _normalizeOriginalAllowedPaths(allowedPaths) {
   try {
-    return _normalizeAllowedPaths(allowedPaths);
+    return _normalizeAllowedPaths(allowedPaths, { persisted: true });
   } catch (err) {
     if (err instanceof RepackageRejectionError && err.code === "malformed_input") {
       throw new RepackageRejectionError("candidate_contract_malformed", `runDeliveryRepackage: persisted allowedPaths rejected (${err.message})`);

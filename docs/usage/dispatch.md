@@ -248,6 +248,8 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 **派发结果带 `label` 与 `laneRules`**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `ruleCount: null` 加原因。
 
+车道的 `scorecard.rules.requireCommands` 与该 backend 类的能力不符（`reportsCommandExitCode` 非 true：命令跑没跑看得到、过没过看不到）时，派发面也提示：CLI `run` 打一行 stderr（与 `registry validate` 的 ⚠ 同一句），MCP 受理回执的 `nextStep` 附同一判定的短版（事实相同、措辞更短，保证真实 runId 加合同提醒时仍放得下）；只提示、不改变受理与退出码。
+
 ### 复用型专家的路由
 
 CLI 派发复用型专家一律开新会话：前台 `run` 不走复用路由，后台用一次性 Lead 身份，总是 `first`（见[架构](../02-architecture.md) §4.10「CLI 行为」）；要接上一轮请用 MCP。

@@ -329,12 +329,18 @@ function isValidAllowedPath(p) {
  * "src/a.js"，不匹配 "src2/…"；精确文件条目语义不变）。放宽只在本写路径入口：
  * isValidAllowedPath / isValidRepoRelativePath 及读侧投影校验器保持严格，持久化
  * 契约始终是归一化后的无斜杠形状。其余非法形状（"src//"、根 "/"、"."、".."、
- * 反斜杠、绝对/盘符路径）照旧拒绝，错误消息回显调用方原始输入。
+ * 绝对/盘符路径）照旧拒绝，错误消息回显调用方原始输入。
+ *
+ * 导出（第 260 批）：派发与重新打包共用这一条 allowedPaths 校验——重新打包不再
+ * 另写一份更严的投影路径校验（目录条目 "tests" 与尾斜杠 "tests/" 两处同义）。
+ * 控制字符（C0/DEL/C1）一律拒绝（与读侧投影校验器同一口径；不因入口不同放宽）。
+ * 通配符拒绝不在本函数里（持久化合同复验要容忍旧 glob 合同），新合同的完整校验
+ * 用 validateNewAllowedPaths。
  *
  * @param {string[]} allowedPaths
  * @returns {string[]} normalized forward-slash paths
  */
-function validateAllowedPaths(allowedPaths) {
+export function validateAllowedPaths(allowedPaths) {
   if (!Array.isArray(allowedPaths) || allowedPaths.length === 0) {
     throw new DeliveryError(
       "invalid_allowed_paths",
@@ -346,7 +352,16 @@ function validateAllowedPaths(allowedPaths) {
     typeof p === "string" && p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p,
   );
   for (let i = 0; i < candidates.length; i += 1) {
-    if (!isValidAllowedPath(candidates[i])) {
+    const candidate = candidates[i];
+    // 控制字符不可见、可伪造文本行/路径解析——两个入口一律拒绝；消息不回显值。
+    // eslint-disable-next-line no-control-regex
+    if (typeof candidate === "string" && /[\x00-\x1f\x7f-\x9f]/.test(candidate)) {
+      throw new DeliveryError(
+        "invalid_allowed_paths",
+        "invalid allowedPath: control character present",
+      );
+    }
+    if (!isValidAllowedPath(candidate)) {
       throw new DeliveryError(
         "invalid_allowed_paths",
         `invalid allowedPath: ${JSON.stringify(allowedPaths[i])}`,
@@ -359,21 +374,39 @@ function validateAllowedPaths(allowedPaths) {
 }
 
 /**
+ * 新交付合同（派发/续修/CLI/重新打包）的**完整** allowedPaths 校验：归一化 +
+ * 控制字符拒绝（validateAllowedPaths）+ 通配符拒绝。派发入口与重新打包共用这一处，
+ * 不各写一份。
+ * 持久化合同的复验（resume、重新打包复验 run.started 里的旧合同）只用
+ * validateAllowedPaths：旧 glob 合同当时被接受、照旧可读（见 assertNoAllowedPathGlobs）。
+ *
+ * @param {string[]} allowedPaths
+ * @returns {string[]} normalized forward-slash paths
+ * @throws {DeliveryError} invalid_allowed_paths on any violation
+ */
+export function validateNewAllowedPaths(allowedPaths) {
+  const normalized = validateAllowedPaths(allowedPaths);
+  assertNoAllowedPathGlobs(normalized);
+  return normalized;
+}
+
+/**
  * The allowedPaths rule in one sentence, for refusals that must not echo the
  * entry (run_dispatch and its in-place precheck, 决定 0129).
  */
 export const ALLOWED_PATHS_RULE_TEXT =
   "each allowedPaths entry is a repo-relative file or directory path - no absolute or rooted path, no empty, "
-  + "'.' or '..' segment, no NUL, no glob (* ?); a directory allows everything under it: write tests, not tests/**";
+  + "'.' or '..' segment, no NUL or other control character, no glob (* ?); a directory allows everything under it: write tests, not tests/**";
 
 /**
  * allowedPaths entries match literally (isPathAllowed below), so a glob such as
  * "tests/**" matches nothing. A new delivery request refuses * and ?
- * (prepareDeliveryRequest: dispatch, contract check, CLI run, continuation).
- * Persisted contracts are not re-checked (resume, packaging, repackage), so a
- * run dispatched with a glob before this rule carries on as before; its glob
- * entry never covered anything. "[" stays legal: it is a real file-name
- * character ("app/[id]/page.tsx").
+ * (validateNewAllowedPaths: dispatch, contract check, CLI run, continuation,
+ * and the Lead-supplied new scope of a repackage). Persisted contracts are not
+ * re-checked (resume, packaging, repackage revalidation), so a run dispatched
+ * with a glob before this rule carries on as before; its glob entry never
+ * covered anything. "[" stays legal: it is a real file-name character
+ * ("app/[id]/page.tsx").
  * @param {string[]} paths - entries already accepted by validateAllowedPaths
  * @throws {DeliveryError} invalid_allowed_paths on the first glob entry
  */
@@ -1623,9 +1656,10 @@ export function prepareDeliveryRequest(delivery, { persisted = false } = {}) {
     );
   }
 
-  // allowedPaths — reuse the same SSOT validator
-  const allowedPaths = validateAllowedPaths(delivery.allowedPaths);
-  if (!persisted) assertNoAllowedPathGlobs(allowedPaths);
+  // allowedPaths — reuse the same SSOT validator; new requests also refuse globs.
+  const allowedPaths = persisted
+    ? validateAllowedPaths(delivery.allowedPaths)
+    : validateNewAllowedPaths(delivery.allowedPaths);
 
   // verification — same trim-aware check as validateInput
   const hasCommands =

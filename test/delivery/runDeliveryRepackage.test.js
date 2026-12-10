@@ -41,7 +41,7 @@ import {
   REPACKAGE_REJECTION_CODES,
   classifyRepackageRejection,
 } from "../../src/application/runDeliveryRepackage.js";
-import { resolveDeliveryCommit, DeliveryError } from "../../src/delivery.js";
+import { resolveDeliveryCommit, DeliveryError, prepareDeliveryRequest } from "../../src/delivery.js";
 import { verifyDelivery } from "../../src/deliveryVerification.js";
 import { computeCandidateInventory } from "../../src/application/candidateInventory.js";
 import { getRunDelivery, getRunDeliveryReadiness } from "../../src/application/runDelivery.js";
@@ -737,6 +737,73 @@ test("M12-1S2-OK: repackage succeeds, records provenance, run_delivery reviewabl
     await cleanupDir(repo);
     await cleanupDir(runDir);
   }
+});
+
+test("第 260 批: 重新打包与派发同一条 allowedPaths 校验——目录条目与尾斜杠写法都接受", async () => {
+  for (const { dirEntry, expected } of [
+    { dirEntry: "tests", expected: ["root.txt", "src", "tests"] },
+    { dirEntry: "tests/", expected: ["root.txt", "src", "tests"] },
+    // 反斜杠写法与派发一致：归一到正斜杠后照常接受（精确文件条目）。
+    { dirEntry: "tests\\added.test.js", expected: ["root.txt", "src", "tests/added.test.js"] },
+  ]) {
+    const { repo, runDir, worktreePath } = await setupDisallowedScenario();
+    try {
+      await mkdir(join(worktreePath, "tests"), { recursive: true });
+      await writeFile(join(worktreePath, "tests", "added.test.js"), "test\n");
+      const result = await runDeliveryRepackage({
+        runId: RUN_ID,
+        runDir,
+        // 与派发同一形状：目录条目 + 尾斜杠 + 反斜杠归一化。
+        allowedPaths: ["src", "root.txt", dirEntry],
+        authorizedWorkspaceRoot: repo,
+        resolveDeliveryCommitFn: resolveDeliveryCommit,
+        verifyDeliveryFn: passedVerifier,
+        computeInventoryFn: computeCandidateInventory,
+      });
+      assert.equal(result.created, true, `写法 ${JSON.stringify(dirEntry)} 照常受理`);
+      const events = await readEvents(runDir);
+      const provenance = events.find((e) => e.type === "run.delivery_repackaged");
+      assert.deepEqual(provenance.approvedAllowedPaths, expected,
+        "持久化合同是归一化后的正斜杠形状");
+    } finally {
+      await cleanupDir(repo);
+      await cleanupDir(runDir);
+    }
+  }
+});
+
+test("第 260 批续修 1: 重新打包用派发入口的完整校验——通配符与控制字符都拒，且零副作用", async () => {
+  const barred = [
+    "tests/**", // 通配符（派发入口也拒）
+    "tests/a?.test.js", // ? 通配符
+    "tests/bad\u007f.test.js", // DEL 控制字符
+  ];
+  for (const entry of barred) {
+    const { repo, runDir } = await setupDisallowedScenario();
+    try {
+      await assert.rejects(() => runDeliveryRepackage({
+        runId: RUN_ID,
+        runDir,
+        allowedPaths: ["src", "root.txt", entry],
+        authorizedWorkspaceRoot: repo,
+        resolveDeliveryCommitFn: resolveDeliveryCommit,
+        verifyDeliveryFn: passedVerifier,
+        computeInventoryFn: computeCandidateInventory,
+      }), (err) => err instanceof RepackageRejectionError && err.code === "malformed_input",
+      `条目 ${JSON.stringify(entry)} 必须拒绝`);
+      const events = await readEvents(runDir);
+      assert.equal(events.filter((e) => e.type === "run.delivery_created").length, 0,
+        "拒绝发生在任何打包副作用之前");
+    } finally {
+      await cleanupDir(repo);
+      await cleanupDir(runDir);
+    }
+  }
+  // 派发入口同一条完整校验：DEL 也在合同校验里被拒（两侧一致，不是只在一侧拦）。
+  assert.throws(
+    () => prepareDeliveryRequest({ allowedPaths: ["src", "bad\u007f.js"], verificationUnavailableReason: "x" }),
+    (err) => err instanceof DeliveryError && (err.deliveryCode ?? err.code) === "invalid_allowed_paths",
+  );
 });
 
 test("M12-1S2-OK-REAL: real verifier kernel classifies a passing command as passed", async () => {

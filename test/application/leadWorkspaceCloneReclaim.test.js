@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -894,6 +894,46 @@ test("LWS-256-10: 克隆目录读不出（clone_unreadable）与运行存储枚�
     assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item, now: () => now, io: badIo }),
       { outcome: "skipped", reason: "transcripts_unlistable" });
     assert.equal(existsSync(slotPathOf(runDir, keyHash)), true);
+  } finally {
+    rm(runDir);
+  }
+});
+
+test("第 260 批: 某个项目桶 stat 读不出（EACCES）⇒ 常规读取看不全，在跑那单不被当成已结束——保留槽", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lws-260-bucket-"));
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LWS_DAY - 60_000).toISOString();
+    const runId = "run_lws_260_live";
+    const keyHash = await writeSlotEntry(runDir, { runId, updatedAt: now - 2 * LWS_DAY });
+    // 旧平铺档：一份早已结束、停止已核验的副本（读法在桶读不全时会只看到它）。
+    writeRunTranscript(runDir, { runId, cwd: "D:/proj", ts: oldTs });
+    // 真正在跑的那份在项目桶里（桶 stat 这次读不出）；桶里是非终态。
+    const bucketDir = join(runDir, "projects", "proj-live-12345678");
+    mkdirSync(bucketDir, { recursive: true });
+    writeFileSync(join(bucketDir, `${runId}.jsonl`), [
+      { type: "run.started", runId, backend: "claude-code", cwd: "D:/proj", ts: oldTs },
+      { type: "session.created", runId, backend: "claude-code", backendSessionId: "native-live", ts: oldTs },
+      { type: "run.state_change", runId, to: "running", reason: "seed", ts: oldTs },
+    ].map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
+
+    const realStat = statSync;
+    const badIo = {
+      statSync: (p, ...rest) => {
+        if (String(p) === bucketDir) {
+          const e = new Error("EACCES: operation not permitted");
+          e.code = "EACCES";
+          throw e;
+        }
+        return realStat(p, ...rest);
+      },
+    };
+    const planned = await planStandaloneSlotReclaim({ runDir, now: () => now, io: badIo });
+    assert.deepEqual(planned.items.map((i) => [i.action, i.reason]), [["keep", "transcripts_unlistable"]],
+      "桶读不出=常规读取看不全：不按旧平铺副本判成可回收");
+    assert.deepEqual(await applyStandaloneSlotReclaim({ runDir, item: planned.items[0], now: () => now, io: badIo }),
+      { outcome: "skipped", reason: "transcripts_unlistable" });
+    assert.equal(existsSync(slotPathOf(runDir, keyHash)), true, "仍在跑那单的槽保留");
   } finally {
     rm(runDir);
   }

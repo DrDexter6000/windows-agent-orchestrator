@@ -59,7 +59,9 @@ import { COMMAND_NAMES, RUN_USAGE_TEXT } from "../cliHelp.js";
 import { dispatchRun, DeliveryCwdRequiredError, CONTINUABLE_OFF_FOREGROUND, assertValidModelOverride, assertValidReasoningOverride } from "../application/runDispatch.js";
 // M12-7/0114：CLI background continuable 与 MCP 同一能力门——共享工厂构造的
 // backend 实例用于 supportsSessionReuse 判定（构造零副作用）。
-import { backendFor as factoryBackendFor } from "../backends/factory.js";
+import { backendFor as factoryBackendFor, backendCapabilitySnapshot } from "../backends/factory.js";
+// 决定 0072（第 260 批）：requireCommands × backend 提示与 registry validate 同一处判定。
+import { requireCommandsExitCodeWarning } from "../scorecard.js";
 // ADR 0035 S3: dispatch-startup advisory line renderer (repo resource counts;
 // fail-open — any git failure/timeout omits the line entirely).
 import { renderDispatchResourceAdvisory } from "../dispatchResourceAdvisory.js";
@@ -290,6 +292,11 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       note: `not forked: transcript already terminal (${result.terminalState}); wait to settlement: \`wao runs wait ${result.runId} --until-settled\`; exit 6 is a reminder — continue with its re-arm command`,
     }, null, 2));
     return;
+  }
+  // 决定 0072（第 260 批）：受理回执的 requireCommands × backend 提示。与 registry
+  // validate 同一判定/同一文案；只提示、不拒绝——stderr 一行，不改 JSON 与退出码。
+  if (typeof result.scorecardAdvisory === "string" && result.scorecardAdvisory.length > 0) {
+    console.error(`[wao] advisory: ${result.scorecardAdvisory}`);
   }
   // 第 156 批修正一（TD-384）：label 只构造一次，JSON 字段与 note 末尾的命名
   // 提示共用；抛错/越界值按缺省（字段省略、提示不加），脱敏链与 Owner 看板同源。
@@ -680,6 +687,15 @@ export async function runCommand(args, config) {
   // result instead, so its output stays machine-parseable. A model-only
   // override keeps the historical single-line form byte-identical.
   const format = options.format ?? "text";
+  // 决定 0072（第 260 批）：派发面提示——所选车道配了 scorecard.rules.requireCommands
+  // 而 backend 类不产出命令退出码证据。与 registry validate 同一判定/同一文案；stderr
+  // 一行 advisory（同其它派发提示：只提示、不拒绝、不改退出码；构造失败静默省略）。
+  try {
+    const requireCommandsWarning = requireCommandsExitCodeWarning(run.agent, backendCapabilitySnapshot(run.agent));
+    if (requireCommandsWarning) console.error(`[wao] advisory: ${requireCommandsWarning}`);
+  } catch {
+    // advisory 纪律：提示面任何失败都不影响已启动的派发。
+  }
   if ((options.model !== undefined || options.reasoning !== undefined) && format !== "json") {
     const parts = [];
     if (options.model !== undefined) parts.push(`model: ${JSON.stringify(run.agent.model)}`);

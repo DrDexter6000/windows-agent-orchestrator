@@ -65,14 +65,16 @@
 //     read rejects (half-written tail / corrupt line): read as far as it parses;
 //   - gitChildEnv (src/delivery.js) + a FIXED read-only git invocation between
 //     the parent and child delivery commits — `--no-optional-locks`,
-//     `-c core.quotePath=false`, `--name-status -z` (NUL split), `--no-renames`
-//     and GIT_NO_LAZY_FETCH=1, so the result never depends on the local git
-//     config, never quotes non-ASCII paths, never fetches missing objects and
-//     never writes the target repository. Only status A counts as "new test
-//     file"; a pure rename (same blob, new path) is recognised from the A/D pair
-//     and does not count; modified/deleted paths do not count. When the objects
-//     needed for the comparison are missing the round is left null and the
-//     lineage is listed as "无法比较" instead of guessed;
+//     `-c core.quotePath=false`, `--find-renames=100%`, `--name-status -z` (NUL
+//     split) and GIT_NO_LAZY_FETCH=1, so the result never depends on the local
+//     git config, never quotes non-ASCII paths, never fetches missing objects
+//     and never writes the target repository. Only status A counts as "new test
+//     file"; only a content-identical rename is an R entry (exact matching, not
+//     affected by the local diff.renameLimit), so a delete-plus-similar-add in
+//     the same round stays D+A and still counts as an addition. Modified/deleted
+//     paths do not count. When the objects needed for the comparison are missing
+//     the round is left null and the lineage is listed as "无法比较" instead of
+//     guessed;
 //   - the consult record collection below — consult records, the --reviewed-run
 //     binding, each seat's verdict and its terminal time.
 //
@@ -947,7 +949,8 @@ export function buildLineages({ runs, consults }) {
  *
  * 只数已收口、谱系关系完整且转录读全的谱系（归属车道取根运行的车道）。
  * unsettledLineages 里含"未结束轮次"与"转录读不全"两类（后者另在渲染层单列，
- * 便于区分原因）；父边没证据的谱系不进这两个计数。
+ * 便于区分原因）。父边没证据的谱系不进车道桶；其中转录也读不全的仍先计入
+ * 未收口（关系读不全另单列），避免它从两个口径里一起消失。
  * 每个计数桶：
  * lineages（谱系）、accepted（最终收下）、rootWithDelivery / firstRoundLanded
  * （一次落地：分母只算根轮有交付记录的）、rootWithComparableVerification /
@@ -973,7 +976,13 @@ export function summarizeCodeLineages(lineages) {
   let settled = 0;
   let unsettled = 0;
   for (const lineage of lineages ?? []) {
-    if (!lineage || lineage.relationIncomplete) continue; // 父边没证据的单独计数
+    if (!lineage) continue;
+    // 关系读不全的谱系不进车道桶；但转录读不全的**先计入未收口**，再在跳过面
+    // 单列"关系读不全"——否则两处都不算，这种谱系就从两个口径里一起消失了。
+    if (lineage.relationIncomplete) {
+      if (lineage.transcriptIncomplete) unsettled += 1;
+      continue;
+    }
     if (!lineage.settled) {
       // 未结束的轮次与"转录读不全"都算未收口（转录读不全另有单列，便于区分原因）。
       unsettled += 1;
@@ -1267,7 +1276,8 @@ function gitRead({ cwd, args }) {
 
 /**
  * 解析 `git diff --name-status -z` 的 NUL 分隔输出（路径原样，不转义、不去引号）。
- * --no-renames 下不会出现 R/C；真出现了就把它的两个路径一起跳过（不猜）。
+ * 逐条按 git 的状态判：A 才是新增；改名检测开着时 R 条目带两个路径（旧、新），
+ * 整条跳过——改名不是新增（C 同理，不猜）。
  */
 function parseNameStatusZ(out) {
   const fields = out.split("\0");
@@ -1286,28 +1296,17 @@ function parseNameStatusZ(out) {
   return entries;
 }
 
-/** 一个提交的 路径 → blob id（纯改名按内容相同认出来用）。 */
-function readTreeBlobs({ cwd, commit }) {
-  const out = gitRead({ cwd, args: ["ls-tree", "-r", "-z", "--full-tree", commit] });
-  const blobs = new Map();
-  for (const entry of out.split("\0")) {
-    if (entry.length === 0) continue;
-    const tab = entry.indexOf("\t");
-    if (tab < 0) continue;
-    const meta = entry.slice(0, tab).split(" ");
-    if (meta.length < 3 || meta[1] !== "blob") continue;
-    blobs.set(entry.slice(tab + 1), meta[2]);
-  }
-  return blobs;
-}
-
 /**
  * 两个交付提交之间真正新增（git 状态 A）的文件（只读）。调用形状固定、与本机 git
- * 配置无关：--no-optional-locks、-c core.quotePath=false、--no-renames、-z（NUL 切分），
- * 并设 GIT_NO_LAZY_FETCH=1——部分克隆也不会按需取对象、不往目标仓库写 .pack。
- * --no-renames 让清单形状不随 diff.renames 配置变；纯改名（内容不动）在 A/D 里各出现
- * 一次，按 blob 相同认出来、不算新增。比较所需对象缺失（读不出）返回 null——调用方
- * 把那轮标"无法比较"，不报错、不取对象。
+ * 配置无关：--no-optional-locks、-c core.quotePath=false、--find-renames=100%、-z
+ * （NUL 切分），并设 GIT_NO_LAZY_FETCH=1——部分克隆也不会按需取对象、不往目标仓库
+ * 写 .pack。
+ * **只认内容完全相同的改名**（100% 阈值）：这类改名走 git 的精确（内容哈希）配对，
+ * 实测不受本机 diff.renameLimit 影响（本机 git 2.50.1，上限压到 1 与默认结果一致），
+ * 也不看相似度——"删一个旧测试、加一个开头相同的新测试"不会被当成改名少算，
+ * 它仍是 D+A、新增照算。显式阈值让清单形状不随 diff.renames 配置变；R 条目不算
+ * 新增，只有 A 算。比较所需对象缺失（读不出）返回 null——调用方把那轮标"无法比较"，
+ * 不报错、不取对象。
  *
  * @param {{cwd: string, fromCommit: string, toCommit: string}} input
  * @returns {string[]|null}
@@ -1316,17 +1315,9 @@ function gitAddedFiles({ cwd, fromCommit, toCommit }) {
   if (typeof cwd !== "string" || cwd.length === 0) return null;
   try {
     const entries = parseNameStatusZ(
-      gitRead({ cwd, args: ["diff", "--no-renames", "--name-status", "-z", fromCommit, toCommit] }),
+      gitRead({ cwd, args: ["diff", "--find-renames=100%", "--name-status", "-z", fromCommit, toCommit] }),
     );
-    const added = entries.filter((entry) => entry.status === "A").map((entry) => entry.path);
-    if (added.length === 0) return [];
-    const deleted = entries.filter((entry) => entry.status === "D").map((entry) => entry.path);
-    if (deleted.length === 0) return added;
-    // 纯改名：新增路径的内容与某个被删路径相同 → 不算新增（不依赖 diff.renames 配置）。
-    const childBlobs = readTreeBlobs({ cwd, commit: toCommit });
-    const parentBlobs = readTreeBlobs({ cwd, commit: fromCommit });
-    const deletedBlobs = new Set(deleted.map((path) => parentBlobs.get(path)).filter((blob) => typeof blob === "string"));
-    return added.filter((path) => !deletedBlobs.has(childBlobs.get(path)));
+    return entries.filter((entry) => entry.status === "A").map((entry) => entry.path);
   } catch {
     return null;
   }
