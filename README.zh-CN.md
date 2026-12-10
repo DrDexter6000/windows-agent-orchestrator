@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
+[![version](https://img.shields.io/badge/version-v0.16.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-10-v0.16.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -83,22 +83,22 @@ timeline
   2026-08 : v0.1.0
   2026-10 : 7 个版本，v0.2.0 → v0.7.0
   2026-11 : 8 个版本，v0.8.0 → v0.13.0
-  2026-12 : 已发 4 个版本，v0.14.0 → v0.15.2
+  2026-12 : 已发 5 个版本，v0.14.0 → v0.16.0
 ```
 
-到 v0.15.2 为止：
+到 v0.16.0 为止：
 
-- 约 230 个开发批次，每批都是任务书 → worker 交付 → 跨家族会审 → Windows 上跑全量测试 →
+- 约 250 个开发批次，每批都是任务书 → worker 交付 → 跨家族会审 → Windows 上跑全量测试 →
   主控拍板，全部用 WAO 自己派发
 - 400 多个测试文件；代码落地前都在 Windows 上跑一遍全量
-- 一路登记了 400 多条技术债：约 330 条已还清，约 80 条还开着
+- 一路登记了 430 多条技术债：约 330 条已还清，约 100 条还开着
 
-## v0.15.2 新增（2026-12-06）
+## v0.16.0 新增（2026-12-10）
 
-- **按需看额度**——`wao lanes --quota` 显示 codex 车道剩多少额度、什么时候重置。
-- **Node 24**——Node 22 和 Node 24（≥24.23.0）都支持。
-- **认证更严**——评 `certified` 要求每项必需检查都通过，而且能力证据对得上。
-- 完整变更：[`docs/changelog-2026-12-06-v0.15.2.md`](docs/changelog-2026-12-06-v0.15.2.md)。
+- **四条新车道**——`minimax`（MiniMax Code CLI）与 `carbon` / `neon` / `hydrogen`（Google Antigravity CLI，命令跑在系统沙箱里）。
+- **Owner 看板 v3**——窄屏优先，三页（现在 / 全景 / 历史），一个任务一行，链接可长期存书签。
+- **采纳后还能续接**——已采纳的交付可以继续续接；工作树与会话由 `wao worktree reclaim` 回收。
+- 升级须知与完整变更：[`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md)。
 
 ## 快速开始
 

@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.15.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-06-v0.15.2.md)
+[![version](https://img.shields.io/badge/version-v0.16.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-10-v0.16.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -90,22 +90,22 @@ timeline
   2026-08 : v0.1.0
   2026-10 : 7 releases, v0.2.0 → v0.7.0
   2026-11 : 8 releases, v0.8.0 → v0.13.0
-  2026-12 : 4 releases so far, v0.14.0 → v0.15.2
+  2026-12 : 5 releases so far, v0.14.0 → v0.16.0
 ```
 
-Since then (as of v0.15.2):
+Since then (as of v0.16.0):
 
-- about 230 development batches, each one a task brief, a worker delivery, a cross-family
+- about 250 development batches, each one a task brief, a worker delivery, a cross-family
   review, a full test run on Windows and a Lead decision, all dispatched through WAO itself
 - 400+ test files; the full suite runs on Windows before code lands
-- more than 400 technical-debt items logged along the way: about 330 closed, about 80 still open
+- more than 430 technical-debt items logged along the way: about 330 closed, about 100 still open
 
-## What's new in v0.15.2 (2026-12-06)
+## What's new in v0.16.0 (2026-12-10)
 
-- **Quota on request** — `wao lanes --quota` shows the codex lanes' remaining quota and reset times.
-- **Node 24** — Node 22 and Node 24 (≥24.23.0) are both supported.
-- **Stricter certification** — `certified` now needs every required check passed with matching capability evidence.
-- Full changelog: [`docs/changelog-2026-12-06-v0.15.2.md`](docs/changelog-2026-12-06-v0.15.2.md).
+- **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, commands run in the OS sandbox).
+- **Owner dashboard v3** — narrow-screen first, three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
+- **Continue after accept** — an accepted delivery can still be continued; worktrees and sessions are released by `wao worktree reclaim`.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md).
 
 ## Quick start
 
