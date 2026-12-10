@@ -463,6 +463,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
     "./application/ownerWorkerActivity.js", // 141c: the Owner activity projection (/api/worker/activity + /api/worker/event)
     "./application/ownerWorkerDetail.js", // 141a: the single-worker detail DTO
     "./application/ownerWorkerStream.js", // 144: the Activity event stream (/api/worker/stream)
+    "./application/verificationGateView.js", // 255: read-only gate fact for the "verification queued" row state
     "./delivery.js", // isValidRunId (145a: the retired composition service used to re-export it)
     "./projectBuckets.js", // 140c: the project slug shape
     "node:crypto",
