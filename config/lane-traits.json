@@ -656,7 +656,7 @@
           "n": 99,
           "score": { "hits": 60, "total": 99, "label": "与 Lead 终裁一致" },
           "evidence": "同题横评（2026-12-10，MiniMax-M4 max，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "引文 3 处非逐字；两题各用 11 分钟以上；同题 neon、hydrogen 71/99，carbon 69/99"
+          "note": "引文 3 处非逐字，超长 1 处；两题各用 11 分钟以上；同题 neon、hydrogen 71/99，carbon 69/99"
         },
         "code": {
           "stars": 3,
@@ -664,7 +664,7 @@
           "n": 2,
           "score": { "hits": 27, "total": 28, "label": "隐藏测试通过" },
           "evidence": "同题横评（2026-12-10，MiniMax-M4 max，2 个实现题×1 轮，按隐藏测试判分）",
-          "note": "全过 1/2（C2 挂 DEC-15，多条车道都挂过）；两题各约 13 分钟，同题最快之一；样本少"
+          "note": "全过 1/2（C2 挂 DEC-15，多条车道都挂过）；两题各约 13 分钟，同题第二快；样本少"
         },
         "review": {
           "stars": 2,
@@ -672,7 +672,7 @@
           "n": 5,
           "score": { "hits": 3, "total": 8, "label": "关键缺陷找到" },
           "evidence": "同题横评（2026-12-10，MiniMax-M4 max，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "判先修 2/5，偏松：V1、V4 找到关键缺陷却判通过"
+          "note": "判先修 2/5，偏松：V1、V4 找到关键缺陷却判通过；V3 判先修的理由不在答案键上"
         },
         "design": {
           "stars": null,
@@ -689,7 +689,7 @@
         "visual": {
           "stars": 5,
           "basis": "owner",
-          "note": "Owner 12-10：多模态视觉理解与前端审美不低于 opus"
+          "note": "前端审美与多模态视觉理解不低于 opus（Owner）"
         }
       },
       "ratedAgainst": {
