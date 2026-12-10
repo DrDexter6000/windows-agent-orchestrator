@@ -364,8 +364,13 @@ test("P2 data never goes through the table: no placeholder for run numbers, hash
 test("P3 A6: the interface says Starting / 启动中, never queued", () => {
   assert.equal(i18n.t("en", "ov.starting", { n: 2 }), "2 starting");
   assert.equal(i18n.t("zh", "ov.starting", { n: 2 }), "2 个启动中");
-  assert.ok(!/queue/i.test(JSON.stringify(i18n.STRINGS.en)), "no 'queue' in English");
-  assert.ok(!JSON.stringify(i18n.STRINGS.zh).includes("排队"), "no 排队 in Chinese");
+  // A run state is never "queued" (queued ≠ spawned ≠ started). The ONE exception (255) is not a run
+  // state: it says the delivery's verification waits behind the machine test gate — an observed fact.
+  const QUEUE_WORD_ALLOWED = new Set(["wk.delivery.verifyQueued"]);
+  const wordsOf = (lang) => Object.fromEntries(Object.entries(i18n.STRINGS[lang]).filter(([key]) => !QUEUE_WORD_ALLOWED.has(key)));
+  assert.ok(!/queue/i.test(JSON.stringify(wordsOf("en"))), "no 'queue' in English outside the gate fact");
+  assert.ok(!JSON.stringify(wordsOf("zh")).includes("排队"), "no 排队 in Chinese outside the gate fact");
+  assert.equal(i18n.t("zh", "wk.delivery.verifyQueued"), "验证排队中");
 });
 
 test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other", () => {

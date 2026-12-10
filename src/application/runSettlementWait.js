@@ -139,6 +139,11 @@ export const RUNNER_UNPROVEN_REFUSALS = Object.freeze([
  *   对应段不再提前叫醒。
  * @param {Function} [input.onAttentionSummary] — 每次算完 attention 摘要时回传
  *   同一份 summary（含没有未确认信号时）；调用面用它给重挂命令收集 ack 取值。
+ * @param {Function|null} [input.verificationQueue] — 第 255 批：终态等验证的轮上问一次
+ *   "验证是不是排在同机测试闸后面"（`({ events, state, label }) => Promise<string|null>`）；
+ *   返回一行要打印的事实就经 progress 打出去。续修：`verification_pending` 与
+ *   `reverify_pending` 两种等验证形态都问（重新验证同样占这把闸）。节流在注入的那份实现里
+ *   （调用面持有），等待器只负责每轮问一次、查失败不影响等待。
  * @param {Function} [input.progress] — 进度行出口（文本面通常 stdout，JSON 面
  *   通常 stderr；由调用面决定）
  * @param {Function} [input.isInterrupted] — 每轮顶部与打印前询问；返回 true 即
@@ -157,6 +162,7 @@ export async function waitRunSettlement({
   attention = false,
   acknowledgedAttentionIds = [],
   onAttentionSummary = null,
+  verificationQueue = null,
   progress = () => {},
   isInterrupted = () => false,
   deps = {},
@@ -612,6 +618,20 @@ export async function waitRunSettlement({
             progress(`[${label}] round ${round}: ${runId} state=${settlement.facts.state} not settled (${settlement.reason})${detail}`);
             lastProgressKey = progressKey;
             lastProgressAt = now;
+          }
+          // 第 255 批：终态等验证的轮里再问一句——验证是不是排在同机测试闸后面。只陈述
+          // 排队事实（谁占着、占多久）；2 分钟首报 / 10 分钟重发由调用面那份实现节流。
+          // 续修：重新验证同样占这把闸（reverify_pending 同样要说）。
+          // 查闸或判定出错不影响等待（附加信息 fail-open）。
+          if (typeof verificationQueue === "function" && progressAllowed && !isInterrupted()
+            && (settlement.reason === "verification_pending" || settlement.reason === "reverify_pending")) {
+            let queueLine = null;
+            try {
+              queueLine = await verificationQueue({ events: progressEvents, state: settlement.facts.state, label });
+            } catch {
+              queueLine = null;
+            }
+            if (typeof queueLine === "string" && queueLine.length > 0) progress(queueLine);
           }
         }
       }

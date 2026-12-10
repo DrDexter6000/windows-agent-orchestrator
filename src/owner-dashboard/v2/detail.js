@@ -464,16 +464,20 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
   const attachment = attachmentOf(attention, open.runId);
   const decideAttached = attachment.decide;
   const run = isObject(body.run) ? body.run : {};
+  // 第 255 批：交付与后续轮的关系、以及验证在测试闸后排队——与列表同一组事实、同一句说法。
+  // 交付物的"裁决结果"仍是唯一权威（superseded 只在那里读），判不出的标记单独给。
+  const decision = decisionOf(body.delivery, refMs);
   const status = runStatusOf({
     state: text(run.state),
     stage: text(run.stage),
     liveness: isObject(body.health) ? text(body.health.liveness) : null,
     decideAttached,
     anomalyKind: attachment.anomalyKind,
+    superseded: decision?.result === "superseded",
+    relationUnknown: isObject(body.delivery) && body.delivery.supersessionUndeterminable === true,
     delivery: deliveryFactsOfAxis(body.delivery),
   });
   const health = healthOf(body, refMs);
-  const decision = decisionOf(body.delivery, refMs);
   // The Copy ref follows the detail's own bound event number (the snapshot fact, which survives the
   // attention item's 24-hour window); only with none does it fall back to the event the attention
   // evidence named, then to the bare run number.

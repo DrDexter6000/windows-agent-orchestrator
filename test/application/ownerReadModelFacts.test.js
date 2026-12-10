@@ -51,6 +51,8 @@ import { validateDeliveryFacts } from "../../src/transcript.js";
 import { execGitReadOnly, listRunBranchRunIds, RUN_BRANCH_GIT_TIMEOUT_MS } from "../../src/application/runBranches.js";
 import { listTranscriptsDeep } from "../../src/projectBuckets.js";
 import { lastEffectAtMs, lastEffectBaseEvent } from "../../src/application/runQuietAdvisory.js";
+// 第 255 批续修：看板的"验证排队中"与 CLI 共用闸自己的"有效持有"判定。
+import { readVerificationGateFact, readVerificationWaiterFact } from "../../src/application/verificationGateView.js";
 
 // ===== 夹具 =====
 
@@ -424,6 +426,8 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       isolationFailure: null,
       branchPresent: null,
       branches: null, // 第 238 批：仓库没观测 → 落点不给结论
+      verificationQueued: false, // 第 255 批：没有验证在等 = 本来就不排队
+      verificationPending: false, // 第 255 批续修 2：交付验证待结果的转录事实
     }, "打包失败：收口时刻 = 绑定终态事件的时间");
     assert.deepEqual(runOf(snap, "run_iso").delivery, {
       settlement: { status: "settled", reason: "isolation_failed" },
@@ -438,6 +442,8 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       isolationFailure: { code: "workdir_escape", reason: "write_intent_lexical_outside" },
       branchPresent: null,
       branches: null,
+      verificationQueued: false,
+      verificationPending: false,
     }, "隔离失败：收口时刻 = 绑定终态事件的时间");
     assert.deepEqual(runOf(snap, "run_amb").delivery, {
       settlement: { status: "undeterminable", reason: "delivery_facts_malformed" },
@@ -452,6 +458,8 @@ test("交付事实：未请求交付为 null；打包失败、隔离失败、事
       isolationFailure: null,
       branchPresent: null,
       branches: null,
+      verificationQueued: false,
+      verificationPending: false,
     });
     const ambIsoRun = runOf(snap, "run_ambiso").delivery;
     assert.equal(ambIsoRun.ambiguous, true, "隔离证据自相矛盾 → 视图 ambiguous");
@@ -3138,15 +3146,16 @@ test("快照无路径：遍历覆盖全部新增字段——项目 key、工作�
       "agentId", "availability", "capacity", "delivery", "deliveryRequested", "failure", "lastEffectAt", "lastProcessActiveAt",
       "lastHeartbeatAt", "lastVitalAt", "laneId", "legalDecision", "lineageRootConflict", "lineageRootRunId", "supersessionUndeterminable", "liveness",
       "parentRunId", "project", "quietSince", "quietSinceSeq", "readOnly", "retryOf", "roleId", "runId", "stage", "stageSince", "startedAt",
-      "state", "supersededByRunId", "taskType", "terminal", "terminalAt", "terminalSeq", "title", "titleBasis", "typeBasis",
+      "state", "superseded", "supersededByRunId", "taskType", "terminal", "terminalAt", "terminalSeq", "title", "titleBasis", "typeBasis",
       "lineageClosedAt", // 第 238 批：根转录里的 run.lineage_closed 时间
+      // 第 255 批：被后续轮取代的布尔事实（看板行要用，不额外带运行 id）。
     ].sort();
     for (const run of snap.runs) {
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, `${run.runId} 的运行行键集`);
       if (run.delivery !== null) {
         assert.deepEqual(Object.keys(run.delivery).sort(), [
           "acceptance", "ambiguous", "branchPresent", "branches", "changedCount", "commit", "isolationFailure", "packagingFailure",
-          "settledAt", "settledSeq", "settlement", "verification",
+          "settledAt", "settledSeq", "settlement", "verification", "verificationPending", "verificationQueued",
         ], `${run.runId} 的 delivery 键集`);
         assert.deepEqual(Object.keys(run.delivery.settlement).sort(), ["reason", "status"]);
         assert.deepEqual(Object.keys(run.delivery.acceptance).sort(), ["decidedAt", "decidedSeq", "status"]);
@@ -3194,5 +3203,315 @@ test("快照无路径：遍历覆盖全部新增字段——项目 key、工作�
   } finally {
     s.cleanup();
     rmrfRetry(repo);
+  }
+});
+
+// ===== 9. 第 255 批：看板行要的三个"说法" =====
+//
+// 被后续轮取代 / 判不出是否被取代：行 DTO 各给一个布尔（不再只有详情页知道）；验证
+// 因同机测试闸排队：交付投影给三态 verificationQueued（true 排队中 / false 看见没排
+// 队 / null 没观测——闸事实由注入的读者提供，缺省不读机器状态）。
+
+test("第 255 批：行 DTO 带 superseded 布尔；交付带 verificationQueued 三态（闸被别的运行占着才是 true）", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const put = (runId, o) => s.write(s.bucket(ALPHA.slug), runId, lineageRun(runId, o));
+    // 被后续轮取代：根有已打包、已收口、未裁决的交付，子轮被采纳。
+    put("run_20261201000000000vs001");
+    put("run_20261201010000000vs002", { root: "run_20261201000000000vs001", parent: "run_20261201000000000vs001", decision: "accepted" });
+    // 没被采纳的续轮：父轮照旧没被取代（Map 里有这一项、值是 null——布尔只能是 false）。
+    put("run_20261201020000000vs004");
+    put("run_20261201030000000vs005", { root: "run_20261201020000000vs004", parent: "run_20261201020000000vs004" });
+    // 判不出：比一份读不出的转录更早创建的根，可能藏着它的成员。
+    put("run_20261110100000000vu001");
+    const blind = s.write(s.bucket(ALPHA.slug), "run_20261115000000000bad001", []);
+    writeFileSync(blind, "{\"seq\":1,\"type\":\n", "utf8");
+    // 两轮验证都还没有结果：同一份闸快照，一个被别人占着、一个被自己占着。
+    const queueWaiting = deliveryRun("run_20261110110000000vq001");
+    created(queueWaiting, T0 + 6000, "run_20261110110000000vq001");
+    s.write(s.bucket(ALPHA.slug), "run_20261110110000000vq001", queueWaiting.events);
+    const queueMine = deliveryRun("run_20261110110000000vq002");
+    created(queueMine, T0 + 6000, "run_20261110110000000vq002");
+    s.write(s.bucket(ALPHA.slug), "run_20261110110000000vq002", queueMine.events);
+    // 验证还没结果、但已退回的交付：不算排队。
+    const rejectedPending = deliveryRun("run_20261110120000000vr001");
+    created(rejectedPending, T0 + 6000, "run_20261110120000000vr001");
+    rejectedPending.clock(T0 + 7000).add("run.delivery_rejected", {
+      delivery: ref("run_20261110120000000vr001", { acceptance: { status: "rejected", reviewerType: "lead_agent" } }),
+      deliveryCommit: DELIVERED,
+      reason: "验证不会完成，先行有界拒收",
+    });
+    s.write(s.bucket(ALPHA.slug), "run_20261110120000000vr001", rejectedPending.events);
+    // 验证已有结果的运行：交付还在等裁决，但它不在排队。
+    put("run_20261201100000000vs003");
+
+    // 没有闸读者（缺省）：排队事实是 null（"没观测"），不是"没排队"。
+    const plainModel = createOwnerReadModel({ runDir: s.runDir });
+    await plainModel.refresh();
+    const plain = plainModel.snapshot({ now: NOW });
+    assert.equal(runOf(plain, "run_20261201000000000vs001").superseded, true, "被后续轮取代写入行 DTO 的布尔事实");
+    assert.equal(runOf(plain, "run_20261201000000000vs001").supersededByRunId, "run_20261201010000000vs002", "原有的派生事实不动");
+    assert.equal(runOf(plain, "run_20261201010000000vs002").superseded, false, "已裁决的子轮不算被取代");
+    // 反向：单独一个等收交付、一个没被采纳的续轮——判过关系，但都没被取代。
+    assert.equal(runOf(plain, "run_20261201100000000vs003").supersededByRunId, null, "夹具前提：没人取代它");
+    assert.equal(runOf(plain, "run_20261201100000000vs003").superseded, false, "单独一个等收交付：superseded 必须是 false（不是'判过就是取代'）");
+    assert.equal(runOf(plain, "run_20261201020000000vs004").supersededByRunId, null, "夹具前提：续轮没被采纳");
+    assert.equal(runOf(plain, "run_20261201020000000vs004").superseded, false, "没被采纳的续轮不取代父轮");
+    assert.equal(runOf(plain, "run_20261201030000000vs005").superseded, false);
+    assert.equal(runOf(plain, "run_20261110100000000vu001").supersessionUndeterminable, true, "夹具前提：判不出");
+    assert.equal(runOf(plain, "run_20261110100000000vu001").superseded, false);
+    assert.equal(runOf(plain, "run_20261110110000000vq001").delivery.verificationQueued, null, "没注入闸读者：排队事实是 null");
+    assert.equal(runOf(plain, "run_20261110110000000vq001").delivery.verificationPending, true, "验证还没结果、没裁决：待结果（与闸无关的转录事实）");
+    assert.equal(runOf(plain, "run_20261201100000000vs003").delivery.verificationQueued, false, "验证已有结果：本来就不在排队（与闸读者无关）");
+    assert.equal(runOf(plain, "run_20261201100000000vs003").delivery.verificationPending, false, "验证已有结果：不是待结果");
+    assert.equal(runOf(plain, "run_20261110120000000vr001").delivery.verificationPending, false, "已退回：不算待结果");
+
+    // 注入闸读者：同一个读者服务整个快照，逐运行比对持有者。
+    // 第 255 批续修 2：说"排队中"还需要"本轮在等闸"的证据（等待者标记）；这里按运行给证据。
+    let gate = { held: true, holderRunId: "run_someone_else" };
+    let gateCalls = 0;
+    const waiting = new Set(["run_20261110110000000vq001", "run_20261110110000000vq002"]);
+    const model = createOwnerReadModel({
+      runDir: s.runDir,
+      io: {
+        verificationGate: async () => {
+          gateCalls += 1;
+          return gate;
+        },
+        verificationWaiter: async (runId) => waiting.has(runId),
+      },
+    });
+    await model.refresh();
+    let snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261110110000000vq001").delivery.verificationQueued, true, "验证 pending、闸被别人占着、且有本轮在等闸的证据：排队中");
+    assert.equal(runOf(snap, "run_20261110110000000vq002").delivery.verificationQueued, true, "别人的闸挡住每一轮等验证的交付");
+    assert.equal(runOf(snap, "run_20261201000000000vs001").delivery.verificationQueued, false, "验证已有结果：不排队");
+    assert.equal(runOf(snap, "run_20261110120000000vr001").delivery.verificationQueued, false, "已退回的交付不算排队");
+    assert.ok(gateCalls >= 1, "有验证在 pending 才读闸");
+
+    // 闸被这一轮自己占着：在跑，不是排队。
+    gate = { held: true, holderRunId: "run_20261110110000000vq002" };
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.deepEqual(
+      [runOf(snap, "run_20261110110000000vq001").delivery.verificationQueued, runOf(snap, "run_20261110110000000vq002").delivery.verificationQueued],
+      [true, false],
+      "闸被自己占着的那一轮不算排队",
+    );
+
+    // 无人持闸：看见的是"没排队"（false），不是未知。
+    gate = { held: false, holderRunId: null };
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261110110000000vq001").delivery.verificationQueued, false);
+
+    // 闸被别人有效持着、但**没有"本轮在等闸"的证据**（验证器按开关绕过闸的情形）：
+    // 不说"排队中"，说"待结果"。
+    gate = { held: true, holderRunId: "run_someone_else" };
+    const noEvidenceModel = createOwnerReadModel({
+      runDir: s.runDir,
+      io: {
+        verificationGate: async () => gate,
+        verificationWaiter: async () => false,
+      },
+    });
+    await noEvidenceModel.refresh();
+    const noEvidence = noEvidenceModel.snapshot({ now: NOW });
+    assert.equal(runOf(noEvidence, "run_20261110110000000vq001").delivery.verificationQueued, false, "没有在等闸的证据：不说排队");
+    assert.equal(runOf(noEvidence, "run_20261110110000000vq001").delivery.verificationPending, true, "但验证确实还没有结果：待结果");
+
+    // 没有任何"在等闸"证据来源（没注入等待者读者）：排队是"没观测"（null），不是"没排队"。
+    const noWaiterReaderModel = createOwnerReadModel({
+      runDir: s.runDir,
+      io: { verificationGate: async () => gate },
+    });
+    await noWaiterReaderModel.refresh();
+    const noWaiterReader = noWaiterReaderModel.snapshot({ now: NOW });
+    assert.equal(runOf(noWaiterReader, "run_20261110110000000vq001").delivery.verificationQueued, null, "没有等待者读者：排队没观测");
+
+    // 读闸失败：如实 null，其余事实照常。
+    const brokenModel = createOwnerReadModel({
+      runDir: s.runDir,
+      io: { verificationGate: async () => { throw new Error("gate unreadable"); } },
+    });
+    await brokenModel.refresh();
+    const broken = brokenModel.snapshot({ now: NOW });
+    assert.equal(runOf(broken, "run_20261110110000000vq001").delivery.verificationQueued, null, "查不了闸：null，不当作没排队");
+    assert.equal(runOf(broken, "run_20261110110000000vq001").delivery.verification.status, "pending", "交付其余事实不受影响");
+
+    // 没有验证在 pending 的运行集合里不读闸（省一次机器状态读取）。
+    const settledStore = makeStore();
+    try {
+      settledStore.writeProject(ALPHA);
+      settledStore.write(settledStore.bucket(ALPHA.slug), "run_20261110000000000st001", completedEvents("run_20261110000000000st001"));
+      let settledGateCalls = 0;
+      const settledModel = createOwnerReadModel({
+        runDir: settledStore.runDir,
+        io: { verificationGate: async () => { settledGateCalls += 1; return { held: true, holderRunId: "x" }; } },
+      });
+      await settledModel.refresh();
+      assert.equal(settledGateCalls, 0, "没有等验证的交付就不读闸");
+    } finally {
+      settledStore.cleanup();
+    }
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("第 255 批续修：排队看的是闸自己的'有效持有'判定（过期/超上限的租约不算），且每轮刷新只读一次闸", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    // 两个验证都没结果的交付：同一轮刷新里，闸最多读一次。
+    for (const runId of ["run_20261120100000000qa001", "run_20261120100000000qa002"]) {
+      const b = deliveryRun(runId);
+      created(b, T0 + 6000, runId);
+      s.write(s.bucket(ALPHA.slug), runId, b.events);
+    }
+    // 原始验证已有结果、重新验证还没结果：同样占这把闸（第 255 批续修）。
+    const reverifyRunId = "run_20261120100000000qb001";
+    const reverifyRun = deliveryRun(reverifyRunId);
+    created(reverifyRun, T0 + 6000, reverifyRunId);
+    outcome(reverifyRun, T0 + 7000, reverifyRunId, "passed");
+    reverifyRun.clock(T0 + 8000).add("run.delivery_reverification_requested", {
+      delivery: ref(reverifyRunId), deliveryCommit: DELIVERED, reason: "tooling_invalid",
+    });
+    s.write(s.bucket(ALPHA.slug), reverifyRunId, reverifyRun.events);
+    const lease = (over = {}) => ({
+      free: false,
+      holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: NOW - 120_000, heartbeatAt: NOW - 5_000, ageMs: 5_000, ...over },
+    });
+    let current = lease();
+    let statusCalls = 0;
+    const waiters = new Set(["run_20261120100000000qa001", "run_20261120100000000qa002", reverifyRunId]);
+    const model = createOwnerReadModel({
+      runDir: s.runDir,
+      io: {
+        verificationGate: () => readVerificationGateFact({
+          createGate: () => ({ status: async () => { statusCalls += 1; return current; } }),
+          now: NOW,
+        }),
+        verificationWaiter: async (runId) => waiters.has(runId),
+      },
+    });
+    await model.refresh();
+    let snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261120100000000qa001").delivery.verificationQueued, true, "心跳新鲜、未到持闸上限：有效持有");
+    assert.equal(runOf(snap, reverifyRunId).delivery.verification.status, "passed", "夹具前提：原始验证已有结果");
+    assert.equal(runOf(snap, reverifyRunId).delivery.verification.reverify.status, "pending", "夹具前提：重新验证还没有结果");
+    assert.equal(runOf(snap, reverifyRunId).delivery.verificationQueued, true, "重新验证同样排在这把闸后面");
+    assert.equal(runOf(snap, reverifyRunId).delivery.verificationPending, true, "重新验证还没有结果：待结果");
+    assert.equal(statusCalls, 1, "两个待验证交付：这一轮合计只读一次闸");
+    await model.refresh();
+    assert.equal(statusCalls, 2, "下一轮再读一次（不是每行一次）");
+
+    // 只有重新验证在等：同样要读闸（复验也占这把闸）。
+    const onlyReverifyStore = makeStore();
+    try {
+      onlyReverifyStore.writeProject(ALPHA);
+      const runId = "run_20261120100000000qc001";
+      const b = deliveryRun(runId);
+      created(b, T0 + 6000, runId);
+      outcome(b, T0 + 7000, runId, "passed");
+      b.clock(T0 + 8000).add("run.delivery_reverification_requested", {
+        delivery: ref(runId), deliveryCommit: DELIVERED, reason: "tooling_invalid",
+      });
+      onlyReverifyStore.write(onlyReverifyStore.bucket(ALPHA.slug), runId, b.events);
+      let calls = 0;
+      const onlyReverifyModel = createOwnerReadModel({
+        runDir: onlyReverifyStore.runDir,
+        io: {
+          verificationGate: () => readVerificationGateFact({
+            createGate: () => ({ status: async () => { calls += 1; return lease(); } }),
+            now: NOW,
+          }),
+          verificationWaiter: async () => true,
+        },
+      });
+      await onlyReverifyModel.refresh();
+      assert.equal(calls, 1, "只有复验在等时也读闸");
+      assert.equal(runOf(onlyReverifyModel.snapshot({ now: NOW }), runId).delivery.verificationQueued, true);
+    } finally {
+      onlyReverifyStore.cleanup();
+    }
+
+    // 心跳超过闸自己的回收阈值：租约过期，不算有效持有。
+    current = lease({ heartbeatAt: NOW - 5 * 60_000, ageMs: 5 * 60_000 });
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261120100000000qa001").delivery.verificationQueued, false, "过期租约：没人有效持闸");
+
+    // 单次持闸硬上限过了：即使心跳新鲜也按弃置处理（与闸自己的 acquire 同一条判定）。
+    current = lease({ startedAt: NOW - 200 * 60_000, heartbeatAt: NOW - 1_000, ageMs: 1_000 });
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261120100000000qa001").delivery.verificationQueued, false, "超过 MAX_HOLD_MS：不算有效持有");
+
+    // 租约损坏：读到的内容坏掉 = 这一轮"没读到"（与闸对损坏租约的宽限口径一致），
+    // 排队事实给 null（没观测），不给 false。
+    current = { free: false, corrupt: true, holder: null };
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261120100000000qa001").delivery.verificationQueued, null, "损坏租约不当作可判定的排队结果");
+
+    // 读文件失败（status 的 unreadable）：同样是"没观测"。
+    current = { free: false, unreadable: true, holder: null };
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_20261120100000000qa001").delivery.verificationQueued, null, "读失败不当作可判定的排队结果");
+  } finally {
+    s.cleanup();
+  }
+});
+
+// 第 255 批续修 3：同一运行的**独立提交检查**在等闸 ≠ 交付验证在排队。看板走与 CLI
+// 同一个证据读取器：只有交付验证 / 复验的 owner 写的等待者标记才被采信。
+test("第 255 批续修 3：等闸标记分检查种类——同一 run 的独立提交检查等闸时不说'验证排队中'", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const runId = "run_20261121000000000qa001";
+    const b = deliveryRun(runId);
+    created(b, T0 + 6000, runId);
+    s.write(s.bucket(ALPHA.slug), runId, b.events);
+    const gate = { free: false, holder: { owner: "scripts/canonical-test.mjs", runId: "run_someone_else", startedAt: NOW - 120_000, heartbeatAt: NOW - 5_000 } };
+    const markerDir = mkdtempSync(join(tmpdir(), "wao-facts-waiter-"));
+    const markerPath = join(markerDir, "verification-waiter.json");
+    const writeMarker = (owner) => writeFileSync(markerPath,
+      JSON.stringify({ schemaVersion: 1, runId, owner, startedAt: NOW - 60_000, heartbeatAt: NOW - 5_000 }), "utf8");
+    const model = createOwnerReadModel({
+      runDir: s.runDir,
+      io: {
+        verificationGate: () => readVerificationGateFact({ createGate: () => ({ status: async () => gate }), now: NOW }),
+        // 真实的证据读取器 + 真实文件；只把标记位置指到临时目录。
+        verificationWaiter: (id) => readVerificationWaiterFact(id, { markerPath, now: NOW }),
+      },
+    });
+    try {
+      // 同一 run 的独立提交检查在等闸：不算交付验证在排队，只说"待结果"。
+      writeMarker("runVerifyCommit");
+      await model.refresh();
+      let snap = model.snapshot({ now: NOW });
+      assert.equal(runOf(snap, runId).delivery.verificationQueued, false, "独立提交检查等闸：不报排队");
+      assert.equal(runOf(snap, runId).delivery.verificationPending, true, "验证确实还没有结果：待结果");
+
+      // 同一 run 的交付验证在等闸：报排队。
+      writeMarker("RunManager._verifyDeliveryResult");
+      await model.refresh();
+      snap = model.snapshot({ now: NOW });
+      assert.equal(runOf(snap, runId).delivery.verificationQueued, true, "交付验证在等闸：排队中");
+
+      // 复验在等闸：同样算。
+      writeMarker("runDeliveryReverify");
+      await model.refresh();
+      snap = model.snapshot({ now: NOW });
+      assert.equal(runOf(snap, runId).delivery.verificationQueued, true, "复验在等闸：排队中");
+    } finally {
+      rmSync(markerDir, { recursive: true, force: true });
+    }
+  } finally {
+    s.cleanup();
   }
 });

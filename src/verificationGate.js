@@ -44,7 +44,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { waoMachineStateDir, verificationLeasePath } from "./machineGatePaths.js";
+import { waoMachineStateDir, verificationLeasePath, verificationWaiterFileName } from "./machineGatePaths.js";
 
 /**
  * 注入到验证子进程 env 的标记：子进程看到它就知道本进程已持闸，跳过再次认领
@@ -69,6 +69,51 @@ export const CORRUPT_GRACE_MS = 15_000;
 // 整序列最坏 = (N+M)×timeoutMs 可更大）——45min 会健康抢锁合法长验证。取 130min
 // （= 120min 天花板 + 10min 余量）；挂死持有者最多多占 40min 后被接管。
 export const MAX_HOLD_MS = 130 * 60_000;
+
+/**
+ * WAO 自己写进租约的 owner 身份闭集（第 255 批续修）。租约文件任何本机进程都能写，
+ * 所以持有者身份是**不可信输入**：显示面（lead_preflight 的状态行、`runs delivery` /
+ * MCP `run_delivery` 的 verificationGate、`runs wait` 的排队事实）只认这份清单里的
+ * owner 原串，其余一律折成 "other"；运行 id 另经 isValidRunId 形状门。绝不回显
+ * 任意 owner 串（可能是路径、命令行或注入文本）。
+ */
+export const KNOWN_GATE_LEASE_OWNERS = Object.freeze([
+  "cli/runs-gate",                            // src/commands/runsQuery.js `runs gate`
+  "RunManager._verifyDeliveryResult",         // src/run/run.js delivery verification
+  "runVerifyCommit",                          // src/application/runVerifyCommit.js
+  "runDeliveryRepackage",                     // src/application/runDeliveryRepackage.js
+  "runDeliveryReverify",                      // src/application/runDeliveryReverify.js
+  "scripts/canonical-test.mjs",               // scripts/canonical-test.mjs
+  "scripts/canonical-test.mjs#observation",   // scripts/canonical-test.mjs observation lane
+]);
+
+/**
+ * 交付验证 / 复验的闸 owner 闭集（第 255 批续修 3）：只有这些检查在等闸，才算"本运行的
+ * 交付验证在排队"，等待者标记也只由它们写入。同一运行的独立提交检查（runVerifyCommit）、
+ * 查询面（cli/runs-gate）、canonical 全量套件等也会等这把闸，但它们的等待不是交付验证。
+ */
+export const DELIVERY_VERIFICATION_WAIT_OWNERS = Object.freeze([
+  "RunManager._verifyDeliveryResult", // 交付验证（run 终态后的默认验证器）
+  "runDeliveryReverify",              // 复验
+  "runDeliveryRepackage",             // 重新打包后的同一份交付验证
+]);
+
+/**
+ * 租约是否仍被**有效持有**——闸自己的回收判定的补集：心跳年龄未到 STALE_MS，且持闸
+ * 时长未到 MAX_HOLD_MS（两条阈值只有这里一份）。`acquire` 对这两种形状按"可回收"处理；
+ * 第 255 批续修的"验证排队中"与 `runs wait` 的排队事实共用这一判定：过期 / 挂死的租约
+ * 不能证明有人在持闸，不算有效持有。
+ *
+ * @param {{heartbeatAt?: unknown, startedAt?: unknown}|null} holder — status() 的 holder 形状
+ * @param {number} [now=Date.now()]
+ * @returns {boolean}
+ */
+export function isLiveLeaseHolder(holder, now = Date.now()) {
+  if (holder === null || typeof holder !== "object") return false;
+  const { heartbeatAt, startedAt } = holder;
+  if (!Number.isFinite(heartbeatAt) || !Number.isFinite(startedAt) || !Number.isFinite(now)) return false;
+  return now - heartbeatAt < STALE_MS && now - startedAt < MAX_HOLD_MS;
+}
 
 /** 等待者向 sink 重发等待日志的节律（含持有者身份）。 */
 export const WAIT_LOG_INTERVAL_MS = 30_000;
@@ -236,6 +281,12 @@ const defaultWaitSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms
 function defaultSink(logPath) {
   return (line) => {
     try {
+      // 写日志路径自己建父目录（第 255 批续修：路径解析已改为纯解析，不再有副作用）。
+      mkdirSync(dirname(logPath), { recursive: true });
+    } catch {
+      // 建不了目录：下面 append 会失败，同样静默（sink 纪律，见下）。
+    }
+    try {
       appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`, "utf8");
     } catch {
       // 日志不可写绝不能放大为闸故障（fail-open 纪律同样约束 sink）。
@@ -282,6 +333,54 @@ export function createVerificationGate({
     }
   };
   const fs = fsOps ?? defaultLeaseFs(leasePath);
+
+  // ── 第 255 批续修 2：等待者标记（"本轮确实在等这把闸"的最小事实）
+  //
+  // 租约本身只说"谁持有"，读者无法区分"我的验证在排队"与"我的验证根本没走闸"
+  // （kill switch 绕闸）。真在等待时这里按本闸的 identity.runId 落一个小 JSON
+  // （放租约旁边；生产即机器状态目录），内容带 owner（哪项检查在等：读者只采信交付验证 /
+  // 复验的 owner），认领成功/放弃时删除；进程崩溃留下的标记由读者按心跳老化（STALE_MS，
+  // 与租约陈旧判定同值）忽略。写失败只是"不提供证据"，绝不改变闸的串行化语义
+  // （展示面附加事实，fail-open）。
+  const waiterFileName = verificationWaiterFileName(identity.runId);
+  // 只有交付验证 / 复验的等待才写（写侧过滤）：同一运行的独立提交检查等闸不该冒充
+  // "交付验证在排队"，也不该覆盖别的检查刷新这份标记。
+  const marksDeliveryWait = typeof identity.owner === "string"
+    && DELIVERY_VERIFICATION_WAIT_OWNERS.includes(identity.owner);
+  const waiterMarkerPath = waiterFileName === null || !marksDeliveryWait ? null : join(dirname(leasePath), waiterFileName);
+  let waiterStartedAt = null;
+  let waiterWrittenAt = null;
+  let waiterWritten = false;
+  const markWaiting = () => {
+    if (waiterMarkerPath === null) return;
+    try {
+      const t = now();
+      if (waiterStartedAt === null) waiterStartedAt = t;
+      if (waiterWrittenAt !== null && t - waiterWrittenAt < WAIT_LOG_INTERVAL_MS) return;
+      waiterWrittenAt = t;
+      waiterWritten = true; // 先置位：写坏/写一半的残留也要在出口清掉
+      writeFileSync(waiterMarkerPath, JSON.stringify({
+        schemaVersion: 1,
+        runId: identity.runId,
+        // 第 255 批续修 3：带上"是哪项检查在等"（owner）。读者只采信交付验证/复验的
+        // owner —— 同一运行的独立提交检查（runVerifyCommit）等闸不等于交付验证在排队。
+        owner: identity.owner ?? null,
+        startedAt: waiterStartedAt,
+        heartbeatAt: t,
+      }), "utf8");
+    } catch {
+      // 写不了等待标记：读者拿不到证据（只说持闸事实），闸照常工作。
+    }
+  };
+  const clearWaiting = () => {
+    if (!waiterWritten) return;
+    waiterWritten = false;
+    try {
+      unlinkSync(waiterMarkerPath);
+    } catch {
+      // 删不掉：标记过期后读者自会忽略（与租约同一老化口径）。
+    }
+  };
 
   const renderRecord = (token, timestamp, base = {}) =>
     JSON.stringify({
@@ -373,6 +472,7 @@ export function createVerificationGate({
         try {
           const startedAt = now();
           fs.claim(renderRecord(myToken, startedAt));
+          clearWaiting(); // 等待结束：先撤证据再开始持闸
           startHeartbeat(myToken);
           return makeHandle(myToken, startedAt);
         } catch (err) {
@@ -383,6 +483,8 @@ export function createVerificationGate({
         }
 
         // ── EEXIST：重读 + 确认（原子认领循环的后半段）。
+        // 从这一刻起本运行确实在等这把闸：写/续等待者标记（展示面排队证据）。
+        markWaiting();
         let raw;
         try {
           raw = fs.readRaw();
@@ -461,16 +563,22 @@ export function createVerificationGate({
       // 绝对 fail-open 兜底：闸内部的任何意外都不许变成调用方的失败。
       safeEmit(`[verification-gate] WARNING fail-open: unexpected gate error (${describeErr(err)}); continuing WITHOUT serialization`);
       return null;
+    } finally {
+      // 任何出口都不留等待标记（成功认领、fail-open、意外异常都已/将清掉；
+      // 成功路径里已清过一次，这里是 no-op）。
+      clearWaiting();
     }
   }
 
-  /** 只读查询：free / held（holder 字段齐备）/ corrupt 三态。 */
+  /** 只读查询：free / held（holder 字段齐备）/ corrupt（内容坏）/ unreadable（读文件失败）。 */
   async function status() {
     let raw;
     try {
       raw = fs.readRaw();
     } catch {
-      return { free: false, corrupt: true, holder: null };
+      // 第 255 批续修 2：读文件失败≠读到损坏内容。读者据 unreadable 判"这一轮没读到"
+      // （排队提示保留限频），而 corrupt 仍可如实报告"租约内容坏了"。
+      return { free: false, unreadable: true, holder: null };
     }
     if (raw === null) return { free: true };
     const record = parseLeaseRecord(raw);

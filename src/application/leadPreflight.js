@@ -41,7 +41,7 @@ import {
   projectRegistryIssues,
   normalizeInventoryResult,
 } from "./registryInventory.js";
-import { createVerificationGate } from "../verificationGate.js";
+import { createVerificationGate, KNOWN_GATE_LEASE_OWNERS } from "../verificationGate.js";
 import { projectBucketLabel } from "../projectIdentity.js";
 // 决定 0100：runs/projects/ 桶数提示——解析链扫描全部桶（无上限），桶数增长
 // 只在这里被观测成一条事实行（不改 checkStatus、不影响 complete）。
@@ -184,18 +184,12 @@ export const WORKSPACE_UNBOUND_REASONS = Object.freeze([
 //
 // The lease file is machine-global and ANY local process can write it, so the
 // holder identity is UNTRUSTED input. owner renders only against a known-label
-// closed set — the code-known owner strings below plus the CURRENT registry
-// seat ids (passed in); everything else collapses to the opaque label "other"
-// and is never echoed verbatim (no paths, no free text). runId must pass a
+// closed set — the code-known owner strings (the gate module's SSOT, shared
+// with `runs delivery` / `runs wait`) plus the CURRENT registry seat ids
+// (passed in); everything else collapses to the opaque label "other" and is
+// never echoed verbatim (no paths, no free text). runId must pass a
 // conservative shape gate before display; anything else is dropped.
-const CODE_KNOWN_GATE_OWNERS = Object.freeze([
-  "cli/runs-gate",                            // src/commands/runsQuery.js `runs gate`
-  "RunManager._verifyDeliveryResult",         // src/run/run.js delivery verification (232nd-batch TD-410 split)
-  "runDeliveryRepackage",                     // src/application/runDeliveryRepackage.js
-  "runDeliveryReverify",                      // src/application/runDeliveryReverify.js
-  "scripts/canonical-test.mjs",               // scripts/canonical-test.mjs
-  "scripts/canonical-test.mjs#observation",   // scripts/canonical-test.mjs observation lane
-]);
+const CODE_KNOWN_GATE_OWNERS = KNOWN_GATE_LEASE_OWNERS;
 
 // Shape gate for a holder runId (same conservative allowlist family as
 // delivery.js isValidRunId, plus the run_ prefix and a 64-char display cap).

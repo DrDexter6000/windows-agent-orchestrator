@@ -1083,7 +1083,13 @@ const SEAT_RUN_STATES = Object.freeze([...RUN_STATES, "dispatch_failed", "missin
  * null = 没有可说的（没交付提交、交付已裁决、仓库读不出、祖先查不出）——不当作
  * "没被收进去"。
  */
-export function projectDelivery(runId, delivery, branches, containment = null) {
+export function projectDelivery(runId, delivery, branches, containment = null, verificationQueued = null) {
+  const acceptanceStatus = delivery.acceptance === null ? null : delivery.acceptance.status;
+  // 第 255 批续修 2：交付验证（或复验）还没有结果、也还没裁决——纯转录事实，与闸无关。
+  // 看板据此说"验证待结果"；闸的证据齐全时才升格说"验证排队中"。
+  const verificationPending = delivery.verification !== null
+    && (delivery.verification.status === "pending" || delivery.verification.reverify?.status === "pending")
+    && acceptanceStatus !== "accepted" && acceptanceStatus !== "rejected";
   return {
     settlement: { status: delivery.settlement.status, reason: delivery.settlement.reason },
     commit: delivery.commit,
@@ -1092,8 +1098,15 @@ export function projectDelivery(runId, delivery, branches, containment = null) {
       status: delivery.verification.status,
       reverify: { status: delivery.verification.reverify.status, reason: delivery.verification.reverify.reason },
     },
+    // 第 255 批：交付验证会不会正卡在同机测试闸后面（看板说"验证排队中"）。三态：
+    // true = 验证或复验还没有结果、且未收下/退回，闸被**别的**持有者**有效**持有，
+    // 且有"本轮在等闸"的证据（等待者标记）；false = 看见了没在排队（验证已有结果、
+    // 已裁决、闸空/过期，或被这一轮自己占着，或没有在等闸的证据）；null = 没观测
+    // （没有闸读者/等待者读者、读闸失败或内容损坏）。
+    verificationQueued: verificationQueued === true ? true : verificationQueued === false ? false : null,
+    verificationPending,
     acceptance: {
-      status: delivery.acceptance === null ? null : delivery.acceptance.status,
+      status: acceptanceStatus,
       decidedAt: iso(delivery.decidedAtMs),
       decidedSeq: delivery.decidedSeq ?? null,
     },
@@ -1120,6 +1133,19 @@ export function projectDelivery(runId, delivery, branches, containment = null) {
 /** "在窗口内"：年龄（未来时间钳成 0）不超过窗口；atMs 为 null（无从观测）→ false。 */
 function withinWindow(atMs, now, windowSeconds) {
   return atMs !== null && Math.max(0, now - atMs) <= windowSeconds * 1000;
+}
+
+/**
+ * 第 255 批：闸读者给的快照 → `{ held, holderRunId }`。畸形/缺失一律 null（没观测），
+ * 不猜"没排队"。
+ */
+function normalizeVerificationGate(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (raw.held !== true) return { held: false, holderRunId: null };
+  return {
+    held: true,
+    holderRunId: typeof raw.holderRunId === "string" && raw.holderRunId.length > 0 ? raw.holderRunId : null,
+  };
 }
 
 /**
@@ -1162,7 +1188,12 @@ const STAGE_DISPLAY = Object.freeze({
  *   `listArchiveFiles(runDir)` → 归档面 `{ files, skipped }`（缺省
  *   listArchiveTranscriptFiles）、`listDir(dir)` → 文件名数组（会审组记录目录）、
  *   `execGit(args, cwd)` → stdout（只读分支枚举，同步或异步返回值都行）、
- *   `realpath(path)` → 真实路径（readRunEvents 证明转录确实在运行目录内）
+ *   `realpath(path)` → 真实路径（readRunEvents 证明转录确实在运行目录内）、
+ *   `verificationGate()` → 同机验证闸的**有效持有**快照 `{ held, holderRunId } | null`
+ *   （缺省 = 不读机器状态，交付投影的 verificationQueued 为 null；服务端接线传入
+ *   verificationGateView.readVerificationGateFact，过期/损坏租约在那里已折成 held:false）、
+ *   `verificationWaiter(runId)` → 该运行"正在等这把闸"的证据（闸的等待者标记；缺省 = 没有
+ *   证据来源，排队事实按没观测发布；服务端接线传入 readVerificationWaiterFact）
  * @param {object} [input.env] — 精确脱敏用的环境（缺省 process.env）：标题与项目名进快照前先
  *   把环境里的秘密值整段替换（形状脱敏之前、截断之前）
  * @returns {{refresh: Function, snapshot: Function, resolveRun: Function,
@@ -1188,6 +1219,11 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   const listDir = io.listDir ?? fsReaddir;
   const execGit = io.execGit ?? execGitReadOnly;
   const realpath = io.realpath ?? fsRealpath;
+  // 第 255 批：同机验证闸的只读读者（缺省 = 不读：交付投影的 verificationQueued 是 null）。
+  // 服务端接线时才注入——读模型单元测试不依赖机器状态。
+  const readVerificationGate = typeof io.verificationGate === "function" ? io.verificationGate : null;
+  // 第 255 批续修 2："本运行确实在等闸"的证据读者（闸的等待者标记）；缺省 = 没有证据来源。
+  const readVerificationWaiter = typeof io.verificationWaiter === "function" ? io.verificationWaiter : null;
   const { redactString } = createSecretRedactor(env ?? process.env);
 
   // path → { runId, bucket, identity: {size, mtimeNs, ctimeNs, ino}|null, hash, facts,
@@ -1230,6 +1266,11 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
   // slug → { key, identity, current }：这一代的后台祖先判定还在算（不叠加，也不让快照等它）。
   // 第 240b 批：项目换仓库时把旧作业标成不 current（结果作废），新仓库的作业立刻开始，不等旧作业结束。
   const containmentInflight = new Map();
+  // 第 255 批：最近一轮读到的同机验证闸快照（`{ held, holderRunId }`）——null = 这一轮没
+  // 观测（没有闸读者、读闸失败，或根本没有验证在 pending）。它是机器全局事实，每轮至多读一次。
+  let verificationGate = null;
+  // 第 255 批续修 2：这一轮读到"本运行在等闸"证据的 runId 集合（null = 没有证据来源）。
+  let verificationWaiters = null;
   // 服务关掉后不再起新的 merge-base（在途的子进程照常收尾）；close() 置位。
   let backgroundStopped = false;
   let inflight = null;
@@ -1405,6 +1446,42 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const consults = await collectConsults({ files: nextFiles, runs: nextRuns, keys: nextKeys, read: readForFacts });
     const branches = await observeBranches(nextRuns, nextKeys);
 
+    // ⑥ 第 255 批：同机验证闸的只读快照。只在真有"验证（或复验）还没结果"的交付时读一次——
+    // 闸是机器全局的，这份快照服务整份快照；逐运行比对持有者才落成 delivery.verificationQueued。
+    // 续修 2：说"排队"还需要"本轮在等闸"的证据（闸按 runId 落的等待者标记），只给"闸被别人
+    // 有效持有、且该运行自己在等"的那几个运行查一次（通常 0–1 个）。
+    let nextVerificationGate = null;
+    let nextVerificationWaiters = null;
+    const hasPendingVerification = [...nextRuns.values()].some((run) => run.availability === "ok"
+      && (run.facts?.delivery?.verification?.status === "pending"
+        || run.facts?.delivery?.verification?.reverify?.status === "pending"));
+    if (readVerificationGate !== null && hasPendingVerification) {
+      try {
+        nextVerificationGate = normalizeVerificationGate(await readVerificationGate());
+      } catch {
+        nextVerificationGate = null; // 读闸失败：这一轮按没观测，交付其余事实照常
+      }
+      if (nextVerificationGate !== null && nextVerificationGate.held === true) {
+        nextVerificationWaiters = new Set();
+        if (readVerificationWaiter !== null) {
+          for (const run of nextRuns.values()) {
+            if (run.availability !== "ok") continue;
+            const delivery = run.facts?.delivery;
+            const awaiting = delivery !== null && delivery !== undefined
+              && (delivery.verification?.status === "pending" || delivery.verification?.reverify?.status === "pending");
+            if (!awaiting || nextVerificationGate.holderRunId === run.runId) continue;
+            try {
+              if (await readVerificationWaiter(run.runId) === true) nextVerificationWaiters.add(run.runId);
+            } catch {
+              // 读不到证据：这个运行这一轮不声称在排队
+            }
+          }
+        } else {
+          nextVerificationWaiters = null; // 没有证据来源：排队事实按没观测发布
+        }
+      }
+    }
+
     fileIndex = nextFiles;
     runIndex = nextRuns;
     projectNames = nextProjectNames;
@@ -1415,6 +1492,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     consultProjectStatus = consults.projectStatus;
     seatQ1 = consults.seatQ1;
     branchIndex = branches;
+    verificationGate = nextVerificationGate;
+    verificationWaiters = nextVerificationWaiters;
     // 第 238b 批：祖先判定放到后台（不 await）：首个快照不被上百个交付的 merge-base 卡住，
     // 结果算好后下一轮快照带上。
     startContainmentObservation(branches);
@@ -2241,6 +2320,28 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     };
   }
 
+  /**
+   * 第 255 批：这一轮的交付验证在测试闸后排队吗（口径见 projectDelivery 的 verificationQueued）。
+   * 只有"验证或复验还没有结果、且没有收下/退回"才可能排队；已被后续轮取代的交付也不算。
+   * 闸事实由读者按"有效持有"判定后给出（见 verificationGateView.readVerificationGateFact）；
+   * 续修 2：闸被别人有效持有时还要"本运行确实在等闸"的证据（等待者标记）才说排队；
+   * 这一轮没读到闸 / 没有证据来源都是 null（没观测）。
+   */
+  function verificationQueuedOf(facts, runId, superseded) {
+    const delivery = facts?.delivery;
+    if (delivery === null || delivery === undefined) return false;
+    const acceptance = delivery.acceptance?.status;
+    if (acceptance === "accepted" || acceptance === "rejected") return false;
+    if (superseded === true) return false;
+    const awaiting = delivery.verification?.status === "pending"
+      || delivery.verification?.reverify?.status === "pending";
+    if (!awaiting) return false;
+    if (verificationGate === null) return null;
+    if (!(verificationGate.held === true && verificationGate.holderRunId !== runId)) return false;
+    if (verificationWaiters === null) return null; // 没有任何"本运行在等闸"的证据来源
+    return verificationWaiters.has(runId);
+  }
+
   function projectRun(run, now) {
     const ok = run.availability === "ok";
     const f = ok ? run.facts : null;
@@ -2272,6 +2373,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const derivedForRoot = ok && f.lineageRoot !== null ? lineageDerived.get(f.lineageRoot) : undefined;
     const supersessionUndeterminable = ok && f.supersessionCandidate === true && !f.lineageConflict
       && derivedForRoot?.superseded.has(run.runId) !== true;
+    // 第 255 批续修（审查必改）：派生表里每个判过的候选都有一项，没被取代的那一项值是
+    // null——布尔必须按"取到的值是字符串"判断，不能按 has()（那会把判过的都算成取代）。
+    const superseded = ok ? typeof derivedForRoot?.superseded.get(run.runId) === "string" : null;
     // 第 238 批：主控关掉这条谱系了吗——本运行自己的关闭事件，或谱系根转录里的那条
     // （成员运行的事件写在根转录里）。根不在索引里、读不出就是 null（不下结论）。
     const rootId = f?.lineageRoot ?? null;
@@ -2323,7 +2427,9 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       parentRunId: f?.parentRunId ?? null,
       // 交付：没请求交付就是 null。branchPresent = 该运行的 wao/<runId> 分支还在不在；
       // 仓库 unknown 或还没观测过就是 null（不当作"不在"）。
-      delivery: f === null || f.delivery === null ? null : projectDelivery(run.runId, f.delivery, branches, containment),
+      delivery: f === null || f.delivery === null
+        ? null
+        : projectDelivery(run.runId, f.delivery, branches, containment, verificationQueuedOf(f, run.runId, superseded)),
       // 失败与额度：只在状态为 failed 时有。每次快照新建对象，不交出缓存里的那个。
       failure: f === null || f.failure === null ? null : { category: f.failure.category, code: f.failure.code },
       capacity: f === null || f.capacity === null
@@ -2335,6 +2441,10 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       lineageClosedAt: iso(closedAtMs),
       supersessionUndeterminable: ok ? supersessionUndeterminable : null,
       legalDecision: f?.legalDecision ?? null,
+      // 第 255 批：看板行要"是否已被后续轮取代"——只给布尔（被取代的 id 是派生细节，
+      // 行 DTO 不往外带）；没读过转录时 null（不当作"没有取代"）。口径与 supersededByRunId
+      // 完全一致：取到的取代者是合法运行 id 才算被取代。
+      superseded,
       supersededByRunId: derivedForRoot?.superseded.get(run.runId) ?? null,
     };
   }

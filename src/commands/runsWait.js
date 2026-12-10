@@ -49,6 +49,9 @@ import {
   MAX_ACKNOWLEDGED_ATTENTION_IDS,
 } from "../application/runAttention.js";
 import { readRunIgnoredPaths } from "../application/runIgnoredPaths.js";
+// 第 255 批：验证被同机测试闸挡住时的排队事实（与 runs delivery / 看板同一份闸读者）；
+// 节流（2 分钟首报、状态不变每 10 分钟至多一行）就在那份实现里。
+import { createVerificationQueueNote } from "../application/verificationGateView.js";
 // 决定 0112：收口终行的可续提示判定（与 run_continue 资格检查共用谱系事实函数）。
 import { deliveryContinuableHint } from "../application/runContinue.js";
 // 第 120 批：谱系派生"被取代"（与 lead_preflight / 交付读面 / 回收同一份实现）。
@@ -360,6 +363,15 @@ async function runsWaitUntilSettledCommand({
     nowFn,
     ...(deps.runnerProofDeps ?? {}),
   };
+  // 第 255 批：排队事实的逐目标记账（首报阈值与重发节流互不串）。
+  // 续修 2：`deps.readWaiter` 是"本轮确实在等闸"的证据读者（测试注入缝；缺省读闸的等待者标记）。
+  const verificationQueueNote = (targetRunId) => createVerificationQueueNote({
+    runId: targetRunId,
+    label: "runs wait",
+    nowFn,
+    ...(typeof deps.createGate === "function" ? { createGate: deps.createGate } : {}),
+    ...(typeof deps.readWaiter === "function" ? { readWaiter: deps.readWaiter } : {}),
+  });
   // SIGINT 单一出口：只置位；等待器循环顶部感知后经统一的最终输出点退出（130）。
   let interrupted = false;
   const judgeOnceFn = deps.judgeOnceFn ?? judgeRunSettlementOnce;
@@ -409,6 +421,8 @@ async function runsWaitUntilSettledCommand({
         if (asJson) console.error(line);
         else console.log(line);
       },
+      // 第 255 批：验证排队事实与进度行走同一条流（JSON 模式仍在 stderr）。
+      verificationQueue: verificationQueueNote(runId),
       isInterrupted: () => interrupted || stopped,
       deps: {
         pollIntervalMs: deps.pollIntervalMs,
@@ -1082,6 +1096,14 @@ async function runsWaitMultiUntilSettledCommand({
     acknowledgedAttentionIds,
     onAttentionSummary: (summary) => { latestSummaries.set(runId, summary); },
     progress,
+    // 第 255 批：每个目标自己的排队事实记账（同一份闸、各自的 2 分钟 / 10 分钟节流）。
+    verificationQueue: createVerificationQueueNote({
+      runId,
+      label: "runs wait",
+      nowFn,
+      ...(typeof deps.createGate === "function" ? { createGate: deps.createGate } : {}),
+      ...(typeof deps.readWaiter === "function" ? { readWaiter: deps.readWaiter } : {}),
+    }),
     isInterrupted: () => stopWaiters,
     deps: waiterDeps,
   }).then(

@@ -889,13 +889,66 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
   assert.deepEqual(Object.keys(d.delivery).sort(), [
-    "ambiguous", "awaitingDecision", "branchPresent", "commit", "decision", "isolationFailure", "packagingFailure", "round", "settledAt", "settlement", "verification",
+    "ambiguous", "awaitingDecision", "branchPresent", "commit", "decision", "isolationFailure", "packagingFailure", "round", "settledAt", "settlement",
+    "supersessionUndeterminable", "verification", "verificationPending", "verificationQueued",
   ]);
   assert.deepEqual(Object.keys(d.deliverable).sort(), ["commit", "files", "kind", "reason", "reviews", "state", "verification"]);
   assert.deepEqual(Object.keys(d.deliverable.verification).sort(), ["boundCommit", "commands", "failure", "setupCommands", "source", "status", "unavailableReason"]);
   assert.deepEqual(Object.keys(d.brief).sort(), ["complete", "entries", "omitted", "omittedReason", "state", "total"]);
   assert.deepEqual(Object.keys(d.brief.entries[0]).sort(), ["at", "correctionId", "correctionStatus", "current", "keptChars", "present", "round", "roundComplete", "source", "text", "totalChars", "truncated"]);
   assert.deepEqual(Object.keys(d.deliverable.files.items[0]).sort(), ["added", "binary", "deleted", "index", "path"]);
+});
+
+test("第 255 批：详情只在现读的同一份交付仍待验证时沿用快照里的排队标记", async () => {
+  // 快照那一轮看见"验证在测试闸后排队"；详情现读转录，判定绑定到**同一份交付**。
+  const row = (over = {}) => ({
+    runId: "run_queue_live", availability: "ok", state: "completed", terminal: true, liveness: "terminal", stage: "terminal",
+    laneId: "glm-pro", agentId: "glm-pro", roleId: "coder", deliveryRequested: true,
+    title: "排队中的交付", titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
+    startedAt: iso(T0), terminalAt: iso(T0 + 5000), stageSince: iso(T0),
+    lastEffectAt: iso(T0 + 4000), lastVitalAt: iso(T0 + 5000), lastHeartbeatAt: null, lastProcessActiveAt: null,
+    parentRunId: null, lineageRootRunId: "run_queue_live", supersededByRunId: null, supersessionUndeterminable: false,
+    project: null, failure: null,
+    delivery: {
+      settlement: { status: "unsettled", reason: "verification_pending" }, commit: null, changedCount: null,
+      verification: { status: "pending" }, acceptance: { status: "pending" }, settledAt: null, ambiguous: false,
+      packagingFailure: null, isolationFailure: null, branchPresent: true, verificationQueued: true,
+    },
+    ...over,
+  });
+  const detail = async (events, over = {}) => projectWorkerDetail({
+    run: row(over), snapshot: { generatedAt: iso(NOW), consults: [], runs: [] }, runsById: new Map(), events, now: NOW, env: {},
+  });
+  // 现读仍是"验证还没有结果"：沿用快照里的排队观测。
+  const pending = builder("run_queue_live");
+  head(pending, W.ctx, { deliveryRequested: true });
+  working(pending, T0 + 3000);
+  terminal(pending, T0 + 5000);
+  created(pending, T0 + 6000, W);
+  const stillPending = await detail(pending.events);
+  assert.equal(stillPending.delivery.verification.status, "pending");
+  assert.equal(stillPending.delivery.verificationQueued, true, "现读仍待验证：快照的排队标记成立");
+  assert.equal(stillPending.delivery.verificationPending, true, "现读仍待验证：待结果");
+
+  // 现读已经验证通过：同一份快照的排队标记不能再用（5 秒刷新窗口里的落后标记）。
+  const passed = deliveredRun("run_queue_live", W, W.ctx);
+  const verified = await detail(passed.events);
+  assert.equal(verified.delivery.verification.status, "passed");
+  assert.equal(verified.delivery.verificationQueued, false, "验证已有结果：不显示排队中");
+  assert.equal(verified.delivery.verificationPending, false, "验证已有结果：不是待结果");
+
+  // 已收下（验证已出结果）的交付同样不排队。
+  const accepted = builder("run_queue_live");
+  head(accepted, W.ctx, { deliveryRequested: true });
+  working(accepted, T0 + 3000);
+  terminal(accepted, T0 + 5000);
+  created(accepted, T0 + 6000, W);
+  outcome(accepted, T0 + 6500, W, "passed");
+  decide(accepted, T0 + 7000, W, "accepted");
+  const decidedDetail = await detail(accepted.events);
+  assert.equal(decidedDetail.delivery.decision.result, "accepted");
+  assert.equal(decidedDetail.delivery.verificationQueued, false, "已收下的交付不算排队");
+  assert.equal(decidedDetail.delivery.verificationPending, false, "已收下的交付不算待结果");
 });
 
 test("健康：有进展 / 静默（活性四值取自读模型）；已运行时长用发布快照时的同一个 now", async () => {

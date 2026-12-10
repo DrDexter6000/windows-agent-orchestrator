@@ -19,11 +19,23 @@
 //
 // Shape: top-level named functions, zero relative out-edges (node:path /
 // node:os / node:fs only). Env is read at CALL time (nothing cached at import)
-// so overrides are observed live. Directory creation is on-demand, recursive
-// (= idempotent) and BEST-EFFORT: an unwritable machine-state dir must not add
-// a new failure surface — callers already degrade gracefully under the marker's
-// advisory discipline (never block, never fail the suite; a failed marker
-// create surfaces as "unavailable", never as an error).
+// so overrides are observed live.
+//
+// PURITY (第 255 批续修): the GATE's default path resolution is PURE —
+// `waoMachineStateDir()` / `verificationLeasePath()` / `gateLogPath()` never
+// create a directory or file. Reading the gate (`runs gate`, the Owner
+// dashboard, `runs wait`) must not leave machine state behind. Directory
+// creation belongs to the writers only: the lease claim's ensureParentDir
+// (src/verificationGate.js defaultLeaseFs) and the log-write path (the gate's
+// default sink). Creation there is best-effort: an unwritable machine-state
+// dir must not add a new failure surface — callers already degrade gently
+// under the marker's advisory discipline (never block, never fail the suite).
+//
+// One documented exception: the advisory INFLIGHT MARKER path keeps its
+// original "resolve means prepare" behavior (`inflightMarkerPath()` ensures
+// the dir). Its claim lives in scripts/canonical-test.mjs, which creates the
+// marker with a bare `writeFileSync`; that module is outside this batch's
+// change surface, and the marker is not on the gate's read path.
 
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -43,44 +55,85 @@ export const INFLIGHT_MARKER_FILENAME = "wao-canonical-test.inflight";
 export const VERIFICATION_LEASE_FILENAME = "verification.lease";
 
 /**
- * Machine-global WAO state directory: win32 → join(process.env.LOCALAPPDATA,
- * "wao") with join(homedir(), ".wao-machine") as the LOCALAPPDATA-missing
- * fallback; elsewhere → join(homedir(), ".wao-machine"). Deliberately NEVER
- * derived from TMP/TEMP/TMPDIR. Creates the directory on demand
- * (mkdirSync recursive is idempotent — safe to call on every invocation);
- * creation failures are swallowed on purpose: an unwritable state dir must
- * degrade downstream (marker "unavailable") rather than throw from a path
- * resolver.
+ * Waiter-marker filename prefix (第 255 批续修 2). While a verification really
+ * waits for the machine lease, the gate drops one small marker per waiting run
+ * (`{schemaVersion, runId, startedAt, heartbeatAt}`) next to the lease; readers
+ * treat a fresh marker as the evidence that THIS run is waiting. Not a lock:
+ * readers never trust it alone (the lease + liveness judgment come first).
+ */
+export const VERIFICATION_WAITER_FILENAME_PREFIX = "verification-waiter-";
+
+// Conservative runId allowlist — same family as delivery.js isValidRunId (the
+// SSOT). Duplicated on purpose: this module has zero relative out-edges (it is
+// imported by scripts/canonical-test.mjs, which must stay light).
+const WAITER_RUN_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Waiter-marker file name for one run, or null when the runId is not a shape
+ * this module is willing to put in a path (`[A-Za-z0-9_-]+`, no leading dot or
+ * dash). PURE.
  *
- * @returns {string} absolute directory path
+ * @param {unknown} runId
+ * @returns {string|null}
+ */
+export function verificationWaiterFileName(runId) {
+  if (typeof runId !== "string" || runId.length === 0) return null;
+  if (!WAITER_RUN_ID_RE.test(runId) || /^[.-]/.test(runId)) return null;
+  return `${VERIFICATION_WAITER_FILENAME_PREFIX}${runId}.json`;
+}
+
+/**
+ * Full path of a run's waiter marker under the machine state dir (PURE; null
+ * for an unusable runId). The WRITE side lives in src/verificationGate.js and
+ * puts the marker next to its lease file (same directory in production).
+ *
+ * @param {unknown} runId
+ * @returns {string|null}
+ */
+export function verificationWaiterMarkerPath(runId) {
+  const name = verificationWaiterFileName(runId);
+  return name === null ? null : join(waoMachineStateDir(), name);
+}
+
+/**
+ * Machine-global WAO state directory (PURE — never creates it): win32 →
+ * join(process.env.LOCALAPPDATA, "wao") with join(homedir(), ".wao-machine")
+ * as the LOCALAPPDATA-missing fallback; elsewhere → join(homedir(),
+ * ".wao-machine"). Deliberately NEVER derived from TMP/TEMP/TMPDIR.
+ *
+ * @returns {string} absolute directory path (not necessarily existing)
  */
 export function waoMachineStateDir() {
-  const dir =
-    process.platform === "win32" && process.env.LOCALAPPDATA
-      ? join(process.env.LOCALAPPDATA, "wao")
-      : join(homedir(), ".wao-machine");
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    // Advisory discipline (see header): degrade downstream, never throw here.
-  }
-  return dir;
+  return process.platform === "win32" && process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, "wao")
+    : join(homedir(), ".wao-machine");
 }
 
 /**
  * Full path of the advisory canonical-suite inflight marker — machine-global,
  * outside every repo checkout (a repo-local marker would be entangled with
  * runs-guard / gitignore state; see the R22 W1 note in canonical-test.mjs).
+ * Resolving it also prepares the machine state dir (BEST-EFFORT): the marker's
+ * claim in scripts/canonical-test.mjs writes the file without creating the
+ * dir, and that module is outside this batch's change surface. This resolver
+ * is not on the gate's read path — the gate's own paths stay pure.
  *
  * @returns {string} absolute marker file path
  */
 export function inflightMarkerPath() {
-  return join(waoMachineStateDir(), INFLIGHT_MARKER_FILENAME);
+  const dir = waoMachineStateDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // Advisory discipline (see header): degrade downstream, never throw here.
+  }
+  return join(dir, INFLIGHT_MARKER_FILENAME);
 }
 
 /**
  * Full path of the Round B verification lease (same machine-state base).
- * No consumer this round — defined to pin the layout.
+ * PURE (第 255 批续修): reading the gate must not create anything; the lease
+ * CLAIM prepares the parent dir in src/verificationGate.js (defaultLeaseFs).
  *
  * @returns {string} absolute lease file path
  */

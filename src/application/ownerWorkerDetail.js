@@ -261,6 +261,12 @@ function deliveryAxis(run, runsById) {
     settlement: { status: text(delivery.settlement?.status), reason: text(delivery.settlement?.reason) },
     settledAt: text(delivery.settledAt),
     awaitingDecision: awaitingDecision(run),
+    // 第 255 批：看板要的两件事——"是否被后续轮取代"判不出（awaitingDecision 的 null 混了
+    // 好几种原因，这里给单独的布尔），以及交付验证是不是正卡在同机测试闸后面。
+    // 续修 2：再加一个纯转录事实"验证/复验还没有结果、也没裁决"（看板说"验证待结果"）。
+    supersessionUndeterminable: run.supersessionUndeterminable === true,
+    verificationQueued: delivery.verificationQueued === true,
+    verificationPending: delivery.verificationPending === true,
     decision: {
       result: decisionResult(run),
       decidedAt: text(delivery.acceptance?.decidedAt),
@@ -903,11 +909,22 @@ export async function projectWorkerDetail({
   // 转录之外的事实（分支是否还在）才沿用。这一次读到的转录里没有请求标记、或读不出交付事实 →
   // 交付轴清空（null），**不回退**快照里的旧一代：否则同一响应里交付物是新提交、交付轴还是旧提交。
   const liveFacts = liveDeliveryFacts(events, run.runId);
+  // 第 255 批：闸事实（验证在测试闸后排队）是读模型那一轮的机器观测，不在转录里——
+  // 现算的交付轴沿用快照里的那一项，但只在**现读的同一份交付仍待验证且没被裁决**时沿用：
+  // 验证结果刚写进转录、快照还没刷新时，详情不能拿上一代的排队标记说"验证排队中"。
+  const liveAcceptance = liveFacts?.acceptance?.status;
+  const liveAwaitingVerification = liveFacts !== null
+    && liveAcceptance !== "accepted" && liveAcceptance !== "rejected"
+    && (liveFacts.verification?.status === "pending" || liveFacts.verification?.reverify?.status === "pending");
+  const snapshotQueued = liveAwaitingVerification ? run.delivery?.verificationQueued : false;
   const axisRun = {
     ...run,
     delivery: liveFacts === null
       ? null
-      : { ...projectDelivery(run.runId, liveFacts, undefined), branchPresent: run.delivery?.branchPresent ?? null },
+      : {
+        ...projectDelivery(run.runId, liveFacts, undefined, null, snapshotQueued),
+        branchPresent: run.delivery?.branchPresent ?? null,
+      },
   };
 
   const startedMs = msOf(run.startedAt);
