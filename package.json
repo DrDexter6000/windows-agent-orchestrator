@@ -22,7 +22,7 @@
     "reliability": "node scripts/wao-node.cjs scripts/run-reliability.mjs",
     "component-check": "node scripts/wao-node.cjs scripts/run-component-check.mjs",
     "harness-inventory": "node scripts/wao-node.cjs scripts/reliability/harness-inventory.mjs",
-    "lane-review-stats": "node scripts/wao-node.cjs scripts/lane-review-stats-cli.mjs",
+    "lane-stats": "node scripts/wao-node.cjs scripts/lane-stats-cli.mjs",
     "map": "node scripts/wao-node.cjs scripts/map.mjs"
   },
   "bin": {

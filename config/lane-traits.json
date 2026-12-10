@@ -35,7 +35,7 @@
           "stars": 5,
           "basis": "measured",
           "n": 225,
-          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
+          "evidence": "`npm run lane-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
           "note": "最严：认出结论的 122 次里判先修 100 次；同场比 deepseek-flash 严 2、松 1、同 8，比 opus 严 1、同 4；常附可复现的反例"
         },
         "design": {
@@ -300,7 +300,7 @@
           "basis": "measured",
           "n": 5,
           "score": { "hits": 5, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；实际会审 `npm run lane-review-stats -- --since 2026-10-29`；另有一次三席同审",
+          "evidence": "同题横评（2026-10-29，K3.1 Pro，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；实际会审 `npm run lane-stats -- --since 2026-10-29`；另有一次三席同审",
           "note": "判先修 4/5（同轮 deepseek-flash 6/8、5/5）；实际会审判定不比同场松，但那次三席同审所找缺陷少于 deepseek-flash、opus"
         },
         "design": {
@@ -366,7 +366,7 @@
           "stars": 4,
           "basis": "measured",
           "n": 81,
-          "evidence": "`npm run lane-review-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
+          "evidence": "`npm run lane-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
           "note": "认出结论的 54 次里判先修 29 次；同场比 deepseek-flash 严 3、松 2、同 16，比 sol 松 1、同 4"
         },
         "design": {
