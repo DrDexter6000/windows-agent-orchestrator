@@ -42,6 +42,7 @@ import { dispatchRun, ReadOnlyDeliveryConflictError } from "../../src/applicatio
 import { RunManager, ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
 import { IsolationRootLinkError, createWorktree } from "../../src/isolation.js";
 import { readTranscript, findState } from "../../src/transcript.js";
+import { diagnoseFailure, READ_ONLY_WORKTREE_REQUIRED_MESSAGE } from "../../src/diagnosis.js";
 import { readRunActivity } from "../../src/application/runActivity.js";
 import { projectRunActivity } from "../../src/application/runActivityProjection.js";
 
@@ -358,6 +359,9 @@ test("RO-R2: worktree creation failure × readOnly → typed fail-closed refusal
       (e) => {
         assert.equal(e.name, "ReadOnlyWorktreeRequiredError", "typed error name");
         assert.equal(e.reasonCode, "read_only_worktree_required", "closed-set reason code");
+        // 第 254 批续修 1：诊断按"WAO 自己写死的整句报错"兼容旧转录——这句是
+        // 单一常量（诊断与错误类共用），改文案必须同时改这里，不能让两处分叉。
+        assert.equal(e.message, READ_ONLY_WORKTREE_REQUIRED_MESSAGE, "固定报错文本 = 诊断侧常量");
         assert.ok(!e.message.includes("git worktree add failed"), "no operational detail echoed");
         return true;
       },
@@ -371,6 +375,50 @@ test("RO-R2: worktree creation failure × readOnly → typed fail-closed refusal
       assert.deepEqual(jsonl, [], "no transcript file written");
     }
   } finally {
+    cleanupDir(dir);
+  }
+});
+
+// 第 254 批：只读建树失败的"运行里看得见"的那一半——detached runner 的启动失败
+// 收口把 typed 错误的闭集 reasonCode 落进 run.error（phase:"start"，没有任何进程
+// 起过），诊断面据此给出具名结论与出路，不再落成没有证据的空 unknown。
+test("b254: backgroundRunner 只读建树失败 → run.error 带具名 reasonCode，诊断给具名结论", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b254-ro-start-"));
+  const savedBypass = process.env.WAO_ALLOW_NESTED_DISPATCH;
+  process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+  try {
+    const { runBackground } = await import("../../src/backgroundRunner.js");
+    const nonGitCwd = join(dir, "not-a-repo");
+    mkdirSync(nonGitCwd, { recursive: true });
+    const runDir = join(dir, "runs");
+    const runId = "run_b254_ro_startup";
+    const result = await runBackground({
+      agentId: "coder_low",
+      prompt: "read only task",
+      // 对象 registry = 测试注入缝（自包含，不读真实注册表/车道表）。
+      registry: { agents: { coder_low: { backend: "claude-code", cwd: nonGitCwd, model: { id: "claude-sonnet-4-5" } } } },
+      runDir,
+      runId,
+      cwd: nonGitCwd,
+      readOnly: true,
+      waitTimeout: 1000,
+      pollInterval: 10,
+    });
+    assert.equal(result.failed, true, "启动阶段失败如实 failed");
+    const events = await readTranscript(resolveTranscriptPath(runDir, runId));
+    const startupError = events.find((e) => e.type === "run.error" && e.phase === "start");
+    assert.ok(startupError, "启动失败 run.error 照常落盘");
+    assert.equal(startupError.reasonCode, "read_only_worktree_required", "闭集理由码随事实落盘");
+    assert.equal(findState(events), "failed", "failed 终态照常落盘");
+    const d = diagnoseFailure(events, runId);
+    assert.equal(d.category, "unknown", "类别沿用既有闭集");
+    assert.equal(d.code, "read_only_worktree_required", "诊断面给出具名结论");
+    assert.match(d.evidence[0].fact, /隔离工作树建不出来/);
+    assert.match(d.evidence[0].fact, /Git 仓库/);
+    assert.match(d.evidence[0].fact, /--cwd/);
+  } finally {
+    if (savedBypass === undefined) delete process.env.WAO_ALLOW_NESTED_DISPATCH;
+    else process.env.WAO_ALLOW_NESTED_DISPATCH = savedBypass;
     cleanupDir(dir);
   }
 });

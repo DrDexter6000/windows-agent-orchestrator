@@ -234,7 +234,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 ### 只读声明（`readOnly`）
 
-只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮在运行目录下的按代私有克隆里跑（`<runDir>/.lead-workspace/clones/`，同一会话的后续轮钉在本代克隆）；非复用轮建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。观察的诚实上限（`no_writes_observed` 不等于没写、越界写不自动停止、终审归 Lead）、机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
+只读声明（可选 `readOnly`）：`run_dispatch` 顶层可带 `"readOnly": true`（CLI 等价 `run --read-only`），控制面另注入只读执行合同。链路是"声明 → 强制隔离 → 观察"：非复用轮在 ephemeral 私有克隆里跑（席位**默认**作用于当前仓库的 git 写入落在克隆里；显式写源仓路径挡不住），sessionReuse 复用轮在运行目录下的按代私有克隆里跑（`<runDir>/.lead-workspace/clones/`，同一会话的后续轮钉在本代克隆）；非复用轮建树失败即拒绝派发（`read_only_worktree_required`，不降级原 cwd）；诊断面按这个具名码给出说明与出路（`runs diagnose` / `run_diagnose`）。start 时写一次 `run.read_only_declared`，此后 `run_activity` 附带 advisory `readOnlyObservation`（怎么读见 `wao manual supervise "MCP run_activity（活动时间线下钻）"`）。`readOnly` 与 `delivery` 互斥（`read_only_delivery_conflict`，CLI 同样拒绝）；只读运行不建续谱根，但后端声明能力时照旧有在途纠偏通道。观察的诚实上限（`no_writes_observed` 不等于没写、越界写不自动停止、终审归 Lead）、机制与克隆回收见[架构](../02-architecture.md) §1「只读 run 声明」与 §4.3①。
 
 ### 派发目标、回执与之后
 
@@ -272,11 +272,11 @@ WAO 不推断语义：要不要修、修多大、怎么验、重试与接受都�
 
 父 run 须是终态且可续（派发结果 `continuable: true`）；已 accepted 的也可续，新一轮另行裁决；工作树已被 `wao worktree reclaim` 回收时续接被拒，要重新派发。`delivery` 可省：省略即继承父运行**已生效**的合同（只取父转录 `run.started` 已落盘的事实；父若是续修，取它自己生效的那份），即 Lead 先前批准的范围；显式给出时照用。续修总是 delivery run；基线是父轮记录的 baseCommit（谱系里有已收下的交付时就是最近那个交付提交，否则是谱系原始 baseCommit；父轮本身已收下时子轮从它的交付提交起），child 打包相对基线的累计成果（未收下的父成果 + 本轮修正），生效合同的 `allowedPaths` 必须覆盖相对基线仍留在工作树里的全部改动路径（已进基线的不必再授权），WAO 不替 Lead 推断或扩大范围。这在只读资格阶段核对（从 Git/worktree 事实派生，复用 `isPathAllowed` 与 inventory 上限）：有未覆盖路径就以 `continuation_scope_incomplete` 拒绝，并返回有界的仓库相对事实（`inheritedChanged*` / `uncoveredInherited*` 各三字段，排序去重、按上限截断），Lead 显式批准累计范围后重试。WAO 绝不恢复文件，不暴露绝对路径、prompt、命令、provider/session 数据或 Git 原始错误；模型不能传 registry/runDir/cert。
 
-资格检查只读、先于任何变更（认领续谱槽、转换 worktree、写转录、fork 之前），静态 argv/凭据检查也在变更前；不合格以闭集 `rejectionReason` 拒绝（全集见生成层）。容易误读的三个：`parent_stop_unverified` = aborted 父的停止未核实；`not_continuable` = 父档属于不了可证明的谱系（没有谱系标记，或根档、身份材料无法证明；合法的续修子 run 可以再作父档）；`busy` = 同一谱系已有非终态 owner 在跑。这些拒绝是正常结构化结果（`accepted:false` + `rejectionReason`），不是 MCP error；环境/内部执行错误仍走固定安全错误文案。转换开始后失败的回滚，以及外部漂移只报告不覆盖，见[架构](../02-architecture.md) §1 的 `run_continue` 行。
+资格检查只读、先于任何变更（认领续谱槽、转换 worktree、写转录、fork 之前），静态 argv/凭据检查也在变更前；不合格以闭集 `rejectionReason` 拒绝（全集见生成层）。容易误读的三个：`parent_stop_unverified` = aborted 父的停止未核实；`not_continuable` = 父档属于不了可证明的谱系（没有谱系标记，或根档、身份材料无法证明；合法的续修子 run 可以再作父档）——**会审席位**（`consult_lineage` 谱系，或本席任务类型为 `plan_review`/`delivery_review` 的会审扇出）拒的也是它，回执另带 `nextStep` 指向重开这一席的写法（MCP `run_consult` 的 `follows`；CLI `wao consult run <briefFile> --seats <lane> --follows <consultId>`，会审 id 从那场会审的回执里取）；`busy` = 同一谱系已有非终态 owner 在跑。这些拒绝是正常结构化结果（`accepted:false` + `rejectionReason`），不是 MCP error；环境/内部执行错误仍走固定安全错误文案。转换开始后失败的回滚，以及外部漂移只报告不覆盖，见[架构](../02-architecture.md) §1 的 `run_continue` 行。
 
 `no_provider_session`：先查本次传入的父档，再复核续谱槽实际选中的上一轮，任一没有可续接的会话（父转录缺绑定会话事实，或过不了后端钩子：如 codex 只有 `proc_<pid>` 占位、没有 `run.provider_session_bound`；claude-code 凭 opaque UUID 续接，不受这一条限制）就零副作用拒绝；判定与 spawn 权威共用读取器（[架构](../02-architecture.md) §4.10），症状与处置见 `docs/troubleshooting.md` §1.6。
 
-输出（成功/拒绝同形，字段见生成层）：成功返回新 child 的派发身份（可带 `label`）与谱系事实（`parentRunId`、`continuation:true`、`rootRunId`）。拒绝时 `accepted:false`，仍保留 `parentRunId` 与 `continuation:true`，子运行结果字段为 `null`；继承合同复验失败可带 `guidance`，`parent_resumed` 可带 `nextStep`。只有 `continuation_scope_incomplete` 额外带上文六个累计范围字段，畸形或不安全路径整体省略（reason 保留）。`busy` 不带 `label` 也不带 active runId；opaque provider uuid、Lead id、workspace 路径、转录路径永不出现在 MCP 输出。
+输出（成功/拒绝同形，字段见生成层）：成功返回新 child 的派发身份（可带 `label`）与谱系事实（`parentRunId`、`continuation:true`、`rootRunId`）。拒绝时 `accepted:false`，仍保留 `parentRunId` 与 `continuation:true`，子运行结果字段为 `null`；继承合同复验失败可带 `guidance`，`parent_resumed` 与会审席位的 `not_continuable` 可带 `nextStep`。只有 `continuation_scope_incomplete` 额外带上文六个累计范围字段，畸形或不安全路径整体省略（reason 保留）。`busy` 不带 `label` 也不带 active runId；opaque provider uuid、Lead id、workspace 路径、转录路径永不出现在 MCP 输出。
 
 retained-worktree 转换（幂等、崩溃安全）：worktree 重新钉到 base 与 child 分支 `wao/<childRunId>`，父 delivery/candidate 字节保留为 unstaged 工作改动，父 commit 对象永不删除、仍可按 SHA 审阅。
 

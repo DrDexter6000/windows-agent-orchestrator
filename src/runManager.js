@@ -24,6 +24,9 @@ import { validateSessionReuseRouting, resolvePriorProviderSessionId, PROVIDER_SE
 // One definition (diagnosis.js) with a compatibility re-export here; both
 // consumers resolve the same binding.
 export { ISOLATION_DISPLAY_PATH_MAX_CHARS } from "./diagnosis.js";
+// 第 254 批续修 1：只读隔离失败的固定报错整句与诊断侧共用一个常量——旧转录没有
+// 结构化 reasonCode，诊断按这句逐字相等兜底识别；两处引用同一份，改文案不会分叉。
+import { READ_ONLY_WORKTREE_REQUIRED_MESSAGE } from "./diagnosis.js";
 // R11-1: the closed effort set SSOT lives in the registry (its historical
 // home since M11-9); the per-dispatch override validators live in
 // ./run/dispatchInputs.js, mirroring the MODEL_OVERRIDE precedent.
@@ -90,10 +93,7 @@ function installSigintHandler() {
 // `read_only_worktree_required` for callers/tests.
 export class ReadOnlyWorktreeRequiredError extends Error {
   constructor() {
-    super(
-      "readOnly mode requires an isolated worktree, but worktree creation failed "
-      + "(read_only_worktree_required); refusing the source-checkout fallback",
-    );
+    super(READ_ONLY_WORKTREE_REQUIRED_MESSAGE);
     this.name = "ReadOnlyWorktreeRequiredError";
     this.reasonCode = "read_only_worktree_required";
   }
@@ -1406,7 +1406,15 @@ export class RunManager {
         ...(correctable ? { correctable: true } : {}),
       });
     } catch (error) {
-      await transcript.append("run.error", { phase: "spawn", error: error.message });
+      // 第 254 批续修 1：Node 的 spawn 失败自带机读事实（code/path）——一并落盘，
+      // 诊断优先用它们（旧转录只有文本：`spawn <path> ENOENT`，路径里可能碰巧含
+      // 关键词）。只认字符串、只在这条 catch 里写；其余启动失败载荷不变。
+      await transcript.append("run.error", {
+        phase: "spawn",
+        error: error.message,
+        ...(typeof error?.code === "string" && error.code.length > 0 ? { errorCode: error.code } : {}),
+        ...(typeof error?.path === "string" && error.path.length > 0 ? { errorPath: error.path } : {}),
+      });
       await this._transition(transcript, "pending", "failed", STATE_CHANGE_REASON.spawn_error);
       if (cleanupFn) await safeCleanup(cleanupFn, transcript);
       // TD-262（0062 审核轮，opus 实锤）：readOnly ephemeral 轮 spawn 失败时 Run

@@ -351,6 +351,76 @@ test("M12-7-MRC-M5: refusal → structured accepted:false + closed-set rejection
   } finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 });
 
+// =====================================================================
+// 第 254 批：会审席位父运行（consult 谱系，不是 run 谱系）——拒绝仍是
+// not_continuable（不扩闭集），但回执带一句下一步：重开这一席走 run_consult 的
+// follows（CLI 写法 wao consult run <briefFile> --seats <车道> --follows <consultId>）。
+// 固定文案：不回显绝对路径、提示词或会话 id。路径哨兵放在服务拒绝详情里，对
+// **解析后**的字符串逐个断言（避免反斜杠经 JSON 转义后让断言空过）。
+// =====================================================================
+
+test("b254: consult-seat parent → not_continuable + nextStep opening the consult follow path; plain not_continuable gets none", async () => {
+  const dir = makeGitDir("m127-mrc-b254-consult-");
+  try {
+    writeFileSync(join(dir, "agents.json"), JSON.stringify({ agents: { coder_hq: { backend: "claude-code", cwd: dir } } }), "utf8");
+    const PATH_SENTINEL = "C:\\sentinel-dir\\secret\\run.jsonl";
+    const consultSeatRefusal = {
+      accepted: false, parentRunId: "run_seat_parent", continuation: true,
+      rejectionReason: "not_continuable",
+      // 服务层内部事实（不进 wire）：转录证明这是会审席位。
+      consultSeat: true,
+      // 服务侧附带的事实一律不出现在 MCP 输出里（含提示词、绝对路径与会话标识）。
+      detail: `consult seat lineage; transcript: ${PATH_SENTINEL}; prompt: SENTINEL_PROMPT; backendSessionId: proc_4242`,
+    };
+    const { server } = makeServer({ dir, serviceResult: () => consultSeatRefusal });
+    const client = await buildInMemoryClient(server);
+    try {
+      const r = await client.callTool({
+        name: "run_continue",
+        arguments: { parentRunId: "run_seat_parent", prompt: "fix", delivery: DELIVERY, expectedWorkspaceRoot: dir },
+      });
+      assert.equal(r.isError, undefined, "闭集拒绝是正常结果，不是错误");
+      const parsed = r.structuredContent;
+      assert.equal(parsed.accepted, false);
+      assert.equal(parsed.rejectionReason, "not_continuable", "拒绝原因不扩闭集");
+      assert.equal(parsed.runId, null);
+      assert.equal(typeof parsed.nextStep, "string", "会审席位拒绝带一句下一步");
+      assert.match(parsed.nextStep, /run_consult/, "MCP 写法：run_consult 的 follows");
+      assert.match(parsed.nextStep, /follows/, "点名 follows");
+      assert.match(parsed.nextStep, /wao consult run <briefFile> --seats <lane> --follows <consultId>/,
+        "给出 CLI 写法（任务书文件 / 车道 / 会审 id 的占位）");
+      assert.match(parsed.nextStep, /<consultId>/, "会审 id 不在转录里时用占位");
+      assert.match(parsed.nextStep, /receipt/, "会审 id 从那一场的回执里取");
+      assert.ok(!/consult show/.test(parsed.nextStep), "不再让人用 consult show 找会审 id（它自己就要 consultId）");
+      // 对**解析后**的每个字符串断言不回显（反斜杠经 JSON 转义后，直接对原文断言会空过）。
+      const strings = Object.values(parsed).filter((v) => typeof v === "string");
+      for (const [i, value] of strings.entries()) {
+        assert.ok(!value.includes("sentinel-dir"), `字段 ${i} 不回显绝对路径`);
+        assert.ok(!value.includes("run.jsonl"), `字段 ${i} 不回显转录文件名`);
+        assert.ok(!value.includes("SENTINEL_PROMPT"), `字段 ${i} 不回显提示词`);
+        assert.ok(!value.includes("proc_4242"), `字段 ${i} 不回显会话 id`);
+      }
+      const dumped = JSON.stringify(r);
+      assert.ok(!dumped.includes("consultSeat"), "内部标记不上 wire");
+    } finally { await client.close(); await server.close(); }
+
+    // 负对照：普通 not_continuable（不是会审席位）不带这句下一步。
+    const { server: plainServer } = makeServer({
+      dir,
+      serviceResult: () => ({ accepted: false, parentRunId: "run_legacy", continuation: true, rejectionReason: "not_continuable" }),
+    });
+    const plainClient = await buildInMemoryClient(plainServer);
+    try {
+      const r2 = await plainClient.callTool({
+        name: "run_continue",
+        arguments: { parentRunId: "run_legacy", prompt: "fix", delivery: DELIVERY, expectedWorkspaceRoot: dir },
+      });
+      assert.equal(r2.structuredContent.rejectionReason, "not_continuable");
+      assert.equal(r2.structuredContent.nextStep, undefined, "没有会审事实就不加下一步");
+    } finally { await plainClient.close(); await plainServer.close(); }
+  } finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
+});
+
 test("M12-7-MRC-M6: busy refusal redacts the active lineage runId (label only)", async () => {
   const dir = makeGitDir("m127-mrc-m6-");
   try {

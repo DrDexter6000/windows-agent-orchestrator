@@ -267,7 +267,11 @@ export function registerRunContinue(ctx) {
               }
             : result.rejectionReason === "parent_resumed"
               ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
-              : {}),
+              // 第 254 批：会审席位父运行（拒绝原因仍是 not_continuable）——下一步是
+              // 重开这一席走 consult 的 follows，不是续修。
+              : result.consultSeat === true
+                ? { nextStep: buildNextStep({ surface: "mcp", situation: "consult_seat" }) }
+                : {}),
         });
         return {
           content: [{ type: "text", text: JSON.stringify(parsed) }],

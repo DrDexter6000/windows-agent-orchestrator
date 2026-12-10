@@ -107,7 +107,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.error",
-    description: "run 错误（非终态旁路事实；终态由 state_change 承载）。phase 标注来源（spawn/wait/scorecard/delivery 等）；delivery 失败时与 run.delivery_failed 同批另写，可携 completionMarker:\"completed_empty\"、workerDeclared:\"scope_expansion_required\" 或 errorClass（打包环境类别闭集，含义见 run.delivery_failed 行；分类不出时键缺席）。",
+    description: "run 错误（非终态旁路事实；终态由 state_change 承载）。phase 标注来源（spawn/wait/scorecard/delivery 等）；启动阶段失败（phase:\"start\"）在错误对象带闭集理由码时另写 `reasonCode`（当前唯一值 `read_only_worktree_required`——只读运行的隔离工作树建不出来，诊断面据此给出具名结论与出路）；spawn 失败（phase:\"spawn\"）在错误对象带 Node 的机读事实时另写 `errorCode`（如 ENOENT）与 `errorPath`（可执行文件路径）——诊断优先用它们，不再只解析报错文本；delivery 失败时与 run.delivery_failed 同批另写，可携 completionMarker:\"completed_empty\"、workerDeclared:\"scope_expansion_required\" 或 errorClass（打包环境类别闭集，含义见 run.delivery_failed 行；分类不出时键缺席）。",
   },
   {
     type: "run.timed_out",

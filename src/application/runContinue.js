@@ -726,6 +726,46 @@ function parentStopVerified(events, parentRunId) {
   return latest.type === "run.stop_verified";
 }
 
+// 第 254 批续修 1：只有会审扇出会把这两个任务类型写进 run.started.taskType
+//（src/application/consultService.js 的席位派发；续修与 CLI retry 会继承它，
+// 因此在判定里要排除——见 consultSeatFact）。闭集成员属 src/transcript.js 的
+// OWNER_TASK_TYPES。
+const CONSULT_SEAT_TASK_TYPES = Object.freeze(["plan_review", "delivery_review"]);
+
+/**
+ * 第 254 批：会审席位事实判定纯函数——父转录里能证明这一席属于某场会审时返回
+ * `{ consultSeat: true }`，否则 null。它不是 run 谱系，所以续派仍按 not_continuable
+ * 拒绝（不扩闭集）——这个内部事实只让适配层补一句下一步（重开这一席走 consult
+ * 的 follows）。
+ *
+ * 判据（都是本席自己转录里的事实，两路取其一）：
+ *   1. 绑定的 `run.session_reuse` 记着 `mode: "consult_lineage"`（会审席谱系路由；
+ *      见 docs/02-architecture.md §4.10）；
+ *   2. 没有复用事件时（后端不支持会话复用，或没开令牌模式）：本席 `run.started` 的
+ *      `taskType` 是 `plan_review` / `delivery_review`——只有会审扇出写这两个值。
+ *      继承它的普通运行要排除：CLI retry（`run.started.retryOf` 在场）与续修子运行
+ *      （`run.background_submitted.continuation`）。它们不是这一场会审的席位。
+ *
+ * 转录里没有这些事实（更旧的转录、以及降级成普通只读派发且没有任务类型的席位）
+ * 就不声称属于会审：会审 id 也不在转录里，文案用占位并说明去哪取。
+ *
+ * @param {object[]} events — transcript 快照（envelope-bearing）
+ * @param {string} runId
+ * @returns {{consultSeat: true}|null}
+ */
+function consultSeatFact(events, runId) {
+  const lineageEvent = findLatestBound(events, "run.session_reuse", runId);
+  if (lineageEvent && lineageEvent.runId === runId && lineageEvent.mode === "consult_lineage") {
+    return { consultSeat: true };
+  }
+  const started = events.find((e) => e && e.type === "run.started" && e.runId === runId);
+  if (!started || !CONSULT_SEAT_TASK_TYPES.includes(started.taskType)) return null;
+  if (typeof started.retryOf === "string" && started.retryOf.length > 0) return null;
+  const submitted = events.find((e) => e && e.type === "run.background_submitted" && e.runId === runId);
+  if (submitted?.continuation === true) return null;
+  return { consultSeat: true };
+}
+
 /**
  * Resolve a Lead-authorized correction continuation of a terminal parent run.
  *
@@ -924,7 +964,10 @@ export async function preflightContinue({
   //    收口时的可续提示共用，逐条照搬），此处只消费其结果。
   const lineageFact = continuableLineageFact(parentEvents, parentRunId);
   if (!lineageFact) {
-    return refuse("not_continuable");
+    // 第 254 批：会审席位父运行——拒绝原因不变（not_continuable，不加新闭集值），
+    // 但把"这一席属于某场会审"这个转录事实交出去，适配层据此渲染一句下一步。
+    const seatFact = consultSeatFact(parentEvents, parentRunId);
+    return seatFact !== null ? refuse("not_continuable", seatFact) : refuse("not_continuable");
   }
   const rootRunId = lineageFact.rootRunId;
 

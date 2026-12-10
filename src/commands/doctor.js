@@ -107,6 +107,9 @@ import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
 // 决定 0107：技能槽位盘点（按宿主表 skillSlot 逐槽位、按槽位路径去重；状态闭集
 // 与 link/unlink 共用 skillLink.js 同一份实现——本文件不写第三份状态判定）。
 import { skillSlotInventory } from "../application/skillLink.js";
+// 第 254 批：binary 在 %LOCALAPPDATA% 下（MSIX 打包宿主会重定向进应用包）的 INFO 判定
+// 与诊断的 spawn ENOENT 判读共用同一份路径比较（core 下向 import）。
+import { isPathUnderLocalAppData } from "../diagnosis.js";
 
 // 0065（0045 §1.2 终局）：0062 B9 乙′的 seatRole 漂移指针行整段删除（席位声明
 // 退役，无可比对对象——0065 决定档 supersession 记录）。
@@ -527,6 +530,28 @@ export async function waoDoctorCommand(args, config) {
         pass: false,
         detail: `zcode worker ${id} 的 binary ${shown} 缺失、非绝对路径或不是文件——派发时 node 加载不到 binary，app-server 起不来（node <binary> app-server；桌面更新后安装路径会漂移）；run: 改成桌面捆绑 zcode.cjs 的真实绝对路径（wao manual lanes "registry 配置详解"）`,
         fix: `把 ${registryPath} 里该 worker 的 binary 改成桌面捆绑 zcode.cjs 的真实绝对路径（wao manual lanes "registry 配置详解"）`,
+      });
+    }
+  }
+
+  // 5a″. 第 254 批：binary 落在 %LOCALAPPDATA% 下 → 一条 INFO（不是 FAIL、不进 verdict）。
+  //     MSIX 打包宿主（如 Claude 桌面应用）可能把写进那里的程序重定向进应用包：派发
+  //     进程看得见它、WAO 的后台 runner（在应用进程树之外启动）看不见——实测形态是
+  //     就绪检查与 registry validate 全过、派发后报 spawn ENOENT（或找不到文件）。
+  //     只是提示（"可能"、可忽略）：文件在不在、能不能跑由各 backend 自己的就绪面判。
+  //     判定与诊断的 spawn ENOENT 判读共用 src/diagnosis.js 的 isPathUnderLocalAppData
+  //     （不写第二份路径比较）；拿不到 LOCALAPPDATA 或 binary 不是绝对路径就不给。
+  if (registryOk) {
+    for (const [id, agent] of effectiveRegistryEntries) {
+      const binary = agent?.binary;
+      if (typeof binary !== "string" || binary.trim().length === 0 || !isAbsolute(binary)) continue;
+      if (!isPathUnderLocalAppData(binary)) continue;
+      pushCheck(checks, {
+        name: `binary_localappdata_${id}`,
+        pass: true,
+        level: "info",
+        detail: `worker ${id} 的 binary 在 %LOCALAPPDATA% 下（${binary}）：在 MSIX 打包的宿主（如 Claude 桌面应用）里，系统可能把写进那里的程序重定向进应用包——派发进程看得见、WAO 的后台 runner 看不见，派发后可能以 spawn ENOENT 或找不到文件失败（就绪检查仍然通过）。只是提示；用普通安装器装、宿主不是 MSIX 打包应用时可以忽略。把程序放到普通目录（如 ~\\.local\\bin）并在这里写它的绝对路径`,
+        fix: `把 ${binary} 换成普通目录（如 ~\\.local\\bin）下的绝对路径（wao manual lanes "registry 配置详解"）`,
       });
     }
   }
