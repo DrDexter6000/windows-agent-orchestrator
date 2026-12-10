@@ -391,7 +391,7 @@ export function consultFailureOpenItemLines({ consult, failedSeats }) {
     }
   }
   for (const seat of failedSeats) {
-    const closeLine = `${OPEN_ITEM_PREFIX}close the seat lineage: ${buildLineageCloseCommand(seat.runId)}`;
+    const closeLine = `${OPEN_ITEM_PREFIX}close the seat lineage: ${buildLineageCloseCommand(seat.runId)} (dry run shows the plan; add --apply)`;
     lines.push(fitLine(closeLine, consultId, "close the seat lineage"));
   }
   // 第 242a 批第 6 轮（opus 可选 2）：同一场会审里多席的回退行可能一模一样（都退成同一句

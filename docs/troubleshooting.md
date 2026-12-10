@@ -172,7 +172,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 - **症状**：派发/执行终态 `spawn_error`，`run.error` 写着 `spawn C:\...\node.exe ENOENT`，但该 node.exe 实际存在
 - **判读**：**报错归咎 node.exe 但 node.exe 存在时，真因几乎总是 cwd 目录不存在**——Node spawn 的经典陷阱：`cwd` 选项指向不存在的目录时，ENOENT 会归咎到可执行文件名上。工作目录来自显式 `--cwd`，否则来自 registry 条目的 `cwd`。
 - **现状**：本地进程式后端遇到不存在的 cwd，已在任何副作用之前双层早拒绝（typed error `DispatchCwdNotFoundError`，reasonCode `dispatch_cwd_not_found`，message 含解析后绝对路径与来源）；机制、两层通道与 HTTP serve 豁免见[派发](usage/dispatch.md)场景 2 的工作目录段。本判读保留给**旧 transcript** 与目录后被删的情形（§3.1）。
-- **修复**：`--cwd` 指向已存在的目标目录，或在 `laneOverrides.<车道>` 写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。
+- **修复**：`--cwd` 指向已存在的目标目录，或在 `laneOverrides.<车道>` 写真实项目路径的 `cwd`。`wao doctor` 对 registry 里不存在的本地进程式 worker cwd 会预先给 WARN。agy 车道（carbon/neon/hydrogen）报 `agy.exe` ENOENT 而就绪检查通过：多半是装进了 MSIX 打包宿主的重定向目录，见[车道](usage/lanes.md)「antigravity 车道的一次性启用」第 2 步。
 
 ---
 

@@ -51,7 +51,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 ## 批量清退 worktree 与分支（`wao worktree reclaim`）
 
-派发 advisory 弹行时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3），本节清退的是残留树与分支。
+派发 advisory 弹行时，按本规程处置。符合条件的干净 `persistent` 树终态已自动释放、分支一律保留（`docs/02-architecture.md` §4.3），本节清退的是其余的树与分支（含已裁决交付的线系树及其上游会话；要续接就在回收之前）。
 
 每批收尾三步：合入 → 有交付的每一轮都记裁决（另派新运行修正时，被取代的前几轮也要记；续修谱系只裁决最终候选：采纳后代后，符合条件的祖先自动算被取代（条件见 delivery 页「验证失败采纳协议」节；拒收末代时不推导，祖先仍待裁决）；无交付的不裁决）→ 按本节回收。合入尽量快进或合并以保留原交付提交；在 main 上重建、或验证失败后采纳的，按 delivery 页「验证失败采纳协议」写 `WAO-Adopted-From` 与 `WAO-Original-Delivery` trailer，文档记落地提交的 SHA——分支未并入 main 时，文档里记它的短 SHA 会让它落进 `include_required`、回收不掉。
 
@@ -81,8 +81,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 ```powershell
 wao dashboard                                       # 复用本运行目录的常驻实例，没有就拉起，然后打开浏览器
-wao dashboard --cwd "D:\path with spaces\project"   # 打开时预选这个项目
-wao dashboard --no-open                             # 只打印一次性链接
+wao dashboard --no-open                             # 只打印链接
 wao dashboard status                                # 查看实例；stop 停止，restart 重启
 wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 run 目录
 ```
@@ -98,7 +97,7 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 - 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
 - `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
-看板三页：现在、全景、历史，中英文。看板不催人："等主控处理"只列交付了或出了状况、等主控收尾的事，橙色只给服务端的待拍板事项。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只读 `/api/overview|workers|attention|worker|worker/activity|worker/event|worker/stream|artifact`，都是只读事实，不是语义进度判断。
+看板三页：现在、全景、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。
 
 安全边界：loopback + Host + bearer 口令 + `Sec-Fetch-Site` + GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；口令只走 URL 片段、`Authorization` 头与 `localStorage`，不进 query 与 server log。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
 

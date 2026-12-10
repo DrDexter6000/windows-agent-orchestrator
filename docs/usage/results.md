@@ -223,7 +223,7 @@ compact 输出在 full 全部安全 base 字段之外，仅 compact 额外返回
 
 一次运行清单查询（`recentRuns` / `activeRuns`）先证明授权 workspace，再按查询范围缓存每个不同 ownership cwd 的 Git 顶层证明（包括 fail-closed 的不可证明结果）；不为同一项目的每个历史 run 重复启动 Git 证明进程。缓存只活在单次查询内，不跨调用持久化，也不改变 workspace 隔离、过滤或错误投影。
 
-`recentRuns` 节内绝不出现：PID、进程路径、session id、argv、command、绝对路径、prompt、环境变量、messages、evidence、异常 message/stack（workspace 节的 `workspaceRoot` 是 preflight 自己的证明事实，批 119 起有意在面）；读不出时该节为 `null` + warning（unknown，不伪造空清单）。
+`recentRuns` 节内绝不出现：PID、进程路径、session id、argv、command、绝对路径、prompt、环境变量、messages、evidence、异常 message/stack（workspace 节的 `workspaceRoot` 是 preflight 自己的证明事实，有意在面）；读不出时该节为 `null` + warning（unknown，不伪造空清单）。
 
 CLI fallback：`npm run cli -- runs list [--agent ID] [--latest N] [--active]`（`--active` 只留经证明 active；服务侧 `activeOnly`）。
 

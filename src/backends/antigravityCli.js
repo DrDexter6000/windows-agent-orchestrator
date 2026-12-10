@@ -696,7 +696,7 @@ export class AntigravityCliBackend extends ProcessBackend {
     const detail = collapseForFact(grant.stderr, MAX_FACT_STDERR_CHARS) ?? "(no stderr)";
     return [backendFact(
       `antigravity-cli git sandbox grant: WAO 自动授权失败，可手动执行 `
-      + `icacls "${target}" /grant ${ANTIGRAVITY_APP_CONTAINER_SDDL}`
+      + `icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`
       + `（icacls exit ${grant.exit ?? "?"}）；stderr: ${detail} — 派发继续，git 命令可能报 not a git repository`,
     )];
   }

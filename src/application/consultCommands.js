@@ -78,10 +78,10 @@ export function buildConsultResendCommand({ consultId, seats, briefPath = null, 
 }
 
 /**
- * 关掉一个失败席位谱系的完整命令（`wao runs lineage-close`）。
+ * 关掉一个失败席位谱系的空跑命令（`wao runs lineage-close`，先看计划，核对后再加 `--apply`）。
  * @param {string} runId
  * @returns {string}
  */
 export function buildLineageCloseCommand(runId) {
-  return `wao runs lineage-close --run-id ${quoteConsultArgument(runId)} --reason-file <file> --apply`;
+  return `wao runs lineage-close --run-id ${quoteConsultArgument(runId)} --reason-file <file>`;
 }

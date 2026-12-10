@@ -12,8 +12,8 @@
 
 ### Owner 看板 v3
 
-- 窄屏优先的新外壳，三页：现在（需要你决定的事、在跑的任务）、全景（各站点的任务地图与过去 24 小时）、历史。打开即落在"现在"页。
-- 一个任务一行：同一谱系的续接、复核合在一起；详情页三个页签按 任务书 → 活动 → 交付 排列，任务书列出整条谱系的提示词。
+- 窄屏优先的新外壳，三页：现在（等主控处理的事、在跑的任务）、全景（按项目显示任务所在的站点）、历史（顶部是过去 24 小时汇总）。打开即落在"现在"页。
+- 一个任务一行：同一谱系的续接、复核合在一起；详情页三个页签按 任务书 → 动态 → 交付 排列，任务书列出整条谱系的提示词。
 - 活动流倒序，命令与输出成块；只读会审席位也能按类别筛选。
 - 顶栏区分"已断开"与"数据未更新"。
 - 链接改为长期口令（`/v2/#key=…`）：本机任何浏览器可用，可存书签，看板重启不失效；`wao dashboard --rotate-link` 换新口令、旧口令立即失效。
@@ -35,9 +35,9 @@
 
 ## 升级须知
 
-- **要动手**：看板书签与链接换成新的长期口令链接（`wao dashboard` 打开时给出）；依赖 `--cwd` 设定看板初始筛选的脚本要改。
-- **要知道**：采纳交付后工作树与上游会话不再立刻释放，按 `wao worktree reclaim` 的计划回收；按旧行为"采纳即释放"做清理的脚本要改。
-- **要动手**：要用 `carbon` / `neon` / `hydrogen` 车道，先装 Google Antigravity CLI 并登录（与 Antigravity 桌面应用共用登录）；装到 MSIX 打包应用（如 Claude 桌面版）的子进程里时，`%LOCALAPPDATA%` 下的文件会被重定向进应用包，WAO 的后台进程看不见，请装到普通路径并在注册表 `laneOverrides` 里填 `binary`。要用 `minimax` 车道，先装 MiniMax Code CLI，见 `docs/usage/lanes.md`。
+- **要动手**：旧的看板链接作废，书签换成新的长期口令链接（`wao dashboard` 打开时给出）；依赖 `--cwd` 设定看板初始筛选的脚本要改。
+- **要动手**：采纳交付后工作树与上游会话不再立刻释放，每批收尾要跑 `wao worktree reclaim`，否则工作树和 kimi 会话会堆积；要续接就在回收之前。
+- **要动手**：要用 `carbon` / `neon` / `hydrogen` 车道，先装 Google Antigravity CLI 并登录（与 Antigravity 桌面应用共用登录）；装到 MSIX 打包应用（如 Claude 桌面版）的子进程里时，`%LOCALAPPDATA%` 下的文件会被重定向进应用包，WAO 的后台进程看不见，请装到普通路径并在注册表 `laneOverrides` 里填 `binary`。WAO 派发这三条车道时会给主仓库的 git 公共目录授全部 AppContainer 应用只读权限并一直保留，撤回方法见 `docs/usage/lanes.md`。要用 `minimax` 车道，先装 MiniMax Code CLI，见 `docs/usage/lanes.md`。
 - **要动手**：重启所有 MCP 宿主，包括 ZCode 桌面版（从托盘退出）；重启看板（`wao dashboard restart`）。
 
 ## 本次发版自带的变化

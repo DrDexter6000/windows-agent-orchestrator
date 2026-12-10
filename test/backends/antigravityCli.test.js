@@ -702,7 +702,7 @@ test("沙箱 git 授权失败：不阻止派发，事实写清「WAO 自动授�
     assert.equal(facts.length, 1);
     const text = facts[0].parts[0].text;
     assert.match(text, /WAO 自动授权失败，可手动执行/);
-    assert.ok(text.includes(`icacls "${realIcaclsPath(layout.repoGit)}" /grant ${ANTIGRAVITY_APP_CONTAINER_SDDL}`),
+    assert.ok(text.includes(`icacls "${realIcaclsPath(layout.repoGit)}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
       "事实里给出可执行的手动命令");
     assert.match(text, /exit 5/);
     assert.ok(text.length <= 500, "事实有界（≤500）");

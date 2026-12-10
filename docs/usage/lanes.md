@@ -17,7 +17,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 | kimi serve 的日常维护 | `wao serve status` 看规模与会话数；`wao serve sweep` 先干跑再 `--apply`，只清 WAO 认领且工作树已不在的会话；`wao serve recycle` 闲置时重启（车道没写 `serveWorkspaceDir` 时要带 `--workspace-dir <工作区>`） | 「进程荚与维护命令」 |
 | 认证一条车道、接入新模型 | 认证操作都在认证 runbook | 「认证正文总落点（certification runbook）」「接入新模型 / 新运行时」 |
 | minimax 车道报 key / 数据目录未就绪 | 按「minimax 车道的一次性启用」做完那几步（同一个 PowerShell 窗口里设好数据目录、区域与 key，再用装包时的 node 记 key） | 「minimax 车道的一次性启用」 |
-| antigravity 车道里 worker 的 git 命令报 `not a git repository` | WAO 在派发时自动给主仓库 `.git` 授 AppContainer 读权限；先看转录里那条授权事实，报失败时按它给出的手动命令执行（`icacls …`），否则 worker 想重跑会撞上沙箱外拒绝、整轮结束 | 「antigravity 车道的一次性启用」 |
+| antigravity 车道里 worker 的 git 命令报 `not a git repository` | WAO 在派发时自动给主仓库 `.git` 授 AppContainer 读权限；先看转录里那条授权事实：授权命令失败时按它给出的手动命令执行（`icacls …`）；核对不符时不给命令、也不要手动补授（见下文「git 与沙箱」） | 「antigravity 车道的一次性启用」 |
 
 ## registry 配置详解
 
@@ -110,7 +110,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
 4. 把 key 从用户级环境变量读进当前窗口（不回显），再用同一个 node 记进车道数据目录：
    ```powershell
    $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
-   & (Get-Command node).Source "$env:APPDATA\npm\node_modules\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
+   & (Get-Command node).Source "$(npm root -g)\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
    ```
    之后 WAO 只查 `MINIMAX_API_KEY` 这个名字在不在（`wao doctor` 的 `key_*` 检查），不读、不打印、不复制它的值，也不读数据目录里的 `config.yaml`。
 5. 在 `laneOverrides.minimax` 写本机值（`env` 是整键替换）；派发时 PATH 上的 `node` 与第 1 步不是同一个版本时，再写 `binary` = 那个 node 的绝对路径：
@@ -120,7 +120,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
      "binary": "C:/Program Files/nodejs/node.exe"
    }
    ```
-6. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看两件事：`MINIMAX_API_KEY` 在不在、数据目录在不在。
+6. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只 `setx` 这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
@@ -128,11 +128,11 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
 
 antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器装的单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。
 
-1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
-2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（本机在 `%LOCALAPPDATA%\agy\bin\agy.exe`）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
+1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`（也可先下载、读过再执行）；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
+2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里安装时，写进 `%LOCALAPPDATA%` 的文件会被重定向进应用包，WAO 的后台 runner 看不见、派发报 spawn ENOENT——请把 `agy.exe` 放到 `~\.local\bin` 这类普通目录再写 `binary`）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
 3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
 
-**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant *S-1-15-2-1:(OI)(CI)RX`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳。
+**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（可能有人篡改，不要手动补授）；两种情况都不阻止派发。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回；要撤回就 `icacls "<公共目录>" /remove *S-1-15-2-1`（之后 agy 车道在链接工作树里读不了 git）。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
 
 ## kimi 车道的 worker serve
 
@@ -162,7 +162,7 @@ pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDi
 
 serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyzer/officecli/mcp.json 条目）且**永不拆除**：没有空闲 GC，会话或工作区删除都不触发，上游也没有停荚端点。唯一的全量拆除原语是优雅 `POST /api/v1/shutdown`。治理分三层：
 
-1. **终态会话卫生（自动）**：kimi-web run 以 completed 收口后，WAO 自动调 serve 的会话删除 API（门 = routing 缺席 + completed-only + 删前 busy 预探针；失败仅记事件，不影响 run 结果）。failed/aborted 的会话**故意保留**，作为迟到收取的取证源。delivery 被 accept 时，线系会话同样自动释放。转录事件族：`run.upstream_session_deleted` / `_already_gone` / `_delete_skipped` / `_delete_failed`。这只治会话仓/events 文件堆积，**不拆进程**。
+1. **终态会话卫生（自动）**：kimi-web run 以 completed 收口后，WAO 自动调 serve 的会话删除 API（门 = routing 缺席 + completed-only + 删前 busy 预探针；失败仅记事件，不影响 run 结果）。failed/aborted 的会话**故意保留**，作为迟到收取的取证源。已裁决交付的线系会话在 `wao worktree reclaim` 回收其树时释放。转录事件族：`run.upstream_session_deleted` / `_already_gone` / `_delete_skipped` / `_delete_failed`。这只治会话仓/events 文件堆积，**不拆进程**。
 
 2. **手动维护命令**（`npm run cli -- serve …`，或全局 shim `wao serve …`）：
 
@@ -180,7 +180,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
    - exe 在一切副作用之前解析：显式 `--kimi-exe` 缺席即拒，缺省链 kimiHome/bin → PATH → `%USERPROFILE%\.kimi-code\bin`。重启失败或未就绪时退出码非零并附手动配方指路；shutdown 后 kimi 自清实例文件，重跑 recycle 会 `no_instance` 拒绝，须按配方手动拉起。
    - 时机：跑批间隙手动调用即可。忘了的后果是荚多攒几天（有界烦恼）；上游提供 idle 荚 GC 或 :delete 连带拆荚后，recycle 退役。
 
-3. **会话隔离与树的回收**：readOnly 非复用 run 的强制隔离是 ephemeral 私有克隆——停止确认且没有新提交才删，否则留着（规则见架构 §4.3①）；delivery 验收后线系树按四道门释放（这条路径不删分支 `wao/<runId>`，分支的清退见[维护](maintenance.md)）。删树时内容与 git 元数据先删掉，但**空目录壳**可能被泄漏荚的工具壳占住句柄（Windows EPERM）——`serve recycle` 杀荚后自动清扫（输出 `emptyWorktreeHusksSwept`）。sweep 探针含 busy/main_turn_active 双字段，apply 逐项复探。存量会话可走 v2 `sessions:archive` 批量归档：归档态转录仍可读、restore 可逆，台账 `.wao/runs/serve-maintenance/archive-ledger.jsonl`。
+3. **会话隔离与树的回收**：readOnly 非复用 run 的强制隔离是 ephemeral 私有克隆——停止确认且没有新提交才删，否则留着（规则见架构 §4.3①）；已裁决交付的线系树由 `wao worktree reclaim` 回收（分支先进 bundle，见[维护](maintenance.md)）。删树时内容与 git 元数据先删掉，但**空目录壳**可能被泄漏荚的工具壳占住句柄（Windows EPERM）——`serve recycle` 杀荚后自动清扫（输出 `emptyWorktreeHusksSwept`）。sweep 探针含 busy/main_turn_active 双字段，apply 逐项复探。存量会话可走 v2 `sessions:archive` 批量归档：归档态转录仍可读、restore 可逆，台账 `.wao/runs/serve-maintenance/archive-ledger.jsonl`。
 
 ### 私有主目录（根治助手进程堆积）
 

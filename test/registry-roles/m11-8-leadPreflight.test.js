@@ -1151,7 +1151,7 @@ test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功�
     assert.ok(resend !== undefined, "重发命令单独一行");
     assert.match(resend, /wao consult run <brief file> --seats seat_a --follows consult_20261207095000000failed --reviewed-run run_under_review --fields Q1=PASS,FIX_FIRST$/, "任务书路径用占位符；席位 / 被审 run / 字段齐全");
     const close = first.observations.find((line) => line.startsWith("open item: close the seat lineage: ") && line.includes("--run-id run_seat_failed "));
-    assert.equal(close, "open item: close the seat lineage: wao runs lineage-close --run-id run_seat_failed --reason-file <file> --apply", "每席一条完整关闭命令");
+    assert.equal(close, "open item: close the seat lineage: wao runs lineage-close --run-id run_seat_failed --reason-file <file> (dry run shows the plan; add --apply)", "每席一条完整关闭命令");
     for (const line of lines) {
       assert.ok(!line.includes(ws), "观察行不含工作区绝对路径");
       assert.ok(line.length <= 512, `行不超 512 字符：${line.length}`);

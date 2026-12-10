@@ -13,7 +13,7 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 | 看交付到哪一步、验证结果 | `wao runs delivery <runId> --format json`，以 `effectiveVerification.status` 为准（重验证之后默认文本仍显示原始结果；MCP 看 `effectiveVerificationStatus`）；要等加 `--wait-ms N` | 「MCP `run_delivery`（只读 delivery 查询）」 |
 | 审改动 | MCP `run_delivery_review` 逐文件、逐页读；CLI `wao runs delivery review <runId> --all` 一次读完（同一服务与安全投影；续修子运行加 `--since-parent` 只看增量）。binary 或超限才走只读 Git 备用 | 「MCP `run_delivery_review`（安全 delivery diff 审查）」 |
 | 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`，同样要非空的 `--reason-file`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`（持久 Lead 决策）」 |
-| 工件真有缺陷、交付还没接受，让 worker 修 | `wao runs continue <runId> --prompt-file F`（MCP `run_continue`；只对终态、可续、未接受的交付；已接受的另开运行） | `wao manual dispatch "MCP run_continue（Lead 授权修正续跑）"` |
+| 工件真有缺陷，让 worker 修 | `wao runs continue <runId> --prompt-file F`（MCP `run_continue`；只对终态、可续的交付；已接受的也可续，新一轮从那个交付提交起、单独裁决） | `wao manual dispatch "MCP run_continue（Lead 授权修正续跑）"` |
 | 验证因环境或工具失败、工件没变 | `wao runs delivery reverify <runId> --reason <tooling_invalid / environment_contaminated / dependency_setup_missing>` | 「MCP `run_delivery_reverify`（未变工件重验证）」 |
 | 验证失败是 Lead 侧规格或环境错、工件不用改，想采纳 | 归因 → Lead 修规格或环境 → 集成后对**集成出的最终提交**跑 `wao runs verify-commit <runId> --commit <该提交> --commands-file F` 终验，并经独立审计 | 「验证失败采纳协议」 |
 | `run_delivery` 报出可恢复的候选（`candidateKind`，如打包越界 `disallowed_path` 投影出的 `disallowed_scope`；runner 崩溃后运行可能仍显示 running、候选是 `process_missing`，重打包会先把它结算为 failed，不必先等终态或跑 `runs settle`） | `wao runs delivery repackage <runId> --allowed-path P …`；写到隔离工作区外（`workdir_escape`）要重新派发，其他打包失败先诊断 | 「MCP `run_delivery_repackage`（model-free 重打包）」 |
@@ -131,6 +131,8 @@ candidate inventory 是纯 advisory 事实：null 表示交 Lead 人工核实，
 CLI 等价：`runs delivery <runId> --wait-ms N [--format json]`（`--wait-ms` 缺值或非整数/越界在 service 调用前拒绝；省略 `--wait-ms` 时保持 point-in-time 形状，无 `readiness` 字段）。
 
 ## MCP `run_delivery_review`（安全 delivery diff 审查）
+
+antigravity 车道（carbon/neon/hydrogen）的交付 diff 里出现 `.agents` 下的改动一律拒收：那里的钩子会在下一次 agy 启动时跑在沙箱外。
 
 `run_delivery_review` 在持久 Lead 决策前读取一个已证明 delivery commit 的单文件 diff 页面。它只读、workspace-bound，不写 transcript，也不接受 path/cwd/runDir/commit/command 等控制参数。
 
