@@ -65,7 +65,7 @@ import {
   liveDeliveryFacts,
   projectDelivery,
 } from "./ownerReadModel.js";
-import { consultSeatsArrived, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
+import { consultSeatsArrived, lineageClosedForRound, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
 
@@ -228,12 +228,30 @@ function decisionResult(row) {
 }
 
 /**
+ * 上一轮（父运行）怎么说：已裁决 / 被取代照旧；还没裁决时读交付轴自己（awaitingDecision），
+ * 只有它答 true 才是"等主控处理"。谱系关线后交付轴答 false，子运行的轮次链不再说
+ * "主控还没处理"；没有交付轴（没请求交付）就什么都说不出来（null）。
+ */
+function parentDecisionOf(parent) {
+  const decided = decisionResult(parent);
+  if (decided !== null) return decided;
+  if (parent.delivery === null || parent.delivery === undefined) return null;
+  return awaitingDecision(parent) === true ? "pending" : null;
+}
+
+/**
  * 是否在等 Lead 裁决：交付已收口（delivery_settled）、裁决仍 pending、没被取代 → true；
  * 已裁决或已被取代 → false；裁决状态读不到、"是否被取代"没能判定、收口判不出（undeterminable）
  * → null（不替它们下结论）；还没收口 → false。
+ *
+ * 第 262 批：运行所在谱系已关线、且关线时间管到这一轮（第 244 批续修的口径：关线之后才开的
+ * 轮次不算）→ false，不再等裁决。这条结论排在交付的各道"判不出"之前：收口判不出、是否被取代
+ * 判不出，都不影响"这条线已经结束"。判定与 ownerAttention 的 lineageCloseOf 是同一份
+ * （lineageClosedForRound），退路时间用它给事项用的同一个 settledAt；读不到就不下结论。
  */
-function awaitingDecision(run) {
+export function awaitingDecision(run) {
   const delivery = run.delivery;
+  if (lineageClosedForRound(run, delivery.settledAt)) return false;
   const settlement = delivery.settlement;
   if (settlement?.status === "undeterminable") return null;
   if (settlement?.status !== "settled" || settlement?.reason !== "delivery_settled") return false;
@@ -249,7 +267,7 @@ function deliveryAxis(run, runsById) {
   if (delivery === null || delivery === undefined) return null;
   const round = continuationRound(run, runsById);
   const parent = typeof run.parentRunId === "string" ? runsById.get(run.parentRunId) : undefined;
-  const parentDecision = parent === undefined ? null : (decisionResult(parent) ?? (parent.delivery?.acceptance?.status === "pending" ? "pending" : null));
+  const parentDecision = parent === undefined ? null : parentDecisionOf(parent);
   return {
     commit: text(delivery.commit),
     verification: delivery.verification === null || delivery.verification === undefined

@@ -210,7 +210,7 @@ import {
   isValidRepoRelativePath,
   readCommitImage,
 } from "./application/ownerArtifact.js";
-import { continuationRound, currentDelivery, projectWorkerDetail } from "./application/ownerWorkerDetail.js";
+import { awaitingDecision, continuationRound, currentDelivery, projectWorkerDetail } from "./application/ownerWorkerDetail.js";
 import {
   OWNER_ACTIVITY_FILTERS,
   OWNER_ACTIVITY_LIMIT_MAX,
@@ -562,12 +562,16 @@ function workerRowDto(row, round) {
     // no settle time, no reverify chain. `landed` (batch 238) says the delivery commit is already on the
     // default branch while nobody recorded the decision — the History row's "Landed · not recorded";
     // null = not observable (no repo, no default branch, no commit), never read as "not landed".
+    // `awaitingDecision` (batch 262) is the delivery axis's own answer (ownerWorkerDetail.awaitingDecision,
+    // the detail page's field): true / false / null, with a closed lineage ending the wait. The page's
+    // "not taken yet" reads this one fact and never re-derives it from acceptance + settlement.
     delivery: delivery === null || delivery === undefined ? null : {
       commit: typeof delivery.commit === "string" && isCanonicalCommitId(delivery.commit) ? delivery.commit : null,
       changedCount: Number.isInteger(delivery.changedCount) && delivery.changedCount >= 0 ? delivery.changedCount : null,
       settlement: settlementDto(delivery.settlement),
       verification: statusDto(delivery.verification),
       acceptance: statusDto(delivery.acceptance),
+      awaitingDecision: awaitingDecision(run),
       branchPresent: delivery.branchPresent,
       landed: delivery.branches === null || delivery.branches === undefined ? null : delivery.branches.landed === true,
       // 第 255 批：交付验证正卡在同机测试闸后面（读模型的机器观测；没观测到就是 false，

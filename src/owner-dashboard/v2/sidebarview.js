@@ -127,10 +127,14 @@ function roundChain(vm, lang, actions) {
   if (round === null) return null;
   const nodes = [];
   if (round.continues !== null) {
-    const prevWord = t(lang, `sb.prev.${["accepted", "rejected", "superseded"].includes(round.continuesDecision) ? round.continuesDecision : "pending"}`);
+    // 上一轮的结局只在服务端给得出时才算数（第 262 批：等不等主控读交付轴，谱系关线后不再答 pending）。
+    // 读不出的结局不补词：只写轮次，不替它说"主控还没处理"。
+    const continued = ["accepted", "rejected", "superseded", "pending"].includes(round.continuesDecision)
+      ? ` · ${t(lang, `sb.prev.${round.continuesDecision}`)}`
+      : "";
     nodes.push(
       h("span", { class: "chain-node" },
-        h("button", { type: "button", class: "link-btn", "data-fk": "prev-round", on: { click: () => actions.openWorker(round.continues) }, text: `${t(lang, "wk.round", { n: round.number - 1 })} · ${prevWord}` })),
+        h("button", { type: "button", class: "link-btn", "data-fk": "prev-round", on: { click: () => actions.openWorker(round.continues) }, text: `${t(lang, "wk.round", { n: round.number - 1 })}${continued}` })),
       h("span", { class: "chain-ar", "aria-hidden": "true", text: "→" }),
     );
   }
