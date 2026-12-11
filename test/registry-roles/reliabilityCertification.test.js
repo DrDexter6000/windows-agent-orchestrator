@@ -27,6 +27,8 @@ import {
   skipDispatchHeldLanes,
 } from "../../scripts/reliability/matrix.mjs";
 import { inconclusiveCheck, naCheck, checkStateOf } from "../../scripts/reliability/checkStates.mjs";
+// 暂停映射只从句柄取（车道信息的唯一合成入口）：夹具车道表合成一个车道事实句柄。
+import { makeLaneFactsHandle } from "../../src/registry.js";
 // TD-308 续修：必需检查清单单一来源（取证模块导出）+ 等值钉用的判定内核。
 import { containmentEvidenceChecks, CONTAINMENT_EVIDENCE_REQUIRED_CHECKS } from "../../scripts/reliability/containmentEvidence.mjs";
 import { sandboxEnforcementChecks, SANDBOX_ENFORCEMENT_REQUIRED_CHECKS } from "../../scripts/reliability/sandboxEnforcement.mjs";
@@ -1475,6 +1477,8 @@ const HELD_LANES_DOC = {
     { id: LIVE_LANE_ID },
   ],
 };
+// 暂停映射的唯一取法：句柄（registry.lanesDoc 已不再是 dispatchHoldsByLane 的入参）。
+const HELD_LANES_HANDLE = makeLaneFactsHandle(HELD_LANES_DOC);
 const HELD_REGISTRY_DOC = {
   agents: {
     [HELD_LANE_ID]: { backend: "zcode", model: { id: "held-model", providerID: "deepseek" } },
@@ -1516,16 +1520,26 @@ function heldLaneProofCase({ caseId, agentId, modelId, status = "certified" }) {
 test("第 219 批（TD-370）: 整表默认跳过挂 dispatchHold 的车道；--agent 点名时不过滤", () => {
   const full = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC });
   assert.deepEqual(full.map((row) => row.agentId), [HELD_LANE_ID, LIVE_LANE_ID, SELF_ENTRY_ID]);
-  const { matrix, skipped } = skipDispatchHeldLanes(full, HELD_LANES_DOC);
+  const { matrix, skipped } = skipDispatchHeldLanes(full, HELD_LANES_HANDLE);
   assert.deepEqual(skipped, [HELD_LANE_ID], "只跳挂暂停的车道（自包含条目不在车道表里，不受影响）");
   assert.deepEqual(matrix.map((row) => row.agentId), [LIVE_LANE_ID, SELF_ENTRY_ID]);
   // 显式点名：暂停不拦认证（点名就是要测它）。
   const named = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC, onlyAgent: HELD_LANE_ID });
-  const pointed = skipDispatchHeldLanes(named, HELD_LANES_DOC, { onlyAgent: HELD_LANE_ID });
+  const pointed = skipDispatchHeldLanes(named, HELD_LANES_HANDLE, { onlyAgent: HELD_LANE_ID });
   assert.deepEqual(pointed.matrix.map((row) => row.agentId), [HELD_LANE_ID], "--agent 点名的暂停车道照跑");
   assert.deepEqual(pointed.skipped, [], "点名模式不过滤");
   // 车道表不可用（ok:false）时不跳过任何行（不猜暂停）。
-  assert.deepEqual(skipDispatchHeldLanes(full, { ok: false }).skipped, []);
+  // 车道表不可用 → 车道事实句柄的暂停映射为空：不跳过任何行（不猜暂停）。
+  // 传的是真的句柄（不是随手对象——随手对象无论怎么改跳过逻辑都会返回空，
+  // 这条断言就测不到东西）。
+  const unavailableLanesHandle = makeLaneFactsHandle({
+    ok: false,
+    sha256: "ff".repeat(32),
+    issues: ["夹具：结构坏"],
+    lanes: [],
+  });
+  assert.deepEqual(skipDispatchHeldLanes(full, unavailableLanesHandle).skipped, [],
+    "车道表不可用的句柄：暂停映射为空 → 一行都不跳过");
   // 跳过行只列车道名，dispatchHold 原话不出日志。
   const line = dispatchHeldLanesSkipLine(skipped);
   assert.match(line, new RegExp(HELD_LANE_ID));
@@ -1536,7 +1550,7 @@ test("第 219 批（TD-370）: 整表默认跳过挂 dispatchHold 的车道；--
 
 test("第 219 批（TD-370）: 被跳过车道的旧 case 不被当成退出矩阵裁掉，且仍在 workers 聚合", () => {
   const full = buildCertificationMatrix({ registry: HELD_REGISTRY_DOC });
-  const { matrix: runnable, skipped } = skipDispatchHeldLanes(full, HELD_LANES_DOC);
+  const { matrix: runnable, skipped } = skipDispatchHeldLanes(full, HELD_LANES_HANDLE);
   assert.deepEqual(skipped, [HELD_LANE_ID]);
   // prior：被跳过车道有一条已退出矩阵的旧 caseId（旧 label）记录；本轮重跑车道另有
   // 一条旧 label 记录（既有 TD-87 修剪语义的对照）。
@@ -1580,8 +1594,8 @@ test("第 219 批（TD-370）源级钉: 入口用过滤后的矩阵跑/裁剪，
   // 过滤用 registry 自带车道表（同一次合成，不另读一份）+ 显式 --agent 透传。
   assert.match(
     entry,
-    /skipDispatchHeldLanes\(\s*FULL_MATRIX,\s*registry\.lanesDoc,\s*\{ onlyAgent: ONLY_AGENT \},?\s*\)/s,
-    "过滤消费 registry.lanesDoc（车道表的单一读法）并显式传 onlyAgent",
+    /skipDispatchHeldLanes\(\s*FULL_MATRIX,\s*registry,\s*\{ onlyAgent: ONLY_AGENT \},?\s*\)/s,
+    "过滤消费本次请求的注册表句柄（暂停映射的唯一取法）并显式传 onlyAgent",
   );
   assert.match(entry, /const \{ matrix: MATRIX, skipped: SKIPPED_HELD_LANES \} = skipDispatchHeldLanes/,
     "跑矩阵 = 过滤后的矩阵");

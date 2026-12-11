@@ -48,9 +48,16 @@ function makeGitRepo(dir) {
 
 function writeRegistry(dir, ids) {
   const registryPath = join(dir, "agents.json");
+  // 车道键走 laneOverrides（启用=本机差异）；其余键是自包含条目——夹具车道表
+  // 的车道 id 出现在 agents 里会被合成器按 registry_migration_required 拒绝。
+  const laneIds = new Set(LANES.lanes.map((lane) => lane.id));
+  const laneOverrides = {};
   const agents = {};
-  for (const id of ids) agents[id] = { backend: "claude-code", cwd: dir };
-  writeFileSync(registryPath, JSON.stringify({ agents }), "utf8");
+  for (const id of ids) {
+    if (laneIds.has(id)) laneOverrides[id] = { cwd: dir };
+    else agents[id] = { backend: "claude-code", cwd: dir };
+  }
+  writeFileSync(registryPath, JSON.stringify({ laneOverrides, agents }), "utf8");
   return registryPath;
 }
 
@@ -92,7 +99,8 @@ function baseConfig(dir, registryPath, over = {}) {
   return {
     registry: registryPath,
     runDir: join(dir, "runs"),
-    readRegistry: async () => readRegistry(registryPath),
+    // 句柄按本次请求的车道表合成（暂停映射是句柄的一部分）：注入面转发同一份表。
+    readRegistry: async (_p, lanesDoc) => readRegistry(registryPath, lanesDoc),
     loadLanesConfigFn: () => LANES,
     laneRulesFn: () => FAKE_RULES,
     laneFactsLineFn: () => null,

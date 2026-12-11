@@ -7,13 +7,13 @@
 //      与评分状态的相容；cost/caveats/定位的长度界；contextWindow/multimodal/
 //      effortNote/concurrencyNote 沿用 v1 规则。不钉具体数据值，不钉中文句子。
 //   ② 隔离铁律（0087 §5 守卫边）——双钉形态：
-//      字面引用白名单（仅 src/application/laneProfile.js——加载器唯一归宿）
-//      + 导入边守卫（laneProfile 只准被 lanesView 与 leadPreflight 引用、
-//      lanesView 只准被 commands/lanes.js 引用、lanes.js 只准被 commands/wao.js
-//      引用、leadPreflight 只准被 src/mcp/server.js 引用——派发/门禁/命令面
-//      的间接引入即红，白名单字面钉抓不住的这一跳由导入边钉住，会审 P1）。
-//      反例经夹具输入完成（绝不往 src/ 写临时文件——manifest 分组并行会互相
-//      干扰），会审 P1。
+//      字体引用白名单（仅 src/registry.js——句柄合成的画像读取/校验唯一归宿）
+//      + 导入边守卫（laneProfile 只准被 lanesView、leadPreflight、laneFactsLine 与
+//      laneRules 引用、lanesView 只准被 commands/lanes.js 引用、lanes.js 只准被
+//      commands/wao.js 引用、leadPreflight 只准被 src/mcp/server.js 引用——派发/
+//      门禁/命令面的间接引入即红，白名单字面钉抓不住的这一跳由导入边钉住，
+//      会审 P1）。反例经夹具输入完成（绝不往 src/ 写临时文件——manifest 分组并行会
+//      互相干扰），会审 P1。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -183,7 +183,9 @@ function collectSourceFiles(dir, rootPrefix) {
 
 /** 字面引用扫描（纯函数）：files 中含画像文件名字面量且不在白名单者 = 违规。 */
 export function literalOffenders(files) {
-  const WHITELIST = new Set(["src/application/laneProfile.js"]);
+  // 画像文件的读取与形状校验归 core 的句柄合成器（src/registry.js）；application
+  // 投影层（laneProfile.js）只转出/投影，不读盘。
+  const WHITELIST = new Set(["src/registry.js"]);
   return files
     .filter((f) => f.content.includes("lane-traits") && !WHITELIST.has(f.path))
     .map((f) => f.path);
@@ -317,7 +319,9 @@ test("0087 隔离钉②：导入边守卫（真实树）——laneProfile/lanesV
 test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单外字面/违规导入边必红", () => {
   const fixtures = [
     // 合法边全套（真实守卫边的合成镜像）——必须零误报。
-    { path: "src/application/laneProfile.js", content: "const p = 'config/lane-traits.json';" },
+    { path: "src/registry.js", content: "const p = 'config/lane-traits.json';" },
+    // 投影层（唯一归宿已迁到 core；这里只转出/投影，不读盘）。
+    { path: "src/application/laneProfile.js", content: "export { readLaneTraits } from '../registry.js';" },
     { path: "src/application/lanesView.js", content: "import { readLaneTraits } from './laneProfile.js';" },
     { path: "src/application/leadPreflight.js", content: "import { projectLaneProfiles } from './laneProfile.js';" },
     { path: "src/application/laneFactsLine.js", content: "import { readLaneTraits } from './laneProfile.js';" },

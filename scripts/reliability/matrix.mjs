@@ -95,21 +95,22 @@ export function effectiveMatrixSource(registry) {
  * 第 219 批（TD-370）：整表默认跳过挂着车道表 `dispatchHold`（Owner 暂停派发说明）
  * 的车道。显式 `--agent <lane>` 时**不过滤**——点名就是要测它，暂停不拦认证。
  *
- * 读法复用 src/dispatchResolution.js 的 dispatchHoldsByLane（车道表的既有单一实现，
- * 不在这里重新解析车道表）；返回的 skipped 只含车道名——dispatchHold 原话不进日志。
+ * 读法复用 src/dispatchResolution.js 的 dispatchHoldsByLane（车道信息的唯一合成
+ * 入口：只收注册表句柄的暂停映射，不在这里重新解析车道表）；返回的 skipped 只含
+ * 车道名——dispatchHold 原话不进日志。
  *
  * 跳过的车道必须整行移出矩阵（而不是留在行里再跳过执行）：runner 的
  * pruneStaleCases(priorCases, MATRIX) 把本轮矩阵行当"重跑范围"，留下的行会被当成
  * 正在重认证，该车道已退出矩阵的旧 caseId 记录会被裁掉。
  *
  * @param {object[]} matrix buildCertificationMatrix 的产物
- * @param {object} lanesDoc 车道表（loadLanesConfig 的产物；registry 句柄自带 lanesDoc）
+ * @param {object} registry readRegistry 句柄（暂停映射来自 handle.dispatchHolds()）
  * @param {{onlyAgent?: string|null}} [opts]
  * @returns {{matrix: object[], skipped: string[]}}
  */
-export function skipDispatchHeldLanes(matrix, lanesDoc, { onlyAgent = null } = {}) {
+export function skipDispatchHeldLanes(matrix, registry, { onlyAgent = null } = {}) {
   if (onlyAgent) return { matrix, skipped: [] };
-  const holds = dispatchHoldsByLane(lanesDoc);
+  const holds = dispatchHoldsByLane(registry);
   const skipped = [];
   const runnable = matrix.filter((row) => {
     const agentId = row?.agentId;

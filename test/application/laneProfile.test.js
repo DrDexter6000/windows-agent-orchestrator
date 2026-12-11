@@ -23,6 +23,8 @@ import { validateTraitEntry } from "../../src/application/laneProfile.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import {
   readLaneTraits,
+} from "../../src/registry.js";
+import {
   ratingsState,
   projectLaneProfiles,
   buildScaleLine,

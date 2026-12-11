@@ -61,11 +61,10 @@ import { gitChildEnv } from "../delivery.js";
 import { validateWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
 import { mainWorktreeRoot } from "../projectIdentity.js";
 import { parseOptions, resolveTargetCwd, lanesDocForCall } from "./shared.js";
-import { dispatchHoldsByLane } from "../dispatchResolution.js";
 // 0065：panel 行归一化门（与 onboarding 已配置面同口径——sol P1）。
 // 会审修复批（2026-10-28）：registry 条目校验复用 KNOWN_BACKENDS + normalizeAgent
 //（与派发 readRegistry().getAgent 同一实现——doctor 不得把派发会拒的条目判 HEALTHY）。
-import { normalizeAgent, KNOWN_BACKENDS, registryFromDoc, validateRegistryBlocks } from "../registry.js";
+import { normalizeAgent, KNOWN_BACKENDS, registryFromDoc, makeLaneFactsHandle, validateRegistryBlocks } from "../registry.js";
 // 复核席第三轮（2026-10-28）：registry 键名合法性判定复用 canonicalAgentId SSOT
 //（与 normalizeAgent 的 id 校验同源——doctor 不写第二份字母表）。
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -278,11 +277,15 @@ export async function waoDoctorCommand(args, config) {
   //      registry_migration_required 拒绝不受影响），并由 2c 报告原因。
   const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   let effectiveRegistryEntries = validRegistryEntries;
+  // 本次请求的车道事实句柄（车道信息唯一合成入口；合成失败=null——派发/认证
+  // 路径会以上述原因拒绝，doctor 仍按私有原文体检）。会审就绪的暂停映射从这里取。
+  let registryHandle = null;
   // 2a′ 与 2c 可能报同一条块级配置错误——去重，只说一次。
   const reportedBlockIssues = new Set();
   if (registryOk) {
     try {
       const reg = registryFromDoc(registryDoc, lanesDoc);
+      registryHandle = reg;
       const effectiveMap = new Map(reg.effectiveEntries());
       // 生效条目 = 启用的车道 + 自包含条目（原始 agents 键只是后者；车道条目
       // 来自 laneOverrides，不能只看 raw 键）。
@@ -314,6 +317,10 @@ export async function waoDoctorCommand(args, config) {
       }
     }
   }
+  // 本次请求的车道事实句柄：注册表合成成功用注册表句柄；失败（旧格式撞名等）
+  // 退回"只按车道表 + 画像合成"的车道事实句柄（同一合成器）——暂停名单与车道路径
+  // 照常可得，不因注册表坏而丢（与 onboarding 同口径）。
+  const laneFactsHandle = registryHandle ?? makeLaneFactsHandle(lanesDoc);
   // 2b. registry 条目校验（会审修复批 2026-10-28）：backend 属于 KNOWN_BACKENDS 的
   //     worker 用派发同一实现 normalizeAgent 校验——派发这个 worker 时
   //     readRegistry().getAgent(id) 在解析阶段就会抛错，doctor 不得把这种条目判
@@ -799,10 +806,10 @@ export async function waoDoctorCommand(args, config) {
         }),
       });
     }
-    // 决定 0090：车道表里暂停派发的车道不算会审候选。
+    // 决定 0090：车道表里暂停派发的车道不算会审候选。暂停映射来自本次请求的
+    // 车道事实句柄（注册表坏时退回只按车道表合成的句柄——名单不丢）。
     const panel = assessPanelReadiness(panelRows, {
-      // b158a 修复一：暂停说明与合并用同一份表（本命令恰读一次）。
-      dispatchHolds: dispatchHoldsByLane(lanesDoc),
+      dispatchHolds: laneFactsHandle.dispatchHolds(),
     });
     // 0065（opus P1-3）：静默条件=three_seat 且已知族系 ≥2——三席全同族仍打印
     // （假全清防线从"零对抗席"平移到"零跨族"；R9-C C-1.4 同病预防）。

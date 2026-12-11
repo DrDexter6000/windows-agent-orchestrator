@@ -13,7 +13,7 @@ import {
   loadLanesConfig, validateLanesStructure, resolveDispatchTarget,
   laneDispatchHold, validDispatchHold, dispatchHoldAdvisoryLine, DISPATCH_HOLD_MAX_CHARS,
 } from "../../src/dispatchResolution.js";
-import { registryFromDoc, validateRegistryBlocks } from "../../src/registry.js";
+import { registryFromDoc, makeLaneFactsHandle, validateRegistryBlocks } from "../../src/registry.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const LIVE = loadLanesConfig();
@@ -263,7 +263,7 @@ test("TD-283 结构校验：dispatchHold 合法放行；空白/空串/超长/类
   }
 });
 
-test("TD-283 helper 三态与夹具数据：带说明/无说明/表不可用；查表/文案共用面", () => {
+test("TD-283 helper 三态与夹具数据：带说明/无说明/无句柄视图；查表/文案共用面", () => {
   // 夹具车道表（不读真实 config/lanes.json——解除暂停改表后这里不红，Owner
   // 原话不抄第二份）：一条带 dispatchHold 的车道 + 一条无说明车道。
   const FIX = {
@@ -273,11 +273,13 @@ test("TD-283 helper 三态与夹具数据：带说明/无说明/表不可用；�
       { id: "plain-lane", backend: "zcode", model: { id: "m2" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   };
-  assert.equal(laneDispatchHold(FIX, "held-lane"), "夹具：暂停说明", "带说明车道 → 原文");
-  assert.equal(laneDispatchHold(FIX, "plain-lane"), null, "无说明车道 → null");
-  assert.equal(laneDispatchHold({ ...FIX, ok: false }, "held-lane"), null, "表不可用（结构红）→ null");
-  assert.equal(laneDispatchHold(null, "held-lane"), null, "无表 → null");
-  assert.equal(laneDispatchHold(FIX, 123), null, "非字符串 laneId → null");
+  // 暂停映射只从句柄取（车道信息唯一合成入口；不再接受原始车道表）。
+  const handle = registryFromDoc({}, FIX);
+  assert.equal(laneDispatchHold(handle, "held-lane"), "夹具：暂停说明", "带说明车道 → 原文");
+  assert.equal(laneDispatchHold(handle, "plain-lane"), null, "无说明车道 → null");
+  assert.equal(laneDispatchHold({}, "held-lane"), null, "无句柄视图（瘦对象）→ null");
+  assert.equal(laneDispatchHold(null, "held-lane"), null, "无句柄 → null");
+  assert.equal(laneDispatchHold(handle, 123), null, "非字符串 laneId → null");
   assert.equal(validDispatchHold(undefined), null);
   assert.equal(validDispatchHold("  x  "), "  x  ", "原文照录不 trim");
   assert.equal(validDispatchHold("\t"), null, "纯空白无效");
@@ -297,7 +299,8 @@ test("loadLanesConfig：顶层不是对象、lanes 不是数组或条目为 null
       writeFileSync(path, body, "utf8");
       const doc = loadLanesConfig(path);
       assert.equal(doc.ok, false, `${name}：结构红`);
-      assert.equal(laneDispatchHold(doc, "x"), null, `${name}：读取面得 null`);
+      // 表不可用 → 车道事实句柄无暂停映射（不猜）。
+      assert.equal(laneDispatchHold(makeLaneFactsHandle(doc), "x"), null, `${name}：读取面得 null`);
       assert.doesNotThrow(
         () => resolveDispatchTarget({ agentId: "x", lanesDoc: doc, registryAgents: {}, roleLibrary: [] }),
         `${name}：派发解析不抛`,

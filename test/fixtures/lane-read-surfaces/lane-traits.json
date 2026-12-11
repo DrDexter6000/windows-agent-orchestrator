@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 2,
+  "scale": { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
+  "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
+  "ownerRules": ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
+  "traits": {
+    "alpha": {
+      "ratings": {
+        "research": { "stars": 3, "basis": "measured", "n": 99, "evidence": "夹具证据", "score": { "hits": 68, "total": 99, "label": "与终裁一致" } },
+        "code": { "stars": 3, "basis": "measured", "n": 2, "evidence": "夹具证据", "score": { "hits": 27, "total": 28, "label": "隐藏测试通过" } },
+        "review": { "stars": 3, "basis": "measured", "n": 19, "evidence": "夹具证据" },
+        "design": { "stars": 4, "basis": "owner", "note": "夹具方案评" },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": { "backend": "zcode", "modelId": "p1/m1", "providerID": null, "effort": "max" },
+      "cost": "夹具订阅价",
+      "costTier": 1,
+      "quotaPool": "夹具池甲",
+      "caveats": ["注意甲", "注意乙"],
+      "contextWindow": { "tokens": 1000000, "source": "official（夹具）" },
+      "multimodal": { "image": true, "video": false, "source": "official（夹具）" },
+      "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" }
+    },
+    "paused": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": null, "basis": null },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": null,
+      "cost": null,
+      "costTier": 4,
+      "caveats": [],
+      "contextWindow": { "tokens": 262144, "source": "owner（夹具）" },
+      "multimodal": { "image": false, "video": false, "source": "owner（夹具）" }
+    },
+    "broken": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": null, "basis": null },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": null,
+      "cost": 42,
+      "caveats": [],
+      "contextWindow": { "tokens": 128000, "source": "official（夹具）" },
+      "multimodal": { "image": false, "video": false, "source": "official（夹具）" }
+    },
+    "disabled": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": 5, "basis": "owner" },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": { "backend": "claude-code", "modelId": "claude-old", "providerID": null, "effort": "low" },
+      "cost": "夹具按量计费",
+      "costTier": 0.25,
+      "caveats": ["夹具注意丙"],
+      "contextWindow": { "tokens": 200000, "source": "official（夹具）" },
+      "multimodal": { "image": true, "video": true, "source": "official（夹具）" },
+      "peak": { "days": "weekdays", "hours": ["18:00-17:00"], "effect": "夹具坏高峰" }
+    },
+    "orphan": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": null, "basis": null },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": null,
+      "cost": null,
+      "caveats": [],
+      "contextWindow": { "tokens": 128000, "source": "official（夹具）" },
+      "multimodal": { "image": false, "video": false, "source": "official（夹具）" }
+    }
+  }
+}

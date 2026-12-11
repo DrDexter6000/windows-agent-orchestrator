@@ -52,7 +52,6 @@ import { countProjectBuckets, PROJECT_BUCKET_HINT_THRESHOLD } from "../projectBu
 // 0097：投影新增 costTier/costTierScale/ownerRules/score 的上限同样经此转出。
 import {
   projectLaneProfiles,
-  readLaneTraits,
   compactLaneRow,
   COST_TIER_MAX,
   COST_TIER_SCALE_MAX_CHARS,
@@ -72,7 +71,10 @@ import {
 // 0087 §5：MCP 服务处在 worker 上下文时 lanes 置 null（WAO 不向 worker 投影
 // 画像）。判定注入以便测试；缺省读真实 env/cwd。
 import { nestedDispatchContext } from "../nestedDispatchGuard.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
+// 本次请求的注册表句柄是车道信息的唯一合成入口：调用面传入句柄（名册与画像共用
+// 同一次合成）；直接应用层调用（测试/脚本）未传句柄时退回"只按本次请求的车道表
+// 合成"的车道事实句柄——画像仍在句柄里读，本模块不自己读盘。
+import { makeLaneFactsHandle } from "../registry.js";
 
 // 决定 0113：待 Lead 收口事项（open item: 行）——wao/run_* 分支的收口/裁定
 // 状态、.wao-worktrees/ 运行树、同项目时的收件箱未处理条数。只读收集器在
@@ -241,16 +243,16 @@ function buildRunnerGoneOpenItemLine(runIds) {
   return line !== null && line.length <= RUNNER_GONE_OPEN_ITEM_MAX_LEN ? line : null;
 }
 
-// 0087: default lane-profiles projection — reads the repo-tracked lanes table
-// and profile file (WAO install root, same discipline as the CLI) and projects
-// the compact shape. Read-only; never throws upward (the section catches).
-// Injected via laneProfilesFn for tests; the MCP handler replays its own.
+// 0087: default lane-profiles projection — projects the lane view carried by THIS
+// request's registry handle (the lane-facts synthesis entry); a direct
+// application-layer call without a handle synthesizes one from the request's
+// lanes table (registryFromDoc — same core synthesizer, no separate disk read
+// here). Read-only; never throws upward (the section catches).
 // 本次请求已读到的车道表（lanesMergeDoc）优先——预检的车道画像与名册、认证
 // 用同一份表；缺席（对象注入缝）时读本安装车道表。
-function defaultLaneProfiles(lanesDoc = null) {
-  const doc = lanesDoc ?? loadLanesConfig();
-  const traitsResult = readLaneTraits();
-  return projectLaneProfiles({ lanesDoc: doc, traitsResult });
+function laneProfilesFromHandle(registryHandle, lanesMergeDoc, nowMs) {
+  const handle = registryHandle ?? makeLaneFactsHandle(lanesMergeDoc);
+  return projectLaneProfiles({ handle, nowMs });
 }
 
 // One observation-time FACT line from a status snapshot. Durations derive
@@ -326,9 +328,9 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   one queue-visibility observation line; any throw degrades to line
  *   omission, never a preflight failure.
  * @param {Function} [input.laneProfilesFn] — 0087: injectable lane-profiles
- *   projection (defaults to reading the lanes table + profile file and calling
- *   projectLaneProfiles). Advisory-only section: a throw or null result
- *   settles lanes=null with an observation — never a warning, never
+ *   projection (defaults to projecting the lane view of this request's registry
+ *   handle — the lane-facts synthesis entry). Advisory-only section: a throw or
+ *   null result settles lanes=null with an observation — never a warning, never
  *   checkStatus/complete.
  * @param {Function} [input.workerContextFn] — 0087: injectable worker-context
  *   detector (defaults to nestedDispatchContext()). A non-null result forces
@@ -376,14 +378,20 @@ export async function aggregateLeadPreflight({
   runDir,
   userEnvReader,
   getRegistryInventoryFn,
+  // 本次请求的注册表句柄（调用面按请求合成一次后传入）：名册（认证明细由调用面
+  // 用同一句柄读）与车道画像共用同一次合成——一次请求一个句柄。缺席（直接应用层
+  // 调用/测试）时按本次请求的车道表合成一份。
+  registryHandle = null,
   // 本次调用的车道表（调用方按请求读一次后传入；任何注册表都与它合成，
-  // 一次请求恰一份）。缺席/null 仅对象注入缝——车道画像回退读本安装表。
+  // 一次请求恰一份）。缺席/null 仅对象注入缝——车道画像回退按本安装表合成句柄。
   lanesMergeDoc,
   listRunsFn,
   recentRuns,
   serverBuildFactsFn,
   gateStatusFn,
   laneProfilesFn,
+  // "此刻"（车道高峰）的时钟缝：画像投影与 lanes 顶层 now 同一次读数。
+  nowMsFn = Date.now,
   workerContextFn,
   countProjectBucketsFn,
   openItemsFn,
@@ -527,8 +535,9 @@ export async function aggregateLeadPreflight({
   let registryIssues = [];
   let registryIssuesTruncated = false;
   try {
-    const invFn = getRegistryInventoryFn ?? getRegistryInventory;
-    // 清单也读本次请求那份车道表（缺省=本安装表；不再用 null 停用）。
+    const invFn = getRegistryInventoryFn
+      ?? ((args) => getRegistryInventory({ ...args, ...(registryHandle ? { registry: registryHandle } : {}) }));
+    // 清单也读本次请求那份车道表/句柄（缺省=本安装表；不再用 null 停用）。
     const invResult = await invFn({ registryPath, runDir, userEnvReader, lanesMergeDoc });
     // M12-25B: normalize through the SINGLE shared shape. Accepts the legacy
     // bare array AND the partial {agents, issues, issuesTruncated} projection;
@@ -906,7 +915,8 @@ export async function aggregateLeadPreflight({
     if (contextFn() != null) {
       observeLaneOmission("lane profiles are not shown in a worker context");
     } else {
-      const fn = laneProfilesFn ?? (() => defaultLaneProfiles(lanesMergeDoc));
+      const fn = laneProfilesFn
+        ?? (() => laneProfilesFromHandle(registryHandle, lanesMergeDoc, nowMsFn()));
       const projection = await fn();
       if (projection != null && typeof projection === "object") {
         // 0097：顶层新增 costTierScale/ownerRules 原样透传（null=缺失或降级），

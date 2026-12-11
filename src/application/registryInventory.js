@@ -34,10 +34,6 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
 // application→core 下向纪律）。显示层投影与 P1-1 派发门共用同一判定，
 // 不存在第二套 identity 匹配规则。
 import { matchedCertRecord, selectCertRecord } from "../runManager.js";
-// TD-283：车道表 dispatchHold（Owner 的暂停派发说明）按车道 id 从
-// config/lanes.json 取——CLI `registry list` 与 MCP `lead_preflight.workers` 共用本
-// 服务，同一处计算（无第二套 join）。只告知、不拦截。
-import { loadLanesConfig, validDispatchHold } from "../dispatchResolution.js";
 
 // ===== M12-6 FR-02: provider readiness truth SSOT =====
 //
@@ -99,7 +95,7 @@ export function buildProviderReadiness(credentialAvailability) {
 
 /**
  * 注册表句柄的两种形状——readRegistry 合成句柄（effectiveEntries /
- * lanesDoc）与测试注入的瘦对象（只有 listAgents/getAgent）。注入缝不合成，
+ * dispatchHolds）与测试注入的瘦对象（只有 listAgents/getAgent）。注入缝不合成，
  * 逐条容错面退化成"整份 listAgents"（注入对象由测试自己保证形状）。
  * @private
  */
@@ -111,9 +107,26 @@ function effectiveEntriesOf(registry) {
   return [];
 }
 
-/** 本次请求的车道表（合成句柄自带；注入的瘦对象没有 → null，调用方按旧路径现读）。 */
-function registryLanesDoc(registry) {
-  return registry?.lanesDoc && typeof registry.lanesDoc === "object" ? registry.lanesDoc : null;
+/**
+ * 本次请求的暂停映射：句柄是车道信息的唯一合成入口（handle.dispatchHolds()）；
+ * 注入的瘦对象没有该视图（只读展示面的测试缝）→ 空映射，不猜。
+ * @private
+ */
+function dispatchHoldsOf(registry) {
+  if (typeof registry?.dispatchHolds === "function") {
+    const holds = registry.dispatchHolds();
+    return holds && typeof holds === "object" ? holds : {};
+  }
+  return {};
+}
+
+/**
+ * 某 worker 的暂停说明：只认**自有属性**——车道 id 可能叫 `constructor`/`toString`
+ * 这类继承属性名，裸索引会取到原型链上的函数（JSON 里还会丢掉 dispatchHold 字段）。
+ * @private
+ */
+function dispatchHoldOf(holds, id) {
+  return Object.prototype.hasOwnProperty.call(holds, id) ? holds[id] : null;
 }
 
 
@@ -134,24 +147,6 @@ export function displayModel(agent) {
   // 登记钉住（扩员时审视：新后端 model 可选则入列）。
   return agent.model?.id
     ?? (["claude-code", "codex", "deepseek-acp", "minimax-code", "antigravity-cli"].includes(agent.backend) ? "(default)" : "-");
-}
-
-/**
- * Build the laneId → dispatchHold map from a lanes config result (TD-283).
- * Pure: an unavailable table (ok:false — structurally invalid — or a missing
- * lanes array) yields an EMPTY map, so every agent projects dispatchHold:null
- * ("车道表不可用时为 null"，不猜)。Lanes whose dispatchHold fails the shape
- * check are skipped (same fail-to-null discipline as the read side).
- */
-export function laneDispatchHoldIndex(lanesDoc) {
-  const map = new Map();
-  if (!lanesDoc || lanesDoc.ok !== true || !Array.isArray(lanesDoc.lanes)) return map;
-  for (const lane of lanesDoc.lanes) {
-    if (!lane || typeof lane.id !== "string") continue;
-    const hold = validDispatchHold(lane.dispatchHold);
-    if (hold !== null) map.set(lane.id, hold);
-  }
-  return map;
 }
 
 // ===== Service implementation =====
@@ -199,13 +194,13 @@ async function buildCertMap(runDir, customReadFile) {
  * Get registry inventory — the structured data behind `registry list`.
  *
  * @param {object} input
- * @param {string} input.registryPath — path to agents.json
+ * @param {string} [input.registryPath] — path to agents.json（未注入句柄时读它）
  * @param {string} [input.runDir] — path to runs/ dir (for reliability-summary.json)
+ * @param {object} [input.registry] — 本次请求已合成的注册表句柄（首选：一次请求一个
+ *   句柄，名册与暂停映射都从它取）；缺席时按 registryPath 现合成一次
  * @param {Function} [input.readRegistryFn] — injectable readRegistry for testing
  * @param {Function} [input.readFileFn] — injectable readFile for testing
  * @param {Function} [input.userEnvReader] — injectable Windows user-env reader (M11-7)
- * @param {Function} [input.lanesDocFn] — injectable lanes config loader (TD-283;
- *   default loadLanesConfig). The returned doc feeds laneDispatchHoldIndex.
  * @returns {Promise<Array<{id, backend, model, certification, cwd, credentialAvailability, missingCredentialEnvNames, providerReadiness}>>}
  *   providerReadiness — M12-6 FR-02 strict truth object (configurationStatus
  *   "configured"; authenticationStatus/entitlementStatus "unknown";
@@ -216,22 +211,19 @@ async function buildCertMap(runDir, customReadFile) {
 export async function getRegistryInventory({
   registryPath,
   runDir,
+  registry,
   readRegistryFn,
   readFileFn,
   userEnvReader,
-  lanesDocFn,
-  // 本次请求的车道表（null 仅对象注入缝的"无车道表"）。listAgents 走合并后的
-  // 生效条目；表不可用即抛 lanes_merge_unavailable。
+  // 本次请求的车道表（null 仅对象注入缝的"无车道表"）。只在未注入句柄时用于
+  // 现合成（一次请求一个句柄的调用面直接传 registry）。
   lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
-  const registry = await _readRegistry(registryPath, lanesMergeDoc);
+  const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
-  // dispatchHold 用**本次请求那份**车道表（合成器句柄自带；注入的
-  // 对象句柄没有它时才按旧路径现读——不再为同一请求另读第二遍真实表）。
-  const dispatchHoldByLane = laneDispatchHoldIndex(
-    registryLanesDoc(registry) ?? (lanesDocFn ?? loadLanesConfig)(),
-  );
+  // 暂停说明从同一个句柄取（车道信息的唯一合成入口；无第二套 join）。
+  const dispatchHolds = dispatchHoldsOf(handle);
 
   // M11-7 (operation closeout): ONE operation-scoped resolver shared across all
   // workers, and resolve ONLY the required credential names (preflight workers show
@@ -241,7 +233,7 @@ export async function getRegistryInventory({
   // cold-start cost. Two workers sharing a required name read it at most ONCE.
   const resolver = createEnvResolver(userEnvReader);
   const results = [];
-  for (const agent of registry.listAgents()) {
+  for (const agent of handle.listAgents()) {
     // 决定 0074：kimiHome 车道的 credentialAvailability 按 token 文件取值
     //（缺失/为空 → "missing"；missingCredentialEnvNames 保持空表）。
     const readiness = await alignReadinessToKimiTokenFile(
@@ -249,7 +241,7 @@ export async function getRegistryInventory({
       await assessWorkerReadiness({ agent, resolver }),
       readFileFn,
     );
-    results.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldByLane.get(agent.id) ?? null));
+    results.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldOf(dispatchHolds, agent.id)));
   }
   return results;
 }
@@ -375,29 +367,28 @@ export function normalizeInventoryResult(result) {
 export async function getRegistryInventoryWithIssues({
   registryPath,
   runDir,
+  registry,
   readRegistryFn,
   readFileFn,
   userEnvReader,
-  lanesDocFn,
-  // 生效车道表（null 仅对象注入缝的"无车道表"）。逐条校验走合并后条目
-  //（车道键条目缺私有四轴仍有效）。
+  // 生效车道表（null 仅对象注入缝的"无车道表"）。只在未注入句柄时用于现合成；
+  // 逐条校验走合并后条目（车道键条目缺私有四轴仍有效）。
   lanesMergeDoc,
 }) {
   const _readRegistry = readRegistryFn ?? readRegistry;
   // Read/parse the registry source ONCE. readRegistry throws on a missing file
   // or invalid JSON — that is a whole-source failure, NOT a per-entry issue, so
   // it propagates (the caller surfaces a hard error; never a faked partial list).
-  const registry = await _readRegistry(registryPath, lanesMergeDoc);
+  const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
   const resolver = createEnvResolver(userEnvReader);
-  const dispatchHoldByLane = laneDispatchHoldIndex(
-    registryLanesDoc(registry) ?? (lanesDocFn ?? loadLanesConfig)(),
-  );
+  // 暂停映射与名册同源（同一个句柄；车道信息不另读一遍）。
+  const dispatchHolds = dispatchHoldsOf(handle);
 
   const agents = [];
   const rawIssues = [];
   // 未规范化的生效条目（逐条容错——单条坏条目只产一条 issue）。
-  for (const [id, raw] of effectiveEntriesOf(registry)) {
+  for (const [id, raw] of effectiveEntriesOf(handle)) {
     try {
       const agent = normalizeAgent(id, raw);
       // 决定 0074：kimiHome 车道的 credentialAvailability 按 token 文件取值
@@ -407,7 +398,7 @@ export async function getRegistryInventoryWithIssues({
         await assessWorkerReadiness({ agent, resolver }),
         readFileFn,
       );
-      agents.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldByLane.get(agent.id) ?? null));
+      agents.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldOf(dispatchHolds, agent.id)));
     } catch {
       // One malformed/unsupported entry must NOT abort the list. Record a raw
       // safe issue; the shared projector (single SSOT) bounds + truncates +
@@ -1014,8 +1005,9 @@ function drillEvidenceLimitations(runDir, workerRecord, existsFn) {
  * 画像"的事实列，与组合结果（质量）并列呈现，永不合并成单一绿。
  *
  * @param {object} input
- * @param {string} input.registryPath
+ * @param {string} [input.registryPath]
  * @param {string} [input.runDir]
+ * @param {object} [input.registry] — 本次请求已合成的注册表句柄（首选；一次请求一个句柄）
  * @param {Function} [input.readRegistryFn]
  * @param {Function} [input.readFileFn]
  * @param {Function} [input.existsFn] — 转录存在性探测（测试注入；默认 existsSync）
@@ -1025,18 +1017,19 @@ function drillEvidenceLimitations(runDir, workerRecord, existsFn) {
 export async function getCertificationEvidenceInventory({
   registryPath,
   runDir,
+  registry,
   readRegistryFn,
   readFileFn,
   existsFn = existsSync,
   now = new Date().toISOString(),
-  // 本次请求的车道表（null 仅对象注入缝的"无车道表"；声明列与派发同源）。
+  // 本次请求的车道表（null 仅对象注入缝的"无车道表"；未注入句柄时用于现合成）。
   lanesMergeDoc,
 } = {}) {
   const _readRegistry = readRegistryFn ?? readRegistry;
-  const registry = await _readRegistry(registryPath, lanesMergeDoc);
+  const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const ledger = await readReliabilityLedgerDetail(runDir, readFileFn);
   const rows = [];
-  for (const agent of registry.listAgents()) {
+  for (const agent of handle.listAgents()) {
     const component = await observeComponentLedgerForSeat({ runDir, readFileFn, agent, now });
     // 0045 R5（W4a）：车道键台账双空间选择（席位键优先，事实匹配兜底）。
     // 同门：车道键台账才做事实扫描回退（席位键台账键缺席=真无记录）。

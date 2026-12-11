@@ -2025,7 +2025,9 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     `Owner 规则 2 条；${RULES_HINT}`,
   ], "规则只一行指针（208 批起不再逐条打印）");
   assert.ok(advisories[1].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
-  assert.ok(advisories[1].includes(laneDispatchHold(lanesDoc, heldLane.id)), "夹具说明原文入行");
+  // 暂停映射只从句柄取（车道事实句柄与服务的合成同源）。
+  const { makeLaneFactsHandle } = await import("../../src/registry.js");
+  assert.ok(advisories[1].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc), heldLane.id)), "夹具说明原文入行");
   assert.ok(advisories[1].includes("照常进行"), "文案明示派发照常进行");
   assert.equal(advisories[2], `所选车道事实（只陈列，不是推荐）：${heldLane.id} · 夹具`, "席位车道事实行紧跟 hold 行");
 });
@@ -2100,7 +2102,8 @@ test("TD-283 consult run：任何 --registry 都拿到本次请求的车道表�
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x"], config, deps);
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x", "--registry", "C:/elsewhere/agents.json"], config, deps);
   assert.equal(seen[0], lanesDoc, "默认注册表 → 车道表");
-  assert.equal(laneDispatchHold(seen[1], "held-lane"), "夹具：暂停说明", "外来路径 → 同一份车道表（不再停用）");
+  const { makeLaneFactsHandle: laneFactsHandleOf } = await import("../../src/registry.js");
+  assert.equal(laneDispatchHold(laneFactsHandleOf(seen[1]), "held-lane"), "夹具：暂停说明", "外来路径 → 同一份车道表（不再停用）");
 });
 
 test("会审的身份事实与席位派发共用同一张车道表：别名两边一致解析；停用的空表下两边都不解析", async () => {

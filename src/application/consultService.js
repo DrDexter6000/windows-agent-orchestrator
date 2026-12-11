@@ -97,6 +97,9 @@ import { boundReportScope } from "../metrics.js";
 import { createSecretRedactor } from "../secretRedaction.js";
 import { dispatchRun } from "./runDispatch.js";
 import { loadLanesConfig, resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
+// 车道事实句柄（注册表 × 车道表 × 画像的唯一合成入口）：展示部分（暂停提示/车道
+// 事实行/规则摘要）从它投影；注册表不可读时退回只按车道表合成的车道事实句柄。
+import { makeLaneFactsHandle } from "../registry.js";
 import { deriveStartedIdentity, laneFingerprint } from "./identityProjection.js";
 // R9（决定 0023）：modelFamily 是展示闭集模块，本文件（dispatch/delivery 控制
 // 面路径）不得 import——三块砖①厂族改为 registry 原始字段直读（seatRuntimeFacts）。
@@ -929,6 +932,13 @@ export async function runConsult({
   } catch {
     registry = null; // registry 不可读不阻断会审——厂族砖如实降级为 null
   }
+  // 展示部分（暂停提示/车道事实行/规则摘要）用的车道事实句柄：注册表句柄带车道
+  // 视图时就用它（唯一合成入口），否则（注册表不可读 / 注入的瘦对象没有车道视图）
+  // 退回只按车道表 + 画像合成的车道事实句柄（同一合成器）——不再把原始车道表当
+  // 输入传（一处事实一个取法）。
+  const laneFactsHandle = registry && typeof registry.laneProfiles === "function"
+    ? registry
+    : makeLaneFactsHandle(requestLanesDoc);
   // 0045 W4c（R5 点名）：getAgent 抛错不再静默吞成 null——如实标注
   // registryResolution（"ok" | "failed" | "registry-unreadable"），渲染层区分
   // "席位已不在注册表"与"确无 provider 标识"，独立性判断不因此静默塌成 unknown。
@@ -953,10 +963,11 @@ export async function runConsult({
   }
   if (!isUsableLabel(label)) label = null;
   // 构造那一跳的意外抛错（生产实现不会抛；防注入/未来改动）只降级本字段——
-  // 会审照常扇出（与 run_dispatch 受理回执同一纪律）。
+  // 会审照常扇出（与 run_dispatch 受理回执同一纪律）。车道事实来自本次会审的
+  // 车道事实句柄（一次请求一份；与暂停提示/席位事实同一份合成）。
   let laneRules;
   try {
-    laneRules = laneRulesFn({ ...(consultLanesDoc ? { lanesDoc: consultLanesDoc } : {}) });
+    laneRules = laneRulesFn({ handle: laneFactsHandle });
   } catch {
     laneRules = degradedLaneRules();
   }
@@ -1021,17 +1032,15 @@ export async function runConsult({
       const { dispatchAgentId, policy } = seatTargets.get(seat.agentId);
       if (policy) seatPolicies.set(seat.agentId, policy);
       // TD-283：席位目标（别名解析后的车道键，或裸键本身）带 Owner 暂停说明 →
-      // 一行 advisory。车道表不可用（ok:false 或读取失败）= null，静默。
+      // 一行 advisory。暂停映射来自本次会审的车道事实句柄（与名册同一份）。
       {
-        const holdLine = dispatchHoldAdvisoryLine(dispatchAgentId, laneDispatchHold(consultLanesDoc, dispatchAgentId));
+        const holdLine = dispatchHoldAdvisoryLine(dispatchAgentId, laneDispatchHold(laneFactsHandle, dispatchAgentId));
         if (holdLine) advisorySink(holdLine);
       }
       // 每席一行所选车道事实（laneFactsLine 同一实现，fail-open——返回 null
-      // 不打印；车道不在画像或表不可用都静默）。
+      // 不打印；车道不在画像或事实不可用都静默）。
       {
-        const seatFacts = laneFactsLineFn(dispatchAgentId, {
-          ...(consultLanesDoc ? { lanesDoc: consultLanesDoc } : {}),
-        });
+        const seatFacts = laneFactsLineFn(dispatchAgentId, { handle: laneFactsHandle });
         if (seatFacts) advisorySink(seatFacts);
       }
       const seatPolicy = seatPolicies.get(seat.agentId);

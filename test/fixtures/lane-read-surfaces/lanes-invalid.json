@@ -1,0 +1,23 @@
+{
+  "schema": 2,
+  "lanes": [
+    {
+      "id": "alpha",
+      "backend": "zcode",
+      "model": { "id": "p1/m1" },
+      "reasoning": { "effort": "max" },
+      "aliases": {},
+      "certification": { "profile": "delta" }
+    },
+    {
+      "id": "paused",
+      "backend": "zcode",
+      "model": { "id": "p1/m-paused" },
+      "reasoning": { "effort": "high" },
+      "aliases": {},
+      "certification": { "profile": "basic" },
+      "dispatchHold": "夹具：暂停派发（Owner 原话）"
+    }
+  ],
+  "unexpectedTopLevelKey": true
+}

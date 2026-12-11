@@ -35,7 +35,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync as existsSyncReal, readFileSync, statSync } from "node:fs";
 import { readFile, writeFile, rename, unlink, mkdir } from "node:fs/promises";
-import { composeLaneEntry, normalizeAgent, pairedDefaultRegistryPath, registryFromDoc, registryMigrationRequiredError } from "../registry.js";
+import { makeLaneFactsHandle, normalizeAgent, pairedDefaultRegistryPath, registryFromDoc, registryMigrationRequiredError } from "../registry.js";
 import { probeMachineWiring } from "../backends/factory.js";
 import { LOAD_BEARING_ENV_BY_BACKEND, resolveLoadBearingEnvFull } from "./loadBearingEnv.js";
 import {
@@ -691,11 +691,13 @@ async function loadPrivateRegistryDoc(privateRegistryPath, fs) {
  * 已配置面（本机注册表 × 车道表合成后的生效条目）——候选行与探测输入与派发同源。
  * 表不可用（旧格式待迁移/形状坏）时如实返回 uncomposable，不降级成另一套语义。
  * @returns {Promise<{rows:object[], count:number, validCount:number, invalidCount:number,
- *   effectiveAgents:object, composeError:string|null, legacyFormat:boolean}>}
+ *   effectiveAgents:object, composeError:string|null, legacyFormat:boolean,
+ *   handle:object|null}>} handle=本次请求的注册表句柄（合成失败=null；调用方退回
+ *   只按车道表合成的车道事实句柄）。
  */
 async function buildConfiguredFace(doc, probeEnv, lanesDoc) {
   if (!isPlainObject(doc)) {
-    return { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: "registry not an object", legacyFormat: false };
+    return { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: "registry not an object", legacyFormat: false, handle: null };
   }
   let handle;
   try {
@@ -705,6 +707,7 @@ async function buildConfiguredFace(doc, probeEnv, lanesDoc) {
       rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {},
       composeError: String(error?.message ?? error),
       legacyFormat: String(error?.message ?? "").includes("registry_migration_required"),
+      handle: null,
     };
   }
   const effectiveAgents = {};
@@ -724,7 +727,7 @@ async function buildConfiguredFace(doc, probeEnv, lanesDoc) {
   return {
     rows, count: handle.effectiveEntries().length, validCount: Object.keys(effectiveAgents).length,
     invalidCount, effectiveAgents, composeError: null, legacyFormat: false,
-    effectiveOverrides: isPlainObject(doc?.laneOverrides) ? doc.laneOverrides : {},
+    handle,
   };
 }
 /** 本机"真实文件"探测（同名目录不算；注入缝优先）。 */
@@ -746,12 +749,12 @@ function isFileProbe(fsSeam) {
 }
 
 /**
- * 车道行探测（矩阵与选中后**同一套**）：合成生效条目（启用=已有覆盖；未启用=车道
- * wiring）→ factory 通用本机值探测（binary/承重 env/回环端点）→ 原有 CLI/凭据探测。
+ * 车道行探测（矩阵与选中后**同一套**）：生效条目由本次请求的句柄合成（启用=已有
+ * 覆盖；未启用=车道 wiring；句柄合成失败时退回只按车道表合成的车道事实句柄，同一
+ * 合成器）→ factory 通用本机值探测（binary/承重 env/回环端点）→ 原有 CLI/凭据探测。
  * 共享层不按后端名分支。
  */
-async function probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFileFn, userEnvValues }) {
-  const composed = composeLaneEntry(lane, isPlainObject(existingOverride) ? existingOverride : {});
+async function probeLaneForOnboarding(lane, composed, { probeEnv, isFileFn, userEnvValues }) {
   const decls = LOAD_BEARING_ENV_BY_BACKEND.get(lane.backend) ?? [];
   const userEnvValuesLocal = userEnvValues instanceof Map ? userEnvValues : new Map();
   const machineProbe = probeMachineWiring(composed, {
@@ -790,11 +793,11 @@ async function probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFile
 /**
  * 单一矩阵：车道表每条车道一行（本机已启用的在前、车道表声明序稳定），就绪探测
  * 用生效条目（启用=合成后的接线；未启用=车道 wiring）。只有"车道表 × 本机注册表"
- * 一个面。
+ * 一个面；生效条目一律经本次请求的句柄（laneWiring）合成，不另调合成零件。
  * @returns {Promise<{advisory:string, rows:object[], configuredCount:number,
  *   templateCandidateCount:null, templateOmitted:0, privateOmitted:number}>}
  */
-async function buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues }) {
+async function buildLaneMatrix({ lanesDoc, cfg, handle, probeEnv, isFileFn, userEnvValues }) {
   const lanes = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
   const enabledIds = new Set(
     (cfg?.effectiveAgents ? Object.keys(cfg.effectiveAgents) : []).filter((id) => lanes.some((l) => l?.id === id)),
@@ -809,8 +812,9 @@ async function buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValue
     if (!isPlainObject(lane) || typeof lane.id !== "string") continue;
     if (rows.length >= MAX_CANDIDATES) break;
     const enabled = enabledIds.has(lane.id);
-    const existingOverride = enabled ? cfg.effectiveOverrides?.[lane.id] ?? {} : {};
-    const probed = await probeLaneForOnboarding(lane, existingOverride, { probeEnv, isFileFn, userEnvValues });
+    // 生效条目=句柄合成（启用取覆盖；未启用取车道 wiring）。
+    const composed = handle.laneWiring(lane.id) ?? {};
+    const probed = await probeLaneForOnboarding(lane, composed, { probeEnv, isFileFn, userEnvValues });
     rows.push({
       ...probed.row,
       // S2：认证说明只用车道表声明的凭据变量名（私有 _comment_auth 等文本不进输出）。
@@ -855,6 +859,8 @@ async function buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValue
  * @param {Object<string, string>} [input.dispatchHolds]
  * @param {object} [input.fs] — 读面与文件探测注入（readFile/existsSync/isFile/statSync），写盘经 writer
  * @param {object} [input.writer] — 写盘器注入（缺省 registryFileWrite 的同账号实现）
+ * @param {Object<string, string>} [input.dispatchHolds] — 仅测试/嵌入缝：显式暂停映射
+ *   （覆盖句柄的暂停映射；生产不传——一律从本次请求的车道事实句柄取）
  * @param {{nowFn?: Function, userEnvReader?: Function}} [input.writeOptions]
  * @returns {Promise<object>} bounded structured result
  */
@@ -867,12 +873,20 @@ export async function runOnboarding({
   targetRegistryPath,
   reliabilitySummaryPath,
   probeEnv,
-  dispatchHolds = {},
+  dispatchHolds = null,
   fs: injectedFs,
   writer: injectedWriter,
   writeOptions = {},
 } = {}) {
   const _fs = injectedFs ?? { readFile, existsSync: existsSyncReal, writeFile, rename, unlink, mkdir };
+  // 本次请求的车道事实句柄（**只建一个**）：私有注册表可读时用它的注册表句柄
+  // （名册/候选/暂停/预览同一份合成）；只有它合成失败时才退回只按车道表 + 画像
+  // 合成的车道事实句柄（同一合成器）。私有层读到之前不预建空私有层句柄——那会把
+  // 目标车道的本机接线丢掉（旧版预览误报缺 binary 的回归点）。
+  let laneHandle = null;
+  const holdsOfRequest = () => dispatchHolds ?? laneHandle?.dispatchHolds() ?? {};
+  // 合成失败时的兜底只在这里发生一次（之后 laneHandle 不再替换为空私有层句柄）。
+  const fallbackLaneFacts = () => makeLaneFactsHandle(lanesDoc ?? null);
   // 本机值探测统一用「真实文件」语义（同名目录不算）。
   const isFileFn = isFileProbe(_fs);
   // 承重变量的 User 作用域预读（异步）：与矩阵、选中后的探测共用同一份。
@@ -887,7 +901,7 @@ export async function runOnboarding({
   const snippet = buildMcpSnippet({ installRoot });
   let recommendations = emptyRecommendations();
   let panelState = { face: "lane", rows: [], configuredCount: null, invalidCount: 0, sourceUnreadable: false };
-  const finalize = (partial) => baseResult({ ...partial, recommendations, panelState, dispatchHolds });
+  const finalize = (partial) => baseResult({ ...partial, recommendations, panelState, dispatchHolds: holdsOfRequest() });
 
   const lanesUsable = lanesDoc?.ok === true && lanesDoc.sha256 !== null;
   if (!lanesUsable) {
@@ -943,15 +957,19 @@ export async function runOnboarding({
   })();
   const lanesShaStart = lanesRawStart === null ? null : sha256OfRaw(lanesRawStart);
   const initiallyAbsent = privateLoad.status === "absent";
-  let cfg = { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: null, legacyFormat: false };
+  let cfg = { rows: [], count: 0, validCount: 0, invalidCount: 0, effectiveAgents: {}, composeError: null, legacyFormat: false, handle: null };
   if (privateLoad.status === "readable") {
     cfg = await buildConfiguredFace(privateLoad.doc, probeEnv, lanesDoc);
+    // 只建一个真实句柄：合成成功就用它；失败才退回只按车道表合成的句柄。
+    laneHandle = cfg.handle ?? fallbackLaneFacts();
     panelState = {
       face: "configured", rows: cfg.rows, configuredCount: cfg.count,
       invalidCount: cfg.invalidCount, sourceUnreadable: false,
     };
+  } else {
+    laneHandle = fallbackLaneFacts();
   }
-  recommendations = await buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues });
+  recommendations = await buildLaneMatrix({ lanesDoc, cfg, handle: laneHandle, probeEnv, isFileFn, userEnvValues });
   if (privateLoad.status !== "readable") {
     // 车道表面：面板行=车道表全部车道（本机未启用也列出；就绪按车道 wiring 探测）。
     panelState = {
@@ -1008,13 +1026,16 @@ export async function runOnboarding({
   }
 
   // 选择校验 + 本机值核实（只写核实过的值；缺就拒绝并点名键）。
-  // 本机值探测统一走 factory 的通用能力：合成出生效条目（车道 wiring + 已有覆盖）
-  // 后交给它，共享层不按后端名字分支。
+  // 本机值探测统一走 factory 的通用能力：生效条目由本次请求的句柄合成（车道
+  // wiring + 已有覆盖；与矩阵同一份），共享层不按后端名字分支。合成失败退回的
+  // 车道事实句柄不带私有覆盖——此时按旧版预览取私有层原文里该车道的覆盖。
   const laneEntry = (Array.isArray(lanesDoc.lanes) ? lanesDoc.lanes : []).find((l) => isPlainObject(l) && l.id === agentId) ?? null;
-  const existingOverride = isPlainObject(privateLoad.doc?.laneOverrides?.[agentId])
+  const privateOverride = isPlainObject(privateLoad.doc?.laneOverrides?.[agentId])
     ? privateLoad.doc.laneOverrides[agentId]
+    : undefined;
+  const composedEntry = laneEntry
+    ? (laneHandle.laneWiring(agentId, cfg.handle ? undefined : privateOverride) ?? {})
     : {};
-  const composedEntry = laneEntry ? composeLaneEntry(laneEntry, existingOverride) : {};
   // 承重环境变量声明表在 application 层（工厂不向上 import 应用层）：这里按车道
   // backend 取声明，预先异步读一次 User 作用域，再把同步解析器注入通用探测能力。
   const loadBearingEnvDecls = LOAD_BEARING_ENV_BY_BACKEND.get(laneEntry?.backend) ?? [];
@@ -1153,11 +1174,14 @@ export async function runOnboarding({
       }
     }
     const cfg = await buildConfiguredFace(plan.doc, probeEnv, lanesDoc);
+    // 写盘后重新合成：成功即换成真实句柄（名册/预览与写入后的私有层一致）；
+    // 失败保留写前的句柄（不退回空私有层）。
+    laneHandle = cfg.handle ?? laneHandle;
     panelState = {
       face: "configured", rows: cfg.rows, configuredCount: cfg.count,
       invalidCount: cfg.invalidCount, sourceUnreadable: false,
     };
-    recommendations = await buildLaneMatrix({ lanesDoc, cfg, probeEnv, isFileFn, userEnvValues });
+    recommendations = await buildLaneMatrix({ lanesDoc, cfg, handle: laneHandle, probeEnv, isFileFn, userEnvValues });
   }
 
   if (wantEndorse) {

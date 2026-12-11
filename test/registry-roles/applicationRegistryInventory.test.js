@@ -16,10 +16,11 @@ import {
   getRegistryInventoryWithIssues,
   projectRegistryIssues,
   normalizeInventoryResult,
-  laneDispatchHoldIndex,
   REGISTRY_ISSUES_CAP,
   REGISTRY_ISSUE_CODES,
 } from "../../src/application/registryInventory.js";
+// TD-283：暂停映射是句柄的一部分（车道信息唯一合成入口）——测试直接造夹具句柄。
+import { registryFromDoc } from "../../src/registry.js";
 
 // ===== Helpers =====
 
@@ -722,19 +723,23 @@ test("TD-283-inventory: 车道表不可用（结构红/缺失）→ 全部 null�
   }
 });
 
-test("TD-283-inventory: laneDispatchHoldIndex 跳过形状不合法的说明（fail-to-null）", () => {
+test("TD-283-inventory: 句柄的暂停映射跳过形状不合法的说明（fail-to-null）", () => {
+  const axes = { backend: "claude-code", model: { id: "m" }, reasoning: {} };
   const doc = {
     ok: true, sha256: "ef".repeat(32), issues: [],
     lanes: [
-      { id: "ok-lane", dispatchHold: "暂停" },
-      { id: "bad-blank", dispatchHold: "   " },
-      { id: "bad-type", dispatchHold: 7 },
-      {},
+      { id: "ok-lane", ...axes, dispatchHold: "暂停" },
+      { id: "bad-blank", ...axes, dispatchHold: "   " },
+      { id: "bad-type", ...axes, dispatchHold: 7 },
+      { ...axes },
     ],
   };
-  const index = laneDispatchHoldIndex(doc);
-  assert.equal(index.size, 1);
-  assert.equal(index.get("ok-lane"), "暂停");
-  assert.equal(laneDispatchHoldIndex(null).size, 0, "无表 → 空索引");
-  assert.equal(laneDispatchHoldIndex({ ok: false, lanes: doc.lanes }).size, 0, "结构红 → 空索引");
+  const holds = registryFromDoc({}, doc).dispatchHolds();
+  assert.deepEqual(holds, { "ok-lane": "暂停" });
+  assert.deepEqual(registryFromDoc({}, null).dispatchHolds(), {}, "无表 → 空映射");
+  assert.throws(
+    () => registryFromDoc({}, { ok: false, sha256: "ef".repeat(32), lanes: doc.lanes, issues: ["结构红"] }),
+    /lanes_merge_unavailable/,
+    "结构红 → 合成器具名拒绝（调用面拿不到句柄，绝不猜暂停说明）",
+  );
 });

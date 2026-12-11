@@ -10,7 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { certMigrationAdvisories, registryFromDoc, validateRegistryBlocks } from "../registry.js";
+import { certMigrationAdvisories, registryFromDoc, readRegistry, validateRegistryBlocks } from "../registry.js";
 import { validateEntryWithRole } from "../application/registryEntryValidate.js";
 // TD-317: registry 键名是磁盘上的不可信数据——validate 输出绝不回显非法键名
 // （换行可在文本输出里伪造一行）。既定做法同 normalizeAgent 的固定文案 throw。
@@ -79,17 +79,17 @@ async function registryCommand(args, config) {
   // 生产缺省真实表），同一份交给合成器——任何 --registry 都与本安装车道表合并，
   // 清单走生效条目（四轴按车道表合并）。
   const lanesDoc = lanesDocForCall(options, config, config?.lanesDocFn);
+  // 一次调用恰合成一个注册表句柄：简表与（opt-in 的）认证明细共用它。
+  const registry = await readRegistry(registryPath, lanesDoc);
   const agents = await getRegistryInventory({
-    registryPath,
+    registry,
     runDir,
-    lanesMergeDoc: lanesDoc,
   });
   // TD-186: opt-in 只读证据详情（默认路径零改动——简表/JSON 契约保持不变）。
   const certEvidence = options.certEvidence === true
     ? await getCertificationEvidenceInventory({
-      registryPath,
+      registry,
       runDir,
-      lanesMergeDoc: lanesDoc,
     })
     : null;
   // F17: --format json 输出机器可读 JSON（dogfood round 4 实证：原接受参数但静默忽略）。
@@ -99,7 +99,8 @@ async function registryCommand(args, config) {
   }
   // R5-B：人类输出加表头行（保持 tab 分隔；--format json 不变）。
   // TD-283：dispatchHold 列条件出现——任一车道带 Owner 暂停说明才加列（无暂停
-  // 时输出与旧表逐字节一致）；JSON 面恒带该字段（null=无）。
+  // 时输出与旧表逐字节一致）；JSON 面恒带该字段（null=无）。暂停说明来自句柄的
+  // 暂停映射投影（清单条目自带该字段）。
   const anyHold = agents.some((a) => typeof a.dispatchHold === "string");
   console.log(`id\tbackend\tmodel\tcertification\tcwd${anyHold ? "\tdispatchHold" : ""}`);
   for (const agent of agents) {

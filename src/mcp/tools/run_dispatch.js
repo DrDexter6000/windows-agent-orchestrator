@@ -27,7 +27,7 @@ import {
 } from "./shared.js";
 import { randomUUID } from "node:crypto";
 import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
-import { readRegistry } from "../../registry.js";
+import { readRegistry, makeLaneFactsHandle } from "../../registry.js";
 import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
 import { isValidCanonicalAgentId } from "../../canonicalAgentId.js";
 import { checkWorkspaceExpectation } from "../../application/workspaceExpectation.js";
@@ -393,6 +393,8 @@ export function registerRunDispatch(ctx) {
       // runner（runDispatch 内部）。
       const requestLanesDoc = readLanesDoc();
       const requestLanesMergeDoc = requestLanesDoc;
+      // 本次请求的注册表句柄（解析与派发回执的车道事实共用同一次合成）。
+      let requestRegistry = null;
       {
         // 决定 0114 修订：仅 {agentId} 的旧形态也要过解析器——别名必须解析成
         // 车道+别名角色执行（否则 runner 拿不到 --role，材料两侧不同源）。
@@ -403,6 +405,7 @@ export function registerRunDispatch(ctx) {
           const lanesDoc = requestLanesDoc;
           // b158a：解析输入用生效条目（与随后 dispatchRun/runner 同一份配置）。
           const registry = await readRegistry(registryPath, requestLanesMergeDoc);
+          requestRegistry = registry;
           const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
           resolution = resolveDispatchTarget({
             agentId, lane, role,
@@ -450,6 +453,16 @@ export function registerRunDispatch(ctx) {
         }
       }
       const agentIdInput = effectiveAgentId;
+      // 派发回执的车道事实来源：本次请求的句柄优先（一次请求一个句柄）；句柄
+      // 合成失败（注册表不可读等）时退回只按车道表 + 画像合成的车道事实句柄
+      // （同一合成器，带画像）——兜底句柄只建一次，事实行与规则摘要共用（各读
+      // 一次画像=两倍读盘的回归点）。
+      let fallbackLaneFacts = null;
+      const laneFactsSource = () => {
+        if (requestRegistry) return { handle: requestRegistry };
+        if (fallbackLaneFacts === null) fallbackLaneFacts = makeLaneFactsHandle(requestLanesDoc);
+        return { handle: fallbackLaneFacts };
+      };
       // 0046 §5 步⑨（D10 认证清单门禁——部署级开关，默认关）：
       // WAO_MCP_REQUIRE_CERTIFIED=1 时，MCP 边界的 run_dispatch 只放行认证清单
       // 成员（成员资格=selectCertRecord 双空间命中且 status ∈ {certified,
@@ -987,10 +1000,11 @@ export function registerRunDispatch(ctx) {
             : {}),
           // 决定 0097 §4：受理成功附所选车道一行事实（无 [wao] 前缀）。回显失败
           // =laneFactsLine 返回 null → 键缺省，绝不把受理折成错误。b158a 修复二：
-          // 复用本次请求读到的车道表（不再另读一版）。
+          // 复用本次请求的注册表句柄（车道事实唯一合成入口；句柄合成失败时退回
+          // 本次请求的车道表——同一合成纪律，不再另读一版）。
           ...(() => {
             if (result.accepted !== true) return {};
-            const facts = (laneFactsLineFn ?? laneFactsLine)(factsLaneId, { lanesDoc: requestLanesDoc });
+            const facts = (laneFactsLineFn ?? laneFactsLine)(factsLaneId, laneFactsSource());
             return facts == null ? {} : { laneFacts: facts };
           })(),
           // 第 156 批：受理回执带 label 与 laneRules（规则条数 + 指针 + 此刻高峰
@@ -1003,9 +1017,9 @@ export function registerRunDispatch(ctx) {
             // 构造那一跳的意外抛错（含注入缝）也只降级本字段——受理绝不折成错误。
             let value;
             try {
-              // b158a 修复二：同 run_dispatch 请求的那份表（laneRules/ownerRules 与
-              // 派发用表同源，不再另读）。
-              value = (laneRulesFn ?? buildLaneRules)({ lanesDoc: requestLanesDoc });
+              // b158a 修复二：同 run_dispatch 请求的句柄/表（laneRules/ownerRules 与
+              // 派发同源，不再另读）。
+              value = (laneRulesFn ?? buildLaneRules)(laneFactsSource());
             } catch {
               value = degradedLaneRules();
             }

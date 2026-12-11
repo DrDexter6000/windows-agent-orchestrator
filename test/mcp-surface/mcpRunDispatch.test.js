@@ -1456,8 +1456,10 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       assert.equal(res.isError, undefined, "受理成功");
       assert.equal(captured.lanesLoads, 1, "一次请求恰读一次车道表");
       assert.equal(captured.dispatch.lanesMerge, lanesDoc, "派发用本次请求的表");
-      assert.equal(captured.facts?.opts?.lanesDoc, lanesDoc, "laneFacts 用同一份对象");
-      assert.equal(captured.rules?.lanesDoc, lanesDoc, "laneRules 用同一份对象");
+      // 回执的车道事实走本次请求的注册表句柄（车道信息唯一合成入口）；句柄里的
+      // 车道表就是本次请求那一份对象——不是另读的一版。
+      assert.equal(captured.facts?.opts?.handle?.lanesDoc, lanesDoc, "laneFacts 用同一份请求句柄/表");
+      assert.equal(captured.rules?.handle?.lanesDoc, lanesDoc, "laneRules 用同一份请求句柄/表");
       assert.equal(res.structuredContent.laneFacts, "FACTS-FROM-REQUEST-DOC");
       assert.equal(res.structuredContent.laneRules.ruleCount, 1);
     } finally { await client.close(); await server.close(); }
@@ -2262,4 +2264,53 @@ test("141b-TT-5: 预检工具收到 taskType 被 strict schema 拒（输入面�
     if (!threw) assert.equal(result.isError, true, "预检不认 taskType，必须被拒");
     assert.equal(dispatched.length, 0, "预检从不派发");
   });
+});
+
+// =====================================================================
+// 第 264 批续修：注册表入口读失败、派发仍受理时，回执的兜底车道事实句柄只建一次
+// （事实行与规则摘要共用同一对象——共用一次画像读取）。
+// =====================================================================
+
+test("M264-run_dispatch: 注册表读失败时 laneFacts 与 laneRules 共用同一个兜底车道事实句柄", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m264-dispatch-fallback-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, "{ not json", "utf8");
+    const captured = { facts: null, rules: null, dispatch: null };
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      workspaceRoot: dir,
+      dispatchRunFn: async (input) => {
+        captured.dispatch = input;
+        return { accepted: true, runId: "run_m264_fallback", agentId: "coder_low", state: "pending", providerSessionRouting: "not_used" };
+      },
+      laneFactsLineFn: (_id, opts) => { captured.facts = opts; return "FACTS-FALLBACK"; },
+      laneRulesFn: (opts) => {
+        captured.rules = opts;
+        return { ruleCount: 1, rulesHint: "规则全文见 lead_preflight 的 lanes.ownerRules 或 wao lanes", now: null };
+      },
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({
+        name: "run_dispatch",
+        arguments: { agentId: "coder_low", prompt: "t", expectedWorkspaceRoot: dir },
+      });
+      assert.equal(res.isError, undefined, "注册表坏不阻断纯 agentId 派发（既有语义）");
+      assert.ok(captured.dispatch, "派发受理");
+      assert.ok(captured.facts?.handle, "事实行收到兜底车道事实句柄");
+      assert.equal(captured.facts.handle, captured.rules?.handle,
+        "事实行与规则摘要共用同一兜底句柄（不各建一个、不各读一次画像）");
+      assert.equal(typeof captured.facts.handle.laneProfiles(), "object", "兜底句柄带画像视图");
+      assert.equal(res.structuredContent.laneFacts, "FACTS-FALLBACK");
+      assert.equal(res.structuredContent.laneRules.ruleCount, 1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
 });
