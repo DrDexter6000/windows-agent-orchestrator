@@ -20,7 +20,7 @@ import {
   dispatchLabelForReceipt,
 } from "./shared.js";
 import { appendLabelHint } from "../../application/dispatchLabel.js";
-import { buildNextStep } from "../../application/runNextStep.js";
+import { buildNextStep, buildContinuationRefusedNextStep } from "../../application/runNextStep.js";
 
 // ===== run_continue (M12-7 Lead-authorized correction continuation) constants =====
 //
@@ -150,12 +150,14 @@ export const RUN_CONTINUE_ANNOTATIONS = {
 
 export const RUN_CONTINUE_DESCRIPTION =
   // 必须保留：ONE 修正轮、retained worktree（无新 worktree/session）、变更前
-  // 闭集 rejectionReason、never-infers 边界。
-  "Continue a terminal continuable delivery with ONE Lead-authorized correction turn: a " +
-  "new run resumes the parent's provider conversation in the retained worktree (no fresh " +
-  "worktree/session), shipping a child delivery. expectedWorkspaceRoot (absolute Git " +
+  // 闭集 rejectionReason、never-infers 边界。第 265 批：只读父运行也可以续接
+  // （仍只读，不带 delivery 块）。
+  "Continue a terminal continuable delivery or read-only run with ONE Lead-authorized " +
+  "follow-up turn: a new run resumes the parent's provider conversation in the retained " +
+  "execution tree (no fresh worktree/session); a delivery parent ships a child delivery, " +
+  "a read-only parent stays read-only. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level); the parent must belong to it. Omit delivery to inherit the " +
-  "parent's effective contract. Eligibility: read-only, " +
+  "parent's effective contract (a read-only parent must omit it). Eligibility: read-only, " +
   "closed-set, before any mutation. WAO never infers correction, scope, " +
   "verification, retry, or acceptance — the Lead reviews and decides.";
 
@@ -247,11 +249,30 @@ export function registerRunContinue(ctx) {
         const continueLabel = result.accepted === true && typeof result.agentId === "string"
           ? dispatchLabelForReceipt({ lane: result.agentId, prompt, fallbackId: result.runId })
           : null;
+        // 第 265 批：拒绝的下一步统一由应用层选择（与 CLI `runs continue` 同一份文案
+        // 来源）：parent_resumed 与会审席位走各自既有情形，其余闭集拒绝由
+        // buildContinuationRefusedNextStep 说清"哪类运行、为什么、怎么做"。
+        const refusalNextStep = result.accepted === true
+          ? null
+          : result.rejectionReason === "parent_resumed"
+            ? buildNextStep({ surface: "mcp", situation: "parent_resumed" })
+            // 第 254 批：会审席位父运行（拒绝原因仍是 not_continuable）——下一步是
+            // 重开这一席走 consult 的 follows，不是续修。
+            : result.consultSeat === true
+              ? buildNextStep({ surface: "mcp", situation: "consult_seat" })
+              : buildContinuationRefusedNextStep({
+                surface: "mcp",
+                rejectionReason: result.rejectionReason,
+                parentRunKind: result.parentRunKind ?? null,
+                // 第 265 批续修 1：具体原因/复用路由（内部事实，不投影进 wire）。
+                notContinuableReason: result.notContinuableReason ?? null,
+                lineageReuseRoute: result.lineageReuseRoute ?? null,
+              });
         const parsed = RUN_CONTINUE_OUTPUT.parse({
           ...projectContinueOutcome(result, delivery),
           ...(continueLabel != null ? { label: continueLabel } : {}),
           // 决定 0095：受理成功的后台续跑附 nextStep（MCP 面模板；第 136 批起末尾
-          // 的 CLI 半句带子运行自己的 runId）；拒收不给。
+          // 的 CLI 半句带子运行自己的 runId）；拒绝按上面的统一来源给。
           // 第 135 批（决定 0130）：delivery 省略的受理回执在 nextStep 末尾补
           // 半句固定文案，写明这次用的是继承来的父运行合同（不新增 wire 字段）。
           ...(result.accepted === true
@@ -262,16 +283,13 @@ export function registerRunContinue(ctx) {
                   surface: "mcp",
                   situation: "dispatch_accepted",
                   runId: result.runId,
-                  suffix: delivery === undefined ? CONTINUE_INHERITED_DELIVERY_NOTE : "",
+                  // 第 265 批续修 1：只读谱系续接没有交付合同可继承——不写继承半句。
+                  suffix: delivery === undefined && result.readOnlyContinuation !== true
+                    ? CONTINUE_INHERITED_DELIVERY_NOTE
+                    : "",
                 }), continueLabel, LEAD_ADVISORY_WIRE_MAX_LEN),
               }
-            : result.rejectionReason === "parent_resumed"
-              ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
-              // 第 254 批：会审席位父运行（拒绝原因仍是 not_continuable）——下一步是
-              // 重开这一席走 consult 的 follows，不是续修。
-              : result.consultSeat === true
-                ? { nextStep: buildNextStep({ surface: "mcp", situation: "consult_seat" }) }
-                : {}),
+            : refusalNextStep !== null ? { nextStep: refusalNextStep } : {}),
         });
         return {
           content: [{ type: "text", text: JSON.stringify(parsed) }],

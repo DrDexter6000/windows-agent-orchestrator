@@ -62,7 +62,7 @@ import {
 // 与 CLI 后台派发的 continuable 能力门同源（构造零副作用，不按名分支）。
 import { backendFor as factoryBackendFor } from "../backends/factory.js";
 import { describePendingVerificationGate } from "../application/verificationGateView.js";
-import { buildNextStep, NEXT_STEP_MAX_LEN } from "../application/runNextStep.js";
+import { buildNextStep, buildContinuationRefusedNextStep, NEXT_STEP_MAX_LEN } from "../application/runNextStep.js";
 // 第 156 批修正一：CLI `runs continue` 与 MCP run_continue 同一个 label 构造函数
 // 与同一条脱敏链（Owner 看板同源的 createSecretRedactor）。
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
@@ -266,7 +266,10 @@ export async function runsContinueCommand(args, config, hostDeps = {}) {
             situation: "dispatch_accepted",
             runId: wire.runId,
             // 省略交付规格时与 MCP 受理回执同一句后缀：写明用的是继承的父合同。
-            suffix: delivery === undefined ? CONTINUE_INHERITED_DELIVERY_NOTE : "",
+            // 第 265 批续修 1：只读谱系续接没有交付合同可继承——不写这半句。
+            suffix: delivery === undefined && raw.readOnlyContinuation !== true
+              ? CONTINUE_INHERITED_DELIVERY_NOTE
+              : "",
             // 续修 1：调用方显式给了 --run-dir，等待命令就带上同一个值（照抄才
             // 找得到不在缺省目录里的子运行）；放不下实际值时这里写占位 <DIR>。
             runDirFlag: values.runDir ?? null,
@@ -278,7 +281,20 @@ export async function runsContinueCommand(args, config, hostDeps = {}) {
         // 这一席走 consult 的 follows（与 MCP run_continue 同一句、按面渲染）。
         : raw.consultSeat === true
           ? { nextStep: buildNextStep({ surface: "cli", situation: "consult_seat", runId: wire.parentRunId }) }
-          : {}),
+          // 第 265 批：其余闭集拒绝统一由应用层选择下一步文案（与 MCP 同一份来源）：
+          // 说清"哪类运行、为什么不能续、该怎么做"。
+          : (() => {
+            const refusedStep = buildContinuationRefusedNextStep({
+              surface: "cli",
+              runId: wire.parentRunId,
+              rejectionReason: wire.rejectionReason,
+              parentRunKind: raw.parentRunKind ?? null,
+              // 第 265 批续修 1：具体原因/复用路由（内部事实，不投影进 wire）。
+              notContinuableReason: raw.notContinuableReason ?? null,
+              lineageReuseRoute: raw.lineageReuseRoute ?? null,
+            });
+            return refusedStep !== null ? { nextStep: refusedStep } : {};
+          })()),
   };
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));

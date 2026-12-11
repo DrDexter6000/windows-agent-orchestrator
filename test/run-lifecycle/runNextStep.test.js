@@ -152,6 +152,10 @@ test("NEXT-05: 480 上限——正常输入全部在限内；超限抛错（超�
         ...(situation === "consult_seats_running"
           ? { seatRunIds: [RUN_ID], consultId: "consult_20261029210000000abc123", seatCount: 1, nonTerminalSeatCount: 1 }
           : {}),
+        // 第 265 批：续接拒绝的下一步需要闭集原因（父运行种类可缺）。
+        ...(situation === "continuation_refused"
+          ? { rejectionReason: "not_continuable", parentRunKind: "read_only" }
+          : {}),
       });
       assert.ok(text.length <= NEXT_STEP_MAX_LEN, `${situation}/${surface}: ${text.length} > ${NEXT_STEP_MAX_LEN}`);
     }

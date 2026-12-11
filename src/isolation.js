@@ -30,7 +30,7 @@ import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
 export const ISOLATION_ROOT_LINK_CODE = "isolation_root_link";
 
 /** 源仓内的隔离根目录名（链接 worktree 与私有克隆共用）。 */
-const WORKTREES_DIR = ".wao-worktrees";
+export const WORKTREES_DIR = ".wao-worktrees";
 
 const ISOLATION_ROOT_LINK_REASONS = Object.freeze({
   link: "is a symbolic link or junction",
@@ -1028,6 +1028,69 @@ export function proveCloneLeafIdentity({ segmentDirs, clonePath, derivedPath }) 
   if (!segmentDirs.every(isRealDirectory)) return { ok: false, why: "not_dir" };
   if (!sameRealPathIdentity(clonePath, derivedPath)) return { ok: false, why: "realpath" };
   return { ok: true };
+}
+
+/**
+ * 私有克隆的归属证明（第 265 批续修 2：从 application/privateClone.js 下沉到 core，
+ * 供 application 侧（会审/lead_workspace/只读续谱根的建树与对齐）与 RunManager
+ * （runner 接手前复核）共用**同一份**判据——不再各拼一份 git 读法）。
+ *
+ * 证明 `join(cloneRoot, cloneName)` 就是这个克隆：路径由调用方推导（ancestorDirs 是
+ * 克隆根之上各级推导目录，逐段查链接——克隆父目录被换成目录联接即证明不过）；克隆
+ * 目录、其 `.git` 都是真目录；realpath 与推导路径一致；git 顶层就是它自己；当前
+ * 分支等于 `branch`；origin 恰一条且（给了 expectedSource 时）指向它；给了
+ * expectedHead 时 HEAD 必须等于它。通过才允许更新、删除或接手。
+ *
+ * @returns {Promise<{ok:true, path:string, branch:string, name:string} |
+ *   {ok:false, reason:"missing_clone"|"not_owned",
+ *    why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"}>}
+ */
+export async function provePrivateClone({
+  ancestorDirs, cloneRoot, cloneName, branch, expectedSource = null, expectedHead = null, execFn = execFileSync,
+}) {
+  const path = join(cloneRoot, cloneName);
+  if (!pathPresent(path)) return { ok: false, reason: "missing_clone" };
+  const leaf = proveCloneLeafIdentity({
+    segmentDirs: [...ancestorDirs, cloneRoot, path, join(path, ".git")],
+    clonePath: path,
+    derivedPath: path,
+  });
+  if (!leaf.ok) return { ok: false, reason: "not_owned", why: leaf.why };
+  const gitOut = async (args) => String(await execFn("git", args, {
+    cwd: path, env: gitChildEnv(), encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+  }));
+  try {
+    // 顶层路径、（有 expectedHead 时）提交、引用名合并成一次 rev-parse；行序按参数顺序。
+    // 分离 HEAD 时引用名输出 "HEAD"（不是 refs/heads/*）→ 下面照旧判 branch；git 失败
+    // 或行数形状不符都按 git 失败处理（保守）。
+    const revArgs = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
+    if (expectedHead !== null) revArgs.push("HEAD");
+    revArgs.push("--symbolic-full-name", "HEAD");
+    const lines = (await gitOut(revArgs)).split(/\r?\n/).map((l) => l.trim());
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length !== (expectedHead === null ? 2 : 3)) {
+      return { ok: false, reason: "not_owned", why: "git" };
+    }
+    if (!sameRealPathIdentity(lines[0], path)) {
+      return { ok: false, reason: "not_owned", why: "toplevel" };
+    }
+    if (lines[expectedHead === null ? 1 : 2] !== `refs/heads/${branch}`) {
+      return { ok: false, reason: "not_owned", why: "branch" };
+    }
+    const origins = (await gitOut(["config", "--get-all", "remote.origin.url"]))
+      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+    const originOk = origins.length === 1
+      && (typeof expectedSource !== "string" || expectedSource.length === 0
+        ? origins[0].length > 0
+        : sameRealPathIdentity(origins[0], expectedSource));
+    if (!originOk) return { ok: false, reason: "not_owned", why: "origin" };
+    if (expectedHead !== null && lines[1] !== expectedHead) {
+      return { ok: false, reason: "not_owned", why: "head_drift" };
+    }
+  } catch {
+    return { ok: false, reason: "not_owned", why: "git" };
+  }
+  return { ok: true, path, branch, name: cloneName };
 }
 
 /**

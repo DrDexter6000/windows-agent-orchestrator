@@ -28,9 +28,16 @@ import { promisify } from "node:util";
 
 import { gitChildEnv } from "../delivery.js";
 import {
-  createReadOnlyClone, ensureRealDirectorySegments, pathPresent, proveCloneLeafIdentity, sameRealPathIdentity,
+  createReadOnlyClone,
+  ensureRealDirectorySegments,
+  pathPresent,
+  provePrivateClone,
 } from "../isolation.js";
-import { canonicalizeWorkspacePath } from "./sessionReuse.js";
+
+// 第 265 批续修 2：私有克隆归属证明下沉到 core（isolation.js），application 侧
+// 保持原导出面（consultLineage / leadWorkspaceClone / runContinue 的 import 不变），
+// RunManager 与这里用同一份判据。
+export { provePrivateClone };
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -38,8 +45,6 @@ const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function isCanonicalCloneSha(value) {
   return typeof value === "string" && SHA_RE.test(value);
 }
-
-const foldPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
 
 const git = (args, cwd, execFn) => String(execFn("git", args, {
   cwd, env: gitChildEnv(), encoding: "utf8", stdio: "pipe", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
@@ -55,13 +60,6 @@ const execFileAsync = promisify(execFile);
 export async function gitExecAsync(cmd, args, opts) {
   const { stdout } = await execFileAsync(cmd, args, opts);
   return String(stdout);
-}
-
-/** 计划阶段归属证明的异步读法（与 `git` 同一组 options）。 */
-async function gitOutAsync(args, cwd, execFn) {
-  return String(await execFn("git", args, {
-    cwd, env: gitChildEnv(), encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024,
-  }));
 }
 
 export const isRealDirectory = (p) => {
@@ -89,74 +87,6 @@ export function ensureCloneRootDirectory(baseDir, segments) {
   return { ok: true, path: ensured.path };
 }
 
-function originMatches(origin, expectedSource) {
-  if (typeof expectedSource !== "string" || expectedSource.length === 0) return origin.length > 0;
-  if (canonicalizeWorkspacePath(origin) === canonicalizeWorkspacePath(expectedSource)) return true;
-  try {
-    return foldPath(realpathSync(origin)) === foldPath(realpathSync(expectedSource));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 证明 `join(cloneRoot, cloneName)` 就是这个克隆：路径由调用方推导（ancestorDirs 是
- * 克隆根之上的各级推导目录，逐段查链接）；克隆目录、其 `.git` 都是真目录；realpath
- * 与推导路径一致；git 顶层就是它自己；当前分支等于 `branch`；origin 恰一条且是
- * expectedSource（缺省 = 只要求恰一条）；给了 expectedHead 时 HEAD 必须等于它。
- * 通过才允许更新或删除。
- *
- * @returns {Promise<{ok:true, path:string, branch:string, name:string}|{ok:false, reason:"missing_clone"|"not_owned",
- *   why?:"link"|"not_dir"|"realpath"|"toplevel"|"branch"|"origin"|"head_drift"|"git"}>}
- */
-export async function provePrivateClone({
-  ancestorDirs, cloneRoot, cloneName, branch, expectedSource = null, expectedHead = null, execFn = execFileSync,
-}) {
-  const path = join(cloneRoot, cloneName);
-  if (!pathPresent(path)) return { ok: false, reason: "missing_clone" };
-  // 叶目录身份（各段真目录无链接、realpath=推导路径）的单一实现在 isolation.js
-  //（RunManager 采用 lead_workspace 克隆前复核的是同一份判据）。
-  const leaf = proveCloneLeafIdentity({
-    segmentDirs: [...ancestorDirs, cloneRoot, path, join(path, ".git")],
-    clonePath: path,
-    derivedPath: path,
-  });
-  if (!leaf.ok) return { ok: false, reason: "not_owned", why: leaf.why };
-  try {
-    // TD-404：顶层路径、提交与当前分支合并成一次 rev-parse。--symbolic-full-name 只
-    // 改变它之后的 rev 参数输出形态（粘连），所以取提交的 HEAD 排在它前面；输出按参数
-    // 顺序逐行打印，行序恒为：顶层路径、（有 expectedHead 时）提交、引用名。顶层层级/
-    // 分支/HEAD 三个复核仍是同一次调用读到的同一棵仓。分离 HEAD 时引用名输出 "HEAD"
-    // （不是 refs/heads/*）→ 下面照旧判 branch；git 失败（非仓库、损坏）或行数不是这个
-    // 形状都按 git 失败处理（保守）。
-    const revArgs = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
-    if (expectedHead !== null) revArgs.push("HEAD");
-    revArgs.push("--symbolic-full-name", "HEAD");
-    const lines = (await gitOutAsync(revArgs, path, execFn)).split(/\r?\n/).map((l) => l.trim());
-    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-    if (lines.length !== (expectedHead === null ? 2 : 3)) {
-      return { ok: false, reason: "not_owned", why: "git" };
-    }
-    if (!sameRealPathIdentity(lines[0], path)) {
-      return { ok: false, reason: "not_owned", why: "toplevel" };
-    }
-    if (lines[expectedHead === null ? 1 : 2] !== `refs/heads/${branch}`) {
-      return { ok: false, reason: "not_owned", why: "branch" };
-    }
-    const origins = (await gitOutAsync(["config", "--get-all", "remote.origin.url"], path, execFn))
-      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
-    if (origins.length !== 1 || !originMatches(origins[0], expectedSource)) {
-      return { ok: false, reason: "not_owned", why: "origin" };
-    }
-    if (expectedHead !== null && lines[1] !== expectedHead) {
-      return { ok: false, reason: "not_owned", why: "head_drift" };
-    }
-  } catch {
-    return { ok: false, reason: "not_owned", why: "git" };
-  }
-  return { ok: true, path, branch, name: cloneName };
-}
-
 /** HEAD 对准 targetSha 且在 WAO 分支上（读失败 = false）。 */
 function cloneAtTarget(path, branch, targetSha, execFn) {
   try {
@@ -171,27 +101,33 @@ function cloneAtTarget(path, branch, targetSha, execFn) {
  * 首轮/新代：在推导路径建私有克隆并检出目标 SHA（克隆在调用方给的根目录里，不碰
  * 源仓的任何 Git 元数据）。目录已在（重试）：走下面的更新步骤对准。
  *
- * @returns {Promise<{ok:true, path:string, branch:string}|{ok:false, reason:string}>}
+ * 第 265 批续修 2：结果明确带 `created` = 目录是否由**本次调用**建出——调用方据此
+ * 决定失败时能不能清理（只清自己建的，绝不凭"路径存在"删别人的目录）。
+ *
+ * @returns {Promise<{ok:true, path:string, branch:string, created:boolean}
+ *   | {ok:false, reason:string, created:boolean}>}
  */
 export async function ensurePrivateClone({
   ancestorDirs, cloneRoot, cloneName, branch, sourceRoot, targetSha,
   createFn = createReadOnlyClone, execFn = execFileSync,
 }) {
-  if (!isCanonicalCloneSha(targetSha)) return { ok: false, reason: "head_mismatch" };
+  if (!isCanonicalCloneSha(targetSha)) return { ok: false, reason: "head_mismatch", created: false };
   const path = join(cloneRoot, cloneName);
   if (pathPresent(path)) {
-    return alignPrivateClone({ ancestorDirs, cloneRoot, cloneName, branch, sourceRoot, targetSha, execFn });
+    return { ...(await alignPrivateClone({ ancestorDirs, cloneRoot, cloneName, branch, sourceRoot, targetSha, execFn })), created: false };
   }
   try {
     await createFn(sourceRoot, cloneName, { commitish: targetSha, destPath: path, branchName: branch });
   } catch {
-    return { ok: false, reason: "missing_clone" };
+    // createFn 抛错时可能留下半建目录：路径此前不存在，存在的目录只能归属于本次
+    // 创建尝试，交由调用方清理（默认 createReadOnlyClone 自己已清）。
+    return { ok: false, reason: "missing_clone", created: pathPresent(path) };
   }
   const proven = await provePrivateClone({ ancestorDirs, cloneRoot, cloneName, branch, expectedSource: sourceRoot, execFn });
-  if (!proven.ok) return proven;
-  return cloneAtTarget(proven.path, proven.branch, targetSha, execFn)
-    ? { ok: true, path: proven.path, branch: proven.branch }
-    : { ok: false, reason: "head_mismatch" };
+  if (!proven.ok) return { ...proven, created: true };
+  const atTarget = cloneAtTarget(proven.path, proven.branch, targetSha, execFn);
+  return atTarget ? { ok: true, path: proven.path, branch: proven.branch, created: true }
+    : { ok: false, reason: "head_mismatch", created: true };
 }
 
 /**

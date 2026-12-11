@@ -33,7 +33,7 @@ import { resolveRunDirForWrite, projectFactForWrite, resolveTranscriptPath, clai
 import { laneFingerprint as laneFingerprintOf } from "./identityProjection.js";
 import { effectiveSessionReuse } from "../dispatchResolution.js";
 import { PROMPT_HANDOFF_TIMEOUT_MS, PROMPT_HANDOFF_TIMEOUT_TEXT, promptStdinArgs } from "../runnerPrompt.js";
-import { loadRoleContract, roleContractSha256, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeTaskPromptWithDeliveryVerification } from "./roleContract.js";
+import { loadRoleContract, roleContractSha256, composeRoleContractWithIdentity, composeDeliveryRoleContract, composeReadOnlyExecutionContract, composeTaskPromptWithDeliveryVerification } from "./roleContract.js";
 import { openRunnerStderrFd, runnerStderrPath } from "./runnerStderr.js";
 // TD-347（第 93 批）：runner 的唯一启动口——Windows 缺省经 WMI 启动桥（不随宿主
 // 重启 MCP 服务而死）；spawnFn 注入 / WAO_RUNNER_LAUNCH=spawn / 非 Windows 走
@@ -254,10 +254,9 @@ function deriveProviderSessionRouting(routing) {
 // 原因（MCP 输出枚举由它派生），数组顺序即判定的先后：前四项在凭据预检后一次判完
 // （autoContinuableOffReason），argv_budget 在写谱系槽之前预判（lineageLaunchOverBudget），
 // lineage_slot_unavailable 是写槽本身没成（忙或存储故障）。
-// read_only / lead_workspace 不在内：它们与"带交付的派发"互斥在更早处就被拒
-// （ReadOnlyDeliveryConflictError；delivery 恒不走 lead_workspace 复用），到不了
-// 自动判定。CLI 前台不经本服务，原因恒为 CONTINUABLE_OFF_FOREGROUND（前台 CLI
-// 不能建谱系）。
+// 第 265 批起只读后台派发也走这套自动判定（没有别的会话路由时）；没有尝试建谱系的
+// 派发（普通写入派发、lead_workspace 复用轮）不带该键。CLI 前台不经本服务，原因恒为
+// CONTINUABLE_OFF_FOREGROUND（前台 CLI 不能建谱系）。
 export const CONTINUABLE_OFF_REASONS = Object.freeze([
   "no_workspace",
   "override",
@@ -273,8 +272,9 @@ const ARGV_MAX_TOTAL = 24000;
 const argvLength = (args) => args.reduce((sum, a) => sum + String(a).length + 1, 0);
 
 /**
- * 决定 0133：缺省（自动）续修的判定——带交付的派发才会走到这里。返回 null = 开；
- * 否则返回 CONTINUABLE_OFF_REASONS 的成员（任一条件不满足即静默关闭，不报错）。
+ * 决定 0133：缺省（自动）续修的判定——带交付的派发，以及没有别的会话路由的只读
+ * 后台派发会走到这里。返回 null = 开；否则返回 CONTINUABLE_OFF_REASONS 的成员
+ * （任一条件不满足即静默关闭，不报错）。
  * 后端能力只读声明（supportsSessionReuse + 环境条件 sessionReuseUnavailableReason），
  * 不认运行时名。backend 缺省已由调用方回落共享工厂（cwdGateBackend）；只有注入的
  * 解析器对该后端返回 null、或工厂构造不出时才是 null，按不支持处理（fail-closed）。
@@ -374,6 +374,12 @@ function composeLaunchRoleContract({
       ...(identity ? { identity } : {}),
     });
   }
+  // 第 265 批：只读谱系根的启动预算预判同样要看到真实交给后端的合同——只读执行
+  // 合同在 RunManager.start 前置（与带交付的合同同一拼法），这里照同一顺序拼。
+  if (!publicDelivery) {
+    const readOnlyContract = composeReadOnlyExecutionContract();
+    return roleContract ? `${readOnlyContract}\n\n---\n\n${roleContract}` : readOnlyContract;
+  }
   return composeDeliveryRoleContract({
     roleContract,
     allowedPaths: prepareDeliveryRequest(publicDelivery).allowedPaths,
@@ -455,6 +461,11 @@ export async function dispatchRun({
   // by the model, never returned via MCP. CLI callers pass a one-shot id
   // (always first turn).
   leadSession,
+  // 第 265 批：这个 Lead 会话身份是一次性的（CLI 每次调用随机生成、跨调用不连续）。
+  // 只读派发用它区分"能跨派发复用的 MCP 专家复用轮"与"只跑一次的一次性会话"：后者
+  // 改走可续谱系根（run_lineage），把"追问上一轮"交给 runs continue，而不是走一轮
+  // 就结束的 lead_workspace 首轮。缺席 = 稳定 Lead 会话（MCP 语义不变）。
+  leadSessionOneShot = false,
   // M12-6 (P1-A): server-proven frozen HEAD (the MCP boundary's binding.gitHead),
   // threaded to the detached runner as --frozen-git-head so RunManager.start can
   // revalidate the source HEAD against it and pin the worktree base. Never model-
@@ -727,8 +738,18 @@ export async function dispatchRun({
   // 第 163 批：会审席带谱系路由时只走这一条路——席位自己的 lead_workspace 策略让位
   // （两条路由不叠加，也就不会因双路由冲突把已认领的席位拒掉）。
   const hasConsultLineage = consultLineageRouting !== null && consultLineageRouting !== undefined;
+  // 第 265 批：只读派发也建可续谱系根（与带交付的自动续谱根同一套 run_lineage
+  // 机制）。已经选中 provider 会话路由的派发（lead_workspace 复用轮 / 会审席路由）
+  // 保持原路：一次派发只有一条会话路由。
+  // CLI 的一次性 Lead 会话（leadSessionOneShot）走 lead_workspace 没有复用可言
+  // （唯一 key、无历史 ⇒ 永远 first），所以只读时让位给可续谱系——"能复用会话就
+  // 复用"的下一条是 runs continue。
+  const readOnlyLineageCandidate = readOnly && !publicDelivery && !hasConsultLineage
+    && sessionReuseDisabled !== true
+    && !(effectiveReuse === "lead_workspace" && leadSessionOneShot !== true);
   const reuseEligible = effectiveReuse === "lead_workspace" && !publicDelivery && !hasConsultLineage
-    && sessionReuseDisabled !== true;
+    && sessionReuseDisabled !== true
+    && !(readOnly && leadSessionOneShot === true);
   // 0045 §1.6/R4 键材料升维（只增不减）：可复用/可续接的新 run，键材料追加
   // 车道内容指纹 + 角色正文指纹（无角色="none" 显式标记）。派发时刻从注册表
   // 冻结（run.started 尚未写）——角色文件不可载在此具名失败（零转录零 fork）。
@@ -850,26 +871,38 @@ export async function dispatchRun({
   // autoContinuableOffReason 自动判定：凭据预检已完成，令牌类环境条件
   // （backend.sessionReuseUnavailableReason）用的就是预检解析出的 finalCredentials。
   // 能力判定只读已构造的后端（构造零副作用，不按名分支）。任一条件不满足就静默
-  // 关闭、派发照常，continuableOff 带回闭集原因；非交付派发不建谱系、不带该键。
+  // 关闭、派发照常，continuableOff 带回闭集原因。
+  // 第 265 批：同一套自动判定也服务只读派发（readOnlyLineageCandidate）——只读运行
+  // 同样建 run_lineage 谱系根，续接走同一 provider 会话。已有别的会话路由（专家
+  // 复用轮 / 会审席）的只读派发不是候选，保持原路。
   const lineageBackend = cwdGateBackend;
   // 谱系 workspace = 与 run_continue 同一个证明函数（proveWorkspaceRoot：realpath +
   // git 给出的盘上大小写的 Git 顶层）得出的根——不是 path.resolve 的结果，否则大小写
   // 不同的写法、junction 路径会让首轮与续修算出不同的 opaque uuid（claude-code 的
   // --resume 指向一个从未建立的会话）。MCP 传进来的本来就是证明过的根，结果不变。
   // 证明不过（非 Git 顶层、不存在……）= null，按 no_workspace 关闭。
+  // 带交付的派发仍要求显式 cwd（交付归属记录从它构造）；只读派发用绝对 ownershipCwd
+  // （显式 cwd，否则该席位注册表 cwd——它与派发实际执行位置同源）。
+  const lineageRequested = publicDelivery || readOnlyLineageCandidate;
+  const lineageCwdInput = ownershipCwd ?? cwd;
+  // 带交付的派发仍要求显式 cwd（交付归属记录从它构造）；只读派发允许由席位注册表
+  // cwd 推出的绝对 ownershipCwd（与派发实际执行位置同源）。
+  const lineageCwdProvided = publicDelivery
+    ? (typeof cwd === "string" && cwd.length > 0 && typeof lineageCwdInput === "string" && lineageCwdInput.length > 0)
+    : (typeof lineageCwdInput === "string" && lineageCwdInput.length > 0);
   let lineageWorkspace = null;
-  if (publicDelivery && typeof cwd === "string" && cwd.length > 0) {
+  if (lineageRequested && lineageCwdProvided) {
     try {
-      lineageWorkspace = proveWorkspaceRoot(ownershipCwd ?? cwd).root;
+      lineageWorkspace = proveWorkspaceRoot(lineageCwdInput).root;
     } catch {
       lineageWorkspace = null;
     }
   }
   let lineageRoot = false;
   let continuableOff = null;
-  if (publicDelivery) {
+  if (lineageRequested) {
     continuableOff = autoContinuableOffReason({
-      cwd, workspaceRoot: lineageWorkspace, hasOverride, backend: lineageBackend, resolvedCredentials: finalCredentials,
+      cwd: lineageCwdInput, workspaceRoot: lineageWorkspace, hasOverride, backend: lineageBackend, resolvedCredentials: finalCredentials,
     });
     lineageRoot = continuableOff === null;
   }
@@ -1193,8 +1226,10 @@ export async function dispatchRun({
   // future Lead-authorized run_continue resumes the SAME provider conversation
   // (turn:resume) against this rootRunId, reusing the retained worktree. The
   // key carries no Lead session, so a restarted host still resumes it.
-  // Mutually exclusive with lead_workspace above (that gate is
-  // non-delivery-only).
+  // 第 265 批：只读派发（readOnlyLineageCandidate）用同一套机制建根——续接仍只读，
+  // 执行树是只读轮既有的 ephemeral 私有克隆（决定 0102），run_continue 按根转录
+  // 记录的基点把同路径克隆对准/重建，provider 会话的 cwd 因此逐字不变。
+  // 与 lead_workspace 复用轮互斥（后者是"跨派发复用"，一次派发只有一条会话路由）。
   //
   // 决定 0133：谱系 workspace 取 lineageWorkspace（上方 proveWorkspaceRoot 证明的根，
   // 与 run_continue 重算 uuid 的那一份同源），不再用 CLI 传入的原样相对路径或
@@ -1419,6 +1454,9 @@ export async function dispatchRun({
     // 事实。run_correct 读这条稳定事实判断有没有在途纠偏通道；resume 也从它
     // 恢复。Written before the runner forks.
     ...(correctable ? { correctable: true } : {}),
+    // 第 265 批续修 2：派发当时为什么没建可续谱系（闭集 CONTINUABLE_OFF_REASONS）。
+    // 续接拒绝读这条事实说具体原因；开成了或没尝试建谱系时不带该键。
+    ...(continuableOff !== null ? { continuableOff } : {}),
     // TD-190 D2-②a/②b：首事件落档有界桶归属事实——读侧以记录事实为准不再重
     // 推导，规则演进不拆旧桶；bucket 记**最终写入位置**（resolveRunDirForWrite
     // 的结果，碰撞扩长后与目录一致——规格 §6.1）。
@@ -1572,8 +1610,9 @@ export async function dispatchRun({
     // above. Describes what dispatch requested, never provider success. Exposes
     // only the closed-set value — never the mode, opaque uuid, Lead id, or workspace.
     providerSessionRouting: deriveProviderSessionRouting(sessionReuseRouting),
-    // 决定 0133：这次派发是不是续修谱系根（所有派发都带）；带交付的自动判定
-    // 没开成时再带闭集原因 continuableOff（非交付派发不带）。
+    // 决定 0133：这次派发是不是续修谱系根（所有派发都带）。第 265 批起只读派发也
+    // 可能有谱系根；自动判定没开成时再带闭集原因 continuableOff（没有尝试建谱系的
+    // 派发——普通写入派发、lead_workspace 复用轮——不带）。
     continuable: lineageRoot,
     ...(continuableOff !== null ? { continuableOff } : {}),
     // 决定 0072（第 260 批）：派发面的 requireCommands × backend 提示。只提示不拒绝；

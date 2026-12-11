@@ -1,18 +1,20 @@
 // src/application/runContinue.js
 //
-// M12-7: Lead-authorized correction continuation application service.
+// M12-7: Lead-authorized continuation application service.
 //
-// A Lead reviews a terminal worker delivery, finds a narrow defect, and
-// explicitly authorizes ONE correction turn against that parent run. continueRun
-// spawns a NEW WAO run/transcript that RESUMES the parent's provider-native
-// conversation IN THE PARENT'S RETAINED WORKTREE — no fresh worktree, no fresh
-// session, no scope inference, no automatic retry/fallback/accept/reject.
+// A Lead explicitly authorizes ONE follow-up turn against a terminal parent run.
+// continueRun spawns a NEW WAO run/transcript that RESUMES the parent's
+// provider-native conversation in the parent's retained execution tree — no
+// fresh session, no scope inference, no automatic retry/fallback/accept/reject.
+// 第 265 批：父运行也可以是只读谱系（run_lineage 的只读根）：续接仍只读、不带
+// delivery 块；执行树是只读轮的 ephemeral 私有克隆，按根转录记下的基点在同一
+// 路径证明或重建（provider 会话的 cwd 逐字不变）。
 //
 // Eligibility is decided READ-ONLY with closed-set refusals BEFORE any mutation:
 // no lineage slot is claimed, no worktree is transitioned, no transcript is
 // written, no runner is forked until every causal check passes. WAO never
 // infers correction, scope, verification, retry, or acceptance — the Lead owns
-// all of those. Review/accept/reject of the child delivery stays with the Lead.
+// all of those. Review/accept/reject of a child delivery stays with the Lead.
 //
 // Lineage scope: the resumed provider session is keyed by (canonical workspace
 // + canonical agentId + ROOT runId + the lane content fingerprint and role
@@ -30,7 +32,7 @@
 //     secretRedaction.js (receipt projection), and runnerLaunch.js (detached
 //     runner 的唯一启动口；spawnFn 注入缝经它传递).
 
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, basename } from "node:path";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -69,11 +71,16 @@ import {
 import { validateProjectedPath } from "./deliveryReview.js";
 import { INVENTORY_PATHS_LIMIT } from "./candidateInventory.js";
 import { verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
+import { proveWorkspaceRoot } from "./workspaceBinding.js";
+// 第 265 批：只读续谱线的执行树是只读轮的私有克隆（决定 0102）。续接时按根转录
+// 记录的基点把同一路径的克隆对准/重建——用共享的克隆原语，不另写一套。
+import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity } from "../isolation.js";
+import { ensureCloneRootDirectory, ensurePrivateClone, provePrivateClone } from "./privateClone.js";
 import { readRegistry, modelPolicyEqual, EMPTY_LANES_DOC } from "../registry.js";
 import { loadLanesConfig, resolveDispatchTarget, listRoleLibrary } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
-import { CredentialMissingError } from "./runDispatch.js";
+import { CredentialMissingError, CONTINUABLE_OFF_REASONS } from "./runDispatch.js";
 import { loadRoleContract, roleContractSha256 } from "./roleContract.js";
 import { deriveStartedIdentity, laneFingerprint as laneFingerprintOf } from "./identityProjection.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
@@ -122,12 +129,34 @@ class PriorResumedError extends Error {
   }
 }
 
+// 第 265 批续修 1：只读谱系的最终前任停止未核实——拿根 runId 续接不能绕过对后续
+// 轮的检查。调用方映射成 parent_stop_unverified。
+class PriorStopUnverifiedError extends Error {
+  constructor() {
+    super("runContinue: the lineage's final prior has no verified stop");
+    this.name = "PriorStopUnverifiedError";
+  }
+}
+
+// 第 265 批续修 2：最终前任停止已核验、但树处置（延迟释放/cleanup）还没收尾——
+// 这是"稍后重试"的忙态，不是"停止未核实"，映射成 busy。
+class PriorCleanupPendingError extends Error {
+  constructor() {
+    super("runContinue: the lineage's final prior cleanup is not settled yet");
+    this.name = "PriorCleanupPendingError";
+  }
+}
+
 /**
  * 第 165 批（TD-394）：续跑最终前任的可续性判定（共享读器 + backend 自己的钩子）。
  * 预检与真实认领都用这同一个闭包——两处对"最终前任能不能续"始终同判。任何拒绝
- * 都收敛成内部哨兵，由调用方映射成既有的 no_provider_session。
+ * 都收敛成内部哨兵，由调用方映射成既有闭集原因。
+ * 第 265 批续修 1/2：只读谱系额外要求最终前任停止已核验（统一 runStopVerification）、
+ * 树处置已落定（不论请求里点名的父运行是谁）。停止未核验 → parent_stop_unverified；
+ * 仅清理未收尾 → busy（可重试）。terminalTransitionRunId（run_correct 停之前的那次
+ * 预检）在停止前不能要求它已核实，故跳过它自己。
  */
-function makeValidatePriorRunId({ runDir, backend }) {
+function makeValidatePriorRunId({ runDir, backend, requireStopSettled = false, terminalTransitionRunId = null }) {
   return async (finalPriorRunId) => {
     // 第 165 批（final）：实际前任（会话将从它恢复）只要被崩溃重放过，就不能
     // 续派——即使请求里的父运行不是它（例如从 A 续、槽里的最终前任是 B）。
@@ -140,6 +169,14 @@ function makeValidatePriorRunId({ runDir, backend }) {
     if (Array.isArray(priorEvents)
       && priorEvents.some((e) => e && e.type === "run.rerun" && e.runId === finalPriorRunId)) {
       throw new PriorResumedError();
+    }
+    if (requireStopSettled && finalPriorRunId !== terminalTransitionRunId) {
+      if (runStopVerification(priorEvents, finalPriorRunId) !== "verified") {
+        throw new PriorStopUnverifiedError();
+      }
+      if (!readOnlyTreeDispositionSettled(priorEvents, finalPriorRunId)) {
+        throw new PriorCleanupPendingError();
+      }
     }
     try {
       const recovered = await resolvePriorProviderSessionId({
@@ -171,10 +208,12 @@ export const CONTINUE_REJECTION_REASONS = Object.freeze([
   "parent_not_found", // no parent transcript / no agentId envelope
   "parent_not_terminal", // parent is not in a terminal state
   "parent_resumed", // 第 165 批：父运行被崩溃重放过（run.rerun），会话归属无法确定
-  "parent_stop_unverified", // 第 165 批：aborted 父没有停止核实为 true 的事实
+  "parent_stop_unverified", // 第 165 批：终端父运行的停止未核验（统一 runStopVerification 非 verified）
   "parent_accepted", // 第 242a 批：保留闭集成员（零 wire 变更），但不再产生——已收下的交付可以再续一轮（TD-422）
+  // 第 265 批：只读谱系父运行不能带 delivery——续接仍只读，交付由带交付的派发负责。
+  "read_only_delivery_conflict",
   "lineage_closed", // TD-254（决定 0058）：根转录 run.lineage_closed 在场——Lead 已显式放弃该线系
-  "not_continuable", // parent has no run_lineage session_reuse root (legacy)
+  "not_continuable", // parent has no run_lineage session_reuse root (legacy / ordinary / pre-batch read-only)
   "no_provider_session", // parent never established a provider conversation to resume
   "workspace_mismatch", // parent ownership != authorized workspace
   "no_delivery", // parent run.started lacks canonical base + retained worktree
@@ -620,7 +659,7 @@ export function continuationOutcomeFactLine({ parentEvents, parentRunId, parentS
     if (source.kind === "lead_stop") {
       // 只写赢得终态的那次 Lead 停止的理由；被拒的停止请求不参与。
       const reason = sanitizeContinuationStopReason(source.stopRequested?.statedReason);
-      const verified = parentStopVerified(parentEvents, parentRunId) === true;
+      const verified = runStopVerification(parentEvents, parentRunId) === "verified";
       line = `上一轮被 Lead 停止（理由：${reason}）；停止${verified ? "已核实" : "未核实"}；${reuseClause}`;
     } else {
       line = `上一轮被中止（${source.source}）；${reuseClause}`;
@@ -681,49 +720,54 @@ function lineageIdentityFromStarted(started) {
 }
 
 /**
- * 第 165 批（TD-394/recheck）：aborted 父的停止核实状态。只认"赢得终态的那次
- * Lead 停止请求"之后落的 run.stop_verified / run.stop_unverified（能对上
- * backendSessionId 就用它关联，缺失时按顺序），按 seq 取最新一条：
- *   true  = 最新事实是 run.stop_verified（本次停止已核实）
- *   false = 最新事实是 run.stop_unverified（核实为未停/无法核实）
- *   null  = 本次停止没有核实事实（含只有另一个进程留下的旧事实）
- * 被拒的停止请求不会写这两类事实；更早的停止/重放清理事实不参与本次判定。
+ * 第 265 批续修 2：停止核验的唯一判定（原 `parentStopVerified` 与只读轮的
+ * `readOnlyRunStopVerdict` 合并成这一处）。三态：
+ *   "verified"   — 终态之后最后一条停止证据是 run.stop_verified，或没有任何停止
+ *                  证据但有 `run.process_missing_confirmed`（settle 已证明进程消失）；
+ *   "unverified" — 最后一条证据是否定的：run.stop_unverified，或释放阶段写的
+ *                  `run.worktree_release_skipped{reason:"stop_unconfirmed"}`；
+ *   "missing"    — 没有可用证据（调用方按未核验 fail-closed，不与其他原因混淆）。
+ * Lead stop 若记录了 backendSessionId，只认同一个会话的核实事实（关联不上不猜）；
+ * 终态之前的旧核实事实不算本次停止（如 resume_claim_cleanup 的残留）。
  */
-function parentStopVerified(events, parentRunId) {
-  const leadStop = winningLeadStop(events, parentRunId);
-  // 任何来源的 aborted 都要看核实；Lead stop 还要把核实关联到赢得终态的那次请求。
-  let terminalAbort = null;
-  for (const e of events) {
-    if (!e || e.runId !== parentRunId || e.type !== "run.state_change" || e.to !== "aborted") continue;
-    if (terminalAbort === null || (Number.isInteger(e.seq) ? e.seq : -Infinity)
-      >= (Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity)) {
-      terminalAbort = e;
+function runStopVerification(events, runId) {
+  if (!Array.isArray(events)) return "missing";
+  let terminalIndex = -1;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i];
+    if (e && e.runId === runId && e.type === "run.state_change" && TERMINAL_STATES.includes(e.to)) {
+      terminalIndex = i;
+      break;
     }
   }
-  if (!terminalAbort) return null;
-  const terminalSeq = Number.isInteger(terminalAbort.seq) ? terminalAbort.seq : -Infinity;
-  // 只认赢得终态的那次停止请求之后落的核实事实。更早的 run.stop_verified 可能
-  // 是另一个进程留下的（如 resume_claim_cleanup），不算本次停止已核实。
+  const leadStop = winningLeadStop(events, runId);
   const requestSessionId = typeof leadStop?.stopRequested?.backendSessionId === "string"
     && leadStop.stopRequested.backendSessionId.length > 0
     ? leadStop.stopRequested.backendSessionId : null;
-  let latest = null;
-  for (const e of events) {
-    if (!e || e.runId !== parentRunId) continue;
-    if (e.type !== "run.stop_verified" && e.type !== "run.stop_unverified") continue;
-    const seq = Number.isInteger(e.seq) ? e.seq : -Infinity;
-    if (seq <= terminalSeq) continue;
-    // 关联字段能对上就用它；缺失时退回顺序判（停止服务写的核实事实紧随终态）。
-    if (requestSessionId !== null && typeof e.backendSessionId === "string"
-      && e.backendSessionId.length > 0 && e.backendSessionId !== requestSessionId) {
+  let lastVerdict = null;
+  let processMissing = false;
+  for (let i = 0; i < events.length; i += 1) {
+    const e = events[i];
+    if (!e || e.runId !== runId) continue;
+    // settle 的 process_missing_confirmed 与终态同批、排在 state_change 之前——它是
+    // 独立的进程消失证据，不受终态边界限制。
+    if (e.type === "run.process_missing_confirmed") {
+      processMissing = true;
       continue;
     }
-    if (latest === null || seq >= (Number.isInteger(latest.seq) ? latest.seq : -Infinity)) {
-      latest = e;
+    if (terminalIndex < 0 || i <= terminalIndex) continue;
+    if (e.type === "run.stop_verified" || e.type === "run.stop_unverified") {
+      if (requestSessionId !== null && typeof e.backendSessionId === "string"
+        && e.backendSessionId.length > 0 && e.backendSessionId !== requestSessionId) {
+        continue;
+      }
+      lastVerdict = e.type === "run.stop_verified";
+    } else if (e.type === "run.worktree_release_skipped" && e.reason === "stop_unconfirmed") {
+      lastVerdict = false;
     }
   }
-  if (latest === null) return null;
-  return latest.type === "run.stop_verified";
+  if (lastVerdict !== null) return lastVerdict ? "verified" : "unverified";
+  return processMissing ? "verified" : "missing";
 }
 
 // 第 254 批续修 1：只有会审扇出会把这两个任务类型写进 run.started.taskType
@@ -764,6 +808,231 @@ function consultSeatFact(events, runId) {
   const submitted = events.find((e) => e && e.type === "run.background_submitted" && e.runId === runId);
   if (submitted?.continuation === true) return null;
   return { consultSeat: true };
+}
+
+// ===== 第 265 批：只读续谱线 =====
+//
+// 只读派发也可以建 run_lineage 谱系根（dispatchRun 的同一条机制）。续接仍只读：
+// 不带 delivery、不打交付包。执行树沿用只读轮的 ephemeral 私有克隆（决定 0102）：
+// 根终态停止核验后按 TD-251 释放；续接时按根转录记下的基点把**同一路径**的克隆
+// 对准/重建——deepseek-acp/claude-code 等按 cwd 续接会话，路径逐字不变才接得回。
+
+/** 父 run 是否声明了只读（绑定本 run 的 run.read_only_declared）。 */
+function isReadOnlyDeclared(events, runId) {
+  return events.some((e) => e && e.type === "run.read_only_declared" && e.runId === runId);
+}
+
+/**
+ * 第 265 批续修 1：没有谱系时，若当前车道后端静态地不支持会话复用，这就是"为什么
+ * 没建谱系"的具体原因（派发面 autoContinuableOffReason 的第一条能力门，同一判定）。
+ * 只读探测；backendFor 缺席、注册表读不出时不猜（返回 null，文案退回通用说法）。
+ */
+async function probeNotContinuableBackendUnsupported({ agentId, registryPath, lanesMergeDoc, backendFor }) {
+  if (typeof backendFor !== "function") return null;
+  try {
+    const lanesDoc = lanesMergeDoc === undefined ? loadLanesConfig() : lanesMergeDoc;
+    const registry = await readRegistry(resolve(registryPath), lanesDoc);
+    const agent = registry.getAgent(agentId);
+    const backend = backendFor(agent);
+    return backend && backend.supportsSessionReuse === true ? null : "backend_unsupported";
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 第 265 批续修 2：派发当时是否建谱系、没建的具体原因，随 `run.background_submitted`
+ * 一起落盘（同一事件加字段，不新造事件）。续接拒绝先读这条事实；读不到（旧运行）
+ * 才退回当前注册表推断。域外值按缺失处理（不猜）。
+ * @returns {string|null} CONTINUABLE_OFF_REASONS 成员或 null
+ */
+function recordedContinuableOff(events, runId) {
+  const submitted = Array.isArray(events)
+    ? events.find((e) => e && e.type === "run.background_submitted" && e.runId === runId)
+    : null;
+  const off = submitted?.continuableOff;
+  return typeof off === "string" && CONTINUABLE_OFF_REASONS.includes(off) ? off : null;
+}
+
+/**
+ * 只读父运行走 `lead_workspace` 跨派发复用（不是 run 谱系）：它没有可被
+ * runs continue 恢复的谱系会话，但在同一 Lead 会话里再派一次会自动接上——文案据此
+ * 给出正确出路，不说"新派一单"。
+ */
+function leadWorkspaceReuseFact(events, runId) {
+  if (!isReadOnlyDeclared(events, runId)) return null;
+  const reuse = findLatestBound(events, "run.session_reuse", runId);
+  if (!reuse || reuse.runId !== runId || reuse.mode !== "lead_workspace") return null;
+  return { lineageReuseRoute: "lead_workspace" };
+}
+
+/**
+ * 续接父运行种类（内部事实，不进 wire）：只读 / 交付 / 普通。只读回执的文案用它
+ * 说清"这是哪类运行"；看不出 run.started 时按未知。
+ */
+function classifyContinuationParentKind(events, runId) {
+  if (isReadOnlyDeclared(events, runId)) return "read_only";
+  const started = events.find((e) => e && e.type === "run.started" && e.runId === runId);
+  if (!started) return null;
+  return started.delivery && typeof started.delivery === "object" ? "delivery" : "ordinary";
+}
+
+/**
+ * 只读运行的树处置是否落定：终态清理会先做延迟树释放（released / already_gone /
+ * skipped / failed / branch_kept）再写 cleanup_done。`release_skipped{stop_unconfirmed}`
+ * 不算落定（树的释放被停止未核实挡住，旧进程可能还活着）。没看到这些事实之前
+ * 续接会与上一轮的释放抢同一棵树——按 busy 拒绝（先停再续是有界等待，见下）。
+ */
+const READ_ONLY_CLEANUP_SETTLED_TYPES = Object.freeze([
+  "run.cleanup_done",
+  "run.cleanup_error",
+  "run.worktree_released",
+  "run.worktree_already_gone",
+  "run.worktree_release_skipped",
+  "run.worktree_release_failed",
+  "run.worktree_branch_kept",
+  "run.worktree_branch_recycled",
+  // settle 已证明进程消失：不会再有人处置这棵树。
+  "run.process_missing_confirmed",
+]);
+function readOnlyTreeDispositionSettled(events, runId) {
+  if (!Array.isArray(events)) return false;
+  return events.some((e) => e && e.runId === runId
+    && READ_ONLY_CLEANUP_SETTLED_TYPES.includes(e.type)
+    && !(e.type === "run.worktree_release_skipped" && e.reason === "stop_unconfirmed"));
+}
+
+/** 只读父运行可以续接的前置事实：停止已核验 **且** 树处置已落定。 */
+function readOnlyParentCleanupSettled(events, runId) {
+  return runStopVerification(events, runId) === "verified" && readOnlyTreeDispositionSettled(events, runId);
+}
+
+const READ_ONLY_CLEANUP_WAIT_MS = 15000;
+const READ_ONLY_CLEANUP_POLL_MS = 250;
+
+/**
+ * 第 265 批续修 1/2：先停再续（run_correct）落在只读谱系上时，停止动作只落终态与
+ * 停止核实；runner 的延迟树释放/cleanup 事实可能还没写完，紧接着的 continueRun
+ * 会看到"未落定"而拒绝（停了没续上）。这里按有界线等它落定（只用于"Lead 停止赢了
+ * 终态"的父运行；普通续接不等待，直接 busy）。到期仍未落定返回 null。
+ */
+async function waitForReadOnlyParentSettled({
+  runDir, parentRunId, initialEvents,
+  waitMs = READ_ONLY_CLEANUP_WAIT_MS,
+  pollMs = READ_ONLY_CLEANUP_POLL_MS,
+  readTranscriptFn = readTranscript,
+  nowFn = Date.now,
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  let current = initialEvents;
+  if (!Array.isArray(current)) return null;
+  if (readOnlyParentCleanupSettled(current, parentRunId)) return current;
+  const deadline = nowFn() + Math.max(0, Number.isFinite(waitMs) ? waitMs : READ_ONLY_CLEANUP_WAIT_MS);
+  const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : READ_ONLY_CLEANUP_POLL_MS;
+  while (nowFn() < deadline) {
+    await sleepFn(Math.min(poll, Math.max(1, deadline - nowFn())));
+    try {
+      current = await readTranscriptFn(resolveTranscriptPath(resolve(runDir), parentRunId));
+    } catch {
+      return null;
+    }
+    if (readOnlyParentCleanupSettled(current, parentRunId)) return current;
+  }
+  return readOnlyParentCleanupSettled(current, parentRunId) ? current : null;
+}
+
+/**
+ * 从谱系根的 run.started 取出只读执行树的记录事实（形态/路径/分支/基点/源仓）。
+ * 源仓根取原只读派发建克隆时的同一来源（Git 顶层），不是 run.started.cwd 原样；
+ * 路径/分支必须由根 runId 推导——不是 private_clone 形态或任何一项证不出 →
+ * null（无法证明/重建，按 worktree_drift 拒绝）。
+ * @returns {{path:string, branch:string, baseCommit:string, sourceRoot:string,
+ *            cloneRoot:string, cloneName:string}|null}
+ */
+function readOnlyTreeFromRootStarted(rootStarted, rootRunId) {
+  if (!rootStarted || rootStarted.worktreeForm !== "private_clone") return null;
+  if (!isValidRunId(rootRunId)) return null;
+  const path = rootStarted.worktreePath;
+  const branch = rootStarted.worktreeBranch;
+  const baseCommit = rootStarted.worktreeBaseCommit;
+  const dispatchCwd = rootStarted.cwd;
+  if (typeof path !== "string" || path.length === 0) return null;
+  if (typeof branch !== "string" || branch.length === 0) return null;
+  if (!isCanonicalCommitId(baseCommit)) return null;
+  if (typeof dispatchCwd !== "string" || dispatchCwd.length === 0) return null;
+  // 布局必须由根 runId 推导（与 RunManager 建克隆的命名/分支同形）。
+  if (basename(path) !== rootRunId) return null;
+  if (branch !== `wao/${rootRunId}`) return null;
+  let sourceRoot;
+  try {
+    sourceRoot = proveWorkspaceRoot(dispatchCwd).root;
+  } catch {
+    return null;
+  }
+  const cloneRoot = join(sourceRoot, WORKTREES_DIR);
+  if (!sameRealPathIdentity(dirname(path), cloneRoot)) return null;
+  return { path, branch, baseCommit, sourceRoot, cloneRoot, cloneName: rootRunId };
+}
+
+/**
+ * 证明"记录路径上的这棵私有克隆就是根的执行树"：与建树同一套 provePrivateClone，
+ * 但带 expectedHead = 根转录记录的提交（HEAD 被推进/换分支都证明不过）。
+ */
+async function proveReadOnlyLineageTree(tree) {
+  return provePrivateClone({
+    ancestorDirs: [tree.sourceRoot],
+    cloneRoot: tree.cloneRoot,
+    cloneName: tree.cloneName,
+    branch: tree.branch,
+    expectedSource: tree.sourceRoot,
+    expectedHead: tree.baseCommit,
+  });
+}
+
+/**
+ * 续接前的树对准（变更段，先于子转录/fork）：记录路径上的克隆还在 → 按根记录
+ * （expectedHead）证明后采用；已被 TD-251 释放 → 用同一套共享原语（TD-397 逐级
+ * 路径检查 + ensurePrivateClone）在同一路径按记录基点重建。
+ * 第 265 批续修 2：清理只绑定"本次创建"（ensurePrivateClone 的 `created`）——
+ * 不凭"路径存在"递归删除；已存在的克隆证明不过就原样保留、拒绝续接。
+ * 任何失败返回 {ok:false}（调用方撤槽并拒绝 worktree_drift）；`created` 表示目录
+ * 是否由本次调用建出（调用方只按它清自己的克隆）。
+ */
+async function ensureReadOnlyLineageTree(tree, { createFn } = {}) {
+  if (existsSync(tree.path)) {
+    const proven = await proveReadOnlyLineageTree(tree);
+    return { ok: proven.ok === true, created: false };
+  }
+  // 建树前的逐级路径检查与会审/lead_workspace 克隆同一份（TD-397 的
+  // ensureRealDirectorySegments，不手写 mkdirSync）。
+  const root = ensureCloneRootDirectory(tree.sourceRoot, [WORKTREES_DIR]);
+  if (!root.ok) return { ok: false, created: false };
+  if (!sameRealPathIdentity(root.path, tree.cloneRoot)) return { ok: false, created: false };
+  const created = await ensurePrivateClone({
+    ancestorDirs: [tree.sourceRoot],
+    cloneRoot: tree.cloneRoot,
+    cloneName: tree.cloneName,
+    branch: tree.branch,
+    sourceRoot: tree.sourceRoot,
+    targetSha: tree.baseCommit,
+    ...(typeof createFn === "function" ? { createFn } : {}),
+  });
+  const removeOwnClone = () => {
+    if (created.created !== true) return;
+    try { removeReadOnlyClone(tree.path); } catch { /* best effort */ }
+  };
+  if (created.ok !== true) {
+    removeOwnClone();
+    return { ok: false, created: created.created === true };
+  }
+  // 新建后再按 expectedHead 证明一次（与采用既有克隆同一判据）；不证明不过，
+  // 且只清本次建的。
+  const proven = await proveReadOnlyLineageTree(tree);
+  if (proven.ok !== true) {
+    removeOwnClone();
+    return { ok: false, created: created.created === true };
+  }
+  return { ok: true, created: created.created === true };
 }
 
 /**
@@ -835,9 +1104,19 @@ export async function preflightContinue({
   lanesMergeDoc,
   // 第 165 批：run_correct 的只读预检——父运行还没停，视为马上到终态。
   treatParentTerminal = false,
+  // 第 265 批续修 1：只读父运行停止后、树处置落定前的有界等待（注入缝供测试）。
+  readOnlyCleanupWaitMs,
+  readOnlyCleanupPollMs,
+  readOnlyCleanupSleepFn,
+  readOnlyCleanupNowFn,
+  // 有界等待重读父转录的注入缝（测试用；缺省真实读）。
+  readTranscriptFn,
 }) {
   // 第 165 批：预检的拒绝也用既有回执形状——外面包一层 {ok:false}，让
   // continueRun 能区分"预检通过的计划"与"闭集拒绝"。
+  // 第 265 批：parentRunKind 是内部事实（只给适配层渲染"这是哪类运行"的下一步
+  // 文案），不进 wire 投影。
+  let parentRunKind = null;
   const refuse = (rejectionReason, extra = {}) => ({
     ok: false,
     refusal: {
@@ -845,6 +1124,7 @@ export async function preflightContinue({
       parentRunId,
       continuation: true,
       rejectionReason,
+      ...(parentRunKind !== null ? { parentRunKind } : {}),
       ...extra,
     },
   });
@@ -890,6 +1170,9 @@ export async function preflightContinue({
   }
   const agentId = extractCanonicalAgentId(parentEvents, parentRunId);
   if (agentId === "unknown") return refuse("parent_not_found");
+  // 第 265 批：拒绝文案要能说清"这是哪类运行"（只读 / 交付 / 普通）——只从父转录
+  // 自己的事实分类，之后所有拒绝都带上它（内部事实，不进 wire）。
+  parentRunKind = classifyContinuationParentKind(parentEvents, parentRunId);
 
   // 第 165 批（结构收口）：被崩溃重放过的运行（转录里有 run.rerun）一律拒绝续派。
   // resume 起了新进程，旧线程/新线程的归属无法从现有事实唯一确定；需要就新派运行。
@@ -906,13 +1189,17 @@ export async function preflightContinue({
     return refuse("parent_not_terminal", { parentState: parentState ?? null });
   }
 
-  // 第 165 批（TD-394）：aborted 父必须已经有"停止核实为 true"的事实。停止服务
-  // 先写 aborted、再做核实；在核实落盘之前续派会让新旧两个进程同时占同一棵
-  // worktree。没有核实事实、或最新核实为 false，一律拒绝（stop-then-continue
+  // 第 165 批（TD-394）：aborted 父必须已经有"停止已核验"的事实（统一判定：
+  // runStopVerification）。停止服务先写 aborted、再做核实；在核实落盘之前续派会让
+  // 新旧两个进程同时占同一棵 worktree。未核验/没有证据一律拒绝（stop-then-continue
   // 路径也一样：停止返回 verified 后才会走到续派复验）。
-  if (parentState === "aborted" && parentStopVerified(parentEvents, parentRunId) !== true) {
+  if (parentState === "aborted" && runStopVerification(parentEvents, parentRunId) !== "verified") {
     return refuse("parent_stop_unverified", { parentState });
   }
+
+  // 第 265 批续修 2：先停再续（run_correct）停止后可能还在写清理事实——只有这种
+  // "Lead 停止赢了终态"的运行才做有界等待；普通 continue 遇到清理未收尾直接拒绝。
+  const stopThenContinue = parentState === "aborted" && winningLeadStop(parentEvents, parentRunId) !== null;
 
   // 第 242a 批（TD-422）：已收下的交付可以再续一轮——父轮裁决不可改写（accepted
   // 事实原样保留），但"再续一轮"是新的授权：子轮从**已收下的那个交付提交**起
@@ -967,7 +1254,22 @@ export async function preflightContinue({
     // 第 254 批：会审席位父运行——拒绝原因不变（not_continuable，不加新闭集值），
     // 但把"这一席属于某场会审"这个转录事实交出去，适配层据此渲染一句下一步。
     const seatFact = consultSeatFact(parentEvents, parentRunId);
-    return seatFact !== null ? refuse("not_continuable", seatFact) : refuse("not_continuable");
+    if (seatFact !== null) return refuse("not_continuable", seatFact);
+    // 第 265 批续修 1：只读 lead_workspace 复用轮——出路是"同一 Lead 会话再派一次"，
+    // 不是"新派一单"。
+    const reuseRouteFact = leadWorkspaceReuseFact(parentEvents, parentRunId);
+    if (reuseRouteFact !== null) return refuse("not_continuable", reuseRouteFact);
+    // 第 265 批续修 1/2：没建谱系的原因优先读派发时落盘的转录事实（同一事实只有一个
+    // 取法）；旧运行没有这条事实时才退回当前注册表推断（只读探测，不猜别的关闭原因）。
+    let notContinuableReason = recordedContinuableOff(parentEvents, parentRunId);
+    if (notContinuableReason === null && parentRunKind === "read_only") {
+      notContinuableReason = await probeNotContinuableBackendUnsupported({
+        agentId, registryPath, lanesMergeDoc, backendFor,
+      });
+    }
+    return notContinuableReason !== null
+      ? refuse("not_continuable", { notContinuableReason })
+      : refuse("not_continuable");
   }
   const rootRunId = lineageFact.rootRunId;
 
@@ -1055,86 +1357,134 @@ export async function preflightContinue({
     return refuse("workspace_mismatch");
   }
 
-  // 7. Parent delivery context (run.started): canonical base + retained worktree.
+  // 7. Parent context. A delivery continuation needs the canonical base + retained
+  //    worktree; a read-only lineage parent (第 265 批) continues in its recorded
+  //    private clone and stays read-only — an explicit delivery block is refused
+  //    here (read_only_delivery_conflict: a read-only run is never a delivery).
   const started = parentEvents.find((e) => e && e.type === "run.started" && e.runId === parentRunId);
-  if (!started || !started.delivery || typeof started.delivery !== "object") {
-    return refuse("no_delivery");
-  }
-  if (!isCanonicalCommitId(started.delivery.baseCommit)) return refuse("no_delivery");
-  if (typeof started.worktreePath !== "string" || started.worktreePath.length === 0) {
-    return refuse("no_delivery");
-  }
-  const worktreePath = started.worktreePath;
-
-  // 7b. 第 135 批（决定 0130）+ 续修 5：delivery 省略时继承父运行**已生效**的
-  //     交付合同——只取父转录 run.started 已落盘的合同事实（mode/allowedPaths/
-  //     verification 全份），不从别处推断；父运行若是续修，run.started 记的就
-  //     是它自己启动时生效的那份。继承的是 Lead 先前已批准的范围，不扩大
-  //     scope；11b 的累计范围核对照旧执行。
-  //     续修 5：继承合同按子运行启动的同一套规则校验（非 persisted——通配
-  //     allowedPaths 照旧拒绝），且持久化的 mode 必须逐字是 "git_commit_v1"
-  //     （SSOT 会把 undefined 当缺省，这里先拒；显式 null/别的值同样损坏）。
-  //     持久化合同里每个出现的字段都原样交给 SSOT，不补值、不丢字段：两种
-  //     verification 声明恰好出现一种，出现的字段类型不对即拒（SSOT 对两者
-  //     同存是"commands 赢"，这里先拒）。校验不过拒绝 invalid_delivery（闭集
-  //     既有成员），MCP 回执对该拒绝带 guidance：显式传 delivery 可覆盖。
-  if (validatedDelivery === null) {
-    const d = started.delivery;
-    const present = (key) => d[key] !== undefined;
-    if (d.mode !== "git_commit_v1"
-      || present("verificationCommands") === present("verificationUnavailableReason")
-      || (present("verificationCommands") && !Array.isArray(d.verificationCommands))
-      || (present("verificationUnavailableReason") && typeof d.verificationUnavailableReason !== "string")
-      || (present("verificationSetupCommands") && !Array.isArray(d.verificationSetupCommands))) {
-      return refuse("invalid_delivery");
-    }
-    try {
-      validatedDelivery = prepareDeliveryRequest({
-        mode: d.mode,
-        allowedPaths: d.allowedPaths,
-        ...(present("verificationCommands")
-          ? { verificationCommands: [...d.verificationCommands] }
-          : { verificationUnavailableReason: d.verificationUnavailableReason }),
-        ...(present("verificationSetupCommands")
-          ? { verificationSetupCommands: [...d.verificationSetupCommands] }
-          : {}),
-        ...(present("verificationTimeoutMs")
-          ? { verificationTimeoutMs: d.verificationTimeoutMs }
-          : {}),
-      });
-    } catch {
-      return refuse("invalid_delivery");
-    }
-  }
-  const publicDelivery = toPublicDelivery(validatedDelivery);
-
-  // 8. Parent delivery commit (committed) or null (backend-failed / uncommitted).
+  const readOnlyParent = parentRunKind === "read_only";
+  let readOnlyTree = null;
+  let readOnlyContinuation = false;
+  let worktreePath = null;
+  let baseCommit = null;
   let deliveryCommit = null;
-  for (let i = parentEvents.length - 1; i >= 0; i -= 1) {
-    const e = parentEvents[i];
-    if (e && e.type === "run.delivery_created" && e.runId === parentRunId
-      && e.delivery && isCanonicalCommitId(e.delivery.deliveryCommit)) {
-      deliveryCommit = e.delivery.deliveryCommit;
-      break;
+  let worktreeDeliveryCommit = null;
+  let publicDelivery = null;
+  if (readOnlyParent) {
+    if (delivery !== undefined) return refuse("read_only_delivery_conflict");
+    // 第 265 批续修 2：停止核验与树处置必须落定才允许续接——未核实的旧进程可能
+    // 还在同一棵树里跑。明确的"未核实"直接具名拒绝；树处置未落定只在"先停再续"
+    // （Lead 停止赢了终态）时有界等待清理收尾，普通 continue 直接按 busy 拒绝。
+    if (treatParentTerminal !== true) {
+      const verdict = runStopVerification(parentEvents, parentRunId);
+      if (verdict === "unverified") return refuse("parent_stop_unverified");
+      if (!readOnlyParentCleanupSettled(parentEvents, parentRunId)) {
+        if (verdict !== "verified") return refuse("parent_stop_unverified");
+        if (!stopThenContinue) return refuse("busy");
+        const settled = await waitForReadOnlyParentSettled({
+          runDir: resolvedRunDir,
+          parentRunId,
+          initialEvents: parentEvents,
+          ...(readOnlyCleanupWaitMs !== undefined ? { waitMs: readOnlyCleanupWaitMs } : {}),
+          ...(readOnlyCleanupPollMs !== undefined ? { pollMs: readOnlyCleanupPollMs } : {}),
+          ...(readTranscriptFn ? { readTranscriptFn } : {}),
+          ...(readOnlyCleanupSleepFn ? { sleepFn: readOnlyCleanupSleepFn } : {}),
+          ...(readOnlyCleanupNowFn ? { nowFn: readOnlyCleanupNowFn } : {}),
+        });
+        if (settled === null) return refuse("busy");
+        parentEvents = settled;
+      }
+      if (runStopVerification(parentEvents, parentRunId) !== "verified") {
+        return refuse("parent_stop_unverified");
+      }
     }
+    if (!started) return refuse("worktree_drift");
+    // 执行树来自**谱系根**的 run.started（续接轮的 run.started 只有采用路径）：
+    // 形态/路径/分支/基点/源仓缺一不可——缺了就无法证明或重建。
+    readOnlyTree = readOnlyTreeFromRootStarted(rootStarted, rootRunId);
+    if (readOnlyTree === null) return refuse("worktree_drift");
+    worktreePath = readOnlyTree.path;
+    readOnlyContinuation = true;
   }
+  if (!readOnlyContinuation) {
+    if (!started || !started.delivery || typeof started.delivery !== "object") {
+      return refuse("no_delivery");
+    }
+    if (!isCanonicalCommitId(started.delivery.baseCommit)) return refuse("no_delivery");
+    if (typeof started.worktreePath !== "string" || started.worktreePath.length === 0) {
+      return refuse("no_delivery");
+    }
+    worktreePath = started.worktreePath;
 
-  // 8b. 第 242a 批（TD-422）：子轮的基线。
-  //   未收下（待裁决 / 被拒 / 后端失败）的父：照旧从谱系基线起（父的候选改动以
-  //   unstaged 形式留在工作树里，子交付重新打包累计候选——M12-22 口径不变）。
-  //   已收下（run.delivery_accepted）的父：子轮从**那个已收下的交付提交**起，
-  //   工作树干净地停在它上面（父的改动已经在提交里，不再作为候选重打包）；子轮
-  //   自己的交付提交以它为父，单独裁决。父转录的 run.delivery_created /
-  //   run.delivery_accepted 一律不碰（accepted 不可改写；已裁决的父不会被派生
-  //   成"被取代"，见 lineageSupersession 的"自身有裁决事件不推导"）。
-  const acceptedDelivery = parentEvents.some(
-    (e) => e && e.type === "run.delivery_accepted" && e.runId === parentRunId,
-  );
-  const acceptedBaseCommit = acceptedDelivery && deliveryCommit !== null ? deliveryCommit : null;
-  const baseCommit = acceptedBaseCommit ?? started.delivery.baseCommit;
-  // 工作树过渡/证明用的 deliveryCommit：已收下时基线就是交付提交本身，证明按
-  // "HEAD 停在基线"那一支走（不再是"提交的父 = 基线"）；回滚也回到它。
-  const worktreeDeliveryCommit = acceptedBaseCommit === null ? deliveryCommit : null;
+    // 7b. 第 135 批（决定 0130）+ 续修 5：delivery 省略时继承父运行**已生效**的
+    //     交付合同——只取父转录 run.started 已落盘的合同事实（mode/allowedPaths/
+    //     verification 全份），不从别处推断；父运行若是续修，run.started 记的就
+    //     是它自己启动时生效的那份。继承的是 Lead 先前已批准的范围，不扩大
+    //     scope；11b 的累计范围核对照旧执行。
+    //     续修 5：继承合同按子运行启动的同一套规则校验（非 persisted——通配
+    //     allowedPaths 照旧拒绝），且持久化的 mode 必须逐字是 "git_commit_v1"
+    //     （SSOT 会把 undefined 当缺省，这里先拒；显式 null/别的值同样损坏）。
+    //     持久化合同里每个出现的字段都原样交给 SSOT，不补值、不丢字段：两种
+    //     verification 声明恰好出现一种，出现的字段类型不对即拒（SSOT 对两者
+    //     同存是"commands 赢"，这里先拒）。校验不过拒绝 invalid_delivery（闭集
+    //     既有成员），MCP 回执对该拒绝带 guidance：显式传 delivery 可覆盖。
+    if (validatedDelivery === null) {
+      const d = started.delivery;
+      const present = (key) => d[key] !== undefined;
+      if (d.mode !== "git_commit_v1"
+        || present("verificationCommands") === present("verificationUnavailableReason")
+        || (present("verificationCommands") && !Array.isArray(d.verificationCommands))
+        || (present("verificationUnavailableReason") && typeof d.verificationUnavailableReason !== "string")
+        || (present("verificationSetupCommands") && !Array.isArray(d.verificationSetupCommands))) {
+        return refuse("invalid_delivery");
+      }
+      try {
+        validatedDelivery = prepareDeliveryRequest({
+          mode: d.mode,
+          allowedPaths: d.allowedPaths,
+          ...(present("verificationCommands")
+            ? { verificationCommands: [...d.verificationCommands] }
+            : { verificationUnavailableReason: d.verificationUnavailableReason }),
+          ...(present("verificationSetupCommands")
+            ? { verificationSetupCommands: [...d.verificationSetupCommands] }
+            : {}),
+          ...(present("verificationTimeoutMs")
+            ? { verificationTimeoutMs: d.verificationTimeoutMs }
+            : {}),
+        });
+      } catch {
+        return refuse("invalid_delivery");
+      }
+    }
+    publicDelivery = toPublicDelivery(validatedDelivery);
+
+    // 8. Parent delivery commit (committed) or null (backend-failed / uncommitted).
+    for (let i = parentEvents.length - 1; i >= 0; i -= 1) {
+      const e = parentEvents[i];
+      if (e && e.type === "run.delivery_created" && e.runId === parentRunId
+        && e.delivery && isCanonicalCommitId(e.delivery.deliveryCommit)) {
+        deliveryCommit = e.delivery.deliveryCommit;
+        break;
+      }
+    }
+
+    // 8b. 第 242a 批（TD-422）：子轮的基线。
+    //   未收下（待裁决 / 被拒 / 后端失败）的父：照旧从谱系基线起（父的候选改动以
+    //   unstaged 形式留在工作树里，子交付重新打包累计候选——M12-22 口径不变）。
+    //   已收下（run.delivery_accepted）的父：子轮从**那个已收下的交付提交**起，
+    //   工作树干净地停在它上面（父的改动已经在提交里，不再作为候选重打包）；子轮
+    //   自己的交付提交以它为父，单独裁决。父转录的 run.delivery_created /
+    //   run.delivery_accepted 一律不碰（accepted 不可改写；已裁决的父不会被派生
+    //   成"被取代"，见 lineageSupersession 的"自身有裁决事件不推导"）。
+    const acceptedDelivery = parentEvents.some(
+      (e) => e && e.type === "run.delivery_accepted" && e.runId === parentRunId,
+    );
+    const acceptedBaseCommit = acceptedDelivery && deliveryCommit !== null ? deliveryCommit : null;
+    baseCommit = acceptedBaseCommit ?? started.delivery.baseCommit;
+    // 工作树过渡/证明用的 deliveryCommit：已收下时基线就是交付提交本身，证明按
+    // "HEAD 停在基线"那一支走（不再是"提交的父 = 基线"）；回滚也回到它。
+    worktreeDeliveryCommit = acceptedBaseCommit === null ? deliveryCommit : null;
+  }
 
   // 9. Backend must support provider session reuse (capability gate, mirror
   //    RunManager.start). No runtime-name branching — the injected backendFor
@@ -1267,13 +1617,30 @@ export async function preflightContinue({
     );
   }
 
-  // 11. Read-only retained-worktree proof (drift / missing) BEFORE the lineage
-  //     claim — so a drifted or gone worktree refuses with no stale slot left.
+  // 11. Execution-tree proof BEFORE the lineage claim — so a drifted or gone tree
+  //     refuses with no stale slot left. Delivery lineage: the retained delivery
+  //     worktree. Read-only lineage (第 265 批): the recorded private clone may be
+  //     gone (TD-251 released it at the root's terminal) — that is fine, the
+  //     mutation phase recreates it at the SAME path from the recorded base; an
+  //     existing tree must still prove out (otherwise worktree_drift).
   let worktreeProof;
-  try {
-    worktreeProof = proveContinuationWorktree(worktreePath, { baseCommit, deliveryCommit: worktreeDeliveryCommit });
-  } catch {
-    return refuse(existsSync(worktreePath) ? "worktree_drift" : "missing_worktree");
+  if (readOnlyContinuation) {
+    if (existsSync(readOnlyTree.path)) {
+      let proven = null;
+      try {
+        proven = await proveReadOnlyLineageTree(readOnlyTree);
+      } catch {
+        proven = null;
+      }
+      if (!proven || proven.ok !== true) return refuse("worktree_drift");
+    }
+    worktreeProof = null;
+  } else {
+    try {
+      worktreeProof = proveContinuationWorktree(worktreePath, { baseCommit, deliveryCommit: worktreeDeliveryCommit });
+    } catch {
+      return refuse(existsSync(worktreePath) ? "worktree_drift" : "missing_worktree");
+    }
   }
 
   // 11b. M12-22: continuation cumulative-scope truth — STILL read-only, BEFORE
@@ -1289,29 +1656,32 @@ export async function preflightContinue({
   //      infers semantic intent — a path authorized here may later be restored to
   //      base and disappear from the final delivery; final packaging stays
   //      governed by the existing containment gate (unchanged).
-  const cumulativeScope = computeContinuationCumulativeScope(
-    worktreePath,
-    baseCommit,
-    validatedDelivery.allowedPaths,
-    listChangedPathsFn,
-  );
-  if (cumulativeScope === null) {
-    // The authoritative facts could not be derived cleanly after a proven
-    // worktree (Git read failure or an unprojectable path). Fail closed: do NOT
-    // spawn with an unverified scope. This is an environmental/internal anomaly,
-    // not a Lead-eligible condition — it propagates as the existing fixed
-    // "run_continue failed" boundary (no path, prompt, or Git error leaked).
-    throw new Error("continuation cumulative-scope facts could not be derived");
-  }
-  if (!cumulativeScope.complete) {
-    return refuse("continuation_scope_incomplete", {
-      inheritedChangedPaths: cumulativeScope.inheritedChangedPaths,
-      inheritedChangedCount: cumulativeScope.inheritedChangedCount,
-      inheritedChangedTruncated: cumulativeScope.inheritedChangedTruncated,
-      uncoveredInheritedPaths: cumulativeScope.uncoveredInheritedPaths,
-      uncoveredInheritedCount: cumulativeScope.uncoveredInheritedCount,
-      uncoveredInheritedTruncated: cumulativeScope.uncoveredInheritedTruncated,
-    });
+  //      第 265 批：只读续接没有交付合同，也没有"累计候选"要打包——跳过这一维。
+  if (!readOnlyContinuation) {
+    const cumulativeScope = computeContinuationCumulativeScope(
+      worktreePath,
+      baseCommit,
+      validatedDelivery.allowedPaths,
+      listChangedPathsFn,
+    );
+    if (cumulativeScope === null) {
+      // The authoritative facts could not be derived cleanly after a proven
+      // worktree (Git read failure or an unprojectable path). Fail closed: do NOT
+      // spawn with an unverified scope. This is an environmental/internal anomaly,
+      // not a Lead-eligible condition — it propagates as the existing fixed
+      // "run_continue failed" boundary (no path, prompt, or Git error leaked).
+      throw new Error("continuation cumulative-scope facts could not be derived");
+    }
+    if (!cumulativeScope.complete) {
+      return refuse("continuation_scope_incomplete", {
+        inheritedChangedPaths: cumulativeScope.inheritedChangedPaths,
+        inheritedChangedCount: cumulativeScope.inheritedChangedCount,
+        inheritedChangedTruncated: cumulativeScope.inheritedChangedTruncated,
+        uncoveredInheritedPaths: cumulativeScope.uncoveredInheritedPaths,
+        uncoveredInheritedCount: cumulativeScope.uncoveredInheritedCount,
+        uncoveredInheritedTruncated: cumulativeScope.uncoveredInheritedTruncated,
+      });
+    }
   }
 
   const childRunId = generateRunId();
@@ -1358,8 +1728,23 @@ export async function preflightContinue({
     "--poll-interval", String(effectivePollInterval),
     "--cwd", authorizedWorkspaceRoot,
     "--isolate",
-    "--delivery-json", JSON.stringify(publicDelivery),
-    "--reuse-worktree-json", JSON.stringify({ path: worktreePath, branch: childBranch }),
+    // 第 265 批：只读续接连交付块都没有——子运行仍是只读声明，执行树采用谱系
+    // 根记录的那棵私有克隆（路径/分支/源仓逐字取自根转录）。
+    ...(readOnlyContinuation
+      ? [
+        "--read-only",
+        // runner 侧复核实际执行树：HEAD 必须等于根转录记录的提交（RunManager.start）。
+        "--snapshot-git-head", readOnlyTree.baseCommit,
+        "--reuse-worktree-json", JSON.stringify({
+          path: readOnlyTree.path,
+          branch: readOnlyTree.branch,
+          sourceRoot: readOnlyTree.sourceRoot,
+        }),
+      ]
+      : [
+        "--delivery-json", JSON.stringify(publicDelivery),
+        "--reuse-worktree-json", JSON.stringify({ path: worktreePath, branch: childBranch }),
+      ]),
     "--session-reuse-json", JSON.stringify(sessionReuseRouting),
     // 决定 0114 修订：续修把根派发时冻结的同一组身份材料交给 runner 复核
     // （与 run_dispatch 的 --reuse-material-json 同一核对）。资格检查之后、
@@ -1399,12 +1784,23 @@ export async function preflightContinue({
       workspace: authorizedWorkspaceRoot,
       agentId,
       ...lineageIdentity,
-      validatePriorRunId: makeValidatePriorRunId({ runDir: resolvedRunDir, backend }),
+      validatePriorRunId: makeValidatePriorRunId({
+        runDir: resolvedRunDir,
+        backend,
+        requireStopSettled: readOnlyContinuation,
+        terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
+      }),
       terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
     });
   } catch (error) {
     if (error instanceof PriorResumedError) {
       return refuse("parent_resumed");
+    }
+    if (error instanceof PriorStopUnverifiedError) {
+      return refuse("parent_stop_unverified");
+    }
+    if (error instanceof PriorCleanupPendingError) {
+      return refuse("busy");
     }
     if (error instanceof PriorProviderSessionUnresumableError) {
       return refuse("no_provider_session");
@@ -1426,6 +1822,7 @@ export async function preflightContinue({
       parentEvents,
       agentId,
       parentState,
+      parentRunKind,
       rootRunId,
       started,
       workspaceRoot: authorizedWorkspaceRoot,
@@ -1434,6 +1831,9 @@ export async function preflightContinue({
       // 工作树过渡/回滚用的交付提交：已收下的父在这里是 null（基线就是那个交付提交）。
       deliveryCommit: worktreeDeliveryCommit,
       publicDelivery,
+      // 第 265 批：只读续接计划（执行树记录 + 不打包交付）。
+      readOnlyContinuation,
+      readOnlyTree,
       requestLanesDoc,
       lineageLaneRole,
       lineageIdentity,
@@ -1471,11 +1871,14 @@ async function performContinue({
   // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝。
   openRunnerStderrFn,
   prepareContinuationWorktreeFn = prepareContinuationWorktree,
+  // 第 265 批续修 2：只读续谱线重建克隆的创建缝（测试注入"建成了但证明不过"形状）。
+  privateCloneCreateFn,
   plan,
 }) {
   const {
     agentId,
     rootRunId,
+    parentRunKind = null,
     started,
     workspaceRoot,
     worktreePath,
@@ -1493,12 +1896,15 @@ async function performContinue({
     continuationPrompt,
     runnerArgs: plannedArgs,
     resolvedRunDir,
+    readOnlyContinuation = false,
+    readOnlyTree = null,
   } = plan;
   const refuse = (rejectionReason, extra = {}) => ({
     accepted: false,
     parentRunId,
     continuation: true,
     rejectionReason,
+    ...(parentRunKind !== null ? { parentRunKind } : {}),
     ...extra,
   });
   const _execPath = execPath ?? process.execPath;
@@ -1534,11 +1940,21 @@ async function performContinue({
       workspace: workspaceRoot,
       agentId,
       ...lineageIdentity,
-      validatePriorRunId: makeValidatePriorRunId({ runDir: resolvedRunDir, backend }),
+      validatePriorRunId: makeValidatePriorRunId({
+        runDir: resolvedRunDir,
+        backend,
+        requireStopSettled: readOnlyContinuation,
+      }),
     });
   } catch (error) {
     if (error instanceof PriorResumedError) {
       return refuse("parent_resumed");
+    }
+    if (error instanceof PriorStopUnverifiedError) {
+      return refuse("parent_stop_unverified");
+    }
+    if (error instanceof PriorCleanupPendingError) {
+      return refuse("busy");
     }
     if (error instanceof PriorProviderSessionUnresumableError) {
       return refuse("no_provider_session");
@@ -1566,20 +1982,37 @@ async function performContinue({
   }
   const transcriptPath = transcriptPathFor(continueWrite.transcriptDir, childRunId);
 
-  // 14. Worktree transition: re-pin the retained worktree to base on the CHILD
-  //     branch, preserving the parent delivery/candidate bytes as unstaged
-  //     working changes. Re-proves authoritatively (TOCTOU since step 11); a
-  //     drift here refuses (the lineage slot self-heals as stale).
-  try {
-    prepareContinuationWorktreeFn(worktreePath, {
-      parentRunId,
-      childRunId,
-      baseCommit,
-      deliveryCommit,
-    });
-  } catch {
-    await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
-    return refuse("worktree_drift");
+  // 14. Execution tree. Delivery: re-pin the retained worktree to base on the
+  //     CHILD branch, preserving the parent delivery/candidate bytes as unstaged
+  //     working changes. Read-only (第 265 批): the recorded private clone may
+  //     have been released at the root's terminal (TD-251) — recreate it at the
+  //     SAME path from the recorded base, or adopt the still-present proven one.
+  //     The provider session's cwd must stay byte-identical across turns.
+  let readOnlyTreeCreated = false;
+  if (readOnlyContinuation) {
+    let ensured = { ok: false, created: false };
+    try {
+      ensured = await ensureReadOnlyLineageTree(readOnlyTree, { createFn: privateCloneCreateFn });
+    } catch {
+      ensured = { ok: false, created: false };
+    }
+    if (!ensured.ok) {
+      await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
+      return refuse("worktree_drift");
+    }
+    readOnlyTreeCreated = ensured.created === true;
+  } else {
+    try {
+      prepareContinuationWorktreeFn(worktreePath, {
+        parentRunId,
+        childRunId,
+        baseCommit,
+        deliveryCommit,
+      });
+    } catch {
+      await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
+      return refuse("worktree_drift");
+    }
   }
 
   // 15. Child transcript durable facts, in order: continuation-marked
@@ -1590,7 +2023,8 @@ async function performContinue({
       background: true,
       cwd: workspaceRoot,
       scorecardConfigured: false,
-      deliveryRequested: true,
+      // 第 265 批：只读续接没有交付块——事实如实记 false（旧路径恒 true）。
+      deliveryRequested: Boolean(publicDelivery),
       continuation: true,
       parentRunId,
       rootRunId,
@@ -1659,6 +2093,17 @@ async function performContinue({
     if (error && error.reasonCode === "runner_kill_unconfirmed") {
       throw error;
     }
+    if (readOnlyContinuation) {
+      // 只读续接没有工作树过渡可回滚：删本次的克隆（仅当是本次重建的）、子转录，
+      // 放回谱系位。仍存在的根克隆保持原样（下一次续接受用）。
+      await rm(transcriptPath, { force: true }).catch(() => {});
+      await rm(`${transcriptPath}.seq.lock`, { force: true }).catch(() => {});
+      await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim }).catch(() => {});
+      if (readOnlyTreeCreated) {
+        try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+      }
+      throw error;
+    }
     await rollbackPreSpawnContinuation({
       worktreePath,
       originalBranch: worktreeProof.branch,
@@ -1678,6 +2123,9 @@ async function performContinue({
     agentId,
     parentRunId,
     continuation: true,
+    // 第 265 批续修 1：内部事实（不投影进 wire）——本轮回执据它判断"没有交付合同
+    // 可继承"，不写继承交付合同那半句。
+    readOnlyContinuation,
     rootRunId,
     state: "pending",
     transcriptPath,

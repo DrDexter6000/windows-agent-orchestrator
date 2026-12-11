@@ -359,6 +359,8 @@
       "delivery/runsDeliveryReviewAllCli.test.js",
       "delivery/runsVerifyCommit.test.js",
       "delivery/verificationTailCapture.test.js",
+      "run-lifecycle/b265-readOnlyContinuation.test.js",
+      "run-lifecycle/b265-consultCapacityResume.test.js",
       "run-lifecycle/readOnlyDispatch.test.js",
       "run-lifecycle/readOnlyClone.test.js",
       "delivery/deliveryErrorClass.test.js",

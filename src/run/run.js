@@ -1630,7 +1630,8 @@ export class Run {
    *     accepted/违规 commit 可达性靠"有独有提交则保留"维持（opus Q2-7 边界
    *     收窄；readOnly 只是声明不强制，独有提交=必须保留的证据）。删除判定
    *     在 isolation.recycleRunBranch（第四道门），交付分支不走此路径
-   *     （deferredWorktreeRelease 只在 readOnly && !sessionReuse 赋值）。
+   *     （deferredWorktreeRelease 只在 readOnly ephemeral 轮赋值：非复用只读轮与
+   *     第 265 批起的只读续谱根——后者的克隆由 run_continue 按记录基点重建）。
    */
   async _releaseDeferredWorktree() {
     if (this._deferredWorktreeHandled) return;

@@ -359,7 +359,7 @@ test("M12-7-MRC-M5: refusal → structured accepted:false + closed-set rejection
 // **解析后**的字符串逐个断言（避免反斜杠经 JSON 转义后让断言空过）。
 // =====================================================================
 
-test("b254: consult-seat parent → not_continuable + nextStep opening the consult follow path; plain not_continuable gets none", async () => {
+test("b254/b265: consult-seat parent → nextStep 指 consult follows；普通 not_continuable 也有统一解释（哪类运行/为什么/怎么做）", async () => {
   const dir = makeGitDir("m127-mrc-b254-consult-");
   try {
     writeFileSync(join(dir, "agents.json"), JSON.stringify({ agents: { coder_hq: { backend: "claude-code", cwd: dir } } }), "utf8");
@@ -404,7 +404,8 @@ test("b254: consult-seat parent → not_continuable + nextStep opening the consu
       assert.ok(!dumped.includes("consultSeat"), "内部标记不上 wire");
     } finally { await client.close(); await server.close(); }
 
-    // 负对照：普通 not_continuable（不是会审席位）不带这句下一步。
+    // 第 265 批：普通 not_continuable 也带统一的下一步解释（说清哪类运行、为什么、
+    // 该怎么做）；会审席位仍优先走上面那句 consult 专用写法。
     const { server: plainServer } = makeServer({
       dir,
       serviceResult: () => ({ accepted: false, parentRunId: "run_legacy", continuation: true, rejectionReason: "not_continuable" }),
@@ -416,7 +417,11 @@ test("b254: consult-seat parent → not_continuable + nextStep opening the consu
         arguments: { parentRunId: "run_legacy", prompt: "fix", delivery: DELIVERY, expectedWorkspaceRoot: dir },
       });
       assert.equal(r2.structuredContent.rejectionReason, "not_continuable");
-      assert.equal(r2.structuredContent.nextStep, undefined, "没有会审事实就不加下一步");
+      assert.equal(typeof r2.structuredContent.nextStep, "string",
+        "闭集拒绝的下一步解释是统一行为（CLI/MCP 同一来源）");
+      assert.match(r2.structuredContent.nextStep, /no provider session|neither a read-only lineage/i);
+      assert.match(r2.structuredContent.nextStep, /Dispatch a new run/);
+      assert.ok(!/run_consult/.test(r2.structuredContent.nextStep), "没有会审事实就不给会审写法");
     } finally { await plainClient.close(); await plainServer.close(); }
   } finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 });
@@ -677,6 +682,26 @@ test("0130-MRC-1: delivery omitted → handler does NOT enforce inline verificat
         `wao runs wait ${r2.structuredContent.runId} --until-settled there; one command waits until settlement.`
         + ` （后台任务可命名 ${r2.structuredContent.label}）`),
       `显式合同：无继承半句、命名短提示在末尾: ${r2.structuredContent.nextStep}`);
+
+      // 第 265 批续修 1：只读谱系续接没有交付合同可继承——不写继承半句。
+      const { server: roServer } = makeServer({
+        dir,
+        serviceResult: (args) => ({ ...successResult(args), readOnlyContinuation: true }),
+      });
+      const roClient = await buildInMemoryClient(roServer);
+      try {
+        const r3 = await roClient.callTool({
+          name: "run_continue",
+          arguments: { parentRunId: "run_parent_ok", prompt: "follow up", expectedWorkspaceRoot: dir },
+        });
+        assert.equal(r3.structuredContent.accepted, true);
+        assert.ok(!r3.structuredContent.nextStep.includes("inherited"),
+          "只读续接回执不说沿用了父运行的交付合同");
+        assert.ok(r3.structuredContent.nextStep.endsWith(
+          `wao runs wait ${r3.structuredContent.runId} --until-settled there; one command waits until settlement.`
+          + ` （后台任务可命名 ${r3.structuredContent.label}）`),
+        `只读续接：无继承半句、命名短提示在末尾: ${r3.structuredContent.nextStep}`);
+      } finally { await roClient.close(); await roServer.close(); }
     } finally { await client.close(); await server.close(); }
   } finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 });
@@ -834,7 +859,7 @@ test("0130-续修5: invalid_delivery on an omitted (inherited) contract carries 
 test("137a-MRC: MCP 回执 = 应用层 projectContinueOutcome + 按面的 nextStep（受理、每个拒绝码、累计范围事实、继承合同 guidance）", async () => {
   const { projectContinueOutcome, CONTINUE_REJECTION_REASONS, CONTINUE_INHERITED_DELIVERY_NOTE } =
     await import("../../src/application/runContinue.js");
-  const { buildNextStep, NEXT_STEP_MAX_LEN } = await import("../../src/application/runNextStep.js");
+  const { buildNextStep, buildContinuationRefusedNextStep, NEXT_STEP_MAX_LEN } = await import("../../src/application/runNextStep.js");
   const { buildDispatchLabel, appendLabelHint } = await import("../../src/application/dispatchLabel.js");
   const dir = makeGitDir("m137a-mrc-proj-");
   try {
@@ -897,7 +922,16 @@ test("137a-MRC: MCP 回执 = 应用层 projectContinueOutcome + 按面的 nextSt
             })()
             : rawValue.rejectionReason === "parent_resumed"
               ? { nextStep: buildNextStep({ surface: "mcp", situation: "parent_resumed" }) }
-              : {}),
+              : (() => {
+                // 第 265 批：其余闭集拒绝的下一步由应用层同一份来源选择（本条是
+                // 适配层的结构镜像；选择逻辑不在测试里另写一份）。
+                const refusedStep = buildContinuationRefusedNextStep({
+                  surface: "mcp",
+                  rejectionReason: rawValue.rejectionReason,
+                  parentRunKind: rawValue.parentRunKind ?? null,
+                });
+                return refusedStep !== null ? { nextStep: refusedStep } : {};
+              })()),
         };
         assert.deepEqual(r.structuredContent, expected, `${c.label}: structuredContent 就是共享投影 + nextStep`);
         assert.deepEqual(JSON.parse(r.content[0].text), expected, `${c.label}: text 与 structuredContent 同一份`);

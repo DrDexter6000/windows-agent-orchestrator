@@ -207,11 +207,11 @@ test("自动：无绑定 cwd → 静默关闭、派发成功、continuableOff=no
   });
 });
 
-test("自动：只读派发（非交付）→ 静默关闭、派发成功；只读 + 交付仍按既有错误拒绝", async () => {
+test("第 265 批：只读派发（非交付）→ 也建可续谱系根、派发成功；只读 + 交付仍按既有错误拒绝", async () => {
   await scenario({}, async ({ dispatch, calls, dir }) => {
     const r = await dispatch({ readOnly: true, backendFor: CAPABLE });
-    assertOrdinary(r, calls, await eventsOf(dir, r));
-    assert.equal("continuableOff" in r, false, "非交付派发不带原因");
+    assertRooted(r, calls, await eventsOf(dir, r));
+    assert.equal("continuableOff" in r, false, "开成了就不带原因");
     assert.ok(calls[0].args.includes("--read-only"));
   });
   await scenario({}, async ({ dispatch, calls, dir }) => {
@@ -269,7 +269,7 @@ test("自动：model / reasoning 覆盖不报冲突，只静默关闭 override�
   }
 });
 
-test("自动：非交付派发不建谱系；只读派发不建谱系（谱系是 delivery-only）", async () => {
+test("自动：普通写入派发不建谱系；只读派发建谱系（第 265 批，与带交付派发同一套机制）", async () => {
   await scenario({}, async ({ dispatch, calls, dir }) => {
     const r = await dispatch({ backendFor: CAPABLE });
     assertOrdinary(r, calls, await eventsOf(dir, r));
@@ -277,8 +277,8 @@ test("自动：非交付派发不建谱系；只读派发不建谱系（谱系�
   });
   await scenario({}, async ({ dispatch, calls, dir }) => {
     const r = await dispatch({ readOnly: true, backendFor: CAPABLE });
-    assertOrdinary(r, calls, await eventsOf(dir, r));
-    assert.equal("continuableOff" in r, false, "只读非交付派发不带 continuableOff");
+    assertRooted(r, calls, await eventsOf(dir, r));
+    assert.equal("continuableOff" in r, false, "开成了就不带原因");
   });
 });
 

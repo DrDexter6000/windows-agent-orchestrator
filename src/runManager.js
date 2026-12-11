@@ -10,7 +10,7 @@ import {
   createWorktree, createReadOnlyClone, removeWorktree,
   ISOLATION_ROOT_LINK_CODE,
   LEAD_WORKSPACE_CLONE_NAME_RE, LEAD_WORKSPACE_STORE_DIR, leadWorkspaceCloneRootPath,
-  proveCloneLeafIdentity, sameRealPathIdentity,
+  proveCloneLeafIdentity, sameRealPathIdentity, provePrivateClone,
 } from "./isolation.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "./frictionLog.js";
 import { prepareDeliveryRequest, packageDelivery as defaultPackageDelivery, proveLinkedWorktree, isValidRunId, gitChildEnv, isCanonicalCommitId } from "./delivery.js";
@@ -239,9 +239,10 @@ export class RunManager {
     // supportsInFlightCorrection (gated below). Default false = byte-compatible.
     correctable = false,
     // Round 4 Bundle B: Lead read-only DECLARATION (advisory observation, never
-    // a gate). readOnly forces worktree isolation (TD-251 W1a: non-reuse runs get
-    // ephemeral + stop-confirmed deferred release; reuse runs stay persistent —
-    // decision 0057). The declaration overrides the
+    // a gate). readOnly forces worktree isolation (TD-251 W1a: non-reuse runs and
+    // read-only run_lineage roots get an ephemeral private clone + stop-confirmed
+    // deferred release; lead_workspace reuse runs stay persistent — decision 0057).
+    // The declaration overrides the
     // isolate flag — the CLI rejects the contradictory --no-isolate up front),
     // fails closed when the worktree cannot be created (no source-cwd fallback,
     // typed ReadOnlyWorktreeRequiredError, zero transcript side effects), and
@@ -509,7 +510,14 @@ export class RunManager {
     // 续接轮的工具调用会落到不存在的目录；②删除动作不在 start 组装 cleanupFn
     // （那里停止验证还没跑——WAO 终态≠worker 已停，sol 反例），改为 _runCleanup
     // 里停止验证之后的延迟释放（_deferredWorktreeRelease）。
-    const isolationConfig = readOnly && !sessionReuse
+    // 第 265 批：只读续谱根（run_lineage turn:first）是第三种形态——它是可续谱系
+    // 根，但执行树仍走只读轮的 ephemeral 私有克隆（决定 0102）并按 TD-251 释放：
+    // run_continue 续接时按根转录记下的基点把同一路径的克隆重建/对准，会话 cwd
+    // 逐字不变，也不会让每一条只读派发都留下一棵永久克隆。续接轮（turn:resume）
+    // 采用谱系记录的那棵树（reuseWorktree），不在 start 建树。
+    const readOnlyLineageRoot = readOnly && !delivery && sessionReuse?.mode === "run_lineage"
+      && sessionReuse?.turn === "first";
+    const isolationConfig = readOnly && (!sessionReuse || readOnlyLineageRoot)
       ? { type: "worktree", strategy: "ephemeral" }
       : resolveIsolation(
         readOnly ? true : isolate,
@@ -837,8 +845,19 @@ export class RunManager {
     // 建好/对齐后经 runner 传进来；没有它就 fail closed——绝不退回"每轮一棵链接工作树"
     // （provider 会话续接时 cwd 会不匹配，正是本批要去掉的错位）。
     const leadWorkspaceWorktree = sessionReuse?.mode === "lead_workspace" && readOnly;
+    // 第 265 批：只读续谱线的续接轮（turn:resume）采用谱系根记录的那棵私有克隆。
+    // run_continue 已在资格阶段证明/按记录基点重建它（会话 cwd 必须与上一轮逐字
+    // 相同），这里只采用、不建树、不删树（与交付续接采用 retained worktree 同形）。
+    const readOnlyLineageContinuation = sessionReuse?.mode === "run_lineage"
+      && sessionReuse?.turn === "resume" && readOnly === true && !delivery;
     if (leadWorkspaceWorktree && (!reuseWorktree || !snapshotGitHead)) {
       throw new Error("lead_workspace read-only reuse requires reuseWorktree and snapshotGitHead (the per-generation private clone is the execution tree)");
+    }
+    // 第 265 批续修 1：只读续谱线的续接轮必须带记录树的 path/branch/sourceRoot 与
+    // 根转录记录基点（snapshotGitHead），runner 侧据此复核实际执行树。
+    if (readOnlyLineageContinuation && (!reuseWorktree || !snapshotGitHead
+      || typeof reuseWorktree.sourceRoot !== "string" || reuseWorktree.sourceRoot.length === 0)) {
+      throw new Error("read_only_lineage_continuation requires reuseWorktree (path/branch/sourceRoot) and snapshotGitHead (the recorded read-only clone and its base commit)");
     }
     const adoptedCloneWorktree = consultLineageWorktree || leadWorkspaceWorktree;
     if (snapshotGitHead && (!isCanonicalCommitId(snapshotGitHead) || !readOnly || delivery || frozenGitHead)) {
@@ -848,7 +867,7 @@ export class RunManager {
       throw new Error("consult_lineage routing requires reuseWorktree and snapshotGitHead (the lineage clone is the execution tree)");
     }
     if (reuseWorktree) {
-      if (!delivery && !adoptedCloneWorktree) {
+      if (!delivery && !adoptedCloneWorktree && !readOnlyLineageContinuation) {
         throw new Error("reuseWorktree requires delivery mode (continuation runs deliver a git_commit_v1)");
       }
       if (frozenGitHead) {
@@ -948,6 +967,27 @@ export class RunManager {
             : "lead_workspace_clone_head_mismatch: the adopted lead-workspace clone is not at the dispatch target commit; "
               + "refusing to spawn from a wrong base. Re-issue the dispatch.");
         }
+      }
+    }
+    if (readOnlyLineageContinuation) {
+      // 第 265 批续修 2：runner 接手前的执行树复核直接复用 provePrivateClone（与
+      // application 侧建树/对齐同一证明）：逐级祖先目录检查（克隆父目录被换成目录
+      // 联接即 not_owned/link）、git 顶层=推导路径、分支、origin 恰一条且是源仓、
+      // HEAD 严格等于根转录记录的提交。任何一项不符 → 零 spawn。
+      const proven = await provePrivateClone({
+        ancestorDirs: [reuseWorktree.sourceRoot],
+        cloneRoot: dirname(resolve(reuseWorktree.path)),
+        cloneName: basename(resolve(reuseWorktree.path)),
+        branch: reuseWorktree.branch,
+        expectedSource: reuseWorktree.sourceRoot,
+        expectedHead: snapshotGitHead,
+      });
+      if (proven.ok !== true) {
+        throw new Error(
+          `read_only_lineage_clone_identity_mismatch: the adopted read-only execution tree is not the `
+          + `recorded clone at the recorded base (${proven.reason}${proven.why ? `/${proven.why}` : ""}); `
+          + `refusing to spawn from a wrong tree. Re-issue the continuation.`,
+        );
       }
     }
 
@@ -1123,7 +1163,7 @@ export class RunManager {
     // 仓库根」核对会拒掉。作为**不分运行时的中性字段** `cloneSourceRoot` 交给 backend
     //（由 backend 核对 alternates 指向的就是它 `.git/objects` 的真实路径，一致才授权）。
     // 只对采用/新建私有克隆的运行给；其余运行（含没带源仓根的旧调用方）不带这个键。
-    const cloneSourceRoot = adoptedCloneWorktree
+    const cloneSourceRoot = (adoptedCloneWorktree || readOnlyLineageContinuation)
       ? nonEmptyStringOrNull(reuseWorktree?.sourceRoot)
       : (worktreeInfo?.form === "private_clone" ? nonEmptyStringOrNull(worktreeInfo.sourceRoot) : null);
 
@@ -1149,8 +1189,8 @@ export class RunManager {
         : {}),
       // TD-262（0063，opus 会审条款）：持久化隔离策略事实——resume 只认此字段
       // 恢复 deferredWorktreeRelease（旧转录缺席 → 不恢复，交普查）；"ephemeral"
-      // 由构造保证 = readOnly && 非 sessionReuse（0057 W1a），复用轮/交付轮恒
-      // "persistent"。非 worktree 隔离缺席（字节兼容）。
+      // 由构造保证 = readOnly 且（非 sessionReuse，或第 265 批的 run_lineage 续谱根），
+      // 复用轮/交付轮恒 "persistent"。非 worktree 隔离缺席（字节兼容）。
       ...(worktreeInfo && (isolationConfig.strategy === "ephemeral" || isolationConfig.strategy === "persistent")
         ? { worktreeStrategy: isolationConfig.strategy }
         : {}),

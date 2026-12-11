@@ -6,9 +6,9 @@
 //   1. dispatchRun service   — readOnly pushes --isolate --read-only to the
 //      detached runner argv (closing the delivery-only --isolate gap for the
 //      non-delivery branch); readOnly × delivery is refused by a TYPED error
-//      (ReadOnlyDeliveryConflictError) before ANY side effect; readOnly ×
-//      continuable is naturally refused by the existing delivery-only gate;
-//      readOnly × correctable coexists (a correction is a Lead instruction).
+//      (ReadOnlyDeliveryConflictError) before ANY side effect; 第 265 批起只读
+//      非交付派发照带交付派发同一套规则建 run_lineage 可续谱系根（可续不改变
+//      只读语义）；readOnly × correctable coexists (a correction is a Lead instruction).
 //   2. RunManager.start      — readOnly FORCES worktree isolation (TD-251 W1a:
 //      non-reuse=ephemeral deferred release, reuse=persistent; overrides
 //      isolate:false), fails CLOSED on worktree
@@ -246,7 +246,7 @@ test("RO-D4 (第 165 批): readOnly × in-flight correction channel coexists (de
   }
 });
 
-test("RO-D5 (第 165 批): read-only dispatch never roots a lineage; readOnly × delivery is refused by the existing gate", async () => {
+test("RO-D5 (第 165 批 / 第 265 批): readOnly × delivery 硬拒；只读非交付派发建可续谱系根", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ro-d5-"));
   const repo = join(dir, "repo");
   mkdirSync(repo, { recursive: true });
@@ -254,7 +254,7 @@ test("RO-D5 (第 165 批): read-only dispatch never roots a lineage; readOnly ×
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: repo } });
-    // 1) 只读 + 交付：既有 readOnly × delivery 硬拒（谱系是 delivery-only，走不到自动判定）。
+    // 1) 只读 + 交付：既有 readOnly × delivery 硬拒（只读运行永远不是交付）。
     await assert.rejects(
       () => dispatchRun({
         agentId: "coder_low",
@@ -272,7 +272,8 @@ test("RO-D5 (第 165 批): read-only dispatch never roots a lineage; readOnly ×
       "the pre-existing readOnly×delivery gate refuses the combination",
     );
     assert.equal(calls.length, 0, "no fork");
-    // 2) 只读非交付：能续的后端也不建谱系（自动判定只作用于带交付的后台派发）。
+    // 2) 只读非交付（第 265 批）：能续的后端建 run_lineage 谱系根——runs continue
+    //    事后可续接同一 provider 会话；只读语义不变（--read-only 照旧）。
     const r = await dispatchRun({
       agentId: "coder_low",
       prompt: "x",
@@ -285,9 +286,12 @@ test("RO-D5 (第 165 批): read-only dispatch never roots a lineage; readOnly ×
       spawnFn: fakeSpawn,
     });
     assert.equal(r.accepted, true);
-    assert.equal(r.continuable, false);
-    assert.equal("continuableOff" in r, false, "非交付派发不带 continuableOff");
-    assert.equal(calls[0].args.includes("--session-reuse-json"), false);
+    assert.equal(r.continuable, true, "只读派发也建可续谱系根");
+    assert.equal("continuableOff" in r, false, "开成了就不带关闭原因");
+    assert.ok(calls[0].args.includes("--read-only"));
+    const routing = JSON.parse(calls[0].args[calls[0].args.indexOf("--session-reuse-json") + 1]);
+    assert.equal(routing.mode, "run_lineage");
+    assert.equal(routing.turn, "first");
   } finally {
     cleanupDir(dir);
   }

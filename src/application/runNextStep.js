@@ -54,6 +54,9 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 最终候选，这里无需再裁决（不再提示 run_delivery review / run_continue）；
 // consult_seat（第 254 批）是会审席位父运行被 run_continue 拒绝（not_continuable）
 // 时的出口——重开这一席走 consult 的 follows，不是续修。
+// continuation_refused（第 265 批）是 run_continue 其它闭集拒绝的统一出口：每句都
+// 说清"这是哪类运行（只读 / 交付 / 普通）、为什么续不了、该怎么做"；CLI 与 MCP
+// 两个适配面都经 buildContinuationRefusedNextStep 取同一份文案（唯一来源）。
 export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_recent",
   "wait_vital_ageing",
@@ -72,7 +75,81 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "delivery_superseded",
   "parent_resumed",
   "consult_seat",
+  "continuation_refused",
 ]);
+
+// 第 265 批：run_continue 闭集拒绝里"能给出下一步"的那些（其余是输入/合同问题或
+// 已另带具体事实，不加下一步）。这张表就是两个适配面（CLI `runs continue` 与 MCP
+// `run_continue`）选择下一步的唯一判据——不各写一份。parent_resumed 与会审席位
+// 的 not_continuable 仍走各自既有情形（先于本表判定）。
+export const CONTINUATION_REFUSAL_NEXT_STEP_REASONS = Object.freeze([
+  "not_continuable",
+  "no_provider_session",
+  "unsupported_backend",
+  "busy",
+  "lineage_closed",
+  "worker_configuration_changed",
+  "role_contract_drift",
+  "parent_not_terminal",
+  "parent_stop_unverified",
+  "read_only_delivery_conflict",
+  "worktree_drift",
+  "workspace_mismatch",
+  "no_delivery",
+  "legacy_dispatch_continuable_unsupported",
+]);
+
+// 续接父运行的种类（内部事实，不透出 wire）：只读 / 交付 / 普通。文案用它说清
+// "这是哪类运行"；未知时用中性说法，不猜。
+const CONTINUATION_PARENT_KINDS = Object.freeze(["read_only", "delivery", "ordinary"]);
+
+// 第 265 批续修 2：派发时落盘的"没建谱系的原因"（CONTINUABLE_OFF_REASONS 全集，
+// 由续接调用方从 run.background_submitted 读出）；不在集合内按未知处理。
+const NOT_CONTINUABLE_REASONS = new Set([
+  "no_workspace",
+  "override",
+  "backend_unsupported",
+  "session_reuse_unavailable",
+  "argv_budget",
+  "lineage_slot_unavailable",
+]);
+
+function continuationParentKindLabel(kind) {
+  if (kind === "read_only") return "read-only run";
+  if (kind === "delivery") return "delivery run";
+  if (kind === "ordinary") return "non-delivery run";
+  return "run";
+}
+
+/**
+ * 第 265 批：run_continue 拒绝的下一步文案（CLI 与 MCP 共用这一份）。
+ * 只陈述"哪类运行、为什么续不了、该怎么做"，不裁决语义、不替 Lead 决定。
+ * @param {object} input
+ * @param {"mcp"|"cli"} input.surface
+ * @param {string} [input.runId] — CLI 面必给（命令里带父 runId）
+ * @param {string} input.rejectionReason — CONTINUE_REJECTION_REASONS 成员
+ * @param {string|null} [input.parentRunKind] — "read_only"|"delivery"|"ordinary"|null
+ * @param {string|null} [input.notContinuableReason] — 只读拒绝的具体原因
+ *   （"backend_unsupported"；其余按未知处理）
+ * @param {string|null} [input.lineageReuseRoute] — 父运行的会话复用路由
+ *   （"lead_workspace"：不是 run 谱系，出路是同一 Lead 会话再派）
+ * @returns {string|null} 不属于本表 / 未知原因时 null（调用方不加 nextStep）
+ */
+export function buildContinuationRefusedNextStep({
+  surface, runId = null, rejectionReason, parentRunKind = null,
+  notContinuableReason = null, lineageReuseRoute = null,
+}) {
+  if (!CONTINUATION_REFUSAL_NEXT_STEP_REASONS.includes(rejectionReason)) return null;
+  return buildNextStep({
+    surface,
+    situation: "continuation_refused",
+    ...(surface === "cli" ? { runId } : {}),
+    rejectionReason,
+    parentRunKind,
+    notContinuableReason,
+    lineageReuseRoute,
+  });
+}
 
 // 119 续修 3：等待族五支（wait_*）只有 CLI 面渲染——原 MCP run_wait 工具删除后，
 // 生产代码没有任何 MCP 调用方（第 164 批起 run_await_result 只在 attention
@@ -231,6 +308,100 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
         ? "This run is a consult seat, not a delivery lineage, so run_continue cannot resume it. To reopen this seat, call run_consult with follows set to that consult's id (take consultId from that consult's receipt; the <consultId> here is a placeholder). The CLI form is wao consult run <briefFile> --seats <lane> --follows <consultId>."
         : "This run is a consult seat, not a delivery lineage, so runs continue cannot resume it. To reopen this seat: wao consult run <briefFile> --seats <lane> --follows <consultId> (the MCP form is run_consult with follows; take consultId from that consult's receipt).";
       break;
+    case "continuation_refused": {
+      // 第 265 批：逐原因说清"哪类运行、为什么续不了、该怎么做"。只陈述机械事实，
+      // 不裁决语义；CLI 面写 CLI 命令，MCP 面写工具名（必要时给 CLI 写法）。
+      const kind = CONTINUATION_PARENT_KINDS.includes(extras.parentRunKind) ? extras.parentRunKind : null;
+      const label = continuationParentKindLabel(kind);
+      const cliRetry = `wao runs continue ${runId} --prompt-file <FILE>`;
+      switch (extras.rejectionReason) {
+        case "not_continuable":
+          if (extras.lineageReuseRoute === "lead_workspace" && kind === "read_only") {
+            // 第 265 批续修 1：MCP 只读派发走 lead_workspace 跨派发复用时，出路是
+            // "同一 Lead 会话再派一次自动接上"，不是"新派一单"。
+            text = surface === "cli"
+              ? "This is a read-only run whose provider session is owned by the Lead-session expert-reuse route (lead_workspace), not a run lineage, so runs continue cannot resume it. In the same MCP Lead session, dispatch this lane/role again with read-only and WAO reconnects the same conversation automatically; from the CLI, dispatch a new run."
+              : "This read-only run used the Lead-session expert-reuse route (lead_workspace), not a run lineage, so run_continue cannot resume it. In the same Lead session, dispatch this lane/role again with readOnly:true and WAO reconnects the same conversation automatically (a restarted host starts a new one).";
+          } else if (extras.notContinuableReason === "backend_unsupported") {
+            // 第 265 批续修 1/2：因后端能力没建谱系的，说这个具体原因，不给通用说法。
+            text = kind === "read_only"
+              ? (surface === "cli"
+                ? `This is a ${label} with no continuable lineage: the lane's backend does not declare provider-session reuse, so WAO could not build one and cannot resume the conversation. Dispatch a new run on a backend that declares supportsSessionReuse: wao run <lane> --read-only --background --prompt-file <FILE>.`
+                : "This read-only run has no continuable lineage: the lane's backend does not declare provider-session reuse, so WAO could not build one and cannot resume the conversation. Dispatch a new run on a backend that declares supportsSessionReuse (CLI: wao run <lane> --read-only --background --prompt-file <FILE>).")
+              : `This ${label} has no continuable lineage: the lane's backend does not declare provider-session reuse, so WAO could not build one and cannot resume the conversation. Dispatch a new run on a backend that declares supportsSessionReuse.`;
+          } else if (extras.notContinuableReason === "session_reuse_unavailable") {
+            // 第 265 批续修 2：后端声明可复用、但派发当时建立不了会话（如令牌不可用）。
+            text = kind === "read_only"
+              ? (surface === "cli"
+                ? `This is a ${label} with no continuable lineage: the backend declares provider-session reuse, but this dispatch could not establish a session (for example the lane's token/credential was unavailable), so WAO has no conversation to resume. Fix the lane's credential/environment and dispatch a new run: wao run <lane> --read-only --background --prompt-file <FILE>.`
+                : "This read-only run has no continuable lineage: the backend declares provider-session reuse, but this dispatch could not establish a session (for example the lane's token/credential was unavailable), so WAO has no conversation to resume. Fix the lane's credential/environment and dispatch a new run (CLI: wao run <lane> --read-only --background --prompt-file <FILE>).")
+              : `This ${label} has no continuable lineage: this dispatch could not establish provider-session reuse (for example the lane's token/credential was unavailable), so WAO has no conversation to resume. Fix the lane's credential/environment and dispatch a new run.`;
+          } else if (extras.notContinuableReason === "no_workspace") {
+            text = `This ${label} has no continuable lineage: it was dispatched without a bound workspace (Git top-level) cwd, so WAO could not build one and cannot resume. Dispatch a new run bound to the project workspace${kind === "read_only" ? ": wao run <lane> --read-only --background --prompt-file <FILE>" : "."}`;
+          } else if (extras.notContinuableReason === "override") {
+            text = `This ${label} has no continuable lineage: it was dispatched with model/reasoning overrides, which turn provider-session reuse off, so WAO could not build one and cannot resume. Dispatch a new run without overrides${kind === "read_only" ? ": wao run <lane> --read-only --background --prompt-file <FILE>" : "."}`;
+          } else if (extras.notContinuableReason === "argv_budget") {
+            text = `This ${label} has no continuable lineage: the provider-session reuse material did not fit the runner command-line budget at dispatch time, so WAO dispatched without one and cannot resume. Dispatch a new run${kind === "read_only" ? ": wao run <lane> --read-only --background --prompt-file <FILE>" : "."}`;
+          } else if (extras.notContinuableReason === "lineage_slot_unavailable") {
+            text = `This ${label} has no continuable lineage: the lineage slot was unavailable when it was dispatched, so WAO could not record one and cannot resume. Dispatch a new run${kind === "read_only" ? ": wao run <lane> --read-only --background --prompt-file <FILE>" : "."}`;
+          } else if (kind === "read_only") {
+            text = surface === "cli"
+              ? `This is a ${label} dispatched without a continuable lineage, so WAO has no provider session to resume. Dispatch a new run: wao run <lane> --read-only --background --prompt-file <FILE>.`
+              : "This is a read-only run dispatched without a continuable lineage, so WAO has no provider session to resume. Dispatch a new read-only run (CLI: wao run <lane> --read-only --background --prompt-file <FILE>).";
+          } else if (kind === "delivery") {
+            text = `This ${label} has no provable continuable lineage (its root facts are missing or damaged), so WAO cannot resume its conversation. Dispatch a new run instead.`;
+          } else {
+            text = `This ${label} is neither a read-only lineage nor a delivery lineage, so WAO has no provider session to resume. Dispatch a new run instead.`;
+          }
+          break;
+        case "no_provider_session":
+          text = `This ${label}'s lineage holds no provider session WAO can resume (the session id was never bound, or it is not addressable). Dispatch a new run instead.`;
+          break;
+        case "unsupported_backend":
+          text = "The lane's backend does not declare provider-session reuse, so WAO cannot resume this conversation. Dispatch a new run instead.";
+          break;
+        case "busy":
+          text = "The lineage is not available: another turn may still be running, or the previous turn is still finishing its cleanup. Wait for it to settle, then call again.";
+          break;
+        case "lineage_closed":
+          text = "This lineage was explicitly closed, so it cannot be continued. Dispatch a new run if more work is needed.";
+          break;
+        case "worker_configuration_changed":
+          text = `The lane's current backend/model differs from the one this ${label} ran under; a continuation would silently switch configuration. Dispatch a new run instead.`;
+          break;
+        case "role_contract_drift":
+          text = `The role contract changed since this ${label} started; a continuation would run the same conversation under a different role. Dispatch a new run instead.`;
+          break;
+        case "parent_not_terminal":
+          text = "The parent is still running; one provider session must not be driven by two turns. Wait for it to reach terminal, then call again.";
+          break;
+        case "parent_stop_unverified":
+          text = "The parent is terminal but its stop is not verified yet; continuing could drive the same worktree while the old process may still be alive. Check status and retry once the stop is verified.";
+          break;
+        case "read_only_delivery_conflict":
+          text = surface === "cli"
+            ? `This parent is a ${label}; a continuation stays read-only and cannot carry a delivery block. Omit --delivery-spec-file and retry (${cliRetry}), or dispatch a new delivery run instead.`
+            : "This parent is a read-only run; a continuation stays read-only and cannot carry a delivery block. Omit delivery from run_continue, or dispatch a new delivery run instead.";
+          break;
+        case "worktree_drift":
+          text = `The ${label}'s recorded execution tree can no longer be proven (its form, base or branch drifted), so it cannot be reused. Dispatch a new run instead.`;
+          break;
+        case "workspace_mismatch":
+          text = surface === "cli"
+            ? `This ${label} belongs to another workspace. Pass --cwd <that project's Git top-level> and retry (${cliRetry}).`
+            : "This run belongs to another workspace. Call again with expectedWorkspaceRoot naming that project's Git top-level.";
+          break;
+        case "no_delivery":
+          text = `This ${label}'s recorded delivery facts are missing or invalid, so WAO cannot rebuild the continuation. Dispatch a new run instead.`;
+          break;
+        case "legacy_dispatch_continuable_unsupported":
+          text = `This ${label} predates the lane-keyed registry; cross-era continuation is refused. Dispatch a new run instead.`;
+          break;
+        default:
+          throw new Error(`buildNextStep: continuation_refused needs a closed-set rejectionReason, got: ${JSON.stringify(extras.rejectionReason)}`);
+      }
+      break;
+    }
     case "wait_vital_recent":
       text = `Signs of life were last observed ${m} min ago. Before ending the turn, attach: wao runs wait ${runId} --until-settled (in the background if your host notifies you when background commands finish, otherwise in the foreground).`;
       break;
@@ -540,6 +711,15 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  *   runId（declaredLineageRoot；不另读转录）——关谱系的命令用它；读不出（含声明
  *   冲突）时留空，文案退回本运行自己的 id（lineage-close 自己沿声明根解析）。非空
  *   字符串之外的值一律按未给处理。
+ * @param {string|null} [input.rejectionReason] — 第 265 批：continuation_refused 用，
+ *   必须是 CONTINUATION_REFUSAL_NEXT_STEP_REASONS 成员（run_continue 闭集拒绝码）。
+ * @param {string|null} [input.parentRunKind] — 第 265 批：continuation_refused 用，
+ *   续接父运行的种类（read_only / delivery / ordinary；缺失或域外值按未知处理）。
+ * @param {string|null} [input.notContinuableReason] — 第 265 批续修 1/2：派发时落盘的
+ *   具体原因（CONTINUABLE_OFF_REASONS 成员；backend_unsupported/session_reuse_unavailable
+ *   文案最具体，其余也给原因特定的句子；集合外按未知处理）。
+ * @param {string|null} [input.lineageReuseRoute] — 第 265 批续修 1：父运行的会话
+ *   复用路由（lead_workspace = 不是 run 谱系，出路是同一 Lead 会话再派）。
  * @returns {string}
  */
 export function buildNextStep({
@@ -561,6 +741,10 @@ export function buildNextStep({
   nonTerminalSeatCount = null,
   deliveryCode = null,
   lineageRootRunId = null,
+  rejectionReason = null,
+  parentRunKind = null,
+  notContinuableReason = null,
+  lineageReuseRoute = null,
 }) {
   if (!NEXT_STEP_SURFACES.includes(surface)) {
     throw new Error(`buildNextStep: surface must be "mcp" or "cli", got: ${JSON.stringify(surface)}`);
@@ -604,6 +788,18 @@ export function buildNextStep({
     // 第 136 批：MCP 面末尾的 CLI 命令带本次受理的 runId。
     throw new Error(`buildNextStep: dispatch_accepted on MCP needs the accepted runId, got: ${JSON.stringify(runId)}`);
   }
+  // 第 265 批：续接拒绝的下一步必须点名一个闭集原因；父运行种类是可选中性事实。
+  if (situation === "continuation_refused"
+    && !CONTINUATION_REFUSAL_NEXT_STEP_REASONS.includes(rejectionReason)) {
+    throw new Error(`buildNextStep: continuation_refused needs a closed-set rejectionReason, got: ${JSON.stringify(rejectionReason)}`);
+  }
+  if (parentRunKind !== null && !CONTINUATION_PARENT_KINDS.includes(parentRunKind)) parentRunKind = null;
+  // 第 265 批续修 1：只读拒绝的两个可选具体事实（内部事实；域外值一律按未知处理，
+  // 文案退回通用说法，不猜）。
+  if (!NOT_CONTINUABLE_REASONS.has(notContinuableReason)) {
+    notContinuableReason = null;
+  }
+  if (lineageReuseRoute !== "lead_workspace") lineageReuseRoute = null;
   // 第 136 批续修：后缀由这里拼（与 CLI 半句一起算长度），只接受字符串。
   if (typeof suffix !== "string") {
     throw new Error(`buildNextStep: suffix must be a string, got: ${JSON.stringify(suffix)}`);
@@ -639,6 +835,10 @@ export function buildNextStep({
     nonTerminalSeatCount,
     deliveryCode,
     lineageRootRunId,
+    rejectionReason,
+    parentRunKind,
+    notContinuableReason,
+    lineageReuseRoute,
   });
 }
 

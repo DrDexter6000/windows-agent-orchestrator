@@ -19,7 +19,9 @@
 //   槽的最后一轮不是父轮                   → 槽主在跑/未启动 → busy；槽主已终态 → parent_superseded
 //                                            （先于"退役"判定：跟随已被消费的父轮，哪怕那一代已退役）
 //   槽归属冲突 / 绑定证据损坏 / 转录读不出 → resume_uncertain（不自动重发）
-//   退役代 / 父轮失败/停止未核验/无绑定/缺 SHA 等 → 新一代 + 具名 resumeOff 原因
+//   父轮 provider 临时过载失败（provider_capacity）且会话确实建立过 → 仍可续接
+//                                            （第 265 批；停止未核验/无绑定/绑定损坏照旧走各自门）
+//   退役代 / 父轮其它原因失败/停止未核验/无绑定/缺 SHA 等 → 新一代 + 具名 resumeOff 原因
 //   其余                                   → resumed（同代同 uuid，槽改记本轮）
 //   busy / parent_superseded / resume_uncertain 零进程、不改槽。
 //
@@ -57,6 +59,8 @@ import { dirname, join, resolve } from "node:path";
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
+// 第 265 批：失败原因只读该运行自己的转录 + 现有诊断函数（同一分类，不另造一套）。
+import { diagnoseFailure } from "../diagnosis.js";
 import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import {
@@ -388,6 +392,30 @@ const routing = (input, branch, turn, priorRunId) => ({
   ...(turn === "resume" ? { priorRunId } : {}),
 });
 
+/**
+ * 第 265 批：失败父轮仍可续接的唯一情形——上一轮因 provider 临时过载失败
+ * （诊断 category=provider_capacity：限流、配额耗尽、上游满载），会话本身确实
+ * 建立过。头脑风暴/会审席位的一轮被 529 打回，不代表会话丢了；`--follows`
+ * 应接回同一会话，而不是按 parent_not_completed 开新一代。
+ *
+ * 判定只读该运行自己的转录与现有诊断函数（diagnoseFailure 的闭集 category）；
+ * "会话确实建立过"用同一个 classifyProviderSessionBinding（bound 才算，absent
+ * 由调用方按 parent_has_no_provider_session 开新代，damaged 走 resume_uncertain）。
+ * 其它失败（crash / no_effect / aborted / 未知）照旧 parent_not_completed。
+ *
+ * @param {{state:string|null, events:object[]}} facts — readConsultRunFacts 结果
+ * @param {string} runId
+ * @returns {boolean}
+ */
+function isResumableCapacityFailure(facts, runId) {
+  if (facts?.state !== "failed") return false; // aborted/timed_out 等不在此列
+  try {
+    return diagnoseFailure(facts.events, runId)?.category === "provider_capacity";
+  } catch {
+    return false;
+  }
+}
+
 const genOf = (e) => ({ branch: e.branch, runId: e.runId, state: e.state, clone: e.clone });
 
 /**
@@ -473,7 +501,24 @@ export async function resolveConsultSeatTurn({
     const wait = unstarted(pf);
     if (wait) return wait;
     if (!pf.terminal) return { kind: "busy", activeRunId: parent.runId, parent };
-    if (!pf.completed) return newGeneration("parent_not_completed");
+    // 第 265 批：provider 临时过载失败 → 只有"会话确实建立过"才可续接。判定只看
+    // 本运行转录与现有分类/诊断，不新造事件：
+    //   - 绑定损坏 → 既有 resume_uncertain（不自动重发）；
+    //   - 明确没有绑定，或绑定只是进程占位（proc_<pid>：claude --session-id 的
+    //     spawn 身份，只证明进程起来过）→ 新一代 + parent_has_no_provider_session；
+    //   - 其它失败照旧新一代（parent_not_completed）。
+    // 第 265 批续修 1（sol/opus）：占位 id 不等同于已建立会话——过载时上游可能还没
+    // 接受过任何一轮；续接要求 run.provider_session_bound 解析出的 native id（或
+    // legacy native session.created）。
+    if (!pf.completed) {
+      if (!isResumableCapacityFailure(pf, parent.runId)) {
+        return newGeneration("parent_not_completed");
+      }
+      if (pf.binding.kind === "damaged") return stub("resume_uncertain", "binding_damaged");
+      if (pf.binding.kind !== "bound" || pf.binding.placeholder === true) {
+        return newGeneration("parent_has_no_provider_session");
+      }
+    }
     if (!pf.stopVerified) return newGeneration("parent_stop_unverified");
     if (pf.binding.kind === "damaged") return stub("resume_uncertain", "binding_damaged");
     if (pf.binding.kind === "absent") return newGeneration("parent_has_no_provider_session");

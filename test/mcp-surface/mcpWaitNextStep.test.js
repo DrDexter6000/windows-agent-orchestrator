@@ -9,7 +9,8 @@
 //   - run_await_result：输入 0..270000、缺省 45000（常量），无 nextStep。
 //   - run_consult：缺省 45000（描述与 schema 一致）。
 //   - run_delivery：带 waitMs 且到期未收口 → nextStep；不带 waitMs → 无。
-//   - run_dispatch / run_continue：accepted:true → 静态 nextStep；拒绝不给。
+//   - run_dispatch / run_continue：accepted:true → 静态 nextStep；拒绝给闭集下一步
+//     （第 265 批续修 1：同一份共享来源，见 continuation_refused）。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -26,6 +27,8 @@ import {
   RUN_AWAIT_RESULT_MAX_MS,
   RUN_AWAIT_RESULT_DEFAULT_MS,
 } from "../../src/application/runAwaitResult.js";
+import { buildContinuationRefusedNextStep } from "../../src/application/runNextStep.js";
+import { RUN_CONTINUE_OUTPUT } from "../../src/mcp/tools/run_continue.js";
 
 // ===== Helpers =====
 
@@ -578,7 +581,7 @@ test("NS-M7: run_dispatch accepted:true → nextStep（MCP 写法在前、CLI �
   } finally { cleanupDir(dir); }
 });
 
-test("NS-M8: run_continue accepted:true → nextStep；拒收不给", async () => {
+test("NS-M8: run_continue accepted:true → nextStep；拒绝也按同一份来源给出路（第 265 批续修 1）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ns-m8-"));
   try {
     makeGitRepo(dir);
@@ -619,7 +622,15 @@ test("NS-M8: run_continue accepted:true → nextStep；拒收不给", async () =
       });
       assert.equal(res.isError, undefined, `refusal is a structured result: ${JSON.stringify(res.content?.[0]?.text ?? "")}`);
       assert.equal(res.structuredContent.accepted, false);
-      assert.equal("nextStep" in res.structuredContent, false, "accepted:false 不给 nextStep");
+      // 第 265 批续修 1：拒绝也给出路；期望值从共享函数算，不抄文案。
+      const expected = buildContinuationRefusedNextStep({
+        surface: "mcp", rejectionReason: "parent_not_terminal", parentRunKind: null,
+      });
+      assert.equal(typeof expected, "string");
+      assert.equal(res.structuredContent.nextStep, expected, "与共享来源同句");
+      assert.ok(res.structuredContent.nextStep.length <= 480);
+      // 输出 schema 仍合法（handler 已 parse；这里再显式过一次）。
+      assert.doesNotThrow(() => RUN_CONTINUE_OUTPUT.parse(res.structuredContent));
     } finally {
       await c2.close(); await s2.close();
     }

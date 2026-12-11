@@ -179,7 +179,7 @@ Output:
 
 ## run_continue
 
-Continue a terminal continuable delivery with ONE Lead-authorized correction turn: a new run resumes the parent's provider conversation in the retained worktree (no fresh worktree/session), shipping a child delivery. expectedWorkspaceRoot (absolute Git worktree top-level); the parent must belong to it. Omit delivery to inherit the parent's effective contract. Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
+Continue a terminal continuable delivery or read-only run with ONE Lead-authorized follow-up turn: a new run resumes the parent's provider conversation in the retained execution tree (no fresh worktree/session); a delivery parent ships a child delivery, a read-only parent stays read-only. expectedWorkspaceRoot (absolute Git worktree top-level); the parent must belong to it. Omit delivery to inherit the parent's effective contract (a read-only parent must omit it). Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -203,7 +203,7 @@ Output:
 | agentId | string\|null | yes |  |
 | rootRunId | string\|null | yes |  |
 | state | string\|null | yes |  |
-| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
 | label | string | no |  |
 | nextStep | string | no |  |
 | inheritedChangedPaths | array<string>\|null | no |  |
@@ -241,7 +241,7 @@ Output:
 | reason | string\|null | yes | enum: malformed_input \| unknown_run \| workspace_mismatch \| not_correctable \| not_ready \| terminal_run \| duplicate \| already_delivered \| terminal_race \| stdin_closed \| send_failed |
 | stop | object\|null | yes |  |
 | childRunId | string\|null | yes |  |
-| continueRejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| continueRejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
 | stopThenContinue | string\|null | yes | enum: not_needed \| performed \| refused_before_stop |
 | nextStep | string | no |  |
 

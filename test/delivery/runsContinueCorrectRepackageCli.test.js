@@ -54,7 +54,7 @@ import { HELP_TEXT } from "../../src/cliHelp.js";
 // 第 156 批修正一：`runs continue` 与 MCP run_continue 同一个 label 构造函数与
 // 命名提示（测试从同一实现派生期望，不抄第二份形制）。
 import { buildDispatchLabel, appendLabelHint } from "../../src/application/dispatchLabel.js";
-import { NEXT_STEP_MAX_LEN } from "../../src/application/runNextStep.js";
+import { NEXT_STEP_MAX_LEN, buildContinuationRefusedNextStep } from "../../src/application/runNextStep.js";
 
 // ===== 夹具与工具 =====
 
@@ -283,6 +283,16 @@ test("137a-C04: 省略 --delivery-spec-file → nextStep 末尾写明继承父�
     ["continue", ...continueArgs(promptFile, repo)], makeConfig(repo), { continueRunFn: stub(accepted()) },
   ));
   assert.ok(text.out.split("\n").at(-1).includes(CONTINUE_INHERITED_DELIVERY_NOTE), "文本面的 Next step 行同样写明");
+
+  // 第 265 批续修 1：只读谱系续接没有交付合同可继承——不写继承半句。
+  const readOnlyRun = await runCli(() => runsCommand(
+    ["continue", ...continueArgs(promptFile, repo, ["--format", "json"])], makeConfig(repo),
+    { continueRunFn: stub(accepted({ readOnlyContinuation: true })) },
+  ));
+  const readOnlyStep = JSON.parse(readOnlyRun.out).nextStep;
+  assert.ok(!readOnlyStep.includes(CONTINUE_INHERITED_DELIVERY_NOTE),
+    `只读续接不写继承合同半句（实测：${readOnlyStep}）`);
+  assert.ok(readOnlyStep.endsWith(`（后台任务可命名 ${label}）`), "命名提示照旧");
 });
 
 test("156 修正一 C04b: runs continue 带 label 与命名提示，走 Owner 看板同一条脱敏链（JSON 与文本面）", async () => {
@@ -382,7 +392,7 @@ test("137a-C06: 显式合同没写验证 → 由两面共用的校验（prepareD
 // runs continue——拒绝
 // =====================================================================
 
-test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、仅 parent_resumed 带 nextStep；退出码 1", async () => {
+test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、按同一份来源带下一步；退出码 1", async () => {
   const repo = makeRepo();
   const promptFile = writePromptFile(repo);
   const svc = stub(refused("parent_not_terminal", { parentState: "running" }));
@@ -393,12 +403,19 @@ test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、仅 p
   assert.equal(r.exitCode, 1, "拒绝非零退出");
   assert.equal(r.out, r.out.trim());
   const wire = JSON.parse(r.out);
-  assert.deepEqual(wire, {
+  // 第 265 批：父还在跑也有统一的下一步（等它到终态再试）。
+  assert.equal(wire.rejectionReason, "parent_not_terminal");
+  assert.equal(typeof wire.nextStep, "string", "parent_not_terminal 带下一步");
+  const expectedStep = buildContinuationRefusedNextStep({
+    surface: "cli", runId: PARENT, rejectionReason: "parent_not_terminal", parentRunKind: null,
+  });
+  assert.equal(wire.nextStep, expectedStep, "CLI 与 MCP 同一份文案来源");
+  const other = Object.fromEntries(Object.entries(wire).filter(([k]) => k !== "nextStep"));
+  assert.deepEqual(other, {
     accepted: false, parentRunId: PARENT, continuation: true,
     runId: null, agentId: null, rootRunId: null, state: null,
     rejectionReason: "parent_not_terminal",
   });
-  assert.equal(Object.keys(wire).includes("nextStep"), false, "拒绝不给 nextStep");
   assert.ok(!("parentState" in wire), "服务附带的事实字段不出输出");
   for (const reason of CONTINUE_REJECTION_REASONS) {
     const one = await runCli(() => runsCommand(
@@ -410,7 +427,17 @@ test("137a-C07: 拒绝 → 闭集 rejectionReason、成功字段为 null、仅 p
       assert.match(parsed.nextStep, /replayed after a crash.*Dispatch a new run/,
         "被崩溃重放过的运行：nextStep 说明会话归属无法确定、需要新派");
     } else {
-      assert.equal("nextStep" in parsed, false, `拒绝不给 nextStep: ${reason}`);
+      // 第 265 批：能给出下一步的闭集拒绝（not_continuable / busy / 后端不支持等）
+      // 走同一份文案来源；输入/合同类拒绝照旧不带。
+      const expected = buildContinuationRefusedNextStep({
+        surface: "cli", runId: PARENT, rejectionReason: reason, parentRunKind: null,
+      });
+      if (expected === null) {
+        assert.equal("nextStep" in parsed, false, `拒绝不给 nextStep: ${reason}`);
+      } else {
+        assert.equal(parsed.nextStep, expected, `拒绝的下一步来自同一份来源: ${reason}`);
+        assert.ok(parsed.nextStep.length <= NEXT_STEP_MAX_LEN, `${reason}: ≤${NEXT_STEP_MAX_LEN}`);
+      }
     }
     assert.equal(one.exitCode, 1);
   }

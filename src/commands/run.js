@@ -264,7 +264,11 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       // provider conversation here (a one-shot leadSession yields a unique reuse
       // key with no prior entry ⇒ first turn). The MCP server is the only caller
       // that supplies a stable Lead session for actual reuse.
+      // 第 265 批：把"一次性"如实告诉共享服务——只读派发改走可续谱系根
+      // （run_lineage），追问上一轮用 runs continue，而不是一轮就结束的
+      // lead_workspace 首轮（那个首轮在 CLI 里永远复用不了）。
       leadSession: randomUUID(),
+      leadSessionOneShot: true,
     });
   } catch (error) {
     // TD-110 (D2 A3)：sessionReuse 拒绝加 flag 指引。按 error.name 识别 shared
