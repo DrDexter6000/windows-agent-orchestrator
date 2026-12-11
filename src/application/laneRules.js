@@ -13,8 +13,11 @@
 //     四个出口（CLI run、MCP run_dispatch、CLI consult run、MCP run_consult）
 //     只做序列化，不各自拼装。
 //   - 内容只经 laneProfile 的投影取得（规则条数、now、同池合并的高峰行）——本
-//     模块不出现画像文件名、车道名、时段或规则文字（SSOT：画像文件名只在
-//     laneProfile.js）。run_continue 不带（车道随谱系固定）。
+//     模块不出现画像文件名、车道名、时段或规则文字（SSOT：画像只在 core 的句柄
+//     合成与 laneProfile 的投影里）。run_continue 不带（车道随谱系固定）。
+//   - 车道事实只从本次请求的注册表句柄取；测试/嵌入缝可传已读到的
+//     {lanesDoc, traitsResult}（经 core 同一合成函数，不读盘）。本模块不再有
+//     "没传参就自己读盘"的默认值——没有来源即降级，绝不另读一版。
 //   - 规则要么给条数 + 指针（rulesHint），要么 ruleCount:null + 固定原因串——
 //     绝不静默省略，也绝不复制规则原文。会审回执放不下体积大的"此刻"快照时，
 //     同一构造只把 now 换成 null + 第二固定原因（receiptCapacityLaneRules）。
@@ -23,9 +26,8 @@
 //   - 只陈列，不是推荐：WAO 自己的固定措辞不出现"更便宜/建议/应该"（不变量 4/6）。
 //   - 依赖边（test/registry-roles/laneTraits.test.js 钉）：本模块只准被
 //     src/commands/run.js、src/mcp/tools/run_dispatch.js、src/mcp/tools/shared.js
-//     与 src/application/consultService.js 引用；本模块引用 laneProfile（画像读取与投影的唯一归宿）。
+//     与 src/application/consultService.js 引用；本模块引用 laneProfile（画像投影的唯一归宿）。
 import {
-  readLaneTraits,
   projectLaneProfiles,
   OWNER_RULES_CAP,
   OWNER_RULE_MAX_CHARS,
@@ -34,7 +36,6 @@ import {
   QUOTA_POOL_MAX_CHARS,
   HOLIDAYS_NOTE,
 } from "./laneProfile.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
 import { escapeControlChars } from "../safeText.js";
 
 // MCP 出参 schema 派生用的上限（laneProfile SSOT 经本模块转出，不复制第二份数值）。
@@ -97,20 +98,18 @@ export function receiptCapacityLaneRules(laneRules) {
  * `now` 沿用投影现有结构（beijing、holidaysRecognized）加 peaks（同池合并行，
  * 值就是投影行同格的 peakNow），不造第二种格式。任何失败 → 降级形，不抛。
  * @param {object} [opts]
- * @param {object} [opts.lanesDoc] 车道表（缺省 loadLanesConfig()；派发面传入本次
- *   调用实际使用的表；表不可用时降级）
- * @param {object} [opts.traitsResult] readLaneTraits 结果（缺省真实读取；测试缝）
+ * @param {object} [opts.handle] 本次请求的注册表句柄（生产路径；车道事实唯一来源）
+ * @param {object} [opts.lanesDoc] 车道表（测试/嵌入缝；与 traitsResult 成对）
+ * @param {object} [opts.traitsResult] 画像读取/校验结果（测试/嵌入缝）
  * @param {Function} [opts.nowMsFn] "此刻"时钟缝（缺省 Date.now）
  * @returns {{ruleCount:number|null, rulesHint?:string, rulesReason?:string,
  *   now:{beijing:string, holidaysRecognized:boolean,
  *   peaks:({pool:string, lanes:string[], peakNow:object}|{lane:string, peakNow:object})[]}|null}}
  */
-export function buildLaneRules({ lanesDoc, traitsResult, nowMsFn = Date.now } = {}) {
+export function buildLaneRules({ handle = null, lanesDoc = null, traitsResult = null, nowMsFn = Date.now } = {}) {
   try {
-    const lanes = lanesDoc ?? loadLanesConfig();
-    const traits = traitsResult ?? readLaneTraits();
     const nowMs = nowMsFn();
-    const projection = projectLaneProfiles({ lanesDoc: lanes, traitsResult: traits, nowMs });
+    const projection = projectLaneProfiles({ handle, lanesDoc, traitsResult, nowMs });
     if (projection == null) return degraded();
     // 规则条数：null（缺失/不合法）与空数组同样如实降级（不为空集造默认规则）。
     const ruleCount = Array.isArray(projection.ownerRules) ? projection.ownerRules.length : 0;

@@ -579,17 +579,17 @@ export async function runCommand(args, config) {
     }
     // legacy-agent：无注解可记，resolvedTarget 保持 null（行为与 W2 前一致）
     // TD-283：按最终派发目标（解析所得 laneId，或裸键=车道键本身）取暂停说明。
-    // 目标不是带说明的车道 → null（不打印）。仅提示，不改任何派发决策与退出码。
+    // 暂停映射来自本次请求的注册表句柄（车道信息唯一合成入口）。目标不是带说明
+    // 的车道 → null（不打印）。仅提示，不改任何派发决策与退出码。
     const holdLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
-    dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(lanesDoc, holdLaneId));
-    // 0097 §4：同一目标键取回显行（与 dispatchHold 同一 lanesDoc）。画像读失败
-    // 返回 null，不打印。
-    // laneFactsLineFn：测试缝（夹具注入；生产路径缺省真实实现）。
-    laneFactsText = (config?.laneFactsLineFn ?? laneFactsLine)(holdLaneId, { lanesDoc });
-    // 规则块与车道事实行同源同表；取规则那一跳抛错用共享降级形（"不可用"行，
+    dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(reg, holdLaneId));
+    // 0097 §4：同一目标键取回显行（与 dispatchHold 同一句柄）。画像不可用返回
+    // null，不打印。laneFactsLineFn：测试缝（夹具注入；生产路径缺省真实实现）。
+    laneFactsText = (config?.laneFactsLineFn ?? laneFactsLine)(holdLaneId, { handle: reg });
+    // 规则块与车道事实行同源同句柄；取规则那一跳抛错用共享降级形（"不可用"行，
     // 与 laneFacts 缺席同一纪律；受理/派发照常）。
     try {
-      laneRules = (config?.laneRulesFn ?? buildLaneRules)({ lanesDoc });
+      laneRules = (config?.laneRulesFn ?? buildLaneRules)({ handle: reg });
     } catch {
       laneRules = degradedLaneRules();
     }

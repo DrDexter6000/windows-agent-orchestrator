@@ -65,8 +65,7 @@ import {
   commitDispatchResourceAdvisory,
 } from "../dispatchResourceAdvisory.js";
 import { runDispatchContractCheck } from "../application/runDispatchContract.js";
-import { readRegistry, assertLanesMergeDocUsable } from "../registry.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
+import { readRegistry, assertLanesMergeDocUsable, requestLanesDoc } from "../registry.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { selectCertRecord } from "../runManager.js";
@@ -201,6 +200,8 @@ export function createWaoMcpServer({
   // ADR-0032 修订（2026-09-22）：可注入的认证证据详情服务（默认真实
   // getCertificationEvidenceInventory；测试注伪用，同 getRegistryInventoryFn 模式）。
   getCertificationEvidenceFn,
+  // 本次请求注册表句柄的读取缝（测试注入计数/桩；缺省=真实 readRegistry）。
+  readRegistryFn,
   dispatchRunFn,
   // 0046 D10：认证门禁开关的测试注入缝（同 dispatchRunFn 模式——server-owned，
   // 模型不可经 tool args 触达）。缺省回落宿主 env（部署开关）。
@@ -354,7 +355,7 @@ export function createWaoMcpServer({
   // the real reader (PowerShell HKCU\Environment); tests inject a fake.
   const resolveUserEnv = userEnvReader ?? readWindowsUserEnv;
   const dispatcher = dispatchRunFn ?? dispatchRun;
-  const readLanesDoc = typeof loadLanesConfigFn === "function" ? loadLanesConfigFn : loadLanesConfig;
+  const readLanesDoc = () => requestLanesDoc(loadLanesConfigFn);
   // 任何 --registry 都与本安装 config/lanes.json 合成（不再有默认/
   // 外来配对判定）。各工具处理器**一次请求恰读一次**车道表（requestLanesDoc）；
   // 本函数只服务无请求上下文的零散读取面（各读一次即止）。
@@ -538,6 +539,9 @@ export function createWaoMcpServer({
     workerContextFn,
     getRegistryInventoryFn,
     getCertificationEvidenceFn,
+    // 本次请求注册表句柄的读取缝（测试注入计数/桩；缺省=真实 readRegistry）。
+    // lead_preflight 入口用它合成一次，失败结果原样往下传（不重读）。
+    readRegistryFn,
     listRunsFn,
     runSummaryCache,
     leadPreflightRunnerGoneProbe,

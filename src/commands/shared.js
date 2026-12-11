@@ -25,25 +25,11 @@ import { isValidRunId } from "../delivery.js";
 // M9-0: displayModel SSOT lives in application/registryInventory.js;
 // this re-export preserves the existing shared.js/cli.js public contract.
 import { displayModel } from "../application/registryInventory.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
 
 export { displayModel };
-
-/**
- * 本次 CLI 调用的车道表（任何注册表都合并，没有"非默认 --registry
- * 停用"的空表分支）。调用方按 `config.lanesDocFn ?? config.loadLanesConfigFn ??
- * loadLanesConfig` 取一次，并把同一份对象传给 readRegistry（一次请求只读一次）。
- * @param {object} _options 解析后的 CLI 选项（不再读 options.registry——路径与
- *   合并语义无关）
- * @param {object} config CLI 配置（测试缝：config.lanesDocFn / loadLanesConfigFn）
- * @param {Function} [loadFn] 车道表读取（缺省 loadLanesConfig）
- */
-export function lanesDocForCall(_options, config, loadFn = loadLanesConfig) {
-  const reader = typeof config?.lanesDocFn === "function"
-    ? config.lanesDocFn
-    : (typeof config?.loadLanesConfigFn === "function" ? config.loadLanesConfigFn : loadFn);
-  return reader();
-}
+// 本次请求的车道表入口的唯一实现归 core（车道信息唯一合成入口同层）：
+// 读盘函数不在这里当默认函数传来传去；命令面只经本转出使用。
+export { lanesDocForCall } from "../registry.js";
 
 export function parseOptions(args) {
   const options = {};

@@ -1,0 +1,16 @@
+{
+  "laneOverrides": {
+    "alpha": { "binary": "C:/wao-fixtures/zcode.cjs", "cwd": "." },
+    "paused": { "binary": "C:/wao-fixtures/zcode.cjs", "cwd": "." }
+  },
+  "agents": {
+    "free-agent": {
+      "backend": "claude-code",
+      "cwd": ".",
+      "model": { "id": "claude-free" }
+    }
+  },
+  "certification": {
+    "matrix": [{ "agentId": "free-agent", "profile": "strict" }]
+  }
+}

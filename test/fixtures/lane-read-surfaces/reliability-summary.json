@@ -1,0 +1,11 @@
+{
+  "ledgerKeySpace": "lane-v1",
+  "workers": {
+    "lane:夹具指纹": {
+      "status": "certified",
+      "backend": "zcode",
+      "modelId": "p1/m1",
+      "lastHealthyRunAt": "2026-11-01T00:00:00.000Z"
+    }
+  }
+}

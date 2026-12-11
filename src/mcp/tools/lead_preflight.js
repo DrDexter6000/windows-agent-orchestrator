@@ -51,6 +51,9 @@ import { proveCallWorkspaceRoot } from "./shared.js";
 import { createRunSummaryCache } from "../../application/runSummaryCache.js";
 import { readServerBuildFacts } from "../../application/serverBuildFacts.js";
 import { CERTIFICATION_REASON_CODES } from "../../application/certificationReasons.js";
+// 本次请求的注册表句柄（一次 preflight 恰合成一次）：名册、认证明细、车道画像
+// 三条路径共用它——不再各读一遍注册表/车道表/画像。
+import { readRegistry } from "../../registry.js";
 
 // M12-6 FR-02: strict provider readiness truth projection. Enums derive from
 // the registryInventory.js SSOT (z.enum(CONFIGURATION_STATUSES) etc.), so the
@@ -506,6 +509,7 @@ export function registerLeadPreflight(ctx) {
     listRunsFn,
     runSummaryCache,
     leadPreflightRunnerGoneProbe,
+    readRegistryFn,
   } = ctx;
   // M12-18: one cache instance per server. Handlers receive a facts reader
   // that serves the metadata-validated run facts; listRuns re-applies the
@@ -561,11 +565,29 @@ export function registerLeadPreflight(ctx) {
       // 即便聚合器随后也失败，这一失败也如实上抛，不吞）。默认调用零额外读。
       // b158a 修复一：一次 preflight 恰读一次车道表（名册/认证证据/残留事实行共用）。
       const preflightLanesDoc = serverLanesDoc();
+      // 一次 preflight 恰合成一个注册表句柄：名册、认证明细与车道画像三条路径
+      // 共用它（车道信息的唯一合成入口）。读取失败时把**失败结果**原样往下传
+      // （replay 同一个错误，不重读文件）——普通与明细请求都只读一次。
+      const readRegistryOfRequest = typeof readRegistryFn === "function" ? readRegistryFn : readRegistry;
+      let registryHandle = null;
+      let registryReadError = null;
+      try {
+        registryHandle = await readRegistryOfRequest(registryPath, preflightLanesDoc);
+      } catch (error) {
+        registryReadError = error;
+      }
+      // 失败重放：服务/证据读取面拿到的是同一次失败，不再打开文件。
+      const replayRegistryRead = async () => { throw registryReadError ?? new Error("registry read failed"); };
       let certEvidence = null;
       if (detail === "certificationEvidence") {
         try {
           certEvidence = projectCertEvidenceRows(
-            await certEvidenceService({ registryPath, runDir, lanesMergeDoc: preflightLanesDoc }),
+            await certEvidenceService({
+              registryPath,
+              runDir,
+              lanesMergeDoc: preflightLanesDoc,
+              ...(registryHandle ? { registry: registryHandle } : { readRegistryFn: replayRegistryRead }),
+            }),
           );
         } catch {
           return {
@@ -583,7 +605,15 @@ export function registerLeadPreflight(ctx) {
       let inventorySnapshot = null;
       let inventoryFailed = false;
       try {
-        const rawSnapshot = await service({ registryPath, runDir, userEnvReader: resolveUserEnv, lanesMergeDoc: preflightLanesDoc });
+        const rawSnapshot = await service({
+          registryPath,
+          runDir,
+          userEnvReader: resolveUserEnv,
+          lanesMergeDoc: preflightLanesDoc,
+          // 已合成的句柄直接注入（默认服务复用它，不再读第二遍注册表）；句柄
+          // 合成失败时重放同一次失败（服务不重开文件）。
+          ...(registryHandle ? { registry: registryHandle } : { readRegistryFn: replayRegistryRead }),
+        });
         // M12-25B: normalize through the SINGLE shared shape. Accepts the legacy
         // bare-array AND the partial {agents, issues, issuesTruncated} shapes;
         // THROWS on null/malformed → inventoryFailed (the aggregator then reports
@@ -614,6 +644,8 @@ export function registerLeadPreflight(ctx) {
           runDir,
           userEnvReader: resolveUserEnv,
           lanesMergeDoc: preflightLanesDoc,
+          // 同一份句柄往下传：名册与车道画像同一次合成（一次请求一个句柄）。
+          ...(registryHandle ? { registryHandle } : {}),
           getRegistryInventoryFn: inventoryResolver,
           // Server-build drift facts (the git subprocess lives in
           // serverBuildFacts.js; the aggregator only consumes the result).

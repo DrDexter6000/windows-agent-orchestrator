@@ -242,16 +242,18 @@ interface AgentDef {
 }
 ```
 
-`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段；错误固定安全形状，不回显原始 id。`readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（严格路径：`listAgents()` 遇首条不可 normalize 即抛错，`getAgent` 只 normalize 所取条目）和 `effectiveEntries()`（合成后、未 normalize，给部分投影）。走 `listAgents()` 读整表的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色派发，一条坏条目会让它们整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题即 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
+`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段，错误固定安全、不回显原始 id。`readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（遇坏条目即抛）、`effectiveEntries()`（未 normalize，给部分投影），同一次合成还带 `laneView()`/`laneProfiles()`/`laneById()`/`dispatchHolds()`。走 `listAgents()` 的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色派发，坏条目即整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题即 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 
 **生效条目**：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，
 `laneOverrides[id]` 的顶层键整键替换；`agents` 里的自包含条目永不合并，
 撞车道 id 报 `registry_migration_required`。表不可用即抛
 `lanes_merge_unavailable`，不回退旧值。一次请求只读一次车道表；后台 runner 只认派发方传的
-`--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。
+`--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。车道表由 core 的
+`lanesDocForCall` 读一次；只读面一次请求一个句柄，暂停说明来自 `dispatchHolds()`；
+执行链后续批次收口。
 
-部分投影：`getRegistryInventoryWithIssues({registryPath, runDir, ...})` 逐条 normalize——有效条目经共享 `projectInventoryEntry` 与严格路径**逐字同形**投影（CLI/MCP parity）；失败条目投影为一条有界安全 issue（闭集 `code ∈ {invalid_id, invalid_configuration}`；`agentId` 仅 canonical 时投影否则 `null`；绝不回显原始 id/error/配置/路径/凭据；上限 `REGISTRY_ISSUES_CAP=32` + `issuesTruncated`）。返回 `{agents, issues, issuesTruncated}`。整表源不可读或非法 JSON 仍由 `readRegistry` 抛错——另一类失败，绝不伪造成部分结果。MCP `lead_preflight` workers 走此路径；registry 源每次操作只读/解析一次，聚合器复用同一快照。WAO 始终 advisory：部分结果从不 auto-stop 派发、不换 worker、不把坏条目标记 healthy。
+部分投影：`getRegistryInventoryWithIssues({registryPath, runDir, registry?, ...})` 逐条 normalize——有效条目经共享 `projectInventoryEntry` 与严格路径**逐字同形**投影；失败条目投影为一条有界安全 issue（闭集 `code ∈ {invalid_id, invalid_configuration}`；`agentId` 仅 canonical 时投影否则 `null`；不回显原始 id/error/配置/路径/凭据；上限 `REGISTRY_ISSUES_CAP=32` + `issuesTruncated`）。返回 `{agents, issues, issuesTruncated}`。整表源不可读或非法 JSON 仍由 `readRegistry` 抛错——另一类失败，绝不伪造成部分结果。MCP `lead_preflight` workers 走此路径。WAO 始终 advisory：部分结果从不 auto-stop 派发、不换 worker、不把坏条目标记 healthy。
 
 ### 2.4 Backend 工厂
 

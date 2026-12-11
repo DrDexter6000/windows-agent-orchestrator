@@ -31,12 +31,12 @@
 
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-import { readRegistry, normalizeAgent } from "../registry.js";
+import { readRegistry, normalizeAgent, makeLaneFactsHandle } from "../registry.js";
 
 import { getRegistryInventoryWithIssues } from "../application/registryInventory.js";
 import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
-import { buildLanesView, readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE } from "../application/lanesView.js";
+import { buildLanesView, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE } from "../application/lanesView.js";
 import { collectLaneQuota } from "../application/laneQuota.js";
 import { noQuotaSource } from "../backends/quotaRead.js";
 // 本次请求的车道表（一次调用读一次；不再有配对判定）。
@@ -340,26 +340,35 @@ export async function lanesCommand(args, config) {
 
   // 一次调用恰读一次车道表：同一份表既做渲染权威、又交给合成器。
   const lanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
+  // readLaneTraitsFn：测试缝（夹具画像注入；生产路径缺省由句柄合成器读一次）。
+  // 注入的画像结果直接进本次句柄——一次请求一份画像，不另读第二遍。
+  const traitsInject = typeof config?.readLaneTraitsFn === "function"
+    ? { laneTraits: config.readLaneTraitsFn() }
+    : {};
   // 注册表不可用（缺失/旧格式待迁移/格式错误）与车道表的问题是两件事：注册表失败
   // 只记具名原因、车道表照常渲染（表本身健康就不能显示成 lanes_invalid）。
   let registryError = null;
   let registry = null;
   try {
-    registry = await readRegistry(registryPath, lanesDoc);
+    registry = await readRegistry(registryPath, lanesDoc, traitsInject);
   } catch (e) {
     registryError = String(e?.message ?? e);
   }
+  // 本次请求的车道事实句柄：注册表合成成功就用它（唯一合成入口）；失败时用
+  // "只按车道表 + 画像合成"的车道事实句柄（同一合成器，画像/暂停/车道路径仍在
+  // ——车道表坏或缺失时画像整块不丢、暂停原话不丢）。
+  const laneHandle = registry ?? makeLaneFactsHandle(lanesDoc, traitsInject);
   const runDir = resolve(options.runDir ?? config?.runDir ?? "runs");
   let registryAgents = {};
   let inventory = { agents: [], issues: [], issuesTruncated: false };
   let ready = { rows: [] };
   if (registryError === null) {
     // 清单是逐条容错的投影面：一条坏条目只产一条 issue（wiring=invalid），不拖垮
-    // 整屏；接线条目是否启用只看生效条目（车道默认值不再来自注册表）。
+    // 整屏；接线条目是否启用只看生效条目（车道默认值不再来自注册表）。名册与暂停
+    // 映射都从同一个句柄取。
     inventory = await getRegistryInventoryWithIssues({
-      registryPath,
+      registry,
       runDir,
-      readRegistryFn: async () => registry,
       readFileFn: (p) => readFile(p, "utf8"),
     });
     // 就绪探测的输入=逐条 normalize 的生效条目（kimiHome 等本机字段在投影白名单
@@ -372,10 +381,7 @@ export async function lanesCommand(args, config) {
   }
   // 展示用表恒为本次请求那份车道表（注册表失败不影响车道表结构）。
   const viewLanesDoc = lanesDoc;
-  // readLaneTraitsFn：测试缝（夹具画像注入；生产路径缺省真实画像）。与
-  // loadLanesConfigFn/readRegistry 同一注入纪律。nowMsFn（152 批）：对照表
-  // "此刻"的时钟缝；生产缺省 Date.now()。
-  const traitsResult = (config?.readLaneTraitsFn ?? readLaneTraits)();
+  // nowMsFn（152 批）：对照表"此刻"的时钟缝；生产缺省 Date.now()。
   const nowMs = (config?.nowMsFn ?? Date.now)();
 
   // 就绪轴：探测权威只吃 registry 有效条目 ∩ 车道键（wired 才探测——条目无效或
@@ -394,8 +400,13 @@ export async function lanesCommand(args, config) {
   }
 
   const view = buildLanesView({
-    lanesDoc: viewLanesDoc, traitsResult, inventory, registryAgents,
-    readyRows: ready.rows, registryError,
+    handle: laneHandle,
+    lanesDoc: viewLanesDoc,
+    ...(traitsInject.laneTraits !== undefined ? { traitsResult: traitsInject.laneTraits } : {}),
+    inventory,
+    registryAgents,
+    readyRows: ready.rows,
+    registryError,
   });
 
   // 220 批：额度只在显式带 --quota 时读。读取从不抛出，每条车道都拿到闭集形状的

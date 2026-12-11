@@ -1642,3 +1642,74 @@ test("TD-283: lead_preflight workers passes dispatchHold through the output sche
     await server.close();
   }
 });
+
+// =====================================================================
+// 第 264 批续修：lead_preflight 一次请求只读一次注册表（失败路径也不重读）。
+// 用真实处理器 + 计数注入的 readRegistryFn（server 注入口）：普通请求、明细请求、
+// 坏 JSON 注册表三条路径各证一次。
+// =====================================================================
+
+test("M264-READ-ONCE-1: lead_preflight 普通与明细请求各只读一次注册表", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m264-read-once-ok-"));
+  try {
+    const registryPath = makeRegistry(dir, { w: { backend: "claude-code", cwd: dir } });
+    const { readRegistry } = await import("../../src/registry.js");
+    let reads = 0;
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      userEnvReader: async () => undefined,
+      readRegistryFn: async (path, lanesDoc) => { reads += 1; return readRegistry(path, lanesDoc); },
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const plain = await client.callTool({ name: "lead_preflight", arguments: {} });
+      assert.equal(plain.isError, undefined, "普通请求成功");
+      assert.equal(reads, 1, "普通请求：恰读一次注册表（名册/画像共用句柄）");
+      reads = 0;
+      const detailed = await client.callTool({ name: "lead_preflight", arguments: { detail: "certificationEvidence" } });
+      assert.equal(detailed.isError, undefined, "明细请求成功");
+      assert.equal(reads, 1, "明细请求：仍恰读一次（名册/证据/画像共用同一句柄）");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("M264-READ-ONCE-2: 注册表坏 JSON → 普通与明细请求都只在入口读一次（失败结果往下传）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m264-read-once-bad-"));
+  try {
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, "{ not json", "utf8");
+    const { readRegistry } = await import("../../src/registry.js");
+    let reads = 0;
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      userEnvReader: async () => undefined,
+      readRegistryFn: async (path, lanesDoc) => { reads += 1; return readRegistry(path, lanesDoc); },
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      assert.equal(reads, 1, "坏注册表：普通请求只读一次（服务不重开文件）");
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.equal(parsed.workers, null, "workers 读不出 → null（不是空清单）");
+      assert.equal(parsed.checkStatus.workers, "unknown", "workers 节 unknown");
+      reads = 0;
+      const detailed = await client.callTool({ name: "lead_preflight", arguments: { detail: "certificationEvidence" } });
+      assert.equal(reads, 1, "坏注册表：明细请求也只读一次（同一次失败重放）");
+      assert.equal(detailed.isError, true, "请求了明细但注册表读不出 → 固定错误文本");
+      const text = detailed.content.find((b) => b.type === "text").text;
+      assert.equal(text, "lead_preflight failed", "固定安全文本，不回显解析细节");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});

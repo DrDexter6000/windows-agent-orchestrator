@@ -30,7 +30,6 @@ import {
   validPeakHours,
   peakNowAt,
   beijingNowLabel,
-  readLaneTraits,
   projectLaneProfiles,
   PEAK_EFFECT_MAX_CHARS,
   PEAK_HOURS_CAP,
@@ -39,6 +38,7 @@ import {
   OWNER_RULES_CAP,
   OWNER_RULES_TOTAL_MAX_CHARS,
 } from "../../src/application/laneProfile.js";
+import { readLaneTraits } from "../../src/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 

@@ -1,8 +1,8 @@
 // src/application/lanesView.js
 //
-// 车道画像读取面（wao lanes，决定 0064、0087）的纯投影层。画像的加载、校验与
-// 待复核判定归 src/application/laneProfile.js；本模块只做视图投影，行携带画像
-// 与 ratingsState/reviewReasons。
+// 车道画像读取面（wao lanes，决定 0064、0087）的纯投影层。画像的读取、形状校验
+// 与 ratingsState 判定归注册表句柄（core：src/registry.js 的 laneView/
+// laneProfiles——车道信息的唯一合成入口）；本模块只做视图投影。
 //
 // 契约（会审 consult_202610121021490657ur8lp 双席 P1 全采纳；0087 增补）：
 //   - 事实陈列，零排序零推荐：行序恒=lanes.json 声明序（不按 readyState 重排）。
@@ -16,18 +16,16 @@
 //   - 画像降级三态分开：absent（无该车道键）/ invalid（形状错误）/ unreadable
 //     （整文件不可读）——不用默认值冒充观察事实（sol P1-4）。
 //   - 本模块纯函数：所有 IO（读文件/探测/registry）由调用方注入；零 env 读取。
-//     画像加载器经 laneProfile.js 取得并 re-export（命令层单入口——laneProfile
-//     只准被本模块、leadPreflight 与 laneFactsLine 引用，隔离守卫钉住）。
+//     画像的读取与校验发生在句柄合成里（core），本模块不再读盘、不另做合成。
 
-// laneAxes/agentAxes（车道表轴读取，0064 起导出；起 wao lanes 不再做
-// 残留轴 drift 比对——四轴只从车道表来，注册表两块里没有第二份轴可漂移）。
-// validDispatchHold（TD-283）：dispatchHold 的形状校验与车道表同一纪律。
+// 车道事实的合成函数（core 同层唯一实现）：测试/嵌入缝直接传 {lanesDoc,
+// traitsResult} 时与句柄走同一条路（不读盘、不造第二套合并算法）。车道表原值的
+// 轴/暂停读取面也来自 core（找不到视图行时的兜底用同一份判据）。
+import { composeLaneView, EMPTY_LANE_TRAITS } from "../registry.js";
 import { laneAxes, validDispatchHold } from "../dispatchResolution.js";
 import {
-  readLaneTraits,
-  ratingsState,
   buildScaleLine,
-  laneFamilyLabel,
+  laneFamilyLabelOfAxes,
   DIMENSION_LABELS,
   // 152 批：对照表的"此刻"列与表头行共用的计算（WAO 只算现状，不算"该派谁"）。
   peakNowAt,
@@ -38,9 +36,9 @@ import {
   QUOTA_POOL_NOTE,
 } from "./laneProfile.js";
 
-// 命令层（src/commands/lanes.js）经本模块取画像加载器与"此刻"计算——它不准
-// 直接引用 laneProfile.js（0087 §5 守卫边）。
-export { readLaneTraits, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE };
+// 命令层（src/commands/lanes.js）经本模块取"此刻"计算与展示常量——它不准直接
+// 引用 laneProfile.js（0087 §5 守卫边）。画像读取/校验已归句柄（core），不再转出。
+export { peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE };
 
 /** 画布常量：derived issues 上限（诚实截断标志，防 registry 异常膨胀刷屏）。 */
 const DERIVED_ISSUE_CAP = 16;
@@ -50,9 +48,14 @@ const DERIVED_ISSUE_CAP = 16;
  * （registry 只读一次——会审 P1：inventory/探测输入/接线轴同源，防两次读取
  * 拼出前后不一致的状态）。
  *
+ * 车道事实来自本次请求的注册表句柄（handle.laneView() 的车道视图 + handle.
+ * laneProfiles() 的画像结果——同一次合成）；测试/嵌入缝传 {lanesDoc, traitsResult}
+ * 时经 core 的同一合成函数 composeLaneView 得到同一形状（不读盘）。
+ *
  * @param {object} input
- * @param {object} input.lanesDoc       loadLanesConfig() 结果（车道声明序权威）
- * @param {object} input.traitsResult   readLaneTraits() 结果
+ * @param {object} [input.handle]       本次请求的注册表句柄（生产路径）
+ * @param {object} [input.lanesDoc]     loadLanesConfig() 结果（测试/嵌入缝；车道声明序权威）
+ * @param {object} [input.traitsResult] 画像读取/校验结果（测试/嵌入缝）
  * @param {object} input.inventory      getRegistryInventoryWithIssues() 结果
  * @param {Object<string, object>} input.registryAgents 同一次合成读取的**生效条目**
  *   映射（接线有效性与认证/就绪门槛都以生效条目判定；0065 起归一化不含 seatRole）
@@ -60,7 +63,17 @@ const DERIVED_ISSUE_CAP = 16;
  *   未启用/无效车道无行=readyState null）
  * @returns {object} 视图对象（--json 白名单投影的同源单对象）
  */
-export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgents, readyRows, registryError = null }) {
+export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = null, inventory, registryAgents, readyRows, registryError = null }) {
+  // 车道事实来源：句柄优先；否则走 core 的同一合成函数（测试/嵌入缝，不读盘）。
+  const laneRows = (() => {
+    if (handle && typeof handle.laneView === "function" && typeof handle.laneProfiles === "function") {
+      return { lanesDoc: handle.laneView()?.lanesDoc ?? handle.lanesDoc ?? null, traits: handle.laneProfiles(), rows: handle.laneView()?.rows ?? [] };
+    }
+    if (traitsResult != null) return { lanesDoc: lanesDoc ?? null, traits: traitsResult, rows: composeLaneView(lanesDoc ?? null, traitsResult, {}) };
+    return { lanesDoc: lanesDoc ?? null, traits: EMPTY_LANE_TRAITS, rows: [] };
+  })();
+  const resolvedLanesDoc = laneRows.lanesDoc ?? lanesDoc ?? null;
+  const traits = laneRows.traits ?? EMPTY_LANE_TRAITS;
   const issues = [];
   const pushIssue = (detail) => {
     if (issues.length < DERIVED_ISSUE_CAP) issues.push(detail);
@@ -70,12 +83,12 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
   // 车道表权威失败 ≠ 成功的空面（sol P1-2）：ok:false（结构坏）或
   // ok:true && sha256===null（文件缺失）都不产出正常车道面；合法空表（有 sha、
   // 零车道）产出空面 + 注记。
-  const lanesUnavailable = !lanesDoc?.ok;
-  const lanesUnreadable = lanesDoc?.ok === true && lanesDoc.sha256 === null;
-  const laneList = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
+  const lanesUnavailable = !resolvedLanesDoc?.ok;
+  const lanesUnreadable = resolvedLanesDoc?.ok === true && resolvedLanesDoc.sha256 === null;
+  const laneList = Array.isArray(resolvedLanesDoc?.lanes) ? resolvedLanesDoc.lanes : [];
   if (lanesUnavailable) {
-    for (const i of (lanesDoc?.issues ?? []).slice(0, 3)) pushIssue(`lanes.json 结构非法：${i}`);
-    if ((lanesDoc?.issues ?? []).length > 3) pushIssue(`lanes.json 另有 ${lanesDoc.issues.length - 3} 项结构 issue`);
+    for (const i of (resolvedLanesDoc?.issues ?? []).slice(0, 3)) pushIssue(`lanes.json 结构非法：${i}`);
+    if ((resolvedLanesDoc?.issues ?? []).length > 3) pushIssue(`lanes.json 另有 ${resolvedLanesDoc.issues.length - 3} 项结构 issue`);
   }
   if (lanesUnreadable) pushIssue("lanes.json 不可读");
 
@@ -91,10 +104,24 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
   const readyMap = new Map((readyRows ?? []).map((r) => [r.id, r]));
 
   const rows = [];
-  for (const lane of laneList) {
-    const id = lane?.id;
-    if (typeof id !== "string") continue; // 结构守卫已在 loadLanesConfig 报过
-    const declared = laneAxes(lane);
+  // 车道视图行（声明序）与车道表一一对应；画像三态与 ratingsState 已由合成器
+  // 判定（句柄的核心合成，唯一实现）——这里只排成视图形状。**按行**配对（不用
+  // id 做键）：手改出重复 id 时两行各显示自己的型号与暂停原话（旧版行为）。
+  // 找不到对应行时按车道表原值兜底：四轴走现有 laneAxes、暂停说明走
+  // validDispatchHold（不手写四轴、不把暂停写死成 null）。
+  const laneEntries = laneList.filter((lane) => lane && typeof lane.id === "string");
+  for (let index = 0; index < laneEntries.length; index++) {
+    const lane = laneEntries[index];
+    const id = lane.id;
+    const laneRow = laneRows.rows[index] ?? {
+      axes: laneAxes(lane),
+      traits: null,
+      traitsState: "absent",
+      ratingsState: null,
+      reviewReasons: [],
+      dispatchHold: validDispatchHold(lane.dispatchHold),
+    };
+    const declared = laneRow.axes;
     const agent = registryAgents?.[id] ?? null;
 
     // 接线三态（sol P1-1；语义）：unwired（车道未在本机注册表启用——
@@ -104,24 +131,9 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
     if (invalidIds.has(id)) wiring = "invalid";
     else if (agent) wiring = "wired";
 
-    // 画像轴三态（sol P1-4）：整文件 unreadable/invalid 传染所有车道；否则
-    // absent（无键）/ invalid（该车道形状错误）/ present。present 时附评分
-    // 状态与待复核原因（0087 与车道表身份比对；159 批起待复核只有身份不一致
+    // 画像轴三态（sol P1-4）：上一步已由合成器区分 present/absent/invalid/
+    // unreadable（present 时附评分状态与待复核原因；159 批起待复核只有身份不一致
     // 这一个来源，全文不截断）。
-    let traitsState = "absent";
-    let traits = null;
-    let profileRating = null;
-    if (traitsResult.state === "unreadable") traitsState = "unreadable";
-    else if (traitsResult.state === "invalid") traitsState = "invalid";
-    else if (Object.prototype.hasOwnProperty.call(traitsResult.traits, id)) {
-      traitsState = "present";
-      traits = traitsResult.traits[id];
-      profileRating = ratingsState(traits, lane);
-    } else {
-      const bad = (traitsResult.issues ?? []).some((s) => s.startsWith(`车道 ${id} 画像形状错误`));
-      if (bad) traitsState = "invalid";
-    }
-
     const inv = invAgents.get(id) ?? null;
     const wiredForAxes = wiring === "wired";
     rows.push({
@@ -132,13 +144,13 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
       providerID: declared.providerID,
       effort: declared.effort,
       // 0090：推断族系（会审选不同族系的副审时参考；展示专用非契约）。
-      family: laneFamilyLabel(lane),
+      family: laneFamilyLabelOfAxes(declared),
       wiring,
-      traitsState,
-      ...(traits ? {
-        traits,
-        ratingsState: profileRating.state,
-        reviewReasons: profileRating.reasons,
+      traitsState: laneRow.traitsState,
+      ...(laneRow.traits ? {
+        traits: laneRow.traits,
+        ratingsState: laneRow.ratingsState,
+        reviewReasons: laneRow.reviewReasons,
       } : {}),
       // 认证轴：inventory 简表口径原样透传（null=未取得匹配认证，原因未区分）
       certification: wiredForAxes ? (inv?.certification ?? null) : null,
@@ -152,22 +164,22 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
       readyTokenFile: wiredForAxes ? (readyMap.get(id)?.requiresTokenFile ?? null) : null,
       // TD-283：车道表自带的 Owner 暂停派发说明（车道表事实，与接线状态无关；
       // 无该字段/形状不合法=null）。只告知不拦截。
-      dispatchHold: validDispatchHold(lane.dispatchHold),
+      dispatchHold: laneRow.dispatchHold ?? null,
     });
   }
 
   // 画像加载器的 issue（某车道形状错误及其字段、整文件不可读或顶层形状错误）
   // 原样上报——行面写"见尾部 issues"，原因就得在尾部。
-  for (const i of (traitsResult.issues ?? [])) pushIssue(i);
+  for (const i of (traits.issues ?? [])) pushIssue(i);
   // 交叉报告（不静默丢弃）：孤儿画像键（traits 有、lanes 无）与 registry 额外键
   // （registry 有、lanes 无——非车道，不进行面）。
-  if (traitsResult.state === "ok") {
-    for (const key of Object.keys(traitsResult.traits)) {
+  if (traits.state === "ok") {
+    for (const key of Object.keys(traits.traits ?? {})) {
       if (!laneIds.has(key)) pushIssue(`画像孤儿键：${key}（不在 lanes.json 车道表）`);
     }
     // 0097：降级观察（costTier/ownerRules/costTierScale 一类）如实上报——降级
     // 不吞掉，也不连累行面。
-    for (const obs of (traitsResult.observations ?? [])) pushIssue(`画像观察：${obs}`);
+    for (const obs of (traits.observations ?? [])) pushIssue(`画像观察：${obs}`);
   }
   for (const key of Object.keys(registryAgents ?? {})) {
     if (!laneIds.has(key)) pushIssue(`registry 额外键：${key}（不在 lanes.json 车道表，不进行面）`);
@@ -185,18 +197,18 @@ export function buildLanesView({ lanesDoc, traitsResult, inventory, registryAgen
       ? { lanesStateNote: "车道表为空（lanes.json 合法但零车道）" } : {}),
     lanes: rows,
     issues,
-    lanesSha256: lanesDoc?.sha256 ?? null,
+    lanesSha256: resolvedLanesDoc?.sha256 ?? null,
     // 注册表失败是独立事实（缺失/待迁移/格式错误）：不混进车道表 state，也不把
     // 健康的车道表报成 lanes_invalid。文案是本仓库发出的具名原因。
     registryError: registryError === null ? null : String(registryError),
-    traitsSha256: traitsResult?.sha256 ?? null,
-    traitsPath: traitsResult?.path ?? null,
+    traitsSha256: traits.sha256 ?? null,
+    traitsPath: traits.path ?? null,
     // 0087：表头刻度行（一次）与七个维度的中文名（视图层从 laneProfile 取，
     // 中文名只有一个归宿）。
-    traitsScale: traitsResult?.state === "ok" ? buildScaleLine(traitsResult.scale) : null,
+    traitsScale: traits.state === "ok" ? buildScaleLine(traits.scale) : null,
     // 0097：顶层两键原样投影（文件不可读/不合法时 null/[]——不造默认值冒充）。
-    costTierScale: traitsResult?.state === "ok" ? traitsResult.costTierScale ?? null : null,
-    ownerRules: traitsResult?.state === "ok" ? traitsResult.ownerRules ?? null : null,
+    costTierScale: traits.state === "ok" ? traits.costTierScale ?? null : null,
+    ownerRules: traits.state === "ok" ? traits.ownerRules ?? null : null,
     // 222 批：共用额度的固定说明（laneProfile SSOT 同一句；--json 顶层与 wao
     // lanes 共用额度块共用）——固定事实，不随车道表状态变化。
     quotaPoolNote: QUOTA_POOL_NOTE,

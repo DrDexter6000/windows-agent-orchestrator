@@ -184,21 +184,21 @@ export function validDispatchHold(value) {
 }
 
 /**
- * 从 lanesDoc 取某车道的 dispatchHold（纯函数）：表不可用（ok:false 或缺
- * lanes 数组）、无该车道、形状不合法 → null。CLI run 与会审席位的
- * 派发 advisory 共用本读取面。
+ * 某车道的暂停派发说明（纯读取）：**只从句柄取**（`handle.dispatchHolds()`——车道
+ * 信息的唯一合成入口；不再接受原始车道表，一处事实只有这一个取法）。无该车道/
+ * 无句柄视图 → null。CLI run、会审席位与 onboarding/doctor 的派发 advisory 共用本面。
  */
-export function laneDispatchHold(lanesDoc, laneId) {
-  if (typeof laneId !== "string" || !lanesDoc || lanesDoc.ok !== true || !Array.isArray(lanesDoc.lanes)) return null;
-  const lane = lanesDoc.lanes.find((l) => l && l.id === laneId);
-  return lane ? validDispatchHold(lane.dispatchHold) : null;
+export function laneDispatchHold(handle, laneId) {
+  if (typeof laneId !== "string") return null;
+  const holds = dispatchHoldsByLane(handle);
+  return Object.prototype.hasOwnProperty.call(holds, laneId) ? holds[laneId] : null;
 }
 
 /**
  * TD-283：Owner 暂停说明的 advisory 行（"只告知不拦截"——派发照常进行）。
  * 形制与资源计数 advisory 行同款；无说明/坏形状不出行。
  * @param {string} laneId
- * @param {string|null|null} hold 车道表 dispatchHold 原话（已过 validDispatchHold）
+ * @param {string|null} hold 车道表 dispatchHold 原话（已过 validDispatchHold）
  * @returns {string|null}
  */
 export function dispatchHoldAdvisoryLine(laneId, hold) {
@@ -208,17 +208,16 @@ export function dispatchHoldAdvisoryLine(laneId, hold) {
 }
 
 /**
- * 车道表里全部合法 dispatchHold 的映射 {laneId: 原话}（纯函数；表不可用时为空）。
- * onboarding 与 doctor 的会审就绪提示据此不把暂停派发的车道算作候选（决定 0090）。
+ * 车道表里全部合法 dispatchHold 的映射 {laneId: 原话}——从句柄的暂停映射取
+ * （`handle.dispatchHolds()`，与 laneView 同一次合成；不再接受原始车道表）。
+ * 没有该视图的瘦对象（测试注入）→ 空映射，不猜。
  */
-export function dispatchHoldsByLane(lanesDoc) {
-  if (!lanesDoc || lanesDoc.ok !== true || !Array.isArray(lanesDoc.lanes)) return {};
-  const holds = {};
-  for (const lane of lanesDoc.lanes) {
-    const hold = lane && typeof lane.id === "string" ? validDispatchHold(lane.dispatchHold) : null;
-    if (hold !== null) holds[lane.id] = hold;
+export function dispatchHoldsByLane(handle) {
+  if (handle && typeof handle.dispatchHolds === "function") {
+    const holds = handle.dispatchHolds();
+    if (holds && typeof holds === "object") return holds;
   }
-  return holds;
+  return {};
 }
 
 /**

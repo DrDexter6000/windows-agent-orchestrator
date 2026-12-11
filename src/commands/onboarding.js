@@ -23,7 +23,6 @@ import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseOptions, lanesDocForCall } from "./shared.js";
-import { dispatchHoldsByLane } from "../dispatchResolution.js";
 // R6-C3（P1-2）：displayWidth（东亚宽字符计 2）与引擎共用同一份实现——渲染层
 // 不再持第二份宽度表（分层方向 commands → application 合法）。
 import { runOnboarding, HOST_EXAMPLES_AUTHORITY, displayWidth, wrapDisplay, MAX_CANDIDATES } from "../application/onboarding.js";
@@ -143,8 +142,6 @@ export async function onboardingCommand(args, config) {
     // R6-C: production environment probe (injected; the service stays pure).
     // 决定 0074：kimiHome 车道就绪按 token 文件推导（同一探测实现）。
     probeEnv: { hasCli: probeCliOnPath, hasKeyEnv: probeKeyEnvSource, hasKimiTokenFile: probeKimiTokenFile },
-    // 决定 0090：会审就绪块不把车道表里暂停派发的车道算作候选。
-    dispatchHolds: dispatchHoldsByLane(lanesDoc),
     // 承重环境变量按子进程实际会收到的环境判断（条目 env → 进程 → User）。
     writeOptions: { userEnvReader: readWindowsUserEnv },
   });

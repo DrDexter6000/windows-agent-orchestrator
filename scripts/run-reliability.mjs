@@ -203,7 +203,7 @@ const FULL_MATRIX = buildCertificationMatrix({
 // MATRIX（pruneStaleCases 把它当"本轮重跑范围"；留在行里会裁掉该车道的旧记录）。
 const { matrix: MATRIX, skipped: SKIPPED_HELD_LANES } = skipDispatchHeldLanes(
   FULL_MATRIX,
-  registry.lanesDoc,
+  registry,
   { onlyAgent: ONLY_AGENT },
 );
 const SKIPPED_HELD_LANES_LINE = dispatchHeldLanesSkipLine(SKIPPED_HELD_LANES);
