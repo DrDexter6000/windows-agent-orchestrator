@@ -923,11 +923,12 @@ export function phaseOf(state, stage) {
 /** The delivery facts the status reads, from a /api/workers row's delivery (null: no delivery). */
 export function deliveryFactsOfRow(delivery) {
   if (delivery === null || typeof delivery !== "object") return null;
-  const settledForLead = delivery.settlement?.status === "settled" && delivery.settlement?.reason === "delivery_settled";
   // landed (batch 238): the commit is already on the default branch while nobody recorded the decision.
   // 255: verificationQueued — the delivery's verification waits behind the machine test gate.
   return {
-    awaiting: delivery.acceptance?.status === "pending" && settledForLead,
+    // "Awaiting the Lead's decision" is the server's delivery-axis answer (ownerWorkerDetail.awaitingDecision,
+    // batch 262: a closed lineage ends it), never re-derived here from the acceptance + settlement facts.
+    awaiting: delivery.awaitingDecision === true,
     branchPresent: delivery.branchPresent,
     landed: delivery.landed === true,
     verificationQueued: delivery.verificationQueued === true,

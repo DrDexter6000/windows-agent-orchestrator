@@ -1278,3 +1278,45 @@ test("第 244 批（242b 现场）：一条线关掉以后——旧轮次的待�
     assert.ok(historyRunIds.has(runId), `${runId} 在历史页`);
   }
 });
+
+// =====================================================================
+// 第 262 批 — 已关线、交付未裁决的那一轮，全景不能说"交付了、主控还没收下"
+// =====================================================================
+
+test("第 262 批：已关线、交付未裁决的任务不画在全景页、不计进'主控处理'；同项目未关线的照常画", async () => {
+  const closedAt = ago(HOUR);
+  const settledAt = ago(3.5 * HOUR);
+  const bodies = await chain(snapshotOf({ runs: [
+    // 关线前就开的一轮：交付已收口、待裁决超过 2 小时——关线把这件事了结。
+    snapRun("run_closed_delivery", {
+      title: "Closed lineage delivery", deliveryRequested: true,
+      startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), lineageClosedAt: closedAt,
+      delivery: snapDelivery({ commit: COMMIT("c"), settledAt, settledSeq: 9 }),
+    }),
+    // 同一个项目里没关线的一轮：照旧挂在主控处理。
+    snapRun("run_open_delivery", {
+      title: "Open delivery", deliveryRequested: true,
+      startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+      delivery: snapDelivery({ commit: COMMIT("d"), settledAt, settledSeq: 10 }),
+    }),
+  ] }));
+  // 服务端：关线那条的待裁决事项按 lineage_closed 了结，未关线那条照旧挂着。
+  assert.deepEqual(bodies.attention.decide.map((item) => item.id), ["awaiting_decision:run_open_delivery"]);
+  assert.deepEqual(
+    bodies.attention.resolved.filter((item) => item.runIds.includes("run_closed_delivery")).map((item) => [item.id, item.resolution]),
+    [["awaiting_decision:run_closed_delivery", "lineage_closed"]],
+  );
+  // 全景：关线的不画（历史页仍列着它），未关线的照常画在"主控处理"站。
+  const vm = await mapVm(bodies);
+  const tasks = vm.projects.flatMap((project) => project.tasks);
+  assert.deepEqual(tasks.map((task) => task.runId), ["run_open_delivery"], "只剩未关线的那一件");
+  assert.equal(tasks[0].mode, "wait");
+  assert.equal(tasks[0].station, 5);
+  assert.equal(vm.stations[4].n, 1, "主控处理只数未关线的那一件");
+  const drawn = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), vm);
+  assert.ok(byFk(drawn.root, "pz:run_open_delivery"), "未关线的那件照常画着");
+  assert.equal(byFk(drawn.root, "pz:run_closed_delivery"), undefined, "关线的那件不画");
+  // 历史页的数据里仍有这两轮（关线不是删记录）。
+  const historyRunIds = new Set((bodies.workers.workers ?? []).map((row) => row.runId));
+  for (const runId of ["run_closed_delivery", "run_open_delivery"]) assert.ok(historyRunIds.has(runId), `${runId} 在历史页`);
+});

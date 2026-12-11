@@ -349,24 +349,41 @@ function supersessionOf(run, runsById) {
 }
 
 /**
- * 第 244 批：主控关掉了这条谱系（根转录里有 run.lineage_closed，快照把那条事件的时间给到
- * 谱系里每个运行的 lineageClosedAt）。关线就是说"这条线结束了，不再需要裁决"——failed 与
- * 要等裁决的交付类事项一并了结，resolvedAt 取关线事件的时间，证据引用谱系根。
- * 排在所有已有的解除方式之后：关线之前已经裁决 / 被取代 / 复验通过的照旧按各自的方式记。
+ * 关线时间是否管到这一轮：谱系已关，且这一轮不晚于关线时间就开始了。
  *
- * 第 244 批续修：关线时间只管关线之前就存在的轮次。快照把根上的关线时间原样贴给谱系里每一轮，
- * 不区分这一轮是关线前开的还是关线之后才开的（lineageClose.js 写明的那个"续修检查完、还没占位"
- * 的极短窗口）。关线之后才开的轮次不是关线要结束的那件事：以它的开始时间（startedAt）为准，
- * 读不到就用事项自己的开始时间（since）；开始时间晚于关线时间、或两个时间都读不到，都不了结，
- * 事项照常显示。
+ * 第 244 批：主控关掉了这条谱系（根转录里有 run.lineage_closed，快照把那条事件的时间给到
+ * 谱系里每个运行的 lineageClosedAt）。关线就是说"这条线结束了，不再需要裁决"。
+ *
+ * 第 244 批续修：快照把根上的关线时间原样贴给谱系里每一轮，不区分这一轮是关线前开的还是
+ * 关线之后才开的（lineageClose.js 写明的那个"续修检查完、还没占位"的极短窗口）。关线之后
+ * 才开的轮次不是关线要结束的那件事：以它的开始时间（startedAt）为准，读不到就用事项自己的
+ * 开始时间（since）；开始时间晚于关线时间、或两个时间都读不到，都不算关线管到这一轮。
+ *
+ * 第 262 批起导出：交付轴（ownerWorkerDetail 的 awaitingDecision）与这里的主控事项共用同一份
+ * 判定——"等不等主控裁决"两处必须同时了结，不另写一套时间比较。
+ *
+ * @param {object|null|undefined} run — 快照里的一行（startedAt / lineageClosedAt）
+ * @param {string|null} [since] — 事项自己的开始时间（轮次开始时间读不到时的退路）
+ * @returns {boolean}
+ */
+export function lineageClosedForRound(run, since = null) {
+  const at = text(run?.lineageClosedAt);
+  if (at === null) return false;
+  const closedMs = msOf(at);
+  if (closedMs === null) return false;
+  const startedMs = msOf(run?.startedAt) ?? msOf(since);
+  return startedMs !== null && startedMs <= closedMs;
+}
+
+/**
+ * 第 244 批：主控关掉了这条谱系——failed 与要等裁决的交付类事项一并了结，resolvedAt 取关线
+ * 事件的时间，证据引用谱系根。时间口径与"关线之后才开的轮次不了结"的防护见
+ * lineageClosedForRound（两处共用的那一份）。
+ * 排在所有已有的解除方式之后：关线之前已经裁决 / 被取代 / 复验通过的照旧按各自的方式记。
  */
 function lineageCloseOf(run, since = null) {
-  const at = text(run?.lineageClosedAt);
-  if (at === null) return null;
-  const closedMs = msOf(at);
-  if (closedMs === null) return null;
-  const startedMs = msOf(run?.startedAt) ?? msOf(since);
-  if (startedMs === null || startedMs > closedMs) return null;
+  if (!lineageClosedForRound(run, since)) return null;
+  const at = text(run.lineageClosedAt);
   return {
     resolution: "lineage_closed",
     resolvedAt: at,

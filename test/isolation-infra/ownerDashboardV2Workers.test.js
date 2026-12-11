@@ -286,7 +286,8 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   const { workers: body } = await getShop();
   const row = (id) => body.workers.find((r) => r.runId === id);
   assert.equal(row("run_rev").delivery.commit, COMMIT("a"));
-  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain, the 238 landed fact and the 255 verification-queued fact");
+  assert.deepEqual(Object.keys(row("run_rev").delivery).sort(), ["acceptance", "awaitingDecision", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "exactly these keys: a file COUNT but no path, no settle time, no reverify chain, the 238 landed fact, the 255 verification-queued fact and the 262 delivery-axis answer");
+  assert.equal(row("run_rev").delivery.awaitingDecision, true, "第 262 批：行上的交付轴结论（谱系没关线、待裁决）");
   assert.equal(row("run_rev").delivery.changedCount, 11);
   assert.deepEqual(row("run_sol").consult, { groupId: "shop-api:consult_order", seatsIn: 2, seatsTotal: 3, finished: false, q1: "PASS" }, "a seat that has answered carries its own verdict, and the group is not finished while kimi runs");
   assert.deepEqual(row("run_astra").consult.q1, "FIX_FIRST");
@@ -4140,4 +4141,86 @@ test("X34 (237) a menu item that a poll takes away does not drop the focus on th
   renderWorkersPage(root, vm(false), "en", recorder(), "lane");
   assert.equal(find(root, (n) => n.getAttribute("data-fk") === "ddi:lane:zzz-lane").length, 0, "the item is gone");
   assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "dd:lane", "the focus is on the trigger, not lost");
+});
+
+// =====================================================================
+// 第 262 批 — /api/workers 的交付轴结论，关线后的列表 / 全景 / 详情
+// =====================================================================
+
+test("第 262 批：/api/workers 行带交付轴的 awaitingDecision——关线管到这一轮 false、未关线 true；关线排在'判不出'之前", async () => {
+  const closedAt = ago(HOUR);
+  const waiting = (over = {}) => snapDelivery({ commit: COMMIT("c"), settledAt: ago(2 * HOUR), settledSeq: 9, ...over });
+  const bodies = await chain(snapshotOf({ runs: [
+    // 关线前就开的一轮、交付待裁决：关线即结束。
+    snapRun("run_lineage_closed", { title: "Closed lineage", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, delivery: waiting() }),
+    // 同一个项目里没关线的那一轮：照旧等裁决。
+    snapRun("run_lineage_open", { title: "Open lineage", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: waiting() }),
+    // 关线 + 收口判不出：关线结论排在"判不出"之前。
+    snapRun("run_lineage_undet", {
+      title: "Closed, settlement undeterminable", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt,
+      delivery: snapDelivery({ settlement: { status: "undeterminable", reason: "delivery_facts_malformed" }, commit: null, verification: null, acceptance: { status: null, decidedAt: null }, settledAt: null, ambiguous: true }),
+    }),
+    // 关线 + 是否被取代判不出：同样 false。
+    snapRun("run_lineage_unsure", { title: "Closed, relation unknown", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, supersessionUndeterminable: true, delivery: waiting() }),
+    // 关线之后才开的轮次：不是这次关线要结束的事，照旧等裁决。
+    snapRun("run_lineage_after", { title: "Opened after the close", startedAt: ago(30 * MIN), terminalAt: ago(10 * MIN), lineageClosedAt: closedAt, delivery: waiting({ settledAt: ago(5 * MIN) }) }),
+  ] }));
+  const rows = new Map(bodies.workers.workers.map((row) => [row.runId, row]));
+  assert.equal(rows.get("run_lineage_closed").delivery.awaitingDecision, false, "关线管到这一轮：false");
+  assert.equal(rows.get("run_lineage_open").delivery.awaitingDecision, true, "未关线：true");
+  assert.equal(rows.get("run_lineage_undet").delivery.awaitingDecision, false, "关线排在收口判不出之前");
+  assert.equal(rows.get("run_lineage_unsure").delivery.awaitingDecision, false, "关线排在是否被取代判不出之前");
+  assert.equal(rows.get("run_lineage_after").delivery.awaitingDecision, true, "关线之后才开的轮次照旧等");
+});
+
+test("第 262 批：关线后 landed / 分支看不见的行在列表里只是'完成'，全景不画（关线即结束）", async () => {
+  const closedAt = ago(HOUR);
+  const landed = { branches: { landed: true, landedBranch: "main", mergedBranch: null } };
+  const delivery = (over) => snapDelivery({ settledAt: ago(2 * HOUR), ...over });
+  const bodies = await chain(snapshotOf({ runs: [
+    snapRun("run_closed_landed", { title: "Closed, landed", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, delivery: delivery({ commit: COMMIT("a"), ...landed }) }),
+    snapRun("run_closed_hidden", { title: "Closed, branch unobservable", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, delivery: delivery({ commit: COMMIT("b"), branchPresent: null }) }),
+    // 对照：没关线的已落地交付照旧说"已落地 · 没记收下"。
+    snapRun("run_open_landed", { title: "Open, landed", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: delivery({ commit: COMMIT("d"), ...landed }) }),
+  ] }));
+  const rows = new Map(bodies.workers.workers.map((row) => [row.runId, row]));
+  assert.equal(rows.get("run_closed_landed").delivery.awaitingDecision, false);
+  assert.equal(rows.get("run_closed_hidden").delivery.awaitingDecision, false);
+  assert.equal(rows.get("run_closed_landed").delivery.landed, true, "快照里的落地事实照给");
+  assert.equal(rows.get("run_closed_hidden").delivery.branchPresent, null, "分支看不见：照给 null");
+  const vm = await listOf(workers.emptyView(), { bodies });
+  assert.deepEqual(cardOf(vm, "run_closed_landed").voice, ["wk.out.completed"], "关线即结束：不说'已落地 · 没记收下'");
+  assert.deepEqual(cardOf(vm, "run_closed_hidden").voice, ["wk.out.completed"], "关线即结束：不说'分支看不见'");
+  assert.deepEqual(cardOf(vm, "run_open_landed").voice, ["wk.out.completed", "wk.delivery.landed"], "对照：未关线照旧说已落地");
+  // 全景：关线即结束的两件不画（没有别的事项挂着）；未关线的已落地交付本来也不画。
+  const map = workers.mapPage({ page: "map", project: null, projectName: null, refMs: GEN_MS, bodies });
+  assert.equal(map.taskCount, 0, "全景没有可画的轨道");
+  assert.deepEqual(map.projects.flatMap((project) => project.tasks).filter((task) => task.runIds.some((id) => id.startsWith("run_closed_"))), [], "关线的两件都不画");
+});
+
+test("第 262 批：父谱系关线后，子运行详情的轮次链不再写'主控还没处理'", async () => {
+  const parent = snapRun("run_round_parent", {
+    title: "First round", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), lineageClosedAt: ago(2 * HOUR),
+    deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(4 * HOUR) }),
+  });
+  const child = snapRun("run_round_child", {
+    title: "Second round", parentRunId: parent.runId, lineageRootRunId: parent.runId,
+    startedAt: ago(3 * HOUR), terminalAt: ago(HOUR), deliveryRequested: true,
+    delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(50 * MIN) }),
+  });
+  const prevOf = (vm, lang) => find(panelRoot(vm, lang).root, (node) => node.getAttribute("data-fk") === "prev-round")[0];
+  const closedBody = await bodyOf({ run: child, events: deliveredEvents(child.runId, { commit: COMMIT("b") }), runs: [parent, child] });
+  assert.equal(closedBody.delivery.round.continuesDecision, null, "父轮次已按关线了结：不再报 pending");
+  const closedVm = panelOf(closedBody);
+  assert.equal(closedVm.rounds.length, 0, "列表里只有这一轮：走两节点的旧链");
+  assert.equal(prevOf(closedVm, "zh").textContent, "第 1 轮", "只写轮次，不替它说'主控还没处理'");
+  assert.doesNotMatch(prevOf(closedVm, "en").textContent, /Not handled by the Lead yet/);
+  // 对照：父谱系没关线 → 照旧说主控还没处理。
+  const openParent = snapRun("run_round_parent", {
+    title: "First round", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+    deliveryRequested: true, delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(4 * HOUR) }),
+  });
+  const openBody = await bodyOf({ run: child, events: deliveredEvents(child.runId, { commit: COMMIT("b") }), runs: [openParent, child] });
+  assert.equal(openBody.delivery.round.continuesDecision, "pending");
+  assert.match(prevOf(panelOf(openBody), "zh").textContent, /主控还没处理/);
 });
