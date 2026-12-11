@@ -1772,8 +1772,8 @@ function attachLaneFacts(handle, lanesDoc, overrides, options) {
       return composeLaneEntry(lane, isPlainObjectValue(chosen) ? chosen : {});
     },
     // 暂停映射（按 id 每条车道一个值；车道表不可用时为空对象）。来自挂接时那次
-    // 逐行取值派生的 Map（与 laneView 的行同一份来源）；名册、车道画像、doctor/
-    // onboarding 提示都从这里取。
+    // 逐行取值派生的 Map（车道视图的行用同次提取的逐行结果）；名册与 doctor/
+    // onboarding 提示从这里取。
     dispatchHolds() {
       if (holdsCache === null) holdsCache = lanesUsable ? Object.fromEntries(laneHolds.byId) : {};
       return holdsCache;

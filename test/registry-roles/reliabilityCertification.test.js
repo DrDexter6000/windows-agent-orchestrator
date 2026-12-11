@@ -1528,15 +1528,13 @@ test("第 219 批（TD-370）: 整表默认跳过挂 dispatchHold 的车道；--
   const pointed = skipDispatchHeldLanes(named, HELD_LANES_HANDLE, { onlyAgent: HELD_LANE_ID });
   assert.deepEqual(pointed.matrix.map((row) => row.agentId), [HELD_LANE_ID], "--agent 点名的暂停车道照跑");
   assert.deepEqual(pointed.skipped, [], "点名模式不过滤");
-  // 车道表不可用（ok:false）时不跳过任何行（不猜暂停）。
-  // 车道表不可用 → 车道事实句柄的暂停映射为空：不跳过任何行（不猜暂停）。
-  // 传的是真的句柄（不是随手对象——随手对象无论怎么改跳过逻辑都会返回空，
-  // 这条断言就测不到东西）。
+  // 车道表不可用（ok:false）→ 车道事实句柄的暂停映射为空：不跳过任何行（不猜暂停）。
+  // 夹具保留挂暂停的那条车道：去掉 ok:false 的保护时这条断言会红（空表测不到）。
   const unavailableLanesHandle = makeLaneFactsHandle({
     ok: false,
     sha256: "ff".repeat(32),
     issues: ["夹具：结构坏"],
-    lanes: [],
+    lanes: HELD_LANES_DOC.lanes,
   });
   assert.deepEqual(skipDispatchHeldLanes(full, unavailableLanesHandle).skipped, [],
     "车道表不可用的句柄：暂停映射为空 → 一行都不跳过");
