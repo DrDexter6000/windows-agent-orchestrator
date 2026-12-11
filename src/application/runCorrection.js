@@ -547,7 +547,7 @@ async function stopThenContinueCorrection({
   //    A refusal here means "stopped, not continued" — reported truthfully.
   let continuation;
   try {
-    continuation = await continueRunFn(continueInput);
+    continuation = await continueRunFn({ ...continueInput, awaitParentCleanup: true });
   } catch {
     // 停止之后的环境失败：如实说"已停、未续"，不让回执丢失停止事实。Lead 可
     // 用 run_continue 重试（续派自己的闭集拒绝理由在继续可证明时才有值）。

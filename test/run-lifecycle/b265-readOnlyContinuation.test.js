@@ -670,6 +670,8 @@ test("B265-RO-12: 先停再续——预检通过；停止后按有界线等树�
       backendFor: () => ({ supportsSessionReuse: true }),
       readOnlyCleanupWaitMs: 5000,
       readOnlyCleanupPollMs: 20,
+      // run_correct 停止之后调 continueRun 时显式要求等清理（其他续接不等）。
+      awaitParentCleanup: true,
     };
     const pre = await preflightContinue({ ...input, treatParentTerminal: true });
     assert.equal(pre.ok, true, "停之前的预检通过（停止未核验在停止之后才判定）");
@@ -688,6 +690,41 @@ test("B265-RO-12: 先停再续——预检通过；停止后按有界线等树�
     await appending;
     assert.equal(result.accepted, true, JSON.stringify(result));
     assert.ok(calls[0].args.includes("--read-only"));
+  } finally { cleanup(dir, repo.repo); }
+});
+
+test("B265-RO-12b: 手动停止后的普通续接——清理未收尾立即 busy，不做有界等待", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b265-ro-manualstop-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  const fx = readOnlyRootFixture(repo, dir, "run_ro_manual12b");
+  try {
+    const t = await seedReadOnlyRoot({
+      runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
+      clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
+      terminalState: null,
+    });
+    await t.append("run.stop_requested", { statedReason: "lead manual stop" });
+    await t.transitionState("pending", "aborted", "stop_requested");
+    await t.append("run.stop_verified", { backend: "claude-code", path: "stop", outcome: "verified" });
+    let polls = 0;
+    const raw = await continueRun({
+      parentRunId: fx.runId,
+      prompt: "plain continue",
+      runDir: dir,
+      registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
+      authorizedWorkspaceRoot: repo.repo,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+      readOnlyCleanupWaitMs: 5000,
+      readOnlyCleanupPollMs: 20,
+      readOnlyCleanupSleepFn: async () => { polls += 1; },
+    });
+    assert.equal(raw.accepted, false);
+    assert.equal(raw.rejectionReason, "busy");
+    assert.equal(polls, 0, "普通续接不进有界等待");
+    assert.equal(calls.length, 0);
   } finally { cleanup(dir, repo.repo); }
 });
 

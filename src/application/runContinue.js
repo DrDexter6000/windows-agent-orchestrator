@@ -1086,6 +1086,9 @@ export async function preflightContinue({
   lanesMergeDoc,
   // 第 165 批：run_correct 的只读预检——父运行还没停，视为马上到终态。
   treatParentTerminal = false,
+  // 第 265 批：只有 run_correct 的先停再续在停止之后显式传 true，才对只读父运行的
+  // 清理做有界等待；其他续接碰到清理未收尾直接 busy。
+  awaitParentCleanup = false,
   // 第 265 批续修 1：只读父运行停止后、树处置落定前的有界等待（注入缝供测试）。
   readOnlyCleanupWaitMs,
   readOnlyCleanupPollMs,
@@ -1179,9 +1182,11 @@ export async function preflightContinue({
     return refuse("parent_stop_unverified", { parentState });
   }
 
-  // 第 265 批续修 2：先停再续（run_correct）停止后可能还在写清理事实——只有这种
-  // "Lead 停止赢了终态"的运行才做有界等待；普通 continue 遇到清理未收尾直接拒绝。
-  const stopThenContinue = parentState === "aborted" && winningLeadStop(parentEvents, parentRunId) !== null;
+  // 第 265 批续修 2：先停再续（run_correct）停止后可能还在写清理事实——只有调用方
+  // 显式要求（awaitParentCleanup）且 Lead 停止赢了终态才做有界等待；普通 continue
+  // （含手动停止之后的续接）遇到清理未收尾直接 busy。
+  const stopThenContinue = awaitParentCleanup === true
+    && parentState === "aborted" && winningLeadStop(parentEvents, parentRunId) !== null;
 
   // 第 242a 批（TD-422）：已收下的交付可以再续一轮——父轮裁决不可改写（accepted
   // 事实原样保留），但"再续一轮"是新的授权：子轮从**已收下的那个交付提交**起

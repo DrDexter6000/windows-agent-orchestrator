@@ -119,9 +119,9 @@ export async function ensurePrivateClone({
   try {
     await createFn(sourceRoot, cloneName, { commitish: targetSha, destPath: path, branchName: branch });
   } catch {
-    // createFn 抛错时可能留下半建目录：路径此前不存在，存在的目录只能归属于本次
-    // 创建尝试，交由调用方清理（默认 createReadOnlyClone 自己已清）。
-    return { ok: false, reason: "missing_clone", created: pathPresent(path) };
+    // createFn 抛错 = 本次没有取得这个目录：路径上若有东西，可能是检查之后别的写入方
+    // 放的，不归本次所有，调用方不得删除（默认 createReadOnlyClone 失败时自己清理半建目录）。
+    return { ok: false, reason: "missing_clone", created: false };
   }
   const proven = await provePrivateClone({ ancestorDirs, cloneRoot, cloneName, branch, expectedSource: sourceRoot, execFn });
   if (!proven.ok) return { ...proven, created: true };
