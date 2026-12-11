@@ -821,7 +821,7 @@ test("B265-RO-15: 因后端能力没建谱系 → not_continuable 说具体原�
     await seedReadOnlyRoot({
       runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
       clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
-      withLineage: false,
+      withLineage: false, continuableOff: "backend_unsupported",
     });
     const raw = await continueRun({
       parentRunId: fx.runId,
@@ -830,7 +830,8 @@ test("B265-RO-15: 因后端能力没建谱系 → not_continuable 说具体原�
       registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
       authorizedWorkspaceRoot: repo.repo,
       skipCredentialCheck: true,
-      backendFor: () => ({ supportsSessionReuse: false }),
+      // 当前注册表里的后端"支持"复用：原因只能来自派发时落盘的事实，不按当下推断。
+      backendFor: () => ({ supportsSessionReuse: true }),
     });
     assert.equal(raw.accepted, false);
     assert.equal(raw.rejectionReason, "not_continuable");

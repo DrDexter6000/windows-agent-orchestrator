@@ -823,27 +823,9 @@ function isReadOnlyDeclared(events, runId) {
 }
 
 /**
- * 第 265 批续修 1：没有谱系时，若当前车道后端静态地不支持会话复用，这就是"为什么
- * 没建谱系"的具体原因（派发面 autoContinuableOffReason 的第一条能力门，同一判定）。
- * 只读探测；backendFor 缺席、注册表读不出时不猜（返回 null，文案退回通用说法）。
- */
-async function probeNotContinuableBackendUnsupported({ agentId, registryPath, lanesMergeDoc, backendFor }) {
-  if (typeof backendFor !== "function") return null;
-  try {
-    const lanesDoc = lanesMergeDoc === undefined ? loadLanesConfig() : lanesMergeDoc;
-    const registry = await readRegistry(resolve(registryPath), lanesDoc);
-    const agent = registry.getAgent(agentId);
-    const backend = backendFor(agent);
-    return backend && backend.supportsSessionReuse === true ? null : "backend_unsupported";
-  } catch {
-    return null;
-  }
-}
-
-/**
  * 第 265 批续修 2：派发当时是否建谱系、没建的具体原因，随 `run.background_submitted`
- * 一起落盘（同一事件加字段，不新造事件）。续接拒绝先读这条事实；读不到（旧运行）
- * 才退回当前注册表推断。域外值按缺失处理（不猜）。
+ * 一起落盘（同一事件加字段，不新造事件）。续接拒绝只读这条事实；读不到（旧运行）
+ * 就给通用说法——不再按当前注册表另读一遍推断（车道读盘只有请求入口一处）。域外值按缺失处理（不猜）。
  * @returns {string|null} CONTINUABLE_OFF_REASONS 成员或 null
  */
 function recordedContinuableOff(events, runId) {
@@ -1259,14 +1241,8 @@ export async function preflightContinue({
     // 不是"新派一单"。
     const reuseRouteFact = leadWorkspaceReuseFact(parentEvents, parentRunId);
     if (reuseRouteFact !== null) return refuse("not_continuable", reuseRouteFact);
-    // 第 265 批续修 1/2：没建谱系的原因优先读派发时落盘的转录事实（同一事实只有一个
-    // 取法）；旧运行没有这条事实时才退回当前注册表推断（只读探测，不猜别的关闭原因）。
-    let notContinuableReason = recordedContinuableOff(parentEvents, parentRunId);
-    if (notContinuableReason === null && parentRunKind === "read_only") {
-      notContinuableReason = await probeNotContinuableBackendUnsupported({
-        agentId, registryPath, lanesMergeDoc, backendFor,
-      });
-    }
+    // 第 265 批续修 1/2：没建谱系的原因只读派发时落盘的转录事实（同一事实只有一个取法）。
+    const notContinuableReason = recordedContinuableOff(parentEvents, parentRunId);
     return notContinuableReason !== null
       ? refuse("not_continuable", { notContinuableReason })
       : refuse("not_continuable");
