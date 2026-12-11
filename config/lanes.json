@@ -4,7 +4,6 @@
   "lanes": [
     {
       "id": "glm-flash",
-      "dispatchHold": "Owner 已取消 GLM 订阅（2026-12-11），停用：任何角色都不要派发；车道保留",
       "backend": "zcode",
       "model": {
         "id": "bigmodel-api/GLM-5.3-Flash"
@@ -22,7 +21,6 @@
     },
     {
       "id": "glm-pro",
-      "dispatchHold": "Owner 已取消 GLM 订阅（2026-12-11），停用：任何角色都不要派发；车道保留",
       "backend": "zcode",
       "model": {
         "id": "bigmodel-api/GLM-5.4"
