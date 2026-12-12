@@ -427,6 +427,13 @@ test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派�
   assert.ok(obs.some((o) => o.includes('lanePolicy["weird"].costTier 不合法')), "坏 costTier 观察");
   assert.ok(obs.some((o) => o.includes('lanePolicy["weird"].dispatchHold 不合法')), "坏 dispatchHold 观察");
 
+  // lanePolicy: null 与缺席不同——null 不是"没给"，走"必须是对象"那条 issue。
+  const nullHandle = registryFromDoc({ laneOverrides: { sol: { cwd: "." } }, lanePolicy: null }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.deepEqual(nullHandle.laneProfiles().ownerRules, [], "ownerRules 不受连累");
+  assert.deepEqual(nullHandle.dispatchHolds(), {}, "null lanePolicy 不产出暂停条目");
+  assert.ok(nullHandle.laneProfiles().observations.some((o) => o.includes("lanePolicy（私有注册表顶层）必须是对象")), "null 给一条降级观察");
+  const vNull = validateRegistryBlocks({ lanePolicy: null }, PERSONAL_LANES);
+  assert.ok(vNull.issues.some((x) => x.includes("lanePolicy（私有注册表顶层）必须是对象")), "validate 同报 issue");
   const v = validateRegistryBlocks({
     lanePolicy: { sol: { costTier: 7, dispatchHold: 42 }, ghost: { dispatchHold: "y" }, weird: { custom: 1 } },
   }, PERSONAL_LANES);

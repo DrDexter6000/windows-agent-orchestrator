@@ -29,6 +29,7 @@ import {
   ConsultFollowsRefusalError,
 } from "../../src/application/consultService.js";
 import { resolveNewConsultRound } from "../../src/application/consultRound.js";
+import { makeLaneFactsHandle } from "../../src/registry.js";
 import { RULES_HINT } from "../../src/application/laneRules.js";
 import { readTranscript } from "../../src/transcript.js";
 import { consultCommand, renderCouncilDiffText, CONSULT_USAGE } from "../../src/commands/consult.js";
@@ -130,7 +131,7 @@ function makeServiceInput(world, calls) {
     registryAttempt: {
       registry: { getAgent: () => ({ backend: "codex", cwd: "." }), listAgents: () => [] },
       error: null,
-      laneFacts: null,
+      laneFacts: makeLaneFactsHandle(null),
     },
     // 第 156 批：规则指针行与每席车道事实行注入夹具（不读真实画像；车道事实行恒缺省）。
     laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: null }),

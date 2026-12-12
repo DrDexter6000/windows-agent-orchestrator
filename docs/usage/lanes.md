@@ -73,7 +73,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 }
 ```
 
-都可不写，没启用的车道也能写。只给 Lead 看，不进派发解析、运行记录与认证；`dispatchHold` 只告知、不拦截，派不派由 Lead 决定。写错的只作废那一处，`wao registry validate` 指出位置。
+都可不写，没启用的车道也能写。不进派发解析、运行记录与认证；`dispatchHold` 只告知、不拦截，派不派由 Lead 决定。值写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 则整表报错。
 
 ### 旧格式迁移
 

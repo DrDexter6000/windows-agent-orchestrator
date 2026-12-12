@@ -42,6 +42,7 @@ import {
   QUOTA_POOL_MAX_CHARS,
 } from "../../application/leadPreflight.js";
 import {
+  RULES_EMPTY_HINT,
   RULES_HINT,
   RULES_RECEIPT_CAPACITY_REASON,
   RULES_UNAVAILABLE_REASON,
@@ -323,8 +324,10 @@ const LANE_RULES_PEAK_NOW = z.object({
 }).strict();
 export const LANE_RULES_OUTPUT = z.object({
   ruleCount: z.number().int().nonnegative().max(OWNER_RULES_CAP).nullable(),
-  // 固定指针句（规则全文在 lead_preflight 的 lanes.ownerRules 或 wao lanes）。
-  rulesHint: z.string().min(1).max(RULES_HINT.length).optional(),
+  // 固定指针句闭集：有规则=全文去向（规则全文在 lead_preflight 的
+  // lanes.ownerRules 或 wao lanes）；没设规则=空指针句（ruleCount:0 也回执，
+  // 绝不把"没设"降级成"读不出"）。两条都是本模块引用的固定串，不收自由文本。
+  rulesHint: z.enum([RULES_HINT, RULES_EMPTY_HINT]).optional(),
   // 闭集：构造函数的固定"不可用"串，或会审回执容量的第二固定串（整份回执
   // 放不下此刻高峰快照时，now 置 null 并给具名原因）。
   rulesReason: z.enum([RULES_UNAVAILABLE_REASON, RULES_RECEIPT_CAPACITY_REASON]).optional(),

@@ -42,7 +42,7 @@ import { KNOWN_BACKENDS } from "../../src/registry.js";
 import { RUN_DISPATCH_INPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
 // 第 156 批修正一：laneRules 出口预校验的固定降级原因 + 208 批的规则指针句
 //（不在测试里抄第二份）。
-import { RULES_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
+import { RULES_EMPTY_HINT, RULES_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 
@@ -2308,6 +2308,48 @@ test("M264-run_dispatch: 注册表读失败时 laneFacts 与 laneRules 共用同
       assert.equal(typeof captured.facts.handle.laneProfiles(), "object", "兜底句柄带画像视图");
       assert.equal(res.structuredContent.laneFacts, "FACTS-FALLBACK");
       assert.equal(res.structuredContent.laneRules.ruleCount, 1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// 275 续修二收口：注册表没设个人设定（ownerRules/lanePolicy 两键缺席）→ 真实
+// buildLaneRules 给 ruleCount:0 + 空指针句——它必须原样过 run_dispatch 的回执
+// schema（rulesHint 是两固定话的闭集），绝不把"没设规则"降级成"读不出"、也绝不
+// 连累此刻高峰快照。
+test("275 收口二：没设 ownerRules → 回执 laneRules 带 ruleCount:0 + 空指针句，now 在场", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m92b-rules-empty-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
+    const fakeDispatch = async () => ({
+      accepted: true,
+      runId: "run_ok_rules_empty",
+      agentId: "x",
+      state: "pending",
+      providerSessionRouting: "not_used",
+      transcriptPath: "/secret/runs/run_ok_rules_empty.jsonl",
+    });
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: "/server/runs",
+      workspaceRoot: dir,
+      dispatchRunFn: fakeDispatch,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "do it", expectedWorkspaceRoot: dir } });
+      assert.notEqual(res.isError, true, `dispatch accepted: ${JSON.stringify(res.content?.map((b) => b.text ?? "").join(" "))}`);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.ok(parsed.laneRules, "laneRules 在回执里");
+      assert.equal(parsed.laneRules.ruleCount, 0, "没设规则=合法的空，ruleCount 是 0（不是 null）");
+      assert.equal(parsed.laneRules.rulesHint, RULES_EMPTY_HINT, "指针=空指针句（固定话闭集）");
+      assert.equal("rulesReason" in parsed.laneRules, false, "不带不可用原因");
+      assert.notEqual(parsed.laneRules.now, null, "此刻高峰快照不被连累");
     } finally {
       await client.close();
       await server.close();

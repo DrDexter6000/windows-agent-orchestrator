@@ -389,6 +389,24 @@ test("runOnboarding --endorse-worker: manualOverride 记在 caseId=车道 id 的
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// 275 续修二收口：暂停说明住私有注册表——注册表读不出时"谁被暂停"未知，
+// 人读输出如实点名（--json 的 panelSourceUnreadable 已带同一事实，不加新字段）。
+test("runOnboarding 预览：注册表读不出 → panelSourceUnreadable + 暂停未知一句（人读与 --json 同源）", async () => {
+  const dir = tempDir("panel-hold-unknown");
+  try {
+    const target = join(dir, "agents.json");
+    writeFileSync(target, "{ 这不是 JSON", "utf8");
+    const result = await runOnboarding({
+      lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: target,
+      reliabilitySummaryPath: join(dir, "summary.json"),
+    });
+    assert.equal(result.panelSourceUnreadable, true, "--json 面：panelSourceUnreadable=true（暂停未知）");
+    const text = renderHuman(result);
+    assert.match(text, /注册表读不出，暂停说明未知——名单里可能有暂停的车道/, "人读面点名暂停未知");
+    assert.match(text, /私有 registry 读取失败/, "原有来源标注仍在");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("runOnboarding: 车道表不可用 → error（不是空候选成功面）", async () => {
   const dir = tempDir("lanes-bad");
   try {

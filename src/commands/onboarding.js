@@ -469,8 +469,11 @@ function panelReadinessLines(r) {
     lines.push(`  注：同模型多键配置——${dup}——tier 按行计数时此类键会虚高候选数`);
   }
   // 私有 registry 存在但不可读 → 本块按车道表面展示 + 来源标注（不阻塞主流程）。
+  // 暂停说明（lanePolicy）住私有注册表——读不出就不知道谁被暂停，如实点名，
+  // 不把"未知"显示成"没有人暂停"（--json 使用方看 panelSourceUnreadable 同一事实）。
   if (r.panelSourceUnreadable) {
     lines.push("  注：私有 registry 读取失败——本块按车道表展示（已配置 worker 的真实状态请见 wao doctor）");
+    lines.push("  注：注册表读不出，暂停说明未知——名单里可能有暂停的车道");
   }
   // R10-B：已配置面指针行——"真实状态以它为准"，完整体检指向 wao doctor。
   if (r.panelFace === "configured" && r.panelConfiguredCount !== null) {

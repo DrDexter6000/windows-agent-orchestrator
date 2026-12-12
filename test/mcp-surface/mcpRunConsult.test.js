@@ -69,7 +69,7 @@ import { DRILLDOWN_TOOLS } from "../../src/application/runDrilldowns.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 import { buildConsultLabel } from "../../src/application/dispatchLabel.js";
-import { OWNER_RULES_CAP, RULES_HINT, RULES_RECEIPT_CAPACITY_REASON, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
+import { OWNER_RULES_CAP, RULES_EMPTY_HINT, RULES_HINT, RULES_RECEIPT_CAPACITY_REASON, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
 // ---- harness ----
 
@@ -267,6 +267,45 @@ test("MRC-A1: create mode fans out read-only per-seat runs and returns a capped 
 
       // 不进 drilldowns 目录（advisory 动作工具，非观察工具；0051 维持六工具闭集）。
       assert.equal("availableDrilldowns" in p, false, "回执不携带 availableDrilldowns");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 275 续修二收口：注册表没设个人设定（ownerRules/lanePolicy 两键缺席）→ 真实
+// buildLaneRules 给 ruleCount:0 + 空指针句——它必须原样过 run_consult 的回执
+// schema（rulesHint 是两固定话的闭集），绝不把"没设规则"降级成"读不出"、也绝不
+// 连累此刻高峰快照。
+test("MRC-A2: 没设 ownerRules → create 回执 laneRules 带 ruleCount:0 + 空指针句，now 在场", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-a2-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, ".wao", "runs", "consults");
+    writeTranscript(runDir, "run_consult_stub_seat_a", makeTranscript("run_consult_stub_seat_a", { finalText: "Q1: A\n" }));
+    const { server, client } = await buildConsultClient({ dir, registryPath, runDir, consultsDir });
+    try {
+      const { res, threw } = await callConsult(client, {
+        brief: BRIEF,
+        seats: ["seat_a"],
+        fields: { Q1: ["A"] },
+        expectedWorkspaceRoot: dir,
+        waitMs: 0,
+      });
+      assert.equal(threw, false, "create mode call succeeds");
+      assert.notEqual(res.isError, true, `create mode is not an error: ${errText(res)}`);
+      const p = res.structuredContent;
+      assert.equal(p.view, "receipt", "0051：create 成功 → 机械回执");
+      assert.ok(p.laneRules, "laneRules 在回执里");
+      assert.equal(p.laneRules.ruleCount, 0, "没设规则=合法的空，ruleCount 是 0（不是 null）");
+      assert.equal(p.laneRules.rulesHint, RULES_EMPTY_HINT, "指针=空指针句（固定话闭集）");
+      assert.equal("rulesReason" in p.laneRules, false, "不带不可用原因");
+      assert.notEqual(p.laneRules.now, null, "此刻高峰快照不被连累");
     } finally {
       await client.close();
       await server.close();

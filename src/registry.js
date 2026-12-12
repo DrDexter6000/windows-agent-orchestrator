@@ -8,9 +8,9 @@ import { isValidSessionReuseMode } from "./application/sessionReuse.js";
 import { isValidKimiHome, isValidServeWorkspaceDir } from "./envPolicy.js";
 // 车道表读取的单一实现在 dispatchResolution（core 同层；loadLanesConfig 作
 // registryFromDoc 的缺省读取——dispatchResolution 不 import registry，无环）。
-// laneAxes/validDispatchHold/dispatchHoldsByLane 同属车道表事实（core 同层）：
-// 句柄的车道视图与暂停映射都从这里取，不造第二份读法。
-import { loadLanesConfig, laneAxes, validDispatchHold, dispatchHoldsByLane, DISPATCH_HOLD_MAX_CHARS } from "./dispatchResolution.js";
+// laneAxes（四轴）与 validDispatchHold/DISPATCH_HOLD_MAX_CHARS（暂停原话形状）
+// 同属车道表事实（core 同层），从这里取，不造第二份读法。
+import { loadLanesConfig, laneAxes, validDispatchHold, DISPATCH_HOLD_MAX_CHARS } from "./dispatchResolution.js";
 // TD-318: JSON.parse 的 V8 报错自带源文本片段——registry 原文会随报错进
 // CLI/MCP 输出。安全解析只抛固定文案 + 行列号（validate/doctor 同一实现）；
 // unknownBackendGuidance 回显的 backend 值过控制字符转义（换行不能伪造一行）。
@@ -899,7 +899,7 @@ function personalFromDoc(doc, laneIds = null) {
     }
   }
   const lanePolicy = {};
-  if (doc.lanePolicy !== undefined && doc.lanePolicy !== null) {
+  if (doc.lanePolicy !== undefined) {
     if (!isPlainObjectValue(doc.lanePolicy)) {
       issues.push("lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={costTier, dispatchHold}），按未给处理");
     } else {
@@ -946,9 +946,9 @@ function personalUnreadable() {
  * 私有层个人设定的一次宽松读取（注册表合成失败时的降级路径用）：原文能解析就
  * 提取两键；读不出不抛，给上面的固定降级形。
  * @param {string} filePath 注册表路径
- * @returns {{ownerRules:(string[]|null), lanePolicy:object, observations?:string[]}}
+ * @returns {{ownerRules:(string[]|null), lanePolicy:object, issues:string[], infos:string[]}}
  */
-export function readPersonalLanePolicy(filePath) {
+function readPersonalLanePolicy(filePath) {
   try {
     const doc = safeJsonParse(readFileSync(filePath, "utf8"), "registry 文件");
     if (!isPlainObjectValue(doc)) return personalUnreadable();
@@ -1918,20 +1918,20 @@ function mergePersonalIntoTraits(base, personal) {
  * （registryFromDoc）与只读面在注册表合成失败时的"车道事实句柄"
  * （makeLaneFactsHandle）共用本函数——全仓只有这一份合成/读取算法。
  * 个人设定在挂接前由调用方提取好传入（`personalFromDoc` 的产物：lanePolicy 条目
- * 只带合法值）；暂停原话在挂接时一次逐行取值，composeLaneView 的行与
- * dispatchHolds() 的 id 级 Map 消费同一份逐行结果（按自有属性取，id 可能叫
- * constructor 这类名字）。表是否"可用"由读取面（dispatchHolds 的过滤）决定。
+ * 只带合法值）；暂停原话按 id 取成一张 Map，composeLaneView 的行与 dispatchHolds()
+ * 共用（按自有属性取，id 可能叫 constructor 这类名字）。表是否"可用"由读取面
+ * （dispatchHolds 的过滤）决定。
  * @private
  */
 function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) {
   const traitsReader = makeLaneTraitsReader(options);
   const lanePolicy = isPlainObjectValue(personal?.lanePolicy) ? personal.lanePolicy : null;
-  const holdRows = [];
+  // 暂停原话按 id 一份（自有属性取，id 可能叫 constructor 这类名字）：车道视图的
+  // 行与 dispatchHolds() 共用同一张 Map。
   const holdsById = new Map();
   for (const lane of (Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [])) {
     if (!lane || typeof lane.id !== "string") continue;
     const hold = lanePolicyEntryOf(lanePolicy, lane.id).dispatchHold ?? null;
-    holdRows.push(hold);
     if (hold !== null) holdsById.set(lane.id, hold);
   }
   // 暂停映射读取面（laneDispatchHold/onboarding/doctor/名册 join）只在车道表可用时
@@ -1954,7 +1954,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   };
   const laneViewOf = () => {
     if (laneViewCache === null) {
-      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdRows) };
+      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdsById) };
     }
     return laneViewCache;
   };
@@ -2023,7 +2023,7 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  *   - 行序恒=车道表声明序；
  *   - enabled=本机发生效覆盖（laneOverrides 有该键）；wiring=composeLaneEntry 的
  *     生效条目原文（未启用=null）；
- *   - dispatchHold=私有注册表 lanePolicy 的原话（只告知不拦截）；
+ *   - dispatchHold=私有注册表 lanePolicy 的原话，按 id 一份（只告知不拦截）；
  *   - traitsState：present（画像在场）/ absent（无该车道键）/ invalid（该条形状
  *     错误——invalidIds 或 issue 点名）/ unreadable（整文件读不出）——不用默认值
  *     冒充观察事实；
@@ -2032,21 +2032,19 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  * @param {object} traitsResult readLaneTraits 形状（读数/校验结果；ownerRules 与
  *   条目 costTier 已由句柄合成并上私有层取值）
  * @param {object} [overrides] laneOverrides 原文
- * @param {(string|null)[]} [holdRows] 已逐行取值的暂停原话（与"id 为字符串的车道
- *   条目"逐行对齐；attachLaneFacts 算好的那一份）。缺席（测试/嵌入缝，无注册表
- *   概念）=各行为 null。
+ * @param {Map<string,string>} [holdsById] 按车道的暂停原话（attachLaneFacts 与
+ *   dispatchHolds() 共用的同一张 Map）。缺席（测试/嵌入缝，无注册表概念）=各行为
+ *   null。
  * @returns {object[]} 每条车道一行
  */
-export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdRows = null) {
+export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null) {
   const laneList = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
   const traits = traitsResult && typeof traitsResult === "object" ? traitsResult : EMPTY_LANE_TRAITS;
   const overridesOf = isPlainObjectValue(overrides) ? overrides : {};
   const invalidIds = new Set(Array.isArray(traits.invalidIds) ? traits.invalidIds : []);
   const traitEntries = isPlainObjectValue(traits.traits) ? traits.traits : {};
   const traitsIssues = Array.isArray(traits.issues) ? traits.issues : [];
-  const holdsByRow = Array.isArray(holdRows) ? holdRows : [];
   const rows = [];
-  let rowIndex = 0;
   for (const lane of laneList) {
     if (!lane || typeof lane.id !== "string") continue;
     const id = lane.id;
@@ -2062,11 +2060,9 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdRows
     } else traitsState = "absent";
     const entry = hasTraits ? traitEntries[id] : null;
     const rating = entry === null ? null : ratingsState(entry, lane);
-    // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截。按行取本行
-    // 车道已取好的原话（重复 id 的两行同取该 id 的原话；id 级暂停映射
-    // `dispatchHolds()` 由 attachLaneFacts 的同一次逐行取值按 id 归并）。
-    const dispatchHold = holdsByRow[rowIndex] ?? null;
-    rowIndex += 1;
+    // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截；与
+    // dispatchHolds() 同一张按 id 的 Map（重复 id 的两行同取一份原话）。
+    const dispatchHold = holdsById?.get(id) ?? null;
     rows.push({
       id,
       lane,
