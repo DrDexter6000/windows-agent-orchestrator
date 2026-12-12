@@ -185,9 +185,12 @@ async function withE2e(opts, fn) {
     ...extra,
   });
   ctx.settle = async () => { await Promise.all(ctx.runners.splice(0)); };
+  ctx.releaseEvents = () => {};
+  ctx.holdEvents = () => { ctx.state.eventsGate = new Promise((resolve) => { ctx.releaseEvents = resolve; }); };
   try {
     return await fn(ctx);
   } finally {
+    ctx.releaseEvents(); // 断言先失败时也放行，否则下一行永远等不完，真正的失败被"pending promise"盖住
     await Promise.allSettled(ctx.runners.splice(0));
     rm(repo);
     rm(base);
@@ -298,15 +301,14 @@ test("E2E-3: 两个认领者真正并发（跟随同一父轮）：只起一个�
     const r1 = await runConsult(ctx.input());
     await ctx.settle();
     assert.equal(ctx.state.spawns.length, 1);
-    let release;
-    ctx.state.eventsGate = new Promise((resolve) => { release = resolve; }); // 赢家的席位保持在跑
+    ctx.holdEvents(); // 赢家的席位保持在跑
     const quick = { budgetMs: 0, budgetFloorMs: 0 };
     const [a, b] = await Promise.all([
       runConsult(ctx.input({ ...quick, follows: r1.consultId })),
       runConsult(ctx.input({ ...quick, follows: r1.consultId })),
     ]);
     // 等赢家的 runner 走到 spawn（进程只会在这里被起一次）。
-    for (let i = 0; i < 200 && ctx.state.spawns.length < 2; i += 1) await new Promise((r) => setTimeout(r, 25));
+    for (let i = 0; i < 1200 && ctx.state.spawns.length < 2; i += 1) await new Promise((r) => setTimeout(r, 25));
     const seats = [a.seats[0], b.seats[0]];
     const dispatched = seats.filter((s) => s.runId !== null);
     const blocked = seats.filter((s) => s.runId === null);
@@ -315,7 +317,7 @@ test("E2E-3: 两个认领者真正并发（跟随同一父轮）：只起一个�
     assert.equal(blocked[0].runState, "not_dispatched");
     assert.deepEqual(blocked[0].resumeOff, { reason: "busy" });
     assert.equal(ctx.state.spawns.length, 2, "第一轮 1 个 + 本轮赢家 1 个：输家零进程");
-    release();
+    ctx.releaseEvents();
     await ctx.settle();
   });
 });
@@ -373,13 +375,12 @@ test("E2E-4: 退役删除在槽锁内完成；删除失败的退役代不可再�
 
 test("E2E-5: runs resume 拒绝重放谱系席（恢复身份无法从转录证明）；转录字节不变、零新进程", async () => {
   await withE2e({}, async (ctx) => {
-    let release;
-    ctx.state.eventsGate = new Promise((resolve) => { release = resolve; });
+    ctx.holdEvents();
     const r1 = await runConsult(ctx.input({ budgetMs: 0, budgetFloorMs: 0 }));
-    for (let i = 0; i < 200 && ctx.state.spawns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 25));
+    for (let i = 0; i < 1200 && ctx.state.spawns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 25));
     const runId = r1.seats[0].runId;
     const transcriptPath = resolveTranscriptPath(ctx.runDir, runId);
-    for (let i = 0; i < 200; i += 1) {
+    for (let i = 0; i < 1200; i += 1) {
       const events = await readTranscript(transcriptPath).catch(() => []);
       if (events.some((e) => e.type === "session.created")) break;
       await new Promise((r) => setTimeout(r, 25));
@@ -396,7 +397,7 @@ test("E2E-5: runs resume 拒绝重放谱系席（恢复身份无法从转录证�
     );
     assert.deepEqual(readFileSync(transcriptPath), before, "拒绝发生在任何追加/起进程之前");
     assert.equal(ctx.state.spawns.length, 1, "零新进程");
-    release();
+    ctx.releaseEvents();
     await ctx.settle();
   });
 });

@@ -1475,8 +1475,8 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   assert.match(en, /^Project shop-api has 3 unresolved failed tasks in WAO\./);
   assert.match(zh, /^项目 shop-api 在 WAO 里有 3 件失败的任务还没收尾。/);
   for (const text of [en, zh]) {
-    assert.match(text, /lead_preflight/, "how to close has one home: the Lead's own preflight line");
-    assert.doesNotMatch(text, /lineage-close/);
+    assert.match(text, /wao runs lineage-close/, "it names the way out, and what must stay open");
+    assert.match(text, /waiting for a decision|等裁决的先别关/);
   }
   assert.deepEqual(en.split("\n\n")[1].split("\n"), [
     "The titles are only labels:", "1. run_a · Fix login timeout", "2. run_b1, run_b2 · hid den", "3. run_c",

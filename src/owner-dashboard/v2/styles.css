@@ -944,6 +944,10 @@ button.row:hover { background: var(--accent-soft); }
 }
 
 .seg-btn[aria-pressed="true"] { color: var(--accent); }
+/* Narrow: three cells share the width and the longest label ("03 Deliverable") must stay on one line at 320px. */
+@media (max-width: 440px) {
+  .seg-btn { font-size: 11px; letter-spacing: 0.04em; white-space: nowrap; }
+}
 
 /* The tab body fills at least what the column has below the two sticky bars (Owner 240): a filtered Activity list
    of two messages must still be scrollable to the tab bar's pinned place instead of clamping the column to 0.
