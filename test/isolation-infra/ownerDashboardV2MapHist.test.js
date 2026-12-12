@@ -1762,7 +1762,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273)
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "lead_preflight"]); // Worker: the Owner's own title for the lanes section (240b); lead_preflight: the copy prompt speaks to the Lead (273)
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {
@@ -1939,8 +1939,8 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
   const enText = views.openFailuresQuote(histVm.copyList, "en");
   const zhText = views.openFailuresQuote(histVm.copyList, "zh");
   assert.notEqual(enText, zhText, "the text follows the interface's language");
-  assert.ok(enText.startsWith("Project idle-api has 2 failed tasks in WAO that are unresolved."), "the server's count is in the sentence");
-  const lines = enText.split("\n\n")[1].split("\n");
+  assert.ok(enText.startsWith("Project idle-api has 2 unresolved failed tasks in WAO."), "the server's count is in the sentence");
+  const lines = enText.split("\n\n")[1].split("\n").slice(1);
   assert.equal(lines.length, 2, "one line per failure (not per run)");
   assert.match(lines[0], /^1\. run_ln1, run_ln2 · Old broken job, round 2$/, "every run of the failed task, then its newest title");
   assert.equal(lines[1], "2. run_fresh_fail · Fresh broken job");
@@ -1959,11 +1959,11 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
 
   // The drawn History page: the button rides on the count line; a click hands the app that one list.
   const { root, actions } = pageOf(histVm);
-  const button = find(root, (node) => node.getAttribute("data-fk") === "copy-lead:hist")[0];
+  const button = find(root, (node) => node.getAttribute("data-fk") === "copy-lead:hist:idle-api")[0];
   assert.ok(button, "the count line carries the copy button");
   assert.equal(byClass(button, "copy-word")[0].textContent, "Copy for the Lead");
   button.click();
-  assert.deepEqual(actions.calls.pop(), ["copyOpenFailures", "hist", mapQuote], "the same action and the same quote as the map");
+  assert.deepEqual(actions.calls.pop(), ["copyOpenFailures", "hist:idle-api", mapQuote], "the same action and the same quote as the map");
   // The map's drawn button hands over the same quote.
   const mapRoot = region();
   const mapActions = recorder();
@@ -1973,21 +1973,24 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
 
   // A successful copy says so; a refused one draws the WHOLE text under the line and selects it.
   const copied = region();
-  renderWorkersPage(copied, histVm, "en", recorder(), null, { key: "hist", result: "ok", text: enText });
+  renderWorkersPage(copied, histVm, "en", recorder(), null, { key: "hist:idle-api", result: "ok" });
   assert.equal(byClass(copied, "copy-word")[0].textContent, "Copied");
   assert.ok(byClass(copied, "copy-lead-btn")[0].className.split(" ").includes("copied"), "the short word stays visible on a narrow screen");
   assert.equal(byClass(copied, "copy-lead-btn")[0].getAttribute("aria-label"), "Copied");
   assert.equal(byClass(copied, "copy-fail").length, 0);
   const refused = region();
-  renderWorkersPage(refused, histVm, "en", recorder(), null, { key: "hist", result: "fail", text: enText });
+  renderWorkersPage(refused, histVm, "en", recorder(), null, { key: "hist:idle-api", result: "fail" });
   const fallback = byClass(refused, "copy-fail")[0];
   assert.ok(fallback, "never a silent failure");
   assert.match(fallback.textContent, /Ctrl\+C/);
   const ref = byClass(fallback, "copy-ref")[0];
   assert.equal(ref.textContent, enText, "the full text, not a summary");
-  assert.equal(ref.getAttribute("data-ref"), "copy-lead:hist");
+  assert.equal(ref.getAttribute("data-ref"), "copy-lead:hist:idle-api");
+  const inZh = region();
+  renderWorkersPage(inZh, histVm, "zh", recorder(), null, { key: "hist:idle-api", result: "fail" });
+  assert.equal(byClass(inZh, "copy-ref")[0].textContent, zhText, "written from the list and language of now, never a kept text");
   fakeSelection.removeAllRanges();
-  assert.equal(selectRefText(refused, "copy-lead:hist"), true);
+  assert.equal(selectRefText(refused, "copy-lead:hist:idle-api"), true);
   assert.equal(fakeSelection.anchorNode, ref, "the text is selected (Ctrl+C is all that is left)");
   assert.equal(fakeSelection.isCollapsed, false);
 });

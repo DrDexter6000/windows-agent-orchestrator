@@ -189,7 +189,8 @@ function startingNode(starting, lang, actions) {
  */
 function matchedNode(vm, lang, actions, copy) {
   if (!hasFilters(vm.view)) return null;
-  const listCopy = vm.copyList === null || vm.copyList === undefined ? null : vm.copyList;
+  const listCopy = vm.copyList ?? null;
+  const key = `hist:${vm.view.project}`;
   return h(
     "div",
     { class: "wk-copyline" },
@@ -197,9 +198,9 @@ function matchedNode(vm, lang, actions, copy) {
       "div",
       { class: "wk-matched-row" },
       h("p", { class: "note wk-matched", text: t(lang, "wk.matched", { n: vm.matched, total: vm.total }) }),
-      listCopy === null ? null : copyLeadButton("hist", listCopy, lang, actions, copy),
+      listCopy === null ? null : copyLeadButton(key, listCopy, lang, actions, copy),
     ),
-    listCopy === null ? null : copyLeadFallback("hist", copy, lang),
+    listCopy === null ? null : copyLeadFallback(key, listCopy, lang, copy),
   );
 }
 

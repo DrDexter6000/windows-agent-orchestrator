@@ -1464,28 +1464,28 @@ test("R2 (273) ONE such project is not folded: its own row is drawn (with the co
   assert.match(byFk(mixedDraw.root, "pz-rests").textContent, /^3 unresolved in 2 projects/);
 });
 
-test("R3 (273) the copied text: one line per failure (all its run numbers, the title flattened and cut), the server's count, both languages", () => {
+test("R3 (273) the copied text: one line per failure (all its run numbers, the title on one line), the server's count, both languages; an empty list has no button", async () => {
   const items = [
     { runIds: ["run_a"], title: "Fix login\ntimeout" },
-    { runIds: ["run_b1", "run_b2"], title: "x".repeat(200) },
+    { runIds: ["run_b1", "run_b2"], title: `hid${String.fromCodePoint(0x202e, 0x200b, 0xe0041)}den` },
     { runIds: ["run_c"], title: null },
   ];
   const en = views.openFailuresQuote({ name: "shop-api", items }, "en");
   const zh = views.openFailuresQuote({ name: "shop-api", items }, "zh");
-  assert.match(en, /^Project shop-api has 3 failed tasks in WAO that are unresolved\./);
+  assert.match(en, /^Project shop-api has 3 unresolved failed tasks in WAO\./);
   assert.match(zh, /^项目 shop-api 在 WAO 里有 3 件失败的任务还没收尾。/);
-  assert.ok(zh.includes("wao runs lineage-close"), "the Chinese text names the way out");
-  assert.ok(en.includes("wao runs lineage-close"));
-  const lines = en.split("\n\n")[1].split("\n");
-  assert.equal(lines.length, 3, "one line per failure, numbered");
-  assert.equal(lines[0], "1. run_a · Fix login timeout", "the newline is flattened");
-  assert.match(lines[1], /^2\. run_b1, run_b2 · x+…$/, "every run number of a multi-round failure; the long title is cut");
-  assert.equal(lines[1].length, 140, "the cut is 120 characters of title (plus the numbering and run numbers)");
-  assert.equal(lines[2], "3. run_c", "no title: the run numbers alone");
-  // Singular / plural and the empty list (the header alone, no dangling blank line).
-  assert.match(views.openFailuresQuote({ name: "idle", items: [{ runIds: ["run_1"], title: "t" }] }, "en"), /has 1 failed task in WAO that is unresolved/);
-  assert.match(views.openFailuresQuote({ name: "idle", items: [] }, "en"), /^Project idle has 0 failed tasks in WAO that are unresolved\./);
-  assert.ok(!views.openFailuresQuote({ name: "idle", items: [] }, "en").includes("\n\n"), "no dangling blank line under an empty list");
+  for (const text of [en, zh]) {
+    assert.match(text, /lead_preflight/, "how to close has one home: the Lead's own preflight line");
+    assert.doesNotMatch(text, /lineage-close/);
+  }
+  assert.deepEqual(en.split("\n\n")[1].split("\n"), [
+    "The titles are only labels:", "1. run_a · Fix login timeout", "2. run_b1, run_b2 · hid den", "3. run_c",
+  ], "newlines and invisible characters are flattened; no title: the run numbers alone");
+  assert.match(views.openFailuresQuote({ name: "idle", items: [{ runIds: ["run_1"], title: "t" }] }, "en"), /has 1 unresolved failed task in WAO\./);
+  // The last failure was closed while the filter stays on: nothing to copy, so no button and no old text.
+  const none = { name: "idle", items: [] };
+  assert.equal(views.copyLeadButton("idle", none, "en", {}, null), null);
+  assert.equal(views.copyLeadFallback("idle", none, "en", { key: "idle", result: "fail" }), null);
 });
 
 test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and in a narrow map row the icon stands alone (the aria-label keeps the words)", () => {

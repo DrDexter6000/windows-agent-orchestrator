@@ -280,15 +280,10 @@ const QUOTE_KEYS = Object.freeze({
 
 // ===== batch 273: one project's whole unresolved list, copied for the Lead =====
 
-/** The longest title a copied line carries (the run numbers are never cut). */
-const COPY_TITLE_MAX = 120;
-
-/** One title on one line, at most COPY_TITLE_MAX characters; null when the row carries none. */
+/** One title on one line: control, format (invisible) and space characters collapse to a space; null when nothing is left. */
 function copyTitle(title) {
-  if (typeof title !== "string") return null;
-  const flat = title.replace(/\s+/g, " ").trim();
-  if (flat === "") return null;
-  return flat.length <= COPY_TITLE_MAX ? flat : `${flat.slice(0, COPY_TITLE_MAX - 1)}…`;
+  const flat = typeof title === "string" ? title.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim() : "";
+  return flat === "" ? null : flat;
 }
 
 /**
@@ -299,14 +294,8 @@ function copyTitle(title) {
  * @param {{name: string, items: Array<{runIds: string[], title: string|null}>}} quote
  */
 export function openFailuresQuote({ name, items }, lang) {
-  const list = Array.isArray(items) ? items : [];
-  const header = tn(lang, "copy.open", list.length, { name });
-  const lines = list.map((item, index) => {
-    const ids = (Array.isArray(item.runIds) ? item.runIds : []).join(", ");
-    const title = copyTitle(item.title);
-    return `${index + 1}. ${title === null ? ids : `${ids} · ${title}`}`;
-  });
-  return lines.length === 0 ? header : `${header}\n\n${lines.join("\n")}`;
+  const lines = items.map(({ runIds, title }, index) => `${index + 1}. ${[runIds.join(", "), copyTitle(title)].filter(Boolean).join(" · ")}`);
+  return `${tn(lang, "copy.open", items.length, { name })}\n\n${t(lang, "copy.titles")}\n${lines.join("\n")}`;
 }
 
 /**
@@ -314,8 +303,8 @@ export function openFailuresQuote({ name, items }, lang) {
  * stylesheet hides its word and the icon alone stands — the aria-label always carries the words.
  */
 export function copyLeadButton(key, quote, lang, actions, copy) {
-  const result = copy !== null && copy !== undefined && copy.key === key ? copy.result : null;
-  const copied = result === "ok";
+  if (quote.items.length === 0) return null; // the last one was just closed while this filter is still on
+  const copied = copy?.key === key && copy.result === "ok";
   return h(
     "button",
     {
@@ -330,14 +319,14 @@ export function copyLeadButton(key, quote, lang, actions, copy) {
   );
 }
 
-/** The whole text of a refused copy, under its button (the app selects it); null when nothing was refused. */
-export function copyLeadFallback(key, copy, lang) {
-  if (copy === null || copy === undefined || copy.key !== key || copy.result !== "fail") return null;
+/** The whole text of a refused copy, under its button (the app selects it) — written from the list as it is now. */
+export function copyLeadFallback(key, quote, lang, copy) {
+  if (copy?.key !== key || copy.result !== "fail" || quote.items.length === 0) return null;
   return h(
     "div",
     { class: "copy-fail", role: "status" },
     h("span", { text: t(lang, "copy.failed") }),
-    h("code", { class: "ref copy-ref mono", "data-ref": `copy-lead:${key}`, text: copy.text }),
+    h("code", { class: "ref copy-ref mono", "data-ref": `copy-lead:${key}`, text: openFailuresQuote(quote, lang) }),
   );
 }
 
@@ -1177,6 +1166,7 @@ function panoProjectNode(project, index, lang, ui, actions) {
  * that copies this project's whole list. The row and its copy refusal text stack (no button inside a button).
  */
 function panoRestProjectNode(project, lang, actions, copy) {
+  const quote = { name: project.name, items: project.failures };
   return h(
     "div",
     { class: "pz-rest-item" },
@@ -1189,9 +1179,9 @@ function panoRestProjectNode(project, lang, actions, copy) {
         h("b", { text: project.name }),
         h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
       ),
-      copyLeadButton(project.key, { name: project.name, items: project.failures }, lang, actions, copy),
+      copyLeadButton(project.key, quote, lang, actions, copy),
     ),
-    copyLeadFallback(project.key, copy, lang),
+    copyLeadFallback(project.key, quote, lang, copy),
   );
 }
 
@@ -1213,7 +1203,7 @@ function panoRestNode(projects, lang, ui, actions) {
     h(
       "button",
       { type: "button", class: "pz-rests-h", "aria-expanded": open ? "true" : "false", "data-fk": "pz-rests", on: { click: () => actions.togglePanoRest(open) } },
-      h("span", { class: "pz-rests-txt", text: tn(lang, "pz.rests", projects.length, { m: unresolved }) }),
+      h("span", { class: "pz-rests-txt", text: t(lang, "pz.rests", { n: projects.length, m: unresolved }) }),
       chevron(open),
     ),
     open ? h("div", { class: "pz-rests-rows" }, projects.map((project) => panoRestProjectNode(project, lang, actions, copy))) : null,

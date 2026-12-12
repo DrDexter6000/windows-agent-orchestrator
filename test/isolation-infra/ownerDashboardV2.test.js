@@ -2533,13 +2533,13 @@ test("G15b (273) the map's fold line and the copy buttons are wired: the fold st
   assert.doesNotMatch(freshUi, /pzRestOpen/, "not part of the ui a page switch resets: the fold survives the switch");
   assert.doesNotMatch(app, /(?:writeStored|readStored)[^;\n]*pzRestOpen|pzRestOpen[^;\n]*(?:writeStored|readStored)/, "not persisted: a refresh comes back folded");
   // The ONE copy action: the ONE quote, the clipboard, then "Copied" or the whole text selected under the button.
-  assert.match(app, /async copyOpenFailures\(key, quote\) \{\s*const text = openFailuresQuote\(quote, state\.lang\);[\s\S]*?await navigator\.clipboard\.writeText\(text\);[\s\S]*?state\.ui = \{ \.\.\.state\.ui, copy: \{ key, result: copied \? "ok" : "fail", text \} \};[\s\S]*?if \(copied\) copiedForAWhile\(\);[\s\S]*?if \(!copied\) selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
+  assert.match(app, /async copyOpenFailures\(key, quote\) \{[\s\S]*?writeText\(openFailuresQuote\(quote, state\.lang\)\);[\s\S]*?copy: \{ key, result \} \};[\s\S]*?copiedForAWhile\(\);\s*else selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
   // History is drawn with the same result (its count line says Copied, or shows the refused text).
   assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy\)/);
   // The text comes from the ONE pure function; both surfaces call the ONE action.
   assert.match(codeOf("views.js"), /export function openFailuresQuote\(/);
   assert.match(codeOf("views.js"), /actions\.copyOpenFailures\(key, quote\)/);
-  assert.match(codeOf("workersview.js"), /copyLeadButton\("hist", listCopy, lang, actions, copy\)/);
+  assert.match(codeOf("workersview.js"), /copyLeadButton\(key, listCopy, lang, actions, copy\)/);
 });
 
 test("G16 (145a) the legacy UI is gone from the tree: src/owner-dashboard holds only v2/, so the v2 guard reads the only client there is", () => {

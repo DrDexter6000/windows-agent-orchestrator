@@ -456,18 +456,16 @@ async function boot() {
      * it — never a silent failure.
      */
     async copyOpenFailures(key, quote) {
-      const text = openFailuresQuote(quote, state.lang);
-      let copied = false;
+      let result = "ok";
       try {
-        await navigator.clipboard.writeText(text);
-        copied = true;
+        await navigator.clipboard.writeText(openFailuresQuote(quote, state.lang));
       } catch {
-        copied = false;
+        result = "fail";
       }
-      state.ui = { ...state.ui, copy: { key, result: copied ? "ok" : "fail", text } };
+      state.ui = { ...state.ui, copy: { key, result } };
       render();
-      if (copied) copiedForAWhile();
-      if (!copied) selectRefText(mainEl, `copy-lead:${key}`);
+      if (result === "ok") copiedForAWhile();
+      else selectRefText(mainEl, `copy-lead:${key}`);
     },
     toggleCardFold(foldKey) {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
