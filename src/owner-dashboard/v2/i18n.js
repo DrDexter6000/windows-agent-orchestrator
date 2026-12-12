@@ -612,7 +612,7 @@ const ZH = {
 
   "state.loading": "载入中…",
   "state.unavailable": "暂时没有数据：看板还读不到运行记录。",
-  "state.unauthorized": "看板服务没有应答这个页面。刷新一次；还不行就在这台电脑的终端运行 wao dashboard 重新启动。",
+  "state.unauthorized": "看板服务没有应答这个页面。刷新一次；还不行就在这台电脑的终端运行 wao dashboard restart。",
   "state.network": "连不上看板服务。",
   "state.server": "看板服务返回了无法使用的内容。",
 

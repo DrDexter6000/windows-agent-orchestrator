@@ -62,7 +62,6 @@ function makeWorld(overrides = {}) {
     spawned: [],
     published: 0,
     resultsRemoved: 0,
-    failWriteLastPort: false,
     // 发布记录 = 最近一次成功发布的端口（第 272 批：没有口令指纹）。
     record: null,
     lastPort: null, // 兼容旧断言：writeLastPortRecord 时同步写一份端口（= record.port）
@@ -139,7 +138,6 @@ function makeWorld(overrides = {}) {
     },
     readLastPortRecord: async () => (w.record === null ? null : { ...w.record }),
     writeLastPortRecord: async (dir, record) => {
-      if (w.failWriteLastPort) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
       w.record = { ...record };
       w.lastPort = record.port;
     },

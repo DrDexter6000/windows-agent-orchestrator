@@ -437,13 +437,6 @@ function assertStrictKeys(sp, allowed) {
   }
 }
 
-function parseBoundedInt(raw, min, max) {
-  if (!/^-?\d+$/.test(raw)) throw new BadRequest();
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) throw new BadRequest();
-  return n;
-}
-
 // ===== Batch 140c: Overview / Workers / Attention — DTO whitelists =====
 //
 // The snapshot is already path-free (ownerReadModel), but the DTOs still pick

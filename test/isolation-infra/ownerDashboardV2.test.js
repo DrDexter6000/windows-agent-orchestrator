@@ -2114,10 +2114,8 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   // Batch 143b: the stylesheet's motion credit names the motion-prompt library once, in a comment (the
   // design requires the attribution). It is the ONLY external URL a /v2 file may contain.
   const MOTION_CREDIT = "https://showheyohtaki.github.io/motion-prompt/";
-  // 第 272 批：the connection-problem message may name THIS computer's dashboard address; it is not external.
-  const LOOPBACK = "http://127.0.0.1:<port>/v2/";
   for (const name of V2_FILES) {
-    const source = readV2(name).split(MOTION_CREDIT).join("").split(LOOPBACK).join("");
+    const source = readV2(name).split(MOTION_CREDIT).join("");
     assert.doesNotMatch(source, /https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `${name}: no external URL`);
   }
   assert.equal(readV2("styles.css").split(MOTION_CREDIT).length - 1, 1, "the credit URL appears once (a comment) in the stylesheet");
@@ -2539,6 +2537,7 @@ test("G17 the page switch is wired end to end: a tab writes the whole state (the
   assert.match(app, /remember\(baseState\(\)\)/, "the page being left is remembered");
   assert.match(app, /\["page", "project", "run", "lane", "type", "status", "health", "q"\][\s\S]{0,120}\.some/, "landing elsewhere counts as a change");
   assert.match(app, /if \(pageChanged \|\| projectChanged\) state\.ui = freshUi\(\)/, "a page or filter change starts a fresh selection");
+  assert.match(app, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/, "the band's unresolved count opens History on that project's filter");
   assert.doesNotMatch(app, /landing|focusSection|data-section-title/, "no Need-you landing is left in the app");
   assert.doesNotMatch(codeOf("views.js"), /focusSection|data-section-title|navigate\("now", null/, "nor in the views");
 });

@@ -2745,7 +2745,7 @@ test("G1 CSP: the /v2 files get the base policy plus ONE source — blob: in img
     assert.ok(!/unsafe-inline|unsafe-eval|\*|https?:|data:[^ ;]*script/.test(csp), url);
     assert.ok(!/script-src|style-src|connect-src|font-src|frame-src|media-src/.test(csp), `${url}: no further source list`);
   }
-  // Not relaxed: the redirect, the retired assets (404), the data routes (JSON and 401), the health route.
+  // Not relaxed: the redirect, the retired assets (404), the data routes, the health route.
   for (const [url, headers] of [["/", {}], ["/app.js", {}], ["/styles.css", {}], ["/nothing", {}], ["/health", {}], ["/api/overview", {}], ["/api/workers", {}], ["/api/attention", {}], ["/api/worker?runId=run_1", {}]]) {
     const csp = (await drive(s.handler, { url, headers })).headers["content-security-policy"];
     assert.equal(csp, legacy, `${url} keeps the base policy`);

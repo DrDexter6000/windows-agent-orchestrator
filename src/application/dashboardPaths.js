@@ -16,7 +16,7 @@
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
-//   - 同一账户的其他登录会话、管理员与 SYSTEM 不防（威胁模型只防别的 Windows 账户）。
+//   - 状态目录只防别的 Windows 账户改写；同一账户的其他登录会话、管理员与 SYSTEM 不防。
 //
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；本模块纯路径算术，
 // 只有 normalizeRunDir 的 realpath 触文件系统（存在性即校验）。

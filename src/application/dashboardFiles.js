@@ -50,7 +50,6 @@ export const DASHBOARD_RESULT_REASONS = Object.freeze([
 
 const HEX16_RE = /^[0-9a-f]{16}$/;
 const NONCE_RE = /^[0-9a-f]{32}$/;
-const TREE_RE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 
 const isPort = (v) => Number.isInteger(v) && v >= 1 && v <= 65535;
 const isBuild = (v) => v !== null && typeof v === "object"
