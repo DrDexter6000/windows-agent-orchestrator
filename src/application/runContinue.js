@@ -76,8 +76,8 @@ import { proveWorkspaceRoot } from "./workspaceBinding.js";
 // 记录的基点把同一路径的克隆对准/重建——用共享的克隆原语，不另写一套。
 import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity } from "../isolation.js";
 import { ensureCloneRootDirectory, ensurePrivateClone, provePrivateClone } from "./privateClone.js";
-import { readRegistry, modelPolicyEqual, EMPTY_LANES_DOC } from "../registry.js";
-import { loadLanesConfig, resolveDispatchTarget, listRoleLibrary } from "../dispatchResolution.js";
+import { requireRegistryHandle, lanesMergeSpecOf, modelPolicyEqual } from "../registry.js";
+import { resolveDispatchTarget, listRoleLibrary } from "../dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 import { CredentialMissingError, CONTINUABLE_OFF_REASONS } from "./runDispatch.js";
@@ -1033,7 +1033,9 @@ async function ensureReadOnlyLineageTree(tree, { createFn } = {}) {
  *   continuation_scope_incomplete listing). The cumulative-scope check (11b)
  *   still runs on the effective contract either way.
  * @param {string} input.runDir — runs/ directory (host-owned)
- * @param {string} input.registryPath — path to agents.json
+ * @param {string} input.registryPath — path to agents.json（子 runner argv 的 --registry）
+ * @param {object} input.registry — 入口合成的注册表句柄（一次请求一个；必给）
+ * @param {Error} [input.registryError] — 入口那次读取失败时的原错误（同一位置重放）
  * @param {string} input.authorizedWorkspaceRoot — MCP workspace binding (canonical git root)
  * @param {Function} [input.spawnFn] — injectable spawn (tests)
  * @param {Function} [input.launchRunnerFn] — injectable runner-launch module (tests; default launchRunner)
@@ -1080,10 +1082,11 @@ export async function preflightContinue({
   // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝（缺省 openRunnerStderrFd；
   // 测试注入"打开失败"形状）。返回值作为 spawn stdio[2] 的 fd。
   openRunnerStderrFn,
-  // 续修读取的车道表（缺席=本安装 config/lanes.json；null 只留给对象
-  // 注入测试缝的"无车道表"）。drift 比对用的 agent 是合成后的生效条目；表不可用
-  // 即抛 lanes_merge_unavailable（不回退私有旧值）。
-  lanesMergeDoc,
+  // 本次请求的注册表句柄 + 入口那次读取的失败结果（二选一必在）：续修的 drift
+  // 比对、角色重建与谱系重解析都用这个句柄的生效条目；服务自身不读盘、不重建。
+  // 表不可用即在入口那次读取处以 lanes_merge_unavailable 拒绝（不回退私有旧值）。
+  registry,
+  registryError,
   // 第 165 批：run_correct 的只读预检——父运行还没停，视为马上到终态。
   treatParentTerminal = false,
   // 第 265 批：只有 run_correct 的先停再续在停止之后显式传 true，才对只读父运行的
@@ -1470,16 +1473,15 @@ export async function preflightContinue({
   // 9. Backend must support provider session reuse (capability gate, mirror
   //    RunManager.start). No runtime-name branching — the injected backendFor
   //    decides from the declared capability.
-  // b158a：生效视图（lanesMergeDoc 启用时四轴按车道表合并——私有去四轴后
-  // 续修的 drift 比对仍取到完整身份）。
-  const requestLanesDoc = lanesMergeDoc === undefined ? loadLanesConfig() : lanesMergeDoc;
-  const registry = await readRegistry(resolve(registryPath), requestLanesDoc);
+  // b158a：生效视图（句柄的四轴按车道表合成——私有去四轴后续修的 drift 比对仍
+  // 取到完整身份）。句柄由入口合成一次：本层只重放那次读取的失败，不重读文件。
+  const requestRegistry = requireRegistryHandle({ registry, error: registryError });
   // 0045 W4d（R5 §1.3）：重键前父档案的 envelope agentId=席位名（注册表已车道键化）——
   // getAgent 的 Unknown 信号转具名拒绝（固定文案指路重派，不裸抛；mock 注册表同
   // resume 侧一致以 getAgent 为准）。
   let agent;
   try {
-    agent = registry.getAgent(agentId);
+    agent = requestRegistry.getAgent(agentId);
   } catch (e) {
     if (String(e?.message ?? "").includes("Unknown agent")) {
       return refuse("legacy_dispatch_continuable_unsupported", {
@@ -1519,16 +1521,12 @@ export async function preflightContinue({
   // a rewired lanes.json / registry (or a lane that no longer resolves to the
   // same wiring seat) is `worker_configuration_changed`, not a doomed child.
   if (lineageLaneRole) {
-    const registryAgents = Object.fromEntries(
-      (typeof registry.listAgents === "function" ? registry.listAgents() : []).map((a) => [a.id, a]),
-    );
     const resolution = resolveDispatchTarget({
+      handle: requestRegistry,
       lane: lineageLaneRole.laneId,
       role: lineageLaneRole.roleId,
-      // b158a 修复一：谱系重解析用本次请求的同一份表（合并启用时即传入的
-      // lanesMergeDoc；停用时沿用既有读法），不再单独读一次。
-      lanesDoc: requestLanesDoc ?? EMPTY_LANES_DOC,
-      registryAgents,
+      // b158a 修复一：谱系重解析用本次请求的同一个句柄（车道表随句柄来，一次
+      // 请求一份），不再单独读一次。
       roleLibrary: listRoleLibrary(),
     });
     if (resolution.kind === "error"
@@ -1705,7 +1703,7 @@ export async function preflightContinue({
     // b158a 修复一：续修的配对判定显式交给子 runner（同一份表的哈希——runner
     // 读到不同版本即 lanes_changed_since_dispatch，不用新表起跑）。
     "--lanes-merge",
-    requestLanesDoc === null ? "off" : `sha256:${requestLanesDoc.sha256}`,
+    lanesMergeSpecOf(requestRegistry),
     "--poll-interval", String(effectivePollInterval),
     "--cwd", authorizedWorkspaceRoot,
     "--isolate",
@@ -1815,7 +1813,9 @@ export async function preflightContinue({
       // 第 265 批：只读续接计划（执行树记录 + 不打包交付）。
       readOnlyContinuation,
       readOnlyTree,
-      requestLanesDoc,
+      // 同一份注册表句柄（含车道表）交给变更段——子 runner argv 的 --lanes-merge
+      // 取自它，不重读、不重建。
+      requestRegistry,
       lineageLaneRole,
       lineageIdentity,
       backend,
@@ -1866,7 +1866,7 @@ async function performContinue({
     baseCommit,
     deliveryCommit,
     publicDelivery,
-    requestLanesDoc,
+    requestRegistry,
     lineageLaneRole,
     lineageIdentity,
     backend,

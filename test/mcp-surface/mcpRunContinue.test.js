@@ -133,6 +133,13 @@ test("b158a 修复二 run_continue 认证门：去四轴放行；保留旧 effor
         certGateOverride: true,
         // 第 160 批：任何路径的注册表都与本次请求的车道表合成（配对注入缝已删除）。
         loadLanesConfigFn: () => { lanesLoads += 1; return lanesDoc; },
+        // 第 266 批：入口合成注册表句柄（本次请求一个）——桩记下它收到的那份车道表，
+        // 服务的注入形状从"车道表"换成"句柄"，断言语义不变。
+        readRegistryFn: async (_path, lanes) => ({
+          lanesDoc: lanes,
+          getAgent: () => ({ backend: "codex", cwd: dir, model: { id: "gpt-6.1-sol" } }),
+          listAgents: () => [],
+        }),
         getRunStatusFn: async () => ({ agentId: "coder_hq" }),
         continueRunFn: async (input) => { calls.push(input); return successResult(input); },
       });
@@ -145,7 +152,9 @@ test("b158a 修复二 run_continue 认证门：去四轴放行；保留旧 effor
         const text = (res.content ?? []).map((c) => c.text || "").join(" ");
         assert.notEqual(res.isError, true, `${scenario}: 门按生效条目放行（实际：${text}）`);
         assert.equal(calls.length, 1, `${scenario}: 服务被调用`);
-        assert.equal(calls[0].lanesMergeDoc, lanesDoc, `${scenario}: 门与服务的表是同一个对象`);
+        // 第 266 批：门与服务的注入形状从"车道表"改为"入口合成的注册表句柄"——
+        // 断言语义不变（句柄里就是本次请求那一份表对象）。
+        assert.equal(calls[0].registry?.lanesDoc, lanesDoc, `${scenario}: 门与服务的表是同一个对象`);
         assert.equal(lanesLoads, 1, `${scenario}: 一次请求恰读一次车道表`);
       } finally { await client.close(); await server.close(); }
     } finally { try { rmSync(dir, { recursive: true, force: true }); } catch {} }

@@ -151,7 +151,7 @@ test("B165-CLI-3: the boolean flag does not swallow the positional and threads t
     assert.equal(call.registryPath, altRegistry, "--registry 与 runs continue 同义");
     assert.equal(call.globalWaitTimeout, config.waitTimeout);
     assert.equal(call.requireCertified, false);
-    assert.equal(typeof call.lanesMergeDoc, "object");
+    assert.equal(typeof call.registry?.lanesDoc, "object", "第 266 批：入口合成的句柄带着本次请求的车道表");
     assert.equal(typeof call.backendFor, "function");
     assert.equal(typeof call.continueOptions.prepareCall, "function");
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }

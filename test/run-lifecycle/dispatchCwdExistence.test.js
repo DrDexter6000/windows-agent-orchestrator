@@ -79,15 +79,25 @@ import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readTranscript } from "../../src/transcript.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { runBackground } from "../../src/backgroundRunner.js";
-import { dispatchRun, DispatchCwdNotFoundError, SessionReuseWorkspaceRequiredError, ModelOverrideConflictError, ReasoningOverrideConflictError } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService, DispatchCwdNotFoundError, SessionReuseWorkspaceRequiredError, ModelOverrideConflictError, ReasoningOverrideConflictError } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：派发服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 // R11-1: REAL backend instance for the natural policy-refusal group (RO-8) —
 // deepseek-acp limits reasoning.effort to the ACP-advertised intersection.
 import { DeepSeekAcpBackend } from "../../src/backends/deepSeekAcp.js";

@@ -22,6 +22,7 @@ import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 
 import { parseOptions, lanesDocForCall } from "./shared.js";
+import { readRegistryAttempt } from "../registry.js";
 
 // ── Primitive helpers (re-exported from runStop.js for test compatibility) ──
 // The canonical implementations live in src/application/runStop.js.
@@ -54,14 +55,18 @@ export async function stopCommand(args, config, deps = {}) {
   const registry = options.registry ?? config?.registry;
   // b158a 修复一：服务端中止的后端身份取生效条目（一次恰一份表；表坏→
   // 具名 stop_route_unavailable(lanes_merge_unavailable)；本地 pid 停止不依赖当前四轴，照旧可用）。
-  const stopLanesMergeDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
+  // 注册表句柄在命令入口合成一次：服务不再读盘；读不出=null（与改前"注册表
+  // 配置不出"同一个拒绝面）。
+  const registryAttempt = typeof registry === "string" && registry.length > 0
+    ? await readRegistryAttempt(
+      resolve(registry),
+      lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    )
+    : { registry: null, error: null };
   const result = await stopRun({
     runId,
     runDir,
-    ...(typeof registry === "string" && registry.length > 0 ? { registryPath: resolve(registry) } : {}),
-    // b158a 修复一：服务端中止的后端身份取生效条目（一次恰一份表；表坏→
-    // 具名 stop_route_unavailable(lanes_merge_unavailable)；本地 pid 停止不依赖当前四轴，照旧可用）。
-    ...(stopLanesMergeDoc !== null ? { lanesMergeDoc: stopLanesMergeDoc } : {}),
+    registry: registryAttempt.registry,
     justification: { reason, observedSeq },
     deps: { ...deps, config },
   });

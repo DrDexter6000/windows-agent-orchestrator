@@ -198,7 +198,10 @@ export function registerRunContinue(ctx) {
           delivery,
           runDir,
           registryPath,
-          lanesMergeDoc: prepared.lanesDoc,
+          // 本次请求的注册表句柄（边界门合成一次；那次读取失败原样带给服务，
+          // 在同一位置重放）。服务不读注册表、不重建句柄。
+          registry: prepared.registry,
+          ...(prepared.registryError ? { registryError: prepared.registryError } : {}),
           authorizedWorkspaceRoot: prepared.workspaceCwd,
           userEnvReader: resolveUserEnv,
           // Certification advisory (same contract as run_dispatch): registry

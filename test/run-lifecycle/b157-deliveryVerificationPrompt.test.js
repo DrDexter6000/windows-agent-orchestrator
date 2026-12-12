@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,8 +30,20 @@ import {
   composeTaskPromptWithDeliveryVerification,
 } from "../../src/application/roleContract.js";
 import { prepareDeliveryRequest } from "../../src/delivery.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
-import { continueRun } from "../../src/application/runContinue.js";
+import { continueRun as continueRunService } from "../../src/application/runContinue.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：continueRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器（盘上路径 → 同一个合成器造的句柄）。
+const withHandle = (service, input) => service(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
+const continueRun = (input) => withHandle(continueRunService, input);
+const dispatchRun = (input) => withHandle(dispatchRunService, input);
 import { createWaoMcpServer } from "../../src/mcp/server.js";
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
@@ -88,7 +100,7 @@ function recordingBackend(extra = {}) {
 }
 
 async function makeManager({ registryPath, runDir, backend }) {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readRegistry } = await import("../../src/registry.js");
   return new RunManager({
     config: { registry: registryPath, runDir, defaultIsolation: "none" },

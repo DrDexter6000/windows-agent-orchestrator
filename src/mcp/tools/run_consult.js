@@ -30,7 +30,6 @@ import {
 import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
 import { join } from "node:path";
 import { getWaoStateDir } from "../../waoDir.js";
-import { readRegistry } from "../../registry.js";
 import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
 
 // ===== run_consult (M13-r2 multi-seat read-only council consult) constants =====
@@ -333,6 +332,7 @@ export function registerRunConsult(ctx) {
     certGateFailingLanes,
     dispatcher,
     readLanesDoc,
+    readRegistryOfRequest,
     resolveWorkspaceBinding,
     runConsultFn,
   } = ctx;
@@ -557,21 +557,20 @@ export function registerRunConsult(ctx) {
       }
       // Per-seat registry existence (closed-set refusal naming the missing seats).
       // An unreadable registry fails closed here — existence cannot be proven,
-      // so nothing is dispatched. b158a 修复二：一次请求恰读一次车道表——入口
-      // 席位检查、认证门与扇出服务的 lanesDocFn 共用同一份；合并停用时也把
-      // 这份表交给服务（与 run_dispatch 的选择器用表一致，入口与服务不会各判一套）。
+      // so nothing is dispatched. b158a 修复二：一次请求恰合成一个注册表句柄——
+      // 入口席位检查、认证门与扇出服务共用同一个；合并停用时也把这份表交给服务
+      // （与 run_dispatch 的选择器同源，入口与服务不会各判一套）。
       const consultRequestLanesDoc = readLanesDoc();
       const consultLanesMergeDoc = consultRequestLanesDoc;
-      let registry;
-      try {
-        registry = await readRegistry(registryPath, consultLanesMergeDoc);
-      } catch (e) {
-        const lanesText = lanesMergeUnavailableTextOf(e);
+      const registryAttempt = await readRegistryOfRequest(consultLanesMergeDoc);
+      if (registryAttempt.error) {
+        const lanesText = lanesMergeUnavailableTextOf(registryAttempt.error);
         if (lanesText !== null) {
           return { isError: true, content: [{ type: "text", text: lanesText }] };
         }
         return { isError: true, content: [{ type: "text", text: RUN_CONSULT_ERROR_TEXT }] };
       }
+      const registry = registryAttempt.registry;
       // 0046 ⑨：席位门走与 CLI 同款解析——席位名可能是车道别名（本会话首腿实测
       // 踩中：MCP 门裸 getAgent 拒掉别名席位，CLI 路径在 dogfood 时已修同款）。
       // 别名表当前为空（0046 步⑥），此修复为机制一致性——未来别名回用时不再漏。
@@ -583,10 +582,10 @@ export function registerRunConsult(ctx) {
           // fallthrough 到别名解析
         }
         try {
-          const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
           const resolution = resolveDispatchTarget({
-            agentId: id, lanesDoc: consultRequestLanesDoc,
-            registryAgents, roleLibrary: listRoleLibrary(),
+            handle: registry,
+            agentId: id,
+            roleLibrary: listRoleLibrary(),
           });
           return resolution.kind === "resolved" ? resolution.agentId : null;
         } catch {
@@ -608,7 +607,7 @@ export function registerRunConsult(ctx) {
       // 零派发（点名缺席者）。
       let gateFailingSeats;
       try {
-        gateFailingSeats = await certGateFailingLanes(seatIds, consultLanesMergeDoc);
+        gateFailingSeats = await certGateFailingLanes(seatIds, registryAttempt);
       } catch (error) {
         const migrationText = registryMigrationRequiredTextOf(error);
         if (migrationText !== null) {
@@ -668,10 +667,10 @@ export function registerRunConsult(ctx) {
           // floor here.
           budgetFloorMs: RUN_CONSULT_WAIT_MIN_MS,
           registryPath,
-          // b158a 修复一/二：席位身份事实/别名解析/暂停提示/派发共用同一份表
-          //（一次请求恰读一次；合并启用与停用两种状态都经 lanesDocFn 交给服务）。
-          lanesMergeDoc: consultLanesMergeDoc,
-          lanesDocFn: () => consultRequestLanesDoc,
+          // b158a 修复一/二 + 第 266 批：入口一次的注册表读取结果（句柄 + 失败原因 +
+          // 车道事实 + 车道表）整个交给服务——席位身份事实/别名解析/暂停提示/派发
+          // 共用；服务不重读，也不在内部降级合成。
+          registryAttempt,
           runDir,
           consultsDir: recordsDir,
           cwd: consultTarget.root,

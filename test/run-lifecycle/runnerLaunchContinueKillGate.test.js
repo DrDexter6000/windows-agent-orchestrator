@@ -10,13 +10,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { JsonlTranscript } from "../../src/transcript.js";
 import { listTranscriptsDeep } from "../../src/projectBuckets.js";
-import { continueRun } from "../../src/application/runContinue.js";
+import { continueRun as continueRunService } from "../../src/application/runContinue.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：continueRun 收**入口合成的注册表句柄**（测试入口=本包装器）。
+const continueRun = (input) => continueRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 function git(args, cwd) {
   return String(execSync("git " + args, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] })).trim();

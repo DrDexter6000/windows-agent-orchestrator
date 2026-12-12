@@ -11,7 +11,8 @@ import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
-import { RunManager, Run } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 import { createReadOnlyClone, recycleRunBranch } from "../../src/isolation.js";
 import {
@@ -247,8 +248,7 @@ test("TD-251 W1b: makeAcceptedSessionRelease Part B 独立于 Part A（无能力
     const appended = [];
     const transcript = { async append(type, payload) { appended.push({ type, payload }); } };
     const release = makeAcceptedSessionRelease({
-      registryPath: "/r.json",
-      readRegistryFn: async () => { throw new Error("registry down"); }, // Part A 全灭
+      registry: null, // 第 266 批：入口合成失败=null（Part A 全灭），Part B 照旧
       removeWorktreeFn: async (p) => { rmSync(p, { recursive: true, force: true }); },
       gitRev: (_p, args) => (args[1] === "HEAD" ? "d".repeat(40) : "wao/run_acc1"),
     });
@@ -280,7 +280,7 @@ test("TD-251 W1b: 集成——真 git 仓真 worktree，accepted 放树且 wao/<
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wt }).toString().trim();
     const appended = [];
     const transcript = { async append(type, payload) { appended.push({ type, payload }); } };
-    const release = makeAcceptedSessionRelease({ registryPath: "/r.json" });
+    const release = makeAcceptedSessionRelease({ registry: null });
     const out = await release({
       runId,
       agentId: "unknown", // Part A 无席位解析 → no-op

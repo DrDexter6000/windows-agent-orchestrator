@@ -26,7 +26,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { readTranscript, findState } from "../../src/transcript.js";
 
 function makeTempDir() {

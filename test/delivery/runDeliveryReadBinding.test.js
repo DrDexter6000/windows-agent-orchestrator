@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { getRunDelivery, getRunDeliveryReadiness } from "../../src/application/runDelivery.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 
 // ----- helpers -----
 

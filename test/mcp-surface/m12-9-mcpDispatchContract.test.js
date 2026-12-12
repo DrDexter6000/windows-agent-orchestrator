@@ -29,7 +29,27 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 import { createWaoMcpServer } from "../../src/mcp/server.js";
-import { CONTRACT_CHECK_ISSUE_CODES, CONTRACT_CHECK_SECTIONS, runDispatchContractCheck } from "../../src/application/runDispatchContract.js";
+import { CONTRACT_CHECK_ISSUE_CODES, CONTRACT_CHECK_SECTIONS, runDispatchContractCheck as runDispatchContractCheckService } from "../../src/application/runDispatchContract.js";
+
+// 第 266 批：预检服务接**入口合成的注册表句柄**（服务不再读注册表）。测试入口=本
+// 包装器：旧的注入口（registryPath + readRegistryFn）在这里换成句柄；读取失败按
+// registryError 原样交给服务（registry_unreadable 那条既有提醒）。断言不变。
+const runDispatchContractCheck = async (input) => {
+  const { registryPath, readRegistryFn, ...rest } = input;
+  // 显式给的读取缝优先（测试用它强制"不可读"覆盖工具已合成的句柄）。
+  if (typeof readRegistryFn !== "function") return runDispatchContractCheckService(rest);
+  let attempt;
+  try {
+    attempt = { registry: await readRegistryFn(registryPath), error: null };
+  } catch (error) {
+    attempt = { registry: null, error };
+  }
+  return runDispatchContractCheckService({
+    ...rest,
+    registry: attempt.registry,
+    ...(attempt.error ? { registryError: attempt.error } : {}),
+  });
+};
 import { EXECUTION_PROFILE_IDS } from "../../src/application/executionProfiles.js";
 // TD-168: run_dispatch / 预检的输入键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
 import { RUN_DISPATCH_INPUT_KEYS, RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS } from "../fixtures/mcpWireKeySets.js";

@@ -49,8 +49,9 @@
 // Architectural contract:
 //   - Does NOT import src/commands/*, src/mcp/*, MCP SDK, or zod.
 //   - Does NOT import runDispatch.js (no dispatch path is reachable).
-//   - Depends on executionProfiles.js (resolver), delivery.js
-//     (prepareDeliveryRequest), and registry.js (readRegistry).
+//   - Depends on executionProfiles.js (resolver) and delivery.js
+//     (prepareDeliveryRequest). The registry snapshot arrives as the request's
+//     handle — this service never reads the registry file.
 
 import { statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -63,7 +64,6 @@ import {
   tokenHasAbsolutePathLiteral,
   ALLOWED_PATHS_RULE_TEXT,
 } from "../delivery.js";
-import { readRegistry } from "../registry.js";
 
 // The frozen closed set of issue codes the precheck can emit. The MCP output
 // schema is built from this single set so the service and the schema cannot
@@ -396,10 +396,10 @@ function probeReferencedPathsForMiss({ root, commands, allowedPaths, pathExists 
  * @param {{bound:boolean, source?:string, root?:string}|null} [input.workspaceBinding]
  *   Already-resolved workspace binding (from the MCP adapter). null when the
  *   resolver itself threw (→ workspace section unknown, NOT faked unbound).
- * @param {string} [input.registryPath]
+ * @param {object} [input.registry] — 入口合成的注册表句柄（presence 校验）
+ * @param {Error} [input.registryError] — 入口那次读取失败的原错误（→ registry_unreadable）
  * @param {Function} [input.resolveVerificationFn] — injectable (testing)
  * @param {Function} [input.prepareDeliveryRequestFn] — injectable (testing)
- * @param {Function} [input.readRegistryFn] — injectable (testing)
  * @param {Function} [input.pathExistsFn] — injectable absolute-path existence
  *   predicate for the TD-157 referenced-path probe (testing); the default stats
  *   the real fs and rethrows non-ENOENT errors so the probe can fail open.
@@ -411,12 +411,13 @@ export async function runDispatchContractCheck({
   delivery,
   executionProfileId,
   workspaceBinding,
-  registryPath,
-  // 本次请求的车道表（presence 校验与派发同一份枚举）。
-  lanesMergeDoc,
+  // 本次请求的注册表句柄 + 入口那次读取的失败结果（入口合成一次往下传；
+  // presence 校验与派发同一份合成）。读取失败仍是 advisory（registry_unreadable），
+  // 不重读文件。
+  registry,
+  registryError,
   resolveVerificationFn,
   prepareDeliveryRequestFn,
-  readRegistryFn,
   pathExistsFn,
   // Spies accepted solely to prove zero side effect (the service must never
   // call them). They are NOT used for any logic.
@@ -430,7 +431,6 @@ export async function runDispatchContractCheck({
 
   const resolveVerification = resolveVerificationFn ?? resolveDeliveryVerification;
   const prepare = prepareDeliveryRequestFn ?? prepareDeliveryRequest;
-  const readReg = readRegistryFn ?? readRegistry;
 
   const issueCodes = [];
   const observations = [];
@@ -477,9 +477,8 @@ export async function runDispatchContractCheck({
   // throws while normalizing a malformed entry) is the ONLY path to
   // registry_unreadable; a simply-absent id is agent_not_found with the
   // section still observed.
-  if (typeof registryPath === "string" && registryPath.length > 0) {
+  if (registry) {
     try {
-      const registry = await readReg(registryPath, lanesMergeDoc);
       const present = registry.listAgents().some((a) => a.id === agentId);
       sections.registry = "observed";
       if (!present) {
@@ -494,8 +493,17 @@ export async function runDispatchContractCheck({
       );
       observations.push("registry could not be read — check workers via lead_preflight or the CLI (wao registry list)");
     }
+  } else if (registryError) {
+    // 入口那次读取失败：与上一条失败分支同一个 advisory（不改文案/顺序），只是
+    // 不再重开文件。
+    sections.registry = "unknown";
+    pushAdvisory(
+      "registry_unreadable",
+      "registry could not be read — check workers via lead_preflight or the CLI (wao registry list)",
+    );
+    observations.push("registry could not be read — check workers via lead_preflight or the CLI (wao registry list)");
   } else {
-    // No registry path supplied (direct service use) — cannot confirm.
+    // No registry supplied at all (direct service use) — cannot confirm.
     sections.registry = "unknown";
   }
 

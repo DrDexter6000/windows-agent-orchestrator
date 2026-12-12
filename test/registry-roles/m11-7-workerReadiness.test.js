@@ -25,6 +25,16 @@ import {
   inheritedEnvNames,
   CREDENTIAL_SENTINEL,
 } from "../../src/application/credentialReadiness.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRunWithHandle = (service, input) => service(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 // NOTE on test values: desensitization gate (test/desensitization.test.js) flags
 // any XXX_SECRET/API_KEY/TOKEN = "<20+ chars>" pattern. Test credential values
@@ -216,7 +226,7 @@ test("M11-7-OP4: dispatch bridges optional inherited env into runner env", async
     const registryPath = makeRegistry(dir, { w: { backend: "codex", cwd: dir } });
     const runDir = join(dir, "runs"); mkdirSync(runDir, { recursive: true });
     let capturedEnv = null;
-    await dispatchRun({
+    await dispatchRunWithHandle(dispatchRun, {
       agentId: "w", prompt: "do", registryPath, runDir,
       spawnFn: (exe, args, opts) => { capturedEnv = opts.env; return { unref() {} }; },
       userEnvReader: fakeUserEnvReader({ CODEX_HOME: "C:/test/key-opt-home" }),
@@ -305,7 +315,7 @@ test("M11-7-B3: dispatchRun rejects missing-credential worker (zero transcript, 
     let spawnCalls = 0;
     let threw = null;
     try {
-      await dispatchRun({
+      await dispatchRunWithHandle(dispatchRun, {
         agentId: "w", prompt: "do", registryPath, runDir,
         spawnFn: () => { spawnCalls += 1; return { unref() {} }; },
         userEnvReader: fakeUserEnvReader({}),
@@ -326,7 +336,7 @@ test("M11-7-B4: dispatchRun proceeds + threads user-env value into runner env", 
     const runDir = join(dir, "runs"); mkdirSync(runDir, { recursive: true });
     let capturedEnv = null;
     let spawnCalls = 0;
-    const result = await dispatchRun({
+    const result = await dispatchRunWithHandle(dispatchRun, {
       agentId: "w", prompt: "do", registryPath, runDir,
       spawnFn: (exe, args, opts) => { spawnCalls += 1; capturedEnv = opts.env; return { unref() {} }; },
       userEnvReader: fakeUserEnvReader({ TEST_M117_B4_OK: "test-key-fallback" }),
@@ -351,7 +361,7 @@ test("M11-7-B5: registry_list and dispatchRun agree on the same agent", async ()
     let spawnCalls = 0;
     let threw = null;
     try {
-      await dispatchRun({ agentId: "w", prompt: "do", registryPath, runDir, spawnFn: () => { spawnCalls += 1; return { unref() {} }; }, userEnvReader: reader });
+      await dispatchRunWithHandle(dispatchRun, { agentId: "w", prompt: "do", registryPath, runDir, spawnFn: () => { spawnCalls += 1; return { unref() {} }; }, userEnvReader: reader });
     } catch (e) { threw = e; }
     assert.ok(threw instanceof CredentialMissingError);
     assert.equal(spawnCalls, 0);
@@ -393,7 +403,7 @@ test("M11-7-A10: resolved credential value redacted in handle output", async () 
 // ===== RED-2: foreground start bridge (RunManager) =====
 
 test("M11-7-R2: RunManager.start bridges user-env credential into spawn + rejects missing", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readRegistry } = await import("../../src/registry.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-m117-r2-"));
   try {
@@ -420,7 +430,7 @@ test("M11-7-R2: RunManager.start bridges user-env credential into spawn + reject
 // ===== RED-4: real-event + transcript sentinel zero-hit =====
 
 test("M11-7-R4: sentinel zero-hit across events, errors, transcript (full RunManager flow)", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readRegistry } = await import("../../src/registry.js");
   const { readFileSync: readSync } = await import("node:fs");
   const dir = mkdtempSync(join(tmpdir(), "wao-m117-r4-"));

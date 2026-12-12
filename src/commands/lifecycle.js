@@ -33,7 +33,7 @@ import { parseOptions, loadRun, newRunManager, resolveIsolateFlag, cliWaitOption
 // fork 前校验车道表可用性（与合成器 readRegistry 同一判据）——
 // 表坏/缺失时在父进程即以 lanes_merge_unavailable 具名拒绝（零 fork），不再把
 // "sha256:null" 这种无效规格交给 runner 去报 lanes_merge_spec_missing。
-import { assertLanesMergeDocUsable } from "../registry.js";
+import { assertLanesMergeDocUsable, readRegistry, readRegistryAttempt } from "../registry.js";
 // ADR-0030（TD-151）：前台等待的到期通知行（单一定义处，run/resume/retry 共用）。
 import { printObservationDeadlineNotice } from "./run.js";
 // R12: the per-dispatch override shape SSOT (hosted in src/run/dispatchInputs.js;
@@ -167,12 +167,21 @@ export async function retryCommand(args, config) {
   // 别的类型；retryOf 恒为本次的原 runId（loadRun 已校验形状）。
   const inheritedTaskType = inheritableOwnerTaskType(runStarted);
   const manager = newRunManager(config);
+  // 重派的注册表句柄：retry 也是派发面——命令入口合成一次，RunManager 不再读盘
+  //（读取失败原样带给 start，在它原来的读取点重放，同一失败面与文案）。
+  const retryRegistryAttempt = await readRegistryAttempt(
+    resolve(options.registry ?? config.registry),
+    lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    {},
+    config?.readRegistry ?? readRegistry,
+  );
   const run = await manager.start(agentId, {
     prompt: promptEvent.prompt,
     registry: options.registry,
-    // b158a 修复一：retry 是派发面——生效车道表与 run 同一配对判定（一次恰一份；
-    // 表坏即 lanes_merge_unavailable，不回退私有旧四轴）。
-    lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    // b158a 修复一：retry 是派发面——同一个注册表句柄（一次恰一个；表坏即
+    // lanes_merge_unavailable，不回退私有旧四轴）。
+    registryHandle: retryRegistryAttempt.registry,
+    ...(retryRegistryAttempt.error ? { registryError: retryRegistryAttempt.error } : {}),
     runDir: options.runDir,
     tags: options.tag,
     cwd: options.cwd,
@@ -364,13 +373,21 @@ export async function resumeCommand(args, config) {
   }
 
   const manager = newRunManager(config);
+  // 第 266 批：前台 resume 的注册表句柄在命令入口合成一次（resume 不再读盘；
+  // 读取失败原样带着，resume 在原来的读取点重放——转录级拒绝仍先出现）。
+  const resumeRegistryAttempt = await readRegistryAttempt(
+    resolve(options.registry ?? config.registry),
+    lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    {},
+    config?.readRegistry ?? readRegistry,
+  );
   let run;
   try {
     run = await manager.resume(runId, {
       runDir: options.runDir,
       registry: options.registry,
-      // 前台 resume 的车道表（与 run 命令一样，一次调用读一次）。
-      lanesMerge: lanesDocForCall(options, config, config?.loadLanesConfigFn),
+      registryHandle: resumeRegistryAttempt.registry,
+      ...(resumeRegistryAttempt.error ? { registryError: resumeRegistryAttempt.error } : {}),
     });
   } catch (error) {
     // TD-377：认领冲突是具名竞争结果，不是失败——原样打印闭集 detail，不写

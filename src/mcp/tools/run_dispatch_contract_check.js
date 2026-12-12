@@ -109,8 +109,8 @@ export const RUN_DISPATCH_CONTRACT_CHECK_DESCRIPTION =
 export function registerRunDispatchContractCheck(ctx) {
   const {
     register,
-    registryPath,
     serverLanesDoc,
+    readRegistryOfRequest,
     contractCheckService,
     resolveWorkspaceBinding,
   } = ctx;
@@ -168,15 +168,19 @@ export function registerRunDispatchContractCheck(ctx) {
           : { source: null, projectBucket: null };
       }
       try {
+        // 本次请求的注册表句柄：入口合成一次（预检服务不读注册表）；读取失败随
+        // 句柄一起交给服务（registry_unreadable 那条既有提醒）。
+        const lanesDoc = serverLanesDoc();
+        const registryAttempt = await readRegistryOfRequest(lanesDoc);
         const result = await contractCheckService({
           agentId,
           prompt,
           delivery,
           executionProfileId,
           workspaceBinding,
-          registryPath,
-          // b158a：与派发同一份生效注册表（presence 校验同源）。
-          lanesMergeDoc: serverLanesDoc(),
+          // b158a：与派发同一个注册表句柄（presence 校验同源）。
+          registry: registryAttempt.registry,
+          ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
         });
         // Output boundary: project EXACTLY the published fields and parse them
         // through RUN_DISPATCH_CONTRACT_CHECK_OUTPUT, so the service's internal

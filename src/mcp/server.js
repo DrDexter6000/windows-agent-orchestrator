@@ -65,7 +65,7 @@ import {
   commitDispatchResourceAdvisory,
 } from "../dispatchResourceAdvisory.js";
 import { runDispatchContractCheck } from "../application/runDispatchContract.js";
-import { readRegistry, assertLanesMergeDocUsable, requestLanesDoc } from "../registry.js";
+import { readRegistry, readRegistryAttempt, assertLanesMergeDocUsable, requestLanesDoc } from "../registry.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { selectCertRecord } from "../runManager.js";
@@ -295,7 +295,7 @@ export function createWaoMcpServer({
   // WAO_MCP_REQUIRE_CERTIFIED 在宿主进程 spawn 时定格，模型不可经 tool args 翻转。
   // CLI 保持 Owner/Lead 特权通道（认证 drill 经 CLI 自举——全局门=自举悖子）。
   // 返回 null=门关；[]=全过；非空=不在清单的 lane 名单（调用方零派发拒绝）。
-  const certGateFailingLanes = async (laneIds, lanesMergeDoc) => {
+  const certGateFailingLanes = async (laneIds, registryAttempt = {}) => {
     // 0064 注入缝补（并发测试雷）：测试经 certGateOverride 定门（进程级 env 会被
     // 并行测试文件互相踩——实测 model-override 用例被隔壁文件的门误伤）。部署面
     // 语义不变：env 宿主定格、tool args 不可达。
@@ -312,13 +312,17 @@ export function createWaoMcpServer({
       ledgerState = "unreadable";
     }
     if (ledgerState !== "ok") return [...laneIds]; // fail-closed：全部按不在清单拒
+    // 注册表句柄由调用面（工具处理器 / 续接边界门）合成一次：门只读它的生效条目，
+    // 不重读文件。入口那次读取失败：迁移错误原样上抛（具名拒绝 + 迁移命令），
+    // 其余按"读不出"处理（与改前同一个 fail-closed 面）。
     let registryForGate = null;
-    try {
-      registryForGate = await readRegistry(registryPath, lanesMergeDoc);
-    } catch (error) {
-      // 旧格式注册表不是"没有认证记录"——交给调用方给具名拒绝 + 迁移命令。
-      if (String(error?.message ?? "").includes("registry_migration_required")) throw error;
+    if (registryAttempt?.error) {
+      if (String(registryAttempt.error?.message ?? "").includes("registry_migration_required")) {
+        throw registryAttempt.error;
+      }
       registryForGate = null;
+    } else {
+      registryForGate = registryAttempt?.registry ?? null;
     }
     const failing = [];
     for (const id of laneIds) {
@@ -356,6 +360,14 @@ export function createWaoMcpServer({
   const resolveUserEnv = userEnvReader ?? readWindowsUserEnv;
   const dispatcher = dispatchRunFn ?? dispatchRun;
   const readLanesDoc = () => requestLanesDoc(loadLanesConfigFn);
+  // 本次请求的注册表句柄合成面（入口一次）：处理器与边界门把它往下传，服务
+  // 不再读盘。readRegistryFn 是测试注入缝（计数/桩；缺省真实 readRegistry）。
+  const readRegistryOfRequest = (lanesDoc) => readRegistryAttempt(
+    registryPath,
+    lanesDoc,
+    {},
+    typeof readRegistryFn === "function" ? readRegistryFn : readRegistry,
+  );
   // 任何 --registry 都与本安装 config/lanes.json 合成（不再有默认/
   // 外来配对判定）。各工具处理器**一次请求恰读一次**车道表（requestLanesDoc）；
   // 本函数只服务无请求上下文的零散读取面（各读一次即止）。
@@ -527,6 +539,7 @@ export function createWaoMcpServer({
     dispatcher,
     readLanesDoc,
     serverLanesDoc,
+    readRegistryOfRequest,
     certGateFailingLanes,
     resolveBackendFor,
     DELIVERY_BOUNDED_WAIT_MS,
@@ -598,7 +611,7 @@ export function createWaoMcpServer({
    * 与本工具的"先停再续"共用这一份（不复制第二套接线）；返回规范工作区根与本次
    * 请求的车道表，拒绝一律是固定安全文案。
    */
-  async function prepareContinueCall({ parentRunId, delivery, expectedWorkspaceRoot }) {
+  async function prepareContinueCall({ parentRunId, delivery, expectedWorkspaceRoot, registryAttempt: givenAttempt = null }) {
     // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
     // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
     try {
@@ -623,10 +636,15 @@ export function createWaoMcpServer({
       && !delivery?.verificationUnavailableReason) {
       return { ok: false, text: CONTINUE_VERIFICATION_REQUIRED_TEXT };
     }
-    // b158a 修复二：先读本次请求的车道表（恰一次）并校验可用性，再跑认证门——
-    // 门按**生效条目**（车道表四轴）裁决；表不可用时在门前就返回固定文案。同一
-    // 对象随后交给 continueService / run_correct 的续派。
-    const lanesDoc = serverLanesDoc();
+    // 本次续接的注册表读取结果：**唯一一条取法**——边界门合成一次（run_correct 的
+    // 调用方可以把已经合成的那一份传进来：先停再续三步共用一个）；车道表也从这
+    // 个对象取（`lanesDoc`），不再单收一份表、也不存在"没给就自己读"的第二条路。
+    // 读取失败也原样带下去——服务在它原来的读取点重放（同一个失败文案），门按
+    // "读不出"处理。
+    const registryAttempt = givenAttempt ?? await readRegistryOfRequest(serverLanesDoc());
+    // 车道表可用性（门按**生效条目**（车道表四轴）裁决；表不可用时在门前就返回
+    // 固定文案）。
+    const lanesDoc = registryAttempt.lanesDoc ?? null;
     if (lanesDoc !== null) {
       try {
         assertLanesMergeDocUsable(lanesDoc);
@@ -639,7 +657,7 @@ export function createWaoMcpServer({
     // B4（Owner 2026-10-06 批）：认证门禁覆盖续接——"父 run 创建时已过门"只在门
     // 恒开时成立，台账可能在中间把车道刷掉；继续启动的是新执行，按父 run 的装配
     // （其 agentId）过同一个共享判定，不在清单即拒（零派发零 fork）。判定用本次
-    // 请求的车道表（生效条目），与 continueService / 续派同一份。
+    // 请求的注册表句柄（生效条目），与 continueService / 续派同一份。
     const parentAgentId = await (async () => {
       try {
         const status = await getRunStatus({ runId: parentRunId, runDir });
@@ -651,7 +669,7 @@ export function createWaoMcpServer({
     if (parentAgentId) {
       let failingParent;
       try {
-        failingParent = await certGateFailingLanes([parentAgentId], lanesDoc);
+        failingParent = await certGateFailingLanes([parentAgentId], registryAttempt);
       } catch (error) {
         const migrationText = registryMigrationRequiredTextOf(error);
         if (migrationText !== null) return { ok: false, text: migrationText };
@@ -668,8 +686,14 @@ export function createWaoMcpServer({
     }
     // parentAgentId 解析失败（如转录不可读）：不在门上猜——continueService 自己
     // 的父校验会处理无效父，这里不重复 fail（门只对可证明的缺席拒）。
-    return { ok: true, workspaceCwd, lanesDoc };
+    return {
+      ok: true,
+      workspaceCwd,
+      registry: registryAttempt.registry,
+      ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
+    };
   }
+
 
   // 决定 0129：runs_list 工具已删（Owner 批准的真删除式减面，20→17）。能力并入
   // lead_preflight 的可选 recentRuns 输入（同一 listRuns 服务、条目同形、limit

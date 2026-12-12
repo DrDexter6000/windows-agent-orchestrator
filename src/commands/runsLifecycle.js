@@ -69,7 +69,7 @@ import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../applicati
 // 第 137a 批续修 1：`runs continue` 的全局等待预算与 `wao run` 同一道门。
 import { validateBoundedWaitTimeout } from "../application/timeoutPolicy.js";
 import { proveWorkspaceRoot } from "../application/workspaceBinding.js";
-import { KNOWN_BACKENDS } from "../registry.js";
+import { KNOWN_BACKENDS, readRegistryAttempt } from "../registry.js";
 // 第 137a 批：`runs continue --delivery-spec-file` 与 `wao run` 同一个解析器与
 // 文件格式（同层 commands 模块间的既有写法，如 lifecycle.js ← run.js）。
 import { loadDeliverySpec } from "./run.js";
@@ -218,15 +218,23 @@ export async function runsContinueCommand(args, config, hostDeps = {}) {
   // 省略即 undefined，服务按决定 0130 继承父合同。
   const delivery = await loadDeliverySpec({ deliverySpecFile: values.deliverySpecFile });
   const authorizedWorkspaceRoot = proveAuthorizedWorkspaceRoot(values.cwd, config);
+  const registryPath = resolve(values.registry ?? config.registry);
+  // 本次续接的注册表句柄：命令入口合成一次（服务不再读盘）；那次读取失败也原样
+  // 交给服务，在它原来的读取点重放（同一失败面、同一文案）。
+  const registryAttempt = await readRegistryAttempt(
+    registryPath,
+    lanesDocForCall({ registry: values.registry }, config, config?.loadLanesConfigFn),
+  );
   const raw = await (hostDeps.continueRunFn ?? continueRun)({
     parentRunId,
     prompt,
     delivery,
     runDir: resolve(values.runDir ?? config.runDir),
-    registryPath: resolve(values.registry ?? config.registry),
-    // b158a 修复一：续修的 drift 比对用生效视图（一次恰一份表；与 MCP run_continue 同一接线，子
-    // runner 的 --lanes-merge 由 continueRun 内部穿线）。
-    lanesMergeDoc: lanesDocForCall({ registry: values.registry }, config, config?.loadLanesConfigFn),
+    registryPath,
+    // b158a 修复一：续修的 drift 比对用同一个注册表句柄（与 MCP run_continue
+    // 同一接线；子 runner 的 --lanes-merge 由 continueRun 内部穿线）。
+    registry: registryAttempt.registry,
+    ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
     authorizedWorkspaceRoot,
     // 与 MCP 处理函数一致。认证清单门（WAO_MCP_REQUIRE_CERTIFIED）是 MCP 边界的
     // 部署开关，只在 MCP 适配层；CLI 是 Lead 的特权通道，不设这道门。
@@ -389,6 +397,14 @@ export async function runsCorrectCommand(args, config, hostDeps = {}) {
     throw new Error(`--prompt-file must hold 1..${CORRECTION_PROMPT_MAX_LEN} characters`);
   }
   const authorizedWorkspaceRoot = proveAuthorizedWorkspaceRoot(values.cwd, config);
+  // 先停再续三步（预检 → 停止 → 续派）共用同一个注册表句柄：命令入口合成一次。
+  const registryPath = resolve(values.registry ?? config.registry);
+  const registryAttempt = stopThenContinue
+    ? await readRegistryAttempt(
+      registryPath,
+      lanesDocForCall({ registry: values.registry }, config, config?.loadLanesConfigFn),
+    )
+    : null;
   const raw = await (hostDeps.correctRunFn ?? correctRun)({
     runId,
     correctionId,
@@ -400,8 +416,9 @@ export async function runsCorrectCommand(args, config, hostDeps = {}) {
     // 先停再续的续派走与 `runs continue` 同一组接线（后端/registry/车道表/全局
     // 等待预算；认证清单门是 MCP 边界开关，CLI 不设）。有在途通道时不用这份接线。
     ...(stopThenContinue ? {
-      registryPath: resolve(values.registry ?? config.registry),
-      lanesMergeDoc: lanesDocForCall({ registry: values.registry }, config, config?.loadLanesConfigFn),
+      registryPath,
+      registry: registryAttempt.registry,
+      ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
       globalWaitTimeout: config.waitTimeout,
       requireCertified: false,
       backendFor: (agent) => (KNOWN_BACKENDS.includes(agent?.backend) ? factoryBackendFor(agent) : null),

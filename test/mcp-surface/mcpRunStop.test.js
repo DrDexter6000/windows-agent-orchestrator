@@ -223,7 +223,9 @@ test("MCP-07: run_stop 把启动配置的 registryPath 传给 stop 服务；kimi
     const server = createWaoMcpServer({
       registryPath, runDir: dir, workspaceRoot: dir, userEnvReader,
       stopRunFn: async (input) => {
-        seen.push(input.registryPath);
+        // 第 266 批：入口把注册表句柄往下传（服务不再读盘）。这里钉的是"服务拿到
+        // 入口合成的句柄，且它的车道表/配置来自启动配置那一次合成"。
+        seen.push(input.registry ?? null);
         readers.push(input.deps?.userEnvReader);
         const { stopRun } = await import("../../src/application/runStop.js");
         return stopRun({
@@ -235,7 +237,8 @@ test("MCP-07: run_stop 把启动配置的 registryPath 传给 stop 服务；kimi
     const client = await buildClient(server);
     try {
       const res = await client.callTool({ name: "run_stop", arguments: { runId: "run_mcp07", expectedWorkspaceRoot: dir, ...stopProof(dir, "run_mcp07") } });
-      assert.deepEqual(seen, [registryPath], "registryPath 原样传到 stop 服务");
+      assert.equal(seen.length, 1, "stop 服务恰调用一次");
+      assert.equal(seen[0], null, "注册表读不出（absent-agents.json 不存在）→ 传 null，与改前同一个拒绝面");
       assert.deepEqual(readers, [userEnvReader], "派发同一个 user-env 读取器传到 stop 服务");
       assert.ok(!res.isError);
       assert.deepEqual(res.structuredContent, {

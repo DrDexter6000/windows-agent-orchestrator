@@ -16,7 +16,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { readRegistry } from "./registry.js";
+import { readRegistryAttempt } from "./registry.js";
 import { RunManager } from "./runManager.js";
 import { ClaudeCodeBackend } from "./backends/claudeCode.js";
 import { CodexBackend } from "./backends/codex.js";
@@ -56,9 +56,13 @@ async function smokeOne(backendType, cwd, runDir) {
   await writeFile(registryPath, JSON.stringify(registryContent, null, 2));
 
   const config = { registry: registryPath, runDir, pollInterval: 1000, waitTimeout: 120000, timeout: 30000 };
-  const manager = new RunManager({ config, readRegistry, backendFor });
+  const manager = new RunManager({ config, backendFor });
+  // 第 266 批：start 只收入口合成的句柄（本脚本就是入口：一次读，失败原样下传）。
+  const registryAttempt = await readRegistryAttempt(registryPath);
   const run = await manager.start(agentId, {
     prompt: SMOKE_PROMPT, registry: registryPath, runDir,
+    registryHandle: registryAttempt.registry,
+    ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
     isolate: process.argv.includes("--isolate") ? true : undefined,
   });
   const waitResult = await run.waitForCompletion({ waitTimeout: 120000 });
@@ -190,10 +194,13 @@ async function smokeScorecard(cwd, runDir) {
   const targetFile = "smoke_scorecard_output.txt";
   console.log("\n--- scorecard smoke 场景 1：证据满足（requireFiles）---");
   try {
-    const manager = new RunManager({ config, readRegistry, backendFor });
+    const manager = new RunManager({ config, backendFor });
+    const registryAttempt = await readRegistryAttempt(registryPath);
     const run = await manager.start(agentId, {
       prompt: `Create a file named ${targetFile} in the current directory using the Write tool. Put the text "scorecard ok" inside it. Do not run any other commands.`,
       registry: registryPath, runDir,
+      registryHandle: registryAttempt.registry,
+      ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
       scorecard: { rules: { requireFiles: [targetFile], requireEvidence: true } },
     });
     const waitResult = await run.waitForCompletion({ waitTimeout: 180000 });
@@ -230,10 +237,13 @@ async function smokeScorecard(cwd, runDir) {
   // 场景 2：不满足。配一个 claude 不会跑的命令。
   console.log("\n--- scorecard smoke 场景 2：证据不满足（requireCommands 缺失）---");
   try {
-    const manager = new RunManager({ config, readRegistry, backendFor });
+    const manager = new RunManager({ config, backendFor });
+    const registryAttempt = await readRegistryAttempt(registryPath);
     const run = await manager.start(agentId, {
       prompt: "Reply with exactly: hello",
       registry: registryPath, runDir,
+      registryHandle: registryAttempt.registry,
+      ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
       scorecard: { rules: { requireCommands: ["this-command-does-not-exist-xyz"] } },
     });
     const waitResult = await run.waitForCompletion({ waitTimeout: 180000 });

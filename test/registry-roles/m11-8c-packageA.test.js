@@ -74,7 +74,7 @@ test("PA-RED1: delivery mode injects the delivery contract even WITHOUT a system
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     let spawnCount = 0;
     const fakeBackend = {
@@ -150,7 +150,7 @@ test("PA-S3: a backend-declared delivery contract supplement rides the start-pat
       agents: { coder_sol: { backend: "codex", cwd: dir } },
     }), "utf8");
     const runDir = join(dir, "runs");
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { composeDeliveryExecutionContract } = await import("../../src/application/roleContract.js");
     // Use the real backend declaration as the fixture, so this test follows the
     // exact supplement text (TD-357) instead of duplicating it.
@@ -218,7 +218,7 @@ test("PA-RED2: delivery mode WITH a systemPrompt composes delivery contract + ro
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     let spawnCount = 0;
     const fakeBackend = {
@@ -276,7 +276,7 @@ test("PA-RED3: non-delivery run has ZERO behavior change (no delivery contract)"
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     const fakeBackend = {
       supportsRoleContract: true, sessionOutlivesProcess: false,
@@ -330,7 +330,7 @@ test("PA-RED4: delivery mode with unsupported backend fails closed before side e
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     // Backend that does NOT support role contract injection.
     const fakeBackend = {
       supportsRoleContract: false, sessionOutlivesProcess: false,

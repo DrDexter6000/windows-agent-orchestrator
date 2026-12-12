@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 
 function cleanupDir(dir) { rmSync(dir, { recursive: true, force: true }); }
 

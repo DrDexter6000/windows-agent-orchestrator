@@ -69,10 +69,20 @@ import {
 import { secondsSinceLastEffect } from "../../src/application/runQuietAdvisory.js";
 import { redactSecretShapes } from "../../src/secretRedaction.js";
 import { listProjectRecords, listTranscriptsDeep, resolveTranscriptPath } from "../../src/projectBuckets.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { runBackground, runMain } from "../../src/backgroundRunner.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
-import { continueRun } from "../../src/application/runContinue.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import { continueRun as continueRunService } from "../../src/application/runContinue.js";
+import { registryFromDoc, makeLaneFactsHandle } from "../../src/registry.js";
+
+// 第 266 批：派发/续接服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const withRegistryHandle = (input, service) => (input.registryPath && !input.registry
+  ? service({ ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) })
+  : service(input));
+const dispatchRun = (input) => withRegistryHandle(input, dispatchRunService);
+const continueRun = (input) => withRegistryHandle(input, continueRunService);
 import { runConsult } from "../../src/application/consultService.js";
 import { retryCommand } from "../../src/commands/lifecycle.js";
 
@@ -1530,7 +1540,11 @@ test("标题：会审席实际派发的 prompt（任务书 + 视角片段 + --- 
       sleepFn: async () => {},
       idFn: () => "consult_20261124120000000ownrm0",
       dispatchFn: wrapped,
-      registryReadFn: async () => ({ getAgent: () => { throw new Error("nope"); }, listAgents: () => [] }),
+      registryAttempt: {
+        registry: { getAgent: () => { throw new Error("nope"); }, listAgents: () => [] },
+        error: null,
+        laneFacts: makeLaneFactsHandle(),
+      },
       readTranscriptFn: async () => { throw new Error("ENOENT stub"); },
       writeFileFn: async () => {},
       mkdirFn: async () => {},
@@ -2552,7 +2566,11 @@ test("会审席位：按有无 reviewedRunId 把 plan_review / delivery_review �
         sleepFn: async () => {},
         idFn: () => "consult_20261124120000000ownrm0",
         dispatchFn: wrapped,
-        registryReadFn: async () => ({ getAgent: () => { throw new Error("nope"); }, listAgents: () => [] }),
+        registryAttempt: {
+          registry: { getAgent: () => { throw new Error("nope"); }, listAgents: () => [] },
+          error: null,
+          laneFacts: makeLaneFactsHandle(),
+        },
         readTranscriptFn: async () => { throw new Error("ENOENT stub"); },
         writeFileFn: async () => {},
         mkdirFn: async () => {},

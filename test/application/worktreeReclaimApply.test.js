@@ -2722,3 +2722,37 @@ test("第 256 批续修 1：克隆干净可回收 ⇒ 同一轮先删克隆再�
   assert.equal(existsSync(seeded.clonePath), false);
   assert.equal(existsSync(seeded.slotPath), false);
 });
+
+// =====================================================================
+// 第 266 批：回收期会话释放的注册表读取失败 vs 没配置（两条记录不能混）
+// =====================================================================
+
+test("第 266 批：注册表读失败 → no_release（同 main），没配置才是 registry_not_configured", async () => {
+  // ① 配置了注册表但读取失败（坏 JSON 夹具）：与 main 同一条记录。
+  {
+    const s = await scenario();
+    const wt = s.wt("run_bad_registry");
+    s.accepted("run_bad_registry", wt, [
+      { type: "session.created", backend: "test", backendSessionId: "sess_bad_registry" },
+    ]);
+    const { result } = await s.planAndApply({
+      registryAttempt: { registry: null, error: new Error("registry 文件不是合法的 JSON（坏夹具）") },
+    });
+    assert.equal(result.refused, undefined, JSON.stringify(result.refused ?? null));
+    assert.deepEqual(result.sessionReleases, [
+      { runId: "run_bad_registry", outcome: "no_release", reason: "capability_or_session_absent" },
+    ], "读失败照旧记 no_release/capability_or_session_absent（不冒充没配置）");
+  }
+  // ② 调用面没给注册表接线：仍是 registry_not_configured（既有语义不变）。
+  {
+    const s = await scenario();
+    const wt = s.wt("run_no_registry");
+    s.accepted("run_no_registry", wt, [
+      { type: "session.created", backend: "test", backendSessionId: "sess_no_registry" },
+    ]);
+    const { result } = await s.planAndApply();
+    assert.deepEqual(result.sessionReleases, [
+      { runId: "run_no_registry", outcome: "skipped", reason: "registry_not_configured" },
+    ], "没配置注册表 = 跳过（与 main 同一条记录）");
+  }
+});

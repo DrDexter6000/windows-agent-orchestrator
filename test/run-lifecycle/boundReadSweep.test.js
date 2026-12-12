@@ -81,7 +81,7 @@ import { runAwaitResult } from "../../src/application/runAwaitResult.js";
 // R20-C（TD-128 终审返工）：summarizeLiveness 进度计数绑定探针。
 import { runWait, summarizeLiveness } from "../../src/application/runWait.js";
 import { stopRun } from "../../src/application/runStop.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 
 // ----- helpers -----
 

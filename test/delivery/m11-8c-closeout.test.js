@@ -150,7 +150,7 @@ test("CLOSEOUT-A1: delivery resume injects the delivery contract even WITHOUT sy
     writeTranscript(join(dir, "runs"), runId, lines);
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     let spawnCount = 0;
     const fakeBackend = {
@@ -213,7 +213,7 @@ test("CLOSEOUT-A5: a backend-declared delivery contract supplement rides the res
     // exact supplement text (TD-357) instead of duplicating it.
     const { CODEX_DELIVERY_CONTRACT_SUPPLEMENT: supplement } =
       await import("../../src/backends/codex.js");
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { composeDeliveryExecutionContract } = await import("../../src/application/roleContract.js");
     let capturedTask = null;
     const fakeBackend = {
@@ -272,7 +272,7 @@ test("CLOSEOUT-A2: delivery resume WITH systemPrompt composes delivery contract 
     writeTranscript(join(dir, "runs"), runId, lines);
     const registryPath = makeRegistry(dir, { _m118c_cl: { backend: "claude-code", cwd: dir, systemPrompt: rolePath } });
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     const fakeBackend = {
       supportsRoleContract: true, sessionOutlivesProcess: false,
@@ -311,7 +311,7 @@ test("CLOSEOUT-A3: non-delivery resume has ZERO behavior change (no delivery con
     writeTranscript(join(dir, "runs"), runId, lines);
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     const fakeBackend = {
       supportsRoleContract: true, sessionOutlivesProcess: false,
@@ -351,7 +351,7 @@ test("CLOSEOUT-A4: unsupported backend on delivery resume fails closed, transcri
     const bytesBefore = readFileSync(tPath, "utf8").length;
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const fakeBackend = {
       supportsRoleContract: false, sessionOutlivesProcess: false,
       async spawn() { throw new Error("should not be called"); },
@@ -383,7 +383,7 @@ test("CLOSEOUT-D: real supportsRoleContract=false delivery dispatch rejected bef
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     // A backend that genuinely does NOT support role-contract injection — this is
     // the production-behavior case (not a test-fixture capability override).
     const fakeBackend = {

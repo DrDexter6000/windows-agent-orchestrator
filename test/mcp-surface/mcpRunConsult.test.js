@@ -1660,15 +1660,15 @@ test("b158a 修复二 run_consult：外来注册表用车道别名——入口�
       const { res } = await callConsult(client, { brief: BRIEF, seats: ["alias-seat"], waitMs: 0, expectedWorkspaceRoot: dir });
       assert.ok(captured, `入口席位检查用同一份表（旧实现空表 → 别名席位被拒、服务不被调用；实际：${errText(res)}）`);
       assert.equal(loads, 1, "一次请求恰读一次车道表");
-      assert.equal(captured.lanesMergeDoc, aliasDoc, "第 160 批：任何路径都与本次请求的车道表合成（不再停用）");
-      assert.equal(captured.lanesDocFn(), aliasDoc, "同一份车道表交给服务");
+      assert.equal(captured.registryAttempt?.registry?.lanesDoc, aliasDoc, "第 266 批：入口合成的句柄携带本次请求的车道表（服务不再读盘）");
+      assert.equal(captured.registryAttempt?.registry?.laneById?.("lane_x")?.id, "lane_x", "服务收到的是完整合成的句柄（车道视图同一入口）");
     } finally { await client.close(); await server.close(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一份表（lanesDocFn 与 lanesMergeDoc 同对象）", async () => {
+test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一份表（同一个注册表句柄里的车道表对象）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-fix2-merged-"));
   try {
     makeGitRepo(dir);
@@ -1694,8 +1694,8 @@ test("b158a 修复二 run_consult：合并启用时入口/认证门/服务同一
       const { res } = await callConsult(client, { brief: BRIEF, seats: ["alias-seat"], waitMs: 0, expectedWorkspaceRoot: dir });
       assert.ok(captured, `合并启用时席位检查放行（实际：${errText(res)}）`);
       assert.equal(loads, 1, "一次请求恰读一次车道表");
-      assert.equal(captured.lanesMergeDoc, aliasDoc, "服务拿到本次请求的表（合并启用）");
-      assert.equal(captured.lanesDocFn(), aliasDoc, "lanesDocFn 记忆化到同一对象");
+      assert.equal(captured.registryAttempt?.registry?.lanesDoc, aliasDoc, "服务拿到本次请求的同一个句柄（合并启用）");
+      assert.equal(captured.registryAttempt?.registry?.laneById?.("lane_x")?.enabled, true, "入口句柄里该车道已启用（合并生效）");
     } finally { await client.close(); await server.close(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });

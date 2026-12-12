@@ -16,11 +16,22 @@ import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：执行链接**注册表句柄**（入口合成一次往下传；服务不再读盘）。测试入口=
+// 本包装器：把"盘上路径"用同一个合成器换成句柄，调用形状与断言不变（车道表取本安装
+// 表——与改前"缺省读本安装 config/lanes.json"同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { readTranscript, findLatest, findState } from "../../src/transcript.js";
 import { deriveLineageOpaqueUuid } from "../../src/application/sessionReuse.js";
 

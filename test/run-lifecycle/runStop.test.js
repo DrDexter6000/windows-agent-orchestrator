@@ -16,6 +16,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { JsonlTranscript, readTranscript, findState } from "../../src/transcript.js";
+import { readFileSync as readFileSyncImpl } from "node:fs";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -475,7 +478,7 @@ test("TD-233-03: kimi-web unverified stop — alert lands in runDir even with de
     // kimi-web 的停止目标解析需要 registry agent + token；
     // executeStop 仍注入——这里钉的是告警落点，不是真停止面（那在 KW-01/02）。
     const result = await withKwToken(() => stopRun({
-      runId: "run_td23303", runDir: dir, registryPath: writeKwRegistry(dir, { coder_kw: kwAgent(dir) }),
+      runId: "run_td23303", runDir: dir, ...registryInput(writeKwRegistry(dir, { coder_kw: kwAgent(dir) })),
       deps: {
         executeStop: async () => ({ verified: false, taskkillCalled: false }),
         alert: alertCapture(captured),
@@ -555,6 +558,18 @@ function writeKwRegistry(dir, agents) {
   return path;
 }
 
+// 第 266 批：停止目标解析接**注册表句柄**（入口合成一次；服务不再读盘）。测试入口=
+// 这里：把盘上路径用同一个合成器换成句柄；读不出=不传（服务按"配置不出"同一个拒绝
+// 面降级）。车道表取本安装表（与改前缺省读法同一份）。
+function registryInput(registryPath) {
+  if (typeof registryPath !== "string" || registryPath.length === 0) return {};
+  try {
+    return { registry: registryFromDoc(JSON.parse(readFileSyncImpl(registryPath, "utf8")), loadLanesConfig()) };
+  } catch {
+    return {};
+  }
+}
+
 function kwAgent(dir, overrides = {}) {
   return {
     backend: "kimi-web", cwd: dir, serveUrl: `${KW_SERVE}/`, tokenEnv: KW_TOKEN_ENV,
@@ -615,7 +630,7 @@ test("TD-377-续修: serve 形 stop 的锁内目标校验——快照只含认�
     let result;
     try {
       result = await withKwToken(() => stopRun({
-        runId, runDir: dir, registryPath,
+        runId, runDir: dir, ...registryInput(registryPath),
         justification: { reason: "worker loops on the same edit", observedSeq },
         deps: {
           alert: async () => {},
@@ -646,7 +661,7 @@ test("KW-01: kimi-web 会话的 stop——GET prompts → POST :abort 带 agent 
     const { calls, fetchImpl } = kwServer();
     const captured = [];
     const result = await withKwToken(() => stopRun({
-      runId: "run_kw01", runDir: dir, registryPath,
+      runId: "run_kw01", runDir: dir, ...registryInput(registryPath),
       justification: { reason: "worker loops on the same edit", observedSeq: 0 },
       deps: { fetchImpl, alert: alertCapture(captured), stopVerify: { rounds: 1, intervalMs: 0 } },
     }));
@@ -687,7 +702,7 @@ test("KW-02: kimi-web 中止后会话仍忙 → stop_unverified{backend:kimi-web
     const { calls, fetchImpl } = kwServer({ stillBusy: true });
     const captured = [];
     const result = await withKwToken(() => stopRun({
-      runId: "run_kw02", runDir: dir, registryPath,
+      runId: "run_kw02", runDir: dir, ...registryInput(registryPath),
       deps: { fetchImpl, alert: alertCapture(captured), stopVerify: { rounds: 1, intervalMs: 0 } },
     }));
     assert.equal(result.terminalAccepted, true);
@@ -728,7 +743,7 @@ test("KW-03: 停止目标解析失败各腿 → 不认领终态、对服务器�
       const { calls, fetchImpl } = kwServer();
       const captured = [];
       const result = await withKwToken(() => stopRun({
-        runId, runDir: dir, registryPath,
+        runId, runDir: dir, ...registryInput(registryPath),
         justification: { reason: "worker loops on the same edit", observedSeq: 0 },
         deps: { fetchImpl, alert: alertCapture(captured), stopVerify: { rounds: 1, intervalMs: 0 } },
       }));
@@ -813,7 +828,7 @@ test("KW-07: 终态只来自旧式事实（非终态 state_change 之后的 run.
       const { fetchImpl } = kwServer();
       let target = null;
       const result = await withKwToken(() => stopRun({
-        runId: "run_kw07a", runDir: dir, registryPath,
+        runId: "run_kw07a", runDir: dir, ...registryInput(registryPath),
         deps: {
           fetchImpl, alert: async () => {}, stopVerify: { rounds: 1, intervalMs: 0 },
           executeStop: async (b) => { target = b; return { verified: true, taskkillCalled: false }; },
@@ -861,7 +876,7 @@ test("KW-06: token 只在 Windows 用户环境里——停止按派发时的同�
       const { calls, fetchImpl } = kwServer();
       const asked = [];
       const result = await stopRun({
-        runId: "run_kw06a", runDir: dir, registryPath,
+        runId: "run_kw06a", runDir: dir, ...registryInput(registryPath),
         deps: {
           fetchImpl, alert: alertCapture([]), stopVerify: { rounds: 1, intervalMs: 0 },
           userEnvReader: async (name) => { asked.push(name); return name === KW_TOKEN_ENV ? KW_TOKEN : undefined; },
@@ -879,7 +894,7 @@ test("KW-06: token 只在 Windows 用户环境里——停止按派发时的同�
       const { calls, fetchImpl } = kwServer();
       const captured = [];
       const result = await stopRun({
-        runId: "run_kw06b", runDir: dir, registryPath,
+        runId: "run_kw06b", runDir: dir, ...registryInput(registryPath),
         deps: { fetchImpl, alert: alertCapture(captured), stopVerify: { rounds: 1, intervalMs: 0 }, userEnvReader: async () => undefined },
       });
       assert.equal(calls.length, 0, "对服务器零请求");

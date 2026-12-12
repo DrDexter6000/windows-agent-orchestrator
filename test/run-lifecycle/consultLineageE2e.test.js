@@ -26,8 +26,9 @@ import { dispatchRun } from "../../src/application/runDispatch.js";
 import { runBackground, runMain } from "../../src/backgroundRunner.js";
 import { turnPrompt } from "../../src/backends/processBackend.js";
 import { RESUMED_INSTRUCTIONS_HEADER } from "../../src/application/roleContract.js";
-import { RunManager } from "../../src/runManager.js";
-import { readRegistry } from "../../src/registry.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { readRegistry, registryFromDoc as readRegistryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { readTranscript } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import {
@@ -138,6 +139,8 @@ async function withE2e(opts, fn) {
   writeFileSync(registryPath, JSON.stringify({
     agents: { seat_a: { backend: "claude-code", binary: "fake-claude", cwd: repo, model: { id: "model-seat" } } },
   }), "utf8");
+  // 第 266 批：会审扇出接**入口合成的注册表句柄**（服务不再读盘；席位派发同一个）。
+  const registryHandle = readRegistryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), loadLanesConfig());
   const state = { spawns: [], ...opts };
   const backend = new FakeLineageBackend(state);
   const runners = [];
@@ -167,6 +170,8 @@ async function withE2e(opts, fn) {
     briefText: "会审任务书\n\n## Q1 方案可行吗\n\nQ2: 首选哪个\n",
     seats: [{ agentId: "seat_a" }],
     registryPath,
+    // 第 266 批：入口读取结果（句子柄 + 车道事实）整个交给会审服务。
+    registryAttempt: { registry: registryHandle, error: null, laneFacts: registryHandle },
     runDir,
     consultsDir,
     workspaceRoot: repo,

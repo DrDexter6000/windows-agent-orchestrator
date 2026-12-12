@@ -277,6 +277,62 @@ export async function readRegistry(filePath, lanesDoc, options = {}) {
 }
 
 /**
+ * 入口一次的句柄合成（全仓执行链的**唯一读点**）：返回
+ * `{ registry, error, laneFacts, lanesDoc }` 一个对象，原样往下传——下游不为自己
+ * 那一层重读文件、也不为"没传句柄"再造一条读盘兜底。
+ *   - 注册表可读：`registry`=句柄，`error`=null，`laneFacts`=同一个句柄（车道事实
+ *     就从它投影）。
+ *   - 读不出：`registry`=null，`error`=原错误，`laneFacts`=由**同一份车道表**在
+ *     合成模块这里降级出的车道事实句柄（展示面照旧可用；不猜注册表条目）。
+ *   - `lanesDoc`=本次请求实际用的车道表（下游需要校验/argv 哈希时从这里取，不再
+ *     单收一份表）。
+ * 读取失败的处理仍归使用方：要抛的（派发/续接）在原来抛的位置重放 `error`，把失败
+ * 当"不可读"降级的（停止/会话释放/会审/预检）照旧降级——同一种错误、同一种文案。
+ *
+ * @param {string} filePath 注册表路径
+ * @param {object} lanesDoc 本次请求的车道表（一次请求只读一次，入口读好传进来）
+ * @param {object} [options] 见 registryFromDoc
+ * @param {Function} [readFn] 读取实现（测试/调用面注入缝；缺省 readRegistry）
+ * @returns {Promise<{registry: object|null, error: Error|null, laneFacts: object, lanesDoc: object|undefined}>}
+ */
+export async function readRegistryAttempt(filePath, lanesDoc, options = {}, readFn = readRegistry) {
+  try {
+    const registry = await readFn(filePath, lanesDoc, options);
+    return { registry, error: null, laneFacts: registry, lanesDoc };
+  } catch (error) {
+    return { registry: null, error, laneFacts: makeLaneFactsHandle(lanesDoc), lanesDoc };
+  }
+}
+
+/**
+ * 执行链取句柄：入口已合成则原样返回；入口那次读取失败则重放**同一个**错误
+ * （不重读、不换文案）。两侧都没有 = 编程错误：句柄必须在入口合成。
+ * @param {{registry?: object|null, error?: Error|null}} attempt
+ * @returns {object}
+ */
+export function requireRegistryHandle(attempt = {}) {
+  const { registry, error } = attempt ?? {};
+  if (registry) return registry;
+  if (error) throw error;
+  throw new Error(
+    "registry handle is required — it must be synthesized once at the entry "
+    + "(readRegistryAttempt) and passed down (internal contract)",
+  );
+}
+
+/**
+ * `--lanes-merge` 规格（派发/续接 runner argv 的取值）：对象注入缝的无表句柄
+ * （EMPTY_LANES_DOC）= off；其余恒为 sha256:<hex>（与 runner 的解析同形，一处判定）。
+ * @param {object} registry 本次请求的注册表句柄
+ * @returns {string}
+ */
+export function lanesMergeSpecOf(registry) {
+  const doc = registry?.lanesDoc;
+  if (doc === null || doc === undefined || doc === EMPTY_LANES_DOC) return "off";
+  return `sha256:${doc.sha256}`;
+}
+
+/**
  * 对象注入测试缝的"无车道表"：自包含条目语义，车道表空。**只给对象注入缝用**
  * ——生产与 --registry 路径恒传本次请求的车道表（任何路径都合并）。
  */

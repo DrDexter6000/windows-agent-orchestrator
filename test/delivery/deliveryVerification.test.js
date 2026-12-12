@@ -1128,7 +1128,7 @@ test("R23-F/B-F2① runManager 生产路径：usesDefaultVerifier ⇒ gate 透�
   // 用 m12-13 同款 RunManager 真实驱动形状：不注入 verifyDeliveryFn（=默认验
   // 证器），捕获 _verifyDeliveryResult 传给验证器的 opts，断言 gate 在场且带
   // acquire/release/lost 句柄面；再以注入 verifyDeliveryFn 的对照断言 gate 缺席。
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   // RunManager 不导出 defaultVerifyDelivery——改用行为捕获：注入 spy 包裹默认
   // 验证器不可行（注入即 usesDefaultVerifier=false）。故此处直接断言 createCallerGate
   // 的双条件与 runManager 的调用形状（usesDefaultVerifier 判据行已在 diff 中），

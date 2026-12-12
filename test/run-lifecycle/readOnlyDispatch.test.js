@@ -38,8 +38,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 
-import { dispatchRun, ReadOnlyDeliveryConflictError } from "../../src/application/runDispatch.js";
-import { RunManager, ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
+import { dispatchRun as dispatchRunService, ReadOnlyDeliveryConflictError } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：派发服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
 import { IsolationRootLinkError, createWorktree } from "../../src/isolation.js";
 import { readTranscript, findState } from "../../src/transcript.js";
 import { diagnoseFailure, READ_ONLY_WORKTREE_REQUIRED_MESSAGE } from "../../src/diagnosis.js";

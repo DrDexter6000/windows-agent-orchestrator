@@ -25,7 +25,8 @@ import { mkdtempSync, mkdirSync, rmSync, rmdirSync, existsSync, readFileSync, wr
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
-import { RunManager, Run, worktreeOccupiedByOtherRuns } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run, worktreeOccupiedByOtherRuns } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 import {
   findTreeLinkHazard, indexInventoryUnreliable, removeWorktreeNoForce, terminalWorktreeVerdict,

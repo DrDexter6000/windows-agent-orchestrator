@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 import assert from "node:assert/strict";
 import test, { before, after } from "node:test";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { KimiWebBackend } from "../../src/backends/kimiWeb.js";
 import { readTranscript } from "../../src/transcript.js";
 import { runServer, KIMI_TEST_SERVE_URL, KIMI_TEST_TOKEN_ENV, KIMI_TEST_TOKEN_VALUE } from "../fixtures/kimiWebServe.js";

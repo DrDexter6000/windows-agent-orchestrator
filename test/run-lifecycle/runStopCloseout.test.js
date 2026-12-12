@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stopProof, TEST_STOP_REASON } from "../fixtures/stopProof.js";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -320,7 +320,12 @@ test("TD265-03: 有 serveUrl 的会话不因带 hostPid 改走进程路由；非
       kill: () => { killCalls += 1; return { called: true, exitCode: 0 }; },
       executeStop: async () => { serveStops += 1; return { verified: true, abortCalled: true, taskkillCalled: false }; },
     });
-    const viaServe = await stopRun({ runId: "run_td265_03a", runDir: dir, authorizedWorkspaceRoot: dir, registryPath, deps });
+    // 第 266 批：停止目标解析接入口合成的注册表句柄（服务不再读盘）。
+    const { registryFromDoc } = await import("../../src/registry.js");
+    const viaServe = await stopRun({
+      runId: "run_td265_03a", runDir: dir, authorizedWorkspaceRoot: dir, deps,
+      registry: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), null),
+    });
     assert.equal(serveStops, 1);
     assert.equal(viaServe.terminalState, "aborted");
     // B92：字符串形的 hostPid 不是整数，不采信——照 stopRouteUnavailable 合同

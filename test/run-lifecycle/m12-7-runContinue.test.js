@@ -22,10 +22,36 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
 import { readTranscript, findState, findLatest, JsonlTranscript } from "../../src/transcript.js";
-import { continueRun, continuableLineageFact } from "../../src/application/runContinue.js";
+import { continueRun as continueRunService, continuableLineageFact } from "../../src/application/runContinue.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { createLineageSupersession } from "../../src/application/lineageSupersession.js";
 
 // ----- git + registry + spawn helpers -----
+
+// 第 266 批：续接服务接**注册表句柄**（入口合成一次往下传；服务不再读盘）。测试
+// 入口=本包装器：把"盘上路径"用同一个合成器（registryFromDoc）换成句柄，调用形状与
+// 断言不变。车道表取本安装表——与改前"缺省读本安装 config/lanes.json"同一份（子
+// runner 的 --lanes-merge 哈希因此逐字不变）。
+const continueRun = (input) => {
+  if (!input.registryPath || input.registry) return continueRunService(input);
+  let attempt;
+  try {
+    attempt = {
+      registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()),
+      error: null,
+    };
+  } catch (error) {
+    // 读取失败与改前一样是**服务里那个位置**的失败：原样带着（服务在同一个读取点
+    // 重放）；更早的闭集拒绝（malformed_input 等）照旧先出现。
+    attempt = { registry: null, error };
+  }
+  return continueRunService({
+    ...input,
+    registry: attempt.registry,
+    ...(attempt.error ? { registryError: attempt.error } : {}),
+  });
+};
 
 function git(args, cwd) {
   return String(execSync("git " + args, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] })).trim();
@@ -1539,8 +1565,12 @@ test("R2-2（242a/TD-422）: 真实 decide accepted → 不收树不删会话 �
     const released = [];
     const applied = await applyWorktreeReclaim({
       planPath, expectSha256: plan.planSha256, runDir: dir, now: () => reclaimNow,
-      registryPath: "/fake/agents.json",
-      readRegistryFn: async () => ({ getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) }),
+      // 第 266 批：入口合成的 attempt（句柄成功、无错误）——回收整批共用同一个句柄；
+      // 读失败与"没配置"是两条记录，这里给的是"配置了且读成功"。
+      registryAttempt: {
+        registry: { getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) },
+        error: null,
+      },
       backendForFn: () => ({
         supportsSessionRelease: true,
         async releaseSession(agent, sessionId) { released.push(sessionId); return { outcome: "deleted" }; },
@@ -1656,8 +1686,12 @@ test("R3-1（242a 第 3 轮）: 续接过的线系（同一棵树切到 wao/<子
     const released = [];
     const applied = await applyWorktreeReclaim({
       planPath, expectSha256: plan.planSha256, runDir: dir, now: () => reclaimNow,
-      registryPath: "/fake/agents.json",
-      readRegistryFn: async () => ({ getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) }),
+      // 第 266 批：入口合成的 attempt（句柄成功、无错误）——回收整批共用同一个句柄；
+      // 读失败与"没配置"是两条记录，这里给的是"配置了且读成功"。
+      registryAttempt: {
+        registry: { getAgent: (id) => (id === "coder_hq" ? { id: "coder_hq", backend: "kimi-web", cwd: repo } : null) },
+        error: null,
+      },
       backendForFn: () => ({
         supportsSessionRelease: true,
         async releaseSession(agent, sessionId) { released.push(sessionId); return { outcome: "deleted" }; },

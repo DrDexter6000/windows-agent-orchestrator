@@ -1653,7 +1653,7 @@ test("kimi-web ②: --reasoning 覆盖经 RunManager 合成进 agent.reasoning �
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-kimiweb-reasoning-"));
   try {
     // 提交后 turns 即给出本运行 ended 的轮，run 自然收口（不留后台轮询）。

@@ -30,6 +30,8 @@ import { readInstallRoot, resolveConfigPath } from "../installRoot.js";
 // 拒绝明细、异常消息里的控制字符显示为转义写法，不能伪造一行）。
 import { renderErrorText } from "../safeText.js";
 import { lanesDocForCall, parseOptions } from "./shared.js";
+// 回收期的注册表句柄：命令入口合成一次，整批会话释放共用同一个（不逐 run 重读）。
+import { readRegistryAttempt } from "../registry.js";
 
 /** --include 可重复给出：手收全部值（parseOptions 只对 --tag 做重复收集）。
  * `--include <id>` 与 `--include=<id>` 两种写法都收；等号写法静默忽略会让
@@ -120,9 +122,13 @@ async function worktreeReclaimCommand(rest, config) {
       expectSha256: String(options.expectSha256),
       runDir,
       // 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——回收时按注册表
-      // 生效条目释放（与交付裁决读同一份 registry / 车道表）。
-      registryPath: resolve(config.registry ?? "config/agents.json"),
-      lanesMergeDoc: lanesDocForCall({}, config, config?.loadLanesConfigFn),
+      // 生效条目释放；命令入口合成一次句柄，整批共用。读取失败的原错误也一并下传：
+      // 记 `no_release/capability_or_session_absent`（与 main 同一条记录），不冒充
+      // "注册表没配置"。
+      registryAttempt: await readRegistryAttempt(
+        resolve(config.registry ?? "config/agents.json"),
+        lanesDocForCall({}, config, config?.loadLanesConfigFn),
+      ),
     });
     if (result.refused) {
       if (!RECLAIM_REFUSAL_CODES.includes(result.refused)) {

@@ -41,7 +41,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：派发服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import {
   LEAD_WORKSPACE_CLONE_SWITCH_REASONS,
   LEAD_WORKSPACE_CLONE_TREE,
@@ -61,7 +71,7 @@ import {
 } from "../../src/application/sessionReuse.js";
 import { createReadOnlyClone } from "../../src/isolation.js";
 import { runMain } from "../../src/backgroundRunner.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 

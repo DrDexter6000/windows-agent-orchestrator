@@ -13,7 +13,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
@@ -26,13 +26,24 @@ import {
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { stopRun } from "../../src/application/runStop.js";
 import {
-  continueRun,
-  preflightContinue,
+  continueRun as continueRunService,
+  preflightContinue as preflightContinueService,
   continuationOutcomeFactLine,
   composeContinuationPrompt,
   CONTINUATION_FACT_MAX_LEN,
 } from "../../src/application/runContinue.js";
-import { RunManager, Run } from "../../src/runManager.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：续接服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const withRegistryHandle = (input, service) => (input.registryPath && !input.registry
+  ? service({ ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) })
+  : service(input));
+const continueRun = (input) => withRegistryHandle(input, continueRunService);
+const preflightContinue = (input) => withRegistryHandle(input, preflightContinueService);
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run } from "../../src/runManager.js";
 import { correctRun } from "../../src/application/runCorrection.js";
 import { projectCorrections } from "../../src/transcript.js";
 

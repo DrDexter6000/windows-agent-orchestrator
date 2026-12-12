@@ -1455,7 +1455,9 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       });
       assert.equal(res.isError, undefined, "受理成功");
       assert.equal(captured.lanesLoads, 1, "一次请求恰读一次车道表");
-      assert.equal(captured.dispatch.lanesMerge, lanesDoc, "派发用本次请求的表");
+      // 第 266 批：派发入参从"车道表"改为"入口合成的注册表句柄"——断言语义不变
+      // （句柄里就是本次请求那一份表对象，不是另读的一版）。
+      assert.equal(captured.dispatch.registry?.lanesDoc, lanesDoc, "派发用本次请求的表");
       // 回执的车道事实走本次请求的注册表句柄（车道信息唯一合成入口）；句柄里的
       // 车道表就是本次请求那一份对象——不是另读的一版。
       assert.equal(captured.facts?.opts?.handle?.lanesDoc, lanesDoc, "laneFacts 用同一份请求句柄/表");

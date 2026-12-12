@@ -29,7 +29,7 @@ function cleanupDir(dir) { try { rmSync(dir, { recursive: true, force: true }); 
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 
 async function makeManager(dir, registryPath, spawnCapture) {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const fakeBackend = {
     supportsRoleContract: true, sessionOutlivesProcess: false,
     async spawn(agent, task) {

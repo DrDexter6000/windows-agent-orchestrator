@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,11 +98,15 @@ test("TD-110: runDispatch 导出 SessionReuseWorkspaceRequiredError，无 cwd �
     );
 
     const fakeSpawn = () => ({ unref() {} });
+    // 第 266 批：dispatchRun 收入口合成的句柄（测试入口=这里）。
+    const { registryFromDoc } = await import("../../src/registry.js");
+    const { loadLanesConfig } = await import("../../src/dispatchResolution.js");
     await assert.rejects(
       () => mod.dispatchRun({
         agentId: "researcher",
         prompt: "q",
         registryPath,
+        registry: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), loadLanesConfig()),
         runDir,
         leadSession: "lead-A", // CLI 每次派发注入的一次性 Lead session（必给）
         // 无 cwd —— 触发目标拒绝

@@ -29,7 +29,6 @@
 
 import { existsSync, lstatSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { readRegistry } from "../registry.js";
 import { backendFor } from "../backends/factory.js";
 import { gitChildEnv } from "../delivery.js";
 import { removeWorktree } from "../isolation.js";
@@ -167,34 +166,26 @@ export function worktreeReleaseVerdict({
  * @param {string|null} input.agentId — 转录信封里的 canonical agentId（unknown/空 → 零事件）
  * @param {Array<object>} input.events — 该运行的转录快照（取 session.created）
  * @param {{append: Function}} input.transcript — 该运行转录的写入器（JsonlTranscript）
- * @param {string} input.registryPath
- * @param {Function} [input.readRegistryFn]
+ * @param {object|null} [input.registry] — 本次请求的注册表句柄（入口合成一次，批量
+ *   回收共用同一个；覆盖里的 backend 身份从它的生效条目取）。读取失败=null → 零事件
  * @param {Function} [input.backendForFn]
- * @param {object|null} [input.lanesMergeDoc] — 生效车道表（覆盖里的 backend 身份）
  * @returns {Promise<{released: boolean, outcome: string|null}>}
  *   released=true 表示恰写了一条会话事件；outcome 是事件语义（deleted / already_gone /
- *   skipped_busy / failed）；没有会话 / 无能力 / 未配置注册表 → released:false, outcome:null。
+ *   skipped_busy / failed）；没有会话 / 无能力 / 没给注册表句柄 → released:false, outcome:null。
  */
 export async function releaseUpstreamSessionForRun({
-  runId, agentId, events, transcript, registryPath,
-  readRegistryFn = readRegistry, backendForFn = backendFor, lanesMergeDoc,
+  runId, agentId, events, transcript, registry,
+  backendForFn = backendFor,
 }) {
-  const _readRegistry = readRegistryFn ?? readRegistry;
   const _backendFor = backendForFn ?? backendFor;
   const sessionId = sessionIdFromEvents(events);
   if (!sessionId || typeof agentId !== "string" || agentId.length === 0 || agentId === "unknown") {
     return { released: false, outcome: null };
   }
-  if (typeof registryPath !== "string" || registryPath.length === 0) return { released: false, outcome: null };
-  let registry = null;
-  try {
-    registry = await _readRegistry(registryPath, lanesMergeDoc);
-  } catch {
-    registry = null;
-  }
+  if (!registry) return { released: false, outcome: null };
   let agent = null;
   try {
-    agent = registry?.getAgent?.(agentId) ?? null;
+    agent = registry.getAgent?.(agentId) ?? null;
   } catch {
     agent = null;
   }
@@ -218,17 +209,13 @@ export async function releaseUpstreamSessionForRun({
  * 为同一组事件合同的可复用实现（测试直接钉它），不要在新代码里接线。
  *
  * @param {object} p
- * @param {string} p.registryPath
- * @param {Function} [p.readRegistryFn]
+ * @param {object|null} [p.registry] — 本次请求的注册表句柄（入口合成一次）
  * @param {Function} [p.backendForFn]
  * @param {Function} [p.removeWorktreeFn] - 测试注入（默认 isolation.removeWorktree）
  * @param {Function} [p.gitRev] - 透传 worktreeReleaseVerdict
- * @param {object|null} [p.lanesMergeDoc] - 本次请求的车道表（会话释放的后端
- *   身份取生效条目——覆盖里没有 backend）
  */
 export function makeAcceptedSessionRelease({
-  registryPath, readRegistryFn, backendForFn, removeWorktreeFn = removeWorktree, gitRev,
-  lanesMergeDoc,
+  registry, backendForFn, removeWorktreeFn = removeWorktree, gitRev,
 }) {
   return async function acceptedSessionRelease({
     runId, agentId, events, transcript, deliveryCommit,
@@ -238,7 +225,7 @@ export function makeAcceptedSessionRelease({
     // ===== Part A：上游会话（0056 语义，独立 try）=====
     try {
       const released = await releaseUpstreamSessionForRun({
-        runId, agentId, events, transcript, registryPath, readRegistryFn, backendForFn, lanesMergeDoc,
+        runId, agentId, events, transcript, registry, backendForFn,
       });
       out.session = released.released;
     } catch {

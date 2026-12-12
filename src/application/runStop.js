@@ -30,7 +30,8 @@ import { JsonlTranscript, readTranscript, findState, findLatestBound, STATE_CHAN
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { serverStopTargetFor, serverStopBackendOf, serverStopSessionLabel, SERVER_STOP_ROUTE_TEXT } from "../backends/factory.js";
 import { executeStopWithVerification } from "../backends/serveStopVerify.js";
-import { readRegistry } from "../registry.js";
+// registry 句柄由入口合成一次往下传（停止目标解析不读盘；读取失败在入口按
+// "不可读"降级成 null，与改前同一个失败面）。
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { raiseAlert } from "../alerts.js";
 import { isValidRunId } from "../delivery.js";
@@ -166,8 +167,9 @@ function checkStopJustification(justification, scope, nowMs) {
  * @param {string} input.runId
  * @param {string} input.runDir
  * @param {string} [input.authorizedWorkspaceRoot] — MCP workspace binding (optional)
- * @param {string} [input.registryPath] — registry 路径：服务端中止需要鉴权的后端
- *   （kimi-web）取派发该运行的 agent
+ * @param {object} [input.registry] — 本次请求的注册表句柄（入口合成一次；服务端中止
+ *   需要鉴权的后端（kimi-web）从它的生效条目取派发该运行的 agent）。缺席/读取失败
+ *   = null，与改前"注册表配置不出"同一个拒绝面
  * @param {{reason: string, observedSeq: number}} [input.justification] — Lead 面必带
  *   （决定 0069）；不满足时返回 { preconditionFailed: <STOP_PRECONDITION_CODES> }，
  *   零事件、零副作用
@@ -417,12 +419,11 @@ export async function stopRun(input) {
       target = await serverStopTargetFor(session, {
         fetchImpl: deps.fetchImpl ?? globalThis.fetch,
         loadAgent: async () => {
-          if (typeof input.registryPath !== "string" || input.registryPath.length === 0) return null;
           if (typeof startedAgentId !== "string" || startedAgentId.length === 0) return null;
-          // b158a：停止目标的后端身份取生效条目（lanesMergeDoc 由 MCP 面按配对
-          // 规则传入；私有去四轴后 raw 无 backend）。
-          const registry = await readRegistry(input.registryPath, input.lanesMergeDoc);
-          return registry.getAgent(startedAgentId);
+          // b158a：停止目标的后端身份取生效条目（本次请求的注册表句柄——入口
+          // 合成一次；句柄缺席/读取失败=null，与改前读不出注册表同一个拒绝面）。
+          if (!input.registry) return null;
+          return input.registry.getAgent(startedAgentId);
         },
         // 凭据按派发时的同一条路解析（process env → Windows 用户环境），值只交给停止目标。
         resolveCredentials: async (agent) => (await assessWorkerReadiness({

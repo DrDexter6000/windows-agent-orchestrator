@@ -61,7 +61,7 @@ function baseEvents(runId, agentId, startedExtra = "") {
 let DIR_PLACEHOLDER = "__DIR__";
 
 async function makeManager(dir, registryPath, spawnCapture) {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const fakeBackend = {
     supportsRoleContract: true, sessionOutlivesProcess: false,
     async spawn(agent, task) {

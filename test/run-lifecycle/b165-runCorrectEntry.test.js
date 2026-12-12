@@ -34,8 +34,23 @@ import {
   findLastEventSeq,
 } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
-import { correctRun, correctNextStep } from "../../src/application/runCorrection.js";
-import { continueRun, deliveryContinuableHint, preflightContinue } from "../../src/application/runContinue.js";
+import { correctRun as correctRunService, correctNextStep } from "../../src/application/runCorrection.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：先停再续三步共用**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄；调用形状与断言不变（车道表取本安装表，
+// 与改前缺省读法同一份）。
+const withRegistryHandle = (input, service) => (input.registryPath && !input.registry
+  ? service({
+    ...input,
+    registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()),
+  })
+  : service(input));
+const correctRun = (input) => withRegistryHandle(input, correctRunService);
+const preflightContinue = (input) => withRegistryHandle(input, preflightContinueService);
+const continueRun = (input) => withRegistryHandle(input, continueRunService);
+import { continueRun as continueRunService, deliveryContinuableHint, preflightContinue as preflightContinueService } from "../../src/application/runContinue.js";
 import { buildNextStep } from "../../src/application/runNextStep.js";
 
 const AGENT = "coder_hq";

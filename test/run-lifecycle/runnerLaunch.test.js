@@ -12,7 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect } from "node:net";
-import { accessSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,7 +38,16 @@ import {
   validateBrokerReply,
 } from "../../src/application/runnerFrame.js";
 import { PROMPT_HANDOFF_TIMEOUT_TEXT } from "../../src/runnerPrompt.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（测试入口=本包装器）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { forkResumeRunner } from "../../src/commands/lifecycle.js";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";

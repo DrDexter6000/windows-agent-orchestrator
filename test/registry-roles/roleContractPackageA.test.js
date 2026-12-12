@@ -14,7 +14,7 @@ import { listTranscriptsDeep } from "../../src/projectBuckets.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { readRegistry, normalizeAgent } from "../../src/registry.js";
 
 // ===== Helpers =====

@@ -206,8 +206,9 @@ function stopRefusalOf(result) {
  *   semantics as run_stop)
  * @param {string} [input.registryPath] — continuation target registry (threaded
  *   to the stop target resolution and the continuation service)
- * @param {object} [input.lanesMergeDoc] — the request's lane table (same object
- *   the MCP run_continue path passes; null = injected no-lane-table seam)
+ * @param {object} [input.registry] — 本次请求的注册表句柄（入口合成一次；先停再续
+ *   的预检、停止与续派共用同一个，绝不重建）
+ * @param {Error} [input.registryError] — 入口那次读取失败的原错误（同一位置重放）
  * @param {Function} [input.userEnvReader]
  * @param {number} [input.globalWaitTimeout]
  * @param {boolean} [input.requireCertified=false]
@@ -233,7 +234,8 @@ export async function correctRun({
   stopThenContinue = false,
   observedSeq,
   registryPath,
-  lanesMergeDoc,
+  registry,
+  registryError,
   userEnvReader,
   globalWaitTimeout,
   requireCertified = false,
@@ -357,7 +359,8 @@ export async function correctRun({
       authorizedWorkspaceRoot,
       observedSeq,
       registryPath,
-      lanesMergeDoc,
+      registry,
+      registryError,
       userEnvReader,
       globalWaitTimeout,
       requireCertified,
@@ -439,7 +442,8 @@ async function stopThenContinueCorrection({
   authorizedWorkspaceRoot,
   observedSeq,
   registryPath,
-  lanesMergeDoc,
+  registry,
+  registryError,
   userEnvReader,
   globalWaitTimeout,
   requireCertified,
@@ -470,7 +474,12 @@ async function stopThenContinueCorrection({
   const continueWorkspaceRoot = typeof gated.workspaceCwd === "string" && gated.workspaceCwd.length > 0
     ? gated.workspaceCwd
     : authorizedWorkspaceRoot;
-  const continueLanesDoc = gated.lanesDoc === undefined ? lanesMergeDoc : gated.lanesDoc;
+  // 先停再续三步（预检 → 停止 → 续派）共用同一个注册表句柄：边界门合成的那份
+  // 优先（MCP 面与 run_continue 同一门），否则用调用方给的那份（CLI 面命令入口
+  // 合成）。两者都不在 = 服务自身没有句柄可传，续派在它原来的读取位置重放失败。
+  const chainAttempt = gated.registry !== undefined || gated.registryError !== undefined
+    ? { registry: gated.registry ?? null, error: gated.registryError ?? null }
+    : { registry: registry ?? null, error: registryError ?? null };
   const continueInput = {
     ...continueSeams,
     parentRunId: runId,
@@ -480,7 +489,8 @@ async function stopThenContinueCorrection({
     runDir,
     registryPath,
     authorizedWorkspaceRoot: continueWorkspaceRoot,
-    lanesMergeDoc: continueLanesDoc,
+    registry: chainAttempt.registry,
+    registryError: chainAttempt.error,
     userEnvReader,
     globalWaitTimeout,
     requireCertified,
@@ -506,7 +516,8 @@ async function stopThenContinueCorrection({
     runDir,
     authorizedWorkspaceRoot,
     registryPath,
-    lanesMergeDoc,
+    // 同一个句柄（停止目标解析不重读注册表）。
+    registry: chainAttempt.registry,
     justification: {
       reason: stopThenContinueReason(correctionId),
       observedSeq,

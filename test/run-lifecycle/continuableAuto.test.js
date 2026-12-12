@@ -17,10 +17,21 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 import {
-  dispatchRun,
+  dispatchRun as dispatchRunService,
   CONTINUABLE_OFF_REASONS,
   CONTINUABLE_OFF_FOREGROUND,
 } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：派发服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄，调用形状与断言不变（车道表取本安装表，与改前
+// 缺省读法同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { readTranscript, findLatest } from "../../src/transcript.js";
 import { backendFor as factoryBackendFor } from "../../src/backends/factory.js";
@@ -786,7 +797,7 @@ test("自动 + correctable（真实 claude-code 后端，Windows .cmd 预算）�
 });
 
 test("RunManager.start 的启动预检带上 correctable（与真实 spawn 一致）；不可纠偏运行不带", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readRegistry } = await import("../../src/registry.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-b154-rmcorr-"));
   try {
@@ -838,7 +849,7 @@ test("RunManager.start 的启动预检带上 correctable（与真实 spawn 一�
 // ── 派发预判的角色合同 = runner 实际交给后端的入参（决定 0133 修正三·5）──────────
 
 test("自动·命令行预算 2：派发预判算出的角色合同，与 RunManager.start 实际交给后端预检/spawn 的入参逐字节相同（席位角色、显式车道+角色、无角色）", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readRegistry } = await import("../../src/registry.js");
   const SUPPLEMENT = ["- fixture supplement clause."];
   const shapes = [

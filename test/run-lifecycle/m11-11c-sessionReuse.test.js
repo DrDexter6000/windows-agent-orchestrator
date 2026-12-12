@@ -46,7 +46,17 @@ import { pathToFileURL } from "node:url";
 
 import { normalizeAgent } from "../../src/registry.js";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
-import { dispatchRun, ReuseBusyError } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService, ReuseBusyError } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：派发服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import {
   SESSION_REUSE_MODES,
   isValidSessionReuseMode,
@@ -62,7 +72,7 @@ import {
   createLineageStore,
 } from "../../src/application/sessionReuse.js";
 import { ClaudeCodeBackend } from "../../src/backends/claudeCode.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { runBackground, runMain } from "../../src/backgroundRunner.js";
 import { createWaoMcpServer } from "../../src/mcp/server.js";
 import { CLAUDE_OAUTH_TOKEN_ENV } from "../../src/envPolicy.js";
@@ -1347,6 +1357,8 @@ const t = new JsonlTranscript(resolveTranscriptPath(dir, runId), { runId, agentI
       parentRunId: runId, prompt: "fix",
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
       runDir: dir, registryPath,
+      // 第 266 批：续接服务接入口合成的注册表句柄（服务不再读盘）。
+      registry: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), loadLanesConfig()),
       authorizedWorkspaceRoot: repo, leadSession: "lead-session-1",
       backendFor: () => new CodexBackend(),
       spawnFn: fakeSpawn,

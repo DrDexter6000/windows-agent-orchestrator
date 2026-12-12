@@ -507,8 +507,13 @@ test("160 sessionReuse:null 保行为：无角色直派 / 显式 coder / 显式 
     { label: "显式 auditor", input: { lane: lane.id, role: "auditor" } },
   ];
   for (const { label, input } of requests) {
-    const before = resolveDispatchTarget({ ...input, lanesDoc, registryAgents: beforeAgents, roleLibrary });
-    const after = resolveDispatchTarget({ ...input, lanesDoc, registryAgents: afterAgents, roleLibrary });
+    // 第 266 批：解析器接注册表句柄（车道表随句柄来）；注入形状变了、断言不变。
+    const handleOf = (agents) => ({
+      lanesDoc,
+      listAgents: () => Object.entries(agents).map(([id, entry]) => ({ id, ...entry })),
+    });
+    const before = resolveDispatchTarget({ ...input, handle: handleOf(beforeAgents), roleLibrary });
+    const after = resolveDispatchTarget({ ...input, handle: handleOf(afterAgents), roleLibrary });
     assert.equal(after.kind, before.kind, label + "：解析结果种类一致");
     assert.equal(after.agentId ?? null, before.agentId ?? null, label + "：agentId 一致");
     assert.equal(after.laneId ?? null, before.laneId ?? null, label + "：laneId 一致");

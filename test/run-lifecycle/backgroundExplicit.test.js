@@ -14,6 +14,15 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import { registryFromDoc } from "../../src/registry.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRunWithHandle = (service, input) => service(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -44,7 +53,7 @@ test("BG-1: dispatchRun 把 --lane/--role 穿进 runner argv（--model 对先例
       captured = spawnArgs;
       return { pid: 4321, unref() {}, on() {} };
     };
-    await dispatchRun({
+    await dispatchRunWithHandle(dispatchRun, {
       agentId: "auditor_claude", prompt: "t",
       registryPath, runDir: join(dir, "runs"), runId: "run_0045_bg1",
       resolvedLane: "claude-opus", resolvedRole: "tester",
@@ -70,7 +79,7 @@ test("BG-3: 无 lane/role 的 dispatchRun argv 无新旗标（字节兼容）", 
     } }), "utf8");
     const { dispatchRun } = await import("../../src/application/runDispatch.js");
     let captured = null;
-    await dispatchRun({
+    await dispatchRunWithHandle(dispatchRun, {
       agentId: "auditor_claude", prompt: "t",
       registryPath, runDir: join(dir, "runs"), runId: "run_0045_bg3",
       spawnFn: (...a) => { captured = a; return { pid: 1, unref() {}, on() {} }; },

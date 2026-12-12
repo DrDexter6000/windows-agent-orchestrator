@@ -44,7 +44,7 @@ import { laneFactsLine } from "../application/laneFactsLine.js";
 import { buildLaneRules, degradedLaneRules, renderLaneRulesLines } from "../application/laneRules.js";
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
 import { createSecretRedactor } from "../secretRedaction.js";
-import { readRegistry } from "../registry.js";
+import { readRegistry, readRegistryAttempt } from "../registry.js";
 import { prepareDeliveryRequest } from "../delivery.js";
 import { COMMAND_NAMES, RUN_USAGE_TEXT } from "../cliHelp.js";
 // M9-2A: background dispatch delegated to shared application service.
@@ -197,7 +197,7 @@ export async function loadScorecardFromTranscript(transcriptPath, runId = null) 
 // P2（M7）→ M9-2A：fork detached runner 托管一个 background run。
 // 派发逻辑已提取到共享 application service (dispatchRun)；本函数只负责 CLI 适配——
 // 选项整理 + 把 service 结构化结果映射到既有 JSON 输出契约（不变）。
-async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, laneRules = null, lanesMergeDoc = null) {
+async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, laneRules = null, registryHandle = null) {
   if (options.scorecardRules) {
     parseScorecardRules(options.scorecardRules, options.scorecardRulesSource);
   }
@@ -212,8 +212,8 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       agentId,
       prompt: options.prompt ?? "",
       registryPath: resolve(options.registry ?? config.registry),
-      // b158a 修复一：后台派发用 runCommand 解析块的同一份表（一次调用恰一份）。
-      lanesMerge: lanesMergeDoc,
+      // b158a 修复一：后台派发用 runCommand 解析块的同一个注册表句柄（一次调用恰一个）。
+      registry: registryHandle,
       runDir: resolve(options.runDir ?? config.runDir),
       runId: options.runId,
       cwd: options.cwd,
@@ -509,8 +509,10 @@ export async function runCommand(args, config) {
       }
     }
   }
-  // b158a 修复一：本次调用的生效车道表——解析块内取得，前台/后台派发块共用
-  // 同一份（一次调用恰读一次）；块外声明以便两处分岔都读它。
+  // b158a 修复一：本次调用的注册表句柄——解析块内合成一次，前台/后台派发块共用
+  // 同一个对象（一次调用恰一个：解析、提示行、规则块、前台 start、后台 dispatchRun
+  // 都从它取）；块外声明以便两处分岔都读它。
+  let requestRegistry = null;
   let lanesMergeDoc = null;
   if (true) {
     const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
@@ -518,15 +520,20 @@ export async function runCommand(args, config) {
     // 后台 dispatchRun 共用同一份；表的哈希经 --lanes-merge 交给 detached runner
     //（runDispatch 内部）。loadLanesConfigFn/lanesDocFn 是测试缝（夹具表注入）。
     lanesMergeDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
-    const lanesDoc = lanesMergeDoc;
-    // readRegistry 返回方法对象（getAgent/listAgents）；解析器要纯映射
-    // {id: 条目}——listAgents 的 normalizeAgent 产物自带 id 字段。解析输入用
-    // **生效条目**（合成器内部完成）；注入优先（测试/嵌入面）。
-    const reg = await (config?.readRegistry ?? readRegistry)(registryPath, lanesMergeDoc);
-    const registryAgents = Object.fromEntries(reg.listAgents().map((a) => [a.id, a]));
+    // 注册表句柄：读一次（注入缝优先——测试/嵌入面的 readRegistry）。读取失败在
+    // 这里按改前同一位置抛出（前台/后台的既有失败面与文案不变）。
+    const registryAttempt = await readRegistryAttempt(
+      registryPath,
+      lanesMergeDoc,
+      {},
+      config?.readRegistry ?? readRegistry,
+    );
+    if (registryAttempt.error) throw registryAttempt.error;
+    const reg = registryAttempt.registry;
+    requestRegistry = reg;
     const resolution = resolveDispatchTarget({
+      handle: reg,
       agentId, lane: options.lane, role: options.role,
-      lanesDoc, registryAgents,
       roleLibrary: listRoleLibrary(),
     });
     if (options.explain) {
@@ -639,7 +646,7 @@ export async function runCommand(args, config) {
   if (options.background) {
     options.prompt = await loadPrompt(options);
     await loadScorecardRules(options);
-    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, laneRules, lanesMergeDoc);
+    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, laneRules, requestRegistry);
   }
   options.wait = true;
   await loadScorecardRules(options);
@@ -649,8 +656,9 @@ export async function runCommand(args, config) {
   const run = await manager.start(agentId, {
     prompt: promptText,
     registry: options.registry,
-    // b158a 修复一：前台派发用解析块的同一份表（一次调用恰一份）。
-    lanesMerge: lanesMergeDoc,
+    // b158a 修复一：前台派发用解析块的同一个注册表句柄（一次调用恰一个；
+    // RunManager 不再自己读盘）。
+    registryHandle: requestRegistry,
     runDir: options.runDir,
     tags: options.tag,
     ...(options.cwd ? { cwd: options.cwd } : {}),

@@ -1,16 +1,20 @@
 // test/registry-roles/laneReadSurfaceGuard.test.js
 //
 // 车道信息分层的**源码扫描守卫**：注册表句柄是车道信息的唯一合成入口后，
-// src/ 里除句柄合成模块（及其车道表读取实现、本批冻结的执行链调用方）外，不得再
+// src/ 里除句柄合成模块（及其车道表读取实现、后台 runner 这个独立进程入口）外，不得再
 //   ① 直接引用车道表/画像的读盘函数（loadLanesConfig / readLaneTraits /
 //      lanesDocFromRaw）——按**标识符引用**扫（赋值别名、默认参数、间接调用都算），
 //      不再只看 `名字(` 调用形态；
-//   ② 出现已删除的第二份暂停索引（laneDispatchHoldIndex）。
+//   ② 出现已删除的第二份暂停索引（laneDispatchHoldIndex）；
+//   ③ 引用注册表读取/句柄合成（readRegistry / readRegistryAttempt / registryFromDoc /\n//      makeLaneFactsHandle——后者不带表时会读本机车道表）——按同一口径扫。执行链
+//      模块（派发/续接/会审/停止/纠偏/会话释放/预检/RunManager）因此不能自己读盘
+//      或重建句柄：句柄只在入口合成一次，往下传同一个对象。允许面 = 句柄合成模块、
+//      各入口（CLI 命令处理函数 / MCP 处理器与 server 装配 / 后台 runner 进程入口 /
+//      smoke 脚本入口），以及第 264 批只读投影面 registryInventory 的既有读取缝
+//      （非执行链，本批不改；条目在收口它时删除）。
 //
 // 允许清单是**冻结精确集合**（文件 + 规则 + 原因）：不在清单内的新命中即红；
 // 清单内条目不再产生任何命中同样红（失效即删，防"名单比现实宽"）。
-// 清单里"执行链"一组是**本批明确不改**的既有调用方（派发/续接/后台 runner/
-// 会审服务），后续批次收口时一并删除；新增调用方一律 red。
 //
 // 扫描是静态文本（剥离注释后逐行、按出现处报，不按"文件+规则"去重），覆盖不到
 // 跨行拼接、变量间接调用、运行时动态取字段——与其他源码守卫同一披露口径。
@@ -34,16 +38,18 @@ const RULES = Object.freeze({
   laneReadDisk: /\b(?:loadLanesConfig|readLaneTraits|lanesDocFromRaw)\b/,
   /** 已删除的第二份暂停索引（恢复即红）。 */
   retiredHoldIndex: /\blaneDispatchHoldIndex\b/,
+  /** 注册表读取 + 句柄合成标识符（执行链不得自己读盘/重建句柄；入口与合成模块才允许）。 */
+  handleRead: /\b(?:readRegistry|readRegistryAttempt|registryFromDoc|makeLaneFactsHandle)\b/,
 });
 
 const ALLOWED = Object.freeze([
   // 允许清单写到"文件 + 具体出现次数"：同一文件里新增一处同类读法即红
   // （只放行这里点名的数量，不按"文件+规则"整文件豁免）。
-  // ── 句柄合成模块（车道信息唯一入口）──
+  // ── 句柄合成模块（车道信息唯一入口 / 全仓执行链唯一的读盘点）──
   {
     path: "src/registry.js",
-    counts: { laneReadDisk: 6 },
-    reason: "注册表句柄合成 + 本次请求车道表的唯一读取面（requestLanesDoc/lanesDocForCall/画像读取）",
+    counts: { laneReadDisk: 6, handleRead: 10 },
+    reason: "注册表句柄合成 + 本次请求车道表的唯一读取面（readRegistry/readRegistryAttempt/requestLanesDoc/lanesDocForCall/画像读取）",
   },
   // ── 车道表读取与结构校验的唯一实现（core 同层）──
   {
@@ -51,26 +57,99 @@ const ALLOWED = Object.freeze([
     counts: { laneReadDisk: 3 },
     reason: "车道表读取/结构校验的唯一实现（loadLanesConfig / lanesDocFromRaw 定义处）",
   },
-  // ── 执行链（本批不改；后续批次收口）──
+  // ── 入口：后台 runner 进程启动处（独立进程，跨进程校验口径不变）──
   {
     path: "src/backgroundRunner.js",
-    counts: { laneReadDisk: 3 },
-    reason: "执行链：后台 runner 的既有车道表读取（本批不动，后续批次收口）",
+    counts: { laneReadDisk: 3, handleRead: 5 },
+    reason: "后台 runner 进程入口：本进程恰读一次车道表 + 注册表（--lanes-merge 哈希核对 + 对象注入缝），材料复核/显式解析/RunManager.start|resume 共用同一份",
+  },
+  // ── 入口：CLI 命令处理函数（每次调用恰一次）──
+  {
+    path: "src/commands/consult.js",
+    counts: { handleRead: 6 },
+    reason: "CLI consult 入口：合成一次句柄（席位解析/身份事实/每席派发共用）",
   },
   {
-    path: "src/application/runDispatch.js",
-    counts: { laneReadDisk: 2 },
-    reason: "执行链：派发服务的既有车道表读取（本批不动，后续批次收口）",
+    path: "src/commands/lanes.js",
+    counts: { handleRead: 4 },
+    reason: "CLI lanes 入口：只读展示面自己读一次（第 264 批只读面）",
   },
   {
-    path: "src/application/runContinue.js",
-    counts: { laneReadDisk: 2 },
-    reason: "执行链：续接服务的既有车道表读取（本批不动，后续批次收口）",
+    path: "src/commands/lifecycle.js",
+    counts: { handleRead: 8 },
+    reason: "CLI retry / resume 入口：各自合成一次句柄（RunManager 不再读盘）",
   },
   {
-    path: "src/application/consultService.js",
-    counts: { laneReadDisk: 2 },
-    reason: "执行链：会审服务的既有车道表读取默认（本批不动，后续批次收口）",
+    path: "src/commands/registry.js",
+    counts: { handleRead: 4 },
+    reason: "CLI registry 入口：只读展示面读一次（第 264 批只读面）",
+  },
+  {
+    path: "src/commands/run.js",
+    counts: { handleRead: 6 },
+    reason: "CLI run 入口：解析块合成一次句柄（前台 start / 后台 dispatchRun 共用）",
+  },
+  {
+    path: "src/commands/runsLifecycle.js",
+    counts: { handleRead: 3 },
+    reason: "CLI runs continue / correct 入口：各自合成一次句柄",
+  },
+  {
+    path: "src/commands/serve.js",
+    counts: { handleRead: 2 },
+    reason: "CLI serve 入口：解析目标 serve 时读一次（第 264 批只读面）",
+  },
+  {
+    path: "src/commands/stop.js",
+    counts: { handleRead: 2 },
+    reason: "CLI stop 入口：合成一次句柄（停止目标解析）",
+  },
+  {
+    path: "src/commands/wao.js",
+    counts: { handleRead: 2 },
+    reason: "CLI wao stage 入口：--reviewed-run/--panel-seats 共用一次句柄",
+  },
+  {
+    path: "src/commands/worktree.js",
+    counts: { handleRead: 2 },
+    reason: "CLI worktree reclaim 入口：整批会话释放共用一次句柄",
+  },
+  // ── 入口：MCP 处理器与 server 装配 ──
+  {
+    path: "src/mcp/server.js",
+    counts: { handleRead: 4 },
+    reason: "MCP server 装配：各工具处理器共用的请求句柄合成面（readRegistryOfRequest，入口一次）",
+  },
+  {
+    path: "src/mcp/tools/lead_preflight.js",
+    counts: { handleRead: 2 },
+    reason: "MCP lead_preflight 处理器：入口合成一次句柄（第 264 批只读面）",
+  },
+  {
+    path: "src/smoke.js",
+    counts: { handleRead: 4 },
+    reason: "smoke 脚本入口：每个场景在入口合成一次句柄",
+  },
+  {
+    path: "src/commands/doctor.js",
+    counts: { handleRead: 4 },
+    reason: "CLI doctor 入口：诊断面自己读一次注册表/合成一次句柄（第 264 批只读面）",
+  },
+  // ── 例外（非入口、非执行链）：第 264 批只读面/CLI onboarding 的既有读取缝，本批不改 ──
+  {
+    path: "src/application/registryInventory.js",
+    counts: { handleRead: 4 },
+    reason: "第 264 批只读投影面（名册/认证明细）：无句柄时自读一次；不在本批执行链范围，收口时删条目",
+  },
+  {
+    path: "src/application/leadPreflight.js",
+    counts: { handleRead: 2 },
+    reason: "第 264 批 lead_preflight 聚合器：无句柄时从本次请求的车道表合成车道事实（只读面；非执行链，本批不改）",
+  },
+  {
+    path: "src/application/onboarding.js",
+    counts: { handleRead: 5 },
+    reason: "CLI onboarding 的 application 服务：迁移/预览从自己读到的文档合成句柄（写配置的工作流；非执行链，本批不改）",
   },
 ]);
 
@@ -261,6 +340,30 @@ test("有牙：允许清单外的新读法必红（含赋值别名/默认参数�
   );
 });
 
+test("有牙：执行链自己读注册表必红（readRegistry/readRegistryAttempt 只许合成模块与入口）", () => {
+  const fixtures = [
+    // 反例：应用层服务回退成自己读注册表（第 266 批两席实测过的回退面）。
+    { path: "src/application/backslideDispatch.js", text: "import { readRegistry } from '../registry.js';\nconst h = await readRegistry(path, doc);\n" },
+    { path: "src/application/backslideContinue.js", text: "const a = readRegistryAttempt(path, doc);\n" },
+    // 成员访问同样算（如把读取器挂回 RunManager 实例）。
+    { path: "src/runManager.js", text: "const h = await this.readRegistry(p);\n" },
+    // 自己重新合成句柄/车道事实同样算（等价于自己读盘）。
+    { path: "src/application/backslideSynthesize.js", text: "const h = registryFromDoc(doc, lanes);\n" },
+    { path: "src/application/backslideFacts.js", text: "const f = makeLaneFactsHandle();\n" },
+    // 合法样例：允许清单内的合成模块（真实树清单已冻结次数）。
+    { path: "src/registry.js", text: "export function f(p) { return readRegistry(p); }\nconst g = makeLaneFactsHandle(doc);\n" },
+  ];
+  const hits = scanLaneReadSurfaces(fixtures);
+  const flagged = unallowedHits(hits).map((hit) => `${hit.path}:${hit.rule}`);
+  assert.deepEqual(flagged, [
+    "src/application/backslideContinue.js:handleRead",
+    "src/application/backslideDispatch.js:handleRead",
+    "src/application/backslideDispatch.js:handleRead",
+    "src/application/backslideFacts.js:handleRead",
+    "src/application/backslideSynthesize.js:handleRead",
+    "src/runManager.js:handleRead",
+  ], "执行链自己读注册表/合成句柄 = 红（按每一处出现计）；合成模块样例零误报");
+});
 test("有牙：允许文件里新增一处同类读法必红（按文件+出现次数放行，不整文件豁免）", () => {
   const allowed = [
     { path: "src/registry.js", counts: { laneReadDisk: 1 }, reason: "夹具：只允许一处" },

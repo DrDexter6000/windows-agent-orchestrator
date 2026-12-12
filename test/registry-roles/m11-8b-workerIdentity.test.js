@@ -32,7 +32,7 @@
 import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -42,7 +42,16 @@ import { getRunStatus } from "../../src/application/runStatus.js";
 import { runWait } from "../../src/application/runWait.js";
 import { collectRunMessages } from "../../src/application/runCollect.js";
 import { projectCollectResult } from "../../src/application/runCollectProjection.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（测试入口=本包装器）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 // ===== Helpers =====
 
@@ -471,7 +480,7 @@ test("M11-8B-B5: RunManager.start injects composed identity once; prompt.sent ke
     });
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let capturedTask = null;
     const fakeBackend = {
       supportsRoleContract: true,

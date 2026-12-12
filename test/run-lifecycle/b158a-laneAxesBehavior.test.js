@@ -14,7 +14,7 @@
 //      resume_refused（不用新配置跑后半程）；一致时照常恢复。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -23,17 +23,22 @@ import { resolveDispatchTarget, loadLanesConfig } from "../../src/dispatchResolu
 import { runCommand } from "../../src/commands/run.js";
 import { runConsult } from "../../src/application/consultService.js";
 import { dispatchRun } from "../../src/application/runDispatch.js";
-import { readRegistry } from "../../src/registry.js";
+import { readRegistry, registryFromDoc } from "../../src/registry.js";
 import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
 import { runBackground } from "../../src/backgroundRunner.js";
 import { continueRun } from "../../src/application/runContinue.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { readTranscript } from "../../src/transcript.js";
 import { runMain } from "../../src/backgroundRunner.js";
 import { Readable } from "node:stream";
 
 const ev = (obj) => JSON.stringify(obj) + "\n";
 const cleanupDir = (dir) => rmSync(dir, { recursive: true, force: true });
+// 第 266 批：执行链接**入口合成的注册表句柄**（服务不再读盘）。测试入口=这里：
+// 把盘上路径用同一个合成器换成句柄（车道表缺省取本安装表，与改前缺省读法同一份）。
+const handleAt = (registryPath, lanesDoc = loadLanesConfig()) => registryFromDoc(
+  JSON.parse(readFileSync(registryPath, "utf8")), lanesDoc,
+);
 
 function git(args, cwd) {
   return String(execSync("git " + args, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] })).trim();
@@ -72,12 +77,19 @@ const LANES_SWITCHED = lanesDocOf([
 
 // ── 1/2：解析器只认接线在场，不再比轴 ────────────────────────────────────────
 
+// 第 266 批：解析器接**注册表句柄**（车道表随句柄来）。测试句柄与生产句柄同一取用面
+// （lanesDoc + listAgents）——注入形状变了，解析语义与断言不变。
+const handleOf = (lanesDoc, registryAgents) => ({
+  lanesDoc,
+  listAgents: () => Object.entries(registryAgents).map(([id, entry]) => ({ id, ...entry })),
+});
+
 test("b158a 解析：explicit 车道私有残留四轴不一致 → 照常解析（不再 lane_not_enabled）", () => {
   const registryAgents = {
     opus: { backend: "claude-code", cwd: "D:/w", model: { id: "claude-OLD" }, reasoning: { effort: "low" } },
   };
   const r = resolveDispatchTarget({
-    lane: "opus", role: "coder", lanesDoc: LANES, registryAgents, roleLibrary: ROLE_LIBRARY,
+    handle: handleOf(LANES, registryAgents), lane: "opus", role: "coder", roleLibrary: ROLE_LIBRARY,
   });
   assert.equal(r.kind, "resolved");
   assert.equal(r.source, "explicit");
@@ -89,7 +101,7 @@ test("b158a 解析：别名席位私有残留四轴不一致 → 别名解析不
     opus: { backend: "claude-code", cwd: "D:/w", model: { id: "claude-OLD" } },
   };
   const r = resolveDispatchTarget({
-    agentId: "reviewer", lanesDoc: LANES, registryAgents, roleLibrary: ROLE_LIBRARY,
+    handle: handleOf(LANES, registryAgents), agentId: "reviewer", roleLibrary: ROLE_LIBRARY,
   });
   assert.equal(r.kind, "resolved");
   assert.equal(r.source, "alias", "私有残留不一致不再触发 H2 降级");
@@ -99,7 +111,7 @@ test("b158a 解析：别名席位私有残留四轴不一致 → 别名解析不
 
 test("b158a 解析：注册表没有接线条目 → lane_not_enabled 拒绝保留", () => {
   const r = resolveDispatchTarget({
-    lane: "opus", role: "coder", lanesDoc: LANES, registryAgents: {}, roleLibrary: ROLE_LIBRARY,
+    handle: handleOf(LANES, {}), lane: "opus", role: "coder", roleLibrary: ROLE_LIBRARY,
   });
   assert.equal(r.kind, "error");
   assert.equal(r.code, "lane_not_enabled");
@@ -204,6 +216,7 @@ test("b158a 续修 e2e：run.started.model 与当前 model 值同键序不同 �
       parentRunId: runId, prompt: "continue it",
       delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
       runDir: join(dir, "runs"), registryPath,
+      registry: handleAt(registryPath),
       authorizedWorkspaceRoot: repo, leadSession: "lead-1",
       backendFor: () => ({ supportsSessionReuse: true }),
       spawnFn: fakeSpawn,
@@ -265,7 +278,10 @@ test("b158a resume：生效四轴与 run.started 不一致（backend 换了）�
     writePlainTranscript(dir, "run_resume_drift", "opus", { id: "claude-opus-5-5" });
     const manager = makeResumeManager(dir, registryPath);
     await assert.rejects(
-      () => manager.resume("run_resume_drift", { runDir: join(dir, "runs"), registry: registryPath, lanesMerge: LANES_SWITCHED }),
+      () => manager.resume("run_resume_drift", {
+        runDir: join(dir, "runs"), registry: registryPath,
+        registryHandle: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), LANES_SWITCHED),
+      }),
       (e) => String(e.message).includes("resume_refused") && String(e.message).includes("worker_configuration_changed"),
     );
   } finally {
@@ -282,7 +298,8 @@ test("b158a resume：生效四轴与 run.started 一致（私有去四轴）→ 
     writePlainTranscript(dir, "run_resume_ok", "opus", { id: "claude-opus-5-5" });
     const manager = makeResumeManager(dir, registryPath);
     const resumed = await manager.resume("run_resume_ok", {
-      runDir: join(dir, "runs"), registry: registryPath, lanesMerge: LANES,
+      runDir: join(dir, "runs"), registry: registryPath,
+      registryHandle: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), LANES),
     });
     assert.ok(resumed, "一致时恢复照常");
   } finally {
@@ -405,7 +422,10 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
       backendFor: () => fake.backend,
       userEnvReader: async () => ({}),
     });
-    const resumed = await manager.resume(runId, { runDir, registry: registryPath, lanesMerge: SPAWN_LANES });
+    const resumed = await manager.resume(runId, {
+      runDir, registry: registryPath,
+      registryHandle: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), SPAWN_LANES),
+    });
     await resumed.waitForCompletion({ waitTimeout: 3000 });
     assert.equal(fake.seen.length, 2, "恢复也进入 spawn");
     assert.deepEqual(
@@ -430,7 +450,7 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
     const fakeSpawn = (cmd, args) => { calls.push({ cmd, args }); return { unref() {} }; };
     const dispatched = await dispatchRun({
       agentId: "opus", prompt: "t", registryPath, runDir, runId: "run_160_dispatch",
-      cwd: repo, lanesMerge: SPAWN_LANES, spawnFn: fakeSpawn, skipCredentialCheck: true,
+      cwd: repo, registry: handleAt(registryPath, SPAWN_LANES), spawnFn: fakeSpawn, skipCredentialCheck: true,
     });
     assert.equal(dispatched.accepted, true);
     const specIdx = calls[0].args.indexOf("--lanes-merge");
@@ -443,7 +463,13 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
       seats: [{ agentId: "opus" }],
       registryPath, runDir, consultsDir: join(dir, "consults"), cwd: repo,
       budgetMs: 0, budgetFloorMs: 0, pollIntervalMs: 1,
-      lanesMergeDoc: SPAWN_LANES,
+      // 第 266 批：会审只收入口的读取结果（句柄 + 车道事实）——下面用席位实际收到
+      // 的句柄核对。
+      registryAttempt: {
+        registry: handleAt(registryPath, SPAWN_LANES),
+        error: null,
+        laneFacts: handleAt(registryPath, SPAWN_LANES),
+      },
       dispatchFn: async (input) => {
         consultInput = input;
         return { accepted: true, runId: "run_consult_fake", agentId: input.agentId, state: "pending" };
@@ -458,10 +484,10 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
       idFn: () => "consult_160",
     });
     assert.ok(consultInput, "会审席位扇出经共享服务");
-    assert.equal(`sha256:${consultInput.lanesMerge.sha256}`, expectedSha, "会审席位与入口同一张表");
+    assert.equal(`sha256:${consultInput.registry.lanesDoc.sha256}`, expectedSha, "会审席位与入口同一张表");
     {
-      const handle = await readRegistry(registryPath, consultInput.lanesMerge);
-      const agent = handle.getAgent("opus");
+      // 用席位**实际收到**的句柄核对最终条目（不从固定夹具重读，避免与被测对象脱钩）。
+      const agent = consultInput.registry.getAgent("opus");
       assert.equal(agent.binary, "C:/z/claude.js", "会审最终条目收到本机 binary");
       assert.deepEqual([...agent.args], [...SPAWN_LANE.wiring.args], "会审最终条目收到车道表 args");
       assert.equal(agent.env?.WAO_LANE_ENV, "from-lane-table", "会审最终条目收到车道表 env（内存判等）");
@@ -482,7 +508,7 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
     const continued = await continueRun({
       parentRunId: runId, prompt: "continue", delivery: { mode: "git_commit_v1", allowedPaths: ["README.md"], verificationCommands: ["node --test"] },
       runDir: join(dir, "runs"), registryPath, authorizedWorkspaceRoot: repo,
-      lanesMergeDoc: SPAWN_LANES,
+      registry: handleAt(registryPath, SPAWN_LANES),
       spawnFn: (cmd, args) => { continueCalls.push({ cmd, args }); return { unref() {}, stdin: { once() {}, end(t, cb) { cb?.(); } } }; },
       backendFor: () => ({ supportsSessionReuse: true }),
       skipCredentialCheck: true,

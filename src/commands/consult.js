@@ -23,6 +23,8 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { parseOptions, resolveTargetCwd, lanesDocForCall } from "./shared.js";
+// 会审入口合成一次注册表句柄（席位解析/身份事实/每席派发共用；服务不读盘）。
+import { readRegistryAttempt, readRegistry } from "../registry.js";
 import { getWaoStateDir } from "../waoDir.js";
 // 决定 0095：`consult wait --until-settled` 逐席调用与 `runs wait
 // --until-settled` 共用的收口等待器（轮询循环原样上移到家模块，不复制算法）；
@@ -394,10 +396,18 @@ async function consultRunCommand(args, config, deps = {}) {
     throw new Error("--fresh takes no value");
   }
   const run = deps.runConsult ?? runConsult;
-  // 一次调用恰读一次车道表——席位解析（lanesDocFn）、身份事实与每席派发
-  //（lanesMergeDoc）共用同一份；null（对象注入缝）统一落成空表形。
+  // 一次调用恰读一次车道表——用来在入口合成**一次**注册表句柄（车道表随句柄走，
+  // 席位解析/身份事实/每席派发共用）；服务不另收表/读取函数。
   const consultLanesMergeDoc = lanesDocForCall(options, config, config?.lanesDocFn);
-  const consultLanesDoc = consultLanesMergeDoc ?? { lanes: [], sha256: null, issues: [], rolesHint: [] };
+  // 本次会审的注册表句柄：命令入口合成一次（席位解析/身份事实/每席派发共用同一个；
+  // 读取失败=null，会审照旧——厂族砖与席位派发如实降级）。config.readRegistry 是
+  // 测试缝（与 `wao run` 解析块同一个注入面）。
+  const consultRegistryAttempt = await readRegistryAttempt(
+    resolve(options.registry ?? config?.registry ?? "config/agents.json"),
+    consultLanesMergeDoc,
+    {},
+    config?.readRegistry ?? readRegistry,
+  );
   const result = await run({
     briefPath: briefFile,
     seats: seatIds.map((agentId) => ({
@@ -425,11 +435,9 @@ async function consultRunCommand(args, config, deps = {}) {
     // 缺省=服务内单一构造/单一实现——CLI 不拼装内容）。
     ...(config?.laneRulesFn ? { laneRulesFn: config.laneRulesFn } : {}),
     ...(config?.laneFactsLineFn ? { laneFactsLineFn: config.laneFactsLineFn } : {}),
-    // 车道表：任何 --registry 都与本安装车道表合成，一次调用恰读一次——席位
-    // 解析（lanesDocFn 记忆化到这份）、认证/身份事实与派发（lanesMergeDoc）共用
-    // 同一个对象；config.lanesDocFn 是测试缝。
-    lanesDocFn: () => consultLanesDoc,
-    lanesMergeDoc: consultLanesMergeDoc,
+    // 本次会审的注册表读取结果（入口合成一次：句柄 + 失败原因 + 车道事实 + 车道表）。
+    // **唯一一条车道信息通道**：服务只收这一个对象，不另收表/读取函数。
+    registryAttempt: consultRegistryAttempt,
     // 扇出一完成就在 stderr 报出 consultId（stdout 留给最终结果）：等待预算到期
     // 之前就能另起命令 `consult show` / `consult wait`。
     onFanOut: ({ consultId, seats }) => {

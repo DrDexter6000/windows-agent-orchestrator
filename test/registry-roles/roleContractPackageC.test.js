@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, isAbsolute, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { readRegistry, normalizeAgent } from "../../src/registry.js";
 import { loadRoleContract, resolveRoleContractPath } from "../../src/application/roleContract.js";
 

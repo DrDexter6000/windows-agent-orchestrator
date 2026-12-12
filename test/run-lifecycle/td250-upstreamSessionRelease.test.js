@@ -16,7 +16,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RunManager, Run } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 
 function cleanupDir(dir) {

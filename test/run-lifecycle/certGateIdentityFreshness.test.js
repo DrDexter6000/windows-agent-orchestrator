@@ -55,13 +55,24 @@ import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { RunManager, matchedCertRecord } from "../../src/runManager.js";
-import { readRegistry, certMigrationAdvisories } from "../../src/registry.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { matchedCertRecord } from "../../src/runManager.js";
+import { readRegistry, certMigrationAdvisories, registryFromDoc } from "../../src/registry.js";
 import { getRegistryInventory } from "../../src/application/registryInventory.js";
 import { buildCertificationMatrix } from "../../scripts/reliability/matrix.mjs";
 import { certificationScopeForCase, summarizeCertification, certifyCase } from "../../scripts/reliability/certification.mjs";
-import { continueRun } from "../../src/application/runContinue.js";
+import { continueRun as continueRunService } from "../../src/application/runContinue.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { JsonlTranscript } from "../../src/transcript.js";
+
+// 第 266 批：续接服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本包装器：
+// 把盘上路径用同一个合成器换成句柄，调用形状与断言不变（车道表取本安装表，与改前
+// 缺省读法同一份）。
+const continueRun = (input) => continueRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 // ===== Helpers =====
 

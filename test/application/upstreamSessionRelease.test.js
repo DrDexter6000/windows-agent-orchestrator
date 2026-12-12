@@ -13,6 +13,8 @@ import {
   makeAcceptedSessionRelease,
 } from "../../src/application/upstreamSessionRelease.js";
 import { decideRunDelivery } from "../../src/application/runDelivery.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { readFileSync as readFileSyncFn } from "node:fs";
 
 // ===== 纯函数 =====
 
@@ -45,16 +47,15 @@ test("TD-250 A1b: releaseOutcomeEvent 闭集映射与 runManager 侧逐字同源
 
 // ===== 工厂（注入 registry / backendFor）=====
 
-function fakeRegistryFn(agent) {
-  return async () => ({ getAgent: (id) => (id === agent.id ? agent : (() => { throw new Error("Unknown agent"); })()) });
+function fakeRegistry(agent) {
+  return { getAgent: (id) => (id === agent.id ? agent : (() => { throw new Error("Unknown agent"); })()) };
 }
 
 test("TD-250 A1b: makeAcceptedSessionRelease——能力在场+有会话 → 恰一事件落验收转录", async () => {
   const released = [];
   const agent = { id: "kimi", backend: "kimi-web", serveUrl: "http://x", tokenEnv: "T" };
   const release = makeAcceptedSessionRelease({
-    registryPath: "/r.json",
-    readRegistryFn: fakeRegistryFn(agent),
+    registry: fakeRegistry(agent),
     backendForFn: () => ({
       supportsSessionRelease: true,
       async releaseSession(a, sid) { released.push({ a: a.id, sid }); return { outcome: "deleted" }; },
@@ -91,12 +92,11 @@ test("160: makeAcceptedSessionRelease 取合成后的生效条目——注册表
     lanes: [{ id: "kimi", backend: "kimi-web", model: { id: "kimi-code/k3" }, reasoning: { effort: null }, wiring: { tokenEnv: "T" }, certification: { profile: "delta" }, aliases: {} }],
   };
   const release = makeAcceptedSessionRelease({
-    registryPath,
+    registry: registryFromDoc(JSON.parse(readFileSyncFn(registryPath, "utf8")), lanesDoc),
     backendForFn: () => ({
       supportsSessionRelease: true,
       async releaseSession(a, sid) { released.push({ backend: a.backend, sid }); return { outcome: "deleted" }; },
     }),
-    lanesMergeDoc: lanesDoc,
   });
   const appended = [];
   const fired = await release({
@@ -115,8 +115,7 @@ test("TD-250 A1b: 能力缺席/无会话/未知 agent/注册表故障 → 零事
   const transcript = { async append(type, payload) { appended.push({ type, payload }); } };
   const events = [{ type: "session.created", backend: "kimi-web", backendSessionId: "session_lin", agentId: "kimi", seq: 1 }];
   const mk = ({ backend, registryFn }) => makeAcceptedSessionRelease({
-    registryPath: "/r.json",
-    readRegistryFn: registryFn ?? fakeRegistryFn({ id: "kimi" }),
+    registry: registryFn ?? fakeRegistry({ id: "kimi" }),
     backendForFn: () => backend,
   });
   // 能力缺席
@@ -125,7 +124,7 @@ test("TD-250 A1b: 能力缺席/无会话/未知 agent/注册表故障 → 零事
   // 无会话（pre-spawn 形态）
   fired = await mk({
     backend: { supportsSessionRelease: true, async releaseSession() { throw new Error("must not"); } },
-    registryFn: fakeRegistryFn({ id: "kimi" }),
+    registryFn: fakeRegistry({ id: "kimi" }),
   })({ agentId: "kimi", events: [], transcript });
   assert.equal(fired.session, false);
   // agentId unknown 哨兵
@@ -134,7 +133,7 @@ test("TD-250 A1b: 能力缺席/无会话/未知 agent/注册表故障 → 零事
   // 注册表抛错
   fired = await mk({
     backend: { supportsSessionRelease: true },
-    registryFn: async () => { throw new Error("registry io"); },
+    registryFn: null,
   })({ agentId: "kimi", events, transcript });
   assert.equal(fired.session, false);
   assert.equal(appended.length, 0);
@@ -181,22 +180,22 @@ test("第 242a 批第 2 轮: releaseUpstreamSessionForRun——回收期能力�
   const appended = [];
   const transcript = { async append(type, payload) { appended.push({ type, payload }); } };
   const events = [{ type: "session.created", backend: "kimi-web", backendSessionId: "session_reclaim", agentId: "kimi", seq: 1 }];
-  const registryFn = async () => ({ getAgent: (id) => (id === "kimi" ? { id: "kimi", backend: "kimi-web" } : (() => { throw new Error("Unknown agent"); })()) });
+  const registryFn = () => ({ getAgent: (id) => (id === "kimi" ? { id: "kimi", backend: "kimi-web" } : (() => { throw new Error("Unknown agent"); })()) });
   const capable = { supportsSessionRelease: true, async releaseSession() { return { outcome: "deleted" }; } };
   const out = await releaseUpstreamSessionForRun({
     runId: "run_reclaim", agentId: "kimi", events, transcript,
-    registryPath: "/r.json", readRegistryFn: registryFn, backendForFn: () => capable,
+    registry: registryFn(), backendForFn: () => capable,
   });
   assert.deepEqual([out.released, out.outcome], [true, "deleted"]);
   assert.deepEqual(appended, [{ type: "run.upstream_session_deleted", payload: { backendSessionId: "session_reclaim" } }]);
 
   const noEvent = async (input) => {
-    const got = await releaseUpstreamSessionForRun({ runId: "r", agentId: "kimi", events, transcript, registryPath: "/r.json", readRegistryFn: registryFn, backendForFn: () => capable, ...input });
+    const got = await releaseUpstreamSessionForRun({ runId: "r", agentId: "kimi", events, transcript, registry: registryFn(), backendForFn: () => capable, ...input });
     return got.released;
   };
   assert.equal(await noEvent({ agentId: "unknown" }), false, "信封 agentId 不可用：不猜");
   assert.equal(await noEvent({ events: [] }), false, "没有 session.created：零事件");
   assert.equal(await noEvent({ backendForFn: () => ({ supportsSessionRelease: false }) }), false, "后端没有能力：零事件");
-  assert.equal(await noEvent({ registryPath: "" }), false, "没配置注册表：零事件");
+  assert.equal(await noEvent({ registry: null }), false, "没配置注册表：零事件");
   assert.equal(appended.length, 1, "失败/跳过都不写事件");
 });

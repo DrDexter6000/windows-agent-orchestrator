@@ -27,7 +27,7 @@ import {
 } from "./shared.js";
 import { randomUUID } from "node:crypto";
 import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
-import { readRegistry, makeLaneFactsHandle } from "../../registry.js";
+
 import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
 import { isValidCanonicalAgentId } from "../../canonicalAgentId.js";
 import { checkWorkspaceExpectation } from "../../application/workspaceExpectation.js";
@@ -349,6 +349,7 @@ export function registerRunDispatch(ctx) {
     dispatchResourceAdvisorySampleFn,
     dispatchResourceAdvisoryCommitFn,
     certGateFailingLanes,
+    readRegistryOfRequest,
     dispatcher,
     readLanesDoc,
     contractCheckService,
@@ -388,13 +389,14 @@ export function registerRunDispatch(ctx) {
       // 0097 §4：回显行用解析所得车道键（explicit/alias 都有 laneId；agentId 直派
       // 时席位键即车道键）。laneFactsLine 只陈列事实，fail-open。
       let factsLaneId = agentId;
-      // 一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用同一
-      // 个对象（任何路径都合成）。这份表的哈希经 --lanes-merge 交给 detached
+      // 一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用同一个
+      // 对象（任何路径都合成）。这份表的哈希经 --lanes-merge 交给 detached
       // runner（runDispatch 内部）。
       const requestLanesDoc = readLanesDoc();
-      const requestLanesMergeDoc = requestLanesDoc;
-      // 本次请求的注册表句柄（解析与派发回执的车道事实共用同一次合成）。
-      let requestRegistry = null;
+      // 本次请求的注册表句柄：入口（本处理器）合成一次——解析、认证门、合同预检
+      // 与派发共用同一个对象；那次读取失败也原样带着往下传（同一失败面）。
+      const registryAttempt = await readRegistryOfRequest(requestLanesDoc);
+      const requestRegistry = registryAttempt.registry;
       {
         // 决定 0114 修订：仅 {agentId} 的旧形态也要过解析器——别名必须解析成
         // 车道+别名角色执行（否则 runner 拿不到 --role，材料两侧不同源）。
@@ -402,14 +404,12 @@ export function registerRunDispatch(ctx) {
         // {lane,role} 或解析器错误仍按既有固定选择器文案拒绝。
         let resolution = null;
         try {
-          const lanesDoc = requestLanesDoc;
-          // b158a：解析输入用生效条目（与随后 dispatchRun/runner 同一份配置）。
-          const registry = await readRegistry(registryPath, requestLanesMergeDoc);
-          requestRegistry = registry;
-          const registryAgents = Object.fromEntries(registry.listAgents().map((a) => [a.id, a]));
+          if (registryAttempt.error) throw registryAttempt.error;
+          // b158a：解析输入用同一个句柄的生效条目（与随后 dispatchRun/runner 同一份配置）。
           resolution = resolveDispatchTarget({
+            handle: requestRegistry,
             agentId, lane, role,
-            lanesDoc, registryAgents, roleLibrary: listRoleLibrary(),
+            roleLibrary: listRoleLibrary(),
           });
         } catch (error) {
           // b158a 修复一：车道表不可用是具名拒绝，纯 {agentId} 路径也不折成通用
@@ -453,16 +453,11 @@ export function registerRunDispatch(ctx) {
         }
       }
       const agentIdInput = effectiveAgentId;
-      // 派发回执的车道事实来源：本次请求的句柄优先（一次请求一个句柄）；句柄
-      // 合成失败（注册表不可读等）时退回只按车道表 + 画像合成的车道事实句柄
-      // （同一合成器，带画像）——兜底句柄只建一次，事实行与规则摘要共用（各读
-      // 一次画像=两倍读盘的回归点）。
-      let fallbackLaneFacts = null;
-      const laneFactsSource = () => {
-        if (requestRegistry) return { handle: requestRegistry };
-        if (fallbackLaneFacts === null) fallbackLaneFacts = makeLaneFactsHandle(requestLanesDoc);
-        return { handle: fallbackLaneFacts };
-      };
+      // 派发回执的车道事实来源：入口那次读取结果里的车道事实句柄（第 266 批：
+      // 注册表可读时就是同一个注册表句柄；读不出时是合成模块按同一份车道表降级的
+      // 车道事实句柄）。事实行与规则摘要共用这一个对象（各读一次画像=两倍读盘的
+      // 回归点）。
+      const laneFactsSource = () => ({ handle: registryAttempt.laneFacts ?? null });
       // 0046 §5 步⑨（D10 认证清单门禁——部署级开关，默认关）：
       // WAO_MCP_REQUIRE_CERTIFIED=1 时，MCP 边界的 run_dispatch 只放行认证清单
       // 成员（成员资格=selectCertRecord 双空间命中且 status ∈ {certified,
@@ -480,7 +475,7 @@ export function registerRunDispatch(ctx) {
         // 同族推理适用，但按纪律不擅自扩闭集）。failing !== null 即门开。
         let failing;
         try {
-          failing = await certGateFailingLanes([agentIdInput], requestLanesMergeDoc);
+          failing = await certGateFailingLanes([agentIdInput], registryAttempt);
         } catch (error) {
           const migrationText = registryMigrationRequiredTextOf(error);
           if (migrationText !== null) {
@@ -629,9 +624,9 @@ export function registerRunDispatch(ctx) {
             executionProfileId,
             // 派发上下文里工作区恒为已证明的调用目标（上方 proveCallWorkspaceRoot）。
             workspaceBinding: { bound: true, source: "call_target", ...workspaceProofBinding },
-            registryPath,
-            // b158a：与派发同一份生效注册表（presence 校验同源）。
-            lanesMergeDoc: requestLanesMergeDoc,
+            // b158a：与派发同一个注册表句柄（presence 校验同源；读取失败也原样带上）。
+            registry: requestRegistry,
+            ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
           });
         } catch {
           precheck = null; // advisory 缺席，不拦派发
@@ -746,8 +741,10 @@ export function registerRunDispatch(ctx) {
           agentId: agentIdInput,
           prompt,
           registryPath,
-          // b158a：生效车道表（一次请求同一份；哈希随 --lanes-merge 交给 runner）。
-          lanesMerge: requestLanesMergeDoc,
+          // b158a：同一个注册表句柄（一次请求一个；车道表的哈希随 --lanes-merge
+          // 交给 runner）。入口那次读取失败原样带给服务（同一失败面）。
+          registry: requestRegistry,
+          ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
           runDir,
           ...(resolvedLane !== undefined ? { resolvedLane } : {}),
           ...(resolvedRole !== undefined ? { resolvedRole } : {}),

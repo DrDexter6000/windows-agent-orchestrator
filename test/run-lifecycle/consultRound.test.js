@@ -121,8 +121,12 @@ function makeServiceInput(world, calls) {
     budgetMs: 0,
     budgetFloorMs: 0,
     env: {},
-    registryReadFn: async () => ({ getAgent: () => ({ backend: "codex", cwd: "." }), listAgents: () => [] }),
-    lanesDocFn: () => null,
+    // 第 266 批：服务只接入口的读取结果（句柄 + 失败原因 + 车道事实）。
+    registryAttempt: {
+      registry: { getAgent: () => ({ backend: "codex", cwd: "." }), listAgents: () => [] },
+      error: null,
+      laneFacts: null,
+    },
     // 第 156 批：规则指针行与每席车道事实行注入夹具（不读真实画像；车道事实行恒缺省）。
     laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: null }),
     laneFactsLineFn: () => null,

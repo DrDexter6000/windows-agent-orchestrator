@@ -30,6 +30,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, readdirSyn
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, basename, resolve } from "node:path";
+import { registryFromDoc, makeLaneFactsHandle, readRegistryAttempt } from "../../src/registry.js";
 
 import {
   parseBriefQuestions,
@@ -128,15 +129,13 @@ function makeTranscript(runId, { state = "completed", finalText = "", fileWritte
 }
 
 /**
- * registry 读取桩——必须是**函数形**（与 readRegistry(path) 同参返形状：
- * 接收路径、返回带 getAgent 的 registry 对象）。r1 曾把 registry 对象本身
- * 当读取函数传入，service 的 try/catch 静默降级 null 而 r1 无断言揭穿；
- * BRICK-1 的原始字段断言钉住这一形状。
+ * registry 句柄桩（第 266 批：服务接**入口合成的句柄**，不再接读取函数——注入形状
+ * 变了，断言不变）。BRICK-1 的原始字段断言钉住"厂族砖读的是这个句柄的生效条目"。
  * 席位形状覆盖：seat_a 走 providerID 形（deepseek-acp 的 model.providerID）、
  * seat_b 走裸 backend 形（无路由字段）。
  */
-function stubRegistryRead() {
-  return async () => ({
+function stubRegistry() {
+  return {
     getAgent: (id) => (id === "seat_b"
       ? { backend: "codex", cwd: ".", model: { id: `model-${id}` } }
       : {
@@ -144,7 +143,7 @@ function stubRegistryRead() {
         cwd: ".",
         model: { id: `model-${id}`, providerID: "deepseek-official" },
       }),
-  });
+  };
 }
 
 function makeDispatchStub() {
@@ -174,6 +173,14 @@ function makeFakeClock(start = 0) {
   return { nowFn: () => now, sleepFn: async (ms) => { now += ms; } };
 }
 
+/**
+ * 入口注册表读取结果的测试形状（= 合成模块 readRegistryAttempt 的产物）：
+ * {registry, error, laneFacts, lanesDoc}。服务只收这一个对象。
+ */
+function attemptOf(registry, laneFacts = registry, error = null) {
+  return { registry, error, laneFacts };
+}
+
 /** 组装一次最小 runConsult 输入（全桩，无真实派发）。 */
 function baseInput(overrides = {}) {
   const clock = makeFakeClock();
@@ -191,7 +198,9 @@ function baseInput(overrides = {}) {
     env: {},
     nowFn: clock.nowFn,
     sleepFn: clock.sleepFn,
-    registryReadFn: stubRegistryRead(),
+    // 主路径：注册表可读 → 车道事实就是句柄本身；车道表取本安装表（main 的缺省
+    // lanesDocFn 同源），需要夹具表的用例在 overrides 里换成对应 laneFacts。
+    registryAttempt: attemptOf(stubRegistry(), makeLaneFactsHandle()),
     ...overrides,
   };
 }
@@ -1466,7 +1475,8 @@ test("BRICK-1: runConsult 厂族砖=backend/provider 原始字段直读；regist
   const degraded = await runConsult(baseInput({
     dispatchFn,
     readTranscriptFn,
-    registryReadFn: async () => { throw new Error("ENOENT stub registry"); },
+    // 入口读取结果：注册表不可读（error 在场）+ 车道事实仍由合成模块按车道表降级。
+    registryAttempt: { registry: null, error: new Error("ENOENT stub registry"), laneFacts: makeLaneFactsHandle() },
     writeFileFn: async () => {},
     mkdirFn: async () => {},
   }));
@@ -2011,7 +2021,9 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     pollIntervalMs: 600000,
     writeFileFn: async () => {},
     mkdirFn: async () => {},
-    lanesDocFn: () => lanesDoc,
+    // 第 266 批（恢复 main 场景）：**不给可读注册表**，车道规则/事实仍按夹具车道表出；
+    // 车道事实由入口读取结果里的 laneFacts 承载（合成模块按同一份表降级）。
+    registryAttempt: { registry: null, error: new Error("ENOENT stub registry"), laneFacts: makeLaneFactsHandle(lanesDoc) },
     advisorySink: (line) => advisories.push(line),
     // 156 批夹具：规则指针（一行）+ 每席车道事实行（只有 held-lane 给一行）。
     laneRulesFn: () => ({ ruleCount: 2, rulesHint: RULES_HINT, now: null }),
@@ -2026,10 +2038,53 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
   ], "规则只一行指针（208 批起不再逐条打印）");
   assert.ok(advisories[1].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
   // 暂停映射只从句柄取（车道事实句柄与服务的合成同源）。
-  const { makeLaneFactsHandle } = await import("../../src/registry.js");
   assert.ok(advisories[1].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc), heldLane.id)), "夹具说明原文入行");
   assert.ok(advisories[1].includes("照常进行"), "文案明示派发照常进行");
   assert.equal(advisories[2], `所选车道事实（只陈列，不是推荐）：${heldLane.id} · 夹具`, "席位车道事实行紧跟 hold 行");
+});
+
+test("第 266 批：注册表坏 JSON + 真实车道表 → laneRules 与提示行仍按车道表出（与 main 同）", async () => {
+  const { buildLaneRules, renderLaneRulesLines } = await import("../../src/application/laneRules.js");
+  const { loadLanesConfig } = await import("../../src/dispatchResolution.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-consult-badreg-"));
+  try {
+    const lanesDoc = loadLanesConfig();
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, "{ 这不是 JSON", "utf8");
+    const registryAttempt = await readRegistryAttempt(registryPath, lanesDoc);
+    assert.equal(registryAttempt.registry, null, "坏 JSON：注册表读不出");
+    assert.ok(registryAttempt.error, "失败原因原样在读取结果里");
+    assert.ok(registryAttempt.laneFacts, "车道事实由合成模块按同一份车道表降级给出");
+    const advisories = [];
+    const { dispatchFn } = makeDispatchStub();
+    const { readTranscriptFn } = makeTranscriptStub(new Map([
+      ["run_stub_seat_a", makeTranscript("run_stub_seat_a", { finalText: "Q1: A\n" })],
+      ["run_stub_seat_b", makeTranscript("run_stub_seat_b", { finalText: "Q1: B\n" })],
+    ]));
+    const result = await runConsult(baseInput({
+      seats: [{ agentId: "seat_a" }, { agentId: "seat_b" }],
+      registryAttempt,
+      dispatchFn,
+      readTranscriptFn,
+      pollIntervalMs: 600000,
+      advisorySink: (line) => advisories.push(line),
+      writeFileFn: async () => {},
+      mkdirFn: async () => {},
+    }));
+    // main 的形态：laneRules 不降级（条数 + 此刻快照都在），提示行照旧。
+    const expectedRules = buildLaneRules({ handle: registryAttempt.laneFacts });
+    assert.ok(Number.isInteger(expectedRules.ruleCount) && expectedRules.ruleCount > 0, "前提：真实车道表有 Owner 规则");
+    assert.equal(result.laneRules?.ruleCount, expectedRules.ruleCount, "laneRules.ruleCount 与 main 同（不降级成 null）");
+    assert.equal(result.laneRules?.rulesHint, expectedRules.rulesHint, "规则指针同 main");
+    assert.notEqual(result.laneRules?.now, null, "此刻快照在（不丢）");
+    assert.equal(result.laneRules?.now?.peaks?.length, expectedRules.now.peaks.length, "高峰快照行数与 main 同");
+    const expectedLines = renderLaneRulesLines(expectedRules);
+    assert.equal(advisories.length, expectedLines.length, "提示行数与 main 同");
+    assert.equal(advisories[0], expectedLines[0], "规则指针行同 main");
+    assert.equal(advisories[1], expectedLines[1], "此刻行同 main");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── 第 156 批：会审 label（席位列表）与 laneRules（结果携带、记录持久、回放） ──
@@ -2097,8 +2152,14 @@ test("TD-283 consult run：任何 --registry 都拿到本次请求的车道表�
     lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" }],
   };
   const seen = [];
-  const deps = { runConsult: async (input) => { seen.push(input.lanesDocFn()); return craftedResult(); } };
-  const config = { registry: "C:/wao/config/agents.json", lanesDocFn: () => lanesDoc };
+  // 第 266 批：会审服务只收**入口合成的句柄**（车道表随句柄来）。这里注入入口读取
+  // 缝，让默认/外来路径都合成出带本次请求车道表的句柄。
+  const deps = { runConsult: async (input) => { seen.push(input.registryAttempt?.registry?.lanesDoc ?? null); return craftedResult(); } };
+  const config = {
+    registry: "C:/wao/config/agents.json",
+    lanesDocFn: () => lanesDoc,
+    readRegistry: async (_p, lanes) => registryFromDoc({ agents: {} }, lanes),
+  };
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x"], config, deps);
   await consultCommand(["run", "brief.md", "--seats", "a", "--cwd", "C:/tmp/x", "--registry", "C:/elsewhere/agents.json"], config, deps);
   assert.equal(seen[0], lanesDoc, "默认注册表 → 车道表");
@@ -2108,10 +2169,10 @@ test("TD-283 consult run：任何 --registry 都拿到本次请求的车道表�
 
 test("会审的身份事实与席位派发共用同一张车道表：别名两边一致解析；停用的空表下两边都不解析", async () => {
   const laneEntry = { id: "lane-a", backend: "claude-code", cwd: ".", model: { id: "fixture-m" } };
-  const registryReadFn = async () => ({
+  const registryHandle = {
     getAgent: (id) => { if (id === "lane-a") return laneEntry; throw new Error(`Unknown agent: ${id}`); },
     listAgents: () => [laneEntry],
-  });
+  };
   const aliasTable = {
     ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: ["coder"],
     lanes: [{ id: "lane-a", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: { "alias-seat": { role: "coder" } } }],
@@ -2124,13 +2185,14 @@ test("会审的身份事实与席位派发共用同一张车道表：别名两�
     const { dispatchFn, calls } = makeDispatchStub();
     const result = await runConsult(baseInput({
       seats: [{ agentId: "alias-seat" }],
-      registryReadFn,
+      // 解析器从句柄取车道表（生产入口用同一份表合成句柄）——这里把夹具表挂到
+      // 同一个句柄上，注入形状变了、解析语义不变。
+      registryAttempt: attemptOf({ ...registryHandle, lanesDoc: table }),
       dispatchFn,
       readTranscriptFn: makeTranscriptStub(new Map()).readTranscriptFn,
       pollIntervalMs: 600000,
       writeFileFn: async () => {},
       mkdirFn: async () => {},
-      lanesDocFn: () => table,
     }));
     assert.equal(calls[0].agentId, expectTarget, `${name}：派发目标`);
     assert.equal(result.record.seats[0].backend, expectBackend, `${name}：组记录的 backend 与派发目标同源`);
@@ -2140,14 +2202,14 @@ test("会审的身份事实与席位派发共用同一张车道表：别名两�
 test("会审：注册表键与车道别名同名时，组记录与派发都按别名优先（同一次解析）", async () => {
   const laneEntry = { id: "lane-a", backend: "claude-code", cwd: ".", model: { id: "fixture-m" } };
   const sameName = { id: "alias-seat", backend: "codex", cwd: ".", model: { id: "other-m" } };
-  const registryReadFn = async () => ({
+  const registryHandle = {
     getAgent: (id) => {
       if (id === "lane-a") return laneEntry;
       if (id === "alias-seat") return sameName;
       throw new Error(`Unknown agent: ${id}`);
     },
     listAgents: () => [laneEntry, sameName],
-  });
+  };
   const aliasTable = {
     ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: ["coder"],
     lanes: [{ id: "lane-a", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: { "alias-seat": { role: "coder" } } }],
@@ -2155,13 +2217,12 @@ test("会审：注册表键与车道别名同名时，组记录与派发都按�
   const { dispatchFn, calls } = makeDispatchStub();
   const result = await runConsult(baseInput({
     seats: [{ agentId: "alias-seat" }],
-    registryReadFn,
+    registryAttempt: attemptOf({ ...registryHandle, lanesDoc: aliasTable }),
     dispatchFn,
     readTranscriptFn: makeTranscriptStub(new Map()).readTranscriptFn,
     pollIntervalMs: 600000,
     writeFileFn: async () => {},
     mkdirFn: async () => {},
-    lanesDocFn: () => aliasTable,
   }));
   assert.equal(calls[0].agentId, "lane-a", "别名优先：派发车道键");
   assert.equal(result.record.seats[0].backend, "claude-code", "组记录与派发目标同源，不取同名注册表条目");
@@ -3076,7 +3137,7 @@ function lineageHarness({ modelId = () => "model-seat", backendFacts = {}, sessi
     workspaceRoot: repo.root,
     backendForFn: backendForFn ?? (() => backend),
     userEnvReader: async () => undefined,
-    registryReadFn: async () => ({
+    registryAttempt: attemptOf({
       getAgent: (id) => ({ backend: "codex", cwd: repo.root, model: { id: modelId(id) } }),
     }),
     readTranscriptFn,
@@ -3293,7 +3354,7 @@ test("LIN-6: 别的工作区 / 别的车道 / 新席位都接不上父轮（各�
     h.calls.length = 0;
     const hLane = h.input({
       follows: r1.consultId,
-      registryReadFn: async () => ({ getAgent: () => ({ backend: "codex", cwd: h.repo.root, model: { id: "model-changed" } }) }),
+      registryAttempt: attemptOf({ getAgent: () => ({ backend: "codex", cwd: h.repo.root, model: { id: "model-changed" } }) }),
     });
     const laneChanged = await runConsult(hLane);
     assert.equal(laneChanged.seats.every((s) => s.resumeOff?.reason === "parent_not_last_round"), true, "别的车道不接");
@@ -3363,13 +3424,13 @@ test("LIN-9: 能力在生效凭据预检之后判定：不支持 → 普通只�
   const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
   try {
-    const claudeRegistry = (root) => async () => ({
+    const claudeRegistry = (root) => ({
       getAgent: () => ({ backend: "claude-code", binary: "fake-claude", cwd: root, model: { id: "model-c" } }),
     });
     for (const [token, expectRoute] of [[undefined, "claude_token_mode_off"], ["tok-from-user-env", null]]) {
       await withLineage({ backendForFn: (agent) => realBackendFor(agent) }, async (h) => {
         const result = await runConsult(h.input({
-          registryReadFn: claudeRegistry(h.repo.root),
+          registryAttempt: attemptOf(claudeRegistry(h.repo.root)),
           userEnvReader: async (name) => (name === "CLAUDE_CODE_OAUTH_TOKEN" ? token : undefined),
         }));
         for (const seat of result.seats) {

@@ -10,13 +10,23 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器（盘上路径 → 同一个合成器造的句柄）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { validateExplicitTimeout } from "../../src/application/timeoutPolicy.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -177,7 +187,7 @@ test("M10pre-C2-06: loadGlobalWaitTimeout reads WAO config regardless of host cw
 // the outcome must NOT be probe_error.
 
 test("M10pre-C2-07（审计改写·自然完成路径）: stop_verified append failure is NOT misclassified as probe_error", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readTranscript } = await import("../../src/transcript.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-c2-07-"));
   try {

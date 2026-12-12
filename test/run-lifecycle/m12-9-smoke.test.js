@@ -238,7 +238,7 @@ test("M12-9 smoke: outcome present iff terminal; non-terminal outcome is null", 
 // ===== advisory contract check: bounded, closed-set, ZERO side effect =====
 
 test("M12-9 smoke: run_dispatch_contract_check is advisory, bounded, closed-set, and has zero side effect", async () => {
-  // A fake registry reader + fake prepare so the service needs no real files.
+  // 第 266 批：预检服务收**入口合成的句柄**（不再自己读盘）——这里直接给假句柄。
   const fakeRegistry = {
     getAgent: (id) => (id === "coder_low" ? { id: "coder_low" } : undefined),
   };
@@ -253,7 +253,7 @@ test("M12-9 smoke: run_dispatch_contract_check is advisory, bounded, closed-set,
       verification: { commands: ["npm test"] },
     },
     workspaceBinding: { bound: true, workspaceRoot: "/repo" },
-    readRegistryFn: async () => fakeRegistry,
+    registry: fakeRegistry,
     prepareDeliveryRequestFn: async (delivery) => ({ ok: true, deliveryRequest: { ...delivery } }),
     dispatchSpy: () => { dispatchCalls += 1; },
     spawnSpy: () => { spawnCalls += 1; },

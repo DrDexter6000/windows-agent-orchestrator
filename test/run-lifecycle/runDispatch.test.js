@@ -13,17 +13,29 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, fstatSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, fstatSync, readFileSync } from "node:fs";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { execSync } from "node:child_process";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
-import { dispatchRun, PROVIDER_SESSION_ROUTING, ModelOverrideConflictError } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService, PROVIDER_SESSION_ROUTING, ModelOverrideConflictError } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { getRunDelivery } from "../../src/application/runDelivery.js";
 
 // ===== Helpers =====
+
+// 第 266 批：执行链接**注册表句柄**（入口合成一次往下传；服务不再读盘）。测试入口=
+// 本包装器：把"盘上路径"用同一个合成器（registryFromDoc）换成句柄，调用形状与断言
+// 不变。车道表取本安装表——与改前"缺省读本安装 config/lanes.json"同一份（真实
+// runner 侧的 --lanes-merge 哈希因此逐字不变）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 
 function makeRegistry(dir, agents) {
   const registryPath = join(dir, "agents.json");

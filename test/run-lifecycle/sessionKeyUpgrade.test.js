@@ -11,6 +11,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：执行链接**入口合成的注册表句柄**（服务不再读盘）。这些用例在测试里
+// 直接调服务，测试入口就用同一个合成器把盘上路径换成句柄。
+const handleAt = (registryPath) => registryFromDoc(
+  JSON.parse(readFileSync(registryPath, "utf8")), loadLanesConfig(),
+);
 
 const sha256hex = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 
@@ -105,7 +113,7 @@ test("HOLE-A: continue 臂——父 rolePin sha 与当前角色文件不符 → 
     const r = await continueRun({
       parentRunId: runId, prompt: "fix",
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
-      runDir, registryPath, authorizedWorkspaceRoot: dir, leadSession: "ls-1",
+      runDir, registryPath, registry: handleAt(registryPath), authorizedWorkspaceRoot: dir, leadSession: "ls-1",
       backendFor: () => ({ supportsSessionReuse: true }),
     });
     assert.equal(r.accepted, false);
@@ -128,7 +136,7 @@ test("HOLE-B（0052 修订）: dispatchRun——explicit（resolvedLane/Role）�
     let argv = null;
     const result = await dispatchRun({
       agentId: "reuse-seat", prompt: "t",
-      registryPath, runDir: join(dir, "runs"), runId: "run_0045_hole_b",
+      registryPath, registry: handleAt(registryPath), runDir: join(dir, "runs"), runId: "run_0045_hole_b",
       leadSession: "stable-lead-session", cwd: dir,
       // 决定 0114 修订：材料按实际交给 runner 的角色冻结——用真实角色库成员，
       // 避免 fake role 在材料冻结阶段被当作可加载角色。
@@ -164,7 +172,7 @@ test("HOLE-B 对照：lead_workspace 派发照常进复用路由（升维材料�
     let argv = null;
     await dispatchRun({
       agentId: "reuse-seat", prompt: "t", resolvedRoleId: "auditor",
-      registryPath, runDir: join(dir, "runs"), runId: "run_0045_hole_b2",
+      registryPath, registry: handleAt(registryPath), runDir: join(dir, "runs"), runId: "run_0045_hole_b2",
       leadSession: "stable-lead-session", cwd: dir,
       spawnFn: (...a) => { argv = a[1]; return { pid: 1, unref() {}, on() {} }; },
       runnerPath: join(dir, "fake-runner.mjs"),

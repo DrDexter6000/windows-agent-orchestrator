@@ -26,8 +26,17 @@ import { Readable } from "node:stream";
 import { JsonlTranscript, findState, readTranscript } from "../../src/transcript.js";
 import { runMain } from "../../src/backgroundRunner.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
-import { continueRun } from "../../src/application/runContinue.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
+import { continueRun as continueRunService } from "../../src/application/runContinue.js";
+import { registryFromDoc } from "../../src/registry.js";
+
+// 第 266 批：派发/续接服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const withRegistryHandle = (input, service) => (input.registryPath && !input.registry
+  ? service({ ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) })
+  : service(input));
+const dispatchRun = (input) => withRegistryHandle(input, dispatchRunService);
+const continueRun = (input) => withRegistryHandle(input, continueRunService);
 import { runConsult } from "../../src/application/consultService.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import {
@@ -552,13 +561,18 @@ async function captureConsultAliasDispatch({ dir, repo, registryPath }) {
     briefText: "## Q1 方案可行吗\n",
     seats: [{ agentId: "review_expert" }],
     registryPath,
+    // 第 266 批：会审服务接入口的读取结果（句柄 + 车道事实；别名解析与席位派发同一份）。
+    registryAttempt: {
+      registry: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), lanesDoc),
+      error: null,
+      laneFacts: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), lanesDoc),
+    },
     runDir: dir,
     consultsDir: join(dir, "consults"),
     cwd: repo,
     budgetMs: 0,
     budgetFloorMs: 0,
     pollIntervalMs: 1,
-    lanesDocFn: () => lanesDoc,
     dispatchFn,
   });
   assert.ok(runnerArgs, "consult alias seat dispatched through the real dispatch service");

@@ -52,7 +52,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { RunManager, DispatchCwdNotFoundError } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { DispatchCwdNotFoundError } from "../../src/runManager.js";
 import { readRegistry } from "../../src/registry.js";
 import { readTranscript } from "../../src/transcript.js";
 

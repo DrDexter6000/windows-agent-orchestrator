@@ -60,7 +60,7 @@ function extractAuthorizedPathsJson(contract) {
 
 /** Build a RunManager backed by a recording fake backend. */
 async function makeManager({ dir, registryPath, runDir, backend }) {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   return new RunManager({
     config: { registry: registryPath, runDir, defaultIsolation: "none" },
     readRegistry: async () => {

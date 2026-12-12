@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { JsonlTranscript, readTranscript } from "../../src/transcript.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { stopRun } from "../../src/application/runStop.js";
 
 // ── 共用小工具 ────────────────────────────────────────────────────────────────

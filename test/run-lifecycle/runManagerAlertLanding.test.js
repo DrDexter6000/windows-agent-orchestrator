@@ -19,7 +19,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { RunManager, Run } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 
 function makeTempDir(prefix) {

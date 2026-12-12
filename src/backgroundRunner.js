@@ -292,7 +292,6 @@ export async function runBackground(opts = {}) {
       waitTimeout: opts.globalWaitTimeout ?? opts.waitTimeout,
       timeout: 30000, // independent backend request/poll timeout (not derived from deadline)
     },
-    readRegistry: readRegistryOnce,
     // M11-11C: test seam — an injected backendFor overrides the default
     // runtime construction (used by the causal chain test to capture the
     // compiled claude argv). Production leaves this unset.
@@ -358,20 +357,21 @@ export async function runBackground(opts = {}) {
     let startAgentId = agentId;
     let resolvedTarget = null;
     if (opts.lane !== undefined || opts.role !== undefined) {
-      // b158a 修复二：合并启用时复用命令行校验通过的那份表（不再读第二次——
-      // 校验后到起跑之间表再变也不会用新版解析）；停用时沿用既有读法（本地
-      // 显式车道解析仍需要真实表，这是本批不改的历史语义）。
+      // b158a 修复二 + 第 266 批：注册表条目取本入口合成的**同一个句柄**。生产路径
+      // （字符串注册表）里句柄的车道表就是派发方传的那份请求表，与句柄同源；
+      // 对象注入缝沿用 main 的语义——句柄按 opts.lanesMergeDoc 合成（缺省空表，
+      // 自包含），显式解析要真实车道表才能认出 lane/role，所以把这张表作为解析
+      // 的显式输入直接传（不拼混合对象、不重读注册表、不重建句柄）。
       const lanesDoc = lanesMerge ?? loadLanesConfig();
       const reg = await readRegistryOnce(registryPath ?? "config/agents.json");
-      const registryAgents = Object.fromEntries(
-        (typeof reg.listAgents === "function" ? reg.listAgents() : []).map((a) => [a.id, a]),
-      );
       const resolution = resolveDispatchTarget({
         // lane/role 在场时它们是唯一选择器（二选一闭集）——argv 位置 agentId 只是
         // 转录预写事实的接线提示（CLI 侧解析所得），不得进选择器（混用即拒）。
+        handle: reg,
+        lanesDoc,
         agentId: (opts.lane !== undefined || opts.role !== undefined) ? undefined : agentId,
         lane: opts.lane, role: opts.role,
-        lanesDoc, registryAgents, roleLibrary: listRoleLibrary(),
+        roleLibrary: listRoleLibrary(),
       });
       if (resolution.kind === "error") {
         const transcriptPath = runnerTranscriptPath(runDir, transcriptDir, runId);
@@ -396,12 +396,22 @@ export async function runBackground(opts = {}) {
         resolvedTarget = { ...resolvedTarget, source: "alias" };
       }
     }
+    // 起跑用的同一个句柄（材料复核/显式解析已建的缓存；否则此处建一次——
+    // RunManager.start 不再自己读盘）。读取失败原样带进 start，在它原来的读取点
+    // 重放（失败也落在下面的失败转录收口里）。
+    let startRegistryAttempt = { registry: null, error: null };
+    try {
+      startRegistryAttempt = { registry: await readRegistryOnce(registryPath ?? "config/agents.json"), error: null };
+    } catch (error) {
+      startRegistryAttempt = { registry: null, error };
+    }
     run = await manager.start(startAgentId, {
       prompt,
       registry: registryPath,
       runDir,
-      // b158a：runner 的生效车道表（与材料复核/显式解析同一份）。
-      lanesMerge,
+      // b158a：同一个注册表句柄（车道表随句柄来，与材料复核/显式解析同一份）。
+      registryHandle: startRegistryAttempt.registry,
+      ...(startRegistryAttempt.error ? { registryError: startRegistryAttempt.error } : {}),
       // D2-②b：显式传入已决定桶目录（decide-once；RunManager 不重推）。
       ...(transcriptDir
         ? { transcriptDir }
@@ -564,6 +574,18 @@ export async function runResumeBackground(opts = {}) {
     };
   }
   const lanesMerge = lanesMergeDecision.doc;
+  // 第 266 批：本 runner 进程入口合成**一次**注册表句柄，交给 resume（RunManager
+  // 不再自己读盘）。读取失败原样带着——resume 在它原来的读取点重放（转录级拒绝
+  // 仍先于注册表读取，顺序与 main 相同）。
+  let resumeRegistryAttempt;
+  try {
+    resumeRegistryAttempt = {
+      registry: await registryResolver(registryPath ?? "config/agents.json", lanesMerge),
+      error: null,
+    };
+  } catch (error) {
+    resumeRegistryAttempt = { registry: null, error };
+  }
 
   const manager = new RunManager({
     config: {
@@ -574,7 +596,6 @@ export async function runResumeBackground(opts = {}) {
       waitTimeout: opts.globalWaitTimeout ?? opts.waitTimeout,
       timeout: 30000,
     },
-    readRegistry: registryResolver,
     transcriptDir: runDir,
     // M11-11C 同款注入缝：生产走共享工厂，测试可注入。
     backendFor: opts.backendFor
@@ -588,7 +609,10 @@ export async function runResumeBackground(opts = {}) {
   // runner std 流（父进程曾误报 resumed:true 后无从发现）。
   let run;
   try {
-    run = await manager.resume(runId, { lanesMerge });
+    run = await manager.resume(runId, {
+      registryHandle: resumeRegistryAttempt.registry,
+      ...(resumeRegistryAttempt.error ? { registryError: resumeRegistryAttempt.error } : {}),
+    });
   } catch (e) {
     clearInterval(heartbeatTimer);
     clearOwner(runDir, runId);

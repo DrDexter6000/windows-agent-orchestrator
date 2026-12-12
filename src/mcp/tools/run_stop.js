@@ -105,10 +105,10 @@ export const RUN_STOP_DESCRIPTION =
 export function registerRunStop(ctx) {
   const {
     register,
-    registryPath,
     runDir,
     resolveUserEnv,
     serverLanesDoc,
+    readRegistryOfRequest,
     stopRunFn,
   } = ctx;
   const stopService = stopRunFn ?? stopRun;
@@ -143,15 +143,15 @@ export function registerRunStop(ctx) {
             content: [{ type: "text", text: target.error }],
           };
         }
-        // registryPath：服务端中止需要鉴权的后端取派发该运行的 agent（启动配置的
-        // 同一份 registry）。停止目标解析不出来时服务不认领终态，下面的 payload
-        // 如实回显 terminalAccepted:false / sideEffectAttempted:false。
+        // 本次请求的注册表句柄：入口合成一次——服务端中止需要鉴权的后端取派发该
+        // 运行的 agent（生效条目）。停止目标解析不出来时服务不认领终态，下面的
+        // payload 如实回显 terminalAccepted:false / sideEffectAttempted:false。
+        const registryAttempt = await readRegistryOfRequest(serverLanesDoc());
         const result = await stopService({
           runId,
           runDir,
-          registryPath,
           // b158a：停止目标的后端身份取生效条目（私有去四轴后 raw 无 backend）。
-          lanesMergeDoc: serverLanesDoc(),
+          registry: registryAttempt.registry,
           authorizedWorkspaceRoot: target.proof.root,
           justification: { reason, observedSeq },
           // 停止目标的 token 与派发走同一个 user-env 读取器。

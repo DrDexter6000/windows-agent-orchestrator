@@ -450,15 +450,27 @@ export function laneEnableHint(laneId, requiredKeys = []) {
 }
 
 /**
- * 派发目标解析（纯函数；两席裁定语义）。registryAgents 为 {id: agentEntry} 映射，
+ * 派发目标解析（纯函数；两席裁定语义）。**只收本次请求的注册表句柄**（车道信息
+ * 唯一合成入口，入口合成一次往下传）：车道表取 `handle.lanesDoc`，生效条目取
+ * `handle.listAgents()`——解析器不再接原始车道表/注册表映射两套输入。
  * roleLibrary 为合法 roleId 闭集（由调用方从 config/roles/ 枚举传入——本模块不
  * 读角色目录，保持单一职责）。
+ * @param {object} input.handle 本次请求的注册表句柄（可为只读面注入的任意
+ *   readRegistry 形状对象；无 listAgents 时按"空注册表"解析）
+ * @param {object} [input.lanesDoc] 显式车道表（可选的解析输入；缺省取句柄里的
+ *   `handle.lanesDoc`。只给对象注入测试缝用，不读盘、不重建句柄）
  * @returns {{kind:"resolved", source:"alias"|"explicit"|"legacy-agent", agentId,
  *            laneId?:(string|null), roleId?:(string|null), wiringAgent?:(string|null),
  *            lanesSha256?:(string|null)}}
  *          |{kind:"error", code, message, received, choices}
  */
-export function resolveDispatchTarget({ agentId, lane, role, lanesDoc, registryAgents, roleLibrary }) {
+export function resolveDispatchTarget({ handle, lanesDoc: lanesDocOverride, agentId, lane, role, roleLibrary }) {
+  // 车道表缺省随句柄（生产路径：两者本就是同一个对象）。对象注入测试缝需要"句柄
+  // 按自包含语义合成、解析要真实车道表"时，调用方直接给这一张表（不再拼混合对象）。
+  const lanesDoc = lanesDocOverride !== undefined ? (lanesDocOverride ?? null) : (handle?.lanesDoc ?? null);
+  const registryAgents = typeof handle?.listAgents === "function"
+    ? Object.fromEntries(handle.listAgents().map((a) => [a.id, a]))
+    : {};
   const hasAgent = !isBlank(agentId);
   const hasLane = !isBlank(lane);
   const hasRole = !isBlank(role);

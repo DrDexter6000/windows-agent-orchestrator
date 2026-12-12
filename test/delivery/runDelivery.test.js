@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { Run } from "../../src/runManager.js";
 import { DeliveryError } from "../../src/delivery.js";
 import { KimiWebBackend } from "../../src/backends/kimiWeb.js";

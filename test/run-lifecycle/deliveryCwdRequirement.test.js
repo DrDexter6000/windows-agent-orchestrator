@@ -38,11 +38,20 @@
 import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dispatchRun, DeliveryCwdRequiredError } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService, DeliveryCwdRequiredError } from "../../src/application/runDispatch.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（测试入口=本包装器）。
+const dispatchRun = (input) => dispatchRunService(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { runCommand } from "../../src/commands/run.js";
 import { readTranscript } from "../../src/transcript.js";
 import { findRunWorkspaceOwnership } from "../../src/application/runWorkspaceOwnership.js";

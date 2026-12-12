@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readTranscript } from "../../src/transcript.js";
 
 test("process backend 完整生命周期：spawn → events → done(completed) 经 RunManager", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { ClaudeCodeBackend } = await import("../../src/backends/claudeCode.js");
   const runDir = await mkdtemp(join(tmpdir(), "wao-integ-proc-"));
   try {

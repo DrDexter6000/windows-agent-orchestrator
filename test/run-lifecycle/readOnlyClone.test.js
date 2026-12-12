@@ -16,7 +16,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
-import { RunManager, Run, ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { Run, ReadOnlyWorktreeRequiredError } from "../../src/runManager.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 import { createReadOnlyClone } from "../../src/isolation.js";
 import { deriveOpaqueUuid } from "../../src/application/sessionReuse.js";

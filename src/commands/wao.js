@@ -40,7 +40,7 @@ import { recordAcceptance, listAcceptance } from "../application/acceptanceRecor
 // 0065（0045 §1.2 终局）：--reviewed-run 的对抗性派生（application 层编排，
 // 复用 deriveIndependenceRelations 指纹比对——core 命令层只做装配）。
 import { derivePanelFacts, seatFactsFromRegistry } from "../application/panelDerivation.js";
-import { readRegistry } from "../registry.js";
+import { readRegistryAttempt, requireRegistryHandle } from "../registry.js";
 import { lanesDocForCall } from "./shared.js";
 import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
@@ -50,11 +50,13 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
  * 作者事实=各被审 run 的 run.started（panelDerivation 内读取）。IO 走生产
  * 读取器（readTranscript/resolveTranscriptPath——R13-C 事件绑定读由
  * panelDerivation.observeAuthor 逐事件带 runId 核）。
+ * `registryAttemptOf` = 本命令入口的同一个句柄读取面（席位校验与派生共用，
+ * 命令入口恰读一次；读取失败原样抛——与改前同一个失败面）。
  */
-async function derivePanelFactsForStage({ seatIds, reviewedRunIds, options, config }) {
-  const registryPath = resolve(options.registry ?? config.registry);
+async function derivePanelFactsForStage({ seatIds, reviewedRunIds, options, config, registryAttemptOf }) {
   // 席位事实走合成后的生效条目（任何路径的注册表都与本安装车道表合成）。
-  const reg = await readRegistry(registryPath, lanesDocForCall(options, config));
+  const attempt = await registryAttemptOf();
+  const reg = requireRegistryHandle({ registry: attempt.registry, error: attempt.error });
   const agentsById = new Map(reg.listAgents().map((a) => [a.id, a]));
   return derivePanelFacts({
     seatFacts: seatFactsFromRegistry(seatIds, agentsById),
@@ -215,7 +217,17 @@ async function waoStageCommand(args, config) {
       throw new Error(`wao stage requires --task <描述>。阶段 ${stageArg} 的产物描述是可见性的核心。`);
     }
     // R9：panel 参数解析 + fail-fast 校验（互斥 / 两节点限定 / 闭集 / registry 存在性）。
-    const panel = await parsePanelOptions(stage, options, config);
+    // 本命令入口的注册表句柄读取面：--panel-seats 存在性校验与 --reviewed-run 的
+    // 对抗性派生共用**同一次**合成（命令入口恰读一次；没有会审登记时不碰注册表）。
+    let panelRegistryAttempt = null;
+    const registryAttemptForPanel = () => {
+      panelRegistryAttempt ??= readRegistryAttempt(
+        resolve(options.registry ?? config.registry),
+        lanesDocForCall(options, config),
+      );
+      return panelRegistryAttempt;
+    };
+    const panel = await parsePanelOptions(stage, options, config, registryAttemptForPanel);
     // 0065（0045 §1.2 终局）：--reviewed-run——对抗性派生（席位车道指纹 × 被审
     // run.run.started 钉住的作者车道）。门：必须与 --panel-seats 同给（skip/无
     // panel=错用，fail-fast 不静默）；多值逗号分隔（0019 §3 "作者或共同作者"）。
@@ -231,6 +243,7 @@ async function waoStageCommand(args, config) {
         seatIds: panel.seats,
         reviewedRunIds,
         options, config,
+        registryAttemptOf: registryAttemptForPanel,
       });
       if (panel.derived.authorAvoidanceViolations.length > 0) {
         // 0019 §3 回避机械化：事实大声说，不拒（0023 advisory 性质）。
@@ -297,7 +310,7 @@ async function waoStageCommand(args, config) {
  * 自报记录，但必须是已配置 worker（输出文案标注"自报、未验证"）。
  * @returns {Promise<{seats: string[]}|{skipReason: string}|undefined>}
  */
-async function parsePanelOptions(stage, options, config) {
+async function parsePanelOptions(stage, options, config, registryAttemptOf) {
   const seatsRaw = typeof options.panelSeats === "string" ? options.panelSeats : undefined;
   const skipRaw = typeof options.panelSkipReason === "string" ? options.panelSkipReason : undefined;
   if (!seatsRaw && !skipRaw) return undefined;
@@ -323,25 +336,24 @@ async function parsePanelOptions(stage, options, config) {
   if (seats.length === 0) {
     throw new Error("--panel-seats 需要至少一个 worker id（逗号分隔，如 --panel-seats coder_hq,auditor）。");
   }
-  await assertSeatsInRegistry(seats, options, config);
+  await assertSeatsInRegistry(seats, options, config, registryAttemptOf);
   return { seats };
 }
 
-/** seats 的 registry 存在性校验（读 --registry ?? config.registry；缺位/坏档/未知 id 都 fail-fast）。
- *  席位判断走合成后的**生效条目**（与 derivePanelFactsForStage / 派发同一来源；
- *  车道的接线在 laneOverrides 里，原始 agents 表看不到它们）。 */
-async function assertSeatsInRegistry(seats, options, config) {
+/** seats 的 registry 存在性校验（读 --registry ?? config.registry 的**一次**句柄合成；
+ *  缺位/坏档/未知 id 都 fail-fast）。席位判断走合成后的**生效条目**（与
+ *  derivePanelFactsForStage / 派发同一来源；车道的接线在 laneOverrides 里，原始
+ *  agents 表看不到它们）。 */
+async function assertSeatsInRegistry(seats, options, config, registryAttemptOf) {
   const registryPath = resolve(options.registry ?? config.registry);
-  let reg;
-  try {
-    reg = await readRegistry(registryPath, lanesDocForCall(options, config));
-  } catch (error) {
+  const attempt = await registryAttemptOf();
+  if (attempt.error) {
     throw new Error(
-      `--panel-seats 需要 registry 存在性校验，但读取失败（${registryPath}）：${error.message}。`
+      `--panel-seats 需要 registry 存在性校验，但读取失败（${registryPath}）：${attempt.error.message}。`
       + `先跑 npm run cli -- wao onboarding --agent <id> --apply 生成，或用 --registry 指向有效 registry。`
     );
   }
-  const known = new Set(reg.effectiveEntries().map(([id]) => id));
+  const known = new Set(attempt.registry.effectiveEntries().map(([id]) => id));
   const unknown = seats.filter((s) => !known.has(s));
   if (unknown.length > 0) {
     throw new Error(

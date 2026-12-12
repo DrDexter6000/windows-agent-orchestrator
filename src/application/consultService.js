@@ -92,14 +92,14 @@ import { laneFactsLine } from "./laneFactsLine.js";
 function listRoleLibrarySync() { return listRoleLibrary(); }
 
 
-import { readRegistry } from "../registry.js";
+// 注册表句柄由调用面（CLI consult 命令 / MCP run_consult 处理器）合成一次往下传：
+// 本服务不读注册表文件；读取失败=调用面传 null（会审照旧——厂族砖/席位派发如实
+// 降级，与改前同一失败面）。
 import { boundReportScope } from "../metrics.js";
 import { createSecretRedactor } from "../secretRedaction.js";
 import { dispatchRun } from "./runDispatch.js";
-import { loadLanesConfig, resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
-// 车道事实句柄（注册表 × 车道表 × 画像的唯一合成入口）：展示部分（暂停提示/车道
-// 事实行/规则摘要）从它投影；注册表不可读时退回只按车道表合成的车道事实句柄。
-import { makeLaneFactsHandle } from "../registry.js";
+import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
+// 车道事实的唯一来源是调用面合成的注册表句柄（展示部分从它投影）。
 import { deriveStartedIdentity, laneFingerprint } from "./identityProjection.js";
 // R9（决定 0023）：modelFamily 是展示闭集模块，本文件（dispatch/delivery 控制
 // 面路径）不得 import——三块砖①厂族改为 registry 原始字段直读（seatRuntimeFacts）。
@@ -709,7 +709,8 @@ export async function observeSeatRun({ runId, runDir, readTranscriptFn = readTra
  * @param {number} [input.pollIntervalMs=1000]
  * @param {object} [input.env] 脱敏 env
  * @param {Function} [input.dispatchFn] 可注入派发（默认 dispatchRun）
- * @param {Function} [input.registryReadFn] 可注入 registry 读取
+ * @param {{registry:object|null, error:Error|null, laneFacts:object, lanesDoc:object}} [input.registryAttempt]
+ *   — 入口一次产出的读取结果（唯一一条车道信息通道）
  * @param {Function} [input.readTranscriptFn] 可注入 transcript 读取
  * @param {Function} [input.readFileFn] / [input.writeFileFn] / [input.mkdirFn]
  * @param {Function} [input.nowFn] / [input.sleepFn] / [input.idFn]
@@ -740,7 +741,6 @@ export async function runConsult({
   pollIntervalMs = 1000,
   env = process.env,
   dispatchFn = dispatchRun,
-  registryReadFn = readRegistry,
   readTranscriptFn = readTranscript,
   readFileFn = readFile,
   readdirFn = readdir,
@@ -757,12 +757,11 @@ export async function runConsult({
   // 第 156 批：Owner 规则原文 + 此刻高峰（开始时一次）与每席一行所选车道事实
   // 也走同一通道——MCP 面不注入 sink，天然零输出（其回执带结构化字段）。
   advisorySink = () => {},
-  // 车道表读取面：席位别名解析、TD-283 暂停提示与注册表合成共用**同一份**表
-  //（一次请求一份；任何注册表都与它合成）。测试注入夹具；缺省真实表。
-  lanesDocFn = loadLanesConfig,
-  // 调用面显式给出的车道表（优先于 lanesDocFn；null 只留给对象注入测试缝的
-  // "无车道表"语义）。
-  lanesMergeDoc,
+  // 本次请求的注册表读取结果（**唯一一条车道信息通道**）：入口用合成模块的
+  // 入口一次产出 `{registry, error, laneFacts, lanesDoc}`，本服务
+  // 只收这一个对象。注册表读不出时 `laneFacts` 仍由合成模块按同一份车道表降级给出
+  // （车道规则/事实行照旧），本服务不在内部合成任何句柄、不另收车道表/读取函数。
+  registryAttempt,
   // 第 156 批：laneRules 构造与每席车道事实行的测试缝（缺省=单一构造/单一实现；
   // 注入夹具，测试不读真实画像）。
   laneRulesFn = buildLaneRules,
@@ -916,35 +915,25 @@ export async function runConsult({
 
   const startNow = nowFn();
 
-  // 一次会审读一次车道表：注册表合成、席位别名解析、暂停提示共用同一份。
-  // 调用面显式给出的那份优先（null = 对象注入测试缝的"无车道表"）。
-  const requestLanesDoc = lanesMergeDoc !== undefined
-    ? lanesMergeDoc
-    : (() => { try { return lanesDocFn(); } catch { return null; } })();
+  // 一次会审一个读取结果（唯一一条车道信息通道）：注册表句柄、失败原因、车道事实
+  // 都从它取；服务不再另收车道表/读取函数，也不在内部合成第二份句柄。
+  const registryHandleOfRequest = registryAttempt?.registry ?? null;
+  const registryErrorOfRequest = registryAttempt?.error ?? null;
 
   // 三块砖①厂族：registry 原始字段直读（backend + provider，不做族系归类
   // 判断——R9：族系归类是展示闭集能力，控制面只报原始事实）。
-  // 注册表与本次请求的车道表合成；合成失败（表不可用）同 registry
-  // 不可读处理——厂族砖降级 null，不阻断会审。
-  let registry = null;
-  try {
-    registry = await registryReadFn(resolvedRegistry, requestLanesDoc);
-  } catch {
-    registry = null; // registry 不可读不阻断会审——厂族砖如实降级为 null
-  }
-  // 展示部分（暂停提示/车道事实行/规则摘要）用的车道事实句柄：注册表句柄带车道
-  // 视图时就用它（唯一合成入口），否则（注册表不可读 / 注入的瘦对象没有车道视图）
-  // 退回只按车道表 + 画像合成的车道事实句柄（同一合成器）——不再把原始车道表当
-  // 输入传（一处事实一个取法）。
-  const laneFactsHandle = registry && typeof registry.laneProfiles === "function"
-    ? registry
-    : makeLaneFactsHandle(requestLanesDoc);
+  // 句柄由调用面合成一次；读不出（registry 为 null）不阻断会审——厂族砖如实
+  // 降级为 null。
+  //
+  // 展示部分（暂停提示/车道事实行/规则摘要）从读取结果里的车道事实句柄投影：
+  // 注册表可读时它就是注册表句柄本身；读不出时是合成模块按同一份车道表降级出的
+  // 车道事实句柄（与 main 的降级同源）。
+  const laneFactsHandle = registryAttempt?.laneFacts ?? null;
   // 0045 W4c（R5 点名）：getAgent 抛错不再静默吞成 null——如实标注
   // registryResolution（"ok" | "failed" | "registry-unreadable"），渲染层区分
   // "席位已不在注册表"与"确无 provider 标识"，独立性判断不因此静默塌成 unknown。
-  // 车道表与注册表映射本次会审各取一次：身份事实、席位别名解析与暂停提示共用，
-  // 组记录写的车道与实际派发的目标同源。读不到 = null（解析透传、无提示）。
-  const consultLanesDoc = requestLanesDoc ?? (() => { try { return lanesDocFn(); } catch { return null; } })();
+  // 席位别名解析的注册表映射取本次会审同一个句柄（不读第二遍注册表）。
+  const consultRegistry = registryHandleOfRequest;
   // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）与
   // laneRules（规则条数 + 指针 + 此刻高峰快照）。label 随组记录持久（读取模式经
   // 记录回放）；laneRules 是创建时点的快照，只在结果上携带、不持久。开始时经
@@ -972,10 +961,6 @@ export async function runConsult({
     laneRules = degradedLaneRules();
   }
   for (const line of renderLaneRulesLines(laneRules)) advisorySink(line);
-  let consultRegistryAgents = {};
-  try {
-    consultRegistryAgents = registry ? Object.fromEntries(registry.listAgents().map((a) => [a.id, a])) : {};
-  } catch { consultRegistryAgents = {}; }
   // 0045 W4d：席位名可能是车道别名（别名=执行；未入别名表的键原样透传）。每席的
   // 派发目标只解析一次，身份事实与派发共用——注册表键与别名同名时两边同样按
   // 解析器的别名优先。注册表读不到时不解析，原样透传。
@@ -983,11 +968,12 @@ export async function runConsult({
   for (const seat of seats) {
     if (seatTargets.has(seat.agentId)) continue;
     let target = { dispatchAgentId: seat.agentId, policy: null };
-    if (registry) {
+    if (consultRegistry) {
       try {
         const resolution = resolveDispatchTarget({
-          agentId: seat.agentId, lanesDoc: consultLanesDoc,
-          registryAgents: consultRegistryAgents, roleLibrary: listRoleLibrarySync(),
+          handle: consultRegistry,
+          agentId: seat.agentId,
+          roleLibrary: listRoleLibrarySync(),
         });
         if (resolution.kind === "resolved" && resolution.source === "alias") {
           target = {
@@ -1000,10 +986,10 @@ export async function runConsult({
     seatTargets.set(seat.agentId, target);
   }
   const runtimeFacts = seats.map((seat) => {
-    if (!registry) return { agentId: seat.agentId, backend: null, provider: null, registryResolution: "registry-unreadable" };
+    if (!consultRegistry) return { agentId: seat.agentId, backend: null, provider: null, registryResolution: "registry-unreadable" };
     const lookupId = seatTargets.get(seat.agentId).dispatchAgentId;
     try {
-      const agent = registry.getAgent(lookupId);
+      const agent = consultRegistry.getAgent(lookupId);
       return { agentId: seat.agentId, ...seatRuntimeFacts(agent), registryResolution: "ok" };
     } catch {
       return { agentId: seat.agentId, backend: null, provider: null, registryResolution: "failed" };
@@ -1049,7 +1035,7 @@ export async function runConsult({
       // 没传会审目标根（程序化调用）= 不带任何谱系事实，派发入参与改前逐字节相同。
       if (lineageRequested) {
         let agent = null;
-        try { agent = registry ? registry.getAgent(dispatchAgentId) : null; } catch { agent = null; }
+        try { agent = consultRegistry ? consultRegistry.getAgent(dispatchAgentId) : null; } catch { agent = null; }
         let seatBackend = null;
         try { seatBackend = agent ? backendForFn(agent) : null; } catch { seatBackend = null; }
         prepared = await prepareConsultSeat(lineageCtx, {
@@ -1093,9 +1079,10 @@ export async function runConsult({
         ...(seatPolicy?.resolvedTarget?.source === "alias" ? { resolvedFrom: "alias" } : {}),
         prompt: seatPrompt,
         registryPath: resolvedRegistry,
-        // 席位派发用本服务本次读取的那份车道表（身份识别与扇出同一份，
-        // 不再透传调用方的可选参数去重读）。
-        lanesMerge: requestLanesDoc,
+        // 席位派发用本次会审合成的同一个注册表句柄（身份识别与扇出同一份，
+        // 不再透传调用方的可选参数去重读）；那次读取的失败结果原样带给席位。
+        registry: consultRegistry,
+        ...(registryErrorOfRequest ? { registryError: registryErrorOfRequest } : {}),
         runDir: resolvedRunDir,
         // 第 163 批：证明过的会审目标根就是键、记录、克隆与派发共用的那一个根。
         cwd: sourceRoot ?? cwd,

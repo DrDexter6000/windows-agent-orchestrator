@@ -25,7 +25,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { JsonlTranscript, readTranscript, findState } from "../../src/transcript.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
 
@@ -230,7 +230,7 @@ test("TD-151: 未配置等待窗（disabled）→ 无到期事实、无定时器
 // ===== 审计回归钉（TD-151 收口轮）=====
 
 test("审计 P1a: 入口短路顺序——自然 completed 后 run.abort()，再 wait 报 completed 不误报 aborted", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -259,7 +259,7 @@ test("审计 P1a: 入口短路顺序——自然 completed 后 run.abort()，再
 });
 
 test("审计 P2: 双等待者到期事实恰一条（run 级标志幂等去重）", async () => {
-  const { RunManager } = await import("../../src/runManager.js");
+  const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
   const { readTranscript } = await import("../../src/transcript.js");
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

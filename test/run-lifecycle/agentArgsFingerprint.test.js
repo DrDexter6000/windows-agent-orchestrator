@@ -14,7 +14,8 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { RunManager, summarizeAgentArgs } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
+import { summarizeAgentArgs } from "../../src/runManager.js";
 
 const sha = (v) => createHash("sha256").update(v).digest("hex");
 

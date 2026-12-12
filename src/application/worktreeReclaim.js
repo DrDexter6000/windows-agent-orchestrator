@@ -2909,12 +2909,12 @@ export async function applyWorktreeReclaim({
   supersessionEnumerateFn = null,
   dirtyBackupMaxBytes = DIRTY_BACKUP_MAX_BYTES,
   backupGitExec = null,
-  // 第 242a 批第 2 轮（TD-422）：回收期上游会话释放的接线面——注册表路径与生效车道表
-  // 由 CLI apply 传入（没传 = 这一轮不做会话释放，回收本身照旧）。readRegistryFn /
+  // 第 242a 批第 2 轮（TD-422）：回收期上游会话释放的接线面——入口合成的注册表
+  // 句柄（整批共用）与**入口那次读取失败**的原错误分成两项传：没给 = 注册表没配置
+  // （`skipped/registry_not_configured`）；给了但读失败 = 原来的
+  // `no_release/capability_or_session_absent`（与 main 同一条记录，不冒充"没配置"）。
   // backendForFn / sessionReleaseForRunFn / transcriptFactoryFn 是测试注入缝。
-  registryPath = null,
-  lanesMergeDoc,
-  readRegistryFn = null,
+  registryAttempt = undefined,
   backendForFn = null,
   sessionReleaseForRunFn = null,
   transcriptFactoryFn = null,
@@ -3448,7 +3448,7 @@ export async function applyWorktreeReclaim({
           record(await sessionReleaseForRunFn({ runId, agentId, events, transcriptPath }));
           continue;
         }
-        if (typeof registryPath !== "string" || registryPath.length === 0) {
+        if (registryAttempt === undefined || registryAttempt === null) {
           record("skipped", "registry_not_configured");
           continue;
         }
@@ -3460,10 +3460,9 @@ export async function applyWorktreeReclaim({
           agentId,
           events,
           transcript,
-          registryPath,
-          ...(readRegistryFn ? { readRegistryFn } : {}),
+          // 读失败时 registry 为 null：释放函数按"读不出"零事件返回（同一分支）。
+          registry: registryAttempt.registry ?? null,
           ...(backendForFn ? { backendForFn } : {}),
-          lanesMergeDoc,
         });
         record(released.released ? released.outcome : "no_release", released.released ? null : "capability_or_session_absent");
       } catch {

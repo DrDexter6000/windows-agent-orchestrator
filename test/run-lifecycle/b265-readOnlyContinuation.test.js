@@ -19,20 +19,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, realpathSync, renameSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, realpathSync, renameSync, symlinkSync, readFileSync as readFileSyncImpl } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { JsonlTranscript, readTranscript, findLatest, findState } from "../../src/transcript.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
-import { dispatchRun } from "../../src/application/runDispatch.js";
+import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
 import {
-  continueRun,
-  preflightContinue,
+  continueRun as continueRunService,
+  preflightContinue as preflightContinueService,
   projectContinueOutcome,
 } from "../../src/application/runContinue.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { buildContinuationRefusedNextStep } from "../../src/application/runNextStep.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { createReadOnlyClone } from "../../src/isolation.js";
 import { ensurePrivateClone } from "../../src/application/privateClone.js";
 import { backendFor as factoryBackendFor } from "../../src/backends/factory.js";
@@ -45,6 +47,20 @@ import {
 import { deriveStartedIdentity, laneFingerprint } from "../../src/application/identityProjection.js";
 
 // ===== helpers =====
+
+// 第 266 批：派发/续接服务接**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄，调用形状与断言不变（车道表取本安装表，
+// 与改前缺省读法同一份）。
+function withRegistryHandle(input, service) {
+  if (!input.registryPath || input.registry) return service(input);
+  return service({
+    ...input,
+    registry: registryFromDoc(JSON.parse(readFileSyncImpl(input.registryPath, "utf8")), loadLanesConfig()),
+  });
+}
+const dispatchRun = (input) => withRegistryHandle(input, dispatchRunService);
+const continueRun = (input) => withRegistryHandle(input, continueRunService);
+const preflightContinue = (input) => withRegistryHandle(input, preflightContinueService);
 
 function makeRepo(prefix = "wao-b265-ro-") {
   const repo = mkdtempSync(join(tmpdir(), prefix));

@@ -21,8 +21,7 @@ import { fileURLToPath } from "node:url";
 import { JsonlTranscript, STATE_CHANGE_REASON, transcriptPathFor, isPersistableOwnerTaskType } from "../transcript.js";
 import { isValidRunId, prepareDeliveryRequest, isCanonicalCommitId } from "../delivery.js";
 import { resolveWaitTimeout, validateBoundedWaitTimeout } from "./timeoutPolicy.js";
-import { readRegistry } from "../registry.js";
-import { loadLanesConfig } from "../dispatchResolution.js";
+import { requireRegistryHandle, lanesMergeSpecOf } from "../registry.js";
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 import { resolveReuseTurn, resolveLineageFirstTurn, releaseLineageFirstTurn, releaseReuseTurn, deriveLineageOpaqueUuid, deriveOpaqueUuid, validateSessionReuseRouting } from "./sessionReuse.js";
@@ -405,7 +404,9 @@ function generateRunId() {
  * @param {object} input
  * @param {string} input.agentId — required worker id
  * @param {string} input.prompt — required bounded task prompt
- * @param {string} input.registryPath — path to agents.json
+ * @param {string} input.registryPath — path to agents.json（runner argv 的 --registry）
+ * @param {object} input.registry — 入口合成的注册表句柄（一次请求一个；必给）
+ * @param {Error} [input.registryError] — 入口那次读取失败时的原错误（同一位置重放）
  * @param {string} input.runDir — path to runs/ directory
  * @param {string} [input.runId] — optional custom runId (validated)
  * @param {string} [input.cwd] — optional worker cwd. REQUIRED in practice for a
@@ -567,12 +568,12 @@ export async function dispatchRun({
   // TD-341（第 89 批 A）：runner stderr 文件打开器注入缝（缺省 openRunnerStderrFd；
   // 测试注入"打开失败"形状）。返回值作为 spawn stdio[2] 的 fd。
   openRunnerStderrFn,
-  // 本次请求的车道表。缺席（undefined）= 本安装 config/lanes.json
-  // （任何路径的注册表都合成——没有"外来停用"）；显式 null = 对象注入测试缝的
-  // "无车道表"（等价旧 off）。本函数解析的 agent（凭据预检/复用身份/谱系材料/
-  // runner argv 的来源）都走合成后的生效条目；表不可用即以 lanes_merge_unavailable
-  // 拒绝（不回退私有旧值）。
-  lanesMerge,
+  // 本次请求的注册表句柄 + 入口那次读取的失败结果（二选一必在）：入口（CLI 命令 /
+  // MCP 工具）合成一次往下传——本服务不再读盘、也不再重建句柄。agent 解析（凭据
+  // 预检/复用身份/谱系材料/runner argv 的来源）都走这个句柄的生效条目；表不可用
+  // 即在入口那次读取处以 lanes_merge_unavailable 拒绝（不回退私有旧值）。
+  registry,
+  registryError,
 }) {
   if (!agentId || typeof agentId !== "string") {
     throw new Error("dispatchRun: agentId is required");
@@ -694,10 +695,10 @@ export async function dispatchRun({
   // preflight runs) so the sessionReuse policy can be read for reuse resolution
   // below. The credential check reuses the same agent instance.
   let finalCredentials = resolvedCredentials ?? {};
-  // 缺席 = 本安装车道表（任何路径都合成）；null 只留给对象注入测试缝。
-  const lanesDoc = lanesMerge === undefined ? loadLanesConfig() : lanesMerge;
-  const registry = await readRegistry(resolvedRegistry, lanesDoc);
-  const agent = registry.getAgent(agentId);
+  // 入口已合成的句柄（一次请求一个）：失败结果在这一层按同一调用形状重放——
+  // 与改前在这里读盘失败时的错误、顺序完全一致（零转录、零 fork）。
+  const registryHandleObj = requireRegistryHandle({ registry, error: registryError });
+  const agent = registryHandleObj.getAgent(agentId);
   // TD-198 (2026-10-03): the ABSOLUTE ownership cwd for the background
   // ownership record + the detached runner argv, derived through the SAME
   // resolvePredictedDispatchCwd authority RunManager.start normalizes with —
@@ -1089,9 +1090,9 @@ export async function dispatchRun({
       "--registry", resolvedRegistry,
       // b158a 修复一：配对判定显式交给 runner（off | sha256:<hex>；runner 不再按
       // 路径猜，缺省会拒绝）。启用 doc 恒有 sha——表读不出/不合法在上方注册表
-      // 读取处已以 lanes_merge_unavailable 拒绝，走不到这里。
+      // 句柄合成处已以 lanes_merge_unavailable 拒绝，走不到这里。
       "--lanes-merge",
-      lanesDoc === null ? "off" : `sha256:${lanesDoc.sha256}`,
+      lanesMergeSpecOf(registryHandleObj),
       "--poll-interval", String(effectivePollInterval),
     ];
     // M10-pre: only pass --wait-timeout when explicitly provided (CLI override).

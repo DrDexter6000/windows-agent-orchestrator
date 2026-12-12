@@ -100,9 +100,8 @@ export class ReadOnlyWorktreeRequiredError extends Error {
 }
 
 export class RunManager {
-  constructor({ config, readRegistry, transcriptDir, backendFor, packageDeliveryFn = defaultPackageDelivery, verifyDeliveryFn = defaultVerifyDelivery, userEnvReader, createWorktreeFn = createWorktree, createReadOnlyCloneFn = createReadOnlyClone, resumeCleanupProbeDeadlineMs = RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS }) {
+  constructor({ config, transcriptDir, backendFor, packageDeliveryFn = defaultPackageDelivery, verifyDeliveryFn = defaultVerifyDelivery, userEnvReader, createWorktreeFn = createWorktree, createReadOnlyCloneFn = createReadOnlyClone, resumeCleanupProbeDeadlineMs = RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS }) {
     this.config = config;
-    this.readRegistry = readRegistry;
     this.transcriptDir = transcriptDir;
     this.backendFor = backendFor;
     this.packageDeliveryFn = packageDeliveryFn;
@@ -126,35 +125,21 @@ export class RunManager {
     installSigintHandler();
   }
 
-  /**
-   * TD-167a: registry 读取 ENOENT 的报错指路（仅文案，不改解析语义）。
-   *
-   * 已知运维成因：worker workdir_escape 死后遗留 .wao-worktrees/<runId>/ 死
-   * 槽位；重派同 agent 时 registry 相对路径按进程 cwd=worktree 解析（下方
-   * resolve(registry ?? this.config.registry)），而 worktree 不携带 gitignored
-   * 的 config/agents.json → 裸 ENOENT 让人无从下手。此处在 start()/resume()
-   * 两个读取点上补一句可操作指引。fixed-safe：只回显 registry 路径，无敏感值；
-   * 保留 err.code 供下游按 code 分类；非 ENOENT 错误原样透传。不做自动清槽。
-   */
-  async _readRegistryWithGuidance(registryPath, lanesDoc) {
-    try {
-      // 合成器是唯一入口——车道表随请求传入（一次请求一份表；对象注入
-      // 缝的 readRegistry 忽略第二个参数，行为不变）。
-      return await this.readRegistry(registryPath, lanesDoc);
-    } catch (err) {
-      if (err && err.code === "ENOENT") {
-        const guided = new Error(
-          `registry not found at ${registryPath} — if this is a leftover dead worktree slot, ` +
-          `remove it first (npm run cli -- worktree remove <worktreePath>) and re-dispatch; ` +
-          `worktrees do not carry the gitignored config/agents.json`,
-          { cause: err },
-        );
-        guided.code = "ENOENT";
-        throw guided;
-      }
-      throw err;
+  /** TD-167a 的文案层：ENOENT 补指路（fixed-safe），其余错误原样返回。 */
+  _registryReadErrorWithGuidance(registryPath, err) {
+    if (err && err.code === "ENOENT") {
+      const guided = new Error(
+        `registry not found at ${registryPath} — if this is a leftover dead worktree slot, ` +
+        `remove it first (npm run cli -- worktree remove <worktreePath>) and re-dispatch; ` +
+        `worktrees do not carry the gitignored config/agents.json`,
+        { cause: err },
+      );
+      guided.code = "ENOENT";
+      return guided;
     }
+    return err;
   }
+
 
   async abortAll(reason) {
     if (this.activeRuns.size === 0) return;
@@ -297,11 +282,11 @@ export class RunManager {
     taskType = null,
     // CLI retry 的新运行记原 runId（run.started.retryOf）。只接受合法 runId。
     retryOf = null,
-    // 本次请求的车道表（缺席=本安装 config/lanes.json；null 只留给
-    // 对象注入缝的自包含语义）。合成在 readRegistry 内部完成——车道表不可用即以
-    // lanes_merge_unavailable 具名拒绝；单次 --model/--reasoning 覆盖仍在合成
-    // 之后生效。
-    lanesMerge,
+    // 本次请求的注册表句柄（入口合成一次往下传；start 只收它，不读盘）。必须有
+    // 其一：registryHandle=入口合成成功的那一个；registryError=入口那次读取失败
+    // 的原错误（在下面原来的读取点重放，同一个失败面与文案）。都没有 = 编程错误。
+    registryHandle,
+    registryError,
     } = options;
 
     // R10-A/R11-1 mutual exclusions (flag presence, value-insensitive — a
@@ -371,8 +356,16 @@ export class RunManager {
       );
     }
 
-    const registryPath = resolve(registry ?? this.config.registry);
-    const loaded = await this._readRegistryWithGuidance(registryPath, lanesMerge);
+    // 入口已合成的句柄（一次请求一个）：start 不读盘、不重建。入口那次读取失败
+    // 在同一个读取点重放（ENOENT 仍带死 worktree 槽位指路）。
+    if (!registryHandle && !registryError) {
+      throw new Error(
+        "RunManager.start: registryHandle is required — synthesize it once at the entry and "
+        + "pass it (or registryError) down (internal contract)",
+      );
+    }
+    const loaded = registryHandle
+      ?? (() => { throw this._registryReadErrorWithGuidance(resolve(registry ?? this.config.registry), registryError); })();
     let agent = loaded.getAgent(agentId, { cwd });
     // TD-198 (2026-10-03): the merged agent cwd may be RELATIVE (registry
     // entries commonly declare "."; an explicit --cwd may also be relative).
@@ -1542,9 +1535,10 @@ export class RunManager {
 
   async resume(runId, options = {}) {
     const { runDir } = options;
-    // 同 start 的 lanesMerge 契约（缺席=本安装车道表；null 只留给
-    // 对象注入缝的自包含语义）。
-    const lanesMerge = options.lanesMerge;
+    // 第 266 批：与 start 同一契约——入口合成一次句柄（或入口那次读取失败的原
+    // 错误），resume 不读盘。两者都没有 = 编程错误。
+    const registryHandle = options.registryHandle;
+    const registryError = options.registryError;
     const dir = resolve(runDir ?? this.config.runDir);
     // D2-②b：读侧解析链（桶/平铺/全桶扫描）；未命中回落平铺形状（readTranscript
     // 空 → 上方既有 null 语义）。
@@ -1614,8 +1608,14 @@ export class RunManager {
     // 注册表、prompt 或隔离策略推断。
     const resumeReadOnlyDeclared = findFirstBound(events, "run.read_only_declared", runId) !== undefined;
 
-    const registryPath = resolve(options.registry ?? this.config.registry);
-    const loaded = await this._readRegistryWithGuidance(registryPath, lanesMerge);
+    if (!registryHandle && !registryError) {
+      throw new Error(
+        "RunManager.resume: registryHandle is required — synthesize it once at the entry and "
+        + "pass it (or registryError) down (internal contract)",
+      );
+    }
+    const loaded = registryHandle
+      ?? (() => { throw this._registryReadErrorWithGuidance(resolve(options.registry ?? this.config.registry), registryError); })();
 
     // TD-103 Phase 3A audit: reconstruct delivery context from run.started for resume.
     // Must validate BEFORE spawn/attach: use SSOT prepareDeliveryRequest + prove worktree state.

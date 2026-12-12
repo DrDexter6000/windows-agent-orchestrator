@@ -4,7 +4,7 @@
 // 生效规则（角色政策优先；席位字段仅限原生角色兼容；跨帽/显式绝不继承）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -76,7 +76,14 @@ test("POL-3: dispatchRun——researcher 别名（角色政策）进复用路由
     writeFileSync(registryPath, JSON.stringify({ agents: {
       researcher: { backend: "claude-code", cwd: dir }, // 注意：席位不再自带 sessionReuse——政策在角色
     } }), "utf8");
-    const { dispatchRun } = await import("../../src/application/runDispatch.js");
+    const { dispatchRun: dispatchRunService } = await import("../../src/application/runDispatch.js");
+    const { registryFromDoc } = await import("../../src/registry.js");
+    const { loadLanesConfig } = await import("../../src/dispatchResolution.js");
+    const dispatchRun = (input) => dispatchRunService(
+      input.registryPath && !input.registry
+        ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+        : input,
+    );
     let leadSeq = 0;
     const argvOf = async (over) => {
       let argv = null;

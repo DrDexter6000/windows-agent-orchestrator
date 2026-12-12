@@ -27,7 +27,7 @@ import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 
 async function makeTempDir() {

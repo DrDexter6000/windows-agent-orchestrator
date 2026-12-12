@@ -32,6 +32,16 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync, readFileSync,
 } from "node:fs";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
+// 包装器：把盘上路径用同一个合成器换成句柄（车道表取本安装表，与改前缺省读法同一份）。
+const dispatchRunWithHandle = (service, input) => service(
+  input.registryPath && !input.registry
+    ? { ...input, registry: registryFromDoc(JSON.parse(readFileSync(input.registryPath, "utf8")), loadLanesConfig()) }
+    : input,
+);
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
@@ -213,7 +223,7 @@ test("VT-04: invalid verificationTimeoutMs on start → zero transcript / zero s
     makeGitRepo(dir);
     const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
     const runDir = join(dir, "runs");
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend, spawnCount } = makeBackend({});
     const manager = new RunManager({
       config: { registry: registryPath, runDir, defaultIsolation: "none" },
@@ -260,7 +270,7 @@ test("VT-05: declared verificationTimeoutMs → persisted + forwarded to the ver
     const runDir = join(dir, "runs");
     const runId = "run_vt05";
     const verifyCalls = [];
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend, spawnCount } = makeBackend({
       eventsGenerator: writeAndDoneGenerator({ runDir, runId }),
     });
@@ -314,7 +324,7 @@ test("VT-06: absent verificationTimeoutMs → zero drift end-to-end; verifier ca
     const runDir = join(dir, "runs");
     const runId = "run_vt06";
     const verifyCalls = [];
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend } = makeBackend({
       eventsGenerator: writeAndDoneGenerator({ runDir, runId }),
     });
@@ -384,7 +394,7 @@ test("VT-07: resume forwards the persisted verificationTimeoutMs (valid)", async
       jl({ type: "run.state_change", from: "pending", to: "submitted", reason: "spawned", ts: "2026-08-05T00:00:00.400Z", runId, agentId: "coder_low", seq: 4 }),
     ]);
     const verifyCalls = [];
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend, spawnCount } = makeBackend({
       eventsGenerator: writeAndDoneGenerator({ runDir, runId }),
     });
@@ -438,7 +448,7 @@ test("VT-08: malformed persisted verificationTimeoutMs → resume REFUSES with z
     const bytesBefore = readFileSync(tPath, "utf8").length;
     const worktreesBefore = git(["worktree", "list"], dir).split("\n").filter(Boolean).length;
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend, spawnCount } = makeBackend({ spawnThrows: true });
     const manager = new RunManager({
       config: { registry: registryPath, runDir, defaultIsolation: "none" },
@@ -565,7 +575,7 @@ test("VT-11: dispatchRun --delivery-json carries verificationTimeoutMs when decl
     const runDir = join(dir, "runs");
 
     // Declared → the runner argv delivery JSON carries it.
-    await dispatchRun({
+    await dispatchRunWithHandle(dispatchRun, {
       agentId: "coder_low",
       prompt: "p",
       registryPath,
@@ -582,7 +592,7 @@ test("VT-11: dispatchRun --delivery-json carries verificationTimeoutMs when decl
 
     // Absent → zero drift on the wire payload.
     calls.length = 0;
-    await dispatchRun({
+    await dispatchRunWithHandle(dispatchRun, {
       agentId: "coder_low",
       prompt: "p",
       registryPath,
@@ -864,7 +874,7 @@ test("b108-RESUME: a persisted allowedPaths glob from before the rule does not b
       jl({ type: "run.state_change", from: "pending", to: "submitted", reason: "spawned", ts: "2026-08-05T00:00:00.400Z", runId, agentId: "coder_low", seq: 4 }),
     ]);
     const verifyCalls = [];
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { backend, spawnCount } = makeBackend({
       eventsGenerator: writeAndDoneGenerator({ runDir, runId }),
     });

@@ -136,8 +136,14 @@ test("W4d wiringAgent 禁用（G8 结构化）：lanes.json 含过渡字段 → 
 
 // ── 解析：二选一闭集（八种参数组合） ────────────────────────────────────────
 
-const R = (over = {}) => resolveDispatchTarget({
-  lanesDoc: LIVE, registryAgents: REG, roleLibrary: ROLES, ...over,
+// 解析器接**注册表句柄**（车道信息唯一合成入口）：测试句柄与生产句柄同一取用面
+// （lanesDoc + listAgents）——注入形状变了，解析语义与断言不变。
+const handleOf = (lanesDoc, registryAgents) => ({
+  lanesDoc,
+  listAgents: () => Object.entries(registryAgents).map(([id, entry]) => ({ id, ...entry })),
+});
+const R = ({ lanesDoc = LIVE, registryAgents = REG, ...over } = {}) => resolveDispatchTarget({
+  handle: handleOf(lanesDoc, registryAgents), roleLibrary: ROLES, ...over,
 });
 
 test("W1 解析：alias 命中（机制钉，注入夹具车道表；0046 步⑥ 活体别名表已清空）", () => {
@@ -302,7 +308,9 @@ test("loadLanesConfig：顶层不是对象、lanes 不是数组或条目为 null
       // 表不可用 → 车道事实句柄无暂停映射（不猜）。
       assert.equal(laneDispatchHold(makeLaneFactsHandle(doc), "x"), null, `${name}：读取面得 null`);
       assert.doesNotThrow(
-        () => resolveDispatchTarget({ agentId: "x", lanesDoc: doc, registryAgents: {}, roleLibrary: [] }),
+        () => resolveDispatchTarget({
+          handle: handleOf(doc, {}), agentId: "x", roleLibrary: [],
+        }),
         `${name}：派发解析不抛`,
       );
     }

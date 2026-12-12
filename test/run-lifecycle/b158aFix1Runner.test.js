@@ -11,12 +11,13 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 import { runBackground, runResumeBackground } from "../../src/backgroundRunner.js";
+import { registryFromDoc } from "../../src/registry.js";
 import { runCommand, } from "../../src/commands/run.js";
 import { retryCommand, forkResumeRunner } from "../../src/commands/lifecycle.js";
 import { runsCommand } from "../../src/commands/runs.js";
 import { stopRun } from "../../src/application/runStop.js";
 import { readTranscript, findState, extractCanonicalAgentId } from "../../src/transcript.js";
-import { RunManager } from "../../src/runManager.js";
+import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { normalizeAgent, mergeLaneAxes, readRegistry } from "../../src/registry.js";
 import { laneFingerprint as laneFingerprintOf } from "../../src/application/identityProjection.js";
 
@@ -309,9 +310,10 @@ test("修复一 stop：kimi 私有条目去四轴 + 合并启用 → 停止目�
         ev({ type: "run.state_change", runId, agentId: "coder_kw", from: "submitted", to: "running", reason: "first_event", ts: "2026-11-28T00:00:00.300Z", seq: 5 }),
       ].join(""), "utf8");
       const kimiLane = { id: "coder_kw", backend: "kimi-web", model: { id: "kimi-code/k3.1-pro" }, reasoning: { effort: null }, aliases: {} };
+      // 第 266 批：停止服务接入口合成的注册表句柄（服务不再读盘）。
       const result = await stopRun({
-        runId, runDir, registryPath,
-        lanesMergeDoc: lanesDocOf([kimiLane]),
+        runId, runDir,
+        registry: registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), lanesDocOf([kimiLane])),
         justification: { reason: "test stop reason", observedSeq: 5 },
         deps: {
           userEnvReader: async (name) => (name === "WAO_F1_KW_TOKEN" ? "test-token" : undefined),
@@ -373,7 +375,7 @@ test("修复一 CLI runs continue：私有条目去四轴 + 生效四轴与 run.
         {
           continueRunFn: async (input) => {
             // 断言服务收到生效车道表（drift 比对用它）——记录后回一个受理形状。
-            assert.equal(input.lanesMergeDoc, OPUS_DOC, "runs continue 线程化生效车道表");
+            assert.equal(input.registry?.lanesDoc, OPUS_DOC, "runs continue 线程化同一个注册表句柄（车道表在其内）");
             return {
               accepted: true, runId: "run_f1_child", parentRunId: runId, continuation: true, rootRunId: runId,
               agentId: "opus", state: "pending",
@@ -454,7 +456,7 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
   // run.started 接线逐字节：真实跑两条 RunManager.start（假 backend），比较事件载荷。
   // 第 160 批：两条都是"合成"——一条是车道 + 本机覆盖（去四轴），一条是**等价
   // 自包含条目**（自定义 id、自带四轴；agents 永不与车道表合并）。
-  const startedOf = async ({ agentId, registryDoc, lanesMerge }) => {
+  const startedOf = async ({ agentId, registryDoc, lanesDoc }) => {
     const dir = mkdtempSync(join(tmpdir(), "wao-f1-compat-"));
     try {
       const registryPath = join(dir, "agents.json");
@@ -468,7 +470,8 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
       });
       const run = await manager.start(agentId, {
         prompt: "x", runDir: join(dir, "runs"),
-        lanesMerge,
+        // 第 266 批：start 只收入口合成的句柄（夹具里入口=本测试，用同一合成器）。
+        registryHandle: registryFromDoc(registryDoc, lanesDoc),
       });
       await run.waitForCompletion({ waitTimeout: 3000 });
       const { resolveTranscriptPath } = await import("../../src/projectBuckets.js");
@@ -480,12 +483,12 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
   const selfContained = await startedOf({
     agentId: "opus_probe",
     registryDoc: { agents: { opus_probe: privFull } },
-    lanesMerge: OPUS_DOC, // 文件入口不接受 null（空表只留给对象注入缝）；自包含条目照常生效
+    lanesDoc: OPUS_DOC, // 文件入口不接受 null（空表只留给对象注入缝）；自包含条目照常生效
   });
   const laneStripped = await startedOf({
     agentId: "opus",
     registryDoc: { laneOverrides: { opus: { cwd: "D:/w" } } },
-    lanesMerge: OPUS_DOC,
+    lanesDoc: OPUS_DOC,
   });
   assert.equal(laneStripped, selfContained, "车道合成（去四轴 + 本机覆盖）与等价自包含条目接线逐字节相同");
 });

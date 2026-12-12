@@ -144,11 +144,20 @@ function fact(events, type, runId) {
   return undefined;
 }
 
+// 第 266 批：dispatchRun 收**入口合成的注册表句柄**（本脚本就是入口；整个 drill
+// 只读一次）。读取结果原样下传，服务不再读盘。
+let drillRegistryHandle = null;
+async function drillHandle() {
+  if (drillRegistryHandle === null) drillRegistryHandle = await readRegistry(drillRegistry, loadLanesConfig());
+  return drillRegistryHandle;
+}
+
 async function dispatch(prompt, label) {
   const r = await dispatchRun({
     agentId: AGENT_ID,
     prompt,
     registryPath: drillRegistry,
+    registry: await drillHandle(),
     runDir,
     cwd: ROOT,
     leadSession: LEAD,

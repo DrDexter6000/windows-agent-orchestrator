@@ -134,7 +134,7 @@ test("CAP-B1: RunManager.start with deepseek-acp + reasoning → reject, zero tr
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { DeepSeekAcpBackend } = await import("../../src/backends/deepSeekAcp.js");
     let spawnCount = 0;
     const realAcp = new DeepSeekAcpBackend();
@@ -167,7 +167,7 @@ test("CAP-B2: synthetic backend WITHOUT validateAgentPolicy override + structure
     }), "utf8");
     const runDir = join(dir, "runs");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     let spawnCount = 0;
     // A backend that LACKS validateAgentPolicy entirely (not even the base no-op).
     const bareBackend = {
@@ -249,7 +249,7 @@ test("CAP-B3: RunManager.resume with deepseek-acp + reasoning → reject, transc
       agents: { coder_mm: { backend: "deepseek-acp", cwd: dir, credentialEnv: "DEEPSEEK_TEST_TOKEN", reasoning: { effort: "xhigh" } } },
     }), "utf8");
 
-    const { RunManager } = await import("../../src/runManager.js");
+    const { RunManager } = await import("../fixtures/runManagerWithHandle.js");
     const { DeepSeekAcpBackend } = await import("../../src/backends/deepSeekAcp.js");
     // Use the REAL DeepSeekAcpBackend (not a hand-written check) so the test
     // exercises the actual policy validator.

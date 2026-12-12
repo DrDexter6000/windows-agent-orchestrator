@@ -134,6 +134,7 @@ export function registerRunCorrect(ctx) {
     globalWaitTimeout,
     resolveUserEnv,
     serverLanesDoc,
+    readRegistryOfRequest,
     resolveBackendFor,
     prepareContinueCall,
     correctRunFn,
@@ -182,6 +183,12 @@ export function registerRunCorrect(ctx) {
         // 第 165 批：只有明确请求先停再续时才接上续派侧的车道表/后端/凭据接线
         //（有在途通道时这份接线不被使用，也不该改变排队语义）。
         const stopPath = stopThenContinue === true;
+        // 本次请求的注册表读取结果（一次产出：句柄 + 失败原因 + 车道事实 + 车道表）：
+        // 先停再续的边界门、预检、停止与续派共用同一个对象；车道表也从它取，不再
+        // 单读一份（唯一的读点是这次 readRegistryOfRequest）。
+        const registryAttempt = stopPath
+          ? await readRegistryOfRequest(serverLanesDoc())
+          : null;
         result = await correctService({
           runId,
           correctionId,
@@ -192,7 +199,8 @@ export function registerRunCorrect(ctx) {
           observedSeq,
           ...(stopPath ? {
             registryPath,
-            lanesMergeDoc: serverLanesDoc(),
+            registry: registryAttempt.registry,
+            ...(registryAttempt.error ? { registryError: registryAttempt.error } : {}),
             userEnvReader: resolveUserEnv,
             globalWaitTimeout,
             requireCertified: false,
@@ -203,6 +211,7 @@ export function registerRunCorrect(ctx) {
                 parentRunId: runId,
                 delivery: undefined,
                 expectedWorkspaceRoot,
+                registryAttempt,
               }),
             },
           } : {}),

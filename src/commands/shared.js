@@ -12,7 +12,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 
-import { readRegistry } from "../registry.js";
 import { RunManager } from "../runManager.js";
 import { backendFor as sharedBackendFor } from "../backends/factory.js";
 import { readTranscript, findLastEventSeq, JsonlTranscript } from "../transcript.js";
@@ -146,15 +145,15 @@ export function backendFor(agent) {
 }
 
 /**
- * 构造 RunManager（生产路径：模块默认 readRegistry + backendFor）。
- * 测试钩子：允许 config 注入 mock readRegistry / backendFor。
+ * 构造 RunManager（生产路径：backendFor）。注册表句柄由各命令入口合成后随
+ * start()/resume() 传入（第 266 批：RunManager 不再自己读盘）。
+ * 测试钩子：允许 config 注入 mock backendFor。
  *
  * TD-98 阶段 2c：从 cli.js 移到 shared.js。
  */
 export function newRunManager(config) {
   return new RunManager({
     config,
-    readRegistry: config.readRegistry ?? readRegistry,
     transcriptDir: config.runDir,
     backendFor: config.backendFor ?? backendFor,
   });

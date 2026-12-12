@@ -25,11 +25,47 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  runDispatchContractCheck,
+  runDispatchContractCheck as runDispatchContractCheckService,
   CONTRACT_CHECK_ISSUE_CODES,
   CONTRACT_CHECK_SECTIONS,
   extractReferencedRelativePaths,
 } from "../../src/application/runDispatchContract.js";
+
+// 第 266 批：预检服务接**入口合成的注册表句柄**（服务不再读注册表）。测试入口=本
+// 包装器：旧的注入口（registryPath + readRegistryFn）在这里换成句柄；读取失败按
+// registryError 原样交给服务（registry_unreadable 那条既有提醒）。调用形状与断言不变。
+const runDispatchContractCheck = async (input) => {
+  const { registryPath, readRegistryFn, ...rest } = input;
+  if (rest.registry || rest.registryError) return runDispatchContractCheckService(rest);
+  if (typeof readRegistryFn === "function") {
+    let attempt;
+    try {
+      attempt = { registry: await readRegistryFn(registryPath), error: null };
+    } catch (error) {
+      attempt = { registry: null, error };
+    }
+    return runDispatchContractCheckService({
+      ...rest,
+      registry: attempt.registry,
+      ...(attempt.error ? { registryError: attempt.error } : {}),
+    });
+  }
+  if (typeof registryPath === "string" && registryPath.length > 0) {
+    // 给了路径、没给读取缝 = 旧的"服务自己读"形状：测试入口用同一个合成器读一次。
+    let attempt;
+    try {
+      attempt = { registry: await readRegistry(registryPath), error: null };
+    } catch (error) {
+      attempt = { registry: null, error };
+    }
+    return runDispatchContractCheckService({
+      ...rest,
+      registry: attempt.registry,
+      ...(attempt.error ? { registryError: attempt.error } : {}),
+    });
+  }
+  return runDispatchContractCheckService(rest);
+};
 import { EXECUTION_PROFILE_IDS } from "../../src/application/executionProfiles.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 import { readRegistry } from "../../src/registry.js";
