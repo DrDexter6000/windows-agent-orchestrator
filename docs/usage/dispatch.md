@@ -55,7 +55,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 - 有界观察用 `runs wait <runId>` 自身的窗口（到期只结束观察、exit 0）；要 worker 脱离派发进程存活用 `--background`。
 - 前台 `run` 等到失败终态时不抛裸错误，返回 `{runId, completed:false, failed:true, timedOut:false, error, transcript, diagnosis?}`：`error` 超过 500 字符时截断并注明总长，`diagnosis` 是同一 runId 的诊断（同 `runs diagnose`）。
 
-派发前看目标车道有没有 `dispatchHold`（Owner 的暂停派发原话，住私有注册表 `lanePolicy`）：只提示、不拦截，派不派由 Lead 决定；在哪里看得到见[车道](lanes.md)。
+派发前看目标车道有没有 `dispatchHold`：那是 Owner 的暂停派发原话，只提示、不拦截，派不派由 Lead 决定；在哪里看得到见[车道](lanes.md)。
 
 各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯文本/纯思考段（无工具活动）零事件，在途监督靠生命体征观察与终态事实。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
 
@@ -246,7 +246,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 返回时 transcript 已可读且为 `pending`；关闭 MCP host 后，detached runner 独立驱动 worker 到自然终态（token 闸门、等待窗到期通知、兜底 abort 都生效，到期不杀），写入共享 transcript。Lead 结束回合前按返回的 `nextStep` 挂好等待，`run_status` 只做即时查询。
 
-**派发结果带 `label` 与 `laneRules`**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。生成出错只降级为 `ruleCount: null` 加原因；没设规则（私有注册表顶层没有 `ownerRules`）是合法的空，报 `ruleCount: 0`。
+**派发结果带 `label` 与 `laneRules`**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数与全文去向（全文只在 `lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`），加派发那一刻各额度池高峰：CLI `run` 派发前打到 stderr、`--format json` 带，MCP 回执带，续修不带。只陈列；发现选错车道就停掉重派。没设规则是 `ruleCount: 0`，读不出是 `null` 加原因。
 
 车道的 `scorecard.rules.requireCommands` 与该 backend 类的能力不符（`reportsCommandExitCode` 非 true：命令跑没跑看得到、过没过看不到）时，派发面也提示：CLI `run` 打一行 stderr（与 `registry validate` 的 ⚠ 同一句），MCP 受理回执的 `nextStep` 附同一判定的短版（事实相同、措辞更短，保证真实 runId 加合同提醒时仍放得下）；只提示、不改变受理与退出码。
 

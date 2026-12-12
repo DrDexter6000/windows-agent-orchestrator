@@ -15,7 +15,7 @@
 | 送审前 | 改动涉及的测试文件，加上横切守卫组；新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`（它核对 `test/manifest.json` 与磁盘一致） |
 | 合入 main 前 | 在最终候选上跑一次全量 |
 | 只改文档（`.md`；会被注入 worker 的角色合同 `config/roles/*.md` 除外）的批次，合入前 | 横切守卫组，加上读这些文档的测试，不跑全量 |
-| 只改画像数据（`config/lane-traits.json`）或私有注册表个人设定形状（`ownerRules`/`lanePolicy` 的读取面）的批次，合入前 | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组，不跑全量 |
+| 只改画像数据（`config/lane-traits.json`）的批次，合入前 | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组，不跑全量 |
 
 **横切守卫组**：`test/isolation-infra/docs-consistency.test.js`、`test/isolation-infra/docsSurface.test.js`、`test/isolation-infra/staticRunsGuard.test.js`、`test/isolation-infra/desensitization.test.js`、`test/isolation-infra/controlBytes.test.js`、`test/mcp-surface/m12-10-tool-surface.test.js`、`test/isolation-infra/cliHelpCoverage.test.js`、`test/isolation-infra/workflowReachability.test.js`、`test/isolation-infra/transcriptPathGuard.test.js`、`test/isolation-infra/gitOptionalLocksGuard.test.js`、`test/isolation-infra/backendSwitchCensus.test.js`。它们检查文档与代码一致、生成层是否需要再生成、测试有没有写进仓库的 `runs/`、被跟踪文件里有没有混进控制字节或非 UTF-8 内容（比如正则里的 `\b` 落成了退格字节）、有没有凭据形状的字面量、MCP 工具面的字节上限、CLI 帮助有没有漏掉实现了的子命令与旗标、每个跟踪文件是否从入口经强边或中边可达、`src/` 有没有绕过唯一入口拼转录文件名、git 参数数组有没有带 `--no-optional-locks`、后端 id 字面量是否登记，除可达性守卫约 30 秒外都是几秒钟跑完，却最常抓到改动的连带问题。新增这类跨全仓的守卫时，把它加进这张清单。
 
@@ -49,7 +49,7 @@
 | 交付改动的范围 | 验证命令 |
 |---|---|
 | 只改测试文件或文档（`*.md`、`docs/**`；角色合同 `config/roles/*.md` 除外，算共享核心），不碰公共夹具（`test/fixtures/**`、`test/_*.mjs`、`test/reporter.mjs`） | 被改的测试文件；改了文档时加上横切守卫组与读这些文档的测试；新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js` |
-| 只改画像数据（`config/lane-traits.json`）或私有注册表个人设定形状（`ownerRules`/`lanePolicy` 的读取面） | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组 |
+| 只改画像数据（`config/lane-traits.json`） | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组 |
 | 触及共享核心：测试、文档与画像数据以外的一切改动（`src/**`、`config/**`、`scripts/**` 等；公共夹具与测试运行器见下一行） | 逐个列出、不用跨文件通配：被改模块的直接测试、读被改文件的测试（按文件名搜）与横切守卫组；改了 `src/**` 时加上 `test/isolation-infra/layering.test.js`，改了角色合同时加上按目录读它们的 `test/registry-roles/roleContracts.test.js`，新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`。批次的全量只在最终候选上跑一次 |
 | 公共夹具与测试运行器（`test/fixtures/**`、`test/_*.mjs`、`test/reporter.mjs`、`scripts/canonical-test.mjs`、`scripts/test-one.mjs`） | `npm test`，并声明 `verificationTimeoutMs ≥ 3600000`（下限，按全量的实际耗时留余量） |
 

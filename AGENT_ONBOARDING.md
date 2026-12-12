@@ -148,7 +148,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
 | Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。仓库 `.git` 的沙箱读权限由 WAO 派发时自动授予并一直保留（撤回方法与授权失败的处理同见该节） |
 
-选之前看一眼 `wao lanes`：挂着暂停说明（`dispatchHold`，Owner 设在私有注册表 `lanePolicy`）的车道是 Owner 暂停派发的，先别选。
+选之前看一眼 `wao lanes`：挂着暂停说明（`dispatchHold`）的车道是 Owner 暂停派发的，先别选。
 
 > **自动化（推荐）**：`npm run cli -- wao onboarding --agent <车道 id> --apply` 生成/更新 `config/agents.json`（新格式两块）并打印 host-neutral MCP 片段。它只写本机核实过的值：
 > - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
