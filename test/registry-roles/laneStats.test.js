@@ -40,11 +40,19 @@
 //     记录算，代理只计窗内谱系的被审运行——文本与 JSON 同一份数据，窗外谱系两边都不计；
 //   - 候选考题：写代码（已收下、审查逼出续修 ≥2 轮、续修新增测试文件 >0——用父轮/子轮
 //     交付提交的 git 差异只认新增 A，修改 M 与删除 D 不算；调用形状固定（不进锁、
-//     不转义路径、--no-renames、NUL 切分、GIT_NO_LAZY_FETCH=1），与本机 git 配置无关；
-//     非 ASCII 路径照收；纯改名按内容相同不算新增；比较所需对象缺失时单列"无法比较"，
-//     不报错、不取对象。排除额度/网络/停滞轮次，停滞含诊断为 unknown 但有明确停滞
-//     收口证据的）、会审先修（同场分歧、判决早于续修、之后确有续修）、会审放行
-//     （各席放行、已收下、收下距今 ≥14 天）；
+//     不转义路径、--find-renames=100%、--no-relative、--ignore-submodules=none、NUL
+//     切分、GIT_NO_LAZY_FETCH=1、去掉 GIT_DIR 这类定位变量），与本机 git 配置无关；
+//     非 ASCII 路径照收；纯改名按内容相同不算新增；两个提交在哪儿能读到按顺序换三种
+//     取法——记下的工作树/cwd → 每个候选路径最近的现存上级目录（回收删了工作树时上级
+//     目录往往还在仓库里）→ runs-archive 下 bundle 的 head（整个收集共用一个临时裸
+//     仓库、每张 bundle 只 fetch 一次，收集结束无论成败都删；只有一端是 head 仍算读
+//     不出）——三种都读不出时单列"无法比较"。不从远端或目标仓库按需取对象，取法 c 只
+//     从本地回收存档的 bundle fetch 到临时裸仓库；不往目标仓库/runs-archive 写。排除
+//     额度/网络/停滞轮次，停滞含诊断为 unknown 但有明确停滞收口证据的）、会审先修（同场
+//     分歧、判决早于续修、之后确有续修）、会审放行（各席放行、已收下、收下距今 ≥14
+//     天）；候选清单文本每类最多 2 条（写代码按难度带 2 轮→3 轮→更多轮、同档根 runId
+//     倒序；两类会审按 consultId 倒序），超出写一行"另有 N 条（--json 看全表）"，
+//     --json 保持全表；
 //   - 收集：整读转录后复用 lineageRootFromEvents / continuationFactCandidates /
 //     resolveContinuationParentEdge（父边）、validateDeliveryFacts（交付裁决）、
 //     diagnoseFailure（父运行诊断类别与停滞证据）、boundReportScope+findState
@@ -53,7 +61,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +70,8 @@ import {
   aggregateReviewProxies,
   aggregateSeatVerdicts,
   buildLineages,
+  BUNDLE_TEMP_PREFIX,
+  CANDIDATE_TEXT_LIMIT,
   collectConsults,
   collectRunFacts,
   collectStandaloneReviews,
@@ -1666,11 +1676,11 @@ function listObjectFiles(repo) {
   return out.sort();
 }
 
-function writeGitLineageTranscripts(runDir, { repo, rootRunId, childRunId, parentCommit, childCommit, dispatchAt }) {
+function writeGitLineageTranscripts(runDir, { repo, rootRunId, childRunId, parentCommit, childCommit, dispatchAt, cwd = repo }) {
   const t1 = "2026-11-01T08:00:00.000Z";
   const t2 = dispatchAt ?? "2026-11-02T08:00:00.000Z";
   writeFileSync(join(runDir, `${rootRunId}.jsonl`), [
-    deliveryStartedLine(rootRunId, "sol", t1, { cwd: repo, worktreePath: repo }),
+    deliveryStartedLine(rootRunId, "sol", t1, { cwd, worktreePath: cwd }),
     sessionReuseLine(rootRunId, "sol", t1, rootRunId, "first"),
     ...deliveryLines(rootRunId, "sol", t1, { changedFiles: ["src/root.js"], verdict: "rejected", commit: parentCommit }),
     stateLine(rootRunId, "sol", t1, "running", "completed", "finished"),
@@ -1679,7 +1689,7 @@ function writeGitLineageTranscripts(runDir, { repo, rootRunId, childRunId, paren
     submittedLine(childRunId, "sol", t2, { parentRunId: rootRunId, rootRunId }),
     stateLine(childRunId, "sol", t2, null, "pending", "background_spawned"),
     sessionReuseLine(childRunId, "sol", t2, rootRunId, "resume"),
-    deliveryStartedLine(childRunId, "sol", t2, { cwd: repo, worktreePath: repo }),
+    deliveryStartedLine(childRunId, "sol", t2, { cwd, worktreePath: cwd }),
     ...deliveryLines(childRunId, "sol", t2, { changedFiles: ["src/child.js"], verdict: "accepted", commit: childCommit }),
     stateLine(childRunId, "sol", t2, "running", "completed", "finished"),
   ].join("\n") + "\n");
@@ -1804,7 +1814,7 @@ test("第 260 批续修 1: 只认内容完全相同的改名——删旧测试 +
   } finally { cleanupDir(dir); }
 });
 
-test("比较所需 Git 对象缺失：不报错、不取对象，候选单列'无法比较'", async () => {
+test("三种取法都读不出：不报错、不取对象，候选单列'无法比较'", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-git-missing-"));
   try {
     const { repo } = makeGitFixtureRepo(dir);
@@ -1855,6 +1865,437 @@ test("比较所需 Git 对象缺失：不报错、不取对象，候选单列'�
     assert.deepEqual(selection.uncomparable, [
       { rootRunId: "run_miss_root", lane: "sol", rounds: 2 },
     ], "单列'无法比较'");
+  } finally { cleanupDir(dir); }
+});
+
+// ── 第 268 批：交付提交的两处难处（工作树被回收删掉 / 分支进了回收存档） ──
+
+/** tmpdir 下取法 c 临时裸仓库前缀的目录（整个收集共用一个，收集结束必须删）。 */
+function bundleTempLeftovers() {
+  return readdirSync(tmpdir()).filter((name) => name.startsWith(BUNDLE_TEMP_PREFIX));
+}
+
+/**
+ * 夹具：父、子两个交付提交只活在回收存档的 bundle 里——先各挂一条 wao/* 分支提交一次，
+ * 打进 `<dir>/runs-archive/<月>/worktree-reclaim-<repo>-<时刻>/branches.bundle`（worktree reclaim
+ * 的真实形状），再删分支、清 reflog 并 gc，让对象从源仓库消失。
+ * heads: 1 = bundle 里只有父轮那个 head（取法 c 只认 head 列出的提交）。
+ * split: 两个 head 分在两个月份的两个 bundle 里（父轮与子轮不同批次被回收）。
+ */
+function archiveDeliveryPair(dir, { heads = 2, split = false } = {}) {
+  const { repo, git } = makeGitFixtureRepo(dir);
+  const mainBranch = git("rev-parse", "--abbrev-ref", "HEAD");
+  git("checkout", "-q", "-b", "wao/run_b268_parent");
+  mkdirSync(join(repo, "test"), { recursive: true });
+  writeFileSync(join(repo, "src-parent.js"), "parent\n");
+  writeFileSync(join(repo, "test", "parent.test.js"), "parent\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "parent delivery");
+  const parentCommit = git("rev-parse", "HEAD");
+  git("checkout", "-q", "-b", "wao/run_b268_child");
+  writeFileSync(join(repo, "src-child.js"), "child\n");
+  writeFileSync(join(repo, "test", "after.test.js"), "after\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "child delivery");
+  const childCommit = git("rev-parse", "HEAD");
+  const bundleOf = (month, name, refs) => {
+    const archiveDir = join(dir, "runs-archive", month, name);
+    mkdirSync(archiveDir, { recursive: true });
+    const bundle = join(archiveDir, "branches.bundle");
+    git("bundle", "create", bundle, ...refs);
+    return bundle;
+  };
+  const childRefs = heads === 2 ? ["refs/heads/wao/run_b268_child"] : [];
+  if (split) {
+    bundleOf("2026-11", "worktree-reclaim-x-1", ["refs/heads/wao/run_b268_parent"]);
+    bundleOf("2026-12", "worktree-reclaim-x-2", childRefs);
+  } else {
+    bundleOf("2026-12", "worktree-reclaim-x-1", ["refs/heads/wao/run_b268_parent", ...childRefs]);
+  }
+  git("checkout", "-q", mainBranch);
+  git("branch", "-D", "wao/run_b268_parent", "wao/run_b268_child");
+  git("-c", "gc.reflogExpire=now", "reflog", "expire", "--all");
+  git("gc", "--prune=now");
+  const reachable = (commit) => {
+    try {
+      git("cat-file", "-e", commit);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return { repo, parentCommit, childCommit, reachable };
+}
+
+test("第 268 批 取法 b：工作树目录已被回收删掉、交付提交还在仓库里 → 从最近的现存上级目录读", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-ancestor-"));
+  try {
+    const { repo, git } = makeGitFixtureRepo(dir);
+    mkdirSync(join(repo, "test"), { recursive: true });
+    writeFileSync(join(repo, "src-parent.js"), "parent\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "parent delivery");
+    const parentCommit = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "src-child.js"), "child\n");
+    writeFileSync(join(repo, "test", "after.test.js"), "after\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "child delivery");
+    const childCommit = git("rev-parse", "HEAD");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    // 记下的工作树 / cwd 已随回收被删掉；它的上级目录（仓库根）还在盘上。
+    const gone = join(repo, "wao-worktree-gone");
+    writeGitLineageTranscripts(runDir, {
+      repo, cwd: gone, rootRunId: "run_anc_root", childRunId: "run_anc_child", parentCommit, childCommit,
+    });
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_anc_child.addedFiles, ["src-child.js", "test/after.test.js"],
+      "取法 b：最近的现存上级目录里解析出仓库，照常按 A 取新增文件");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 取法 b：最近的现存上级目录是仓库里的子目录，diff.relative=true 也不丢新增", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-relative-"));
+  try {
+    const { repo, git } = makeGitFixtureRepo(dir);
+    mkdirSync(join(repo, "test"), { recursive: true });
+    writeFileSync(join(repo, "src-parent.js"), "parent\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "parent delivery");
+    const parentCommit = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "src-child.js"), "child\n");
+    writeFileSync(join(repo, "test", "after.test.js"), "after\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "child delivery");
+    const childCommit = git("rev-parse", "HEAD");
+    // 本机配置开着 diff.relative：从子目录跑 diff 时，目录外的改动会被整段排除，输出
+    // 干净的"空清单"（不报错）——不钉 --no-relative 就会把这条谱系算成新增 0 个测试。
+    git("config", "diff.relative", "true");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    // 记下的工作树已随回收删掉；最近的现存上级目录是仓库里的子目录（工作树根）。
+    const gone = join(repo, ".wao-worktrees", "run_b268_gone");
+    mkdirSync(join(repo, ".wao-worktrees"), { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo, cwd: gone, rootRunId: "run_rel_root", childRunId: "run_rel_child", parentCommit, childCommit,
+    });
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_rel_child.addedFiles, ["src-child.js", "test/after.test.js"],
+      "取法 b 在子目录里读：--no-relative 让新增清单不随 diff.relative 变成空");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 取法 c：对象与工作树都不在了、交付提交只在回收存档的 bundle 里 → 临时裸仓库取", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-archive-"));
+  try {
+    const fixture = archiveDeliveryPair(dir);
+    assert.equal(fixture.reachable(fixture.parentCommit), false, "父交付提交已从源仓库对象库消失");
+    assert.equal(fixture.reachable(fixture.childCommit), false, "子交付提交已从源仓库对象库消失（否则取法 a/b 就够）");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo: fixture.repo, cwd: join(fixture.repo, "wao-worktree-gone"),
+      rootRunId: "run_bun_root", childRunId: "run_bun_child",
+      parentCommit: fixture.parentCommit, childCommit: fixture.childCommit,
+    });
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_bun_child.addedFiles, ["src-child.js", "test/after.test.js"],
+      "取法 c：两端都作为 head 在 bundle 里 → 临时裸仓库 fetch 后取 A");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "临时裸仓库用完已删（tmpdir 下没有残留）");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 取法 c：两端在两个批次的 bundle 里 → 各从对应 bundle fetch 这两个 head", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-archive-split-"));
+  try {
+    const fixture = archiveDeliveryPair(dir, { split: true });
+    assert.equal(fixture.reachable(fixture.parentCommit), false, "父交付提交只在 2026-11 那个 bundle 里");
+    assert.equal(fixture.reachable(fixture.childCommit), false, "子交付提交只在 2026-12 那个 bundle 里");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo: fixture.repo, cwd: join(fixture.repo, "wao-worktree-gone"),
+      rootRunId: "run_split_root", childRunId: "run_split_child",
+      parentCommit: fixture.parentCommit, childCommit: fixture.childCommit,
+    });
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_split_child.addedFiles, ["src-child.js", "test/after.test.js"],
+      "两端各在自己的 bundle：按提交找到对应 bundle 后分别 fetch");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "临时裸仓库用完已删（tmpdir 下没有残留）");
+  } finally { cleanupDir(dir); }
+});
+
+/**
+ * 夹具：两条谱系、四个交付提交只挂在同一个 bundle 的四个 head 上，源仓库里对象已清掉。
+ * 第一次比较 fetch 的 head 带不进第二次比较要用的提交——钉"每张 bundle 一次 fetch 时
+ * 要把它的 head 一次取完"。
+ */
+function archiveTwoPairsToOneBundle(dir) {
+  const { repo, git } = makeGitFixtureRepo(dir);
+  const mainBranch = git("rev-parse", "--abbrev-ref", "HEAD");
+  const build = (suffix) => {
+    git("checkout", "-q", mainBranch);
+    git("checkout", "-q", "-b", `wao/run_b268_${suffix}_root`);
+    writeFileSync(join(repo, `${suffix}-root.js`), "root\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", `${suffix} root delivery`);
+    const rootCommit = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-b", `wao/run_b268_${suffix}_child`);
+    mkdirSync(join(repo, "test"), { recursive: true }); // 切回基线时 git 会删掉空目录
+    writeFileSync(join(repo, "test", `${suffix}.test.js`), `${suffix}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", `${suffix} child delivery`);
+    return { rootCommit, childCommit: git("rev-parse", "HEAD") };
+  };
+  const first = build("one");
+  const second = build("two");
+  const archiveDir = join(dir, "runs-archive", "2026-12", "worktree-reclaim-x-1");
+  mkdirSync(archiveDir, { recursive: true });
+  const branches = ["one_root", "one_child", "two_root", "two_child"].map((name) => `refs/heads/wao/run_b268_${name}`);
+  git("bundle", "create", join(archiveDir, "branches.bundle"), ...branches);
+  git("checkout", "-q", mainBranch);
+  git("branch", "-D", ...branches.map((ref) => ref.replace(/^refs\/heads\//, "")));
+  git("-c", "gc.reflogExpire=now", "reflog", "expire", "--all");
+  git("gc", "--prune=now");
+  const reachable = (commit) => {
+    try {
+      git("cat-file", "-e", commit);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return { repo, first, second, reachable };
+}
+
+test("第 268 批 取法 c：两条谱系共用一张 bundle 的不同 head，一次 fetch 后两条都读得出", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-archive-shared-"));
+  try {
+    const fixture = archiveTwoPairsToOneBundle(dir);
+    assert.equal(fixture.reachable(fixture.first.childCommit), false, "第一条谱系的提交只在 bundle 里");
+    assert.equal(fixture.reachable(fixture.second.childCommit), false, "第二条谱系的提交也只在同一张 bundle 里");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    const gone = join(fixture.repo, "wao-worktree-gone");
+    for (const [n, pair] of [[1, fixture.first], [2, fixture.second]]) {
+      writeGitLineageTranscripts(runDir, {
+        repo: fixture.repo, cwd: gone, rootRunId: `run_shared${n}_root`, childRunId: `run_shared${n}_child`,
+        parentCommit: pair.rootCommit, childCommit: pair.childCommit,
+      });
+    }
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir });
+    assert.deepEqual(runs.run_shared1_child.addedFiles, ["test/one.test.js"], "第一条谱系从这张 bundle 读出");
+    assert.deepEqual(runs.run_shared2_child.addedFiles, ["test/two.test.js"],
+      "第二次比较用的是另一对 head：首次 fetch 必须已把整张 bundle 的 head 取完");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "临时裸仓库用完已删（tmpdir 下没有残留）");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 取法 c：只有一端在 bundle 里 → 仍记 null（不猜、不留临时仓库）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-archive-half-"));
+  try {
+    const fixture = archiveDeliveryPair(dir, { heads: 1 });
+    assert.equal(fixture.reachable(fixture.childCommit), false, "子交付提交在源仓库与 bundle 里都不存在");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo: fixture.repo, cwd: join(fixture.repo, "wao-worktree-gone"),
+      rootRunId: "run_half_root", childRunId: "run_half_child",
+      parentCommit: fixture.parentCommit, childCommit: fixture.childCommit,
+    });
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir });
+    assert.equal(runs.run_half_child.addedFiles, null, "只有一端是 head → 读不出，记 null 不猜");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "读不出时也不建/不留临时裸仓库");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批：回收存档的 head 索引只在真有缺对象时才建，一次收集最多建一次", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-index-"));
+  try {
+    const { repo, git } = makeGitFixtureRepo(dir);
+    mkdirSync(join(repo, "test"), { recursive: true });
+    writeFileSync(join(repo, "src-parent.js"), "parent\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "parent delivery");
+    const parentCommit = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "test", "after.test.js"), "after\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "child delivery");
+    const childCommit = git("rev-parse", "HEAD");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo, rootRunId: "run_idx_root", childRunId: "run_idx_child", parentCommit, childCommit,
+    });
+    const calls = [];
+    const bundleIndexFn = (runDirArg) => {
+      calls.push(runDirArg);
+      return new Map();
+    };
+    const leftoversBefore = bundleTempLeftovers();
+    const readable = await collectRunFacts({ runDir, bundleIndexFn });
+    assert.deepEqual(readable.runs.run_idx_child.addedFiles, ["test/after.test.js"], "对象齐全：取法 a 就读出");
+    assert.deepEqual(calls, [], "取法 a 读得出时不建回收存档索引");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "取法 a 读得出时不建临时裸仓库");
+    // 同一份收集里两条缺对象的续修链：索引只建一次（第二次缺对象复用同一份索引）；
+    // 两端都找不到 bundle head 时不建临时裸仓库。
+    for (const n of [1, 2]) {
+      writeGitLineageTranscripts(runDir, {
+        repo, rootRunId: `run_idx_miss${n}_root`, childRunId: `run_idx_miss${n}_child`,
+        parentCommit: String(n).repeat(40), childCommit: String(n + 5).repeat(40),
+      });
+    }
+    calls.length = 0;
+    const withMissing = await collectRunFacts({ runDir, bundleIndexFn });
+    assert.equal(withMissing.runs.run_idx_miss1_child.addedFiles, null);
+    assert.equal(withMissing.runs.run_idx_miss2_child.addedFiles, null);
+    assert.deepEqual(calls, [runDir], "真有缺对象时才建，一次收集最多一次");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "没有 bundle 可读时不建临时裸仓库");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批：整个收集共用一个临时裸仓库，同一张 bundle 只 fetch 一次", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-session-"));
+  try {
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    // 两条互不相干的谱系，四个交付提交都只在同一张 bundle 里，且分属不同 head：第二次
+    // 比较要用的提交不能靠第一次 fetch 的那两个 head 带进来。
+    const commits = { a1: "1".repeat(40), b1: "2".repeat(40), a2: "3".repeat(40), b2: "4".repeat(40) };
+    const refs = {
+      a1: "refs/heads/wao/run_b268_a1", b1: "refs/heads/wao/run_b268_b1",
+      a2: "refs/heads/wao/run_b268_a2", b2: "refs/heads/wao/run_b268_b2",
+    };
+    const bundle = join(dir, "runs-archive", "2026-12", "worktree-reclaim-x-1", "branches.bundle");
+    for (const [n, ids] of [[1, ["a1", "b1"]], [2, ["a2", "b2"]]]) {
+      writeGitLineageTranscripts(runDir, {
+        repo: dir, cwd: join(dir, `gone-worktree-${n}`),
+        rootRunId: `run_ses${n}_root`, childRunId: `run_ses${n}_child`,
+        parentCommit: commits[ids[0]], childCommit: commits[ids[1]],
+      });
+    }
+    const initCalls = [];
+    const fetchCalls = [];
+    const diffCalls = [];
+    const bundleIndexFn = () => new Map(
+      Object.entries(commits).map(([key, commit]) => [commit, { bundle, ref: refs[key] }]),
+    );
+    const bundleGitFn = ({ cwd, args }) => {
+      if (args[0] === "init") initCalls.push(cwd);
+      else if (args[0] === "fetch") fetchCalls.push({ cwd, args });
+      return "";
+    };
+    // 候选目录（a/b 两种取法）一律读不出；只有临时裸仓库里的 diff 读得出。
+    const diffAddedFilesFn = ({ cwd }) => {
+      diffCalls.push(cwd);
+      return cwd.includes(BUNDLE_TEMP_PREFIX) ? ["test/after.test.js"] : null;
+    };
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir, diffAddedFilesFn, bundleIndexFn, bundleGitFn });
+    assert.deepEqual(runs.run_ses1_child.addedFiles, ["test/after.test.js"], "第一条谱系走取法 c");
+    assert.deepEqual(runs.run_ses2_child.addedFiles, ["test/after.test.js"], "第二条谱系复用同一个临时仓库");
+    assert.equal(initCalls.length, 1, "一次收集只建一个临时裸仓库");
+    assert.equal(fetchCalls.length, 1, "同一张 bundle 只 fetch 一次");
+    // 固定形状的通配 refspec：参数长度不随 head 数变长（这里四个 head，参数仍是 5 个），
+    // 取到的 ref 落在按 bundle 命名的命名空间里；--no-auto-maintenance 不触发自动整理。
+    assert.equal(fetchCalls[0].args.length, 5, "fetch 参数个数固定，不随 head 数变长");
+    assert.deepEqual(fetchCalls[0].args.slice(0, 3),
+      ["fetch", "--no-tags", "--no-auto-maintenance"], "不触发自动整理");
+    assert.equal(fetchCalls[0].args[3], bundle);
+    assert.match(fetchCalls[0].args[4], /^\+refs\/\*:refs\/wao-bundle\/\d+\/\*$/, "带目标的通配 refspec");
+    assert.deepEqual(fetchCalls.every((call) => call.cwd === initCalls[0]), true, "fetch 都在同一个临时仓库里");
+    assert.equal(diffCalls.includes(initCalls[0]), true, "取法 c 的 diff 也在这个临时仓库里做");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "收集结束后临时裸仓库已删（tmpdir 下没有残留）");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批：某张 bundle 首次 fetch 抛错时不记'已取过'，下一条谱系会重试同一张 bundle", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-retry-"));
+  try {
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    // 两条谱系、四个交付提交同挂一张 bundle 的四个 head（与上一个用例同一形状）。
+    const commits = { a1: "5".repeat(40), b1: "6".repeat(40), a2: "7".repeat(40), b2: "8".repeat(40) };
+    const refs = {
+      a1: "refs/heads/wao/run_b268_r1", b1: "refs/heads/wao/run_b268_r2",
+      a2: "refs/heads/wao/run_b268_r3", b2: "refs/heads/wao/run_b268_r4",
+    };
+    const bundle = join(dir, "runs-archive", "2026-12", "worktree-reclaim-x-1", "branches.bundle");
+    for (const [n, ids] of [[1, ["a1", "b1"]], [2, ["a2", "b2"]]]) {
+      writeGitLineageTranscripts(runDir, {
+        repo: dir, cwd: join(dir, `gone-worktree-${n}`),
+        rootRunId: `run_retry${n}_root`, childRunId: `run_retry${n}_child`,
+        parentCommit: commits[ids[0]], childCommit: commits[ids[1]],
+      });
+    }
+    const fetchAttempts = [];
+    let fetchedOnce = false;
+    const bundleIndexFn = () => new Map(
+      Object.entries(commits).map(([key, commit]) => [commit, { bundle, ref: refs[key] }]),
+    );
+    const bundleGitFn = ({ args }) => {
+      if (args[0] !== "fetch") return "";
+      fetchAttempts.push(args);
+      if (fetchAttempts.length === 1) throw new Error("bundle fetch failed once"); // 模拟超时/文件被占
+      fetchedOnce = true;
+      return "";
+    };
+    // 没有一次成功的 fetch 就什么也读不出——重试被跳过时第二条谱系也拿不到结果。
+    const diffAddedFilesFn = ({ cwd }) => (
+      cwd.includes(BUNDLE_TEMP_PREFIX) && fetchedOnce ? ["test/after.test.js"] : null
+    );
+    const leftoversBefore = bundleTempLeftovers();
+    const { runs } = await collectRunFacts({ runDir, diffAddedFilesFn, bundleIndexFn, bundleGitFn });
+    const results = [runs.run_retry1_child.addedFiles, runs.run_retry2_child.addedFiles];
+    assert.equal(results.filter((result) => result === null).length, 1,
+      "第一次 fetch 失败的那条谱系记 null（不猜）");
+    assert.deepEqual(results.filter(Array.isArray), [["test/after.test.js"]],
+      "第二条谱系重试同一张 bundle 后读得出");
+    assert.equal(fetchAttempts.length, 2, "同一张 bundle fetch 两次：失败一次、重试一次");
+    assert.deepEqual(fetchAttempts[0].slice(3), fetchAttempts[1].slice(3),
+      "重试沿用同一张 bundle 与同一个命名空间");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "收集结束后临时裸仓库已删（tmpdir 下没有残留）");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 取法 c 不受 GIT_DIR 影响：定位变量不把 init/fetch 引到别的仓库", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-gitdir-"));
+  try {
+    const fixture = archiveDeliveryPair(dir);
+    // 另一个仓库：环境里的 GIT_DIR 指向它。定位变量没被去掉时，取法 c 的 init/fetch 会
+    // 写进它（对象与 FETCH_HEAD 都会变），而临时裸仓库反而空着。
+    mkdirSync(join(dir, "victim"));
+    const victim = makeGitFixtureRepo(join(dir, "victim"));
+    const victimGitDir = join(victim.repo, ".git");
+    const objectsBefore = listObjectFiles(victim.repo);
+    const fetchHeadBefore = existsSync(join(victimGitDir, "FETCH_HEAD"));
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeGitLineageTranscripts(runDir, {
+      repo: fixture.repo, cwd: join(fixture.repo, "wao-worktree-gone"),
+      rootRunId: "run_gd_root", childRunId: "run_gd_child",
+      parentCommit: fixture.parentCommit, childCommit: fixture.childCommit,
+    });
+    const leftoversBefore = bundleTempLeftovers();
+    const previousGitDir = process.env.GIT_DIR;
+    // GIT_DIR 只在这条用例里设；finally 一定恢复（其它用例与子进程都继承 process.env）。
+    process.env.GIT_DIR = victimGitDir;
+    try {
+      const { runs } = await collectRunFacts({ runDir });
+      assert.deepEqual(runs.run_gd_child.addedFiles, ["src-child.js", "test/after.test.js"],
+        "取法 c 照常读得出：git -C 用的是临时裸仓库，不是 GIT_DIR 指的仓库");
+    } finally {
+      if (previousGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = previousGitDir;
+    }
+    assert.deepEqual(listObjectFiles(victim.repo), objectsBefore, "GIT_DIR 指向的仓库对象一处没变");
+    assert.equal(existsSync(join(victimGitDir, "FETCH_HEAD")), fetchHeadBefore,
+      "也没在那里写 FETCH_HEAD");
+    assert.deepEqual(bundleTempLeftovers(), leftoversBefore, "临时裸仓库用完已删（tmpdir 下没有残留）");
   } finally { cleanupDir(dir); }
 });
 
@@ -1977,10 +2418,64 @@ test("renderLaneStats：三段按序输出，缺记录单列，候选只列事�
   assert.match(text, /另有 2 条转录读不出，未计入/);
   assert.match(text, /漏判 \/ 未被采纳（按完整会审记录、只计窗内谱系）：kimi 同场分歧放行席 1，漏判 0；先修席被收下 0，未被采纳 0；sol 同场分歧放行席 2，漏判 1；先修席被收下 1，未被采纳 0/);
   assert.match(text, /run_x：车道 sol，审查逼出续修 2 轮，续修新增测试文件 3/);
-  assert.match(text, /写代码·无法比较（比较所需 Git 对象缺失，未按需获取；候选资格不猜，单列）/);
+  assert.match(text, /写代码·无法比较（记下的路径、上级目录、回收存档都读不出；未按需取对象；候选资格不猜，单列）/);
   assert.match(text, /run_w：车道 sol，审查逼出续修 2 轮，续修新增测试文件无法比较/);
   assert.match(text, /c_1：被审 run_y，席位 sol=FIX_FIRST kimi=PASS/);
   assert.match(text, /c_2：被审 run_z，席位 sol=PASS，收下 2026-09-01T00:00:00.000Z/);
+});
+
+test("第 268 批：候选清单文本每类最多 2 条（写代码按难度带+新旧、会审按 id 倒序），无法比较全列", () => {
+  // 写代码：2 轮带（最新两条）优先，然后 3 轮、更多轮；同档按根 runId 倒序（id 里带时刻）。
+  const writeCode = [
+    { rootRunId: "run_20261104000000000000a4", lane: "sol", rounds: 4, newTestFiles: 1 },
+    { rootRunId: "run_20261102000000000000a1", lane: "sol", rounds: 2, newTestFiles: 1 },
+    { rootRunId: "run_20261103000000000000a3", lane: "sol", rounds: 3, newTestFiles: 1 },
+    { rootRunId: "run_20261105000000000000a5", lane: "sol", rounds: 2, newTestFiles: 1 },
+  ];
+  const writeCodeUncomparable = [
+    { rootRunId: "run_u1", lane: "sol", rounds: 2 },
+    { rootRunId: "run_u2", lane: "sol", rounds: 2 },
+    { rootRunId: "run_u3", lane: "sol", rounds: 2 },
+  ];
+  const firstFix = ["consult_1", "consult_2", "consult_3"].map((id) => ({
+    consultId: id, reviewedRunId: `run_${id}`, seats: [{ lane: "sol", q1: "FIX_FIRST" }],
+  }));
+  const pass = ["pass_a", "pass_b", "pass_c"].map((id) => ({
+    consultId: id, reviewedRunId: `run_${id}`, acceptedAt: "2020-01-01T00:00:00.000Z", seats: [{ lane: "sol", q1: "PASS" }],
+  }));
+  const text = renderLaneStats({
+    codeStats: { settledLineages: 0, unsettledLineages: 0, lanes: {} },
+    consults: [],
+    lanes: {},
+    candidates: { writeCode, writeCodeUncomparable, firstFix, pass },
+  });
+  const count = (needle) => text.split(needle).length - 1;
+  assert.equal(CANDIDATE_TEXT_LIMIT, 2, "文本每类上限是 2 条（超出的只留一行）");
+  // 写代码：只列 a5（2 轮、最新）与 a1（2 轮、较旧）；3 轮、4 轮的两条折叠。
+  assert.ok(text.includes("- run_20261105000000000000a5："), "2 轮带里最新的照列");
+  assert.ok(text.includes("- run_20261102000000000000a1："), "2 轮带里的第二条照列");
+  assert.ok(text.indexOf("run_20261105000000000000a5") < text.indexOf("run_20261102000000000000a1"),
+    "同档越新越前（根 runId 倒序）");
+  assert.equal(text.includes("run_20261103000000000000a3"), false, "3 轮排在 2 轮之后，超出上限不列");
+  assert.equal(text.includes("run_20261104000000000000a4"), false, "更多轮排在最后，超出上限不列");
+  assert.equal(count("另有 2 条（--json 看全表）"), 1, "写代码超出 2 条的部分只有一行带过");
+  // 会审先修 / 会审放行：越新越前（consultId 倒序），只列 2 条。
+  assert.ok(text.includes("- consult_3：被审 run_consult_3"), "会审先修列最新的");
+  assert.ok(text.includes("- consult_2：被审 run_consult_2"), "会审先修列第二新的");
+  assert.equal(text.includes("- consult_1：被审"), false, "会审先修最旧的折叠");
+  assert.ok(text.includes("- pass_c：被审 run_pass_c"), "会审放行列最新的");
+  assert.ok(text.includes("- pass_b：被审 run_pass_b"));
+  assert.equal(text.includes("- pass_a：被审"), false, "会审放行最旧的折叠");
+  assert.equal(count("另有 1 条（--json 看全表）"), 2, "会审两类各一行");
+  // 无法比较：给 Lead 查数据缺口用，照旧全列。
+  for (const row of writeCodeUncomparable) assert.ok(text.includes(`- ${row.rootRunId}：`), "无法比较全列");
+  // 渲染只排序副本：--json 序列化的是同一份数组，顺序与条数都不能被文本渲染改掉。
+  assert.deepEqual(writeCode.map((r) => r.rootRunId), [
+    "run_20261104000000000000a4", "run_20261102000000000000a1",
+    "run_20261103000000000000a3", "run_20261105000000000000a5",
+  ]);
+  assert.equal(writeCode.length, 4);
+  assert.equal(pass.length, 3);
 });
 
 test("CLI：三段 --json 与文本输出；窗外谱系的代理两种输出同样不计", () => {
@@ -2073,5 +2568,55 @@ test("CLI：三段 --json 与文本输出；窗外谱系的代理两种输出同
     assert.deepEqual(outside.seats.proxies, {}, "窗外谱系不进代理");
     const outsideText = runCli(["--run-dir", runDir, "--since", "2026-10-01", "--until", "2026-11-01", consultsDir]);
     assert.match(outsideText, /漏判 \/ 未被采纳（按完整会审记录、只计窗内谱系）：-/, "文本同样不计窗外谱系");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 268 批 CLI：候选清单文本每类最多 2 条，--json 保持全表", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-cli-b268-"));
+  try {
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, "consults");
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(consultsDir, { recursive: true });
+    const ts = "2020-01-01T08:00:00.000Z"; // 收下距今 ≥14 天（放行候选的静置期）
+    for (const index of [1, 2, 3]) {
+      const runId = `run_b268_d${index}`;
+      const seatRunId = `run_b268_seat_${index}`;
+      writeFileSync(join(runDir, `${runId}.jsonl`), [
+        deliveryStartedLine(runId, "sol", ts),
+        ...deliveryLines(runId, "sol", ts, { changedFiles: ["src/a.js"], verdict: "accepted" }),
+        stateLine(runId, "sol", ts, "running", "completed", "finished"),
+      ].join("\n") + "\n");
+      writeFileSync(join(runDir, `${seatRunId}.jsonl`), [
+        startedLine(seatRunId, "sol", ts),
+        replyLine(seatRunId, "sol", ts, "Q1: PASS\n理由"),
+        stateLine(seatRunId, "sol", ts, "running", "completed", "finished"),
+      ].join("\n") + "\n");
+      writeFileSync(join(consultsDir, `consult_b268_${index}.json`), JSON.stringify({
+        consultId: `consult_b268_${index}`,
+        createdAt: ts,
+        reviewedRunId: runId,
+        declaredFields: { Q1: MERGE_Q1 },
+        seats: [{ agentId: "sol", runId: seatRunId }],
+      }));
+    }
+    const runCli = (args) => {
+      const r = spawnSync(process.execPath, [join(REPO_ROOT, "scripts", "lane-stats-cli.mjs"), "--run-dir", runDir, ...args], {
+        encoding: "utf8",
+        timeout: 120000,
+      });
+      assert.equal(r.status, 0, `CLI 退出码 0（stderr: ${r.stderr}）`);
+      return r.stdout;
+    };
+    const parsed = JSON.parse(runCli([consultsDir, "--json"]));
+    assert.deepEqual(parsed.candidates.pass.map((c) => c.consultId),
+      ["consult_b268_1", "consult_b268_2", "consult_b268_3"],
+      "--json 保持全表：不截，也不改选择函数的顺序");
+    const text = runCli([consultsDir]);
+    // 文本只列最新两条（consultId 倒序），最旧一条折叠成一行。
+    assert.ok(text.includes("- consult_b268_3：被审 run_b268_d3"), "列最新的放行候选");
+    assert.ok(text.includes("- consult_b268_2：被审 run_b268_d2"), "列第二新的放行候选");
+    assert.equal(text.includes("- consult_b268_1：被审"), false, "最旧的一条不列");
+    assert.equal(text.split("另有 1 条（--json 看全表）").length - 1, 1, "超出的部分只有一行");
   } finally { cleanupDir(dir); }
 });

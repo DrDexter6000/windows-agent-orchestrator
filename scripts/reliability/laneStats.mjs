@@ -63,18 +63,28 @@
 //     evidence facts (stall close-out evidence, incl. the unknown category);
 //   - parseTranscriptText (src/transcript.js) per line when a whole-transcript
 //     read rejects (half-written tail / corrupt line): read as far as it parses;
-//   - gitChildEnv (src/delivery.js) + a FIXED read-only git invocation between
+//   - gitProbeEnv (src/delivery.js) + a FIXED read-only git invocation between
 //     the parent and child delivery commits — `--no-optional-locks`,
-//     `-c core.quotePath=false`, `--find-renames=100%`, `--name-status -z` (NUL
-//     split) and GIT_NO_LAZY_FETCH=1, so the result never depends on the local
-//     git config, never quotes non-ASCII paths, never fetches missing objects
-//     and never writes the target repository. Only status A counts as "new test
-//     file"; only a content-identical rename is an R entry (exact matching, not
-//     affected by the local diff.renameLimit), so a delete-plus-similar-add in
-//     the same round stays D+A and still counts as an addition. Modified/deleted
-//     paths do not count. When the objects needed for the comparison are missing
-//     the round is left null and the lineage is listed as "无法比较" instead of
-//     guessed;
+//     `-c core.quotePath=false`, `--find-renames=100%`, `--no-relative`,
+//     `--ignore-submodules=none`, `--name-status -z` (NUL split) and
+//     GIT_NO_LAZY_FETCH=1, with git's location variables (GIT_DIR and friends)
+//     stripped, so the result never depends on the local git config, never
+//     quotes non-ASCII paths and never fetches missing objects from a remote or
+//     the target repository. Where those two commits can be read is ONE ordered
+//     chain: the recorded worktree/cwd as-is, then the nearest still-existing
+//     parent directory of each candidate path (a reclaimed worktree's parent is
+//     often still inside the repository; a directory from which git resolves no
+//     repository counts as unreadable), then the reclaim archive's bundles
+//     (`<runDir's parent>/runs-archive/**/*.bundle`, only commits listed as
+//     heads). Read c only fetches those local bundles into ONE temporary bare
+//     repository under os.tmpdir() — built lazily on first use, one fetch per
+//     bundle, removed on every exit — and never writes the target repository or
+//     the archive. Only status A counts as "new test file"; only a
+//     content-identical rename is an R entry (exact matching, not affected by
+//     the local diff.renameLimit), so a delete-plus-similar-add in the same
+//     round stays D+A and still counts as an addition. Modified/deleted paths do
+//     not count. Only when all three reads fail is the round left null and the
+//     lineage listed as "无法比较" instead of guessed;
 //   - the consult record collection below — consult records, the --reviewed-run
 //     binding, each seat's verdict and its terminal time.
 //
@@ -100,14 +110,15 @@
 // declaration in project buckets (collectStandaloneReviews).
 
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { attributeReply, compareFields, extractFinalAssistantText, observeSeatRun } from "../../src/application/consultService.js";
 import { continuationFactCandidates, resolveContinuationParentEdge } from "../../src/application/continuationParentEdge.js";
 import { lineageMemberFiles, lineageRootFromEvents } from "../../src/application/lineageClose.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
-import { gitChildEnv } from "../../src/delivery.js";
+import { gitProbeEnv } from "../../src/delivery.js";
 import { boundReportScope } from "../../src/metrics.js";
 import { PROJECT_RECORD_NAME, resolveTranscriptPath } from "../../src/projectBuckets.js";
 import {
@@ -1038,8 +1049,9 @@ export function summarizeCodeLineages(lineages) {
  * 续修 ≥2 轮，且这些轮次的交付提交相对父轮交付提交真正新增（git A）过测试文件。
  * 列根运行 id、车道、轮数、续修新增测试文件数（修改 M、删除 D 不算）。
  *
- * 比较所需 Git 对象缺失（git 读不出）的轮次留 null：该谱系不猜候选资格，单独列进
- * uncomparable（"无法比较"），不报错、也不按需取对象。
+ * 续修轮的新增清单读不出（记下的路径、最近的现存上级目录、回收存档三种取法都读不出）
+ * 时该轮留 null：该谱系不猜候选资格，单独列进 uncomparable（"无法比较"）。不从远端或
+ * 目标仓库按需取对象；取法 c 只从本地回收存档的 bundle fetch 到临时裸仓库。
  *
  * @param {Array<object>} lineages — buildLineages 的输出
  * @returns {{candidates: Array<{rootRunId: string, lane: string, rounds: number, newTestFiles: number}>,
@@ -1053,7 +1065,7 @@ export function selectWriteCodeCandidates(lineages) {
     const rounds = lineage.forcedRounds.filter((r) => r.infra !== true);
     if (rounds.length < 2) continue;
     if (rounds.some((round) => round.newTestFiles === null)) {
-      // 比较所需对象缺失：候选资格不猜，单列"无法比较"。
+      // 三种取法都读不出：候选资格不猜，单列"无法比较"。
       uncomparable.push({ rootRunId: lineage.rootRunId, lane: lineage.lane, rounds: rounds.length });
       continue;
     }
@@ -1260,17 +1272,26 @@ async function readEventsTolerant(path, readTranscriptFn) {
   }
 }
 
-const GIT_DIFF_TIMEOUT_MS = 10_000;
+const GIT_READ_TIMEOUT_MS = 10_000;
+// 从 bundle 取一个 head 可能是整段历史：比只在本地查对象的 diff 宽得多。
+const GIT_BUNDLE_FETCH_TIMEOUT_MS = 120_000;
+// 取法 c 的临时裸仓库前缀（建在 os.tmpdir() 下，收集结束无论成败都删；测试也按它断言）。
+export const BUNDLE_TEMP_PREFIX = "wao-lane-stats-bundle-";
 
-/** 只读 git 调用的固定形状：不进锁、路径不转义、不按需取对象（部分克隆）。 */
-function gitRead({ cwd, args }) {
+/**
+ * git 调用的固定形状：不进锁、路径不转义、不按需取对象（部分克隆）。环境用
+ * gitProbeEnv——去掉 GIT_DIR 这类定位变量，否则带 GIT_DIR 的环境里取法 c 的
+ * init/fetch 会写进那个仓库。对目标仓库只做只读调用；唯一的写落在 os.tmpdir()
+ * 下的临时裸仓库。
+ */
+function gitRead({ cwd, args, timeout = GIT_READ_TIMEOUT_MS }) {
   return execFileSync("git", [
     "--no-optional-locks", "-c", "core.quotePath=false", "-C", cwd, ...args,
   ], {
-    env: { ...gitChildEnv(), GIT_NO_LAZY_FETCH: "1" },
+    env: { ...gitProbeEnv(), GIT_NO_LAZY_FETCH: "1" },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
-    timeout: GIT_DIFF_TIMEOUT_MS,
+    timeout,
   }).toString("utf8");
 }
 
@@ -1298,15 +1319,19 @@ function parseNameStatusZ(out) {
 
 /**
  * 两个交付提交之间真正新增（git 状态 A）的文件（只读）。调用形状固定、与本机 git
- * 配置无关：--no-optional-locks、-c core.quotePath=false、--find-renames=100%、-z
- * （NUL 切分），并设 GIT_NO_LAZY_FETCH=1——部分克隆也不会按需取对象、不往目标仓库
- * 写 .pack。
+ * 配置无关：--no-optional-locks、-c core.quotePath=false、--find-renames=100%、
+ * --no-relative、--ignore-submodules=none、-z（NUL 切分），并设 GIT_NO_LAZY_FETCH=1
+ * ——部分克隆也不会按需取对象、不往目标仓库写 .pack。
+ * --no-relative 钉住路径基准：取法 b 的 cwd 可能是仓库里的子目录，用户全局配了
+ * diff.relative=true 时 git 会把目录外的改动整段排除、输出干净的"空清单"（不报错），
+ * 那条谱系就被误算成新增 0 个测试；--ignore-submodules=none 同理不让本机的
+ * diff.ignoreSubmodules 静默吃掉子模块改动。
  * **只认内容完全相同的改名**（100% 阈值）：这类改名走 git 的精确（内容哈希）配对，
  * 实测不受本机 diff.renameLimit 影响（本机 git 2.50.1，上限压到 1 与默认结果一致），
  * 也不看相似度——"删一个旧测试、加一个开头相同的新测试"不会被当成改名少算，
  * 它仍是 D+A、新增照算。显式阈值让清单形状不随 diff.renames 配置变；R 条目不算
- * 新增，只有 A 算。比较所需对象缺失（读不出）返回 null——调用方把那轮标"无法比较"，
- * 不报错、不取对象。
+ * 新增，只有 A 算。三种取法都读不出（对象缺失）返回 null——调用方把那轮标"无法比较"，
+ * 不报错、不从远端或目标仓库按需取对象。
  *
  * @param {{cwd: string, fromCommit: string, toCommit: string}} input
  * @returns {string[]|null}
@@ -1315,12 +1340,192 @@ function gitAddedFiles({ cwd, fromCommit, toCommit }) {
   if (typeof cwd !== "string" || cwd.length === 0) return null;
   try {
     const entries = parseNameStatusZ(
-      gitRead({ cwd, args: ["diff", "--find-renames=100%", "--name-status", "-z", fromCommit, toCommit] }),
+      gitRead({
+        cwd,
+        args: [
+          "diff", "--find-renames=100%", "--no-relative", "--ignore-submodules=none",
+          "--name-status", "-z", fromCommit, toCommit,
+        ],
+      }),
     );
     return entries.filter((entry) => entry.status === "A").map((entry) => entry.path);
   } catch {
     return null;
   }
+}
+
+/** 最近的现存目录（候选路径本身是现存目录就用它；否则逐级往上；一级都不存在返回 null）。 */
+function nearestExistingDir(path) {
+  let dir = resolve(path);
+  for (;;) {
+    try {
+      if (statSync(dir).isDirectory()) return dir;
+    } catch { /* 不存在：继续往上找 */ }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/** 回收存档根（`<runDir 的上级>/runs-archive`）下全部 *.bundle（递归；读不出的目录跳过；按路径排序）。 */
+function listBundleFiles(runDir) {
+  const root = join(dirname(String(runDir).replace(/[\\/]+$/, "")), "runs-archive");
+  const out = [];
+  const walk = (dir) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && entry.name.endsWith(".bundle")) out.push(path);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+/**
+ * 回收存档的 head 索引：提交 → {bundle, ref}。只认 `git bundle list-heads` 列出的
+ * ref（bundle 历史里有、但不是 head 的提交不算"找到"）；同一提交出现在多个 bundle
+ * 里时按路径序取第一个。读不出的 bundle 跳过；没有 runs-archive 是空索引，不是错误。
+ */
+function buildBundleIndex(runDir) {
+  const index = new Map();
+  for (const bundle of listBundleFiles(runDir)) {
+    let heads;
+    try {
+      heads = gitRead({ cwd: dirname(bundle), args: ["bundle", "list-heads", bundle] });
+    } catch {
+      continue;
+    }
+    for (const line of heads.split(/\r?\n/)) {
+      const m = line.match(/^([0-9a-f]{40})\s+(\S+)$/);
+      if (m === null) continue;
+      const commit = m[1].toLowerCase();
+      if (!index.has(commit)) index.set(commit, { bundle, ref: m[2] });
+    }
+  }
+  return index;
+}
+
+/** 删临时裸仓库。超时杀掉 git 时 index-pack 之类的子进程可能还占着文件：重试几次再放弃。 */
+function removeTempRepo(path) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch { /* 删不掉也不影响结论：下次运行另建一个 */ }
+}
+
+/** 建一个临时裸仓库（os.tmpdir() 下）；建不起来就删掉半成品再抛。 */
+function initTempRepo(gitFn) {
+  const repo = mkdtempSync(join(tmpdir(), BUNDLE_TEMP_PREFIX));
+  try {
+    gitFn({ cwd: repo, args: ["init", "-q", "--bare"] });
+    return repo;
+  } catch (error) {
+    removeTempRepo(repo);
+    throw error;
+  }
+}
+
+/**
+ * 取法 c 的读取面：回收存档 head 索引 + 一个临时裸仓库，整个收集共用一个实例。
+ *   - 索引：只在第一次真要用取法 c 时才建，一次收集最多建一次；
+ *   - 临时裸仓库：只在两端都找到 bundle 后才建，所有取法 c 的 diff 都在它里面做；
+ *   - 每张 bundle 只 fetch 一次（失败的下次还会重试），且用固定形状的通配 refspec
+ *     `+refs/*:refs/wao-bundle/<序号>/*` 把它的全部 ref 取进一个按 bundle 命名的
+ *     命名空间：参数长度不随 head 数变长（Windows 命令行约 32K 上限），取到的对象由
+ *     refs 指着（gc.pruneExpire=now 也清不掉只有 FETCH_HEAD 指着的对象），后续比较
+ *     换 head 也不必再 fetch；--no-auto-maintenance 不触发自动整理（整理会和收尾删除
+ *     抢文件）；
+ *   - 对目标仓库与 runs-archive 只读，唯一的写落在 os.tmpdir() 下的这个临时仓库；
+ *     dispose 时删掉（收集结束时无论成败都调）。
+ *
+ * @param {{runDir: string, buildIndexFn: Function, gitFn: Function, diffAddedFilesFn: Function}} input
+ *   gitFn 是取法 c 的 init/fetch 读法（测试缝；缺省 gitRead）
+ */
+function createBundleSession({ runDir, buildIndexFn, gitFn, diffAddedFilesFn }) {
+  let index = null;
+  let repo = null;
+  let nextNamespace = 0;
+  const fetchedBundles = new Set();
+  const namespaces = new Map(); // bundle → 命名空间序号（重试沿用同一个）
+  return {
+    async addedFiles({ fromCommit, toCommit }) {
+      try {
+        index ??= buildIndexFn(runDir);
+        const from = index.get(fromCommit.toLowerCase());
+        const to = index.get(toCommit.toLowerCase());
+        if (from === undefined || to === undefined) return null; // 只认两端都作为 head 列出的
+        repo ??= initTempRepo(gitFn);
+        for (const bundle of new Set([from.bundle, to.bundle])) {
+          if (fetchedBundles.has(bundle)) continue;
+          let namespace = namespaces.get(bundle);
+          if (namespace === undefined) {
+            namespace = nextNamespace;
+            nextNamespace += 1;
+            namespaces.set(bundle, namespace);
+          }
+          gitFn({
+            cwd: repo,
+            args: [
+              "fetch", "--no-tags", "--no-auto-maintenance",
+              bundle, `+refs/*:refs/wao-bundle/${namespace}/*`,
+            ],
+            timeout: GIT_BUNDLE_FETCH_TIMEOUT_MS,
+          });
+          fetchedBundles.add(bundle); // 只在 fetch 成功后记：失败的下次还会重试
+        }
+        const added = await diffAddedFilesFn({ cwd: repo, fromCommit, toCommit });
+        return Array.isArray(added) ? added : null;
+      } catch {
+        return null;
+      }
+    },
+    dispose() {
+      if (repo === null) return;
+      removeTempRepo(repo);
+      repo = null;
+    },
+  };
+}
+
+/**
+ * 父轮 → 子轮交付提交之间真正新增（A）的文件：在哪儿能读到这两个提交收成一个按顺序
+ * 尝试的取法，任一读得出就用它、三种都读不出返回 null（调用方记"无法比较"，不猜）：
+ *   a. 记下的工作树 / cwd（原样只读 diff）；
+ *   b. 每个候选路径最近的现存上级目录——运行工作树多半已被回收删掉，上级目录往往
+ *      还在仓库里；git 从那里解析不出仓库就算这个取法读不出；
+ *   c. 回收存档的 bundle（两端都必须是某个 bundle 的 head；走整个收集共用的临时
+ *      裸仓库，见 createBundleSession）。
+ *
+ * @param {{candidates: string[], fromCommit: string, toCommit: string,
+ *   diffAddedFilesFn: Function, bundleRead: ({fromCommit: string, toCommit: string}) => Promise<string[]|null>}} input
+ * @returns {Promise<string[]|null>}
+ */
+async function addedFilesBetweenCommits({ candidates, fromCommit, toCommit, diffAddedFilesFn, bundleRead }) {
+  const tried = new Set();
+  const attempt = async (cwd) => {
+    const key = dirKey(cwd);
+    if (tried.has(key)) return null; // 同一目录只试一次（取法 b 可能落回取法 a 的路径）
+    tried.add(key);
+    try {
+      const added = await diffAddedFilesFn({ cwd, fromCommit, toCommit });
+      return Array.isArray(added) ? added : null;
+    } catch {
+      return null; // git 读法抛错也按读不出处理，不猜
+    }
+  };
+  for (const cwd of candidates) {
+    const added = await attempt(cwd);
+    if (added !== null) return added;
+  }
+  for (const cwd of candidates) {
+    const ancestor = nearestExistingDir(cwd);
+    if (ancestor === null) continue;
+    const added = await attempt(ancestor);
+    if (added !== null) return added;
+  }
+  return bundleRead({ fromCommit, toCommit });
 }
 
 /**
@@ -1334,14 +1539,21 @@ function gitAddedFiles({ cwd, fromCommit, toCommit }) {
  *   - 收口状态与终态：boundReportScope + findState；派发时刻取第一条
  *     run.background_submitted 的 ts（续修/后台派发在 spawn 之前写），退 run.started；
  *   - 诊断：只有"续修父运行"才跑 diagnoseFailure，并记诊断证据里有没有停滞收口；
- *   - 续修新增文件：父轮交付提交 → 子轮交付提交的 git diff，只取 A（新增）。
+ *   - 续修新增文件：父轮交付提交 → 子轮交付提交的 git diff，只取 A（新增）。两个提交
+ *     在哪儿能读到按顺序换三种取法（记下的路径 → 最近的现存上级目录 → 回收存档的
+ *     bundle），三种都读不出留 null。
  * 文件读不出（不是坏行）计 unreadable，不猜它的谱系归属。
  *
- * @param {{runDir: string, readTranscriptFn?: Function, diffAddedFilesFn?: Function}} input
+ * @param {{runDir: string, readTranscriptFn?: Function, diffAddedFilesFn?: Function,
+ *   bundleIndexFn?: Function, bundleGitFn?: Function}} input — bundleIndexFn 建回收存档
+ *   索引、bundleGitFn 跑取法 c 的 init/fetch（都是测试缝；缺省 buildBundleIndex /
+ *   gitRead）。两者都只在整个收集真要用到取法 c 时才调用：索引最多一次、临时仓库最多
+ *   一个、每张 bundle 最多 fetch 一次。
  * @returns {Promise<{runs: Record<string, object>, unreadable: number}>}
  */
 export async function collectRunFacts({
   runDir, readTranscriptFn = readTranscript, diffAddedFilesFn = gitAddedFiles,
+  bundleIndexFn = buildBundleIndex, bundleGitFn = gitRead,
 }) {
   const { files } = lineageMemberFiles(runDir);
   const pathByRunId = new Map();
@@ -1463,34 +1675,68 @@ export async function collectRunFacts({
       parent.stallFailure = false;
     }
   }
-  // 续修新增文件：父轮交付提交 → 子轮交付提交的 git 新增清单。工作树可能已被释放，
-  // 依次试子轮/父轮记下的工作树与 cwd；都读不出就留 null（候选不猜）。
-  for (const run of Object.values(runs)) {
-    if (run.parentEdge !== "proven") continue;
-    const parent = runs[run.parentRunId];
-    if (parent === undefined) continue;
-    if (typeof parent.deliveryCommit !== "string" || typeof run.deliveryCommit !== "string") continue;
-    const candidates = [...new Set([
-      run.worktreePath, run.cwd, parent.worktreePath, parent.cwd,
-    ].filter((p) => typeof p === "string" && p.length > 0))];
-    for (const cwd of candidates) {
-      let added = null;
-      try {
-        added = await diffAddedFilesFn({ cwd, fromCommit: parent.deliveryCommit, toCommit: run.deliveryCommit });
-      } catch {
-        added = null; // git 读法抛错也按读不出处理，不猜
-      }
-      if (Array.isArray(added)) {
-        run.addedFiles = added;
-        break;
-      }
+  // 续修新增文件：父轮交付提交 → 子轮交付提交的 git 新增清单。在哪儿能读到这两个提交
+  // 按顺序换三种取法（记下的路径 → 最近的现存上级目录 → 回收存档的 bundle），见
+  // addedFilesBetweenCommits；工作树通常已被回收删掉。三种都读不出就留 null（候选不猜）。
+  // 取法 c 的索引与临时裸仓库都是惰性的，整个收集共用一个会话；收集结束无论成败都删
+  // 临时仓库（没用取法 c 就一个都没建）。
+  const bundleSession = createBundleSession({
+    runDir, buildIndexFn: bundleIndexFn, gitFn: bundleGitFn, diffAddedFilesFn,
+  });
+  try {
+    for (const run of Object.values(runs)) {
+      if (run.parentEdge !== "proven") continue;
+      const parent = runs[run.parentRunId];
+      if (parent === undefined) continue;
+      if (typeof parent.deliveryCommit !== "string" || typeof run.deliveryCommit !== "string") continue;
+      const candidates = [...new Set([
+        run.worktreePath, run.cwd, parent.worktreePath, parent.cwd,
+      ].filter((p) => typeof p === "string" && p.length > 0))];
+      run.addedFiles = await addedFilesBetweenCommits({
+        candidates,
+        fromCommit: parent.deliveryCommit,
+        toCommit: run.deliveryCommit,
+        diffAddedFilesFn,
+        bundleRead: bundleSession.addedFiles,
+      });
     }
+  } finally {
+    bundleSession.dispose();
   }
   return { runs, unreadable };
 }
 
+/** 候选清单每类在文本里的上限：其余折叠成一行"另有 N 条（--json 看全表）"。 */
+export const CANDIDATE_TEXT_LIMIT = 2;
+
+/** 序号倒序（runId / consultId 里带时刻：字符串倒序 = 越新越前）。 */
+function newestFirst(a, b) {
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
+/**
+ * 写代码候选的挑选顺序：先按难度带（审查逼出的续修 2 轮 → 3 轮 → 更多轮），同档越新
+ * 越前（根 runId 倒序）。
+ */
+function writeCodePickOrder(a, b) {
+  const band = (row) => (row.rounds <= 2 ? 0 : row.rounds === 3 ? 1 : 2);
+  const byBand = band(a) - band(b);
+  return byBand !== 0 ? byBand : newestFirst(a.rootRunId, b.rootRunId);
+}
+
+/** 会审候选的挑选顺序：越新越前（consultId 倒序）。 */
+function consultPickOrder(a, b) {
+  return newestFirst(a.consultId, b.consultId);
+}
+
 /**
  * 三段纯文本报告（只列事实，不给建议星级、不排名、不推荐）。
+ *
+ * 候选考题三类（写代码 / 会审先修 / 会审放行）的文本每类最多列 CANDIDATE_TEXT_LIMIT 条：
+ * 按挑选顺序（写代码按难度带、同档根 runId 倒序；两类会审按 consultId 倒序）取前几条，
+ * 超出的写一行"另有 N 条（--json 看全表）"。"写代码·无法比较"照旧全列（给 Lead 查数据
+ * 缺口用）；--json 输出不经过这里，始终是全表。
+ *
  * @param {object} input
  * @param {object} input.codeStats — summarizeCodeLineages 的输出
  * @param {{relationIncomplete?: number, transcriptIncomplete?: number, unreadable?: number}} [input.skipped]
@@ -1550,22 +1796,27 @@ export function renderLaneStats({
   lines.push("会审席位");
   lines.push(renderSeatStats({ consults, standaloneReviews, lanes, proxies }));
   lines.push("候选考题（只列事实；选题归 Lead）");
-  const listSection = (title, rows, formatter) => {
+  const listSection = (title, rows, formatter, pickOrder = null) => {
     lines.push(title);
     if (rows.length === 0) {
       lines.push("（无）");
       return;
     }
-    for (const row of rows) lines.push(`  - ${formatter(row)}`);
+    // 三类候选文本各自最多 CANDIDATE_TEXT_LIMIT 条（--json 保持全表）：按挑选顺序取
+    // 前几条，超出的折叠成一行；"无法比较"不截（给 Lead 查数据缺口用）。
+    const shown = pickOrder === null ? rows : [...rows].sort(pickOrder).slice(0, CANDIDATE_TEXT_LIMIT);
+    for (const row of shown) lines.push(`  - ${formatter(row)}`);
+    if (rows.length > shown.length) lines.push(`  另有 ${rows.length - shown.length} 条（--json 看全表）`);
   };
   const seatText = (seats) => seats.map((s) => `${s.lane}=${s.q1 ?? "-"}`).join(" ");
   listSection(
     "写代码（已收下、审查逼出的续修 ≥2 轮、续修新增测试文件 >0；已排除额度/网络/停滞轮次）",
     candidates?.writeCode ?? [],
     (c) => `${c.rootRunId}：车道 ${c.lane}，审查逼出续修 ${c.rounds} 轮，续修新增测试文件 ${c.newTestFiles}`,
+    writeCodePickOrder,
   );
   listSection(
-    "写代码·无法比较（比较所需 Git 对象缺失，未按需获取；候选资格不猜，单列）",
+    "写代码·无法比较（记下的路径、上级目录、回收存档都读不出；未按需取对象；候选资格不猜，单列）",
     candidates?.writeCodeUncomparable ?? [],
     (c) => `${c.rootRunId}：车道 ${c.lane}，审查逼出续修 ${c.rounds} 轮，续修新增测试文件无法比较`,
   );
@@ -1573,11 +1824,13 @@ export function renderLaneStats({
     "会审先修（同场结论分歧、判决早于续修、之后确有续修）",
     candidates?.firstFix ?? [],
     (c) => `${c.consultId}：被审 ${c.reviewedRunId}，席位 ${seatText(c.seats)}`,
+    consultPickOrder,
   );
   listSection(
     "会审放行（各席放行、被审交付已收下、收下距今 ≥14 天）",
     candidates?.pass ?? [],
     (c) => `${c.consultId}：被审 ${c.reviewedRunId}，席位 ${seatText(c.seats)}，收下 ${c.acceptedAt}`,
+    consultPickOrder,
   );
   return lines.join("\n");
 }

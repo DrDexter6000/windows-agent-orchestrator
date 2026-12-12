@@ -8,6 +8,11 @@
 //
 // Usage: npm run lane-stats -- [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 //          [--run-dir DIR] [--json] [consultDir ...]
+// Text lists at most 2 rows per candidate category (write code / review
+// first-fix / review pass) in pick order — write code by review-forced rounds
+// (2 → 3 → more) then newest first, review candidates newest first — and folds
+// the rest into one "另有 N 条（--json 看全表）" line. --json always carries the
+// full table.
 // Run it from the checkout whose runs/ holds the transcripts (the main
 // checkout). Without consultDir it reads that checkout's consult record
 // directories (defaultConsultDirs), discovers other projects' consult
