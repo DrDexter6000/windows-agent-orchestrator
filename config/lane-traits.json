@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不按星级排序或推荐。每格写星级与依据：measured 是 Lead 实测（带样本量与证据），official 是官方资料，owner 是使用者自己的评分，只写在私有注册表、只填实测没覆盖的维度（见 docs/usage/lanes.md）；stars 为 null 即未评，不折算成任何星数。ratedAgainst 是打分时的车道身份，与车道表不一致即待复核；harness 升级只看认证状态，不另挂标记。score 只写在调研、写代码、把关三个维度的 measured 格，且只计本格 n 所数的那批样本（如 n=2 题里的 28 个隐藏测试，total 不必等于 n）；hits/total 与 label 不重复数字，数字只留在 score。选车道规则与成本档是个人设定，写在私有注册表（见 docs/usage/lanes.md）。维护口径见 docs/team-roles.md「车道与角色的事实在哪里」。quotaPool 是额度池名：同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行。peak 是车道的高峰时段口径：北京时间（UTC+8）、工作日（周一至周五）；法定节假日不识别、按工作日算。派发受理时回显所选车道一行事实（只陈列，不推荐）。",
+  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不按星级排序或推荐。每格写星级与依据：measured 是 Lead 实测（带样本量与证据），official 是官方资料，owner 是使用者自己的评分，只填实测没覆盖的维度，与选车道规则、成本档同写在私有注册表（见 docs/usage/lanes.md）；stars 为 null 即未评，不折算成任何星数。ratedAgainst 是打分时的车道身份，与车道表不一致即待复核；harness 升级只看认证状态，不另挂标记。score 只写在调研、写代码、把关三个维度的 measured 格，且只计本格 n 所数的那批样本（如 n=2 题里的 28 个隐藏测试，total 不必等于 n）；hits/total 与 label 不重复数字，数字只留在 score。维护口径见 docs/team-roles.md「车道与角色的事实在哪里」。quotaPool 是额度池名：同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行。peak 是车道的高峰时段口径：北京时间（UTC+8）、工作日（周一至周五）；法定节假日不识别、按工作日算。派发受理时回显所选车道一行事实（只陈列，不推荐）。",
   "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数，取非高峰的基础档；此刻是否高峰看对照表的此刻列",
   "scale": {
     "1": "不适合",
@@ -304,11 +304,11 @@
       "quotaPool": "Kimi 订阅",
       "caveats": [
         "笔记本待机时本地 serve 的 OAuth 刷新会超时，席位失败",
-        "sol 额度用尽时可顶会审：两轮实际会审的意见带复现脚本、被 Lead 采纳"
+        "两轮实际会审的意见带复现脚本、被 Lead 采纳"
       ],
       "contextWindow": {
         "tokens": 1048576,
-        "source": "official（Kimi Code 模型文档：k3.1-pro 最高 1,048,576，1M 需 Pro 及以上套餐；本机 worker 主目录的模型表列 1M）"
+        "source": "official（Kimi Code 模型文档：k3.1-pro 最高 1,048,576，1M 需 Pro 及以上套餐）"
       },
       "multimodal": {
         "image": true,
@@ -536,7 +536,7 @@
       "multimodal": {
         "image": true,
         "video": false,
-        "source": "owner（除 glm-pro 外各车道都能看图）"
+        "source": "未核实"
       },
       "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
     },
@@ -736,7 +736,7 @@
       "multimodal": {
         "image": true,
         "video": false,
-        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+        "source": "未核实"
       },
       "effortNote": "effort 经 --effort 下发（medium）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；本型号的广告档位只有 low/medium/high"
     },
@@ -803,7 +803,7 @@
       "multimodal": {
         "image": true,
         "video": false,
-        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+        "source": "未核实"
       },
       "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     },
@@ -870,7 +870,7 @@
       "multimodal": {
         "image": true,
         "video": false,
-        "source": "owner（除 glm-pro 外各车道都能看图；该型号未单独核实）"
+        "source": "未核实"
       },
       "effortNote": "effort 经 --effort 下发（xhigh）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     }

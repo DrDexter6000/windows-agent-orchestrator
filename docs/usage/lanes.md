@@ -73,7 +73,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
     "costTier": 1.5, // 0.5–5 步长 0.5，越小越便宜
     "dispatchHold": "暂停原话", // ≤200 字
     "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
-    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 评分时的车道，必填
+    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 评分时的车道，有 ratings 就必填
   }
 }
 ```

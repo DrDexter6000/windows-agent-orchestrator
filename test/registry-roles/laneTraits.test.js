@@ -36,7 +36,7 @@ const BASES = ["measured", "official"];
 // contextWindow / multimodal 的来源标注词。official=官方文档/官方渠道；owner=Owner 口述；
 // wire=运行时事件流实测；package=随包资产（安装包自带的模型配置/README——不是官方文档，
 // 也不是本机实测）。
-const SOURCE_TOKENS = ["official", "owner", "wire", "package"];
+const SOURCE_TOKENS = ["official", "未核实", "wire", "package"];
 const LANE_KEYS = new Set([
   "ratings", "ratedAgainst", "cost",
   "quotaPool", // 153 批：额度池名（可选；同名车道共用一份额度）
@@ -560,7 +560,7 @@ test("277 公开格已评则公开生效：私有格不显示并给 INFO；公�
   const obs = handle.laneProfiles().observations;
   assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["research"] 不生效')),
     "被覆盖的格子给一条 INFO（实际 " + JSON.stringify(obs) + "）");
-  assert.equal(obs.filter((o) => o.includes("已有实测")).length, 1, "只覆盖 research 一格");
+  assert.equal(obs.filter((o) => o.includes("已有评分")).length, 1, "只覆盖 research 一格");
   // 私有格全被公开实测盖住：旧的打分身份不参与比对，不触发待复核。
   const covered = registryFromDoc({
     lanePolicy: { sol: { ratings: { research: { stars: 5 } }, ratedAgainst: { ...RATING_MATCH, modelId: "m-old" } } },

@@ -842,22 +842,19 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
   }
 }
 
+/** lanePolicy.<车道> 的合法键（单一清单：未知键判定与下面的覆盖禁止键共用）。 */
+const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "ratings", "ratedAgainst"]);
+
 /** 本机覆盖里禁止出现的键：写进覆盖即配置错误（报错点名正确位置）。 */
 export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
-  "backend", "model", "reasoning", "certification",
-  "ownerRules", "lanePolicy", "costTier", "dispatchHold",
+  "backend", "model", "reasoning", "certification", "ownerRules", "lanePolicy", ...LANE_POLICY_KEYS,
 ]);
 
 /** 禁止键的归属一句话（配置错误文案共用：registryFromDoc 的抛错与 validate 的 issue）。 */
-const LANE_OVERRIDE_KEY_HOME = Object.freeze({
-  ownerRules: "Owner 规则只从私有注册表顶层 ownerRules 来",
-  lanePolicy: "lanePolicy 只从私有注册表顶层 lanePolicy 来",
-  costTier: "costTier 只从私有注册表顶层 lanePolicy 来",
-  dispatchHold: "dispatchHold 只从私有注册表顶层 lanePolicy 来",
-});
-
 function laneOverrideKeyHomeText(key) {
-  return LANE_OVERRIDE_KEY_HOME[key] ?? "四轴与认证档位只从车道表来";
+  if (key === "ownerRules") return "Owner 规则只从私有注册表顶层 ownerRules 来";
+  if (key === "lanePolicy" || LANE_POLICY_KEYS.includes(key)) return `${key} 只从私有注册表顶层 lanePolicy 来`;
+  return "四轴与认证档位只从车道表来";
 }
 
 // ===== 个人设定：私有注册表顶层 ownerRules / lanePolicy =====
@@ -907,7 +904,7 @@ function personalFromDoc(doc, laneIds = null) {
   const lanePolicy = {};
   if (doc.lanePolicy !== undefined) {
     if (!isPlainObjectValue(doc.lanePolicy)) {
-      issues.push("lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={costTier, dispatchHold, ratings, ratedAgainst}），按未给处理");
+      issues.push(`lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={${LANE_POLICY_KEYS.join(", ")}}），按未给处理`);
     } else {
       for (const [id, entry] of Object.entries(doc.lanePolicy)) {
         const shownId = escapeControlChars(id);
@@ -915,13 +912,13 @@ function personalFromDoc(doc, laneIds = null) {
           infos.push(`lanePolicy["${shownId}"] 不在车道表 config/lanes.json（不生效，可删）`);
         }
         if (!isPlainObjectValue(entry)) {
-          issues.push(`lanePolicy["${shownId}"] 必须是对象（{costTier, dispatchHold, ratings, ratedAgainst}），按未给处理`);
+          issues.push(`lanePolicy["${shownId}"] 必须是对象（{${LANE_POLICY_KEYS.join(", ")}}），按未给处理`);
           continue;
         }
         const policy = {};
         for (const key of Object.keys(entry)) {
-          if (key !== "costTier" && key !== "dispatchHold" && key !== "ratings" && key !== "ratedAgainst") {
-            infos.push(`lanePolicy["${shownId}"].${escapeControlChars(key)} 是未知键（只认 costTier/dispatchHold/ratings/ratedAgainst），不生效`);
+          if (!LANE_POLICY_KEYS.includes(key)) {
+            infos.push(`lanePolicy["${shownId}"].${escapeControlChars(key)} 是未知键（只认 ${LANE_POLICY_KEYS.join("/")}），不生效`);
           }
         }
         if (entry.costTier !== undefined) {
@@ -1227,7 +1224,7 @@ export function validateEffectiveEntryIssues(id, entry) {
  * 注册表两块的形状/归属校验（纯函数；`registry validate` 与 doctor 的退役覆盖
  * 诊断共用，不造第二套）。返回 {issues, infos}：
  *   - issues（配置错误）：两块不是对象、覆盖值不是对象、覆盖里出现四轴/认证字段
- *     或个人设定三字段（ownerRules/lanePolicy/costTier/dispatchHold）、agents 键
+ *     或个人设定（ownerRules/lanePolicy 及其子键）、agents 键
  *     与车道 id 撞名（registry_migration_required）、ownerRules/lanePolicy 两键
  *     坏值、认证矩阵行指向车道或不在 agents 里、一个自包含条目多行；
  *   - infos（不生效、可删）：laneOverrides 键不在车道表——今天它不生效，派发它
@@ -1547,7 +1544,7 @@ const LANE_ENTRY_KEYS = new Set([
 const RATING_CELL_KEYS = new Set(["stars", "basis", "n", "note", "evidence", "score"]);
 
 /** ratedAgainst 键闭集（恰好四键）。 */
-const RATED_AGAINST_KEYS = new Set(["backend", "modelId", "providerID", "effort"]);
+const RATED_AGAINST_KEYS = Object.freeze(["backend", "modelId", "providerID", "effort"]);
 
 /** ratedAgainst 形状校验（公开画像与私有 lanePolicy 共用）：恰好四键，backend/
  *  modelId 非空字符串，providerID/effort 字符串或 null。返回错误字段清单。 */
@@ -1556,7 +1553,7 @@ function ratedAgainstFieldErrors(value) {
   const errors = [];
   const rk = Object.keys(value);
   for (const k of RATED_AGAINST_KEYS) if (!rk.includes(k)) errors.push(`ratedAgainst 缺 ${k}`);
-  for (const k of rk) if (!RATED_AGAINST_KEYS.has(k)) errors.push(`ratedAgainst 未知键 ${k}`);
+  for (const k of rk) if (!RATED_AGAINST_KEYS.includes(k)) errors.push(`ratedAgainst 未知键 ${k}`);
   if (!isStr(value.backend, 1, Infinity)) errors.push("ratedAgainst.backend");
   if (!isStr(value.modelId, 1, Infinity)) errors.push("ratedAgainst.modelId");
   for (const k of ["providerID", "effort"]) {
@@ -1701,6 +1698,7 @@ export function validateTraitEntry(id, entry) {
     if (!LANE_ENTRY_KEYS.has(k)) bad.push(`未知键 ${k}`);
   }
   // ratings：恰好七个维度键。
+  const ratings = {};
   const ownerDims = []; // 残留的个人评分：按未评处理 + 指路观察
   if (!isPlainObjectValue(entry.ratings)) bad.push("ratings");
   else {
@@ -1717,7 +1715,10 @@ export function validateTraitEntry(id, entry) {
         if (!v.ok) bad.push(`ratings.${d}（${v.field}）`);
         else if (v.cell.score !== undefined && !SCORED_DIMENSIONS.includes(d)) {
           bad.push(`ratings.${d}（score 只许出现在 ${SCORED_DIMENSIONS.join("/")} 格）`);
-        } else if (v.cell.basis === "owner") ownerDims.push(d);
+        } else if (v.cell.basis === "owner") {
+          ownerDims.push(d);
+          ratings[d] = { stars: null, basis: null };
+        } else ratings[d] = v.cell;
       }
     }
   }
@@ -1760,10 +1761,6 @@ export function validateTraitEntry(id, entry) {
   // peak（152 批）：不合法只降级为缺席（无高峰）+ 一条观察，车道不消失。
   const peakOk = entry.peak === undefined || validPeak(entry.peak);
   if (!peakOk) observations.push("peak 不合法，按未给（无高峰）处理");
-  const ratings = {};
-  for (const d of RATING_DIMENSIONS) {
-    ratings[d] = ownerDims.includes(d) ? { stars: null, basis: null } : validateRatingCell(entry.ratings[d]).cell;
-  }
   const ra = anyRated ? ratedAgainstNormalized(entry.ratedAgainst) : null;
   return {
     ok: true,
@@ -1954,14 +1951,14 @@ function mergePersonalIntoTraits(base, personal) {
     let filled = false;
     for (const [dim, cell] of Object.entries(policy.ratings ?? {})) {
       if ((entry.ratings?.[dim]?.stars ?? null) !== null) {
-        mergeInfos.push(`lanePolicy["${id}"].ratings["${dim}"] 不生效：公开画像该格已有实测`);
+        mergeInfos.push(`lanePolicy["${id}"].ratings["${dim}"] 不生效：公开画像该格已有评分`);
         continue;
       }
       merged.ratings = { ...merged.ratings, [dim]: cell };
       filled = true;
     }
     if (filled && merged.ratedAgainst == null) merged.ratedAgainst = policy.ratedAgainst;
-    else if (filled && [...RATED_AGAINST_KEYS].some((k) => merged.ratedAgainst[k] !== policy.ratedAgainst[k])) {
+    else if (filled && RATED_AGAINST_KEYS.some((k) => merged.ratedAgainst[k] !== policy.ratedAgainst[k])) {
       merged.ownerRatedAgainst = policy.ratedAgainst;
     }
     traits[id] = merged;
