@@ -830,7 +830,7 @@ test("C3 the waiting row's square, status word and time come from the item that 
   assert.equal(byClass(row, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 3 * HOUR), "and the time");
 });
 
-/** A delivery review whose CIs all ended with nothing to say: two seats failed, one answered PASS. */
+/** A delivery review of an already accepted delivery: two seats failed after the decision (so the failures still stand), one answered PASS. */
 function failedSeatsSnapshot() {
   const seat = (runId, lane, over = {}) => snapRun(runId, {
     title: `Seat ${runId}`, laneId: lane, agentId: lane, taskType: "delivery_review",
@@ -838,7 +838,7 @@ function failedSeatsSnapshot() {
   });
   return snapshotOf({
     runs: [
-      snapRun("run_fr", { title: "Order export", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("f"), acceptance: { status: "accepted", decidedAt: ago(HOUR), decidedSeq: 2 }, settledAt: ago(2 * HOUR) }) }),
+      snapRun("run_fr", { title: "Order export", deliveryRequested: true, startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("f"), acceptance: { status: "accepted", decidedAt: ago(110 * MIN), decidedSeq: 2 }, settledAt: ago(2 * HOUR) }) }),
       seat("run_fs1", "fable", { state: "failed", failure: { category: "provider_error", code: "backend_error" } }),
       seat("run_fs2", "kimi", { state: "failed", failure: { category: "provider_error", code: "backend_error" } }),
       seat("run_fs3", "sol"),
