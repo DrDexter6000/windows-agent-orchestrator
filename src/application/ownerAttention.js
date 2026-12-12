@@ -108,8 +108,8 @@
 //     这次失败之后。按"已经重发过并且答上了"了结（看板显示"已重发"）；第一个成功的后续
 //     取最早完成的那个作证据。还在跑 / 又失败了 / 换了席位的跟进轮都不算。
 //   - subject_settled：交付审查会审（组记录有 reviewedRunId）的席位失败之后，被审的那次
-//     交付已经有了结论——自己的裁决 / 取代者的裁决 / 所在谱系已关闭，最早的那个时刻严格
-//     晚于这次失败就了结。证据给那次裁决 / 取代所属的运行（谱系关闭给根 runId）。方案会审不适用。
+//     交付有了结论——自己的裁决 / 取代者的裁决 / 所在谱系已关闭，取严格晚于这次失败的最早一个。
+//     证据给那次裁决 / 取代所属的运行（谱系关闭给根 runId）。方案会审不适用。
 //   - lineage_closed（第 238 批；第 244 批扩到交付类事项）：主控关掉了这条谱系——根转录里有
 //     run.lineage_closed（`wao runs lineage-close`），谱系里各运行的 failed、以及要等裁决的交付类
 //     事项（verification_failed / verification_unavailable、verification_pending、delivery_ambiguous、

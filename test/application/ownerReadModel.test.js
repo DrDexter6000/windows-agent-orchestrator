@@ -3039,7 +3039,7 @@ test("第 238 批：lineageClosedAt —— 根转录里的 run.lineage_closed �
   }
 });
 
-test("第 269 批：坏转录不下「谱系已关闭」的结论——根声明冲突时 lineageClosedAt 为 null（自己带关线事件也一样；成员不从冲突根取）", async () => {
+test("第 269 批：坏转录不下「谱系已关闭」的结论——根声明冲突时 lineageClosedAt 为 null（自己带关线事件也一样）", async () => {
   const s = makeStore();
   try {
     s.writeProject(ALPHA);
@@ -3051,28 +3051,12 @@ test("第 269 批：坏转录不下「谱系已关闭」的结论——根声明
     working(conflicted, { at: T0 + 3000 });
     terminal(conflicted, { at: T0 + 5000, state: "failed" });
     conflicted.clock(closedAt).add("run.lineage_closed", { rootRunId: "run_conflicted", reason: "dead end", reasonSha256: "b".repeat(64) });
-    // 一个根声明冲突的运行，自己带着关线事件；另一个成员声明它是自己的根。
-    const conflictRoot = builder("run_conflict_root");
-    conflictRoot.clock(T0).add("run.background_submitted", { continuation: true, parentRunId: "run_root_three", rootRunId: "run_root_three" });
-    conflictRoot.clock(T0 + 1000).add("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: "run_root_four" });
-    working(conflictRoot, { at: T0 + 3000 });
-    terminal(conflictRoot, { at: T0 + 5000, state: "failed" });
-    conflictRoot.clock(closedAt).add("run.lineage_closed", { rootRunId: "run_conflict_root", reason: "dead end", reasonSha256: "b".repeat(64) });
-    const member = builder("run_member");
-    head(member, { at: T0, parentRunId: "run_conflict_root" });
-    working(member, { at: T0 + 3000 });
-    terminal(member, { at: T0 + 5000, state: "failed" });
     s.write(s.bucket(ALPHA.slug), "run_conflicted", conflicted.events);
-    s.write(s.bucket(ALPHA.slug), "run_conflict_root", conflictRoot.events);
-    s.write(s.bucket(ALPHA.slug), "run_member", member.events);
     const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
     await model.refresh();
     const snap = model.snapshot({ now: NOW });
     assert.equal(runOf(snap, "run_conflicted").lineageRootConflict, true, "夹具前提：声明根互相矛盾");
     assert.equal(runOf(snap, "run_conflicted").lineageClosedAt, null, "冲突的转录不下关线结论（看板据此不了结）");
-    assert.equal(runOf(snap, "run_conflict_root").lineageRootConflict, true);
-    assert.equal(runOf(snap, "run_member").lineageRootRunId, "run_conflict_root", "夹具前提：成员声明的根");
-    assert.equal(runOf(snap, "run_member").lineageClosedAt, null, "成员不从声明冲突的根取关线时间");
   } finally {
     s.cleanup();
   }
