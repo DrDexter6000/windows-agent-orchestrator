@@ -114,10 +114,41 @@ test("validateTraitEntry：合法全形状（已评+未评混合）归一通过"
   assert.equal(v.entry.ratings.research.stars, 3);
   assert.equal(v.entry.ratings.code.stars, null);
   assert.equal(v.entry.ratedAgainst.providerID, null);
-  // owner 合法形：不带 n、不带 evidence。
+  // 277 批：形状合法的 owner 格按未评降级（Owner 评分住私有注册表
+  // lanePolicy.ratings）——不整条拒绝，归一成未评格 + 一条指路观察。
   const ownerEntry = entryWithRating();
-  ownerEntry.ratings.research = { stars: 4, basis: "owner" };
-  assert.equal(validateTraitEntry("x", ownerEntry).ok, true, "owner 不带 n/evidence 合法");
+  ownerEntry.ratings.design = { stars: 4, basis: "owner" };
+  const demoted = validateTraitEntry("x", ownerEntry);
+  assert.equal(demoted.ok, true, "形状合法的 owner 格不整条拒绝");
+  assert.deepEqual(demoted.entry.ratings.design, { stars: null, basis: null }, "owner 格降级为未评");
+  assert.ok(demoted.observations.some((o) => o.includes("owner 体感格") && o.includes("按未评处理")),
+    "一条指路观察（实际 " + JSON.stringify(demoted.observations) + "）");
+  // 有其他已评格时公开身份照旧：ratedAgainst 照常必填、归一。
+  assert.deepEqual(demoted.entry.ratedAgainst, { backend: "zcode", modelId: "m1", providerID: null, effort: "max" });
+});
+
+// 277 批：owner 格全部降级后旧文件变成"全未评但 ratedAgainst 还挂着"——与降级
+// 同路（归一 null + 观察），车道照常可用；真·全未评（无 owner 格）仍 invalid。
+test("277 validateTraitEntry：owner 格降级后全未评——ratedAgainst 归一 null；真全未评仍 invalid", () => {
+  const old = validEntry({
+    ratings: {
+      research: { stars: 3, basis: "owner", note: "体感" },
+      code: { stars: 4, basis: "owner" },
+      review: unrated(), design: unrated(), longHorizon: unrated(), writing: unrated(), visual: unrated(),
+    },
+    ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: "max" },
+  });
+  const v = validateTraitEntry("x", old);
+  assert.equal(v.ok, true, "只剩 owner 格的旧文件不整条拒绝");
+  assert.deepEqual(v.entry.ratings.research, { stars: null, basis: null });
+  assert.deepEqual(v.entry.ratings.code, { stars: null, basis: null });
+  assert.equal(v.entry.ratedAgainst, null, "没有已评格 → ratedAgainst 归一 null");
+  assert.ok(v.observations.some((o) => o.includes("ratedAgainst") && o.includes("归一为 null")),
+    "降级观察点名 ratedAgainst（实际 " + JSON.stringify(v.observations) + "）");
+  // 真·全未评却写 ratedAgainst（无 owner 格可归因）：仍按形状错误整条 invalid。
+  assert.equal(validateTraitEntry("x", validEntry({
+    ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: "max" },
+  })).ok, false);
 });
 
 test("validateTraitEntry：未评格带 n/note/evidence 即 invalid", () => {
@@ -344,6 +375,35 @@ test("159 ratingsState：只有身份不一致才是待复核；全未评恒 unr
   const rs4 = ratingsState(validated(driftNoPending), LANE_A);
   assert.equal(rs4.state, "review", "身份不一致=review");
   assert.deepEqual(rs4.reasons, ["modelId：打分时 m-changed，现为 m1"], "原因=身份不一致串");
+});
+
+// 277 批：条目带 ownerRatedAgainst（私有评分的打分身份）时一并比对——不一致同样
+// 待复核，原因句加"Owner 评分："前缀与公开身份的原因区分；一致不影响 current。
+test("277 ratingsState：ownerRatedAgainst 一并比对，原因句带「Owner 评分：」前缀", () => {
+  // 公开身份一致、私有身份不一致：review，只有带前缀的一条。
+  const ownerOnly = validated(entryWithRating());
+  ownerOnly.ownerRatedAgainst = { backend: "zcode", modelId: "m-old", providerID: null, effort: "max" };
+  const rs = ratingsState(ownerOnly, LANE_A);
+  assert.equal(rs.state, "review");
+  assert.deepEqual(rs.reasons, ["Owner 评分：modelId：打分时 m-old，现为 m1"]);
+
+  // 私有身份一致：不影响 current，也不产生原因句。
+  const ownerSame = validated(entryWithRating());
+  ownerSame.ownerRatedAgainst = { backend: "zcode", modelId: "m1", providerID: null, effort: "max" };
+  assert.deepEqual(ratingsState(ownerSame, LANE_A), { state: "current", reasons: [] });
+
+  // 公开身份也不一致：两份原因都在，只有私有的带前缀。
+  const both = validated(entryWithRating({}, { modelId: "m-changed" }));
+  both.ownerRatedAgainst = { backend: "zcode", modelId: "m-old", providerID: null, effort: "max" };
+  const rs2 = ratingsState(both, LANE_A);
+  assert.equal(rs2.state, "review");
+  assert.deepEqual(rs2.reasons, [
+    "modelId：打分时 m-changed，现为 m1",
+    "Owner 评分：modelId：打分时 m-old，现为 m1",
+  ]);
+
+  // 没有 ownerRatedAgainst 的条目行为不变（undefined 不比对）。
+  assert.deepEqual(ratingsState(validated(entryWithRating()), LANE_A), { state: "current", reasons: [] });
 });
 
 // ── 投影 ─────────────────────────────────────────────────────────────────────

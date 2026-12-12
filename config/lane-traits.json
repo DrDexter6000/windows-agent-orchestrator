@@ -17,9 +17,8 @@
           "basis": null
         },
         "code": {
-          "stars": 4,
-          "basis": "owner",
-          "note": "后端能力较强"
+          "stars": null,
+          "basis": null
         },
         "review": {
           "stars": 5,
@@ -29,9 +28,8 @@
           "note": "最严：认出结论的 122 次里判先修 100 次；同场比 deepseek-flash 严 2、松 1、同 8，比 opus 严 1、同 4；常附可复现的反例"
         },
         "design": {
-          "stars": 4,
-          "basis": "owner",
-          "note": "方案 advisor"
+          "stars": null,
+          "basis": null
         },
         "longHorizon": {
           "stars": null,
@@ -80,19 +78,16 @@
           "basis": null
         },
         "code": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "后端能力极强"
+          "stars": null,
+          "basis": null
         },
         "review": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "极其严谨；高难度 bug 挖掘"
+          "stars": null,
+          "basis": null
         },
         "design": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "方案 advisor"
+          "stars": null,
+          "basis": null
         },
         "longHorizon": {
           "stars": null,
@@ -107,12 +102,7 @@
           "basis": null
         }
       },
-      "ratedAgainst": {
-        "backend": "codex",
-        "modelId": "gpt-6.2-astra",
-        "providerID": null,
-        "effort": "medium"
-      },
+      "ratedAgainst": null,
       "cost": "codex 订阅额度",
       "quotaPool": "codex 订阅",
       "caveats": [
@@ -161,8 +151,8 @@
           "basis": null
         },
         "longHorizon": {
-          "stars": 3,
-          "basis": "owner"
+          "stars": null,
+          "basis": null
         },
         "writing": {
           "stars": null,
@@ -230,16 +220,16 @@
           "basis": null
         },
         "longHorizon": {
-          "stars": 3,
-          "basis": "owner"
+          "stars": null,
+          "basis": null
         },
         "writing": {
           "stars": null,
           "basis": null
         },
         "visual": {
-          "stars": 3,
-          "basis": "owner"
+          "stars": null,
+          "basis": null
         }
       },
       "ratedAgainst": {
@@ -290,23 +280,20 @@
           "note": "判先修 4/5（同轮 deepseek-flash 6/8、5/5）；实际会审判定不比同场松，但那次三席同审所找缺陷少于 deepseek-flash、opus"
         },
         "design": {
-          "stars": 4,
-          "basis": "owner",
-          "note": "有格局、有创意；方案 advisor、头脑风暴、方案审计"
+          "stars": null,
+          "basis": null
         },
         "longHorizon": {
           "stars": null,
           "basis": null
         },
         "writing": {
-          "stars": 4,
-          "basis": "owner",
-          "note": "文案强"
+          "stars": null,
+          "basis": null
         },
         "visual": {
-          "stars": 4,
-          "basis": "owner",
-          "note": "视觉设计"
+          "stars": null,
+          "basis": null
         }
       },
       "ratedAgainst": {
@@ -355,24 +342,20 @@
           "note": "认出结论的 54 次里判先修 29 次；同场比 deepseek-flash 严 3、松 2、同 16，比 sol 松 1、同 4"
         },
         "design": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "有格局、有创意；方案 advisor、创意头脑风暴"
+          "stars": null,
+          "basis": null
         },
         "longHorizon": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "Claude Code 车道的宏观项目管理更强"
+          "stars": null,
+          "basis": null
         },
         "writing": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "文案强"
+          "stars": null,
+          "basis": null
         },
         "visual": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "高要求视觉设计"
+          "stars": null,
+          "basis": null
         }
       },
       "ratedAgainst": {
@@ -598,8 +581,8 @@
           "basis": null
         },
         "visual": {
-          "stars": 2,
-          "basis": "owner"
+          "stars": null,
+          "basis": null
         }
       },
       "ratedAgainst": {
@@ -667,9 +650,8 @@
           "basis": null
         },
         "visual": {
-          "stars": 5,
-          "basis": "owner",
-          "note": "前端审美与多模态视觉理解不低于 opus（Owner）"
+          "stars": null,
+          "basis": null
         }
       },
       "ratedAgainst": {

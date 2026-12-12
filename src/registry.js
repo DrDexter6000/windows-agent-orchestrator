@@ -863,12 +863,19 @@ function laneOverrideKeyHomeText(key) {
 // ===== 个人设定：私有注册表顶层 ownerRules / lanePolicy =====
 //
 //   "ownerRules": ["…"]  （可选；条数 ≤上限、每条非空、无控制字符、合计 ≤总预算）
-//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话" } }
+//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话",
+//                                  "ratings": { "design": { "stars": 4, "note": "…" } },
+//                                  "ratedAgainst": { "backend": "…", "modelId": "…",
+//                                                    "providerID": null, "effort": "high" } } }
 //                        （可选；每条车道每个字段都可缺席）
 // 只进车道视图（laneProfiles/laneView/dispatchHolds）——composeLaneEntry、后端
 // 输入、运行记录、认证指纹都看不到它；车道是否启用仍只看 laneOverrides 的键，
 // 未启用的车道也能有 lanePolicy。坏值只降级那一处 + 一条说清位置的话，不拦派发：
 // 读取面把它当观察，`wao registry validate` 按 issues/infos 分报。
+// 私有评分（277 批）：ratings 稀疏（只写要评的维度），每格只认 stars（1–5 整数）
+// 与可选 note（1–100 字符），依据由来源定为 owner、不写；有 ratings 就必须带合法
+// ratedAgainst（与公开画像同一份四键判据）——缺了或坏了，这条车道的私有评分整块
+// 不生效；某一格坏了只作废那一格；未知维度、未知子键给 INFO。
 
 /** ownerRules 的形状纪律（提取与消费面共用）。 */
 export function validOwnerRules(value) {
@@ -884,7 +891,9 @@ export function validOwnerRules(value) {
  *   句柄的宽松读取路径没有可靠的表）
  * @returns {{ownerRules:(string[]|null), lanePolicy:object, issues:string[], infos:string[]}}
  *   ownerRules：缺席=合法的空 `[]`；不合法=null（"读不出/不合法"与"没设"分开）。
- *   lanePolicy：条目只带通过校验的值（读取面/暂停映射直接取用，不再二次校验）。
+ *   lanePolicy：条目只带通过校验的值（读取面/暂停映射直接取用，不再二次校验）；
+ *   私有评分整块合法且至少一格可生效时条目才带 ratings（稀疏归一形）与
+ *   ratedAgainst（四键归一形）。
  *   issues+infos：读取面合并当观察；`registry validate` 分别进 issues 与 infos。
  */
 function personalFromDoc(doc, laneIds = null) {
@@ -901,7 +910,7 @@ function personalFromDoc(doc, laneIds = null) {
   const lanePolicy = {};
   if (doc.lanePolicy !== undefined) {
     if (!isPlainObjectValue(doc.lanePolicy)) {
-      issues.push("lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={costTier, dispatchHold}），按未给处理");
+      issues.push("lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={costTier, dispatchHold, ratings, ratedAgainst}），按未给处理");
     } else {
       for (const [id, entry] of Object.entries(doc.lanePolicy)) {
         const shownId = escapeControlChars(id);
@@ -909,13 +918,13 @@ function personalFromDoc(doc, laneIds = null) {
           infos.push(`lanePolicy["${shownId}"] 不在车道表 config/lanes.json（不生效，可删）`);
         }
         if (!isPlainObjectValue(entry)) {
-          issues.push(`lanePolicy["${shownId}"] 必须是对象（{costTier, dispatchHold}），按未给处理`);
+          issues.push(`lanePolicy["${shownId}"] 必须是对象（{costTier, dispatchHold, ratings, ratedAgainst}），按未给处理`);
           continue;
         }
         const policy = {};
         for (const key of Object.keys(entry)) {
-          if (key !== "costTier" && key !== "dispatchHold") {
-            infos.push(`lanePolicy["${shownId}"].${escapeControlChars(key)} 是未知键（只认 costTier/dispatchHold），不生效`);
+          if (key !== "costTier" && key !== "dispatchHold" && key !== "ratings" && key !== "ratedAgainst") {
+            infos.push(`lanePolicy["${shownId}"].${escapeControlChars(key)} 是未知键（只认 costTier/dispatchHold/ratings/ratedAgainst），不生效`);
           }
         }
         if (entry.costTier !== undefined) {
@@ -928,6 +937,53 @@ function personalFromDoc(doc, laneIds = null) {
           const hold = validDispatchHold(rawHold);
           if (hold !== null) policy.dispatchHold = hold;
           else issues.push(`lanePolicy["${shownId}"].dispatchHold 不合法（去首尾空白后非空、≤${DISPATCH_HOLD_MAX_CHARS} 字符、无控制字符或行分隔符），按未给处理`);
+        }
+        // 私有评分（277 批）：ratings 稀疏 + ratedAgainst 打分身份。块合法且至少
+        // 一格可生效才并进条目；坏了按上面注释的分级降级，不拦派发。
+        const rawRatings = entry.ratings;
+        if (rawRatings === undefined) {
+          if (entry.ratedAgainst !== undefined) {
+            infos.push(`lanePolicy["${shownId}"].ratedAgainst 缺 ratings（没有要生效的私有评分），不生效`);
+          }
+        } else if (!isPlainObjectValue(rawRatings)) {
+          issues.push(`lanePolicy["${shownId}"].ratings 不合法（须为对象：键=公开画像的七个维度，每格只带 stars 与可选 note），私有评分整块不生效`);
+        } else {
+          const cells = {};
+          let cellCount = 0;
+          for (const [dim, rawCell] of Object.entries(rawRatings)) {
+            if (!RATING_DIMENSIONS.includes(dim)) {
+              infos.push(`lanePolicy["${shownId}"].ratings["${escapeControlChars(dim)}"] 是未知维度（只认 ${RATING_DIMENSIONS.join("/")}），不生效`);
+              continue;
+            }
+            if (!isPlainObjectValue(rawCell)) {
+              issues.push(`lanePolicy["${shownId}"].ratings.${dim} 不合法（须为对象），该格不生效`);
+              continue;
+            }
+            for (const k of Object.keys(rawCell)) {
+              if (k !== "stars" && k !== "note") {
+                infos.push(`lanePolicy["${shownId}"].ratings.${dim}.${escapeControlChars(k)} 是未知键（只认 stars/note；依据由来源定为 owner，不写），不生效`);
+              }
+            }
+            if (!Number.isInteger(rawCell.stars) || rawCell.stars < 1 || rawCell.stars > 5) {
+              issues.push(`lanePolicy["${shownId}"].ratings.${dim}.stars 不合法（1–5 整数），该格不生效`);
+              continue;
+            }
+            if (rawCell.note !== undefined && !isStr(rawCell.note, 1, 100)) {
+              issues.push(`lanePolicy["${shownId}"].ratings.${dim}.note 不合法（1–100 字符），该格不生效`);
+              continue;
+            }
+            cells[dim] = { stars: rawCell.stars, ...(rawCell.note !== undefined ? { note: rawCell.note } : {}) };
+            cellCount += 1;
+          }
+          const raErrors = ratedAgainstFieldErrors(entry.ratedAgainst);
+          if (raErrors.length > 0) {
+            issues.push(`lanePolicy["${shownId}"].ratedAgainst 不合法（${raErrors.join("、")}）——有 ratings 就必须带合法的打分身份四键，私有评分整块不生效`);
+          } else if (cellCount === 0) {
+            infos.push(`lanePolicy["${shownId}"].ratings 没有可生效的格子（未评的维度不写这里），整块不生效`);
+          } else {
+            policy.ratings = cells;
+            policy.ratedAgainst = ratedAgainstNormalized(entry.ratedAgainst);
+          }
         }
         lanePolicy[id] = policy;
       }
@@ -1474,7 +1530,10 @@ export const RATING_DIMENSIONS = Object.freeze([
 export const SCORED_DIMENSIONS = Object.freeze(["research", "code", "review"]);
 
 /** 每格依据闭集：measured=Lead 实测（带 n 与 evidence）、official=官方出处、
- *  owner=Owner 体感。 */
+ *  owner=Owner 体感。公开画像文件允许的来源只有 measured/official——owner 体感
+ *  格在 validateRatingCell 按未评降级（Owner 评分住在私有注册表 lanePolicy.ratings，
+ *  句柄合成并成 owner 格）；owner 只在合成后的生效格上出现，MCP 出参 schema 的
+ *  basis 闭集仍从这里派生。 */
 export const RATING_BASES = Object.freeze(["measured", "official", "owner"]);
 
 /** ratingsState 闭集：unrated=七格全未评；current=已评且身份一致无待复核；
@@ -1520,6 +1579,41 @@ const RATING_CELL_KEYS = new Set(["stars", "basis", "n", "note", "evidence", "sc
 
 /** ratedAgainst 键闭集（恰好四键）。 */
 const RATED_AGAINST_KEYS = new Set(["backend", "modelId", "providerID", "effort"]);
+
+/** ratedAgainst 形状校验（公开画像条目与私有 lanePolicy.ratings 共用的同一份四键
+ *  判据，不写第二遍）：恰好四键，backend/modelId 非空字符串，providerID/effort
+ *  字符串或 null。返回错误字段清单（空数组=合法）；呈现方式由调用方定（公开进
+ *  车道的 bad 字段、私有进该车道 issue）。 */
+function ratedAgainstFieldErrors(value) {
+  if (!isPlainObjectValue(value)) return ["ratedAgainst 须为打分身份四键对象"];
+  const errors = [];
+  const rk = Object.keys(value);
+  for (const k of RATED_AGAINST_KEYS) if (!rk.includes(k)) errors.push(`ratedAgainst 缺 ${k}`);
+  for (const k of rk) if (!RATED_AGAINST_KEYS.has(k)) errors.push(`ratedAgainst 未知键 ${k}`);
+  if (!isStr(value.backend, 1, Infinity)) errors.push("ratedAgainst.backend");
+  if (!isStr(value.modelId, 1, Infinity)) errors.push("ratedAgainst.modelId");
+  for (const k of ["providerID", "effort"]) {
+    const v = value[k];
+    if (v !== null && typeof v !== "string") errors.push(`ratedAgainst.${k}`);
+  }
+  return errors;
+}
+
+/** 合法 ratedAgainst 的归一形（providerID/effort 缺席补 null）。 */
+function ratedAgainstNormalized(value) {
+  return {
+    backend: value.backend,
+    modelId: value.modelId,
+    providerID: value.providerID ?? null,
+    effort: value.effort ?? null,
+  };
+}
+
+/** 两份（都已归一的）打分身份是否逐字段一致。 */
+function sameRatedAgainst(a, b) {
+  return a.backend === b.backend && a.modelId === b.modelId
+    && a.providerID === b.providerID && a.effort === b.effort;
+}
 
 const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
 // 0097：ownerRules/score.label 不含控制字符（磁盘上的不可信文本，同 TD-318 的
@@ -1579,7 +1673,10 @@ function validScore(v) {
  *  （stars 1–5 整数、basis 必填、按 basis 的 n/evidence 规则；score 只许
  *  measured 格且形状见 validScore——不合法即整格 invalid，按现有格级纪律
  *  连带整条车道降级 invalid，投影省略该行）。
- *  返回 {ok:true, cell} 或 {ok:false, field}。 */
+ *  owner 体感格不属于公开画像（277 批）：形状合法的 owner 格按未评降级
+ *  （ownerDemoted 标记，调用方记一条指路观察），车道照常可用；形状坏的
+ *  owner 格仍按格级纪律整条 invalid。
+ *  返回 {ok:true, cell, ownerDemoted?} 或 {ok:false, field}。 */
 function validateRatingCell(cell) {
   if (!isPlainObjectValue(cell)) return { ok: false, field: "(非对象)" };
   for (const k of Object.keys(cell)) {
@@ -1595,7 +1692,7 @@ function validateRatingCell(cell) {
     return { ok: false, field: "stars 须为 1–5 的整数" };
   }
   if (!RATING_BASES.includes(cell.basis)) {
-    return { ok: false, field: "basis 须为 measured/official/owner" };
+    return { ok: false, field: "basis 须为 measured/official（owner 体感格按未评降级，不在这里报错）" };
   }
   if (cell.note !== undefined && !isStr(cell.note, 1, 100)) {
     return { ok: false, field: "note 须为 1–100 字符" };
@@ -1619,6 +1716,10 @@ function validateRatingCell(cell) {
       return { ok: false, field: "official 须带 evidence" };
     }
   }
+  // owner 体感格按未评降级（到不了这里的就是形状坏的 owner 格，上面已 invalid）。
+  if (cell.basis === "owner") {
+    return { ok: true, cell: { stars: null, basis: null }, ownerDemoted: true };
+  }
   return {
     ok: true,
     cell: {
@@ -1635,7 +1736,9 @@ function validateRatingCell(cell) {
 /** traits 单车道形状校验（schemaVersion 2）。任一项不合规即整条车道降级
  *  invalid——不造默认值（与 v1 同纪律）。例外：peak 不合法只把该格降级（缺席）
  *  并记一条观察，车道照常投影；costTier 不属于画像（个人设定在私有注册表
- *  lanePolicy），残留只给指路观察。纯函数：
+ *  lanePolicy），残留只给指路观察；owner 体感格按未评降级并记指路观察
+ *  （Owner 评分在私有注册表 lanePolicy.ratings），没有别的已评格时 ratedAgainst
+ *  一并归一 null——车道照常可用。纯函数：
  *  返回 {ok:true, entry, observations:[...]} 或 {ok:false, fields:[...]}。 */
 export function validateTraitEntry(id, entry) {
   const bad = [];
@@ -1646,6 +1749,7 @@ export function validateTraitEntry(id, entry) {
     if (!LANE_ENTRY_KEYS.has(k)) bad.push(`未知键 ${k}`);
   }
   // ratings：恰好七个维度键。
+  const demotedOwnerDims = [];
   if (!isPlainObjectValue(entry.ratings)) bad.push("ratings");
   else {
     const keys = Object.keys(entry.ratings);
@@ -1661,31 +1765,37 @@ export function validateTraitEntry(id, entry) {
         if (!v.ok) bad.push(`ratings.${d}（${v.field}）`);
         else if (v.cell.score !== undefined && !SCORED_DIMENSIONS.includes(d)) {
           bad.push(`ratings.${d}（score 只许出现在 ${SCORED_DIMENSIONS.join("/")} 格）`);
-        }
+        } else if (v.ownerDemoted) demotedOwnerDims.push(d);
       }
     }
   }
+  // owner 体感格按未评降级（277 批）：给一条指路观察，车道照常可用。
+  if (demotedOwnerDims.length > 0) {
+    observations.push(
+      `ratings.${demotedOwnerDims.join("/")} 是 owner 体感格——Owner 评分搬到私有注册表`
+      + ` lanePolicy["${escapeControlChars(id)}"].ratings，这里按未评处理`,
+    );
+  }
+  // anyRated 不数 owner 格：降级后它们是未评格。
   const anyRated = isPlainObjectValue(entry.ratings) && RATING_DIMENSIONS.some(
-    (d) => isPlainObjectValue(entry.ratings[d]) && entry.ratings[d].stars !== null && entry.ratings[d].stars !== undefined,
+    (d) => isPlainObjectValue(entry.ratings[d]) && entry.ratings[d].stars !== null
+      && entry.ratings[d].stars !== undefined && entry.ratings[d].basis !== "owner",
   );
-  // ratedAgainst：有已评格必填（四键闭集），全未评必须为 null。
+  // ratedAgainst：有已评格必填（四键闭集），全未评必须为 null。owner 格降级把旧
+  // 文件变成"全未评但 ratedAgainst 还挂着"时，与降级同路：归一为 null + 观察，
+  // 车道照常可用；真·全未评（无 owner 格）仍按形状错误整条 invalid。
   if (anyRated) {
     if (!isPlainObjectValue(entry.ratedAgainst)) bad.push("ratedAgainst（有已评格时必填）");
-    else {
-      const rk = Object.keys(entry.ratedAgainst);
-      for (const k of RATED_AGAINST_KEYS) if (!rk.includes(k)) bad.push(`ratedAgainst 缺 ${k}`);
-      for (const k of rk) if (!RATED_AGAINST_KEYS.has(k)) bad.push(`ratedAgainst 未知键 ${k}`);
-      if (isPlainObjectValue(entry.ratedAgainst)) {
-        if (!isStr(entry.ratedAgainst.backend, 1, Infinity)) bad.push("ratedAgainst.backend");
-        if (!isStr(entry.ratedAgainst.modelId, 1, Infinity)) bad.push("ratedAgainst.modelId");
-        for (const k of ["providerID", "effort"]) {
-          const v = entry.ratedAgainst[k];
-          if (v !== null && typeof v !== "string") bad.push(`ratedAgainst.${k}`);
-        }
-      }
-    }
+    else bad.push(...ratedAgainstFieldErrors(entry.ratedAgainst));
   } else if (entry.ratedAgainst !== null) {
-    bad.push("ratedAgainst（全未评时必须显式为 null）");
+    if (demotedOwnerDims.length > 0 && isPlainObjectValue(entry.ratedAgainst)) {
+      observations.push(
+        `ratedAgainst 随 owner 格一并按未评处理（归一为 null）——打分身份住在私有注册表`
+        + ` lanePolicy["${escapeControlChars(id)}"].ratedAgainst`,
+      );
+    } else {
+      bad.push("ratedAgainst（全未评时必须显式为 null）");
+    }
   }
   if (entry.cost !== null && entry.cost !== undefined && !isStr(entry.cost, 1, COST_MAX_CHARS)) bad.push("cost");
   if (entry.cost === undefined) bad.push("cost");
@@ -1714,14 +1824,7 @@ export function validateTraitEntry(id, entry) {
   if (!peakOk) observations.push("peak 不合法，按未给（无高峰）处理");
   const ratings = {};
   for (const d of RATING_DIMENSIONS) ratings[d] = validateRatingCell(entry.ratings[d]).cell;
-  const ra = anyRated
-    ? {
-      backend: entry.ratedAgainst.backend,
-      modelId: entry.ratedAgainst.modelId,
-      providerID: entry.ratedAgainst.providerID ?? null,
-      effort: entry.ratedAgainst.effort ?? null,
-    }
-    : null;
+  const ra = anyRated ? ratedAgainstNormalized(entry.ratedAgainst) : null;
   return {
     ok: true,
     entry: {
@@ -1831,7 +1934,8 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
  *   事实不可得——条目缺失或车道表不可读，由调用方在能区分时另行报告）
  * @returns {{state:("unrated"|"current"|"review"|"unknown"), reasons:string[]}}
  *   待复核的唯一来源是身份不一致（159 批：手写 reviewPending 已撤——全未评的
- *   车道恒 unrated，不参与身份比对）。
+ *   车道恒 unrated，不参与身份比对）。条目带 ownerRatedAgainst（277 批：私有评
+ *   分的打分身份）时一并比对，原因句加"Owner 评分："前缀与公开身份的原因区分。
  */
 export function ratingsState(entry, lane) {
   if (!isPlainObjectValue(entry) || !isPlainObjectValue(entry.ratings)) {
@@ -1844,14 +1948,19 @@ export function ratingsState(entry, lane) {
     return { state: "unknown", reasons: ["车道表条目缺失或不可读——无法比对打分身份"] };
   }
   const reasons = [];
-  const rated = entry.ratedAgainst ?? {};
   const declared = laneAxes(lane);
   const norm = (v) => (v === undefined ? null : v);
-  for (const axis of ["backend", "modelId", "providerID", "effort"]) {
-    const a = norm(rated[axis]);
-    const b = declared[axis];
-    if (a !== b) reasons.push(`${axis}：打分时 ${a === null ? "null" : a}，现为 ${b === null ? "null" : b}`);
-  }
+  const compareIdentity = (rated, prefix) => {
+    for (const axis of ["backend", "modelId", "providerID", "effort"]) {
+      const a = norm(rated?.[axis]);
+      const b = declared[axis];
+      if (a !== b) reasons.push(`${prefix}${axis}：打分时 ${a === null ? "null" : a}，现为 ${b === null ? "null" : b}`);
+    }
+  };
+  compareIdentity(entry.ratedAgainst ?? {}, "");
+  // 277 批：私有评分带来的第二份打分身份（ownerRatedAgainst）一并比对——不一致
+  // 同样待复核，原因句加"Owner 评分："前缀与公开身份的原因区分。
+  if (isPlainObjectValue(entry.ownerRatedAgainst)) compareIdentity(entry.ownerRatedAgainst, "Owner 评分：");
   return reasons.length > 0 ? { state: "review", reasons } : { state: "current", reasons: [] };
 }
 
@@ -1891,15 +2000,42 @@ function lanePolicyEntryOf(lanePolicy, id) {
 /**
  * 把私有层个人设定并进画像读取结果（句柄合成时一次）：ownerRules 换成私有层的
  * 值、各画像条目并上 lanePolicy 的 costTier（恒在场，未给=null——投影形状不因键
- * 缺席改变）、issues+infos 合并追加在画像自己的观察后面。不改输入对象。
+ * 缺席改变）与私有评分（277 批，唯一的合成点）：逐维度只在公开格未评时填入私有
+ * 格，归一成 owner 格同一形状 {stars, basis:"owner", note?}；公开格已评则公开的
+ * 生效，私有格不显示并给一条 INFO。行上的 ratedAgainst：公开的为 null 时用私有
+ * 的；两者都有且不同，条目另带 ownerRatedAgainst（ratingsState 一并比对）；相同
+ * 就不带（输出不变）。没有画像条目的车道不造假画像。issues+infos 合并追加在画
+ * 像自己的观察后面。不改输入对象。
  * @private
  */
 function mergePersonalIntoTraits(base, personal) {
   const sourceTraits = isPlainObjectValue(base?.traits) ? base.traits : {};
   const traits = {};
+  const mergeInfos = [];
   for (const [id, entry] of Object.entries(sourceTraits)) {
-    const costTier = lanePolicyEntryOf(personal.lanePolicy, id).costTier;
-    traits[id] = { ...entry, costTier: costTier === undefined ? null : costTier };
+    const policy = lanePolicyEntryOf(personal.lanePolicy, id);
+    const costTier = policy.costTier;
+    const merged = { ...entry, costTier: costTier === undefined ? null : costTier };
+    const ownerRatings = isPlainObjectValue(policy.ratings) ? policy.ratings : null;
+    if (ownerRatings !== null && isPlainObjectValue(merged.ratings)) {
+      for (const [dim, cell] of Object.entries(ownerRatings)) {
+        const pub = merged.ratings[dim];
+        if (isPlainObjectValue(pub) && pub.stars !== null && pub.stars !== undefined) {
+          mergeInfos.push(`车道 ${id} 的 ${dim} 私有评分不生效：公开画像该格已评，以公开为准`);
+          continue;
+        }
+        merged.ratings = {
+          ...merged.ratings,
+          [dim]: { stars: cell.stars, basis: "owner", ...(cell.note !== undefined ? { note: cell.note } : {}) },
+        };
+      }
+      const ownerRa = isPlainObjectValue(policy.ratedAgainst) ? policy.ratedAgainst : null;
+      if (ownerRa !== null) {
+        if (merged.ratedAgainst == null) merged.ratedAgainst = ownerRa;
+        else if (!sameRatedAgainst(merged.ratedAgainst, ownerRa)) merged.ownerRatedAgainst = ownerRa;
+      }
+    }
+    traits[id] = merged;
   }
   return {
     ...base,
@@ -1909,6 +2045,7 @@ function mergePersonalIntoTraits(base, personal) {
       ...(Array.isArray(base?.observations) ? base.observations : []),
       ...(personal.issues ?? []),
       ...(personal.infos ?? []),
+      ...mergeInfos,
     ],
   };
 }
