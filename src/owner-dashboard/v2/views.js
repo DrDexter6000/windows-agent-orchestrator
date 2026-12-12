@@ -299,10 +299,10 @@ export function openFailuresQuote({ name, items }, lang) {
 }
 
 /**
- * The button that copies one list (`key` says which list; `copy` is the app's last copy result). Narrow, the
- * stylesheet hides its word and the icon alone stands — the aria-label always carries the words.
+ * The button that copies one list (`key` says which list; `copy` is the app's last copy result). A success turns the
+ * icon into a check on gold; the words on screen stay. `tip`: an icon alone, its word shown on hover and focus.
  */
-export function copyLeadButton(key, quote, lang, actions, copy) {
+export function copyLeadButton(key, quote, lang, actions, copy, { tip = false } = {}) {
   if (quote.items.length === 0) return null; // the last one was just closed while this filter is still on
   const copied = copy?.key === key && copy.result === "ok";
   return h(
@@ -314,8 +314,8 @@ export function copyLeadButton(key, quote, lang, actions, copy) {
       "data-fk": `copy-lead:${key}`,
       on: { click: () => actions.copyOpenFailures(key, quote) },
     },
-    h("span", { class: "copy-ico", "aria-hidden": "true", text: "⧉" }),
-    h("span", { class: "copy-word", text: t(lang, copied ? "at.copied" : "sb.copyLead") }),
+    h("span", { class: "copy-ico", "aria-hidden": "true" }),
+    h("span", tip ? { class: "copy-tip", "aria-hidden": "true", text: t(lang, "copy.tip") } : { class: "copy-word", text: t(lang, "sb.copyLead") }),
   );
 }
 
@@ -1166,7 +1166,7 @@ function panoRestProjectNode(project, lang, actions, copy) {
         h("b", { text: project.name }),
         h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
       ),
-      copyLeadButton(project.key, quote, lang, actions, copy),
+      copyLeadButton(project.key, quote, lang, actions, copy, { tip: true }),
     ),
     copyLeadFallback(project.key, quote, lang, copy),
   );
