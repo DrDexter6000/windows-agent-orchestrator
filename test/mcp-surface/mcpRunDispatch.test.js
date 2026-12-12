@@ -1229,7 +1229,7 @@ test("156/208: laneRules 只序列化（注入夹具原样上 wire）；构造�
       const res = await clientBoom.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
       assert.equal(res.isError, undefined, "构造抛错 → 受理照常（不是 run_dispatch failed）");
       assert.equal(res.structuredContent.laneRules.ruleCount, null, "ruleCount:null");
-      assert.equal(res.structuredContent.laneRules.rulesReason, "ownerRules 缺失、不合法、为空或读取失败", "固定原因串");
+      assert.equal(res.structuredContent.laneRules.rulesReason, "ownerRules 读不出或不合法", "固定原因串");
       assert.equal(res.structuredContent.laneRules.now, null, "now:null");
     } finally { await clientBoom.close(); await serverBoom.close(); }
   } finally { cleanupDir(dir); }
@@ -1322,7 +1322,7 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
     const server = createWaoMcpServer({
       registryPath, runDir: "/server/runs", workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => ({ ruleCount: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null }),
+      laneRulesFn: () => ({ ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null }),
     });
     const client = await buildInMemoryClient(server);
     try {

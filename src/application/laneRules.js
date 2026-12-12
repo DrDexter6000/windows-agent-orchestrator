@@ -18,9 +18,10 @@
 //   - 车道事实只从本次请求的注册表句柄取；测试/嵌入缝可传已读到的
 //     {lanesDoc, traitsResult}（经 core 同一合成函数，不读盘）。本模块不再有
 //     "没传参就自己读盘"的默认值——没有来源即降级，绝不另读一版。
-//   - 规则要么给条数 + 指针（rulesHint），要么 ruleCount:null + 固定原因串——
-//     绝不静默省略，也绝不复制规则原文。会审回执放不下体积大的"此刻"快照时，
-//     同一构造只把 now 换成 null + 第二固定原因（receiptCapacityLaneRules）。
+//   - 规则三态：有规则=条数 + 指针（rulesHint）；合法的空（私有注册表没设，含
+//     缺席）=ruleCount:0 + 空指针句；读不出/不合法=ruleCount:null + 固定原因串——
+//     绝不静默省略，也绝不复制规则原文。会审回执放不下"此刻"快照时，同一构造
+//     只把 now 换成 null + 第二固定原因（receiptCapacityLaneRules）。
 //   - 出错只降级本字段：构造/渲染的任何失败都变成 {ruleCount:null, rulesReason,
 //     now:null} 或一行不可用行，绝不把已受理的派发或会审折成错误回执。
 //   - 只陈列，不是推荐：WAO 自己的固定措辞不出现"更便宜/建议/应该"（不变量 4/6）。
@@ -48,10 +49,14 @@ export { HOLIDAYS_NOTE };
 
 /** 规则指针句（208 批）：全文只在一处给全——预检的 lanes.ownerRules 或 wao lanes。 */
 export const RULES_HINT = "规则全文见 lead_preflight 的 lanes.ownerRules 或 wao lanes";
-/** 规则不可用的固定原因串（读不出、不合法、为空，或生成途中的任何失败）。 */
-export const RULES_UNAVAILABLE_REASON = "ownerRules 缺失、不合法、为空或读取失败";
+/** 规则不可用的固定原因串（读不出、不合法，或生成途中的任何失败；"没设规则"
+ *  不算不可用——合法的空给 ruleCount:0 + 空指针句）。 */
+export const RULES_UNAVAILABLE_REASON = "ownerRules 读不出或不合法";
 /** 规则不可用时的整行固定文案。 */
 export const RULES_UNAVAILABLE_LINE = `车道规则不可用：${RULES_UNAVAILABLE_REASON}`;
+/** 合法的空（私有注册表没设 ownerRules，含缺席）的指针句：说明还没设规则、
+ *  在哪里设——与"读不出"的不可用行分开，绝不用不可用行冒充"没设"。 */
+export const RULES_EMPTY_HINT = "还没有设 Owner 规则；要设就写进私有注册表（config/agents.json）顶层的 ownerRules";
 /** 会审回执容量的第二个固定原因串：整份回执放不下"此刻"高峰快照时，laneRules
  *  仍带规则条数 + 指针，只把体积大的 now 换成 null（帽不抬、不截断名单）。 */
 export const RULES_RECEIPT_CAPACITY_REASON = "回执容量不足，此刻高峰快照略去；细节见 lead_preflight 的 lanes.ownerRules 或 wao lanes";
@@ -111,12 +116,16 @@ export function buildLaneRules({ handle = null, lanesDoc = null, traitsResult = 
     const nowMs = nowMsFn();
     const projection = projectLaneProfiles({ handle, lanesDoc, traitsResult, nowMs });
     if (projection == null) return degraded();
-    // 规则条数：null（缺失/不合法）与空数组同样如实降级（不为空集造默认规则）。
-    const ruleCount = Array.isArray(projection.ownerRules) ? projection.ownerRules.length : 0;
     const now = { ...projection.now, peaks: projection.poolPeaks };
-    return ruleCount > 0
-      ? { ruleCount, rulesHint: RULES_HINT, now }
-      : { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now };
+    // 规则三态分开：有规则=条数+全文指针；合法的空（没设，含缺席）=ruleCount 0
+    // + 空指针句；读不出/不合法（null）=降级形。
+    if (Array.isArray(projection.ownerRules)) {
+      const ruleCount = projection.ownerRules.length;
+      return ruleCount > 0
+        ? { ruleCount, rulesHint: RULES_HINT, now }
+        : { ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now };
+    }
+    return { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now };
   } catch {
     // 时钟/读取/形状的任何意外都只降级本字段——已受理的派发/会审绝不变错误回执。
     return degraded();
@@ -148,6 +157,8 @@ export function renderLaneRulesLines(laneRules) {
     const lines = [];
     if (Number.isInteger(laneRules.ruleCount) && laneRules.ruleCount > 0) {
       lines.push(`Owner 规则 ${laneRules.ruleCount} 条；${RULES_HINT}`);
+    } else if (laneRules.ruleCount === 0) {
+      lines.push(`Owner 规则 0 条；${RULES_EMPTY_HINT}`);
     } else {
       lines.push(RULES_UNAVAILABLE_LINE);
     }

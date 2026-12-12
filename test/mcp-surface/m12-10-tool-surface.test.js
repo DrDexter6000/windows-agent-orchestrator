@@ -949,8 +949,16 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 新增 read_only_delivery_conflict（只读谱系父运行不能带 delivery）——输出 enum 在
 // stripped 载荷内，SHA 如实翻新；描述文本同时更新（叙述只读续接），desc/hostVisible
 // 冻结线按实测上抬（见各自常量旁注）。
+// 第 275 批（本批任务书授权重冻；个人设定搬进私有注册表）：laneRules 的固定
+// "不可用"原因串改写（"ownerRules 缺失、不合法、为空或读取失败"→"ownerRules
+// 读不出或不合法"——合法的空不再算不可用，空给 ruleCount:0 + 空指针句），它是
+// run_consult / run_dispatch 出参 laneRules.rulesReason 的枚举成员——outputSchema
+// 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动（wire 按实测收缩
+// 89268→89260，帽内；desc/hostVisible 冻结线未动）。
+// （历史值：ca090ae19d92e163fa36d1fb4952ae7c26be4901a6831208ecc1c1914b2e6bb7
+// 为第 265 批后的冻结值。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "ca090ae19d92e163fa36d1fb4952ae7c26be4901a6831208ecc1c1914b2e6bb7";
+  "8365dd6edfe2de5ff2468704c177e93beb37e861341e95f3590edb45d4fdd5bc";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

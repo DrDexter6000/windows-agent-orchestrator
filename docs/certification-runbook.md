@@ -8,7 +8,7 @@
 
 当前派发策略：
 - 真实编码/文件修改/命令执行优先派给经认证的车道——**本行只定规则、不定名单**：当前哪些车道属此列，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威），角色划分权威见 `docs/team-roles.md`（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
-- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工原则见 `docs/team-roles.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`）。
+- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工原则见 `docs/team-roles.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`；Owner 的个人设定——选车道规则 ownerRules、每条车道的成本档与暂停说明——在私有注册表，见 `docs/usage/lanes.md`）。
 - runtime/model 是否可进入 strict dispatch，以 `npm run reliability` 生成的 `runs/reliability-summary.json.workers` 为准（本行是**选择参考**；认证的门禁语义——MCP 默认 advisory、可选认证清单门禁，CLI `--require-certified`——见"认证与当前就绪"节，两回事不混写）。
 - 组合层认证的对象是车道（身份四元组 `{backend, model.id, providerID, providerKey}`），证明的是下文「能力轴分层骨架」所列组合层轴在该车道上走通；角色内容与对新角色的胜任不在认证面内，换角色不触发整套认证，角色适合与否由 Lead 判断（角色合同能否送达模型由组件层探针验证，见「组件层验证」第 3 条）。`reliability-summary.json` 的 `workers` 按车道指纹键（`lane:<16hex>`）聚合，同四元组的多条接线合成一条记录；没有身份事实的 legacy case 归入同一 agentId 最近一次声明的车道键，该 agentId 的 case 全都没有身份事实时才落 `seat:<agentId>` 键。
 
@@ -144,7 +144,7 @@ harness 升级、WAO 适配层改动或新 harness 入册时复核本表。盘�
 - 【硬】更新通道只读：应用内"检查更新"不得点击、`upgrade`/`update` 类子命令不得运行（kimi upgrade 无只读 check 模式，跑=真升级）；查询动作零副作用不确定时记"待操作员核实"，查询失败不构成修复更新服务的授权。
 - 【硬】端点/原语面复核 = **对照在册原语结论复核**（本表该行括注 + 已有证据指针），不设 OpenAPI 快照文件；出现追查任意接口漂移的真实需求时再评估入库快照，且届时快照也须绑定实际服务身份。真要扫 OpenAPI 时先扫全目录再深查相关端点与含义不明端点，无搜索能力的 worker 在任务书里种候选 URL。复核触发不因版本未动而豁免：服务换部署、实际行为与在册结论冲突同样触发。
 - 【参】测试证明力存疑时用变异自检（删掉实现里的对应赋值，测试必须变红）。
-- 【参】车道带 `dispatchHold`（`config/lanes.json`）的：复核结论出来后判断是否解除；解除只改这一个字段，读车道表的各个面与派发提示随之改变。
+- 【参】车道带 `dispatchHold`（私有注册表 `lanePolicy`）的：复核结论出来后判断是否解除；解除只改这一个字段，各读取面与派发提示随之改变。
 
 **未接线通道观察表**。下表的通道与在用通道同属一个产品，WAO 已退役对它们的接线。复核在用通道的更新说明时顺带对照"接回条件"，出现即报 Owner。本表不属闭集，不设原语行与守卫。
 
@@ -164,7 +164,7 @@ npm run smoke -- claude # 只测 claude
 npm run smoke -- --isolate  # 测 worktree 隔离
 
 # 跑认证（消耗真实 token；同一检出最多 4 实例并发，槽满直接退出）
-npm run reliability   # 整表跳过暂停（dispatchHold）车道：不跑、不计入本轮结论，台账旧 case 保留、汇总按现行规则重算；--agent 点名照跑
+npm run reliability   # 整表跳过暂停（私有注册表 lanePolicy 的 dispatchHold）车道：不跑、不计入本轮结论，台账旧 case 保留、汇总按现行规则重算；--agent 点名照跑
 npm run reliability -- --profile strict
 npm run reliability -- --profile delta   # delta 子集（新 lane 先行认证，见下节）
 

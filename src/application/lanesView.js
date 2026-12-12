@@ -19,10 +19,10 @@
 //     画像的读取与校验发生在句柄合成里（core），本模块不再读盘、不另做合成。
 
 // 车道事实的合成函数（core 同层唯一实现）：测试/嵌入缝直接传 {lanesDoc,
-// traitsResult} 时与句柄走同一条路（不读盘、不造第二套合并算法）。车道表原值的
-// 轴/暂停读取面也来自 core（找不到视图行时的兜底用同一份判据）。
+// traitsResult} 时与句柄走同一条路（不读盘、不造第二套合并算法）。找不到视图行
+// 时的兜底行只带车道表轴，暂停说明=null（原话住私有注册表，缝里没有注册表概念）。
 import { composeLaneView, EMPTY_LANE_TRAITS } from "../registry.js";
-import { laneAxes, validDispatchHold } from "../dispatchResolution.js";
+import { laneAxes } from "../dispatchResolution.js";
 import {
   buildScaleLine,
   laneFamilyLabelOfAxes,
@@ -91,6 +91,10 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     if ((resolvedLanesDoc?.issues ?? []).length > 3) pushIssue(`lanes.json 另有 ${resolvedLanesDoc.issues.length - 3} 项结构 issue`);
   }
   if (lanesUnreadable) pushIssue("lanes.json 不可读");
+  // 车道表里的残留个人设定（dispatchHold 原字段）——指路观察，不拦读取。
+  for (const obs of (Array.isArray(resolvedLanesDoc?.observations) ? resolvedLanesDoc.observations : [])) {
+    pushIssue(`lanes.json 观察：${obs}`);
+  }
 
   const laneIds = new Set(laneList.map((l) => l?.id).filter((id) => typeof id === "string"));
   // registry 侧无效条目（normalizeAgent 抛出 → inventory issue）≠ 未接线：
@@ -119,7 +123,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       traitsState: "absent",
       ratingsState: null,
       reviewReasons: [],
-      dispatchHold: validDispatchHold(lane.dispatchHold),
+      dispatchHold: null,
     };
     const declared = laneRow.axes;
     const agent = registryAgents?.[id] ?? null;
@@ -162,8 +166,8 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       // 决定 0074：kimiHome 车道就绪按 token 文件推导——就绪输入事实点名路径
       //（人读面与 --json 同源；未接线/无效/非 kimiHome 车道=null）。
       readyTokenFile: wiredForAxes ? (readyMap.get(id)?.requiresTokenFile ?? null) : null,
-      // TD-283：车道表自带的 Owner 暂停派发说明（车道表事实，与接线状态无关；
-      // 无该字段/形状不合法=null）。只告知不拦截。
+      // TD-283：私有注册表 lanePolicy 里的 Owner 暂停派发说明（与接线状态无关；
+      // 无该字段=null）。只告知不拦截。
       dispatchHold: laneRow.dispatchHold ?? null,
     });
   }
@@ -206,7 +210,9 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     // 0087：表头刻度行（一次）与七个维度的中文名（视图层从 laneProfile 取，
     // 中文名只有一个归宿）。
     traitsScale: traits.state === "ok" ? buildScaleLine(traits.scale) : null,
-    // 0097：顶层两键原样投影（文件不可读/不合法时 null/[]——不造默认值冒充）。
+    // 0097：顶层两键原样投影（costTierScale 来自画像文件；ownerRules 来自私有
+    // 注册表顶层，由句柄合成并进画像结果）。读不出/不合法时 null/[]——不造
+    // 默认值冒充。
     costTierScale: traits.state === "ok" ? traits.costTierScale ?? null : null,
     ownerRules: traits.state === "ok" ? traits.ownerRules ?? null : null,
     // 222 批：共用额度的固定说明（laneProfile SSOT 同一句；--json 顶层与 wao
@@ -220,7 +226,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       profile: "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手动评分的车道除外）；与车道表身份不一致即待复核",
       certification: "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
       readyState: "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-      dispatchHold: "暂停说明=车道表 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）",
+      dispatchHold: "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）",
     },
   };
 }

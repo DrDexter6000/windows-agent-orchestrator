@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ID_RE, RESOLVED_FROM, DISPATCH_ERROR_CODES,
-  loadLanesConfig, validateLanesStructure, resolveDispatchTarget,
+  loadLanesConfig, lanesDocFromRaw, validateLanesStructure, resolveDispatchTarget,
   laneDispatchHold, validDispatchHold, dispatchHoldAdvisoryLine, DISPATCH_HOLD_MAX_CHARS,
 } from "../../src/dispatchResolution.js";
 import { registryFromDoc, makeLaneFactsHandle, validateRegistryBlocks } from "../../src/registry.js";
@@ -244,43 +244,39 @@ test("W1 守卫：未知键/重复 lane id/别名双挂/wiringAgent 双引用/�
 
 // ── TD-283：dispatchHold（Owner 的车道暂停派发说明，只告知不拦截） ──────────
 
-test("TD-283 结构校验：dispatchHold 合法放行；空白/空串/超长/类型不对/控制字符 → 整文件拒", () => {
+test("275 结构校验：dispatchHold 出车道表——残留（任何形状）不拒整表，给指路观察；形状守卫移到 lanePolicy", () => {
   const v = (doc) => validateLanesStructure(doc);
   const base = { id: "t1", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, certification: { profile: "delta" }, aliases: {} };
   const base2 = { ...base, id: "t2", model: { id: "m2" } };
-  assert.deepEqual(
-    v({ schema: 2, lanes: [{ ...base, dispatchHold: "夹具：暂停说明" }, base2] }),
-    [],
-    "合法 dispatchHold 零 issue",
-  );
-  assert.deepEqual(
-    v({ schema: 2, lanes: [{ ...base, dispatchHold: "暂".repeat(DISPATCH_HOLD_MAX_CHARS) }, base2] }),
-    [],
-    "恰 200 字符（边界值）放行",
-  );
-  assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: "" }] }).length > 0, "空串拒");
-  assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: "   " }] }).length > 0, "纯空白拒（去空白后须非空）");
-  assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: "x".repeat(DISPATCH_HOLD_MAX_CHARS + 1) }] }).length > 0, "超 200 字符拒");
-  assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: 42 }] }).length > 0, "非字符串拒");
-  assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: "a\u0007b" }] }).length > 0, "控制字符拒");
-  for (const ch of ["\u0085", "\u009b", "\u2028", "\u2029"]) {
-    const code = `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-    assert.ok(v({ schema: 2, lanes: [{ ...base, dispatchHold: `a${ch}b` }] }).length > 0, `${code} 拒（C1 控制字符与行分隔符）`);
+  // 旧文件残留（合法形状与否都不再读）：车道表照常合法，零 issue。
+  assert.deepEqual(v({ schema: 2, lanes: [{ ...base, dispatchHold: "夹具：暂停说明" }, base2] }), [], "残留不拒整表");
+  for (const value of ["", "   ", "x".repeat(DISPATCH_HOLD_MAX_CHARS + 1), 42, "a\u0007b", "\u0085", "\u2028a"]) {
+    assert.deepEqual(v({ schema: 2, lanes: [{ ...base, dispatchHold: value }] }), [],
+      `残留值 ${JSON.stringify(value).slice(0, 20)} 不影响结构合法（不读值）`);
   }
+  // 指路观察经 lanesDocFromRaw 产出（loader 这一跳）。
+  const doc = lanesDocFromRaw(JSON.stringify({ schema: 2, lanes: [{ ...base, dispatchHold: "旧表残留" }] }), { path: "fixture/lanes.json" });
+  assert.equal(doc.ok, true, "残留文件照常可用");
+  assert.equal(doc.observations.length, 1, "恰一条观察");
+  assert.match(doc.observations[0], /lanePolicy\["t1"\]\.dispatchHold/);
+  assert.match(doc.observations[0], /还在车道表里/);
+  // 干净表零观察。
+  assert.deepEqual(lanesDocFromRaw(JSON.stringify({ schema: 2, lanes: [base] }), { path: "x" }).observations, []);
 });
 
 test("TD-283 helper 三态与夹具数据：带说明/无说明/无句柄视图；查表/文案共用面", () => {
-  // 夹具车道表（不读真实 config/lanes.json——解除暂停改表后这里不红，Owner
-  // 原话不抄第二份）：一条带 dispatchHold 的车道 + 一条无说明车道。
+  // 夹具车道表（不读真实 config/lanes.json——Owner 原话不抄第二份）：一条带
+  // 暂停说明的车道 + 一条无说明车道。275 批：原话住私有注册表 lanePolicy（经
+  // registryFromDoc 的 doc 携带；车道表条目不再有该字段）。
   const FIX = {
     ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
     lanes: [
-      { id: "held-lane", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, aliases: {}, dispatchHold: "夹具：暂停说明" },
+      { id: "held-lane", backend: "zcode", model: { id: "m" }, reasoning: { effort: "high" }, aliases: {} },
       { id: "plain-lane", backend: "zcode", model: { id: "m2" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   };
   // 暂停映射只从句柄取（车道信息唯一合成入口；不再接受原始车道表）。
-  const handle = registryFromDoc({}, FIX);
+  const handle = registryFromDoc({ lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } } }, FIX);
   assert.equal(laneDispatchHold(handle, "held-lane"), "夹具：暂停说明", "带说明车道 → 原文");
   assert.equal(laneDispatchHold(handle, "plain-lane"), null, "无说明车道 → null");
   assert.equal(laneDispatchHold({}, "held-lane"), null, "无句柄视图（瘦对象）→ null");

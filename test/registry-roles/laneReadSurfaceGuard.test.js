@@ -49,8 +49,8 @@ const ALLOWED = Object.freeze([
   // ── 句柄合成模块（车道信息唯一入口 / 全仓执行链唯一的读盘点）──
   {
     path: "src/registry.js",
-    counts: { laneReadDisk: 6, handleRead: 10 },
-    reason: "注册表句柄合成 + 本次请求车道表的唯一读取面（readRegistry/readRegistryAttempt/requestLanesDoc/lanesDocForCall/画像读取）",
+    counts: { laneReadDisk: 7, handleRead: 10 },
+    reason: "注册表句柄合成 + 本次请求车道表的唯一读取面（readRegistry/readRegistryAttempt/requestLanesDoc/lanesDocForCall/画像读取/降级句柄的缺省表）；275 批：readRegistryAttempt 对缺省车道表现读一次（laneReadDisk +1）",
   },
   // ── 车道表读取与结构校验的唯一实现（core 同层）──
   {
@@ -123,8 +123,8 @@ const ALLOWED = Object.freeze([
   },
   {
     path: "src/mcp/tools/lead_preflight.js",
-    counts: { handleRead: 2 },
-    reason: "MCP lead_preflight 处理器：入口合成一次句柄（第 264 批只读面）",
+    counts: { handleRead: 4 },
+    reason: "MCP lead_preflight 处理器：入口用一次读取合成结果（275 批：readRegistryAttempt 整结果对象传聚合器，聚合器不补读；叶层缺省 readRegistry）",
   },
   {
     path: "src/smoke.js",
@@ -403,15 +403,15 @@ test("有牙：允许文件里新增一处同类读法必红（按文件+出现�
 
 // ===== 行为钉：名册与车道画像的暂停说明来自同一份暂停映射 =====
 
-test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源（同一次逐行取值派生）", async () => {
+test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源（同一次逐行取值派生；275 批原话在 lanePolicy）", async () => {
   const lanesDoc = {
     ok: true, sha256: "ab".repeat(32), issues: [],
     lanes: [
-      { id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, dispatchHold: "夹具：暂停说明" },
+      { id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {} },
       { id: "plain-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {} },
       // 车道 id 叫 constructor：暂停映射是 Map（或自有属性对象）——不能取到
       // 原型链上的函数。
-      { id: "constructor", backend: "claude-code", model: { id: "fixture-m3" }, reasoning: {}, dispatchHold: "夹具：constructor 名" },
+      { id: "constructor", backend: "claude-code", model: { id: "fixture-m3" }, reasoning: {} },
     ],
   };
   const traitsResult = {
@@ -421,7 +421,13 @@ test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源�
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   const handle = registryFromDoc(
-    { laneOverrides: { "held-lane": { cwd: "." }, "plain-lane": { cwd: "." }, constructor: { cwd: "." } } },
+    {
+      laneOverrides: { "held-lane": { cwd: "." }, "plain-lane": { cwd: "." }, constructor: { cwd: "." } },
+      lanePolicy: {
+        "held-lane": { dispatchHold: "夹具：暂停说明" },
+        "constructor": { dispatchHold: "夹具：constructor 名" },
+      },
+    },
     lanesDoc,
     { laneTraits: traitsResult },
   );
@@ -445,28 +451,31 @@ test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源�
   assert.equal(laneDispatchHold(lanesDoc, "held-lane"), null, "原始车道表不再被接受（一处事实一个取法）");
 });
 
-test("车道事实句柄：车道表坏/缺失时画像与暂停仍可用（只按车道表合成，不抛）", () => {
+test("车道事实句柄：车道表坏/缺失时画像与个人设定仍可用（只按车道表+私有层设定合成，不抛）", () => {
   const traitsResult = {
     state: "ok", path: null, sha256: "ef".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明", ownerRules: ["夹具规则"],
+    costTierScale: "成本档说明", ownerRules: [],
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
+  // 275 批：ownerRules/lanePolicy 是私有层个人设定——降级句柄经 personal 注入
+  //（生产路径按 registryPath 宽松现读，此处直接注入同形状）。
+  const personal = { ownerRules: ["夹具规则"], lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] };
   const bad = { ok: false, sha256: "ff".repeat(32), issues: ["夹具：结构坏"], lanes: [] };
   const missing = { ok: true, sha256: null, issues: [], lanes: [] };
   for (const doc of [bad, missing]) {
-    const handle = makeLaneFactsHandle(doc, { laneTraits: traitsResult });
+    const handle = makeLaneFactsHandle(doc, { laneTraits: traitsResult, personal });
     assert.equal(handle.laneProfiles().state, "ok", "画像结果仍在（车道表坏不连累画像）");
-    assert.equal(handle.laneProfiles().ownerRules[0], "夹具规则");
+    assert.equal(handle.laneProfiles().ownerRules[0], "夹具规则", "ownerRules 从私有层取");
     assert.deepEqual(handle.dispatchHolds(), {}, "表不可用 → 空暂停映射（不猜）");
     assert.doesNotThrow(() => handle.laneView());
     assert.doesNotThrow(() => handle.laneWiring("kimi"));
   }
   const usable = {
     ok: true, sha256: "aa".repeat(32), issues: [],
-    lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "m" }, reasoning: {}, dispatchHold: "夹具：暂停说明" }],
+    lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "m" }, reasoning: {} }],
   };
-  const handle = makeLaneFactsHandle(usable, { laneTraits: traitsResult });
+  const handle = makeLaneFactsHandle(usable, { laneTraits: traitsResult, personal });
   assert.equal(handle.dispatchHolds()["held-lane"], "夹具：暂停说明");
   assert.equal(handle.laneById("held-lane").dispatchHold, "夹具：暂停说明");
   assert.deepEqual(handle.laneWiring("held-lane"), {
@@ -474,28 +483,35 @@ test("车道事实句柄：车道表坏/缺失时画像与暂停仍可用（只�
   }, "未启用车道也按车道 wiring 合成（同一合成器）");
 });
 
-test("降级路径：注册表合成失败时退回车道事实句柄（带画像）——规则摘要/事实行不因注册表坏而降级", () => {
+test("降级路径：注册表合成失败时退回车道事实句柄（带画像与私有层设定）——规则摘要/事实行不因注册表坏而降级", () => {
   const lanesDoc = {
     ok: true, sha256: "aa".repeat(32), issues: [],
-    lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "m" }, reasoning: {}, dispatchHold: "夹具：暂停说明" }],
+    lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "m" }, reasoning: {} }],
   };
   const traitsResult = {
     state: "ok", path: null, sha256: "bb".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明", ownerRules: ["夹具规则一", "夹具规则二"],
+    costTierScale: "成本档说明", ownerRules: [],
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   // run_dispatch / consultService 的降级分支用的就是这种句柄（不是裸 {lanesDoc}）：
-  // 画像随句柄一起在场，规则摘要给出条数而非降级形。
-  const fallback = makeLaneFactsHandle(lanesDoc, { laneTraits: traitsResult });
+  // 画像与私有层个人设定（ownerRules/lanePolicy，275 批经 personal 注入；生产
+  // 路径按 registryPath 宽松现读）随句柄一起在场，规则摘要给出条数而非降级形。
+  const fallback = makeLaneFactsHandle(lanesDoc, {
+    laneTraits: traitsResult,
+    personal: { ownerRules: ["夹具规则一", "夹具规则二"], lanePolicy: {}, issues: [], infos: [] },
+  });
   const laneRules = buildLaneRules({ handle: fallback });
-  assert.equal(laneRules.ruleCount, 2, "规则条数按画像给（不是 ruleCount:null 降级）");
+  assert.equal(laneRules.ruleCount, 2, "规则条数按私有层给（不是 ruleCount:null 降级）");
   assert.ok(typeof laneRules.rulesHint === "string", "指针句在场");
   assert.ok(laneRules.now != null, "此刻快照在场");
   // 车道表本身坏 → 规则投影不可得 → 仍降级（不造默认值）。
   const badLanes = { ok: false, sha256: "cc".repeat(32), issues: ["夹具：结构坏"], lanes: [] };
-  const badRules = buildLaneRules({ handle: makeLaneFactsHandle(badLanes, { laneTraits: traitsResult }) });
-  assert.deepEqual(badRules, { ruleCount: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null },
+  const badRules = buildLaneRules({ handle: makeLaneFactsHandle(badLanes, {
+    laneTraits: traitsResult,
+    personal: { ownerRules: ["夹具规则一", "夹具规则二"], lanePolicy: {}, issues: [], infos: [] },
+  }) });
+  assert.deepEqual(badRules, { ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null },
     "车道表不可用 → 整字段降级（与旧版一致）");
 });
 test("继承属性名：无说明的 constructor 车道在严格与容错名册里都投影 dispatchHold:null（JSON 不丢字段）", async () => {
@@ -522,26 +538,19 @@ test("继承属性名：无说明的 constructor 车道在严格与容错名册�
     }
   }
 });
-test("暂停原话只校验一次：建句柄 + 取暂停映射 + 取车道视图，每条车道的字段各读一次", () => {
-  // 计数 getter 夹具：任何一次 dispatchHold 字段读取都会让计数 +1。
-  const makeCountedLane = (lane, text, counter) => {
-    Object.defineProperty(lane, "dispatchHold", {
-      enumerable: true,
-      configurable: true,
-      get() { counter.reads += 1; return text; },
-    });
-    return lane;
-  };
+test("暂停原话只校验一次：建句柄 + 取暂停映射 + 取车道视图，每条车道的原话各校验一次（275 批：来源=lanePolicy）", () => {
+  // 计数 getter 夹具：任何一次 lanePolicy 条目读取都会让计数 +1。
   const counter = { reads: 0 };
-  const heldLane = makeCountedLane(
-    { id: "held", backend: "claude-code", model: { id: "m1" }, reasoning: {} },
-    "夹具：暂停说明",
-    counter,
-  );
+  const lanePolicy = {
+    held: { get dispatchHold() { counter.reads += 1; return "夹具：暂停说明"; } },
+  };
   const plainLane = { id: "plain", backend: "claude-code", model: { id: "m2" }, reasoning: {} };
-  const lanesDoc = { ok: true, sha256: "ab".repeat(32), issues: [], lanes: [heldLane, plainLane] };
+  const lanesDoc = { ok: true, sha256: "ab".repeat(32), issues: [], lanes: [
+    { id: "held", backend: "claude-code", model: { id: "m1" }, reasoning: {} },
+    plainLane,
+  ] };
   // 建句柄：挂接时逐行取值一次。
-  const handle = registryFromDoc({ laneOverrides: { held: { cwd: "." }, plain: { cwd: "." } } }, lanesDoc);
+  const handle = registryFromDoc({ lanePolicy, laneOverrides: { held: { cwd: "." }, plain: { cwd: "." } } }, lanesDoc);
   assert.equal(counter.reads, 1, "建句柄：带暂停说明的车道只校验一次");
   // 取暂停映射与取车道视图都消费同一份逐行结果，不重读字段。
   const holds = handle.dispatchHolds();
@@ -549,29 +558,27 @@ test("暂停原话只校验一次：建句柄 + 取暂停映射 + 取车道视�
   assert.equal(counter.reads, 1, "取映射/取视图不重复读字段");
   assert.equal(holds.held, "夹具：暂停说明");
   assert.equal(view.rows.find((row) => row.id === "held").dispatchHold, "夹具：暂停说明");
-  assert.equal(plainLane.dispatchHold, undefined, "无说明车道不产生额外读取（字段本来就不在）");
 
-  // 重复 id：两条车道各读一次；视图两行各保留自己的原话，id 级映射按后出现者归并。
-  const dupCounter = { reads: 0 };
-  const dupA = makeCountedLane(
-    { id: "dup", backend: "claude-code", model: { id: "a" }, reasoning: {} },
-    "夹具：重复甲",
-    dupCounter,
+  // 坏形状（纯空白）fail-to-null：同一次逐行取值里校验，不产生第二份读法。
+  const badCounter = { reads: 0 };
+  const badHandle = registryFromDoc(
+    { lanePolicy: { bad: { get dispatchHold() { badCounter.reads += 1; return "  "; } } } },
+    { ok: true, sha256: "cd".repeat(32), issues: [], lanes: [{ id: "bad", backend: "claude-code", model: { id: "m3" }, reasoning: {} }] },
   );
-  const dupB = makeCountedLane(
-    { id: "dup", backend: "claude-code", model: { id: "b" }, reasoning: {} },
-    "夹具：重复乙",
-    dupCounter,
-  );
+  assert.equal(badHandle.dispatchHolds().bad, undefined, "坏形状不进 id 级映射");
+  assert.equal(badHandle.laneById("bad").dispatchHold, null, "坏形状 → null");
+  assert.equal(badCounter.reads, 1, "坏形状也只校验一次");
+
+  // 重复 id：两行同取该 id 的 lanePolicy 原话（按 id 一份，275 批语义）。
   const dupHandle = registryFromDoc(
-    { laneOverrides: { dup: { cwd: "." } } },
-    { ok: true, sha256: "cd".repeat(32), issues: [], lanes: [dupA, dupB] },
+    { lanePolicy: { dup: { dispatchHold: "夹具：重复甲" } } },
+    { ok: true, sha256: "dd".repeat(32), issues: [], lanes: [
+      { id: "dup", backend: "claude-code", model: { id: "a" }, reasoning: {} },
+      { id: "dup", backend: "claude-code", model: { id: "b" }, reasoning: {} },
+    ] },
   );
   const dupView = dupHandle.laneView();
-  assert.equal(dupCounter.reads, 2, "两条同 id 车道各只校验一次");
-  assert.deepEqual(dupView.rows.map((row) => row.dispatchHold), ["夹具：重复甲", "夹具：重复乙"],
-    "重复 id：两行各自保留自己的原话");
-  assert.deepEqual(dupHandle.dispatchHolds(), { dup: "夹具：重复乙" },
-    "id 级暂停映射按后出现者归并（旧读取面语义）");
-  assert.equal(dupCounter.reads, 2, "取视图/映射不再回读字段");
+  assert.deepEqual(dupView.rows.map((row) => row.dispatchHold), ["夹具：重复甲", "夹具：重复甲"],
+    "重复 id：两行同取该 id 的 lanePolicy 原话");
+  assert.deepEqual(dupHandle.dispatchHolds(), { dup: "夹具：重复甲" });
 });

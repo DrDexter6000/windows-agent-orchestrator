@@ -1,8 +1,9 @@
 // test/run-lifecycle/doctorPanelHold.test.js
 //
-// 决定 0090：wao doctor 的 panel_readiness 不把车道表里暂停派发（dispatchHold）的
-// 车道算作会审候选，并在提示里带上 Owner 的暂停说明；调用给了非默认 --registry
-// 时车道表停用（防跨绑，与 run / registry list 同一规则），提示里没有暂停说明。
+// 决定 0090：wao doctor 的 panel_readiness 不把暂停派发（私有注册表 lanePolicy 的
+// dispatchHold，275 批）的车道算作会审候选，并在提示里带上 Owner 的暂停说明；
+// 调用给了非默认 --registry 时同样按该注册表的 lanePolicy 出暂停说明（第 160 批：
+// 配对判定已删除）。
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,9 +14,11 @@ import { waoDoctorCommand } from "../../src/commands/doctor.js";
 
 const HOLD = "调试中，暂勿派发";
 
-function makeRoot() {
+function makeRoot({ withHold = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "wao-doctor-panel-hold-"));
+  // 275 批：暂停说明原话住私有注册表 lanePolicy（夹具注册表带它）。
   writeFileSync(join(root, "agents.json"), JSON.stringify({
+    ...(withHold ? { lanePolicy: { la: { dispatchHold: HOLD } } } : {}),
     agents: {
       la: { backend: "codex", cwd: root, model: { id: "gpt-x" } },
       lb: { backend: "claude-code", cwd: root, model: { id: "claude-x" } },
@@ -28,7 +31,7 @@ const lanesDoc = {
   ok: true,
   sha256: "f".repeat(64),
   issues: [],
-  lanes: [{ id: "la", backend: "codex", model: { id: "gpt-x" }, reasoning: { effort: null }, dispatchHold: HOLD, aliases: {} }],
+  lanes: [{ id: "la", backend: "codex", model: { id: "gpt-x" }, reasoning: { effort: null }, aliases: {} }],
 };
 
 async function doctorPanel(root, args) {
@@ -59,7 +62,7 @@ test("决定 0090: doctor panel_readiness 把暂停派发的车道单列、不�
   try {
     const panel = await doctorPanel(root, []);
     assert.ok(panel, "暂停一条后最多剩一个候选 → panel_readiness 必须打印");
-    assert.match(panel.detail, new RegExp(`暂停派发（车道表 dispatchHold，不计入候选）：la（${HOLD}）`));
+    assert.match(panel.detail, new RegExp(`暂停派发（私有注册表 lanePolicy 的 dispatchHold，不计入候选）：la（${HOLD}）`));
     assert.doesNotMatch(panel.detail, /可用（[^）]*\bla\b/, "暂停的车道不进可用候选清单");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -74,6 +77,7 @@ test("决定 0090: 会审本可配（两名跨族系候选）时，doctor 仍打
   for (const n of names) process.env[n] = "dummy";
   try {
     writeFileSync(join(root, "agents.json"), JSON.stringify({
+      lanePolicy: { la: { dispatchHold: HOLD } },
       agents: {
         la: { backend: "codex", cwd: root, model: { id: "gpt-x" } },
         lg: { backend: "deepseek-acp", credentialEnv: names[0], model: { id: "deepseek-v4-pro", providerID: "deepseek-official" }, cwd: root },
@@ -83,18 +87,20 @@ test("决定 0090: 会审本可配（两名跨族系候选）时，doctor 仍打
     const panel = await doctorPanel(root, []);
     assert.ok(panel, "有暂停说明 → 即使会审可配也打印 panel_readiness");
     assert.match(panel.detail, /会审探测候选 ≥2 且来自不同族系（lg、lk）/);
-    assert.match(panel.detail, new RegExp(`暂停派发（车道表 dispatchHold，不计入候选）：la（${HOLD}）`));
+    assert.match(panel.detail, new RegExp(`暂停派发（私有注册表 lanePolicy 的 dispatchHold，不计入候选）：la（${HOLD}）`));
   } finally {
     names.forEach((n, i) => { if (saved[i] === undefined) delete process.env[n]; else process.env[n] = saved[i]; });
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("决定 0090（第 160 批）：任何 --registry 都按同一份车道表出暂停说明", async () => {
-  const root = makeRoot();
+test("决定 0090（第 160 批）：任何 --registry 都按该注册表的 lanePolicy 出暂停说明", async () => {
+  const root = makeRoot({ withHold: false });
   const other = mkdtempSync(join(tmpdir(), "wao-doctor-panel-hold-other-"));
   try {
+    // 275 批：暂停说明随注册表走——另一份注册表自带 lanePolicy。
     writeFileSync(join(other, "agents.json"), JSON.stringify({
+      lanePolicy: { la: { dispatchHold: HOLD } },
       laneOverrides: { la: { cwd: other } },
       agents: { lb: { backend: "claude-code", cwd: other, model: { id: "claude-x" } } },
     }), "utf8");

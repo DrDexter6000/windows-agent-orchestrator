@@ -886,7 +886,8 @@ export async function runOnboarding({
   let laneHandle = null;
   const holdsOfRequest = () => dispatchHolds ?? laneHandle?.dispatchHolds() ?? {};
   // 合成失败时的兜底只在这里发生一次（之后 laneHandle 不再替换为空私有层句柄）。
-  const fallbackLaneFacts = () => makeLaneFactsHandle(lanesDoc ?? null);
+  // registryPath 让兜底句柄也带上私有层个人设定（ownerRules/lanePolicy）。
+  const fallbackLaneFacts = () => makeLaneFactsHandle(lanesDoc ?? null, { registryPath: targetRegistryPath });
   // 本机值探测统一用「真实文件」语义（同名目录不算）。
   const isFileFn = isFileProbe(_fs);
   // 承重变量的 User 作用域预读（异步）：与矩阵、选中后的探测共用同一份。

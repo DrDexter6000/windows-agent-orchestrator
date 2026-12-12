@@ -23,6 +23,7 @@ import { validateTraitEntry } from "../../src/application/laneProfile.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import {
   readLaneTraits,
+  makeLaneFactsHandle,
 } from "../../src/registry.js";
 import {
   ratingsState,
@@ -407,22 +408,26 @@ test("projectLaneProfiles：每行带暂停说明、上下文窗口与能否看�
     },
     invalidIds: [], issues: [],
   };
-  const proj = projectLaneProfiles({
-    lanesDoc: laneDoc([{ ...LANE_A, dispatchHold: "调试中，暂勿派发" }, { ...LANE_B, dispatchHold: "坏\u0007值" }]),
-    traitsResult,
+  // 暂停原话住私有注册表 lanePolicy——经句柄进投影（personal 形状与
+  // personalFromDoc 产物同形：条目只带合法值；坏形状在提取处剥掉，钉在
+  // laneTraits 的私有层用例里）。
+  const handle = makeLaneFactsHandle(laneDoc([LANE_A, LANE_B]), {
+    laneTraits: traitsResult,
+    personal: { ownerRules: [], lanePolicy: { la: { dispatchHold: "调试中，暂勿派发" } }, issues: [], infos: [] },
   });
+  const proj = projectLaneProfiles({ handle });
   const [a, b] = proj.rows;
   assert.equal(a.dispatchHold, "调试中，暂勿派发", "暂停说明原话照录");
   assert.equal(a.contextWindowTokens, 262144);
   assert.equal(a.imageInput, false);
   assert.equal(a.videoInput, true, "videoInput 紧挨 imageInput 投影（0089：原生理解视频与先抽帧是两回事）");
-  assert.equal(b.dispatchHold, null, "形状不合法的暂停说明投影为 null（与车道表读取面同一校验）");
+  assert.equal(b.dispatchHold, null, "没说明的车道投影为 null");
   assert.equal(b.contextWindowTokens, 1000000);
   assert.equal(b.imageInput, true);
   assert.equal(b.videoInput, false);
 
   const noHold = projectLaneProfiles({ lanesDoc: laneDoc([LANE_A]), traitsResult });
-  assert.equal(noHold.rows[0].dispatchHold, null, "没写暂停说明 → null");
+  assert.equal(noHold.rows[0].dispatchHold, null, "缝里没有注册表概念 → null（不显示成有暂停）");
 });
 
 // 153 批：额度池名随行投影——给了原样带出，没给 null（不造默认值）。
@@ -705,32 +710,25 @@ import {
   validCostTier,
 } from "../../src/application/laneProfile.js";
 
-test("0097 costTier 校验：0.5/1/5/null 合法；0/0.25/5.5/字符串/NaN 只降级该格为 null + 一条观察，车道照常", () => {
-  const withCostTier = (val) => {
+test("275 costTier 出画像：条目里的残留只给指路观察（车道照常合法），costTier 归属 lanePolicy；validCostTier 纯函数照旧", () => {
+  // 残留 costTier：画像条目不再读它——合法与否都只给一条说清去处的观察，车道
+  // 照常归一（costTier 键从归一条目消失，归属私有注册表 lanePolicy）。
+  for (const val of [0.5, 1, 2.5, 5, null, 0, 0.25, 5.5, "1", NaN]) {
     const e = validEntry({ costTier: val });
     e.ratings = entryWithRating().ratings;
     e.ratedAgainst = entryWithRating().ratedAgainst;
-    return e;
-  };
-  for (const okVal of [0.5, 1, 2.5, 5, null]) {
-    const r = validateTraitEntry("x", withCostTier(okVal));
-    assert.equal(r.ok, true, `costTier=${okVal} 车道必须合法`);
-    assert.equal(r.entry.costTier, okVal, `costTier=${okVal} 原样保留`);
-    assert.deepEqual(r.observations, [], `costTier=${okVal} 零观察`);
+    const r = validateTraitEntry("sol", e);
+    assert.equal(r.ok, true, `costTier=${val} 残留不许让整条车道 invalid`);
+    assert.equal("costTier" in r.entry, false, `costTier=${val} 归一条目不再携带该键`);
+    assert.equal(r.observations.length, 1, `costTier=${val} 恰一条观察`);
+    assert.match(r.observations[0], /costTier 还在画像文件里/);
+    assert.match(r.observations[0], /lanePolicy\["sol"\]\.costTier/);
   }
-  for (const badVal of [0, 0.25, 5.5, "1", NaN]) {
-    const r = validateTraitEntry("x", withCostTier(badVal));
-    assert.equal(r.ok, true, `costTier=${badVal} 不许让整条车道 invalid`);
-    assert.equal(r.entry.costTier, null, `costTier=${badVal} 该格当 null`);
-    assert.ok(r.traits === undefined && r.entry != null, "车道照常归一");
-    assert.equal(r.observations.length, 1, `costTier=${badVal} 恰一条观察`);
-    assert.match(r.observations[0], /costTier 不合法/);
-  }
-  // 缺省 costTier：null、零观察（旧形状兼容——整节 lanes 不消失）。
+  // 缺省 costTier：零观察（新文件形状——本就没有这个键）。
   const plain = validateTraitEntry("x", entryWithRating());
-  assert.equal(plain.entry.costTier, null);
+  assert.equal("costTier" in plain.entry, false);
   assert.deepEqual(plain.observations, []);
-  // validCostTier 纯函数直测。
+  // validCostTier 纯函数直测（lanePolicy 的校验与投影共用，SSOT 不变）。
   assert.equal(validCostTier(0.5), true);
   assert.equal(validCostTier(1), true);
   assert.equal(validCostTier(5), true);
@@ -780,7 +778,7 @@ test("0097 score 校验：measured 带合法 score 通过；形状坏/非 measur
   assert.equal(validateTraitEntry("x", writingPlain).ok, true, "同一格不带 score 照常合法");
 });
 
-test("0097 ownerRules/costTierScale 顶层校验：缺省/合法/坏值；159 批起按总字数预算把关", () => {
+test("275 顶层 ownerRules 出画像：公开文件里的残留只给指路观察，ownerRules 恒为合法的空；costTierScale 校验照旧", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-0097-top-"));
   try {
     const p = join(dir, "t.json");
@@ -789,57 +787,21 @@ test("0097 ownerRules/costTierScale 顶层校验：缺省/合法/坏值；159 �
     write({});
     let r = readLaneTraits(p);
     assert.equal(r.state, "ok");
-    assert.deepEqual(r.ownerRules, []);
+    assert.deepEqual(r.ownerRules, [], "ownerRules 不再来自画像文件——恒为合法的空（私有层的值由句柄合成并进来）");
     assert.equal(r.costTierScale, null);
     assert.equal(r.observations.length, 1, "缺 costTierScale 记一条观察");
     assert.match(r.observations[0], /costTierScale 缺失或不合法/);
-    // 合法。
-    write({
-      costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜",
-      ownerRules: ["规则一", "规则二"],
-    });
-    r = readLaneTraits(p);
-    assert.deepEqual(r.ownerRules, ["规则一", "规则二"]);
-    assert.equal(r.costTierScale, "成本档：Owner 给的相对档位，0.5–5，数越小越便宜");
-    assert.deepEqual(r.observations, [], "合法时零观察");
-    // 159 批：预算语义——单条不再钉 120：单条 121 字合法；合计恰好压线（1000）
-    // 也合法。夹具规则自造，不钉仓库规则原文。
-    write({ costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜", ownerRules: ["字".repeat(121)] });
-    r = readLaneTraits(p);
-    assert.equal(r.state, "ok");
-    assert.deepEqual(r.ownerRules, ["字".repeat(121)], "单条超 120、合计不超总预算 → 合法");
-    assert.deepEqual(r.observations, []);
-    write({
-      costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜",
-      ownerRules: ["字".repeat(OWNER_RULES_TOTAL_MAX_CHARS - 1), "一"],
-    });
-    r = readLaneTraits(p);
-    assert.deepEqual(r.ownerRules, ["字".repeat(OWNER_RULES_TOTAL_MAX_CHARS - 1), "一"],
-      "合计恰好 = 总预算 → 合法");
-    assert.deepEqual(r.observations, []);
-    // 坏 ownerRules（条数超上限/空串/超长/控制字符/非数组/合计超总预算）→ null
-    // + 一条观察，traits 照常。
-    const badRules = [
-      42,
-      Array.from({ length: OWNER_RULES_CAP + 1 }, (_, i) => `r${i}`),
-      [""],
-      ["x".repeat(OWNER_RULE_MAX_CHARS + 1)],
-      ["a\u0007b"],
-      // 非字符串元素：先判形状再求和，降级而不是抛错。
-      [null],
-      // 159 批：每条都在单条上限内、无控制字符，但合计超过总预算 → 降级置 null。
-      Array.from({ length: 2 }, () => "x".repeat(OWNER_RULES_TOTAL_MAX_CHARS / 2 + 1)),
-    ];
-    // 带上合法的 costTierScale，观察里就只剩 ownerRules 这一条。
+    // 残留 ownerRules（用户没搬完的旧文件）：照常可用，只给指路观察——不读值，
+    // 也不因坏形状连累文件。
     const okScale = "成本档：Owner 给的相对档位，0.5–5，数越小越便宜";
-    for (const rules of badRules) {
+    for (const rules of [["规则一", "规则二"], 42, [""], ["a\u0007b"]]) {
       write({ costTierScale: okScale, ownerRules: rules });
       r = readLaneTraits(p);
-      assert.equal(r.state, "ok", `ownerRules=${JSON.stringify(rules).slice(0, 30)} 不连累文件`);
-      assert.equal(r.ownerRules, null, "坏 ownerRules 置 null");
-      assert.ok(r.traits.a, "车道照常");
+      assert.equal(r.state, "ok", `ownerRules=${JSON.stringify(rules).slice(0, 30)} 残留不连累文件`);
+      assert.deepEqual(r.ownerRules, [], "画像文件的 ownerRules 不再被读取");
       assert.equal(r.observations.length, 1, "恰一条观察");
-      assert.match(r.observations[0], /ownerRules 不合法/);
+      assert.match(r.observations[0], /顶层 ownerRules 还在画像文件里/);
+      assert.match(r.observations[0], /搬到私有注册表顶层 ownerRules/);
     }
     // 坏 costTierScale（非字符串/超长/控制字符）→ null + 观察。
     for (const bad of [42, "", "x".repeat(COST_TIER_SCALE_MAX_CHARS + 1), "a\u0007b"]) {
@@ -849,15 +811,14 @@ test("0097 ownerRules/costTierScale 顶层校验：缺省/合法/坏值；159 �
       assert.equal(r.observations.length, 1, "恰一条观察");
       assert.match(r.observations[0], /costTierScale 缺失或不合法/);
     }
-    // 车道级 costTier 降级观察进 observations（带车道前缀）。
+    // 车道级 costTier 残留：指路观察（带车道前缀），归一条目不再携带该键。
     const e = entryWithRating();
     e.costTier = 0;
-    write({});
     writeFileSync(p, JSON.stringify(validDoc({ a: e })), "utf8");
     r = readLaneTraits(p);
-    assert.ok(r.traits.a, "costTier 坏值车道照常存在");
-    assert.equal(r.traits.a.costTier, null);
-    assert.ok(r.observations.some((o) => o.startsWith("车道 a 画像：costTier 不合法")));
+    assert.ok(r.traits.a, "costTier 残留车道照常存在");
+    assert.equal("costTier" in r.traits.a, false);
+    assert.ok(r.observations.some((o) => o.startsWith("车道 a 画像：costTier 还在画像文件里")));
   } finally { cleanupDir(dir); }
 });
 
@@ -995,26 +956,25 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
   assert.equal(zeroResult.lanes.rows[0].caveatCount, 0, "0 也写");
 });
 
-// ── 0097 真实数据：config/lane-traits.json 本身 ─────────────────────────────
+// ── 0097/275 真实数据：config/lane-traits.json 本身 ─────────────────────────
 
-// 只钉形状，不钉 Owner 给的值：成本档与规则条文的家是画像文件，Owner 改值不该红这里。
-test("0097 真实数据：校验与投影零 issue 零观察；Owner 规则与每条车道的成本档在场", () => {
+// 只钉形状，不钉 Owner 给的值：画像文件不再携带个人设定（ownerRules/costTier 在
+// 私有注册表），Owner 改画像值不该红这里。
+test("275 真实数据：校验与投影零 issue 零观察；个人设定三字段不在公开画像文件", () => {
   const r = readLaneTraits();
   assert.equal(r.state, "ok", "真实画像文件必须可读且顶层合法");
   assert.deepEqual(r.issues, [], "零 issue");
-  assert.deepEqual(r.observations, [], "零降级观察");
-  assert.ok(Array.isArray(r.ownerRules) && r.ownerRules.length > 0, "Owner 规则在场");
-  assert.equal(typeof r.costTierScale, "string", "成本档说明在场");
+  assert.deepEqual(r.observations, [], "零降级观察（个人设定三字段不残留）");
+  assert.deepEqual(r.ownerRules, [], "ownerRules 不再来自画像文件（合法的空）");
+  assert.equal(typeof r.costTierScale, "string", "成本档刻度说明在场（它不是个人设定）");
   const lanesDoc = loadLanesConfig();
   for (const lane of lanesDoc.lanes) {
     const entry = r.traits[lane.id];
     assert.ok(entry, `${lane.id} 在画像里`);
-    assert.ok(validCostTier(entry.costTier), `${lane.id}.costTier 是 0.5–5 步长 0.5 的数或 null`);
   }
   const proj = projectLaneProfiles({ lanesDoc, traitsResult: r });
   assert.ok(proj != null, "真实投影非 null");
   assert.deepEqual(proj.notices, [], "真实投影零 notices");
-  assert.deepEqual(proj.ownerRules, r.ownerRules, "规则原样投影");
 });
 
 test("0097 真实数据：进了 score 的那组数字不再出现在同格 note（每格一条断言）", () => {

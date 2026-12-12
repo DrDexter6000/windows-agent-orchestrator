@@ -51,9 +51,10 @@ import { proveCallWorkspaceRoot } from "./shared.js";
 import { createRunSummaryCache } from "../../application/runSummaryCache.js";
 import { readServerBuildFacts } from "../../application/serverBuildFacts.js";
 import { CERTIFICATION_REASON_CODES } from "../../application/certificationReasons.js";
-// 本次请求的注册表句柄（一次 preflight 恰合成一次）：名册、认证明细、车道画像
-// 三条路径共用它——不再各读一遍注册表/车道表/画像。
-import { readRegistry } from "../../registry.js";
+// 本次请求的注册表读取结果（一次 preflight 恰合成一次）：名册、认证明细、车道
+// 画像三条路径共用它——不再各读一遍注册表/车道表/画像；读取失败也把**整个结果
+// 对象**传给聚合器（laneFacts 是带个人设定的降级句柄），聚合器不再自己补读。
+import { readRegistry, readRegistryAttempt } from "../../registry.js";
 
 // M12-6 FR-02: strict provider readiness truth projection. Enums derive from
 // the registryInventory.js SSOT (z.enum(CONFIGURATION_STATUSES) etc.), so the
@@ -109,10 +110,10 @@ export const AGENT_ENTRY = z.object({
   // credentialAvailability 在顶层已有，预检已有一条 observation 说明未做实时
   // 检查；服务给了非常规/残缺形状时才原样带（闭集校验照旧）。
   providerReadiness: PROVIDER_READINESS.optional(),
-  // TD-283: the lane's Owner pause note (dispatchHold in config/lanes.json),
-  // joined by lane id in the shared inventory service. null when the lane has
-  // no hold or the lane table is unavailable. Bounded to the lanes.json
-  // validation limit; advisory only — informs, never blocks.
+  // TD-283: the lane's Owner pause note (dispatchHold in the private registry's
+  // lanePolicy), joined by lane id in the shared inventory service. null when the
+  // lane has no hold or the lane table is unavailable. Bounded to the
+  // DISPATCH_HOLD_MAX_CHARS validation limit; advisory only — informs, never blocks.
   dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullable().default(null),
 });
 
@@ -567,19 +568,15 @@ export function registerLeadPreflight(ctx) {
       // 即便聚合器随后也失败，这一失败也如实上抛，不吞）。默认调用零额外读。
       // b158a 修复一：一次 preflight 恰读一次车道表（名册/认证证据/残留事实行共用）。
       const preflightLanesDoc = serverLanesDoc();
-      // 一次 preflight 恰合成一个注册表句柄：名册、认证明细与车道画像三条路径
-      // 共用它（车道信息的唯一合成入口）。读取失败时把**失败结果**原样往下传
-      // （replay 同一个错误，不重读文件）——普通与明细请求都只读一次。
+      // 一次 preflight 恰合成一个注册表读取结果：名册、认证明细与车道画像三条路径
+      // 共用它（车道信息的唯一合成入口）。整个结果对象原样往下传——读取失败时
+      // registry=null、laneFacts=带个人设定的降级句柄，服务/聚合器不再补读。
+      // readRegistryFn 是叶层读取缝（与 readRegistry 同形状）；缺省=真实 readRegistry
+      //（不能再包一层 readRegistryAttempt——那是结果对象的合成入口，不是叶层读取）。
       const readRegistryOfRequest = typeof readRegistryFn === "function" ? readRegistryFn : readRegistry;
-      let registryHandle = null;
-      let registryReadError = null;
-      try {
-        registryHandle = await readRegistryOfRequest(registryPath, preflightLanesDoc);
-      } catch (error) {
-        registryReadError = error;
-      }
+      const registryAttempt = await readRegistryAttempt(registryPath, preflightLanesDoc, {}, readRegistryOfRequest);
       // 失败重放：服务/证据读取面拿到的是同一次失败，不再打开文件。
-      const replayRegistryRead = async () => { throw registryReadError ?? new Error("registry read failed"); };
+      const replayRegistryRead = async () => { throw registryAttempt.error ?? new Error("registry read failed"); };
       let certEvidence = null;
       if (detail === "certificationEvidence") {
         try {
@@ -588,7 +585,7 @@ export function registerLeadPreflight(ctx) {
               registryPath,
               runDir,
               lanesMergeDoc: preflightLanesDoc,
-              ...(registryHandle ? { registry: registryHandle } : { readRegistryFn: replayRegistryRead }),
+              ...(registryAttempt.registry ? { registry: registryAttempt.registry } : { readRegistryFn: replayRegistryRead }),
             }),
           );
         } catch {
@@ -614,7 +611,7 @@ export function registerLeadPreflight(ctx) {
           lanesMergeDoc: preflightLanesDoc,
           // 已合成的句柄直接注入（默认服务复用它，不再读第二遍注册表）；句柄
           // 合成失败时重放同一次失败（服务不重开文件）。
-          ...(registryHandle ? { registry: registryHandle } : { readRegistryFn: replayRegistryRead }),
+          ...(registryAttempt.registry ? { registry: registryAttempt.registry } : { readRegistryFn: replayRegistryRead }),
         });
         // M12-25B: normalize through the SINGLE shared shape. Accepts the legacy
         // bare-array AND the partial {agents, issues, issuesTruncated} shapes;
@@ -646,8 +643,9 @@ export function registerLeadPreflight(ctx) {
           runDir,
           userEnvReader: resolveUserEnv,
           lanesMergeDoc: preflightLanesDoc,
-          // 同一份句柄往下传：名册与车道画像同一次合成（一次请求一个句柄）。
-          ...(registryHandle ? { registryHandle } : {}),
+          // 入口一次的读取结果整个往下传：名册取 registry、车道画像取 laneFacts
+          // （读取失败时 laneFacts 是带个人设定的降级句柄）——聚合器不再补读。
+          registryAttempt,
           getRegistryInventoryFn: inventoryResolver,
           // Server-build drift facts (the git subprocess lives in
           // serverBuildFacts.js; the aggregator only consumes the result).

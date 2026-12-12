@@ -23,6 +23,7 @@ import {
   buildLaneRules,
   renderLaneRulesLines,
   RULES_HINT,
+  RULES_EMPTY_HINT,
   HOLIDAYS_NOTE,
   RULES_UNAVAILABLE_REASON,
 } from "../../src/application/laneRules.js";
@@ -186,7 +187,7 @@ test("修正一：同池全部声明且一致 → 合并一行，并占第一个
 
 // ── 降级：ruleCount null + 固定原因 ─────────────────────────────────────────
 
-test("ownerRules 不合法（加载器置 null）→ ruleCount:null + 固定原因，now 照常", () => {
+test("ownerRules 不合法（私有层置 null）→ ruleCount:null + 固定原因，now 照常", () => {
   const degraded = build({ traitsResult: { ...TRAITS_OK, ownerRules: null } });
   assert.equal(degraded.ruleCount, null);
   assert.equal(degraded.rulesReason, RULES_UNAVAILABLE_REASON, "固定原因串");
@@ -194,11 +195,17 @@ test("ownerRules 不合法（加载器置 null）→ ruleCount:null + 固定原�
   assert.ok(degraded.now != null && degraded.now.peaks.length === 4, "规则降级不连累 now");
 });
 
-test("ownerRules 为空数组 → 同样 ruleCount:null + 原因（不为空集造默认）", () => {
-  const degraded = build({ traitsResult: { ...TRAITS_OK, ownerRules: [] } });
-  assert.equal(degraded.ruleCount, null);
-  assert.equal(degraded.rulesReason, RULES_UNAVAILABLE_REASON);
-  assert.ok(degraded.now != null);
+// 275 批：合法的空（没设规则，含缺席）与"读不出/不合法"分开——空给 ruleCount:0
+// + 空指针句，绝不用不可用行冒充"没设"。
+test("ownerRules 为空数组 → ruleCount:0 + 空指针句（还没有设；在哪里设），now 照常", () => {
+  const empty = build({ traitsResult: { ...TRAITS_OK, ownerRules: [] } });
+  assert.equal(empty.ruleCount, 0);
+  assert.equal(empty.rulesHint, RULES_EMPTY_HINT);
+  assert.equal(empty.rulesReason, undefined);
+  assert.ok(empty.now != null);
+  // 渲染：0 条也是一行指针（不是不可用行）。
+  const lines = renderLaneRulesLines(empty);
+  assert.equal(lines[0], `Owner 规则 0 条；${RULES_EMPTY_HINT}`);
 });
 
 test("画像不可读/车道表停用 → 整字段降级（ruleCount:null + 原因，now:null），不抛", () => {

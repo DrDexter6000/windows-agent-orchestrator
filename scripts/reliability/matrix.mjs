@@ -1,8 +1,9 @@
 // 决定 0086：OS 写沙箱能力声明（enforcesWriteSandbox）的读取 SSOT——矩阵构建
 // 按声明选 drill 词汇，共享代码不按运行时名分支。
 import { backendCapabilitySnapshot } from "../../src/backends/factory.js";
-// 第 219 批（TD-370）：车道表 dispatchHold（Owner 的暂停派发说明）的既有读法——
-// 整表默认跳过的过滤复用 src 的单一实现，不在这里重新解析车道表。
+// 第 219 批（TD-370）：dispatchHold（Owner 的暂停派发说明，住私有注册表
+// lanePolicy）的既有读法——整表默认跳过的过滤复用 src 的单一实现，不在这里重新
+// 解析车道表或注册表。
 import { dispatchHoldsByLane } from "../../src/dispatchResolution.js";
 
 // ADR-0025 §5 / 决定 0084 / 决定 0086：delta 认证子集的 drill 词汇 SSOT。
@@ -92,12 +93,13 @@ export function effectiveMatrixSource(registry) {
 }
 
 /**
- * 第 219 批（TD-370）：整表默认跳过挂着车道表 `dispatchHold`（Owner 暂停派发说明）
- * 的车道。显式 `--agent <lane>` 时**不过滤**——点名就是要测它，暂停不拦认证。
+ * 第 219 批（TD-370）：整表默认跳过挂着 `dispatchHold`（Owner 暂停派发说明，住
+ * 私有注册表 lanePolicy）的车道。显式 `--agent <lane>` 时**不过滤**——点名就是
+ * 要测它，暂停不拦认证。
  *
  * 读法复用 src/dispatchResolution.js 的 dispatchHoldsByLane（车道信息的唯一合成
- * 入口：只收注册表句柄的暂停映射，不在这里重新解析车道表）；返回的 skipped 只含
- * 车道名——dispatchHold 原话不进日志。
+ * 入口：只收注册表句柄的暂停映射，不在这里重新解析车道表或注册表）；返回的
+ * skipped 只含车道名——dispatchHold 原话不进日志。
  *
  * 跳过的车道必须整行移出矩阵（而不是留在行里再跳过执行）：runner 的
  * pruneStaleCases(priorCases, MATRIX) 把本轮矩阵行当"重跑范围"，留下的行会被当成

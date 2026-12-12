@@ -19,7 +19,7 @@
 // 消耗真实 API token。不进 npm test。用 `npm run reliability` 手动触发。
 //
 // 用法：
-//   npm run reliability                      # 全矩阵（默认跳过挂着车道表 dispatchHold 的车道）
+//   npm run reliability                      # 全矩阵（默认跳过挂着 dispatchHold 的车道）
 //   npm run reliability -- --agent coder     # 只跑指定 agent（增量合并，不覆盖其他 worker；显式点名时暂停不拦）
 //   npm run reliability -- --profile strict  # 额外跑 command/file scorecard drill
 //   npm run reliability -- --profile delta   # delta 子集（sentinel+scorecard+containmentEvidence，决定 0084；声明 OS 写沙箱的后端以 sandboxEnforcement 取代 containmentEvidence，决定 0086）
@@ -197,10 +197,11 @@ const FULL_MATRIX = buildCertificationMatrix({
   onlyAgent: ONLY_AGENT,
   profileOverride: PROFILE_OVERRIDE,
 });
-// 第 219 批（TD-370）：整表默认跳过挂着车道表 dispatchHold（Owner 暂停派发说明）的
-// 车道——暂停的车道通常不能跑，整表会红或白花钱。显式 --agent 点名时不过滤（点名
-// 就是要测它）。跳过只列车道名，dispatchHold 原话不出日志。跳过的行必须整行移出
-// MATRIX（pruneStaleCases 把它当"本轮重跑范围"；留在行里会裁掉该车道的旧记录）。
+// 第 219 批（TD-370）：整表默认跳过挂着 dispatchHold（Owner 暂停派发说明，住
+// 私有注册表 lanePolicy）的车道——暂停的车道通常不能跑，整表会红或白花钱。
+// 显式 --agent 点名时不过滤（点名就是要测它）。跳过只列车道名，dispatchHold 原话
+// 不出日志。跳过的行必须整行移出 MATRIX（pruneStaleCases 把它当"本轮重跑范围"；
+// 留在行里会裁掉该车道的旧记录）。
 const { matrix: MATRIX, skipped: SKIPPED_HELD_LANES } = skipDispatchHeldLanes(
   FULL_MATRIX,
   registry,

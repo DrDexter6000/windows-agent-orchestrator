@@ -11,9 +11,10 @@
 //     降级后行不带 peakNow 且 notices 记观察；
 //   - preflight 聚合器：lanes 行 peakNow 与顶层 now 同源透传；worker 上下文
 //     lanes 与 now 同 null；MCP 出参过 schema（peakNow 可选、now 可空）；
-//   - 真实 config/lane-traits.json：六条 Owner 规则都在 120 字内；四条车道的
-//     peak 合法；cost 文本不再携带时段与 UTC 换算；额度池（quotaPool，153 批）
-//     每条车道都在 1–40 字内、池内成员按声明序、cost 不再写"共用"。
+//   - 真实 config/lane-traits.json：四条车道的 peak 合法；cost 文本不再携带
+//     时段与 UTC 换算；额度池（quotaPool，153 批）每条车道都在 1–40 字内、池内
+//     成员按声明序、cost 不再写"共用"。（275 批：ownerRules 已出画像文件——
+//     搬去私有注册表，条数/总字数预算的形状守卫随字段搬家。）
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
 import { test } from "node:test";
@@ -35,8 +36,6 @@ import {
   PEAK_HOURS_CAP,
   BEIJING_OFFSET_MS,
   WEEKDAY_LABELS,
-  OWNER_RULES_CAP,
-  OWNER_RULES_TOTAL_MAX_CHARS,
 } from "../../src/application/laneProfile.js";
 import { readLaneTraits } from "../../src/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
@@ -419,16 +418,13 @@ test("152 MCP lead_preflight：peakNow 行与顶层 now 过整份出参 schema�
 // ── 真实数据：config/lane-traits.json 本身 ───────────────────────────────────
 
 // 只钉形状与口径，不钉 Owner 给的值。
-test("152 真实数据：Owner 规则在条数与总字数预算内；四条车道的 peak 合法；cost 无时段与 UTC 换算", () => {
+test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换算（275 批：ownerRules 已出画像文件）", () => {
   const r = readLaneTraits();
   assert.equal(r.state, "ok", "真实画像文件必须可读且顶层合法");
   assert.deepEqual(r.issues, [], "零 issue");
   assert.deepEqual(r.observations, [], "零降级观察");
-  // 条数与字数是 Owner 的值，只钉上限（决定 0135：至多 OWNER_RULES_CAP 条、合计不超总预算）。
-  assert.ok(Array.isArray(r.ownerRules) && r.ownerRules.length >= 1 && r.ownerRules.length <= OWNER_RULES_CAP,
-    "Owner 规则非空且不超条数上限");
-  const totalChars = r.ownerRules.reduce((sum, rule) => sum + rule.length, 0);
-  assert.ok(totalChars <= OWNER_RULES_TOTAL_MAX_CHARS, `规则合计 ${totalChars} 字，不超总预算`);
+  // 275 批：ownerRules 住私有注册表——画像文件不再携带（合法的空）。
+  assert.deepEqual(r.ownerRules, [], "画像文件不携带 ownerRules");
   const peakLanes = ["glm-flash", "glm-pro", "deepseek-flash", "deepseek-pro"];
   const lanesDoc = loadLanesConfig();
   for (const lane of lanesDoc.lanes) {

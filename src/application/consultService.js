@@ -805,6 +805,15 @@ export async function runConsult({
   if (!consultsDir || typeof consultsDir !== "string") {
     throw new Error("runConsult: consultsDir is required");
   }
+  // 入口一次的注册表读取结果是唯一一条车道信息通道，缺了就是内部契约错误
+  // （编程错误），绝不静默降级——静默降级会把"读不出"显示成"没有暂停/没有规则"。
+  if (registryAttempt === null || typeof registryAttempt !== "object"
+    || typeof registryAttempt.laneFacts !== "object" || registryAttempt.laneFacts === null) {
+    throw new Error(
+      "runConsult: registryAttempt is required — synthesize it once at the entry "
+      + "and pass the whole result down (internal contract)",
+    );
+  }
   if (!Number.isInteger(budgetMs) || budgetMs < budgetFloorMs || budgetMs > CONSULT_WAIT_MAX_MS) {
     throw new Error(`budgetMs must be an integer in [${budgetFloorMs}, ${CONSULT_WAIT_MAX_MS}], got: ${JSON.stringify(budgetMs)}`);
   }

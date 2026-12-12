@@ -36,7 +36,7 @@ const FAKE_RULES = {
   rulesHint: RULES_HINT,
   now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] },
 };
-const DEGRADED_RULES = { ruleCount: null, rulesReason: "ownerRules 缺失、不合法、为空或读取失败", now: null };
+const DEGRADED_RULES = { ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null };
 
 function makeGitRepo(dir) {
   execSync("git init", { cwd: dir, stdio: "pipe" });
@@ -57,7 +57,13 @@ function writeRegistry(dir, ids) {
     if (laneIds.has(id)) laneOverrides[id] = { cwd: dir };
     else agents[id] = { backend: "claude-code", cwd: dir };
   }
-  writeFileSync(registryPath, JSON.stringify({ laneOverrides, agents }), "utf8");
+  // 275 批：夹具注册表带一条 lanePolicy 暂停说明（顺序测试用它；其他用例不受影响
+  // ——目标车道相同）。
+  writeFileSync(registryPath, JSON.stringify({
+    lanePolicy: { "fixture-lane": { dispatchHold: "Owner 夹具暂停说明" } },
+    laneOverrides,
+    agents,
+  }), "utf8");
   return registryPath;
 }
 
@@ -142,10 +148,7 @@ test("156 修正一 CLI stderr：顺序与 consult run 一致——规则指针 
     const capture = { spawned: 0 };
     const cfg = baseConfig(dir, registryPath, {
       backendFor: () => fakeBackendFactory(capture),
-      loadLanesConfigFn: () => ({
-        ...LANES,
-        lanes: [{ ...LANES.lanes[0], dispatchHold: "Owner 夹具暂停说明" }],
-      }),
+      // 275 批：暂停原话在注册表 lanePolicy（writeRegistry 写它），车道表不再携带。
       laneFactsLineFn: () => "所选车道事实（只陈列，不是推荐）：fixture-lane · 夹具",
     });
     const { stderr } = await withCapturedConsole(async () => {
@@ -196,7 +199,7 @@ test("156 修正一 CLI stderr：取 laneRules 那一跳抛错 → 共享降级�
     });
     const degradedLines = stderr.filter((l) => l.includes("车道规则不可用"));
     assert.equal(degradedLines.length, 1, "恰一行不可用行（共享降级形，不在出口拼装）");
-    assert.ok(degradedLines[0].includes("ownerRules 缺失、不合法、为空或读取失败"), "同一固定原因串");
+    assert.ok(degradedLines[0].includes("ownerRules 读不出或不合法"), "同一固定原因串");
     assert.equal(capture.spawned, 1, "派发照常完成");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -2,7 +2,6 @@
   "schemaVersion": 2,
   "scale": { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
   "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-  "ownerRules": ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
   "traits": {
     "alpha": {
       "ratings": {
@@ -16,7 +15,6 @@
       },
       "ratedAgainst": { "backend": "zcode", "modelId": "p1/m1", "providerID": null, "effort": "max" },
       "cost": "夹具订阅价",
-      "costTier": 1,
       "quotaPool": "夹具池甲",
       "caveats": ["注意甲", "注意乙"],
       "contextWindow": { "tokens": 1000000, "source": "official（夹具）" },
@@ -35,7 +33,6 @@
       },
       "ratedAgainst": null,
       "cost": null,
-      "costTier": 4,
       "caveats": [],
       "contextWindow": { "tokens": 262144, "source": "owner（夹具）" },
       "multimodal": { "image": false, "video": false, "source": "owner（夹具）" }
@@ -68,7 +65,6 @@
       },
       "ratedAgainst": { "backend": "claude-code", "modelId": "claude-old", "providerID": null, "effort": "low" },
       "cost": "夹具按量计费",
-      "costTier": 0.25,
       "caveats": ["夹具注意丙"],
       "contextWindow": { "tokens": 200000, "source": "official（夹具）" },
       "multimodal": { "image": true, "video": true, "source": "official（夹具）" },

@@ -666,20 +666,24 @@ test("R23-C-F6: buildCertMap 透传 providerKey——记录侧非空旧指纹不
 // join 规则：按条目 id（车道键条目=车道 id）从车道表取 Owner 的暂停说明；
 // 无该车道、无说明、表不可用（结构红/文件缺失）一律 null。lanesDocFn 可注入。
 
-test("TD-283-inventory: 条目按车道 id 带 dispatchHold；无说明/非车道 → null", async () => {
+test("TD-283-inventory: 条目按车道 id 带 dispatchHold（275 批：原话住私有注册表 lanePolicy）；无说明/非车道 → null", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-td283-inv-"));
   try {
     // 第 160 批：车道条目的四轴来自车道表，注册表只写本机差异（laneOverrides）。
     const registryPath = makeRegistry(dir, {
       held: { cwd: dir },
     });
-    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { "held-lane": { cwd: dir }, "plain-lane": { cwd: dir } } }), "utf8");
+    // 275 批：暂停说明原话写在私有注册表顶层 lanePolicy。
+    writeFileSync(registryPath, JSON.stringify({
+      lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } },
+      laneOverrides: { "held-lane": { cwd: dir }, "plain-lane": { cwd: dir } },
+    }), "utf8");
     const runDir = join(dir, "runs");
     mkdirSync(runDir, { recursive: true });
     const lanesDoc = {
       ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
       lanes: [
-        { id: "held-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" },
+        { id: "held-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} },
         { id: "plain-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} },
       ],
     };
@@ -723,18 +727,24 @@ test("TD-283-inventory: 车道表不可用（结构红/缺失）→ 全部 null�
   }
 });
 
-test("TD-283-inventory: 句柄的暂停映射跳过形状不合法的说明（fail-to-null）", () => {
+test("TD-283-inventory: 句柄的暂停映射跳过形状不合法的说明（fail-to-null；275 批：原话在 lanePolicy）", () => {
   const axes = { backend: "claude-code", model: { id: "m" }, reasoning: {} };
   const doc = {
     ok: true, sha256: "ef".repeat(32), issues: [],
     lanes: [
-      { id: "ok-lane", ...axes, dispatchHold: "暂停" },
-      { id: "bad-blank", ...axes, dispatchHold: "   " },
-      { id: "bad-type", ...axes, dispatchHold: 7 },
+      { id: "ok-lane", ...axes },
+      { id: "bad-blank", ...axes },
+      { id: "bad-type", ...axes },
       { ...axes },
     ],
   };
-  const holds = registryFromDoc({}, doc).dispatchHolds();
+  const holds = registryFromDoc({
+    lanePolicy: {
+      "ok-lane": { dispatchHold: "暂停" },
+      "bad-blank": { dispatchHold: "   " },
+      "bad-type": { dispatchHold: 7 },
+    },
+  }, doc).dispatchHolds();
   assert.deepEqual(holds, { "ok-lane": "暂停" });
   assert.deepEqual(registryFromDoc({}, null).dispatchHolds(), {}, "无表 → 空映射");
   assert.throws(

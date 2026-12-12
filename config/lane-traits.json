@@ -1,17 +1,7 @@
 {
   "schemaVersion": 2,
-  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不按星级排序或推荐。每格写星级与依据：measured 是 Lead 实测（带样本量与证据），owner 是 Owner 体感（实测覆盖到的维度以实测为准；只有注意事项写明分项评分只用 Owner 手动输入的车道例外），official 是官方资料；stars 为 null 即未评，不折算成任何星数。ratedAgainst 是打分时的车道身份，与车道表不一致即待复核；harness 升级只看认证状态，不另挂标记。标了（Owner）的是 Owner 原话（注意事项、成本说明与格里的备注都算）；标了（Owner 规则）的是 Owner 定的政策，实测不改它。costTier 是 Owner 给的相对成本档（0.5–5，数越小越便宜）。score 只写在调研、写代码、把关三个维度的 measured 格，且只计本格 n 所数的那批样本（如 n=2 题里的 28 个隐藏测试，total 不必等于 n）；hits/total 与 label 不重复数字，数字只留在 score。ownerRules 是选车道的 Owner 政策，只放这一处，排在前面的优先，实测不改它；至多 8 条、合计至多 1000 字，超限整组按 null 处理。维护口径见 docs/team-roles.md「车道与角色的事实在哪里」。quotaPool 是额度池名：同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行。peak 是车道的高峰时段口径：北京时间（UTC+8）、工作日（周一至周五）；法定节假日不识别、按工作日算。派发受理时回显所选车道一行事实（只陈列，不推荐）。",
+  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不按星级排序或推荐。每格写星级与依据：measured 是 Lead 实测（带样本量与证据），owner 是 Owner 体感（实测覆盖到的维度以实测为准；只有注意事项写明分项评分只用 Owner 手动输入的车道例外），official 是官方资料；stars 为 null 即未评，不折算成任何星数。ratedAgainst 是打分时的车道身份，与车道表不一致即待复核；harness 升级只看认证状态，不另挂标记。标了（Owner）的是 Owner 原话（注意事项、成本说明与格里的备注都算）；标了（Owner 规则）的是 Owner 定的政策，实测不改它。score 只写在调研、写代码、把关三个维度的 measured 格，且只计本格 n 所数的那批样本（如 n=2 题里的 28 个隐藏测试，total 不必等于 n）；hits/total 与 label 不重复数字，数字只留在 score。ownerRules 与每条车道的 costTier 是 Owner 个人设定，只住私有注册表（顶层 ownerRules 与 lanePolicy[<车道>].costTier），本文件不携带。维护口径见 docs/team-roles.md「车道与角色的事实在哪里」。quotaPool 是额度池名：同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行。peak 是车道的高峰时段口径：北京时间（UTC+8）、工作日（周一至周五）；法定节假日不识别、按工作日算。派发受理时回显所选车道一行事实（只陈列，不推荐）。",
   "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数，取非高峰的基础档；此刻是否高峰看对照表的此刻列",
-  "ownerRules": [
-    "写代码：默认 glm-flash；任务书与验收测试写死的活，含核心路径，GLM 高峰也照常用（11-26，12-04 重申）",
-    "偏离默认车道，或改变已告诉 Owner 的选择：派出前写一句理由——本单哪项要求会卡住、依据是什么（同类实测失败、缺本单必需的硬能力、具体错误或额度读数）、所选车道为何能缓解；“难、长、跨模块、核心”、没有样本、非高峰，单独都不算依据（12-04）",
-    "换车道：没有固定顺序；比较候选的成本档、额度池、同类实测与本单必需能力，选满足要求的较便宜车道（12-04）",
-    "限流或额度用尽：记下具体错误或读数，先看额度池；确认是共池限额就换到别的池，同池换名没用；读不到的写未知（12-04）",
-    "Claude 额度：sonnet、opus、fable 共用一份；用 Claude 写代码同样按第 2 条，sonnet 够用就不用 opus（11-26，12-04 收紧）",
-    "会审：sol、astra 只做会审（生图除外），查 bug 优选 sol；astra、fable 只请给疑难、影响面广或要创意的会审，fable 只在方案阶段（11-26）",
-    "特例：要真跑一次 deepseek-acp 后端（如验证该后端的改动）用 deepseek-flash（11-26）",
-    "通则：能省则省；质量顾虑写成具体的验收风险，不以“质量优先”为由直接上贵车道（11-26，12-04 改写）"
-  ],
   "scale": {
     "1": "不适合",
     "2": "弱，需重点把关",
@@ -62,7 +52,6 @@
         "providerID": null,
         "effort": "high"
       },
-      "costTier": 4,
       "cost": "codex 订阅额度，触顶后到点恢复；触顶只在 --json 输出里报 usage limit，WAO 诊断为 provider_capacity",
       "quotaPool": "codex 订阅",
       "caveats": [
@@ -124,7 +113,6 @@
         "providerID": null,
         "effort": "medium"
       },
-      "costTier": 5,
       "cost": "codex 订阅额度",
       "quotaPool": "codex 订阅",
       "caveats": [
@@ -191,7 +179,6 @@
         "providerID": null,
         "effort": "max"
       },
-      "costTier": 2.5,
       "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" },
       "cost": "GLM Coding Plan 订阅；每 5 小时与每周各有额度上限。（Owner）智谱官方理论上没有涨价，但最近体感额度变贵、消耗很快，不能无条件作为默认干活 worker",
       "quotaPool": "GLM Coding Plan",
@@ -261,7 +248,6 @@
         "providerID": null,
         "effort": "max"
       },
-      "costTier": 0.5,
       "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" },
       "cost": "GLM Coding Plan 订阅；限时活动：11-24 至 12-24 调用 GLM-5.3-Flash 全天按原抵扣系数的 50% 结算",
       "quotaPool": "GLM Coding Plan",
@@ -329,7 +315,6 @@
         "providerID": null,
         "effort": null
       },
-      "costTier": 4,
       "cost": "Kimi 订阅，有周额度与 5 小时额度，触顶返回 403（quota_exhausted）",
       "quotaPool": "Kimi 订阅",
       "caveats": [
@@ -396,7 +381,6 @@
         "providerID": null,
         "effort": "high"
       },
-      "costTier": 3,
       "cost": "Claude 订阅（OAuth 长期 token）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -445,7 +429,6 @@
         }
       },
       "ratedAgainst": null,
-      "costTier": 5,
       "cost": "Claude 订阅（OAuth 长期 token）；视套餐与席位档，Fable 用量可能改计 usage credits（套餐自带额度之外）。API 价每百万 token 输入 $8、输出 $40（Opus 5.5 为 $4、$20）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -513,7 +496,6 @@
         "providerID": null,
         "effort": "xhigh"
       },
-      "costTier": 2,
       "cost": "Claude 订阅（OAuth 长期 token）。API 价每百万 token 输入 $2、输出 $10（Opus 5.5 为 $4、$20）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -562,7 +544,6 @@
         }
       },
       "ratedAgainst": null,
-      "costTier": null,
       "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
       "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）4.5/9 元、输出 13.5/27 元（空闲/高峰）；周末与中国法定节假日全天空闲价；通道不报 token 用量",
       "quotaPool": "DeepSeek API 余额",
@@ -627,7 +608,6 @@
         "providerID": "deepseek-official",
         "effort": "max"
       },
-      "costTier": 1.5,
       "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
       "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）1/2 元、输出 4/8 元（空闲/高峰）；周末与中国法定节假日全天空闲价；通道不报 token 用量",
       "quotaPool": "DeepSeek API 余额",
@@ -698,7 +678,6 @@
         "providerID": null,
         "effort": "max"
       },
-      "costTier": null,
       "cost": "成本档与计费口径待 Owner 定（新车道，尚无实测）",
       "quotaPool": "MiniMax 国内站 M Plan 每周额度",
       "caveats": [],
@@ -763,7 +742,6 @@
         "providerID": null,
         "effort": "medium"
       },
-      "costTier": 5,
       "cost": "成本档由 Owner 定（相对档 5）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
@@ -831,7 +809,6 @@
         "providerID": null,
         "effort": "high"
       },
-      "costTier": 4,
       "cost": "成本档由 Owner 定（相对档 4）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
@@ -899,7 +876,6 @@
         "providerID": null,
         "effort": "xhigh"
       },
-      "costTier": 2.5,
       "cost": "成本档由 Owner 定（相对档 2.5）；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [

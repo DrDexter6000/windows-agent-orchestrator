@@ -318,9 +318,10 @@ export async function waoDoctorCommand(args, config) {
     }
   }
   // 本次请求的车道事实句柄：注册表合成成功用注册表句柄；失败（旧格式撞名等）
-  // 退回"只按车道表 + 画像合成"的车道事实句柄（同一合成器）——暂停名单与车道路径
-  // 照常可得，不因注册表坏而丢（与 onboarding 同口径）。
-  const laneFactsHandle = registryHandle ?? makeLaneFactsHandle(lanesDoc);
+  // 退回"只按车道表 + 画像 + 私有层个人设定合成"的车道事实句柄（同一合成器；
+  // registryPath 让降级句柄也带上 ownerRules/lanePolicy，读不出时如实降级）——
+  // 暂停名单与车道路径照常可得，不因注册表坏而丢（与 onboarding 同口径）。
+  const laneFactsHandle = registryHandle ?? makeLaneFactsHandle(lanesDoc, { registryPath });
   // 2b. registry 条目校验（会审修复批 2026-10-28）：backend 属于 KNOWN_BACKENDS 的
   //     worker 用派发同一实现 normalizeAgent 校验——派发这个 worker 时
   //     readRegistry().getAgent(id) 在解析阶段就会抛错，doctor 不得把这种条目判
@@ -821,7 +822,7 @@ export async function waoDoctorCommand(args, config) {
       let fix;
       if (!panelShort) {
         detail = `已配置面：会审探测候选 ≥2 且来自不同族系（${seatList}）`;
-        fix = "暂停说明只告知不拦截，派不派由 Lead 决定；解除暂停只改 config/lanes.json 的 dispatchHold";
+        fix = "暂停说明只告知不拦截，派不派由 Lead 决定；解除暂停改私有注册表 lanePolicy（删掉该车道的 dispatchHold 字段）";
       } else if (panel.tier === "three_seat" && panel.insufficientFamilyDiversity) {
         detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（多席时副审宜来自不同族系；`
           + `对抗性按车道派生，见 wao stage --reviewed-run），建议补配跨族系车道；`
@@ -858,7 +859,7 @@ export async function waoDoctorCommand(args, config) {
         detail += `；key 名已解析但无 CLI 探测面（未验证令牌/serve 可达性，不计入可用）：${panel.keyOnly.join("、")}`;
       }
       if (panel.held.length > 0) {
-        detail += `；暂停派发（车道表 dispatchHold，不计入候选）：${panel.held.map((h) => `${h.id}（${h.dispatchHold}）`).join("、")}`;
+        detail += `；暂停派发（私有注册表 lanePolicy 的 dispatchHold，不计入候选）：${panel.held.map((h) => `${h.id}（${h.dispatchHold}）`).join("、")}`;
       }
       pushCheck(checks, {
         name: "panel_readiness",

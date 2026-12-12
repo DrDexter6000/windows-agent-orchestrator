@@ -12,5 +12,12 @@
   },
   "certification": {
     "matrix": [{ "agentId": "free-agent", "profile": "strict" }]
+  },
+  "ownerRules": ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
+  "lanePolicy": {
+    "alpha": { "costTier": 1 },
+    "paused": { "costTier": 4, "dispatchHold": "夹具：暂停派发（Owner 原话）" },
+    "disabled": { "costTier": 0.25 },
+    "dup": { "dispatchHold": "夹具：重复甲" }
   }
 }

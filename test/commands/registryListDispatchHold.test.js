@@ -16,15 +16,18 @@ import { join } from "node:path";
 
 import { registryCommand } from "../../src/commands/registry.js";
 
-// 夹具车道表：一条带 dispatchHold 的车道 + 一条无说明车道。
+// 夹具车道表：一条带暂停说明的车道 + 一条无说明车道。275 批起说明原话住私有
+// 注册表 lanePolicy（夹具注册表写它）；车道表只声明车道本身。
+const HELD_ID = "held-lane";
+const HELD_HOLD = "夹具：暂停说明";
 const LANES = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
   lanes: [
-    { id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" },
+    { id: HELD_ID, backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} },
     { id: "plain-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} },
   ],
 };
-const HELD = LANES.lanes[0];
+const HELD = { id: HELD_ID, dispatchHold: HELD_HOLD };
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -36,6 +39,7 @@ function makeEnv(agentIds) {
   mkdirSync(runDir, { recursive: true });
   const registryPath = join(dir, "agents.json");
   // 第 160 批：车道 id 走 laneOverrides（启用=本机差异），其余是自包含条目。
+  // 275 批：暂停说明原话写在注册表顶层 lanePolicy（私有层）。
   const laneIds = new Set(LANES.lanes.map((l) => l.id));
   const overrides = {};
   const agents = {};
@@ -43,7 +47,11 @@ function makeEnv(agentIds) {
     if (laneIds.has(id)) overrides[id] = { cwd: dir };
     else agents[id] = { backend: "claude-code", cwd: dir };
   }
-  writeFileSync(registryPath, JSON.stringify({ laneOverrides: overrides, agents }), "utf8");
+  writeFileSync(registryPath, JSON.stringify({
+    laneOverrides: overrides,
+    agents,
+    lanePolicy: { [HELD_ID]: { dispatchHold: HELD_HOLD } },
+  }), "utf8");
   return { dir, runDir, registryPath };
 }
 
@@ -96,7 +104,10 @@ test("TD-283 registry list：任何 --registry 都与本次请求的车道表合
   try {
     // 第 160 批：路径与合并语义无关——另一份注册表同样按车道表 join dispatchHold。
     const otherRegistry = join(env.dir, "other-agents.json");
-    writeFileSync(otherRegistry, JSON.stringify({ laneOverrides: { [HELD.id]: { cwd: env.dir } } }), "utf8");
+    writeFileSync(otherRegistry, JSON.stringify({
+      laneOverrides: { [HELD_ID]: { cwd: env.dir } },
+      lanePolicy: { [HELD_ID]: { dispatchHold: HELD_HOLD } },
+    }), "utf8");
     const lines = await runList(["list", "--registry", otherRegistry, "--run-dir", env.runDir, "--format", "json"], env);
     const payload = JSON.parse(lines.join("\n"));
     assert.equal(payload.find((a) => a.id === HELD.id).dispatchHold, HELD.dispatchHold,

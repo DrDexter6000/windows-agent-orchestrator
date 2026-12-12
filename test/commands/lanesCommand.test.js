@@ -211,12 +211,18 @@ function makeTableEnv(quotaPools = {}) {
     lanes: [
       { id: "t1", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} },
       { id: "t2", backend: "zcode", model: { id: "p1/m2" }, reasoning: { effort: "max" }, aliases: {} },
-      { id: "t3", backend: "codex", model: { id: "m3" }, reasoning: { effort: "high" }, aliases: {}, dispatchHold: "夹具：暂停" },
+      { id: "t3", backend: "codex", model: { id: "m3" }, reasoning: { effort: "high" }, aliases: {} },
       { id: "t4", backend: "codex", model: { id: "m4" }, reasoning: { effort: "high" }, aliases: {} },
       { id: "t5", backend: "codex", model: { id: "m5" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   }), "utf8");
+  // 275 批：Owner 规则与每条车道的成本档/暂停说明住私有注册表两键（夹具注册表）。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
+    ownerRules: ["规则一（先）", "规则二（后）"],
+    lanePolicy: {
+      t1: { costTier: 0.5 },
+      t3: { costTier: 4, dispatchHold: "夹具：暂停" },
+    },
     laneOverrides: {
       t1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
       t2: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
@@ -228,12 +234,10 @@ function makeTableEnv(quotaPools = {}) {
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
     costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-    ownerRules: ["规则一（先）", "规则二（后）"],
     observations: [],
     traits: {
       t1: baseEntry({
         ...pool("t1"),
-        costTier: 0.5,
         peak: { days: "weekdays", hours: ["14:00-18:00"], effect: "非高峰消耗减半" },
         ratings: {
           research: { stars: 3, basis: "measured", n: 99, evidence: "e", score: { hits: 68, total: 99, label: "与终裁一致" } },
@@ -247,7 +251,6 @@ function makeTableEnv(quotaPools = {}) {
       t2: baseEntry({ ...pool("t2") }),
       t3: baseEntry({
         ...pool("t3"),
-        costTier: 4,
         ratings: {
           code: { stars: 5, basis: "owner", note: "后端强" },
           research: unrated(), review: unrated(), design: unrated(),
@@ -569,11 +572,13 @@ test("wao lanes：车道带 dispatchHold → 人读行与 --json 都显示；无
   writeFileSync(join(dir, "lanes.json"), JSON.stringify({
     schema: 2,
     lanes: [
-      { id: "h1", backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, dispatchHold: "夹具：暂停说明", aliases: {} },
+      { id: "h1", backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" }, aliases: {} },
       { id: "h2", backend: "codex", model: { id: "gpt-6-astra" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   }), "utf8");
+  // 275 批：暂停说明原话住私有注册表 lanePolicy。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
+    lanePolicy: { h1: { dispatchHold: "夹具：暂停说明" } },
     laneOverrides: {
       h1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
       h2: { cwd: dir },
@@ -835,8 +840,8 @@ test("153 修正一 wao lanes：未接线车道与画像无效车道照常渲染
 // 这里的读取器一律是注入的假读取器——本文件不起任何子进程、绝不启动真实 codex；
 // 真实工厂 + 真实后端 + 假 app-server 的端到端在 test/commands/lanesQuotaProcess.test.js。
 
-const GOLDEN_TEXT_BEFORE_QUOTA = "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 12:30（法定节假日不识别，按工作日算）\n  车道   族系      写代码  把关  调研  成本档  此刻  状态\n  sol    GPT       —       —     —     3       —     未评\n  astra  GPT       —       —     —     3       —     未评\n  other  未知族系  —       —     —     1       —     未评\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  共用额度:\n    同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\n    codex 订阅：sol、astra\n  Owner 规则（排在前面的优先）:\n    - 规则一（先）\n    - 规则二（后）\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手\n  动评分的车道除外）；与车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=车道表 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane sol — codex · gpt-test-sol · effort high · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent sol --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane astra — codex · gpt-test-astra · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent astra --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane other — zcode · p1/m1 · effort max · 推断族系 未知族系\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent other --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（GLM Coding Plan）: GLM Coding Plan 订阅\n  上下文: 1000000 tokens · 图片 是 · 视频 否";
-const GOLDEN_JSON_BEFORE_QUOTA = "{\"state\":\"ok\",\"lanes\":[{\"id\":\"sol\",\"backend\":\"codex\",\"modelId\":\"gpt-test-sol\",\"providerID\":null,\"effort\":\"high\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"astra\",\"backend\":\"codex\",\"modelId\":\"gpt-test-astra\",\"providerID\":null,\"effort\":\"medium\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"other\",\"backend\":\"zcode\",\"modelId\":\"p1/m1\",\"providerID\":null,\"effort\":\"max\",\"family\":\"未知族系\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"GLM Coding Plan 订阅\",\"costTier\":1,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"GLM Coding Plan\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null}],\"issues\":[],\"lanesSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"registryError\":null,\"traitsSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"traitsScale\":\"5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\",\"costTierScale\":\"成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\",\"ownerRules\":[\"规则一（先）\",\"规则二（后）\"],\"quotaPoolNote\":\"同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\",\"dimensionLabels\":{\"research\":\"调研整理\",\"code\":\"写代码\",\"review\":\"抓 bug/把关\",\"design\":\"方案设计\",\"longHorizon\":\"长程自主\",\"writing\":\"文案\",\"visual\":\"视觉设计\"},\"sourceNotes\":{\"profile\":\"画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手动评分的车道除外）；与车道表身份不一致即待复核\",\"certification\":\"认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读\",\"readyState\":\"就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\",\"dispatchHold\":\"暂停说明=车道表 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\"}}";
+const GOLDEN_TEXT_BEFORE_QUOTA = "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 12:30（法定节假日不识别，按工作日算）\n  车道   族系      写代码  把关  调研  成本档  此刻  状态\n  sol    GPT       —       —     —     3       —     未评\n  astra  GPT       —       —     —     3       —     未评\n  other  未知族系  —       —     —     1       —     未评\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  共用额度:\n    同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\n    codex 订阅：sol、astra\n  Owner 规则（排在前面的优先）:\n    - 规则一（先）\n    - 规则二（后）\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手\n  动评分的车道除外）；与车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane sol — codex · gpt-test-sol · effort high · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent sol --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane astra — codex · gpt-test-astra · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent astra --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane other — zcode · p1/m1 · effort max · 推断族系 未知族系\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent other --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（GLM Coding Plan）: GLM Coding Plan 订阅\n  上下文: 1000000 tokens · 图片 是 · 视频 否";
+const GOLDEN_JSON_BEFORE_QUOTA = "{\"state\":\"ok\",\"lanes\":[{\"id\":\"sol\",\"backend\":\"codex\",\"modelId\":\"gpt-test-sol\",\"providerID\":null,\"effort\":\"high\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"astra\",\"backend\":\"codex\",\"modelId\":\"gpt-test-astra\",\"providerID\":null,\"effort\":\"medium\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"other\",\"backend\":\"zcode\",\"modelId\":\"p1/m1\",\"providerID\":null,\"effort\":\"max\",\"family\":\"未知族系\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"GLM Coding Plan 订阅\",\"costTier\":1,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"GLM Coding Plan\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null}],\"issues\":[],\"lanesSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"registryError\":null,\"traitsSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"traitsScale\":\"5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\",\"costTierScale\":\"成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\",\"ownerRules\":[\"规则一（先）\",\"规则二（后）\"],\"quotaPoolNote\":\"同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\",\"dimensionLabels\":{\"research\":\"调研整理\",\"code\":\"写代码\",\"review\":\"抓 bug/把关\",\"design\":\"方案设计\",\"longHorizon\":\"长程自主\",\"writing\":\"文案\",\"visual\":\"视觉设计\"},\"sourceNotes\":{\"profile\":\"画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 输入；实测覆盖到的维度以实测为准，Owner 写明只用手动评分的车道除外）；与车道表身份不一致即待复核\",\"certification\":\"认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读\",\"readyState\":\"就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\",\"dispatchHold\":\"暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\"}}";
 
 const Q_NOW_ISO = "2026-12-04T12:00:00.000Z";
 const Q_RESETS = [1_800_000_000, 1_800_000_600]; // 2027-01-15 08:00 / 08:10 UTC
@@ -877,16 +882,20 @@ function makeQuotaEnv({ wired = false } = {}) {
   const laneOverrides = wired
     ? { sol: { cwd: dir }, astra: { cwd: dir }, other: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir } }
     : {};
-  writeFileSync(join(dir, "agents.json"), JSON.stringify({ laneOverrides }), "utf8");
+  // 275 批：成本档与 Owner 规则住私有注册表两键（值不变，取值来源换了）。
+  writeFileSync(join(dir, "agents.json"), JSON.stringify({
+    ownerRules: ["规则一（先）", "规则二（后）"],
+    lanePolicy: { sol: { costTier: 3 }, astra: { costTier: 3 }, other: { costTier: 1 } },
+    laneOverrides,
+  }), "utf8");
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
     costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-    ownerRules: ["规则一（先）", "规则二（后）"],
     observations: [],
     traits: {
-      sol: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度", costTier: 3 }),
-      astra: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度", costTier: 3 }),
-      other: baseEntry({ quotaPool: "GLM Coding Plan", cost: "GLM Coding Plan 订阅", costTier: 1 }),
+      sol: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度" }),
+      astra: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度" }),
+      other: baseEntry({ quotaPool: "GLM Coding Plan", cost: "GLM Coding Plan 订阅" }),
     },
     invalidIds: [],
     issues: [],

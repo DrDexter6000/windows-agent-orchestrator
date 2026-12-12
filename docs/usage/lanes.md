@@ -24,14 +24,18 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 车道配置分两份文件：
 
 - **`config/lanes.json`（仓库跟踪、无密钥）**：每条车道的全部仓库事实——四轴、默认接线 `wiring`、认证档位 `certification.profile`。改型号、effort、默认参数只改这里。
-- **`config/agents.json`（gitignored）**：这台机器的差异，两块——
-  - `laneOverrides`：键=车道 id（`{}` 即启用；zcode、kimi 另需本机值）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
+- **`config/agents.json`（gitignored，私有注册表）**：这台机器的差异与 Owner 的个人设定——
+  - `laneOverrides`：键=车道 id（`{}` 即启用；zcode、kimi 另需本机值）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位，也不能写个人设定三字段（`ownerRules`/`lanePolicy`/`costTier`/`dispatchHold`——`registry validate` 会点名正确位置）；WAO 不读的键 `registry validate` 会提示。
   - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
+  - `ownerRules` 与 `lanePolicy`：Owner 的个人设定（见下文「Owner 的个人设定」）；两键都可缺席，没有它们一切照常（规则为空、成本档未知、没有暂停）。
 
 任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
 
 ```jsonc
 {
+  // Owner 个人设定（都可缺席；形状与坏值行为见下文「Owner 的个人设定」）：
+  "ownerRules": [],
+  "lanePolicy": {},
   "laneOverrides": {
     "sol": {},
     "opus": { "args": [] },
@@ -63,7 +67,14 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 
 车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，codex 车道的额度余量与重置时间看 `wao lanes --quota`（显式才读）。
 
-车道表（`config/lanes.json`）每条车道可选带 `dispatchHold`：Owner 的暂停派发原话（去首尾空白后非空、≤200 字符、不含控制字符或行分隔符；不合法整表拒载）。WAO 只告知、不拦截：读车道表的各个面和派发时的 stderr 提示都会带上它；派不派由 Lead 决定。它不是接线轴，不参与派发解析的任何裁定。
+### Owner 的个人设定（ownerRules / lanePolicy）
+
+Owner 的个人设定只住在私有注册表顶层两键，公开文件（`config/lanes.json`、`config/lane-traits.json`）不携带：
+
+- **`ownerRules`**（可选）：选车道的 Owner 政策，有序数组、排在前面的优先。至多 8 条、每条至多 1000 字、合计至多 1000 字且不含控制字符——超限整组按未给处理（`wao registry validate` 报 issue，读取面给一条观察），不拦派发。
+- **`lanePolicy`**（可选）：键=车道 id，值=该车道的一条说明 `{ "costTier": 1.5, "dispatchHold": "原话" }`；两个字段都可缺席。`costTier` 是相对成本档（0.5–5、步长 0.5，数越小越便宜；未知=null）；`dispatchHold` 是 Owner 的暂停派发原话（去首尾空白后非空、≤200 字符、不含控制字符或行分隔符），WAO 只告知、不拦截：`wao lanes`、`lead_preflight` 和派发时的 stderr 提示都会带上它，派不派由 Lead 决定。它不是接线轴，不参与派发解析的任何裁定；车道没在本机启用（`laneOverrides` 没有该键）也可以有 `lanePolicy`。
+
+坏值只降级那一处并给一条说清位置的观察（如 `lanePolicy["sol"].costTier 不合法，按未给处理`），不拦派发；`wao registry validate` 把它报成 issue。指向车道表里没有的 id、或写了 `costTier`/`dispatchHold` 之外的子键：不生效，validate 给 INFO。没设两键的新用户一切照常：规则为空（各处显示"还没有设"）、成本档未知（显示"—"）、没有暂停。旧文件里若还残留这三个字段（`lane-traits.json` 的 `ownerRules`/`costTier`、`lanes.json` 的 `dispatchHold`），WAO 不再读它们，给一条指路观察，车道照常可用。这些设定不进执行条目：派发给后端的输入、运行记录与认证指纹都看不到它们。
 
 ### 旧格式迁移
 

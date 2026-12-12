@@ -249,7 +249,7 @@ function renderLane(row, width, dimensionLabels, evidence, quota = null) {
     for (const seg of wrapLines(value, body - 2)) lines.push(`    ${seg}`);
   };
   lines.push(`lane ${row.id} — ${row.backend ?? "?"} · ${row.modelId ?? "?"} · effort ${row.effort ?? "null"} · 推断族系 ${row.family}`);
-  // TD-283：Owner 的暂停派发说明（车道表自带，与接线状态无关）——只写原话；
+  // TD-283：Owner 的暂停派发说明（私有注册表 lanePolicy 的原话，与接线状态无关）——只写原话；
   // "只告知不拦截"这层意思由 sourceNotes.dispatchHold 说一次（153 批）。
   if (row.dispatchHold) emit("dispatchHold", row.dispatchHold);
   // 153 批：接线一致是常态不占行；条目无效、未启用照旧写。
@@ -355,9 +355,10 @@ export async function lanesCommand(args, config) {
     registryError = String(e?.message ?? e);
   }
   // 本次请求的车道事实句柄：注册表合成成功就用它（唯一合成入口）；失败时用
-  // "只按车道表 + 画像合成"的车道事实句柄（同一合成器，画像/暂停/车道路径仍在
-  // ——车道表坏或缺失时画像整块不丢、暂停原话不丢）。
-  const laneHandle = registry ?? makeLaneFactsHandle(lanesDoc, traitsInject);
+  // "只按车道表 + 画像 + 私有层个人设定合成"的车道事实句柄（同一合成器，画像/
+  // 暂停/车道路径仍在——车道表坏或缺失时画像整块不丢、暂停原话不丢；registryPath
+  // 让降级句柄也带上私有层的 ownerRules/lanePolicy，读不出时如实降级）。
+  const laneHandle = registry ?? makeLaneFactsHandle(lanesDoc, { ...traitsInject, registryPath });
   const runDir = resolve(options.runDir ?? config?.runDir ?? "runs");
   let registryAgents = {};
   let inventory = { agents: [], issues: [], issuesTruncated: false };

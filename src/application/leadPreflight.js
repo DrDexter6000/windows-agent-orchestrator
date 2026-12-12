@@ -247,14 +247,15 @@ function buildRunnerGoneOpenItemLine(runIds) {
 }
 
 // 0087: default lane-profiles projection — projects the lane view carried by THIS
-// request's registry handle (the lane-facts synthesis entry); a direct
-// application-layer call without a handle synthesizes one from the request's
-// lanes table (registryFromDoc — same core synthesizer, no separate disk read
-// here). Read-only; never throws upward (the section catches).
+// request's lane-facts handle (from the entry's readRegistryAttempt result). A
+// direct application-layer call without one synthesizes a lane-facts handle from
+// the request's lanes table + registry path (same core synthesizer; the only
+// read here is the entry's own lenient personal-settings read inside the handle).
+// Read-only; never throws upward (the section catches).
 // 本次请求已读到的车道表（lanesMergeDoc）优先——预检的车道画像与名册、认证
 // 用同一份表；缺席（对象注入缝）时读本安装车道表。
-function laneProfilesFromHandle(registryHandle, lanesMergeDoc, nowMs) {
-  const handle = registryHandle ?? makeLaneFactsHandle(lanesMergeDoc);
+function laneProfilesFromHandle(laneFactsHandle, lanesMergeDoc, nowMs, registryPath) {
+  const handle = laneFactsHandle ?? makeLaneFactsHandle(lanesMergeDoc, { registryPath });
   return projectLaneProfiles({ handle, nowMs });
 }
 
@@ -308,6 +309,11 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   (→ unknown, not faked unbound).
  * @param {string} input.registryPath
  * @param {string} input.runDir
+ * @param {{registry:object|null, error:Error|null, laneFacts:object, lanesDoc:object}} [input.registryAttempt]
+ *   入口（MCP 适配层）用 readRegistryAttempt 合成一次的**整个读取结果**——
+ *   名册取 `registry`、车道画像取 `laneFacts`（读不出时它是带个人设定的降级句柄），
+ *   聚合器不再自己补读注册表。缺席（直接应用层调用/测试）时按本次车道表现合成
+ *   一份车道事实句柄。
  * @param {Function} [input.userEnvReader] — for credential readiness
  * @param {Function} [input.getRegistryInventoryFn] — injectable registry reader.
  *   The MCP handler MUST pass a function that replays its single snapshot
@@ -389,10 +395,10 @@ export async function aggregateLeadPreflight({
   runDir,
   userEnvReader,
   getRegistryInventoryFn,
-  // 本次请求的注册表句柄（调用面按请求合成一次后传入）：名册（认证明细由调用面
-  // 用同一句柄读）与车道画像共用同一次合成——一次请求一个句柄。缺席（直接应用层
-  // 调用/测试）时按本次请求的车道表合成一份。
-  registryHandle = null,
+  // 入口一次的注册表读取结果（readRegistryAttempt 的整个返回对象）：名册取
+  // registry、车道画像取 laneFacts——聚合器不再自己补读注册表。缺席（直接应用层
+  // 调用/测试）时按本次请求的车道表现合成一份车道事实句柄。
+  registryAttempt = null,
   // 本次调用的车道表（调用方按请求读一次后传入；任何注册表都与它合成，
   // 一次请求恰一份）。缺席/null 仅对象注入缝——车道画像回退按本安装表合成句柄。
   lanesMergeDoc,
@@ -422,6 +428,11 @@ export async function aggregateLeadPreflight({
   const warnings = [];
   const observations = [];
   const checkStatus = {};
+  // 本次请求的注册表句柄（名册）与车道事实句柄（画像/暂停）：入口的读取结果
+  // 一次给出（laneFacts 在读取失败时是带个人设定的降级句柄）；都没有=直接
+  // 应用层调用，Section 6 里现合成。
+  const requestRegistry = registryAttempt?.registry ?? null;
+  const requestLaneFacts = registryAttempt?.laneFacts ?? null;
 
   // --- Section 0: server-build facts (injected dependency; advisory only) ---
   // The git subprocess lives in serverBuildFacts.js; only the structured
@@ -550,7 +561,7 @@ export async function aggregateLeadPreflight({
   let registryIssuesTruncated = false;
   try {
     const invFn = getRegistryInventoryFn
-      ?? ((args) => getRegistryInventory({ ...args, ...(registryHandle ? { registry: registryHandle } : {}) }));
+      ?? ((args) => getRegistryInventory({ ...args, ...(requestRegistry ? { registry: requestRegistry } : {}) }));
     // 清单也读本次请求那份车道表/句柄（缺省=本安装表；不再用 null 停用）。
     const invResult = await invFn({ registryPath, runDir, userEnvReader, lanesMergeDoc });
     // M12-25B: normalize through the SINGLE shared shape. Accepts the legacy
@@ -975,7 +986,7 @@ export async function aggregateLeadPreflight({
       observeLaneOmission("lane profiles are not shown in a worker context");
     } else {
       const fn = laneProfilesFn
-        ?? (() => laneProfilesFromHandle(registryHandle, lanesMergeDoc, nowMsFn()));
+        ?? (() => laneProfilesFromHandle(requestLaneFacts, lanesMergeDoc, nowMsFn(), registryPath));
       const projection = await fn();
       if (projection != null && typeof projection === "object") {
         // 0097：顶层新增 costTierScale/ownerRules 原样透传（null=缺失或降级），

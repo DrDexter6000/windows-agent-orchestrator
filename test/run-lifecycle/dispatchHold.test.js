@@ -24,15 +24,17 @@ import { readRegistry } from "../../src/registry.js";
 import { runCommand } from "../../src/commands/run.js";
 import { lanesDocForCall } from "../../src/commands/shared.js";
 
-// 夹具车道表：一条带 dispatchHold 的车道 + 一条无说明车道。
+// 夹具车道表：一条带暂停说明的车道 + 一条无说明车道。275 批：说明原话住私有
+// 注册表 lanePolicy（writeRegistry 写它）；车道表条目不再携带该字段。
+const HELD_HOLD = "夹具：暂停说明";
 const LANES = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
   lanes: [
-    { id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {}, dispatchHold: "夹具：暂停说明" },
+    { id: "held-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} },
     { id: "plain-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} },
   ],
 };
-const HELD = LANES.lanes[0];
+const HELD = { id: "held-lane", dispatchHold: HELD_HOLD };
 
 function makeGitRepo(dir) {
   execSync("git init", { cwd: dir, stdio: "pipe" });
@@ -75,7 +77,12 @@ function writeRegistry(dir, ids) {
     if (laneIds.has(id)) laneOverrides[id] = { cwd: dir };
     else agents[id] = { backend: "claude-code", cwd: dir };
   }
-  writeFileSync(registryPath, JSON.stringify({ laneOverrides, agents }), "utf8");
+  // 275 批：暂停说明原话在私有层 lanePolicy（挂在夹具注册表上）。
+  writeFileSync(registryPath, JSON.stringify({
+    lanePolicy: { "held-lane": { dispatchHold: HELD_HOLD } },
+    laneOverrides,
+    agents,
+  }), "utf8");
   return registryPath;
 }
 
@@ -151,7 +158,11 @@ test("TD-283 CLI run：非默认 --registry 也按同一份车道表出 advisory
     makeGitRepo(dir);
     const registryPath = writeRegistry(dir, [HELD.id]);
     const otherRegistry = join(dir, "other-agents.json");
-    writeFileSync(otherRegistry, JSON.stringify({ laneOverrides: { [HELD.id]: { cwd: dir } } }), "utf8");
+    // 275 批：暂停说明原话随注册表走——另一份注册表同样自带 lanePolicy。
+    writeFileSync(otherRegistry, JSON.stringify({
+      lanePolicy: { [HELD.id]: { dispatchHold: HELD_HOLD } },
+      laneOverrides: { [HELD.id]: { cwd: dir } },
+    }), "utf8");
     const capture = { spawned: 0 };
     const cfg = {
       registry: registryPath,

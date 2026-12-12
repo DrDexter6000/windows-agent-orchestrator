@@ -140,9 +140,11 @@ async function buildSnapshot() {
       lanesMergeDoc: lanesDoc,
     }),
     lanesMergeDoc: lanesDoc,
-    // 新路径：本次请求的句柄（旧实现忽略该键——同一份快照两版都成立）。
-    registryHandle: handle,
-    laneProfilesFn: () => projectLaneProfiles({ lanesDoc, traitsResult, nowMs: CLOCK }),
+    // 新路径：入口一次的读取结果整个传给聚合器（275 批收口——laneFacts 从这里取，
+    // 聚合器不补读）；画像走聚合器的默认投影（从同一句柄，ownerRules/costTier 取
+    // 私有注册表夹具的值）。
+    registryAttempt: { registry: handle, error: null, laneFacts: handle, lanesDoc },
+    laneProfilesFn: () => projectLaneProfiles({ handle, nowMs: CLOCK }),
     nowMsFn: () => CLOCK,
     listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
     workerContextFn: () => null,
@@ -158,7 +160,9 @@ async function buildSnapshot() {
     { path: `${FIXTURE_REL}/lanes-invalid.json` },
   );
   const missingLanesDoc = { ok: true, path: `${FIXTURE_REL}/lanes-missing.json`, sha256: null, lanes: [], issues: [], rolesHint: [] };
-  // 手改出重复车道 id：两行各显示自己的型号与暂停原话（按行配对，不按 id 归并）。
+  // 手改出重复车道 id：两行各显示自己的型号（按行配对，不按 id 归并）；暂停原话
+  // 住私有注册表 lanePolicy（275 批起按 id 一份）——两行同取 lanePolicy["dup"] 的
+  // 原话（夹具注册表带 "dup"）。
   const duplicateLaneDoc = {
     ok: true,
     path: `${FIXTURE_REL}/lanes-duplicate.json`,
@@ -166,8 +170,8 @@ async function buildSnapshot() {
     issues: [],
     rolesHint: [],
     lanes: [
-      { id: "dup", backend: "codex", model: { id: "dup-model-a" }, reasoning: { effort: "low" }, aliases: {}, dispatchHold: "夹具：重复甲" },
-      { id: "dup", backend: "codex", model: { id: "dup-model-b" }, reasoning: { effort: "high" }, aliases: {}, dispatchHold: "夹具：重复乙" },
+      { id: "dup", backend: "codex", model: { id: "dup-model-a" }, reasoning: { effort: "low" }, aliases: {} },
+      { id: "dup", backend: "codex", model: { id: "dup-model-b" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   };
   const BAD_REGISTRY_PATH = join(FIXTURE_ROOT, "agents-bad.json");
@@ -255,8 +259,8 @@ test("预检 lanes 默认投影：句柄车道视图 + 合法 ownerRules + 名�
       lanesMergeDoc: lanesDoc,
     }),
     lanesMergeDoc: lanesDoc,
-    registryHandle: handle,
-    // 不注入 laneProfilesFn：走聚合器的默认投影（从句柄）。
+    registryAttempt: { registry: handle, error: null, laneFacts: handle, lanesDoc },
+    // 不注入 laneProfilesFn：走聚合器的默认投影（从读取结果里的车道事实句柄）。
     nowMsFn: () => CLOCK,
     listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
     workerContextFn: () => null,

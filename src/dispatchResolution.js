@@ -71,8 +71,12 @@ export const DISPATCH_ERROR_CODES = Object.freeze([
   "lane_not_enabled", "lanes_config_invalid",
 ]);
 
-/** lanes.json 键白名单（G1：未知键整文件拒——防 schema 蔓延与 smuggle）。 */
-const LANE_KEYS = new Set(["id", "backend", "model", "reasoning", "aliases", "dispatchHold", "wiring", "certification"]);
+/** lanes.json 键白名单（G1：未知键整文件拒——防 schema 蔓延与 smuggle）。
+ *  dispatchHold 已出闭集（个人设定住私有注册表 lanePolicy）；残留只给指路观察
+ *  （laneResidueObservations），不当未知键拒整表。 */
+const LANE_KEYS = new Set(["id", "backend", "model", "reasoning", "aliases", "wiring", "certification"]);
+/** 车道表里不读、旧文件可能残留的个人设定键（容忍；见 laneResidueObservations）。 */
+const LANE_RESIDUE_KEYS = new Set(["dispatchHold"]);
 const ALIAS_KEYS = new Set(["role"]);
 const TOP_KEYS = new Set(["schema", "lanes", "_comment"]);
 
@@ -168,9 +172,12 @@ function isBlank(v) { return v === undefined || v === null || (typeof v === "str
 // ===== dispatchHold（Owner 的车道暂停派发说明，TD-283 语义合同） =====
 //
 // 它是结构化事实，不是接线轴：laneAxes 不含它，解析器不因它改变任何裁定
-//（WAO 只告知、不拦截，决定权在 Lead）。形状约束 = 可选字符串，去首尾空白后
-// 非空、不超过 200 字符、不含控制字符或行分隔符；不合法时 validateLanesStructure 出
-// issue，整文件拒（与其它键同一纪律）。
+//（WAO 只告知、不拦截，决定权在 Lead）。原话住私有注册表
+// lanePolicy[id].dispatchHold——车道表不携带；这里保留形状校验（lanePolicy 的
+// 值与 advisory 行共用）与残留观察。
+//
+// 形状约束 = 可选字符串，去首尾空白后非空、不超过 200 字符、不含控制字符或行
+// 分隔符；不合法按"未给"处理（fail-to-null，不拦任何读取面）。
 
 /** dispatchHold 的长度上限（字符）。 */
 export const DISPATCH_HOLD_MAX_CHARS = 200;
@@ -181,6 +188,27 @@ export function validDispatchHold(value) {
   if (value.trim() === "" || value.length > DISPATCH_HOLD_MAX_CHARS) return null;
   if (/[\p{Cc}\u2028\u2029]/u.test(value)) return null;
   return value;
+}
+
+/**
+ * 车道表残留个人设定的指路观察（纯函数）：dispatchHold 原字段还写在 lanes.json
+ * 里（用户没搬完的旧文件）时，给一条说清去处的观察；车道表本身照常合法、车道
+ * 照常可用——这里不读残留值，也不出 issue。
+ * @param {object} doc 已解析的 lanes.json 文档对象
+ * @returns {string[]}
+ */
+export function laneResidueObservations(doc) {
+  const observations = [];
+  const lanes = doc && typeof doc === "object" && Array.isArray(doc.lanes) ? doc.lanes : [];
+  for (const lane of lanes) {
+    if (!lane || typeof lane !== "object") continue;
+    for (const key of Object.keys(lane)) {
+      if (LANE_RESIDUE_KEYS.has(key)) {
+        observations.push(`lane "${lane.id ?? "?"}" 的 ${key} 还在车道表里——搬到私有注册表 lanePolicy["${escapeControlChars(String(lane.id ?? "?"))}"].${key}，这里不再读`);
+      }
+    }
+  }
+  return observations;
 }
 
 /**
@@ -198,7 +226,7 @@ export function laneDispatchHold(handle, laneId) {
  * TD-283：Owner 暂停说明的 advisory 行（"只告知不拦截"——派发照常进行）。
  * 形制与资源计数 advisory 行同款；无说明/坏形状不出行。
  * @param {string} laneId
- * @param {string|null} hold 车道表 dispatchHold 原话（已过 validDispatchHold）
+ * @param {string|null} hold 私有注册表 lanePolicy 的 dispatchHold 原话（已过 validDispatchHold）
  * @returns {string|null}
  */
 export function dispatchHoldAdvisoryLine(laneId, hold) {
@@ -341,18 +369,12 @@ export function validateLanesStructure(doc) {
   for (const lane of lanes) {
     if (!lane || typeof lane !== "object") { issues.push("lane 条目必须是对象"); continue; }
     for (const k of Object.keys(lane)) {
+      if (LANE_RESIDUE_KEYS.has(k)) continue; // 残留个人设定：指路观察（laneResidueObservations），不拒整表
       if (!LANE_KEYS.has(k)) issues.push(`lane "${lane.id ?? "?"}" 未知键 "${k}"`);
     }
     if (typeof lane.id !== "string" || !ID_RE.test(lane.id)) issues.push(`lane id "${String(lane.id)}" 不合字母表`);
     else if (seenLaneIds.has(lane.id)) issues.push(`lane id "${lane.id}" 重复`);
     else seenLaneIds.add(lane.id);
-    // TD-283：dispatchHold 可选；在场必须是"去空白非空、≤200 字符、无控制
-    // 字符或行分隔符"的字符串——不合法即整文件拒（与其它键同一纪律）。
-    if (lane.dispatchHold !== undefined && validDispatchHold(lane.dispatchHold) === null) {
-      issues.push(
-        `lane "${lane.id ?? "?"}" dispatchHold 形状不合法（须为去首尾空白后非空、≤${DISPATCH_HOLD_MAX_CHARS} 字符、无控制字符或行分隔符的字符串）`,
-      );
-    }
     if (lane.wiringAgent !== undefined) {
       issues.push(`lane "${lane.id}" 含 wiringAgent——W4d 终局本表禁用该过渡字段（接线=注册表车道键）`);
     }
@@ -394,7 +416,7 @@ export function loadLanesConfig(explicitPath) {
   try {
     raw = readFileSync(path, "utf8");
   } catch {
-    return { ok: true, path, sha256: null, lanes: [], issues: [], rolesHint: [] };
+    return { ok: true, path, sha256: null, lanes: [], issues: [], rolesHint: [], observations: [] };
   }
   return lanesDocFromRaw(raw, { path });
 }
@@ -402,6 +424,7 @@ export function loadLanesConfig(explicitPath) {
 /**
  * 由**已有字节**构造车道表读取结果（与 loadLanesConfig 同一实现与同一哈希公式）：
  * 一次性迁移要先算起始 SHA-256、随后用同一份字节解析——不再另读一遍文件。
+ * `observations` 携带残留个人设定的指路观察（文件本身照常合法）。
  * @param {string} raw 文件原文（utf8 字符串）
  * @param {{path?: string|null}} [options]
  */
@@ -412,7 +435,7 @@ export function lanesDocFromRaw(raw, { path = null } = {}) {
     // TD-318（二）：同 loadRolePolicies——解析失败固定文案 + 行列号，不带源文本。
     doc = safeJsonParse(raw, "lanes.json");
   } catch (e) {
-    return { ok: false, path, sha256, lanes: [], issues: [e.message], rolesHint: [] };
+    return { ok: false, path, sha256, lanes: [], issues: [e.message], rolesHint: [], observations: [] };
   }
   const issues = validateLanesStructure(doc);
   // 顶层不是对象（如文件内容为 null）、lanes 不是数组或条目不是对象时，结构校验
@@ -427,7 +450,15 @@ export function lanesDocFromRaw(raw, { path = null } = {}) {
       if (spec && typeof spec.role === "string") rolesHint.push(spec.role);
     }
   }
-  return { ok: issues.length === 0, path, sha256, lanes, issues, rolesHint: [...new Set(rolesHint)].sort() };
+  return {
+    ok: issues.length === 0,
+    path,
+    sha256,
+    lanes,
+    issues,
+    rolesHint: [...new Set(rolesHint)].sort(),
+    observations: laneResidueObservations(doc),
+  };
 }
 
 // validateLanesAgainstRegistry 删除——它校验的"每车道有接线条目 +

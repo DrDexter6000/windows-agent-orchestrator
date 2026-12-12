@@ -18,6 +18,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildLanesView } from "../../src/application/lanesView.js";
+import { makeLaneFactsHandle } from "../../src/registry.js";
 import { DIMENSION_LABELS } from "../../src/application/laneProfile.js";
 
 const unrated = () => ({ stars: null, basis: null });
@@ -212,30 +213,48 @@ test("buildLanesView：车道表权威失败≠成功的空面；合法空表≠
   assert.equal(empty.lanesStateNote, "车道表为空（lanes.json 合法但零车道）", "合法空表=正常面+注记");
 });
 
-// ── TD-283：dispatchHold 行投影 ──────────────────────────────────────────────
+// ── TD-283：dispatchHold 行投影（原话住私有注册表 lanePolicy，经句柄进视图）────
 
-test("buildLanesView：dispatchHold=车道表事实（与接线状态无关）；坏形状/无说明 → null", () => {
+test("buildLanesView：dispatchHold=私有层 lanePolicy 事实（与接线状态无关）；坏形状/无说明 → null", () => {
+  const lanes = laneDoc([L1, L2, L3]);
+  // 句柄路径：暂停原话经 makeLaneFactsHandle 的 personal（personalFromDoc 已把坏
+  // 形状剥掉——坏值在提取处降级，投影直接取合法值）。
   const input = baseInputs();
-  input.lanesDoc = laneDoc([
-    { ...L1, dispatchHold: "夹具：暂停说明" },
-    L2,
-    { ...L3, dispatchHold: "  " },
-  ]);
+  input.handle = makeLaneFactsHandle(lanes, {
+    laneTraits: input.traitsResult,
+    personal: { ownerRules: [], lanePolicy: { l1: { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] },
+  });
   const view = viewWithInvalidL3(input);
   assert.equal(view.lanes[0].dispatchHold, "夹具：暂停说明", "有说明车道原文透出");
   assert.equal(view.lanes[1].dispatchHold, null, "无说明车道 → null");
-  // l3 接线态=invalid，但 dispatchHold 是车道表事实，读取不因接线状态折叠——
-  // 本例值本身形状不合法 → null（fail-to-null，不猜）。
-  assert.equal(view.lanes[2].dispatchHold, null, "形状不合法 → null");
+  assert.equal(view.lanes[2].dispatchHold, null, "没说明的车道 → null（坏形状在提取处已剥掉，见 laneTraits 的私有层钉）");
 
-  // invalid 接线 + 合法说明：仍透出（车道表事实与 registry 接线状态无关）。
+  // invalid 接线 + 合法说明：仍透出（与 registry 接线状态无关）。
   const input2 = baseInputs();
-  input2.lanesDoc = laneDoc([{ ...L1, dispatchHold: "暂停" }, L2, { ...L3, dispatchHold: "也暂停" }]);
+  input2.handle = makeLaneFactsHandle(lanes, {
+    laneTraits: input2.traitsResult,
+    personal: { ownerRules: [], lanePolicy: { l1: { dispatchHold: "暂停" }, l3: { dispatchHold: "也暂停" } }, issues: [], infos: [] },
+  });
   const view2 = viewWithInvalidL3(input2);
-  assert.equal(view2.lanes[2].dispatchHold, "也暂停", "接线 invalid 的车道照样带车道表说明");
+  assert.equal(view2.lanes[2].dispatchHold, "也暂停", "接线 invalid 的车道照样带暂停说明");
 
   const plain = buildLanesView(baseInputs());
   assert.equal(plain.lanes[0].dispatchHold, null, "无说明 → null");
   assert.ok(plain.sourceNotes.dispatchHold, "头部来源注记在场");
   assert.ok(plain.sourceNotes.dispatchHold.includes("不拦截"), "注记明示只告知不拦截");
+  assert.ok(plain.sourceNotes.dispatchHold.includes("lanePolicy"), "注记点名来源是私有注册表 lanePolicy");
+});
+
+// 车道表里的残留 dispatchHold（旧文件）给指路观察，不拒读取。观察由
+// lanesDocFromRaw 产出（本测试注入同形观察，钉视图投影这一跳）。
+test("buildLanesView：车道表残留 dispatchHold → lanes.json 观察进 issues", () => {
+  const input = baseInputs();
+  input.lanesDoc = {
+    ...laneDoc([{ ...L1, dispatchHold: "旧表残留" }, L2, L3]),
+    observations: ['lane "l1" 的 dispatchHold 还在车道表里——搬到私有注册表 lanePolicy["l1"].dispatchHold，这里不再读'],
+  };
+  const view = viewWithInvalidL3(input);
+  assert.ok(view.issues.some((s) => s.includes("lanes.json 观察") && s.includes('lanePolicy["l1"].dispatchHold')),
+    "残留给一条说清去处的观察");
+  assert.equal(view.lanes[0].dispatchHold, null, "残留值不再被读取（不显示成有暂停）");
 });
