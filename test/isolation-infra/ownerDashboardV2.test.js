@@ -2149,7 +2149,6 @@ test("G5 (272) no credential reaches the page, the network or a log; a legacy fr
   // The retired credential leftovers are dropped in the first synchronous step.
   assert.match(appCode, /removeItem\(LEGACY_LINK_KEY_STORAGE_KEY\)/, "the old stored key item is removed");
   assert.match(appCode, /addEventListener\("hashchange", \(\) => applyLocation\(\)\)/, "a pasted link is just a page location");
-  assert.doesNotMatch(appCode, /location\.reload\(\)/, "a pasted link is adopted, not reloaded");
 });
 
 test("G6 DOM-free modules never touch the DOM or browser globals", () => {

@@ -346,6 +346,7 @@ async function boot() {
   // ----- polling: one round at a time, every POLL_MS -----
   let timer = null;
   let polling = false;
+  let serverInstance = null; // the server instance this page was loaded from
   let pollAgain = false;
 
   function schedule(delayMs) {
@@ -372,6 +373,10 @@ async function boot() {
       detail.refresh();
       pollActivity();
       const results = await Promise.all(paths.map((path) => request(path)));
+      // The server was restarted, perhaps on new code: this page's own files may be old. The fragment keeps the place.
+      const instance = results.map((result) => result.body?.instance).find((value) => typeof value === "string");
+      if (instance !== undefined && serverInstance !== null && instance !== serverInstance) return window.location.reload();
+      serverInstance = instance ?? serverInstance;
       const before = state.net;
       state.net = applyCycle(before, { page, paths, results }, Date.now());
       if (state.net === before && results.every((result) => result.ok)) delayMs = SKIPPED_RETRY_MS;

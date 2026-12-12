@@ -446,29 +446,21 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
     assert.ok(!card.className.split(" ").includes("open"), "no project opens by itself");
     assert.equal(byClass(card, "pz-rows").length, 0, "no tracks while folded");
     assert.equal(byClass(card, "pz-dens").length, 1, "the density line stands in");
-    assert.equal(byClass(card, "pz-ph-main")[0].getAttribute("aria-expanded"), "false");
+    assert.equal(byClass(card, "pz-ph")[0].getAttribute("aria-expanded"), "false");
     assert.equal(byClass(byClass(card, "pz-ph")[0], "chev").length, 1);
   }
   const shop = cards.find((card) => byTag(card, "b")[0].textContent === "shop-api");
   const band = byClass(shop, "pz-ph")[0];
-  // 第 270 批：标题条是并列的两个可点元素（折叠按钮 + 未收尾件数），不是按钮套按钮。
-  assert.equal(band.tag, "div", "the band is a row, not a button");
-  assert.deepEqual(byTag(band, "button").length, 2, "two sibling buttons (fold + unresolved)");
-  const fold = byClass(band, "pz-ph-main")[0];
+  // 第 274 批：标题条就是一个折叠按钮——编号、名字、几件在动、箭头；未收尾件数不在这里（见 R2）。
+  const fold = band;
   assert.equal(fold.tag, "button");
   assert.deepEqual(fold.children.map((child) => child.className.split(" ")[0]), ["no", "", "cnt", "chev"]);
   assert.equal(byClass(fold, "no")[0].textContent, "02", "the numbering follows the drawn order");
   assert.equal(byClass(fold, "cnt")[0].textContent, "6 in motion");
   fold.click();
   assert.deepEqual(actions.calls.pop(), ["togglePano", "shop-api", false], "a click on the folded band opens that project");
-  // 未收尾件数：服务端给的数（这个项目一件未收尾的失败），点它去历史页（该项目 + status=expired）。
-  const unresolved = byClass(band, "pz-unres")[0];
-  assert.equal(unresolved.tag, "button");
-  assert.equal(unresolved.textContent, "1 unresolved");
-  unresolved.click();
-  assert.deepEqual(actions.calls.pop(), ["openUnresolved", "shop-api"], "点未收尾 → 历史页（该项目 + 未收尾筛选）");
-  const docsCard = cards.find((card) => byTag(card, "b")[0].textContent === "docs-site");
-  assert.equal(byClass(docsCard, "pz-unres").length, 0, "没有未收尾失败的项目不显示这个数（为零不显示）");
+  assert.equal(band.textContent.includes("unresolved"), false, "the band says nothing about old failures");
+  assert.equal(byClass(root, "pz-rest-proj").length, 1, "its one unresolved failure is a row under the cards");
   // The density line: five columns, one square per task in its column.
   const dens = byClass(shop, "pz-dens")[0];
   assert.deepEqual(dens.children.map((column) => column.children.length), [0, 3, 0, 0, 3], "a square per task, in its own station's column");
@@ -479,7 +471,7 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
   assert.ok(one.className.split(" ").includes("open"));
   assert.equal(byClass(one, "pz-rows").length, 1);
   assert.equal(byClass(one, "pz-task").length, 6);
-  assert.equal(byClass(one, "pz-ph-main")[0].getAttribute("aria-expanded"), "true");
+  assert.equal(byClass(one, "pz-ph")[0].getAttribute("aria-expanded"), "true");
   const other = byClass(opened.root, "pz-proj").find((card) => byTag(card, "b")[0].textContent === "docs-site");
   assert.equal(byClass(other, "pz-rows").length, 0, "the other one is still folded");
   // No auto-open rule in the view model, and the view reads no width: wide and narrow draw the same fold.
@@ -1358,9 +1350,9 @@ test("R1 (273) several projects that only carry unresolved failures fold under O
     workers: [restRow("run_bad_1", "shop-api", "Broke: login\ntimeout"), restRow("run_bad_2", "shop-api", "Second failure"), restRow("run_bad_3", "idle-only", null)],
   });
   const vm = await mapVm(bodies);
-  assert.deepEqual(vm.projects.map((entry) => [entry.key, entry.unresolved, entry.tasks.length]),
-    [["shop-api", 2, 0], ["idle-only", 1, 0]], "the server's numbers travel with the rows; no tasks behind them");
-  assert.deepEqual(vm.projects.map((entry) => entry.failures.length), [2, 1], "each row carries the server's whole open-failure list");
+  assert.deepEqual(vm.projects, [], "nothing is moving");
+  assert.deepEqual(vm.rests.map((entry) => [entry.key, entry.unresolved, entry.failures.length]),
+    [["shop-api", 2, 2], ["idle-only", 1, 1]], "the server's numbers, and its whole open-failure list, travel with the rows");
   assert.equal("restCount" in vm, false, "the old 'other projects' count is gone");
 
   const { root, actions } = await drawMap("en", UI(), vm);
@@ -1424,7 +1416,7 @@ test("R1 (273) several projects that only carry unresolved failures fold under O
     },
     attention: { ...bodies.attention, openFailures: undefined },
   });
-  assert.deepEqual(oldVm.projects, [], "no count (or a shape that is not a positive integer) → no row is invented");
+  assert.deepEqual(oldVm.rests, [], "no count (or a shape that is not a positive integer) → no row is invented");
 });
 
 test("R2 (273) ONE such project is not folded: its own row is drawn (with the copy button) after the projects with tasks; the fold line exists only for several", async () => {
@@ -1434,10 +1426,10 @@ test("R2 (273) ONE such project is not folded: its own row is drawn (with the co
     workers: [restLiveRow("run_live", "shop-api", "Doing the thing"), restRow("run_bad_1", "idle-only", "Only failure")],
   });
   const vm = await mapVm(bodies);
-  assert.deepEqual(vm.projects.map((entry) => [entry.key, entry.tasks.length, entry.unresolved]), [["shop-api", 1, 0], ["idle-only", 0, 1]]);
+  assert.deepEqual([vm.projects.map((entry) => entry.key), vm.rests.map((entry) => entry.key)], [["shop-api"], ["idle-only"]]);
   const { root, actions } = await drawMap("en", UI(), vm);
   assert.equal(byClass(root, "pz-proj").length, 1, "the project with tasks keeps its gold card");
-  assert.equal(byClass(byClass(root, "pz-proj")[0], "pz-ph-main")[0].children[0].textContent, "01");
+  assert.equal(byClass(byClass(root, "pz-proj")[0], "pz-ph")[0].children[0].textContent, "01");
   assert.equal(byFk(root, "pz-rests"), undefined, "one project: nothing to fold");
   const rows = byClass(root, "pz-rest-proj");
   assert.equal(rows.length, 1, "its own row, drawn directly");
@@ -1450,18 +1442,20 @@ test("R2 (273) ONE such project is not folded: its own row is drawn (with the co
   const onlyRest = await drawMap("en", UI(), await mapVm(restBodies({ projects: [restProject("idle-only", 1)], openFailures: [openFailure("idle-only", ["run_bad_1"])] })));
   assert.equal(byClass(onlyRest.root, "empty")[0].textContent, "Nothing is moving right now.");
   assert.equal(byClass(onlyRest.root, "pz-rest-proj").length, 1);
-  // Two such projects beside a gold card: the card keeps its number and comes first, the fold line after it.
+  // A project with tasks folds its old failures into the same line (274): the card comes first, the line after it.
   const mixed = await mapVm(restBodies({
-    projects: [restProject("shop-api", 0), restProject("idle-a", 2), restProject("idle-b", 1)],
-    openFailures: [openFailure("idle-a", ["run_a1"]), openFailure("idle-a", ["run_a2"]), openFailure("idle-b", ["run_b1"])],
+    projects: [restProject("shop-api", 3), restProject("idle-a", 2), restProject("idle-b", 1)],
+    openFailures: [...["run_s1", "run_s2", "run_s3"].map((runId) => openFailure("shop-api", [runId])), openFailure("idle-a", ["run_a1"]), openFailure("idle-a", ["run_a2"]), openFailure("idle-b", ["run_b1"])],
     workers: [restLiveRow("run_live", "shop-api", "Doing the thing")],
   }));
   const mixedDraw = await drawMap("en", UI(), mixed);
   const blocks = byClass(mixedDraw.root, "pano")[0].children.map((child) => child.className.split(" ")[0]);
   assert.ok(blocks.indexOf("pz-proj") < blocks.indexOf("pz-rests"), `the fold line comes after the projects with tasks (${blocks.join(" > ")})`);
   assert.ok(blocks.indexOf("pz-rests") < blocks.indexOf("pz-legend"), "and before the legend");
-  assert.equal(byClass(byClass(mixedDraw.root, "pz-proj")[0], "pz-ph-main")[0].children[0].textContent, "01");
-  assert.match(byFk(mixedDraw.root, "pz-rests").textContent, /^3 unresolved in 2 projects/);
+  assert.equal(byClass(byClass(mixedDraw.root, "pz-proj")[0], "pz-ph")[0].children[0].textContent, "01");
+  assert.match(byFk(mixedDraw.root, "pz-rests").textContent, /^6 unresolved in 3 projects/);
+  assert.deepEqual(mixed.rests.map((entry) => [entry.key, entry.failures.length]), [["shop-api", 3], ["idle-a", 2], ["idle-b", 1]]);
+  assert.doesNotMatch(byClass(mixedDraw.root, "pz-proj")[0].textContent, /unresolved/);
 });
 
 test("R3 (273) the copied text: one line per failure (all its run numbers, the title on one line), the server's count, both languages; an empty list has no button", async () => {
@@ -1512,18 +1506,12 @@ test("R4 (273) the fold line and the copy button: one row, the arrow at the righ
 });
 
 
-test("P270-2 the band's two elements keep their words on one line (368 px): the project name gives way first, the count never breaks", async () => {
-  const band = cssRule(".pz-ph");
-  assert.match(band, /display:\s*flex/, "the band is a row of two clickable elements");
-  const fold = cssRule(".pz-ph-main");
-  assert.match(fold, /flex:\s*1/, "the fold button takes the room…");
-  assert.match(fold, /min-width:\s*0/, "…and may shrink");
+test("P270-2 the band keeps its words on one line (368 px): the project name gives way first", async () => {
+  assert.match(cssRule(".pz-ph"), /display:\s*flex/);
   const name = cssRule(".pz-ph b");
   assert.match(name, /min-width:\s*0/);
   assert.match(name, /overflow:\s*hidden/);
   assert.match(name, /text-overflow:\s*ellipsis/, "the project name is the first thing cut");
   assert.match(name, /white-space:\s*nowrap/);
-  const count = cssRule(".pz-unres");
-  assert.match(count, /flex:\s*none/, "the count is not shrunk");
-  assert.match(count, /white-space:\s*nowrap/, "and never breaks into two lines");
+  assert.equal(cssRule(".pz-unres"), "", "the band's second button is gone");
 });

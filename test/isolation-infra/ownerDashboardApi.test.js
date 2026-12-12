@@ -639,7 +639,7 @@ test("READY: 一轮成功后发布一份 { generatedAt, snapshot, attention }，
     assert.equal(jsonOf(r).generatedAt, NOW_ISO);
     assert.ok(!("staleSince" in jsonOf(r)), "ready 不带 staleSince");
   }
-  assert.deepEqual(jsonOf(overview), EXPECTED_OVERVIEW);
+  assert.deepEqual(jsonOf(overview), { ...EXPECTED_OVERVIEW, instance: s.nonce }, "概览另带实例身份（页面据此在服务重启后刷新自己）");
   assert.deepEqual(jsonOf(workers), EXPECTED_WORKERS);
   assert.deepEqual(jsonOf(attention), EXPECTED_ATTENTION);
   // 读接口不再碰读模型：发的就是那一份发布。
@@ -742,7 +742,7 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   const workers = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
   const attention = jsonOf(await drive(s.handler, { url: "/api/attention", headers: auth(s) }));
   const overview = jsonOf(await drive(s.handler, { url: "/api/overview", headers: auth(s) }));
-  assert.deepEqual(sortedKeys(overview), ["counts", "generatedAt", "lanes", "projects", "status"]);
+  assert.deepEqual(sortedKeys(overview), ["counts", "generatedAt", "instance", "lanes", "projects", "status"]);
   assert.deepEqual(sortedKeys(overview.counts), ["anomalies", "decide", "deliveryUnobservable", "liveness", "running", "starting", "verifying"]);
   assert.deepEqual(sortedKeys(overview.projects[0]), ["branchesObservedAt", "consultRecords", "counts", "name", "repo", "slug", "unresolvedCount"],
     "第 270 批：多一个 unresolvedCount（这个项目未收尾的失败件数）");
@@ -1319,7 +1319,7 @@ test("DEFAULT WIRING: 不注入 createReadModelFn 时用 createOwnerReadModel({ 
     assert.equal(await s.refreshNow(), "ready");
     const r = await drive(s.handler, { url: "/api/overview", headers: auth(s) });
     assert.deepEqual(jsonOf(r), {
-      status: "ready", generatedAt: NOW_ISO, counts: ZERO_COUNTS, projects: [], lanes: [],
+      status: "ready", generatedAt: NOW_ISO, counts: ZERO_COUNTS, projects: [], lanes: [], instance: s.nonce,
     });
     assert.ok(!r.body.includes(base), "运行目录不出接口");
     const w = await drive(s.handler, { url: "/api/workers", headers: auth(s) });

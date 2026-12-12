@@ -584,7 +584,7 @@ function workerRowDto(row, round) {
 const READ_MODEL_ROUTES = new Map([
   ["/api/overview", {
     keys: [],
-    payload: ({ pub, status }) => {
+    payload: ({ pub, status, nonce }) => {
       const projectFacts = new Map(pub.snapshot.projects.map((p) => [p.slug, p]));
       // 第 270 批：每个项目的未收尾件数（同一份清单按项目数；全景标题条的字是服务端给的）。
       const unresolvedByProject = new Map();
@@ -594,6 +594,8 @@ const READ_MODEL_ROUTES = new Map([
       }
       return {
         ...status,
+        // Which server instance answers: a page that sees it change reloads itself (a restart may bring new code).
+        instance: nonce,
         counts: countsDto(pub.attention.counts),
         // One row per counted project (deriveOwnerAttention seeds every snapshot project).
         projects: pub.attention.counts.projects.map((entry) => {
@@ -694,7 +696,7 @@ function serveReadModelRoute(ctx, res, sp, route) {
   // (never published and the latest round failed) — 200, no data, never "0 runs".
   if (pub === null) return sendJson(res, 200, ctx.status());
   try {
-    return sendJson(res, 200, route.payload({ pub, project, status: ctx.status(), runsById: ctx.runsById(pub) }));
+    return sendJson(res, 200, route.payload({ pub, project, status: ctx.status(), runsById: ctx.runsById(pub), nonce: ctx.nonce }));
   } catch {
     return sendJson(res, 500, ERR.internal);
   }

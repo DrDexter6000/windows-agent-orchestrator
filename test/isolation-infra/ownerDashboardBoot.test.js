@@ -232,6 +232,30 @@ test("boot (real): an old #key= bookmark lands on Now, the address bar keeps no 
   assert.ok(browser.fetches.some((f) => f.url === "/api/overview"), "the page reads data");
 });
 
+test("boot (real): the server was restarted (another instance answers) → the page reloads itself once; the same instance never does", async (t) => {
+  trackPageTimers(t);
+  let instance = "a".repeat(32);
+  const browser = makeBrowser({ hash: "#now", fetchImpl: async () => JSON_OK({ status: "ready", instance, counts: {}, projects: [], lanes: [], workers: [], decide: [], anomalies: [], resolved: [] }) });
+  t.after(browser.restore);
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  await bootIn(browser);
+  const poll = async (hash) => { // a page switch polls at once
+    const before = browser.fetches.length;
+    browser.window.location.hash = hash;
+    await until(() => browser.fetches.length > before, "the next poll");
+    await new Promise((r) => setTimeout(r, 25));
+  };
+  await poll("#map");
+  assert.equal(browser.reloaded, 0, "the same instance: nothing to reload");
+  instance = undefined; // an older server, or one that has nothing published yet
+  await poll("#now");
+  assert.equal(browser.reloaded, 0);
+  instance = "b".repeat(32);
+  await poll("#map");
+  assert.equal(browser.reloaded, 1);
+  assert.equal(String(browser.hash), "#map", "the fragment keeps the place");
+});
+
 test("boot (real): retired #code= / #token= fragments are stripped too, and a legacy key next to a page state keeps the page state", async (t) => {
   trackPageTimers(t);
   for (const hash of ["#code=" + "ab".repeat(32), "#token=" + "ab".repeat(32)]) {

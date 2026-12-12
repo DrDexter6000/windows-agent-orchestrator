@@ -1926,8 +1926,7 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
 
   // The map: the project with nothing moving but failures carries the server's whole list.
   const mapVm = await mapVmOf(bodies);
-  const rest = mapVm.projects.find((project) => project.key === "idle-api");
-  assert.equal(rest.tasks.length, 0);
+  const rest = mapVm.rests.find((project) => project.key === "idle-api");
   assert.equal(rest.unresolved, 2, "the number on the row is the server's");
   assert.equal(rest.failures.length, rest.unresolved, "the copied list holds exactly the row's number");
   const mapQuote = { name: rest.name, items: rest.failures };

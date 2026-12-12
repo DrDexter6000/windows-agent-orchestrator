@@ -1126,34 +1126,22 @@ function panoTaskNode(task, lang, ui, actions) {
 }
 
 /**
- * One project: its gold band (number, name, how many are moving, the fold arrow), and — batch 270 — a second
- * clickable element on the same band saying how many failures of this project are unresolved (0: not drawn),
- * which opens History on this project's unresolved filter. The fold button and that link are SIBLINGS (a button
- * inside a button is invalid); the number is the server's, never computed here. Behind the band: a density line
- * when folded, the tracks when open. Folded unless the Owner opened it (batch 240).
+ * One project: its gold band — number, name, how many are moving, the fold arrow — and nothing else (Owner, batch
+ * 274: its unresolved failures belong to the one line under the cards). Behind the band: a density line when
+ * folded, the tracks when open. Folded unless the Owner opened it (batch 240).
  */
 function panoProjectNode(project, index, lang, ui, actions) {
   const open = ui.pzOpen?.[project.key] === true;
-  const unresolved = Number.isInteger(project.unresolved) && project.unresolved > 0 ? project.unresolved : 0;
   return h(
     "section",
     { class: open ? "pz-proj open" : "pz-proj" },
     h(
-      "div",
-      { class: "pz-ph" },
-      h(
-        "button",
-        { type: "button", class: "pz-ph-main", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
-        h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
-        h("b", { text: project.name }),
-        h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
-        chevron(open),
-      ),
-      unresolved === 0 ? null : h(
-        "button",
-        { type: "button", class: "pz-unres", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
-        h("span", { text: tn(lang, "pz.unresolved", unresolved) }),
-      ),
+      "button",
+      { type: "button", class: "pz-ph", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
+      h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
+      h("b", { text: project.name }),
+      h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
+      chevron(open),
     ),
     h("div", { class: "pz-dens", "aria-hidden": "true" }, STATION_IDS.map((_, at) => h("span", {}, project.tasks.filter((task) => task.station === at + 1).map((task) => h("i", { class: PANO_MODE_CLASS[task.mode] }))))),
     open ? h("div", { class: "pz-rows" }, project.tasks.map((task) => panoTaskNode(task, lang, ui, actions))) : null,
@@ -1161,9 +1149,8 @@ function panoProjectNode(project, index, lang, ui, actions) {
 }
 
 /**
- * Batch 273: a project with ONLY unresolved failures (nothing moving) — its ordinary row (name + "N unresolved",
- * the whole name-and-count area is the link to History's unresolved filter) plus, on the same row, the button
- * that copies this project's whole list. The row and its copy refusal text stack (no button inside a button).
+ * One project's unresolved failures: a row (name + "N unresolved", the link to History's unresolved filter) with,
+ * beside it, the button that copies the project's whole list.
  */
 function panoRestProjectNode(project, lang, actions, copy) {
   const quote = { name: project.name, items: project.failures };
@@ -1186,10 +1173,9 @@ function panoRestProjectNode(project, lang, actions, copy) {
 }
 
 /**
- * Batch 273: the projects that only carry unresolved failures. ONE of them is its own row; several fold under a
- * single line ("{m} unresolved in {n} projects") whose arrow opens them (the Owner's choice, ui.pzRestOpen, kept
- * across pages like pzOpen). The old "no runs going in the other N projects" line is gone: History's own tab
- * says what it said.
+ * Every project's unresolved failures, under the cards: ONE project is its own row; several fold under a single
+ * line ("{m} unresolved in {n} projects") whose arrow opens them (the Owner's choice, ui.pzRestOpen, kept across
+ * pages like pzOpen).
  */
 function panoRestNode(projects, lang, ui, actions) {
   if (projects.length === 0) return null;
@@ -1220,10 +1206,6 @@ function legendNode(lang) {
 }
 
 function mapNodes(vm, lang, ui, actions) {
-  // 第 273 批：有任务的项目照旧整张卡（编号按这些项目数）；只有未收尾失败、没有任务的项目在它们之后——
-  // 一个就是它自己那一行，多个合成一行折叠条（默认收起，点开才列出各项目）。
-  const moving = vm.projects.filter((project) => project.tasks.length > 0);
-  const rest = vm.projects.filter((project) => project.tasks.length === 0);
   return [
     pageTitle(lang, "map"),
     h(
@@ -1233,9 +1215,9 @@ function mapNodes(vm, lang, ui, actions) {
       vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
       // The past-24-hours card left for the top of History (242b round 4): this page is the present only.
       stationHead(vm.stations, lang),
-      moving.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
-      moving.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
-      panoRestNode(rest, lang, ui, actions),
+      vm.projects.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
+      vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
+      panoRestNode(vm.rests, lang, ui, actions),
       legendNode(lang),
     ),
   ];

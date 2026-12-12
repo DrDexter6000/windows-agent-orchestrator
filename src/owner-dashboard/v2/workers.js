@@ -999,11 +999,9 @@ function panoTask(entry, primary, refMs) {
  * The tracks of a project and the projects themselves are ordered by creation, newest first (Owner 240): a
  * project's place is its newest-created task, so nothing jumps when a run does something.
  *
- * Batch 270 / 270a: each project also carries `unresolved` — the server's count of unresolved failures (one per
- * task, never computed here). A project that has nothing moving but unresolved failures is drawn AFTER every
- * project with tasks: ONE folded line over all of them (batch 273; one such project is drawn as its own row),
- * most unresolved first, each carrying the server's open-failure list (`failures`) for its copy button; the
- * band's "N unresolved" button and that row open History on the project's filter.
+ * Batch 274: `rests` — every project with unresolved failures (the server's count, one per task), whether or not
+ * something is moving in it, most unresolved first, each carrying the server's open-failure list (`failures`) for
+ * its copy button. The page folds them into one line under the cards; a project's own band never speaks of them.
  */
 export function buildPano({ overview, workers, attention }, { refMs }) {
   const rows = listedRows(workers);
@@ -1030,29 +1028,25 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
   }
   // Owner 240: one order for the tracks — the newest-created task first, the same moment by taskKey. A station,
   // a colour or the latest activity never reorders them.
-  const taskProjects = [...byProject].map(([slug, tasks]) => ({
+  const projects = [...byProject].map(([slug, tasks]) => ({
     key: slug,
     name: names.get(slug) ?? tasks[0].projectName ?? slug,
     tasks: tasks.sort(compareCreated),
     attention: tasks.some((task) => task.mode === "bad" || task.mode === "wait"),
-    unresolved: unresolvedOf.get(slug) ?? 0,
     // The project's own place: its newest-created task (Owner 240 — no "something is wrong first" rule any more).
     createdMs: latest(tasks.map((task) => task.createdMs)),
   })).sort(compareCreated);
-  // 第 270a 批：只有未收尾失败、没有任务的项目排到所有有任务的项目之后，每行一件（普通底色，
-  // 不占一整张卡）；第 273 批起它们在页面上合成一行折叠条，这里的顺序就是展开后的顺序（件数从多到少），
-  // 每行带上服务端的未收尾清单（复制按钮的内容）。它们没有编号。
-  const restProjects = [...names]
-    .filter(([slug]) => !byProject.has(slug) && (unresolvedOf.get(slug) ?? 0) > 0)
-    .map(([slug, name]) => ({ key: slug, name, tasks: [], unresolved: unresolvedOf.get(slug), failures: openFailureItems(attention, rows, slug), createdMs: null }))
+  const rests = [...names]
+    .filter(([slug]) => unresolvedOf.has(slug))
+    .map(([slug, name]) => ({ key: slug, name, unresolved: unresolvedOf.get(slug), failures: openFailureItems(attention, rows, slug) }))
     .sort((a, b) => b.unresolved - a.unresolved || byText(a.key, b.key));
-  const projects = [...taskProjects, ...restProjects];
   const taskCount = projects.reduce((sum, project) => sum + project.tasks.length, 0);
   const known = (Array.isArray(overview?.projects) ? overview.projects : []).filter((project) => typeof project?.slug === "string").length;
   const truncated = workers?.truncated === true;
   return {
     stations: STATIONS.map((id, index) => ({ id, n: projects.reduce((sum, project) => sum + project.tasks.filter((task) => task.station === index + 1).length, 0) })),
     projects,
+    rests,
     taskCount,
     projectCount: known,
     truncated,
