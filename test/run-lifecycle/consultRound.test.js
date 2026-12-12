@@ -37,6 +37,8 @@ import { consultCommand, renderCouncilDiffText, CONSULT_USAGE } from "../../src/
 const ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性、经济性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
 const MARK = "继续会审的必要性、经济性和ROI";
 const REVIEW_TONE = "以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。";
+// 第 267 批：口径句后接修复方向句（每条必改附修复方向、结构问题给结构改法）。
+const FIX_DIRECTION = "每条必改附一句修复方向（改哪里、按什么口径，不写代码）；根子在结构上时点明并给结构层面的改法，不只堵症状。";
 // 第 155 批之前的固定句（历史会审 prompt 落盘的就是它）。
 const OLD_CONTRACT_TEXT = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。";
 
@@ -175,16 +177,16 @@ async function capture(fn) {
 test("R155-A1: 审查口径句在每席 prompt 末尾（有无声明字段都在固定合同里）", async () => {
   const world = makeWorld("wao-r155-a1-");
   try {
-    assert.ok(CONSULT_SEAT_CONTRACT_TEXT.endsWith(REVIEW_TONE), "固定合同正文以审查口径句收尾");
+    assert.ok(CONSULT_SEAT_CONTRACT_TEXT.endsWith(`${REVIEW_TONE}${FIX_DIRECTION}`), "固定合同正文以审查口径句 + 修复方向句收尾");
     assert.ok(CONSULT_SEAT_CONTRACT_TEXT.startsWith(OLD_CONTRACT_TEXT), "原有禁令句一字不动");
     const bare = await consult(world);
     assert.equal(bare.calls.length, 2);
     for (const c of bare.calls) {
-      assert.ok(c.prompt.endsWith(`${CONSULT_SEAT_CONTRACT_MARKER}${OLD_CONTRACT_TEXT}${REVIEW_TONE}`), "无声明：审查口径句在 prompt 末尾");
+      assert.ok(c.prompt.endsWith(`${CONSULT_SEAT_CONTRACT_MARKER}${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}`), "无声明：审查口径句在 prompt 末尾");
     }
     const declared = await consult(world, { declaredFields: { Q1: ["PASS", "FIX_FIRST"] } });
     for (const c of declared.calls) {
-      assert.ok(c.prompt.includes(`${OLD_CONTRACT_TEXT}${REVIEW_TONE}\n\n【结论字段格式（声明即合同）】`), "有声明：口径句在固定合同里、格式段之前");
+      assert.ok(c.prompt.includes(`${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}\n\n【结论字段格式（声明即合同）】`), "有声明：口径句在固定合同里、格式段之前");
     }
   } finally {
     cleanup(world);
