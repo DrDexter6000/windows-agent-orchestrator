@@ -578,15 +578,15 @@ function workerRowDto(row, round) {
 
 // The three read-model routes: the closed set of query keys each accepts
 // (empty = no parameters) and the DTO built from one publication. Every payload
-// receives { pub, project, status }: pub is the publication, project the parsed
-// slug filter (null = all projects), status the common { status, generatedAt,
-// staleSince? } fields.
+// receives { pub, project, status, runsById, nonce }: pub is the publication, project
+// the parsed slug filter (null = all projects), status the common { status,
+// generatedAt, staleSince? } fields, nonce this server instance's identity.
 const READ_MODEL_ROUTES = new Map([
   ["/api/overview", {
     keys: [],
     payload: ({ pub, status, nonce }) => {
       const projectFacts = new Map(pub.snapshot.projects.map((p) => [p.slug, p]));
-      // 第 270 批：每个项目的未收尾件数（同一份清单按项目数；全景标题条的字是服务端给的）。
+      // 第 270 批：每个项目的未收尾件数（同一份清单按项目数；全景"N 件未收尾"的数是服务端给的）。
       const unresolvedByProject = new Map();
       for (const item of pub.openFailures) {
         if (item.projectSlug === null) continue;

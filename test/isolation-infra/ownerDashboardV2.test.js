@@ -493,7 +493,7 @@ test("P10 page fragment: three pages, default Now, old links land, project only 
   }
   assert.equal(model.formatHash({ page: "now" }), "#now");
   assert.equal(model.formatHash({ page: "hist", project: "shop-api" }), "#hist?project=shop-api");
-  // 第 270 批：标题条的"未收尾 N"点开的就是这个地址（历史页 + 该项目 + 现有 status=expired 筛选）。
+  // 第 270 批：地图上的"N 件未收尾"点开的就是这个地址（历史页 + 该项目 + 现有 status=expired 筛选）。
   assert.equal(model.formatHash({ page: "hist", project: "shop-api", status: "expired" }), "#hist?project=shop-api&status=expired");
   assert.deepEqual(model.parseHash("#hist?project=shop-api&status=expired").status, "expired", "筛选值仍叫 expired（只是说法改成未收尾）");
   assert.equal(model.formatHash({ page: "map", project: "shop-api" }), "#map", "the Map carries no filter");
@@ -2145,6 +2145,7 @@ test("G5 (272) no credential reaches the page, the network or a log; a legacy fr
   for (const name of V2_JS) assert.doesNotMatch(codeOf(name), /authorization|Authorization|Bearer/, `${name}: no credential header`);
   assert.doesNotMatch(codeOf("api.js"), /LINK_KEY|isValidKey|splitKeyFromHash|resolveStoredKey|bindUnauthorized/, "api.js carries no key discipline");
   const appCode = codeOf("app.js");
+  assert.equal(appCode.split("location.reload()").length - 1, 1, "one reload only: the server was restarted");
   assert.doesNotMatch(appCode, /splitKeyFromHash|handleLinkFragment|handshakeSeq|notifyUnauthorized|noToken/, "the handshake is gone");
   // The retired credential leftovers are dropped in the first synchronous step.
   assert.match(appCode, /removeItem\(LEGACY_LINK_KEY_STORAGE_KEY\)/, "the old stored key item is removed");
@@ -2556,7 +2557,7 @@ test("G17 the page switch is wired end to end: a tab writes the whole state (the
   assert.match(app, /remember\(baseState\(\)\)/, "the page being left is remembered");
   assert.match(app, /\["page", "project", "run", "lane", "type", "status", "health", "q"\][\s\S]{0,120}\.some/, "landing elsewhere counts as a change");
   assert.match(app, /if \(pageChanged \|\| projectChanged\) state\.ui = freshUi\(\)/, "a page or filter change starts a fresh selection");
-  assert.match(app, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/, "the band's unresolved count opens History on that project's filter");
+  assert.match(app, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/, "the map's unresolved count opens History on that project's filter");
   assert.doesNotMatch(app, /landing|focusSection|data-section-title/, "no Need-you landing is left in the app");
   assert.doesNotMatch(codeOf("views.js"), /focusSection|data-section-title|navigate\("now", null/, "nor in the views");
 });

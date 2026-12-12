@@ -253,6 +253,9 @@ test("boot (real): the server was restarted (another instance answers) → the p
   instance = "b".repeat(32);
   await poll("#map");
   assert.equal(browser.reloaded, 1);
+  await poll("#now");
+  await poll("#map");
+  assert.equal(browser.reloaded, 1, "asked for once, even when the reload is slow");
   assert.equal(String(browser.hash), "#map", "the fragment keeps the place");
 });
 

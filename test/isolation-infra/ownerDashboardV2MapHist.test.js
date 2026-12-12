@@ -1845,7 +1845,7 @@ test("Z1 (242a/270) an unresolved failure stays in History — the old one and t
     [["run_expired_fail"], "handle"],
     [["run_fresh_fail"], "handle"],
   ], "清单含 24 小时内的那些");
-  assert.deepEqual(bodies.overview.projects.map((project) => project.unresolvedCount), [2], "全景标题条的数字来自同一份清单");
+  assert.deepEqual(bodies.overview.projects.map((project) => project.unresolvedCount), [2], "全景的件数来自同一份清单");
 
   const all = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
@@ -1863,22 +1863,22 @@ test("Z1 (242a/270) an unresolved failure stays in History — the old one and t
   assert.equal(i18n.t("en", "wk.status.expired"), "Unresolved");
   assert.equal(i18n.t("zh", "wk.status.expired"), "未收尾");
 
-  // 筛选按同一面旗：status=expired（"未收尾"）找全部未收尾的失败——与标题条的件数一致。
+  // 筛选按同一面旗：status=expired（"未收尾"）找全部未收尾的失败——与全景的件数一致。
   const filteredExpired = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
     { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } },
   );
   assert.deepEqual(filteredExpired.sequence, ["run_fresh_fail", "run_expired_fail"],
-    "未收尾筛选列出 24 小时内的与更老的（件数与标题条一致）");
+    "未收尾筛选列出 24 小时内的与更老的（件数与全景一致）");
   const filteredFailed = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
     { refMs: GEN_MS, view: { ...workers.emptyView(), status: "failed" } },
   );
   assert.deepEqual(filteredFailed.sequence, ["run_fresh_fail", "run_expired_fail"], "failed 照旧找所有失败");
 });
-// ===== 第 270a 批 B9：历史页的计数数行（一件事一行），与标题条件数一致 =====
+// ===== 第 270a 批 B9：历史页的计数数行（一件事一行），与全景件数一致 =====
 
-test("B9 (270a) the History count counts TASKS (one row per task) and the total uses the same basis — the 'N of M shown' of the unresolved filter equals the project band's 'N unresolved'", async () => {
+test("B9 (270a) the History count counts TASKS (one row per task) and the total uses the same basis — the 'N of M shown' of the unresolved filter equals the map's 'N unresolved'", async () => {
   const failure = { category: "provider_error", code: "backend_error" };
   const runs = [
     // 同一谱系连败两轮：历史页一行、清单一件。
@@ -1890,14 +1890,14 @@ test("B9 (270a) the History count counts TASKS (one row per task) and the total 
     snapRun("run_done", { startedAt: ago(3 * HOUR), terminalAt: ago(HOUR) }),
   ];
   const bodies = await chain(snapshotOf({ runs }));
-  assert.equal(bodies.overview.projects[0].unresolvedCount, 2, "夹具前提：标题条两件（连败两轮算一件 + 新失败一件）");
+  assert.equal(bodies.overview.projects[0].unresolvedCount, 2, "夹具前提：两件（连败两轮算一件 + 新失败一件）");
   assert.equal(bodies.attention.openFailures.length, 2, "同一份清单两件");
   const all = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
   assert.equal(all.total, 3, "总数数的是任务行：连败的两轮是一行");
   assert.ok(all.total < bodies.workers.workers.length, "不是运行数");
   const filtered = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } });
   assert.equal(filtered.total, all.total, "总数与筛选无关、同一口径");
-  assert.equal(filtered.matched, bodies.overview.projects[0].unresolvedCount, "筛选条数 == 标题条件数");
+  assert.equal(filtered.matched, bodies.overview.projects[0].unresolvedCount, "筛选条数 == 全景件数");
   const { root } = pageOf(filtered);
   const note = byClass(root, "wk-matched")[0];
   assert.equal(note.textContent, "2 of 3 shown", "页面上的字也数行");

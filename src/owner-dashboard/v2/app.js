@@ -104,7 +104,7 @@ async function boot() {
     sui: freshSui(),
     // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
     pzOpen: {},
-    // Batch 273: whether the Owner opened the projects that only carry unresolved failures (the map's one line);
+    // Batch 273: whether the Owner opened the map's one line of unresolved failures;
     // like pzOpen it outlives a page switch and, unlike the theme, is forgotten on a refresh.
     pzRestOpen: false,
     // The unscrollable panel's auto-fetch budget for older pages (reset when the panel scrolls or the tab is re-entered).
@@ -375,8 +375,9 @@ async function boot() {
       const results = await Promise.all(paths.map((path) => request(path)));
       // The server was restarted, perhaps on new code: this page's own files may be old. The fragment keeps the place.
       const instance = results.map((result) => result.body?.instance).find((value) => typeof value === "string");
-      if (instance !== undefined && serverInstance !== null && instance !== serverInstance) return window.location.reload();
+      const restarted = serverInstance !== null && instance !== undefined && instance !== serverInstance;
       serverInstance = instance ?? serverInstance;
+      if (restarted) return window.location.reload();
       const before = state.net;
       state.net = applyCycle(before, { page, paths, results }, Date.now());
       if (state.net === before && results.every((result) => result.ok)) delayMs = SKIPPED_RETRY_MS;
@@ -446,12 +447,12 @@ async function boot() {
       state.pzOpen = { ...state.pzOpen, [slug]: !drawnOpen };
       render();
     },
-    /** Batch 273: the fold line over the projects that only carry unresolved failures (its own remembered state). */
+    /** Batch 273: the map's one line of unresolved failures (its own remembered state). */
     togglePanoRest(drawnOpen) {
       state.pzRestOpen = !drawnOpen;
       render();
     },
-    /** Batch 270: the band's "N unresolved" — this project's unresolved failures in History (the expired filter). */
+    /** "N unresolved" on the map — this project's unresolved failures in History (the expired filter). */
     openUnresolved(slug) {
       writeState({ ...emptyPageState("hist"), page: "hist", project: slug, status: "expired" });
     },

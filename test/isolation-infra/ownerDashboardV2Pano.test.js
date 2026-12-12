@@ -1316,7 +1316,7 @@ test("第 262 批：已关线、交付未裁决的任务不画在全景页、不
 });
 
 // =====================================================================
-// P270 / 273) 项目标题条的"未收尾 N"；只有旧失败的项目合成一行（第 273 批）
+// P270 / 273) 各项目的未收尾失败合成一行（第 273、274 批）
 // =====================================================================
 
 /** 第 273 批夹具：一个项目（未收尾件数）与一件未收尾失败（服务端清单的形状）。 */
@@ -1513,5 +1513,6 @@ test("P270-2 the band keeps its words on one line (368 px): the project name giv
   assert.match(name, /overflow:\s*hidden/);
   assert.match(name, /text-overflow:\s*ellipsis/, "the project name is the first thing cut");
   assert.match(name, /white-space:\s*nowrap/);
+  assert.match(cssRule(".pz-ph .cnt"), /white-space:\s*nowrap/, "the count never breaks");
   assert.equal(cssRule(".pz-unres"), "", "the band's second button is gone");
 });

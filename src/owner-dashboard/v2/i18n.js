@@ -553,7 +553,7 @@ const EN = {
   "pz.day.errors": "Errors",
   "pz.moving.one": "{n} in motion",
   "pz.moving.other": "{n} in motion",
-  // 270: the project band's second button — this project's unresolved failures (History filter).
+  // 270: one project's unresolved failures (the row's link to History).
   "pz.unresolved.one": "{n} unresolved",
   "pz.unresolved.other": "{n} unresolved",
   "pz.reviewers.one": "{n} reviewer",
@@ -561,7 +561,7 @@ const EN = {
   "pz.reviewing": "in review · {in}/{total}",
   "pz.fresh": "just dispatched",
   "pz.none": "Nothing is moving right now.",
-  // 273: the fold line over the projects that only carry unresolved failures ({n} projects, {m} failures).
+  // 273: the one line over every project's unresolved failures ({n} projects, {m} failures).
   "pz.rests": "{m} unresolved in {n} projects",
   "pz.lg.run": "In progress",
   "pz.lg.wait": "Waiting for the Lead",
