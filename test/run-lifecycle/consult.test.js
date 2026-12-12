@@ -2078,7 +2078,8 @@ test("第 266 批：注册表坏 JSON + 真实车道表 → laneRules 与提示�
     assert.equal(result.laneRules?.rulesHint, expectedRules.rulesHint, "规则指针同 main");
     assert.notEqual(result.laneRules?.now, null, "此刻快照在（不丢）");
     assert.equal(result.laneRules?.now?.peaks?.length, expectedRules.now.peaks.length, "高峰快照行数与 main 同");
-    const expectedLines = renderLaneRulesLines(expectedRules);
+    // "此刻"取服务那次的快照：两次读时钟可能跨分钟，规则部分仍由合成器独立核对。
+    const expectedLines = renderLaneRulesLines({ ...expectedRules, now: result.laneRules.now });
     assert.equal(advisories.length, expectedLines.length, "提示行数与 main 同");
     assert.equal(advisories[0], expectedLines[0], "规则指针行同 main");
     assert.equal(advisories[1], expectedLines[1], "此刻行同 main");

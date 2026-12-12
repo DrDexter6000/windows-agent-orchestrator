@@ -41,7 +41,7 @@
 //   - 组记录不写 runs/（防 metrics 聚合双计）；席位子 run 本身是普通只读 run，
 //     transcript 落 runDir 由 dispatchRun 拥有。
 //   - 依赖（全部可注入，参照 runDispatch/runWait 的 DI 风格）：dispatchRun、
-//     readRegistry、readTranscript、fs、时钟、随机后缀。
+//     入口读取结果 registryAttempt、readTranscript、fs、时钟、随机后缀。
 
 import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";

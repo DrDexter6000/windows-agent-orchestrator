@@ -170,7 +170,7 @@ async function withE2e(opts, fn) {
     briefText: "会审任务书\n\n## Q1 方案可行吗\n\nQ2: 首选哪个\n",
     seats: [{ agentId: "seat_a" }],
     registryPath,
-    // 第 266 批：入口读取结果（句子柄 + 车道事实）整个交给会审服务。
+    // 第 266 批：入口读取结果（句柄 + 车道事实）整个交给会审服务。
     registryAttempt: { registry: registryHandle, error: null, laneFacts: registryHandle },
     runDir,
     consultsDir,

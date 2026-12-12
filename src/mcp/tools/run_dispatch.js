@@ -27,7 +27,6 @@ import {
 } from "./shared.js";
 import { randomUUID } from "node:crypto";
 import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
-
 import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution.js";
 import { isValidCanonicalAgentId } from "../../canonicalAgentId.js";
 import { checkWorkspaceExpectation } from "../../application/workspaceExpectation.js";

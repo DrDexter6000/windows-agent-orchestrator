@@ -6,7 +6,8 @@
 //      lanesDocFromRaw）——按**标识符引用**扫（赋值别名、默认参数、间接调用都算），
 //      不再只看 `名字(` 调用形态；
 //   ② 出现已删除的第二份暂停索引（laneDispatchHoldIndex）；
-//   ③ 引用注册表读取/句柄合成（readRegistry / readRegistryAttempt / registryFromDoc /\n//      makeLaneFactsHandle——后者不带表时会读本机车道表）——按同一口径扫。执行链
+//   ③ 引用注册表读取/句柄合成（readRegistry / readRegistryAttempt / registryFromDoc /
+//      makeLaneFactsHandle——后者不带表时会读本机车道表）——按同一口径扫。执行链
 //      模块（派发/续接/会审/停止/纠偏/会话释放/预检/RunManager）因此不能自己读盘
 //      或重建句柄：句柄只在入口合成一次，往下传同一个对象。允许面 = 句柄合成模块、
 //      各入口（CLI 命令处理函数 / MCP 处理器与 server 装配 / 后台 runner 进程入口 /
