@@ -14,12 +14,13 @@
 //   - EVERY request — data, static page, /health — must carry a Host of exactly
 //     127.0.0.1:<the port this server answers on>; anything else (a DNS-rebinding
 //     request carries the attacker's domain) is the fixed 401. This is the ONE
-//     request-level guard (guardRequest).
+//     request-level guard (guardRequest). The only other answer: a page entry asked
+//     for as localhost:<port> is a fixed redirect to the 127.0.0.1 page.
 //   - EVERY /api/* data route additionally requires: when the browser sent
 //     Sec-Fetch-Site it must be same-origin (a cross-site <img>/<script>/form, or
 //     cross-origin script, is refused). The static /v2 page and its assets accept
 //     a bookmark / address-bar navigation (Sec-Fetch-Site: none), but still check
-//     the Host. There is NO credential at all (batch 242): any local browser can
+//     the Host. There is NO credential at all (batch 272): any local browser can
 //     open the page and read the data — the accepted exposure is that other
 //     Windows accounts and sandboxed programs on the same computer can read it too.
 //     GET /api/session is the fixed 404: the one-time start code, the session tokens
@@ -172,7 +173,7 @@
 //   - V2_CSP is still the ONE relaxation (img-src blob:) for /v2 files only; every other
 //     response keeps the base policy.
 //
-// Batch 242 (Owner 12-12): the long-term link key is gone. Any local browser (a fresh profile, no
+// Batch 272 (Owner 12-12): the long-term link key is gone. Any local browser (a fresh profile, no
 // storage) that opens http://127.0.0.1:<port>/ sees the data; the accepted exposure is that other
 // Windows accounts and sandboxed programs on the same computer can read the dashboard too.
 //   - Every request still checks the Host; every data route (including the event stream and the
@@ -231,7 +232,7 @@ const PORT_MAX = 65535;
 const DEFAULT_REFRESH_INTERVAL_MS = 5000;
 const WORKERS_ROWS_MAX = 500;
 
-// The complete configuration surface (145a + 145b + 242): the legacy-only knobs are gone. An unknown
+// The complete configuration surface (145a + 145b + 272): the legacy-only knobs are gone. An unknown
 // key must fail closed — a test or caller that still passes workspaceRoot / knownAgentIds /
 // getOwnerRunsFn / getOwnerActivityFn / summaryCache / token / linkKeyFile / codesDir / generation
 // would otherwise be silently ignored.
@@ -352,6 +353,8 @@ const STATIC_ASSETS = Object.freeze([
 // Batch 145a: the retired legacy entry. Both paths answer 302 to the one page.
 // The body is empty and no credential is ever written.
 const LEGACY_REDIRECTS = Object.freeze(new Map([["/", "/v2/"], ["/index.html", "/v2/"]]));
+// The addresses a person types. Reached as localhost they redirect to the 127.0.0.1 page (see the handler).
+const PAGE_ENTRIES = Object.freeze(new Set([...LEGACY_REDIRECTS.keys(), "/v2", "/v2/"]));
 
 // Preload the fixed assets into an immutable route→{body,type} map. The
 // bodies are Buffers (exact bytes served verbatim; content-length is the byte
@@ -419,7 +422,7 @@ const DATA_PATHS = Object.freeze(new Set([
 ]));
 
 /**
- * 242: the ONE request-level guard, run for every route before anything else is answered. Order:
+ * 272: the ONE request-level guard, run for every route before anything else is answered. Order:
  *   1. Host must be exactly 127.0.0.1:<the port this server answers on> — a DNS-rebinding request
  *      carries the attacker's domain and is refused (401);
  *   2. a DATA route that carried Sec-Fetch-Site must be same-origin (a cross-site <img>/<script>/
@@ -1061,7 +1064,14 @@ function createHandler(ctx) {
     const sp = u.searchParams;
     const dataRoute = DATA_PATHS.has(u.pathname);
 
-    // 242: the ONE request-level guard for EVERY route (static page, /health, data and the retired
+    // "localhost" is what people type: a page entry opened that way goes to the one real address. The
+    // target is fixed and nothing else is served under that name (data stays 401 below).
+    const port = ctx.effectivePort();
+    if (port !== null && req.headers.host === `localhost:${port}` && PAGE_ENTRIES.has(rawPathOf(req))) {
+      return sendRedirect(res, `http://127.0.0.1:${port}/v2/`);
+    }
+
+    // 272: the ONE request-level guard for EVERY route (static page, /health, data and the retired
     // redirect): strict Host (a DNS-rebinding request carries the attacker's domain here and is
     // refused; unknown port — not listening yet, or no explicit port — means fail closed) plus, on
     // data routes only, Sec-Fetch-Site when present (same-origin only). There is no credential.

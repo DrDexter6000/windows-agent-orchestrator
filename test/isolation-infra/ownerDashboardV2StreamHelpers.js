@@ -97,7 +97,7 @@ export function openStreamWorld({ prefix = "wao-owner-stream-", nowMs, config = 
   };
 }
 
-/** 一次 GET：状态、响应头与正文（文本；能解析成 JSON 就一并给出）。第 242 批起没有凭据。 */
+/** 一次 GET：状态、响应头与正文（文本；能解析成 JSON 就一并给出）。第 272 批起没有凭据。 */
 export function httpJson(world, path, { headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({

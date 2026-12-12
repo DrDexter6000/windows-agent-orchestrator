@@ -3,7 +3,7 @@
 // 第 145b 批：`wao dashboard` 命令层（常驻实例启动器与运维出口的 CLI 适配）。
 //
 // 经注入 controlIo（假的世界）驱动 launch/status/stop/restart 的对外行为：
-//   - 第 242 批：看板没有口令，打开的地址就是 http://127.0.0.1:<port>/v2/（不带页名、不带筛选）；
+//   - 第 272 批：看板没有口令，打开的地址就是 http://127.0.0.1:<port>/v2/（不带页名、不带筛选）；
 //   - --no-open 或打开失败时 URL 打印一次（只进 stdout）；
 //   - build 三态的提示行；端口变了就提示用新地址；运行目录缺失的固定报错；
 //   - status 如实；stop 超时不强杀的文案；restart 中止。
@@ -228,7 +228,7 @@ test("RESTART (round 4 / opus 可选 2): an unknown build says the restart hint 
   }
 });
 
-test("LAUNCH (242): a port change is reported as 'the port changed, use the new address'", async () => {
+test("LAUNCH (272): a port change is reported as 'the port changed, use the new address'", async () => {
   const [dir, done] = tempRunDir();
   try {
     const logs = [];
@@ -243,7 +243,7 @@ test("LAUNCH (242): a port change is reported as 'the port changed, use the new 
   }
 });
 
-test("LAUNCH (242): the retired --rotate-link is an unknown option — it is ignored and the launcher proceeds normally", async () => {
+test("LAUNCH (272): the retired --rotate-link is an unknown option — it is ignored and the launcher proceeds normally", async () => {
   const [dir, done] = tempRunDir();
   try {
     const logs = [];
@@ -276,7 +276,7 @@ test("LAUNCH (8): an explicit --port that cannot listen prints the --port 0 esca
   }
 });
 
-test("LAUNCH (242): a failed port record is reported; the dashboard still starts", async () => {
+test("LAUNCH (272): a failed port record is reported; the dashboard still starts", async () => {
   const [dir, done] = tempRunDir();
   try {
     const logs = [];

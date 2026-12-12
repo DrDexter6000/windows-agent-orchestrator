@@ -25,7 +25,7 @@ import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
-// 第 242 批：看板没有口令；Host 核对用固定端口。
+// 第 272 批：看板没有口令；Host 核对用固定端口。
 const DASH_PORT = 18098;
 const DASH_HOST = `127.0.0.1:${DASH_PORT}`;
 

@@ -1,7 +1,7 @@
 // test/application/dashboardPaths.test.js
 //
 // 第 145b 批（决定 0131 第 2 条）：常驻看板的运行目录身份与状态目录定位。
-// 第 242 批：协议版本加一（看板去掉链接口令）；状态目录里的 last-port.json 由这里算路径。
+// 第 272 批：协议版本加一（看板去掉链接口令）；状态目录里的 last-port.json 由这里算路径。
 //
 //   - normalizeRunDir：绝对化 + realpath（解开 junction）+ 分隔符统一 + 去尾分隔符
 //     + Windows 大小写统一——同一目录的四种写法必须折成同一个身份串；
@@ -35,7 +35,7 @@ import {
 
 const IS_WIN = process.platform === "win32";
 
-test("constants: the batch-242 protocol and lifetime values are pinned", () => {
+test("constants: the batch-272 protocol and lifetime values are pinned", () => {
   assert.equal(DASHBOARD_PROTOCOL_VERSION, 3, "the launch protocol changed (no link key any more)");
   assert.equal(DASHBOARD_LAUNCH_DEADLINE_MS, 20_000);
   assert.equal(DASHBOARD_STOP_BUDGET_MS, 5_000);

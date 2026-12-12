@@ -1,7 +1,7 @@
 // test/ownerDashboardServer.test.js
 //
 // The ownerDashboardServer loopback HTTP boundary (M12-8C; batch 145a retired the
-// legacy UI and its two data routes; batch 242 removed the long-term link key — there is NO
+// legacy UI and its two data routes; batch 272 removed the long-term link key — there is NO
 // credential at all: any local browser opens the page and reads the data).
 //
 // The server is tested via its request HANDLER directly with a fake req/res (no
@@ -51,7 +51,7 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 }
 const jsonOf = (r) => JSON.parse(r.body);
 
-// Build a server with deterministic config. No credential exists (batch 242).
+// Build a server with deterministic config. No credential exists (batch 272).
 function makeServer({ host, port, randomBytesFn, createReadModelFn } = {}) {
   return createOwnerDashboardServer({
     runDir: "/server/owned/runs",
@@ -77,7 +77,7 @@ function assertSafeHeaders(r, contentType = "application/json; charset=utf-8") {
 // =====================================================================
 // NO CREDENTIAL — every data route answers a local browser directly
 // =====================================================================
-test("NO KEY (242): /api/overview works with no credential and no storage; /health carries the instance nonce", async () => {
+test("NO KEY (272): /api/overview works with no credential and no storage; /health carries the instance nonce", async () => {
   const s = makeServer();
   const overview = await drive(s.handler, { url: "/api/overview" });
   assert.equal(overview.status, 200);
@@ -90,7 +90,7 @@ test("NO KEY (242): /api/overview works with no credential and no storage; /heal
   assert.equal("token" in s, false, "the server exposes no credential any more");
 });
 
-test("HOST GUARD (242): a wrong Host is 401 on EVERY route", async () => {
+test("HOST GUARD (272): a wrong Host is 401 on EVERY route", async () => {
   const s = makeServer();
   const routes = [
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
@@ -99,7 +99,7 @@ test("HOST GUARD (242): a wrong Host is 401 on EVERY route", async () => {
     "/api/worker/stream?runId=run_1", "/api/session", "/v2/", "/v2/app.js", "/health", "/", "/unknown",
   ];
   for (const url of routes) {
-    for (const host of ["attacker.example:18090", "localhost:18090", "127.0.0.1:1", "", undefined]) {
+    for (const host of ["attacker.example:18090", "127.0.0.1:1", "", undefined]) {
       const r = await drive(s.handler, { url, headers: { host } });
       assert.equal(r.status, 401, `${url} with Host ${JSON.stringify(host)} → 401`);
     }
@@ -108,7 +108,22 @@ test("HOST GUARD (242): a wrong Host is 401 on EVERY route", async () => {
   }
 });
 
-test("FETCH METADATA (242): a data route accepts only same-origin (or NO Sec-Fetch-Site); a page entry also accepts none", async () => {
+test("LOCALHOST (272): a page entry typed as localhost redirects to the one 127.0.0.1 address; everything else under that name stays 401", async () => {
+  const s = makeServer();
+  const headers = { host: "localhost:18090", "sec-fetch-site": "none" };
+  for (const url of ["/", "/index.html", "/v2", "/v2/", "/v2/?x=1"]) {
+    const r = await drive(s.handler, { url, headers });
+    assert.deepEqual([r.status, r.headers.location], [302, "http://127.0.0.1:18090/v2/"], url);
+  }
+  for (const url of ["/api/overview", "/v2/app.js", "/health", "/unknown", "/v2/../", "//v2/"]) {
+    assert.equal((await drive(s.handler, { url, headers })).status, 401, url);
+  }
+  for (const host of ["localhost:1", "localhost", "localhost.attacker.example:18090"]) {
+    assert.equal((await drive(s.handler, { url: "/v2/", headers: { host } })).status, 401, host);
+  }
+});
+
+test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fetch-Site); a page entry also accepts none", async () => {
   const s = makeServer();
   const dataRoutes = [
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
@@ -138,7 +153,7 @@ test("FETCH METADATA (242): a data route accepts only same-origin (or NO Sec-Fet
   assert.equal(badHost.status, 401, "a page entry with the wrong Host is refused");
 });
 
-test("ROUTE (242): GET /api/session is the fixed 404 — the retired exchange route issues nothing", async () => {
+test("ROUTE (272): GET /api/session is the fixed 404 — the retired exchange route issues nothing", async () => {
   const s = makeServer();
   for (const headers of [{}, { authorization: "Bearer " + "0".repeat(64) }, { "sec-fetch-site": "same-origin" }]) {
     const r = await drive(s.handler, { url: "/api/session", headers });
@@ -329,7 +344,7 @@ test("NONCE AUTHORITY (241): an invalid randomBytesFn is rejected fail-closed be
   assert.match(ab.nonce, /^[0-9a-f]{32}$/);
 });
 
-test("CONFIG (242): unknown config keys are rejected before any side effect — removed legacy keys cannot silently return", () => {
+test("CONFIG (272): unknown config keys are rejected before any side effect — removed legacy keys cannot silently return", () => {
   // The factory used to ignore unknown keys, so a test could pass workspaceRoot / knownAgentIds / token
   // and still pass. Every key that no longer exists must now fail closed instead of being accepted silently.
   for (const key of ["token", "linkKeyFile", "workspaceRoot", "knownAgentIds", "getOwnerRunsFn", "getOwnerActivityFn", "summaryCache",
@@ -389,5 +404,5 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   assert.ok(!src.includes("application/ownerDashboard.js"), "145a: the retired composition service is not imported");
   assert.ok(!src.includes("runSummaryCache"), "145a: the legacy /api/runs summary cache is not imported");
   assert.ok(!src.includes("dashboardSession.js") && !src.includes("dashboardCodes.js"), "241: the session store and the start codes are gone");
-  assert.ok(!src.includes("dashboardLink.js"), "242: the long-term link key module is gone");
+  assert.ok(!src.includes("dashboardLink.js"), "272: the long-term link key module is gone");
 });

@@ -324,7 +324,7 @@ function deliveredRun(runId, world, ctx, o = {}) {
 
 // ===== 假 req/res（能收二进制） =====
 
-// 第 242 批：看板没有口令；Host 核对用固定端口。
+// 第 272 批：看板没有口令；Host 核对用固定端口。
 const TEST_PORT = 18096;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
 async function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
@@ -1545,7 +1545,7 @@ test("projectIsolationViolation / isolationViolationDetail（看板与 MCP 共�
 
 // ===== 9. 守卫：鉴权、参数闭集、404、方法、泄漏 =====
 
-test("守卫（242）：没有凭据的数据请求照常作答（不再有 401 口令墙）；错误 Host 仍是 401", async () => {
+test("守卫（272）：没有凭据的数据请求照常作答（不再有 401 口令墙）；错误 Host 仍是 401", async () => {
   for (const url of ["/api/worker?runId=run_code_pass", artifactUrl("run_image", W.deliveryOne, 0), "/api/worker", "/api/artifact?x=1"]) {
     const bare = await W.get(url, {});
     assert.notEqual(bare.status, 401, `${url}: no credential is needed`);

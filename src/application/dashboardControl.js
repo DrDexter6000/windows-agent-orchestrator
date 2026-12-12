@@ -2,7 +2,7 @@
 //
 // 第 145b 批（决定 0131 第 2 条；修正一、修正二改定）：`wao dashboard` 的拉起/复用/停机状态机。
 //
-// 第 242 批（Owner 12-12 决定）：看板**没有口令**——本机任何浏览器打开
+// 第 272 批（Owner 12-12 决定）：看板**没有口令**——本机任何浏览器打开
 // http://127.0.0.1:<port>/ 都直接看到数据（只绑 127.0.0.1、核对 Host，见 ownerDashboardServer）。
 //   - last-port.json 只记最近一次成功发布的端口（不再有口令指纹）；下次启动优先绑同一端口，
 //     书签才稳定；
@@ -283,7 +283,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
 
   const dir = await dep.ensureStateDir(stateRoot, stateDir);
   if (dir.ok !== true) throw controlError("state_dir_rejected");
-  // 第 242 批：旧版本留下的长期链接口令不再使用；还在就顺手删掉（删不掉不影响启动）。
+  // 第 272 批：旧版本留下的长期链接口令不再使用；还在就顺手删掉（删不掉不影响启动）。
   try {
     dep.removeLegacyLinkKey(stateDir);
   } catch {
@@ -299,7 +299,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
   // 这次要绑哪个端口：undefined = 每轮在锁内读发布记录（没有就随机）；0 = 这次随机
   // （--port 0，或记住的端口监听失败后的重试）；N = 显式 --port。
   let spawnPortOverride = port;
-  // 复用分支的收口：不换端口，也不改发布记录。
+  // 复用分支的收口：端口就是实例的端口，照常记下，不提示。
   const reuse = async (found) => ({ ...found, ...(await finishLaunch(dep, stateDir, found.port, { recordBefore: null })) });
   for (;;) {
     // 1. 复用检查（不取锁）。
@@ -659,7 +659,7 @@ export function defaultControlIo(overrides = {}) {
       });
       return created.ok === true ? { ok: true, pid: created.pid } : { ok: false, detail: created.detail };
     },
-    // 242: 旧版本留下的链接口令（新代码不读不写；启动时尽力删掉）。
+    // 272: 旧版本留下的链接口令（新代码不读不写；启动时尽力删掉）。
     removeLegacyLinkKey(stateDir) {
       return removeLegacyLinkKey(stateDir);
     },

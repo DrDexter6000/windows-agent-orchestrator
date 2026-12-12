@@ -2,7 +2,7 @@
 //
 // 第 145b 批（修正一 #8/#11 改定）：`dashboard serve` 实例进程的启动期与生命周期
 // （注入缝；无真实监听、无 PowerShell、无 WMI——真实链路在 ownerDashboardE2e.test.js）。
-// 第 242 批：看板没有口令。状态目录核对通过后删掉旧版本留下的 link.key（尽力而为），再监听；
+// 第 272 批：看板没有口令。状态目录核对通过后删掉旧版本留下的 link.key（尽力而为），再监听；
 // 服务只拿到 runDir 与 port。
 //   - 状态目录核对不过 → result(state_dir_rejected)，退出码 1；
 //   - 监听 EADDRINUSE → result(port_in_use)；
@@ -188,7 +188,7 @@ async function waitFor(predicate, ms = 15_000) {
 const candidateUp = (setup) => existsSync(join(setup.stateDir, `candidate-${GEN}.json`));
 const writeStop = (setup) => writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: NONCE }));
 
-test("serve (242): a leftover link.key is deleted before listen, and the server is created with runDir + port only", async (t) => {
+test("serve (272): a leftover link.key is deleted before listen, and the server is created with runDir + port only", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 25;
@@ -206,7 +206,7 @@ test("serve (242): a leftover link.key is deleted before listen, and the server 
   assert.equal(created[0].runDir, setup.runDir);
 });
 
-test("serve (242): an undeletable link.key (a directory) does not stop the start", async (t) => {
+test("serve (272): an undeletable link.key (a directory) does not stop the start", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 25;

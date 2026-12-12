@@ -1,7 +1,7 @@
 // test/isolation-infra/ownerDashboardBoot.test.js
 //
 // 第 145b 批（修正一 #14）：用假 DOM 驱动真实的 boot()。
-// 第 242 批：看板没有口令。空存储、裸地址（从没打开过这个浏览器）直接出数据；旧 #key= / #code= /
+// 第 272 批：看板没有口令。空存储、裸地址（从没打开过这个浏览器）直接出数据；旧 #key= / #code= /
 // #token= 书签落到默认页，地址栏里不留口令；浏览器里残留的旧口令存储项启动时删掉；数据接口若仍返回
 // 401（Host / Sec-Fetch-Site 守卫，例如经别的主机名访问），页面按普通连接问题提示，不提口令。
 // boot() 是模块加载即执行的入口：import 前装好 globals，import 后驱动。
@@ -196,7 +196,7 @@ async function bootIn(browser) {
 
 const JSON_OK = (body) => ({ status: 200, ok: true, json: async () => body });
 
-// ===== 第 242 批：no credential — boot =====
+// ===== 第 272 批：no credential — boot =====
 
 test("boot (real): a fresh profile with NO storage and a bare address reads the data at once — no prompt, no credential header", async (t) => {
   trackPageTimers(t);

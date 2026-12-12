@@ -2,7 +2,7 @@
 //
 // The one place the v2 dashboard talks to the server.
 //
-// NO CREDENTIAL (batch 242, Owner 12-12): the dashboard has no link key. Any local browser opens
+// NO CREDENTIAL (batch 272, Owner 12-12): the dashboard has no link key. Any local browser opens
 // the loopback dashboard page and reads the data directly; nothing is stored, pasted or kept
 // in a URL fragment. The server may still answer 401 (Host / Sec-Fetch-Site guard, e.g. when the
 // page was reached through another host name) — that is reported like any other connection problem,
@@ -233,7 +233,7 @@ async function get(path, accept, signal = null) {
   } catch {
     return { ok: false, reason: "network" };
   }
-  // 242: a 401 is the Host / Sec-Fetch-Site guard (never a passphrase): the page shows it like any
+  // 272: a 401 is the Host / Sec-Fetch-Site guard (never a passphrase): the page shows it like any
   // other connection problem. There is no credential to drop and nothing to prompt for.
   if (response.status === 401) return { ok: false, reason: "unauthorized" };
   if (response.status === 404) return { ok: false, reason: "notFound" };

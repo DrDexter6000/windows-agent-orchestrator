@@ -39,7 +39,7 @@ const readV2 = (name) => readFileSync(join(V2, name), "utf8");
 
 // ===== the real server chain =====
 
-// 第 242 批：看板没有口令，测试客户端不带任何凭据。
+// 第 272 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {

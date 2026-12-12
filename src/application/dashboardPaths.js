@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 
 /**
  * 启动协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
- * 第 242 批加一：看板去掉链接口令（任何本机浏览器直接打开都看到数据）；旧实例
+ * 第 272 批加一：看板去掉链接口令（任何本机浏览器直接打开都看到数据）；旧实例
  * 还等着口令，新 CLI 不能把无口令的地址指过去——遇到旧协议如实提示 `wao dashboard restart`。
  */
 export const DASHBOARD_PROTOCOL_VERSION = 3;

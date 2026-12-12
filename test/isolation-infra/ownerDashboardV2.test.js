@@ -7,7 +7,7 @@
 //
 // Sections:
 //   S  server   /v2 routes: status, MIME, headers, closed route table, 404 forms,
-//               the retired legacy entry (302 → /v2/), data routes need no credential at all (242)
+//               the retired legacy entry (302 → /v2/), data routes need no credential at all (272)
 //   P  pure     string table, formatting, page fragment, cycle commit, last-visit
 //               window, Overview / Attention view models (no DOM)
 //   V  views    the DOM builders, run against a tiny in-memory DOM
@@ -207,7 +207,7 @@ test("S6 (145a) the legacy UI is retired: / and /index.html answer 302 to /v2/ (
   assert.equal((await drive(s.handler, { url: "/v2/" })).status, 200);
 });
 
-test("S7 (242) no credential: a fresh browser opens the page and reads EVERY data route; the Host / Sec-Fetch-Site guard still refuses", async () => {
+test("S7 (272) no credential: a fresh browser opens the page and reads EVERY data route; the Host / Sec-Fetch-Site guard still refuses", async () => {
   const s = makeServer();
   for (const url of ["/v2", "/v2/", ...V2_JS.map((f) => `/v2/${f}`), "/v2/styles.css"]) {
     assert.equal((await drive(s.handler, { url })).status, 200, `${url} without auth`);
@@ -2084,7 +2084,7 @@ test("G2 exactly ONE direct network call in the v2 code, and it is in api.js", (
   for (const [name, text] of allJs()) {
     assert.doesNotMatch(text, /XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts|navigator\.serviceWorker/, `${name}: no other transport`);
   }
-  assert.equal(allJs().filter(([, t]) => /\bAuthorization\b|authorization:/i.test(t)).length, 0, "no credential header is built anywhere (242)");
+  assert.equal(allJs().filter(([, t]) => /\bAuthorization\b|authorization:/i.test(t)).length, 0, "no credential header is built anywhere (272)");
 });
 
 test("G3 no markup parsing, no eval, no inline handlers anywhere in v2", () => {
@@ -2114,7 +2114,7 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   // Batch 143b: the stylesheet's motion credit names the motion-prompt library once, in a comment (the
   // design requires the attribution). It is the ONLY external URL a /v2 file may contain.
   const MOTION_CREDIT = "https://showheyohtaki.github.io/motion-prompt/";
-  // 第 242 批：the connection-problem message may name THIS computer's dashboard address; it is not external.
+  // 第 272 批：the connection-problem message may name THIS computer's dashboard address; it is not external.
   const LOOPBACK = "http://127.0.0.1:<port>/v2/";
   for (const name of V2_FILES) {
     const source = readV2(name).split(MOTION_CREDIT).join("").split(LOOPBACK).join("");
@@ -2133,7 +2133,7 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   }
 });
 
-test("G5 (242) no credential reaches the page, the network or a log; a legacy fragment / stored key is dropped on boot", () => {
+test("G5 (272) no credential reaches the page, the network or a log; a legacy fragment / stored key is dropped on boot", () => {
   for (const [name, text] of allJs()) {
     assert.doesNotMatch(text, /console\./, `${name}: no logging`);
     assert.doesNotMatch(text, /localStorage\.|sessionStorage\./, `${name}: storage only through store.js getters`);
@@ -2149,9 +2149,7 @@ test("G5 (242) no credential reaches the page, the network or a log; a legacy fr
   const appCode = codeOf("app.js");
   assert.doesNotMatch(appCode, /splitKeyFromHash|handleLinkFragment|handshakeSeq|notifyUnauthorized|noToken/, "the handshake is gone");
   // The retired credential leftovers are dropped in the first synchronous step.
-  assert.match(appCode, /clearLegacyLinkFragment\(\);/, "a legacy #key= / #code= / #token= fragment is stripped");
   assert.match(appCode, /removeItem\(LEGACY_LINK_KEY_STORAGE_KEY\)/, "the old stored key item is removed");
-  assert.ok(appCode.indexOf("clearLegacyLinkFragment();") < appCode.indexOf("parseHash("), "before the page fragment is read");
   assert.match(appCode, /addEventListener\("hashchange", \(\) => applyLocation\(\)\)/, "a pasted link is just a page location");
   assert.doesNotMatch(appCode, /location\.reload\(\)/, "a pasted link is adopted, not reloaded");
 });

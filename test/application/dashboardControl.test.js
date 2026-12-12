@@ -2,7 +2,7 @@
 //
 // 第 145b 批（修正一改定）：`wao dashboard` 的拉起/复用/停机状态机。
 // 第 241 批：启动码退役，改为"每个运行目录一个长期链接口令"+"记住上次端口"。
-// 第 242 批：看板去掉口令；上次端口记录只剩端口（旧格式带指纹照样取端口），启动时删掉旧 link.key。
+// 第 272 批：看板去掉口令；上次端口记录只剩端口（旧格式带指纹照样取端口），启动时删掉旧 link.key。
 //
 // 两层：
 //   - 纯注入 io（快照、五查、三态、文案）——probe/health/spawn 假件，判定逻辑全查；
@@ -64,7 +64,7 @@ function makeWorld(overrides = {}) {
     resultsRemoved: 0,
     removedLegacyKeys: 0,
     failWriteLastPort: false,
-    // 发布记录 = 最近一次成功发布的端口（第 242 批：没有口令指纹）。
+    // 发布记录 = 最近一次成功发布的端口（第 272 批：没有口令指纹）。
     record: null,
     lastPort: null, // 兼容旧断言：writeLastPortRecord 时同步写一份端口（= record.port）
     readStatus: "present", // absent | error | present
@@ -889,7 +889,7 @@ test("deferred publication (145b-fix3): the wait counts against the overall budg
   );
   assert.equal(w.spawned.length, 1, "the budget ran out while waiting — no second child was started");
 });
-test("port (242): the first launch remembers its port; a reuse keeps the remembered port (no change)", async () => {
+test("port (272): the first launch remembers its port; a reuse keeps the remembered port (no change)", async () => {
   const launchedWorld = makeWorld();
   const launchedOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: launchedWorld.io });
   assert.equal(launchedOut.portChanged, false, "no remembered port yet -> nothing changed");
@@ -901,7 +901,7 @@ test("port (242): the first launch remembers its port; a reuse keeps the remembe
   assert.equal(reusedOut.portChanged, false, "same remembered port");
 });
 
-test("port (242): without --port the remembered port is preferred; a different explicit port says the port changed", async () => {
+test("port (272): without --port the remembered port is preferred; a different explicit port says the port changed", async () => {
   const same = makeWorld({ lastPort: 9471 });
   const sameOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: same.io });
   assert.equal(same.w.spawned[0].port, 9471, "the remembered port rides the serve command line");
@@ -937,7 +937,7 @@ test("port (242): without --port the remembered port is preferred; a different e
   assert.deepEqual([explicitSpawns, explicitPorts], [1, [9471]], "no retry with a random port for an explicit --port");
 });
 
-test("port (242): a preferred port that is really taken (EADDRINUSE) retries ONCE with a random port and succeeds", async () => {
+test("port (272): a preferred port that is really taken (EADDRINUSE) retries ONCE with a random port and succeeds", async () => {
   const { w, io } = makeWorld({ lastPort: 9471 });
   let attempts = 0;
   const innerSpawn = io.spawnServe;
@@ -959,7 +959,7 @@ test("port (242): a preferred port that is really taken (EADDRINUSE) retries ONC
   assert.equal(w.record.port, 9001, "the random port is the new remembered one");
 });
 
-test("port (242): ANY listen failure of the remembered port falls back to a random port (EACCES / reserved range)", async () => {
+test("port (272): ANY listen failure of the remembered port falls back to a random port (EACCES / reserved range)", async () => {
   for (const reason of ["listen_failed", "port_in_use"]) {
     const { w, io } = makeWorld({ lastPort: 9471 });
     let attempts = 0;

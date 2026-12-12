@@ -282,7 +282,7 @@ const rowByKey = (root, key) => rowsOf(root).find((node) => node.getAttribute("d
 
 // ===== the real server chain (for the Attention motion test) =====
 
-// 第 242 批：看板没有口令，测试客户端不带任何凭据。
+// 第 272 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
@@ -3356,7 +3356,7 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   const first = b.streams[0];
   assert.match(first.url, /^\/api\/worker\/stream\?runId=run_live&afterSeq=\d+&filter=all$/, "through the closed builder, after the first page's cursor");
   const call = b.calls.find((c) => c.url === first.url);
-  assert.equal("authorization" in call.init.headers, false, "with no credential in the header (242)");
+  assert.equal("authorization" in call.init.headers, false, "with no credential in the header (272)");
   assert.equal(status(), "Refreshing every 5s", "not Live before the first frame: the bar says it is being polled");
   b.pushFrames(first, [{ id: cursorFor(3), event: "rows", data: pageOf("run_live", activityEvents, { afterSeq: 3 }) }]);
   await settle();

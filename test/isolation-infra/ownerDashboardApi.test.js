@@ -9,7 +9,7 @@
 //
 // 覆盖面（每条声称对应一个能证伪它的用例）：
 //   - 三个接口只许 GET、参数闭集（未知键、重复键、坏 slug 400）、固定错误体、SAFE_HEADERS
-//     （第 242 批起看板没有口令：数据接口不带任何凭据就能读）
+//     （第 272 批起看板没有口令：数据接口不带任何凭据就能读）
 //   - 刷新状态：首轮完成前 loading（200、不带数据，绝不返回 0 个运行）→ ready → 某轮失败
 //     保留上一份发布并标 stale（带首次失败时刻、错误原文不出接口）→ 下一轮成功恢复 ready；
 //     从未发布且最近一轮失败 → unavailable（带首次失败时刻）；失败的各种来源（refresh 同步抛 /
@@ -1754,7 +1754,7 @@ test("SW 连接总数到上限 → 503 + 固定错误体（在定位之前就挡
   assert.deepEqual(
     Object.keys(handed).sort(),
     ["afterSeq", "cursor", "filter", "headers", "res", "runId"],
-    "路由只交这几样（242：没有口令）：没有读模型、没有服务端路径",
+    "路由只交这几样（272：没有口令）：没有读模型、没有服务端路径",
   );
   assert.deepEqual([handed.runId, handed.afterSeq, handed.cursor, handed.filter], [GUARD_RUN, 3, GOOD_CURSOR, "errors"], "参数原样（afterSeq 已是数）");
   const { res: _res, headers } = handed;
@@ -2022,12 +2022,12 @@ test("R2-5b（242a）: /api/workers 先留住过期未处理的行再应用 500 
   assert.ok(workers.workers.some((row) => row.attentionIds.includes("failed:run_stale")), "它挂着过期事项的 id");
 });
 // =====================================================================
-// 第 242 批：真实端口上的"没有口令"端到端
+// 第 272 批：真实端口上的"没有口令"端到端
 //   起一个真服务（真 socket，无口令、无存储），/ 跳到 /v2/；三个数据接口与活动流都是 200。
 //   请求级守卫照旧：错误 Host、Sec-Fetch-Site: cross-site / same-site、非 GET 各被拒；
 //   任何响应都不带 CORS 头。
 // =====================================================================
-test("E2E (242, real socket): no credential → pages and data load; the Host / Sec-Fetch-Site / GET guards still hold; no CORS", async () => {
+test("E2E (272, real socket): no credential → pages and data load; the Host / Sec-Fetch-Site / GET guards still hold; no CORS", async () => {
   const { model: base } = fakeReadModel({
     snapshotFactory: () => ({
       generatedAt: NOW_ISO,

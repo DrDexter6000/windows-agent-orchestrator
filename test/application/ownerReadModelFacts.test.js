@@ -33,7 +33,7 @@ import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
-// 第 242 批：看板没有口令（这些用例只驱动读模型，不发 HTTP）。
+// 第 272 批：看板没有口令（这些用例只驱动读模型，不发 HTTP）。
 
 import {
   OWNER_BRANCH_REFRESH_MS,

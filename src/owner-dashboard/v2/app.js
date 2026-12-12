@@ -5,11 +5,11 @@
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
 // the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order (batch 242): there is NO credential — any local browser (a fresh profile, no storage)
-// opens the loopback dashboard page and the page reads the data directly. The boot sequence drops the
-// retired link-key leftovers first (the old localStorage item, and a legacy #key= / #code= / #token=
-// fragment in the address bar — synchronously, before anything else), then reads the page fragment
-// (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening the
+// Boot order (batch 272): there is NO credential — any local browser (a fresh profile, no storage)
+// opens the loopback dashboard page and the page reads the data directly. The boot sequence
+// removes the retired link key from localStorage, then reads the page fragment
+// (an old #key= bookmark is an unknown fragment: canonicalizing lands it on Now and cleans the address bar;
+// #now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening the
 // detail on every page, and on History the filters), then language and the "last visit" cut-off from
 // the browser's local storage, then polling. A 401 from the server (e.g. the page was reached through
 // another host name) is shown like any other connection problem, never as a missing passphrase.
@@ -47,8 +47,6 @@ import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 /** The retired per-browser link-key item (batch 241): cleared on every boot, never written again. */
 const LEGACY_LINK_KEY_STORAGE_KEY = "wao_v2_link_key";
-/** The retired credential components of an old bookmark's fragment: dropped before anything else. */
-const LEGACY_FRAGMENT_KEYS = Object.freeze(["key", "code", "token"]);
 /** After a cycle whose answers came from two publications: ask again soon. */
 const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
@@ -62,34 +60,6 @@ const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
-/**
- * 242: strip the retired credential components from the address-bar fragment. An old bookmark may be
- * a bare "#key=<64hex>" / "#code=…" / "#token=…", or carry the key next to a page state
- * ("#hist?project=x&key=…"): the credential part is removed and the rest is kept (the page state is
- * then canonicalized and applied). Nothing else about the fragment is touched.
- */
-function clearLegacyLinkFragment() {
-  const hash = String(window.location.hash ?? "");
-  if (!hash.startsWith("#")) return;
-  if (/^#(?:key|code|token)=/.test(hash)) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    return;
-  }
-  const cut = hash.indexOf("?");
-  if (cut < 0) return;
-  const params = new URLSearchParams(hash.slice(cut + 1));
-  let found = false;
-  for (const name of LEGACY_FRAGMENT_KEYS) {
-    if (!params.has(name)) continue;
-    params.delete(name);
-    found = true;
-  }
-  if (!found) return;
-  const rest = params.toString();
-  const next = rest.length === 0 ? hash.slice(0, cut) : `${hash.slice(0, cut)}?${rest}`;
-  window.history.replaceState(null, "", window.location.pathname + window.location.search + next);
-}
-
 async function boot() {
   const topbarEl = document.getElementById("topbar");
   const listcolEl = document.getElementById("listcol");
@@ -98,11 +68,7 @@ async function boot() {
   const tabbarEl = document.getElementById("tabbar");
   const local = () => window.localStorage;
 
-  // 242: no credential. Drop the retired per-browser link key (old versions kept it here) and strip a
-  // legacy #key= / #code= / #token= fragment from the address bar — synchronously, as the first step,
-  // so a reload after this point cannot show (or keep) one either.
   try { local().removeItem(LEGACY_LINK_KEY_STORAGE_KEY); } catch { /* storage unusable: nothing stored */ }
-  clearLegacyLinkFragment();
 
   // 1. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
   //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now;
@@ -653,7 +619,7 @@ async function boot() {
   }
 
   // The fragment is the location: back / forward, a control that wrote it, or a pasted link all take
-  // the same path. (There is no credential component to intercept any more — batch 242.)
+  // the same path. (There is no credential component to intercept any more — batch 272.)
   window.addEventListener("hashchange", () => applyLocation());
 
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence

@@ -3,7 +3,7 @@
 // 第 145b 批（决定 0131 第 2 条）：常驻看板的本机端到端——真实 WMI 子进程、
 // 临时状态根（--state-root 显式传给子进程链，绝不碰真实 %LOCALAPPDATA%）、临时
 // 运行目录。WMI 用例不跳过；跳过不算通过。
-// 第 242 批：看板没有口令，启动器打开并打印的是 `http://127.0.0.1:<port>/v2/`。
+// 第 272 批：看板没有口令，启动器打开并打印的是 `http://127.0.0.1:<port>/v2/`。
 //
 //   1. `wao dashboard --no-open` 经 WMI 拉起实例；启动它的命令进程退出后实例仍在服务；
 //   2. 再运行一次复用同一实例（同 pid、同端口），不带任何凭据直接能读 /api/overview；
@@ -310,7 +310,7 @@ test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝启动；status �
   assert.equal(stop.code, 0);
 });
 
-test("E2E-9 (242) 端口变了（上次端口被占）：照常起在随机端口，并明说端口变了、请用新地址", async (t) => {
+test("E2E-9 (272) 端口变了（上次端口被占）：照常起在随机端口，并明说端口变了、请用新地址", async (t) => {
   // 先正常起一次，让"上次端口"被记住，然后停掉。
   await stopEverything(STATE_DIR, STATE_ROOT);
   const first = await runDashboard(["--no-open", ...DASH]);

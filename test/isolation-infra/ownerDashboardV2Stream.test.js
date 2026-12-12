@@ -1335,7 +1335,7 @@ test("E6 带 3 条打开的流调 close()：1 秒内完成，3 条流都断开�
   }
 });
 
-test("E7 (242) 没有凭据的请求直接进流；参数错 400（多余键、重复键、缺 runId、afterSeq / cursor / filter 形状不对）——都是固定错误体", async (t) => {
+test("E7 (272) 没有凭据的请求直接进流；参数错 400（多余键、重复键、缺 runId、afterSeq / cursor / filter 形状不对）——都是固定错误体", async (t) => {
   const w = await startedWorld(t, [["run_live", liveHead("run_live").events]]);
   const route = "/api/worker/stream?runId=run_live";
   const bad = [
@@ -1529,14 +1529,14 @@ test("E12 开流后副本分叉（另一个桶里出现同一个运行的相同�
   assert.ok(!tap.raw.includes("appended after the fork"), "分叉之后的内容没有送出去");
   assert.deepEqual(tap.events, ["rows", "reset"], "没有 update、没有新行");
   await withTimeout(tap.waitFor(() => tap.ended, 3000), 3000, "reset closes the stream");
-  // 服务把自己的发布快照交给流做授权：在快照里且是 ok 才认（242 起这是唯一的授权层）。
+  // 服务把自己的发布快照交给流做授权：在快照里且是 ok 才认（272 起这是唯一的授权层）。
   assert.equal(typeof hubInput.authorize, "function", "服务把已发布快照的授权交给流");
   assert.deepEqual(
     [hubInput.authorize("run_dup"), hubInput.authorize("run_nope")],
     [true, false],
     "the run in the published snapshot passes; an unknown run is refused",
   );
-  assert.equal("authorizeKey" in hubInput, false, "242: there is no link key check any more");
+  assert.equal("authorizeKey" in hubInput, false, "272: there is no link key check any more");
 });
 
 // =====================================================================

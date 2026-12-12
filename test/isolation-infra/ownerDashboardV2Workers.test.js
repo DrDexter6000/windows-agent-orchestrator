@@ -49,7 +49,7 @@ const codeOf = (name) => readV2(name).replace(/\/\*[\s\S]*?\*\//g, "").replace(/
 
 // ===== the real server, driven without a socket =====
 
-// 第 242 批：看板没有口令，测试客户端不带任何凭据。
+// 第 272 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
@@ -270,11 +270,6 @@ test("W1 the view state and the fragment restore each other: filters, search and
   assert.equal(workers.hasFilters(workers.emptyView()), false);
   assert.equal(workers.hasFilters({ ...workers.emptyView(), run: "run_1" }), false, "the open run is not a filter");
   assert.equal(workers.hasFilters({ ...workers.emptyView(), q: "x" }), true);
-  // 242: the retired credential fragment is stripped BEFORE the page state is read.
-  const app = codeOf("app.js");
-  assert.ok(app.indexOf("clearLegacyLinkFragment();") > 0, "a legacy #key= fragment is cleared");
-  assert.ok(app.indexOf("clearLegacyLinkFragment();") < app.indexOf("parseHash("), "before the page state is read");
-  assert.ok(app.indexOf("clearLegacyLinkFragment();") < app.indexOf("canonical"), "and before the fragment is canonicalized");
 });
 
 
@@ -2507,7 +2502,7 @@ test("A1 a link with a worker opens its panel on load: list and panel are drawn 
   assert.equal(byClass(b.elements.main, "chip").length, 0);
   const asked = b.calls.map((c) => c.url);
   assert.ok(asked.includes("/api/overview") && asked.includes("/api/workers") && asked.includes("/api/attention") && asked.includes("/api/worker?runId=run_mid"));
-  assert.ok(b.calls.every((c) => !("authorization" in (c.init?.headers ?? {}))), "every request carries no credential (242)");
+  assert.ok(b.calls.every((c) => !("authorization" in (c.init?.headers ?? {}))), "every request carries no credential (272)");
   assert.equal(byClass(b.elements.tabbar, "tab").length, 3, "the three page buttons are the tab bar's now");
   // The next poll refreshes the open worker with the lists (and leaves the page alone).
   const before = b.calls.length;
@@ -2770,7 +2765,7 @@ test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the b
 
 test("G3 the closed request set and the single network call, with the panel's routes: detail, image, Activity page, full text and the event stream", () => {
   const app = codeOf("app.js");
-  // 242：没有口令，请求直接走 api.js 的闭集构造器。
+  // 272：没有口令，请求直接走 api.js 的闭集构造器。
   assert.match(app, /fetchDetail: \(runId\) => request\(workerPath\(runId\)\)/, "the detail uses the closed builder");
   assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\)\)/, "an image is bound to commit and index");
   assert.match(app, /request\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
