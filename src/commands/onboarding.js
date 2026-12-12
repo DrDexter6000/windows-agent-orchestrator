@@ -211,7 +211,7 @@ export function renderHostGuideBlock(hostId, result) {
       `── Host registration (host: ${hostId} — not in the verified host table) ──`,
       `Known hosts: ${hostDescriptors.HOST_DESCRIPTOR_IDS.join(", ")}.`,
       `${hostId} gets the generic route — WAO has not verified its config syntax or that it loads WAO:`,
-      `  1. Register a stdio MCP server named "wao" using the host-neutral snippet below (or: npm run cli -- mcp bind --host ${hostId}).`,
+      `  1. Register a stdio MCP server named "wao" — npm run cli -- mcp bind --host ${hostId} prints the snippet.`,
       `  2. Start a new ${hostId} session and confirm the WAO tools are listed.`,
       `  3. WAO cannot probe ${hostId}; to add it to the table follow the real-host admission checklist in AGENT_ONBOARDING.md.`,
       "",
@@ -233,7 +233,7 @@ export function renderHostGuideBlock(hostId, result) {
       // 文件式注册的宿主：片段必须是该宿主自己的配置形态（如 opencode 的顶层 mcp
       // 段），不是下方的 host-neutral mcpServers JSON——会审 sol 席指出的格式矛盾。
       lines.push(`  1. Print the entry in ${d.id}'s own config shape: npm run cli -- mcp bind --host ${d.id}`);
-      lines.push(`  2. Merge that entry into ${d.configHint} (${d.id} has no registration command; do not paste the host-neutral snippet below — its shape may differ).`);
+      lines.push(`  2. Merge that entry into ${d.configHint} (${d.id} has no registration command).`);
       lines.push(`  3. Restart ${d.id}.`);
     } else {
       lines.push(`  1. Register via the host's own route (exact command/snippet: npm run cli -- mcp bind --host ${d.id}):`);
@@ -261,11 +261,6 @@ export function renderHuman(r) {
     // TD-260（0062 B10①）：needs-selection 是正常交互出口（exit 0、零写入——
     // 0023 双出口设计），人读首行不得像报错；--json 的 outcome 枚举不动。
     lines.push("No --agent selected — this is a normal preview exit (no error, nothing written).");
-    lines.push("Mutation requires an explicit selection.");
-    lines.push("Candidates from the lane table (config/lanes.json):");
-    for (const c of r.candidates) {
-      lines.push(`  - ${c.id}  (backend: ${c.backend ?? "?"}, model: ${c.model ?? "?"})`);
-    }
     lines.push("");
     // TD-260（0062 B8 记法）：规范形统一 npm run cli --，第三行给全局 wao 的写法。
     lines.push("Re-run with: npm run cli -- wao onboarding --agent <id>          # preview");
@@ -294,7 +289,7 @@ export function renderHuman(r) {
       lines.push("");
       lines.push(`车道矩阵与当前环境适配（${r.recommendations.advisory}）:`);
       if (enabledCount !== null) {
-        lines.push(`  矩阵 = 车道表 ${laneTotal} 条（本机已启用 ${enabledCount} 条；未启用的按下方提示用 wao onboarding 启用——会先核实本机必需值）`);
+        lines.push(`  矩阵 = 车道表 ${laneTotal} 条（本机已启用 ${enabledCount} 条；启用用上面的 --agent <id> --apply，会先核实本机必需值）`);
       }
       lines.push(`  ${padEndDisplay("id", 24)} ${padEndDisplay("backend", 15)} ${padEndDisplay("model", 19)} 状态`);
       for (const row of rows) {
@@ -302,9 +297,6 @@ export function renderHuman(r) {
         const mark = row.enabled ? " ·已启用" : " ·未启用";
         lines.push(`  ${padEndDisplay(row.id ?? "?", 24)} ${padEndDisplay(row.backend ?? "?", 15)} ${padEndDisplay(row.model ?? "?", 19)} [${recommendationReadyLabel(row)}]${mark}`);
         lines.push(`    ${truncateDisplay(recommendationAuthLabel(row), 56)}`);
-      }
-      for (const row of rows.filter((x) => !x.enabled && x.enableHint)) {
-        lines.push("  " + row.enableHint);
       }
       if (typeof r.recommendations?.privateOmitted === "number" && r.recommendations.privateOmitted > 0) {
         lines.push(`  另有 ${r.recommendations.privateOmitted} 条车道超出 ${MAX_CANDIDATES} 行显示上限`);
@@ -354,7 +346,13 @@ export function renderHuman(r) {
     }
   }
 
-  if (r.reason) lines.push(`Reason: ${r.reason}`);
+  if (r.reason && !r.needsSelection) lines.push(`Reason: ${r.reason}`);
+
+  // 车道启用之后才用得上的内容（问用户个人设定、试跑验收、MCP 接线）；没启用时不印。
+  const enabled = r.outcome === "applied" || r.outcome === "already-enabled";
+  if (!enabled) return `${lines.map(escapeControlChars).join("\n")}\n`;
+
+  lines.push("", "还没问过用户的个人设定（额度松紧、派活规矩、暂停的车道）：按 AGENT_ONBOARDING.md §4c 问。");
 
   // Acceptance recipe — bounded, host-neutral, advisory. Single-sourced from
   // r.acceptance (the same object --json emits). Gives a Fresh Lead the three

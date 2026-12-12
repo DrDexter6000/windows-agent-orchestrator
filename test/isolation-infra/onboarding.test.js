@@ -423,6 +423,13 @@ test("runOnboarding: 车道表不可用 → error（不是空候选成功面）"
 
 // ── 渲染面：人类输出与 --json 同源（验收文案、车道矩阵）──────────────────────
 
+/** 问用户、试跑验收、MCP 接线（通用片段与逐宿主示例）：车道启用后才印，同进同出。 */
+function assertOnlyAfterEnabled(text, expected) {
+  for (const re of [/AGENT_ONBOARDING\.md §4c/, /MCP chain: lead_preflight/, /"mcpServers"/, /One-line registration/]) {
+    assert.equal(re.test(text), expected, String(re));
+  }
+}
+
 test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级块（模板措辞不再出现）", async () => {
   const dir = tempDir("render");
   try {
@@ -431,11 +438,13 @@ test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级�
       reliabilitySummaryPath: join(dir, "summary.json"),
     });
     const text = renderHuman(needs);
-    assert.match(text, /Candidates from the lane table/);
+    for (const lane of LANES.lanes) {
+      assert.equal(text.split("\n").filter((l) => l.trim().startsWith(`${lane.id} `)).length, 1, `${lane.id} 只列一次`);
+    }
     assert.match(text, /车道矩阵与当前环境适配/);
     assert.match(text, /会审就绪（车道表/);
     assert.ok(!/agents\.example\.json/.test(text), "模板措辞不再出现");
-    assert.match(text, /MCP chain: lead_preflight/);
+    assertOnlyAfterEnabled(text, false);
 
     const preview = await runOnboarding({
       lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: join(dir, "agents.json"),
@@ -445,6 +454,16 @@ test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级�
     const previewText = renderHuman(preview);
     assert.match(previewText, /Preview only/);
     assert.match(previewText, /会审就绪（车道表/);
+    assertOnlyAfterEnabled(previewText, false);
+
+    const refused = await runOnboarding({
+      lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: join(dir, "agents.json"),
+      reliabilitySummaryPath: join(dir, "summary.json"), agentId: "ghost_lane",
+    });
+    assert.equal(refused.outcome, "refused");
+    assert.match(renderHuman(refused), /^Reason: /m, "被拒时仍给原因");
+    assertOnlyAfterEnabled(renderHuman(refused), false);
+    assert.ok(refused.mcpSnippet && refused.acceptance, "--json 不受人读瘦身影响");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -569,6 +588,8 @@ test("160 终审 D4：已启用的车道带 --apply → 已启用、未改动（
     assert.equal(second.outcome, "already-enabled", second.reason ?? "");
     const text = renderHuman(second);
     assert.match(text, /已启用，未改动/);
+    assertOnlyAfterEnabled(renderHuman(first), true);
+    assertOnlyAfterEnabled(text, true);
     assert.ok(!/Preview only/.test(text), "不能打印 Preview only");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

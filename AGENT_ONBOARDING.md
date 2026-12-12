@@ -148,24 +148,22 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
 | Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。仓库 `.git` 的沙箱读权限由 WAO 派发时自动授予并一直保留（撤回方法与授权失败的处理同见该节） |
 
-选之前看一眼 `wao lanes`：挂着暂停说明（`dispatchHold`）的车道是 Owner 暂停派发的，先别选。
+**写配置前，先问用户四件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
-> **自动化（推荐）**：`npm run cli -- wao onboarding --agent <车道 id> --apply` 生成/更新 `config/agents.json`（新格式两块）并打印 host-neutral MCP 片段。它只写本机核实过的值：
-> - zcode 车道：`binary` 只在标准安装位置找到真实文件时才写；找不到就拒绝，点名缺的键并指向 `docs/usage/lanes.md`（不会写占位值）。
-> - kimi 车道：没有可信的本地回环端点（`serveUrl`）时显示为未启用；onboarding 不会替你编端口。
-> - minimax 车道：私有数据目录（`MINIMAX_DATA_DIR`）、区域（`MCODE_REGION`）与可选 `binary` 都是本机值，onboarding 不造假——缺了就拒绝并点名键，做法见 `docs/usage/lanes.md`「minimax 车道的一次性启用」。
-> - antigravity 车道：没有凭据 env，onboarding 只按 PATH 探测 `agy`；要把绝对路径写进注册表时手工在覆盖里写 `binary`（见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」）。
-> - 承重环境变量（zcode 的 `ZCODE_*_PROVIDER_CONFIG_FILE`）：能解析到真实文件就不写 `env`，解析不到也不写占位；`wao doctor` 如实报缺哪个。配置与解析顺序见 `docs/usage/lanes.md`。
->
-> 不带 `--agent` 裸跑 `npm run cli -- wao onboarding` 会按你当前环境打印车道矩阵与适配推荐（探测 PATH 里的 CLI 与已设置的 key；advisory 输出，不会自动选择或写配置）。已在 `laneOverrides` 里的车道不会重复写；旧格式注册表会被拒绝并给出迁移命令。探测结果只作建议——onboarding 不捏造就绪。
+1. 你登录过哪些 agent 工具，有哪些订阅或 key？——对照上表先启用一条，有两家再配第二条。没答就按裸跑 `wao onboarding` 的探测结果选；一条能用的都没有，就帮用户按上表补一个登录或 key。
+2. 哪些额度宽裕，哪些贵或要省着用？——你给对应车道提 `costTier` 数字，用户点头再写。
+3. 派活有什么长期规矩，比如默认谁写代码、谁只做审查、一直不用谁？——按用户原话写 `ownerRules`。
+4. 有没有暂时别用的车道？——按用户原话写 `dispatchHold`。
 
-> **矩阵只有一面**：已生成可读的 `config/agents.json` 后，裸跑 `npm run cli -- wao onboarding` 的矩阵按"车道表 × 本机注册表"显示——本机已启用的车道在前、未启用的行尾标 `·未启用`。没有"模板候选"和 drift 两套来源。
+跳过的留空，别猜、别编：留空时 Lead 按公开的实测评分选车道。评分不用问，用过再填。
 
-> **本机接线**（车道表中的仓库默认值不必抄）：`cwd` 缺省 `"."`——CLI 通道解析为发起派发的进程的当前工作目录（`--cwd` 可显式覆盖），MCP 通道的派发目标与它无关（是本次调用必传的 `expectedWorkspaceRoot`）；改成本机路径后，进程式 backend 在 CLI 派发时 cwd 不存在会被 typed 早拒绝（`wao doctor` 预先 WARN）。`args` / `env` 覆盖是整键替换（`"args": []` 清空默认参数）。其余本机值（zcode `binary`/承重 env、kimi `serveUrl`/`kimiHome`/`serveWorkspaceDir`、deepseek 与 minimax 的 `env`、antigravity 的 `binary`）见 `docs/usage/lanes.md`。
+**启用车道**：`npm run cli -- wao onboarding --agent <车道 id>` 预览，加 `--apply` 写进 `config/agents.json`。它只写本机核实过的值，缺了就拒绝并点名；怎么补、kimi / minimax / antigravity 的一次性启用，见 `docs/usage/lanes.md`「本机值」。不带 `--agent` 只探测并列出各车道，不写配置、不替你选。
 
-> 接入新模型 / 新运行时（改 model 字段 vs 换 backend 的分叉）见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
+**个人设定**：后三问的答案由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，把启用的车道和个人设定念给用户确认。
 
-> **升级已有安装**：步骤见 §4a「升级与回滚」。`install.ps1` 拉取后自动预览并迁移 `config/agents.json`；预览被拒只打印拒绝的车道 id 与键名，安装不失败。
+`cwd` 缺省 `"."`：CLI 派发时取发起进程的当前目录（`--cwd` 可覆盖），MCP 派发只看本次调用的 `expectedWorkspaceRoot`。
+
+接入新模型 / 新运行时见 `docs/certification-runbook.md`「接入新模型 / 新运行时」。
 
 ### 4d. 自检 registry 与环境（必做）
 
@@ -292,9 +290,9 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 3. **超时 / 传输窗口到期**（`timeout` / 等待窗口 / MCP 传输断）：**传输或窗口到期 ≠ worker 停止**——是控制器不再等/stdio 断了，worker 进程可能还活着，别当成 crash，先查进程/重新 await。
 4. **PASS**：clean terminal + `completed` + 非空 assistant 文本。
 
-**host-neutral MCP 片段**：`wao onboarding` 会打印一段通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`，绝对路径正斜杠规范化、带空格也能用）。完整的 host 配置示例以 `docs/usage/host.md` 为权威——本文不复制。
+**host-neutral MCP 片段**：车道启用后，`wao onboarding` 会打印一段通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`，绝对路径正斜杠规范化、带空格也能用）。完整的 host 配置示例以 `docs/usage/host.md` 为权威——本文不复制。
 
-**`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding` 的 JSON 与人类可读输出都附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
+**`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding` 的 JSON 始终附一段、人类可读输出在车道启用后附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
 
 ---
 
