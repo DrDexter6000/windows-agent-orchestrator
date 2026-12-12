@@ -1488,7 +1488,7 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   assert.ok(!views.openFailuresQuote({ name: "idle", items: [] }, "en").includes("\n\n"), "no dangling blank line under an empty list");
 });
 
-test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and narrow turns it into the icon alone (the aria-label keeps the words)", () => {
+test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and in a narrow map row the icon stands alone (the aria-label keeps the words)", () => {
   const fold = cssRule(".pz-rests-h");
   assert.match(fold, /display:\s*flex/);
   assert.match(fold, /justify-content:\s*space-between/, "the words left, the arrow right");
@@ -1502,9 +1502,9 @@ test("R4 (273) the fold line and the copy button: one row, the arrow at the righ
   assert.match(button, /min-height:\s*36px/, "as tall as the other buttons");
   assert.match(button, /min-width:\s*36px/, "and as wide as a touch target even with the word hidden");
   assert.match(button, /flex:\s*none/, "the row's name gives way, never the button");
-  // Narrow: the long word goes, the icon (aria-hidden) stays under a button with the full aria-label — but the
+  // A narrow map row (History has the room): the long word goes, the icon (aria-hidden) stays under a button with the full aria-label — but the
   // short "Copied" still shows (its class keeps the word on screen).
-  assert.match(CSS, /@media \(max-width: 520px\) \{\s*\.copy-lead-btn:not\(\.copied\) \.copy-word \{ display: none; \}/);
+  assert.match(CSS, /@media \(max-width: 520px\) \{\s*\.pz-rest-proj \.copy-lead-btn:not\(\.copied\) \.copy-word \{ display: none; \}/);
   assert.match(cssRule(".copy-fail"), /min-width:\s*0/);
   assert.match(cssRule(".copy-ref"), /white-space:\s*pre-wrap/, "the refused copy's text keeps its lines and wraps");
   assert.match(cssRule(".copy-ref"), /user-select:\s*text/, "and can be selected for Ctrl+C");

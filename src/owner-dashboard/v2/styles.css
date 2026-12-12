@@ -1705,19 +1705,20 @@ button.seat:hover { background: var(--accent-soft); }
 .pz-rests-h:hover { border-color: var(--accent-line); background: var(--accent-soft); }
 .pz-rests-rows { display: flex; flex-direction: column; gap: 8px; }
 .pz-rest-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.pz-rest-proj { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 38px; padding: 0 6px 0 0; background: var(--surf); border: 1.5px solid var(--line2); }
+.pz-rest-proj { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 38px; background: var(--surf); border: 1.5px solid var(--line2); }
 .pz-rest-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 34px; padding: 0 12px; background: none; border: 0; color: var(--fg); font: 600 13px/18px var(--font); text-align: left; cursor: pointer; }
 .pz-rest-open b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pz-rest-open .unres { flex: none; color: var(--accent); font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
 .pz-rest-proj:hover { border-color: var(--accent-line); background: var(--accent-soft); }
-/* The copy button both pages share: its word beside the icon; narrow, the icon alone stands (aria-label keeps
-   the words) and it never shrinks below the other buttons' click area. */
+/* The copy button both pages share. In a map row it is a cell behind a divider, and narrow only its icon fits
+   (the aria-label keeps the words). */
 .copy-lead-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 36px; padding: 0 10px; }
+.pz-rest-proj .copy-lead-btn { align-self: stretch; border-width: 0 0 0 1.5px; background: none; }
 .copy-ico { font-size: 15px; line-height: 1; }
 .copy-fail { display: block; min-width: 0; font: 400 12px/18px var(--font); color: var(--warn); }
 .copy-ref { display: block; margin-top: 4px; padding: 6px; background: var(--surf); border: 1px solid var(--line2); color: var(--fg); font: 400 12px/18px var(--mono); white-space: pre-wrap; user-select: text; }
 @media (max-width: 520px) {
-  .copy-lead-btn:not(.copied) .copy-word { display: none; }
+  .pz-rest-proj .copy-lead-btn:not(.copied) .copy-word { display: none; }
 }
 .pz-dens { display: none; grid-template-columns: repeat(5, 1fr); }
 .pz-proj:not(.open) .pz-dens { display: grid; }
