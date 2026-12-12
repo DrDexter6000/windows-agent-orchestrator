@@ -7,6 +7,9 @@
 //   - openFailuresOf(snapshot, attention)：纯函数。取未了结的 failed 事项（anomalies 里的
 //     failed 加 expired），按"一件事"归并——键是看板"一件事一行"的 taskKey（同一谱系、同一
 //     场会审各算一件）。每件给出下一步 next，见 nextOf。
+//   - openFailuresOpenItemLine / openFailuresReminderLine：同一份清单落成的两行短句（preflight
+//     的 `open item: ` 观察行；裁决回执的提醒），共用件数与年龄的写法。
+//   - pruneBlockedRunIdsForRunDir：`runs prune` 不能清的运行集（整件事 + 读不出/孪生冲突）。
 //   - createProjectOpenFailures({ runDir })：常驻服务用的取数器。每个项目桶一个单项目范围的
 //     读模型实例（createOwnerReadModel 的 scope），同一项目的并发调用串行。项目身份用仓库
 //     现有的判定（identifyProjectFromCwd：链接工作树归主仓），桶名从仓库索引取。
@@ -124,6 +127,12 @@ function ageDays(now, sinceMs) {
   return Math.max(0, Math.floor((now - sinceMs) / DAY_MS));
 }
 
+/** 件数与最老几天——preflight 那一行与裁决回执的提醒共用这一种写法（清单已按年龄排序）。 */
+function countAndAge(list, now) {
+  const days = ageDays(now, list[0].sinceMs);
+  return `${list.length} unresolved failed task(s); ${days === null ? "oldest age unknown" : `oldest ${days} day(s) old`}`;
+}
+
 /** next 的说明：handle 给诊断与关线两条路，wait / decide 给对应说法（都不提示关线）。 */
 function nextWords(next, runId) {
   if (next === "wait") return "next: a run of this task is still going; nothing to close yet";
@@ -149,14 +158,55 @@ export function openFailuresOpenItemLine({ items, complete = true, now = Date.no
       ? "open item: unresolved failures could not be fully read — some transcripts could not be read, so the list may be incomplete"
       : null;
   }
-  const oldest = list[0];
-  const handleable = list.find((item) => item.next === "handle") ?? null;
-  const days = ageDays(now, oldest.sinceMs);
-  const age = days === null ? "oldest age unknown" : `oldest ${days} day(s) old`;
-  const subject = handleable === null ? oldest : handleable;
-  const line = `open item: ${list.length} unresolved failed task(s); ${age}; ${nextWords(subject.next, subject.latestRunId)}`
+  const handleable = list.find((item) => item?.next === "handle") ?? null;
+  const subject = handleable ?? list[0];
+  const line = `open item: ${countAndAge(list, now)}; ${nextWords(subject.next, subject.latestRunId)}`
     + (complete === false ? "; this list may be incomplete (some transcripts could not be read)" : "");
   return line.length <= OPEN_FAILURE_LINE_MAX_CHARS ? line : `${line.slice(0, OPEN_FAILURE_LINE_MAX_CHARS - 1)}…`;
+}
+
+/**
+ * 裁决回执里的未收尾提醒：一行短句——件数、最老几天、下一件可处理的诊断命令；没有可处理件时只到
+ * 年龄为止；清单读不全照 preflight 的写法补半句。清单为空 → null。
+ *
+ * @param {{items: object[], complete?: boolean, now?: number}} input
+ * @returns {string|null}
+ */
+export function openFailuresReminderLine({ items, complete = true, now = Date.now() } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return null;
+  const handleable = list.find((item) => item?.next === "handle") ?? null;
+  const line = `open item: ${countAndAge(list, now)}`
+    + (handleable === null ? "" : `; next: \`wao runs diagnose ${handleable.latestRunId}\``)
+    + (complete === false ? "; this list may be incomplete (some transcripts could not be read)" : "");
+  return line.length <= OPEN_FAILURE_LINE_MAX_CHARS ? line : `${line.slice(0, OPEN_FAILURE_LINE_MAX_CHARS - 1)}…`;
+}
+
+/**
+ * `runs prune` 不能清的 runId 集合（整个运行目录、所有项目）：未收尾失败所在 taskKey 下的**全部**
+ * 运行（只留失败那个，根被清走就再也关不了线），加上读不出 / 孪生冲突的运行（说不清就不清）。
+ * 读模型取不出来时抛出（调用方拒绝清理，绝不当成"没有"）。后台祖先判定在收尾时关停。
+ *
+ * @param {{runDir: string, nowFn?: Function, createReadModelFn?: Function}} input
+ * @returns {Promise<Set<string>>}
+ */
+export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, createReadModelFn = createOwnerReadModel } = {}) {
+  const model = createReadModelFn({ runDir, nowFn });
+  try {
+    await model.refresh();
+    const now = nowFn();
+    const snapshot = model.snapshot({ now });
+    const attention = deriveOwnerAttention(snapshot, { now });
+    const taskKeyByRun = ownerTaskKeyByRun(snapshot);
+    const openTaskKeys = new Set(openFailuresOf(snapshot, attention).map((item) => item.taskKey));
+    const blocked = new Set();
+    for (const run of snapshot.runs) {
+      if (run.availability !== "ok" || openTaskKeys.has(taskKeyByRun.get(run.runId))) blocked.add(run.runId);
+    }
+    return blocked;
+  } finally {
+    model.close?.();
+  }
 }
 
 /**

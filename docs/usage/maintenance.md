@@ -10,7 +10,7 @@ read_when: 清理历史 run 与工作树、后台运行收口、Owner 看板
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
 | 列出、搜索、统计历史运行 | `wao runs list`（`--project` 过滤）、`wao runs grep "<词>"`、`wao runs summary` | 「管理历史 run」 |
-| 清掉或归档旧运行 | 先确认没有非终态运行、后台 runner 都已收尾（它只按最后一条事件的时间判龄，不看是否还在跑），再 `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 是删除 | 「管理历史 run」 |
+| 清掉或归档旧运行 | 先确认没有非终态运行、后台 runner 都已收尾（它只按最后一条事件的时间判龄，不看是否还在跑），再 `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 是删除。还在未收尾失败清单里的**整件事**（同一谱系/同一场会审的全部运行）与读不出、孪生冲突的运行不清走——失败要了结就先 `wao runs lineage-close` 带原因关线 | 「管理历史 run」 |
 | runner 死了、运行卡在非终态 | 先 `wao runs settle` 列出候选（看 `eligible`）；再 `wao runs settle --run-id <id> --reason-file F` 干跑（理由文件须非空），确认后加 `--apply` 结算成 failed | 「管理历史 run」 |
 | 停掉或查看一个后台运行 | `wao stop <runId> --observed-seq N --reason TEXT`（先 `wao status <runId>` 拿 `observedSeq`）；等待与查看见监督页 | 「后台运行的托管」，`wao manual supervise` |
 | 批量清掉工作树与分支 | `wao worktree reclaim --out plan.json` 出计划（不动仓库，只在运行目录写读取缓存；打印 sha256），审过后照计划打印的整条命令执行（形如 `wao worktree reclaim --apply plan.json --expect-sha256 <hex>`，自定义运行目录时还带 `--run-dir`；分支先进 bundle） | 「批量清退 worktree 与分支（`wao worktree reclaim`）」 |
@@ -34,7 +34,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 `runs settle` 的进程扫描也认前台 `wao resume <runId>`：带 `--run-id`、`--resume-run-id` 或 `resume <runId>` 的进程都算 runner 还活着，结算即拒。后台运行的扫描对读不到命令行的 node 进程按创建时间收窄（早于派发 5 秒以上的不计），前台运行不收窄。会话取不出本机 pid 时，本机开机晚于该运行最后可见活动即放行（`session_rebooted`）。
 
-`runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。runDir 下的 `.runner-<runId>.stderr` 先于转录删除或归档，删不掉、移不动或目标已存在时这一对都不动。
+`runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。runDir 下的 `.runner-<runId>.stderr` 先于转录删除或归档，删不掉、移不动或目标已存在时这一对都不动。超龄运行里，未收尾失败所在**整件事**的全部运行（同一谱系/同一场会审，含根，只留失败那个会让关线永远 root_missing）与读不出、孪生冲突的运行都不清（删除与归档两种模式一样，转录与它的 `.runner-<runId>.stderr` 都不动；`wao runs lineage-close` 带原因关线之后才可清）。只有真有超龄运行要清时才读这份清单；清单取不出来时整次拒绝清理、一份文件都不动并带上原因，不把读不出当成没有。
 
 `--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——别处的记录多以 runId 文件名为引用锚，改名会断引用。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
 

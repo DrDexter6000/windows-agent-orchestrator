@@ -10,6 +10,9 @@ import { execSync } from "node:child_process";
 // RUN_STATES 从 transcript.js 导入做零漂移断言（闭集报错文案不得与 SSOT 漂移）。
 import { listRuns } from "../../src/application/runList.js";
 import { RUN_STATES } from "../../src/transcript.js";
+// 第 270b 批：prune 的未收尾挡板（读模型失败注入缝）与"带原因关线之后可清走"。
+import { runsPruneCommand } from "../../src/commands/runsQuery.js";
+import { closeRunLineage } from "../../src/application/lineageClose.js";
 
 function makeRunDir() {
   return mkdtemp(join(tmpdir(), "wao-runs-"));
@@ -1431,6 +1434,265 @@ test("Lead 体验批 Q1: crash run（无 session.created）collect 仍拒绝 + �
     assert.ok(threw, "crash run 拒绝 collect（诚实拒绝 > 空成功）");
     assert.match(threw.stderr ?? "", /no session metadata/);
     assert.match(threw.stderr ?? "", /runs diagnose run_crash/, "指路诊断（会审 Q2 定稿措辞：证据指路非处方）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ===== 第 270b 批：runs prune 不清走未收尾的失败 =====
+// 判定只消费 openFailures.js 的清单（读模型 → deriveOwnerAttention → openFailuresOf）；
+// 本文件不另写"要不要管"的判定。清单按 prune 的整个运行目录取（所有项目）。
+
+const DAY_MS = 86_400_000;
+
+/** 一份 8 天前就已失败的转录（自身信封绑定 runId；末事件失败）。 */
+const oldFailedEvents = (atMs) => [
+  { type: "run.submitted", ts: new Date(atMs - 3_600_000).toISOString() },
+  { type: "run.state_change", from: "pending", to: "running", reason: "started", ts: new Date(atMs - 3_600_000).toISOString() },
+  { type: "run.error", phase: "wait", error: "boom", ts: new Date(atMs).toISOString() },
+  { type: "run.state_change", from: "running", to: "failed", reason: "backend_error", ts: new Date(atMs).toISOString() },
+];
+
+/** 直接调命令（注入读模型失败的缝），返回输出行与退出码。 */
+async function capturePrune(args, runDir, deps) {
+  const lines = [];
+  const originalLog = console.log;
+  const originalExitCode = process.exitCode;
+  console.log = (...parts) => { lines.push(parts.join(" ")); };
+  try {
+    await runsPruneCommand([...args, "--run-dir", runDir], { runDir }, deps);
+    return { lines, exitCode: process.exitCode };
+  } finally {
+    console.log = originalLog;
+    process.exitCode = originalExitCode;
+  }
+}
+
+test("B270 prune: 删除模式下未收尾的失败超龄也留下（含旧平铺转录与它的 stderr）", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    await writeJsonl(dir, "run_failed", oldFailedEvents(oldMs));
+    await writeJsonl(dir, "run_old", [
+      { type: "run.started", ts: new Date(oldMs).toISOString() },
+      { type: "run.completed", ts: new Date(oldMs).toISOString() },
+    ]);
+    await writeJsonl(dir, "run_recent", [{ type: "run.started", ts: new Date().toISOString() }]);
+    await writeFile(join(dir, ".runner-run_failed.stderr"), "stderr\n", "utf8");
+
+    const output = cli(["runs", "prune", "--older-than", "7d"], dir);
+    assert.ok(existsSync(join(dir, "run_failed.jsonl")), "未收尾的失败转录留下");
+    assert.ok(existsSync(join(dir, ".runner-run_failed.stderr")), "它的 stderr 也不动");
+    assert.ok(!existsSync(join(dir, "run_old.jsonl")), "别的超龄运行照常清走");
+    assert.ok(existsSync(join(dir, "run_recent.jsonl")));
+    assert.ok(output.includes("Pruned 1, kept 1"), output);
+    assert.match(output, /1 left: unresolved failures or unreadable records/, "汇总行报出因未收尾留下几份");
+    assert.ok(output.includes("wao runs lineage-close"), "并给出收尾办法");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune --archive: 项目桶里未收尾的失败不归档（转录与 stderr 都不动）", async () => {
+  const { root, runDir, archiveRoot } = await makeRunTree();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    const bucket = join(runDir, "projects", "shop-aaaaaaa1");
+    await mkdir(bucket, { recursive: true });
+    await writeJsonl(bucket, "run_bucket_failed", oldFailedEvents(oldMs));
+    await writeJsonl(bucket, "run_bucket_old", [
+      { type: "run.started", ts: new Date(oldMs).toISOString() },
+      { type: "run.completed", ts: new Date(oldMs).toISOString() },
+    ]);
+    await writeFile(join(runDir, ".runner-run_bucket_failed.stderr"), "stderr\n", "utf8");
+
+    const output = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir);
+    assert.ok(existsSync(join(bucket, "run_bucket_failed.jsonl")), "未收尾的失败留在桶里");
+    assert.ok(existsSync(join(runDir, ".runner-run_bucket_failed.stderr")), "stderr 也不动");
+    assert.ok(!existsSync(join(bucket, "run_bucket_old.jsonl")), "别的超龄转录照常归档");
+    assert.ok(!existsSync(join(archiveRoot, new Date(oldMs).toISOString().slice(0, 7), "run_bucket_failed.jsonl")));
+    assert.ok(output.includes("Archived 1, skipped 0 (conflict), kept 0"), output);
+    assert.match(output, /1 left: unresolved failures or unreadable records/, output);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune --archive: 旧平铺的超龄失败同样不归档", async () => {
+  const { root, runDir, archiveRoot } = await makeRunTree();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    await writeJsonl(runDir, "run_flat_failed", oldFailedEvents(oldMs));
+    const output = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir);
+    assert.ok(existsSync(join(runDir, "run_flat_failed.jsonl")), "旧平铺失败转录留下");
+    assert.ok(!existsSync(join(archiveRoot, new Date(oldMs).toISOString().slice(0, 7), "run_flat_failed.jsonl")));
+    assert.ok(output.includes("Archived 0, skipped 0 (conflict), kept 0"), output);
+    assert.match(output, /1 left: unresolved failures or unreadable records/, output);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 根与子都超龄时两份都留下；随后 lineage-close 真能关、关后子运行能清走", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wao-runs-b270-close-"));
+  const runDir = join(root, "runs");
+  await mkdir(runDir, { recursive: true });
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    const oldTs = new Date(oldMs).toISOString();
+    const rootStartedTs = new Date(oldMs - DAY_MS).toISOString();
+    // 根与子都超龄：只留失败那个会让根被清走，之后 lineage-close 只会 root_missing。
+    await writeJsonl(runDir, "run_root", [
+      { type: "run.started", ts: rootStartedTs },
+      { type: "run.session_reuse", rootRunId: "run_root", mode: "run_lineage", turn: "first", ts: rootStartedTs },
+      { type: "run.state_change", to: "completed", reason: "done", ts: oldTs },
+    ]);
+    await writeJsonl(runDir, "run_child", [
+      { type: "run.background_submitted", continuation: true, parentRunId: "run_root", rootRunId: "run_root", ts: oldTs },
+      { type: "run.session_reuse", rootRunId: "run_root", mode: "run_lineage", turn: "resume", ts: oldTs },
+      ...oldFailedEvents(oldMs),
+    ]);
+
+    const before = cli(["runs", "prune", "--older-than", "7d"], runDir);
+    assert.ok(existsSync(join(runDir, "run_root.jsonl")), "同一件事的根运行也留下（否则关不了线）");
+    assert.ok(existsSync(join(runDir, "run_child.jsonl")), "失败的子运行留下");
+    assert.match(before, /2 left: unresolved failures or unreadable records/, before);
+
+    const closed = await closeRunLineage({ runId: "run_child", runDir, reasonText: "B270 不再追这条线", apply: true });
+    assert.equal(closed.closedNow, true, "根还在，关线真的能落事实");
+
+    const after = cli(["runs", "prune", "--older-than", "7d"], runDir);
+    assert.ok(!existsSync(join(runDir, "run_child.jsonl")), "关线之后子运行按龄被清走");
+    assert.ok(existsSync(join(runDir, "run_root.jsonl")), "根这次带着新写的关线事件，按龄留下");
+    assert.ok(!after.includes("left:"), `关线后不再报留下：${after}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune --archive: 根与子都超龄时两份都不归档；关线后子运行能归档", async () => {
+  const { root, runDir, archiveRoot } = await makeRunTree();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    const oldTs = new Date(oldMs).toISOString();
+    const rootStartedTs = new Date(oldMs - DAY_MS).toISOString();
+    await writeJsonl(runDir, "run_root", [
+      { type: "run.started", ts: rootStartedTs },
+      { type: "run.session_reuse", rootRunId: "run_root", mode: "run_lineage", turn: "first", ts: rootStartedTs },
+      { type: "run.state_change", to: "completed", reason: "done", ts: oldTs },
+    ]);
+    await writeJsonl(runDir, "run_child", [
+      { type: "run.background_submitted", continuation: true, parentRunId: "run_root", rootRunId: "run_root", ts: oldTs },
+      { type: "run.session_reuse", rootRunId: "run_root", mode: "run_lineage", turn: "resume", ts: oldTs },
+      ...oldFailedEvents(oldMs),
+    ]);
+
+    const before = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir);
+    assert.ok(existsSync(join(runDir, "run_root.jsonl")), "同一件事的根运行不归档");
+    assert.ok(existsSync(join(runDir, "run_child.jsonl")), "失败的子运行不归档");
+    assert.match(before, /2 left: unresolved failures or unreadable records/, before);
+
+    const closed = await closeRunLineage({ runId: "run_child", runDir, reasonText: "B270 归档前先关线", apply: true });
+    assert.equal(closed.closedNow, true, "根还在，关线真的能落事实");
+
+    const after = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir);
+    const month = new Date(oldMs).toISOString().slice(0, 7);
+    assert.ok(!existsSync(join(runDir, "run_child.jsonl")), "关线后子运行离开 runDir");
+    assert.ok(existsSync(join(archiveRoot, month, "run_child.jsonl")), "关线后子运行按龄归档");
+    assert.ok(existsSync(join(runDir, "run_root.jsonl")), "根带着新写的关线事件，按龄留下");
+    assert.ok(!after.includes("left:"), `关线后不再报留下：${after}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 刚失败的不因未收尾改 kept 与输出（集合只影响超龄件）", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    await writeJsonl(dir, "run_old", [
+      { type: "run.started", ts: new Date(oldMs).toISOString() },
+      { type: "run.completed", ts: new Date(oldMs).toISOString() },
+    ]);
+    // 2 小时前刚失败：还在处理窗口里，不该被当成"因未收尾留下"，也不该从 kept 里消失。
+    await writeJsonl(dir, "run_recent_failed", oldFailedEvents(Date.now() - 2 * 3_600_000));
+    let calls = 0;
+    const { lines } = await capturePrune(["--older-than", "7d"], dir, {
+      pruneBlockedRunIdsForRunDirFn: async () => { calls += 1; return new Set(["run_recent_failed"]); },
+    });
+    assert.deepEqual(lines, ["Pruned run_old.jsonl", "Pruned 1, kept 1"]);
+    assert.equal(calls, 1, "有超龄件才取一次集合");
+    assert.ok(existsSync(join(dir, "run_recent_failed.jsonl")), "刚失败的照旧在 kept 里");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 没有超龄运行时不取集合（计数桩为 0）", async () => {
+  const dir = await makeRunDir();
+  try {
+    await writeJsonl(dir, "run_recent_failed", oldFailedEvents(Date.now() - 2 * 3_600_000));
+    await writeJsonl(dir, "run_recent_ok", [{ type: "run.started", ts: new Date().toISOString() }]);
+    let calls = 0;
+    const { lines } = await capturePrune(["--older-than", "7d"], dir, {
+      pruneBlockedRunIdsForRunDirFn: async () => { calls += 1; return new Set(); },
+    });
+    assert.equal(calls, 0, "没有超龄运行就不花这次冷读");
+    assert.deepEqual(lines, ["Pruned 0, kept 2"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 孪生冲突的超龄运行不清（两份副本都留）", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    const oldTs = new Date(oldMs).toISOString();
+    await writeJsonl(dir, "run_twin", [
+      { type: "run.started", ts: oldTs },
+      { type: "run.completed", ts: oldTs },
+    ]);
+    const bucket = join(dir, "projects", "shop-aaaaaaa1");
+    await mkdir(bucket, { recursive: true });
+    await writeJsonl(bucket, "run_twin", [
+      { type: "run.started", ts: oldTs },
+      { type: "messages.collected", ts: oldTs },
+    ]);
+    const output = cli(["runs", "prune", "--older-than", "7d"], dir);
+    assert.ok(existsSync(join(dir, "run_twin.jsonl")), "平铺副本留下");
+    assert.ok(existsSync(join(bucket, "run_twin.jsonl")), "桶内冲突副本也留下");
+    // loadRunFiles 按文件名去重，prune 只枚举其中一份；它被挡住就两份都不清。
+    assert.match(output, /1 left: unresolved failures or unreadable records/, output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 没有未收尾的失败时汇总行逐字不变（与现在一样）", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    await writeJsonl(dir, "run_old", [
+      { type: "run.started", ts: new Date(oldMs).toISOString() },
+      { type: "run.completed", ts: new Date(oldMs).toISOString() },
+    ]);
+    await writeJsonl(dir, "run_recent", [{ type: "run.started", ts: new Date().toISOString() }]);
+    const output = cli(["runs", "prune", "--older-than", "7d"], dir);
+    assert.deepEqual(output.split(/\r?\n/), ["Pruned run_old.jsonl", "Pruned 1, kept 1"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B270 prune: 读模型取不出来时拒绝清理——一份文件都不动，并带上原错误", async () => {
+  const dir = await makeRunDir();
+  try {
+    await writeJsonl(dir, "run_old", [{ type: "run.started", ts: new Date(Date.now() - 8 * DAY_MS).toISOString() }]);
+    await assert.rejects(capturePrune(["--older-than", "7d"], dir, {
+      pruneBlockedRunIdsForRunDirFn: async () => { throw new Error("read model boom"); },
+    }), /runs prune refused: the unresolved-failure list could not be read \(read model boom\)/);
+    assert.ok(existsSync(join(dir, "run_old.jsonl")), "一份文件都不动");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

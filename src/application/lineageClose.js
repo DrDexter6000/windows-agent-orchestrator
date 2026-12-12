@@ -44,8 +44,57 @@ const REASON_BOUND = 500;
 // 命名管道独占锁的用途前缀（锁名 = 用途 + 运行目录真实路径 + 线系根 runId）。
 const LINEAGE_ROOT_LOCK_PURPOSE = "lineage-close-root";
 
-async function readEventsSafe(path) {
-  try { return { ok: true, events: await readTranscript(path) }; } catch (error) { return { ok: false, error }; }
+async function readEventsSafe(path, readTranscriptFn = readTranscript) {
+  try { return { ok: true, events: await readTranscriptFn(path) }; } catch (error) { return { ok: false, error }; }
+}
+
+const LINEAGE_CANDIDATE_CONCURRENCY = 12; // 字节预筛的有界并发（第 120 批审查 B2：8–16）
+
+/** 有界并发 map（结果无关）。 */
+async function forEachLimit(items, limit, fn) {
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (index < items.length) await fn(items[index++]);
+  }));
+}
+
+/**
+ * 线系成员候选的字节预筛（第 120 批做法，第 270b 批收成一处供派生器与 close 共用）：文件名就是根、
+ * 原文含根 runId 字节、或原文读不出的文件保留，其余不可能是该根的成员。只读字节、不解析；桶按输入
+ * 顺序给出。statFn 给了就顺带把每份文件的 {size, mtimeMs} 记进 fileStats（读模型刷新用）。
+ *
+ * @returns {Promise<Map<string, Array<{name:string,path:string}>>>}
+ */
+export async function prefilterLineageCandidates(files, roots, {
+  readBytesFn = readFile,
+  statFn = null,
+  fileStats = null,
+  concurrency = LINEAGE_CANDIDATE_CONCURRENCY,
+} = {}) {
+  const rootIds = [...new Set(roots)];
+  const needles = new Map(rootIds.map((root) => [root, Buffer.from(root, "utf8")]));
+  const kept = new Map(rootIds.map((root) => [root, new Set()]));
+  await forEachLimit(files, concurrency, async (file) => {
+    if (statFn !== null) {
+      try {
+        const st = await statFn(file.path);
+        fileStats.set(file.path, { size: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+        fileStats.set(file.path, null);
+      }
+    }
+    let bytes = null;
+    try {
+      bytes = await readBytesFn(file.path);
+    } catch {
+      // 读不出：保留，交给后面的解析失败照旧拒绝
+    }
+    const fileRunId = file.name.slice(0, -".jsonl".length);
+    for (const root of rootIds) {
+      if (fileRunId === root || bytes === null || bytes.includes(needles.get(root))) kept.get(root).add(file.path);
+    }
+  });
+  return new Map(rootIds.map((root) => [root, files.filter((file) => kept.get(root).has(file.path))]));
 }
 
 function lastState(events, fileRunId) {
@@ -249,6 +298,7 @@ const gitRevDefault = (path, args) => execFileSync("git", ["-C", path, ...args],
 export async function closeRunLineage({
   runId, runDir, reasonText, apply = false,
   readTranscriptFn = readTranscript, resolveTranscriptPathFn = null,
+  readBytesFn = readFile,
   gitRev = gitRevDefault, removeWorktreeFn = removeWorktree, existsFn = existsSync,
   nowMs = Date.now,
 }) {
@@ -258,7 +308,7 @@ export async function closeRunLineage({
   const resolve = resolveTranscriptPathFn ?? (await import("../projectBuckets.js")).resolveTranscriptPath;
   const rootPath = resolve(runDir, runId);
   if (!existsFn(rootPath)) return { refuse: "root_missing" };
-  const rootEvents = await readEventsSafe(rootPath);
+  const rootEvents = await readEventsSafe(rootPath, readTranscriptFn);
   if (!rootEvents.ok) return { refuse: "root_missing" };
   const rootRunId = lineageRootFromEvents(rootEvents.events, runId) ?? runId;
   // TD-338：传入子运行 id 时推导出的 rootRunId ≠ 传入 id——闭合事实与闭态检查必须
@@ -271,11 +321,19 @@ export async function closeRunLineage({
   if (rootRunId !== runId) {
     targetPath = resolve(runDir, rootRunId);
     if (!existsFn(targetPath)) return { refuse: "root_missing" };
-    targetEvents = await readEventsSafe(targetPath);
+    targetEvents = await readEventsSafe(targetPath, readTranscriptFn);
     if (!targetEvents.ok) return { refuse: "root_missing" };
   }
   const files = lineageMemberFiles(runDir).files;
-  const enum1 = await enumerateLineageMembers(rootRunId, files);
+  // 第 270b 批：成员枚举先按原始字节预筛（与 lineageSupersession 同一份实现），只解析可能的成员。
+  // 成员自己一定声明根 runId；原文读不出的保留（解析失败照旧拒绝）。无关、字节可读但 JSON 坏掉
+  // 的转录不再挡住关线（预筛不看它）。
+  const candidates = await prefilterLineageCandidates(files, [rootRunId], { readBytesFn });
+  const enum1 = await enumerateLineageMembers(
+    rootRunId,
+    candidates.get(rootRunId),
+    (path) => readEventsSafe(path, readTranscriptFn),
+  );
   if (enum1.refuse) return { refuse: enum1.refuse };
   const members = enum1.members;
   if (!members.some((m) => m.runId === rootRunId)) return { refuse: "root_missing" };
@@ -317,7 +375,7 @@ export async function closeRunLineage({
   return withLineageRootLock(runDir, rootRunId, async () => {
     // 锁内重读根（close-vs-close）。TD-338：重读与追加都在根运行自己的转录文件上
     //（targetPath——传入子 id 时已换成根文件；传根 id 时就是 rootPath 本身）。
-    const rootRe = await readEventsSafe(targetPath);
+    const rootRe = await readEventsSafe(targetPath, readTranscriptFn);
     if (!rootRe.ok) return { refuse: "root_missing" };
     const alreadyClosed = lineageClosedIn(rootRe.events, rootRunId);
     let closedNow = false;

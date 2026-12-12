@@ -11,10 +11,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { closeRunLineage, isTreeHeadDrifted, withLineageRootLock } from "../../src/application/lineageClose.js";
+import {
+  closeRunLineage,
+  enumerateLineageMembers,
+  isTreeHeadDrifted,
+  lineageMemberFiles,
+  lineageRootFromEvents,
+  withLineageRootLock,
+} from "../../src/application/lineageClose.js";
+import { readTranscript } from "../../src/transcript.js";
 
 test("TD-254 冒烟：合成线系 dry-run→apply→补偿重试全链（真 git 树）", async () => {
   const repo = mkdtempSync(join(tmpdir(), "lc-smoke-"));
@@ -460,6 +468,183 @@ test("TD-398: 线系根锁跨进程——持有者活着时按 30 秒预算超�
     const elapsed = Date.now() - started;
     assert.equal(ran, true, "持有者一死：立即进入临界区");
     assert.ok(elapsed < 2_000, `不必等任何陈旧界（实际 ${elapsed}ms，远小于 600 秒）`);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== 第 270b 批：线系成员枚举先按原始字节预筛候选，再解析 =====
+// 预筛（文件名是根 / 原文含根 runId / 原文读不出 → 保留）必须与全量枚举给出同一份
+// 成员集与同一拒绝码；不含根 id 的转录不该被解析。
+
+const B270_TS = "2026-01-01T00:00:00.000Z";
+
+function b270Seed(runDir, runId, events) {
+  writeFileSync(
+    join(runDir, `${runId}.jsonl`),
+    events.map((e, i) => JSON.stringify({ runId, agentId: "sol", seq: i + 1, ts: B270_TS, ...e })).join("\n") + "\n",
+    "utf8",
+  );
+}
+
+function b270Root(runId) {
+  return [
+    { type: "run.started" },
+    { type: "run.session_reuse", rootRunId: runId, mode: "run_lineage", turn: "first" },
+    { type: "run.state_change", to: "completed", reason: "done" },
+  ];
+}
+
+function b270Child(runId, rootRunId, terminal = "failed") {
+  return [
+    { type: "run.background_submitted", continuation: true, parentRunId: rootRunId, rootRunId },
+    { type: "run.session_reuse", rootRunId, mode: "run_lineage", turn: "resume" },
+    { type: "run.state_change", to: terminal, reason: "done" },
+  ];
+}
+
+const memberRows = (members) => members.map((m) => ({ runId: m.runId, state: m.state }))
+  .sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0));
+
+test("B270 close: 预筛与全量枚举成员集 / 拒绝码一致（普通链、子运行 id、孪生状态不一致、一份读不出）", async () => {
+  const scenarios = [
+    {
+      name: "普通链",
+      seed: (runDir) => {
+        b270Seed(runDir, "run_root", b270Root("run_root"));
+        b270Seed(runDir, "run_child", b270Child("run_child", "run_root"));
+        b270Seed(runDir, "run_unrelated", [{ type: "run.state_change", to: "completed", reason: "done" }]);
+      },
+    },
+    {
+      name: "子运行 id 传入",
+      callRunId: "run_child",
+      seed: (runDir) => {
+        b270Seed(runDir, "run_root", b270Root("run_root"));
+        b270Seed(runDir, "run_child", b270Child("run_child", "run_root"));
+      },
+    },
+    {
+      name: "孪生状态不一致",
+      seed: (runDir) => {
+        b270Seed(runDir, "run_root", b270Root("run_root"));
+        b270Seed(runDir, "run_child", b270Child("run_child", "run_root", "failed"));
+        const bucket = join(runDir, "projects", "shop-aaaaaaa1");
+        mkdirSync(bucket, { recursive: true });
+        b270Seed(bucket, "run_child", b270Child("run_child", "run_root", "completed"));
+      },
+    },
+    {
+      name: "一份转录读不出（目录顶着 .jsonl 名）",
+      seed: (runDir) => {
+        b270Seed(runDir, "run_root", b270Root("run_root"));
+        b270Seed(runDir, "run_child", b270Child("run_child", "run_root"));
+        mkdirSync(join(runDir, "run_broken.jsonl"));
+      },
+    },
+    {
+      name: "成员转录损坏但原文提到根（预筛保留 → 解析失败照旧拒绝）",
+      seed: (runDir) => {
+        b270Seed(runDir, "run_root", b270Root("run_root"));
+        writeFileSync(
+          join(runDir, "run_child.jsonl"),
+          `{"type":"run.session_reuse","runId":"run_child","rootRunId":"run_root"}\n{ not jsonl\n`,
+          "utf8",
+        );
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const repo = mkdtempSync(join(tmpdir(), "lc-b270-prefilter-"));
+    const runDir = join(repo, "runs");
+    mkdirSync(runDir, { recursive: true });
+    try {
+      scenario.seed(runDir);
+      const callRunId = scenario.callRunId ?? "run_root";
+      const callEvents = await readTranscript(join(runDir, `${callRunId}.jsonl`));
+      const rootRunId = lineageRootFromEvents(callEvents, callRunId) ?? callRunId;
+      // 全量枚举（预筛前的原口径）：这一份就是"结果必须一致"的参照。
+      const full = await enumerateLineageMembers(rootRunId, lineageMemberFiles(runDir).files);
+      const closed = await closeRunLineage({ runId: callRunId, runDir, reasonText: "B270 预筛一致钉", apply: false });
+      if (full.refuse !== undefined) {
+        assert.equal(closed.refuse, full.refuse, `${scenario.name}: 拒绝码一致`);
+      } else {
+        assert.equal(closed.refuse, undefined, `${scenario.name}: 不该拒绝：${JSON.stringify(closed)}`);
+        assert.deepEqual(memberRows(closed.members), memberRows(full.members), `${scenario.name}: 成员集一致`);
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+});
+
+test("B270 close: 不含根 id 的转录不被解析（计数桩）", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "lc-b270-count-"));
+  const runDir = join(repo, "runs");
+  mkdirSync(runDir, { recursive: true });
+  try {
+    b270Seed(runDir, "run_root", b270Root("run_root"));
+    b270Seed(runDir, "run_child", b270Child("run_child", "run_root"));
+    for (let i = 0; i < 6; i += 1) {
+      b270Seed(runDir, `run_plain_${i}`, [{ type: "run.state_change", to: "completed", reason: "done" }]);
+    }
+    // 归档面里也放一份无关转录：预筛只看字节，不解析。
+    const archiveDir = join(repo, "runs-archive", "2026-01");
+    mkdirSync(archiveDir, { recursive: true });
+    b270Seed(archiveDir, "run_archived_plain", [{ type: "run.state_change", to: "completed", reason: "done" }]);
+
+    const parsed = [];
+    const result = await closeRunLineage({
+      runId: "run_root",
+      runDir,
+      reasonText: "B270 只解析候选",
+      apply: false,
+      readTranscriptFn: async (path) => { parsed.push(basename(path)); return readTranscript(path); },
+    });
+    assert.equal(result.refuse, undefined, JSON.stringify(result));
+    assert.deepEqual(memberRows(result.members), [
+      { runId: "run_child", state: "failed" },
+      { runId: "run_root", state: "completed" },
+    ]);
+    assert.deepEqual([...new Set(parsed)].sort(), ["run_child.jsonl", "run_root.jsonl"],
+      "只解析含根 id 的候选成员（无关的平铺/归档转录一律不解析；根另有一次直接读取）");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("B270 close: 与线系无关、字节可读但 JSON 坏掉的转录不再挡住关线", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "lc-b270-unrelated-bad-"));
+  const runDir = join(repo, "runs");
+  mkdirSync(runDir, { recursive: true });
+  try {
+    b270Seed(runDir, "run_root", b270Root("run_root"));
+    // 全量枚举会因这份读不出而拒绝——预筛只解析可能的成员，所以关线照常成立。
+    writeFileSync(join(runDir, "run_unrelated.jsonl"), "{ not jsonl\n", "utf8");
+    const full = await enumerateLineageMembers("run_root", lineageMemberFiles(runDir).files);
+    assert.equal(full.refuse, "transcript_unreadable:run_unrelated", "全量枚举（改前口径）会拒绝");
+    const dry = await closeRunLineage({ runId: "run_root", runDir, reasonText: "B270 无关坏转录", apply: false });
+    assert.equal(dry.refuse, undefined, JSON.stringify(dry));
+    assert.deepEqual(memberRows(dry.members), [{ runId: "run_root", state: "completed" }]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("B270 close: 根转录的读取也用注入的 readTranscriptFn", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "lc-b270-root-reader-"));
+  const runDir = join(repo, "runs");
+  mkdirSync(runDir, { recursive: true });
+  try {
+    b270Seed(runDir, "run_root", b270Root("run_root"));
+    const result = await closeRunLineage({
+      runId: "run_root",
+      runDir,
+      reasonText: "B270 根读器注入",
+      apply: false,
+      readTranscriptFn: async () => { throw new Error("injected unreadable"); },
+    });
+    assert.equal(result.refuse, "root_missing", "注入读器读不出根 → root_missing（不再绕过注入读盘）");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

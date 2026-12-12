@@ -24,6 +24,8 @@ import {
   createProjectOpenFailures,
   openFailuresOf,
   openFailuresOpenItemLine,
+  openFailuresReminderLine,
+  pruneBlockedRunIdsForRunDir,
 } from "../../src/application/openFailures.js";
 
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
@@ -584,6 +586,91 @@ test("A4-2 单项目范围拒绝不安全的桶名（不猜路径）", () => {
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }
+});
+
+// ===== 第 270b 批：裁决回执的提醒行（与 preflight 行共用件数与年龄写法） =====
+
+test("R-270b: 提醒行——件数、最老几天、可处理那件的诊断命令；没有可处理件的也带前缀与年龄；读不全补半句", () => {
+  const runs = [
+    failedRun("run_old", { startedAt: ago(5 * 24 * HOUR), terminalAt: ago(4 * 24 * HOUR) }),
+    failedRun("run_new", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  const line = openFailuresReminderLine({ items, now: NOW });
+  assert.equal(line, "open item: 2 unresolved failed task(s); oldest 4 day(s) old; next: `wao runs diagnose run_old`");
+  // 与 preflight 那一行的开头共用同一份件数与年龄写法。
+  const preflight = openFailuresOpenItemLine({ items, now: NOW });
+  assert.ok(preflight.startsWith(`${line.slice(0, line.indexOf("; next:"))}; next: diagnose with`), preflight);
+  // 清单读不全：照 preflight 的写法补半句「可能不全」。
+  const incomplete = openFailuresReminderLine({ items, complete: false, now: NOW });
+  assert.ok(incomplete.endsWith("; this list may be incomplete (some transcripts could not be read)"), incomplete);
+  // 没有可处理的件（都在等运行 / 等裁决）：也带 `open item: ` 前缀与年龄，不给命令。
+  const waitingRuns = [failedRun("run_w", { startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }), liveRun("run_live", { lineageRootRunId: "run_w", startedAt: ago(MIN) })];
+  const waiting = openFailuresOf(snapshotOf(waitingRuns), attentionOf(snapshotOf(waitingRuns)));
+  const waitingLine = openFailuresReminderLine({ items: waiting, now: NOW });
+  assert.equal(waitingLine, "open item: 1 unresolved failed task(s); oldest 0 day(s) old");
+  assert.ok(!waitingLine.includes("diagnose"));
+  // 空清单：不加这一行；超长仍封顶。
+  assert.equal(openFailuresReminderLine({ items: [], now: NOW }), null);
+  const long = openFailuresReminderLine({
+    items: [{ taskKey: "t", runIds: ["r"], latestRunId: `run_${"x".repeat(600)}`, sinceMs: NOW - HOUR, next: "handle", projectSlug: "shop" }],
+    now: NOW,
+  });
+  assert.ok(long.length <= OPEN_FAILURE_LINE_MAX_CHARS, `超长行被截到上限：${long.length}`);
+  // 年龄读不出：沿用 preflight 的写法。
+  assert.match(
+    openFailuresReminderLine({ items: [{ runIds: ["r"], latestRunId: "r", sinceMs: null, next: "handle" }], now: NOW }),
+    /oldest age unknown/,
+  );
+});
+
+// ===== 第 270b 批续修 1：prune 不能清的运行集（整件事 + 读不出 / 孪生冲突） =====
+
+/** 假读模型：只要指定的快照 / 刷新行为（不碰真实文件）。 */
+function fakeReadModel(snapshot, { fail = false } = {}) {
+  return {
+    async refresh() {
+      if (fail) throw new Error("read model boom");
+      return { unreadable: 0 };
+    },
+    snapshot: () => snapshot,
+    close() {},
+  };
+}
+
+test("R-270b-2: 未收尾失败所在的整件事都进集合；读不出 / 孪生冲突的运行也进；无关运行不误伤", async () => {
+  const rootOfTask = failedRun("run_task_f", {
+    lineageRootRunId: "run_task_f", startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR),
+  });
+  const blocker = liveRun("run_task_child", {
+    lineageRootRunId: "run_task_f", startedAt: ago(30 * MIN),
+  });
+  const unreadable = runRow("run_unreadable", { availability: "unreadable", state: null, terminal: null, failure: null });
+  const conflicting = runRow("run_conflict", { availability: "conflict", state: null, terminal: null, failure: null });
+  const unrelated = runRow("run_ok", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) });
+  const snapshot = snapshotOf([rootOfTask, blocker, unreadable, conflicting, unrelated]);
+  const blocked = await pruneBlockedRunIdsForRunDir({
+    runDir: "/runs",
+    nowFn: () => NOW,
+    createReadModelFn: () => fakeReadModel(snapshot),
+  });
+  // 同一件事（同一谱系）的失败根与还在跑的子运行都留（子运行不是失败件，但少了它就关不了线）。
+  assert.ok(blocked.has("run_task_f"), "失败根留下");
+  assert.ok(blocked.has("run_task_child"), "同一件事的运行也留下");
+  assert.ok(blocked.has("run_unreadable"), "读不出的运行留下");
+  assert.ok(blocked.has("run_conflict"), "孪生冲突的运行留下");
+  assert.ok(!blocked.has("run_ok"), "无关的正常运行不进集合");
+});
+
+test("R-270b-3: 读模型取不出来时拒绝（原错误上抛）", async () => {
+  await assert.rejects(
+    () => pruneBlockedRunIdsForRunDir({
+      runDir: "/runs",
+      nowFn: () => NOW,
+      createReadModelFn: () => fakeReadModel(snapshotOf([]), { fail: true }),
+    }),
+    /read model boom/,
+  );
 });
 
 test("A-24h 24 小时以上的失败：纯函数仍在清单里（expired 栏），汇总行说年龄；真实转录端到端也一样", async () => {

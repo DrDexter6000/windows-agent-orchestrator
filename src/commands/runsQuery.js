@@ -36,6 +36,8 @@ import { verificationLeasePath } from "../machineGatePaths.js";
 import { RUNS_DASHBOARD_WEB_RETIRED_MESSAGE } from "../cliHelp.js";
 import { parseOptions, resolveTargetCwd } from "./shared.js";
 import { loadRunFiles, loadRunOnlyFiles } from "./runsFiles.js";
+// 第 270b 批：prune 的"不能清"挡板——与看板 / lead_preflight 同一份推导（读模型 → 事项 → 清单）。
+import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 
 // R23-F/B Round B (TD-130): strict flag set for `runs gate`（runs wait 同纪律：
 // 未知 flag 拒绝，typo 不能静默产生错误输出）。
@@ -396,7 +398,7 @@ async function mtimeMonth(filePath) {
   return new Date(st.mtimeMs).toISOString().slice(0, 7);
 }
 
-export async function runsPruneCommand(args, config) {
+export async function runsPruneCommand(args, config, hostDeps = {}) {
   const options = parseOptions(args);
   if (!options.olderThan) {
     throw new Error("runs prune requires --older-than <duration> (e.g. 7d, 24h, 30m)");
@@ -418,10 +420,24 @@ export async function runsPruneCommand(args, config) {
     console.log("No runs found.");
     return;
   }
+  // 第 270b 批：未收尾失败所在的整件事（同一 taskKey 的全部运行）与读不出/孪生冲突的运行不清走。
+  // 只在真遇到第一份超龄转录时取一次集合（没有超龄运行就不花这次冷读）；取不出来就拒绝清理，
+  // 此时还没动过任何文件。
+  let blockedRunIds = null;
+  const blocked = async () => {
+    if (blockedRunIds !== null) return blockedRunIds;
+    try {
+      blockedRunIds = await (hostDeps.pruneBlockedRunIdsForRunDirFn ?? pruneBlockedRunIdsForRunDir)({ runDir });
+      return blockedRunIds;
+    } catch (error) {
+      throw new Error(`runs prune refused: the unresolved-failure list could not be read (${error?.message ?? "unknown error"}), so nothing was deleted or archived. Retry, or inspect this run directory's transcripts.`);
+    }
+  };
   let pruned = 0;
   let archived = 0;
   let skipped = 0;
   let kept = 0;
+  let left = 0;
   for (const file of jsonlFiles) {
     const events = await readTranscript(file);
     // R20-C（TD-128，双席终审会聚 P2）：cutoff 删除决策的年龄读取绑定到
@@ -446,6 +462,11 @@ export async function runsPruneCommand(args, config) {
     const stderrName = basename(stderrPath);
     const hasStderr = existsSync(stderrPath);
     if (ts < cutoff) {
+      // 命中的留下并单独计数（转录与它的 `.runner-<runId>.stderr` 都不动）；未超龄的照旧计入 kept。
+      if ((await blocked()).has(pruneRunId)) {
+        left += 1;
+        continue;
+      }
       if (!archiveMode) {
         if (hasStderr) {
           try {
@@ -504,11 +525,15 @@ export async function runsPruneCommand(args, config) {
       kept += 1;
     }
   }
+  // 第 270b 批：留下件数与收尾办法（没有留下时汇总行与原来逐字相同）。
+  const leftSuffix = left === 0
+    ? ""
+    : `, ${left} left: unresolved failures or unreadable records; close a failure you will not pursue with \`wao runs lineage-close --run-id <runId> --reason-file <reason file>\` (dry run first, then --apply)`;
   if (archiveMode) {
-    console.log(`Archived ${archived}, skipped ${skipped} (conflict), kept ${kept}`);
+    console.log(`Archived ${archived}, skipped ${skipped} (conflict), kept ${kept}${leftSuffix}`);
     return;
   }
-  console.log(`Pruned ${pruned}, kept ${kept}`);
+  console.log(`Pruned ${pruned}, kept ${kept}${leftSuffix}`);
 }
 
 export async function runsGrepCommand(args, config) {

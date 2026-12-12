@@ -43,8 +43,9 @@
 // 的归档 skipped 让整根不可信。
 // 不做时间前缀排除：runId 用墙上时钟生成、不单调，筛掉一个成员会改变结论。
 // 前提：WAO 自己写的转录里 runId 原样出现（runId 只含 `[a-z0-9_]`，
-// `JSON.stringify` 不转义），伪造转录不在防范范围。`runs lineage-close` 的
-// 全量枚举保持不变（本模块只给自己用预筛）。
+// `JSON.stringify` 不转义），伪造转录不在防范范围。第 270b 批起预筛收成
+// lineageClose.js 的 prefilterLineageCandidates 一处，`runs lineage-close` 的成员
+// 枚举也先预筛再解析（同一份实现，结果与全量枚举一致）。
 //
 // 架构契约：只读（零转录写入、零事件、零 spawn）；不 import src/commands/**、
 // src/mcp/**、MCP SDK 或 zod。
@@ -60,14 +61,13 @@ import {
   enumerateLineageMembers,
   lineageClosedIn,
   lineageMemberFiles,
+  prefilterLineageCandidates,
 } from "./lineageClose.js";
 import { resolveContinuationParentEdge } from "./continuationParentEdge.js";
 
 const PACKAGED_TYPE = "run.delivery_created";
 const DECISION_TYPES = new Set(["run.delivery_accepted", "run.delivery_rejected"]);
 const ROOT_REF_TYPES = new Set(["run.session_reuse", "run.background_submitted"]);
-/** 字节预筛的并发上限（审查 B2：有界并发 8–16）。 */
-const PREFILTER_CONCURRENCY = 12;
 
 /** 绑定本 runId 的事件判定（TD-128 族：只认 runId 绑定的信封）。 */
 function hasBound(events, type, runId) {
@@ -205,24 +205,6 @@ function nearestAcceptedDescendant(startRunId, childrenOf, accepted) {
   return null;
 }
 
-/** 有界并发 map（结果无关；用于字节预筛）。 */
-async function forEachLimit(items, limit, fn) {
-  let index = 0;
-  const workers = [];
-  const workerCount = Math.min(Math.max(1, limit), items.length);
-  for (let w = 0; w < workerCount; w += 1) {
-    workers.push((async () => {
-      for (;;) {
-        const i = index;
-        index += 1;
-        if (i >= items.length) return;
-        await fn(items[i]);
-      }
-    })());
-  }
-  await Promise.all(workers);
-}
-
 /**
  * 一次请求内的谱系派生器（按根缓存 + 一次批量预筛）。同一个实例就是"同一次
  * 请求"：调用方（preflight / 交付读面 / 回收计划与执行）各自建一个，不跨请求
@@ -349,34 +331,6 @@ export function createLineageSupersession({
     return { state: "ok", events: reads[0] };
   }
 
-  /** 一批文件按一批根做字节预筛（文件名命中 / 原文含根 / 原文读不出 → 保留）。
-   * 顺带记下每个文件的 size/mtimeMs（J1：refresh 只重扫变化了的非候选文件）。 */
-  async function prefilter(filesToScan, roots) {
-    const needles = new Map(roots.map((root) => [root, Buffer.from(root, "utf8")]));
-    const buckets = new Map(roots.map((root) => [root, []]));
-    await forEachLimit(filesToScan, PREFILTER_CONCURRENCY, async (file) => {
-      const fileRunId = runIdOfFile(file);
-      try {
-        const st = await statFn(file.path);
-        fileStats.set(file.path, { size: st.size, mtimeMs: st.mtimeMs });
-      } catch {
-        fileStats.delete(file.path); // 记不下基准：refresh 时按"变了"重扫
-      }
-      let bytes = null;
-      try {
-        bytes = await readBytesFn(file.path);
-      } catch {
-        bytes = null; // 读不出：保留给每个根，交给解析失败照旧拒绝
-      }
-      for (const root of roots) {
-        if (fileRunId === root || bytes === null || bytes.includes(needles.get(root))) {
-          buckets.get(root).push(file);
-        }
-      }
-    });
-    return buckets;
-  }
-
   /**
    * 字节预筛：对 pending 的根各给一份候选文件集。一次调用只扫一遍库。
    * - 文件名就是根 → 直接保留；
@@ -406,7 +360,7 @@ export function createLineageSupersession({
         }
         return;
       }
-      const buckets = await prefilter(fileList, pending);
+      const buckets = await prefilterLineageCandidates(fileList, pending, { readBytesFn, statFn, fileStats });
       for (const root of pending) candidates.set(root, buckets.get(root));
     })();
     for (const root of pending) prepared.set(root, task);
@@ -834,7 +788,7 @@ export function createLineageSupersession({
     }
     const toScan = [...added, ...changed];
     if (toScan.length === 0) return;
-    const buckets = await prefilter(toScan, roots);
+    const buckets = await prefilterLineageCandidates(toScan, roots, { readBytesFn, statFn, fileStats });
     for (const root of roots) {
       const current = candidates.get(root);
       if (!Array.isArray(current)) continue; // 已不可信

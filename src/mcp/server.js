@@ -286,6 +286,9 @@ export function createWaoMcpServer({
   // 第 270 批：lead_preflight 的未收尾失败取数器注入缝（测试桩；缺省本实例持有一个
   // createProjectOpenFailures，读模型按项目桶常驻）。
   openFailuresFn: injectedOpenFailuresFn,
+  // 第 270b 批：裁决回执的未收尾提醒最多等多久（测试注入缝；缺省 3000ms，见
+  // run_delivery_decide.js 的 OPEN_FAILURES_REMINDER_WAIT_MS）。
+  openFailuresReminderWaitMs,
 }) {
   // TD-341：runner 缺席证明的进程内节流缓存（run_status 与 lead_preflight 共享；
   // 键含转录最后 seq，TTL 见 runnerGoneProof.js）。
@@ -572,6 +575,7 @@ export function createWaoMcpServer({
     runSummaryCache,
     leadPreflightRunnerGoneProbe,
     openFailuresFn,
+    openFailuresReminderWaitMs,
     leadSession,
     consultsDir,
     runConsultFn,

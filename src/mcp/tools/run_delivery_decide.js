@@ -12,7 +12,31 @@ import {
   decideRunDelivery,
 } from "../../application/runDelivery.js";
 import { COMMIT_HASH_SCHEMA, proveCallWorkspaceRoot } from "./shared.js";
+// 第 270b 批：裁决落盘后的未收尾提醒（短句由 openFailures.js 出，与 preflight 那一行同源）。
+import { openFailuresReminderLine } from "../../application/openFailures.js";
 
+/** 提醒取数的缺省等待上限（毫秒）。 */
+export const OPEN_FAILURES_REMINDER_WAIT_MS = 3000;
+
+/** 第 270b 批：裁决落盘后取一次未收尾清单，最多等 waitMs；任何失败都只是不加这一行（取数后台跑完，计时器 unref）。 */
+async function openFailuresReminderText({ openFailuresFn, runDir, root, waitMs }) {
+  if (typeof openFailuresFn !== "function") return null;
+  let timer;
+  try {
+    const fetched = Promise.resolve().then(() => openFailuresFn({ runDir, root }));
+    fetched.catch(() => {});
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, waitMs, null);
+      timer.unref?.();
+    });
+    const result = await Promise.race([fetched, timeout]);
+    return openFailuresReminderLine({ items: result?.items, complete: result?.complete });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ===== run_delivery_decide (durable decision) constants =====
 
@@ -81,6 +105,8 @@ export function registerRunDeliveryDecide(ctx) {
     runDir,
     serverLanesDoc,
     decideRunDeliveryFn,
+    openFailuresFn, // 第 270b 批：与 lead_preflight 同一个常驻取数器
+    openFailuresReminderWaitMs,
   } = ctx;
   const deliveryDecideService = decideRunDeliveryFn ?? decideRunDelivery;
   register(
@@ -141,8 +167,20 @@ export function registerRunDeliveryDecide(ctx) {
           };
         }
         RUN_DELIVERY_DECIDE_OUTPUT.parse(payload);
+        // 第 270b 批：裁决已经落盘才提醒（收下与拒绝都算）；already_decided 与被拒的裁决不带。
+        const reminder = payload.decisionAccepted
+          ? await openFailuresReminderText({
+            openFailuresFn,
+            runDir,
+            root: target.proof.root,
+            waitMs: openFailuresReminderWaitMs ?? OPEN_FAILURES_REMINDER_WAIT_MS,
+          })
+          : null;
         return {
-          content: [{ type: "text", text: JSON.stringify(payload) }],
+          content: [
+            { type: "text", text: JSON.stringify(payload) },
+            ...(reminder !== null ? [{ type: "text", text: reminder }] : []),
+          ],
           structuredContent: payload,
         };
       } catch (err) {

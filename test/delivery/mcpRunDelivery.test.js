@@ -1637,6 +1637,234 @@ test("0097 五′: run_delivery waitMs cross-workspace → ownership-refusal fix
   }
 });
 
+// ===== 第 270b 批：裁决回执里的未收尾失败提醒 =====
+//
+// 裁决落盘后（decisionAccepted:true，收下与拒绝都算）追加第二个 text 项：总件数、
+// 最老几天、下一件可处理的诊断命令。第一个 text 项与 structuredContent 逐字不变；
+// 清单为空 / 超时 / 抛错 / 判不出项目都不加；already_decided 与政策拒绝不带。
+// 超时用可注入的等待时长（openFailuresReminderWaitMs），不在测试里真等 3 秒。
+
+const DECIDE_COMMIT = "d".repeat(40);
+const DAY_MS = 86_400_000;
+
+const reminderItem = (over = {}) => ({
+  projectSlug: "shop",
+  taskKey: "run_old",
+  runIds: ["run_old"],
+  latestRunId: "run_old",
+  // 3 天多 1 小时：任何调用时刻都读成 3 天（不卡在整天的边界上）。
+  sinceMs: Date.now() - 3 * DAY_MS - 3_600_000,
+  next: "handle",
+  ...over,
+});
+
+const acceptedDecideResult = () => ({ accepted: true, event: { deliveryCommit: DECIDE_COMMIT } });
+
+/** 一次裁决调用（独立 server/client，调用后关闭）。 */
+async function decideCall(serverInput, { decision = "accepted", runId = "run_rd" } = {}) {
+  const server = createWaoMcpServer({
+    registryPath: "/r.json",
+    runDir: "/runs",
+    decideRunDeliveryFn: async () => acceptedDecideResult(),
+    ...serverInput,
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    return await client.callTool({
+      name: "run_delivery_decide",
+      arguments: { runId, decision, reason: "x", expectedWorkspaceRoot: TARGET },
+    });
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+
+const textItems = (res) => res.content.filter((b) => b.type === "text");
+
+test("B270-1: 收下 / 拒绝都带第二行提醒；structuredContent 与第一个 text 项逐字不变", async () => {
+  const items = [reminderItem()];
+  for (const decision of ["accepted", "rejected"]) {
+    const res = await decideCall({ openFailuresFn: async () => ({ projectSlug: "shop", items, complete: true }) }, { decision });
+    const texts = textItems(res);
+    assert.equal(texts.length, 2, `${decision}: 裁决落盘后有第二行提醒`);
+    const payload = JSON.parse(texts[0].text);
+    assert.deepEqual(payload, {
+      runId: "run_rd",
+      decisionAccepted: true,
+      deliveryCommit: DECIDE_COMMIT,
+      acceptanceStatus: decision,
+      existingStatus: null,
+      rejectionReason: null,
+    }, `${decision}: 第一个 text 项逐字是既有回执形状`);
+    assert.deepEqual(res.structuredContent, payload, "structuredContent 与第一个 text 项逐字一致");
+    assert.match(texts[1].text, /^open item: 1 unresolved failed task\(s\); oldest 3 day\(s\) old; next: `wao runs diagnose run_old`$/);
+  }
+  // 清单读不全（complete=false）：照 preflight 那行的写法补半句「可能不全」。
+  const incomplete = await decideCall({ openFailuresFn: async () => ({ projectSlug: "shop", items, complete: false }) });
+  assert.equal(textItems(incomplete).length, 2, "读不全仍有提醒");
+  assert.ok(textItems(incomplete)[1].text.endsWith("; this list may be incomplete (some transcripts could not be read)"),
+    textItems(incomplete)[1].text);
+  assert.ok(!textItems(incomplete)[1].text.includes("null"), "complete 布尔不泄进文本");
+});
+
+test("B270-2: 清单为空 / 取数抛错 / 判不出项目都不加行——回执与现在逐字相同", async () => {
+  const variants = [
+    ["空清单", async () => ({ projectSlug: "shop", items: [], complete: true })],
+    ["清单可能不全但为空", async () => ({ projectSlug: "shop", items: [], complete: false })],
+    ["取数抛错", async () => { throw new Error("boom"); }],
+    ["判不出项目", async () => null],
+    ["取数同步抛错", () => { throw new Error("sync boom"); }],
+  ];
+  for (const [label, openFailuresFn] of variants) {
+    const res = await decideCall({ openFailuresFn });
+    assert.equal(textItems(res).length, 1, `${label}: 只有一个 text 项`);
+    assert.equal(JSON.parse(textItems(res)[0].text).decisionAccepted, true, label);
+    assert.deepEqual(res.structuredContent, JSON.parse(textItems(res)[0].text), `${label}: structuredContent 不变`);
+  }
+});
+
+test("B270-3: already_decided 与政策拒绝不带提醒（清单里有件也不加）", async () => {
+  const items = [reminderItem()];
+  const loser = await decideCall({
+    openFailuresFn: async () => ({ projectSlug: "shop", items, complete: true }),
+    decideRunDeliveryFn: async () => ({ accepted: false, existing: { status: "accepted", deliveryCommit: DECIDE_COMMIT } }),
+  });
+  assert.equal(textItems(loser).length, 1, "already_decided: 只有一个 text 项");
+  assert.equal(JSON.parse(textItems(loser)[0].text).rejectionReason, "already_decided");
+
+  // 真实服务的政策拒绝（verification_failed）：结构化回执照旧，不带提醒。
+  const dir = mkdtempSync(join(tmpdir(), "m-b270-reject-"));
+  try {
+    const { runDir, rp } = await setupDeliveryRun(dir, "run_b270rej", "failed");
+    const server = createWaoMcpServer({
+      registryPath: rp,
+      runDir,
+      openFailuresFn: async () => ({ projectSlug: "shop", items, complete: true }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({
+        name: "run_delivery_decide",
+        arguments: { runId: "run_b270rej", decision: "accepted", reason: "x", expectedWorkspaceRoot: dir },
+      });
+      const texts = textItems(res);
+      assert.equal(texts.length, 2, "政策拒绝（accept + 验证失败）只带既有的 B92 提示，不多加提醒");
+      assert.equal(JSON.parse(texts[0].text).rejectionReason, "verification_failed");
+      const { ACCEPT_VERIFICATION_FAILED_HINT } = await import("../../src/application/runDelivery.js");
+      assert.equal(texts[1].text, ACCEPT_VERIFICATION_FAILED_HINT, "第二个 text 项仍是既有提示");
+      assert.ok(!JSON.stringify(res).includes("unresolved failed task(s)"), "政策拒绝不带未收尾提醒");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+test("B270-4: 取数超时只省提醒，取数在后台继续跑完（下次是热的）", async () => {
+  let finished = false;
+  let calls = 0;
+  const res = await decideCall({
+    openFailuresReminderWaitMs: 10,
+    openFailuresFn: async () => {
+      calls += 1;
+      await new Promise((resolve) => { setTimeout(resolve, 120); });
+      finished = true;
+      return { projectSlug: "shop", items: [reminderItem()], complete: true };
+    },
+  });
+  assert.equal(textItems(res).length, 1, "超时不加行");
+  assert.equal(JSON.parse(textItems(res)[0].text).decisionAccepted, true, "裁决照旧落下");
+  assert.equal(finished, false, "回执没有等取数跑完");
+  await new Promise((resolve) => { setTimeout(resolve, 250); });
+  assert.equal(finished, true, "取数在后台跑完（同一个实例下次就是热的）");
+  assert.equal(calls, 1);
+});
+
+test("B270-5: 超时之后的取数拒绝不产生未处理拒绝", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const res = await decideCall({
+      openFailuresReminderWaitMs: 5,
+      openFailuresFn: async () => {
+        await new Promise((resolve) => { setTimeout(resolve, 60); });
+        throw new Error("late fetch rejection");
+      },
+    });
+    assert.equal(textItems(res).length, 1, "超时/拒绝都不加行");
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    assert.deepEqual(unhandled, [], "后台取数的拒绝被吞掉");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("B270-6: 超时用注入的等待时长，不拖住进程退出", async () => {
+  let timer = null;
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const handle = realSetTimeout(fn, ms, ...args);
+    // 记录提醒等待计时器：只有它是 unref 过的（不拖住进程退出）。
+    if (ms === 7 && typeof handle.unref === "function") timer = handle;
+    return handle;
+  };
+  try {
+    const res = await decideCall({
+      openFailuresReminderWaitMs: 7,
+      openFailuresFn: () => new Promise(() => {}),
+    });
+    assert.equal(textItems(res).length, 1, "永不返回的取数：超时后不加行");
+    assert.ok(timer !== null, "提醒的等待计时器由可注入时长建立");
+    assert.equal(timer.hasRef(), false, "计时器 unref（不拖住进程退出）");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("B270-7: 裁决在前、取数在后；already_decided 与政策拒绝一次都没取数", async () => {
+  // 裁决桩记下已落盘；取数桩断言它已经发生。
+  for (const decision of ["accepted", "rejected"]) {
+    let recorded = false;
+    let fetches = 0;
+    const res = await decideCall({
+      decideRunDeliveryFn: async () => { recorded = true; return acceptedDecideResult(); },
+      openFailuresFn: async () => {
+        fetches += 1;
+        assert.equal(recorded, true, `${decision}: 取数时裁决已经落盘`);
+        return { projectSlug: "shop", items: [reminderItem()], complete: true };
+      },
+    }, { decision });
+    assert.equal(fetches, 1, `${decision}: 取数恰一次`);
+    assert.equal(textItems(res).length, 2);
+  }
+  // already_decided：裁决没有落盘，取数一次都不发生。
+  let loserFetches = 0;
+  const loser = await decideCall({
+    decideRunDeliveryFn: async () => ({ accepted: false, existing: { status: "accepted", deliveryCommit: DECIDE_COMMIT } }),
+    openFailuresFn: async () => { loserFetches += 1; return { projectSlug: "shop", items: [reminderItem()], complete: true }; },
+  });
+  assert.equal(loserFetches, 0, "already_decided 不取数");
+  assert.equal(JSON.parse(textItems(loser)[0].text).rejectionReason, "already_decided");
+  // 政策拒绝（真实服务）：同样一次都不取。
+  const dir = mkdtempSync(join(tmpdir(), "m-b270-order-"));
+  try {
+    const { runDir, rp } = await setupDeliveryRun(dir, "run_b270order", "failed");
+    let policyFetches = 0;
+    const server = createWaoMcpServer({
+      registryPath: rp,
+      runDir,
+      openFailuresFn: async () => { policyFetches += 1; return { projectSlug: "shop", items: [reminderItem()], complete: true }; },
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      await client.callTool({
+        name: "run_delivery_decide",
+        arguments: { runId: "run_b270order", decision: "accepted", reason: "x", expectedWorkspaceRoot: dir },
+      });
+      assert.equal(policyFetches, 0, "被拒的裁决不取数");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
 // TD-324（83 批 W2）：即时查询（不带 waitMs）与等待路径同样核验归属——属于另
 // 一项目的运行返回同一归属拒绝专属文案（DELIVERY_QUERY_WORKSPACE_MISMATCH_TEXT），
 // 不再"不核验直接出结果"，也不折叠成笼统 "run_delivery failed"。
