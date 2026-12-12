@@ -3,9 +3,11 @@
 // 第 145b 批（决定 0131 第 2 条）：状态目录里的实例记录、启动锁与实例日志。
 // 第 241 批：加 last-port.json（最后一次成功发布的端口；正常 stop 删 instance.json 也留得住），
 // 并删掉 codes\ 相关的一切（一次性启动码已退役）。
+// 第 242 批：last-port.json 只剩端口（去掉口令指纹；旧格式带指纹照样取端口）；启动时删掉旧版本
+// 留下的 link.key（removeLegacyLinkKey，删不掉不影响启动）。
 //
 //   - instance.json 先写临时文件再原子改名；读取按闭集形状校验，坏形状读作 null；
-//   - last-port.json 记 { port: 1..65535, keyFingerprint: 16 位十六进制 }：上次发布的端口 + 当时口令的指纹（不是口令本身）；坏形状读作 null；
+//   - last-port.json 记 { port: 1..65535 }；坏形状读作 null（旧格式 { port, keyFingerprint } 仍取端口）；
 //   - launch.lock：wx 独占创建；他人持有时读回 {generation, deadline}；
 //     过期接管 = 内容核对的移除（先读、对不上不碰文件；对得上才改名-读回-再核对），任何不符合
 //     闭集形状的内容都是坏锁；启动器用完按自己的代际删自己的锁；真双进程用例钉"读到的
@@ -40,7 +42,7 @@ import {
   readStopRequest,
   readLastPortRecord,
   writeLastPortRecord,
-  readLaunchLockGenerationSync,
+  removeLegacyLinkKey,
   createLaunchLock,
   readLaunchLock,
   takeOverStaleLock,
@@ -53,7 +55,7 @@ import {
 const GEN = "0123456789abcdef";
 const NONCE = "ab".repeat(16);
 const RECORD = Object.freeze({
-  protocol: 2,
+  protocol: 3,
   runDir: "d:/proj/runs",
   pid: 4242,
   processCreatedAt: 1_700_000_000_000,
@@ -132,48 +134,47 @@ test("instance.json read: absent / unreadable / present are three different answ
   }
 });
 
-test("last-port.json: port + key fingerprint, atomic round-trip; a missing or malformed record reads as null", async () => {
+test("last-port.json: port only, atomic round-trip; a missing or malformed record reads as null; the legacy fingerprint format still yields its port", async () => {
   const [dir, done] = tmpState();
-  const FP = "ab".repeat(8);
   try {
     assert.equal(await readLastPortRecord(dir), null, "no file yet");
-    await writeLastPortRecord(dir, { port: 9471, keyFingerprint: FP });
-    assert.deepEqual(await readLastPortRecord(dir), { port: 9471, keyFingerprint: FP });
+    await writeLastPortRecord(dir, { port: 9471 });
+    assert.deepEqual(await readLastPortRecord(dir), { port: 9471 });
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "last-port.json"), "utf8")), { port: 9471 }, "no fingerprint is written any more");
+    // 第 241 批写下的旧格式：照样取端口（指纹不再使用）。
+    writeFileSync(join(dir, "last-port.json"), JSON.stringify({ port: 8123, keyFingerprint: "ab".repeat(8) }));
+    assert.deepEqual(await readLastPortRecord(dir), { port: 8123 }, "the legacy record's port is read");
     for (const bad of [
       "{not json", "null", "[]", "{}",
-      JSON.stringify({ port: 0, keyFingerprint: FP }),
-      JSON.stringify({ port: 70000, keyFingerprint: FP }),
-      JSON.stringify({ port: 9471 }),
-      JSON.stringify({ keyFingerprint: FP }),
-      JSON.stringify({ port: 9471, keyFingerprint: "AB".repeat(8) }),
+      JSON.stringify({ port: 0 }),
+      JSON.stringify({ port: 70000 }),
+      JSON.stringify({ keyFingerprint: "ab".repeat(8) }),
+      JSON.stringify({ port: 9471, extra: 1 }),
+      JSON.stringify({ port: "9471" }),
       JSON.stringify({ port: 9471, keyFingerprint: "abc" }),
-      JSON.stringify({ port: 9471, keyFingerprint: FP, extra: 1 }),
-      JSON.stringify({ port: "9471", keyFingerprint: FP }),
     ]) {
       writeFileSync(join(dir, "last-port.json"), bad);
       assert.equal(await readLastPortRecord(dir), null, `malformed reads as null: ${bad.slice(0, 48)}`);
     }
-    await assert.rejects(() => writeLastPortRecord(dir, { port: 0, keyFingerprint: FP }), /port/, "the closed range is enforced on write");
-    await assert.rejects(() => writeLastPortRecord(dir, { port: 9471, keyFingerprint: "nope" }), /fingerprint/i, "the fingerprint shape is enforced");
-    await writeLastPortRecord(dir, { port: 65535, keyFingerprint: "0123456789abcdef" });
-    assert.deepEqual(await readLastPortRecord(dir), { port: 65535, keyFingerprint: "0123456789abcdef" });
+    await assert.rejects(() => writeLastPortRecord(dir, { port: 0 }), /port/, "the closed range is enforced on write");
+    await writeLastPortRecord(dir, { port: 65535 });
+    assert.deepEqual(await readLastPortRecord(dir), { port: 65535 });
     assert.equal(readdirSync(dir).filter((n) => n.startsWith("last-port.json.tmp")).length, 0, "no tmp residue");
   } finally {
     done();
   }
 });
 
-test("launch lock: the sync generation read (used right before a key rotation commits) sees only a closed-shape lock", async () => {
+test("removeLegacyLinkKey: the batch-241 key file is deleted when present; absence and failure are not errors", async () => {
   const [dir, done] = tmpState();
   try {
-    assert.equal(readLaunchLockGenerationSync(dir), null, "no lock yet");
-    await createLaunchLock(dir, GEN, 1234);
-    assert.equal(readLaunchLockGenerationSync(dir), GEN);
-    for (const bad of ["{not json", "null", "[]", "{}", JSON.stringify({ generation: GEN }), JSON.stringify({ generation: "XYZ", deadline: 1 }), JSON.stringify({ generation: GEN, deadline: "soon" }), JSON.stringify({ generation: GEN, deadline: 1, extra: 1 })]) {
-      writeFileSync(join(dir, "launch.lock"), bad);
-      assert.equal(readLaunchLockGenerationSync(dir), null, `malformed reads as null: ${bad.slice(0, 40)}`);
-    }
-    await createLaunchLock(dir, GEN, 1234).catch(() => {});
+    assert.equal(removeLegacyLinkKey(dir), false, "nothing to delete");
+    writeFileSync(join(dir, "link.key"), "ab".repeat(32));
+    assert.equal(removeLegacyLinkKey(dir), true);
+    assert.equal(existsSync(join(dir, "link.key")), false, "the leftover key is gone");
+    // 读不出/删不掉的路径（这里是同名目录）也不抛：启动不受影响。
+    mkdirSync(join(dir, "link.key"));
+    assert.equal(removeLegacyLinkKey(dir), false);
   } finally {
     done();
   }
@@ -424,7 +425,7 @@ test("candidate cleanup: the launcher removes the candidate it consumed — own 
   }
 });
 
-test("sweepStateDirLeftovers: only recognisable residue of OTHER generations goes; instance.log, link.key, last-port.json, the old codes\\, the live files and anything unrecognised stay", async () => {
+test("sweepStateDirLeftovers: only recognisable residue of OTHER generations goes; instance.log, last-port.json, the old codes\\, the live files and anything unrecognised stay", async () => {
   const [dir, done] = tmpState();
   try {
     const OLD = "aaaabbbbccccdddd";
@@ -444,9 +445,9 @@ test("sweepStateDirLeftovers: only recognisable residue of OTHER generations goe
       "link.key.tmp-123-0123456789ab", "last-port.json.tmp-123-0123456789ab",
     ];
     for (const name of removable) put(name);
-    // 留下的：当前实例与自己这一代的文件、活文件（含长期口令与上次端口）、没有认得出形状的名字、还很新的瞬态名字。
+    // 留下的：当前实例与自己这一代的文件、活文件（含上次端口）、没有认得出形状的名字、还很新的瞬态名字。
     const kept = [
-      "instance.json", "instance.log", "launch.lock", "link.key", "last-port.json",
+      "instance.json", "instance.log", "launch.lock", "last-port.json",
       `result-${OWN}.json`, `candidate-${OWN}.json`, `stop-${OWN}.request`, `candidate-${OWN}.json.tmp-1-0123456789ab`,
       `result-${CUR}.json`, `candidate-${CUR}.json`, `stop-${CUR}.request`,
       "result-nothex.json", "notes.txt", "result-" + OLD + ".json.bak", "instance.json.tmp-xyz", "launch.lock.new-1",
@@ -454,7 +455,7 @@ test("sweepStateDirLeftovers: only recognisable residue of OTHER generations goe
     for (const name of kept) put(name);
     put("launch.lock.new-9-aabbccddeeff", { fresh: true }); // 刚建的瞬态文件：可能是别的启动器正在建锁
     kept.push("launch.lock.new-9-aabbccddeeff");
-    put("link.key.tmp-9-aabbccddeeff", { fresh: true }); // 刚换口令的临时文件：可能是别的进程正在写
+    put("link.key.tmp-9-aabbccddeeff", { fresh: true }); // 旧版本换口令留下的临时文件：可能还在写，太新不动
     kept.push("link.key.tmp-9-aabbccddeeff");
     mkdirSync(join(dir, "codes")); // 退役的 codes\：留着不动，新代码既不读也不建
     writeFileSync(join(dir, "codes", "a".repeat(64)), "x");

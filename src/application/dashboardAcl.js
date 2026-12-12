@@ -2,10 +2,10 @@
 //
 // 第 145b 批（决定 0131 第 2 条；修正一 #10 改定）：看板状态目录的建立与核对。
 //
-// 威胁模型：防别的 Windows 账户读到能进看板的凭据（状态目录里的长期链接口令 link.key）。
+// 威胁模型：状态目录里是实例记录、启动锁与日志（第 242 批起不再有能进看板的凭据）。
 // 手段：dashboard 根与实例目录两层的继承都关闭，属主与唯一的 ACE 都是当前用户 SID、
-// 完全控制（口令文件在实例目录里，继承随目录的 ACL）。同一账户的其他进程/登录会话、
-// 管理员与 SYSTEM 不防。
+// 完全控制。同一台电脑上的其他账户仍能读看板（Owner 已接受），这里的目录 ACL 只保留
+// 原有多账户隔离；管理员与 SYSTEM 不防。
 //
 // 修正一的三个硬点：
 //   - 读回用 .NET 访问器（[IO.DirectoryInfo]::GetAccessControl()），不用 Get-Acl 这个
@@ -167,7 +167,7 @@ export async function ensureDashboardStateDir(stateRoot, instanceDir, deps = {})
 }
 
 /**
- * 只核对不建立（serve / status / stop / --rotate-link 用；status 与 stop 在读写状态
+ * 只核对不建立（serve / status / stop 用；status 与 stop 在读写状态
  * 目录之前先核对，stop 核对不过就不写停机请求）。
  */
 export async function verifyDashboardStateDir(stateRoot, instanceDir, deps = {}) {

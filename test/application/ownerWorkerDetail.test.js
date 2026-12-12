@@ -324,15 +324,7 @@ function deliveredRun(runId, world, ctx, o = {}) {
 
 // ===== 假 req/res（能收二进制） =====
 
-// 第 241 批：长期链接口令（服务每次鉴权都读这个文件）与 Host 核对的固定端口。
-function makeWorldKey() {
-  const dir = mkdtempSync(join(tmpdir(), "wao-detail-key-"));
-  const file = join(dir, "link.key");
-  writeFileSync(file, "ab".repeat(32));
-  return { file, dispose: () => rmrfRetry(dir) };
-}
-const WORLD_KEY = makeWorldKey();
-after(() => WORLD_KEY.dispose());
+// 第 242 批：看板没有口令；Host 核对用固定端口。
 const TEST_PORT = 18096;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
 async function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
@@ -778,11 +770,10 @@ async function buildWorld() {
     env: SERVER_ENV,
     nowFn: () => clock,
     port: TEST_PORT,
-    linkKeyFile: WORLD_KEY.file,
   });
   world.server = server;
   world.setClock = (value) => { clock = value; };
-  world.auth = { authorization: `Bearer ${server.token}` };
+  world.auth = {};
   world.get = (url, headers = world.auth) => drive(server.handler, { url, headers });
   world.worker = async (runId) => jsonOf(await world.get(`/api/worker?runId=${runId}`));
   world.preRefresh = await drive(server.handler, { url: "/api/worker?runId=run_code_pass", headers: world.auth });
@@ -813,7 +804,7 @@ function assertSafeBody(response) {
     assert.ok(!response.body.includes(needle), `响应泄漏了 ${needle}`);
   }
   for (const secret of [SHAPE_SECRET, EXACT_SECRET]) assert.ok(!response.body.includes(secret), `响应带着未脱敏的秘密 ${secret}`);
-  assert.ok(!response.body.includes(W.server.token), "响应里没有令牌");
+  assert.ok(!response.body.includes("unauthorized"), "响应里没有守卫文案");
   assert.ok(!/worktreePath|deliveryRef|\.wao-worktrees/.test(response.body), "响应里没有工作树字段或路径");
 }
 function assertSafeHeaders(response) {
@@ -1554,15 +1545,16 @@ test("projectIsolationViolation / isolationViolationDetail（看板与 MCP 共�
 
 // ===== 9. 守卫：鉴权、参数闭集、404、方法、泄漏 =====
 
-test("鉴权：两个接口无令牌 / 错令牌 401，固定错误体，先于参数与 loading", async () => {
+test("守卫（242）：没有凭据的数据请求照常作答（不再有 401 口令墙）；错误 Host 仍是 401", async () => {
   for (const url of ["/api/worker?runId=run_code_pass", artifactUrl("run_image", W.deliveryOne, 0), "/api/worker", "/api/artifact?x=1"]) {
     const bare = await W.get(url, {});
-    assert.equal(bare.status, 401, url);
-    assert.deepEqual(jsonOf(bare), { error: "unauthorized" });
-    assertSafeHeaders(bare);
-    for (const authorization of [`Bearer ${"0".repeat(64)}`, W.server.token, `bearer ${W.server.token}`, "Bearer"]) {
-      assert.equal((await W.get(url, { authorization })).status, 401, `${url} 错令牌`);
+    assert.notEqual(bare.status, 401, `${url}: no credential is needed`);
+    if (bare.status !== 200) {
+      assert.deepEqual(jsonOf(bare), { error: bare.status === 404 ? "not_found" : "bad_request" }, url);
     }
+    const badHost = await drive(W.server.handler, { url, headers: { host: "attacker.example:1" } });
+    assert.equal(badHost.status, 401, `${url}: the wrong Host is refused`);
+    assert.deepEqual(jsonOf(badHost), { error: "unauthorized" });
   }
 });
 
@@ -1623,8 +1615,8 @@ test("不存在或不可用 → 固定 404，不回显 runId 以外的任何东�
 test("首次发布之前：/api/worker 200 + status loading（不带数据）；/api/artifact 固定 404", async () => {
   assert.equal(W.preRefresh.status, 200);
   assert.deepEqual(jsonOf(W.preRefresh), { status: "loading" });
-  const s = createOwnerDashboardServer({ runDir: W.store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT, linkKeyFile: WORLD_KEY.file });
-  const r = await drive(s.handler, { url: artifactUrl("run_image", W.deliveryOne, 0), headers: { authorization: `Bearer ${s.token}` } });
+  const s = createOwnerDashboardServer({ runDir: W.store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT });
+  const r = await drive(s.handler, { url: artifactUrl("run_image", W.deliveryOne, 0), headers: {} });
   assert.equal(r.status, 404);
   await s.close();
 });
@@ -1662,13 +1654,12 @@ test("读模型的两个只读入口：readRunEvents 的授权同 resolveRun（�
 test("内部失败 → 固定 500，错误原文（含路径）不出接口；读模型没有这两个读入口 → 固定 404", async () => {
   const boom = `EACCES: permission denied, open '${W.repo}\\secret.jsonl' ${EXACT_SECRET}`;
   const throwing = createOwnerDashboardServer({
-    runDir: W.store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT, linkKeyFile: WORLD_KEY.file,
+    runDir: W.store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT,
     createReadModelFn: (input) => ({ ...createOwnerReadModel(input), readRunEvents: async () => { throw new Error(boom); } }),
   });
   assert.equal(await throwing.refreshNow(), "ready");
-  const auth = { authorization: `Bearer ${throwing.token}` };
   for (const url of ["/api/worker?runId=run_code_pass", artifactUrl("run_image", W.deliveryOne, 0)]) {
-    const r = await drive(throwing.handler, { url, headers: auth });
+    const r = await drive(throwing.handler, { url });
     assert.equal(r.status, 500, url);
     assert.deepEqual(jsonOf(r), { error: "internal" });
     assert.ok(!r.body.includes("EACCES") && !r.body.includes(W.repo) && !r.body.includes(EXACT_SECRET));
@@ -1676,14 +1667,14 @@ test("内部失败 → 固定 500，错误原文（含路径）不出接口；�
   await throwing.close();
 
   const bare = createOwnerDashboardServer({
-    runDir: W.store.runDir, nowFn: () => NOW, port: TEST_PORT, linkKeyFile: WORLD_KEY.file,
+    runDir: W.store.runDir, nowFn: () => NOW, port: TEST_PORT,
     createReadModelFn: (input) => {
       const { refresh, snapshot } = createOwnerReadModel(input);
       return { refresh, snapshot };
     },
   });
   assert.equal(await bare.refreshNow(), "ready");
-  const r = await drive(bare.handler, { url: "/api/worker?runId=run_code_pass", headers: { authorization: `Bearer ${bare.token}` } });
+  const r = await drive(bare.handler, { url: "/api/worker?runId=run_code_pass", headers: {} });
   assert.equal(r.status, 404);
   assert.deepEqual(jsonOf(r), { error: "not_found" });
   await bare.close();
@@ -1962,12 +1953,11 @@ test("headOfRedactedText：先 exact 脱敏、再形状脱敏、再清控制字�
 async function miniWorld(repoKey = W.repo) {
   const store = makeStore(repoKey);
   const server = createOwnerDashboardServer({
-    runDir: store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT, linkKeyFile: WORLD_KEY.file,
+    runDir: store.runDir, env: SERVER_ENV, nowFn: () => NOW, port: TEST_PORT,
   });
-  const auth = { authorization: `Bearer ${server.token}` };
   return {
     store, server,
-    get: (url) => drive(server.handler, { url, headers: auth }),
+    get: (url) => drive(server.handler, { url }),
     refresh: () => server.refreshNow(),
     close: async () => { await server.close(); rmrfRetry(store.base); },
   };

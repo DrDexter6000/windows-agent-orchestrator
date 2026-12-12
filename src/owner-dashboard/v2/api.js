@@ -1,21 +1,17 @@
 // src/owner-dashboard/v2/api.js
 //
-// The one place the v2 dashboard handles the access key and talks to the server.
+// The one place the v2 dashboard talks to the server.
 //
-// KEY DISCIPLINE (hard contract, batch 241):
-//   - The long-term link key arrives in the URL fragment (#key=<64 lowercase hex>).
-//   - The fragment component is cleared SYNCHRONOUSLY as the first boot step (a project
-//     filter sharing the fragment survives); only a key the server ACCEPTED is written to
-//     localStorage — a stale bookmarked key never overwrites a working stored one.
-//   - It is NEVER written to the page, a log or an error. It leaves this module only as the
-//     Authorization header of a request to /api/*.
-//   - Every later /api/* request takes the key from localStorage; there is no exchange and no
-//     session token (the old start code / session pair is retired).
+// NO CREDENTIAL (batch 242, Owner 12-12): the dashboard has no link key. Any local browser opens
+// the loopback dashboard page and reads the data directly; nothing is stored, pasted or kept
+// in a URL fragment. The server may still answer 401 (Host / Sec-Fetch-Site guard, e.g. when the
+// page was reached through another host name) — that is reported like any other connection problem,
+// never as a missing passphrase.
 //
 // DATA PLANE: the page may read exactly these eight read-only routes; the request
 // functions refuse any other path (and any query that is not the route's own closed,
 // shape-checked key set), and this module holds the only direct network call in the v2
-// code. Every request is a GET with the bearer, never cached, no referrer.
+// code. Every request is a GET, never cached, no referrer.
 //   /api/overview /api/workers[?project=] /api/attention   the three list pages
 //   /api/worker?runId=                                     one worker's detail (JSON)
 //   /api/artifact?runId=&commit=&fileIndex=                one delivered image (a blob)
@@ -23,8 +19,8 @@
 //   /api/worker/event?runId=&seq=&part=&page=              one page of an event's full text
 //   /api/worker/stream?runId=&afterSeq=&cursor=&filter=    the event timeline as server-sent events
 //
-// THE STREAM (batch 144, decision 0131 section 4). It goes through the same single fetch call
-// with the bearer in the header (a native event source cannot carry one). The stream is read
+// THE STREAM (batch 144, decision 0131 section 4). It goes through the same single fetch call.
+// The stream is read
 // here, frame by frame, and handed to the caller; what a frame means is decided in activity.js.
 //   - A frame is { id, event, data }: id is the transport cursor of the stream (opaque here —
 //     the page only hands it back on a reconnect), event is rows | update | reset | end, data the
@@ -36,10 +32,6 @@
 //     { ok: true, done: true } when the server closes the stream, else { ok: false, reason } with
 //     reason one of "unauthorized" | "notFound" | "network" | "server" | "timeout" | "aborted".
 
-import { readStored, writeStored } from "./store.js";
-
-/** Where the accepted link key lives in this browser profile (shared by every tab). */
-export const LINK_KEY_STORAGE_KEY = "wao_v2_link_key";
 export const API_PATHS = Object.freeze([
   "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
   "/api/worker/activity", "/api/worker/event", "/api/worker/stream",
@@ -50,64 +42,8 @@ export const STREAM_IDLE_TIMEOUT_MS = 45_000;
 /** The frame names the stream may send (the server's closed set). */
 export const STREAM_EVENTS = Object.freeze(["rows", "update", "reset", "end"]);
 
-const KEY_RE = /^[0-9a-f]{64}$/;
-
-/**
- * 241: a 401 on any route asks the page to drop its stored key — but ONLY when the value this
- * request carried is still the stored one (a late 401 from an old tab must not delete the key a
- * new tab just stored). The decision and the reaction live in app.js; this module only hands the
- * presented value over. The handler is bound once via bindUnauthorized.
- */
-let onUnauthorized = null;
-export const bindUnauthorized = (fn) => { onUnauthorized = typeof fn === "function" ? fn : null; };
 /** The stream route: the one data route whose answer is not a single JSON body. */
 const STREAM_PATH = "/api/worker/stream";
-
-export const isValidKey = (value) => typeof value === "string" && KEY_RE.test(value);
-
-/**
- * The link fragment. Three shapes:
- *   #key=<64hex>                   — the whole fragment is the key
- *   #<page>?[…&]key=<64hex>[&…]    — the key next to a page state (with `code=` / `token=` too)
- *   #code=… / #token=…             — a RETIRED link format (legacy: true)
- *   anything else                  — null (no key and no legacy component: the fragment is untouched)
- * Returns { key, remaining, legacy }: key is a well-shaped key or null (a malformed key is still
- * reported so the page clears it), remaining is the fragment to keep, legacy says the link uses
- * the retired one-time code / token format (clear it, do NOT exchange, show the prompt).
- *
- * @param {string} hash
- * @returns {{key: string|null, remaining: string, legacy: boolean}|null}
- */
-export function splitKeyFromHash(hash) {
-  if (typeof hash !== "string" || !hash.startsWith("#")) return null;
-  if (hash.startsWith("#key=")) {
-    const candidate = hash.slice("#key=".length);
-    return { key: isValidKey(candidate) ? candidate : null, remaining: "", legacy: false };
-  }
-  if (hash.startsWith("#code=") || hash.startsWith("#token=")) {
-    return { key: null, remaining: "", legacy: true };
-  }
-  const cut = hash.indexOf("?");
-  if (cut < 0) return null;
-  const params = new URLSearchParams(hash.slice(cut + 1));
-  const usesKey = params.has("key");
-  const legacy = !usesKey && (params.has("code") || params.has("token"));
-  if (!usesKey && !legacy) return null;
-  const value = usesKey ? params.get("key") : null;
-  for (const name of ["key", "code", "token"]) params.delete(name);
-  const rest = params.toString();
-  return {
-    key: isValidKey(value) ? value : null,
-    legacy,
-    remaining: rest.length === 0 ? hash.slice(0, cut) : `${hash.slice(0, cut)}?${rest}`,
-  };
-}
-
-/** The stored key for this browser profile (a stored value that is not a key reads as null). */
-export function resolveStoredKey({ getStorage }) {
-  const stored = readStored(getStorage, LINK_KEY_STORAGE_KEY);
-  return isValidKey(stored) ? stored : null;
-}
 
 // ===== the closed route table =====
 
@@ -277,23 +213,18 @@ function timedSignal(signal, ms = REQUEST_TIMEOUT_MS) {
   return signal !== null && typeof AbortSignal.any === "function" ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
-export const authorizationHeader = (key) => `Bearer ${key}`;
-
 /**
- * GET one route with the bearer. Never throws on a network problem and never reflects the server's text:
+ * GET one route. Never throws on a network problem and never reflects the server's text:
  * { ok: true, response } or { ok: false, reason } with reason one of "unauthorized" | "notFound" |
  * "network" | "server". The signal is the caller's: a selection / filter change, the request
  * timeout, or — for the stream — the read timeout below. This is the one network call of the v2 code.
- *
- * `notify` (batch 241 rev): the shared 401 callback is NOT run for the link handshake — the handshake
- * decides for itself, after it proved it is still the latest one and the shared store did not change.
  */
-async function get(path, token, accept, signal = null, notify = true) {
+async function get(path, accept, signal = null) {
   let response;
   try {
     response = await fetch(path, {
       method: "GET",
-      headers: { authorization: authorizationHeader(token), accept },
+      headers: { accept },
       cache: "no-store",
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -302,15 +233,9 @@ async function get(path, token, accept, signal = null, notify = true) {
   } catch {
     return { ok: false, reason: "network" };
   }
-  if (response.status === 401) {
-    // 241: the list polls, the detail, Activity, the full text, the image and the stream handshake
-    // all share this one 401 branch. app.js decides whether to drop the stored key (only when the
-    // value this request carried is still the stored one) and shows the fixed prompt.
-    if (notify) {
-      try { onUnauthorized?.(token); } catch { /* 存储不可用就只当作没有 */ }
-    }
-    return { ok: false, reason: "unauthorized" };
-  }
+  // 242: a 401 is the Host / Sec-Fetch-Site guard (never a passphrase): the page shows it like any
+  // other connection problem. There is no credential to drop and nothing to prompt for.
+  if (response.status === 401) return { ok: false, reason: "unauthorized" };
   if (response.status === 404) return { ok: false, reason: "notFound" };
   if (!response.ok) return { ok: false, reason: "server" };
   return { ok: true, response };
@@ -320,11 +245,10 @@ async function get(path, token, accept, signal = null, notify = true) {
  * GET one of the JSON read routes. The result is { ok: true, body } or { ok: false, reason } with reason
  * one of "unauthorized" | "notFound" | "network" | "server". A route outside the closed set, the
  * image route and the stream route are refused before anything leaves the page.
- * `options.notifyUnauthorized: false` is used by the link handshake only.
  */
-export async function request(path, token, signal = null, options = {}) {
+export async function request(path, signal = null) {
   if (!isDataPath(path) || path.startsWith("/api/artifact") || path.startsWith(STREAM_PATH)) throw new Error("request: path is not one of the dashboard routes");
-  const got = await get(path, token, "application/json", timedSignal(signal), options.notifyUnauthorized !== false);
+  const got = await get(path, "application/json", timedSignal(signal));
   if (!got.ok) return got;
   try {
     return { ok: true, body: await got.response.json() };
@@ -337,9 +261,9 @@ export async function request(path, token, signal = null, options = {}) {
  * GET one delivered image (the /api/artifact route only) as a Blob. Only png / jpeg / webp come back as
  * data; anything else is a "server" failure. The caller turns the blob into an object URL and revokes it.
  */
-export async function requestImage(path, token, signal = null) {
+export async function requestImage(path, signal = null) {
   if (!isDataPath(path) || !path.startsWith("/api/artifact")) throw new Error("request: path is not one of the dashboard routes");
-  const got = await get(path, token, "image/png, image/jpeg, image/webp", timedSignal(signal));
+  const got = await get(path, "image/png, image/jpeg, image/webp", timedSignal(signal));
   if (!got.ok) return got;
   try {
     const blob = await got.response.blob();
@@ -358,10 +282,9 @@ export async function requestImage(path, token, signal = null) {
  * (aborted: the caller's own signal ended it). Never throws for a network problem.
  *
  * @param {string} path
- * @param {string} token
  * @param {{signal?: AbortSignal|null, onFrame: (frame: object) => void}} io
  */
-export async function readStream(path, token, { signal = null, onFrame }) {
+export async function readStream(path, { signal = null, onFrame }) {
   if (!isDataPath(path) || !path.startsWith(STREAM_PATH)) throw new Error("request: path is not one of the dashboard routes");
   const own = new AbortController(); // the read timeout and the caller's cancel both end the fetch through it
   const takeOver = () => own.abort(signal.reason);
@@ -399,7 +322,7 @@ export async function readStream(path, token, { signal = null, onFrame }) {
   try {
     let got;
     try {
-      got = await get(path, token, "text/event-stream", own.signal);
+      got = await get(path, "text/event-stream", own.signal);
     } finally {
       clearTimeout(head);
     }

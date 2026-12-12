@@ -20,8 +20,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -283,14 +282,9 @@ const rowByKey = (root, key) => rowsOf(root).find((node) => node.getAttribute("d
 
 // ===== the real server chain (for the Attention motion test) =====
 
-// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
-const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
-const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
-const LINK_KEY = "ab".repeat(32);
+// 第 242 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
-writeFileSync(LINK_KEY_FILE, LINK_KEY);
-after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
   const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
@@ -306,7 +300,7 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 const makeServer = (extra = {}) => createOwnerDashboardServer({
   runDir: "/server/owned/runs",
   port: TEST_PORT,
-  linkKeyFile: LINK_KEY_FILE,
+
   env: {},
   nowFn: () => GEN_MS,
   ...extra,
@@ -361,7 +355,7 @@ async function chain(snapshot) {
   const s = makeServer({ createReadModelFn: () => readModel });
   assert.equal(await s.refreshNow(), "ready");
   const get = async (url) => {
-    const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });
+    const r = await drive(s.handler, { url, headers: {} });
     assert.equal(r.status, 200, url);
     return JSON.parse(r.body);
   };
@@ -2544,8 +2538,6 @@ test("S31 polling: the end shows up on the reconcile tick while the cursor is be
 });
 // ===== api.js: the stream route in the closed set, and the one reader of server-sent events =====
 
-const TOKEN_S = "c".repeat(64);
-
 /** A server-sent-event response whose body yields the given chunks, one read at a time. */
 function sseResponse(chunks, { type = "text/event-stream", status = 200 } = {}) {
   const encoder = new TextEncoder();
@@ -2580,16 +2572,16 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
     assert.throws(() => api.streamPath(bad), /not one of the dashboard routes/, JSON.stringify(bad));
   }
   assert.ok([...api.API_PATHS].includes("/api/worker/stream"), "the route is one of the page's closed set");
-  await assert.rejects(() => api.request("/api/worker/stream?runId=run_1", TOKEN_S), /not one of the dashboard routes/, "the JSON request refuses the stream route");
-  await assert.rejects(() => api.requestImage("/api/worker/stream?runId=run_1", TOKEN_S), /not one of the dashboard routes/);
-  await assert.rejects(() => api.readStream("/api/overview", TOKEN_S, { onFrame() {} }), /not one of the dashboard routes/);
+  await assert.rejects(() => api.request("/api/worker/stream?runId=run_1"), /not one of the dashboard routes/, "the JSON request refuses the stream route");
+  await assert.rejects(() => api.requestImage("/api/worker/stream?runId=run_1"), /not one of the dashboard routes/);
+  await assert.rejects(() => api.readStream("/api/overview", { onFrame() {} }), /not one of the dashboard routes/);
 
   // What readStream reports: the server's text never shows up in a reason.
   const seen = [];
   const frames = [];
   const read = async (response) => {
     globalThis.fetch = async (url, init) => { seen.push({ url, init }); return typeof response === "function" ? response(init) : response; };
-    return api.readStream(api.streamPath({ runId: "run_1", cursor }), TOKEN_S, { onFrame: (frame) => frames.push(frame) });
+    return api.readStream(api.streamPath({ runId: "run_1", cursor }), { onFrame: (frame) => frames.push(frame) });
   };
   assert.deepEqual(await read({ status: 401, ok: false, headers: { get: () => "application/json" } }), { ok: false, reason: "unauthorized" });
   assert.deepEqual(await read({ status: 404, ok: false, headers: { get: () => "application/json" } }), { ok: false, reason: "notFound" });
@@ -2605,10 +2597,10 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
     status: 200, ok: true, headers: { get: () => "text/event-stream" },
     body: { getReader: () => ({ read: async () => { reads += 1; if (reads === 1) return { value: new TextEncoder().encode("event: rows\ndata: {"), done: false }; throw new TypeError("terminated"); }, releaseLock() {} }) },
   });
-  assert.deepEqual(await api.readStream(api.streamPath({ runId: "run_1" }), TOKEN_S, { onFrame: (frame) => frames.push(frame) }), { ok: false, reason: "network" });
+  assert.deepEqual(await api.readStream(api.streamPath({ runId: "run_1" }), { onFrame: (frame) => frames.push(frame) }), { ok: false, reason: "network" });
   assert.deepEqual(frames, []);
   assert.ok(!seen.some(({ init }) => JSON.stringify(init).includes("leak")), "the error text of a request never reaches a reason");
-  assert.ok(seen.every(({ init }) => init.headers.authorization === `Bearer ${TOKEN_S}` && init.headers.accept === "text/event-stream" && init.cache === "no-store"), "every try carries the bearer and is never cached");
+  assert.ok(seen.every(({ init }) => !("authorization" in init.headers) && init.headers.accept === "text/event-stream" && init.cache === "no-store"), "every try carries no credential and is never cached");
   assert.ok(seen.every(({ init }) => init.signal instanceof AbortSignal), "and can be cancelled");
 
   // The frames, in order, across arbitrary chunking; the heartbeat comment is not a frame.
@@ -2632,7 +2624,7 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
     status: 200, ok: true, headers: { get: () => "text/event-stream" },
     body: { getReader: () => ({ read: () => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })), releaseLock() {} }) },
   });
-  const cancelled = api.readStream(api.streamPath({ runId: "run_1" }), TOKEN_S, { signal: controller.signal, onFrame: (frame) => frames.push(frame) });
+  const cancelled = api.readStream(api.streamPath({ runId: "run_1" }), { signal: controller.signal, onFrame: (frame) => frames.push(frame) });
   await settle();
   controller.abort();
   assert.deepEqual(await cancelled, { ok: false, reason: "aborted" });
@@ -2643,7 +2635,7 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
   try {
     globalThis.fetch = (url, init) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
     const slowSignal = new AbortController();
-    const slowHead = api.readStream(api.streamPath({ runId: "run_1" }), TOKEN_S, { signal: slowSignal.signal, onFrame() {} });
+    const slowHead = api.readStream(api.streamPath({ runId: "run_1" }), { signal: slowSignal.signal, onFrame() {} });
     t.mock.timers.tick(api.REQUEST_TIMEOUT_MS - 1);
     await settle();
     let settled = false;
@@ -2659,7 +2651,7 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
       status: 200, ok: true, headers: { get: () => "text/event-stream" },
       body: { getReader: () => ({ read: () => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })), releaseLock() {} }) },
     });
-    const silent = api.readStream(api.streamPath({ runId: "run_1" }), TOKEN_S, { signal: silentSignal.signal, onFrame() {} });
+    const silent = api.readStream(api.streamPath({ runId: "run_1" }), { signal: silentSignal.signal, onFrame() {} });
     await settle();
     assert.equal(getEventListeners(silentSignal.signal, "abort").length, 1, "while the stream is being read the caller's cancel is wired up");
     t.mock.timers.tick(api.STREAM_IDLE_TIMEOUT_MS - 1);
@@ -2676,7 +2668,6 @@ test("S14 api.js: the stream route is in the closed set with its own query shape
   }
 });
 
-const APP_TOKEN = "b".repeat(64);
 const BASE_GLOBALS = {
   document: globalThis.document,
   window: globalThis.window,
@@ -2738,7 +2729,7 @@ function installAppBrowser({ hash, listBodies, detail, activityEvents, holdOlder
     location,
     history: { replaceState: (_state, _title, url) => { const i = String(url).indexOf("#"); location._hash = i < 0 ? "" : String(url).slice(i); } },
     sessionStorage: store({}),
-    localStorage: store({ [api.LINK_KEY_STORAGE_KEY]: APP_TOKEN }),
+    localStorage: store({}),
     addEventListener: on(listeners.window),
   };
   Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (text) => { copied.push(text); } } }, configurable: true });
@@ -3365,7 +3356,7 @@ test("S13 the app wiring: the Activity tab is Live while its stream is up and a 
   const first = b.streams[0];
   assert.match(first.url, /^\/api\/worker\/stream\?runId=run_live&afterSeq=\d+&filter=all$/, "through the closed builder, after the first page's cursor");
   const call = b.calls.find((c) => c.url === first.url);
-  assert.equal(call.init.headers.authorization, `Bearer ${APP_TOKEN}`, "with the bearer in the header");
+  assert.equal("authorization" in call.init.headers, false, "with no credential in the header (242)");
   assert.equal(status(), "Refreshing every 5s", "not Live before the first frame: the bar says it is being polled");
   b.pushFrames(first, [{ id: cursorFor(3), event: "rows", data: pageOf("run_live", activityEvents, { afterSeq: 3 }) }]);
   await settle();
@@ -3889,7 +3880,7 @@ test("N8b (237) what the bar says when there is something to say: stale (attenti
   assert.equal(said({ ...base, freshness: { kind: "polling", sinceMs: null } }).textContent, "Refreshing every 5s");
   assert.equal(said({ ...base, freshness: { kind: "polling", sinceMs: null } }, "zh").textContent, "每 5 秒刷新");
   assert.equal(said({ ...base, freshness: { kind: "loading", sinceMs: null }, problem: null }).textContent, "Loading…");
-  assert.equal(said({ ...base, freshness: { kind: "loading", sinceMs: null }, problem: "unauthorized" }).textContent, "This dashboard link was not accepted. Get a fresh dashboard link.");
+  assert.equal(said({ ...base, freshness: { kind: "loading", sinceMs: null }, problem: "unauthorized" }).textContent, "The dashboard server did not answer this page. Reload it; if that keeps failing, run wao dashboard restart in a terminal on this computer.");
   // Live: nothing — no status word, no notes block, no 'Live', and no mark (242b round 7), in either language.
   for (const lang of ["en", "zh"]) {
     const live = bar({ ...base, freshness: { kind: "live", sinceMs: null } }, lang);

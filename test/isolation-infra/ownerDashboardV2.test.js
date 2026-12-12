@@ -7,7 +7,7 @@
 //
 // Sections:
 //   S  server   /v2 routes: status, MIME, headers, closed route table, 404 forms,
-//               the retired legacy entry (302 → /v2/), data routes still need the token
+//               the retired legacy entry (302 → /v2/), data routes need no credential at all (242)
 //   P  pure     string table, formatting, page fragment, cycle commit, last-visit
 //               window, Overview / Attention view models (no DOM)
 //   V  views    the DOM builders, run against a tiny in-memory DOM
@@ -20,8 +20,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,14 +48,8 @@ const HTML_TYPE = "text/html; charset=utf-8";
 
 // ===== fake request/response drive (the same shape the other dashboard tests use) =====
 
-// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
-const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
-const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
-const LINK_KEY = "ab".repeat(32);
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
-writeFileSync(LINK_KEY_FILE, LINK_KEY);
-after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
   const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "", ended: false };
@@ -76,7 +69,6 @@ function makeServer(extra = {}) {
   return createOwnerDashboardServer({
     runDir: "/server/owned/runs",
   port: TEST_PORT,
-  linkKeyFile: LINK_KEY_FILE,
     env: {},
     nowFn: () => 1_000_000,
     ...extra,
@@ -203,7 +195,6 @@ test("S6 (145a) the legacy UI is retired: / and /index.html answer 302 to /v2/ (
     assert.equal(Number(r.headers["content-length"]), 0, `${url}: content-length 0`);
     assertSafeHeaders(r);
     assert.ok(!("access-control-allow-origin" in r.headers), `${url}: no CORS opt-in`);
-    assert.ok(!JSON.stringify(r.headers).includes(s.token), `${url}: no token in the redirect`);
   }
   // The retired UI files are no longer served, and the old data routes are the fixed 404 (no auth probe).
   for (const url of ["/app.js", "/styles.css", "/api/runs", "/api/activity", "/api/runs?limit=1", "/api/activity?runId=run_x"]) {
@@ -216,26 +207,29 @@ test("S6 (145a) the legacy UI is retired: / and /index.html answer 302 to /v2/ (
   assert.equal((await drive(s.handler, { url: "/v2/" })).status, 200);
 });
 
-test("S7 assets need no token; every data route answers 401 without one (and with a wrong one)", async () => {
+test("S7 (242) no credential: a fresh browser opens the page and reads EVERY data route; the Host / Sec-Fetch-Site guard still refuses", async () => {
   const s = makeServer();
   for (const url of ["/v2", "/v2/", ...V2_JS.map((f) => `/v2/${f}`), "/v2/styles.css"]) {
     assert.equal((await drive(s.handler, { url })).status, 200, `${url} without auth`);
   }
-  const data = [
-    "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
-    "/api/worker/activity", "/api/worker/event", "/api/worker/stream",
-    "/api/overview?x=1", "/api/workers?project=shop-api",
-  ];
-  const wrong = { authorization: `Bearer ${"0".repeat(64)}` };
-  for (const url of data) {
-    for (const headers of [{}, wrong, { authorization: "Bearer" }, { authorization: s.token }]) {
-      const r = await drive(s.handler, { url, headers });
-      assert.equal(r.status, 401, `${url} with ${JSON.stringify(Object.keys(headers))}`);
-      assert.deepEqual(JSON.parse(r.body), { error: "unauthorized" });
-    }
+  // GET-only routes that answer before publication: loading (200), never an auth wall.
+  for (const url of ["/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1", "/api/worker/activity?runId=run_1"]) {
+    const r = await drive(s.handler, { url });
+    assert.equal(r.status, 200, `${url} without any credential`);
+    assert.deepEqual(JSON.parse(r.body), { status: "loading" });
   }
-  const ok = await drive(s.handler, { url: "/api/overview", headers: { authorization: `Bearer ${s.token}` } });
-  assert.equal(ok.status, 200, "the issued token is accepted (loading before the first round)");
+  // Routes that need published data answer their own fixed 404 (never 401).
+  for (const url of ["/api/worker/event?runId=run_1&seq=1&part=output", "/api/artifact?runId=run_1&commit=" + "c".repeat(40) + "&fileIndex=0", "/api/worker/stream?runId=run_1"]) {
+    assert.equal((await drive(s.handler, { url })).status, 404, `${url} is neither an auth wall nor a 200`);
+  }
+  // The request-level guard is what remains: wrong Host, and a data route's non-same-origin Fetch Metadata.
+  const badHost = await drive(s.handler, { url: "/api/overview", headers: { host: "attacker.example:1" } });
+  assert.deepEqual([badHost.status, JSON.parse(badHost.body)], [401, { error: "unauthorized" }]);
+  for (const site of ["cross-site", "same-site", "none"]) {
+    const r = await drive(s.handler, { url: "/api/overview", headers: { "sec-fetch-site": site } });
+    assert.equal(r.status, 401, `Sec-Fetch-Site: ${site} refused on a data route`);
+  }
+  assert.equal((await drive(s.handler, { url: "/v2/", headers: { "sec-fetch-site": "none" } })).status, 200, "the page entry accepts a bookmark navigation");
 });
 
 test("S8 the v2 page has the base CSP plus ONE thing (img-src blob:): no inline script/style, no eval, no wildcard, no external source", async () => {
@@ -255,17 +249,12 @@ test("S8 the v2 page has the base CSP plus ONE thing (img-src blob:): no inline 
   assert.ok(!/font-src|connect-src|script-src|style-src/.test(v2), "fonts, script and style fall back to 'self'");
 });
 
-test("S9 non-GET on a v2 asset is 405; the token is in no v2 body or header", async () => {
+test("S9 non-GET on a v2 asset is 405", async () => {
   const s = makeServer();
   for (const method of ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
     const r = await drive(s.handler, { method, url: "/v2" });
     assert.equal(r.status, 405, method);
     assert.equal(r.headers.allow, "GET");
-  }
-  for (const url of ["/v2", ...V2_JS.map((f) => `/v2/${f}`), "/v2/styles.css"]) {
-    const r = await drive(s.handler, { url });
-    assert.ok(!r.body.includes(s.token), `token absent from ${url} body`);
-    assert.ok(!JSON.stringify(r.headers).includes(s.token), `token absent from ${url} headers`);
   }
 });
 
@@ -443,90 +432,7 @@ test("P7 language and storage: readStored/writeStored swallow every storage fail
   assert.equal(i18n.isLang("ZH"), false);
 });
 
-const TOKEN = "ab".repeat(32);
-
-test("P8 key (241): only #key=<64 lowercase hex> is a key; legacy #code=/#token= are cleared and marked legacy", () => {
-  assert.deepEqual(api.splitKeyFromHash(`#key=${TOKEN}`), { key: TOKEN, remaining: "", legacy: false });
-  for (const bad of [null, undefined, 5, "", "#", `#${TOKEN}`, `#foo=${TOKEN}`, "key=" + TOKEN]) {
-    const parsed = api.splitKeyFromHash(bad);
-    assert.equal(parsed, null, `an unrelated fragment is left alone: ${String(bad)}`);
-  }
-  assert.deepEqual(api.splitKeyFromHash("#key="), { key: null, remaining: "", legacy: false }, "an empty key is cleared, never stored");
-  assert.deepEqual(api.splitKeyFromHash("#key=nope"), { key: null, remaining: "", legacy: false }, "a malformed key is still cleared");
-  assert.deepEqual(api.splitKeyFromHash(`#key=${TOKEN}&x=1`), { key: null, remaining: "", legacy: false }, "a key with trailing junk is malformed (cleared, never stored)");
-  // 片段里的页面状态保留，key 组件被摘掉。
-  assert.deepEqual(api.splitKeyFromHash("#hist?project=shop-api&key=" + TOKEN), { key: TOKEN, remaining: "#hist?project=shop-api", legacy: false });
-  assert.deepEqual(api.splitKeyFromHash("#hist?key=" + TOKEN + "&project=shop-api"), { key: TOKEN, remaining: "#hist?project=shop-api", legacy: false });
-  assert.equal(api.splitKeyFromHash("#hist?project=shop-api"), null, "no key component: the fragment is untouched");
-  // 旧格式（一次性码 / 会话令牌）：只清片段，不兑换。
-  for (const legacy of [`#code=${TOKEN}`, `#token=${TOKEN}`, `#code=nope`, `#hist?project=shop-api&code=${TOKEN}`, `#hist?token=${TOKEN}&project=shop-api`]) {
-    const parsed = api.splitKeyFromHash(legacy);
-    assert.equal(parsed.legacy, true, legacy);
-    assert.equal(parsed.key, null, legacy);
-    assert.ok(!parsed.remaining.includes("code=") && !parsed.remaining.includes("token="), `${legacy}: the retired component is removed`);
-  }
-  assert.equal(api.splitKeyFromHash(`#hist?project=shop-api&code=${TOKEN}`).remaining, "#hist?project=shop-api", "the page state survives");
-
-  assert.equal(api.isValidKey(TOKEN), true);
-  assert.equal(api.isValidKey("g".repeat(64)), false);
-  assert.equal(api.authorizationHeader(TOKEN), `Bearer ${TOKEN}`);
-
-  const mem = new Map();
-  const getStorage = () => ({ getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, v); } });
-  assert.equal(api.resolveStoredKey({ getStorage }), null, "nothing stored yet");
-  mem.set(api.LINK_KEY_STORAGE_KEY, TOKEN);
-  assert.equal(api.resolveStoredKey({ getStorage }), TOKEN);
-  mem.set(api.LINK_KEY_STORAGE_KEY, "bad");
-  assert.equal(api.resolveStoredKey({ getStorage }), null, "a stored value that is not a key is ignored");
-  assert.equal(api.resolveStoredKey({ getStorage: () => { throw new Error("blocked"); } }), null, "a blocked storage is just 'none'");
-});
-
-test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and the 401 rule", () => {
-  // boot 顺序：先同步清 #key= 片段，再发一次数据请求验证，验证成功后才写 localStorage；
-  // 旧格式只清片段、不兑换；页面片段在 key 之后处理。
-  const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-  const appCode = strip(readV2("app.js"));
-  const apiCode = strip(readV2("api.js"));
-  assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf('request("/api/overview"'), "the fragment is split (and cleared) before the verifying request");
-  assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("parseHash("), "the link is handled before the page fragment");
-  assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "only after a successful verify is the key stored");
-  assert.ok(appCode.indexOf('request("/api/overview", info.key, null, { notifyUnauthorized: false })') > 0, "the verifying request opts out of the shared 401 callback");
-  assert.ok(appCode.indexOf('request("/api/overview", info.key, null, { notifyUnauthorized: false })') < appCode.indexOf("writeStored(local, LINK_KEY_STORAGE_KEY, info.key)"), "…and the store comes after the request");
-  assert.ok(appCode.includes("info.legacy"), "the retired #code=/#token= link is recognised");
-  assert.match(appCode, /const verified = await request\(/, "the verify is awaited before any poll");
-  assert.doesNotMatch(appCode, /exchangeSession|splitCodeFromHash|resolveToken|codeExpired|TOKEN_STORAGE_KEY|sessionStorage/, "the start code, the exchange and the session storage are gone");
-  // 第 270 批：标题条的"未收尾 N"把页面写到历史页 + 该项目 + status=expired（复用现有筛选）。
-  assert.match(appCode, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/,
-    "the band's count opens History on that project's unresolved filter");
-  // 6：首次打开与后续粘贴走同一条握手流程；监听在第一次 await 之前装好；每次握手带序号，迟到的答案整份丢弃。
-  assert.match(appCode, /async function handleLinkFragment\(\)/, "ONE handshake function");
-  const bootBody = appCode.slice(appCode.indexOf("async function boot()"), appCode.indexOf("boot();"));
-  assert.ok(bootBody.indexOf('addEventListener("hashchange"') < bootBody.indexOf("await handleLinkFragment()"), "the hashchange listener is installed before the first await");
-  assert.match(appCode, /const seq = \+\+handshakeSeq;/, "each handshake takes a sequence number");
-  assert.match(appCode, /if \(seq !== handshakeSeq\) return true;/, "a late answer from an older handshake is discarded");
-  // 6/3：提交前核对序号 + 握手开始时看到的共享存储值；握手的 401 不经过全局回调。
-  assert.match(appCode, /const storedAtStart = readStored\(local, LINK_KEY_STORAGE_KEY\);/, "the handshake remembers the shared value it started with");
-  assert.match(appCode, /if \(isValidKey\(storedNow\) && storedNow !== storedAtStart\) return true;/, "ONLY another VALID key discards the whole answer (a store cleared by our own 401 does not)");
-  assert.match(appCode, /const bareKeyLink = info\.remaining === "";/, "a bare #key= link is recognised (it must not move the page before the key is proven)");
-  assert.match(appCode, /function restorePage\(keep\)/, "a failing bare link restores the current page fragment");
-  assert.match(appCode, /const keepPageOnFailure = !info\.legacy && bareKeyLink;/, "keep-page is limited to #key= links (retired links keep the round-2 behaviour)");
-  assert.match(appCode, /const canonical = formatHash\(state\.ps\);/, "the restored fragment carries the whole page state (filters included)");
-  assert.match(appCode, /writeStored\(local, LINK_KEY_STORAGE_KEY, info\.key\)/, "…and only then may a new key be stored");
-  assert.match(appCode, /notifyUnauthorized: false/, "the handshake opts out of the shared 401 callback");
-  assert.match(apiCode, /if \(notify\) \{[\s\S]{0,120}onUnauthorized\?\.\(token\)/, "the shared callback is skipped for the handshake");
-  assert.match(appCode, /if \(storedAtStart === info\.key\) \{[\s\S]{0,200}writeStored\(local, LINK_KEY_STORAGE_KEY, ""\)/, "only a verified 401 for the stored key clears it");
-  // 6：请求时现读共享口令（不缓存）。
-  assert.match(appCode, /const currentKey = \(\) => resolveStoredKey\(\{ getStorage: local \}\)/, "the key is read from storage, not cached");
-  assert.doesNotMatch(appCode, /\btoken = |\btoken\b\s*===/, "no closure-cached key is left");
-  // 5：只有真 401（且存着的仍是本次带的值）才清；断线不删。
-  assert.match(apiCode, /response\.status === 401[\s\S]{0,400}onUnauthorized\?\.\(token\)/, "the single fetch 401 branch hands the presented value over");
-  assert.match(apiCode, /export const bindUnauthorized/, "api.js exposes the binding");
-  assert.match(appCode, /bindUnauthorized\(\(presented\) => \{\s*const stored = readStored\(local, LINK_KEY_STORAGE_KEY\);\s*if \(stored === presented\)/, "app.js clears only when the presented key is still the stored one");
-  assert.match(appCode, /verified\.reason === "unauthorized"[\s\S]{0,120}writeStored\(local, LINK_KEY_STORAGE_KEY, ""\)/, "only a real 401 clears during the handshake");
-  assert.match(appCode, /addEventListener\("storage"/, "another tab's key change redraws this one");
-});
-
-test("P9 request(): closed route set, bearer header only, outcomes without any server text", async (t) => {
+test("P9 request(): closed route set, no credential on the wire, outcomes without any server text", async (t) => {
   const calls = [];
   const realFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = realFetch; });
@@ -535,26 +441,26 @@ test("P9 request(): closed route set, bearer header only, outcomes without any s
     return { status, ok: status >= 200 && status < 300, json: async () => { if (body === undefined) throw new Error("bad json"); return body; } };
   };
   globalThis.fetch = reply(200, { status: "ready" });
-  assert.deepEqual(await api.request("/api/overview", TOKEN), { ok: true, body: { status: "ready" } });
+  assert.deepEqual(await api.request("/api/overview"), { ok: true, body: { status: "ready" } });
   const { url, init } = calls[0];
-  assert.equal(url, "/api/overview", "the key is never in the URL");
+  assert.equal(url, "/api/overview", "the route is the whole request");
   assert.equal(init.method, "GET");
-  assert.equal(init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal("authorization" in init.headers, false, "no credential rides the request any more");
   assert.equal(init.cache, "no-store");
   assert.equal(init.credentials, "omit");
   assert.equal(init.referrerPolicy, "no-referrer");
   assert.ok(init.signal, "a timeout signal");
   globalThis.fetch = reply(401, { error: "unauthorized", secret: "x" });
-  assert.deepEqual(await api.request("/api/workers", TOKEN), { ok: false, reason: "unauthorized" });
+  assert.deepEqual(await api.request("/api/workers"), { ok: false, reason: "unauthorized" });
   globalThis.fetch = reply(500, { error: "internal" });
-  assert.deepEqual(await api.request("/api/attention", TOKEN), { ok: false, reason: "server" });
+  assert.deepEqual(await api.request("/api/attention"), { ok: false, reason: "server" });
   globalThis.fetch = reply(200, undefined);
-  assert.deepEqual(await api.request("/api/attention", TOKEN), { ok: false, reason: "server" }, "an unreadable body");
+  assert.deepEqual(await api.request("/api/attention"), { ok: false, reason: "server" }, "an unreadable body");
   globalThis.fetch = async () => { throw new TypeError("Failed to fetch: http://x/?token=leak"); };
-  assert.deepEqual(await api.request("/api/overview", TOKEN), { ok: false, reason: "network" });
+  assert.deepEqual(await api.request("/api/overview"), { ok: false, reason: "network" });
   const before = calls.length;
   for (const path of ["/api/runs", "/api/activity", "/api/worker", "/api/artifact", "/api/overview?x=1", "/", "https://example.com/api/overview", "/api/worker/stream?runId=run_1", "/api/session"]) {
-    await assert.rejects(() => api.request(path, TOKEN), /not one of the dashboard routes/, path);
+    await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
   assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream"]);
@@ -562,8 +468,8 @@ test("P9 request(): closed route set, bearer header only, outcomes without any s
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
   globalThis.fetch = reply(200, { status: "ready" });
-  assert.deepEqual(await api.request(api.activityPath({ runId: "run_1", filter: "messages" }), TOKEN), { ok: true, body: { status: "ready" } });
-  assert.deepEqual(await api.request(api.eventPath({ runId: "run_1", seq: 2, part: "message" }), TOKEN), { ok: true, body: { status: "ready" } });
+  assert.deepEqual(await api.request(api.activityPath({ runId: "run_1", filter: "messages" })), { ok: true, body: { status: "ready" } });
+  assert.deepEqual(await api.request(api.eventPath({ runId: "run_1", seq: 2, part: "message" })), { ok: true, body: { status: "ready" } });
   assert.match(calls.at(-1).url, /^\/api\/worker\/event\?runId=run_1&seq=2&part=message$/);
 });
 
@@ -579,7 +485,7 @@ test("P10 page fragment: three pages, default Now, old links land, project only 
   assert.equal(model.parseHash("#workers?project=shop-api&run=run_1").run, "run_1");
   assert.equal(model.parseHash("#attention?project=shop-api").page, "now");
   assert.deepEqual(model.parseHash("#attention?section=decide"), model.parseHash("#now"), "the old landing section is dropped, the page stays");
-  for (const open of ["", "#", undefined, null, "#nope", "#Now", "#HIST", `#token=${TOKEN}`, "#now?lane=x"]) {
+  for (const open of ["", "#", undefined, null, "#nope", "#Now", "#HIST", "#token=abc", "#key=abc", "#now?lane=x"]) {
     assert.equal(model.parseHash(open).page, "now", String(open));
   }
   for (const bad of ["#hist?project=", "#hist?project=-x", "#hist?project=a/b", "#hist?project=a b", `#hist?project=${"a".repeat(129)}`]) {
@@ -713,7 +619,7 @@ async function chain(snapshot, now = GEN_MS) {
   const s = makeServer({ createReadModelFn: () => model, nowFn: () => now });
   assert.equal(await s.refreshNow(), "ready");
   const get = async (url) => {
-    const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });
+    const r = await drive(s.handler, { url });
     assert.equal(r.status, 200, url);
     return JSON.parse(r.body);
   };
@@ -819,7 +725,7 @@ test("P13 applyCycle: a failed cycle keeps every page's data and goes stale from
   assert.deepEqual(cold.pages, {});
   assert.equal(cold.problem, "network");
   assert.deepEqual(model.freshnessOf(cold, GEN_MS + 9), { kind: "loading", sinceMs: null });
-  assert.deepEqual(model.freshnessOf({ ...model.INITIAL_NET, problem: "noToken" }, GEN_MS), { kind: "idle", sinceMs: null });
+  assert.deepEqual(model.freshnessOf({ ...model.INITIAL_NET, problem: "unauthorized" }, GEN_MS), { kind: "loading", sinceMs: null }, "a 401 is a connection problem: still loading, never the retired idle state");
 });
 
 test("P14 applyCycle: the server's own stale status keeps the data, stale since staleSince (else the data's own time)", async () => {
@@ -961,7 +867,7 @@ test("P40 (batch 245 round 2) a cycle the server ANSWERED but could not commit e
   assert.deepEqual(model.freshnessOf(unreadable, GEN_MS + 46_000), { kind: "stale", cause: "lagging", sinceMs: GEN_MS + 30_000 });
   // Only the failed-request reasons go: a link / server-status reason stays.
   assert.equal(model.applyCycle({ ...down, problem: "unauthorized" }, mixed, GEN_MS + 50_000).problem, null);
-  assert.equal(model.applyCycle({ ...down, problem: "noToken" }, mixed, GEN_MS + 50_000).problem, "noToken");
+  assert.equal(model.applyCycle({ ...down, problem: "unavailable" }, mixed, GEN_MS + 50_000).problem, "unavailable");
   // Nothing to clear: the identical object comes back, as before.
   assert.equal(model.applyCycle(net, mixed, GEN_MS + 50_000), net);
 });
@@ -1554,7 +1460,7 @@ test("P35 buildMain: a page without its own retained data is a message (the prob
   const bodies = await shopChain();
   assert.deepEqual(mainOf(model.INITIAL_NET, "overview"), { page: "message", kind: "loading" });
   assert.deepEqual(mainOf({ ...model.INITIAL_NET, problem: "network" }, "overview"), { page: "message", kind: "network" });
-  assert.deepEqual(mainOf({ ...model.INITIAL_NET, problem: "noToken" }, "overview"), { page: "message", kind: "noToken" });
+  assert.deepEqual(mainOf({ ...model.INITIAL_NET, problem: "unauthorized" }, "overview"), { page: "message", kind: "unauthorized" });
   // After the Overview's own cycle: Workers (rows + items) has not been polled yet, so it has no data of its own.
   const net = netOf(bodies, ["overview"]);
   assert.equal(mainOf(net, "overview").page, "map");
@@ -1774,7 +1680,7 @@ test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is lo
   assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: at }, "zh"), "数据未更新 · 自 11-26 10:41 起");
   assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: null }), "Not updating");
   assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: null }, "zh"), "数据未更新");
-  assert.equal(text({ kind: "idle", sinceMs: null }), "");
+  assert.equal(text({ kind: "loading", sinceMs: null }), "Auto-refresh", "a 401 is shown like loading/connection, not as a missing key");
 });
 
 test("V3b a snapshot that stops being renewed says Not updating since the moment it crossed 30s; a failing request says Offline (from the real state)", async () => {
@@ -2050,20 +1956,21 @@ test("V13 Workers page: the project trigger shows the NAME in the accent, its me
   assert.equal(triggerOf(bare, "project").parent.getAttribute("data-set"), null);
 });
 
-test("V14 messages: loading, no token, rejected token, unreachable — as text, in both languages", () => {
+test("V14 messages: loading, the guard's 401 (a plain connection problem, never a passphrase), unreachable — as text, in both languages", () => {
   const msg = (kind, lang) => {
     const root = region();
     renderMain(root, { page: "message", kind }, lang, UI0(), noopActions());
     return byClass(root, "message")[0].textContent;
   };
   assert.equal(msg("loading", "en"), "Loading…");
-  assert.match(msg("noToken", "en"), /dashboard link/);
-  assert.match(msg("unauthorized", "en"), /dashboard link was not accepted/);
+  assert.match(msg("unauthorized", "en"), /did not answer this page/);
+  assert.doesNotMatch(msg("unauthorized", "en"), /dashboard link|passphrase|key/i, "no credential wording any more");
   assert.match(msg("network", "en"), /Cannot reach/);
   assert.match(msg("unavailable", "en"), /No data yet: the dashboard cannot read the run records/);
   assert.match(msg("server", "en"), /unusable/);
   assert.equal(msg("loading", "zh"), "载入中…");
-  assert.match(msg("unauthorized", "zh"), /看板链接无效/);
+  assert.match(msg("unauthorized", "zh"), /看板服务没有应答这个页面/);
+  assert.equal(i18n.STRINGS.en["state.noToken"], undefined, "the retired no-token message is gone");
 });
 
 test("V15 a quiet poll leaves the DOM alone; a real change redraws and keeps the focused button", async () => {
@@ -2177,7 +2084,7 @@ test("G2 exactly ONE direct network call in the v2 code, and it is in api.js", (
   for (const [name, text] of allJs()) {
     assert.doesNotMatch(text, /XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts|navigator\.serviceWorker/, `${name}: no other transport`);
   }
-  assert.equal(allJs().filter(([, t]) => /\bAuthorization\b|authorization:/i.test(t)).map(([n]) => n).join(), "api.js", "the bearer header is built in one place");
+  assert.equal(allJs().filter(([, t]) => /\bAuthorization\b|authorization:/i.test(t)).length, 0, "no credential header is built anywhere (242)");
 });
 
 test("G3 no markup parsing, no eval, no inline handlers anywhere in v2", () => {
@@ -2207,8 +2114,10 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   // Batch 143b: the stylesheet's motion credit names the motion-prompt library once, in a comment (the
   // design requires the attribution). It is the ONLY external URL a /v2 file may contain.
   const MOTION_CREDIT = "https://showheyohtaki.github.io/motion-prompt/";
+  // 第 242 批：the connection-problem message may name THIS computer's dashboard address; it is not external.
+  const LOOPBACK = "http://127.0.0.1:<port>/v2/";
   for (const name of V2_FILES) {
-    const source = readV2(name).split(MOTION_CREDIT).join("");
+    const source = readV2(name).split(MOTION_CREDIT).join("").split(LOOPBACK).join("");
     assert.doesNotMatch(source, /https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `${name}: no external URL`);
   }
   assert.equal(readV2("styles.css").split(MOTION_CREDIT).length - 1, 1, "the credit URL appears once (a comment) in the stylesheet");
@@ -2224,27 +2133,27 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   }
 });
 
-test("G5 the key never reaches the page, a URL or a log; it lives in localStorage and only in the Authorization header", () => {
+test("G5 (242) no credential reaches the page, the network or a log; a legacy fragment / stored key is dropped on boot", () => {
   for (const [name, text] of allJs()) {
     assert.doesNotMatch(text, /console\./, `${name}: no logging`);
     assert.doesNotMatch(text, /localStorage\.|sessionStorage\./, `${name}: storage only through store.js getters`);
     if (name !== "store.js") assert.doesNotMatch(text, /\.getItem\(|\.setItem\(/, `${name}: direct storage access`);
   }
   const app = sourceOf("app.js");
-  assert.match(app, /window\.localStorage/, "the link key lives in localStorage (same getter as language / last visit)");
+  assert.match(app, /window\.localStorage/, "the getter is shared with language / theme / last visit");
   assert.doesNotMatch(app, /window\.sessionStorage/, "241: the sessionStorage token store is gone");
-  assert.doesNotMatch(codeOf("app.js"), /location\.(search|href)\s*=|location\.assign|location\.replace/, "no navigation that could carry it");
-  // The link fragment is read before the page fragment, and the page fragment is read from what is left.
+  assert.doesNotMatch(codeOf("app.js"), /location\.(search|href)\s*=|location\.assign|location\.replace/, "no navigation");
+  // No module builds an Authorization header or reads a key any more.
+  for (const name of V2_JS) assert.doesNotMatch(codeOf(name), /authorization|Authorization|Bearer/, `${name}: no credential header`);
+  assert.doesNotMatch(codeOf("api.js"), /LINK_KEY|isValidKey|splitKeyFromHash|resolveStoredKey|bindUnauthorized/, "api.js carries no key discipline");
   const appCode = codeOf("app.js");
-  assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("parseHash("), "link fragment first, page fragment after");
-  assert.ok(appCode.indexOf("splitKeyFromHash(") < appCode.indexOf("canonical"), "the fragment is cleared before the page fragment is canonicalized");
-  // A link pasted into a tab that already shows the page is adopted in place (no reload, no fragment left behind).
-  // A pasted link goes through the SAME handshake on hashchange (no reload, no fragment left behind).
-  assert.match(appCode, /addEventListener\("hashchange"[\s\S]{0,200}handleLinkFragment\(\)/);
-  assert.doesNotMatch(appCode, /location\.reload\(\)/, "241: a pasted link is adopted, not reloaded");
-  // Only the Authorization header carries it: one use, in api.js.
-  assert.equal([...codeOf("api.js").matchAll(/authorizationHeader\(/g)].length, 1, "used once, in the request");
-  for (const name of V2_JS.filter((n) => n !== "api.js")) assert.doesNotMatch(codeOf(name), /authorizationHeader/, name);
+  assert.doesNotMatch(appCode, /splitKeyFromHash|handleLinkFragment|handshakeSeq|notifyUnauthorized|noToken/, "the handshake is gone");
+  // The retired credential leftovers are dropped in the first synchronous step.
+  assert.match(appCode, /clearLegacyLinkFragment\(\);/, "a legacy #key= / #code= / #token= fragment is stripped");
+  assert.match(appCode, /removeItem\(LEGACY_LINK_KEY_STORAGE_KEY\)/, "the old stored key item is removed");
+  assert.ok(appCode.indexOf("clearLegacyLinkFragment();") < appCode.indexOf("parseHash("), "before the page fragment is read");
+  assert.match(appCode, /addEventListener\("hashchange", \(\) => applyLocation\(\)\)/, "a pasted link is just a page location");
+  assert.doesNotMatch(appCode, /location\.reload\(\)/, "a pasted link is adopted, not reloaded");
 });
 
 test("G6 DOM-free modules never touch the DOM or browser globals", () => {
@@ -2614,7 +2523,7 @@ test("G15 app.js: the clipboard failure falls back to selecting the text; the de
   assert.doesNotMatch(sourceOf("api.js"), /method:\s*["'](?!GET)/);
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
-  assert.match(app, /if \(currentKey\(\) === null \|\| polling\) return/, "a cycle starts only when the profile has a key (read at send time)");
+  assert.match(app, /async function poll\(\) \{\s*if \(polling\) return;/, "a cycle starts on its own (there is no credential to check)");
 });
 
 test("G16 (145a) the legacy UI is gone from the tree: src/owner-dashboard holds only v2/, so the v2 guard reads the only client there is", () => {

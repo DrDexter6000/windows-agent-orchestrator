@@ -2,12 +2,13 @@
 //
 // 第 145b 批（修正一改定）：`wao dashboard` 的拉起/复用/停机状态机。
 // 第 241 批：启动码退役，改为"每个运行目录一个长期链接口令"+"记住上次端口"。
+// 第 242 批：看板去掉口令；上次端口记录只剩端口（旧格式带指纹照样取端口），启动时删掉旧 link.key。
 //
 // 两层：
 //   - 纯注入 io（快照、五查、三态、文案）——probe/health/spawn 假件，判定逻辑全查；
 //   - 真文件时序（修正一 #5 要求"真并发、真实文件，不能用比真实实现更强的假件"）——
-//     锁/发布/清理/口令文件走真实实现（原子建锁、内容核对的接管、按代际删除、独占创建口令、
-//     原子换口令），只有进程/端口/健康探测与 WMI 是假件（它们不是被测时序）。
+//     锁/发布/清理/上次端口走真实实现（原子建锁、内容核对的接管、按代际删除），只有
+//     进程/端口/健康探测与 WMI 是假件（它们不是被测时序）。
 // 真实端到端（真 WMI）在 ownerDashboardE2e.test.js。
 
 import { test } from "node:test";
@@ -19,7 +20,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   launchDashboard,
-  rotateDashboardLink,
   dashboardStatus,
   dashboardStop,
   dashboardRestart,
@@ -29,15 +29,14 @@ import {
   dashboardControlErrorText,
 } from "../../src/application/dashboardControl.js";
 import {
-  normalizeRunDir, stateDirFor, linkKeyFileOf, DASHBOARD_PUBLISH_MARGIN_MS, DASHBOARD_INSTANCE_POLL_MS, DASHBOARD_LAUNCH_DEADLINE_MS,
+  normalizeRunDir, stateDirFor, DASHBOARD_PUBLISH_MARGIN_MS, DASHBOARD_INSTANCE_POLL_MS, DASHBOARD_LAUNCH_DEADLINE_MS,
   DASHBOARD_LOCK_FUTURE_TOLERANCE_MS, DASHBOARD_STOP_BUDGET_MS,
 } from "../../src/application/dashboardPaths.js";
 import {
   readInstanceRecordEx, publishInstanceRecord, readCandidateRecord, readResultRecord, removeResultRecord,
   createLaunchLock, readLaunchLock, takeOverStaleLock, writeStopRequest, lockFileName,
-  removeLaunchLockIfGeneration, removeCandidateRecord, sweepStateDirLeftovers, readLastPortRecord, writeLastPortRecord, readLaunchLockGenerationSync,
+  removeLaunchLockIfGeneration, removeCandidateRecord, sweepStateDirLeftovers, readLastPortRecord, writeLastPortRecord, removeLegacyLinkKey,
 } from "../../src/application/dashboardFiles.js";
-import { ensureLinkKey, inspectLinkKey, keyFingerprint, readLinkKey, rotateLinkKey, verifyLinkKey } from "../../src/application/dashboardLink.js";
 
 const RUN_DIR = "d:/proj/runs";
 const STATE_ROOT = "c:/state";
@@ -46,12 +45,9 @@ const NONCE = "ab".repeat(16);
 const TREE = "f".repeat(40);
 const BUILD = { readable: true, srcTree: TREE, dirty: false };
 
-/** 假世界里一个个不同的口令（64 位十六进制形状，便于断言"换没换"）。 */
-const hexKey = (n) => n.toString(16).padStart(64, "0");
-
 function instanceRecord(overrides = {}) {
   return {
-    protocol: 2, runDir: RUN_DIR, pid: 4242, processCreatedAt: 1_700_000_000_000,
+    protocol: 3, runDir: RUN_DIR, pid: 4242, processCreatedAt: 1_700_000_000_000,
     port: 8123, nonce: NONCE, generation: GEN_A, build: BUILD, ...overrides,
   };
 }
@@ -66,16 +62,11 @@ function makeWorld(overrides = {}) {
     spawned: [],
     published: 0,
     resultsRemoved: 0,
-    keys: [],
-    rotations: 0,
-    keySeq: 0,
-    linkKey: hexKey(0x11),
-    linkKeyState: "absent", // absent | ok | corrupt | unreadable（只有"读到坏内容"才修）
+    removedLegacyKeys: 0,
     failWriteLastPort: false,
-    // 发布记录 = 最近一次成功发布的端口 + 当时口令指纹（第 241 批续修）。
+    // 发布记录 = 最近一次成功发布的端口（第 242 批：没有口令指纹）。
     record: null,
     lastPort: null, // 兼容旧断言：writeLastPortRecord 时同步写一份端口（= record.port）
-    lockGenerationOverride: undefined, // 让用例表达"提交前锁已被别人接管"
     readStatus: "present", // absent | error | present
     recordOverride: undefined, // 让 fake 能表达"raw 活着但闭集形状不合"
     candidate: null,
@@ -94,9 +85,9 @@ function makeWorld(overrides = {}) {
     candidatesRemoved: [],
     ...overrides,
   };
-  // 旧用例用 lastPort 表达"上次发布了这个端口"：等价于一条与当前口令对得上的发布记录。
+  // 旧用例用 lastPort 表达"上次发布了这个端口"：等价于一条只有端口的发布记录。
   if (w.record === null && Number.isInteger(overrides.lastPort)) {
-    w.record = { port: overrides.lastPort, keyFingerprint: keyFingerprint(w.linkKey) };
+    w.record = { port: overrides.lastPort };
   }
   const io = {
     now: () => w.now,
@@ -104,6 +95,7 @@ function makeWorld(overrides = {}) {
     ensureStateDir: async () => ({ ok: true }),
     verifyStateDir: async () => ({ ok: true }),
     stateDirPresent: async () => true,
+    removeLegacyLinkKey: () => { w.removedLegacyKeys += 1; return true; },
     readInstanceEx: async () => {
       if (w.readStatus === "absent") return { status: "absent" };
       if (w.readStatus === "error") return { status: "error" };
@@ -147,26 +139,6 @@ function makeWorld(overrides = {}) {
       w.healthByPort[candidatePort] = { ok: true, nonce: NONCE };
       return { ok: true, pid: 777 };
     },
-    ensureLinkKey: async () => {
-      if (w.linkKeyState === "corrupt") return { ok: false, reason: "corrupt" };
-      if (w.linkKeyState === "unreadable") return { ok: false, reason: "unreadable" };
-      const created = w.linkKeyState === "absent";
-      w.linkKeyState = "ok";
-      w.keys.push(w.linkKey);
-      return { ok: true, key: w.linkKey, created };
-    },
-    rotateLinkKey: async (dir, opts = {}) => {
-      if (typeof opts.assertCommit === "function") opts.assertCommit(); // 真实实现：提交前复核锁
-      w.keySeq += 1;
-      w.rotations += 1;
-      w.linkKey = hexKey(0x100 + w.keySeq);
-      w.linkKeyState = "ok";
-      w.keys.push(w.linkKey);
-      return { key: w.linkKey };
-    },
-    inspectLinkKey: async () => (w.linkKeyState === "ok" ? { status: "ok", key: w.linkKey } : { status: w.linkKeyState }),
-    readLinkKey: async () => (w.linkKeyState === "ok" ? w.linkKey : null),
-    lockGeneration: () => (w.lockGenerationOverride !== undefined ? w.lockGenerationOverride : (w.lock?.generation ?? null)),
     readLastPortRecord: async () => (w.record === null ? null : { ...w.record }),
     writeLastPortRecord: async (dir, record) => {
       if (w.failWriteLastPort) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
@@ -182,21 +154,21 @@ const launched = (world) => world.published === 1 && world.spawned.length === 1;
 
 // ===== 复用（三态 + 先判活） =====
 
-test("reuse: every check passes -> reused, no spawn, the link key is ensured, build note same", async () => {
+test("reuse: every check passes -> reused, no spawn, build note same; the published port is remembered", async () => {
   const { w, io } = makeWorld({ instance: instanceRecord() });
   const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
   assert.equal(out.outcome, "reused");
   assert.equal(out.port, 8123);
-  assert.equal(out.key, w.linkKey);
   assert.equal(out.portChanged, false, "the same port as the remembered one (none yet)");
   assert.equal(w.lastPort, 8123, "the published port is remembered");
+  assert.equal(w.removedLegacyKeys, 1, "the batch-241 key file is deleted on start");
   assert.equal(out.buildNote, "same");
   assert.equal(w.spawned.length, 0);
   assert.equal(w.published, 0);
 });
 
-test("reuse (145b-fix): a LIVE instance with a foreign protocol refuses (restart hint, no link)", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord({ protocol: 1 }) });
+test("reuse (145b-fix): a LIVE instance with a foreign protocol refuses (restart hint)", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord({ protocol: 2 }) });
   await assert.rejects(
     () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
     (error) => {
@@ -205,15 +177,15 @@ test("reuse (145b-fix): a LIVE instance with a foreign protocol refuses (restart
       return true;
     },
   );
-  assert.equal(w.keys.length, 0, "no link key was touched");
+  assert.equal(w.spawned.length, 0, "no launch against an old-protocol instance");
 });
 
 test("reuse (145b-fix): a DEAD record with a foreign protocol is stale — both launch and restart may replace it", async () => {
-  const dead = makeWorld({ instance: instanceRecord({ protocol: 1 }), identity: {} }); // pid 4242 不在
+  const dead = makeWorld({ instance: instanceRecord({ protocol: 2 }), identity: {} }); // pid 4242 不在
   const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: dead.io });
   assert.equal(out.outcome, "launched", "a dead old-protocol record does not wedge the command forever");
   assert.ok(launched(dead.w));
-  const dead2 = makeWorld({ instance: instanceRecord({ protocol: 1 }), identity: {} });
+  const dead2 = makeWorld({ instance: instanceRecord({ protocol: 2 }), identity: {} });
   const restarted = await dashboardRestart({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: dead2.io });
   assert.equal(restarted.outcome, "launched", "restart flows through stop(no_instance) into a fresh launch");
 });
@@ -571,11 +543,7 @@ function realFilesIo(world, stateDir) {
       writeFileSync(join(stateDir, `candidate-${generation}.json`), JSON.stringify(candidate));
       return { ok: true, pid };
     },
-    ensureLinkKey: () => ensureLinkKey(linkKeyFileOf(stateDir)),
-    rotateLinkKey: (dir, opts) => rotateLinkKey(linkKeyFileOf(stateDir), opts),
-    inspectLinkKey: () => inspectLinkKey(linkKeyFileOf(stateDir)),
-    readLinkKey: () => readLinkKey(linkKeyFileOf(stateDir)),
-    lockGeneration: () => readLaunchLockGenerationSync(stateDir),
+    removeLegacyLinkKey: () => removeLegacyLinkKey(stateDir),
     readLastPortRecord: () => readLastPortRecord(stateDir),
     writeLastPortRecord: (dir, record) => writeLastPortRecord(stateDir, record),
     buildSnapshot: async () => BUILD,
@@ -600,7 +568,7 @@ test("REAL FILES: two launchers racing on an empty state dir publish exactly ONE
     ]);
     const values = outcomes.map((o) => (o.status === "fulfilled" ? o.value.outcome : `ERR:${o.reason?.code}`));
     const record = JSON.parse(readFileSync(join(stateDir, "instance.json"), "utf8"));
-    assert.equal(record.protocol, 2);
+    assert.equal(record.protocol, 3);
     const successes = values.filter((v) => v === "launched" || v === "reused").length;
     assert.equal(successes, 2, `both callers end fine (${JSON.stringify(values)})`);
     assert.equal(values.filter((v) => v === "launched").length, 1, `exactly one launched (${JSON.stringify(values)})`);
@@ -764,12 +732,13 @@ test("REAL FILES (145b-fix2/3): a lock whose deadline is beyond now + the launch
   assert.ok(await launchedUnderForeignLock(edge) >= edge, "a clock that jumped back by up to the tolerance does not turn a fresh lock into a 'future' lock");
   assert.ok(await launchedUnderForeignLock(edge + 1) < DASHBOARD_LAUNCH_DEADLINE_MS, "one millisecond beyond the tolerance: expired, taken over at once");
 });
-test("REAL FILES (145b-fix2): a failed launch then a second launch leaves ONLY instance.json, instance.log, link.key and last-port.json (plus the retired codes\\) — no result / candidate / tmp / rm / lock.new residue", async () => {
+test("REAL FILES (145b-fix2): a failed launch then a second launch leaves ONLY instance.json, instance.log and last-port.json (plus the retired codes\\) — no result / candidate / tmp / rm / lock.new residue", async () => {
   const base = mkdtempSync(join(tmpdir(), "wao-dash-residue-"));
   try {
     const { stateRoot, stateDir } = stateOf(base);
     mkdirSync(join(stateDir, "codes")); // 退役的 codes\：留在原处，新代码既不读也不建
     writeFileSync(join(stateDir, "instance.log"), "log\n");
+    writeFileSync(join(stateDir, "link.key"), "ab".repeat(32)); // 第 241 批的残留：启动时删掉
     // 第一次：候选核对不过（候选 nonce 对不上）→ 失败；"子进程"随后（启动器已走）才写出自己的 result。
     const first = { now: 1_000_000, spawned: [], onSpawn: null, identity: {}, listeners: {}, health: {} };
     const firstIo = realFilesIo(first, stateDir);
@@ -793,13 +762,12 @@ test("REAL FILES (145b-fix2): a failed launch then a second launch leaves ONLY i
     assert.equal((await launchDashboard({ runDir: RUN_DIR, stateRoot, io: realFilesIo(second, stateDir) })).outcome, "launched");
     assert.deepEqual(
       readdirSync(stateDir).sort(),
-      ["codes", "instance.json", "instance.log", "last-port.json", "link.key"],
+      ["codes", "instance.json", "instance.log", "last-port.json"],
       "nothing but the live files (and the retired codes\\ left alone)",
     );
-    assert.match(readLinkKey(linkKeyFileOf(stateDir)), /^[0-9a-f]{64}$/, "a real 64-hex link key is on disk");
     const recorded = await readLastPortRecord(stateDir);
     assert.equal(recorded.port, 9001, "the published port is remembered");
-    assert.equal(recorded.keyFingerprint, keyFingerprint(readLinkKey(linkKeyFileOf(stateDir))), "…together with the fingerprint of the key that was published");
+    assert.deepEqual(Object.keys(recorded), ["port"], "…with no fingerprint any more");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -921,47 +889,39 @@ test("deferred publication (145b-fix3): the wait counts against the overall budg
   );
   assert.equal(w.spawned.length, 1, "the budget ran out while waiting — no second child was started");
 });
-test("link (241): a launched or reused instance keeps ONE key; the published port is remembered; the same port never rotates", async () => {
+test("port (242): the first launch remembers its port; a reuse keeps the remembered port (no change)", async () => {
   const launchedWorld = makeWorld();
   const launchedOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: launchedWorld.io });
-  assert.equal(launchedOut.key, launchedWorld.w.linkKey, "the first run creates the key (ensure) and hands it back");
-  assert.equal(launchedWorld.w.rotations, 0, "no remembered port yet -> nothing to rotate");
+  assert.equal(launchedOut.portChanged, false, "no remembered port yet -> nothing changed");
   assert.equal(launchedWorld.w.lastPort, 9001, "the published port is remembered");
 
   const reusedWorld = makeWorld({ instance: instanceRecord(), lastPort: 8123 });
   const reusedOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: reusedWorld.io });
-  assert.equal(reusedOut.key, reusedWorld.w.linkKey, "the existing key is reused");
+  assert.equal(reusedOut.outcome, "reused");
   assert.equal(reusedOut.portChanged, false, "same remembered port");
-  assert.equal(reusedWorld.w.rotations, 0, "the key is NOT rotated when the port did not change");
 });
 
-test("port (241): without --port the remembered port is preferred and nothing rotates; a different explicit port rotates", async () => {
-  // 同样的端口：不换口令。
-  const same = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+test("port (242): without --port the remembered port is preferred; a different explicit port says the port changed", async () => {
+  const same = makeWorld({ lastPort: 9471 });
   const sameOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: same.io });
   assert.equal(same.w.spawned[0].port, 9471, "the remembered port rides the serve command line");
   assert.equal(sameOut.port, 9471);
-  assert.equal(sameOut.portChanged, false, "same port: the key stays");
-  assert.equal(same.w.rotations, 0);
+  assert.equal(sameOut.portChanged, false, "same port: nothing to say");
 
-  // 显式 --port 9001（≠ 上次端口 9471）：先换口令再起候选。
-  const changed = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+  const changed = makeWorld({ lastPort: 9471 });
   const changedOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, port: 9001, io: changed.io });
   assert.equal(changed.w.spawned[0].port, 9001);
   assert.equal(changedOut.port, 9001);
-  assert.equal(changedOut.portChanged, true, "9001 ≠ 9471: the published port changed");
-  assert.equal(changed.w.rotations, 1, "a port change rotates the key BEFORE the candidate starts");
-  assert.notEqual(changedOut.key, hexKey(0x11), "the link carries the NEW key");
+  assert.equal(changedOut.portChanged, true, "9001 ≠ 9471: the command says the port changed");
 
-  // --port 0 是显式的随机：不知道会落在哪，按端口变了处理（先换口令）。
-  const zero = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+  // --port 0 是显式的随机：不知道会落在哪，按端口变了处理。
+  const zero = makeWorld({ lastPort: 9471 });
   const zeroOut = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, port: 0, io: zero.io });
   assert.equal(zero.w.spawned[0].port, 0, "--port 0 means random this time");
   assert.equal(zeroOut.portChanged, true, "a random port cannot be the remembered one");
-  assert.equal(zero.w.rotations, 1);
 
   // 显式 --port 冲突照旧报错，绝不换端口。
-  const explicit = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+  const explicit = makeWorld({ lastPort: 9471 });
   let explicitSpawns = 0;
   const explicitPorts = [];
   explicit.io.spawnServe = async ({ port: spawnPort }) => {
@@ -977,8 +937,8 @@ test("port (241): without --port the remembered port is preferred and nothing ro
   assert.deepEqual([explicitSpawns, explicitPorts], [1, [9471]], "no retry with a random port for an explicit --port");
 });
 
-test("port (241): a preferred port that is really taken (EADDRINUSE) retries ONCE with a random port and succeeds", async () => {
-  const { w, io } = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+test("port (242): a preferred port that is really taken (EADDRINUSE) retries ONCE with a random port and succeeds", async () => {
+  const { w, io } = makeWorld({ lastPort: 9471 });
   let attempts = 0;
   const innerSpawn = io.spawnServe;
   io.spawnServe = async (input) => {
@@ -996,12 +956,12 @@ test("port (241): a preferred port that is really taken (EADDRINUSE) retries ONC
   assert.equal(attempts, 2, "exactly one retry");
   assert.equal(w.result, null, "the result file was consumed");
   assert.equal(out.portChanged, true, "the failover to a random port is a port change");
-  assert.equal(w.rotations, 1, "…so the key rotates");
+  assert.equal(w.record.port, 9001, "the random port is the new remembered one");
 });
 
-test("port (8): ANY listen failure of the remembered port falls back to a random port (EACCES / reserved range), rotating first", async () => {
+test("port (242): ANY listen failure of the remembered port falls back to a random port (EACCES / reserved range)", async () => {
   for (const reason of ["listen_failed", "port_in_use"]) {
-    const { w, io } = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+    const { w, io } = makeWorld({ lastPort: 9471 });
     let attempts = 0;
     const innerSpawn = io.spawnServe;
     io.spawnServe = async (input) => {
@@ -1017,13 +977,12 @@ test("port (8): ANY listen failure of the remembered port falls back to a random
     const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
     assert.equal(out.outcome, "launched", reason);
     assert.equal(attempts, 2, `${reason}: exactly one retry`);
-    assert.equal(w.rotations, 1, `${reason}: the retry rotates the key first`);
     assert.equal(out.portChanged, true, reason);
   }
 });
 
 test("port (8): an explicit --port that cannot listen fails with a hint that --port 0 retries", async () => {
-  const { w, io } = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+  const { w, io } = makeWorld({ lastPort: 9471 });
   let spawned = 0;
   io.spawnServe = async () => { spawned += 1; w.result = { reason: "listen_failed" }; return { ok: true, pid: 777 }; };
   await assert.rejects(
@@ -1038,7 +997,7 @@ test("port (8): an explicit --port that cannot listen fails with a hint that --p
 });
 
 test("port (8): a NON-listen failure on the remembered port is reported as is, never retried on another port", async () => {
-  const { w, io } = makeWorld({ lastPort: 9471, linkKeyState: "ok" });
+  const { w, io } = makeWorld({ lastPort: 9471 });
   let spawned = 0;
   io.spawnServe = async () => { spawned += 1; w.result = { reason: "assets_missing" }; return { ok: true, pid: 777 }; };
   await assert.rejects(
@@ -1046,323 +1005,6 @@ test("port (8): a NON-listen failure on the remembered port is reported as is, n
     (error) => error.code === "assets_missing",
   );
   assert.equal(spawned, 1, "a missing asset is not a port problem");
-});
-
-test("port (4/8): the rotate happens BEFORE the candidate starts — the old key can never answer on the new port", async () => {
-  // 真文件：口令 A 存在、上次端口 9471；显式 --port 9001（端口变了）。spawn 的那一刻口令必须已经是新的。
-  const base = mkdtempSync(join(tmpdir(), "wao-dash-order-"));
-  try {
-    const { stateRoot, stateDir } = stateOf(base);
-    const keyFile = linkKeyFileOf(stateDir);
-    writeFileSync(keyFile, "ab".repeat(32));
-    await writeLastPortRecord(stateDir, { port: 9471, keyFingerprint: keyFingerprint("ab".repeat(32)) });
-    const world = { now: 1_000_000, spawned: [], onSpawn: null, identity: {}, listeners: {}, health: {} };
-    const io = realFilesIo(world, stateDir);
-    const atSpawn = [];
-    const innerSpawn = io.spawnServe;
-    io.spawnServe = async (input) => {
-      atSpawn.push({ port: input.port, key: readLinkKey(keyFile), oldStillWorks: verifyLinkKey(keyFile, "ab".repeat(32)) });
-      return innerSpawn(input);
-    };
-    const out = await launchDashboard({ runDir: RUN_DIR, stateRoot, port: 9001, io });
-    assert.equal(out.port, 9001);
-    assert.equal(atSpawn.length, 1);
-    assert.equal(atSpawn[0].port, 9001);
-    assert.equal(atSpawn[0].oldStillWorks, false, "at the spawn instant the OLD key is already dead");
-    assert.equal(atSpawn[0].key, out.key, "the candidate is born with the key the link carries");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
-test("port (4): two launchers racing on a port change rotate ONCE — both printed links work", async () => {
-  const base = mkdtempSync(join(tmpdir(), "wao-dash-race-rot-"));
-  try {
-    const { stateRoot, stateDir } = stateOf(base);
-    const keyFile = linkKeyFileOf(stateDir);
-    writeFileSync(keyFile, "ab".repeat(32));
-    await writeLastPortRecord(stateDir, { port: 9471, keyFingerprint: keyFingerprint("ab".repeat(32)) });
-    const world = { now: 1_000_000, spawned: [], onSpawn: null, identity: {}, listeners: {}, health: {} };
-    const io = realFilesIo(world, stateDir);
-    const realSleep = io.sleep;
-    io.sleep = async (ms) => { await new Promise((r) => setTimeout(r, Math.min(ms, 20))); realSleep(ms); };
-    let rotations = 0;
-    const innerRotate = io.rotateLinkKey;
-    io.rotateLinkKey = async (...a) => { rotations += 1; return innerRotate(...a); };
-    const outcomes = await Promise.allSettled([
-      launchDashboard({ runDir: RUN_DIR, stateRoot, port: 9001, io }),
-      launchDashboard({ runDir: RUN_DIR, stateRoot, port: 9001, io }),
-    ]);
-    const values = outcomes.map((o) => (o.status === "fulfilled" ? o.value : { error: o.reason?.code }));
-    for (const value of values) assert.equal(typeof value.key, "string", `both callers end with a key (${JSON.stringify(values)})`);
-    assert.equal(values[0].key, values[1].key, "both commands print the SAME (current) key");
-    assert.equal(values[0].key, readLinkKey(keyFile), "…and it is the key on disk");
-    assert.equal(rotations, 1, "the launch lock serialises the rotation: exactly one for the port change");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
-test("rotate-link (241): a new key is written whether or not an instance runs; only a verified instance gives back a port", async () => {
-  const running = makeWorld({ instance: instanceRecord() });
-  const out = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: running.io });
-  assert.equal(out.outcome, "running");
-  assert.equal(out.port, 8123, "the verified instance's port comes back for the link");
-  assert.equal(out.key, running.w.linkKey);
-  assert.equal(running.w.rotations, 1, "the key really rotated");
-  assert.equal(running.w.lastPort, 8123, "the port is remembered as the last published one");
-
-  // 实例没在运行：照样换（下次启动后请用当时给出的链接），但不带回端口。
-  const idle = makeWorld();
-  idle.w.instance = undefined;
-  const idleOut = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: idle.io });
-  assert.equal(idleOut.outcome, "not_running");
-  assert.equal("port" in idleOut, false);
-  assert.equal(idle.w.rotations, 1, "the key was rotated with no instance around");
-});
-
-test("rotate-link (10): an OLD-protocol instance gets the restart hint, not 'not running'", async () => {
-  const old = makeWorld({ instance: instanceRecord({ protocol: 1 }) });
-  const out = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: old.io });
-  assert.equal(out.outcome, "incompatible", "the instance is alive but speaks an older protocol");
-  assert.equal(old.w.rotations, 1, "the key was still rotated");
-});
-
-test("rotate-link (241): a state dir that will not verify is refused before the key is touched", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord() });
-  io.ensureStateDir = async () => ({ ok: false, reason: "acl_rejected" });
-  await assert.rejects(
-    () => rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    (error) => error.code === "state_dir_rejected",
-  );
-  assert.equal(w.rotations, 0, "nothing was rotated");
-});
-
-test("corrupt key (2): a corrupt key file is REPAIRED by a launch (atomic rotation, then the link), not a failure", async () => {
-  const { w, io } = makeWorld({ linkKeyState: "corrupt" });
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "launched");
-  assert.equal(out.keyRepaired, true, "the command must say the file was broken and replaced");
-  assert.notEqual(out.key, hexKey(0x11), "the link carries the NEW key");
-  assert.equal(w.linkKeyState, "ok", "the file is valid again");
-  assert.equal(w.rotations, 1, "repaired through the same rotation path");
-  assert.equal(w.spawned.length, 1);
-});
-
-test("corrupt key (2): a corrupt key file is repaired on the REUSE path too (no candidate, no port change)", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "corrupt", lastPort: 8123 });
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "reused");
-  assert.equal(out.keyRepaired, true);
-  assert.equal(w.spawned.length, 0, "nothing is started just to repair the key");
-  assert.equal(out.portChanged, false);
-  assert.equal(w.linkKeyState, "ok");
-});
-
-test("key write failure (241): an unwritable key file is the fixed link_key_invalid", async () => {
-  const { io } = makeWorld();
-  io.ensureLinkKey = async () => ({ ok: false, reason: "io_error" });
-  await assert.rejects(
-    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    (error) => {
-      assert.equal(error.code, "link_key_invalid");
-      assert.match(error.message, /写不进去/);
-      return true;
-    },
-  );
-});
-
-test("port record (3): a MISSING record with an existing key rotates first and says the key changed", async () => {
-  const { w, io } = makeWorld({ linkKeyState: "ok", lastPort: null });
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "launched");
-  assert.equal(out.notice, "key", "no record to prove the old key belongs here: rotate and say so");
-  assert.equal(w.rotations, 1);
-  assert.equal(w.record.port, 9001, "the new port is recorded");
-  assert.equal(w.record.keyFingerprint, keyFingerprint(w.linkKey));
-});
-
-test("port record (3): a write failure still publishes the link (and is reported), and the NEXT start rotates because the record cannot vouch for the key", async () => {
-  // 第一次：端口没变（记录说 9001），不需要换口令；但发布记录写失败。
-  const first = makeWorld({ linkKeyState: "ok", lastPort: 9001, failWriteLastPort: true });
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: first.io });
-  assert.equal(out.outcome, "launched");
-  assert.equal(out.notice, "none", "same port + matching fingerprint: the key stays, no bookmark is void");
-  assert.equal(out.portRecorded, false, "a failed port record is NOT swallowed silently");
-  assert.equal(first.w.rotations, 0);
-  // 下一次：记录确实没写进去 —— 指纹证明不了，先换口令再发布，并明说旧书签作废。
-  const second = makeWorld({ linkKeyState: "ok", lastPort: null, linkKey: first.w.linkKey });
-  const out2 = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: second.io });
-  assert.equal(out2.notice, "key");
-  assert.equal(second.w.rotations, 1);
-});
-
-// ===== 第 241 批续修：一条"什么时候换口令"的规则（表驱动） =====
-//
-// 每条复现断言三件事：换没换口令（rotations）、发不发布提示（notice）、提示的原因（notice 的值）。
-//   notice = none | repaired | port | key
-//   repaired → "口令文件损坏，已换新口令"；port → "端口变了"；key → "口令换过了"。
-
-const K1 = "11".repeat(32);
-const fpOf = (key) => keyFingerprint(key);
-
-test("the ONE key rule (table): rotate? notice? why? — every reproduction from the narrow review", async () => {
-  const cases = [
-    {
-      name: "first ever launch: no record, no key → create, nothing to void",
-      record: null, keyState: "absent", key: K1, port: undefined, expect: { rotated: 0, notice: "none" },
-    },
-    {
-      name: "same port AND matching fingerprint → keep the key, no notice",
-      record: { port: 9471, keyFingerprint: fpOf(K1) }, keyState: "ok", key: K1, port: undefined, expect: { rotated: 0, notice: "none" },
-    },
-    {
-      name: "sol 必改 2: explicit ORIGINAL port, fingerprint matches → keep, no notice",
-      record: { port: 9471, keyFingerprint: fpOf(K1) }, keyState: "ok", key: K1, port: 9471, expect: { rotated: 0, notice: "none" },
-    },
-    {
-      name: "port differs → rotate first, say the port changed",
-      record: { port: 9471, keyFingerprint: fpOf(K1) }, keyState: "ok", key: K1, port: 9001, expect: { rotated: 1, notice: "port" },
-    },
-    {
-      name: "same port but fingerprint does NOT match (a failed start rotated it) → rotate, say the key changed",
-      record: { port: 9471, keyFingerprint: fpOf(K1) }, keyState: "ok", key: "22".repeat(32), port: undefined, expect: { rotated: 1, notice: "key" },
-    },
-    {
-      name: "record missing with an existing key → cannot prove the bookmark, rotate, say the key changed",
-      record: null, keyState: "ok", key: K1, port: undefined, expect: { rotated: 1, notice: "key" },
-    },
-    {
-      name: "corrupt key file → repair via the same rotation path, say it was replaced",
-      record: { port: 9471, keyFingerprint: fpOf(K1) }, keyState: "corrupt", key: null, port: undefined, expect: { rotated: 1, notice: "repaired" },
-    },
-    {
-      name: "reuse of a running instance: never rotate for the port; a stale fingerprint only says the key changed",
-      instance: true, record: { port: 8123, keyFingerprint: fpOf(K1) }, keyState: "ok", key: "22".repeat(32),
-      expect: { rotated: 0, notice: "key", outcome: "reused" },
-    },
-    {
-      name: "reuse with a matching record: keep, no notice",
-      instance: true, record: { port: 8123, keyFingerprint: fpOf(K1) }, keyState: "ok", key: K1,
-      expect: { rotated: 0, notice: "none", outcome: "reused" },
-    },
-  ];
-  for (const c of cases) {
-    const overrides = { linkKeyState: c.keyState, record: c.record, lastPort: undefined };
-    if (c.key !== null) overrides.linkKey = c.key;
-    if (c.instance === true) overrides.instance = instanceRecord();
-    const { w, io } = makeWorld(overrides);
-    w.record = c.record; // 不做 lastPort 推导：表里的记录是显式事实
-    const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, ...(c.port === undefined ? {} : { port: c.port }), io });
-    const label = `${c.name} (${JSON.stringify(out.notice)})`;
-    assert.equal(w.rotations, c.expect.rotated, `${label}: rotations`);
-    assert.equal(out.notice, c.expect.notice, `${label}: notice reason`);
-    if (c.expect.outcome !== undefined) assert.equal(out.outcome, c.expect.outcome, `${label}: outcome`);
-    else assert.equal(out.outcome, "launched", `${label}: outcome`);
-  }
-});
-
-test("sol 必改 1 (two steps): a failed record write then back to the OLD port does NOT reuse the key printed for the other port", async () => {
-  // 第一步：记录 (9471, fpK1)；显式换到 9001 → 换口令 K2；发布 9001 但记录写失败。
-  const first = makeWorld({ linkKeyState: "ok", linkKey: K1, record: { port: 9471, keyFingerprint: fpOf(K1) }, failWriteLastPort: true });
-  const a = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, port: 9001, io: first.io });
-  assert.equal(a.notice, "port");
-  const keyB = first.w.linkKey;
-  assert.notEqual(keyB, K1);
-  assert.deepEqual(first.w.record, { port: 9471, keyFingerprint: fpOf(K1) }, "the record still points at the old publish");
-  // 第二步：停掉、回到旧端口。指纹对不上 → 必须先换口令，旧书签（K1）和新链接（K2）都不能沿用。
-  const second = makeWorld({ linkKeyState: "ok", linkKey: keyB, keySeq: 40, record: { port: 9471, keyFingerprint: fpOf(K1) } });
-  const b = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: second.io });
-  assert.equal(b.notice, "key", "the record cannot vouch for the current key: say the key changed");
-  assert.equal(second.w.rotations, 1);
-  assert.notEqual(b.key, keyB, "the key printed for the OTHER port is not reused");
-  assert.notEqual(b.key, K1, "nor the old bookmark's key");
-  assert.deepEqual(second.w.record, { port: 9471, keyFingerprint: fpOf(b.key) });
-});
-
-test("opus 可选 2 (two steps): a FAILED start that rotated the key makes the next publish say the old bookmarks are void", async () => {
-  const base = { linkKeyState: "ok", linkKey: K1, record: { port: 9471, keyFingerprint: fpOf(K1) } };
-  const failed = makeWorld(base);
-  failed.io.spawnServe = async () => { failed.w.result = { reason: "port_in_use" }; return { ok: true, pid: 777 }; };
-  await assert.rejects(
-    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, port: 9001, io: failed.io }),
-    (error) => error.code === "port_in_use",
-  );
-  assert.equal(failed.w.rotations, 1, "the failed start rotated before spawning");
-  const rotatedKey = failed.w.linkKey;
-  // 下一次成功发布（回到原端口 9471）：指纹记录的还是 K1 → 先换口令，并明说旧书签作废。
-  const next = makeWorld({ linkKeyState: "ok", linkKey: rotatedKey, keySeq: 40, record: { port: 9471, keyFingerprint: fpOf(K1) } });
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: next.io });
-  assert.equal(out.notice, "key");
-  assert.equal(next.w.rotations, 1);
-  assert.notEqual(out.key, rotatedKey, "the unpublished key is rotated again, never handed to the user silently");
-});
-
-test("sol 可选 2 / opus 可选 3: corrupt key repaired AND the port falls back — the final result still says the key was replaced (not 'port changed')", async () => {
-  // 记录 (7200, fpK1)，口令文件损坏；候选在 7200 监听失败（EACCES/保留端口）→ 随机端口重试。
-  const { w, io } = makeWorld({ linkKeyState: "corrupt", record: { port: 7200, keyFingerprint: fpOf(K1) } });
-  let spawns = 0;
-  io.spawnServe = async ({ generation, port }) => {
-    spawns += 1;
-    w.spawned.push({ generation, port });
-    if (spawns === 1) {
-      w.result = { reason: "listen_failed" };
-      return { ok: true, pid: 777 };
-    }
-    w.candidate = { port: 9001, pid: 778, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD };
-    w.identity[778] = "same";
-    w.listeners[9001] = [778];
-    w.healthByPort[9001] = { ok: true, nonce: NONCE };
-    return { ok: true, pid: 778 };
-  };
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "launched");
-  assert.equal(out.keyRepaired, true, "the repair is remembered through the retry");
-  assert.equal(out.notice, "repaired", "the corruption is the reason the old bookmarks are void");
-  assert.equal(w.rotations, 2, "repair + rotation for the random port");
-  assert.equal(w.record.port, 9001);
-  assert.equal(w.record.keyFingerprint, fpOf(w.linkKey));
-});
-
-test("lock (3): a launcher that lost the launch lock before committing does NOT rotate — it reports lock_taken_over", async () => {
-  // 记录与当前口令指纹对不上 → 必须换口令；但提交前发现锁已经是别人这一代。
-  const K2 = "22".repeat(32);
-  const { w, io } = makeWorld({ linkKeyState: "ok", linkKey: K1, record: { port: 9471, keyFingerprint: fpOf(K2) } });
-  w.lockGenerationOverride = "ffffffffffffffff"; // 提交前发现锁已经是别人这一代
-  await assert.rejects(
-    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    (error) => error.code === "lock_taken_over",
-  );
-  assert.equal(w.rotations, 0, "the old key stays in place");
-  assert.equal(w.linkKey, K1, "no key change is committed");
-});
-
-test("lock (3): two CONCURRENT reuse callers repair a corrupt key file exactly once", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "corrupt" });
-  const outcomes = await Promise.allSettled([
-    launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-  ]);
-  for (const outcome of outcomes) assert.equal(outcome.status, "fulfilled", JSON.stringify(outcome.reason?.code));
-  assert.equal(w.rotations, 1, "the launch lock serialises the repair");
-  assert.equal(outcomes[0].value.key, outcomes[1].value.key, "both publish the same repaired key");
-  assert.equal(w.record.keyFingerprint, fpOf(w.linkKey), "the record matches the repaired key");
-});
-
-test("unreadable key (opus 可选 4): a READ error is not corruption — link_key_invalid, retry, NO rotation", async () => {
-  const { w, io } = makeWorld({ linkKeyState: "unreadable" });
-  await assert.rejects(
-    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    (error) => error.code === "link_key_invalid",
-  );
-  assert.equal(w.rotations, 0, "a transient read error never voids every bookmark");
-  // 复用路径同理。
-  const reused = makeWorld({ instance: instanceRecord(), linkKeyState: "unreadable" });
-  await assert.rejects(
-    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: reused.io }),
-    (error) => error.code === "link_key_invalid",
-  );
-  assert.equal(reused.w.rotations, 0);
 });
 
 test("error mapping (4): a first launch / --port 0 keeps the specific failure reason, not a generic 'launch failed'", async () => {
@@ -1379,61 +1021,6 @@ test("error mapping (4): a first launch / --port 0 keeps the specific failure re
     (error) => error.code === "serve_state_dir_rejected",
   );
 });
-
-test("rotate-link (round 4 / sol 必改 1): while STOPPED it never writes the publish record — the next start notices and says the key changed", async () => {
-  const { w, io } = makeWorld({ linkKeyState: "ok", linkKey: K1, record: { port: 9001, keyFingerprint: fpOf(K1) } });
-  const rot = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(rot.outcome, "not_running");
-  assert.deepEqual(w.record, { port: 9001, keyFingerprint: fpOf(K1) }, "no link was published, so the record must NOT move");
-  // 下一次默认启动：目标端口还是 9001，但指纹是旧口令 → 先换口令并提示旧书签作废。
-  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.notice, "key", "the next start cannot vouch for the rotated key");
-  assert.equal(w.rotations, 2, "the unused rotation is not adopted: the launch rotates again");
-  assert.equal(w.record.keyFingerprint, fpOf(out.key));
-});
-
-test("rotate-link (round 4 / sol 必改 2): a record write failure while RUNNING is reported — the link still goes out and the next start self-heals", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "ok", linkKey: K1, record: { port: 8123, keyFingerprint: fpOf(K1) }, failWriteLastPort: true });
-  const out = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "running");
-  assert.equal(out.portRecorded, false, "the failed record is surfaced like any other publish");
-  assert.equal(typeof out.key, "string");
-  assert.deepEqual(w.record, { port: 8123, keyFingerprint: fpOf(K1) }, "the old record is untouched");
-  assert.equal(w.rotations, 1);
-});
-
-test("rotate-link (round 4 / sol 可选 2): an unreadable key file is link_key_invalid — no rotation", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord(), linkKeyState: "unreadable" });
-  await assert.rejects(
-    () => rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
-    (error) => error.code === "link_key_invalid",
-  );
-  assert.equal(w.rotations, 0, "a read error never voids every bookmark");
-});
-
-test("rotate-link (3): --rotate-link also takes the launch lock — it waits for a held lock and only then rotates", async () => {
-  const { w, io } = makeWorld({ instance: instanceRecord() });
-  let attempts = 0;
-  const innerCreate = io.createLock;
-  io.createLock = async (dir, generation, deadline) => {
-    attempts += 1;
-    if (attempts < 3) return { ok: false, lock: { generation: "bbbbbbbbbbbbbbbb", deadline: w.now + 60_000 } }; // 别人持锁
-    return innerCreate(dir, generation, deadline);
-  };
-  let rotatedWhileHeld = false;
-  const innerRotate = io.rotateLinkKey;
-  io.rotateLinkKey = async (...args) => {
-    rotatedWhileHeld = w.lock !== null && w.lock.generation !== "bbbbbbbbbbbbbbbb";
-    return innerRotate(...args);
-  };
-  const out = await rotateDashboardLink({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
-  assert.equal(out.outcome, "running");
-  assert.ok(attempts >= 3, "it waited for the lock");
-  assert.equal(rotatedWhileHeld, true, "the rotation happens while holding the launch lock");
-  assert.equal(w.rotations, 1);
-});
-
-// ===== 活进程配坏形状记录：不绕成死圈（修正二第 9 条） =====
 
 test("live process + malformed record (145b-fix2): launch says 'pid N is unresponsive, close it first' (no restart hint); stop and restart say the same and write nothing", async () => {
   const bad = () => makeWorld({ instance: { ...instanceRecord(), extra: 1 }, recordOverride: null, identity: { 4242: "same" } });
@@ -1464,13 +1051,13 @@ test("live process + malformed record (145b-fix2): launch says 'pid N is unrespo
 });
 // ===== status / stop / restart =====
 
-test("status: same facts as the reuse check — it names WHICH check failed; no key", async () => {
+test("status: same facts as the reuse check — it names WHICH check failed; no credential in the report", async () => {
   const { io } = makeWorld({ instance: instanceRecord() });
   const s = await dashboardStatus({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
   assert.equal(s.present, true);
   assert.equal(s.pid, 4242);
   assert.equal(s.port, 8123);
-  assert.equal(s.protocol, 2);
+  assert.equal(s.protocol, 3);
   assert.equal(s.build, "same");
   assert.equal(s.health, "ok");
   assert.equal(s.failedCheck, null);
@@ -1483,7 +1070,7 @@ test("status: same facts as the reuse check — it names WHICH check failed; no 
   assert.equal(s2.health, "unresponsive");
   assert.equal(s2.failedCheck, "nonce", "the failing check is named");
 
-  const proto = makeWorld({ instance: instanceRecord({ protocol: 1 }) });
+  const proto = makeWorld({ instance: instanceRecord({ protocol: 2 }) });
   const s3 = await dashboardStatus({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: proto.io });
   assert.equal(s3.health, "incompatible");
   assert.equal(s3.failedCheck, "protocol");
@@ -1493,12 +1080,12 @@ test("status: same facts as the reuse check — it names WHICH check failed; no 
 });
 
 test("status/stop on an OLD-protocol live instance still work (the migration exit)", async () => {
-  const oldStatus = makeWorld({ instance: instanceRecord({ protocol: 1 }) });
+  const oldStatus = makeWorld({ instance: instanceRecord({ protocol: 2 }) });
   const s = await dashboardStatus({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: oldStatus.io });
   assert.equal(s.present, true, "status reports the old instance");
-  assert.equal(s.protocol, 1);
+  assert.equal(s.protocol, 2);
   assert.equal(s.health, "incompatible");
-  const oldStop = makeWorld({ instance: instanceRecord({ protocol: 1 }) });
+  const oldStop = makeWorld({ instance: instanceRecord({ protocol: 2 }) });
   const realSleep = oldStop.io.sleep;
   oldStop.io.sleep = async (ms) => {
     await realSleep(ms);

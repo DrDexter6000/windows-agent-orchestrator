@@ -242,7 +242,6 @@
       "transcript/reverifyMultiChain.test.js",
       "delivery/mcpRunDeliveryAdoption.test.js",
       "application/dashboardPaths.test.js",
-      "application/dashboardLink.test.js",
       "application/dashboardFiles.test.js",
       "application/dashboardBuild.test.js",
       "application/dashboardControl.test.js",

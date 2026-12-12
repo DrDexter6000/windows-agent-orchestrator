@@ -3,29 +3,16 @@
 // Entry point of the v2 Owner dashboard (served at /v2). Wires the pieces and owns
 // the page state; every decision lives in model.js / workers.js / detail.js / activity.js, every
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
-// the link key and the network in api.js, the blob URLs of delivered images in artifacts.js.
+// the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order (batch 241 rev): the link fragment handshake FIRST — ONE flow for the initial open and for
-// every later paste; the hashchange listener is installed before the first await, the key component is
-// cleared synchronously as the earliest step and the remaining page state is applied, then ONE data
-// request proves the key and only an accepted key is written into the browser's local storage. Each
-// handshake is sequenced AND remembers the shared value it started with: an answer (200 or 401) is
-// committed only when it is still the latest handshake and no OTHER VALID key was stored meanwhile —
-// another tab's newer key wins, while a store cleared/invalidated by this tab's own 401 does not
-// (the new link is still good and must be accepted). A failing bare #key= link keeps the current page
-// AND its whole fragment (filters included) so a refresh lands on the same page; a link with an
-// explicit page state applies it at once. Retired #code= / #token= links keep the round-2 behaviour
-// (fragment cleared, no page restore). The handshake's own 401 never goes through the shared 401
-// callback; a pasted invalid link leaves a working stored key alone. A retired link is cleared
-// without any exchange — a stored key is used silently, and only "no key at all" shows the prompt.
-// Then the page fragment (#now | #map | #hist — old links land on their new page, batch 235a — with
-// run=<runId> opening the detail on every page, and on History the filters), then language and the
-// "last visit" cut-off from the browser's local storage, then polling.
-//
-// The key lives in the browser's local storage: that is what makes ONE link work in any browser, any
-// tab and any bookmark. Every request reads the shared key at send time (never a cached copy), so a new
-// key stored by another tab is picked up by the next request; a 401 clears the store only when the
-// value that request carried is still the stored one, and network/timeout/5xx failures never clear it.
+// Boot order (batch 242): there is NO credential — any local browser (a fresh profile, no storage)
+// opens the loopback dashboard page and the page reads the data directly. The boot sequence drops the
+// retired link-key leftovers first (the old localStorage item, and a legacy #key= / #code= / #token=
+// fragment in the address bar — synchronously, before anything else), then reads the page fragment
+// (#now | #map | #hist — old links land on their new page, batch 235a — with run=<runId> opening the
+// detail on every page, and on History the filters), then language and the "last visit" cut-off from
+// the browser's local storage, then polling. A 401 from the server (e.g. the page was reached through
+// another host name) is shown like any other connection problem, never as a missing passphrase.
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the list column, the detail column (the whole screen on narrow, the right column on wide) —
@@ -47,8 +34,7 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  LINK_KEY_STORAGE_KEY, activityPath, artifactPath, bindUnauthorized, eventPath, isValidKey, readStream, request, requestImage,
-  resolveStoredKey, splitKeyFromHash, streamPath, workerPath,
+  activityPath, artifactPath, eventPath, readStream, request, requestImage, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
@@ -59,6 +45,10 @@ import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
+/** The retired per-browser link-key item (batch 241): cleared on every boot, never written again. */
+const LEGACY_LINK_KEY_STORAGE_KEY = "wao_v2_link_key";
+/** The retired credential components of an old bookmark's fragment: dropped before anything else. */
+const LEGACY_FRAGMENT_KEYS = Object.freeze(["key", "code", "token"]);
 /** After a cycle whose answers came from two publications: ask again soon. */
 const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
@@ -72,6 +62,34 @@ const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
+/**
+ * 242: strip the retired credential components from the address-bar fragment. An old bookmark may be
+ * a bare "#key=<64hex>" / "#code=…" / "#token=…", or carry the key next to a page state
+ * ("#hist?project=x&key=…"): the credential part is removed and the rest is kept (the page state is
+ * then canonicalized and applied). Nothing else about the fragment is touched.
+ */
+function clearLegacyLinkFragment() {
+  const hash = String(window.location.hash ?? "");
+  if (!hash.startsWith("#")) return;
+  if (/^#(?:key|code|token)=/.test(hash)) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    return;
+  }
+  const cut = hash.indexOf("?");
+  if (cut < 0) return;
+  const params = new URLSearchParams(hash.slice(cut + 1));
+  let found = false;
+  for (const name of LEGACY_FRAGMENT_KEYS) {
+    if (!params.has(name)) continue;
+    params.delete(name);
+    found = true;
+  }
+  if (!found) return;
+  const rest = params.toString();
+  const next = rest.length === 0 ? hash.slice(0, cut) : `${hash.slice(0, cut)}?${rest}`;
+  window.history.replaceState(null, "", window.location.pathname + window.location.search + next);
+}
+
 async function boot() {
   const topbarEl = document.getElementById("topbar");
   const listcolEl = document.getElementById("listcol");
@@ -79,133 +97,23 @@ async function boot() {
   const sidebarEl = document.getElementById("sidebar");
   const tabbarEl = document.getElementById("tabbar");
   const local = () => window.localStorage;
-  /** The key this browser profile has RIGHT NOW — read at send time, never cached in a closure. */
-  const currentKey = () => resolveStoredKey({ getStorage: local });
-  /** One data route with whatever key the profile has at this moment (no copy is ever remembered). */
-  const authed = (path, signal = null) => {
-    const key = currentKey();
-    return key === null ? Promise.resolve({ ok: false, reason: "unauthorized" }) : request(path, key, signal);
-  };
 
-  // The handshake state (batch 241 rev): ONE flow for the initial open and every later paste, an
-  // increasing sequence so a late answer from an older handshake is discarded whole, and no cached key.
-  let booted = false;
-  let handshakeSeq = 0;
-  let initialProblem = null; // the boot handshake hit a connection problem: shown once the page exists
-  const noKeyProblem = () => {
-    if (!booted) return;
-    state.net = { ...INITIAL_NET, problem: "noToken" };
-    render();
-  };
+  // 242: no credential. Drop the retired per-browser link key (old versions kept it here) and strip a
+  // legacy #key= / #code= / #token= fragment from the address bar — synchronously, as the first step,
+  // so a reload after this point cannot show (or keep) one either.
+  try { local().removeItem(LEGACY_LINK_KEY_STORAGE_KEY); } catch { /* storage unusable: nothing stored */ }
+  clearLegacyLinkFragment();
 
-  /**
-   * The link fragment. It is cleared SYNCHRONOUSLY (the earliest step, before any await) and the
-   * remaining page state is applied (a link with an EXPLICIT page state applies it at once; a bare
-   * #key= link leaves the page where it is until the key is proven). Then:
-   *   - a retired #code= / #token= link is NOT exchanged: a stored key is used silently (requests read
-   *     it at send time), and only "no key at all" shows the prompt;
-   *   - a #key= link is proven with ONE data request. The handshake remembers its sequence number AND
-   *     the shared stored value it started with; when the answer comes back it is committed ONLY when
-   *     it is still the latest handshake AND no OTHER valid key was stored meanwhile (another tab's
-   *     newer key wins; a store cleared by this tab's own 401 does not). Otherwise the answer is
-   *     discarded whole — 200 or 401. A failing bare #key= link leaves the current page alone; an
-   *     explicit page fragment was applied already. The handshake's own 401 never goes through the
-   *     shared 401 callback.
-   * @returns {Promise<boolean>} true when the fragment carried a link component
-   */
-  async function handleLinkFragment() {
-    const info = splitKeyFromHash(window.location.hash);
-    if (info === null) return false;
-    const seq = ++handshakeSeq;
-    const storedAtStart = readStored(local, LINK_KEY_STORAGE_KEY);
-    const bareKeyLink = info.remaining === "";
-    // 失败时"保留当前页"只用于 #key= 链接：退役的 #code= / #token= 照第 2 轮口径（清掉片段即可）。
-    const keepPageOnFailure = !info.legacy && bareKeyLink;
-    window.history.replaceState(null, "", window.location.pathname + window.location.search + info.remaining);
-    if (booted && !bareKeyLink) applyLocation(); // 留下的页面状态（#hist?…）立刻生效
-    if (info.legacy) {
-      if (currentKey() === null) noKeyProblem();
-      return true;
-    }
-    if (info.key === null) {
-      if (currentKey() === null) noKeyProblem();
-      restorePage(keepPageOnFailure);
-      return true;
-    }
-    // notifyUnauthorized:false —— 握手的 401 由下面这段在核对之后自己处理。
-    const verified = await request("/api/overview", info.key, null, { notifyUnauthorized: false });
-    if (seq !== handshakeSeq) return true; // superseded by a newer handshake: discard the late answer whole
-    const storedNow = readStored(local, LINK_KEY_STORAGE_KEY);
-    // 只有"别的标签页存了另一个有效口令"才丢弃；存储被本页 401 清空/变坏不算（新链接仍然有效）。
-    if (isValidKey(storedNow) && storedNow !== storedAtStart) return true;
-    if (verified.ok) {
-      writeStored(local, LINK_KEY_STORAGE_KEY, info.key);
-      if (!booted) return true; // the boot sequence decides the initial state from the store
-      if (bareKeyLink) applyLocation(); // 裸链接成功后才落到默认页（"现在"）
-      state.net = INITIAL_NET;
-      render();
-      pollSoon();
-      return true;
-    }
-    if (verified.reason === "unauthorized") {
-      // 只有真的 401、并且存着的仍是这次带的值，才清（并显示提示）。
-      if (storedAtStart === info.key) {
-        writeStored(local, LINK_KEY_STORAGE_KEY, "");
-        noKeyProblem();
-        restorePage(keepPageOnFailure);
-        return true;
-      }
-      // 粘贴的链接失效、但存储里还有别的可用口令：保持现状，继续用存储口令请求，不清屏、不出提示。
-      if (currentKey() === null) noKeyProblem();
-      restorePage(keepPageOnFailure);
-      return true;
-    }
-    // 断线（网络/超时/5xx/404）：不删存储、不说链接无效——保持现状，照常显示断线。
-    restorePage(keepPageOnFailure);
-    if (!booted) {
-      initialProblem = verified.reason;
-      return true;
-    }
-    state.net = { ...state.net, problem: verified.reason };
-    render();
-    return true;
-  }
-
-  /**
-   * 失败的裸 #key= 链接不改页面：把地址栏恢复成当前页面的完整片段（含 #hist?q=… 这样的筛选），
-   * 刷新后仍落在同一页、筛选还在。退役格式（#code= / #token=）不走这里。
-   */
-  function restorePage(keep) {
-    if (!booted || keep !== true) return;
-    const canonical = formatHash(state.ps);
-    if (window.location.hash !== canonical) {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search + canonical);
-    }
-  }
-
-  // The listener is installed BEFORE the first await, so a link pasted while the initial
-  // verification is in flight goes through the very same handshake (and supersedes it).
-  window.addEventListener("hashchange", () => {
-    handleLinkFragment().then(
-      (handled) => { if (!handled && booted) applyLocation(); },
-      () => {},
-    );
-  });
-
-  // 1. The initial link fragment, first of all. A later 401 (api.js's single fetch branch) clears the
-  // stored key only when the value that request carried is still the stored one — a late 401 from an
-  // old tab can neither delete a newer key nor leave the tab dead: it just re-reads the shared store.
-  await handleLinkFragment();
-
-  // 2. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
-  //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now).
+  // 1. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
+  //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now;
+  //    an unknown or legacy fragment lands on the default Now page).
   const fromState = parseHash(window.location.hash);
   const canonical = formatHash(fromState);
   if (window.location.hash !== canonical) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search + canonical);
   }
 
-  // 3. The "since your last visit" cut-off: fixed for this page load; this visit becomes the next one's.
+  // 2. The "since your last visit" cut-off: fixed for this page load; this visit becomes the next one's.
   const loadedAtMs = Date.now();
   const visit = visitWindow({ storedMs: parseStoredVisit(readStored(local, VISIT_STORAGE_KEY)), nowMs: loadedAtMs });
   writeStored(local, VISIT_STORAGE_KEY, String(loadedAtMs));
@@ -225,9 +133,7 @@ async function boot() {
     focusRun: null,
     // The visible cards in order, from the last draw (what the arrow keys walk through).
     sequence: [],
-    net: initialProblem !== null
-      ? { ...INITIAL_NET, problem: initialProblem }
-      : (currentKey() === null ? { ...INITIAL_NET, problem: "noToken" } : INITIAL_NET),
+    net: INITIAL_NET,
     ui: freshUi(),
     sui: freshSui(),
     // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
@@ -239,39 +145,10 @@ async function boot() {
     // brief "loading" keeps the follow state the tab left with.
     activityLeftByTab: false,
   };
-  booted = true;
-
-  // 6: a 401 clears the stored key only when the value the failing request carried is STILL the stored
-  // one. Otherwise a newer key exists (another tab): keep it, and retry with it right away — the next
-  // request reads the shared store, so the old tab keeps working instead of dying on its stale key.
-  bindUnauthorized((presented) => {
-    const stored = readStored(local, LINK_KEY_STORAGE_KEY);
-    if (stored === presented) {
-      writeStored(local, LINK_KEY_STORAGE_KEY, "");
-      state.net = { ...INITIAL_NET, problem: "noToken" };
-      render();
-      return;
-    }
-    if (currentKey() !== null) pollSoon();
-    else noKeyProblem();
-  });
-
-  // 6/opus 3: another tab stored a new key — redraw and poll with it (nothing is cached, so the next
-  // request already carries it). Storage events for other keys (language, theme, last visit) are ignored.
-  window.addEventListener("storage", (event) => {
-    if (event !== null && typeof event === "object" && typeof event.key === "string" && event.key !== LINK_KEY_STORAGE_KEY) return;
-    if (currentKey() === null) {
-      noKeyProblem();
-      return;
-    }
-    if (state.net.problem !== null) state.net = { ...state.net, problem: null };
-    render();
-    pollSoon();
-  });
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
   const detail = createDetailFeed({
-    fetchDetail: (runId) => authed(workerPath(runId)),
+    fetchDetail: (runId) => request(workerPath(runId)),
     onChange: () => render(),
   });
   // One controller per Activity epoch (a selection or filter change): the previous epoch's requests are
@@ -279,15 +156,11 @@ async function boot() {
   let activityController = new AbortController();
   const activitySignal = () => activityController.signal;
   const activity = createActivityFeed({
-    fetchPage: (query) => authed(activityPath(query), activitySignal()),
-    fetchFull: (query) => authed(eventPath(query), activitySignal()),
-    // The event stream goes through the same reader with the bearer; the feed owns the signal that ends it.
-    fetchStream: (query) => {
-      const key = currentKey();
-      return key === null
-        ? Promise.resolve({ ok: false, reason: "unauthorized" })
-        : readStream(streamPath(query), key, { signal: query.signal, onFrame: query.onFrame });
-    },
+    fetchPage: (query) => request(activityPath(query), activitySignal()),
+    fetchFull: (query) => request(eventPath(query), activitySignal()),
+
+    // The event stream goes through the same reader; the feed owns the signal that ends it.
+    fetchStream: (query) => readStream(streamPath(query), { signal: query.signal, onFrame: query.onFrame }),
     onEpoch: () => {
       activityController.abort();
       activityController = new AbortController();
@@ -295,12 +168,7 @@ async function boot() {
     onChange: () => render(),
   });
   const images = createImageStore({
-    load: (spec) => {
-      const key = currentKey();
-      return key === null
-        ? Promise.resolve({ ok: false, reason: "unauthorized" })
-        : requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex }), key);
-    },
+    load: (spec) => requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex })),
     createUrl: (blob) => URL.createObjectURL(blob),
     revokeUrl: (url) => URL.revokeObjectURL(url),
     onChange: () => render(),
@@ -518,13 +386,12 @@ async function boot() {
   }
 
   function pollSoon() {
-    if (currentKey() === null) return;
     if (polling) pollAgain = true;
     else schedule(0);
   }
 
   async function poll() {
-    if (currentKey() === null || polling) return;
+    if (polling) return;
     polling = true;
     let delayMs = POLL_MS;
     try {
@@ -536,15 +403,7 @@ async function boot() {
       // that poll reads nothing (once a minute it re-reads the newest page).
       detail.refresh();
       pollActivity();
-      // 6: every request reads the shared key at send time (another tab may have replaced it since the
-      // last cycle). A null key mid-cycle means a 401 cleared it: drop the retained data and show the
-      // "open this page from the dashboard link" prompt — never draw data that can no longer be read.
-      const results = await Promise.all(paths.map((path) => authed(path)));
-      if (currentKey() === null) {
-        state.net = { ...INITIAL_NET, problem: "noToken" };
-        render();
-        return;
-      }
+      const results = await Promise.all(paths.map((path) => request(path)));
       const before = state.net;
       state.net = applyCycle(before, { page, paths, results }, Date.now());
       if (state.net === before && results.every((result) => result.ok)) delayMs = SKIPPED_RETRY_MS;
@@ -792,6 +651,10 @@ async function boot() {
       if (pageChanged || projectChanged) pollSoon();
     }
   }
+
+  // The fragment is the location: back / forward, a control that wrote it, or a pasted link all take
+  // the same path. (There is no credential component to intercept any more — batch 242.)
+  window.addEventListener("hashchange", () => applyLocation());
 
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence
   // it drew), a click on the empty History page closes it.

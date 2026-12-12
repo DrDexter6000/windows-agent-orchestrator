@@ -32,11 +32,7 @@ import { join } from "node:path";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
-// 第 241 批：长期链接口令（服务每次鉴权都读这个文件）与 Host 核对的固定端口。
-const DASH_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-act-key-"));
-const DASH_KEY_FILE = join(DASH_KEY_DIR, "link.key");
-writeFileSync(DASH_KEY_FILE, "ab".repeat(32));
-process.on("exit", () => { try { rmSync(DASH_KEY_DIR, { recursive: true, force: true }); } catch { /* 已不在 */ } });
+// 第 242 批：看板没有口令；Host 核对用固定端口。
 const DASH_PORT = 18097;
 const DASH_HOST = `127.0.0.1:${DASH_PORT}`;
 
@@ -509,10 +505,9 @@ async function buildWorld() {
     env: SERVER_ENV,
     nowFn: () => clock,
     port: DASH_PORT,
-    linkKeyFile: DASH_KEY_FILE,
   });
   world.server = server;
-  world.auth = { authorization: `Bearer ${server.token}` };
+  world.auth = {};
   world.get = (url, headers = world.auth) => drive(server.handler, { url, headers });
   world.activity = async (runId, query = "") => {
     const r = await world.get(`/api/worker/activity?runId=${runId}${query === "" ? "" : `&${query}`}`);
@@ -562,7 +557,7 @@ function assertSafeText(body, { allowOutsidePaths = false } = {}) {
   for (const secret of [SHAPE_SECRET, EXACT_SECRET]) assert.ok(!body.includes(secret), `响应带着未脱敏的秘密 ${secret}`);
   for (const form of secretForms(QUOTED_SECRET)) assert.ok(!body.includes(form), `响应带着带引号的秘密 ${form}`);
   assert.ok(!body.includes("ef-secret-77"), "带引号的秘密的任何一段都不留");
-  assert.ok(!body.includes(W.server.token), "响应里没有令牌");
+  assert.ok(!body.includes("unauthorized"), "响应里没有守卫文案");
   assert.ok(!/worktreePath|\.wao-worktrees/.test(body), "响应里没有工作树字段或路径");
   if (!allowOutsidePaths) {
     for (const needle of [OUTSIDE_WIN, "D:\\outside", OUTSIDE_POSIX, "/opt/outside"].flatMap(both)) {

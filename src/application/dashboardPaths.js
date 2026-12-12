@@ -11,9 +11,8 @@
 // 状态目录：%LOCALAPPDATA%\wao\dashboard\<sha256(身份串) 前 16 位>\；测试与内部
 // 调用可用 --state-root <绝对路径> 换根（dashboardAcl.js 负责目录的建立与核对）。
 //
-// 状态目录里的两个路径由本模块给出（文件 I/O 在 dashboardFiles / dashboardLink）：
-//   - link.key        每个运行目录一个长期链接口令（dashboardLink.js）；
-//   - last-port.json  最后一次成功发布的端口（正常 stop 会删 instance.json，端口不能跟着丢）。
+// 状态目录里的 last-port.json（文件 I/O 在 dashboardFiles）记最后一次成功发布的端口：
+// 正常 stop 会删 instance.json，端口不能跟着丢（下次优先用同一端口，书签才稳定）。
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
@@ -27,11 +26,11 @@ import { resolve, isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 
 /**
- * 启动与认证协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
- * 第 241 批加一：认证从"一次性启动码换会话令牌"改成"每个运行目录一个长期链接口令"，
- * 旧实例的链接新 CLI 发不出来——遇到旧协议如实提示 `wao dashboard restart`。
+ * 启动协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
+ * 第 242 批加一：看板去掉链接口令（任何本机浏览器直接打开都看到数据）；旧实例
+ * 还等着口令，新 CLI 不能把无口令的地址指过去——遇到旧协议如实提示 `wao dashboard restart`。
  */
-export const DASHBOARD_PROTOCOL_VERSION = 2;
+export const DASHBOARD_PROTOCOL_VERSION = 3;
 
 /** 拉起一个实例的总期限（父进程等 candidate/result、子进程等发布）。 */
 export const DASHBOARD_LAUNCH_DEADLINE_MS = 20_000;
@@ -109,15 +108,8 @@ export function stateDirFor(normalizedRunDir, stateRoot) {
   return `${String(stateRoot).replace(/\/+$/, "")}/${digest}`;
 }
 
-/** 链接口令文件名（状态目录里的长期口令；内容是 64 位小写十六进制）。 */
-export const LINK_KEY_FILE = "link.key";
 /** 最后一次成功发布的端口记录名（与 instance.json 分开：正常 stop 会删后者）。 */
 export const LAST_PORT_FILE = "last-port.json";
-
-/** 状态目录里的链接口令文件路径。 */
-export function linkKeyFileOf(stateDir) {
-  return `${String(stateDir).replace(/\/+$/, "")}/${LINK_KEY_FILE}`;
-}
 
 /** 状态目录里的"上次端口"文件路径。 */
 export function lastPortFileOf(stateDir) {

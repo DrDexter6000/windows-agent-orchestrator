@@ -49,14 +49,9 @@ const codeOf = (name) => readV2(name).replace(/\/\*[\s\S]*?\*\//g, "").replace(/
 
 // ===== the real server, driven without a socket =====
 
-// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
-const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
-const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
-const LINK_KEY = "ab".repeat(32);
+// 第 242 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
-writeFileSync(LINK_KEY_FILE, LINK_KEY);
-after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
   const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
@@ -72,7 +67,7 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 const makeServer = (extra = {}) => createOwnerDashboardServer({
   runDir: "/server/owned/runs",
   port: TEST_PORT,
-  linkKeyFile: LINK_KEY_FILE,
+
   env: {},
   nowFn: () => 1_000_000,
   ...extra,
@@ -166,7 +161,7 @@ async function chain(snapshot, now = GEN_MS) {
   const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => now });
   assert.equal(await s.refreshNow(), "ready");
   const get = async (url) => {
-    const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });
+    const r = await drive(s.handler, { url, headers: {} });
     assert.equal(r.status, 200, url);
     return JSON.parse(r.body);
   };
@@ -238,7 +233,7 @@ const cardOf = (vm, runId) => {
 // W) THE LIST
 // =====================================================================
 
-test("W1 the view state and the fragment restore each other: filters, search and the open run; old #workers… links land on History; token fragment first", () => {
+test("W1 the view state and the fragment restore each other: filters, search and the open run; old #workers… links land on History", () => {
   const view = { project: "shop-api", lane: "glm-pro", type: "code", status: "running", health: "silent", q: "a3f9", run: "run_quiet" };
   const hash = "#hist?project=shop-api&lane=glm-pro&type=code&status=running&health=silent&q=a3f9&run=run_quiet";
   assert.equal(workers.formatWorkersHash(view), hash, "the canonical order: filters, search, the open run (on the History page)");
@@ -275,10 +270,11 @@ test("W1 the view state and the fragment restore each other: filters, search and
   assert.equal(workers.hasFilters(workers.emptyView()), false);
   assert.equal(workers.hasFilters({ ...workers.emptyView(), run: "run_1" }), false, "the open run is not a filter");
   assert.equal(workers.hasFilters({ ...workers.emptyView(), q: "x" }), true);
-  // app.js takes the #key= fragment BEFORE it reads this state.
+  // 242: the retired credential fragment is stripped BEFORE the page state is read.
   const app = codeOf("app.js");
-  assert.ok(app.indexOf("splitKeyFromHash(") < app.indexOf("parseHash("), "the link fragment first, then the page state");
-  assert.ok(app.indexOf("splitKeyFromHash(") < app.indexOf("canonical"), "the fragment is cleared before it is canonicalized");
+  assert.ok(app.indexOf("clearLegacyLinkFragment();") > 0, "a legacy #key= fragment is cleared");
+  assert.ok(app.indexOf("clearLegacyLinkFragment();") < app.indexOf("parseHash("), "before the page state is read");
+  assert.ok(app.indexOf("clearLegacyLinkFragment();") < app.indexOf("canonical"), "and before the fragment is canonicalized");
 });
 
 
@@ -809,7 +805,7 @@ async function attentionBodyOf(snapshot) {
   const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
   const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => GEN_MS });
   assert.equal(await s.refreshNow(), "ready");
-  const r = await drive(s.handler, { url: "/api/attention", headers: { authorization: `Bearer ${s.token}` } });
+  const r = await drive(s.handler, { url: "/api/attention", headers: {} });
   assert.equal(r.status, 200, "/api/attention");
   const body = JSON.parse(r.body);
   attentionMemo.set(snapshot, body);
@@ -1376,45 +1372,44 @@ test("B4 the image request: authenticated GET of the artifact route bound to com
     if (throws) throw new TypeError("Failed to fetch http://x/?token=leak");
     return { status, ok: status >= 200 && status < 300, blob: async () => blob, json: async () => ({ ok: 1 }) };
   };
-  const TOKEN = "a".repeat(64);
-  const path = api.artifactPath({ runId: "run_i", commit: COMMIT("c"), fileIndex: 2 });
+    const path = api.artifactPath({ runId: "run_i", commit: COMMIT("c"), fileIndex: 2 });
   assert.equal(path, `/api/artifact?runId=run_i&commit=${COMMIT("c")}&fileIndex=2`);
   globalThis.fetch = reply(200, PNG());
-  const ok = await api.requestImage(path, TOKEN);
+  const ok = await api.requestImage(path);
   assert.equal(ok.ok, true);
   assert.equal(ok.blob.type, "image/png");
-  assert.equal(calls[0].url, path, "the token is never in the URL");
-  assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(calls[0].url, path, "the route is the whole request");
+  assert.equal("authorization" in calls[0].init.headers, false, "no credential rides the request any more");
   assert.match(calls[0].init.headers.accept, /image\/png/);
   assert.deepEqual([calls[0].init.method, calls[0].init.cache, calls[0].init.credentials, calls[0].init.referrerPolicy], ["GET", "no-store", "omit", "no-referrer"]);
   for (const type of ["image/jpeg", "image/webp"]) {
     globalThis.fetch = reply(200, new Blob([new Uint8Array(1)], { type }));
-    assert.equal((await api.requestImage(path, TOKEN)).ok, true, type);
+    assert.equal((await api.requestImage(path)).ok, true, type);
   }
   for (const type of ["image/svg+xml", "text/html", "application/json", ""]) {
     globalThis.fetch = reply(200, new Blob([new Uint8Array(1)], { type }));
-    assert.deepEqual(await api.requestImage(path, TOKEN), { ok: false, reason: "server" }, `a ${type || "typeless"} answer is not an image`);
+    assert.deepEqual(await api.requestImage(path), { ok: false, reason: "server" }, `a ${type || "typeless"} answer is not an image`);
   }
   globalThis.fetch = reply(404, null);
-  assert.deepEqual(await api.requestImage(path, TOKEN), { ok: false, reason: "notFound" });
+  assert.deepEqual(await api.requestImage(path), { ok: false, reason: "notFound" });
   globalThis.fetch = reply(401, null);
-  assert.deepEqual(await api.requestImage(path, TOKEN), { ok: false, reason: "unauthorized" });
+  assert.deepEqual(await api.requestImage(path), { ok: false, reason: "unauthorized" });
   globalThis.fetch = reply(500, null);
-  assert.deepEqual(await api.requestImage(path, TOKEN), { ok: false, reason: "server" });
+  assert.deepEqual(await api.requestImage(path), { ok: false, reason: "server" });
   globalThis.fetch = reply(200, null, true);
-  assert.deepEqual(await api.requestImage(path, TOKEN), { ok: false, reason: "network" }, "a network error never reflects its text");
+  assert.deepEqual(await api.requestImage(path), { ok: false, reason: "network" }, "a network error never reflects its text");
   const before = calls.length;
   for (const bad of ["/api/overview", "/api/worker?runId=run_1", "/api/artifact", `/api/artifact?runId=run_i&commit=${COMMIT("c")}`, "/api/artifact?runId=../x&commit=" + COMMIT("c") + "&fileIndex=0"]) {
-    await assert.rejects(() => api.requestImage(bad, TOKEN), /not one of the dashboard routes/, bad);
+    await assert.rejects(() => api.requestImage(bad), /not one of the dashboard routes/, bad);
   }
-  await assert.rejects(() => api.request(path, TOKEN), /not one of the dashboard routes/, "the JSON request never takes the image route");
+  await assert.rejects(() => api.request(path), /not one of the dashboard routes/, "the JSON request never takes the image route");
   assert.equal(calls.length, before, "a refused path never reaches the network");
   // The detail route: JSON, 404 told apart from a server fault.
   globalThis.fetch = reply(200, null);
-  assert.deepEqual(await api.request(api.workerPath("run_1"), TOKEN), { ok: true, body: { ok: 1 } });
+  assert.deepEqual(await api.request(api.workerPath("run_1")), { ok: true, body: { ok: 1 } });
   assert.equal(calls.at(-1).url, "/api/worker?runId=run_1");
   globalThis.fetch = reply(404, null);
-  assert.deepEqual(await api.request(api.workerPath("run_1"), TOKEN), { ok: false, reason: "notFound" });
+  assert.deepEqual(await api.request(api.workerPath("run_1")), { ok: false, reason: "notFound" });
 });
 
 test("B5 the closed request set: each route has only its own query keys, each of a fixed shape; builders refuse the rest", () => {
@@ -2118,8 +2113,8 @@ test("V11 messages and notes: loading / not found / rejected token as text with 
   assert.match(msg("notFound", null, null).text, /not available/);
   assert.match(msg("unavailable", null, null).text, /No data yet/);
   assert.match(msg("error", "server", null).text, /could not be read/);
-  assert.match(msg("error", "unauthorized", null).text, /dashboard link was not accepted/);
-  assert.match(msg("error", "unauthorized", null, "zh").text, /看板链接无效/);
+  assert.match(msg("error", "unauthorized", null).text, /did not answer this page/);
+  assert.match(msg("error", "unauthorized", null, "zh").text, /看板服务没有应答这个页面/);
   const loading = msg("loading", null, "outOfRange");
   assert.equal(byClass(loading.root, "dhead-ttl")[0].textContent, "run_m", "even before the detail arrives the panel names the run");
   assert.match(byClass(loading.root, "sb-note")[0].textContent, /Not in the default range/);
@@ -2266,7 +2261,7 @@ test("V11c (b243-2) from the transcript up: a run whose run.delivery_failed says
     const server = makeServer({ runDir, nowFn: () => GEN_MS, createReadModelFn: () => readModel });
     assert.equal(await server.refreshNow(), "ready");
     const get = async (url) => {
-      const r = await drive(server.handler, { url, headers: { authorization: `Bearer ${server.token}` } });
+      const r = await drive(server.handler, { url, headers: {} });
       assert.equal(r.status, 200, `${url}: ${r.body}`);
       return JSON.parse(r.body);
     };
@@ -2366,7 +2361,6 @@ test("V12 text only, keyboard only: markup in a title / brief / answer is drawn 
 // server chain; a worker's detail is projectWorkerDetail's real output for a fixture transcript).
 // Timers and the clock are the test runner's mock ones, so a poll happens when the test says so.
 
-const TOKEN = "a".repeat(64);
 const shopRows = () => shopSnapshot().runs;
 
 /** The real detail body of any run of the Workers shop (a head-only transcript; finished runs end). */
@@ -2437,7 +2431,7 @@ function installBrowser({ hash, details, artifacts = new Map(), lang = null, sho
     location,
     history: { replaceState: (_s, _t, url) => { const i = String(url).indexOf("#"); location._hash = i < 0 ? "" : String(url).slice(i); history.replaced.push(location._hash); } },
     sessionStorage: store({}),
-    localStorage: store({ ...(lang === null ? {} : { wao_v2_lang: lang }), [api.LINK_KEY_STORAGE_KEY]: TOKEN }),
+    localStorage: store({ ...(lang === null ? {} : { wao_v2_lang: lang }) }),
     addEventListener: on(listeners.window),
   };
   Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (text) => { copied.push(text); } } }, configurable: true });
@@ -2513,7 +2507,7 @@ test("A1 a link with a worker opens its panel on load: list and panel are drawn 
   assert.equal(byClass(b.elements.main, "chip").length, 0);
   const asked = b.calls.map((c) => c.url);
   assert.ok(asked.includes("/api/overview") && asked.includes("/api/workers") && asked.includes("/api/attention") && asked.includes("/api/worker?runId=run_mid"));
-  assert.ok(b.calls.every((c) => c.init?.headers?.authorization === `Bearer ${TOKEN}` && !String(c.url).includes(TOKEN)), "every request carries the bearer in the header only");
+  assert.ok(b.calls.every((c) => !("authorization" in (c.init?.headers ?? {}))), "every request carries no credential (242)");
   assert.equal(byClass(b.elements.tabbar, "tab").length, 3, "the three page buttons are the tab bar's now");
   // The next poll refreshes the open worker with the lists (and leaves the page alone).
   const before = b.calls.length;
@@ -2694,7 +2688,7 @@ test("A6 a delivered image: fetched with the bearer when its tab is shown, drawn
   const b = await bootApp(t, { hash: "#hist?run=run_img", details, artifacts: blobs });
   const asked = b.calls.filter((c) => String(c.url).startsWith("/api/artifact"));
   assert.deepEqual(asked.map((c) => c.url), [path(0), path(2)], "one request per image file, bound to the commit and the index");
-  assert.ok(asked.every((c) => c.init.headers.authorization === `Bearer ${TOKEN}` && !String(c.url).includes(TOKEN)));
+  assert.ok(asked.every((c) => !("authorization" in c.init.headers)), "no credential rides the image request");
   assert.equal(created.length, 2);
   const imgs = byTag(b.elements.sidebar, "img");
   assert.deepEqual(imgs.map((n) => n.getAttribute("src")).sort(), [...created].sort(), "drawn from the blob URLs");
@@ -2757,8 +2751,7 @@ test("G1 CSP: the /v2 files get the base policy plus ONE source — blob: in img
     assert.ok(!/script-src|style-src|connect-src|font-src|frame-src|media-src/.test(csp), `${url}: no further source list`);
   }
   // Not relaxed: the redirect, the retired assets (404), the data routes (JSON and 401), the health route.
-  const auth = { authorization: `Bearer ${s.token}` };
-  for (const [url, headers] of [["/", {}], ["/app.js", {}], ["/styles.css", {}], ["/nothing", {}], ["/health", {}], ["/api/overview", auth], ["/api/workers", auth], ["/api/attention", auth], ["/api/worker?runId=run_1", auth], ["/api/overview", {}]]) {
+  for (const [url, headers] of [["/", {}], ["/app.js", {}], ["/styles.css", {}], ["/nothing", {}], ["/health", {}], ["/api/overview", {}], ["/api/workers", {}], ["/api/attention", {}], ["/api/worker?runId=run_1", {}]]) {
     const csp = (await drive(s.handler, { url, headers })).headers["content-security-policy"];
     assert.equal(csp, legacy, `${url} keeps the base policy`);
     assert.ok(!csp.includes("blob:"), url);
@@ -2777,14 +2770,13 @@ test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the b
 
 test("G3 the closed request set and the single network call, with the panel's routes: detail, image, Activity page, full text and the event stream", () => {
   const app = codeOf("app.js");
-  // 241 rev：请求时现读共享口令（authed / currentKey），不缓存 key 的副本。
-  assert.match(app, /const authed = \(path, signal = null\) => \{[\s\S]{0,140}request\(path, key, signal\)/, "the detail goes through the closed builder with the current key");
-  assert.match(app, /fetchDetail: \(runId\) => authed\(workerPath\(runId\)\)/, "the detail uses the closed builder");
-  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\), key\)/, "an image is bound to commit and index");
-  assert.match(app, /authed\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
-  assert.match(app, /authed\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
-  assert.match(app, /readStream\(streamPath\(query\), key, \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
-  assert.match(app, /authed\(path\)/, "the list routes come from endpointsFor");
+  // 242：没有口令，请求直接走 api.js 的闭集构造器。
+  assert.match(app, /fetchDetail: \(runId\) => request\(workerPath\(runId\)\)/, "the detail uses the closed builder");
+  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\)\)/, "an image is bound to commit and index");
+  assert.match(app, /request\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
+  assert.match(app, /request\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
+  assert.match(app, /readStream\(streamPath\(query\), \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
+  assert.match(app, /paths\.map\(\(path\) => request\(path\)\)/, "the list routes come from endpointsFor");
   assert.deepEqual([...codeOf("api.js").matchAll(/(?<![A-Za-z0-9_$.])fetch\s*\(/g)].length, 1, "ONE direct network call in api.js, shared by the JSON, image, Activity and stream requests");
   assert.equal([...codeOf("api.js").matchAll(/await get\(/g)].length, 3, "...used by exactly those three request functions (241: the start-code exchange is gone)");
   const all = ["activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js", "i18n.js"].map((n) => [n, codeOf(n)]);

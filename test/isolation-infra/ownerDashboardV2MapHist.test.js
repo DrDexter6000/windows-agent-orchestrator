@@ -16,8 +16,7 @@
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -40,14 +39,9 @@ const mediaBlock = (query) => new RegExp(`@media ${query.replace(/[.*+?^${}()|[\
 
 // ===== the real server, driven without a socket =====
 
-// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
-const LINK_KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-v2-key-"));
-const LINK_KEY_FILE = join(LINK_KEY_DIR, "link.key");
-const LINK_KEY = "ab".repeat(32);
+// 第 242 批：看板没有口令，测试客户端不带任何凭据。
 const TEST_PORT = 18093;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
-writeFileSync(LINK_KEY_FILE, LINK_KEY);
-after(() => rmSync(LINK_KEY_DIR, { recursive: true, force: true }));
 function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
   const req = { method, url, headers: { host: TEST_HOST, ...headers } };
   const state = { statusCode: 200, headers: {}, body: "" };
@@ -63,7 +57,7 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 const makeServer = (extra = {}) => createOwnerDashboardServer({
   runDir: "/server/owned/runs",
   port: TEST_PORT,
-  linkKeyFile: LINK_KEY_FILE,
+
   env: {},
   nowFn: () => 1_000_000,
   ...extra,
@@ -147,7 +141,7 @@ async function chain(snapshot, now = GEN_MS) {
   const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => now });
   assert.equal(await s.refreshNow(), "ready");
   const get = async (url) => {
-    const r = await drive(s.handler, { url, headers: { authorization: `Bearer ${s.token}` } });
+    const r = await drive(s.handler, { url, headers: {} });
     assert.equal(r.status, 200, url);
     return JSON.parse(r.body);
   };
@@ -415,7 +409,7 @@ async function attentionBodyOf(snapshot) {
   const readModel = { async refresh() {}, snapshot: (args) => ({ ...snapshot, generatedAt: new Date(args.now).toISOString() }) };
   const s = makeServer({ createReadModelFn: () => readModel, nowFn: () => GEN_MS });
   assert.equal(await s.refreshNow(), "ready");
-  const r = await drive(s.handler, { url: "/api/attention", headers: { authorization: `Bearer ${s.token}` } });
+  const r = await drive(s.handler, { url: "/api/attention", headers: {} });
   assert.equal(r.status, 200, "/api/attention");
   const body = JSON.parse(r.body);
   attentionMemo.set(snapshot, body);

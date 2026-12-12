@@ -2,8 +2,8 @@
 //
 // 第 145b 批（修正一 #8/#11 改定）：`dashboard serve` 实例进程的启动期与生命周期
 // （注入缝；无真实监听、无 PowerShell、无 WMI——真实链路在 ownerDashboardE2e.test.js）。
-// 第 241 批：一次性启动码与低频清理退役；启动时确认长期链接口令就绪（已有就沿用，没有就
-// 独占创建），并把**口令文件路径**交给服务（服务每次鉴权按请求读它）。
+// 第 242 批：看板没有口令。状态目录核对通过后删掉旧版本留下的 link.key（尽力而为），再监听；
+// 服务只拿到 runDir 与 port。
 //   - 状态目录核对不过 → result(state_dir_rejected)，退出码 1；
 //   - 监听 EADDRINUSE → result(port_in_use)；
 //   - 监听后每条失败路径统一收尾（读不出创建时间 / 写候选失败 / 日志写失败）：
@@ -13,8 +13,7 @@
 //   - 收到对得上的停机请求 → 优雅退出 + 删自己这一代的 candidate 与 stop 请求，
 //     只在记录仍是自己代际时按内容核对地删它；错 nonce 的请求被无视；
 //   - 发布后被换成别的代际（被替换的旧代）→ 退出，新记录保留；
-//   - 候选携带自己加载的 build；口令文件损坏时按启动失败收口（绝不覆盖；正常情况下 CLI 在拉起
-//     子进程之前就会把它换新，这条是最后一道防线）；
+//   - 候选携带自己加载的 build；
 //   - 实例轮询只在"读到别的代际"或"连续两次确实不存在"时判定被替换，读出错下一轮再看；
 //     到截止时刻没看到发布，要再读一次记录确实不是自己才退出（修正二第 4、5 条）。
 
@@ -26,8 +25,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 
 import { dashboardServeCommand } from "../../src/commands/dashboardServe.js";
-import { normalizeRunDir, stateDirFor, linkKeyFileOf, DASHBOARD_LAUNCH_DEADLINE_MS } from "../../src/application/dashboardPaths.js";
-import { readLinkKey, LINK_KEY_RE } from "../../src/application/dashboardLink.js";
+import { normalizeRunDir, stateDirFor, DASHBOARD_LAUNCH_DEADLINE_MS } from "../../src/application/dashboardPaths.js";
 import { readInstanceRecordEx } from "../../src/application/dashboardFiles.js";
 
 const GEN = "0123456789abcdef";
@@ -174,7 +172,7 @@ const OTHER_GEN = "fedcba9876543210";
 const NONCE = "ab".repeat(16);
 
 const ownRecord = (setup, extra = {}) => ({
-  protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
+  protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
   port: setup.w.port, nonce: NONCE, generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, ...extra,
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -190,43 +188,34 @@ async function waitFor(predicate, ms = 15_000) {
 const candidateUp = (setup) => existsSync(join(setup.stateDir, `candidate-${GEN}.json`));
 const writeStop = (setup) => writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: NONCE }));
 
-test("serve (241): the long-term link key is created on first start (64 hex), an existing one is never replaced, and the server is handed its PATH", async (t) => {
+test("serve (242): a leftover link.key is deleted before listen, and the server is created with runDir + port only", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 25;
   const created = [];
   const original = setup.injections.createServerFn;
   setup.injections.createServerFn = (input) => { created.push(input); return original(input); };
-  const keyFile = linkKeyFileOf(setup.stateDir);
-  assert.equal(existsSync(keyFile), false, "no key before the instance starts");
+  const keyFile = join(setup.stateDir, "link.key");
+  writeFileSync(keyFile, "ab".repeat(32)); // 第 241 批的残留
   const hold = holdLoop();
   await dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 600)], {}, setup.injections);
   clearInterval(hold);
   assert.deepEqual(setup.w.exits, [0], "the unpublished candidate exited as a late loser");
-  const first = readLinkKey(keyFile);
-  assert.match(first, LINK_KEY_RE, "a 64-hex link key exists after the start");
-  assert.equal(created[0].linkKeyFile, keyFile, "the server gets the PATH — it re-reads the file on every request");
-  assert.equal("linkKey" in created[0], false, "the key value itself never reaches the server object");
+  assert.equal(existsSync(keyFile), false, "the retired key file is gone");
+  assert.deepEqual(Object.keys(created[0]).sort(), ["port", "runDir"], "the server gets no key path (and no key value)");
+  assert.equal(created[0].runDir, setup.runDir);
+});
 
-  // 再来一次：已有的口令原样保留（重启不换口令），损坏的口令按启动失败收口、绝不覆盖。
-  const setup2 = world({});
-  t.after(setup2.cleanup);
-  writeFileSync(linkKeyFileOf(setup2.stateDir), first);
-  setup2.injections.pollMs = 25;
-  const hold2 = holdLoop();
-  await dashboardServeCommand([...setup2.args, "--deadline", String(Date.now() + 600)], {}, setup2.injections);
-  clearInterval(hold2);
-  assert.equal(readLinkKey(linkKeyFileOf(setup2.stateDir)), first, "the existing key survives a restart");
-
-  const setup3 = world({});
-  t.after(setup3.cleanup);
-  const broken = linkKeyFileOf(setup3.stateDir);
-  writeFileSync(broken, "half-writt");
-  setup3.injections.pollMs = 25;
-  await dashboardServeCommand([...setup3.args, "--deadline", String(Date.now() + 600)], {}, setup3.injections);
-  assert.deepEqual(readResult(setup3.stateDir), { reason: "serve_error" }, "a corrupt key file fails the start closed");
-  assert.deepEqual(setup3.w.exits, [1]);
-  assert.equal(readFileSync(broken, "utf8"), "half-writt", "and it is never silently replaced");
+test("serve (242): an undeletable link.key (a directory) does not stop the start", async (t) => {
+  const setup = world({});
+  t.after(setup.cleanup);
+  setup.injections.pollMs = 25;
+  mkdirSync(join(setup.stateDir, "link.key")); // 删不掉的残留
+  const hold = holdLoop();
+  await dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 600)], {}, setup.injections);
+  clearInterval(hold);
+  assert.deepEqual(setup.w.exits, [0], "the instance started and exited as a late loser");
+  assert.equal(readResult(setup.stateDir), null, "no failure was recorded");
 });
 
 /** 按脚本回放 instance.json 的读取结果（脚本读完后一律回"自己的记录"）。 */
@@ -396,7 +385,7 @@ test("serve (145b-fix3): an unpublished candidate whose reads keep failing past 
 test("serve: an unpublished generation past its deadline is a late loser — it closes and exits, touching no record", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
-  const others = { protocol: 2, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null } };
+  const others = { protocol: 3, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(others));
   const args = [...setup.args, "--deadline", String(Date.now() + 1200)];
   const hold = holdLoop();
@@ -415,7 +404,7 @@ test("serve: a matching stop request stops it gracefully; its OWN record, candid
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   await new Promise((r) => setTimeout(r, 300));
-  const mine = { protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
   // 先来一个错 nonce 的请求：必须被无视。
   writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: "ff".repeat(16) }));
@@ -446,7 +435,7 @@ test("serve: once published, being superseded by another generation exits the ol
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
-  const mine = { protocol: 2, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
   assert.equal(await waitFor(() => seenOwn >= 1), true, "the poll has SEEN its own publication before it is replaced");
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify({ ...mine, generation: "9999888877776666", nonce: "cd".repeat(16) }));

@@ -3,14 +3,12 @@
 // 第 145b 批（决定 0131 第 2 条；修正一 #8/#11、修正二 #4/#5/#7 改定）：常驻看板实例进程
 // （`wao dashboard serve`——内部入口，由 `wao dashboard` 经 WMI 创建层拉起）。
 //
-// 第 241 批：认证改成"每个运行目录一个长期链接口令"（dashboardLink.js）。状态目录两层核对
-// （根/实例目录）通过后，确认口令文件就绪（正常情况下 CLI 已在拉起之前创建/修好它；这里是最后
-// 一道防线：缺失就在已核验 ACL 的目录里原子发布一份，已有就沿用，损坏就按启动失败收口、绝不覆盖），
-// 然后才监听；服务每次鉴权都读当前文件，所以 `--rotate-link` 换完立刻生效。一次性启动码与
-// 会话令牌的整套东西（codes\、低频清理、流里的会话复核）都已删除。
+// 第 242 批（Owner 12-12 决定）：看板**没有口令**；状态目录两层核对（根/实例目录）通过后直接
+// 监听，本机任何浏览器打开 http://127.0.0.1:<port>/ 都看到数据。旧版本留下的 link.key 启动时
+// 顺手删掉（删不掉不影响启动）。一次性启动码、会话令牌与长期口令的整套东西都已删除。
 //
 // 生命周期：
-//   - 两层状态目录（根/实例）核对通过后确认链接口令就绪，再监听；/health 回本实例 nonce。
+//   - 两层状态目录（根/实例）核对通过后删掉旧口令文件（尽力而为），再监听；/health 回本实例 nonce。
 //   - 候选记录端口、pid、nonce、OS 创建时间与**自己加载的 build**（instance.json 记
 //     录的是它，不是父进程的快照）；
 //   - 每秒轮询：
@@ -26,14 +24,13 @@
 //     整体预算 DASHBOARD_STOP_BUDGET_MS 赛跑，**到点无论 close() 是否完成都退出**
 //     （退出码 1；正常停机退出码 0）；最后只在 instance.json 仍是自己代际时按内容
 //     核对地删掉它，并删掉自己这一代的 candidate-<g>.json 与 stop-<g>.request；
-//   - 重启、代码升级都不换口令（口令文件在状态目录里，实例只是按请求读它）；
+//   - 重启、代码升级都不换地址（端口优先沿用上次的，见 last-port.json）；
 //   - 不开机自启、不设闲置退出。
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
 //   - 拉起中、尚未发布时运行 `wao dashboard stop`，会报"没有实例"（还没有记录可停）。
-//   - 同一账户、管理员、SYSTEM 不防（威胁模型）。
-//   - 长期口令会作为进程参数出现在自动打开浏览器的命令行与浏览器历史里（威胁模型已接受）。
+//   - 同一台电脑上的其他 Windows 账户与沙箱程序能读看板（Owner 已接受）。
 
 import { resolve } from "node:path";
 
@@ -42,7 +39,6 @@ import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
 import {
   normalizeRunDir,
   stateDirFor,
-  linkKeyFileOf,
   DASHBOARD_INSTANCE_POLL_MS,
   DASHBOARD_LAUNCH_DEADLINE_MS,
   DASHBOARD_STOP_BUDGET_MS,
@@ -55,10 +51,10 @@ import {
   readStopRequest,
   removeInstanceRecordIfGeneration,
   removeOwnGenerationFiles,
+  removeLegacyLinkKey,
   createInstanceLogger,
   instanceLogFileOf,
 } from "../application/dashboardFiles.js";
-import { ensureLinkKey } from "../application/dashboardLink.js";
 import { readProcessCreatedAt } from "../application/dashboardWinFacts.js";
 import { buildSnapshotFromFacts } from "../application/dashboardBuild.js";
 import { readServerBuildFacts } from "../application/serverBuildFacts.js";
@@ -72,7 +68,7 @@ const GENERATION_RE = /^[0-9a-f]{16}$/;
  * @param {string[]} args — serve 之后的参数
  * @param {object} config — 进程配置（serve 只用显式参数，不读 config 的路径）
  * @param {object} [injections] — { createServerFn, verifyStateDirFn, readCreatedAtFn, exitFn, log,
- *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn, ensureLinkKeyFn,
+ *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn,
  *   nowFn, pollMs }（测试缝；exitFn 缺省是 process.exit）
  */
 export async function dashboardServeCommand(args, config, injections = {}) {
@@ -87,7 +83,6 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   const createLoggerFn = injections.createLoggerFn ?? createInstanceLogger;
   const buildSnapshotFn = injections.buildSnapshotFn ?? (() => buildSnapshotFromFacts(readServerBuildFacts()));
   const readInstanceFn = injections.readInstanceFn ?? readInstanceRecordEx;
-  const ensureLinkKeyFn = injections.ensureLinkKeyFn ?? ensureLinkKey;
   const nowFn = injections.nowFn ?? Date.now;
   const pollMs = injections.pollMs ?? DASHBOARD_INSTANCE_POLL_MS;
 
@@ -110,7 +105,6 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   const runDir = normalizeRunDir(resolve(runDirArg));
   const stateRoot = resolve(stateRootArg);
   const stateDir = stateDirFor(runDir, stateRoot);
-  const linkKeyFile = linkKeyFileOf(stateDir);
 
   let server = null; // 监听成功后非空；fail() 需要在声明前引用它，所以提前声明
   let serveExitCode = 0; // 本命令自己的退出码（process.exitCode 是进程级全局，测试同进程复用会串味）
@@ -184,17 +178,10 @@ export async function dashboardServeCommand(args, config, injections = {}) {
     return;
   }
 
-  // 1b. 链接口令就绪：已有就沿用（并发产生的绝不覆盖），没有就独占创建。目录刚核对过，
-  //     临时文件与口令文件都只落在这一层里。口令文件损坏时不覆盖、按启动失败收口（要换只能
-  //     显式 wao dashboard --rotate-link）。
-  const keyState = ensureLinkKeyFn(linkKeyFile);
-  if (keyState.ok !== true) {
-    say(`link key unusable: ${keyState.reason}`);
-    await fail("serve_error", "link key");
-    return;
-  }
+  // 1b. 旧版本留下的链接口令：新代码不读不写，还在就顺手删掉（删不掉不影响启动）。
+  removeLegacyLinkKey(stateDir);
 
-  // 2. 日志（每代重写；绝不记录 URL、请求头、链接口令——只喂事件词与数字）。
+  // 2. 日志（每代重写；绝不记录 URL、请求头、口令——只喂事件词与数字）。
   try {
     logger = createLoggerFn(instanceLogFileOf(stateDir));
   } catch {
@@ -204,10 +191,9 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   // 修正一 #8：实例日志写不进去也是启动失败——同一条收尾，不抛错、不挂住。
   if (!await logOrFail(`serve start generation ${generation} port ${port}`)) return;
 
-  // 3. 服务（构造即校验固定静态资源与链接口令文件参数，缺了起不来）。鉴权时按请求读
-  //    当前口令文件，所以这里给的是路径，不是口令值。
+  // 3. 服务（构造即校验固定静态资源，缺了起不来）。
   try {
-    server = createServerFn({ runDir, port, linkKeyFile });
+    server = createServerFn({ runDir, port });
   } catch {
     say("server construction failed");
     await fail("assets_missing");

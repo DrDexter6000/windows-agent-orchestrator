@@ -1335,13 +1335,9 @@ test("E6 带 3 条打开的流调 close()：1 秒内完成，3 条流都断开�
   }
 });
 
-test("E7 无令牌 401、错令牌 401；参数错 400（多余键、重复键、缺 runId、afterSeq / cursor / filter 形状不对）——都是固定错误体", async (t) => {
+test("E7 (242) 没有凭据的请求直接进流；参数错 400（多余键、重复键、缺 runId、afterSeq / cursor / filter 形状不对）——都是固定错误体", async (t) => {
   const w = await startedWorld(t, [["run_live", liveHead("run_live").events]]);
   const route = "/api/worker/stream?runId=run_live";
-  for (const got of [await httpJson(w, route, { token: null }), await httpJson(w, route, { token: "0".repeat(64) })]) {
-    assert.deepEqual([got.status, got.body], [401, { error: "unauthorized" }]);
-    assert.equal(got.headers["cache-control"], "no-store");
-  }
   const bad = [
     "/api/worker/stream", "/api/worker/stream?runId=", `${route}&x=1`, `${route}&runId=run_live`, `${route}&cursor=abc&cursor=abc`,
     `${route}&afterSeq=-1`, `${route}&afterSeq=01`, `${route}&afterSeq=1000000000`,
@@ -1533,66 +1529,14 @@ test("E12 开流后副本分叉（另一个桶里出现同一个运行的相同�
   assert.ok(!tap.raw.includes("appended after the fork"), "分叉之后的内容没有送出去");
   assert.deepEqual(tap.events, ["rows", "reset"], "没有 update、没有新行");
   await withTimeout(tap.waitFor(() => tap.ended, 3000), 3000, "reset closes the stream");
-  // 服务把自己的发布快照交给流做授权：在快照里且是 ok 才认。241 起 authorizeKey 是另一层
-  // （每一批数据之前按当前链接口令复核，在 emitBatch 里单独做）。
+  // 服务把自己的发布快照交给流做授权：在快照里且是 ok 才认（242 起这是唯一的授权层）。
   assert.equal(typeof hubInput.authorize, "function", "服务把已发布快照的授权交给流");
   assert.deepEqual(
     [hubInput.authorize("run_dup"), hubInput.authorize("run_nope")],
     [true, false],
     "the run in the published snapshot passes; an unknown run is refused",
   );
-  assert.equal(typeof hubInput.authorizeKey, "function", "241: the per-batch link key check is handed to the stream too");
-  assert.equal(hubInput.authorizeKey(w.server.token), true, "the current key passes");
-  assert.equal(hubInput.authorizeKey("0".repeat(64)), false, "another key is refused");
-});
-
-test("U14 (241 可选): after a rotation the OLD stream's FIRST output is reset(revoked) — even an error/reset frame never goes out under the old key", async () => {
-  const io = memoryIo(commandHead("run_x").events);
-  let current = "aa".repeat(32);
-  const res = fakeRes();
-  const hub = stream.createWorkerStreams({
-    readModel: memoryModel(io), env: {}, io, generation: "0123456789abcdef", limits: { pollMs: 10 },
-    authorizeKey: (token) => token === current,
-  });
-  const opened = await hub.open({ runId: "run_x", res, token: current });
-  await ioSleep();
-  assert.ok(res.writes.length > 0, "the stream produced its first frames with the old key");
-  current = "bb".repeat(32); // 换口令
-  // 转录里追加一行坏 JSON：旧流本来会据此发 reset(unreadable)。换口令之后它必须先被 revoked 收走。
-  io.file.bytes = Buffer.concat([io.file.bytes, Buffer.from("{not json}\n")]);
-  await opened.connection.check();
-  await ioSleep();
-  const frames = framesWritten(res);
-  const last = frames[frames.length - 1];
-  assert.deepEqual([last.event, last.data.reason], ["reset", "revoked"], "the output after the rotation is reset(revoked)");
-  assert.equal(frames.some((frame) => frame.data?.reason === "unreadable"), false, "the unreadable reset never goes out under the old key");
-  assert.equal(res.ended, true, "and the stream is closed");
-});
-
-test("E13 (241) 用旧口令开的流：换口令之后的下一批数据不再送出——那一刻发 reset（revoked）并关流；已经发出的不追回", async (t) => {
-  const b = liveHead("run_key");
-  b.add("run.event", message("before the rotation"));
-  const w = await startedWorld(t, [["run_key", b.events]], {
-    config: { createWorkerStreamsFn: (input) => stream.createWorkerStreams({ ...input, limits: { pollMs: 50 } }) },
-  });
-  const tap = await openStream(w, { runId: "run_key", afterSeq: 2 });
-  assert.equal(await tap.first("rows"), true, "the stream is up with the current key");
-  // 换口令：原子改名（与 wao dashboard --rotate-link 同一条路）。
-  writeFileSync(`${w.linkKeyFile}.next`, "cd".repeat(32));
-  renameSync(`${w.linkKeyFile}.next`, w.linkKeyFile);
-  // 新数据到了：下一批数据发出之前复核口令，旧口令不过 → reset（revoked）。
-  b.add("run.event", message("after the rotation"));
-  w.append("run_key", [b.last()]);
-  assert.equal(await tap.first("reset", 4000), true, "the stream is reset at the next batch, not served with the old key");
-  assert.deepEqual(ofKind(tap, "reset")[0].data, { runId: "run_key", reason: "revoked" });
-  assert.ok(!tap.raw.includes("after the rotation"), "the batch after the rotation never left the old-key stream");
-  assert.ok(tap.raw.includes("before the rotation"), "what was already sent is not recalled (the documented boundary)");
-  await withTimeout(tap.waitFor(() => tap.ended, 3000), 3000, "reset closes the stream");
-  // 新口令开的新流照常工作（换口令之后看板还能用）。
-  const fresh = await openStream(w, { runId: "run_key", token: "cd".repeat(32), afterSeq: 2 });
-  assert.equal(fresh.status, 200, "a stream opened with the NEW key works");
-  assert.equal(await fresh.first("rows"), true);
-  fresh.close();
+  assert.equal("authorizeKey" in hubInput, false, "242: there is no link key check any more");
 });
 
 // =====================================================================

@@ -5,15 +5,17 @@
 //   - instance.json：{ protocol, runDir, pid, processCreatedAt, port, nonce, generation,
 //     build }，先写临时文件再原子改名发布；读取按闭集形状校验，坏形状读作 null
 //     （不猜）。candidate-<g>.json / result-<g>.json / stop-<g>.request 同一纪律。
-//   - last-port.json：{ port, keyFingerprint }，最后一次成功发布的端口 + 当时口令的指纹——单独存一份，正常 stop 删
-//     instance.json 也不会丢掉"上次用的端口"（第 241 批：不给 --port 时优先复用它）。
+//   - last-port.json：{ port }，最后一次成功发布的端口——单独存一份，正常 stop 删
+//     instance.json 也不会丢掉"上次用的端口"（不给 --port 时优先复用它）。第 242 批去掉了
+//     口令指纹；读到旧格式（带指纹）照样取端口。
 //   - launch.lock：wx 独占创建（内容先写临时文件再 linkSync 发布，读者永远看不到半写的锁），
 //     内容 { generation, deadline }；过期接管 = 按内容核对的原子移除（removeFileWhen：
 //     先读一次，对不上就不碰文件；对得上才改名到唯一 staging、读回再核对、对不上还原），
 //     双过期接管只有一个赢家；任何不符合闭集形状的内容都是坏锁、都可接管；启动器发布成功、
 //     失败或放弃之后按自己的代际删掉自己的锁（removeLaunchLockIfGeneration）。
 //   - 残余文件：启动器拿到锁之后清理认得出名字形状的残余（sweepStateDirLeftovers，有条数
-//     上限、不递归、不碰 instance.log、link.key、last-port.json 与旧的 codes\）。
+//     上限、不递归、不碰 instance.log、last-port.json 与旧的 codes\）。第 242 批起启动时
+//     顺手删掉旧版本留下的 link.key（removeLegacyLinkKey；删不掉不影响启动）。
 //   - instance.log：每代重写（构造即截断），上限 DASHBOARD_INSTANCE_LOG_MAX_BYTES，
 //     到顶写一行固定“日志已截断”后停止追加。绝不记录 URL、请求头、启动码、会话
 //     令牌——调用方（dashboardServe）只喂固定的事件词与数字。
@@ -107,47 +109,48 @@ function readJsonSync(file) {
 }
 
 /**
- * 读 last-port.json（第 241 批续修：最近一次**成功发布**的端口 + 当时口令的指纹）。
- * 缺失/坏形状 null。指纹 = sha256(口令) 前 16 位十六进制，不存口令本身。
+ * 读 last-port.json（第 242 批：只有最近一次**成功发布**的端口）。缺失/坏形状 null；
+ * 旧格式 { port, keyFingerprint } 照样取端口（指纹不再使用）。
  *
  * @param {string} stateDir
- * @returns {Promise<{port: number, keyFingerprint: string}|null>}
+ * @returns {Promise<{port: number}|null>}
  */
 export async function readLastPortRecord(stateDir) {
   const value = readJsonSync(join(stateDir, LAST_PORT_FILE));
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  if (Object.keys(value).length !== 2) return null;
   if (!isPort(value.port)) return null;
-  if (typeof value.keyFingerprint !== "string" || !/^[0-9a-f]{16}$/.test(value.keyFingerprint)) return null;
-  return { port: value.port, keyFingerprint: value.keyFingerprint };
+  const keys = Object.keys(value).sort();
+  const fresh = keys.length === 1 && keys[0] === "port";
+  const legacy = keys.length === 2 && keys[0] === "keyFingerprint" && keys[1] === "port"
+    && typeof value.keyFingerprint === "string" && /^[0-9a-f]{16}$/.test(value.keyFingerprint);
+  return fresh || legacy ? { port: value.port } : null;
 }
 
 /**
- * 写 last-port.json（端口 + 当前口令指纹；先临时文件再原子改名）。
+ * 写 last-port.json（只有端口；先临时文件再原子改名）。
  *
  * @param {string} stateDir
- * @param {{port: number, keyFingerprint: string}} record
+ * @param {{port: number}} record
  */
-export async function writeLastPortRecord(stateDir, { port, keyFingerprint } = {}) {
+export async function writeLastPortRecord(stateDir, { port } = {}) {
   if (!isPort(port)) throw new Error("dashboardFiles: last port must be 1..65535");
-  if (typeof keyFingerprint !== "string" || !/^[0-9a-f]{16}$/.test(keyFingerprint)) {
-    throw new Error("dashboardFiles: keyFingerprint must be 16 lowercase hex chars");
-  }
-  writeJsonAtomicSync(join(stateDir, LAST_PORT_FILE), { port, keyFingerprint });
+  writeJsonAtomicSync(join(stateDir, LAST_PORT_FILE), { port });
 }
 
 /**
- * 同步读启动锁的代际（只为"提交口令变更之前复核锁仍是我的"这一条）：形状不对/读不出 → null。
- * 异步的锁读取（readLaunchLock）留给启动/等待路径。
+ * 删掉第 241 批留下的长期链接口令文件（新代码不读不写）。尽力而为：文件不在、
+ * 读不出、删不掉都不影响启动，也从不抛错。
+ *
+ * @param {string} stateDir
+ * @returns {boolean} 真的删掉了吗
  */
-export function readLaunchLockGenerationSync(stateDir) {
-  const value = readJsonSync(join(stateDir, LOCK_FILE));
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  if (Object.keys(value).length !== 2) return null;
-  if (!Object.hasOwn(value, "generation") || !Object.hasOwn(value, "deadline")) return null;
-  if (typeof value.generation !== "string" || !HEX16_RE.test(value.generation)) return null;
-  if (typeof value.deadline !== "number" || !Number.isFinite(value.deadline)) return null;
-  return value.generation;
+export function removeLegacyLinkKey(stateDir) {
+  try {
+    unlinkSync(join(stateDir, "link.key"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // —— 同步实现 + async 皮：控制面与 serve 都在启动/轮询路径上用，错误处理简单 ——
@@ -508,7 +511,7 @@ const LEFTOVER_SHAPES = Object.freeze([
   { re: /^stop-([0-9a-f]{16})\.request$/, transient: false },
   { re: new RegExp(`^(?:instance\\.json|last-port\\.json|(?:result|candidate)-([0-9a-f]{16})\\.json|stop-([0-9a-f]{16})\\.request)\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true },
   { re: new RegExp(`^(?:instance\\.json|launch\\.lock)\\.rm-${TRANSIENT_SUFFIX}$`), transient: true },
-  { re: new RegExp(`^link\\.key\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true },
+  { re: new RegExp(`^link\\.key\\.tmp-${TRANSIENT_SUFFIX}$`), transient: true }, // 第 241 批的临时口令文件：同样是残余
   { re: new RegExp(`^launch\\.lock\\.new-${TRANSIENT_SUFFIX}$`), transient: true },
 ]);
 
@@ -516,7 +519,7 @@ const LEFTOVER_SHAPES = Object.freeze([
  * 启动器拿到锁之后清理状态目录里的残余文件（启动器已离开时失败路径留下的
  * result-<g>.json，以及原子写失败留下的 *.tmp-*、*.rm-*、launch.lock.new-*）：
  *   - 只删认得出名字形状的普通文件；不递归、不碰目录，也不碰 instance.json、
- *     launch.lock、instance.log、link.key、last-port.json 与旧的 codes\；
+ *     launch.lock、instance.log、last-port.json 与旧的 codes\；
  *   - 带代际的名字，代际在 keepGenerations（当前实例、自己这一代）里的不删；
  *   - 瞬态名字（*.tmp-*、*.rm-*、launch.lock.new-*）要比 minAgeMs 老才删——很新的那个
  *     可能是别的启动器正在原子建锁/写文件、或别的进程正处在"改名→读回"之间的中间态；年龄按

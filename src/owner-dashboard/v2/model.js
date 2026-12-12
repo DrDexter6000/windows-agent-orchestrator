@@ -194,8 +194,8 @@ export function endpointsFor(rawPage, project = null) {
  *                  before still shows (marked stale) after a disconnect.
  *   failingSinceMs the first failed cycle of the current failure streak (null: not failing)
  *   serverStale    { sinceMs } while the server itself says "stale" / "unavailable", else null
- *   problem        the last problem seen: unauthorized | network | server | unavailable | noToken,
- *                  or null (241: noToken = no accepted link key; the page asks for the link)
+ *   problem        the last problem seen: unauthorized | network | server | unavailable,
+ *                  or null (a 401 is the server's guard, reported like any connection problem)
  * Freshness is NOT stored: freshnessOf derives it from this and the clock.
  */
 export const INITIAL_NET = Object.freeze({
@@ -301,7 +301,7 @@ export function latestGeneration(net) {
 /**
  * What the freshness label says, derived from the state and the clock. With a `page` it judges the data
  * that page SHOWS (its own retained publication), not the newest one anywhere:
- *   loading  nothing shown yet            idle  no token, nothing will load
+ *   loading  nothing shown yet
  *   stale    the first moment it went stale (sinceMs; null when it cannot be told)
  *            and WHY it went stale (cause): "offline" while a request is failing — the page really is
  *            disconnected — else "lagging": the server answered, its data is just old (its own stale /
@@ -316,7 +316,7 @@ export function latestGeneration(net) {
 export function freshnessOf(net, nowMs, rawPage = null) {
   const page = rawPage === null ? null : canonicalPage(rawPage);
   const latest = latestGeneration(net);
-  if (latest === null) return { kind: net.problem === "noToken" ? "idle" : "loading", sinceMs: null };
+  if (latest === null) return { kind: "loading", sinceMs: null };
   const shown = page === null ? null : net.pages[page] ?? null;
   const generation = shown ?? latest;
   const marks = [];

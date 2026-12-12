@@ -2,6 +2,7 @@
 //
 // 第 145b 批（修正一 #10 改定）：状态目录 ACL 的建立与核对。
 // 第 241 批：认证凭据改成长期链接口令（状态目录里的 link.key），所以只需两层——根与实例目录。
+// 第 242 批：看板去掉口令，状态目录不再有凭据；两层的建立与核对照旧（多账户隔离保留）。
 //   - 判定是结构化的（RawSecurityDescriptor 的 JSON 投影）：多一条 ACE、条件 ACE、
 //     继承未关、属主不是自己、掩码不全、SID 不是自己，逐项用构造的投影钉死；
 //   - ensure 建出的两层（根/实例）通过 verify（关继承、属主=当前用户、唯一
@@ -153,7 +154,7 @@ test("a junction as the ROOT is refused with zero side effects: no children crea
   }
 });
 
-test("an existing violated dir is refused, never auto-repaired (the instance layer holds the key)", async () => {
+test("an existing violated dir is refused, never auto-repaired (the instance layer is checked too)", async () => {
   if (!IS_WIN) return;
   const [root, inst, done] = freshLayers("wao-dash-acl-tamper-");
   try {

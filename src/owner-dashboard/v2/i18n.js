@@ -60,8 +60,7 @@ const EN = {
 
   "state.loading": "Loading…",
   "state.unavailable": "No data yet: the dashboard cannot read the run records.",
-  "state.noToken": "This page must be opened from the dashboard link: run wao dashboard in a terminal and it will open the page with the key. If your bookmark holds a link with a key that has since been changed, use the new link.",
-  "state.unauthorized": "This dashboard link was not accepted. Get a fresh dashboard link.",
+  "state.unauthorized": "The dashboard server did not answer this page. Reload it; if that keeps failing, run wao dashboard restart in a terminal on this computer.",
   "state.network": "Cannot reach the dashboard server.",
   "state.server": "The dashboard server returned an unusable answer.",
 
@@ -613,8 +612,7 @@ const ZH = {
 
   "state.loading": "载入中…",
   "state.unavailable": "暂时没有数据：看板还读不到运行记录。",
-  "state.noToken": "这个页面需要从看板链接打开：在终端运行 wao dashboard，它会自动打开带口令的页面。如果书签里存的是带口令的链接、而口令已经换过，请换成新链接。",
-  "state.unauthorized": "这个看板链接无效，请重新获取看板链接。",
+  "state.unauthorized": "看板服务没有应答这个页面。刷新一次；还不行就在这台电脑的终端运行 wao dashboard 重新启动。",
   "state.network": "连不上看板服务。",
   "state.server": "看板服务返回了无法使用的内容。",
 

@@ -8,14 +8,14 @@
 // 靠 node:test 的假计时器（t.mock.timers）。
 //
 // 覆盖面（每条声称对应一个能证伪它的用例）：
-//   - 三个接口逐请求验 bearer（无令牌 / 错令牌 401）、只许 GET、参数闭集（未知键、重复键、
-//     坏 slug 400）、固定错误体、SAFE_HEADERS
+//   - 三个接口只许 GET、参数闭集（未知键、重复键、坏 slug 400）、固定错误体、SAFE_HEADERS
+//     （第 242 批起看板没有口令：数据接口不带任何凭据就能读）
 //   - 刷新状态：首轮完成前 loading（200、不带数据，绝不返回 0 个运行）→ ready → 某轮失败
 //     保留上一份发布并标 stale（带首次失败时刻、错误原文不出接口）→ 下一轮成功恢复 ready；
 //     从未发布且最近一轮失败 → unavailable（带首次失败时刻）；失败的各种来源（refresh 同步抛 /
 //     拒绝、坏时钟、snapshot 抛、推导抛）走同一条路径且链不断；时钟在每轮开始先校验——
 //     不可表示的 now 不刷新、不取快照、不发布；连续失败的 staleSince 只在首个失败轮设定
-//     （首轮时钟读不出就保持 null，后面的时钟不补）；鉴权与参数校验先于 loading
+//     （首轮时钟读不出就保持 null，后面的时钟不补）；参数校验先于 loading
 //   - 同一个 now：snapshot({ now }) 与事项推导用的是同一轮的同一个时刻；三个接口读同一份
 //     发布，状态 / 时刻 / 计数一致
 //   - DTO 白名单：行与事项只有页面要的字段（事项带 projectSlugs 与 capacityCode；Overview
@@ -32,11 +32,11 @@
 //     （每次返回同一个 Promise，成功后重复调用也一样）；close() 之后 listen() 拒绝、不开端口
 //   - 缺省接线：不注入时用 createOwnerReadModel({ runDir, nowFn })；非法 refreshIntervalMs
 //     在构造时就拒绝
-//   - 第 141c 批：/api/worker/activity 与 /api/worker/event 的路由守卫（AW 开头的用例）——无令牌 401、
-//     只许 GET、多余 / 重复 / 缺失 / 形状不对 400、不可用 404（含 seq 不存在、part 不适用、页号越界）、
+//   - 第 141c 批：/api/worker/activity 与 /api/worker/event 的路由守卫（AW 开头的用例）——只许 GET、
+//     多余 / 重复 / 缺失 / 形状不对 400、不可用 404（含 seq 不存在、part 不适用、页号越界）、
 //     首次发布前 activity 200 loading / event 404、内部失败固定 500，以及响应里没有仓库 / 工作树路径
 //     与未脱敏的秘密（注入已知秘密值验证）；内容投影的用例在 test/application/ownerWorkerActivity.test.js
-//   - 第 144 批：/api/worker/stream 的路由守卫（SW 开头的用例）——逐请求验 bearer、只许 GET、参数闭集
+//   - 第 144 批：/api/worker/stream 的路由守卫（SW 开头的用例）——只许 GET、参数闭集
 //     （runId 必填 + afterSeq / cursor / filter）、判定顺序、不可用 404、连接总数到上限 503、内部失败固定
 //     500；流本身（帧、游标、读转录、断流）在 test/isolation-infra/ownerDashboardV2Stream.test.js
 
@@ -49,14 +49,8 @@ import { join } from "node:path";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 
-// ===== 第 241 批：长期链接口令（服务每次鉴权都读这个文件）=====
-const KEY_DIR = mkdtempSync(join(tmpdir(), "wao-dash-api-key-"));
-const KEY_FILE = join(KEY_DIR, "link.key");
-const KEY = "ab".repeat(32);
 const PORT = 18091;
 const HOST = `127.0.0.1:${PORT}`;
-writeFileSync(KEY_FILE, KEY);
-after(() => rmSync(KEY_DIR, { recursive: true, force: true }));
 
 // ===== 假 req/res =====
 
@@ -86,7 +80,7 @@ function httpJson(s, path) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: "127.0.0.1", port: s.address().port, path, method: "GET",
-      headers: { authorization: "Bearer " + s.token },
+      headers: {},
     }, (res) => {
       let body = "";
       res.setEncoding("utf8");
@@ -381,12 +375,11 @@ function makeServer({ readModel, refreshIntervalMs, nowFn, port } = {}) {
     runDir: RUN_DIR, env: {},
     nowFn: clock,
     port: port === undefined ? PORT : port,
-    linkKeyFile: KEY_FILE,
     ...(readModel !== undefined ? { createReadModelFn: () => readModel } : {}),
     ...(refreshIntervalMs !== undefined ? { refreshIntervalMs } : {}),
   });
 }
-const auth = (s) => ({ authorization: "Bearer " + s.token });
+const auth = () => ({});
 
 /** 响应里没有任何路径形状的串：服务端自己的路径、盘符、UNC、绝对 POSIX 路径都不在。 */
 function assertNoPaths(r) {
@@ -416,30 +409,6 @@ async function readyServer(options) {
 // =====================================================================
 // 鉴权与方法
 // =====================================================================
-test("AUTH: 三个接口逐请求验 bearer——无令牌 / 错令牌 401，固定错误体，令牌不出现在响应里", async () => {
-  const { s } = await readyServer();
-  for (const url of ROUTES) {
-    const bare = await drive(s.handler, { url });
-    assert.equal(bare.status, 401, `${url} 无令牌 → 401`);
-    assert.deepEqual(jsonOf(bare), { error: "unauthorized" });
-    assertSafeHeaders(bare);
-    for (const headers of [
-      { authorization: "Bearer " + "0".repeat(64) },
-      { authorization: s.token },
-      { authorization: "bearer " + s.token },
-      { authorization: "Bearer" },
-    ]) {
-      const wrong = await drive(s.handler, { url, headers });
-      assert.equal(wrong.status, 401, `${url} 错令牌 → 401`);
-      assert.deepEqual(jsonOf(wrong), { error: "unauthorized" });
-    }
-    // 未通过鉴权时不透露任何数据：连 loading 状态都不给。
-    const body = await drive(s.handler, { url });
-    assert.ok(!body.body.includes(s.token));
-    assert.ok(!JSON.stringify(body.headers).includes(s.token));
-  }
-});
-
 test("METHOD: 三个接口只许 GET——其余方法 405 + Allow: GET，OPTIONS 不开 CORS", async () => {
   const { s } = await readyServer();
   for (const url of ROUTES) {
@@ -539,7 +508,7 @@ test("UNAVAILABLE: 首轮刷新就失败、从未发布过——状态是 unavai
   assert.equal(recovered.generatedAt, iso(NOW + 20 * SECOND));
 });
 
-test("LOADING + 坏参数 / 无鉴权: 鉴权与参数校验先于 loading——未发布时坏参数照样 400，无令牌照样 401", async () => {
+test("LOADING + 坏参数: 参数校验先于 loading——未发布时坏参数照样 400（no credential exists any more）", async () => {
   const { model } = fakeReadModel();
   const s = makeServer({ readModel: model });
   for (const [url, expected] of [["/api/workers?project=../x", 400], ["/api/overview?x=1", 400], ["/api/workers?project=a&project=b", 400]]) {
@@ -547,7 +516,6 @@ test("LOADING + 坏参数 / 无鉴权: 鉴权与参数校验先于 loading——
     assert.equal(r.status, expected, `${url} → ${expected} even while loading`);
     assert.deepEqual(jsonOf(r), { error: "bad_request" });
   }
-  assert.equal((await drive(s.handler, { url: "/api/attention?project=../x" })).status, 401, "鉴权先于参数校验");
 });
 
 test("REFRESH ERROR SOURCES: refresh() 同步抛、snapshot() 抛、时钟超出 Date 范围、事项推导抛——都是失败轮，保留上一份并恢复", async () => {
@@ -1347,8 +1315,7 @@ test("DEFAULT WIRING: 不注入 createReadModelFn 时用 createOwnerReadModel({ 
       runDir, env: {},
       nowFn: () => NOW,
       port: PORT,
-      linkKeyFile: KEY_FILE,
-    });
+      });
     assert.equal(await s.refreshNow(), "ready");
     const r = await drive(s.handler, { url: "/api/overview", headers: auth(s) });
     assert.deepEqual(jsonOf(r), {
@@ -1413,7 +1380,6 @@ async function guardServer(options = {}) {
     runDir: RUN_DIR, env: GUARD_ENV,
     nowFn: () => NOW,
     port: PORT,
-    linkKeyFile: KEY_FILE,
     createReadModelFn: () => guardModel(options),
   });
   if (options.refresh !== false) assert.equal(await s.refreshNow(), "ready");
@@ -1421,25 +1387,6 @@ async function guardServer(options = {}) {
 }
 const GOOD_ACTIVITY = `${ACTIVITY}?runId=${GUARD_RUN}`;
 const GOOD_EVENT = `${EVENT}?runId=${GUARD_RUN}&seq=2&part=message`;
-
-test("AW AUTH: 两个新接口逐请求验 bearer——无令牌 / 错令牌 401，固定错误体，先于参数与 loading", async () => {
-  const s = await guardServer({ refresh: false }); // 还没发布：loading 也不能被无令牌的调用看到
-  for (const url of [GOOD_ACTIVITY, GOOD_EVENT, ACTIVITY, EVENT, `${ACTIVITY}?x=1`, `${EVENT}?x=1`]) {
-    const bare = await drive(s.handler, { url });
-    assert.equal(bare.status, 401, `${url} 无令牌 → 401`);
-    assert.deepEqual(jsonOf(bare), { error: "unauthorized" });
-    assertSafeHeaders(bare);
-    for (const headers of [
-      { authorization: "Bearer " + "0".repeat(64) }, { authorization: s.token }, { authorization: "bearer " + s.token }, { authorization: "Bearer" },
-    ]) {
-      const wrong = await drive(s.handler, { url, headers });
-      assert.equal(wrong.status, 401, `${url} 错令牌 → 401`);
-      assert.deepEqual(jsonOf(wrong), { error: "unauthorized" });
-      assert.ok(!wrong.body.includes(s.token));
-    }
-  }
-  await s.close();
-});
 
 test("AW METHOD: 两个新接口只许 GET——其余方法 405 + Allow: GET，OPTIONS 不开 CORS", async () => {
   const s = await guardServer();
@@ -1533,7 +1480,7 @@ test("AW 不可用 → 固定 404，不回显 runId：未知运行、不在快�
   await s.close();
   // 读模型没有 readRunEvents：两个接口都是固定 404。
   const bare = createOwnerDashboardServer({
-    runDir: RUN_DIR, env: GUARD_ENV, nowFn: () => NOW, port: PORT, linkKeyFile: KEY_FILE,
+    runDir: RUN_DIR, env: GUARD_ENV, nowFn: () => NOW, port: PORT,
     createReadModelFn: () => guardModel({ withReader: false }),
   });
   assert.equal(await bare.refreshNow(), "ready");
@@ -1584,7 +1531,7 @@ test("AW 内部失败 → 固定 500，错误原文（含路径与秘密）不�
 
 test("AW LEAK: 响应里没有仓库 / 工作树 / 运行目录路径、令牌，也没有未脱敏的秘密——事件里注入了已知秘密值与服务端路径", async () => {
   const s = await guardServer();
-  const needles = [RUN_DIR, WORKSPACE_ROOT, `${WORKSPACE_ROOT}\\.wao-worktrees`, GUARD_SECRET, s.token].flatMap((n) => [n, JSON.stringify(n).slice(1, -1)]);
+  const needles = [RUN_DIR, WORKSPACE_ROOT, `${WORKSPACE_ROOT}\\.wao-worktrees`, GUARD_SECRET].flatMap((n) => [n, JSON.stringify(n).slice(1, -1)]);
   const urls = [
     ...["all", "messages", "commands", "errors"].map((f) => `${GOOD_ACTIVITY}&filter=${f}`),
     ...[["2", "message"], ["3", "command"], ["4", "output"], ["6", "error"]].map(([seq, part]) => `${EVENT}?runId=${GUARD_RUN}&seq=${seq}&part=${part}`),
@@ -1671,7 +1618,6 @@ async function streamServer(t, { model, stub, refresh = true } = {}) {
     runDir: RUN_DIR, env: GUARD_ENV,
     nowFn: () => NOW,
     port: PORT,
-    linkKeyFile: KEY_FILE,
     createReadModelFn: () => model,
     ...(stub === undefined ? {} : { createWorkerStreamsFn: () => stub.hub }),
   });
@@ -1679,27 +1625,6 @@ async function streamServer(t, { model, stub, refresh = true } = {}) {
   t.after(() => s.close());
   return s;
 }
-
-test("SW AUTH: 流逐请求验 bearer——无令牌 / 错令牌 401，固定错误体，先于参数与 loading；令牌不出现在应答里", async (t) => {
-  const s = await streamServer(t, { model: streamModel(), refresh: false }); // 还没发布：loading 也不能被无令牌的调用看到
-  for (const url of [GOOD_STREAM, STREAM, `${STREAM}?x=1`]) {
-    const bare = await drive(s.handler, { url });
-    assert.equal(bare.status, 401, `${url} 无令牌 → 401`);
-    assert.deepEqual(jsonOf(bare), { error: "unauthorized" });
-    assertSafeHeaders(bare);
-    for (const headers of [
-      { authorization: "Bearer " + "0".repeat(64) }, { authorization: s.token }, { authorization: "bearer " + s.token }, { authorization: "Bearer" },
-    ]) {
-      const wrong = await drive(s.handler, { url, headers });
-      assert.equal(wrong.status, 401, `${url} 错令牌 → 401`);
-      assert.deepEqual(jsonOf(wrong), { error: "unauthorized" });
-      assert.ok(!wrong.body.includes(s.token));
-    }
-  }
-  // 鉴权先于参数：无令牌时坏参数也是 401，不是 400。
-  const badFirst = await drive(s.handler, { url: `${GOOD_STREAM}&x=1` });
-  assert.equal(badFirst.status, 401);
-});
 
 test("SW METHOD: 流只许 GET——其余方法 405 + Allow: GET，OPTIONS 不开 CORS", async (t) => {
   const s = await streamServer(t, { model: streamModel() });
@@ -1828,11 +1753,10 @@ test("SW 连接总数到上限 → 503 + 固定错误体（在定位之前就挡
   const handed = open.calls[0];
   assert.deepEqual(
     Object.keys(handed).sort(),
-    ["afterSeq", "cursor", "filter", "headers", "res", "runId", "token"],
-    "路由只交这几样（145b 起含开流 bearer——流要复核会话是否仍有效）：没有读模型、没有服务端路径",
+    ["afterSeq", "cursor", "filter", "headers", "res", "runId"],
+    "路由只交这几样（242：没有口令）：没有读模型、没有服务端路径",
   );
   assert.deepEqual([handed.runId, handed.afterSeq, handed.cursor, handed.filter], [GUARD_RUN, 3, GOOD_CURSOR, "errors"], "参数原样（afterSeq 已是数）");
-  assert.equal(handed.token, s2.token, "145b：开流时的 bearer 原样交给流（复核会话用）");
   const { res: _res, headers } = handed;
   assert.equal(headers["content-type"], "text/event-stream");
   assert.equal(headers["cache-control"], "no-store");
@@ -1874,7 +1798,7 @@ test("SW close() 先断流：关服务时路由交出去的流被全断开；cre
   assert.equal(stub.closed, 1, "close() 断开全部流连接（先于关 server）");
   // 不注入工厂：用真的流（真实连接下的断流见 ownerDashboardV2Stream.test.js E6）。
   assert.throws(() => createOwnerDashboardServer({
-    runDir: RUN_DIR, env: {}, nowFn: () => NOW, port: PORT, linkKeyFile: KEY_FILE,
+    runDir: RUN_DIR, env: {}, nowFn: () => NOW, port: PORT,
     createReadModelFn: () => fakeReadModel().model, createWorkerStreamsFn: "not a function",
   }), TypeError);
 });
@@ -1884,13 +1808,12 @@ test("SW 与别的接口同一套错误体；紧邻的路径是固定 404；别�
     model: { ...streamModel(), readRunEvents: async (runId) => (runId === GUARD_RUN ? guardEvents() : null) },
   });
   const bodies = {
-    401: (await drive(s.handler, { url: GOOD_STREAM })).body,
     405: (await drive(s.handler, { method: "POST", url: GOOD_STREAM, headers: auth(s) })).body,
     400: (await drive(s.handler, { url: `${GOOD_STREAM}&x=1`, headers: auth(s) })).body,
     404: (await drive(s.handler, { url: `${STREAM}?runId=run_nobody`, headers: auth(s) })).body,
   };
   assert.deepEqual(bodies, {
-    401: '{"error":"unauthorized"}', 405: '{"error":"method_not_allowed"}', 400: '{"error":"bad_request"}', 404: '{"error":"not_found"}',
+    405: '{"error":"method_not_allowed"}', 400: '{"error":"bad_request"}', 404: '{"error":"not_found"}',
   });
   const worker404 = (await drive(s.handler, { url: "/api/worker?runId=run_nobody", headers: auth(s) })).body;
   assert.equal(bodies[404], worker404, "与 /api/worker 的 404 逐字相同");
@@ -1899,30 +1822,6 @@ test("SW 与别的接口同一套错误体；紧邻的路径是固定 404；别�
   }
   assert.equal((await drive(s.handler, { url: GOOD_ACTIVITY, headers: auth(s) })).status, 200, "紧邻的 activity 照常");
   assert.equal((await drive(s.handler, { url: "/api/workers", headers: auth(s) })).status, 200);
-});
-
-test("TOKEN: 令牌不出现在三个接口任何状态的响应体或响应头里", async () => {
-  const { model } = fakeReadModel();
-  const s = makeServer({ readModel: model });
-  const cases = [
-    ...ROUTES.map((url) => ({ url, headers: auth(s) })), // loading
-    ...ROUTES.map((url) => ({ url })), // 401
-    { url: "/api/workers?project=../x", headers: auth(s) }, // 400
-    { url: "/api/overview?x=1", headers: auth(s) }, // 400
-    { method: "POST", url: "/api/attention", headers: auth(s) }, // 405
-  ];
-  for (const c of cases) {
-    const r = await drive(s.handler, c);
-    assert.ok(!r.body.includes(s.token), `token absent from body (${c.method || "GET"} ${c.url})`);
-    assert.ok(!JSON.stringify(r.headers).includes(s.token), `token absent from headers (${c.method || "GET"} ${c.url})`);
-    assertSafeHeaders(r);
-  }
-  await s.refreshNow();
-  for (const url of ROUTES) {
-    const r = await drive(s.handler, { url, headers: auth(s) });
-    assert.ok(!r.body.includes(s.token));
-    assertSafeHeaders(r);
-  }
 });
 
 // =====================================================================
@@ -2121,4 +2020,96 @@ test("R2-5b（242a）: /api/workers 先留住过期未处理的行再应用 500 
   assert.equal(workers.workers.length, 500, "行数上限照旧 500");
   assert.ok(workers.workers.some((row) => row.runId === "run_stale"), "过期未处理的行被先留住，不会被 500 行上限截掉");
   assert.ok(workers.workers.some((row) => row.attentionIds.includes("failed:run_stale")), "它挂着过期事项的 id");
+});
+// =====================================================================
+// 第 242 批：真实端口上的"没有口令"端到端
+//   起一个真服务（真 socket，无口令、无存储），/ 跳到 /v2/；三个数据接口与活动流都是 200。
+//   请求级守卫照旧：错误 Host、Sec-Fetch-Site: cross-site / same-site、非 GET 各被拒；
+//   任何响应都不带 CORS 头。
+// =====================================================================
+test("E2E (242, real socket): no credential → pages and data load; the Host / Sec-Fetch-Site / GET guards still hold; no CORS", async () => {
+  const { model: base } = fakeReadModel({
+    snapshotFactory: () => ({
+      generatedAt: NOW_ISO,
+      projects: [{ slug: "alpha", name: "Alpha", repo: "unknown", branchesObservedAt: null, consultRecords: "available" }],
+      runs: [runRow({ runId: GUARD_RUN, state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null, startedAt: ago(HOUR) })],
+      consults: [],
+    }),
+  });
+  // The real stream hub stats the transcript file: give it a REAL file (a temp one).
+  const transcriptDir = mkdtempSync(join(tmpdir(), "wao-dash-e2e-stream-"));
+  const transcriptFile = join(transcriptDir, "run_live.jsonl");
+  const transcriptBytes = Buffer.from(`${guardEvents().map((event) => JSON.stringify(event)).join("\n")}\n`, "utf8");
+  writeFileSync(transcriptFile, transcriptBytes);
+  after(() => rmSync(transcriptDir, { recursive: true, force: true }));
+  const model = {
+    ...base,
+    locateRunTranscript: async (runId) => (runId === GUARD_RUN ? { path: transcriptFile, bytes: transcriptBytes, identity: "f".repeat(64) } : null),
+  };
+  const s = createOwnerDashboardServer({
+    runDir: RUN_DIR, env: {}, nowFn: () => NOW, port: 0,
+    createReadModelFn: () => model,
+  });
+  assert.equal(await s.refreshNow(), "ready");
+  const { port } = await s.listen();
+  const request = (path, { method = "GET", headers = {} } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  try {
+    // "/" 跳到 /v2/（空响应体）。
+    const root = await request("/");
+    assert.deepEqual([root.status, root.headers.location, root.body], [302, "/v2/", ""]);
+
+    // 三个数据接口：没有任何凭据就是 200。
+    for (const path of ["/api/overview", "/api/workers", "/api/attention"]) {
+      const r = await request(path);
+      assert.equal(r.status, 200, path);
+      assert.equal(JSON.parse(r.body).status, "ready", path);
+      assert.ok(!("access-control-allow-origin" in r.headers), `${path}: no CORS opt-in`);
+    }
+
+    // 活动流：200 text/event-stream（真连接；读到第一帧就断开）。
+    const stream = await new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: `${STREAM}?runId=${GUARD_RUN}`, method: "GET" }, (res) => {
+        const chunks = [];
+        const done = () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") });
+        res.on("data", (c) => {
+          chunks.push(c);
+          if (Buffer.concat(chunks).toString("utf8").includes("\n\n")) {
+            done();
+            req.destroy();
+            res.destroy();
+          }
+        });
+        res.on("end", done);
+      });
+      req.on("error", reject);
+      req.end();
+      setTimeout(() => reject(new Error("the stream sent no frame")), 4000).unref();
+    });
+    assert.equal(stream.status, 200);
+    assert.match(stream.headers["content-type"], /^text\/event-stream/);
+    assert.equal(stream.headers["cache-control"], "no-store");
+    assert.ok(!("access-control-allow-origin" in stream.headers), "the stream has no CORS header");
+
+    // 守卫：错误的 Host / 跨站的 Fetch Metadata / 非 GET 都被拒，且不带 CORS 头。
+    const badHost = await request("/api/overview", { headers: { host: "attacker.example" } });
+    assert.deepEqual([badHost.status, JSON.parse(badHost.body)], [401, { error: "unauthorized" }]);
+    for (const site of ["cross-site", "same-site"]) {
+      const r = await request("/api/overview", { headers: { "sec-fetch-site": site } });
+      assert.deepEqual([r.status, JSON.parse(r.body)], [401, { error: "unauthorized" }], site);
+      assert.ok(!("access-control-allow-origin" in r.headers), `${site}: no CORS header`);
+    }
+    const post = await request("/api/overview", { method: "POST" });
+    assert.deepEqual([post.status, post.headers.allow, JSON.parse(post.body)], [405, "GET", { error: "method_not_allowed" }]);
+    assert.ok(!("access-control-allow-origin" in post.headers), "POST: no CORS header");
+  } finally {
+    await s.close();
+  }
 });
