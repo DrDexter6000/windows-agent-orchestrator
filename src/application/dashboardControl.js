@@ -7,7 +7,7 @@
 //   - last-port.json 只记最近一次成功发布的端口（不再有口令指纹）；下次启动优先绑同一端口，
 //     书签才稳定；
 //   - 端口真的变了（上次端口被占，退回随机端口）时，发布后提示"端口变了，请用新地址"；
-//   - 旧版本留下的 link.key 在启动时顺手删掉（删不掉不影响启动）。
+//   - 旧版本留下的 link.key 由实例进程启动时删掉；启动器不删——还在跑的旧实例靠它认人，提前删会先弄坏旧看板。
 //
 // 流程（先读决策 0131 第 2 条与本批任务书）：
 //   1. 复用检查（不取锁）：instance.json 三态读取（不存在/读不出/在），在的话先取
@@ -77,7 +77,6 @@ import {
   writeStopRequest,
   readLastPortRecord,
   writeLastPortRecord,
-  removeLegacyLinkKey,
   stateDirPresent,
 } from "./dashboardFiles.js";
 import { ensureDashboardStateDir, verifyDashboardStateDir } from "../application/dashboardAcl.js";
@@ -240,19 +239,18 @@ async function settleReusable(io, stateDir, probe) {
 
 /**
  * 发布收尾：把这次端口写成新的"上次端口"记录，返回命令层要用的结果。
- * 提示（notice）就一条规则：发布前读到过记录、而端口不同 → 说端口变了；其余不提示。
+ * portChanged 就一条规则：发布前读到过记录、而端口不同 → 说端口变了；其余不提示。
  * 记录写失败照旧说出来（下次启动只是不再优先这个端口）。
  */
 async function finishLaunch(dep, stateDir, port, { recordBefore }) {
-  let notice = "none";
-  if (recordBefore !== null && recordBefore.port !== port) notice = "port";
+  const portChanged = recordBefore !== null && recordBefore.port !== port;
   let portRecorded = true;
   try {
     await dep.writeLastPortRecord(stateDir, { port });
   } catch {
     portRecorded = false;
   }
-  return { notice, portChanged: notice === "port", portRecorded };
+  return { portChanged, portRecorded };
 }
 
 /**
@@ -283,12 +281,6 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
 
   const dir = await dep.ensureStateDir(stateRoot, stateDir);
   if (dir.ok !== true) throw controlError("state_dir_rejected");
-  // 第 272 批：旧版本留下的长期链接口令不再使用；还在就顺手删掉（删不掉不影响启动）。
-  try {
-    dep.removeLegacyLinkKey(stateDir);
-  } catch {
-    // 尽力而为
-  }
 
   const overallStart = dep.now();
   // 推迟发布之后，旧子进程（没被发布）要到"旧截止 + 一个实例轮询周期"才发现自己没被发布、再用至多
@@ -658,10 +650,6 @@ export function defaultControlIo(overrides = {}) {
         timeoutMs: Math.max(1, deadline - Date.now()),
       });
       return created.ok === true ? { ok: true, pid: created.pid } : { ok: false, detail: created.detail };
-    },
-    // 272: 旧版本留下的链接口令（新代码不读不写；启动时尽力删掉）。
-    removeLegacyLinkKey(stateDir) {
-      return removeLegacyLinkKey(stateDir);
     },
     async readLastPortRecord(stateDir) {
       return readLastPortRecord(stateDir);

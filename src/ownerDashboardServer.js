@@ -23,8 +23,6 @@
 //     the Host. There is NO credential at all (batch 272): any local browser can
 //     open the page and read the data — the accepted exposure is that other
 //     Windows accounts and sandboxed programs on the same computer can read it too.
-//     GET /api/session is the fixed 404: the one-time start code, the session tokens
-//     and the long-term link key are gone.
 //   - GET only — every other method → 405 (Allow: GET). No CORS opt-in: OPTIONS
 //     is NOT preflight-handled and never sets Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at
@@ -165,23 +163,12 @@
 //   - STATIC_ASSETS holds ONLY the /v2 files; src/owner-dashboard/{index.html,app.js,styles.css}
 //     and the routes "/styles.css" / "/app.js" are gone.
 //   - "/" and "/index.html" answer 302 with Location: /v2/, the same safe headers, an empty
-//     body and no credential. The browser keeps the URL fragment across a redirect, so an old
-//     bookmarked /#token=… still lands on /v2/#token=… and stays client-side only.
+//     body.
 //   - The legacy-only data routes GET /api/runs and GET /api/activity (and their query
 //     parsers, injectable services and run-summary cache) are deleted; the old paths are the
 //     fixed 404 like any unknown route.
 //   - V2_CSP is still the ONE relaxation (img-src blob:) for /v2 files only; every other
 //     response keeps the base policy.
-//
-// Batch 272 (Owner 12-12): the long-term link key is gone. Any local browser (a fresh profile, no
-// storage) that opens http://127.0.0.1:<port>/ sees the data; the accepted exposure is that other
-// Windows accounts and sandboxed programs on the same computer can read the dashboard too.
-//   - Every request still checks the Host; every data route (including the event stream and the
-//     image route) still checks Sec-Fetch-Site when the browser sent it. Both checks live in ONE
-//     place (guardRequest).
-//   - GET /api/session is the fixed 404 (no exchange route at all).
-//   - Everything else (CSP, no-store, nosniff, no embedding, fixed errors, closed queries) is
-//     unchanged.
 //
 // Imports (the import-contract test in ownerDashboardServer.test.js pins it):
 // node:http / node:crypto / node:url / node:fs / node:path, the Owner read model
@@ -413,13 +400,6 @@ function sendRedirect(res, location) {
   res.writeHead(302);
   res.end();
 }
-
-// Every /api/* data route: the ONE set the request-level guard uses to decide whether
-// Sec-Fetch-Site is required (it is only meaningful for data, not for a page entry).
-const DATA_PATHS = Object.freeze(new Set([
-  "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
-  "/api/worker/activity", "/api/worker/event", "/api/worker/stream",
-]));
 
 /**
  * 272: the ONE request-level guard, run for every route before anything else is answered. Order:
@@ -1062,7 +1042,7 @@ function createHandler(ctx) {
       return sendJson(res, 400, ERR.bad_request);
     }
     const sp = u.searchParams;
-    const dataRoute = DATA_PATHS.has(u.pathname);
+    const dataRoute = u.pathname.startsWith("/api/");
 
     // "localhost" is what people type: a page entry opened that way goes to the one real address. The
     // target is fixed and nothing else is served under that name (data stays 401 below).
@@ -1097,10 +1077,6 @@ function createHandler(ctx) {
       // 无凭据、GET、固定形状；nonce 不是秘密。
       return sendJson(res, 200, { status: "ok", nonce: ctx.nonce });
     }
-
-    // 241: the retired exchange route is the fixed 404 — no start code, no session token, and no
-    // hint of which routes exist (there is no credential any more either).
-    if (u.pathname === "/api/session") return sendJson(res, 404, ERR.not_found);
 
     // Batch 145a: the retired legacy entry redirects to the one page.
     const redirect = LEGACY_REDIRECTS.get(u.pathname);

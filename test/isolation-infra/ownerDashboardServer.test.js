@@ -10,7 +10,6 @@
 //   - strict Host on EVERY route (a DNS-rebinding request is refused),
 //   - Sec-Fetch-Site: same-origin (or absent) on every data route; the /v2 page entry
 //     accepts a bookmark navigation (Sec-Fetch-Site: none) — both with the right Host,
-//   - GET /api/session is the fixed 404 (no exchange route at all),
 //   - bind 127.0.0.1 only + port 0|1024..65535, any other host/port rejected BEFORE listen,
 //   - GET only (other methods → 405), unknown route → fixed 404,
 //   - 145a: the retired "/" and "/index.html" answer 302 → /v2/ (empty body, safe headers);
@@ -131,7 +130,7 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
     "/api/worker/stream?runId=run_1",
   ];
-  for (const url of dataRoutes) {
+  for (const url of [...dataRoutes, "/api/any-later-route"]) {
     for (const site of ["cross-site", "same-site", "none"]) {
       const r = await drive(s.handler, { url, headers: { "sec-fetch-site": site } });
       assert.equal(r.status, 401, `${url} with Sec-Fetch-Site: ${site} → 401`);
@@ -151,19 +150,6 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
   // 但页面入口的 Host 仍然要查（rebinding 的 HTML 也不给）。
   const badHost = await drive(s.handler, { url: "/v2/", headers: { "sec-fetch-site": "none", host: "attacker.example:18090" } });
   assert.equal(badHost.status, 401, "a page entry with the wrong Host is refused");
-});
-
-test("ROUTE (272): GET /api/session is the fixed 404 — the retired exchange route issues nothing", async () => {
-  const s = makeServer();
-  for (const headers of [{}, { authorization: "Bearer " + "0".repeat(64) }, { "sec-fetch-site": "same-origin" }]) {
-    const r = await drive(s.handler, { url: "/api/session", headers });
-    assert.equal(r.status, 404, `no exchange route (headers: ${JSON.stringify(headers)})`);
-    assert.deepEqual(jsonOf(r), { error: "not_found" });
-  }
-  for (const url of ["/api/session?x=1", "/api/session/"]) {
-    const r = await drive(s.handler, { url });
-    assert.equal(r.status, 404, `${url} is just an unknown route`);
-  }
 });
 
 // =====================================================================
@@ -310,7 +296,9 @@ test("SAFE HEADERS: present on every outcome; no CORS header anywhere", async ()
     { url: "/" }, // 302
     { url: "/v2" },
     { url: "/api/overview" }, // 200 loading
-    { url: "/api/session" }, // 404 (retired)
+    { url: "/v2/", headers: { host: "attacker.example:18090" } }, // 401 (Host)
+    { url: "/api/overview", headers: { "sec-fetch-site": "cross-site" } }, // 401 (Sec-Fetch-Site)
+    { url: "/v2/", headers: { host: "localhost:18090" } }, // 302 to 127.0.0.1
     { url: "/api/workers?project=bad/slug" }, // 400
     { url: "/nope" }, // 404
     { url: "/api/runs" }, // 404 (retired)

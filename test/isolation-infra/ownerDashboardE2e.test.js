@@ -269,9 +269,6 @@ test("E2E-6 restart 换新的 pid 与 nonce", async (t) => {
   // 重启之后，本机浏览器照常直接读。
   const overview = await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`);
   assert.equal(overview.status, 200, "the dashboard still reads without a credential");
-  // 旧格式的交换路由不再存在。
-  const retired = await fetchJson(`http://127.0.0.1:${fresh.port}/api/session`);
-  assert.equal(retired.status, 404, "the retired exchange route is the fixed 404");
   // 收尾：停掉新代。
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0);

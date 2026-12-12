@@ -186,7 +186,6 @@ function recordingControlIo(seen, instanceRunDir) {
     listenerPids: async (port) => (port === 9001 ? [777] : []),
     health: async (port) => (port === 9001 ? { ok: true, nonce: "ab".repeat(16) } : { ok: false }),
     spawnServe: async () => ({ ok: true, pid: 777 }),
-    removeLegacyLinkKey: () => true,
     readLastPortRecord: async () => null,
     writeLastPortRecord: async () => {},
     buildSnapshot: async () => instance.build,

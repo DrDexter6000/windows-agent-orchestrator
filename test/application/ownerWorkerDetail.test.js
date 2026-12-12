@@ -1693,12 +1693,10 @@ test("闭集：交付物的 kind / state / reason 都落在导出的闭集里（
   }
 });
 
-test("路由是闭集：服务源码里的 /api/ 数据路由恰好是这 8 个（第 145a 批删掉旧界面的 /api/runs 与 /api/activity；第 241 批把 /api/session 降成固定 404 的墓碑）；其余 /api/* 固定 404", async () => {
+test("路由是闭集：服务源码里的 /api/ 数据路由恰好是这 8 个（第 145a 批删掉旧界面的 /api/runs 与 /api/activity）；其余 /api/* 固定 404", async () => {
   const src = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "../..", "src", "ownerDashboardServer.js"), "utf8");
   // 第 141c 批：路径允许一级或两级（`/api/worker/activity`）。旧正则只认一级，会让新路由悄悄漏出守卫。
-  // 241：/api/session 在源码里只剩那一行固定 404 的墓碑，不是数据路由。
-  const RETIRED = new Set(["session"]);
-  const declared = new Set([...src.matchAll(/"\/api\/([a-z]+(?:\/[a-z]+)?)"/g)].map((m) => m[1]).filter((route) => !RETIRED.has(route)));
+  const declared = new Set([...src.matchAll(/"\/api\/([a-z]+(?:\/[a-z]+)?)"/g)].map((m) => m[1]));
   assert.deepEqual(
     [...declared].sort(),
     ["artifact", "attention", "overview", "worker", "worker/activity", "worker/event", "worker/stream", "workers"],

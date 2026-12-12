@@ -210,7 +210,6 @@ test("LAUNCHER: the command completes though the fake browser child never exits"
       listenerPids: async (port) => (port === 8123 ? [42] : []),
       health: async (port) => (port === 8123 ? { ok: true, nonce: instance.nonce } : { ok: false }),
       spawnServe: async () => ({ ok: true, pid: 1 }),
-      removeLegacyLinkKey: () => true,
       readLastPortRecord: async () => null,
       writeLastPortRecord: async () => {},
       buildSnapshot: async () => instance.build,

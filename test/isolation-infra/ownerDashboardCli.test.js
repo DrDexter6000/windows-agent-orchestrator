@@ -69,7 +69,6 @@ function makeIo(world) {
       world.candidate ??= { port: 9001, pid: 777, nonce: "ab".repeat(16), processCreatedAt: 1_700_000_000_000 };
       return { ok: true, pid: world.candidate.pid };
     },
-    removeLegacyLinkKey: () => true,
     readLastPortRecord: async () => {
       if (world.record !== undefined) return world.record === null ? null : { ...world.record };
       if (Number.isInteger(world.lastPort)) return { port: world.lastPort };

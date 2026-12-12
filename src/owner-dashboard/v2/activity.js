@@ -643,7 +643,7 @@ export function createActivityFeed({
     const reason = isObject(result) && result.ok !== true && typeof result.reason === "string" ? result.reason : "network";
     if (reason === "aborted") return; // the feed itself ended it
     if (reason === "unauthorized") {
-      givenUp = true; // a rejected token is not a dropped stream: nothing to count, and nothing to retry
+      givenUp = true; // a refused request is not a dropped stream: nothing to count, and nothing to retry
     } else if (++failures >= ACTIVITY_STREAM_FAILURES_MAX) {
       givenUp = true; // three in a row: stay with the poll until the tab is shown again or another worker opens
     }

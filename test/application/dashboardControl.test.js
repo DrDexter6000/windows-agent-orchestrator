@@ -2,7 +2,7 @@
 //
 // 第 145b 批（修正一改定）：`wao dashboard` 的拉起/复用/停机状态机。
 // 第 241 批：启动码退役，改为"每个运行目录一个长期链接口令"+"记住上次端口"。
-// 第 272 批：看板去掉口令；上次端口记录只剩端口（旧格式带指纹照样取端口），启动时删掉旧 link.key。
+// 第 272 批：看板去掉口令；上次端口记录只剩端口（旧格式带指纹照样取端口）。
 //
 // 两层：
 //   - 纯注入 io（快照、五查、三态、文案）——probe/health/spawn 假件，判定逻辑全查；
@@ -35,7 +35,7 @@ import {
 import {
   readInstanceRecordEx, publishInstanceRecord, readCandidateRecord, readResultRecord, removeResultRecord,
   createLaunchLock, readLaunchLock, takeOverStaleLock, writeStopRequest, lockFileName,
-  removeLaunchLockIfGeneration, removeCandidateRecord, sweepStateDirLeftovers, readLastPortRecord, writeLastPortRecord, removeLegacyLinkKey,
+  removeLaunchLockIfGeneration, removeCandidateRecord, sweepStateDirLeftovers, readLastPortRecord, writeLastPortRecord,
 } from "../../src/application/dashboardFiles.js";
 
 const RUN_DIR = "d:/proj/runs";
@@ -62,7 +62,6 @@ function makeWorld(overrides = {}) {
     spawned: [],
     published: 0,
     resultsRemoved: 0,
-    removedLegacyKeys: 0,
     failWriteLastPort: false,
     // 发布记录 = 最近一次成功发布的端口（第 272 批：没有口令指纹）。
     record: null,
@@ -95,7 +94,6 @@ function makeWorld(overrides = {}) {
     ensureStateDir: async () => ({ ok: true }),
     verifyStateDir: async () => ({ ok: true }),
     stateDirPresent: async () => true,
-    removeLegacyLinkKey: () => { w.removedLegacyKeys += 1; return true; },
     readInstanceEx: async () => {
       if (w.readStatus === "absent") return { status: "absent" };
       if (w.readStatus === "error") return { status: "error" };
@@ -161,7 +159,6 @@ test("reuse: every check passes -> reused, no spawn, build note same; the publis
   assert.equal(out.port, 8123);
   assert.equal(out.portChanged, false, "the same port as the remembered one (none yet)");
   assert.equal(w.lastPort, 8123, "the published port is remembered");
-  assert.equal(w.removedLegacyKeys, 1, "the batch-241 key file is deleted on start");
   assert.equal(out.buildNote, "same");
   assert.equal(w.spawned.length, 0);
   assert.equal(w.published, 0);
@@ -543,7 +540,6 @@ function realFilesIo(world, stateDir) {
       writeFileSync(join(stateDir, `candidate-${generation}.json`), JSON.stringify(candidate));
       return { ok: true, pid };
     },
-    removeLegacyLinkKey: () => removeLegacyLinkKey(stateDir),
     readLastPortRecord: () => readLastPortRecord(stateDir),
     writeLastPortRecord: (dir, record) => writeLastPortRecord(stateDir, record),
     buildSnapshot: async () => BUILD,
@@ -738,7 +734,7 @@ test("REAL FILES (145b-fix2): a failed launch then a second launch leaves ONLY i
     const { stateRoot, stateDir } = stateOf(base);
     mkdirSync(join(stateDir, "codes")); // 退役的 codes\：留在原处，新代码既不读也不建
     writeFileSync(join(stateDir, "instance.log"), "log\n");
-    writeFileSync(join(stateDir, "link.key"), "ab".repeat(32)); // 第 241 批的残留：启动时删掉
+    writeFileSync(join(stateDir, "link.key"), "ab".repeat(32)); // 第 241 批的残留：由实例进程启动时删；启动器不碰，免得弄坏还在跑的旧实例
     // 第一次：候选核对不过（候选 nonce 对不上）→ 失败；"子进程"随后（启动器已走）才写出自己的 result。
     const first = { now: 1_000_000, spawned: [], onSpawn: null, identity: {}, listeners: {}, health: {} };
     const firstIo = realFilesIo(first, stateDir);
@@ -762,8 +758,8 @@ test("REAL FILES (145b-fix2): a failed launch then a second launch leaves ONLY i
     assert.equal((await launchDashboard({ runDir: RUN_DIR, stateRoot, io: realFilesIo(second, stateDir) })).outcome, "launched");
     assert.deepEqual(
       readdirSync(stateDir).sort(),
-      ["codes", "instance.json", "instance.log", "last-port.json"],
-      "nothing but the live files (and the retired codes\\ left alone)",
+      ["codes", "instance.json", "instance.log", "last-port.json", "link.key"],
+      "nothing but the live files (the retired codes\\ and link.key are not the launcher's to remove)",
     );
     const recorded = await readLastPortRecord(stateDir);
     assert.equal(recorded.port, 9001, "the published port is remembered");

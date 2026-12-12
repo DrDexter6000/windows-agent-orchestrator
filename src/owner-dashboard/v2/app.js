@@ -124,7 +124,6 @@ async function boot() {
   const activity = createActivityFeed({
     fetchPage: (query) => request(activityPath(query), activitySignal()),
     fetchFull: (query) => request(eventPath(query), activitySignal()),
-
     // The event stream goes through the same reader; the feed owns the signal that ends it.
     fetchStream: (query) => readStream(streamPath(query), { signal: query.signal, onFrame: query.onFrame }),
     onEpoch: () => {
