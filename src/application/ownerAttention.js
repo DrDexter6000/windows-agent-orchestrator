@@ -400,15 +400,9 @@ function lineageCloseOf(run, since = null) {
 const isDecided = (acceptance) => acceptance?.status === "accepted" || acceptance?.status === "rejected";
 
 /**
- * 第 240f / 270a 批：一轮工作的交付是否**还在主控手上**——看板"主控在处理"的据之一，也是未收尾清单的
- * `next: decide` 口径（同一份，不在别处另写）。算"还在手上"：
- *   - 分支没有消失（branchPresent !== false；null = 仓库读不出，不当作消失）；
- *   - 还没裁决（accept/ reject 都算已裁决）；
- *   - 没被后续轮取代（supersededByRunId / superseded 都没有）；
- *   - 谱系没关（lineageClosedForRound）；
- *   - 也没落在默认分支上（已落地的只差补记，不算在等主控）；
- *   - 而且确有可裁决的交付：提交读得出，或交付视图判 ambiguous。有提交而收口或取代关系判不出的算"在手上"；
- *     运行中途断掉、从没打成包的不算（没有东西可裁决，说"先裁决"会让它永远收不了尾）。
+ * 一轮工作的交付是否还在主控手上：有交付提交、分支没有消失（读不出不当作消失），而且还没裁决、没被
+ * 后续轮取代、谱系没关、也没落地；验证在跑、失败或收口判不出都算。中途断掉、没打成包的不算——没有
+ * 东西可裁决。看板"主控在处理"与未收尾清单的 next 共用这一份。
  */
 export function deliveryStillWithLead(run) {
   const delivery = run?.delivery;
@@ -418,7 +412,7 @@ export function deliveryStillWithLead(run) {
   if (text(run?.supersededByRunId) !== null || run?.superseded === true) return false; // 后面的一轮取代了它
   if (lineageClosedForRound(run, delivery.settledAt)) return false; // 谱系已关：这条线结束了
   if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，只差补记
-  return text(delivery.commit) !== null || delivery.ambiguous === true;
+  return text(delivery.commit) !== null;
 }
 
 /**
@@ -1006,7 +1000,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (item.kind !== "failed" && branches?.landed === true) continue;
     pendingOwnerRuns.add(item.runIds[0]);
   }
-  for (const run of runs) if (deliveryStillWithLead(run)) pendingOwnerRuns.add(run.runId);
+  // 仓库读不出（branchPresent 为 null）时不说"在处理"：那一轮自己也不会出待裁决事项，两边都不列就漏了。
+  for (const run of runs) if (deliveryStillWithLead(run) && run.delivery.branchPresent === true) pendingOwnerRuns.add(run.runId);
   /**
    * 同一件事里在 since 之后才开始、并且**还挂着**的最晚一个"新动静"，没有就 null。排除事项
    * 自己的运行与证据（它们是这件事本身）。第 240b 批：只认三种证据——
@@ -1169,26 +1164,19 @@ const TASK_KEY_MAX_DEPTH = 4;
  *     快照里就用 reviewedRunId 本身；
  *   - 方案会审的席位（没有 reviewedRunId）：consult:<groupId>，同一场会审的各席相同；
  *   - 其余（普通运行）：谱系键——谱系根的 runId，读不到就是自己的 runId。
- * 第 270a 批：`wao retry` 起的是一条**新谱系**（run.started.retryOf 指向被重派的那次运行）——重派不是另一件事，
- * 先像追谱系根一样追 retryOf（防环、同一深度上限），追到的运行的键就是这一轮的键；重派在跑 / 又失败都算同一件。
- * 递归有深度上限（TASK_KEY_MAX_DEPTH）并防环（chain 是递归路上已经算过的运行）：超限或成环时退回
- * 被审运行的 runId（会审链）/ 谱系键（retry 链），不挂死。一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
+ * 递归有深度上限（TASK_KEY_MAX_DEPTH）并防环（chain 是递归路上已经算过的席位）：超限或成环时退回
+ * 被审运行的 runId，不挂死。一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
  * 只读快照里的运行与会审组，与 Workers 的项目筛选无关（筛选只决定哪些行出现，不改键）。
  */
 function taskKeyOf(run, runsById, seatByRun, chain, depth) {
   const rootId = text(run.lineageRootRunId);
   const root = rootId !== null && rootId !== run.runId ? runsById.get(rootId) : undefined;
   const base = root ?? run;
-  const path = new Set(chain).add(base.runId);
-  const retryOf = text(base.retryOf);
-  const retried = retryOf !== null && retryOf !== base.runId ? runsById.get(retryOf) : undefined;
-  if (retried !== undefined && depth < TASK_KEY_MAX_DEPTH && !path.has(retried.runId)) {
-    return taskKeyOf(retried, runsById, seatByRun, path, depth + 1);
-  }
   const seat = seatByRun.get(base.runId);
   if (seat === undefined) return lineageKey(base);
   if (seat.reviewedRunId === null) return `consult:${seat.consult.groupId}`;
   const reviewed = runsById.get(seat.reviewedRunId);
+  const path = new Set(chain).add(base.runId);
   if (reviewed === undefined || depth >= TASK_KEY_MAX_DEPTH || path.has(seat.reviewedRunId)) return seat.reviewedRunId;
   return taskKeyOf(reviewed, runsById, seatByRun, path, depth + 1);
 }

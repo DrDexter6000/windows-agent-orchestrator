@@ -156,7 +156,7 @@ test("N1: wait —— 同一件事里还有运行没结束；不提示关线", (
   const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
   assert.equal(item.next, "wait");
   const line = openFailuresOpenItemLine({ items: [item], now: NOW });
-  assert.match(line, /^open item: 1 unresolved failed task\(s\); oldest \d+ day\(s\) old; next: a run or verification of this task is still going/);
+  assert.match(line, /^open item: 1 unresolved failed task\(s\); oldest \d+ day\(s\) old; next: a run of this task is still going/);
   assert.ok(!line.includes("lineage-close"), `wait 不得提示关线：${line}`);
 });
 
@@ -169,7 +169,7 @@ test("N2: decide —— 同一件事里有交付还在主控手上（未裁决�
   assert.ok(item, "前提：还有未了结的失败");
   assert.equal(item.next, "decide");
   const line = openFailuresOpenItemLine({ items: [item], now: NOW });
-  assert.match(line, /next: a delivery of this task is still with the Lead — decide it first/);
+  assert.match(line, /next: a delivery of this task is not decided yet — check it with run_delivery and decide it first/);
   assert.ok(!line.includes("lineage-close"), `decide 不得提示关线：${line}`);
 });
 
@@ -193,7 +193,7 @@ test("N4: 全部在等时用最老那件的说法；有可处理件时点名它�
   ];
   const items = openFailuresOf(snapshotOf(waitOnly), attentionOf(snapshotOf(waitOnly)));
   const line = openFailuresOpenItemLine({ items, now: NOW });
-  assert.match(line, /next: a run or verification of this task is still going/);
+  assert.match(line, /next: a run of this task is still going/);
   assert.ok(!line.includes("wao runs diagnose"), "没有可处理的运行时不给诊断命令");
   // 等着的旧件 + 可处理的新件：命令点名可处理那件。
   const mixed = [
@@ -349,48 +349,30 @@ test("S1: 同一项目的并发调用串行——两次刷新不重叠", async (
   }
 });
 
-// ===== 第 270a 批：next 的每一条来源、retryOf、latestRunId、单项目范围、读不出 =====
+// ===== 第 270a 批：next 的每一条来源、latestRunId、单项目范围、读不出 =====
 
 const deliveryOf = (over = {}) => ({ ...awaitingDelivery(), ...over });
 
-test("A1-1 wait：同一件事里有交付的验证还没出结果（即使那份交付也在等裁决）；不提示关线", () => {
-  const runs = [
-    failedRun("run_f", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
-    runRow("run_g", {
-      lineageRootRunId: "run_f", startedAt: ago(5 * HOUR), terminalAt: ago(HOUR),
-      delivery: deliveryOf({ verification: { status: "pending", reverify: { status: "none", reason: null } } }),
-    }),
-  ];
-  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
-  assert.ok(item, "前提：失败仍未了结");
-  assert.equal(item.next, "wait", "验证没结果先等，不催关线");
-  const line = openFailuresOpenItemLine({ items: [item], now: NOW });
-  assert.match(line, /next: a run or verification of this task is still going/);
-  assert.ok(!line.includes("lineage-close"), line);
-});
-
-test("A1-2 wait：失败席位所在会审有 follows 后代、其中同名席位正在跑（consultFollowsDescendants）；跑完没答复则 handle", () => {
-  const consult = (over = {}) => ({
-    consultId: "consult_a", projectSlug: "shop", createdAt: ago(3 * HOUR), reviewedRunId: null, q1Declared: false,
-    seats: [{ agentId: "seat_a", runId: "run_seat", runState: "failed", q1: null, replied: false }],
-    ...over,
-  });
-  const followUp = (seatRunId, runState, replied) => consult({
-    consultId: "consult_b", createdAt: ago(HOUR), follows: "consult_a",
-    seats: [{ agentId: "seat_a", runId: seatRunId, runState, q1: null, replied }],
-  });
-  const seat = seatRun("run_seat", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) });
-  const followRun = (over) => runRow("run_follow", { taskType: "plan_review", title: "review run_follow", ...over });
-  const of = (followUpRun, runState, replied) => {
-    const runs = [seat, followUpRun];
-    const consults = [consult(), followUp("run_follow", runState, replied)];
-    return openFailuresOf(snapshotOf(runs, consults), attentionOf(snapshotOf(runs, consults)))[0];
+test("A1-1 验证还没出结果的交付：没裁决的归 decide、不提示关线；已拒收 / 分支已回收 / 被取代的不再挡住后面失败的收尾", () => {
+  const of = (runOver = {}, deliveryOver = {}) => {
+    const runs = [
+      failedRun("run_f", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      runRow("run_g", {
+        lineageRootRunId: "run_f", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR),
+        delivery: deliveryOf({ verification: { status: "pending", reverify: { status: "none", reason: null } }, ...deliveryOver }),
+        ...runOver,
+      }),
+    ];
+    const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+    assert.equal(items.length, 1, "前提：失败仍未了结");
+    return items;
   };
-  const running = of(liveRun("run_follow"), "running", false);
-  assert.equal(running.next, "wait", "跟进轮的同名席位还在跑：等它");
-  assert.equal(running.taskKey, "consult:shop:consult_a", "失败席位仍按它自己的会审分组");
-  const ended = of(runRow("run_follow", { taskType: "plan_review", title: "review run_follow", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), "completed", false);
-  assert.equal(ended.next, "handle", "跟进轮结束、没有答复（也没有交付）→ 只能人来处理");
+  const pending = of();
+  assert.equal(pending[0].next, "decide");
+  assert.ok(!openFailuresOpenItemLine({ items: pending, now: NOW }).includes("lineage-close"));
+  assert.equal(of({}, { acceptance: { status: "rejected" } })[0].next, "handle", "验证没出结果就被拒收");
+  assert.equal(of({}, { branchPresent: false })[0].next, "handle", "分支早已回收");
+  assert.equal(of({ supersededByRunId: "run_newer" })[0].next, "handle", "已被后续轮取代");
 });
 
 test("A1-3 decide 口径（deliveryStillWithLead）：未裁决且分支没有消失 = 在主控手上；从没打成包的不算", () => {
@@ -399,7 +381,7 @@ test("A1-3 decide 口径（deliveryStillWithLead）：未裁决且分支没有�
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ branchPresent: null }) })), true, "分支读不出（不是消失）也算");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, settlement: { status: "undeterminable", reason: "terminal_delivery_ambiguous" } }) })), false, "中途断掉、没打成包：没有东西可裁决");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ settlement: { status: "undeterminable", reason: "delivery_facts_malformed" } }) })), true, "有提交而收口判不出：在主控手上");
-  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, ambiguous: true }) })), true, "交付视图 ambiguous：判不出是哪个提交，也要主控看");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, ambiguous: true }) })), false, "交付事实自相矛盾、没有可指认的提交：同样没有东西可裁决");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "accepted" } }) })), false, "已裁决");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "rejected" } }) })), false, "已拒收");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf(), supersededByRunId: "run_next" })), false, "被后续轮取代");
@@ -428,33 +410,6 @@ test("A1-4 decide：同一件事里有交付还在主控手上；被取代 / 已
   assert.equal(of(withDelivery({}, { acceptance: { status: "accepted" } })).next, "handle", "已裁决");
   assert.equal(of(withDelivery({}, { commit: null, settlement: { status: "undeterminable", reason: "terminal_delivery_ambiguous" } })).next, "handle",
     "没打成包的没有东西可裁决：说'先裁决'会让它永远收不了尾");
-});
-
-test("A2-1 retryOf 追成一件事：重派又失败与旧失败是一件，点名新的那次；旧的一轮不再单独催关线", () => {
-  const runs = [
-    failedRun("run_old", { startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
-    failedRun("run_retry", { retryOf: "run_old", lineageRootRunId: "run_retry", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
-  ];
-  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
-  assert.equal(items.length, 1, `重派不是另一件事：${JSON.stringify(items)}`);
-  assert.deepEqual(items[0].runIds, ["run_old", "run_retry"]);
-  assert.equal(items[0].latestRunId, "run_retry", "点名新的那次");
-  assert.equal(items[0].taskKey, "run_old", "同一把 taskKey（看板行、件数、next 同源）");
-  const line = openFailuresOpenItemLine({ items, now: NOW });
-  assert.ok(line.includes("wao runs lineage-close --run-id run_retry "), line);
-  assert.ok(!line.includes("--run-id run_old "), "旧的那次不再单独给命令");
-});
-
-test("A2-2 重派还在跑：仍是一件，next=wait，提示不关线", () => {
-  const runs = [
-    failedRun("run_old", { startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
-    liveRun("run_retry", { retryOf: "run_old", startedAt: ago(MIN) }),
-  ];
-  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
-  assert.deepEqual(items.map((item) => [item.runIds, item.next]), [[["run_old"], "wait"]]);
-  const line = openFailuresOpenItemLine({ items, now: NOW });
-  assert.match(line, /next: a run or verification of this task is still going/);
-  assert.ok(!line.includes("lineage-close"), line);
 });
 
 test("A3-1 latestRunId：优先取失败时刻读得出的里面最晚的一个（更晚但读不出的不算）", () => {

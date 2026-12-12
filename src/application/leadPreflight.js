@@ -916,7 +916,7 @@ export async function aggregateLeadPreflight({
       const openItemLines = await fn({
         authorizedWorkspaceRoot: workspaceBinding.root,
         runDir,
-        openFailureRunIds: openFailures === null
+        openFailureRunIds: openFailures === null || openFailures.complete === false
           ? null
           : new Set(openFailures.items.flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
       });

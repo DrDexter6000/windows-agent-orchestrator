@@ -1,13 +1,12 @@
 // src/application/openFailures.js
 //
-// 第 270a 批：未收尾失败清单——看板（/api/attention、/api/overview 与历史页筛选）和
+// 第 270 批：未收尾失败清单——看板（/api/attention、/api/overview 与历史页筛选）和
 // lead_preflight 共用这一份推导。一条失败只有**事实**能了结（后续成功、已重发、裁决、
 // 被取代、被审交付已了结、谱系关线，判定都在 deriveOwnerAttention 里）；时间不能。
 //
 //   - openFailuresOf(snapshot, attention)：纯函数。取未了结的 failed 事项（anomalies 里的
 //     failed 加 expired），按"一件事"归并——键是看板"一件事一行"的 taskKey（同一谱系、同一
-//     条 retryOf 链、同一场会审都算一件）。每件给出下一步：wait（这件事里还有东西在动或在
-//     等验证）→ decide（有交付还在主控手上）→ handle（其余）。
+//     场会审各算一件）。每件给出下一步 next，见 nextOf。
 //   - createProjectOpenFailures({ runDir })：常驻服务用的取数器。每个项目桶一个单项目范围的
 //     读模型实例（createOwnerReadModel 的 scope），同一项目的并发调用串行。项目身份用仓库
 //     现有的判定（identifyProjectFromCwd：链接工作树归主仓），桶名从仓库索引取。
@@ -16,12 +15,9 @@
 
 import { SAFE_BUCKET_SLUG_RE, loadBucketIndex } from "../projectBuckets.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
-import { consultFollowsDescendants } from "./consultFailures.js";
 import { deliveryStillWithLead, deriveOwnerAttention, ownerTaskKeyByRun } from "./ownerAttention.js";
 import { createOwnerReadModel } from "./ownerReadModel.js";
 
-/** 一件失败现在该做什么：wait / decide / handle。 */
-export const OPEN_FAILURE_NEXT = Object.freeze(["wait", "decide", "handle"]);
 /** lead_preflight 观察行的上限（observations 的 wire 上限）。 */
 export const OPEN_FAILURE_LINE_MAX_CHARS = 512;
 
@@ -64,62 +60,14 @@ const byFailureTime = (a, b) => byTime(a, b, (entry) => entry.runId);
 /** 一件事从老到新（年龄未知的排最后），同一时刻按 taskKey。 */
 const byAge = (a, b) => byTime(a, b, (item) => item.taskKey);
 
-/** 交付的验证（有效结果或复验）还没有结果。 */
-const verificationPending = (run) => run?.delivery?.verification?.status === "pending"
-  || run?.delivery?.verification?.reverify?.status === "pending";
-
 /**
- * 失败席位所在会审有没有"正在跑"的跟进轮：沿 follows 链（传递闭包）找后续会审里同名 agentId
- * 的席位，席位运行在快照里且还没结束就是。没有席位身份 / 没有后续 / 席位运行不在快照里 → 不算
- * （说不清不等于在跑）。
+ * 一件失败现在该做什么：wait 同一件事里还有运行没结束；decide 有交付还在主控手上（含验证还没出
+ * 结果的，见 deliveryStillWithLead）；其余 handle。wait / decide 都不提示关线。
  */
-function followUpRunning(runId, { seatOfRun, consultById, descendants, runsById }) {
-  const origin = seatOfRun.get(runId);
-  if (origin === undefined) return false;
-  const originId = text(origin.consult?.consultId);
-  const agentId = text(origin.seat?.agentId);
-  const later = originId === null ? undefined : descendants.get(originId);
-  if (agentId === null || later === undefined) return false;
-  for (const laterId of later) {
-    const consult = consultById.get(laterId);
-    if (consult === undefined) continue;
-    for (const seat of Array.isArray(consult.seats) ? consult.seats : []) {
-      if (text(seat?.agentId) !== agentId) continue;
-      const seatRun = runsById.get(text(seat?.runId));
-      if (seatRun !== undefined && seatRun.terminal === false) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * 同一件事里的运行现在在干什么，按 wait → decide → handle：
- *   - wait：还有运行没结束；有交付的验证还没出结果；失败席位所在的会审有跟进轮的同名席位在跑；
- *   - decide：有交付还在主控手上（deliveryStillWithLead 的同一份口径）；
- *   - 其余 handle。
- * wait / decide 都不提示关线。
- */
-function nextOf(failedRunIds, members, context) {
+function nextOf(members) {
   if (members.some((run) => run.terminal === false)) return "wait";
-  if (members.some((run) => verificationPending(run))) return "wait";
-  if (failedRunIds.some((runId) => followUpRunning(runId, context))) return "wait";
-  if (members.some((run) => deliveryStillWithLead(run) === true)) return "decide";
+  if (members.some((run) => deliveryStillWithLead(run))) return "decide";
   return "handle";
-}
-
-/** 会审席位与 follows 链的索引（同一份快照；单次推导只建一次）。 */
-function consultContextOf(snapshot) {
-  const consults = Array.isArray(snapshot?.consults) ? snapshot.consults : [];
-  const consultById = new Map();
-  const seatOfRun = new Map();
-  for (const consult of consults) {
-    const consultId = text(consult?.consultId);
-    if (consultId !== null && !consultById.has(consultId)) consultById.set(consultId, consult);
-    for (const seat of Array.isArray(consult?.seats) ? consult.seats : []) {
-      if (typeof seat?.runId === "string" && !seatOfRun.has(seat.runId)) seatOfRun.set(seat.runId, { consult, seat });
-    }
-  }
-  return { seatOfRun, consultById, descendants: consultFollowsDescendants(consults) };
 }
 
 /**
@@ -131,12 +79,11 @@ function consultContextOf(snapshot) {
  *   latestRunId: string, sinceMs: number|null, next: string}>}
  *   runIds 按失败时刻从早到晚（读不出的排最后）；latestRunId 是失败时刻读得出的里面最晚的一个
  *   （全都读不出才按 runIds 的次序取最后一个）；sinceMs 是这件事最早那次失败的时刻（读不出为
- *   null：年龄未知）；next 见 OPEN_FAILURE_NEXT。
+ *   null：年龄未知）；next 见 nextOf。
  *   清单按 sinceMs 从早到晚（年龄未知的排最后），同一时刻按 taskKey。
  */
 export function openFailuresOf(snapshot, attention) {
   const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
-  const runsById = new Map(runs.map((run) => [run.runId, run]));
   const taskKeyByRun = ownerTaskKeyByRun(snapshot);
   const runsByTask = new Map();
   for (const run of runs) {
@@ -155,19 +102,17 @@ export function openFailuresOf(snapshot, attention) {
     if (group.projectSlug === null) group.projectSlug = failure.projectSlug;
     group.entries.push(failure);
   }
-  const context = { ...consultContextOf(snapshot), runsById };
   const out = [];
   for (const group of byTask.values()) {
     const entries = group.entries.slice().sort(byFailureTime);
     const timed = entries.filter((entry) => entry.sinceMs !== null);
-    const members = runsByTask.get(group.taskKey) ?? [];
     out.push({
       projectSlug: group.projectSlug,
       taskKey: group.taskKey,
       runIds: entries.map((entry) => entry.runId),
       latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
       sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
-      next: nextOf(entries.map((entry) => entry.runId), members, context),
+      next: nextOf(runsByTask.get(group.taskKey) ?? []),
     });
   }
   return out.sort(byAge);
@@ -181,8 +126,8 @@ function ageDays(now, sinceMs) {
 
 /** next 的说明：handle 给诊断与关线两条路，wait / decide 给对应说法（都不提示关线）。 */
 function nextWords(next, runId) {
-  if (next === "wait") return "next: a run or verification of this task is still going; nothing to close yet";
-  if (next === "decide") return "next: a delivery of this task is still with the Lead — decide it first (run_delivery / run_delivery_review); nothing to close yet";
+  if (next === "wait") return "next: a run of this task is still going; nothing to close yet";
+  if (next === "decide") return "next: a delivery of this task is not decided yet — check it with run_delivery and decide it first; nothing to close yet";
   return `next: diagnose with \`wao runs diagnose ${runId}\`, then dispatch again or continue the fix; `
     + `if you will not pursue this line, close it: \`wao runs lineage-close --run-id ${runId} `
     + "--reason-file <reason file>` (dry run first, then --apply)";

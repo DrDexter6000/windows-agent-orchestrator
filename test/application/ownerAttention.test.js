@@ -57,7 +57,6 @@ import {
   consultSeatsArrived,
   deriveOwnerAttention,
   ownerLanes,
-  ownerTaskKeyByRun,
   selectOwnerWorkers,
 } from "../../src/application/ownerAttention.js";
 import { consultFailureVerdict, consultFollowsDescendants } from "../../src/application/consultFailures.js";
@@ -2082,6 +2081,9 @@ test("A 第 240f 批：新一轮刚交付、待裁决提醒还没生成时，旧
   const landedRound = derive(pair({ delivery: delivered({ settledAt: ago(30 * MINUTE), branches: { landed: true, landedBranch: "main", mergedBranch: null } }) }));
   assert.equal(byId(landedRound.decide, "awaiting_decision:run_rev").handling, null, "已落地：回到真在等");
   assert.deepEqual(landedRound.counts.decide, { open: 1, unknown: 0 });
+  // 仓库读不出新一轮的分支：它自己也不会出待裁决事项，旧事项不能跟着藏起来。
+  const unseenRound = derive(pair({ delivery: delivered({ settledAt: ago(30 * MINUTE), branchPresent: null }) }));
+  assert.equal(byId(unseenRound.decide, "awaiting_decision:run_rev").handling, null, "分支读不出：回到真在等");
   // 没有交付：回到真在等。
   const noDelivery = derive(pair({}));
   assert.equal(byId(noDelivery.decide, "awaiting_decision:run_rev").handling, null, "没有交付：回到真在等");
@@ -2710,47 +2712,4 @@ test("R269-1: subjectConclusions —— 剔除读不出的 / 不严格晚于失�
   assert.equal(consultFailureVerdict({
     failedAtMs, followUps: [], subjectConclusions: [], lineageClosedAt: ago(30 * MINUTE),
   }).resolution, "lineage_closed");
-});
-// =====================================================================
-// 第 270a 批：taskKey 追 retryOf（重派是同一件事）
-// =====================================================================
-
-test("第 270a 批：retryOf 追成同一把 taskKey——看板一行、件数同源；防环、有深度上限", () => {
-  const snap = snapshot([
-    failedRun({ runId: "run_old", startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
-    // wao retry：新谱系（root 是自己），run.started 里记 retryOf。
-    failedRun({ runId: "run_retry", retryOf: "run_old", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
-  ]);
-  const keys = ownerTaskKeyByRun(snap);
-  assert.equal(keys.get("run_retry"), keys.get("run_old"), "重派的一轮与旧失败是同一件事");
-  assert.equal(keys.get("run_old"), "run_old");
-  const rows = selectOwnerWorkers(snap, deriveOwnerAttention(snap, { now: NOW }), { now: NOW });
-  assert.deepEqual(rows.map((row) => [row.run.runId, row.taskKey]), [
-    ["run_retry", "run_old"],
-    ["run_old", "run_old"],
-  ], "Workers 行的 taskKey 同一把（页面据此并成一行）");
-
-  // 两轮重派：连续追（run_retry2 → run_retry → run_old）。
-  const chained = snapshot([
-    failedRun({ runId: "run_old" }),
-    failedRun({ runId: "run_retry", retryOf: "run_old" }),
-    failedRun({ runId: "run_retry2", retryOf: "run_retry" }),
-  ]);
-  const chainedKeys = ownerTaskKeyByRun(chained);
-  assert.deepEqual([chainedKeys.get("run_retry2"), chainedKeys.get("run_retry"), chainedKeys.get("run_old")], ["run_old", "run_old", "run_old"]);
-
-  // 成环（A retryOf B、B retryOf A）不挂死：各自都有非空的键（真实数据里 retry 边只能指向更早的运行，
-  // 成环是坏数据，这里只钉"不递归爆栈、键仍成立"）。
-  const cyclic = snapshot([
-    failedRun({ runId: "run_a", retryOf: "run_b" }),
-    failedRun({ runId: "run_b", retryOf: "run_a" }),
-  ]);
-  const cyclicKeys = ownerTaskKeyByRun(cyclic);
-  for (const value of cyclicKeys.values()) assert.ok(typeof value === "string" && value.length > 0, "环上也有非空键，不挂死");
-
-  // 深度上限：足够长的重派链也会停下来（不抛、键非空）。
-  const chain = [];
-  for (let i = 0; i < 8; i += 1) chain.push(failedRun({ runId: `run_d${i}`, retryOf: i === 0 ? null : `run_d${i - 1}` }));
-  const deepKeys = ownerTaskKeyByRun(snapshot(chain));
-  for (const value of deepKeys.values()) assert.ok(typeof value === "string" && value.length > 0, "每个运行都有非空键");
 });

@@ -1635,7 +1635,7 @@ test("第 270a 批：清单先于分支账（5b 在 5c 之前），清单 runId 
 
     // 清单读不出：5c 收到 null（失败分支一律不计），5d 不出明细。
     let secondArgs = null;
-    const unreadable = await aggregateLeadPreflight({
+    const unreadableInput = {
       workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
       registryPath: "/r.json", runDir,
       getRegistryInventoryFn: async () => [],
@@ -1645,8 +1645,11 @@ test("第 270a 批：清单先于分支账（5b 在 5c 之前），清单 runId 
       openFailuresFn: async () => { throw new Error("boom"); },
       openItemsFn: async (args) => { secondArgs = args; return []; },
       consultFailuresFn: async () => { throw new Error("should not run"); },
-    });
+    };
+    const unreadable = await aggregateLeadPreflight(unreadableInput);
     assert.equal(secondArgs.openFailureRunIds, null, "清单读不出 → null（不冒充空清单）");
+    await aggregateLeadPreflight({ ...unreadableInput, openFailuresFn: async () => ({ projectSlug: "shop", items, complete: false }), consultFailuresFn: async () => [] });
+    assert.equal(secondArgs.openFailureRunIds, null, "清单读不全 → 同样 null（漏掉的失败不能被当成已了结）");
     assert.ok(unreadable.observations.some((line) => line === "unresolved failures could not be read — the list may be incomplete; retry or open the dashboard's History"));
   } finally {
     cleanupDir(dir);
