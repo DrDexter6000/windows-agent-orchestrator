@@ -558,9 +558,15 @@ test("277 公开格已评则公开生效：私有格不显示并给 INFO；公�
   assert.equal(t.ratings.research.stars, 2);
   assert.equal(t.ratings.design.basis, "owner", "公开未评格照常填入私有评分");
   const obs = handle.laneProfiles().observations;
-  assert.ok(obs.some((o) => o.includes("sol") && o.includes("research") && o.includes("以公开为准")),
+  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["research"] 不生效')),
     "被覆盖的格子给一条 INFO（实际 " + JSON.stringify(obs) + "）");
-  assert.equal(obs.filter((o) => o.includes("以公开为准")).length, 1, "只覆盖 research 一格");
+  assert.equal(obs.filter((o) => o.includes("已有实测")).length, 1, "只覆盖 research 一格");
+  // 私有格全被公开实测盖住：旧的打分身份不参与比对，不触发待复核。
+  const covered = registryFromDoc({
+    lanePolicy: { sol: { ratings: { research: { stars: 5 } }, ratedAgainst: { ...RATING_MATCH, modelId: "m-old" } } },
+  }, RATINGS_LANES, { laneTraits: traits });
+  assert.equal("ownerRatedAgainst" in covered.laneProfiles().traits.sol, false);
+  assert.equal(covered.laneById("sol").ratingsState, "current");
 });
 
 test("277 打分身份：公开 null 时私有身份当 ratedAgainst 比对（无前缀）；公开在场且不同才另带 ownerRatedAgainst，原因句带「Owner 评分：」前缀", () => {
@@ -588,12 +594,12 @@ test("277 打分身份：公开 null 时私有身份当 ratedAgainst 比对（�
     "公开身份一致、只有私有身份不一致（实际 " + JSON.stringify(row.reviewReasons) + "）");
 });
 
-test("277 私有评分坏值分级：坏格只作废该格并报 issue；缺/坏 ratedAgainst 整块不生效；未知维度/子键 INFO；都不拦派发", () => {
+test("277 私有评分坏值分级：坏格只作废该格并报 issue；缺/坏 ratedAgainst 整块不生效；未知维度 INFO；都不拦派发", () => {
   const handle = registryFromDoc({
     lanePolicy: { sol: {
       ratings: {
         design: { stars: 6 },            // 坏 stars：该格不生效（issue）
-        code: { stars: 3, basis: "measured" }, // 未知子键：INFO，格照常生效
+        code: { stars: 3, basis: "measured" }, // 依据由来源定：写了也按 owner
         review: { stars: 4, note: "" },  // 坏 note：该格不生效（issue）
         visual: { stars: 2, note: "ok" }, // 合法：生效
         ghost: { stars: 5 },             // 未知维度：INFO
@@ -603,37 +609,36 @@ test("277 私有评分坏值分级：坏格只作废该格并报 issue；缺/坏
   }, RATINGS_LANES, { laneTraits: ratingTraits() });
   const t = handle.laneProfiles().traits.sol;
   assert.deepEqual(t.ratings.design, UNRATED_CELL, "坏 stars 格不生效");
-  assert.deepEqual(t.ratings.code, { stars: 3, basis: "owner" }, "未知子键只 INFO，格照常生效");
+  assert.deepEqual(t.ratings.code, { stars: 3, basis: "owner" }, "依据恒为 owner");
   assert.deepEqual(t.ratings.review, UNRATED_CELL, "坏 note 格不生效");
   assert.deepEqual(t.ratings.visual, { stars: 2, basis: "owner", note: "ok" }, "合法格照常生效");
   const obs = handle.laneProfiles().observations;
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings.design.stars 不合法')), "坏 stars 是 issue");
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings.code.basis 是未知键')), "未知子键是 INFO");
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings.review.note 不合法')), "坏 note 是 issue");
+  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["design"] 不合法（stars')), "坏 stars 是 issue");
+  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["review"] 不合法（note')), "坏 note 是 issue");
   assert.ok(obs.some((o) => o.includes("ghost") && o.includes("未知维度")), "未知维度是 INFO");
   assert.equal(handle.laneById("sol").ratingsState, "current", "坏值不拦派发，合法格照常合成");
 
   // 缺 ratedAgainst：整块不生效（issue）。
   const noRa = registryFromDoc({ lanePolicy: { sol: { ratings: { design: { stars: 4 } } } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
   assert.deepEqual(noRa.laneProfiles().traits.sol.ratings.design, UNRATED_CELL, "整块不生效");
-  assert.ok(noRa.laneProfiles().observations.some((o) => o.includes("ratedAgainst 不合法") && o.includes("整块不生效")));
+  assert.ok(noRa.laneProfiles().observations.some((o) => o.includes("打分身份") && o.includes("私有评分不生效")));
   // ratings 非对象：整块不生效（issue）。
   const badRatings = registryFromDoc({ lanePolicy: { sol: { ratings: 42, ratedAgainst: RATING_MATCH } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.ok(badRatings.laneProfiles().observations.some((o) => o.includes('lanePolicy["sol"].ratings 不合法')));
+  assert.ok(badRatings.laneProfiles().observations.some((o) => o.includes('lanePolicy["sol"].ratings 必须是对象')));
   assert.deepEqual(badRatings.laneProfiles().traits.sol.ratings.design, UNRATED_CELL);
-  // 空 ratings：没有可生效的格子，整块不生效（INFO）。
-  const empty = registryFromDoc({ lanePolicy: { sol: { ratings: {}, ratedAgainst: RATING_MATCH } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.ok(empty.laneProfiles().observations.some((o) => o.includes("没有可生效的格子")));
-  // 只有 ratedAgainst 没有 ratings：INFO（没有要生效的私有评分）。
-  const raOnly = registryFromDoc({ lanePolicy: { sol: { ratedAgainst: RATING_MATCH } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.ok(raOnly.laneProfiles().observations.some((o) => o.includes("缺 ratings")));
+  // 空 ratings、或只写 ratedAgainst：等于没评。
+  for (const policy of [{ ratings: {}, ratedAgainst: RATING_MATCH }, { ratedAgainst: RATING_MATCH }]) {
+    const none = registryFromDoc({ lanePolicy: { sol: policy } }, RATINGS_LANES, { laneTraits: ratingTraits() });
+    assert.equal(none.laneProfiles().traits.sol.ratedAgainst, null);
+    assert.equal(none.laneById("sol").ratingsState, "unrated");
+  }
 
   // registry validate 同一套判据按通道分报：坏值 issue、未知维度 INFO。
   const v = validateRegistryBlocks({
-    lanePolicy: { sol: { ratings: { design: { stars: 0 }, ghostdim: { stars: 5 } }, ratedAgainst: { backend: "codex" } } },
+    lanePolicy: { sol: { ratings: { design: { stars: 0 }, ghostdim: { stars: 5 } }, ratedAgainst: RATING_MATCH }, bare: { ratings: { design: { stars: 4 } }, ratedAgainst: { backend: "codex" } } },
   }, RATINGS_LANES);
-  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].ratings.design.stars 不合法')), "坏 stars 进 issues");
-  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].ratedAgainst 不合法')), "缺四键的 ratedAgainst 进 issues");
+  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].ratings["design"] 不合法')), "坏 stars 进 issues");
+  assert.ok(v.issues.some((s) => s.includes('lanePolicy["bare"] 有 ratings 就须带合法的打分身份')), "缺四键的 ratedAgainst 进 issues");
   assert.ok(v.infos.some((s) => s.includes("ghostdim") && s.includes("未知维度")), "未知维度进 infos");
 });
 

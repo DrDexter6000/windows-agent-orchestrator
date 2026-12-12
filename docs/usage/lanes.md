@@ -67,9 +67,14 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 ### Owner 的个人设定
 
 ```jsonc
-"ownerRules": ["选车道的规则，排在前面的优先"],           // ≤8 条，合计 ≤1000 字
+"ownerRules": ["选车道的规则，排在前面的优先"], // ≤8 条，合计 ≤1000 字
 "lanePolicy": {
-  "<车道>": { "costTier": 1.5, "dispatchHold": "暂停原话" }  // 0.5–5 步长 0.5，越小越便宜；原话 ≤200 字
+  "<车道>": {
+    "costTier": 1.5, // 0.5–5 步长 0.5，越小越便宜
+    "dispatchHold": "暂停原话", // ≤200 字
+    "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
+    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 评分时的车道，必填
+  }
 }
 ```
 
@@ -77,7 +82,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 
 ### 旧格式迁移
 
-车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。已有 `laneOverrides` 的新格式注册表报同一个码，是 `agents` 里的试验条目与某条车道同名（多半是后来新增的车道）：给试验条目和认证矩阵里对应的 `agentId` 改名。
+车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。新格式也报这个码时，见本页开头的表。
 
 ## 认证正文总落点（certification runbook）
 

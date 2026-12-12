@@ -121,7 +121,7 @@ test("validateTraitEntry：合法全形状（已评+未评混合）归一通过"
   const demoted = validateTraitEntry("x", ownerEntry);
   assert.equal(demoted.ok, true, "形状合法的 owner 格不整条拒绝");
   assert.deepEqual(demoted.entry.ratings.design, { stars: null, basis: null }, "owner 格降级为未评");
-  assert.ok(demoted.observations.some((o) => o.includes("owner 体感格") && o.includes("按未评处理")),
+  assert.ok(demoted.observations.some((o) => o.includes("ratings.design 的 owner 评分") && o.includes("按未评处理")),
     "一条指路观察（实际 " + JSON.stringify(demoted.observations) + "）");
   // 有其他已评格时公开身份照旧：ratedAgainst 照常必填、归一。
   assert.deepEqual(demoted.entry.ratedAgainst, { backend: "zcode", modelId: "m1", providerID: null, effort: "max" });
@@ -143,8 +143,6 @@ test("277 validateTraitEntry：owner 格降级后全未评——ratedAgainst 归
   assert.deepEqual(v.entry.ratings.research, { stars: null, basis: null });
   assert.deepEqual(v.entry.ratings.code, { stars: null, basis: null });
   assert.equal(v.entry.ratedAgainst, null, "没有已评格 → ratedAgainst 归一 null");
-  assert.ok(v.observations.some((o) => o.includes("ratedAgainst") && o.includes("归一为 null")),
-    "降级观察点名 ratedAgainst（实际 " + JSON.stringify(v.observations) + "）");
   // 真·全未评却写 ratedAgainst（无 owner 格可归因）：仍按形状错误整条 invalid。
   assert.equal(validateTraitEntry("x", validEntry({
     ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: "max" },
