@@ -1973,8 +1973,8 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
   // A successful copy says so; a refused one draws the WHOLE text under the line and selects it.
   const copied = region();
   renderWorkersPage(copied, histVm, "en", recorder(), null, { key: "hist:idle-api", result: "ok" });
-  assert.equal(byClass(copied, "copy-word")[0].textContent, "Copied");
-  assert.ok(byClass(copied, "copy-lead-btn")[0].className.split(" ").includes("copied"), "the short word stays visible on a narrow screen");
+  assert.equal(byClass(copied, "copy-word")[0].textContent, "Copy for the Lead", "the word stays; the icon turns into a check on gold");
+  assert.ok(byClass(copied, "copy-lead-btn")[0].className.split(" ").includes("copied"));
   assert.equal(byClass(copied, "copy-lead-btn")[0].getAttribute("aria-label"), "Copied");
   assert.equal(byClass(copied, "copy-fail").length, 0);
   const refused = region();

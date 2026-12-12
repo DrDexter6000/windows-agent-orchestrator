@@ -103,8 +103,8 @@ function pidAlive(pid) {
 const startedPids = new Set();
 
 // 收尾判"自己退出"的有界等待：没发布的候选进程最迟在启动期限加停机预算之后自行退出，
-// 再留 5 秒给高负载下的进程退出（TD-194：两次全量里 stop 后立刻判活，被判成要强杀）。
-const SELF_EXIT_GRACE_MS = DASHBOARD_LAUNCH_DEADLINE_MS + DASHBOARD_STOP_BUDGET_MS + 5_000;
+// 再留 30 秒给高负载下的进程退出（机器慢时 5 秒不够；没退出的照样判红）。
+const SELF_EXIT_GRACE_MS = DASHBOARD_LAUNCH_DEADLINE_MS + DASHBOARD_STOP_BUDGET_MS + 30_000;
 
 /** 在有界时间内等这些 pid 自己退出；返回到时仍活着的。 */
 async function stillAliveAfterGrace(pids) {

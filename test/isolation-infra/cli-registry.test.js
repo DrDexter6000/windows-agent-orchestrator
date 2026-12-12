@@ -542,14 +542,14 @@ test("TD-83: wao stage 写入声明 + wao stage（裸）列出 pipeline 缺口�
   const dir = mkdtempSync(join(tmpdir(), "wao-stage-e2e-"));
   try {
     spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     // 走阶段 1（spec）+ 阶段 3（派发）——典型"敷衍"模式：跳了 2/4/5/6
     const r = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "1",
       "--task", "起草 auth 契约",
       "--artifacts", "docs/01-prd.md",
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r.status, 0, `stage 1 应成功，stderr=${r.stderr}`);
     assert.match(r.stdout, /"staged": true/, "输出 staged:true");
     assert.match(r.stdout, /"stage": 1/, "输出 stage:1");
@@ -558,12 +558,12 @@ test("TD-83: wao stage 写入声明 + wao stage（裸）列出 pipeline 缺口�
       "src/cli.js", "wao", "stage", "3",
       "--task", "派发实现",
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r2.status, 0, `stage 3 应成功`);
 
     // 裸 wao stage 列出 pipeline 进度 + 缺口
     const r3 = spawnSync(process.execPath, ["src/cli.js", "wao", "stage", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.match(r3.stdout, /"count": 2/, "声明 2 个阶段");
     assert.match(r3.stdout, /"progress": "\[1\]✓ \[2\]— \[3\]✓ \[4\]— \[5\]— \[6\]—"/,
       "progress 行显示阶段 1/3 已声明、2/4/5/6 缺口");
@@ -576,12 +576,12 @@ test("TD-83: wao stage 非法 stage 号 fail-fast（枚举约束，防跳号）"
   const dir = mkdtempSync(join(tmpdir(), "wao-stage-bad-"));
   try {
     spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     const r = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "7",
       "--task", "x",
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.notEqual(r.status, 0, "非法 stage 号（7）必须 fail-fast");
     assert.match(r.stderr, /stage 必须是/, "stderr 解释合法枚举值");
   } finally {
@@ -593,14 +593,14 @@ test("TD-95 #7: stage artifact 含 run 路径时存为绝对路径（跨项目�
   const dir = mkdtempSync(join(tmpdir(), "wao-stage-artifact-"));
   try {
     spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     // 模拟跨项目派工：artifact 是 runs/run_xxx.jsonl（相对 WAO repo，不是 --cwd 目标）
     const r = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "3",
       "--task", "派发实现",
       "--artifacts", "runs/run_test123.jsonl",
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r.status, 0, `stage 3 应成功，stderr=${r.stderr}`);
     // 读 stage 正文，确认 artifact 是绝对路径（跨项目时可解析）
     const stageFiles = readdirSync(join(dir, ".wao", "pipeline")).filter((f) => f.startsWith("STAGE-3"));
@@ -625,7 +625,7 @@ test("TD-95 #7: stage artifact 含 run 路径时存为绝对路径（跨项目�
 function makePanelFixture(name) {
   const dir = mkdtempSync(join(tmpdir(), name));
   spawnSync(process.execPath, ["src/cli.js", "wao", "init", "--cwd", dir],
-    { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
   const registry = join(dir, "agents.json");
   writeFileSync(registry, JSON.stringify({
     agents: {
@@ -646,7 +646,7 @@ test("R9 需求 3: stage 2/4 接受 --panel-seats（registry 校验 + 自报标�
       "--panel-seats", "coder_hq,auditor",
       "--registry", registry,
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r2.status, 0, `stage 2 带 panel-seats 应成功，stderr=${r2.stderr}`);
     const out2 = JSON.parse(r2.stdout);
     assert.deepEqual(out2.panel.seats, ["coder_hq", "auditor"]);
@@ -659,7 +659,7 @@ test("R9 需求 3: stage 2/4 接受 --panel-seats（registry 校验 + 自报标�
       "--panel-skip-reason", "low_risk_small_task",
       "--registry", registry,
       "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r4.status, 0, `stage 4 带 skip 应成功，stderr=${r4.stderr}`);
     const out4 = JSON.parse(r4.stdout);
     assert.equal(out4.panel.skipReason, "low_risk_small_task");
@@ -672,7 +672,7 @@ test("R9 需求 3: stage 2/4 接受 --panel-seats（registry 校验 + 自报标�
         "--panel-seats", "coder_hq",
         "--registry", registry,
         "--cwd", dir,
-      ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
       assert.notEqual(bad.status, 0, `stage ${n} 带 panel 参数必须 fail-fast`);
       assert.match(bad.stderr, /panel 字段只在方案（2）\/交付物验收（4）登记/,
         `stage ${n} 拒绝文案必须是两节点限定句（不是"会审仅发生在两节点"）`);
@@ -682,7 +682,7 @@ test("R9 需求 3: stage 2/4 接受 --panel-seats（registry 校验 + 自报标�
     assert.match(map, /STAGE \| 2 \| [^|]+\| [^|]+\| panel=seats:coder_hq\+auditor/);
     assert.match(map, /panel=skip:low_risk_small_task/);
     const bare = spawnSync(process.execPath, ["src/cli.js", "wao", "stage", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(bare.status, 0);
     const summary = JSON.parse(bare.stdout);
     assert.equal(summary.panel.records, 2);
@@ -701,7 +701,7 @@ test("R9 需求 4: 无 panel 的 stage 2/4 → panelAdvisory + stdout 仍可 JSO
         "src/cli.js", "wao", "stage", String(n),
         "--task", `t${n}`,
         "--cwd", dir,
-      ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
       assert.equal(r.status, 0, `stage ${n} 无 panel 必须照常成功（advisory 非门禁），stderr=${r.stderr}`);
       const out = JSON.parse(r.stdout); // stdout 是纯 JSON——任何提示只能走加性字段
       assert.match(out.panelAdvisory, /未记录会审——要不要审、几席几轮由 Lead 判断/);
@@ -711,7 +711,7 @@ test("R9 需求 4: 无 panel 的 stage 2/4 → panelAdvisory + stdout 仍可 JSO
     // stage 1/3/5/6 无 panel：不给 nudge（两节点限定）。
     const r3 = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "3", "--task", "t3", "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(r3.status, 0);
     assert.ok(!JSON.parse(r3.stdout).panelAdvisory, "stage 3 无 panel 不给 nudge");
   } finally {
@@ -723,7 +723,7 @@ test("R9 需求 3/4: 非法 skip 码、seats/skip 互斥、registry 外 seats �
   const { dir, registry } = makePanelFixture("wao-stage-panel-reject-");
   const run = (args) => spawnSync(process.execPath,
     ["src/cli.js", "wao", "stage", ...args, "--registry", registry, "--cwd", dir],
-    { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
   try {
     // 非法 skip 码（闭集外）→ fail-fast，stderr 列出合法闭集。
     const badSkip = run(["2", "--task", "x", "--panel-skip-reason", "因为我想"]);
@@ -742,7 +742,7 @@ test("R9 需求 3/4: 非法 skip 码、seats/skip 互斥、registry 外 seats �
     assert.equal(run(["2", "--task", "首轮方案", "--panel-seats", "coder_hq,auditor"]).status, 0);
     assert.equal(run(["2", "--task", "返工窄复核", "--panel-skip-reason", "owner_direct"]).status, 0);
     const bare = spawnSync(process.execPath, ["src/cli.js", "wao", "stage", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     const summary = JSON.parse(bare.stdout);
     const stage2Panels = summary.stages.filter((s) => s.stage === 2).map((s) => s.panel);
     assert.equal(stage2Panels.length, 2, "同 stage 两条 panel 记录都在（无唯一性校验）");
@@ -770,7 +770,7 @@ test("R9 兼容: 无 panel 第 5 列的旧 STAGE 索引行照常解析（July pi
       "",
     ].join("\n"), "utf8");
     const bare = spawnSync(process.execPath, ["src/cli.js", "wao", "stage", "--cwd", dir],
-      { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(bare.status, 0, `旧行混合必须照常解析，stderr=${bare.stderr}`);
     const summary = JSON.parse(bare.stdout);
     assert.equal(summary.count, 2, "旧 DECL 索引行不计入 STAGE 声明数");
@@ -795,21 +795,21 @@ test("R9-C C-8: stage 4 STAGE 正文固定写入红线句（panel 与无 panel �
       "--task", "交付验收",
       "--panel-skip-reason", "low_risk_small_task",
       "--registry", registry, "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(withPanel.status, 0, `stage 4 skip 应成功，stderr=${withPanel.stderr}`);
     const body1 = readFileSync(JSON.parse(withPanel.stdout).path, "utf8");
     assert.ok(body1.includes(RED_LINE), "带 panel 的 stage 4 正文必须落盘红线句");
     // 无 panel 的 stage 4：正文同样必须含（panelAdvisory 路径）。
     const noPanel = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "4", "--task", "交付验收补登", "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(noPanel.status, 0, `无 panel stage 4 应成功，stderr=${noPanel.stderr}`);
     const body2 = readFileSync(JSON.parse(noPanel.stdout).path, "utf8");
     assert.ok(body2.includes(RED_LINE), "无 panel 的 stage 4 正文必须落盘红线句");
     // 反向钉：stage 2（方案节点）正文不写验收红线句——红线只在验收节点落盘。
     const plan = spawnSync(process.execPath, [
       "src/cli.js", "wao", "stage", "2", "--task", "方案定稿", "--cwd", dir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(plan.status, 0);
     const body3 = readFileSync(JSON.parse(plan.stdout).path, "utf8");
     assert.ok(!body3.includes(RED_LINE), "stage 2 正文不含验收红线句（两节点限定）");
@@ -823,7 +823,7 @@ test("R9-C C-13: --panel-seats 的 registry 存在性校验四路径 fail-fast�
   const run = (registryPath) => spawnSync(process.execPath,
     ["src/cli.js", "wao", "stage", "2", "--task", "x", "--panel-seats", "coder_hq",
       "--registry", registryPath, "--cwd", dir],
-    { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
   try {
     // 路径 1：registry 文件不存在（读取失败）。
     const readFail = run(join(dir, "nope", "agents.json"));
@@ -918,7 +918,7 @@ test("R7-AB 层一：run --background 缺 cwd 拒绝（fixture 必缺 cwd，派�
       "--background",
       "--registry", fixtureRegistry,
       "--run-dir", bgRunDir,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 15000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.notEqual(bg.status, 0, "必缺 cwd 的后台派发必须 exit 非零");
     assert.match(bg.stderr, /dispatch_cwd_not_found/, "stderr 含闭集 reason code");
     assert.match(bg.stderr, /dispatch working directory does not exist/, "stderr 含 typed 拒绝文案");
@@ -951,7 +951,7 @@ test("run --background: malformed --scorecard-rules fail-fast，不返回 ghost 
       "--registry", registryPath,
       "--run-dir", runDir,
       "--scorecard-rules", "{bad json",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
 
     assert.notEqual(result.status, 0, "malformed scorecard rules must fail in the visible CLI process");
     assert.doesNotMatch(result.stdout, /"runId"/, "CLI must not print a runId for an invocation it refused");

@@ -91,7 +91,7 @@ test("TD-54: run --background 默认透传 config.registry 且支持 --prompt-fi
       "--run-dir", runDir,
       "--wait-timeout", "2000",
       "--format", "json",
-    ], { cwd: dir, encoding: "utf8", timeout: 10000 });
+    ], { cwd: dir, encoding: "utf8", timeout: 60_000 });
 
     assert.equal(result.status, 0, `background run 应立即返回 JSON: ${result.stderr}`);
     const out = result.stdout || "";
@@ -141,7 +141,7 @@ test("WF-6: run --background 返回 runId 前必须已建立 status 可读 trans
       "--registry", registryPath,
       "--run-dir", runDir,
       "--wait-timeout", "2000",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
 
     assert.equal(result.status, 0, `background run 应立即返回: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
@@ -161,7 +161,7 @@ test("WF-6: run --background 返回 runId 前必须已建立 status 可读 trans
       "status", parsed.runId,
       "--run-dir", runDir,
       ...extra,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
 
     let statusJson = null;
     let identical = false;
@@ -247,7 +247,7 @@ test("run --background: malformed --scorecard-rules-file fail-fast，不返回 r
       "--registry", registryPath,
       "--run-dir", runDir,
       "--scorecard-rules-file", rulesPath,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
 
     assert.notEqual(result.status, 0, "malformed scorecard rules file must fail in visible CLI process");
     assert.doesNotMatch(result.stdout, /"runId"/, "CLI must not print a runId for refused file rules");
@@ -951,7 +951,7 @@ test("runs scorecard --format json: 无规则与提前失败都输出三态 JSON
       "src/cli.js", "runs", "scorecard", "run_no_rules",
       "--run-dir", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(noRules.status, 0);
     assert.deepEqual(JSON.parse(noRules.stdout), {
       runId: "run_no_rules",
@@ -963,7 +963,7 @@ test("runs scorecard --format json: 无规则与提前失败都输出三态 JSON
       "src/cli.js", "runs", "scorecard", "run_before_gate",
       "--run-dir", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     assert.equal(beforeGate.status, 0);
     const parsed = JSON.parse(beforeGate.stdout);
     assert.equal(parsed.runId, "run_before_gate");

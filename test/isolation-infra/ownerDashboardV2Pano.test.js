@@ -1391,7 +1391,8 @@ test("R1 (273) several projects that only carry unresolved failures fold under O
   assert.ok(copy, "each row has its own copy button");
   assert.equal(copy.getAttribute("aria-label"), "Copy for the Lead: shop-api");
   assert.equal(byClass(copy, "copy-ico")[0].getAttribute("aria-hidden"), "true", "the icon is silent; the label speaks");
-  assert.equal(byClass(copy, "copy-word")[0].textContent, "Copy for the Lead");
+  assert.equal(byClass(copy, "copy-word").length, 0, "an icon alone…");
+  assert.equal(byClass(copy, "copy-tip")[0].textContent, "Copy this list for the Lead", "…whose tooltip says what it does");
   copy.click();
   assert.deepEqual(opened.actions.calls.pop(), ["copyOpenFailures", "shop-api", {
     name: "shop-api",
@@ -1403,7 +1404,7 @@ test("R1 (273) several projects that only carry unresolved failures fold under O
   const zh = await drawMap("zh", UI({ pzRestOpen: true }), vm);
   assert.match(byFk(zh.root, "pz-rests").textContent, /^2 个项目共 3 件未收尾/);
   assert.deepEqual(byClass(zh.root, "pz-rest-proj").map((row) => byClass(row, "pz-rest-open")[0].children[1].textContent), ["2 件未收尾", "1 件未收尾"]);
-  assert.equal(byClass(zh.root, "copy-lead-btn")[0].textContent.includes("复制给主控"), true);
+  assert.equal(byClass(zh.root, "copy-lead-btn")[0].textContent, "复制这份清单，发给主控");
   // 旧版服务端（没有 unresolvedCount / openFailures）：当作 0，不画那一行，也不冒充未收尾。
   const oldVm = await mapVm({
     ...bodies,
@@ -1482,7 +1483,7 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   assert.equal(views.copyLeadFallback("idle", none, "en", { key: "idle", result: "fail" }), null);
 });
 
-test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and in a narrow map row the icon stands alone (the aria-label keeps the words)", () => {
+test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area; in a map row it is an icon with a tooltip", () => {
   const fold = cssRule(".pz-rests-h");
   assert.match(fold, /display:\s*flex/);
   assert.match(fold, /justify-content:\s*space-between/, "the words left, the arrow right");
@@ -1494,11 +1495,12 @@ test("R4 (273) the fold line and the copy button: one row, the arrow at the righ
   const button = cssRule(".copy-lead-btn");
   assert.match(button, /display:\s*inline-flex/);
   assert.match(button, /min-height:\s*36px/, "as tall as the other buttons");
-  assert.match(button, /min-width:\s*36px/, "and as wide as a touch target even with the word hidden");
+  assert.match(button, /min-width:\s*36px/, "and as wide as a touch target with the icon alone");
   assert.match(button, /flex:\s*none/, "the row's name gives way, never the button");
-  // A narrow map row (History has the room): the long word goes, the icon (aria-hidden) stays under a button with the full aria-label — but the
-  // short "Copied" still shows (its class keeps the word on screen).
-  assert.match(CSS, /@media \(max-width: 520px\) \{\s*\.pz-rest-proj \.copy-lead-btn:not\(\.copied\) \.copy-word \{ display: none; \}/);
+  // 276: the tooltip shows on hover and keyboard focus, never over the copied state (a check on gold).
+  assert.match(cssRule(".copy-tip"), /visibility:\s*hidden/);
+  assert.match(CSS, /\.copy-lead-btn:not\(\.copied\):hover \.copy-tip, \.copy-lead-btn:not\(\.copied\):focus-visible \.copy-tip \{ visibility: visible; \}/);
+  assert.match(CSS, /\.pz-rest-proj \.copy-lead-btn\.copied \{ background: var\(--accent\);[^}]*color: var\(--on-accent\)/);
   assert.match(cssRule(".copy-fail"), /min-width:\s*0/);
   assert.match(cssRule(".copy-ref"), /white-space:\s*pre-wrap/, "the refused copy's text keeps its lines and wraps");
   assert.match(cssRule(".copy-ref"), /user-select:\s*text/, "and can be selected for Ctrl+C");

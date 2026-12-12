@@ -2534,7 +2534,7 @@ test("G15b (273) the map's fold line and the copy buttons are wired: the fold st
   assert.doesNotMatch(app, /(?:writeStored|readStored)[^;\n]*pzRestOpen|pzRestOpen[^;\n]*(?:writeStored|readStored)/, "not persisted: a refresh comes back folded");
   // The ONE copy action: the ONE quote, the clipboard, then "Copied" or the whole text selected under the button.
   assert.match(app, /async copyOpenFailures\(key, quote\) \{[\s\S]*?writeText\(openFailuresQuote\(quote, state\.lang\)\);[\s\S]*?copy: \{ key, result \} \};[\s\S]*?copiedForAWhile\(\);\s*else selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
-  // History is drawn with the same result (its count line says Copied, or shows the refused text).
+  // History is drawn with the same result (its button shows the check, or the refused text stands under it).
   assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy\)/);
   // The text comes from the ONE pure function; both surfaces call the ONE action.
   assert.match(codeOf("views.js"), /export function openFailuresQuote\(/);

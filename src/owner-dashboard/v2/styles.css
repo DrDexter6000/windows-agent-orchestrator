@@ -1709,16 +1709,22 @@ button.seat:hover { background: var(--accent-soft); }
 .pz-rest-open b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pz-rest-open .unres { flex: none; color: var(--accent); font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
 .pz-rest-proj:hover { border-color: var(--accent-line); background: var(--accent-soft); }
-/* The copy button both pages share. In a map row it is a cell behind a divider, and narrow only its icon fits
-   (the aria-label keeps the words). */
-.copy-lead-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 36px; padding: 0 10px; }
+/* The copy button both pages share: History's has words; a map row's is an icon cell behind a divider, its words
+   a tooltip. */
+.copy-lead-btn { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 36px; padding: 0 10px; }
 .pz-rest-proj .copy-lead-btn { align-self: stretch; border-width: 0 0 0 1.5px; background: none; }
-.copy-ico { font-size: 15px; line-height: 1; }
+/* Two sheets, the back one cut where the front one lies; copied: a check on gold. */
+.copy-ico { position: relative; flex: none; width: 15px; height: 15px; }
+.copy-ico::before, .copy-ico::after { content: ""; position: absolute; width: 10px; height: 10px; border: 1.5px solid currentColor; }
+.copy-ico::before { left: 0; top: 0; clip-path: polygon(0 0, 100% 0, 100% 3.5px, 3.5px 3.5px, 3.5px 100%, 0 100%); }
+.copy-ico::after { right: 0; bottom: 0; }
+.copy-lead-btn.copied, .pz-rest-proj .copy-lead-btn.copied { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.copied .copy-ico::before { content: none; }
+.copied .copy-ico::after { right: 4px; bottom: 3px; width: 6px; height: 11px; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.copy-tip { position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%); z-index: 2; padding: 5px 9px; background: var(--fg); color: var(--bg); font: 600 12px/16px var(--font); white-space: nowrap; visibility: hidden; pointer-events: none; }
+.copy-lead-btn:not(.copied):hover .copy-tip, .copy-lead-btn:not(.copied):focus-visible .copy-tip { visibility: visible; }
 .copy-fail { display: block; min-width: 0; font: 400 12px/18px var(--font); color: var(--warn); }
 .copy-ref { display: block; margin-top: 4px; padding: 6px; background: var(--surf); border: 1px solid var(--line2); color: var(--fg); font: 400 12px/18px var(--mono); white-space: pre-wrap; user-select: text; }
-@media (max-width: 520px) {
-  .pz-rest-proj .copy-lead-btn:not(.copied) .copy-word { display: none; }
-}
 .pz-dens { display: none; grid-template-columns: repeat(5, 1fr); }
 .pz-proj:not(.open) .pz-dens { display: grid; }
 .pz-dens span { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3px; min-height: 28px; padding: 4px; }

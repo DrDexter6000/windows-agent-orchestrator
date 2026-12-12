@@ -51,7 +51,7 @@ const LEGACY_LINK_KEY_STORAGE_KEY = "wao_v2_link_key";
 const SKIPPED_RETRY_MS = 1000;
 /** How many older pages an unscrollable panel may auto-fetch in a row (the explicit button is unbounded). */
 const AUTO_OLDER_MAX = 8;
-/** How long a copy button says "Copied" before it goes back to its own word. */
+/** How long a copy button shows that it copied before it goes back. */
 const COPIED_MS = 1600;
 /** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
@@ -164,7 +164,7 @@ async function boot() {
   const pageMemo = new Map();
   const remember = (ps) => pageMemo.set(ps.page, Object.fromEntries(PAGE_MEMO_KEYS.map((key) => [key, ps[key]])));
 
-  /** Show "Copied" for a moment, then put every copy button back to its own word. */
+  /** Show the copied state for a moment, then put every copy button back. */
   let copiedTimer = null;
   function copiedForAWhile() {
     clearTimeout(copiedTimer);

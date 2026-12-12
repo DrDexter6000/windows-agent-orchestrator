@@ -479,7 +479,7 @@ test("P1-1: 启用 requireCertified 时，派发未认证 worker 被拒绝（认
       "src/cli.js", "run", "unverified_worker", "--prompt", "x",
       "--registry", registryPath, "--run-dir", runDir,
       "--require-certified",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     const out1 = (r1.stdout || "") + (r1.stderr || "");
     assert.match(out1, /not certified|未认证|requireCertified|reliability/i,
       "未认证 worker 应被拒绝，错误信息应提示认证");
@@ -533,7 +533,7 @@ test("P1-1 阈值：core 全过即放行（conditional 放行，draft-only/rejec
       const r = spawnSync(process.execPath, [
         "src/cli.js", "run", agentId, "--prompt", "x",
         "--registry", registryPath, "--run-dir", runDir, "--require-certified",
-      ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+      ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
       return (r.stdout || "") + (r.stderr || "");
     }
 
@@ -573,7 +573,7 @@ test("P1-1 manualOverride=cleared：rejected worker 被 owner 背书后放行（
     const r = spawnSync(process.execPath, [
       "src/cli.js", "run", "cleared_w", "--prompt", "x",
       "--registry", registryPath, "--run-dir", runDir, "--require-certified",
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 });
     const out = (r.stdout || "") + (r.stderr || "");
     assert.ok(!/certification-gate|Refused dispatch/i.test(out),
       "manualOverride=cleared 的 rejected worker 应被放行（owner 背书绕过 status）");

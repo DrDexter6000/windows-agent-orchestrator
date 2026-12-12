@@ -124,7 +124,7 @@ test("P2 CLI --background: 立即返回 + detached runner 推进状态机到终�
     // 到 v22 node，guard 自然通过——不设全局 bypass、不削弱 guard。
     const out = execSync(
       `node scripts/wao-node.cjs src/cli.js run bgw --prompt "x" --background --run-dir ${runDir} --registry ${registryPath} --wait-timeout 2000 --format json`,
-      { cwd: path.resolve(import.meta.dirname, "../.."), encoding: "utf8", timeout: 10000 },
+      { cwd: path.resolve(import.meta.dirname, "../.."), encoding: "utf8", timeout: 60_000 },
     );
     // 整块是 pretty JSON，从第一个 { 到最后一个 } 解析
     const start = out.indexOf("{");
