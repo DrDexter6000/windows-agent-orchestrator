@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { resolveWaitTimeout, validateExplicitTimeout } from "../../src/application/timeoutPolicy.js";
+import { readRegistryAttempt } from "../../src/registry.js";
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch {}
@@ -93,7 +94,7 @@ test("M10pre-07: dispatchRun without explicit timeout omits --wait-timeout from 
   try {
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({ agents: { w: { backend: "claude-code", cwd: dir } } }), "utf8");
-    await dispatchRun({ agentId: "w", prompt: "x", registryPath, runDir: join(dir, "runs"), spawnFn: fakeSpawn });
+    await dispatchRun({ agentId: "w", prompt: "x", registryPath, registry: (await readRegistryAttempt(registryPath)).registry, runDir: join(dir, "runs"), spawnFn: fakeSpawn });
     const argv = calls[0].args;
     assert.ok(!argv.includes("--wait-timeout"), "no --wait-timeout when not explicitly set");
   } finally { cleanupDir(dir); }
@@ -107,7 +108,7 @@ test("M10pre-08: dispatchRun with explicit timeout passes it in argv", async () 
   try {
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({ agents: { w: { backend: "claude-code", cwd: dir } } }), "utf8");
-    await dispatchRun({ agentId: "w", prompt: "x", registryPath, runDir: join(dir, "runs"), spawnFn: fakeSpawn, waitTimeout: 99000 });
+    await dispatchRun({ agentId: "w", prompt: "x", registryPath, registry: (await readRegistryAttempt(registryPath)).registry, runDir: join(dir, "runs"), spawnFn: fakeSpawn, waitTimeout: 99000 });
     const argv = calls[0].args;
     assert.ok(argv.includes("--wait-timeout"), "--wait-timeout present when explicit");
     assert.equal(Number(argv[argv.indexOf("--wait-timeout") + 1]), 99000);
@@ -123,7 +124,7 @@ test("M10pre-08b: dispatchRun passes --global-wait-timeout when provided", async
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({ agents: { w: { backend: "claude-code", cwd: dir } } }), "utf8");
     await dispatchRun({
-      agentId: "w", prompt: "x", registryPath, runDir: join(dir, "runs"),
+      agentId: "w", prompt: "x", registryPath, registry: (await readRegistryAttempt(registryPath)).registry, runDir: join(dir, "runs"),
       spawnFn: fakeSpawn, globalWaitTimeout: 300000,
     });
     const argv = calls[0].args;

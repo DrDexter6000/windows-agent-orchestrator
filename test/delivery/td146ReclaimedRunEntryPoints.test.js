@@ -32,6 +32,7 @@ import {
 } from "../../src/application/runDeliveryRepackage.js";
 import { correctRun } from "../../src/application/runCorrection.js";
 import { continueRun } from "../../src/application/runContinue.js";
+import { readRegistryAttempt } from "../../src/registry.js";
 
 const bases = [];
 after(async () => {
@@ -267,9 +268,10 @@ test("入口④ 续接 continue：分支已删、提交已回收 → 闭集拒�
   deleteBranchAndGc(repo, `wao/${runId}`, deliveryCommit);
 
   const delivery = { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] };
+  const registry = (await readRegistryAttempt(registryPath)).registry;
   const call = () => continueRun({
     parentRunId: runId, prompt: "narrow correction", delivery,
-    runDir, registryPath, authorizedWorkspaceRoot: repo, leadSession: "lead-session-1",
+    runDir, registryPath, registry, authorizedWorkspaceRoot: repo, leadSession: "lead-session-1",
     backendFor: () => ({ supportsSessionReuse: true }),
     spawnFn: () => { throw new Error("must not spawn"); },
     skipCredentialCheck: true,

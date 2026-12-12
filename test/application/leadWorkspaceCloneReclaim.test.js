@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { dispatchRun } from "../../src/application/runDispatch.js";
+import { readRegistryAttempt } from "../../src/registry.js";
 import {
   applyLeadWorkspaceCloneReclaim,
   applyStandaloneSlotReclaim,
@@ -234,7 +235,7 @@ async function withDispatch(fn) {
       return { stdin, pid: 7000 + launches.length, unref() {}, kill() {}, on() {}, once() {} };
     };
     const result = await dispatchRun({
-      agentId: "researcher", prompt: "survey", registryPath, runDir, cwd: repo, readOnly: true,
+      agentId: "researcher", prompt: "survey", registryPath, registry: (await readRegistryAttempt(registryPath)).registry, runDir, cwd: repo, readOnly: true,
       skipCredentialCheck: true, userEnvReader: async () => undefined, leadSession: "lead-lwr",
       spawnFn,
     });
