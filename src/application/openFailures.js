@@ -181,7 +181,7 @@ function ageDays(now, sinceMs) {
 
 /** next 的说明：handle 给诊断与关线两条路，wait / decide 给对应说法（都不提示关线）。 */
 function nextWords(next, runId) {
-  if (next === "wait") return "next: a newer round of this task is still running; nothing to close yet";
+  if (next === "wait") return "next: a run or verification of this task is still going; nothing to close yet";
   if (next === "decide") return "next: a delivery of this task is still with the Lead — decide it first (run_delivery / run_delivery_review); nothing to close yet";
   return `next: diagnose with \`wao runs diagnose ${runId}\`, then dispatch again or continue the fix; `
     + `if you will not pursue this line, close it: \`wao runs lineage-close --run-id ${runId} `

@@ -156,7 +156,7 @@ test("N1: wait —— 同一件事里还有运行没结束；不提示关线", (
   const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
   assert.equal(item.next, "wait");
   const line = openFailuresOpenItemLine({ items: [item], now: NOW });
-  assert.match(line, /^open item: 1 unresolved failed task\(s\); oldest \d+ day\(s\) old; next: a newer round of this task is still running/);
+  assert.match(line, /^open item: 1 unresolved failed task\(s\); oldest \d+ day\(s\) old; next: a run or verification of this task is still going/);
   assert.ok(!line.includes("lineage-close"), `wait 不得提示关线：${line}`);
 });
 
@@ -193,7 +193,7 @@ test("N4: 全部在等时用最老那件的说法；有可处理件时点名它�
   ];
   const items = openFailuresOf(snapshotOf(waitOnly), attentionOf(snapshotOf(waitOnly)));
   const line = openFailuresOpenItemLine({ items, now: NOW });
-  assert.match(line, /next: a newer round of this task is still running/);
+  assert.match(line, /next: a run or verification of this task is still going/);
   assert.ok(!line.includes("wao runs diagnose"), "没有可处理的运行时不给诊断命令");
   // 等着的旧件 + 可处理的新件：命令点名可处理那件。
   const mixed = [
@@ -365,7 +365,7 @@ test("A1-1 wait：同一件事里有交付的验证还没出结果（即使那�
   assert.ok(item, "前提：失败仍未了结");
   assert.equal(item.next, "wait", "验证没结果先等，不催关线");
   const line = openFailuresOpenItemLine({ items: [item], now: NOW });
-  assert.match(line, /next: a newer round of this task is still running/);
+  assert.match(line, /next: a run or verification of this task is still going/);
   assert.ok(!line.includes("lineage-close"), line);
 });
 
@@ -393,11 +393,12 @@ test("A1-2 wait：失败席位所在会审有 follows 后代、其中同名席�
   assert.equal(ended.next, "handle", "跟进轮结束、没有答复（也没有交付）→ 只能人来处理");
 });
 
-test("A1-3 decide 口径（deliveryStillWithLead）：未裁决且分支没有消失 = 在主控手上；判不出的也算", () => {
+test("A1-3 decide 口径（deliveryStillWithLead）：未裁决且分支没有消失 = 在主控手上；从没打成包的不算", () => {
   const run = (over = {}) => runRow("run_d", over);
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf() })), true, "已收口待裁决");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ branchPresent: null }) })), true, "分支读不出（不是消失）也算");
-  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, settlement: { status: "undeterminable", reason: null } }) })), true, "收口判不出也是在主控手上");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, settlement: { status: "undeterminable", reason: "terminal_delivery_ambiguous" } }) })), false, "中途断掉、没打成包：没有东西可裁决");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ settlement: { status: "undeterminable", reason: "delivery_facts_malformed" } }) })), true, "有提交而收口判不出：在主控手上");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, ambiguous: true }) })), true, "交付视图 ambiguous：判不出是哪个提交，也要主控看");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "accepted" } }) })), false, "已裁决");
   assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "rejected" } }) })), false, "已拒收");
@@ -425,6 +426,8 @@ test("A1-4 decide：同一件事里有交付还在主控手上；被取代 / 已
   assert.equal(of(withDelivery()).next, "decide");
   assert.equal(of(withDelivery({ supersededByRunId: "run_newer" })).next, "handle", "已被取代：不再在等主控");
   assert.equal(of(withDelivery({}, { acceptance: { status: "accepted" } })).next, "handle", "已裁决");
+  assert.equal(of(withDelivery({}, { commit: null, settlement: { status: "undeterminable", reason: "terminal_delivery_ambiguous" } })).next, "handle",
+    "没打成包的没有东西可裁决：说'先裁决'会让它永远收不了尾");
 });
 
 test("A2-1 retryOf 追成一件事：重派又失败与旧失败是一件，点名新的那次；旧的一轮不再单独催关线", () => {
@@ -450,7 +453,7 @@ test("A2-2 重派还在跑：仍是一件，next=wait，提示不关线", () => 
   const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
   assert.deepEqual(items.map((item) => [item.runIds, item.next]), [[["run_old"], "wait"]]);
   const line = openFailuresOpenItemLine({ items, now: NOW });
-  assert.match(line, /next: a newer round of this task is still running/);
+  assert.match(line, /next: a run or verification of this task is still going/);
   assert.ok(!line.includes("lineage-close"), line);
 });
 

@@ -407,10 +407,8 @@ const isDecided = (acceptance) => acceptance?.status === "accepted" || acceptanc
  *   - 没被后续轮取代（supersededByRunId / superseded 都没有）；
  *   - 谱系没关（lineageClosedForRound）；
  *   - 也没落在默认分支上（已落地的只差补记，不算在等主控）；
- *   - 而且确有交付记录：提交读得出、交付视图判 ambiguous，或收口判不出（undeterminable）——
- *     这些都要主控看一眼才知道拿哪一个走。
- * 收口判不出 / 取代关系判不出都算"在手上"（判不出不是"没有"）。取消：没请求交付、分支被收回、
- * 已裁决 / 被取代 / 谱系已关 / 已落地。
+ *   - 而且确有可裁决的交付：提交读得出，或交付视图判 ambiguous。有提交而收口或取代关系判不出的算"在手上"；
+ *     运行中途断掉、从没打成包的不算（没有东西可裁决，说"先裁决"会让它永远收不了尾）。
  */
 export function deliveryStillWithLead(run) {
   const delivery = run?.delivery;
@@ -420,7 +418,7 @@ export function deliveryStillWithLead(run) {
   if (text(run?.supersededByRunId) !== null || run?.superseded === true) return false; // 后面的一轮取代了它
   if (lineageClosedForRound(run, delivery.settledAt)) return false; // 谱系已关：这条线结束了
   if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，只差补记
-  return text(delivery.commit) !== null || delivery.ambiguous === true || delivery.settlement?.status === "undeterminable";
+  return text(delivery.commit) !== null || delivery.ambiguous === true;
 }
 
 /**
