@@ -41,6 +41,9 @@ const REVIEW_TONE = "以全局为重：先报影响正确性、数据安全、�
 const FIX_DIRECTION = "每条必改附一句修复方向（改哪里、按什么口径，不写代码）；根子在结构上时点明并给结构层面的改法，不只堵症状。";
 // 第 155 批之前的固定句（历史会审 prompt 落盘的就是它）。
 const OLD_CONTRACT_TEXT = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。";
+// 发布过的每一版固定合同正文，按时间顺序；最后一版必须等于当前源码常量。改合同句时把新句
+// 追加到末尾、旧句留着——R155-A2 逐版验证都剥得掉，漏登记源码历史版就红。
+const PUBLISHED_CONTRACT_TEXTS = [OLD_CONTRACT_TEXT, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}`, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}`];
 
 // ===== helpers =====
 
@@ -193,15 +196,18 @@ test("R155-A1: 审查口径句在每席 prompt 末尾（有无声明字段都在
   }
 });
 
-test("R155-A2: stripConsultSeatContract 同时剥得掉历史 prompt（旧固定句）与当前 prompt", () => {
+test("R155-A2: stripConsultSeatContract 剥得掉发布过的每一版固定句与当前 prompt", () => {
+  assert.equal(PUBLISHED_CONTRACT_TEXTS.at(-1), CONSULT_SEAT_CONTRACT_TEXT, "改了合同句：把新句追加到 PUBLISHED_CONTRACT_TEXTS 末尾（旧句留着），并把旧句登记进源码历史版");
   const body = "# 任务书\n\n## Q1 结论\n";
   const declared = { Q1: ["PASS", "FIX_FIRST"] };
   const declaredSection = "\n\n【结论字段格式（声明即合同）】\n- Q1 单独起一行写成「Q1: <值>」，值只能是 PASS、FIX_FIRST 之一，这一行不写别的";
   for (const [label, fields, section] of [["无声明", undefined, ""], ["有声明", declared, declaredSection]]) {
     const current = buildConsultSeatPrompt(body, fields);
     assert.equal(stripConsultSeatContract(current, fields), body, `${label}：当前 prompt 剥掉后只剩任务书`);
-    const history = `${body}${CONSULT_SEAT_CONTRACT_MARKER}${OLD_CONTRACT_TEXT}${section}`;
-    assert.equal(stripConsultSeatContract(history, fields), body, `${label}：历史 prompt（旧固定句）剥掉后只剩任务书`);
+    for (const [i, text] of PUBLISHED_CONTRACT_TEXTS.entries()) {
+      const history = `${body}${CONSULT_SEAT_CONTRACT_MARKER}${text}${section}`;
+      assert.equal(stripConsultSeatContract(history, fields), body, `${label}：发布过的第 ${i + 1} 版固定句剥掉后只剩任务书`);
+    }
   }
   // 不对的后缀照旧原样保留（不截断）。
   const mismatched = `${body}${CONSULT_SEAT_CONTRACT_MARKER}别的合同句`;
