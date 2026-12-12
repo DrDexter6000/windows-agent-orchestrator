@@ -328,7 +328,7 @@ test("W2b (255) the delivery relation and the queued verification read the same 
   const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
   const expected = new Map([
     ["run_sup", { voice: ["wk.out.completed", "wk.delivery.superseded"], zh: "完成 · 已被后续轮取代", en: "Done · superseded by a later round" }],
-    ["run_unsure", { voice: ["wk.out.completed", "wk.delivery.relationUnknown"], zh: "完成 · 交付关系看不清", en: "Done · delivery relationship unclear" }],
+    ["run_unsure", { voice: ["wk.out.completed", "wk.delivery.relationUnknown"], zh: "完成 · 交付关系看不清", en: "Done · delivery unclear" }],
     ["run_queue", { voice: ["wk.out.completed", "wk.delivery.verifyQueued"], zh: "完成 · 验证排队中", en: "Done · verification queued" }],
   ]);
   for (const [runId, want] of expected) {
@@ -425,7 +425,7 @@ test("W2d (255r2) a pending verification without queue evidence says awaiting a 
   const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
   assert.deepEqual(cardOf(vm, "run_pending").voice, ["wk.out.completed", "wk.delivery.verifyPending"], "no evidence: the list says awaiting a result");
   assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "zh"), "完成 · 验证待结果");
-  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "en"), "Done · awaiting a verification result");
+  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "en"), "Done · awaiting verification");
   // 终态超过 2 小时：挂上"验证长期没结果"的待处理事项后，句子保留这句（颜色仍是待处理）。
   const oldCard = cardOf(vm, "run_pending_old");
   assert.equal(oldCard.decideAttached, true, "fixture: the verification-pending reminder is attached");
@@ -1618,7 +1618,7 @@ test("V1 the History page (real rows): one compact column — square + title + l
   assert.match(rowOf("run_fail").textContent, /Failed/);
   assert.match(rowOf("run_stop").textContent, /Stopped/);
   assert.match(rowOf("run_done").textContent, /Done/);
-  assert.match(rowOf("run_rev").textContent, /2\/3 reviewers answered/, "the review hangs on its task's row, its reviewers' count in the words");
+  assert.match(rowOf("run_rev").textContent, /2\/3 answered/, "the review hangs on its task's row, its reviewers' count in the words");
   assert.equal(rowOf("run_astra"), undefined, "a reviewer is no row of its own");
   // Starting: the disclosure line, closed; the starting runs are not rows.
   const disclosure = byClass(root, "disclosure")[0];
@@ -1699,7 +1699,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   // A filtered list says how much of it is shown, and an empty result says so.
   assert.match(root.textContent, /\d+ of \d+ shown/);
   const none = pageOf(await listOf({ ...workers.emptyView(), lane: "sol", status: "failed" })).root;
-  assert.ok(none.textContent.includes("No worker matches the filters."));
+  assert.ok(none.textContent.includes("No matches."));
   assert.equal(byClass(none, "section").length, 0, "no empty groups under an empty result");
 });
 
@@ -1750,7 +1750,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   const actions = recorder();
   renderWorkersPage(root, vm, "en", actions);
   const input = byTag(root, "input")[0];
-  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, lane, commit, or reference", "Search title, lane, commit, or reference", "64"]);
+  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, lane or commit", "Search title, lane or commit", "64"]);
   assert.equal(input.value, "aaaa", "built with the search of the fragment");
   input.fire("input", { target: { value: "aaaab" } });
   assert.deepEqual(actions.calls.pop(), ["setQuery", "aaaab"], "each keystroke goes to the state");
@@ -1934,7 +1934,7 @@ test("V7 the top panel drawn (real bodies): the five-cell track with each square
   const seatRoot = region("aside");
   const seatActions = recorder();
   renderSidebar(seatRoot, seat, "en", SUI(), [], {}, seatActions);
-  assert.match(byClass(seatRoot, "sb-consult")[0].textContent, /^This reviewer: running · no reply yet · 1\/2 reviewers answered · waiting for reviewers · Open the reviewed run$/, "the reviewed run is a words-only button, never its number");
+  assert.match(byClass(seatRoot, "sb-consult")[0].textContent, /^This reviewer: running · no reply yet · 1\/2 answered · waiting for reviewers · Open the reviewed run$/, "the reviewed run is a words-only button, never its number");
   find(byClass(seatRoot, "sb-consult")[0], (n) => n.tag === "button")[0].click();
   assert.deepEqual(seatActions.calls.pop(), ["openWorker", "run_rev"]);
 });
@@ -2282,7 +2282,7 @@ test("V11c (b243-2) from the transcript up: a run whose run.delivery_failed says
     const mapRoot = region();
     renderMain(mapRoot, mapVm, "en", ui, recorder());
     const whenOf = (root) => byClass(find(root, (n) => n.getAttribute("data-fk") === `pz:${RUN_ID}`)[0], "pz-when")[0];
-    assert.equal(whenOf(mapRoot).textContent, "Failed · Nothing to deliver: no changes this round",
+    assert.equal(whenOf(mapRoot).textContent, "Failed · No changes to deliver",
       "全景页的轨道行说白话，不显示码");
     const zhMap = region();
     renderMain(zhMap, mapVm, "zh", ui, recorder());
@@ -2954,7 +2954,7 @@ test("F2 (143b fix 3, reshaped in 235b) the delivery facts stay with the run: th
   const { root } = pageOf(vm);
   const rowText = (id) => find(root, (n) => n.getAttribute("data-fk") === ("row:" + id))[0].textContent;
   assert.match(rowText("run_rev"), /waiting for the Lead/, "the waiting one is said, not 'Done'");
-  assert.match(rowText("run_rev"), /3\/4 reviewers answered/, "a reviewer that finished without answering is still inside its task's row");
+  assert.match(rowText("run_rev"), /3\/4 answered/, "a reviewer that finished without answering is still inside its task's row");
   assert.match(rowText("run_fail"), /Failed/);
   const zh = pageOf(vm, "zh").root;
   assert.match(find(zh, (n) => n.getAttribute("data-fk") === "row:run_rev")[0].textContent, /等主控处理/);

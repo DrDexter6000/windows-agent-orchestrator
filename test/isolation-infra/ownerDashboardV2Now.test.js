@@ -2192,7 +2192,7 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
   const subWords = byClass(en, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
   // 242b round 8: a task speaks through its NEWEST round — "Handled one" is its round 2 (taken into integration), so its
   // own fact speaks, not round 1's "a newer round exists".
-  assert.deepEqual(subWords, ["Glm-pro · Being handled: taken into integration", "Glm-pro · Being handled: taken into integration"]);
+  assert.deepEqual(subWords, ["Glm-pro · Being handled: in integration", "Glm-pro · Being handled: in integration"]);
   const squares = byClass(en, "rows")[1].children.map((row) => byClass(row, "sym")[0].className);
   assert.ok(squares.every((cls) => cls.includes("sym-idle")), "每行都是中性色方块");
   // 语言：中文的节名与状态字。
@@ -2374,7 +2374,7 @@ test("Z5 (240e, 240f) a review group's row: two or more reviewers name the revie
   // 240f (Owner's regression): one representative seat's lane would read as that seat alone — the review's own
   // words stand in for a two-reviewer review; the seat's lane is not drawn.
   assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 reviewers answered · Done$/, "line 2: the review's own words, then its state");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 answered · Done$/, "line 2: the review's own words, then its state");
   assert.ok(!byClass(row, "row-sub")[0].textContent.includes("opus"), "no lower-case raw id in the row");
 
   // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
@@ -2387,7 +2387,7 @@ test("Z5 (240e, 240f) a review group's row: two or more reviewers name the revie
   const lanes = byClass(singleRow, "lane-name");
   assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
   assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
-  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 reviewers answered · Done$/, "line 2: the lane, then the words");
+  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 answered · Done$/, "line 2: the lane, then the words");
 });
 
 test("X4i (240f, Owner's regression) a review-only row with two or more reviewers names the review, with one names its seat's lane — rows and the map read the same derivation", async () => {

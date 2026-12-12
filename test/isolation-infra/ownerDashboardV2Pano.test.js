@@ -604,7 +604,7 @@ test("F1 (b243) the map writes a failed run's reason in the interface's own word
   // A delivery packaging failure whose row cannot show a code: the category's words (never the code itself).
   assert.equal(whenOf(en.root, "run_f_pack").textContent, "Failed · Delivery packaging failed");
   // A diagnosis category that DOES carry a label code still reads by the category — the code is not the reason.
-  assert.equal(whenOf(en.root, "run_f_known").textContent, "Failed · The model service denied the login");
+  assert.equal(whenOf(en.root, "run_f_known").textContent, "Failed · Model service login denied");
   // Outside the closed set: the plain fallback, and the raw value only in the title (on hover).
   assert.equal(whenOf(en.root, "run_f_odd").textContent, "Failed · Something went wrong");
   assert.equal(whenOf(en.root, "run_f_odd").getAttribute("title"), "backend_error");
@@ -617,7 +617,7 @@ test("F1 (b243) the map writes a failed run's reason in the interface's own word
   // ownerDashboardV2Workers (V11c), so here the lookup is checked directly (the page input above stays what the read
   // model really emits — a category with no code).
   assert.equal(i18n.failureWords("en", { category: "delivery_packaging_failed", code: "empty_diff" }).text,
-    "Nothing to deliver: no changes this round");
+    "No changes to deliver");
   assert.equal(i18n.failureWords("zh", { category: "delivery_packaging_failed", code: "empty_diff" }).text,
     "这一轮没有改动可交付");
   // The lookup itself: every diagnosis category (the closed set in src/diagnosis.js) has its own words in both
@@ -637,11 +637,11 @@ test("F1 (b243) the map writes a failed run's reason in the interface's own word
     }
   }
   // The worktree-isolation category says only that the check did not pass — it never claims a write went outside.
-  assert.equal(i18n.failureWords("en", { category: "workdir_escape", code: null }).text, "Failed the worktree isolation check");
+  assert.equal(i18n.failureWords("en", { category: "workdir_escape", code: null }).text, "Isolation check failed");
   assert.equal(i18n.failureWords("zh", { category: "workdir_escape", code: null }).text, "没通过工作树隔离检查");
   // Capacity covers the upstream "overloaded" case too.
   assert.equal(i18n.failureWords("en", { category: "provider_capacity", code: "overloaded" }).text,
-    "The model service is rate-limited, out of quota or overloaded");
+    "Model service rate-limited, out of quota or overloaded");
   // `delivery_error` is not a member of the packaging closed set (src/deliveryFailureCodes.js): such a code can
   // never reach the board, so the table gives it no words of its own — it is not the reason, only a label.
   assert.equal(i18n.failureWords("en", { category: "delivery_packaging_failed", code: "delivery_error" }).text,
@@ -790,7 +790,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   // A plan review with two or more reviewers: the band counts them ("3 reviewers"), the hat says which kind.
   assert.equal(byClass(byClass(plan, "r0")[0], "lane")[0].textContent, "3 reviewers");
   assert.equal(byClass(byClass(plan, "r0")[0], "lane-hat")[0].textContent, "Plan review");
-  assert.equal(byClass(plan, "stt")[0].textContent, "2/3 reviewers answered");
+  assert.equal(byClass(plan, "stt")[0].textContent, "2/3 answered");
   const seats = byClass(plan, "seat");
   assert.ok(seats.every((seat) => seat.tag === "button"));
   seats[0].click();
@@ -802,7 +802,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.equal(byClass(wait, "stt")[0].textContent, "Reviewers disagree");
   assert.equal(byClass(wait, "seat").length, 0, "no reviewer chips on the waiting row");
   assert.match(byClass(wait, "row-sub")[0].textContent, /^Glm-pro · Reviewers disagree · waiting /);
-  assert.match(byClass(wait, "row-sub")[0].textContent, /3\/3 reviewers answered/);
+  assert.match(byClass(wait, "row-sub")[0].textContent, /3\/3 answered/);
   assert.equal(byClass(wait, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 2 * HOUR), "the speaking item's own wait: the split review was raised 2 hours ago");
   assert.equal(vm.wait.total, 2);
   // The silent run is a going card in the attention colour, not a waiting one.
@@ -870,7 +870,7 @@ test("C4 a review that ended without answers: its waiting row counts the seats t
   assert.ok(row, "the failed review is a waiting row");
   assert.equal(byClass(row, "stt")[0].textContent, "Failed");
   assert.equal(byClass(row, "seat").length, 0, "no chips on the row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 reviewers answered · 2 reviewers did not finish/, "the ended seats with no verdict are counted, not drawn");
+  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 answered · 2 unfinished/, "the ended seats with no verdict are counted, not drawn");
   const zh = await drawNow("zh", UI(), vm);
   const zhRow = byClass(zh.root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
   assert.match(byClass(zhRow, "row-sub")[0].textContent, /1\/3 人已答 · 2 位审查人没完成/);
@@ -972,7 +972,7 @@ test("R1 (242b round 8) a task with several 'being handled' items speaks through
   const zh = await drawMap("zh", UI({ pzOpen: { "shop-api": true } }), map);
   assert.equal(byClass(byFk(zh.root, "pz:run_r7"), "pz-when")[0].textContent, "主控在处理：已收进 dev/b242", "文案是「已收进 <分支>」");
   const en = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
-  assert.equal(byClass(byFk(en.root, "pz:run_r7"), "pz-when")[0].textContent, "Being handled: taken into dev/b242");
+  assert.equal(byClass(byFk(en.root, "pz:run_r7"), "pz-when")[0].textContent, "Being handled: in dev/b242");
   // The Now page reads the same representative.
   const now = await nowVm(bodies);
   assert.deepEqual(now.wait.items, [], "nothing truly waits");
@@ -1112,7 +1112,7 @@ test("R3 (242b round 8) at 375px the narrow task line is TWO rows: the title alo
   const { root } = await drawMap("en", UI({ pzOpen: { "shop-api": true } }), map);
   const row = byFk(root, "pz:run_r7");
   const when = byClass(row, "pz-when")[0];
-  assert.equal(when.textContent, "Being handled: taken into dev/b242");
+  assert.equal(when.textContent, "Being handled: in dev/b242");
   assert.equal(when.getAttribute("title"), when.textContent, "the whole status is in the element's title");
   const line = narrowTaskLine(row, 375);
   assert.equal(line.titleWidth, line.line, "the title owns the whole first row");

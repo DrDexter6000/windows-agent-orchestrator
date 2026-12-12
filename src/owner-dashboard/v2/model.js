@@ -971,7 +971,7 @@ export function deliveryFactsOfAxis(axis) {
  *   whether it was cannot be told — the same sentence the list and the panel say. `delivery.verificationQueued`
  *   (255): the delivery's verification waits behind the machine test gate (with evidence). `delivery.
  *   verificationPending` (255r2): the verification/reverification result is still missing — without queue
- *   evidence the status says "awaiting a verification result", never the queued word.
+ *   evidence the status says "awaiting verification", never the queued word.
  * @returns {{phase: string, tone: string, mark: string, voice: string[], ago: boolean, waiting: boolean}}
  *   tone    the square's colour (run | warn | bad | ok | idle | unknown)
  *   mark    the i18n key of the square's word (its aria label)
@@ -1032,7 +1032,7 @@ export function runStatusOf({
   let ago = false;
   if (ended && decideAttached) {
     // 255 fix round: the Lead's-turn word and colour stay; the delivery's own fact stays in the same
-    // sentence next to it ("waiting for the Lead · delivery relationship unclear"). 255r2 adds the
+    // sentence next to it ("waiting for the Lead · delivery unclear"). 255r2 adds the
     // awaiting-a-result fact (no queue evidence).
     const factKey = supersededFact ? "wk.delivery.superseded"
       : relationFact ? "wk.delivery.relationUnknown"

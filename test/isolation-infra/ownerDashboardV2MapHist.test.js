@@ -713,7 +713,7 @@ test("H2 (240) the list is one compact column of TWO-LINE rows — the same comp
   assert.ok(groupRow, "the review hangs on its task: one row");
   assert.ok(!rows.some((r) => r.getAttribute("data-fk") === "row:run_s2"), "a reviewer is not a row of its own");
   assert.match(byClass(groupRow, "row-sub")[0].textContent, /^Glm-pro · /, "line 2 opens with the lane (no AI label)");
-  assert.match(groupRow.textContent, /2\/3 reviewers answered/, "its sub says how many reviewers answered");
+  assert.match(groupRow.textContent, /2\/3 answered/, "its sub says how many answered");
   groupRow.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "opening it opens the task's newest run");
   const solo = rows.find((r) => r.getAttribute("data-fk") === "row:run_fail");
@@ -754,7 +754,7 @@ test("H2b (240e, 240f) a review group's History row: two or more reviewers name 
   // 240f (Owner's regression): a multi-seat review names the review itself — one representative's lane would read
   // as that seat's own business.
   assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 reviewers answered · Done$/, "line 2: the review's words, then the state");
+  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 answered · Done$/, "line 2: the review's words, then the state");
   // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
   const single = await chain(snapshotOf({
     runs: [snapRun("run_ph_one", { title: "Solo review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) })],
@@ -765,7 +765,7 @@ test("H2b (240e, 240f) a review group's History row: two or more reviewers name 
   const lanes = byClass(singleRow, "lane-name");
   assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
   assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
-  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 reviewers answered · Done$/, "line 2: the lane, then the words");
+  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 answered · Done$/, "line 2: the lane, then the words");
 });
 
 test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
@@ -854,9 +854,9 @@ test("P1 (242b round 4) the card is the History page's own top: under the page t
   assert.equal(cells.length, 6, "the title's cell, then the five counts");
   const label = cells[0];
   assert.match(byTag(label, "small")[0].textContent, /^as of \d\d:\d\d$/, "the clock beside the title");
-  assert.equal(label.children[0].textContent.trim(), "Past 24 hours", "the title's own words");
+  assert.equal(label.children[0].textContent.trim(), "Past 24h", "the title's own words");
   assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"]);
-  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Plans done", "Reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
   assert.deepEqual(cells.slice(1).map((cell) => cell.className), ["", "", "", "", "day-err-cell"], "the errors' cell is marked only for the narrow row (no failure class)");
   // CSS: content width and left (wide); the title is the gold TEXT; no gold band, no five-column grid, no failure colour.
   assert.match(cssRule(".day-chips"), /display:\s*inline-flex/);
@@ -1240,7 +1240,7 @@ test("P8 (242b round 6) from 860px of container the wide drawing is back: the fi
       assert.ok(cardRect.width < list.getBoundingClientRect().width, `${lang} ${width}px: content-wide, narrower than the list (${cardRect.width} vs ${list.getBoundingClientRect().width})`);
       // The wide row is the title's cell and the five counts, the errors the last of them; nothing is stacked.
       assert.deepEqual(card.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent),
-        lang === "zh" ? ["派发", "方案会审", "方案执行", "交付会审", "出错"] : ["Dispatched", "Plan reviews", "Plans carried out", "Delivery reviews", "Errors"]);
+        lang === "zh" ? ["派发", "方案会审", "方案执行", "交付会审", "出错"] : ["Dispatched", "Plan reviews", "Plans done", "Reviews", "Errors"]);
       assert.equal(card.children.at(-1).className, "day-err-cell", "the errors stays the last of the five");
       assert.match(cssRule(".day-chips"), /display:\s*inline-flex/, "a row of chips, not the narrow grid");
       assert.doesNotMatch(cssRule(".day-chips > div:not(.lbl)"), /flex-direction:\s*column/, "the counts are not stacked in the wide drawing");
@@ -1345,7 +1345,7 @@ test("A-deliver the Deliverable's own words: the decision square keeps its dista
   assert.match(cssRule(".sb-decision .sym"), /margin-right:\s*6px/, "the decision square is not glued to its words");
   assert.equal(i18n.STRINGS.en["sb.d.source.system_observed"], "checked by WAO");
   assert.equal(i18n.STRINGS.zh["sb.d.source.system_observed"], "WAO 核对过");
-  assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} reviewers answered");
+  assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} answered");
   assert.equal(i18n.STRINGS.zh["ov.seats"], "{in}/{total} 人已答");
 });
 
@@ -1409,7 +1409,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
   const squareOf = (row) => byClass(row, "sym")[0];
   const expect = {
     run_rev: { tone: "warn", word: /waiting for the Lead/, why: "a decide item hangs on it (the reviewers disagree)" },
-    run_ntk: { tone: "ok", word: /not yet accepted by the Lead/, why: "no decide item: the good colour, and the words say the delivery is waiting" },
+    run_ntk: { tone: "ok", word: /not accepted yet/, why: "no decide item: the good colour, and the words say the delivery is waiting" },
     run_failx: { tone: "bad", word: /Failed/, why: "a failure is red; only a decide item makes it the attention colour" },
     run_sil: { tone: "warn", word: /No activity/, why: "no activity is the warning everywhere: the anomaly word, the same on all pages" },
     run_bpf: { tone: "ok", word: /Done · 1h ago/, why: "a taken-back branch is a settled run: plain Done" },
@@ -1505,7 +1505,7 @@ function nowLooks(bodies, fk, lang) {
   return looksOf(byClass(node, "sym")[0], node.textContent);
 }
 
-test("S1 list and panel say the same about a finished delivery: nobody took it and no decide item hangs on it → the good colour 'Done · not yet accepted by the Lead'; branch not visible → the empty square 'Done · delivery not visible'; branch taken back → plain Done", async () => {
+test("S1 list and panel say the same about a finished delivery: nobody took it and no decide item hangs on it → the good colour 'Done · not accepted yet'; branch not visible → the empty square 'Done · delivery not visible'; branch taken back → plain Done", async () => {
   const mk = (id, branchPresent) => snapRun(id, {
     title: `Title ${id}`, deliveryRequested: true, startedAt: ago(50 * MIN), terminalAt: ago(40 * MIN), lastEffectAt: ago(41 * MIN), lastVitalAt: ago(40 * MIN),
     delivery: snapDelivery({ settledAt: ago(30 * MIN), settledSeq: 9, branchPresent }),
@@ -1515,7 +1515,7 @@ test("S1 list and panel say the same about a finished delivery: nobody took it a
   assert.deepEqual(bodies.attention.decide, [], "fixture: no decide item (settled 30 minutes ago: inside the attention window)");
   // The EXPECTED words, literally: not only "all pages agree" (they could agree on a wrong word).
   const want = {
-    run_nt: { tone: "sym-ok", en: "Done · not yet accepted by the Lead", zh: "完成 · 主控还没收下", aria: { en: "not yet accepted by the Lead", zh: "主控还没收下" } },
+    run_nt: { tone: "sym-ok", en: "Done · not accepted yet", zh: "完成 · 主控还没收下", aria: { en: "not accepted yet", zh: "主控还没收下" } },
     run_hid: { tone: "sym-idle", en: "Done · delivery not visible", zh: "完成 · 交付看不到", aria: { en: "delivery not visible", zh: "交付看不到" } },
     run_gone: { tone: "sym-ok", en: "Done", zh: "完成", aria: { en: "Done", zh: "完成" } },
   };
@@ -1623,7 +1623,7 @@ test("S5 a live review group: the square's colour, its aria words and the words 
   };
   for (const [stage, snapshot] of Object.entries(states)) {
     const bodies = await chain(snapshot);
-    for (const [lang, failedWords, failedItemWords] of [["en", "1 reviewer could not finish", "Unresolved"], ["zh", "1 位审查人没完成", "未收尾"]]) {
+    for (const [lang, failedWords, failedItemWords] of [["en", "1 failed", "Unresolved"], ["zh", "1 位审查人没完成", "未收尾"]]) {
       const lists = await listLooks(bodies, "run_gb", lang);
       for (const [page, looks] of Object.entries(lists)) assert.equal(looks.tone, "sym-bad", `${stage} ${lang}: ${page}: the failure colour`);
       if (stage === "live") {
@@ -1631,7 +1631,7 @@ test("S5 a live review group: the square's colour, its aria words and the words 
         const [first, ...rest] = Object.entries(lists);
         for (const [page, looks] of rest) assert.equal(looks.aria, first[1].aria, `${stage} ${lang}: ${page} and ${first[0]} share the aria words`);
         for (const [page, looks] of Object.entries(lists)) assert.equal(looks.aria, failedWords, `${stage} ${lang}: ${page}: the aria words are the failed seat`);
-        assert.match(lists.now.words, lang === "en" ? /\d\/2 reviewers answered/ : /\d\/2 人已答/, `${stage} ${lang}: now: the card's status word is the count`);
+        assert.match(lists.now.words, lang === "en" ? /\d\/2 answered/ : /\d\/2 人已答/, `${stage} ${lang}: now: the card's status word is the count`);
       } else {
         // Ended: the Now waiting card's square, status word and wait come from the item that speaks (the failed seat);
         // the History row is the task's row and still says the whole group's word. Both are the failure colour.
@@ -1712,9 +1712,9 @@ test("S9 a review group filtered down to one seat keeps the whole group's square
   };
   const whole = rowOf(workers.emptyView());
   const kimi = rowOf({ ...workers.emptyView(), lane: "kimi" });
-  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 reviewer could not finish"]);
+  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 failed"]);
   assert.deepEqual([kimi.tone, kimi.aria], [whole.tone, whole.aria], "the lane filter hides a seat, not the group's failure");
-  assert.match(kimi.words, /0\/2 reviewers answered · 1 reviewer could not finish/, "and its words count the whole group");
+  assert.match(kimi.words, /0\/2 answered · 1 failed/, "and its words count the whole group");
 });
 
 test("A-quota every decide kind has its own human sentence (never the raw key), and the quota kind does not say 'done working'", () => {

@@ -691,7 +691,7 @@ function waitStatus(item, lang, facts) {
 }
 
 /**
- * The reviewers of a waiting task in words: "N/M reviewers answered", then the seats that did not finish.
+ * The reviewers of a waiting task in words: "N/M answered", then the seats that did not finish.
  * Batch 240f: the whole shown SESSION counts (its server head count and every listed seat), never one page's
  * own pick of rows.
  */
@@ -757,7 +757,7 @@ function waitRowParts(item, lang) {
 
 /**
  * Being handled (batch 238): the same compact component, the neutral square, and ONE line of words that says WHY
- * the Lead counts as already on it — "Being handled: a newer round exists" / "Being handled: taken into <branch>".
+ * the Lead counts as already on it — "Being handled: newer round" / "Being handled: in <branch>".
  * No wait time: nobody is waiting. The words come from the server's handling fact only.
  */
 function handlingRowNode(item, lang, actions) {
@@ -946,7 +946,7 @@ const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", fresh: "
 const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", fresh: "pz.lg.fresh", quiet: "pz.lg.quiet", bad: "pz.lg.bad", handling: "wk.handling" });
 
 /**
- * "Past 24 hours" (242b): a small card of its own width — the title in the gold text, one cell per count. It sits
+ * "Past 24h" (242b): a small card of its own width — the title in the gold text, one cell per count. It sits
  * at the top of the History page, drawn by workersview.js from the publication's whole day (242b round 4).
  */
 export function dayCard(day, lang) {
