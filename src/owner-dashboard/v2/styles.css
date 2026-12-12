@@ -1709,8 +1709,8 @@ button.seat:hover { background: var(--accent-soft); }
 .pz-rest-open b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pz-rest-open .unres { flex: none; color: var(--accent); font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
 .pz-rest-proj:hover { border-color: var(--accent-line); background: var(--accent-soft); }
-/* The copy button both pages share. In a map row it is a cell behind a divider, and narrow only its icon fits
-   (the aria-label keeps the words). */
+/* The copy button both pages share: History's has words; a map row's is an icon cell behind a divider, its words
+   a tooltip. */
 .copy-lead-btn { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 36px; padding: 0 10px; }
 .pz-rest-proj .copy-lead-btn { align-self: stretch; border-width: 0 0 0 1.5px; background: none; }
 /* Two sheets, the back one cut where the front one lies; copied: a check on gold. */

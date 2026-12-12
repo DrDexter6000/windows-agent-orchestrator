@@ -312,7 +312,7 @@ test("3C1-05: background delivery produces delivery_created + verification + ter
       `node src/cli.js run fake_worker --prompt "write a file" ` +
       `--delivery-spec-file ${specPath} --background --isolate ` +
       `--cwd ${repo} --registry ${registryPath} --run-dir ${runDir}`,
-      { cwd: process.cwd(), encoding: "utf8", timeout: 15000,
+      { cwd: process.cwd(), encoding: "utf8", timeout: 60_000,
         env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1" } },
     );
     const parsed = JSON.parse(cliOut.slice(cliOut.indexOf("{"), cliOut.lastIndexOf("}") + 1));

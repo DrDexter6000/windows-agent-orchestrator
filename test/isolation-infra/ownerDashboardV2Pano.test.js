@@ -1483,7 +1483,7 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   assert.equal(views.copyLeadFallback("idle", none, "en", { key: "idle", result: "fail" }), null);
 });
 
-test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and in a narrow map row the icon stands alone (the aria-label keeps the words)", () => {
+test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area; in a map row it is an icon with a tooltip", () => {
   const fold = cssRule(".pz-rests-h");
   assert.match(fold, /display:\s*flex/);
   assert.match(fold, /justify-content:\s*space-between/, "the words left, the arrow right");
