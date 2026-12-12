@@ -353,7 +353,7 @@ export function renderHuman(r) {
   if (r.outcome === "applied" || r.outcome === "already-enabled") {
     lines.push("", "下一步（AGENT_ONBOARDING.md）：");
     lines.push("  §4c 还没问过用户的个人设定（额度松紧、派活规矩、暂停的车道），就问一遍");
-    lines.push("  §4d 自检；§4e 接上 MCP 宿主：npm run cli -- mcp bind --host <宿主>；§4f 只读试跑");
+    lines.push("  §4d 自检；§4e 接上 MCP 宿主：npm run cli -- mcp bind --host <宿主> --cwd <目标项目>；§4f 只读试跑");
   }
 
   // TD-318（三）：join 前逐行转义——元素内部（配置来源值：候选行/认证注记/

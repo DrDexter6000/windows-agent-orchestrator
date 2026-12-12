@@ -425,7 +425,7 @@ test("runOnboarding: 车道表不可用 → error（不是空候选成功面）"
 
 /** 下一步指向只在车道启用后印；接线片段与验收长文人读面一律不印（--json 带全）。 */
 function assertNextSteps(text, expected) {
-  assert.equal(/§4c[\s\S]*mcp bind --host/.test(text), expected, text);
+  assert.equal(/§4c[\s\S]*mcp bind --host <宿主> --cwd <目标项目>/.test(text), expected, text);
   for (const re of [/MCP chain:/, /"mcpServers"/, /registration examples/]) assert.ok(!re.test(text), String(re));
 }
 
