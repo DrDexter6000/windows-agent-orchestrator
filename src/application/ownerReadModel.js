@@ -106,7 +106,7 @@
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { readFile as fsReadFile, readdir as fsReaddir, realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 
@@ -114,6 +114,7 @@ import {
   listProjectRecords,
   listTranscriptsDeep,
   loadBucketIndex,
+  projectsDirFor,
   SAFE_BUCKET_SLUG_RE,
 } from "../projectBuckets.js";
 import {
@@ -1177,6 +1178,24 @@ const STAGE_DISPLAY = Object.freeze({
 });
 
 /**
+ * 单项目范围用的转录枚举：只列 `<runDir>/projects/<slug>` 里的运行转录。桶目录不存在 = 这个项目还没有运行
+ * （空存储）；其余读不出就抛（与全量的严格枚举同一纪律，不把看不全当成没有）。
+ */
+function listProjectTranscripts(runDir, slug) {
+  const dir = join(projectsDirFor(runDir), slug);
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+  return names
+    .filter((name) => isRunTranscriptName(name))
+    .map((name) => ({ path: join(dir, name), name, bucket: slug }));
+}
+
+/**
  * 建一个 Owner 读模型。
  *
  * @param {object} input
@@ -1196,6 +1215,10 @@ const STAGE_DISPLAY = Object.freeze({
  *   证据来源，排队事实按没观测发布；服务端接线传入 readVerificationWaiterFact）
  * @param {object} [input.env] — 精确脱敏用的环境（缺省 process.env）：标题与项目名进快照前先
  *   把环境里的秘密值整段替换（形状脱敏之前、截断之前）
+ * @param {{projectSlug: string}|null} [input.scope] — 第 270a 批：单项目范围。给了就只读这一个项目桶：
+ *   转录只列该桶、项目记录 / 项目键 / 会审组记录 / 分支观测都只取该项目，后台祖先判定
+ *   （startContainmentObservation）不启动；快照里的 projects 只有它。桶名必须过 SAFE_BUCKET_SLUG_RE。
+ *   null（缺省）= 全量，与旧行为一致。
  * @returns {{refresh: Function, snapshot: Function, resolveRun: Function,
  *   readRunEvents: Function, readRunTranscript: Function, locateRunTranscript: Function, projectRepoRoot: Function,
  *   close: Function}}
@@ -1205,12 +1228,19 @@ const STAGE_DISPLAY = Object.freeze({
  *   给全文接口的缓存做键。locateRunTranscript（第 144 批）是同一次授权读取，交出被证明那份副本的
  *   路径与原始字节，给事件流自己 watch 与增量读。
  */
-export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200, io = {}, env } = {}) {
+export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200, io = {}, env, scope = null } = {}) {
   if (typeof runDir !== "string" || runDir.length === 0) {
     throw new Error("createOwnerReadModel: runDir is required");
   }
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new Error("createOwnerReadModel: batchSize must be a positive integer");
+  }
+  // 第 270a 批：单项目范围（slug 就是桶名）。给了 scope 就必须带安全的桶名——显式范围却读不了
+  // 只能是调用方错误，fail-closed，不退化成"读全部"。
+  const scopeGiven = scope !== null && scope !== undefined;
+  const scopeSlug = scopeGiven ? scope.projectSlug : null;
+  if (scopeGiven && (typeof scopeSlug !== "string" || !SAFE_BUCKET_SLUG_RE.test(scopeSlug))) {
+    throw new Error("createOwnerReadModel: scope.projectSlug must be a safe bucket slug");
   }
   const readFile = io.readFile ?? fsReadFile;
   const statFile = io.stat ?? ((path) => fsStat(path, { bigint: true }));
@@ -1310,8 +1340,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     let listed;
     try {
       // 严格模式：任何一个桶读不出就抛。宽举会悄悄漏掉那个桶，把同一运行剩下的副本
-      // 当成唯一可用档。
-      listed = listFiles(runDir, { strict: true });
+      // 当成唯一可用档。第 270a 批：单项目范围只列这个项目桶（别的桶不读）。
+      listed = scopeSlug === null ? listFiles(runDir, { strict: true }) : listProjectTranscripts(runDir, scopeSlug);
     } catch (error) {
       // 运行目录本身不存在 = 空存储（如实报告零个运行）；其余枚举失败一律拒绝。
       if (error?.code === "ENOENT" && !existsSync(runDir)) listed = [];
@@ -1323,7 +1353,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     // 项目名来自磁盘上可手改的 .project.json：进快照前过同一条安全链。
     const nextProjectNames = new Map(
       listProjectRecords(runDir)
-        .filter((r) => r.slug !== null)
+        .filter((r) => r.slug !== null && (scopeSlug === null || r.slug === scopeSlug))
         .map((r) => [r.slug, safeDisplayText(r.displayName, redactString)]),
     );
 
@@ -1495,8 +1525,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     verificationGate = nextVerificationGate;
     verificationWaiters = nextVerificationWaiters;
     // 第 238b 批：祖先判定放到后台（不 await）：首个快照不被上百个交付的 merge-base 卡住，
-    // 结果算好后下一轮快照带上。
-    startContainmentObservation(branches);
+    // 结果算好后下一轮快照带上。第 270a 批：单项目范围（未收尾清单）用不到它，不起后台作业。
+    if (scopeSlug === null) startContainmentObservation(branches);
     let derivedOnly = 0;
     for (const path of derivedReads) if (!scannedReads.has(path)) derivedOnly += 1;
     return {
@@ -1566,6 +1596,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     }
     for (const [key, slug] of Object.entries(entries)) {
       if (typeof slug !== "string" || !SAFE_BUCKET_SLUG_RE.test(slug)) continue;
+      // 第 270a 批：单项目范围只留这个项目的键（会审目录与分支观测都只找这一个仓库）。
+      if (scopeSlug !== null && slug !== scopeSlug) continue;
       // 两个 key 指向同一个 slug：说不清是哪个仓库。
       keys.set(slug, keys.has(slug) && keys.get(slug) !== key ? null : key);
     }

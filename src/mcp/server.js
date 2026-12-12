@@ -73,6 +73,8 @@ import { assertNotNestedDispatchContext } from "../nestedDispatchGuard.js";
 // TD-341（第 89 批 B/C）：run_status / lead_preflight 的 runner 缺席证明与
 // 进程内节流缓存。缓存每 server 实例一份（闭包持有，跨工具共享）。
 import { createRunnerGoneProofCache } from "../application/runnerGoneProof.js";
+// 第 270 批：未收尾失败清单的常驻取数器（每个项目桶一个读模型实例；lead_preflight 用）。
+import { createProjectOpenFailures } from "../application/openFailures.js";
 import { proveWorkspace } from "../application/workspaceBinding.js";
 import { readWindowsUserEnv } from "../application/credentialReadiness.js";
 // M12-10 progressive-disclosure correction: the FROZEN tool surface. WAO exposes
@@ -281,10 +283,21 @@ export function createWaoMcpServer({
   //（runnerScanFn/identifyFn 等），不起任何真实进程扫描。不影响工具面
   // schema/描述。
   runnerGoneDeps: injectedRunnerGoneDeps,
+  // 第 270 批：lead_preflight 的未收尾失败取数器注入缝（测试桩；缺省本实例持有一个
+  // createProjectOpenFailures，读模型按项目桶常驻）。
+  openFailuresFn: injectedOpenFailuresFn,
 }) {
   // TD-341：runner 缺席证明的进程内节流缓存（run_status 与 lead_preflight 共享；
   // 键含转录最后 seq，TTL 见 runnerGoneProof.js）。
   const runnerGoneProofCache = createRunnerGoneProofCache();
+  // 第 270 批：未收尾失败清单——一个实例（每个项目桶一个读模型实例，跨调用常驻；第一次取数时才建）。
+  let projectOpenFailures = null;
+  const openFailuresFn = typeof injectedOpenFailuresFn === "function"
+    ? injectedOpenFailuresFn
+    : (args) => {
+      projectOpenFailures ??= createProjectOpenFailures({ runDir });
+      return projectOpenFailures.list(args.root);
+    };
   // 证明 deps（只在这里接线）。缺省空对象 = 生产接线（读器用 settle 的默认
   // 实现）；测试经 runnerGoneDeps 注入桩（续修 5）。
   const runnerGoneDeps = injectedRunnerGoneDeps ?? {};
@@ -558,6 +571,7 @@ export function createWaoMcpServer({
     listRunsFn,
     runSummaryCache,
     leadPreflightRunnerGoneProbe,
+    openFailuresFn,
     leadSession,
     consultsDir,
     runConsultFn,

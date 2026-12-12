@@ -23,7 +23,11 @@ import { join, basename } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { aggregateLeadPreflight, UNRESOLVED_RUNNER_GONE_CANDIDATES_CAP } from "../../src/application/leadPreflight.js";
-import { deriveConsultFailures } from "../../src/application/consultFailures.js";
+// 第 270 批：未收尾失败清单（preflight 的 5b 节与失败会审明细都读它；测试注入夹具或真实取数器）。
+import { createProjectOpenFailures } from "../../src/application/openFailures.js";
+import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
+// 第 270a 批：会审明细（只列 handle 席位）的直接用例。
+import { collectConsultFailureOpenItems } from "../../src/application/consultFailures.js";
 import { LEAD_PREFLIGHT_OUTPUT } from "../../src/mcp/tools/lead_preflight.js";
 import { REGISTRY_ISSUES_CAP, REGISTRY_ISSUE_CODES } from "../../src/application/registryInventory.js";
 import { isValidCanonicalAgentId } from "../../src/canonicalAgentId.js";
@@ -1092,8 +1096,10 @@ test("TD-341-续修6: 预算用尽即停——假时钟每次 +15s，只证明�
 // ===== 第 242a 批：没了结的失败会审 =====
 
 const API_529 = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
-const seatEvents = (runId, { failed = false, answered = false, offsetSec = 0 } = {}) => {
-  const at = (s) => new Date(Date.UTC(2026, 11, 7, 9, 50, s + offsetSec)).toISOString();
+// 席位转录的时刻相对"现在"：明细行的 24 小时窗口按席位失败时刻算（第 270 批）。
+const seatEvents = (runId, { failed = false, answered = false, offsetSec = 0, atMs = Date.now() - 2 * 3600_000, lineageClosed = false } = {}) => {
+  const at = (s) => new Date(atMs - 3_000 + (s + offsetSec) * 1000).toISOString();
+  let seq = 2;
   const events = [
     { type: "run.submitted", runId, agentId: "sol", seq: 1, ts: at(0) },
     { type: "run.state_change", from: "pending", to: "running", runId, agentId: "sol", seq: 2, ts: at(1) },
@@ -1104,11 +1110,16 @@ const seatEvents = (runId, { failed = false, answered = false, offsetSec = 0 } =
       { type: "run.error", phase: "wait", error: API_529, runId, agentId: "sol", seq: 4, ts: at(3) },
       { type: "run.state_change", from: "running", to: "failed", reason: "backend_error", runId, agentId: "sol", seq: 5, ts: at(3) },
     );
+    seq = 5;
   } else {
     if (answered) {
       events.push({ type: "run.event", kind: "message", role: "assistant", runId, agentId: "sol", seq: 3, ts: at(2), parts: [{ type: "text", text: "Q1: PASS\n证据充分。" }] });
     }
-    events.push({ type: "run.state_change", from: "running", to: "completed", reason: "done", runId, agentId: "sol", seq: 4, ts: at(3) });
+    seq = events.length + 1;
+    events.push({ type: "run.state_change", from: "running", to: "completed", reason: "done", runId, agentId: "sol", seq, ts: at(3) });
+  }
+  if (lineageClosed) {
+    events.push({ type: "run.lineage_closed", runId, rootRunId: runId, reason: "dropped", agentId: "sol", seq: seq + 1, ts: at(4) });
   }
   return events;
 };
@@ -1122,7 +1133,22 @@ const writeConsultRecord = (ws, consultId, record) => {
   writeFileSync(join(dir, `${consultId}.json`), JSON.stringify({ consultId, questions: [], budgetMs: 1000, ...record }, null, 2), "utf8");
 };
 
-test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功跟进的会审 → lead_preflight 分行给出全部失败席位、可照抄的重发与每席一条关闭命令", async () => {
+/** 未收尾清单的夹具：每席是一件（`next` 默认 handle）。 */
+const openFailuresOfRuns = (runIds, over = {}) => ({
+  projectSlug: "fixture",
+  items: runIds.map((runId) => ({
+    projectSlug: "fixture",
+    taskKey: `consult:${runId}`,
+    runIds: [runId],
+    latestRunId: runId,
+    sinceMs: Date.now() - 2 * 3600_000,
+    next: "handle",
+  })),
+  complete: true,
+  ...over,
+});
+
+test("第 242a / 270 批：未收尾清单点名失败席位 → lead_preflight 给出全部失败席位、可照抄的重发与每席一条关闭命令；清单没说就不再列", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m118-consult-failures-"));
   const ws = join(dir, "ws");
   const runDir = join(ws, "runs");
@@ -1136,6 +1162,7 @@ test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功�
       declaredFields: { Q1: ["PASS", "FIX_FIRST"] },
       seats: [{ agentId: "seat_a", runId: "run_seat_failed", runState: "completed" }],
     });
+    let openFailures = openFailuresOfRuns(["run_seat_failed"]);
     const invoke = () => aggregateLeadPreflight({
       workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
       registryPath: "/r.json", runDir,
@@ -1143,6 +1170,7 @@ test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功�
       listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
       // 测试进程本身就在 .wao-worktrees 里：显式声明"Lead 主检出语境"，让会审段照常收集。
       workerContextFn: () => null,
+      openFailuresFn: async () => openFailures,
     });
     const first = await invoke();
     const lines = first.observations.filter((line) => line.includes("consult_20261207095000000failed"));
@@ -1166,6 +1194,7 @@ test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功�
       createdAt: new Date(now - 2 * 3600_000).toISOString(),
       seats: ["a", "b", "c", "d"].map((suffix) => ({ agentId: `seat_${suffix}`, runId: suffix === "a" ? "run_seat_failed" : `run_seat_failed_${suffix}`, runState: "failed" })),
     });
+    openFailures = openFailuresOfRuns(["run_seat_failed", "run_seat_failed_b", "run_seat_failed_c", "run_seat_failed_d"]);
     const four = await invoke();
     const fourLines = four.observations.filter((line) => line.includes("consult_20261207095000000four"));
     const fourResend = fourLines.find((line) => line.startsWith("open item: resend only them: "));
@@ -1179,72 +1208,68 @@ test("第 242a 批第 2 轮：最近 24 小时有失败席位、又没有成功�
     }
     for (const line of fourLines) assert.ok(line.length <= 512, `行不超 512 字符：${line.length}`);
 
-    // 跟进的一轮有同名席位成功作答 → 旧失败已了结，不再列。
-    writeSeatRun(runDir, "run_seat_retried", { answered: true, offsetSec: 60 });
-    writeConsultRecord(ws, "consult_20261207095500000retry", {
-      createdAt: new Date(now - 3600_000).toISOString(),
-      follows: "consult_20261207095000000failed",
-      reviewedRunId: "run_under_review",
-      seats: [{ agentId: "seat_a", runId: "run_seat_retried", runState: "completed" }],
-    });
+    // 清单说这一席已经了结（跟进的同名席位成功作答）→ 同一场不再列：preflight 只读清单的结论。
+    openFailures = openFailuresOfRuns(["run_seat_failed_b", "run_seat_failed_c", "run_seat_failed_d"]);
     const second = await invoke();
-    assert.equal(second.observations.filter((line) => line.includes("consult_20261207095000000failed")).length, 0, "成功跟进后不再列");
+    const seatA = second.observations.filter((line) => line.includes("consult_20261207095000000failed"));
+    assert.equal(seatA.length, 0, "清单里没有那一席 → 这一场不再列");
+    assert.ok(second.observations.some((line) => line.includes("consult_20261207095000000four")),
+      "同一批里还在清单里的席位照旧列");
 
-    // 过了 24 小时窗口的旧失败：不在这一段（交给看板历史页"过期未处理"）。
+    // 席位失败在 24 小时之前：不给明细行（清单的汇总行负责说年龄）。
+    writeSeatRun(runDir, "run_seat_stale", { failed: true, atMs: now - 30 * 3600_000 });
     writeConsultRecord(ws, "consult_20261205000000000stale", {
       createdAt: new Date(now - 30 * 3600_000).toISOString(),
-      seats: [{ agentId: "seat_a", runId: "run_seat_failed", runState: "failed" }],
+      seats: [{ agentId: "seat_a", runId: "run_seat_stale", runState: "failed" }],
     });
+    openFailures = openFailuresOfRuns(["run_seat_stale"]);
     const third = await invoke();
-    assert.equal(third.observations.filter((line) => line.includes("consult_20261205000000000stale")).length, 0);
+    assert.equal(third.observations.filter((line) => line.includes("consult_20261205000000000stale")).length, 0,
+      "席位失败超过 24 小时 → 不逐场列明细（清单一行仍会点名它）");
+    assert.ok(third.observations.some((line) => line.startsWith("open item: 1 unresolved failed task(s)")),
+      "清单一行照出（时间不能了结失败）");
   } finally {
     cleanupDir(dir);
   }
 });
 
-// ===== 242a 第 2 轮：preflight 与看板共用"旧失败了结没有"的判定 =====
+// ===== 第 270 批：preflight 的失败会审明细只读同一份未收尾清单 =====
+// 端到端：真实读模型（只列这一个项目桶）+ 真实派生（deriveOwnerAttention）+ openFailuresOf
+// 得到的清单直接喂给 preflight——两处读同一份结论，preflight 不再自己读转录推一遍。
 
-const TIMED_BASE = Date.UTC(2026, 11, 7, 9, 0, 0);
-const timedSeatRun = (runDir, runId, { state = "completed", atSec = 0, text = "", lineageClosed = false } = {}) => {
-  const ts = (sec) => new Date(TIMED_BASE + sec * 1000).toISOString();
-  const events = [
-    { type: "run.submitted", runId, agentId: "sol", seq: 1, ts: ts(0) },
-    { type: "run.state_change", from: "pending", to: "running", runId, agentId: "sol", seq: 2, ts: ts(1) },
-  ];
-  let seq = 2;
-  if (text.length > 0) {
-    seq += 1;
-    events.push({ type: "run.event", kind: "message", role: "assistant", runId, agentId: "sol", seq, ts: ts(atSec - 1), parts: [{ type: "text", text }] });
-  }
-  seq += 1;
-  events.push({ type: "run.state_change", from: "running", to: state, reason: "done", runId, agentId: "sol", seq, ts: ts(atSec) });
-  if (lineageClosed) {
-    seq += 1;
-    events.push({ type: "run.lineage_closed", runId, rootRunId: runId, reason: "dropped", agentId: "sol", seq, ts: ts(atSec + 10) });
-  }
-  mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(runDir, `${runId}.jsonl`), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
-};
+const noGitReadModel = (input) => createOwnerReadModel({
+  ...input,
+  io: { ...input.io, execGit: () => { throw new Error("no git in this test"); } },
+});
 
-test("R2-4（242a）: 跟进先答完、原席位后失败 → preflight 仍列旧失败；失败席位根上 lineage-close → 旧失败了结、不再列（与看板一致）", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m118-consult-verdict-"));
+test("第 270 批：项目桶 → 清单 → preflight 明细同一条链；谱系关线后同一场不再列", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-open-failures-"));
   const ws = join(dir, "ws");
   const runDir = join(ws, "runs");
+  const bucket = join(runDir, "projects", "shop-aaaaaaa1");
   const now = Date.now();
+  const consultId = "consult_20261207090000000old01";
+  const seatTranscript = (opts) => `${seatEvents("run_old_seat", opts).map((e) => JSON.stringify(e)).join("\n")}\n`;
   try {
-    mkdirSync(ws, { recursive: true });
-    // 旧席位：在 TIMED_BASE+300s 失败。
-    timedSeatRun(runDir, "run_old_seat", { state: "failed", atSec: 300, text: API_529 });
-    writeConsultRecord(ws, "consult_20261207090000000old01", {
-      createdAt: new Date(now - 2 * 3600_000).toISOString(),
+    mkdirSync(bucket, { recursive: true });
+    writeFileSync(join(bucket, ".project.json"), JSON.stringify({ key: ws, slug: "shop-aaaaaaa1", displayName: "shop" }), "utf8");
+    writeFileSync(join(runDir, "projects", ".index.json"), JSON.stringify({ version: 1, entries: { [ws]: "shop-aaaaaaa1" } }), "utf8");
+    // 旧席位 2 小时前失败；跟进轮的同名席位 3 小时前就答完（早于失败）→ 不算成功跟进，旧失败仍开着。
+    writeFileSync(join(bucket, "run_old_seat.jsonl"), seatTranscript({ failed: true, atMs: now - 2 * 3600_000 }), "utf8");
+    writeFileSync(join(bucket, "run_early_answer.jsonl"), `${seatEvents("run_early_answer", { answered: true, atMs: now - 3 * 3600_000 }).map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+    writeConsultRecord(ws, consultId, {
+      createdAt: new Date(now - 4 * 3600_000).toISOString(),
       seats: [{ agentId: "seat_a", runId: "run_old_seat", runState: "failed" }],
     });
-    // 跟进轮：同名席位在 TIMED_BASE+100s 就答完（早于旧席位失败）。
-    timedSeatRun(runDir, "run_early_answer", { state: "completed", atSec: 100, text: "Q1: PASS\n证据充分。" });
     writeConsultRecord(ws, "consult_20261207091000000early", {
-      createdAt: new Date(now - 90 * 60_000).toISOString(),
-      follows: "consult_20261207090000000old01",
+      createdAt: new Date(now - 4 * 3600_000).toISOString(),
+      follows: consultId,
       seats: [{ agentId: "seat_a", runId: "run_early_answer", runState: "completed" }],
+    });
+    const failures = createProjectOpenFailures({
+      runDir,
+      identifyProjectFn: () => ({ kind: "project", key: ws, displayName: "shop" }),
+      createReadModelFn: noGitReadModel,
     });
     const invoke = () => aggregateLeadPreflight({
       workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
@@ -1252,16 +1277,89 @@ test("R2-4（242a）: 跟进先答完、原席位后失败 → preflight 仍列�
       getRegistryInventoryFn: async () => [],
       listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
       workerContextFn: () => null,
+      openFailuresFn: () => failures.list(ws),
     });
     const first = await invoke();
-    assert.ok(first.observations.some((line) => line.includes("consult_20261207090000000old01")),
-      "跟进在失败之前结束：不算成功跟进，旧失败仍列（看板同一判定也是 open）");
+    assert.ok(first.observations.some((line) => line.includes(consultId)),
+      `失败席位在清单里 → 明细照列: ${JSON.stringify(first.observations.filter((l) => l.startsWith("open item:")))}`);
+    assert.ok(first.observations.some((line) => line.startsWith("open item: 1 unresolved failed task(s)")), "清单一行也在");
 
-    // 给旧席位的谱系根补 run.lineage_closed → 两处都算了结。
-    timedSeatRun(runDir, "run_old_seat", { state: "failed", atSec: 300, text: API_529, lineageClosed: true });
+    // 席位自己的谱系根补 run.lineage_closed → 两处同一结论：不再列（时间没有替主控做决定，关线这个事实才算）。
+    writeFileSync(join(bucket, "run_old_seat.jsonl"), seatTranscript({ failed: true, atMs: now - 2 * 3600_000, lineageClosed: true }), "utf8");
     const second = await invoke();
-    assert.equal(second.observations.filter((line) => line.includes("consult_20261207090000000old01")).length, 0,
-      "谱系关闭后 preflight 不再列（看板 resolved / lineage_closed）");
+    assert.equal(second.observations.filter((line) => line.includes(consultId)).length, 0, "谱系关线后同一场不再列");
+    assert.ok(!second.observations.some((line) => line.startsWith("open item: 1 unresolved failed task(s)")), "清单一行也没了");
+    assert.equal(second.complete, true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ===== 第 270 批：preflight 的未收尾一行（5b 节）=====
+
+test("第 270 批：清单落一行（总件数 / 最老几天 / 可处理那件的 runId 与两条路）；零件不出行；取数失败只省该行并说明", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-open-failures-line-"));
+  const ws = join(dir, "ws");
+  const runDir = join(ws, "runs");
+  const now = Date.now();
+  const base = {
+    workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
+    registryPath: "/r.json", runDir,
+    getRegistryInventoryFn: async () => [],
+    listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
+    workerContextFn: () => null,
+  };
+  try {
+    mkdirSync(ws, { recursive: true });
+    const items = [{
+      projectSlug: "shop",
+      taskKey: "run_old",
+      runIds: ["run_old"],
+      latestRunId: "run_old",
+      sinceMs: now - 3 * 86_400_000,
+      next: "handle",
+    }];
+    const withItems = await aggregateLeadPreflight({ ...base, openFailuresFn: async () => ({ projectSlug: "shop", items, complete: true }) });
+    const line = withItems.observations.find((o) => o.startsWith("open item: 1 unresolved failed task(s)"));
+    assert.ok(line !== undefined, `清单一行在场: ${JSON.stringify(withItems.observations.filter((o) => o.startsWith("open item:")))}`);
+    assert.match(line, /oldest 3 day\(s\) old/);
+    assert.ok(line.includes("wao runs diagnose run_old"), "点名可处理那件的 latestRunId");
+    assert.ok(line.includes("wao runs lineage-close --run-id run_old --reason-file <reason file>"), "关线一条也是完整命令");
+    assert.ok(line.length <= 512);
+
+    const empty = await aggregateLeadPreflight({ ...base, openFailuresFn: async () => ({ projectSlug: "shop", items: [], complete: true }) });
+    assert.ok(!empty.observations.some((o) => /unresolved failed/.test(o)), "零件不出行");
+    assert.equal(empty.complete, true);
+
+    // 第 270a 批：空清单但读不全 → 照样出一行（读不出不能当成没有）。
+    const incomplete = await aggregateLeadPreflight({ ...base, openFailuresFn: async () => ({ projectSlug: "shop", items: [], complete: false }) });
+    const incompleteLine = incomplete.observations.find((o) => o.startsWith("open item: unresolved failures could not be fully read"));
+    assert.ok(incompleteLine !== undefined, JSON.stringify(incomplete.observations));
+    assert.match(incompleteLine, /may be incomplete/);
+    assert.equal(incomplete.complete, true);
+
+    const unreadable = await aggregateLeadPreflight({ ...base, openFailuresFn: async () => { throw new Error("boom"); } });
+    assert.ok(!unreadable.observations.some((o) => /unresolved failed task\(s\)/.test(o)), "取数失败省略该行");
+    assert.ok(unreadable.observations.some((o) => o === "unresolved failures could not be read — the list may be incomplete; retry or open the dashboard's History"),
+      "照现有惯例在观察里说明");
+    assert.equal(unreadable.complete, true);
+
+    // worker 上下文 / 未绑定：不取数（WAO 不向 worker 投影 Lead 收口事项）。
+    let called = false;
+    const worker = await aggregateLeadPreflight({
+      ...base,
+      workerContextFn: () => ({ kind: "worker" }),
+      openFailuresFn: async () => { called = true; return { projectSlug: "shop", items, complete: true }; },
+    });
+    assert.equal(called, false, "worker 上下文不取未收尾清单");
+    assert.ok(!worker.observations.some((o) => /unresolved failed task\(s\)/.test(o)));
+    const unbound = await aggregateLeadPreflight({
+      ...base,
+      workspaceBinding: { bound: false, source: null, unboundReason: "no_workspace_authority" },
+      openFailuresFn: async () => { called = true; return { projectSlug: "shop", items, complete: true }; },
+    });
+    assert.equal(called, false, "未绑定不取数");
+    assert.ok(!unbound.observations.some((o) => /unresolved failed task\(s\)/.test(o)));
   } finally {
     cleanupDir(dir);
   }
@@ -1270,259 +1368,13 @@ test("R2-4（242a）: 跟进先答完、原席位后失败 → preflight 仍列�
 // ===== 242a 第 3 轮（opus 必改 2）：会审失败段不得把整份 preflight 拖垮 =====
 
 const manyFields = () => Object.fromEntries([...Array(9)].map((_, i) => [`Q${i + 1}`, ["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]]));
-const preflightInvoke = (ws, runDir) => aggregateLeadPreflight({
+const preflightInvoke = (ws, runDir, openFailures = null) => aggregateLeadPreflight({
   workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
   registryPath: "/r.json", runDir,
   getRegistryInventoryFn: async () => [],
   listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
   workerContextFn: () => null,
-});
-
-// ===== 第 269 批：交付审查会审的失败席位，被审交付已有结论（subject_settled）=====
-
-const SUBJECT_BASE = "b".repeat(40);
-const SUBJECT_DELIVERED = "d".repeat(40);
-const subjectRef = (runId) => ({
-  schemaVersion: 1, kind: "git_commit", runId, baseCommit: SUBJECT_BASE, deliveryCommit: SUBJECT_DELIVERED,
-  branch: `wao/${runId}`, worktreePath: "D:/fake/wt", changedFiles: ["src/a.js"],
-  verification: { status: "passed", commands: [], verifiedCommit: SUBJECT_DELIVERED, results: [] },
-  acceptance: { status: "pending", reviewerType: "lead_agent" },
-  integration: { status: "pending", targetCommit: null },
-});
-/**
- * 被审运行：交付验证通过，可在 TIMED_BASE+acceptedAtSec 被收下（合法裁决需要完整交付事实：
- * created / outcome 带同一份 DeliveryRef，accepted 的 DeliveryRef 与其身份一致），
- * 也可在 TIMED_BASE+lineageClosedAtSec 记一条绑定自己的 run.lineage_closed。
- * acceptedTs 给的是裁决事件的原始 ts（测"时刻读不出"用；不覆盖 acceptedAtSec 的常规形态）。
- */
-const writeReviewedRun = (runDir, runId, { acceptedAtSec = null, acceptedTs = undefined, lineageClosedAtSec = null } = {}) => {
-  const ts = (sec) => new Date(TIMED_BASE + sec * 1000).toISOString();
-  const ref = subjectRef(runId);
-  const events = [
-    { type: "run.submitted", runId, agentId: "coder", seq: 1, ts: ts(0) },
-    { type: "run.state_change", from: "pending", to: "running", runId, agentId: "coder", seq: 2, ts: ts(1) },
-    { type: "run.state_change", from: "running", to: "completed", runId, agentId: "coder", seq: 3, ts: ts(2) },
-    { type: "run.delivery_created", runId, agentId: "coder", seq: 4, ts: ts(3), delivery: ref },
-    { type: "run.delivery_verification_passed", runId, agentId: "coder", seq: 5, ts: ts(4), delivery: ref },
-  ];
-  if (acceptedAtSec !== null || acceptedTs !== undefined) {
-    events.push({
-      type: "run.delivery_accepted", runId, agentId: "coder", seq: 6,
-      ts: acceptedTs === undefined ? ts(acceptedAtSec) : acceptedTs, deliveryCommit: SUBJECT_DELIVERED,
-      delivery: { ...ref, acceptance: { status: "accepted", reviewerType: "lead_agent" } }, reason: "ok",
-    });
-  }
-  if (lineageClosedAtSec !== null) {
-    events.push({
-      type: "run.lineage_closed", runId, rootRunId: runId, reason: "dropped", agentId: "coder",
-      seq: events.length + 1, ts: ts(lineageClosedAtSec),
-    });
-  }
-  mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(runDir, `${runId}.jsonl`), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
-};
-const reviewConsultRecord = (ws, consultId, reviewedRunId, seatRunId, createdAt) => writeConsultRecord(ws, consultId, {
-  createdAt: createdAt.toISOString(),
-  reviewedRunId,
-  seats: [{ agentId: "seat_a", runId: seatRunId, runState: "failed" }],
-});
-/** TIMED_BASE 之后 sec 秒的 ISO 时刻（与 timedSeatRun 同一时钟）。 */
-const at269 = (sec) => new Date(TIMED_BASE + sec * 1000).toISOString();
-const writeRunFile = (runDir, runId, events) => {
-  mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(runDir, `${runId}.jsonl`), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
-};
-/** 谱系根：自己声明为根、已打包、已收口、未裁决。 */
-const lineageRootRunEvents = (runId) => {
-  const ref = subjectRef(runId);
-  return [
-    { type: "run.session_reuse", runId, agentId: "coder", seq: 1, ts: at269(0), mode: "run_lineage", turn: "first", rootRunId: runId },
-    { type: "run.state_change", runId, agentId: "coder", seq: 2, ts: at269(1), from: "pending", to: "completed" },
-    { type: "run.delivery_created", runId, agentId: "coder", seq: 3, ts: at269(2), delivery: ref },
-    { type: "run.delivery_verification_passed", runId, agentId: "coder", seq: 4, ts: at269(3), delivery: ref },
-  ];
-};
-/** 续修后代（已证明父边）：在 acceptedAtSec 被收下。 */
-const lineageChildRunEvents = (childRunId, rootRunId, { acceptedAtSec = 400 } = {}) => {
-  const ref = subjectRef(childRunId);
-  return [
-    { type: "run.background_submitted", runId: childRunId, agentId: "coder", seq: 1, ts: at269(50), continuation: true, parentRunId: rootRunId, rootRunId },
-    { type: "run.session_reuse", runId: childRunId, agentId: "coder", seq: 2, ts: at269(51), mode: "run_lineage", turn: "resume", rootRunId },
-    { type: "run.state_change", runId: childRunId, agentId: "coder", seq: 3, ts: at269(52), from: "pending", to: "completed" },
-    { type: "run.delivery_created", runId: childRunId, agentId: "coder", seq: 4, ts: at269(53), delivery: ref },
-    { type: "run.delivery_verification_passed", runId: childRunId, agentId: "coder", seq: 5, ts: at269(54), delivery: ref },
-    {
-      type: "run.delivery_accepted", runId: childRunId, agentId: "coder", seq: 6, ts: at269(acceptedAtSec),
-      deliveryCommit: SUBJECT_DELIVERED, delivery: { ...ref, acceptance: { status: "accepted", reviewerType: "lead_agent" } }, reason: "ok",
-    },
-  ];
-};
-/** 坏转录：两条 run.delivery_rejected 绑定同一个交付（交付事实判 malformed）。 */
-const doubleRejectedRunEvents = (runId) => {
-  const ref = subjectRef(runId);
-  const rejectedRef = { ...ref, acceptance: { status: "rejected", reviewerType: "lead_agent" } };
-  return [
-    { type: "run.state_change", runId, agentId: "coder", seq: 1, ts: at269(0), from: "pending", to: "completed" },
-    { type: "run.delivery_created", runId, agentId: "coder", seq: 2, ts: at269(1), delivery: ref },
-    { type: "run.delivery_verification_passed", runId, agentId: "coder", seq: 3, ts: at269(2), delivery: ref },
-    { type: "run.delivery_rejected", runId, agentId: "coder", seq: 4, ts: at269(400), deliveryCommit: SUBJECT_DELIVERED, delivery: rejectedRef, reason: "no" },
-    { type: "run.delivery_rejected", runId, agentId: "coder", seq: 5, ts: at269(500), deliveryCommit: SUBJECT_DELIVERED, delivery: rejectedRef, reason: "no again" },
-  ];
-};
-/** 坏转录：根声明冲突，自己又带 run.lineage_closed。 */
-const conflictingRootClosedRunEvents = (runId) => [
-  { type: "run.background_submitted", runId, agentId: "coder", seq: 1, ts: at269(0), continuation: true, parentRunId: "run_root_one", rootRunId: "run_root_one" },
-  { type: "run.session_reuse", runId, agentId: "coder", seq: 2, ts: at269(1), mode: "run_lineage", turn: "resume", rootRunId: "run_root_two" },
-  { type: "run.state_change", runId, agentId: "coder", seq: 3, ts: at269(2), from: "pending", to: "completed" },
-  { type: "run.lineage_closed", runId, agentId: "coder", seq: 4, ts: at269(400), rootRunId: runId, reason: "dropped" },
-];
-/** 未裁决的续修谱系（自指根）：过 supersessionCandidateGate，派生要吃预筛。 */
-const candidateLineageRunEvents = (runId, index) => {
-  const ref = subjectRef(runId);
-  const base = 10 + index * 20;
-  return [
-    { type: "run.background_submitted", runId, agentId: "coder", seq: 1, ts: at269(base), background: true, deliveryRequested: true },
-    { type: "run.session_reuse", runId, agentId: "coder", seq: 2, ts: at269(base + 1), mode: "run_lineage", turn: "resume", rootRunId: runId },
-    { type: "run.state_change", runId, agentId: "coder", seq: 3, ts: at269(base + 2), from: "running", to: "completed" },
-    { type: "run.delivery_created", runId, agentId: "coder", seq: 4, ts: at269(base + 3), delivery: ref },
-    { type: "run.delivery_verification_passed", runId, agentId: "coder", seq: 5, ts: at269(base + 4), delivery: ref },
-  ];
-};
-
-test("第 269 批: 交付审查会审的席位失败、之后被审运行被收下 / 谱系已关闭 → preflight 不再列出；裁决早于失败 / 被审转录读不出 → 照旧列出", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m118-subject-settled-"));
-  const ws = join(dir, "ws");
-  const runDir = join(ws, "runs");
-  const now = Date.now();
-  const settledId = "consult_20261207090000000settledsubject";
-  const lateFailId = "consult_20261207091000000latefail";
-  const closedId = "consult_20261207092000000closedsubject";
-  const missingId = "consult_20261207093000000missingsubject";
-  const noTimeId = "consult_20261207094000000notimesubject";
-  try {
-    mkdirSync(ws, { recursive: true });
-    // 席位在 TIMED_BASE+300s 失败；被审运行在 +400s 被收下（严格晚于失败）→ 这条失败了结。
-    timedSeatRun(runDir, "run_seat_a", { state: "failed", atSec: 300, text: API_529 });
-    writeReviewedRun(runDir, "run_reviewed", { acceptedAtSec: 400 });
-    reviewConsultRecord(ws, settledId, "run_reviewed", "run_seat_a", new Date(now - 2 * 3600_000));
-    // 交付收下（+400s）之后才开的审查：席位在 +500s 失败，裁决早于失败 → 这条失败照旧列
-    // （同一份被审运行的裁决能被认出来，正是上面那条不再列的原因——两张对照）。
-    timedSeatRun(runDir, "run_seat_b", { state: "failed", atSec: 500, text: API_529 });
-    reviewConsultRecord(ws, lateFailId, "run_reviewed", "run_seat_b", new Date(now - 90 * 60_000));
-    // 被审运行所在谱系在 +400s 关闭（晚于席位失败）→ 也了结（三条里的第三条）。
-    timedSeatRun(runDir, "run_seat_c", { state: "failed", atSec: 300, text: API_529 });
-    writeReviewedRun(runDir, "run_reviewed_closed", { lineageClosedAtSec: 400 });
-    reviewConsultRecord(ws, closedId, "run_reviewed_closed", "run_seat_c", new Date(now - 80 * 60_000));
-    // 被审运行的转录读不出 → 说不清，按未了结处理，照旧列出。
-    timedSeatRun(runDir, "run_seat_d", { state: "failed", atSec: 300, text: API_529 });
-    reviewConsultRecord(ws, missingId, "run_reviewed_missing", "run_seat_d", new Date(now - 70 * 60_000));
-    // 被审运行有裁决、但裁决事件的时刻读不出 → 说不清它发生在失败之前还是之后，照旧列出。
-    timedSeatRun(runDir, "run_seat_e", { state: "failed", atSec: 300, text: API_529 });
-    writeReviewedRun(runDir, "run_reviewed_notime", { acceptedTs: "not-a-time" });
-    reviewConsultRecord(ws, noTimeId, "run_reviewed_notime", "run_seat_e", new Date(now - 60 * 60_000));
-
-    const result = await preflightInvoke(ws, runDir);
-    const listed = (consultId) => result.observations.some((line) => line.includes(consultId));
-    assert.equal(listed(settledId), false, "被审运行已被收下 → 失败席位不再列");
-    assert.equal(listed(closedId), false, "被审运行所在谱系已关闭 → 失败席位不再列");
-    assert.equal(listed(lateFailId), true, "裁决早于这次失败（交付收下之后才开的审查）→ 照旧列出");
-    assert.equal(listed(missingId), true, "被审转录读不出 → 说不清，照旧列出（不冒充已了结）");
-    assert.equal(listed(noTimeId), true, "裁决时刻读不出 → 说不清先后，照旧列出（不冒充已了结）");
-    assert.match(result.observations.find((line) => line.includes(lateFailId)),
-      /seat_a=run_seat_b\(/, "列出的仍是失败席位（带诊断原因码）");
-    assert.equal(result.complete, true, "整份 preflight 不受影响");
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-test("第 269 批续修: 被后代取代后不再列出；方案会审、坏转录（重复 rejected / 根声明冲突）照旧列出", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m118-subject-verdict-"));
-  const ws = join(dir, "ws");
-  const runDir = join(ws, "runs");
-  const now = Date.now();
-  const supersededId = "consult_20261207095000000superseded";
-  const planId = "consult_20261207095100000planonly";
-  const dupRejectedId = "consult_20261207095200000duprejected";
-  const conflictId = "consult_20261207095300000conflictroot";
-  const badMomentId = "consult_20261207095400000badmoment";
-  try {
-    mkdirSync(ws, { recursive: true });
-    // 被审运行是谱系根，后代在 +400s 被收下（晚于席位在 +300s 的失败）→ 按取代了结。
-    writeRunFile(runDir, "run_lineage_root", lineageRootRunEvents("run_lineage_root"));
-    writeRunFile(runDir, "run_lineage_child", lineageChildRunEvents("run_lineage_child", "run_lineage_root"));
-    timedSeatRun(runDir, "run_seat_superseded", { state: "failed", atSec: 300, text: API_529 });
-    reviewConsultRecord(ws, supersededId, "run_lineage_root", "run_seat_superseded", new Date(now - 2 * 3600_000));
-    // 方案会审（没有 reviewedRunId）：单子里的交付有结论也不了结，照旧列出。
-    timedSeatRun(runDir, "run_seat_plan", { state: "failed", atSec: 300, text: API_529 });
-    writeConsultRecord(ws, planId, {
-      createdAt: new Date(now - 90 * 60_000).toISOString(),
-      seats: [{ agentId: "seat_a", runId: "run_seat_plan", runState: "failed" }],
-    });
-    // 坏转录：两条 run.delivery_rejected（交付事实判 malformed）→ 不算"已有结论"，照旧列出。
-    timedSeatRun(runDir, "run_seat_dup", { state: "failed", atSec: 300, text: API_529 });
-    writeRunFile(runDir, "run_reviewed_duprejected", doubleRejectedRunEvents("run_reviewed_duprejected"));
-    reviewConsultRecord(ws, dupRejectedId, "run_reviewed_duprejected", "run_seat_dup", new Date(now - 80 * 60_000));
-    // 坏转录：根声明冲突 + 自己带 run.lineage_closed → 不下"已关线"的结论（与看板同口径）。
-    timedSeatRun(runDir, "run_seat_conflict", { state: "failed", atSec: 300, text: API_529 });
-    writeRunFile(runDir, "run_reviewed_conflict", conflictingRootClosedRunEvents("run_reviewed_conflict"));
-    reviewConsultRecord(ws, conflictId, "run_reviewed_conflict", "run_seat_conflict", new Date(now - 70 * 60_000));
-    // 一条来源的时刻坏掉，不连累另一条：裁决时刻读不出、关线晚于失败 → 按关线了结。
-    timedSeatRun(runDir, "run_seat_badmoment", { state: "failed", atSec: 300, text: API_529 });
-    writeReviewedRun(runDir, "run_reviewed_badmoment", { acceptedTs: "not-a-time", lineageClosedAtSec: 500 });
-    reviewConsultRecord(ws, badMomentId, "run_reviewed_badmoment", "run_seat_badmoment", new Date(now - 60 * 60_000));
-
-    const result = await preflightInvoke(ws, runDir);
-    const listed = (consultId) => result.observations.some((line) => line.includes(consultId));
-    assert.equal(listed(supersededId), false, "被后代取代 → 失败席位不再列");
-    assert.equal(listed(planId), true, "方案会审（没有 reviewedRunId）照旧列出");
-    assert.equal(listed(dupRejectedId), true, "重复 rejected 的坏转录不算已有结论 → 照旧列出");
-    assert.equal(listed(conflictId), true, "根声明冲突不下关线结论 → 照旧列出");
-    assert.equal(listed(badMomentId), false, "裁决时刻读不出时关线照旧成立 → 不再列");
-    assert.equal(result.complete, true, "整份 preflight 不受影响");
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-test("第 269 批续修: 多场会审的被审运行一次预筛——每份转录的字节预筛至多读一次", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m118-prefilter-"));
-  const ws = join(dir, "ws");
-  const runDir = join(ws, "runs");
-  const now = Date.now();
-  try {
-    mkdirSync(ws, { recursive: true });
-    // 两个"未裁决的续修谱系"被审运行（都过 supersessionCandidateGate），两场会审各有一席失败。
-    const consults = [];
-    ["run_subject_a1", "run_subject_b1"].forEach((runId, index) => {
-      writeRunFile(runDir, runId, candidateLineageRunEvents(runId, index));
-      const seatRunId = `run_seat_${index}`;
-      timedSeatRun(runDir, seatRunId, { state: "failed", atSec: 300, text: API_529 });
-      consults.push({
-        consultId: `consult_20261207096${index}000000prefilter`,
-        createdAt: new Date(now - 2 * 3600_000 + index * 1000).toISOString(),
-        reviewedRunId: runId,
-        seats: [{ agentId: "seat_a", runId: seatRunId, runState: "failed" }],
-      });
-    });
-    const byteReads = new Map();
-    const failures = await deriveConsultFailures({
-      consults,
-      runDir,
-      now,
-      readBytesFn: async (path) => {
-        byteReads.set(path, (byteReads.get(path) ?? 0) + 1);
-        return readFile(path);
-      },
-    });
-    assert.equal(failures.length, 2, "两场会审的失败席位都还在（被审运行没被取代 / 关线）");
-    assert.ok(byteReads.size >= 4, `预筛确实读过 runs 目录里的转录（${byteReads.size} 份）`);
-    for (const [path, count] of byteReads) {
-      assert.equal(count, 1, `${basename(path)} 的字节预筛读了 ${count} 次（应只读一次）`);
-    }
-  } finally {
-    cleanupDir(dir);
-  }
+  ...(openFailures === null ? {} : { openFailuresFn: async () => openFailures }),
 });
 
 test("R3-2a（242a 第 3 轮）: 结论字段 Q1–Q9、候选值正常时行会超 512——preflight 仍通过输出校验，超长重发命令退成 consult show 指路句", async () => {
@@ -1544,7 +1396,7 @@ test("R3-2a（242a 第 3 轮）: 结论字段 Q1–Q9、候选值正常时行会
         { agentId: "seat_b", runId: "run_fail_b", runState: "failed" },
       ],
     });
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(["run_fail_a", "run_fail_b"]));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     for (const line of result.observations) assert.ok(line.length <= 512, `行超 512：${line.length}`);
@@ -1577,7 +1429,7 @@ test("R3-2b（242a 第 3 轮）: 480 字候选值同样退成指路句，preflig
         { agentId: "seat_d", runId: "run_fail_d", runState: "failed" },
       ],
     });
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(["run_fail_c", "run_fail_d"]));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     assert.ok(result.observations.some((line) => line === `open item: resend: run wao consult show ${consultId} for the full command`));
@@ -1606,7 +1458,10 @@ test("R3-2c（242a 第 3 轮）: 12 场会审各失败 2 席 → 这一段有行
         ],
       });
     }
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(Array.from({ length: 12 }, (_, i) => {
+      const suffix = String(i).padStart(2, "0");
+      return [`run_budget_${suffix}_a`, `run_budget_${suffix}_b`];
+    }).flat()));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     assert.ok(result.observations.length <= 64, "observations 不超 wire 上限");
@@ -1642,7 +1497,7 @@ test("R6-1（242a 第 6 轮）: 同一场会审两席的重发命令都超长 �
         { agentId: "seat_f", runId: "run_fail_f", runState: "failed" },
       ],
     });
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(["run_fail_e", "run_fail_f"]));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     const resendLines = result.observations.filter((line) => line.includes(consultId) && line.includes("resend"));
@@ -1678,7 +1533,7 @@ test("R6-2（242a 第 6 轮）: 超出 40 行预算时保留最新的会审，�
         ],
       });
     }
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(["run_order_a", "run_order_b"]));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     const heads = result.observations
@@ -1720,7 +1575,7 @@ test("R6-3（242a 第 6 轮）: 被藏的编号多到一行放不下 → 只列�
         ],
       });
     }
-    const result = await preflightInvoke(ws, runDir);
+    const result = await preflightInvoke(ws, runDir, openFailuresOfRuns(["run_many_a", "run_many_b"]));
     const parsed = LEAD_PREFLIGHT_OUTPUT.shape.observations.safeParse(result.observations);
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues?.slice(0, 3) ?? null));
     const summary = result.observations.find((line) => line.includes("hidden by the line budget"));
@@ -1731,6 +1586,103 @@ test("R6-3（242a 第 6 轮）: 被藏的编号多到一行放不下 → 只列�
     assert.ok(!summary.includes(ids[0]), "最旧的编号不再单列");
     assert.ok(result.observations.length <= 64);
     assert.equal(result.complete, true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+// ===== 第 270a 批：5b 先取清单、清单交给 5c/5d，明细只给 handle 席位 =====
+
+test("第 270a 批：清单先于分支账（5b 在 5c 之前），清单 runId 与同一个时钟传给 5c/5d", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-b270a-wiring-"));
+  const ws = join(dir, "ws");
+  const runDir = join(ws, "runs");
+  const clock = 1_700_000_000_000;
+  const items = [
+    { projectSlug: "shop", taskKey: "run_handle", runIds: ["run_handle"], latestRunId: "run_handle", sinceMs: clock - 3 * 3600_000, next: "handle" },
+    { projectSlug: "shop", taskKey: "run_wait", runIds: ["run_wait"], latestRunId: "run_wait", sinceMs: clock - 2 * 3600_000, next: "wait" },
+    { projectSlug: "shop", taskKey: "run_decide", runIds: ["run_decide"], latestRunId: "run_decide", sinceMs: clock - 3600_000, next: "decide" },
+  ];
+  const seen = {};
+  try {
+    mkdirSync(ws, { recursive: true });
+    const result = await aggregateLeadPreflight({
+      workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
+      registryPath: "/r.json", runDir,
+      getRegistryInventoryFn: async () => [],
+      listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
+      workerContextFn: () => null,
+      nowMsFn: () => clock,
+      openFailuresFn: async () => ({ projectSlug: "shop", items, complete: true }),
+      openItemsFn: async (args) => {
+        seen.openItemArgs = args;
+        return ["open item: 9 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es) left for reclaim (x)"];
+      },
+      consultFailuresFn: async (args) => {
+        seen.consultArgs = args;
+        return [];
+      },
+    });
+    const failureAt = result.observations.findIndex((line) => line.includes("unresolved failed task(s)"));
+    const branchAt = result.observations.findIndex((line) => line.includes("left for reclaim"));
+    assert.ok(failureAt >= 0, JSON.stringify(result.observations));
+    assert.ok(branchAt >= 0, JSON.stringify(result.observations));
+    assert.ok(failureAt < branchAt, "5b 清单先取（排在本账之前）");
+    assert.deepEqual([...seen.openItemArgs.openFailureRunIds].sort(), ["run_decide", "run_handle", "run_wait"],
+      "5c 拿到清单里的全部 runId");
+    assert.equal(seen.consultArgs.now, clock, "5d 与汇总行同一个时钟");
+    assert.deepEqual(seen.consultArgs.openFailures, items, "5d 读到同一份清单（含 wait / decide，由它自己只选 handle）");
+    assert.equal(result.complete, true);
+
+    // 清单读不出：5c 收到 null（失败分支一律不计），5d 不出明细。
+    let secondArgs = null;
+    const unreadable = await aggregateLeadPreflight({
+      workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
+      registryPath: "/r.json", runDir,
+      getRegistryInventoryFn: async () => [],
+      listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
+      workerContextFn: () => null,
+      nowMsFn: () => clock,
+      openFailuresFn: async () => { throw new Error("boom"); },
+      openItemsFn: async (args) => { secondArgs = args; return []; },
+      consultFailuresFn: async () => { throw new Error("should not run"); },
+    });
+    assert.equal(secondArgs.openFailureRunIds, null, "清单读不出 → null（不冒充空清单）");
+    assert.ok(unreadable.observations.some((line) => line === "unresolved failures could not be read — the list may be incomplete; retry or open the dashboard's History"));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("第 270a 批：会审明细只给 next === handle 的席位（wait / decide 不给关闭命令），窗口用传进来的 now", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-b270a-seats-"));
+  const ws = join(dir, "ws");
+  const runDir = join(ws, "runs");
+  const now = Date.now();
+  try {
+    mkdirSync(ws, { recursive: true });
+    for (const runId of ["run_handle", "run_wait", "run_decide"]) writeSeatRun(runDir, runId, { failed: true });
+    writeConsultRecord(ws, "consult_270a_mixed", {
+      createdAt: new Date(now - 3600_000).toISOString(),
+      seats: [
+        { agentId: "seat_handle", runId: "run_handle", runState: "failed" },
+        { agentId: "seat_wait", runId: "run_wait", runState: "failed" },
+        { agentId: "seat_decide", runId: "run_decide", runState: "failed" },
+      ],
+    });
+    const openFailures = [
+      { runIds: ["run_handle"], next: "handle" },
+      { runIds: ["run_wait"], next: "wait" },
+      { runIds: ["run_decide"], next: "decide" },
+    ];
+    const lines = await collectConsultFailureOpenItems({ authorizedWorkspaceRoot: ws, runDir, openFailures, now });
+    const text = lines.join("\n");
+    assert.match(text, /seat_handle=run_handle\(overloaded\)/, text);
+    assert.ok(!text.includes("run_wait"), `wait 席位不给明细：${text}`);
+    assert.ok(!text.includes("run_decide"), `decide 席位不给明细：${text}`);
+    assert.ok(!lines.some((line) => line.includes("close the seat lineage: wao runs lineage-close --run-id run_wait")), "wait 不给关闭命令");
+    // 时钟：同一条会审在 25 小时后再看就过了窗口（证明用的是传进来的 now，不是另一个 Date.now）。
+    const later = await collectConsultFailureOpenItems({ authorizedWorkspaceRoot: ws, runDir, openFailures, now: now + 25 * 3600_000 });
+    assert.deepEqual(later, [], "超出 24 小时窗口：不给明细（交给清单汇总行）");
   } finally {
     cleanupDir(dir);
   }

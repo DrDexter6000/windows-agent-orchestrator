@@ -1,0 +1,659 @@
+// test/application/openFailures.test.js
+//
+// 第 270 批：未收尾失败清单——看板与 lead_preflight 共用的那一份推导。
+//   G  grouping  同一谱系连败几轮是一件；同一场会审的多个失败席位是一件；不同的事分开
+//   N  next      wait（同一件事里还有运行没结束）/ decide（有交付等裁决）/ handle（其余）
+//   A  age       终态时刻读不出 → 仍进清单，sinceMs 为 null（年龄未知）
+//   R  read-only 只读运行（没有 wao/run_* 分支）也在清单里
+//   P  project   只列一个项目桶与全量计算逐条一致
+//   S  serial    同一项目的并发调用串行（刷新不重叠）
+//   L  line      lead_preflight 的一行：总件数 / 最老几天 / 可处理那件的 runId 与命令
+//
+// 快照形状与 ownerAttention 的派生输入一致（字段齐全的最小行）；桶目录用真实文件。
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
+import { deliveryStillWithLead, deriveOwnerAttention } from "../../src/application/ownerAttention.js";
+import {
+  OPEN_FAILURE_LINE_MAX_CHARS,
+  createProjectOpenFailures,
+  openFailuresOf,
+  openFailuresOpenItemLine,
+} from "../../src/application/openFailures.js";
+
+const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const ago = (ms) => new Date(NOW - ms).toISOString();
+
+const runRow = (runId, over = {}) => ({
+  runId,
+  project: { slug: "shop", name: "shop" },
+  availability: "ok",
+  state: "completed",
+  terminal: true,
+  liveness: "terminal",
+  stage: "terminal",
+  agentId: "coder",
+  laneId: "coder",
+  roleId: "coder",
+  readOnly: false,
+  deliveryRequested: false,
+  title: `title ${runId}`,
+  titleBasis: "first_line",
+  taskType: "code",
+  typeBasis: "persisted",
+  startedAt: ago(4 * HOUR),
+  terminalAt: ago(3 * HOUR),
+  terminalSeq: 2,
+  stageSince: ago(3 * HOUR),
+  lastEffectAt: ago(3 * HOUR),
+  quietSince: null,
+  quietSinceSeq: null,
+  lastVitalAt: ago(3 * HOUR),
+  lastHeartbeatAt: null,
+  lastProcessActiveAt: null,
+  retryOf: null,
+  parentRunId: null,
+  delivery: null,
+  failure: { category: "provider_error", code: "backend_error" },
+  capacity: null,
+  lineageRootRunId: runId,
+  lineageRootConflict: false,
+  lineageClosedAt: null,
+  supersessionUndeterminable: false,
+  legalDecision: null,
+  superseded: null,
+  supersededByRunId: null,
+  ...over,
+});
+
+const failedRun = (runId, over = {}) => runRow(runId, { state: "failed", ...over });
+const liveRun = (runId, over = {}) => runRow(runId, { state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null, ...over });
+
+/** 一份交付：已收口（delivery_settled）、还没裁决（awaitingDecision 为 true）。 */
+const awaitingDelivery = () => ({
+  commit: "c".repeat(40),
+  settlement: { status: "settled", reason: "delivery_settled" },
+  verification: { status: "passed", reverify: { status: "none", reason: null } },
+  acceptance: { status: "pending" },
+  settledAt: ago(2 * HOUR),
+  settledSeq: null,
+  ambiguous: false,
+  branchPresent: true,
+  branches: null,
+});
+
+const snapshotOf = (runs, consults = []) => ({
+  generatedAt: ago(0),
+  projects: [{ slug: "shop", name: "shop", repo: "available", branchesObservedAt: ago(0), consultRecords: "available" }],
+  runs,
+  consults,
+});
+
+const seatRun = (runId, over = {}) => failedRun(runId, { taskType: "plan_review", title: `review ${runId}`, ...over });
+
+const attentionOf = (snapshot) => deriveOwnerAttention(snapshot, { now: NOW });
+
+// ===== G) grouping =====
+
+test("G1: 同一谱系连败三轮是一件；同一场方案会审的两个失败席位是一件；不同的事各一件", () => {
+  const runs = [
+    // 一个谱系：根 + 两轮续修都失败（都在 24 小时内）。
+    failedRun("run_root", { lineageRootRunId: "run_root", startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
+    failedRun("run_r2", { lineageRootRunId: "run_root", startedAt: ago(7 * HOUR), terminalAt: ago(6 * HOUR) }),
+    failedRun("run_r3", { lineageRootRunId: "run_root", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+    // 一场方案会审的两个失败席位。
+    seatRun("run_pc1", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    seatRun("run_pc2", { startedAt: ago(3 * HOUR), terminalAt: ago(90 * MIN) }),
+    // 另一件事。
+    failedRun("run_other", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ];
+  const consults = [{
+    consultId: "consult_plan", projectSlug: "shop", createdAt: ago(3 * HOUR), reviewedRunId: null, q1Declared: false,
+    seats: [
+      { agentId: "seat_a", runId: "run_pc1", runState: "failed", q1: null, replied: false },
+      { agentId: "seat_b", runId: "run_pc2", runState: "failed", q1: null, replied: false },
+    ],
+  }];
+  const items = openFailuresOf(snapshotOf(runs, consults), attentionOf(snapshotOf(runs, consults)));
+  assert.equal(items.length, 3, `三件事：${JSON.stringify(items)}`);
+  const lineage = items.find((item) => item.runIds.includes("run_root"));
+  assert.deepEqual(lineage.runIds, ["run_root", "run_r2", "run_r3"], "连败三轮按失败先后排成一件");
+  assert.equal(lineage.latestRunId, "run_r3", "最近失败的那轮");
+  assert.equal(lineage.sinceMs, Date.parse(ago(8 * HOUR)), "年龄从最早那次失败算");
+  assert.equal(lineage.projectSlug, "shop");
+  const review = items.find((item) => item.runIds.includes("run_pc1"));
+  assert.deepEqual(review.runIds, ["run_pc1", "run_pc2"], "同一场会审的两个失败席位是一件");
+  assert.equal(review.taskKey, "consult:shop:consult_plan");
+  assert.deepEqual(items.find((item) => item.runIds.includes("run_other")).runIds, ["run_other"]);
+});
+
+test("G2: 已了结的失败（后续成功 / 谱系关线）不在清单里；同一件事里新的一轮成功不会被当成未了结", () => {
+  const runs = [
+    failedRun("run_closed", { lineageClosedAt: ago(2 * HOUR), startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR) }),
+    failedRun("run_ok", { startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+    runRow("run_later_ok", { lineageRootRunId: "run_ok", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    failedRun("run_open", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => item.runIds), [["run_open"]]);
+});
+
+// ===== N) next =====
+
+test("N1: wait —— 同一件事里还有运行没结束；不提示关线", () => {
+  const runs = [
+    failedRun("run_f1", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    liveRun("run_f2", { lineageRootRunId: "run_f1", startedAt: ago(30 * MIN) }),
+  ];
+  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.equal(item.next, "wait");
+  const line = openFailuresOpenItemLine({ items: [item], now: NOW });
+  assert.match(line, /^open item: 1 unresolved failed task\(s\); oldest \d+ day\(s\) old; next: a newer round of this task is still running/);
+  assert.ok(!line.includes("lineage-close"), `wait 不得提示关线：${line}`);
+});
+
+test("N2: decide —— 同一件事里有交付还在主控手上（未裁决、分支还在）；不提示关线", () => {
+  const runs = [
+    failedRun("run_d1", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+    runRow("run_d2", { lineageRootRunId: "run_d1", startedAt: ago(6 * HOUR), terminalAt: ago(2 * HOUR), delivery: awaitingDelivery() }),
+  ];
+  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.ok(item, "前提：还有未了结的失败");
+  assert.equal(item.next, "decide");
+  const line = openFailuresOpenItemLine({ items: [item], now: NOW });
+  assert.match(line, /next: a delivery of this task is still with the Lead — decide it first/);
+  assert.ok(!line.includes("lineage-close"), `decide 不得提示关线：${line}`);
+});
+
+test("N3: handle —— 其余；给诊断与关线两条路，点名可处理那件的 latestRunId", () => {
+  const runs = [
+    failedRun("run_h1", { startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR) }),
+    failedRun("run_h2", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+  ];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => item.next), ["handle", "handle"]);
+  const line = openFailuresOpenItemLine({ items, now: NOW });
+  assert.match(line, /^open item: 2 unresolved failed task\(s\); oldest 0 day\(s\) old; next: diagnose with `wao runs diagnose run_h1`/);
+  assert.ok(line.includes("`wao runs lineage-close --run-id run_h1 --reason-file <reason file>` (dry run first, then --apply)"), line);
+  assert.ok(line.length <= OPEN_FAILURE_LINE_MAX_CHARS, `行 ≤${OPEN_FAILURE_LINE_MAX_CHARS} 字符：${line.length}`);
+});
+
+test("N4: 全部在等时用最老那件的说法；有可处理件时点名它（最老的可处理件）", () => {
+  const waitOnly = [
+    failedRun("run_w1", { startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+    liveRun("run_w2", { lineageRootRunId: "run_w1", startedAt: ago(MIN) }),
+  ];
+  const items = openFailuresOf(snapshotOf(waitOnly), attentionOf(snapshotOf(waitOnly)));
+  const line = openFailuresOpenItemLine({ items, now: NOW });
+  assert.match(line, /next: a newer round of this task is still running/);
+  assert.ok(!line.includes("wao runs diagnose"), "没有可处理的运行时不给诊断命令");
+  // 等着的旧件 + 可处理的新件：命令点名可处理那件。
+  const mixed = [
+    ...waitOnly,
+    failedRun("run_h", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+  ];
+  const mixedItems = openFailuresOf(snapshotOf(mixed), attentionOf(snapshotOf(mixed)));
+  const mixedLine = openFailuresOpenItemLine({ items: mixedItems, now: NOW });
+  assert.match(mixedLine, /wao runs lineage-close --run-id run_h /);
+});
+
+// ===== A) age unknown =====
+
+test("A1: 终态时刻读不出 → 仍在清单里，sinceMs 为 null（年龄未知），行里明说年龄未知", () => {
+  const runs = [failedRun("run_nt", { terminalAt: null })];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => [item.runIds, item.sinceMs]), [[["run_nt"], null]]);
+  const line = openFailuresOpenItemLine({ items, now: NOW });
+  assert.match(line, /oldest age unknown/);
+});
+
+// ===== R) read-only =====
+
+test("R1: 只读运行（没有 wao/run_* 分支、没请求交付）也在清单里——清单只看转录事实", () => {
+  const runs = [failedRun("run_ro", { readOnly: true, deliveryRequested: false, delivery: null })];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => item.latestRunId), ["run_ro"]);
+});
+
+// ===== L) the preflight line =====
+
+test("L1: 空清单不出行；complete=false 写明清单可能不全；超长行封顶", () => {
+  assert.equal(openFailuresOpenItemLine({ items: [], now: NOW }), null);
+  const runs = [failedRun("run_c", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) })];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  const line = openFailuresOpenItemLine({ items, complete: false, now: NOW });
+  assert.ok(line.endsWith("; this list may be incomplete (some transcripts could not be read)"), line);
+  const long = openFailuresOpenItemLine({
+    items: [{ taskKey: "t", runIds: ["r"], latestRunId: `run_${"x".repeat(200)}`, sinceMs: NOW - HOUR, next: "handle", projectSlug: "shop" }],
+    now: NOW,
+  });
+  assert.ok(long.length <= OPEN_FAILURE_LINE_MAX_CHARS, `超长行被截到上限：${long.length}`);
+});
+
+// ===== P) one project bucket vs the full computation =====
+
+const transcript = (events) => `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+
+/** 一个项目桶里的一条失败运行的转录（首末状态都是失败，终态事件带 ts；可请求交付）。 */
+const failedTranscript = (runId, atMs, { deliveryRequested = false } = {}) => transcript([
+  ...(deliveryRequested
+    ? [{ type: "run.background_submitted", runId, agentId: "coder", seq: 1, ts: new Date(atMs - HOUR).toISOString(), background: true, deliveryRequested: true }]
+    : [{ type: "run.submitted", runId, agentId: "coder", seq: 1, ts: new Date(atMs - HOUR).toISOString() }]),
+  { type: "run.state_change", from: "pending", to: "running", runId, agentId: "coder", seq: 2, ts: new Date(atMs - HOUR).toISOString() },
+  { type: "run.error", phase: "wait", error: "boom", runId, agentId: "coder", seq: 3, ts: new Date(atMs).toISOString() },
+  { type: "run.state_change", from: "running", to: "failed", reason: "backend_error", runId, agentId: "coder", seq: 4, ts: new Date(atMs).toISOString() },
+]);
+
+function projectRunDir() {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-open-failures-"));
+  const projects = join(runDir, "projects");
+  const shop = join(projects, "shop-aaaaaaa1");
+  const docs = join(projects, "docs-bbbbbbb2");
+  mkdirSync(shop, { recursive: true });
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(join(shop, ".project.json"), JSON.stringify({ key: "D:/fake/shop", slug: "shop-aaaaaaa1", displayName: "shop" }));
+  writeFileSync(join(docs, ".project.json"), JSON.stringify({ key: "D:/fake/docs", slug: "docs-bbbbbbb2", displayName: "docs" }));
+  writeFileSync(join(projects, ".index.json"), JSON.stringify({ version: 1, entries: { "D:/fake/shop": "shop-aaaaaaa1", "D:/fake/docs": "docs-bbbbbbb2" } }));
+  writeFileSync(join(shop, "run_shop1.jsonl"), failedTranscript("run_shop1", Date.parse(ago(3 * HOUR))));
+  writeFileSync(join(shop, "run_shop2.jsonl"), failedTranscript("run_shop2", Date.parse(ago(2 * HOUR))));
+  writeFileSync(join(docs, "run_docs1.jsonl"), failedTranscript("run_docs1", Date.parse(ago(4 * HOUR))));
+  return runDir;
+}
+
+/** 不碰真 git 的读模型（分支观测读不出 = repo unknown，不影响失败事实）。 */
+const noGitReadModel = (input) => createOwnerReadModel({
+  ...input,
+  io: { ...input.io, execGit: () => { throw new Error("no git in this test"); } },
+});
+
+test("P1: 只列一个项目桶与全量计算逐条一致（两件事都一样）", async () => {
+  const runDir = projectRunDir();
+  try {
+    // 全量：默认枚举全部桶。
+    const full = noGitReadModel({ runDir, nowFn: () => NOW });
+    await full.refresh();
+    const fullSnapshot = full.snapshot({ now: NOW });
+    const all = openFailuresOf(fullSnapshot, deriveOwnerAttention(fullSnapshot, { now: NOW }));
+    const shopItems = all.filter((item) => item.projectSlug === "shop-aaaaaaa1");
+    assert.deepEqual(shopItems.map((item) => item.latestRunId), ["run_shop1", "run_shop2"], "夹具前提：shop 有两条失败、各是一件未收尾");
+    assert.deepEqual(all.filter((item) => item.projectSlug === "docs-bbbbbbb2").map((item) => item.latestRunId), ["run_docs1"]);
+
+    // 只列一个项目桶：项目身份用现有判定（这里注入一个 project 身份，桶名从索引取）。
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: (root) => (root === "/fake/shop"
+        ? { kind: "project", key: "D:/fake/shop", displayName: "shop" }
+        : { kind: "unattributed", reason: "not a project in this test" }),
+      createReadModelFn: noGitReadModel,
+    });
+    const scoped = await failures.list("/fake/shop");
+    assert.ok(scoped !== null, "项目判得出、索引里有桶");
+    assert.equal(scoped.projectSlug, "shop-aaaaaaa1");
+    assert.deepEqual(scoped.items, shopItems, "逐条一致（件数、runIds、latestRunId、sinceMs、next）");
+    assert.equal(scoped.complete, true, "没有读不出的转录");
+
+    // 判不出项目 / 索引里没有这个 key → null（不出行，也不冒充"没有失败"）。
+    const unknown = await failures.list("/fake/elsewhere");
+    assert.equal(unknown, null);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// ===== S) serial =====
+
+test("S1: 同一项目的并发调用串行——两次刷新不重叠", async () => {
+  const runDir = projectRunDir();
+  try {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let refreshes = 0;
+    const fakeModel = {
+      async refresh() {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        refreshes += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return { unreadable: 0 };
+      },
+      snapshot: () => snapshotOf([failedRun("run_a", {
+        project: { slug: "shop-aaaaaaa1", name: "shop" }, startedAt: ago(2 * HOUR), terminalAt: ago(HOUR),
+      })]),
+    };
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: "D:/fake/shop", displayName: "shop" }),
+      createReadModelFn: () => fakeModel,
+    });
+    const [first, second] = await Promise.all([
+      failures.list("/fake/shop"),
+      failures.list("/fake/shop"),
+    ]);
+    assert.equal(refreshes, 2, "两次调用各刷新一次");
+    assert.equal(maxInFlight, 1, "同一项目的刷新从不重叠");
+    assert.deepEqual(first.items, second.items);
+    assert.equal(first.projectSlug, "shop-aaaaaaa1");
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// ===== 第 270a 批：next 的每一条来源、retryOf、latestRunId、单项目范围、读不出 =====
+
+const deliveryOf = (over = {}) => ({ ...awaitingDelivery(), ...over });
+
+test("A1-1 wait：同一件事里有交付的验证还没出结果（即使那份交付也在等裁决）；不提示关线", () => {
+  const runs = [
+    failedRun("run_f", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+    runRow("run_g", {
+      lineageRootRunId: "run_f", startedAt: ago(5 * HOUR), terminalAt: ago(HOUR),
+      delivery: deliveryOf({ verification: { status: "pending", reverify: { status: "none", reason: null } } }),
+    }),
+  ];
+  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.ok(item, "前提：失败仍未了结");
+  assert.equal(item.next, "wait", "验证没结果先等，不催关线");
+  const line = openFailuresOpenItemLine({ items: [item], now: NOW });
+  assert.match(line, /next: a newer round of this task is still running/);
+  assert.ok(!line.includes("lineage-close"), line);
+});
+
+test("A1-2 wait：失败席位所在会审有 follows 后代、其中同名席位正在跑（consultFollowsDescendants）；跑完没答复则 handle", () => {
+  const consult = (over = {}) => ({
+    consultId: "consult_a", projectSlug: "shop", createdAt: ago(3 * HOUR), reviewedRunId: null, q1Declared: false,
+    seats: [{ agentId: "seat_a", runId: "run_seat", runState: "failed", q1: null, replied: false }],
+    ...over,
+  });
+  const followUp = (seatRunId, runState, replied) => consult({
+    consultId: "consult_b", createdAt: ago(HOUR), follows: "consult_a",
+    seats: [{ agentId: "seat_a", runId: seatRunId, runState, q1: null, replied }],
+  });
+  const seat = seatRun("run_seat", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) });
+  const followRun = (over) => runRow("run_follow", { taskType: "plan_review", title: "review run_follow", ...over });
+  const of = (followUpRun, runState, replied) => {
+    const runs = [seat, followUpRun];
+    const consults = [consult(), followUp("run_follow", runState, replied)];
+    return openFailuresOf(snapshotOf(runs, consults), attentionOf(snapshotOf(runs, consults)))[0];
+  };
+  const running = of(liveRun("run_follow"), "running", false);
+  assert.equal(running.next, "wait", "跟进轮的同名席位还在跑：等它");
+  assert.equal(running.taskKey, "consult:shop:consult_a", "失败席位仍按它自己的会审分组");
+  const ended = of(runRow("run_follow", { taskType: "plan_review", title: "review run_follow", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), "completed", false);
+  assert.equal(ended.next, "handle", "跟进轮结束、没有答复（也没有交付）→ 只能人来处理");
+});
+
+test("A1-3 decide 口径（deliveryStillWithLead）：未裁决且分支没有消失 = 在主控手上；判不出的也算", () => {
+  const run = (over = {}) => runRow("run_d", over);
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf() })), true, "已收口待裁决");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ branchPresent: null }) })), true, "分支读不出（不是消失）也算");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, settlement: { status: "undeterminable", reason: null } }) })), true, "收口判不出也是在主控手上");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, ambiguous: true }) })), true, "交付视图 ambiguous：判不出是哪个提交，也要主控看");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "accepted" } }) })), false, "已裁决");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ acceptance: { status: "rejected" } }) })), false, "已拒收");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf(), supersededByRunId: "run_next" })), false, "被后续轮取代");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf(), superseded: true })), false, "被后续轮取代（布尔事实）");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ branchPresent: false }) })), false, "分支被收回");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ branches: { landed: true, landedBranch: "main", mergedBranch: null } }) })), false, "已落地：只差补记");
+  assert.equal(deliveryStillWithLead(run({ delivery: deliveryOf({ commit: null, settlement: { status: "settled", reason: "no_delivery_requested" } }) })), false, "没有交付记录");
+  assert.equal(deliveryStillWithLead(runRow("run_plain")), false, "没请求交付");
+  const closed = runRow("run_closed", {
+    delivery: deliveryOf({ settledAt: ago(3 * HOUR) }), startedAt: ago(4 * HOUR), lineageClosedAt: ago(HOUR),
+  });
+  assert.equal(deliveryStillWithLead(closed), false, "谱系已关：这条线结束了");
+});
+
+test("A1-4 decide：同一件事里有交付还在主控手上；被取代 / 已裁决的不再算，下一件才是 handle", () => {
+  const withDelivery = (runOver = {}, deliveryOver = {}) => runRow("run_m", {
+    lineageRootRunId: "run_f", startedAt: ago(5 * HOUR), terminalAt: ago(HOUR),
+    delivery: deliveryOf(deliveryOver), ...runOver,
+  });
+  const of = (member) => {
+    const runs = [failedRun("run_f", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }), member];
+    return openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)))[0];
+  };
+  assert.equal(of(withDelivery()).next, "decide");
+  assert.equal(of(withDelivery({ supersededByRunId: "run_newer" })).next, "handle", "已被取代：不再在等主控");
+  assert.equal(of(withDelivery({}, { acceptance: { status: "accepted" } })).next, "handle", "已裁决");
+});
+
+test("A2-1 retryOf 追成一件事：重派又失败与旧失败是一件，点名新的那次；旧的一轮不再单独催关线", () => {
+  const runs = [
+    failedRun("run_old", { startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
+    failedRun("run_retry", { retryOf: "run_old", lineageRootRunId: "run_retry", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+  ];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.equal(items.length, 1, `重派不是另一件事：${JSON.stringify(items)}`);
+  assert.deepEqual(items[0].runIds, ["run_old", "run_retry"]);
+  assert.equal(items[0].latestRunId, "run_retry", "点名新的那次");
+  assert.equal(items[0].taskKey, "run_old", "同一把 taskKey（看板行、件数、next 同源）");
+  const line = openFailuresOpenItemLine({ items, now: NOW });
+  assert.ok(line.includes("wao runs lineage-close --run-id run_retry "), line);
+  assert.ok(!line.includes("--run-id run_old "), "旧的那次不再单独给命令");
+});
+
+test("A2-2 重派还在跑：仍是一件，next=wait，提示不关线", () => {
+  const runs = [
+    failedRun("run_old", { startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
+    liveRun("run_retry", { retryOf: "run_old", startedAt: ago(MIN) }),
+  ];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => [item.runIds, item.next]), [[["run_old"], "wait"]]);
+  const line = openFailuresOpenItemLine({ items, now: NOW });
+  assert.match(line, /next: a newer round of this task is still running/);
+  assert.ok(!line.includes("lineage-close"), line);
+});
+
+test("A3-1 latestRunId：优先取失败时刻读得出的里面最晚的一个（更晚但读不出的不算）", () => {
+  const runs = [
+    failedRun("run_a", { lineageRootRunId: "run_root", startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+    failedRun("run_b", { lineageRootRunId: "run_root", startedAt: ago(3 * HOUR), terminalAt: null }),
+  ];
+  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(item.runIds, ["run_a", "run_b"], "读不出的排在后面");
+  assert.equal(item.latestRunId, "run_a", "读不出的更晚那次不当成最近失败");
+});
+
+test("A3-2 latestRunId：全都读不出时才退回按 runIds 次序取最后一个；line 用年龄未知", () => {
+  const runs = [
+    failedRun("run_x", { lineageRootRunId: "run_root", terminalAt: null }),
+    failedRun("run_y", { lineageRootRunId: "run_root", terminalAt: null }),
+  ];
+  const [item] = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(item.runIds, ["run_x", "run_y"]);
+  assert.equal(item.latestRunId, "run_y");
+  assert.equal(item.sinceMs, null);
+  assert.match(openFailuresOpenItemLine({ items: [item], now: NOW }), /oldest age unknown/);
+});
+
+test("A5-1 空清单但读不全：照样出一行说明可能不全；读全的空清单才不出行", () => {
+  assert.equal(openFailuresOpenItemLine({ items: [], complete: true, now: NOW }), null);
+  const line = openFailuresOpenItemLine({ items: [], complete: false, now: NOW });
+  assert.match(line, /^open item: unresolved failures could not be fully read/);
+  assert.match(line, /may be incomplete/);
+  assert.ok(line.length <= OPEN_FAILURE_LINE_MAX_CHARS);
+});
+
+test("A5-2 缓存索引缺条目 → 重建一次索引找到桶（不把项目当成不存在）", async () => {
+  const runDir = projectRunDir();
+  try {
+    // 索引缺这条 key（.project.json 还在）：只读缓存会判成"没有这个项目"。
+    writeFileSync(join(runDir, "projects", ".index.json"), JSON.stringify({ version: 1, entries: {} }));
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: "D:/fake/shop", displayName: "shop" }),
+      createReadModelFn: noGitReadModel,
+    });
+    const scoped = await failures.list("/fake/shop");
+    assert.ok(scoped !== null, "重建后找到桶");
+    assert.equal(scoped.projectSlug, "shop-aaaaaaa1");
+    assert.deepEqual(scoped.items.map((item) => item.latestRunId), ["run_shop1", "run_shop2"]);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("A5-3 索引读不出的 I/O 异常向上抛（不伪装成'没有这个项目'）", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-open-failures-badindex-"));
+  try {
+    // projects/ 是个文件：桶枚举读不出（ENOTDIR）。
+    writeFileSync(join(runDir, "projects"), "not a directory");
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: "D:/fake/shop", displayName: "shop" }),
+      createReadModelFn: noGitReadModel,
+    });
+    await assert.rejects(failures.list("/fake/shop"), /ENOTDIR|not a directory|EACCES|EPERM/);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("A5-4 刷新失败一次后恢复：调用报错，下一次照常给出清单", async () => {
+  const runDir = projectRunDir();
+  try {
+    let calls = 0;
+    const fakeModel = {
+      async refresh() {
+        calls += 1;
+        if (calls === 1) throw new Error("refresh boom");
+        return { unreadable: 0 };
+      },
+      snapshot: () => snapshotOf([failedRun("run_r", {
+        project: { slug: "shop-aaaaaaa1", name: "shop" }, startedAt: ago(2 * HOUR), terminalAt: ago(HOUR),
+      })]),
+    };
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: "D:/fake/shop", displayName: "shop" }),
+      createReadModelFn: () => fakeModel,
+    });
+    await assert.rejects(failures.list("/fake/shop"), /refresh boom/);
+    const recovered = await failures.list("/fake/shop");
+    assert.equal(recovered.items.length, 1, "失败不粘住：下一次照常");
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// ===== A4) 单项目范围：读模型真的只读一个项目 =====
+
+/** 两个项目桶，key 是真实目录；别的项目的会审目录读不出（consults 是个文件）。 */
+function twoProjectRunDir() {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-open-failures-scope-"));
+  const projects = join(runDir, "projects");
+  const shop = join(projects, "shop-aaaaaaa1");
+  const docs = join(projects, "docs-bbbbbbb2");
+  const shopKey = mkdtempSync(join(tmpdir(), "wao-open-key-shop-"));
+  const docsKey = mkdtempSync(join(tmpdir(), "wao-open-key-docs-"));
+  // 两个 key 各自像一个仓库根（有 .git）：分支观测只问自己的仓库。
+  mkdirSync(join(shopKey, ".git"), { recursive: true });
+  mkdirSync(join(docsKey, ".git"), { recursive: true });
+  mkdirSync(shop, { recursive: true });
+  mkdirSync(docs, { recursive: true });
+  // 别的项目有一条读不出的会审目录。
+  mkdirSync(join(docsKey, ".wao", "runs"), { recursive: true });
+  writeFileSync(join(docsKey, ".wao", "runs", "consults"), "not a directory");
+  writeFileSync(join(shop, ".project.json"), JSON.stringify({ key: shopKey, slug: "shop-aaaaaaa1", displayName: "shop" }));
+  writeFileSync(join(docs, ".project.json"), JSON.stringify({ key: docsKey, slug: "docs-bbbbbbb2", displayName: "docs" }));
+  writeFileSync(join(projects, ".index.json"), JSON.stringify({ version: 1, entries: { [shopKey]: "shop-aaaaaaa1", [docsKey]: "docs-bbbbbbb2" } }));
+  writeFileSync(join(shop, "run_shop1.jsonl"), failedTranscript("run_shop1", Date.parse(ago(3 * HOUR)), { deliveryRequested: true }));
+  writeFileSync(join(docs, "run_docs1.jsonl"), failedTranscript("run_docs1", Date.parse(ago(2 * HOUR)), { deliveryRequested: true }));
+  return { runDir, shopKey, docsKey };
+}
+
+test("A4 单项目范围：转录 / 项目 / 会审 / 分支都只取这个项目，别的项目的坏会审记录不影响 complete", async () => {
+  const { runDir, shopKey, docsKey } = twoProjectRunDir();
+  try {
+    // 全量：别的项目的坏会审目录让 unreadable 增加（读不全）。
+    const fullGit = [];
+    const full = createOwnerReadModel({
+      runDir, nowFn: () => NOW,
+      io: { execGit: (args, cwd) => { fullGit.push(cwd); throw new Error("no git"); } },
+    });
+    const fullRefresh = await full.refresh();
+    assert.ok(fullRefresh.unreadable > 0, `全量读不全（别的项目的坏会审目录）：${fullRefresh.unreadable}`);
+    assert.ok(fullGit.includes(docsKey), "全量会为两个项目观测分支");
+
+    // 单项目：只读这个桶。
+    const scopedGit = [];
+    const scoped = createOwnerReadModel({
+      runDir, nowFn: () => NOW, scope: { projectSlug: "shop-aaaaaaa1" },
+      io: { execGit: (args, cwd) => { scopedGit.push(cwd); throw new Error("no git"); } },
+    });
+    const scopedRefresh = await scoped.refresh();
+    assert.equal(scopedRefresh.unreadable, 0, "别的项目读不出不算到这个项目头上");
+    const snap = scoped.snapshot({ now: NOW });
+    assert.deepEqual(snap.runs.map((run) => run.runId), ["run_shop1"], "只列这个项目的转录");
+    assert.deepEqual(snap.projects.map((project) => project.slug), ["shop-aaaaaaa1"], "只列这个项目");
+    assert.ok(scopedGit.length > 0 && scopedGit.every((cwd) => cwd === shopKey), `分支只观测本站项目：${JSON.stringify(scopedGit)}`);
+
+    // 取数器：complete 只反映本项目的读取。
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: shopKey, displayName: "shop" }),
+      createReadModelFn: (input) => createOwnerReadModel({ ...input, io: { execGit: () => { throw new Error("no git"); } } }),
+    });
+    const listed = await failures.list("/fake/shop");
+    assert.equal(listed.complete, true);
+    assert.deepEqual(listed.items.map((item) => item.latestRunId), ["run_shop1"]);
+    assert.ok(!JSON.stringify(listed.items).includes("run_docs1"), "别的项目的失败不进清单");
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("A4-2 单项目范围拒绝不安全的桶名（不猜路径）", () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-open-failures-scope-bad-"));
+  try {
+    for (const bad of ["../x", "a/b", "", null]) {
+      assert.throws(() => createOwnerReadModel({ runDir, scope: { projectSlug: bad } }), /scope\.projectSlug/);
+    }
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("A-24h 24 小时以上的失败：纯函数仍在清单里（expired 栏），汇总行说年龄；真实转录端到端也一样", async () => {
+  // 纯函数：>24 小时的未收尾失败在清单一里、next 仍是 handle（时间不能了结它）。
+  const runs = [failedRun("run_old", { startedAt: ago(30 * HOUR), terminalAt: ago(26 * HOUR) })];
+  const items = openFailuresOf(snapshotOf(runs), attentionOf(snapshotOf(runs)));
+  assert.deepEqual(items.map((item) => [item.runIds, item.next]), [[["run_old"], "handle"]]);
+  assert.match(openFailuresOpenItemLine({ items, now: NOW }), /oldest 1 day\(s\) old/);
+
+  // 端到端：项目桶里一条 26 小时前失败的转录 → 通过单项目读模型取到同一件。
+  const runDir = mkdtempSync(join(tmpdir(), "wao-open-failures-old-"));
+  try {
+    const bucket = join(runDir, "projects", "shop-aaaaaaa1");
+    mkdirSync(bucket, { recursive: true });
+    writeFileSync(join(bucket, ".project.json"), JSON.stringify({ key: "D:/fake/shop", slug: "shop-aaaaaaa1", displayName: "shop" }));
+    writeFileSync(join(runDir, "projects", ".index.json"), JSON.stringify({ version: 1, entries: { "D:/fake/shop": "shop-aaaaaaa1" } }));
+    writeFileSync(join(bucket, "run_shop_old.jsonl"), failedTranscript("run_shop_old", Date.parse(ago(26 * HOUR))));
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: () => ({ kind: "project", key: "D:/fake/shop", displayName: "shop" }),
+      createReadModelFn: noGitReadModel,
+    });
+    const listed = await failures.list("/fake/shop");
+    assert.deepEqual(listed.items.map((item) => [item.latestRunId, item.sinceMs]), [["run_shop_old", Date.parse(ago(26 * HOUR))]]);
+    assert.equal(listed.complete, true);
+    assert.match(openFailuresOpenItemLine({ items: listed.items, complete: listed.complete, now: NOW }), /oldest 1 day\(s\) old/);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});

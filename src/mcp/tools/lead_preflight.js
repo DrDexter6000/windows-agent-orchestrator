@@ -510,6 +510,8 @@ export function registerLeadPreflight(ctx) {
     runSummaryCache,
     leadPreflightRunnerGoneProbe,
     readRegistryFn,
+    // 第 270 批：未收尾失败清单的常驻取数器（服务端持有，每项目一个读模型实例）。
+    openFailuresFn,
   } = ctx;
   // M12-18: one cache instance per server. Handlers receive a facts reader
   // that serves the metadata-validated run facts; listRuns re-applies the
@@ -669,6 +671,9 @@ export function registerLeadPreflight(ctx) {
           ...(typeof leadPreflightRunnerGoneProbeFn === "function"
             ? { runnerGoneProbeFn: leadPreflightRunnerGoneProbeFn }
             : {}),
+          // 第 270 批：未收尾失败清单——服务端持有的按项目取数器（读模型实例常驻，
+          // 刷新一次就够；取数失败只省该行 + 一条观察）。
+          ...(typeof openFailuresFn === "function" ? { openFailuresFn } : {}),
         });
         // 0087: settle the lanes section INDEPENDENTLY before the full output
         // validation — a projection that fails the sub-schema is nulled with

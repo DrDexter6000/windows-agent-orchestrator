@@ -668,7 +668,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.equal(type.menu.children[0].textContent, "All types");
   assert.deepEqual(type.menu.children.map((n) => n.getAttribute("aria-checked")), ["true", ...Array(7).fill("false")], "unset: the All item is the current one");
   const status = await itemsOf("status")();
-  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Expired, never handled"]);
+  assert.deepEqual(status.menu.children.map((n) => n.textContent), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Unresolved"]);
   assert.deepEqual((await itemsOf("project")()).menu.children.map((n) => n.textContent), ["All projects", "shop-api"]);
   const lane = await itemsOf("lane")();
   assert.equal(lane.menu.children[0].textContent, "All lanes");
@@ -1623,7 +1623,7 @@ test("S5 a live review group: the square's colour, its aria words and the words 
   };
   for (const [stage, snapshot] of Object.entries(states)) {
     const bodies = await chain(snapshot);
-    for (const [lang, failedWords, failedItemWords] of [["en", "1 reviewer could not finish", "Failed"], ["zh", "1 位审查人没完成", "失败"]]) {
+    for (const [lang, failedWords, failedItemWords] of [["en", "1 reviewer could not finish", "Unresolved"], ["zh", "1 位审查人没完成", "未收尾"]]) {
       const lists = await listLooks(bodies, "run_gb", lang);
       for (const [page, looks] of Object.entries(lists)) assert.equal(looks.tone, "sym-bad", `${stage} ${lang}: ${page}: the failure colour`);
       if (stage === "live") {
@@ -1635,8 +1635,9 @@ test("S5 a live review group: the square's colour, its aria words and the words 
       } else {
         // Ended: the Now waiting card's square, status word and wait come from the item that speaks (the failed seat);
         // the History row is the task's row and still says the whole group's word. Both are the failure colour.
-        assert.equal(lists.now.aria, failedItemWords, `${stage} ${lang}: now: the speaking item's word`);
-        assert.ok(lists.now.words.includes(failedItemWords), `${stage} ${lang}: now: the waiting card says the failure (got ${JSON.stringify(lists.now.words)})`);
+        // 第 270 批：方形格的 word（aria）是"未收尾"——这条失败没人关；行里的状态词照旧是 item 自己的说法。
+        assert.equal(lists.now.aria, failedItemWords, `${stage} ${lang}: now: the speaking item's square says still unresolved`);
+        assert.ok(lists.now.words.includes(lang === "en" ? "Failed" : "失败"), `${stage} ${lang}: now: the waiting card's status word (got ${JSON.stringify(lists.now.words)})`);
         assert.equal(lists.hist.aria, failedWords, `${stage} ${lang}: hist: the group's own word`);
         assert.ok(lists.hist.words.includes(failedWords), `${stage} ${lang}: hist: the words beside the square (got ${JSON.stringify(lists.hist.words)})`);
       }
@@ -1644,19 +1645,19 @@ test("S5 a live review group: the square's colour, its aria words and the words 
   }
 });
 
-test("S6 the Now page's waiting card for a failure is the run's status too: a run that failed 15 minutes ago (no delivery, the server's failed item) is the FAILURE colour 'Failed' on the waiting card, the History row and the panel", async () => {
+test("S6 the Now page's waiting card for a failure is the run's status too: a run that failed 15 minutes ago (no delivery, the server's failed item) is the FAILURE colour, its square says 'Unresolved' (the one open list) while the panel says the run's own 'Failed'", async () => {
   const run = snapRun("run_af", { title: "Broke early", state: "failed", startedAt: ago(40 * MIN), terminalAt: ago(15 * MIN), terminalSeq: 30, lastEffectAt: ago(16 * MIN), failure: { category: "provider_error", code: "backend_error" } });
   const bodies = await chain(snapshotOf({ runs: [run] }));
   assert.ok(bodies.attention.anomalies.some((item) => item.kind === "failed" && item.runIds.includes("run_af")), "fixture: the server derives the failed item");
   const events = () => { const b = builder("run_af"); head(b); working(b, T0 + 3000); terminal(b, T0 + 5000, "failed"); return b.events; };
-  for (const [lang, word] of [["en", "Failed"], ["zh", "失败"]]) {
+  for (const [lang, panelWord, unresolvedWord, failedWord] of [["en", "Failed", "Unresolved", "Failed"], ["zh", "失败", "未收尾", "失败"]]) {
     const panel = panelLooks(await bodyOf({ run, events: events(), runs: [run] }), lang);
-    assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-bad", word, word], `${lang}: the panel`);
+    assert.deepEqual([panel.tone, panel.aria, panel.words], ["sym-bad", panelWord, panelWord], `${lang}: the panel (the run's own outcome)`);
     const lists = { ...(await listLooks(bodies, "run_af", lang)), waiting: nowLooks(bodies, "need:failed:run_af", lang) };
     for (const [page, looks] of Object.entries(lists)) {
       assert.equal(looks.tone, "sym-bad", `${lang}: ${page}: the failure colour — only a decide item makes a failed run the attention colour`);
-      assert.equal(looks.aria, word, `${lang}: ${page}: the aria words`);
-      assert.ok(looks.words.includes(word), `${lang}: ${page}: the status words (got ${JSON.stringify(looks.words)})`);
+      assert.equal(looks.aria, unresolvedWord, `${lang}: ${page}: the square's word (still unresolved)`);
+      assert.ok(looks.words.includes(failedWord), `${lang}: ${page}: the status words (got ${JSON.stringify(looks.words)})`);
     }
   }
 });
@@ -1815,9 +1816,9 @@ test("Y4 (238) a landed delivery nobody recorded: the History row says so in the
   assert.equal(pano.projects.flatMap((project) => project.tasks).some((task) => task.runId === "run_landed"), false);
 });
 
-// ===== 第 242a 批：过期未处理的失败留在历史页 =====
+// ===== 第 242a / 270 批：未收尾的失败留在历史页 =====
 
-test("Z1 (242a) an unresolved failure older than 24h stays in History: the row says Expired, never handled in the failure colour, and the status filter finds it", async () => {
+test("Z1 (242a/270) an unresolved failure stays in History — the old one and the 24-hour one: the row says Unresolved in the failure colour, and the status filter finds BOTH (the band's count and the filter agree)", async () => {
   const HOUR_MS = 3600000;
   const expiredFail = snapRun("run_expired_fail", {
     state: "failed", terminal: true, startedAt: ago(30 * HOUR_MS), terminalAt: ago(26 * HOUR_MS),
@@ -1830,34 +1831,70 @@ test("Z1 (242a) an unresolved failure older than 24h stays in History: the row s
   const bodies = await chain(snapshotOf({ runs: [expiredFail, freshFail] }));
   assert.deepEqual(bodies.attention.expired.map((item) => [item.id, item.kind, item.state]), [
     ["failed:run_expired_fail", "failed", "open"],
-  ]);
+  ], "过期栏仍只列超出 24 小时窗口的那件（24 小时内的在等主控处理栏里）");
   assert.deepEqual(bodies.attention.anomalies.map((item) => item.id), ["failed:run_fresh_fail"], "等主控处理照旧只列 24 小时内的");
-  assert.ok(bodies.workers.workers.some((row) => row.runId === "run_expired_fail"), "过期未处理的运行仍在 /api/workers 默认范围里");
+  assert.ok(bodies.workers.workers.some((row) => row.runId === "run_expired_fail"), "未收尾的运行仍在 /api/workers 默认范围里");
+  // 第 270 批：同一份清单给出全部未收尾的失败（含 24 小时内的），按"一件事"一件。
+  assert.deepEqual(bodies.attention.openFailures.map((item) => [item.runIds, item.next]), [
+    [["run_expired_fail"], "handle"],
+    [["run_fresh_fail"], "handle"],
+  ], "清单含 24 小时内的那些");
+  assert.deepEqual(bodies.overview.projects.map((project) => project.unresolvedCount), [2], "全景标题条的数字来自同一份清单");
 
   const all = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
     { refMs: GEN_MS, view: workers.emptyView() },
   );
-  const entry = all.finished.entries.find((item) => item.card !== null && item.card.runId === "run_expired_fail");
-  assert.ok(entry !== undefined, "历史列表里有一行");
-  const card = entry.card;
-  assert.deepEqual([card.tone, card.mark], ["bad", "wk.status.expired"], "失败色 + 过期未处理的标记");
-  assert.deepEqual(card.voice, ["wk.out.failed", "wk.status.expired"]);
+  for (const runId of ["run_expired_fail", "run_fresh_fail"]) {
+    const entry = all.finished.entries.find((item) => item.card !== null && item.card.runId === runId);
+    assert.ok(entry !== undefined, `${runId}: 历史列表里有一行`);
+    const card = entry.card;
+    assert.deepEqual([card.tone, card.mark], ["bad", "wk.status.expired"], `${runId}: 失败色 + 未收尾的标记`);
+    assert.deepEqual(card.voice, ["wk.out.failed", "wk.status.expired"]);
+    assert.match(views.taskVoiceOf(entry, "en"), /Failed · Unresolved/, `${runId}: 历史行的字面标记`);
+  }
   // 中英两套措辞（同一份 state 词表）。
-  assert.match(i18n.t("en", card.mark), /Expired, never handled/);
-  assert.equal(i18n.t("zh", card.mark), "过期未处理");
-  const words = views.taskVoiceOf(entry, "en");
-  assert.match(words, /Failed · Expired, never handled/, "历史行的字面标记");
+  assert.equal(i18n.t("en", "wk.status.expired"), "Unresolved");
+  assert.equal(i18n.t("zh", "wk.status.expired"), "未收尾");
 
-  // 筛选按这个标记（与现有 status 筛选同一做法）：expired 只找它，failed 只找 24 小时内的那次失败。
+  // 筛选按同一面旗：status=expired（"未收尾"）找全部未收尾的失败——与标题条的件数一致。
   const filteredExpired = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
     { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } },
   );
-  assert.deepEqual(filteredExpired.sequence, ["run_expired_fail"]);
+  assert.deepEqual(filteredExpired.sequence, ["run_fresh_fail", "run_expired_fail"],
+    "未收尾筛选列出 24 小时内的与更老的（件数与标题条一致）");
   const filteredFailed = workers.buildWorkers(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
     { refMs: GEN_MS, view: { ...workers.emptyView(), status: "failed" } },
   );
-  assert.deepEqual(filteredFailed.sequence, ["run_fresh_fail", "run_expired_fail"], "failed 照旧找所有失败；expired 再加一层「没人处理过」");
+  assert.deepEqual(filteredFailed.sequence, ["run_fresh_fail", "run_expired_fail"], "failed 照旧找所有失败");
+});
+// ===== 第 270a 批 B9：历史页的计数数行（一件事一行），与标题条件数一致 =====
+
+test("B9 (270a) the History count counts TASKS (one row per task) and the total uses the same basis — the 'N of M shown' of the unresolved filter equals the project band's 'N unresolved'", async () => {
+  const failure = { category: "provider_error", code: "backend_error" };
+  const runs = [
+    // 同一谱系连败两轮：历史页一行、清单一件。
+    snapRun("run_ln1", { state: "failed", terminal: true, startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR), lineageRootRunId: "run_ln", failure }),
+    snapRun("run_ln2", { state: "failed", terminal: true, startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), lineageRootRunId: "run_ln", failure }),
+    // 24 小时内的那件失败。
+    snapRun("run_fresh_fail", { state: "failed", terminal: true, startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), failure }),
+    // 一件普通的完成。
+    snapRun("run_done", { startedAt: ago(3 * HOUR), terminalAt: ago(HOUR) }),
+  ];
+  const bodies = await chain(snapshotOf({ runs }));
+  assert.equal(bodies.overview.projects[0].unresolvedCount, 2, "夹具前提：标题条两件（连败两轮算一件 + 新失败一件）");
+  assert.equal(bodies.attention.openFailures.length, 2, "同一份清单两件");
+  const all = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
+  assert.equal(all.total, 3, "总数数的是任务行：连败的两轮是一行");
+  assert.ok(all.total < bodies.workers.workers.length, "不是运行数");
+  const filtered = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } });
+  assert.equal(filtered.total, all.total, "总数与筛选无关、同一口径");
+  assert.equal(filtered.matched, bodies.overview.projects[0].unresolvedCount, "筛选条数 == 标题条件数");
+  const { root } = pageOf(filtered);
+  const note = byClass(root, "wk-matched")[0];
+  assert.equal(note.textContent, "2 of 3 shown", "页面上的字也数行");
+  const zh = pageOf(workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } }), "zh");
+  assert.equal(byClass(zh.root, "wk-matched")[0].textContent, "显示 2 / 3 个");
 });

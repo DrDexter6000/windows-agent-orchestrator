@@ -259,6 +259,8 @@ const EXPECTED_OVERVIEW = {
   counts: ALPHA_COUNTS,
   projects: [{
     slug: "alpha", name: "Alpha", repo: "available", branchesObservedAt: NOW_ISO, consultRecords: "available", counts: ALPHA_COUNTS,
+    // 第 270 批：这个项目未收尾的失败件数（run_fail 这一件）。
+    unresolvedCount: 1,
   }],
   lanes: [
     { laneKey: "glm-pro", running: 1, capacity: null },
@@ -295,6 +297,16 @@ const EXPECTED_ATTENTION = {
   ],
   resolved: [],
   expired: [],
+  // 第 270 批：未收尾清单（含 24 小时内的失败）——历史页的"未收尾"筛选与全景的件数都读它。
+  // sinceMs 是这件最早一次失败的时刻（epoch ms）。
+  openFailures: [{
+    projectSlug: "alpha",
+    taskKey: "run_fail",
+    runIds: ["run_fail"],
+    latestRunId: "run_fail",
+    sinceMs: NOW - HOUR,
+    next: "handle",
+  }],
 };
 const ALPHA = { slug: "alpha", name: "Alpha" };
 const EXPECTED_WORKERS = {
@@ -486,7 +498,7 @@ test("QUERY: 形状合辙但不存在的项目 → 200 空结果（形状错才 
   const w = await drive(s.handler, { url: "/api/workers?project=nowhere-9", headers: auth(s) });
   assert.deepEqual(jsonOf(w), { status: "ready", generatedAt: NOW_ISO, truncated: false, workers: [] });
   const a = await drive(s.handler, { url: "/api/attention?project=nowhere-9", headers: auth(s) });
-  assert.deepEqual(jsonOf(a), { status: "ready", generatedAt: NOW_ISO, decide: [], anomalies: [], resolved: [], expired: [] });
+  assert.deepEqual(jsonOf(a), { status: "ready", generatedAt: NOW_ISO, decide: [], anomalies: [], resolved: [], expired: [], openFailures: [] });
 });
 
 // =====================================================================
@@ -764,7 +776,8 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   const overview = jsonOf(await drive(s.handler, { url: "/api/overview", headers: auth(s) }));
   assert.deepEqual(sortedKeys(overview), ["counts", "generatedAt", "lanes", "projects", "status"]);
   assert.deepEqual(sortedKeys(overview.counts), ["anomalies", "decide", "deliveryUnobservable", "liveness", "running", "starting", "verifying"]);
-  assert.deepEqual(sortedKeys(overview.projects[0]), ["branchesObservedAt", "consultRecords", "counts", "name", "repo", "slug"]);
+  assert.deepEqual(sortedKeys(overview.projects[0]), ["branchesObservedAt", "consultRecords", "counts", "name", "repo", "slug", "unresolvedCount"],
+    "第 270 批：多一个 unresolvedCount（这个项目未收尾的失败件数）");
   assert.deepEqual(sortedKeys(overview.lanes[1]), ["capacity", "laneKey", "running"]);
   assert.deepEqual(sortedKeys(overview.lanes[1].capacity), ["kind", "observedAt", "state"]);
   assert.deepEqual(sortedKeys(workers), ["generatedAt", "status", "truncated", "workers"]);
@@ -779,7 +792,7 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.verification), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery.acceptance), ["status"]);
   assert.deepEqual(sortedKeys(workers.workers[1].failure), ["category", "code"]);
-  assert.deepEqual(sortedKeys(attention), ["anomalies", "decide", "expired", "generatedAt", "resolved", "status"]);
+  assert.deepEqual(sortedKeys(attention), ["anomalies", "decide", "expired", "generatedAt", "openFailures", "resolved", "status"]);
   assert.deepEqual(sortedKeys(attention.decide[0]), ["commit", "evidence", "handling", "id", "kind", "projectSlugs", "runIds", "since", "state"], "第 238 批：主控事项带 handling（null = 真在等）");
   assert.deepEqual(sortedKeys(attention.decide[1]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);
   assert.deepEqual(sortedKeys(attention.anomalies[0]), ["capacityCode", "evidence", "id", "kind", "laneKey", "projectSlugs", "runIds", "since", "state"]);

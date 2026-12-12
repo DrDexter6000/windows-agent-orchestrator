@@ -189,7 +189,8 @@
 // Imports (the import-contract test in ownerDashboardServer.test.js pins it):
 // node:http / node:crypto / node:url / node:fs / node:path, the Owner read model
 // (createOwnerReadModel + OWNER_LIVENESS_VALUES), the long-term link key (dashboardLink), the Owner
-// attention derivation (ownerAttention), the Owner worker detail (ownerWorkerDetail), activity
+// attention derivation (ownerAttention), the one unresolved-failure list (openFailures),
+// the Owner worker detail (ownerWorkerDetail), activity
 // projection (ownerWorkerActivity), the Activity event stream (ownerWorkerStream), artifact reader
 // (ownerArtifact), the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE) and the runId
 // validator (delivery.isValidRunId). No second copy of any closed set lives here.
@@ -204,6 +205,9 @@ import { isValidRunId } from "./delivery.js";
 import { createOwnerReadModel, OWNER_LIVENESS_VALUES } from "./application/ownerReadModel.js";
 import { readLinkKey, verifyLinkKey } from "./application/dashboardLink.js";
 import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
+// 第 270 批：未收尾失败清单——每轮发布算一次，/api/overview 的每项目件数与
+// /api/attention 的筛选都读它（看板与 lead_preflight 同一份推导）。
+import { openFailuresOf } from "./application/openFailures.js";
 import {
   createDeliveryProver,
   isCanonicalCommitId,
@@ -528,6 +532,16 @@ function itemDto(item) {
   return out;
 }
 
+// 第 270 批：未收尾清单的一件（openFailuresOf 的输出形状；sinceMs 是这件最早一次失败的时刻，
+// 读不出为 null）。看板只用 runIds（历史页的"未收尾"筛选），其余字段如实透传给页面。
+const OPEN_FAILURE_KEYS = Object.freeze(["projectSlug", "taskKey", "runIds", "latestRunId", "sinceMs", "next"]);
+
+function openFailureDto(item) {
+  const out = pick(item, OPEN_FAILURE_KEYS);
+  if (out.runIds !== undefined) out.runIds = [...item.runIds];
+  return out;
+}
+
 /**
  * One /api/workers row. `round` is the continuation round of the run (continuationRound, the same
  * count the detail's delivery axis shows): a list card marks a continuation by it. Numbers only.
@@ -604,6 +618,12 @@ const READ_MODEL_ROUTES = new Map([
     keys: [],
     payload: ({ pub, status }) => {
       const projectFacts = new Map(pub.snapshot.projects.map((p) => [p.slug, p]));
+      // 第 270 批：每个项目的未收尾件数（同一份清单按项目数；全景标题条的字是服务端给的）。
+      const unresolvedByProject = new Map();
+      for (const item of pub.openFailures) {
+        if (item.projectSlug === null) continue;
+        unresolvedByProject.set(item.projectSlug, (unresolvedByProject.get(item.projectSlug) ?? 0) + 1);
+      }
       return {
         ...status,
         counts: countsDto(pub.attention.counts),
@@ -618,6 +638,8 @@ const READ_MODEL_ROUTES = new Map([
             branchesObservedAt: facts?.branchesObservedAt ?? null,
             consultRecords: facts?.consultRecords ?? "unknown",
             counts: countsDto(entry),
+            // 第 270 批：这个项目未收尾的失败件数（件事，不是运行数）；0 也在（页面据此不显示）。
+            unresolvedCount: unresolvedByProject.get(entry.slug) ?? 0,
           };
         }),
         lanes: ownerLanes(pub.snapshot, pub.attention).map((lane) => ({
@@ -671,9 +693,14 @@ const READ_MODEL_ROUTES = new Map([
         decide: pub.attention.decide.filter(inProject).map(itemDto),
         anomalies: pub.attention.anomalies.filter(inProject).map(itemDto),
         resolved: pub.attention.resolved.filter(inProject).map(itemDto),
-        // 第 242a 批：过了 24 小时窗口、仍未了结的 failed 事项——只在历史页标"过期未处理"，
+        // 第 242a 批：过了 24 小时窗口、仍未了结的 failed 事项——历史页标"未收尾"，
         // 不进上面两栏（"等主控处理"照旧只列窗口内的）。
         expired: (Array.isArray(pub.attention.expired) ? pub.attention.expired : []).filter(inProject).map(itemDto),
+        // 第 270 批：未收尾清单（含 24 小时内的失败；按"一件事"归并）。历史页的
+        // status=expired 筛选与全景的项目件数都读这一份，不再各算一遍。
+        openFailures: (pub.openFailures ?? [])
+          .filter((item) => project === null || item.projectSlug === project)
+          .map(openFailureDto),
       };
     },
   }],
@@ -1380,7 +1407,9 @@ export function createOwnerDashboardServer(config) {
         const snapshot = readModel.snapshot({ now });
         const attention = deriveOwnerAttention(snapshot, { now });
         if (closed) return;
-        published = { now, generatedAt: snapshot.generatedAt, snapshot, attention };
+        // 第 270 批：未收尾清单每轮算一次——两个接口读同一份（件数、筛选口都一致）。
+        const openFailures = openFailuresOf(snapshot, attention);
+        published = { now, generatedAt: snapshot.generatedAt, snapshot, attention, openFailures };
         failing = false;
         staleSince = null;
       } catch {

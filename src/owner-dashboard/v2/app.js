@@ -614,6 +614,10 @@ async function boot() {
       state.pzOpen = { ...state.pzOpen, [slug]: !drawnOpen };
       render();
     },
+    /** Batch 270: the band's "N unresolved" — this project's unresolved failures in History (the expired filter). */
+    openUnresolved(slug) {
+      writeState({ ...emptyPageState("hist"), page: "hist", project: slug, status: "expired" });
+    },
     toggleCardFold(foldKey) {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
       render();

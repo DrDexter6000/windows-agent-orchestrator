@@ -120,10 +120,10 @@
 //   同一事项多种解除并存时按上面的先后取第一种（lineage_closed 排最后）。
 //   awaiting_decision 只认 decided、superseded 与 lineage_closed；consult_split 不认 reverify_passed。
 //
-// 第 242a 批：过期未处理（expired）——未了结、又过了 24 小时窗口的 failed 事项不再凭空
-// 消失：它们进返回值的 expired 栏（不进 decide / anomalies，也不计入 counts），历史页据此
-// 在对应运行行上标"过期未处理"（并可筛出）。"等主控处理"一栏照旧只列 24 小时内的；
-// 窗口内已了结的照旧只进 resolved。终态时刻读不出的既不成立、也不当作过期（说不清年龄）。
+// 第 242a 批、第 270 批：未收尾（expired，字段名沿用）——未了结的 failed 事项里，超出 24 小时
+// 窗口的那些（含终态时刻读不出、说不清年龄的）不再凭空消失，也不占"等主控处理"：它们只进
+// 返回值的 expired 栏，不进 decide / anomalies，不计入 counts。时间不能了结一条失败，只有事实
+// 或主控带原因关线才能；这里换的只是它占不占那两栏。
 //
 // unknown 的来历（都不是"已了结"，也都不带 resolvedAt / resolution）：
 //   - 交付类事项（awaiting_decision 除外，它本来就要求待裁决）：delivery.acceptance.status
@@ -141,7 +141,8 @@
 //   - silent / process_only 只看现时状态（活性不再是 silent / process_only 就消失）；
 //   - resolved 一律按 resolvedAt 的 24 小时窗口列，与证据多老无关（25 小时前失败、
 //     1 小时前有后续成功 → 只进"已了结"栏）。
-//   时刻读不到就不在窗口内，事项不成立（交付类与会审事项不受年龄窗口限制）。
+//   时刻读不到就不在窗口内，事项不成立（交付类与会审事项不受年龄窗口限制）；failed 的未了结项
+//   例外：时刻读不出的进了 expired，照样列（只是说不清年龄）。
 //
 // 交付类事项的前提（consult_split、三个交付验证类、awaiting_decision）：只看
 // delivery.branchPresent === true 的运行。false 说明交付已回收，不再列（已了结的也不进
@@ -162,10 +163,10 @@
 //
 // 同源的两个选择函数（接口的 DTO 白名单在服务层，这里只管范围与排序）：
 //   - selectOwnerWorkers：Workers 页的默认范围 = 非终态 ∪ 挂着 open / unknown 交付或会审
-//     事项的运行 ∪ 挂着过期未处理 failed 事项的运行（第 242a 批）∪ 终态时刻在 24 小时内的；
+//     事项的运行 ∪ 挂着未收尾 failed 事项的运行（第 242a 批）∪ 终态时刻在 24 小时内的；
 //     按 startedAt 倒序（读不到的排最后）。
 //     "挂着的事项"只算未了结的（额度、失败事项也算挂着）；"把运行带进范围"只算交付或会审
-//     事项与过期的失败事项（历史页要能标"过期未处理"）。给了 project 时，attentionIds 只列
+//     事项与未收尾的失败事项（历史页要能标"未收尾"）。给了 project 时，attentionIds 只列
 //     projectSlugs 含该项目的未了结事项——与
 //     /api/attention?project=X 同一筛选，不会"有 id 查不到"。卡片标题：续修运行
 //     （lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作副标题；根不在快照里
@@ -399,18 +400,27 @@ function lineageCloseOf(run, since = null) {
 const isDecided = (acceptance) => acceptance?.status === "accepted" || acceptance?.status === "rejected";
 
 /**
- * 第 240f 批：一轮工作"自己还挂着"的交付事实——交付已经打包（有交付提交）、还没裁决、也没落地、分支还在，
- * 不管验证是在跑、通过、失败还是收口了，都算挂着：这段交付已经在主控手上，旧事项不能先回到"真在等"。
- * 没有交付提交、已被拒收（算已裁决）、已落地的都不算。
+ * 第 240f / 270a 批：一轮工作的交付是否**还在主控手上**——看板"主控在处理"的据之一，也是未收尾清单的
+ * `next: decide` 口径（同一份，不在别处另写）。算"还在手上"：
+ *   - 分支没有消失（branchPresent !== false；null = 仓库读不出，不当作消失）；
+ *   - 还没裁决（accept/ reject 都算已裁决）；
+ *   - 没被后续轮取代（supersededByRunId / superseded 都没有）；
+ *   - 谱系没关（lineageClosedForRound）；
+ *   - 也没落在默认分支上（已落地的只差补记，不算在等主控）；
+ *   - 而且确有交付记录：提交读得出、交付视图判 ambiguous，或收口判不出（undeterminable）——
+ *     这些都要主控看一眼才知道拿哪一个走。
+ * 收口判不出 / 取代关系判不出都算"在手上"（判不出不是"没有"）。取消：没请求交付、分支被收回、
+ * 已裁决 / 被取代 / 谱系已关 / 已落地。
  */
-function deliveryStillWithLead(run) {
+export function deliveryStillWithLead(run) {
   const delivery = run?.delivery;
   if (delivery === null || delivery === undefined) return false;
-  if (text(delivery.commit) === null) return false; // 没有可指认的交付提交：没有挂在主控手上的交付
-  if (delivery.branchPresent !== true) return false; // 分支不在（或仓库读不出）：没有可等的交付
+  if (delivery.branchPresent === false) return false; // 分支被收回：没有可等的交付
   if (isDecided(delivery.acceptance)) return false; // 已裁决（含被拒收）
-  if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，不挂在待裁决
-  return true;
+  if (text(run?.supersededByRunId) !== null || run?.superseded === true) return false; // 后面的一轮取代了它
+  if (lineageClosedForRound(run, delivery.settledAt)) return false; // 谱系已关：这条线结束了
+  if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，只差补记
+  return text(delivery.commit) !== null || delivery.ambiguous === true || delivery.settlement?.status === "undeterminable";
 }
 
 /**
@@ -535,8 +545,9 @@ function emptyCounts() {
  * @returns {{decide: object[], anomalies: object[], resolved: object[], expired: object[], counts: object}}
  *   decide / anomalies 只含未了结的（open 与 unknown），各按 since 从早到晚；resolved 是
  *   各类里 state === resolved 且 resolvedAt 在 24 小时内的，按 resolvedAt 倒序；
- *   expired（第 242a 批）是过了 24 小时窗口仍未了结的 failed 事项（不进前两栏与计数），
- *   按 since 从早到晚。counts 另有 projects：按 slug 码元序的数组，每项 { slug, …与全局相同的计数字段 }。
+ *   expired（第 242a / 270 批）是过了 24 小时窗口仍未了结的 failed 事项（含年龄读不出的；
+ *   不进前两栏与计数），按 since 从早到晚。counts 另有 projects：按 slug 码元序的数组，
+ *   每项 { slug, …与全局相同的计数字段 }。
  */
 export function deriveOwnerAttention(snapshot, { now } = {}) {
   requireNow(now);
@@ -810,12 +821,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
         : redispatch !== null ? redispatch
           : isDecided(acceptance) ? decisionOf(run.runId, acceptance)
             : subjectSettled ?? lineageClosed;
-      // 第 242a 批：未了结、又过了 24 小时窗口的 failed 事项不再悄悄消失——进历史页
-      // 的"过期未处理"（expired），"等主控处理"一栏照旧只列窗口内的。终态时刻读不出
-      // 的既不成立也不当过期的（说不清年龄）。
-      const insideWindow = withinWindow(failedAtMs, now, OWNER_ATTENTION_WINDOW_MS);
-      const outsideWindow = failedAtMs !== null && !insideWindow;
-      const listed = resolution === null ? insideWindow : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
+      // 第 242a / 270 批：未了结、又不在 24 小时窗口里的 failed 事项（终态时刻读不出、说不清
+      // 年龄的也算）只进 expired——"等主控处理"一栏照旧只列窗口内的。时间不能了结失败。
+      const listed = resolution === null ? withinWindow(failedAtMs, now, OWNER_ATTENTION_WINDOW_MS) : withinWindow(msOf(resolution.resolvedAt), now, OWNER_ATTENTION_WINDOW_MS);
       const extra = {
         // 失败原因只给闭集码；快照里没有这一项（读不出的运行）就是 null。
         failure: run.failure === null || run.failure === undefined ? null : { category: text(run.failure.category), code: text(run.failure.code) },
@@ -835,11 +843,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
           evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
         }, resolution, extra);
       };
-      if (listed) {
-        anomalies.push(item());
-      } else if (resolution === null && outsideWindow) {
-        expired.push(item());
-      }
+      if (listed) anomalies.push(item());
+      else if (resolution === null) expired.push(item());
     }
 
     // —— silent / process_only（只有现时状态）——
@@ -1102,8 +1107,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   }
 
   counts.projects = [...projectCounts.values()].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  // 第 242a 批：过期未处理的 failed 事项——不进 decide / anomalies（"等主控处理"只列
-  // 24 小时内的），也不进 counts；只看它在不在历史页（标"过期未处理"）。
+  // 第 242a / 270 批：未收尾的 failed 事项（超出 24 小时窗口，含年龄读不出的）——不进
+  // decide / anomalies（"等主控处理"只列 24 小时内的），也不进 counts；看板历史页与
+  // lead_preflight 的未收尾清单读它。
   expired = expired.slice().sort(bySince);
   return { decide: pendingDecide, anomalies: pendingAnomalies, resolved, expired, counts };
 }
@@ -1165,19 +1171,26 @@ const TASK_KEY_MAX_DEPTH = 4;
  *     快照里就用 reviewedRunId 本身；
  *   - 方案会审的席位（没有 reviewedRunId）：consult:<groupId>，同一场会审的各席相同；
  *   - 其余（普通运行）：谱系键——谱系根的 runId，读不到就是自己的 runId。
- * 递归有深度上限（TASK_KEY_MAX_DEPTH）并防环（chain 是递归路上已经算过的席位）：超限或成环时退回
- * 被审运行的 runId，不挂死。一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
+ * 第 270a 批：`wao retry` 起的是一条**新谱系**（run.started.retryOf 指向被重派的那次运行）——重派不是另一件事，
+ * 先像追谱系根一样追 retryOf（防环、同一深度上限），追到的运行的键就是这一轮的键；重派在跑 / 又失败都算同一件。
+ * 递归有深度上限（TASK_KEY_MAX_DEPTH）并防环（chain 是递归路上已经算过的运行）：超限或成环时退回
+ * 被审运行的 runId（会审链）/ 谱系键（retry 链），不挂死。一个席位在多个组里取 createdAt 最早的组（见 consultBySeatRun）。
  * 只读快照里的运行与会审组，与 Workers 的项目筛选无关（筛选只决定哪些行出现，不改键）。
  */
 function taskKeyOf(run, runsById, seatByRun, chain, depth) {
   const rootId = text(run.lineageRootRunId);
   const root = rootId !== null && rootId !== run.runId ? runsById.get(rootId) : undefined;
   const base = root ?? run;
+  const path = new Set(chain).add(base.runId);
+  const retryOf = text(base.retryOf);
+  const retried = retryOf !== null && retryOf !== base.runId ? runsById.get(retryOf) : undefined;
+  if (retried !== undefined && depth < TASK_KEY_MAX_DEPTH && !path.has(retried.runId)) {
+    return taskKeyOf(retried, runsById, seatByRun, path, depth + 1);
+  }
   const seat = seatByRun.get(base.runId);
   if (seat === undefined) return lineageKey(base);
   if (seat.reviewedRunId === null) return `consult:${seat.consult.groupId}`;
   const reviewed = runsById.get(seat.reviewedRunId);
-  const path = new Set(chain).add(base.runId);
   if (reviewed === undefined || depth >= TASK_KEY_MAX_DEPTH || path.has(seat.reviewedRunId)) return seat.reviewedRunId;
   return taskKeyOf(reviewed, runsById, seatByRun, path, depth + 1);
 }
@@ -1207,6 +1220,20 @@ function ownerTaskFacts(run, runsById, seatByRun) {
  */
 export function ownerTaskKey(run, runsById, snapshot) {
   return ownerTaskFacts(run, runsById, consultBySeatRun(snapshot)).taskKey;
+}
+
+/**
+ * 每个运行属于哪件事（taskKey），按 runId 一张表——与 Workers 行同一个派生（ownerTaskFacts），
+ * 只是会审席位表只建一次（未收尾清单按同一把键分组）。
+ * @param {object} snapshot — 同一份快照
+ * @returns {Map<string, string>}
+ */
+export function ownerTaskKeyByRun(snapshot) {
+  const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
+  const runsById = new Map(runs.map((run) => [run.runId, run]));
+  const seatByRun = consultBySeatRun(snapshot);
+  const chain = new Set();
+  return new Map(runs.map((run) => [run.runId, taskKeyOf(run, runsById, seatByRun, chain, 0)]));
 }
 
 /**
@@ -1246,8 +1273,8 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
       if (DELIVERY_CONSULT_KINDS.has(item.kind)) flagged.add(runId);
     }
   }
-  // 第 242a 批：过期未处理的 failed 事项也把它的运行带进列表（历史页要有一行可标
-  // "过期未处理"）；同样的项目筛选。
+  // 第 242a 批：未收尾的 failed 事项也把它的运行带进列表（历史页要有一行可标"未收尾"）；
+  // 同样的项目筛选。
   for (const item of Array.isArray(attention.expired) ? attention.expired : []) {
     if (project !== null && !item.projectSlugs.includes(project)) continue;
     for (const runId of item.runIds) {

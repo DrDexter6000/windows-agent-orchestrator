@@ -885,8 +885,10 @@ export const NO_ATTACHMENT = Object.freeze({ decide: false, anomalyKind: null, a
  * runId -> { decide, anomalyKind, any, expired }: the open items of the attention body that hang on
  * each run (by runIds). Batch 238: an item the Lead is already on (an `handling` fact) hangs nothing —
  * no square of that run is orange because of it, and its own status keeps saying what the run itself
- * is. Batch 242a: an item in the `expired` section hangs `expired: true` — the run is listed in
- * History and marked "Expired, never handled"; it never becomes an alert or a wait.
+ * is. The `expired` flag (batch 242a; batch 270 ALL unresolved failures) means the run's failure is
+ * still unresolved: it is listed in History and marked "Unresolved"; it never becomes an alert or a wait.
+ * The open-failure list (attention.openFailures) is the server's one answer to "still unresolved" — the
+ * History status filter marks exactly those runs, the 24-hour ones included.
  */
 export function attachmentsOf(attention) {
   const byRun = new Map();
@@ -902,6 +904,14 @@ export function attachmentsOf(attention) {
         else if (entry.anomalyKind === null) entry.anomalyKind = String(item.kind);
         byRun.set(runId, entry);
       }
+    }
+  }
+  for (const item of Array.isArray(attention?.openFailures) ? attention.openFailures : []) {
+    for (const runId of Array.isArray(item?.runIds) ? item.runIds : []) {
+      if (typeof runId !== "string") continue;
+      const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true, expired: false };
+      entry.expired = true;
+      byRun.set(runId, entry);
     }
   }
   return byRun;
@@ -955,8 +965,8 @@ export function deliveryFactsOfAxis(axis) {
  *   anomalyKind?: string|null, expiredAttached?: boolean,
  *   superseded?: boolean, relationUnknown?: boolean,
  *   delivery?: {awaiting: boolean, branchPresent: boolean|null, verificationQueued?: boolean}|null}} facts
- *   expiredAttached (batch 242a): an unresolved failure older than the 24h window — the History row
- *   says "Expired, never handled" (the failure colour; no wait timer, nobody is on it).
+ *   expiredAttached (batch 242a / 270): the run's failure is still unresolved — the History row
+ *   says "Unresolved" (the failure colour; no wait timer, nobody is on it).
  *   superseded / relationUnknown (batch 255): the run's delivery was replaced by a later round, or
  *   whether it was cannot be told — the same sentence the list and the panel say. `delivery.verificationQueued`
  *   (255): the delivery's verification waits behind the machine test gate (with evidence). `delivery.
@@ -982,7 +992,7 @@ export function runStatusOf({
   const landed = ended && delivery?.awaiting === true && delivery.landed === true;
   const notTaken = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === true;
   const hidden = !landed && ended && delivery?.awaiting === true && delivery.branchPresent === null;
-  // 242a: an expired, never-handled failure keeps the failure colour and says so; it is not "waiting".
+  // 242a / 270: an unresolved failure keeps the failure colour and says so; it is not "waiting".
   const expired = ended && expiredAttached === true && !decideAttached;
   // 255: the delivery's relation to later rounds is settled by a successor (or cannot be told), and the
   // delivery's verification is queued behind the machine test gate. Both are the delivery's own facts and

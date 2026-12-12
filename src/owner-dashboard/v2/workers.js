@@ -29,7 +29,8 @@ const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
 /** The type chips: every type the interface knows (All is the unset chip). */
 export const TYPE_CHIPS = Object.freeze([...TASK_TYPES]);
 /** The status chips: going (running or dispatching), waiting for the Lead, done, failed, stopped, and
- *  (batch 242a) expired — an unresolved failure older than the 24h window, kept in History. */
+ *  (batch 242a / 270) unresolved — the run's failure is still unresolved (the server's one open list
+ *  decides which; kept in History). */
 export const STATUS_CHIPS = Object.freeze(["running", "decide", "completed", "failed", "stopped", "expired"]);
 /** A review seat's verdict: the closed set the server sends. */
 const Q1_VALUES = Object.freeze(["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]);
@@ -134,7 +135,8 @@ function matches(row, view, attached = null) {
       // The same question every square asks (runStatusOf.waiting): a decide item hangs on the run.
       if (attached === null || attached.get(row.runId)?.decide !== true) return false;
     } else if (view.status === "expired") {
-      // Batch 242a: the run carries an unresolved failure older than the 24h window (the expired section).
+      // 242a / 270: the run carries an unresolved failure (the server's open-failure list; the
+      // 24-hour ones included).
       if (attached === null || attached.get(row.runId)?.expired !== true) return false;
     } else if (status !== view.status) return false;
   }
@@ -198,7 +200,7 @@ const taskKeyOf = (row) => text(row.taskKey) ?? (consultOfRow(row) !== null ? `c
 const rowStatusOf = (row, attachment) => runStatusOf({
   state: row.state, stage: row.stage, liveness: row.liveness,
   decideAttached: attachment.decide, anomalyKind: attachment.anomalyKind,
-  // 242a: a failure older than the window that nobody handled still says so in History.
+  // 242a / 270: a failure nobody closed still says so in History (the server's open-failure list).
   expiredAttached: attachment.expired === true,
   // 255: the row's own relation facts (a later round took the delivery over, or that cannot be told).
   superseded: row.superseded === true,
@@ -754,19 +756,25 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
     ...(cleanQuery(view.q) !== "" ? [{ key: "q", value: cleanQuery(view.q), name: cleanQuery(view.q) }] : []),
   ];
 
+  // 第 270a 批：历史页一行本来就是**一件事**——"N of M shown" 也按行数（同一口径数总数），
+  // 不再按运行数（一个谱系连败几轮、一场会审几席都只占一行）。
+  const foldRows = rows.filter(folds);
+  const totalTasks = new Set(rows.filter((row) => !folds(row)).map(taskKeyOf)).size + foldRows.length;
+  const matchedTasks = entries.length + startingCards.length;
+
   return {
     view,
     chips,
     options,
     q: cleanQuery(view.q),
     truncated,
-    total: rows.length,
-    matched: shown.length,
+    total: totalTasks,
+    matched: matchedTasks,
     running: { count: running.length, entries: running },
     starting,
     finished: { count: finished.length, entries: finished },
     sequence,
-    empty: rows.length === 0 ? "none" : shown.length === 0 ? "filtered" : null,
+    empty: totalTasks === 0 ? "none" : matchedTasks === 0 ? "filtered" : null,
     // project: the project filter in force (the panel compares it with the worker's own project); seq: the
     // latest event number the attention evidence names for this run (the Copy ref carries it), or null.
     open: view.run === null ? null : { runId: view.run, note, project: view.project, seq: evidenceSeqFor(attention, view.run) },
@@ -981,10 +989,16 @@ function panoTask(entry, primary, refMs) {
  * are gone); the Owner's own open / closed choice is the page's (app.js's pzOpen), never this view model's.
  * The tracks of a project and the projects themselves are ordered by creation, newest first (Owner 240): a
  * project's place is its newest-created task, so nothing jumps when a run does something.
+ *
+ * Batch 270 / 270a: each project also carries `unresolved` — the server's count of unresolved failures (one per
+ * task, never computed here). A project that has nothing moving but unresolved failures is drawn AFTER every
+ * project with tasks as ONE ordinary row (no gold band, no tracks, no number), most unresolved first; the band's
+ * "N unresolved" button and that row open History on the project's filter.
  */
 export function buildPano({ overview, workers, attention }, { refMs }) {
   const rows = listedRows(workers);
   const names = projectNamesOf(overview);
+  const unresolvedOf = projectUnresolvedCounts(overview);
   const attached = attachmentsOf(attention);
   const rowsById = new Map(rows.map((row) => [row.runId, row]));
   const need = decorateNeed(buildAttention({ attention, workers, projectNames: names }, { refMs, project: null }), rowsById, attached);
@@ -1006,14 +1020,22 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
   }
   // Owner 240: one order for the tracks — the newest-created task first, the same moment by taskKey. A station,
   // a colour or the latest activity never reorders them.
-  const projects = [...byProject].map(([slug, tasks]) => ({
+  const taskProjects = [...byProject].map(([slug, tasks]) => ({
     key: slug,
     name: names.get(slug) ?? tasks[0].projectName ?? slug,
     tasks: tasks.sort(compareCreated),
     attention: tasks.some((task) => task.mode === "bad" || task.mode === "wait"),
+    unresolved: unresolvedOf.get(slug) ?? 0,
     // The project's own place: its newest-created task (Owner 240 — no "something is wrong first" rule any more).
     createdMs: latest(tasks.map((task) => task.createdMs)),
   })).sort(compareCreated);
+  // 第 270a 批：只有未收尾失败、没有任务的项目排到所有有任务的项目之后，每个一行（普通底色，
+  // 不占一整张卡）；按未收尾件数从多到少。它们没有编号。
+  const restProjects = [...names]
+    .filter(([slug]) => !byProject.has(slug) && (unresolvedOf.get(slug) ?? 0) > 0)
+    .map(([slug, name]) => ({ key: slug, name, tasks: [], unresolved: unresolvedOf.get(slug), createdMs: null }))
+    .sort((a, b) => b.unresolved - a.unresolved || byText(a.key, b.key));
+  const projects = [...taskProjects, ...restProjects];
   const taskCount = projects.reduce((sum, project) => sum + project.tasks.length, 0);
   const known = (Array.isArray(overview?.projects) ? overview.projects : []).filter((project) => typeof project?.slug === "string").length;
   const truncated = workers?.truncated === true;
@@ -1025,6 +1047,17 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
     restCount: Math.max(0, known - projects.length),
     truncated,
   };
+}
+
+/** slug → the server's unresolved-failure count for that project (0 when absent / not a count). */
+function projectUnresolvedCounts(overview) {
+  const out = new Map();
+  for (const project of Array.isArray(overview?.projects) ? overview.projects : []) {
+    if (typeof project?.slug !== "string") continue;
+    const count = project.unresolvedCount;
+    if (Number.isInteger(count) && count > 0) out.set(project.slug, count);
+  }
+  return out;
 }
 
 /** The page vm of buildMain's map result plus the platform map. */

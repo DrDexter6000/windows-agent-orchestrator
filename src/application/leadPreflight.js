@@ -81,9 +81,12 @@ import { makeLaneFactsHandle } from "../registry.js";
 // leadOpenItems.js；这里只消费行（advisory，不动 checkStatus/complete）。
 import { collectLeadOpenItems } from "./leadOpenItems.js";
 // 第 242a 批：最近 24 小时里有失败席位、又没有成功跟进的会审——每场一行 open item
-// （consultId、失败席位与原因码、重发/关掉两条命令）。同一份失败派生也给看板的
-// "已重发"了结用（consultFailures.js）。
+// （consultId、失败席位与原因码、重发/关掉两条命令）。哪些席位算未了结由未收尾清单
+// 决定（第 270 批：不再自己读转录推一遍）。
 import { collectConsultFailureOpenItems } from "./consultFailures.js";
+// 第 270 批：未收尾失败清单——看板与这里同一份推导（openFailures.js）。这一段只把清单
+// 落成一行；取数器由服务端持有（每项目一个读模型实例），测试可注入 openFailuresFn。
+import { createProjectOpenFailures, openFailuresOpenItemLine } from "./openFailures.js";
 // TD-341（第 89 批 C2）：疑似死掉的运行的 runner 缺席证明——候选来自 listRuns
 // 的同一次扫描（unresolved 候选），逐个串行做前置筛选 + 证明；成立的汇成一条
 // `open item: ` 观察行（与决定 0113 同口径）。证明 deps 由调用面注入（非 null 即开）。
@@ -349,13 +352,21 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   (same discipline as the lanes profiles section); returned `open item: `
  *   lines are pushed into observations under the 64-line cap. Facts only —
  *   never checkStatus/warnings/complete; a throw omits the whole section.
+ *   第 270a 批：另传 `openFailureRunIds`（5b 清单里的 runId 集合；清单读不出为 null）——
+ *   分支归类据此只把**已收尾**的失败分支计入留待回收。
+ * @param {Function} [input.openFailuresFn] — 第 270 批：injectable unresolved-failure
+ *   fetcher (defaults to a per-call createProjectOpenFailures({ runDir }).list). The MCP
+ *   server passes the one long-lived instance it holds, so the per-project read model stays
+ *   warm; called ONLY when the workspace is bound and NOT in a worker context. Returns
+ *   { items, complete } or null (project not resolvable). Facts only — never
+ *   checkStatus/warnings/complete; a throw omits the line and says so in one observation.
  * @param {Function} [input.consultFailuresFn] — 第 242a 批：injectable failed-consult
  *   collector (defaults to collectConsultFailureOpenItems — reads the workspace's
  *   .wao/runs/consults records and seat transcripts read-only). Same discipline as
- *   openItemsFn: bound + non-worker context only; each line is one consult with failed
- *   seats and no successful follow-up round (consultId, failed seats + reason code,
- *   and the resend / lineage-close commands). Facts only — never
- *   checkStatus/warnings/complete; a throw omits the whole section.
+ *   openItemsFn: bound + non-worker context only; which seats count as unresolved comes
+ *   from the open-failure list (input.openFailures) and only `next === "handle"` seats get
+ *   the close commands; the clock is the same one as the list line (`now`). Facts only
+ *   — never checkStatus/warnings/complete; a throw omits the whole section.
  * @param {object} [input.runnerGoneDeps] — TD-341: runner-absence proof deps
  *   (a non-null object opts the section IN — readers default to the settle
  *   implementations; the MCP adapter passes an object, tests inject stub
@@ -395,6 +406,9 @@ export async function aggregateLeadPreflight({
   workerContextFn,
   countProjectBucketsFn,
   openItemsFn,
+  // 第 270 批：未收尾失败清单的取数器注入缝（缺省每次调用建一个一次性实例；MCP 服务
+  // 传它常驻的那个实例）。
+  openFailuresFn,
   // 第 242a 批：会审失败项收集器注入缝（缺省 collectConsultFailureOpenItems）。
   // 与 open items 同一纪律：只在工作区已绑定且不在 worker 上下文时调用；
   // 读不出整段省略，绝不把"读不出"说成"没有失败会审"。
@@ -852,6 +866,40 @@ export async function aggregateLeadPreflight({
     // 桶数读不出 → 不加这一条（不抛、不影响其余结果）。
   }
 
+  // --- Section 5b（第 270 批，第 270a 批前移）：未收尾的失败（一份清单，advisory, read-only）---
+  // 一条失败只有事实（后续成功、已重发、裁决、被取代、被审交付已了结、谱系关线）或主控
+  // 带原因关线才能了结；时间不能。清单由 openFailures.js 的同一份推导给出（服务端持有
+  // 按项目取数的实例；这里只落一行：总件数、最老几天、最老一件可处理的 runId 与命令）。
+  // 排在最前：后面的分支账（5c）要用它的 runId 判断哪些失败分支仍未收尾。
+  // 与 open items 同一纪律——只在工作区已绑定且不在 worker 上下文时调用；facts only：
+  // 不进 checkStatus、不影响 complete。
+  let openFailures = null;
+  // 清单的一行与 5d 的会审明细用同一个时钟（同一个"现在"）。
+  let failureNow = null;
+  try {
+    const failuresContextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
+    if (workspace && workspace.bound && failuresContextFn() == null) {
+      failureNow = nowMsFn();
+      const fetchFailures = typeof openFailuresFn === "function"
+        ? openFailuresFn
+        : (args) => createProjectOpenFailures({ runDir }).list(args.root);
+      openFailures = await fetchFailures({ runDir, root: workspaceBinding.root });
+      const line = openFailures === null ? null : openFailuresOpenItemLine({
+        items: openFailures.items,
+        complete: openFailures.complete,
+        now: failureNow,
+      });
+      if (line !== null && observations.length < 64) observations.push(line);
+    }
+  } catch {
+    // 取数失败 → 省略该行；明说清单可能不全（不把"读不出"说成"没有未收尾的失败"）。
+    openFailures = null;
+    failureNow = null;
+    if (observations.length < 64) {
+      observations.push("unresolved failures could not be read — the list may be incomplete; retry or open the dashboard's History");
+    }
+  }
+
   // --- Section 5c: Lead open items (0113; advisory, read-only, independent) ---
   // 待 Lead 收口事项的事实行（`open item: ` 开头）：等裁定的交付、终态未收口
   // 的运行、留待回收的分支与运行树、同项目时的收件箱未处理条数。facts only
@@ -859,6 +907,8 @@ export async function aggregateLeadPreflight({
   // （其内部按来源独立结算），这里的 catch 只兜意外。与车道画像同一判法：
   // 仅在工作区已绑定且不在 worker 上下文时调用（WAO 不向 worker 投影）。
   // 排在车道画像一节之前，让这些行先占 64 行预算的前排。
+  // 第 270a 批：5b 的清单 runId 传给分支归类——仍未收尾的失败分支不计入"留待回收"，
+  // 已由事实了结的照旧计入；清单读不出（null）时失败分支一律不计入。
   try {
     const openItemsContextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
     if (workspace && workspace.bound && openItemsContextFn() == null) {
@@ -866,6 +916,9 @@ export async function aggregateLeadPreflight({
       const openItemLines = await fn({
         authorizedWorkspaceRoot: workspaceBinding.root,
         runDir,
+        openFailureRunIds: openFailures === null
+          ? null
+          : new Set(openFailures.items.flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
       });
       for (const line of (Array.isArray(openItemLines) ? openItemLines : [])) {
         if (observations.length >= 64) break;
@@ -877,15 +930,21 @@ export async function aggregateLeadPreflight({
   }
 
   // --- Section 5d（第 242a 批）：failed-panel consults（advisory, read-only, independent）---
-  // 最近 24 小时里有失败席位、又没有成功跟进的会审：每场一行（consultId、失败席位与
-  // 原因码、只重发失败席位 / 关掉席位谱系两条命令）。与 open items 同一纪律——只在
-  // 工作区已绑定且不在 worker 上下文时调用；读不出整段省略。facts only：不进
-  // checkStatus、不影响 complete。
+  // 未收尾的失败会审：每场给出失败席位与原因码、只重发失败席位 / 关掉席位谱系两条命令。
+  // 哪些席位算未了结取自 5b 的同一份清单（清单读不出就不出明细），且只列 next === "handle"
+  // 的席位（wait / decide 的席位不给关闭命令）；时钟与 5b 同一个。与 open items 同一
+  // 纪律——只在工作区已绑定且不在 worker 上下文时调用；facts only：不进 checkStatus、
+  // 不影响 complete。
   try {
     const consultContextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
-    if (workspace && workspace.bound && consultContextFn() == null) {
+    if (workspace && workspace.bound && consultContextFn() == null && openFailures !== null) {
       const fn = typeof consultFailuresFn === "function" ? consultFailuresFn : collectConsultFailureOpenItems;
-      const lines = await fn({ authorizedWorkspaceRoot: workspaceBinding.root, runDir });
+      const lines = await fn({
+        authorizedWorkspaceRoot: workspaceBinding.root,
+        runDir,
+        openFailures: openFailures.items,
+        ...(failureNow === null ? {} : { now: failureNow }),
+      });
       for (const line of (Array.isArray(lines) ? lines : [])) {
         if (observations.length >= 64) break;
         if (typeof line === "string" && line.length > 0) observations.push(line);

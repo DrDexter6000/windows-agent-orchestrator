@@ -495,6 +495,9 @@ test("P8b link adoption (241 rev): the boot order, the ONE handshake flow and th
   assert.ok(appCode.includes("info.legacy"), "the retired #code=/#token= link is recognised");
   assert.match(appCode, /const verified = await request\(/, "the verify is awaited before any poll");
   assert.doesNotMatch(appCode, /exchangeSession|splitCodeFromHash|resolveToken|codeExpired|TOKEN_STORAGE_KEY|sessionStorage/, "the start code, the exchange and the session storage are gone");
+  // 第 270 批：标题条的"未收尾 N"把页面写到历史页 + 该项目 + status=expired（复用现有筛选）。
+  assert.match(appCode, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/,
+    "the band's count opens History on that project's unresolved filter");
   // 6：首次打开与后续粘贴走同一条握手流程；监听在第一次 await 之前装好；每次握手带序号，迟到的答案整份丢弃。
   assert.match(appCode, /async function handleLinkFragment\(\)/, "ONE handshake function");
   const bootBody = appCode.slice(appCode.indexOf("async function boot()"), appCode.indexOf("boot();"));
@@ -584,6 +587,9 @@ test("P10 page fragment: three pages, default Now, old links land, project only 
   }
   assert.equal(model.formatHash({ page: "now" }), "#now");
   assert.equal(model.formatHash({ page: "hist", project: "shop-api" }), "#hist?project=shop-api");
+  // 第 270 批：标题条的"未收尾 N"点开的就是这个地址（历史页 + 该项目 + 现有 status=expired 筛选）。
+  assert.equal(model.formatHash({ page: "hist", project: "shop-api", status: "expired" }), "#hist?project=shop-api&status=expired");
+  assert.deepEqual(model.parseHash("#hist?project=shop-api&status=expired").status, "expired", "筛选值仍叫 expired（只是说法改成未收尾）");
   assert.equal(model.formatHash({ page: "map", project: "shop-api" }), "#map", "the Map carries no filter");
   assert.equal(model.formatHash({ page: "hist", project: "bad slug" }), "#hist", "an invalid slug is dropped");
   assert.equal(model.formatHash({ page: "nope" }), "#now");

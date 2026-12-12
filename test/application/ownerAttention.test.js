@@ -57,6 +57,7 @@ import {
   consultSeatsArrived,
   deriveOwnerAttention,
   ownerLanes,
+  ownerTaskKeyByRun,
   selectOwnerWorkers,
 } from "../../src/application/ownerAttention.js";
 import { consultFailureVerdict, consultFollowsDescendants } from "../../src/application/consultFailures.js";
@@ -1003,12 +1004,15 @@ test("failed: 24 小时内失败的运行 → open 异常；快照读得全、�
 
 test("failed: 超过 24 小时、终态时刻读不到、不是 failed 的不成立", () => {
   assert.equal(derive(snapshot([failedRun({ terminalAt: ago(OWNER_ATTENTION_WINDOW_MS) })])).anomalies.length, 1);
-  // 第 242a 批：超过窗口的未了结失败不再凭空消失——进了 expired（历史页"过期未处理"），
+  // 第 242a / 270 批：超过窗口的未了结失败不再凭空消失——进了 expired（未收尾），
   // 但不在"等主控处理"栏里。
   const old = derive(snapshot([failedRun({ terminalAt: ago(OWNER_ATTENTION_WINDOW_MS + 1) })]));
   nowhere(old, "failed:run_a");
   assert.deepEqual(old.expired.map((item) => item.id), ["failed:run_a"]);
-  nowhere(derive(snapshot([failedRun({ terminalAt: null })])), "failed:run_a");
+  // 第 270 批：终态时刻读不出、说不清年龄的也照样进 expired（未收尾，只是不占那两栏）。
+  const noTime = derive(snapshot([failedRun({ terminalAt: null })]));
+  nowhere(noTime, "failed:run_a");
+  assert.deepEqual(noTime.expired.map((item) => [item.id, item.since]), [["failed:run_a", null]]);
   nowhere(derive(snapshot([run({ terminalAt: ago(HOUR) })])), "failed:run_a");
 });
 
@@ -2565,7 +2569,7 @@ test("第 269 批 subject_settled: 同时满足已重发与被审交付已了结
     { runId: "run_seat_retry_ok", at: ago(2 * HOUR), seq: null });
 });
 
-test("第 242a 批 expired: 未了结的 failed 事项过了 24 小时窗口 → 进 expired（历史页标『过期未处理』），不再从看板消失；等主控处理仍只列 24 小时内", () => {
+test("第 242a / 270 批 expired: 未了结的 failed 事项过了 24 小时窗口 → 进 expired（未收尾），不再从看板消失；等主控处理仍只列 24 小时内", () => {
   const stale = failedRun({ runId: "run_stale_fail", terminalAt: ago(25 * HOUR), failure: { category: "provider_capacity", code: "overloaded" } });
   const fresh = failedRun({ runId: "run_fresh_fail", terminalAt: ago(2 * HOUR) });
   const justInside = failedRun({ runId: "run_edge_fail", terminalAt: ago(24 * HOUR) });
@@ -2581,7 +2585,7 @@ test("第 242a 批 expired: 未了结的 failed 事项过了 24 小时窗口 →
   // 历史页要有一行：Workers 默认范围把它带进来，attentionIds 指向这条过期事项。
   const rows = selectOwnerWorkers(snap, out, { now: NOW });
   const row = rows.find((entry) => entry.run.runId === "run_stale_fail");
-  assert.ok(row !== undefined, "过期未处理的运行仍在 Workers/历史页的默认范围里");
+  assert.ok(row !== undefined, "未收尾的运行仍在 Workers/历史页的默认范围里");
   assert.deepEqual(row.attentionIds, ["failed:run_stale_fail"]);
   // 已了结的旧失败不进 expired（1 小时前有后续成功 → 只进已了结栏）。
   const succeeded = failedRun({ runId: "run_old_but_done", terminalAt: ago(30 * HOUR) });
@@ -2589,9 +2593,9 @@ test("第 242a 批 expired: 未了结的 failed 事项过了 24 小时窗口 →
   const done = derive(snapshot([succeeded, laterOk]));
   assert.deepEqual(done.expired, []);
   assert.deepEqual(outcome(done).resolved, [["failed:run_old_but_done", "later_success", ago(HOUR)]]);
-  // 终态时刻读不到：说不清"过期"，三栏都不列（口径不变）。
+  // 第 270 批：终态时刻读不出、说不清年龄的也进 expired（未收尾；只是不占那两栏）。
   const noTime = derive(snapshot([failedRun({ runId: "run_no_time", terminalAt: null })]));
-  assert.deepEqual(noTime.expired, []);
+  assert.deepEqual(noTime.expired.map((item) => [item.id, item.since]), [["failed:run_no_time", null]]);
   nowhere(noTime, "failed:run_no_time");
 });
 
@@ -2706,4 +2710,47 @@ test("R269-1: subjectConclusions —— 剔除读不出的 / 不严格晚于失�
   assert.equal(consultFailureVerdict({
     failedAtMs, followUps: [], subjectConclusions: [], lineageClosedAt: ago(30 * MINUTE),
   }).resolution, "lineage_closed");
+});
+// =====================================================================
+// 第 270a 批：taskKey 追 retryOf（重派是同一件事）
+// =====================================================================
+
+test("第 270a 批：retryOf 追成同一把 taskKey——看板一行、件数同源；防环、有深度上限", () => {
+  const snap = snapshot([
+    failedRun({ runId: "run_old", startedAt: ago(9 * HOUR), terminalAt: ago(8 * HOUR) }),
+    // wao retry：新谱系（root 是自己），run.started 里记 retryOf。
+    failedRun({ runId: "run_retry", retryOf: "run_old", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+  ]);
+  const keys = ownerTaskKeyByRun(snap);
+  assert.equal(keys.get("run_retry"), keys.get("run_old"), "重派的一轮与旧失败是同一件事");
+  assert.equal(keys.get("run_old"), "run_old");
+  const rows = selectOwnerWorkers(snap, deriveOwnerAttention(snap, { now: NOW }), { now: NOW });
+  assert.deepEqual(rows.map((row) => [row.run.runId, row.taskKey]), [
+    ["run_retry", "run_old"],
+    ["run_old", "run_old"],
+  ], "Workers 行的 taskKey 同一把（页面据此并成一行）");
+
+  // 两轮重派：连续追（run_retry2 → run_retry → run_old）。
+  const chained = snapshot([
+    failedRun({ runId: "run_old" }),
+    failedRun({ runId: "run_retry", retryOf: "run_old" }),
+    failedRun({ runId: "run_retry2", retryOf: "run_retry" }),
+  ]);
+  const chainedKeys = ownerTaskKeyByRun(chained);
+  assert.deepEqual([chainedKeys.get("run_retry2"), chainedKeys.get("run_retry"), chainedKeys.get("run_old")], ["run_old", "run_old", "run_old"]);
+
+  // 成环（A retryOf B、B retryOf A）不挂死：各自都有非空的键（真实数据里 retry 边只能指向更早的运行，
+  // 成环是坏数据，这里只钉"不递归爆栈、键仍成立"）。
+  const cyclic = snapshot([
+    failedRun({ runId: "run_a", retryOf: "run_b" }),
+    failedRun({ runId: "run_b", retryOf: "run_a" }),
+  ]);
+  const cyclicKeys = ownerTaskKeyByRun(cyclic);
+  for (const value of cyclicKeys.values()) assert.ok(typeof value === "string" && value.length > 0, "环上也有非空键，不挂死");
+
+  // 深度上限：足够长的重派链也会停下来（不抛、键非空）。
+  const chain = [];
+  for (let i = 0; i < 8; i += 1) chain.push(failedRun({ runId: `run_d${i}`, retryOf: i === 0 ? null : `run_d${i - 1}` }));
+  const deepKeys = ownerTaskKeyByRun(snapshot(chain));
+  for (const value of deepKeys.values()) assert.ok(typeof value === "string" && value.length > 0, "每个运行都有非空键");
 });

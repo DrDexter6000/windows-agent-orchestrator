@@ -345,7 +345,7 @@ test("ROUTE (140c): /api/overview, /api/workers, /api/attention → 200; loading
   assert.deepEqual(jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth })),
     { status: "ready", generatedAt, truncated: false, workers: [] });
   assert.deepEqual(jsonOf(await drive(s.handler, { url: "/api/attention", headers: auth })),
-    { status: "ready", generatedAt, decide: [], anomalies: [], resolved: [], expired: [] });
+    { status: "ready", generatedAt, decide: [], anomalies: [], resolved: [], expired: [], openFailures: [] });
 });
 
 // =====================================================================
@@ -457,6 +457,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   const sources = [...src.matchAll(/^import\s+(?:[\s\S]*?)\s+from\s+"([^"]+)";$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(sources, [
     "./application/dashboardLink.js", // 241: the long-term link key (the only bearer source)
+    "./application/openFailures.js", // 270: the one unresolved-failure list (overview counts + History filter)
     "./application/ownerArtifact.js", // 141a: Git object reads (numstat, image bytes) for /api/worker + /api/artifact
     "./application/ownerAttention.js", // 140c: the attention derivation
     "./application/ownerReadModel.js", // 140c: the Owner read model

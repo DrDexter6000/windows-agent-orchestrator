@@ -1682,10 +1682,21 @@ button.seat:hover { background: var(--accent-soft); }
 /* A project: a gold band (number, name, how many are moving, the fold arrow), then its tracks — or, folded, one
    line with each square still in its own station's column. */
 .pz-proj { background: var(--surf); border: 1.5px solid var(--line2); }
-.pz-ph { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 12px; background: var(--accent); color: var(--on-accent); text-align: left; }
+.pz-ph { display: flex; align-items: stretch; width: 100%; min-height: 34px; background: var(--accent); color: var(--on-accent); }
+.pz-ph-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 0 12px; text-align: left; }
 .pz-ph .no { font: 700 11px/16px var(--font); letter-spacing: 0.1em; }
 .pz-ph b { flex: 1; min-width: 0; font: 700 14.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pz-ph .cnt { font: 600 12px/16px var(--font); white-space: nowrap; }
+/* 270: the band's second clickable element (a sibling of the fold button, never nested in it). It keeps its
+   words on one line while the project name gives way first; 0 is not drawn at all (the view skips it). */
+.pz-unres { flex: none; display: inline-flex; align-items: center; padding: 0 12px 0 8px; font: 700 12px/16px var(--font); white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
+.pz-unres:hover { text-decoration-thickness: 2px; }
+/* 270a: a project with nothing moving but unresolved failures — ONE ordinary row (no gold band, no squares,
+   no fold arrow, no "0 in motion"); the whole row is the link to that project's History filter. */
+.pz-rest-proj { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 34px; padding: 0 12px; background: var(--surf); border: 1.5px solid var(--line2); color: var(--fg); font: 600 13px/18px var(--font); text-align: left; }
+.pz-rest-proj b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-rest-proj .unres { flex: none; color: var(--accent); font-weight: 700; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
+.pz-rest-proj:hover { border-color: var(--accent-line); background: var(--accent-soft); }
 .pz-dens { display: none; grid-template-columns: repeat(5, 1fr); }
 .pz-proj:not(.open) .pz-dens { display: grid; }
 .pz-dens span { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3px; min-height: 28px; padding: 4px; }

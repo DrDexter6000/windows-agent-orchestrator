@@ -461,7 +461,14 @@ test("W3 search by run number or commit hash: prefix of the hash (any length, an
   const vm = await listOf({ ...workers.emptyView(), q: "zzzz" });
   assert.equal(vm.empty, "filtered");
   assert.equal(vm.matched, 0);
-  assert.equal(vm.total, (await getShop()).workers.workers.length);
+  // 第 270a 批：总数与"shown"同口径，都是**一件事一行**（不是运行数）；总数与筛选无关。
+  const all = await listOf({ ...workers.emptyView() });
+  const bodies = await getShop();
+  assert.ok(all.total < bodies.workers.workers.length, "历史页按行数（一件事一行），不是按运行数");
+  assert.equal(all.total, all.matched, "没有筛选时全都在列表里");
+  assert.equal(vm.total, all.total, "总数不随筛选变");
+  const drawnRows = [...all.running.entries, ...all.finished.entries].length + all.starting.cards.length;
+  assert.equal(all.matched, drawnRows, "matched 数的是画出来的行");
 });
 
 test("W4 default range (the server's selectOwnerWorkers): unfinished, unsettled of any age, finished within 24h — a run outside it still opens, marked", async () => {
@@ -517,7 +524,7 @@ test("W5 (240) the two groups (real rows): every task list is ordered by when th
   assert.equal(cardOf(vm, "run_stop").tone, "idle");
   assert.equal(cardOf(vm, "run_stop").mark, "wk.out.stopped");
   assert.equal(cardOf(vm, "run_fail").tone, "bad", "a failure is the failure colour: only a decide item makes a failed run the attention colour");
-  assert.equal(cardOf(vm, "run_fail").mark, "kind.failed", "the failed anomaly's own word (the same voice on every page)");
+  assert.equal(cardOf(vm, "run_fail").mark, "wk.status.expired", "第 270 批：方形格说仍未收尾（这条失败没人关；openFailures 清单）");
   assert.equal(cardOf(vm, "run_quiet").runningMs, 50 * MIN, "elapsed counts to the publication time");
   assert.equal(cardOf(vm, "run_quiet").progressAgoMs, 40 * MIN);
   assert.equal(cardOf(vm, "run_done").endedAgoMs, 3 * HOUR);
@@ -1085,8 +1092,8 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     physicalLanding: "D:\\outside\\landing.txt", escapedAt: "D:\\outside\\link",
   });
   const failed = panelOf(await bodyOf({ run: finishedRow("run_bad", { state: "failed", failure: { category: "workdir_escape", code: "file_written_physical_outside" } }), events: failB.events }));
-  // The failure inside the 24-hour window has its server item (a failed one): the square speaks its word in the
-  // failure colour (a failed run is red), as the list row of the same run does.
+  // The failure inside the 24-hour window has its server item (a failed one): the panel's square keeps the run's
+  // own word (the panel reads no attention list; the lists say "still unresolved", batch 270).
   assert.deepEqual([failed.status.mark, failed.status.tone], ["kind.failed", "bad"]);
   assert.equal(failed.health.failure.category, "workdir_escape");
   assert.deepEqual(failed.health.failure.isolation, {
@@ -1663,7 +1670,7 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   assert.deepEqual(await menuWords("lane"), ["All lanes", "Astra", "Deepseek-flash", "Glm-pro", "Kimi", "Opus", "Sol"]);
   assert.ok(byClass(bare, "wk-ddt").every((n) => n.textContent !== "AI"), "no 'AI' field label: the lane filter is 'Lane'");
   assert.deepEqual(await menuWords("project"), ["All projects", "docs-site", "shop-api"]);
-  assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Expired, never handled"]);
+  assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Unresolved"]);
   assert.equal((await menuWords("type")).length, model.TASK_TYPES.length + 1, "All + every type");
   // Clicking writes the filter; All … clears it.
   const actions = recorder();
@@ -3425,7 +3432,7 @@ test("F11 (143b fix 2) a failed run older than the 24h attention window still co
     failure: { category: "provider_error", code: "backend_error" },
   });
   const bodies = await chain(snapshotOf({ runs: [oldFail] }));
-  // 第 242a 批：过了 24 小时窗口的未了结失败进 expired（历史页"过期未处理"），
+  // 第 242a / 270 批：过了 24 小时窗口的未了结失败进 expired（未收尾），
   // 它带着自己的终态事件证据——历史页的 Copy ref 仍能指到那个事件号。
   assert.deepEqual(bodies.attention.expired.map((item) => item.id), ["failed:run_old_fail"], "fixture: the failure is expired, not in the 24-hour wait");
   const vm = workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), run: "run_old_fail" } });

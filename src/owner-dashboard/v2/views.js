@@ -1073,22 +1073,53 @@ function panoTaskNode(task, lang, ui, actions) {
   );
 }
 
-/** One project: its gold band (number, name, how many are moving, the fold arrow), a density line when folded, the tasks. Folded unless the Owner opened it (batch 240). */
+/**
+ * One project: its gold band (number, name, how many are moving, the fold arrow), and — batch 270 — a second
+ * clickable element on the same band saying how many failures of this project are unresolved (0: not drawn),
+ * which opens History on this project's unresolved filter. The fold button and that link are SIBLINGS (a button
+ * inside a button is invalid); the number is the server's, never computed here. Behind the band: a density line
+ * when folded, the tracks when open. Folded unless the Owner opened it (batch 240).
+ */
 function panoProjectNode(project, index, lang, ui, actions) {
   const open = ui.pzOpen?.[project.key] === true;
+  const unresolved = Number.isInteger(project.unresolved) && project.unresolved > 0 ? project.unresolved : 0;
   return h(
     "section",
     { class: open ? "pz-proj open" : "pz-proj" },
     h(
-      "button",
-      { type: "button", class: "pz-ph", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
-      h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
-      h("b", { text: project.name }),
-      h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
-      chevron(open),
+      "div",
+      { class: "pz-ph" },
+      h(
+        "button",
+        { type: "button", class: "pz-ph-main", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
+        h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
+        h("b", { text: project.name }),
+        h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
+        chevron(open),
+      ),
+      unresolved === 0 ? null : h(
+        "button",
+        { type: "button", class: "pz-unres", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
+        h("span", { text: tn(lang, "pz.unresolved", unresolved) }),
+      ),
     ),
     h("div", { class: "pz-dens", "aria-hidden": "true" }, STATION_IDS.map((_, at) => h("span", {}, project.tasks.filter((task) => task.station === at + 1).map((task) => h("i", { class: PANO_MODE_CLASS[task.mode] }))))),
     open ? h("div", { class: "pz-rows" }, project.tasks.map((task) => panoTaskNode(task, lang, ui, actions))) : null,
+  );
+}
+
+/**
+ * Batch 270a: a project with ONLY unresolved failures (nothing moving) — ONE ordinary row: its name and how many
+ * failures are unresolved. No gold band, no station squares, no fold arrow, no "0 in motion"; the whole row is the
+ * click, and it opens the same History filter as the band's "N unresolved" button. No number either: numbering
+ * belongs to the projects that have tasks.
+ */
+function panoRestProjectNode(project, lang, actions) {
+  return h(
+    "button",
+    { type: "button", class: "pz-rest-proj", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
+    h("b", { text: project.name }),
+    h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
   );
 }
 
@@ -1111,7 +1142,11 @@ function mapNodes(vm, lang, ui, actions) {
       vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
       // The past-24-hours card left for the top of History (242b round 4): this page is the present only.
       stationHead(vm.stations, lang),
-      vm.projects.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
+      // 第 270a 批：有任务的项目照旧整张卡（编号按这些项目数）；只有未收尾失败的项目排在它们之后，
+      // 每个一行普通底色（没有空格子、没有箭头、没有"0 件在动"）。
+      vm.projects.map((project, index) => (project.tasks.length === 0
+        ? panoRestProjectNode(project, lang, actions)
+        : panoProjectNode(project, index, lang, ui, actions))),
       vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
       vm.restCount > 0
         ? h(
