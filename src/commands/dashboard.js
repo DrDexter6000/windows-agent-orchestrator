@@ -61,7 +61,7 @@ import {
  * launcher open — after spawn the child is unref()ed. A pre-spawn failure
  * (ENOENT/EACCES/invalid argv) rejects so the advisory print-URL path runs.
  *
- * @param {string} url — the printed start-code dashboard URL
+ * @param {string} url — the printed dashboard URL
  * @param {{spawnFn?: Function}} [opts] — spawn injection seam (tests)
  * @returns {Promise<void>} resolves on spawn success, rejects on pre-spawn failure
  */

@@ -342,7 +342,7 @@ function worldAt(now) {
   };
 }
 
-/** Boot the real page (app.js) in a fake browser whose every fetch is answered by the real server; the stored token logs it in. */
+/** Boot the real page (app.js) in a fake browser whose every fetch is answered by the real server. */
 async function openPage(t, { hash, lang = "zh", shell = false }) {
   const now = Date.now();
   const { snapshot, events } = worldAt(now);
@@ -454,7 +454,7 @@ for (const [runId, want] of [
   });
 }
 
-test("boot (real): opened with no page in the fragment (what the launcher's URL leaves after the start code) it lands on Now, and both scroll columns float a thin thumb", async (t) => {
+test("boot (real): opened with no page in the fragment (the launcher's URL) it lands on Now, and both scroll columns float a thin thumb", async (t) => {
   trackPageTimers(t);
   const { browser } = await openPage(t, { hash: "", shell: true });
   const { main, listcol, sidebar } = browser.elements;

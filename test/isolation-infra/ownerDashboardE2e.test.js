@@ -275,7 +275,7 @@ test("E2E-6 restart 换新的 pid 与 nonce", async (t) => {
 });
 
 test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝启动；status 照常；记录仍是旧协议时直接 restart 能迁过来", async () => {
-  // 起一个真实例，把它的记录协议字段改成 1（pid/创建时间/端口/nonce 都是真的——活的）。
+  // 起一个真实例，把它的记录协议字段改成旧的 2（pid/创建时间/端口/nonce 都是真的——活的）。
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0, "instance up");
   const live = readInstance(STATE_DIR);

@@ -1762,7 +1762,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273)
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273)
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {

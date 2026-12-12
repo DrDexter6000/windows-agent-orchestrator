@@ -130,6 +130,12 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
     "/api/worker/stream?runId=run_1",
   ];
+  // Bad parameters and odd spellings that collapse onto a data path meet the guard first as well.
+  const collapsed = ["/x/../api/overview", "//x/api/overview", "/api\\overview", "http://attacker.example/api/overview"];
+  for (const url of [...collapsed, "/api/overview?bad=1", "/api/worker/stream?bad=1"]) {
+    assert.equal((await drive(s.handler, { url, headers: { "sec-fetch-site": "cross-site" } })).status, 401, url);
+    assert.equal((await drive(s.handler, { url, headers: { host: "attacker.example:18090" } })).status, 401, url);
+  }
   for (const url of [...dataRoutes, "/api/any-later-route"]) {
     for (const site of ["cross-site", "same-site", "none"]) {
       const r = await drive(s.handler, { url, headers: { "sec-fetch-site": site } });
