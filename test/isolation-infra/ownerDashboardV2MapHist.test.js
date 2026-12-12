@@ -856,7 +856,7 @@ test("P1 (242b round 4) the card is the History page's own top: under the page t
   assert.match(byTag(label, "small")[0].textContent, /^as of \d\d:\d\d$/, "the clock beside the title");
   assert.equal(label.children[0].textContent.trim(), "Past 24h", "the title's own words");
   assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"]);
-  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Plans done", "Reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Work done", "Work reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
   assert.deepEqual(cells.slice(1).map((cell) => cell.className), ["", "", "", "", "day-err-cell"], "the errors' cell is marked only for the narrow row (no failure class)");
   // CSS: content width and left (wide); the title is the gold TEXT; no gold band, no five-column grid, no failure colour.
   assert.match(cssRule(".day-chips"), /display:\s*inline-flex/);
@@ -1240,7 +1240,7 @@ test("P8 (242b round 6) from 860px of container the wide drawing is back: the fi
       assert.ok(cardRect.width < list.getBoundingClientRect().width, `${lang} ${width}px: content-wide, narrower than the list (${cardRect.width} vs ${list.getBoundingClientRect().width})`);
       // The wide row is the title's cell and the five counts, the errors the last of them; nothing is stacked.
       assert.deepEqual(card.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent),
-        lang === "zh" ? ["派发", "方案会审", "方案执行", "交付会审", "出错"] : ["Dispatched", "Plan reviews", "Plans done", "Reviews", "Errors"]);
+        lang === "zh" ? ["派发", "方案会审", "方案执行", "交付会审", "出错"] : ["Dispatched", "Plan reviews", "Work done", "Work reviews", "Errors"]);
       assert.equal(card.children.at(-1).className, "day-err-cell", "the errors stays the last of the five");
       assert.match(cssRule(".day-chips"), /display:\s*inline-flex/, "a row of chips, not the narrow grid");
       assert.doesNotMatch(cssRule(".day-chips > div:not(.lbl)"), /flex-direction:\s*column/, "the counts are not stacked in the wide drawing");
@@ -1623,7 +1623,7 @@ test("S5 a live review group: the square's colour, its aria words and the words 
   };
   for (const [stage, snapshot] of Object.entries(states)) {
     const bodies = await chain(snapshot);
-    for (const [lang, failedWords, failedItemWords] of [["en", "1 failed", "Unresolved"], ["zh", "1 位审查人没完成", "未收尾"]]) {
+    for (const [lang, failedWords, failedItemWords] of [["en", "1 reviewer didn't finish", "Unresolved"], ["zh", "1 位审查人没完成", "未收尾"]]) {
       const lists = await listLooks(bodies, "run_gb", lang);
       for (const [page, looks] of Object.entries(lists)) assert.equal(looks.tone, "sym-bad", `${stage} ${lang}: ${page}: the failure colour`);
       if (stage === "live") {
@@ -1712,9 +1712,9 @@ test("S9 a review group filtered down to one seat keeps the whole group's square
   };
   const whole = rowOf(workers.emptyView());
   const kimi = rowOf({ ...workers.emptyView(), lane: "kimi" });
-  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 failed"]);
+  assert.deepEqual([whole.tone, whole.aria], ["sym-bad", "1 reviewer didn't finish"]);
   assert.deepEqual([kimi.tone, kimi.aria], [whole.tone, whole.aria], "the lane filter hides a seat, not the group's failure");
-  assert.match(kimi.words, /0\/2 answered · 1 failed/, "and its words count the whole group");
+  assert.match(kimi.words, /0\/2 answered · 1 reviewer didn't finish/, "and its words count the whole group");
 });
 
 test("A-quota every decide kind has its own human sentence (never the raw key), and the quota kind does not say 'done working'", () => {

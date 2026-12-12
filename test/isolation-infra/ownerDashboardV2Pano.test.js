@@ -870,7 +870,7 @@ test("C4 a review that ended without answers: its waiting row counts the seats t
   assert.ok(row, "the failed review is a waiting row");
   assert.equal(byClass(row, "stt")[0].textContent, "Failed");
   assert.equal(byClass(row, "seat").length, 0, "no chips on the row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 answered · 2 unfinished/, "the ended seats with no verdict are counted, not drawn");
+  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 answered · 2 reviewers didn't finish/, "the ended seats with no verdict are counted, not drawn");
   const zh = await drawNow("zh", UI(), vm);
   const zhRow = byClass(zh.root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
   assert.match(byClass(zhRow, "row-sub")[0].textContent, /1\/3 人已答 · 2 位审查人没完成/);

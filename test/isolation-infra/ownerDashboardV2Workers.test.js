@@ -328,7 +328,7 @@ test("W2b (255) the delivery relation and the queued verification read the same 
   const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
   const expected = new Map([
     ["run_sup", { voice: ["wk.out.completed", "wk.delivery.superseded"], zh: "完成 · 已被后续轮取代", en: "Done · superseded by a later round" }],
-    ["run_unsure", { voice: ["wk.out.completed", "wk.delivery.relationUnknown"], zh: "完成 · 交付关系看不清", en: "Done · delivery unclear" }],
+    ["run_unsure", { voice: ["wk.out.completed", "wk.delivery.relationUnknown"], zh: "完成 · 交付关系看不清", en: "Done · delivery relation unclear" }],
     ["run_queue", { voice: ["wk.out.completed", "wk.delivery.verifyQueued"], zh: "完成 · 验证排队中", en: "Done · verification queued" }],
   ]);
   for (const [runId, want] of expected) {
@@ -1750,7 +1750,7 @@ test("V5 the search box is built once and never rebuilt under the typist: it kee
   const actions = recorder();
   renderWorkersPage(root, vm, "en", actions);
   const input = byTag(root, "input")[0];
-  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, lane or commit", "Search title, lane or commit", "64"]);
+  assert.deepEqual([input.getAttribute("type"), input.getAttribute("placeholder"), input.getAttribute("aria-label"), input.getAttribute("maxlength")], ["search", "Search title, lane, run or commit", "Search title, lane, run or commit", "64"]);
   assert.equal(input.value, "aaaa", "built with the search of the fragment");
   input.fire("input", { target: { value: "aaaab" } });
   assert.deepEqual(actions.calls.pop(), ["setQuery", "aaaab"], "each keystroke goes to the state");

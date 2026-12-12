@@ -1032,7 +1032,7 @@ export function runStatusOf({
   let ago = false;
   if (ended && decideAttached) {
     // 255 fix round: the Lead's-turn word and colour stay; the delivery's own fact stays in the same
-    // sentence next to it ("waiting for the Lead · delivery unclear"). 255r2 adds the
+    // sentence next to it ("waiting for the Lead · delivery relation unclear"). 255r2 adds the
     // awaiting-a-result fact (no queue evidence).
     const factKey = supersededFact ? "wk.delivery.superseded"
       : relationFact ? "wk.delivery.relationUnknown"
