@@ -19,10 +19,20 @@ already have. Your agent stays in charge; WAO dispatches, keeps the records, and
 > **Start here:** point your agent at this repo and say *"install WAO by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
 
-Windows-native, no Docker or WSL · two production dependencies · WAO builds WAO: every
-release was dispatched, reviewed and tested through itself
+Windows-native, no Docker or WSL · two production dependencies
 
 ## Why WAO
+
+### AaaU: Agent as a User
+
+SaaS is built for people. WAO is built for your Lead agent, so we gave an agent the Chief
+Experience Officer's chair. It builds WAO with WAO: when something gets in its way, it files
+a complaint, dispatches workers through WAO to fix it, and goes back to work with the better
+tool.
+
+Six months in, its toolset is down from 23 to 17, and rules it had to memorize are now
+defaults, or errors that say what to do. Your agent starts where ours left off. People still
+set the direction and decide what ships.
 
 ### Every model in its own harness
 
@@ -84,21 +94,13 @@ WAO began when an upgrade broke the orchestrator its author relied on, a tool th
 its state machine in prompts. Research started in mid-June 2026 and the first public
 commit landed on 2026-06-29.
 
-```mermaid
-timeline
-  2026-06 : research starts : first public commit (06-29)
-  2026-08 : v0.1.0
-  2026-10 : 7 releases, v0.2.0 → v0.7.0
-  2026-11 : 8 releases, v0.8.0 → v0.13.0
-  2026-12 : 5 releases so far, v0.14.0 → v0.16.0
-```
+As of 2026-12-13:
 
-Since then (as of v0.16.0):
-
-- about 250 development batches, each one a task brief, a worker delivery, a cross-family
-  review, a full test run on Windows and a Lead decision, all dispatched through WAO itself
-- 400+ test files; the full suite runs on Windows before code lands
-- more than 430 technical-debt items logged along the way: about 330 closed, about 100 still open
+- about 280 development batches, all down the same path: task brief, delivery, cross-family
+  review, full test run, Lead decision
+- 1,850+ commits and 430 test files; the full suite runs on Windows before code lands
+- about 460 technical-debt items logged along the way; just over 40 remain, 13 of them deliberate
+  design limits
 
 ## What's new in v0.16.0 (2026-12-10)
 
@@ -110,8 +112,8 @@ Since then (as of v0.16.0):
 ## Quick start
 
 Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install WAO,
-§4b install the skill into your agent, §4c enable one lane, §4d validate, §4e connect your
-MCP host, §4f run a first read-only canary.
+§4b install the skill into your agent, §4c answer four questions and enable a lane, §4d
+validate, §4e connect your MCP host, §4f run a first read-only canary.
 
 ## Documentation map
 
