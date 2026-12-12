@@ -3039,6 +3039,79 @@ test("第 238 批：lineageClosedAt —— 根转录里的 run.lineage_closed �
   }
 });
 
+test("第 269 批：坏转录不下「谱系已关闭」的结论——根声明冲突时 lineageClosedAt 为 null（自己带关线事件也一样；成员不从冲突根取）", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const closedAt = T0 + 6000;
+    // 自己的转录根声明冲突，又带一条绑定自己的 run.lineage_closed。
+    const conflicted = builder("run_conflicted");
+    conflicted.clock(T0).add("run.background_submitted", { continuation: true, parentRunId: "run_root_one", rootRunId: "run_root_one" });
+    conflicted.clock(T0 + 1000).add("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: "run_root_two" });
+    working(conflicted, { at: T0 + 3000 });
+    terminal(conflicted, { at: T0 + 5000, state: "failed" });
+    conflicted.clock(closedAt).add("run.lineage_closed", { rootRunId: "run_conflicted", reason: "dead end", reasonSha256: "b".repeat(64) });
+    // 一个根声明冲突的运行，自己带着关线事件；另一个成员声明它是自己的根。
+    const conflictRoot = builder("run_conflict_root");
+    conflictRoot.clock(T0).add("run.background_submitted", { continuation: true, parentRunId: "run_root_three", rootRunId: "run_root_three" });
+    conflictRoot.clock(T0 + 1000).add("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: "run_root_four" });
+    working(conflictRoot, { at: T0 + 3000 });
+    terminal(conflictRoot, { at: T0 + 5000, state: "failed" });
+    conflictRoot.clock(closedAt).add("run.lineage_closed", { rootRunId: "run_conflict_root", reason: "dead end", reasonSha256: "b".repeat(64) });
+    const member = builder("run_member");
+    head(member, { at: T0, parentRunId: "run_conflict_root" });
+    working(member, { at: T0 + 3000 });
+    terminal(member, { at: T0 + 5000, state: "failed" });
+    s.write(s.bucket(ALPHA.slug), "run_conflicted", conflicted.events);
+    s.write(s.bucket(ALPHA.slug), "run_conflict_root", conflictRoot.events);
+    s.write(s.bucket(ALPHA.slug), "run_member", member.events);
+    const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    assert.equal(runOf(snap, "run_conflicted").lineageRootConflict, true, "夹具前提：声明根互相矛盾");
+    assert.equal(runOf(snap, "run_conflicted").lineageClosedAt, null, "冲突的转录不下关线结论（看板据此不了结）");
+    assert.equal(runOf(snap, "run_conflict_root").lineageRootConflict, true);
+    assert.equal(runOf(snap, "run_member").lineageRootRunId, "run_conflict_root", "夹具前提：成员声明的根");
+    assert.equal(runOf(snap, "run_member").lineageClosedAt, null, "成员不从声明冲突的根取关线时间");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("第 269 批：重复 rejected 的坏转录没有裁决投影（acceptance 为 null，看板不会当成已裁决）", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const runId = "run_dup_rejected";
+    const commit = "d".repeat(40);
+    const ref = {
+      schemaVersion: 1, kind: "git_commit", runId,
+      baseCommit: "b".repeat(40), deliveryCommit: commit, branch: `wao/${runId}`,
+      worktreePath: join(ALPHA.key, ".wao-worktrees", runId), allowedPaths: ["keep.txt"], changedFiles: ["keep.txt"],
+      verification: { status: "passed", commands: [], verifiedCommit: commit, results: [] },
+      acceptance: { status: "pending", reviewerType: "lead_agent" },
+      integration: { status: "pending", targetCommit: null },
+    };
+    const rejectedRef = { ...ref, acceptance: { status: "rejected", reviewerType: "lead_agent" } };
+    const b = builder(runId);
+    head(b, { at: T0, deliveryRequested: true, cwd: ALPHA.key, project: projectFact(ALPHA) });
+    working(b, { at: T0 + 3000 });
+    b.clock(T0 + 4000).add("run.delivery_created", { delivery: ref });
+    b.clock(T0 + 4500).add("run.delivery_verification_passed", { deliveryCommit: commit, delivery: ref });
+    b.clock(T0 + 4600).add("run.delivery_rejected", { deliveryCommit: commit, delivery: rejectedRef, reason: "no" });
+    b.clock(T0 + 4700).add("run.delivery_rejected", { deliveryCommit: commit, delivery: rejectedRef, reason: "no again" });
+    terminal(b, { at: T0 + 5000 });
+    s.write(s.bucket(ALPHA.slug), runId, b.events);
+    const model = createOwnerReadModel({ runDir: s.runDir, nowFn: () => NOW });
+    await model.refresh();
+    const row = runOf(model.snapshot({ now: NOW }), runId);
+    assert.equal(row.delivery.acceptance.status, null, "malformed 的交付事实没有裁决投影（看板据此不了结）");
+    assert.equal(row.supersededByRunId, null);
+  } finally {
+    s.cleanup();
+  }
+});
+
 test("第 238b 批：祖先判定只问会形成主控事项的交付（分支还在、未裁决）——200 个分支已被回收的旧运行，一次 merge-base 都不问", async () => {
   const s = makeStore();
   const repo = mkdtempSync(join(tmpdir(), "wao-owner-rm-scope-"));

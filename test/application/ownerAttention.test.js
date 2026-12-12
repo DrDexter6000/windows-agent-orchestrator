@@ -1277,6 +1277,12 @@ test("闭集: 每种事项、每种状态、每种解除都出现，且字段取
     // 第 242a 批：会审失败席位被跟进的一轮成功作答 → redispatched（已重发）。
     failedRun({ runId: "run_redispatch_fail", terminalAt: ago(3 * HOUR) }),
     run({ runId: "run_redispatch_ok", terminalAt: ago(2 * HOUR), startedAt: ago(4 * HOUR) }),
+    // 第 269 批：交付审查会审的席位失败后，被审运行被收下 → subject_settled（被审交付已了结）。
+    failedRun({ runId: "run_subject_fail", terminalAt: ago(3 * HOUR) }),
+    run({
+      runId: "run_subject_rev", terminalAt: ago(5 * HOUR),
+      delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(HOUR) } }),
+    }),
   ], [
     {
       consultId: "consult_redispatch_old", projectSlug: "alpha", createdAt: ago(4 * HOUR), reviewedRunId: null, q1Declared: false,
@@ -1286,6 +1292,10 @@ test("闭集: 每种事项、每种状态、每种解除都出现，且字段取
       consultId: "consult_redispatch_new", projectSlug: "alpha", createdAt: ago(2 * HOUR), follows: "consult_redispatch_old",
       reviewedRunId: null, q1Declared: false,
       seats: [{ agentId: "seat", runId: "run_redispatch_ok", runState: "completed", q1: "PASS", replied: true }],
+    },
+    {
+      consultId: "consult_subject_settled", projectSlug: "alpha", createdAt: ago(4 * HOUR), reviewedRunId: "run_subject_rev", q1Declared: false,
+      seats: [{ agentId: "seat", runId: "run_subject_fail", runState: "failed", q1: null, replied: false }],
     },
   ]));
   // followUp 的三个值都要真的出现：rich 里有后续（exists）、mixedSnapshot 读得全且没有后续（none）、blind 里有读不出的运行（unknown）。
@@ -2398,6 +2408,163 @@ test("第 242a 批 redispatched: 跟进的一轮（follows 链）有同名席位
   assert.deepEqual(item.evidence.at(-1), { runId: "run_seat_retry_ok", at: ago(2 * HOUR), seq: null });
 });
 
+// =====================================================================
+// 第 269 批：交付审查席位失败后，被审的那次交付已经有了结论（subject_settled）
+// =====================================================================
+
+test("第 269 批 subject_settled: 交付审查会审的席位失败后，被审运行被收下 / 被取代 / 谱系已关闭 → 失败事项跟着了结（被审交付已了结）", () => {
+  // 席位在 ago(3h) 失败；它是"交付审查会审"consult_review 的一席，被审运行是 run_subject。
+  const seatFail = failedRun({ runId: "run_seat_fail", terminalAt: ago(3 * HOUR) });
+  const reviewConsult = (overrides = {}) => ({
+    consultId: "consult_review", projectSlug: "alpha", createdAt: ago(4 * HOUR), reviewedRunId: "run_subject", q1Declared: false,
+    seats: [{ agentId: "seat", runId: "run_seat_fail", runState: "failed", q1: null, replied: false }],
+    ...overrides,
+  });
+  const seatEvidence = { runId: "run_seat_fail", at: ago(3 * HOUR), seq: null };
+
+  // 1) 之后被审运行被收下（accepted）：了结，resolvedAt 是裁决时间，证据指被审运行。
+  const acceptedSubject = run({
+    runId: "run_subject", terminalAt: ago(5 * HOUR),
+    delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(HOUR) } }),
+  });
+  const accepted = derive(snapshot([seatFail, acceptedSubject], [reviewConsult()]));
+  assert.deepEqual(outcome(accepted).anomalies, []);
+  assert.deepEqual(outcome(accepted).resolved, [["failed:run_seat_fail", "subject_settled", ago(HOUR)]]);
+  assert.ok(OWNER_ATTENTION_RESOLUTIONS.includes("subject_settled"), "闭集含 subject_settled");
+  assert.deepEqual(byId(accepted.resolved, "failed:run_seat_fail").evidence, [
+    seatEvidence,
+    { runId: "run_subject", at: ago(HOUR), seq: null },
+  ]);
+
+  // 2) 之后被审运行被收下的后代取代（supersededByRunId）：取取代者的裁决时间。
+  const supersededSubject = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR), supersededByRunId: "run_subject_next",
+    delivery: delivered({ settledAt: ago(HOUR), acceptance: { status: "pending", decidedAt: null } }),
+  });
+  const successor = run({
+    runId: "run_subject_next", lineageRootRunId: "run_subject", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR),
+    delivery: delivered({ settledAt: ago(50 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(30 * MINUTE) } }),
+  });
+  const superseded = derive(snapshot([seatFail, supersededSubject, successor], [reviewConsult()]));
+  assert.deepEqual(outcome(superseded).resolved, [["failed:run_seat_fail", "subject_settled", ago(30 * MINUTE)]]);
+  assert.deepEqual(byId(superseded.resolved, "failed:run_seat_fail").evidence.at(-1),
+    { runId: "run_subject_next", at: ago(30 * MINUTE), seq: null });
+
+  // 3) 被审运行所在谱系已关闭（第三条）：取那条事件的时间，证据沿用根 runId。
+  //    同时给失败席位自己的谱系一个更晚的关闭事件：判定顺序里 subject_settled 在 lineage_closed 之前。
+  const closedSeat = failedRun({ runId: "run_seat_fail", terminalAt: ago(3 * HOUR), lineageClosedAt: ago(HOUR) });
+  const closedSubject = run({
+    runId: "run_subject", lineageRootRunId: "run_subject_root", lineageClosedAt: ago(2 * HOUR), terminalAt: ago(5 * HOUR),
+    delivery: delivered({ settledAt: ago(50 * MINUTE) }),
+  });
+  const closed = derive(snapshot([closedSeat, closedSubject], [reviewConsult()]));
+  assert.deepEqual(outcome(closed).resolved, [["failed:run_seat_fail", "subject_settled", ago(2 * HOUR)]]);
+  assert.deepEqual(byId(closed.resolved, "failed:run_seat_fail").evidence.at(-1),
+    { runId: "run_subject_root", at: ago(2 * HOUR), seq: null });
+
+  // 裁决 / 取代早于席位失败：交付收下之后才开的这场审查，席位失败是真事 → 不了结（仍 open）。
+  const earlyAccepted = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR),
+    delivery: delivered({ settledAt: ago(5 * HOUR + 30 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(5 * HOUR) } }),
+  });
+  const early = derive(snapshot([seatFail, earlyAccepted], [reviewConsult()]));
+  assert.deepEqual(outcome(early).anomalies, [["failed:run_seat_fail", "open"]]);
+  assert.deepEqual(outcome(early).resolved, []);
+  const earlySuperseded = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR), supersededByRunId: "run_subject_next",
+    delivery: delivered({ settledAt: ago(5 * HOUR), acceptance: { status: "pending", decidedAt: null } }),
+  });
+  const earlySuccessor = run({
+    runId: "run_subject_next", lineageRootRunId: "run_subject", terminalAt: ago(4 * HOUR),
+    delivery: delivered({ settledAt: ago(4 * HOUR + 30 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(4 * HOUR) } }),
+  });
+  const earlySupersession = derive(snapshot([seatFail, earlySuperseded, earlySuccessor], [reviewConsult()]));
+  assert.deepEqual(outcome(earlySupersession).anomalies, [["failed:run_seat_fail", "open"]]);
+  assert.deepEqual(outcome(earlySupersession).resolved, []);
+
+  // 方案会审（没有 reviewedRunId）的失败席位：即使这次交付在失败之后被收下，也不了结。
+  const planConsult = reviewConsult({ consultId: "consult_plan", reviewedRunId: null });
+  const plan = derive(snapshot([seatFail, acceptedSubject], [planConsult]));
+  assert.deepEqual(outcome(plan).anomalies, [["failed:run_seat_fail", "open"]]);
+  assert.deepEqual(outcome(plan).resolved, []);
+
+  // 说不清的几种：被审运行不在快照里 / 被审运行读不出 / 裁决时刻读不出 / 取代者不在快照里
+  // → 都按未了结处理，照旧列出（不冒充已了结）。
+  const unreadableSubject = derive(snapshot([seatFail, unreadable({ runId: "run_subject" })], [reviewConsult()]));
+  assert.deepEqual(outcome(unreadableSubject).anomalies, [["failed:run_seat_fail", "open"]]);
+  const absentSubject = derive(snapshot([seatFail], [reviewConsult()]));
+  assert.deepEqual(outcome(absentSubject).anomalies, [["failed:run_seat_fail", "open"]]);
+  const noDecidedAt = run({
+    runId: "run_subject", terminalAt: ago(5 * HOUR),
+    delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: "accepted", decidedAt: null } }),
+  });
+  const withoutMoment = derive(snapshot([seatFail, noDecidedAt], [reviewConsult()]));
+  assert.deepEqual(outcome(withoutMoment).anomalies, [["failed:run_seat_fail", "open"]]);
+  const successorOutside = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR), supersededByRunId: "run_subject_next",
+    delivery: delivered({ settledAt: ago(HOUR), acceptance: { status: "pending", decidedAt: null } }),
+  });
+  const noSuccessorRow = derive(snapshot([seatFail, successorOutside], [reviewConsult()]));
+  assert.deepEqual(outcome(noSuccessorRow).anomalies, [["failed:run_seat_fail", "open"]]);
+  assert.deepEqual(outcome(noSuccessorRow).resolved, []);
+
+  // 早的候选不遮住晚的候选：裁决早于失败（收下之后才开的审查）、关线晚于失败 → 按关线了结。
+  const earlyThenClosed = run({
+    runId: "run_subject", terminalAt: ago(9 * HOUR), lineageRootRunId: "run_subject_root", lineageClosedAt: ago(2 * HOUR),
+    delivery: delivered({ settledAt: ago(9 * HOUR + 30 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(8 * HOUR) } }),
+  });
+  const closedAfterEarly = derive(snapshot([seatFail, earlyThenClosed], [reviewConsult()]));
+  assert.deepEqual(outcome(closedAfterEarly).resolved, [["failed:run_seat_fail", "subject_settled", ago(2 * HOUR)]]);
+  assert.deepEqual(byId(closedAfterEarly.resolved, "failed:run_seat_fail").evidence.at(-1),
+    { runId: "run_subject_root", at: ago(2 * HOUR), seq: null });
+
+  // 一条来源的时刻读不出，不连累另一条：裁决时刻坏掉、关线晚于失败 → 按关线了结。
+  const badDecisionGoodClose = run({
+    runId: "run_subject", terminalAt: ago(9 * HOUR), lineageRootRunId: "run_subject_root", lineageClosedAt: ago(2 * HOUR),
+    delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: "accepted", decidedAt: "not-a-time" } }),
+  });
+  const closedDespiteBadDecision = derive(snapshot([seatFail, badDecisionGoodClose], [reviewConsult()]));
+  assert.deepEqual(outcome(closedDespiteBadDecision).resolved, [["failed:run_seat_fail", "subject_settled", ago(2 * HOUR)]]);
+
+  // 坏转录的看板形状：重复 rejected 的交付拿不到 acceptance（status 为 null）；根声明冲突不给关线时间。
+  // 两种都不了结（与 preflight 同口径，另见 ownerReadModel 的投影用例）。
+  const duplicateRejected = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR),
+    delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: null, decidedAt: null, decidedSeq: null } }),
+  });
+  const dupRejected = derive(snapshot([seatFail, duplicateRejected], [reviewConsult()]));
+  assert.deepEqual(outcome(dupRejected).anomalies, [["failed:run_seat_fail", "open"]]);
+  const conflictingRoot = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR), lineageRootConflict: true, lineageRootRunId: null, lineageClosedAt: null,
+    delivery: delivered({ settledAt: ago(90 * MINUTE) }),
+  });
+  const conflict = derive(snapshot([seatFail, conflictingRoot], [reviewConsult()]));
+  assert.deepEqual(outcome(conflict).anomalies, [["failed:run_seat_fail", "open"]]);
+});
+
+test("第 269 批 subject_settled: 同时满足已重发与被审交付已了结 → 按已重发（redispatched）了结", () => {
+  const failed = failedRun({ runId: "run_seat_fail", terminalAt: ago(5 * HOUR) });
+  const acceptedSubject = run({
+    runId: "run_subject", terminalAt: ago(6 * HOUR),
+    delivery: delivered({ settledAt: ago(90 * MINUTE), acceptance: { status: "accepted", decidedAt: ago(HOUR) } }),
+  });
+  const retrySeat = run({ runId: "run_seat_retry_ok", state: "completed", startedAt: ago(4 * HOUR), terminalAt: ago(2 * HOUR) });
+  const oldConsult = {
+    consultId: "consult_old", projectSlug: "alpha", createdAt: ago(6 * HOUR), reviewedRunId: "run_subject", q1Declared: false,
+    seats: [{ agentId: "seat", runId: "run_seat_fail", runState: "failed", q1: null, replied: false }],
+  };
+  const retryConsult = {
+    consultId: "consult_retry", projectSlug: "alpha", createdAt: ago(3 * HOUR), follows: "consult_old",
+    reviewedRunId: "run_subject", q1Declared: false,
+    seats: [{ agentId: "seat", runId: "run_seat_retry_ok", runState: "completed", q1: "PASS", replied: true }],
+  };
+  const out = derive(snapshot([failed, retrySeat, acceptedSubject], [oldConsult, retryConsult]));
+  // 先说话的是"已重发"：证据是跟进的那一轮席位运行（不是被审运行的裁决）。
+  assert.deepEqual(outcome(out).resolved, [["failed:run_seat_fail", "redispatched", ago(2 * HOUR)]]);
+  assert.deepEqual(byId(out.resolved, "failed:run_seat_fail").evidence.at(-1),
+    { runId: "run_seat_retry_ok", at: ago(2 * HOUR), seq: null });
+});
+
 test("第 242a 批 expired: 未了结的 failed 事项过了 24 小时窗口 → 进 expired（历史页标『过期未处理』），不再从看板消失；等主控处理仍只列 24 小时内", () => {
   const stale = failedRun({ runId: "run_stale_fail", terminalAt: ago(25 * HOUR), failure: { category: "provider_capacity", code: "overloaded" } });
   const fresh = failedRun({ runId: "run_fresh_fail", terminalAt: ago(2 * HOUR) });
@@ -2486,4 +2653,57 @@ test("R2-5a（242a）: --follows 链成环时，环上的关系不用来了结�
   // 非环对照：同样的两场去掉回边 → 成功跟进成立。
   const acyclic = derive(snapshot([failed, laterAnswer], [cycleA, cycleB]));
   assert.deepEqual(outcome(acyclic).resolved, [["failed:run_seat_fail", "redispatched", ago(30 * MINUTE)]]);
+});
+
+// =====================================================================
+// 第 269 批续修：subjectConclusions 的候选口径（"晚于失败、取最早"只写在判定里）
+// =====================================================================
+
+test("R269-1: subjectConclusions —— 剔除读不出的 / 不严格晚于失败的，取最早（同刻按 runId 码元序），三种了结按序", () => {
+  const failedAtMs = Date.parse(ago(3 * HOUR));
+  const verdict = (subjectConclusions, over = {}) => consultFailureVerdict({ failedAtMs, followUps: [], subjectConclusions, ...over });
+
+  // 取最早，不是最晚；早候选在场也不遮住晚候选。
+  assert.equal(verdict([{ at: ago(HOUR), runId: "run_late" }, { at: ago(2 * HOUR), runId: "run_early" }]).resolvedAt, ago(2 * HOUR));
+  assert.equal(verdict([{ at: ago(HOUR), runId: "run_late" }, { at: ago(2 * HOUR), runId: "run_early" }]).runId, "run_early");
+  assert.equal(verdict([{ at: ago(5 * HOUR), runId: "run_before" }, { at: ago(2 * HOUR), runId: "run_after" }]).resolvedAt,
+    ago(2 * HOUR), "早于失败的候选不算，但不遮住晚于失败的候选");
+
+  // 同一时刻按 runId 码元序取小。
+  assert.equal(verdict([{ at: ago(2 * HOUR), runId: "run_b" }, { at: ago(2 * HOUR), runId: "run_a" }]).runId, "run_a");
+
+  // 不严格晚于失败（同一时刻 / 更早）→ 不成立。
+  assert.equal(verdict([{ at: ago(3 * HOUR), runId: "run_same" }]), null, "同一时刻不了结");
+  assert.equal(verdict([{ at: ago(4 * HOUR), runId: "run_earlier" }]), null);
+
+  // 时刻读不出的候选被忽略，好候选照旧成立；只剩坏时刻 → 不成立。
+  assert.equal(verdict([{ at: "not-a-time", runId: "run_bad" }, { at: ago(HOUR), runId: "run_ok" }]).runId, "run_ok");
+  assert.equal(verdict([{ at: null, runId: "run_null" }, { at: ago(HOUR), runId: "run_ok" }]).runId, "run_ok");
+  assert.equal(verdict([{ at: null, runId: "run_null" }]), null);
+
+  // failedAtMs 读不出：这一条不成立（谱系关闭那一支不受影响）。
+  assert.equal(consultFailureVerdict({
+    failedAtMs: null, followUps: [], subjectConclusions: [{ at: ago(HOUR), runId: "run_ok" }],
+  }), null);
+  assert.equal(consultFailureVerdict({
+    failedAtMs: null, followUps: [], subjectConclusions: [], lineageClosedAt: ago(HOUR),
+  }).resolution, "lineage_closed");
+
+  // 三种了结按 redispatched → subject_settled → lineage_closed 的先后取第一种。
+  const later = [{ at: ago(HOUR), runId: "run_ok" }];
+  assert.equal(consultFailureVerdict({
+    failedAtMs,
+    followUps: [{ runId: "run_seat", completed: true, answered: true, terminalAtMs: Date.parse(ago(90 * MINUTE)), terminalAt: ago(90 * MINUTE) }],
+    subjectConclusions: later,
+    lineageClosedAt: ago(30 * MINUTE),
+  }).resolution, "redispatched");
+  assert.equal(consultFailureVerdict({
+    failedAtMs, followUps: [], subjectConclusions: later, lineageClosedAt: ago(30 * MINUTE),
+  }).resolution, "subject_settled");
+  assert.equal(consultFailureVerdict({
+    failedAtMs, followUps: [], subjectConclusions: later, lineageClosedAt: null,
+  }).resolvedAt, ago(HOUR));
+  assert.equal(consultFailureVerdict({
+    failedAtMs, followUps: [], subjectConclusions: [], lineageClosedAt: ago(30 * MINUTE),
+  }).resolution, "lineage_closed");
 });

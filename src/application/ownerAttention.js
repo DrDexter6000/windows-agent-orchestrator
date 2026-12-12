@@ -107,6 +107,9 @@
 //     指向它的后续会审，其中同名 agentId 的席位已答复（replied）且其运行 completed、结束在
 //     这次失败之后。按"已经重发过并且答上了"了结（看板显示"已重发"）；第一个成功的后续
 //     取最早完成的那个作证据。还在跑 / 又失败了 / 换了席位的跟进轮都不算。
+//   - subject_settled：交付审查会审（组记录有 reviewedRunId）的席位失败之后，被审的那次
+//     交付已经有了结论——自己的裁决 / 取代者的裁决 / 所在谱系已关闭，最早的那个时刻严格
+//     晚于这次失败就了结。证据给那次裁决 / 取代所属的运行（谱系关闭给根 runId）。方案会审不适用。
 //   - lineage_closed（第 238 批；第 244 批扩到交付类事项）：主控关掉了这条谱系——根转录里有
 //     run.lineage_closed（`wao runs lineage-close`），谱系里各运行的 failed、以及要等裁决的交付类
 //     事项（verification_failed / verification_unavailable、verification_pending、delivery_ambiguous、
@@ -218,6 +221,8 @@ export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze([
   "decided", "superseded", "reverify_passed", "later_success", "lineage_closed",
   // 第 242a 批：会审失败席位被跟进的一轮成功作答（看板原因写"已重发"）。
   "redispatched",
+  // 第 269 批：交付审查会审的失败席位跟着被审交付的结论了结（subject_settled）。
+  "subject_settled",
 ]);
 /** failed 事项的后续：exists 有链到它的后续运行（followUpRuns 带各自当前状态）；none 有证据表明没有；unknown 证据不足。 */
 export const OWNER_ATTENTION_FOLLOW_UPS = Object.freeze(["exists", "none", "unknown"]);
@@ -630,6 +635,46 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       evidence: evidenceOf(verdict.runId, verdict.resolvedAt, verdict.seq),
     };
   };
+  /**
+   * 交付审查会审的失败席位：被审运行"已有结论"的候选时刻——自己被裁决、被取代者的裁决、
+   * 所在谱系已关闭（都在快照里，不读盘）。只列成立的那些；时间比较与取舍在
+   * consultFailureVerdict 里（与 preflight 同一份）。方案会审没有 reviewedRunId → 空清单。
+   */
+  const subjectConclusionsOf = (run) => {
+    const origin = consultOfSeatRun.get(run.runId);
+    if (origin === undefined) return [];
+    const reviewedRunId = text(origin.consult?.reviewedRunId);
+    if (reviewedRunId === null || reviewedRunId.length === 0) return [];
+    const subject = runsById.get(reviewedRunId);
+    if (subject === undefined) return [];
+    const conclusions = [];
+    const acceptance = subject.delivery?.acceptance;
+    if (isDecided(acceptance)) conclusions.push(evidenceOf(subject.runId, acceptance.decidedAt, acceptance.decidedSeq));
+    const supersededBy = text(subject.supersededByRunId);
+    if (supersededBy !== null) {
+      const successorAcceptance = runsById.get(supersededBy)?.delivery?.acceptance;
+      conclusions.push(evidenceOf(supersededBy, successorAcceptance?.decidedAt, successorAcceptance?.decidedSeq));
+    }
+    const lineageClosedAt = text(subject.lineageClosedAt);
+    if (lineageClosedAt !== null) {
+      conclusions.push(evidenceOf(text(subject.lineageRootRunId) ?? subject.runId, lineageClosedAt));
+    }
+    return conclusions;
+  };
+  /** 被审交付已了结（subject_settled）的解除证据；不成立 → null。 */
+  const subjectSettledOf = (run, failedAtMs) => {
+    const verdict = consultFailureVerdict({
+      failedAtMs,
+      followUps: [],
+      subjectConclusions: subjectConclusionsOf(run),
+    });
+    if (verdict === null || verdict.resolution !== "subject_settled") return null;
+    return {
+      resolution: "subject_settled",
+      resolvedAt: verdict.resolvedAt,
+      evidence: evidenceOf(verdict.runId, verdict.resolvedAt, verdict.seq),
+    };
+  };
   // 额度事项落栏：quota_exhausted 值得拿主意（decide）；限流 / 上游过载是异常（anomalies）。
   const capacityListFor = (kind) => (kind === "quota_exhausted" ? decide : anomalies);
   /** quota_exhausted 在异常栏里的镜像件（不进 resolved，不重复列已了结）。 */
@@ -752,14 +797,19 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
         : earliestSuccess(runs, (other) => isLaterFollowUp(other, run, failedAtMs), failedAtMs);
       // 第 242a 批：失败席位被跟进的一轮成功作答 → "已重发"（redispatched）。
       const redispatch = redispatchSuccessOf(run, failedAtMs);
+      // 第 269 批：交付审查会审的席位失败后，被审的那次交付已经有了结论 → 失败跟着了结
+      // （subject_settled）。排在"自己的裁决"之后、"谱系关闭"之前。
+      const subjectSettled = subjectSettledOf(run, failedAtMs);
       const acceptance = delivery?.acceptance ?? null;
       // 第 238 批：主控关掉了这条谱系（根转录里的 run.lineage_closed）→ failed 事项了结，
-      // resolvedAt 取那条事件的时间。已有解除方式（后续成功、裁决）先说话，它排最后。
-      // 续修：关线之后才开始的一轮不了结（见 lineageCloseOf）。
+      // resolvedAt 取那条事件的时间。已有解除方式（后续成功、裁决、被审交付已了结）先说话，
+      // 它排最后。续修：关线之后才开始的一轮不了结（见 lineageCloseOf）。
       const lineageClosed = lineageCloseOf(run, text(run.terminalAt));
       const resolution = success !== null
         ? success
-        : redispatch !== null ? redispatch : isDecided(acceptance) ? decisionOf(run.runId, acceptance) : lineageClosed;
+        : redispatch !== null ? redispatch
+          : isDecided(acceptance) ? decisionOf(run.runId, acceptance)
+            : subjectSettled ?? lineageClosed;
       // 第 242a 批：未了结、又过了 24 小时窗口的 failed 事项不再悄悄消失——进历史页
       // 的"过期未处理"（expired），"等主控处理"一栏照旧只列窗口内的。终态时刻读不出
       // 的既不成立也不当过期的（说不清年龄）。

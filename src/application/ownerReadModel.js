@@ -2378,9 +2378,16 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     const superseded = ok ? typeof derivedForRoot?.superseded.get(run.runId) === "string" : null;
     // 第 238 批：主控关掉这条谱系了吗——本运行自己的关闭事件，或谱系根转录里的那条
     // （成员运行的事件写在根转录里）。根不在索引里、读不出就是 null（不下结论）。
+    // 声明根互相矛盾时不判关闭（与 lineageSupersession 的拒判同一口径）：成员也不从
+    // 声明冲突的根取这条时间。
     const rootId = f?.lineageRoot ?? null;
-    const closedAtMs = f?.lineageClosedAtMs
-      ?? (rootId !== null && rootId !== run.runId ? runIndex.get(rootId)?.facts?.lineageClosedAtMs ?? null : null);
+    const rootFacts = rootId !== null && rootId !== run.runId ? runIndex.get(rootId)?.facts : null;
+    const closedAtMs = f?.lineageConflict === true
+      ? null
+      : f?.lineageClosedAtMs
+        ?? (rootFacts !== null && rootFacts !== undefined && rootFacts.lineageConflict !== true
+          ? rootFacts.lineageClosedAtMs ?? null
+          : null);
     const observedBranches = slug === null ? undefined : branchIndex.get(slug);
     const branches = observedBranches?.branches;
     // 第 238b 批：祖先判定是后台算的，只读**已算完**的那一代；没算完 / 没问过的运行一律 null
