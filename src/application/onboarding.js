@@ -504,13 +504,6 @@ export function buildMcpSnippet({ installRoot }) {
   };
 }
 
-/**
- * Authority note carried with every host example (R5-D). The one-liners are
- * conveniences; this sentence states where the truth lives.
- */
-export const HOST_EXAMPLES_AUTHORITY =
-  "示例命令的 host flag 随 host 版本演进；权威形状 = wao manual host，上方 host-neutral 片段永远是兜底";
-
 function quoteIfSpaced(s) {
   return /\s/.test(s) ? `"${s}"` : s;
 }

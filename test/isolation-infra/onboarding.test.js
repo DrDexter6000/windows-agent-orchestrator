@@ -423,11 +423,10 @@ test("runOnboarding: 车道表不可用 → error（不是空候选成功面）"
 
 // ── 渲染面：人类输出与 --json 同源（验收文案、车道矩阵）──────────────────────
 
-/** 问用户、试跑验收、MCP 接线（通用片段与逐宿主示例）：车道启用后才印，同进同出。 */
-function assertOnlyAfterEnabled(text, expected) {
-  for (const re of [/AGENT_ONBOARDING\.md §4c/, /MCP chain: lead_preflight/, /"mcpServers"/, /One-line registration/]) {
-    assert.equal(re.test(text), expected, String(re));
-  }
+/** 下一步指向只在车道启用后印；接线片段与验收长文人读面一律不印（--json 带全）。 */
+function assertNextSteps(text, expected) {
+  assert.equal(/§4c[\s\S]*mcp bind --host/.test(text), expected, text);
+  for (const re of [/MCP chain:/, /"mcpServers"/, /registration examples/]) assert.ok(!re.test(text), String(re));
 }
 
 test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级块（模板措辞不再出现）", async () => {
@@ -444,7 +443,7 @@ test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级�
     assert.match(text, /车道矩阵与当前环境适配/);
     assert.match(text, /会审就绪（车道表/);
     assert.ok(!/agents\.example\.json/.test(text), "模板措辞不再出现");
-    assertOnlyAfterEnabled(text, false);
+    assertNextSteps(text, false);
 
     const preview = await runOnboarding({
       lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: join(dir, "agents.json"),
@@ -454,7 +453,7 @@ test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级�
     const previewText = renderHuman(preview);
     assert.match(previewText, /Preview only/);
     assert.match(previewText, /会审就绪（车道表/);
-    assertOnlyAfterEnabled(previewText, false);
+    assertNextSteps(previewText, false);
 
     const refused = await runOnboarding({
       lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: join(dir, "agents.json"),
@@ -462,7 +461,7 @@ test("renderHuman: needs-selection 与 selected 分支打印车道矩阵/分级�
     });
     assert.equal(refused.outcome, "refused");
     assert.match(renderHuman(refused), /^Reason: /m, "被拒时仍给原因");
-    assertOnlyAfterEnabled(renderHuman(refused), false);
+    assertNextSteps(renderHuman(refused), false);
     assert.ok(refused.mcpSnippet && refused.acceptance, "--json 不受人读瘦身影响");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -539,6 +538,7 @@ test("160 终审 I2：--host 指引覆盖已知宿主；未知宿主 id 带换�
   });
   const block = renderHostGuideBlock("claude-code", known);
   assert.match(block, /claude/);
+  assert.match(renderHostGuideBlock("codex", known), /codex mcp add wao --/, "用户级注册命令在宿主指引里");
   const evil = renderHostGuideBlock("evil\nhost", known);
   // 块本身用换行分行；要断言的是**id 注入的换行**没有原样出现（不伪造一行）。
   assert.ok(!evil.includes("evil\nhost"), "宿主 id 里的换行被转义/收敛，不伪造输出行");
@@ -588,8 +588,8 @@ test("160 终审 D4：已启用的车道带 --apply → 已启用、未改动（
     assert.equal(second.outcome, "already-enabled", second.reason ?? "");
     const text = renderHuman(second);
     assert.match(text, /已启用，未改动/);
-    assertOnlyAfterEnabled(renderHuman(first), true);
-    assertOnlyAfterEnabled(text, true);
+    assertNextSteps(renderHuman(first), true);
+    assertNextSteps(text, true);
     assert.ok(!/Preview only/.test(text), "不能打印 Preview only");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

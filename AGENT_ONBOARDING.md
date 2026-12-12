@@ -150,7 +150,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 **写配置前，先问用户四件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
-1. 你登录过哪些 agent 工具，有哪些订阅或 key？——对照上表先启用一条，有两家再配第二条。没答就按裸跑 `wao onboarding` 的探测结果选；一条能用的都没有，就帮用户按上表补一个登录或 key。
+1. 你登录过哪些 agent 工具，有哪些订阅或 key？——对照上表先启用一条，有两家再配第二条。没答就按裸跑 `wao onboarding` 的探测结果选**一条**，按量计费的要告诉用户；一条能用的都没有，就帮用户按上表补一个登录或 key。
 2. 哪些额度宽裕，哪些贵或要省着用？——你给对应车道提 `costTier` 数字，用户点头再写。
 3. 派活有什么长期规矩，比如默认谁写代码、谁只做审查、一直不用谁？——按用户原话写 `ownerRules`。
 4. 有没有暂时别用的车道？——按用户原话写 `dispatchHold`。
@@ -172,7 +172,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 ```
 npm run cli -- registry list --registry config/agents.json
 npm run cli -- registry validate --registry config/agents.json
-npm run cli -- wao doctor --cwd <目标项目>
+npm run cli -- wao doctor --cwd <目标项目>   # 用户还没说做哪个项目，就先用 WAO 仓自身
 ```
 
 各命令的作用见 `npm run cli -- --help`（生成副本：`docs/surface/cli.md`）。
@@ -290,9 +290,9 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 3. **超时 / 传输窗口到期**（`timeout` / 等待窗口 / MCP 传输断）：**传输或窗口到期 ≠ worker 停止**——是控制器不再等/stdio 断了，worker 进程可能还活着，别当成 crash，先查进程/重新 await。
 4. **PASS**：clean terminal + `completed` + 非空 assistant 文本。
 
-**host-neutral MCP 片段**：车道启用后，`wao onboarding` 会打印一段通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`，绝对路径正斜杠规范化、带空格也能用）。完整的 host 配置示例以 `docs/usage/host.md` 为权威——本文不复制。
+**host-neutral MCP 片段**：`mcp bind` 与 `wao onboarding --json` 给出通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`）；各宿主写法见 `docs/usage/host.md`。
 
-**`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding` 的 JSON 始终附一段、人类可读输出在车道启用后附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
+**`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding --json` 附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
 
 ---
 

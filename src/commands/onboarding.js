@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { parseOptions, lanesDocForCall } from "./shared.js";
 // R6-C3（P1-2）：displayWidth（东亚宽字符计 2）与引擎共用同一份实现——渲染层
 // 不再持第二份宽度表（分层方向 commands → application 合法）。
-import { runOnboarding, HOST_EXAMPLES_AUTHORITY, displayWidth, wrapDisplay, MAX_CANDIDATES } from "../application/onboarding.js";
+import { runOnboarding, displayWidth, wrapDisplay, MAX_CANDIDATES } from "../application/onboarding.js";
 // TD-191② / 决定 0043：--host 指引消费 hostDescriptors 唯一权威（同一张表）。
 import * as hostDescriptors from "../hostAdapters/hostDescriptors.js";
 // R6-C: key probing reuses the credential-readiness SSOT (process env → Windows
@@ -227,6 +227,7 @@ export function renderHostGuideBlock(hostId, result) {
     lines.push(`One command, WAO writes ${d.id} project config:`);
     lines.push(`  npm run cli -- mcp bind --host ${d.id} --cwd <git-root>`);
     lines.push(`(then restart ${d.id} / open a new ${d.label} task in that project)`);
+    if (guide.example) lines.push(`Or user-level, for every project: ${guide.example.command}${guide.example.stability === "stable" ? "" : `   [${guide.example.stability}]`}`);
   } else {
     lines.push(`${d.id} is a snippet-only host — WAO never writes its config:`);
     if (d.configHint) {
@@ -348,49 +349,11 @@ export function renderHuman(r) {
 
   if (r.reason && !r.needsSelection) lines.push(`Reason: ${r.reason}`);
 
-  // 车道启用之后才用得上的内容（问用户个人设定、试跑验收、MCP 接线）；没启用时不印。
-  const enabled = r.outcome === "applied" || r.outcome === "already-enabled";
-  if (!enabled) return `${lines.map(escapeControlChars).join("\n")}\n`;
-
-  lines.push("", "还没问过用户的个人设定（额度松紧、派活规矩、暂停的车道）：按 AGENT_ONBOARDING.md §4c 问。");
-
-  // Acceptance recipe — bounded, host-neutral, advisory. Single-sourced from
-  // r.acceptance (the same object --json emits). Gives a Fresh Lead the three
-  // MCP steps, the PASS facts, and the four closed recovery branches without
-  // loading the full Skill. Advisory only — no prescription, no auto-mutation.
-  if (r.acceptance) {
-    const a = r.acceptance;
-    lines.push("");
-    lines.push("Acceptance recipe (advisory, host-neutral):");
-    lines.push(`MCP chain: ${a.chain.map((s) => s.step).join(" → ")} (canary is read-only, no delivery)`);
-    lines.push(`PASS requires ALL: ${a.pass.facts.join(" + ")}.`);
-    lines.push("run_dispatch accepted (runId returned) is NOT PASS.");
-    lines.push("A returned runId binds all later observation.");
-    lines.push("Recovery branches:");
-    for (const b of a.branches) {
-      lines.push(`  ${b.key.padEnd(18)} — ${b.advisory}`);
-    }
-  }
-
-  // The host-neutral MCP stdio snippet — the practical wiring output.
-  lines.push("");
-  lines.push("Host-neutral MCP stdio snippet (add to your MCP host config):");
-  lines.push("```json");
-  // TD-318（三）：本块是 renderHuman 里唯一程序有意写成多行的元素——拆成逐行
-  // 元素再整体转义，保住 JSON 排版（JSON.stringify 的字符串值自带 \\n 转义，
-  // 真实换行只来自缩进结构，split 后逐行转义对干净片段是恒等变换）。
-  lines.push(...JSON.stringify(r.mcpSnippet, null, 2).split("\n"));
-  lines.push("```");
-
-  // R5-D: per-host one-line registration EXAMPLES — conveniences derived from
-  // the snippet above; the snippet + docs/usage/host.md stay authoritative.
-  if (Array.isArray(r.hostExamples) && r.hostExamples.length > 0) {
-    lines.push("");
-    lines.push(`One-line registration examples (${HOST_EXAMPLES_AUTHORITY}):`);
-    for (const ex of r.hostExamples) {
-      const tag = ex.stability === "stable" ? "" : `   [${ex.stability}]`;
-      lines.push(`  ${ex.command}${tag}`);
-    }
+  // 车道启用后的下一步只给指向；接线片段归 mcp bind，验收判据归 AGENT_ONBOARDING（--json 仍带全）。
+  if (r.outcome === "applied" || r.outcome === "already-enabled") {
+    lines.push("", "下一步（AGENT_ONBOARDING.md）：");
+    lines.push("  §4c 还没问过用户的个人设定（额度松紧、派活规矩、暂停的车道），就问一遍");
+    lines.push("  §4d 自检；§4e 接上 MCP 宿主：npm run cli -- mcp bind --host <宿主>；§4f 只读试跑");
   }
 
   // TD-318（三）：join 前逐行转义——元素内部（配置来源值：候选行/认证注记/
