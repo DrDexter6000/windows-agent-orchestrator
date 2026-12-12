@@ -250,13 +250,21 @@ class FakeNode {
   }
 }
 
-const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text) };
-const fakeSelection = { rangeCount: 0, isCollapsed: true, anchorNode: null };
+const fakeSelection = {
+  rangeCount: 0, isCollapsed: true, anchorNode: null, ranges: [],
+  removeAllRanges() { this.ranges = []; this.rangeCount = 0; this.isCollapsed = true; this.anchorNode = null; },
+  addRange(range) { this.ranges.push(range); this.rangeCount = 1; this.isCollapsed = false; this.anchorNode = range.node; },
+};
+const fakeDocument = {
+  activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text),
+  // Only the copy-refused fallback selects its text (selectRefText); the fake range remembers its node.
+  createRange: () => ({ node: null, selectNodeContents(node) { this.node = node; } }),
+};
 globalThis.document = fakeDocument;
 globalThis.window = { getSelection: () => fakeSelection };
 after(() => { delete globalThis.document; delete globalThis.window; });
 
-const { renderMain, needQuote: viewsNeedQuote } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderMain, needQuote: viewsNeedQuote, selectRefText } = await import("../../src/owner-dashboard/v2/views.js");
 const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
 const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
 
@@ -269,7 +277,7 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting", "toggleDropdown", "closeDropdown", "togglePano", "toggleMore"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting", "toggleDropdown", "closeDropdown", "togglePano", "togglePanoRest", "copyOpenFailures", "toggleMore"].map((n) => [n, rec(n)])),
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
@@ -1250,26 +1258,30 @@ test("P8 (242b round 6) from 860px of container the wide drawing is back: the fi
 // W) the wording sweep
 // =====================================================================
 
-test("A-empty the map folds every run-less project into one quiet line instead of a pile of empty blocks", async () => {
+test("A-empty (273) the map no longer says 'No runs going in the other N projects': a run-less project with nothing unresolved draws nothing, and when nothing moves the empty words are the only line", async () => {
   const runs = [snapLive("run_solo", { title: "The only going run" })];
   const snapshot = snapshotOf({ runs, projects: [snapProject("shop-api"), snapProject("_sandbox"), snapProject("batch21")] });
   const vm = await mapVmOf(await chain(snapshot));
   assert.equal(vm.projects.length, 1, "only projects with listed runs get a block");
-  assert.equal(vm.restCount, 2, "the projects with nothing live are counted, not drawn");
+  assert.equal("restCount" in vm, false, "the old count of 'the other projects' is gone from the view model");
+  assert.equal(vm.projectCount, 3, "the total still counts every project (the empty words use it)");
   const root = region();
   const actions = recorder();
   renderMain(root, vm, "en", UI0(), actions);
   assert.equal(byClass(root, "pz-proj").length, 1);
-  const emptyLine = byClass(root, "pz-rest")[0];
-  assert.ok(emptyLine, "the projects with nothing live share one quiet line");
-  assert.deepEqual(emptyLine.children.map((child) => child.textContent), ["No runs going in the other 2 projects", "History ›"]);
-  assert.match(emptyLine.textContent, /\b2\b/);
-  emptyLine.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true], "and it leads to a clean History");
+  assert.equal(byClass(root, "pz-rest").length, 0, "the retired foot line is not drawn");
+  assert.equal(byClass(root, "pz-rests").length + byClass(root, "pz-rest-proj").length, 0, "no unresolved failure: no fold line either");
+  assert.equal(find(root, (n) => n.getAttribute("data-fk") === "pz-rest").length, 0);
+  // The now-empty project (only an ended run, no failure): the empty words, nothing under them but the legend.
+  const idle = await mapVmOf(await chain(snapshotOf({ runs: [snapRun("run_done", { terminalAt: ago(HOUR) })], projects: [snapProject("shop-api")] })));
+  const idleRoot = region();
+  renderMain(idleRoot, idle, "en", UI0(), recorder());
+  assert.equal(byClass(idleRoot, "pz-proj").length, 0);
+  assert.equal(byClass(idleRoot, "empty")[0].textContent, "Nothing is moving right now.");
+  assert.equal(byClass(idleRoot, "pz-rest").length + byClass(idleRoot, "pz-rests").length + byClass(idleRoot, "pz-rest-proj").length, 0);
   const zh = region();
   renderMain(zh, vm, "zh", UI0(), recorder());
-  assert.match(byClass(zh, "pz-rest")[0].textContent, /其余 2 个项目眼下没有任务在跑/);
-  assert.match(byClass(zh, "pz-rest")[0].textContent, /看历史/);
+  assert.doesNotMatch(zh.textContent, /其余 \d+ 个项目眼下没有任务在跑|看历史/);
 });
 
 test("A-await the map's track and the History rows speak the SAME waiting words as the Now page: a delivery awaiting the Lead is never 'Done'", async () => {
@@ -1726,7 +1738,7 @@ test("A-quota every decide kind has its own human sentence (never the raw key), 
 });
 
 test("A-layout no element of any page carries a fixed pixel width that could push a narrow screen sideways", () => {
-  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-2", ".row-title", ".row-sub", ".stages", ".lanes", ".pz-proj", ".pz-day", ".pz-task", ".pz-rest", ".tabbar", ".card", ".r1"]) {
+  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-2", ".row-title", ".row-sub", ".stages", ".lanes", ".pz-proj", ".pz-day", ".pz-task", ".pz-rests-h", ".pz-rest-proj", ".copy-lead-btn", ".tabbar", ".card", ".r1"]) {
     const rule = cssRule(selector);
     assert.ok(rule !== "", selector + " has a rule");
     assert.doesNotMatch(rule, /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");
@@ -1750,7 +1762,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "Worker"]); // Worker: the Owner's own title for the lanes section (240b)
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273)
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {
@@ -1891,4 +1903,91 @@ test("B9 (270a) the History count counts TASKS (one row per task) and the total 
   assert.equal(note.textContent, "2 of 3 shown", "页面上的字也数行");
   const zh = pageOf(workers.buildWorkers(bodies, { refMs: GEN_MS, view: { ...workers.emptyView(), status: "expired" } }), "zh");
   assert.equal(byClass(zh.root, "wk-matched")[0].textContent, "显示 2 / 3 个");
+});
+
+// =====================================================================
+// 第 273 批：一键复制一个项目的全部未收尾件（地图的项目行 + 历史页的计数行）
+// =====================================================================
+
+test("R5 (273) the map's project row and History's count line copy the SAME text: the server's whole unresolved list of that project, unmoved by the search and the other filters; a refused clipboard shows the whole text, selected", async () => {
+  const failure = { category: "provider_error", code: "backend_error" };
+  const idle = { project: { slug: "idle-api", name: "idle-api" } };
+  const runs = [
+    snapLive("run_live", { title: "Doing the thing" }),
+    // One task failed twice (two rounds) + one other failure, all older than 24 hours: no live task, only the
+    // server's open-failure list (the map's "only unresolved failures" project).
+    snapRun("run_ln1", { ...idle, title: "Old broken job", state: "failed", startedAt: ago(40 * HOUR), terminalAt: ago(30 * HOUR), lineageRootRunId: "run_ln", failure }),
+    snapRun("run_ln2", { ...idle, title: "Old broken job, round 2", state: "failed", startedAt: ago(32 * HOUR), terminalAt: ago(26 * HOUR), lineageRootRunId: "run_ln", parentRunId: "run_ln1", failure }),
+    snapRun("run_fresh_fail", { ...idle, title: "Fresh broken job", state: "failed", startedAt: ago(28 * HOUR), terminalAt: ago(25 * HOUR), failure }),
+  ];
+  const bodies = await chain(snapshotOf({ runs, projects: [snapProject("shop-api"), snapProject("idle-api")] }));
+  assert.equal(bodies.overview.projects.find((project) => project.slug === "idle-api").unresolvedCount, 2, "fixture: two things unresolved");
+  assert.equal(bodies.attention.openFailures.filter((item) => item.projectSlug === "idle-api").length, 2, "fixture: the server's list has them");
+
+  // The map: the project with nothing moving but failures carries the server's whole list.
+  const mapVm = await mapVmOf(bodies);
+  const rest = mapVm.projects.find((project) => project.key === "idle-api");
+  assert.equal(rest.tasks.length, 0);
+  assert.equal(rest.unresolved, 2, "the number on the row is the server's");
+  assert.equal(rest.failures.length, rest.unresolved, "the copied list holds exactly the row's number");
+  const mapQuote = { name: rest.name, items: rest.failures };
+
+  // History, filtered to that project + unresolved (the server's project-narrowed rows, as the page polls them).
+  const view = { ...workers.emptyView(), project: "idle-api", status: "expired" };
+  const histVm = workers.buildWorkers({ overview: bodies.overview, workers: await bodies.get("/api/workers?project=idle-api"), attention: bodies.attention }, { refMs: GEN_MS, view });
+  assert.deepEqual(histVm.copyList, mapQuote, "one project, one list: the two surfaces hold the same data");
+  const enText = views.openFailuresQuote(histVm.copyList, "en");
+  const zhText = views.openFailuresQuote(histVm.copyList, "zh");
+  assert.notEqual(enText, zhText, "the text follows the interface's language");
+  assert.ok(enText.startsWith("Project idle-api has 2 failed tasks in WAO that are unresolved."), "the server's count is in the sentence");
+  const lines = enText.split("\n\n")[1].split("\n");
+  assert.equal(lines.length, 2, "one line per failure (not per run)");
+  assert.match(lines[0], /^1\. run_ln1, run_ln2 · Old broken job, round 2$/, "every run of the failed task, then its newest title");
+  assert.equal(lines[1], "2. run_fresh_fail · Fresh broken job");
+  assert.ok(zhText.includes("项目 idle-api 在 WAO 里有 2 件失败的任务还没收尾。"));
+
+  // The search, the lane / type / health filters: the list does not move (it is the whole project, by definition).
+  for (const extra of [{ q: "zzz nothing" }, { lane: "sol" }, { type: "image" }, { health: "silent" }, { q: "zzz", lane: "sol", type: "image", health: "silent" }]) {
+    const filtered = workers.buildWorkers({ overview: bodies.overview, workers: await bodies.get("/api/workers?project=idle-api"), attention: bodies.attention }, { refMs: GEN_MS, view: { ...view, ...extra } });
+    assert.deepEqual(filtered.copyList, histVm.copyList, `unchanged by ${JSON.stringify(extra)}`);
+    assert.equal(views.openFailuresQuote(filtered.copyList, "en"), enText);
+  }
+  // No single project (or not the unresolved filter): no recipient, no button.
+  for (const other of [{ ...workers.emptyView(), status: "expired" }, { ...workers.emptyView(), project: "idle-api" }]) {
+    assert.equal(workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: other }).copyList, null);
+  }
+
+  // The drawn History page: the button rides on the count line; a click hands the app that one list.
+  const { root, actions } = pageOf(histVm);
+  const button = find(root, (node) => node.getAttribute("data-fk") === "copy-lead:hist")[0];
+  assert.ok(button, "the count line carries the copy button");
+  assert.equal(byClass(button, "copy-word")[0].textContent, "Copy for the Lead");
+  button.click();
+  assert.deepEqual(actions.calls.pop(), ["copyOpenFailures", "hist", mapQuote], "the same action and the same quote as the map");
+  // The map's drawn button hands over the same quote.
+  const mapRoot = region();
+  const mapActions = recorder();
+  renderMain(mapRoot, mapVm, "en", UI0(), mapActions);
+  find(mapRoot, (node) => node.getAttribute("data-fk") === "copy-lead:idle-api")[0].click();
+  assert.deepEqual(mapActions.calls.pop(), ["copyOpenFailures", "idle-api", mapQuote]);
+
+  // A successful copy says so; a refused one draws the WHOLE text under the line and selects it.
+  const copied = region();
+  renderWorkersPage(copied, histVm, "en", recorder(), null, { key: "hist", result: "ok", text: enText });
+  assert.equal(byClass(copied, "copy-word")[0].textContent, "Copied");
+  assert.ok(byClass(copied, "copy-lead-btn")[0].className.split(" ").includes("copied"), "the short word stays visible on a narrow screen");
+  assert.equal(byClass(copied, "copy-lead-btn")[0].getAttribute("aria-label"), "Copied");
+  assert.equal(byClass(copied, "copy-fail").length, 0);
+  const refused = region();
+  renderWorkersPage(refused, histVm, "en", recorder(), null, { key: "hist", result: "fail", text: enText });
+  const fallback = byClass(refused, "copy-fail")[0];
+  assert.ok(fallback, "never a silent failure");
+  assert.match(fallback.textContent, /Ctrl\+C/);
+  const ref = byClass(fallback, "copy-ref")[0];
+  assert.equal(ref.textContent, enText, "the full text, not a summary");
+  assert.equal(ref.getAttribute("data-ref"), "copy-lead:hist");
+  fakeSelection.removeAllRanges();
+  assert.equal(selectRefText(refused, "copy-lead:hist"), true);
+  assert.equal(fakeSelection.anchorNode, ref, "the text is selected (Ctrl+C is all that is left)");
+  assert.equal(fakeSelection.isCollapsed, false);
 });

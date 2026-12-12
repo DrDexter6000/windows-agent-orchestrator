@@ -325,7 +325,7 @@ test("M6 (240) the projects: ordered by their newest-created task, newest first;
   assert.deepEqual(vm.projects.map((project) => project.attention), [false, true], "something wrong inside does not reorder the projects");
   assert.equal(vm.projects[1].tasks.length, 6);
   assert.equal(vm.projects[1].name, "shop-api");
-  assert.equal(vm.restCount, 0, "every project is drawn");
+  assert.equal(vm.projectCount, 2, "every project is drawn");
 });
 
 function crowdedSnapshot(projectCount, perProject, { trouble = [] } = {}) {
@@ -383,12 +383,13 @@ test("M11 (240) a project's tracks are ordered by when each TASK was created —
   assert.deepEqual(busyVm.projects[0].tasks.map((task) => task.runId), order, "a minute-old effect on the 5h-old task changes nothing");
 });
 
-test("M8 projects with nothing live are not drawn: they are the 'N more projects' line", async () => {
+test("M8 (273) projects with nothing live and nothing unresolved are not drawn — and no 'N more projects' line counts them any more", async () => {
   const snapshot = crowdedSnapshot(2, 1);
   snapshot.projects.push(snapProject("idle-1"), snapProject("idle-2"));
   const vm = await mapVm(await chain(snapshot));
-  assert.equal(vm.projects.length, 2);
-  assert.equal(vm.restCount, 2);
+  assert.deepEqual(vm.projects.map((project) => project.key), ["proj-0", "proj-1"], "only the two projects with runs");
+  assert.equal("restCount" in vm, false, "the retired count is gone from the view model");
+  assert.equal(vm.projectCount, 4, "the total still counts every project");
 });
 
 test("M10 the detail's Copy for the Lead asks what the waiting row asks: the speaking item of the TASK (not merely the first item on the open run), reference included", async () => {

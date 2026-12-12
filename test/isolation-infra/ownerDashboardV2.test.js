@@ -1587,7 +1587,7 @@ const noopActions = () => {
     toggleLegacy: rec("toggleLegacy"), toggleResolved: rec("toggleResolved"), copyRef: rec("copyRef"),
     openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
     setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"), toggleDropdown: rec("toggleDropdown"), closeDropdown: rec("closeDropdown"),
-    setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"),
+    setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"), togglePanoRest: rec("togglePanoRest"), copyOpenFailures: rec("copyOpenFailures"),
   };
 };
 const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, ...over });
@@ -2522,6 +2522,26 @@ test("G15 app.js: the clipboard failure falls back to selecting the text; the de
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
   assert.match(app, /async function poll\(\) \{\s*if \(polling\) return;/, "a cycle starts on its own (there is no credential to check)");
+});
+
+test("G15b (273) the map's fold line and the copy buttons are wired: the fold state lives in the app (kept across pages, forgotten on a refresh), and ONE action copies a list with the text fallback", () => {
+  const app = codeOf("app.js");
+  // The fold line's own state, beside pzOpen; the map render hands it over; a refresh forgets it (no storage).
+  assert.match(app, /pzRestOpen: false/);
+  assert.match(app, /togglePanoRest\(drawnOpen\) \{\s*state\.pzRestOpen = !drawnOpen;\s*render\(\);\s*\}/);
+  assert.match(app, /pzRestOpen: state\.pzRestOpen/);
+  const freshUi = /const freshUi = \(\) => \(\{([\s\S]*?)\}\);/u.exec(app)?.[1] ?? "";
+  assert.ok(freshUi.length > 0, "sanity: the fresh ui literal is found");
+  assert.doesNotMatch(freshUi, /pzRestOpen/, "not part of the ui a page switch resets: the fold survives the switch");
+  assert.doesNotMatch(app, /(?:writeStored|readStored)[^;\n]*pzRestOpen|pzRestOpen[^;\n]*(?:writeStored|readStored)/, "not persisted: a refresh comes back folded");
+  // The ONE copy action: the ONE quote, the clipboard, then "Copied" or the whole text selected under the button.
+  assert.match(app, /async copyOpenFailures\(key, quote\) \{\s*const text = openFailuresQuote\(quote, state\.lang\);[\s\S]*?await navigator\.clipboard\.writeText\(text\);[\s\S]*?state\.ui = \{ \.\.\.state\.ui, copy: \{ key, result: copied \? "ok" : "fail", text \} \};[\s\S]*?if \(copied\) copiedForAWhile\(\);[\s\S]*?if \(!copied\) selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
+  // History is drawn with the same result (its count line says Copied, or shows the refused text).
+  assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy\)/);
+  // The text comes from the ONE pure function; both surfaces call the ONE action.
+  assert.match(codeOf("views.js"), /export function openFailuresQuote\(/);
+  assert.match(codeOf("views.js"), /actions\.copyOpenFailures\(key, quote\)/);
+  assert.match(codeOf("workersview.js"), /copyLeadButton\("hist", listCopy, lang, actions, copy\)/);
 });
 
 test("G16 (145a) the legacy UI is gone from the tree: src/owner-dashboard holds only v2/, so the v2 guard reads the only client there is", () => {

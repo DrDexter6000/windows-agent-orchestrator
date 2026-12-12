@@ -40,7 +40,7 @@ import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detai
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
 import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, askQuote, focusCard, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
+import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 
@@ -104,6 +104,9 @@ async function boot() {
     sui: freshSui(),
     // Which projects of the platform map the Owner opened or folded by hand (slug -> open): it outlives a page switch.
     pzOpen: {},
+    // Batch 273: whether the Owner opened the projects that only carry unresolved failures (the map's one line);
+    // like pzOpen it outlives a page switch and, unlike the theme, is forgotten on a refresh.
+    pzRestOpen: false,
     // The unscrollable panel's auto-fetch budget for older pages (reset when the panel scrolls or the tab is re-entered).
     autoOlder: 0,
     // Armed when the Owner leaves the Activity TAB (a tab switch): coming back re-judges follow from
@@ -260,14 +263,14 @@ async function boot() {
     if (body.page === "hist") {
       const vm = workersPage(body, state.ps, state.ui.startingOpen);
       state.sequence = vm.sequence;
-      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd);
+      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd, state.ui.copy);
       open = vm.open;
     } else {
       state.sequence = [];
       if (body.page === "now") {
         renderMain(mainEl, nowPage(body, state.ps.project), state.lang, { ...state.ui, run: state.ps.run }, actions);
       } else if (body.page === "map") {
-        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run, pzOpen: state.pzOpen }, actions);
+        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run, pzOpen: state.pzOpen, pzRestOpen: state.pzRestOpen }, actions);
       } else {
         renderMain(mainEl, body, state.lang, state.ui, actions);
       }
@@ -438,9 +441,33 @@ async function boot() {
       state.pzOpen = { ...state.pzOpen, [slug]: !drawnOpen };
       render();
     },
+    /** Batch 273: the fold line over the projects that only carry unresolved failures (its own remembered state). */
+    togglePanoRest(drawnOpen) {
+      state.pzRestOpen = !drawnOpen;
+      render();
+    },
     /** Batch 270: the band's "N unresolved" — this project's unresolved failures in History (the expired filter). */
     openUnresolved(slug) {
       writeState({ ...emptyPageState("hist"), page: "hist", project: slug, status: "expired" });
+    },
+    /**
+     * Batch 273: copy the whole unresolved list of one project (the map's rows and History's count line share
+     * this ONE text and this ONE action). A refused clipboard draws the full text under the button and selects
+     * it — never a silent failure.
+     */
+    async copyOpenFailures(key, quote) {
+      const text = openFailuresQuote(quote, state.lang);
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      state.ui = { ...state.ui, copy: { key, result: copied ? "ok" : "fail", text } };
+      render();
+      if (copied) copiedForAWhile();
+      if (!copied) selectRefText(mainEl, `copy-lead:${key}`);
     },
     toggleCardFold(foldKey) {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };

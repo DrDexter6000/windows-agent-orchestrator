@@ -278,6 +278,69 @@ const QUOTE_KEYS = Object.freeze({
   rate_limited: "need.quote.rate_limited",
 });
 
+// ===== batch 273: one project's whole unresolved list, copied for the Lead =====
+
+/** The longest title a copied line carries (the run numbers are never cut). */
+const COPY_TITLE_MAX = 120;
+
+/** One title on one line, at most COPY_TITLE_MAX characters; null when the row carries none. */
+function copyTitle(title) {
+  if (typeof title !== "string") return null;
+  const flat = title.replace(/\s+/g, " ").trim();
+  if (flat === "") return null;
+  return flat.length <= COPY_TITLE_MAX ? flat : `${flat.slice(0, COPY_TITLE_MAX - 1)}…`;
+}
+
+/**
+ * The text a "Copy for the Lead" button copies — the map's project rows and History's unresolved filter share
+ * this ONE text: the project's whole open-failure list (the server's `openFailures`, never the page's search or
+ * filters), one line per failure, every run number of a multi-round failure, then its title when there is one.
+ *
+ * @param {{name: string, items: Array<{runIds: string[], title: string|null}>}} quote
+ */
+export function openFailuresQuote({ name, items }, lang) {
+  const list = Array.isArray(items) ? items : [];
+  const header = tn(lang, "copy.open", list.length, { name });
+  const lines = list.map((item, index) => {
+    const ids = (Array.isArray(item.runIds) ? item.runIds : []).join(", ");
+    const title = copyTitle(item.title);
+    return `${index + 1}. ${title === null ? ids : `${ids} · ${title}`}`;
+  });
+  return lines.length === 0 ? header : `${header}\n\n${lines.join("\n")}`;
+}
+
+/**
+ * The button that copies one list (`key` says which list; `copy` is the app's last copy result). Narrow, the
+ * stylesheet hides its word and the icon alone stands — the aria-label always carries the words.
+ */
+export function copyLeadButton(key, quote, lang, actions, copy) {
+  const result = copy !== null && copy !== undefined && copy.key === key ? copy.result : null;
+  const copied = result === "ok";
+  return h(
+    "button",
+    {
+      type: "button",
+      class: copied ? "btn copy-lead-btn copied" : "btn copy-lead-btn",
+      "aria-label": copied ? t(lang, "at.copied") : t(lang, "copy.leadFor", { name: quote.name }),
+      "data-fk": `copy-lead:${key}`,
+      on: { click: () => actions.copyOpenFailures(key, quote) },
+    },
+    h("span", { class: "copy-ico", "aria-hidden": "true", text: "⧉" }),
+    h("span", { class: "copy-word", text: t(lang, copied ? "at.copied" : "sb.copyLead") }),
+  );
+}
+
+/** The whole text of a refused copy, under its button (the app selects it); null when nothing was refused. */
+export function copyLeadFallback(key, copy, lang) {
+  if (copy === null || copy === undefined || copy.key !== key || copy.result !== "fail") return null;
+  return h(
+    "div",
+    { class: "copy-fail", role: "status" },
+    h("span", { text: t(lang, "copy.failed") }),
+    h("code", { class: "ref copy-ref mono", "data-ref": `copy-lead:${key}`, text: copy.text }),
+  );
+}
+
 /**
  * A timer span: the words (with their prefix) once, the epoch in data-dial — the app's ticker keeps the text
  * current (Owner 240e: minutes only, so it re-reads once a minute). kind: run (已运行) | wait (已等) |
@@ -1109,17 +1172,51 @@ function panoProjectNode(project, index, lang, ui, actions) {
 }
 
 /**
- * Batch 270a: a project with ONLY unresolved failures (nothing moving) — ONE ordinary row: its name and how many
- * failures are unresolved. No gold band, no station squares, no fold arrow, no "0 in motion"; the whole row is the
- * click, and it opens the same History filter as the band's "N unresolved" button. No number either: numbering
- * belongs to the projects that have tasks.
+ * Batch 273: a project with ONLY unresolved failures (nothing moving) — its ordinary row (name + "N unresolved",
+ * the whole name-and-count area is the link to History's unresolved filter) plus, on the same row, the button
+ * that copies this project's whole list. The row and its copy refusal text stack (no button inside a button).
  */
-function panoRestProjectNode(project, lang, actions) {
+function panoRestProjectNode(project, lang, actions, copy) {
   return h(
-    "button",
-    { type: "button", class: "pz-rest-proj", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
-    h("b", { text: project.name }),
-    h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
+    "div",
+    { class: "pz-rest-item" },
+    h(
+      "div",
+      { class: "pz-rest-proj" },
+      h(
+        "button",
+        { type: "button", class: "pz-rest-open", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
+        h("b", { text: project.name }),
+        h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
+      ),
+      copyLeadButton(project.key, { name: project.name, items: project.failures }, lang, actions, copy),
+    ),
+    copyLeadFallback(project.key, copy, lang),
+  );
+}
+
+/**
+ * Batch 273: the projects that only carry unresolved failures. ONE of them is its own row; several fold under a
+ * single line ("{m} unresolved in {n} projects") whose arrow opens them (the Owner's choice, ui.pzRestOpen, kept
+ * across pages like pzOpen). The old "no runs going in the other N projects" line is gone: History's own tab
+ * says what it said.
+ */
+function panoRestNode(projects, lang, ui, actions) {
+  if (projects.length === 0) return null;
+  const copy = ui.copy ?? null;
+  if (projects.length === 1) return panoRestProjectNode(projects[0], lang, actions, copy);
+  const open = ui.pzRestOpen === true;
+  const unresolved = projects.reduce((sum, project) => sum + project.unresolved, 0);
+  return h(
+    "section",
+    { class: "pz-rests" },
+    h(
+      "button",
+      { type: "button", class: "pz-rests-h", "aria-expanded": open ? "true" : "false", "data-fk": "pz-rests", on: { click: () => actions.togglePanoRest(open) } },
+      h("span", { class: "pz-rests-txt", text: tn(lang, "pz.rests", projects.length, { m: unresolved }) }),
+      chevron(open),
+    ),
+    open ? h("div", { class: "pz-rests-rows" }, projects.map((project) => panoRestProjectNode(project, lang, actions, copy))) : null,
   );
 }
 
@@ -1133,6 +1230,10 @@ function legendNode(lang) {
 }
 
 function mapNodes(vm, lang, ui, actions) {
+  // 第 273 批：有任务的项目照旧整张卡（编号按这些项目数）；只有未收尾失败、没有任务的项目在它们之后——
+  // 一个就是它自己那一行，多个合成一行折叠条（默认收起，点开才列出各项目）。
+  const moving = vm.projects.filter((project) => project.tasks.length > 0);
+  const rest = vm.projects.filter((project) => project.tasks.length === 0);
   return [
     pageTitle(lang, "map"),
     h(
@@ -1142,20 +1243,9 @@ function mapNodes(vm, lang, ui, actions) {
       vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
       // The past-24-hours card left for the top of History (242b round 4): this page is the present only.
       stationHead(vm.stations, lang),
-      // 第 270a 批：有任务的项目照旧整张卡（编号按这些项目数）；只有未收尾失败的项目排在它们之后，
-      // 每个一行普通底色（没有空格子、没有箭头、没有"0 件在动"）。
-      vm.projects.map((project, index) => (project.tasks.length === 0
-        ? panoRestProjectNode(project, lang, actions)
-        : panoProjectNode(project, index, lang, ui, actions))),
-      vm.projects.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
-      vm.restCount > 0
-        ? h(
-          "button",
-          { type: "button", class: "pz-rest", "data-fk": "pz-rest", on: { click: () => actions.navigate("hist", true) } },
-          h("span", { class: "pz-rest-txt", text: tn(lang, "pz.rest", vm.restCount) }),
-          h("span", { class: "pz-rest-go", "aria-hidden": "true", text: t(lang, "pz.restGo") }),
-        )
-        : null,
+      moving.map((project, index) => panoProjectNode(project, index, lang, ui, actions)),
+      moving.length === 0 ? h("p", { class: "empty", text: t(lang, vm.projectCount === 0 ? "ov.empty" : "pz.none") }) : null,
+      panoRestNode(rest, lang, ui, actions),
       legendNode(lang),
     ),
   ];

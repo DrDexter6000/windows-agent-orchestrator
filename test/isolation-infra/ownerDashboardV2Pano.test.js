@@ -490,39 +490,29 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
   assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
 });
 
-test("J2 the foot: 'No runs going in the other N projects · History ›' opens a clean History; the sentence wraps left-aligned while the link never breaks; the legend names the four looks and the station not reached", async () => {
-  const bodies = await chain(snapshotOf({ runs: [snapRun("run_x", { startedAt: ago(HOUR), terminalAt: ago(30 * MIN) })], projects: [{ slug: "shop-api", name: "shop-api", repo: "available", branchesObservedAt: null, consultRecords: "available" }, { slug: "idle-a", name: "idle-a", repo: "available", branchesObservedAt: null, consultRecords: "available" }] }));
-  const { root, actions } = await drawMap("en", UI(), await mapVm(bodies));
+test("J2 (273) the old 'No runs going in the other N projects · History ›' foot is gone: run-less projects with nothing unresolved draw nothing, the empty words stay, and the legend is untouched", async () => {
+  const bodies = await chain(snapshotOf({ runs: [snapRun("run_x", { startedAt: ago(HOUR), terminalAt: ago(30 * MIN) })], projects: [snapProject("shop-api"), snapProject("idle-a")] }));
+  const { root } = await drawMap("en", UI(), await mapVm(bodies));
   assert.equal(byClass(root, "pz-proj").length, 0);
   assert.equal(byClass(root, "empty")[0].textContent, "Nothing is moving right now.");
-  const rest = byClass(root, "pz-rest")[0];
-  assert.deepEqual(rest.children.map((child) => child.textContent), ["No runs going in the other 2 projects", "History ›"]);
-  rest.click();
-  assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true]);
+  // 第 273 批：那一行整个退休——没有节点、没有 i18n 词、没有样式规则（项目只在有未收尾失败时才出现）。
+  assert.equal(byClass(root, "pz-rest").length, 0);
+  assert.equal(byClass(root, "pz-rests").length, 0, "nothing unresolved: no fold line either");
+  assert.equal(byFk(root, "pz-rest"), undefined);
+  for (const key of ["pz.rest.one", "pz.rest.other", "pz.restGo"]) assert.equal(i18n.t("en", key), key, `${key} is retired`);
+  assert.doesNotMatch(CSS, /\.pz-rest(-txt|-go)?\s*\{/);
   const legend = byClass(root, "pz-legend")[0];
   assert.deepEqual(byTag(legend, "span").map((span) => span.textContent), ["In progress", "Waiting for the Lead", "Delivered, not taken yet", "No activity", "Went wrong", "Station not reached"]);
   const zh = await drawMap("zh");
   assert.deepEqual(byTag(byClass(zh.root, "pz-legend")[0], "span").map((span) => span.textContent), ["正在办", "等主控处理", "交付了，还没收下", "没动静", "出了状况", "还没到的站"]);
-  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(bodies))).root, "pz-rest")[0].children.map((child) => child.textContent), ["其余 2 个项目眼下没有任务在跑", "看历史 ›"]);
-  // One project left over says "project" (and the Chinese sentence is the same in both numbers).
+  // One project left over, nothing unresolved: still nothing to draw.
   const oneBody = await chain(snapshotOf({
     runs: [snapLive("run_only")],
     projects: [snapProject("shop-api"), snapProject("idle-a")],
   }));
   const one = await drawMap("en", UI(), await mapVm(oneBody));
   assert.equal(byClass(one.root, "pz-proj").length, 1, "one project has a going run");
-  assert.deepEqual(byClass(one.root, "pz-rest")[0].children.map((child) => child.textContent), ["No runs going in the other 1 project", "History ›"]);
-  assert.deepEqual(byClass((await drawMap("zh", UI(), await mapVm(oneBody))).root, "pz-rest")[0].children.map((child) => child.textContent), ["其余 1 个项目眼下没有任务在跑", "看历史 ›"]);
-  // The foot's line: the sentence takes the room and wraps left-aligned; the link keeps one line.
-  const foot = cssRule(".pz-rest");
-  assert.match(foot, /gap:\s*12px/, "a gap between the sentence and the link");
-  const txt = cssRule(".pz-rest-txt");
-  assert.match(txt, /flex:\s*1/, "the sentence takes the room");
-  assert.match(txt, /min-width:\s*0/, "and may shrink so it wraps instead of pushing the link out");
-  assert.match(txt, /text-align:\s*left/, "wrapped lines start on the left (they were centred)");
-  const go = cssRule(".pz-rest-go");
-  assert.match(go, /white-space:\s*nowrap/, "the link never breaks into two lines");
-  assert.match(go, /flex:\s*none/, "and is not shrunk by a long sentence");
+  assert.equal(byClass(one.root, "pz-rest").length + byClass(one.root, "pz-rests").length + byClass(one.root, "pz-rest-proj").length, 0, "the idle project is not mentioned anywhere");
 });
 
 // =====================================================================
@@ -1334,49 +1324,94 @@ test("第 262 批：已关线、交付未裁决的任务不画在全景页、不
 });
 
 // =====================================================================
-// P270) 第 270 批：项目标题条的"未收尾 N"
+// P270 / 273) 项目标题条的"未收尾 N"；只有旧失败的项目合成一行（第 273 批）
 // =====================================================================
 
-test("P270a-1 projects with only unresolved failures are ONE ordinary row each (no gold band, no squares, no number), after the projects with tasks, most unresolved first; the row opens the same History filter", async () => {
-  const project = (slug, unresolvedCount) => ({ slug, name: slug, repo: "available", branchesObservedAt: new Date(GEN_MS).toISOString(), consultRecords: "available", counts: {}, unresolvedCount });
-  const openFailure = (projectSlug, latestRunId) => ({ projectSlug, taskKey: latestRunId, runIds: [latestRunId], latestRunId, sinceMs: GEN_MS - HOUR, next: "handle" });
-  const bodies = {
-    overview: {
-      status: "ready", generatedAt: new Date(GEN_MS).toISOString(), counts: {},
-      projects: [project("shop-api", 2), project("idle-only", 1), project("clean", 0)],
-      lanes: [],
-    },
-    workers: { status: "ready", generatedAt: new Date(GEN_MS).toISOString(), truncated: false, workers: [] },
-    attention: {
-      status: "ready", generatedAt: new Date(GEN_MS).toISOString(), decide: [], anomalies: [], resolved: [], expired: [],
-      openFailures: [openFailure("shop-api", "run_bad_1"), openFailure("shop-api", "run_bad_2"), openFailure("idle-only", "run_bad_3")],
-    },
-  };
+/** 第 273 批夹具：一个项目（未收尾件数）与一件未收尾失败（服务端清单的形状）。 */
+const restProject = (slug, unresolvedCount) => ({ slug, name: slug, repo: "available", branchesObservedAt: new Date(GEN_MS).toISOString(), consultRecords: "available", counts: {}, unresolvedCount });
+const openFailure = (projectSlug, runIds, latestRunId = runIds[runIds.length - 1]) => ({ projectSlug, taskKey: latestRunId, runIds, latestRunId, sinceMs: GEN_MS - HOUR, next: "handle" });
+/** A /api/workers row: the failed run's title is what a copied line carries (null: the number alone). */
+const restRow = (runId, projectSlug, title) => ({
+  runId, project: { slug: projectSlug, name: projectSlug }, title, subtitle: null,
+  taskType: "code", laneKey: "glm-pro", roleId: "coder", state: "failed", liveness: "terminal", stage: "terminal",
+  startedAt: new Date(GEN_MS - 3 * HOUR).toISOString(), terminalAt: new Date(GEN_MS - 2 * HOUR).toISOString(),
+  lastEffectAt: new Date(GEN_MS - 2 * HOUR).toISOString(), quietSince: null, delivery: null,
+  failure: { category: "provider_error", code: "backend_error" }, attentionIds: [], consult: null,
+  round: { number: 1, complete: true }, taskKey: runId, reviewOf: null, superseded: false, supersessionUndeterminable: false,
+});
+const restLiveRow = (runId, projectSlug, title) => ({
+  ...restRow(runId, projectSlug, title),
+  state: "running", liveness: "progress", stage: "active", terminalAt: null,
+  startedAt: new Date(GEN_MS - 10 * MIN).toISOString(), lastEffectAt: new Date(GEN_MS - MIN).toISOString(),
+  failure: null,
+});
+const restBodies = ({ projects, openFailures, workers = [] }) => ({
+  overview: { status: "ready", generatedAt: new Date(GEN_MS).toISOString(), counts: {}, projects, lanes: [] },
+  workers: { status: "ready", generatedAt: new Date(GEN_MS).toISOString(), truncated: false, workers },
+  attention: { status: "ready", generatedAt: new Date(GEN_MS).toISOString(), decide: [], anomalies: [], resolved: [], expired: [], openFailures },
+});
+
+test("R1 (273) several projects that only carry unresolved failures fold under ONE line (collapsed by default, the arrow opens their rows); each row opens History's filter and copies that project's whole list", async () => {
+  const bodies = restBodies({
+    projects: [restProject("shop-api", 2), restProject("idle-only", 1), restProject("clean", 0)],
+    openFailures: [openFailure("shop-api", ["run_bad_1"]), openFailure("shop-api", ["run_bad_2"]), openFailure("idle-only", ["run_bad_3"])],
+    workers: [restRow("run_bad_1", "shop-api", "Broke: login\ntimeout"), restRow("run_bad_2", "shop-api", "Second failure"), restRow("run_bad_3", "idle-only", null)],
+  });
   const vm = await mapVm(bodies);
-  // 没有在动的事：只有未收尾的项目，各占一行；干净的项目不出现；按件数从多到少。
   assert.deepEqual(vm.projects.map((entry) => [entry.key, entry.unresolved, entry.tasks.length]),
     [["shop-api", 2, 0], ["idle-only", 1, 0]], "the server's numbers travel with the rows; no tasks behind them");
-  assert.equal(vm.restCount, 1, "the clean project is still 'the other one'");
+  assert.deepEqual(vm.projects.map((entry) => entry.failures.length), [2, 1], "each row carries the server's whole open-failure list");
+  assert.equal("restCount" in vm, false, "the old 'other projects' count is gone");
 
   const { root, actions } = await drawMap("en", UI(), vm);
   assert.equal(byClass(root, "pz-proj").length, 0, "no gold project cards for projects with nothing moving");
-  const rows = byClass(root, "pz-rest-proj");
-  assert.deepEqual(rows.map((row) => row.children[0].textContent), ["shop-api", "idle-only"], "most unresolved first");
-  assert.deepEqual(rows.map((row) => row.children[1].textContent), ["2 unresolved", "1 unresolved"], "name + count only");
+  assert.equal(byClass(root, "pz-rest-proj").length, 0, "collapsed: no project row is drawn");
+  const fold = byFk(root, "pz-rests");
+  assert.ok(fold, "the only line under the empty words is the fold line");
+  assert.equal(fold.tag, "button");
+  assert.equal(fold.getAttribute("aria-expanded"), "false");
+  assert.match(fold.textContent, /^3 unresolved in 2 projects/);
+  assert.equal(byClass(fold, "chev").length, 1, "the project band's own arrow");
+  assert.equal(byClass(root, "empty")[0].textContent, "Nothing is moving right now.");
+  fold.click();
+  assert.deepEqual(actions.calls.pop(), ["togglePanoRest", false], "the line says what is drawn now; the app flips it");
+
+  // The Owner's choice is the drawing's state (ui.pzRestOpen, kept across pages by the app): open, the rows are drawn.
+  const opened = await drawMap("en", UI({ pzRestOpen: true }), vm);
+  assert.equal(byFk(opened.root, "pz-rests").getAttribute("aria-expanded"), "true");
+  const rows = byClass(opened.root, "pz-rest-proj");
+  assert.equal(rows.length, 2, "the fold line's rows, most unresolved first");
+  assert.deepEqual(rows.map((row) => byClass(row, "pz-rest-open")[0].children.map((child) => child.textContent)),
+    [["shop-api", "2 unresolved"], ["idle-only", "1 unresolved"]], "the row's look: name + the server's count");
   for (const row of rows) {
+    const buttons = byTag(row, "button");
+    assert.equal(buttons.length, 2, "the name-and-count link and its copy button are SIBLINGS");
+    for (const button of buttons) assert.equal(byTag(button, "button").length, 0, "no button inside a button");
     assert.equal(byClass(row, "pz-dens").length, 0, "no station squares");
-    assert.equal(byClass(row, "chev").length, 0, "no fold arrow");
+    assert.equal(byClass(row, "chev").length, 0, "no fold arrow of its own");
     assert.equal(byClass(row, "no").length, 0, "no number: numbering belongs to the projects with tasks");
     assert.equal(byClass(row, "cnt").length, 0, "no '0 in motion'");
-    assert.equal(row.tag, "button");
   }
-  assert.equal(byFk(root, "pzp:clean"), undefined, "a project with nothing to show is not drawn");
-  byFk(root, "pzu:idle-only").click();
-  assert.deepEqual(actions.calls.pop(), ["openUnresolved", "idle-only"],
-    "the whole row asks for that project's History (the page's action writes hist + project + status=expired)");
+  byFk(opened.root, "pzu:idle-only").click();
+  assert.deepEqual(opened.actions.calls.pop(), ["openUnresolved", "idle-only"],
+    "the name/count area asks for that project's History (hist + project + status=expired)");
+  const copy = byFk(opened.root, "copy-lead:shop-api");
+  assert.ok(copy, "each row has its own copy button");
+  assert.equal(copy.getAttribute("aria-label"), "Copy for the Lead: shop-api");
+  assert.equal(byClass(copy, "copy-ico")[0].getAttribute("aria-hidden"), "true", "the icon is silent; the label speaks");
+  assert.equal(byClass(copy, "copy-word")[0].textContent, "Copy for the Lead");
+  copy.click();
+  assert.deepEqual(opened.actions.calls.pop(), ["copyOpenFailures", "shop-api", {
+    name: "shop-api",
+    items: [{ runIds: ["run_bad_1"], title: "Broke: login\ntimeout" }, { runIds: ["run_bad_2"], title: "Second failure" }],
+  }], "the whole list of THAT project, with the titles the rows carry");
+  // Same state, same drawing (the state is the fold's, not a lucky render).
+  assert.equal(byClass((await drawMap("en", UI({ pzRestOpen: true }), vm)).root, "pz-rest-proj").length, 2);
   // 中英两套措辞。
-  const zh = await drawMap("zh", UI(), vm);
-  assert.deepEqual(byClass(zh.root, "pz-rest-proj").map((row) => row.children[1].textContent), ["2 件未收尾", "1 件未收尾"]);
+  const zh = await drawMap("zh", UI({ pzRestOpen: true }), vm);
+  assert.match(byFk(zh.root, "pz-rests").textContent, /^2 个项目共 3 件未收尾/);
+  assert.deepEqual(byClass(zh.root, "pz-rest-proj").map((row) => byClass(row, "pz-rest-open")[0].children[1].textContent), ["2 件未收尾", "1 件未收尾"]);
+  assert.equal(byClass(zh.root, "copy-lead-btn")[0].textContent.includes("复制给主控"), true);
   // 旧版服务端（没有 unresolvedCount / openFailures）：当作 0，不画那一行，也不冒充未收尾。
   const oldVm = await mapVm({
     ...bodies,
@@ -1392,43 +1427,88 @@ test("P270a-1 projects with only unresolved failures are ONE ordinary row each (
   assert.deepEqual(oldVm.projects, [], "no count (or a shape that is not a positive integer) → no row is invented");
 });
 
-test("P270a-2 a project with tasks keeps its gold card and its number; the rows for band-only projects follow it", async () => {
-  const project = (slug, unresolvedCount) => ({ slug, name: slug, repo: "available", branchesObservedAt: new Date(GEN_MS).toISOString(), consultRecords: "available", counts: {}, unresolvedCount });
-  const bodies = {
-    overview: {
-      status: "ready", generatedAt: new Date(GEN_MS).toISOString(), counts: {},
-      projects: [project("shop-api", 1), project("idle-only", 2), project("quiet", 1)],
-      lanes: [],
-    },
-    workers: {
-      status: "ready", generatedAt: new Date(GEN_MS).toISOString(), truncated: false,
-      workers: [{
-        runId: "run_live", project: { slug: "shop-api", name: "shop-api" }, title: "Doing the thing", subtitle: null,
-        taskType: "code", laneKey: "glm-pro", roleId: "coder", state: "running", liveness: "progress", stage: "active",
-        startedAt: new Date(GEN_MS - 10 * MIN).toISOString(), terminalAt: null, lastEffectAt: new Date(GEN_MS - MIN).toISOString(),
-        quietSince: null, delivery: null, failure: null, attentionIds: [], consult: null,
-        round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
-        superseded: false, supersessionUndeterminable: false,
-      }],
-    },
-    attention: {
-      status: "ready", generatedAt: new Date(GEN_MS).toISOString(), decide: [], anomalies: [], resolved: [], expired: [],
-      openFailures: [
-        { projectSlug: "idle-only", taskKey: "run_x", runIds: ["run_x"], latestRunId: "run_x", sinceMs: GEN_MS - HOUR, next: "handle" },
-        { projectSlug: "idle-only", taskKey: "run_y", runIds: ["run_y"], latestRunId: "run_y", sinceMs: GEN_MS - HOUR, next: "handle" },
-        { projectSlug: "quiet", taskKey: "run_z", runIds: ["run_z"], latestRunId: "run_z", sinceMs: GEN_MS - HOUR, next: "handle" },
-      ],
-    },
-  };
+test("R2 (273) ONE such project is not folded: its own row is drawn (with the copy button) after the projects with tasks; the fold line exists only for several", async () => {
+  const bodies = restBodies({
+    projects: [restProject("shop-api", 0), restProject("idle-only", 1)],
+    openFailures: [openFailure("idle-only", ["run_bad_1"])],
+    workers: [restLiveRow("run_live", "shop-api", "Doing the thing"), restRow("run_bad_1", "idle-only", "Only failure")],
+  });
   const vm = await mapVm(bodies);
-  assert.deepEqual(vm.projects.map((entry) => [entry.key, entry.tasks.length, entry.unresolved]),
-    [["shop-api", 1, 1], ["idle-only", 0, 2], ["quiet", 0, 1]],
-    "projects with tasks first (by creation), then the rows by unresolved count");
-  const { root } = await drawMap("en", UI(), vm);
-  const cards = byClass(root, "pz-proj");
-  assert.equal(cards.length, 1, "only the project with tasks gets a gold card");
-  assert.equal(byClass(cards[0], "pz-ph-main")[0].children[0].textContent, "01", "the numbering counts the projects with tasks");
-  assert.deepEqual(byClass(root, "pz-rest-proj").map((row) => row.children[1].textContent), ["2 unresolved", "1 unresolved"]);
+  assert.deepEqual(vm.projects.map((entry) => [entry.key, entry.tasks.length, entry.unresolved]), [["shop-api", 1, 0], ["idle-only", 0, 1]]);
+  const { root, actions } = await drawMap("en", UI(), vm);
+  assert.equal(byClass(root, "pz-proj").length, 1, "the project with tasks keeps its gold card");
+  assert.equal(byClass(byClass(root, "pz-proj")[0], "pz-ph-main")[0].children[0].textContent, "01");
+  assert.equal(byFk(root, "pz-rests"), undefined, "one project: nothing to fold");
+  const rows = byClass(root, "pz-rest-proj");
+  assert.equal(rows.length, 1, "its own row, drawn directly");
+  assert.deepEqual(byClass(rows[0], "pz-rest-open")[0].children.map((child) => child.textContent), ["idle-only", "1 unresolved"]);
+  byFk(root, "pzu:idle-only").click();
+  assert.deepEqual(actions.calls.pop(), ["openUnresolved", "idle-only"]);
+  byFk(root, "copy-lead:idle-only").click();
+  assert.deepEqual(actions.calls.pop(), ["copyOpenFailures", "idle-only", { name: "idle-only", items: [{ runIds: ["run_bad_1"], title: "Only failure" }] }]);
+  // No projects moving at all: the empty words stand above the row (never silence).
+  const onlyRest = await drawMap("en", UI(), await mapVm(restBodies({ projects: [restProject("idle-only", 1)], openFailures: [openFailure("idle-only", ["run_bad_1"])] })));
+  assert.equal(byClass(onlyRest.root, "empty")[0].textContent, "Nothing is moving right now.");
+  assert.equal(byClass(onlyRest.root, "pz-rest-proj").length, 1);
+  // Two such projects beside a gold card: the card keeps its number and comes first, the fold line after it.
+  const mixed = await mapVm(restBodies({
+    projects: [restProject("shop-api", 0), restProject("idle-a", 2), restProject("idle-b", 1)],
+    openFailures: [openFailure("idle-a", ["run_a1"]), openFailure("idle-a", ["run_a2"]), openFailure("idle-b", ["run_b1"])],
+    workers: [restLiveRow("run_live", "shop-api", "Doing the thing")],
+  }));
+  const mixedDraw = await drawMap("en", UI(), mixed);
+  const blocks = byClass(mixedDraw.root, "pano")[0].children.map((child) => child.className.split(" ")[0]);
+  assert.ok(blocks.indexOf("pz-proj") < blocks.indexOf("pz-rests"), `the fold line comes after the projects with tasks (${blocks.join(" > ")})`);
+  assert.ok(blocks.indexOf("pz-rests") < blocks.indexOf("pz-legend"), "and before the legend");
+  assert.equal(byClass(byClass(mixedDraw.root, "pz-proj")[0], "pz-ph-main")[0].children[0].textContent, "01");
+  assert.match(byFk(mixedDraw.root, "pz-rests").textContent, /^3 unresolved in 2 projects/);
+});
+
+test("R3 (273) the copied text: one line per failure (all its run numbers, the title flattened and cut), the server's count, both languages", () => {
+  const items = [
+    { runIds: ["run_a"], title: "Fix login\ntimeout" },
+    { runIds: ["run_b1", "run_b2"], title: "x".repeat(200) },
+    { runIds: ["run_c"], title: null },
+  ];
+  const en = views.openFailuresQuote({ name: "shop-api", items }, "en");
+  const zh = views.openFailuresQuote({ name: "shop-api", items }, "zh");
+  assert.match(en, /^Project shop-api has 3 failed tasks in WAO that are unresolved\./);
+  assert.match(zh, /^项目 shop-api 在 WAO 里有 3 件失败的任务还没收尾。/);
+  assert.ok(zh.includes("wao runs lineage-close"), "the Chinese text names the way out");
+  assert.ok(en.includes("wao runs lineage-close"));
+  const lines = en.split("\n\n")[1].split("\n");
+  assert.equal(lines.length, 3, "one line per failure, numbered");
+  assert.equal(lines[0], "1. run_a · Fix login timeout", "the newline is flattened");
+  assert.match(lines[1], /^2\. run_b1, run_b2 · x+…$/, "every run number of a multi-round failure; the long title is cut");
+  assert.equal(lines[1].length, 140, "the cut is 120 characters of title (plus the numbering and run numbers)");
+  assert.equal(lines[2], "3. run_c", "no title: the run numbers alone");
+  // Singular / plural and the empty list (the header alone, no dangling blank line).
+  assert.match(views.openFailuresQuote({ name: "idle", items: [{ runIds: ["run_1"], title: "t" }] }, "en"), /has 1 failed task in WAO that is unresolved/);
+  assert.match(views.openFailuresQuote({ name: "idle", items: [] }, "en"), /^Project idle has 0 failed tasks in WAO that are unresolved\./);
+  assert.ok(!views.openFailuresQuote({ name: "idle", items: [] }, "en").includes("\n\n"), "no dangling blank line under an empty list");
+});
+
+test("R4 (273) the fold line and the copy button: one row, the arrow at the right; the button never shrinks below the other buttons' click area and narrow turns it into the icon alone (the aria-label keeps the words)", () => {
+  const fold = cssRule(".pz-rests-h");
+  assert.match(fold, /display:\s*flex/);
+  assert.match(fold, /justify-content:\s*space-between/, "the words left, the arrow right");
+  assert.match(fold, /min-height:\s*38px/);
+  const row = cssRule(".pz-rest-proj");
+  assert.match(row, /display:\s*flex/);
+  assert.match(cssRule(".pz-rest-open b"), /text-overflow:\s*ellipsis/, "the name gives way first");
+  assert.match(cssRule(".pz-rest-open .unres"), /white-space:\s*nowrap/, "the count never breaks");
+  const button = cssRule(".copy-lead-btn");
+  assert.match(button, /display:\s*inline-flex/);
+  assert.match(button, /min-height:\s*36px/, "as tall as the other buttons");
+  assert.match(button, /min-width:\s*36px/, "and as wide as a touch target even with the word hidden");
+  assert.match(button, /flex:\s*none/, "the row's name gives way, never the button");
+  // Narrow: the long word goes, the icon (aria-hidden) stays under a button with the full aria-label — but the
+  // short "Copied" still shows (its class keeps the word on screen).
+  assert.match(CSS, /@media \(max-width: 520px\) \{\s*\.copy-lead-btn:not\(\.copied\) \.copy-word \{ display: none; \}/);
+  assert.match(cssRule(".copy-fail"), /min-width:\s*0/);
+  assert.match(cssRule(".copy-ref"), /white-space:\s*pre-wrap/, "the refused copy's text keeps its lines and wraps");
+  assert.match(cssRule(".copy-ref"), /user-select:\s*text/, "and can be selected for Ctrl+C");
+  assert.equal(cssRule(".pz-rest"), "", "the retired foot line's rule is gone");
 });
 
 

@@ -685,6 +685,9 @@ function optionsOf(overview, rows, view) {
 /**
  * The Workers page view model.
  *
+ * Batch 273: with the project + unresolved filters on (`copyList`), the page also carries the project's whole
+ * open-failure list for its "Copy for the Lead" button.
+ *
  * @param {{overview: object, workers: object, attention: object}} bodies — the three bodies of one publication
  * @param {{refMs: number, view: object, startingOpen?: boolean}} context — the publication time (every duration
  *   counts to it), the view state (parseWorkersHash) and whether the Owner opened the Starting line by hand
@@ -696,6 +699,11 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   const attached = attachmentsOf(attention);
   const options = optionsOf(overview, rows, view);
   const nameOf = (key, value) => options[key]?.find((option) => option.value === value)?.name ?? null;
+  // 第 273 批：历史页筛到"一个项目 + 未收尾"时，计数行带一个"复制给主控"——这一项目全部未收尾的件
+  // （服务端清单；搜索与其他筛选都不碰它）。没筛到单个项目就没有收件人，不给按钮。
+  const copyList = view.project !== null && view.status === "expired"
+    ? { name: nameOf("project", view.project) ?? view.project, items: openFailureItems(attention, rows, view.project) }
+    : null;
 
   const shown = rows.filter((row) => matches(row, view, attached));
   const shownIds = new Set(shown.map((row) => row.runId));
@@ -770,6 +778,7 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
     truncated,
     total: totalTasks,
     matched: matchedTasks,
+    copyList,
     running: { count: running.length, entries: running },
     starting,
     finished: { count: finished.length, entries: finished },
@@ -992,8 +1001,9 @@ function panoTask(entry, primary, refMs) {
  *
  * Batch 270 / 270a: each project also carries `unresolved` — the server's count of unresolved failures (one per
  * task, never computed here). A project that has nothing moving but unresolved failures is drawn AFTER every
- * project with tasks as ONE ordinary row (no gold band, no tracks, no number), most unresolved first; the band's
- * "N unresolved" button and that row open History on the project's filter.
+ * project with tasks: ONE folded line over all of them (batch 273; one such project is drawn as its own row),
+ * most unresolved first, each carrying the server's open-failure list (`failures`) for its copy button; the
+ * band's "N unresolved" button and that row open History on the project's filter.
  */
 export function buildPano({ overview, workers, attention }, { refMs }) {
   const rows = listedRows(workers);
@@ -1029,11 +1039,12 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
     // The project's own place: its newest-created task (Owner 240 — no "something is wrong first" rule any more).
     createdMs: latest(tasks.map((task) => task.createdMs)),
   })).sort(compareCreated);
-  // 第 270a 批：只有未收尾失败、没有任务的项目排到所有有任务的项目之后，每个一行（普通底色，
-  // 不占一整张卡）；按未收尾件数从多到少。它们没有编号。
+  // 第 270a 批：只有未收尾失败、没有任务的项目排到所有有任务的项目之后，每行一件（普通底色，
+  // 不占一整张卡）；第 273 批起它们在页面上合成一行折叠条，这里的顺序就是展开后的顺序（件数从多到少），
+  // 每行带上服务端的未收尾清单（复制按钮的内容）。它们没有编号。
   const restProjects = [...names]
     .filter(([slug]) => !byProject.has(slug) && (unresolvedOf.get(slug) ?? 0) > 0)
-    .map(([slug, name]) => ({ key: slug, name, tasks: [], unresolved: unresolvedOf.get(slug), createdMs: null }))
+    .map(([slug, name]) => ({ key: slug, name, tasks: [], unresolved: unresolvedOf.get(slug), failures: openFailureItems(attention, rows, slug), createdMs: null }))
     .sort((a, b) => b.unresolved - a.unresolved || byText(a.key, b.key));
   const projects = [...taskProjects, ...restProjects];
   const taskCount = projects.reduce((sum, project) => sum + project.tasks.length, 0);
@@ -1044,7 +1055,6 @@ export function buildPano({ overview, workers, attention }, { refMs }) {
     projects,
     taskCount,
     projectCount: known,
-    restCount: Math.max(0, known - projects.length),
     truncated,
   };
 }
@@ -1058,6 +1068,29 @@ function projectUnresolvedCounts(overview) {
     if (Number.isInteger(count) && count > 0) out.set(project.slug, count);
   }
   return out;
+}
+
+/**
+ * Batch 273: the server's open-failure list for ONE project, as the copy line needs it — the failure's
+ * run ids (oldest first, every round) and the newest title the listed rows carry for any of them (null:
+ * the line keeps the run numbers alone). The list itself is the server's (attention.openFailures); nothing
+ * here decides whether a failure is unresolved.
+ */
+function openFailureItems(attention, rows, projectSlug) {
+  const titles = new Map();
+  for (const row of rows) {
+    const title = text(row.title);
+    if (title !== null) titles.set(row.runId, title);
+  }
+  const items = [];
+  for (const item of Array.isArray(attention?.openFailures) ? attention.openFailures : []) {
+    if (!isObject(item) || item.projectSlug !== projectSlug) continue;
+    const runIds = (Array.isArray(item.runIds) ? item.runIds : []).filter((runId) => typeof runId === "string" && runId.length > 0);
+    if (runIds.length === 0) continue;
+    const latest = [item.latestRunId, ...runIds.slice().reverse()].map((runId) => titles.get(runId)).find((title) => title !== undefined);
+    items.push({ runIds, title: latest ?? null });
+  }
+  return items;
 }
 
 /** The page vm of buildMain's map result plus the platform map. */

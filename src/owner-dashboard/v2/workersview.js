@@ -21,7 +21,7 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, dayCard, h, mount, taskRowNode } from "./views.js";
+import { claim, chevron, copyLeadButton, copyLeadFallback, dayCard, h, mount, taskRowNode } from "./views.js";
 import { formatLaneName, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
@@ -182,12 +182,33 @@ function startingNode(starting, lang, actions) {
   );
 }
 
-function listNodes(vm, lang, actions) {
+/**
+ * The count line above the rows ("N of M shown"). Batch 273: with the project + unresolved filters on it also
+ * carries the button that copies this project's whole open-failure list, and the full text of a refused copy
+ * under it.
+ */
+function matchedNode(vm, lang, actions, copy) {
+  if (!hasFilters(vm.view)) return null;
+  const listCopy = vm.copyList === null || vm.copyList === undefined ? null : vm.copyList;
+  return h(
+    "div",
+    { class: "wk-copyline" },
+    h(
+      "div",
+      { class: "wk-matched-row" },
+      h("p", { class: "note wk-matched", text: t(lang, "wk.matched", { n: vm.matched, total: vm.total }) }),
+      listCopy === null ? null : copyLeadButton("hist", listCopy, lang, actions, copy),
+    ),
+    listCopy === null ? null : copyLeadFallback("hist", copy, lang),
+  );
+}
+
+function listNodes(vm, lang, actions, copy) {
   if (vm.empty === "none") return [vm.staleMsg ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null, h("p", { class: "empty", text: t(lang, "wk.empty.none") }), vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null];
   return [
     vm.staleMsg ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
     vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null,
-    hasFilters(vm.view) ? h("p", { class: "note wk-matched", text: t(lang, "wk.matched", { n: vm.matched, total: vm.total }) }) : null,
+    matchedNode(vm, lang, actions, copy),
     vm.empty === "filtered" ? h("p", { class: "empty", text: t(lang, "wk.empty.filtered") }) : null,
     vm.empty === "filtered" ? null : startingNode(vm.starting, lang, actions),
     vm.empty === "filtered" ? null : h("div", { class: "rows hist-rows" }, rowNodes(vm, lang, actions)),
@@ -236,8 +257,9 @@ function syncSearch(input, q, lang) {
 /**
  * Draw the History page into `root`. Everything it shows is in the view model: the filters, the
  * search and the open run (they live in the URL fragment) and whether the Starting line is open.
+ * `copy` is the app's last "Copy for the Lead" result (its key, result and full text); null for none.
  */
-export function renderWorkersPage(root, vm, lang, actions, openKey = null) {
+export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null) {
   const frame = ensureFrame(root, lang, actions);
   const [, day, top, list] = frame.children;
   const [search, filters] = top.children;
@@ -245,5 +267,5 @@ export function renderWorkersPage(root, vm, lang, actions, openKey = null) {
   mount(day, JSON.stringify(["day", vm.day ?? null, lang]), () => (vm.day === null || vm.day === undefined ? [] : [dayCard(vm.day, lang)]));
   mount(filters, filterSignature(vm, lang, openKey), () => filterNodes(vm, lang, actions, openKey));
   syncSearch(search, vm.q, lang);
-  mount(list, JSON.stringify([vm, lang]), () => listNodes(vm, lang, actions));
+  mount(list, JSON.stringify([vm, lang, copy]), () => listNodes(vm, lang, actions, copy));
 }
