@@ -1380,6 +1380,11 @@ test("决定 0066: kimi-code / opencode(JSONC) / zcode 插件 / claude-desktop �
     writeJson(join(home, ".kimi-code", "mcp.json"), { mcpServers: { wao: waoEntry(expectedStdio) } });
     assert.equal(state("kimi-code"), "registered");
 
+    // antigravity：全局 mcp_config.json
+    assert.equal(state("antigravity"), "not_registered");
+    writeJson(join(home, ".gemini", "config", "mcp_config.json"), { mcpServers: { wao: waoEntry(expectedStdio) } });
+    assert.equal(state("antigravity"), "registered");
+
     // opencode：JSONC（注释 + 尾逗号）、command 是 argv 数组
     writeJson(join(home, ".config", "opencode", "opencode.jsonc"),
       `{\n  // comment with "quotes" and // slashes\n  "mcp": { /* block */ "wao": { "type": "local", "command": ["node", "x.cjs", ${JSON.stringify(expectedStdio)}], "enabled": true, }, },\n}\n`);

@@ -73,7 +73,7 @@ Commands:
   worktree reclaim [--cwd DIR] [--include <runId>]... [--ref-root <dir>]... --out <plan.json> [--run-dir DIR]   # 只读普查分类写清退计划，打印计划 sha256（--apply 须带同一值）；--ref-root 把该目录的 .md 也纳入短 SHA 引用面（记进计划）
   worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]   # 执行已批准计划：分支先全量进 bundle，复核后摘树删分支，记录落 runs-archive/
 
-MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code, codex, zcode, kimi-code, opencode, claude-desktop, dsh):
+MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code, codex, zcode, kimi-code, opencode, claude-desktop, antigravity, dsh):
   mcp status [--host <host>] [--cwd <git-root>]   # read-only: is WAO's MCP registered on this harness? no --host = every known host
   mcp bind --host <host> [--cwd <git-root>]   # codex: writes the project's .codex/config.toml (target: --cwd, else WAO_TARGET_CWD, else the current directory; pass --cwd); every other host: prints the exact registration command/snippet (WAO never writes their config)
   mcp unbind --host codex --cwd <git-root>

@@ -39,6 +39,8 @@
 //                 当时在面的全部工具（前缀 mcp__wao__），并在真实会话里调用
 //                 lead_preflight 返回完整结果（server build 行确认加载本检出
 //                 HEAD）。片段见 docs/usage/host.md。
+//   antigravity — 真机验证（2026-12-13，桌面 App 2.40.0）：WAO 的 stdio 服务由
+//                 Antigravity 的 language_server 进程启动并在跑；Owner 日常在用。
 //   （2026-10-12 同批复验：claude-code 用户级注册后中立仓库无头会话加载当时
 //   在面的全部工具；codex 0.159.2 `codex exec` 成功调用 WAO 工具。详见决定 0066。）
 //   skillSlot   — 2026-11-02 Lead 实测（决定 0107）：各候选目录放临时探针技能，
@@ -259,6 +261,18 @@ export const HOST_DESCRIPTORS = [
     configHint: "%APPDATA%\\Claude\\claude_desktop_config.json",
     example: () =>
       "把 mcp bind --host claude-desktop emit 的 mcpServers.wao 条目并入 %APPDATA%\\Claude\\claude_desktop_config.json，完全退出并重启 Claude 桌面端",
+  },
+  {
+    id: "antigravity",
+    label: "Google Antigravity (desktop app)",
+    snippet: true,
+    autoBind: false,
+    hostVerified: true, // 2026-12-13 真机验证（见文件头证据锚点）
+    stability: "stable",
+    renderSnippet: mcpServersShape,
+    configHint: "~/.gemini/config/mcp_config.json",
+    example: () =>
+      "把 mcp bind --host antigravity emit 的 mcpServers.wao 条目并入 ~/.gemini/config/mcp_config.json，重启 Antigravity",
   },
   {
     id: "dsh",

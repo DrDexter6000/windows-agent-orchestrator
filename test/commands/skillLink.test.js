@@ -296,7 +296,7 @@ test("决定0107: 未知宿主固定文案拒绝并列出宿主闭集；无 skil
   try {
     await expectRefusal(
       linkSkill({ host: "no-such-host", homeDir: home, checkoutRoot: checkout }),
-      /未知宿主：no-such-host.*claude-code, codex, zcode, kimi-code, opencode, claude-desktop, dsh/,
+      /未知宿主：no-such-host.*claude-code, codex, zcode, kimi-code, opencode, claude-desktop, antigravity, dsh/,
     );
     const manual = await linkSkill({ host: "zcode", homeDir: home, checkoutRoot: checkout });
     assert.equal(manual.mode, "manual");

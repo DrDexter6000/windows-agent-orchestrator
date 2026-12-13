@@ -628,6 +628,10 @@ const PROBES = {
     const project = fileSource(io, ctx, "project", join(ctx.cwd, ".mcp.json"), (j) => j?.mcpServers?.wao);
     return [local, project, user];
   },
+  // 全局 mcp_config.json 的 mcpServers（2026-12-13 本机核实）；工作区级 .agents/mcp_config.json 未核实，不看。
+  antigravity: (io, ctx) => [
+    fileSource(io, ctx, "user", join(ctx.home, ".gemini", "config", "mcp_config.json"), (j) => j?.mcpServers?.wao),
+  ],
   // ~/.kimi-code/mcp.json 的 mcpServers（2026-10-12 本机实读，2026-09-07 的既有 wao 条目）。
   "kimi-code": (io, ctx) => [
     fileSource(io, ctx, "user", join(ctx.home, ".kimi-code", "mcp.json"), (j) => j?.mcpServers?.wao),
