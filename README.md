@@ -95,15 +95,15 @@ The dashboard is a local, read-only web page designed for a narrow pane. Open it
 host's built-in browser and it becomes a side panel: talk to your Lead on the left, see where
 the work stands on the right. Switch hosts and it is the same dashboard.
 
-![Two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
+![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
 
 The Map page has one row per project; open a row to see which station each task has reached.
-Orange means it is waiting for your Lead. Wide screens work too: the map on the left, and the
-selected task's brief, activity and deliverable on the right. Open it with `wao dashboard`.
+Orange means it is waiting for your Lead.
 
-![Wide layout: the map on the left, one task's live activity on the right](docs/assets/dashboard-wide-en.webp)
+Wide screens work too: the map on the left, and the selected task's brief, activity and
+deliverable on the right. Open it with `wao dashboard`.
 
-<sub>\* The dashboard is the real interface; the projects, tasks and chat are made up, and the host windows are illustrations.</sub>
+![Sample data: wide layout, the map on the left, one task's live activity on the right](docs/assets/dashboard-wide-en.webp)
 
 ## Built by using it
 
