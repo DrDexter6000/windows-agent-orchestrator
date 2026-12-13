@@ -504,7 +504,7 @@ export async function lanesCommand(args, config) {
         const quotaForRow = options.quota
           ? {
               reading: quotaReadingFor(quotaById, row.id, quotaObservedAt),
-              peers: sharedQuotaPeers(row, view.lanes, quotaCacheKeys),
+              peers: sharedQuotaPeers(row, [...view.lanes, ...view.registryLanes], quotaCacheKeys),
             }
           : null;
         out.push(...renderLane(row, width, view.dimensionLabels, options.evidence, quotaForRow));

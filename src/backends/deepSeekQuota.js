@@ -14,7 +14,6 @@ import { createEnvResolver } from "../application/credentialReadiness.js";
 export const QUOTA_SOURCE = "provider-quota-api";
 
 const WEEK_MINS = 7 * 24 * 60;
-const MAX_RESPONSE_CHARS = 64 * 1024;
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -79,7 +78,6 @@ export async function readProviderQuota({ context, timeoutMs = QUOTA_READ_TIMEOU
   } catch {
     return failed(signal.aborted ? "timeout" : "http_error");
   }
-  if (text.length > MAX_RESPONSE_CHARS) return failed("unexpected_shape");
   try {
     const reading = { ...failed("unexpected_shape"), status: "ok", reasonCode: null, ...project(JSON.parse(text)) };
     return isQuotaReading(reading) ? reading : failed("unexpected_shape");

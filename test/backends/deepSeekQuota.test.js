@@ -93,7 +93,6 @@ test("读不到：HTTP 失败、重定向、网络不通、超时、形状不对
     ["网络不通", raise("fetch failed"), "http_error"],
     ["超时", untilAborted, "timeout", { timeoutMs: 30 }],
     ["不是 JSON", async () => new Response("<html>"), "unexpected_shape"],
-    ["响应过大", async () => new Response(" ".repeat(64 * 1024) + JSON.stringify(BALANCE)), "unexpected_shape"],
     ["is_available 不是布尔", json({ ...BALANCE, is_available: "no" }), "unexpected_shape"],
     ["没有 balance_infos", json({ is_available: true }), "unexpected_shape"],
     ["余额不是数字", json({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "many" }] }), "unexpected_shape"],

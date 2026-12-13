@@ -204,9 +204,10 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     // 不吞掉，也不连累行面。
     for (const obs of (traits.observations ?? [])) pushIssue(`画像观察：${obs}`);
   }
-  // inventory 侧与车道无关的 issue 原样上报（invalid_id 等）。
+  // inventory 侧没有落到某一行上的 issue 在这里报。
   for (const i of (inventory?.issues ?? [])) {
     if (i?.code === "invalid_id") pushIssue(`registry 条目 id 非法（不可回显）`);
+    if (i?.code === "invalid_configuration" && laneIds.size > 0 && !laneIds.has(i.agentId)) pushIssue(`私有车道 ${i.agentId} 的条目无效，未列出`);
   }
 
   return {

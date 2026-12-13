@@ -245,6 +245,10 @@ test("buildLanesView：registry 侧不在车道表的自包含条目进 registry
   // 冒充成私有车道。
   const bad = buildLanesView({ ...baseInputs(), lanesDoc: laneDoc([], { ok: false, issues: ["结构坏"] }) });
   assert.deepEqual(bad.registryLanes, [], "结构非法时不列私有车道");
+  const broken = baseInputs();
+  broken.inventory.issues = [{ code: "invalid_configuration", agentId: "broken_seat" }, { code: "invalid_configuration", agentId: "l3" }];
+  assert.deepEqual(buildLanesView(broken).issues.filter((s) => s.includes("条目无效")), ["私有车道 broken_seat 的条目无效，未列出"],
+    "无效的私有条目要报出来；车道自己的无效由接线态表达");
   const unreadable = buildLanesView({ ...baseInputs(), lanesDoc: laneDoc([], { sha256: null }) });
   assert.deepEqual(unreadable.registryLanes, [], "文件缺失时同样省略");
 });

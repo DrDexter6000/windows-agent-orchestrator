@@ -110,7 +110,7 @@ export function probeMachineWiring(agent, { isFileFn, processEnv = process.env, 
  *
  * 返回的读取器：
  *   source          数据源标签（进读数的 source 字段）
- *   contextOf(agent, { resolver }) → Promise<{ok:true, scopeKey, childEnv, cwd}
+ *   contextOf(agent, { resolver }) → Promise<null（没有数据源）| {ok:true, scopeKey, …后端自用，可含凭据，不得输出}
  *     | {ok:false, reasonCode}>  一次调用算出读取进程的全部输入（环境、cwd 与作用域键）
  *   read(agent, { resolver, timeoutMs, now, context }) → Promise<object>
  *     quotaRead.js 闭集形状的读数；context 是 contextOf 的结果，缓存键与 spawn 环境同源
