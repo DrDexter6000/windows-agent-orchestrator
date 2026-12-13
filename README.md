@@ -56,9 +56,9 @@ shared quota pools and peak hours. Outside evidence:
 
 ### No new app to learn
 
-WAO has no chat window and no IDE. It is an MCP server with 17 MCP tools, plus a CLI. The
-one screen it adds is for you: a local, read-only dashboard of runs across projects, items
-that need your attention and live worker activity.
+WAO fills in what your host lacks instead of replacing it: an MCP server with 17 MCP tools,
+plus a CLI. Chat, editing and remote access stay in your host, and progress shows up in a
+[dashboard](#a-dashboard-that-lives-in-your-host) docked beside the conversation.
 
 ### Work comes back with a receipt
 
@@ -89,12 +89,29 @@ flowchart LR
 
 Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
 
+## A dashboard that lives in your host
+
+The dashboard is a local, read-only web page designed for a narrow pane. Open it in your
+host's built-in browser and it becomes a side panel: talk to your Lead on the left, see where
+the work stands on the right. Switch hosts and it is the same dashboard.
+
+![Two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
+
+The Map page has one row per project; open a row to see which station each task has reached.
+Orange means it is waiting for your Lead. Wide screens work too: the map on the left, and the
+selected task's brief, activity and deliverable on the right. Open it with `wao dashboard`.
+
+![Wide layout: the map on the left, one task's live activity on the right](docs/assets/dashboard-wide-en.webp)
+
+<sub>\* The dashboard is the real interface; the projects, tasks and chat are made up, and the host windows are illustrations.</sub>
+
 ## Built by using it
 
 An upgrade broke the orchestrator WAO's author relied on, a tool that kept its state machine
-in prompts. The search for a replacement began in mid-June 2026 and found nothing lean enough:
-no extra UI, just a fit for the workflow already in place. So the author built one, and the
-first public commit landed on 2026-06-29.
+in prompts. The search for a replacement began in mid-June 2026. Most of what turned up was a
+heavyweight standalone app out to replace the host you already use; the author wanted a layer
+that complements it. Nothing fit, so the work began, and the first public commit landed on
+2026-06-29.
 
 As of 2026-12-13:
 
