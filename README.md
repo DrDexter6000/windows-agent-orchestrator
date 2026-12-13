@@ -11,10 +11,8 @@ English · [简体中文](README.zh-CN.md)
 
 WAO lets the agent you already use (Claude Code, Codex, Claude Desktop, OpenCode, any MCP
 host) hand work to Claude Code, Codex, GLM, Kimi and DeepSeek workers on your own Windows
-machine. Each worker runs in its vendor's own harness, and your Lead stays in the app you
-already use (its interface, remote control, computer use and whatever its vendor ships next
-all keep working; WAO rebuilds none of it). The work runs on the subscriptions and quota you
-already have. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
+machine. Each worker runs in its vendor's own harness, on the subscriptions and quota you
+already pay for. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
 
 > **Start here:** point your agent at this repo and say *"install WAO by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
@@ -25,54 +23,65 @@ Windows-native, no Docker or WSL · two production dependencies
 
 ### AaaU: Agent as a User
 
-SaaS is built for people. WAO is built for your Lead agent, so we gave an agent the Chief
-Experience Officer's chair. It builds WAO with WAO: when something gets in its way, it files
-a complaint, dispatches workers through WAO to fix it, and goes back to work with the better
-tool.
+SaaS is built for people. WAO is built for your Lead agent, so I made an agent its Chief
+Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
+complaint, dispatches workers to fix it, and goes back to work with a better tool.
 
-Six months in, its toolset is down from 23 to 17; defaults and errors that say what to do
-have replaced rules it had to memorize. Your agent starts where ours left off. People still
-set the direction and decide what ships.
+Six months in, the toolset has shrunk from 23 to 17, and the rules it once had to memorize
+are now defaults, or error messages that say what to do next. Your agent starts where mine
+left off. A human still sets the direction and decides what ships.
 
 ### Every model in its own harness
 
-A vendor tunes its harness for its own model: prompts, tools, caching, permissions. WAO
-drives that harness directly and re-implements nobody's protocol: Claude Code, Codex CLI,
-ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google
-Antigravity CLI. Tokens are billed to the worker's own subscription or API quota instead of
-being burned in your Lead's context. 7 backend adapters are supported, and 14 lanes ship
-preconfigured.
+Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. WAO
+drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
+GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
+CLI. Tokens come out of the worker's own subscription or API quota, not your Lead's context.
+7 backend adapters are supported, and 14 lanes ship preconfigured.
 
 ### Cheap hands, sharp eyes, a council on call
 
-Model families make different mistakes. Let a cost-efficient model do the work and a
-stronger one check it, or put one question to several families with `run_consult`. Every
-seat's full answer stays on record, nothing is blended into a summary, and your Lead
-makes the call. `wao lanes` shows who is good at what on one screen: star ratings for
-coding, bug-catching and research (measured ones carry their sample size), cost tier,
-shared quota pools and peak hours. Outside evidence:
-[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
+Different model families make different mistakes. Let a cheaper model do the work and a
+stronger one check it, or ask several families the same question with `run_consult`. You get
+every answer in full, not blended into a summary, and your Lead makes the call. `wao lanes`
+shows who is good at what on one screen: star ratings for coding, bug-catching and research
+(measured ones carry their sample size), cost tier, shared quota pools and peak hours. Why
+mixing models helps: [OpenRouter
+Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
-### No new app to learn
+### It works with your host, not instead of it
 
-WAO fills in what your host lacks instead of replacing it: an MCP server with 17 MCP tools,
-plus a CLI. Chat, editing and remote access stay in your host, and progress shows up in a
-[dashboard](#a-dashboard-that-lives-in-your-host) docked beside the conversation.
+Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to be
+the new one: a big standalone program you move into. Moving in means giving up the app you
+know, then waiting for the new one to catch up every time your old host ships a feature.
+
+WAO leaves alone what your host already does well and adds only what it lacks: workers from
+other vendors, a separate worktree for each delivery, a record you can check, and progress
+across projects. For you, that means:
+
+- **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
+- **Nothing new to learn.** To hand off work, tell your Lead. To check progress, look at the
+  [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
+- **Host upgrades are yours right away.** When the vendor ships something new, you don't wait
+  for WAO to rebuild it.
+- **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
+
+WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
 
 ### Work comes back with a receipt
 
-A delivery task runs in its own git worktree and comes back as a commit, together with
-the results of the checks your Lead named. Whether it merges is up to you or your Lead;
-WAO never merges it. Every run is written to a transcript, and that file is the record,
-whatever any agent remembers. WAO watches, packages and presents; it does not supervise,
-accept or decide. That is WAO's constitution, set down in [`docs/01-prd.md`](docs/01-prd.md) §0.
+A delivery task runs in its own git worktree and comes back as a commit, along with the
+results of the checks your Lead asked for. You or your Lead decide whether to merge; WAO never
+does it for you. Every run is written to a transcript, and the transcript is what counts, not
+what any agent remembers. WAO watches, packages and presents; it does not supervise, accept or
+decide. That is its constitution, written down in [`docs/01-prd.md`](docs/01-prd.md) §0.
 
 ## How a delivery goes
 
-1. Your Lead checks the workers and lanes (`lead_preflight`) and dispatches a bounded task (`run_dispatch`).
+1. Your Lead checks the workers and lanes (`lead_preflight`) and dispatches a clearly scoped task (`run_dispatch`).
 2. It waits and watches (`run_await_result`, `run_activity`) while the worker runs in its own worktree.
-3. It reads the delivery and its check results (`run_delivery`, `run_delivery_review`), asking a council first if it wants one.
+3. It reads the delivery and its check results (`run_delivery`, `run_delivery_review`), and can ask a council first.
 4. It accepts or rejects (`run_delivery_decide`); WAO records the decision.
 
 ```mermaid
@@ -93,12 +102,12 @@ Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL
 
 The dashboard is a local, read-only web page designed for a narrow pane. Open it in your
 host's built-in browser and it becomes a side panel: talk to your Lead on the left, see where
-the work stands on the right. Switch hosts and it is the same dashboard.
+the work stands on the right. Switch hosts and the dashboard stays the same.
 
 ![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
 
-The Map page has one row per project; open a row to see which station each task has reached.
-Orange means it is waiting for your Lead.
+The Map page has one row per project. Open a row to see how far along each task is; orange
+means it is waiting for your Lead.
 
 Wide screens work too: the map on the left, and the selected task's brief, activity and
 deliverable on the right. Open it with `wao dashboard`.
@@ -107,25 +116,25 @@ deliverable on the right. Open it with `wao dashboard`.
 
 ## Built by using it
 
-An upgrade broke the orchestrator WAO's author relied on, a tool that kept its state machine
-in prompts. The search for a replacement began in mid-June 2026. Most of what turned up was a
-heavyweight standalone app out to replace the host you already use; the author wanted a layer
-that complements it. Nothing fit, so the work began, and the first public commit landed on
-2026-06-29.
+The orchestrator I used to rely on kept its state machine in prompts, and one upgrade broke
+the whole thing. In mid-June 2026 I went looking for a replacement. Most of what I found was
+heavyweight and standalone, and wanted to replace the host I was already happy with. I wanted
+something that would work alongside it. Nothing fit, so I built my own, and the first public
+commit landed on 2026-06-29.
 
 As of 2026-12-13:
 
-- about 280 development batches, all down the same path: task brief, delivery, cross-family
+- about 280 batches of work, each one through the same steps: task brief, delivery, cross-family
   review, full test run on Windows, Lead decision
 - 1,850+ commits, 430 test files
-- about 460 technical-debt items logged along the way; just over 40 remain, 13 of them deliberate
-  design limits
+- about 460 technical-debt items logged along the way; just over 40 are still open, 13 of them
+  deliberate design limits
 
 ## What's new in v0.16.0 (2026-12-10)
 
-- **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, commands run in the OS sandbox).
-- **Owner dashboard v3** — narrow-screen first, best opened in your Lead host's built-in browser; three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
-- **Continue after accept** — an accepted delivery can still be continued; worktrees and sessions are released by `wao worktree reclaim`.
+- **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, with commands run in the OS sandbox).
+- **Owner dashboard v3** — designed for a narrow pane and best opened in your host's built-in browser; three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
+- **Continue after accept** — you can keep working on a delivery after accepting it; `wao worktree reclaim` frees the worktrees and sessions.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md).
 
 ## Quick start
