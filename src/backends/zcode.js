@@ -1997,9 +1997,8 @@ export class ZcodeBackend {
     // 上限才降级——快照抛错降级走树+工作树+作业全不可用；仅作业读数不可用只
     // 降级作业证词（走树与工作树照常），收口文案照旧带
     // `process job unavailable (<原因>)`，绝不当"无活动"。读到有效作业读数时
-    // 计数清零；无界重试不存在（每拍至多一次取样）。waitForReadable：快照
-    // 抛错时不按上限降级，一直重取。
-    const observeWindow = async (waitForReadable) => {
+    // 计数清零；无界重试不存在（每拍至多一次取样）。
+    const observeWindow = async () => {
       if (windowBaseline !== null && stallNow() - windowBaseline.at < PROCESS_ACTIVITY_WINDOW_MS) return "pending";
       let tree = null;
       let hostRow = null;
@@ -2033,7 +2032,8 @@ export class ZcodeBackend {
       }
       if (snapshotThrew || jobUnreadable) {
         probeFailures = failuresAtRead + 1;
-        if (probeFailures < PROCESS_PROBE_MAX_FAILURES || (snapshotThrew && waitForReadable)) return "pending";
+        if (probeFailures < PROCESS_PROBE_MAX_FAILURES) return "pending";
+        if (snapshotThrew && anyNewPart && stallTracker.stallMs() < NO_PROGRESS_CEILING_MS) return "pending";
         if (snapshotThrew) {
           tree = null;
           hostRow = null;
@@ -2389,9 +2389,7 @@ export class ZcodeBackend {
           // 流也没来——执行收口。
           outcome = closeEvidence;
         } else {
-          const observed = await observeWindow(
-            closeGate === "stalled" && stallTracker.stallMs() < NO_PROGRESS_CEILING_MS,
-          );
+          const observed = await observeWindow();
           if (observed === null) {
             outcome = "process activity unavailable";
           } else if (observed === "alive" || observed === "pending") {
