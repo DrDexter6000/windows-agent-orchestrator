@@ -8,7 +8,7 @@
 import { mkdir, rename, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { readTranscript, findState, findFirstBound } from "../transcript.js";
+import { readTranscript, findState, findFirstBound, findLatest } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import {
   formatDuration,
@@ -166,7 +166,7 @@ export function buildDashboard(runs, stageProgress = null) {
     // （cli.test.js M8-2 系列既有契约）。agentId/ageMs 不在本轮锚点。
     const scope = boundReportScope(events, runId) ?? events;
     const state = findState(scope);
-    const metricsEv = scope.find((e) => e.type === "run.metrics");
+    const metricsEv = findLatest(scope, "run.metrics");
     const tokens = metricsEv?.tokens ?? {};
     const costUsd = typeof metricsEv?.costUsd === "number" ? metricsEv.costUsd : undefined;
 

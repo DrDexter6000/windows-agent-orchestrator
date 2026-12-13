@@ -35,6 +35,27 @@ function isErrorResultFrame(obj) {
     || (typeof obj?.subtype === "string" && obj.subtype.startsWith("error"));
 }
 
+// [metrics tokens 轴, result.usage 字段, result.modelUsage[模型] 字段]
+const RESULT_COUNTS = [
+  ["input", "input_tokens", "inputTokens"],
+  ["output", "output_tokens", "outputTokens"],
+  ["cacheRead", "cache_read_input_tokens", "cacheReadInputTokens"],
+  ["cacheWrite", "cache_creation_input_tokens", "cacheCreationInputTokens"],
+];
+
+function addCounts(totals, source, column) {
+  for (const row of RESULT_COUNTS) {
+    const value = source?.[row[column]];
+    if (typeof value === "number" && Number.isFinite(value)) totals[row[0]] = (totals[row[0]] ?? 0) + value;
+  }
+  return totals;
+}
+
+// 子代理的 assistant 帧（parent_tool_use_id 非空）不是主会话请求。
+function isSubagentFrame(obj) {
+  return typeof obj?.parent_tool_use_id === "string" && obj.parent_tool_use_id.length > 0;
+}
+
 function resultReportsMissingProviderSession(obj) {
   if (!isErrorResultFrame(obj)) return false;
   const texts = [];
@@ -81,6 +102,7 @@ function resultReportsMissingProviderSession(obj) {
  *                                              PROVIDER_SESSION_NOT_FOUND_ERROR)——固定句，
  *                                              不回显 provider 原文里的 opaque uuid（0114）
  *   type:"result" + error                     → metricsEvent(usage) + doneEvent("failed")
+ *   result 帧的用量                           → 见 _resultMetrics
  *   system init/api_retry                     → payload-free runtime activity
  *   system/background_tasks_changed            → 记住"还有没有后台任务"（零载荷，只留布尔）；
  *                                              不发事件
@@ -93,14 +115,17 @@ function resultReportsMissingProviderSession(obj) {
  */
 export class ClaudeStreamParser extends LineStreamParser {
   /**
-   * @param {{expectedSessionId?: string}} [opts] 会审谱系续接：派发给 CLI 的那个 UUID。
-   *   init 帧报的 session_id **等于它**时才记为 provider 会话 id（核对 UUID，让转录里有
-   *   "后端确认接回同一会话"的事实）；不等或没给 = 不捕获，原始 session_id 绝不落盘。
+   * @param {{expectedSessionId?: string, isResumeTurn?: boolean}} [opts] expectedSessionId：
+   *   会审谱系续接派发给 CLI 的那个 UUID。init 帧报的 session_id **等于它**时才记为
+   *   provider 会话 id（核对 UUID，让转录里有"后端确认接回同一会话"的事实）；不等或没给
+   *   = 不捕获，原始 session_id 绝不落盘。isResumeTurn：本进程以 --resume 起（见 _resultMetrics）。
    */
-  constructor({ expectedSessionId } = {}) {
+  constructor({ expectedSessionId, isResumeTurn } = {}) {
     super();
     this._expectedSessionId = typeof expectedSessionId === "string" && expectedSessionId.length > 0
       ? expectedSessionId : null;
+    this._isResumeTurn = isResumeTurn === true;
+    this._usageTotals = {};
     // TD-12：claude-code stream-json 偶发重发同一 message.id 的 assistant 行。
     // 按 id 去重，避免 transcript 重复 message + scorecard 计数偏高。
     // 每个 run 独立 parser 实例（见 ProcessBackend），故 Set 生命周期 = 单 run。
@@ -128,11 +153,25 @@ export class ClaudeStreamParser extends LineStreamParser {
     // of every emitted assistant message and skip a result fallback whose text
     // is identical. Bounded: one entry per assistant message in this run.
     this._emittedAssistantTexts = new Set();
-    // 第一个请求的用量：第一条 assistant 消息的 message.usage（每个 assistant
-    // 消息对应一次模型请求；input/cache_read 是分开的计数，input 不含缓存）。
-    // 只看第一条 assistant 行，后面的请求不覆盖。
+    // 第一个请求的用量：第一条主会话 assistant 消息的 message.usage（每个
+    // assistant 消息对应一次模型请求；input/cache_read 是分开的计数，input 不含
+    // 缓存）。只看第一条主会话行，后面的请求不覆盖；子代理帧（parent_tool_use_id
+    // 非空）不是主会话请求，不算也不占"第一条"。
     this._firstRequest = null;
     this._firstRequestSeen = false;
+  }
+
+  // 一个 result 帧 → 截至此帧的本运行用量（读侧取最后一条）。CLI 2.1.337 实测：
+  // usage 只算本帧主会话；modelUsage 与 total_cost_usd 含子代理、跨帧累计，但
+  // --resume 后是否接着上一轮往上加，要看上一轮进程有没有来得及写 cost-state，
+  // 所以续接轮两个都不用：只累加 usage，不给花费。
+  _resultMetrics(obj) {
+    addCounts(this._usageTotals, obj.usage, 1);
+    if (this._isResumeTurn) return metricsEvent(this._usageTotals);
+    const withSubagents = {};
+    for (const entry of Object.values(obj.modelUsage ?? {})) addCounts(withSubagents, entry, 2);
+    const tokens = Object.keys(withSubagents).length > 0 ? withSubagents : this._usageTotals;
+    return metricsEvent({ ...tokens, costUsd: obj.total_cost_usd });
   }
 
   /**
@@ -180,8 +219,8 @@ export class ClaudeStreamParser extends LineStreamParser {
       const content = obj.message?.content;
       if (!Array.isArray(content)) return [];
       // 首个请求用量（见构造函数注释）。usage 在 message.usage；只记上游报出
-      // 的 input_tokens 与 cache_read_input_tokens。
-      if (!this._firstRequestSeen) {
+      // 的 input_tokens 与 cache_read_input_tokens。子代理帧不算、也不占"第一条"。
+      if (!this._firstRequestSeen && !isSubagentFrame(obj)) {
         this._firstRequestSeen = true;
         const usage = obj.message?.usage;
         if (usage && typeof usage === "object") {
@@ -267,15 +306,8 @@ export class ClaudeStreamParser extends LineStreamParser {
     if (obj.type === "result") {
       const events = [];
       // 提取 token usage（M4）
-      const u = obj.usage;
-      if (u) {
-        const metrics = metricsEvent({
-          input: u.input_tokens,
-          output: u.output_tokens,
-          cacheRead: u.cache_read_input_tokens,
-          cacheWrite: u.cache_creation_input_tokens,
-          costUsd: typeof obj.total_cost_usd === "number" ? obj.total_cost_usd : undefined,
-        });
+      if (obj.usage) {
+        const metrics = this._resultMetrics(obj);
         if (this._firstRequest) metrics.firstRequest = this._firstRequest;
         events.push(metrics);
       }

@@ -209,9 +209,8 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // "每条纠偏多一个 result" 猜收口（claude 会把纠偏并进当前轮，只出一个 result）。
   acknowledgesCorrections = true;
 
-  // 用量计量范围（TD-333，决定 0114 §3）：stream-json 的 result 帧 usage 是
-  // 本次 CLI 调用自己的合计（每次 run 一个进程，resume 也另起进程），不含
-  // 更早的 WAO run——本运行范围。input_tokens 与 cache_read_input_tokens /
+  // 用量计量范围（TD-333，决定 0114 §3）：解析器只报本运行的量（见其
+  // _resultMetrics）。input_tokens 与 cache_read_input_tokens /
   // cache_creation_input_tokens 是分开的计数（Anthropic 形状），input 不
   // 含缓存，因此缓存占比直接用 cacheRead ÷ (input + cacheRead)。
   usageScope = "run";
@@ -226,6 +225,11 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // TD-352（2026-11-18 实测，CLI 2.1.326）：`--resume` 沿用建会话时的系统提示，新的
   // `--append-system-prompt` 不生效。resume 轮由 ProcessBackend 把本轮合同重述进提示词。
   resumeKeepsSessionInstructions = true;
+
+  // 续接轮的用量口径与首轮不同（解析器 _resultMetrics）。
+  parserOptions(agent, task) {
+    return { ...super.parserOptions(agent, task), isResumeTurn: task?.sessionReuse?.turn === "resume" };
+  }
 
   // ADR-0025 批次 2（TD-87）：claude stream-json 的 result 帧携带 usage
   // （ClaudeStreamParser 产出 metrics token 事实）——tokenBudget 闸门对该

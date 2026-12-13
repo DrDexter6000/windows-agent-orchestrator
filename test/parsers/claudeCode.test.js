@@ -877,6 +877,224 @@ test("b197: 出错帧不受影响——num_turns: 0 的出错帧仍按原路收�
   assert.equal(legacy.at(-1).reason, "completed", "出错形状的帧不受零回合规则改写");
 });
 
+// ===== b282（第 3 轮口径）：result 用量都按**本运行**落账，首轮/续接轮分开取数 =====
+//
+// 帧上三套数：usage 只算本帧主会话（不含子代理，同运行第二个 result 帧也不含
+// 前一帧）；modelUsage 按模型分、含子代理；total_cost_usd 与 modelUsage 同源。
+// 跨 --resume 三者是否累计不可靠（CLI 只在正常退出时写 cost-state），故：
+// 首轮 → 有可用 modelUsage 用它的四计数求和（含子代理），否则用 usage，costUsd
+// 照取 total_cost_usd；续接轮（isResumeTurn）→ modelUsage/total_cost_usd 一律
+// 不用，tokens = 到本帧为止各 result 帧 usage 的累加（读侧取最后一条即本运行
+// 合计），不带 costUsd。真实数：
+//   帧 1 usage 8/1464/66761/23488；modelUsage 16/2512/77490/28560；cost 0.0073641
+//   帧 2 usage 4/118/23488/1037；modelUsage 22/2633/104554/29788；cost 0.007927115
+//   一次真实续接进程的单帧 usage 2/144/17919/3641（modelUsage 4/149/35429/7171，
+//   total_cost_usd 0.00186339——续接轮都不用）
+
+const b282Result = (fields) => JSON.stringify({ type: "result", subtype: "success", is_error: false, ...fields }) + "\n";
+
+test("b282 首轮: result 带 modelUsage → 四计数按模型求和作 tokens（含子代理），costUsd 照取", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(b282Result({
+    usage: { input_tokens: 8, output_tokens: 1464, cache_read_input_tokens: 66761, cache_creation_input_tokens: 23488 },
+    modelUsage: {
+      "claude-haiku-4-5": {
+        inputTokens: 16, outputTokens: 2512,
+        cacheReadInputTokens: 77490, cacheCreationInputTokens: 28560,
+        costUSD: 0.0073641,
+      },
+    },
+    total_cost_usd: 0.0073641,
+  }));
+  assert.deepEqual(events.map((e) => e.kind), ["metrics", "done"]);
+  const metrics = events[0];
+  assert.deepEqual(metrics.tokens,
+    { input: 16, output: 2512, cacheRead: 77490, cacheWrite: 28560 },
+    "tokens 用 modelUsage 求和（含子代理），不是本帧主会话的 usage");
+  assert.ok(!("usageScope" in metrics), "本运行口径 → 不带范围字段（写侧落类声明 run）");
+  assert.equal(metrics.costUsd, 0.0073641, "cost 与 modelUsage 同源，照取 total_cost_usd");
+});
+
+test("b282: 多模型 modelUsage 逐计数按模型相加", () => {
+  const p = new ClaudeStreamParser();
+  const events = p.feed(b282Result({
+    usage: { input_tokens: 8, output_tokens: 1464 },
+    modelUsage: {
+      "claude-haiku-4-5": {
+        inputTokens: 12, outputTokens: 2000,
+        cacheReadInputTokens: 60000, cacheCreationInputTokens: 20000,
+      },
+      "claude-sonnet-4-5": {
+        inputTokens: 4, outputTokens: 512,
+        cacheReadInputTokens: 17490, cacheCreationInputTokens: 8560,
+      },
+    },
+  }));
+  const metrics = events.find((e) => e.kind === "metrics");
+  assert.deepEqual(metrics.tokens, { input: 16, output: 2512, cacheRead: 77490, cacheWrite: 28560 },
+    "每个计数独立跨模型求和（合计为帧 1 的真实总量）");
+});
+
+test("b282 首轮: 无 modelUsage 或形状不认识 → 照旧用 usage，costUsd 照取（改前行为不变）", () => {
+  const usage = { input_tokens: 2, output_tokens: 5, cache_read_input_tokens: 17510, cache_creation_input_tokens: 3530 };
+  const variants = [
+    b282Result({ usage, total_cost_usd: 0.0008838 }), // 老 CLI 没有 modelUsage
+    b282Result({ usage, total_cost_usd: 0.0008838, modelUsage: {} }), // 空对象
+    b282Result({ usage, total_cost_usd: 0.0008838, modelUsage: { m: { costUSD: 0.0008838 } } }), // 条目里没有四个计数
+    b282Result({ usage, total_cost_usd: 0.0008838, modelUsage: [1, 2] }), // 不是按模型分的对象
+  ];
+  for (const line of variants) {
+    const p = new ClaudeStreamParser();
+    const events = p.feed(line);
+    const metrics = events.find((e) => e.kind === "metrics");
+    assert.deepEqual(metrics.tokens, { input: 2, output: 5, cacheRead: 17510, cacheWrite: 3530 });
+    assert.ok(!("usageScope" in metrics), "不带范围字段 → 写侧走后端类声明（run）");
+    assert.equal(metrics.costUsd, 0.0008838);
+  }
+});
+
+test("b282 续接轮: 单帧 → tokens=本帧 usage 累计；modelUsage 与 total_cost_usd 在场也不用", () => {
+  const p = new ClaudeStreamParser({ isResumeTurn: true });
+  const events = p.feed(b282Result({
+    usage: { input_tokens: 2, output_tokens: 144, cache_read_input_tokens: 17919, cache_creation_input_tokens: 3641 },
+    modelUsage: {
+      "claude-haiku-4-5": {
+        inputTokens: 4, outputTokens: 149,
+        cacheReadInputTokens: 35429, cacheCreationInputTokens: 7171,
+      },
+    },
+    total_cost_usd: 0.00186339,
+  }));
+  assert.deepEqual(events.map((e) => e.kind), ["metrics", "done"]);
+  const metrics = events[0];
+  assert.deepEqual(metrics.tokens,
+    { input: 2, output: 144, cacheRead: 17919, cacheWrite: 3641 },
+    "续接轮只认本进程 usage（真实续接进程的单帧数），不用更大的 modelUsage");
+  assert.ok(!("costUsd" in metrics),
+    "跨 --resume 的 total_cost_usd 是否累计不可靠 → 续接轮不带花费");
+  assert.ok(!("usageScope" in metrics), "本运行口径 → 不带范围字段");
+});
+
+test("b282 续接轮: 双帧 → 每帧发累计到此的用量事件，读侧取最后一条即本运行合计", () => {
+  const p = new ClaudeStreamParser({ isResumeTurn: true });
+  const held = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + b282Result({
+      num_turns: 1,
+      usage: { input_tokens: 8, output_tokens: 1464, cache_read_input_tokens: 66761, cache_creation_input_tokens: 23488 },
+      modelUsage: {
+        "claude-haiku-4-5": {
+          inputTokens: 16, outputTokens: 2512,
+          cacheReadInputTokens: 77490, cacheCreationInputTokens: 28560,
+        },
+      },
+      total_cost_usd: 0.0073641,
+    }),
+  );
+  const heldMetrics = held.filter((e) => e.kind === "metrics");
+  assert.deepEqual(heldMetrics.map((m) => m.tokens.input), [8],
+    "第一帧发累计到此（=本帧 usage），不是 modelUsage 的 16");
+  const drained = p.feed(
+    bgTasksFrame([])
+    + b282Result({
+      num_turns: 2,
+      usage: { input_tokens: 4, output_tokens: 118, cache_read_input_tokens: 23488, cache_creation_input_tokens: 1037 },
+      total_cost_usd: 0.007927115,
+    }),
+  );
+  const allMetrics = heldMetrics.concat(drained.filter((e) => e.kind === "metrics"));
+  assert.deepEqual(allMetrics.map((m) => m.tokens.input), [8, 12], "第二帧 = 前帧累加（8+4）");
+  assert.deepEqual(allMetrics.at(-1).tokens,
+    { input: 12, output: 1582, cacheRead: 90249, cacheWrite: 24525 },
+    "末条即本运行合计（真实数相加）");
+  for (const m of allMetrics) {
+    assert.ok(!("costUsd" in m), "续接轮各帧都不带花费");
+  }
+  assert.deepEqual(drained.filter((e) => e.kind === "done").map((e) => e.reason), ["completed"]);
+});
+
+test("b282 续接轮: 空 modelUsage 与比 usage 大的 modelUsage 都不影响（一律不用）", () => {
+  const usage = { input_tokens: 2, output_tokens: 144, cache_read_input_tokens: 17919, cache_creation_input_tokens: 3641 };
+  const variants = [
+    b282Result({ usage, modelUsage: {} }),
+    b282Result({ usage, modelUsage: [1, 2] }),
+    b282Result({ usage, modelUsage: { "claude-haiku-4-5": { inputTokens: 99999, outputTokens: 99999 } } }),
+  ];
+  for (const line of variants) {
+    const p = new ClaudeStreamParser({ isResumeTurn: true });
+    const metrics = p.feed(line).find((e) => e.kind === "metrics");
+    assert.deepEqual(metrics.tokens, { input: 2, output: 144, cacheRead: 17919, cacheWrite: 3641 },
+      "续接轮只按本进程 usage 累加，modelUsage 形状无关紧要");
+  }
+});
+
+test("b282 首轮: 双帧各带 modelUsage → 每帧照发（含子代理的合计逐帧更大），读侧取最后一条", () => {
+  const p = new ClaudeStreamParser();
+  const held = p.feed(
+    bgTasksFrame([bgTask("a1")])
+    + b282Result({
+      num_turns: 1,
+      usage: { input_tokens: 8, output_tokens: 1464, cache_read_input_tokens: 66761, cache_creation_input_tokens: 23488 },
+      modelUsage: {
+        "claude-haiku-4-5": {
+          inputTokens: 16, outputTokens: 2512,
+          cacheReadInputTokens: 77490, cacheCreationInputTokens: 28560,
+        },
+      },
+      total_cost_usd: 0.0073641,
+    }),
+  );
+  assert.deepEqual(held.filter((e) => e.kind === "done").map((e) => e.reason), [],
+    "后台任务没做完，第一帧照旧不收口（b194 不变）");
+  const drained = p.feed(
+    bgTasksFrame([])
+    + b282Result({
+      num_turns: 2,
+      usage: { input_tokens: 4, output_tokens: 118, cache_read_input_tokens: 23488, cache_creation_input_tokens: 1037 },
+      modelUsage: {
+        "claude-haiku-4-5": {
+          inputTokens: 22, outputTokens: 2633,
+          cacheReadInputTokens: 104554, cacheCreationInputTokens: 29788,
+        },
+      },
+      total_cost_usd: 0.007927115,
+    }),
+  );
+  const metrics = held.concat(drained).filter((e) => e.kind === "metrics");
+  assert.deepEqual(metrics.map((m) => m.tokens.input), [16, 22],
+    "第二帧的 modelUsage 已含第一帧的子代理消耗（进程内累计）");
+  for (const m of metrics) {
+    assert.ok(!("usageScope" in m), "本运行口径 → 不带范围字段");
+  }
+  assert.deepEqual(metrics.map((m) => m.costUsd), [0.0073641, 0.007927115], "cost 照取各帧 total_cost_usd");
+  assert.deepEqual(drained.filter((e) => e.kind === "done").map((e) => e.reason), ["completed"]);
+});
+
+test("b282: firstRequest 只取主会话帧（parent_tool_use_id 非空的子代理帧不算、不占第一条）", () => {
+  const p = new ClaudeStreamParser();
+  const assistant = (id, parentToolUseId, usage) => JSON.stringify({
+    type: "assistant",
+    ...(parentToolUseId ? { parent_tool_use_id: parentToolUseId } : {}),
+    message: { id, role: "assistant", content: [{ type: "text", text: "t" }], usage },
+  }) + "\n";
+  p.feed(assistant("sub_1", "toolu_1", { input_tokens: 999, cache_read_input_tokens: 900 }));
+  p.feed(assistant("main_1", null, { input_tokens: 20, cache_read_input_tokens: 5 }));
+  p.feed(assistant("sub_2", "toolu_2", { input_tokens: 777, cache_read_input_tokens: 700 }));
+  p.feed(assistant("main_2", null, { input_tokens: 99, cache_read_input_tokens: 50 }));
+  const events = p.feed(b282Result({
+    usage: { input_tokens: 16, output_tokens: 2512 },
+    modelUsage: {
+      "claude-haiku-4-5": {
+        inputTokens: 16, outputTokens: 2512,
+        cacheReadInputTokens: 77490, cacheCreationInputTokens: 28560,
+      },
+    },
+  }));
+  const metrics = events.find((e) => e.kind === "metrics");
+  assert.deepEqual(metrics.firstRequest, { input: 20, cacheRead: 5 },
+    "第一条主会话帧的 usage；子代理帧既不算、也不顶掉主会话帧的位置");
+});
+
 test("b197 + b194 叠加：后台任务未做完时零回合 result 也不收口，做完后的真实 result 才收口", () => {
   const p = new ClaudeStreamParser();
   const pending = p.feed(
