@@ -487,8 +487,7 @@ export const LEAD_PREFLIGHT_DESCRIPTION =
   "returns its fixed refusal text with NO project content. ADVISORY ONLY — not a " +
   "gate: warnings are facts, never an auto-stop; sections settle independently, " +
   "re-verify via manualChecks. `open item:` observation lines list what awaits " +
-  "Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback " +
-  "inbox) with the next command.";
+  "Lead closeout with the next command.";
 
 // ===== registerLeadPreflight(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js

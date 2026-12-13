@@ -50,7 +50,7 @@ export const RUN_CORRECT_INPUT = z.object({
   // 与上下文；先停再续的续派沿用上一轮的交付合同。
   prompt: z.string().min(1).max(CORRECTION_PROMPT_MAX_LEN).describe(
     "Only write what this turn should correct or add; the session keeps the original task "
-    + "and context; the stop-then-continue turn inherits the previous turn's delivery contract.",
+    + "and context; the stop-then-continue turn inherits the previous turn's contract.",
   ),
   stopThenContinue: z.boolean().optional(),
   observedSeq: z.number().int().nonnegative().optional(),

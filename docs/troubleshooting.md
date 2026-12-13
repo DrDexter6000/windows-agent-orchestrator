@@ -213,13 +213,13 @@ worker 死于隔离守卫（workdir_escape）或供应商断流时，其 worktre
 
 - **delivery run，候选通道可用**：走既有候选通道（`runs delivery` 读 candidateInventory/candidateKind：backend_failed / process_missing / disallowed_scope → Lead 裁定后重打包）。
 - **delivery run，但 `candidateKind:null`**：只有同时满足以下前提才可用本手工配方：`run_delivery` 已确认没有可重打包的候选；retained worktree 仍存在且绑定该 run/workspace/base；Lead 逐文件核对 worktree 候选、允许路径与验证结果；采纳提交不得夹带候选以外内容，并记录 `WAO-Adopted-From` / `WAO-Original-Delivery: (none)` / `WAO-Adoption-Basis`。这是控制面外的人工恢复，不把 `null` 解释成已证明安全，也不冒充 `run_delivery_repackage`。
-- **非 delivery run**：同样可用本手工配方。§快速索引表"workdir_escape 无 salvage 面"说的是**控制面工具**（不 repackage/review/decide）——手工抢救在控制面之外，两者不矛盾。
+- **非 delivery run**：同样可用本手工配方。§快速索引表"workdir_escape 无 salvage 面"说的是**控制面工具**（不 repackage/review/decide）——手工抢救在控制面之外。
 
-```bash
+```powershell
 # 1. 定位 worktree（.wao-worktrees/<runId>；或读转录 delivery 事件的 worktreePath（经链定位）
 # 2. 导出补丁（含 untracked：先 add -N；对 HEAD 比，打包已暂存的改动也在内）
 git -C <worktreeRoot> add -A -N
-git -C <worktreeRoot> diff HEAD > "%TEMP%\\<runId>-wip.patch"
+git -C <worktreeRoot> diff HEAD > "$env:TEMP\<runId>-wip.patch"
 # 3. Lead 评估补丁后按采纳协议处理（如合入：commit 带 WAO-Adopted-From: <runId> trailer——见 docs/usage/delivery.md 验证失败采纳协议）
 # 4. 清理：npm run cli -- worktree remove <worktreeRoot>（内部即强制清理并重试；只删没上锁的链接工作树，只读运行的私有克隆见 docs/usage/maintenance.md）
 ```

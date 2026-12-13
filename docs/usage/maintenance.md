@@ -10,7 +10,7 @@ read_when: 清理历史 run 与工作树、后台运行收口、Owner 看板
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
 | 列出、搜索、统计历史运行 | `wao runs list`（`--project` 过滤）、`wao runs grep "<词>"`、`wao runs summary` | 「管理历史 run」 |
-| 清掉或归档旧运行 | 先确认没有非终态运行、后台 runner 都已收尾（它只按最后一条事件的时间判龄，不看是否还在跑），再 `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 是删除。还在未收尾失败清单里的**整件事**（同一谱系/同一场会审的全部运行）与读不出、孪生冲突的运行不清走——失败要了结就先 `wao runs lineage-close` 带原因关线 | 「管理历史 run」 |
+| 清掉或归档旧运行 | 先确认没有非终态运行、后台 runner 都已收尾（它只按最后一条事件的时间判龄，不看是否还在跑），再 `wao runs prune --older-than 90d --archive`（移到 `runs-archive/`，不删）；不带 `--archive` 是删除。哪些不清走见该节 | 「管理历史 run」 |
 | runner 死了、运行卡在非终态 | 先 `wao runs settle` 列出候选（看 `eligible`）；再 `wao runs settle --run-id <id> --reason-file F` 干跑（理由文件须非空），确认后加 `--apply` 结算成 failed | 「管理历史 run」 |
 | 停掉或查看一个后台运行 | `wao stop <runId> --observed-seq N --reason TEXT`（先 `wao status <runId>` 拿 `observedSeq`）；等待与查看见监督页 | 「后台运行的托管」，`wao manual supervise` |
 | 批量清掉工作树与分支 | `wao worktree reclaim --out plan.json` 出计划（不动仓库，只在运行目录写读取缓存；打印 sha256），审过后照计划打印的整条命令执行（形如 `wao worktree reclaim --apply plan.json --expect-sha256 <hex>`，自定义运行目录时还带 `--run-dir`；分支先进 bundle） | 「批量清退 worktree 与分支（`wao worktree reclaim`）」 |
@@ -97,7 +97,7 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 - 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
 - `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
-看板三页：车道、项目、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。车道页在页面开着时每 10 分钟向各家读一次额度（共用一份的车道合成一格；读法与花费见[车道](lanes.md)的 `--quota`）。
+看板三页：车道、项目、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。看板开着时（不论哪一页）每 10 分钟向各家读一次额度（共用一份的车道合成一格；挂 `dispatchHold` 的不读；花费见[车道](lanes.md)的 `--quota`）。
 
 安全边界：loopback + Host（每个请求）+ `Sec-Fetch-Site`（数据接口）+ GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；没有口令，也不设 CORS 或回显客户端输入。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
 

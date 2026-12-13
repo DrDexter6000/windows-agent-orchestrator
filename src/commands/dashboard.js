@@ -30,6 +30,7 @@
 // element to a real executable (rundll32 url.dll,FileProtocolHandler) — no shell
 // builtin, no shell string, no URL interpolation.
 
+import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawn } from "node:child_process";
 
@@ -93,7 +94,9 @@ export function openInWindowsDefaultBrowser(url, { spawnFn } = {}) {
 /** 命令族的公共输入：规范化运行目录身份与状态根。 */
 function resolveTargets(options, config) {
   const runDirRaw = resolve(options.runDir ?? config.runDir);
-  const runDir = normalizeRunDir(runDirRaw); // 不存在即固定报错
+  // 新装还没派发过：缺省运行目录由这里建；显式给的 --run-dir 不存在照旧报错。
+  if (options.runDir === undefined) mkdirSync(runDirRaw, { recursive: true });
+  const runDir = normalizeRunDir(runDirRaw);
   const stateRoot = typeof options.stateRoot === "string" && options.stateRoot.length > 0
     ? resolve(options.stateRoot)
     : defaultDashboardStateRoot();

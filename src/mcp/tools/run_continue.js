@@ -149,12 +149,12 @@ export const RUN_CONTINUE_ANNOTATIONS = {
 };
 
 export const RUN_CONTINUE_DESCRIPTION =
-  // 必须保留：ONE 修正轮、retained worktree（无新 worktree/session）、变更前
+  // 必须保留：ONE 修正轮、同一会话同一棵树、变更前
   // 闭集 rejectionReason、never-infers 边界。第 265 批：只读父运行也可以续接
   // （仍只读，不带 delivery 块）。
   "Continue a terminal continuable delivery or read-only run with ONE Lead-authorized " +
-  "follow-up turn: a new run resumes the parent's provider conversation in the retained " +
-  "execution tree (no fresh worktree/session); a delivery parent ships a child delivery, " +
+  "follow-up turn: a new run resumes the parent's provider conversation (no " +
+  "new session) in the same tree; a delivery parent ships a child delivery, " +
   "a read-only parent stays read-only. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level); the parent must belong to it. Omit delivery to inherit the " +
   "parent's effective contract (a read-only parent must omit it). Eligibility: read-only, " +

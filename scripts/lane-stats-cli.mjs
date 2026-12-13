@@ -18,7 +18,8 @@
 // directories (defaultConsultDirs), discovers other projects' consult
 // directories from the runs/ project buckets, and collects standalone review
 // runs (roleId auditor/reviewer with a read-only declaration). With consultDir
-// it reads only those directories — no discovery, no standalone collection.
+// the consult records come only from those directories — no discovery, no
+// standalone collection; the run transcripts still come from --run-dir.
 //
 // --since/--until only decide which lineages enter the statistics (by the root
 // run's dispatch time) and which seat records make up the tightness section

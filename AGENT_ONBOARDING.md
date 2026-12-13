@@ -107,8 +107,9 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   ```
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
-- **升级或回滚之后重启已打开的 MCP 宿主**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`，你的 `config/agents.json` 只放这台机器的差异。旧格式注册表由升级时的自动迁移转换（见 `docs/usage/lanes.md`「旧格式迁移」）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
+- **升级或回滚之后重启已打开的 MCP 宿主和看板（`npm run cli -- dashboard restart`）**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
+- **从 v0.16.0 及以前升级，先抄出个人设定**：你写在 `config/lane-traits.json` 的成本档、`ownerRules`、自己的评分和写在 `config/lanes.json` 的 `dispatchHold` 不再生效，也不会自动搬；升级后按 `docs/usage/lanes.md`「Owner 的个人设定」写进 `config/agents.json`。
+- **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`。旧格式注册表由升级时的自动迁移转换（见 `docs/usage/lanes.md`「旧格式迁移」）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
 ### 4b. 装 WAO skill 到 runtime 目录（一次性）
@@ -132,7 +133,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 先分清两份文件的作用域，不要混淆：
 
 - **`config/lanes.json`（入库、git 跟踪、无密钥）**：每条车道的仓库事实，你不需要编辑它。
-- **`config/agents.json`（你的机器差异，gitignored 不入库）**：只放这台机器的差异（`laneOverrides`，写 `{}` 即启用一条车道）与自包含试验条目（`agents`）。
+- **`config/agents.json`（你的机器差异，gitignored 不入库）**：这台机器的差异（`laneOverrides`，写 `{}` 即启用一条车道）、自包含试验条目（`agents`）与 Owner 的个人设定。
 
 两份文件各写什么、覆盖怎么合并，见 `docs/usage/lanes.md`「registry 配置详解」。
 
@@ -146,7 +147,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
 | DeepSeek key | deepseek-flash / deepseek-pro | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
-| Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。仓库 `.git` 的沙箱读权限由 WAO 派发时自动授予并一直保留（撤回方法与授权失败的处理同见该节） |
+| Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
 
 **写配置前，先问用户四件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
@@ -204,7 +205,7 @@ npm run cli -- mcp bind --host <host> --cwd <目标项目>
 npm run cli -- run <agentId> --prompt "Read package.json and report the package name. One sentence." --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json --read-only
 ```
 
-进程式 worker 进程死即会话死（OS 进程语义；任何停止的验证仍以 `stop_verified` 为准，见 §6），适合最小验证。如果这个跑通返回 `completed: true` + assistant 文本，说明 WAO 调度链路通了。`--read-only` 声明只读观察 run（advisory、强制隔离、注入只读执行合同、不带 delivery）。`--cwd <目标项目>` 指定被开发项目，`--registry <WAO目录>/config/agents.json` 指定 WAO worker registry；首次上手不要省略这三个参数。新机器上还没有别的项目时，可以暂时用 WAO 仓自身作 `<目标项目>`（上面带 `--read-only` 的 canary 对它无副作用）。
+如果这个跑通返回 `completed: true` + assistant 文本，说明 WAO 调度链路通了。`--read-only` 声明只读观察 run（advisory、强制隔离、注入只读执行合同、不带 delivery）。`--cwd <目标项目>` 指定被开发项目，`--registry <WAO目录>/config/agents.json` 指定 WAO worker registry；首次上手不要省略这三个参数。新机器上还没有别的项目时，可以暂时用 WAO 仓自身作 `<目标项目>`（上面带 `--read-only` 的 canary 在隔离目录里跑，不动它的文件）。
 
 ---
 
@@ -213,10 +214,10 @@ npm run cli -- run <agentId> --prompt "Read package.json and report the package 
 ### 派发第一个任务
 
 ```
-npm run cli -- run glm-pro --prompt "你的任务" --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json
+npm run cli -- run glm-flash --prompt-file <任务书> --delivery-spec-file <交付规格> --isolate --background --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json
 ```
 
-命令里的 `glm-pro` 换成你接好的车道；各车道擅长什么、有什么限制，看 `npm run cli -- wao lanes`。
+改文件的活一定带 `--isolate` 和交付规格，不带就直接改你的检出；规格怎么写见 `npm run cli -- wao manual delivery "场景 4b"`。命令里的 `glm-flash` 换成你接好的车道；各车道擅长什么、有什么限制，看 `npm run cli -- wao lanes`。
 
 ### 记录状态
 
@@ -236,8 +237,8 @@ npm run cli -- wao handoff write --cwd <目标项目> --from lead --to coder --s
 
 无人值守或对停止敏感的工作开始前先读本节。worker 看不到这些约束，由 Lead 负责：
 
-1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp / minimax / antigravity）。** 进程死即会话死，但进程类别不替代停止验证——任何停止仍看第 2 条的 `stop_verified`。
-2. **`stop` 之后看 `stop_verified`，不只看命令返回。** abort 请求成功 ≠ 后台停了。任何模型在某些任务上都可能一直跑下去，别假设它会自己停。
+1. **默认用进程式车道（车道表里的 zcode / codex / claude-code / deepseek-acp / minimax / antigravity）。** 停止仍要按第 2 条核验。
+2. **`stop` 之后看回执的 `verified`（MCP 是 `stopVerified`），不只看命令返回。** abort 请求成功 ≠ 后台停了。任何模型在某些任务上都可能一直跑下去，别假设它会自己停。
 3. **任务结束后检查残余进程**（按所用 backend）：kimi-web 车道的会话进程群（kimi.exe 及子进程）用 `wao serve status` 检查、必要时按 `docs/usage/lanes.md` 的 serve 维护配方处置——进程名在场本身不等于泄漏；进程式车道用 `tasklist` 查残留。
 4. **无人值守时盯 `ALERTS.log`**（在该运行转录旁边）：停止没核实、超预算（运行随即失败并清理）、交付运行空完成被拦下时，WAO 写到这里并尝试弹窗。
 5. **用 `.wao/` 记录，不新建文档，不把上下文塞 session。**
@@ -255,7 +256,7 @@ npm run cli -- wao handoff write --cwd <目标项目> --from lead --to coder --s
 ## 8. 遇到问题
 
 - **worker 401**：凭据 env 没配（`wao doctor` 会查出 FAIL 并给 `run:` 修复提示）
-- **run 失控（烧 token）**：先 `npm run cli -- status <runId>` 看它在做什么（记下输出里的 `observedSeq`），再 `npm run cli -- stop <runId> --observed-seq <n> --reason "<为什么要停>"`，看 `stop_verified`；未验证时按 run 实际 backend 查证残余进程再定点处置（排障见 `docs/troubleshooting.md`）
+- **run 失控（烧 token）**：先 `npm run cli -- status <runId>` 看它在做什么（记下输出里的 `observedSeq`），再 `npm run cli -- stop <runId> --observed-seq <n> --reason "<为什么要停>"`，看回执的 `verified`；未验证时按 run 实际 backend 查证残余进程再定点处置（排障见 `docs/troubleshooting.md`）
 - **不确定环境**：跑 `wao doctor`（advisory——HEALTHY/DEGRADED 可直接继续，BROKEN 项按 `run:` 提示处理后由 owner 裁决）
 
 详细排障：`docs/troubleshooting.md`。
@@ -267,7 +268,7 @@ npm run cli -- wao handoff write --cwd <目标项目> --from lead --to coder --s
 §4f 的 CLI 只读 canary 是**诊断工具**，不是正式验收。**正式验收只能走 MCP-native 链**，且 worker 须先带一个就绪信号。
 
 **就绪信号二选一**（helper 本身不产生就绪，只指路/写手册式放行）：
-- **严格认证（推荐）**：`npm run reliability -- --agent <agentId>` 写真实状态（certified/conditional/...）进 `runs/reliability-summary.json`。helper 只报告这条命令，不替你跑。
+- **认证（推荐）**：`npm run reliability -- --agent <agentId>` 写真实状态（certified/conditional/...）进 `runs/reliability-summary.json`；`delta` 档的车道最高到 `conditional`，要 `certified` 加 `--profile strict`。helper 只报告这条命令，不替你跑。
 - **手册式放行**：`npm run cli -- wao onboarding --agent <agentId> --endorse-worker <agentId>` 仅写 `manualOverride: "cleared"`（既有 Owner 信号），不动 status、不捏造就绪。`--endorse-worker` 必须与 `--agent` 完全一致；可单独或配合 `--apply` 使用。
 
 **正式验收链**（三个 MCP 工具，按序）：
@@ -290,7 +291,7 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 3. **超时 / 传输窗口到期**（`timeout` / 等待窗口 / MCP 传输断）：**传输或窗口到期 ≠ worker 停止**——是控制器不再等/stdio 断了，worker 进程可能还活着，别当成 crash，先查进程/重新 await。
 4. **PASS**：clean terminal + `completed` + 非空 assistant 文本。
 
-**host-neutral MCP 片段**：`mcp bind` 与 `wao onboarding --json` 给出通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`）；各宿主写法见 `docs/usage/host.md`。
+**host-neutral MCP 片段**：`mcp bind` 与 `wao onboarding --json` 给出通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`）；各宿主的形状见 `docs/usage/host.md`。
 
 **`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding --json` 附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
 

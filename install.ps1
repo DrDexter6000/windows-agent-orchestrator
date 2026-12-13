@@ -439,7 +439,7 @@ function Invoke-WaoRegistryMigration {
     Write-Host ($preview.TrimEnd())
     if ($previewCode -ne 0) {
         Write-WaoWarn '迁移预览被拒——config/agents.json 未改动。'
-        Write-WaoInfo "改好后手动重跑：cd \"$Path\"; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        Write-WaoInfo "改好后手动重跑：cd '$Path'; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
         return
     }
     if ($preview -match '"verdict"\s*:\s*"no-registry"') {
@@ -466,7 +466,7 @@ function Invoke-WaoRegistryMigration {
     Write-Host ($apply.TrimEnd())
     if ($applyCode -ne 0) {
         Write-WaoWarn "迁移未完成（exit $applyCode）——原文件未动（已生成的备份路径见上方输出）。"
-        Write-WaoInfo "重试命令（可直接照抄）：cd \"$Path\"; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        Write-WaoInfo "重试命令（可直接照抄）：cd '$Path'; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
         return
     }
     Write-WaoInfo '迁移完成。'

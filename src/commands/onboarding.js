@@ -335,7 +335,7 @@ export function renderHuman(r) {
       const endorseTxt = r.certification.endorsed
         ? " (endorsed: manualOverride:cleared written)"
         : " (--endorse-worker <id> writes the manual clearance instead)";
-      lines.push(`Strict certification path: \`${r.certification.strictCommand}\`${endorseTxt}`);
+      lines.push(`Certification: \`${r.certification.strictCommand}\`${endorseTxt}`);
     }
     // R9（决策 0023）：selected/--apply 分支同样打印分级块（与 --json 同源的
     // result.panelReadiness；R10-B 起面标签与输入行按 panelFace 切换，--apply

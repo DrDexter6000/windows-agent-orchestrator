@@ -1,5 +1,5 @@
 ---
-read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道的前提与一次性启用、维护 kimi 车道的 serve、认证入口
+read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / minimax / antigravity 车道的前提与一次性启用、维护 kimi 车道的 serve、认证入口
 ---
 # 车道配置与维护
 
@@ -17,7 +17,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 | kimi serve 的日常维护 | `wao serve status` 看规模与会话数；`wao serve sweep` 先干跑再 `--apply`，只清 WAO 认领且工作树已不在的会话；`wao serve recycle` 闲置时重启（车道没写 `serveWorkspaceDir` 时要带 `--workspace-dir <工作区>`） | 「进程荚与维护命令」 |
 | 认证一条车道、接入新模型 | 认证操作都在认证 runbook | 「认证正文总落点（certification runbook）」「接入新模型 / 新运行时」 |
 | minimax 车道报 key / 数据目录未就绪 | 按「minimax 车道的一次性启用」做完那几步（同一个 PowerShell 窗口里设好数据目录、区域与 key，再用装包时的 node 记 key） | 「minimax 车道的一次性启用」 |
-| antigravity 车道里 worker 的 git 命令报 `not a git repository` | WAO 在派发时自动给主仓库 `.git` 授 AppContainer 读权限；先看转录里那条授权事实：授权命令失败时按它给出的手动命令执行（`icacls …`）；核对不符时不给命令、也不要手动补授（见下文「git 与沙箱」） | 「antigravity 车道的一次性启用」 |
+| antigravity 车道里 worker 的 git 命令报 `not a git repository` | WAO 在派发时自动授 AppContainer 读权限；先看转录里那条授权事实：授权命令失败时按它给出的手动命令执行（`icacls …`）；核对不符时不给命令、也不要手动补授（见下文「git 与沙箱」） | 「antigravity 车道的一次性启用」 |
 
 ## registry 配置详解
 
@@ -62,7 +62,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 
 会审席位怎么判定见[会审](consult.md)。
 
-车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；会有什么动作见 `wao help`）。
+车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；读 Claude 会发一条约 900 token 的 haiku，kimi 的 serve 没在跑会被拉起，GLM 要有 `ZHIPU_API_KEY`）。
 
 ### Owner 的个人设定
 
@@ -78,7 +78,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 }
 ```
 
-都可不写，没启用的车道也能写。不进派发解析、运行记录与认证；`dispatchHold` 只告知、不拦截，派不派由 Lead 决定。值写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 则整表报错。
+都可不写，没启用的车道也能写。不进派发解析与运行记录；`dispatchHold` 在 `wao lanes`、`lead_preflight` 与派发提示里显示，只告知、不拦截，派不派由 Lead 决定（整表认证与看板读额度会跳过它）。值写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 则整表报错。
 
 ### 旧格式迁移
 
@@ -147,7 +147,7 @@ antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器�
 2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里装，可能落进应用包、后台 runner 看不见——判读与做法见[排障](../troubleshooting.md) §3.2 判读二）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
 3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
 
-**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读运行的私有克隆则授它借用的那个对象库 `<公共目录>\objects`；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令（形如 `icacls "<公共目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（事实里写明对不上的是哪一项；不要手动补授）；两种情况都不阻止派发。曾见从 Antigravity 桌面应用的内置终端里起认证时，agy 的沙箱子进程以 0xC0000142 起不来（车道被认证成 draft-only）；认证与派发请从普通终端或别的宿主起。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<公共目录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了 git，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
+**git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录授沙箱读权限（链接工作树时它在工作区外；只读运行的私有克隆则授它借用的那个对象库 `<公共目录>\objects`；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令，照抄即可，**核对不符**时只记事实、不授权、也不给手动命令（事实里写明对不上的是哪一项；不要手动补授）；两种情况都不阻止派发。曾见从 Antigravity 桌面应用的内置终端里起认证时，agy 的沙箱子进程以 0xC0000142 起不来（车道被认证成 draft-only）；认证与派发请从普通终端或别的宿主起。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<当时授的目录，见转录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了 git，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
 
 ## kimi 车道的 worker serve
 

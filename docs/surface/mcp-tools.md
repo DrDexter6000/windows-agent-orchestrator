@@ -7,7 +7,7 @@ Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK I
 
 ## lead_preflight
 
-Advisory single-call preflight: workspace binding, full worker entries (backend, model, certification, credentials, dispatchHold), active runs, lane profiles (per-dimension star ratings, not routing rules; wao lanes has full profiles). Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active runs, filter first then truncate) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. Optional expectedWorkspaceRoot proves that project on the spot and scopes ONLY this call (source call_target; no shared session state); when omitted the default binding falls back to MCP roots / server config. A failed proof returns its fixed refusal text with NO project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout (unsettled deliveries, reclaimable worktrees/branches, feedback inbox) with the next command.
+Advisory single-call preflight: workspace binding, full worker entries (backend, model, certification, credentials, dispatchHold), active runs, lane profiles (per-dimension star ratings, not routing rules; wao lanes has full profiles). Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active runs, filter first then truncate) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. Optional expectedWorkspaceRoot proves that project on the spot and scopes ONLY this call (source call_target; no shared session state); when omitted the default binding falls back to MCP roots / server config. A failed proof returns its fixed refusal text with NO project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout with the next command.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. A delivery run is continuable by default (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are continuable by default (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -179,7 +179,7 @@ Output:
 
 ## run_continue
 
-Continue a terminal continuable delivery or read-only run with ONE Lead-authorized follow-up turn: a new run resumes the parent's provider conversation in the retained execution tree (no fresh worktree/session); a delivery parent ships a child delivery, a read-only parent stays read-only. expectedWorkspaceRoot (absolute Git worktree top-level); the parent must belong to it. Omit delivery to inherit the parent's effective contract (a read-only parent must omit it). Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
+Continue a terminal continuable delivery or read-only run with ONE Lead-authorized follow-up turn: a new run resumes the parent's provider conversation (no new session) in the same tree; a delivery parent ships a child delivery, a read-only parent stays read-only. expectedWorkspaceRoot (absolute Git worktree top-level); the parent must belong to it. Omit delivery to inherit the parent's effective contract (a read-only parent must omit it). Eligibility: read-only, closed-set, before any mutation. WAO never infers correction, scope, verification, retry, or acceptance — the Lead reviews and decides.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -226,7 +226,7 @@ Input:
 | --- | --- | --- | --- |
 | runId | string | yes |  |
 | correctionId | string | yes |  |
-| prompt | string | yes | Only write what this turn should correct or add; the session keeps the original task and context; the stop-then-continue turn inherits the previous turn's delivery contract. |
+| prompt | string | yes | Only write what this turn should correct or add; the session keeps the original task and context; the stop-then-continue turn inherits the previous turn's contract. |
 | stopThenContinue | boolean | no |  |
 | observedSeq | integer | no |  |
 | expectedWorkspaceRoot | string | yes |  |

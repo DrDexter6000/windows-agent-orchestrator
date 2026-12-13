@@ -83,7 +83,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 续接上一轮的会话
 
-机制见 `docs/02-architecture.md` §4.10「会审席谱系续接」。每席默认续接自己上一轮的 provider 会话（省 token、提高缓存命中），条件是 `--follows <consultId>`（MCP `follows`）那场记录里该席那一轮仍可续接：是该席会话的最后一轮、终态、停止已核验、有 provider 会话绑定。终态可以是 `completed`，也可以是**因 provider 临时过载失败**（诊断 category=provider_capacity：限流、配额耗尽、上游满载）且会话确实建立过——一轮被 529/at capacity 打回不代表会话丢了；"确实建立过"要有 native 会话证据（`run.provider_session_bound`；`proc_<pid>` 进程占位只证明进程起来过，不算），会话没建立过或失败是别的原因照旧开新一代，回执的 `resumeOff` 写明原因（`parent_has_no_provider_session` / `parent_not_completed`）。整场共用会审开始时冻结的目标 HEAD（`targetSha`，进回执与组记录）；走谱系路由的席位在 WAO 运行目录下的私有克隆（`<run-dir>/.consult-lineage/clones/…`）里按它跑，跑完不删。克隆不在项目仓库里，不给项目添文件、不写它的 Git 元数据。续接轮只追加一条消息（两版提交 SHA、重读要求、本轮简报），不重发旧简报与旧答复。克隆由 `wao worktree reclaim` 的 `lineageClones` 项回收（条件与保留原因见 `wao manual maintenance`）。
+机制见 `docs/02-architecture.md` §4.10「会审席谱系续接」。每席默认续接自己上一轮的 provider 会话（省 token、提高缓存命中），条件是 `--follows <consultId>`（MCP `follows`）那场记录里该席那一轮仍可续接：是该席会话的最后一轮、终态、停止已核验、有 provider 会话绑定。终态可以是 `completed`，也可以是**因 provider 临时过载失败**（诊断 category=provider_capacity：限流、配额耗尽、上游满载）且会话确实建立过——一轮被 529/at capacity 打回不代表会话丢了；"确实建立过"要有 native 会话 id（`proc_<pid>` 进程占位不算），会话没建立过或失败是别的原因照旧开新一代，回执的 `resumeOff` 写明原因（`parent_has_no_provider_session` / `parent_not_completed`）。整场共用会审开始时冻结的目标 HEAD（`targetSha`，进回执与组记录）；走谱系路由的席位在 WAO 运行目录下的私有克隆（`<run-dir>/.consult-lineage/clones/…`）里按它跑，跑完不删。克隆不在项目仓库里，不给项目添文件、不写它的 Git 元数据。续接轮只追加一条消息（两版提交 SHA、重读要求、本轮简报），不重发旧简报与旧答复。克隆由 `wao worktree reclaim` 的 `lineageClones` 项回收（条件与保留原因见 `wao manual maintenance`）。
 
 每席回执二选一：`resumedFrom {runId, consultId, round}`——后端确认接回同一会话才有；否则 `resumeOff {reason}`。`reason` 闭集分两组（`src/application/consultLineage.js` 的 `CONSULT_NEW_SESSION_REASONS` 与 `CONSULT_NO_SESSION_REASONS`，MCP 回执 schema 与它们同源）：
 
@@ -104,7 +104,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 - `resume_unconfirmed`：续接是否成功未获证明（含绑定损坏、会话 id 不一致、转录读不出），该席可能还在跑。先看它的 `runState`：仍在跑就继续观察；`missing`（转录读不到）先排查转录；转录可读就照常用本轮结果。
 - 这两种要重开，只对受影响的席位加 `--fresh` 重发。
 
-`--fresh` / `fresh:true` 对每席开新支，之后 follows 这场的下一轮接这条新支。`providerSessionRelation` 取 `resumed_own` / `fresh` / `unknown`（判定见架构 §4.10）；`sessionIndependence` 只在每席都按新会话模式启动时写"全部已按新会话模式启动"，否则如实说明。降级席位（后端不支持、令牌缺失等）走普通只读派发，不带复用信封，也不捡回席位自己的 `lead_workspace` 策略。转录绑定了会审谱系的席位，`runs resume` 不重放（恢复身份证明不了），要重开就重发这一轮。
+`--fresh` / `fresh:true` 对每席开新支，之后 follows 这场的下一轮接这条新支。`providerSessionRelation` 取 `resumed_own` / `fresh` / `unknown`（判定见架构 §4.10）；`sessionIndependence` 只在每席都按新会话模式启动时写"全部已按新会话模式启动"，否则如实说明。降级席位（后端不支持、令牌缺失等）走普通只读派发，不带复用信封，也不捡回席位自己的 `lead_workspace` 策略。转录绑定了会审谱系的席位，`resume` 不重放（恢复身份证明不了），要重开就重发这一轮。
 
 ### 组记录与独立性
 

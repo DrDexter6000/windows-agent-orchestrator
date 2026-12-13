@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.16.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-10-v0.16.0.md)
+[![version](https://img.shields.io/badge/version-v0.17.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-13-v0.17.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -111,10 +111,11 @@ the work stands on the right. Switch hosts and the dashboard stays the same.
 The home page is your lanes: how much quota each subscription has left, and which lanes are at
 work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
 is being used up too fast. The Projects page has one row per project. Open a row to see how far
-along each task is; orange means it is waiting for your Lead.
+along each task is; orange means it is waiting for your Lead. The History page adds up the past day,
+week or month, token usage included.
 
 Wide screens work too. Open any task to see its brief, activity and deliverable. Start it with
-`wao dashboard`.
+`npm run cli -- dashboard` in the WAO folder; your Lead can do it for you.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
@@ -129,18 +130,19 @@ landed on 2026-06-29.
 
 As of 2026-12-13:
 
-- about 280 batches of work, each following the same steps: task brief, delivery, cross-family
+- about 290 batches of work, each following the same steps: task brief, delivery, cross-family
   review, full test run on Windows, Lead decision
-- 1,850+ commits, 430 test files
-- about 460 technical-debt items logged along the way; just over 40 are still open, 13 of them
+- 1,900+ commits, 435 test files
+- about 460 technical-debt items logged along the way; 30 are still open, 13 of them
   deliberate design limits
 
-## What's new in v0.16.0 (2026-12-10)
+## What's new in v0.17.0 (2026-12-13)
 
-- **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, with commands run in the OS sandbox).
-- **Owner dashboard v3** — designed for a narrow pane and best opened in your host's built-in browser; three pages, one row per task, and a long-lived link you can bookmark.
-- **Continue after accept** — you can keep working on a delivery after accepting it; `wao worktree reclaim` frees the worktrees and sessions.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md).
+- **The dashboard starts with your quotas** — three pages, Lanes / Projects / History: what each subscription has left, where every task stands, and token usage over a day, a week or a month. It now has one fixed address and no key.
+- **Your rules stay yours** — lane rules, cost tiers, pauses and your own ratings live in your private config, and onboarding asks for them in four questions.
+- **Follow-ups for read-only work** — `run_continue` also continues research and review runs, with the worker's context intact.
+- **Antigravity as a host**, and runs that wait for background work before they close.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-13-v0.17.0.md`](docs/changelog-2026-12-13-v0.17.0.md).
 
 ## Quick start
 

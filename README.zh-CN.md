@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.16.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-10-v0.16.0.md)
+[![version](https://img.shields.io/badge/version-v0.17.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-13-v0.17.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -97,8 +97,9 @@ flowchart LR
 
 首页是车道：每份订阅还剩多少额度、哪条车道在干活，一眼看全。额度条上的竖线是离重置还剩的时间，
 额度比它短，就是用得快了。项目页每个项目一行，点开就是每件事走到哪一站；橙色的，是在等主控处理。
+历史页汇总过去一天、一周或一个月，token 用量也在里面。
 
-也支持宽屏。点开任何一件任务，都能看到它的任务书、动态和交付。用 `wao dashboard` 打开。
+也支持宽屏。点开任何一件任务，都能看到它的任务书、动态和交付。在 WAO 目录跑 `npm run cli -- dashboard` 打开，或者让主控替你开。
 
 ![示例数据：宽屏看板的车道页，上面是每份订阅的额度，下面是正在干的任务](docs/assets/dashboard-wide-zh.webp)
 
@@ -110,16 +111,17 @@ flowchart LR
 
 到 2026-12-13 为止：
 
-- 约 280 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → Windows 上跑全量测试 → 主控拍板
-- 1850 多次提交，430 个测试文件
-- 一路登记了约 460 条技术债，账上还剩 40 多条，其中 13 条是有意保留的设计限制
+- 约 290 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → Windows 上跑全量测试 → 主控拍板
+- 1900 多次提交，435 个测试文件
+- 一路登记了约 460 条技术债，账上还剩 30 条，其中 13 条是有意保留的设计限制
 
-## v0.16.0 新增（2026-12-10）
+## v0.17.0 新增（2026-12-13）
 
-- **四条新车道**——`minimax`（MiniMax Code CLI）与 `carbon` / `neon` / `hydrogen`（Google Antigravity CLI，命令跑在系统沙箱里）。
-- **Owner 看板 v3**——窄屏优先，推荐在主控宿主的内置浏览器里打开；三页，一个任务一行，链接可长期存书签。
-- **采纳后还能续接**——已采纳的交付可以继续续接；工作树与会话由 `wao worktree reclaim` 回收。
-- 升级须知与完整变更：[`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md)。
+- **看板打开先看额度**——三页：车道 / 项目 / 历史。每份订阅还剩多少、每件事走到哪、一天一周一个月用了多少 token，都看得到。地址固定，不再带口令。
+- **你的规矩归你**——选车道的规则、成本档、暂停和你自己的评分都放在你的私有配置里，上手时 agent 会问你四个问题。
+- **只读的活也能接着问**——调研和审查也可以用 `run_continue` 续一轮，worker 记得上文。
+- **Antigravity 可以当宿主**；worker 的后台任务没做完，运行不会提前收尾。
+- 升级须知与完整变更：[`docs/changelog-2026-12-13-v0.17.0.md`](docs/changelog-2026-12-13-v0.17.0.md)。
 
 ## 快速开始
 

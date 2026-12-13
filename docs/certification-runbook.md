@@ -275,8 +275,8 @@ node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --max-
   无法判定时，要人工确认是不是配置错了（持续 429 与暂时限流单凭诊断分不开）；
   30 天新鲜度兜底只适用于启用新鲜度检查的门（CLI 认证门），MCP 认证清单门不查
   新鲜度（见「认证清单门禁」节）。
-- **现行判定规则**：backend 类声明不上报 usage（`reportsTokenUsage` 非 true——
-  deepseek-acp 即此形状）的 lane，`metricsNonZero` 检查不适用，记 N/A + 原因；serve
+- **现行判定规则**：backend 类声明不上报 usage（`reportsTokenUsage`
+  非 true）的 lane，`metricsNonZero` 检查不适用，记 N/A + 原因；serve
   不可达时 `silentTimeout` 记 N/A + 原因；`hasSentinel` 只认 **assistant 回显**
   （tool_result/用户消息里搜到 sentinel 不算回显）；scorecard 的文件证据 = 文件
   存在 + 内容承载 sentinel；`scorecardChecksFromResult` 缺 scorecard 时记红（不用

@@ -526,7 +526,7 @@
       },
       "ratedAgainst": null,
       "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
-      "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）4.5/9 元、输出 13.5/27 元（空闲/高峰）；周末与中国法定节假日全天空闲价；通道不报 token 用量",
+      "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）4.5/9 元、输出 13.5/27 元（空闲/高峰）；周末与中国法定节假日全天空闲价",
       "quotaPool": "DeepSeek API 余额",
       "caveats": [],
       "contextWindow": {
@@ -590,7 +590,7 @@
         "effort": "max"
       },
       "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
-      "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）1/2 元、输出 4/8 元（空闲/高峰）；周末与中国法定节假日全天空闲价；通道不报 token 用量",
+      "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）1/2 元、输出 4/8 元（空闲/高峰）；周末与中国法定节假日全天空闲价",
       "quotaPool": "DeepSeek API 余额",
       "caveats": [
         "开始干活后很稳（横评 48 次全部跑完）；启动超时只见于机器很忙或笔记本待机时，不耗 token，重派即可",
@@ -725,7 +725,7 @@
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
-        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
         "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
         "读工作区以外的文件会被沙箱拒绝、整轮结束（12-10/11 横评写代码 1/6 轮、会审 1/15 轮）；任务书把要读的材料放进工作区"
       ],
@@ -792,7 +792,7 @@
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
-        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
         "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
         "读工作区以外的文件会被沙箱拒绝、整轮结束（12-10/11 横评写代码 1/6 轮、会审 1/15 轮）；任务书把要读的材料放进工作区"
       ],
@@ -859,7 +859,7 @@
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
-        "git 公共目录由 WAO 派发前自动授权（icacls 失败按转录事实手动补；核对不符只记事实）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
         "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
         "读工作区以外的文件会被沙箱拒绝、整轮结束（12-10/11 横评写代码 1/6 轮、会审 1/15 轮）；任务书把要读的材料放进工作区"
       ],
