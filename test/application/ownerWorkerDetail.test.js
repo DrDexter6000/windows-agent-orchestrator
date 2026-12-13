@@ -1116,7 +1116,7 @@ test("projectWorkerDetail（纯投影）：被取代给 superseded、判不了�
   assert.equal(live.delivery.branchPresent, true, "只有转录之外的事实（分支是否还在）沿用快照");
 });
 
-test("第 262 批：交付轴认谱系关线——关线管到这一轮就不再等裁决；关线之后才开的轮次、时间读不到时照旧", async () => {
+test("第 262 批：交付轴认谱系关线——关线就不再等裁决；没关线、时间读不出时照旧", async () => {
   // 这一次读到的转录：已请求交付、已终态、验证通过（收口、待裁决）；settledAt = T0 + 7000。
   const events = deliveredRun("run_axis_lineage", W, W.ctx).events;
   const row = (over = {}) => ({

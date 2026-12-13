@@ -605,11 +605,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
         });
       }
     }
-    const verdict = consultFailureVerdict({
-      failedAtMs,
-      followUps,
-      lineageClosedAt: text(run.lineageClosedAt),
-    });
+    const verdict = consultFailureVerdict({ failedAtMs, followUps });
     if (verdict === null || verdict.resolution !== "redispatched") return null;
     return {
       resolution: "redispatched",
