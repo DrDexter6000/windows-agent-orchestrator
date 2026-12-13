@@ -108,13 +108,15 @@ the work stands on the right. Switch hosts and the dashboard stays the same.
 
 ![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
 
-The Map page has one row per project. Open a row to see how far along each task is; orange
-means it is waiting for your Lead.
+The home page is your lanes: how much quota each subscription has left, and which lanes are at
+work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
+is being used up too fast. The Projects page has one row per project. Open a row to see how far
+along each task is; orange means it is waiting for your Lead.
 
-Wide screens work too: the map on the left, and the selected task's brief, activity and
-deliverable on the right. Open it with `wao dashboard`.
+Wide screens work too. Open any task to see its brief, activity and deliverable. Start it with
+`wao dashboard`.
 
-![Sample data: wide layout, the map on the left, one task's live activity on the right](docs/assets/dashboard-wide-en.webp)
+![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
 ## Built by using it
 
@@ -136,7 +138,7 @@ As of 2026-12-13:
 ## What's new in v0.16.0 (2026-12-10)
 
 - **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, with commands run in the OS sandbox).
-- **Owner dashboard v3** — designed for a narrow pane and best opened in your host's built-in browser; three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
+- **Owner dashboard v3** — designed for a narrow pane and best opened in your host's built-in browser; three pages, one row per task, and a long-lived link you can bookmark.
 - **Continue after accept** — you can keep working on a delivery after accepting it; `wao worktree reclaim` frees the worktrees and sessions.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md).
 
