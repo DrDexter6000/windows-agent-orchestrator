@@ -1590,7 +1590,7 @@ button.seat:hover { background: var(--accent-soft); }
 }
 /* The last two menus hang from their trigger's right edge, so a long value never runs off a narrow screen. */
 .wk-dd:nth-child(n + 3) .wk-ddm { left: auto; right: 0; }
-.wk-ddm button { height: 30px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
+.wk-ddm button { flex: none; height: 30px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
 .wk-ddm button:hover { background: var(--accent-soft); color: var(--fg); }
 .wk-ddm button[aria-checked="true"] { color: var(--accent); }
 .wk-ddm button[aria-checked="true"]::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 8px 2px -4px; background: var(--accent); }
