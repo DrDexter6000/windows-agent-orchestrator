@@ -692,7 +692,8 @@ export class KimiWebBackend {
 
   /**
    * 在途纠偏（supportsInFlightCorrection 的实现）：POST prompts 排队拿 prompt_id →
-   * POST prompts:steer 转入活动轮。steered===true → {ok:true}；任何失败（HTTP 错 /
+   * POST prompts:steer 转入活动轮；回执已是 running（自己开了轮）就不用转入。
+   * steered===true → {ok:true}；任何失败（HTTP 错 /
    * code!==0 / 40402 无活动轮 / 回执 blocked|failed）→ {ok:false, reason:"send_failed"}
    * （M12-16 闭集 reason）。有界拒绝：错误细节不透传（token 值绝不进消息）。
    * 运行级记账（runPrompts，spawn 建、事件流共用）：POST prompts 被接纳（有 prompt_id、
@@ -712,6 +713,12 @@ export class KimiWebBackend {
       }
       const accepted = { kind: "correction", submittedAt: Date.now(), steeredAt: null, heldAt: null, waitPolls: 0, notExecuted: false };
       runPrompts?.prompts.set(promptId, accepted);
+      // 没有活动轮（如主轮已结束、在等后台活）：它当场自己开轮，已经在跑，不用再 steer
+      //（steer 会回 40402，把已执行的纠偏报成没送到；2.9.1 实测）。
+      if (queued.status === "running") {
+        accepted.steeredAt = Date.now();
+        return { ok: true };
+      }
       const steered = await this.request(
         agent,
         `${trimSlash(agent.serveUrl)}/api/v1/sessions/${encodeURIComponent(sessionId)}/prompts:steer`,
@@ -978,8 +985,8 @@ export class KimiWebBackend {
    *   - 收口：全部结算、最终轮 status "ended"、集合里没有 id 还在 active/queued ⇒
    *     outcome 为 completed 时先读会话详情：busy 就等后台活（同一最终轮最多
    *     LIVENESS_ATTESTED_SILENT_CAP_MS，到限照常收口；详情取不到不等），不忙了再多看
-   *     一拍。然后按 outcome：completed → 最终轮的 assistant_message 按发言分段各发一个
-   *     assistant message 事件（全部为空 ⇒ failed，绝不伪造完成），先补齐全部归属轮的
+   *     一拍。然后按 outcome：completed → 各归属轮的 assistant_message 按发言分段各发一个
+   *     assistant message 事件（最终轮全部为空 ⇒ failed，绝不伪造完成），先补齐全部归属轮的
    *     工具证据，再发 user echo（第一个归属轮的开场 user_message）、各段发言（按发生
    *     先后，最后一段即回答）、metrics（各归属轮 usage 之和）、done(completed)；
    *     interrupted ⇒ failed（end_reason）；failed ⇒ failed（error）。来自响应体的
@@ -1169,8 +1176,7 @@ export class KimiWebBackend {
           await sleep(interval);
           continue;
         }
-        const segments = answerOfTurn(final);
-        if (segments.length === 0) {
+        if (answerOfTurn(final).length === 0) {
           // N1 教训：传输成功不是可用答案——completed 轮没有回答按 failed 收口（全部段
           // 为空才算没有回答）。这里不补发证据（在途已落的命令 / 工具调用留着；写文件
           // 证据只在成功路径落）。
@@ -1188,7 +1194,7 @@ export class KimiWebBackend {
         if (echo !== null) yield messageEvent("user", [{ type: "text", text: echo }]);
         // 每段发言一个 assistant message 事件（约定见 docs/02-architecture.md §2.2），
         // 按发生先后发——最后一条就是运行的回答。
-        for (const segment of segments) {
+        for (const segment of attributed.flatMap(answerOfTurn)) {
           yield messageEvent("assistant", [{ type: "text", text: segment }]);
         }
         const metrics = metricsEventFromTurns(attributed);

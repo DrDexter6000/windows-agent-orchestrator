@@ -669,7 +669,7 @@ test("kimi-web ④: sendCorrection——POST prompts 排队 + POST prompts:steer
     }
     if (url.endsWith("/prompts")) {
       promptCount += 1;
-      return envelope({ prompt_id: `msg_${promptCount}`, status: "running" });
+      return envelope({ prompt_id: `msg_${promptCount}`, status: "queued" });
     }
     throw new Error(`unexpected ${url}`);
   });
@@ -686,7 +686,7 @@ test("kimi-web ④: sendCorrection——POST prompts 排队 + POST prompts:steer
 
 test("kimi-web ④: sendCorrection 失败腿——40402 无活动轮（code!==0）/ HTTP 错 / steered 非 true / 空文本 → ok:false, reason send_failed", async () => {
   // 腿 1：steer 响应 code=40402 "no active prompt to steer into"（实测无活动轮形状）。
-  {
+  for (const [receipt, expected] of [["queued", { ok: false, reason: "send_failed" }], ["running", { ok: true }]]) {
     const { fetchImpl } = kimiServer((url) => {
       if (url === "http://127.0.0.1:4310/api/v1/sessions") return envelope({ id: "session_c" });
       if (url === "http://127.0.0.1:4310/api/v1/sessions/session_c") {
@@ -696,15 +696,15 @@ test("kimi-web ④: sendCorrection 失败腿——40402 无活动轮（code!==0�
       if (url.endsWith("/prompts:steer")) {
         return envelope(null, { code: 40402, msg: "no active prompt to steer into" });
       }
-      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: "running" });
+      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: receipt });
       throw new Error(`unexpected ${url}`);
     });
     const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
     const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
     assert.deepEqual(
       await handle.sendCorrection("fix"),
-      { ok: false, reason: "send_failed" },
-      "40402 无活动轮 → fail-closed send_failed",
+      expected,
+      "还在排队而 steer 回 40402 → send_failed；回执已 running = 自己开了轮，算送到",
     );
   }
   // 腿 2：steer HTTP 500。
@@ -716,7 +716,7 @@ test("kimi-web ④: sendCorrection 失败腿——40402 无活动轮（code!==0�
       }
       if (url.endsWith("/agents/main/turns")) return turnsEnvelope([]);
       if (url.endsWith("/prompts:steer")) return jsonResponse({ code: 0, msg: "boom", data: null }, 500);
-      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: "running" });
+      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: "queued" });
       throw new Error(`unexpected ${url}`);
     });
     const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
@@ -732,7 +732,7 @@ test("kimi-web ④: sendCorrection 失败腿——40402 无活动轮（code!==0�
       }
       if (url.endsWith("/agents/main/turns")) return turnsEnvelope([]);
       if (url.endsWith("/prompts:steer")) return envelope({ steered: false });
-      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: "running" });
+      if (url.endsWith("/prompts")) return envelope({ prompt_id: "msg_q", status: "queued" });
       throw new Error(`unexpected ${url}`);
     });
     const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
@@ -1130,7 +1130,7 @@ test("kimi-web 纠偏①: 已转入的纠偏在 prompts 里看不到、它的轮
   assert.equal(polls, 4, "拍 2、3：派发轮已结束、纠偏既不在列表也不在轮里——等");
   assert.equal(events.at(-1).reason, "completed");
   const texts = events.filter((e) => e.kind === "message").map((e) => `${e.role}:${e.parts[0].text}`);
-  assert.deepEqual(texts, ["user:hi", "assistant:corrected answer"], "答案取最终轮；回显取第一个归属轮的开场消息");
+  assert.deepEqual(texts, ["user:hi", "assistant:first answer", "assistant:corrected answer"], "答案取最终轮；回显取第一个归属轮的开场消息");
   assert.deepEqual(events.find((e) => e.kind === "metrics").tokens, { input: 200, output: 14, cacheRead: 20, cacheWrite: 6 }, "两轮 usage 之和");
 });
 
@@ -1183,7 +1183,7 @@ test("kimi-web 纠偏④: steer 失败的纠偏之后自己开了一轮 → 照�
   });
   assert.equal(polls, 4);
   assert.equal(events.at(-1).reason, "completed");
-  assert.equal(events.find((e) => e.role === "assistant").parts[0].text, "late correction answer");
+  assert.equal(events.findLast((e) => e.role === "assistant").parts[0].text, "late correction answer");
 });
 
 test("kimi-web 纠偏⑤: 回执 blocked/failed 的纠偏不入账（send_failed）；集合里的 id 在 prompts 列表里报 blocked/failed → 运行失败并写明哪条", async () => {
@@ -1297,7 +1297,7 @@ test("kimi-web 停滞: 最终轮换了（纠偏开了新一轮）算一次进展
   const events = [];
   for await (const ev of backend.streamEvents(makeAgent(), "ses_switch", { interval: 1, runPrompts: run, stallClock: () => fakeNow })) events.push(ev);
   assert.equal(events.at(-1).reason, "completed", "两段各 1550s < 30min，合计超出也不收口");
-  assert.equal(events.find((e) => e.role === "assistant").parts[0].text, "b-done");
+  assert.equal(events.findLast((e) => e.role === "assistant").parts[0].text, "b-done");
   assert.ok(detailCalls >= 10, `两段都吃到证词续命（实际 ${detailCalls}）`);
 });
 
@@ -3590,7 +3590,7 @@ test("kimi-web 会审③: 纠偏的计时原点是它自己的提交 / 转入时
       onPollTick: async () => { if (tick === 1) await backend.sendCorrection(agent, "ses_origin", "fix", run); },
     })) events.push(ev);
     assert.equal(events.at(-1).reason, "completed", JSON.stringify(events.at(-1)));
-    assert.equal(events.find((e) => e.role === "assistant").parts[0].text, "corrected");
+    assert.equal(events.findLast((e) => e.role === "assistant").parts[0].text, "corrected");
     assert.ok(!events.some((e) => e.role === "system"), "没有被判成未执行");
   }
 });
@@ -4404,7 +4404,7 @@ test("kimi-web 285④: 等待不打进停滞门的计时——等待之后纠偏
     },
   });
   assert.equal(events.at(-1).reason, "completed", "等待期的静默不打进停滞门——运行在纠偏轮收口");
-  assert.equal(events.find((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "corrected answer");
+  assert.equal(events.findLast((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "corrected answer");
   assert.ok(!JSON.stringify(events).includes("turn stalled"));
   assert.equal(polls(), 8);
 });
