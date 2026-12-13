@@ -326,6 +326,7 @@ const STATIC_ASSETS = Object.freeze([
   { route: "/v2/app.js", file: "v2/app.js", type: JS },
   { route: "/v2/api.js", file: "v2/api.js", type: JS },
   { route: "/v2/artifacts.js", file: "v2/artifacts.js", type: JS },
+  { route: "/v2/brands.js", file: "v2/brands.js", type: JS },
   { route: "/v2/detail.js", file: "v2/detail.js", type: JS },
   { route: "/v2/i18n.js", file: "v2/i18n.js", type: JS },
   { route: "/v2/markdown.js", file: "v2/markdown.js", type: JS },
